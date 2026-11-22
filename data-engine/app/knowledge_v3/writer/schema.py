@@ -299,6 +299,17 @@ WRITER_ROLE_PRIVILEGES: tuple[str, ...] = (
     "GRANT SHOW CONSTRAINT ON DATABASE {db} TO {role}",
 )
 
+#: Rol -> el UNICO usuario documentado que lo recibe. El README se compara con
+#: esto: conceder el rol de escritura a la cuenta lectora seria escritura.
+READER_ROLE_USER = "s9k_worker_lector"
+SCHEMA_ROLE_USER = "s9k_esquema_operador"
+WRITER_ROLE_USER = "s9k_writer"
+ROLE_USERS: dict[str, str] = {
+    READER_ROLE_NAME: READER_ROLE_USER,
+    SCHEMA_ROLE_NAME: SCHEMA_ROLE_USER,
+    WRITER_ROLE_NAME: WRITER_ROLE_USER,
+}
+
 #: Rol -> privilegios. La autoridad que leen README, tests y fixture.
 ROLE_PRIVILEGES: dict[str, tuple[str, ...]] = {
     READER_ROLE_NAME: READER_ROLE_PRIVILEGES,
@@ -400,6 +411,10 @@ __all__ = [
     "SCHEMA_ROLE_PRIVILEGES",
     "WRITER_ROLE_PRIVILEGES",
     "ROLE_PRIVILEGES",
+    "ROLE_USERS",
+    "READER_ROLE_USER",
+    "SCHEMA_ROLE_USER",
+    "WRITER_ROLE_USER",
     "role_grants",
     "reader_role_grants",
     "APPLIED_OPERATION_CONSTRAINT",

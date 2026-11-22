@@ -950,12 +950,21 @@ verificar_estado_por_efecto() {
 #   0640. El servicio LEE y NO escribe. Idempotente; los modos salen de la AUTORIDAD.
 # ---------------------------------------------------------------------------
 preparar_secretos_del_servicio() {
-    local cfg="${1:-${S9K_CONFIG_ROOT}}" grupo f
+    local cfg="${1:-${S9K_CONFIG_ROOT}}" grupo f b
     grupo="$(servicio_cifra service_group)" || return 1
     [ -d "${cfg}" ] || { err "no existe ${cfg}"; return 1; }
     chgrp "${grupo}" "${cfg}" && chmod "$(servicio_cifra config_dir_mode)" "${cfg}" || return 1
     [ -d "${cfg}/secrets" ] || return 0
     chgrp "${grupo}" "${cfg}/secrets" && chmod "$(servicio_cifra secret_dir_mode)" "${cfg}/secrets" || return 1
+    # RC2-02: aqui TODO fichero acaba legible por el servicio. Una credencial de
+    # esquema o de administracion no puede vivir aqui: se rechaza ANTES de tocar
+    # ningun fichero (se reconoce SOLO por el NOMBRE; ver deploy/README.md).
+    while IFS= read -r -d '' f; do
+        b="${f##*/}"
+        case "${b,,}" in *esquema*|*schema*|*admin*)
+            err "${f}: credencial de esquema o de administracion en ${cfg}/secrets; el servicio la leeria. Retirela (writer-schema ensure la recibe por stdin)"; return 1 ;;
+        esac
+    done < <(find "${cfg}/secrets" -type f -print0)
     while IFS= read -r -d '' f; do
         chown "root:${grupo}" "${f}" && chmod "$(servicio_cifra secret_file_mode)" "${f}" || return 1
         python3 "${S9K_SERVICE_STATE_PY}" secret-check "${f}" || return 1

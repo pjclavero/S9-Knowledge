@@ -278,9 +278,15 @@ la cuenta **lectora**:
 sudo deploy/scripts/s9k-cli.sh writer-schema verify
 
 # Instalar, con la IDENTIDAD DE ESQUEMA. El argumento explicito gana al
-# entorno; el secreto entra por stdin desde un fichero de root (nunca en argv).
-sudo sh -c 'deploy/scripts/s9k-cli.sh writer-schema ensure --neo4j-user s9k_esquema_operador --neo4j-password-file - < /etc/s9-knowledge/secrets/neo4j_esquema_password'
+# entorno; el secreto se teclea sin eco (o llega por una tuberia desde un
+# gestor). No se guarda en el host ni viaja en argv.
+sudo deploy/scripts/s9k-cli.sh writer-schema ensure --neo4j-user s9k_esquema_operador --neo4j-password-file -
 ```
+
+El secreto de la identidad de esquema **no** se deposita en
+`/etc/s9-knowledge/secrets`: el despliegue deja todo lo de ese directorio
+legible por el servicio y, si encuentra allí un fichero cuyo nombre contenga
+`esquema`, `schema` o `admin`, se para (`deploy/README.md`).
 
 Las tres identidades (lectora, de esquema, de escritura), sus privilegios
 exactos y por qué cada uno están en `deploy/README.md`, apartado «Las tres

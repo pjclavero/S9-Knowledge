@@ -33,7 +33,13 @@ SCHEMA = "data-engine/app/knowledge_v3/writer/schema.py"
 WRITER = "data-engine/app/knowledge_v3/writer/writer.py"
 DRIVER = "data-engine/app/knowledge_v3/driver_neo4j.py"
 README = "deploy/README.md"
+LIB_SH = "deploy/scripts/lib.sh"
+APPLY = "viewer/app/services/v3_apply.py"
 SUITE = "data-engine/app/tests/test_writer_schema_verify_rc2_02.py"
+T_SECRETOS = "deploy/tests/test_rc2_02_secreto_de_esquema_fuera.py"
+T_CAUSAS = "viewer/tests/test_rc2_02_causa_del_rechazo_en_el_log.py"
+#: Control nulo: los tres ficheros de prueba que este calibrador usa.
+SUITES = (SUITE, T_SECRETOS, T_CAUSAS)
 
 _FIN_LECTOR = (
     '    "GRANT SHOW CONSTRAINT ON DATABASE {db} TO {role}",\n'
@@ -184,6 +190,96 @@ MUTACIONES = [
         prueba=f"{SUITE}::test_el_argumento_explicito_gana_a_worker_env",
         esperado="ENTORNO GANA",
     ),
+    # --- ronda 3 (N6) ---
+    Mutacion(
+        nombre="el entorno (worker.env) gana al --neo4j-password-file explicito",
+        fichero=DRIVER,
+        viejo="    resolved_file = _first(password_file, environ.get(ENV_PASSWORD_FILE))\n",
+        nuevo="    resolved_file = _first(environ.get(ENV_PASSWORD_FILE), password_file)\n",
+        prueba=f"{SUITE}::test_el_argumento_explicito_gana_a_worker_env",
+        esperado="ENTORNO GANA: el fichero",
+    ),
+    Mutacion(
+        nombre="el writer sigue adelante si se le deniega SHOW CONSTRAINTS (fail-closed)",
+        fichero=WRITER,
+        viejo="        except schema.SchemaPrivilegeError as exc:\n",
+        nuevo="        except schema.SchemaPrivilegeError as exc:\n            return None\n",
+        prueba=f"{SUITE}::test_el_writer_sin_show_constraint_no_escribe_y_lo_dice",
+        esperado="el writer sigue adelante sin poder observar el esquema",
+    ),
+    Mutacion(
+        nombre="el codigo pierde CREATE NEW PROPERTY NAME del rol de esquema",
+        fichero=SCHEMA,
+        viejo='    "GRANT CREATE NEW PROPERTY NAME ON DATABASE {db} TO {role}",\n',
+        nuevo="",
+        prueba=f"{SUITE}::test_cada_rol_concede_exactamente_su_lista_blanca[s9k_esquema]",
+        esperado="LISTA BLANCA ROTA",
+    ),
+    Mutacion(
+        nombre="el codigo pierde NAME MANAGEMENT del rol de escritura",
+        fichero=SCHEMA,
+        viejo='    "GRANT NAME MANAGEMENT ON DATABASE {db} TO {role}",\n',
+        nuevo="",
+        prueba=f"{SUITE}::test_cada_rol_concede_exactamente_su_lista_blanca[s9k_escritor]",
+        esperado="LISTA BLANCA ROTA",
+    ),
+    Mutacion(
+        nombre="el README pierde CREATE INDEX del rol de esquema",
+        fichero=README,
+        viejo="GRANT CREATE INDEX ON DATABASE neo4j TO s9k_esquema;\n",
+        nuevo="",
+        prueba=f"{SUITE}::test_readme_y_codigo_definen_los_mismos_tres_roles",
+        esperado="diverge de la autoridad del codigo",
+    ),
+    Mutacion(
+        nombre="el README pierde SHOW CONSTRAINT del rol de escritura",
+        fichero=README,
+        viejo="GRANT SHOW CONSTRAINT ON DATABASE neo4j TO s9k_escritor;\n",
+        nuevo="",
+        prueba=f"{SUITE}::test_readme_y_codigo_definen_los_mismos_tres_roles",
+        esperado="diverge de la autoridad del codigo",
+    ),
+    Mutacion(
+        nombre="el README concede el rol de escritura a la cuenta lectora",
+        fichero=README,
+        viejo="GRANT ROLE s9k_escritor TO s9k_writer;\n",
+        nuevo="GRANT ROLE s9k_escritor TO s9k_worker_lector;\n",
+        prueba=f"{SUITE}::test_readme_y_codigo_definen_los_mismos_tres_roles",
+        esperado="concesiones rol->usuario",
+    ),
+    Mutacion(
+        nombre="verify deja de remitir al rol lector documentado",
+        fichero=CLI,
+        viejo='            f"de deploy/README.md ({schema.READER_ROLE_NAME}) lo incluye; pidale a "\n',
+        nuevo='            "de deploy/README.md lo incluye; pidale a "\n',
+        prueba=f"{SUITE}::test_verify_aconseja_la_lectura_de_esquema_para_el_rol_lector",
+        esperado="verify no remite al rol lector documentado",
+    ),
+    Mutacion(
+        nombre="en una terminal el secreto vuelve a leerse con eco (readline)",
+        fichero=DRIVER,
+        viejo="        if sys.stdin.isatty():\n",
+        nuevo="        if False:\n",
+        prueba=f"{SUITE}::test_en_una_terminal_el_secreto_se_pide_sin_eco_y_con_aviso",
+        esperado="SIN ECO",
+    ),
+    Mutacion(
+        nombre="preparar_secretos vuelve a aceptar la credencial de esquema en secrets/",
+        fichero=LIB_SH,
+        viejo="        case \"${b,,}\" in *esquema*|*schema*|*admin*)\n",
+        nuevo="        case \"${b,,}\" in *no-coincide-nunca*)\n",
+        prueba=(f"{T_SECRETOS}::test_una_credencial_de_esquema_o_admin_en_secrets_"
+                "para_el_despliegue[neo4j_esquema_password]"),
+        esperado="CREDENCIAL EXPUESTA",
+    ),
+    Mutacion(
+        nombre="el visor deja de extraer la causa del rechazo para su log",
+        fichero=APPLY,
+        viejo="        if error_code in _CAUSAS_ERROR_CODE and operacion in _CAUSAS_OPERACION:\n",
+        nuevo="        if False:\n",
+        prueba=f"{T_CAUSAS}::test_la_causa_de_privilegio_se_extrae_con_codigo_y_operacion",
+        esperado="CAUSA PERDIDA",
+    ),
 ]
 
 
@@ -223,19 +319,26 @@ def _revertir(m: Mutacion) -> None:
     subprocess.run(["git", "checkout", "--", m.fichero], cwd=REPO, check=True)
 
 
-def _pytest(objetivo: str) -> subprocess.CompletedProcess:
+def _pytest(*objetivos: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", objetivo],
+        [sys.executable, "-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider",
+         *objetivos],
         cwd=REPO, capture_output=True, text=True,
     )
+
+
+def _lineas_de_fallo(salida: str) -> list:
+    """Solo las lineas `E ` del informe de pytest: el MENSAJE del assert que
+    fallo, no cualquier sitio de la salida donde aparezca el texto."""
+    return [l for l in salida.splitlines() if l.startswith("E ")]
 
 
 def main() -> int:
     if not _git_limpio():
         return 2
 
-    print(f"{'=' * 72}\nCONTROL NULO: {SUITE} sin mutar")
-    nulo = _pytest(SUITE)
+    print(f"{'=' * 72}\nCONTROL NULO: {', '.join(SUITES)} sin mutar")
+    nulo = _pytest(*SUITES)
     print(f"  PYTEST_RC = {nulo.returncode}")
     if nulo.returncode != 0 or " passed" not in nulo.stdout:
         print(nulo.stdout[-2000:] + nulo.stderr[-2000:])
@@ -254,7 +357,8 @@ def main() -> int:
 
         salida = proc.stdout + proc.stderr
         rojo = proc.returncode != 0
-        por_su_causa = m.esperado in salida
+        fallo = _lineas_de_fallo(salida)
+        por_su_causa = any(m.esperado in l for l in fallo)
 
         print(f"  PYTEST_RC = {proc.returncode}  -> {'ROJO' if rojo else 'VERDE'}")
         if not rojo:
@@ -267,7 +371,7 @@ def main() -> int:
             )
             print("  ATRIBUCION: NO -- se esperaba: " + repr(m.esperado))
             continue
-        for linea in salida.splitlines():
+        for linea in fallo:
             if m.esperado in linea:
                 print("  MENSAJE   : " + linea.strip()[:200])
                 break

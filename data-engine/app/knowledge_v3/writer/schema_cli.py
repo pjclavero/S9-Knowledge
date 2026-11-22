@@ -113,12 +113,13 @@ def _cuenta(args: Any, env: Optional[dict]) -> str:
     )
 
 
-#: Comando canonico de `ensure` con la identidad de esquema (deploy/README.md).
-#: El secreto entra por la ENTRADA ESTANDAR desde un fichero de root: ni en
-#: argv ni legible por el usuario de servicio.
+#: Comando canonico de `ensure` con la identidad de esquema, EJECUTABLE TAL
+#: CUAL y el mismo que trae deploy/README.md (un test lo exige). El secreto no
+#: se persiste: se teclea (sin eco) o llega por una tuberia desde un gestor de
+#: secretos. Ni en argv ni en un fichero que el usuario de servicio pueda leer.
 COMANDO_ENSURE = (
-    "deploy/scripts/s9k-cli.sh writer-schema ensure --neo4j-user "
-    "<identidad de esquema> --neo4j-password-file - < <fichero del secreto>"
+    "sudo deploy/scripts/s9k-cli.sh writer-schema ensure --neo4j-user "
+    f"{schema.SCHEMA_ROLE_USER} --neo4j-password-file -"
 )
 _NOTA_ACCESS = (
     " Neo4j usa el mismo codigo para otras denegaciones: si el rol ya tiene ese "
@@ -150,16 +151,16 @@ def _consejo(accion: str, exc: "schema.SchemaPrivilegeError", cuenta: str) -> st
             "que deja instalado. Ejecutelo con la identidad de esquema (rol "
             f"{schema.SCHEMA_ROLE_NAME} de deploy/README.md), que reune la "
             f"lectura ({schema.PRIVILEGE_SHOW_CONSTRAINT}, {schema.PRIVILEGE_SHOW_INDEX}) "
-            "y la creacion de esquema: "
-            f"{COMANDO_ENSURE}." + _NOTA_ACCESS
+            "y la creacion de esquema." + _NOTA_ACCESS
+            + f"\n  {COMANDO_ENSURE}"
         )
     return (
         base + " Esta cuenta no puede crear lo que falta en el esquema, y no debe: "
         "ensure se ejecuta con la identidad de esquema (rol "
         f"{schema.SCHEMA_ROLE_NAME} de deploy/README.md), no con la cuenta del "
-        f"worker ni con la del writer: {COMANDO_ENSURE}. Lo que se hubiera creado "
-        "antes de la denegacion sigue creado: compruebe que hay con "
-        "`writer-schema verify`."
+        "worker ni con la del writer. Lo que se hubiera creado antes de la "
+        "denegacion sigue creado: compruebe que hay con `writer-schema verify`."
+        f"\n  {COMANDO_ENSURE}"
     )
 
 

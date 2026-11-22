@@ -383,9 +383,53 @@ def test_el_argumento_explicito_gana_a_worker_env(monkeypatch):
     assert config.uri == env[driver_neo4j.ENV_URI], "la URI debia seguir saliendo del entorno"
 
 
-def test_el_secreto_por_stdin_no_pasa_por_argv(monkeypatch):
-    monkeypatch.setattr("sys.stdin", io.StringIO("secreto-de-esquema\n"))
-    assert driver_neo4j.read_secret(driver_neo4j.STDIN_SENTINEL) == "secreto-de-esquema"
+@pytest.mark.parametrize("entrada", ["secreto-de-esquema\n", "secreto-de-esquema\r\n",
+                                     "secreto-de-esquema"], ids=["lf", "crlf", "sin-fin"])
+def test_el_secreto_por_una_tuberia_se_lee_de_stdin_sin_fin_de_linea(monkeypatch, entrada):
+    """Por tuberia (stdin no es terminal): una linea, sin `\\n` ni `\\r` final."""
+    monkeypatch.setattr("sys.stdin", io.StringIO(entrada))
+    assert driver_neo4j.read_secret(driver_neo4j.STDIN_SENTINEL) == "secreto-de-esquema", (
+        "el secreto leido de stdin conserva el fin de linea"
+    )
+
+
+class _Terminal(io.StringIO):
+    def isatty(self):
+        return True
+
+
+def test_en_una_terminal_el_secreto_se_pide_sin_eco_y_con_aviso(monkeypatch):
+    """N7: en una TTY no se hace `readline()` (parece colgado y deja ver la
+    contrasena): se usa `getpass` con aviso, y la entrada estandar no se lee."""
+    llamadas = []
+
+    def getpass_falso(prompt="", stream=None):
+        llamadas.append(prompt)
+        return "tecleado\r"
+
+    import getpass
+
+    monkeypatch.setattr(getpass, "getpass", getpass_falso)
+    terminal = _Terminal("NO-DEBE-LEERSE\n")
+    monkeypatch.setattr("sys.stdin", terminal)
+    assert driver_neo4j.read_secret(driver_neo4j.STDIN_SENTINEL) == "tecleado", (
+        "SIN ECO: en una terminal el secreto no se pidio con getpass"
+    )
+    assert llamadas == [driver_neo4j.PROMPT_SECRETO], (
+        f"SIN ECO: en una terminal no se avisa de que se espera la contrasena: {llamadas}"
+    )
+    assert terminal.tell() == 0, "en una terminal se leyo stdin con eco"
+
+
+def test_el_comando_de_ensure_es_ejecutable_y_es_el_del_readme():
+    """N7: `COMANDO_ENSURE` sin marcadores ni redirecciones, y el README lo trae tal cual."""
+    comando = schema_cli.COMANDO_ENSURE
+    for marca in ("<", ">", "|"):
+        assert marca not in comando, f"el comando de ensure no es ejecutable tal cual: {comando}"
+    assert schema.SCHEMA_ROLE_USER in comando, "el comando no usa el usuario de la autoridad"
+    assert comando in README.read_text(encoding="utf-8"), (
+        f"el comando que imprime el error no es el del README: {comando}"
+    )
 
 
 # --- el writer real ante la denegacion de SHOW CONSTRAINTS (O6) -------------
@@ -459,61 +503,68 @@ def test_los_roles_del_codigo_son_exactamente_los_tres():
 
 INICIO_APARTADO = "### La cuenta del worker ES de sólo lectura"
 FIN_APARTADO = "### Lo que el worker necesita"
-_BLOQUE = re.compile(r"^```[^\n]*\n(.*?)^```", re.S | re.M)
-_INLINE = re.compile(r"`([^`\n]+)`")
-_TO_ROL = re.compile(r"\sTO\s+([A-Za-z0-9_]+)\s*$", re.I)
-_VERBOS = ("GRANT", "DENY", "REVOKE")
+
+#: Comienzo de una sentencia de SEGURIDAD de Neo4j. Se busca en TODO el apartado
+#: (bloques ``` o ~~~, bloques indentados, tablas y prosa): el operador copia lo
+#: que ve, este donde este.
+_SEGURIDAD = re.compile(
+    r"\b(GRANT|DENY|REVOKE|(?:CREATE|ALTER|DROP|RENAME)\s+(?:OR\s+REPLACE\s+)?"
+    r"(?:CURRENT\s+)?(?:ROLE|USER)S?)\b",
+    re.I,
+)
+_PRIVILEGIO = re.compile(r"^GRANT (?!ROLE )(.+) TO ([A-Z0-9_]+)$")
+_USUARIO = re.compile(
+    r"^CREATE USER ([A-Z0-9_]+) SET PASSWORD '<SECRETO>' SET PASSWORD CHANGE NOT REQUIRED$"
+)
 
 
 def _normal(sentencia: str) -> str:
-    return " ".join(sentencia.strip().rstrip(";").split()).upper()
+    s = " ".join(sentencia.strip().rstrip(";").split())
+    s = re.sub(r"\s*,\s*", ", ", s)
+    return s.upper()
+
+
+def _sentencias_de_seguridad(apartado: str) -> list[str]:
+    """Cada sentencia de seguridad del texto, separada por `;`, normalizada."""
+    encontradas = []
+    for linea in apartado.splitlines():
+        limpia = linea.replace("`", " ").replace("|", ";").lstrip("> \t")
+        for fragmento in limpia.split(";"):
+            m = _SEGURIDAD.search(fragmento)
+            if m:
+                encontradas.append(_normal(fragmento[m.start():]))
+    return encontradas
 
 
 def analizar_privilegios(texto: str) -> dict:
-    """Censo de TODAS las sentencias de privilegio del apartado del README.
+    """Censo de TODAS las sentencias de seguridad del apartado de roles.
 
-    Mira todos los bloques de codigo (cualquier lenguaje) y, en la prosa, el
-    codigo en linea que sea una sentencia completa (`GRANT ... TO x`). Sin
-    distinguir mayusculas. Devuelve privilegios por rol, roles otorgados a
-    usuarios, roles creados y las sentencias que no se admiten (DENY, REVOKE,
-    o cualquier otra linea en un bloque cypher).
+    LISTA BLANCA DE FORMAS: se admiten exactamente cuatro y cualquier otra
+    sentencia de seguridad va a `no_admitidas`:
+      * `CREATE ROLE <rol>` (sin `AS COPY OF`, sin `IF NOT EXISTS`);
+      * `CREATE USER <u> SET PASSWORD '<secreto>' SET PASSWORD CHANGE NOT REQUIRED`;
+      * `GRANT ROLE <rol> TO <usuario>` (UN rol, UN usuario);
+      * `GRANT <privilegio> TO <rol>`.
     """
     try:
         i = texto.index(INICIO_APARTADO)
         j = texto.index(FIN_APARTADO, i)
     except ValueError as exc:
         raise AssertionError(f"no se encontro el apartado de roles en el README: {exc}")
-    apartado = texto[i:j]
-    sentencias: list[tuple[str, bool]] = []  # (sentencia, viene de bloque cypher)
-    for m in _BLOQUE.finditer(apartado):
-        es_cypher = apartado[m.start():].split("\n", 1)[0].strip().lower() == "```cypher"
-        for linea in m.group(1).splitlines():
-            if linea.strip():
-                sentencias.append((linea, es_cypher))
-    prosa = _BLOQUE.sub("", apartado)
-    for m in _INLINE.finditer(prosa):
-        frag = m.group(1)
-        if frag.strip().upper().startswith(_VERBOS) and _TO_ROL.search(frag):
-            sentencias.append((frag, False))
-
-    censo = {"privilegios": {}, "roles_otorgados": [], "roles_creados": [],
-             "no_admitidas": []}
-    for crudo, es_cypher in sentencias:
-        s = _normal(crudo)
-        if s.startswith(("DENY", "REVOKE")):
-            censo["no_admitidas"].append(s)
-        elif s.startswith("GRANT ROLE"):
-            partes = s.split()
-            censo["roles_otorgados"].append(partes[2].lower() if len(partes) > 2 else "")
-        elif s.startswith("GRANT"):
-            m = _TO_ROL.search(s)
-            rol = m.group(1).lower() if m else ""
+    censo = {"privilegios": {}, "concesiones": [], "roles_creados": [],
+             "usuarios_creados": [], "no_admitidas": []}
+    for s in _sentencias_de_seguridad(texto[i:j]):
+        partes = s.split()
+        if s.startswith("CREATE ROLE ") and len(partes) == 3:
+            censo["roles_creados"].append(partes[2].lower())
+        elif _USUARIO.match(s):
+            censo["usuarios_creados"].append(_USUARIO.match(s).group(1).lower())
+        elif s.startswith("GRANT ROLE ") and len(partes) == 5 and partes[3] == "TO":
+            censo["concesiones"].append((partes[2].lower(), partes[4].lower()))
+        elif _PRIVILEGIO.match(s):
+            rol = _PRIVILEGIO.match(s).group(2).lower()
             censo["privilegios"].setdefault(rol, []).append(s)
-        elif s.startswith("CREATE ROLE"):
-            censo["roles_creados"].append(s.split()[2].lower())
-        elif s.startswith("CREATE USER"):
-            continue
-        elif es_cypher:
+        else:
             censo["no_admitidas"].append(s)
     return censo
 
@@ -528,13 +579,18 @@ def _comparar_con_el_codigo(censo: dict) -> list[str]:
     for rol in sorted(set(doc) | set(esperado)):
         if doc.get(rol) != esperado.get(rol):
             problemas.append(f"rol {rol}: README {doc.get(rol)} != codigo {esperado.get(rol)}")
-    ajenos = sorted(set(censo["roles_otorgados"]) - set(esperado))
-    if ajenos:
-        problemas.append(f"se otorga un rol que no es de la autoridad: {ajenos}")
-    if sorted(set(censo["roles_creados"])) != sorted(esperado):
+    pares = set(schema.ROLE_USERS.items())
+    if set(censo["concesiones"]) != pares:
+        problemas.append(
+            f"concesiones rol->usuario: README {sorted(set(censo['concesiones']))} != "
+            f"autoridad {sorted(pares)}"
+        )
+    if set(censo["roles_creados"]) != set(esperado):
         problemas.append(f"roles creados en el README: {censo['roles_creados']}")
+    if set(censo["usuarios_creados"]) != set(schema.ROLE_USERS.values()):
+        problemas.append(f"usuarios creados en el README: {censo['usuarios_creados']}")
     if censo["no_admitidas"]:
-        problemas.append(f"sentencias no admitidas: {censo['no_admitidas']}")
+        problemas.append(f"sentencias de seguridad no admitidas: {censo['no_admitidas']}")
     return problemas
 
 
@@ -549,11 +605,15 @@ def _readme_valido() -> str:
     """Un apartado minimo y CORRECTO, para que los gemelos de abajo midan."""
     bloques = []
     for rol in schema.ROLE_PRIVILEGES:
+        usuario = schema.ROLE_USERS[rol]
         lineas = [f"CREATE ROLE {rol};"]
         lineas += [g + ";" for g in schema.role_grants(rol, rol, "neo4j")]
-        lineas += [f"GRANT ROLE {rol} TO usuario_{rol};"]
+        lineas += [f"CREATE USER {usuario} SET PASSWORD '<secreto>' "
+                   "SET PASSWORD CHANGE NOT REQUIRED;",
+                   f"GRANT ROLE {rol} TO {usuario};"]
         bloques.append("```cypher\n" + "\n".join(lineas) + "\n```\n")
-    return f"{INICIO_APARTADO}\n\n" + "\n".join(bloques) + f"\n{FIN_APARTADO}\n"
+    return (f"{INICIO_APARTADO}\n\nTexto con | una tabla | y `MATCH`.\n\n"
+            + "\n".join(bloques) + f"\n{FIN_APARTADO}\n")
 
 
 def test_el_comparador_acepta_el_apartado_correcto():
@@ -562,21 +622,68 @@ def test_el_comparador_acepta_el_apartado_correcto():
     )
 
 
-@pytest.mark.parametrize("inyeccion", [
-    "grant write on graph neo4j to s9k_observador;",
-    "GRANT ROLE editor TO s9k_worker_lector;",
-    "GRANT INDEX ON DATABASE neo4j TO s9k_esquema;",
-    "DENY MATCH {*} ON GRAPH neo4j NODES * TO s9k_escritor;",
-], ids=["minusculas", "grant-role-ajeno", "index-sin-management", "deny"])
-@pytest.mark.parametrize("donde", ["bloque-nuevo", "prosa"])
-def test_el_comparador_ve_cualquier_privilegio_colado(inyeccion, donde):
-    """O4: ni mayusculas, ni `GRANT ROLE`, ni el segundo bloque, ni la prosa."""
-    base = _readme_valido()
-    if donde == "bloque-nuevo":
-        extra = f"\n```cypher\n{inyeccion}\n```\n"
+INYECCIONES = {
+    "minusculas": "grant write on graph neo4j to s9k_observador;",
+    "grant-role-ajeno": "GRANT ROLE editor TO s9k_worker_lector;",
+    "index-sin-management": "GRANT INDEX ON DATABASE neo4j TO s9k_esquema;",
+    "deny": "DENY MATCH {*} ON GRAPH neo4j NODES * TO s9k_escritor;",
+    "copia-de-admin": "CREATE ROLE s9k_observador AS COPY OF admin;",
+    "escritura-a-la-lectora": "GRANT ROLE s9k_escritor TO s9k_worker_lector;",
+    "lista-con-espacio": "GRANT ROLE s9k_observador , admin TO s9k_worker_lector;",
+    "dos-en-una-linea": ("CREATE USER intruso SET PASSWORD '<secreto>' SET PASSWORD "
+                         "CHANGE NOT REQUIRED; GRANT ROLE admin TO intruso;"),
+    "alter-user": "ALTER USER s9k_worker_lector SET STATUS ACTIVE;",
+}
+
+
+def _inyectar(base: str, sentencia: str, donde: str) -> str:
+    if donde == "bloque-cypher":
+        extra = f"\n```cypher\n{sentencia}\n```\n"
+    elif donde == "bloque-tilde":
+        extra = f"\n~~~\n{sentencia}\n~~~\n"
+    elif donde == "indentado":
+        extra = f"\nEjemplo:\n\n    {sentencia}\n"
     else:
-        extra = f"\nTambien puede ejecutar `{inyeccion.rstrip(';')}` si hace falta.\n"
-    texto = base.replace(f"\n{FIN_APARTADO}", extra + f"\n{FIN_APARTADO}")
+        extra = f"\nTambien puede ejecutar `{sentencia.rstrip(';')}` si hace falta.\n"
+    return base.replace(f"\n{FIN_APARTADO}", extra + f"\n{FIN_APARTADO}")
+
+
+@pytest.mark.parametrize("caso", sorted(INYECCIONES))
+@pytest.mark.parametrize("donde", ["bloque-cypher", "bloque-tilde", "indentado", "prosa"])
+def test_el_comparador_ve_cualquier_sentencia_de_seguridad_colada(caso, donde):
+    """O4/N3: mayusculas, formas no admitidas, rol a usuario equivocado, listas,
+    varias sentencias por linea, y en cualquier forma de bloque o en la prosa."""
+    texto = _inyectar(_readme_valido(), INYECCIONES[caso], donde)
     assert _comparar_con_el_codigo(analizar_privilegios(texto)), (
-        f"COMPARADOR CIEGO: no ve {inyeccion!r} en {donde}"
+        f"COMPARADOR CIEGO: no ve {INYECCIONES[caso]!r} en {donde}"
+    )
+
+
+def test_la_autoridad_de_usuarios_no_cruza_roles():
+    """Cada rol a SU usuario, y ningun usuario con dos roles."""
+    usuarios = list(schema.ROLE_USERS.values())
+    assert len(set(usuarios)) == len(usuarios), f"un usuario recibe dos roles: {schema.ROLE_USERS}"
+    assert set(schema.ROLE_USERS) == set(schema.ROLE_PRIVILEGES), (
+        f"roles sin usuario o usuarios sin rol: {schema.ROLE_USERS}"
+    )
+
+
+# --- N5: la causa llega al log del visor -------------------------------------
+def test_el_vocabulario_de_causas_del_visor_es_el_de_la_autoridad():
+    """El visor filtra con un catalogo cerrado; tiene que ser EL del motor."""
+    import ast
+
+    ruta = REPO / "viewer" / "app" / "services" / "v3_apply.py"
+    fuente = ruta.read_text(encoding="utf-8")
+
+    valores = {}
+    for nodo in ast.parse(fuente).body:
+        if isinstance(nodo, ast.Assign) and isinstance(nodo.targets[0], ast.Name):
+            if nodo.targets[0].id in ("_CAUSAS_ERROR_CODE", "_CAUSAS_OPERACION"):
+                valores[nodo.targets[0].id] = ast.literal_eval(nodo.value)
+    assert valores.get("_CAUSAS_ERROR_CODE") == (schema.SCHEMA_PRIVILEGE_MISSING,), (
+        f"el visor filtra causas con otro error_code: {valores}"
+    )
+    assert set(valores.get("_CAUSAS_OPERACION", ())) == set(schema.PRIVILEGIO_HABITUAL), (
+        f"el visor filtra causas con otras operaciones: {valores}"
     )
