@@ -108,7 +108,10 @@ MUTACIONES = [
     Mutacion("H13: el sujeto que ya existe pierde su control optimista si el objeto es nuevo",
              PLAN, "    if sujeto_nuevo:\n        # El sujeto lo crea este plan",
              "    if sujeto_nuevo or objeto_nuevo:\n        # El sujeto lo crea este plan",
-             (TEST,), ("RC2-05 CONTROL OPTIMISTA:",)),
+             # Lo caza ANTES el validador del contrato congelado (un PROJECT_RELATION sobre algo
+             # existente sin version/hash esperados no sella): es la misma causa, dicha por una
+             # barrera mas profunda, y se acepta su mensaje ademas del prefijo propio.
+             (TEST,), ("RC2-05 CONTROL OPTIMISTA:", "modifica algo existente sin expected_version")),
     Mutacion("H13: el plan sin altas deja de ser identico (estado esperado siempre WOULD_CREATE)",
              PLAN, '"WOULD_CREATE" if (sujeto_nuevo or objeto_nuevo) else "WOULD_UPDATE"',
              '"WOULD_CREATE"',
