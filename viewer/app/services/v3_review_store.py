@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS sealed_plans (
   apply_notes_json TEXT,
   provenance_json TEXT,
   altas_omitidas_json TEXT,
+  projections_omitted_json TEXT,
   UNIQUE (workspace, job_id, revision)
 );
 CREATE TABLE IF NOT EXISTS entity_altas (
@@ -214,6 +215,11 @@ class SQLiteReviewStore:
         # llegaban al plan y el acuse no decia una palabra de las otras
         # cuatro. Eso es falsa confirmacion, no una omision menor.
         ("sealed_plans", "altas_omitidas_json", "TEXT"),
+        # RC2-05 (H7). LAS RELACIONES APROBADAS QUE EL PLAN NO PROYECTA, con su
+        # codigo. Se persiste con el plan por la misma razon que las altas
+        # omitidas: antes solo iba al log y al acuse del sellado, y un plan
+        # `applied` no decia que le faltaba una arista que el operador aprobo.
+        ("sealed_plans", "projections_omitted_json", "TEXT"),
     )
 
     def _migrar(self, connection: sqlite3.Connection) -> None:
@@ -565,6 +571,7 @@ class SQLiteReviewStore:
         provenance_json: str | None = None,
         expected_alta_ids: list | None = None,
         altas_omitidas_json: str | None = None,
+        projections_omitted_json: str | None = None,
     ) -> dict:
         """Sella un plan en la MISMA transacción que comprueba las decisiones.
 
@@ -624,13 +631,15 @@ class SQLiteReviewStore:
                 """INSERT INTO sealed_plans
                    (plan_id, workspace, job_id, revision, state, plan_json,
                     plan_hash, decision_ids_json, proposal_ids_json, sealed_at,
-                    provenance_json, altas_omitidas_json)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    provenance_json, altas_omitidas_json,
+                    projections_omitted_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     plan_id, workspace, job_id, revision, self.ESTADO_SELLADO,
                     plan_json, plan_hash, canonical(sorted(set(decision_ids))),
                     canonical(sorted(set(proposal_ids))), sealed_at,
                     provenance_json, altas_omitidas_json,
+                    projections_omitted_json,
                 ),
             )
             self._audit(connection, workspace, {

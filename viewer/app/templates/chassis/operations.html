@@ -359,6 +359,26 @@
           sacan de la rama y se guardan por PRESENCIA del aviso, que es la
           condición real de la que hablan.
         #}
+        {#
+          RC2-05 (H7). LAS RELACIONES APROBADAS QUE EL PLAN NO PROYECTA, dichas
+          junto al desenlace y no solo en el acuse del sellado. Se leen del
+          plan persistido: una fila anterior a este corte no trae nada y no se
+          afirma nada.
+        #}
+        {% if plan.estado in ('sealed', 'applied', 'partial') and plan.relaciones_no_proyectadas %}
+          <p data-plan-aviso="RELACIONES_NO_PROYECTADAS">
+            {{ plan.relaciones_no_proyectadas | length }}
+            {{ 'relación aprobada' if plan.relaciones_no_proyectadas | length == 1 else 'relaciones aprobadas' }}
+            no {{ 'está' if plan.relaciones_no_proyectadas | length == 1 else 'están' }}
+            en lo preparado, y por eso no se
+            {{ 'añade' if plan.relaciones_no_proyectadas | length == 1 else 'añaden' }}:
+          </p>
+          <ul>
+            {% for r in plan.relaciones_no_proyectadas %}
+              <li data-relacion-omitida="{{ r.code | e }}">{{ r.motivo }}</li>
+            {% endfor %}
+          </ul>
+        {% endif %}
         {% if plan.estado in ('applied', 'partial') %}
           {% if 'APPLY_PROVENANCE_NOT_PERSISTED' in plan.avisos %}
             <p data-plan-aviso="APPLY_PROVENANCE_NOT_PERSISTED">

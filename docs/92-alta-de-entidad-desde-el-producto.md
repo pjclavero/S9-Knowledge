@@ -176,15 +176,28 @@ tiene ancla, así que `_proyeccion` omitía la arista con `PROJECTION_NO_ANCHOR`
   `_altas_aprobadas`). Dos entidades con el mismo nombre no se confunden.
 - **Ancla.** Un extremo creado por el plan no tiene versión previa: la arista
   va con `expected_state=WOULD_CREATE` y, si el **sujeto** es nuevo, sin
-  `expected_version`/`expected_hash`. El executor reconfirma sobre el plan
-  *firmado* que el plan trae ese `CREATE_ENTITY` y que el nodo es visible en
-  la transacción y en el ámbito del plan. Un sujeto que ya existe conserva su
-  control optimista (versión y hash copiados de su ancla observada).
-- **Cada fallo, dicho con su código.** Falta ancla: `PROJECTION_NO_ANCHOR`. Un
-  extremo nuevo cuya alta no entra (no aprobada, o `ALTA_*` del plan):
-  `PROJECTION_ALTA_NOT_IN_PLAN`. Hecho negado: `PROJECTION_NEGATED_FACT`. En
-  todos la afirmación entra; sólo falta la arista, y el sellado lo acusa como
-  `PLAN_SEALED_SIN_PROYECCION`.
+  `expected_version`/`expected_hash`. El executor comprueba, sobre el plan
+  *firmado*, que el plan trae el `CREATE_ENTITY` de ese sujeto **y que esta
+  misma ejecución lo ha creado** (no un no-op por clave de idempotencia de un
+  apply anterior: eso aborta con `EXEC_ANCHOR_NOT_CREATED_HERE`), y que el nodo
+  es visible en la transacción y en el ámbito del plan. Un sujeto que ya
+  existe conserva su control optimista (versión y hash copiados de su ancla
+  observada).
+- **Los cinco códigos de omisión** (`PROJECTION_CODES`), todos con la
+  afirmación dentro del plan y la arista fuera:
+  `PROJECTION_NO_ANCHOR` (falta ancla de algún extremo y su alta no está
+  declarada por la corrida), `PROJECTION_ALTA_NOT_IN_PLAN` (extremo nuevo cuya
+  alta no entra: no aprobada, o `ALTA_*` del plan), `PROJECTION_ANCHOR_NOT_OBSERVED`
+  (estado leído de un catálogo en fichero, no del grafo),
+  `PROJECTION_ENTITY_NOT_IN_GRAPH` (ancla `pending_creation` sin alta en el
+  plan) y `PROJECTION_NEGATED_FACT` (hecho negado).
+- **Dónde se dice.** El sellado acusa `PLAN_SEALED_SIN_PROYECCION` o, si *todas*
+  las omitidas lo son por `PROJECTION_ALTA_NOT_IN_PLAN`,
+  `PLAN_SEALED_SIN_PROYECCION_ALTA` (que manda a la pantalla de entidades
+  nuevas). La omisión se **persiste con el plan** (`projections_omitted_json`),
+  la pantalla del plan la lista con su causa y el APPLY responde
+  `PLAN_APPLIED_SIN_PROYECCION` (nota `APPLY_RELATIONS_NOT_PROJECTED`): un plan
+  que no proyecta una relación aprobada no es «aplicado entero».
 - **Fallo durante el apply.** Todo ocurre en una transacción: si falla tras
   crear los nodos y antes de la arista, se revierte todo (`EXEC_DRIVER_FAILURE`,
   resultado `ABORTED`); no hay éxito parcial. Reintentar converge: las marcas de
@@ -193,6 +206,30 @@ tiene ancla, así que `_proyeccion` omitía la arista con `PROJECTION_NO_ANCHOR`
 - **Sin cambios para lo que ya funcionaba.** Un plan sin altas aprobadas (o con
   altas que no anclan ninguna arista) conserva operaciones, orden y `plan_hash`.
   `plan_id` no depende de las operaciones.
+
+**Límites residuales, declarados (medidos con test de caracterización).**
+
+- **H4 · misma alta en dos corridas.** El `entity_id` de un alta se deriva de
+  `(workspace, superficie, tipo)`, así que dos corridas del mismo workspace
+  pueden declarar la misma entidad. Si se ingieren A y B antes de aplicar nada
+  y se aplica A, aprobar el alta en B aborta el plan entero con
+  `EXEC_TARGET_ALREADY_EXISTS` (no escribe nada) y no aprobarla deja
+  `PROJECTION_ALTA_NOT_IN_PLAN`: las relaciones de B no se proyectan. Sin
+  corregir aquí.
+- **H5 · clave del alta inestable.** La clave de idempotencia del
+  `CREATE_ENTITY` incluye la `decision_id` de la primera decisión (por orden)
+  que menciona la entidad. Aprobar después otra propuesta que ordena antes y
+  volver a sellar cambia la clave: el alta de un plan ya aplicado deja de ser
+  un no-op y aborta con `EXEC_TARGET_ALREADY_EXISTS`. Sin corregir aquí.
+- **H10 · partida.** Un plan de revisión con `partida_id` no es aplicable hoy
+  (`EXEC_REVELACION_NO_DECLARADA`: el plan no declara `known_from_session`).
+  Es anterior a este cambio y sigue igual.
+- **Orden por nombre.** Las altas van por delante de la arista por una
+  partición explícita sólo cuando hay una arista anclada en el plan; no se
+  reordena ningún plan que no la tenga (su `plan_hash` no se mueve).
+- **El doble del writer no es Neo4j.** La visibilidad por ámbito de partida la
+  decide el propio doble; lo que depende de Cypher real lo miden los casos
+  gateados por `S9K_WRITER_NEO4J_REAL` que ejecuta la CI.
 
 **Alternativas descartadas.** (1) Resolver las referencias en APPLY, tras crear
 los nodos: obliga a que el plan firmado no declare la arista y el executor la

@@ -93,6 +93,58 @@ MOTIVOS_DE_ALTA_OMITIDA = {
 }
 
 
+#: RC2-05 (H7). Frase de cada codigo por el que un plan sellado NO proyecta una
+#: relacion que el operador aprobo. Cerrado: lo que no este aqui se dice como
+#: «motivo no interpretable», nunca se descarta.
+MOTIVOS_DE_PROYECCION_OMITIDA = {
+    "PROJECTION_ALTA_NOT_IN_PLAN": (
+        "uno de sus extremos es una entidad nueva cuya alta no entra en el plan"
+    ),
+    "PROJECTION_NO_ANCHOR": (
+        "no se pudo comprobar contra el conocimiento existente a que apunta "
+        "alguno de sus extremos"
+    ),
+    "PROJECTION_ANCHOR_NOT_OBSERVED": (
+        "el estado de sus extremos no se leyo del conocimiento existente"
+    ),
+    "PROJECTION_ENTITY_NOT_IN_GRAPH": (
+        "alguno de sus extremos no existe todavia en el conocimiento"
+    ),
+    "PROJECTION_NEGATED_FACT": "el hecho esta negado en el texto",
+}
+
+
+def motivo_de_proyeccion_omitida(codigo: str) -> str:
+    return MOTIVOS_DE_PROYECCION_OMITIDA.get(
+        str(codigo or ""),
+        "este despliegue no sabe interpretar el motivo que quedo registrado",
+    )
+
+
+def _proyecciones_omitidas_de(fila) -> tuple:
+    """`({code, motivo}, ...)` de la fila de un plan, o `()` si no consta.
+
+    Una fila anterior a este corte (sin columna, o a NULL) es AUSENCIA DE
+    CONSTANCIA y sale `()`: no se afirma ni que falten relaciones ni que no.
+    """
+    try:
+        crudo = fila["projections_omitted_json"]
+    except (KeyError, IndexError):
+        return ()
+    if not crudo:
+        return ()
+    try:
+        entradas = json.loads(crudo)
+    except (TypeError, ValueError):  # pragma: no cover - fila corrupta
+        return ()
+    salida = []
+    for entrada in entradas if isinstance(entradas, list) else ():
+        if isinstance(entrada, dict) and entrada.get("code"):
+            codigo = str(entrada["code"])
+            salida.append({"code": codigo, "motivo": motivo_de_proyeccion_omitida(codigo)})
+    return tuple(salida)
+
+
 def motivo_de_omision(codigo: str) -> str:
     """La frase del motivo, o la DECLARACION de que no se sabe traducirlo."""
     conocido = MOTIVOS_DE_ALTA_OMITIDA.get(str(codigo or ""))
@@ -276,7 +328,7 @@ class EstadoDelPlan:
     __slots__ = (
         "estado", "aprobadas", "pendientes", "en_el_plan", "excluidas",
         "afirmaciones_escritas", "habilitado", "avisos", "apply_id",
-        "causa_superseded",
+        "causa_superseded", "relaciones_no_proyectadas",
     )
 
     def __init__(
@@ -292,7 +344,12 @@ class EstadoDelPlan:
         avisos: tuple = (),
         apply_id: Optional[str] = None,
         causa_superseded: Optional[str] = None,
+        relaciones_no_proyectadas: tuple = (),
     ):
+        #: RC2-05 (H7). Relaciones aprobadas que el plan sellado NO proyecta,
+        #: con su codigo y su frase. `()` es AUSENCIA de constancia o de
+        #: omision, no una afirmacion de que esten todas.
+        self.relaciones_no_proyectadas = relaciones_no_proyectadas
         #: POR QUE quedo `superseded`, cuando el dato lo distingue. Es un
         #: CODIGO del catalogo (`PLAN_SUPERSEDED` o
         #: `PLAN_SUPERSEDED_TRAS_APPLY_FALLIDO`), nunca una frase, y vale
@@ -344,6 +401,7 @@ class EstadoDelPlan:
             "avisos": list(self.avisos),
             "apply_id": self.apply_id,
             "causa_superseded": self.causa_superseded,
+            "relaciones_no_proyectadas": [dict(r) for r in self.relaciones_no_proyectadas],
         }
 
 
@@ -823,6 +881,10 @@ class ReviewApplyService:
                 causa_de_superseded(ultimo)
                 if estado == self.store.ESTADO_SUPERSEDIDO else None
             ),
+            relaciones_no_proyectadas=(
+                _proyecciones_omitidas_de(ultimo)
+                if estado in ("sealed", "applied", "partial") else ()
+            ),
         )
 
     def _habilitado(self, workspace: str) -> bool:
@@ -920,6 +982,14 @@ class ReviewApplyService:
                                ensure_ascii=False, sort_keys=True,
                                separators=(",", ":"))
                     if construido.altas_omitted else None
+                ),
+                # RC2-05 (H7): las relaciones aprobadas que el plan no
+                # proyecta, JUNTO al plan, para que el APPLY pueda decirlo.
+                projections_omitted_json=(
+                    json.dumps([o.to_dict() for o in construido.projections_omitted],
+                               ensure_ascii=False, sort_keys=True,
+                               separators=(",", ":"))
+                    if construido.projections_omitted else None
                 ),
             )
         except SealConflict as exc:
@@ -1152,6 +1222,13 @@ class ReviewApplyService:
         # REAL —recuento del writer y sus códigos incluidos— antes de contestar
         # nada al operador.
         notas = [n["code"] for n in salida.notes]
+        # RC2-05 (H7). Lo que el operador aprobo y el plan NO proyecta, leido
+        # del plan sellado que se acaba de aplicar. Un APPLY que escribe todo
+        # lo que el plan declaraba pero el plan dejaba fuera una arista
+        # aprobada NO es «aplicado entero»: se dice, con su codigo.
+        sin_proyectar = _proyecciones_omitidas_de(tomado["plan"])
+        if sin_proyectar:
+            notas.append("APPLY_RELATIONS_NOT_PROJECTED")
         # COMPLETO = se OBSERVO todo lo declarado. Sin informe no se afirma que
         # si: no haber podido mirar no es haber visto. `AUSENCIA != CERO`.
         completo = bool(informe is not None and informe.complete)
@@ -1192,6 +1269,7 @@ class ReviewApplyService:
             "afirmaciones_escritas": escritas,
             "sin_cambios": noop,
             "notas": notas,
+            "relaciones_no_proyectadas": sin_proyectar,
         }
 
     def _driver_factory(self):

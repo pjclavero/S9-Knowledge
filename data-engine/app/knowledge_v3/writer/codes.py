@@ -121,6 +121,12 @@ EXEC_TARGET_ALREADY_EXISTS = "EXEC_TARGET_ALREADY_EXISTS"
 #: admision: aborta el plan entero, nunca una aplicacion parcial.
 EXEC_SCOPE_MISMATCH = "EXEC_SCOPE_MISMATCH"
 
+#: RC2-05 (H3). Una arista anclada al `CREATE_ENTITY` del plan (sin version
+#: esperada) cuyo alta NO se ejecuto en este apply porque ya estaba aplicada
+#: (no-op por clave de idempotencia): el nodo pudo cambiar y no hay estado
+#: esperado contra el que comprobarlo. Aborta el plan entero.
+EXEC_ANCHOR_NOT_CREATED_HERE = "EXEC_ANCHOR_NOT_CREATED_HERE"
+
 #: T2 -- contenido de partida sin sesion de revelacion declarada, o con una
 #: invalida. Tiene codigo propio porque salir como EXEC_DRIVER_FAILURE es un
 #: diagnostico enganoso: no ha fallado el driver, ha faltado una declaracion.
@@ -181,6 +187,7 @@ EXECUTION_CODES = (
     EXEC_TARGET_MISSING,
     EXEC_TARGET_ALREADY_EXISTS,
     EXEC_SCOPE_MISMATCH,
+    EXEC_ANCHOR_NOT_CREATED_HERE,
     EXEC_SCHEMA_CONSTRAINTS_MISSING,
     EXEC_UNSUPPORTED_OPERATION,
     EXEC_UNSUPPORTED_PAYLOAD,

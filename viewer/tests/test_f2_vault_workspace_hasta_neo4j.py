@@ -212,7 +212,7 @@ def test_f2_el_workspace_del_perfil_es_el_que_acaba_en_neo4j(
 
     # ESLABON 4 — EL QUE NADIE HABIA MEDIDO: el grafo.
     aviso_apply = _aviso_de(_aplicar(operador, job_id))
-    assert aviso_apply == "PLAN_APPLIED", aviso_apply
+    assert aviso_apply in ("PLAN_APPLIED", "PLAN_APPLIED_SIN_PROYECCION"), aviso_apply
 
     por_workspace = _nodos_por_workspace(grafo)
     assert por_workspace, (

@@ -49,6 +49,13 @@ CONTROL_NULO = Mutacion(
     "# El sujeto lo crea este plan (comentario tocado por el calibrador).",
     (TEST,), None)
 
+CONTROL_NULO_EXECUTOR = Mutacion(
+    "CONTROL NULO (executor.py): tocar un comentario no cambia nada",
+    EXECUTOR,
+    "# Las entidades que ESTA ejecucion ha creado hasta aqui: es lo",
+    "# Las entidades que ESTA ejecucion ha creado hasta aqui (comentario tocado): es lo",
+    (TEST,), None)
+
 _ABORTO_VIEJO = (
     "            outcome = execute_plan(driver, view, exec_ctx)\n"
     "        except WriterError as exc:\n"
@@ -87,6 +94,25 @@ MUTACIONES = [
              PLAN, "        declarada = declaradas.get(entity_id)",
              "        declarada = declaradas.get(entity_id) or {}",
              (TEST,), ("RC2-05 AMBITO:",)),
+    Mutacion("H3: un alta que salio no-op vuelve a anclar una arista nueva sin control optimista",
+             EXECUTOR, "            if target not in creadas_aqui:", "            if False:",
+             (TEST,), ("RC2-05 ANCLA NO CREADA AQUI:",)),
+    Mutacion("H13: un extremo nuevo cuya alta no entra vuelve a decirse `sin ancla`",
+             PLAN, "        if any(a is None and e in declaradas for e, a in existentes):",
+             "        if False:",
+             (TEST,), ("RC2-05 CODIGO DISTINCION:",)),
+    Mutacion("H13: la falta de ancla se dice siempre como alta que no entra",
+             PLAN, "        if any(a is None and e in declaradas for e, a in existentes):",
+             "        if any(a is None for e, a in existentes):",
+             (TEST,), ("RC2-05 CODIGO DISTINCION:",)),
+    Mutacion("H13: el sujeto que ya existe pierde su control optimista si el objeto es nuevo",
+             PLAN, "    if sujeto_nuevo:\n        # El sujeto lo crea este plan",
+             "    if sujeto_nuevo or objeto_nuevo:\n        # El sujeto lo crea este plan",
+             (TEST,), ("RC2-05 CONTROL OPTIMISTA:",)),
+    Mutacion("H13: el plan sin altas deja de ser identico (estado esperado siempre WOULD_CREATE)",
+             PLAN, '"WOULD_CREATE" if (sujeto_nuevo or objeto_nuevo) else "WOULD_UPDATE"',
+             '"WOULD_CREATE"',
+             (TEST,), ("RC2-05 PLAN MOVIDO:",)),
     Mutacion("la arista deja de ir por detras de su alta",
              PLAN, "    if ancladas_en_plan:", "    if False:",
              (TEST,), ("RC2-05 ORDEN:",)),
@@ -132,11 +158,13 @@ def main() -> int:
     if not _limpio():
         print("ARBOL SUCIO: commitea antes (las mutaciones se revierten con git checkout --).")
         return 2
-    rc, salida = _con_mutacion(CONTROL_NULO)
-    if rc != 0:
-        print("CONTROL NULO ROJO: el instrumento no sirve.\n" + salida[-2000:])
-        return 2
-    print("control nulo verde")
+    for control in (CONTROL_NULO, CONTROL_NULO_EXECUTOR):
+        rc, salida = _con_mutacion(control)
+        if rc != 0:
+            print("CONTROL NULO ROJO (%s): el instrumento no sirve.\n%s" % (
+                control.fichero, salida[-2000:]))
+            return 2
+        print("control nulo verde: %s" % control.fichero)
     fallos = 0
     for m in MUTACIONES:
         rc, salida = _con_mutacion(m)

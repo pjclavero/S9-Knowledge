@@ -437,6 +437,20 @@ ACUSES_DE_EXITO = {
         "administra el servicio antes de continuar; el detalle queda "
         "registrado en el servidor."
     ),
+    # RC2-05 (H14). LA CAUSA, cuando TODAS las relaciones que faltan faltan por
+    # lo mismo y esa causa tiene remedio en manos de quien revisa: el extremo
+    # es una entidad nueva cuya alta no entra en el plan. No se afirma que
+    # «falte aprobarla»: puede estar aprobada y el plan dejarla fuera (su
+    # motivo sale en la pantalla de entidades nuevas), asi que se dice lo que
+    # se sabe y adonde mirar.
+    "PLAN_SEALED_SIN_PROYECCION_ALTA": (
+        "Lo aprobado de esta ingesta ya está preparado, PERO alguna de las "
+        "relaciones que aprobaste no se va a añadir: enlaza con una entidad "
+        "nueva cuyo alta no entra en lo preparado. Mira la pantalla de "
+        "entidades nuevas de esta ingesta: si esa entidad aún no tiene tu "
+        "visto bueno, dáselo y vuelve a preparar lo aprobado; si ya lo "
+        "tiene, ahí se dice por qué no entró. Lo demás sí se añadirá."
+    ),
     # EL SELLADO QUE DEJA FUERA UNA ENTIDAD QUE EL OPERADOR APROBO.
     #
     # Medido en vivo por el revisor: seis altas aprobadas, dos en el plan, y el
@@ -464,6 +478,13 @@ ACUSES_DE_EXITO = {
     ),
     "PLAN_APPLIED": (
         "Lo aprobado ya forma parte del conocimiento."
+    ),
+    # RC2-05 (H7). El APPLY que escribio lo que el plan declaraba, pero el plan
+    # NO proyectaba alguna relacion aprobada: no es «aplicado entero».
+    "PLAN_APPLIED_SIN_PROYECCION": (
+        "Lo aprobado ya forma parte del conocimiento, PERO alguna de las "
+        "relaciones que aprobaste no se ha añadido porque no estaba en lo "
+        "preparado. El detalle de cada una está en esta pantalla."
     ),
     # LAS DOS DEL ALTA. Son dos frases y no una porque describen dos cosas
     # distintas: una decision NUEVA, que invalida lo que hubiera preparado, y
@@ -1359,7 +1380,12 @@ def sellar_plan(
         elif faltan_altas:
             aviso = "PLAN_SEALED_SIN_ALTAS"
         elif faltan_aristas:
-            aviso = "PLAN_SEALED_SIN_PROYECCION"
+            codigos = {r.get("code") for r in salida.get("sin_proyeccion") or ()}
+            aviso = (
+                "PLAN_SEALED_SIN_PROYECCION_ALTA"
+                if codigos == {"PROJECTION_ALTA_NOT_IN_PLAN"}
+                else "PLAN_SEALED_SIN_PROYECCION"
+            )
         else:
             aviso = "PLAN_SEALED"
         return {"aviso": aviso, **salida}
@@ -1386,7 +1412,11 @@ def aplicar_plan(
             workspace=workspace, job_id=job_id,
             operator_id=f"panel:{quien}" if quien else "panel:anonimo",
         )
-        return {"aviso": "PLAN_APPLIED", **salida}
+        aviso = (
+            "PLAN_APPLIED_SIN_PROYECCION"
+            if salida.get("relaciones_no_proyectadas") else "PLAN_APPLIED"
+        )
+        return {"aviso": aviso, **salida}
 
     return _accion(request, user, CAPACIDAD_APLICACION, trabajo, csrf_token, scope,
                    _ejecutar)

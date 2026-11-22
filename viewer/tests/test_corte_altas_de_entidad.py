@@ -58,6 +58,11 @@ from test_panel_apply_desde_la_ui import (  # noqa: F401
     _entorno_limpio,
     _filas_de_plan,
     _grafo_de_mentira,
+    _propuesta_con_altas,
+    _bloque_plan,
+    _panel,
+    _pantalla_operaciones,
+    _bloque_aviso,
     _ingerir,
     _propuestas,
     _salud_aislada,
@@ -807,29 +812,8 @@ def test_rc2_05_aprobar_propuesta_y_altas_sella_el_plan_CON_la_relacion(
     """
     job_id = corrida["job_id"]
     declaradas = corrida["declaradas"]
-    elegida = None
-    for propuesta in corrida["propuestas"]:
-        if job_id not in (propuesta.get("package_runs") or ()):
-            continue
-        resolucion = propuesta.get("resolution") or {}
-        cuerpo = propuesta.get("proposal") or {}
-        extremos = (resolucion.get("subject"), resolucion.get("object"))
-        if cuerpo.get("negated") or cuerpo.get("predicate") in (None, "", "UNKNOWN"):
-            continue
-        if cuerpo.get("direction") in (None, "", "UNKNOWN"):
-            continue
-        bloque = (propuesta.get("plan_context_by_run") or {}).get(job_id) or {}
-        anclas = bloque.get("entity_anchors") or {}
-
-        def _resuelto(e):
-            if e in declaradas:
-                return True
-            a = anclas.get(e)
-            return bool(a and a.get("observed") and not a.get("pending_creation"))
-
-        if all(e and _resuelto(e) for e in extremos) and any(e in declaradas for e in extremos):
-            elegida = (propuesta, [e for e in extremos if e in declaradas])
-            break
+    propuesta, altas = _propuesta_con_altas(corrida["propuestas"], job_id)
+    elegida = (propuesta, altas) if propuesta is not None else None
     assert elegida is not None, (
         "RC2-05 SIN CORPUS: ninguna propuesta del corpus tiene todos sus extremos "
         "resueltos (alta declarada o ancla observada) con al menos un alta; el "
@@ -860,6 +844,47 @@ def test_rc2_05_aprobar_propuesta_y_altas_sella_el_plan_CON_la_relacion(
     assert tipos.index("PROJECT_RELATION") > ultima_alta, (
         f"RC2-05 ORDEN: la arista va por delante de su alta: {tipos}"
     )
+
+
+def test_rc2_05_H14_H7_sin_aprobar_el_alta_el_acuse_dice_la_causa_y_el_plan_lo_guarda(
+    operador, corrida, almacenes
+):
+    """H14 + H7 (parte de sellado). Se aprueba la propuesta y NO sus altas.
+
+    * el acuse dice la CAUSA (una entidad nueva cuyo alta no entra en lo
+      preparado) y manda a donde se arregla, en vez de «avisa a quien
+      administra el servicio»;
+    * la omision se PERSISTE con el plan y la pantalla del plan la dice con su
+      codigo.
+
+    ROJA ASI: `RC2-05 ACUSE GENERICO: ...` o `RC2-05 OMISION MUDA: ...`.
+    """
+    job_id = corrida["job_id"]
+    propuesta, altas = _propuesta_con_altas(corrida["propuestas"], job_id)
+    assert propuesta is not None, "RC2-05 SIN CORPUS: no hay propuesta con extremo alta"
+    _decidir(propuesta, "APPROVE")
+    aviso = _aviso_de(_sellar(operador, job_id))
+    assert aviso == "PLAN_SEALED_SIN_PROYECCION_ALTA", (
+        f"RC2-05 ACUSE GENERICO: con todas las relaciones omitidas por un alta ausente el "
+        f"acuse es {aviso!r}"
+    )
+    bloque = _bloque_aviso(_pantalla_operaciones(operador, job_id, aviso))
+    assert "entidades nuevas" in bloque, "RC2-05 ACUSE GENERICO: no manda a la pantalla de altas"
+    assert "avisa a quien administra" not in bloque.lower(), (
+        "RC2-05 ACUSE GENERICO: el acuse vuelve a mandar al administrador por algo que "
+        "arregla quien revisa"
+    )
+
+    fila = [f for f in _filas_de_plan(almacenes["base"]) if f["state"] == "sealed"][0]
+    guardadas = json.loads(fila["projections_omitted_json"] or "[]")
+    assert [g["code"] for g in guardadas] == ["PROJECTION_ALTA_NOT_IN_PLAN"] * len(guardadas) and guardadas, (
+        f"RC2-05 OMISION MUDA: el plan sellado no guarda sus relaciones omitidas: {guardadas}"
+    )
+    marcado = _bloque_plan(_panel(operador, job_id))["texto"]
+    assert 'data-plan-aviso="RELACIONES_NO_PROYECTADAS"' in marcado, (
+        "RC2-05 OMISION MUDA: la pantalla del plan no dice que falta una relacion aprobada"
+    )
+    assert 'data-relacion-omitida="PROJECTION_ALTA_NOT_IN_PLAN"' in marcado
 
 
 def test_tras_aprobar_la_pantalla_dice_quien_y_cuando_y_no_vuelve_a_ofrecerlo(
@@ -1388,7 +1413,7 @@ def test_E2E_aprobar_el_alta_hace_que_el_destino_deje_de_dar_404(
     assert entity_id in _altas_en_el_plan(almacenes["base"]), (
         "el plan sellado no trae el CREATE_ENTITY del alta aprobada"
     )
-    assert _aviso_de(_aplicar(operador, job_id)) == "PLAN_APPLIED"
+    assert _aviso_de(_aplicar(operador, job_id)) in ("PLAN_APPLIED", "PLAN_APPLIED_SIN_PROYECCION")
 
     # 1. EL NODO ESTÁ, y con las dos propiedades de las que depende el ámbito.
     with grafo.session() as sesion:

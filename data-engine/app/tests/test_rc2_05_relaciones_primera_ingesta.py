@@ -94,13 +94,14 @@ def _ancla(version: int = 7, hash_: str = "cd") -> dict:
     }
 
 
-def _propuesta(n: int, contexto: dict, sujeto: str, objeto: str) -> dict:
+def _propuesta(n: int, contexto: dict, sujeto: str, objeto: str,
+               predicado: str = "LEADS") -> dict:
     pid = f"review:rc205-{n}"
     decision = {
         "decision_id": f"dec-rc205-{n}",
         "claim_id": f"claim:rc205:{n}",
         "decision": "REVIEW",
-        "predicate": "LEADS",
+        "predicate": predicado,
         "direction": "SUBJECT_TO_OBJECT",
         "epistemic_status": "ASSERTED",
         "confidence": 0.9,
@@ -118,7 +119,7 @@ def _propuesta(n: int, contexto: dict, sujeto: str, objeto: str) -> dict:
         "proposal": {
             "subject": sujeto,
             "object": objeto,
-            "predicate": "LEADS",
+            "predicate": predicado,
             "direction": "SUBJECT_TO_OBJECT",
             "negated": False,
         },
@@ -148,6 +149,10 @@ def _sellar(propuestas, altas_aprobadas=(), *, tipos: dict | None = None):
         now=AHORA,
         approved_entities=entidades,
     )
+
+
+def _ops_de(plan: dict, tipo: str) -> list:
+    return [o for o in plan["mutation_operations"] if o["operation_type"] == tipo]
 
 
 def _ops(build, tipo: str) -> list:
@@ -183,6 +188,16 @@ class TxVivo(W.FakeTx):
         self._aristas: list = []
 
     def run(self, cypher: str, params: dict):
+        if "CREATE (a)-[r:" in cypher and not (
+            ("entity", params["subject"]) in self.driver.nodes
+            and ("entity", params["object"]) in self.driver.nodes
+        ):
+            # COMO EL SERVIDOR REAL: el MATCH de los dos extremos no encuentra
+            # nada, la consulta no devuelve fila y el writer aborta con
+            # `EXEC_TARGET_MISSING`. El doble base da por existente todo nodo
+            # que nadie registro, y eso deja pasar una arista sin su alta.
+            self.driver.queries.append((cypher, params))
+            return W.FakeResult(None)
         if self.driver.fallo_en_arista and "CREATE (a)-[r:" in cypher:
             self.driver.queries.append((cypher, params))
             raise RuntimeError("el driver se cayo (simulado) al crear la arista")
@@ -322,8 +337,13 @@ def test_b_una_existente_y_una_nueva_se_proyectan(existente_es_sujeto):
     proyeccion = _ops(build, "PROJECT_RELATION")[0]
     if existente_es_sujeto:
         # El sujeto YA existe: su estado previo se COPIA del ancla observada.
-        assert proyeccion["expected_version"] == 7
-        assert proyeccion["expected_hash"] == _hash("cd")
+        assert proyeccion["expected_version"] == 7, (
+            "RC2-05 CONTROL OPTIMISTA: el sujeto que YA existe perdio la version "
+            f"esperada al anclar el extremo nuevo: {proyeccion['expected_version']}"
+        )
+        assert proyeccion["expected_hash"] == _hash("cd"), (
+            "RC2-05 CONTROL OPTIMISTA: el sujeto que YA existe perdio el hash esperado"
+        )
     else:
         assert proyeccion["expected_version"] is None
     assert proyeccion["expected_state"] == "WOULD_CREATE"
@@ -351,7 +371,7 @@ def test_c_sin_aprobar_el_alta_la_relacion_no_se_proyecta_y_se_dice():
         "alta nadie aprobo"
     )
     assert _codigos(build) == ["PROJECTION_ALTA_NOT_IN_PLAN"], (
-        f"RC2-05 SIN APROBACION: la omision no dice por que: {_codigos(build)}"
+        f"RC2-05 CODIGO DISTINCION: la omision no dice por que: {_codigos(build)}"
     )
     assert {o["target_entity_id"] for o in _ops(build, "CREATE_ENTITY")} == {ILARIA}
     # La afirmacion SI entra: omitir la arista no es excluir la propuesta.
@@ -510,6 +530,10 @@ def _plan_sin_altas():
 
 def test_g_sin_altas_el_plan_es_identico_al_de_antes():
     build = _plan_sin_altas()
+    assert build.plan_doc["plan_hash"]["value"] == HASH_PLAN_SIN_ALTAS, (
+        "RC2-05 PLAN MOVIDO: el plan sin altas ya no es el de antes de la correccion: "
+        f"{build.plan_doc['plan_hash']['value']}"
+    )
     proyeccion = _ops(build, "PROJECT_RELATION")
     assert len(proyeccion) == 1 and _ops(build, "CREATE_ENTITY") == []
     assert proyeccion[0]["expected_state"] == "WOULD_UPDATE"
@@ -517,10 +541,6 @@ def test_g_sin_altas_el_plan_es_identico_al_de_antes():
     assert proyeccion[0]["expected_hash"] == _hash("cd")
     orden = [o["operation_id"] for o in build.plan_doc["mutation_operations"]]
     assert orden == sorted(orden)
-    assert build.plan_doc["plan_hash"]["value"] == HASH_PLAN_SIN_ALTAS, (
-        "RC2-05 PLAN MOVIDO: el plan sin altas ya no es el de antes de la correccion: "
-        f"{build.plan_doc['plan_hash']['value']}"
-    )
 
 
 def test_g_la_identidad_logica_del_plan_no_depende_de_las_altas():
@@ -535,7 +555,10 @@ def test_g_sin_ancla_y_sin_alta_declarada_se_sigue_omitiendo_con_su_codigo():
     contexto = _contexto(anclas={})
     build = _sellar([_propuesta(1, contexto, ILARIA, CASA)])
     assert _ops(build, "PROJECT_RELATION") == []
-    assert _codigos(build) == ["PROJECTION_NO_ANCHOR"]
+    assert _codigos(build) == ["PROJECTION_NO_ANCHOR"], (
+        "RC2-05 CODIGO DISTINCION: sin alta declarada el motivo es la falta de "
+        f"ancla: {_codigos(build)}"
+    )
 
 
 # ===========================================================================
@@ -601,6 +624,139 @@ def test_h_un_plan_de_otro_workspace_no_se_aplica():
 
 
 # ===========================================================================
+# H3 -- el alta que sale no-op NO ancla una arista nueva
+# ===========================================================================
+def _claves_de_altas(plan: dict) -> dict:
+    return {
+        o["target_entity_id"]: o["idempotency_key"]
+        for o in plan["mutation_operations"] if o["operation_type"] == "CREATE_ENTITY"
+    }
+
+
+def _pareja_de_planes_con_alta_compartida():
+    """Plan 1 (P1) y plan 2 (P1 + P2, otro predicado) con la MISMA alta.
+
+    Misma corrida y mismo `snapshot_id`; el alta de ILARIA cuelga de la
+    decision de P1 en los dos, asi que su `idempotency_key` es la misma.
+    """
+    contexto = _contexto(altas=_altas(ILARIA, CASA), anclas={})
+    p1 = _propuesta(1, contexto, ILARIA, CASA)
+    p2 = _propuesta(2, contexto, ILARIA, CASA, predicado="ALLIED_WITH")
+    plan1 = _plan_con_arista(_sellar([p1], [ILARIA, CASA]))
+    plan2 = _plan_con_arista(_sellar([p1, p2], [ILARIA, CASA]))
+    assert _claves_de_altas(plan1) == _claves_de_altas(plan2), (
+        "el escenario exige la misma clave de alta en los dos planes"
+    )
+    return plan1, plan2
+
+
+def test_h3_un_alta_no_op_no_ancla_una_arista_nueva():
+    plan1, plan2 = _pareja_de_planes_con_alta_compartida()
+    driver = GrafoVivo()
+    llaves = InMemoryAppliedKeys()
+    assert _aplicar(plan1, driver, llaves).outcome == OUTCOME_APPLIED
+    assert driver.aristas == [("LEADS", ILARIA, CASA)]
+
+    vista = SignedView.of(plan2)
+    contexto = ExecutionContext(operator_id="pjc", written_at="2026-07-27T12:00:00Z",
+                                applied_keys=llaves)
+    codigo = None
+    try:
+        execute_plan(driver, vista, contexto)
+    except WriterError as exc:
+        codigo = exc.code
+    assert codigo == codes.EXEC_ANCHOR_NOT_CREATED_HERE, (
+        "RC2-05 ANCLA NO CREADA AQUI: la arista nueva se escribio anclada a un alta "
+        f"que esta ejecucion no hizo (codigo={codigo!r}, aristas={driver.aristas})"
+    )
+    assert driver.aristas == [("LEADS", ILARIA, CASA)], "la arista nueva quedo escrita"
+    assert driver.rolled_back
+
+
+def test_h3_con_el_alta_creada_en_este_apply_la_arista_sigue_anclando():
+    """GEMELO: el mismo plan 2 sobre un grafo vacio SI se aplica."""
+    _plan1, plan2 = _pareja_de_planes_con_alta_compartida()
+    driver = GrafoVivo()
+    assert _aplicar(plan2, driver).outcome == OUTCOME_APPLIED
+    assert sorted(a[0] for a in driver.aristas) == ["ALLIED_WITH", "LEADS"]
+
+
+# ===========================================================================
+# H11 -- el doble falla como el servidor cuando falta el alta
+# ===========================================================================
+def test_h11_una_arista_hacia_un_extremo_que_nadie_creo_aborta():
+    contexto = _contexto(altas=_altas(CASA), anclas={EXISTENTE: _ancla()})
+    plan = _plan_con_arista(_sellar([_propuesta(1, contexto, CASA, EXISTENTE)], [CASA]))
+    driver = GrafoVivo()  # EXISTENTE no esta en el grafo
+    resultado = _aplicar(plan, driver)
+    assert resultado.outcome == OUTCOME_ABORTED and codes.EXEC_TARGET_MISSING in resultado.codes, (
+        "RC2-05 EXTREMO FANTASMA: el doble acepto una arista hacia un nodo "
+        f"inexistente: {resultado.outcome} {resultado.codes}"
+    )
+    assert driver.aristas == [] and _entidades_creadas(driver) == set()
+
+
+# ===========================================================================
+# H4 / H5 / H10 -- LIMITES DECLARADOS, medidos (caracterizacion, no garantia)
+# ===========================================================================
+def test_h4_dos_corridas_pueden_derivar_el_mismo_id_de_alta():
+    """ALCANZABLE: el id de un alta sale de (workspace, superficie, tipo)."""
+    from knowledge_v3.resolution.provisional import derive_entity_id  # noqa: PLC0415
+
+    argumentos = dict(workspace=W.WORKSPACE, normalized_surface="ilaria vandreth",
+                      entity_type="Character", prefix="entity:", digest_chars=12)
+    assert derive_entity_id(**argumentos) == derive_entity_id(**argumentos)
+
+
+def test_h4_LIMITE_la_segunda_corrida_con_la_misma_alta_aborta_el_plan_entero():
+    """LIMITE DECLARADO (H4). Corrida A aplicada; la corrida B, ingerida ANTES de
+    aplicar A, declara la misma entidad como alta. Aprobarla en B da un
+    `CREATE_ENTITY` que choca con el nodo de A: aborta el plan entero y no
+    escribe nada (no hay exito falso, pero tampoco progreso)."""
+    plan_a = _plan_con_arista(_plan_dos_altas())
+    contexto_b = _contexto(altas=_altas(ILARIA, OTRA), anclas={}, snapshot_id="snapshot:rc205-b")
+    plan_b = _plan_con_arista(_sellar([_propuesta(7, contexto_b, ILARIA, OTRA)], [ILARIA, OTRA]))
+    driver = GrafoVivo()
+    llaves = InMemoryAppliedKeys()
+    assert _aplicar(plan_a, driver, llaves).outcome == OUTCOME_APPLIED
+    resultado = _aplicar(plan_b, driver, llaves)
+    assert resultado.outcome == OUTCOME_ABORTED, resultado.outcome
+    assert codes.EXEC_TARGET_ALREADY_EXISTS in resultado.codes, resultado.codes
+    assert driver.aristas == [("LEADS", ILARIA, CASA)]
+    assert _entidades_creadas(driver) == {ILARIA, CASA}
+
+
+def test_h5_LIMITE_la_clave_del_alta_depende_de_la_primera_decision_que_la_menciona():
+    """LIMITE DECLARADO (H5). Aprobar despues una propuesta que ordena antes y
+    resellar cambia la `decision_id` del alta y, con ella, su clave: el alta de
+    un plan ya aplicado deja de ser un no-op y choca con su propio nodo."""
+    contexto = _contexto(altas=_altas(ILARIA, CASA), anclas={})
+    p2 = _propuesta(2, contexto, ILARIA, CASA)
+    p1 = _propuesta(1, contexto, ILARIA, CASA, predicado="ALLIED_WITH")  # ordena antes
+    plan_a = _plan_con_arista(_sellar([p2], [ILARIA, CASA]))
+    plan_b = _plan_con_arista(_sellar([p1, p2], [ILARIA, CASA]))
+    assert _claves_de_altas(plan_a)[ILARIA] != _claves_de_altas(plan_b)[ILARIA]
+    driver = GrafoVivo()
+    llaves = InMemoryAppliedKeys()
+    assert _aplicar(plan_a, driver, llaves).outcome == OUTCOME_APPLIED
+    resultado = _aplicar(plan_b, driver, llaves)
+    assert resultado.outcome == OUTCOME_ABORTED, resultado.outcome
+    assert codes.EXEC_TARGET_ALREADY_EXISTS in resultado.codes, resultado.codes
+
+
+def test_h10_LIMITE_un_plan_de_revision_con_partida_no_es_aplicable():
+    """LIMITE DECLARADO (H10), previo a RC2-05: el plan de revision no declara
+    `known_from_session` y el writer aborta en ambito de partida. No se arregla
+    aqui."""
+    contexto = _contexto(altas=_altas(ILARIA, CASA), anclas={}, partida_id="partida:rc205")
+    plan = _sellar([_propuesta(1, contexto, ILARIA, CASA)], [ILARIA, CASA]).plan_doc
+    assert plan["partida_id"] == "partida:rc205"
+    resultado = _aplicar(plan, GrafoVivo())
+    assert resultado.outcome == OUTCOME_ABORTED, resultado.outcome
+    assert codes.EXEC_REVELACION_NO_DECLARADA in resultado.codes, resultado.codes
+
+
+# ===========================================================================
 # El texto declarado dice lo que el codigo hace
 # ===========================================================================
 def test_el_texto_de_sin_ancla_ya_no_promete_lo_que_el_plan_resuelve():
@@ -651,9 +807,15 @@ def _censo_real(graph) -> dict:
 def _aristas_reales(graph) -> list:
     return graph.run(
         "MATCH (a:V3Entity)-[r]->(b:V3Entity) RETURN type(r) AS tipo, "
-        "a.entity_id AS desde, b.entity_id AS hasta ORDER BY tipo, desde, hasta",
+        "a.entity_id AS desde, b.entity_id AS hasta, r.idempotency_key AS clave, "
+        "r.decision_id AS decision, r.evidence_fragment_ids AS evidencia, "
+        "r.written_by_plan_hash AS plan_hash ORDER BY tipo, desde, hasta",
         {},
     )
+
+
+def _marcas_reales(graph) -> int:
+    return graph.run("MATCH (m:V3AppliedOperation) RETURN count(m) AS n", {})[0]["n"]
 
 
 @pytest.mark.skipif(not LIVE, reason="Neo4j real efimero: activar con S9K_WRITER_NEO4J_REAL=1")
@@ -666,6 +828,7 @@ def test_neo4j_real_primera_ingesta_proyecta_la_relacion_y_reaplicar_no_duplica(
     import test_knowledge_v3_e2e_neo4j_real as E  # noqa: PLC0415
 
     plan = _plan_con_arista(_plan_dos_altas())
+    proyeccion = _ops_de(plan, "PROJECT_RELATION")[0]
     antes = _censo_real(graph)
     assert antes["entidades"] == 0 and antes["aserciones"] == 0 and antes["aristas"] == 0, antes
 
@@ -680,18 +843,34 @@ def test_neo4j_real_primera_ingesta_proyecta_la_relacion_y_reaplicar_no_duplica(
     )
     aristas = _aristas_reales(graph)
     assert [(f["tipo"], f["desde"], f["hasta"]) for f in aristas] == [("LEADS", ILARIA, CASA)]
+    # PROPIEDADES de la arista: lo que la une a su plan, su decision y su evidencia.
+    assert aristas[0]["clave"] == proyeccion["idempotency_key"], (
+        "RC2-05 SIN PROYECCION: la arista no lleva la clave de idempotencia del plan"
+    )
+    assert aristas[0]["decision"] == proyeccion["decision_id"]
+    assert sorted(aristas[0]["evidencia"] or []) == sorted(proyeccion["evidence_fragment_ids"])
+    assert aristas[0]["plan_hash"] == plan["plan_hash"]["value"]
+    marcas = _marcas_reales(graph)
+    assert marcas == len(plan["mutation_operations"]), marcas
 
     # REINTENTO con un almacen de claves NUEVO: lo unico que recuerda lo aplicado
     # son las marcas del propio grafo. No se duplica ni un nodo ni una arista.
     segundo = E.writer_for(plan, graph.driver, InMemoryAppliedKeys()).write(
         plan, E.request_for(plan)
     )
-    assert segundo.applied_operations == 0, (
+    assert segundo.outcome == "APPLIED", (
+        f"RC2-05 REINTENTO DUPLICA: el segundo apply no termino en APPLIED: "
+        f"{segundo.outcome} {segundo.codes}"
+    )
+    assert segundo.applied_operations == 0 and segundo.noop_operations == len(
+        plan["mutation_operations"]
+    ), (
         f"RC2-05 REINTENTO DUPLICA: el segundo apply escribio {segundo.applied_operations} "
-        f"({segundo.outcome} {segundo.codes})"
+        f"y dejo {segundo.noop_operations} como no-op"
     )
     assert _censo_real(graph) == despues, "RC2-05 REINTENTO DUPLICA: el censo cambio"
     assert _aristas_reales(graph) == aristas
+    assert _marcas_reales(graph) == marcas
 
 
 @pytest.mark.skipif(not LIVE, reason="Neo4j real efimero: activar con S9K_WRITER_NEO4J_REAL=1")
@@ -713,3 +892,68 @@ def test_neo4j_real_alta_sin_aprobar_no_deja_arista(graph):
     assert censo["aristas"] == 0, (
         f"RC2-05 SIN APROBACION: el grafo tiene una arista que nadie aprobo: {censo}"
     )
+
+
+@pytest.mark.skipif(not LIVE, reason="Neo4j real efimero: activar con S9K_WRITER_NEO4J_REAL=1")
+@pytest.mark.parametrize("existente_es_sujeto", [True, False])
+def test_neo4j_real_extremo_existente_y_extremo_nuevo(graph, existente_es_sujeto):
+    """Una entidad que YA esta en el grafo (con su estado real) y una nueva.
+
+    El ancla del extremo existente se LEE del grafo (version y hash reales) y el
+    plan la copia: el control optimista contra un servidor de verdad.
+    """
+    import test_knowledge_v3_e2e_neo4j_real as E  # noqa: PLC0415
+
+    # 1. Siembra por el producto: EXISTENTE y OTRA, con una relacion.
+    contexto0 = _contexto(altas=_altas(EXISTENTE, OTRA), anclas={}, snapshot_id="snapshot:rc205-s0")
+    plan0 = _plan_con_arista(_sellar([_propuesta(5, contexto0, EXISTENTE, OTRA)], [EXISTENTE, OTRA]))
+    r0 = E.writer_for(plan0, graph.driver, InMemoryAppliedKeys()).write(plan0, E.request_for(plan0))
+    assert r0.outcome == "APPLIED", (r0.outcome, r0.codes)
+    fila = graph.run(
+        "MATCH (e:V3Entity {entity_id: $id}) RETURN e.version AS version, e.state_hash AS hash",
+        {"id": EXISTENTE},
+    )[0]
+    ancla = {"version": fila["version"], "state_hash": {"algorithm": "sha256", "value": fila["hash"]},
+             "pending_creation": False, "observed": True}
+
+    # 2. Plan nuevo: el extremo existente con su ancla REAL + una alta nueva.
+    sujeto, objeto = (EXISTENTE, CASA) if existente_es_sujeto else (CASA, EXISTENTE)
+    contexto1 = _contexto(altas=_altas(CASA), anclas={EXISTENTE: ancla}, snapshot_id="snapshot:rc205-s1")
+    plan1 = _plan_con_arista(_sellar([_propuesta(6, contexto1, sujeto, objeto)], [CASA]))
+    antes = _censo_real(graph)
+    r1 = E.writer_for(plan1, graph.driver, InMemoryAppliedKeys()).write(plan1, E.request_for(plan1))
+    assert r1.outcome == "APPLIED", (
+        f"RC2-05 SIN PROYECCION: el caso mixto no se aplico: {r1.outcome} {r1.codes}"
+    )
+    despues = _censo_real(graph)
+    assert despues["entidades"] == antes["entidades"] + 1
+    assert despues["aristas"] == antes["aristas"] + 1, (
+        f"RC2-05 SIN PROYECCION: falta la arista del caso mixto: {antes} -> {despues}"
+    )
+    assert ("LEADS", sujeto, objeto) in [
+        (f["tipo"], f["desde"], f["hasta"]) for f in _aristas_reales(graph)
+    ]
+
+
+@pytest.mark.skipif(not LIVE, reason="Neo4j real efimero: activar con S9K_WRITER_NEO4J_REAL=1")
+def test_neo4j_real_fallo_a_mitad_revierte_todo_y_no_es_exito(graph):
+    """El extremo existente que el plan da por observado NO esta en el grafo: el
+    apply crea la alta, falla al enlazar y REVIERTE todo (nodos, afirmacion y
+    marcas de idempotencia). Nunca `APPLIED`."""
+    import test_knowledge_v3_e2e_neo4j_real as E  # noqa: PLC0415
+
+    contexto = _contexto(altas=_altas(CASA), anclas={EXISTENTE: _ancla()})
+    plan = _plan_con_arista(_sellar([_propuesta(1, contexto, CASA, EXISTENTE)], [CASA]))
+    antes = _censo_real(graph)
+    assert antes == {"entidades": 0, "aserciones": 0, "aristas": 0}, antes
+    resultado = E.writer_for(plan, graph.driver, InMemoryAppliedKeys()).write(
+        plan, E.request_for(plan)
+    )
+    assert resultado.outcome == "ABORTED" and not resultado.ok, (
+        f"RC2-05 EXITO FALSO: un apply que no pudo enlazar termino como {resultado.outcome}"
+    )
+    assert "EXEC_TARGET_MISSING" in resultado.codes, resultado.codes
+    assert _censo_real(graph) == antes, (
+        "RC2-05 EXITO FALSO: el fallo a mitad dejo estado en el grafo"
+    )
+    assert _marcas_reales(graph) == 0, "RC2-05 EXITO FALSO: quedaron marcas de idempotencia"
