@@ -67,7 +67,7 @@ MUTACIONES = [
         viejo="        scoped_jobs(scope, workspace=workspace, status=status, job_type=job_type)\n",
         nuevo=f"        scoped_jobs({SIN_RESTRICCION}, workspace=workspace, status=status, job_type=job_type)\n",
         pruebas=[T + "test_un_no_admin_no_ve_la_ruta_ni_fragmentos_en_ningun_camino"],
-        esperado="recibe la ruta de la credencial por html_lista",
+        esperado="recibe el texto técnico del error por html_lista",
     ),
     Mutacion(
         nombre="el no-admin vuelve a ver la ruta en el JSON del detalle",

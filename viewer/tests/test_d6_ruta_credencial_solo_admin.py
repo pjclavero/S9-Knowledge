@@ -84,6 +84,11 @@ def test_un_no_admin_no_ve_la_ruta_ni_fragmentos_en_ningun_camino(
         assert not fugas, (
             f"D6: el rol {rol} recibe la ruta de la credencial por {camino}: {fugas}"
         )
+        # La lista recorta el texto a 60 caracteres, antes de la ruta: la fuga
+        # allí es el TEXTO TÉCNICO, no la ruta, y se mide por su comienzo.
+        assert MENSAJE[:60] not in texto, (
+            f"D6: el rol {rol} recibe el texto técnico del error por {camino}"
+        )
 
 
 @pytest.mark.parametrize("rol", ["viewer", "reviewer"])
