@@ -629,6 +629,68 @@ def m_conftest_inyecta_xfail() -> None:
         encoding="utf-8")
 
 
+# --- A6: la excepcion nominal y el salto imperativo --------------------------
+# `tests/rc_navegador/conftest.py` marca con `skip` en ejecucion y tiene una
+# excepcion NOMINAL en `EXENTOS_DE_A6`. El caso «estado correcto» ya es su
+# control positivo: el arbol solo esta verde porque esa excepcion esta vigente.
+# Estos casos sujetan lo demas: que caduque sola, que no ampare a nadie mas, y
+# que el gate vea tambien el salto imperativo.
+ANCLA_VISOR_EN_CI = "python -m pytest viewer/tests/ -v --tb=short --no-header"
+_IMPORT_CAL_A6 = "\n\nimport pytest as _p_cal_a6  # INYECTADO POR LA CALIBRACION\n"
+
+
+def _anade_al_conftest_del_visor(codigo: str) -> None:
+    CONFTEST_VISOR.write_text(
+        CONFTEST_VISOR.read_text(encoding="utf-8") + _IMPORT_CAL_A6 + codigo,
+        encoding="utf-8")
+
+
+def m_a6_excepcion_caduca_al_entrar_en_ci() -> None:
+    """A6-EX1: un job de CI pasa a recorrer `tests/rc_navegador`.
+
+    La excepcion vale SOLO mientras la CI no recorra ese directorio. En cuanto
+    lo hace, el `conftest` exento marca pruebas de una suite que la CI ejecuta,
+    que es exactamente lo que A6 prohibe: tiene que ponerse ROJO.
+    """
+    _sustituye_en_ci(
+        ANCLA_VISOR_EN_CI,
+        "python -m pytest viewer/tests/ tests/rc_navegador -v --tb=short --no-header",
+        "A6-EX1")
+
+
+def m_a6_mismo_patron_en_otro_conftest() -> None:
+    """A6-EX2: las mismas lineas del `conftest` exento, en OTRO `conftest.py`.
+
+    La excepcion es NOMINAL: ampara un fichero, no un patron. Si copiar esas
+    lineas a `viewer/tests/conftest.py` saliera verde, la excepcion seria una
+    puerta abierta para apagar pruebas en CI.
+    """
+    _anade_al_conftest_del_visor(
+        "def pytest_collection_modifyitems(config, items):\n"
+        "    for _it in items:\n"
+        "        _it.add_marker(_p_cal_a6.mark.skip("
+        "reason='BLOCKED[config]: capacidad no declarada'))\n")
+
+
+def m_a6_salto_imperativo_en_hook() -> None:
+    """A6-IMP1: `pytest.skip` imperativo en un hook, sin `add_marker`.
+
+    El camino que A6 no veia: la misma decision (un fichero ajeno al test hace
+    que la prueba no corra) sin una sola llamada a `add_marker`.
+    """
+    _anade_al_conftest_del_visor(
+        "def pytest_runtest_setup(item):\n"
+        "    _p_cal_a6.skip('PENDING[D1]: capacidad no declarada')\n")
+
+
+def m_a6_salto_imperativo_en_autouse() -> None:
+    """A6-IMP2: lo mismo desde un fixture `autouse`."""
+    _anade_al_conftest_del_visor(
+        "@_p_cal_a6.fixture(autouse=True)\n"
+        "def _capacidad_calibracion_a6():\n"
+        "    _p_cal_a6.skip('BLOCKED[config]: capacidad no declarada')\n")
+
+
 def m_xfail_en_delegado() -> None:
     """X6: un `xfail` NUEVO en una suite DELEGADA (el arnes de navegador).
 
@@ -1055,6 +1117,18 @@ CASOS = [
     ("X6: un `xfail` NUEVO en una suite DELEGADA (trinquete X-T)",
      m_xfail_en_delegado, None, None, ROJO),
 
+    # --- A6: excepcion nominal y salto imperativo -------------------------
+    ("A6-EX1: la excepcion nominal de `tests/rc_navegador/conftest.py` CADUCA "
+     "si un job de CI recorre ese directorio",
+     m_a6_excepcion_caduca_al_entrar_en_ci, None, None, ROJO),
+    ("A6-EX2: el MISMO patron (`add_marker(skip)`) en OTRO `conftest.py` NO "
+     "queda exento",
+     m_a6_mismo_patron_en_otro_conftest, None, None, ROJO),
+    ("A6-IMP1: `pytest.skip` imperativo en un hook de `conftest.py`",
+     m_a6_salto_imperativo_en_hook, None, None, ROJO),
+    ("A6-IMP2: `pytest.skip` imperativo en un fixture `autouse`",
+     m_a6_salto_imperativo_en_autouse, None, None, ROJO),
+
     # --- G1 por las dos vias que la lista blanca no gobernaba ------------
     ("G1-bis: `tee -a \"$GITHUB_ENV\"` (tuberia, sin `>>`)",
      m_g1_tee_a_github_env, None, None, ROJO),
@@ -1117,6 +1191,12 @@ CASOS = [
      m_xfail_condicional_en_critico, None, "D", ROJO),
     ("ABLACION A: `conftest` que inyecta `xfail` con el anti-silenciado quitado",
      m_conftest_inyecta_xfail, None, "A", VERDE),
+    ("ABLACION A: `add_marker(skip)` en otro `conftest` con el anti-silenciado quitado",
+     m_a6_mismo_patron_en_otro_conftest, None, "A", VERDE),
+    ("ABLACION A: `pytest.skip` imperativo en un hook con el anti-silenciado quitado",
+     m_a6_salto_imperativo_en_hook, None, "A", VERDE),
+    ("ABLACION A: `pytest.skip` imperativo en un fixture `autouse` con el anti-silenciado quitado",
+     m_a6_salto_imperativo_en_autouse, None, "A", VERDE),
     ("ABLACION D: `xfail` condicional NO critico con el trinquete de recuento quitado",
      m_xfail_condicional_no_critico, None, "D", VERDE),
     ("ABLACION D: `xfail` NUEVO en un DELEGADO con el trinquete de recuento quitado",
