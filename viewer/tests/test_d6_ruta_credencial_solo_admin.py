@@ -155,19 +155,78 @@ def test_un_admin_con_otro_nombre_sigue_viendo_la_ruta(tmp_path, monkeypatch, cl
 # H8: autenticación apagada, rol desconocido, conteos
 # --------------------------------------------------------------------------
 def test_con_la_autenticacion_apagada_nadie_recibe_la_ruta(tmp_path, monkeypatch):
+    """Auth apagada, SIN principal: códigos esperados por camino y cuerpo sin ruta.
+
+    `raise_server_exceptions=False` convierte un fallo del servidor en un 500
+    con cuerpo vacío, y un cuerpo vacío no contiene la ruta: por eso cada camino
+    exige su código. El anónimo no ve ningún trabajo (LORE-ANONIMO-DENEGADO), así
+    que esto mide que NO se entrega nada; la redacción sobre un trabajo visible se
+    mide en el test siguiente.
+    """
     from fastapi.testclient import TestClient
 
     from app.main import app
 
+    from app.auth.config import get_auth_settings
+
     _, _, job_id = _cola(tmp_path, monkeypatch)
     monkeypatch.setenv("S9K_AUTH_ENABLED", "false")
-    anonimo = TestClient(app, raise_server_exceptions=False, follow_redirects=False)
-    for url in ("/jobs", f"/jobs/{job_id}", "/api/jobs", f"/api/jobs/{job_id}",
-                "/api/jobs/counts"):
-        r = anonimo.get(url)
-        assert not _contiene_ruta(r.text), (
-            f"D6: un anónimo (auth apagada) recibe la ruta por {url}"
+    get_auth_settings.cache_clear()  # el valor en caché podría venir de otro test
+    try:
+        anonimo = TestClient(app, raise_server_exceptions=False, follow_redirects=False)
+        esperados = {
+            "/jobs": 200, f"/jobs/{job_id}": 200, "/api/jobs": 200,
+            f"/api/jobs/{job_id}": 200, "/api/jobs/counts": 200,
+        }
+        for url, codigo in esperados.items():
+            r = anonimo.get(url)
+            assert r.status_code == codigo, (
+                f"D6: auth apagada, {url} responde {r.status_code} y no {codigo}"
+            )
+            assert not _contiene_ruta(r.text), (
+                f"D6: un anónimo (auth apagada) recibe la ruta por {url}"
+            )
+        assert anonimo.get("/api/jobs").json()["jobs"] == [], "el anónimo recibe filas de la cola"
+        assert anonimo.get(f"/api/jobs/{job_id}").json()["error"] == "job_not_found", (
+            "el anónimo recibe un trabajo que no es suyo"
         )
+    finally:
+        get_auth_settings.cache_clear()
+
+
+def test_con_la_autenticacion_apagada_un_ambito_visible_sale_redactado(tmp_path, monkeypatch):
+    """Auth apagada y un ámbito VÁLIDO de lector (el trabajo es visible): la
+    redacción se ejerce de verdad. Códigos por camino y cuerpo sin ruta."""
+    from fastapi.testclient import TestClient
+
+    from app.authz.context import build_viewer_context
+    from app.authz.dependencies import get_visibility_scope
+    from app.authz.scope import VisibilityScope
+    from app.main import app
+
+    from app.auth.config import get_auth_settings
+
+    _, _, job_id = _cola(tmp_path, monkeypatch)
+    monkeypatch.setenv("S9K_AUTH_ENABLED", "false")
+    get_auth_settings.cache_clear()
+    ctx = build_viewer_context(role="reviewer", auth_enabled=True, default_workspace="leyenda")
+    app.dependency_overrides[get_visibility_scope] = lambda: VisibilityScope(ctx)
+    try:
+        cliente = TestClient(app, raise_server_exceptions=False, follow_redirects=False)
+        detalle = cliente.get(f"/api/jobs/{job_id}")
+        lista = cliente.get("/api/jobs", params={"workspace": "leyenda"})
+        conteos = cliente.get("/api/jobs/counts", params={"workspace": "leyenda"})
+    finally:
+        app.dependency_overrides.pop(get_visibility_scope, None)
+        get_auth_settings.cache_clear()
+    for nombre, r in (("detalle", detalle), ("lista", lista), ("conteos", conteos)):
+        assert r.status_code == 200, f"D6: auth apagada, API {nombre} responde {r.status_code}"
+        assert not _contiene_ruta(r.text), (
+            f"D6: un anónimo (auth apagada) recibe la ruta por {nombre}"
+        )
+    job = detalle.json()["job"]
+    assert job["error_public"]["code"] == CODIGO, "el ámbito visible no recibió el código estable"
+    assert "error_message" not in job, "D6: un anónimo (auth apagada) recibe el texto técnico"
 
 
 def test_un_rol_desconocido_se_trata_como_no_admin():
@@ -332,7 +391,8 @@ def test_la_frase_publica_depende_del_estado(
     cliente = cliente_lector(app, role="reviewer", username="revisora")
     job = cliente.get(f"/api/jobs/{job_id}").json()["job"]
     assert job["status"] == estado_esperado, f"el escenario {estado} no llegó a {estado_esperado}"
-    publico = job["error_public"]
+    publico = job.get("error_public")
+    assert publico is not None, f"estado {estado_esperado}: falta el error público"
     assert publico["code"] == codigo_esperado, (
         f"estado {estado_esperado}: el código público es {publico['code']}"
     )
@@ -346,6 +406,26 @@ def test_la_frase_publica_depende_del_estado(
     assert not _contiene_ruta(cliente.get(f"/api/jobs/{job_id}").text), (
         f"D6: la ruta se cuela en el estado {estado}"
     )
+
+
+@pytest.mark.parametrize("estado,codigo,debe,no_debe", [
+    ("skipped", jobs_client.CODIGO_OMITIDO, "no se ha procesado", "no es un fallo"),
+    ("running", jobs_client.CODIGO_EN_CURSO, "sigue en curso", "volverá a intentar"),
+    ("processing", jobs_client.CODIGO_EN_CURSO, "sigue en curso", "volverá a intentar"),
+    ("needs_metadata", jobs_client.CODIGO_ESPERA_PERSONA, "una persona", "volverá a intentar"),
+    ("pending", jobs_client.CODIGO_REINTENTO, "volverá a intentar", "ha fallado"),
+])
+def test_las_frases_no_afirman_mas_de_lo_que_el_estado_garantiza(estado, codigo, debe, no_debe):
+    """N4: `skipped` no se califica de «no es un fallo» (el worker también omite
+    con la carga rota); un job ejecutándose o esperando a una persona no «se
+    volverá a intentar»."""
+    job = {"job_id": "j", "status": estado, "error_code": None,
+           "error_message": f"aviso antiguo en {RUTA}"}
+    publico = jobs_client.redact_job(job, None)["error_public"]
+    assert publico["code"] == codigo, f"estado {estado}: el código público es {publico['code']}"
+    assert debe in publico["message"], f"estado {estado}: la frase no dice «{debe}»"
+    assert no_debe not in publico["message"], f"estado {estado}: la frase afirma «{no_debe}»"
+    assert not _contiene_ruta(str(publico)), f"estado {estado}: la ruta sale en el error público"
 
 
 def test_un_job_completado_no_muestra_error_publico():
@@ -417,6 +497,34 @@ def test_el_fallo_del_proveedor_solo_llega_con_detalle_al_admin(
             )
 
 
+def test_el_fallo_del_proveedor_se_registra_en_el_log(caplog):
+    """N1: la frase pública dice «el detalle técnico queda registrado en el
+    servidor». Tiene que ser verdad: el detalle va al log del visor."""
+    from app.api import status as api_status
+
+    with caplog.at_level(logging.ERROR):
+        api_status.api_status(_ProveedorRoto(), None)
+    assert api_status.PROVIDER_ERROR_CODE in caplog.text, (
+        "N1: el fallo del proveedor no se registra en el log del visor"
+    )
+    assert "grafo-interno-d6" in caplog.text, (
+        "N1: el log no conserva el detalle técnico del fallo del proveedor"
+    )
+
+
+def test_api_status_llamada_directa_sin_ambito_sale_redactada():
+    """N7: sin un ámbito válido (omitido, `None` o el `Depends` por defecto)
+    el detalle técnico no sale; y no da 500."""
+    from app.api import status as api_status
+
+    for cuerpo in (api_status.api_status(_ProveedorRoto()),
+                   api_status.api_status(_ProveedorRoto(), None)):
+        assert cuerpo["error"] == api_status.PROVIDER_ERROR_CODE, (
+            "N7: una llamada sin ámbito válido entrega el detalle del proveedor"
+        )
+        assert "grafo-interno-d6" not in str(cuerpo), "N7: el host del grafo sale sin ámbito"
+
+
 # --------------------------------------------------------------------------
 # H9: /api/admin/health no se abre al anónimo con la autenticación apagada
 # --------------------------------------------------------------------------
@@ -479,19 +587,34 @@ SECRETO = "Zq7-secreto-real-de-d6-NO-DEBE-SALIR-" + "x9k2" * 7 + "-fin"
 assert len(SECRETO) == 69
 
 
-def _tokens_del_secreto() -> list[str]:
+#: N2: fichero 0600 VÁLIDO cuyo contenido no es UTF-8: la única rama donde el
+#: producto llega a LEER el contenido (y `UnicodeDecodeError` cita los bytes).
+#: El caso del motor está en
+#: `data-engine/app/tests/test_ingest_v3_credencial_veraz.py::
+#: test_contenido_no_utf8_no_vuelca_los_bytes`; aquí se añade el RECORRIDO
+#: aguas abajo (almacén, HTML y JSON por rol, log con trazas).
+BYTES_NO_UTF8 = b"\xc3\x28\xa0\xa1BIN-d6-" + b"k7q9" * 18
+assert len(BYTES_NO_UTF8) == 83
+
+
+def _tokens_del_secreto(variante: str = "") -> list[str]:
+    if variante == "no_utf8":
+        return ["BIN-d6-k7q9", repr(BYTES_NO_UTF8), repr(BYTES_NO_UTF8)[2:-1],
+                "\\xc3", "\\xa0", "\\xa1"]
     return [SECRETO, SECRETO[:10], SECRETO[-10:]]
 
 
-def _longitudes() -> list[int]:
+def _longitudes(variante: str = "") -> list[int]:
+    if variante == "no_utf8":
+        return [len(BYTES_NO_UTF8), len(BYTES_NO_UTF8) + 1]
     # con y sin el salto de línea final que lleva el fichero
     return [len(SECRETO), len(SECRETO) + 1]
 
 
-def _sin_secreto(texto: str, donde: str) -> None:
-    for token in _tokens_del_secreto():
+def _sin_secreto(texto: str, donde: str, variante: str = "", longitud: bool = True) -> None:
+    for token in _tokens_del_secreto(variante):
         assert token not in texto, f"H1: el secreto (o un trozo) sale por {donde}"
-    for n in _longitudes():
+    for n in _longitudes(variante) if longitud else ():
         assert not re.search(rf"\b{n}\b", texto), (
             f"H1: la longitud del secreto ({n}) sale por {donde}"
         )
@@ -509,6 +632,9 @@ def _preparar_fichero(tmp_path, variante):
     elif variante == "permisos":
         destino.write_text(SECRETO + "\n", encoding="utf-8")
         destino.chmod(0o644)
+    elif variante == "no_utf8":
+        destino.write_bytes(BYTES_NO_UTF8)
+        destino.chmod(0o600)
     elif variante == "symlink":
         real = tmp_path / f"cred-{variante}" / "real.pass"
         real.write_text(SECRETO + "\n", encoding="utf-8")
@@ -517,7 +643,7 @@ def _preparar_fichero(tmp_path, variante):
     return destino
 
 
-@pytest.mark.parametrize("variante", ["ausente", "vacio", "permisos", "symlink"])
+@pytest.mark.parametrize("variante", ["ausente", "vacio", "permisos", "symlink", "no_utf8"])
 def test_el_secreto_real_no_sale_por_ningun_camino(
     variante, tmp_path, monkeypatch, caplog, cliente_lector
 ):
@@ -536,8 +662,14 @@ def test_el_secreto_real_no_sale_por_ningun_camino(
     # El detalle técnico SÍ lleva la ruta (es lo que ve el admin y el log)...
     assert FICHERO in str(fallo), "el detalle técnico perdió la ruta"
     # ...pero nunca el secreto, ni un trozo, ni su longitud.
-    _sin_secreto(str(fallo), "el error_message del handler")
-    _sin_secreto("\n".join(r.getMessage() for r in caplog.records), "el log capturado")
+    _sin_secreto(str(fallo), "el error_message del handler", variante)
+    # `caplog.text` incluye las trazas (`exc_info`), que es donde un
+    # `UnicodeDecodeError` citaría los bytes.
+    _sin_secreto(caplog.text, "el log capturado", variante, longitud=False)
+    # La longitud se mide sólo sobre los mensajes: en las trazas, «line 83» es un
+    # número de línea y daría falsos rojos.
+    _sin_secreto("\n".join(r.getMessage() for r in caplog.records),
+                 "los mensajes del log", variante)
 
     # Se guarda como lo hace el worker y se mira por todos los caminos y roles.
     store = jobs_client._load_job_store()
@@ -551,7 +683,7 @@ def test_el_secreto_real_no_sale_por_ningun_camino(
     for rol in ROLES:
         cliente = cliente_lector(app, role=rol, username=f"h1_{rol}")
         for camino, texto in _respuestas(cliente, job_id).items():
-            _sin_secreto(texto, f"{camino} ({rol}, variante {variante})")
+            _sin_secreto(texto, f"{camino} ({rol}, variante {variante})", variante)
             if rol != "admin":
                 assert not _contiene_ruta(texto) and FICHERO not in texto, (
                     f"D6: la ruta sale por {camino} al rol {rol} (variante {variante})"

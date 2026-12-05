@@ -29,6 +29,7 @@ STATUS = "viewer/app/api/status.py"
 HEALTH = "viewer/app/routers/health_admin.py"
 PLANTILLA = "viewer/app/templates/job_detail.html"
 DRIVER = "data-engine/app/knowledge_v3/driver_neo4j.py"
+INGEST = "data-engine/app/jobs/handlers/ingest_v3.py"
 #: Ruta RELATIVA a `viewer/`: la suite del visor se ejecuta desde ahi.
 T = "tests/test_d6_ruta_credencial_solo_admin.py::"
 #: Un llamador «sin restricciones» fabricado a mano en el punto del defecto.
@@ -191,6 +192,95 @@ MUTACIONES = [
         nuevo="        detalle = True\n",
         pruebas=[T + "test_el_fallo_del_proveedor_solo_llega_con_detalle_al_admin"],
         esperado="recibe host/puerto del grafo",
+    ),
+    Mutacion(
+        nombre="N1: el fallo del proveedor deja de registrarse en el log",
+        fichero=STATUS,
+        viejo="        panel_errors.registrar(PROVIDER_ERROR_CODE, exc)\n",
+        nuevo="",
+        pruebas=[T + "test_el_fallo_del_proveedor_se_registra_en_el_log"],
+        esperado="N1: el fallo del proveedor no se registra en el log del visor",
+    ),
+    Mutacion(
+        nombre="N2: los bytes de un fichero no UTF-8 salen en el mensaje del handler",
+        fichero=INGEST,
+        viejo='            f"el fichero de contrasena {ruta!r} no es texto UTF-8 legible",\n',
+        nuevo=(
+            '            f"el fichero de contrasena {ruta!r} no es texto UTF-8 legible '
+            '{open(ruta, \'rb\').read()!r}",\n'
+        ),
+        pruebas=[T + "test_el_secreto_real_no_sale_por_ningun_camino"],
+        esperado="H1: el secreto (o un trozo) sale por el error_message del handler",
+    ),
+    Mutacion(
+        nombre="N4: skipped vuelve a decir «no es un fallo»",
+        fichero=JOBS,
+        viejo='"El trabajo se ha omitido: no se ha procesado. Si esperabas que se "',
+        nuevo='"El trabajo se ha omitido: no se ha procesado y no es un fallo. Si esperabas que se "',
+        pruebas=[T + "test_las_frases_no_afirman_mas_de_lo_que_el_estado_garantiza"],
+        esperado="la frase afirma «no es un fallo»",
+    ),
+    Mutacion(
+        nombre="N4: un job en curso vuelve a recibir «se volverá a intentar»",
+        fichero=JOBS,
+        viejo='_ESTADOS_EN_REINTENTO = frozenset({"pending", "ready"})',
+        nuevo='_ESTADOS_EN_REINTENTO = frozenset({"pending", "ready", "running", "processing"})',
+        pruebas=[T + "test_las_frases_no_afirman_mas_de_lo_que_el_estado_garantiza"],
+        esperado="el código público es JOB_RETRYING",
+    ),
+    Mutacion(
+        nombre="la rama skipped del error publico desaparece",
+        fichero=JOBS,
+        viejo='    if estado == "skipped":\n',
+        nuevo="    if False:\n",
+        pruebas=[T + "test_la_frase_publica_depende_del_estado"],
+        esperado="estado skipped: falta el error público",
+    ),
+    Mutacion(
+        nombre="la rama cancelled del error publico desaparece",
+        fichero=JOBS,
+        viejo='    if estado == "cancelled":\n',
+        nuevo="    if False:\n",
+        pruebas=[T + "test_la_frase_publica_depende_del_estado"],
+        esperado="estado cancelled: falta el error público",
+    ),
+    Mutacion(
+        nombre="scoped_job(None) vuelve a entregar el job (retorno temprano retirado)",
+        fichero=JOBS,
+        viejo=("    if scope is None:  # nadie dijo quién pregunta: no se entrega nada (D6)\n"
+               "        return None\n    job = get_job(job_id)"),
+        nuevo=("    if scope is None:\n        scope = " + SIN_RESTRICCION + "\n    job = get_job(job_id)"),
+        pruebas=[T + "test_sin_ambito_no_se_entrega_nada"],
+        esperado="scoped_job(None) entrega el job",
+    ),
+    Mutacion(
+        nombre="scoped_jobs(None) vuelve a entregar la cola (retorno temprano retirado)",
+        fichero=JOBS,
+        viejo=("    if scope is None:  # nadie dijo quién pregunta: no se entrega nada (D6)\n"
+               "        return []\n"),
+        nuevo=("    if scope is None:\n        scope = " + SIN_RESTRICCION + "\n"),
+        pruebas=[T + "test_sin_ambito_no_se_entrega_nada"],
+        esperado="scoped_jobs(None) entrega la cola",
+    ),
+    Mutacion(
+        nombre="scoped_counts(None) vuelve a contar la cola (retorno temprano retirado)",
+        fichero=JOBS,
+        viejo=("    if scope is None:  # nadie dijo quién pregunta: no se cuenta nada (D6)\n"
+               "        return {}\n"),
+        nuevo=("    if scope is None:\n        scope = " + SIN_RESTRICCION + "\n"),
+        pruebas=[T + "test_sin_ambito_no_se_entrega_nada"],
+        esperado="scoped_counts(None) cuenta la cola",
+    ),
+    Mutacion(
+        nombre="con la autenticacion apagada la API entrega el detalle sin redactar",
+        fichero=API,
+        viejo="    job = scoped_job(scope, job_id)\n",
+        nuevo=f"    job = scoped_job({SIN_RESTRICCION}, job_id)\n",
+        pruebas=[
+            T + "test_con_la_autenticacion_apagada_nadie_recibe_la_ruta",
+            T + "test_con_la_autenticacion_apagada_un_ambito_visible_sale_redactado",
+        ],
+        esperado="D6: un anónimo (auth apagada) recibe la ruta por",
     ),
 ]
 

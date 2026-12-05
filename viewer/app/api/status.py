@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 
+from app import panel_errors
 from app.authz.dependencies import get_filtered_provider, get_visibility_scope
 from app.authz.scope import VisibilityScope
 from app.providers.base import GraphProvider
@@ -36,10 +37,15 @@ def api_status(
             "relationships": relationships,
         }
     except Exception as exc:  # nunca romper la web por un fallo del proveedor
+        # El detalle técnico se CONSERVA en el log del visor (la frase pública
+        # dice que queda registrado: tiene que ser verdad). Es el mismo
+        # manejador que usan los demás caminos del operador.
+        panel_errors.registrar(PROVIDER_ERROR_CODE, exc)
         # D6: `str(exc)` del proveedor puede llevar host y puerto del grafo.
         # Detalle sólo para administración; el resto, código estable + frase.
-        # `scope=None` (llamada interna sin decir quién pregunta) = redactado.
-        detalle = scope is not None and scope.sees_operational_detail
+        # Sin un ámbito VÁLIDO (`None`, o el objeto `Depends` que queda como
+        # valor por defecto en una llamada directa) = redactado.
+        detalle = isinstance(scope, VisibilityScope) and scope.sees_operational_detail
         return {
             "ok": False,
             "provider": provider.name,

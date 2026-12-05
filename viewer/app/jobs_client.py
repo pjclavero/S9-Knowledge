@@ -143,6 +143,8 @@ CODIGO_GENERICO = "JOB_FAILED"
 CODIGO_REINTENTO = "JOB_RETRYING"
 CODIGO_OMITIDO = "JOB_SKIPPED"
 CODIGO_CANCELADO = "JOB_CANCELLED"
+CODIGO_EN_CURSO = "JOB_IN_PROGRESS"
+CODIGO_ESPERA_PERSONA = "JOB_WAITING_PERSON"
 
 _FRASES = {
     CODIGO_GENERICO: (
@@ -154,9 +156,20 @@ _FRASES = {
         "El trabajo no ha terminado y se volverá a intentar. Si no avanza, avisa "
         "a quien administra el servicio. El detalle queda registrado en el servidor."
     ),
+    # `skipped` NO se califica: el worker omite tanto un tipo de trabajo sin
+    # handler como una carga rota, y el panel de operaciones lo trata como
+    # terminal fallido. La pantalla dice lo que el estado garantiza.
     CODIGO_OMITIDO: (
-        "El trabajo se ha omitido: no se ha ejecutado y no es un fallo. Si "
-        "esperabas que se ejecutara, avisa a quien administra el servicio."
+        "El trabajo se ha omitido: no se ha procesado. Si esperabas que se "
+        "procesara, avisa a quien administra el servicio."
+    ),
+    CODIGO_EN_CURSO: (
+        "El trabajo sigue en curso; arrastra un aviso de un intento anterior. "
+        "Si no avanza, avisa a quien administra el servicio."
+    ),
+    CODIGO_ESPERA_PERSONA: (
+        "El trabajo espera a que una persona complete algo antes de seguir. "
+        "Si no sabes qué falta, avisa a quien administra el servicio."
     ),
     CODIGO_CANCELADO: "El trabajo se ha cancelado y no se ha completado.",
 }
@@ -164,10 +177,10 @@ _FRASES = {
 _FRASE_CODIGO_SIN_CATALOGO = _FRASES[CODIGO_GENERICO]
 
 _ESTADOS_FALLO = frozenset({"failed"})
-_ESTADOS_EN_REINTENTO = frozenset({
-    "pending", "ready", "running", "processing", "transcribing", "extracting",
-    "needs_metadata",
-})
+#: En la cola: volverá a intentarse (reintento tras un fallo o liberado por stale).
+_ESTADOS_EN_REINTENTO = frozenset({"pending", "ready"})
+#: Ejecutándose con un aviso de un intento anterior.
+_ESTADOS_EN_CURSO = frozenset({"running", "processing", "transcribing", "extracting"})
 
 
 def _codigo_estable(job: dict) -> str | None:
@@ -193,7 +206,7 @@ def _error_publico(job: dict) -> dict[str, str] | None:
     La frase sale SIEMPRE de `panel_errors.CATALOGO` o de `_FRASES`, nunca del
     texto del job: ahí puede ir la ruta del fichero de credencial y el motivo.
     Y depende del ESTADO: sólo un job `failed` «ha fallado»; uno que vuelve a
-    la cola está en reintento, uno `skipped` no es un fallo.
+    la cola está en reintento, uno `skipped` se dice omitido sin calificarlo.
     """
     if not (job.get("error_message") or job.get("error_code")):
         return None
@@ -208,6 +221,10 @@ def _error_publico(job: dict) -> dict[str, str] | None:
         return {"code": CODIGO_CANCELADO, "message": _FRASES[CODIGO_CANCELADO]}
     if estado in _ESTADOS_EN_REINTENTO:
         return {"code": CODIGO_REINTENTO, "message": _FRASES[CODIGO_REINTENTO]}
+    if estado in _ESTADOS_EN_CURSO:
+        return {"code": CODIGO_EN_CURSO, "message": _FRASES[CODIGO_EN_CURSO]}
+    if estado == "needs_metadata":
+        return {"code": CODIGO_ESPERA_PERSONA, "message": _FRASES[CODIGO_ESPERA_PERSONA]}
     # complete / completed / ignored / estado desconocido: no hay fallo que contar.
     return None
 
