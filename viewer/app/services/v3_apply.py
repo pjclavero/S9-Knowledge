@@ -1189,7 +1189,7 @@ class ReviewApplyService:
         )
         if not aplicado:
             log.error("apply rechazado para %s: %s; causas: %s", job_id, rechazos,
-                      causas or "-")
+                      ", ".join(causas) or "-")
             # EL MOTIVO LLEGA AL OPERADOR. Antes esta linea era la unica que lo
             # sabia: `log.error(...)` y acto seguido un `APPLY_REJECTED` que
             # decia «el motivo queda registrado en el servidor». Con

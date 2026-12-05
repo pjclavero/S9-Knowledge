@@ -280,6 +280,14 @@ MUTACIONES = [
         prueba=f"{T_CAUSAS}::test_la_causa_de_privilegio_se_extrae_con_codigo_y_operacion",
         esperado="CAUSA PERDIDA",
     ),
+    Mutacion(
+        nombre="la linea de log del rechazo deja de llevar las causas",
+        fichero=APPLY,
+        viejo='                      ", ".join(causas) or "-")\n',
+        nuevo='                      "-")\n',
+        prueba=f"{T_CAUSAS}::test_la_linea_de_log_del_rechazo_lleva_las_causas",
+        esperado="CAUSA NO CABLEADA",
+    ),
 ]
 
 

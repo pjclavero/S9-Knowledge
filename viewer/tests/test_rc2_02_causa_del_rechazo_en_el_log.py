@@ -9,7 +9,8 @@ extrae con un vocabulario CERRADO y la linea `apply rechazado ...` la escribe.
 Lo que estos testigos NO afirman: que la PANTALLA muestre la causa (no la
 muestra: `APPLY_REJECTED_ESQUEMA` no distingue) ni que la linea de log se
 escriba en una corrida real del panel (eso se lee en el codigo; no hay aqui un
-recorrido del panel con un writer sin `SHOW CONSTRAINT`).
+recorrido del panel con un writer sin `SHOW CONSTRAINT`; el cableado de la
+linea se comprueba por AST).
 """
 from __future__ import annotations
 
@@ -54,6 +55,37 @@ def test_la_causa_no_arrastra_texto_del_servidor_ni_otros_campos():
     assert not any(TEXTO_DEL_SERVIDOR in c for c in causas), (
         f"FUGA: la causa del log arrastra texto del servidor: {causas}"
     )
+
+
+def test_la_linea_de_log_del_rechazo_lleva_las_causas():
+    """Cableado, por AST (no por texto): la llamada `log.error("apply rechazado
+    ...")` recibe un argumento que usa `causas`, y `causas` sale de
+    `_causas_de_rechazo(...)`. No ejecuta el APPLY: eso no lo afirma."""
+    import ast
+
+    arbol = ast.parse((REPO / "viewer" / "app" / "services" / "v3_apply.py")
+                      .read_text(encoding="utf-8"))
+    llamadas = [
+        n for n in ast.walk(arbol)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+        and n.func.attr == "error" and n.args
+        and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str)
+        and n.args[0].value.startswith("apply rechazado")
+    ]
+    assert len(llamadas) == 1, f"se esperaba UNA linea `apply rechazado`: {len(llamadas)}"
+    usa_causas = any(
+        isinstance(sub, ast.Name) and sub.id == "causas"
+        for arg in llamadas[0].args[1:] for sub in ast.walk(arg)
+    )
+    assert usa_causas, "CAUSA NO CABLEADA: la linea de log del rechazo no recibe `causas`"
+    asignaciones = [
+        n for n in ast.walk(arbol)
+        if isinstance(n, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "causas" for t in n.targets)
+        and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Name)
+        and n.value.func.id == "_causas_de_rechazo"
+    ]
+    assert asignaciones, "CAUSA NO CABLEADA: `causas` no sale de `_causas_de_rechazo`"
 
 
 def test_un_rechazo_sin_causa_catalogada_no_inventa_una():
