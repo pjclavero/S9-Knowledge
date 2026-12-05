@@ -10,10 +10,11 @@ Ninguna prueba de este módulo necesita Neo4j. Las de bóveda necesitan que la
 instalación la tenga declarada (capacidades ``boveda``, ``boveda_solo_lectura``,
 ``boveda_inexistente``); sin eso quedan BLOCKED.
 
-Lo que un navegador no puede ver (inodo, dueño, grupo y modo del perfil) se
-comprueba aparte SÓLO si se declara ``S9K_RC_NAV_PERFIL_BOVEDA`` y el fichero
-es legible desde donde corre la batería; si no, la prueba dice que esa parte
-no se midió.
+Lo que un navegador no puede ver (dueño, grupo, modo y contenido del perfil) es
+parte del criterio de 10.M1 y 10.M2. Por eso esas dos pruebas EXIGEN
+``S9K_RC_NAV_PERFIL_BOVEDA`` y que el fichero sea legible desde donde corre la
+batería: sin eso quedan BLOCKED antes de tocar nada, no en verde con una parte
+sin medir.
 """
 from __future__ import annotations
 
@@ -158,6 +159,16 @@ def _huella_del_perfil(cfg):
     return {"inodo": st.st_ino, "uid": st.st_uid, "gid": st.st_gid, "modo": oct(st.st_mode & 0o7777), "sha256": resumen}
 
 
+def _exigir_perfil_medible(cfg) -> dict:
+    huella = _huella_del_perfil(cfg)
+    if huella is None:
+        pytest.skip(
+            "BLOCKED[medida]: el criterio incluye el efecto en disco (dueño, grupo, modo y contenido del "
+            "perfil) y no se puede medir: declara S9K_RC_NAV_PERFIL_BOVEDA con un fichero legible desde aquí"
+        )
+    return huella
+
+
 def _formulario_de_nombre(admin):
     return admin.locator("form[action='/admin/partidas/label']")
 
@@ -167,6 +178,7 @@ def _formulario_de_nombre(admin):
 def test_renombrar_el_workspace_con_la_boveda_escribible(pagina_como, cfg, evidencia):
     if "boveda_solo_lectura" in cfg.capacidades:
         pytest.skip("BLOCKED[config]: la instalación declara la bóveda de sólo lectura; el éxito se mide con ella escribible")
+    _exigir_perfil_medible(cfg)
     admin = pagina_como("admin")
     ir(admin, cfg, "/admin/partidas")
     evidencia.paso(admin, "partidas antes de renombrar")
@@ -195,14 +207,14 @@ def test_renombrar_el_workspace_con_la_boveda_escribible(pagina_como, cfg, evide
         assert nuevo in texto_visible(admin, "main"), "BÓVEDA: el inicio no muestra el nombre humano nuevo del workspace"
         despues = _huella_del_perfil(cfg)
         evidencia.dato("perfil antes y después", {"antes": antes, "después": despues})
-        if antes and despues:
-            for campo in ("uid", "gid", "modo"):
-                assert antes[campo] == despues[campo], (
-                    f"BÓVEDA: escribir el nombre cambió {campo} del perfil: {antes[campo]} -> {despues[campo]}"
-                )
-            assert antes["sha256"] != despues["sha256"], "BÓVEDA: el perfil no cambió en disco"
-        else:
-            evidencia.dato("NO MEDIDO", "inodo/dueño/grupo/modo del perfil: S9K_RC_NAV_PERFIL_BOVEDA no declarado o ilegible")
+        assert antes is not None and despues is not None, (
+            "BÓVEDA: el perfil dejó de ser legible durante la prueba: el efecto en disco no se pudo medir"
+        )
+        for campo in ("uid", "gid", "modo"):
+            assert antes[campo] == despues[campo], (
+                f"BÓVEDA: escribir el nombre cambió {campo} del perfil: {antes[campo]} -> {despues[campo]}"
+            )
+        assert antes["sha256"] != despues["sha256"], "BÓVEDA: el perfil no cambió en disco"
     finally:
         ir(admin, cfg, "/admin/partidas")
         formulario = _formulario_de_nombre(admin)
@@ -219,6 +231,7 @@ def test_renombrar_el_workspace_con_la_boveda_escribible(pagina_como, cfg, evide
 @pytest.mark.cubre("10.M2", "REG-15")
 @pytest.mark.requiere("boveda", "boveda_solo_lectura")
 def test_renombrar_con_la_boveda_no_escribible_da_409_y_no_toca_el_perfil(pagina_como, cfg, evidencia):
+    _exigir_perfil_medible(cfg)
     admin = pagina_como("admin")
     ir(admin, cfg, "/admin/partidas")
     evidencia.paso(admin, "partidas con la bóveda no escribible")
@@ -245,16 +258,17 @@ def test_renombrar_con_la_boveda_no_escribible_da_409_y_no_toca_el_perfil(pagina
     )
     despues = _huella_del_perfil(cfg)
     evidencia.dato("perfil antes y después", {"antes": antes, "después": despues})
-    if antes and despues:
-        assert antes == despues, f"BÓVEDA_409: el perfil cambió en disco pese al rechazo: {antes} -> {despues}"
-    else:
-        evidencia.dato("NO MEDIDO", "que el fichero quedó intacto: S9K_RC_NAV_PERFIL_BOVEDA no declarado o ilegible")
+    assert antes is not None and despues is not None, (
+        "BÓVEDA_409: el perfil dejó de ser legible durante la prueba: «fichero intacto» no se pudo medir"
+    )
+    assert antes == despues, f"BÓVEDA_409: el perfil cambió en disco pese al rechazo: {antes} -> {despues}"
 
 
 @pytest.mark.cubre("10.M4", "REG-15")
 @pytest.mark.requiere("boveda_inexistente")
 def test_boveda_inexistente_no_ofrece_editar_y_el_envio_directo_da_404(pagina_como, cfg, evidencia):
-    assert cfg.workspace, "BÓVEDA_AUSENTE: declara S9K_RC_NAV_WORKSPACE (el workspace de la instalación)"
+    if not cfg.workspace:
+        pytest.skip("BLOCKED[config]: declara S9K_RC_NAV_WORKSPACE (el workspace de la instalación)")
     admin = pagina_como("admin")
     ir(admin, cfg, "/admin/partidas")
     evidencia.paso(admin, "partidas sin bóveda resoluble")

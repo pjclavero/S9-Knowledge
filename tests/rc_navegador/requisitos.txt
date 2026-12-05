@@ -1,0 +1,12 @@
+# Dependencias de la batería de navegador (tests/rc_navegador). No forman parte
+# del producto ni de sus entornos: se instalan en un venv PROPIO de la batería.
+#
+#   python3 -m venv <venv>
+#   <venv>/bin/pip install -r tests/rc_navegador/requisitos.txt
+#   <venv>/bin/python -m playwright install --only-shell chromium
+#
+# pytest: el mismo rango que fija el producto en viewer/requirements.txt.
+# playwright: versión exacta; la del navegador descargado depende de ella.
+# Las versiones realmente usadas quedan anotadas en resultado.json.
+pytest>=9.1.1,<10.0
+playwright==1.65.2

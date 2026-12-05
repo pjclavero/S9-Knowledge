@@ -7,8 +7,16 @@ observación del grafo) y regresión 15 (navegador). TODO este módulo necesita
 Neo4j: sin la capacidad «grafo» queda PENDING y no cuenta como verde.
 
 Es UN recorrido en varios pasos, en orden, y cada paso deja en un fichero de
-estado (fuera del repositorio) lo que el siguiente necesita. Si un paso falla,
-los siguientes fallan diciendo qué precondición les falta: no se saltan.
+estado (fuera del repositorio) lo que el siguiente necesita.
+
+ESE ESTADO NO SE HEREDA DE OTRA CORRIDA. Está ligado al identificador de
+corrida que da el ejecutor (``S9K_RC_NAV_CORRIDA``; sin él los pasos quedan
+BLOCKED), a la instalación (identificador leído de ella) y a un plazo
+(``S9K_RC_NAV_ESTADO_TTL_S``, 6 h). El primer paso lo crea VACÍO al empezar; cada
+paso que pasa se anota, y un paso que depende de otro que no consta como pasado
+EN ESTA CORRIDA queda BLOCKED: ni falla contra el producto ni, desde luego, pasa
+sobre lo que dejó una corrida anterior. Ningún paso da su veredicto leyendo el
+fichero: todos lo dan mirando el producto.
 
 Ventana del recorrido (para poder intercalar el negativo de aislamiento 8.M9,
 que exige reconfigurar la instalación entre «preparar» y «APPLY»):
@@ -24,15 +32,13 @@ que es justo lo que la sonda HTTP de la ronda anterior hacía mal (R-09).
 """
 from __future__ import annotations
 
-import json
-import os
 import re
 import time
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from soporte import ir, ruta_de, texto_visible
+from soporte import EstadoNoValido, ir, ruta_de, texto_visible
 
 pytestmark = [
     pytest.mark.necesita_grafo,
@@ -42,27 +48,11 @@ pytestmark = [
 ETAPAS = ("ingesta", "worker", "revision", "altas", "sellado", "aplicar", "resultado", "procedencia", "busqueda")
 
 
-def _fichero(cfg):
-    return cfg.estado_dir / "flujo.json"
-
-
-def _leer(cfg) -> dict:
-    ruta = _fichero(cfg)
-    return json.loads(ruta.read_text(encoding="utf-8")) if ruta.exists() else {}
-
-
-def _guardar(cfg, estado: dict) -> None:
-    ruta = _fichero(cfg)
-    descriptor = os.open(ruta, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as f:
-        json.dump(estado, f, ensure_ascii=False, indent=2)
-
-
 def _ventana(cfg, etapa: str) -> None:
     """Deja BLOCKED el paso si cae fuera de la ventana pedida."""
     for nombre, valor in (("DESDE", cfg.flujo_desde), ("HASTA", cfg.flujo_hasta)):
         if valor not in ETAPAS:
-            pytest.fail(f"FLUJO: S9K_RC_NAV_FLUJO_{nombre}={valor!r} no es una etapa: {ETAPAS}")
+            pytest.skip(f"BLOCKED[config]: S9K_RC_NAV_FLUJO_{nombre}={valor!r} no es una etapa: {ETAPAS}")
     i = ETAPAS.index(etapa)
     if i < ETAPAS.index(cfg.flujo_desde) or i > ETAPAS.index(cfg.flujo_hasta):
         pytest.skip(
@@ -71,11 +61,13 @@ def _ventana(cfg, etapa: str) -> None:
         )
 
 
-def _exigir(cfg, clave: str, etapa: str):
-    estado = _leer(cfg)
-    if not estado.get(clave):
-        pytest.fail(f"FLUJO[{etapa}]: PRECONDICIÓN: un paso anterior no dejó «{clave}»")
-    return estado
+def _exigir(estado, etapa: str, *pasos: str) -> dict:
+    """Los datos que dejaron los pasos anteriores, si constan como pasados en
+    ESTA corrida; si no, este paso no se ejecuta (BLOCKED), y lo dice."""
+    try:
+        return estado.exigir(*pasos)["datos"]
+    except EstadoNoValido as exc:
+        pytest.skip(f"BLOCKED[estado]: la etapa «{etapa}» no puede ejecutarse: {exc}")
 
 
 def _consola(pagina, cfg, job_id: str):
@@ -98,8 +90,15 @@ def _aviso(pagina) -> dict:
 # ---------------------------------------------------------------------------
 
 @pytest.mark.cubre("8.M2", "REG-2", "REG-15")
-def test_flujo_1_solicitar_la_ingesta_desde_el_panel(pagina_como, cfg, evidencia):
+def test_flujo_1_solicitar_la_ingesta_desde_el_panel(pagina_como, cfg, evidencia, estado_de):
     _ventana(cfg, "ingesta")
+    estado = estado_de("flujo")
+    try:
+        # Al EMPEZAR: si este paso falla, lo que queda es un estado vacío de
+        # esta corrida, no el de una corrida anterior.
+        estado.iniciar()
+    except EstadoNoValido as exc:
+        pytest.skip(f"BLOCKED[corrida]: {exc}")
     pagina = pagina_como("admin")
     respuesta = ir(pagina, cfg, "/panel/operations")
     evidencia.paso(pagina, "consola de operaciones", estado=respuesta.status)
@@ -145,7 +144,7 @@ def test_flujo_1_solicitar_la_ingesta_desde_el_panel(pagina_como, cfg, evidencia
     assert not consulta.get("aviso") or aviso.get("tipo") != "error", (
         f"FLUJO[ingesta]: la solicitud terminó en error: {aviso}"
     )
-    _guardar(cfg, {"job_id": job_id, "fuente": elegida["texto"], "solicitado_en": time.time()})
+    estado.registrar("ingesta", job_id=job_id, fuente=elegida["texto"])
 
 
 # ---------------------------------------------------------------------------
@@ -153,9 +152,10 @@ def test_flujo_1_solicitar_la_ingesta_desde_el_panel(pagina_como, cfg, evidencia
 # ---------------------------------------------------------------------------
 
 @pytest.mark.cubre("8.M3", "6.M3", "REG-2", "REG-15")
-def test_flujo_2_el_worker_termina_y_la_consola_lo_muestra(pagina_como, cfg, evidencia):
+def test_flujo_2_el_worker_termina_y_la_consola_lo_muestra(pagina_como, cfg, evidencia, estado_de):
     _ventana(cfg, "worker")
-    estado = _exigir(cfg, "job_id", "worker")
+    guardado = estado_de("flujo")
+    estado = _exigir(guardado, "worker", "ingesta")
     pagina = pagina_como("admin")
     limite = time.time() + cfg.espera_worker_s
     vistos = []
@@ -189,9 +189,7 @@ def test_flujo_2_el_worker_termina_y_la_consola_lo_muestra(pagina_como, cfg, evi
         f"FLUJO[worker]: la corrida dejó {propuestas!r} propuestas; el recorrido necesita al menos 3 "
         "(aprobar dos y rechazar una)"
     )
-    estado.update({"propuestas": int(propuestas),
-                   "enlace_revision": enlace.locator("a").get_attribute("href")})
-    _guardar(cfg, estado)
+    guardado.registrar("worker", propuestas=int(propuestas))
 
 
 # ---------------------------------------------------------------------------
@@ -216,9 +214,10 @@ def _decidir(pagina, accion: str) -> None:
 
 
 @pytest.mark.cubre("8.M4", "8.M5", "REG-2", "REG-15")
-def test_flujo_3_revisar_aprobar_rechazar_y_deshacer(pagina_como, cfg, evidencia):
+def test_flujo_3_revisar_aprobar_rechazar_y_deshacer(pagina_como, cfg, evidencia, estado_de):
     _ventana(cfg, "revision")
-    estado = _exigir(cfg, "enlace_revision", "revision")
+    guardado = estado_de("flujo")
+    estado = _exigir(guardado, "revision", "ingesta", "worker")
     pagina = pagina_como("admin")
     _consola(pagina, cfg, estado["job_id"])
     with pagina.expect_navigation():
@@ -256,8 +255,7 @@ def test_flujo_3_revisar_aprobar_rechazar_y_deshacer(pagina_como, cfg, evidencia
     evidencia.paso(pagina, "rechazada de nuevo")
     assert _pendientes(pagina) == iniciales - 3, "FLUJO[revision]: el segundo rechazo no descontó"
 
-    estado.update({"aprobadas": 2, "rechazadas": 1, "revisado": True})
-    _guardar(cfg, estado)
+    guardado.registrar("revision", aprobadas=2, rechazadas=1)
 
 
 # ---------------------------------------------------------------------------
@@ -265,9 +263,10 @@ def test_flujo_3_revisar_aprobar_rechazar_y_deshacer(pagina_como, cfg, evidencia
 # ---------------------------------------------------------------------------
 
 @pytest.mark.cubre("extra.altas", "REG-2", "REG-15")
-def test_flujo_4_dar_el_visto_bueno_a_las_entidades_nuevas(pagina_como, cfg, evidencia):
+def test_flujo_4_dar_el_visto_bueno_a_las_entidades_nuevas(pagina_como, cfg, evidencia, estado_de):
     _ventana(cfg, "altas")
-    estado = _exigir(cfg, "revisado", "altas")
+    guardado = estado_de("flujo")
+    estado = _exigir(guardado, "altas", "ingesta", "worker", "revision")
     pagina = pagina_como("admin")
     _consola(pagina, cfg, estado["job_id"])
     evidencia.paso(pagina, "consola tras la revisión")
@@ -307,8 +306,7 @@ def test_flujo_4_dar_el_visto_bueno_a_las_entidades_nuevas(pagina_como, cfg, evi
         assert pagina.locator("[data-role=alta][data-alta-aprobada=false]").count() == 0, (
             "FLUJO[altas]: quedan entidades nuevas sin visto bueno"
         )
-    estado.update({"altas_dadas": dadas, "altas": True})
-    _guardar(cfg, estado)
+    guardado.registrar("altas", altas_dadas=dadas)
 
 
 # ---------------------------------------------------------------------------
@@ -316,9 +314,10 @@ def test_flujo_4_dar_el_visto_bueno_a_las_entidades_nuevas(pagina_como, cfg, evi
 # ---------------------------------------------------------------------------
 
 @pytest.mark.cubre("8.M6a", "REG-2", "REG-15")
-def test_flujo_5_preparar_lo_aprobado(pagina_como, cfg, evidencia):
+def test_flujo_5_preparar_lo_aprobado(pagina_como, cfg, evidencia, estado_de):
     _ventana(cfg, "sellado")
-    estado = _exigir(cfg, "altas", "sellado")
+    guardado = estado_de("flujo")
+    estado = _exigir(guardado, "sellado", "ingesta", "worker", "revision", "altas")
     pagina = pagina_como("admin")
     _consola(pagina, cfg, estado["job_id"])
     evidencia.paso(pagina, "antes de preparar")
@@ -337,8 +336,7 @@ def test_flujo_5_preparar_lo_aprobado(pagina_como, cfg, evidencia):
     assert pagina.locator("[data-plan-desenlace=sealed]").count() == 1, (
         "FLUJO[sellado]: la consola no muestra el plan como preparado y listo"
     )
-    estado.update({"sellado": True, "aviso_sellado": aviso.get("code")})
-    _guardar(cfg, estado)
+    guardado.registrar("sellado", aviso_sellado=aviso.get("code"))
     # El sellado limpio se juzga aparte del recorrido: un sellado con salvedad
     # (sin proyección, sin altas, incompleto) permite seguir, pero no es un
     # sellado limpio y se dice.
@@ -349,9 +347,10 @@ def test_flujo_5_preparar_lo_aprobado(pagina_como, cfg, evidencia):
 
 @pytest.mark.cubre("8.M6b", "REG-2", "REG-15")
 @pytest.mark.requiere("apply")
-def test_flujo_6_aplicar_al_conocimiento(pagina_como, cfg, evidencia):
+def test_flujo_6_aplicar_al_conocimiento(pagina_como, cfg, evidencia, estado_de):
     _ventana(cfg, "aplicar")
-    estado = _exigir(cfg, "sellado", "aplicar")
+    guardado = estado_de("flujo")
+    estado = _exigir(guardado, "aplicar", "ingesta", "sellado")
     pagina = pagina_como("admin")
     _consola(pagina, cfg, estado["job_id"])
     evidencia.paso(pagina, "antes de aplicar")
@@ -380,8 +379,7 @@ def test_flujo_6_aplicar_al_conocimiento(pagina_como, cfg, evidencia):
     assert pagina.locator("[data-role=aplicar-plan]").count() == 0, (
         "FLUJO[aplicar]: tras aplicar, la consola sigue ofreciendo «Añadir al conocimiento»"
     )
-    estado.update({"aplicado": True})
-    _guardar(cfg, estado)
+    guardado.registrar("aplicar")
 
 
 # ---------------------------------------------------------------------------
@@ -390,9 +388,10 @@ def test_flujo_6_aplicar_al_conocimiento(pagina_como, cfg, evidencia):
 
 @pytest.mark.cubre("8.M7", "9.M2", "REG-2", "REG-15")
 @pytest.mark.requiere("apply", "resultado")
-def test_flujo_7_resultado_de_la_ejecucion(pagina_como, cfg, evidencia):
+def test_flujo_7_resultado_de_la_ejecucion(pagina_como, cfg, evidencia, estado_de):
     _ventana(cfg, "resultado")
-    estado = _exigir(cfg, "aplicado", "resultado")
+    guardado = estado_de("flujo")
+    estado = _exigir(guardado, "resultado", "ingesta", "aplicar")
     pagina = pagina_como("admin")
     _consola(pagina, cfg, estado["job_id"])
     enlace = pagina.locator("[data-role=ver-lo-aplicado]")
@@ -420,30 +419,45 @@ def test_flujo_7_resultado_de_la_ejecucion(pagina_como, cfg, evidencia):
         f"FLUJO[resultado]: se aprobaron 2 propuestas y el resultado registra {recuentos['hechos']['total']} hechos"
     )
     entidad = pagina.locator("section[data-role=entidades] li a").first.inner_text().strip()
-    estado.update({"resultado_url": urlparse(pagina.url).path + "?" + urlparse(pagina.url).query,
-                   "entidad": entidad, "recuentos": recuentos})
-    _guardar(cfg, estado)
+    guardado.registrar("resultado", entidad=entidad,
+                       resultado_url=urlparse(pagina.url).path + "?" + urlparse(pagina.url).query)
 
 
 @pytest.mark.cubre("8.M7", "REG-22", "REG-2")
 @pytest.mark.requiere("apply", "resultado")
-def test_flujo_7b_el_resultado_trae_relaciones(cfg, evidencia):
-    """RC2-05: la primera ingesta dejaba «Relaciones añadidas (0)»."""
+def test_flujo_7b_el_resultado_trae_relaciones(pagina_como, cfg, evidencia, estado_de):
+    """REG-22 (RC2-05): la primera ingesta dejaba «Relaciones añadidas (0)».
+
+    Se mide ABRIENDO la pantalla de resultado de la ejecución de esta corrida;
+    del estado sólo sale su dirección, nunca el recuento."""
     _ventana(cfg, "resultado")
-    estado = _exigir(cfg, "recuentos", "resultado")
-    relaciones = estado["recuentos"]["relaciones"]
-    evidencia.dato("relaciones", relaciones)
-    assert int(relaciones["total"] or 0) >= 1, (
-        f"FLUJO[relaciones]: el resultado no trae ninguna relación añadida ({relaciones}); "
+    guardado = estado_de("flujo")
+    estado = _exigir(guardado, "resultado", "ingesta", "aplicar", "resultado")
+    pagina = pagina_como("admin")
+    respuesta = ir(pagina, cfg, estado["resultado_url"])
+    evidencia.paso(pagina, "resultado de la ejecución: relaciones", estado=respuesta.status)
+    assert respuesta.status == 200 and pagina.locator("main[data-page=resultado]").count() == 1, (
+        f"FLUJO[relaciones]: la pantalla de resultado no abre ({respuesta.status}, {ruta_de(pagina)})"
+    )
+    seccion = pagina.locator("section[data-role=relaciones]")
+    medido = {
+        "estado": seccion.get_attribute("data-state"),
+        "total": seccion.locator("h2 [data-count]").get_attribute("data-count"),
+        "filas": seccion.locator("li[data-relation]").count(),
+    }
+    evidencia.dato("relaciones en pantalla", medido)
+    assert int(medido["total"] or 0) >= 1 and medido["filas"] >= 1, (
+        f"FLUJO[relaciones]: el resultado no trae ninguna relación añadida ({medido}); "
         f"sellado: {estado.get('aviso_sellado')}"
     )
 
 
 @pytest.mark.cubre("8.M7", "REG-2", "REG-15")
 @pytest.mark.requiere("apply", "resultado")
-def test_flujo_8_procedencia_y_evidencia_literal(pagina_como, cfg, evidencia):
+def test_flujo_8_procedencia_y_evidencia_literal(pagina_como, cfg, evidencia, estado_de):
     _ventana(cfg, "procedencia")
-    estado = _exigir(cfg, "resultado_url", "procedencia")
+    guardado = estado_de("flujo")
+    estado = _exigir(guardado, "procedencia", "ingesta", "aplicar", "resultado")
     pagina = pagina_como("admin")
     ir(pagina, cfg, estado["resultado_url"])
     hechos = pagina.locator("section[data-role=hechos] li[data-assertion-id]")
@@ -472,8 +486,7 @@ def test_flujo_8_procedencia_y_evidencia_literal(pagina_como, cfg, evidencia):
     with pagina.expect_navigation():
         pagina.click("[data-role=volver]")
     assert pagina.locator("main[data-page=resultado]").count() == 1, "FLUJO[procedencia]: «Volver» no vuelve al resultado"
-    estado.update({"procedencia": True})
-    _guardar(cfg, estado)
+    guardado.registrar("procedencia")
 
 
 # ---------------------------------------------------------------------------
@@ -482,9 +495,9 @@ def test_flujo_8_procedencia_y_evidencia_literal(pagina_como, cfg, evidencia):
 
 @pytest.mark.cubre("8.M8", "REG-17", "REG-15")
 @pytest.mark.requiere("apply", "resultado", "panel_g")
-def test_flujo_9_la_busqueda_encuentra_lo_aplicado(pagina_como, cfg, evidencia):
+def test_flujo_9_la_busqueda_encuentra_lo_aplicado(pagina_como, cfg, evidencia, estado_de):
     _ventana(cfg, "busqueda")
-    estado = _exigir(cfg, "entidad", "busqueda")
+    estado = _exigir(estado_de("flujo"), "busqueda", "ingesta", "aplicar", "resultado")
     termino = cfg.termino or estado["entidad"]
     pagina = pagina_como("admin")
     ir(pagina, cfg, "/panel/entities")

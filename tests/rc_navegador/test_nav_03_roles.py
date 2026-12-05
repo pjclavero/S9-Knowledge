@@ -251,22 +251,36 @@ def test_un_envio_fabricado_no_salta_el_rol(pagina_como, cfg, evidencia, cuenta)
             pasaron.append(f"{ruta} -> {r['estado']}")
     evidencia.dato("envíos fabricados", registro)
     assert not pasaron, f"FABRICADO[{cuenta}]: envíos de administración no rechazados con 403: {pasaron}"
+
+    # CONTROL: el rechazo es por ROL, no por el testigo. El mismo testigo vale
+    # para lo que este rol sí puede enviar, y uno falsificado no.
+    propio = fetch_en_pagina(pagina, "POST", "/partida/select",
+                             formulario={"csrf_token": testigo, "partida_id": "", "next": "/"})
+    falso = fetch_en_pagina(pagina, "POST", "/partida/select",
+                            formulario={"csrf_token": "falsificado", "partida_id": "", "next": "/"})
+    evidencia.dato("control del testigo", {"con_el_testigo_real": propio["estado"], "con_uno_falso": falso["estado"]})
+    assert propio["estado"] == 200, (
+        f"FABRICADO[{cuenta}]: CONTROL: el testigo usado no vale ni para un envío propio del rol "
+        f"({propio['estado']}): los 403 anteriores no prueban un rechazo por rol"
+    )
+    assert falso["estado"] == 403, (
+        f"FABRICADO[{cuenta}]: CONTROL: un testigo falsificado obtuvo {falso['estado']} en un envío propio"
+    )
+
     # La sesión sigue siendo la suya y no ganó nada.
     ir(pagina, cfg, "/admin/users")
     assert pagina.locator("table.data-table").count() == 0, f"FABRICADO[{cuenta}]: tras los envíos ve la administración"
 
-
-@pytest.mark.cubre("extra.roles", "REG-15")
-def test_el_usuario_fabricado_no_existe(pagina_como, cfg, evidencia):
-    """Efecto de la prueba anterior visto por el administrador: nadie creó
-    las cuentas que los envíos fabricados pedían."""
+    # Y, visto por el administrador EN ESTA MISMA PRUEBA, nadie creó la cuenta pedida.
     admin = pagina_como("admin")
     ir(admin, cfg, "/admin/users")
     evidencia.paso(admin, "usuarios tras los envíos fabricados")
-    nombres = admin.eval_on_selector_all("table.data-table tbody tr td:nth-child(2)", "els => els.map(e => e.textContent.trim())")
-    fantasmas = [n for n in nombres if n.startswith("rc3nav_fabricado_")]
+    nombres = admin.eval_on_selector_all(
+        "table.data-table tbody tr td:nth-child(2)", "els => els.map(e => e.textContent.trim())")
     assert nombres, "FABRICADO: PRECONDICIÓN: la administración no lista usuarios"
-    assert not fantasmas, f"FABRICADO: existen cuentas creadas por un envío sin permiso: {fantasmas}"
+    assert usuario_fantasma not in nombres, (
+        f"FABRICADO[{cuenta}]: existe la cuenta {usuario_fantasma}, creada por un envío sin permiso"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -308,9 +322,10 @@ def _partidas_ofrecidas(pagina) -> list[str]:
 @pytest.mark.cubre("extra.ambito", "REG-15")
 @pytest.mark.requiere("boveda", "partidas")
 def test_un_lector_acotado_a_una_partida_no_ve_ni_puede_elegir_la_otra(pagina_como, cfg, evidencia):
-    assert cfg.partida_a and cfg.partida_b and cfg.partida_a != cfg.partida_b, (
-        "ÁMBITO: declara S9K_RC_NAV_PARTIDA_A y S9K_RC_NAV_PARTIDA_B (dos partidas distintas de la bóveda)"
-    )
+    if not (cfg.partida_a and cfg.partida_b and cfg.partida_a != cfg.partida_b):
+        pytest.skip(
+            "BLOCKED[config]: declara S9K_RC_NAV_PARTIDA_A y S9K_RC_NAV_PARTIDA_B (dos partidas distintas de la bóveda)"
+        )
     lector_a, lector_b = cfg.cuenta("lector")["username"], cfg.cuenta("lector_b")["username"]
     admin = pagina_como("admin")
     _revocar_todo(admin, cfg, [lector_a, lector_b])

@@ -15,17 +15,20 @@ Preparación (la hace quien administra la instalación, no esta batería):
 4. Restaurar ``S9K_WRITER_WORKSPACE`` y reiniciar; seguir el flujo con
    ``S9K_RC_NAV_FLUJO_DESDE=aplicar``.
 
-El trabajo sellado se toma de ``S9K_RC_NAV_JOB_SELLADO`` o, si no se da, del
-fichero de estado del flujo. Necesita Neo4j (hay un plan sellado de verdad).
+El trabajo sellado se toma de ``S9K_RC_NAV_JOB_SELLADO`` (lo declara quien
+prepara la instalación) o, si no se da, del estado del flujo DE ESTA CORRIDA:
+tiene que constar «sellado» y no «aplicar». Un estado de otra corrida, de otra
+instalación o caducado deja el paso BLOCKED. En los dos casos el veredicto sale
+de la pantalla: si el plan no figura como preparado y sin aplicar, la prueba
+falla. Necesita Neo4j (hay un plan sellado de verdad).
 """
 from __future__ import annotations
 
-import json
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from soporte import fetch_en_pagina, ir, texto_visible
+from soporte import EstadoNoValido, fetch_en_pagina, ir, texto_visible
 
 pytestmark = [
     pytest.mark.necesita_grafo,
@@ -33,22 +36,24 @@ pytestmark = [
 ]
 
 
-def _job_sellado(cfg) -> str:
+def _job_sellado(cfg, estado_de) -> str:
     if cfg.job_sellado:
         return cfg.job_sellado
-    ruta = cfg.estado_dir / "flujo.json"
-    estado = json.loads(ruta.read_text(encoding="utf-8")) if ruta.exists() else {}
-    if not estado.get("sellado") or estado.get("aplicado"):
-        pytest.fail(
-            "AISLAMIENTO: PRECONDICIÓN: no hay un plan sellado y sin aplicar; recorre antes el flujo "
+    try:
+        estado = estado_de("flujo").exigir("ingesta", "sellado")
+    except EstadoNoValido as exc:
+        pytest.skip(
+            f"BLOCKED[estado]: no hay un plan sellado de esta corrida ({exc}); recorre antes el flujo "
             "con S9K_RC_NAV_FLUJO_HASTA=sellado o declara S9K_RC_NAV_JOB_SELLADO"
         )
-    return estado["job_id"]
+    if "aplicar" in estado["pasos"]:
+        pytest.skip("BLOCKED[estado]: el plan de esta corrida ya se aplicó: no queda plan sellado que medir")
+    return estado["datos"]["job_id"]
 
 
 @pytest.mark.cubre("8.M9a", "REG-15")
-def test_con_otro_workspace_de_escritura_no_se_ofrece_aplicar(pagina_como, cfg, evidencia):
-    job = _job_sellado(cfg)
+def test_con_otro_workspace_de_escritura_no_se_ofrece_aplicar(pagina_como, cfg, evidencia, estado_de):
+    job = _job_sellado(cfg, estado_de)
     pagina = pagina_como("admin")
     respuesta = ir(pagina, cfg, f"/panel/operations/?solicitado={job}")
     evidencia.paso(pagina, "plan sellado con la escritura en otro workspace", estado=respuesta.status)
@@ -76,12 +81,15 @@ def test_con_otro_workspace_de_escritura_no_se_ofrece_aplicar(pagina_como, cfg, 
 
 
 @pytest.mark.cubre("8.M9b", "REG-15")
-def test_con_otro_workspace_de_escritura_el_envio_directo_se_rechaza(pagina_como, cfg, evidencia):
-    job = _job_sellado(cfg)
+def test_con_otro_workspace_de_escritura_el_envio_directo_se_rechaza(pagina_como, cfg, evidencia, estado_de):
+    job = _job_sellado(cfg, estado_de)
     pagina = pagina_como("admin")
     ir(pagina, cfg, f"/panel/operations/?solicitado={job}")
     # El testigo CSRF es el REAL de la sesión (el del formulario de «Salir»):
     # lo único que falta es el botón, que es justo lo que se quiere rodear.
+    assert pagina.locator("[data-plan-desenlace=sealed]").count() == 1, (
+        "AISLAMIENTO: PRECONDICIÓN: el plan de este trabajo no figura como preparado y sin aplicar"
+    )
     testigo = pagina.locator("header.topbar form[action='/logout'] input[name=csrf_token]").get_attribute("value")
     assert testigo, "AISLAMIENTO: PRECONDICIÓN: la página no trae testigo CSRF de sesión"
     r = fetch_en_pagina(pagina, "POST", "/panel/operations/aplicaciones",

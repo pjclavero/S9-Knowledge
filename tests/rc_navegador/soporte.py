@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html
 import json
 import os
 import re
@@ -35,7 +36,7 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
-from urllib.parse import urlparse
+from urllib.parse import quote, quote_plus, urlparse
 
 PREFIJO = "S9K_RC_NAV_"
 
@@ -81,9 +82,52 @@ CUENTAS = {
     "inactivo": "viewer",    # cuenta desactivada
     "inact_a": "viewer",     # caducidad por inactividad: la que se deja quieta
     "inact_b": "viewer",     # caducidad por inactividad: el control con actividad
+    "persistencia": "viewer",  # sesión que se deja abierta a través de un reinicio
 }
 
 MARCA = "REDACTADO"
+
+# ---------------------------------------------------------------------------
+# Códigos de salida de una tanda y clasificación de lo no ejecutado
+# ---------------------------------------------------------------------------
+# Una tanda SÓLO sale con 0 si todo lo seleccionado se ejecutó y pasó. Que
+# pytest diga «0» no basta: aquí una prueba que no se ejecutó no es verde.
+RC_PASS = 0             # todo lo seleccionado, ejecutado y en verde
+RC_FAIL = 1             # alguna prueba ejecutada falló
+RC_SIN_MEDIR = 75       # nada falló, pero algo quedó PENDING o BLOCKED
+RC_SALTO_NO_DECLARADO = 76  # una prueba se saltó sin motivo PENDING[…]/BLOCKED[…]
+RC_FUGA = 77            # la evidencia contenía un secreto conocido
+RC_INCOMPLETA = 78      # lo juzgado no coincide con lo seleccionado (tanda cortada)
+
+#: Únicos motivos admitidos para no ejecutar una prueba. Cualquier otro texto
+#: —incluido uno que sólo EMPIECE por «BLOCKED[»— es un salto no declarado.
+_RE_SALTO = re.compile(r"^(PENDING)\[D1\]: \S|^(BLOCKED)\[(?:config|fase|estado|corrida|medida|infra)\]: \S")
+
+
+def estado_de_salto(motivo: str) -> str:
+    """PENDING, BLOCKED o SALTO_NO_DECLARADO, según el motivo del salto."""
+    m = _RE_SALTO.match(motivo or "")
+    if not m:
+        return "SALTO_NO_DECLARADO"
+    return m.group(1) or m.group(2)
+
+
+def rc_de_la_tanda(estados: Iterable[str], fugas: int = 0) -> int:
+    """Código de salida de una tanda a partir del estado de cada prueba."""
+    estados = list(estados)
+    if fugas:
+        return RC_FUGA
+    if any(e not in ("PASS", "FAIL", "PENDING", "BLOCKED") for e in estados):
+        return RC_SALTO_NO_DECLARADO
+    if "FAIL" in estados:
+        return RC_FAIL
+    if any(e in ("PENDING", "BLOCKED") for e in estados):
+        return RC_SIN_MEDIR
+    return RC_PASS
+
+
+class InfraestructuraNoDisponible(Exception):
+    """No se pudo llegar a medir (navegador, red, TLS): no es un fallo del producto."""
 
 
 class ConfiguracionInvalida(Exception):
@@ -98,28 +142,31 @@ class ConfiguracionInvalida(Exception):
 class Config:
     base_url: str
     ca_file: Path
-    credenciales: dict
-    salida: Path
-    capacidades: frozenset
-    idle_minutos: Optional[int]
-    max_intentos: int
-    fase_inactividad: str
-    estado_dir: Path
-    workspace: str
-    otro_workspace: str
-    fuente: str
-    termino: str
-    espera_worker_s: int
-    job_credencial: str
-    job_sellado: str
-    partida_a: str
-    partida_b: str
-    flujo_desde: str
-    flujo_hasta: str
-    perfil_boveda: str
-    fase_persistencia: str
-    url_setup_roto: str
-    elementos: str
+    credenciales: dict = field(repr=False)   # nunca en un volcado ni en una traza
+    salida: Path = Path(".")
+    capacidades: frozenset = frozenset()
+    idle_minutos: Optional[int] = None
+    max_intentos: int = 5
+    fase_inactividad: str = ""
+    estado_dir: Path = Path(".")
+    workspace: str = ""
+    otro_workspace: str = ""
+    fuente: str = ""
+    termino: str = ""
+    espera_worker_s: int = 300
+    job_credencial: str = ""
+    job_sellado: str = ""
+    partida_a: str = ""
+    partida_b: str = ""
+    flujo_desde: str = "ingesta"
+    flujo_hasta: str = "busqueda"
+    perfil_boveda: str = ""
+    fase_persistencia: str = ""
+    url_setup_roto: str = ""
+    elementos: str = ""
+    corrida: str = ""
+    estado_ttl_s: int = 21600
+    reinicio_utc: str = ""
 
     @property
     def host(self) -> str:
@@ -167,14 +214,35 @@ def leer_credenciales(ruta: Path) -> dict:
             f"el fichero de credenciales tiene modo {stat.S_IMODE(st.st_mode):04o}: "
             "tiene que ser 0600 (sin acceso de grupo ni de otros)"
         )
-    datos = json.loads(ruta.read_text(encoding="utf-8"))
-    cuentas = datos.get("cuentas")
+    try:
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ConfiguracionInvalida(
+            f"el fichero de credenciales no es JSON legible ({type(exc).__name__})"
+        ) from None
+    return validar_cuentas(datos)
+
+
+def validar_cuentas(datos) -> dict:
+    cuentas = datos.get("cuentas") if isinstance(datos, dict) else None
     if not isinstance(cuentas, dict) or not cuentas:
-        raise ConfiguracionInvalida("el fichero de credenciales no trae «cuentas»")
+        raise ConfiguracionInvalida("las credenciales no traen «cuentas»")
     for clave, c in cuentas.items():
-        if not c.get("username") or not c.get("password"):
+        if not isinstance(c, dict) or not c.get("username") or not c.get("password"):
             raise ConfiguracionInvalida(f"la cuenta «{clave}» no trae username/password")
     return cuentas
+
+
+def _cuentas_por_descriptor(numero: str) -> dict:
+    """Credenciales entregadas por un descriptor heredado (tubería): no pasan
+    por ningún fichero, así que no pueden quedarse en disco si el proceso muere."""
+    try:
+        with os.fdopen(int(numero), "r", encoding="utf-8") as f:
+            return validar_cuentas(json.loads(f.read()))
+    except (OSError, ValueError) as exc:
+        raise ConfiguracionInvalida(
+            f"no se pudieron leer las credenciales del descriptor heredado ({type(exc).__name__})"
+        ) from None
 
 
 def cargar_config(env: Optional[dict] = None) -> Config:
@@ -203,7 +271,12 @@ def cargar_config(env: Optional[dict] = None) -> Config:
     if _dentro_del_repo(salida):
         raise ConfiguracionInvalida(f"{PREFIJO}SALIDA está dentro del repositorio: la evidencia va fuera")
     cred_path = Path(v("CREDENCIALES"))
-    credenciales = leer_credenciales(cred_path)
+    if v("CREDENCIALES_FD"):
+        if _dentro_del_repo(cred_path):
+            raise ConfiguracionInvalida("el fichero de credenciales está DENTRO del repositorio")
+        credenciales = _cuentas_por_descriptor(v("CREDENCIALES_FD"))
+    else:
+        credenciales = leer_credenciales(cred_path)
 
     caps = frozenset(c.strip() for c in v("CAPACIDADES").split(",") if c.strip())
     desconocidas = sorted(caps - set(CAPACIDADES))
@@ -219,21 +292,30 @@ def cargar_config(env: Optional[dict] = None) -> Config:
     estado_dir = Path(v("ESTADO_DIR") or str(cred_path.parent))
     if _dentro_del_repo(estado_dir):
         raise ConfiguracionInvalida(f"{PREFIJO}ESTADO_DIR está dentro del repositorio")
+    corrida = v("CORRIDA")
+    if corrida and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", corrida):
+        raise ConfiguracionInvalida(f"{PREFIJO}CORRIDA sólo admite letras, cifras, punto, guion y subrayado")
+
+    def entero(nombre: str, defecto: str) -> int:
+        try:
+            return int(v(nombre, defecto))
+        except ValueError:
+            raise ConfiguracionInvalida(f"{PREFIJO}{nombre} tiene que ser un número entero") from None
     return Config(
         base_url=base,
         ca_file=ca,
         credenciales=credenciales,
         salida=salida,
         capacidades=caps,
-        idle_minutos=int(idle) if idle else None,
-        max_intentos=int(v("MAX_INTENTOS", "5")),
+        idle_minutos=entero("IDLE_MINUTOS", "0") if idle else None,
+        max_intentos=entero("MAX_INTENTOS", "5"),
         fase_inactividad=fase,
         estado_dir=estado_dir,
         workspace=v("WORKSPACE"),
         otro_workspace=v("OTRO_WORKSPACE"),
         fuente=v("FUENTE"),
         termino=v("TERMINO"),
-        espera_worker_s=int(v("ESPERA_WORKER_S", "300")),
+        espera_worker_s=entero("ESPERA_WORKER_S", "300"),
         job_credencial=v("JOB_CREDENCIAL"),
         job_sellado=v("JOB_SELLADO"),
         partida_a=v("PARTIDA_A"),
@@ -244,7 +326,116 @@ def cargar_config(env: Optional[dict] = None) -> Config:
         fase_persistencia=v("FASE_PERSISTENCIA"),
         url_setup_roto=v("URL_SETUP_ROTO").rstrip("/"),
         elementos=v("ELEMENTOS"),
+        corrida=corrida,
+        estado_ttl_s=entero("ESTADO_TTL_S", "21600"),
+        reinicio_utc=v("REINICIO_UTC"),
     )
+
+
+# ---------------------------------------------------------------------------
+# Estado entre tandas: ligado a una corrida, a una instalación y a un plazo
+# ---------------------------------------------------------------------------
+
+class EstadoNoValido(Exception):
+    """El estado guardado no sirve para ESTA corrida: el paso que lo necesita
+    no puede ejecutarse (BLOCKED), y desde luego no puede pasar."""
+
+
+def identidad_de_instalacion(host: str, spki_de_la_hoja: str, alta_mas_antigua: str) -> str:
+    """Identificador de la instalación, hecho con lo que ELLA enseña: su nombre,
+    la clave del certificado que sirve y el alta de su cuenta más antigua (que
+    nace con la base de autenticación: una reinstalación la cambia)."""
+    material = "\n".join((host, spki_de_la_hoja, alta_mas_antigua)).encode("utf-8")
+    return hashlib.sha256(material).hexdigest()[:20]
+
+
+@dataclass
+class Estado:
+    """Lo que un paso deja para el siguiente, con fecha de caducidad.
+
+    Un fichero de estado sólo vale si lo creó ESTA corrida, contra ESTA
+    instalación, y no ha caducado. Cada paso que pasa se anota; quien depende
+    de un paso que no consta, no se ejecuta.
+    """
+
+    fichero: Path
+    corrida: str
+    instalacion: str
+    ttl_s: int
+
+    def _exigir_corrida(self) -> None:
+        if not self.corrida:
+            raise EstadoNoValido(
+                f"la tanda no declara corrida ({PREFIJO}CORRIDA): sin ella no se puede saber "
+                "si el estado guardado es de esta corrida o de una anterior"
+            )
+
+    def iniciar(self, **datos) -> dict:
+        """Crea el estado VACÍO. Se llama al EMPEZAR el primer paso, no al
+        terminarlo: si ese paso falla, lo que queda es un estado sin pasos."""
+        self._exigir_corrida()
+        ahora = time.time()
+        estado = {
+            "corrida": self.corrida,
+            "instalacion": self.instalacion,
+            "creado_en": ahora,
+            "caduca_en": ahora + self.ttl_s,
+            "pasos": {},
+            "datos": dict(datos),
+        }
+        self._escribir(estado)
+        return estado
+
+    def leer(self) -> dict:
+        self._exigir_corrida()
+        if not self.fichero.is_file():
+            raise EstadoNoValido("no hay estado guardado: el paso que lo crea no se ha ejecutado en esta corrida")
+        try:
+            estado = json.loads(self.fichero.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise EstadoNoValido("el estado guardado no se puede leer") from None
+        if not isinstance(estado, dict) or not isinstance(estado.get("pasos"), dict) \
+                or not isinstance(estado.get("datos"), dict):
+            raise EstadoNoValido("el estado guardado no tiene la forma esperada (¿de una versión anterior?)")
+        if estado.get("corrida") != self.corrida:
+            raise EstadoNoValido(
+                f"el estado guardado es de otra corrida ({estado.get('corrida')!r}), no de ésta ({self.corrida!r})"
+            )
+        if estado.get("instalacion") != self.instalacion:
+            raise EstadoNoValido("el estado guardado es de otra instalación")
+        ahora = time.time()
+        if not isinstance(estado.get("caduca_en"), (int, float)) or ahora > estado["caduca_en"]:
+            raise EstadoNoValido("el estado guardado ha caducado")
+        if not isinstance(estado.get("creado_en"), (int, float)) or estado["creado_en"] > ahora + 60:
+            raise EstadoNoValido("el estado guardado dice haberse creado en el futuro")
+        return estado
+
+    def exigir(self, *pasos: str) -> dict:
+        """El estado, si constan como pasados en ESTA corrida todos esos pasos."""
+        estado = self.leer()
+        faltan = [p for p in pasos if p not in estado["pasos"]]
+        if faltan:
+            raise EstadoNoValido(
+                "no consta que haya pasado en esta corrida: " + ", ".join(f"«{p}»" for p in faltan)
+            )
+        return estado
+
+    def registrar(self, paso: str, **datos) -> dict:
+        """Anota que ``paso`` pasó y lo que deja para los siguientes."""
+        estado = self.leer()
+        estado["pasos"][paso] = time.time()
+        estado["datos"].update(datos)
+        self._escribir(estado)
+        return estado
+
+    def borrar(self) -> None:
+        self.fichero.unlink(missing_ok=True)
+
+    def _escribir(self, estado: dict) -> None:
+        descriptor = os.open(self.fichero, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as f:
+            json.dump(estado, f, ensure_ascii=False, indent=2)
+        os.chmod(self.fichero, 0o600)
 
 
 # ---------------------------------------------------------------------------
@@ -340,17 +531,37 @@ _PATRONES_BYTES = (
 )
 
 
+_RE_CSRF_EN_HTML = re.compile(r'name="csrf_token"\s+value="([^"]+)"')
+
+
+def _formas(valor: str) -> set[str]:
+    """Todas las formas en que un secreto puede acabar escrito: literal,
+    codificado en una URL o en un formulario, escapado en JSON o en HTML."""
+    formas = {
+        valor,
+        quote(valor, safe=""),
+        quote_plus(valor, safe=""),
+        json.dumps(valor, ensure_ascii=False)[1:-1],
+        json.dumps(valor, ensure_ascii=True)[1:-1],
+        html.escape(valor, quote=True),
+    }
+    return {f for f in formas if f}
+
+
 class Redactor:
     """Quita secretos de lo que se guarda y comprueba que no quedó ninguno.
 
-    Dos mecanismos, a propósito: los valores CONOCIDOS (contraseñas del
-    fichero de credenciales, valores de cookie vistos en el navegador) se
-    sustituyen literalmente; y unos patrones cubren lo que no se llegó a ver
-    (testigos CSRF de páginas por las que la prueba sólo pasó).
+    Los valores CONOCIDOS (contraseñas, cookies vistas en el navegador,
+    testigos CSRF leídos de las páginas) se sustituyen en todas sus formas
+    —literal, URL-codificada, escapada en JSON o HTML—; unos patrones cubren
+    además lo que no se llegó a ver. El buscador de fugas usa las mismas formas.
     """
 
     def __init__(self) -> None:
         self._secretos: set[str] = set()
+
+    def __repr__(self) -> str:   # nunca los valores, ni en una traza de pytest
+        return f"<Redactor con {len(self._secretos)} secretos>"
 
     def registrar(self, valor: Optional[str]) -> None:
         if valor and len(valor) >= 8:
@@ -366,16 +577,42 @@ class Redactor:
             if "=" in par:
                 self.registrar(par.split("=", 1)[1].strip().strip('"'))
 
+    def registrar_csrf_de(self, documento: str) -> None:
+        """Los testigos CSRF de un HTML pasan a ser secretos conocidos: así el
+        buscador de fugas también los ve, no sólo los patrones."""
+        for testigo in _RE_CSRF_EN_HTML.findall(documento or ""):
+            self.registrar(html.unescape(testigo))
+
+    def _agujas(self) -> list[str]:
+        todas: set[str] = set()
+        for secreto in self._secretos:
+            todas |= _formas(secreto)
+        return sorted(todas, key=len, reverse=True)
+
     def texto(self, s: str) -> str:
-        for secreto in sorted(self._secretos, key=len, reverse=True):
-            s = s.replace(secreto, MARCA)
+        for aguja in self._agujas():
+            s = s.replace(aguja, MARCA)
         for patron, sustituto in _PATRONES_TEXTO:
             s = patron.sub(sustituto, s)
         return s
 
+    def objeto(self, valor):
+        """Redacta las cadenas de una estructura ANTES de serializarla."""
+        if isinstance(valor, str):
+            return self.texto(valor)
+        if isinstance(valor, dict):
+            return {self.objeto(k) if isinstance(k, str) else k: self.objeto(v) for k, v in valor.items()}
+        if isinstance(valor, (list, tuple, set, frozenset)):
+            return [self.objeto(v) for v in valor]
+        return valor
+
+    def _literal(self, b: bytes) -> bytes:
+        for aguja in self._agujas():
+            b = b.replace(aguja.encode("utf-8"), MARCA.encode())
+        return b
+
     def binario(self, b: bytes) -> bytes:
-        for secreto in sorted(self._secretos, key=len, reverse=True):
-            b = b.replace(secreto.encode("utf-8"), MARCA.encode())
+        b = self._literal(b)
         for patron, sustituto in _PATRONES_BYTES:
             b = patron.sub(sustituto, b)
         return b
@@ -407,16 +644,15 @@ class Redactor:
                     temporal.unlink(missing_ok=True)
             elif ruta.suffix in (".html", ".json", ".md", ".txt"):
                 original = ruta.read_bytes()
-                limpio = original
-                for secreto in sorted(self._secretos, key=len, reverse=True):
-                    limpio = limpio.replace(secreto.encode("utf-8"), MARCA.encode())
+                limpio = self._literal(original)
                 if limpio != original:
                     ruta.write_bytes(limpio)
 
     def fugas(self, raiz: Path) -> list[str]:
-        """Rutas (y miembros de zip) donde aparece algún secreto conocido."""
+        """Rutas (y miembros de zip) donde aparece algún secreto conocido, en
+        cualquiera de sus formas. Las capturas PNG no son comprobables así."""
         halladas: list[str] = []
-        agujas = [s.encode("utf-8") for s in self._secretos]
+        agujas = [a.encode("utf-8") for a in self._agujas()]
 
         def contiene(datos: bytes) -> bool:
             return any(a in datos for a in agujas)
@@ -475,8 +711,9 @@ class Evidencia:
         except Exception as exc:  # la captura no puede tumbar la prueba
             registro["captura_error"] = type(exc).__name__
         try:
-            html = self.redactor.texto(page.content())
-            (self.directorio / f"{base}.html").write_text(html, encoding="utf-8")
+            documento = page.content()
+            self.redactor.registrar_csrf_de(documento)
+            (self.directorio / f"{base}.html").write_text(self.redactor.texto(documento), encoding="utf-8")
             registro["html"] = f"{base}.html"
             registro["titulo"] = page.title()
         except Exception as exc:
@@ -489,7 +726,7 @@ class Evidencia:
         self._n += 1
         self.pasos.append({
             "n": self._n, "dato": nombre,
-            "valor": json.loads(self.redactor.texto(json.dumps(valor, ensure_ascii=False, default=str))),
+            "valor": self.redactor.objeto(json.loads(json.dumps(valor, ensure_ascii=False, default=str))),
             "hora_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         })
         self._volcar()

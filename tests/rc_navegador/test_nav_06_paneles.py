@@ -224,7 +224,8 @@ RUTA_DE_SERVIDOR = re.compile(r"/(etc|var|srv|opt|home|root|run)/[\w./-]+")
 @pytest.mark.requiere("panel_b", "job_credencial")
 @pytest.mark.cubre("extra.credencial", "REG-7", "REG-15")
 def test_credencial_inutilizable_en_la_consola_del_administrador(pagina_como, cfg, evidencia):
-    assert cfg.job_credencial, "CREDENCIAL: declara S9K_RC_NAV_JOB_CREDENCIAL (trabajo fallido por credencial inutilizable)"
+    if not cfg.job_credencial:
+        pytest.skip("BLOCKED[config]: declara S9K_RC_NAV_JOB_CREDENCIAL (trabajo fallido por credencial inutilizable)")
     admin = pagina_como("admin")
     ir(admin, cfg, f"/panel/operations/?solicitado={cfg.job_credencial}")
     evidencia.paso(admin, "consola con el trabajo fallido")
@@ -254,18 +255,40 @@ def test_credencial_inutilizable_en_la_consola_del_administrador(pagina_como, cf
 def test_credencial_inutilizable_en_el_detalle_del_trabajo_por_rol(pagina_como, cfg, evidencia, cuenta):
     """El detalle operativo (texto del error, rutas, payload) es del
     administrador; los demás roles ven, como mucho, que el trabajo falló."""
-    assert cfg.job_credencial, "CREDENCIAL: declara S9K_RC_NAV_JOB_CREDENCIAL"
+    if not cfg.job_credencial:
+        pytest.skip("BLOCKED[config]: declara S9K_RC_NAV_JOB_CREDENCIAL")
+    # PRIMERO, con el administrador y para CUALQUIER rol: el trabajo declarado
+    # existe y es el fallo de credencial. Sin esto, lo que vea (o no vea) otro
+    # rol no demostraría nada.
+    admin = pagina_como("admin")
+    ir(admin, cfg, f"/jobs/{cfg.job_credencial}")
+    del_admin = texto_visible(admin, "main")
+    evidencia.paso(admin, "el trabajo, visto por el administrador")
+    assert "job_not_found" not in del_admin and cfg.job_credencial in del_admin, (
+        "CREDENCIAL: PRECONDICIÓN: el trabajo declarado en S9K_RC_NAV_JOB_CREDENCIAL no existe"
+    )
+    assert "GRAPH_CREDENTIAL_UNUSABLE" in del_admin and "failed" in del_admin, (
+        "CREDENCIAL: PRECONDICIÓN: el trabajo declarado no es un fallo por credencial inutilizable: "
+        + del_admin[:200]
+    )
+    assert admin.locator("main .field-label", has_text="Error").count() == 1, (
+        "CREDENCIAL[admin]: el administrador no ve el texto del error"
+    )
+    if cuenta == "admin":
+        return
     pagina = pagina_como(cuenta)
     respuesta = ir(pagina, cfg, f"/jobs/{cfg.job_credencial}")
     cuerpo = texto_visible(pagina, "main")
     evidencia.paso(pagina, f"detalle del trabajo como {cuenta}", estado=respuesta.status)
-    evidencia.dato("lo que ve", {"visible": "job_not_found" not in cuerpo, "texto": cuerpo[:600]})
-    if cuenta == "admin":
-        assert "job_not_found" not in cuerpo, "CREDENCIAL[admin]: el administrador no ve el trabajo"
-        assert "GRAPH_CREDENTIAL_UNUSABLE" in cuerpo, "CREDENCIAL[admin]: el detalle no trae el código del fallo"
-        assert "failed" in cuerpo, "CREDENCIAL[admin]: el detalle no dice que el trabajo falló"
-        return
-    # Lector y revisor: o no lo ven (fuera de su ámbito) o lo ven recortado.
+    visible = cfg.job_credencial in cuerpo
+    evidencia.dato("lo que ve", {"visible": visible, "texto": cuerpo[:600]})
+    # Lector y revisor: o NO lo ven (fuera de su ámbito, y entonces la pantalla
+    # lo dice como inexistente) o lo ven RECORTADO. Una tercera cosa es fallo.
+    assert visible or "job_not_found" in cuerpo, (
+        f"CREDENCIAL[{cuenta}]: la pantalla ni enseña el trabajo ni dice que no existe: {cuerpo[:200]!r}"
+    )
+    if visible:
+        assert "failed" in cuerpo, f"CREDENCIAL[{cuenta}]: ve el trabajo pero no que falló"
     assert not RUTA_DE_SERVIDOR.search(cuerpo), (
         f"CREDENCIAL[{cuenta}]: el detalle enseña una ruta del servidor a un rol que no administra"
     )
@@ -382,11 +405,8 @@ def test_panel_de_entidades_sin_grafo_no_presenta_un_listado_vacio_como_real(pag
     assert explica, f"ENTIDADES_SIN_GRAFO: «sin entidades» se presenta sin decir que no hay base de conocimiento: {cuerpo[:300]!r}"
 
 
-@pytest.mark.necesita_grafo
-@pytest.mark.requiere("panel_g")
-@pytest.mark.cubre("9.13", "REG-15")
-@pytest.mark.parametrize("cuenta", ["lector", "revisor", "admin"])
-def test_panel_de_entidades_lista_y_abre_fichas(pagina_como, cfg, evidencia, cuenta):
+def _panel_de_entidades(pagina_como, cfg, evidencia, cuenta: str):
+    """Abre el panel como ``cuenta`` y comprueba su forma. Devuelve las filas."""
     pagina = pagina_como(cuenta)
     respuesta = ir(pagina, cfg, "/panel/entities")
     evidencia.paso(pagina, f"panel de entidades como {cuenta}", estado=respuesta.status)
@@ -401,15 +421,43 @@ def test_panel_de_entidades_lista_y_abre_fichas(pagina_como, cfg, evidencia, cue
     assert contadores["visible"] >= contadores["filtered"] >= contadores["shown"], (
         f"ENTIDADES: recuentos incoherentes: {contadores}"
     )
-    if cuenta == "admin":
-        assert filas.count() >= 1, "ENTIDADES[admin]: con conocimiento aplicado el administrador no ve ninguna entidad"
+    return pagina, filas
+
+
+def _abrir_primera_ficha(pagina, filas, evidencia) -> None:
+    with pagina.expect_navigation():
+        filas.first.locator("td a").click()
+    evidencia.paso(pagina, "ficha de entidad")
+    assert pagina.locator("section[data-state=ready][data-entity-id]").count() == 1, "ENTIDADES: la ficha no abre"
+    for bloque in ("hechos", "relaciones"):
+        assert pagina.locator(f"section[data-role={bloque}]").count() == 1, f"ENTIDADES: la ficha no trae «{bloque}»"
+
+
+@pytest.mark.necesita_grafo
+@pytest.mark.requiere("panel_g")
+@pytest.mark.cubre("9.13", "REG-15")
+def test_panel_de_entidades_lista_las_entidades_del_workspace(pagina_como, cfg, evidencia):
+    """9.13: el panel LISTA entidades. Cero filas no es un PASS."""
+    pagina, filas = _panel_de_entidades(pagina_como, cfg, evidencia, "admin")
+    assert filas.count() >= 1, (
+        "ENTIDADES: con conocimiento aplicado el panel no lista ninguna entidad: "
+        + texto_visible(pagina, "main")[:300]
+    )
+    _abrir_primera_ficha(pagina, filas, evidencia)
+
+
+@pytest.mark.necesita_grafo
+@pytest.mark.requiere("panel_g")
+@pytest.mark.cubre("extra.entidades", "REG-15")
+@pytest.mark.parametrize("cuenta", ["lector", "revisor"])
+def test_panel_de_entidades_para_quien_no_administra(pagina_como, cfg, evidencia, cuenta):
+    """Fuera del paso 9.13: para lector y revisor el panel abre, es de sólo
+    lectura y sus recuentos cuadran. Que vean cero entidades puede ser legítimo
+    (depende de la visibilidad de lo aplicado), y se anota tal cual."""
+    pagina, filas = _panel_de_entidades(pagina_como, cfg, evidencia, cuenta)
+    evidencia.dato("entidades visibles para este rol", filas.count())
     if filas.count():
-        with pagina.expect_navigation():
-            filas.first.locator("td a").click()
-        evidencia.paso(pagina, "ficha de entidad")
-        assert pagina.locator("section[data-state=ready][data-entity-id]").count() == 1, "ENTIDADES: la ficha no abre"
-        for bloque in ("hechos", "relaciones"):
-            assert pagina.locator(f"section[data-role={bloque}]").count() == 1, f"ENTIDADES: la ficha no trae «{bloque}»"
+        _abrir_primera_ficha(pagina, filas, evidencia)
 
 
 @pytest.mark.necesita_grafo

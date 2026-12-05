@@ -11,7 +11,13 @@ Ninguna necesita Neo4j, pero todas necesitan algo que esta batería NO hace:
   ``S9K_RC_NAV_FASE_PERSISTENCIA=sembrar`` deja una sesión abierta y guarda su
   cookie (0600, fuera del repo); tras el reinicio, ``=comprobar`` la carga en
   un contexto nuevo. Criterio del contrato (el de 7.23j): o la sesión sigue
-  válida, o pide entrar y la entrada funciona; nunca un 5xx ni un bucle.
+  válida, o pide entrar y la entrada funciona; nunca un 5xx ni un bucle. Las
+  dos ramas son las que el contrato admite, y la evidencia dice cuál ocurrió.
+  Lo que la prueba NO puede ver es el reinicio: lo DECLARA quien lo hizo, con
+  ``S9K_RC_NAV_REINICIO_UTC`` (``AAAA-MM-DDTHH:MM:SSZ``), y tiene que caer entre
+  la siembra y la comprobación; sin esa declaración la fase queda BLOCKED. La
+  siembra está ligada a la corrida, a la instalación y a un plazo, y usa una
+  cuenta propia (``persistencia``) que ninguna otra prueba toca.
 * 1.M1 / 7.B1: la instalación tiene que estar SIN primer administrador
   (capacidad ``setup_abierto``). El alta crea el administrador con la cuenta
   ``admin`` del fichero de credenciales.
@@ -20,19 +26,15 @@ Fuera de su fase o sin su capacidad quedan BLOCKED, no verdes.
 """
 from __future__ import annotations
 
+import calendar
 import json
-import os
 import time
 
 import pytest
 
-from soporte import cadena_de_redirecciones, iniciar_sesion, ir, ruta_de, texto_visible
+from soporte import EstadoNoValido, cadena_de_redirecciones, iniciar_sesion, ir, ruta_de, texto_visible
 
 pytestmark = [pytest.mark.sin_grafo]
-
-
-def _fichero(cfg):
-    return cfg.estado_dir / "persistencia.json"
 
 
 def _fase(cfg, fase: str) -> None:
@@ -44,46 +46,67 @@ def _fase(cfg, fase: str) -> None:
 
 
 @pytest.mark.cubre("extra.fase_persistencia")
-def test_persistencia_1_dejar_una_sesion_abierta(contexto, cfg, evidencia, redactor):
+def test_persistencia_1_dejar_una_sesion_abierta(contexto, cfg, evidencia, redactor, estado_de):
     _fase(cfg, "sembrar")
-    ctx = contexto("sesion")
+    estado = estado_de("persistencia")
+    try:
+        estado.iniciar()
+    except EstadoNoValido as exc:
+        pytest.skip(f"BLOCKED[corrida]: {exc}")
+    ctx = contexto("persistencia")
     pagina = ctx.new_page()
-    r = iniciar_sesion(pagina, cfg, cfg.cuenta("sesion"))
+    r = iniciar_sesion(pagina, cfg, cfg.cuenta("persistencia"))
     assert r.status == 302, f"PERSISTENCIA[sembrar]: la cuenta no entra (POST {r.status})"
     ir(pagina, cfg, "/account")
     evidencia.paso(pagina, "sesión abierta antes del reinicio")
     assert ruta_de(pagina) == "/account", "PERSISTENCIA[sembrar]: la sesión no abre /account"
-    estado = ctx.storage_state()
-    redactor.registrar_cookies(estado.get("cookies", []))
-    descriptor = os.open(_fichero(cfg), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as f:
-        json.dump({"estado": estado, "sembrado_en": time.time()}, f)
+    guardado = ctx.storage_state()
+    redactor.registrar_cookies(guardado.get("cookies", []))
+    estado.registrar("sembrar", estado=guardado, sembrado_en=time.time())
 
 
 @pytest.mark.cubre("7.M3", "14.M2a", "REG-15")
-def test_persistencia_2_la_sesion_tras_el_reinicio(contexto, cfg, evidencia, redactor):
+def test_persistencia_2_la_sesion_tras_el_reinicio(contexto, cfg, evidencia, redactor, estado_de):
     _fase(cfg, "comprobar")
-    ruta = _fichero(cfg)
-    assert ruta.exists(), "PERSISTENCIA[comprobar]: no hay siembra previa; ejecuta antes la fase «sembrar»"
-    datos = json.loads(ruta.read_text(encoding="utf-8"))
+    estado = estado_de("persistencia")
+    try:
+        datos = estado.exigir("sembrar")["datos"]
+    except EstadoNoValido as exc:
+        pytest.skip(f"BLOCKED[estado]: no hay una sesión sembrada en esta corrida: {exc}")
+    # El reinicio no se ve desde un navegador: lo declara quien lo hizo.
+    try:
+        reinicio = calendar.timegm(time.strptime(cfg.reinicio_utc, "%Y-%m-%dT%H:%M:%SZ"))
+    except ValueError:
+        pytest.skip(
+            "BLOCKED[config]: declara en S9K_RC_NAV_REINICIO_UTC (AAAA-MM-DDTHH:MM:SSZ) cuándo se "
+            "reinició el visor o la máquina; sin eso no consta que hubiera reinicio entre las dos tandas"
+        )
+    ahora = time.time()
+    if not datos["sembrado_en"] < reinicio <= ahora:
+        pytest.skip(
+            "BLOCKED[medida]: el reinicio declarado no cae entre la siembra y esta comprobación: "
+            "no se estaría midiendo una sesión a través de un reinicio"
+        )
     redactor.registrar_cookies(datos["estado"].get("cookies", []))
-    ctx = contexto("sesion", estado=datos["estado"])
+    ctx = contexto("persistencia", estado=datos["estado"])
     pagina = ctx.new_page()
     respuesta = ir(pagina, cfg, "/account")
     cadena = cadena_de_redirecciones(respuesta)
     evidencia.paso(pagina, "primera pantalla tras el reinicio", estado=respuesta.status)
     sigue = ruta_de(pagina) == "/account"
     evidencia.dato("desenlace", {
-        "segundos_desde_la_siembra": round(time.time() - datos["sembrado_en"]),
-        "cadena": cadena, "la_sesion_sigue_valida": sigue,
+        "segundos_desde_la_siembra": round(ahora - datos["sembrado_en"]),
+        "segundos_desde_el_reinicio_declarado": round(ahora - reinicio),
+        "cadena": cadena,
+        "rama": "la sesión sigue válida" if sigue else "pide entrar",
     })
-    assert all(estado < 500 for estado, _ in cadena), f"PERSISTENCIA: error del servidor tras el reinicio: {cadena}"
+    assert all(codigo < 500 for codigo, _ in cadena), f"PERSISTENCIA: error del servidor tras el reinicio: {cadena}"
     assert len(cadena) <= 2, f"PERSISTENCIA: la primera pantalla encadena redirecciones (bucle): {cadena}"
     if not sigue:
         assert ruta_de(pagina) == "/login", (
             f"PERSISTENCIA: la sesión no vale y tampoco se pide entrar: se acabó en {ruta_de(pagina)}"
         )
-        r = iniciar_sesion(pagina, cfg, cfg.cuenta("sesion"))
+        r = iniciar_sesion(pagina, cfg, cfg.cuenta("persistencia"))
         evidencia.paso(pagina, "vuelve a entrar tras el reinicio", estado=r.status)
         assert r.status == 302 and ruta_de(pagina) == "/", (
             f"PERSISTENCIA: tras el reinicio no se puede volver a entrar (POST {r.status}, {ruta_de(pagina)})"
@@ -95,7 +118,7 @@ def test_persistencia_2_la_sesion_tras_el_reinicio(contexto, cfg, evidencia, red
             f"PERSISTENCIA: tras el reinicio {destino} respondió {r.status} ({ruta_de(pagina)})"
         )
     evidencia.paso(pagina, "navegando tras el reinicio")
-    ruta.unlink()
+    estado.borrar()
 
 
 @pytest.mark.cubre("1.M1", "REG-15")
@@ -156,7 +179,8 @@ def test_el_alta_por_pantalla_se_rechaza_una_y_otra_vez_si_la_cookie_no_vuelve(c
     alta devuelve 403 siempre, la pantalla nunca llega al formulario de
     entrada y no se crea ningún administrador. La dirección por la que se
     sirve ese montaje temporal va en ``S9K_RC_NAV_URL_SETUP_ROTO``."""
-    assert cfg.url_setup_roto, "ALTA_ROTA: declara S9K_RC_NAV_URL_SETUP_ROTO (dirección del montaje temporal)"
+    if not cfg.url_setup_roto:
+        pytest.skip("BLOCKED[config]: declara S9K_RC_NAV_URL_SETUP_ROTO (dirección del montaje temporal)")
     cuenta = cfg.cuenta("admin")
     ctx = contexto("alta-rota")
     pagina = ctx.new_page()
@@ -187,16 +211,26 @@ def test_el_alta_por_pantalla_se_rechaza_una_y_otra_vez_si_la_cookie_no_vuelve(c
 def test_las_pantallas_muestran_los_elementos_esperados(pagina_como, cfg, evidencia):
     """``S9K_RC_NAV_ELEMENTOS`` es un JSON ``{"/ruta": ["texto", ...]}`` con lo
     que se sembró antes del upgrade o del reinicio y debe seguir viéndose."""
-    assert cfg.elementos, "ELEMENTOS: declara S9K_RC_NAV_ELEMENTOS"
-    with open(cfg.elementos, encoding="utf-8") as f:
-        esperados = json.load(f)
+    try:
+        with open(cfg.elementos, encoding="utf-8") as f:
+            esperados = json.load(f)
+    except (OSError, ValueError) as exc:
+        pytest.skip(f"BLOCKED[config]: S9K_RC_NAV_ELEMENTOS no es un JSON legible ({type(exc).__name__})")
+    # Una lista vacía no mide nada: no puede salir en verde.
+    if not isinstance(esperados, dict) or not esperados or not all(
+            isinstance(textos, list) and textos and all(isinstance(t, str) and t.strip() for t in textos)
+            for textos in esperados.values()):
+        pytest.skip(
+            "BLOCKED[config]: S9K_RC_NAV_ELEMENTOS tiene que ser {\"/ruta\": [\"texto\", …]} con al menos "
+            "una ruta y al menos un texto no vacío por ruta"
+        )
     pagina = pagina_como("admin")
     faltan = []
     for ruta, textos in esperados.items():
         respuesta = ir(pagina, cfg, ruta)
         evidencia.paso(pagina, f"elementos en {ruta}", estado=respuesta.status)
-        if respuesta.status >= 500:
-            faltan.append(f"{ruta}: respondió {respuesta.status}")
+        if respuesta.status != 200 or ruta_de(pagina) == "/login":
+            faltan.append(f"{ruta}: respondió {respuesta.status} ({ruta_de(pagina)})")
             continue
         cuerpo = texto_visible(pagina)
         faltan += [f"{ruta}: falta «{t}»" for t in textos if t not in cuerpo]

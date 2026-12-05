@@ -8,21 +8,37 @@ Reglas que este fichero IMPONE (no son convenciones):
    ``cubre(...)``. Sin eso la colección falla.
 2. Una prueba cuya capacidad no está declarada en ``S9K_RC_NAV_CAPACIDADES``
    NO se ejecuta y NO cuenta como verde: queda ``PENDING`` (falta el grafo) o
-   ``BLOCKED`` (falta configuración del ensayo), con su motivo, en
-   ``resultado.json``. Cualquier otro salto se trata como fallo de la tanda.
-3. Playwright y Chromium son obligatorios: si faltan, la batería falla al
-   arrancar. Aquí no hay omisión por herramienta ausente.
-4. Nada de lo que se guarda lleva cookies ni contraseñas. Al terminar se
-   recorre TODA la salida buscando los secretos conocidos; si aparece uno, la
-   tanda termina en rojo aunque todas las pruebas hayan pasado.
-5. La cadena TLS se verifica de verdad con la CA declarada antes de abrir el
-   navegador, y a Chromium se le da la huella de la clave de esa cadena: no
-   se navega con los errores de certificado desactivados.
+   ``BLOCKED`` (falta configuración, estado, corrida, medida o
+   infraestructura), con su motivo, en ``resultado.json``.
+3. **El código de salida dice si se midió todo.** 0 sólo si todo lo
+   seleccionado se ejecutó y pasó; 1 si algo falló; 75 si nada falló pero algo
+   quedó sin ejecutar; 76 si una prueba se saltó sin motivo declarado; 77 si la
+   evidencia llevaba un secreto; 78 si lo juzgado no coincide con lo
+   seleccionado. Un 0 de pytest no basta: aquí se sobrescribe.
+4. Un fallo de infraestructura (el navegador no arranca, la instalación no
+   responde, la cadena TLS no verifica) es ``BLOCKED[infra]``, no un fallo del
+   producto.
+5. Nada de lo que se guarda lleva cookies ni contraseñas. Al terminar se
+   recorre TODA la salida buscando los secretos conocidos, en todas sus formas.
+6. La cadena TLS se verifica de verdad con la CA declarada antes de abrir el
+   navegador, y a Chromium se le da la huella de la clave de esa cadena.
+
+SOBRE EL MARCADO EN EJECUCIÓN. Este ``conftest`` marca con ``skip``, durante la
+colección, las pruebas cuya capacidad no declara la instalación. El gate de
+inventario de suites (control A6) prohíbe eso en todo el repositorio; este
+fichero tiene una EXCEPCIÓN NOMINAL declarada en
+``.github/scripts/check_suite_inventory.py``, válida sólo mientras este
+directorio no lo recorra ningún job de CI ni esté en ``testpaths``. La
+condición está escrita en cada test (``necesita_grafo``, ``requiere(...)``) y
+lo no ejecutado nunca da código 0 (regla 3).
 """
 from __future__ import annotations
 
+import importlib.metadata
 import json
 import os
+import platform
+import subprocess
 import sys
 import tempfile
 import time
@@ -38,10 +54,13 @@ from soporte import (  # noqa: E402
     CAPACIDADES,
     Config,
     ConfiguracionInvalida,
+    Estado,
     Evidencia,
+    InfraestructuraNoDisponible,
     Redactor,
     cargar_config,
     iniciar_sesion,
+    ir,
     verificar_tls,
 )
 
@@ -56,7 +75,7 @@ _CON_TRAZA = os.environ.get(soporte.PREFIJO + "SIN_TRAZA", "").strip() not in ("
 _CLAVE_CONFIG = pytest.StashKey[Config]()
 _CLAVE_RESULTADOS = pytest.StashKey[dict]()
 _CLAVE_REDACTOR = pytest.StashKey[Redactor]()
-_CLAVE_NO_EJECUTABLE = pytest.StashKey[str]()
+_CLAVE_SELECCION = pytest.StashKey[list]()
 
 
 # ---------------------------------------------------------------------------
@@ -70,7 +89,21 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
+def _retirar_resultado_previo() -> None:
+    """Lo primero de todo, antes de validar nada: un ``resultado.json`` de una
+    tanda anterior no puede sobrevivir a una tanda que muere al configurarse."""
+    salida = os.environ.get(soporte.PREFIJO + "SALIDA", "").strip()
+    if not salida:
+        return
+    for nombre in ("resultado.json", "resultado.md"):
+        try:
+            (Path(salida) / nombre).unlink()
+        except OSError:
+            pass
+
+
 def pytest_configure(config: pytest.Config) -> None:
+    _retirar_resultado_previo()
     try:
         cfg = cargar_config()
     except ConfiguracionInvalida as exc:
@@ -100,6 +133,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         elegidas = [i for i in items if paso in _marcas(i, "cubre")]
         config.hook.pytest_deselected(items=[i for i in items if i not in elegidas])
         items[:] = elegidas
+    config.stash[_CLAVE_SELECCION] = [item.nodeid for item in items]
     for item in items:
         sin = item.get_closest_marker("sin_grafo") is not None
         con = item.get_closest_marker("necesita_grafo") is not None
@@ -111,42 +145,29 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         desconocidas = [c for c in requeridas if c not in CAPACIDADES]
         if desconocidas:
             errores.append(f"{item.nodeid}: requiere capacidades desconocidas {desconocidas}")
-        # Aquí NO se marca nada: sólo se anota por qué la prueba no puede
-        # ejecutarse contra esta instalación. La condición está ESCRITA en el
-        # propio test (`necesita_grafo`, `requiere(...)`), a la vista de quien
-        # lo lea; `pytest_runtest_setup` la aplica y el resultado declarado la
-        # publica como PENDING o BLOCKED, nunca como verde.
-        if con and "grafo" not in cfg.capacidades:
-            item.stash[_CLAVE_NO_EJECUTABLE] = (
-                "PENDING[D1]: necesita Neo4j y la instalación no declara la capacidad «grafo»"
-            )
             continue
+        # Se dicen TODAS las carencias, no sólo la primera: que falte el grafo
+        # no puede tapar que además falte configuración.
         faltan = [c for c in requeridas if c not in cfg.capacidades]
-        if faltan:
-            detalle = "; ".join(f"{c} = {CAPACIDADES[c]}" for c in faltan)
-            item.stash[_CLAVE_NO_EJECUTABLE] = f"BLOCKED[config]: la instalación no declara {detalle}"
+        detalle = "; ".join(f"{c} = {CAPACIDADES[c]}" for c in faltan)
+        motivo = ""
+        if con and "grafo" not in cfg.capacidades:
+            motivo = "PENDING[D1]: necesita Neo4j y la instalación no declara la capacidad «grafo»"
+            if faltan:
+                motivo += f"; además la instalación no declara {detalle}"
+        elif faltan:
+            motivo = f"BLOCKED[config]: la instalación no declara {detalle}"
+        if motivo:
+            # Marcado en ejecución, con excepción nominal declarada en el gate
+            # de inventario (ver la cabecera de este fichero).
+            item.add_marker(pytest.mark.skip(reason=motivo))
     if errores:
         raise pytest.UsageError("batería de navegador mal declarada:\n  " + "\n  ".join(errores))
-
-
-def pytest_runtest_setup(item: pytest.Item) -> None:
-    """Una prueba cuya capacidad DECLARADA EN SU CÓDIGO no está en la
-    instalación no se ejecuta, y lo dice con su motivo."""
-    motivo = item.stash.get(_CLAVE_NO_EJECUTABLE, None)
-    if motivo:
-        pytest.skip(motivo)
 
 
 # ---------------------------------------------------------------------------
 # Resultado declarado: PASS / FAIL / PENDING / BLOCKED
 # ---------------------------------------------------------------------------
-
-def _estado_de_salto(motivo: str) -> str:
-    for estado in ("PENDING", "BLOCKED"):
-        if motivo.startswith(estado + "["):
-            return estado
-    return "SALTO_NO_DECLARADO"
-
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call):
@@ -167,18 +188,43 @@ def pytest_runtest_makereport(item: pytest.Item, call):
         if isinstance(informe.longrepr, tuple) and len(informe.longrepr) == 3:
             motivo = str(informe.longrepr[2])
         motivo = motivo.removeprefix("Skipped: ")
-        fila["estado"] = _estado_de_salto(motivo)
+        fila["estado"] = soporte.estado_de_salto(motivo)
         fila["motivo"] = motivo
     elif informe.failed:
-        fila["estado"] = "FAIL"
-        crash = getattr(informe.longrepr, "reprcrash", None)
-        mensaje = crash.message if crash is not None else str(informe.longrepr).strip().splitlines()[-1]
-        fila["motivo"] = f"fallo en la fase «{informe.when}»: " + " ".join(mensaje.split())[:600]
+        excepcion = call.excinfo.value if call.excinfo is not None else None
+        if isinstance(excepcion, InfraestructuraNoDisponible):
+            # No se llegó a medir: no es un fallo del producto.
+            fila["estado"] = "BLOCKED"
+            fila["motivo"] = f"BLOCKED[infra]: {' '.join(str(excepcion).split())[:500]}"
+        elif isinstance(excepcion, ConfiguracionInvalida):
+            fila["estado"] = "BLOCKED"
+            fila["motivo"] = f"BLOCKED[config]: {' '.join(str(excepcion).split())[:500]}"
+        elif fila["estado"] != "FAIL":
+            crash = getattr(informe.longrepr, "reprcrash", None)
+            mensaje = crash.message if crash is not None else str(informe.longrepr).strip().splitlines()[-1]
+            fila["estado"] = "FAIL"
+            fila["motivo"] = f"fallo en la fase «{informe.when}»: " + " ".join(mensaje.split())[:600]
     elif informe.when == "call" and fila["estado"] is None:
         fila["estado"] = "PASS"
     directorio = getattr(item, "_rc_nav_evidencia", None)
     if directorio is not None:
         fila["evidencia"] = str(directorio)
+
+
+def _head_de_la_bateria() -> str:
+    try:
+        r = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(Path(__file__).resolve().parent),
+                           capture_output=True, text=True, timeout=20)
+        return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else "desconocido"
+    except (OSError, subprocess.SubprocessError):
+        return "desconocido"
+
+
+def _version(distribucion: str) -> str:
+    try:
+        return importlib.metadata.version(distribucion)
+    except importlib.metadata.PackageNotFoundError:
+        return "desconocida"
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
@@ -187,6 +233,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         return
     redactor = session.config.stash[_CLAVE_REDACTOR]
     resultados = session.config.stash[_CLAVE_RESULTADOS]
+    seleccionadas = session.config.stash.get(_CLAVE_SELECCION, None)
     filas = [resultados[k] for k in sorted(resultados)]
     recuento: dict[str, int] = {}
     for fila in filas:
@@ -196,9 +243,34 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     # El motivo de un fallo puede citar texto de la página: se redacta también.
     for fila in filas:
         fila["motivo"] = redactor.texto(fila["motivo"])
+
+    pytest_rc = int(exitstatus)
+    juzgadas = sorted(f["prueba"] for f in filas if f["estado"])
+    completa = seleccionadas is not None and sorted(seleccionadas) == juzgadas
+    rc = pytest_rc
+    if pytest_rc in (0, 1):
+        # Sólo cuando pytest terminó su recorrido se decide aquí el código; un
+        # 2, 3, 4 o 5 de pytest (interrumpido, error interno, uso, sin pruebas)
+        # se deja tal cual, que es su causa real.
+        rc = soporte.rc_de_la_tanda((f["estado"] or "SIN_ESTADO" for f in filas), len(fugas))
+        if not completa and rc in (soporte.RC_PASS, soporte.RC_SIN_MEDIR):
+            rc = soporte.RC_INCOMPLETA
     resumen = {
         "generado_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "generado_epoch": time.time(),
+        "paso": session.config.getoption("--paso") or "",
+        "corrida": cfg.corrida,
+        "bateria_head": _head_de_la_bateria(),
+        "versiones": {
+            "python": platform.python_version(),
+            "pytest": pytest.__version__,
+            "playwright": _version("playwright"),
+        },
         "capacidades_declaradas": sorted(cfg.capacidades),
+        "pytest_rc": pytest_rc,
+        "rc": rc,
+        "seleccionadas": seleccionadas,
+        "completa": completa,
         "recuento": recuento,
         "fugas_de_secretos": fugas,
         "pruebas": filas,
@@ -220,10 +292,11 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         informe.write_line(f"FUGAS_DE_SECRETOS={len(fugas)}")
         for fuga in fugas:
             informe.write_line(f"  FUGA: {fuga}")
-    # Un salto que no declara PENDING/BLOCKED, o un secreto en la evidencia,
-    # ponen la tanda en rojo aunque pytest la diera por buena.
-    if (recuento.get("SALTO_NO_DECLARADO") or recuento.get("SIN_ESTADO") or fugas) and session.exitstatus == 0:
-        session.exitstatus = 1
+        informe.write_line(
+            f"RC_BATERIA={rc} (pytest {pytest_rc}; 0 = todo medido y en verde, 1 = fallo, "
+            f"75 = sin fallos pero con PENDING/BLOCKED, 76 = salto no declarado, 77 = fuga, 78 = incompleta)"
+        )
+    session.exitstatus = rc
 
 
 # ---------------------------------------------------------------------------
@@ -243,7 +316,13 @@ def redactor(pytestconfig: pytest.Config) -> Redactor:
 @pytest.fixture(scope="session")
 def tls(cfg: Config) -> dict:
     """Cadena verificada con la CA declarada. Si no verifica, no se navega."""
-    datos = verificar_tls(cfg)
+    try:
+        datos = verificar_tls(cfg)
+    except Exception as exc:
+        raise InfraestructuraNoDisponible(
+            f"no se pudo verificar la cadena TLS de la instalación con la CA declarada "
+            f"({type(exc).__name__}: {exc})"
+        ) from None
     (cfg.salida / "tls.json").write_text(
         json.dumps(datos, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
     )
@@ -255,8 +334,17 @@ def playwright_sesion(cfg: Config):
     # El cliente HTTP del propio Playwright (no el navegador) confía en la CA
     # declarada de forma estricta, igual que la verificación previa.
     os.environ["NODE_EXTRA_CA_CERTS"] = str(cfg.ca_file)
-    with sync_playwright() as p:
+    try:
+        gestor = sync_playwright()
+        p = gestor.start()
+    except Exception as exc:
+        raise InfraestructuraNoDisponible(
+            f"Playwright no arranca ({type(exc).__name__}: {str(exc)[:300]})"
+        ) from None
+    try:
         yield p
+    finally:
+        gestor.stop()
 
 
 def argumentos_de_chromium(tls: dict) -> list[str]:
@@ -266,8 +354,14 @@ def argumentos_de_chromium(tls: dict) -> list[str]:
 
 @pytest.fixture(scope="session")
 def navegador(playwright_sesion, tls: dict) -> Iterator[Browser]:
-    """UN Chromium headless para toda la tanda (una instancia, un worker)."""
-    b = playwright_sesion.chromium.launch(args=argumentos_de_chromium(tls))
+    """UN navegador headless para toda la tanda (una instancia, un worker)."""
+    try:
+        b = playwright_sesion.chromium.launch(args=argumentos_de_chromium(tls))
+    except Exception as exc:
+        raise InfraestructuraNoDisponible(
+            f"el navegador no arranca; ¿está instalado y con sus bibliotecas? "
+            f"({type(exc).__name__}: {str(exc)[:300]})"
+        ) from None
     try:
         yield b
     finally:
@@ -304,6 +398,35 @@ def estados_de_sesion(navegador: Browser, cfg: Config, redactor: Redactor) -> Ca
     return _estado
 
 
+@pytest.fixture(scope="session")
+def instalacion(navegador: Browser, cfg: Config, tls: dict, estados_de_sesion) -> str:
+    """Identificador de ESTA instalación, leído de ella: su nombre, la clave del
+    certificado que sirve y la fecha de alta de su cuenta más antigua."""
+    ctx = navegador.new_context(viewport=VENTANA, storage_state=estados_de_sesion("admin"))
+    try:
+        pagina = ctx.new_page()
+        ir(pagina, cfg, "/admin/users")
+        ids = pagina.eval_on_selector_all(
+            "table.data-table tbody tr td:first-child",
+            "els => els.map(e => parseInt(e.textContent.trim(), 10)).filter(n => !isNaN(n))",
+        )
+        if not ids:
+            raise InfraestructuraNoDisponible(
+                "no se pudo leer la identidad de la instalación: la administración no lista usuarios"
+            )
+        ir(pagina, cfg, f"/admin/users/{min(ids)}")
+        linea = pagina.locator("main p", has_text="Creado:")
+        alta = linea.first.inner_text().split("Creado:", 1)[1].strip() if linea.count() else ""
+        if not alta:
+            raise InfraestructuraNoDisponible(
+                "no se pudo leer la identidad de la instalación: la ficha de la cuenta más antigua "
+                "no dice cuándo se creó"
+            )
+        return soporte.identidad_de_instalacion(cfg.host, tls["spki_sha256"][0], alta)
+    finally:
+        ctx.close()
+
+
 # ---------------------------------------------------------------------------
 # Fixtures por prueba
 # ---------------------------------------------------------------------------
@@ -318,14 +441,33 @@ def evidencia(request: pytest.FixtureRequest, cfg: Config, redactor: Redactor) -
 
 
 @pytest.fixture()
+def estado_de(request: pytest.FixtureRequest, cfg: Config) -> Callable[..., Estado]:
+    """Estado entre tandas, ligado a la corrida y a la instalación.
+
+    Es una fábrica PEREZOSA: la identidad de la instalación (que exige entrar
+    como administrador) sólo se lee cuando una prueba la pide de verdad, es
+    decir, después de haber comprobado que le toca ejecutarse.
+    """
+
+    def _estado(nombre: str, *, ttl_s: Optional[int] = None) -> Estado:
+        return Estado(
+            fichero=cfg.estado_dir / f"{nombre}.json",
+            corrida=cfg.corrida,
+            instalacion=request.getfixturevalue("instalacion"),
+            ttl_s=ttl_s if ttl_s is not None else cfg.estado_ttl_s,
+        )
+
+    return _estado
+
+
+@pytest.fixture()
 def contexto(navegador: Browser, cfg: Config, redactor: Redactor,
              evidencia: Evidencia) -> Iterator[Callable[..., BrowserContext]]:
     """Fábrica de contextos aislados (cookies separadas), con traza redactada."""
     abiertos: list[tuple[str, BrowserContext]] = []
 
-    def _nuevo(nombre: str = "principal", *, estado: Optional[dict] = None,
-               navegador_alternativo: Optional[Browser] = None) -> BrowserContext:
-        ctx = (navegador_alternativo or navegador).new_context(viewport=VENTANA, storage_state=estado)
+    def _nuevo(nombre: str = "principal", *, estado: Optional[dict] = None) -> BrowserContext:
+        ctx = navegador.new_context(viewport=VENTANA, storage_state=estado)
         ctx.set_default_timeout(20_000)
         ctx.on("response", lambda r: redactor.registrar_set_cookie(r.headers.get("set-cookie")))
         if _CON_TRAZA:
