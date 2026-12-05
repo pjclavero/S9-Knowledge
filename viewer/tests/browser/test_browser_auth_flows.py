@@ -159,7 +159,10 @@ def test_desactivar_por_el_panel_corta_la_sesion_viva(new_page, viewer):
     admin.goto(viewer.url(f"/admin/users/{user_id}"))
     admin.wait_for_load_state("networkidle")
     admin.uncheck("input[name='is_active']")
-    admin.click("button[type='submit']")
+    # El formulario de edicion, no «el primer submit»: con NAV-02 corregido la
+    # barra de sesion tambien trae un `button[type=submit]` («Salir») y es el
+    # primero del documento; antes no estaba en esta pantalla.
+    admin.click(f"form[action='/admin/users/{user_id}'] button[type='submit']")
     admin.wait_for_load_state("networkidle")
 
     denied, status, url = is_denied(victima, viewer, "/entities")

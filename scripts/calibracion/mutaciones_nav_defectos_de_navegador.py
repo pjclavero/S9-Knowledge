@@ -81,9 +81,9 @@ MUTACIONES = [
              MAIN, 'if request.url.path.startswith("/api/"):\n        return False',
              'if False:\n        return False',
              ("NAV-03: una ruta /api/ pasó a HTML",)),
-    Mutacion("NAV-03 · la pagina 403 reproduce el detalle interno de la excepcion",
-             MAIN, '{"request": request, "detail": ""})', '{"request": request, "detail": exc.detail})',
-             ("NAV-03: la página 403 reproduce el texto interno",)),
+    Mutacion("NAV-03 · la pagina 403 pierde la causa que decia el JSON",
+             MAIN, '{"request": request, "detail": causa})', '{"request": request, "detail": ""})',
+             ("NAV-03: la página 403 pierde la causa",)),
 ]
 
 

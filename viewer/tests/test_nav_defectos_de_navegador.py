@@ -228,11 +228,13 @@ def test_nav03_404_es_html_para_navegador_sin_filtrar_nada(entorno, rol):
     assert "no-store" in nav.headers.get("cache-control", ""), "el 404 HTML no lleva no-store"
 
 
-def test_nav03_la_pagina_403_no_vuelca_el_detalle_interno(entorno):
+def test_nav03_la_pagina_dice_la_causa_redactada_por_la_ruta_y_nada_mas(entorno):
     c = _cliente(entorno, "viewer")
     r = c.get("/admin/users", headers={"accept": "text/html"})
-    assert "se requiere rol admin" not in r.text.lower(), (
-        "NAV-03: la página 403 reproduce el texto interno de la excepción")
+    assert "se requiere rol admin" in r.text.lower(), (
+        "NAV-03: la página 403 pierde la causa que decía el JSON")
+    for prohibido in ("Traceback", "/home/", "site-packages", "HTTPException"):
+        assert prohibido not in r.text, f"NAV-03: la página 403 filtra {prohibido!r}"
 
 
 # ---------------------------------------------------------------------------

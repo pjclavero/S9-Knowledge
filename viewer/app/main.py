@@ -154,19 +154,26 @@ async def http_exception_page_handler(request: Request, exc: StarletteHTTPExcept
     pantalla y no como `{"detail": ...}` crudo. Cualquier otro caso, o un
     cliente que no pide HTML, sigue exactamente en el manejador por defecto.
 
-    La pagina NO reproduce `exc.detail` ni la ruta pedida: el texto lo decide
-    este manejador por codigo, asi que no puede filtrar nada interno.
+    La pagina dice la MISMA causa que ya decia el JSON: el `detail` redactado a
+    mano por la ruta (p. ej. `RESULT_NOT_FOUND: ...`, «se requiere rol admin»),
+    que es lo que distingue un 404 «no hay resultado» de uno «interruptor
+    apagado». No anade nada nuevo: ni la ruta pedida, ni traza, ni excepcion.
+    El texto generico del marco («Not Found», «Forbidden») y cualquier detalle
+    que no sea una cadena se sustituyen por una frase fija.
     """
     if exc.status_code in (403, 404) and _quiere_html(request):
         headers = getattr(exc, "headers", None)
+        causa = exc.detail if isinstance(exc.detail, str) else ""
+        if causa in ("Not Found", "Forbidden"):
+            causa = ""
         try:
             if exc.status_code == 403:
                 cuerpo = templates.get_template("auth/403.html").render(
-                    {"request": request, "detail": ""})
+                    {"request": request, "detail": causa})
             else:
                 cuerpo = templates.get_template("error.html").render(
                     {"request": request, "code": 404,
-                     "message": "La dirección que has pedido no existe."})
+                     "message": causa or "La dirección que has pedido no existe."})
         except Exception:
             return await default_http_exception_handler(request, exc)
         return HTMLResponse(content=cuerpo, status_code=exc.status_code, headers=headers)
