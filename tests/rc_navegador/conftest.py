@@ -56,6 +56,7 @@ _CON_TRAZA = os.environ.get(soporte.PREFIJO + "SIN_TRAZA", "").strip() not in ("
 _CLAVE_CONFIG = pytest.StashKey[Config]()
 _CLAVE_RESULTADOS = pytest.StashKey[dict]()
 _CLAVE_REDACTOR = pytest.StashKey[Redactor]()
+_CLAVE_NO_EJECUTABLE = pytest.StashKey[str]()
 
 
 # ---------------------------------------------------------------------------
@@ -110,19 +111,30 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         desconocidas = [c for c in requeridas if c not in CAPACIDADES]
         if desconocidas:
             errores.append(f"{item.nodeid}: requiere capacidades desconocidas {desconocidas}")
+        # Aquí NO se marca nada: sólo se anota por qué la prueba no puede
+        # ejecutarse contra esta instalación. La condición está ESCRITA en el
+        # propio test (`necesita_grafo`, `requiere(...)`), a la vista de quien
+        # lo lea; `pytest_runtest_setup` la aplica y el resultado declarado la
+        # publica como PENDING o BLOCKED, nunca como verde.
         if con and "grafo" not in cfg.capacidades:
-            item.add_marker(pytest.mark.skip(
-                reason="PENDING[D1]: necesita Neo4j y la instalación no declara la capacidad «grafo»"
-            ))
+            item.stash[_CLAVE_NO_EJECUTABLE] = (
+                "PENDING[D1]: necesita Neo4j y la instalación no declara la capacidad «grafo»"
+            )
             continue
         faltan = [c for c in requeridas if c not in cfg.capacidades]
         if faltan:
             detalle = "; ".join(f"{c} = {CAPACIDADES[c]}" for c in faltan)
-            item.add_marker(pytest.mark.skip(
-                reason=f"BLOCKED[config]: la instalación no declara {detalle}"
-            ))
+            item.stash[_CLAVE_NO_EJECUTABLE] = f"BLOCKED[config]: la instalación no declara {detalle}"
     if errores:
         raise pytest.UsageError("batería de navegador mal declarada:\n  " + "\n  ".join(errores))
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """Una prueba cuya capacidad DECLARADA EN SU CÓDIGO no está en la
+    instalación no se ejecuta, y lo dice con su motivo."""
+    motivo = item.stash.get(_CLAVE_NO_EJECUTABLE, None)
+    if motivo:
+        pytest.skip(motivo)
 
 
 # ---------------------------------------------------------------------------

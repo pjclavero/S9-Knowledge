@@ -15,7 +15,15 @@ sirve de evidencia de una RC-E2E.
 - El directorio no está en los `testpaths` del `pytest.ini` de la raíz y
   ningún job de `.github/workflows/ci.yml` lo invoca. El inventario de suites
   (`.github/suite-inventario.json`) se deriva de esas dos fuentes, así que no
-  lo contiene y `check_suite_inventory.py` no lo vigila.
+  lo contiene y sus controles por raíz (silenciado, desaparición, recuento) no
+  lo vigilan.
+- Un control de `check_suite_inventory.py` sí recorre **todo** el repositorio:
+  el que prohíbe marcar pruebas en ejecución (`add_marker` / `applymarker` con
+  `skip`, `skipif` o `xfail`), sin excepciones. Esta batería lo cumple: no
+  marca nada. Lo que una prueba necesita está escrito en ella
+  (`necesita_grafo`, `requiere(...)`); si la instalación no lo declara,
+  `pytest_runtest_setup` no la ejecuta y el resultado la publica como
+  `PENDING` o `BLOCKED`, nunca como verde.
 - Tiene su propio `pytest.ini`: al apuntar pytest a este directorio, lo toma
   como raíz y no carga los `conftest.py` del producto.
 - Playwright y Chromium son **obligatorios** aquí: si faltan, la batería falla
