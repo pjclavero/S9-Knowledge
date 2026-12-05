@@ -775,7 +775,7 @@ class SQLiteReviewStore:
                     (self.ESTADO_SUPERSEDIDO, canonical(sorted(set(notes or ()))),
                      plan_id, self.ESTADO_EN_VUELO),
                 )
-            self._audit(connection, row["workspace"], {
+            evento = {
                 "event": (
                     ("REVIEW_PLAN_APPLIED" if complete else "REVIEW_PLAN_APPLY_PARTIAL")
                     if ok else "REVIEW_PLAN_APPLY_FAILED"
@@ -783,7 +783,38 @@ class SQLiteReviewStore:
                 "plan_id": plan_id,
                 "job_id": row["job_id"],
                 "apply_id": apply_id or "",
-            })
+            }
+            # RC2-05 (N3). «Aplicado con omisiones» se distingue de «aplicado»
+            # en el MISMO evento, con un campo de detalle, y solo cuando las
+            # hay: los eventos de siempre no cambian ni un byte.
+            if ok:
+                omitidas = self._omisiones_de(row)
+                if omitidas:
+                    evento["projections_omitted"] = len(omitidas)
+                    evento["projections_omitted_codes"] = sorted(set(omitidas))
+            self._audit(connection, row["workspace"], evento)
+
+    @staticmethod
+    def _omisiones_de(row) -> list:
+        """Los codigos de las relaciones aprobadas que el plan no proyecta.
+
+        El hecho negado no cuenta: no es una relacion perdida. Una fila sin la
+        columna (almacen anterior) o a NULL no dice nada: lista vacia.
+        """
+        try:
+            crudo = row["projections_omitted_json"]
+        except (KeyError, IndexError):
+            return []
+        if not crudo:
+            return []
+        try:
+            entradas = json.loads(crudo)
+        except (TypeError, ValueError):
+            return []
+        return [
+            str(e["code"]) for e in entradas if isinstance(e, dict) and e.get("code")
+            and e["code"] != "PROJECTION_NEGATED_FACT"
+        ] if isinstance(entradas, list) else []
 
     def _audit(self, connection: sqlite3.Connection, workspace: str, event: dict) -> None:
         """Una entrada en la MISMA cadena de auditoría encadenada que ya existe.

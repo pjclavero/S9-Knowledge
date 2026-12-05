@@ -27,6 +27,10 @@ PLAN = "data-engine/app/knowledge_v3/review_plan.py"
 EXECUTOR = "data-engine/app/knowledge_v3/writer/executor.py"
 WRITER = "data-engine/app/knowledge_v3/writer/writer.py"
 TEST = "data-engine/app/tests/test_rc2_05_relaciones_primera_ingesta.py"
+VISOR_APPLY = "viewer/app/services/v3_apply.py"
+VISOR_STORE = "viewer/app/services/v3_review_store.py"
+VISOR_ROUTER = "viewer/app/routers/chassis_operations.py"
+TEST_VISOR = "viewer/tests/test_rc2_05_visor_omisiones.py"
 
 
 @dataclass(frozen=True)
@@ -55,6 +59,13 @@ CONTROL_NULO_EXECUTOR = Mutacion(
     "# Las entidades que ESTA ejecucion ha creado hasta aqui: es lo",
     "# Las entidades que ESTA ejecucion ha creado hasta aqui (comentario tocado): es lo",
     (TEST,), None)
+
+CONTROL_NULO_VISOR = Mutacion(
+    "CONTROL NULO (visor): tocar un comentario no cambia nada",
+    VISOR_APPLY,
+    "#: Un hecho NEGADO no proyecta arista y NO es una relacion aprobada que se",
+    "#: Un hecho NEGADO no proyecta arista (comentario tocado) y NO es una relacion aprobada que se",
+    (TEST_VISOR,), None)
 
 _ABORTO_VIEJO = (
     "            outcome = execute_plan(driver, view, exec_ctx)\n"
@@ -116,6 +127,57 @@ MUTACIONES = [
              PLAN, '"WOULD_CREATE" if (sujeto_nuevo or objeto_nuevo) else "WOULD_UPDATE"',
              '"WOULD_CREATE"',
              (TEST,), ("RC2-05 PLAN MOVIDO:",)),
+    Mutacion("H3: `creadas_aqui` cuenta tambien las altas que salieron no-op",
+             EXECUTOR,
+             '                    a.target_id for a in pending if a.operation_type == "CREATE_ENTITY"',
+             '                    o.get("target_entity_id") for o in view.mutation_operations'
+             ' if o["operation_type"] == "CREATE_ENTITY"',
+             (TEST,), ("RC2-05 ANCLA NO CREADA AQUI:",)),
+    Mutacion("N3: un hecho negado se cuenta como relacion aprobada que no se anade",
+             VISOR_APPLY, '        if fila.get("code") == CODIGO_HECHO_NEGADO:', "        if False:",
+             (TEST_VISOR,), ("RC2-05 N3 NEGADO:",)),
+    Mutacion("N3: la omision deja de identificar el predicado de la relacion",
+             VISOR_APPLY, '        fila["predicate"] = str(cuerpo.get("predicate") or "")',
+             '        fila["predicate"] = ""',
+             (TEST_VISOR,), ("RC2-05 N3 RELACION:",)),
+    Mutacion("H7: el apply con relaciones fuera deja de dejar su nota",
+             VISOR_APPLY, '    if sin_proyectar and "APPLY_RELATIONS_NOT_PROJECTED" not in notas:',
+             "    if False:",
+             (TEST_VISOR,), ("RC2-05 H7 NOTA:",)),
+    Mutacion("N3: el evento de auditoria no distingue aplicado con omisiones",
+             VISOR_STORE, '                    evento["projections_omitted"] = len(omitidas)',
+             "                    pass",
+             (TEST_VISOR,), ("RC2-05 N3 AUDITORIA:",)),
+    Mutacion("N6: un almacen anterior ya no migra la columna nueva",
+             VISOR_STORE, '        ("sealed_plans", "projections_omitted_json", "TEXT"),', "",
+             (TEST_VISOR,), ("RC2-05 MIGRACION:",)),
+    Mutacion("N4: EXEC_TARGET_ALREADY_EXISTS vuelve a salir como rechazo generico",
+             VISOR_APPLY, '    "EXEC_TARGET_ALREADY_EXISTS": "APPLY_REJECTED_YA_EXISTE",', "",
+             (TEST_VISOR,), ("RC2-05 N4 RECHAZO:",)),
+    Mutacion("N4: el plan superseded por entidad existente deja de decirlo",
+             VISOR_APPLY, "        if isinstance(notas, list) and NOTA_CONFLICTO_DE_ENTIDAD in notas:",
+             "        if False:",
+             (TEST_VISOR,), ("RC2-05 N4 SUPERSEDED:",)),
+    Mutacion("N4: la pantalla vuelve a ofrecer preparar de nuevo lo que aborta igual",
+             VISOR_APPLY, '        if self.causa_superseded == "PLAN_SUPERSEDED_YA_EXISTE":',
+             "        if False:",
+             (TEST_VISOR,), ("RC2-05 N4 SUPERSEDED:",)),
+    Mutacion("N3: el acuse de exito parcial se pinta como exito pleno",
+             VISOR_ROUTER, '            return {"tipo": "aviso" if codigo in ACUSES_DE_AVISO else "ok",',
+             '            return {"tipo": "ok",',
+             (TEST_VISOR,), ("RC2-05 N3 TIPO:",)),
+    Mutacion("H7: el sellado deja de persistir las relaciones omitidas",
+             VISOR_APPLY, "                    if omisiones else None", "                    if False else None",
+             (TEST_VISOR,), ("RC2-05 OMISION MUDA:",)),
+    Mutacion("H14: el acuse deja de distinguir la causa `alta que no entra`",
+             VISOR_ROUTER, '                if codigos == {"PROJECTION_ALTA_NOT_IN_PLAN"}',
+             "                if False",
+             (TEST_VISOR,), ("RC2-05 ACUSE GENERICO:",)),
+    Mutacion("N2: el acuse vuelve a aconsejar aprobar sin advertir del alta que ya existe",
+             VISOR_ROUTER,
+             '"conocimiento por otra ingesta anterior, NO la apruebes aquí: darla de "',
+             '"conocimiento por otra ingesta anterior, apruébala aquí: darla de "',
+             (TEST_VISOR,), ("RC2-05 ACUSE GENERICO:",)),
     Mutacion("la arista deja de ir por detras de su alta",
              PLAN, "    if ancladas_en_plan:", "    if False:",
              (TEST,), ("RC2-05 ORDEN:",)),
@@ -161,7 +223,7 @@ def main() -> int:
     if not _limpio():
         print("ARBOL SUCIO: commitea antes (las mutaciones se revierten con git checkout --).")
         return 2
-    for control in (CONTROL_NULO, CONTROL_NULO_EXECUTOR):
+    for control in (CONTROL_NULO, CONTROL_NULO_EXECUTOR, CONTROL_NULO_VISOR):
         rc, salida = _con_mutacion(control)
         if rc != 0:
             print("CONTROL NULO ROJO (%s): el instrumento no sirve.\n%s" % (

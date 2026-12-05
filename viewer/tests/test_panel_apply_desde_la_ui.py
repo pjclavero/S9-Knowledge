@@ -356,18 +356,67 @@ def _bloque_plan(html: str) -> dict:
 #: puesta da 11 y hace pensar que sobran 10 sitios. No sobran.
 SELLADO_DEL_ARNES = "PLAN_SEALED_SIN_PROYECCION"
 
-#: RC2-05 (H14). El acuse distingue la causa: si TODAS las relaciones omitidas
-#: lo son porque un extremo es una entidad nueva cuyo alta no entra en el plan,
-#: el codigo es `..._ALTA` (con su remedio). El corpus de este arnes deja fuera
-#: relaciones por las dos causas segun el sitio, y las dos son «sin proyeccion»;
-#: lo que NO puede salir es `PLAN_SEALED` limpio ni ningun otro acuse.
-SELLADOS_DEL_ARNES = (SELLADO_DEL_ARNES, "PLAN_SEALED_SIN_PROYECCION_ALTA")
+#: RC2-05 (N5). EL ACUSE EXACTO DE CADA CASO, DERIVADO DE LOS DATOS Y NO DEL
+#: SELLADO. Cada caso del arnes aprueba la misma propuesta de un corpus fijo,
+#: asi que su acuse es determinista; en vez de aceptar «uno de los dos»
+#: (relajamiento que dejaba pasar un acuse equivocado) se calcula el esperado
+#: leyendo la PROPUESTA aprobada y las altas del sobre, sin llamar al codigo de
+#: sellado. Reglas (las del producto, enunciadas aparte):
+#:   * hecho negado: el grafo no aprende lo que el texto niega; no es una
+#:     relacion perdida -> sin omision;
+#:   * un extremo es «nuevo» si es un alta declarada Y aprobada; el resto
+#:     necesita ancla observada;
+#:   * sin ancla y declarada como alta -> `PROJECTION_ALTA_NOT_IN_PLAN`; sin
+#:     ancla y no declarada -> `PROJECTION_NO_ANCHOR`; ancla pendiente ->
+#:     `PROJECTION_ENTITY_NOT_IN_GRAPH`; ancla no observada ->
+#:     `PROJECTION_ANCHOR_NOT_OBSERVED`.
+_PROPUESTA_DEL_ARNES: dict = {}
 
-#: RC2-05 (H7). Un apply cuyo plan sellado deja fuera una relacion aprobada NO
-#: es «aplicado entero» y su acuse lo dice. Todos los casos que aprueban una
-#: propuesta del corpus que no proyecta (`_aprobar_una`) esperan el segundo;
-#: los que no pueden saberlo por construccion aceptan los dos, y nunca otro.
-ACUSES_DE_APPLY_OK = ("PLAN_APPLIED", "PLAN_APPLIED_SIN_PROYECCION")
+
+def _omisiones_esperadas(propuesta: dict, job_id: str, altas_aprobadas=()) -> list:
+    cuerpo = propuesta.get("proposal") or {}
+    if cuerpo.get("negated"):
+        return []
+    resolucion = propuesta.get("resolution") or {}
+    bloque = (propuesta.get("plan_context_by_run") or {}).get(job_id) or {}
+    declaradas = bloque.get("entity_altas") or {}
+    anclas = bloque.get("entity_anchors") or {}
+    extremos = [resolucion.get("subject") or cuerpo.get("subject"),
+                resolucion.get("object") or cuerpo.get("object")]
+    nuevos = [e for e in extremos if e in altas_aprobadas and e in declaradas]
+    existentes = [e for e in extremos if e not in nuevos]
+    sin_ancla = [e for e in existentes if anclas.get(e) is None]
+    if sin_ancla:
+        return ["PROJECTION_ALTA_NOT_IN_PLAN"
+                if any(e in declaradas for e in sin_ancla) else "PROJECTION_NO_ANCHOR"]
+    if any(anclas[e].get("pending_creation") for e in existentes):
+        return ["PROJECTION_ENTITY_NOT_IN_GRAPH"]
+    if not all(anclas[e].get("observed") for e in existentes):
+        return ["PROJECTION_ANCHOR_NOT_OBSERVED"]
+    return []
+
+
+def _sellado_esperado(propuesta: dict, job_id: str, altas_aprobadas=()) -> str:
+    codigos = _omisiones_esperadas(propuesta, job_id, altas_aprobadas)
+    if not codigos:
+        return "PLAN_SEALED"
+    if set(codigos) == {"PROJECTION_ALTA_NOT_IN_PLAN"}:
+        return "PLAN_SEALED_SIN_PROYECCION_ALTA"
+    return SELLADO_DEL_ARNES
+
+
+def _aplicado_esperado(propuesta: dict, job_id: str, altas_aprobadas=()) -> str:
+    if _omisiones_esperadas(propuesta, job_id, altas_aprobadas):
+        return "PLAN_APPLIED_SIN_PROYECCION"
+    return "PLAN_APPLIED"
+
+
+def _sellado_del_arnes(job_id: str) -> str:
+    return _sellado_esperado(_PROPUESTA_DEL_ARNES[job_id], job_id)
+
+
+def _aplicado_del_arnes(job_id: str) -> str:
+    return _aplicado_esperado(_PROPUESTA_DEL_ARNES[job_id], job_id)
 
 
 def _sellar(operador, job_id: str):
@@ -415,6 +464,7 @@ def _aprobar_una(operador, cola, almacenes, monkeypatch):
         "el corpus del arnés ya no produce ninguna propuesta aplicable"
     )
     _decidir(propuesta, "APPROVE")
+    _PROPUESTA_DEL_ARNES[job_id] = propuesta
     return job_id, propuesta
 
 
@@ -604,7 +654,7 @@ def test_el_revisor_ve_la_corrida_pero_no_puede_aplicarla(
         "este caso mide el recorrido SIN alta aprobada y el arnés ha aprobado "
         "alguna: lo que sigue ya no mide lo que el docstring dice"
     )
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
     assert _filas_de_plan(almacenes["base"])[0]["state"] == "sealed"
 
     from app.config import get_settings
@@ -647,7 +697,7 @@ def test_un_csrf_invalido_para_la_aplicacion_aunque_el_rol_sea_admin(
 ):
     """El mismo control sobre la acción que escribe en el grafo."""
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
     respuesta = operador.post("/panel/operations/aplicaciones",
                               data={"trabajo": job_id,
                                     "csrf_token": "token-falsificado"})
@@ -685,7 +735,7 @@ def test_sellar_deja_un_snapshot_vigente_y_la_pantalla_lo_dice(
     assert bloque["form_sellado"], "con algo aprobado hay que ofrecer prepararlo"
     assert not bloque["form_aplicacion"], "no se ofrece aplicar sin plan sellado"
 
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
 
     filas = _filas_de_plan(almacenes["base"])
     assert len(filas) == 1, filas
@@ -723,7 +773,7 @@ def test_el_sellado_no_reejecuta_el_pipeline(
         ingest_cli, "run_ingest",
         lambda *a, **k: (llamadas.append(1), original(*a, **k))[1],
     )
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
     assert llamadas == [], "sellar reejecutó el pipeline"
 
 
@@ -736,8 +786,8 @@ def test_sellar_dos_veces_no_deja_dos_planes_vigentes(
     (workspace, job_id) WHERE state='sealed'.
     """
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
 
     filas = _filas_de_plan(almacenes["base"])
     assert len(filas) == 2, filas
@@ -761,7 +811,7 @@ def test_cambiar_una_decision_tras_sellar_supersede_el_plan_v1(
     al cambiar una decisión dejaría de ser el snapshot de nada.
     """
     job_id, propuesta = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
     antes = _filas_de_plan(almacenes["base"])[0]
     assert antes["state"] == "sealed"
 
@@ -796,7 +846,7 @@ def test_sin_declaracion_de_escritura_no_se_ofrece_ni_se_aplica(
 ):
     """503 conceptual: la dependencia no está y se dice con su código."""
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
 
     monkeypatch.delenv("S9K_ALLOW_REAL_INGEST", raising=False)
     bloque = _bloque_plan(_panel(operador, job_id))
@@ -824,7 +874,7 @@ def test_la_pantalla_no_publica_conocimiento_interno(
     una ruta publicada.
     """
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
 
     fila = _filas_de_plan(almacenes["base"])[0]
     documento = json.loads(fila["plan_json"])
@@ -1001,7 +1051,7 @@ def test_de_la_fuente_al_conocimiento_materializado_desde_la_ui(
     assert _afirmaciones(grafo, workspace) == [], "el grafo tiene que empezar vacío"
 
     job_id, propuesta = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
 
     fila = _filas_de_plan(almacenes["base"])[0]
     documento = json.loads(fila["plan_json"])
@@ -1013,7 +1063,7 @@ def test_de_la_fuente_al_conocimiento_materializado_desde_la_ui(
     assert bloque["atributos"]["habilitado"] == "true"
     assert bloque["form_aplicacion"], "no se ofrece el botón de aplicar"
 
-    assert _aviso_de(_aplicar(operador, job_id)) == "PLAN_APPLIED_SIN_PROYECCION"
+    assert _aviso_de(_aplicar(operador, job_id)) == _aplicado_del_arnes(job_id)
 
     # MATERIALIZADO, y comprobado por identidad durable.
     escritas = _afirmaciones(grafo, workspace)
@@ -1047,8 +1097,8 @@ def test_aplicar_dos_veces_no_duplica_conocimiento(
     """
     workspace = "ws-cofradia"
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
-    assert _aviso_de(_aplicar(operador, job_id)) == "PLAN_APPLIED_SIN_PROYECCION"
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
+    assert _aviso_de(_aplicar(operador, job_id)) == _aplicado_del_arnes(job_id)
 
     primera = _afirmaciones(grafo, workspace)
     assert primera, "el primer apply no escribió nada: el caso no mide nada"
@@ -1079,7 +1129,7 @@ def test_apply_consume_el_snapshot_y_no_lo_que_el_pipeline_diria_ahora(
     """
     workspace = "ws-cofradia"
     job_id, propuesta = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
 
     documento = json.loads(_filas_de_plan(almacenes["base"])[0]["plan_json"])
     sellado = sorted(op["assertion_id"] for op in documento["mutation_operations"])
@@ -1122,7 +1172,7 @@ def test_apply_consume_el_snapshot_y_no_lo_que_el_pipeline_diria_ahora(
         "la derivación nueva daría el MISMO id: el control no distinguiría nada"
     )
 
-    assert _aviso_de(_aplicar(operador, job_id)) in ACUSES_DE_APPLY_OK
+    assert _aviso_de(_aplicar(operador, job_id)) == _aplicado_del_arnes(job_id)
 
     escritas = sorted(f["id"] for f in _afirmaciones(grafo, workspace))
     assert escritas == sellado, (
@@ -1274,7 +1324,7 @@ def test_si_el_proceso_muere_tras_reservar_no_se_afirma_conocimiento(
     monkeypatch.setenv("S9K_ALLOW_REAL_INGEST", "1")
     monkeypatch.setenv("S9K_WRITER_WORKSPACE", "ws-cofradia")
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
 
     from app.services import v3_apply as servicio
 
@@ -1351,7 +1401,7 @@ def test_un_apply_que_no_escribe_invalida_el_plan_en_vez_de_resucitarlo(
     preparar de nuevo cuesta un clic y vuelve a leer las decisiones.
     """
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
 
     monkeypatch.setenv("S9K_ALLOW_REAL_INGEST", "1")
     monkeypatch.setenv("S9K_WRITER_WORKSPACE", "ws-cofradia")
@@ -1391,7 +1441,7 @@ def test_tras_un_apply_fallido_la_pantalla_no_culpa_a_una_decision(
     segundo desenlace nombre el apply fallido.
     """
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
 
     monkeypatch.setenv("S9K_ALLOW_REAL_INGEST", "1")
     monkeypatch.setenv("S9K_WRITER_WORKSPACE", "ws-cofradia")
@@ -1434,7 +1484,7 @@ def test_el_sellado_queda_en_la_cadena_y_la_cadena_se_lee(
     from app.services.v3_review_store import SQLiteReviewStore
 
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
 
     eventos = SQLiteReviewStore(almacenes["base"]).audit_events("ws-cofradia")
     tipos = [e["event_type"] for e in eventos]
@@ -1503,7 +1553,7 @@ def test_la_pantalla_dice_que_lo_escrito_no_queda_navegable(
         lambda self, mod, aprobadas, job_id: None,
     )
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
     # El desenlace ya no es `PLAN_APPLIED`: sin procedencia alcanzable, un
     # apply no puede anunciarse como éxito completo.
     assert _aviso_de(_aplicar(operador, job_id)) == "APPLY_INCOMPLETE"
@@ -1620,7 +1670,7 @@ def test_desde_el_resultado_se_llega_a_la_evidencia_CORRECTA(
     """
     workspace = "ws-cofradia"
     job_id, propuesta = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
 
     documento = json.loads(_fila_de_plan(almacenes["base"])["plan_json"])
     operaciones = documento["mutation_operations"]
@@ -1628,7 +1678,7 @@ def test_desde_el_resultado_se_llega_a_la_evidencia_CORRECTA(
     citados = sorted(operaciones[0]["evidence_fragment_ids"])
     assert citados, "la operación no cita evidencia: el caso no mide procedencia"
 
-    assert _aviso_de(_aplicar(operador, job_id)) in ACUSES_DE_APPLY_OK
+    assert _aviso_de(_aplicar(operador, job_id)) == _aplicado_del_arnes(job_id)
 
     # 1. El estado durable dice APLICADO, no PARCIAL, y lo dice porque se MIRÓ.
     fila = _fila_de_plan(almacenes["base"])
@@ -1725,7 +1775,7 @@ def test_sin_paquete_de_procedencia_el_apply_NO_termina_como_exito(
         lambda self, mod, aprobadas, job_id: None,
     )
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
 
     # CALIBRACIÓN DE LA MUTACIÓN: si el paquete siguiera publicándose, este
     # caso mediría otra cosa y saldría verde por el motivo equivocado.
@@ -1788,7 +1838,7 @@ def test_procedencia_de_otro_material_no_pone_verde_esta_afirmacion(
 
     monkeypatch.setattr(servicio.ReviewApplyService, "_procedencia", ajena)
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
     assert _aviso_de(_aplicar(operador, job_id)) == "APPLY_INCOMPLETE"
 
     documento = json.loads(_fila_de_plan(almacenes["base"])["plan_json"])
@@ -1822,8 +1872,8 @@ def test_repetir_el_apply_no_duplica_la_procedencia(
     """La idempotencia se mide también en el volcado, no sólo en el plan."""
     workspace = "ws-cofradia"
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
-    assert _aviso_de(_aplicar(operador, job_id)) == "PLAN_APPLIED_SIN_PROYECCION"
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
+    assert _aviso_de(_aplicar(operador, job_id)) == _aplicado_del_arnes(job_id)
 
     def foto() -> tuple:
         return (
@@ -1887,7 +1937,7 @@ def test_matar_el_volcado_deja_estado_PARCIAL_dicho_y_reconciliable(
     monkeypatch.setattr(apply_mod, "persist_provenance", volcado)
 
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
     # CALIBRACIÓN: el paquete SÍ se selló. Lo que se mata es el volcado, no el
     # material; si no, este control sería el 2 otra vez.
     assert _fila_de_plan(almacenes["base"])["provenance_json"], (
@@ -1917,7 +1967,7 @@ def test_matar_el_volcado_deja_estado_PARCIAL_dicho_y_reconciliable(
 
     # 4. RECONCILIACIÓN: se levanta la mutación y se reaplica EL MISMO plan.
     estado["matar"] = False
-    assert _aviso_de(_aplicar(operador, job_id)) in ACUSES_DE_APPLY_OK
+    assert _aviso_de(_aplicar(operador, job_id)) == _aplicado_del_arnes(job_id)
     assert estado["llamadas"] == 2, "la reconciliación no volvió a volcar"
 
     final = _fila_de_plan(almacenes["base"])
@@ -2635,16 +2685,22 @@ def test_la_pantalla_AVISA_de_que_alguna_relacion_no_se_anadira(
     del acuse existe, lleva ese código, y su texto dice que algo aprobado no se
     va a añadir.
     """
-    job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
+    # Una propuesta CON UN ALTA SIN APROBAR: la omision es segura y su acuse el
+    # de la causa (RC2-05 H14). No depende de lo que el corpus haga con la
+    # primera propuesta aplicable.
+    job_id = _ingerir(operador, cola, monkeypatch)
+    propuesta, _altas = _propuesta_con_altas(_propuestas(almacenes["propuestas"]), job_id)
+    assert propuesta is not None, "RC2-05 SIN CORPUS: no hay propuesta con extremo alta"
+    _decidir(propuesta, "APPROVE")
     respuesta = _sellar(operador, job_id)
     aviso = _aviso_de(respuesta)
-    assert aviso in SELLADOS_DEL_ARNES, aviso
+    assert aviso == "PLAN_SEALED_SIN_PROYECCION_ALTA", aviso
 
     bloque = _bloque_aviso(_pantalla_operaciones(operador, job_id, aviso))
 
     assert bloque, (
         "la pantalla no pinta NINGÚN bloque de acuse para "
-        f"{SELLADO_DEL_ARNES}. El operador recibe un éxito mudo: sellado, cero "
+        f"{aviso}. El operador recibe un éxito mudo: sellado, cero "
         "relaciones añadidas y ni una palabra. Es EL defecto que este corte "
         "cierra."
     )
@@ -2798,7 +2854,7 @@ def _vista_aplicada(operador, cola, almacenes, monkeypatch, *, apply_id,
                     complete=True):
     """Aprobar -> sellar -> dejar el almacén aplicado -> PEDIR LA PANTALLA."""
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
     fila = _aplicar_en_el_almacen(almacenes, apply_id=apply_id, complete=complete)
     bloque = _bloque_plan(_panel(operador, job_id))
     assert bloque, "la pantalla no pinta el bloque del plan: no se mide nada"
@@ -2920,7 +2976,7 @@ def test_sin_haber_escrito_NO_se_ofrece_camino_a_lo_aplicado(
     lleva cerrando desde B2.
     """
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
     bloque = _bloque_plan(_panel(operador, job_id))
     assert bloque["atributos"]["estado"] == estado_esperado, bloque["atributos"]
 
@@ -2960,7 +3016,7 @@ def test_en_vuelo_NO_se_ofrece_camino_porque_NO_SE_SABE_como_termino(
     from app.services.v3_review import ReviewService
 
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
     fila = _fila_de_plan(almacenes["base"])
     ReviewService().store.claim_for_apply(
         plan_id=fila["plan_id"], now="2026-01-01T00:00:00Z")
@@ -3399,8 +3455,8 @@ def test_S1_sin_alta_aprobada_el_panel_YA_NO_OFRECE_un_enlace_muerto(
     muerto ha vuelto) o `AssertionError: ... el bloque publica un enlace`.
     """
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
-    assert _aviso_de(_aplicar(operador, job_id)) == "PLAN_APPLIED_SIN_PROYECCION"
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
+    assert _aviso_de(_aplicar(operador, job_id)) == _aplicado_del_arnes(job_id)
 
     fila = _fila_de_plan(almacenes["base"])
     assert fila["state"] == "applied", fila["state"]
@@ -3558,8 +3614,8 @@ def test_SIN_ALTA_APROBADA_el_destino_niega_el_apply_que_acaba_de_ocurrir(
     from app.routers.resultado import RUTA_RESULTADO
 
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) in SELLADOS_DEL_ARNES
-    assert _aviso_de(_aplicar(operador, job_id)) == "PLAN_APPLIED_SIN_PROYECCION"
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
+    assert _aviso_de(_aplicar(operador, job_id)) == _aplicado_del_arnes(job_id)
     fila = _fila_de_plan(almacenes["base"])
     assert fila["apply_id"], "sin identidad durable no hay destino que construir"
     # CONSTRUIDO A MANO, NO SEGUIDO DEL PANEL. Desde S-1 el panel ya NO

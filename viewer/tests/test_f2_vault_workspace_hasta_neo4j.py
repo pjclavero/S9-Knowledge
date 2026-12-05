@@ -71,6 +71,8 @@ from test_panel_apply_desde_la_ui import (  # noqa: F401
     _propuestas,
     _salud_aislada,
     _sellar,
+    _sellado_esperado,
+    _aplicado_esperado,
     almacenes,
     auth_on,
     cola,
@@ -203,7 +205,7 @@ def test_f2_el_workspace_del_perfil_es_el_que_acaba_en_neo4j(
 
     # ESLABON 3: el plan sellado.
     aviso_sellado = _aviso_de(_sellar(operador, job_id))
-    assert aviso_sellado.startswith("PLAN_SEALED"), aviso_sellado
+    assert aviso_sellado == _sellado_esperado(elegida, job_id), aviso_sellado
     fila = _filas_de_plan(almacenes["base"])[0]
     assert fila["workspace"] == W, (
         f"el plan se sello en '{fila['workspace']}' y no en el del perfil"
@@ -212,7 +214,7 @@ def test_f2_el_workspace_del_perfil_es_el_que_acaba_en_neo4j(
 
     # ESLABON 4 — EL QUE NADIE HABIA MEDIDO: el grafo.
     aviso_apply = _aviso_de(_aplicar(operador, job_id))
-    assert aviso_apply in ("PLAN_APPLIED", "PLAN_APPLIED_SIN_PROYECCION"), aviso_apply
+    assert aviso_apply == _aplicado_esperado(elegida, job_id), aviso_apply
 
     por_workspace = _nodos_por_workspace(grafo)
     assert por_workspace, (
@@ -295,7 +297,7 @@ def test_f2_control_negativo_sin_alinear_el_writer_no_se_escribe_nada(
     elegida = _aplicable(propuestas, job_id)
     assert elegida is not None
     _decidir(elegida, "APPROVE")
-    assert _aviso_de(_sellar(operador, job_id)).startswith("PLAN_SEALED")
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_esperado(elegida, job_id)
 
     aviso = _aviso_de(_aplicar(operador, job_id))
     assert aviso == "APPLY_NOT_ENABLED", (

@@ -446,10 +446,12 @@ ACUSES_DE_EXITO = {
     "PLAN_SEALED_SIN_PROYECCION_ALTA": (
         "Lo aprobado de esta ingesta ya está preparado, PERO alguna de las "
         "relaciones que aprobaste no se va a añadir: enlaza con una entidad "
-        "nueva cuyo alta no entra en lo preparado. Mira la pantalla de "
-        "entidades nuevas de esta ingesta: si esa entidad aún no tiene tu "
-        "visto bueno, dáselo y vuelve a preparar lo aprobado; si ya lo "
-        "tiene, ahí se dice por qué no entró. Lo demás sí se añadirá."
+        "nueva que todavía no has dado de alta. Míralas en la pantalla de "
+        "entidades nuevas de esta ingesta. OJO: si esa entidad ya entró en el "
+        "conocimiento por otra ingesta anterior, NO la apruebes aquí: darla de "
+        "alta otra vez haría que todo lo preparado se rechace sin añadir nada, "
+        "y no se puede deshacer (es un límite conocido; esa relación no se "
+        "podrá añadir desde esta ingesta). Lo demás sí se añadirá."
     ),
     # EL SELLADO QUE DEJA FUERA UNA ENTIDAD QUE EL OPERADOR APROBO.
     #
@@ -484,7 +486,7 @@ ACUSES_DE_EXITO = {
     "PLAN_APPLIED_SIN_PROYECCION": (
         "Lo aprobado ya forma parte del conocimiento, PERO alguna de las "
         "relaciones que aprobaste no se ha añadido porque no estaba en lo "
-        "preparado. El detalle de cada una está en esta pantalla."
+        "preparado. En esta pantalla se dice cuáles son y por qué."
     ),
     # LAS DOS DEL ALTA. Son dos frases y no una porque describen dos cosas
     # distintas: una decision NUEVA, que invalida lo que hubiera preparado, y
@@ -501,6 +503,18 @@ ACUSES_DE_EXITO = {
 }
 
 
+#: Los acuses de EXITO PARCIAL: algo aprobado no se anade. Se pintan con el tipo
+#: `aviso` (el estilo de advertencia que el producto ya tiene) y no con el `ok`
+#: del exito pleno: el operador que ve un acuse verde no sospecha que falta algo.
+ACUSES_DE_AVISO = frozenset({
+    "PLAN_SEALED_SIN_PROYECCION",
+    "PLAN_SEALED_SIN_PROYECCION_ALTA",
+    "PLAN_SEALED_SIN_ALTAS",
+    "PLAN_SEALED_INCOMPLETO",
+    "PLAN_APPLIED_SIN_PROYECCION",
+})
+
+
 def _aviso(codigo: Optional[str], job_id: Optional[str], scope: VisibilityScope) -> Optional[dict]:
     """Acuse que se pinta tras un POST, RECONSTRUIDO desde la cola.
 
@@ -514,7 +528,8 @@ def _aviso(codigo: Optional[str], job_id: Optional[str], scope: VisibilityScope)
     """
     if codigo:
         if codigo in ACUSES_DE_EXITO:
-            return {"tipo": "ok", "code": codigo,
+            return {"tipo": "aviso" if codigo in ACUSES_DE_AVISO else "ok",
+                    "code": codigo,
                     "message": ACUSES_DE_EXITO[codigo], "trabajo": None}
         if codigo not in panel_errors.CATALOGO:
             return None

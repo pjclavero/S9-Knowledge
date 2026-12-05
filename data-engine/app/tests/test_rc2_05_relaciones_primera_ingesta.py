@@ -699,13 +699,81 @@ def test_h11_una_arista_hacia_un_extremo_que_nadie_creo_aborta():
 # ===========================================================================
 # H4 / H5 / H10 -- LIMITES DECLARADOS, medidos (caracterizacion, no garantia)
 # ===========================================================================
-def test_h4_dos_corridas_pueden_derivar_el_mismo_id_de_alta():
-    """ALCANZABLE: el id de un alta sale de (workspace, superficie, tipo)."""
-    from knowledge_v3.resolution.provisional import derive_entity_id  # noqa: PLC0415
+def _altas_declaradas_por(source_id: str, texto: str) -> dict:
+    """`{nombre: entity_id}` de las altas que la EXTRACCION declara para una fuente.
 
-    argumentos = dict(workspace=W.WORKSPACE, normalized_surface="ilaria vandreth",
-                      entity_type="Character", prefix="entity:", digest_chars=12)
-    assert derive_entity_id(**argumentos) == derive_entity_id(**argumentos)
+    Recorre la cadena entera desde los bytes (grafo vacio, sin catalogo) y llama
+    a `entity_decisions.reconcile` con los mismos insumos que
+    `review_export.run_entity_altas`: lo que sale es lo que el sobre de la
+    corrida publicaria como alta pendiente.
+    """
+    from knowledge_v3.pipeline import entity_decisions  # noqa: PLC0415
+    from knowledge_v3.pipeline.ingest_report import resolution_rows  # noqa: PLC0415
+    from knowledge_v3.pipeline.pipeline import KnowledgePipeline  # noqa: PLC0415
+    import test_knowledge_v3_e2e_global as G  # noqa: PLC0415
+
+    gold = G.gold_dev()
+    resultado = KnowledgePipeline(G.base_config(gold, writer_driver=None)).run(
+        [G.raw_case(source_id, texto)], catalog_entities=[]
+    )
+    nombres = {
+        str(m.mention_id): str(m.surface)
+        for m in resultado.mentions if getattr(m, "surface", None)
+    }
+    ledger = entity_decisions.reconcile(
+        resolutions=resolution_rows(resultado.resolutions),
+        graph_entity_ids=[],
+        workspace="",
+        source_path="",
+        names_by_mention=nombres,
+        catalog_by_entity={},
+    )
+    return {str(d.name): d.entity_id for d in ledger.altas if d.entity_id}
+
+
+def _id_de(altas: dict, fragmento: str):
+    ids = {i for n, i in altas.items() if fragmento in n.lower()}
+    return next(iter(ids)) if len(ids) == 1 else None
+
+
+def test_h4_dos_fuentes_distintas_declaran_la_misma_alta():
+    """ALCANZABLE, demostrado por la extraccion y no por una llamada repetida.
+
+    Dos fuentes DISTINTAS (dos textos, dos `source_id`) que mencionan a la
+    misma persona, ingeridas contra un grafo vacio, declaran como alta pendiente
+    el MISMO `entity_id`: se deriva de (workspace, superficie, tipo), no de la
+    fuente. Es la primera ingesta con varias fuentes.
+    """
+    import test_knowledge_v3_e2e_global as G  # noqa: PLC0415
+
+    a = _altas_declaradas_por("src-n7-a", G.T_HECHO)
+    b = _altas_declaradas_por("src-n7-b", G.T_CESACION)
+    ida, idb = _id_de(a, "ilaria"), _id_de(b, "ilaria")
+    assert ida and idb, (
+        f"RC2-05 N7 EXTRACCION: la extraccion no declara el alta de Ilaria: A={a} B={b}"
+    )
+    assert ida == idb, (
+        f"RC2-05 N7 EXTRACCION: dos fuentes declaran ids distintos ({ida} / {idb}): "
+        "el limite H4 no seria alcanzable"
+    )
+
+
+def test_h4_otro_lado_sin_aprobar_el_alta_la_relacion_no_se_proyecta_pero_el_plan_aplica():
+    """El otro lado del limite H4: si NO se aprueba el alta repetida, el plan de B
+    se aplica (afirmaciones fuera de la entidad duplicada) y su relacion no se
+    proyecta nunca, con su codigo."""
+    plan_a = _plan_con_arista(_plan_dos_altas())
+    contexto_b = _contexto(altas=_altas(ILARIA, OTRA), anclas={}, snapshot_id="snapshot:rc205-b2")
+    build_b = _sellar([_propuesta(8, contexto_b, ILARIA, OTRA)], [])
+    assert _codigos(build_b) == ["PROJECTION_ALTA_NOT_IN_PLAN"], _codigos(build_b)
+    driver = GrafoVivo()
+    llaves = InMemoryAppliedKeys()
+    assert _aplicar(plan_a, driver, llaves).outcome == OUTCOME_APPLIED
+    resultado = _aplicar(build_b.plan_doc, driver, llaves)
+    assert resultado.outcome == OUTCOME_APPLIED, f"{resultado.outcome} {resultado.codes}"
+    assert driver.aristas == [("LEADS", ILARIA, CASA)], (
+        f"la relacion de B no debia proyectarse: {driver.aristas}"
+    )
 
 
 def test_h4_LIMITE_la_segunda_corrida_con_la_misma_alta_aborta_el_plan_entero():

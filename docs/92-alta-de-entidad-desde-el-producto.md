@@ -198,6 +198,21 @@ tiene ancla, así que `_proyeccion` omitía la arista con `PROJECTION_NO_ANCHOR`
   la pantalla del plan la lista con su causa y el APPLY responde
   `PLAN_APPLIED_SIN_PROYECCION` (nota `APPLY_RELATIONS_NOT_PROJECTED`): un plan
   que no proyecta una relación aprobada no es «aplicado entero».
+- **Qué cuenta como relación perdida (N3).** Un hecho NEGADO no es una relación
+  aprobada que no se añada (el grafo no aprende lo que el texto niega): no se
+  cuenta en el acuse, ni se persiste, ni genera la nota del apply. Cada omisión
+  persistida identifica la relación (extremos por el nombre que declaró la
+  corrida y predicado de la propuesta) y la pantalla la lista escapada. El
+  acuse parcial se pinta con el tipo `aviso`, no con el del éxito pleno, y el
+  evento de auditoría `REVIEW_PLAN_APPLIED` lleva `projections_omitted` y
+  `projections_omitted_codes` solo cuando las hay (los eventos de siempre no
+  cambian).
+- **Almacén de revisión anterior (N6).** Abrir un almacén sin la columna
+  `projections_omitted_json` la añade (`SQLiteReviewStore._migrar`); su fila
+  vieja se lee como ausencia de constancia, no como «sin omisiones». El
+  despliegue (`deploy/scripts/review_store.py preparar`) PRESERVA un almacén
+  existente válido sin abrirlo con `SQLiteReviewStore`: la migración ocurre al
+  arrancar el visor, no en el despliegue.
 - **Fallo durante el apply.** Todo ocurre en una transacción: si falla tras
   crear los nodos y antes de la arista, se revierte todo (`EXEC_DRIVER_FAILURE`,
   resultado `ABORTED`); no hay éxito parcial. Reintentar converge: las marcas de
@@ -224,12 +239,44 @@ tiene ancla, así que `_proyeccion` omitía la arista con `PROJECTION_NO_ANCHOR`
 - **H10 · partida.** Un plan de revisión con `partida_id` no es aplicable hoy
   (`EXEC_REVELACION_NO_DECLARADA`: el plan no declara `known_from_session`).
   Es anterior a este cambio y sigue igual.
+- **N1 · re-sellar tras aplicar (consecuencia de H3).** El plan 1 se aplica; se
+  aprueba otra relación cuyo sujeto es una entidad que el plan 1 ya creó; al
+  re-sellar, el alta vuelve a salir en el plan, pero su clave de idempotencia
+  es la misma y se ejecuta como no-op: la arista nueva, anclada a esa alta,
+  aborta con `EXEC_ANCHOR_NOT_CREATED_HERE` (antes de la corrección de H3 se
+  escribía sin control optimista). El plan entero se revierte, así que la
+  afirmación nueva tampoco entra. No hay salida desde el producto; declarado.
+- **Lo que el producto dice en cada rechazo.** `EXEC_TARGET_ALREADY_EXISTS` y
+  `EXEC_ANCHOR_NOT_CREATED_HERE` salen como `APPLY_REJECTED_YA_EXISTE` («lo que
+  se iba a crear ya existe; no se ha escrito nada; repetirlo da lo mismo»); el
+  plan queda `superseded` con la causa `PLAN_SUPERSEDED_YA_EXISTE` y la pantalla
+  no ofrece volver a prepararlo.
 - **Orden por nombre.** Las altas van por delante de la arista por una
   partición explícita sólo cuando hay una arista anclada en el plan; no se
   reordena ningún plan que no la tenga (su `plan_hash` no se mueve).
 - **El doble del writer no es Neo4j.** La visibilidad por ámbito de partida la
   decide el propio doble; lo que depende de Cypher real lo miden los casos
   gateados por `S9K_WRITER_NEO4J_REAL` que ejecuta la CI.
+
+**Pauta de operador: carga inicial con varias fuentes** (lenguaje llano).
+
+1. Si vas a cargar varias fuentes en una instalación vacía, **prepara y añade
+   una fuente cada vez**: revisa sus propuestas, da el visto bueno a sus
+   entidades nuevas, prepara y añade, y solo entonces ingiere la siguiente.
+   Así la segunda fuente ya ve en el conocimiento lo que la primera dejó.
+2. **No ingieras la fuente B antes de haber añadido la A** si las dos hablan de
+   las mismas personas o lugares: la B las presentaría otra vez como
+   «entidades nuevas».
+3. El visto bueno a una entidad nueva **no se puede deshacer**. Antes de darlo,
+   comprueba que esa entidad no está ya en el conocimiento (por ejemplo, por una
+   ingesta anterior). Si ya está, **no la apruebes**: darla de alta otra vez
+   hace que todo lo preparado se rechace y no se añade nada.
+4. Si te sale el aviso «alguna relación no se va a añadir porque enlaza con una
+   entidad nueva», mira la pantalla de entidades nuevas. Si la entidad es
+   realmente nueva, apruébala y vuelve a preparar. Si ya estaba, esa relación
+   **no se podrá añadir desde esta ingesta** (es un límite conocido).
+5. Si un intento de añadir dice que «algo de lo preparado ya existía», no lo
+   repitas: el resultado será el mismo. Avisa a quien administra el servicio.
 
 **Alternativas descartadas.** (1) Resolver las referencias en APPLY, tras crear
 los nodos: obliga a que el plan firmado no declare la arista y el executor la

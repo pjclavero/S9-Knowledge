@@ -65,7 +65,9 @@
     la ruta concreta se quedan en el log del servidor.
   #}
   {% if aviso %}
-    <section class="panel" data-role="aviso" data-aviso-tipo="{{ aviso.tipo }}"
+    <section class="panel{{ ' alert alert-warning' if aviso.tipo == 'aviso' else '' }}"
+             data-role="aviso" data-aviso-tipo="{{ aviso.tipo }}"
+             {{ 'role="status"' | safe if aviso.tipo == 'aviso' else '' }}
              data-aviso-code="{{ aviso.code | e }}">
       <p>{{ aviso.message }}</p>
       {% if aviso.trabajo %}
@@ -375,7 +377,12 @@
           </p>
           <ul>
             {% for r in plan.relaciones_no_proyectadas %}
-              <li data-relacion-omitida="{{ r.code | e }}">{{ r.motivo }}</li>
+              <li data-relacion-omitida="{{ r.code | e }}">
+                <span data-relacion-sujeto>{{ r.sujeto }}</span>
+                <span data-relacion-predicado>{{ r.predicado }}</span>
+                <span data-relacion-objeto>{{ r.objeto }}</span>
+                — {{ r.motivo }}
+              </li>
             {% endfor %}
           </ul>
         {% endif %}

@@ -121,11 +121,54 @@ def motivo_de_proyeccion_omitida(codigo: str) -> str:
     )
 
 
-def _proyecciones_omitidas_de(fila) -> tuple:
-    """`({code, motivo}, ...)` de la fila de un plan, o `()` si no consta.
+#: Un hecho NEGADO no proyecta arista y NO es una relacion aprobada que se
+#: pierda: el grafo no aprende lo que el texto niega. Se registra en el log, no
+#: se cuenta como omision ante el operador.
+CODIGO_HECHO_NEGADO = "PROJECTION_NEGATED_FACT"
 
-    Una fila anterior a este corte (sin columna, o a NULL) es AUSENCIA DE
-    CONSTANCIA y sale `()`: no se afirma ni que falten relaciones ni que no.
+
+def _nombre_de_extremo(entity_id, altas) -> str:
+    """El nombre que la corrida declaro para el extremo, o su identificador."""
+    declarada = (altas or {}).get(entity_id)
+    if isinstance(declarada, dict) and declarada.get("name"):
+        return str(declarada["name"])
+    return str(entity_id or "")
+
+
+def entradas_de_omision(omitidas, aprobadas: list, job_id: str) -> list:
+    """Las omisiones que se le DICEN al operador, con la relacion identificada.
+
+    `omitidas` son los `OmittedProjection` del sellado. Se descartan los de
+    hecho negado (no son una relacion perdida) y a cada una se le anade QUE
+    relacion era --extremos y predicado de la propuesta aprobada--, para que la
+    pantalla pueda decir cual, no solo cuantas. Los extremos salen del NOMBRE
+    que la corrida declaro para el alta o, si no, del identificador.
+    """
+    por_id = {str(p.get("proposal_id")): p for p in aprobadas or ()}
+    salida = []
+    for omitida in omitidas or ():
+        fila = omitida.to_dict() if hasattr(omitida, "to_dict") else dict(omitida)
+        if fila.get("code") == CODIGO_HECHO_NEGADO:
+            continue
+        propuesta = por_id.get(str(fila.get("proposal_id"))) or {}
+        cuerpo = propuesta.get("proposal") or {}
+        resolucion = propuesta.get("resolution") or {}
+        bloque = (propuesta.get("plan_context_by_run") or {}).get(job_id) or {}
+        altas = bloque.get("entity_altas") or {}
+        sujeto = resolucion.get("subject") or cuerpo.get("subject")
+        objeto = resolucion.get("object") or cuerpo.get("object")
+        fila["subject"] = _nombre_de_extremo(sujeto, altas)
+        fila["object"] = _nombre_de_extremo(objeto, altas)
+        fila["predicate"] = str(cuerpo.get("predicate") or "")
+        salida.append(fila)
+    return salida
+
+
+def _proyecciones_omitidas_de(fila) -> tuple:
+    """`({code, motivo, sujeto, predicado, objeto}, ...)` de la fila de un plan.
+
+    `()` si no consta. Una fila anterior a este corte (sin columna, o a NULL)
+    es AUSENCIA DE CONSTANCIA: no se afirma ni que falten relaciones ni que no.
     """
     try:
         crudo = fila["projections_omitted_json"]
@@ -139,10 +182,27 @@ def _proyecciones_omitidas_de(fila) -> tuple:
         return ()
     salida = []
     for entrada in entradas if isinstance(entradas, list) else ():
-        if isinstance(entrada, dict) and entrada.get("code"):
-            codigo = str(entrada["code"])
-            salida.append({"code": codigo, "motivo": motivo_de_proyeccion_omitida(codigo)})
+        if not isinstance(entrada, dict) or not entrada.get("code"):
+            continue
+        codigo = str(entrada["code"])
+        if codigo == CODIGO_HECHO_NEGADO:
+            continue
+        salida.append({
+            "code": codigo,
+            "motivo": motivo_de_proyeccion_omitida(codigo),
+            "sujeto": str(entrada.get("subject") or ""),
+            "predicado": str(entrada.get("predicate") or ""),
+            "objeto": str(entrada.get("object") or ""),
+        })
     return tuple(salida)
+
+
+def notas_con_omisiones(notas: list, sin_proyectar: tuple) -> list:
+    """Las notas del apply, con `APPLY_RELATIONS_NOT_PROJECTED` si faltan relaciones."""
+    notas = list(notas)
+    if sin_proyectar and "APPLY_RELATIONS_NOT_PROJECTED" not in notas:
+        notas.append("APPLY_RELATIONS_NOT_PROJECTED")
+    return notas
 
 
 def motivo_de_omision(codigo: str) -> str:
@@ -202,6 +262,11 @@ CODIGOS = (
     #: --el conocimiento esta-- y no es un exito: es el estado PARCIAL dicho en
     #: voz alta. El operador puede reintentar; la reconciliacion es idempotente.
     "APPLY_INCOMPLETE",
+    #: RC2-05 (N4). Algo de lo que el plan iba a CREAR ya existe en el
+    #: conocimiento (p. ej. una entidad que anadio otra ingesta): el writer
+    #: aborta el plan entero. Reintentar da el mismo resultado.
+    "APPLY_REJECTED_YA_EXISTE",
+    "PLAN_SUPERSEDED_YA_EXISTE",
     #: EL ALTA QUE SE PIDIO APROBAR NO ES UN ALTA DE ESTA CORRIDA. Cubre los
     #: tres casos de una vez, y a proposito: un id inventado, un id de otra
     #: corrida y un id de OTRO WORKSPACE son indistinguibles desde fuera y
@@ -223,7 +288,14 @@ RECHAZOS_CON_CAUSA = {
     "EXEC_SCHEMA_CONSTRAINTS_MISSING": "APPLY_REJECTED_ESQUEMA",
     "EXEC_REVELACION_NO_DECLARADA": "APPLY_REJECTED_SESION",
     "EXEC_DRIVER_FAILURE": "APPLY_REJECTED_GRAFO",
+    "EXEC_TARGET_ALREADY_EXISTS": "APPLY_REJECTED_YA_EXISTE",
+    "EXEC_ANCHOR_NOT_CREATED_HERE": "APPLY_REJECTED_YA_EXISTE",
 }
+
+#: Rechazos que dicen «lo que iba a crear ya existe»: el apply fallido deja una
+#: nota propia para que el plan `superseded` lo diga y no invite a reintentar.
+CONFLICTOS_DE_ENTIDAD = ("EXEC_TARGET_ALREADY_EXISTS", "EXEC_ANCHOR_NOT_CREATED_HERE")
+NOTA_CONFLICTO_DE_ENTIDAD = "APPLY_ENTITY_CONFLICT"
 
 
 def _codigo_de_rechazo(rechazos) -> str:
@@ -281,6 +353,12 @@ def causa_de_superseded(fila) -> str:
     except (KeyError, IndexError, TypeError):
         crudo = None
     if crudo:
+        try:
+            notas = json.loads(crudo)
+        except (TypeError, ValueError):
+            notas = []
+        if isinstance(notas, list) and NOTA_CONFLICTO_DE_ENTIDAD in notas:
+            return "PLAN_SUPERSEDED_YA_EXISTE"
         return "PLAN_SUPERSEDED_TRAS_APPLY_FALLIDO"
     return "PLAN_SUPERSEDED"
 
@@ -373,6 +451,10 @@ class EstadoDelPlan:
 
         Requisito 8: sin plan aprobado no se habilita ni se finge la acción.
         """
+        if self.causa_superseded == "PLAN_SUPERSEDED_YA_EXISTE":
+            # Volver a preparar lo mismo repite el aborto (RC2-05 N4): no se
+            # ofrece el boton. La pantalla dice por que.
+            return False
         return self.estado in ("sin_plan", "superseded") and self.aprobadas > 0
 
     @property
@@ -937,6 +1019,9 @@ class ReviewApplyService:
             raise ApplyError("NO_APPLICABLE_PROPOSALS", str(exc)) from exc
 
         documento = construido.plan_doc
+        # LAS RELACIONES APROBADAS QUE EL PLAN NO PROYECTA, identificadas
+        # (RC2-05 N3): el hecho negado no cuenta como relacion perdida.
+        omisiones = entradas_de_omision(construido.projections_omitted, aprobadas, job_id)
         # EL PAQUETE DE PROCEDENCIA SE SELLA CON EL PLAN, no se busca al
         # aplicar. Sale de las MISMAS propuestas que acaban de componer el
         # plan, asi que es el material que sostiene exactamente estas
@@ -986,10 +1071,9 @@ class ReviewApplyService:
                 # RC2-05 (H7): las relaciones aprobadas que el plan no
                 # proyecta, JUNTO al plan, para que el APPLY pueda decirlo.
                 projections_omitted_json=(
-                    json.dumps([o.to_dict() for o in construido.projections_omitted],
-                               ensure_ascii=False, sort_keys=True,
+                    json.dumps(omisiones, ensure_ascii=False, sort_keys=True,
                                separators=(",", ":"))
-                    if construido.projections_omitted else None
+                    if omisiones else None
                 ),
             )
         except SealConflict as exc:
@@ -1037,9 +1121,7 @@ class ReviewApplyService:
             "altas_omitidas": tuple(o.to_dict() for o in construido.altas_omitted),
             "en_el_plan": len(documento["mutation_operations"]),
             "excluidas": tuple(e.to_dict() for e in construido.excluded),
-            "sin_proyeccion": tuple(
-                o.to_dict() for o in construido.projections_omitted
-            ),
+            "sin_proyeccion": tuple(omisiones),
             "revision": fila["revision"] if fila else None,
         }
 
@@ -1227,8 +1309,12 @@ class ReviewApplyService:
         # lo que el plan declaraba pero el plan dejaba fuera una arista
         # aprobada NO es «aplicado entero»: se dice, con su codigo.
         sin_proyectar = _proyecciones_omitidas_de(tomado["plan"])
-        if sin_proyectar:
-            notas.append("APPLY_RELATIONS_NOT_PROJECTED")
+        if aplicado:
+            notas = notas_con_omisiones(notas, sin_proyectar)
+        elif any(c in CONFLICTOS_DE_ENTIDAD for c in rechazos):
+            # RC2-05 (N4): lo que iba a crear YA existe. La nota deja que el
+            # plan `superseded` lo diga y no invite a reintentar.
+            notas.append(NOTA_CONFLICTO_DE_ENTIDAD)
         # COMPLETO = se OBSERVO todo lo declarado. Sin informe no se afirma que
         # si: no haber podido mirar no es haber visto. `AUSENCIA != CERO`.
         completo = bool(informe is not None and informe.complete)

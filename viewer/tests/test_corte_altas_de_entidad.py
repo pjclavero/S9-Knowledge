@@ -59,6 +59,9 @@ from test_panel_apply_desde_la_ui import (  # noqa: F401
     _filas_de_plan,
     _grafo_de_mentira,
     _propuesta_con_altas,
+    _sellado_esperado,
+    _aplicado_esperado,
+    _omisiones_esperadas,
     _bloque_plan,
     _panel,
     _pantalla_operaciones,
@@ -559,8 +562,8 @@ def test_negativo_aprobar_una_afirmacion_no_aprueba_ninguna_entidad(
     """
     _decidir(corrida["propuesta"], "APPROVE")
     _aviso_sellado = _aviso_de(_sellar(operador, corrida["job_id"]))
-    assert _aviso_sellado.startswith("PLAN_SEALED"), (
-        f"el sellado no llegó a producir plan: acuse={_aviso_sellado!r}"
+    assert _aviso_sellado == _sellado_esperado(corrida["propuesta"], corrida["job_id"]), (
+        f"el sellado no dio el acuse esperado: acuse={_aviso_sellado!r}"
     )
     assert _filas_de_alta(almacenes["base"]) == []
     altas = _altas_en_el_plan(almacenes["base"])
@@ -587,8 +590,8 @@ def test_negativo_entidad_no_aprobada_no_produce_create_entity(
     # prueba no mediría la falta de aprobación, que es lo que dice medir.
     _decidir(corrida["propuesta"], "APPROVE")
     _aviso_sellado = _aviso_de(_sellar(operador, corrida["job_id"]))
-    assert _aviso_sellado.startswith("PLAN_SEALED"), (
-        f"el sellado no llegó a producir plan: acuse={_aviso_sellado!r}"
+    assert _aviso_sellado == _sellado_esperado(corrida["propuesta"], corrida["job_id"]), (
+        f"el sellado no dio el acuse esperado: acuse={_aviso_sellado!r}"
     )
     assert corrida["declaradas"], "sin candidata declarada la prueba es vacía"
     # D-9. ESTE `assert` FALTABA, y mi informe de la ronda 1 afirmaba que
@@ -730,9 +733,9 @@ def test_el_alta_aprobada_produce_su_create_entity_en_el_plan_sellado(
     _decidir(corrida["propuesta"], "APPROVE")
     assert _aviso_de(_aprobar(operador, corrida["job_id"], entity_id)) == "ALTA_APPROVED"
     _aviso_sellado = _aviso_de(_sellar(operador, corrida["job_id"]))
-    assert _aviso_sellado.startswith("PLAN_SEALED"), (
-        f"el sellado no llegó a producir plan: acuse={_aviso_sellado!r}"
-    )
+    assert _aviso_sellado == _sellado_esperado(
+        corrida["propuesta"], corrida["job_id"], [entity_id]
+    ), f"el sellado no dio el acuse esperado: acuse={_aviso_sellado!r}"
 
     operaciones = _operaciones_del_plan(almacenes["base"])
     altas = [op for op in operaciones if op["operation_type"] == "CREATE_ENTITY"]
@@ -844,47 +847,6 @@ def test_rc2_05_aprobar_propuesta_y_altas_sella_el_plan_CON_la_relacion(
     assert tipos.index("PROJECT_RELATION") > ultima_alta, (
         f"RC2-05 ORDEN: la arista va por delante de su alta: {tipos}"
     )
-
-
-def test_rc2_05_H14_H7_sin_aprobar_el_alta_el_acuse_dice_la_causa_y_el_plan_lo_guarda(
-    operador, corrida, almacenes
-):
-    """H14 + H7 (parte de sellado). Se aprueba la propuesta y NO sus altas.
-
-    * el acuse dice la CAUSA (una entidad nueva cuyo alta no entra en lo
-      preparado) y manda a donde se arregla, en vez de «avisa a quien
-      administra el servicio»;
-    * la omision se PERSISTE con el plan y la pantalla del plan la dice con su
-      codigo.
-
-    ROJA ASI: `RC2-05 ACUSE GENERICO: ...` o `RC2-05 OMISION MUDA: ...`.
-    """
-    job_id = corrida["job_id"]
-    propuesta, altas = _propuesta_con_altas(corrida["propuestas"], job_id)
-    assert propuesta is not None, "RC2-05 SIN CORPUS: no hay propuesta con extremo alta"
-    _decidir(propuesta, "APPROVE")
-    aviso = _aviso_de(_sellar(operador, job_id))
-    assert aviso == "PLAN_SEALED_SIN_PROYECCION_ALTA", (
-        f"RC2-05 ACUSE GENERICO: con todas las relaciones omitidas por un alta ausente el "
-        f"acuse es {aviso!r}"
-    )
-    bloque = _bloque_aviso(_pantalla_operaciones(operador, job_id, aviso))
-    assert "entidades nuevas" in bloque, "RC2-05 ACUSE GENERICO: no manda a la pantalla de altas"
-    assert "avisa a quien administra" not in bloque.lower(), (
-        "RC2-05 ACUSE GENERICO: el acuse vuelve a mandar al administrador por algo que "
-        "arregla quien revisa"
-    )
-
-    fila = [f for f in _filas_de_plan(almacenes["base"]) if f["state"] == "sealed"][0]
-    guardadas = json.loads(fila["projections_omitted_json"] or "[]")
-    assert [g["code"] for g in guardadas] == ["PROJECTION_ALTA_NOT_IN_PLAN"] * len(guardadas) and guardadas, (
-        f"RC2-05 OMISION MUDA: el plan sellado no guarda sus relaciones omitidas: {guardadas}"
-    )
-    marcado = _bloque_plan(_panel(operador, job_id))["texto"]
-    assert 'data-plan-aviso="RELACIONES_NO_PROYECTADAS"' in marcado, (
-        "RC2-05 OMISION MUDA: la pantalla del plan no dice que falta una relacion aprobada"
-    )
-    assert 'data-relacion-omitida="PROJECTION_ALTA_NOT_IN_PLAN"' in marcado
 
 
 def test_tras_aprobar_la_pantalla_dice_quien_y_cuando_y_no_vuelve_a_ofrecerlo(
@@ -1140,7 +1102,13 @@ def test_el_acuse_dice_las_altas_aprobadas_que_el_plan_deja_fuera(
     for entity_id in sorted(corrida["declaradas"]):
         assert _aviso_de(_aprobar(operador, corrida["job_id"], entity_id)) == "ALTA_APPROVED"
     aviso = _aviso_de(_sellar(operador, corrida["job_id"]))
-    assert aviso in ("PLAN_SEALED_SIN_ALTAS", "PLAN_SEALED_INCOMPLETO"), (
+    esperado = (
+        "PLAN_SEALED_INCOMPLETO"
+        if _omisiones_esperadas(corrida["propuesta"], corrida["job_id"],
+                                sorted(corrida["declaradas"]))
+        else "PLAN_SEALED_SIN_ALTAS"
+    )
+    assert aviso == esperado, (
         "el acuse calla las altas que no llegaron al plan: %s" % aviso
     )
     # Y NO ES UN ACUSE HUECO: el plan de verdad dejó fuera a las dos extra.
@@ -1407,13 +1375,17 @@ def test_E2E_aprobar_el_alta_hace_que_el_destino_deje_de_dar_404(
     _decidir(propuesta, "APPROVE")
     assert _aviso_de(_aprobar(operador, job_id, entity_id)) == "ALTA_APPROVED"
     _aviso_sellado = _aviso_de(_sellar(operador, job_id))
-    assert _aviso_sellado.startswith("PLAN_SEALED"), (
-        f"el sellado no llegó a producir plan: acuse={_aviso_sellado!r}"
+    assert _aviso_sellado == _sellado_esperado(propuesta, job_id, [entity_id]), (
+        f"el sellado no dio el acuse esperado: acuse={_aviso_sellado!r}"
     )
     assert entity_id in _altas_en_el_plan(almacenes["base"]), (
         "el plan sellado no trae el CREATE_ENTITY del alta aprobada"
     )
-    assert _aviso_de(_aplicar(operador, job_id)) in ("PLAN_APPLIED", "PLAN_APPLIED_SIN_PROYECCION")
+    # EXACTO: aprobar el alta hace proyectar la relacion si y solo si el otro
+    # extremo esta anclado; el acuse del apply lo distingue.
+    assert _aviso_de(_aplicar(operador, job_id)) == _aplicado_esperado(
+        propuesta, job_id, [entity_id]
+    )
 
     # 1. EL NODO ESTÁ, y con las dos propiedades de las que depende el ámbito.
     with grafo.session() as sesion:
