@@ -34,6 +34,7 @@ WRITER = "data-engine/app/knowledge_v3/writer/writer.py"
 DRIVER = "data-engine/app/knowledge_v3/driver_neo4j.py"
 README = "deploy/README.md"
 LIB_SH = "deploy/scripts/lib.sh"
+DEPLOY_SH = "deploy/scripts/deploy.sh"
 APPLY = "viewer/app/services/v3_apply.py"
 SUITE = "data-engine/app/tests/test_writer_schema_verify_rc2_02.py"
 T_SECRETOS = "deploy/tests/test_rc2_02_secreto_de_esquema_fuera.py"
@@ -266,10 +267,28 @@ MUTACIONES = [
     Mutacion(
         nombre="preparar_secretos vuelve a aceptar la credencial de esquema en secrets/",
         fichero=LIB_SH,
-        viejo="        case \"${b,,}\" in *esquema*|*schema*|*admin*)\n",
-        nuevo="        case \"${b,,}\" in *no-coincide-nunca*)\n",
+        viejo="            case \"${parte,,}\" in *esquema*|*schema*|*admin*)\n",
+        nuevo="            case \"${parte,,}\" in *no-coincide-nunca*)\n",
         prueba=(f"{T_SECRETOS}::test_una_credencial_de_esquema_o_admin_en_secrets_"
-                "para_el_despliegue[neo4j_esquema_password]"),
+                "para_el_despliegue[esquema]"),
+        esperado="CREDENCIAL EXPUESTA",
+    ),
+    Mutacion(
+        nombre="el paso 2c pierde la comprobacion: la credencial prohibida se ve con los servicios ya parados (N9)",
+        fichero=DEPLOY_SH,
+        viejo='credenciales_prohibidas_en_secretos "${S9K_CONFIG_ROOT}" \\\n',
+        nuevo="true \\\n",
+        prueba=(f"{T_SECRETOS}::test_N9_credencial_prohibida_para_en_2c_con_servicios_"
+                "vivos_y_estado_intacto[fichero]"),
+        esperado="N9: 2c NO PARA",
+    ),
+    Mutacion(
+        nombre="la guarda mira solo el nombre del fichero, no los directorios de su ruta",
+        fichero=LIB_SH,
+        viejo='        IFS=/ read -r -a partes <<< "${rel}"\n',
+        nuevo='        partes=("${rel##*/}")\n',
+        prueba=(f"{T_SECRETOS}::test_una_credencial_de_esquema_o_admin_en_secrets_"
+                "para_el_despliegue[directorio-esquema]"),
         esperado="CREDENCIAL EXPUESTA",
     ),
     Mutacion(

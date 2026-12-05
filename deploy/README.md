@@ -1332,10 +1332,13 @@ como argumento.
 > `preparar_secretos_del_servicio` (paso 5b de `deploy.sh`) deja TODO fichero de
 > ese directorio `root:<grupo de servicio> 0640`, es decir, legible por el
 > proceso del worker, que usa la cuenta lectora: una credencial con DDL allí
-> anularía la separación. Por eso esa función **para el despliegue** si
-> encuentra un fichero cuyo nombre contenga `esquema`, `schema` o `admin` (sin
-> distinguir mayúsculas), antes de tocar ningún fichero. Lo reconoce **sólo por
-> el nombre**: un fichero de esa credencial con otro nombre no se detecta, y la
+> anularía la separación. Por eso el despliegue **se para** si encuentra allí
+> un fichero cuyo nombre, o algún directorio de su ruta dentro de `secrets/`,
+> contenga `esquema`, `schema` o `admin` (sin distinguir mayúsculas). Lo
+> comprueba ya en el paso 2c, en sólo lectura y **antes de parar visor y
+> worker**, y otra vez en el 5b con la misma función
+> (`credenciales_prohibidas_en_secretos`). La guarda es **sólo por nombre**:
+> un fichero de esa credencial con otro nombre no se detecta, y la
 > credencial del visor (`neo4j_password`, hoy la administradora por defecto)
 > tampoco (deuda RC2-02-V).
 

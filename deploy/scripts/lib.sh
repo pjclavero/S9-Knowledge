@@ -943,6 +943,32 @@ verificar_estado_por_efecto() {
 }
 
 # ---------------------------------------------------------------------------
+# credenciales_prohibidas_en_secretos [<config_root>]
+#   RC2-02 (N1/N9). SOLO LECTURA. TODO fichero de <config_root>/secrets acaba
+#   legible por el servicio (preparar_secretos_del_servicio), asi que una
+#   credencial de esquema o de administracion no puede vivir ahi. rc 1 y la ruta
+#   de cada fichero cuyo NOMBRE o algun DIRECTORIO de su ruta relativa contenga
+#   esquema, schema o admin (sin distinguir mayusculas). Se reconoce SOLO por el
+#   nombre. UNA lista de patrones: la usan el paso 2c (antes de parar) y 5b.
+# ---------------------------------------------------------------------------
+credenciales_prohibidas_en_secretos() {
+    local cfg="${1:-${S9K_CONFIG_ROOT}}" f rel parte hallado=0
+    local -a partes
+    [ -d "${cfg}/secrets" ] || return 0
+    while IFS= read -r -d '' f; do
+        rel="${f#"${cfg}/secrets/"}"
+        IFS=/ read -r -a partes <<< "${rel}"
+        for parte in "${partes[@]}"; do
+            case "${parte,,}" in *esquema*|*schema*|*admin*)
+                err "${f}: credencial de esquema o de administracion en ${cfg}/secrets; el servicio la leeria. Retirela (writer-schema ensure la recibe por stdin)"
+                hallado=1; break ;;
+            esac
+        done
+    done < <(find "${cfg}/secrets" -type f -print0)
+    return "${hallado}"
+}
+
+# ---------------------------------------------------------------------------
 # preparar_secretos_del_servicio [<config_root>]
 #   H-06 + H-08 (fase 2, §9) · politica SECRET. Los secretos provisionados NO se mueven
 #   al state root: se quedan en <config_root>/secrets y se dejan root:<grupo de
@@ -950,21 +976,15 @@ verificar_estado_por_efecto() {
 #   0640. El servicio LEE y NO escribe. Idempotente; los modos salen de la AUTORIDAD.
 # ---------------------------------------------------------------------------
 preparar_secretos_del_servicio() {
-    local cfg="${1:-${S9K_CONFIG_ROOT}}" grupo f b
+    local cfg="${1:-${S9K_CONFIG_ROOT}}" grupo f
     grupo="$(servicio_cifra service_group)" || return 1
     [ -d "${cfg}" ] || { err "no existe ${cfg}"; return 1; }
+    # RC2-02: SEGUNDA barrera (la primera es el paso 2c de deploy.sh, antes de
+    # parar nada). Misma funcion, antes de tocar ningun directorio ni fichero.
+    credenciales_prohibidas_en_secretos "${cfg}" || return 1
     chgrp "${grupo}" "${cfg}" && chmod "$(servicio_cifra config_dir_mode)" "${cfg}" || return 1
     [ -d "${cfg}/secrets" ] || return 0
     chgrp "${grupo}" "${cfg}/secrets" && chmod "$(servicio_cifra secret_dir_mode)" "${cfg}/secrets" || return 1
-    # RC2-02: aqui TODO fichero acaba legible por el servicio. Una credencial de
-    # esquema o de administracion no puede vivir aqui: se rechaza ANTES de tocar
-    # ningun fichero (se reconoce SOLO por el NOMBRE; ver deploy/README.md).
-    while IFS= read -r -d '' f; do
-        b="${f##*/}"
-        case "${b,,}" in *esquema*|*schema*|*admin*)
-            err "${f}: credencial de esquema o de administracion en ${cfg}/secrets; el servicio la leeria. Retirela (writer-schema ensure la recibe por stdin)"; return 1 ;;
-        esac
-    done < <(find "${cfg}/secrets" -type f -print0)
     while IFS= read -r -d '' f; do
         chown "root:${grupo}" "${f}" && chmod "$(servicio_cifra secret_file_mode)" "${f}" || return 1
         python3 "${S9K_SERVICE_STATE_PY}" secret-check "${f}" || return 1
