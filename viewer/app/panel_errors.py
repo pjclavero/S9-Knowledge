@@ -180,6 +180,14 @@ CATALOGO: dict[str, str] = {
         "bien y no se escribio nada, asi que lo preparado dejo de valer. No es "
         "que haya cambiado ninguna decision. Vuelve a preparar lo aprobado; si "
         "vuelve a fallar, avisa a quien administra el servicio.",
+    # RC2-05 (N4). El plan quedo `superseded` porque lo que iba a crear YA
+    # existia. A diferencia de `PLAN_SUPERSEDED_TRAS_APPLY_FALLIDO`, aqui
+    # volver a preparar NO sirve: se dice, y la pantalla no ofrece el boton.
+    "PLAN_SUPERSEDED_YA_EXISTE":
+        "El intento anterior de anadir lo aprobado no escribio nada: algo de lo "
+        "preparado iba a crear una entidad que ya estaba en el conocimiento. "
+        "Preparar de nuevo lo mismo daria el mismo resultado, asi que no se "
+        "ofrece. Avisa a quien administra el servicio.",
     "APPLY_NOT_ENABLED":
         "Este despliegue no tiene habilitada la escritura en el conocimiento, "
         "asi que no se ha aplicado nada. No es cosa tuya: avisa a quien "
@@ -216,6 +224,18 @@ CATALOGO: dict[str, str] = {
         "No se ha podido hablar con el conocimiento mientras se anadia lo "
         "preparado, asi que no se ha escrito nada. Puedes volver a intentarlo "
         "mas tarde; si sigue fallando, avisa a quien administra el servicio.",
+    # RC2-05 (N4). Lo que el plan iba a CREAR ya existe en el conocimiento --lo
+    # normal es una entidad que anadio otra ingesta--. El sistema no crea dos
+    # veces lo mismo y rechaza el plan entero: no se ha escrito nada. Volver a
+    # preparar y anadir lo mismo da el mismo resultado, y se dice, sin prometer
+    # una salida que el producto no tiene.
+    "APPLY_REJECTED_YA_EXISTE":
+        "Algo de lo preparado iba a crear una entidad que ya esta en el "
+        "conocimiento --por ejemplo, porque la anadio otra ingesta--, y no se "
+        "crea dos veces, asi que no se ha escrito nada. Volver a prepararlo y "
+        "anadirlo dara el mismo resultado: no lo repitas. Si la entidad ya "
+        "estaba, no des de alta de nuevo esa entidad en esta ingesta; avisa a "
+        "quien administra el servicio.",
     "APPLY_FAILED":
         "La operacion no ha terminado correctamente. El detalle queda registrado "
         "en el servidor para quien lo administra.",

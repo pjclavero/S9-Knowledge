@@ -153,16 +153,148 @@ levantara. No lo hizo: el bloqueo se levantó y el caso siguió verde, porque su
 recorrido no aprueba ningún alta. Su gatillo está reescrito como lo que de
 verdad mide.
 
+## RC2-05: las relaciones entre entidades nuevas se proyectan en el mismo apply
+
+**Defecto (RC-E2E final, §6.5 de `docs/94`).** Con el grafo vacío, la revisión
+aprobó altas y un hecho entre ellas; el plan salió con `PLAN_SEALED_SIN_PROYECCION`
+y el apply dejó entidades y hechos pero **0 relaciones**. Las anclas de estado salen
+del snapshot de la corrida y una entidad que no estaba en el grafo al ingerir no
+tiene ancla, así que `_proyeccion` omitía la arista con `PROJECTION_NO_ANCHOR`.
+
+**Contrato tras la corrección** (`review_plan.seal_review_plan`):
+
+- **Qué se proyecta.** Una arista `PROJECT_RELATION` por cada propuesta
+  aprobada cuyo hecho no es negativo y cuyos dos extremos están resueltos: cada
+  extremo, o bien existe en el grafo con ancla *observada* (como antes), o bien
+  es una entidad nueva cuyo `CREATE_ENTITY` **entra en este mismo plan**.
+- **Cuándo.** Dentro del mismo apply y de la misma transacción: el plan lleva las
+  altas por delante de la arista que las usa (se impone el orden; no depende del
+  nombre del claim).
+- **Con qué identidad.** La del alta aprobada (`entity_id`), nunca un nombre
+  parecido. Sólo ancla un alta que una persona aprobó, que la corrida declara y
+  que alguna afirmación incluida menciona (las tres condiciones de
+  `_altas_aprobadas`). Dos entidades con el mismo nombre no se confunden.
+- **Ancla.** Un extremo creado por el plan no tiene versión previa: la arista
+  va con `expected_state=WOULD_CREATE` y, si el **sujeto** es nuevo, sin
+  `expected_version`/`expected_hash`. El executor comprueba, sobre el plan
+  *firmado*, que el plan trae el `CREATE_ENTITY` de ese sujeto **y que esta
+  misma ejecución lo ha creado** (no un no-op por clave de idempotencia de un
+  apply anterior: eso aborta con `EXEC_ANCHOR_NOT_CREATED_HERE`), y que el nodo
+  es visible en la transacción y en el ámbito del plan. Un sujeto que ya
+  existe conserva su control optimista (versión y hash copiados de su ancla
+  observada).
+- **Los cinco códigos de omisión** (`PROJECTION_CODES`), todos con la
+  afirmación dentro del plan y la arista fuera:
+  `PROJECTION_NO_ANCHOR` (falta ancla de algún extremo y su alta no está
+  declarada por la corrida), `PROJECTION_ALTA_NOT_IN_PLAN` (extremo nuevo cuya
+  alta no entra: no aprobada, o `ALTA_*` del plan), `PROJECTION_ANCHOR_NOT_OBSERVED`
+  (estado leído de un catálogo en fichero, no del grafo),
+  `PROJECTION_ENTITY_NOT_IN_GRAPH` (ancla `pending_creation` sin alta en el
+  plan) y `PROJECTION_NEGATED_FACT` (hecho negado).
+- **Dónde se dice.** El sellado acusa `PLAN_SEALED_SIN_PROYECCION` o, si *todas*
+  las omitidas lo son por `PROJECTION_ALTA_NOT_IN_PLAN`,
+  `PLAN_SEALED_SIN_PROYECCION_ALTA` (que manda a la pantalla de entidades
+  nuevas). La omisión se **persiste con el plan** (`projections_omitted_json`),
+  la pantalla del plan la lista con su causa y el APPLY responde
+  `PLAN_APPLIED_SIN_PROYECCION` (nota `APPLY_RELATIONS_NOT_PROJECTED`): un plan
+  que no proyecta una relación aprobada no es «aplicado entero».
+- **Qué cuenta como relación perdida (N3).** Un hecho NEGADO no es una relación
+  aprobada que no se añada (el grafo no aprende lo que el texto niega): no se
+  cuenta en el acuse, ni se persiste, ni genera la nota del apply. Cada omisión
+  persistida identifica la relación (extremos por el nombre que declaró la
+  corrida y predicado de la propuesta) y la pantalla la lista escapada. El
+  acuse parcial se pinta con el tipo `aviso`, no con el del éxito pleno, y el
+  evento de auditoría `REVIEW_PLAN_APPLIED` lleva `projections_omitted` y
+  `projections_omitted_codes` solo cuando las hay (los eventos de siempre no
+  cambian).
+- **Almacén de revisión anterior (N6).** Abrir un almacén sin la columna
+  `projections_omitted_json` la añade (`SQLiteReviewStore._migrar`); su fila
+  vieja se lee como ausencia de constancia, no como «sin omisiones». El
+  despliegue (`deploy/scripts/review_store.py preparar`) PRESERVA un almacén
+  existente válido sin abrirlo con `SQLiteReviewStore`: la migración ocurre al
+  arrancar el visor, no en el despliegue.
+- **Fallo durante el apply.** Todo ocurre en una transacción: si falla tras
+  crear los nodos y antes de la arista, se revierte todo (`EXEC_DRIVER_FAILURE`,
+  resultado `ABORTED`); no hay éxito parcial. Reintentar converge: las marcas de
+  idempotencia por operación hacen no-op lo ya aplicado y no duplican nodos ni
+  aristas.
+- **Sin cambios para lo que ya funcionaba.** Un plan sin altas aprobadas (o con
+  altas que no anclan ninguna arista) conserva operaciones, orden y `plan_hash`.
+  `plan_id` no depende de las operaciones.
+
+**Límites residuales, declarados (medidos con test de caracterización).**
+
+- **H4 · misma alta en dos corridas.** El `entity_id` de un alta se deriva de
+  `(workspace, superficie, tipo)`, así que dos corridas del mismo workspace
+  pueden declarar la misma entidad. Si se ingieren A y B antes de aplicar nada
+  y se aplica A, aprobar el alta en B aborta el plan entero con
+  `EXEC_TARGET_ALREADY_EXISTS` (no escribe nada) y no aprobarla deja
+  `PROJECTION_ALTA_NOT_IN_PLAN`: las relaciones de B no se proyectan. Sin
+  corregir aquí.
+- **H5 · clave del alta inestable.** La clave de idempotencia del
+  `CREATE_ENTITY` incluye la `decision_id` de la primera decisión (por orden)
+  que menciona la entidad. Aprobar después otra propuesta que ordena antes y
+  volver a sellar cambia la clave: el alta de un plan ya aplicado deja de ser
+  un no-op y aborta con `EXEC_TARGET_ALREADY_EXISTS`. Sin corregir aquí.
+- **H10 · partida.** Un plan de revisión con `partida_id` no es aplicable hoy
+  (`EXEC_REVELACION_NO_DECLARADA`: el plan no declara `known_from_session`).
+  Es anterior a este cambio y sigue igual.
+- **N1 · re-sellar tras aplicar (consecuencia de H3).** El plan 1 se aplica; se
+  aprueba otra relación cuyo sujeto es una entidad que el plan 1 ya creó; al
+  re-sellar, el alta vuelve a salir en el plan, pero su clave de idempotencia
+  es la misma y se ejecuta como no-op: la arista nueva, anclada a esa alta,
+  aborta con `EXEC_ANCHOR_NOT_CREATED_HERE` (antes de la corrección de H3 se
+  escribía sin control optimista). El plan entero se revierte, así que la
+  afirmación nueva tampoco entra. No hay salida desde el producto; declarado.
+- **Lo que el producto dice en cada rechazo.** `EXEC_TARGET_ALREADY_EXISTS` y
+  `EXEC_ANCHOR_NOT_CREATED_HERE` salen como `APPLY_REJECTED_YA_EXISTE` («lo que
+  se iba a crear ya existe; no se ha escrito nada; repetirlo da lo mismo»); el
+  plan queda `superseded` con la causa `PLAN_SUPERSEDED_YA_EXISTE` y la pantalla
+  no ofrece volver a prepararlo.
+- **Orden por nombre.** Las altas van por delante de la arista por una
+  partición explícita sólo cuando hay una arista anclada en el plan; no se
+  reordena ningún plan que no la tenga (su `plan_hash` no se mueve).
+- **El doble del writer no es Neo4j.** La visibilidad por ámbito de partida la
+  decide el propio doble; lo que depende de Cypher real lo miden los casos
+  gateados por `S9K_WRITER_NEO4J_REAL` que ejecuta la CI.
+
+**Pauta de operador: carga inicial con varias fuentes** (lenguaje llano).
+
+1. Si vas a cargar varias fuentes en una instalación vacía, **prepara y añade
+   una fuente cada vez**: revisa sus propuestas, da el visto bueno a sus
+   entidades nuevas, prepara y añade, y solo entonces ingiere la siguiente.
+   Así la segunda fuente ya ve en el conocimiento lo que la primera dejó.
+2. **No ingieras la fuente B antes de haber añadido la A** si las dos hablan de
+   las mismas personas o lugares: la B las presentaría otra vez como
+   «entidades nuevas».
+3. El visto bueno a una entidad nueva **no se puede deshacer**. Antes de darlo,
+   comprueba que esa entidad no está ya en el conocimiento (por ejemplo, por una
+   ingesta anterior). Si ya está, **no la apruebes**: darla de alta otra vez
+   hace que todo lo preparado se rechace y no se añade nada.
+4. Si te sale el aviso «alguna relación no se va a añadir porque enlaza con una
+   entidad nueva», mira la pantalla de entidades nuevas. Si la entidad es
+   realmente nueva, apruébala y vuelve a preparar. Si ya estaba, esa relación
+   **no se podrá añadir desde esta ingesta** (es un límite conocido).
+5. Si un intento de añadir dice que «algo de lo preparado ya existía», no lo
+   repitas: el resultado será el mismo. Avisa a quien administra el servicio.
+
+**Alternativas descartadas.** (1) Resolver las referencias en APPLY, tras crear
+los nodos: obliga a que el plan firmado no declare la arista y el executor la
+deduzca, es decir, ejecutar algo que nadie firmó. (2) Proyección diferida en una
+segunda fase del apply: reintroduce el «plan a medias que otro apply termina».
+(3) La elegida: anclar la arista en el `CREATE_ENTITY` del mismo plan, que el
+executor y el motor (`engine/planner.py`, equipo 11A) ya soportaban; sólo faltaba
+que el camino de revisión web, que sella desde propuestas aprobadas, lo usara.
+
+**Medido sin grafo / no medido.** Plan y ejecución contra un doble transaccional
+del writer: `data-engine/app/tests/test_rc2_05_relaciones_primera_ingesta.py`;
+calibrador `scripts/calibracion/mutaciones_rc2_05_relaciones_primera_ingesta.py`.
+Contra Neo4j real hay casos en el mismo módulo, gateados por
+`S9K_WRITER_NEO4J_REAL`: el paso de CI «Cobertura Neo4j REAL» los descubre y los
+ejecuta (exige `skipped==0`); en el laboratorio no se ejecutan (sin Neo4j).
+
 ## Lo que este corte NO hace, dicho en voz alta
 
-- **No proyecta relaciones sobre la entidad recién creada.** Las altas no están
-  en el snapshot de la corrida, así que no tienen ancla, y `_proyeccion` sigue
-  omitiendo con `PROJECTION_NO_ANCHOR`. La afirmación entra; su arista, no.
-  **Corrección (RC-E2E final):** este documento afirmaba que la segunda
-  ingesta de la misma fuente sí podía proyectarla. No hay testigo que lo
-  ejerza, y una revisión por lectura concluye que por el camino web no ocurre:
-  la propuesta ya resuelta no vuelve al paquete de revisión y la ingesta del
-  panel sólo simula. Queda como límite abierto, pendiente de decisión.
 - **No unifica el CLI con la autoridad del visor.** Son dos superficies y se
   declara como deuda en la cabecera de `ingest_cli.py`: el motor no puede leer
   el almacén del visor sin invertir la dirección de dependencia, y eso es un
