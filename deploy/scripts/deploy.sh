@@ -285,6 +285,10 @@ fi
 log "--- 2c. configuración y almacén de revisión (antes de parar nada)"
 validar_configuracion_antes_de_parar "${VIEWER_ENV}" "${S9K_WORKER_ENV:-${S9K_CONFIG_ROOT}/worker.env}" "${ENVIRONMENT}" \
     || die "configuración inválida (causa arriba): NADA se ha parado ni tocado, visor y worker siguen en marcha. Corrija ${VIEWER_ENV} / worker.env (ver deploy/README.md) y repita"
+# RC2-02 (N9): la credencial de esquema/administración en secrets/ se detecta
+# AQUÍ, en sólo lectura; el paso 5b llama a la misma función (segunda barrera).
+credenciales_prohibidas_en_secretos "${S9K_CONFIG_ROOT}" \
+    || die "credencial de esquema o de administración en ${S9K_CONFIG_ROOT}/secrets (causa arriba): NADA se ha parado ni tocado, visor y worker siguen en marcha. Retírela (deploy/README.md, «Las tres identidades») y repita"
 _rev2c_autorizar=()
 [ "${AUTORIZAR_CREACION_REVIEW_DB}" -eq 1 ] && _rev2c_autorizar=(--autorizar-creacion-review-db)
 _rev2c_actual="$(readlink -f "${S9K_ROOT}/current" 2>/dev/null || true)"
