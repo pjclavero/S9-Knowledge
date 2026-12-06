@@ -375,6 +375,7 @@
     "tests/integration/test_contract_cases.py": 22,
     "tests/integration/test_contract_examples.py": 6,
     "tests/integration/test_prod_block.py": 7,
+    "tests/integration/test_rc_navegador_autoprueba.py": 2,
     "tests/test_docs_numbering.py": 3,
     "tests/wave2/test_export_import_security.py": 11,
     "tests/wave2/test_multimedia_contract_rules.py": 5,
@@ -556,7 +557,7 @@
     "viewer/tests/test_graph_ux_v2.py",
     "viewer/tests/test_panel_apply_desde_la_ui.py"
   ],
-  "total": 10634,
+  "total": 10636,
   "modulos": {
     "contracts/knowledge-v3/v1/tests/test_contracts_v3.py": 526,
     "contracts/review-ingest/v1/tests/test_contracts_v1.py": 38,
@@ -781,6 +782,7 @@
     "tests/integration/test_contract_cases.py": 26,
     "tests/integration/test_contract_examples.py": 36,
     "tests/integration/test_prod_block.py": 13,
+    "tests/integration/test_rc_navegador_autoprueba.py": 2,
     "tests/test_docs_numbering.py": 3,
     "tests/wave2/test_export_import_security.py": 16,
     "tests/wave2/test_multimedia_contract_rules.py": 10,
