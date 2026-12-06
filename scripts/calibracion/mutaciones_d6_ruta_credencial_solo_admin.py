@@ -188,7 +188,7 @@ MUTACIONES = [
     Mutacion(
         nombre="/api/status vuelve a entregar str(exc) del proveedor a todos",
         fichero=STATUS,
-        viejo="        detalle = scope is not None and scope.sees_operational_detail\n",
+        viejo="        detalle = isinstance(scope, VisibilityScope) and scope.sees_operational_detail\n",
         nuevo="        detalle = True\n",
         pruebas=[T + "test_el_fallo_del_proveedor_solo_llega_con_detalle_al_admin"],
         esperado="recibe host/puerto del grafo",
