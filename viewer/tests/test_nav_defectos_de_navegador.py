@@ -285,7 +285,8 @@ def test_nav02_con_el_cambio_de_contrasena_pendiente_hay_usuario_y_salir_pero_no
         "NAV-02: en el cambio obligatorio de contraseña no se ve quién es ni «Salir»")
     assert "data-nav=" not in r.text, (
         "NAV-02: el cambio obligatorio de contraseña pinta un menú cuyos enlaces rebotan")
-    assert 'href="/account"' not in r.text and 'name="partida_id"' not in r.text, (
+    # (El «Cancelar» propio del formulario enlaza a /account y no es de la barra.)
+    assert ">Cuenta</a>" not in r.text and 'name="partida_id"' not in r.text, (
         "NAV-02: el cambio obligatorio pinta enlaces o selector que el middleware rebota")
 
 
