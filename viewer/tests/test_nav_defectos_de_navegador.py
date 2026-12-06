@@ -395,9 +395,11 @@ def test_nav06_dos_instantaneas_simultaneas_no_comparten_temporal(tmp_path, monk
         h.start()
     for h in hilos:
         h.join(timeout=30)
-    assert not errores, f"NAV-06: una instantánea falló: {errores}"
+    # Primero la CAUSA (el temporal compartido) y después su síntoma: con un
+    # temporal común, el segundo `replace` falla con FileNotFoundError.
     assert len(origenes) == 2 and len(set(origenes)) == 2, (
         f"NAV-06: dos instantáneas simultáneas usan el MISMO temporal: {origenes}")
+    assert not errores, f"NAV-06: una instantánea falló: {errores}"
     assert json.loads(destino.read_text(encoding="utf-8"))["overall"] == "HEALTHY"
 
 
