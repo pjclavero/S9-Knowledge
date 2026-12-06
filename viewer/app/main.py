@@ -154,20 +154,33 @@ async def http_exception_page_handler(request: Request, exc: StarletteHTTPExcept
     pantalla y no como `{"detail": ...}` crudo. Cualquier otro caso, o un
     cliente que no pide HTML, sigue exactamente en el manejador por defecto.
 
-    La pagina dice la MISMA causa que ya decia el JSON: el `detail` redactado a
-    mano por la ruta (p. ej. `RESULT_NOT_FOUND: ...`, «se requiere rol admin»),
-    que es lo que distingue un 404 «no hay resultado» de uno «interruptor
-    apagado». No anade nada nuevo: ni la ruta pedida, ni traza, ni excepcion.
-    El texto generico del marco («Not Found», «Forbidden») y cualquier detalle
-    que no sea una cadena se sustituyen por una frase fija.
+    Con sesion, la pagina dice la MISMA causa que ya decia el JSON: el `detail`
+    redactado a mano por la ruta (p. ej. `RESULT_NOT_FOUND: ...`, «se requiere
+    rol admin»). No distingue por si sola un interruptor apagado de «no hay
+    resultado»: el producto usa a proposito el mismo texto en los dos. No anade
+    nada nuevo: ni la ruta pedida, ni traza, ni excepcion. El texto generico del
+    marco («Not Found», «Forbidden») y cualquier detalle que no sea una cadena
+    se sustituyen por una frase fija.
+
+    Sin sesion se sirve una pagina MINIMA (`error_publico.html`): ni barra, ni
+    menu, ni aviso del estado del proveedor, ni la causa de la ruta. Esa
+    informacion sólo se publica tras iniciar sesion.
+
+    Toda pagina de error lleva `Cache-Control: no-store`, tambien la de un 404
+    bajo `/static/` (el middleware no la exime: sólo exime ficheros servidos).
     """
     if exc.status_code in (403, 404) and _quiere_html(request):
-        headers = getattr(exc, "headers", None)
+        headers = dict(getattr(exc, "headers", None) or {})
+        headers["Cache-Control"] = "no-store"
+        con_sesion = getattr(request.state, "user", None) is not None
         causa = exc.detail if isinstance(exc.detail, str) else ""
-        if causa in ("Not Found", "Forbidden"):
+        if causa in ("Not Found", "Forbidden") or not con_sesion:
             causa = ""
         try:
-            if exc.status_code == 403:
+            if not con_sesion:
+                cuerpo = templates.get_template("error_publico.html").render(
+                    {"request": request, "code": exc.status_code})
+            elif exc.status_code == 403:
                 cuerpo = templates.get_template("auth/403.html").render(
                     {"request": request, "detail": causa})
             else:

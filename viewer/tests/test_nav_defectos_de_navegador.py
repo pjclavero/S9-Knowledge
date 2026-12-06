@@ -47,20 +47,21 @@ def entorno(tmp_path, monkeypatch):
     get_auth_settings.cache_clear()
 
 
-def _sesion(db, rol):
+def _sesion(db, rol, *, debe_cambiar=False):
     from app.auth import db as auth_db
     from app.auth.passwords import hash_password
     from app.auth.sessions import create_session
 
     with auth_db.get_conn(db) as conn:
-        u = auth_db.create_user(conn, username=f"u_{rol}", display_name=NOMBRES[rol],
+        u = auth_db.create_user(conn, username=f"u_{rol}{'_temporal' if debe_cambiar else ''}",
+                                display_name=NOMBRES[rol],
                                 password_hash=hash_password(PW), role=rol,
-                                must_change_password=False)
+                                must_change_password=debe_cambiar)
         token, _s = create_session(conn, u)
     return token
 
 
-def _cliente(db, rol=None):
+def _cliente(db, rol=None, *, debe_cambiar=False):
     from fastapi.testclient import TestClient
 
     from app.auth.config import get_auth_settings
@@ -68,7 +69,8 @@ def _cliente(db, rol=None):
 
     c = TestClient(app, raise_server_exceptions=False, follow_redirects=False)
     if rol:
-        c.cookies.set(get_auth_settings().S9K_SESSION_COOKIE_NAME, _sesion(db, rol))
+        c.cookies.set(get_auth_settings().S9K_SESSION_COOKIE_NAME,
+                      _sesion(db, rol, debe_cambiar=debe_cambiar))
     return c
 
 
@@ -103,12 +105,6 @@ def salud_ligera(monkeypatch):
     )
 
 
-# Estáticos públicos: la ÚNICA excepción a «sin caché». No se listan rutas
-# sueltas: son los montajes (`Mount`) y el icono.
-def _es_estatico_publico(ruta):
-    return ruta.startswith("/static") or ruta == "/favicon.ico"
-
-
 # ---------------------------------------------------------------------------
 # NAV-01
 # ---------------------------------------------------------------------------
@@ -118,8 +114,6 @@ def test_nav01_toda_ruta_get_lleva_no_store_para_cada_rol(entorno, salud_ligera)
     for rol in ("admin", "reviewer", "viewer", None):
         c = _cliente(entorno, rol)
         for ruta, plantilla in _rutas_get():
-            if _es_estatico_publico(ruta):
-                continue
             r = c.get(ruta, headers={"accept": "text/html"})
             cc = r.headers.get("cache-control", "")
             if "no-store" not in cc:
@@ -143,6 +137,19 @@ def test_nav01_negativo_los_estaticos_siguen_cacheables(entorno):
         "NAV-01 (negativo): se aplicó no-store a un estático público")
 
 
+def test_nav01_un_404_bajo_static_con_sesion_no_es_cacheable_ni_lleva_la_barra_en_cache(entorno):
+    """El 404 de un estático NO es un fichero servido: es una página de error
+    con la barra (nombre, rol, token CSRF de «Salir») y debe ir con `no-store`."""
+    c = _cliente(entorno, "admin")
+    r = c.get("/static/no-existe-este-fichero.css", headers={"accept": "text/html"})
+    assert r.status_code == 404, f"se esperaba 404, fue {r.status_code}"
+    assert "no-store" in r.headers.get("cache-control", ""), (
+        "NAV-01: el 404 HTML de /static/ con sesión es cacheable")
+    j = c.get("/static/no-existe-este-fichero.css", headers={"accept": "application/json"})
+    assert "no-store" in j.headers.get("cache-control", ""), (
+        "NAV-01: el 404 JSON de /static/ es cacheable")
+
+
 def test_nav01_negativo_anonimo_sigue_recibiendo_302_o_401(entorno):
     c = _cliente(entorno)
     html = c.get("/entities", headers={"accept": "text/html"})
@@ -157,21 +164,33 @@ def test_nav01_negativo_anonimo_sigue_recibiendo_302_o_401(entorno):
 
 # Pantallas que NO son de sesión: se sirven a quien aún no la tiene o no usan
 # la barra (formulario de entrada, alta del primer administrador).
-_SIN_BARRA_DE_SESION = ("/login", "/setup", "/account/change-password")
+_SIN_BARRA_DE_SESION = ("/login", "/setup")
+
+# Pantallas que el recorrido TIENE que haber medido (200 + HTML) por rol: sin
+# esto, un cambio que las hiciera responder 404/302 por falta de datos (las de
+# detalle con identificador inventado) las dejaría fuera del recuento sin
+# avisar, y el test «mediría» menos de lo que dice.
+_MEDIDAS_MINIMAS = {
+    "viewer": {"/", "/jobs", "/account"},
+    "reviewer": {"/", "/jobs", "/account", "/reviews"},
+    "admin": {"/", "/jobs", "/account", "/reviews", "/admin/users", "/admin/users/new",
+              "/admin/audit", "/admin/health", "/admin/partidas"},
+}
 
 
 @pytest.mark.parametrize("rol", ["admin", "reviewer", "viewer"])
 def test_nav02_toda_pantalla_html_protegida_muestra_usuario_rol_y_salir(
         entorno, salud_ligera, rol):
     c = _cliente(entorno, rol)
-    fallos, vistas = [], 0
+    fallos, vistas, medidas = [], 0, set()
     for ruta, plantilla in _rutas_get():
-        if _es_estatico_publico(ruta) or ruta.startswith(_SIN_BARRA_DE_SESION):
+        if ruta.startswith(_SIN_BARRA_DE_SESION):
             continue
         r = c.get(ruta, headers={"accept": "text/html"})
         if r.status_code != 200 or "text/html" not in r.headers.get("content-type", ""):
             continue
         vistas += 1
+        medidas.add(plantilla)
         falta = []
         if NOMBRES[rol] not in r.text:
             falta.append("usuario")
@@ -181,6 +200,10 @@ def test_nav02_toda_pantalla_html_protegida_muestra_usuario_rol_y_salir(
             falta.append("salir")
         if falta:
             fallos.append(f"{plantilla} sin {'/'.join(falta)}")
+    sin_medir = _MEDIDAS_MINIMAS[rol] - medidas
+    assert not sin_medir, (
+        f"NAV-02 ({rol}): el recorrido NO midió estas pantallas (¿404/302 por falta de "
+        f"datos?): {sorted(sin_medir)}")
     assert vistas >= 5, f"el recorrido sólo vio {vistas} pantallas HTML con 200"
     assert not fallos, f"NAV-02 ({rol}): " + "; ".join(fallos)
 
@@ -235,6 +258,146 @@ def test_nav03_la_pagina_dice_la_causa_redactada_por_la_ruta_y_nada_mas(entorno)
         "NAV-03: la página 403 pierde la causa que decía el JSON")
     for prohibido in ("Traceback", "/home/", "site-packages", "HTTPException"):
         assert prohibido not in r.text, f"NAV-03: la página 403 filtra {prohibido!r}"
+
+
+def test_nav02_la_pantalla_de_detalle_de_usuario_con_datos_reales_lleva_la_barra(entorno):
+    """Las de detalle responden 404 con un identificador inventado y el recorrido
+    genérico no las mide: aquí se siembra el dato y se mide de verdad."""
+    from app.auth import db as auth_db
+    from app.auth.passwords import hash_password
+
+    c = _cliente(entorno, "admin")
+    with auth_db.get_conn(entorno) as conn:
+        otro = auth_db.create_user(conn, username="cuenta_ajena", display_name="Cuenta Ajena",
+                                   password_hash=hash_password(PW), role="viewer",
+                                   must_change_password=False)
+    r = c.get(f"/admin/users/{otro.id}", headers={"accept": "text/html"})
+    assert r.status_code == 200, f"NAV-02: /admin/users/{{id}} dio {r.status_code}"
+    assert NOMBRES["admin"] in r.text and 'action="/logout"' in r.text, (
+        "NAV-02: la pantalla de detalle de usuario no lleva usuario ni «Salir»")
+
+
+def test_nav02_con_el_cambio_de_contrasena_pendiente_hay_usuario_y_salir_pero_no_menu(entorno):
+    c = _cliente(entorno, "admin", debe_cambiar=True)
+    r = c.get("/account/change-password", headers={"accept": "text/html"})
+    assert r.status_code == 200, f"NAV-02: la pantalla de cambio obligatorio dio {r.status_code}"
+    assert NOMBRES["admin"] in r.text and 'action="/logout"' in r.text, (
+        "NAV-02: en el cambio obligatorio de contraseña no se ve quién es ni «Salir»")
+    assert "data-nav=" not in r.text, (
+        "NAV-02: el cambio obligatorio de contraseña pinta un menú cuyos enlaces rebotan")
+    assert 'href="/account"' not in r.text and 'name="partida_id"' not in r.text, (
+        "NAV-02: el cambio obligatorio pinta enlaces o selector que el middleware rebota")
+
+
+# --- NAV-03: lo que la página de error NO puede hacer ---------------------------
+
+@pytest.fixture
+def ruta_que_falla():
+    """Monta, sólo durante el test, una ruta que lanza HTTPException con el
+    `detail` pedido; la retira después (otros tests censan las rutas)."""
+    from fastapi import HTTPException
+
+    from app.main import app
+
+    montadas = []
+
+    def montar(path, status, detail):
+        async def _falla():
+            raise HTTPException(status_code=status, detail=detail)
+
+        app.add_api_route(path, _falla, methods=["GET"], include_in_schema=False)
+        montadas.append(app.router.routes[-1])
+
+    yield montar
+    for r in montadas:
+        app.router.routes.remove(r)
+
+
+def test_nav03_el_detalle_de_la_ruta_se_escapa_en_la_pagina(entorno, ruta_que_falla):
+    ruta_que_falla("/__nav03/escape", 404, "<script>alert(1)</script> & \"comillas\"")
+    c = _cliente(entorno, "admin")
+    r = c.get("/__nav03/escape", headers={"accept": "text/html"})
+    assert r.status_code == 404, f"se esperaba 404, fue {r.status_code}"
+    assert "<script>alert(1)</script>" not in r.text, "NAV-03: el detail se pinta SIN escapar (XSS)"
+    assert "&lt;script&gt;" in r.text, "NAV-03: el detail no aparece escapado en la página"
+
+
+def test_nav03_un_detail_que_no_es_cadena_se_sustituye_por_la_frase_fija(entorno, ruta_que_falla):
+    ruta_que_falla("/__nav03/dict", 403, {"clave": "valor-interno"})
+    ruta_que_falla("/__nav03/dict404", 404, {"clave": "valor-interno"})
+    c = _cliente(entorno, "admin")
+    for ruta in ("/__nav03/dict", "/__nav03/dict404"):
+        r = c.get(ruta, headers={"accept": "text/html"})
+        assert "text/html" in r.headers.get("content-type", ""), f"NAV-03: {ruta} no es HTML"
+        assert "valor-interno" not in r.text, (
+            f"NAV-03: {ruta} vuelca un detail que no es cadena")
+    assert "no existe" in c.get("/__nav03/dict404", headers={"accept": "text/html"}).text, (
+        "NAV-03: el 404 con detail no-cadena no usa la frase fija")
+
+
+def test_nav03_el_anonimo_recibe_una_pagina_minima_sin_estado_del_despliegue(entorno, ruta_que_falla):
+    ruta_que_falla("/__nav03/causa", 404, "RESULT_NOT_FOUND: causa-que-solo-ve-quien-tiene-sesion")
+    anon = _cliente(entorno)
+    admin = _cliente(entorno, "admin")
+    r = anon.get("/__nav03/causa", headers={"accept": "text/html"})
+    assert r.status_code == 404, f"se esperaba 404, fue {r.status_code}"
+    assert "text/html" in r.headers.get("content-type", ""), "NAV-03: el 404 anónimo no es HTML"
+    for prohibido in ("data-nav=", "topbar", "DEMO", "aviso-proveedor", "causa-que-solo-ve",
+                      "csrf_token", "Salir"):
+        assert prohibido not in r.text, (
+            f"NAV-03: la página de error anónima publica {prohibido!r}")
+    assert "no-store" in r.headers.get("cache-control", ""), "el 404 anónimo no lleva no-store"
+    # Control positivo: con sesión, la misma ruta SÍ pinta la causa y la barra; si
+    # no fuera así, las ausencias de arriba no demostrarían nada.
+    con = admin.get("/__nav03/causa", headers={"accept": "text/html"})
+    assert "causa-que-solo-ve-quien-tiene-sesion" in con.text and "data-nav=" in con.text, (
+        "NAV-03 (control): con sesión la página de error no trae causa ni barra")
+
+
+# --- NAV-06 / H7: la instantánea no pisa su temporal -----------------------------
+
+def test_nav06_dos_instantaneas_simultaneas_no_comparten_temporal(tmp_path, monkeypatch):
+    import os as _os
+
+    from app.health import storage
+    from app.health.models import ComponentResult, HealthReport, HealthStatus
+
+    destino = tmp_path / "estado" / "last_report.json"
+    barrera = threading.Barrier(2, timeout=20)
+    origenes, errores = [], []
+    real_replace = _os.replace
+
+    def replace_con_barrera(src, dst):
+        origenes.append(str(src))
+        barrera.wait()  # los dos hilos siguen vivos y con su temporal escrito
+        return real_replace(src, dst) if _os.path.exists(src) else None
+
+    class _OsConReplaceObservado:
+        """Delega todo en `os` salvo `replace` (no se toca el `os` global)."""
+
+        replace = staticmethod(replace_con_barrera)
+
+        def __getattr__(self, nombre):
+            return getattr(_os, nombre)
+
+    monkeypatch.setattr(storage, "os", _OsConReplaceObservado())
+
+    def guardar():
+        try:
+            storage.save_report(
+                HealthReport([ComponentResult("x", HealthStatus.HEALTHY)]), destino)
+        except BaseException as exc:  # noqa: BLE001
+            errores.append(repr(exc))
+
+    hilos = [threading.Thread(target=guardar) for _ in range(2)]
+    for h in hilos:
+        h.start()
+    for h in hilos:
+        h.join(timeout=30)
+    assert not errores, f"NAV-06: una instantánea falló: {errores}"
+    assert len(origenes) == 2 and len(set(origenes)) == 2, (
+        f"NAV-06: dos instantáneas simultáneas usan el MISMO temporal: {origenes}")
+    assert json.loads(destino.read_text(encoding="utf-8"))["overall"] == "HEALTHY"
 
 
 # ---------------------------------------------------------------------------

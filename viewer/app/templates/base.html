@@ -17,11 +17,17 @@
   #}
   {% if auth_user is defined and auth_user %}
     {% set barra_user = auth_user %}
-  {% elif request is defined and request and request.state.user is defined and request.state.user and request.state.user.role is defined %}
+  {% elif request is defined and request and request.state.user is defined and request.state.user %}
     {% set barra_user = request.state.user %}
   {% else %}
     {% set barra_user = none %}
   {% endif %}
+  {#
+    H5 · con el cambio de contrasena obligatorio pendiente, el middleware rebota
+    todo salvo la propia pantalla, `/logout` y `/login`: se ve quien es y «Salir»,
+    pero ni menu ni selector de partida, cuyos enlaces rebotarian.
+  #}
+  {% set solo_sesion = barra_user and barra_user.must_change_password %}
   <header class="topbar">
     <div class="brand">S9 Knowledge · Visor mínimo</div>
     {#
@@ -31,14 +37,16 @@
       ChassisContractError en vez de pintar un 404 silencioso. El filtrado por
       rol lo hace `chassis_nav` con los métodos del propio User.
     #}
+    {% if not solo_sesion %}
     <nav>
       {% for item in chassis_nav(barra_user) %}
       <a href="{{ item.url | e }}" data-nav="{{ item.route_name | e }}">{{ item.label }}</a>
       {% endfor %}
     </nav>
+    {% endif %}
     {% if barra_user %}
     <div class="topbar-user">
-      {% if request.state.user_partidas %}
+      {% if request.state.user_partidas and not solo_sesion %}
       <form method="post" action="/partida/select" class="partida-selector" style="display:inline;">
         <input type="hidden" name="csrf_token" value="{{ csrf_token | default(request.state.csrf_token, true) | default('') | e }}">
         <input type="hidden" name="next" value="{{ request.url.path | e }}">
@@ -66,7 +74,7 @@
       {% endif %}
       <span>{{ barra_user.display_name | e }}</span>
       <span class="role-badge role-{{ barra_user.role | e }}">{{ barra_user.role | e }}</span>
-      <a href="/account">Cuenta</a>
+      {% if not solo_sesion %}<a href="/account">Cuenta</a>{% endif %}
       <form method="post" action="/logout" style="display:inline;">
         <input type="hidden" name="csrf_token" value="{{ csrf_token | default(request.state.csrf_token, true) | default('') | e }}">
         <button type="submit" class="btn-link">Salir</button>

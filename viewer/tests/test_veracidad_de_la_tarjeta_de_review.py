@@ -844,15 +844,27 @@ class TestDLaCorreccionRealNoSePierde:
 
         api = FastAPI()
 
-        class _Usuario:
-            username = AUTOR
+        # Una identidad VALIDA (la misma clase que pone el middleware en
+        # produccion), no un doble con un solo atributo: la barra de `base.html`
+        # lee rol y capacidades del usuario de la peticion.
+        from datetime import datetime, timezone
+
+        from app.auth.models import User
+
+        _ahora = datetime.now(timezone.utc)
+        _usuario = User(
+            id=1, username=AUTOR, display_name=AUTOR, password_hash="-",
+            role="reviewer", is_active=True, must_change_password=False,
+            created_at=_ahora, updated_at=_ahora, last_login_at=None,
+            failed_login_count=0, locked_until=None, created_by=None,
+        )
 
         @api.middleware("http")
         async def _con_identidad(request, call_next):
             # La identidad entra POR DONDE ENTRA EN PRODUCCIÓN
             # (`request.state.user`, que es lo que lee `_reviewer`), no
             # sustituyendo `_reviewer`: sustituirlo mediría el arnés.
-            request.state.user = _Usuario()
+            request.state.user = _usuario
             return await call_next(request)
 
         api.include_router(router_module.router)

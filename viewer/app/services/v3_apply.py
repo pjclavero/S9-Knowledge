@@ -174,6 +174,29 @@ RECHAZOS_CON_CAUSA = {
 }
 
 
+#: RC2-02. Causas del rechazo del writer que se dejan en el LOG del visor.
+#: Vocabulario CERRADO: sólo el `error_code` y la operación denegada que el
+#: writer pone en `detail`, y sólo si ambos son de este catálogo. Nunca el
+#: `message` del rechazo (puede llevar texto del servidor) ni otro campo.
+_CAUSAS_ERROR_CODE = ("SCHEMA_PRIVILEGE_MISSING",)
+_CAUSAS_OPERACION = ("SHOW CONSTRAINTS", "SHOW INDEXES", "CREATE CONSTRAINT",
+                     "CREATE INDEX")
+
+
+def _causas_de_rechazo(rejections) -> list:
+    """`codigo/error_code/operacion` de cada rechazo con causa catalogada."""
+    causas = []
+    for r in rejections or ():
+        detalle = getattr(r, "detail", None)
+        if not isinstance(detalle, dict):
+            continue
+        error_code = detalle.get("error_code")
+        operacion = detalle.get("operacion_denegada")
+        if error_code in _CAUSAS_ERROR_CODE and operacion in _CAUSAS_OPERACION:
+            causas.append(f"{getattr(r, 'code', '?')}/{error_code}/{operacion}")
+    return causas
+
+
 def _codigo_de_rechazo(rechazos) -> str:
     """El codigo que se le publica al operador a partir de los del writer.
 
@@ -1129,6 +1152,7 @@ class ReviewApplyService:
             escritas = int(getattr(resultado, "applied_operations", 0) or 0)
             noop = int(getattr(resultado, "noop_operations", 0) or 0)
             rechazos = [r.code for r in (getattr(resultado, "rejections", None) or [])]
+            causas = _causas_de_rechazo(getattr(resultado, "rejections", None))
             # SE MIRA EL GRAFO. Hasta aqui todo lo que sabemos es lo que el
             # writer DIJO haber hecho, y eso no contesta a "¿esta escrito?".
             # Se usa el driver que el writer ya resolvio DESPUES del gate: no
@@ -1164,7 +1188,8 @@ class ReviewApplyService:
             applied_operations=escritas, notes=notas, complete=completo,
         )
         if not aplicado:
-            log.error("apply rechazado para %s: %s", job_id, rechazos)
+            log.error("apply rechazado para %s: %s; causas: %s", job_id, rechazos,
+                      ", ".join(causas) or "-")
             # EL MOTIVO LLEGA AL OPERADOR. Antes esta linea era la unica que lo
             # sabia: `log.error(...)` y acto seguido un `APPLY_REJECTED` que
             # decia «el motivo queda registrado en el servidor». Con

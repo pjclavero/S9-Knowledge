@@ -1231,6 +1231,8 @@ CREATE ROLE s9k_observador;
 GRANT ACCESS ON DATABASE neo4j TO s9k_observador;
 GRANT MATCH {*} ON GRAPH neo4j NODES * TO s9k_observador;
 GRANT MATCH {*} ON GRAPH neo4j RELATIONSHIPS * TO s9k_observador;
+GRANT SHOW CONSTRAINT ON DATABASE neo4j TO s9k_observador;
+GRANT SHOW INDEX ON DATABASE neo4j TO s9k_observador;
 CREATE USER s9k_worker_lector SET PASSWORD '<secreto>' SET PASSWORD CHANGE NOT REQUIRED;
 GRANT ROLE s9k_observador TO s9k_worker_lector;
 ```
@@ -1240,9 +1242,157 @@ cuatro formas se comprueban por separado: conceder `MATCH` y olvidar que
 `MERGE` es otra capacidad sería justamente el hueco por el que se cuela una
 escritura.
 
+**`SHOW CONSTRAINT` y `SHOW INDEX` son lectura de esquema, no escritura** (RC2-02).
+Sin ellos `s9k-cli.sh writer-schema verify` —que lista restricciones e
+índices y que, por el envoltorio de las CLIs, usa la cuenta del worker— sale
+con `Neo.ClientError.Security.Forbidden`. Con ellos la cuenta lectora **no
+puede crear lo que falte** en el esquema: si falta una restricción, `ensure`
+con esta cuenta sale rc 5 y la restricción sigue sin existir (lo comprueba la
+prueba contra Neo4j Enterprise real). Si el esquema ya está completo, `ensure`
+con esta cuenta sale rc 0 sin crear nada: todo el DDL es `IF NOT EXISTS` y el
+servidor no deniega lo que no tiene que hacer. `ensure` se hace con la
+identidad de esquema (abajo), no con esta cuenta. Un rol creado antes de este
+cambio hay que completarlo con las dos concesiones de `SHOW` del bloque de
+arriba.
+
+### Las tres identidades de Neo4j y sus privilegios exactos (RC2-02)
+
+Hay **tres** cuentas, cada una con un rol propio y nada más. Las sentencias de
+seguridad de este apartado son una **lista blanca exacta**: un test las extrae
+de TODO el apartado (bloques de código de cualquier forma y prosa), separadas
+por `;` y sin distinguir mayúsculas, exige que cada rol conceda exactamente lo
+que dice la autoridad del código (`ROLE_PRIVILEGES` en
+`data-engine/app/knowledge_v3/writer/schema.py`), que cada rol se conceda sólo
+a su usuario (`ROLE_USERS`) y rechaza cualquier otra forma de sentencia de
+seguridad. La prueba contra Neo4j Enterprise real crea los roles de esa misma
+autoridad.
+
+| Identidad | Rol y usuario | Cuenta que BASTA para | Qué cuenta se usa HOY por defecto | Puede | No puede |
+|---|---|---|---|---|---|
+| lectora | `s9k_observador` / `s9k_worker_lector` | el worker y `writer-schema verify` | ésta (`worker.env.example`) | leer grafo y esquema | escribir datos, crear o borrar esquema |
+| de esquema | `s9k_esquema` / `s9k_esquema_operador` | `writer-schema ensure` | ninguna fija: se pasa por argumento en cada `ensure` | listar y crear restricciones e índices (y las etiquetas y propiedades que nombran) | escribir datos, borrar esquema |
+| de escritura | `s9k_escritor` / `s9k_writer` | el APPLY del panel | **la de `viewer.env`**; el ejemplo trae la administradora `neo4j` (deuda abajo) | leer y escribir datos, crear nombres nuevos, listar restricciones | crear o borrar esquema |
+
+> **Deuda declarada RC2-02-V — separación de la cuenta del visor (no se
+> arregla en este cambio).** El APPLY del visor abre el driver con la cuenta de
+> `viewer.env` (`S9K_NEO4J_USER`), y `deploy/config/viewer.env.example` trae
+> `S9K_NEO4J_USER=neo4j`, la administradora. Con ella el APPLY funciona, pero
+> con privilegios de administración. Además: (1) el visor **lee la web con la
+> misma cuenta con la que escribe**, no hay una cuenta de lectura del visor
+> separada de la del APPLY; y (2) los secretos del visor y del worker viven
+> bajo la misma política (`/etc/s9-knowledge/secrets`, `root:<grupo de
+> servicio> 0640`), así que el proceso del worker puede leer la credencial del
+> visor y viceversa. Usar `s9k_writer` en `viewer.env` reduce el privilegio
+> pero no resuelve (1) ni (2).
+
+La identidad de esquema (una vez, con una cuenta administradora):
+
+```cypher
+CREATE ROLE s9k_esquema;
+GRANT ACCESS ON DATABASE neo4j TO s9k_esquema;
+GRANT SHOW CONSTRAINT ON DATABASE neo4j TO s9k_esquema;
+GRANT SHOW INDEX ON DATABASE neo4j TO s9k_esquema;
+GRANT CREATE CONSTRAINT ON DATABASE neo4j TO s9k_esquema;
+GRANT CREATE INDEX ON DATABASE neo4j TO s9k_esquema;
+GRANT CREATE NEW NODE LABEL ON DATABASE neo4j TO s9k_esquema;
+GRANT CREATE NEW PROPERTY NAME ON DATABASE neo4j TO s9k_esquema;
+CREATE USER s9k_esquema_operador SET PASSWORD '<secreto>' SET PASSWORD CHANGE NOT REQUIRED;
+GRANT ROLE s9k_esquema TO s9k_esquema_operador;
+```
+
+No se concede la gestión completa de índices ni de restricciones (las formas
+`INDEX [MANAGEMENT]` y `CONSTRAINT [MANAGEMENT]` también permiten **borrar**):
+se nombran las capacidades una a una. Las dos últimas
+concesiones son necesarias en una base recién creada: una restricción nombra
+una etiqueta y unas propiedades que todavía no existen, y sin poder crear esos
+nombres el servidor deniega `CREATE CONSTRAINT` aunque la cuenta tenga ese
+privilegio (medido contra Neo4j Enterprise real; tipos de relación no hacen
+falta, el esquema no los nombra).
+
+**`ensure` por el envoltorio canónico.** `s9k-cli.sh` superpone `worker.env`
+a toda herramienta del motor, así que sin más `writer-schema` usa la cuenta
+lectora. Un argumento explícito gana al entorno (`driver_neo4j.resolve_config`:
+«argumento explícito primero, entorno después»). **El secreto de esta
+identidad no se guarda en el host**: con `--neo4j-password-file -` la CLI lo
+pide en la terminal, sin eco y con un aviso, o lo lee de una tubería desde un
+gestor de secretos. Ni viaja en `argv` ni existe un fichero que el usuario de
+servicio pueda leer:
+
+```bash
+sudo deploy/scripts/s9k-cli.sh writer-schema ensure --neo4j-user s9k_esquema_operador --neo4j-password-file -
+sudo deploy/scripts/s9k-cli.sh writer-schema verify
+```
+
+El segundo comando, ya con la cuenta lectora, confirma lo que quedó instalado.
+Desde un gestor, la contraseña entra por la tubería del primero (`<gestor> |
+sudo deploy/scripts/s9k-cli.sh writer-schema ensure …`), nunca con `echo` ni
+como argumento.
+
+> ⚠️ **No la deposite en `/etc/s9-knowledge/secrets`.** En cada despliegue
+> `preparar_secretos_del_servicio` (paso 5b de `deploy.sh`) deja TODO fichero de
+> ese directorio `root:<grupo de servicio> 0640`, es decir, legible por el
+> proceso del worker, que usa la cuenta lectora: una credencial con DDL allí
+> anularía la separación. Por eso el despliegue **se para** si encuentra allí
+> un fichero cuyo nombre, o algún directorio de su ruta dentro de `secrets/`,
+> contenga `esquema`, `schema` o `admin` (sin distinguir mayúsculas). Lo
+> comprueba ya en el paso 2c, en sólo lectura y **antes de parar visor y
+> worker**, y otra vez en el 5b con la misma función
+> (`credenciales_prohibidas_en_secretos`). La guarda es **sólo por nombre**:
+> un fichero de esa credencial con otro nombre no se detecta, y la
+> credencial del visor (`neo4j_password`, hoy la administradora por defecto)
+> tampoco (deuda RC2-02-V).
+
+La identidad de escritura:
+
+```cypher
+CREATE ROLE s9k_escritor;
+GRANT ACCESS ON DATABASE neo4j TO s9k_escritor;
+GRANT MATCH {*} ON GRAPH neo4j NODES * TO s9k_escritor;
+GRANT MATCH {*} ON GRAPH neo4j RELATIONSHIPS * TO s9k_escritor;
+GRANT WRITE ON GRAPH neo4j TO s9k_escritor;
+GRANT NAME MANAGEMENT ON DATABASE neo4j TO s9k_escritor;
+GRANT SHOW CONSTRAINT ON DATABASE neo4j TO s9k_escritor;
+CREATE USER s9k_writer SET PASSWORD '<secreto>' SET PASSWORD CHANGE NOT REQUIRED;
+GRANT ROLE s9k_escritor TO s9k_writer;
+```
+
+Por qué cada uno: `WRITE` cubre crear, borrar y modificar nodos y relaciones,
+pero **no** crear etiquetas, tipos de relación ni nombres de propiedad nuevos,
+que en una base recién creada no existen: eso es `NAME MANAGEMENT`. Y el
+writer pregunta `SHOW CONSTRAINTS` antes de cada APPLY; **sin `SHOW
+CONSTRAINT` no escribe**: aborta con `EXEC_SCHEMA_CONSTRAINTS_MISSING`, y el
+detalle del rechazo (en la API del writer) lleva
+`error_code=SCHEMA_PRIVILEGE_MISSING`, la operación denegada y el privilegio
+habitual. El visor lo deja en su log (`apply rechazado … causas:
+EXEC_SCHEMA_CONSTRAINTS_MISSING/SCHEMA_PRIVILEGE_MISSING/SHOW CONSTRAINTS`),
+sin texto del servidor; la pantalla muestra la frase de
+`APPLY_REJECTED_ESQUEMA` («o le faltan las restricciones … o no se han podido
+comprobar»), que no distingue la causa. Las dos necesidades (`NAME
+MANAGEMENT` y `SHOW CONSTRAINT`) las mide la prueba contra Neo4j Enterprise
+real sobre una base recién creada, con el writer (`GraphWriter`), no a través
+del panel.
+
+**Lo que NO está probado del rol de escritura.** Está medido el APPLY del
+writer con las cinco operaciones que soporta. No están probados con esta
+cuenta: el rollback del writer (`writer-rollback`), el volcado de procedencia
+del APPLY, las lecturas del visor (proveedores de la web) ni el healthcheck.
+`NAME MANAGEMENT` está probado como bloque (sin él no aplica); no se ha medido
+cuál de sus tres partes (etiquetas, tipos de relación, nombres de propiedad)
+hace falta por separado.
+
+**Salidas de `writer-schema`:** rc 0 esquema completo, rc 3 faltan
+restricciones o índices, **rc 5 con `error_code=SCHEMA_PRIVILEGE_MISSING`** si
+el servidor denegó una operación de esquema, rc 2 cualquier otro error. El
+mensaje dice qué operación denegó el servidor, a qué cuenta, y qué privilegio
+falta **habitualmente** (Neo4j usa el mismo código para otras denegaciones,
+p. ej. la falta de `ACCESS`). En `verify` aconseja pedir la lectura de esquema
+para el rol lector; en `ensure` remite a la identidad de esquema y a este
+comando, nunca a ampliar la cuenta que falló. En Community no hay roles finos:
+ninguna de las tres cuentas puede restringirse.
+
 > ⚠️ **CONDICIÓN DE EDICIÓN — verificada, no supuesta.** Medido contra
-> `neo4j:5.26-community`: `CREATE USER` funciona, pero `CREATE ROLE`,
-> `SHOW ROLES` y `ALTER DATABASE … SET ACCESS READ ONLY` responden
+> `neo4j:5.26-community`: crear usuarios funciona, pero crear roles, listarlos
+> y `ALTER DATABASE … SET ACCESS READ ONLY` responden
 > `UnsupportedAdministrationCommand`, y **un usuario creado en Community
 > escribe sin restricción**. En Community una cuenta de sólo lectura **no se
 > puede expresar**.

@@ -44,9 +44,14 @@ def _must_change_allows(path: str) -> bool:
             or path.startswith(_MUST_CHANGE_ALLOWED_PREFIXES))
 
 
-def _es_estatico_publico(path: str) -> bool:
-    """Único contenido que puede cachearse: los estáticos públicos."""
-    return path.startswith("/static/") or path == "/favicon.ico"
+def _es_estatico_publico(path: str, status_code: int) -> bool:
+    """Único contenido que puede cachearse: un estático público que SE SIRVIÓ.
+
+    Un 404 bajo `/static/` no es un fichero estático sino una página de error
+    (con barra, usuario y token CSRF si hay sesión): no se exime.
+    """
+    return ((path.startswith("/static/") or path == "/favicon.ico")
+            and status_code in (200, 206, 304))
 
 
 def _get_real_ip(request: Request) -> Optional[str]:
@@ -172,6 +177,6 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 or path.startswith("/account/")
                 or response.status_code in (401, 403)):
             response.headers["Cache-Control"] = "no-store"
-        elif not _es_estatico_publico(path):
+        elif not _es_estatico_publico(path, response.status_code):
             response.headers.setdefault("Cache-Control", "no-store")
         return response

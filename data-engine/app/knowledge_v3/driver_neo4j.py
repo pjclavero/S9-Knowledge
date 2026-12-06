@@ -40,6 +40,8 @@ ENV_DATABASE = "S9K_NEO4J_DATABASE"
 
 #: Valor admitido en `--neo4j-password-file` para leer el secreto de stdin.
 STDIN_SENTINEL = "-"
+#: Aviso cuando el secreto se pide en una terminal (sin eco).
+PROMPT_SECRETO = "contrasena de Neo4j (no se muestra al teclearla): "
 
 
 class DriverConfigError(ValueError):
@@ -104,7 +106,15 @@ def read_secret(password_file: str) -> str:
     si no la cumple, no se lee. El mensaje de error jamas incluye el contenido.
     """
     if password_file == STDIN_SENTINEL:
-        secreto = sys.stdin.readline().rstrip("\n")
+        if sys.stdin.isatty():
+            # RC2-02: en una terminal, `readline()` parece colgado y deja ver la
+            # contrasena. Se pide sin eco y con aviso (por stderr).
+            import getpass  # noqa: PLC0415
+
+            secreto = getpass.getpass(PROMPT_SECRETO, stream=sys.stderr)
+        else:
+            secreto = sys.stdin.readline()
+        secreto = secreto.rstrip("\r\n")
         if not secreto:
             raise DriverConfigError("la entrada estandar no traia ninguna contrasena")
         return secreto
