@@ -318,6 +318,12 @@ def _causas_de_rechazo(rejections) -> list:
         operacion = detalle.get("operacion_denegada")
         if error_code in _CAUSAS_ERROR_CODE and operacion in _CAUSAS_OPERACION:
             causas.append(f"{getattr(r, 'code', '?')}/{error_code}/{operacion}")
+        # RC2-05 (N4). «Lo que iba a crear ya existe»: se deja en el LOG, con el
+        # MISMO mecanismo y vocabulario cerrado, QUE operacion del plan lo
+        # provoco (el id de la operacion, nunca el texto del rechazo).
+        codigo = getattr(r, "code", None)
+        if codigo in CONFLICTOS_DE_ENTIDAD and isinstance(detalle.get("operation_id"), str):
+            causas.append(f"{codigo}/{detalle['operation_id']}")
     return causas
 
 

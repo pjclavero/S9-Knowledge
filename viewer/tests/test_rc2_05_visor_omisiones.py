@@ -371,3 +371,22 @@ def test_rc2_05_sin_aprobar_el_alta_el_acuse_dice_la_causa_y_el_plan_guarda_cual
     assert f"<span data-relacion-predicado>{predicado}</span>" in marcado, (
         "RC2-05 N3 RELACION: la pantalla no dice el predicado de la relacion omitida"
     )
+
+
+def test_el_log_dice_que_operacion_provoco_un_rechazo_por_entidad_existente():
+    """N4: el rechazo entra en el mecanismo de causas del log (#296), con el id de
+    la operacion y no con el texto del rechazo."""
+
+    class _R:
+        def __init__(self, code, detail):
+            self.code, self.detail = code, detail
+
+    causas = va._causas_de_rechazo([
+        _R("EXEC_TARGET_ALREADY_EXISTS", {"operation_id": "op:alta:entity:x", "target_id": "t"}),
+        _R("EXEC_ANCHOR_NOT_CREATED_HERE", {"operation_id": "op:c:project"}),
+        _R("EXEC_ALGO_NUEVO", {"operation_id": "op:z"}),
+    ])
+    assert causas == [
+        "EXEC_TARGET_ALREADY_EXISTS/op:alta:entity:x",
+        "EXEC_ANCHOR_NOT_CREATED_HERE/op:c:project",
+    ], f"RC2-05 N4 LOG: el log no dice que operacion choco con lo que ya existia: {causas}"
