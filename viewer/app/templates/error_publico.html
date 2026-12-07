@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Error {{ code | e }}</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+  {#
+    Pagina de error para quien NO tiene sesion. A proposito no extiende
+    `base.html`: sin barra, sin menu, sin aviso del estado del proveedor y sin
+    la causa que dio la ruta. Nada del despliegue se publica antes de iniciar
+    sesion. El texto depende SOLO del codigo.
+  #}
+  <main style="max-width:600px;margin:4rem auto;padding:1rem;text-align:center;">
+    <h2>Error {{ code | e }}</h2>
+    {% if code == 403 %}
+    <p>No tienes permiso para acceder a esta página.</p>
+    {% else %}
+    <p>La dirección que has pedido no existe.</p>
+    {% endif %}
+    <p><a href="/login">Iniciar sesión</a></p>
+  </main>
+</body>
+</html>

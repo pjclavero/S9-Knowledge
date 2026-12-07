@@ -633,12 +633,9 @@ def test_el_404_de_la_ficha_de_entidad_es_una_pagina_del_visor(admin_page, viewe
         "la pagina de error pierde la navegacion del visor"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A-01: /entity/{id} lanza HTTPException sin manejador HTML y "
-           "FastAPI responde {\"detail\": ...} en JSON crudo")
 def test_el_404_de_entity_es_una_pagina_html_del_visor(admin_page, viewer):
-    """HALLAZGO A-01 (defecto de aplicacion, fuera de mi zona: NO lo corrijo).
+    """HALLAZGO A-01, CORREGIDO por NAV-03 (manejador de 403/404 en HTML): se
+    quita la marca xfail que `strict` exigia quitar al aparecer el XPASS.
 
     Escrita como la prueba CORRECTA —el 404 debe ser HTML con navegacion— y
     marcada como fallo esperado. Antes afirmaba lo contrario (`assert
@@ -657,11 +654,8 @@ def test_el_404_de_entity_es_una_pagina_html_del_visor(admin_page, viewer):
         "el 404 de /entity/{id} no conserva la navegacion del visor"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A-02: require_admin lanza HTTPException y el 403 de /admin sale en JSON crudo")
 def test_el_403_de_admin_es_una_pagina_html_del_visor(new_page, viewer):
-    """HALLAZGO A-02: mismo defecto en el 403 de admin (ver A-01).
+    """HALLAZGO A-02, CORREGIDO por NAV-03 (misma marca xfail retirada que A-01).
 
     `_require_reviewer_or_redirect` si pinta `auth/403.html`; `require_admin`
     lanza HTTPException y el usuario ve JSON. Igual que A-01, se escribe la
