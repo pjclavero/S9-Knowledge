@@ -206,41 +206,187 @@ def test_un_almacen_anterior_sin_la_columna_migra_y_se_lee(tmp_path):
 # ---------------------------------------------------------------------------
 # N4 -- «lo que iba a crear ya existe» dice su causa y no invita a repetir
 # ---------------------------------------------------------------------------
+class _R:
+    def __init__(self, code, detail):
+        self.code, self.detail = code, detail
+
+
+_PLAN_CON_TRES_OPERACIONES = {"mutation_operations": [
+    {"operation_id": "op:alta", "operation_type": "CREATE_ENTITY", "decision_id": "d-alta"},
+    {"operation_id": "op:afirm", "operation_type": "CREATE_ASSERTION", "decision_id": "d-afirm"},
+    {"operation_id": "op:rel", "operation_type": "PROJECT_RELATION", "decision_id": "d-afirm"},
+]}
+
+
 def test_el_rechazo_por_entidad_que_ya_existe_dice_su_causa():
-    for codigo in ("EXEC_TARGET_ALREADY_EXISTS", "EXEC_ANCHOR_NOT_CREATED_HERE"):
-        assert va._codigo_de_rechazo([codigo]) == "APPLY_REJECTED_YA_EXISTE", (
-            f"RC2-05 N4 RECHAZO: {codigo} sale como un rechazo generico"
-        )
+    # Sin saber que operacion choco (rechazo suelto), cada codigo tiene su frase.
+    assert va._codigo_de_rechazo(["EXEC_TARGET_ALREADY_EXISTS"]) == "APPLY_REJECTED_YA_EXISTE", (
+        "RC2-05 N4 RECHAZO: EXEC_TARGET_ALREADY_EXISTS sale como un rechazo generico"
+    )
+    # N9: el ancla que no se creo aqui NO es «volver a dar de alta»: otra frase.
+    assert va._codigo_de_rechazo(["EXEC_ANCHOR_NOT_CREATED_HERE"]) == (
+        "APPLY_REJECTED_ANCLA_YA_APLICADA"
+    ), "RC2-05 N9 ANCLA: el ancla no creada aqui se explica con la frase del alta repetida"
     assert va._codigo_de_rechazo(["EXEC_ALGO_NUEVO"]) == "APPLY_REJECTED"
 
 
-def test_un_plan_superseded_por_entidad_que_ya_existe_no_ofrece_reintento():
-    conflicto = {"apply_notes_json": json.dumps([va.NOTA_CONFLICTO_DE_ENTIDAD])}
-    assert va.causa_de_superseded(conflicto) == "PLAN_SUPERSEDED_YA_EXISTE", (
-        "RC2-05 N4 SUPERSEDED: el plan queda superseded sin decir que lo que iba a "
-        "crear ya existia"
+def test_el_conflicto_se_clasifica_por_la_operacion_que_choco():
+    """N8: la causa y el remedio dependen de QUE operacion choco, y eso sale del
+    plan sellado (tipo de la operacion), no del texto del rechazo."""
+    alta = va.clasificar_conflicto(
+        [_R("EXEC_TARGET_ALREADY_EXISTS", {"operation_id": "op:alta"})],
+        _PLAN_CON_TRES_OPERACIONES)
+    assert alta and alta["nota"] == va.NOTA_CONFLICTO_DE_ENTIDAD, (
+        f"RC2-05 N8 CLASE: un alta repetida no se clasifica como alta: {alta}"
     )
+    assert alta["operador"] == "APPLY_REJECTED_YA_EXISTE" and alta["decision_id"] == "d-alta"
+    afirmacion = va.clasificar_conflicto(
+        [_R("EXEC_TARGET_ALREADY_EXISTS", {"operation_id": "op:afirm"})],
+        _PLAN_CON_TRES_OPERACIONES)
+    assert afirmacion and afirmacion["nota"] == va.NOTA_CONFLICTO_DE_AFIRMACION, (
+        "RC2-05 N8 CLASE: una afirmacion repetida se trata como un alta repetida "
+        f"(y bloquearia el boton para siempre): {afirmacion}"
+    )
+    assert afirmacion["operador"] == "APPLY_REJECTED_AFIRMACION_YA_EXISTE"
+    ancla = va.clasificar_conflicto(
+        [_R("EXEC_ANCHOR_NOT_CREATED_HERE", {"operation_id": "op:rel"})],
+        _PLAN_CON_TRES_OPERACIONES)
+    assert ancla and ancla["nota"] == va.NOTA_CONFLICTO_DE_ANCLA
+    assert ancla["operador"] == "APPLY_REJECTED_ANCLA_YA_APLICADA"
+    # Lo que no es de esta familia, o no se puede situar, NO se clasifica.
+    assert va.clasificar_conflicto(
+        [_R("EXEC_ALGO_NUEVO", {"operation_id": "op:alta"})],
+        _PLAN_CON_TRES_OPERACIONES) is None
+    assert va.clasificar_conflicto(
+        [_R("EXEC_TARGET_ALREADY_EXISTS", {"operation_id": "op:desconocida"})],
+        _PLAN_CON_TRES_OPERACIONES) is None
+    assert va.clasificar_conflicto([], _PLAN_CON_TRES_OPERACIONES) is None
+
+
+def test_cada_conflicto_deja_su_causa_de_superseded_y_solo_el_alta_bloquea():
+    for nota, superseded in (
+        (va.NOTA_CONFLICTO_DE_ENTIDAD, "PLAN_SUPERSEDED_YA_EXISTE"),
+        (va.NOTA_CONFLICTO_DE_AFIRMACION, "PLAN_SUPERSEDED_AFIRMACION_YA_EXISTE"),
+        (va.NOTA_CONFLICTO_DE_ANCLA, "PLAN_SUPERSEDED_ANCLA_YA_APLICADA"),
+    ):
+        fila = {"apply_notes_json": json.dumps([nota])}
+        assert va.causa_de_superseded(fila) == superseded, (
+            f"RC2-05 N4 SUPERSEDED: la nota {nota} no deja su causa {superseded}"
+        )
+        estado = va.EstadoDelPlan(estado="superseded", aprobadas=1, causa_superseded=superseded)
+        bloquea = superseded == "PLAN_SUPERSEDED_YA_EXISTE"
+        assert estado.sellable is (not bloquea), (
+            f"RC2-05 N8 BLOQUEO: {superseded} sellable={estado.sellable}; solo el alta "
+            "repetida bloquea el boton de preparar"
+        )
     generico = {"apply_notes_json": json.dumps(["APPLY_FAILED"])}
     assert va.causa_de_superseded(generico) == "PLAN_SUPERSEDED_TRAS_APPLY_FALLIDO"
-    estado = va.EstadoDelPlan(estado="superseded", aprobadas=1,
-                              causa_superseded="PLAN_SUPERSEDED_YA_EXISTE")
-    assert estado.sellable is False, (
-        "RC2-05 N4 SUPERSEDED: la pantalla ofrece preparar de nuevo lo que va a "
-        "abortar igual"
-    )
     ordinario = va.EstadoDelPlan(estado="superseded", aprobadas=1,
                                  causa_superseded="PLAN_SUPERSEDED_TRAS_APPLY_FALLIDO")
     assert ordinario.sellable is True
 
 
+def test_decisiones_cambiaron_compara_las_selladas_con_las_activas():
+    fila = {"proposal_ids_json": json.dumps(["p1", "p2"]),
+            "decision_ids_json": json.dumps(["d1", "d2"])}
+    assert va.decisiones_cambiaron(fila, {"p1": "d1", "p2": "d2"}) is False
+    assert va.decisiones_cambiaron(fila, {"p1": "d1", "p2": "d9"}) is True, (
+        "RC2-05 N8 LEVANTA: una decision corregida no cuenta como cambio"
+    )
+    assert va.decisiones_cambiaron(fila, {"p1": "d1"}) is True, (
+        "RC2-05 N8 LEVANTA: una propuesta que ya no esta aprobada no cuenta como cambio"
+    )
+    # Sin dato legible no se bloquea a ciegas.
+    assert va.decisiones_cambiaron({}, {"p1": "d1"}) is True
+
+
+def _servicio_con_plan_superseded(tmp_path, monkeypatch, notas, activas):
+    """Un servicio con un plan `superseded` por `notas` y las decisiones `activas`
+    (proposal_id -> decision_id) que la corrida tiene AHORA."""
+    almacen = SQLiteReviewStore(tmp_path / "revision.sqlite")
+    plan = almacen.seal_plan(
+        workspace=WS, job_id=JOB, plan_id="plan:conflicto",
+        plan_json=json.dumps(_PLAN_CON_TRES_OPERACIONES), plan_hash="h" * 64,
+        decision_ids=["d1", "d2"], proposal_ids=["p1", "p2"],
+        sealed_at="2026-01-01T00:00:00Z", expected_decision_ids=[],
+    )
+    almacen.claim_for_apply(plan_id=plan["plan_id"], now="2026-01-01T00:00:01Z")
+    almacen.record_apply_result(plan_id=plan["plan_id"], apply_id=None, ok=False,
+                                now="2026-01-01T00:00:02Z", notes=notas)
+    servicio = object.__new__(va.ReviewApplyService)
+    servicio.store = almacen
+    aprobadas = [
+        _propuesta(pid, "entity:a", "entity:b", "LEADS", {"entity:a": "Ilaria", "entity:b": "Casa"})
+        | {"proposal_id": pid}
+        for pid in activas
+    ]
+    monkeypatch.setattr(servicio, "_habilitado", lambda workspace: True)
+    monkeypatch.setattr(servicio, "_aprobadas",
+                        lambda workspace, job_id: (aprobadas, dict(activas), 0, []))
+    return servicio
+
+
+def test_el_bloqueo_por_alta_repetida_se_levanta_cuando_cambia_una_decision(
+    tmp_path, monkeypatch
+):
+    """N8: sin cambios el boton no se ofrece; en cuanto una decision de las que
+    sostenian el plan cambia, SI (preparar ya no repite lo mismo)."""
+    notas = [va.NOTA_CONFLICTO_DE_ENTIDAD, va.PREFIJO_PROPUESTA_EN_CONFLICTO + "p2"]
+    igual = _servicio_con_plan_superseded(
+        tmp_path, monkeypatch, notas, {"p1": "d1", "p2": "d2"}).estado(
+        workspace=WS, job_id=JOB)
+    assert igual.causa_superseded == "PLAN_SUPERSEDED_YA_EXISTE" and igual.sellable is False
+    assert igual.conflicto and igual.conflicto["sujeto"] == "Ilaria", (
+        f"RC2-05 N8 CULPABLE: la pantalla no dice CUAL propuesta choco: {igual.conflicto}"
+    )
+    assert igual.conflicto["predicado"] == "LEADS" and igual.conflicto["objeto"] == "Casa"
+
+
+def test_cambiar_una_decision_levanta_el_bloqueo(tmp_path, monkeypatch):
+    notas = [va.NOTA_CONFLICTO_DE_ENTIDAD, va.PREFIJO_PROPUESTA_EN_CONFLICTO + "p2"]
+    # El revisor rechazo p2: ya no esta entre las aprobadas.
+    cambiado = _servicio_con_plan_superseded(
+        tmp_path, monkeypatch, notas, {"p1": "d1"}).estado(workspace=WS, job_id=JOB)
+    assert cambiado.sellable is True, (
+        "RC2-05 N8 LEVANTA: tras cambiar una decision la corrida sigue sin boton de "
+        "preparar para siempre"
+    )
+    assert cambiado.causa_superseded == "PLAN_SUPERSEDED_TRAS_APPLY_FALLIDO"
+    assert cambiado.conflicto is None
+
+
+def test_un_conflicto_de_afirmacion_dice_cual_y_no_bloquea(tmp_path, monkeypatch):
+    notas = [va.NOTA_CONFLICTO_DE_AFIRMACION, va.PREFIJO_PROPUESTA_EN_CONFLICTO + "p1"]
+    estado = _servicio_con_plan_superseded(
+        tmp_path, monkeypatch, notas, {"p1": "d1", "p2": "d2"}).estado(
+        workspace=WS, job_id=JOB)
+    assert estado.causa_superseded == "PLAN_SUPERSEDED_AFIRMACION_YA_EXISTE"
+    assert estado.sellable is True, (
+        "RC2-05 N8 BLOQUEO: una afirmacion repetida bloquea el boton de preparar"
+    )
+    assert estado.conflicto and estado.conflicto["predicado"] == "LEADS"
+
+
 def test_los_catalogos_cubren_los_codigos_nuevos():
-    for codigo in ("APPLY_REJECTED_YA_EXISTE", "PLAN_SUPERSEDED_YA_EXISTE"):
+    nuevos = ("APPLY_REJECTED_YA_EXISTE", "PLAN_SUPERSEDED_YA_EXISTE",
+              "APPLY_REJECTED_AFIRMACION_YA_EXISTE", "PLAN_SUPERSEDED_AFIRMACION_YA_EXISTE",
+              "APPLY_REJECTED_ANCLA_YA_APLICADA", "PLAN_SUPERSEDED_ANCLA_YA_APLICADA")
+    for codigo in nuevos:
         assert codigo in va.CODIGOS
         frase = panel_errors.CATALOGO.get(codigo, "")
         assert frase and "EXEC_" not in frase, f"RC2-05 N4 RECHAZO: frase de {codigo}: {frase!r}"
-    assert "ya existe" in panel_errors.CATALOGO["APPLY_REJECTED_YA_EXISTE"].lower() or (
-        "ya esta" in panel_errors.CATALOGO["APPLY_REJECTED_YA_EXISTE"].lower()
+        # N8(c): el remedio lo tiene quien revisa; no se le manda a administracion.
+        assert "administra" not in frase.lower(), (
+            f"RC2-05 N8 TEXTO: {codigo} manda a quien administra algo que arregla quien revisa"
+        )
+    # N9: dos frases distintas, cada una con SU causa.
+    alta = panel_errors.CATALOGO["APPLY_REJECTED_YA_EXISTE"]
+    ancla = panel_errors.CATALOGO["APPLY_REJECTED_ANCLA_YA_APLICADA"]
+    assert alta != ancla
+    assert "no des de alta" not in ancla.lower(), (
+        "RC2-05 N9 ANCLA: la frase del ancla manda a no dar de alta algo que el operador no dio"
     )
+    assert "ya esta" in alta.lower() or "ya existe" in alta.lower()
 
 
 # ---------------------------------------------------------------------------
@@ -276,7 +422,43 @@ def test_las_plantillas_escapan_lo_que_pintan():
 # ---------------------------------------------------------------------------
 # N7 -- la irrevocabilidad del alta, medida sobre la API
 # ---------------------------------------------------------------------------
-def test_ningun_camino_del_producto_revoca_un_alta():
+def test_ningun_camino_del_producto_revoca_un_alta(tmp_path):
+    """N7/N11. Dos comprobaciones, y se declara lo que cada una es.
+
+    * POR EFECTO (la que sostiene el limite H4): tras aprobar un alta, repetir la
+      aprobacion no la quita ni la duplica, y la unica ruta que muta altas es la
+      de aprobar. Se lee la TABLA DE RUTAS de la aplicacion, no nombres de metodo.
+    * POR SUPERFICIE (una red, no una prueba): ningun metodo del almacen o del
+      servicio con «alta» en el nombre suena a quitarla. Si alguien anade un
+      revocador con otro nombre, la parte de efecto es la que debe saltar al
+      revisar la tabla de rutas.
+    """
+    from app.main import app as aplicacion
+    from app.routers import chassis_operations as co
+
+    mutadoras = sorted(
+        (ruta.path, sorted(ruta.methods - {"HEAD", "OPTIONS"}))
+        for ruta in aplicacion.routes
+        if getattr(ruta, "methods", None)
+        and (ruta.methods & {"POST", "PUT", "PATCH", "DELETE"})
+        and "alta" in ruta.path.lower()
+    )
+    assert len(mutadoras) == 1 and mutadoras[0][0].endswith(co._RUTA_ALTA) and (
+        mutadoras[0][1] == ["POST"]
+    ), (
+        "RC2-05 IRREVOCABLE: hay mas de una ruta que muta altas, o una no es el "
+        f"POST de aprobar: {mutadoras}"
+    )
+    almacen = SQLiteReviewStore(tmp_path / "revision.sqlite")
+    for _ in range(2):
+        almacen.approve_entity_alta(
+            workspace=WS, job_id=JOB, entity_id="entity:x", entity_type="Person",
+            approved_by="revisor", approved_at="2026-01-01T00:00:00Z")
+    filas = almacen.entity_altas_aprobadas(workspace=WS, job_id=JOB)
+    assert len(filas) == 1, (
+        f"RC2-05 IRREVOCABLE: repetir la aprobacion de un alta deja {len(filas)} filas"
+    )
+
     marcas = ("revoc", "revoke", "retir", "undo", "delete", "remove", "desaprob",
               "unapprove", "borr", "quit")
     nombres = [

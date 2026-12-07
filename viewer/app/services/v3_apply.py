@@ -151,17 +151,27 @@ def entradas_de_omision(omitidas, aprobadas: list, job_id: str) -> list:
         if fila.get("code") == CODIGO_HECHO_NEGADO:
             continue
         propuesta = por_id.get(str(fila.get("proposal_id"))) or {}
-        cuerpo = propuesta.get("proposal") or {}
-        resolucion = propuesta.get("resolution") or {}
-        bloque = (propuesta.get("plan_context_by_run") or {}).get(job_id) or {}
-        altas = bloque.get("entity_altas") or {}
-        sujeto = resolucion.get("subject") or cuerpo.get("subject")
-        objeto = resolucion.get("object") or cuerpo.get("object")
-        fila["subject"] = _nombre_de_extremo(sujeto, altas)
-        fila["object"] = _nombre_de_extremo(objeto, altas)
-        fila["predicate"] = str(cuerpo.get("predicate") or "")
+        descripcion = describir_propuesta(propuesta, job_id)
+        fila["subject"] = descripcion["sujeto"]
+        fila["object"] = descripcion["objeto"]
+        fila["predicate"] = descripcion["predicado"]
         salida.append(fila)
     return salida
+
+
+def describir_propuesta(propuesta: dict, job_id: str) -> dict:
+    """`{sujeto, predicado, objeto}` de una propuesta, por el nombre que la corrida declaro."""
+    cuerpo = propuesta.get("proposal") or {}
+    resolucion = propuesta.get("resolution") or {}
+    bloque = (propuesta.get("plan_context_by_run") or {}).get(job_id) or {}
+    altas = bloque.get("entity_altas") or {}
+    sujeto = resolucion.get("subject") or cuerpo.get("subject")
+    objeto = resolucion.get("object") or cuerpo.get("object")
+    return {
+        "sujeto": _nombre_de_extremo(sujeto, altas),
+        "predicado": str(cuerpo.get("predicate") or ""),
+        "objeto": _nombre_de_extremo(objeto, altas),
+    }
 
 
 def _proyecciones_omitidas_de(fila) -> tuple:
@@ -267,6 +277,13 @@ CODIGOS = (
     #: aborta el plan entero. Reintentar da el mismo resultado.
     "APPLY_REJECTED_YA_EXISTE",
     "PLAN_SUPERSEDED_YA_EXISTE",
+    #: N8/N9. Las otras dos formas de «ya existe», cada una con su causa y su
+    #: remedio: una AFIRMACION repetida (la anadio otra ingesta) y una relacion
+    #: nueva apoyada en una entidad que ya creo un plan anterior.
+    "APPLY_REJECTED_AFIRMACION_YA_EXISTE",
+    "PLAN_SUPERSEDED_AFIRMACION_YA_EXISTE",
+    "APPLY_REJECTED_ANCLA_YA_APLICADA",
+    "PLAN_SUPERSEDED_ANCLA_YA_APLICADA",
     #: EL ALTA QUE SE PIDIO APROBAR NO ES UN ALTA DE ESTA CORRIDA. Cubre los
     #: tres casos de una vez, y a proposito: un id inventado, un id de otra
     #: corrida y un id de OTRO WORKSPACE son indistinguibles desde fuera y
@@ -289,13 +306,95 @@ RECHAZOS_CON_CAUSA = {
     "EXEC_REVELACION_NO_DECLARADA": "APPLY_REJECTED_SESION",
     "EXEC_DRIVER_FAILURE": "APPLY_REJECTED_GRAFO",
     "EXEC_TARGET_ALREADY_EXISTS": "APPLY_REJECTED_YA_EXISTE",
-    "EXEC_ANCHOR_NOT_CREATED_HERE": "APPLY_REJECTED_YA_EXISTE",
+    "EXEC_ANCHOR_NOT_CREATED_HERE": "APPLY_REJECTED_ANCLA_YA_APLICADA",
 }
 
 #: Rechazos que dicen «lo que iba a crear ya existe»: el apply fallido deja una
-#: nota propia para que el plan `superseded` lo diga y no invite a reintentar.
+#: nota propia para que el plan `superseded` lo diga. Hay TRES causas, con
+#: remedios distintos, y se distinguen por la OPERACION que choco:
+#:   * un ALTA de entidad (`CREATE_ENTITY`)  -> el reintento aborta igual
+#:     mientras no cambie ninguna decision: la pantalla no ofrece preparar;
+#:   * una AFIRMACION repetida (`CREATE_ASSERTION`) -> el revisor puede
+#:     rechazar esa propuesta y volver a preparar: SI se ofrece;
+#:   * una relacion apoyada en un alta que no se ejecuto aqui
+#:     (`EXEC_ANCHOR_NOT_CREATED_HERE`) -> igual que la anterior.
 CONFLICTOS_DE_ENTIDAD = ("EXEC_TARGET_ALREADY_EXISTS", "EXEC_ANCHOR_NOT_CREATED_HERE")
 NOTA_CONFLICTO_DE_ENTIDAD = "APPLY_ENTITY_CONFLICT"
+NOTA_CONFLICTO_DE_AFIRMACION = "APPLY_ASSERTION_CONFLICT"
+NOTA_CONFLICTO_DE_ANCLA = "APPLY_ANCHOR_CONFLICT"
+#: Prefijo de la nota que dice CUAL propuesta provoco el conflicto.
+PREFIJO_PROPUESTA_EN_CONFLICTO = "APPLY_CONFLICT_PROPOSAL:"
+#: nota -> (codigo del acuse de rechazo, codigo del plan superseded)
+CONFLICTOS_POR_NOTA = {
+    NOTA_CONFLICTO_DE_ENTIDAD: ("APPLY_REJECTED_YA_EXISTE", "PLAN_SUPERSEDED_YA_EXISTE"),
+    NOTA_CONFLICTO_DE_AFIRMACION: (
+        "APPLY_REJECTED_AFIRMACION_YA_EXISTE", "PLAN_SUPERSEDED_AFIRMACION_YA_EXISTE"),
+    NOTA_CONFLICTO_DE_ANCLA: (
+        "APPLY_REJECTED_ANCLA_YA_APLICADA", "PLAN_SUPERSEDED_ANCLA_YA_APLICADA"),
+}
+#: Las causas de superseded que SON un conflicto de lo que ya existe.
+CAUSAS_DE_CONFLICTO = frozenset(v[1] for v in CONFLICTOS_POR_NOTA.values())
+#: Solo el alta bloquea el boton de preparar (el remedio es cambiar una decision).
+CAUSA_QUE_BLOQUEA = "PLAN_SUPERSEDED_YA_EXISTE"
+
+
+def clasificar_conflicto(rejections, documento) -> Optional[dict]:
+    """Que choco, segun la OPERACION del plan que el rechazo nombra.
+
+    Devuelve `{nota, operador, decision_id}` o `None` si ningun rechazo es de
+    esta familia. El tipo de la operacion sale del plan sellado, nunca del
+    texto del rechazo.
+    """
+    tipos = {
+        str(o.get("operation_id")): (str(o.get("operation_type")), o.get("decision_id"))
+        for o in (documento or {}).get("mutation_operations") or ()
+    }
+    for r in rejections or ():
+        codigo = getattr(r, "code", None)
+        detalle = getattr(r, "detail", None)
+        detalle = detalle if isinstance(detalle, dict) else {}
+        tipo, decision = tipos.get(str(detalle.get("operation_id")), (None, None))
+        if codigo == "EXEC_ANCHOR_NOT_CREATED_HERE":
+            nota = NOTA_CONFLICTO_DE_ANCLA
+        elif codigo == "EXEC_TARGET_ALREADY_EXISTS" and tipo == "CREATE_ENTITY":
+            nota = NOTA_CONFLICTO_DE_ENTIDAD
+        elif codigo == "EXEC_TARGET_ALREADY_EXISTS" and tipo == "CREATE_ASSERTION":
+            nota = NOTA_CONFLICTO_DE_AFIRMACION
+        else:
+            continue
+        return {"nota": nota, "operador": CONFLICTOS_POR_NOTA[nota][0],
+                "decision_id": decision}
+    return None
+
+
+def decisiones_cambiaron(fila, decision_ids_actuales: dict) -> bool:
+    """¿Cambio alguna decision de las propuestas del plan DESPUES de sellarlo?
+
+    Compara las decisiones con las que se sello (`decision_ids_json`) con las
+    ACTIVAS ahora para las mismas propuestas (`proposal_ids_json`): una
+    propuesta que ya no esta aprobada, o aprobada con otra decision, cuenta.
+    Sin dato legible NO se bloquea: devuelve `True` (bloquear a ciegas es el
+    estado danino).
+    """
+    try:
+        propuestas = set(json.loads(fila["proposal_ids_json"] or "[]"))
+        selladas = set(json.loads(fila["decision_ids_json"] or "[]"))
+    except (KeyError, IndexError, TypeError, ValueError):
+        return True
+    if any(p not in decision_ids_actuales for p in propuestas):
+        return True
+    return {decision_ids_actuales[p] for p in propuestas} != selladas
+
+
+def _proposal_id_en_conflicto(fila) -> Optional[str]:
+    try:
+        notas = json.loads(fila["apply_notes_json"] or "[]")
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+    for nota in notas if isinstance(notas, list) else ():
+        if isinstance(nota, str) and nota.startswith(PREFIJO_PROPUESTA_EN_CONFLICTO):
+            return nota[len(PREFIJO_PROPUESTA_EN_CONFLICTO):] or None
+    return None
 
 
 #: RC2-02. Causas del rechazo del writer que se dejan en el LOG del visor.
@@ -386,8 +485,9 @@ def causa_de_superseded(fila) -> str:
             notas = json.loads(crudo)
         except (TypeError, ValueError):
             notas = []
-        if isinstance(notas, list) and NOTA_CONFLICTO_DE_ENTIDAD in notas:
-            return "PLAN_SUPERSEDED_YA_EXISTE"
+        for nota, (_operador, superseded) in CONFLICTOS_POR_NOTA.items():
+            if isinstance(notas, list) and nota in notas:
+                return superseded
         return "PLAN_SUPERSEDED_TRAS_APPLY_FALLIDO"
     return "PLAN_SUPERSEDED"
 
@@ -435,7 +535,7 @@ class EstadoDelPlan:
     __slots__ = (
         "estado", "aprobadas", "pendientes", "en_el_plan", "excluidas",
         "afirmaciones_escritas", "habilitado", "avisos", "apply_id",
-        "causa_superseded", "relaciones_no_proyectadas",
+        "causa_superseded", "relaciones_no_proyectadas", "conflicto",
     )
 
     def __init__(
@@ -452,7 +552,11 @@ class EstadoDelPlan:
         apply_id: Optional[str] = None,
         causa_superseded: Optional[str] = None,
         relaciones_no_proyectadas: tuple = (),
+        conflicto: Optional[dict] = None,
     ):
+        #: N8. CUAL relacion provoco el conflicto (`sujeto`, `predicado`,
+        #: `objeto`), si el plan lo permite identificar; `None` si no consta.
+        self.conflicto = conflicto
         #: RC2-05 (H7). Relaciones aprobadas que el plan sellado NO proyecta,
         #: con su codigo y su frase. `()` es AUSENCIA de constancia o de
         #: omision, no una afirmacion de que esten todas.
@@ -480,9 +584,10 @@ class EstadoDelPlan:
 
         Requisito 8: sin plan aprobado no se habilita ni se finge la acción.
         """
-        if self.causa_superseded == "PLAN_SUPERSEDED_YA_EXISTE":
-            # Volver a preparar lo mismo repite el aborto (RC2-05 N4): no se
-            # ofrece el boton. La pantalla dice por que.
+        if self.causa_superseded == CAUSA_QUE_BLOQUEA:
+            # Un ALTA que ya existe: volver a preparar lo mismo repite el
+            # aborto (RC2-05 N4). El bloqueo lo levanta `estado()` cuando
+            # cambia una decision (N8); la pantalla dice por que.
             return False
         return self.estado in ("sin_plan", "superseded") and self.aprobadas > 0
 
@@ -513,6 +618,7 @@ class EstadoDelPlan:
             "apply_id": self.apply_id,
             "causa_superseded": self.causa_superseded,
             "relaciones_no_proyectadas": [dict(r) for r in self.relaciones_no_proyectadas],
+            "conflicto": dict(self.conflicto) if self.conflicto else None,
         }
 
 
@@ -887,7 +993,7 @@ class ReviewApplyService:
         """El estado de la corrida, para pintar la pantalla. Nunca sella nada."""
         habilitado = self._habilitado(workspace)
         try:
-            aprobadas, _, pendientes, _ = self._aprobadas(workspace, job_id)
+            aprobadas, decision_ids, pendientes, _ = self._aprobadas(workspace, job_id)
         except ApplyError as exc:
             return EstadoDelPlan(estado="no_disponible", habilitado=habilitado,
                                  avisos=(exc.code,))
@@ -973,6 +1079,24 @@ class ReviewApplyService:
         #     DELIBERADA, no como codigo muerto.
         #
         # La suite cubre los dos caminos.
+        # N8. LA CAUSA EFECTIVA. Un conflicto de «lo que ya existe» deja de ser la
+        # causa en cuanto el revisor cambia una decision de las que sostenian ese
+        # plan: preparar de nuevo ya no repite lo mismo. Hasta entonces se dice
+        # CUAL relacion lo provoco (si consta).
+        causa = (
+            causa_de_superseded(ultimo)
+            if estado == self.store.ESTADO_SUPERSEDIDO else None
+        )
+        conflicto = None
+        if causa in CAUSAS_DE_CONFLICTO:
+            if decisiones_cambiaron(ultimo, decision_ids):
+                causa = "PLAN_SUPERSEDED_TRAS_APPLY_FALLIDO"
+            else:
+                culpable = _proposal_id_en_conflicto(ultimo)
+                for p in aprobadas:
+                    if culpable and str(p.get("proposal_id")) == culpable:
+                        conflicto = describir_propuesta(p, job_id)
+                        break
         bruto = ultimo["apply_id"] if estado in ("applied", "partial") else None
         identidad = bruto if es_apply_id(bruto) else None
         return EstadoDelPlan(
@@ -988,10 +1112,8 @@ class ReviewApplyService:
             # Se deriva de la MISMA fila que el estado --misma lectura-- y con
             # la MISMA funcion que el segundo intento. En cualquier otro estado
             # es `None`: no hay causa de algo que no ha pasado.
-            causa_superseded=(
-                causa_de_superseded(ultimo)
-                if estado == self.store.ESTADO_SUPERSEDIDO else None
-            ),
+            causa_superseded=causa,
+            conflicto=conflicto,
             relaciones_no_proyectadas=(
                 _proyecciones_omitidas_de(ultimo)
                 if estado in ("sealed", "applied", "partial") else ()
@@ -1153,6 +1275,19 @@ class ReviewApplyService:
             "sin_proyeccion": tuple(omisiones),
             "revision": fila["revision"] if fila else None,
         }
+
+    def _propuesta_de_decision(self, workspace: str, job_id: str, decision_id) -> Optional[str]:
+        """El `proposal_id` cuya decision activa es `decision_id`, o `None`."""
+        if not decision_id:
+            return None
+        try:
+            _aprobadas, decision_ids, _p, _e = self._aprobadas(workspace, job_id)
+        except Exception:  # noqa: BLE001 - la identificacion es un extra, no un requisito
+            return None
+        for proposal_id, activa in decision_ids.items():
+            if activa == decision_id:
+                return str(proposal_id)
+        return None
 
     def _procedencia(self, review_plan_mod, aprobadas: list, job_id: str):
         """Los documentos de procedencia que el sobre de ESTA corrida publica.
@@ -1339,12 +1474,21 @@ class ReviewApplyService:
         # lo que el plan declaraba pero el plan dejaba fuera una arista
         # aprobada NO es «aplicado entero»: se dice, con su codigo.
         sin_proyectar = _proyecciones_omitidas_de(tomado["plan"])
+        conflicto = None
         if aplicado:
             notas = notas_con_omisiones(notas, sin_proyectar)
-        elif any(c in CONFLICTOS_DE_ENTIDAD for c in rechazos):
-            # RC2-05 (N4): lo que iba a crear YA existe. La nota deja que el
-            # plan `superseded` lo diga y no invite a reintentar.
-            notas.append(NOTA_CONFLICTO_DE_ENTIDAD)
+        else:
+            # RC2-05 (N4/N8): lo que iba a crear YA existe. La nota dice QUE
+            # choco (alta, afirmacion o relacion apoyada en un alta anterior) y
+            # CUAL propuesta, para que el plan `superseded` lo diga.
+            conflicto = clasificar_conflicto(
+                getattr(resultado, "rejections", None), documento)
+            if conflicto is not None:
+                notas.append(conflicto["nota"])
+                culpable = self._propuesta_de_decision(
+                    workspace, job_id, conflicto["decision_id"])
+                if culpable:
+                    notas.append(PREFIJO_PROPUESTA_EN_CONFLICTO + culpable)
         # COMPLETO = se OBSERVO todo lo declarado. Sin informe no se afirma que
         # si: no haber podido mirar no es haber visto. `AUSENCIA != CERO`.
         completo = bool(informe is not None and informe.complete)
@@ -1365,7 +1509,10 @@ class ReviewApplyService:
             # `EXEC_SCHEMA_CONSTRAINTS_MISSING` --que no se arregla solo-- el
             # operador solo podia reintentar en bucle hasta que alguien mirase
             # el log por SSH.
-            raise ApplyError(_codigo_de_rechazo(rechazos), ",".join(rechazos))
+            raise ApplyError(
+                conflicto["operador"] if conflicto else _codigo_de_rechazo(rechazos),
+                ",".join(rechazos),
+            )
         if not completo:
             # 200 «Aplicado correctamente» con la arista o la procedencia sin
             # materializar es FALSO EXITO desde la perspectiva del operador.

@@ -347,6 +347,14 @@
               necesario volver a preparar lo aprobado de esta ingesta.
             {% endif %}
           </p>
+          {% if plan.conflicto %}
+          <p data-plan-conflicto="1">
+            La propuesta que chocó:
+            <span data-conflicto-sujeto>{{ plan.conflicto.sujeto }}</span>
+            <span data-conflicto-predicado>{{ plan.conflicto.predicado }}</span>
+            <span data-conflicto-objeto>{{ plan.conflicto.objeto }}</span>
+          </p>
+          {% endif %}
         {% endif %}
 
         {#

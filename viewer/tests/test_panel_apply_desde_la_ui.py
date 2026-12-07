@@ -50,6 +50,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from markupsafe import escape
 
 from app import jobs_client
 from app.chassis import FEATURE_SLOTS
@@ -3869,3 +3870,148 @@ def test_rc2_05_H7_un_apply_con_una_relacion_aprobada_fuera_del_plan_NO_es_aplic
         "RC2-05 EXITO FALSO: la pantalla del plan aplicado no dice que falta una relacion"
     )
     assert 'data-relacion-omitida="PROJECTION_ALTA_NOT_IN_PLAN"' in marcado
+
+
+# ---------------------------------------------------------------------------
+# RC2-05 (N10) · UN ABORTO REAL POR «LO QUE IBA A CREAR YA EXISTE», POR EL PANEL
+# ---------------------------------------------------------------------------
+# Dos choques, los dos alcanzables: la ingesta NO filtra lo que el grafo ya
+# tiene (`ingest_cli` arma un snapshot de entidades y un libro mayor en
+# memoria), asi que otra ingesta puede haber anadido ANTES la misma entidad o
+# la misma afirmacion. Se siembra ese estado previo en un Neo4j real y se pasa
+# por revision -> altas -> sellado -> APPLY, y se mira el acuse, la pantalla y
+# si hay boton de «preparar» antes y despues de cambiar una decision.
+#
+# El tercer choque (`EXEC_ANCHOR_NOT_CREATED_HERE`) NO se provoca por el panel:
+# el plan se sella con el alta y la relacion JUNTAS y el panel no tiene forma
+# de aplicar la relacion sin su alta. Lo mide el doble transaccional del motor
+# (`test_rc2_05_relaciones_primera_ingesta.py`) y su frase, el catalogo.
+
+def _hasta_el_sellado(operador, cola, almacenes, monkeypatch):
+    """Aprueba una propuesta con altas y las altas, y sella. `(job, propuesta, altas, plan)`."""
+    job_id = _ingerir(operador, cola, monkeypatch)
+    propuesta, altas = _propuesta_con_altas(
+        _propuestas(almacenes["propuestas"]), job_id, ambos_extremos=True
+    )
+    if propuesta is None:
+        propuesta, altas = _propuesta_con_altas(_propuestas(almacenes["propuestas"]), job_id)
+    assert propuesta is not None, "RC2-05 SIN CORPUS: no hay propuesta con extremos resueltos"
+    declaradas = (propuesta["plan_context_by_run"][job_id]).get("entity_altas") or {}
+    _decidir(propuesta, "APPROVE")
+    for entity_id in altas:
+        tipo = (declaradas[entity_id] or {}).get("entity_type") or "Character"
+        assert _aprobar_alta_panel(operador, job_id, entity_id, tipo) == "ALTA_APPROVED"
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_esperado(
+        propuesta, job_id, altas), "RC2-05 N10 SELLADO: el plan no se sello como se esperaba"
+    plan = json.loads(_filas_de_plan(almacenes["base"])[0]["plan_json"])
+    return job_id, propuesta, altas, plan
+
+
+def _cambiar_la_decision(propuesta: dict) -> None:
+    """Deshace la decision y la vuelve a tomar: una decision NUEVA para la misma propuesta."""
+    from app.services.v3_review import ReviewService
+
+    ReviewService().undo_last(
+        workspace=propuesta["workspace"], reviewer="apply_operador",
+        request_id=f"req-undo-{uuid.uuid4().hex[:8]}",
+    )
+    _decidir(propuesta, "APPROVE")
+
+
+@neo4j_real
+def test_rc2_05_N10_un_alta_que_ya_existe_aborta_dice_su_causa_y_bloquea_hasta_cambiar_una_decision(
+    real_app, paneles_on, cola, operador, almacenes, grafo, monkeypatch
+):
+    """Alta repetida: se dice cual, el boton de preparar NO se ofrece, y vuelve
+    en cuanto el revisor cambia una decision. Nada escrito (no hay exito falso).
+
+    ROJA ASI: `RC2-05 N10 ...:` o `RC2-05 N8 ...:`.
+    """
+    workspace = "ws-cofradia"
+    job_id, propuesta, altas, plan = _hasta_el_sellado(operador, cola, almacenes, monkeypatch)
+    alta = next(o for o in plan["mutation_operations"] if o["operation_type"] == "CREATE_ENTITY")
+    # Otra ingesta ya anadio esta entidad.
+    with grafo.session() as sesion:
+        sesion.run(
+            "CREATE (:V3Entity {entity_id: $id, workspace: $ws, version: 1, "
+            "status: 'ACTIVE', name: 'previa'})",
+            id=alta["target_entity_id"], ws=workspace,
+        )
+
+    aviso = _aviso_de(_aplicar(operador, job_id))
+    assert aviso == "APPLY_REJECTED_YA_EXISTE", (
+        f"RC2-05 N10 ACUSE: un alta que ya existe se anuncia como {aviso!r}"
+    )
+    acuse = _bloque_aviso(_pantalla_operaciones(operador, job_id, aviso))
+    assert "Rechaza esa alta" in acuse and "administra" not in acuse.lower(), (
+        "RC2-05 N8 TEXTO: el acuse no dice el remedio del revisor, o manda a administracion"
+    )
+    assert _entidades_del_grafo(grafo, workspace) == [alta["target_entity_id"]], (
+        "RC2-05 N10 PARCIAL: el aborto dejo escrito algo mas que lo sembrado"
+    )
+    assert _aristas_entre_entidades(grafo, workspace) == []
+    fila = _filas_de_plan(almacenes["base"])[0]
+    assert fila["state"] == "superseded"
+    assert "APPLY_ENTITY_CONFLICT" in (fila["apply_notes_json"] or "")
+
+    # ANTES de cambiar nada: la pantalla lo dice y NO ofrece preparar.
+    antes = _bloque_plan(_panel(operador, job_id))
+    assert antes["atributos"].get("causa") == "PLAN_SUPERSEDED_YA_EXISTE"
+    assert not antes["form_sellado"], (
+        "RC2-05 N8 BLOQUEO: la pantalla ofrece preparar de nuevo un alta que aborta igual"
+    )
+
+    # DESPUES de cambiar una decision: el boton vuelve (preparar ya no repite lo mismo).
+    _cambiar_la_decision(propuesta)
+    despues = _bloque_plan(_panel(operador, job_id))
+    assert despues["form_sellado"], (
+        "RC2-05 N8 LEVANTA: tras cambiar una decision la corrida sigue sin boton de "
+        "preparar para siempre"
+    )
+    assert despues["atributos"].get("causa") != "PLAN_SUPERSEDED_YA_EXISTE"
+
+
+@neo4j_real
+def test_rc2_05_N10_una_afirmacion_repetida_aborta_dice_cual_y_deja_preparar(
+    real_app, paneles_on, cola, operador, almacenes, grafo, monkeypatch
+):
+    """Afirmacion repetida (la anadio otra ingesta): el aborto dice CUAL
+    relacion, el remedio es del revisor, y el boton de preparar SI se ofrece.
+
+    ROJA ASI: `RC2-05 N10 ...:` o `RC2-05 N8 ...:`.
+    """
+    workspace = "ws-cofradia"
+    job_id, propuesta, altas, plan = _hasta_el_sellado(operador, cola, almacenes, monkeypatch)
+    afirmacion = next(o for o in plan["mutation_operations"]
+                      if o["operation_type"] == "CREATE_ASSERTION")
+    with grafo.session() as sesion:
+        sesion.run(
+            "CREATE (:V3Assertion {assertion_id: $id, workspace: $ws, version: 1})",
+            id=afirmacion["assertion_id"], ws=workspace,
+        )
+
+    aviso = _aviso_de(_aplicar(operador, job_id))
+    assert aviso == "APPLY_REJECTED_AFIRMACION_YA_EXISTE", (
+        f"RC2-05 N10 ACUSE: una afirmacion repetida se anuncia como {aviso!r}"
+    )
+    acuse = _bloque_aviso(_pantalla_operaciones(operador, job_id, aviso))
+    assert "Rechaza esa propuesta" in acuse and "administra" not in acuse.lower(), (
+        "RC2-05 N8 TEXTO: el acuse no dice el remedio del revisor, o manda a administracion"
+    )
+    # Nada escrito: ni las altas del plan (el aborto es de todo el plan).
+    assert _entidades_del_grafo(grafo, workspace) == []
+    assert _aristas_entre_entidades(grafo, workspace) == []
+    fila = _filas_de_plan(almacenes["base"])[0]
+    assert fila["state"] == "superseded"
+    assert "APPLY_ASSERTION_CONFLICT" in (fila["apply_notes_json"] or "")
+
+    pantalla = _bloque_plan(_panel(operador, job_id))
+    assert pantalla["atributos"].get("causa") == "PLAN_SUPERSEDED_AFIRMACION_YA_EXISTE"
+    assert pantalla["form_sellado"], (
+        "RC2-05 N8 BLOQUEO: una afirmacion repetida deja la corrida sin boton de preparar"
+    )
+    # Dice CUAL relacion choco: el predicado de la propuesta aprobada.
+    predicado = str(escape(propuesta["proposal"]["predicate"]))
+    assert f"<span data-conflicto-predicado>{predicado}</span>" in pantalla["texto"], (
+        "RC2-05 N8 CULPABLE: la pantalla no dice cual propuesta choco con lo que ya existia"
+    )

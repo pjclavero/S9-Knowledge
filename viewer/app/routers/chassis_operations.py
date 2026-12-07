@@ -722,7 +722,8 @@ def _plan_de_la_corrida(resultado: Optional[dict], provider: GraphProvider) -> O
                 "apply_id": None, "workspace": None, "resultado": "no_procede",
                 # Declarada, no omitida: una clave ausente se vuelve `Undefined`
                 # en Jinja y la rama del signo se apagaria EN SILENCIO.
-                "causa_superseded": None, "causa_superseded_message": None}
+                "causa_superseded": None, "causa_superseded_message": None,
+                "conflicto": None}
     vista = estado.to_dict()
     # LA CAUSA DEL `superseded`, TRADUCIDA POR EL CATALOGO CERRADO.
     #

@@ -245,12 +245,31 @@ tiene ancla, así que `_proyeccion` omitía la arista con `PROJECTION_NO_ANCHOR`
   es la misma y se ejecuta como no-op: la arista nueva, anclada a esa alta,
   aborta con `EXEC_ANCHOR_NOT_CREATED_HERE` (antes de la corrección de H3 se
   escribía sin control optimista). El plan entero se revierte, así que la
-  afirmación nueva tampoco entra. No hay salida desde el producto; declarado.
-- **Lo que el producto dice en cada rechazo.** `EXEC_TARGET_ALREADY_EXISTS` y
-  `EXEC_ANCHOR_NOT_CREATED_HERE` salen como `APPLY_REJECTED_YA_EXISTE` («lo que
-  se iba a crear ya existe; no se ha escrito nada; repetirlo da lo mismo»); el
-  plan queda `superseded` con la causa `PLAN_SUPERSEDED_YA_EXISTE` y la pantalla
-  no ofrece volver a prepararlo.
+  afirmación nueva tampoco entra. No hay salida para esa relación desde el
+  producto (declarado); rechazándola, el resto sí se puede volver a preparar.
+- **Lo que el producto dice en cada rechazo (N4, N8, N9).** Que lo que se iba a
+  crear ya exista tiene TRES causas, con remedios distintos, y se distinguen por
+  la operación del plan que chocó (su tipo sale del plan sellado, no del texto
+  del rechazo):
+
+  | choca | acuse | plan `superseded` con causa | botón de «preparar» |
+  |---|---|---|---|
+  | un ALTA de entidad que ya existe (`EXEC_TARGET_ALREADY_EXISTS` de un `CREATE_ENTITY`) | `APPLY_REJECTED_YA_EXISTE` | `PLAN_SUPERSEDED_YA_EXISTE` | NO, hasta que cambie una decisión de la corrida |
+  | una AFIRMACIÓN repetida (`EXEC_TARGET_ALREADY_EXISTS` de un `CREATE_ASSERTION`: la añadió otra ingesta) | `APPLY_REJECTED_AFIRMACION_YA_EXISTE` | `PLAN_SUPERSEDED_AFIRMACION_YA_EXISTE` | SÍ |
+  | una relación anclada en un alta que no se ejecutó aquí (`EXEC_ANCHOR_NOT_CREATED_HERE`, N1) | `APPLY_REJECTED_ANCLA_YA_APLICADA` | `PLAN_SUPERSEDED_ANCLA_YA_APLICADA` | SÍ |
+
+  El plan guarda además CUÁL propuesta chocó (nota `APPLY_CONFLICT_PROPOSAL:`) y
+  la pantalla dice su relación. El bloqueo del botón (sólo el alta) se levanta
+  cuando el conjunto de decisiones que sostenían el plan cambia (una propuesta
+  rechazada, o una decisión rehecha). El texto no manda a quien administra: el
+  remedio lo tiene quien revisa. Límite: rehacer la misma decisión también cuenta
+  como cambio, y si el alta sigue existiendo el siguiente intento aborta igual y
+  el plan vuelve a quedar bloqueado.
+  Al provocarlo de verdad (otra ingesta ya añadió la misma entidad o la misma
+  afirmación) la ingesta NO lo filtra: `ingest_cli` arma un snapshot sólo de
+  entidades y un libro mayor en memoria, así que es alcanzable. El tercer choque
+  no se provoca por el panel (el plan sella alta y relación juntas); lo mide el
+  doble del writer.
 - **Orden por nombre.** Las altas van por delante de la arista por una
   partición explícita sólo cuando hay una arista anclada en el plan; no se
   reordena ningún plan que no la tenga (su `plan_hash` no se mueve).
@@ -275,8 +294,20 @@ tiene ancla, así que `_proyeccion` omitía la arista con `PROJECTION_NO_ANCHOR`
    entidad nueva», mira la pantalla de entidades nuevas. Si la entidad es
    realmente nueva, apruébala y vuelve a preparar. Si ya estaba, esa relación
    **no se podrá añadir desde esta ingesta** (es un límite conocido).
-5. Si un intento de añadir dice que «algo de lo preparado ya existía», no lo
-   repitas: el resultado será el mismo. Avisa a quien administra el servicio.
+5. **Tras añadir al conocimiento lo aprobado de una ingesta, desde esa misma
+   ingesta no se pueden añadir relaciones nuevas sobre las entidades que creó.**
+   Si necesitas una relación más sobre ellas, ingiere de nuevo la fuente cuando
+   las entidades ya estén en el conocimiento.
+6. Si un intento de añadir dice que «algo de lo preparado ya existía», lee QUÉ:
+   - **un alta de entidad que ya estaba:** repetirlo da el mismo resultado y la
+     pantalla no ofrece preparar de nuevo. Rechaza esa alta (o la propuesta que
+     depende de ella) en la revisión; en cuanto cambies una decisión podrás
+     preparar otra vez lo demás;
+   - **una relación que ya estaba** (la añadió otra ingesta): la pantalla dice
+     cuál; recházala y vuelve a preparar lo demás;
+   - **una relación sobre una entidad que esta ingesta ya añadió antes:** es el
+     punto anterior; recházala y vuelve a preparar lo demás.
+   En ningún caso hace falta avisar a quien administra el servicio.
 
 **Alternativas descartadas.** (1) Resolver las referencias en APPLY, tras crear
 los nodos: obliga a que el plan firmado no declare la arista y el executor la
