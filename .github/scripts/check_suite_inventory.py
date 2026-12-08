@@ -1317,6 +1317,115 @@ def decoradores_no_verificables(texto: str) -> list[tuple[str, str]]:
     return hallazgos
 
 
+#: EXCEPCION NOMINAL al control A6. No es una lista de protecciones: es una
+#: lista de EXCEPCIONES, visible en el diff, y cada entrada vale SOLO mientras
+#: su directorio no lo recorra ningun job de CI ni este en `testpaths` (lo
+#: comprueba `exencion_de_a6_vigente`, con las mismas fuentes derivadas que el
+#: resto del gate). En cuanto la CI lo recorra, la excepcion deja de valer y el
+#: fichero se pone ROJO como cualquier otro.
+#:
+#: `tests/rc_navegador/conftest.py`: bateria de navegador contra una instalacion
+#: REAL, que se lanza a mano o desde el ejecutor de la RC-E2E y nunca en CI.
+#: Marca con `skip` las pruebas cuya capacidad (Neo4j, paneles, boveda) no
+#: declara la instalacion; la condicion esta escrita en cada test
+#: (`necesita_grafo`, `requiere(...)`) y una tanda con pruebas sin ejecutar no
+#: sale con codigo 0. Decision del organizador tras la revision del PR #299.
+#:
+#: La excepcion ampara SOLO el `skip` (lo que la decision admitio). Un `xfail`
+#: o un `skipif` en ese mismo fichero NO quedan amparados: `xfail` no deja una
+#: prueba sin ejecutar, la vuelve incapaz de fallar, y eso no se discutio.
+EXENTOS_DE_A6 = {
+    "tests/rc_navegador/conftest.py":
+        "bateria de navegador contra instalacion real; fuera de CI y de testpaths",
+}
+
+# El salto IMPERATIVO (`pytest.skip(...)` / `pytest.xfail(...)`) dentro de un
+# hook (`pytest_*`) o de un fixture `autouse` es la misma conducta que
+# `add_marker(skip)` por un camino que el control no veia: un fichero ajeno al
+# test decide en ejecucion que la prueba no corre. Medido por AST sobre el
+# arbol al anadir esta deteccion: CERO casos preexistentes, asi que nace
+# activa, sin interruptor y sin excepciones propias (la de `EXENTOS_DE_A6` es
+# por fichero y vale para las dos formas, pero solo para `skip`).
+
+
+def exencion_de_a6_vigente(rel: str) -> tuple[bool, str]:
+    """(vigente, causa si no lo esta) de la excepcion nominal de `rel`."""
+    if rel not in EXENTOS_DE_A6:
+        return False, "el fichero no tiene excepcion declarada"
+    directorio = Path(rel).parent.as_posix()
+    recorridas = {r.relative_to(REPO).as_posix() for r in raices_invocadas()}
+    recorridas |= {t.rstrip("/") for t in testpaths_de_pytest_ini()}
+    for raiz in sorted(recorridas):
+        # La CI lo recorre si invoca el directorio, uno que lo contiene, o
+        # algo de dentro (un subdirectorio o un fichero suyo).
+        if raiz == directorio or directorio.startswith(raiz + "/") \
+                or raiz.startswith(directorio + "/"):
+            return False, (f"la CI recorre `{raiz}` (raiz invocada por un job o "
+                           f"entrada de `testpaths`), que alcanza a `{directorio}`")
+    return True, ""
+
+
+def _es_fixture_autouse(fn: ast.AST) -> bool:
+    for dec in getattr(fn, "decorator_list", ()):
+        if isinstance(dec, ast.Call):
+            for kw in dec.keywords:
+                if kw.arg == "autouse" and isinstance(kw.value, ast.Constant) \
+                        and kw.value.value is True:
+                    return True
+    return False
+
+
+def saltos_imperativos(arbol: ast.AST) -> list[tuple[str, str, str]]:
+    """(funcion, clase, llamada) de cada `skip`/`xfail` imperativo de pytest
+    dentro de un hook `pytest_*` o de un fixture `autouse`.
+
+    Solo cuenta lo que resuelve a pytest por un `import` del propio fichero
+    (`import pytest [as X]` -> `X.skip(...)`; `from pytest import skip [as Y]`
+    -> `Y(...)`): `self.skipTest`, `unittest.skip` o un `skip` cualquiera no
+    son esto. `pytest.mark.skip` tampoco: es un Attribute sobre `mark`, no una
+    llamada a `pytest.skip`, y lo cubre el resto de A.
+    """
+    modulos, sueltos = set(), set()
+    for nodo in ast.walk(arbol):
+        if isinstance(nodo, ast.Import):
+            for alias in nodo.names:
+                if alias.name == "pytest":
+                    modulos.add(alias.asname or "pytest")
+        elif isinstance(nodo, ast.ImportFrom) and nodo.module == "pytest":
+            for alias in nodo.names:
+                if alias.name in ("skip", "xfail"):
+                    sueltos.add(alias.asname or alias.name)
+    if not modulos and not sueltos:
+        return []
+    hallados, vistas = [], set()
+    for fn in ast.walk(arbol):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if fn.name.startswith("pytest_"):
+            clase = "hook"
+        elif _es_fixture_autouse(fn):
+            clase = "fixture `autouse`"
+        else:
+            continue
+        for nodo in ast.walk(fn):
+            if not isinstance(nodo, ast.Call):
+                continue
+            f = nodo.func
+            if isinstance(f, ast.Attribute) and f.attr in ("skip", "xfail") \
+                    and isinstance(f.value, ast.Name) and f.value.id in modulos:
+                llamada = f"{f.value.id}.{f.attr}"
+            elif isinstance(f, ast.Name) and f.id in sueltos:
+                llamada = f.id
+            else:
+                continue
+            clave = (nodo.lineno, nodo.col_offset)
+            if clave in vistas:
+                continue
+            vistas.add(clave)
+            hallados.append((fn.name, clase, llamada))
+    return hallados
+
+
 def marca_inyectada_en_ejecucion() -> list[tuple[str, str]]:
     """(fichero, motivo) de cada fichero que MARCA pruebas EN EJECUCION.
 
@@ -1347,10 +1456,16 @@ def marca_inyectada_en_ejecucion() -> list[tuple[str, str]]:
     `conftest` nunca fue la propiedad relevante; lo es MARCAR EN EJECUCION, y
     eso se hace desde cualquier fichero que pytest importe.
 
-    Hoy el arbol tiene CERO ficheros con `add_marker`/`applymarker` de una marca
-    de apagado (medido), asi que la prohibicion nace sin excepciones. Si alguna
-    vez hace falta marcar en ejecucion, que sea una decision visible y
-    discutida, no un renglon que nadie mira.
+    La prohibicion nacio sin excepciones. Hoy tiene UNA, nominal y condicionada,
+    en `EXENTOS_DE_A6`: se discutio (revision del PR #299), esta escrita ahi con
+    su motivo, el gate la anuncia cada vez que la aplica y deja de valer sola en
+    cuanto la CI recorra ese directorio. Ampara solo `skip`: un `xfail` en ese
+    mismo fichero sigue ROJO. Cualquier otro fichero con el mismo patron sigue
+    ROJO. Si alguna vez hace falta otra, que sea igual de visible.
+
+    Y cubre tambien el camino que la primera version no veia: el salto
+    IMPERATIVO (`pytest.skip` / `pytest.xfail`) dentro de un hook o de un
+    fixture `autouse`. Ver `saltos_imperativos`.
     """
     hallazgos = []
     vistos = set()
@@ -1393,6 +1508,8 @@ def marca_inyectada_en_ejecucion() -> list[tuple[str, str]]:
                 arbol = ast.parse(cf.read_text(encoding="utf-8", errors="replace"))
             except SyntaxError:
                 continue
+            del_fichero = []
+            amparables = []  # paralela a `del_fichero`: si lo admite la excepcion
             for nodo in ast.walk(arbol):
                 if not isinstance(nodo, ast.Call):
                     continue
@@ -1404,13 +1521,53 @@ def marca_inyectada_en_ejecucion() -> list[tuple[str, str]]:
                 texto_arg = " ".join(ast.unparse(a) for a in nodo.args) if nodo.args else ""
                 for marca in MARCAS_QUE_APAGAN:
                     if marca in texto_arg:
-                        hallazgos.append((
+                        del_fichero.append((
                             cf.relative_to(REPO).as_posix(),
                             f"`{fn.attr}(...)` con `{marca}`: marca pruebas EN "
                             f"EJECUCION, asi que la marca no esta en el codigo "
                             f"del test y ninguna inspeccion estatica del modulo "
                             f"la ve"))
+                        # Amparable por la excepcion nominal SOLO si lo unico
+                        # que nombra es `skip`: ni `skipif` ni `xfail`.
+                        amparables.append(
+                            marca == "skip"
+                            and not any(otra in texto_arg
+                                        for otra in MARCAS_QUE_APAGAN
+                                        if otra != "skip"))
                         break
+            for funcion, clase, llamada in saltos_imperativos(arbol):
+                del_fichero.append((
+                    cf.relative_to(REPO).as_posix(),
+                    f"`{llamada}(...)` IMPERATIVO dentro de `{funcion}` "
+                    f"({clase}): un fichero ajeno al test decide EN EJECUCION "
+                    f"que la prueba no corre. Es la misma conducta que "
+                    f"`add_marker(skip)`, y ninguna inspeccion estatica del "
+                    f"modulo la ve"))
+                amparables.append(llamada.rsplit(".", 1)[-1] == "skip")
+            if not del_fichero:
+                continue
+            rel_cf = cf.relative_to(REPO).as_posix()
+            if rel_cf in EXENTOS_DE_A6:
+                vigente, causa = exencion_de_a6_vigente(rel_cf)
+                if vigente:
+                    admitidos = sum(1 for a in amparables if a)
+                    if admitidos:
+                        # Decision VISIBLE: se anuncia cada vez que se aplica.
+                        print(f"::notice::EXCEPCION NOMINAL A6 EN USO: `{rel_cf}` "
+                              f"({EXENTOS_DE_A6[rel_cf]}); {admitidos} marcado(s) "
+                              f"en ejecucion admitidos mientras la CI no recorra su "
+                              f"directorio")
+                    # Lo que NO es `skip` no lo ampara la excepcion: ROJO.
+                    del_fichero = [
+                        (fichero, f"{motivo}. LA EXCEPCION NOMINAL DE ESTE "
+                                  f"FICHERO SOLO AMPARA `skip`, y esto no lo es")
+                        for (fichero, motivo), a in zip(del_fichero, amparables)
+                        if not a]
+                else:
+                    del_fichero = [
+                        (fichero, f"{motivo}. Y SU EXCEPCION NOMINAL YA NO VALE: {causa}")
+                        for fichero, motivo in del_fichero]
+            hallazgos.extend(del_fichero)
     return hallazgos
 
 
