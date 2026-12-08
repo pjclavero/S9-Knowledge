@@ -84,6 +84,7 @@ def test_la_configuracion_inicial_esta_cerrada(pagina_anonima, cfg, evidencia):
     )
 
 
+@pytest.mark.mide_tls
 @pytest.mark.cubre("1.28", "1.29", "REG-15")
 def test_http_plano_redirige_a_https(pagina_anonima, cfg, evidencia):
     respuesta = pagina_anonima.goto(f"http://{cfg.host}/login", wait_until="domcontentloaded")

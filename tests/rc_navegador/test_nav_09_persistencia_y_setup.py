@@ -121,6 +121,7 @@ def test_persistencia_2_la_sesion_tras_el_reinicio(contexto, cfg, evidencia, red
     estado.borrar()
 
 
+@pytest.mark.mide_tls
 @pytest.mark.cubre("1.M1", "REG-15")
 @pytest.mark.requiere("setup_abierto")
 def test_la_configuracion_inicial_se_sirve_por_https_verificado(pagina_anonima, cfg, evidencia, tls):

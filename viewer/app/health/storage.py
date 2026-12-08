@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -23,7 +24,11 @@ def save_report(report: HealthReport, path: Optional[Path] = None) -> Path:
     # directorio que falte nace con el modo EXACTO de la autoridad, no con la umask.
     service_identity.refuse_root_state_write(path)
     service_identity.ensure_private_dir(path.parent)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    # Temporal UNICO por escritura (proceso + hilo): los manejadores de salud son
+    # `def` y se ejecutan en hilos, asi que dos instantaneas simultaneas (o una y
+    # el CLI del timer) no pueden truncarse ni reemplazarse el mismo temporal.
+    tmp = path.with_name(
+        "%s.%d.%d.tmp" % (path.name, os.getpid(), threading.get_ident()))
     # Privado desde el nacimiento (H-06): el temporal YA es 0600 (fchmod en la
     # autoridad) antes de publicarse con `os.replace`; ninguna ventana 0644.
     fd = service_identity.service_state().open_private_write(tmp)

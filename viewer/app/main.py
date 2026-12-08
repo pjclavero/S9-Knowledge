@@ -7,10 +7,12 @@ from pathlib import Path
 from typing import Mapping, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exception_handlers import http_exception_handler as default_http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import service_identity
 from app.api import entities as api_entities
@@ -134,6 +136,62 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
             status_code=400,
         )
     return JSONResponse(status_code=422, content={"detail": exc.errors()})
+
+def _quiere_html(request: Request) -> bool:
+    """Navegador (Accept: text/html) pidiendo una pantalla, no la API.
+
+    `/api/*` es siempre JSON aunque quien pregunta acepte HTML; un cliente que
+    no declara text/html (curl, httpx, fetch con */*) tambien conserva JSON.
+    """
+    if request.url.path.startswith("/api/"):
+        return False
+    return "text/html" in request.headers.get("accept", "")
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_page_handler(request: Request, exc: StarletteHTTPException):
+    """NAV-03 · un 403 por rol o un 404 pedidos por un navegador se sirven como
+    pantalla y no como `{"detail": ...}` crudo. Cualquier otro caso, o un
+    cliente que no pide HTML, sigue exactamente en el manejador por defecto.
+
+    Con sesion, la pagina dice la MISMA causa que ya decia el JSON: el `detail`
+    redactado a mano por la ruta (p. ej. `RESULT_NOT_FOUND: ...`, «se requiere
+    rol admin»). No distingue por si sola un interruptor apagado de «no hay
+    resultado»: el producto usa a proposito el mismo texto en los dos. No anade
+    nada nuevo: ni la ruta pedida, ni traza, ni excepcion. El texto generico del
+    marco («Not Found», «Forbidden») y cualquier detalle que no sea una cadena
+    se sustituyen por una frase fija.
+
+    Sin sesion se sirve una pagina MINIMA (`error_publico.html`): ni barra, ni
+    menu, ni aviso del estado del proveedor, ni la causa de la ruta. Esa
+    informacion sólo se publica tras iniciar sesion.
+
+    Toda pagina de error lleva `Cache-Control: no-store`, tambien la de un 404
+    bajo `/static/` (el middleware no la exime: sólo exime ficheros servidos).
+    """
+    if exc.status_code in (403, 404) and _quiere_html(request):
+        headers = dict(getattr(exc, "headers", None) or {})
+        headers["Cache-Control"] = "no-store"
+        con_sesion = getattr(request.state, "user", None) is not None
+        causa = exc.detail if isinstance(exc.detail, str) else ""
+        if causa in ("Not Found", "Forbidden") or not con_sesion:
+            causa = ""
+        try:
+            if not con_sesion:
+                cuerpo = templates.get_template("error_publico.html").render(
+                    {"request": request, "code": exc.status_code})
+            elif exc.status_code == 403:
+                cuerpo = templates.get_template("auth/403.html").render(
+                    {"request": request, "detail": causa})
+            else:
+                cuerpo = templates.get_template("error.html").render(
+                    {"request": request, "code": 404,
+                     "message": causa or "La dirección que has pedido no existe."})
+        except Exception:
+            return await default_http_exception_handler(request, exc)
+        return HTMLResponse(content=cuerpo, status_code=exc.status_code, headers=headers)
+    return await default_http_exception_handler(request, exc)
+
 
 # APIs protegidas: viewer+ cuando auth está activa; públicas cuando está off
 # (la dependencia es no-op si S9K_AUTH_ENABLED=false).

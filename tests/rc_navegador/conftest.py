@@ -38,7 +38,6 @@ import importlib.metadata
 import json
 import os
 import platform
-import subprocess
 import sys
 import tempfile
 import time
@@ -192,13 +191,14 @@ def pytest_runtest_makereport(item: pytest.Item, call):
         fila["motivo"] = motivo
     elif informe.failed:
         excepcion = call.excinfo.value if call.excinfo is not None else None
-        if isinstance(excepcion, InfraestructuraNoDisponible):
-            # No se llegó a medir: no es un fallo del producto.
-            fila["estado"] = "BLOCKED"
-            fila["motivo"] = f"BLOCKED[infra]: {' '.join(str(excepcion).split())[:500]}"
-        elif isinstance(excepcion, ConfiguracionInvalida):
-            fila["estado"] = "BLOCKED"
-            fila["motivo"] = f"BLOCKED[config]: {' '.join(str(excepcion).split())[:500]}"
+        # Infraestructura o configuración: no se llegó a medir, no es un fallo
+        # del producto. Salvo el certificado que no verifica en una prueba que
+        # mide justo eso (`mide_tls`): ahí es el defecto, y es FAIL.
+        clasificada = soporte.clasificar_excepcion(
+            excepcion, item.get_closest_marker("mide_tls") is not None)
+        if clasificada is not None:
+            if fila["estado"] != "FAIL":
+                fila["estado"], fila["motivo"] = clasificada
         elif fila["estado"] != "FAIL":
             crash = getattr(informe.longrepr, "reprcrash", None)
             mensaje = crash.message if crash is not None else str(informe.longrepr).strip().splitlines()[-1]
@@ -209,15 +209,6 @@ def pytest_runtest_makereport(item: pytest.Item, call):
     directorio = getattr(item, "_rc_nav_evidencia", None)
     if directorio is not None:
         fila["evidencia"] = str(directorio)
-
-
-def _head_de_la_bateria() -> str:
-    try:
-        r = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(Path(__file__).resolve().parent),
-                           capture_output=True, text=True, timeout=20)
-        return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else "desconocido"
-    except (OSError, subprocess.SubprocessError):
-        return "desconocido"
 
 
 def _version(distribucion: str) -> str:
@@ -255,12 +246,19 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         rc = soporte.rc_de_la_tanda((f["estado"] or "SIN_ESTADO" for f in filas), len(fugas))
         if not completa and rc in (soporte.RC_PASS, soporte.RC_SIN_MEDIR):
             rc = soporte.RC_INCOMPLETA
+    # Qué batería midió. Se lee del `.git` del checkout (sin invocar git) y se
+    # contrasta con lo que declare quien lanza. Si no se puede establecer, la
+    # tanda no sale con 0: un verde de una batería sin identificar no es evidencia.
+    head, origen_del_head = soporte.head_de_la_bateria()
+    if not head and rc == soporte.RC_PASS:
+        rc = soporte.RC_SIN_MEDIR
     resumen = {
         "generado_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "generado_epoch": time.time(),
         "paso": session.config.getoption("--paso") or "",
         "corrida": cfg.corrida,
-        "bateria_head": _head_de_la_bateria(),
+        "bateria_head": head or "desconocido",
+        "bateria_head_origen": origen_del_head,
         "versiones": {
             "python": platform.python_version(),
             "pytest": pytest.__version__,
@@ -296,6 +294,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
             f"RC_BATERIA={rc} (pytest {pytest_rc}; 0 = todo medido y en verde, 1 = fallo, "
             f"75 = sin fallos pero con PENDING/BLOCKED, 76 = salto no declarado, 77 = fuga, 78 = incompleta)"
         )
+        informe.write_line(f"BATERIA_HEAD={head or 'desconocido'} ({origen_del_head})")
     session.exitstatus = rc
 
 
@@ -319,10 +318,9 @@ def tls(cfg: Config) -> dict:
     try:
         datos = verificar_tls(cfg)
     except Exception as exc:
-        raise InfraestructuraNoDisponible(
-            f"no se pudo verificar la cadena TLS de la instalación con la CA declarada "
-            f"({type(exc).__name__}: {exc})"
-        ) from None
+        # Certificado que no verifica -> CertificadoNoVerifica (FAIL en las
+        # pruebas `mide_tls`, BLOCKED[infra] en las demás); el resto, infraestructura.
+        raise soporte.excepcion_de_tls(exc) from None
     (cfg.salida / "tls.json").write_text(
         json.dumps(datos, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
     )

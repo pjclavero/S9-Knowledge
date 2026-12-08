@@ -1330,6 +1330,10 @@ def decoradores_no_verificables(texto: str) -> list[tuple[str, str]]:
 #: declara la instalacion; la condicion esta escrita en cada test
 #: (`necesita_grafo`, `requiere(...)`) y una tanda con pruebas sin ejecutar no
 #: sale con codigo 0. Decision del organizador tras la revision del PR #299.
+#:
+#: La excepcion ampara SOLO el `skip` (lo que la decision admitio). Un `xfail`
+#: o un `skipif` en ese mismo fichero NO quedan amparados: `xfail` no deja una
+#: prueba sin ejecutar, la vuelve incapaz de fallar, y eso no se discutio.
 EXENTOS_DE_A6 = {
     "tests/rc_navegador/conftest.py":
         "bateria de navegador contra instalacion real; fuera de CI y de testpaths",
@@ -1341,7 +1345,7 @@ EXENTOS_DE_A6 = {
 # test decide en ejecucion que la prueba no corre. Medido por AST sobre el
 # arbol al anadir esta deteccion: CERO casos preexistentes, asi que nace
 # activa, sin interruptor y sin excepciones propias (la de `EXENTOS_DE_A6` es
-# por fichero y vale para las dos formas).
+# por fichero y vale para las dos formas, pero solo para `skip`).
 
 
 def exencion_de_a6_vigente(rel: str) -> tuple[bool, str]:
@@ -1455,8 +1459,9 @@ def marca_inyectada_en_ejecucion() -> list[tuple[str, str]]:
     La prohibicion nacio sin excepciones. Hoy tiene UNA, nominal y condicionada,
     en `EXENTOS_DE_A6`: se discutio (revision del PR #299), esta escrita ahi con
     su motivo, el gate la anuncia cada vez que la aplica y deja de valer sola en
-    cuanto la CI recorra ese directorio. Cualquier otro fichero con el mismo
-    patron sigue ROJO. Si alguna vez hace falta otra, que sea igual de visible.
+    cuanto la CI recorra ese directorio. Ampara solo `skip`: un `xfail` en ese
+    mismo fichero sigue ROJO. Cualquier otro fichero con el mismo patron sigue
+    ROJO. Si alguna vez hace falta otra, que sea igual de visible.
 
     Y cubre tambien el camino que la primera version no veia: el salto
     IMPERATIVO (`pytest.skip` / `pytest.xfail`) dentro de un hook o de un
@@ -1504,6 +1509,7 @@ def marca_inyectada_en_ejecucion() -> list[tuple[str, str]]:
             except SyntaxError:
                 continue
             del_fichero = []
+            amparables = []  # paralela a `del_fichero`: si lo admite la excepcion
             for nodo in ast.walk(arbol):
                 if not isinstance(nodo, ast.Call):
                     continue
@@ -1521,6 +1527,13 @@ def marca_inyectada_en_ejecucion() -> list[tuple[str, str]]:
                             f"EJECUCION, asi que la marca no esta en el codigo "
                             f"del test y ninguna inspeccion estatica del modulo "
                             f"la ve"))
+                        # Amparable por la excepcion nominal SOLO si lo unico
+                        # que nombra es `skip`: ni `skipif` ni `xfail`.
+                        amparables.append(
+                            marca == "skip"
+                            and not any(otra in texto_arg
+                                        for otra in MARCAS_QUE_APAGAN
+                                        if otra != "skip"))
                         break
             for funcion, clase, llamada in saltos_imperativos(arbol):
                 del_fichero.append((
@@ -1530,21 +1543,30 @@ def marca_inyectada_en_ejecucion() -> list[tuple[str, str]]:
                     f"que la prueba no corre. Es la misma conducta que "
                     f"`add_marker(skip)`, y ninguna inspeccion estatica del "
                     f"modulo la ve"))
+                amparables.append(llamada.rsplit(".", 1)[-1] == "skip")
             if not del_fichero:
                 continue
             rel_cf = cf.relative_to(REPO).as_posix()
             if rel_cf in EXENTOS_DE_A6:
                 vigente, causa = exencion_de_a6_vigente(rel_cf)
                 if vigente:
-                    # Decision VISIBLE: se anuncia cada vez que se aplica.
-                    print(f"::notice::EXCEPCION NOMINAL A6 EN USO: `{rel_cf}` "
-                          f"({EXENTOS_DE_A6[rel_cf]}); {len(del_fichero)} marcado(s) "
-                          f"en ejecucion admitidos mientras la CI no recorra su "
-                          f"directorio")
-                    continue
-                del_fichero = [
-                    (fichero, f"{motivo}. Y SU EXCEPCION NOMINAL YA NO VALE: {causa}")
-                    for fichero, motivo in del_fichero]
+                    admitidos = sum(1 for a in amparables if a)
+                    if admitidos:
+                        # Decision VISIBLE: se anuncia cada vez que se aplica.
+                        print(f"::notice::EXCEPCION NOMINAL A6 EN USO: `{rel_cf}` "
+                              f"({EXENTOS_DE_A6[rel_cf]}); {admitidos} marcado(s) "
+                              f"en ejecucion admitidos mientras la CI no recorra su "
+                              f"directorio")
+                    # Lo que NO es `skip` no lo ampara la excepcion: ROJO.
+                    del_fichero = [
+                        (fichero, f"{motivo}. LA EXCEPCION NOMINAL DE ESTE "
+                                  f"FICHERO SOLO AMPARA `skip`, y esto no lo es")
+                        for (fichero, motivo), a in zip(del_fichero, amparables)
+                        if not a]
+                else:
+                    del_fichero = [
+                        (fichero, f"{motivo}. Y SU EXCEPCION NOMINAL YA NO VALE: {causa}")
+                        for fichero, motivo in del_fichero]
             hallazgos.extend(del_fichero)
     return hallazgos
 

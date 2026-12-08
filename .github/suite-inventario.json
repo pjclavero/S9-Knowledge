@@ -67,6 +67,7 @@
     "viewer/tests/test_h06_h08_vault_respaldo.py",
     "viewer/tests/test_identidad_durable.py",
     "viewer/tests/test_instalacion_cerrada_fabrica.py",
+    "viewer/tests/test_nav_defectos_de_navegador.py",
     "viewer/tests/test_neo4j_integration_authz.py",
     "viewer/tests/test_p0_autoridad_admin_full.py",
     "viewer/tests/test_p0_autoridad_admin_full_http.py",
@@ -465,6 +466,7 @@
     "viewer/tests/test_multipartida_isolation.py": 18,
     "viewer/tests/test_multipartida_m5a_adversarial.py": 30,
     "viewer/tests/test_must_change_password.py": 16,
+    "viewer/tests/test_nav_defectos_de_navegador.py": 18,
     "viewer/tests/test_neo4j_default_fail_closed.py": 2,
     "viewer/tests/test_neo4j_integration_authz.py": 42,
     "viewer/tests/test_next_url_open_redirect.py": 8,
@@ -531,8 +533,7 @@
   "xfail": {
     "data-engine/app/tests/test_knowledge_v3_gate4_negation_e2e.py": 2,
     "deploy/tests/test_docs_consistency.py": 2,
-    "viewer/tests/browser/test_browser_accessibility.py": 7,
-    "viewer/tests/browser/test_browser_navigation.py": 2
+    "viewer/tests/browser/test_browser_accessibility.py": 7
   },
   "delegados": [
     "data-engine/app/tests/test_equipo5a_partida_y_esquema_neo4j_real.py",
@@ -564,7 +565,7 @@
     "viewer/tests/test_graph_ux_v2.py",
     "viewer/tests/test_panel_apply_desde_la_ui.py"
   ],
-  "total": 10772,
+  "total": 10793,
   "modulos": {
     "contracts/knowledge-v3/v1/tests/test_contracts_v3.py": 526,
     "contracts/review-ingest/v1/tests/test_contracts_v1.py": 38,
@@ -876,6 +877,7 @@
     "viewer/tests/test_multipartida_isolation.py": 18,
     "viewer/tests/test_multipartida_m5a_adversarial.py": 30,
     "viewer/tests/test_must_change_password.py": 23,
+    "viewer/tests/test_nav_defectos_de_navegador.py": 21,
     "viewer/tests/test_neo4j_default_fail_closed.py": 2,
     "viewer/tests/test_neo4j_integration_authz.py": 45,
     "viewer/tests/test_next_url_open_redirect.py": 146,

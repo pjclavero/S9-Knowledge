@@ -83,6 +83,9 @@ NO_CRITICO = REPO / "viewer" / "tests" / "test_auth_core.py"
 # El `conftest.py` del visor: alcanza a TODOS los modulos de su directorio hacia
 # abajo, asi que es desde donde se marca una suite sin tocar su fichero.
 CONFTEST_VISOR = REPO / "viewer" / "tests" / "conftest.py"
+# El unico fichero con excepcion nominal a A6 (`EXENTOS_DE_A6` en el gate). Se
+# muta para demostrar que la excepcion ampara `skip` y nada mas.
+CONFTEST_EXENTO = REPO / "tests" / "rc_navegador" / "conftest.py"
 # La criticidad NO viene de una sola fuente: `criticos_por_calibrador()` la
 # deriva por AST de las constantes de modulo de cada calibrador, y
 # `criticos_por_marcador()` del `pytestmark`. Medido sobre HEAD: de los 21
@@ -95,6 +98,7 @@ TOCABLES = TRES_DEL_RC + (
     NO_CRITICO,
     AUTHZ_NEO4J,
     CONFTEST_VISOR,
+    CONFTEST_EXENTO,
     CALIBRADOR_IDENTIDAD,
     REPO / ".github" / "workflows" / "ci.yml",
     REPO / ".github" / "suite-bajas.txt",
@@ -658,6 +662,63 @@ def m_a6_excepcion_caduca_al_entrar_en_ci() -> None:
         "A6-EX1")
 
 
+#: Lo que el ROJO de A6-EX1 tiene que DECIR. Poner `tests/rc_navegador` en un
+#: job rompe ademas la coleccion (ese `conftest` importa Playwright, que el job
+#: no instala), asi que el gate entero sale rojo tambien por otras causas y un
+#: `RC != 0` a secas no demuestra la caducidad. Se exige la frase de la causa.
+TEXTO_DE_CADUCIDAD = "SU EXCEPCION NOMINAL YA NO VALE"
+TEXTO_SOLO_SKIP = "SOLO AMPARA `skip`"
+
+
+def mide_a6_aislado(forzar_vigencia: bool) -> tuple[int, str]:
+    """SOLO el control A6 (`marca_inyectada_en_ejecucion`), en proceso nuevo.
+
+    El gate entero no puede aislar la caducidad: con `tests/rc_navegador` en un
+    job, la coleccion se rompe y ninguna ablacion lo devolveria a verde. Aqui
+    se llama a la funcion del control sobre el arbol REAL y con las raices
+    DERIVADAS de verdad del `ci.yml` (mutado o no), sin lanzar la coleccion.
+
+    `forzar_vigencia` es la ablacion de este testigo: sustituye
+    `exencion_de_a6_vigente` por una que siempre dice «vigente». Si con eso el
+    rojo no desaparece, no era la vigencia lo que lo producia.
+    """
+    programa = "\n".join([
+        "import importlib, sys",
+        f"sys.path.insert(0, {str(arnes_comun.SCRIPTS)!r})",
+        "m = importlib.import_module('check_suite_inventory')",
+        f"forzar = {bool(forzar_vigencia)!r}",
+        "if forzar:",
+        "    m.exencion_de_a6_vigente = lambda rel: (True, '')",
+        "    print('::warning::VIGENCIA FORZADA: la excepcion nominal se da "
+        "por vigente sin mirar la CI. Solo es legitimo en la calibracion.')",
+        "hallazgos = m.marca_inyectada_en_ejecucion()",
+        "for fichero, motivo in hallazgos:",
+        "    print(f'::error::A6 AISLADO: `{fichero}` {motivo}')",
+        "print(f'A6 AISLADO: {len(hallazgos)} hallazgo(s)')",
+        "sys.exit(1 if hallazgos else 0)",
+    ])
+    ent = dict(os.environ)
+    ent["PYTHONDONTWRITEBYTECODE"] = "1"
+    p = subprocess.run([sys.executable, "-c", programa], cwd=str(REPO),
+                       capture_output=True, text=True, timeout=600, env=ent)
+    return p.returncode, p.stdout + p.stderr
+
+
+def m_a6_xfail_en_el_conftest_exento() -> None:
+    """A6-EX3: un `add_marker(xfail)` en el PROPIO `conftest` exento.
+
+    La excepcion se concedio para `skip` (pruebas que no corren y lo dicen). Un
+    `xfail` es otra cosa: la prueba corre y ya no puede fallar. Si la excepcion
+    lo amparase por estar en el mismo fichero, seria mas ancha que la decision.
+    """
+    CONFTEST_EXENTO.write_text(
+        CONFTEST_EXENTO.read_text(encoding="utf-8") + _IMPORT_CAL_A6
+        + "def _calibracion_a6_xfail(items):\n"
+          "    for _it in items:\n"
+          "        _it.add_marker(_p_cal_a6.mark.xfail(reason='infra inestable'))\n",
+        encoding="utf-8")
+
+
 def m_a6_mismo_patron_en_otro_conftest() -> None:
     """A6-EX2: las mismas lineas del `conftest` exento, en OTRO `conftest.py`.
 
@@ -1121,6 +1182,9 @@ CASOS = [
     ("A6-EX1: la excepcion nominal de `tests/rc_navegador/conftest.py` CADUCA "
      "si un job de CI recorre ese directorio",
      m_a6_excepcion_caduca_al_entrar_en_ci, None, None, ROJO),
+    ("A6-EX3: un `add_marker(xfail)` en el PROPIO `conftest` exento NO queda "
+     "amparado (la excepcion es solo para `skip`)",
+     m_a6_xfail_en_el_conftest_exento, None, None, ROJO),
     ("A6-EX2: el MISMO patron (`add_marker(skip)`) en OTRO `conftest.py` NO "
      "queda exento",
      m_a6_mismo_patron_en_otro_conftest, None, None, ROJO),
@@ -1197,6 +1261,8 @@ CASOS = [
      m_a6_salto_imperativo_en_hook, None, "A", VERDE),
     ("ABLACION A: `pytest.skip` imperativo en un fixture `autouse` con el anti-silenciado quitado",
      m_a6_salto_imperativo_en_autouse, None, "A", VERDE),
+    ("ABLACION A: `add_marker(xfail)` en el `conftest` exento con el anti-silenciado quitado",
+     m_a6_xfail_en_el_conftest_exento, None, "A", VERDE),
     ("ABLACION D: `xfail` condicional NO critico con el trinquete de recuento quitado",
      m_xfail_condicional_no_critico, None, "D", VERDE),
     ("ABLACION D: `xfail` NUEVO en un DELEGADO con el trinquete de recuento quitado",
@@ -1205,6 +1271,28 @@ CASOS = [
      m_s4_descritificar_en_silencio, None, "G", VERDE),
 
     ("restaurado (control positivo final)", None, None, None, VERDE),
+]
+
+#: Frase que la salida de un caso ROJO tiene que contener para valer: el rojo
+#: por OTRA causa no cuenta. Clave: (mutacion, ablacion).
+TEXTO_EXIGIDO = {
+    (m_a6_excepcion_caduca_al_entrar_en_ci, None): TEXTO_DE_CADUCIDAD,
+    (m_a6_xfail_en_el_conftest_exento, None): TEXTO_SOLO_SKIP,
+}
+
+#: Testigos de A6 AISLADO (ver `mide_a6_aislado`): la caducidad de la excepcion
+#: nominal medida por SU causa, con su control positivo y su ablacion.
+#: (titulo, mutacion, forzar_vigencia, esperado, texto exigido en la salida)
+CASOS_A6_AISLADO = [
+    ("A6 aislado, control positivo: sin mutar, la excepcion esta vigente y A6 "
+     "no encuentra nada",
+     None, False, VERDE, None),
+    ("A6 aislado, EX1: con `tests/rc_navegador` en un job, la excepcion CADUCA "
+     "y A6 lo dice",
+     m_a6_excepcion_caduca_al_entrar_en_ci, False, ROJO, TEXTO_DE_CADUCIDAD),
+    ("ABLACION de la vigencia: la misma mutacion con la vigencia FORZADA a "
+     "VIGENTE",
+     m_a6_excepcion_caduca_al_entrar_en_ci, True, VERDE, None),
 ]
 
 
@@ -1246,6 +1334,42 @@ def main() -> int:
             print("\n".join(salida.splitlines()[-25:]))
             print(f"RC={rc}  ->  {obtenido}")
             ok = obtenido == esperado
+            exigido = TEXTO_EXIGIDO.get((mutacion, ablacion))
+            if exigido is not None:
+                presente = exigido in salida
+                print(f"TEXTO EXIGIDO [{exigido}]: "
+                      f"{'PRESENTE' if presente else 'AUSENTE'} en la salida "
+                      f"del gate ({salida.count(exigido)} vez/veces)")
+                ok = ok and presente
+            fallos += 0 if ok else 1
+            motivo = "sin errores"
+            for linea in salida.splitlines():
+                if linea.startswith("::error::"):
+                    motivo = linea[len("::error::"):].strip().replace("|", "/")[:110]
+                    break
+            filas.append((titulo, esperado, rc, obtenido,
+                          "OK" if ok else "**DESVIACION**", motivo))
+
+        for titulo, mutacion, forzar, esperado, exigido in CASOS_A6_AISLADO:
+            for f, datos in respaldo.items():
+                f.write_bytes(datos)
+            limpia_creados()
+            print(f"\n########## {titulo}  (esperado: {esperado})")
+            if mutacion is not None:
+                mutacion()
+            rc, salida = mide_a6_aislado(forzar)
+            obtenido = VERDE if rc == 0 else ROJO
+            print("\n".join(salida.splitlines()[-25:]))
+            print(f"RC={rc}  ->  {obtenido}")
+            # rc 0 y 1 son los dos veredictos de la medida; cualquier otro es
+            # que la medida no llego a hacerse, y eso no es ni VERDE ni ROJO.
+            ok = obtenido == esperado and rc in (0, 1) \
+                and "A6 AISLADO: " in salida
+            if exigido is not None:
+                presente = exigido in salida
+                print(f"TEXTO EXIGIDO [{exigido}]: "
+                      f"{'PRESENTE' if presente else 'AUSENTE'} en la salida")
+                ok = ok and presente
             fallos += 0 if ok else 1
             motivo = "sin errores"
             for linea in salida.splitlines():

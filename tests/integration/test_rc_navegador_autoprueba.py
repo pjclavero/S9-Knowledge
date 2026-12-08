@@ -44,11 +44,20 @@ def test_la_autoprueba_ejecuta_sus_comprobaciones_y_no_sale_en_vacio():
     resumen = [l for l in salida.splitlines() if l.startswith("AUTOPRUEBA rc_paso:")]
     assert len(resumen) == 1, f"AUTOPRUEBA_SIN_RESUMEN: la autoprueba no dejó su línea de resumen:\n{salida[-2000:]}"
     hechas, total = resumen[0].split(":", 1)[1].split()[0].split("/")
-    assert int(total) >= 35 and hechas == total, (
-        f"AUTOPRUEBA_INCOMPLETA: se esperaban al menos 35 comprobaciones, todas en verde, y hay {resumen[0]!r}"
+    assert int(total) >= 55 and hechas == total, (
+        f"AUTOPRUEBA_INCOMPLETA: se esperaban al menos 55 comprobaciones, todas en verde, y hay {resumen[0]!r}"
     )
     for caso in ("B1: resultado rancio", "B2: 2 de 6 seleccionadas", "pytest rc 4",
-                 "B3: estado de OTRA corrida", "salto sin prefijo"):
+                 "B3: estado de OTRA corrida", "salto sin prefijo",
+                 # el contrato con el ejecutor: sólo 0, 1 o 75, también si el guion revienta
+                 "N1: una excepción del propio guion se envuelve",
+                 "N1: un salto no declarado es fallo del INSTRUMENTO",
+                 "N1: en TODOS los casos de esta autoprueba el rc escrito es 0, 1 o 75",
+                 # certificado que no verifica: FAIL sólo donde se mide
+                 "N3: un certificado que no verifica es FAIL",
+                 # HEAD de la batería sin lanzar git
+                 "N4: el HEAD se lee del .git",
+                 "N4: un resultado en verde con HEAD «desconocido»"):
         assert any(caso in l and l.strip().startswith("ok") for l in salida.splitlines()), (
             f"AUTOPRUEBA_CASO_AUSENTE: falta en verde el caso «{caso}»:\n{salida[-3000:]}"
         )

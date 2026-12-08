@@ -130,8 +130,124 @@ class InfraestructuraNoDisponible(Exception):
     """No se pudo llegar a medir (navegador, red, TLS): no es un fallo del producto."""
 
 
+class CertificadoNoVerifica(InfraestructuraNoDisponible):
+    """El certificado que sirve la instalación NO verifica con la CA declarada
+    (cadena o nombre). Para las pruebas que miden precisamente eso (marcador
+    ``mide_tls``) es el defecto a detectar: FAIL. Para las demás sigue siendo
+    «no se pudo llegar a medir»: BLOCKED[infra]."""
+
+
 class ConfiguracionInvalida(Exception):
     """La parametrización no permite ejecutar: se dice la causa y se para."""
+
+
+def excepcion_de_tls(exc: BaseException) -> InfraestructuraNoDisponible:
+    """La excepción con la que la batería declara un fallo del handshake estricto.
+
+    Sólo ``ssl.SSLCertVerificationError`` (cadena que no verifica, certificado
+    caducado, nombre que no casa) es «el certificado no vale». Lo demás —no hay
+    conexión, plazo agotado, la CA declarada no se puede cargar— es que no se
+    pudo llegar a medir.
+    """
+    detalle = f"{type(exc).__name__}: {' '.join(str(exc).split())[:300]}"
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return CertificadoNoVerifica(
+            "el certificado que sirve la instalación no verifica con la CA declarada "
+            f"(cadena o nombre): {detalle}")
+    return InfraestructuraNoDisponible(
+        f"no se pudo verificar la cadena TLS de la instalación con la CA declarada ({detalle})")
+
+
+def clasificar_excepcion(excepcion: Optional[BaseException], mide_tls: bool) -> Optional[tuple[str, str]]:
+    """(estado, motivo) de una prueba que terminó con una excepción PROPIA de
+    la batería, o None si es un fallo corriente (un aserto: FAIL del producto).
+
+    ``mide_tls``: la prueba lleva el marcador ``mide_tls`` (comprueba que la
+    instalación se sirve por HTTPS con un certificado que verifica con su CA).
+    """
+    recortado = " ".join(str(excepcion).split())[:500]
+    if isinstance(excepcion, CertificadoNoVerifica) and mide_tls:
+        return "FAIL", f"TLS: {recortado}"
+    if isinstance(excepcion, InfraestructuraNoDisponible):
+        return "BLOCKED", f"BLOCKED[infra]: {recortado}"
+    if isinstance(excepcion, ConfiguracionInvalida):
+        return "BLOCKED", f"BLOCKED[config]: {recortado}"
+    return None
+
+
+# ---------------------------------------------------------------------------
+# HEAD de la batería: sin invocar git
+# ---------------------------------------------------------------------------
+# El despliegue previsto es un checkout de root ejecutado por otra cuenta y con
+# el entorno limpio: ahí `git rev-parse` falla (propiedad dudosa, o no hay
+# `git` en PATH). Se lee `.git` directamente, que esa cuenta sí puede leer.
+
+_RE_SHA = re.compile(r"[0-9a-f]{40}")
+_RE_REF = re.compile(r"refs/[A-Za-z0-9._/-]+")
+
+
+def sha_del_checkout(raiz: Path) -> str:
+    """SHA del HEAD del checkout ``raiz`` leyendo ``.git``; "" si no se puede."""
+    try:
+        punto_git = raiz / ".git"
+        if punto_git.is_file():            # worktree: «gitdir: <ruta>»
+            texto = punto_git.read_text(encoding="utf-8").strip()
+            if not texto.startswith("gitdir:"):
+                return ""
+            gitdir = Path(texto[len("gitdir:"):].strip())
+            if not gitdir.is_absolute():
+                gitdir = raiz / gitdir
+        elif punto_git.is_dir():
+            gitdir = punto_git
+        else:
+            return ""
+        cabeza = (gitdir / "HEAD").read_text(encoding="utf-8").strip()
+        if _RE_SHA.fullmatch(cabeza):      # HEAD separado
+            return cabeza
+        if not cabeza.startswith("ref:"):
+            return ""
+        ref = cabeza[len("ref:"):].strip()
+        if not _RE_REF.fullmatch(ref) or ".." in ref:
+            return ""
+        comun = gitdir
+        if (gitdir / "commondir").is_file():
+            apunta = Path((gitdir / "commondir").read_text(encoding="utf-8").strip())
+            comun = apunta if apunta.is_absolute() else gitdir / apunta
+        for base in (gitdir, comun):
+            if (base / ref).is_file():
+                valor = (base / ref).read_text(encoding="utf-8").strip()
+                return valor if _RE_SHA.fullmatch(valor) else ""
+        if (comun / "packed-refs").is_file():
+            for linea in (comun / "packed-refs").read_text(encoding="utf-8").splitlines():
+                partes = linea.split()
+                if len(partes) == 2 and partes[1] == ref and _RE_SHA.fullmatch(partes[0]):
+                    return partes[0]
+        return ""
+    except (OSError, UnicodeDecodeError, ValueError):
+        return ""
+
+
+def head_de_la_bateria(env=None, raiz: Optional[Path] = None) -> tuple[str, str]:
+    """(sha, cómo se estableció), o ("", por qué no se pudo establecer).
+
+    Dos fuentes: lo que se LEE del ``.git`` del checkout y lo que DECLARA quien
+    lanza (``RC_NAV_SHA``, o ``S9K_RC_NAV_SHA``). Si están las dos tienen que
+    coincidir. Si no hay ninguna, no se sabe qué batería midió: quien llama lo
+    trata como BLOCKED.
+    """
+    env = os.environ if env is None else env
+    raiz = Path(__file__).resolve().parents[2] if raiz is None else raiz
+    declarado = (env.get("RC_NAV_SHA") or env.get(PREFIJO + "SHA") or "").strip()
+    if declarado and not _RE_SHA.fullmatch(declarado):
+        return "", "RC_NAV_SHA no es un SHA completo (40 hexadecimales en minúsculas)"
+    leido = sha_del_checkout(raiz)
+    if leido and declarado and leido != declarado:
+        return "", f"el checkout de la batería está en {leido} y RC_NAV_SHA declara {declarado}"
+    if leido:
+        return leido, "leído del .git del checkout" + (" y coincide con RC_NAV_SHA" if declarado else "")
+    if declarado:
+        return declarado, "declarado en RC_NAV_SHA (el .git del checkout no se pudo leer)"
+    return "", "no se pudo leer el HEAD en el .git del checkout y RC_NAV_SHA no viene declarado"
 
 
 # ---------------------------------------------------------------------------

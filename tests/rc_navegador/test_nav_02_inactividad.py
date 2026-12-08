@@ -31,8 +31,13 @@ contexto nuevo del navegador: equivale a un navegador que se dejó abierto.
 El estado entre tandas está ligado a la corrida (``S9K_RC_NAV_CORRIDA``), a la
 instalación y a un plazo (el doble de la espera): una siembra de otra corrida,
 de otra instalación o caducada deja las fases siguientes BLOCKED. Sin siembra,
-sin la espera cumplida o con la medida invalidada, la fase queda BLOCKED —no se
-pudo medir—, no FAIL del producto.
+sin la espera cumplida o sin que conste el toque del control, la fase queda
+BLOCKED —no se pudo medir—, no FAIL del producto.
+
+Pero si el toque del control CONSTA (respuesta 200 y su hora, dentro del plazo)
+y aun así la sesión de control ya no vale al comprobar, eso es FAIL: la
+actividad registrada no mantuvo la sesión. Si se dejara en BLOCKED, un producto
+en el que la actividad no renueva la sesión nunca podría fallar esta prueba.
 
 Los pasos del contrato (7.30–7.34) los cubre la TERCERA tanda, que es la que
 juzga; las dos primeras son su preparación. Cada tanda se pide con
@@ -121,12 +126,19 @@ def test_inactividad_2_tocar_el_control(contexto, cfg, evidencia, redactor, esta
     pagina = ctx.new_page()
     respuesta = ir(pagina, cfg, "/account")
     evidencia.paso(pagina, "control con actividad a media espera", estado=respuesta.status)
-    if ruta_de(pagina) != "/account":
+    if ruta_de(pagina) != "/account" or respuesta.status != 200:
         pytest.skip(
             "BLOCKED[medida]: la sesión de control ya no vale a media espera (¿otra entrada con esa "
             "cuenta, un reinicio?): la medida no es válida y hay que volver a sembrar"
         )
-    estado.registrar("tocar", inact_b={"estado": ctx.storage_state(), "ultima_actividad": time.time()})
+    # El toque queda REGISTRADO con su respuesta y su hora: es lo que permite a
+    # la fase «comprobar» decir FAIL si, con esta actividad, el control caduca.
+    tocado_en = time.time()
+    estado.registrar(
+        "tocar",
+        inact_b={"estado": ctx.storage_state(), "ultima_actividad": tocado_en},
+        toque={"http": respuesta.status, "en": tocado_en, "desde_la_siembra_s": round(transcurrido)},
+    )
 
 
 @pytest.mark.cubre("7.30", "7.31", "7.32", "7.34", "REG-15")
@@ -157,18 +169,39 @@ def test_inactividad_3_la_sesion_quieta_caduca_y_la_activa_no(contexto, cfg, evi
             f"BLOCKED[medida]: el control lleva {control_desde_toque:.0f} s sin actividad: también "
             "habría caducado y ya no discrimina; hay que volver a sembrar"
         )
+    # ¿Consta el toque del control? Respuesta 200 y su hora, dentro del plazo
+    # desde la siembra. Si no consta, el control no se llegó a tocar como hace
+    # falta y la medida no discrimina: BLOCKED.
+    toque = datos.get("toque") if isinstance(datos.get("toque"), dict) else {}
+    consta = (
+        toque.get("http") == 200
+        and isinstance(toque.get("en"), (int, float))
+        and 0 < toque["en"] - datos["sembrado_en"] < plazo
+        and toque["en"] == datos["inact_b"]["ultima_actividad"]
+    )
+    evidencia.dato("toque del control", {
+        "consta": consta, "http": toque.get("http"), "desde_la_siembra_s": toque.get("desde_la_siembra_s"),
+    })
+    if not consta:
+        pytest.skip(
+            "BLOCKED[medida]: no consta el toque del control (respuesta 200 y su hora, dentro del "
+            "plazo desde la siembra): sin él la medida no discrimina; hay que volver a sembrar"
+        )
 
-    # El control primero: si él tampoco entra, lo que se ve no es inactividad.
+    # El control primero. Su actividad CONSTA y fue hace menos que el plazo:
+    # si aun así ya no vale, la actividad no mantuvo la sesión. Eso es FAIL del
+    # producto, no «no se pudo medir».
     ctx_b = contexto("inact_b", estado=datos["inact_b"]["estado"])
     pb = ctx_b.new_page()
     respuesta = ir(pb, cfg, "/account")
     evidencia.paso(pb, "control: sigue dentro", estado=respuesta.status)
-    if ruta_de(pb) != "/account":
-        pytest.skip(
-            "BLOCKED[medida]: la sesión de CONTROL (con actividad a media espera) tampoco vale: "
-            "lo que se ve no se puede atribuir a la inactividad (reinicio, revocación, caducidad "
-            "absoluta); hay que volver a sembrar"
-        )
+    assert ruta_de(pb) == "/account", (
+        f"INACTIVIDAD[control]: la sesión de control tuvo actividad registrada (HTTP 200 a los "
+        f"{toque.get('desde_la_siembra_s')} s de la siembra, hace {control_desde_toque:.0f} s; plazo "
+        f"{plazo} s) y aun así ya no vale: acabó en {ruta_de(pb)}. La actividad no mantuvo la sesión. "
+        "Antes de repetir, descartar un reinicio del visor, otra entrada con esa cuenta o la "
+        "caducidad absoluta"
+    )
 
     ctx_a = contexto("inact_a", estado=datos["inact_a"]["estado"])
     assert any(c["name"] == COOKIE_SESION for c in ctx_a.cookies()), (

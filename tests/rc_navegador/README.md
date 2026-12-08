@@ -12,6 +12,15 @@ sirve de evidencia de una RC-E2E.
 
 ## Qué significa el código de salida (léelo antes de fiarte de un verde)
 
+Hay DOS códigos distintos, según cómo se lance:
+
+- **`rc_paso.py --paso <id>`** (lo que usa el ejecutor de la RC-E2E) devuelve
+  sólo **0** (PASS), **1** (FAIL del producto) o **75** (BLOCKED). Ver «Enganche
+  con el ejecutor».
+- **`pytest tests/rc_navegador`** a mano devuelve el código de la tabla
+  siguiente. Los 76, 77 y 78 son internos: `rc_paso.py` los lee y los convierte
+  en 75 con su causa; nunca llegan al ejecutor.
+
 La batería **sobrescribe** el código de pytest. Un `0` significa «todo lo
 seleccionado se ejecutó y pasó», y nada más:
 
@@ -32,10 +41,17 @@ Lo no ejecutado **nunca cuenta como verde**:
 - `BLOCKED[fase]` — es una fase (inactividad, reinicio, ventana del flujo) que esta tanda no pidió.
 - `BLOCKED[corrida]` / `BLOCKED[estado]` — la tanda no declara corrida, o el estado guardado es de otra corrida, de otra instalación, ha caducado, o el paso del que depende no consta como pasado en esta corrida.
 - `BLOCKED[medida]` — no se dan las condiciones para medir (no ha pasado el plazo, no se puede leer el fichero cuyo efecto hay que comprobar…).
-- `BLOCKED[infra]` — el navegador no arranca, la instalación no responde o la cadena TLS no verifica. No es un fallo del producto.
+- `BLOCKED[infra]` — el navegador no arranca, la instalación no responde o la cadena TLS no se pudo verificar. No es un fallo del producto. **Excepción:** si lo que ocurre es que el certificado servido no verifica con la CA declarada (cadena o nombre), las pruebas que miden justo eso (marcador `mide_tls`: 1.M1 y la redirección a HTTPS) salen **FAIL**; las demás, `BLOCKED[infra]`.
 
 El estado de cada prueba, las pruebas seleccionadas, el HEAD de la batería y
 las versiones de Python, pytest y Playwright quedan en `resultado.json`.
+
+**HEAD de la batería.** Se lee del `.git` del checkout sin lanzar ningún
+proceso, de modo que funciona con un checkout de root ejecutado por otra cuenta
+y con el entorno limpio. Si quien lanza declara `RC_NAV_SHA` (SHA completo),
+tiene que coincidir. Si no se puede establecer —no hay `.git` legible ni viene
+declarado, o no coinciden—, `rc_paso.py` sale 75 (`causa: head_desconocido`) sin
+lanzar nada, y una tanda lanzada a mano no sale con 0.
 
 ## No corre en la CI, y por qué eso es correcto
 
@@ -53,15 +69,19 @@ las versiones de Python, pytest y Playwright quedan en `resultado.json`.
   `check_suite_inventory.py` prohíbe en todo el repositorio. No lo rodea: tiene
   una **excepción nominal declarada en el propio gate** (`EXENTOS_DE_A6`),
   válida sólo mientras este directorio no lo recorra ningún job de CI ni esté
-  en `testpaths`. Si eso cambia, el gate se pone rojo; el calibrador del
-  inventario lo comprueba, y comprueba que el mismo patrón en otro `conftest`
-  no queda exento.
+  en `testpaths`, y **sólo para `skip`** (un `xfail` en este mismo fichero se
+  pone rojo). El calibrador del inventario comprueba las tres cosas: que la
+  excepción caduca por su causa cuando un job recorre el directorio (midiendo
+  el control aislado, con su ablación), que no ampara un `xfail` aquí y que el
+  mismo patrón en otro `conftest` no queda exento.
 - Lo que sí corre en CI es el testigo del instrumento:
   `tests/integration/test_rc_navegador_autoprueba.py` invoca
   `rc_paso.py --autoprueba`, que comprueba con dobles locales (sin navegador,
   sin red, sin instalación) que el enganche no da PASS con un resultado
   rancio, una ejecución parcial, un pytest que murió al configurarse, un
-  estado de otra corrida o un salto sin motivo declarado.
+  estado de otra corrida o un salto sin motivo declarado; que sólo devuelve
+  0, 1 o 75 (también cuando el propio guion revienta); cómo clasifica un
+  certificado que no verifica; y cómo establece el HEAD de la batería.
 - Playwright es obligatorio para importar la batería: si falta el paquete,
   pytest falla al arrancar (rc 4). Si lo que falta es el navegador o sus
   bibliotecas, las pruebas quedan `BLOCKED[infra]` y la tanda sale con 75.
@@ -169,7 +189,10 @@ python -m pytest tests/rc_navegador -p no:randomly; echo RC_BATERIA=$?
 Una sola instancia de Chromium y un solo proceso. Con `--paso <id>` se
 ejecutan sólo las pruebas que cubren ese paso del contrato. La caducidad por
 inactividad va en tres tandas cortas separadas en el tiempo
-(`test_nav_02_inactividad.py` explica cuándo lanzar cada una).
+(`test_nav_02_inactividad.py` explica cuándo lanzar cada una). En la tercera,
+si consta el toque de actividad de la sesión de control (respuesta 200 y su
+hora, dentro del plazo) y aun así esa sesión ya no vale, es **FAIL**; sólo es
+`BLOCKED[medida]` si el toque no consta o no se cumplen los tiempos.
 
 ## Enganche con el ejecutor de la RC-E2E
 
@@ -178,14 +201,30 @@ inactividad va en tres tandas cortas separadas en el tiempo
 <python>          tests/rc_navegador/rc_paso.py --autoprueba
 ```
 
-`--paso` ejecuta las pruebas cuyo `cubre(...)` nombra ese paso y sale con
-**0** (PASS), **75** (BLOCKED) u otro valor (FAIL). Sólo da PASS si pytest
-terminó su recorrido, el resultado es de este paso y de esta invocación, las
-pruebas juzgadas son exactamente las seleccionadas y todas pasaron.
+`--paso` ejecuta las pruebas cuyo `cubre(...)` nombra ese paso y sale con uno
+de estos tres códigos, y con ninguno más:
+
+| rc | Estado | Cuándo |
+|---|---|---|
+| **0** | PASS | pytest terminó su recorrido, el resultado es de este paso, de esta invocación y de este HEAD, las pruebas juzgadas son exactamente las seleccionadas y todas pasaron |
+| **1** | FAIL | **del producto**: todas las seleccionadas se juzgaron y alguna falló |
+| **75** | BLOCKED | todo lo demás: algo quedó `PENDING`/`BLOCKED`, o falló el **instrumento** |
+
+La causa exacta va en `<id>.resultado.json`, campo `causa`: `producto` (FAIL);
+`sin_ejecutar`, `nadie_cubre`, `falta_configuracion`, `paso_invalido` (no se
+midió); y los fallos del instrumento, que **nunca** salen como FAIL:
+`pytest_no_termino`, `sin_resultado`, `resultado_de_otro_paso`,
+`resultado_incoherente`, `rc_incoherente`, `sin_seleccion`,
+`ejecucion_parcial`, `salto_no_declarado` (el 76 interno), `fuga_de_secreto`
+(el 77 interno), `head_desconocido`, `head_no_coincide`,
+`directorio_reutilizado` y `error_del_instrumento` (una excepción del propio
+guion, envuelta). Si un fallo del producto coincide con un salto no declarado o
+con una fuga, manda el FAIL y el detalle dice lo otro.
 
 Lee del ejecutor `RC_NAV_BASE_URL`, `RC_NAV_CA_FILE`, `RC_NAV_EVIDENCIA`,
 `RC_NAV_CORRIDA`, `RC_NAV_WORKSPACE`, `RC_NAV_WORKSPACE_AJENO`,
-`RC_NAV_SUJETO` (lo anota) y, sólo si se pide, `RC_NAV_CRED_FILE`. Lo propio
+`RC_NAV_SUJETO` (lo anota), `RC_NAV_SHA` (opcional: el SHA que la batería debe
+tener) y, sólo si se pide, `RC_NAV_CRED_FILE`. Lo propio
 de la batería (cuentas, capacidades, dónde está el navegador) lo toma de
 `tests/rc_navegador/.entorno-local`, que no se versiona.
 
@@ -206,7 +245,8 @@ HTML de cada paso, `pasos.json` y la traza de Playwright de cada contexto
 **Secretos.** Contraseñas, cookies y testigos CSRF se sustituyen antes de
 escribir, en todas sus formas (literal, URL-codificada, escapada en JSON o en
 HTML), y al terminar se recorre la salida entera buscándolos: si aparece uno,
-la tanda termina con 77. La salida de pytest no vuelca los valores que
+la tanda termina con 77 (y `rc_paso.py`, con 75 y causa `fuga_de_secreto`).
+La salida de pytest no vuelca los valores que
 comparan los asertos (`--assert=plain`, `--tb=short`). Límite: las capturas
 PNG no se pueden examinar así; los campos de contraseña del producto son de
 tipo `password` y el navegador los pinta enmascarados.
@@ -217,4 +257,5 @@ Antes de abrir el navegador se hace un handshake estricto con la CA declarada
 (cadena y nombre). A Chromium se le pasa la huella de la clave pública de esa
 cadena (`--ignore-certificate-errors-spki-list`), de modo que acepta ese
 certificado y ningún otro; no se navega con los errores de certificado
-desactivados.
+desactivados. Si el handshake falla porque el certificado no verifica, ver
+`BLOCKED[infra]` más arriba: FAIL en las pruebas `mide_tls`, bloqueo en las demás.

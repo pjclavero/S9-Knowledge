@@ -301,6 +301,14 @@ def test_credencial_inutilizable_en_el_detalle_del_trabajo_por_rol(pagina_como, 
             assert tarjeta.locator("pre").inner_text().strip() in ("—", "null"), (
                 f"CREDENCIAL[{cuenta}]: el detalle enseña el {bloque} del trabajo a un rol que no administra"
             )
+    if not visible:
+        # Nada de lo anterior falló, pero tampoco se ha medido el RECORTE: este
+        # rol no ve el trabajo, así que no hay detalle que recortar. No es verde.
+        pytest.skip(
+            f"BLOCKED[medida]: la cuenta «{cuenta}» no ve el trabajo declarado (queda fuera de su "
+            "ámbito): el recorte del detalle por rol no se ha medido; hace falta un trabajo fallido "
+            "por credencial que ese rol pueda abrir"
+        )
 
 
 # ---------------------------------------------------------------------------
