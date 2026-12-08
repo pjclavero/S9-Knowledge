@@ -3933,9 +3933,10 @@ def test_rc2_05_N10_un_alta_que_ya_existe_aborta_dice_su_causa_y_bloquea_hasta_c
     # Otra ingesta ya anadio esta entidad.
     with grafo.session() as sesion:
         sesion.run(
-            "CREATE (:V3Entity {entity_id: $id, workspace: $ws, version: 1, "
-            "status: 'ACTIVE', name: 'previa'})",
+            "CREATE (:V3Entity {entity_id: $id, entity_type: $tipo, name: 'previa', "
+            "aliases: [], workspace: $ws, version: 1, status: 'ACTIVE'})",
             id=alta["target_entity_id"], ws=workspace,
+            tipo=(alta.get("payload") or {}).get("entity_type") or "Character",
         )
 
     aviso = _aviso_de(_aplicar(operador, job_id))
@@ -3986,8 +3987,13 @@ def test_rc2_05_N10_una_afirmacion_repetida_aborta_dice_cual_y_deja_preparar(
                       if o["operation_type"] == "CREATE_ASSERTION")
     with grafo.session() as sesion:
         sesion.run(
-            "CREATE (:V3Assertion {assertion_id: $id, workspace: $ws, version: 1})",
+            "CREATE (:V3Assertion {assertion_id: $id, workspace: $ws, version: 1, "
+            "status: 'ACTIVE', predicate: $pred, subject_entity_id: $suj, "
+            "object_entity_id: $obj})",
             id=afirmacion["assertion_id"], ws=workspace,
+            pred=(afirmacion.get("payload") or {}).get("predicate") or "",
+            suj=(afirmacion.get("payload") or {}).get("subject_entity_id") or "",
+            obj=(afirmacion.get("payload") or {}).get("object_entity_id") or "",
         )
 
     aviso = _aviso_de(_aplicar(operador, job_id))

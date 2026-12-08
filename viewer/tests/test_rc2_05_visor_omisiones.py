@@ -314,7 +314,9 @@ def _servicio_con_plan_superseded(tmp_path, monkeypatch, notas, activas):
     almacen.record_apply_result(plan_id=plan["plan_id"], apply_id=None, ok=False,
                                 now="2026-01-01T00:00:02Z", notes=notas)
     servicio = object.__new__(va.ReviewApplyService)
-    servicio.store = almacen
+    # `store` es una propiedad del servicio (el almacen de planes): se sustituye
+    # en la clase, y `monkeypatch` lo deshace al terminar el caso.
+    monkeypatch.setattr(va.ReviewApplyService, "store", property(lambda self: almacen))
     aprobadas = [
         _propuesta(pid, "entity:a", "entity:b", "LEADS", {"entity:a": "Ilaria", "entity:b": "Casa"})
         | {"proposal_id": pid}
@@ -433,15 +435,17 @@ def test_ningun_camino_del_producto_revoca_un_alta(tmp_path):
       revocador con otro nombre, la parte de efecto es la que debe saltar al
       revisar la tabla de rutas.
     """
+    from app.chassis import iter_mounted_routes, route_path, write_methods
     from app.main import app as aplicacion
     from app.routers import chassis_operations as co
 
+    # Se recorre la app con el censo aplanado, no `app.routes` a pelo: las rutas
+    # del chasis cuelgan de routers montados (medido en CI: la enumeracion plana
+    # devuelve el conjunto vacio).
     mutadoras = sorted(
-        (ruta.path, sorted(ruta.methods - {"HEAD", "OPTIONS"}))
-        for ruta in aplicacion.routes
-        if getattr(ruta, "methods", None)
-        and (ruta.methods & {"POST", "PUT", "PATCH", "DELETE"})
-        and "alta" in ruta.path.lower()
+        (route_path(ruta), sorted(write_methods(ruta)))
+        for ruta in iter_mounted_routes(aplicacion)
+        if write_methods(ruta) and "alta" in route_path(ruta).lower()
     )
     assert len(mutadoras) == 1 and mutadoras[0][0].endswith(co._RUTA_ALTA) and (
         mutadoras[0][1] == ["POST"]
