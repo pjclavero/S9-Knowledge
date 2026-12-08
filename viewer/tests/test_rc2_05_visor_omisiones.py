@@ -369,6 +369,23 @@ def test_un_conflicto_de_afirmacion_dice_cual_y_no_bloquea(tmp_path, monkeypatch
     assert estado.conflicto and estado.conflicto["predicado"] == "LEADS"
 
 
+def test_la_propuesta_culpable_se_identifica_por_la_decision_del_motor(monkeypatch):
+    """La decision de una operacion del plan es la de la corrida (`decisions[...]`
+    del sobre), no la humana: CI midio que comparar con la humana no encuentra nada."""
+    servicio = object.__new__(va.ReviewApplyService)
+    p1 = _propuesta("p1", "entity:a", "entity:b", "LEADS", {})
+    p1["plan_context_by_run"][JOB]["decisions"] = {"p1": {"decision_id": "motor-1"}}
+    p2 = _propuesta("p2", "entity:a", "entity:b", "LEADS", {})
+    p2["plan_context_by_run"][JOB]["decisions"] = {"p2": {"decision_id": "motor-2"}}
+    monkeypatch.setattr(servicio, "_aprobadas",
+                        lambda workspace, job_id: ([p1, p2], {"p1": "humana-1", "p2": "humana-2"}, 0, []))
+    assert servicio._propuesta_de_decision(WS, JOB, "motor-2") == "p2", (
+        "RC2-05 N8 CULPABLE: no se identifica la propuesta por la decision del motor"
+    )
+    assert servicio._propuesta_de_decision(WS, JOB, "humana-2") is None
+    assert servicio._propuesta_de_decision(WS, JOB, None) is None
+
+
 def test_los_catalogos_cubren_los_codigos_nuevos():
     nuevos = ("APPLY_REJECTED_YA_EXISTE", "PLAN_SUPERSEDED_YA_EXISTE",
               "APPLY_REJECTED_AFIRMACION_YA_EXISTE", "PLAN_SUPERSEDED_AFIRMACION_YA_EXISTE",

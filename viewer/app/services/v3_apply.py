@@ -1277,16 +1277,24 @@ class ReviewApplyService:
         }
 
     def _propuesta_de_decision(self, workspace: str, job_id: str, decision_id) -> Optional[str]:
-        """El `proposal_id` cuya decision activa es `decision_id`, o `None`."""
+        """El `proposal_id` de la propuesta aprobada cuya decision DEL MOTOR es `decision_id`.
+
+        El `decision_id` de una operacion del plan es el de la decision que la
+        corrida registro para esa propuesta (`decisions[proposal_id]` del sobre),
+        NO el de la decision humana de revision: se compara contra aquel.
+        """
         if not decision_id:
             return None
         try:
-            _aprobadas, decision_ids, _p, _e = self._aprobadas(workspace, job_id)
+            aprobadas, _ids, _p, _e = self._aprobadas(workspace, job_id)
         except Exception:  # noqa: BLE001 - la identificacion es un extra, no un requisito
             return None
-        for proposal_id, activa in decision_ids.items():
-            if activa == decision_id:
-                return str(proposal_id)
+        for propuesta in aprobadas:
+            bloque = (propuesta.get("plan_context_by_run") or {}).get(job_id) or {}
+            identificador = _proposal_id(propuesta)
+            decision = (bloque.get("decisions") or {}).get(identificador)
+            if isinstance(decision, dict) and decision.get("decision_id") == decision_id:
+                return str(identificador)
         return None
 
     def _procedencia(self, review_plan_mod, aprobadas: list, job_id: str):
