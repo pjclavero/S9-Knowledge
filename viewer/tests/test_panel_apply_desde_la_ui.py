@@ -3944,8 +3944,13 @@ def test_rc2_05_N10_un_alta_que_ya_existe_aborta_dice_su_causa_y_bloquea_hasta_c
         f"RC2-05 N10 ACUSE: un alta que ya existe se anuncia como {aviso!r}"
     )
     acuse = _bloque_aviso(_pantalla_operaciones(operador, job_id, aviso))
-    assert "Rechaza esa alta" in acuse and "administra" not in acuse.lower(), (
-        "RC2-05 N8 TEXTO: el acuse no dice el remedio del revisor, o manda a administracion"
+    assert "propuestas aprobadas que nombran esa entidad" in acuse, (
+        "RC2-05 N8 TEXTO: el acuse no dice el remedio real (rechazar las propuestas "
+        "que nombran la entidad)"
+    )
+    assert "Rechaza esa alta" not in acuse and "administra" not in acuse.lower(), (
+        "RC2-05 N8 TEXTO: el acuse propone una accion que no existe (rechazar un alta) "
+        "o manda a administracion"
     )
     assert _entidades_del_grafo(grafo, workspace) == [alta["target_entity_id"]], (
         "RC2-05 N10 PARCIAL: el aborto dejo escrito algo mas que lo sembrado"
@@ -3958,6 +3963,14 @@ def test_rc2_05_N10_un_alta_que_ya_existe_aborta_dice_su_causa_y_bloquea_hasta_c
     # ANTES de cambiar nada: la pantalla lo dice y NO ofrece preparar.
     antes = _bloque_plan(_panel(operador, job_id))
     assert antes["atributos"].get("causa") == "PLAN_SUPERSEDED_YA_EXISTE"
+    assert "rechaza esa alta" not in antes["texto"].lower(), (
+        "RC2-05 N8 TEXTO: la pantalla del plan propone rechazar un alta, que no existe"
+    )
+    # Dice CUAL propuesta nombra la entidad que ya existia: el predicado de la unica aprobada.
+    predicado = str(escape(propuesta["proposal"]["predicate"]))
+    assert f"<span data-conflicto-predicado>{predicado}</span>" in antes["texto"], (
+        "RC2-05 N8 CULPABLE: la pantalla no dice cual propuesta nombra el alta que ya existia"
+    )
     assert not antes["form_sellado"], (
         "RC2-05 N8 BLOQUEO: la pantalla ofrece preparar de nuevo un alta que aborta igual"
     )

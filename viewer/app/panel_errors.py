@@ -189,8 +189,10 @@ CATALOGO: dict[str, str] = {
         "El intento anterior de anadir lo aprobado no escribio nada: se iba a "
         "dar de alta una entidad nueva que ya estaba en el conocimiento. "
         "Preparar de nuevo lo mismo daria el mismo resultado, asi que no se "
-        "ofrece hasta que cambies una decision: rechaza esa alta (o aprueba "
-        "solo lo que no la repita) y podras volver a preparar.",
+        "ofrece hasta que cambies una decision sobre una propuesta de este "
+        "plan. El alta ya aprobada no se puede deshacer: rechaza en la "
+        "revision TODAS las propuestas aprobadas que nombran esa entidad --la "
+        "pantalla dice una de ellas-- y podras volver a preparar lo demas.",
     "PLAN_SUPERSEDED_AFIRMACION_YA_EXISTE":
         "El intento anterior de anadir lo aprobado no escribio nada: una de "
         "las relaciones aprobadas ya estaba en el conocimiento, porque la "
@@ -245,8 +247,9 @@ CATALOGO: dict[str, str] = {
         "Una de las altas aprobadas iba a crear una entidad que ya esta en el "
         "conocimiento --por ejemplo, porque la anadio otra ingesta--, y no se "
         "crea dos veces, asi que no se ha escrito nada. Volver a anadir lo "
-        "mismo dara el mismo resultado. Rechaza esa alta en la pantalla de "
-        "entidades nuevas y vuelve a preparar.",
+        "mismo dara el mismo resultado. El alta ya aprobada no se puede "
+        "deshacer: rechaza en la revision TODAS las propuestas aprobadas que "
+        "nombran esa entidad y vuelve a preparar lo demas.",
     "APPLY_REJECTED_AFIRMACION_YA_EXISTE":
         "Una de las relaciones aprobadas ya esta en el conocimiento --la "
         "anadio otra ingesta--, y no se anade dos veces, asi que no se ha "

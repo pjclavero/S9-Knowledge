@@ -254,7 +254,7 @@ tiene ancla, así que `_proyeccion` omitía la arista con `PROJECTION_NO_ANCHOR`
 
   | choca | acuse | plan `superseded` con causa | botón de «preparar» |
   |---|---|---|---|
-  | un ALTA de entidad que ya existe (`EXEC_TARGET_ALREADY_EXISTS` de un `CREATE_ENTITY`) | `APPLY_REJECTED_YA_EXISTE` | `PLAN_SUPERSEDED_YA_EXISTE` | NO, hasta que cambie una decisión de la corrida |
+  | un ALTA de entidad que ya existe (`EXEC_TARGET_ALREADY_EXISTS` de un `CREATE_ENTITY`) | `APPLY_REJECTED_YA_EXISTE` | `PLAN_SUPERSEDED_YA_EXISTE` | NO, hasta que cambie una decisión sobre una propuesta que está en el plan |
   | una AFIRMACIÓN repetida (`EXEC_TARGET_ALREADY_EXISTS` de un `CREATE_ASSERTION`: la añadió otra ingesta) | `APPLY_REJECTED_AFIRMACION_YA_EXISTE` | `PLAN_SUPERSEDED_AFIRMACION_YA_EXISTE` | SÍ |
   | una relación anclada en un alta que no se ejecutó aquí (`EXEC_ANCHOR_NOT_CREATED_HERE`, N1) | `APPLY_REJECTED_ANCLA_YA_APLICADA` | `PLAN_SUPERSEDED_ANCLA_YA_APLICADA` | SÍ |
 
@@ -297,12 +297,17 @@ tiene ancla, así que `_proyeccion` omitía la arista con `PROJECTION_NO_ANCHOR`
 5. **Tras añadir al conocimiento lo aprobado de una ingesta, desde esa misma
    ingesta no se pueden añadir relaciones nuevas sobre las entidades que creó.**
    Si necesitas una relación más sobre ellas, ingiere de nuevo la fuente cuando
-   las entidades ya estén en el conocimiento.
+   las entidades ya estén en el conocimiento. Esta pauta no está probada por
+   ningún test: es el límite N1, y la corrección de fondo de H4, H5 y N1 es la
+   issue #301.
 6. Si un intento de añadir dice que «algo de lo preparado ya existía», lee QUÉ:
    - **un alta de entidad que ya estaba:** repetirlo da el mismo resultado y la
-     pantalla no ofrece preparar de nuevo. Rechaza esa alta (o la propuesta que
-     depende de ella) en la revisión; en cuanto cambies una decisión podrás
-     preparar otra vez lo demás;
+     pantalla no ofrece preparar de nuevo. El alta ya aprobada no se puede
+     deshacer (no existe «rechazar un alta»): rechaza en la revisión TODAS las
+     propuestas aprobadas que nombran esa entidad (la pantalla dice una de
+     ellas), porque el alta sólo entra en el plan si alguna afirmación la
+     referencia; en cuanto cambies una decisión sobre una propuesta que está en
+     el plan podrás preparar otra vez lo demás;
    - **una relación que ya estaba** (la añadió otra ingesta): la pantalla dice
      cuál; recházala y vuelve a preparar lo demás;
    - **una relación sobre una entidad que esta ingesta ya añadió antes:** es el
