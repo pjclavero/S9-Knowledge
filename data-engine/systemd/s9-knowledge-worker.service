@@ -53,6 +53,23 @@ ExecStart=/opt/s9-knowledge/current/data-engine/.venv/bin/python /opt/s9-knowled
 Restart=always
 RestartSec=5
 TimeoutStopSec=120
+# MEMORIA (P2-1). La VM tiene unos 8 GB y los comparte con Neo4j (heap mas
+# pagecache, del orden de 4 GB), el visor y el sistema: al worker le quedan
+# unos 2 GB. Tres capas, de la mas fina a la mas bruta:
+#   1. cada ingesta corre en un proceso hijo con RLIMIT_AS = lo que ya ocupa +
+#      S9K_INGEST_MAX_MEMORY_MB (1536 MB por defecto, `jobs/limites.py`):
+#      pasarse es un MemoryError dentro del hijo y el trabajo termina con
+#      INGEST_RECURSOS_AGOTADOS, explicado;
+#   2. MemoryHigh: por encima, el kernel frena y reclama memoria del servicio
+#      en vez de dejar que crezca a costa de Neo4j;
+#   3. MemoryMax: techo duro del servicio entero (worker + hijo); si se toca,
+#      el OOM del cgroup mata al proceso que mas ocupa, que es el hijo, y el
+#      trabajo termina tambien con INGEST_RECURSOS_AGOTADOS.
+# OOMScoreAdjust: si la VM ENTERA se queda sin memoria, que el kernel elija
+# antes este worker (relanzable, Restart=always) que Neo4j o el visor.
+MemoryHigh=1792M
+MemoryMax=2G
+OOMScoreAdjust=500
 
 [Install]
 WantedBy=multi-user.target

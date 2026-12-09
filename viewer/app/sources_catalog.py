@@ -303,6 +303,27 @@ def directorio_de_fuentes(env: Optional[dict] = None) -> Path:
 #: hay arbol de bovedas.
 ENV_DIRECTORIO_DE_FUENTES = "S9K_INGEST_SOURCES_DIR"
 
+#: P2-1. Tamano maximo de una fuente que se OFRECE, en MB. Es la MISMA variable
+#: y el MISMO defecto que vuelve a comprobar el worker antes de la corrida
+#: (`jobs/handlers/ingest_v3.py`, `DEFECTO_MAX_FICHERO_MB`); una prueba compara
+#: los dos defectos. 256 MB: un PDF de ese tamano casi siempre es imagen, y su
+#: texto cabe con holgura en el presupuesto de memoria del worker
+#: (`S9K_INGEST_MAX_MEMORY_MB`, 1536 MB por defecto). Un valor invalido usa el
+#: defecto: el tope no se apaga.
+ENV_MAX_FICHERO_MB = "S9K_INGEST_MAX_FILE_MB"
+DEFECTO_MAX_FICHERO_MB = 256
+MOTIVO_DEMASIADO_GRANDE = "FUENTE_DEMASIADO_GRANDE"
+
+
+def max_fichero_mb(env: Optional[dict] = None) -> int:
+    """El tope efectivo, en MB. Ausente, vacio, no entero o <= 0 -> el defecto."""
+    crudo = _valor_gobernado(env, ENV_MAX_FICHERO_MB)
+    try:
+        valor = int(str(crudo).strip()) if crudo is not None else 0
+    except ValueError:
+        valor = 0
+    return valor if valor > 0 else DEFECTO_MAX_FICHERO_MB
+
 
 def ubicacion_declarada(env: Optional[dict] = None) -> bool:
     """¿Ha DECLARADO el operador donde esta la boveda de este despliegue?
@@ -526,6 +547,21 @@ def listar_fuentes_boveda(
                     "motivo": "FUENTE_ILEGIBLE",
                     "ruta": relativa,
                     "detalle": f"no se pudo medir la fuente: {type(exc).__name__}",
+                })
+                continue
+
+            tope = max_fichero_mb(env)
+            if tamano > tope * 1024 * 1024:
+                # P2-1. Un libro que no cabe en el presupuesto de memoria del
+                # worker no se ofrece: se DECLARA, con su tamano y el tope.
+                rechazos.append({
+                    "motivo": MOTIVO_DEMASIADO_GRANDE,
+                    "ruta": relativa,
+                    "detalle": (
+                        "pesa %d MB y el maximo para una ingesta es %d MB "
+                        "(%s): dividela en partes o pide que se amplie el limite"
+                        % (tamano // (1024 * 1024), tope, ENV_MAX_FICHERO_MB)
+                    ),
                 })
                 continue
 

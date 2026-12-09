@@ -14,17 +14,31 @@ de verdad producira sus propios episodios sobre el mismo asset. Lo que NO hace
 este adaptador es fingir que la pagina se proceso: `score = 0.0`, sin texto y
 sin evidencia.
 
-Dependencia: `pypdf`, ya presente y pineada en `data-engine/requirements.lock`
-(`pypdf==6.14.2`). No se anade ninguna dependencia nueva.
+LINEAS VISUALES (P2). pypdf termina cada linea VISUAL con un salto, y el
+extractor trata el salto como fin de frase. El texto de cada pagina pasa por
+`textutil.join_wrapped_lines` antes de segmentarse: los saltos sueltos se
+vuelven espacios y los cortes de palabra con guion se unen, sin cambiar la
+longitud del texto.
+
+UNA PAGINA ROTA NO TIRA EL LIBRO (P2). Si pypdf no puede leer una pagina, esa
+pagina sale como episodio `IMAGE` sin texto, marcado `PAGE_UNREADABLE`, y se
+declara en `pdf_pages_unreadable`; el resto del documento sigue. Lo unico que no
+se traga es el fallo del SERVIDOR (`MemoryError`, `RecursionError`): eso no es
+un defecto de la pagina y se deja subir.
+
+Dependencias: `pypdf` y, para los PDF cifrados con AES, `cryptography`; las
+dos pineadas en `data-engine/requirements.lock`.
 """
 from __future__ import annotations
 
 import io
-from typing import Optional
+from dataclasses import dataclass
+from typing import Any, Optional
 
 from .. import errors
 from ..base import AdapterOutput, EpisodeDraft, IngestOptions, SourceAdapter, SourceInput
-from ..quality import NO_NATIVE_TEXT, pending_quality
+from ..quality import NO_NATIVE_TEXT, PAGE_UNREADABLE, pending_quality, quality
+from ..textutil import join_wrapped_lines
 from .text import episodes_from_text
 
 #: Caracteres no blancos minimos para considerar que una pagina tiene texto
@@ -35,29 +49,18 @@ MIN_NATIVE_CHARS = 16
 #: bbox de pagina completa para las paginas pendientes de reconocimiento.
 FULL_PAGE_BBOX = {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0}
 
+#: Fallos del SERVIDOR, no del documento. Nunca se convierten en «pagina rota»
+#: ni en «PDF ilegible»: quien los recibe tiene que poder decir que lo que
+#: falto fue memoria o pila, no que el fichero este mal.
+SERVER_FAILURES = (MemoryError, RecursionError)
 
-def first_page_with_native_text(
-    data: bytes, *, min_chars: int = MIN_NATIVE_CHARS, where: str = "PDF"
-) -> Optional[int]:
-    """Numero (desde 1) de la primera pagina con texto nativo, o `None`.
 
-    `None` significa exactamente lo que el adaptador llamaria «todas las
-    paginas pendientes de reconocimiento»: ni una sola pagina llega a
-    `min_chars` caracteres de texto nativo. Es un PDF escaneado o solo de
-    imagenes, y lo unico que podria leerlo es un OCR.
+def _open_reader(data: bytes, where: str) -> Any:
+    """`PdfReader` abierto y, si esta cifrado, descifrado con contrasena vacia.
 
-    Existe para que la ingesta pueda decirlo ANTES de gastar la corrida: sin
-    esto, un PDF escaneado recorria la cadena entera y terminaba «bien» con
-    cero menciones, que es un cero sin explicacion. Se PARA en la primera
-    pagina con texto, asi que con un PDF normal mira una o dos paginas; solo
-    recorre el documento entero cuando no hay texto en ninguna.
-
-    Mismo criterio y misma llamada que `PdfAdapter.extract` (`extract_text` y
-    el umbral `min_chars`): si los dos decidieran distinto, la comprobacion
-    previa y la corrida podrian contradecirse.
-
-    Un PDF que no se puede abrir o leer levanta `NormalizationError`
-    (`CORRUPT_SOURCE` o `EMPTY_SOURCE`), igual que el adaptador.
+    pypdf ya prueba la contrasena vacia al abrir. Si el documento pide una
+    contrasena DE APERTURA de verdad, eso no es un PDF danado: se dice con su
+    propio codigo (`PASSWORD_REQUIRED`).
     """
     try:
         from pypdf import PdfReader
@@ -72,24 +75,106 @@ def first_page_with_native_text(
         )
     try:
         reader = PdfReader(io.BytesIO(data))
-        total = len(reader.pages)
+        if reader.is_encrypted and int(reader.decrypt("")) == 0:
+            raise errors.NormalizationError(
+                errors.PASSWORD_REQUIRED,
+                f"{where} esta cifrado y pide una contrasena de apertura",
+            )
+        _ = len(reader.pages)  # fuerza la lectura del arbol de paginas aqui
+    except errors.NormalizationError:
+        raise
+    except SERVER_FAILURES:
+        raise
     except Exception as exc:  # pypdf lanza varios tipos propios
         raise errors.NormalizationError(
             errors.CORRUPT_SOURCE, f"{where} no se puede abrir como PDF: {exc}"
         ) from exc
+    return reader
+
+
+def _text_outside_pages(reader: Any) -> bool:
+    """¿Hay texto en ANOTACIONES o en CAMPOS DE FORMULARIO?
+
+    Solo se pregunta cuando ninguna pagina tiene texto propio, para que el
+    mensaje sea exacto: un PDF cuyo unico texto son notas o campos rellenados
+    no es «un escaneado». Ese texto no se ingiere (no es el contenido de la
+    pagina y no tiene posicion en ella), pero se nombra.
+    """
+    try:
+        for campo in (reader.get_fields() or {}).values():
+            valor = campo.get("/V") if hasattr(campo, "get") else None
+            if isinstance(valor, str) and valor.strip():
+                return True
+        for pagina in reader.pages:
+            anotaciones = pagina.get("/Annots")
+            if anotaciones is None:
+                continue
+            for anotacion in anotaciones.get_object():
+                contenido = anotacion.get_object().get("/Contents")
+                if isinstance(contenido, str) and contenido.strip():
+                    return True
+    except SERVER_FAILURES:
+        raise
+    except Exception:  # noqa: BLE001 - sin poder mirarlo, no se afirma que lo haya
+        return False
+    return False
+
+
+@dataclass(frozen=True)
+class NativeTextProbe:
+    """Lo que una lectura previa sabe de un PDF antes de procesarlo.
+
+    `first_page` es la primera pagina con texto nativo (desde 1) o `None`.
+    `unreadable_pages` son las paginas que pypdf no pudo leer HASTA esa (si no
+    hay ninguna con texto, todas las ilegibles). `text_outside_pages` solo se
+    calcula cuando `first_page` es `None`.
+    """
+
+    first_page: Optional[int]
+    pages: int
+    unreadable_pages: tuple[int, ...] = ()
+    text_outside_pages: bool = False
+
+
+def probe_native_text(
+    data: bytes, *, min_chars: int = MIN_NATIVE_CHARS, where: str = "PDF"
+) -> NativeTextProbe:
+    """Busca la primera pagina con texto nativo. Se PARA en cuanto la encuentra.
+
+    Existe para que la ingesta pueda decir ANTES de gastar la corrida que un
+    PDF no tiene texto: sin esto, un PDF escaneado recorria la cadena entera y
+    terminaba «bien» con cero menciones. Con un PDF normal mira una o dos
+    paginas; solo recorre el documento entero cuando no hay texto en ninguna.
+
+    Mismo criterio y misma llamada que `PdfAdapter.extract` (`extract_text` y
+    el umbral `min_chars`), y la misma tolerancia: una pagina que no se puede
+    leer se anota y se sigue. Levanta `NormalizationError` si el PDF no se
+    puede abrir (`CORRUPT_SOURCE`, `EMPTY_SOURCE`) o pide contrasena
+    (`PASSWORD_REQUIRED`).
+    """
+    reader = _open_reader(data, where)
+    total = len(reader.pages)
     if not total:
         raise errors.NormalizationError(errors.EMPTY_SOURCE, f"{where} no tiene paginas")
+    ilegibles: list[int] = []
     for index in range(total):
         try:
             text = reader.pages[index].extract_text() or ""
-        except Exception as exc:
-            raise errors.NormalizationError(
-                errors.CORRUPT_SOURCE,
-                f"pagina {index + 1} de {where} ilegible: {exc}",
-            ) from exc
+        except SERVER_FAILURES:
+            raise
+        except Exception:  # noqa: BLE001 - la pagina, no el documento
+            ilegibles.append(index + 1)
+            continue
         if len(text.strip()) >= min_chars:
-            return index + 1
-    return None
+            return NativeTextProbe(index + 1, total, tuple(ilegibles))
+    return NativeTextProbe(None, total, tuple(ilegibles), _text_outside_pages(reader))
+
+
+def first_page_with_native_text(
+    data: bytes, *, min_chars: int = MIN_NATIVE_CHARS, where: str = "PDF"
+) -> Optional[int]:
+    """Numero (desde 1) de la primera pagina con texto nativo, o `None`."""
+    return probe_native_text(data, min_chars=min_chars, where=where).first_page
 
 
 class PdfAdapter(SourceAdapter):
@@ -104,27 +189,16 @@ class PdfAdapter(SourceAdapter):
     min_native_chars = MIN_NATIVE_CHARS
 
     def extract(self, source: SourceInput, options: IngestOptions) -> AdapterOutput:
+        reader = _open_reader(source.data, source.original_name)
         try:
-            from pypdf import PdfReader
-        except ImportError as exc:  # pragma: no cover - dependencia declarada
-            raise errors.NormalizationError(
-                errors.UNSUPPORTED_SOURCE_KIND, f"pypdf no disponible: {exc}"
-            ) from exc
-
-        if not source.data.startswith(b"%PDF-"):
-            raise errors.NormalizationError(
-                errors.CORRUPT_SOURCE,
-                f"{source.original_name} no empieza por %PDF-: no es un PDF",
-            )
-        try:
-            reader = PdfReader(io.BytesIO(source.data))
             pages = list(reader.pages)
-        except Exception as exc:  # pypdf lanza varios tipos propios
+        except SERVER_FAILURES:
+            raise
+        except Exception as exc:  # el arbol de paginas, no una pagina
             raise errors.NormalizationError(
                 errors.CORRUPT_SOURCE,
                 f"{source.original_name} no se puede abrir como PDF: {exc}",
             ) from exc
-
         if not pages:
             raise errors.NormalizationError(
                 errors.EMPTY_SOURCE, f"{source.original_name} no tiene paginas"
@@ -133,17 +207,33 @@ class PdfAdapter(SourceAdapter):
         episodes: list[EpisodeDraft] = []
         with_text = 0
         pending: list[int] = []
+        unreadable: list[int] = []
         for index, page in enumerate(pages, start=1):
             try:
                 text = page.extract_text() or ""
-            except Exception as exc:
-                raise errors.NormalizationError(
-                    errors.CORRUPT_SOURCE,
-                    f"pagina {index} de {source.original_name} ilegible: {exc}",
-                ) from exc
+            except SERVER_FAILURES:
+                raise
+            except Exception as exc:  # noqa: BLE001 - la pagina, no el documento
+                unreadable.append(index)
+                episodes.append(
+                    EpisodeDraft(
+                        modality="IMAGE",
+                        text=None,
+                        page=index,
+                        bbox={**FULL_PAGE_BBOX, "page": index},
+                        quality=quality(0.0, [PAGE_UNREADABLE]),
+                        metadata={
+                            "pending_reason": PAGE_UNREADABLE,
+                            # El TIPO, no el mensaje: el mensaje de pypdf puede
+                            # citar bytes del fichero.
+                            "error_type": type(exc).__name__,
+                        },
+                    )
+                )
+                continue
             if len(text.strip()) >= self.min_native_chars:
                 with_text += 1
-                episodes.extend(episodes_from_text(text, page=index))
+                episodes.extend(episodes_from_text(join_wrapped_lines(text), page=index))
             else:
                 pending.append(index)
                 episodes.append(
@@ -161,6 +251,14 @@ class PdfAdapter(SourceAdapter):
                     )
                 )
 
+        if len(unreadable) == len(pages):
+            # NI UNA pagina se pudo leer: eso ya no es «una pagina rota», es un
+            # documento que no se puede leer, y se dice como tal.
+            raise errors.NormalizationError(
+                errors.CORRUPT_SOURCE,
+                f"{source.original_name}: ninguna de sus {len(pages)} paginas se puede leer",
+            )
+
         return AdapterOutput(
             source_kind="PDF",
             mime_type="application/pdf",
@@ -170,5 +268,6 @@ class PdfAdapter(SourceAdapter):
                 "pdf_pages": len(pages),
                 "pdf_pages_with_native_text": with_text,
                 "pdf_pages_pending_recognition": pending,
+                "pdf_pages_unreadable": unreadable,
             },
         )

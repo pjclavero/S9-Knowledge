@@ -150,6 +150,8 @@ KIND_BY_EXTENSION = {
 #: tal cual y el panel los traduce a una frase.
 PDF_SIN_TEXTO_EXTRAIBLE = "PDF_SIN_TEXTO_EXTRAIBLE"
 PDF_ILEGIBLE = "PDF_ILEGIBLE"
+PDF_CON_CONTRASENA = "PDF_CON_CONTRASENA"
+PDF_TEXTO_SOLO_EN_ANOTACIONES = "PDF_TEXTO_SOLO_EN_ANOTACIONES"
 
 
 def _utc_now() -> str:
@@ -298,29 +300,58 @@ def exigir_texto_nativo_pdf(source: SourceInput) -> None:
     saber que el problema es el propio fichero. Aqui se para antes, con un
     codigo propio.
 
-    Un PDF que ni siquiera se abre (danado, truncado, cifrado con un metodo
-    que el servidor no sabe descifrar) sale con `PDF_ILEGIBLE`.
+    Cada causa tiene su codigo, porque cada una pide al operador algo distinto:
+
+      * `PDF_CON_CONTRASENA`: cifrado con contrasena de APERTURA;
+      * `PDF_ILEGIBLE`: no se abre, o no se puede leer ni una pagina;
+      * `PDF_TEXTO_SOLO_EN_ANOTACIONES`: las paginas no tienen texto, pero hay
+        texto en notas o campos de formulario (decir «escaneado» seria falso);
+      * `PDF_SIN_TEXTO_EXTRAIBLE`: ni una pagina con texto nativo.
+
+    `MemoryError` y `RecursionError` NO se traducen: son fallos del servidor y
+    suben tal cual.
     """
-    from ..multimodal.adapters.pdf import first_page_with_native_text
-    from ..multimodal.errors import NormalizationError
+    from ..multimodal import errors as normalization_errors
+    from ..multimodal.adapters.pdf import probe_native_text
 
     try:
-        primera = first_page_with_native_text(source.data, where=source.original_name)
-    except NormalizationError as exc:
-        raise PipelineError(
-            "input",
-            f"{PDF_ILEGIBLE}: {source.original_name} no se puede leer como PDF "
-            f"({exc.reason_code}): {exc.message}",
-            code=PDF_ILEGIBLE,
-        ) from exc
-    if primera is None:
-        raise PipelineError(
-            "input",
-            f"{PDF_SIN_TEXTO_EXTRAIBLE}: {source.original_name} no tiene texto "
-            "extraible en ninguna pagina (escaneado o solo imagen); necesita "
-            "OCR, y esta ingesta no lo hace",
-            code=PDF_SIN_TEXTO_EXTRAIBLE,
+        sonda = probe_native_text(source.data, where=source.original_name)
+    except normalization_errors.NormalizationError as exc:
+        codigo = (
+            PDF_CON_CONTRASENA
+            if exc.reason_code == normalization_errors.PASSWORD_REQUIRED
+            else PDF_ILEGIBLE
         )
+        raise PipelineError(
+            "input",
+            f"{codigo}: {source.original_name} no se puede leer como PDF "
+            f"({exc.reason_code}): {exc.message}",
+            code=codigo,
+        ) from exc
+    if sonda.first_page is not None:
+        return
+    if sonda.unreadable_pages and len(sonda.unreadable_pages) == sonda.pages:
+        raise PipelineError(
+            "input",
+            f"{PDF_ILEGIBLE}: {source.original_name}: ninguna de sus "
+            f"{sonda.pages} paginas se puede leer",
+            code=PDF_ILEGIBLE,
+        )
+    if sonda.text_outside_pages:
+        raise PipelineError(
+            "input",
+            f"{PDF_TEXTO_SOLO_EN_ANOTACIONES}: {source.original_name} no tiene "
+            "texto en sus paginas; solo en anotaciones o campos de formulario, "
+            "que esta ingesta no lee",
+            code=PDF_TEXTO_SOLO_EN_ANOTACIONES,
+        )
+    raise PipelineError(
+        "input",
+        f"{PDF_SIN_TEXTO_EXTRAIBLE}: {source.original_name} no tiene texto "
+        "extraible en ninguna pagina (escaneado o solo imagen); necesita "
+        "OCR, y esta ingesta no lo hace",
+        code=PDF_SIN_TEXTO_EXTRAIBLE,
+    )
 
 
 def input_hash_of(source: SourceInput) -> dict:

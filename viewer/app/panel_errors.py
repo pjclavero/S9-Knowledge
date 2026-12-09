@@ -283,9 +283,36 @@ CATALOGO: dict[str, str] = {
         "ingerido nada. Si tienes una version del documento con texto "
         "seleccionable, sube esa.",
     "PDF_ILEGIBLE":
-        "Este PDF no se puede leer: esta danado, incompleto o protegido con un "
-        "cifrado que el servidor no sabe abrir. No se ha ingerido nada. Prueba "
-        "a guardar o exportar de nuevo el documento como PDF sin proteccion.",
+        "Este PDF no se puede leer: esta danado o incompleto, o ninguna de sus "
+        "paginas se puede abrir. No se ha ingerido nada. Prueba a guardar o "
+        "exportar de nuevo el documento como PDF.",
+    "PDF_CON_CONTRASENA":
+        "Este PDF esta protegido con una contrasena de apertura, y la ingesta "
+        "no tiene esa contrasena. No se ha ingerido nada. Guarda una copia del "
+        "documento sin contrasena de apertura y sube esa.",
+    "PDF_TEXTO_SOLO_EN_ANOTACIONES":
+        "Las paginas de este PDF no tienen texto propio: el unico texto esta en "
+        "anotaciones o en campos de formulario, que esta ingesta no lee. No se "
+        "ha ingerido nada. Si el contenido esta en la pagina como imagen, "
+        "necesitaria OCR, que esta ingesta todavia no hace.",
+    "FUENTE_DEMASIADO_GRANDE":
+        "Esta fuente supera el tamano maximo que este servicio acepta para una "
+        "ingesta, asi que no se ha ingerido nada. Dividela en partes mas "
+        "pequenas o pide a quien administra el servicio que amplie el limite "
+        "(S9K_INGEST_MAX_FILE_MB).",
+    # --- limites de la corrida (P2-1): fallos del SERVIDOR, no del documento ---
+    "INGEST_TIEMPO_AGOTADO":
+        "La ingesta ha superado el tiempo maximo permitido para un trabajo y se "
+        "ha detenido, asi que no se ha ingerido nada; la cola sigue atendiendo "
+        "los demas trabajos. Si la fuente es muy grande, dividela en partes, o "
+        "pide a quien administra el servicio que amplie el limite "
+        "(S9K_INGEST_MAX_SECONDS).",
+    "INGEST_RECURSOS_AGOTADOS":
+        "El servidor se ha quedado sin memoria (o ha agotado un limite interno) "
+        "procesando esta fuente, y la ingesta se ha detenido. No es un defecto "
+        "demostrado del documento. No se ha ingerido nada. Avisa a quien "
+        "administra el servicio: puede hacer falta mas memoria para el trabajo "
+        "(S9K_INGEST_MAX_MEMORY_MB) o dividir la fuente.",
     # --- observacion del grafo (Slice 2 - Corte 5) ---
     #
     # Las dos dicen lo MISMO que se ha perdido --la ingesta no ha podido
@@ -361,6 +388,12 @@ CARENCIAS = {
         "Algunas paginas de este PDF no tienen texto extraible (parecen "
         "escaneadas o son solo imagen) y no se han leido: necesitarian OCR, "
         "que esta ingesta todavia no hace. El resumen dice cuantas son.",
+    # P2-4. Paginas que pypdf no pudo leer: se saltaron y el resto del libro
+    # siguio. No es que esten escaneadas: es que no se pueden abrir.
+    "PDF_PAGINAS_ILEGIBLES":
+        "Algunas paginas de este PDF no se han podido leer (estan danadas) y se "
+        "han saltado; el resto del documento si se ha procesado. El resumen "
+        "dice cuantas son.",
 }
 
 #: CARENCIAS QUE OTRA YA EXPLICA. `(codigo, la que lo explica) -> frase`.
