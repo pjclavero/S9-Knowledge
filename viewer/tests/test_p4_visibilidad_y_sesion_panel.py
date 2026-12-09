@@ -341,3 +341,82 @@ def test_lo_de_una_partida_se_sella_con_su_sesion_y_su_visibilidad(
             f"P4 CADENA: {o['operation_id']} se sello con visibilidad "
             f"{o['payload'].get('visibility')!r}"
         )
+
+
+# ===========================================================================
+# 5. YA EXISTE CON OTRA VISIBILIDAD: acuse veraz, remedio que existe, sin bucle
+# ===========================================================================
+class _Rechazo:
+    def __init__(self, code, detail):
+        self.code = code
+        self.detail = detail
+
+
+_PLAN_UNA_AFIRMACION = {"mutation_operations": [
+    {"operation_id": "op:a", "operation_type": "CREATE_ASSERTION", "decision_id": "d1"},
+    {"operation_id": "op:e", "operation_type": "CREATE_ENTITY", "decision_id": "d2"},
+]}
+
+
+@pytest.mark.parametrize("operacion", ["op:a", "op:e"])
+def test_ya_existe_con_otra_visibilidad_no_culpa_a_otra_ingesta(operacion):
+    from app.services import v3_apply as va
+
+    rechazo = _Rechazo("EXEC_TARGET_ALREADY_EXISTS",
+                       {"operation_id": operacion, "otra_visibilidad": True})
+    conflicto = va.clasificar_conflicto([rechazo], _PLAN_UNA_AFIRMACION)
+    assert conflicto and conflicto["operador"] == "APPLY_REJECTED_OTRA_VISIBILIDAD", (
+        f"P4 OTRA VISIBILIDAD: la misma fuente con otra visibilidad se anuncia como "
+        f"{conflicto and conflicto['operador']!r}"
+    )
+    # Sin la marca del writer sigue siendo el «ya existe» de siempre.
+    sin_marca = va.clasificar_conflicto(
+        [_Rechazo("EXEC_TARGET_ALREADY_EXISTS", {"operation_id": "op:a"})],
+        _PLAN_UNA_AFIRMACION)
+    assert sin_marca["operador"] == "APPLY_REJECTED_AFIRMACION_YA_EXISTE"
+
+
+def test_ya_existe_con_otra_visibilidad_bloquea_preparar_hasta_cambiar_una_decision():
+    from app.services import v3_apply as va
+
+    fila = {"apply_notes_json": json.dumps([va.NOTA_CONFLICTO_DE_VISIBILIDAD])}
+    causa = va.causa_de_superseded(fila)
+    assert causa == "PLAN_SUPERSEDED_OTRA_VISIBILIDAD", (
+        f"P4 OTRA VISIBILIDAD: el plan superseded no dice su causa ({causa})"
+    )
+    estado = va.EstadoDelPlan(estado="superseded", aprobadas=1, causa_superseded=causa)
+    assert estado.sellable is False, (
+        "P4 BUCLE: se ofrece volver a preparar lo que va a abortar igual"
+    )
+    # Cambiar una decision lo levanta (es la causa generica que `estado` pone).
+    levantado = va.EstadoDelPlan(estado="superseded", aprobadas=1,
+                                 causa_superseded="PLAN_SUPERSEDED_TRAS_APPLY_FALLIDO")
+    assert levantado.sellable is True
+
+
+def test_las_frases_de_otra_visibilidad_dicen_la_verdad_y_un_remedio_que_existe():
+    from app import panel_errors
+    from app.services import v3_apply as va
+
+    for codigo in ("APPLY_REJECTED_OTRA_VISIBILIDAD", "PLAN_SUPERSEDED_OTRA_VISIBILIDAD"):
+        assert codigo in va.CODIGOS
+        frase = panel_errors.CATALOGO.get(codigo, "")
+        assert "otra visibilidad" in frase and "otra ingesta" not in frase, (
+            f"P4 OTRA VISIBILIDAD: {codigo}: {frase!r}"
+        )
+        assert "no se cambia desde aquí" in frase, frase
+        assert "rechaza en la revisión" in frase, frase
+
+
+def test_la_pantalla_dice_que_mover_un_fichero_no_cambia_lo_anadido(
+        real_app, panel_on, cola, operador, boveda):
+    html = _pantalla(operador)
+    aviso = re.search(r'data-role="mover-no-cambia-lo-anadido">(.*?)</p>', html, re.S)
+    assert aviso and "no cambia la visibilidad de lo que ya se añadió" in re.sub(
+        r"\s+", " ", aviso.group(1)), "P4 PANTALLA: no se avisa de que mover no cambia lo añadido"
+    # Y quién lo verá, en lenguaje de producto: ni un código interno a la vista.
+    tabla = re.search(r'data-role="ambito-de-fuentes".*?</table>', html, re.S).group(0)
+    celdas = re.findall(r'data-col="visibilidad">(.*?)</td>', tabla)
+    assert set(celdas) == {"Jugadores", "Narración", "Secreto"}, (
+        f"P4 PANTALLA: la columna de visibilidad no habla en lenguaje de producto ({celdas})"
+    )

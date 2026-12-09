@@ -36,6 +36,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
+import warnings
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -158,6 +159,16 @@ def _censo(driver, ws) -> list[dict]:
             {"ws": ws})]
 
 
+def _aristas(driver, ws) -> list[dict]:
+    """Las aristas entidad -> entidad que escribio el writer, con su visibilidad."""
+    with driver.session() as s:
+        return [r.data() for r in s.run(
+            "MATCH (a:V3Entity {workspace:$ws})-[r]->(b:V3Entity {workspace:$ws}) "
+            "RETURN type(r) AS tipo, r.visibility AS visibility, "
+            "r.visibility_source AS fuente ORDER BY tipo",
+            {"ws": ws})]
+
+
 # ---------------------------------------------------------------------------
 # Los lectores, por el productor de contextos del producto
 # ---------------------------------------------------------------------------
@@ -207,29 +218,35 @@ def proveedor():
 
 
 def _ve(proveedor, ws, ctx) -> dict:
-    """Lo que ESE lector ve de ESE workspace: entidades y hechos."""
+    """Lo que ESE lector ve de ESE workspace: entidades, hechos y aristas."""
     from app.authz.filtered_provider import PolicyFilteredProvider
 
     filtrado = PolicyFilteredProvider(proveedor, ctx)
     entidades, _ = filtrado.list_entities(ws, limit=1000)
     hechos = filtrado.list_assertions(ws)
-    return {"entidades": len(entidades), "hechos": len(hechos)}
+    _nodos, aristas = filtrado.graph(ws, limit=1000)
+    return {"entidades": len(entidades), "hechos": len(hechos), "aristas": len(aristas)}
 
 
-def _todo(proveedor, ws) -> dict:
+def _todo(proveedor, ws, *, con_aristas=False) -> dict:
     visto = _ve(proveedor, ws, _admin(ws))
     assert visto["entidades"] > 0 and visto["hechos"] > 0, (
         f"ni el administrador ve nada en {ws}: el escenario no escribio nada ({visto})"
     )
+    if con_aristas:
+        assert visto["aristas"] > 0, (
+            f"el apply no dejo ni una arista en {ws}: la visibilidad de las "
+            f"aristas no se esta midiendo ({visto})"
+        )
     return visto
 
 
 def _nada(visto: dict) -> bool:
-    return visto == {"entidades": 0, "hechos": 0}
+    return visto == {"entidades": 0, "hechos": 0, "aristas": 0}
 
 
 # ===========================================================================
-# 1. CADA CARPETA, SU LECTOR
+# 1. CADA CARPETA, SU LECTOR (aristas incluidas)
 # ===========================================================================
 def test_lo_de_compartido_lo_ve_el_jugador_del_juego(driver, proveedor, tmp_path):
     ws = PREFIJO + "compartido"
@@ -239,10 +256,14 @@ def test_lo_de_compartido_lo_ve_el_jugador_del_juego(driver, proveedor, tmp_path
         f"P4 REAL COMPARTIDO: el grafo no tiene lo que la carpeta decidio: {censo}"
     )
     assert all(f["fuente"] == "explicit" and f["known_by"] == [] for f in censo), censo
-    todo = _todo(proveedor, ws)
+    todo = _todo(proveedor, ws, con_aristas=True)
+    aristas = _aristas(driver, ws)
+    assert aristas and all(a["visibility"] == "player" for a in aristas), (
+        f"P4 REAL ARISTAS: las aristas no llevan la visibilidad de la carpeta: {aristas}"
+    )
     assert _ve(proveedor, ws, _jugador(ws)) == todo, (
         "P4 REAL COMPARTIDO: un jugador con acceso al juego no ve lo de "
-        "`compartido/`"
+        "`compartido/` (entidades, hechos o aristas)"
     )
     # La capa juego no se abre a quien no es nadie (LORE-ANONIMO-DENEGADO).
     assert _nada(_ve(proveedor, ws, _anonimo(ws)))
@@ -252,15 +273,36 @@ def test_lo_de_reservado_lo_ve_el_narrador_y_no_el_jugador(driver, proveedor, tm
     ws = PREFIJO + "reservado"
     _por_la_cli(driver, tmp_path, ws, visibility="narrator")
     assert all(f["visibility"] == "narrator" for f in _censo(driver, ws))
-    todo = _todo(proveedor, ws)
+    todo = _todo(proveedor, ws, con_aristas=True)
+    assert all(a["visibility"] == "narrator" for a in _aristas(driver, ws)), (
+        f"P4 REAL ARISTAS: {_aristas(driver, ws)}"
+    )
     assert _nada(_ve(proveedor, ws, _jugador(ws))), (
-        "P4 REAL RESERVADO: el jugador ve material del narrador"
+        "P4 REAL RESERVADO: el jugador ve material del narrador (o sus aristas)"
     )
     assert _nada(_ve(proveedor, ws, _revisor(ws))), (
         "P4 REAL RESERVADO: el revisor ve material del narrador"
     )
     assert _ve(proveedor, ws, _narrador(ws)) == todo, (
         "P4 REAL RESERVADO: quien tiene la llave del narrador no lo ve"
+    )
+
+
+def test_lo_de_referencia_lo_ve_quien_tiene_la_llave_de_referencia(
+        driver, proveedor, tmp_path):
+    ws = PREFIJO + "referencia"
+    _por_la_cli(driver, tmp_path, ws, visibility="reference")
+    assert all(f["visibility"] == "reference" for f in _censo(driver, ws))
+    todo = _todo(proveedor, ws)
+    assert _ve(proveedor, ws, _jugador(ws)) == todo, (
+        "P4 REAL REFERENCIA: el jugador (que tiene la llave de referencia) no ve "
+        "lo de `referencia/`"
+    )
+    from app.policies.models import ViewerContext
+    sin_llave = ViewerContext(role="viewer", allowed_workspaces=frozenset({ws}),
+                              can_view_lore=True, can_view_reference=False)
+    assert _nada(_ve(proveedor, ws, sin_llave)), (
+        "P4 REAL REFERENCIA: un lector sin la llave de referencia ve `referencia/`"
     )
 
 
@@ -333,6 +375,15 @@ def test_lo_de_un_juego_no_lo_ve_el_jugador_de_otro(driver, proveedor, tmp_path)
 # ===========================================================================
 # 4. EL CAMINO DE LA WEB: cola -> propuestas -> revision -> sellado -> APPLY
 # ===========================================================================
+#: Donde vive la fuente en la boveda de cada caso. El worker vuelve a
+#: clasificar la ruta (P4): la carpeta tiene que decir lo mismo que el trabajo.
+CARPETA_DE = {
+    "player": ("compartido", "lore"),
+    "secret": ("entrada",),
+    None: ("entrada",),
+}
+
+
 @pytest.fixture
 def web(monkeypatch, tmp_path):
     """El entorno de un despliegue: credencial en fichero privado y escritura
@@ -351,20 +402,37 @@ def web(monkeypatch, tmp_path):
     get_settings.cache_clear()
 
 
-def _por_la_web(web, tmp_path, ws, *, visibility, partida=None, sesion=None) -> str:
-    """Lo que hace el producto tras el formulario: el MISMO payload que el
-    panel encola, el handler real, una aprobacion, el sellado y el APPLY."""
-    from app.config import get_settings
-    from app.services.v3_apply import ReviewApplyService
-    from jobs.handlers.ingest_v3 import handle_ingest_v3
+def _juego_en_boveda(tmp_path, ws) -> dict:
+    """`<raiz>/<ws>/` con perfil y catalogo PROPIOS: la forma que el catalogo
+    de la boveda da al trabajo (perfil en la carpeta del juego)."""
+    juego = tmp_path / "bovedas" / ws
+    return {"juego": juego, **_material(juego, ws)}
 
-    from test_panel_apply_desde_la_ui import _aplicable, _decidir, _propuestas
+
+def _colocar(juego: Path, visibility, partida=None) -> Path:
+    """Copia la fuente en la carpeta que corresponde, y BORRA cualquier otra
+    copia: es un MOVIMIENTO de fichero, no un duplicado."""
+    for vieja in juego.rglob(FUENTE.name):
+        vieja.unlink()
+    if partida is not None:
+        destino = juego / "partidas" / partida / "sesiones" / "sesion-01" / FUENTE.name
+    else:
+        destino = juego.joinpath(*CARPETA_DE[visibility], FUENTE.name)
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    destino.write_text(FUENTE.read_text(encoding="utf-8"), encoding="utf-8")
+    return destino
+
+
+def _ingerir_por_la_cola(web, m, ws, *, visibility, partida=None, sesion=None) -> str:
+    """El MISMO payload que encola el panel, y el handler real. Su `job_id`."""
+    from app.config import get_settings
+    from jobs.handlers.ingest_v3 import handle_ingest_v3
 
     web.setenv("S9K_WRITER_WORKSPACE", ws)
     get_settings.cache_clear()
-    m = _material(tmp_path / ws, ws)
+    fuente = _colocar(m["juego"], visibility, partida)
     payload = {
-        "source_path": str(FUENTE),
+        "source_path": str(fuente),
         "profile_path": str(m["perfil"]),
         "catalog_path": str(m["catalogo"]),
         "workspace": ws,
@@ -375,13 +443,43 @@ def _por_la_web(web, tmp_path, ws, *, visibility, partida=None, sesion=None) -> 
         payload["known_from_session"] = sesion
     job_id = "job-p4-" + uuid.uuid4().hex[:10]
     handle_ingest_v3(payload, job_id=job_id)
+    return job_id
+
+
+def _aprobar(job_id: str, proposal_id: str | None = None) -> dict:
+    """Aprueba UNA propuesta aplicable de la corrida (o la que se diga)."""
+    from test_panel_apply_desde_la_ui import _aplicable, _decidir, _propuestas
+
     propuestas = _propuestas(Path(os.environ["S9K_V3_REVIEW_PROPOSALS_DIR"]))
-    elegida = _aplicable(propuestas, job_id)
+    if proposal_id is None:
+        elegida = _aplicable(propuestas, job_id)
+    else:
+        elegida = next((p for p in propuestas if p["proposal_id"] == proposal_id
+                        and job_id in (p.get("package_runs") or ())), None)
     assert elegida is not None, "ninguna propuesta aplicable: el caso no mide nada"
     _decidir(elegida, "APPROVE")
+    return elegida
+
+
+def _sellar_y_aplicar(ws, job_id):
+    """Sella y aplica. Devuelve `(salida, codigo_de_error)`."""
+    from app.services.v3_apply import ApplyError, ReviewApplyService
+
     servicio = ReviewApplyService()
     servicio.sellar(workspace=ws, job_id=job_id)
-    servicio.aplicar(workspace=ws, job_id=job_id, operator_id="panel:p4")
+    try:
+        return servicio.aplicar(workspace=ws, job_id=job_id, operator_id="panel:p4"), None
+    except ApplyError as exc:
+        return None, exc.code
+
+
+def _por_la_web(web, tmp_path, ws, *, visibility, partida=None, sesion=None) -> str:
+    m = _juego_en_boveda(tmp_path, ws)
+    job_id = _ingerir_por_la_cola(web, m, ws, visibility=visibility,
+                                  partida=partida, sesion=sesion)
+    _aprobar(job_id)
+    _salida, codigo = _sellar_y_aplicar(ws, job_id)
+    assert codigo is None, f"el apply por la web fallo con {codigo}"
     return job_id
 
 
@@ -415,4 +513,80 @@ def test_por_la_web_lo_de_una_partida_se_aplica_y_respeta_el_tope(
     )
     assert _ve(proveedor, ws, _jugador(ws, PARTIDA, 3))["hechos"] > 0, (
         "P4 REAL WEB: un jugador en la sesion 3 no ve lo aprobado para la 3"
+    )
+
+
+# ===========================================================================
+# 5. P2: LA MISMA FUENTE, REINGERIDA CON OTRA VISIBILIDAD
+# ===========================================================================
+def _reingesta(driver, web, tmp_path, ws, primera, segunda) -> dict:
+    """Ingesta -> aprobar -> APPLY; deshacer la aprobacion (la misma propuesta
+    vuelve a la cola); MOVER el fichero a la carpeta de `segunda`; reingesta ->
+    aprobar LA MISMA propuesta -> sellar -> APPLY."""
+    from app.services.v3_apply import ReviewApplyService
+    from app.services.v3_review import ReviewService
+
+    m = _juego_en_boveda(tmp_path, ws)
+    job_a = _ingerir_por_la_cola(web, m, ws, visibility=primera)
+    elegida = _aprobar(job_a)
+    _salida, codigo_a = _sellar_y_aplicar(ws, job_a)
+    assert codigo_a is None, f"la primera ingesta no se aplico: {codigo_a}"
+    antes = _censo(driver, ws)
+
+    ReviewService().undo_last(workspace=ws, reviewer="apply_operador",
+                              request_id="req-p4-deshacer-" + uuid.uuid4().hex[:8])
+    job_b = _ingerir_por_la_cola(web, m, ws, visibility=segunda)
+    _aprobar(job_b, elegida["proposal_id"])
+    salida_b, codigo_b = _sellar_y_aplicar(ws, job_b)
+    estado = ReviewApplyService().estado(workspace=ws, job_id=job_b)
+    return {"antes": antes, "despues": _censo(driver, ws),
+            "salida": salida_b, "codigo": codigo_b, "estado": estado}
+
+
+def test_reingerir_la_misma_fuente_con_otra_visibilidad_lo_dice_y_no_cambia_nada(
+        driver, web, tmp_path):
+    """El fichero se mueve de `entrada/` (secreto) a `compartido/` (jugadores)."""
+    from app import panel_errors
+
+    ws = PREFIJO + "reingesta"
+    r = _reingesta(driver, web, tmp_path, ws, "secret", "player")
+    assert r["codigo"] == "APPLY_REJECTED_OTRA_VISIBILIDAD", (
+        f"P4 REAL OTRA VISIBILIDAD: la reingesta con otra visibilidad acabo en "
+        f"{r['codigo']!r} (salida {r['salida']})"
+    )
+    frase = panel_errors.CATALOGO[r["codigo"]]
+    assert "otra ingesta" not in frase and "otra visibilidad" in frase
+    assert r["despues"] == r["antes"], (
+        "P4 REAL OTRA VISIBILIDAD: la reingesta cambio lo ya escrito: "
+        f"{r['antes']} -> {r['despues']}"
+    )
+    assert r["antes"] and all(f["visibility"] == "secret" for f in r["despues"])
+    # SIN BUCLE: no se ofrece volver a preparar lo mismo, y se dice por que.
+    assert r["estado"].causa_superseded == "PLAN_SUPERSEDED_OTRA_VISIBILIDAD", (
+        f"P4 REAL OTRA VISIBILIDAD: causa {r['estado'].causa_superseded!r}"
+    )
+    assert r["estado"].sellable is False, (
+        "P4 REAL OTRA VISIBILIDAD: la pantalla ofrece volver a preparar lo que "
+        "va a abortar igual (bucle)"
+    )
+
+
+def test_MEDIDA_reingerir_sin_cambiar_la_visibilidad(driver, web, tmp_path):
+    """MEDIDA, no garantia nueva: lo que hacia la misma reingesta ANTES de P4
+    (ninguna de las dos corridas declara visibilidad). Se deja dicho en el
+    resumen de avisos de pytest y se exige solo lo que no se negocia: que no
+    cambie nada en el grafo y que no se culpe a la visibilidad."""
+    ws = PREFIJO + "reingesta-igual"
+    r = _reingesta(driver, web, tmp_path, ws, None, None)
+    warnings.warn(
+        f"P4 MEDIDA reingesta sin visibilidad declarada: codigo={r['codigo']!r} "
+        f"salida={'sin cambios' if r['salida'] and r['salida'].get('sin_cambios') else r['salida']} "
+        f"causa={r['estado'].causa_superseded!r}",
+        UserWarning, stacklevel=1,
+    )
+    assert r["despues"] == r["antes"], (
+        f"P4 REAL MEDIDA: la reingesta cambio lo ya escrito: {r['antes']} -> {r['despues']}"
+    )
+    assert r["codigo"] != "APPLY_REJECTED_OTRA_VISIBILIDAD", (
+        "P4 REAL MEDIDA: sin cambiar la visibilidad se culpa a la visibilidad"
     )

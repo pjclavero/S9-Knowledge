@@ -36,6 +36,8 @@ SELLADO = "data-engine/app/knowledge_v3/review_plan.py"
 PIPELINE = "data-engine/app/knowledge_v3/pipeline/pipeline.py"
 HANDLER = "data-engine/app/jobs/handlers/ingest_v3.py"
 PANEL = "viewer/app/routers/chassis_operations.py"
+APPLY = "viewer/app/services/v3_apply.py"
+INGEST_CLI = "data-engine/app/knowledge_v3/pipeline/ingest_cli.py"
 TEST = "data-engine/app/tests/test_p4_visibilidad_de_extremo_a_extremo.py"
 TEST_PANEL = "viewer/tests/test_p4_visibilidad_y_sesion_panel.py"
 
@@ -74,7 +76,8 @@ MUTACIONES = [
              '                "visibility": None,',
              (TEST_PANEL,), ("P4 PANEL PIERDE:",)),
     Mutacion("el handler no pasa la visibilidad al nucleo",
-             HANDLER, '    visibility = _visibilidad_inicial(payload.get("visibility"))',
+             HANDLER,
+             '    visibility = _visibilidad_inicial(payload.get("visibility"), fuente, perfil)',
              "    visibility = None",
              (TEST,), ("P4 HANDLER PIERDE:",)),
     Mutacion("el planificador no pone la visibilidad en las operaciones",
@@ -100,10 +103,10 @@ MUTACIONES = [
     # --- ASCENDER la visibilidad --------------------------------------------
     Mutacion("el handler convierte lo desconocido en visible para jugadores",
              HANDLER,
-             '                "como no declarada y se escribira `secret`", valor)\n'
-             "    return None",
-             '                "como no declarada y se escribira `secret`", valor)\n'
-             '    return "player"',
+             '                    "como no declarada y se escribira `secret`", valor)\n'
+             "        return None",
+             '                    "como no declarada y se escribira `secret`", valor)\n'
+             '        return "player"',
              (TEST,), ("P4 ASCENSO:",)),
     Mutacion("lo no declarado se escribe visible para jugadores",
              VISIBILIDAD,
@@ -120,6 +123,32 @@ MUTACIONES = [
              "    if not isinstance(valor, str):\n"
              "        raise VisibilityStampError(",
              (TEST,), ("P4 ASCENSO:",)),
+    Mutacion("el handler se fia de la visibilidad del trabajo y no mira la ruta",
+             HANDLER, "    de_la_ruta = _visibilidad_de_la_ruta(fuente, perfil)",
+             "    de_la_ruta = valor",
+             (TEST,), ("P4 HANDLER CONFIA:",)),
+    Mutacion("PRECEDENCIA: en el motor gana el payload de la operacion a lo declarado",
+             PLANNER,
+             '        nuevo["payload"] = {**(op.get("payload") or {}), '
+             '"visibility": context.visibility}',
+             '        nuevo["payload"] = {"visibility": context.visibility, '
+             '**(op.get("payload") or {})}',
+             (TEST,), ("P4 PRECEDENCIA:",)),
+    Mutacion("PRECEDENCIA: en el sellado gana el payload de la operacion a lo declarado",
+             SELLADO, '        {**op, "payload": {**(op.get("payload") or {}), **extra}}',
+             '        {**op, "payload": {**extra, **(op.get("payload") or {})}}',
+             (TEST,), ("P4 PRECEDENCIA:",)),
+    Mutacion("PlanContext deja de validar la visibilidad",
+             PLANNER, "            if (not isinstance(self.visibility, str)\n"
+                      "                    or self.visibility not in NIVELES_INICIALES):",
+             "            if False:",
+             (TEST,), ("P4 VALIDACION:",)),
+    Mutacion("run_ingest deja de validar la visibilidad",
+             INGEST_CLI, "    if visibility is not None and (\n"
+                         "        not isinstance(visibility, str) or visibility not in "
+                         "NIVELES_INICIALES\n    ):",
+             "    if False:",
+             (TEST,), ("P4 VALIDACION:",)),
     Mutacion("el catalogo plano declara su `secret` por defecto como decision",
              PANEL, "        None if ambito.regla == sources_catalog.AMBITO_PLANO.regla",
              "        ambito.visibility if ambito.regla == sources_catalog.AMBITO_PLANO.regla",
@@ -150,6 +179,26 @@ MUTACIONES = [
                       '"PLAN_SESION_NO_DECLARADA" in str(exc):',
              "        if False:",
              (TEST,), ("P4 SIN SESION:",)),
+    Mutacion("el handler descarta en silencio una sesion sin partida",
+             HANDLER, "    if partida_id is None:\n"
+                      '        raise IngestV3Error("SESION_DE_REVELACION_SIN_PARTIDA")',
+             "    if False:\n"
+             '        raise IngestV3Error("SESION_DE_REVELACION_SIN_PARTIDA")',
+             (TEST,), ("P4 SESION SIN PARTIDA:",)),
+    # --- P2: YA EXISTE CON OTRA VISIBILIDAD ------------------------------------
+    Mutacion("el writer no distingue «ya existe con otra visibilidad»",
+             EXECUTOR, "        if isinstance(previa, str) and previa and previa != pedida:",
+             "        if False:",
+             (TEST,), ("P4 OTRA VISIBILIDAD:",)),
+    Mutacion("el apply vuelve a decir «la anadio otra ingesta» cuando es otra visibilidad",
+             APPLY, '        if codigo == "EXEC_TARGET_ALREADY_EXISTS" and '
+                    'detalle.get("otra_visibilidad") is True:',
+             "        if False:",
+             (TEST_PANEL,), ("P4 OTRA VISIBILIDAD:",)),
+    Mutacion("BUCLE: se ofrece volver a preparar lo que abortara igual",
+             APPLY, "        if self.causa_superseded == CAUSA_QUE_BLOQUEA_VISIBILIDAD:",
+             "        if False:",
+             (TEST_PANEL,), ("P4 BUCLE:",)),
     Mutacion("el sellado de la revision no pone la sesion en el plan de partida",
              SELLADO, '    if contexto.get("partida_id") is not None and '
                       "contexto.get(SESION_KEY) is not None:",

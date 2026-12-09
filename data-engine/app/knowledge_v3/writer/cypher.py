@@ -348,16 +348,23 @@ def read_entity_state_any_scope(entity_id: str, workspace: str) -> Query:
     """
     return Query(
         f"MATCH (n:{LABEL_ENTITY} {{entity_id: $id, workspace: $ws}}) "
-        "RETURN n.version AS version, n.state_hash AS state_hash",
+        "RETURN n.version AS version, n.state_hash AS state_hash, "
+        "n.visibility AS visibility",
         {"id": entity_id, "ws": workspace},
     )
 
 
 def read_assertion_state_any_scope(assertion_id: str, workspace: str) -> Query:
-    """Gemela de `read_entity_state_any_scope` para aserciones."""
+    """Gemela de `read_entity_state_any_scope` para aserciones.
+
+    P4: las dos devuelven tambien la `visibility` del nodo. Es lo que deja al
+    executor distinguir «ya existe» de «ya existe con OTRA visibilidad» (la
+    misma fuente reingerida desde otra carpeta), que tienen remedios distintos.
+    """
     return Query(
         f"MATCH (n:{LABEL_ASSERTION} {{assertion_id: $id, workspace: $ws}}) "
-        "RETURN n.version AS version, n.state_hash AS state_hash",
+        "RETURN n.version AS version, n.state_hash AS state_hash, "
+        "n.visibility AS visibility",
         {"id": assertion_id, "ws": workspace},
     )
 

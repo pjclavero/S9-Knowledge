@@ -945,10 +945,10 @@ def test_la_pantalla_ensena_el_ambito_de_cada_fuente(real_app, panel_on, cola,
     clanes = _fila_de_ambito(html, _handle_de(html, "clanes"))
     assert clanes["juego"] == "leyenda", clanes
     assert clanes["partida"] == "todo el juego", clanes
-    assert clanes["visibilidad"] == "player", clanes
+    assert clanes["visibilidad"] == "Jugadores", clanes
 
     impostor = _fila_de_ambito(html, _handle_de(html, "impostor"))
-    assert impostor["visibilidad"] == "secret", impostor
+    assert impostor["visibilidad"] == "Secreto", impostor
     assert impostor["partida"] in PARTIDAS_L5R, impostor
 
     assert clanes != impostor, (

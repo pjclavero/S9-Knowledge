@@ -34,7 +34,7 @@ from .ownership_identity import ownership_id_for_view
 from .admission import declares_local_override
 from .errors import WriterAbort
 from .idempotency import AppliedKeyStore
-from .visibility import SIN_DECLARAR, VisibilityStampError, nivel_inicial
+from .visibility import DEFAULT_LEVEL, SIN_DECLARAR, VisibilityStampError, nivel_inicial
 from .view import SignedView
 
 #: M4 (docs/v3/49 §2.5): catalogo COMPARTIDO con el ledger local -- una sola
@@ -301,11 +301,29 @@ def _assert_absent(tx: Any, op: dict, workspace: str, target_id: str, is_asserti
         if is_assertion
         else cypher.read_entity_state_any_scope
     )
-    if _single(tx, reader(target_id, workspace)) is not None:
+    existente = _single(tx, reader(target_id, workspace))
+    if existente is not None:
+        detalle: dict[str, Any] = {"operation_id": op["operation_id"], "target_id": target_id}
+        # P4. «YA EXISTE CON OTRA VISIBILIDAD» es otra causa que «ya existe»:
+        # la misma identidad ya escrita con otra visibilidad -- lo normal, la
+        # misma fuente reingerida tras mover el fichero de carpeta. El codigo
+        # es el mismo (el writer sigue siendo CREATE-only y no cambia la
+        # visibilidad de lo escrito); lo que cambia es que el DETALLE lo dice,
+        # para que el acuse no culpe a «otra ingesta».
+        previa = _field(existente, "visibility")
+        pedida = (op.get("payload") or {}).get("visibility") or DEFAULT_LEVEL.value
+        if isinstance(previa, str) and previa and previa != pedida:
+            detalle.update({
+                "otra_visibilidad": True,
+                "visibilidad_existente": previa,
+                "visibilidad_del_plan": pedida,
+            })
         raise WriterAbort(
             codes.EXEC_TARGET_ALREADY_EXISTS,
-            f"la operacion {op['operation_id']} crea {target_id!r}, que ya existe",
-            {"operation_id": op["operation_id"], "target_id": target_id},
+            f"la operacion {op['operation_id']} crea {target_id!r}, que ya existe"
+            + (f" con visibilidad {previa!r} (el plan pide {pedida!r})"
+               if detalle.get("otra_visibilidad") else ""),
+            detalle,
         )
 
 

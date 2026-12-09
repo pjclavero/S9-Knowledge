@@ -256,9 +256,15 @@ def test_partida_lleva_sesion_y_visibilidad_en_cada_operacion():
 def test_una_visibilidad_desconocida_no_llega_al_motor(valor):
     # Por conducta, no por redaccion (carril 5): falla en la etapa de AMBITO,
     # antes de extraer, y no produce informe.
-    with pytest.raises(PipelineError) as exc:
+    try:
         _ingesta(visibility=valor)
-    assert exc.value.stage == "scope", exc.value.stage
+        error = None
+    except Exception as exc:  # noqa: BLE001 - se mira QUE falla, no solo que falla
+        error = exc
+    assert isinstance(error, PipelineError) and error.stage == "scope", (
+        f"P4 VALIDACION: run_ingest no rechazo {valor!r} en la etapa de ambito "
+        f"({type(error).__name__})"
+    )
 
 
 def test_el_contexto_del_plan_rechaza_una_visibilidad_fuera_del_vocabulario():
@@ -271,13 +277,17 @@ def test_el_contexto_del_plan_rechaza_una_visibilidad_fuera_del_vocabulario():
         ontology_version="core-1.4.0", snapshot=None, now=AHORA,
         visibility="narrator",
     )
-    with pytest.raises(EnginePlanError):
+    try:
         PlanContext(
             workspace="ws-cofradia", source_asset_id="x", source_hash={},
             collection_id="c", game_profile="generic",
             ontology_version="core-1.4.0", snapshot=None, now=AHORA,
             visibility="deny",
         )
+        error = None
+    except EnginePlanError as exc:
+        error = exc
+    assert error is not None, "P4 VALIDACION: PlanContext admitio la visibilidad 'deny'"
 
 
 # ===========================================================================
@@ -371,11 +381,38 @@ def test_en_capa_juego_el_sellado_no_estampa_sesion():
 
 
 # ===========================================================================
-# 4. EL HANDLER DE LA COLA: lo que llega del alta, tal cual y validado
+# 4. EL HANDLER DE LA COLA: lo que llega del alta, validado y CONTRASTADO
 # ===========================================================================
 class _Cerrable:
     def close(self):
         return None
+
+
+#: Una fuente por carpeta de la tabla §3, con la visibilidad que la tabla le da.
+CARPETAS = {
+    "compartido": (("compartido", "lore", "a.md"), "player"),
+    "reservado": (("reservado", "lore", "b.md"), "narrator"),
+    "entrada": (("entrada", "c.md"), "secret"),
+    "referencia": (("referencia", "d.md"), "reference"),
+    "sesion": (("partidas", PARTIDA, "sesiones", "sesion-01", "e.md"), "player"),
+    "secretos": (("partidas", PARTIDA, "secretos", "f.md"), "secret"),
+}
+
+
+@pytest.fixture
+def boveda(tmp_path):
+    """`<raiz>/<juego>/perfil-operador.json` y una fuente en cada carpeta."""
+    juego = tmp_path / "bovedas" / "p4juego"
+    juego.mkdir(parents=True)
+    texto = FUENTE.read_text(encoding="utf-8")
+    for nombre in ("perfil-operador.json", "catalogo-workspace.json"):
+        (juego / nombre).write_text((EJEMPLOS / nombre).read_text(encoding="utf-8"),
+                                    encoding="utf-8")
+    for partes, _nivel in CARPETAS.values():
+        ruta = juego.joinpath(*partes)
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_text(texto, encoding="utf-8")
+    return juego
 
 
 @pytest.fixture
@@ -399,22 +436,26 @@ def handler(monkeypatch):
     return ingest_v3, llamadas, abiertas
 
 
-def _payload(**extra):
+def _payload(juego, carpeta="compartido", **extra):
+    partes, _nivel = CARPETAS[carpeta]
     base = {
-        "source_path": str(FUENTE),
-        "profile_path": str(PERFIL),
-        "catalog_path": str(CATALOGO),
+        "source_path": str(juego.joinpath(*partes)),
+        "profile_path": str(juego / "perfil-operador.json"),
+        "catalog_path": str(juego / "catalogo-workspace.json"),
         "workspace": "ws-cofradia",
-        "partida_id": None,
+        "partida_id": PARTIDA if partes[0] == "partidas" else None,
     }
     base.update(extra)
     return base
 
 
-@pytest.mark.parametrize("nivel", ["player", "narrator", "secret", "reference"])
-def test_el_handler_pasa_la_visibilidad_de_la_carpeta_al_nucleo(handler, nivel):
+@pytest.mark.parametrize("carpeta", sorted(CARPETAS))
+def test_el_handler_pasa_la_visibilidad_de_la_carpeta_al_nucleo(handler, boveda, carpeta):
     mod, llamadas, _ = handler
-    mod.handle_ingest_v3(_payload(visibility=nivel), job_id="job-p4")
+    nivel = CARPETAS[carpeta][1]
+    extra = {"known_from_session": 1} if carpeta in ("sesion", "secretos") else {}
+    mod.handle_ingest_v3(_payload(boveda, carpeta, visibility=nivel, **extra),
+                         job_id="job-p4")
     assert llamadas and llamadas[0].get("visibility") == nivel, (
         f"P4 HANDLER PIERDE: el nucleo recibio {llamadas[0].get('visibility')!r} "
         f"y la carpeta dijo {nivel!r}"
@@ -422,19 +463,49 @@ def test_el_handler_pasa_la_visibilidad_de_la_carpeta_al_nucleo(handler, nivel):
 
 
 @pytest.mark.parametrize("valor", [None, "", "publico", "deny", "PLAYER", 3, ["player"]])
-def test_el_handler_trata_lo_desconocido_como_no_declarado(handler, valor):
+def test_el_handler_trata_lo_desconocido_como_no_declarado(handler, boveda, valor):
     """Fail-closed: lo raro nunca se convierte en algo mas visible que `secret`."""
     mod, llamadas, _ = handler
-    mod.handle_ingest_v3(_payload(visibility=valor), job_id="job-p4")
+    mod.handle_ingest_v3(_payload(boveda, visibility=valor), job_id="job-p4")
     assert llamadas[0].get("visibility") is None, (
         f"P4 ASCENSO: {valor!r} llego al nucleo como {llamadas[0].get('visibility')!r}"
     )
 
 
-def test_el_handler_pasa_la_sesion_declarada(handler):
+@pytest.mark.parametrize("carpeta,declarada,esperada", [
+    ("reservado", "player", "narrator"),
+    ("entrada", "player", "secret"),
+    ("secretos", "narrator", "secret"),
+    ("compartido", "secret", "secret"),
+])
+def test_el_handler_no_confia_en_la_visibilidad_del_trabajo(
+        handler, boveda, carpeta, declarada, esperada):
+    """La ruta se vuelve a clasificar con la MISMA tabla que el catalogo, y si
+    no coincide con lo que dice el trabajo, gana la mas restrictiva."""
+    mod, llamadas, _ = handler
+    extra = {"known_from_session": 1} if carpeta == "secretos" else {}
+    mod.handle_ingest_v3(_payload(boveda, carpeta, visibility=declarada, **extra),
+                         job_id="job-p4")
+    assert llamadas[0].get("visibility") == esperada, (
+        f"P4 HANDLER CONFIA: la fuente de `{carpeta}/` llego al nucleo como "
+        f"{llamadas[0].get('visibility')!r} porque el trabajo decia {declarada!r}"
+    )
+
+
+def test_una_fuente_fuera_de_la_boveda_no_sube_de_secret(handler, boveda):
     mod, llamadas, _ = handler
     mod.handle_ingest_v3(
-        _payload(partida_id=PARTIDA, visibility="player", known_from_session=4),
+        _payload(boveda, visibility="player", source_path=str(FUENTE)), job_id="job-p4")
+    assert llamadas[0].get("visibility") == "secret", (
+        f"P4 HANDLER CONFIA: una fuente que la tabla no clasifica llego como "
+        f"{llamadas[0].get('visibility')!r}"
+    )
+
+
+def test_el_handler_pasa_la_sesion_declarada(handler, boveda):
+    mod, llamadas, _ = handler
+    mod.handle_ingest_v3(
+        _payload(boveda, "sesion", visibility="player", known_from_session=4),
         job_id="job-p4",
     )
     assert llamadas[0].get("known_from_session") == 4, (
@@ -457,7 +528,7 @@ def _error_del_handler(mod, payload):
     return None
 
 
-def test_partida_sin_sesion_la_rechaza_el_motor_con_su_codigo(monkeypatch):
+def test_partida_sin_sesion_la_rechaza_el_motor_con_su_codigo(monkeypatch, boveda):
     """Con el NUCLEO REAL: la ausencia la detecta el motor, y se traduce.
 
     No se adelanta en el handler a proposito: que este rojo lo de el motor es
@@ -467,7 +538,7 @@ def test_partida_sin_sesion_la_rechaza_el_motor_con_su_codigo(monkeypatch):
     from jobs.handlers import ingest_v3
 
     monkeypatch.setattr(ingest_v3, "_driver_de_observacion", lambda: _Cerrable())
-    error = _error_del_handler(ingest_v3, _payload(partida_id=PARTIDA, visibility="player"))
+    error = _error_del_handler(ingest_v3, _payload(boveda, "sesion", visibility="player"))
     assert error is not None and error.code == "PARTIDA_SIN_SESION_DECLARADA", (
         f"P4 SIN SESION: material de partida sin sesion no fallo con su causa "
         f"({getattr(error, 'code', 'sin error')})"
@@ -476,17 +547,100 @@ def test_partida_sin_sesion_la_rechaza_el_motor_con_su_codigo(monkeypatch):
 
 
 @pytest.mark.parametrize("valor", [-1, True, "3", 2.0, "tres"])
-def test_una_sesion_invalida_se_rechaza_con_su_codigo(handler, valor):
+def test_una_sesion_invalida_se_rechaza_con_su_codigo(handler, boveda, valor):
     mod, llamadas, _ = handler
-    error = _error_del_handler(mod, _payload(partida_id=PARTIDA, known_from_session=valor))
+    error = _error_del_handler(mod, _payload(boveda, "sesion", known_from_session=valor))
     assert error is not None and error.code == "SESION_DE_REVELACION_INVALIDA", (
         f"P4 SIN SESION: {valor!r} dio {getattr(error, 'code', 'sin error')}"
     )
     assert not llamadas
 
 
-def test_el_codigo_nuevo_es_permanente_y_el_panel_lo_sabe_pintar():
+def test_sesion_sin_partida_dice_su_causa_y_no_paquete_invalido(handler, boveda):
+    mod, llamadas, _ = handler
+    error = _error_del_handler(
+        mod, _payload(boveda, "compartido", visibility="player", known_from_session=2))
+    assert error is not None and error.code == "SESION_DE_REVELACION_SIN_PARTIDA", (
+        f"P4 SESION SIN PARTIDA: el trabajo dio {getattr(error, 'code', 'sin error')}"
+    )
+    assert error.retryable is False
+    assert not llamadas
+
+
+def test_los_codigos_nuevos_son_permanentes():
     from jobs.handlers import ingest_v3
 
-    assert "SESION_DE_REVELACION_INVALIDA" in ingest_v3.CODIGOS
-    assert "SESION_DE_REVELACION_INVALIDA" in ingest_v3.PERMANENTES
+    for codigo in ("SESION_DE_REVELACION_INVALIDA", "SESION_DE_REVELACION_SIN_PARTIDA"):
+        assert codigo in ingest_v3.CODIGOS
+        assert codigo in ingest_v3.PERMANENTES
+
+
+# ===========================================================================
+# 5. YA EXISTE CON OTRA VISIBILIDAD: se dice, y no se culpa a otra ingesta
+# ===========================================================================
+def test_lo_ya_escrito_con_otra_visibilidad_se_marca_en_el_rechazo():
+    """La misma afirmacion, ya escrita `secret`, pedida ahora `player`."""
+    ops = [_con(W.op_create_assertion("op:0002", "decision:0001", "assertion:p4",
+                                      "entity:daiki", "entity:casa-del-ciervo"),
+                visibility="player")]
+    nodos = {("assertion", "assertion:p4"): {"version": 0, "visibility": "secret"}}
+    resultado, driver = _aplicar(ops, nodes=nodos)
+    assert resultado.outcome == OUTCOME_ABORTED, resultado.outcome
+    (rechazo,) = [r for r in resultado.rejections
+                  if r.code == codes.EXEC_TARGET_ALREADY_EXISTS]
+    assert rechazo.detail.get("otra_visibilidad") is True, (
+        f"P4 OTRA VISIBILIDAD: el rechazo no dice que la diferencia es la "
+        f"visibilidad ({rechazo.detail})"
+    )
+    assert rechazo.detail.get("visibilidad_existente") == "secret"
+    assert rechazo.detail.get("visibilidad_del_plan") == "player"
+    assert not _escrituras(driver), "P4 OTRA VISIBILIDAD: se cambio lo ya escrito"
+
+
+@pytest.mark.parametrize("previa", ["player", None])
+def test_lo_ya_escrito_con_la_misma_visibilidad_no_se_confunde(previa):
+    """Misma visibilidad (o un nodo sin ella): sigue siendo el «ya existe» de
+    siempre, sin la marca."""
+    ops = [_con(W.op_create_assertion("op:0002", "decision:0001", "assertion:p4",
+                                      "entity:daiki", "entity:casa-del-ciervo"),
+                visibility="player")]
+    estado = {"version": 0}
+    if previa is not None:
+        estado["visibility"] = previa
+    resultado, _driver = _aplicar(ops, nodes={("assertion", "assertion:p4"): estado})
+    (rechazo,) = [r for r in resultado.rejections
+                  if r.code == codes.EXEC_TARGET_ALREADY_EXISTS]
+    assert "otra_visibilidad" not in rechazo.detail, (
+        f"P4 OTRA VISIBILIDAD: marca sin diferencia de visibilidad ({rechazo.detail})"
+    )
+
+
+# ===========================================================================
+# 6. PRECEDENCIA: lo DECLARADO por la corrida manda sobre el payload
+# ===========================================================================
+def test_lo_declarado_gana_al_payload_de_la_operacion_en_el_motor():
+    from knowledge_v3.engine.planner import PlanContext, _stampar_visibilidad
+
+    contexto = PlanContext(
+        workspace="ws-cofradia", source_asset_id="x", source_hash={},
+        collection_id="c", game_profile="generic", ontology_version="core-1.4.0",
+        snapshot=None, now=AHORA, visibility="secret",
+    )
+    (op,) = _stampar_visibilidad(contexto, [{"payload": {"visibility": "player"}}])
+    assert op["payload"]["visibility"] == "secret", (
+        f"P4 PRECEDENCIA: el payload de la operacion gano a lo declarado "
+        f"({op['payload']['visibility']!r})"
+    )
+
+
+def test_lo_declarado_gana_al_payload_de_la_operacion_en_el_sellado():
+    contexto = {review_plan.VISIBILIDAD_KEY: "secret", "partida_id": PARTIDA,
+                review_plan.SESION_KEY: 3}
+    (op,) = review_plan._estampar_lo_declarado(
+        contexto, [{"payload": {"visibility": "player", "known_from_session": 0}}])
+    assert op["payload"]["visibility"] == "secret", (
+        f"P4 PRECEDENCIA: el sellado dejo ganar al payload ({op['payload']})"
+    )
+    assert op["payload"]["known_from_session"] == 3, (
+        f"P4 PRECEDENCIA: el sellado dejo ganar la sesion del payload ({op['payload']})"
+    )

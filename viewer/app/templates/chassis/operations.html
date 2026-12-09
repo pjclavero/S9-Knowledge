@@ -574,6 +574,15 @@
     {% elif not fuentes.lista %}
       <p data-availability="empty">No hay ninguna fuente disponible para ingerir.</p>
     {% else %}
+      {#
+        P4 · QUIÉN LO VERÁ, EN LENGUAJE DE PRODUCTO. El código interno sigue
+        en el atributo data-visibilidad (para quien programa contra la
+        pantalla); lo que se LEE es la etiqueta. Un valor que no esté aquí se pinta tal cual: no
+        se le inventa un nombre.
+      #}
+      {% set ETIQUETA_VISIBILIDAD = {
+           'player': 'Jugadores', 'narrator': 'Narración',
+           'secret': 'Secreto', 'reference': 'Referencia'} %}
       <form method="post" action="{{ url_for('chassis_operations_ingesta') }}"
             data-role="form-ingesta">
         <input type="hidden" name="csrf_token" value="{{ csrf_token | e }}">
@@ -586,7 +595,7 @@
                     data-de-partida="{{ f.ambito.partida_id | e if f.ambito.partida_id else '' }}"
                     data-visibilidad="{{ f.ambito.visibility | e }}">
               {{ f.titulo | e }} ({{ f.formato | e }}, {{ f.tamano_bytes }} bytes)
-              — {{ etiqueta_workspace(f.ambito.workspace) | e }}{% if f.ambito.partida_id %} · partida {{ etiqueta_partida(f.ambito.workspace, f.ambito.partida_id) | e }}{% else %} · todo el juego{% endif %} · {{ f.ambito.visibility | e }}
+              — {{ etiqueta_workspace(f.ambito.workspace) | e }}{% if f.ambito.partida_id %} · partida {{ etiqueta_partida(f.ambito.workspace, f.ambito.partida_id) | e }}{% else %} · todo el juego{% endif %} · {{ ETIQUETA_VISIBILIDAD.get(f.ambito.visibility, f.ambito.visibility) | e }}
             </option>
             {% endfor %}
           </select>
@@ -620,6 +629,7 @@
       #}
       <table data-role="ambito-de-fuentes">
         <caption>Con qué alcance entraría cada fuente</caption>
+        {# P4: la carpeta fija la visibilidad al AÑADIR; después no la cambia. #}
         <thead><tr><th>Fuente</th><th>Juego</th><th>Partida</th><th>Quién lo verá, de entrada</th><th>Por qué carpeta</th></tr></thead>
         <tbody>
           {% for f in fuentes.lista %}
@@ -627,12 +637,17 @@
             <td>{{ f.titulo | e }}</td>
             <td data-col="juego">{{ etiqueta_workspace(f.ambito.workspace) | e }}</td>
             <td data-col="partida">{% if f.ambito.partida_id %}{{ etiqueta_partida(f.ambito.workspace, f.ambito.partida_id) | e }}{% else %}todo el juego{% endif %}</td>
-            <td data-col="visibilidad">{{ f.ambito.visibility | e }}</td>
+            <td data-visibilidad="{{ f.ambito.visibility | e }}" data-col="visibilidad">{{ ETIQUETA_VISIBILIDAD.get(f.ambito.visibility, f.ambito.visibility) | e }}</td>
             <td data-col="regla">{{ f.ambito.regla | e }}</td>
           </tr>
           {% endfor %}
         </tbody>
       </table>
+      <p class="muted" data-role="mover-no-cambia-lo-anadido">
+        La carpeta decide quién verá lo que se añada a partir de ahora. Mover un
+        fichero a otra carpeta no cambia la visibilidad de lo que ya se añadió
+        al conocimiento, y desde aquí no se puede cambiar.
+      </p>
     {% endif %}
     {#
       LO QUE NO ENTRA, Y POR QUÉ. El defecto que este corte corrige era
