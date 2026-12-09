@@ -169,6 +169,17 @@ def _casos(ctx: dict) -> dict:
             "request_id": str(uuid.uuid4()), "expected_proposal_hash": phash}),
         ("POST", "/v3/review/undo"): ("POST", "/v3/review/undo", {
             "workspace": ws, "proposal_id": pid, "request_id": str(uuid.uuid4())}),
+        # P3 · A47: decidir sobre un candidato de glosario lee el almacén de
+        # revisión (por `ReviewService.glossary_candidates`) antes de nada.
+        ("GET", "/admin/juegos/candidato"): (
+            "GET", f"/admin/juegos/candidato?workspace={ws}&candidato=glossary:n3", None),
+        ("POST", "/admin/juegos/candidato/incorporar"): (
+            "POST", "/admin/juegos/candidato/incorporar", {
+                "workspace": ws, "candidato": "glossary:n3", "candidato_hash": "0" * 64,
+                "juego": "n3", "accion": "alias", "huella": "n3:0:0:0"}),
+        ("POST", "/admin/juegos/candidato/descartar"): (
+            "POST", "/admin/juegos/candidato/descartar", {
+                "workspace": ws, "candidato": "glossary:n3", "candidato_hash": "0" * 64}),
     }
 
 

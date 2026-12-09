@@ -1147,3 +1147,176 @@ def escribir_label_partida(
 
     _escribir_atomico(ruta_manifiesto, datos)
     return leer_estado_manifiesto_partida(ruta_manifiesto)
+
+
+# ---------------------------------------------------------------------------
+# P3 (A12 / A47) — el PERFIL y el CATÁLOGO de un juego, escritos desde la web.
+#
+# Misma autoridad que el nombre humano de arriba, no otra: ruta segura (nunca
+# symlink, nunca fuera de bóveda, nunca mkdir), limpieza de residuos y
+# respaldo pendiente ANTES de mirar, huella sha256 comparada DOS veces,
+# predicado de destino seguro EJERCIDO, «escribir nunca es apropiarse» (H-2:
+# reemplazo atómico propio o en el sitio con respaldo) y validación del
+# documento de salida. Lo que añade este bloque, y sólo esto:
+#
+#   1. sirve para los DOS ficheros de configuración del juego que lee el
+#      motor (`perfil-operador.json` y `catalogo-workspace.json`), y para
+#      ningún otro nombre;
+#   2. guarda la VERSIÓN ANTERIOR, byte a byte, en un hermano oculto
+#      ``.<nombre>.s9k-anterior`` (una sola copia: la última). Se escribe con la
+#      MISMA primitiva y ANTES de tocar el documento: si no se puede guardar la
+#      copia, el documento no se toca. `sources_catalog` la ignora en silencio
+#      igual que a un efímero: no es una fuente ni un rechazo;
+#   3. un cerrojo POR FICHERO dentro del proceso: dos peticiones del mismo
+#      visor no se cuelan entre la segunda huella y el reemplazo. Frente a un
+#      escritor EXTERNO (el operador editando en Nextcloud) la ventana residual
+#      de D4 sigue existiendo y sigue declarada: la huella la reduce, no la
+#      cierra.
+#
+# La validación del CONTENIDO no vive aquí: la decide quien llama (el perfil
+# con `GameProfile`, el catálogo con las reglas que exige `load_catalog`) y se
+# pasa como función. Este módulo no conoce el glosario; sólo sabe escribir sin
+# pisar a nadie.
+# ---------------------------------------------------------------------------
+
+import threading as _threading  # noqa: E402
+
+#: Únicos ficheros que `escribir_documento_de_juego` acepta escribir.
+DOCUMENTOS_DE_JUEGO = frozenset({sources_catalog.NOMBRE_PERFIL, sources_catalog.NOMBRE_CATALOGO})
+#: Sufijo de la copia de la versión anterior (mismo valor que excluye el catálogo).
+SUFIJO_COPIA_ANTERIOR = sources_catalog.SUFIJO_COPIA_ANTERIOR_ESCRITOR
+
+_cerrojos_documento: dict[str, "_threading.Lock"] = {}
+_cerrojos_guarda = _threading.Lock()
+
+
+def _cerrojo_de(ruta: Path) -> "_threading.Lock":
+    with _cerrojos_guarda:
+        return _cerrojos_documento.setdefault(str(ruta), _threading.Lock())
+
+
+def ruta_copia_anterior(ruta: Path) -> Path:
+    """``.<nombre>.s9k-anterior`` junto al documento: la última versión sustituida."""
+    return ruta.with_name("." + ruta.name + SUFIJO_COPIA_ANTERIOR)
+
+
+def serializar_documento(datos: object) -> bytes:
+    """La MISMA serialización que `_escribir_atomico` (``indent=2`` + salto final)."""
+    return (json.dumps(datos, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def _escribir_bytes_sin_apropiarse(ruta: Path, contenido: bytes) -> None:
+    """Variante de `_escribir_atomico` para BYTES ya serializados: sólo la usa la
+    COPIA de la versión anterior, que se guarda tal cual estaba, sin
+    reformatearla. Mismo reparto H-2 (fichero ajeno escribible -> en el sitio
+    con respaldo; propio o nuevo -> reemplazo atómico)."""
+    try:
+        st_copia = os.lstat(ruta)
+    except FileNotFoundError:
+        st_copia = None
+    if st_copia is None or _es_del_proceso(st_copia):
+        _reemplazo_atomico_propio(ruta, contenido, st_copia)
+    else:
+        _escribir_en_el_sitio(ruta, contenido)
+
+
+@dataclass(frozen=True)
+class ResultadoDocumento:
+    """Lo que hizo la escritura, para la auditoría. Sin rutas del servidor."""
+
+    documento: str
+    sha_antes: Optional[str]
+    sha_despues: str
+    copia_anterior: bool
+    sin_cambios: bool
+
+
+def leer_documento_de_juego(ruta: Path) -> tuple[Optional[bytes], Huella]:
+    """``(bytes, huella)`` del documento tal cual está; ``(None, huella_ausente())``
+    si todavía no existe. Un error de lectura distinto de «no existe» se propaga:
+    «no pude leerlo» no es «no hay»."""
+    try:
+        contenido = ruta.read_bytes()
+    except FileNotFoundError:
+        return None, huella_ausente()
+    st = ruta.stat()
+    return contenido, Huella(
+        sha256=hashlib.sha256(contenido).hexdigest(),
+        st_size=st.st_size, st_dev=st.st_dev, st_ino=st.st_ino,
+    )
+
+
+def escribir_documento_de_juego(
+    carpeta_juego: Path,
+    nombre: str,
+    datos: object,
+    huella_cliente: Huella,
+    *,
+    validar,
+) -> ResultadoDocumento:
+    """Escribe ``datos`` como ``<carpeta_juego>/<nombre>`` sin pisar a nadie.
+
+    ``validar(datos)`` devuelve ``None`` si el documento de SALIDA es aceptable
+    para el motor, o el motivo (en lenguaje de producto) si no. Lanza:
+
+      - `RutaNoSeguraError` si el nombre no es un documento del juego, o la
+        ruta es un symlink o cae fuera de la bóveda;
+      - `EntradaInvalidaError` si ``validar`` rechaza el documento: NO se
+        escribe nada;
+      - `ConflictoEscrituraError` (409) si el documento cambió desde que se
+        leyó (huella del cliente), al empezar o justo antes de reemplazar;
+      - `DestinoNoSeguroError` si la carpeta no admite escritura segura o el
+        fichero no es escribible por el usuario del servicio.
+
+    NO-OP = NO ESCRIBE: si los bytes resultantes son los que ya hay, ni copia
+    ni reemplazo.
+    """
+    if nombre not in DOCUMENTOS_DE_JUEGO:
+        raise RutaNoSeguraError("sólo se escriben el perfil y el catálogo del juego")
+    ruta = carpeta_juego / nombre
+    copia = ruta_copia_anterior(ruta)
+    _asegurar_ruta_segura(ruta, permitir_ausente=True)
+    _asegurar_ruta_segura(copia, permitir_ausente=True)
+
+    motivo = validar(datos)
+    if motivo is not None:
+        raise EntradaInvalidaError(motivo)
+    nuevo = serializar_documento(datos)
+
+    with _cerrojo_de(ruta):
+        _preparar_escritura(ruta)
+        resolver_respaldo_pendiente(copia)
+
+        actual, huella = leer_documento_de_juego(ruta)
+        if not huella.coincide_contenido(huella_cliente):
+            raise ConflictoEscrituraError(
+                "el documento cambió desde que se leyó: la huella no coincide. "
+                "Lo que escribió quien lo cambió sigue en disco."
+            )
+        sha_antes = None if actual is None else _sha(actual)
+        if actual == nuevo:
+            return ResultadoDocumento(nombre, sha_antes, _sha(nuevo), False, True)
+
+        ok, motivo_destino = destino_admite_escritura_segura(carpeta_juego)
+        if not ok:
+            raise DestinoNoSeguroError(motivo_destino)
+        _exigir_perfil_escribible(ruta)
+
+        hubo_copia = False
+        if actual is not None:
+            _exigir_perfil_escribible(copia)
+            _escribir_bytes_sin_apropiarse(copia, actual)
+            hubo_copia = True
+
+        # Revalidación JUSTO ANTES de reemplazar (mismo D4: reduce, no cierra).
+        _bytes, huella_justo_antes = leer_documento_de_juego(ruta)
+        if not huella_justo_antes.coincide_contenido(huella_cliente):
+            raise ConflictoEscrituraError(
+                "el documento cambió justo antes de escribir: la huella no "
+                "coincide. Lo que escribió quien lo cambió sigue en disco."
+            )
+        # El documento se escribe con LA MISMA primitiva que el nombre humano
+        # (`_escribir_atomico`, que serializa igual que `serializar_documento`):
+        # una sola implementación del reparto H-2 para todo documento del juego.
+        _escribir_atomico(ruta, datos)
+        return ResultadoDocumento(nombre, sha_antes, _sha(nuevo), hubo_copia, False)

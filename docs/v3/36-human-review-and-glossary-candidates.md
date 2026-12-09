@@ -66,13 +66,35 @@ actualizar o borrar. El glosario efectivo se mantuvo byte-equivalente antes y
 después del E2E (SHA-256
 `f9de1bc7d6e377299dcccdd42c1d7a8ab68beb1f47361ef68e40959dad7ce46d`).
 
+### Promoción explícita por un administrador (P3 · A47)
+
+Desde P3 un candidato puede dejar de estar `PROPOSED`, pero **nunca solo**: un
+administrador lo decide en `/admin/juegos/candidato` (enlazado desde
+`/v3/review/glossary-candidates`, que ya está en el menú como «Glosario
+propuesto»):
+
+- **incorporar** un `ALIAS_CANDIDATE`, `CANONICAL_TERM_CANDIDATE` o
+  `SPOKEN_FORM_CANDIDATE` al `catalogo-workspace.json` del juego, como alias de
+  una entrada existente o como entrada nueva (`status=PROMOTED`);
+- **descartar** cualquier candidato (`status=DISCARDED`). Un tipo de entidad o
+  un error de transcripción conocido solo se puede descartar: no son nombres.
+
+El juego de destino lo decide el workspace del propio candidato, no el
+formulario. El catálogo se escribe con `vault_writer` (huella, temporal +
+rename, copia `.<nombre>.s9k-anterior`) y la decisión queda en la cadena
+`decision_audit` del almacén de revisión
+(`SQLiteReviewStore.resolve_glossary_candidate`) y en la auditoría del visor.
+La siguiente ingesta lee el catálogo resultante. `GlossaryCandidateStore`
+(JSONL heredado) sigue sin API de aplicación.
+
 ## Qué no se aplica
 
 Una aprobación humana no es un plan, no llama a Neo4j y no muta el grafo. Una
 corrección no cambia automáticamente el claim original, el gold, la ontología,
 el `GameProfile` ni el glosario efectivo. Un candidato no se convierte en regla
-ni alias operativo. El aprendizaje estructurado que explote el historial sigue
-pendiente.
+ni alias operativo **por sí mismo**: solo la promoción explícita de arriba lo
+lleva al catálogo del juego. El aprendizaje estructurado que explote el
+historial sigue pendiente.
 
 ## Cómo revisar los informes finales
 

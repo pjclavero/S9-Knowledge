@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}No se ha podido completar — S9 Knowledge{% endblock %}
+{% block body %}
+<main style="max-width:700px;margin:3rem auto;padding:1rem;">
+  <h2>No se ha podido completar</h2>
+  <p role="alert" data-codigo="{{ codigo | e }}">{{ mensaje | e }}</p>
+  <p><a href="{{ volver | e }}">Volver</a></p>
+</main>
+{% endblock %}

@@ -1,8 +1,25 @@
 {% extends "base.html" %}
 {% block title %}Candidatos de glosario V3 · S9 Knowledge{% endblock %}
 {% block body %}
+{#
+  P3 · A47 — nombres de producto, no códigos internos. Estos diccionarios son
+  SOLO presentación; el valor que viaja sigue siendo el del candidato.
+#}
+{% set nombres_tipo = {
+  "ALIAS_CANDIDATE": "Alias",
+  "CANONICAL_TERM_CANDIDATE": "Nombre",
+  "SPOKEN_FORM_CANDIDATE": "Forma hablada",
+  "ENTITY_TYPE_CANDIDATE": "Tipo",
+  "KNOWN_MISRECOGNITION_CANDIDATE": "Error de transcripción",
+} %}
+{% set nombres_estado = {
+  "PROPOSED": "Pendiente",
+  "PROMOTED": "Incorporado al glosario",
+  "DISCARDED": "Descartado",
+} %}
+{% set puede_decidir = auth_user and auth_user.role == "admin" %}
 <main class="v3r-shell">
-  <header><h1>Candidatos de glosario</h1><p>Vista de solo lectura. Estos candidatos no se aplican automáticamente.</p></header>
+  <header><h1>Candidatos de glosario</h1><p>Nombres y alias propuestos al corregir propuestas en la revisión. No se aplican solos: un administrador decide si se incorporan al glosario del juego o se descartan, y la siguiente ingesta usa el glosario resultante.</p></header>
   {#
     AUSENCIA != CERO, también aquí. El `{% else %}` del bucle de abajo dice «no
     hay candidatos en este workspace», que con el almacén caído sería una
@@ -19,7 +36,7 @@
   </section>
   {% else %}
   <form method="get" action="/v3/review/glossary-candidates">
-    <label>Workspace
+    <label>Juego
       <select name="workspace" required onchange="this.form.submit()">
         <option value="">Seleccionar</option>
         {% for value in workspaces %}
@@ -29,18 +46,21 @@
     </label>
   </form>
   {% for item in items %}
-  <article>
-    <h2>{{ item.candidate_type | e }}</h2>
+  <article data-candidato="{{ item.candidate_id | e }}">
+    <h2>{{ nombres_tipo.get(item.candidate_type, "Propuesta") | e }}</h2>
     <dl>
-      <dt>Canónico</dt><dd>{{ item.canonical_value | e }}</dd>
-      <dt>Candidato</dt><dd>{{ item.candidate_value | e }}</dd>
-      <dt>Estado</dt><dd>{{ item.status | e }}</dd>
+      <dt>Para</dt><dd>{{ item.canonical_value | e }}</dd>
+      <dt>Propuesto</dt><dd>{{ item.candidate_value | e }}</dd>
+      <dt>Estado</dt><dd data-estado="{{ item.status | e }}">{{ nombres_estado.get(item.status, item.status) | e }}</dd>
       <dt>Apariciones</dt><dd>{{ item.occurrence_count }}</dd>
       <dt>Fuentes</dt><dd>{{ item.source_count }}</dd>
     </dl>
+    {% if puede_decidir and item.status == "PROPOSED" %}
+    <p><a href="/admin/juegos/candidato?workspace={{ item.workspace | urlencode }}&amp;candidato={{ item.candidate_id | urlencode }}">Decidir: incorporar al glosario o descartar</a></p>
+    {% endif %}
   </article>
   {% else %}
-  <p>No hay candidatos propuestos en este workspace.</p>
+  <p>No hay candidatos propuestos en este juego.</p>
   {% endfor %}
   {% endif %}
 </main>

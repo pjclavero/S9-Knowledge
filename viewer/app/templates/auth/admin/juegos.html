@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}Juegos — Admin S9 Knowledge{% endblock %}
+
+{% block body %}
+<main style="max-width:900px;margin:2rem auto;padding:1rem;">
+  <h2>Juegos</h2>
+  <p>
+    Cada juego es una carpeta de la bóveda. Para que la ingesta reconozca
+    personajes, lugares y facciones, el juego necesita estar dado de alta y
+    tener su glosario: los nombres y alias que el motor busca en el material.
+    Desde aquí no se crean carpetas: la carpeta tiene que existir ya en la
+    bóveda.
+  </p>
+
+  {% if boveda_no_disponible %}
+    <section role="alert" data-state="boveda-no-disponible"
+             style="border:1px solid #c66;border-radius:6px;padding:1rem;">
+      <p>{{ boveda_no_disponible | e }}</p>
+    </section>
+  {% else %}
+    {% if dados_de_alta %}
+      <p data-state="un-solo-juego" style="color:#555;">
+        Esta instalación trabaja hoy con un solo juego dado de alta. Los
+        permisos de lectura y de revisión todavía no distinguen varios juegos,
+        así que dar de alta otro dejaría sin acceso a todo el producto.
+      </p>
+    {% endif %}
+
+    <table style="width:100%;border-collapse:collapse;">
+      <thead>
+        <tr><th style="text-align:left;">Carpeta</th><th style="text-align:left;">Juego</th><th style="text-align:left;">Estado</th><th></th></tr>
+      </thead>
+      <tbody>
+      {% for j in juegos %}
+        <tr data-carpeta="{{ j.carpeta | e }}" style="border-top:1px solid #ddd;">
+          <td><code>{{ j.carpeta | e }}</code></td>
+          <td>{{ j.nombre | e }}</td>
+          <td>
+            {% if j.estado == DADO_DE_ALTA %}Dado de alta
+            {% elif j.estado == SIN_ALTA %}Sin dar de alta
+            {% else %}Perfil con errores: {{ j.causa | e }}{% endif %}
+          </td>
+          <td>
+            {% if j.estado == DADO_DE_ALTA %}
+              <a href="/admin/juegos/glosario?juego={{ j.carpeta | urlencode }}">Editar glosario</a>
+            {% endif %}
+          </td>
+        </tr>
+        {% if j.estado == SIN_ALTA and not dados_de_alta %}
+        <tr>
+          <td colspan="4">
+            <form method="post" action="/admin/juegos/alta" style="margin:.5rem 0 1rem 1rem;">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="carpeta" value="{{ j.carpeta | e }}">
+              <label>Nombre del juego
+                <input type="text" name="nombre" required maxlength="200"
+                       placeholder="Por ejemplo: La leyenda de los cinco anillos">
+              </label>
+              <label>Identificador del juego (corto, sin espacios; no se puede cambiar después)
+                <input type="text" name="identificador" required maxlength="128"
+                       value="{{ sugerencias.get(j.carpeta, '') | e }}">
+              </label>
+              <button type="submit">Dar de alta «{{ j.carpeta | e }}»</button>
+            </form>
+          </td>
+        </tr>
+        {% endif %}
+      {% else %}
+        <tr><td colspan="4">La bóveda no tiene ninguna carpeta de juego.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+</main>
+{% endblock %}

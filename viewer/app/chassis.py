@@ -250,8 +250,12 @@ NAV: tuple[NavItem, ...] = (
     NavItem("Fuentes", "sources_page", "reviewer", 5),
     NavItem("Reviews", "reviews_view", "reviewer", 6),
     NavItem("Revisión V3", "v3_review_queue", "reviewer", 7),
+    # P3 · A47: la pantalla de candidatos de glosario existía sin enlace.
+    NavItem("Glosario propuesto", "glossary_candidates", "reviewer", 8),
     NavItem("Admin", "admin_users", "admin", 20),
     NavItem("Partidas", "admin_partidas", "admin", 21),
+    # P3 · A12: alta de juego y edición de su glosario.
+    NavItem("Juegos", "admin_juegos", "admin", 22),
 ) + tuple(
     NavItem(s.nav_label, s.route_name, s.role, s.nav_order) for s in FEATURE_SLOTS
 )

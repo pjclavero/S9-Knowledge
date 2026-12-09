@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block title %}Glosario de {{ juego.nombre_visible }} — Admin S9 Knowledge{% endblock %}
+
+{% block body %}
+<main style="max-width:900px;margin:2rem auto;padding:1rem;">
+  <p><a href="/admin/juegos">← Juegos</a></p>
+  <h2>Glosario de «{{ juego.nombre_visible | e }}»</h2>
+  <p>
+    Carpeta de la bóveda: <code>{{ juego.carpeta | e }}</code>.
+    La siguiente ingesta de este juego usará lo que guardes aquí: el motor
+    solo reconoce los personajes, lugares, facciones y demás entradas que
+    estén en el glosario, por su nombre o por cualquiera de sus alias.
+  </p>
+  <p><a href="{{ url_candidatos | e }}">Ver los nombres y alias propuestos en la revisión</a></p>
+
+  <section style="border:1px solid #ccc;border-radius:6px;padding:1rem;margin-bottom:1.5rem;">
+    <h3>Datos del juego</h3>
+    {% if perfil.error %}
+      <p role="alert" data-state="perfil-no-editable">
+        El perfil del juego no se puede editar desde aquí: {{ perfil.error | e }}.
+        Corrígelo en la bóveda; no se ha tocado para no perder lo que tiene.
+      </p>
+    {% else %}
+      <form method="post" action="/admin/juegos/glosario/perfil">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="juego" value="{{ juego.carpeta | e }}">
+        <input type="hidden" name="huella" value="{{ perfil.huella_texto | e }}">
+        <label>Nombre del juego
+          <input type="text" name="nombre" maxlength="200" value="{{ juego.nombre | e }}">
+        </label>
+        <label>Títulos y cargos, uno por línea (el motor reconoce «título + nombre», por ejemplo «daimyo Doji Satsume»)
+          <textarea name="titulos" rows="4">{{ titulos_texto | e }}</textarea>
+        </label>
+        <button type="submit">Guardar datos del juego</button>
+      </form>
+    {% endif %}
+  </section>
+
+  <section style="border:1px solid #ccc;border-radius:6px;padding:1rem;">
+    <h3>Entradas del glosario</h3>
+    {% if catalogo.error %}
+      <p role="alert" data-state="glosario-no-editable">
+        El glosario de este juego no se puede editar desde aquí: {{ catalogo.error | e }}.
+        Corrígelo en la bóveda; no se ha tocado para no perder lo que tiene.
+      </p>
+    {% elif perfil.error %}
+      <p>Sin un perfil válido no se puede editar el glosario.</p>
+    {% else %}
+      {% if not entradas %}
+        <p data-state="glosario-vacio">Este juego todavía no tiene entradas en el glosario.</p>
+      {% endif %}
+      {% for e in entradas %}
+        <article data-entrada="{{ e.entity_id | e }}" style="border-top:1px solid #ddd;padding:.5rem 0;">
+          <form method="post" action="/admin/juegos/glosario/entidad">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="juego" value="{{ juego.carpeta | e }}">
+            <input type="hidden" name="huella" value="{{ catalogo.huella_texto | e }}">
+            <input type="hidden" name="entidad" value="{{ e.entity_id | e }}">
+            <label>Nombre
+              <input type="text" name="nombre" maxlength="256" value="{{ e.nombre | e }}" required>
+            </label>
+            <label>Tipo
+              <select name="tipo">
+                {% for valor, etiqueta in tipos %}
+                  <option value="{{ valor }}" {% if valor == e.tipo %}selected{% endif %}>{{ etiqueta }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>Alias, uno por línea
+              <textarea name="alias" rows="2">{{ e.alias_texto | e }}</textarea>
+            </label>
+            {% if e.pendiente_de_crear %}<small>Todavía no existe en el grafo: se creará cuando se apruebe en la revisión.</small>{% endif %}
+            <button type="submit">Guardar</button>
+          </form>
+          <form method="post" action="/admin/juegos/glosario/entidad/borrar" style="display:inline;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="juego" value="{{ juego.carpeta | e }}">
+            <input type="hidden" name="huella" value="{{ catalogo.huella_texto | e }}">
+            <input type="hidden" name="entidad" value="{{ e.entity_id | e }}">
+            <button type="submit">Quitar «{{ e.nombre | e }}» del glosario</button>
+          </form>
+        </article>
+      {% endfor %}
+
+      <h4>Añadir una entrada</h4>
+      <form method="post" action="/admin/juegos/glosario/entidad">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="juego" value="{{ juego.carpeta | e }}">
+        <input type="hidden" name="huella" value="{{ catalogo.huella_texto | e }}">
+        <input type="hidden" name="entidad" value="">
+        <label>Nombre
+          <input type="text" name="nombre" maxlength="256" required placeholder="Por ejemplo: Doji Hotaru">
+        </label>
+        <label>Tipo
+          <select name="tipo">
+            {% for valor, etiqueta in tipos %}
+              <option value="{{ valor }}">{{ etiqueta }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Alias, uno por línea
+          <textarea name="alias" rows="2" placeholder="Por ejemplo: Hotaru"></textarea>
+        </label>
+        <button type="submit">Añadir al glosario</button>
+      </form>
+    {% endif %}
+  </section>
+</main>
+{% endblock %}

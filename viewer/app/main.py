@@ -47,6 +47,7 @@ from app.routers import auth as auth_router
 from app.routers import setup as setup_router
 from app.routers import admin as admin_router
 from app.routers import health_admin as health_router
+from app.routers import juegos as juegos_router
 from app.routers import partida as partida_router
 from app.routers import readonly as readonly_router
 from app.routers import reviews_console as reviews_console_router
@@ -206,6 +207,8 @@ app.include_router(auth_router.router)
 # completo. Ver app/routers/setup.py y app/auth/bootstrap.py.
 app.include_router(setup_router.router)
 app.include_router(admin_router.router)
+# P3 (A12/A47): juegos y glosario desde la web. Solo administradores escriben.
+app.include_router(juegos_router.router)
 app.include_router(health_router.router)
 app.include_router(readonly_router.router)
 app.include_router(partida_router.router)
