@@ -308,8 +308,8 @@ def test_run_ingest_para_un_pdf_escaneado_con_codigo_y_sin_exportar_nada(tmp_pat
     pdf.write_bytes(make_pdf([[], [], []]))
     with pytest.raises(PipelineError) as exc:
         ingest_cli.run_ingest(pdf, profile_path=PERFIL, catalog_path=CATALOGO, now=AHORA)
+    # Por el CODIGO, no por la prosa (carril 5: no se mide redaccion).
     assert exc.value.code == ingest_cli.PDF_SIN_TEXTO_EXTRAIBLE
-    assert "OCR" in str(exc.value)
     assert _paquetes_exportados() == [], "un PDF sin texto ha dejado un paquete de revision"
 
 
