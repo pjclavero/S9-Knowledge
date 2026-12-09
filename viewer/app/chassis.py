@@ -168,8 +168,13 @@ FEATURE_SLOTS: tuple[FeatureSlot, ...] = (
 # de entorno vale exactamente uno de `FLAG_ON_VALUES`. Ausente, vacía, "false",
 # "quizas" o cualquier otra cosa -> panel NO accesible. La ausencia de dato
 # nunca es permiso máximo, y un valor que no se entiende es un dato ausente.
-# El valor por defecto (todos apagados) es el correcto para producción: hoy los
-# cuatro huecos sirven una pantalla vacía.
+# Sin la clave, el hueco sigue apagado (fallo cerrado del CÓDIGO). Lo que
+# cambió con P1 · A15 es la INSTALACIÓN: nacieron apagados porque servían una
+# pantalla vacía; hoy los cuatro están construidos y las plantillas de
+# despliegue (`deploy/config/viewer.env.example`, `viewer/.env.example`) los
+# declaran encendidos, así que una instalación normal los sirve de serie.
+# Encender un hueco NO autoriza a nadie: la guarda de rol va ANTES del
+# interruptor (`test_flag_does_not_bypass_authorization`).
 
 #: Únicos valores que ENCIENDEN un hueco (comparados en minúsculas, sin espacios).
 FLAG_ON_VALUES = frozenset({"true", "1"})
@@ -254,8 +259,9 @@ NAV: tuple[NavItem, ...] = (
     NavItem("Glosario propuesto", "glossary_candidates", "reviewer", 8),
     NavItem("Admin", "admin_users", "admin", 20),
     NavItem("Partidas", "admin_partidas", "admin", 21),
+    NavItem("Configuración", "admin_config", "admin", 22),
     # P3 · A12: alta de juego y edición de su glosario.
-    NavItem("Juegos", "admin_juegos", "admin", 22),
+    NavItem("Juegos", "admin_juegos", "admin", 23),
 ) + tuple(
     NavItem(s.nav_label, s.route_name, s.role, s.nav_order) for s in FEATURE_SLOTS
 )
