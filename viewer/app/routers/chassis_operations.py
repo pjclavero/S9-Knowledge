@@ -437,6 +437,22 @@ ACUSES_DE_EXITO = {
         "administra el servicio antes de continuar; el detalle queda "
         "registrado en el servidor."
     ),
+    # RC2-05 (H14). LA CAUSA, cuando TODAS las relaciones que faltan faltan por
+    # lo mismo y esa causa tiene remedio en manos de quien revisa: el extremo
+    # es una entidad nueva cuya alta no entra en el plan. No se afirma que
+    # «falte aprobarla»: puede estar aprobada y el plan dejarla fuera (su
+    # motivo sale en la pantalla de entidades nuevas), asi que se dice lo que
+    # se sabe y adonde mirar.
+    "PLAN_SEALED_SIN_PROYECCION_ALTA": (
+        "Lo aprobado de esta ingesta ya está preparado, PERO alguna de las "
+        "relaciones que aprobaste no se va a añadir: enlaza con una entidad "
+        "nueva que todavía no has dado de alta. Míralas en la pantalla de "
+        "entidades nuevas de esta ingesta. OJO: si esa entidad ya entró en el "
+        "conocimiento por otra ingesta anterior, NO la apruebes aquí: darla de "
+        "alta otra vez haría que todo lo preparado se rechace sin añadir nada, "
+        "y no se puede deshacer (es un límite conocido; esa relación no se "
+        "podrá añadir desde esta ingesta). Lo demás sí se añadirá."
+    ),
     # EL SELLADO QUE DEJA FUERA UNA ENTIDAD QUE EL OPERADOR APROBO.
     #
     # Medido en vivo por el revisor: seis altas aprobadas, dos en el plan, y el
@@ -465,6 +481,13 @@ ACUSES_DE_EXITO = {
     "PLAN_APPLIED": (
         "Lo aprobado ya forma parte del conocimiento."
     ),
+    # RC2-05 (H7). El APPLY que escribio lo que el plan declaraba, pero el plan
+    # NO proyectaba alguna relacion aprobada: no es «aplicado entero».
+    "PLAN_APPLIED_SIN_PROYECCION": (
+        "Lo aprobado ya forma parte del conocimiento, PERO alguna de las "
+        "relaciones que aprobaste no se ha añadido porque no estaba en lo "
+        "preparado. En esta pantalla se dice cuáles son y por qué."
+    ),
     # LAS DOS DEL ALTA. Son dos frases y no una porque describen dos cosas
     # distintas: una decision NUEVA, que invalida lo que hubiera preparado, y
     # una repeticion, que no cambia nada. Decir «aprobada» en los dos casos
@@ -480,6 +503,18 @@ ACUSES_DE_EXITO = {
 }
 
 
+#: Los acuses de EXITO PARCIAL: algo aprobado no se anade. Se pintan con el tipo
+#: `aviso` (el estilo de advertencia que el producto ya tiene) y no con el `ok`
+#: del exito pleno: el operador que ve un acuse verde no sospecha que falta algo.
+ACUSES_DE_AVISO = frozenset({
+    "PLAN_SEALED_SIN_PROYECCION",
+    "PLAN_SEALED_SIN_PROYECCION_ALTA",
+    "PLAN_SEALED_SIN_ALTAS",
+    "PLAN_SEALED_INCOMPLETO",
+    "PLAN_APPLIED_SIN_PROYECCION",
+})
+
+
 def _aviso(codigo: Optional[str], job_id: Optional[str], scope: VisibilityScope) -> Optional[dict]:
     """Acuse que se pinta tras un POST, RECONSTRUIDO desde la cola.
 
@@ -493,7 +528,8 @@ def _aviso(codigo: Optional[str], job_id: Optional[str], scope: VisibilityScope)
     """
     if codigo:
         if codigo in ACUSES_DE_EXITO:
-            return {"tipo": "ok", "code": codigo,
+            return {"tipo": "aviso" if codigo in ACUSES_DE_AVISO else "ok",
+                    "code": codigo,
                     "message": ACUSES_DE_EXITO[codigo], "trabajo": None}
         if codigo not in panel_errors.CATALOGO:
             return None
@@ -686,7 +722,8 @@ def _plan_de_la_corrida(resultado: Optional[dict], provider: GraphProvider) -> O
                 "apply_id": None, "workspace": None, "resultado": "no_procede",
                 # Declarada, no omitida: una clave ausente se vuelve `Undefined`
                 # en Jinja y la rama del signo se apagaria EN SILENCIO.
-                "causa_superseded": None, "causa_superseded_message": None}
+                "causa_superseded": None, "causa_superseded_message": None,
+                "conflicto": None}
     vista = estado.to_dict()
     # LA CAUSA DEL `superseded`, TRADUCIDA POR EL CATALOGO CERRADO.
     #
@@ -1359,7 +1396,12 @@ def sellar_plan(
         elif faltan_altas:
             aviso = "PLAN_SEALED_SIN_ALTAS"
         elif faltan_aristas:
-            aviso = "PLAN_SEALED_SIN_PROYECCION"
+            codigos = {r.get("code") for r in salida.get("sin_proyeccion") or ()}
+            aviso = (
+                "PLAN_SEALED_SIN_PROYECCION_ALTA"
+                if codigos == {"PROJECTION_ALTA_NOT_IN_PLAN"}
+                else "PLAN_SEALED_SIN_PROYECCION"
+            )
         else:
             aviso = "PLAN_SEALED"
         return {"aviso": aviso, **salida}
@@ -1386,7 +1428,11 @@ def aplicar_plan(
             workspace=workspace, job_id=job_id,
             operator_id=f"panel:{quien}" if quien else "panel:anonimo",
         )
-        return {"aviso": "PLAN_APPLIED", **salida}
+        aviso = (
+            "PLAN_APPLIED_SIN_PROYECCION"
+            if salida.get("relaciones_no_proyectadas") else "PLAN_APPLIED"
+        )
+        return {"aviso": aviso, **salida}
 
     return _accion(request, user, CAPACIDAD_APLICACION, trabajo, csrf_token, scope,
                    _ejecutar)
