@@ -80,6 +80,24 @@
   {% endif %}
 
   {#
+    ¿SE PUEDE AÑADIR AL CONOCIMIENTO, Y EN QUÉ JUEGO? (A29) Se lee de la
+    configuración del producto (entorno del servicio o `.env`), la MISMA
+    lectura que decide el botón y que recibe el gate del writer. Sin ingesta en
+    pantalla también se dice: quien llega aquí a aplicar y no ve el botón tiene
+    que saber por qué antes de buscar el fallo en otra parte.
+  #}
+  {% if permiso_aplicar is defined and permiso_aplicar %}
+    <section class="panel" data-role="permiso-aplicar"
+             data-permiso-causa="{{ permiso_aplicar.causa }}"
+             data-permiso-juego="{{ (permiso_aplicar.juego or '') | e }}">
+      <p>{{ permiso_aplicar.mensaje }}</p>
+      {% if permiso_aplicar.que_hacer %}
+        <p data-role="permiso-que-hacer">{{ permiso_aplicar.que_hacer }}</p>
+      {% endif %}
+    </section>
+  {% endif %}
+
+  {#
     DESENLACE del trabajo solicitado. Explica el resultado en palabras, que es
     lo que cierra el recorrido: no basta con que la fila cambie de estado.
   #}
@@ -527,9 +545,15 @@
             </form>
           {% else %}
             <p data-plan-bloqueado="no-habilitado">
+              {% if plan.permiso %}
+                <span data-role="causa-no-habilitado"
+                      data-causa="{{ plan.permiso.causa }}">{{ plan.permiso.mensaje }}</span>
+                {% if plan.permiso.que_hacer %}{{ plan.permiso.que_hacer }}{% endif %}
+              {% else %}
               Este despliegue no tiene habilitada la escritura en el
               conocimiento, así que no se ofrece añadirlo. No es cosa tuya:
               avisa a quien administra el servicio.
+              {% endif %}
             </p>
           {% endif %}
         {% elif plan.sellable %}

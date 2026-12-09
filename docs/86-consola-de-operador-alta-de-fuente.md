@@ -183,3 +183,9 @@ comparando 404 contra 302.
 **Consecuencia para el despliegue:** esta capacidad no está disponible hasta que
 alguien encienda el hueco B explícitamente. Es la postura correcta para
 producción y este corte no la cambia.
+
+> **Actualización P1 · A15.** El código sigue fallando cerrado (sin la clave,
+> apagado), pero las plantillas de instalación (`deploy/config/viewer.env.example`
+> y `viewer/.env.example`) declaran ahora los paneles **encendidos**: una
+> instalación normal los sirve de serie y se apagan con `false`. La guarda de rol
+> sigue antes del interruptor, así que encenderlos no da acceso a nadie más.

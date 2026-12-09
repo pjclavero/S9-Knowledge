@@ -13,6 +13,7 @@ __all__ = [
     "Settings",
     "get_settings",
     "effective_env_value",
+    "effective_env_value_exacto",
 ]
 
 #: Mismo fichero que consultan `Settings`/`AuthSettings` (`env_file=".env"`):
@@ -86,6 +87,25 @@ def effective_env_value(name: str) -> Optional[str]:
     return _valor_insensible_a_mayusculas(valores, name)
 
 
+def effective_env_value_exacto(name: str) -> Optional[str]:
+    """Como `effective_env_value`, pero con el nombre EXACTO (mayúsculas).
+
+    Misma precedencia (entorno del proceso > `.env` > nada) y misma relectura
+    en cada llamada, pero sin plegar mayúsculas. Existe para las declaraciones
+    que AUTORIZAN ESCRIBIR (`S9K_ALLOW_REAL_INGEST`, `S9K_WRITER_WORKSPACE`):
+    el gate del writer siempre las ha exigido con su nombre exacto, y un
+    `s9k_allow_real_ingest=1` en minúsculas no puede abrir la escritura por
+    la puerta de una lectura más tolerante.
+    """
+    if name in os.environ:
+        return os.environ[name]
+    try:
+        valores = dotenv_values(DOTENV_FILENAME)
+    except OSError:
+        return None
+    return valores.get(name)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
@@ -119,12 +139,32 @@ class Settings(BaseSettings):
     S9K_VIEWER_MAX_SEARCH_LENGTH: int = 200
 
     @property
+    def origen_de_la_contrasena(self) -> str:
+        """DE DÓNDE sale `neo4j_password`, sin leer el secreto.
+
+        Es la MISMA regla que `neo4j_password` (que la usa), para que quien
+        tenga que decirlo —la pantalla de configuración— no la reimplemente:
+
+        * ``fichero``: hay fichero declarado y existe; se lee de él.
+        * ``fichero_ausente_usa_directa``: el fichero declarado NO existe y se
+          usa, en silencio, la contraseña escrita en la configuración.
+        * ``fichero_ausente``: el fichero declarado no existe y no hay otra.
+        * ``directa``: no hay fichero declarado; se usa la escrita.
+        * ``ninguna``: no hay ni fichero ni contraseña.
+        """
+        if self.S9K_NEO4J_PASSWORD_FILE:
+            if Path(self.S9K_NEO4J_PASSWORD_FILE).is_file():
+                return "fichero"
+            if self.S9K_NEO4J_PASSWORD:
+                return "fichero_ausente_usa_directa"
+            return "fichero_ausente"
+        return "directa" if self.S9K_NEO4J_PASSWORD else "ninguna"
+
+    @property
     def neo4j_password(self) -> str:
         """Resuelve la contraseña de Neo4j: archivo primero, luego variable directa."""
-        if self.S9K_NEO4J_PASSWORD_FILE:
-            path = Path(self.S9K_NEO4J_PASSWORD_FILE)
-            if path.is_file():
-                return path.read_text(encoding="utf-8").strip()
+        if self.origen_de_la_contrasena == "fichero":
+            return Path(self.S9K_NEO4J_PASSWORD_FILE).read_text(encoding="utf-8").strip()
         return self.S9K_NEO4J_PASSWORD
 
 
