@@ -570,6 +570,8 @@ def export_review_package(
     workspace: str,
     decisions_db: "Path | None" = None,
     run: "dict[str, Any] | None" = None,
+    known_from_session: "int | None" = None,
+    visibility: "str | None" = None,
 ) -> ReviewPackageExport:
     """Atomically write one content-addressed immutable package; reruns dedup.
 
@@ -628,6 +630,8 @@ def export_review_package(
             entity_anchors=run_entity_anchors(result, documents),
             entity_altas=run_entity_altas(result, documents),
             provenance=run_provenance_material(result, documents, decisions_by_claim),
+            known_from_session=known_from_session,
+            visibility=visibility,
         )
         if contexto is not None:
             package_body[PLAN_CONTEXT_KEY] = contexto
