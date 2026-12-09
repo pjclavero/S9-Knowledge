@@ -100,6 +100,58 @@ def split_paragraphs(text: str) -> list[tuple[int, int, str]]:
     return out
 
 
+def split_bounded(text: str, max_chars: int) -> list[tuple[int, int, str]]:
+    """Tramos consecutivos de `text` de como mucho `max_chars`, con offsets absolutos.
+
+    Existe para los documentos LARGOS (manuales, libros en PDF): un parrafo o
+    una frase que pase del techo del contrato congelado no puede rechazar el
+    documento entero, y subir el techo seria cambiar un contrato para tapar un
+    problema de segmentacion. Se trocea, y cada trozo sigue cumpliendo
+    `trozo == text[start:end]`, asi que la evidencia sigue anclada.
+
+    Donde corta, por orden de preferencia y SIEMPRE dentro de la ventana:
+
+      1. en el ultimo salto de linea (un PDF lo pone al final de cada linea);
+      2. tras el ultimo fin de frase;
+      3. en el ultimo espacio o tabulador;
+      4. si no hay nada de eso (una ristra sin blancos), en seco.
+
+    Los blancos de los extremos se recortan como en `split_paragraphs`, y un
+    trozo que quede solo con blancos no se emite. No pierde texto: entre dos
+    trozos consecutivos solo quedan blancos.
+    """
+    if max_chars < 1:
+        raise ValueError(f"max_chars tiene que ser >= 1, no {max_chars}")
+    out: list[tuple[int, int, str]] = []
+    total = len(text)
+    cursor = 0
+    while cursor < total:
+        while cursor < total and text[cursor].isspace():
+            cursor += 1
+        if cursor >= total:
+            break
+        limit = cursor + max_chars
+        if limit >= total:
+            end = total
+        else:
+            cut = text.rfind("\n", cursor + 1, limit)
+            if cut == -1:
+                last = None
+                for last in _SENTENCE_END.finditer(text, cursor, limit):
+                    pass
+                if last is not None and last.end() > cursor:
+                    cut = last.end()
+            if cut == -1:
+                cut = max(text.rfind(" ", cursor + 1, limit),
+                          text.rfind("\t", cursor + 1, limit))
+            end = cut if cut > cursor else limit
+        start, stop = strip_span(text, cursor, end)
+        if start < stop:
+            out.append((start, stop, text[start:stop]))
+        cursor = end
+    return out
+
+
 def split_sentences(text: str) -> list[tuple[int, int, str]]:
     """Frases de `text`, con offsets absolutos sobre `text`.
 

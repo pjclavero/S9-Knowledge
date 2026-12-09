@@ -94,6 +94,7 @@ dentro de la cadena sigue siendo un dato inyectado.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import mimetypes
 import os
@@ -137,7 +138,18 @@ KIND_BY_EXTENSION = {
     ".txt": "TEXT",
     ".text": "TEXT",
     ".note": "NOTE",
+    # PDF CON TEXTO NATIVO (P2). El adaptador (`multimodal/adapters/pdf.py`)
+    # existia y solo era alcanzable con `--source-kind`; el panel no podia
+    # ofrecerlo. Un PDF escaneado NO entra por aqui: `run_ingest` lo detiene
+    # antes de la corrida con `PDF_SIN_TEXTO_EXTRAIBLE` (no hay OCR).
+    ".pdf": "PDF",
 }
+
+#: Codigos estables con los que `run_ingest` rechaza un PDF ANTES de gastar la
+#: corrida. Viajan en `PipelineError.code`; el handler de la cola los publica
+#: tal cual y el panel los traduce a una frase.
+PDF_SIN_TEXTO_EXTRAIBLE = "PDF_SIN_TEXTO_EXTRAIBLE"
+PDF_ILEGIBLE = "PDF_ILEGIBLE"
 
 
 def _utc_now() -> str:
@@ -276,6 +288,57 @@ def build_source(path: Path, *, source_kind: Optional[str] = None) -> SourceInpu
     )
 
 
+def exigir_texto_nativo_pdf(source: SourceInput) -> None:
+    """Un PDF sin una sola pagina de texto nativo no se ingiere: se dice por que.
+
+    El adaptador PDF convierte cada pagina sin texto en un episodio PENDIENTE
+    de OCR (`NO_NATIVE_TEXT`), sin fragmentos. Con TODAS las paginas asi, la
+    cadena corria entera y terminaba «bien» con cero menciones y cero
+    propuestas: un cero sin explicacion para el operador, que no tiene forma de
+    saber que el problema es el propio fichero. Aqui se para antes, con un
+    codigo propio.
+
+    Un PDF que ni siquiera se abre (danado, truncado, cifrado con un metodo
+    que el servidor no sabe descifrar) sale con `PDF_ILEGIBLE`.
+    """
+    from ..multimodal.adapters.pdf import first_page_with_native_text
+    from ..multimodal.errors import NormalizationError
+
+    try:
+        primera = first_page_with_native_text(source.data, where=source.original_name)
+    except NormalizationError as exc:
+        raise PipelineError(
+            "input",
+            f"{PDF_ILEGIBLE}: {source.original_name} no se puede leer como PDF "
+            f"({exc.reason_code}): {exc.message}",
+            code=PDF_ILEGIBLE,
+        ) from exc
+    if primera is None:
+        raise PipelineError(
+            "input",
+            f"{PDF_SIN_TEXTO_EXTRAIBLE}: {source.original_name} no tiene texto "
+            "extraible en ninguna pagina (escaneado o solo imagen); necesita "
+            "OCR, y esta ingesta no lo hace",
+            code=PDF_SIN_TEXTO_EXTRAIBLE,
+        )
+
+
+def input_hash_of(source: SourceInput) -> dict:
+    """`input_hash` del informe.
+
+    Para texto se conserva la forma historica (hash del texto decodificado),
+    para que los informes de Markdown y TXT no cambien. Para un PDF se hashean
+    los BYTES: decodificar como UTF-8 un binario de cientos de megas solo para
+    hashearlo multiplicaba su tamano en memoria (cadena con caracteres de
+    sustitucion, y despues su JSON canonico) en un worker que tiene poca, y el
+    resultado no significaba nada. El valor coincide con `content_hash` del
+    asset, que es el sha256 de los mismos bytes.
+    """
+    if source.source_kind == "PDF":
+        return {"algorithm": "sha256", "value": hashlib.sha256(source.data).hexdigest()}
+    return sha256_hash(source.data.decode("utf-8", errors="replace"))
+
+
 def supported_kinds() -> list[str]:
     """Lo que el registro de adaptadores dice soportar. Observado, no cableado."""
     return default_registry().source_kinds()
@@ -376,6 +439,10 @@ def run_ingest(
     else:
         entities = declaradas
     source = build_source(path, source_kind=source_kind)
+    if source.source_kind == "PDF":
+        # ANTES de la corrida: un PDF sin texto no produce nada que revisar, y
+        # decirlo despues de recorrer la cadena seria tarde y seria un cero.
+        exigir_texto_nativo_pdf(source)
     options = IngestOptions(
         workspace=ws,
         collection_id=collection,
@@ -483,7 +550,7 @@ def run_ingest(
     report = ingest_report(
         result,
         source_path=path,
-        input_hash=sha256_hash(source.data.decode("utf-8", errors="replace")),
+        input_hash=input_hash_of(source),
         source_bytes=len(source.data),
         catalog_entities=entities,
         profile=profile,

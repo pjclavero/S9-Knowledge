@@ -20,6 +20,7 @@ Dependencia: `pypdf`, ya presente y pineada en `data-engine/requirements.lock`
 from __future__ import annotations
 
 import io
+from typing import Optional
 
 from .. import errors
 from ..base import AdapterOutput, EpisodeDraft, IngestOptions, SourceAdapter, SourceInput
@@ -33,6 +34,62 @@ MIN_NATIVE_CHARS = 16
 
 #: bbox de pagina completa para las paginas pendientes de reconocimiento.
 FULL_PAGE_BBOX = {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0}
+
+
+def first_page_with_native_text(
+    data: bytes, *, min_chars: int = MIN_NATIVE_CHARS, where: str = "PDF"
+) -> Optional[int]:
+    """Numero (desde 1) de la primera pagina con texto nativo, o `None`.
+
+    `None` significa exactamente lo que el adaptador llamaria «todas las
+    paginas pendientes de reconocimiento»: ni una sola pagina llega a
+    `min_chars` caracteres de texto nativo. Es un PDF escaneado o solo de
+    imagenes, y lo unico que podria leerlo es un OCR.
+
+    Existe para que la ingesta pueda decirlo ANTES de gastar la corrida: sin
+    esto, un PDF escaneado recorria la cadena entera y terminaba «bien» con
+    cero menciones, que es un cero sin explicacion. Se PARA en la primera
+    pagina con texto, asi que con un PDF normal mira una o dos paginas; solo
+    recorre el documento entero cuando no hay texto en ninguna.
+
+    Mismo criterio y misma llamada que `PdfAdapter.extract` (`extract_text` y
+    el umbral `min_chars`): si los dos decidieran distinto, la comprobacion
+    previa y la corrida podrian contradecirse.
+
+    Un PDF que no se puede abrir o leer levanta `NormalizationError`
+    (`CORRUPT_SOURCE` o `EMPTY_SOURCE`), igual que el adaptador.
+    """
+    try:
+        from pypdf import PdfReader
+    except ImportError as exc:  # pragma: no cover - dependencia declarada
+        raise errors.NormalizationError(
+            errors.UNSUPPORTED_SOURCE_KIND, f"pypdf no disponible: {exc}"
+        ) from exc
+
+    if not data.startswith(b"%PDF-"):
+        raise errors.NormalizationError(
+            errors.CORRUPT_SOURCE, f"{where} no empieza por %PDF-: no es un PDF"
+        )
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        total = len(reader.pages)
+    except Exception as exc:  # pypdf lanza varios tipos propios
+        raise errors.NormalizationError(
+            errors.CORRUPT_SOURCE, f"{where} no se puede abrir como PDF: {exc}"
+        ) from exc
+    if not total:
+        raise errors.NormalizationError(errors.EMPTY_SOURCE, f"{where} no tiene paginas")
+    for index in range(total):
+        try:
+            text = reader.pages[index].extract_text() or ""
+        except Exception as exc:
+            raise errors.NormalizationError(
+                errors.CORRUPT_SOURCE,
+                f"pagina {index + 1} de {where} ilegible: {exc}",
+            ) from exc
+        if len(text.strip()) >= min_chars:
+            return index + 1
+    return None
 
 
 class PdfAdapter(SourceAdapter):

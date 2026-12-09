@@ -131,6 +131,23 @@ CODIGOS = {
         "La ingesta no ha terminado correctamente. El detalle queda registrado "
         "en el servidor para quien lo administra."
     ),
+    # --- PDF (P2) ---
+    #
+    # Las dos dicen QUE le pasa al fichero y que NO es cosa del servidor: un
+    # PDF escaneado no se arregla reintentando ni avisando a nadie, y un
+    # «la ingesta no ha terminado correctamente» mandaria a buscar en el log
+    # una causa que esta en el propio documento.
+    "PDF_SIN_TEXTO_EXTRAIBLE": (
+        "Este PDF no tiene texto extraible: parece escaneado o hecho solo de "
+        "imagenes, y necesita OCR, que esta ingesta todavia no hace. No se ha "
+        "ingerido nada. Si tienes una version del documento con texto "
+        "seleccionable, sube esa."
+    ),
+    "PDF_ILEGIBLE": (
+        "Este PDF no se puede leer: esta danado, incompleto o protegido con un "
+        "cifrado que el servidor no sabe abrir. No se ha ingerido nada. Prueba "
+        "a guardar o exportar de nuevo el documento como PDF sin proteccion."
+    ),
     # --- observacion del grafo (Slice 2 - Corte 5) ---
     "GRAPH_OBSERVATION_UNCONFIGURED": (
         "Este despliegue no tiene declarada la conexion al grafo, asi que la "
@@ -193,11 +210,18 @@ PERMANENTES = frozenset({
     # Un fichero de credencial ausente o con mal modo no se arregla solo.
     "GRAPH_CREDENTIAL_UNUSABLE",
     "PARTIDA_SIN_SESION_DECLARADA",
+    # Un PDF escaneado o danado lo sigue siendo en el segundo intento.
+    "PDF_SIN_TEXTO_EXTRAIBLE",
+    "PDF_ILEGIBLE",
     # Una ruta mal declarada o un permiso mal puesto no se arreglan solos entre
     # dos intentos.
     "REVIEW_STORE_UNAVAILABLE",
     "REVIEW_STORE_PERMISSIONS",
 })
+
+#: Los codigos que `run_ingest` puede poner en `PipelineError.code` para un PDF
+#: y que este handler publica tal cual (los dos estan en `CODIGOS`).
+_CODIGOS_PDF = frozenset({"PDF_SIN_TEXTO_EXTRAIBLE", "PDF_ILEGIBLE"})
 
 
 def _exigir_almacen_de_decisiones() -> None:
@@ -503,6 +527,31 @@ def _resumen(report: dict) -> dict:
         # que miro el grafo de una que se lo imagino a partir de un fichero.
         # Son la diferencia entre un plan que puede proyectar y uno que no.
         "observacion": "SI (grafo, solo lectura)",
+        **_paginas_del_pdf(report),
+    }
+
+
+def _paginas_del_pdf(report: dict) -> dict:
+    """Cuantas paginas tenia el PDF y cuantas se han podido leer. Solo para PDF.
+
+    Sale del informe del NORMALIZADOR (`pdf_pages`, `pdf_pages_with_native_text`
+    y `pdf_pages_pending_recognition`, que pone el propio adaptador), no se
+    recalcula. Para cualquier otra fuente devuelve `{}`: el resumen de un
+    Markdown no gana claves que no significan nada para el.
+
+    Las paginas sin texto NO se han leido (necesitarian OCR). Si no se dijera,
+    un manual con la mitad de las paginas escaneadas pareceria ingerido entero.
+    """
+    norma = report.get("normalization_report") or {}
+    if not isinstance(norma, dict) or "pdf_pages" not in norma:
+        return {}
+    pendientes = norma.get("pdf_pages_pending_recognition")
+    return {
+        "paginas_del_pdf": norma.get("pdf_pages"),
+        "paginas_con_texto": norma.get("pdf_pages_with_native_text"),
+        "paginas_sin_texto_no_leidas": (
+            len(pendientes) if isinstance(pendientes, list) else None
+        ),
     }
 
 
@@ -717,6 +766,21 @@ def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
             raise IngestV3Error("REVIEW_STORE_UNAVAILABLE") from exc
         if nombre == "PipelineError" and "PLAN_SESION_NO_DECLARADA" in str(exc):
             raise IngestV3Error("PARTIDA_SIN_SESION_DECLARADA") from exc
+        # EL PDF, POR SU CODIGO Y NO POR SU PROSA. `run_ingest` lo declara en
+        # `PipelineError.code` (la prosa lleva el nombre del fichero). Sin esta
+        # rama caeria en `SOURCE_PACKAGE_INVALID`, que manda a revisar el
+        # perfil y el catalogo cuando lo que falla es el documento.
+        codigo_pdf = getattr(exc, "code", None)
+        if nombre == "PipelineError" and codigo_pdf in _CODIGOS_PDF:
+            raise IngestV3Error(codigo_pdf) from exc
+        # Una pagina que se rompe A MITAD del documento: la comprobacion previa
+        # solo lee hasta la primera pagina con texto, asi que el resto lo
+        # descubre el adaptador. Es el mismo defecto del fichero, no un fallo
+        # generico del servidor.
+        if (nombre == "NormalizationError"
+                and getattr(exc, "reason_code", None) == "CORRUPT_SOURCE"
+                and fuente.suffix.lower() == ".pdf"):
+            raise IngestV3Error("PDF_ILEGIBLE") from exc
         if nombre in {"PipelineError", "FileNotFoundError", "ValueError",
                       "UnicodeDecodeError", "JSONDecodeError"}:
             raise IngestV3Error("SOURCE_PACKAGE_INVALID") from exc
@@ -744,6 +808,10 @@ def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
     # la cola entera, sino a las propuestas de ESTA corrida.
     # EL DESENLACE, EN UNA SOLA FUNCION Y SIN HUECOS. Ver `_desenlace`.
     carencias = _carencias_publicables(report)
+    # PDF CON PAGINAS ESCANEADAS: lo que no se ha leido tambien se dice, con
+    # codigo estable y frase en el panel (`panel_errors.CARENCIAS`).
+    if resumen.get("paginas_sin_texto_no_leidas"):
+        carencias.append("PDF_PAGINAS_SIN_TEXTO")
     codigo, mensaje = _desenlace(resumen, carencias)
     cola = report.get("cola_de_revision")
     return {

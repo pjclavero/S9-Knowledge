@@ -144,6 +144,10 @@ EXTENSIONES_SOPORTADAS = {
     ".txt": "Texto",
     ".text": "Texto",
     ".note": "Nota",
+    # PDF con texto nativo (P2). Se OFRECE igual que el texto, con su ambito;
+    # si resulta ser escaneado, la ingesta termina en error con
+    # `PDF_SIN_TEXTO_EXTRAIBLE` y la pantalla lo explica. No hay OCR.
+    ".pdf": "PDF",
 }
 
 #: Ficheros de configuracion del workspace: acompanan a las fuentes, pero NO son

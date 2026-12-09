@@ -233,6 +233,16 @@ CATALOGO: dict[str, str] = {
     "INGEST_FAILED":
         "La ingesta no ha terminado correctamente. El detalle queda registrado "
         "en el servidor para quien lo administra.",
+    # --- PDF (P2): el defecto esta en el documento, no en el servidor ---
+    "PDF_SIN_TEXTO_EXTRAIBLE":
+        "Este PDF no tiene texto extraible: parece escaneado o hecho solo de "
+        "imagenes, y necesita OCR, que esta ingesta todavia no hace. No se ha "
+        "ingerido nada. Si tienes una version del documento con texto "
+        "seleccionable, sube esa.",
+    "PDF_ILEGIBLE":
+        "Este PDF no se puede leer: esta danado, incompleto o protegido con un "
+        "cifrado que el servidor no sabe abrir. No se ha ingerido nada. Prueba "
+        "a guardar o exportar de nuevo el documento como PDF sin proteccion.",
     # --- observacion del grafo (Slice 2 - Corte 5) ---
     #
     # Las dos dicen lo MISMO que se ha perdido --la ingesta no ha podido
@@ -302,6 +312,12 @@ CARENCIAS = {
     "SIN_ESCRITURA":
         "Esta ingesta es una simulacion: no ha escrito nada en el "
         "conocimiento.",
+    # P2. Lo publica el handler de la cola a partir del informe del propio
+    # adaptador PDF: paginas sin texto nativo que se quedaron sin leer.
+    "PDF_PAGINAS_SIN_TEXTO":
+        "Algunas paginas de este PDF no tienen texto extraible (parecen "
+        "escaneadas o son solo imagen) y no se han leido: necesitarian OCR, "
+        "que esta ingesta todavia no hace. El resumen dice cuantas son.",
 }
 
 #: CARENCIAS QUE OTRA YA EXPLICA. `(codigo, la que lo explica) -> frase`.
