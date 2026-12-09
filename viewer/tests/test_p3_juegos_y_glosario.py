@@ -854,6 +854,7 @@ def test_dos_altas_simultaneas_no_pasan_las_dos(entorno, monkeypatch):
 
     from app import glosario_juego as gj
 
+    e = entorno
     original = gj.guardar_perfil
 
     def _lento(*a, **k):
