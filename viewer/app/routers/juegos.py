@@ -4,7 +4,7 @@
 Pantallas (todas de ADMINISTRACIÓN; sólo un administrador escribe):
 
     GET  /admin/juegos                          juegos de la bóveda y alta
-    POST /admin/juegos/alta                     dar de alta un juego en una carpeta que ya existe
+    POST /admin/juegos/nuevo                    dar de alta un juego en una carpeta que ya existe
     GET  /admin/juegos/glosario?juego=<carpeta> perfil y catálogo de un juego
     POST /admin/juegos/glosario/perfil          nombre y títulos del juego
     POST /admin/juegos/glosario/entidad         crear o editar una entrada del catálogo
@@ -186,7 +186,7 @@ def admin_juegos(request: Request, admin: User = Depends(require_admin)):
     )
 
 
-@router.post("/alta")
+@router.post("/nuevo")
 def admin_juegos_alta(
     request: Request,
     carpeta: str = Form(...),

@@ -539,6 +539,12 @@ _PROTOCOLO_DECLARADO = {
     "reviews.html": {"workspace": 1},
     # dos campos ocultos + una query-string.
     "v3_review.html": {"workspace": 3},
+    # P3 · A47: el `workspace` del candidato viaja como campo OCULTO de los
+    # formularios de incorporar (x2) y descartar (x1); la pantalla es de
+    # administración (`require_admin`) y nunca lo pinta como nombre.
+    "auth/admin/juego_candidato.html": {"workspace": 3},
+    # query-string del enlace «Decidir» (solo administradores).
+    "v3_glossary_candidates.html": {"item.workspace": 1},
 }
 
 

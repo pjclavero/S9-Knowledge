@@ -172,7 +172,7 @@ def _catalogo(e, carpeta="l5r") -> Path:
 def _alta(c, carpeta="l5r", nombre=NOMBRE_L5R, identificador=WS):
     pagina = c.get("/admin/juegos")
     assert pagina.status_code == 200, pagina.text[:300]
-    return c.post("/admin/juegos/alta", data={
+    return c.post("/admin/juegos/nuevo", data={
         "carpeta": carpeta, "nombre": nombre, "identificador": identificador,
         "csrf_token": _csrf_de(pagina.text),
     })
@@ -626,7 +626,7 @@ def test_un_revisor_ve_los_candidatos_pero_no_escribe(entorno):
              "candidato_hash": candidato["candidate_hash"], "accion": "alias", "motivo": ""}
     assert rev.get("/admin/juegos").status_code == 403
     assert rev.get("/admin/juegos/glosario?juego=l5r").status_code == 403
-    for ruta in ("/admin/juegos/alta", "/admin/juegos/glosario/perfil",
+    for ruta in ("/admin/juegos/nuevo", "/admin/juegos/glosario/perfil",
                  "/admin/juegos/glosario/entidad", "/admin/juegos/glosario/entidad/borrar",
                  "/admin/juegos/candidato/incorporar", "/admin/juegos/candidato/descartar"):
         assert rev.post(ruta, data=datos).status_code == 403, ruta
@@ -658,9 +658,9 @@ def test_un_juego_no_ve_ni_edita_el_glosario_de_otro(entorno):
     ]}, ensure_ascii=False), encoding="utf-8")
     trud = _catalogo(e, "trudvang").read_bytes()
 
-    assert _guardar_entrada(c, "Doji Hotaru", "Character").status_code == 303
+    assert _guardar_entrada(c, "Kakita Ryoku", "Character").status_code == 303
     assert _catalogo(e, "trudvang").read_bytes() == trud
-    assert "Doji Hotaru" not in _glosario(c, "trudvang")
+    assert "Kakita Ryoku" not in _glosario(c, "trudvang")
     assert "Fenrir" not in _glosario(c, "l5r")
 
     de_l5r = _sembrar(e, "p-alias", WS, {"subject_alias": "Grulla"})
