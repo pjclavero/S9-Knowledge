@@ -139,8 +139,12 @@ PAGINAS_REALISTAS = [
         # «la cronica ... cuenta lo siguiente.», que es un marco REPORTATIVO:
         # el extractor, con razon, no afirma lo que viene despues como hecho.)
         "El día del solsticio hubo una gran ﬁesta en el castillo.",
+        # Sin coordinacion («y vive en ...»): con ella el motor se ABSTIENE a
+        # proposito (condicion «sin coordinacion» del extractor determinista),
+        # y entonces la prueba no distinguiria «no se extrajo» de «se extrajo
+        # y el motor se abstuvo». Medido en la CI de 0756b4e.
         "Sela Marrec es miembro de la",
-        "Cofradia de Ambar y vive en Vado Alto.",
+        "Cofradia de Ambar.",
     ],
     [
         "Bren Halloway lidera la Cofra-",

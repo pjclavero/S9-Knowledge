@@ -137,10 +137,10 @@ def test_el_panel_pinta_el_pdf_en_el_selector_y_su_ambito(real_app, panel_on, co
     fila = _fila_de_ambito(html, handle)
     assert fila["juego"] == "leyenda", fila
     assert fila["partida"] == "todo el juego", fila
-    assert fila["visibilidad"] == "player", fila
+    assert fila["visibilidad"] == "Jugadores", fila  # P4: se pinta la etiqueta, no el codigo
 
     impostor = _fila_de_ambito(html, _handle_de(html, "el impostor"))
-    assert impostor["visibilidad"] == "secret", impostor
+    assert impostor["visibilidad"] == "Secreto", impostor
     assert impostor["partida"] == "campana-grulla", impostor
 
     # Y se puede SOLICITAR: el trabajo lleva la fuente y su ámbito, igual que
