@@ -111,6 +111,10 @@ __all__ = [
     "CODIGOS",
     "ENV_ALLOW_REAL_INGEST",
     "ENV_WRITER_WORKSPACE",
+    "PermisoDeAplicar",
+    "permiso_de_aplicar",
+    "entorno_del_gate",
+    "declaracion_de_escritura",
 ]
 
 #: Las DOS declaraciones que el gate del writer exige para escribir de verdad.
@@ -118,6 +122,135 @@ __all__ = [
 #: llamar al writer, y para que el invariante de despliegue sea enumerable.
 ENV_ALLOW_REAL_INGEST = "S9K_ALLOW_REAL_INGEST"
 ENV_WRITER_WORKSPACE = "S9K_WRITER_WORKSPACE"
+
+
+# ---------------------------------------------------------------------------
+# EL PERMISO DE APLICAR SE LEE DE LA CONFIGURACION DEL PRODUCTO (A29 / P6)
+# ---------------------------------------------------------------------------
+# Antes se leia de `os.environ` a pelo. `viewer/.env` NO se exporta al entorno
+# del proceso (pydantic-settings lo lee para `Settings`, pero no lo publica), asi
+# que escribir `S9K_ALLOW_REAL_INGEST=1` y `S9K_WRITER_WORKSPACE=<juego>` en el
+# `.env` del servicio no habilitaba nada: la pantalla decia «no habilitado» y no
+# habia forma de saber por que. Ahora se lee por la MISMA autoridad que el resto
+# de ajustes gobernados por `.env` (`app.config.effective_env_value`: entorno del
+# proceso > `.env` > nada), y el gate del writer recibe EXACTAMENTE esos valores
+# (`entorno_del_gate`): la pantalla y el gate no pueden discrepar.
+
+#: Causas CERRADAS de «¿se puede anadir al conocimiento?». Se pintan por codigo.
+PERMISO_HABILITADO = "habilitado"
+PERMISO_DESACTIVADO = "desactivado"
+PERMISO_SIN_JUEGO = "sin_juego"
+PERMISO_OTRO_JUEGO = "otro_juego"
+CAUSAS_DE_PERMISO = (
+    PERMISO_HABILITADO, PERMISO_DESACTIVADO, PERMISO_SIN_JUEGO, PERMISO_OTRO_JUEGO,
+)
+
+
+def declaracion_de_escritura() -> dict:
+    """Las DOS declaraciones del gate, con su valor EFECTIVO (o `None`)."""
+    from app.config import effective_env_value  # noqa: PLC0415
+
+    return {
+        ENV_ALLOW_REAL_INGEST: effective_env_value(ENV_ALLOW_REAL_INGEST),
+        ENV_WRITER_WORKSPACE: effective_env_value(ENV_WRITER_WORKSPACE),
+    }
+
+
+def entorno_del_gate() -> dict:
+    """El entorno que se entrega al gate del writer.
+
+    Es el del proceso con las dos declaraciones sustituidas por su valor
+    efectivo. Sin esto, la pantalla (que lee `.env`) diria «habilitado» y el
+    gate (que solo veria `os.environ`) rechazaria: el boton que nunca funciona.
+    """
+    entorno = dict(os.environ)
+    for clave, valor in declaracion_de_escritura().items():
+        if valor is not None:
+            entorno[clave] = valor
+    return entorno
+
+
+class PermisoDeAplicar:
+    """Si aplicar esta habilitado, para que juego, y por que no si no lo esta.
+
+    `juego` es el juego DECLARADO en la configuracion (`S9K_WRITER_WORKSPACE`),
+    o `None` si no se declaro. `pedido` es el juego de la ingesta por la que se
+    pregunta, si se pregunta por una.
+    """
+
+    __slots__ = ("causa", "juego", "pedido")
+
+    def __init__(self, causa: str, juego: Optional[str], pedido: Optional[str] = None):
+        if causa not in CAUSAS_DE_PERMISO:
+            raise ValueError(f"causa de permiso desconocida: {causa!r}")
+        self.causa = causa
+        self.juego = juego
+        self.pedido = pedido
+
+    @property
+    def habilitado(self) -> bool:
+        return self.causa == PERMISO_HABILITADO
+
+    @property
+    def mensaje(self) -> str:
+        """Lo que pasa, en lenguaje de producto."""
+        if self.causa == PERMISO_HABILITADO:
+            return f"Añadir al conocimiento está habilitado para el juego «{self.juego}»."
+        if self.causa == PERMISO_DESACTIVADO:
+            return ("Añadir al conocimiento está desactivado en la configuración "
+                    "de este servicio, así que no se ofrece ni se aplica nada.")
+        if self.causa == PERMISO_SIN_JUEGO:
+            return ("Añadir al conocimiento está activado, pero la configuración no "
+                    "dice en qué juego se puede escribir, así que no se ofrece ni se "
+                    "aplica nada.")
+        return (f"Añadir al conocimiento está habilitado solo para el juego "
+                f"«{self.juego}», y esta ingesta es del juego «{self.pedido}», así "
+                "que no se ofrece ni se aplica nada.")
+
+    @property
+    def que_hacer(self) -> Optional[str]:
+        """Qué hacer para habilitarlo. `None` si ya lo está."""
+        if self.causa == PERMISO_HABILITADO:
+            return None
+        juego = f"el juego «{self.pedido}»" if self.pedido else "el juego en el que se va a escribir"
+        if self.causa == PERMISO_DESACTIVADO:
+            paso = f"activar «añadir al conocimiento» e indicar {juego}"
+        elif self.causa == PERMISO_SIN_JUEGO:
+            paso = f"indicar {juego}"
+        else:
+            paso = f"cambiar el juego en el que se puede escribir por {juego}"
+        return (f"Para habilitarlo, quien administra el servicio tiene que {paso} "
+                "en la configuración del visor y reiniciar el servicio. La pantalla "
+                "«Configuración» del menú de administración dice qué ajuste falta.")
+
+    def para_pantalla(self) -> dict:
+        return {
+            "habilitado": self.habilitado,
+            "causa": self.causa,
+            "juego": self.juego,
+            "pedido": self.pedido,
+            "mensaje": self.mensaje,
+            "que_hacer": self.que_hacer,
+        }
+
+
+def permiso_de_aplicar(workspace: Optional[str] = None) -> PermisoDeAplicar:
+    """El permiso de aplicar, leido de la configuracion del producto.
+
+    Misma regla EXACTA que el gate del writer (`S9K_ALLOW_REAL_INGEST` vale
+    exactamente "1" y `S9K_WRITER_WORKSPACE` coincide con el juego), para que
+    lo que dice la pantalla sea lo que el gate hara. Sin `workspace` responde
+    a «¿esta habilitado, y para que juego?».
+    """
+    declarado = declaracion_de_escritura()
+    juego = declarado[ENV_WRITER_WORKSPACE] or None
+    if declarado[ENV_ALLOW_REAL_INGEST] != "1":
+        return PermisoDeAplicar(PERMISO_DESACTIVADO, juego, workspace)
+    if not juego:
+        return PermisoDeAplicar(PERMISO_SIN_JUEGO, None, workspace)
+    if workspace is not None and juego != workspace:
+        return PermisoDeAplicar(PERMISO_OTRO_JUEGO, juego, workspace)
+    return PermisoDeAplicar(PERMISO_HABILITADO, juego, workspace)
 
 #: Códigos ESTABLES de esta capacidad. Son los que el panel convierte en frase;
 #: ninguno lleva ruta, traza ni identidad interna.
@@ -855,12 +988,7 @@ class ReviewApplyService:
         variable propia: una segunda declaración podría decir «sí» mientras el
         gate dice «no», y el operador vería un botón que nunca funciona.
         """
-        entorno = os.environ
-        return (
-            entorno.get(ENV_ALLOW_REAL_INGEST) == "1"
-            and bool(entorno.get(ENV_WRITER_WORKSPACE))
-            and entorno.get(ENV_WRITER_WORKSPACE) == workspace
-        )
+        return permiso_de_aplicar(workspace).habilitado
 
     # -- sellado -----------------------------------------------------------
 
@@ -1138,7 +1266,10 @@ class ReviewApplyService:
                 expected_plan_hash=tomado["plan"]["plan_hash"],
                 max_operations=len(documento["mutation_operations"]),
                 current_snapshot_id=documento["snapshot_id"],
-                env=dict(os.environ),
+                # LA MISMA DECLARACION QUE HA LEIDO `_habilitado`: entorno del
+                # proceso > `.env`. Con `os.environ` a pelo, lo escrito en `.env`
+                # habilitaba el boton y el gate lo rechazaba.
+                env=entorno_del_gate(),
             )
             salida = motor.apply_v3(
                 documento, peticion, writer=writer, provenance=paquete

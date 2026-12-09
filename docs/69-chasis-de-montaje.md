@@ -16,7 +16,7 @@ Piezas:
 | `viewer/app/main.py` | Montaje derivado del contrato + instalación de la navegación |
 | `viewer/app/templates/base.html` | Menú recorrido desde el registro, sin enlaces a mano |
 | `viewer/tests/test_chassis_mount_contract.py` | Las pruebas del contrato, contra la app real, más la copia a mano del contrato publicado |
-| `viewer/.env.example` | Los cuatro interruptores `S9K_PANEL_<KEY>_ENABLED`, apagados por defecto |
+| `viewer/.env.example` | Los cuatro interruptores `S9K_PANEL_<KEY>_ENABLED`, encendidos en la plantilla (sin la clave, apagados) |
 
 ## 1. Contrato de montaje
 
@@ -86,8 +86,12 @@ Cada hueco tiene su variable de entorno, `S9K_PANEL_<KEY>_ENABLED`
   `true` o `1` (`FLAG_ON_VALUES`, sin distinguir mayúsculas ni espacios).
   Ausente, vacío, `false`, `yes`, `0`, `quizas` → **404**. La ausencia de dato
   nunca es permiso máximo, y un valor que no se entiende es un dato ausente.
-- **Por defecto los cuatro están apagados.** Es la postura correcta hoy: los
-  huecos sirven una pantalla vacía.
+- **Sin la clave, el hueco está apagado** (fallo cerrado del código). Nacieron
+  apagados porque servían una pantalla vacía. Desde P1 · A15 los cuatro están
+  construidos y las plantillas de instalación (`deploy/config/viewer.env.example`
+  y `viewer/.env.example`) los declaran **encendidos**: una instalación normal
+  los sirve de serie, y se apagan poniendo `false`. Encenderlos no cambia quién
+  entra: la guarda de rol sigue antes del interruptor.
 - **El hueco sigue MONTADO aunque esté apagado.** Desmontarlo lo devolvería al
   fallo que este chasis existe para impedir (ruta muerta, censo que miente). Lo
   que se apaga es el servicio de la pantalla, no el montaje.

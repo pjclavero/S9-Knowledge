@@ -686,7 +686,8 @@ def _plan_de_la_corrida(resultado: Optional[dict], provider: GraphProvider) -> O
                 "apply_id": None, "workspace": None, "resultado": "no_procede",
                 # Declarada, no omitida: una clave ausente se vuelve `Undefined`
                 # en Jinja y la rama del signo se apagaria EN SILENCIO.
-                "causa_superseded": None, "causa_superseded_message": None}
+                "causa_superseded": None, "causa_superseded_message": None,
+                "permiso": None}
     vista = estado.to_dict()
     # LA CAUSA DEL `superseded`, TRADUCIDA POR EL CATALOGO CERRADO.
     #
@@ -702,8 +703,22 @@ def _plan_de_la_corrida(resultado: Optional[dict], provider: GraphProvider) -> O
     # La corrida viaja en el formulario, no en el cuerpo del estado: es la
     # única identidad que el POST necesita y ya es pública para el operador.
     vista["job_id"] = str(revision["job_id"])
+    # POR QUE NO SE PUEDE ANADIR, Y PARA QUE JUEGO SI SE PUEDE (A29). Misma
+    # lectura que `estado.habilitado`: la causa no puede contradecir al boton.
+    vista["permiso"] = _permiso_aplicar(workspace)
     vista.update(_camino_al_resultado(estado, workspace, provider))
     return vista
+
+
+def _permiso_aplicar(workspace: Optional[str] = None) -> Optional[dict]:
+    """El permiso de aplicar, para pintar. `None` si no se puede leer."""
+    try:
+        from app.services.v3_apply import permiso_de_aplicar  # noqa: PLC0415
+
+        return permiso_de_aplicar(workspace).para_pantalla()
+    except Exception as exc:  # noqa: BLE001 - la pantalla no se cae por esto
+        panel_errors.registrar("APPLY_NOT_ENABLED", exc)
+        return None
 
 
 #: Los CUATRO desenlaces del camino a «lo que realmente se aplicó». Es un
@@ -1013,6 +1028,7 @@ def chassis_operations(
                     ops={}, filtros={}, salud=None,
                     fuentes={"available": False, "lista": []},
                     csrf_token="", aviso=None, resultado=None, plan=None,
+                    permiso_aplicar=None,
                 ),
                 status_code=503,
             )
@@ -1058,6 +1074,10 @@ def chassis_operations(
             # Ponerla aqui llenaria la consola de fragmentos de fuente que
             # nadie ha pedido ver.
             altas=_altas_de_la_corrida(desenlace, scope),
+            # ¿SE PUEDE ANADIR AL CONOCIMIENTO, Y EN QUE JUEGO? (A29) Se dice
+            # siempre, haya o no una ingesta en pantalla: es lo primero que
+            # pregunta quien llega aqui a aplicar y no ve el boton.
+            permiso_aplicar=_permiso_aplicar(),
         ),
     )
 

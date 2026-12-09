@@ -181,9 +181,9 @@ CATALOGO: dict[str, str] = {
         "que haya cambiado ninguna decision. Vuelve a preparar lo aprobado; si "
         "vuelve a fallar, avisa a quien administra el servicio.",
     "APPLY_NOT_ENABLED":
-        "Este despliegue no tiene habilitada la escritura en el conocimiento, "
-        "asi que no se ha aplicado nada. No es cosa tuya: avisa a quien "
-        "administra el servicio.",
+        "Añadir al conocimiento no está habilitado para este juego en la "
+        "configuración del servicio, así que no se ha aplicado nada. En esta "
+        "misma pantalla se explica qué ajuste falta y cómo habilitarlo.",
     "GRAPH_UNAVAILABLE":
         "No se puede alcanzar el conocimiento en este despliegue, asi que no se "
         "ha aplicado nada. Avisa a quien administra el servicio.",

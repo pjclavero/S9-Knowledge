@@ -46,6 +46,7 @@ from app.providers.base import GraphProvider
 from app.routers import auth as auth_router
 from app.routers import setup as setup_router
 from app.routers import admin as admin_router
+from app.routers import admin_config as admin_config_router
 from app.routers import health_admin as health_router
 from app.routers import partida as partida_router
 from app.routers import readonly as readonly_router
@@ -207,6 +208,8 @@ app.include_router(auth_router.router)
 app.include_router(setup_router.router)
 app.include_router(admin_router.router)
 app.include_router(health_router.router)
+# Configuracion efectiva, solo lectura y solo administracion (P1 · A16).
+app.include_router(admin_config_router.router)
 app.include_router(readonly_router.router)
 app.include_router(partida_router.router)
 # Panel de revision v1 (Equipo B): consola de revision sin escritura en Neo4j.
