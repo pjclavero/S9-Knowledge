@@ -397,6 +397,11 @@ jobs:
           # saldria SKIPPED en `test-viewer` con rc=0 y el job verde, y el
           # unico sitio donde se observa que el signo SOBREVIVE al viaje
           # (writer real -> grafo -> proveedor -> lector) seria un skip.
+          # El OCTAVO es M-1 (varios juegos): ingesta y apply REALES en DOS
+          # juegos del mismo Neo4j con el permiso de aplicar por juego contra el
+          # gate real, identidad estable de lo ya escrito y aislamiento de
+          # lectura entre juegos por la API. Mismo fundamento que los otros:
+          # fuera de esta linea saldria SKIPPED con rc=0 y el job verde.
           out="$(python -m pytest viewer/tests/test_neo4j_integration_authz.py \
                                   viewer/tests/test_contrato_paneles_neo4j.py \
                                   viewer/tests/test_contrato_writer_a_visor_neo4j.py \
@@ -404,6 +409,7 @@ jobs:
                                   viewer/tests/test_resultado_procedencia_neo4j_real.py \
                                   viewer/tests/test_multipartida_divergencia_local_neo4j.py \
                                   viewer/tests/test_signo_de_negacion_writer_a_visor_neo4j.py \
+                                  viewer/tests/test_m1_varios_juegos_neo4j.py \
                                   -v --no-header 2>&1)"
           rc=$?
           set -e
@@ -1579,6 +1585,24 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
           S9K_ALLOW_REAL_INGEST: ""
         run: python3 scripts/calibracion/mutaciones_d6_ruta_credencial_solo_admin.py
+
+      # M-1 (varios juegos en un despliegue) — cada garantia nueva se pone ROJA
+      # por su causa: fugas entre juegos (la union de juegos como ambito, el
+      # acceso sin concesiones, dos carpetas con el mismo juego, el juego por
+      # defecto que nadie declaro, la retirada que no gana a las partidas), el
+      # juego activo ignorado, el permiso de aplicar de otro juego (los dos
+      # lados: el permiso y el entorno que recibe el gate) y el alta que
+      # repite el identificador de otro juego. Control nulo primero;
+      # restauracion por escritura del original y verificacion por efecto. EN
+      # SERIE.
+      #
+      # TECHO: sin Neo4j. El recorrido con dos juegos en una base real lo
+      # ejecuta `test_m1_varios_juegos_neo4j.py` en «Authz integration».
+      - name: "Varios juegos: fugas entre juegos, juego activo y permiso de aplicar por juego se ponen ROJOS ante cada defecto (M-1)"
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          S9K_ALLOW_REAL_INGEST: ""
+        run: python3 scripts/calibracion/mutaciones_m1_varios_juegos.py
 
       # MICROCARRIL DE SANEAMIENTO DE INSTRUMENTOS — los cuatro
       # `scripts/calibrar_panel_*.py`. Son los arneses de los cuatro paneles

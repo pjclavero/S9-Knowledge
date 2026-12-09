@@ -396,14 +396,19 @@ def ambito_de_peticion(request) -> FrozenSet[str]:
         except Exception:
             autenticado = False
     if autenticado:
+        # M-1/M-3: ya no hay UN workspace canonico. Los nombres que puede ver
+        # quien hace la peticion son los de los JUEGOS A LOS QUE TIENE ACCESO
+        # (los que el selector de juego le ofrece), de la misma autoridad que
+        # decide su juego activo. Sin usuario (autenticacion apagada) es el
+        # juego por defecto, como antes. Un juego sin acceso NO recibe nombre.
         try:
-            from app.authz import existencia  # noqa: PLC0415
+            from app.authz import juegos  # noqa: PLC0415
 
-            canonico = existencia.workspace_canonico()
+            for ws in juegos.juegos_de_la_peticion(request):
+                if isinstance(ws, str) and ws.strip():
+                    permitidos.add(ws.strip())
         except Exception:
-            canonico = ""
-        if canonico:
-            permitidos.add(canonico)
+            pass
 
     return frozenset(permitidos)
 

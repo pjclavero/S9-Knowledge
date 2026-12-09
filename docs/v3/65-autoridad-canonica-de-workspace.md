@@ -33,7 +33,8 @@ workspace.
 | `WORKSPACE_AUTHORITY_DIVERGENT` | **sí** | **sí** | manda el perfil **y** se reporta que el entorno lo contradice |
 | `WORKSPACE_AUTHORITY_ENV_FALLBACK` | sí | no | no hay perfil; se usa el entorno |
 | `WORKSPACE_AUTHORITY_UNDETERMINED` | no | no | ausencia: no hay autoridad |
-| `WORKSPACE_AUTHORITY_MULTIPLE_PROFILES` | no | no | varias bóvedas discordantes |
+| `WORKSPACE_AUTHORITY_MULTIPLE_PROFILES` | no | no | desde M-1: varias carpetas declaran el MISMO juego y no queda ningún otro (antes: «varias bóvedas discordantes», hoy varios juegos; ver `66-varios-juegos-en-un-despliegue.md`) |
+| `WORKSPACE_AUTHORITY_SEVERAL_GAMES` | sí | no | desde M-1: varios juegos y el entorno nombra uno de ellos (o ninguno) |
 | `WORKSPACE_AUTHORITY_CATALOG_UNAVAILABLE` | no | no | no se pudo mirar |
 
 Devolver «sin workspace» ante una discrepancia convertiría **un diagnóstico de
@@ -78,6 +79,9 @@ repositorio».
 * `allowed_workspaces` **sigue siendo un singleton** del despliegue. Lo único
   que cambia es de dónde sale su único valor. El modelo usuario → varios
   workspaces sigue diferido (`49-multipartida-diseno.md`).
+  **Superado por M-1** (`66-varios-juegos-en-un-despliegue.md`): un despliegue
+  tiene varios juegos y `allowed_workspaces` es ahora el JUEGO ACTIVO de cada
+  usuario (sigue teniendo un elemento por petición).
 * Los corpus de revisión se siguen filtrando **por partida, no por workspace**.
 * Los valores por defecto **no se alinearon**: alinearlos escondería la
   divergencia en vez de eliminar la segunda autoridad.

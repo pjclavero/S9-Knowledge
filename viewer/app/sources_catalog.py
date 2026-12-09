@@ -188,6 +188,10 @@ SUFIJO_COPIA_ORIGINAL_ESCRITOR = ".s9k-original"
 #: ninguna salida muda: ver el comentario en `listar_fuentes_boveda`.
 MOTIVO_AUXILIAR = "AUXILIAR_NO_ES_FUENTE"
 
+#: N-4 (M-1): la carpeta declara un juego que tambien declara otra carpeta.
+#: Ninguna de las dos aporta fuentes hasta que quede una sola.
+MOTIVO_JUEGO_REPETIDO = "JUEGO_REPETIDO"
+
 
 class CatalogoNoDisponible(RuntimeError):
     """El directorio de fuentes no existe o no se puede leer.
@@ -420,6 +424,35 @@ def _perfiles_por_juego(raiz: Path, carpetas: list[str]) -> tuple[dict, list[dic
             "perfil": perfil,
             "catalogo": catalogo if catalogo.is_file() else None,
         }
+
+    # N-4 (M-1): DOS CARPETAS QUE DECLARAN EL MISMO JUEGO. Ninguna de las dos
+    # aporta fuentes hasta que quede una sola: elegir una seria inventar cual
+    # es «la buena», y mezclar las dos seria juntar en un juego material que el
+    # operador tiene separado. Es la MISMA regla que la autoridad de workspace
+    # (`autoridad_workspace.juegos_duplicados_de_perfil`), que deja ese juego
+    # fuera del conjunto de juegos del despliegue.
+    # `_plantilla/` y las carpetas ocultas no son juegos (docs/89 §2): no
+    # cuentan como segunda declaracion, igual que en la autoridad.
+    por_juego: dict[str, list[str]] = {}
+    for carpeta, declarado in perfiles.items():
+        if carpeta.startswith(("_", ".")):
+            continue
+        por_juego.setdefault(declarado["workspace"], []).append(carpeta)
+    for ws, carpetas_del_juego in por_juego.items():
+        if len(carpetas_del_juego) < 2:
+            continue
+        for carpeta in sorted(carpetas_del_juego):
+            del perfiles[carpeta]
+            rechazos.append({
+                "motivo": MOTIVO_JUEGO_REPETIDO,
+                "ruta": carpeta,
+                "detalle": (
+                    "otra carpeta de la boveda (%s) declara el mismo juego. "
+                    "No se ingiere nada de ninguna de las dos hasta que quede "
+                    "una sola por juego"
+                    % ", ".join(c for c in sorted(carpetas_del_juego) if c != carpeta)
+                ),
+            })
     return perfiles, rechazos
 
 

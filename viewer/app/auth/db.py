@@ -14,9 +14,9 @@ from typing import Generator, Optional
 
 from app import config
 from app import service_identity
-from app.auth.models import AuditEvent, PartidaAccess, Session, User
+from app.auth.models import AuditEvent, PartidaAccess, Session, User, WorkspaceAccess
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _DB_PATH_DEFAULT = "viewer/state/auth.db"
 _local = threading.local()
@@ -234,6 +234,40 @@ _DDL_V4_CREATE = [
 #: Clave del sello de bootstrap dentro de `install_state`.
 BOOTSTRAP_KEY = "bootstrap_completed"
 
+#: v5 (M-2/M-3, varios juegos) -- ACCESO POR JUEGO y JUEGO ACTIVO POR SESION.
+#:
+#: `workspace_access` es la concesion usuario -> juego (USR §4
+#: `UserWorkspacePermission.enabled`). Vive en ESTA base, no en `access.db`,
+#: por la misma decision de 49 §13 que puso aqui `partida_access`: una sola
+#: autoridad de autorizacion del visor. SIN `role_in_workspace`: el rol se
+#: concede por partida (R-2), y tenerlo en dos sitios seria tener dos
+#: respuestas a la misma pregunta.
+#:
+#: `enabled=0` es una RETIRADA explicita y se conserva la fila: un usuario con
+#: el acceso retirado no vuelve a recibir el juego por ninguna regla implicita
+#: (`authz.juegos.juegos_accesibles`).
+#:
+#: `sessions.active_workspace` es el juego con el que trabaja la sesion (USR
+#: §5, 49 §13: una mesa activa, ahora tambien un juego activo). NULL = ninguno
+#: elegido: se usa el juego por defecto si el usuario lo tiene concedido.
+_DDL_V5_ALTER = [
+    "ALTER TABLE sessions ADD COLUMN active_workspace TEXT",
+]
+
+_DDL_V5_CREATE = [
+    """
+    CREATE TABLE IF NOT EXISTS workspace_access (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        workspace TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        granted_by TEXT,
+        granted_at TEXT NOT NULL,
+        UNIQUE(user_id, workspace)
+    )
+    """,
+]
+
 
 # ---------------------------------------------------------------------------
 # Migraciones
@@ -351,6 +385,20 @@ def migrate(db_path: Optional[Path] = None) -> None:
                         (BOOTSTRAP_KEY, _utcnow()),
                     )
 
+            # v5 (M-2/M-3): acceso por juego y juego activo por sesion. NO se
+            # rellena `workspace_access` a partir de nada: una base que sube
+            # de v4 sigue comportandose igual (ver `authz.juegos`, regla del
+            # usuario sin concesiones de juego).
+            if current < 5:
+                for stmt in _DDL_V5_ALTER:
+                    try:
+                        conn.execute(stmt)
+                    except sqlite3.OperationalError as exc:
+                        if "duplicate column" not in str(exc).lower():
+                            raise
+                for stmt in _DDL_V5_CREATE:
+                    conn.execute(stmt)
+
             conn.execute(
                 "INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (?, ?)",
                 (SCHEMA_VERSION, _utcnow()),
@@ -435,6 +483,8 @@ def _row_to_session(row: sqlite3.Row) -> Session:
         # Columna añadida en v2: ausente si la conexión ve una DB aún no
         # migrada (no debería ocurrir tras ensure_migrated, pero es fail-safe).
         active_partida=row["active_partida"] if "active_partida" in keys else None,
+        # Columna de v5 (M-3). Mismo trato que la de v2.
+        active_workspace=row["active_workspace"] if "active_workspace" in keys else None,
     )
 
 
@@ -1009,6 +1059,98 @@ def partida_exists(conn: sqlite3.Connection, workspace: str, partida_id: str) ->
 def get_partida_access_by_id(conn: sqlite3.Connection, access_id: int) -> Optional[PartidaAccess]:
     row = conn.execute("SELECT * FROM partida_access WHERE id = ?", (access_id,)).fetchone()
     return _row_to_partida_access(row) if row else None
+
+
+# ---------------------------------------------------------------------------
+# v5 (M-2/M-3): acceso por juego + juego activo de la sesion
+# ---------------------------------------------------------------------------
+
+def set_session_active_workspace(
+    conn: sqlite3.Connection, session_id: int, workspace: Optional[str]
+) -> None:
+    """Fija (o limpia, con None) el juego activo de una sesion.
+
+    Cambiar de juego LIMPIA la partida activa en la MISMA escritura: una
+    partida es de un juego, y dejarla puesta al cambiar de juego seria pedir a
+    la re-verificacion que la busque en un juego que no es el suyo (M-3).
+    """
+    if isinstance(workspace, str) and not workspace.strip():
+        workspace = None
+    conn.execute(
+        "UPDATE sessions SET active_workspace = ?, active_partida = NULL WHERE id = ?",
+        (workspace, session_id),
+    )
+    conn.commit()
+
+
+def _row_to_workspace_access(row: sqlite3.Row) -> WorkspaceAccess:
+    return WorkspaceAccess(
+        id=row["id"],
+        user_id=row["user_id"],
+        workspace=row["workspace"],
+        enabled=bool(row["enabled"]),
+        granted_by=row["granted_by"],
+        granted_at=_parse_dt(row["granted_at"]),
+    )
+
+
+def list_workspace_access(
+    conn: sqlite3.Connection,
+    *,
+    user_id: Optional[int] = None,
+    workspace: Optional[str] = None,
+) -> list[WorkspaceAccess]:
+    """Las concesiones de juego (habilitadas y retiradas), por usuario y juego."""
+    where: list[str] = []
+    params: list = []
+    if user_id is not None:
+        where.append("user_id = ?")
+        params.append(user_id)
+    if workspace is not None:
+        where.append("workspace = ?")
+        params.append(workspace)
+    clause = f"WHERE {' AND '.join(where)}" if where else ""
+    rows = conn.execute(
+        f"SELECT * FROM workspace_access {clause} ORDER BY user_id, workspace", params
+    ).fetchall()
+    return [_row_to_workspace_access(r) for r in rows]
+
+
+def set_workspace_access(
+    conn: sqlite3.Connection,
+    user_id: int,
+    workspace: str,
+    *,
+    enabled: bool,
+    granted_by: Optional[str] = None,
+) -> WorkspaceAccess:
+    """Concede (`enabled=True`) o RETIRA (`enabled=False`) un juego a un usuario.
+
+    La retirada NO borra la fila: una fila con `enabled=0` es una decision
+    explicita del administrador, y es lo que impide que una regla implicita
+    (las partidas del usuario, o el juego por defecto) se lo vuelva a dar.
+    """
+    if not isinstance(workspace, str) or not workspace.strip():
+        raise ValueError("set_workspace_access exige un workspace no vacio")
+    ws = workspace.strip()
+    now = _utcnow()
+    conn.execute(
+        """
+        INSERT INTO workspace_access (user_id, workspace, enabled, granted_by, granted_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, workspace) DO UPDATE SET
+            enabled = excluded.enabled,
+            granted_by = excluded.granted_by,
+            granted_at = excluded.granted_at
+        """,
+        (user_id, ws, 1 if enabled else 0, granted_by, now),
+    )
+    conn.commit()
+    row = conn.execute(
+        "SELECT * FROM workspace_access WHERE user_id = ? AND workspace = ?",
+        (user_id, ws),
+    ).fetchone()
+    return _row_to_workspace_access(row)
 
 
 def _row_to_audit(row: sqlite3.Row) -> AuditEvent:

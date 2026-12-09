@@ -16,7 +16,7 @@ from app.auth import db as auth_db
 from app.auth.config import get_auth_settings
 from app.auth.csrf import get_csrf_token_for_session
 from app.auth.sessions import get_valid_session
-from app.authz import existencia
+from app.authz import existencia, juegos
 
 log = logging.getLogger("s9k.auth.middleware")
 
@@ -100,6 +100,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # acordarse de pasarlo explícitamente al contexto de plantilla).
         request.state.active_partida = None
         request.state.user_partidas = []
+        # M-3: juegos a los que tiene acceso el usuario y su juego activo (para
+        # pintar el selector de juego en la barra, igual que el de partida).
+        request.state.user_juegos = []
+        request.state.juego_activo = None
 
         if cfg.S9K_AUTH_ENABLED:
             token = request.cookies.get(cfg.S9K_SESSION_COOKIE_NAME)
@@ -118,11 +122,21 @@ class AuthMiddleware(BaseHTTPMiddleware):
                             request.state.user = user
                             request.state.session = session
                             request.state.active_partida = session.active_partida
+                            # M-3: el juego activo y los juegos accesibles, de
+                            # la UNICA autoridad (`authz.juegos`), una vez por
+                            # peticion; el contexto de visibilidad reutiliza
+                            # este mismo calculo.
+                            user_juegos, juego_activo = juegos.calcular(conn, user, session)
+                            juegos.memorizar(request, user_juegos, juego_activo)
+                            request.state.user_juegos = user_juegos
+                            request.state.juego_activo = juego_activo
                             # S1: la misma autoridad que /partida/select, no una
                             # lectura paralela sin filtrar por workspace -- ver
-                            # app.authz.existencia.partidas_seleccionables.
+                            # app.authz.existencia.partidas_seleccionables. Con
+                            # M-3, en el JUEGO ACTIVO: el selector de partida
+                            # solo ofrece partidas del juego con que se trabaja.
                             request.state.user_partidas = existencia.partidas_seleccionables(
-                                conn, user, existencia.workspace_canonico(),
+                                conn, user, juego_activo,
                             )
                             # Token CSRF: derivado del session_hash para no requerir DB
                             csrf_raw = hmac.new(
@@ -150,6 +164,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     request.state.csrf_token = ""
                     request.state.active_partida = None
                     request.state.user_partidas = []
+                    request.state.user_juegos = []
+                    request.state.juego_activo = None
+                    # Lo calculado para el usuario no sobrevive a su caida a
+                    # anonimo: la peticion se resuelve como la de un anonimo.
+                    juegos.olvidar(request)
                     log.error(
                         "Fallo en el backend de autenticación (%s): acceso tratado "
                         "como anónimo (fail-closed).",

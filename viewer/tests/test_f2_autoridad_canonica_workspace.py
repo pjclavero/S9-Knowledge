@@ -243,11 +243,13 @@ def test_n4_el_entorno_no_puede_imponer_un_workspace_ajeno(boveda_plana, intruso
     assert resultado.valor == WS_PERFIL
 
 
-def test_n4_dos_bovedas_con_workspaces_distintos_no_eligen_una(tmp_path):
-    """Y tampoco se inventa autoridad cuando hay VARIAS declaraciones.
+def test_n4_dos_bovedas_con_workspaces_distintos_son_dos_juegos(tmp_path):
+    """M-1: VARIAS declaraciones distintas son VARIOS juegos, y ninguna se
+    descarta. El juego por defecto es el que nombra el entorno; no hay
+    divergencia porque el entorno nombra uno de ellos.
 
-    Elegir una en silencio seria fabricar el modelo usuario -> varios
-    workspaces, que esta expresamente diferido. Se NOMBRA el caso.
+    (Antes de M-1 este caso fallaba cerrado con `..._MULTIPLE_PROFILES`
+    porque el despliegue solo sabia tener un juego.)
     """
     raiz = tmp_path / "bovedas"
     _escribir_perfil(raiz / "juego-uno" / "perfil-operador.json", WS_PERFIL)
@@ -256,10 +258,64 @@ def test_n4_dos_bovedas_con_workspaces_distintos_no_eligen_una(tmp_path):
 
     resultado = autoridad.resolver(env)
 
-    assert resultado.codigo == autoridad.COD_VARIOS_PERFILES, resultado.diagnostico()
-    assert resultado.valor == ""
+    assert resultado.codigo == autoridad.COD_VARIOS_JUEGOS, resultado.diagnostico()
+    assert resultado.juegos == tuple(sorted((WS_PERFIL, WS_OTRO)))
+    assert resultado.valor == WS_PERFIL and resultado.resuelto
+    assert not resultado.diverge and resultado.por_defecto_declarado
     assert resultado.perfiles_legibles == 2
-    assert "2" in resultado.diagnostico()
+    assert resultado.juegos_duplicados == ()
+
+
+def test_n4_varios_juegos_y_el_entorno_no_nombra_ninguno_se_reporta_sin_denegar(tmp_path):
+    """Con varios juegos y un entorno que no nombra ninguno: se resuelve (el
+    primero por orden, para poder abrir la pantalla), la discrepancia se
+    REPORTA como `DIVERGENT`, y ese defecto NO esta declarado (no concede
+    acceso implicito a nadie)."""
+    raiz = tmp_path / "bovedas"
+    _escribir_perfil(raiz / "juego-uno" / "perfil-operador.json", WS_PERFIL)
+    _escribir_perfil(raiz / "juego-dos" / "perfil-operador.json", WS_OTRO)
+    env = {"S9K_VAULT_ROOT": str(raiz), "S9K_DEFAULT_WORKSPACE": "ninguno-de-los-dos"}
+
+    resultado = autoridad.resolver(env)
+
+    assert resultado.codigo == autoridad.COD_DIVERGENTE, resultado.diagnostico()
+    assert resultado.valor == sorted((WS_PERFIL, WS_OTRO))[0]
+    assert resultado.resuelto and resultado.diverge
+    assert not resultado.por_defecto_declarado
+
+
+def test_n4_dos_carpetas_con_el_mismo_juego_lo_dejan_fuera_sin_tumbar_los_demas(tmp_path):
+    """N-4: dos carpetas que declaran el MISMO juego. Ese juego queda fuera
+    (ninguna de las dos se carga) y el resto sigue funcionando; si no queda
+    ninguno, se falla cerrado con `..._MULTIPLE_PROFILES`."""
+    raiz = tmp_path / "bovedas"
+    _escribir_perfil(raiz / "juego-uno" / "perfil-operador.json", WS_PERFIL)
+    _escribir_perfil(raiz / "juego-uno-bis" / "perfil-operador.json", WS_PERFIL)
+    _escribir_perfil(raiz / "juego-dos" / "perfil-operador.json", WS_OTRO)
+    env = {"S9K_VAULT_ROOT": str(raiz), "S9K_DEFAULT_WORKSPACE": WS_OTRO}
+
+    resultado = autoridad.resolver(env)
+    assert resultado.juegos == (WS_OTRO,), resultado.diagnostico()
+    assert resultado.juegos_duplicados == (WS_PERFIL,)
+    assert resultado.valor == WS_OTRO and resultado.resuelto
+
+    (raiz / "juego-dos" / "perfil-operador.json").unlink()
+    solo_repetido = autoridad.resolver(env)
+    assert solo_repetido.codigo == autoridad.COD_VARIOS_PERFILES
+    assert solo_repetido.valor == "" and not solo_repetido.resuelto
+    assert solo_repetido.juegos == ()
+    assert WS_PERFIL in solo_repetido.diagnostico()
+
+
+def test_n4_la_plantilla_no_es_un_juego(tmp_path):
+    """`_plantilla/` se copia al añadir un juego y no se ingiere (docs/89 §2):
+    un perfil ahí no es un juego del despliegue."""
+    raiz = tmp_path / "bovedas"
+    _escribir_perfil(raiz / "juego-uno" / "perfil-operador.json", WS_PERFIL)
+    _escribir_perfil(raiz / "_plantilla" / "perfil-operador.json", WS_OTRO)
+    resultado = autoridad.resolver({"S9K_VAULT_ROOT": str(raiz)})
+    assert resultado.juegos == (WS_PERFIL,), resultado.diagnostico()
+    assert resultado.valor == WS_PERFIL
 
 
 def test_n4_una_sola_boveda_en_el_arbol_si_resuelve(tmp_path):

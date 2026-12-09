@@ -28,22 +28,30 @@ autoridad sobre ellos:
 NO crea carpetas en la bóveda (eso es la propuesta D03, no aprobada): sólo da
 de alta un juego sobre una carpeta que YA existe.
 
-UN SOLO JUEGO, Y EL DEL DESPLIEGUE
-----------------------------------
-`authz.autoridad_workspace` resuelve UN workspace efectivo por despliegue:
+VARIOS JUEGOS (M-5)
+-------------------
+Desde M-1 un despliegue tiene VARIOS juegos: cada carpeta de la bóveda con un
+perfil válido es uno (`authz.autoridad_workspace`, `docs/v3/49` §0-§2.6). El
+alta de un segundo juego ya NO se rechaza (se retiró `UnSoloJuego`). Lo que se
+sigue impidiendo:
 
-  - con dos perfiles que declaran juegos distintos el producto entero falla
-    cerrado (`WORKSPACE_AUTHORITY_MULTIPLE_PROFILES`). Por eso el alta se
-    rechaza si CUALQUIER otra carpeta de la bóveda tiene ya un
-    ``perfil-operador.json`` —válido, roto o a medio sincronizar—, y dos altas
-    simultáneas se serializan con un cerrojo GLOBAL;
-  - un perfil que declara un identificador distinto del que ya usa el
-    despliegue (`S9K_DEFAULT_WORKSPACE`) cambiaría el ámbito de TODO el
-    producto (`WORKSPACE_AUTHORITY_DIVERGENT`). Por eso el identificador del
-    alta es el del despliegue, y sólo si el despliegue no declara ninguno se
-    admite uno nuevo, con confirmación explícita.
+  - dos carpetas que declaran el MISMO juego (N-4): el identificador de un
+    alta nueva NO puede ser el de un juego que ya declara otra carpeta —con
+    perfil válido, roto o a medio sincronizar, mientras declare ese
+    identificador—, porque eso dejaría las dos carpetas fuera de servicio
+    hasta que quedase una sola (`JuegoYaDeclarado`);
+  - dos altas simultáneas: se serializan con el MISMO cerrojo GLOBAL de
+    antes, así que no pueden pasar las dos la comprobación de «nadie declara
+    ya este identificador» antes de que ninguna escriba.
 
-El modelo «varios juegos» es diseño pendiente (`docs/v3/49`).
+El identificador del PRIMER juego de una instalación sigue siendo el que
+declara el despliegue (`S9K_DEFAULT_WORKSPACE`): así conserva el ámbito con el
+que ya se concedieron permisos. Para el segundo y siguientes se sugiere uno
+derivado de la carpeta, que el administrador puede cambiar y tiene que
+confirmar: no se puede cambiar después.
+
+Sigue sin crear carpetas: «Añadir este juego» por la API de Nextcloud es la
+propuesta D03, no aprobada.
 """
 from __future__ import annotations
 
@@ -82,6 +90,8 @@ LONGITUD_MAXIMA_TITULO = 128
 SIN_ALTA = "sin_alta"
 DADO_DE_ALTA = "dado_de_alta"
 PERFIL_NO_VALIDO = "perfil_no_valido"
+#: N-4: otra carpeta declara el mismo juego; ninguna de las dos se usa.
+JUEGO_REPETIDO = "juego_repetido"
 
 #: Tipos de candidato que se pueden incorporar al catálogo como nombre o alias.
 #: `ENTITY_TYPE_CANDIDATE` no es un nombre (es un tipo) y
@@ -131,7 +141,9 @@ class JuegoYaDadoDeAlta(ErrorDeGlosario):
     estado_http = 409
 
 
-class UnSoloJuego(ErrorDeGlosario):
+class JuegoYaDeclarado(ErrorDeGlosario):
+    """Otra carpeta de la bóveda ya declara ese identificador de juego (N-4)."""
+
     estado_http = 409
 
 
@@ -376,7 +388,32 @@ def listar_juegos() -> list[Juego]:
         if ruta.is_symlink() or not ruta.is_dir():
             continue
         juegos.append(_estado_de_carpeta(raiz, nombre))
-    return sorted(juegos, key=lambda j: j.carpeta)
+    return sorted(_marcar_repetidos(juegos), key=lambda j: j.carpeta)
+
+
+def _marcar_repetidos(juegos: list) -> list:
+    """N-4: dos carpetas que declaran el MISMO juego se rechazan las dos.
+
+    Es el error claro que pide la decisión N-4 en la pantalla de juegos:
+    ninguna de las dos se carga (la autoridad de workspace las deja fuera del
+    conjunto de juegos y el catálogo de fuentes no ofrece su material) hasta
+    que el operador deje una sola.
+    """
+    por_juego: dict = {}
+    for j in juegos:
+        if j.estado == DADO_DE_ALTA and j.workspace:
+            por_juego.setdefault(j.workspace, []).append(j.carpeta)
+    salida = []
+    for j in juegos:
+        carpetas = por_juego.get(j.workspace) if j.estado == DADO_DE_ALTA else None
+        if carpetas and len(carpetas) > 1:
+            otras = ", ".join(f"«{c}»" for c in carpetas if c != j.carpeta)
+            j = Juego(j.carpeta, j.ruta, JUEGO_REPETIDO, j.workspace, j.nombre,
+                      f"la carpeta {otras} declara el mismo juego. Ninguna de las "
+                      "dos se usa hasta que quede una sola: cambia o quita uno de "
+                      "los dos perfiles en la bóveda")
+        salida.append(j)
+    return salida
 
 
 def juego_por_carpeta(carpeta: str) -> Juego:
@@ -394,6 +431,11 @@ def juego_registrado(carpeta: str) -> Juego:
         raise JuegoNoEncontrado(
             f"La carpeta «{juego.carpeta}» todavía no está dada de alta como juego."
         )
+    if juego.estado == JUEGO_REPETIDO:
+        raise JuegoYaDeclarado(
+            f"El juego de la carpeta «{juego.carpeta}» no se puede editar: "
+            f"{juego.causa}."
+        )
     if juego.estado != DADO_DE_ALTA:
         raise DocumentoNoEditable(
             f"El perfil del juego de la carpeta «{juego.carpeta}» no es válido: "
@@ -405,7 +447,13 @@ def juego_registrado(carpeta: str) -> Juego:
 
 def juego_de_workspace(workspace: str) -> Juego:
     """El ÚNICO juego dado de alta cuyo perfil declara ``workspace``."""
-    encontrados = [j for j in listar_juegos()
+    todos = listar_juegos()
+    if any(j.estado == JUEGO_REPETIDO and j.workspace == workspace for j in todos):
+        raise JuegoYaDeclarado(
+            "Hay varias carpetas de la bóveda que declaran el mismo juego; no se "
+            "elige ninguna. Deja una sola."
+        )
+    encontrados = [j for j in todos
                    if j.estado == DADO_DE_ALTA and j.workspace == workspace]
     if not encontrados:
         raise JuegoNoEncontrado(
@@ -420,19 +468,56 @@ def juego_de_workspace(workspace: str) -> Juego:
     return encontrados[0]
 
 
-def identificador_para_alta(carpeta: str, declarado_por_despliegue: str) -> tuple[str, bool]:
+def identificador_para_alta(carpeta: str, declarado_por_despliegue: str,
+                            ya_declarados: frozenset = frozenset()) -> tuple[str, bool]:
     """``(identificador, fijo)`` que ofrece el formulario de alta.
 
-    Si el despliegue YA declara un identificador de juego, es ése y no se puede
-    cambiar (``fijo``): un perfil con otro cambiaría el ámbito de todo el
-    producto. Si no declara ninguno, se sugiere uno derivado de la carpeta, que
-    el administrador puede cambiar y tiene que CONFIRMAR.
+    Si el despliegue declara un identificador de juego y TODAVÍA NO HAY NINGÚN
+    juego en la bóveda (``ya_declarados`` vacío), es ése y no se puede cambiar
+    (``fijo``): es el primer juego de la instalación y conserva el ámbito con
+    el que ya se concedieron los permisos. En cualquier otro caso (M-5:
+    segundo juego y siguientes, o despliegue sin identificador) se sugiere uno
+    derivado de la carpeta, que el administrador puede cambiar y tiene que
+    CONFIRMAR.
     """
-    if declarado_por_despliegue:
+    if declarado_por_despliegue and not ya_declarados:
         return declarado_por_despliegue, True
     base = unicodedata.normalize("NFKD", carpeta).encode("ascii", "ignore").decode("ascii").lower()
     base = re.sub(r"[^a-z0-9._-]+", "-", base).strip("-._")
     return (base[:64] or "juego"), False
+
+
+def identificadores_declarados(raiz: Path, excepto: str) -> dict:
+    """``{identificador: carpeta}`` que declaran los perfiles de las OTRAS carpetas."""
+    return _declaraciones_de_otras(raiz, excepto)[0]
+
+
+def _declaraciones_de_otras(raiz: Path, excepto: str) -> tuple[dict, list]:
+    """``({identificador: carpeta}, [carpetas con perfil ilegible])``.
+
+    Lee cada ``perfil-operador.json`` presente (salvo el de ``excepto``) sólo
+    para saber qué identificador declara. Un perfil ilegible, roto, enlace o
+    sin identificador NO se sabe qué juego declara: se devuelve aparte, porque
+    podría ser el mismo que se quiere dar de alta (un perfil a medio
+    sincronizar), y el alta lo trata como tal (ver `dar_de_alta`).
+    """
+    salida: dict = {}
+    ilegibles: list = []
+    for nombre in carpetas_con_perfil(raiz, excepto):
+        if nombre.startswith(("_", ".")):
+            # `_plantilla/` y las ocultas no son juegos (docs/89 §2).
+            continue
+        perfil = raiz / nombre / sources_catalog.NOMBRE_PERFIL
+        try:
+            if perfil.is_symlink():
+                raise ValueError("enlace simbolico")
+            datos = json.loads(perfil.read_bytes().decode("utf-8"))
+            ws = sources_catalog.workspace_de_perfil(datos)
+        except (OSError, UnicodeDecodeError, ValueError):
+            ilegibles.append(nombre)
+            continue
+        salida.setdefault(ws, nombre)
+    return salida, ilegibles
 
 
 # ---------------------------------------------------------------------------
@@ -757,7 +842,10 @@ def carpetas_con_perfil(raiz: Path, excepto: str) -> list[str]:
     """Toda carpeta de la raíz (sea cual sea su nombre) con un
     ``perfil-operador.json`` presente —válido, roto, enlace o a medio
     sincronizar—, salvo ``excepto``. Es el conjunto que ve la autoridad de
-    workspace (`autoridad_workspace._candidatos_de_perfil`), y algo más."""
+    workspace (`autoridad_workspace._candidatos_de_perfil`), y algo más.
+
+    M-5: ya no cierra el alta (eso era `UnSoloJuego`); sirve para saber qué
+    identificadores están ya declarados (`identificadores_declarados`)."""
     salida = []
     try:
         entradas = sorted(os.listdir(raiz))
@@ -780,6 +868,12 @@ def carpetas_con_perfil_en_la_boveda() -> list[str]:
     return carpetas_con_perfil(raiz, "")
 
 
+def declaraciones_en_la_boveda() -> tuple[dict, list]:
+    """`({identificador: carpeta}, [carpetas con perfil ilegible])` de toda la bóveda."""
+    raiz, _montaje = _raiz_verificada()
+    return _declaraciones_de_otras(raiz, "")
+
+
 @dataclass(frozen=True)
 class Alta:
     juego: Juego
@@ -793,9 +887,13 @@ def dar_de_alta(carpeta: str, nombre: object, identificador: object, *,
 
     Todo el recorrido —comprobaciones y escritura— va dentro del cerrojo
     global: dos altas simultáneas no pueden pasar las dos la comprobación de
-    «no hay otro juego». Si el perfil se escribe pero el catálogo vacío no, el
-    alta SE HA HECHO (el catálogo se creará con la primera entrada) y se dice
-    en ``aviso``, para que la auditoría y la pantalla cuenten lo que pasó.
+    «nadie declara ya este identificador». Si el perfil se escribe pero el
+    catálogo vacío no, el alta SE HA HECHO (el catálogo se creará con la
+    primera entrada) y se dice en ``aviso``, para que la auditoría y la
+    pantalla cuenten lo que pasó.
+
+    M-5: se admite un segundo juego (y los siguientes). Lo que se rechaza es
+    que su identificador sea el de un juego que ya declara otra carpeta (N-4).
     """
     raiz, _montaje = _raiz_verificada()
     with _cerrojo_de_alta(raiz):
@@ -804,22 +902,28 @@ def dar_de_alta(carpeta: str, nombre: object, identificador: object, *,
             raise JuegoYaDadoDeAlta(
                 f"La carpeta «{juego.carpeta}» ya tiene perfil de juego: no se sobrescribe."
             )
-        otras = carpetas_con_perfil(raiz, juego.carpeta)
-        if otras:
-            raise UnSoloJuego(
-                "Esta instalación trabaja hoy con un solo juego, y la carpeta "
-                f"«{otras[0]}» de la bóveda ya tiene un perfil de juego (válido o "
-                "no). Dar de alta otro dejaría sin acceso a todo el producto, porque "
-                "los permisos de lectura y de revisión todavía no distinguen varios "
-                "juegos. No se ha creado nada."
+        ya_declarados, ilegibles = _declaraciones_de_otras(raiz, juego.carpeta)
+        if ilegibles:
+            # DECISIÓN CONSERVADORA (la documentación no lo decide): si otra
+            # carpeta tiene un perfil que no se puede leer —roto o a medio
+            # sincronizar— no se sabe qué juego declara, y podría ser el mismo
+            # que se va a dar de alta. Se rechaza hasta que se corrija, igual
+            # que hacía el alta con un solo juego.
+            raise JuegoYaDeclarado(
+                f"La carpeta «{ilegibles[0]}» de la bóveda tiene un perfil de juego "
+                "que no se puede leer, así que no se puede comprobar que el juego "
+                "nuevo no esté repetido. Corrígelo o quítalo en la bóveda y vuelve "
+                "a intentarlo. No se ha creado nada."
             )
         ident = str(identificador or "").strip()
-        if declarado_por_despliegue:
-            if ident != declarado_por_despliegue:
+        fijo, es_fijo = identificador_para_alta(
+            juego.carpeta, declarado_por_despliegue, frozenset(ya_declarados))
+        if es_fijo:
+            if ident != fijo:
                 raise DatosNoValidos(
-                    "El identificador del juego tiene que ser el que ya usa esta "
-                    "instalación; con otro cambiaría el ámbito de todo el producto "
-                    "y los permisos concedidos dejarían de valer. No se ha creado nada."
+                    "El identificador del primer juego tiene que ser el que ya usa "
+                    "esta instalación; con otro, los permisos concedidos dejarían "
+                    "de valer. No se ha creado nada."
                 )
         else:
             if not PATRON_IDENTIFICADOR.match(ident):
@@ -830,10 +934,17 @@ def dar_de_alta(carpeta: str, nombre: object, identificador: object, *,
                 )
             if not confirmar_nuevo:
                 raise DatosNoValidos(
-                    "Esta instalación todavía no tiene identificador de juego: el que "
-                    "escribas pasará a ser el de todo el producto. Marca la casilla "
-                    "de confirmación para continuar. No se ha creado nada."
+                    "El identificador del juego no se puede cambiar después: es el "
+                    "que separa su conocimiento del de los demás juegos. Marca la "
+                    "casilla de confirmación para continuar. No se ha creado nada."
                 )
+        if ident in ya_declarados:
+            raise JuegoYaDeclarado(
+                f"La carpeta «{ya_declarados[ident]}» ya declara el juego «{ident}». "
+                "Dos carpetas con el mismo juego dejarían las dos fuera de servicio "
+                "hasta que quedase una sola. Elige otro identificador. No se ha "
+                "creado nada."
+            )
         nombre_ok = nombre_del_juego(nombre, ident, obligatorio=True)
         resultados = [guardar_perfil(
             Juego(juego.carpeta, juego.ruta, SIN_ALTA, ident, nombre_ok, None),

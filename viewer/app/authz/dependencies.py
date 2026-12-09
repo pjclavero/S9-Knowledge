@@ -28,6 +28,7 @@ from typing import Optional
 from fastapi import Depends, Request
 
 from app.auth.config import get_auth_settings
+from app.authz import juegos
 from app.authz.context import build_viewer_context
 from app.authz.filtered_provider import PolicyFilteredProvider
 from app.authz.scope import VisibilityScope
@@ -37,7 +38,7 @@ from app.policies.models import NO_APLICA, ViewerContext
 from app.providers.base import GraphProvider
 
 
-def _still_has_access(user, partida_id: str) -> bool:
+def _still_has_access(user, partida_id: str, workspace: Optional[str] = None) -> bool:
     """¿Sigue vigente el acceso del usuario a esa partida, AHORA MISMO?
 
     Una consulta a auth.db por petición (SQLite local, con índice único sobre
@@ -49,12 +50,17 @@ def _still_has_access(user, partida_id: str) -> bool:
     ESTE workspace. CORTE 1: antes se admitía «cualquier partida que exista en
     la tabla», sin mirar el workspace de la fila, con lo que una concesión en un
     ámbito ajeno o inventado re-verificaba como válida en el ámbito real.
+
+    M-3: `workspace` es el JUEGO ACTIVO de la petición: la partida activa se
+    re-verifica en el juego con el que se trabaja, nunca en otro. Sin él (un
+    llamante interno), el juego por defecto del despliegue.
     """
     from app.auth import db as auth_db
     from app.authz import existencia
 
     # CORTE 1: mismo origen de ámbito que los otros dos consumidores.
-    workspace = existencia.workspace_canonico()
+    if workspace is None:
+        workspace = existencia.juego_por_defecto()
     if not workspace:
         # Fail-closed: sin workspace efectivo determinable, no se concede acceso.
         return False
@@ -87,14 +93,19 @@ def _clear_active_partida(session) -> None:
         pass
 
 
-def _effective_active_partida(request: Request) -> Optional[str]:
+def _effective_active_partida(request: Request, juego: Optional[str] = None) -> Optional[str]:
     """Partida activa REALMENTE vigente para esta petición.
 
     Devuelve None (capa juego) si no hay ninguna seleccionada, si el valor
     almacenado está en blanco, o si el acceso fue revocado desde que se
     seleccionó. En ese último caso limpia además ``sessions.active_partida``
     para que la degradación sea persistente y no haya que repetir la consulta.
+
+    M-3: se re-verifica en el JUEGO ACTIVO (`juego`); sin juego activo no hay
+    partida que valga.
     """
+    if juego is None:
+        juego = juegos.juego_activo_de_la_peticion(request)
     session = getattr(request.state, "session", None)
     raw = getattr(session, "active_partida", None) if session is not None else None
     if raw is None:
@@ -106,7 +117,7 @@ def _effective_active_partida(request: Request) -> Optional[str]:
     user = getattr(request.state, "user", None)
     if user is None:
         return None
-    if _still_has_access(user, partida_id):
+    if _still_has_access(user, partida_id, juego):
         return partida_id
 
     _clear_active_partida(session)
@@ -118,13 +129,20 @@ def get_visibility_context(request: Request) -> ViewerContext:
     auth_enabled = get_auth_settings().S9K_AUTH_ENABLED
     user = getattr(request.state, "user", None)
     role = getattr(user, "role", None) if user is not None else None
-    active_partida = _effective_active_partida(request) if auth_enabled else None
+    # M-3: EL JUEGO ACTIVO de la peticion, de la unica autoridad
+    # (`authz.juegos`). Con autenticacion apagada no hay principal ni
+    # concesiones: el juego por defecto, como antes de M-1.
+    juego = (
+        _juego_activo_de_la_peticion(request)
+        if auth_enabled else _workspace_canonico_de_la_peticion(settings)
+    )
+    active_partida = _effective_active_partida(request, juego) if auth_enabled else None
     # T2: la progresión de campaña sale del SERVIDOR (la concesión de partida),
     # no de la petición. Antes no la poblaba nadie: `max_visible_session` era
     # siempre None, así que la regla de sesión futura no se evaluaba jamás, y
     # `active_character` tampoco, con lo que `knows()` devolvía siempre False y
     # todo el mecanismo `known_by` era inerte en producción.
-    tope, personaje = _progresion_de_campana(request, active_partida)
+    tope, personaje = _progresion_de_campana(request, active_partida, juego)
     return build_viewer_context(
         role=role,
         auth_enabled=auth_enabled,
@@ -134,18 +152,36 @@ def get_visibility_context(request: Request) -> ViewerContext:
         # el extremo de authz del mismo hueco: el conocimiento se materializaba
         # en el workspace del perfil y la autorizacion resolvia el del entorno.
         #
-        # `allowed_workspaces` SIGUE SIENDO UN SINGLETON —el resolvedor
-        # devuelve UN valor, nunca un conjunto—: no se abre pluralidad de
-        # workspaces. Lo unico que cambia es DE DONDE sale ese unico valor.
-        default_workspace=_workspace_canonico_de_la_peticion(settings),
+        # M-1/M-3: `allowed_workspaces` SIGUE TENIENDO UN ELEMENTO, pero ya no
+        # es el del DESPLIEGUE (que puede tener varios juegos): es el JUEGO
+        # ACTIVO del usuario, uno de los que tiene concedidos. Asi un usuario
+        # con acceso solo al juego A no ve nada del B por ningun camino que
+        # filtre por `allowed_workspaces`, y no se toca ninguna politica.
+        default_workspace=juego,
         active_partida=active_partida,
         max_visible_session=tope,
         active_character=personaje,
     )
 
 
+def _juego_activo_de_la_peticion(request) -> str:
+    """El juego activo de ESTA peticion (M-3), o `""` (fail-closed).
+
+    Un solo sitio lo decide (`authz.juegos`): el juego que el usuario eligio,
+    si sigue teniendo acceso; si no, el juego por defecto si lo tiene; si no,
+    el primero de los suyos. Con un solo juego en el despliegue es el mismo
+    valor que `_workspace_canonico_de_la_peticion` para todo usuario que tenga
+    ese juego, que hasta M-2 eran todos.
+    """
+    return juegos.juego_activo_de_la_peticion(request)
+
+
 def _workspace_canonico_de_la_peticion(settings) -> str:
-    """El workspace efectivo de ESTA peticion, con el perfil como autoridad.
+    """El juego POR DEFECTO del despliegue, con el perfil como autoridad.
+
+    M-1: con varios juegos esto ya no es «el» workspace de la peticion (eso es
+    `_juego_activo_de_la_peticion`); es el que se abre si nadie eligio otro, y
+    el ambito de quien no tiene principal (autenticacion apagada).
 
     RONDA 3. Se usa la variante cacheada por firma del arbol: esto corre en
     cada peticion y sin cache seria E/S de disco por peticion (medido: 176 us
@@ -168,7 +204,7 @@ def _workspace_canonico_de_la_peticion(settings) -> str:
 
 
 def _progresion_de_campana(
-    request: Request, partida_id: Optional[str]
+    request: Request, partida_id: Optional[str], workspace: Optional[str] = None
 ) -> tuple[object, Optional[str]]:
     """``(max_visible_session, character_id)`` de la concesión vigente.
 
@@ -189,11 +225,18 @@ def _progresion_de_campana(
         return 0, None
     from app.auth import db as auth_db
 
-    workspace = get_settings().S9K_DEFAULT_WORKSPACE
     db_path = Path(get_auth_settings().S9K_AUTH_DB_PATH)
     if not db_path.exists():
         return 0, None
     try:
+        # R-0 (sobre M-1): la concesion se lee en SU juego, el juego activo de
+        # la peticion, y no en `S9K_DEFAULT_WORKSPACE`. Con el entorno, una
+        # concesion de partida en otro juego (o en el juego del perfil cuando
+        # el entorno diverge) no se encontraba y el tope caia a 0 en silencio.
+        if workspace is None:
+            workspace = _juego_activo_de_la_peticion(request)
+        if not workspace:
+            return 0, None
         with auth_db.get_conn(db_path) as conn:
             return auth_db.partida_progress(conn, user.id, workspace, partida_id)
     except Exception:

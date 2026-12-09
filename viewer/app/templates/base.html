@@ -46,6 +46,28 @@
     {% endif %}
     {% if barra_user %}
     <div class="topbar-user">
+      {#
+        M-3 · selector de JUEGO, igual que el de partida. Solo aparece si el
+        usuario tiene MAS de un juego: con uno solo ese juego queda fijado y no
+        hay nada que elegir. Los juegos ofrecidos son los de la MISMA autoridad
+        que acepta la eleccion (`authz.juegos`), y el valor viaja como
+        identificador (protocolo); el texto visible es el nombre humano.
+      #}
+      {% if request.state.user_juegos is defined and request.state.user_juegos and request.state.user_juegos | length > 1 and not solo_sesion %}
+      <form method="post" action="/juego/select" class="juego-selector" style="display:inline;" data-role="selector-de-juego">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token | default(request.state.csrf_token, true) | default('') | e }}">
+        <input type="hidden" name="next" value="{{ request.url.path | e }}">
+        <label for="juego_activo" style="margin-right:.25rem;">Juego:</label>
+        <select id="juego_activo" name="workspace" onchange="this.form.submit()">
+          {% for workspace in request.state.user_juegos %}
+            <option value="{{ workspace | e }}" {% if request.state.juego_activo == workspace %}selected{% endif %}>
+              {{ etiqueta_workspace(workspace) | e }}
+            </option>
+          {% endfor %}
+        </select>
+        <noscript><button type="submit">Cambiar</button></noscript>
+      </form>
+      {% endif %}
       {% if request.state.user_partidas and not solo_sesion %}
       <form method="post" action="/partida/select" class="partida-selector" style="display:inline;">
         <input type="hidden" name="csrf_token" value="{{ csrf_token | default(request.state.csrf_token, true) | default('') | e }}">
