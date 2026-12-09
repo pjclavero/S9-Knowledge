@@ -985,3 +985,78 @@ class SQLiteReviewStore:
                 (workspace,),
             ).fetchall()
         return [json.loads(row["candidate_json"]) for row in rows]
+
+    #: P3 · A47 — los dos desenlaces que puede tener un candidato de glosario.
+    #: Hasta aquí todo candidato nacía y se quedaba `PROPOSED`; ahora un
+    #: ADMINISTRADOR puede incorporarlo al glosario del juego o descartarlo.
+    #: La decisión NO borra ni reescribe la historia del candidato: cambia su
+    #: `status`, añade `resolution` y deja un evento en la MISMA cadena de
+    #: auditoría encadenada (`decision_audit`) que ya usan las decisiones.
+    ESTADOS_RESUELTOS = ("PROMOTED", "DISCARDED")
+
+    def resolve_glossary_candidate(
+        self,
+        workspace: str,
+        candidate_id: str,
+        *,
+        status: str,
+        expected_hash: str,
+        actor: str,
+        now: str,
+        detail: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Marca el candidato como incorporado o descartado, UNA sola vez.
+
+        Concurrencia optimista: `expected_hash` es el `candidate_hash` que vio
+        quien decide. Si el candidato cambió (otra corrección lo amplió) o ya
+        está resuelto, se levanta y no se toca nada.
+        """
+        if status not in self.ESTADOS_RESUELTOS:
+            raise ValueError("estado de candidato no admitido")
+        with self.transaction() as connection:
+            fila = connection.execute(
+                "SELECT candidate_json, candidate_hash FROM glossary_candidates "
+                "WHERE workspace = ? AND candidate_id = ?",
+                (workspace, candidate_id),
+            ).fetchone()
+            if fila is None:
+                raise GlossaryCandidateNotFound(candidate_id)
+            item = json.loads(fila["candidate_json"])
+            if item.get("status", "PROPOSED") != "PROPOSED":
+                raise GlossaryCandidateAlreadyResolved(str(item.get("status")))
+            if fila["candidate_hash"] != expected_hash:
+                raise GlossaryCandidateChanged(candidate_id)
+            previo = fila["candidate_hash"]
+            item["status"] = status
+            item["resolution"] = {"status": status, "by": actor, "at": now, **detail}
+            item["candidate_hash"] = digest(
+                {key: value for key, value in item.items() if key != "candidate_hash"}
+            )
+            connection.execute(
+                "UPDATE glossary_candidates SET candidate_json = ?, candidate_hash = ? "
+                "WHERE workspace = ? AND candidate_id = ?",
+                (canonical(item), item["candidate_hash"], workspace, candidate_id),
+            )
+            self._audit(connection, workspace, {
+                "event": "GLOSSARY_CANDIDATE_" + status,
+                "workspace": workspace,
+                "candidate_id": candidate_id,
+                "previous_candidate_hash": previo,
+                "candidate_hash": item["candidate_hash"],
+                "actor": actor,
+                "timestamp": now,
+                "detail": detail,
+            })
+        return item
+
+
+class GlossaryCandidateNotFound(LookupError):
+    """El candidato no existe en ese workspace."""
+
+
+class GlossaryCandidateAlreadyResolved(RuntimeError):
+    """El candidato ya se incorporó o se descartó: no se decide dos veces."""
+
+
+class GlossaryCandidateChanged(RuntimeError):
+    """El candidato cambió desde que se leyó (huella distinta)."""
