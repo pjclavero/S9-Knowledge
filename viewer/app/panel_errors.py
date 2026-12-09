@@ -205,9 +205,22 @@ CATALOGO: dict[str, str] = {
         "dar de alta una entidad nueva que, mientras tanto, ya habia entrado "
         "en el conocimiento (por ejemplo, porque la anadio otra ingesta). "
         "Vuelve a preparar lo aprobado: al preparar se comprueba lo que ya "
-        "existe y esa entidad no se intentara crear otra vez. Si la puso otra "
-        "ingesta, para anadir sus relaciones tendras que aprobar usarla en la "
-        "pantalla de entidades nuevas.",
+        "existe y esa entidad no se intentara crear otra vez. Si no la anadio "
+        "esta ingesta, para anadir sus relaciones tendras que aprobar usarla en "
+        "la pantalla de entidades nuevas.",
+    # RC2-05 (#301). La entidad con la que choco el alta existe, pero FUERA del
+    # alcance de lo que se prepara (preparar no la veria): repetir daria el
+    # mismo aborto, asi que no se ofrece hasta que cambie una decision. No se
+    # dice donde esta: solo que no esta al alcance de esta ingesta.
+    "PLAN_SUPERSEDED_YA_EXISTE_FUERA_DE_ALCANCE":
+        "El intento anterior de anadir lo aprobado no escribio nada: se iba a "
+        "dar de alta una entidad nueva cuyo identificador ya existe en el "
+        "conocimiento, fuera del alcance de esta ingesta. Preparar de nuevo lo "
+        "mismo daria el mismo resultado, asi que no se ofrece hasta que cambies "
+        "una decision de este plan. El alta ya aprobada no se puede deshacer: "
+        "rechaza en la revision TODAS las propuestas aprobadas que nombran esa "
+        "entidad --la pantalla dice una de ellas-- y podras volver a preparar "
+        "lo demas.",
     "PLAN_SUPERSEDED_AFIRMACION_YA_EXISTE":
         "El intento anterior de anadir lo aprobado no escribio nada: una de "
         "las relaciones aprobadas ya estaba en el conocimiento, porque la "
@@ -267,6 +280,12 @@ CATALOGO: dict[str, str] = {
         "anadio otra ingesta--, y no se crea dos veces, asi que no se ha "
         "escrito nada. Vuelve a preparar lo aprobado: al preparar se comprueba "
         "lo que ya existe y no se intentara crearla otra vez.",
+    "APPLY_REJECTED_YA_EXISTE_FUERA_DE_ALCANCE":
+        "Una de las altas aprobadas iba a crear una entidad cuyo identificador "
+        "ya existe en el conocimiento, fuera del alcance de esta ingesta, y no "
+        "se crea dos veces, asi que no se ha escrito nada. Preparar de nuevo "
+        "daria el mismo resultado: rechaza en la revision TODAS las propuestas "
+        "aprobadas que nombran esa entidad y vuelve a preparar lo demas.",
     "APPLY_REJECTED_AFIRMACION_YA_EXISTE":
         "Una de las relaciones aprobadas ya esta en el conocimiento --la "
         "anadio otra ingesta--, y no se anade dos veces, asi que no se ha "

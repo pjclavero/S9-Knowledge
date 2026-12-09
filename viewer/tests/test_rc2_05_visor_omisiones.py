@@ -839,6 +839,11 @@ def test_301_el_sellado_lee_una_vez_en_modo_lectura_y_con_su_consulta(
     assert parametros["ws"] == propuesta["workspace"]
     resolucion = propuesta["resolution"]
     assert {resolucion["subject"], resolucion["object"], *altas} <= set(parametros["ids"])
+    # CON LIMITE DE TIEMPO: el de las lecturas del visor (10 s por defecto).
+    assert _grafo_de_mentira.limites == [va._limite_de_lectura()] and va._limite_de_lectura() > 0, (
+        f"RC2-05B LIMITE: la lectura del sellado no lleva limite de tiempo: "
+        f"{_grafo_de_mentira.limites}"
+    )
 
 
 class _DriverQueNoContesta:
@@ -1071,17 +1076,209 @@ def test_301_los_textos_nuevos_nombran_acciones_que_existen():
         assert f"«{etiqueta}»" in frase.replace("\n", " "), (
             f"RC2-05B TEXTO: la frase manda a una accion que no es la del boton: {frase!r}"
         )
-    for codigo in ("PLAN_SEALED_SIN_ENLACE", "PLAN_APPLIED_SIN_ALTAS"):
+    for codigo in ("PLAN_SEALED_SIN_ENLACE", "PLAN_APPLIED_SIN_ALTAS", "PLAN_APPLIED_INCOMPLETO"):
         assert co._aviso(codigo, None, None)["tipo"] == "aviso", (
             f"RC2-05B TEXTO: {codigo} se pinta como exito pleno"
         )
-    for codigo in ("SEAL_GRAPH_UNAVAILABLE", "ENLACE_NO_SELECCIONADO", "ENLACE_DESCONOCIDO"):
+    for codigo in ("SEAL_GRAPH_UNAVAILABLE", "ENLACE_NO_SELECCIONADO", "ENLACE_DESCONOCIDO",
+                   "APPLY_REJECTED_YA_EXISTE_FUERA_DE_ALCANCE",
+                   "PLAN_SUPERSEDED_YA_EXISTE_FUERA_DE_ALCANCE"):
         assert codigo in va.CODIGOS and panel_errors.CATALOGO.get(codigo)
-    for codigo in ("PROJECTION_EXISTING_NOT_CONFIRMED", "PROJECTION_ENTITY_GONE"):
-        assert codigo in va.MOTIVOS_DE_PROYECCION_OMITIDA
-    # El remedio de un alta que ya existia es PREPARAR DE NUEVO, que se ofrece.
+    assert "PROJECTION_EXISTING_NOT_CONFIRMED" in va.MOTIVOS_DE_PROYECCION_OMITIDA
+    # Un alta que choco con algo que preparar SI ve: el remedio es PREPARAR DE NUEVO.
     for codigo in ("PLAN_SUPERSEDED_YA_EXISTE", "APPLY_REJECTED_YA_EXISTE"):
         frase = panel_errors.CATALOGO[codigo]
         assert "Vuelve a preparar" in frase and "no se ofrece" not in frase, (
             f"RC2-05B TEXTO: {codigo} no manda a preparar de nuevo: {frase!r}"
         )
+    # Con algo que preparar NO ve: preparar de nuevo daria lo mismo; el remedio
+    # es rechazar las propuestas que nombran la entidad.
+    for codigo in ("PLAN_SUPERSEDED_YA_EXISTE_FUERA_DE_ALCANCE",
+                   "APPLY_REJECTED_YA_EXISTE_FUERA_DE_ALCANCE"):
+        frase = panel_errors.CATALOGO[codigo]
+        assert "rechaza en la revision" in frase and "Vuelve a preparar lo aprobado" not in frase, (
+            f"RC2-05B BUCLE: {codigo} promete un remedio que no funciona: {frase!r}"
+        )
+    # Ninguna frase afirma QUIEN puso un nodo que no consta: «otra ingesta» solo
+    # como ejemplo.
+    for frase in (co.ACUSES_DE_EXITO["PLAN_SEALED_SIN_ENLACE"],
+                  va.MOTIVOS_DE_ALTA_OMITIDA["ALTA_ALREADY_IN_GRAPH"],
+                  va.MOTIVOS_DE_PROYECCION_OMITIDA["PROJECTION_EXISTING_NOT_CONFIRMED"]):
+        assert "la añadió otra ingesta" not in frase and "la anadio otra ingesta" not in frase, (
+            f"RC2-05B TEXTO: se afirma un origen que no consta: {frase!r}"
+        )
+    # El consentimiento no tiene vuelta atras, y se dice ANTES de pulsar.
+    formulario = re.search(r'<form[^>]*data-role="form-enlace".*?</form>', plantilla, re.S)
+    assert formulario and 'data-role="enlace-irreversible"' in formulario.group(0) and (
+        "No se puede deshacer" in formulario.group(0)), (
+        "RC2-05B TEXTO: el formulario de enlace no avisa de que no se puede deshacer"
+    )
+
+
+# ---------------------------------------------------------------------------
+# #301 (ronda 2) -- el bucle, el limite de tiempo y el ambito de los enlaces
+# ---------------------------------------------------------------------------
+def test_301_un_alta_que_choca_con_algo_que_preparar_no_ve_bloquea_y_dice_el_remedio(
+    tmp_path, monkeypatch
+):
+    """Si preparar de nuevo NO veria la entidad, «vuelve a preparar» es un bucle:
+    no se ofrece, el servidor no sella aunque se le pida, y el bloqueo se levanta
+    en cuanto cambia una decision del plan (el remedio dicho)."""
+    notas = [va.NOTA_CONFLICTO_DE_ENTIDAD_NO_VISIBLE, va.PREFIJO_PROPUESTA_EN_CONFLICTO + "p2"]
+    servicio = _servicio_con_plan_superseded(
+        tmp_path, monkeypatch, notas, {"p1": "d1", "p2": "d2"})
+    estado = servicio.estado(workspace=WS, job_id=JOB)
+    assert estado.causa_superseded == "PLAN_SUPERSEDED_YA_EXISTE_FUERA_DE_ALCANCE"
+    assert estado.sellable is False, (
+        "RC2-05B BUCLE: se ofrece preparar de nuevo un alta que choca con algo que no se ve"
+    )
+    assert estado.conflicto and estado.conflicto["predicado"] == "LEADS"
+    codigo = None
+    try:
+        servicio.sellar(workspace=WS, job_id=JOB)
+    except va.ApplyError as exc:
+        codigo = exc.code
+    assert codigo == "PLAN_SUPERSEDED_YA_EXISTE_FUERA_DE_ALCANCE", (
+        f"RC2-05B BUCLE: el servidor vuelve a sellar lo que aborta igual ({codigo!r})"
+    )
+    # El revisor sigue el remedio: rechaza p2. El bloqueo se levanta.
+    monkeypatch.setattr(servicio, "_aprobadas", lambda workspace, job_id: (
+        [_propuesta("p1", "entity:a", "entity:b", "LEADS", {}) | {"proposal_id": "p1"}],
+        {"p1": "d1"}, 0, []))
+    despues = servicio.estado(workspace=WS, job_id=JOB)
+    assert despues.sellable is True and despues.causa_superseded == "PLAN_SUPERSEDED_TRAS_APPLY_FALLIDO"
+
+
+def test_301_tras_el_aborto_se_mira_si_preparar_veria_la_entidad(monkeypatch, _grafo_de_mentira):
+    """La comprobacion que decide entre «vuelve a preparar» y el bloqueo: la
+    MISMA lectura del sellado, con el ambito del plan."""
+    import grafo_doble  # noqa: PLC0415
+
+    servicio = object.__new__(va.ReviewApplyService)
+    motor = va._motor()
+    _grafo_de_mentira.filas.append({
+        "entity_id": "entity:visible", "version": 1, "state_hash": grafo_doble.HASH_FALSO,
+        "partida_id": None})
+    _grafo_de_mentira.extra_sellado.append({
+        "entity_id": "entity:en-otra-partida", "version": 1, "state_hash": grafo_doble.HASH_FALSO,
+        "written_by_plan_hash": None, "workspace": WS, "partida_id": "partida:ajena"})
+    assert servicio._visible_al_preparar(motor, WS, None, "entity:visible") is True
+    assert servicio._visible_al_preparar(motor, WS, None, "entity:en-otra-partida") is False, (
+        "RC2-05B BUCLE: una entidad que preparar no ve se da por visible"
+    )
+    assert servicio._visible_al_preparar(motor, WS, None, "entity:inexistente") is False
+    monkeypatch.setattr(va, "_driver_de_lectura", lambda: _DriverQueNoContesta())
+    assert servicio._visible_al_preparar(motor, WS, None, "entity:visible") is False, (
+        "RC2-05B BUCLE: sin poder mirar el grafo se promete que preparar lo resuelve"
+    )
+
+
+class _AmbitoQueOculta:
+    """Un ambito que no deja ver UNA propuesta concreta. Mismo contrato que
+    `VisibilityScope` en lo que usan `altas` y `existentes`."""
+
+    def __init__(self, oculta: str):
+        self.oculta = oculta
+
+    def partida_only(self):
+        return self
+
+    def allows(self, registro) -> bool:
+        return registro.get("proposal_id") != self.oculta
+
+
+def _servicio_con_existentes(tmp_path, monkeypatch):
+    """Un plan que vio en el grafo `entity:a` y `entity:b` (de otro origen) y
+    `entity:c` (de esta corrida); `p1` nombra a y c, `p2` nombra b."""
+    from types import SimpleNamespace
+
+    almacen = SQLiteReviewStore(tmp_path / "revision.sqlite")
+    _plan_en(almacen, "plan:vio", None, existing_entities_json=json.dumps([
+        {"entity_id": "entity:a", "origin": "ELSEWHERE", "linked": False, "version": 1},
+        {"entity_id": "entity:b", "origin": "ELSEWHERE", "linked": False, "version": 1},
+        {"entity_id": "entity:c", "origin": "THIS_RUN", "linked": False, "version": 0},
+    ]))
+    propuestas = [
+        _propuesta("p1", "entity:a", "entity:c", "LEADS", {}) | {
+            "proposal_id": "p1", "workspace": WS, "package_runs": (JOB,)},
+        _propuesta("p2", "entity:b", "entity:c", "LEADS", {}) | {
+            "proposal_id": "p2", "workspace": WS, "package_runs": (JOB,)},
+    ]
+    servicio = object.__new__(va.ReviewApplyService)
+    servicio.review = SimpleNamespace(proposals_dir=tmp_path)
+    monkeypatch.setattr(va.ReviewApplyService, "store", property(lambda self: almacen))
+    monkeypatch.setattr(va, "load_proposals", lambda directorio: propuestas)
+    monkeypatch.setattr(servicio, "_habilitado", lambda workspace: True)
+    monkeypatch.setattr(servicio, "_aprobadas",
+                        lambda workspace, job_id: (propuestas, {"p1": "d1", "p2": "d2"}, 0, []))
+    return servicio, almacen
+
+
+def test_301_las_entidades_existentes_se_acotan_por_ambito(tmp_path, monkeypatch):
+    servicio, _almacen = _servicio_con_existentes(tmp_path, monkeypatch)
+    todas = {e["entity_id"] for e in servicio.existentes(workspace=WS, job_id=JOB)}
+    assert todas == {"entity:a", "entity:b", "entity:c"}
+    oculto = _AmbitoQueOculta("p2")
+    visibles = {e["entity_id"] for e in servicio.existentes(
+        workspace=WS, job_id=JOB, scope=oculto)}
+    assert visibles == {"entity:a", "entity:c"}, (
+        f"RC2-05B AMBITO: se ofrece una entidad nombrada solo por una propuesta oculta: {visibles}"
+    )
+    # El recuento de la consola, acotado igual.
+    assert servicio.estado(workspace=WS, job_id=JOB).pendientes_de_enlace == 2
+    assert servicio.estado(workspace=WS, job_id=JOB, scope=oculto).pendientes_de_enlace == 1, (
+        "RC2-05B AMBITO: la consola cuenta entidades que la pantalla no ensena"
+    )
+
+
+def test_301_solo_se_enlaza_lo_de_otro_origen_y_al_alcance(tmp_path, monkeypatch):
+    servicio, almacen = _servicio_con_existentes(tmp_path, monkeypatch)
+    oculto = _AmbitoQueOculta("p2")
+
+    def enlazar(entity_id):
+        try:
+            return servicio.aprobar_enlace(workspace=WS, job_id=JOB, entity_id=entity_id,
+                                           quien="panel:rev", scope=oculto)["nuevo"]
+        except va.ApplyError as exc:
+            return exc.code
+
+    assert enlazar("entity:b") == "ENLACE_DESCONOCIDO", (
+        "RC2-05B AMBITO: se aprueba un enlace con una entidad fuera del alcance de quien aprueba"
+    )
+    assert enlazar("entity:c") == "ENLACE_DESCONOCIDO", (
+        "RC2-05B ENLACE: se aprueba «usar la existente» sobre lo que creo esta misma ingesta"
+    )
+    assert enlazar("entity:a") is True
+    assert [f["entity_id"] for f in almacen.entity_enlaces_aprobados(
+        workspace=WS, job_id=JOB)] == ["entity:a"]
+
+
+def test_301_si_la_lectura_vence_su_limite_no_se_sella(operador, corrida, almacenes, monkeypatch):
+    """El limite vence: el driver levanta (como hace `neo4j` con la consulta
+    cortada por el servidor) y el sellado falla cerrado."""
+
+    class _SesionQueVence:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def run(self, consulta, params=None):
+            assert getattr(consulta, "timeout", None), "la consulta llega sin limite"
+            raise TimeoutError("la transaccion supero su limite (simulado)")
+
+    class _DriverQueVence:
+        def session(self, **_kw):
+            return _SesionQueVence()
+
+        def close(self):
+            return None
+
+    job_id, propuesta, altas = _hasta_aprobar_con_alta(operador, corrida)
+    monkeypatch.setattr(va, "_driver_de_lectura", lambda: _DriverQueVence())
+    aviso = _aviso_de(_sellar(operador, job_id))
+    assert aviso == "SEAL_GRAPH_UNAVAILABLE", (
+        f"RC2-05B LIMITE: una lectura que vence su limite no impide sellar: {aviso!r}"
+    )
+    assert _filas_de_plan(almacenes["base"]) == []

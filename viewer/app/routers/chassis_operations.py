@@ -455,7 +455,7 @@ ACUSES_DE_EXITO = {
         "nueva que todavía no has dado de alta. Míralas en la pantalla de "
         "entidades nuevas de esta ingesta y, si procede, dales el visto bueno "
         "y vuelve a preparar. Si al preparar resulta que esa entidad ya está "
-        "en el conocimiento (porque la añadió otra ingesta), no se creará otra "
+        "en el conocimiento (por ejemplo, porque la añadió otra ingesta), no se creará otra "
         "vez: esa misma pantalla te ofrecerá «Usar la entidad que ya existe». Lo demás "
         "sí se añadirá."
     ),
@@ -466,7 +466,7 @@ ACUSES_DE_EXITO = {
     "PLAN_SEALED_SIN_ENLACE": (
         "Lo aprobado de esta ingesta ya está preparado, PERO alguna relación "
         "no se va a añadir: apunta a una entidad que ya está en el "
-        "conocimiento porque la añadió otra ingesta, y en esta ingesta nadie "
+        "conocimiento y que no añadió esta ingesta, y en esta ingesta nadie "
         "ha aprobado usar esa entidad existente. No se crea otra vez. En la "
         "pantalla de entidades nuevas pulsa «Usar la entidad que ya existe»; "
         "después vuelve a preparar lo aprobado. Lo demás sí se añadirá."
@@ -515,6 +515,15 @@ ACUSES_DE_EXITO = {
         "motivo de cada una está en la pantalla de entidades nuevas de esta "
         "ingesta."
     ),
+    # RC2-05 (#301). Faltan LAS DOS cosas: el acuse no puede callar las altas
+    # porque tambien falten relaciones (ni al reves).
+    "PLAN_APPLIED_INCOMPLETO": (
+        "Lo aprobado ya forma parte del conocimiento, PERO alguna de las "
+        "entidades nuevas a las que diste el visto bueno no se ha creado y "
+        "alguna de las relaciones que aprobaste no se ha añadido. En esta "
+        "pantalla se dice qué relaciones y por qué; el motivo de cada entidad, "
+        "en la pantalla de entidades nuevas de esta ingesta."
+    ),
     # RC2-05 (#301). El enlace con una entidad existente: decision nueva o
     # repeticion, como las del alta.
     "ENLACE_APPROVED": (
@@ -550,6 +559,7 @@ ACUSES_DE_AVISO = frozenset({
     "PLAN_SEALED_SIN_ENLACE",
     "PLAN_APPLIED_SIN_PROYECCION",
     "PLAN_APPLIED_SIN_ALTAS",
+    "PLAN_APPLIED_INCOMPLETO",
 })
 
 
@@ -718,7 +728,8 @@ def _resultado_del_trabajo(job: Optional[dict]) -> Optional[dict]:
             "carencias": []}
 
 
-def _plan_de_la_corrida(resultado: Optional[dict], provider: GraphProvider) -> Optional[dict]:
+def _plan_de_la_corrida(resultado: Optional[dict], provider: GraphProvider,
+                        scope: Optional[VisibilityScope] = None) -> Optional[dict]:
     """El estado de LO APROBADO de esta corrida. Sin conocimiento interno.
 
     Se deriva de la atribución de corrida que el acuse de la ingesta ya
@@ -743,7 +754,7 @@ def _plan_de_la_corrida(resultado: Optional[dict], provider: GraphProvider) -> O
         from app.services.v3_apply import ReviewApplyService  # noqa: PLC0415
 
         estado = ReviewApplyService().estado(
-            workspace=workspace, job_id=str(revision["job_id"])
+            workspace=workspace, job_id=str(revision["job_id"]), scope=scope,
         )
     except Exception as exc:  # noqa: BLE001 - la pantalla no se cae por esto
         panel_errors.registrar("REVIEW_STORE_UNAVAILABLE", exc)
@@ -1143,7 +1154,7 @@ def chassis_operations(
             # es la continuación del mismo recorrido: el acuse de la ingesta ya
             # enlaza a SU revisión, y aquí se dice qué se puede hacer con lo
             # que se aprobó allí.
-            plan=_plan_de_la_corrida(desenlace, provider),
+            plan=_plan_de_la_corrida(desenlace, provider, scope),
             # LAS ALTAS DE ENTIDAD PENDIENTES. Solo el RECUENTO y el enlace:
             # la evidencia vive en su propia pantalla, que es donde se decide.
             # Ponerla aqui llenaria la consola de fragmentos de fuente que
@@ -1497,11 +1508,16 @@ def aplicar_plan(
             workspace=workspace, job_id=job_id,
             operator_id=f"panel:{quien}" if quien else "panel:anonimo",
         )
-        if salida.get("relaciones_no_proyectadas"):
-            aviso = "PLAN_APPLIED_SIN_PROYECCION"
-        elif salida.get("altas_no_creadas"):
-            # RC2-05 (#301): todas las relaciones, pero no todas las altas.
+        # RC2-05 (#301). Las altas que no se crearon se dicen SIEMPRE: si
+        # faltan relaciones y altas, el acuse dice las dos cosas.
+        faltan_aristas = bool(salida.get("relaciones_no_proyectadas"))
+        faltan_altas = bool(salida.get("altas_no_creadas"))
+        if faltan_aristas and faltan_altas:
+            aviso = "PLAN_APPLIED_INCOMPLETO"
+        elif faltan_altas:
             aviso = "PLAN_APPLIED_SIN_ALTAS"
+        elif faltan_aristas:
+            aviso = "PLAN_APPLIED_SIN_PROYECCION"
         else:
             aviso = "PLAN_APPLIED"
         return {"aviso": aviso, **salida}

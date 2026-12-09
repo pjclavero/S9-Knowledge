@@ -998,39 +998,54 @@ def test_301_N1_la_misma_corrida_anade_una_relacion_nueva_sobre_lo_que_creo():
     assert _entidades_creadas(driver) == {ILARIA, CASA}
 
 
-def test_301_lo_observado_al_ingerir_se_ancla_en_lo_leido_al_sellar():
-    """Punto 4. El grafo cambio entre la ingesta y el sellado: el ancla es la
-    version leida AL SELLAR (el `plan_hash` cambia con ella; `snapshot_id` y
-    `plan_id` no). El plan del ancla vieja aborta; el nuevo se aplica."""
+def test_301_la_deriva_entre_la_ingesta_y_el_sellado_se_sigue_detectando():
+    """Lado 1 del refresco ACOTADO. Lo que la corrida observo al ingerir (v7)
+    conserva su ancla aunque al sellar el grafo diga v9: el plan es el mismo que
+    sin lectura y el APPLY aborta por version (`EXEC_VERSION_MISMATCH`), como en
+    `main`. Un hecho extraido contra la v7 no se aplica contra la v9 sin revision.
+    Igual si el nodo ya no esta: el plan no cambia y el APPLY lo detecta."""
     contexto = _contexto(altas=_altas(CASA), anclas={EXISTENTE: _ancla(7, "cd")})
     prop = _propuesta(1, contexto, EXISTENTE, CASA)
-    viejo = _sellar_obs([prop], [CASA], {EXISTENTE: {"version": 7, "state_hash": "cd" * 32}})
-    nuevo = _sellar_obs([prop], [CASA], {EXISTENTE: {"version": 9, "state_hash": "ef" * 32}})
-    arista = _ops(nuevo, "PROJECT_RELATION")[0]
-    assert arista["expected_version"] == 9 and arista["expected_hash"]["value"] == "ef" * 32, (
+    legado = _sellar([prop], [CASA])
+    leido = _sellar_obs([prop], [CASA], {EXISTENTE: {"version": 9, "state_hash": "ef" * 32}})
+    arista = _ops(leido, "PROJECT_RELATION")[0]
+    assert (arista["expected_version"], arista["expected_hash"]["value"]) == (7, "cd" * 32), (
+        f"RC2-05B DERIVA: el ancla de la ingesta se refresco al sellar: {arista}"
+    )
+    assert leido.plan_doc == legado.plan_doc, (
+        "RC2-05B DERIVA: leer el grafo cambia el plan de lo que la ingesta ya observo"
+    )
+    actual = {("entity", EXISTENTE): {"version": 9, "state_hash": "ef" * 32, "partida_id": None}}
+    resultado = _aplicar(leido.plan_doc, GrafoVivo(nodes=dict(actual)))
+    assert resultado.outcome == OUTCOME_ABORTED and codes.EXEC_VERSION_MISMATCH in resultado.codes, (
+        f"RC2-05B DERIVA: la deriva v7 -> v9 no se detecta: {resultado.outcome} {resultado.codes}"
+    )
+    desaparecida = _sellar_obs([prop], [CASA], {})
+    assert desaparecida.plan_doc == legado.plan_doc and _codigos(desaparecida) == []
+
+
+def test_301_lo_que_creo_esta_corrida_se_ancla_en_lo_leido_al_sellar():
+    """Lado 2. Una entidad que creo un APPLY anterior de ESTA corrida no tiene
+    ancla de la ingesta: se ancla en la version y el hash leidos al sellar (el
+    `plan_hash` cambia con ellos; `snapshot_id` y `plan_id`, no)."""
+    contexto = _contexto(altas=_altas(ILARIA, CASA), anclas={})
+    prop = _propuesta(1, contexto, ILARIA, CASA)
+
+    def con(version, valor):
+        return _sellar_obs([prop], [ILARIA, CASA], {ILARIA: {
+            "version": version, "state_hash": valor * 32, "written_by_plan_hash": "propio"}},
+            propios=["propio"])
+
+    uno, otro = con(9, "ef"), con(11, "ab")
+    arista = _ops(otro, "PROJECT_RELATION")[0]
+    assert (arista["expected_version"], arista["expected_hash"]["value"]) == (11, "ab" * 32), (
         f"RC2-05B VERSION AL SELLAR: el ancla no es la leida al sellar: {arista}"
     )
-    assert nuevo.plan_doc["plan_hash"] != viejo.plan_doc["plan_hash"], (
+    assert uno.plan_doc["plan_hash"] != otro.plan_doc["plan_hash"], (
         "RC2-05B VERSION AL SELLAR: el plan_hash no cambia con lo que se leyo"
     )
-    assert nuevo.plan_doc["snapshot_id"] == viejo.plan_doc["snapshot_id"]
-    assert nuevo.plan_doc["plan_id"] == viejo.plan_doc["plan_id"]
-    actual = {("entity", EXISTENTE): {"version": 9, "state_hash": "ef" * 32, "partida_id": None}}
-    assert _aplicar(viejo.plan_doc, GrafoVivo(nodes=dict(actual))).outcome == OUTCOME_ABORTED
-    resultado = _aplicar(nuevo.plan_doc, GrafoVivo(nodes=dict(actual)))
-    assert resultado.outcome == OUTCOME_APPLIED, (
-        f"RC2-05B VERSION AL SELLAR: {resultado.outcome} {resultado.codes}"
-    )
-
-
-def test_301_un_extremo_que_ya_no_esta_no_proyecta_y_no_aborta_el_plan():
-    contexto = _contexto(altas=_altas(CASA), anclas={EXISTENTE: _ancla(7, "cd")})
-    build = _sellar_obs([_propuesta(1, contexto, EXISTENTE, CASA)], [CASA], {})
-    assert _codigos(build) == ["PROJECTION_ENTITY_GONE"], (
-        f"RC2-05B DESAPARECIDA: {_codigos(build)}"
-    )
-    resultado = _aplicar(build.plan_doc, GrafoVivo())
-    assert resultado.outcome == OUTCOME_APPLIED, f"{resultado.outcome} {resultado.codes}"
+    assert uno.plan_doc["snapshot_id"] == otro.plan_doc["snapshot_id"]
+    assert uno.plan_doc["plan_id"] == otro.plan_doc["plan_id"]
 
 
 def test_301_observar_un_grafo_vacio_no_cambia_el_plan():

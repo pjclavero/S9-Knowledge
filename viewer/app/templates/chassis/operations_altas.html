@@ -151,13 +151,13 @@
           {% elif alta.en_el_conocimiento == 'otra' %}
             <p data-role="alta-en-el-conocimiento" data-alta-origen="otra"
                data-alta-enlace-aprobado="{{ 'true' if alta.enlace_aprobado else 'false' }}">
-              Ya está en el conocimiento: la añadió otra ingesta, así que no se
-              crea otra vez.
+              Ya está en el conocimiento y no la añadió esta ingesta, así que no
+              se crea otra vez.
               {% if alta.enlace_aprobado %}
                 Ya aprobaste usar la que existe.
               {% else %}
-                Para que sus relaciones se añadan sobre ella, aprueba más abajo
-                usar la que ya existe.
+                Para que sus relaciones se añadan sobre ella, pulsa más abajo
+                «Usar la entidad que ya existe».
               {% endif %}
             </p>
           {% endif %}
@@ -213,8 +213,8 @@
         <h2>Entidades que ya están en el conocimiento</h2>
         <p>
           Al preparar lo aprobado se comprobó el conocimiento y estas
-          entidades ya estaban. No se crean otra vez. Usar una que añadió otra
-          ingesta es una decisión aparte: aprobar aquí su alta no basta.
+          entidades ya estaban. No se crean otra vez. Usar una que no añadió
+          esta ingesta es una decisión aparte: aprobar aquí su alta no basta.
         </p>
         {% for e in existentes %}
           <article class="panel" data-role="existente"
@@ -226,16 +226,21 @@
               <p>La añadió esta misma ingesta: no hace falta aprobar nada.</p>
             {% elif e.enlace_aprobado %}
               <p>
-                La añadió otra ingesta y ya aprobaste usarla. Si no lo has
-                hecho todavía, vuelve a preparar lo aprobado.
+                No la añadió esta ingesta y ya aprobaste usarla. Si no lo has
+                hecho todavía, pulsa «Preparar lo aprobado» en la consola.
               </p>
             {% else %}
-              <p>La añadió otra ingesta. Sus relaciones no se añaden hasta que apruebes usarla.</p>
+              <p>No la añadió esta ingesta. Sus relaciones no se añaden hasta que apruebes usarla.</p>
               <form method="post" data-role="form-enlace"
                     action="{{ url_for('chassis_operations_enlace') }}">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <input type="hidden" name="trabajo" value="{{ trabajo | e }}">
                 <input type="hidden" name="entidad" value="{{ e.entity_id | e }}">
+                <p data-role="enlace-irreversible">
+                  <strong>No se puede deshacer:</strong> una vez aprobado, esta
+                  ingesta seguirá usando esa entidad; no hay forma de retirarlo
+                  desde el producto.
+                </p>
                 <button type="submit">Usar la entidad que ya existe</button>
               </form>
             {% endif %}

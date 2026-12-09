@@ -492,7 +492,7 @@
     "viewer/tests/test_provider_authz_fields_contract.py": 12,
     "viewer/tests/test_provider_mock.py": 3,
     "viewer/tests/test_rc2_02_causa_del_rechazo_en_el_log.py": 4,
-    "viewer/tests/test_rc2_05_visor_omisiones.py": 35,
+    "viewer/tests/test_rc2_05_visor_omisiones.py": 40,
     "viewer/tests/test_readonly.py": 46,
     "viewer/tests/test_registro_de_autorizacion.py": 7,
     "viewer/tests/test_registro_es_especificacion_ejecutable.py": 8,
@@ -569,7 +569,7 @@
     "viewer/tests/test_graph_ux_v2.py",
     "viewer/tests/test_panel_apply_desde_la_ui.py"
   ],
-  "total": 10846,
+  "total": 10851,
   "modulos": {
     "contracts/knowledge-v3/v1/tests/test_contracts_v3.py": 526,
     "contracts/review-ingest/v1/tests/test_contracts_v1.py": 38,
@@ -905,7 +905,7 @@
     "viewer/tests/test_provider_authz_fields_contract.py": 24,
     "viewer/tests/test_provider_mock.py": 3,
     "viewer/tests/test_rc2_02_causa_del_rechazo_en_el_log.py": 4,
-    "viewer/tests/test_rc2_05_visor_omisiones.py": 35,
+    "viewer/tests/test_rc2_05_visor_omisiones.py": 40,
     "viewer/tests/test_readonly.py": 46,
     "viewer/tests/test_registro_de_autorizacion.py": 64,
     "viewer/tests/test_registro_es_especificacion_ejecutable.py": 55,

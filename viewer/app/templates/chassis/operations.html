@@ -299,7 +299,7 @@
           {% if plan.ampliable %}
             <p data-plan-ampliable="1">
               Desde que se añadió esto has aprobado algo más en esta ingesta.
-              Prepara de nuevo lo aprobado para añadirlo: lo que ya está no se
+              Pulsa «Preparar lo aprobado» para añadirlo: lo que ya está no se
               duplica.
             </p>
           {% endif %}
@@ -418,8 +418,8 @@
             {{ plan.pendientes_de_enlace }}
             {{ 'entidad que esta ingesta nombra ya estaba' if plan.pendientes_de_enlace == 1
                else 'entidades que esta ingesta nombra ya estaban' }}
-            en el conocimiento, puesta{{ '' if plan.pendientes_de_enlace == 1 else 's' }}
-            por otra ingesta, y no has aprobado usarla{{ '' if plan.pendientes_de_enlace == 1 else 's' }}.
+            en el conocimiento sin que la añadiera esta ingesta, y no has
+            aprobado usarla{{ '' if plan.pendientes_de_enlace == 1 else 's' }}.
             Puedes hacerlo en la pantalla de entidades nuevas de esta ingesta.
           </p>
         {% endif %}

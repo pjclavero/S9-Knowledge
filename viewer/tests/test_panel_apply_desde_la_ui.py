@@ -4018,8 +4018,8 @@ def test_rc2_05_N10_un_alta_que_entra_entre_preparar_y_anadir_aborta_y_preparar_
                              if o["operation_type"] == "CREATE_ENTITY"}, (
         "RC2-05B ALTA EXISTENTE: el resellado vuelve a crear la entidad que ya esta"
     )
-    assert _aviso_de(_aplicar(operador, job_id)) == "PLAN_APPLIED_SIN_PROYECCION", (
-        "RC2-05B PARCIAL: el APPLY sin la relacion no lo dice"
+    assert _aviso_de(_aplicar(operador, job_id)) == "PLAN_APPLIED_INCOMPLETO", (
+        "RC2-05B PARCIAL: el APPLY sin la relacion y sin el alta no dice las dos cosas"
     )
     tras_parcial = _filas_de_plan(almacenes["base"])[-1]
     assert tras_parcial["state"] == "applied"
@@ -4276,8 +4276,8 @@ def test_rc2_05b_dos_fuentes_con_la_misma_entidad_por_el_panel(
                               if o["operation_type"] == "CREATE_ENTITY"}, (
         "RC2-05B ALTA EXISTENTE: B vuelve a crear la entidad que puso A"
     )
-    assert _aviso_de(_aplicar(operador, job_b)) == "PLAN_APPLIED_SIN_PROYECCION", (
-        "RC2-05B PARCIAL: el APPLY de B sin su relacion no lo dice en el acuse"
+    assert _aviso_de(_aplicar(operador, job_b)) == "PLAN_APPLIED_INCOMPLETO", (
+        "RC2-05B PARCIAL: el APPLY de B sin su relacion ni su alta no dice las dos cosas"
     )
     fila_b = _ultima_fila(almacenes["base"], job_b)
     assert fila_b["state"] == "applied"
@@ -4417,9 +4417,10 @@ def test_rc2_05b_dos_apply_a_la_vez_con_la_misma_alta(
 def test_rc2_05b_lo_que_esta_en_otro_ambito_no_se_revela_al_preparar(
     real_app, paneles_on, cola, operador, almacenes, grafo, monkeypatch
 ):
-    """Negativo, contra el grafo real: la MISMA entidad en otro workspace y en
-    otra partida del mismo workspace. Preparar sale exactamente igual que con
-    el grafo vacio; y el nodo del otro workspace no se toca al anadir."""
+    """Negativo, contra el grafo real: la MISMA entidad en OTRO WORKSPACE.
+    Preparar sale exactamente igual que con el grafo vacio, se anade, y el nodo
+    del otro workspace no se toca. (Otra partida del MISMO workspace es el caso
+    del bucle, abajo, con su propio test y sin borrar nada.)"""
     workspace = "ws-cofradia"
     job_id = _ingerir(operador, cola, monkeypatch)
     propuesta, altas = _propuesta_con_altas(_propuestas(almacenes["propuestas"]), job_id)
@@ -4429,10 +4430,8 @@ def test_rc2_05b_lo_que_esta_en_otro_ambito_no_se_revela_al_preparar(
         for entity_id in altas:
             sesion.run(
                 "CREATE (:V3Entity {entity_id: $id, workspace: 'ws-ajeno', version: 5, "
-                "state_hash: 'ab', name: 'ajena'}) "
-                "CREATE (:V3Entity {entity_id: $id, workspace: $ws, partida_id: 'partida:ajena', "
-                "version: 6, state_hash: 'cd', name: 'de otra partida'})",
-                id=entity_id, ws=workspace)
+                "state_hash: 'ab', name: 'ajena'})",
+                id=entity_id)
     aviso = _aviso_de(_sellar(operador, job_id))
     assert aviso == _sellado_esperado(propuesta, job_id, altas), (
         f"RC2-05B ORACULO: una entidad de otro ambito cambia lo preparado: {aviso!r}"
@@ -4443,14 +4442,77 @@ def test_rc2_05b_lo_que_esta_en_otro_ambito_no_se_revela_al_preparar(
     )
     assert set(altas) <= {o["target_entity_id"] for o in json.loads(fila["plan_json"])
                           ["mutation_operations"] if o["operation_type"] == "CREATE_ENTITY"}
-    # El APPLY con la de otra partida presente aborta por la identidad unica del
-    # workspace (limite declarado en docs/92). Sin ella, entra, y la del otro
-    # workspace sigue intacta.
-    with grafo.session() as sesion:
-        sesion.run("MATCH (n:V3Entity {partida_id: 'partida:ajena'}) DETACH DELETE n")
     assert _aviso_de(_aplicar(operador, job_id)) == _aplicado_esperado(propuesta, job_id, altas)
     with grafo.session() as sesion:
         ajenas = sesion.run(
             "MATCH (n:V3Entity {workspace: 'ws-ajeno'}) "
             "RETURN n.entity_id AS id, n.version AS v, n.name AS nombre ORDER BY id").data()
     assert ajenas == [{"id": e, "v": 5, "nombre": "ajena"} for e in sorted(altas)]
+
+
+@neo4j_real
+def test_rc2_05b_un_alta_que_choca_con_otra_partida_no_entra_en_bucle(
+    real_app, paneles_on, cola, operador, almacenes, grafo, monkeypatch
+):
+    """El BUCLE que la revision encontro, contra el grafo real y SIN borrar nada.
+
+    La entidad del alta existe con el mismo `entity_id` en OTRA partida del
+    mismo workspace. Preparar no la ve (y no la revela: sale igual que con el
+    grafo vacio), pero el writer exige identidad unica en todo el workspace y el
+    APPLY aborta. «Vuelve a preparar» seria falso: daria el mismo aborto. Se dice
+    otra causa con el remedio real, la pantalla NO ofrece preparar, el servidor
+    tampoco sella aunque se le pida, y seguir el remedio (rechazar la propuesta
+    que nombra la entidad) levanta el bloqueo.
+
+    ROJA ASI: `RC2-05B BUCLE: ...`.
+    """
+    workspace = "ws-cofradia"
+    job_id = _ingerir(operador, cola, monkeypatch)
+    propuesta, altas = _propuesta_con_altas(_propuestas(almacenes["propuestas"]), job_id)
+    assert propuesta is not None
+    _aprobar_con_sus_altas(operador, job_id, propuesta, altas)
+    with grafo.session() as sesion:
+        for entity_id in altas:
+            sesion.run(
+                "CREATE (:V3Entity {entity_id: $id, workspace: $ws, partida_id: 'partida:ajena', "
+                "version: 6, state_hash: 'cd', name: 'de otra partida'})",
+                id=entity_id, ws=workspace)
+    antes = sorted(_entidades_del_grafo(grafo, workspace))
+
+    aviso = _aviso_de(_sellar(operador, job_id))
+    assert aviso == _sellado_esperado(propuesta, job_id, altas), (
+        f"RC2-05B ORACULO: una entidad de otra partida cambia lo preparado: {aviso!r}"
+    )
+    assert json.loads(_ultima_fila(almacenes["base"], job_id)["existing_entities_json"]
+                      or "[]") == []
+
+    aviso = _aviso_de(_aplicar(operador, job_id))
+    assert aviso == "APPLY_REJECTED_YA_EXISTE_FUERA_DE_ALCANCE", (
+        f"RC2-05B BUCLE: el aborto por una entidad que preparar no ve se anuncia como {aviso!r}"
+    )
+    acuse = _bloque_aviso(_pantalla_operaciones(operador, job_id, aviso))
+    assert "rechaza en la revision" in acuse.lower() and "vuelve a preparar lo aprobado:" not in acuse.lower(), (
+        "RC2-05B BUCLE: el acuse promete que preparar de nuevo lo resuelve"
+    )
+    assert sorted(_entidades_del_grafo(grafo, workspace)) == antes
+    assert _aristas_entre_entidades(grafo, workspace) == []
+
+    bloque = _bloque_plan(_panel(operador, job_id))
+    assert bloque["atributos"].get("causa") == "PLAN_SUPERSEDED_YA_EXISTE_FUERA_DE_ALCANCE"
+    assert not bloque["form_sellado"], (
+        "RC2-05B BUCLE: la pantalla ofrece preparar de nuevo lo que aborta igual"
+    )
+    filas = len(_filas_de_plan(almacenes["base"]))
+    assert _aviso_de(_sellar(operador, job_id)) == "PLAN_SUPERSEDED_YA_EXISTE_FUERA_DE_ALCANCE", (
+        "RC2-05B BUCLE: el servidor sella otra vez el plan que aborta igual"
+    )
+    assert len(_filas_de_plan(almacenes["base"])) == filas
+
+    # EL REMEDIO DICHO: rechazar la propuesta que nombra la entidad.
+    _decidir(propuesta, "REJECT")
+    tras = _bloque_plan(_panel(operador, job_id))
+    assert tras["atributos"].get("causa") == "PLAN_SUPERSEDED_TRAS_APPLY_FALLIDO", (
+        "RC2-05B BUCLE: seguir el remedio no levanta el bloqueo"
+    )
+    assert _aviso_de(_sellar(operador, job_id)) == "NO_APPROVED_PROPOSALS"
+    assert sorted(_entidades_del_grafo(grafo, workspace)) == antes

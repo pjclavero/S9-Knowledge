@@ -238,7 +238,7 @@ comportamiento en los tres niveles, ver la sección «#301» más abajo).
   el APPLY anterior de la misma corrida, con su versión y su hash leídos al
   sellar; `EXEC_ANCHOR_NOT_CREATED_HERE` deja de ser el camino normal (sólo lo
   puede producir un plan sellado antes de #301). La pantalla vuelve a ofrecer
-  «Preparar» sobre un plan aplicado cuando hay algo aprobado nuevo.
+  «Preparar lo aprobado» sobre un plan aplicado cuando hay algo aprobado nuevo.
 
 **Límites residuales, declarados.**
 
@@ -251,7 +251,8 @@ comportamiento en los tres niveles, ver la sección «#301» más abajo).
 
   | choca | acuse | plan `superseded` con causa | botón de «preparar» |
   |---|---|---|---|
-  | un ALTA de entidad que entró en el conocimiento después de preparar (`EXEC_TARGET_ALREADY_EXISTS` de un `CREATE_ENTITY`, también el que el servidor detecta por unicidad cuando dos APPLY crean la misma entidad a la vez) | `APPLY_REJECTED_YA_EXISTE` | `PLAN_SUPERSEDED_YA_EXISTE` | SÍ: preparar de nuevo lee el grafo y no la vuelve a crear |
+  | un ALTA de entidad que entró en el conocimiento después de preparar y que el sellado SÍ ve (`EXEC_TARGET_ALREADY_EXISTS` de un `CREATE_ENTITY`, también el que el servidor detecta por unicidad cuando dos APPLY crean la misma entidad a la vez) | `APPLY_REJECTED_YA_EXISTE` | `PLAN_SUPERSEDED_YA_EXISTE` | SÍ: preparar de nuevo la ve y no la vuelve a crear |
+  | un ALTA de entidad cuyo `entity_id` existe FUERA del alcance del plan (otra partida del mismo workspace): el sellado no la ve y preparar de nuevo repetiría el aborto | `APPLY_REJECTED_YA_EXISTE_FUERA_DE_ALCANCE` | `PLAN_SUPERSEDED_YA_EXISTE_FUERA_DE_ALCANCE` | NO (ni en pantalla ni en el servidor) hasta que cambie una decisión del plan; el remedio dicho es rechazar las propuestas que nombran esa entidad |
   | una AFIRMACIÓN repetida (`EXEC_TARGET_ALREADY_EXISTS` de un `CREATE_ASSERTION`: la añadió otra ingesta) | `APPLY_REJECTED_AFIRMACION_YA_EXISTE` | `PLAN_SUPERSEDED_AFIRMACION_YA_EXISTE` | SÍ |
   | una relación anclada en un alta que no se ejecutó aquí (`EXEC_ANCHOR_NOT_CREATED_HERE`; sólo un plan sellado antes de #301) | `APPLY_REJECTED_ANCLA_YA_APLICADA` | `PLAN_SUPERSEDED_ANCLA_YA_APLICADA` | SÍ |
 
@@ -277,21 +278,21 @@ comportamiento en los tres niveles, ver la sección «#301» más abajo).
    lugar, las dos la presentarán como «entidad nueva» mientras ninguna se haya
    añadido: dale el visto bueno en las dos si es nueva.
 2. Al **preparar** se comprueba el conocimiento que ya existe. Si una entidad
-   que esta ingesta da por nueva ya está (porque otra ingesta la añadió), **no
+   que esta ingesta da por nueva ya está (por ejemplo, porque otra ingesta la añadió), **no
    se crea otra vez**, y la pantalla de entidades nuevas lo dice y ofrece el
    botón «Usar la entidad que ya existe». Las relaciones de esta ingesta con
    esa entidad no se añaden hasta que lo pulses y vuelvas a preparar: dar el
-   visto bueno al alta no basta, porque usar una entidad que puso otra ingesta
+   visto bueno al alta no basta, porque usar una entidad que no añadió esta ingesta
    es una decisión aparte.
 3. Si al añadir sale «una de las altas iba a crear una entidad que ya está»,
-   es que otra ingesta la añadió entre preparar y añadir: **vuelve a preparar**
+   es que entró en el conocimiento entre preparar y añadir: **vuelve a preparar**
    (el botón se ofrece) y sigue el punto 2.
 4. Tras añadir lo aprobado de una ingesta puedes **aprobar más en esa misma
    ingesta** (otra relación, otra entidad nueva o el uso de una existente): la
    pantalla vuelve a ofrecer «Preparar lo aprobado», lo ya añadido no se
    duplica y lo nuevo se apoya en las entidades que esa ingesta creó.
 5. Si el acuse dice que algo **no se ha añadido** (`PLAN_APPLIED_SIN_PROYECCION`,
-   `PLAN_APPLIED_SIN_ALTAS`), la pantalla del plan y la de entidades nuevas dicen
+   `PLAN_APPLIED_SIN_ALTAS`, `PLAN_APPLIED_INCOMPLETO` si faltan las dos cosas), la pantalla del plan y la de entidades nuevas dicen
    qué y por qué.
 6. Si preparar dice que **no se ha podido comprobar el conocimiento**, no se ha
    preparado nada: vuelve a intentarlo cuando el conocimiento responda.
@@ -345,15 +346,25 @@ cada fila. Para el sellado eso es «no visible»: el plan, el acuse y lo guardad
 salen igual que si no existiera. **Límite:** el writer exige identidad única de
 `entity_id` en todo el workspace (`_assert_absent` y la restricción de unicidad),
 así que un `CREATE_ENTITY` de algo que existe en OTRA partida del mismo
-workspace aborta al añadir (`APPLY_REJECTED_YA_EXISTE`); eso es anterior a #301
-y los planes de revisión con partida no son aplicables hoy (H10).
+workspace aborta al añadir. Tras el aborto el visor repite la lectura del
+sellado (`_visible_al_preparar`): como el sellado no vería esa entidad, la causa
+es `APPLY_REJECTED_YA_EXISTE_FUERA_DE_ALCANCE` («fuera del alcance de esta
+ingesta», sin decir dónde), el botón de preparar NO se ofrece y el servidor no
+vuelve a sellar mientras no cambie una decisión del plan: sin esto, «vuelve a
+preparar» sería un bucle. El remedio dicho es rechazar las propuestas que nombran
+esa entidad. Si el grafo no responde a esa comprobación, se elige el lado del
+bloqueo (no se promete un remedio sin comprobarlo).
+
+**Límite de tiempo.** La lectura usa el límite que el visor ya declara para leer
+el grafo (`S9K_VIEWER_QUERY_TIMEOUT_SECONDS`, 10 s por defecto) como límite de la
+transacción, de la conexión y de la espera por conexión. Si vence, es
+`SEAL_GRAPH_UNAVAILABLE`.
 
 **Qué hace el sellado con lo leído** (`review_plan._observacion_al_sellar`):
 
 | la entidad | al sellar | resultado |
 |---|---|---|
-| la corrida la observó al ingerir (ancla `observed`) | visible | el ancla es la versión y el hash **leídos ahora** (no los de la ingesta) |
-| la corrida la observó al ingerir | ya no visible | `PROJECTION_ENTITY_GONE`; la afirmación entra, la arista no |
+| la corrida la observó al ingerir (ancla `observed`) | cualquiera | **NO se toca**: conserva la versión y el hash de la ingesta, como en `main`. Si el nodo cambió (o desapareció) entre la ingesta y el APPLY, el writer lo detecta (`EXEC_VERSION_MISMATCH`, `EXEC_HASH_MISMATCH`, `EXEC_TARGET_MISSING`) y no se aplica: un hecho extraído contra la v7 no se aplica contra la v9 sin revisión |
 | alta o extremo nuevo para la corrida | no visible | como antes: `CREATE_ENTITY` si el alta está aprobada |
 | alta o extremo nuevo, escrita por un plan de ESTA corrida (`written_by_plan_hash`) | visible | sin `CREATE_ENTITY`; la arista se ancla en el nodo (N1) |
 | alta o extremo nuevo, de OTRO origen, con enlace aprobado en esta corrida | visible | sin `CREATE_ENTITY`; la arista se ancla en el nodo |
@@ -384,7 +395,17 @@ si el operador decide lo contrario: en `review_plan._observacion_al_sellar`, la
 línea `consentida = origen == ORIGIN_THIS_RUN or enlazada` pasaría a contar
 también el alta aprobada (`... or entity_id in altas_aprobadas`); el calibrador
 tiene un mutante sobre esa línea que habría que convertir en el nuevo
-comportamiento esperado.
+comportamiento esperado. La pantalla dice, junto al botón y antes de pulsarlo,
+que la aprobación no se puede deshacer.
+
+**Refresco de anclas ACOTADO (decisión pendiente de confirmar por el
+operador).** Sólo se anclan en lo leído al sellar las entidades que la corrida
+NO tenía ancladas: las que creó un APPLY anterior de esta misma corrida (N1) y
+las que el operador enlazó expresamente. Lo que la ingesta observó conserva su
+versión y su hash, de modo que la deriva entre la ingesta y el APPLY se sigue
+detectando exactamente como en `main`. Ampliar el refresco a todo lo observado
+evitaría abortos por deriva, pero aplicaría hechos revisados contra otra versión
+del nodo sin que nadie lo vea: no se hace sin decisión expresa.
 
 **Concurrencia e idempotencia.** Dos APPLY a la vez que crean la misma entidad:
 el servidor para el segundo por unicidad y el executor lo traduce a
@@ -395,8 +416,9 @@ saca como no-op (misma clave) lo ya escrito.
 
 **Resultados veraces.** El sellado acusa `PLAN_SEALED_SIN_ENLACE` cuando todo lo
 que falta se resuelve con el enlace. El APPLY acusa `PLAN_APPLIED_SIN_PROYECCION`
-(relaciones fuera) o `PLAN_APPLIED_SIN_ALTAS` (altas aprobadas que no se
-crearon), con las notas `APPLY_RELATIONS_NOT_PROJECTED` y
+(relaciones fuera), `PLAN_APPLIED_SIN_ALTAS` (altas aprobadas que no se
+crearon) o `PLAN_APPLIED_INCOMPLETO` (las dos cosas: las altas no se callan
+porque también falten relaciones), con las notas `APPLY_RELATIONS_NOT_PROJECTED` y
 `APPLY_ALTAS_NOT_CREATED`; el evento `REVIEW_PLAN_APPLIED` lleva
 `projections_omitted_codes` y `altas_omitted` (`<entity_id>:<código>`); la
 pantalla del plan lista cada relación omitida con su motivo y avisa de las

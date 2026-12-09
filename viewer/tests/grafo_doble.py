@@ -97,7 +97,13 @@ class _Sesion:
     def __exit__(self, *exc: Any) -> bool:
         return False
 
-    def run(self, cypher_text: str, params: Any = None, **kwargs: Any) -> list[dict]:
+    def run(self, cypher_text: Any, params: Any = None, **kwargs: Any) -> list[dict]:
+        # `neo4j.Query` (con limite de tiempo) o texto: se mira el TEXTO y se
+        # guarda el limite, para que un caso pueda comprobar que se pidio.
+        limite = getattr(cypher_text, "timeout", None)
+        if limite is not None:
+            self._driver.limites.append(limite)
+        cypher_text = getattr(cypher_text, "text", cypher_text)
         parametros = dict(params or {})
         parametros.update(kwargs)
         self._driver.consultas.append((cypher_text, parametros))
@@ -151,6 +157,8 @@ class DriverDeCatalogo:
         self.extra_sellado: list[dict] = []
         #: El modo de acceso con el que se abrio cada sesion.
         self.modos: list = []
+        #: El limite de tiempo de cada consulta que lo trajo (#301).
+        self.limites: list = []
 
     def session(self, **kwargs: Any) -> _Sesion:
         self.modos.append(kwargs.get("default_access_mode"))

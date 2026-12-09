@@ -276,14 +276,6 @@ PROJECTION_CODES = {
         "existente: la afirmacion entra; su arista no se proyecta hasta que se "
         "apruebe ese enlace"
     ),
-    # RC2-05 (#301). La corrida OBSERVO el extremo al ingerir, y al sellar ya
-    # no esta visible en el ambito del plan. Emitir la arista abortaria el
-    # apply entero con `EXEC_TARGET_MISSING`.
-    "PROJECTION_ENTITY_GONE": (
-        "alguno de los extremos estaba en el conocimiento cuando se ingirio la "
-        "fuente y al preparar ya no esta visible: la afirmacion entra; su "
-        "arista no se proyecta"
-    ),
 }
 
 
@@ -755,8 +747,8 @@ def _proyeccion(
     sujeto = documento["subject_entity_id"]
     objeto = documento["object_entity_id"]
     # RC2-05 (#301). Lo que el SELLADO vio en el grafo y que impide anclar un
-    # extremo: un nodo de otro origen sin enlace aprobado aqui, o uno que la
-    # corrida observo y ya no esta. Se dice con su codigo propio.
+    # extremo: un nodo de otro origen sin enlace aprobado aqui. Se dice con su
+    # codigo propio.
     for extremo in (sujeto, objeto):
         if bloqueos and extremo in bloqueos:
             return None, bloqueos[extremo]
@@ -1049,10 +1041,13 @@ def _observacion_al_sellar(
     RC2-05 (#301). Devuelve `(contexto_efectivo, en_grafo, bloqueos,
     existentes)`:
 
-    * Lo que la corrida OBSERVO al ingerir (ancla `observed`, no pendiente) se
-      REFRESCA con la version y el hash leidos ahora: el control optimista se
-      hace contra el grafo de este momento, no contra el de la ingesta. Si ya
-      no esta visible, `PROJECTION_ENTITY_GONE`.
+    * Lo que la corrida OBSERVO al ingerir (ancla `observed`, no pendiente) NO
+      se toca: su `expected_version`/`expected_hash` siguen siendo los de la
+      ingesta, igual que en `main`. Si el nodo cambio entre la ingesta y el
+      APPLY, el writer lo detecta (`EXEC_VERSION_MISMATCH`/`EXEC_HASH_MISMATCH`)
+      y el plan no se aplica: un hecho extraido contra la version 7 no se
+      aplica contra la 9 sin que nadie lo revise. Refrescarlas seria un cambio
+      de contrato que nadie ha aprobado.
     * Lo que la corrida NO observo y el sellado SI ve (un alta que ya existe,
       o un extremo nuevo para la corrida) se clasifica por su ORIGEN:
         - `THIS_RUN` --lo escribio un plan de esta misma corrida, por su
@@ -1079,15 +1074,9 @@ def _observacion_al_sellar(
     bloqueos: dict[str, str] = {}
     en_grafo: dict[str, dict[str, Any]] = {}
     existentes: list[dict[str, Any]] = []
-    for entity_id, ancla in anclas.items():
-        if ancla.get("pending_creation") or not ancla.get("observed"):
-            continue
-        vista = observacion.get(entity_id)
-        if vista is None:
-            bloqueos[entity_id] = "PROJECTION_ENTITY_GONE"
-            continue
-        ancla["version"] = vista.get("version")
-        ancla["state_hash"] = _hash_observado(vista.get("state_hash"))
+    # SOLO se anclan en lo leido al sellar las entidades que la corrida NO
+    # tenia ancladas: las que creo esta misma corrida (N1) y las que el
+    # operador enlazo expresamente. Un ancla de la ingesta conserva su version.
     for entity_id in sorted(observacion):
         if entity_id in anclas and not anclas[entity_id].get("pending_creation"):
             continue
