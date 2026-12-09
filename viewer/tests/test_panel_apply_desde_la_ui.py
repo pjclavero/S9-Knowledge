@@ -4119,21 +4119,37 @@ def test_rc2_05_N10_una_afirmacion_repetida_aborta_dice_cual_y_deja_preparar(
 # vez; y lo que esta en otro ambito. Todo por el formulario real y mirado en el
 # grafo real. Prefijo de cada fallo: `RC2-05B <CAUSA>:`.
 
+#: La forma de frase que el corpus del ejemplo YA demuestra que produce una
+#: propuesta aplicable con los dos extremos como altas en un grafo vacio (la
+#: de `test_rc2_05_C2_...`): «X lidera la Y desde ...». Las dos fuentes nombran
+#: la MISMA entidad (la Cofradia de Ambar) en relaciones distintas.
 NOTA_FUENTE_A = """# Nota de sesion — primera fuente
 
-Se dice que Sela Marrec lidera la Casa del Ciervo.
-
-Sela Marrec se rumorea que pertenece al Consejo de Umbra.
-
-Parece que la Cofradia de Ambar es aliada del Consejo de Umbra.
+Bren Halloway lidera la Cofradia de Ambar desde la tercera luna de la Era del Ciervo.
 """
 
 NOTA_FUENTE_B = """# Nota de sesion — segunda fuente
 
-Quiza Sela Marrec vive en Vado Alto.
-
-La Casa del Ciervo podria ser aliada del Consejo de Umbra.
+Sela Marrec lidera la Cofradia de Ambar desde la tercera luna de la Era del Ciervo.
 """
+
+#: Una sola fuente con DOS relaciones sobre una misma entidad nueva (N1).
+NOTA_DOS_RELACIONES = NOTA_FUENTE_A + "\n" + NOTA_FUENTE_B.split("\n", 2)[2]
+
+
+def _resumen_del_corpus(propuestas: list, job_id: str) -> list:
+    """Diagnostico para el mensaje de SIN CORPUS: que dejo la corrida, y por que no vale."""
+    salida = []
+    for p in propuestas:
+        if job_id not in (p.get("package_runs") or ()):
+            continue
+        cuerpo, resolucion = p.get("proposal") or {}, p.get("resolution") or {}
+        bloque = (p.get("plan_context_by_run") or {}).get(job_id) or {}
+        salida.append((cuerpo.get("predicate"), cuerpo.get("direction"), cuerpo.get("negated"),
+                       resolucion.get("subject"), resolucion.get("object"),
+                       sorted(bloque.get("entity_altas") or {}),
+                       sorted(bloque.get("entity_anchors") or {})))
+    return salida
 
 
 def _directorio_de_fuente(base: Path, nombre: str, texto: str) -> Path:
@@ -4180,7 +4196,8 @@ def _par_con_entidad_compartida(propuestas: list, job_a: str, job_b: str):
                 return pa, altas_a, pb, altas_b, compartidas
     raise AssertionError(
         "RC2-05B SIN CORPUS: las dos fuentes no producen propuestas aplicables que "
-        "nombren una misma entidad nueva; el caso no puede medir la primera carga"
+        "nombren una misma entidad nueva; el caso no puede medir la primera carga. "
+        f"A={_resumen_del_corpus(propuestas, job_a)} B={_resumen_del_corpus(propuestas, job_b)}"
     )
 
 
@@ -4301,15 +4318,17 @@ def test_rc2_05b_dos_fuentes_con_la_misma_entidad_por_el_panel(
 
 @neo4j_real
 def test_rc2_05b_N1_tras_aplicar_la_misma_ingesta_anade_una_relacion_sobre_lo_que_creo(
-    real_app, paneles_on, cola, operador, almacenes, grafo, monkeypatch, fuente_proyectable
+    real_app, paneles_on, cola, operador, almacenes, grafo, monkeypatch, tmp_path
 ):
     """N1 por el panel: se aplica una relacion; despues se aprueba OTRA de la
     misma ingesta que nombra una entidad que ese APPLY creo. La pantalla ofrece
     preparar lo nuevo; el plan no vuelve a crear nada de lo creado, ancla en el
     nodo real y se aplica entero."""
     workspace = "ws-cofradia"
-    job_id = _ingerir_desde(operador, cola, monkeypatch, fuente_proyectable)
-    candidatas = _con_altas_de(_propuestas(almacenes["propuestas"]), job_id)
+    fuente = _directorio_de_fuente(tmp_path, "fuente-n1", NOTA_DOS_RELACIONES)
+    job_id = _ingerir_desde(operador, cola, monkeypatch, fuente)
+    todas = _propuestas(almacenes["propuestas"])
+    candidatas = _con_altas_de(todas, job_id)
     par = next(
         ((p1, a1, p2, a2) for p1, a1, e1 in candidatas for p2, a2, e2 in candidatas
          if set(e1) & set(e2) & set(a1) and _terna(p1) != _terna(p2)),
@@ -4317,7 +4336,7 @@ def test_rc2_05b_N1_tras_aplicar_la_misma_ingesta_anade_una_relacion_sobre_lo_qu
     )
     assert par is not None, (
         "RC2-05B SIN CORPUS: la nota no produce dos relaciones aplicables sobre una "
-        "misma entidad nueva"
+        f"misma entidad nueva: {_resumen_del_corpus(todas, job_id)}"
     )
     p1, altas_1, p2, altas_2 = par
     _aprobar_con_sus_altas(operador, job_id, p1, altas_1)
