@@ -638,17 +638,21 @@ def test_a16_un_fallo_de_lectura_se_dice_sin_nombres_de_excepcion(
 ):
     """NEGATIVO. Un dato que no se puede leer se dice en lenguaje de producto;
     ni el nombre de la excepción ni su mensaje llegan a la pantalla."""
-    from app import sources_catalog
     from app.configuracion_efectiva import NO_SE_PUEDE_LEER
+    from app.health import runner
 
-    def rota():
+    def rota(env=None):
         raise KeyError("marca-del-mensaje-interno")
 
-    monkeypatch.setattr(sources_catalog, "raiz_de_bovedas", rota)
+    # Se rompe un lector que SOLO consultan esta pantalla y el control de
+    # salud. Romper uno compartido con la autorización (p. ej.
+    # `sources_catalog.raiz_de_bovedas`, que lee `autoridad_workspace`)
+    # tumbaría la petición antes de llegar aquí y no mediría la pantalla.
+    monkeypatch.setattr(runner, "raiz_de_copias", rota)
     admin, _ = _cliente(real_app, auth_on, "p1_cfg_fallo", "admin")
     r = _html(admin, "/admin/configuracion")
     assert r.status_code == 200, r.status_code
-    assert _fila_de(r.text, "Biblioteca de partidas")[0] == NO_SE_PUEDE_LEER
+    assert _fila_de(r.text, "Copias de seguridad")[0] == NO_SE_PUEDE_LEER
     assert "KeyError" not in r.text and "marca-del-mensaje-interno" not in r.text
 
 
