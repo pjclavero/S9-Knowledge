@@ -156,6 +156,9 @@ def _casos(ctx: dict) -> dict:
                                                      {"trabajo": job}),
         ("POST", "/panel/operations/altas"): ("POST", "/panel/operations/altas",
                                               {"trabajo": job, "entidad": "e", "tipo": "t"}),
+        # RC2-05 (#301): aprobar el uso de una entidad que ya existe.
+        ("POST", "/panel/operations/enlaces"): ("POST", "/panel/operations/enlaces",
+                                                {"trabajo": job, "entidad": "e"}),
         ("GET", "/panel/review"): ("GET", f"/panel/review?workspace={ws}", None),
         ("GET", "/panel/review/"): ("GET", f"/panel/review/?workspace={ws}", None),
         ("GET", "/panel/review/item/{proposal_id}"): (

@@ -327,6 +327,43 @@ def _assert_absent(tx: Any, op: dict, workspace: str, target_id: str, is_asserti
         )
 
 
+#: Codigo de Neo4j cuando una escritura choca con una restriccion de unicidad.
+#: Se reconoce por el CODIGO que el driver pone en la excepcion (`.code`), sin
+#: importar el paquete `neo4j`: este modulo no lo conoce, a proposito.
+_RESTRICCION_VIOLADA = "ConstraintValidationFailed"
+
+
+def _es_restriccion_violada(exc: Optional[BaseException]) -> bool:
+    """¿La causa es una violacion de unicidad del servidor? Por codigo, no por texto."""
+    while exc is not None:
+        if _RESTRICCION_VIOLADA in str(getattr(exc, "code", "") or ""):
+            return True
+        exc = exc.__cause__
+    return False
+
+
+def _carrera_de_creacion(exc: WriterAbort, op: dict, target_id: str) -> WriterAbort:
+    """RC2-05 (#301). Dos APPLY a la vez creando la MISMA identidad.
+
+    `_assert_absent` lee antes de crear, pero entre esa lectura y el `CREATE`
+    otro APPLY puede confirmar el mismo nodo: el servidor lo para con su
+    restriccion de unicidad y el driver lo entrega como un fallo cualquiera.
+    Dicho como `EXEC_DRIVER_FAILURE`, el operador leeria «no se ha podido
+    hablar con el conocimiento» cuando lo que paso es que ESO YA EXISTE: se
+    traduce al mismo codigo que la lectura previa habria dado. Cualquier otro
+    fallo del driver sigue saliendo tal cual.
+    """
+    if exc.code == codes.EXEC_DRIVER_FAILURE and _es_restriccion_violada(exc):
+        return WriterAbort(
+            codes.EXEC_TARGET_ALREADY_EXISTS,
+            f"la operacion {op['operation_id']} crea {target_id!r}, que otro "
+            "apply concurrente acaba de crear",
+            {"operation_id": op["operation_id"], "target_id": target_id,
+             "concurrente": True},
+        )
+    return exc
+
+
 def _check_local_override(
     tx: Any, op: dict, payload: dict, workspace: str, partida_id: str | None = None
 ) -> list[dict[str, Any]]:
@@ -583,12 +620,15 @@ def execute_operation(
         entity_id = _require(op.get("target_entity_id"), op, "target_entity_id")
         _assert_absent(tx, op, ws, entity_id, is_assertion=False)
         label = payload.get("entity_type")
-        record = _single(
-            tx,
-            _estampar(cypher.create_entity, entity_id, ws, label,
-                      {**props, **prov}, partida_id, known_from_session=desde,
-                      visibility=vis),
-        )
+        try:
+            record = _single(
+                tx,
+                _estampar(cypher.create_entity, entity_id, ws, label,
+                          {**props, **prov}, partida_id, known_from_session=desde,
+                          visibility=vis),
+            )
+        except WriterAbort as exc:
+            raise _carrera_de_creacion(exc, op, entity_id) from exc
         return AppliedOperation(
             operation_id=op["operation_id"],
             operation_type=op_type,
@@ -604,12 +644,15 @@ def execute_operation(
         assertion_id = _require(op.get("assertion_id"), op, "assertion_id")
         _assert_absent(tx, op, ws, assertion_id, is_assertion=True)
         marks = _check_local_override(tx, op, payload, ws, partida_id)
-        record = _single(
-            tx,
-            _estampar(cypher.create_assertion, assertion_id, ws,
-                      {**props, **prov}, partida_id, known_from_session=desde,
-                      visibility=vis),
-        )
+        try:
+            record = _single(
+                tx,
+                _estampar(cypher.create_assertion, assertion_id, ws,
+                          {**props, **prov}, partida_id, known_from_session=desde,
+                          visibility=vis),
+            )
+        except WriterAbort as exc:
+            raise _carrera_de_creacion(exc, op, assertion_id) from exc
         return AppliedOperation(
             operation_id=op["operation_id"],
             operation_type=op_type,
@@ -850,7 +893,19 @@ def execute_plan(driver: Any, view: SignedView, ctx: ExecutionContext) -> Execut
                     a.target_id for a in pending if a.operation_type == "CREATE_ENTITY"
                 )
                 pending.append(execute_operation(tx, op, view, ctx, creadas_aqui))
-            tx.commit()
+            try:
+                tx.commit()
+            except Exception as exc:
+                # RC2-05 (#301). La misma carrera, si el servidor la detecta al
+                # confirmar y no al crear: lo que se iba a crear ya existe.
+                if _es_restriccion_violada(exc):
+                    raise WriterAbort(
+                        codes.EXEC_TARGET_ALREADY_EXISTS,
+                        "al confirmar, el servidor rechazo crear algo que otro "
+                        "apply concurrente acaba de crear",
+                        {"concurrente": True},
+                    ) from exc
+                raise
         except Exception:
             try:
                 tx.rollback()

@@ -656,8 +656,9 @@ class WriteCapability:
             )
 
 
-#: Las capacidades de escritura que el chasis aloja HOY. CUATRO, y las cuatro
-#: del hueco B (Operaciones): el alta de fuente, el alta de entidad y las dos
+#: Las capacidades de escritura que el chasis aloja HOY. CINCO, y las cinco
+#: del hueco B (Operaciones): el alta de fuente, el alta de entidad, el enlace
+#: con una entidad que ya existe (RC2-05, #301) y las dos
 #: de la cadena de apply.
 #: Los huecos C, F y G no aparecen, y por eso siguen siendo de solo lectura
 #: por construccion.
@@ -726,6 +727,25 @@ WRITE_CAPABILITIES: tuple[WriteCapability, ...] = (
             "de propuesta y los planes sellados. Un alta aprobada INVALIDA el "
             "plan sellado de esa corrida, porque aquel plan no la contenia. No "
             "existe 'aprobar todas'."
+        ),
+    ),
+    WriteCapability(
+        slot_key="B",
+        name="enlace_con_entidad_existente",
+        title="Aprobar el uso de una entidad que ya existe",
+        path="/panel/operations/enlaces",
+        methods=frozenset({"POST"}),
+        role="admin",
+        audited=True,
+        summary=(
+            "RC2-05 (#301). Aprueba, UNA A UNA Y POR SU ID, que las relaciones "
+            "de una corrida se anclen en una entidad que YA esta en el "
+            "conocimiento porque la puso OTRA ingesta. Aprobar el alta de una "
+            "entidad nueva no autoriza eso, y por eso tiene su propia "
+            "capacidad. No escribe en el grafo: deja la decision en el almacen "
+            "de revision e INVALIDA el plan sellado de esa corrida. Solo se "
+            "aceptan las entidades que el ultimo plan preparado vio en el "
+            "grafo y que nombra alguna propuesta visible para quien aprueba."
         ),
     ),
     WriteCapability(

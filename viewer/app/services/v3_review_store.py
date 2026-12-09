@@ -71,6 +71,8 @@ CREATE TABLE IF NOT EXISTS sealed_plans (
   provenance_json TEXT,
   altas_omitidas_json TEXT,
   projections_omitted_json TEXT,
+  existing_entities_json TEXT,
+  insumos_json TEXT,
   UNIQUE (workspace, job_id, revision)
 );
 CREATE TABLE IF NOT EXISTS entity_altas (
@@ -78,6 +80,14 @@ CREATE TABLE IF NOT EXISTS entity_altas (
   job_id TEXT NOT NULL,
   entity_id TEXT NOT NULL,
   entity_type TEXT,
+  approved_by TEXT NOT NULL,
+  approved_at TEXT NOT NULL,
+  PRIMARY KEY (workspace, job_id, entity_id)
+);
+CREATE TABLE IF NOT EXISTS entity_enlaces (
+  workspace TEXT NOT NULL,
+  job_id TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
   approved_by TEXT NOT NULL,
   approved_at TEXT NOT NULL,
   PRIMARY KEY (workspace, job_id, entity_id)
@@ -220,6 +230,13 @@ class SQLiteReviewStore:
         # omitidas: antes solo iba al log y al acuse del sellado, y un plan
         # `applied` no decia que le faltaba una arista que el operador aprobo.
         ("sealed_plans", "projections_omitted_json", "TEXT"),
+        # RC2-05 (#301). LO QUE EL SELLADO VIO YA EN EL GRAFO (entidad,
+        # origen, enlace aprobado) y LOS INSUMOS con los que se sello
+        # (decisiones aprobadas, altas y enlaces). Lo primero lo pinta la
+        # pantalla de entidades nuevas y sostiene la accion de enlazar; lo
+        # segundo dice si, tras un APPLY, hay algo NUEVO que preparar.
+        ("sealed_plans", "existing_entities_json", "TEXT"),
+        ("sealed_plans", "insumos_json", "TEXT"),
     )
 
     def _migrar(self, connection: sqlite3.Connection) -> None:
@@ -556,6 +573,88 @@ class SQLiteReviewStore:
             ).fetchall()
         return [dict(f) for f in filas]
 
+    # -- ENLACE CON UNA ENTIDAD QUE YA EXISTE: la TERCERA decision ------------
+    #
+    # RC2-05 (#301). Al sellar se lee el grafo, y una entidad que esta ingesta
+    # iba a dar de alta puede estar YA en el conocimiento porque la creo OTRA
+    # corrida. Aprobar aqui el alta no es consentir que las relaciones de esta
+    # ingesta se cuelguen de ese nodo ajeno: eso se aprueba aparte, por su id,
+    # con el mismo patron que el alta (misma autoridad, misma cadena de
+    # auditoria, invalida el plan sellado de la corrida). No hay «enlazar
+    # todas» y no hay camino que lo revoque.
+
+    def approve_entity_link(
+        self,
+        *,
+        workspace: str,
+        job_id: str,
+        entity_id: str,
+        approved_by: str,
+        approved_at: str,
+    ) -> dict[str, Any]:
+        """Aprueba enlazar con UNA entidad existente, por su id. Idempotente."""
+        if not approved_by:
+            raise ValueError("una aprobacion sin revisor no es una aprobacion")
+        with self.transaction() as connection:
+            self.verify_audit_chain(connection, workspace)
+            existente = connection.execute(
+                """SELECT * FROM entity_enlaces
+                   WHERE workspace=? AND job_id=? AND entity_id=?""",
+                (workspace, job_id, entity_id),
+            ).fetchone()
+            if existente is not None:
+                return {"nuevo": False, "planes_invalidados": 0,
+                        "enlace": dict(existente)}
+            connection.execute(
+                """INSERT INTO entity_enlaces
+                   (workspace, job_id, entity_id, approved_by, approved_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (workspace, job_id, entity_id, approved_by, approved_at),
+            )
+            cursor = connection.execute(
+                """UPDATE sealed_plans SET state=?
+                   WHERE workspace=? AND job_id=? AND state=?""",
+                (self.ESTADO_SUPERSEDIDO, workspace, job_id, self.ESTADO_SELLADO),
+            )
+            invalidados = cursor.rowcount or 0
+            self._audit(connection, workspace, {
+                "event": "ENTITY_LINK_APPROVED",
+                "job_id": job_id,
+                "entity_id": entity_id,
+                "approved_by": approved_by,
+                "approved_at": approved_at,
+                "planes_invalidados": invalidados,
+            })
+        return {"nuevo": True, "planes_invalidados": invalidados,
+                "enlace": {"workspace": workspace, "job_id": job_id,
+                           "entity_id": entity_id, "approved_by": approved_by,
+                           "approved_at": approved_at}}
+
+    def entity_enlaces_aprobados(self, *, workspace: str, job_id: str) -> list[dict[str, Any]]:
+        """Los enlaces con entidad existente APROBADOS de una corrida."""
+        with self.connection() as connection:
+            filas = connection.execute(
+                """SELECT * FROM entity_enlaces
+                   WHERE workspace=? AND job_id=? ORDER BY entity_id""",
+                (workspace, job_id),
+            ).fetchall()
+        return [dict(f) for f in filas]
+
+    def plan_hashes(self, *, workspace: str, job_id: str) -> list[str]:
+        """Los `plan_hash` de TODOS los planes de una corrida, en cualquier estado.
+
+        Es como el sellado reconoce un nodo que escribio esta misma corrida: el
+        writer estampa `written_by_plan_hash` en todo lo que crea, y un hash que
+        esta en esta lista solo puede ser de un plan de esta corrida.
+        """
+        with self.connection() as connection:
+            filas = connection.execute(
+                """SELECT plan_hash FROM sealed_plans
+                   WHERE workspace=? AND job_id=? ORDER BY revision""",
+                (workspace, job_id),
+            ).fetchall()
+        return [str(f["plan_hash"]) for f in filas if f["plan_hash"]]
+
     def seal_plan(
         self,
         *,
@@ -572,6 +671,9 @@ class SQLiteReviewStore:
         expected_alta_ids: list | None = None,
         altas_omitidas_json: str | None = None,
         projections_omitted_json: str | None = None,
+        existing_entities_json: str | None = None,
+        insumos_json: str | None = None,
+        expected_link_ids: list | None = None,
     ) -> dict:
         """Sella un plan en la MISMA transacción que comprueba las decisiones.
 
@@ -613,6 +715,23 @@ class SQLiteReviewStore:
                     raise SealConflict(
                         "las altas de entidad cambiaron entre la lectura y el sellado"
                     )
+            # RC2-05 (#301). LA MISMA GUARDA PARA LOS ENLACES con entidad
+            # existente: aprobar uno mientras se componia el plan no puede
+            # dejar un plan `sealed` que no lo tiene en cuenta.
+            if expected_link_ids is not None:
+                enlazadas = sorted({
+                    str(fila["entity_id"])
+                    for fila in connection.execute(
+                        """SELECT entity_id FROM entity_enlaces
+                           WHERE workspace=? AND job_id=?""",
+                        (workspace, job_id),
+                    )
+                })
+                if enlazadas != sorted(set(str(x) for x in expected_link_ids)):
+                    raise SealConflict(
+                        "los enlaces con entidades existentes cambiaron entre la "
+                        "lectura y el sellado"
+                    )
             # Un sellado nuevo invalida el anterior de esa corrida ANTES de
             # insertar: el índice único parcial no admite dos vigentes, así que
             # sin esto el segundo sellado fallaría con un error de base en vez
@@ -632,23 +751,37 @@ class SQLiteReviewStore:
                    (plan_id, workspace, job_id, revision, state, plan_json,
                     plan_hash, decision_ids_json, proposal_ids_json, sealed_at,
                     provenance_json, altas_omitidas_json,
-                    projections_omitted_json)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    projections_omitted_json, existing_entities_json,
+                    insumos_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     plan_id, workspace, job_id, revision, self.ESTADO_SELLADO,
                     plan_json, plan_hash, canonical(sorted(set(decision_ids))),
                     canonical(sorted(set(proposal_ids))), sealed_at,
                     provenance_json, altas_omitidas_json,
-                    projections_omitted_json,
+                    projections_omitted_json, existing_entities_json,
+                    insumos_json,
                 ),
             )
-            self._audit(connection, workspace, {
+            evento = {
                 "event": "REVIEW_PLAN_SEALED",
                 "plan_id": plan_id,
                 "job_id": job_id,
                 "revision": revision,
                 "plan_hash": plan_hash,
-            })
+            }
+            # RC2-05 (#301). Lo que el sellado vio ya en el grafo, en el MISMO
+            # evento y solo cuando lo hay: los eventos de siempre no cambian
+            # ni un byte. `pending_link` son las entidades de otro origen con
+            # las que nadie ha aprobado enlazar: lo que este plan deja fuera.
+            existentes = self._existentes_de(existing_entities_json)
+            if existentes:
+                evento["existing_entities"] = sorted(
+                    str(e.get("entity_id")) for e in existentes)
+                evento["pending_link"] = sorted(
+                    str(e.get("entity_id")) for e in existentes
+                    if e.get("origin") != "THIS_RUN" and not e.get("linked"))
+            self._audit(connection, workspace, evento)
         return self.sealed_plan(workspace=workspace, job_id=job_id)
 
     def sealed_plan(self, *, workspace: str, job_id: str):
@@ -792,6 +925,11 @@ class SQLiteReviewStore:
                 if omitidas:
                     evento["projections_omitted"] = len(omitidas)
                     evento["projections_omitted_codes"] = sorted(set(omitidas))
+                # RC2-05 (#301). Y las ALTAS aprobadas que el plan no traia,
+                # por id y codigo: «aplicado» dice que entro y que no.
+                altas = self._altas_omitidas_de(row)
+                if altas:
+                    evento["altas_omitted"] = altas
             self._audit(connection, row["workspace"], evento)
 
     @staticmethod
@@ -815,6 +953,32 @@ class SQLiteReviewStore:
             str(e["code"]) for e in entradas if isinstance(e, dict) and e.get("code")
             and e["code"] != "PROJECTION_NEGATED_FACT"
         ] if isinstance(entradas, list) else []
+
+    @staticmethod
+    def _altas_omitidas_de(row) -> list:
+        """`["<entity_id>:<code>", ...]` de las altas aprobadas que el plan no trae."""
+        try:
+            crudo = row["altas_omitidas_json"]
+        except (KeyError, IndexError):
+            return []
+        try:
+            entradas = json.loads(crudo) if crudo else []
+        except (TypeError, ValueError):
+            return []
+        return sorted(
+            f"{e.get('entity_id')}:{e.get('code')}" for e in entradas
+            if isinstance(e, dict) and e.get("entity_id") and e.get("code")
+        ) if isinstance(entradas, list) else []
+
+    @staticmethod
+    def _existentes_de(crudo) -> list:
+        """Las entidades que el sellado vio ya en el grafo, o `[]` si no consta."""
+        try:
+            entradas = json.loads(crudo) if crudo else []
+        except (TypeError, ValueError):
+            return []
+        return [e for e in entradas if isinstance(e, dict) and e.get("entity_id")] \
+            if isinstance(entradas, list) else []
 
     def _audit(self, connection: sqlite3.Connection, workspace: str, event: dict) -> None:
         """Una entrada en la MISMA cadena de auditoría encadenada que ya existe.

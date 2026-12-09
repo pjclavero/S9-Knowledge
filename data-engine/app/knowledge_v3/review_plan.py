@@ -129,6 +129,9 @@ __all__ = [
     "ExcludedProposal",
     "OmittedProjection",
     "OmittedAlta",
+    "ORIGIN_ELSEWHERE",
+    "ORIGIN_THIS_RUN",
+    "observation_request",
     "plan_context_from_run",
     "provenance_from_context",
     "seal_review_plan",
@@ -271,6 +274,18 @@ PROJECTION_CODES = {
         "el hecho es negativo: el grafo no aprende una relacion que el texto "
         "niega"
     ),
+    # RC2-05 (#301). Al SELLAR se lee el grafo (`observed_entities`) y uno de
+    # los extremos YA esta en el conocimiento, pero no lo creo esta ingesta y
+    # nadie ha aprobado EN ESTA INGESTA enlazar con el. Aprobar aqui el alta
+    # de una entidad nueva no es consentir que la relacion se cuelgue de un
+    # nodo que creo otra corrida: esa es una decision aparte, con su propia
+    # accion de revision (`enlace_con_entidad_existente`).
+    "PROJECTION_EXISTING_NOT_CONFIRMED": (
+        "alguno de los extremos ya esta en el conocimiento (no lo creo esta "
+        "ingesta) y nadie ha aprobado en esta ingesta enlazar con esa entidad "
+        "existente: la afirmacion entra; su arista no se proyecta hasta que se "
+        "apruebe ese enlace"
+    ),
 }
 
 
@@ -290,7 +305,20 @@ ALTA_CODES = {
         "el alta no declara tipo de entidad, y el tipo no se inventa: quien "
         "aprueba tiene que declararlo"
     ),
+    # RC2-05 (#301). Al sellar se vio que la entidad YA esta en el
+    # conocimiento y no la creo esta ingesta: no se crea otra vez (el writer
+    # abortaria el plan entero). Enlazar con ella exige aprobarlo aparte.
+    "ALTA_ALREADY_IN_GRAPH": (
+        "la entidad ya esta en el conocimiento y no la creo esta ingesta: no "
+        "se crea otra vez, y enlazar con ella exige aprobarlo aparte"
+    ),
 }
+
+#: RC2-05 (#301). De donde viene una entidad que el sellado VIO en el grafo.
+#: `THIS_RUN`: la escribio un plan de esta misma corrida (un APPLY anterior);
+#: `ELSEWHERE`: otra corrida u otro origen (incluido un nodo sin procedencia).
+ORIGIN_THIS_RUN = "THIS_RUN"
+ORIGIN_ELSEWHERE = "ELSEWHERE"
 
 
 class OmittedAlta:
@@ -405,6 +433,7 @@ class SealedPlanBuild:
     __slots__ = (
         "plan_doc", "included_proposal_ids", "excluded", "decision_ids",
         "projections_omitted", "altas_included", "altas_omitted",
+        "existing_entities", "observed",
     )
 
     def __init__(
@@ -416,7 +445,18 @@ class SealedPlanBuild:
         projections_omitted: tuple = (),
         altas_included: tuple = (),
         altas_omitted: tuple = (),
+        existing_entities: tuple = (),
+        observed: bool = False,
     ):
+        #: RC2-05 (#301). Las entidades que el sellado VIO en el grafo y que
+        #: la corrida no observo al ingerir: `{entity_id, origin, linked,
+        #: version}`. Es lo que la pantalla necesita para decir «ya esta en el
+        #: conocimiento» y ofrecer el enlace con la existente.
+        self.existing_entities = existing_entities
+        #: `True` si el sellado leyo el grafo. `False` = sellado sin
+        #: observacion (llamada directa del motor, sin visor): AUSENCIA, no
+        #: «no habia nada».
+        self.observed = observed
         self.plan_doc = plan_doc
         self.included_proposal_ids = included_proposal_ids
         self.excluded = excluded
@@ -702,6 +742,7 @@ def _proyeccion(
     decision: Mapping[str, Any],
     documento: Mapping[str, Any],
     altas_del_plan: frozenset[str] = frozenset(),
+    bloqueos: Optional[Mapping[str, str]] = None,
 ) -> tuple[Optional[dict[str, Any]], Optional[str]]:
     """La arista de un hecho aprobado, o el CODIGO por el que no la hay.
 
@@ -729,6 +770,12 @@ def _proyeccion(
         return None, "PROJECTION_NEGATED_FACT"
     sujeto = documento["subject_entity_id"]
     objeto = documento["object_entity_id"]
+    # RC2-05 (#301). Lo que el SELLADO vio en el grafo y que impide anclar un
+    # extremo: un nodo de otro origen sin enlace aprobado aqui. Se dice con su
+    # codigo propio.
+    for extremo in (sujeto, objeto):
+        if bloqueos and extremo in bloqueos:
+            return None, bloqueos[extremo]
     sujeto_nuevo = sujeto in altas_del_plan
     objeto_nuevo = objeto in altas_del_plan
     ancla_sujeto = None if sujeto_nuevo else _ancla(contexto, sujeto)
@@ -875,6 +922,7 @@ def _altas_aprobadas(
     contexto: Mapping[str, Any],
     approved_entities: Sequence[Mapping[str, Any]],
     decisiones: Sequence[Mapping[str, Any]],
+    en_grafo: Optional[Mapping[str, Mapping[str, Any]]] = None,
 ) -> tuple[list[dict[str, Any]], list[str], list[OmittedAlta]]:
     """Los `CREATE_ENTITY` de las altas APROBADAS. Ni uno mas.
 
@@ -926,6 +974,16 @@ def _altas_aprobadas(
         if decision is None:
             omitidas.append(OmittedAlta(entity_id, "ALTA_NOT_REFERENCED"))
             continue
+        existente = (en_grafo or {}).get(entity_id)
+        if existente is not None:
+            # RC2-05 (#301). EL SELLADO LA VIO EN EL GRAFO: un `CREATE_ENTITY`
+            # abortaria el apply entero (`EXEC_TARGET_ALREADY_EXISTS`). No se
+            # emite. Si la creo esta misma ingesta (un APPLY anterior) o
+            # alguien aprobo aqui enlazar con ella, no falta nada: las
+            # aristas se anclan en el nodo que hay. Si no, se DICE.
+            if not existente.get("consentida"):
+                omitidas.append(OmittedAlta(entity_id, "ALTA_ALREADY_IN_GRAPH"))
+            continue
         tipo = str(alta.get("entity_type") or declarada.get("entity_type") or "")
         if not tipo:
             omitidas.append(OmittedAlta(entity_id, "ALTA_WITHOUT_TYPE"))
@@ -958,6 +1016,144 @@ def _altas_aprobadas(
     return ops, incluidas, omitidas
 
 
+def _con_contexto(approved: Sequence[Mapping[str, Any]], job_id: str):
+    """Las propuestas, en el MISMO orden que el sellado, con su bloque de corrida."""
+    for propuesta in sorted(approved, key=lambda p: str(p.get("proposal_id") or "")):
+        bloque = (propuesta.get("plan_context_by_run") or {}).get(job_id)
+        if isinstance(bloque, Mapping) and bloque.get("snapshot_id"):
+            yield propuesta, bloque
+
+
+def observation_request(
+    approved: Sequence[Mapping[str, Any]],
+    job_id: str,
+    approved_entities: Sequence[Mapping[str, Any]] = (),
+) -> Optional[dict[str, Any]]:
+    """QUE tiene que leer quien sella del grafo, y en que ambito. Nada mas.
+
+    RC2-05 (#301). El sellado necesita saber, antes de decidir entre
+    `CREATE_ENTITY` y anclar en lo que ya hay, si las ALTAS APROBADAS y los
+    EXTREMOS de las relaciones ya estan en el grafo. Esta funcion no lee nada
+    (el modulo sigue siendo puro): devuelve la pregunta --los `entity_id`, el
+    workspace y la partida del contexto de la corrida, con la MISMA regla que
+    `seal_review_plan` usa para elegir el contexto-- y el visor la contesta
+    con UNA lectura de solo lectura.
+
+    `None` cuando ninguna propuesta trae contexto de esta corrida: entonces no
+    hay plan que sellar y no hay nada que preguntar.
+    """
+    contexto = None
+    ids: set[str] = set()
+    for propuesta, bloque in _con_contexto(approved, job_id):
+        if contexto is None:
+            contexto = bloque
+        for extremo in _resuelto(propuesta):
+            if extremo:
+                ids.add(extremo)
+    if contexto is None:
+        return None
+    for alta in approved_entities:
+        entity_id = _identidad(alta.get("entity_id"))
+        if entity_id:
+            ids.add(entity_id)
+    return {
+        "workspace": str(contexto.get("workspace") or ""),
+        "partida_id": contexto.get("partida_id"),
+        "entity_ids": sorted(ids),
+    }
+
+
+def _hash_observado(valor: Any) -> Optional[dict[str, str]]:
+    """El `state_hash` de un nodo en la forma del contrato, o `None`.
+
+    El writer lo persiste como hexadecimal pelado; el plan lo exige como
+    `{algorithm, value}`. Un nodo sin hash (sembrado por fuera del producto)
+    sale `None`, y `_proyeccion` lo dice como falta de ancla: no se inventa.
+    """
+    if isinstance(valor, str) and valor:
+        return {"algorithm": "sha256", "value": valor}
+    if isinstance(valor, Mapping) and valor.get("value"):
+        return {"algorithm": str(valor.get("algorithm") or "sha256"),
+                "value": str(valor["value"])}
+    return None
+
+
+def _observacion_al_sellar(
+    contexto: Mapping[str, Any],
+    observacion: Mapping[str, Mapping[str, Any]],
+    propias: frozenset,
+    enlazadas: frozenset,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]], dict[str, str], tuple]:
+    """Lo que el grafo dice AL SELLAR, traducido a anclas, bloqueos y altas.
+
+    RC2-05 (#301). Devuelve `(contexto_efectivo, en_grafo, bloqueos,
+    existentes)`:
+
+    * Lo que la corrida OBSERVO al ingerir (ancla `observed`, no pendiente) NO
+      se toca: su `expected_version`/`expected_hash` siguen siendo los de la
+      ingesta, igual que en `main`. Si el nodo cambio entre la ingesta y el
+      APPLY, el writer lo detecta (`EXEC_VERSION_MISMATCH`/`EXEC_HASH_MISMATCH`)
+      y el plan no se aplica: un hecho extraido contra la version 7 no se
+      aplica contra la 9 sin que nadie lo revise. Refrescarlas seria un cambio
+      de contrato que nadie ha aprobado.
+    * Lo que la corrida NO observo y el sellado SI ve (un alta que ya existe,
+      o un extremo nuevo para la corrida) se clasifica por su ORIGEN:
+        - `THIS_RUN` --lo escribio un plan de esta misma corrida, por su
+          `written_by_plan_hash`--: se ancla en el nodo; es el caso «tras
+          aplicar, anadir relaciones nuevas sobre lo que creo esta ingesta»;
+        - `ELSEWHERE` con enlace APROBADO en esta corrida: se ancla igual;
+        - `ELSEWHERE` sin enlace aprobado: NO se ancla
+          (`PROJECTION_EXISTING_NOT_CONFIRMED`). DECISION CONSERVADORA,
+          declarada en docs/92: aprobar aqui el alta de una entidad nueva no
+          es consentir que la relacion se cuelgue de un nodo que creo otra
+          corrida.
+    * Las anclas que la corrida dejo sin observar o pendientes NO se tocan: su
+      codigo lo sigue diciendo `_proyeccion`, igual que antes.
+
+    `en_grafo` es lo que `_altas_aprobadas` necesita para no emitir un
+    `CREATE_ENTITY` de algo que ya existe; `existentes`, lo que la pantalla
+    necesita para decirlo y ofrecer el enlace.
+    """
+    crudas = contexto.get(ANCHORS_KEY)
+    anclas = {
+        str(k): dict(v) for k, v in (crudas.items() if isinstance(crudas, Mapping) else ())
+        if isinstance(v, Mapping)
+    }
+    bloqueos: dict[str, str] = {}
+    en_grafo: dict[str, dict[str, Any]] = {}
+    existentes: list[dict[str, Any]] = []
+    # SOLO se anclan en lo leido al sellar las entidades que la corrida NO
+    # tenia ancladas: las que creo esta misma corrida (N1) y las que el
+    # operador enlazo expresamente. Un ancla de la ingesta conserva su version.
+    for entity_id in sorted(observacion):
+        if entity_id in anclas and not anclas[entity_id].get("pending_creation"):
+            continue
+        vista = observacion[entity_id]
+        escrito_por = str(vista.get("written_by_plan_hash") or "")
+        origen = ORIGIN_THIS_RUN if escrito_por and escrito_por in propias else ORIGIN_ELSEWHERE
+        enlazada = entity_id in enlazadas
+        consentida = origen == ORIGIN_THIS_RUN or enlazada
+        en_grafo[entity_id] = {"origen": origen, "consentida": consentida}
+        existentes.append({
+            "entity_id": entity_id,
+            "origin": origen,
+            "linked": enlazada,
+            "version": vista.get("version"),
+        })
+        if consentida:
+            anclas[entity_id] = {
+                "version": vista.get("version"),
+                "state_hash": _hash_observado(vista.get("state_hash")),
+                "pending_creation": False,
+                "observed": True,
+            }
+        else:
+            bloqueos[entity_id] = "PROJECTION_EXISTING_NOT_CONFIRMED"
+    efectivo = dict(contexto)
+    efectivo[ANCHORS_KEY] = anclas
+    return efectivo, en_grafo, bloqueos, tuple(existentes)
+
+
 def seal_review_plan(
     *,
     workspace: str,
@@ -967,6 +1163,9 @@ def seal_review_plan(
     decision_ids: Mapping[str, str],
     now: str,
     approved_entities: Sequence[Mapping[str, Any]] = (),
+    observed_entities: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    own_plan_hashes: Iterable[str] = (),
+    linked_entities: Iterable[str] = (),
 ) -> SealedPlanBuild:
     """Sella el plan de UNA corrida desde sus propuestas APROBADAS.
 
@@ -991,6 +1190,19 @@ def seal_review_plan(
     `now` se INYECTA. Este modulo no lee el reloj: si lo leyera, sellar dos
     veces el mismo conjunto daria dos planes distintos y nada seria
     comparable.
+
+    RC2-05 (#301). `observed_entities` es lo que quien sella LEYO del grafo
+    para las entidades de `observation_request` (`{entity_id: {version,
+    state_hash, written_by_plan_hash}}`, solo las visibles en el ambito del
+    plan). `own_plan_hashes` son los `plan_hash` de los planes de ESTA
+    corrida y `linked_entities` los enlaces con entidad existente que una
+    persona aprobo en esta corrida. Con observacion: un alta que ya existe no
+    produce `CREATE_ENTITY`, y la arista se ancla en el nodo cuando lo creo
+    esta corrida o hay enlace aprobado (ver `_observacion_al_sellar`). `None`
+    --el valor por omision-- es «no se observo», y el plan sale exactamente
+    como antes de este corte. El `snapshot_id` NO cambia: entra en la
+    `idempotency_key` de cada operacion, y moverlo haria que el resellado de
+    una corrida ya aplicada volviera a crear lo que ya creo.
 
     Levanta `ReviewPlanError` cuando no hay nada aplicable. No devuelve un plan
     vacio: un plan con cero operaciones es un plan que el writer admitiria y
@@ -1091,8 +1303,21 @@ def seal_review_plan(
     # LAS ALTAS DE ENTIDAD APROBADAS, y SOLO esas. Se emiten al final, cuando
     # ya se sabe que afirmaciones entran: un alta cuya entidad no menciona
     # ninguna afirmacion del plan crearia un nodo suelto.
+    # RC2-05 (#301). LO QUE EL SELLADO VIO EN EL GRAFO, si lo miro.
+    observado = observed_entities is not None
+    if observado:
+        contexto_proyeccion, en_grafo, bloqueos, existentes = _observacion_al_sellar(
+            contexto,
+            {str(k): v for k, v in (observed_entities or {}).items()
+             if isinstance(v, Mapping)},
+            frozenset(str(h) for h in own_plan_hashes if h),
+            frozenset(str(e) for e in linked_entities if e),
+        )
+    else:
+        contexto_proyeccion, en_grafo, bloqueos, existentes = contexto, None, None, ()
+
     altas_ops, altas_incluidas, altas_omitidas = _altas_aprobadas(
-        contexto, approved_entities, decisiones,
+        contexto, approved_entities, decisiones, en_grafo,
     )
     operaciones.extend(altas_ops)
 
@@ -1106,7 +1331,7 @@ def seal_review_plan(
     ancladas_en_plan = False
     for identificador, afirmacion, decision, documento in pendientes:
         proyeccion, motivo = _proyeccion(
-            contexto, afirmacion, decision, documento, en_plan
+            contexto_proyeccion, afirmacion, decision, documento, en_plan, bloqueos
         )
         if proyeccion is not None:
             operaciones.append(proyeccion)
@@ -1199,4 +1424,6 @@ def seal_review_plan(
         projections_omitted=tuple(omitidas),
         altas_included=tuple(altas_incluidas),
         altas_omitted=tuple(altas_omitidas),
+        existing_entities=existentes,
+        observed=observado,
     )

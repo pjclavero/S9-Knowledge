@@ -67,6 +67,11 @@ log = logging.getLogger("panel.apply")
 #: se quede muda.
 ALTAS_KEY = "entity_altas"
 
+#: RC2-05 (#301). El origen «lo creo esta misma ingesta» tal como lo escribe el
+#: motor (`review_plan.ORIGIN_THIS_RUN`). Constante local por la misma razon
+#: que `ALTAS_KEY`, y con el mismo control: el arnes compara las dos.
+ORIGEN_ESTA_INGESTA = "THIS_RUN"
+
 #: MOTIVOS por los que un alta APROBADA no llega al plan, traducidos para una
 #: persona. Las claves son los codigos del motor (`review_plan.ALTA_CODES`);
 #: el texto es del visor, porque los codigos del motor no son para un
@@ -90,6 +95,16 @@ MOTIVOS_DE_ALTA_OMITIDA = {
         "No consta de que clase de cosa se trata, y eso no se supone. Vuelve "
         "a darle el visto bueno indicando el tipo."
     ),
+    # RC2-05 (#301). Al preparar se comprobo el conocimiento y la entidad YA
+    # esta y no la creo esta ingesta (no siempre consta quien: un nodo sin
+    # procedencia tambien cae aqui): no se crea otra vez. La accion que lo
+    # resuelve existe y esta en la misma pantalla.
+    "ALTA_ALREADY_IN_GRAPH": (
+        "Ya esta en el conocimiento y no la anadio esta ingesta, asi que no se "
+        "crea otra vez. Si es la misma entidad, pulsa abajo «Usar la entidad "
+        "que ya existe» y vuelve a preparar lo aprobado; sus relaciones se anadiran "
+        "sobre ella."
+    ),
 }
 
 
@@ -111,7 +126,20 @@ MOTIVOS_DE_PROYECCION_OMITIDA = {
         "alguno de sus extremos no existe todavia en el conocimiento"
     ),
     "PROJECTION_NEGATED_FACT": "el hecho esta negado en el texto",
+    # RC2-05 (#301).
+    "PROJECTION_EXISTING_NOT_CONFIRMED": (
+        "uno de sus extremos ya esta en el conocimiento (no lo anadio esta "
+        "ingesta) y no has aprobado usar esa entidad existente; puedes "
+        "hacerlo en la pantalla de entidades nuevas"
+    ),
 }
+
+#: RC2-05 (#301). Las omisiones que se resuelven con la accion de ENLACE con
+#: una entidad existente, y solo con ella. Si todo lo que falta es esto, el
+#: acuse lo dice con su propia frase y manda a esa accion.
+CODIGOS_DE_ENLACE_PENDIENTE = frozenset({
+    "PROJECTION_EXISTING_NOT_CONFIRMED", "ALTA_ALREADY_IN_GRAPH",
+})
 
 
 def motivo_de_proyeccion_omitida(codigo: str) -> str:
@@ -205,6 +233,31 @@ def _proyecciones_omitidas_de(fila) -> tuple:
             "objeto": str(entrada.get("object") or ""),
         })
     return tuple(salida)
+
+
+#: RC2-05 (#301). Nota del apply cuando alguna alta APROBADA no estaba en el
+#: plan aplicado. Hermana de `APPLY_RELATIONS_NOT_PROJECTED`.
+NOTA_ALTAS_NO_CREADAS = "APPLY_ALTAS_NOT_CREATED"
+
+
+def _altas_omitidas_de_fila(fila) -> tuple:
+    """`({entity_id, code}, ...)` de las altas aprobadas que el plan no trae.
+
+    `()` si no consta (fila anterior al corte de altas, o columna a NULL).
+    """
+    try:
+        crudo = fila["altas_omitidas_json"]
+    except (KeyError, IndexError, TypeError):
+        return ()
+    try:
+        entradas = json.loads(crudo) if crudo else []
+    except (TypeError, ValueError):  # pragma: no cover - fila corrupta
+        return ()
+    return tuple(
+        {"entity_id": str(e["entity_id"]), "code": str(e.get("code") or "")}
+        for e in (entradas if isinstance(entradas, list) else ())
+        if isinstance(e, dict) and e.get("entity_id")
+    )
 
 
 def notas_con_omisiones(notas: list, sin_proyectar: tuple) -> list:
@@ -445,6 +498,21 @@ CODIGOS = (
     #: El alta no trae tipo y quien aprueba tampoco lo declaro. El tipo no se
     #: inventa: sin el, el plan no puede crear la entidad.
     "ALTA_SIN_TIPO",
+    #: RC2-05 (#301). Al preparar hay que COMPROBAR el conocimiento que ya
+    #: existe (que altas estan ya, con que version) y el grafo no contesto:
+    #: no se sella. Fallo cerrado: sin esa lectura el plan podria intentar
+    #: crear lo que ya esta y abortar entero al aplicar.
+    "SEAL_GRAPH_UNAVAILABLE",
+    #: El enlace con una entidad existente: sin decir cual, o una que el
+    #: ultimo plan preparado no vio en el conocimiento (o que no esta al
+    #: alcance de quien aprueba). Un solo codigo para los dos ultimos, por la
+    #: misma razon que `ALTA_DESCONOCIDA`: no hacer de oraculo.
+    "ENLACE_NO_SELECCIONADO",
+    "ENLACE_DESCONOCIDO",
+    #: Un alta choca con una entidad que preparar de nuevo NO veria (fuera del
+    #: ambito del plan): repetir daria el mismo aborto. Ver `CAUSA_QUE_BLOQUEA`.
+    "APPLY_REJECTED_YA_EXISTE_FUERA_DE_ALCANCE",
+    "PLAN_SUPERSEDED_YA_EXISTE_FUERA_DE_ALCANCE",
 )
 
 
@@ -462,16 +530,25 @@ RECHAZOS_CON_CAUSA = {
 #: Rechazos que dicen «lo que iba a crear ya existe»: el apply fallido deja una
 #: nota propia para que el plan `superseded` lo diga. Hay TRES causas, con
 #: remedios distintos, y se distinguen por la OPERACION que choco:
-#:   * un ALTA de entidad (`CREATE_ENTITY`)  -> el reintento aborta igual
-#:     mientras no cambie ninguna decision: la pantalla no ofrece preparar;
+#:   * un ALTA de entidad (`CREATE_ENTITY`) -> la entidad entro en el
+#:     conocimiento DESPUES de preparar (otra ingesta, u otro APPLY a la vez).
+#:     RC2-05 (#301): preparar de nuevo YA NO repite el choque, porque el
+#:     sellado lee el grafo y no vuelve a crearla; la pantalla lo ofrece;
 #:   * una AFIRMACION repetida (`CREATE_ASSERTION`) -> el revisor puede
 #:     rechazar esa propuesta y volver a preparar: SI se ofrece;
 #:   * una relacion apoyada en un alta que no se ejecuto aqui
-#:     (`EXEC_ANCHOR_NOT_CREATED_HERE`) -> igual que la anterior.
+#:     (`EXEC_ANCHOR_NOT_CREATED_HERE`), que solo puede venir de un plan
+#:     sellado ANTES de este corte -> preparar de nuevo lo resuelve.
 CONFLICTOS_DE_ENTIDAD = ("EXEC_TARGET_ALREADY_EXISTS", "EXEC_ANCHOR_NOT_CREATED_HERE")
 NOTA_CONFLICTO_DE_ENTIDAD = "APPLY_ENTITY_CONFLICT"
 NOTA_CONFLICTO_DE_AFIRMACION = "APPLY_ASSERTION_CONFLICT"
 NOTA_CONFLICTO_DE_ANCLA = "APPLY_ANCHOR_CONFLICT"
+#: RC2-05 (#301). El alta choco con una entidad que el SELLADO NO VERIA: existe
+#: con ese `entity_id` en el workspace, pero fuera del ambito del plan (otra
+#: partida). Preparar de nuevo produciria el mismo `CREATE_ENTITY` y el mismo
+#: aborto: un bucle. Se distingue de `NOTA_CONFLICTO_DE_ENTIDAD` mirando, tras
+#: el aborto, si el sellado la veria (`ReviewApplyService._visible_al_preparar`).
+NOTA_CONFLICTO_DE_ENTIDAD_NO_VISIBLE = "APPLY_ENTITY_CONFLICT_NOT_VISIBLE"
 #: P4. «Ya existe con otra visibilidad»: el writer lo marca en el DETALLE del
 #: rechazo (`otra_visibilidad`), no en el texto.
 NOTA_CONFLICTO_DE_VISIBILIDAD = "APPLY_VISIBILITY_CONFLICT"
@@ -479,6 +556,8 @@ NOTA_CONFLICTO_DE_VISIBILIDAD = "APPLY_VISIBILITY_CONFLICT"
 PREFIJO_PROPUESTA_EN_CONFLICTO = "APPLY_CONFLICT_PROPOSAL:"
 #: nota -> (codigo del acuse de rechazo, codigo del plan superseded)
 CONFLICTOS_POR_NOTA = {
+    NOTA_CONFLICTO_DE_ENTIDAD_NO_VISIBLE: (
+        "APPLY_REJECTED_YA_EXISTE_FUERA_DE_ALCANCE", "PLAN_SUPERSEDED_YA_EXISTE_FUERA_DE_ALCANCE"),
     NOTA_CONFLICTO_DE_ENTIDAD: ("APPLY_REJECTED_YA_EXISTE", "PLAN_SUPERSEDED_YA_EXISTE"),
     NOTA_CONFLICTO_DE_AFIRMACION: (
         "APPLY_REJECTED_AFIRMACION_YA_EXISTE", "PLAN_SUPERSEDED_AFIRMACION_YA_EXISTE"),
@@ -489,8 +568,13 @@ CONFLICTOS_POR_NOTA = {
 }
 #: Las causas de superseded que SON un conflicto de lo que ya existe.
 CAUSAS_DE_CONFLICTO = frozenset(v[1] for v in CONFLICTOS_POR_NOTA.values())
-#: Solo el alta bloquea el boton de preparar (el remedio es cambiar una decision).
-CAUSA_QUE_BLOQUEA = "PLAN_SUPERSEDED_YA_EXISTE"
+#: RC2-05 (#301). Bloquea «preparar» un alta que choca con una entidad que el
+#: sellado NO ve. Preparar de nuevo repetiria el aborto; el remedio es de quien
+#: revisa (rechazar las propuestas que nombran esa entidad), y el bloqueo se
+#: levanta en cuanto cambia una decision del plan. Un alta que choca con algo
+#: que el sellado SI ve no bloquea: preparar de nuevo la ve y no la vuelve a
+#: crear, que es justo el remedio.
+CAUSA_QUE_BLOQUEA = "PLAN_SUPERSEDED_YA_EXISTE_FUERA_DE_ALCANCE"
 #: P4. Tambien bloquea «ya existe con otra visibilidad»: volver a preparar lo
 #: mismo aborta igual (nada cambia la visibilidad de lo escrito), asi que
 #: ofrecerlo seria un bucle. Lo levanta lo mismo: cambiar una decision.
@@ -526,8 +610,50 @@ def clasificar_conflicto(rejections, documento) -> Optional[dict]:
         else:
             continue
         return {"nota": nota, "operador": CONFLICTOS_POR_NOTA[nota][0],
-                "decision_id": decision}
+                "decision_id": decision, "target_id": detalle.get("target_id")}
     return None
+
+
+def insumos_del_sellado(decision_ids: dict, altas: list, enlaces) -> dict:
+    """Lo APROBADO con lo que se sella un plan: decisiones, altas y enlaces.
+
+    RC2-05 (#301). Se guarda con el plan para poder decir, despues de un
+    APPLY, si hay algo aprobado que aquel plan no tenia en cuenta. Las
+    decisiones son TODAS las aprobadas de la corrida, tambien las que el plan
+    excluyo: si no, una propuesta aprobada que no se puede aplicar pareceria
+    «nueva» para siempre.
+    """
+    return {
+        "decisiones": sorted({str(d) for d in decision_ids.values() if d}),
+        "altas": sorted({str(a) for a in altas if a}),
+        "enlaces": sorted({str(e) for e in enlaces if e}),
+    }
+
+
+def _hay_novedades(fila, *, decisiones: set, altas: set, enlaces: set) -> bool:
+    """¿Hay algo aprobado AHORA que no estaba entre los insumos del plan?
+
+    Una fila anterior a este corte (sin `insumos_json`) NO dice nada: no se
+    ofrece preparar de nuevo sobre una suposicion. Es el comportamiento de
+    antes para esas filas.
+    """
+    try:
+        crudo = fila["insumos_json"]
+    except (KeyError, IndexError, TypeError):
+        return False
+    if not crudo:
+        return False
+    try:
+        insumos = json.loads(crudo)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(insumos, dict):
+        return False
+    return bool(
+        {str(d) for d in decisiones if d} - set(insumos.get("decisiones") or ())
+        or {str(a) for a in altas if a} - set(insumos.get("altas") or ())
+        or {str(e) for e in enlaces if e} - set(insumos.get("enlaces") or ())
+    )
 
 
 def decisiones_cambiaron(fila, decision_ids_actuales: dict) -> bool:
@@ -699,6 +825,7 @@ class EstadoDelPlan:
         "estado", "aprobadas", "pendientes", "en_el_plan", "excluidas",
         "afirmaciones_escritas", "habilitado", "avisos", "apply_id",
         "causa_superseded", "relaciones_no_proyectadas", "conflicto",
+        "ampliable", "pendientes_de_enlace",
     )
 
     def __init__(
@@ -716,7 +843,18 @@ class EstadoDelPlan:
         causa_superseded: Optional[str] = None,
         relaciones_no_proyectadas: tuple = (),
         conflicto: Optional[dict] = None,
+        ampliable: bool = False,
+        pendientes_de_enlace: int = 0,
     ):
+        #: RC2-05 (#301). Tras un APPLY, hay decisiones, altas o enlaces
+        #: APROBADOS que el plan aplicado no tenia en cuenta: se puede preparar
+        #: de nuevo para anadir lo nuevo (lo ya anadido sale sin cambios). Sin
+        #: esto, desde la misma ingesta no habia forma de anadir una relacion
+        #: nueva sobre lo que ella misma creo (N1).
+        self.ampliable = ampliable
+        #: Entidades que el ultimo plan vio ya en el conocimiento, puestas por
+        #: otra ingesta, con las que nadie ha aprobado enlazar todavia.
+        self.pendientes_de_enlace = pendientes_de_enlace
         #: N8. CUAL relacion provoco el conflicto (`sujeto`, `predicado`,
         #: `objeto`), si el plan lo permite identificar; `None` si no consta.
         self.conflicto = conflicto
@@ -746,14 +884,21 @@ class EstadoDelPlan:
         """¿Se puede ofrecer el botón de sellar? Sin aprobadas, NO.
 
         Requisito 8: sin plan aprobado no se habilita ni se finge la acción.
+
+        RC2-05 (#301). Un plan APLICADO vuelve a ofrecerlo solo si hay algo
+        aprobado que aquel plan no tenia en cuenta (`ampliable`): es la forma
+        de anadir, desde la misma ingesta, relaciones nuevas sobre lo que ya
+        creo. Sin novedades no se ofrece: preparar lo mismo no anadiria nada.
         """
+        if self.estado == "applied":
+            return self.ampliable and self.aprobadas > 0
         if self.causa_superseded == CAUSA_QUE_BLOQUEA_VISIBILIDAD:
             # P4: la visibilidad de lo ya escrito no cambia reintentando.
             return False
         if self.causa_superseded == CAUSA_QUE_BLOQUEA:
-            # Un ALTA que ya existe: volver a preparar lo mismo repite el
-            # aborto (RC2-05 N4). El bloqueo lo levanta `estado()` cuando
-            # cambia una decision (N8); la pantalla dice por que.
+            # Un alta choco con algo que el sellado NO ve: preparar de nuevo
+            # repetiria el aborto (bucle). `estado()` levanta el bloqueo en
+            # cuanto cambia una decision del plan; la pantalla dice el remedio.
             return False
         return self.estado in ("sin_plan", "superseded") and self.aprobadas > 0
 
@@ -785,6 +930,8 @@ class EstadoDelPlan:
             "causa_superseded": self.causa_superseded,
             "relaciones_no_proyectadas": [dict(r) for r in self.relaciones_no_proyectadas],
             "conflicto": dict(self.conflicto) if self.conflicto else None,
+            "ampliable": self.ampliable,
+            "pendientes_de_enlace": self.pendientes_de_enlace,
         }
 
 
@@ -817,6 +964,7 @@ class AltaDeEntidad:
     __slots__ = (
         "entity_id", "nombre", "entity_type", "aliases", "motivos",
         "evidencias", "aprobada", "aprobada_por", "aprobada_en", "omitida",
+        "en_el_conocimiento", "enlace_aprobado",
     )
 
     def __init__(
@@ -832,7 +980,16 @@ class AltaDeEntidad:
         aprobada_por: Optional[str] = None,
         aprobada_en: Optional[str] = None,
         omitida: Optional[str] = None,
+        en_el_conocimiento: Optional[str] = None,
+        enlace_aprobado: bool = False,
     ):
+        #: RC2-05 (#301). Lo que el ULTIMO plan preparado vio en el grafo:
+        #: `"esta_ingesta"` (la creo un APPLY anterior de esta misma ingesta),
+        #: `"otra"` (ya estaba, puesta por otra ingesta u otro origen) o `None`
+        #: (no consta que este: o no estaba, o todavia no se ha preparado).
+        self.en_el_conocimiento = en_el_conocimiento
+        #: Si alguien aprobo en esta ingesta usar la entidad que ya existe.
+        self.enlace_aprobado = enlace_aprobado
         #: Frase del motivo por el que esta alta APROBADA no llego al ultimo
         #: plan preparado, o `None` si llego (o si todavia no hay plan).
         #: `None` NO significa "llego": significa que no consta omision, y la
@@ -860,6 +1017,8 @@ class AltaDeEntidad:
             "aprobada_por": self.aprobada_por,
             "aprobada_en": self.aprobada_en,
             "omitida": self.omitida,
+            "en_el_conocimiento": self.en_el_conocimiento,
+            "enlace_aprobado": self.enlace_aprobado,
         }
 
 
@@ -878,6 +1037,7 @@ def _motor():
         if raiz.is_dir() and str(raiz) not in sys.path:
             sys.path.insert(0, str(raiz))
     from knowledge_v3 import review_plan as review_plan_mod  # noqa: PLC0415
+    from knowledge_v3.writer import cypher as cypher_mod  # noqa: PLC0415
     from knowledge_v3.writer.apply import ProvenanceBundle, apply_v3  # noqa: PLC0415
     from knowledge_v3.writer.effects import verify_effects  # noqa: PLC0415
     from knowledge_v3.writer.gate import OperatorRequest  # noqa: PLC0415
@@ -885,6 +1045,7 @@ def _motor():
 
     return _Motor(
         review_plan=review_plan_mod,
+        cypher=cypher_mod,
         apply_v3=apply_v3,
         ProvenanceBundle=ProvenanceBundle,
         verify_effects=verify_effects,
@@ -892,6 +1053,62 @@ def _motor():
         GraphWriter=GraphWriter,
         MODE_APPLY=MODE_APPLY,
     )
+
+
+#: Modo de acceso de la sesion con la que el SELLADO lee el grafo. Es el valor
+#: de `neo4j.READ_ACCESS`: en una transaccion de lectura el servidor rechaza
+#: cualquier escritura, de modo que esta lectura no puede escribir aunque la
+#: consulta lo intentara.
+ACCESO_LECTURA = "READ"
+
+
+def _driver_de_lectura():
+    """El driver con el que el SELLADO observa el grafo (RC2-05, #301).
+
+    Mismo camino de conexion que el APPLY (`_driver_factory`: la conexion que
+    este despliegue declara para el visor), pero quien lo usa SOLO abre
+    sesiones de LECTURA (`ACCESO_LECTURA`). El visor tiene hoy una unica
+    identidad de Neo4j (deuda RC2-02-V, `deploy/README.md`); lo que impide la
+    escritura en esta lectura es el modo de acceso de la sesion, que el
+    servidor hace cumplir, no la cuenta. Se declara asi y no se presume mas.
+
+    Es una funcion de modulo, y no un metodo, para que las pruebas que no
+    traen grafo puedan poner un doble en su sitio (`grafo_doble.instalar`),
+    igual que ya se hace con la observacion del worker.
+    """
+    from app.config import get_settings  # noqa: PLC0415
+    import neo4j  # noqa: PLC0415
+
+    ajustes = get_settings()
+    limite = _limite_de_lectura()
+    return neo4j.GraphDatabase.driver(
+        ajustes.S9K_NEO4J_URI,
+        auth=(ajustes.S9K_NEO4J_USER, ajustes.neo4j_password),
+        # Ni la conexion ni la espera por una conexion libre pueden colgar el
+        # sellado mas que la propia consulta.
+        connection_timeout=limite,
+        connection_acquisition_timeout=limite,
+    )
+
+
+def _limite_de_lectura() -> float:
+    """Segundos que puede durar la lectura del sellado (#301).
+
+    Es el limite de consulta que el visor YA declara para leer el grafo
+    (`S9K_VIEWER_QUERY_TIMEOUT_SECONDS`, 10 s por defecto): no se inventa un
+    segundo ajuste para la misma clase de lectura.
+    """
+    from app.config import get_settings  # noqa: PLC0415
+
+    return float(get_settings().S9K_VIEWER_QUERY_TIMEOUT_SECONDS)
+
+
+def _consulta_con_limite(texto: str, segundos: float):
+    """La consulta con limite de TRANSACCION: si vence, el servidor la corta y
+    el driver levanta, y el sellado falla cerrado (`SEAL_GRAPH_UNAVAILABLE`)."""
+    from neo4j import Query  # noqa: PLC0415
+
+    return Query(texto, timeout=segundos)
 
 
 class _Motor:
@@ -904,7 +1121,7 @@ class _Motor:
     """
 
     __slots__ = (
-        "review_plan", "apply_v3", "ProvenanceBundle", "verify_effects",
+        "review_plan", "cypher", "apply_v3", "ProvenanceBundle", "verify_effects",
         "OperatorRequest", "GraphWriter", "MODE_APPLY",
     )
 
@@ -1056,10 +1273,18 @@ class ReviewApplyService:
                 workspace=workspace, job_id=job_id)
         }
         omitidas = self._omitidas_del_ultimo_plan(workspace, job_id)
+        # RC2-05 (#301). Lo que el ultimo plan VIO ya en el conocimiento y los
+        # enlaces con entidad existente aprobados en esta ingesta.
+        vistas = {
+            str(e["entity_id"]): e for e in self._existentes_del_ultimo_plan(
+                workspace, job_id)
+        }
+        enlaces = self._enlaces_aprobados(workspace, job_id)
         salida = []
         for entity_id in sorted(declaradas):
             cuerpo = declaradas[entity_id]
             fila = aprobadas.get(entity_id)
+            vista = vistas.get(entity_id)
             salida.append(AltaDeEntidad(
                 entity_id=entity_id,
                 nombre=cuerpo.get("name") or None,
@@ -1073,8 +1298,138 @@ class ReviewApplyService:
                 aprobada_por=(fila or {}).get("approved_by"),
                 aprobada_en=(fila or {}).get("approved_at"),
                 omitida=omitidas.get(entity_id),
+                en_el_conocimiento=(
+                    None if vista is None
+                    else "esta_ingesta" if vista.get("origin") == ORIGEN_ESTA_INGESTA
+                    else "otra"
+                ),
+                enlace_aprobado=entity_id in enlaces,
             ))
         return tuple(salida), declarado
+
+    def _existentes_del_ultimo_plan(self, workspace: str, job_id: str) -> list:
+        """Lo que el ULTIMO plan preparado vio ya en el grafo. `[]` si no consta.
+
+        Se lee de la fila del plan, como las omisiones, y no se vuelve a mirar
+        el grafo al pintar: la pantalla dice lo que el sellado vio, que es lo
+        que decidio el plan. Un almacen anterior a este corte no tiene la
+        columna: AUSENCIA DE CONSTANCIA, no «no habia ninguna».
+        """
+        try:
+            fila = self.store.last_plan(workspace=workspace, job_id=job_id)
+        except Exception:  # noqa: BLE001 - la pantalla no se cae por esto
+            return []
+        if not fila:
+            return []
+        try:
+            crudo = fila["existing_entities_json"]
+        except (KeyError, IndexError):  # pragma: no cover - almacen antiguo
+            return []
+        try:
+            entradas = json.loads(crudo) if crudo else []
+        except (TypeError, ValueError):  # pragma: no cover - fila corrupta
+            return []
+        return [e for e in entradas if isinstance(e, dict) and e.get("entity_id")] \
+            if isinstance(entradas, list) else []
+
+    def _enlaces_aprobados(self, workspace: str, job_id: str) -> set:
+        return {
+            str(f["entity_id"]) for f in self.store.entity_enlaces_aprobados(
+                workspace=workspace, job_id=job_id)
+        }
+
+    def existentes(self, *, workspace: str, job_id: str, scope=None) -> tuple:
+        """Las entidades que esta ingesta nombra y que YA estan en el conocimiento.
+
+        RC2-05 (#301). Salen de lo que el ULTIMO plan preparado vio al leer el
+        grafo, y solo las que nombra alguna propuesta de esta ingesta que
+        quien mira PUEDE ver (mismo `VisibilityScope` que la cola y las
+        altas): la lista no revela entidades de propuestas ocultas. Cada una
+        dice de donde viene (`esta_ingesta` / `otra`), si ya se aprobo usarla
+        y si se puede aprobar ahora (`enlazable`: de otro origen y sin
+        aprobar). Esa ultima es la condicion EXACTA que `aprobar_enlace`
+        comprueba en el servidor.
+        """
+        from app.authz.scope import UNRESTRICTED  # noqa: PLC0415
+
+        try:
+            todas = load_proposals(self.review.proposals_dir)
+        except ReviewError as exc:
+            raise ApplyError("REVIEW_STORE_UNAVAILABLE", str(exc)) from exc
+        permitido = (scope or UNRESTRICTED).partida_only()
+        nombres: dict = {}
+        for propuesta in todas:
+            if not (
+                propuesta.get("workspace") == workspace
+                and job_id in (propuesta.get("package_runs") or ())
+                and permitido.allows(propuesta)
+            ):
+                continue
+            bloque = (propuesta.get("plan_context_by_run") or {}).get(job_id) or {}
+            declaradas = bloque.get(ALTAS_KEY) if isinstance(bloque.get(ALTAS_KEY), dict) else {}
+            for entity_id, cuerpo in declaradas.items():
+                if isinstance(cuerpo, dict):
+                    nombres.setdefault(str(entity_id), _nombre_de_extremo(entity_id, declaradas))
+            resolucion = propuesta.get("resolution") or {}
+            cuerpo = propuesta.get("proposal") or {}
+            for campo in ("subject", "object"):
+                entity_id = str(resolucion.get(campo) or cuerpo.get(campo) or "")
+                if entity_id:
+                    nombres.setdefault(entity_id, _nombre_de_extremo(entity_id, declaradas))
+        enlaces = self._enlaces_aprobados(workspace, job_id)
+        salida = []
+        for vista in self._existentes_del_ultimo_plan(workspace, job_id):
+            entity_id = str(vista["entity_id"])
+            if entity_id not in nombres:
+                continue
+            otra = vista.get("origin") != ORIGEN_ESTA_INGESTA
+            salida.append({
+                "entity_id": entity_id,
+                "nombre": nombres[entity_id],
+                "origen": "otra" if otra else "esta_ingesta",
+                "enlace_aprobado": entity_id in enlaces,
+                "enlazable": otra and entity_id not in enlaces,
+            })
+        return tuple(sorted(salida, key=lambda e: e["entity_id"]))
+
+    def aprobar_enlace(
+        self, *, workspace: str, job_id: str, entity_id: str, quien: str, scope=None,
+    ) -> dict:
+        """Aprueba usar UNA entidad que ya existe, por su id (RC2-05, #301).
+
+        LA DECISION DE CONSENTIMIENTO, explicita y aparte. Aprobar en esta
+        ingesta el alta de una entidad nueva NO autoriza a colgar sus
+        relaciones de un nodo que creo OTRA ingesta: eso se aprueba aqui, una
+        entidad cada vez.
+
+        LO QUE SE COMPRUEBA EN EL SERVIDOR: que se dijo cual
+        (`ENLACE_NO_SELECCIONADO`) y que es una de las que `existentes`
+        ofrece como enlazables a ESTE llamante (`ENLACE_DESCONOCIDO`): vista
+        en el conocimiento por el ultimo plan preparado, de otro origen, y
+        nombrada por una propuesta de esta ingesta que esta persona puede
+        ver. Un id inventado, de otra ingesta o de otro ambito sale con el
+        mismo codigo: la accion no dice si algo existe fuera de su alcance.
+        """
+        entity_id = (entity_id or "").strip()
+        if not entity_id:
+            raise ApplyError("ENLACE_NO_SELECCIONADO")
+        candidatas = self.existentes(workspace=workspace, job_id=job_id, scope=scope)
+        elegida = next(
+            (e for e in candidatas if e["entity_id"] == entity_id
+             and e["origen"] == "otra"),
+            None,
+        )
+        if elegida is None:
+            raise ApplyError("ENLACE_DESCONOCIDO")
+        try:
+            hecho = self.store.approve_entity_link(
+                workspace=workspace, job_id=job_id, entity_id=entity_id,
+                approved_by=quien, approved_at=_ahora(),
+            )
+        except AuditChainBroken as exc:
+            raise ApplyError("AUDIT_CHAIN_BROKEN", str(exc)) from exc
+        return {"nuevo": bool(hecho.get("nuevo")),
+                "planes_invalidados": int(hecho.get("planes_invalidados") or 0)}
 
     def _omitidas_del_ultimo_plan(self, workspace: str, job_id: str) -> dict:
         """`entity_id -> frase` de lo que el ULTIMO plan de la corrida dejo fuera.
@@ -1155,7 +1510,7 @@ class ReviewApplyService:
         return {"nuevo": bool(hecho.get("nuevo")),
                 "planes_invalidados": int(hecho.get("planes_invalidados") or 0)}
 
-    def estado(self, *, workspace: str, job_id: str) -> EstadoDelPlan:
+    def estado(self, *, workspace: str, job_id: str, scope=None) -> EstadoDelPlan:
         """El estado de la corrida, para pintar la pantalla. Nunca sella nada."""
         habilitado = self._habilitado(workspace)
         try:
@@ -1265,7 +1620,32 @@ class ReviewApplyService:
                         break
         bruto = ultimo["apply_id"] if estado in ("applied", "partial") else None
         identidad = bruto if es_apply_id(bruto) else None
+        # RC2-05 (#301). ¿Hay algo APROBADO que el plan aplicado no tenia en
+        # cuenta? Solo cuenta lo NUEVO (una decision, un alta o un enlace que
+        # no estaba entre los insumos del sellado): rechazar despues algo ya
+        # aplicado no se deshace preparando de nuevo y no se ofrece como si.
+        enlaces = self._enlaces_aprobados(workspace, job_id)
+        ampliable = estado == self.store.ESTADO_APLICADO and _hay_novedades(
+            ultimo,
+            decisiones=set(decision_ids.values()),
+            altas={str(f["entity_id"]) for f in self.store.entity_altas_aprobadas(
+                workspace=workspace, job_id=job_id)},
+            enlaces=enlaces,
+        )
+        # ACOTADO POR AMBITO, con la MISMA lista que la pantalla de entidades
+        # nuevas (`existentes`): el recuento no puede contar entidades que esa
+        # pantalla no le ensena a quien mira.
+        try:
+            pendientes_de_enlace = sum(
+                1 for e in self.existentes(workspace=workspace, job_id=job_id, scope=scope)
+                if e["enlazable"]
+            )
+        except Exception:  # noqa: BLE001 - un recuento no tumba la pantalla
+            log.warning("no se pudo contar las entidades pendientes de enlace")
+            pendientes_de_enlace = 0
         return EstadoDelPlan(
+            ampliable=ampliable,
+            pendientes_de_enlace=pendientes_de_enlace,
             apply_id=identidad,
             estado=estado,
             aprobadas=len(aprobadas),
@@ -1303,16 +1683,40 @@ class ReviewApplyService:
         No se ejecuta ni un paso del pipeline. Lo único que entra es lo que ya
         está guardado.
         """
-        review_plan_mod = _motor().review_plan
+        motor = _motor()
+        review_plan_mod = motor.review_plan
         aprobadas, decision_ids, _, esperadas = self._aprobadas(workspace, job_id)
         if not aprobadas:
             raise ApplyError("NO_APPROVED_PROPOSALS")
+        # RC2-05 (#301). EL BUCLE, CERRADO TAMBIEN EN EL SERVIDOR. Si el ultimo
+        # intento choco con una entidad que el sellado no ve y ninguna decision
+        # del plan ha cambiado, preparar de nuevo daria el mismo plan y el mismo
+        # aborto: no se sella. No basta con no pintar el boton.
+        anterior = self.store.last_plan(workspace=workspace, job_id=job_id)
+        if (
+            anterior
+            and anterior["state"] == self.store.ESTADO_SUPERSEDIDO
+            and causa_de_superseded(anterior) == CAUSA_QUE_BLOQUEA
+            and not decisiones_cambiaron(anterior, decision_ids)
+        ):
+            raise ApplyError(CAUSA_QUE_BLOQUEA)
         ahora = _ahora()
         altas_aprobadas = [
             {"entity_id": fila["entity_id"], "entity_type": fila["entity_type"]}
             for fila in self.store.entity_altas_aprobadas(
                 workspace=workspace, job_id=job_id)
         ]
+        # RC2-05 (#301). LA TERCERA DECISION (enlaces con entidad existente) y
+        # los planes de ESTA corrida, por los que se reconoce lo que ella misma
+        # ya escribio en el grafo.
+        enlaces = sorted(self._enlaces_aprobados(workspace, job_id))
+        propios = self.store.plan_hashes(workspace=workspace, job_id=job_id)
+        # UNA LECTURA DEL GRAFO POR SELLADO, de solo lectura y acotada al
+        # ambito del plan. Si no contesta, NO se sella (`SEAL_GRAPH_UNAVAILABLE`).
+        observadas = self._observar(
+            motor,
+            review_plan_mod.observation_request(aprobadas, job_id, altas_aprobadas),
+        )
         try:
             construido = review_plan_mod.seal_review_plan(
                 workspace=workspace,
@@ -1326,6 +1730,9 @@ class ReviewApplyService:
                 # aprobo, en la misma base que sostiene las decisiones de
                 # propuesta. El sobre solo declara candidatas.
                 approved_entities=altas_aprobadas,
+                observed_entities=observadas,
+                own_plan_hashes=propios,
+                linked_entities=enlaces,
             )
         except review_plan_mod.ReviewPlanError as exc:
             raise ApplyError("NO_APPLICABLE_PROPOSALS", str(exc)) from exc
@@ -1387,6 +1794,16 @@ class ReviewApplyService:
                                separators=(",", ":"))
                     if omisiones else None
                 ),
+                # RC2-05 (#301). Lo que el sellado vio ya en el grafo y los
+                # insumos aprobados con los que se sello, JUNTO al plan.
+                existing_entities_json=json.dumps(
+                    [dict(e) for e in construido.existing_entities],
+                    ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                insumos_json=json.dumps(
+                    insumos_del_sellado(
+                        decision_ids, [a["entity_id"] for a in altas_aprobadas], enlaces),
+                    ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                expected_link_ids=enlaces,
             )
         except SealConflict as exc:
             raise ApplyError("SEAL_CONFLICT", str(exc)) from exc
@@ -1435,7 +1852,88 @@ class ReviewApplyService:
             "excluidas": tuple(e.to_dict() for e in construido.excluded),
             "sin_proyeccion": tuple(omisiones),
             "revision": fila["revision"] if fila else None,
+            # RC2-05 (#301). Lo que ya estaba en el conocimiento, con su origen.
+            "existentes": tuple(dict(e) for e in construido.existing_entities),
         }
+
+    def _observar(self, motor, peticion) -> dict:
+        """UNA lectura del grafo por sellado. De solo lectura. Fallo cerrado.
+
+        RC2-05 (#301). Devuelve `{entity_id: {version, state_hash,
+        written_by_plan_hash}}` de las entidades de `peticion` que estan en el
+        grafo Y son visibles en el ambito del plan (workspace y partida). Lo
+        que esta fuera de ese ambito no se devuelve: para el sellado es «no
+        visible», nunca «existe».
+
+        EL AMBITO SE COMPRUEBA DOS VECES. La consulta lo filtra en Cypher
+        (`cypher.read_entities_for_seal`) y aqui se vuelve a mirar en cada fila
+        (`workspace` y `partida_id`): una consulta que perdiera su predicado no
+        haria de este sellado un oraculo de otro ambito.
+
+        SI EL GRAFO NO CONTESTA, NO SE SELLA. `SEAL_GRAPH_UNAVAILABLE`: sin
+        saber que existe ya, el plan podria intentar crear lo que esta y
+        abortar entero al aplicar, o dar por nuevo lo que no lo es. Degradar a
+        «no hay nada» seria exactamente la ruta de repuesto silenciosa que el
+        Corte 5 cerro en la ingesta.
+        """
+        if not peticion or not peticion.get("entity_ids"):
+            return {}
+        ids = {str(i) for i in peticion["entity_ids"]}
+        workspace = str(peticion.get("workspace") or "")
+        partida = peticion.get("partida_id")
+        consulta = motor.cypher.read_entities_for_seal(sorted(ids), workspace, partida)
+        try:
+            driver = _driver_de_lectura()
+        except Exception as exc:  # noqa: BLE001 - se traduce, no se propaga
+            raise ApplyError("SEAL_GRAPH_UNAVAILABLE", "abrir: " + type(exc).__name__) from exc
+        try:
+            # CON LIMITE DE TIEMPO: un grafo que acepta la conexion y no
+            # contesta no puede dejar colgado el sellado. Si vence, es el mismo
+            # fallo cerrado que un grafo caido.
+            limitada = _consulta_con_limite(consulta.cypher, _limite_de_lectura())
+            with driver.session(default_access_mode=ACCESO_LECTURA) as sesion:
+                filas = [dict(f) for f in sesion.run(limitada, consulta.params)]
+        except Exception as exc:  # noqa: BLE001
+            raise ApplyError("SEAL_GRAPH_UNAVAILABLE", "leer: " + type(exc).__name__) from exc
+        finally:
+            try:
+                driver.close()
+            except Exception:  # noqa: BLE001 - cerrar no tapa el desenlace
+                log.warning("no se pudo cerrar la conexion de lectura del sellado")
+        permitidas = {None, partida}
+        salida: dict = {}
+        for fila in filas:
+            entity_id = str(fila.get("entity_id") or "")
+            if entity_id not in ids:
+                continue
+            if fila.get("workspace") != workspace or fila.get("partida_id") not in permitidas:
+                continue
+            salida[entity_id] = {
+                "version": fila.get("version"),
+                "state_hash": fila.get("state_hash"),
+                "written_by_plan_hash": fila.get("written_by_plan_hash"),
+            }
+        return salida
+
+    def _visible_al_preparar(self, motor, workspace: str, partida_id, entity_id) -> bool:
+        """¿Veria el SELLADO esta entidad? La misma lectura, el mismo ambito.
+
+        RC2-05 (#301). Tras un aborto por «ya existe» de un `CREATE_ENTITY`,
+        decide si «vuelve a preparar» es cierto: solo lo es si preparar de nuevo
+        la veria. Si no la veria (esta fuera del ambito del plan) o el grafo no
+        contesta, se responde `False`: no se promete un remedio que no se ha
+        podido comprobar, y la pantalla da el que si funciona.
+        """
+        if not entity_id:
+            return False
+        try:
+            vistas = self._observar(motor, {
+                "workspace": workspace, "partida_id": partida_id,
+                "entity_ids": [str(entity_id)],
+            })
+        except ApplyError:
+            return False
+        return str(entity_id) in vistas
 
     def _propuesta_de_decision(self, workspace: str, job_id: str, decision_id) -> Optional[str]:
         """El `proposal_id` de la propuesta aprobada cuya decision DEL MOTOR es `decision_id`.
@@ -1646,15 +2144,33 @@ class ReviewApplyService:
         # lo que el plan declaraba pero el plan dejaba fuera una arista
         # aprobada NO es «aplicado entero»: se dice, con su codigo.
         sin_proyectar = _proyecciones_omitidas_de(tomado["plan"])
+        # RC2-05 (#301). Y las ALTAS aprobadas que el plan no trae (p. ej.
+        # porque la entidad ya estaba, puesta por otra ingesta): «aplicado»
+        # no puede callarlas.
+        altas_fuera = _altas_omitidas_de_fila(tomado["plan"])
         conflicto = None
         if aplicado:
             notas = notas_con_omisiones(notas, sin_proyectar)
+            if altas_fuera and NOTA_ALTAS_NO_CREADAS not in notas:
+                notas.append(NOTA_ALTAS_NO_CREADAS)
         else:
             # RC2-05 (N4/N8): lo que iba a crear YA existe. La nota dice QUE
             # choco (alta, afirmacion o relacion apoyada en un alta anterior) y
             # CUAL propuesta, para que el plan `superseded` lo diga.
             conflicto = clasificar_conflicto(
                 getattr(resultado, "rejections", None), documento)
+            if (
+                conflicto is not None
+                and conflicto["nota"] == NOTA_CONFLICTO_DE_ENTIDAD
+                and not self._visible_al_preparar(
+                    motor, workspace, documento.get("partida_id"), conflicto.get("target_id"))
+            ):
+                # RC2-05 (#301). Preparar de nuevo NO veria esa entidad (esta
+                # fuera del ambito del plan): «vuelve a preparar» seria un
+                # bucle. Se dice otra causa, con su remedio y con bloqueo.
+                conflicto = {**conflicto, "nota": NOTA_CONFLICTO_DE_ENTIDAD_NO_VISIBLE,
+                             "operador": CONFLICTOS_POR_NOTA[
+                                 NOTA_CONFLICTO_DE_ENTIDAD_NO_VISIBLE][0]}
             if conflicto is not None:
                 notas.append(conflicto["nota"])
                 culpable = self._propuesta_de_decision(
@@ -1706,6 +2222,7 @@ class ReviewApplyService:
             "sin_cambios": noop,
             "notas": notas,
             "relaciones_no_proyectadas": sin_proyectar,
+            "altas_no_creadas": altas_fuera,
         }
 
     def _driver_factory(self):

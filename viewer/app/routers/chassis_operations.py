@@ -446,15 +446,33 @@ ACUSES_DE_EXITO = {
     # «falte aprobarla»: puede estar aprobada y el plan dejarla fuera (su
     # motivo sale en la pantalla de entidades nuevas), asi que se dice lo que
     # se sabe y adonde mirar.
+    #
+    # RC2-05 (#301). La advertencia anterior --«si esa entidad ya entró por
+    # otra ingesta, NO la apruebes aquí: todo lo preparado se rechazaría»--
+    # dejó de ser cierta: al preparar se COMPRUEBA el conocimiento, y una
+    # entidad que ya está no se intenta crear otra vez. Lo que se dice ahora es
+    # lo que de verdad pasa en ese caso y la acción real que lo resuelve.
     "PLAN_SEALED_SIN_PROYECCION_ALTA": (
         "Lo aprobado de esta ingesta ya está preparado, PERO alguna de las "
         "relaciones que aprobaste no se va a añadir: enlaza con una entidad "
         "nueva que todavía no has dado de alta. Míralas en la pantalla de "
-        "entidades nuevas de esta ingesta. OJO: si esa entidad ya entró en el "
-        "conocimiento por otra ingesta anterior, NO la apruebes aquí: darla de "
-        "alta otra vez haría que todo lo preparado se rechace sin añadir nada, "
-        "y no se puede deshacer (es un límite conocido; esa relación no se "
-        "podrá añadir desde esta ingesta). Lo demás sí se añadirá."
+        "entidades nuevas de esta ingesta y, si procede, dales el visto bueno "
+        "y vuelve a preparar. Si al preparar resulta que esa entidad ya está "
+        "en el conocimiento (por ejemplo, porque la añadió otra ingesta), no se creará otra "
+        "vez: esa misma pantalla te ofrecerá «Usar la entidad que ya existe». Lo demás "
+        "sí se añadirá."
+    ),
+    # RC2-05 (#301). TODO lo que falta es por la MISMA causa, y su remedio es
+    # una accion que existe: aprobar el uso de una entidad que ya esta en el
+    # conocimiento (puesta por otra ingesta). Aprobar aqui su alta no basta, y
+    # se dice por que.
+    "PLAN_SEALED_SIN_ENLACE": (
+        "Lo aprobado de esta ingesta ya está preparado, PERO alguna relación "
+        "no se va a añadir: apunta a una entidad que ya está en el "
+        "conocimiento y que no añadió esta ingesta, y en esta ingesta nadie "
+        "ha aprobado usar esa entidad existente. No se crea otra vez. En la "
+        "pantalla de entidades nuevas pulsa «Usar la entidad que ya existe»; "
+        "después vuelve a preparar lo aprobado. Lo demás sí se añadirá."
     ),
     # EL SELLADO QUE DEJA FUERA UNA ENTIDAD QUE EL OPERADOR APROBO.
     #
@@ -491,6 +509,33 @@ ACUSES_DE_EXITO = {
         "relaciones que aprobaste no se ha añadido porque no estaba en lo "
         "preparado. En esta pantalla se dice cuáles son y por qué."
     ),
+    # RC2-05 (#301). Todas las relaciones entraron, pero alguna entidad nueva
+    # que tenia el visto bueno no se creo (p. ej. ya estaba, puesta por otra
+    # ingesta). No es «aplicado entero».
+    "PLAN_APPLIED_SIN_ALTAS": (
+        "Lo aprobado ya forma parte del conocimiento, PERO alguna de las "
+        "entidades nuevas a las que diste el visto bueno no se ha creado. El "
+        "motivo de cada una está en la pantalla de entidades nuevas de esta "
+        "ingesta."
+    ),
+    # RC2-05 (#301). Faltan LAS DOS cosas: el acuse no puede callar las altas
+    # porque tambien falten relaciones (ni al reves).
+    "PLAN_APPLIED_INCOMPLETO": (
+        "Lo aprobado ya forma parte del conocimiento, PERO alguna de las "
+        "entidades nuevas a las que diste el visto bueno no se ha creado y "
+        "alguna de las relaciones que aprobaste no se ha añadido. En esta "
+        "pantalla se dice qué relaciones y por qué; el motivo de cada entidad, "
+        "en la pantalla de entidades nuevas de esta ingesta."
+    ),
+    # RC2-05 (#301). El enlace con una entidad existente: decision nueva o
+    # repeticion, como las del alta.
+    "ENLACE_APPROVED": (
+        "Has aprobado usar la entidad que ya existe. Vuelve a preparar lo "
+        "aprobado de esta ingesta: sus relaciones se añadirán sobre ella."
+    ),
+    "ENLACE_YA_APROBADO": (
+        "Ya habías aprobado usar esa entidad existente. No ha cambiado nada."
+    ),
     # LAS DOS DEL ALTA. Son dos frases y no una porque describen dos cosas
     # distintas: una decision NUEVA, que invalida lo que hubiera preparado, y
     # una repeticion, que no cambia nada. Decir «aprobada» en los dos casos
@@ -514,7 +559,10 @@ ACUSES_DE_AVISO = frozenset({
     "PLAN_SEALED_SIN_PROYECCION_ALTA",
     "PLAN_SEALED_SIN_ALTAS",
     "PLAN_SEALED_INCOMPLETO",
+    "PLAN_SEALED_SIN_ENLACE",
     "PLAN_APPLIED_SIN_PROYECCION",
+    "PLAN_APPLIED_SIN_ALTAS",
+    "PLAN_APPLIED_INCOMPLETO",
 })
 
 
@@ -683,7 +731,8 @@ def _resultado_del_trabajo(job: Optional[dict]) -> Optional[dict]:
             "carencias": []}
 
 
-def _plan_de_la_corrida(resultado: Optional[dict], provider: GraphProvider) -> Optional[dict]:
+def _plan_de_la_corrida(resultado: Optional[dict], provider: GraphProvider,
+                        scope: Optional[VisibilityScope] = None) -> Optional[dict]:
     """El estado de LO APROBADO de esta corrida. Sin conocimiento interno.
 
     Se deriva de la atribución de corrida que el acuse de la ingesta ya
@@ -708,7 +757,7 @@ def _plan_de_la_corrida(resultado: Optional[dict], provider: GraphProvider) -> O
         from app.services.v3_apply import ReviewApplyService  # noqa: PLC0415
 
         estado = ReviewApplyService().estado(
-            workspace=workspace, job_id=str(revision["job_id"])
+            workspace=workspace, job_id=str(revision["job_id"]), scope=scope,
         )
     except Exception as exc:  # noqa: BLE001 - la pantalla no se cae por esto
         panel_errors.registrar("REVIEW_STORE_UNAVAILABLE", exc)
@@ -726,7 +775,8 @@ def _plan_de_la_corrida(resultado: Optional[dict], provider: GraphProvider) -> O
                 # Declarada, no omitida: una clave ausente se vuelve `Undefined`
                 # en Jinja y la rama del signo se apagaria EN SILENCIO.
                 "causa_superseded": None, "causa_superseded_message": None,
-                "conflicto": None, "permiso": None}
+                "conflicto": None, "permiso": None,
+                "ampliable": False, "pendientes_de_enlace": 0}
     vista = estado.to_dict()
     # LA CAUSA DEL `superseded`, TRADUCIDA POR EL CATALOGO CERRADO.
     #
@@ -1107,7 +1157,7 @@ def chassis_operations(
             # es la continuación del mismo recorrido: el acuse de la ingesta ya
             # enlaza a SU revisión, y aquí se dice qué se puede hacer con lo
             # que se aprobó allí.
-            plan=_plan_de_la_corrida(desenlace, provider),
+            plan=_plan_de_la_corrida(desenlace, provider, scope),
             # LAS ALTAS DE ENTIDAD PENDIENTES. Solo el RECUENTO y el enlace:
             # la evidencia vive en su propia pantalla, que es donde se decide.
             # Ponerla aqui llenaria la consola de fragmentos de fuente que
@@ -1441,7 +1491,10 @@ def sellar_plan(
     scope: VisibilityScope = Depends(get_visibility_scope),
 ):
     def _ejecutar(workspace: str, job_id: str, quien):
-        from app.services.v3_apply import ReviewApplyService  # noqa: PLC0415
+        from app.services.v3_apply import (  # noqa: PLC0415
+            CODIGOS_DE_ENLACE_PENDIENTE,
+            ReviewApplyService,
+        )
 
         salida = ReviewApplyService().sellar(workspace=workspace, job_id=job_id)
         # EL ACUSE DICE EL DESENLACE ENTERO, no la mitad buena.
@@ -1455,7 +1508,15 @@ def sellar_plan(
         # relacion que no se proyecta.
         faltan_altas = bool(salida.get("altas_omitidas"))
         faltan_aristas = bool(salida.get("sin_proyeccion"))
-        if faltan_altas and faltan_aristas:
+        # RC2-05 (#301). Si TODO lo que falta se resuelve aprobando el uso de
+        # una entidad que ya existe, se dice eso y se manda a esa accion.
+        causas = (
+            {a.get("code") for a in salida.get("altas_omitidas") or ()}
+            | {r.get("code") for r in salida.get("sin_proyeccion") or ()}
+        )
+        if (faltan_altas or faltan_aristas) and causas <= CODIGOS_DE_ENLACE_PENDIENTE:
+            aviso = "PLAN_SEALED_SIN_ENLACE"
+        elif faltan_altas and faltan_aristas:
             aviso = "PLAN_SEALED_INCOMPLETO"
         elif faltan_altas:
             aviso = "PLAN_SEALED_SIN_ALTAS"
@@ -1492,10 +1553,18 @@ def aplicar_plan(
             workspace=workspace, job_id=job_id,
             operator_id=f"panel:{quien}" if quien else "panel:anonimo",
         )
-        aviso = (
-            "PLAN_APPLIED_SIN_PROYECCION"
-            if salida.get("relaciones_no_proyectadas") else "PLAN_APPLIED"
-        )
+        # RC2-05 (#301). Las altas que no se crearon se dicen SIEMPRE: si
+        # faltan relaciones y altas, el acuse dice las dos cosas.
+        faltan_aristas = bool(salida.get("relaciones_no_proyectadas"))
+        faltan_altas = bool(salida.get("altas_no_creadas"))
+        if faltan_aristas and faltan_altas:
+            aviso = "PLAN_APPLIED_INCOMPLETO"
+        elif faltan_altas:
+            aviso = "PLAN_APPLIED_SIN_ALTAS"
+        elif faltan_aristas:
+            aviso = "PLAN_APPLIED_SIN_PROYECCION"
+        else:
+            aviso = "PLAN_APPLIED"
         return {"aviso": aviso, **salida}
 
     return _accion(request, user, CAPACIDAD_APLICACION, trabajo, csrf_token, scope,
@@ -1603,6 +1672,11 @@ def pantalla_de_altas(
         "altas": [],
         "declarado": False,
         "corrida_visible": corrida is not None,
+        # RC2-05 (#301). Las entidades que ya estan en el conocimiento, y si
+        # se pudo saber. AUSENCIA != CERO: `existentes_disponible=False` se
+        # pinta como «no se ha podido consultar», no como «no hay ninguna».
+        "existentes": [],
+        "existentes_disponible": False,
     }
     if corrida is None:
         # NI 404 NI LISTA VACIA. La pantalla abre y DICE que no hay corrida
@@ -1630,6 +1704,17 @@ def pantalla_de_altas(
         )
     contexto["altas"] = [a.to_dict() for a in filas]
     contexto["declarado"] = declarado
+    try:
+        from app.services.v3_apply import ReviewApplyService  # noqa: PLC0415
+
+        contexto["existentes"] = [
+            dict(e) for e in ReviewApplyService().existentes(
+                workspace=workspace, job_id=trabajo.strip(), scope=scope,
+            )
+        ]
+        contexto["existentes_disponible"] = True
+    except Exception as exc:  # noqa: BLE001 - la lista de altas ya esta pintada
+        panel_errors.registrar("REVIEW_STORE_UNAVAILABLE", exc)
     return templates.TemplateResponse(
         request, "chassis/operations_altas.html", _context(request, user, **contexto),
     )
@@ -1663,4 +1748,48 @@ def aprobar_alta(
         return {"aviso": aviso, **hecho}
 
     return _accion(request, user, CAPACIDAD_ALTA, trabajo, csrf_token, scope,
+                   _ejecutar, destino="chassis_operations_altas")
+
+
+# ===========================================================================
+# RC2-05 (#301) · EL ENLACE CON UNA ENTIDAD QUE YA EXISTE: la TERCERA decision
+# ---------------------------------------------------------------------------
+# Al preparar se lee el grafo. Si una entidad que esta ingesta nombra YA esta
+# en el conocimiento porque la puso OTRA ingesta, no se crea otra vez, y sus
+# relaciones tampoco se cuelgan de ese nodo ajeno sin que una persona lo
+# apruebe AQUI: aprobar el alta de una entidad nueva no es consentir eso. Esta
+# es la accion que lo aprueba, una entidad cada vez, por su id, con el mismo
+# esqueleto que las demas (`_accion`: rol, CSRF, corrida acotada por ambito,
+# auditoria y 303 a la pantalla desde la que se actuo).
+# ===========================================================================
+
+CAPACIDAD_ENLACE = next(
+    c for c in capabilities_for_slot(SLOT.key)
+    if c.name == "enlace_con_entidad_existente"
+)
+_RUTA_ENLACE = CAPACIDAD_ENLACE.path[len(SLOT.prefix):]
+
+
+@router.post(_RUTA_ENLACE, name="chassis_operations_enlace")
+def aprobar_enlace(
+    request: Request,
+    trabajo: str = Form(default=""),
+    entidad: str = Form(default=""),
+    csrf_token: str = Form(default=""),
+    user=Depends(slot_guard(SLOT)),
+    scope: VisibilityScope = Depends(get_visibility_scope),
+):
+    def _ejecutar(workspace: str, job_id: str, quien):
+        from app.services.v3_apply import ReviewApplyService  # noqa: PLC0415
+
+        hecho = ReviewApplyService().aprobar_enlace(
+            workspace=workspace, job_id=job_id, entity_id=entidad,
+            # Quien aprueba sale de la SESION, nunca del formulario.
+            quien=f"panel:{quien}" if quien else "panel:anonimo",
+            scope=scope,
+        )
+        aviso = "ENLACE_APPROVED" if hecho["nuevo"] else "ENLACE_YA_APROBADO"
+        return {"aviso": aviso, **hecho}
+
+    return _accion(request, user, CAPACIDAD_ENLACE, trabajo, csrf_token, scope,
                    _ejecutar, destino="chassis_operations_altas")

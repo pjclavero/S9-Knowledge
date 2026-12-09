@@ -13,6 +13,12 @@ no sirve. Salida 0 = todas las mutaciones cazadas con su prefijo.
 
 TECHO: la suite mide el plan sellado y su ejecucion contra un doble transaccional del writer,
 no contra Neo4j (el caso real lo ejecuta el paso de CI de cobertura Neo4j real).
+
+#301 (prefijo `RC2-05B`): el sellado lee el grafo. Los mutantes del motor corren el modulo
+del motor entero; los del visor, la prueba concreta que tiene que ponerse roja (`_v`), porque
+el modulo del visor ingiere varias veces por el panel. Lo que solo enrojece contra Neo4j real
+(ambito evaluado por el servidor, sesion de lectura que no escribe, carrera real, notas y acuse
+del APPLY parcial) NO esta aqui: lo sostienen los casos gateados de la CI.
 """
 from __future__ import annotations
 
@@ -24,6 +30,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 
 PLAN = "data-engine/app/knowledge_v3/review_plan.py"
+CYPHER = "data-engine/app/knowledge_v3/writer/cypher.py"
 EXECUTOR = "data-engine/app/knowledge_v3/writer/executor.py"
 WRITER = "data-engine/app/knowledge_v3/writer/writer.py"
 TEST = "data-engine/app/tests/test_rc2_05_relaciones_primera_ingesta.py"
@@ -32,6 +39,13 @@ VISOR_STORE = "viewer/app/services/v3_review_store.py"
 VISOR_ROUTER = "viewer/app/routers/chassis_operations.py"
 VISOR_FRASES = "viewer/app/panel_errors.py"
 TEST_VISOR = "viewer/tests/test_rc2_05_visor_omisiones.py"
+
+
+def _v(prueba: str) -> str:
+    """UNA prueba del modulo del visor (#301). La suite entera ingiere varias
+    veces por el panel; acotar al caso que tiene que ponerse rojo mantiene el
+    calibrador dentro del tiempo del job sin aflojar la exigencia del prefijo."""
+    return f"{TEST_VISOR}::{prueba}"
 
 
 @dataclass(frozen=True)
@@ -159,13 +173,12 @@ MUTACIONES = [
              VISOR_APPLY, "            if isinstance(notas, list) and nota in notas:",
              "            if False:",
              (TEST_VISOR,), ("RC2-05 N4 SUPERSEDED:",)),
-    Mutacion("N4: la pantalla vuelve a ofrecer preparar de nuevo lo que aborta igual",
-             VISOR_APPLY, "        if self.causa_superseded == CAUSA_QUE_BLOQUEA:",
-             "        if False:",
-             (TEST_VISOR,), ("RC2-05 N8 BLOQUEO:",)),
-    Mutacion("N8: el bloqueo del boton pasa a la afirmacion repetida (que SI se puede reintentar)",
-             VISOR_APPLY, 'CAUSA_QUE_BLOQUEA = "PLAN_SUPERSEDED_YA_EXISTE"',
-             'CAUSA_QUE_BLOQUEA = "PLAN_SUPERSEDED_AFIRMACION_YA_EXISTE"',
+    # #301: el alta que ya existia YA NO bloquea preparar (preparar lee el grafo
+    # y es el remedio). El mutante devuelve el bloqueo a todo `superseded`.
+    Mutacion("#301: tras un alta que ya existia vuelve el bloqueo de preparar",
+             VISOR_APPLY,
+             '        return self.estado in ("sin_plan", "superseded") and self.aprobadas > 0',
+             '        return self.estado in ("sin_plan",) and self.aprobadas > 0',
              (TEST_VISOR,), ("RC2-05 N8 BLOQUEO:",)),
     Mutacion("N8: una afirmacion repetida se trata como cualquier otro rechazo (sin su causa)",
              VISOR_APPLY,
@@ -212,10 +225,10 @@ MUTACIONES = [
              VISOR_ROUTER, '                if codigos == {"PROJECTION_ALTA_NOT_IN_PLAN"}',
              "                if False",
              (TEST_VISOR,), ("RC2-05 ACUSE GENERICO:",)),
-    Mutacion("N2: el acuse vuelve a aconsejar aprobar sin advertir del alta que ya existe",
+    Mutacion("N2/#301: el acuse deja de decir que pasa con un alta que ya existe y su accion",
              VISOR_ROUTER,
-             '"conocimiento por otra ingesta anterior, NO la apruebes aquí: darla de "',
-             '"conocimiento por otra ingesta anterior, apruébala aquí: darla de "',
+             '"vez: esa misma pantalla te ofrecerá «Usar la entidad que ya existe». Lo demás "',
+             '"vez. Lo demás "',
              (TEST_VISOR,), ("RC2-05 ACUSE GENERICO:",)),
     Mutacion("N4: el log deja de decir que operacion choco con lo que ya existia",
              VISOR_APPLY,
@@ -225,6 +238,160 @@ MUTACIONES = [
     Mutacion("la arista deja de ir por detras de su alta",
              PLAN, "    if ancladas_en_plan:", "    if False:",
              (TEST,), ("RC2-05 ORDEN:",)),
+
+    # -------------------------------------------------------------------
+    # #301: el sellado lee el grafo (entidades que ya existen, varias
+    # fuentes, relaciones sobre lo creado, carreras, resultados veraces)
+    # -------------------------------------------------------------------
+    Mutacion("#301: el sellado ignora lo que leyo del grafo (vuelve a crear lo que ya esta)",
+             PLAN, "    observado = observed_entities is not None",
+             "    observado = False",
+             (TEST,), ("RC2-05B ALTA EXISTENTE:",)),
+    Mutacion("#301: un alta que ya existe se vuelve a crear",
+             PLAN, "        if existente is not None:", "        if False:",
+             (TEST,), ("RC2-05B ALTA EXISTENTE:",)),
+    Mutacion("#301: OTRA corrida cuenta como consentimiento para enlazar",
+             PLAN, "        consentida = origen == ORIGIN_THIS_RUN or enlazada",
+             "        consentida = True",
+             (TEST,), ("RC2-05B CONSENTIMIENTO:",)),
+    Mutacion("#301: lo que creo ESTA corrida no se reconoce como suyo (N1)",
+             PLAN,
+             "        origen = ORIGIN_THIS_RUN if escrito_por and escrito_por in propias else ORIGIN_ELSEWHERE",
+             "        origen = ORIGIN_ELSEWHERE",
+             (TEST,), ("RC2-05B N1:",)),
+    Mutacion("#301: lo creado por esta corrida no se ancla en lo leido al sellar",
+             PLAN,
+             "            anclas[entity_id] = {\n"
+             '                "version": vista.get("version"),',
+             "            anclas[entity_id] = {\n"
+             '                "version": 0,',
+             (TEST,), ("RC2-05B VERSION AL SELLAR:",)),
+    Mutacion("#301 (ronda 2): se refresca lo observado al ingerir y se pierde la deriva",
+             PLAN,
+             '        if entity_id in anclas and not anclas[entity_id].get("pending_creation"):\n'
+             "            continue",
+             '        if entity_id in anclas and not anclas[entity_id].get("pending_creation"):\n'
+             '            anclas[entity_id]["version"] = observacion[entity_id].get("version")\n'
+             "            continue",
+             (TEST,), ("RC2-05B DERIVA:",)),
+    Mutacion("#301: los bloqueos de lo leido no se miran al proyectar",
+             PLAN, "        if bloqueos and extremo in bloqueos:", "        if False:",
+             (TEST,), ("RC2-05B CONSENTIMIENTO:",)),
+    Mutacion("#301: la lectura del sellado deja de acotar por ambito (Cypher)",
+             CYPHER, "        f\"WHERE n.entity_id IN $ids AND {_visible_predicate('n', partida_id)} \"",
+             '        "WHERE n.entity_id IN $ids "',
+             (TEST,), ("RC2-05B AMBITO CYPHER:",)),
+    Mutacion("#301: la carrera entre dos APPLY se dice como fallo del grafo (al crear)",
+             EXECUTOR,
+             "    if exc.code == codes.EXEC_DRIVER_FAILURE and _es_restriccion_violada(exc):",
+             "    if False:",
+             (TEST,), ("RC2-05B CARRERA:",)),
+    Mutacion("#301: la carrera entre dos APPLY se dice como fallo del grafo (al confirmar)",
+             EXECUTOR, "                if _es_restriccion_violada(exc):", "                if False:",
+             (TEST,), ("RC2-05B CARRERA:",)),
+    Mutacion("#301: si el grafo no contesta al leer, se sella igual",
+             VISOR_APPLY,
+             '            raise ApplyError("SEAL_GRAPH_UNAVAILABLE", "leer: " + type(exc).__name__) from exc',
+             "            return {}",
+             (_v("test_301_si_el_grafo_no_contesta_no_se_sella_y_se_dice"),), ("RC2-05B GRAFO CAIDO:",)),
+    Mutacion("#301: si no se puede abrir la conexion, se sella igual",
+             VISOR_APPLY,
+             '            raise ApplyError("SEAL_GRAPH_UNAVAILABLE", "abrir: " + type(exc).__name__) from exc',
+             "            return {}",
+             (_v("test_301_si_el_grafo_no_contesta_no_se_sella_y_se_dice"),), ("RC2-05B GRAFO CAIDO:",)),
+    Mutacion("#301: el visor no vuelve a comprobar el ambito de lo leido",
+             VISOR_APPLY,
+             '            if fila.get("workspace") != workspace or fila.get("partida_id") not in permitidas:',
+             "            if False:",
+             (_v("test_301_lo_que_esta_fuera_del_ambito_no_se_revela_al_sellar"),), ("RC2-05B ORACULO:",)),
+    Mutacion("#301: la lectura del sellado se abre en modo escritura",
+             VISOR_APPLY, 'ACCESO_LECTURA = "READ"', 'ACCESO_LECTURA = "WRITE"',
+             (_v("test_301_el_sellado_lee_una_vez_en_modo_lectura_y_con_su_consulta"),), ("RC2-05B SOLO LECTURA:",)),
+    Mutacion("#301: el visor no le pasa al sellado los enlaces aprobados",
+             VISOR_APPLY, "                linked_entities=enlaces,",
+             "                linked_entities=[],",
+             (_v("test_301_un_alta_que_ya_existe_se_dice_y_se_resuelve_con_la_accion_real"),), ("RC2-05B ENLACE:",)),
+    Mutacion("#301: el visor no le pasa al sellado los planes de esta corrida",
+             VISOR_APPLY, "                own_plan_hashes=propios,",
+             "                own_plan_hashes=[],",
+             (_v("test_301_lo_que_creo_esta_misma_ingesta_se_reconoce_al_preparar_de_nuevo"),), ("RC2-05B N1:",)),
+    Mutacion("#301: se aprueba usar una entidad que el sellado no vio",
+             VISOR_APPLY, '        if elegida is None:\n            raise ApplyError("ENLACE_DESCONOCIDO")',
+             '        if False:\n            raise ApplyError("ENLACE_DESCONOCIDO")',
+             (_v("test_301_el_enlace_solo_acepta_lo_que_el_sellado_vio"),), ("RC2-05B ENLACE:",)),
+    Mutacion("#301: aprobar un enlace no invalida lo preparado",
+             VISOR_STORE,
+             "                (workspace, job_id, entity_id, approved_by, approved_at),\n"
+             "            )\n"
+             "            cursor = connection.execute(\n"
+             '                """UPDATE sealed_plans SET state=?\n'
+             '                   WHERE workspace=? AND job_id=? AND state=?""",\n'
+             "                (self.ESTADO_SUPERSEDIDO, workspace, job_id, self.ESTADO_SELLADO),",
+             "                (workspace, job_id, entity_id, approved_by, approved_at),\n"
+             "            )\n"
+             "            cursor = connection.execute(\n"
+             '                """UPDATE sealed_plans SET state=?\n'
+             '                   WHERE workspace=? AND job_id=? AND state=?""",\n'
+             "                (self.ESTADO_SELLADO, workspace, job_id, self.ESTADO_SELLADO),",
+             (_v("test_301_aprobar_un_enlace_invalida_lo_preparado_queda_auditado_y_el_sellado_lo_vigila"),), ("RC2-05B GUARDA ENLACES:",)),
+    Mutacion("#301: el sellado no vigila que los enlaces no cambien mientras se compone",
+             VISOR_STORE, "            if expected_link_ids is not None:", "            if False:",
+             (_v("test_301_aprobar_un_enlace_invalida_lo_preparado_queda_auditado_y_el_sellado_lo_vigila"),), ("RC2-05B GUARDA ENLACES:",)),
+    Mutacion("#301: la auditoria del sellado calla lo que ya existia",
+             VISOR_STORE, '            if existentes:\n                evento["existing_entities"]',
+             '            if False:\n                evento["existing_entities"]',
+             (_v("test_301_la_auditoria_dice_que_ya_existia_y_que_altas_no_entraron"),), ("RC2-05B AUDITORIA:",)),
+    Mutacion("#301: la auditoria del APPLY calla las altas que no entraron",
+             VISOR_STORE, '                    evento["altas_omitted"] = altas',
+             "                    pass",
+             (_v("test_301_la_auditoria_dice_que_ya_existia_y_que_altas_no_entraron"),), ("RC2-05B AUDITORIA:",)),
+    Mutacion("#301: tras aplicar no se ofrece preparar lo nuevo (N1)",
+             VISOR_APPLY, "            return self.ampliable and self.aprobadas > 0",
+             "            return False",
+             (_v("test_301_aplicado_con_una_decision_nueva_vuelve_a_ofrecer_preparar"),), ("RC2-05B AMPLIABLE:",)),
+    Mutacion("#301: lo aprobado despues de aplicar no se detecta como nuevo",
+             VISOR_APPLY,
+             "    return bool(\n        {str(d) for d in decisiones if d} - set(insumos.get(\"decisiones\") or ())",
+             "    return False and bool(\n        {str(d) for d in decisiones if d} - set(insumos.get(\"decisiones\") or ())",
+             (_v("test_301_aplicado_con_una_decision_nueva_vuelve_a_ofrecer_preparar"),), ("RC2-05B AMPLIABLE:",)),
+    Mutacion("#301: el acuse no distingue que lo que falta es aprobar el enlace",
+             VISOR_ROUTER,
+             "        if (faltan_altas or faltan_aristas) and causas <= CODIGOS_DE_ENLACE_PENDIENTE:",
+             "        if False:",
+             (_v("test_301_un_alta_que_ya_existe_se_dice_y_se_resuelve_con_la_accion_real"),), ("RC2-05B ALTA EXISTENTE:",)),
+
+    # #301 (ronda 2): el bucle, el limite de tiempo y el ambito de los enlaces.
+    Mutacion("#301 (ronda 2): la pantalla vuelve a ofrecer preparar lo que choca con algo invisible",
+             VISOR_APPLY, "        if self.causa_superseded == CAUSA_QUE_BLOQUEA:",
+             "        if False:",
+             (_v("test_301_un_alta_que_choca_con_algo_que_preparar_no_ve_bloquea_y_dice_el_remedio"),),
+             ("RC2-05B BUCLE:",)),
+    Mutacion("#301 (ronda 2): el servidor vuelve a sellar lo que choca con algo invisible",
+             VISOR_APPLY, "            and causa_de_superseded(anterior) == CAUSA_QUE_BLOQUEA",
+             "            and False",
+             (_v("test_301_un_alta_que_choca_con_algo_que_preparar_no_ve_bloquea_y_dice_el_remedio"),),
+             ("RC2-05B BUCLE:",)),
+    Mutacion("#301 (ronda 2): tras el aborto se da por visible lo que preparar no veria",
+             VISOR_APPLY, "        return str(entity_id) in vistas", "        return True",
+             (_v("test_301_tras_el_aborto_se_mira_si_preparar_veria_la_entidad"),),
+             ("RC2-05B BUCLE:",)),
+    Mutacion("#301 (ronda 2): la lectura del sellado va sin limite de tiempo",
+             VISOR_APPLY,
+             "            limitada = _consulta_con_limite(consulta.cypher, _limite_de_lectura())",
+             "            limitada = consulta.cypher",
+             (_v("test_301_el_sellado_lee_una_vez_en_modo_lectura_y_con_su_consulta"),),
+             ("RC2-05B LIMITE:",)),
+    Mutacion("#301 (ronda 2): las entidades existentes no se acotan por ambito",
+             VISOR_APPLY, "                and permitido.allows(propuesta)", "                and True",
+             (_v("test_301_las_entidades_existentes_se_acotan_por_ambito"),), ("RC2-05B AMBITO:",)),
+    Mutacion("#301 (ronda 2): el recuento de pendientes de enlace no se acota por ambito",
+             VISOR_APPLY,
+             "                1 for e in self.existentes(workspace=workspace, job_id=job_id, scope=scope)",
+             "                1 for e in self.existentes(workspace=workspace, job_id=job_id, scope=None)",
+             (_v("test_301_las_entidades_existentes_se_acotan_por_ambito"),), ("RC2-05B AMBITO:",)),
+    Mutacion("#301 (ronda 2): se aprueba usar como ajena una entidad de esta ingesta",
+             VISOR_APPLY, '             and e["origen"] == "otra"),', "             and True),",
+             (_v("test_301_solo_se_enlaza_lo_de_otro_origen_y_al_alcance"),), ("RC2-05B ENLACE:",)),
 ]
 
 

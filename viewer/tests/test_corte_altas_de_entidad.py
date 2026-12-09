@@ -1167,9 +1167,15 @@ def test_un_motivo_de_omision_desconocido_se_NOMBRA_y_no_se_descarta():
     assert frase and "no sabe interpretar" in frase, (
         "un motivo desconocido se traduce a nada: %r" % frase
     )
+    from app.services.v3_apply import _motor
+
+    # RC2-05 (#301) anade `ALTA_ALREADY_IN_GRAPH`. Se compara ademas contra la
+    # tabla DEL MOTOR, que es la que dice que codigos pueden llegar.
     assert set(MOTIVOS_DE_ALTA_OMITIDA) == {
         "ALTA_NOT_DECLARED_IN_RUN", "ALTA_NOT_REFERENCED", "ALTA_WITHOUT_TYPE",
-    }, "la tabla del visor y los ALTA_CODES del motor han dejado de coincidir"
+        "ALTA_ALREADY_IN_GRAPH",
+    } == set(_motor().review_plan.ALTA_CODES), (
+        "la tabla del visor y los ALTA_CODES del motor han dejado de coincidir")
 
 
 # ---------------------------------------------------------------------------

@@ -151,6 +151,46 @@ def _sellar(propuestas, altas_aprobadas=(), *, tipos: dict | None = None):
     )
 
 
+def _sellar_obs(propuestas, altas_aprobadas, observado, *, propios=(), enlazadas=()):
+    """Como `_sellar`, pero CON la lectura del grafo que hace el visor (#301).
+
+    `observado` es `{entity_id: {version, state_hash, written_by_plan_hash}}`
+    de lo que el grafo tiene visible; `propios`, los `plan_hash` de esta
+    corrida; `enlazadas`, los enlaces con entidad existente aprobados aqui.
+    """
+    return review_plan.seal_review_plan(
+        workspace=W.WORKSPACE,
+        job_id=JOB,
+        revision=1,
+        approved=list(propuestas),
+        decision_ids={
+            p["proposal_id"]: p["plan_context_by_run"][JOB]["decisions"][p["proposal_id"]][
+                "decision_id"
+            ]
+            for p in propuestas
+        },
+        now=AHORA,
+        approved_entities=[{"entity_id": e} for e in altas_aprobadas],
+        observed_entities=observado,
+        own_plan_hashes=list(propios),
+        linked_entities=list(enlazadas),
+    )
+
+
+def _observado(driver, *ids) -> dict:
+    """Lo que el doble transaccional tiene, en la forma que el visor lee del grafo."""
+    salida = {}
+    for entity_id in ids:
+        nodo = driver.nodes.get(("entity", entity_id))
+        if nodo is not None:
+            salida[entity_id] = {
+                "version": nodo.get("version"),
+                "state_hash": nodo.get("state_hash"),
+                "written_by_plan_hash": nodo.get("written_by_plan_hash"),
+            }
+    return salida
+
+
 def _ops_de(plan: dict, tipo: str) -> list:
     return [o for o in plan["mutation_operations"] if o["operation_type"] == tipo]
 
@@ -211,6 +251,9 @@ class TxVivo(W.FakeTx):
                 "version": props.get("version", 0),
                 "state_hash": props.get("state_hash"),
                 "partida_id": props.get("partida_id"),
+                # RC2-05 (#301): el plan que lo escribio, como lo estampa el
+                # writer; es lo que el sellado usa para saber de donde viene.
+                "written_by_plan_hash": props.get("written_by_plan_hash"),
             }
             self._nodos.append(clave)
         elif "CREATE (a)-[r:" in cypher:
@@ -776,14 +819,16 @@ def test_h4_otro_lado_sin_aprobar_el_alta_la_relacion_no_se_proyecta_pero_el_pla
     )
 
 
-def test_h4_LIMITE_la_segunda_corrida_con_la_misma_alta_aborta_el_plan_entero():
-    """LIMITE DECLARADO (H4). Corrida A aplicada; la corrida B, ingerida ANTES de
-    aplicar A, declara la misma entidad como alta. Aprobarla en B da un
-    `CREATE_ENTITY` que choca con el nodo de A: aborta el plan entero y no
-    escribe nada (no hay exito falso, pero tampoco progreso)."""
+def test_h4_la_segunda_corrida_sellada_antes_aborta_sin_escribir_y_al_resellar_aplica():
+    """H4, YA NO ES UN LIMITE (#301). Corrida B sellada ANTES de aplicar A (el
+    grafo estaba vacio al sellar) declara la misma entidad: su `CREATE_ENTITY`
+    choca al aplicar --el grafo cambio entre el sellado y el APPLY-- y aborta
+    SIN escribir nada. Volver a sellar B LEE el grafo: ILARIA no se crea otra
+    vez, y con el enlace aprobado la arista de B se ancla en el nodo de A."""
     plan_a = _plan_con_arista(_plan_dos_altas())
     contexto_b = _contexto(altas=_altas(ILARIA, OTRA), anclas={}, snapshot_id="snapshot:rc205-b")
-    plan_b = _plan_con_arista(_sellar([_propuesta(7, contexto_b, ILARIA, OTRA)], [ILARIA, OTRA]))
+    prop_b = _propuesta(7, contexto_b, ILARIA, OTRA)
+    plan_b = _plan_con_arista(_sellar_obs([prop_b], [ILARIA, OTRA], {}))
     driver = GrafoVivo()
     llaves = InMemoryAppliedKeys()
     assert _aplicar(plan_a, driver, llaves).outcome == OUTCOME_APPLIED
@@ -793,23 +838,43 @@ def test_h4_LIMITE_la_segunda_corrida_con_la_misma_alta_aborta_el_plan_entero():
     assert driver.aristas == [("LEADS", ILARIA, CASA)]
     assert _entidades_creadas(driver) == {ILARIA, CASA}
 
+    resellado = _sellar_obs([prop_b], [ILARIA, OTRA], _observado(driver, ILARIA, OTRA),
+                            enlazadas=[ILARIA])
+    creadas = {o["target_entity_id"] for o in _ops(resellado, "CREATE_ENTITY")}
+    assert creadas == {OTRA}, (
+        f"RC2-05B ALTA EXISTENTE: al resellar se vuelve a crear lo que ya esta: {creadas}"
+    )
+    segundo = _aplicar(_plan_con_arista(resellado), driver, llaves)
+    assert segundo.outcome == OUTCOME_APPLIED, (
+        f"RC2-05B ALTA EXISTENTE: el resellado no se aplica: {segundo.outcome} {segundo.codes}"
+    )
+    assert sorted(driver.aristas) == [("LEADS", ILARIA, CASA), ("LEADS", ILARIA, OTRA)]
+    assert _entidades_creadas(driver) == {ILARIA, CASA, OTRA}
 
-def test_h5_LIMITE_la_clave_del_alta_depende_de_la_primera_decision_que_la_menciona():
-    """LIMITE DECLARADO (H5). Aprobar despues una propuesta que ordena antes y
-    resellar cambia la `decision_id` del alta y, con ella, su clave: el alta de
-    un plan ya aplicado deja de ser un no-op y choca con su propio nodo."""
+
+def test_h5_resellar_la_misma_corrida_tras_aplicar_no_vuelve_a_crear_su_alta():
+    """H5, YA NO ES UN LIMITE (#301). Aprobar despues una propuesta que ordena
+    antes cambiaba la `decision_id` (y la clave) del alta y el resellado chocaba
+    con su propio nodo. Con la lectura del grafo el alta YA APLICADA por esta
+    corrida no se vuelve a emitir: la clave del alta deja de importar."""
     contexto = _contexto(altas=_altas(ILARIA, CASA), anclas={})
     p2 = _propuesta(2, contexto, ILARIA, CASA)
     p1 = _propuesta(1, contexto, ILARIA, CASA, predicado="ALLIED_WITH")  # ordena antes
-    plan_a = _plan_con_arista(_sellar([p2], [ILARIA, CASA]))
-    plan_b = _plan_con_arista(_sellar([p1, p2], [ILARIA, CASA]))
-    assert _claves_de_altas(plan_a)[ILARIA] != _claves_de_altas(plan_b)[ILARIA]
+    plan_a = _plan_con_arista(_sellar_obs([p2], [ILARIA, CASA], {}))
     driver = GrafoVivo()
     llaves = InMemoryAppliedKeys()
     assert _aplicar(plan_a, driver, llaves).outcome == OUTCOME_APPLIED
-    resultado = _aplicar(plan_b, driver, llaves)
-    assert resultado.outcome == OUTCOME_ABORTED, resultado.outcome
-    assert codes.EXEC_TARGET_ALREADY_EXISTS in resultado.codes, resultado.codes
+    build_b = _sellar_obs([p1, p2], [ILARIA, CASA], _observado(driver, ILARIA, CASA),
+                          propios=[plan_a["plan_hash"]["value"]])
+    assert _ops(build_b, "CREATE_ENTITY") == [], (
+        "RC2-05B N1: el resellado de la misma corrida vuelve a crear lo que ella misma creo"
+    )
+    resultado = _aplicar(_plan_con_arista(build_b), driver, llaves)
+    assert resultado.outcome == OUTCOME_APPLIED, (
+        f"RC2-05B N1: {resultado.outcome} {resultado.codes}"
+    )
+    assert sorted(a[0] for a in driver.aristas) == ["ALLIED_WITH", "LEADS"]
+    assert _entidades_creadas(driver) == {ILARIA, CASA}
 
 
 def test_h10_LIMITE_un_plan_de_revision_con_partida_no_es_aplicable():
@@ -835,6 +900,257 @@ def test_el_texto_de_sin_ancla_ya_no_promete_lo_que_el_plan_resuelve():
     )
     nuevo = review_plan.PROJECTION_CODES["PROJECTION_ALTA_NOT_IN_PLAN"]
     assert "no entra en este plan" in nuevo and "arista no se proyecta" in nuevo
+
+
+# ===========================================================================
+# #301 -- EL SELLADO LEE EL GRAFO: entidades que ya existen, varias fuentes,
+# relaciones sobre lo que creo un APPLY anterior, carreras y resultados veraces
+# ===========================================================================
+# Cada fallo lleva el prefijo `RC2-05B <CAUSA>:`, que exige el calibrador.
+
+def test_301_un_alta_de_otra_corrida_no_se_crea_y_sin_enlace_su_arista_no_entra():
+    """Punto 1 y 2. La entidad ya esta (la creo otra corrida). Aprobar aqui su
+    alta NO es consentir enlazar con ese nodo: no hay `CREATE_ENTITY`, el alta se
+    dice omitida con su causa y la arista no se proyecta. El resto SI se aplica."""
+    plan_a = _plan_con_arista(_plan_dos_altas())
+    driver = GrafoVivo()
+    llaves = InMemoryAppliedKeys()
+    assert _aplicar(plan_a, driver, llaves).outcome == OUTCOME_APPLIED
+    contexto_b = _contexto(altas=_altas(ILARIA, OTRA), anclas={}, snapshot_id="snapshot:rc205-b")
+    build = _sellar_obs([_propuesta(7, contexto_b, ILARIA, OTRA)], [ILARIA, OTRA],
+                        _observado(driver, ILARIA, OTRA))
+    creadas = {o["target_entity_id"] for o in _ops(build, "CREATE_ENTITY")}
+    assert creadas == {OTRA}, (
+        f"RC2-05B ALTA EXISTENTE: el plan vuelve a crear lo que ya esta: {creadas}"
+    )
+    assert _codigos(build) == ["PROJECTION_EXISTING_NOT_CONFIRMED"], (
+        "RC2-05B CONSENTIMIENTO: la arista se cuelga de un nodo de otra corrida sin "
+        f"que nadie lo apruebe aqui: {_codigos(build)}"
+    )
+    assert [o.to_dict() for o in build.altas_omitted] == [
+        {"entity_id": ILARIA, "code": "ALTA_ALREADY_IN_GRAPH"}
+    ], f"RC2-05B CONSENTIMIENTO: el alta omitida no se dice: {build.altas_omitted}"
+    assert build.existing_entities == (
+        {"entity_id": ILARIA, "origin": review_plan.ORIGIN_ELSEWHERE, "linked": False,
+         "version": 0},
+    ), f"RC2-05B ALTA EXISTENTE: {build.existing_entities}"
+    assert build.observed is True
+    resultado = _aplicar(build.plan_doc, driver, llaves)
+    assert resultado.outcome == OUTCOME_APPLIED, (
+        f"RC2-05B ALTA EXISTENTE: {resultado.outcome} {resultado.codes}"
+    )
+    assert driver.aristas == [("LEADS", ILARIA, CASA)]
+    assert _entidades_creadas(driver) == {ILARIA, CASA, OTRA}
+
+
+def test_301_con_el_enlace_aprobado_la_arista_se_ancla_en_el_nodo_existente():
+    """Punto 3. Con el enlace aprobado en ESTA corrida, la arista se ancla en el
+    nodo de la otra con su version y su hash LEIDOS al sellar, y se aplica."""
+    plan_a = _plan_con_arista(_plan_dos_altas())
+    driver = GrafoVivo()
+    llaves = InMemoryAppliedKeys()
+    assert _aplicar(plan_a, driver, llaves).outcome == OUTCOME_APPLIED
+    contexto_b = _contexto(altas=_altas(ILARIA, OTRA), anclas={}, snapshot_id="snapshot:rc205-b")
+    build = _sellar_obs([_propuesta(7, contexto_b, ILARIA, OTRA)], [ILARIA, OTRA],
+                        _observado(driver, ILARIA, OTRA), enlazadas=[ILARIA])
+    assert build.altas_omitted == () and build.projections_omitted == ()
+    arista = _ops(build, "PROJECT_RELATION")
+    assert arista, "RC2-05B ENLACE: con el enlace aprobado la arista no entra"
+    nodo = driver.nodes[("entity", ILARIA)]
+    assert arista[0]["target_entity_id"] == ILARIA
+    assert arista[0]["expected_version"] == nodo["version"]
+    assert arista[0]["expected_hash"]["value"] == nodo["state_hash"], (
+        "RC2-05B VERSION AL SELLAR: el ancla no es la del nodo leido"
+    )
+    resultado = _aplicar(build.plan_doc, driver, llaves)
+    assert resultado.outcome == OUTCOME_APPLIED, f"{resultado.outcome} {resultado.codes}"
+    assert sorted(driver.aristas) == [("LEADS", ILARIA, CASA), ("LEADS", ILARIA, OTRA)]
+    assert _entidades_creadas(driver) == {ILARIA, CASA, OTRA}
+
+
+def test_301_N1_la_misma_corrida_anade_una_relacion_nueva_sobre_lo_que_creo():
+    """N1. Tras aplicar, la misma corrida aprueba otra relacion sobre lo que ya
+    creo. Antes: `EXEC_ANCHOR_NOT_CREATED_HERE` (ver H3). Ahora el sellado ve que
+    esos nodos los escribio un plan de ESTA corrida y ancla en ellos."""
+    plan1, _legado = _pareja_de_planes_con_alta_compartida()
+    driver = GrafoVivo()
+    llaves = InMemoryAppliedKeys()
+    assert _aplicar(plan1, driver, llaves).outcome == OUTCOME_APPLIED
+    contexto = _contexto(altas=_altas(ILARIA, CASA), anclas={})
+    p1 = _propuesta(1, contexto, ILARIA, CASA)
+    p2 = _propuesta(2, contexto, ILARIA, CASA, predicado="ALLIED_WITH")
+    build = _sellar_obs([p1, p2], [ILARIA, CASA], _observado(driver, ILARIA, CASA),
+                        propios=[plan1["plan_hash"]["value"]])
+    assert _ops(build, "CREATE_ENTITY") == [], (
+        "RC2-05B N1: el resellado vuelve a crear lo que esta corrida ya creo"
+    )
+    assert build.projections_omitted == (), (
+        f"RC2-05B N1: lo creado por esta corrida no se reconoce como suyo: {_codigos(build)}"
+    )
+    assert all(o["expected_state"] == "WOULD_UPDATE" and o["expected_version"] is not None
+               for o in _ops(build, "PROJECT_RELATION"))
+    assert {e["origin"] for e in build.existing_entities} == {review_plan.ORIGIN_THIS_RUN}
+    resultado = _aplicar(build.plan_doc, driver, llaves)
+    assert resultado.outcome == OUTCOME_APPLIED, (
+        f"RC2-05B N1: {resultado.outcome} {resultado.codes}"
+    )
+    assert sorted(a[0] for a in driver.aristas) == ["ALLIED_WITH", "LEADS"]
+    assert _entidades_creadas(driver) == {ILARIA, CASA}
+
+
+def test_301_la_deriva_entre_la_ingesta_y_el_sellado_se_sigue_detectando():
+    """Lado 1 del refresco ACOTADO. Lo que la corrida observo al ingerir (v7)
+    conserva su ancla aunque al sellar el grafo diga v9: el plan es el mismo que
+    sin lectura y el APPLY aborta por version (`EXEC_VERSION_MISMATCH`), como en
+    `main`. Un hecho extraido contra la v7 no se aplica contra la v9 sin revision.
+    Igual si el nodo ya no esta: el plan no cambia y el APPLY lo detecta."""
+    contexto = _contexto(altas=_altas(CASA), anclas={EXISTENTE: _ancla(7, "cd")})
+    prop = _propuesta(1, contexto, EXISTENTE, CASA)
+    legado = _sellar([prop], [CASA])
+    leido = _sellar_obs([prop], [CASA], {EXISTENTE: {"version": 9, "state_hash": "ef" * 32}})
+    arista = _ops(leido, "PROJECT_RELATION")[0]
+    assert (arista["expected_version"], arista["expected_hash"]["value"]) == (7, "cd" * 32), (
+        f"RC2-05B DERIVA: el ancla de la ingesta se refresco al sellar: {arista}"
+    )
+    assert leido.plan_doc == legado.plan_doc, (
+        "RC2-05B DERIVA: leer el grafo cambia el plan de lo que la ingesta ya observo"
+    )
+    actual = {("entity", EXISTENTE): {"version": 9, "state_hash": "ef" * 32, "partida_id": None}}
+    resultado = _aplicar(leido.plan_doc, GrafoVivo(nodes=dict(actual)))
+    assert resultado.outcome == OUTCOME_ABORTED and codes.EXEC_VERSION_MISMATCH in resultado.codes, (
+        f"RC2-05B DERIVA: la deriva v7 -> v9 no se detecta: {resultado.outcome} {resultado.codes}"
+    )
+    desaparecida = _sellar_obs([prop], [CASA], {})
+    assert desaparecida.plan_doc == legado.plan_doc and _codigos(desaparecida) == []
+
+
+def test_301_lo_que_creo_esta_corrida_se_ancla_en_lo_leido_al_sellar():
+    """Lado 2. Una entidad que creo un APPLY anterior de ESTA corrida no tiene
+    ancla de la ingesta: se ancla en la version y el hash leidos al sellar (el
+    `plan_hash` cambia con ellos; `snapshot_id` y `plan_id`, no)."""
+    contexto = _contexto(altas=_altas(ILARIA, CASA), anclas={})
+    prop = _propuesta(1, contexto, ILARIA, CASA)
+
+    def con(version, valor):
+        return _sellar_obs([prop], [ILARIA, CASA], {ILARIA: {
+            "version": version, "state_hash": valor * 32, "written_by_plan_hash": "propio"}},
+            propios=["propio"])
+
+    uno, otro = con(9, "ef"), con(11, "ab")
+    arista = _ops(otro, "PROJECT_RELATION")[0]
+    assert (arista["expected_version"], arista["expected_hash"]["value"]) == (11, "ab" * 32), (
+        f"RC2-05B VERSION AL SELLAR: el ancla no es la leida al sellar: {arista}"
+    )
+    assert uno.plan_doc["plan_hash"] != otro.plan_doc["plan_hash"], (
+        "RC2-05B VERSION AL SELLAR: el plan_hash no cambia con lo que se leyo"
+    )
+    assert uno.plan_doc["snapshot_id"] == otro.plan_doc["snapshot_id"]
+    assert uno.plan_doc["plan_id"] == otro.plan_doc["plan_id"]
+
+
+def test_301_observar_un_grafo_vacio_no_cambia_el_plan():
+    """Sin nada visible el plan es el de siempre: misma identidad, mismo hash."""
+    contexto = _contexto(altas=_altas(ILARIA, CASA), anclas={})
+    prop = _propuesta(1, contexto, ILARIA, CASA)
+    legado = _sellar([prop], [ILARIA, CASA])
+    observado = _sellar_obs([prop], [ILARIA, CASA], {})
+    assert observado.plan_doc == legado.plan_doc, (
+        "RC2-05B PLAN MOVIDO: observar un grafo sin nada cambia el plan"
+    )
+    assert legado.observed is False and observado.observed is True
+
+
+def test_301_la_pregunta_al_grafo_nombra_extremos_y_altas_con_el_ambito_del_plan():
+    contexto = _contexto(altas=_altas(ILARIA, CASA, OTRA), anclas={}, partida_id="partida:rc205")
+    prop = _propuesta(1, contexto, ILARIA, CASA)
+    peticion = review_plan.observation_request([prop], JOB, [{"entity_id": OTRA}])
+    assert peticion == {
+        "workspace": W.WORKSPACE, "partida_id": "partida:rc205",
+        "entity_ids": sorted([ILARIA, CASA, OTRA]),
+    }, f"RC2-05B PETICION: {peticion}"
+    assert review_plan.observation_request([], JOB) is None
+
+
+def test_301_la_lectura_del_sellado_esta_acotada_y_no_escribe():
+    """La consulta: workspace en el MATCH, el predicado de VISIBILIDAD del writer
+    y nada que escriba. Lo que hace de verdad lo mide el caso con Neo4j real."""
+    from knowledge_v3.writer import cypher
+
+    con_partida = cypher.read_entities_for_seal([ILARIA], W.WORKSPACE, "partida:A")
+    assert "{workspace: $ws}" in con_partida.cypher and con_partida.params["ws"] == W.WORKSPACE
+    assert cypher._visible_predicate("n", "partida:A") in con_partida.cypher, (
+        "RC2-05B AMBITO CYPHER: la lectura del sellado no acota por partida"
+    )
+    assert con_partida.params["partida_id"] == "partida:A"
+    juego = cypher.read_entities_for_seal([ILARIA], W.WORKSPACE, None)
+    assert cypher._visible_predicate("n", None) in juego.cypher, (
+        "RC2-05B AMBITO CYPHER: la lectura de capa juego no exige capa juego"
+    )
+    for palabra in ("CREATE", "MERGE", "SET ", "DELETE", "REMOVE"):
+        assert palabra not in con_partida.cypher.upper(), palabra
+
+
+class _Restriccion(Exception):
+    """Lo que el driver de Neo4j levanta al violar una restriccion de unicidad."""
+
+    code = "Neo.ClientError.Schema.ConstraintValidationFailed"
+
+
+class TxCarrera(TxVivo):
+    def run(self, cypher: str, params: dict):
+        if (cypher.startswith("CREATE (n:") and "V3Entity" in cypher
+                and params["props"]["entity_id"] == self.driver.en_carrera):
+            self.driver.queries.append((cypher, params))
+            raise _Restriccion("Node already exists with label `V3Entity`")
+        return super().run(cypher, params)
+
+    def commit(self):
+        if self.driver.carrera_al_confirmar:
+            raise _Restriccion("ya existe (al confirmar)")
+        return super().commit()
+
+
+class SesionCarrera(SesionViva):
+    def begin_transaction(self):
+        tx = TxCarrera(self.driver)
+        self.driver.transactions.append(tx)
+        return tx
+
+
+class GrafoConCarrera(GrafoVivo):
+    def __init__(self, en_carrera=None, al_confirmar=False):
+        super().__init__()
+        self.en_carrera = en_carrera
+        self.carrera_al_confirmar = al_confirmar
+
+    def session(self):
+        return SesionCarrera(self)
+
+
+@pytest.mark.parametrize("al_confirmar", [False, True], ids=["al-crear", "al-confirmar"])
+def test_301_dos_apply_a_la_vez_creando_la_misma_entidad_dicen_ya_existe(al_confirmar):
+    """Punto 4. Otro APPLY confirma el mismo nodo entre la lectura previa y el
+    CREATE (o el COMMIT): el servidor lo para por unicidad. Se dice «ya existe»,
+    no «fallo el grafo», y no queda nada escrito."""
+    plan = _plan_con_arista(_plan_dos_altas())
+    driver = GrafoConCarrera(en_carrera=None if al_confirmar else ILARIA,
+                             al_confirmar=al_confirmar)
+    resultado = _aplicar(plan, driver)
+    assert resultado.outcome == OUTCOME_ABORTED
+    assert codes.EXEC_TARGET_ALREADY_EXISTS in resultado.codes, (
+        f"RC2-05B CARRERA: la carrera se dice como otra cosa: {resultado.codes}"
+    )
+    assert codes.EXEC_DRIVER_FAILURE not in resultado.codes
+    assert driver.aristas == [] and _entidades_creadas(driver) == set()
+
+
+def test_301_un_fallo_del_driver_que_no_es_la_carrera_sigue_siendo_fallo_del_driver():
+    plan = _plan_con_arista(_plan_dos_altas())
+    driver = GrafoVivo()
+    driver.fallo_en_arista = True
+    resultado = _aplicar(plan, driver)
+    assert codes.EXEC_DRIVER_FAILURE in resultado.codes, resultado.codes
+    assert codes.EXEC_TARGET_ALREADY_EXISTS not in resultado.codes
 
 
 # ===========================================================================
@@ -1025,3 +1341,177 @@ def test_neo4j_real_fallo_a_mitad_revierte_todo_y_no_es_exito(graph):
         "RC2-05 EXITO FALSO: el fallo a mitad dejo estado en el grafo"
     )
     assert _marcas_reales(graph) == 0, "RC2-05 EXITO FALSO: quedaron marcas de idempotencia"
+
+
+# ---------------------------------------------------------------------------
+# #301 CON NEO4J REAL: la lectura del sellado y lo que habilita
+# ---------------------------------------------------------------------------
+def _observado_real(graph, ids, partida_id=None, workspace=None) -> dict:
+    """La MISMA lectura que hace el visor al sellar, en sesion de LECTURA."""
+    from knowledge_v3.writer import cypher  # noqa: PLC0415
+
+    consulta = cypher.read_entities_for_seal(ids, workspace or W.WORKSPACE, partida_id)
+    with graph.driver.session(default_access_mode="READ") as sesion:
+        filas = [dict(f) for f in sesion.run(consulta.cypher, consulta.params)]
+    return {
+        f["entity_id"]: {"version": f["version"], "state_hash": f["state_hash"],
+                         "written_by_plan_hash": f["written_by_plan_hash"],
+                         "workspace": f["workspace"], "partida_id": f["partida_id"]}
+        for f in filas
+    }
+
+
+def _aplicar_real(plan, graph, keys=None):
+    import test_knowledge_v3_e2e_neo4j_real as E  # noqa: PLC0415
+
+    return E.writer_for(plan, graph.driver, keys or InMemoryAppliedKeys()).write(
+        plan, E.request_for(plan))
+
+
+def _cuenta_entidad(graph, entity_id) -> int:
+    return graph.run(
+        "MATCH (e:V3Entity {entity_id: $id, workspace: $ws}) RETURN count(e) AS n",
+        {"id": entity_id, "ws": W.WORKSPACE},
+    )[0]["n"]
+
+
+@pytest.mark.skipif(not LIVE, reason="Neo4j real efimero: activar con S9K_WRITER_NEO4J_REAL=1")
+def test_neo4j_real_301_dos_fuentes_con_la_misma_entidad(graph):
+    """Puntos 1, 2, 3 y 5 contra Neo4j real. Fuente A crea ILARIA; fuente B la
+    vuelve a proponer. B NO la crea otra vez; sin enlace su arista no entra (y el
+    resto de B si); con el enlace aprobado, resellar B ancla la arista en el
+    nodo de A con su version y hash REALES, y lo ya aplicado sale sin cambios."""
+    plan_a = _plan_con_arista(_plan_dos_altas())
+    assert _aplicar_real(plan_a, graph).outcome == "APPLIED"
+    contexto_b = _contexto(altas=_altas(ILARIA, OTRA), anclas={}, snapshot_id="snapshot:rc205-b")
+    prop_b = _propuesta(7, contexto_b, ILARIA, OTRA)
+
+    sin_enlace = _sellar_obs([prop_b], [ILARIA, OTRA], _observado_real(graph, [ILARIA, OTRA]))
+    assert {o["target_entity_id"] for o in _ops(sin_enlace, "CREATE_ENTITY")} == {OTRA}, (
+        "RC2-05B ALTA EXISTENTE: contra el grafo real, B vuelve a crear ILARIA"
+    )
+    assert _codigos(sin_enlace) == ["PROJECTION_EXISTING_NOT_CONFIRMED"], (
+        f"RC2-05B CONSENTIMIENTO: {_codigos(sin_enlace)}"
+    )
+    primero = _aplicar_real(sin_enlace.plan_doc, graph)
+    assert primero.outcome == "APPLIED", (primero.outcome, primero.codes)
+    assert _cuenta_entidad(graph, ILARIA) == 1
+    assert [(f["tipo"], f["desde"], f["hasta"]) for f in _aristas_reales(graph)] == [
+        ("LEADS", ILARIA, CASA)
+    ], "RC2-05B CONSENTIMIENTO: sin enlace aprobado la arista de B esta en el grafo"
+
+    con_enlace = _sellar_obs(
+        [prop_b], [ILARIA, OTRA], _observado_real(graph, [ILARIA, OTRA]),
+        propios=[sin_enlace.plan_doc["plan_hash"]["value"]], enlazadas=[ILARIA],
+    )
+    assert _ops(con_enlace, "CREATE_ENTITY") == [], (
+        "RC2-05B N1: el resellado de B vuelve a crear OTRA, que B ya creo"
+    )
+    nodo = graph.run(
+        "MATCH (e:V3Entity {entity_id: $id}) RETURN e.version AS v, e.state_hash AS h",
+        {"id": ILARIA},
+    )[0]
+    arista = _ops(con_enlace, "PROJECT_RELATION")[0]
+    assert (arista["expected_version"], arista["expected_hash"]["value"]) == (nodo["v"], nodo["h"])
+    segundo = _aplicar_real(con_enlace.plan_doc, graph)
+    assert segundo.outcome == "APPLIED", (
+        f"RC2-05B ENLACE: {segundo.outcome} {segundo.codes}"
+    )
+    assert sorted((f["tipo"], f["desde"], f["hasta"]) for f in _aristas_reales(graph)) == [
+        ("LEADS", ILARIA, CASA), ("LEADS", ILARIA, OTRA),
+    ]
+    censo = _censo_real(graph)
+    assert censo == {"entidades": 3, "aserciones": 2, "aristas": 2}, censo
+    assert _cuenta_entidad(graph, ILARIA) == 1
+
+
+@pytest.mark.skipif(not LIVE, reason="Neo4j real efimero: activar con S9K_WRITER_NEO4J_REAL=1")
+def test_neo4j_real_301_N1_la_misma_corrida_anade_una_relacion_sobre_lo_que_creo(graph):
+    contexto = _contexto(altas=_altas(ILARIA, CASA), anclas={})
+    p1 = _propuesta(1, contexto, ILARIA, CASA)
+    p2 = _propuesta(2, contexto, ILARIA, CASA, predicado="ALLIED_WITH")
+    plan1 = _plan_con_arista(_sellar_obs([p1], [ILARIA, CASA], _observado_real(graph, [ILARIA, CASA])))
+    assert _aplicar_real(plan1, graph).outcome == "APPLIED"
+    build = _sellar_obs([p1, p2], [ILARIA, CASA], _observado_real(graph, [ILARIA, CASA]),
+                        propios=[plan1["plan_hash"]["value"]])
+    assert _ops(build, "CREATE_ENTITY") == [] and build.projections_omitted == (), (
+        f"RC2-05B N1: {_codigos(build)}"
+    )
+    resultado = _aplicar_real(build.plan_doc, graph)
+    assert resultado.outcome == "APPLIED", (
+        f"RC2-05B N1: {resultado.outcome} {resultado.codes}"
+    )
+    assert sorted(f["tipo"] for f in _aristas_reales(graph)) == ["ALLIED_WITH", "LEADS"]
+    assert _censo_real(graph) == {"entidades": 2, "aserciones": 2, "aristas": 2}
+
+
+@pytest.mark.skipif(not LIVE, reason="Neo4j real efimero: activar con S9K_WRITER_NEO4J_REAL=1")
+def test_neo4j_real_301_la_lectura_del_sellado_no_escribe_y_no_sale_de_su_ambito(graph):
+    """La sesion de LECTURA no puede escribir (lo impide el servidor), y la
+    consulta no devuelve lo que esta en otro workspace ni en otra partida."""
+    graph.run(
+        "CREATE (:V3Entity {entity_id: $x, workspace: $ws, version: 1, state_hash: 'aa'}) "
+        "CREATE (:V3Entity {entity_id: $x, workspace: 'ws-ajeno', version: 5}) "
+        "CREATE (:V3Entity {entity_id: $y, workspace: $ws, partida_id: 'partida:B', version: 2})",
+        {"x": ILARIA, "y": OTRA, "ws": W.WORKSPACE},
+    )
+    juego = _observado_real(graph, [ILARIA, OTRA])
+    assert set(juego) == {ILARIA} and juego[ILARIA]["workspace"] == W.WORKSPACE, (
+        f"RC2-05B AMBITO: la lectura de capa juego ve otro ambito: {juego}"
+    )
+    assert juego[ILARIA]["version"] == 1
+    desde_a = _observado_real(graph, [ILARIA, OTRA], partida_id="partida:A")
+    assert set(desde_a) == {ILARIA}, f"RC2-05B AMBITO: desde A se ve la partida B: {desde_a}"
+    desde_b = _observado_real(graph, [ILARIA, OTRA], partida_id="partida:B")
+    assert set(desde_b) == {ILARIA, OTRA}
+    escribio = False
+    try:
+        with graph.driver.session(default_access_mode="READ") as sesion:
+            sesion.run("CREATE (:SondaDeEscritura {x: 1})").consume()
+            escribio = True
+    except Exception:  # noqa: BLE001 - el servidor rechaza la escritura
+        pass
+    restos = graph.run("MATCH (s:SondaDeEscritura) RETURN count(s) AS n", {})[0]["n"]
+    assert not escribio and restos == 0, (
+        "RC2-05B SOLO LECTURA: una sesion de lectura pudo escribir en el grafo"
+    )
+
+
+@pytest.mark.skipif(not LIVE, reason="Neo4j real efimero: activar con S9K_WRITER_NEO4J_REAL=1")
+def test_neo4j_real_301_dos_apply_a_la_vez_crean_la_misma_entidad_una_sola_vez(graph):
+    """Punto 4. Dos planes (dos corridas) con la MISMA alta, sellados sobre un
+    grafo vacio y aplicados A LA VEZ: uno entra; el otro aborta diciendo «ya
+    existe» y no deja nada; ILARIA existe una sola vez."""
+    import threading
+
+    plan_a = _plan_con_arista(_plan_dos_altas())
+    contexto_b = _contexto(altas=_altas(ILARIA, OTRA), anclas={}, snapshot_id="snapshot:rc205-c")
+    plan_b = _plan_con_arista(_sellar_obs([_propuesta(9, contexto_b, ILARIA, OTRA)],
+                                          [ILARIA, OTRA], {}))
+    salida: dict = {}
+    listos = threading.Barrier(2)
+
+    def correr(nombre, plan):
+        listos.wait()
+        salida[nombre] = _aplicar_real(plan, graph)
+
+    hilos = [threading.Thread(target=correr, args=(n, p)) for n, p in (("a", plan_a), ("b", plan_b))]
+    for h in hilos:
+        h.start()
+    for h in hilos:
+        h.join()
+    desenlaces = sorted(r.outcome for r in salida.values())
+    assert desenlaces == ["ABORTED", "APPLIED"], (
+        f"RC2-05B CARRERA: {[(r.outcome, r.codes) for r in salida.values()]}"
+    )
+    perdedor = next(r for r in salida.values() if r.outcome == "ABORTED")
+    assert "EXEC_TARGET_ALREADY_EXISTS" in perdedor.codes, (
+        f"RC2-05B CARRERA: el perdedor no dice «ya existe»: {perdedor.codes}"
+    )
+    assert _cuenta_entidad(graph, ILARIA) == 1
+    ganador = "a" if salida["a"].outcome == "APPLIED" else "b"
+    otra_del_perdedor = OTRA if ganador == "a" else CASA
+    assert _cuenta_entidad(graph, otra_del_perdedor) == 0, (
+        "RC2-05B CARRERA: el apply que perdio dejo escrita su otra alta"
+    )
+    assert _censo_real(graph) == {"entidades": 2, "aserciones": 1, "aristas": 1}
