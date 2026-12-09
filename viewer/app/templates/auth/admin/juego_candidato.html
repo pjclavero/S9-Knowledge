@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% block title %}Propuesta de glosario — Admin S9 Knowledge{% endblock %}
+
+{% block body %}
+<main style="max-width:900px;margin:2rem auto;padding:1rem;">
+  <p><a href="{{ volver | e }}">← Glosario propuesto</a></p>
+  <h2>{{ tipo_candidato | e }} propuesto: «{{ item.candidate_value | e }}»</h2>
+  <dl>
+    <dt>Para</dt><dd>{{ item.canonical_value | e }}</dd>
+    <dt>Estado</dt><dd data-estado="{{ item.status | e }}">{{ estado_candidato | e }}</dd>
+    <dt>Apariciones</dt><dd>{{ item.occurrence_count }}</dd>
+    <dt>Fuentes</dt><dd>{{ item.source_count }}</dd>
+  </dl>
+
+  {% if not pendiente %}
+    <p>Este candidato ya está decidido.</p>
+  {% else %}
+    {% if incorporable %}
+      {% if aviso_juego %}
+        <p role="alert" data-state="juego-no-disponible">{{ aviso_juego | e }}</p>
+      {% elif juego %}
+        <section style="border:1px solid #ccc;border-radius:6px;padding:1rem;margin-bottom:1rem;">
+          <h3>Añadir como alias de una entrada del glosario de «{{ juego.nombre_visible | e }}»</h3>
+          {% if sugerida_en_conocimiento %}
+            <p role="alert" data-state="alias-sin-efecto">
+              «{{ sugerida_en_conocimiento.nombre | e }}» ya está en el conocimiento:
+              si añades aquí el alias, se guardará en el glosario, pero la ingesta
+              todavía no lo usará para reconocerla.
+            </p>
+          {% endif %}
+          {% if not conocimiento_comprobado %}
+            <p role="alert" data-state="conocimiento-sin-comprobar">
+              No se ha podido comprobar qué entradas están ya en el conocimiento:
+              si la entrada elegida ya lo está, el alias se guardará pero la
+              ingesta todavía no lo usará.
+            </p>
+          {% endif %}
+          {% if entradas %}
+          <form method="post" action="/admin/juegos/candidato/incorporar">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="workspace" value="{{ workspace | e }}">
+            <input type="hidden" name="candidato" value="{{ item.candidate_id | e }}">
+            <input type="hidden" name="candidato_hash" value="{{ item.candidate_hash | e }}">
+            <input type="hidden" name="juego" value="{{ juego.carpeta | e }}">
+            <input type="hidden" name="huella" value="{{ huella_catalogo | e }}">
+            <input type="hidden" name="accion" value="alias">
+            <label>Entrada
+              <select name="entidad">
+                {% for e in entradas %}
+                  <option value="{{ e.entity_id | e }}" {% if e.entity_id == sugerida %}selected{% endif %}>{{ e.nombre | e }} ({{ e.tipo_nombre | e }}){% if e.en_conocimiento %} — ya en el conocimiento: el alias no se usará todavía{% endif %}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <button type="submit">Añadir «{{ item.candidate_value | e }}» como alias</button>
+          </form>
+          {% else %}
+            <p>El glosario de este juego todavía no tiene entradas.</p>
+          {% endif %}
+        </section>
+
+        <section style="border:1px solid #ccc;border-radius:6px;padding:1rem;margin-bottom:1rem;">
+          <h3>Crear una entrada nueva</h3>
+          <form method="post" action="/admin/juegos/candidato/incorporar">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="workspace" value="{{ workspace | e }}">
+            <input type="hidden" name="candidato" value="{{ item.candidate_id | e }}">
+            <input type="hidden" name="candidato_hash" value="{{ item.candidate_hash | e }}">
+            <input type="hidden" name="juego" value="{{ juego.carpeta | e }}">
+            <input type="hidden" name="huella" value="{{ huella_catalogo | e }}">
+            <input type="hidden" name="accion" value="nueva">
+            <label>Nombre
+              <input type="text" name="nombre" maxlength="256" required value="{{ nombre_sugerido | e }}">
+            </label>
+            <label>Tipo
+              <select name="tipo">
+                {% for valor, etiqueta in tipos %}
+                  <option value="{{ valor }}" {% if valor == tipo_sugerido %}selected{% endif %}>{{ etiqueta }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>Alias, uno por línea
+              <textarea name="alias" rows="2">{{ alias_sugerido | e }}</textarea>
+            </label>
+            <button type="submit">Crear la entrada</button>
+          </form>
+        </section>
+      {% endif %}
+    {% else %}
+      <p>Este tipo de propuesta no se puede incorporar al glosario: solo se puede descartar.</p>
+    {% endif %}
+
+    <section style="border:1px solid #ccc;border-radius:6px;padding:1rem;">
+      <h3>Descartar</h3>
+      <form method="post" action="/admin/juegos/candidato/descartar">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="workspace" value="{{ workspace | e }}">
+        <input type="hidden" name="candidato" value="{{ item.candidate_id | e }}">
+        <input type="hidden" name="candidato_hash" value="{{ item.candidate_hash | e }}">
+        <label>Motivo (opcional)
+          <input type="text" name="motivo" maxlength="500">
+        </label>
+        <button type="submit">Descartar la propuesta</button>
+      </form>
+    </section>
+  {% endif %}
+</main>
+{% endblock %}

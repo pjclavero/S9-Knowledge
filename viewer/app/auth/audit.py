@@ -43,6 +43,20 @@ ALL_EVENT_TYPES = [
     CONTEXT_LABEL_UPDATED,
 ]
 
+# P3 (A12/A47) — el juego y su glosario, administrados desde la web. Cuatro
+# hechos distintos con su propio tipo: dar de alta un juego, cambiar su perfil,
+# cambiar su catálogo (glosario) y decidir sobre un candidato de la revisión.
+GAME_REGISTERED = "GAME_REGISTERED"
+GAME_PROFILE_UPDATED = "GAME_PROFILE_UPDATED"
+GLOSSARY_UPDATED = "GLOSSARY_UPDATED"
+GLOSSARY_CANDIDATE_PROMOTED = "GLOSSARY_CANDIDATE_PROMOTED"
+GLOSSARY_CANDIDATE_DISCARDED = "GLOSSARY_CANDIDATE_DISCARDED"
+
+ALL_EVENT_TYPES += [
+    GAME_REGISTERED, GAME_PROFILE_UPDATED, GLOSSARY_UPDATED,
+    GLOSSARY_CANDIDATE_PROMOTED, GLOSSARY_CANDIDATE_DISCARDED,
+]
+
 # ---------------------------------------------------------------------------
 # Helpers de registro
 # ---------------------------------------------------------------------------
