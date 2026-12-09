@@ -94,8 +94,18 @@ def _seguro(funcion: Callable[[], Any], que: str = "") -> tuple[Any, bool]:
 
 
 def _texto(valor: Any) -> str:
-    """El valor tal cual lo usa el producto; uno de solo espacios se dice."""
+    """El valor tal cual lo usa el producto.
+
+    `None` o la cadena VACIA se dicen «sin declarar»: es lo que hacen con ella
+    las funciones que deciden (los resolvedores de rutas caen a su defecto, y
+    `raiz_de_bovedas`/`directorio_de_fuentes` la tratan como ausente). Un
+    valor de solo espacios NO es vacio para el producto, y se dice tal cual.
+    """
+    if valor is None:
+        return "sin declarar"
     texto = str(valor)
+    if texto == "":
+        return "sin declarar"
     return texto if texto.strip() else f"«{texto}» (solo espacios)"
 
 
@@ -197,8 +207,9 @@ _CONTRASENA_EN_PALABRAS = {
         "en la configuración", "S9K_NEO4J_PASSWORD_FILE",
         "Crea el fichero o quita la declaración: así se sabe cuál se usa.", "aviso"),
     "fichero_ausente": (
-        "el fichero declarado no existe y no hay otra contraseña: el grafo se "
-        "abrirá sin contraseña", "S9K_NEO4J_PASSWORD_FILE", None, "aviso"),
+        "el fichero declarado no existe y no hay otra contraseña: el servicio "
+        "intentará conectar al grafo con una contraseña vacía, y el grafo la "
+        "rechazará si exige contraseña", "S9K_NEO4J_PASSWORD_FILE", None, "aviso"),
     "directa": (
         "escrita directamente en la configuración", "S9K_NEO4J_PASSWORD",
         "Es preferible un fichero protegido: la contraseña no queda en la configuración.",
@@ -347,7 +358,7 @@ def _rutas_de_estado() -> list[dict]:
         valor, fallo = _seguro(funcion, que)
         if fallo:
             filas.append(_fila(que, NO_SE_PUEDE_LEER, ajuste=ajuste, estado="aviso"))
-        elif valor is None:
+        elif valor is None or str(valor) == "":
             filas.append(_fila(que, "sin declarar", ajuste=ajuste, estado="aviso"))
         else:
             filas.append(_fila(que, _texto(valor), ajuste=ajuste))

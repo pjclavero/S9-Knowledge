@@ -38,12 +38,13 @@
   <p style="color:#555;">
     Esto es lo que el servicio está usando <strong>ahora mismo</strong>. Esta
     pantalla solo muestra: no cambia nada. Para cambiar un valor, quien
-    administra el servidor edita el ajuste de la última columna. Lo que esté en
-    el fichero de entorno del servicio solo cambia al reiniciarlo. Lo que esté
-    en el <code>.env</code> del visor se vuelve a leer en cada petición para los
-    paneles, la biblioteca y el permiso de añadir al conocimiento; el grafo
-    (proveedor, dirección, usuario y contraseña) se prepara al arrancar y pide
-    reiniciar. Las contraseñas no se muestran nunca.
+    administra el servidor edita el ajuste de la última columna en el fichero
+    de entorno del servicio (el de <code>/etc</code>, que se conserva entre
+    despliegues) y reinicia el servicio. El <code>.env</code> del visor solo
+    sirve en desarrollo: un despliegue lo borra. Allí, los paneles, la
+    biblioteca y el permiso de añadir al conocimiento se releen en cada
+    petición; el grafo se prepara al arrancar y pide reiniciar. Las contraseñas
+    no se muestran nunca.
   </p>
 
   <h3>Biblioteca y montaje</h3>

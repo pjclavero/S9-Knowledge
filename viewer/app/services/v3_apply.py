@@ -347,11 +347,14 @@ class PermisoDeAplicar:
             paso = f"indicar {juego}"
         else:
             paso = f"cambiar el juego en el que se puede escribir por {juego}"
+        # En PRODUCCION solo vale el fichero de entorno del servicio: el `.env`
+        # del visor lo borra `deploy.sh` de cada release, y un permiso puesto
+        # alli se perderia en silencio en el siguiente despliegue.
         return (f"Para habilitarlo, quien administra el servicio tiene que {paso} "
-                "en la configuración del visor. Si lo escribe en el fichero de entorno "
-                "del servicio, hay que reiniciarlo; si lo escribe en el .env del "
-                "visor, vale desde la siguiente petición. La pantalla «Configuración» "
-                "del menú de administración dice qué ajuste falta.")
+                "en el fichero de entorno del servicio (el de /etc, que se conserva "
+                "entre despliegues) y reiniciar el servicio. El .env del visor solo "
+                "sirve en desarrollo. La pantalla «Configuración» del menú de "
+                "administración dice qué ajuste falta.")
 
     def para_pantalla(self) -> dict:
         return {

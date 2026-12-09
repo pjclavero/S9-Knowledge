@@ -309,7 +309,8 @@ def test_a29_la_consola_dice_la_causa_tras_un_aplicar_rechazado(
         assert bloque, "la consola no dice por qué no se puede añadir"
         assert 'data-permiso-causa="desactivado"' in bloque.group(0)
         assert 'data-role="permiso-que-hacer"' in bloque.group(0)
-        assert "siguiente petición" in bloque.group(0)
+        assert "reiniciar el servicio" in bloque.group(0)
+        assert "solo sirve en desarrollo" in bloque.group(0)
 
         monkeypatch.setenv(ALLOW, "1")
         monkeypatch.setenv(WS, "ws-p1")
@@ -441,6 +442,7 @@ def test_a16_con_la_autenticacion_desactivada_la_configuracion_sigue_cerrada(rea
     assert api.status_code == 401, api.status_code
     for r in (html, api):
         assert 'data-config="' not in r.text
+
 
 def test_a16_la_configuracion_solo_la_ve_administracion(real_app, auth_on):
     """NEGATIVO y positivo: anónimo a la entrada, lector y revisor 403,
@@ -582,7 +584,7 @@ def test_a16_dice_paneles_permiso_y_juego_en_lenguaje_de_producto(
     r = _html(admin, "/admin/configuracion")
     aplicar = re.search(r'<section[^>]*data-config="aplicar".*?</section>', r.text, re.S)
     assert 'data-permiso-causa="desactivado"' in aplicar.group(0)
-    assert "siguiente petición" in aplicar.group(0)
+    assert "reiniciar el servicio" in aplicar.group(0)
 
 
 def test_a16_enlazada_desde_el_menu_de_administracion(real_app, auth_on):
@@ -648,3 +650,29 @@ def test_a16_un_fallo_de_lectura_se_dice_sin_nombres_de_excepcion(
     assert r.status_code == 200, r.status_code
     assert _fila_de(r.text, "Biblioteca de partidas")[0] == NO_SE_PUEDE_LEER
     assert "KeyError" not in r.text and "marca-del-mensaje-interno" not in r.text
+
+
+def test_a16_una_cadena_vacia_es_sin_declarar_y_solo_espacios_se_dice(
+    real_app, auth_on, monkeypatch
+):
+    """Vacía y solo espacios NO son lo mismo para el producto, y la pantalla
+    no los confunde: la cadena vacía se dice «sin declarar»; un valor de solo
+    espacios se enseña tal cual, marcado. Nunca ««» (solo espacios)»."""
+    from app.config import get_settings
+    from app.configuracion_efectiva import _texto
+
+    assert _texto("") == "sin declarar"
+    assert _texto(None) == "sin declarar"
+    assert _texto("   ") == "«   » (solo espacios)"
+    assert _texto("neo4j") == "neo4j"
+
+    monkeypatch.setenv("S9K_NEO4J_USER", "")
+    get_settings.cache_clear()
+    try:
+        admin, _ = _cliente(real_app, auth_on, "p1_cfg_vacia", "admin")
+        r = _html(admin, "/admin/configuracion")
+        assert r.status_code == 200, r.status_code
+        assert _fila_de(r.text, "Usuario del grafo")[0] == "sin declarar"
+        assert "«» (solo espacios)" not in r.text
+    finally:
+        get_settings.cache_clear()
