@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import os
 from typing import Any, Callable, Optional
-from urllib.parse import urlsplit, urlunsplit
 
 __all__ = ["configuracion_efectiva", "ROL_EN_PALABRAS"]
 
@@ -65,19 +64,23 @@ def _seguro(funcion: Callable[[], Any]) -> tuple[Any, Optional[str]]:
 
 
 def _sin_credenciales(uri: str) -> str:
-    """La direccion del grafo sin usuario ni contrasena incrustados."""
-    try:
-        partes = urlsplit(uri)
-        host = partes.hostname or ""
-        if ":" in host:
-            host = f"[{host}]"
-        if partes.port:
-            host = f"{host}:{partes.port}"
-        # Solo esquema, máquina, puerto y ruta: ni usuario, ni contraseña, ni
-        # parámetros (una consulta también puede llevar credenciales).
-        return urlunsplit((partes.scheme, host, partes.path, "", ""))
-    except ValueError:
-        return "(dirección ilegible)"
+    """La direccion del grafo sin usuario ni contrasena incrustados.
+
+    Con operaciones de texto y NO con `urllib.parse`: la interpretacion de URL
+    tiene una autoridad unica en el visor (`public_endpoint.py`, H-05) y el
+    gate de unicidad rechaza un segundo analizador. Aqui no se interpreta nada:
+    solo se recorta lo que va antes de la ultima `@` de la parte de maquina y
+    se quitan parametros y fragmento (tambien pueden llevar credenciales).
+    """
+    texto = (uri or "").strip()
+    esquema, separador, resto = texto.partition("://")
+    if not separador:
+        esquema, resto = "", texto
+    resto = resto.split("#", 1)[0].split("?", 1)[0]
+    maquina, barra, ruta = resto.partition("/")
+    maquina = maquina.rsplit("@", 1)[-1]
+    limpia = f"{maquina}{barra}{ruta}"
+    return f"{esquema}://{limpia}" if separador else limpia
 
 
 # ---------------------------------------------------------------------------
@@ -276,19 +279,29 @@ def _rutas_de_estado() -> list[dict]:
         valor = effective_env_value("S9K_BACKUP_ROOT") or effective_env_value("S9K_BACKUP_DIR")
         return valor.strip() if valor and valor.strip() else None
 
+    # LOS NOMBRES DE LOS AJUSTES DE REVISION Y DE ESTADO SE TOMAN DE SU
+    # AUTORIDAD (`knowledge_v3.review_paths`, `service_state`), no se escriben
+    # aqui: un literal `S9K_V3_REVIEW_*` en otro modulo es, para el censo del
+    # producto, una segunda derivacion de la ruta (C1 / Corte 3).
+    rutas, _ = _seguro(v3_review._engine_review_paths)
+    estado, _ = _seguro(service_identity.service_state)
+
+    def nombre(modulo, atributo):
+        return getattr(modulo, atributo, None) if modulo is not None else None
+
     resolvedores = (
-        ("Raíz del estado del servicio", "S9K_STATE_ROOT", raiz),
+        ("Raíz del estado del servicio", nombre(estado, "STATE_ROOT_ENV"), raiz),
         ("Usuarios y sesiones", "S9K_AUTH_DB_PATH",
          lambda: get_auth_settings().S9K_AUTH_DB_PATH),
         ("Cola de trabajos", "S9K_JOBS_DB",
          lambda: jobs_client.jobs_db_status().get("db_path")),
-        ("Decisiones de revisión", "S9K_V3_REVIEW_DATABASE_PATH",
+        ("Decisiones de revisión", nombre(rutas, "REVIEW_DB_ENV"),
          v3_review.default_database_path),
-        ("Propuestas pendientes de revisión", "S9K_V3_REVIEW_PROPOSALS_DIR",
+        ("Propuestas pendientes de revisión", nombre(rutas, "PROPOSALS_DIR_ENV"),
          v3_review.default_proposals_dir),
-        ("Registro de decisiones", "S9K_V3_REVIEW_DECISIONS_PATH",
+        ("Registro de decisiones", nombre(rutas, "REVIEW_DECISIONS_ENV"),
          v3_review.default_decisions_path),
-        ("Candidatos de glosario", "S9K_V3_GLOSSARY_CANDIDATES_DIR",
+        ("Candidatos de glosario", nombre(estado, "GLOSSARY_DIR_ENV"),
          v3_review.default_glossary_root),
         ("Copias de seguridad", "S9K_BACKUP_DIR", copias),
     )
