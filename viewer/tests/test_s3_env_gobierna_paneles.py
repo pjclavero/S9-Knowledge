@@ -340,15 +340,15 @@ def test_env_gobierna_resultado_via_effective_env_value(monkeypatch, tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_caso_de_fabrica_248_sigue_intacto_setup_admin(tmp_path):
-    """`.env.example` copiado literal (auth activada, paneles apagados):
+    """`.env.example` copiado literal (auth activada, paneles encendidos):
     `/setup/admin` sigue accesible de forma anónima. Los paneles NO se
     comprueban aquí por HTTP: con auth activada y anónimo, la guarda de rol
     (`html_role_guard`/`require_admin`) redirige a `/login` ANTES de que el
     handler llegue a mirar el interruptor (302, no 404) — eso es una
     propiedad de auth, no de este corte, y ya la cubre
-    `test_instalacion_cerrada_fabrica.py`. Que la plantilla deja los cuatro
-    paneles apagados por defecto se comprueba abajo, a nivel de unidad, para
-    no acoplar esta prueba a la interacción con auth."""
+    `test_instalacion_cerrada_fabrica.py`. Que la plantilla deja los paneles
+    encendidos (P1 · A15) se comprueba abajo, a nivel de unidad, para no
+    acoplar esta prueba a la interacción con auth."""
     plantilla = (VIEWER_DIR / ".env.example").read_text(encoding="utf-8")
     servidor = _arrancar_como_operador(tmp_path, plantilla.splitlines())
     try:
@@ -362,10 +362,17 @@ def test_caso_de_fabrica_248_sigue_intacto_setup_admin(tmp_path):
     )
 
 
-def test_plantilla_sin_editar_deja_los_cuatro_paneles_apagados(monkeypatch, tmp_path):
-    """Unidad: copiar `.env.example` a `.env` literal, sin tocar nada, debe
-    dejar `slot_enabled` en `False` para los cuatro huecos -- la postura de
-    fábrica correcta, sin la interferencia de la guarda de auth."""
+def test_plantilla_sin_editar_enciende_los_paneles_y_sin_clave_siguen_apagados(
+    monkeypatch, tmp_path
+):
+    """P1 · A15. Unidad: copiar `.env.example` a `.env` literal, sin tocar
+    nada, ENCIENDE los cuatro huecos y la pantalla de resultado: es la
+    instalación normal. ANTES esta prueba exigía lo contrario (apagados de
+    fábrica, cuando los huecos servían una pantalla vacía).
+
+    Lo que NO cambia, y se mide en la misma prueba: el fallo cerrado del
+    CÓDIGO. Con el mismo `.env` sin las claves, los cinco siguen apagados; la
+    ausencia de dato nunca es permiso."""
     for k in _TODAS_LAS_CLAVES_DE_INTERRUPTOR:
         monkeypatch.delenv(k, raising=False)
     plantilla = (VIEWER_DIR / ".env.example").read_text(encoding="utf-8")
@@ -373,11 +380,25 @@ def test_plantilla_sin_editar_deja_los_cuatro_paneles_apagados(monkeypatch, tmp_
     (tmp_path / ".env").write_text(plantilla, encoding="utf-8")
 
     from app import chassis
+    from app.routers import resultado
+    for slot in chassis.FEATURE_SLOTS:
+        assert chassis.slot_enabled(slot) is True, (
+            f"el hueco {slot.key} tiene que estar encendido con la plantilla "
+            "sin editar: una instalación normal sirve los paneles."
+        )
+    assert resultado.esta_encendida() is True
+
+    sin_claves = [
+        linea for linea in plantilla.splitlines()
+        if not linea.strip().upper().startswith("S9K_PANEL_")
+    ]
+    (tmp_path / ".env").write_text("\n".join(sin_claves) + "\n", encoding="utf-8")
     for slot in chassis.FEATURE_SLOTS:
         assert chassis.slot_enabled(slot) is False, (
-            f"el hueco {slot.key} debería seguir apagado con la plantilla "
-            "sin editar."
+            f"el hueco {slot.key} se encendió SIN su clave: la ausencia de "
+            "dato se ha convertido en permiso."
         )
+    assert resultado.esta_encendida() is False
 
 
 # ---------------------------------------------------------------------------

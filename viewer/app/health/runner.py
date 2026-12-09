@@ -70,6 +70,28 @@ def _read_password_file(path: Optional[str]) -> Optional[str]:
         return None
 
 
+#: Variables de la raiz de copias, por precedencia: `S9K_BACKUP_ROOT` manda;
+#: `S9K_BACKUP_DIR` es el nombre antiguo y se sigue aceptando.
+VARIABLES_DE_COPIAS = ("S9K_BACKUP_ROOT", "S9K_BACKUP_DIR")
+
+
+def raiz_de_copias(env: Optional[Dict[str, str]] = None) -> tuple:
+    """`(valor, variable)` de la raiz de copias que usa el control de salud.
+
+    UNA sola regla, la que usa `build_default_config`, para que quien tenga
+    que ENSEÑARLA (la pantalla de configuracion) diga el valor y el nombre de
+    la variable que de verdad lo dio. Se lee del ENTORNO del proceso: es un
+    parametro operativo de la unidad, declarado por `EnvironmentFile=`, no
+    un ajuste de `.env` (ver `_gob`). `(None, None)` si no hay ninguna.
+    """
+    entorno = os.environ if env is None else env
+    for variable in VARIABLES_DE_COPIAS:
+        valor = entorno.get(variable)
+        if valor:
+            return valor, variable
+    return None, None
+
+
 def build_default_config() -> Dict[str, Any]:
     """Config de checks a partir del entorno (sin exponer secretos aguas abajo)."""
     neo4j_pw = _gob("S9K_NEO4J_PASSWORD") or _read_password_file(
@@ -95,7 +117,7 @@ def build_default_config() -> Dict[str, Any]:
         "filesystem": {"path": os.environ.get("S9K_HEALTH_DISK_PATH", "/")},
         "backups": {
             # S9K_BACKUP_DIR es el nombre antiguo; se sigue aceptando.
-            "backup_root": os.environ.get("S9K_BACKUP_ROOT") or os.environ.get("S9K_BACKUP_DIR"),
+            "backup_root": raiz_de_copias()[0],
             "warn_age_hours": _env_int("S9K_BACKUP_WARN_AGE_HOURS", checks.BACKUP_WARN_AGE_HOURS),
             "max_age_hours": _env_int("S9K_BACKUP_MAX_AGE_HOURS", checks.BACKUP_MAX_AGE_HOURS),
             "max_scan_depth": _env_int("S9K_BACKUP_MAX_SCAN_DEPTH", checks.BACKUP_MAX_SCAN_DEPTH),
