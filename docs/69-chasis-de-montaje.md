@@ -16,7 +16,7 @@ Piezas:
 | `viewer/app/main.py` | Montaje derivado del contrato + instalación de la navegación |
 | `viewer/app/templates/base.html` | Menú recorrido desde el registro, sin enlaces a mano |
 | `viewer/tests/test_chassis_mount_contract.py` | Las pruebas del contrato, contra la app real, más la copia a mano del contrato publicado |
-| `viewer/.env.example` | Los cuatro interruptores `S9K_PANEL_<KEY>_ENABLED`, encendidos en la plantilla (sin la clave, apagados) |
+| `viewer/.env.example` | Los cinco interruptores: `S9K_PANEL_<KEY>_ENABLED` de los cuatro huecos y `S9K_PANEL_RESULTADO_ENABLED`, encendidos en la plantilla (sin la clave, apagados) |
 
 ## 1. Contrato de montaje
 

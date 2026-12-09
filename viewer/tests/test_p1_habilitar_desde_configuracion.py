@@ -309,7 +309,7 @@ def test_a29_la_consola_dice_la_causa_tras_un_aplicar_rechazado(
         assert bloque, "la consola no dice por qué no se puede añadir"
         assert 'data-permiso-causa="desactivado"' in bloque.group(0)
         assert 'data-role="permiso-que-hacer"' in bloque.group(0)
-        assert "reiniciar el servicio" in bloque.group(0)
+        assert "siguiente petición" in bloque.group(0)
 
         monkeypatch.setenv(ALLOW, "1")
         monkeypatch.setenv(WS, "ws-p1")
@@ -322,9 +322,125 @@ def test_a29_la_consola_dice_la_causa_tras_un_aplicar_rechazado(
         real_app.dependency_overrides.pop(get_visibility_scope, None)
 
 
+class _AlmacenDeEnsayo:
+    """Lo mínimo del almacén de decisiones para que `aplicar()` llegue al gate:
+    un plan sellado, que se deja tomar, y un registro de desenlace que no hace
+    nada. No es un almacén: es la frontera del ensayo."""
+
+    def __init__(self, plan_hash: str):
+        self.desenlaces = []
+        self._plan = {
+            "plan_id": "plan-p1",
+            "plan_hash": plan_hash,
+            "plan_json": '{"mutation_operations": [{"op": "ensayo"}], '
+                         '"snapshot_id": "snap-p1"}',
+            "provenance_json": None,
+        }
+
+    def sealed_plan(self, *, workspace, job_id):
+        return {"plan_id": self._plan["plan_id"]}
+
+    def claim_for_apply(self, *, plan_id, now):
+        return {"claimed": True, "plan": dict(self._plan)}
+
+    def record_apply_result(self, **kwargs):
+        self.desenlaces.append(kwargs)
+
+
+def _aplicar_hasta_el_gate(monkeypatch):
+    """Ejecuta `ReviewApplyService.aplicar()` de verdad hasta el gate REAL del
+    writer (`knowledge_v3.writer.gate.evaluate`) y devuelve su veredicto.
+
+    Solo se sustituye lo que escribiría: `apply_v3` evalúa el gate con el
+    `OperatorRequest` que construyó `aplicar()` —su `env` incluido— y se
+    detiene sin escribir; `GraphWriter` no abre nada."""
+    from types import SimpleNamespace
+
+    from app.services import v3_apply
+
+    real = v3_apply._motor()
+    from knowledge_v3.writer import gate  # el puente ya está en sys.path
+
+    plan_hash = "a" * 64
+    visto: dict = {}
+
+    def apply_v3_de_ensayo(documento, peticion, *, writer, provenance):
+        vista = SimpleNamespace(plan_hash_value=plan_hash,
+                                mutation_operations=documento["mutation_operations"])
+        visto["gate"] = gate.evaluate(vista, peticion, audit_available=True)
+        raise RuntimeError("fin del ensayo: no se escribe nada")
+
+    monkeypatch.setattr(v3_apply, "_motor", lambda: v3_apply._Motor(
+        review_plan=real.review_plan, apply_v3=apply_v3_de_ensayo,
+        ProvenanceBundle=real.ProvenanceBundle, verify_effects=real.verify_effects,
+        OperatorRequest=real.OperatorRequest, GraphWriter=lambda **kw: object(),
+        MODE_APPLY=real.MODE_APPLY,
+    ))
+    servicio = v3_apply.ReviewApplyService(
+        review=SimpleNamespace(store=_AlmacenDeEnsayo(plan_hash)))
+    with pytest.raises(v3_apply.ApplyError) as exc:
+        servicio.aplicar(workspace="ws-p1", job_id="job-p1", operator_id="panel:p1")
+    return exc.value.code, visto.get("gate")
+
+
+def test_a29_aplicar_con_el_permiso_solo_en_el_env_llega_al_gate_y_el_gate_lo_admite(
+    _aislado, monkeypatch
+):
+    """P2 de la revisión: `aplicar()` tiene que entregar al gate los valores
+    que leyó de la configuración (`entorno_del_gate`). Con el permiso SOLO en
+    `.env` y el entorno del proceso limpio, el gate REAL no puede rechazar por
+    entorno. Si `aplicar()` volviera a pasar `env=dict(os.environ)`, el gate
+    diría `GATE_ENV_NOT_ALLOWED` y esto se pondría rojo."""
+    (_aislado / ".env").write_text(f"{ALLOW}=1\n{WS}=ws-p1\n", encoding="utf-8")
+    assert ALLOW not in os.environ and WS not in os.environ
+
+    codigo, veredicto = _aplicar_hasta_el_gate(monkeypatch)
+    assert veredicto is not None, (
+        f"aplicar() no llegó al gate (código {codigo}): con el permiso en .env "
+        "la escritura tiene que estar habilitada")
+    assert veredicto.allowed, (
+        "el gate del writer RECHAZA lo que la pantalla da por habilitado: "
+        f"{veredicto.codes}. aplicar() no le entrega lo que leyó de .env")
+    assert codigo == "APPLY_FAILED"  # el ensayo se detiene sin escribir
+
+
+def test_a29_el_permiso_en_minusculas_no_habilita_escribir(_aislado, monkeypatch):
+    """NEGATIVO. El gate siempre exigió los nombres exactos. Una lectura que
+    pliega mayúsculas no puede abrir la escritura: `s9k_allow_real_ingest=1`
+    en `.env` o en el entorno no habilita nada y `aplicar()` no llega al gate."""
+    from app.services import v3_apply
+
+    (_aislado / ".env").write_text(
+        f"{ALLOW.lower()}=1\n{WS.lower()}=ws-p1\n", encoding="utf-8")
+    assert v3_apply.permiso_de_aplicar("ws-p1").causa == v3_apply.PERMISO_DESACTIVADO
+    assert ALLOW not in v3_apply.entorno_del_gate()
+    codigo, veredicto = _aplicar_hasta_el_gate(monkeypatch)
+    assert codigo == "APPLY_NOT_ENABLED" and veredicto is None
+
+    monkeypatch.setenv(ALLOW.lower(), "1")
+    monkeypatch.setenv(WS.lower(), "ws-p1")
+    assert v3_apply.permiso_de_aplicar("ws-p1").causa == v3_apply.PERMISO_DESACTIVADO
+
+
 # ===========================================================================
 # A16 / P8 · configuración efectiva, solo lectura, solo administración
 # ===========================================================================
+
+def test_a16_con_la_autenticacion_desactivada_la_configuracion_sigue_cerrada(real_app):
+    """NEGATIVO. Sin autenticación no hay identidad que pueda ser
+    administradora: el navegador va a la entrada y la API recibe 401. Nunca
+    se sirve la pantalla."""
+    from app.auth.config import get_auth_settings
+
+    assert get_auth_settings().S9K_AUTH_ENABLED is False  # ancla del conftest
+    anonimo, _ = _cliente(real_app)
+    html = _html(anonimo, "/admin/configuracion")
+    assert html.status_code == 302, html.status_code
+    assert html.headers["location"].startswith("/login")
+    api = anonimo.get("/admin/configuracion", headers={"accept": "application/json"})
+    assert api.status_code == 401, api.status_code
+    for r in (html, api):
+        assert 'data-config="' not in r.text
 
 def test_a16_la_configuracion_solo_la_ve_administracion(real_app, auth_on):
     """NEGATIVO y positivo: anónimo a la entrada, lector y revisor 403,
@@ -369,8 +485,17 @@ def test_a16_la_configuracion_no_muestra_ningun_secreto(
                           str(len("contenido-marca-secreta-del-fichero")) + " caracteres",
                           "longitud"):
             assert prohibido not in r.text, f"la pantalla publica {prohibido!r}"
-        assert "se lee de un fichero" in r.text
+        assert "se lee del fichero declarado" in r.text
         assert "bolt://localhost:7687" in r.text
+
+        # El fichero declarado NO existe: el producto usa en silencio la
+        # escrita (`Settings.neo4j_password`), y la pantalla tiene que decirlo.
+        monkeypatch.setenv("S9K_NEO4J_PASSWORD_FILE", str(directorio / "no-existe"))
+        get_settings.cache_clear()
+        r = _html(admin, "/admin/configuracion")
+        assert ("el fichero declarado no existe; se está usando la contraseña "
+                "escrita en la configuración") in r.text
+        assert "valor-marca-secreta-directa" not in r.text
 
         monkeypatch.delenv("S9K_NEO4J_PASSWORD_FILE")
         get_settings.cache_clear()
@@ -445,6 +570,8 @@ def test_a16_dice_paneles_permiso_y_juego_en_lenguaje_de_producto(
             tabla.group(0), re.S)
     )
     assert filas.get("Operaciones") == "encendido", filas
+    assert filas.get("Revisión") == "encendido", filas
+    assert "Review" not in filas, "el panel sale con su nombre interno"
     assert filas.get("Fuentes") == "apagado", filas
     assert filas.get("Resultado y procedencia") == "encendido", filas
     aplicar = re.search(r'<section[^>]*data-config="aplicar".*?</section>', r.text, re.S)
@@ -455,7 +582,7 @@ def test_a16_dice_paneles_permiso_y_juego_en_lenguaje_de_producto(
     r = _html(admin, "/admin/configuracion")
     aplicar = re.search(r'<section[^>]*data-config="aplicar".*?</section>', r.text, re.S)
     assert 'data-permiso-causa="desactivado"' in aplicar.group(0)
-    assert "reiniciar el servicio" in aplicar.group(0)
+    assert "siguiente petición" in aplicar.group(0)
 
 
 def test_a16_enlazada_desde_el_menu_de_administracion(real_app, auth_on):
@@ -472,3 +599,52 @@ def test_a16_enlazada_desde_el_menu_de_administracion(real_app, auth_on):
 
     _, revisor_user = _cliente(real_app, auth_on, "p1_cfg_menu_rev", "reviewer")
     assert "admin_config" not in {i["route_name"] for i in nav_for(real_app, revisor_user)}
+
+
+def _fila_de(html: str, que: str):
+    """(valor, ajuste) de la fila `que` de la pantalla de configuración."""
+    m = re.search(r"<td>" + re.escape(que) + r"</td>\s*<td>\s*<strong>(.*?)</strong>"
+                  r".*?</td>\s*<td>(?:<code>(.*?)</code>|[^<]*)</td>", html, re.S)
+    assert m, f"no hay fila {que!r}"
+    return m.group(1).strip(), m.group(2)
+
+
+def test_a16_las_copias_salen_de_la_regla_del_control_de_salud(
+    real_app, auth_on, monkeypatch, tmp_path
+):
+    """La raíz de copias es la que usa el control de salud
+    (`runner.raiz_de_copias`): `S9K_BACKUP_ROOT` antes que el nombre antiguo
+    `S9K_BACKUP_DIR`, y la columna nombra la variable que DE VERDAD la dio."""
+    from app.health import runner
+
+    nueva, antigua = str(tmp_path / "copias-nuevas"), str(tmp_path / "copias-antiguas")
+    monkeypatch.setenv("S9K_BACKUP_ROOT", nueva)
+    monkeypatch.setenv("S9K_BACKUP_DIR", antigua)
+    assert runner.build_default_config()["backups"]["backup_root"] == nueva
+    admin, _ = _cliente(real_app, auth_on, "p1_cfg_copias", "admin")
+    assert _fila_de(_html(admin, "/admin/configuracion").text,
+                    "Copias de seguridad") == (nueva, "S9K_BACKUP_ROOT")
+
+    monkeypatch.delenv("S9K_BACKUP_ROOT")
+    assert runner.build_default_config()["backups"]["backup_root"] == antigua
+    assert _fila_de(_html(admin, "/admin/configuracion").text,
+                    "Copias de seguridad") == (antigua, "S9K_BACKUP_DIR")
+
+
+def test_a16_un_fallo_de_lectura_se_dice_sin_nombres_de_excepcion(
+    real_app, auth_on, monkeypatch
+):
+    """NEGATIVO. Un dato que no se puede leer se dice en lenguaje de producto;
+    ni el nombre de la excepción ni su mensaje llegan a la pantalla."""
+    from app import sources_catalog
+    from app.configuracion_efectiva import NO_SE_PUEDE_LEER
+
+    def rota():
+        raise KeyError("marca-del-mensaje-interno")
+
+    monkeypatch.setattr(sources_catalog, "raiz_de_bovedas", rota)
+    admin, _ = _cliente(real_app, auth_on, "p1_cfg_fallo", "admin")
+    r = _html(admin, "/admin/configuracion")
+    assert r.status_code == 200, r.status_code
+    assert _fila_de(r.text, "Biblioteca de partidas")[0] == NO_SE_PUEDE_LEER
+    assert "KeyError" not in r.text and "marca-del-mensaje-interno" not in r.text

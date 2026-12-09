@@ -38,8 +38,12 @@
   <p style="color:#555;">
     Esto es lo que el servicio está usando <strong>ahora mismo</strong>. Esta
     pantalla solo muestra: no cambia nada. Para cambiar un valor, quien
-    administra el servidor edita la configuración del visor (el ajuste de la
-    última columna) y reinicia el servicio. Las contraseñas no se muestran nunca.
+    administra el servidor edita el ajuste de la última columna. Lo que esté en
+    el fichero de entorno del servicio solo cambia al reiniciarlo. Lo que esté
+    en el <code>.env</code> del visor se vuelve a leer en cada petición para los
+    paneles, la biblioteca y el permiso de añadir al conocimiento; el grafo
+    (proveedor, dirección, usuario y contraseña) se prepara al arrancar y pide
+    reiniciar. Las contraseñas no se muestran nunca.
   </p>
 
   <h3>Biblioteca y montaje</h3>
@@ -64,7 +68,8 @@
         <p>{{ aplicar.permiso.que_hacer }}</p>
       {% endif %}
     {% else %}
-      <p>No se puede leer si añadir al conocimiento está habilitado{% if aplicar.error %} ({{ aplicar.error }}){% endif %}.</p>
+      <p>No se ha podido leer si añadir al conocimiento está habilitado; el
+        detalle está en el registro del servicio.</p>
     {% endif %}
     {% if aplicar.filas %}
       {{ tabla(aplicar.filas, "aplicar-ajustes") }}

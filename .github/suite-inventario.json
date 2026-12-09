@@ -474,7 +474,7 @@
     "viewer/tests/test_next_url_redireccion_seguida.py": 3,
     "viewer/tests/test_p0_autoridad_admin_full.py": 12,
     "viewer/tests/test_p0_autoridad_admin_full_http.py": 7,
-    "viewer/tests/test_p1_habilitar_desde_configuracion.py": 13,
+    "viewer/tests/test_p1_habilitar_desde_configuracion.py": 18,
     "viewer/tests/test_panel_causa_del_plan_superseded.py": 5,
     "viewer/tests/test_panel_entities.py": 40,
     "viewer/tests/test_panel_has_error_tras_reintento.py": 2,
@@ -569,7 +569,7 @@
     "viewer/tests/test_graph_ux_v2.py",
     "viewer/tests/test_panel_apply_desde_la_ui.py"
   ],
-  "total": 10811,
+  "total": 10829,
   "modulos": {
     "contracts/knowledge-v3/v1/tests/test_contracts_v3.py": 526,
     "contracts/review-ingest/v1/tests/test_contracts_v1.py": 38,
@@ -887,7 +887,7 @@
     "viewer/tests/test_next_url_redireccion_seguida.py": 4,
     "viewer/tests/test_p0_autoridad_admin_full.py": 27,
     "viewer/tests/test_p0_autoridad_admin_full_http.py": 7,
-    "viewer/tests/test_p1_habilitar_desde_configuracion.py": 13,
+    "viewer/tests/test_p1_habilitar_desde_configuracion.py": 18,
     "viewer/tests/test_panel_causa_del_plan_superseded.py": 5,
     "viewer/tests/test_panel_entities.py": 73,
     "viewer/tests/test_panel_has_error_tras_reintento.py": 2,

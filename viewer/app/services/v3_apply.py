@@ -254,9 +254,10 @@ ENV_WRITER_WORKSPACE = "S9K_WRITER_WORKSPACE"
 # que escribir `S9K_ALLOW_REAL_INGEST=1` y `S9K_WRITER_WORKSPACE=<juego>` en el
 # `.env` del servicio no habilitaba nada: la pantalla decia «no habilitado» y no
 # habia forma de saber por que. Ahora se lee por la MISMA autoridad que el resto
-# de ajustes gobernados por `.env` (`app.config.effective_env_value`: entorno del
-# proceso > `.env` > nada), y el gate del writer recibe EXACTAMENTE esos valores
-# (`entorno_del_gate`): la pantalla y el gate no pueden discrepar.
+# de ajustes gobernados por `.env` (entorno del proceso > `.env` > nada; con el
+# nombre exacto, `app.config.effective_env_value_exacto`), y el gate del writer
+# recibe EXACTAMENTE esos valores (`entorno_del_gate`): la pantalla y el gate no
+# pueden discrepar.
 
 #: Causas CERRADAS de «¿se puede anadir al conocimiento?». Se pintan por codigo.
 PERMISO_HABILITADO = "habilitado"
@@ -269,12 +270,17 @@ CAUSAS_DE_PERMISO = (
 
 
 def declaracion_de_escritura() -> dict:
-    """Las DOS declaraciones del gate, con su valor EFECTIVO (o `None`)."""
-    from app.config import effective_env_value  # noqa: PLC0415
+    """Las DOS declaraciones del gate, con su valor EFECTIVO (o `None`).
+
+    Con el nombre EXACTO (`effective_env_value_exacto`): el gate del writer
+    las ha exigido siempre asi, y una clave en minusculas en `.env` no puede
+    abrir la escritura por una lectura mas tolerante que la del gate.
+    """
+    from app.config import effective_env_value_exacto  # noqa: PLC0415
 
     return {
-        ENV_ALLOW_REAL_INGEST: effective_env_value(ENV_ALLOW_REAL_INGEST),
-        ENV_WRITER_WORKSPACE: effective_env_value(ENV_WRITER_WORKSPACE),
+        ENV_ALLOW_REAL_INGEST: effective_env_value_exacto(ENV_ALLOW_REAL_INGEST),
+        ENV_WRITER_WORKSPACE: effective_env_value_exacto(ENV_WRITER_WORKSPACE),
     }
 
 
@@ -342,8 +348,10 @@ class PermisoDeAplicar:
         else:
             paso = f"cambiar el juego en el que se puede escribir por {juego}"
         return (f"Para habilitarlo, quien administra el servicio tiene que {paso} "
-                "en la configuración del visor y reiniciar el servicio. La pantalla "
-                "«Configuración» del menú de administración dice qué ajuste falta.")
+                "en la configuración del visor. Si lo escribe en el fichero de entorno "
+                "del servicio, hay que reiniciarlo; si lo escribe en el .env del "
+                "visor, vale desde la siguiente petición. La pantalla «Configuración» "
+                "del menú de administración dice qué ajuste falta.")
 
     def para_pantalla(self) -> dict:
         return {

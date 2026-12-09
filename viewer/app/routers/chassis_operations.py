@@ -753,7 +753,7 @@ def _permiso_aplicar(workspace: Optional[str] = None) -> Optional[dict]:
 
         return permiso_de_aplicar(workspace).para_pantalla()
     except Exception as exc:  # noqa: BLE001 - la pantalla no se cae por esto
-        panel_errors.registrar("APPLY_NOT_ENABLED", exc)
+        panel_errors.registrar("APPLY_PERMISSION_UNREADABLE", exc)
         return None
 
 
