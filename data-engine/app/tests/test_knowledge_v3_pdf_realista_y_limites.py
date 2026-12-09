@@ -135,7 +135,10 @@ def _pdf_realista(paginas: list[list[str]], *, anotacion: str | None = None) -> 
 #: siguiente) y otra con la palabra del objeto CORTADA con guion.
 PAGINAS_REALISTAS = [
     [
-        "La crónica de la ﬁesta del solsticio cuenta lo siguiente.",
+        # Tilde y ligadura en una frase NEUTRA. (Una primera version decia
+        # «la cronica ... cuenta lo siguiente.», que es un marco REPORTATIVO:
+        # el extractor, con razon, no afirma lo que viene despues como hecho.)
+        "El día del solsticio hubo una gran ﬁesta en el castillo.",
         "Sela Marrec es miembro de la",
         "Cofradia de Ambar y vive en Vado Alto.",
     ],
@@ -175,20 +178,24 @@ def test_un_pdf_realista_produce_la_relacion_partida_entre_lineas(tmp_path):
     # subcadena sobre algo que se llame «texto»; aqui se mide CONTENIDO
     # extraido, no la redaccion de un mensaje, y no se le suma deuda.
     leido = normalize_text(" ".join(e["text"] or "" for e in informe["episodes"]))
-    assert leido.find("crónica") >= 0, "las tildes no llegaron"
+    assert leido.find("día") >= 0, "las tildes no llegaron"
     assert leido.find("fiesta") >= 0, "la ligadura no llego"
-    assert leido.find("Cofradia de Ambar") >= 0, "la palabra cortada no se unio"
+    assert leido.find("lidera la Cofradia de Ambar") >= 0, "la palabra cortada no se unio"
 
     miembro = _decisiones(informe, "MEMBER_OF")
     assert any(d["subject_entity_id"] == "entity:sela-marrec"
                and d["object_entity_id"] == "entity:cofradia-ambar"
                for d in miembro), (
-        "la relacion partida entre dos lineas visuales no se ha extraido: "
-        f"{[(d['subject_entity_id'], d['object_entity_id']) for d in miembro]}"
+        "la relacion partida entre dos lineas visuales no se ha extraido.\n"
+        f"episodios: {[(e['page'], e['text']) for e in informe['episodes']]}\n"
+        f"menciones: {[m.get('surface') for m in informe['mentions']]}\n"
+        f"decisiones: {[(d['predicate'], d['subject_entity_id'], d['object_entity_id'], d['decision']) for d in informe['decisions']]}\n"
+        f"diagnosticos: {sorted({d.get('code') for d in informe['diagnostics']})}"
     )
     lidera = _decisiones(informe, "LEADS")
     assert any(d["object_entity_id"] == "entity:cofradia-ambar" for d in lidera), (
-        "la relacion con la palabra cortada con guion no se ha extraido"
+        "la relacion con la palabra cortada con guion no se ha extraido: "
+        f"{[(d['predicate'], d['subject_entity_id'], d['object_entity_id']) for d in informe['decisions']]}"
     )
 
 
