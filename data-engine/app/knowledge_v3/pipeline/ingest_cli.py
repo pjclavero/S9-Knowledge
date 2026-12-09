@@ -191,72 +191,11 @@ def merge_catalogo(graph_rows: Sequence[dict], declaradas: Sequence[dict]) -> li
     entidades. Copiar la fusion en el segundo sitio habria creado justo lo que
     este fichero ya advierte en `reconcile`: una segunda ruta que se desvia de
     la primera sin que nada lo note.
-
-    P3 (A12/A47) — EL GLOSARIO DEL ADMINISTRADOR TAMBIEN CUENTA PARA LO QUE YA
-    EXISTE. Antes, una entrada del catalogo cuyo `entity_id` ya estaba en el
-    grafo se DESCARTABA entera: los alias que el administrador anadia desde la
-    web a una entidad existente --el caso normal de promover un candidato de la
-    revision-- no llegaban nunca al glosario de la ingesta (el handler del
-    producto SIEMPRE abre driver de lectura). Ahora, para el mismo `entity_id`,
-    la fila del grafo se COMPLETA con lo declarado, con este reparto:
-
-      * IDENTIDAD -> manda el grafo: `entity_id`, `version`, `state_hash` y
-        `type` son los del nodo. Son lo que el plan ancla y lo que el executor
-        contrasta; cambiarlos desde un fichero produciria `EXEC_VERSION_MISMATCH`
-        o un conflicto de tipos en una entidad ya escrita.
-      * NOMBRE CANONICO -> manda el grafo, por la misma razon: es el `name`
-        persistido del nodo y lo que `reconcile` usa para no renombrarlo.
-      * FORMAS RECONOCIBLES -> UNION: los alias del nodo, los alias declarados
-        y, si el catalogo nombra la entidad de otra forma que el grafo, ese
-        nombre declarado como una forma mas. Asi lo que el administrador guarda
-        en el glosario SI llega a la siguiente ingesta, sin tocar la identidad.
-        Quitar del catalogo un alias que el nodo ya tiene NO lo quita del
-        reconocimiento: ese alias es conocimiento ya escrito en el grafo.
-      * DISCREPANCIA -> se DECLARA en la fila (`discrepancias_con_catalogo`)
-        cuando el catalogo dice otro tipo u otro nombre: no se resuelve en
-        silencio ni hacia un lado ni hacia el otro.
     """
-    declaradas_por_id = {e["entity_id"]: e for e in declaradas}
-    mundo: list[dict] = []
-    for fila in graph_rows:
-        declarada = declaradas_por_id.get(fila["entity_id"])
-        mundo.append(fila if declarada is None else _completar_con_catalogo(fila, declarada))
     observados = {f["entity_id"] for f in graph_rows}
-    return mundo + [
+    return list(graph_rows) + [
         e for e in declaradas if e["entity_id"] not in observados
     ]
-
-
-def _completar_con_catalogo(fila: dict, declarada: dict) -> dict:
-    """La fila del GRAFO con las formas reconocibles que declara el catalogo."""
-    completa = dict(fila)
-    nombre_grafo = str(fila.get("name") or "")
-    vistos = {" ".join(nombre_grafo.casefold().split())}
-    alias: list[str] = []
-    candidatos = list(fila.get("aliases") or ()) + [declarada.get("name")] + list(
-        declarada.get("aliases") or ())
-    for forma in candidatos:
-        if not isinstance(forma, str) or not forma.strip():
-            continue
-        clave = " ".join(forma.casefold().split())
-        if clave in vistos:
-            continue
-        vistos.add(clave)
-        alias.append(forma)
-    completa["aliases"] = alias
-    discrepancias = []
-    if declarada.get("type") and declarada.get("type") != fila.get("type"):
-        discrepancias.append({"campo": "type", "grafo": fila.get("type"),
-                              "catalogo": declarada.get("type")})
-    nombre_declarado = declarada.get("name")
-    if (isinstance(nombre_declarado, str) and nombre_declarado.strip()
-            and " ".join(nombre_declarado.casefold().split())
-            != " ".join(nombre_grafo.casefold().split())):
-        discrepancias.append({"campo": "name", "grafo": nombre_grafo,
-                              "catalogo": nombre_declarado})
-    if discrepancias:
-        completa["discrepancias_con_catalogo"] = discrepancias
-    return completa
 
 
 def identidades_por_entidad(entities: Sequence[dict]) -> dict[str, dict]:

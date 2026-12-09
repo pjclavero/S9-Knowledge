@@ -89,12 +89,15 @@ cadena `decision_audit` del almacén de revisión
 pantalla dice que el glosario sí se actualizó. `GlossaryCandidateStore`
 (JSONL heredado) sigue sin API de aplicación.
 
-La siguiente ingesta lee el catálogo resultante también para las entidades
-que ya están en el grafo (`ingest_cli.merge_catalogo`): el grafo conserva la
-identidad —`entity_id`, versión, tipo y nombre canónico—, los alias del
-catálogo y un nombre distinto se SUMAN como formas reconocibles, y una
-discrepancia de tipo o nombre se declara en la fila
-(`discrepancias_con_catalogo`).
+**Alcance real, hoy.** La ingesta del producto siempre lee el grafo, y
+`ingest_cli.merge_catalogo` usa el catálogo sólo para las entidades que
+todavía NO están en él. Por tanto, lo que se incorpora al glosario se usa en
+la siguiente ingesta para las entradas que aún no están en el conocimiento;
+para una entidad que ya está, el alias o el cambio se guarda en el glosario
+pero todavía no cambia su reconocimiento. Las pantallas lo dicen entrada a
+entrada (y antes de confirmar la incorporación). Llevar el glosario también a
+las entidades del grafo es un cambio de motor aparte (P3b), con su propio
+diseño.
 
 ## Qué no se aplica
 

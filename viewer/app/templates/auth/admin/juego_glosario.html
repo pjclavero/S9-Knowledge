@@ -7,16 +7,24 @@
   <h2>Glosario de «{{ juego.nombre_visible | e }}»</h2>
   <p>
     Carpeta de la bóveda: <code>{{ juego.carpeta | e }}</code>.
-    La siguiente ingesta de este juego usará lo que guardes aquí: el motor
-    solo reconoce los personajes, lugares, facciones y demás entradas que
-    estén en el glosario, por su nombre o por cualquiera de sus alias.
+    El motor solo reconoce los personajes, lugares, facciones y demás entradas
+    que conoce, por su nombre o por sus alias.
   </p>
-  <p style="color:#555;">
-    Si una entrada ya existe en el grafo de conocimiento, se conservan su tipo
-    y su nombre tal como están allí; los alias que añadas aquí —y un nombre
-    distinto, si lo cambias— se suman como formas por las que reconocerla.
-    Quitar aquí un alias que el grafo ya tiene no lo borra del grafo.
+  <p data-state="alcance-del-glosario" style="color:#555;">
+    <strong>Qué usa la siguiente ingesta.</strong> Las entradas que todavía
+    <em>no</em> están en el conocimiento se reconocen con lo que guardes aquí
+    (nombre, tipo y alias). Para las entradas que <em>ya</em> están en el
+    conocimiento, los cambios de este glosario todavía no se aplican al
+    reconocimiento: la ingesta las sigue reconociendo por el nombre y los alias
+    que ya tiene el conocimiento. Cada entrada dice en cuál de los dos casos está.
   </p>
+  {% if not conocimiento_comprobado %}
+    <p role="alert" data-state="conocimiento-sin-comprobar">
+      No se ha podido comprobar qué entradas están ya en el conocimiento (el
+      grafo no responde ahora mismo), así que no se puede decir cuáles de tus
+      cambios usará la siguiente ingesta.
+    </p>
+  {% endif %}
   <p><a href="{{ url_candidatos | e }}">Ver los nombres y alias propuestos en la revisión</a></p>
 
   <section style="border:1px solid #ccc;border-radius:6px;padding:1rem;margin-bottom:1.5rem;">
@@ -81,7 +89,14 @@
             <label>Alias, uno por línea
               <textarea name="alias" rows="2">{{ e.alias_texto | e }}</textarea>
             </label>
-            {% if e.pendiente_de_crear %}<small>Todavía no existe en el grafo: se creará cuando se apruebe en la revisión.</small>{% endif %}
+            {% if e.en_conocimiento %}
+              <small data-estado-conocimiento="en-conocimiento">Ya está en el conocimiento:
+                los cambios que hagas aquí se guardan en el glosario, pero todavía no
+                cambian cómo la reconoce la ingesta.</small>
+            {% elif e.en_conocimiento is not none %}
+              <small data-estado-conocimiento="fuera">Todavía no está en el conocimiento:
+                la siguiente ingesta la reconoce con lo que guardes aquí.</small>
+            {% endif %}
             <button type="submit">Guardar</button>
           </form>
           <form method="post" action="/admin/juegos/glosario/entidad/borrar" style="display:inline;">

@@ -21,6 +21,20 @@
       {% elif juego %}
         <section style="border:1px solid #ccc;border-radius:6px;padding:1rem;margin-bottom:1rem;">
           <h3>Añadir como alias de una entrada del glosario de «{{ juego.nombre_visible | e }}»</h3>
+          {% if sugerida_en_conocimiento %}
+            <p role="alert" data-state="alias-sin-efecto">
+              «{{ sugerida_en_conocimiento.nombre | e }}» ya está en el conocimiento:
+              si añades aquí el alias, se guardará en el glosario, pero la ingesta
+              todavía no lo usará para reconocerla.
+            </p>
+          {% endif %}
+          {% if not conocimiento_comprobado %}
+            <p role="alert" data-state="conocimiento-sin-comprobar">
+              No se ha podido comprobar qué entradas están ya en el conocimiento:
+              si la entrada elegida ya lo está, el alias se guardará pero la
+              ingesta todavía no lo usará.
+            </p>
+          {% endif %}
           {% if entradas %}
           <form method="post" action="/admin/juegos/candidato/incorporar">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -33,7 +47,7 @@
             <label>Entrada
               <select name="entidad">
                 {% for e in entradas %}
-                  <option value="{{ e.entity_id | e }}" {% if e.entity_id == sugerida %}selected{% endif %}>{{ e.nombre | e }} ({{ e.tipo_nombre | e }})</option>
+                  <option value="{{ e.entity_id | e }}" {% if e.entity_id == sugerida %}selected{% endif %}>{{ e.nombre | e }} ({{ e.tipo_nombre | e }}){% if e.en_conocimiento %} — ya en el conocimiento: el alias no se usará todavía{% endif %}</option>
                 {% endfor %}
               </select>
             </label>

@@ -60,9 +60,8 @@
               </label>
               {% if fijo %}
                 <input type="hidden" name="identificador" value="{{ ident | e }}">
-                <p>Identificador del juego: <code>{{ ident | e }}</code>. Es el que ya
-                   usa esta instalación y no se puede cambiar desde aquí: con otro, los
-                   permisos concedidos dejarían de valer.</p>
+                <p>El juego usará el identificador interno que ya tiene esta
+                   instalación: con otro, los permisos concedidos dejarían de valer.</p>
               {% else %}
                 <label>Identificador del juego (corto, sin espacios; no se puede cambiar después)
                   <input type="text" name="identificador" required maxlength="128"

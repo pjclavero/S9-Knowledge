@@ -19,7 +19,8 @@
 } %}
 {% set puede_decidir = auth_user and auth_user.role == "admin" %}
 <main class="v3r-shell">
-  <header><h1>Candidatos de glosario</h1><p>Nombres y alias propuestos al corregir propuestas en la revisión. No se aplican solos: un administrador decide si se incorporan al glosario del juego o se descartan, y la siguiente ingesta usa el glosario resultante.</p></header>
+  <header><h1>Candidatos de glosario</h1><p>Nombres y alias propuestos al corregir propuestas en la revisión. No se aplican solos: un administrador decide si se incorporan al glosario del juego o se descartan.</p>
+    <p data-state="alcance-del-glosario">La siguiente ingesta usa el glosario para las entradas que todavía no están en el conocimiento. Un alias añadido a una entrada que ya está en el conocimiento se guarda en el glosario, pero todavía no cambia cómo la reconoce la ingesta.</p></header>
   {#
     AUSENCIA != CERO, también aquí. El `{% else %}` del bucle de abajo dice «no
     hay candidatos en este workspace», que con el almacén caído sería una

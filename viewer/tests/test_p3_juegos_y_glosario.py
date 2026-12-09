@@ -902,6 +902,8 @@ def test_el_identificador_es_el_del_despliegue(entorno):
     pagina = c.get("/admin/juegos").text
     assert re.search(rf'type="hidden" name="identificador" value="{WS}"', pagina), (
         "el identificador del despliegue no viene fijado en el formulario")
+    # Se envía, pero no se pinta: no hace falta para dar de alta.
+    assert f"<code>{WS}</code>" not in pagina
     r = _alta(c, identificador="otro-juego")
     assert r.status_code == 400 and "el que ya usa esta instalación" in r.text
     assert not _perfil(e).exists()
@@ -1199,3 +1201,110 @@ def test_aislamiento_con_un_solo_juego_dado_de_alta(entorno):
     assert r.status_code == 404, r.status_code
     assert _catalogo(e).read_bytes() == l5r
     assert _candidato(e, WS_T, ajeno["candidate_id"])["status"] == "PROPOSED"
+
+
+# ===========================================================================
+# Tercera ronda (P3a): la pantalla dice la verdad sin tocar el motor
+# ===========================================================================
+
+class _GrafoDePrueba:
+    """Doble mínimo del proveedor de grafo del visor: sabe qué `entity_id` están
+    ya en el conocimiento y apunta cada consulta para comprobar su ámbito."""
+
+    def __init__(self, ids):
+        self.ids = set(ids)
+        self.consultas = []
+
+    def is_connected(self):
+        return True
+
+    def entity(self, entity_id, *, workspaces=None):
+        self.consultas.append((entity_id, workspaces))
+        if entity_id in self.ids and workspaces == frozenset({WS}):
+            return {"id": entity_id, "workspace": WS}
+        return None
+
+
+def _bloque(pagina: str, entity_id: str) -> str:
+    m = re.search(rf'data-entrada="{re.escape(entity_id)}".*?</article>', pagina, re.S)
+    assert m, f"la entrada {entity_id} no aparece en la página"
+    return m.group(0)
+
+
+def test_la_pantalla_dice_que_cambios_usa_la_siguiente_ingesta(entorno, monkeypatch):
+    """Sin cambiar el motor: para una entrada que YA está en el conocimiento, los
+    cambios del glosario todavía no se aplican al reconocimiento, y la pantalla
+    lo dice entrada a entrada y antes de confirmar una incorporación."""
+    from app.routers import juegos as juegos_router
+
+    e = entorno
+    c = _cliente(e, "jefa")
+    assert _alta(c).status_code == 303
+    assert _guardar_entrada(c, "Clan Grulla", "Faction").status_code == 303
+    assert _guardar_entrada(c, "Doji Hotaru", "Character").status_code == 303
+    grafo = _GrafoDePrueba({"entity:clan-grulla"})
+    monkeypatch.setattr(juegos_router, "_proveedor", lambda: grafo)
+
+    pagina = _glosario(c)
+    assert 'data-state="alcance-del-glosario"' in pagina
+    assert 'data-state="conocimiento-sin-comprobar"' not in pagina
+    assert 'data-estado-conocimiento="en-conocimiento"' in _bloque(pagina, "entity:clan-grulla")
+    assert 'data-estado-conocimiento="fuera"' in _bloque(pagina, "entity:doji-hotaru")
+    assert grafo.consultas and all(w == frozenset({WS}) for _i, w in grafo.consultas), (
+        "la comprobación no se acota al juego")
+
+    candidato = _sembrar(e, "p-alias", WS, {"subject_alias": "Grulla"})
+    decidir = c.get("/admin/juegos/candidato", params={
+        "workspace": WS, "candidato": candidato["candidate_id"]})
+    assert decidir.status_code == 200
+    assert 'data-state="alias-sin-efecto"' in decidir.text, (
+        "no avisa ANTES de confirmar de que el alias no se usará todavía")
+    assert "ya en el conocimiento: el alias no se usará todavía" in decidir.text
+
+    lista = c.get(f"/v3/review/glossary-candidates?workspace={WS}").text
+    assert 'data-state="alcance-del-glosario"' in lista
+
+    # Una entrada que NO está en el conocimiento: sin aviso de «sin efecto».
+    otro = _sembrar(e, "p-nombre", WS, {"subject_alias": "Hotaru-sama"})
+    decidir = c.get("/admin/juegos/candidato", params={
+        "workspace": WS, "candidato": otro["candidate_id"]})
+    assert 'data-state="alias-sin-efecto"' not in decidir.text
+
+
+def test_si_no_se_puede_mirar_el_conocimiento_se_dice(entorno, monkeypatch):
+    from app.routers import juegos as juegos_router
+
+    e = entorno
+    c = _cliente(e, "jefa")
+    assert _alta(c).status_code == 303
+    assert _guardar_entrada(c, "Clan Grulla", "Faction").status_code == 303
+    monkeypatch.setattr(juegos_router, "_proveedor", lambda: None)
+    pagina = _glosario(c)
+    assert 'data-state="conocimiento-sin-comprobar"' in pagina
+    assert "data-estado-conocimiento=" not in pagina, "afirma un estado que no ha podido mirar"
+
+
+def test_si_el_glosario_ya_lo_tenia_no_se_dice_que_se_actualizo(entorno, monkeypatch):
+    """Escritura `sin_cambios` + fallo al marcar: ni «SÍ se ha actualizado» ni
+    `GLOSSARY_UPDATED` de la incorporación."""
+    from app.auth import audit
+    from app.services import v3_review_store
+
+    e = entorno
+    c = _cliente(e, "jefa")
+    assert _alta(c).status_code == 303
+    assert _guardar_entrada(c, "Clan Grulla", "Faction", alias="Grulla").status_code == 303
+    candidato = _sembrar(e, "p-alias", WS, {"subject_alias": "Grulla"})
+    antes = _catalogo(e).read_bytes()
+
+    def _falla(self, *a, **k):
+        raise v3_review_store.GlossaryCandidateAlreadyResolved("PROMOTED")
+
+    monkeypatch.setattr(v3_review_store.SQLiteReviewStore, "resolve_glossary_candidate", _falla)
+    r = _incorporar(c, WS, candidato, accion="alias", entidad="entity:clan-grulla")
+    assert r.status_code == 409, r.text[:300]
+    texto = htmlmod.unescape(r.text)
+    assert "SÍ se ha actualizado" not in texto and "No se ha cambiado nada" in texto
+    assert _catalogo(e).read_bytes() == antes
+    cambios = [ev["cambio"] for ev in _eventos(e, audit.GLOSSARY_UPDATED)]
+    assert not any(cb.get("accion") == "incorporar_candidato" for cb in cambios), cambios

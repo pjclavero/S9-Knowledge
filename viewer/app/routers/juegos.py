@@ -33,6 +33,7 @@ from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
+from app import deps
 from app import glosario_juego as gj
 from app import vault_writer
 from app.auth import audit, db as auth_db
@@ -243,18 +244,57 @@ def admin_juegos_alta(
 # A12 — el glosario de un juego (perfil + catálogo)
 # ---------------------------------------------------------------------------
 
-def _vista_entidades(datos: Any) -> list[dict[str, Any]]:
+def _proveedor():
+    """El proveedor de grafo del visor, o ``None`` si no se puede construir (por
+    ejemplo, Neo4j sin configurar). Se llama aquí, no como dependencia de la
+    ruta: un proveedor que no se construye no puede tumbar la pantalla."""
+    try:
+        return deps.get_provider()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _ya_en_el_conocimiento(workspace: Optional[str], ids: list[str]) -> Optional[set[str]]:
+    """Qué entradas del glosario están YA en el conocimiento (el grafo), o
+    ``None`` si no se ha podido comprobar.
+
+    Importa porque HOY la ingesta del producto (que siempre lee el grafo) usa el
+    glosario sólo para lo que todavía NO está en el conocimiento: para una
+    entidad que ya existe, reconoce por lo que el grafo tiene, y un cambio de
+    nombre, tipo o alias hecho aquí no cambia ese reconocimiento
+    (`ingest_cli.merge_catalogo`). La pantalla tiene que decirlo, entrada a
+    entrada. Llevar el glosario también a esas entidades es otro trabajo (P3b).
+    """
+    if not workspace or not ids:
+        return set() if workspace else None
+    proveedor = _proveedor()
+    if proveedor is None:
+        return None
+    try:
+        if not proveedor.is_connected():
+            return None
+        acotado = frozenset({workspace})
+        return {i for i in ids if proveedor.entity(i, workspaces=acotado) is not None}
+    except Exception:  # noqa: BLE001 — no poder mirar no es «no está»
+        return None
+
+
+def _vista_entidades(datos: Any, en_conocimiento: Optional[set[str]] = None) -> list[dict[str, Any]]:
     filas = []
     for entidad in gj.entidades(datos):
         alias = [a for a in (entidad.get("aliases") or []) if isinstance(a, str)]
+        entity_id = str(entidad.get("entity_id"))
         filas.append({
-            "entity_id": str(entidad.get("entity_id")),
+            "entity_id": entity_id,
             "nombre": str(entidad.get("name")),
             "tipo": entidad.get("type"),
             "tipo_nombre": gj.NOMBRE_TIPO.get(entidad.get("type"), str(entidad.get("type"))),
             "alias": alias,
             "alias_texto": "\n".join(alias),
             "pendiente_de_crear": bool(entidad.get("provisional")),
+            # True: ya en el conocimiento; False: todavía no; None: no se sabe.
+            "en_conocimiento": (None if en_conocimiento is None
+                                else entity_id in en_conocimiento),
         })
     return sorted(filas, key=lambda f: (f["tipo_nombre"], gj.clave(f["nombre"])))
 
@@ -273,6 +313,13 @@ def admin_juego_glosario(
         perfil = gj.leer_perfil(registrado)
         catalogo = gj.leer_catalogo(registrado)
         datos_perfil = perfil.datos if isinstance(perfil.datos, dict) else {}
+        entradas: list[dict[str, Any]] = []
+        conocimiento_comprobado = True
+        if catalogo.error is None:
+            ids = [str(e.get("entity_id")) for e in gj.entidades(catalogo.datos)]
+            en_conocimiento = _ya_en_el_conocimiento(registrado.workspace, ids)
+            conocimiento_comprobado = en_conocimiento is not None
+            entradas = _vista_entidades(catalogo.datos, en_conocimiento)
         return templates.TemplateResponse(
             request, "auth/admin/juego_glosario.html",
             {
@@ -282,7 +329,8 @@ def admin_juego_glosario(
                 "catalogo": catalogo,
                 "titulos_texto": "\n".join(
                     t for t in (datos_perfil.get("titles") or []) if isinstance(t, str)),
-                "entradas": _vista_entidades(catalogo.datos) if catalogo.error is None else [],
+                "entradas": entradas,
+                "conocimiento_comprobado": conocimiento_comprobado,
                 "tipos": [(t, gj.NOMBRE_TIPO[t]) for t in gj.tipos_permitidos(perfil)],
                 "tipos_valores": gj.tipos_permitidos(perfil),
                 "url_candidatos": _url_candidatos(registrado.workspace or ""),
@@ -495,6 +543,7 @@ def admin_juego_candidato(
         perfil = catalogo = None
         entradas: list[dict[str, Any]] = []
         sugerida = None
+        conocimiento_comprobado = True
         try:
             juego = gj.juego_de_workspace(workspace)
             perfil = gj.leer_perfil(juego)
@@ -504,10 +553,18 @@ def admin_juego_candidato(
             elif catalogo.error is not None:
                 aviso_juego = f"El glosario de este juego no se puede editar: {catalogo.error}."
             else:
-                entradas = _vista_entidades(catalogo.datos)
+                ids = [str(e.get("entity_id")) for e in gj.entidades(catalogo.datos)]
+                en_conocimiento = _ya_en_el_conocimiento(juego.workspace, ids)
+                conocimiento_comprobado = en_conocimiento is not None
+                entradas = _vista_entidades(catalogo.datos, en_conocimiento)
                 sugerida = gj.entidad_sugerida(gj.entidades(catalogo.datos), item)
         except gj.ErrorDeGlosario as exc:
             aviso_juego = exc.mensaje
+        # ¿El alias iría a una entrada que YA está en el conocimiento? Entonces
+        # se guarda en el glosario pero la ingesta todavía no lo usa: se avisa
+        # ANTES de confirmar, no después.
+        sugerida_en_conocimiento = next(
+            (e for e in entradas if e["entity_id"] == sugerida and e["en_conocimiento"]), None)
         tipo_sugerido = item.get("entity_type") if item.get("entity_type") in gj.NOMBRE_TIPO else None
         valor, canonico = item.get("candidate_value") or "", item.get("canonical_value") or ""
         if item.get("candidate_type") == "CANONICAL_TERM_CANDIDATE":
@@ -528,6 +585,8 @@ def admin_juego_candidato(
                 "aviso_juego": aviso_juego,
                 "entradas": entradas,
                 "sugerida": sugerida,
+                "sugerida_en_conocimiento": sugerida_en_conocimiento,
+                "conocimiento_comprobado": conocimiento_comprobado,
                 "tipos": [(t, gj.NOMBRE_TIPO[t]) for t in gj.tipos_permitidos(perfil)] if perfil else [],
                 "tipo_sugerido": tipo_sugerido,
                 "nombre_sugerido": nombre_sugerido,
@@ -603,15 +662,19 @@ def admin_juego_candidato_incorporar(
         # se escribe el glosario; la escritura se AUDITA en el acto, pase lo que
         # pase después; y sólo entonces se marca el candidato.
         resultado = _escribir(volver, lambda: gj.guardar_catalogo(destino, nuevo, huella_cliente))
-        _auditar(admin, audit.GLOSSARY_UPDATED, {
-            "carpeta": destino.carpeta, "workspace": workspace,
-            "cambio": {"accion": "incorporar_candidato", "modo": accion,
-                       "entity_id": entity_id, "candidate_id": item["candidate_id"]},
-            "documentos": _resumen_escritura([resultado]),
-        })
+        escrito = not resultado.sin_cambios
+        if escrito:
+            # Sólo si de verdad se escribió: un glosario que ya contenía la
+            # propuesta no se ha actualizado y no se audita como si lo hubiera.
+            _auditar(admin, audit.GLOSSARY_UPDATED, {
+                "carpeta": destino.carpeta, "workspace": workspace,
+                "cambio": {"accion": "incorporar_candidato", "modo": accion,
+                           "entity_id": entity_id, "candidate_id": item["candidate_id"]},
+                "documentos": _resumen_escritura([resultado]),
+            })
         resuelto = _resolver_candidato(
             servicio, workspace, item, estado="PROMOTED", hash_esperado=candidato_hash,
-            admin=admin, volver=volver, glosario_ya_escrito=True,
+            admin=admin, volver=volver, glosario_ya_escrito=escrito,
             detalle={"action": accion, "entity_id": entity_id, "game_folder": destino.carpeta},
         )
         _auditar(admin, audit.GLOSSARY_CANDIDATE_PROMOTED, {
