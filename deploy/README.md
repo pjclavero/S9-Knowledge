@@ -511,6 +511,18 @@ La bóveda (`S9K_VAULT_ROOT`) y su `perfil-operador.json` son **contenido del op
   dueño `s9knowledge` (p. ej. `s9knowledge:s9knowledge`, carpeta `0755`, perfil `0644`), o dueño
   del operador con el grupo del servicio (`operador:s9knowledge`, carpeta `2775`, perfil `0664`).
   Una bóveda que solo se lee necesita lectura y travesía (`r-x` en directorios, `r--` en ficheros).
+- **Juegos y glosario desde la web (P3).** `/admin/juegos` da de alta un juego sobre una carpeta
+  que YA existe (no crea carpetas) y edita su perfil y su `catalogo-workspace.json`. Escribe con la
+  misma autoridad (`vault_writer`) y huella sha256 contra el formulario. Un fichero del operador
+  (otro dueño, escribible por el grupo) se escribe EN EL SITIO con respaldo previo; uno del servicio
+  o nuevo, con temporal + `rename`. Un fichero NUEVO nace **0664** si la carpeta es del modelo
+  «grupo del servicio» (setgid o escritura de grupo) y **0644** si no, sea cual sea la `UMask`.
+  Antes de escribir se guardan `.<nombre>.s9k-original` (lo que había antes de la primera escritura
+  web; no se vuelve a tocar) y `.<nombre>.s9k-anterior` (la última versión sustituida); el catálogo
+  de fuentes ignora las dos. Auditoría: `GAME_REGISTERED`, `GAME_PROFILE_UPDATED`,
+  `GLOSSARY_UPDATED` y `GLOSSARY_CANDIDATE_PROMOTED/DISCARDED`. Sin permiso de escritura sobre la
+  carpeta del juego responde **409** sin tocar nada. Solo se admite un juego dado de alta y con el
+  identificador del despliegue (`S9K_DEFAULT_WORKSPACE`).
 - **Qué ocurre si no:** la edición responde **409** «perfil-operador.json no es escribible por el
   usuario s9knowledge: …» sin cambios parciales (mismo contenido, inodo, dueño y modo); el
   componente de salud `vault` dice **VAULT READ_ONLY** (existe y se lee, no se puede escribir) o
@@ -596,7 +608,7 @@ reflexión, `subprocess` ni terceros.
 | `data-engine/app/jobs/job_store.py` | `jobs.db`, `-wal`, `-shm` | `S9K_JOBS_DB` | STATE |
 | `data-engine/app/knowledge_v3/review_export.py`, `pipeline/*`, `ledger/store.py`, `writer/*` | propuestas, informes, ledger, auditoría del escritor | `S9K_V3_REVIEW_PROPOSALS_DIR` y rutas que se le pasan | STATE |
 | `viewer/app/services/review_console.py` | almacén de laboratorio | `S9K_REVIEW_LAB_DIR` / tempdir; consola apagada por defecto | TMP |
-| `viewer/app/vault_writer.py` | `perfil-operador.json` en la bóveda del operador | `S9K_VAULT_ROOT` (fuera del state root, opt-in) | EXTERNAL OPERATOR CONTENT |
+| `viewer/app/vault_writer.py` | `perfil-operador.json`, `catalogo-workspace.json` y la copia `.<nombre>.s9k-anterior` en la bóveda del operador | `S9K_VAULT_ROOT` (fuera del state root, opt-in) | EXTERNAL OPERATOR CONTENT |
 | `data-engine/app/external_ai/cache.py`, `glossary/glossary_store.py` | caché NVIDIA, `glossary.db` | `S9K_EXTERNAL_AI_CACHE_DIR`, `S9K_GLOSSARY_DB`; por defecto bajo el state root | STATE |
 | `viewer/app/main.py::_reviews_dir` | solo **lectura** de `output/reviews` | — | — |
 
