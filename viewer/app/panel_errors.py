@@ -106,9 +106,24 @@ CATALOGO: dict[str, str] = {
         "Avisa a quien administra el servicio.",
     "PARTIDA_SIN_SESION_DECLARADA":
         "Esta fuente pertenece a una partida, y para ingerir material de una "
-        "partida hay que declarar en que sesion se revelo. La carpeta no puede "
-        "decirlo por ti: dar por supuesta una revelacion seria conceder a los "
-        "personajes un conocimiento que nadie declaro.",
+        "partida hay que declarar en qué sesión se reveló. La carpeta no puede "
+        "decirlo por ti: dar por supuesta una revelación sería conceder a los "
+        "personajes un conocimiento que nadie declaró. Escribe la sesión en el "
+        "campo «Sesión de revelación» (0 si lo saben desde el principio) y "
+        "vuelve a solicitar la ingesta.",
+    # P4 (A20/H-07). El dato SI se escribio, pero no es una sesion.
+    "SESION_DE_REVELACION_INVALIDA":
+        "La sesión de revelación indicada no es válida: tiene que ser un "
+        "número entero, 0 si los personajes lo conocen desde el principio o el "
+        "número de la sesión en que se revela. No se ha solicitado nada.",
+    # P4 (A20/H-07). Material de todo el juego con sesion: no se descarta en
+    # silencio, porque quien la escribio creeria que cuenta.
+    "SESION_DE_REVELACION_SIN_PARTIDA":
+        "Has indicado una sesión de revelación para una fuente que es de todo "
+        "el juego, no de una partida. El material de todo el juego no depende "
+        "de las sesiones de ninguna partida, así que la sesión no se usaría. "
+        "Deja el campo vacío y vuelve a solicitar la ingesta. No se ha "
+        "solicitado nada.",
     # --- cola de trabajos ---
     "QUEUE_UNAVAILABLE":
         "La cola de trabajos no esta disponible en este despliegue, asi que la "
@@ -262,11 +277,14 @@ CATALOGO: dict[str, str] = {
         "exige, o no se han podido comprobar--, asi que no se ha escrito nada. "
         "Esto no se arregla reintentando sin mas: avisa a quien administra el "
         "servicio.",
+    # P4 (A20/H-07): la sesion se declara al SOLICITAR la ingesta, en el
+    # formulario; este plan no la lleva y reintentarlo no la anade.
     "APPLY_REJECTED_SESION":
-        "Esta corrida es de una partida y no consta declarada la sesion en la "
-        "que se revela, asi que no se ha escrito nada. REINTENTAR NO VA A "
-        "CAMBIARLO mientras falte esa declaracion: avisa a quien administra el "
-        "servicio.",
+        "Esta corrida es de una partida y no consta declarada la sesión en la "
+        "que se revela, así que no se ha escrito nada. Reintentar este plan no "
+        "lo va a cambiar: vuelve a solicitar la ingesta de esa fuente "
+        "escribiendo la sesión en el campo «Sesión de revelación», revisa lo "
+        "que proponga y prepara eso.",
     "APPLY_REJECTED_GRAFO":
         "No se ha podido hablar con el conocimiento mientras se anadia lo "
         "preparado, asi que no se ha escrito nada. Puedes volver a intentarlo "
@@ -295,6 +313,27 @@ CATALOGO: dict[str, str] = {
         "habia anadido antes, y lo preparado no lo tenia en cuenta, asi que no "
         "se ha escrito nada. Vuelve a preparar lo aprobado: la relacion se "
         "apoyara en la entidad que ya esta.",
+    # P4. La cuarta forma de «ya existe»: la MISMA fuente ya se anadio con
+    # otra visibilidad (otra carpeta, o antes de que la carpeta la declarase).
+    # No la anadio otra ingesta, y desde aqui no se cambia la visibilidad de lo
+    # escrito: no existe hoy ninguna via del producto que lo haga.
+    "APPLY_REJECTED_OTRA_VISIBILIDAD":
+        "No se ha escrito nada: lo que se iba a añadir ya está en el "
+        "conocimiento con otra visibilidad. Lo normal es que esta misma fuente "
+        "se añadiera cuando el fichero estaba en otra carpeta; también puede "
+        "ser que otra fuente de otra carpeta dijera lo mismo. La visibilidad "
+        "de lo ya añadido no se cambia desde aquí, y mover el fichero de "
+        "carpeta tampoco la cambia. Reintentar dará el mismo resultado: "
+        "rechaza en la revisión las propuestas que ya están añadidas y "
+        "prepara lo demás.",
+    "PLAN_SUPERSEDED_OTRA_VISIBILIDAD":
+        "El intento anterior de añadir lo aprobado no escribió nada: lo que se "
+        "iba a añadir ya estaba en el conocimiento con otra visibilidad (lo "
+        "normal, porque esta fuente se añadió desde otra carpeta). La "
+        "visibilidad de lo ya añadido no se cambia desde aquí, así que "
+        "preparar de nuevo lo mismo daría el mismo resultado y no se ofrece "
+        "hasta que cambies una decisión: rechaza en la revisión las propuestas "
+        "que ya están añadidas y podrás preparar lo demás.",
     "APPLY_FAILED":
         "La operacion no ha terminado correctamente. El detalle queda registrado "
         "en el servidor para quien lo administra.",

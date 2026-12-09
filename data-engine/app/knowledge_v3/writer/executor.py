@@ -34,7 +34,7 @@ from .ownership_identity import ownership_id_for_view
 from .admission import declares_local_override
 from .errors import WriterAbort
 from .idempotency import AppliedKeyStore
-from .visibility import SIN_DECLARAR, VisibilityStampError
+from .visibility import DEFAULT_LEVEL, SIN_DECLARAR, VisibilityStampError, nivel_inicial
 from .view import SignedView
 
 #: M4 (docs/v3/49 §2.5): catalogo COMPARTIDO con el ledger local -- una sola
@@ -301,11 +301,29 @@ def _assert_absent(tx: Any, op: dict, workspace: str, target_id: str, is_asserti
         if is_assertion
         else cypher.read_entity_state_any_scope
     )
-    if _single(tx, reader(target_id, workspace)) is not None:
+    existente = _single(tx, reader(target_id, workspace))
+    if existente is not None:
+        detalle: dict[str, Any] = {"operation_id": op["operation_id"], "target_id": target_id}
+        # P4. «YA EXISTE CON OTRA VISIBILIDAD» es otra causa que «ya existe»:
+        # la misma identidad ya escrita con otra visibilidad -- lo normal, la
+        # misma fuente reingerida tras mover el fichero de carpeta. El codigo
+        # es el mismo (el writer sigue siendo CREATE-only y no cambia la
+        # visibilidad de lo escrito); lo que cambia es que el DETALLE lo dice,
+        # para que el acuse no culpe a «otra ingesta».
+        previa = _field(existente, "visibility")
+        pedida = (op.get("payload") or {}).get("visibility") or DEFAULT_LEVEL.value
+        if isinstance(previa, str) and previa and previa != pedida:
+            detalle.update({
+                "otra_visibilidad": True,
+                "visibilidad_existente": previa,
+                "visibilidad_del_plan": pedida,
+            })
         raise WriterAbort(
             codes.EXEC_TARGET_ALREADY_EXISTS,
-            f"la operacion {op['operation_id']} crea {target_id!r}, que ya existe",
-            {"operation_id": op["operation_id"], "target_id": target_id},
+            f"la operacion {op['operation_id']} crea {target_id!r}, que ya existe"
+            + (f" con visibilidad {previa!r} (el plan pide {pedida!r})"
+               if detalle.get("otra_visibilidad") else ""),
+            detalle,
         )
 
 
@@ -494,6 +512,18 @@ def _validated_payload(op: dict) -> tuple[dict[str, Any], dict[str, Any]]:
     # Se retira antes de calcular `props` para que no acabe como propiedad
     # cruda del nodo: la estampa `visibility.stamp`, no el payload.
     payload.pop("known_from_session", None)
+    # P4: la VISIBILIDAD INICIAL viaja por el mismo punto de extension y por
+    # la misma razon. Se retira antes de `safe_props` --que la rechazaria por
+    # reservada-- y se valida AQUI, comun a apply y dry-run: un nivel que el
+    # writer no admite no puede salir de la simulacion como ejecutable.
+    try:
+        nivel_inicial(payload.pop("visibility", None))
+    except VisibilityStampError as exc:
+        raise WriterAbort(
+            codes.EXEC_UNSUPPORTED_PAYLOAD,
+            str(exc),
+            {"operation_id": op["operation_id"]},
+        ) from exc
     props = cypher.safe_props(payload)
     def _estampar(fn, *args, **kwargs):
         """Traduce un fallo de declaracion en un aborto con codigo propio."""
@@ -570,6 +600,10 @@ def execute_operation(
     # hechos del mismo plan pueden revelarse en sesiones distintas. Ausente en
     # ambito de partida -> el estampado aborta antes de tocar Neo4j.
     desde = (op.get("payload") or {}).get("known_from_session", SIN_DECLARAR)
+    # P4: la visibilidad INICIAL de esta operacion, ya validada arriba. `None`
+    # (no declarada) deja que `stamp` aplique el defecto restrictivo, `secret`
+    # con `visibility_source=default_fail_closed`, exactamente como antes.
+    vis = nivel_inicial((op.get("payload") or {}).get("visibility"))
 
     def _estampar(fn, *args, **kwargs):
         """Traduce un fallo de declaracion en un aborto con codigo propio."""
@@ -590,7 +624,8 @@ def execute_operation(
             record = _single(
                 tx,
                 _estampar(cypher.create_entity, entity_id, ws, label,
-                          {**props, **prov}, partida_id, known_from_session=desde),
+                          {**props, **prov}, partida_id, known_from_session=desde,
+                          visibility=vis),
             )
         except WriterAbort as exc:
             raise _carrera_de_creacion(exc, op, entity_id) from exc
@@ -613,7 +648,8 @@ def execute_operation(
             record = _single(
                 tx,
                 _estampar(cypher.create_assertion, assertion_id, ws,
-                          {**props, **prov}, partida_id, known_from_session=desde),
+                          {**props, **prov}, partida_id, known_from_session=desde,
+                          visibility=vis),
             )
         except WriterAbort as exc:
             raise _carrera_de_creacion(exc, op, assertion_id) from exc
@@ -688,7 +724,7 @@ def execute_operation(
             _estampar(
                 cypher.create_relation,
                 predicate, subject, obj, ws, {**rel_props, **prov}, partida_id,
-                known_from_session=desde,
+                known_from_session=desde, visibility=vis,
             ),
         )
         if record is None:

@@ -85,6 +85,15 @@ class PlanContext:
     #: `EXEC_REVELACION_NO_DECLARADA`. La guardia estaba bien; lo que no
     #: llegaba era el dato.
     known_from_session: Optional[int] = None
+    #: P4. VISIBILIDAD INICIAL declarada para la corrida: la que la carpeta de
+    #: origen asigna a la fuente (docs/89 §3). Se DECLARA en el contexto, igual
+    #: que el ambito y la sesion, y viaja al payload de cada operacion, que es
+    #: donde el writer la busca para estamparla con `visibility.stamp`.
+    #:
+    #: `None` = no declarada: el plan sale byte a byte como antes y el writer
+    #: estampa el defecto restrictivo (`secret`, `default_fail_closed`). Es lo
+    #: que mantiene intactos los planes de lo ya ingerido sin carpeta.
+    visibility: Optional[str] = None
     engine_version: str = ENGINE_VERSION
 
     def __post_init__(self) -> None:
@@ -125,6 +134,19 @@ class PlanContext:
                 f"PLAN_SESION_INVALIDA: known_from_session={sesion!r}; debe "
                 "ser un entero no negativo."
             )
+        if self.visibility is not None:
+            # Import diferido: el vocabulario admitido vive en UN sitio, el
+            # writer, que es quien lo estampa. Dos listas que deben coincidir
+            # sin nada que lo verifique acaban divergiendo.
+            from ..writer.visibility import NIVELES_INICIALES  # noqa: PLC0415
+
+            if (not isinstance(self.visibility, str)
+                    or self.visibility not in NIVELES_INICIALES):
+                raise EnginePlanError(
+                    f"PLAN_VISIBILIDAD_INVALIDA: visibility={self.visibility!r}; "
+                    f"debe ser uno de {sorted(NIVELES_INICIALES)} o no "
+                    "declararse (y entonces se escribe `secret`)."
+                )
 
     def expires_at(self, ttl_seconds: int) -> str:
         moment = datetime.strptime(self.now, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
@@ -547,6 +569,27 @@ def _stampar_revelacion(context: PlanContext, operations: list[dict]) -> list[di
     return out
 
 
+def _stampar_visibilidad(context: PlanContext, operations: list[dict]) -> list[dict]:
+    """P4. Pone la visibilidad INICIAL declarada en el payload de CADA operacion.
+
+    Mismo criterio que `_stampar_revelacion`, y por la misma razon: un solo
+    punto, no cuatro constructores donde olvidarla. El writer la lee de
+    `op["payload"]["visibility"]` y la estampa con `visibility.stamp`, el
+    unico punto por el que entra al grafo.
+
+    Sin visibilidad declarada no se toca nada: el plan sale byte a byte igual
+    que antes, con su mismo `plan_hash`, y el writer escribe `secret`.
+    """
+    if context.visibility is None:
+        return operations
+    out: list[dict] = []
+    for op in operations:
+        nuevo = dict(op)
+        nuevo["payload"] = {**(op.get("payload") or {}), "visibility": context.visibility}
+        out.append(nuevo)
+    return out
+
+
 def plan_is_self_consistent(operations: Sequence[dict], profile: ProfileIndex) -> bool:
     """Ninguna operacion del plan contradice o repite a otra del MISMO plan.
 
@@ -847,6 +890,10 @@ def build_plan(
     # distintas es una declaracion distinta y no debe colapsar en la misma
     # clave.
     operations = _stampar_revelacion(context, operations)
+    # P4. Y la visibilidad inicial, por la misma razon: entra en la firma de la
+    # operacion, asi que el mismo hecho con otra visibilidad es otra
+    # declaracion y no colapsa en la misma clave.
+    operations = _stampar_visibilidad(context, operations)
     has_review = any(d.decision == "REVIEW" for d in decisions)
     chain = _validator_chain(context, decisions, operations, profile, True, semantic_failures)
     approved = (
