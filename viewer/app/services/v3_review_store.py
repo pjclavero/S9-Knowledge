@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS sealed_plans (
   apply_notes_json TEXT,
   provenance_json TEXT,
   altas_omitidas_json TEXT,
+  projections_omitted_json TEXT,
   UNIQUE (workspace, job_id, revision)
 );
 CREATE TABLE IF NOT EXISTS entity_altas (
@@ -214,6 +215,11 @@ class SQLiteReviewStore:
         # llegaban al plan y el acuse no decia una palabra de las otras
         # cuatro. Eso es falsa confirmacion, no una omision menor.
         ("sealed_plans", "altas_omitidas_json", "TEXT"),
+        # RC2-05 (H7). LAS RELACIONES APROBADAS QUE EL PLAN NO PROYECTA, con su
+        # codigo. Se persiste con el plan por la misma razon que las altas
+        # omitidas: antes solo iba al log y al acuse del sellado, y un plan
+        # `applied` no decia que le faltaba una arista que el operador aprobo.
+        ("sealed_plans", "projections_omitted_json", "TEXT"),
     )
 
     def _migrar(self, connection: sqlite3.Connection) -> None:
@@ -565,6 +571,7 @@ class SQLiteReviewStore:
         provenance_json: str | None = None,
         expected_alta_ids: list | None = None,
         altas_omitidas_json: str | None = None,
+        projections_omitted_json: str | None = None,
     ) -> dict:
         """Sella un plan en la MISMA transacción que comprueba las decisiones.
 
@@ -624,13 +631,15 @@ class SQLiteReviewStore:
                 """INSERT INTO sealed_plans
                    (plan_id, workspace, job_id, revision, state, plan_json,
                     plan_hash, decision_ids_json, proposal_ids_json, sealed_at,
-                    provenance_json, altas_omitidas_json)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    provenance_json, altas_omitidas_json,
+                    projections_omitted_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     plan_id, workspace, job_id, revision, self.ESTADO_SELLADO,
                     plan_json, plan_hash, canonical(sorted(set(decision_ids))),
                     canonical(sorted(set(proposal_ids))), sealed_at,
                     provenance_json, altas_omitidas_json,
+                    projections_omitted_json,
                 ),
             )
             self._audit(connection, workspace, {
@@ -766,7 +775,7 @@ class SQLiteReviewStore:
                     (self.ESTADO_SUPERSEDIDO, canonical(sorted(set(notes or ()))),
                      plan_id, self.ESTADO_EN_VUELO),
                 )
-            self._audit(connection, row["workspace"], {
+            evento = {
                 "event": (
                     ("REVIEW_PLAN_APPLIED" if complete else "REVIEW_PLAN_APPLY_PARTIAL")
                     if ok else "REVIEW_PLAN_APPLY_FAILED"
@@ -774,7 +783,38 @@ class SQLiteReviewStore:
                 "plan_id": plan_id,
                 "job_id": row["job_id"],
                 "apply_id": apply_id or "",
-            })
+            }
+            # RC2-05 (N3). «Aplicado con omisiones» se distingue de «aplicado»
+            # en el MISMO evento, con un campo de detalle, y solo cuando las
+            # hay: los eventos de siempre no cambian ni un byte.
+            if ok:
+                omitidas = self._omisiones_de(row)
+                if omitidas:
+                    evento["projections_omitted"] = len(omitidas)
+                    evento["projections_omitted_codes"] = sorted(set(omitidas))
+            self._audit(connection, row["workspace"], evento)
+
+    @staticmethod
+    def _omisiones_de(row) -> list:
+        """Los codigos de las relaciones aprobadas que el plan no proyecta.
+
+        El hecho negado no cuenta: no es una relacion perdida. Una fila sin la
+        columna (almacen anterior) o a NULL no dice nada: lista vacia.
+        """
+        try:
+            crudo = row["projections_omitted_json"]
+        except (KeyError, IndexError):
+            return []
+        if not crudo:
+            return []
+        try:
+            entradas = json.loads(crudo)
+        except (TypeError, ValueError):
+            return []
+        return [
+            str(e["code"]) for e in entradas if isinstance(e, dict) and e.get("code")
+            and e["code"] != "PROJECTION_NEGATED_FACT"
+        ] if isinstance(entradas, list) else []
 
     def _audit(self, connection: sqlite3.Connection, workspace: str, event: dict) -> None:
         """Una entrada en la MISMA cadena de auditoría encadenada que ya existe.

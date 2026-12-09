@@ -93,6 +93,128 @@ MOTIVOS_DE_ALTA_OMITIDA = {
 }
 
 
+#: RC2-05 (H7). Frase de cada codigo por el que un plan sellado NO proyecta una
+#: relacion que el operador aprobo. Cerrado: lo que no este aqui se dice como
+#: «motivo no interpretable», nunca se descarta.
+MOTIVOS_DE_PROYECCION_OMITIDA = {
+    "PROJECTION_ALTA_NOT_IN_PLAN": (
+        "uno de sus extremos es una entidad nueva cuya alta no entra en el plan"
+    ),
+    "PROJECTION_NO_ANCHOR": (
+        "no se pudo comprobar contra el conocimiento existente a que apunta "
+        "alguno de sus extremos"
+    ),
+    "PROJECTION_ANCHOR_NOT_OBSERVED": (
+        "el estado de sus extremos no se leyo del conocimiento existente"
+    ),
+    "PROJECTION_ENTITY_NOT_IN_GRAPH": (
+        "alguno de sus extremos no existe todavia en el conocimiento"
+    ),
+    "PROJECTION_NEGATED_FACT": "el hecho esta negado en el texto",
+}
+
+
+def motivo_de_proyeccion_omitida(codigo: str) -> str:
+    return MOTIVOS_DE_PROYECCION_OMITIDA.get(
+        str(codigo or ""),
+        "este despliegue no sabe interpretar el motivo que quedo registrado",
+    )
+
+
+#: Un hecho NEGADO no proyecta arista y NO es una relacion aprobada que se
+#: pierda: el grafo no aprende lo que el texto niega. Se registra en el log, no
+#: se cuenta como omision ante el operador.
+CODIGO_HECHO_NEGADO = "PROJECTION_NEGATED_FACT"
+
+
+def _nombre_de_extremo(entity_id, altas) -> str:
+    """El nombre que la corrida declaro para el extremo, o su identificador."""
+    declarada = (altas or {}).get(entity_id)
+    if isinstance(declarada, dict) and declarada.get("name"):
+        return str(declarada["name"])
+    return str(entity_id or "")
+
+
+def entradas_de_omision(omitidas, aprobadas: list, job_id: str) -> list:
+    """Las omisiones que se le DICEN al operador, con la relacion identificada.
+
+    `omitidas` son los `OmittedProjection` del sellado. Se descartan los de
+    hecho negado (no son una relacion perdida) y a cada una se le anade QUE
+    relacion era --extremos y predicado de la propuesta aprobada--, para que la
+    pantalla pueda decir cual, no solo cuantas. Los extremos salen del NOMBRE
+    que la corrida declaro para el alta o, si no, del identificador.
+    """
+    por_id = {str(p.get("proposal_id")): p for p in aprobadas or ()}
+    salida = []
+    for omitida in omitidas or ():
+        fila = omitida.to_dict() if hasattr(omitida, "to_dict") else dict(omitida)
+        if fila.get("code") == CODIGO_HECHO_NEGADO:
+            continue
+        propuesta = por_id.get(str(fila.get("proposal_id"))) or {}
+        descripcion = describir_propuesta(propuesta, job_id)
+        fila["subject"] = descripcion["sujeto"]
+        fila["object"] = descripcion["objeto"]
+        fila["predicate"] = descripcion["predicado"]
+        salida.append(fila)
+    return salida
+
+
+def describir_propuesta(propuesta: dict, job_id: str) -> dict:
+    """`{sujeto, predicado, objeto}` de una propuesta, por el nombre que la corrida declaro."""
+    cuerpo = propuesta.get("proposal") or {}
+    resolucion = propuesta.get("resolution") or {}
+    bloque = (propuesta.get("plan_context_by_run") or {}).get(job_id) or {}
+    altas = bloque.get("entity_altas") or {}
+    sujeto = resolucion.get("subject") or cuerpo.get("subject")
+    objeto = resolucion.get("object") or cuerpo.get("object")
+    return {
+        "sujeto": _nombre_de_extremo(sujeto, altas),
+        "predicado": str(cuerpo.get("predicate") or ""),
+        "objeto": _nombre_de_extremo(objeto, altas),
+    }
+
+
+def _proyecciones_omitidas_de(fila) -> tuple:
+    """`({code, motivo, sujeto, predicado, objeto}, ...)` de la fila de un plan.
+
+    `()` si no consta. Una fila anterior a este corte (sin columna, o a NULL)
+    es AUSENCIA DE CONSTANCIA: no se afirma ni que falten relaciones ni que no.
+    """
+    try:
+        crudo = fila["projections_omitted_json"]
+    except (KeyError, IndexError):
+        return ()
+    if not crudo:
+        return ()
+    try:
+        entradas = json.loads(crudo)
+    except (TypeError, ValueError):  # pragma: no cover - fila corrupta
+        return ()
+    salida = []
+    for entrada in entradas if isinstance(entradas, list) else ():
+        if not isinstance(entrada, dict) or not entrada.get("code"):
+            continue
+        codigo = str(entrada["code"])
+        if codigo == CODIGO_HECHO_NEGADO:
+            continue
+        salida.append({
+            "code": codigo,
+            "motivo": motivo_de_proyeccion_omitida(codigo),
+            "sujeto": str(entrada.get("subject") or ""),
+            "predicado": str(entrada.get("predicate") or ""),
+            "objeto": str(entrada.get("object") or ""),
+        })
+    return tuple(salida)
+
+
+def notas_con_omisiones(notas: list, sin_proyectar: tuple) -> list:
+    """Las notas del apply, con `APPLY_RELATIONS_NOT_PROJECTED` si faltan relaciones."""
+    notas = list(notas)
+    if sin_proyectar and "APPLY_RELATIONS_NOT_PROJECTED" not in notas:
+        notas.append("APPLY_RELATIONS_NOT_PROJECTED")
+    return notas
+
+
 def motivo_de_omision(codigo: str) -> str:
     """La frase del motivo, o la DECLARACION de que no se sabe traducirlo."""
     conocido = MOTIVOS_DE_ALTA_OMITIDA.get(str(codigo or ""))
@@ -283,6 +405,18 @@ CODIGOS = (
     #: --el conocimiento esta-- y no es un exito: es el estado PARCIAL dicho en
     #: voz alta. El operador puede reintentar; la reconciliacion es idempotente.
     "APPLY_INCOMPLETE",
+    #: RC2-05 (N4). Algo de lo que el plan iba a CREAR ya existe en el
+    #: conocimiento (p. ej. una entidad que anadio otra ingesta): el writer
+    #: aborta el plan entero. Reintentar da el mismo resultado.
+    "APPLY_REJECTED_YA_EXISTE",
+    "PLAN_SUPERSEDED_YA_EXISTE",
+    #: N8/N9. Las otras dos formas de «ya existe», cada una con su causa y su
+    #: remedio: una AFIRMACION repetida (la anadio otra ingesta) y una relacion
+    #: nueva apoyada en una entidad que ya creo un plan anterior.
+    "APPLY_REJECTED_AFIRMACION_YA_EXISTE",
+    "PLAN_SUPERSEDED_AFIRMACION_YA_EXISTE",
+    "APPLY_REJECTED_ANCLA_YA_APLICADA",
+    "PLAN_SUPERSEDED_ANCLA_YA_APLICADA",
     #: EL ALTA QUE SE PIDIO APROBAR NO ES UN ALTA DE ESTA CORRIDA. Cubre los
     #: tres casos de una vez, y a proposito: un id inventado, un id de otra
     #: corrida y un id de OTRO WORKSPACE son indistinguibles desde fuera y
@@ -304,7 +438,96 @@ RECHAZOS_CON_CAUSA = {
     "EXEC_SCHEMA_CONSTRAINTS_MISSING": "APPLY_REJECTED_ESQUEMA",
     "EXEC_REVELACION_NO_DECLARADA": "APPLY_REJECTED_SESION",
     "EXEC_DRIVER_FAILURE": "APPLY_REJECTED_GRAFO",
+    "EXEC_TARGET_ALREADY_EXISTS": "APPLY_REJECTED_YA_EXISTE",
+    "EXEC_ANCHOR_NOT_CREATED_HERE": "APPLY_REJECTED_ANCLA_YA_APLICADA",
 }
+
+#: Rechazos que dicen «lo que iba a crear ya existe»: el apply fallido deja una
+#: nota propia para que el plan `superseded` lo diga. Hay TRES causas, con
+#: remedios distintos, y se distinguen por la OPERACION que choco:
+#:   * un ALTA de entidad (`CREATE_ENTITY`)  -> el reintento aborta igual
+#:     mientras no cambie ninguna decision: la pantalla no ofrece preparar;
+#:   * una AFIRMACION repetida (`CREATE_ASSERTION`) -> el revisor puede
+#:     rechazar esa propuesta y volver a preparar: SI se ofrece;
+#:   * una relacion apoyada en un alta que no se ejecuto aqui
+#:     (`EXEC_ANCHOR_NOT_CREATED_HERE`) -> igual que la anterior.
+CONFLICTOS_DE_ENTIDAD = ("EXEC_TARGET_ALREADY_EXISTS", "EXEC_ANCHOR_NOT_CREATED_HERE")
+NOTA_CONFLICTO_DE_ENTIDAD = "APPLY_ENTITY_CONFLICT"
+NOTA_CONFLICTO_DE_AFIRMACION = "APPLY_ASSERTION_CONFLICT"
+NOTA_CONFLICTO_DE_ANCLA = "APPLY_ANCHOR_CONFLICT"
+#: Prefijo de la nota que dice CUAL propuesta provoco el conflicto.
+PREFIJO_PROPUESTA_EN_CONFLICTO = "APPLY_CONFLICT_PROPOSAL:"
+#: nota -> (codigo del acuse de rechazo, codigo del plan superseded)
+CONFLICTOS_POR_NOTA = {
+    NOTA_CONFLICTO_DE_ENTIDAD: ("APPLY_REJECTED_YA_EXISTE", "PLAN_SUPERSEDED_YA_EXISTE"),
+    NOTA_CONFLICTO_DE_AFIRMACION: (
+        "APPLY_REJECTED_AFIRMACION_YA_EXISTE", "PLAN_SUPERSEDED_AFIRMACION_YA_EXISTE"),
+    NOTA_CONFLICTO_DE_ANCLA: (
+        "APPLY_REJECTED_ANCLA_YA_APLICADA", "PLAN_SUPERSEDED_ANCLA_YA_APLICADA"),
+}
+#: Las causas de superseded que SON un conflicto de lo que ya existe.
+CAUSAS_DE_CONFLICTO = frozenset(v[1] for v in CONFLICTOS_POR_NOTA.values())
+#: Solo el alta bloquea el boton de preparar (el remedio es cambiar una decision).
+CAUSA_QUE_BLOQUEA = "PLAN_SUPERSEDED_YA_EXISTE"
+
+
+def clasificar_conflicto(rejections, documento) -> Optional[dict]:
+    """Que choco, segun la OPERACION del plan que el rechazo nombra.
+
+    Devuelve `{nota, operador, decision_id}` o `None` si ningun rechazo es de
+    esta familia. El tipo de la operacion sale del plan sellado, nunca del
+    texto del rechazo.
+    """
+    tipos = {
+        str(o.get("operation_id")): (str(o.get("operation_type")), o.get("decision_id"))
+        for o in (documento or {}).get("mutation_operations") or ()
+    }
+    for r in rejections or ():
+        codigo = getattr(r, "code", None)
+        detalle = getattr(r, "detail", None)
+        detalle = detalle if isinstance(detalle, dict) else {}
+        tipo, decision = tipos.get(str(detalle.get("operation_id")), (None, None))
+        if codigo == "EXEC_ANCHOR_NOT_CREATED_HERE":
+            nota = NOTA_CONFLICTO_DE_ANCLA
+        elif codigo == "EXEC_TARGET_ALREADY_EXISTS" and tipo == "CREATE_ENTITY":
+            nota = NOTA_CONFLICTO_DE_ENTIDAD
+        elif codigo == "EXEC_TARGET_ALREADY_EXISTS" and tipo == "CREATE_ASSERTION":
+            nota = NOTA_CONFLICTO_DE_AFIRMACION
+        else:
+            continue
+        return {"nota": nota, "operador": CONFLICTOS_POR_NOTA[nota][0],
+                "decision_id": decision}
+    return None
+
+
+def decisiones_cambiaron(fila, decision_ids_actuales: dict) -> bool:
+    """¿Cambio alguna decision de las propuestas del plan DESPUES de sellarlo?
+
+    Compara las decisiones con las que se sello (`decision_ids_json`) con las
+    ACTIVAS ahora para las mismas propuestas (`proposal_ids_json`): una
+    propuesta que ya no esta aprobada, o aprobada con otra decision, cuenta.
+    Sin dato legible NO se bloquea: devuelve `True` (bloquear a ciegas es el
+    estado danino).
+    """
+    try:
+        propuestas = set(json.loads(fila["proposal_ids_json"] or "[]"))
+        selladas = set(json.loads(fila["decision_ids_json"] or "[]"))
+    except (KeyError, IndexError, TypeError, ValueError):
+        return True
+    if any(p not in decision_ids_actuales for p in propuestas):
+        return True
+    return {decision_ids_actuales[p] for p in propuestas} != selladas
+
+
+def _proposal_id_en_conflicto(fila) -> Optional[str]:
+    try:
+        notas = json.loads(fila["apply_notes_json"] or "[]")
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+    for nota in notas if isinstance(notas, list) else ():
+        if isinstance(nota, str) and nota.startswith(PREFIJO_PROPUESTA_EN_CONFLICTO):
+            return nota[len(PREFIJO_PROPUESTA_EN_CONFLICTO):] or None
+    return None
 
 
 #: RC2-02. Causas del rechazo del writer que se dejan en el LOG del visor.
@@ -327,6 +550,12 @@ def _causas_de_rechazo(rejections) -> list:
         operacion = detalle.get("operacion_denegada")
         if error_code in _CAUSAS_ERROR_CODE and operacion in _CAUSAS_OPERACION:
             causas.append(f"{getattr(r, 'code', '?')}/{error_code}/{operacion}")
+        # RC2-05 (N4). «Lo que iba a crear ya existe»: se deja en el LOG, con el
+        # MISMO mecanismo y vocabulario cerrado, QUE operacion del plan lo
+        # provoco (el id de la operacion, nunca el texto del rechazo).
+        codigo = getattr(r, "code", None)
+        if codigo in CONFLICTOS_DE_ENTIDAD and isinstance(detalle.get("operation_id"), str):
+            causas.append(f"{codigo}/{detalle['operation_id']}")
     return causas
 
 
@@ -385,6 +614,13 @@ def causa_de_superseded(fila) -> str:
     except (KeyError, IndexError, TypeError):
         crudo = None
     if crudo:
+        try:
+            notas = json.loads(crudo)
+        except (TypeError, ValueError):
+            notas = []
+        for nota, (_operador, superseded) in CONFLICTOS_POR_NOTA.items():
+            if isinstance(notas, list) and nota in notas:
+                return superseded
         return "PLAN_SUPERSEDED_TRAS_APPLY_FALLIDO"
     return "PLAN_SUPERSEDED"
 
@@ -432,7 +668,7 @@ class EstadoDelPlan:
     __slots__ = (
         "estado", "aprobadas", "pendientes", "en_el_plan", "excluidas",
         "afirmaciones_escritas", "habilitado", "avisos", "apply_id",
-        "causa_superseded",
+        "causa_superseded", "relaciones_no_proyectadas", "conflicto",
     )
 
     def __init__(
@@ -448,7 +684,16 @@ class EstadoDelPlan:
         avisos: tuple = (),
         apply_id: Optional[str] = None,
         causa_superseded: Optional[str] = None,
+        relaciones_no_proyectadas: tuple = (),
+        conflicto: Optional[dict] = None,
     ):
+        #: N8. CUAL relacion provoco el conflicto (`sujeto`, `predicado`,
+        #: `objeto`), si el plan lo permite identificar; `None` si no consta.
+        self.conflicto = conflicto
+        #: RC2-05 (H7). Relaciones aprobadas que el plan sellado NO proyecta,
+        #: con su codigo y su frase. `()` es AUSENCIA de constancia o de
+        #: omision, no una afirmacion de que esten todas.
+        self.relaciones_no_proyectadas = relaciones_no_proyectadas
         #: POR QUE quedo `superseded`, cuando el dato lo distingue. Es un
         #: CODIGO del catalogo (`PLAN_SUPERSEDED` o
         #: `PLAN_SUPERSEDED_TRAS_APPLY_FALLIDO`), nunca una frase, y vale
@@ -472,6 +717,11 @@ class EstadoDelPlan:
 
         Requisito 8: sin plan aprobado no se habilita ni se finge la acción.
         """
+        if self.causa_superseded == CAUSA_QUE_BLOQUEA:
+            # Un ALTA que ya existe: volver a preparar lo mismo repite el
+            # aborto (RC2-05 N4). El bloqueo lo levanta `estado()` cuando
+            # cambia una decision (N8); la pantalla dice por que.
+            return False
         return self.estado in ("sin_plan", "superseded") and self.aprobadas > 0
 
     @property
@@ -500,6 +750,8 @@ class EstadoDelPlan:
             "avisos": list(self.avisos),
             "apply_id": self.apply_id,
             "causa_superseded": self.causa_superseded,
+            "relaciones_no_proyectadas": [dict(r) for r in self.relaciones_no_proyectadas],
+            "conflicto": dict(self.conflicto) if self.conflicto else None,
         }
 
 
@@ -874,7 +1126,7 @@ class ReviewApplyService:
         """El estado de la corrida, para pintar la pantalla. Nunca sella nada."""
         habilitado = self._habilitado(workspace)
         try:
-            aprobadas, _, pendientes, _ = self._aprobadas(workspace, job_id)
+            aprobadas, decision_ids, pendientes, _ = self._aprobadas(workspace, job_id)
         except ApplyError as exc:
             return EstadoDelPlan(estado="no_disponible", habilitado=habilitado,
                                  avisos=(exc.code,))
@@ -960,6 +1212,24 @@ class ReviewApplyService:
         #     DELIBERADA, no como codigo muerto.
         #
         # La suite cubre los dos caminos.
+        # N8. LA CAUSA EFECTIVA. Un conflicto de «lo que ya existe» deja de ser la
+        # causa en cuanto el revisor cambia una decision de las que sostenian ese
+        # plan: preparar de nuevo ya no repite lo mismo. Hasta entonces se dice
+        # CUAL relacion lo provoco (si consta).
+        causa = (
+            causa_de_superseded(ultimo)
+            if estado == self.store.ESTADO_SUPERSEDIDO else None
+        )
+        conflicto = None
+        if causa in CAUSAS_DE_CONFLICTO:
+            if decisiones_cambiaron(ultimo, decision_ids):
+                causa = "PLAN_SUPERSEDED_TRAS_APPLY_FALLIDO"
+            else:
+                culpable = _proposal_id_en_conflicto(ultimo)
+                for p in aprobadas:
+                    if culpable and str(p.get("proposal_id")) == culpable:
+                        conflicto = describir_propuesta(p, job_id)
+                        break
         bruto = ultimo["apply_id"] if estado in ("applied", "partial") else None
         identidad = bruto if es_apply_id(bruto) else None
         return EstadoDelPlan(
@@ -975,9 +1245,11 @@ class ReviewApplyService:
             # Se deriva de la MISMA fila que el estado --misma lectura-- y con
             # la MISMA funcion que el segundo intento. En cualquier otro estado
             # es `None`: no hay causa de algo que no ha pasado.
-            causa_superseded=(
-                causa_de_superseded(ultimo)
-                if estado == self.store.ESTADO_SUPERSEDIDO else None
+            causa_superseded=causa,
+            conflicto=conflicto,
+            relaciones_no_proyectadas=(
+                _proyecciones_omitidas_de(ultimo)
+                if estado in ("sealed", "applied", "partial") else ()
             ),
         )
 
@@ -1026,6 +1298,9 @@ class ReviewApplyService:
             raise ApplyError("NO_APPLICABLE_PROPOSALS", str(exc)) from exc
 
         documento = construido.plan_doc
+        # LAS RELACIONES APROBADAS QUE EL PLAN NO PROYECTA, identificadas
+        # (RC2-05 N3): el hecho negado no cuenta como relacion perdida.
+        omisiones = entradas_de_omision(construido.projections_omitted, aprobadas, job_id)
         # EL PAQUETE DE PROCEDENCIA SE SELLA CON EL PLAN, no se busca al
         # aplicar. Sale de las MISMAS propuestas que acaban de componer el
         # plan, asi que es el material que sostiene exactamente estas
@@ -1071,6 +1346,13 @@ class ReviewApplyService:
                                ensure_ascii=False, sort_keys=True,
                                separators=(",", ":"))
                     if construido.altas_omitted else None
+                ),
+                # RC2-05 (H7): las relaciones aprobadas que el plan no
+                # proyecta, JUNTO al plan, para que el APPLY pueda decirlo.
+                projections_omitted_json=(
+                    json.dumps(omisiones, ensure_ascii=False, sort_keys=True,
+                               separators=(",", ":"))
+                    if omisiones else None
                 ),
             )
         except SealConflict as exc:
@@ -1118,11 +1400,30 @@ class ReviewApplyService:
             "altas_omitidas": tuple(o.to_dict() for o in construido.altas_omitted),
             "en_el_plan": len(documento["mutation_operations"]),
             "excluidas": tuple(e.to_dict() for e in construido.excluded),
-            "sin_proyeccion": tuple(
-                o.to_dict() for o in construido.projections_omitted
-            ),
+            "sin_proyeccion": tuple(omisiones),
             "revision": fila["revision"] if fila else None,
         }
+
+    def _propuesta_de_decision(self, workspace: str, job_id: str, decision_id) -> Optional[str]:
+        """El `proposal_id` de la propuesta aprobada cuya decision DEL MOTOR es `decision_id`.
+
+        El `decision_id` de una operacion del plan es el de la decision que la
+        corrida registro para esa propuesta (`decisions[proposal_id]` del sobre),
+        NO el de la decision humana de revision: se compara contra aquel.
+        """
+        if not decision_id:
+            return None
+        try:
+            aprobadas, _ids, _p, _e = self._aprobadas(workspace, job_id)
+        except Exception:  # noqa: BLE001 - la identificacion es un extra, no un requisito
+            return None
+        for propuesta in aprobadas:
+            bloque = (propuesta.get("plan_context_by_run") or {}).get(job_id) or {}
+            identificador = _proposal_id(propuesta)
+            decision = (bloque.get("decisions") or {}).get(identificador)
+            if isinstance(decision, dict) and decision.get("decision_id") == decision_id:
+                return str(identificador)
+        return None
 
     def _procedencia(self, review_plan_mod, aprobadas: list, job_id: str):
         """Los documentos de procedencia que el sobre de ESTA corrida publica.
@@ -1307,6 +1608,26 @@ class ReviewApplyService:
         # REAL —recuento del writer y sus códigos incluidos— antes de contestar
         # nada al operador.
         notas = [n["code"] for n in salida.notes]
+        # RC2-05 (H7). Lo que el operador aprobo y el plan NO proyecta, leido
+        # del plan sellado que se acaba de aplicar. Un APPLY que escribe todo
+        # lo que el plan declaraba pero el plan dejaba fuera una arista
+        # aprobada NO es «aplicado entero»: se dice, con su codigo.
+        sin_proyectar = _proyecciones_omitidas_de(tomado["plan"])
+        conflicto = None
+        if aplicado:
+            notas = notas_con_omisiones(notas, sin_proyectar)
+        else:
+            # RC2-05 (N4/N8): lo que iba a crear YA existe. La nota dice QUE
+            # choco (alta, afirmacion o relacion apoyada en un alta anterior) y
+            # CUAL propuesta, para que el plan `superseded` lo diga.
+            conflicto = clasificar_conflicto(
+                getattr(resultado, "rejections", None), documento)
+            if conflicto is not None:
+                notas.append(conflicto["nota"])
+                culpable = self._propuesta_de_decision(
+                    workspace, job_id, conflicto["decision_id"])
+                if culpable:
+                    notas.append(PREFIJO_PROPUESTA_EN_CONFLICTO + culpable)
         # COMPLETO = se OBSERVO todo lo declarado. Sin informe no se afirma que
         # si: no haber podido mirar no es haber visto. `AUSENCIA != CERO`.
         completo = bool(informe is not None and informe.complete)
@@ -1327,7 +1648,10 @@ class ReviewApplyService:
             # `EXEC_SCHEMA_CONSTRAINTS_MISSING` --que no se arregla solo-- el
             # operador solo podia reintentar en bucle hasta que alguien mirase
             # el log por SSH.
-            raise ApplyError(_codigo_de_rechazo(rechazos), ",".join(rechazos))
+            raise ApplyError(
+                conflicto["operador"] if conflicto else _codigo_de_rechazo(rechazos),
+                ",".join(rechazos),
+            )
         if not completo:
             # 200 «Aplicado correctamente» con la arista o la procedencia sin
             # materializar es FALSO EXITO desde la perspectiva del operador.
@@ -1348,6 +1672,7 @@ class ReviewApplyService:
             "afirmaciones_escritas": escritas,
             "sin_cambios": noop,
             "notas": notas,
+            "relaciones_no_proyectadas": sin_proyectar,
         }
 
     def _driver_factory(self):

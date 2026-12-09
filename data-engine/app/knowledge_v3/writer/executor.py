@@ -244,11 +244,11 @@ def _check_expected_state(
     version = _field(record, "version")
     state_hash = _field(record, "state_hash")
     if ancla_en_plan:
-        # El extremo lo ha creado el `CREATE_ENTITY` de ESTE mismo plan, unas
-        # operaciones mas arriba y dentro de esta misma transaccion. No hay una
-        # version previa contra la que comparar: el ancla es el alta del plan,
-        # ya exigida por el validador `concurrency` del motor y reconfirmada
-        # aqui contra las operaciones del plan firmado.
+        # El extremo lo ha creado el `CREATE_ENTITY` de ESTE apply, unas
+        # operaciones mas arriba y dentro de esta misma transaccion (el llamante
+        # ya ha comprobado que el plan lo trae Y que esta ejecucion lo creo: un
+        # alta que salio no-op por clave de idempotencia no es un ancla). No hay
+        # una version previa contra la que comparar.
         #
         # Lo que NO se salta: la lectura de arriba. Si el nodo no existe o
         # pertenece a otro ambito, esta funcion ya ha abortado con
@@ -521,7 +521,8 @@ def _provenance(view: SignedView, op: dict, ctx: ExecutionContext) -> dict[str, 
 
 # --- Una operacion --------------------------------------------------------
 def execute_operation(
-    tx: Any, op: dict, view: SignedView, ctx: ExecutionContext
+    tx: Any, op: dict, view: SignedView, ctx: ExecutionContext,
+    creadas_aqui: frozenset = frozenset(),
 ) -> AppliedOperation:
     op_type = op["operation_type"]
     ws = view.workspace
@@ -618,6 +619,20 @@ def execute_operation(
                     codes.EXEC_TARGET_MISSING,
                     f"la operacion {op['operation_id']} dice anclarse al alta de "
                     f"{target!r} en este plan, pero el plan no trae ese CREATE_ENTITY",
+                    {"operation_id": op["operation_id"], "target_id": target},
+                )
+            if target not in creadas_aqui:
+                # EL PLAN TRAE EL ALTA, PERO ESTA EJECUCION NO LA HA HECHO: salio
+                # no-op por su clave de idempotencia (el nodo lo creo un apply
+                # anterior y pudo cambiar desde entonces). Sin version esperada
+                # la arista se escribiria sin control optimista alguno, asi que
+                # se aborta con codigo propio en vez de presumir el estado.
+                raise WriterAbort(
+                    codes.EXEC_ANCHOR_NOT_CREATED_HERE,
+                    f"la operacion {op['operation_id']} se ancla al alta de "
+                    f"{target!r}, pero esa alta no se ha ejecutado en este apply "
+                    "(ya estaba aplicada): no hay version esperada contra la que "
+                    "comprobar el nodo",
                     {"operation_id": op["operation_id"], "target_id": target},
                 )
         previous = _check_expected_state(
@@ -793,7 +808,12 @@ def execute_plan(driver: Any, view: SignedView, ctx: ExecutionContext) -> Execut
                         )
                     outcome.noop_keys.append(key)
                     continue
-                pending.append(execute_operation(tx, op, view, ctx))
+                # Las entidades que ESTA ejecucion ha creado hasta aqui: es lo
+                # unico que puede anclar una arista sin version esperada.
+                creadas_aqui = frozenset(
+                    a.target_id for a in pending if a.operation_type == "CREATE_ENTITY"
+                )
+                pending.append(execute_operation(tx, op, view, ctx, creadas_aqui))
             tx.commit()
         except Exception:
             try:

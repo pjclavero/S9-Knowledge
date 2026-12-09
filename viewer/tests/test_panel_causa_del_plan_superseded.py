@@ -48,7 +48,7 @@ import pytest
 # ~40 casos de aquel módulo y los vuelve a ejecutar bajo este fichero. Se midió:
 # 33 rojos que no eran de este corte.
 from test_panel_apply_desde_la_ui import (  # noqa: F401
-    SELLADO_DEL_ARNES,
+    SELLADO_DEL_ARNES, _sellado_del_arnes,
     _aplicar,
     _aprobar_una,
     _aviso_de,
@@ -93,7 +93,7 @@ def _superseded_por_apply_fallido(operador, cola, almacenes, monkeypatch):
     from app.config import get_settings
 
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) == SELLADO_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
 
     monkeypatch.setenv("S9K_ALLOW_REAL_INGEST", "1")
     monkeypatch.setenv("S9K_WRITER_WORKSPACE", "ws-cofradia")
@@ -186,8 +186,8 @@ def test_un_superseded_SIN_notas_de_apply_no_se_atribuye_a_un_apply_fallido(
     los dos primeros caminos fue.
     """
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
-    assert _aviso_de(_sellar(operador, job_id)) == SELLADO_DEL_ARNES
-    assert _aviso_de(_sellar(operador, job_id)) == SELLADO_DEL_ARNES
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
 
     filas = _filas_de_plan(almacenes["base"])
     supersedidas = [f for f in filas if f["state"] == "superseded"]
