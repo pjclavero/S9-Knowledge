@@ -180,6 +180,30 @@ CATALOGO: dict[str, str] = {
         "bien y no se escribio nada, asi que lo preparado dejo de valer. No es "
         "que haya cambiado ninguna decision. Vuelve a preparar lo aprobado; si "
         "vuelve a fallar, avisa a quien administra el servicio.",
+    # RC2-05 (N4/N8/N9). El plan quedo `superseded` porque algo de lo que iba a
+    # crear YA existia. Son TRES causas con remedios distintos, y ninguna manda
+    # a quien administra: el remedio lo tiene quien revisa (cambiar una
+    # decision). Solo la primera bloquea el boton de preparar, y solo mientras
+    # no cambie ninguna decision de la corrida.
+    "PLAN_SUPERSEDED_YA_EXISTE":
+        "El intento anterior de anadir lo aprobado no escribio nada: se iba a "
+        "dar de alta una entidad nueva que ya estaba en el conocimiento. "
+        "Preparar de nuevo lo mismo daria el mismo resultado, asi que no se "
+        "ofrece hasta que cambies una decision sobre una propuesta de este "
+        "plan. El alta ya aprobada no se puede deshacer: rechaza en la "
+        "revision TODAS las propuestas aprobadas que nombran esa entidad --la "
+        "pantalla dice una de ellas-- y podras volver a preparar lo demas.",
+    "PLAN_SUPERSEDED_AFIRMACION_YA_EXISTE":
+        "El intento anterior de anadir lo aprobado no escribio nada: una de "
+        "las relaciones aprobadas ya estaba en el conocimiento, porque la "
+        "anadio otra ingesta. Rechaza esa propuesta y vuelve a preparar lo "
+        "demas.",
+    "PLAN_SUPERSEDED_ANCLA_YA_APLICADA":
+        "El intento anterior de anadir lo aprobado no escribio nada: una "
+        "relacion aprobada se apoyaba en una entidad que esta ingesta ya habia "
+        "anadido antes, y desde la misma ingesta no se pueden anadir "
+        "relaciones nuevas sobre ella. Rechaza esa relacion y vuelve a "
+        "preparar lo demas.",
     "APPLY_NOT_ENABLED":
         "Este despliegue no tiene habilitada la escritura en el conocimiento, "
         "asi que no se ha aplicado nada. No es cosa tuya: avisa a quien "
@@ -216,6 +240,25 @@ CATALOGO: dict[str, str] = {
         "No se ha podido hablar con el conocimiento mientras se anadia lo "
         "preparado, asi que no se ha escrito nada. Puedes volver a intentarlo "
         "mas tarde; si sigue fallando, avisa a quien administra el servicio.",
+    # RC2-05 (N4/N8/N9). Lo que el plan iba a CREAR ya existe. El sistema no
+    # crea dos veces lo mismo y rechaza el plan entero: no se ha escrito nada.
+    # Cada causa dice la suya y el remedio que tiene QUIEN REVISA.
+    "APPLY_REJECTED_YA_EXISTE":
+        "Una de las altas aprobadas iba a crear una entidad que ya esta en el "
+        "conocimiento --por ejemplo, porque la anadio otra ingesta--, y no se "
+        "crea dos veces, asi que no se ha escrito nada. Volver a anadir lo "
+        "mismo dara el mismo resultado. El alta ya aprobada no se puede "
+        "deshacer: rechaza en la revision TODAS las propuestas aprobadas que "
+        "nombran esa entidad y vuelve a preparar lo demas.",
+    "APPLY_REJECTED_AFIRMACION_YA_EXISTE":
+        "Una de las relaciones aprobadas ya esta en el conocimiento --la "
+        "anadio otra ingesta--, y no se anade dos veces, asi que no se ha "
+        "escrito nada. Rechaza esa propuesta y vuelve a preparar lo demas.",
+    "APPLY_REJECTED_ANCLA_YA_APLICADA":
+        "Una relacion aprobada se apoya en una entidad que esta ingesta ya "
+        "habia anadido antes. Desde la misma ingesta no se pueden anadir "
+        "relaciones nuevas sobre ella, asi que no se ha escrito nada. Rechaza "
+        "esa relacion y vuelve a preparar lo demas.",
     "APPLY_FAILED":
         "La operacion no ha terminado correctamente. El detalle queda registrado "
         "en el servidor para quien lo administra.",
