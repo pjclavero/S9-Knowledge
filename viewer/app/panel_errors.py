@@ -108,7 +108,22 @@ CATALOGO: dict[str, str] = {
         "Esta fuente pertenece a una partida, y para ingerir material de una "
         "partida hay que declarar en que sesion se revelo. La carpeta no puede "
         "decirlo por ti: dar por supuesta una revelacion seria conceder a los "
-        "personajes un conocimiento que nadie declaro.",
+        "personajes un conocimiento que nadie declaro. Escribe la sesión en el "
+        "campo «Sesión de revelación» (0 si lo saben desde el principio) y "
+        "vuelve a solicitar la ingesta.",
+    # P4 (A20/H-07). El dato SI se escribio, pero no es una sesion.
+    "SESION_DE_REVELACION_INVALIDA":
+        "La sesión de revelación indicada no es válida: tiene que ser un "
+        "número entero, 0 si los personajes lo conocen desde el principio o el "
+        "número de la sesión en que se revela. No se ha solicitado nada.",
+    # P4 (A20/H-07). Material de todo el juego con sesion: no se descarta en
+    # silencio, porque quien la escribio creeria que cuenta.
+    "SESION_DE_REVELACION_SIN_PARTIDA":
+        "Has indicado una sesión de revelación para una fuente que es de todo "
+        "el juego, no de una partida. El material de todo el juego no depende "
+        "de las sesiones de ninguna partida, así que la sesión no se usaría. "
+        "Deja el campo vacío y vuelve a solicitar la ingesta. No se ha "
+        "solicitado nada.",
     # --- cola de trabajos ---
     "QUEUE_UNAVAILABLE":
         "La cola de trabajos no esta disponible en este despliegue, asi que la "

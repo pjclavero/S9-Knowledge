@@ -591,6 +591,23 @@
             {% endfor %}
           </select>
         </label>
+        {#
+          A20/H-07 · LA SESIÓN DE REVELACIÓN la escribe una persona. No se
+          rellena con la carpeta `sesion-NN` de la fuente: esa carpeta dice de
+          dónde salió el material, no desde cuándo pueden saberlo los
+          personajes. Sin ella, el material de una partida no se ingiere.
+        #}
+        <label>Sesión de revelación
+          <input type="number" name="sesion_revelacion" min="0" step="1"
+                 inputmode="numeric" data-role="sesion-revelacion"
+                 aria-describedby="ayuda-sesion-revelacion">
+        </label>
+        <p class="muted" id="ayuda-sesion-revelacion" data-role="ayuda-sesion-revelacion">
+          Solo para el material de una partida: desde qué sesión pueden
+          conocerlo los personajes, 0 si lo saben desde el principio. Es
+          obligatoria en ese caso, y nadie la deduce por ti a partir de la
+          carpeta. Déjala vacía para el material de todo el juego.
+        </p>
         <button type="submit" data-role="solicitar-ingesta">Solicitar ingesta</button>
       </form>
       {#

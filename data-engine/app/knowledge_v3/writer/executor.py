@@ -34,7 +34,7 @@ from .ownership_identity import ownership_id_for_view
 from .admission import declares_local_override
 from .errors import WriterAbort
 from .idempotency import AppliedKeyStore
-from .visibility import SIN_DECLARAR, VisibilityStampError
+from .visibility import SIN_DECLARAR, VisibilityStampError, nivel_inicial
 from .view import SignedView
 
 #: M4 (docs/v3/49 §2.5): catalogo COMPARTIDO con el ledger local -- una sola
@@ -457,6 +457,18 @@ def _validated_payload(op: dict) -> tuple[dict[str, Any], dict[str, Any]]:
     # Se retira antes de calcular `props` para que no acabe como propiedad
     # cruda del nodo: la estampa `visibility.stamp`, no el payload.
     payload.pop("known_from_session", None)
+    # P4: la VISIBILIDAD INICIAL viaja por el mismo punto de extension y por
+    # la misma razon. Se retira antes de `safe_props` --que la rechazaria por
+    # reservada-- y se valida AQUI, comun a apply y dry-run: un nivel que el
+    # writer no admite no puede salir de la simulacion como ejecutable.
+    try:
+        nivel_inicial(payload.pop("visibility", None))
+    except VisibilityStampError as exc:
+        raise WriterAbort(
+            codes.EXEC_UNSUPPORTED_PAYLOAD,
+            str(exc),
+            {"operation_id": op["operation_id"]},
+        ) from exc
     props = cypher.safe_props(payload)
     def _estampar(fn, *args, **kwargs):
         """Traduce un fallo de declaracion en un aborto con codigo propio."""
@@ -533,6 +545,10 @@ def execute_operation(
     # hechos del mismo plan pueden revelarse en sesiones distintas. Ausente en
     # ambito de partida -> el estampado aborta antes de tocar Neo4j.
     desde = (op.get("payload") or {}).get("known_from_session", SIN_DECLARAR)
+    # P4: la visibilidad INICIAL de esta operacion, ya validada arriba. `None`
+    # (no declarada) deja que `stamp` aplique el defecto restrictivo, `secret`
+    # con `visibility_source=default_fail_closed`, exactamente como antes.
+    vis = nivel_inicial((op.get("payload") or {}).get("visibility"))
 
     def _estampar(fn, *args, **kwargs):
         """Traduce un fallo de declaracion en un aborto con codigo propio."""
@@ -552,7 +568,8 @@ def execute_operation(
         record = _single(
             tx,
             _estampar(cypher.create_entity, entity_id, ws, label,
-                      {**props, **prov}, partida_id, known_from_session=desde),
+                      {**props, **prov}, partida_id, known_from_session=desde,
+                      visibility=vis),
         )
         return AppliedOperation(
             operation_id=op["operation_id"],
@@ -572,7 +589,8 @@ def execute_operation(
         record = _single(
             tx,
             _estampar(cypher.create_assertion, assertion_id, ws,
-                      {**props, **prov}, partida_id, known_from_session=desde),
+                      {**props, **prov}, partida_id, known_from_session=desde,
+                      visibility=vis),
         )
         return AppliedOperation(
             operation_id=op["operation_id"],
@@ -645,7 +663,7 @@ def execute_operation(
             _estampar(
                 cypher.create_relation,
                 predicate, subject, obj, ws, {**rel_props, **prov}, partida_id,
-                known_from_session=desde,
+                known_from_session=desde, visibility=vis,
             ),
         )
         if record is None:

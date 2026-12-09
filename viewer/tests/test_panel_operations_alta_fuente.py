@@ -520,7 +520,9 @@ def test_la_pantalla_no_exige_ni_revela_nada_interno(real_app, panel_on, cola,
     formulario = re.search(r'data-role="form-ingesta".*?</form>', html, re.S)
     assert formulario, "no hay formulario de ingesta"
     campos = set(re.findall(r'name="([^"]+)"', formulario.group(0)))
-    assert campos == {"fuente", "csrf_token"}, (
+    # P4 · A20/H-07: la SESIÓN DE REVELACIÓN es un dato del juego que sólo una
+    # persona puede declarar (docs/90 §7 ter y §9), no conocimiento interno.
+    assert campos == {"fuente", "csrf_token", "sesion_revelacion"}, (
         f"el formulario pide más de lo debido: {campos}"
     )
 
@@ -986,9 +988,12 @@ def test_la_partida_viaja_EXPLICITA_hasta_el_trabajo(real_app, panel_on, cola,
     """
     html = operador.get(SLOT.prefix).text
     handle = _handle_de(html, "impostor")
+    # P4 · A20/H-07: el material de partida exige la sesión de revelación,
+    # declarada por quien pide la ingesta.
     envio = operador.post(
         "/panel/operations/ingestas",
-        data={"fuente": handle, "csrf_token": _csrf_del_formulario(html)},
+        data={"fuente": handle, "csrf_token": _csrf_del_formulario(html),
+              "sesion_revelacion": "3"},
     )
     assert envio.status_code == 303, envio.text[:300]
 
@@ -1000,6 +1005,7 @@ def test_la_partida_viaja_EXPLICITA_hasta_el_trabajo(real_app, panel_on, cola,
     )
     assert payload["visibility"] == "secret"
     assert payload["workspace"] == "leyenda"
+    assert payload["known_from_session"] == 3
 
     # Y NO se coló dentro de la colección. La identidad del asset sigue siendo
     # independiente de la ruta y del renombrado (instrucción 6).
@@ -1032,14 +1038,42 @@ def test_la_partida_llega_hasta_EL_MOTOR_y_alli_falla_cerrado(
     diagnóstico exacto lo demuestra. Si la partida NO llegase al motor, la
     ingesta terminaría «correctamente» en capa juego — silenciosamente en el
     ámbito equivocado, que es el desenlace que este corte existe para impedir.
+
+    P4 · A20/H-07: desde que el formulario pide la sesión, el PANEL ya no
+    encola material de partida sin ella (lo mide
+    `test_p4_visibilidad_y_sesion_panel.py`). Lo que se mide aquí es la
+    defensa del WORKER: un trabajo de partida sin sesión que llegue a la cola
+    por otra vía —uno encolado antes de este cambio, por ejemplo— sigue
+    terminando en ERROR con su causa, y no en capa juego.
     """
     html = operador.get(SLOT.prefix).text
     handle = _handle_de(html, "impostor")
-    operador.post("/panel/operations/ingestas",
-                  data={"fuente": handle, "csrf_token": _csrf_del_formulario(html)})
+    rechazo = operador.post(
+        "/panel/operations/ingestas",
+        data={"fuente": handle, "csrf_token": _csrf_del_formulario(html)})
+    assert "aviso=PARTIDA_SIN_SESION_DECLARADA" in rechazo.headers.get("location", "")
 
     store = jobs_client._load_job_store()
-    job_id = store.list_jobs(status="pending", db_path=str(cola))[0]["job_id"]
+    assert not store.list_jobs(status="pending", db_path=str(cola)), (
+        "el panel encoló material de partida sin sesión de revelación"
+    )
+    # El trabajo que el panel ya no crea, tal y como lo creaba antes: con la
+    # partida y SIN sesión.
+    elegida = sources_catalog.resolver(handle)
+    assert elegida is not None and elegida.ambito.partida_id in PARTIDAS_L5R
+    job_id = store.create_job(
+        db_path=str(cola),
+        workspace=str(elegida.ambito.workspace),
+        job_type="ingest_v3",
+        payload={
+            "source_path": str(elegida.ruta),
+            "profile_path": str(elegida.perfil),
+            "catalog_path": str(elegida.catalogo) if elegida.catalogo else None,
+            "workspace": str(elegida.ambito.workspace),
+            "partida_id": elegida.ambito.partida_id,
+            "visibility": elegida.ambito.visibility,
+        },
+    )
     _correr_worker(cola)
     final = store.get_job(job_id, db_path=str(cola))
 

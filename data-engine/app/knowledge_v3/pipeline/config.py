@@ -64,6 +64,11 @@ class PipelineConfig:
     #: `PlanContext.__post_init__`), en vez de construirse y abortar en el
     #: writer con `EXEC_REVELACION_NO_DECLARADA`.
     known_from_session: Optional[int] = None
+    #: P4. Visibilidad INICIAL de lo que esta corrida escriba: la que la
+    #: carpeta de origen asigna a la fuente (docs/89 §3). Viaja hasta
+    #: `PlanContext` y de ahi al payload de cada operacion. `None` = no
+    #: declarada: el writer estampa `secret` (`default_fail_closed`).
+    visibility: Optional[str] = None
 
     # -- proveedores --------------------------------------------------------
     #: Uno de LOCAL_ONLY / EXTERNAL_ONLY / LOCAL_PLUS_EXTERNAL / NO_OLLAMA.

@@ -320,11 +320,35 @@ sesión de revelación en el alta de producto (un campo del formulario, una
 declaración en el perfil de la partida, u otra cosa). Se deja **abierto y
 declarado**, no resuelto por inferencia.
 
+### 9 bis. Resuelto en P4 (A20/H-07): la sesión la declara el formulario
+
+El operador eligió la primera de las vías abiertas arriba: **un campo del
+formulario de alta**, «Sesión de revelación». Es una declaración explícita de
+una persona, como exige §7 ter, y **no se rellena** con la carpeta
+`sesion-NN` ni con ningún otro valor.
+
+- Material de partida sin sesión: el panel no encola nada y responde
+  `PARTIDA_SIN_SESION_DECLARADA`, diciendo qué campo rellenar. El worker
+  conserva la misma defensa para un trabajo que llegue sin ella.
+- Valor que no es un entero ≥ 0: `SESION_DE_REVELACION_INVALIDA`.
+- Sesión para material de todo el juego: `SESION_DE_REVELACION_SIN_PARTIDA`;
+  no se descarta en silencio.
+- La sesión viaja `payload → run_ingest → PlanContext → payload de cada
+  operación` y, por la ruta de revisión, `sobre de propuestas (plan_context)
+  → plan sellado`, que hasta ahora la perdía (límite H10 de RC2-05).
+
+El modelo no usa fecha de revelación: sólo `known_from_session`.
+
 ## 10. Deuda declarada, no arreglada
 
-- **`visibility` llega al payload y se detiene ahí.** `run_ingest` no tiene
-  parámetro de visibilidad inicial, y dárselo habría sido tocar el motor. Queda
-  registrado y auditado en el trabajo; conectarlo es otro carril.
+- ~~**`visibility` llega al payload y se detiene ahí.**~~ **Resuelto en P4.**
+  La visibilidad inicial de la carpeta viaja `payload → run_ingest →
+  PlanContext → payload de cada operación → (sobre de propuestas → plan
+  sellado) → writer`, que la estampa con `visibility.stamp` como un
+  `KnowledgeVisibilityV1` con `known_by` vacío. Sin declarar, o con un valor
+  desconocido, sigue escribiéndose `secret` (`default_fail_closed`). El
+  catálogo plano no la declara: su `secret` es el defecto de §7 bis, no una
+  decisión de carpeta.
 - **El `summary` de la capacidad `ingesta_de_fuente`** (`viewer/app/chassis.py`)
   queda **sin tocar**: está elevado al operador. Se ha medido que añadir
   `partida_id` al alta **no cambia `path`, `methods`, `role` ni `audited`** —
