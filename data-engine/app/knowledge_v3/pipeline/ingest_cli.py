@@ -127,6 +127,7 @@ from . import entity_decisions, graph_catalog
 from ..engine import promotion as promo
 from ..review_paths import default_proposals_dir
 from ..writer.apply import ProvenanceBundle
+from ..writer.visibility import NIVELES_INICIALES
 
 #: Extension -> `source_kind`, solo para las que este CLI declara soportar de
 #: verdad. Lo demas se le deja al registro de adaptadores, que resuelve por
@@ -308,6 +309,7 @@ def run_ingest(
     driver: Any = None,
     partida_id: Optional[str] = None,
     known_from_session: Optional[int] = None,
+    visibility: Optional[str] = None,
     approved_altas: Sequence[dict] = (),
     promotions: Sequence[Any] = (),
     apply: bool = False,
@@ -342,6 +344,20 @@ def run_ingest(
             "PLAN_SESION_SIN_AMBITO: --sesion solo tiene sentido con "
             "--partida. La capa juego no esta sujeta a progresion de sesion y "
             "el valor se descartaria en silencio."
+        )
+    # P4. La visibilidad INICIAL la declara quien pide la ingesta (en el
+    # producto, la carpeta de origen de la fuente, docs/89 §3). `None` = no
+    # declarada, y entonces el writer escribe `secret` como siempre. Un valor
+    # fuera del vocabulario no se degrada en silencio: se rechaza aqui, antes
+    # de gastar la corrida. Quien traduce un dato desconocido a «no declarado»
+    # es el adaptador que lo recibe de fuera (el handler de la cola).
+    if visibility is not None and (
+        not isinstance(visibility, str) or visibility not in NIVELES_INICIALES
+    ):
+        raise PipelineError(
+            "scope",
+            f"PLAN_VISIBILIDAD_INVALIDA: visibilidad inicial {visibility!r} no "
+            f"admitida; debe ser una de {sorted(NIVELES_INICIALES)}."
         )
     profile = load_profile(profile_path, workspace=workspace)
     ws = profile.workspace
@@ -397,6 +413,9 @@ def run_ingest(
         # rutas distintas hasta aqui y por eso el plan de partida salia sin
         # ella: el ambito entraba en la corrida y la sesion no existia.
         known_from_session=known_from_session,
+        # P4. Y su visibilidad inicial, por la misma carretera: contexto del
+        # plan -> payload de cada operacion -> `visibility.stamp` del writer.
+        visibility=visibility,
         # Las altas aprobadas NO entran aqui. Ni en el catalogo ni en el
         # glosario. MEDIDO: al meterlas, la cascada del resolutor cambiaba de
         # rama y los `entity_id` derivados pasaban de `entity:prov:...` a

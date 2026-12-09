@@ -101,6 +101,40 @@ class VisibilityStampError(ValueError):
     """El payload intento imponer la visibilidad, o el contrato no valida."""
 
 
+#: P4 -- niveles que un plan puede DECLARAR como visibilidad inicial de lo que
+#: escribe. Son los que la tabla de carpetas de la boveda asigna (docs/89 §3) y
+#: nada mas. `deny` queda fuera a proposito: es terminal y, escrito, haria el
+#: hecho irrecuperable incluso para el narrador (ver `DEFAULT_LEVEL`).
+NIVELES_INICIALES = frozenset({"player", "narrator", "secret", "reference"})
+
+
+def nivel_inicial(valor: Any) -> Any:
+    """El contrato de la visibilidad INICIAL que declara un plan, o `None`.
+
+    P4. La carpeta de origen fija un valor inicial (docs/89 §3) que viaja como
+    NIVEL --una cadena del vocabulario cerrado-- en el payload de cada
+    operacion, igual que `known_from_session`. Aqui se convierte en el contrato
+    que `stamp()` ya sabia estampar, sin inventar otro modelo.
+
+    `known_by` sale SIEMPRE vacio, y no por olvido: el plan no tiene canal para
+    conceder conocimiento. La carpeta no otorga conocimiento a nadie (docs/89
+    §3, «La carpeta no otorga conocimiento a nadie»).
+
+    `None` significa «no declarado» y devuelve `None`: el estampado aplica
+    entonces el defecto restrictivo (`secret`, `default_fail_closed`). Un valor
+    fuera de `NIVELES_INICIALES` NO se degrada a ese defecto: es un plan que
+    dice algo que el writer no admite, y se rechaza.
+    """
+    if valor is None:
+        return None
+    if not isinstance(valor, str) or valor not in NIVELES_INICIALES:
+        raise VisibilityStampError(
+            f"visibilidad inicial no admitida: {valor!r}. Un plan solo puede "
+            f"declarar uno de {sorted(NIVELES_INICIALES)}."
+        )
+    return KnowledgeVisibilityV1(visibility=VisibilityLevel(valor))
+
+
 def normalize(visibility: Any) -> KnowledgeVisibilityV1:
     """Devuelve un contrato validado a partir de lo que traiga quien escribe.
 

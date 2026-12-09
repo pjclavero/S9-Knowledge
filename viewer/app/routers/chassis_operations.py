@@ -37,7 +37,10 @@ ejecuta ninguna ingesta: este manejador encola y vuelve.
 
 CERO CONOCIMIENTO INTERNO: el formulario no pide ``plan_id``, ni ``workspace``,
 ni ``partida_id``, ni rutas, ni mandos de backend. Lo único que viaja es el
-identificador opaco de la fuente elegida en el desplegable.
+identificador opaco de la fuente elegida en el desplegable y, para material de
+una partida, la SESIÓN DE REVELACIÓN (A20/H-07): un dato del juego que sólo
+puede declarar una persona —desde qué sesión pueden saberlo los personajes— y
+que ninguna carpeta puede suministrar (docs/90 §7 ter y §9).
 
 PRECISIÓN, porque la frase importa y la primera versión de este docstring
 señalaba al culpable equivocado: ``runner.run_report()`` **no escribe**. Quien
@@ -1144,6 +1147,11 @@ CAPACIDAD_INGESTA = next(
 #: Sufijo de la ruta dentro del prefijo del hueco, derivado de la declaración.
 _RUTA_INGESTA = CAPACIDAD_INGESTA.path[len(SLOT.prefix):]
 
+#: A20/H-07. Lo que se admite como sesión de revelación: un entero no negativo
+#: escrito con cifras ASCII, sin signo ni decimales, y acotado. `str.isdigit`
+#: no vale: acepta cifras de otros alfabetos que `int()` convierte en silencio.
+_RE_SESION_REVELACION = re.compile(r"[0-9]{1,6}")
+
 
 def _crear_job(**kwargs) -> str:
     """Costura de escritura en la cola. Una sola, y va a `job_store.create_job`.
@@ -1165,6 +1173,7 @@ def solicitar_ingesta(
     request: Request,
     fuente: str = Form(default=""),
     csrf_token: str = Form(default=""),
+    sesion_revelacion: str = Form(default=""),
     user=Depends(slot_guard(SLOT)),
 ):
     # 1. AUTORIZADA: la misma guarda del panel (`require_admin`) y el mismo
@@ -1224,12 +1233,46 @@ def solicitar_ingesta(
         # carga las dos causas manda a mirar el fichero equivocado.
         return _fallo("SOURCE_WORKSPACE_UNDECLARED")
 
+    # 4 bis. A20/H-07 · LA SESIÓN DE REVELACIÓN la declara una PERSONA. El
+    #    material de una partida no se ingiere sin ella, y se dice AQUÍ, antes
+    #    de encolar: un trabajo que el motor va a rechazar seguro no se encola.
+    #    Nunca se deduce de la carpeta `sesion-NN`: eso es procedencia, no
+    #    revelación (docs/90 §7 ter). Para material de todo el juego no se
+    #    pide, y si viene se rechaza en vez de descartarlo en silencio.
+    sesion_cruda = (sesion_revelacion or "").strip()
+    known_from_session: Optional[int] = None
+    if ambito.partida_id:
+        if not sesion_cruda:
+            return _fallo("PARTIDA_SIN_SESION_DECLARADA")
+        if not _RE_SESION_REVELACION.fullmatch(sesion_cruda):
+            return _fallo("SESION_DE_REVELACION_INVALIDA")
+        known_from_session = int(sesion_cruda)
+    elif sesion_cruda:
+        return _fallo("SESION_DE_REVELACION_SIN_PARTIDA")
+
+    # P4 · LA VISIBILIDAD QUE DECLARA LA CARPETA, y sólo esa. El catálogo
+    #    PLANO no clasifica carpetas: su `secret` es el mismo defecto
+    #    fail-closed del estampador (docs/90 §7 bis), no una decisión, así que
+    #    viaja como NO DECLARADA y el writer la escribe `secret` dejando
+    #    constancia de que fue el defecto.
+    visibilidad_declarada = (
+        None if ambito.regla == sources_catalog.AMBITO_PLANO.regla
+        else ambito.visibility
+    )
+
     # 5. Se encola en la cola QUE YA EXISTE.
+    #    La sesión sólo viaja si se declaró (material de partida): el payload
+    #    del material de todo el juego queda exactamente como antes.
+    declaracion_de_sesion = (
+        {} if known_from_session is None
+        else {"known_from_session": known_from_session}
+    )
     try:
         job_id = _crear_job(
             workspace=str(workspace),
             job_type="ingest_v3",
             payload={
+                **declaracion_de_sesion,
                 "source_path": str(elegida.ruta),
                 "profile_path": str(perfil),
                 "catalog_path": str(catalogo) if catalogo else None,
@@ -1243,8 +1286,9 @@ def solicitar_ingesta(
                 "partida_id": ambito.partida_id,
                 # Visibilidad INICIAL propuesta por la carpeta. Propone, no
                 # decide: a partir de aquí manda `KnowledgeVisibilityV1`. Y no
-                # es `known_by`: no concede conocimiento a nadie.
-                "visibility": ambito.visibility,
+                # es `known_by`: no concede conocimiento a nadie. P4: llega
+                # hasta el writer; `None` (catálogo plano) = `secret`.
+                "visibility": visibilidad_declarada,
                 "scope_rule": ambito.regla,
                 "source_title": elegida.titulo,
                 # ATRIBUCIÓN DURABLE: quién pidió esta ingesta queda en el
@@ -1261,9 +1305,10 @@ def solicitar_ingesta(
     #    resultado. Es la mitad del contrato que no se puede omitir.
     audit.info(
         "capacidad=%s operador=%s fuente=%s resultado=ENCOLADO trabajo=%s "
-        "workspace=%s partida=%s visibility=%s regla=%s",
+        "workspace=%s partida=%s visibility=%s regla=%s sesion_revelacion=%s",
         CAPACIDAD_INGESTA.name, quien, elegida.handle, job_id,
-        workspace, ambito.partida_id, ambito.visibility, ambito.regla,
+        workspace, ambito.partida_id, visibilidad_declarada, ambito.regla,
+        known_from_session,
     )
     return RedirectResponse(
         url=f"{request.app.url_path_for('chassis_operations')}?solicitado={job_id}",
