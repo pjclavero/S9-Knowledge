@@ -3883,9 +3883,10 @@ def test_rc2_05_H7_un_apply_con_una_relacion_aprobada_fuera_del_plan_NO_es_aplic
 # si hay boton de «preparar» antes y despues de cambiar una decision.
 #
 # El tercer choque (`EXEC_ANCHOR_NOT_CREATED_HERE`) NO se provoca por el panel:
-# el plan se sella con el alta y la relacion JUNTAS y el panel no tiene forma
-# de aplicar la relacion sin su alta. Lo mide el doble transaccional del motor
-# (`test_rc2_05_relaciones_primera_ingesta.py`) y su frase, el catalogo.
+# desde #301 el sellado lee el grafo y ancla en lo que esta corrida ya creo, asi
+# que solo un plan sellado ANTES de ese corte puede producirlo. Lo mide el doble
+# transaccional del motor (`test_rc2_05_relaciones_primera_ingesta.py`, H3) y su
+# frase, el catalogo.
 
 def _hasta_el_sellado(operador, cola, almacenes, monkeypatch):
     """Aprueba una propuesta con altas y las altas, y sella. `(job, propuesta, altas, plan)`."""
@@ -3918,41 +3919,78 @@ def _cambiar_la_decision(propuesta: dict) -> None:
     _decidir(propuesta, "APPROVE")
 
 
+def _sembrar_como_otra_ingesta(grafo, workspace: str, entity_id: str, tipo: str) -> dict:
+    """Un nodo que puso OTRA ingesta: con `state_hash` real y sin plan de esta.
+
+    El hash se computa con la MISMA funcion que el writer sobre las propiedades
+    que quedan escritas (ver `_sembrar_entidades`): un hash inventado haria
+    abortar el apply por la causa equivocada.
+    """
+    from knowledge_v3.writer.state import state_hash_value
+
+    with grafo.session() as sesion:
+        fila = sesion.run(
+            "CREATE (n:V3Entity) SET n = $props RETURN properties(n) AS p",
+            props={"entity_id": entity_id, "entity_type": tipo, "name": "previa",
+                   "aliases": [], "workspace": workspace, "version": 1,
+                   "status": "ACTIVE", "written_by_plan_hash": "f" * 64},
+        ).single()
+        digest = state_hash_value(fila["p"])
+        sesion.run(
+            "MATCH (n:V3Entity {entity_id: $id, workspace: $ws}) SET n.state_hash = $h",
+            id=entity_id, ws=workspace, h=digest,
+        )
+    return {"version": 1, "state_hash": digest}
+
+
+def _enlazar_todo_lo_que_se_ofrece(operador, job_id: str) -> list:
+    """Pulsa «Usar la entidad que ya existe» en CADA formulario que la pantalla ofrece."""
+    html = operador.get(f"{SLOT_B.prefix}/altas?trabajo={job_id}").text
+    formularios = re.findall(r'<form[^>]*data-role="form-enlace".*?</form>', html, re.S)
+    enlazadas = []
+    for formulario in formularios:
+        entidad = re.search(r'name="entidad"[^>]*value="([^"]*)"', formulario).group(1)
+        r = operador.post("/panel/operations/enlaces",
+                          data={"trabajo": job_id, "entidad": entidad,
+                                "csrf_token": _csrf(operador)})
+        assert _aviso_de(r) == "ENLACE_APPROVED", r.headers.get("location")
+        enlazadas.append(entidad)
+    return enlazadas
+
+
 @neo4j_real
-def test_rc2_05_N10_un_alta_que_ya_existe_aborta_dice_su_causa_y_bloquea_hasta_cambiar_una_decision(
+def test_rc2_05_N10_un_alta_que_entra_entre_preparar_y_anadir_aborta_y_preparar_de_nuevo_lo_resuelve(
     real_app, paneles_on, cola, operador, almacenes, grafo, monkeypatch
 ):
-    """Alta repetida: se dice cual, el boton de preparar NO se ofrece, y vuelve
-    en cuanto el revisor cambia una decision. Nada escrito (no hay exito falso).
+    """#301, puntos 1, 3, 4 y 5 contra Neo4j real, por el panel.
 
-    ROJA ASI: `RC2-05 N10 ...:` o `RC2-05 N8 ...:`.
+    Otra ingesta pone la entidad DESPUES de preparar y ANTES de anadir (el grafo
+    cambia entre el sellado y el APPLY): el APPLY aborta sin escribir y lo dice.
+    Preparar de nuevo SI se ofrece --ya no repite el choque, porque el sellado
+    lee el grafo--: la entidad no se vuelve a crear; sin enlace aprobado la
+    relacion no entra (y se dice); con «Usar la entidad que ya existe» y otro
+    preparar, la relacion se anade sobre el nodo de la otra ingesta, que no se
+    toca.
+
+    ROJA ASI: `RC2-05 N10 ...:`, `RC2-05 N8 ...:` o `RC2-05B ...:`.
     """
     workspace = "ws-cofradia"
     job_id, propuesta, altas, plan = _hasta_el_sellado(operador, cola, almacenes, monkeypatch)
     alta = next(o for o in plan["mutation_operations"] if o["operation_type"] == "CREATE_ENTITY")
-    # Otra ingesta ya anadio esta entidad.
-    with grafo.session() as sesion:
-        sesion.run(
-            "CREATE (:V3Entity {entity_id: $id, entity_type: $tipo, name: 'previa', "
-            "aliases: [], workspace: $ws, version: 1, status: 'ACTIVE'})",
-            id=alta["target_entity_id"], ws=workspace,
-            tipo=(alta.get("payload") or {}).get("entity_type") or "Character",
-        )
+    existente = alta["target_entity_id"]
+    previa = _sembrar_como_otra_ingesta(
+        grafo, workspace, existente,
+        (alta.get("payload") or {}).get("entity_type") or "Character")
 
     aviso = _aviso_de(_aplicar(operador, job_id))
     assert aviso == "APPLY_REJECTED_YA_EXISTE", (
         f"RC2-05 N10 ACUSE: un alta que ya existe se anuncia como {aviso!r}"
     )
     acuse = _bloque_aviso(_pantalla_operaciones(operador, job_id, aviso))
-    assert "propuestas aprobadas que nombran esa entidad" in acuse, (
-        "RC2-05 N8 TEXTO: el acuse no dice el remedio real (rechazar las propuestas "
-        "que nombran la entidad)"
+    assert "Vuelve a preparar" in acuse and "administra" not in acuse.lower(), (
+        "RC2-05 N8 TEXTO: el acuse no manda a preparar de nuevo, o manda a administracion"
     )
-    assert "Rechaza esa alta" not in acuse and "administra" not in acuse.lower(), (
-        "RC2-05 N8 TEXTO: el acuse propone una accion que no existe (rechazar un alta) "
-        "o manda a administracion"
-    )
-    assert _entidades_del_grafo(grafo, workspace) == [alta["target_entity_id"]], (
+    assert _entidades_del_grafo(grafo, workspace) == [existente], (
         "RC2-05 N10 PARCIAL: el aborto dejo escrito algo mas que lo sembrado"
     )
     assert _aristas_entre_entidades(grafo, workspace) == []
@@ -3960,29 +3998,66 @@ def test_rc2_05_N10_un_alta_que_ya_existe_aborta_dice_su_causa_y_bloquea_hasta_c
     assert fila["state"] == "superseded"
     assert "APPLY_ENTITY_CONFLICT" in (fila["apply_notes_json"] or "")
 
-    # ANTES de cambiar nada: la pantalla lo dice y NO ofrece preparar.
-    antes = _bloque_plan(_panel(operador, job_id))
-    assert antes["atributos"].get("causa") == "PLAN_SUPERSEDED_YA_EXISTE"
-    assert "rechaza esa alta" not in antes["texto"].lower(), (
-        "RC2-05 N8 TEXTO: la pantalla del plan propone rechazar un alta, que no existe"
-    )
-    # Dice CUAL propuesta nombra la entidad que ya existia: el predicado de la unica aprobada.
+    pantalla = _bloque_plan(_panel(operador, job_id))
+    assert pantalla["atributos"].get("causa") == "PLAN_SUPERSEDED_YA_EXISTE"
     predicado = str(escape(propuesta["proposal"]["predicate"]))
-    assert f"<span data-conflicto-predicado>{predicado}</span>" in antes["texto"], (
+    assert f"<span data-conflicto-predicado>{predicado}</span>" in pantalla["texto"], (
         "RC2-05 N8 CULPABLE: la pantalla no dice cual propuesta nombra el alta que ya existia"
     )
-    assert not antes["form_sellado"], (
-        "RC2-05 N8 BLOQUEO: la pantalla ofrece preparar de nuevo un alta que aborta igual"
+    assert pantalla["form_sellado"], (
+        "RC2-05 N8 BLOQUEO: tras un alta que ya existia no se ofrece preparar de nuevo"
     )
 
-    # DESPUES de cambiar una decision: el boton vuelve (preparar ya no repite lo mismo).
-    _cambiar_la_decision(propuesta)
-    despues = _bloque_plan(_panel(operador, job_id))
-    assert despues["form_sellado"], (
-        "RC2-05 N8 LEVANTA: tras cambiar una decision la corrida sigue sin boton de "
-        "preparar para siempre"
+    # PREPARAR DE NUEVO: no se vuelve a crear; sin enlace, la relacion no entra.
+    aviso = _aviso_de(_sellar(operador, job_id))
+    assert aviso == "PLAN_SEALED_SIN_ENLACE", (
+        f"RC2-05B ALTA EXISTENTE: al resellar contra el grafo real el acuse es {aviso!r}"
     )
-    assert despues["atributos"].get("causa") != "PLAN_SUPERSEDED_YA_EXISTE"
+    resellado = json.loads(_filas_de_plan(almacenes["base"])[-1]["plan_json"])
+    assert existente not in {o["target_entity_id"] for o in resellado["mutation_operations"]
+                             if o["operation_type"] == "CREATE_ENTITY"}, (
+        "RC2-05B ALTA EXISTENTE: el resellado vuelve a crear la entidad que ya esta"
+    )
+    assert _aviso_de(_aplicar(operador, job_id)) == "PLAN_APPLIED_SIN_PROYECCION", (
+        "RC2-05B PARCIAL: el APPLY sin la relacion no lo dice"
+    )
+    tras_parcial = _filas_de_plan(almacenes["base"])[-1]
+    assert tras_parcial["state"] == "applied"
+    assert "APPLY_RELATIONS_NOT_PROJECTED" in (tras_parcial["apply_notes_json"] or "")
+    assert "APPLY_ALTAS_NOT_CREATED" in (tras_parcial["apply_notes_json"] or "")
+    assert not any(existente in (a["desde"], a["hasta"])
+                   for a in _aristas_entre_entidades(grafo, workspace))
+
+    # USAR LA QUE YA EXISTE, y preparar lo nuevo.
+    assert _enlazar_todo_lo_que_se_ofrece(operador, job_id) == [existente], (
+        "RC2-05B ENLACE: la pantalla no ofrece usar exactamente la entidad que ya existe"
+    )
+    tras_enlace = _bloque_plan(_panel(operador, job_id))
+    assert tras_enlace["form_sellado"] and 'data-plan-ampliable="1"' in tras_enlace["texto"], (
+        "RC2-05B AMPLIABLE: tras aprobar el enlace no se ofrece preparar lo nuevo"
+    )
+    assert _aviso_de(_sellar(operador, job_id)) == "PLAN_SEALED"
+    final = json.loads(_filas_de_plan(almacenes["base"])[-1]["plan_json"])
+    for o in final["mutation_operations"]:
+        if o["operation_type"] == "PROJECT_RELATION" and o["target_entity_id"] == existente:
+            assert (o["expected_version"], o["expected_hash"]["value"]) == (
+                previa["version"], previa["state_hash"]), (
+                f"RC2-05B VERSION AL SELLAR: el ancla no es la del nodo real: {o}")
+    assert _aviso_de(_aplicar(operador, job_id)) == "PLAN_APPLIED", (
+        "RC2-05B ENLACE: con el enlace aprobado no se anade la relacion"
+    )
+    payload = propuesta["proposal"]
+    aristas = _aristas_entre_entidades(grafo, workspace)
+    assert any(existente in (a["desde"], a["hasta"]) and a["tipo"] == payload["predicate"]
+               for a in aristas), f"RC2-05B ENLACE: la relacion no esta en el grafo: {aristas}"
+    with grafo.session() as sesion:
+        nodo = sesion.run(
+            "MATCH (n:V3Entity {entity_id: $id, workspace: $ws}) "
+            "RETURN count(n) AS n, collect(n.name)[0] AS nombre, collect(n.version)[0] AS v",
+            id=existente, ws=workspace).single()
+    assert (nodo["n"], nodo["nombre"], nodo["v"]) == (1, "previa", 1), (
+        f"RC2-05B ENLACE: el nodo de la otra ingesta se duplico o se toco: {dict(nodo)}"
+    )
 
 
 @neo4j_real
@@ -4034,3 +4109,329 @@ def test_rc2_05_N10_una_afirmacion_repetida_aborta_dice_cual_y_deja_preparar(
     assert f"<span data-conflicto-predicado>{predicado}</span>" in pantalla["texto"], (
         "RC2-05 N8 CULPABLE: la pantalla no dice cual propuesta choco con lo que ya existia"
     )
+
+
+# ===========================================================================
+# #301 · PRIMERA CARGA CON VARIAS FUENTES, POR EL PANEL Y CONTRA NEO4J REAL
+# ===========================================================================
+# Dos fuentes DISTINTAS del mismo workspace que nombran a las mismas entidades;
+# una misma ingesta que, tras aplicar, anade una relacion nueva; dos APPLY a la
+# vez; y lo que esta en otro ambito. Todo por el formulario real y mirado en el
+# grafo real. Prefijo de cada fallo: `RC2-05B <CAUSA>:`.
+
+NOTA_FUENTE_A = """# Nota de sesion — primera fuente
+
+Se dice que Sela Marrec lidera la Casa del Ciervo.
+
+Sela Marrec se rumorea que pertenece al Consejo de Umbra.
+
+Parece que la Cofradia de Ambar es aliada del Consejo de Umbra.
+"""
+
+NOTA_FUENTE_B = """# Nota de sesion — segunda fuente
+
+Quiza Sela Marrec vive en Vado Alto.
+
+La Casa del Ciervo podria ser aliada del Consejo de Umbra.
+"""
+
+
+def _directorio_de_fuente(base: Path, nombre: str, texto: str) -> Path:
+    """Un catalogo de fuentes con UNA nota, y el perfil y el catalogo del ejemplo."""
+    directorio = base / nombre
+    directorio.mkdir()
+    for fichero in ("perfil-operador.json", "catalogo-workspace.json"):
+        shutil.copy(EJEMPLOS / fichero, directorio / fichero)
+    (directorio / f"{nombre}.md").write_text(texto, encoding="utf-8")
+    return directorio
+
+
+@pytest.fixture
+def dos_fuentes(tmp_path) -> tuple:
+    return (_directorio_de_fuente(tmp_path, "fuente-a", NOTA_FUENTE_A),
+            _directorio_de_fuente(tmp_path, "fuente-b", NOTA_FUENTE_B))
+
+
+def _con_altas_de(propuestas: list, job_id: str) -> list:
+    """`[(propuesta, altas, extremos)]` aplicables de la corrida con algun extremo alta."""
+    salida = []
+    for propuesta in propuestas:
+        if job_id not in (propuesta.get("package_runs") or ()):
+            continue
+        encontrada, altas = _propuesta_con_altas([propuesta], job_id)
+        if encontrada is None:
+            continue
+        resolucion = propuesta["resolution"]
+        salida.append((propuesta, altas, (resolucion["subject"], resolucion["object"])))
+    return salida
+
+
+def _terna(propuesta: dict) -> tuple:
+    return (propuesta["proposal"]["predicate"], propuesta["resolution"]["subject"],
+            propuesta["resolution"]["object"])
+
+
+def _par_con_entidad_compartida(propuestas: list, job_a: str, job_b: str):
+    """Una propuesta de cada corrida que nombran una MISMA entidad (alta en las dos)."""
+    for pa, altas_a, extremos_a in _con_altas_de(propuestas, job_a):
+        for pb, altas_b, extremos_b in _con_altas_de(propuestas, job_b):
+            compartidas = set(extremos_a) & set(extremos_b) & set(altas_a) & set(altas_b)
+            if compartidas and _terna(pa) != _terna(pb):
+                return pa, altas_a, pb, altas_b, compartidas
+    raise AssertionError(
+        "RC2-05B SIN CORPUS: las dos fuentes no producen propuestas aplicables que "
+        "nombren una misma entidad nueva; el caso no puede medir la primera carga"
+    )
+
+
+def _aprobar_con_sus_altas(operador, job_id: str, propuesta: dict, altas) -> None:
+    _decidir(propuesta, "APPROVE")
+    declaradas = (propuesta["plan_context_by_run"][job_id]).get("entity_altas") or {}
+    for entity_id in altas:
+        tipo = (declaradas.get(entity_id) or {}).get("entity_type") or "Character"
+        assert _aprobar_alta_panel(operador, job_id, entity_id, tipo) in (
+            "ALTA_APPROVED", "ALTA_YA_APROBADA")
+
+
+def _dos_corridas_preparadas(operador, cola, almacenes, monkeypatch, dos_fuentes):
+    job_a = _ingerir_desde(operador, cola, monkeypatch, dos_fuentes[0])
+    job_b = _ingerir_desde(operador, cola, monkeypatch, dos_fuentes[1])
+    pa, altas_a, pb, altas_b, compartidas = _par_con_entidad_compartida(
+        _propuestas(almacenes["propuestas"]), job_a, job_b)
+    _aprobar_con_sus_altas(operador, job_a, pa, altas_a)
+    _aprobar_con_sus_altas(operador, job_b, pb, altas_b)
+    # LAS DOS SE PREPARAN ANTES DE ANADIR NADA: el grafo esta vacio para las dos.
+    assert _aviso_de(_sellar(operador, job_a)) == _sellado_esperado(pa, job_a, altas_a)
+    assert _aviso_de(_sellar(operador, job_b)) == _sellado_esperado(pb, job_b, altas_b)
+    return job_a, pa, altas_a, job_b, pb, altas_b, compartidas
+
+
+def _cuantas(driver, workspace: str, entity_id: str) -> int:
+    with driver.session() as sesion:
+        return sesion.run(
+            "MATCH (e:V3Entity {entity_id: $id, workspace: $ws}) RETURN count(e) AS n",
+            id=entity_id, ws=workspace).single()["n"]
+
+
+def _ternas_del_grafo(driver, workspace: str) -> set:
+    return {(a["tipo"], a["desde"], a["hasta"]) for a in _aristas_entre_entidades(driver, workspace)}
+
+
+def _ultima_fila(base: Path, job_id: str) -> dict:
+    return [f for f in _filas_de_plan(base) if f["job_id"] == job_id][-1]
+
+
+@neo4j_real
+def test_rc2_05b_dos_fuentes_con_la_misma_entidad_por_el_panel(
+    real_app, paneles_on, cola, operador, almacenes, grafo, monkeypatch, dos_fuentes
+):
+    """Puntos 1 a 5, de punta a punta. Dos ingestas de fuentes distintas
+    proponen la misma entidad; las dos se preparan con el grafo vacio. Se anade
+    A. Al anadir B, la entidad ya existe (el grafo cambio entre preparar y
+    anadir): aborta sin escribir. Preparar B de nuevo NO la vuelve a crear; sin
+    enlace aprobado la relacion de B no entra y el acuse, el plan, la auditoria
+    y la pantalla lo dicen. Con «Usar la entidad que ya existe», B se amplia y
+    su relacion se anade sobre el nodo de A, que existe UNA vez.
+    """
+    workspace = "ws-cofradia"
+    job_a, pa, altas_a, job_b, pb, altas_b, compartidas = _dos_corridas_preparadas(
+        operador, cola, almacenes, monkeypatch, dos_fuentes)
+
+    assert _aviso_de(_aplicar(operador, job_a)) == _aplicado_esperado(pa, job_a, altas_a)
+    antes_de_b = (_entidades_del_grafo(grafo, workspace), _ternas_del_grafo(grafo, workspace))
+    aviso = _aviso_de(_aplicar(operador, job_b))
+    assert aviso == "APPLY_REJECTED_YA_EXISTE", (
+        f"RC2-05B ALTA EXISTENTE: el APPLY de B sobre la entidad de A acaba en {aviso!r}"
+    )
+    assert (_entidades_del_grafo(grafo, workspace), _ternas_del_grafo(grafo, workspace)) == antes_de_b, (
+        "RC2-05B PARCIAL: el APPLY abortado de B dejo algo escrito"
+    )
+    assert _bloque_plan(_panel(operador, job_b))["form_sellado"], (
+        "RC2-05B ALTA EXISTENTE: tras el aborto no se ofrece preparar B de nuevo"
+    )
+
+    aviso = _aviso_de(_sellar(operador, job_b))
+    assert aviso == "PLAN_SEALED_SIN_ENLACE", (
+        f"RC2-05B CONSENTIMIENTO: al preparar B de nuevo el acuse es {aviso!r}"
+    )
+    plan_b = json.loads(_ultima_fila(almacenes["base"], job_b)["plan_json"])
+    assert not compartidas & {o["target_entity_id"] for o in plan_b["mutation_operations"]
+                              if o["operation_type"] == "CREATE_ENTITY"}, (
+        "RC2-05B ALTA EXISTENTE: B vuelve a crear la entidad que puso A"
+    )
+    assert _aviso_de(_aplicar(operador, job_b)) == "PLAN_APPLIED_SIN_PROYECCION", (
+        "RC2-05B PARCIAL: el APPLY de B sin su relacion no lo dice en el acuse"
+    )
+    fila_b = _ultima_fila(almacenes["base"], job_b)
+    assert fila_b["state"] == "applied"
+    notas = json.loads(fila_b["apply_notes_json"] or "[]")
+    assert {"APPLY_RELATIONS_NOT_PROJECTED", "APPLY_ALTAS_NOT_CREATED"} <= set(notas), (
+        f"RC2-05B PARCIAL: el plan aplicado no guarda que entro y que no: {notas}"
+    )
+    from app.services.v3_review_store import SQLiteReviewStore
+    evento = [e for e in SQLiteReviewStore(almacenes["base"]).audit_events(workspace)
+              if e["event_type"] == "REVIEW_PLAN_APPLIED"
+              and e["plan_id"] == fila_b["plan_id"]][-1]
+    assert evento.get("projections_omitted_codes") == ["PROJECTION_EXISTING_NOT_CONFIRMED"], (
+        f"RC2-05B PARCIAL: la auditoria no dice que relacion falto y por que: {evento}"
+    )
+    assert {a.split(":ALTA_")[0] for a in evento.get("altas_omitted") or ()} == compartidas
+    marcado = _bloque_plan(_panel(operador, job_b))["texto"]
+    assert 'data-relacion-omitida="PROJECTION_EXISTING_NOT_CONFIRMED"' in marcado
+    assert 'data-plan-aviso="ENLACES_PENDIENTES"' in marcado
+    assert _terna(pb) not in _ternas_del_grafo(grafo, workspace)
+
+    assert set(_enlazar_todo_lo_que_se_ofrece(operador, job_b)) == compartidas, (
+        "RC2-05B ENLACE: la pantalla no ofrece usar exactamente las entidades de A"
+    )
+    assert _aviso_de(_sellar(operador, job_b)) == "PLAN_SEALED"
+    assert _aviso_de(_aplicar(operador, job_b)) == "PLAN_APPLIED", (
+        "RC2-05B ENLACE: con el enlace aprobado la relacion de B no se anade"
+    )
+    for entity_id in compartidas:
+        assert _cuantas(grafo, workspace, entity_id) == 1, (
+            f"RC2-05B ALTA EXISTENTE: {entity_id} esta mas de una vez en el grafo"
+        )
+    ternas = _ternas_del_grafo(grafo, workspace)
+    assert {_terna(pa), _terna(pb)} <= ternas, (
+        f"RC2-05B ENLACE: faltan relaciones aprobadas en el grafo: {ternas}"
+    )
+    assert _ultima_fila(almacenes["base"], job_b)["state"] == "applied"
+
+
+@neo4j_real
+def test_rc2_05b_N1_tras_aplicar_la_misma_ingesta_anade_una_relacion_sobre_lo_que_creo(
+    real_app, paneles_on, cola, operador, almacenes, grafo, monkeypatch, fuente_proyectable
+):
+    """N1 por el panel: se aplica una relacion; despues se aprueba OTRA de la
+    misma ingesta que nombra una entidad que ese APPLY creo. La pantalla ofrece
+    preparar lo nuevo; el plan no vuelve a crear nada de lo creado, ancla en el
+    nodo real y se aplica entero."""
+    workspace = "ws-cofradia"
+    job_id = _ingerir_desde(operador, cola, monkeypatch, fuente_proyectable)
+    candidatas = _con_altas_de(_propuestas(almacenes["propuestas"]), job_id)
+    par = next(
+        ((p1, a1, p2, a2) for p1, a1, e1 in candidatas for p2, a2, e2 in candidatas
+         if set(e1) & set(e2) & set(a1) and _terna(p1) != _terna(p2)),
+        None,
+    )
+    assert par is not None, (
+        "RC2-05B SIN CORPUS: la nota no produce dos relaciones aplicables sobre una "
+        "misma entidad nueva"
+    )
+    p1, altas_1, p2, altas_2 = par
+    _aprobar_con_sus_altas(operador, job_id, p1, altas_1)
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_esperado(p1, job_id, altas_1)
+    assert _aviso_de(_aplicar(operador, job_id)) == _aplicado_esperado(p1, job_id, altas_1)
+    creadas = set(_entidades_del_grafo(grafo, workspace))
+    assert not _bloque_plan(_panel(operador, job_id))["form_sellado"]
+
+    _aprobar_con_sus_altas(operador, job_id, p2, altas_2)
+    bloque = _bloque_plan(_panel(operador, job_id))
+    assert bloque["form_sellado"] and 'data-plan-ampliable="1"' in bloque["texto"], (
+        "RC2-05B N1: tras aplicar, la misma ingesta no puede preparar una relacion nueva"
+    )
+    assert _aviso_de(_sellar(operador, job_id)) == "PLAN_SEALED", (
+        "RC2-05B N1: la relacion nueva sobre lo creado no entra en lo preparado"
+    )
+    plan = json.loads(_ultima_fila(almacenes["base"], job_id)["plan_json"])
+    recreadas = creadas & {o["target_entity_id"] for o in plan["mutation_operations"]
+                           if o["operation_type"] == "CREATE_ENTITY"}
+    assert not recreadas, f"RC2-05B N1: el plan vuelve a crear lo ya creado: {recreadas}"
+    assert _aviso_de(_aplicar(operador, job_id)) == "PLAN_APPLIED", (
+        "RC2-05B N1: el APPLY de la relacion nueva no termina entero"
+    )
+    assert {_terna(p1), _terna(p2)} <= _ternas_del_grafo(grafo, workspace)
+    for entity_id in creadas:
+        assert _cuantas(grafo, workspace, entity_id) == 1
+
+
+@neo4j_real
+def test_rc2_05b_dos_apply_a_la_vez_con_la_misma_alta(
+    real_app, paneles_on, cola, operador, almacenes, grafo, monkeypatch, dos_fuentes
+):
+    """Punto 4. Dos ingestas preparadas sobre el grafo vacio, con la MISMA alta,
+    y anadidas A LA VEZ por el servicio que usa el panel: una entra, la otra
+    aborta diciendo «ya existe» sin dejar nada, y la entidad existe una vez."""
+    import threading
+
+    from app.services.v3_apply import ApplyError, ReviewApplyService
+
+    workspace = "ws-cofradia"
+    job_a, pa, altas_a, job_b, pb, altas_b, compartidas = _dos_corridas_preparadas(
+        operador, cola, almacenes, monkeypatch, dos_fuentes)
+    salida: dict = {}
+    listos = threading.Barrier(2)
+
+    def anadir(job_id):
+        listos.wait()
+        try:
+            ReviewApplyService().aplicar(workspace=workspace, job_id=job_id,
+                                         operator_id="panel:apply_operador")
+            salida[job_id] = "OK"
+        except ApplyError as exc:
+            salida[job_id] = exc.code
+
+    hilos = [threading.Thread(target=anadir, args=(j,)) for j in (job_a, job_b)]
+    for h in hilos:
+        h.start()
+    for h in hilos:
+        h.join()
+    assert sorted(salida.values()) == ["APPLY_REJECTED_YA_EXISTE", "OK"], (
+        f"RC2-05B CARRERA: dos APPLY a la vez con la misma alta acaban asi: {salida}"
+    )
+    for entity_id in compartidas:
+        assert _cuantas(grafo, workspace, entity_id) == 1
+    perdedor, (propuesta, altas) = next(
+        (j, d) for j, d in ((job_a, (pa, altas_a)), (job_b, (pb, altas_b)))
+        if salida[j] != "OK")
+    assert _terna(propuesta) not in _ternas_del_grafo(grafo, workspace)
+    for entity_id in set(altas) - compartidas:
+        assert _cuantas(grafo, workspace, entity_id) == 0, (
+            "RC2-05B CARRERA: el APPLY que perdio dejo escrita otra de sus altas"
+        )
+    assert _ultima_fila(almacenes["base"], perdedor)["state"] == "superseded"
+    assert _bloque_plan(_panel(operador, perdedor))["form_sellado"]
+
+
+@neo4j_real
+def test_rc2_05b_lo_que_esta_en_otro_ambito_no_se_revela_al_preparar(
+    real_app, paneles_on, cola, operador, almacenes, grafo, monkeypatch
+):
+    """Negativo, contra el grafo real: la MISMA entidad en otro workspace y en
+    otra partida del mismo workspace. Preparar sale exactamente igual que con
+    el grafo vacio; y el nodo del otro workspace no se toca al anadir."""
+    workspace = "ws-cofradia"
+    job_id = _ingerir(operador, cola, monkeypatch)
+    propuesta, altas = _propuesta_con_altas(_propuestas(almacenes["propuestas"]), job_id)
+    assert propuesta is not None
+    _aprobar_con_sus_altas(operador, job_id, propuesta, altas)
+    with grafo.session() as sesion:
+        for entity_id in altas:
+            sesion.run(
+                "CREATE (:V3Entity {entity_id: $id, workspace: 'ws-ajeno', version: 5, "
+                "state_hash: 'ab', name: 'ajena'}) "
+                "CREATE (:V3Entity {entity_id: $id, workspace: $ws, partida_id: 'partida:ajena', "
+                "version: 6, state_hash: 'cd', name: 'de otra partida'})",
+                id=entity_id, ws=workspace)
+    aviso = _aviso_de(_sellar(operador, job_id))
+    assert aviso == _sellado_esperado(propuesta, job_id, altas), (
+        f"RC2-05B ORACULO: una entidad de otro ambito cambia lo preparado: {aviso!r}"
+    )
+    fila = _ultima_fila(almacenes["base"], job_id)
+    assert json.loads(fila["existing_entities_json"] or "[]") == [], (
+        "RC2-05B ORACULO: lo preparado declara que existe algo de otro ambito"
+    )
+    assert set(altas) <= {o["target_entity_id"] for o in json.loads(fila["plan_json"])
+                          ["mutation_operations"] if o["operation_type"] == "CREATE_ENTITY"}
+    # El APPLY con la de otra partida presente aborta por la identidad unica del
+    # workspace (limite declarado en docs/92). Sin ella, entra, y la del otro
+    # workspace sigue intacta.
+    with grafo.session() as sesion:
+        sesion.run("MATCH (n:V3Entity {partida_id: 'partida:ajena'}) DETACH DELETE n")
+    assert _aviso_de(_aplicar(operador, job_id)) == _aplicado_esperado(propuesta, job_id, altas)
+    with grafo.session() as sesion:
+        ajenas = sesion.run(
+            "MATCH (n:V3Entity {workspace: 'ws-ajeno'}) "
+            "RETURN n.entity_id AS id, n.version AS v, n.name AS nombre ORDER BY id").data()
+    assert ajenas == [{"id": e, "v": 5, "nombre": "ajena"} for e in sorted(altas)]

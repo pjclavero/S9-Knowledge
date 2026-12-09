@@ -157,6 +157,19 @@ CATALOGO: dict[str, str] = {
     "ALTA_SIN_TIPO":
         "Esa entidad no dice que clase de cosa es, y eso no se puede suponer. "
         "Indica de que tipo es al darle el visto bueno.",
+    # --- enlace con una entidad que ya existe (RC2-05, #301) ---
+    "ENLACE_NO_SELECCIONADO":
+        "No has indicado que entidad existente quieres usar. Elige una de la "
+        "lista: cada una se aprueba por separado.",
+    "ENLACE_DESCONOCIDO":
+        "Esa entidad no esta entre las que, al preparar lo aprobado, ya "
+        "estaban en el conocimiento para esta ingesta. Vuelve a preparar lo "
+        "aprobado y elige una de la lista actualizada.",
+    "SEAL_GRAPH_UNAVAILABLE":
+        "No se ha podido comprobar el conocimiento que ya existe, asi que no "
+        "se ha preparado nada: sin esa comprobacion lo preparado podria "
+        "intentar crear algo que ya esta. Vuelve a intentarlo mas tarde; si "
+        "sigue fallando, avisa a quien administra el servicio.",
     "AUDIT_CHAIN_BROKEN":
         "El registro de auditoria de esta revision no verifica, asi que no se "
         "ha preparado nada. Avisa a quien administra el servicio.",
@@ -182,28 +195,33 @@ CATALOGO: dict[str, str] = {
         "vuelve a fallar, avisa a quien administra el servicio.",
     # RC2-05 (N4/N8/N9). El plan quedo `superseded` porque algo de lo que iba a
     # crear YA existia. Son TRES causas con remedios distintos, y ninguna manda
-    # a quien administra: el remedio lo tiene quien revisa (cambiar una
-    # decision). Solo la primera bloquea el boton de preparar, y solo mientras
-    # no cambie ninguna decision de la corrida.
+    # a quien administra: el remedio lo tiene quien revisa.
+    #
+    # RC2-05 (#301). La del ALTA ya no bloquea nada: preparar de nuevo LEE el
+    # conocimiento y no vuelve a crear lo que ya esta. Es el remedio, y se
+    # dice como tal.
     "PLAN_SUPERSEDED_YA_EXISTE":
         "El intento anterior de anadir lo aprobado no escribio nada: se iba a "
-        "dar de alta una entidad nueva que ya estaba en el conocimiento. "
-        "Preparar de nuevo lo mismo daria el mismo resultado, asi que no se "
-        "ofrece hasta que cambies una decision sobre una propuesta de este "
-        "plan. El alta ya aprobada no se puede deshacer: rechaza en la "
-        "revision TODAS las propuestas aprobadas que nombran esa entidad --la "
-        "pantalla dice una de ellas-- y podras volver a preparar lo demas.",
+        "dar de alta una entidad nueva que, mientras tanto, ya habia entrado "
+        "en el conocimiento (por ejemplo, porque la anadio otra ingesta). "
+        "Vuelve a preparar lo aprobado: al preparar se comprueba lo que ya "
+        "existe y esa entidad no se intentara crear otra vez. Si la puso otra "
+        "ingesta, para anadir sus relaciones tendras que aprobar usarla en la "
+        "pantalla de entidades nuevas.",
     "PLAN_SUPERSEDED_AFIRMACION_YA_EXISTE":
         "El intento anterior de anadir lo aprobado no escribio nada: una de "
         "las relaciones aprobadas ya estaba en el conocimiento, porque la "
         "anadio otra ingesta. Rechaza esa propuesta y vuelve a preparar lo "
         "demas.",
+    # RC2-05 (#301). Solo lo produce un plan preparado ANTES de que el
+    # sellado leyera el conocimiento: preparar de nuevo lo resuelve, porque
+    # ahora la relacion se ancla en la entidad que esta ingesta ya anadio.
     "PLAN_SUPERSEDED_ANCLA_YA_APLICADA":
         "El intento anterior de anadir lo aprobado no escribio nada: una "
         "relacion aprobada se apoyaba en una entidad que esta ingesta ya habia "
-        "anadido antes, y desde la misma ingesta no se pueden anadir "
-        "relaciones nuevas sobre ella. Rechaza esa relacion y vuelve a "
-        "preparar lo demas.",
+        "anadido antes, y lo preparado no lo tenia en cuenta. Vuelve a "
+        "preparar lo aprobado: al preparar se comprueba lo que esta ingesta ya "
+        "anadio y la relacion se apoyara en ello.",
     "APPLY_NOT_ENABLED":
         "Este despliegue no tiene habilitada la escritura en el conocimiento, "
         "asi que no se ha aplicado nada. No es cosa tuya: avisa a quien "
@@ -245,20 +263,19 @@ CATALOGO: dict[str, str] = {
     # Cada causa dice la suya y el remedio que tiene QUIEN REVISA.
     "APPLY_REJECTED_YA_EXISTE":
         "Una de las altas aprobadas iba a crear una entidad que ya esta en el "
-        "conocimiento --por ejemplo, porque la anadio otra ingesta--, y no se "
-        "crea dos veces, asi que no se ha escrito nada. Volver a anadir lo "
-        "mismo dara el mismo resultado. El alta ya aprobada no se puede "
-        "deshacer: rechaza en la revision TODAS las propuestas aprobadas que "
-        "nombran esa entidad y vuelve a preparar lo demas.",
+        "conocimiento --entro despues de preparar, por ejemplo porque la "
+        "anadio otra ingesta--, y no se crea dos veces, asi que no se ha "
+        "escrito nada. Vuelve a preparar lo aprobado: al preparar se comprueba "
+        "lo que ya existe y no se intentara crearla otra vez.",
     "APPLY_REJECTED_AFIRMACION_YA_EXISTE":
         "Una de las relaciones aprobadas ya esta en el conocimiento --la "
         "anadio otra ingesta--, y no se anade dos veces, asi que no se ha "
         "escrito nada. Rechaza esa propuesta y vuelve a preparar lo demas.",
     "APPLY_REJECTED_ANCLA_YA_APLICADA":
         "Una relacion aprobada se apoya en una entidad que esta ingesta ya "
-        "habia anadido antes. Desde la misma ingesta no se pueden anadir "
-        "relaciones nuevas sobre ella, asi que no se ha escrito nada. Rechaza "
-        "esa relacion y vuelve a preparar lo demas.",
+        "habia anadido antes, y lo preparado no lo tenia en cuenta, asi que no "
+        "se ha escrito nada. Vuelve a preparar lo aprobado: la relacion se "
+        "apoyara en la entidad que ya esta.",
     "APPLY_FAILED":
         "La operacion no ha terminado correctamente. El detalle queda registrado "
         "en el servidor para quien lo administra.",

@@ -767,6 +767,48 @@ def list_entities_query(workspace: str, partida_id: str | None = None) -> Query:
     )
 
 
+def read_entities_for_seal(
+    entity_ids: Any, workspace: str, partida_id: str | None = None
+) -> Query:
+    """El estado ACTUAL de las entidades que un plan de revision va a tocar.
+
+    RC2-05 (#301). Lo usa el SELLADO del visor, una vez por sellado, para
+    saber si las altas aprobadas y los extremos de las relaciones ya estan en
+    el grafo --y con que version, que hash y que plan los escribio-- antes de
+    decidir si emite un `CREATE_ENTITY` o ancla la arista en lo que ya existe.
+
+    AMBITO, el mismo `_visible_predicate` que `create_relation` exige a sus dos
+    extremos (capa juego + la partida del plan, nunca otra) y el mismo
+    workspace. Lo que existe fuera de ese ambito NO se devuelve: para el
+    sellado es «no visible», no «existe», y el sellado no puede hacer de
+    oraculo sobre otro ambito.
+
+    SOLO LECTURA: `MATCH` + `RETURN`. Se ejecuta en una sesion de lectura
+    (`default_access_mode=READ`), en la que el servidor rechaza cualquier
+    escritura.
+
+    Devuelve `workspace` y `partida_id` del nodo para que quien lea pueda
+    COMPROBAR otra vez el ambito en su lado (defensa en profundidad): un
+    predicado que se perdiera aqui no dejaria pasar una fila de otro ambito.
+    """
+    params: dict[str, Any] = {
+        "ids": sorted({str(i) for i in (entity_ids or ()) if i}),
+        "ws": workspace,
+    }
+    if partida_id is not None:
+        params["partida_id"] = partida_id
+    return Query(
+        f"MATCH (n:{LABEL_ENTITY} {{workspace: $ws}}) "
+        f"WHERE n.entity_id IN $ids AND {_visible_predicate('n', partida_id)} "
+        "RETURN n.entity_id AS entity_id, n.version AS version, "
+        "n.state_hash AS state_hash, "
+        "n.written_by_plan_hash AS written_by_plan_hash, "
+        "n.workspace AS workspace, n.partida_id AS partida_id "
+        "ORDER BY n.entity_id",
+        params,
+    )
+
+
 def locate_entity_query(entity_id: str) -> Query:
     """En que workspace(s) consta un `entity_id`. Cerradura de aislamiento.
 
@@ -800,6 +842,7 @@ __all__ = [
     "find_local_override",
     "list_visible_assertions_query",
     "list_entities_query",
+    "read_entities_for_seal",
     "locate_entity_query",
     "LIVE_STATUS_VALUES",
     "LABEL_ENTITY",

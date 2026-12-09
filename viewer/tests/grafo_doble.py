@@ -106,6 +106,27 @@ class _Sesion:
             return []
         from knowledge_v3.writer import cypher as cypher_mod
 
+        # RC2-05 (#301). LA LECTURA DEL SELLADO, por la misma regla: igualdad
+        # con la consulta que genera el producto. Contesta con las filas del
+        # catalogo cuyos ids se pidieron, con el ambito y la procedencia que
+        # el grafo daria (capa juego del workspace pedido, sin plan escritor),
+        # mas las `extra` que un caso haya puesto TAL CUAL (para medir que el
+        # visor vuelve a comprobar el ambito de cada fila).
+        del_sellado = cypher_mod.read_entities_for_seal(
+            parametros.get("ids") or (), str(workspace), parametros.get("partida_id")
+        ).cypher
+        if cypher_text == del_sellado:
+            pedidos = {str(i) for i in (parametros.get("ids") or ())}
+            filas = [
+                {"entity_id": f["entity_id"], "version": f.get("version"),
+                 "state_hash": f.get("state_hash"),
+                 "written_by_plan_hash": f.get("written_by_plan_hash"),
+                 "workspace": f.get("workspace", workspace),
+                 "partida_id": f.get("partida_id")}
+                for f in self._driver.filas if f["entity_id"] in pedidos
+            ]
+            return filas + [dict(f) for f in self._driver.extra_sellado]
+
         esperada = cypher_mod.list_entities_query(
             str(workspace), parametros.get("partida_id")
         ).cypher
@@ -124,8 +145,15 @@ class DriverDeCatalogo:
         self.filas = list(filas) if filas is not None else filas_del_catalogo()
         self.consultas: list[tuple[str, dict]] = []
         self.cerrado = False
+        #: RC2-05 (#301). Filas que la lectura del sellado devuelve ADEMAS,
+        #: sin filtrar: un caso las pone para comprobar que el visor no se fia
+        #: del filtro de la consulta (otra partida, otro workspace).
+        self.extra_sellado: list[dict] = []
+        #: El modo de acceso con el que se abrio cada sesion.
+        self.modos: list = []
 
     def session(self, **kwargs: Any) -> _Sesion:
+        self.modos.append(kwargs.get("default_access_mode"))
         return _Sesion(self)
 
     def verify_connectivity(self) -> None:
@@ -161,6 +189,22 @@ def instalar(monkeypatch, filas: Optional[list[dict]] = None) -> DriverDeCatalog
     # de que el producto falle por no tener grafo, que es justo lo que ese caso
     # mide. Se expone aqui en vez de que cada modulo lo capture por su cuenta.
     doble.real = real
+
+    # RC2-05 (#301). EL SELLADO TAMBIEN LEE EL GRAFO (solo lectura, fallo
+    # cerrado), por su propio abridor (`v3_apply._driver_de_lectura`). Mismo
+    # criterio: el doble, salvo que el caso haya declarado credencial, y
+    # entonces el abridor de verdad contra el Neo4j efimero.
+    from app.services import v3_apply
+
+    real_sellado = v3_apply._driver_de_lectura
+
+    def suplente_sellado() -> Any:
+        if os.environ.get("S9K_NEO4J_PASSWORD_FILE"):
+            return real_sellado()
+        return doble
+
+    monkeypatch.setattr(v3_apply, "_driver_de_lectura", suplente_sellado)
+    doble.real_sellado = real_sellado
     return doble
 
 

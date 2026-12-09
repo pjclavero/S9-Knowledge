@@ -272,6 +272,19 @@
             {{ 'afirmación añadida' if plan.afirmaciones_escritas == 1 else 'afirmaciones añadidas' }}.
             No se vuelve a añadir.
           </p>
+          {#
+            RC2-05 (#301). DESPUÉS DE AÑADIR, LO NUEVO. Si desde entonces se
+            aprobó algo más en esta ingesta (una propuesta, un alta o el uso de
+            una entidad existente), se puede preparar de nuevo: lo ya añadido
+            sale sin cambios y lo nuevo se apoya en lo que esta ingesta creó.
+          #}
+          {% if plan.ampliable %}
+            <p data-plan-ampliable="1">
+              Desde que se añadió esto has aprobado algo más en esta ingesta.
+              Prepara de nuevo lo aprobado para añadirlo: lo que ya está no se
+              duplica.
+            </p>
+          {% endif %}
         {% elif plan.estado == 'applying' %}
           {#
             EN VUELO. Ni éxito ni fracaso: NO SE SABE. Decir «ya forma parte
@@ -375,6 +388,23 @@
           plan persistido: una fila anterior a este corte no trae nada y no se
           afirma nada.
         #}
+        {#
+          RC2-05 (#301). Entidades que ya estaban en el conocimiento (puestas
+          por otra ingesta) y que nadie ha aprobado usar todavía: sus
+          relaciones no entran. La acción está en la pantalla de entidades
+          nuevas, y aquí se dice que existe.
+        #}
+        {% if plan.pendientes_de_enlace %}
+          <p data-plan-aviso="ENLACES_PENDIENTES"
+             data-plan-pendientes-de-enlace="{{ plan.pendientes_de_enlace }}">
+            {{ plan.pendientes_de_enlace }}
+            {{ 'entidad que esta ingesta nombra ya estaba' if plan.pendientes_de_enlace == 1
+               else 'entidades que esta ingesta nombra ya estaban' }}
+            en el conocimiento, puesta{{ '' if plan.pendientes_de_enlace == 1 else 's' }}
+            por otra ingesta, y no has aprobado usarla{{ '' if plan.pendientes_de_enlace == 1 else 's' }}.
+            Puedes hacerlo en la pantalla de entidades nuevas de esta ingesta.
+          </p>
+        {% endif %}
         {% if plan.estado in ('sealed', 'applied', 'partial') and plan.relaciones_no_proyectadas %}
           <p data-plan-aviso="RELACIONES_NO_PROYECTADAS">
             {{ plan.relaciones_no_proyectadas | length }}
