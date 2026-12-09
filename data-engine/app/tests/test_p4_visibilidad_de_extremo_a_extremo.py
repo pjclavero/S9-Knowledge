@@ -74,6 +74,11 @@ def _con(op: dict, **payload) -> dict:
     return nueva
 
 
+#: Como EMPIEZAN las consultas que escriben conocimiento: entidad o afirmacion
+#: (`CREATE (n:...`) y arista (`MATCH (a:...` ... `CREATE (a)-[r:...`).
+_CONSULTAS_DE_CONOCIMIENTO = ("CREATE (n:Entity", "CREATE (n:V3Assertion", "MATCH (a:V3Entity")
+
+
 def _escrituras(driver) -> list[dict]:
     """Las propiedades de cada nodo o arista de CONOCIMIENTO que el writer entrego.
 
@@ -82,10 +87,8 @@ def _escrituras(driver) -> list[dict]:
     """
     return [
         params["props"]
-        for cypher_text, params in driver.writes
-        if ("CREATE (n:" in cypher_text or "CREATE (a)-[r:" in cypher_text)
-        and "props" in params
-        and "V3AppliedOperation" not in cypher_text
+        for consulta, params in driver.writes
+        if consulta.startswith(_CONSULTAS_DE_CONOCIMIENTO) and "props" in params
     ]
 
 
@@ -251,14 +254,24 @@ def test_partida_lleva_sesion_y_visibilidad_en_cada_operacion():
 
 @pytest.mark.parametrize("valor", ["deny", "publico", "Player"])
 def test_una_visibilidad_desconocida_no_llega_al_motor(valor):
-    with pytest.raises(PipelineError, match="PLAN_VISIBILIDAD_INVALIDA"):
+    # Por conducta, no por redaccion (carril 5): falla en la etapa de AMBITO,
+    # antes de extraer, y no produce informe.
+    with pytest.raises(PipelineError) as exc:
         _ingesta(visibility=valor)
+    assert exc.value.stage == "scope", exc.value.stage
 
 
 def test_el_contexto_del_plan_rechaza_una_visibilidad_fuera_del_vocabulario():
     from knowledge_v3.engine.planner import PlanContext
 
-    with pytest.raises(EnginePlanError, match="PLAN_VISIBILIDAD_INVALIDA"):
+    # Sin `deny` el mismo contexto se construye: el rechazo es por la visibilidad.
+    PlanContext(
+        workspace="ws-cofradia", source_asset_id="x", source_hash={},
+        collection_id="c", game_profile="generic",
+        ontology_version="core-1.4.0", snapshot=None, now=AHORA,
+        visibility="narrator",
+    )
+    with pytest.raises(EnginePlanError):
         PlanContext(
             workspace="ws-cofradia", source_asset_id="x", source_hash={},
             collection_id="c", game_profile="generic",
