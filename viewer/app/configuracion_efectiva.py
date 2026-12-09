@@ -64,23 +64,16 @@ def _seguro(funcion: Callable[[], Any]) -> tuple[Any, Optional[str]]:
 
 
 def _sin_credenciales(uri: str) -> str:
-    """La direccion del grafo sin usuario ni contrasena incrustados.
+    """La direccion del grafo, mostrable: la decide `public_endpoint`.
 
-    Con operaciones de texto y NO con `urllib.parse`: la interpretacion de URL
-    tiene una autoridad unica en el visor (`public_endpoint.py`, H-05) y el
-    gate de unicidad rechaza un segundo analizador. Aqui no se interpreta nada:
-    solo se recorta lo que va antes de la ultima `@` de la parte de maquina y
-    se quitan parametros y fragmento (tambien pueden llevar credenciales).
+    La interpretacion de URL tiene una UNICA autoridad en el visor
+    (`app.public_endpoint`, gate de unicidad H-05b). Aqui no se analiza nada:
+    se le pide la forma mostrable (`esquema://maquina[:puerto]`, sin
+    credenciales, ruta ni parametros, y fallo cerrado ante lo que no entienda).
     """
-    texto = (uri or "").strip()
-    esquema, separador, resto = texto.partition("://")
-    if not separador:
-        esquema, resto = "", texto
-    resto = resto.split("#", 1)[0].split("?", 1)[0]
-    maquina, barra, ruta = resto.partition("/")
-    maquina = maquina.rsplit("@", 1)[-1]
-    limpia = f"{maquina}{barra}{ruta}"
-    return f"{esquema}://{limpia}" if separador else limpia
+    from app.public_endpoint import direccion_mostrable  # noqa: PLC0415
+
+    return direccion_mostrable(uri)
 
 
 # ---------------------------------------------------------------------------

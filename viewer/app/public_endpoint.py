@@ -58,6 +58,8 @@ __all__ = [
     "EFECTIVO",
     "PublicEndpoint",
     "PublicEndpointError",
+    "DIRECCION_NO_MOSTRABLE",
+    "direccion_mostrable",
     "interpretar_url_publica",
     "normalizar_host",
     "normalizar_host_cabecera",
@@ -250,6 +252,58 @@ def interpretar_url_publica(raw: Optional[str]) -> PublicEndpoint:
             "el nombre real de la instalación." % (PUBLIC_BASE_URL_VAR, PLACEHOLDER_HOST))
     return PublicEndpoint(base_url=raw, scheme=partes.scheme.lower(),
                           hostname=canonico, port=puerto)
+
+
+#: Lo que se pinta cuando una dirección no se puede mostrar con garantías.
+DIRECCION_NO_MOSTRABLE = "(dirección no mostrable)"
+
+
+def direccion_mostrable(uri: Optional[str]) -> str:
+    """Dirección de un servicio (p. ej. ``S9K_NEO4J_URI``) MOSTRABLE en pantalla.
+
+    Devuelve SOLO ``esquema://máquina[:puerto]``: sin usuario, sin contraseña,
+    sin ruta, sin parámetros y sin fragmento, porque cualquiera de ellos puede
+    llevar una credencial. Vive aquí porque este módulo es la única autoridad
+    del visor que interpreta URL (gate de unicidad H-05b); quien necesite
+    enseñar una dirección la pide aquí en vez de analizarla por su cuenta.
+
+    FALLA CERRADO: ante cualquier cosa que no se interprete con seguridad
+    —vacía, sin esquema, no ASCII, con espacios o caracteres de control,
+    varias direcciones separadas por comas, puerto inválido, máquina vacía o
+    inválida— devuelve ``DIRECCION_NO_MOSTRABLE`` en vez de un trozo del
+    texto original, que podría contener el secreto.
+
+    No valida que el esquema sea uno concreto (``bolt``, ``neo4j+s``,
+    ``bolt+ssc``…): mostrar no es aceptar. No lanza nunca.
+    """
+    if not uri or not isinstance(uri, str):
+        return DIRECCION_NO_MOSTRABLE
+    texto = uri.strip()
+    if (not texto or not texto.isascii() or _BLANCOS_O_CONTROL.search(texto)
+            or "," in texto or "://" not in texto):
+        return DIRECCION_NO_MOSTRABLE
+    try:
+        trozos = urlsplit(texto)
+        numero = trozos.port
+        maquina = trozos.hostname
+    except ValueError:
+        return DIRECCION_NO_MOSTRABLE
+    esquema = (trozos.scheme or "").lower()
+    if not esquema or not maquina:
+        return DIRECCION_NO_MOSTRABLE
+    # Una `@` fuera de la parte de máquina es una credencial sin codificar que
+    # contenía `/`, `?` o `#` y partió mal la URL: lo que `urlsplit` llama
+    # «máquina» sería entonces un trozo del secreto.
+    if texto.count("@") != trozos.netloc.count("@"):
+        return DIRECCION_NO_MOSTRABLE
+    canonica = normalizar_host(maquina)
+    if canonica is None:
+        return DIRECCION_NO_MOSTRABLE
+    if ":" in canonica:
+        canonica = "[%s]" % canonica
+    if numero is not None:
+        return "%s://%s:%d" % (esquema, canonica, numero)
+    return "%s://%s" % (esquema, canonica)
 
 
 def resolve_public_endpoint(raw: Optional[str] = EFECTIVO) -> PublicEndpoint:

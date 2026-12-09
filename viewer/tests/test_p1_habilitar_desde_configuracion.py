@@ -381,6 +381,44 @@ def test_a16_la_configuracion_no_muestra_ningun_secreto(
         get_settings.cache_clear()
 
 
+def test_a16_direccion_mostrable_quita_credenciales_ruta_y_parametros():
+    """La dirección del grafo la decide la autoridad única de URL del visor
+    (`public_endpoint.direccion_mostrable`), no la pantalla: solo
+    `esquema://máquina[:puerto]`, sin usuario, contraseña, ruta ni parámetros."""
+    from app.public_endpoint import direccion_mostrable
+
+    casos = {
+        "bolt://usuario:clave-secreta@localhost:7687": "bolt://localhost:7687",
+        "bolt://127.0.0.1:7687": "bolt://127.0.0.1:7687",
+        "neo4j+s://Grafo.Example:7687/db?password=clave-secreta#f":
+            "neo4j+s://grafo.example:7687",
+        "bolt+ssc://u%40dominio:clave-secreta@db.example:7687":
+            "bolt+ssc://db.example:7687",
+        "bolt://u:clave@secreta@db.example": "bolt://db.example",
+        "bolt://u:clave@[::1]:7687": "bolt://[::1]:7687",
+        "neo4j://grafo.example": "neo4j://grafo.example",
+    }
+    for entrada, esperado in casos.items():
+        obtenido = direccion_mostrable(entrada)
+        assert obtenido == esperado, (entrada, obtenido)
+        assert "secreta" not in obtenido and "clave" not in obtenido
+
+
+def test_a16_direccion_mostrable_falla_cerrado_ante_lo_que_no_entiende():
+    """NEGATIVO. Lo que no se interpreta con seguridad NO se devuelve
+    recortado (podría llevar el secreto): se devuelve el marcador fijo."""
+    from app.public_endpoint import DIRECCION_NO_MOSTRABLE, direccion_mostrable
+
+    for entrada in (None, "", "   ", "usuario:clave-secreta@grafo:7687",
+                    "neo4j://h1:7687,usuario:clave-secreta@h2:7687",
+                    "bolt://usuario@clave/secreta@grafo:7687",
+                    "bolt://usuario:clave-secreta@grafo:99999",
+                    "bolt://usuario:clave-secreta@:7687",
+                    "bolt://gra fo:7687", "bolt://grafoñ.example:7687",
+                    "bolt://grafo.example:7687\nclave-secreta"):
+        assert direccion_mostrable(entrada) == DIRECCION_NO_MOSTRABLE, entrada
+
+
 def test_a16_dice_paneles_permiso_y_juego_en_lenguaje_de_producto(
     real_app, auth_on, monkeypatch
 ):
