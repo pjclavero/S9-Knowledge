@@ -125,6 +125,10 @@ def get_visibility_context(request: Request) -> ViewerContext:
     # `active_character` tampoco, con lo que `knows()` devolvía siempre False y
     # todo el mecanismo `known_by` era inerte en producción.
     tope, personaje = _progresion_de_campana(request, active_partida)
+    # R-2: el rol en la partida sale de la MISMA concesión que re-verifica la
+    # partida activa, releída en cada petición: revocar o bajar a jugador surte
+    # efecto en la siguiente petición.
+    rol = _rol_en_partida_activa(request, active_partida)
     return build_viewer_context(
         role=role,
         auth_enabled=auth_enabled,
@@ -141,7 +145,39 @@ def get_visibility_context(request: Request) -> ViewerContext:
         active_partida=active_partida,
         max_visible_session=tope,
         active_character=personaje,
+        rol_en_partida=rol,
     )
+
+
+def _rol_en_partida_activa(request: Request, partida_id: Optional[str]) -> Optional[str]:
+    """Rol que declara la concesión de la partida activa (R-2), o None.
+
+    Se lee con el workspace CANÓNICO, el mismo con el que `_still_has_access`
+    ha re-verificado que esa partida sigue concedida y con el que el panel
+    escribe la concesión: el rol solo puede salir de la fila que de verdad
+    autoriza la partida activa. Cualquier fallo (sin partida, sin usuario, sin
+    base, sin workspace, error de lectura) devuelve None, que no concede nada.
+    """
+    if not partida_id:
+        return None
+    user = getattr(request.state, "user", None)
+    if user is None or getattr(user, "id", None) is None:
+        return None
+    from app.auth import db as auth_db
+    from app.authz import existencia
+
+    workspace = existencia.workspace_canonico()
+    if not workspace:
+        return None
+    db_path = Path(get_auth_settings().S9K_AUTH_DB_PATH)
+    if not db_path.exists():
+        return None
+    try:
+        with auth_db.get_conn(db_path) as conn:
+            return auth_db.partida_role(conn, user.id, workspace, partida_id)
+    except Exception:
+        # No poder leer el rol nunca concede el rol que más ve.
+        return None
 
 
 def _workspace_canonico_de_la_peticion(settings) -> str:

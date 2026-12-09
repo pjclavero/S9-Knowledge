@@ -14,9 +14,17 @@ from typing import Generator, Optional
 
 from app import config
 from app import service_identity
-from app.auth.models import AuditEvent, PartidaAccess, Session, User
+from app.auth.models import (
+    ROL_JUGADOR,
+    ROL_NARRADOR,
+    ROLES_EN_PARTIDA,
+    AuditEvent,
+    PartidaAccess,
+    Session,
+    User,
+)
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _DB_PATH_DEFAULT = "viewer/state/auth.db"
 _local = threading.local()
@@ -234,6 +242,20 @@ _DDL_V4_CREATE = [
 #: Clave del sello de bootstrap dentro de `install_state`.
 BOOTSTRAP_KEY = "bootstrap_completed"
 
+#: v5 (R-2) -- ROL EN LA PARTIDA, dentro de la propia concesión.
+#:
+#: El rol de narrador se concede POR PARTIDA (USR §4 `role_in_workspace`, con
+#: la clave `(usuario, workspace, partida_id)` de docs/v3/49 §2.7 (a)). Va en
+#: `partida_access` y no en una tabla aparte para que haya UN solo sitio donde
+#: mirar qué puede ver alguien en una partida: la misma fila que ya re-verifica
+#: la partida activa en cada petición. Revocar la concesión revoca el rol.
+#:
+#: `NOT NULL DEFAULT 'jugador'`: toda concesión anterior a esta versión queda
+#: como jugador, que es exactamente lo que era. Ninguna fila migrada gana nada.
+_DDL_V5_ALTER = [
+    "ALTER TABLE partida_access ADD COLUMN role TEXT NOT NULL DEFAULT 'jugador'",
+]
+
 
 # ---------------------------------------------------------------------------
 # Migraciones
@@ -351,6 +373,15 @@ def migrate(db_path: Optional[Path] = None) -> None:
                         (BOOTSTRAP_KEY, _utcnow()),
                     )
 
+            # v5 (R-2): rol en la partida. Va DESPUES de v2, que crea la tabla.
+            if current < 5:
+                for stmt in _DDL_V5_ALTER:
+                    try:
+                        conn.execute(stmt)
+                    except sqlite3.OperationalError as exc:
+                        if "duplicate column" not in str(exc).lower():
+                            raise
+
             conn.execute(
                 "INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (?, ?)",
                 (SCHEMA_VERSION, _utcnow()),
@@ -450,6 +481,13 @@ def _row_to_partida_access(row: sqlite3.Row) -> PartidaAccess:
             row["max_visible_session"] if "max_visible_session" in row.keys() else None
         ),
         character_id=row["character_id"] if "character_id" in row.keys() else None,
+        # R-2: lo que no sea literalmente `narrador` se presenta como jugador,
+        # que es también lo que lee la autorización (`partida_role`).
+        role=(
+            ROL_NARRADOR
+            if "role" in row.keys() and row["role"] == ROL_NARRADOR
+            else ROL_JUGADOR
+        ),
     )
 
 
@@ -845,8 +883,13 @@ def grant_partida_access(
     granted_by: Optional[str] = None,
     max_visible_session: Optional[int] = None,
     character_id: Optional[str] = None,
+    role: str = ROL_JUGADOR,
 ) -> PartidaAccess:
     """Concede a un usuario acceso a una partida. Idempotente (INSERT OR IGNORE).
+
+    R-2: ``role`` es el rol de esa persona EN ESTA partida (``jugador`` o
+    ``narrador``). Como el tope y el personaje, reconceder DECLARA el estado
+    completo: reconceder sin decir ``narrador`` deja la concesión como jugador.
 
     `max_visible_session` y `character_id` son parte de la concesion, no
     decorado: sin ellos la regla de sesion de revelacion no se evalua y
@@ -866,15 +909,19 @@ def grant_partida_access(
             )
     if character_id is not None and (not isinstance(character_id, str) or not character_id.strip()):
         raise ValueError(f"character_id invalido: {character_id!r}")
+    if role not in ROLES_EN_PARTIDA:
+        raise ValueError(
+            f"rol en la partida invalido: {role!r}; debe ser uno de {ROLES_EN_PARTIDA}"
+        )
     conn.execute(
         """
         INSERT OR IGNORE INTO partida_access
             (user_id, workspace, partida_id, granted_by, granted_at,
-             max_visible_session, character_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+             max_visible_session, character_id, role)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (user_id, workspace, partida_id, granted_by, now,
-         max_visible_session, character_id),
+         max_visible_session, character_id, role),
     )
     # INSERT OR IGNORE no actualiza una concesion ya existente, y la progresion
     # de campana CAMBIA con cada sesion jugada: sin esto, subir el tope no
@@ -886,9 +933,9 @@ def grant_partida_access(
     # sobrevivia era un bypass invisible en la interfaz. Ahora el UPDATE fija
     # exactamente lo que se declara: reconceder es declarar el estado completo.
     conn.execute(
-        "UPDATE partida_access SET max_visible_session = ?, character_id = ? "
+        "UPDATE partida_access SET max_visible_session = ?, character_id = ?, role = ? "
         "WHERE user_id = ? AND workspace = ? AND partida_id = ?",
-        (max_visible_session, character_id, user_id, workspace, partida_id),
+        (max_visible_session, character_id, role, user_id, workspace, partida_id),
     )
     conn.commit()
     row = conn.execute(
@@ -970,6 +1017,43 @@ def partida_progress(
     if not isinstance(pj, str) or not pj.strip():
         pj = None
     return tope, pj
+
+
+def partida_role(
+    conn: sqlite3.Connection, user_id: int, workspace: str, partida_id: str
+) -> str:
+    """Rol de esa persona EN ESA partida (R-2): ``narrador`` o ``jugador``.
+
+    Solo devuelve ``narrador`` si la concesión de ESA terna
+    ``(usuario, workspace, partida)`` lo dice LITERALMENTE. Sin fila, con NULL,
+    con un valor desconocido o corrupto: ``jugador``. Un dato que no se puede
+    leer no concede el rol que más ve (la regla de `partida_progress`).
+    """
+    row = conn.execute(
+        "SELECT role FROM partida_access "
+        "WHERE user_id = ? AND workspace = ? AND partida_id = ?",
+        (user_id, workspace, partida_id),
+    ).fetchone()
+    if row is None:
+        return ROL_JUGADOR
+    return ROL_NARRADOR if row["role"] == ROL_NARRADOR else ROL_JUGADOR
+
+
+def set_partida_role(conn: sqlite3.Connection, access_id: int, role: str) -> bool:
+    """Cambia SOLO el rol de una concesión existente (R-2).
+
+    No toca el tope ni el personaje: cambiar quién narra no es reconceder.
+    Devuelve False si la concesión no existe.
+    """
+    if role not in ROLES_EN_PARTIDA:
+        raise ValueError(
+            f"rol en la partida invalido: {role!r}; debe ser uno de {ROLES_EN_PARTIDA}"
+        )
+    cur = conn.execute(
+        "UPDATE partida_access SET role = ? WHERE id = ?", (role, access_id)
+    )
+    conn.commit()
+    return cur.rowcount > 0
 
 
 def partida_exists(conn: sqlite3.Connection, workspace: str, partida_id: str) -> bool:

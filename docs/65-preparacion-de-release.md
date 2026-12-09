@@ -72,7 +72,7 @@ superviviente **S8** (§8).
 
 | Componente | Versión que escribe | Rango soportado | Fuente de verdad |
 |---|---|---|---|
-| `auth_db` (`viewer/state/auth.db`) | 3 | v1 … v3 | `viewer/app/auth/db.py::SCHEMA_VERSION` |
+| `auth_db` (`viewer/state/auth.db`) | 5 | v1 … v5 (v5: rol en la partida, R-2) | `viewer/app/auth/db.py::SCHEMA_VERSION` |
 | `job_store` (`data-engine/state/jobs.db`) | 1 | v1 | `data-engine/app/jobs/job_store.py::SCHEMA_VERSION` |
 
 `job_store` no tiene tabla de versión: su única migración es aditiva e

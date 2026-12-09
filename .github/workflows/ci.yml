@@ -397,6 +397,12 @@ jobs:
           # saldria SKIPPED en `test-viewer` con rc=0 y el job verde, y el
           # unico sitio donde se observa que el signo SOBREVIVE al viaje
           # (writer real -> grafo -> proveedor -> lector) seria un skip.
+          # El OCTAVO es el rol de NARRADOR por partida (R-1/R-2): el narrador
+          # de una partida ve `player` y `narrator` de SU partida, no `secret`,
+          # ni otra partida, ni otro juego; el jugador y el admin no cambian; y
+          # el rol se concede y revoca desde el panel. Va aqui por el mismo
+          # fundamento: usa la familia `NEO4J_TEST_URI`, y fuera de esta linea
+          # saldria SKIPPED en `test-viewer` con rc=0.
           out="$(python -m pytest viewer/tests/test_neo4j_integration_authz.py \
                                   viewer/tests/test_contrato_paneles_neo4j.py \
                                   viewer/tests/test_contrato_writer_a_visor_neo4j.py \
@@ -404,6 +410,7 @@ jobs:
                                   viewer/tests/test_resultado_procedencia_neo4j_real.py \
                                   viewer/tests/test_multipartida_divergencia_local_neo4j.py \
                                   viewer/tests/test_signo_de_negacion_writer_a_visor_neo4j.py \
+                                  viewer/tests/test_r2_narrador_neo4j_real.py \
                                   -v --no-header 2>&1)"
           rc=$?
           set -e
@@ -1579,6 +1586,18 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
           S9K_ALLOW_REAL_INGEST: ""
         run: python3 scripts/calibracion/mutaciones_d6_ruta_credencial_solo_admin.py
+
+      # R-1 / R-2 — el rol de NARRADOR por partida y su llave propia
+      # (`can_view_narrator`, independiente de `can_view_secret`). Reintroduce
+      # uno a uno: el narrador ve `secret`, ve otra partida u otro juego, el rol
+      # viaja de una partida a otra, el jugador ve `narrator`, el rol queda
+      # inerte, no se baja desde la web, no se audita, se concede por omision o
+      # lo regala la migracion. Cada rojo con su CAUSA; EN SERIE.
+      - name: "El narrador de una partida no ve secretos, ni otra partida, ni otro juego: se pone ROJO ante cada defecto (R-1/R-2)"
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          S9K_ALLOW_REAL_INGEST: ""
+        run: python3 scripts/calibracion/mutaciones_r1_r2_narrador.py
 
       # MICROCARRIL DE SANEAMIENTO DE INSTRUMENTOS — los cuatro
       # `scripts/calibrar_panel_*.py`. Son los arneses de los cuatro paneles

@@ -44,7 +44,7 @@ from typing import Optional
 from app.auth.db import SCHEMA_VERSION
 
 #: Versión mínima desde la que esta build sabe migrar hacia delante.
-#: `migrate()` reconstruye el DDL v1 y aplica los saltos v2 y v3, así que
+#: `migrate()` reconstruye el DDL v1 y aplica los saltos v2 a v5, así que
 #: cualquier base >= 1 es recuperable por este código.
 MIN_SUPPORTED_SCHEMA = 1
 

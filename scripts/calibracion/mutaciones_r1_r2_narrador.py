@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Calibracion R-1 / R-2 — el rol de narrador por partida y su llave propia.
+
+Reintroduce, uno a uno, los defectos que R-1/R-2 dicen impedir, corre la prueba
+que debe verlos y exige que se ponga roja POR SU CAUSA (se comprueba el texto
+del fallo, no el color):
+
+  - el narrador ve `secret` (por el constructor y por el motor);
+  - el narrador ve otra partida, la capa del director de otra partida, u otro
+    juego;
+  - el jugador ve `narrator` (por el motor y por el constructor);
+  - el rol queda inerte, no se puede bajar desde la web, no se audita, se
+    concede por omision o la migracion lo regala.
+
+USO
+---
+    python3 scripts/calibracion/mutaciones_r1_r2_narrador.py
+
+Requiere arbol sin cambios tracked: las mutaciones se revierten con
+`git checkout --`, asi que hay que COMMITEAR antes de calibrar. EN SERIE.
+"""
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+VIEWER = REPO / "viewer"
+
+ENGINE = "viewer/app/policies/engine.py"
+CONTEXT = "viewer/app/authz/context.py"
+DEPS = "viewer/app/authz/dependencies.py"
+DB = "viewer/app/auth/db.py"
+ADMIN = "viewer/app/routers/admin.py"
+#: Rutas RELATIVAS a `viewer/`: la suite del visor se ejecuta desde ahi.
+HTTP = "tests/test_r2_narrador_por_partida_http.py::"
+UNIT = "tests/test_r1_narrador_separado_de_secreto.py::"
+
+
+class Mutacion:
+    """Un defecto reintroducido, y la(s) prueba(s) que tiene(n) que verlo."""
+
+    def __init__(self, nombre, fichero, viejo, nuevo, pruebas, esperado):
+        self.nombre = nombre
+        self.fichero = fichero
+        self.viejo = viejo
+        self.nuevo = nuevo
+        self.pruebas = pruebas
+        #: Fragmento que TIENE que aparecer en el fallo.
+        self.esperado = esperado
+
+    @property
+    def prueba(self):
+        return " ".join(self.pruebas)
+
+
+MUTACIONES = [
+    # --- el narrador ve `secret` ------------------------------------------
+    Mutacion(
+        nombre="el narrador recibe la llave del secreto (constructor)",
+        fichero=CONTEXT,
+        viejo="            can_view_secret=False,\n            can_view_future=narrador,\n",
+        nuevo="            can_view_secret=narrador,\n            can_view_future=narrador,\n",
+        pruebas=[HTTP + "test_el_narrador_de_A_ve_la_capa_del_narrador_de_A_y_no_el_secreto"],
+        esperado="el narrador de A ve el SECRETO de trama",
+    ),
+    Mutacion(
+        nombre="la llave del narrador abre tambien el secreto (motor)",
+        fichero=ENGINE,
+        viejo="            if level == SECRET and not ctx.can_view_secret:\n",
+        nuevo="            if level == SECRET and not (ctx.can_view_secret or ctx.can_view_narrator):\n",
+        pruebas=[UNIT + "test_la_llave_del_narrador_NO_abre_el_secreto",
+                 HTTP + "test_el_narrador_de_A_ve_la_capa_del_narrador_de_A_y_no_el_secreto"],
+        esperado="R1-NARRADOR-ABRE-SECRETO",
+    ),
+    # --- el narrador ve otra partida / otro juego -----------------------------
+    Mutacion(
+        nombre="el narrador salta el aislamiento entre partidas (motor)",
+        fichero=ENGINE,
+        viejo="            if pid not in ctx.allowed_partida_ids:\n",
+        nuevo="            if pid not in ctx.allowed_partida_ids and not ctx.can_view_narrator:\n",
+        pruebas=[HTTP + "test_el_narrador_de_A_no_ve_nada_de_la_partida_B"],
+        esperado="el narrador de A ve material de la partida B",
+    ),
+    Mutacion(
+        nombre="el rol de narrador de A viaja a la partida B (lectura sin partida)",
+        fichero=DB,
+        viejo=('        "SELECT role FROM partida_access "\n'
+               '        "WHERE user_id = ? AND workspace = ? AND partida_id = ?",\n'
+               '        (user_id, workspace, partida_id),\n'),
+        nuevo=('        "SELECT role FROM partida_access "\n'
+               '        "WHERE user_id = ? AND workspace = ? ORDER BY role DESC",\n'
+               '        (user_id, workspace),\n'),
+        pruebas=[HTTP + "test_el_rol_es_de_la_partida_y_no_viaja_a_otra"],
+        esperado="el rol de narrador de A ha viajado a la partida B",
+    ),
+    Mutacion(
+        nombre="el narrador salta el aislamiento entre juegos (motor)",
+        fichero=ENGINE,
+        viejo="        if ws not in ctx.allowed_workspaces:\n",
+        nuevo="        if ws not in ctx.allowed_workspaces and not ctx.can_view_narrator:\n",
+        pruebas=[HTTP + "test_el_narrador_de_A_no_ve_nada_de_otro_juego"],
+        esperado="el narrador de A ve material de otro juego",
+    ),
+    Mutacion(
+        nombre="con varios juegos a la vez el rol ya no falla cerrado",
+        fichero=CONTEXT,
+        viejo="    return len(workspaces) == 1\n",
+        nuevo="    return True\n",
+        pruebas=[UNIT + "test_con_varios_juegos_a_la_vez_el_rol_falla_cerrado"],
+        esperado="R1-MULTIJUEGO",
+    ),
+    Mutacion(
+        nombre="el rol de una partida concede llaves sin partida activa",
+        fichero=CONTEXT,
+        viejo="    if not isinstance(active_partida, str) or not active_partida.strip():\n        return False\n",
+        nuevo="    if False:\n        return False\n",
+        pruebas=[UNIT + "test_el_rol_de_narrador_sin_partida_activa_no_concede"],
+        esperado="R1-SIN-PARTIDA",
+    ),
+    # --- el jugador ve `narrator` -----------------------------------------
+    Mutacion(
+        nombre="el nivel narrator deja de exigir llave (motor)",
+        fichero=ENGINE,
+        viejo="            if level == NARRATOR and not ctx.can_view_narrator:\n",
+        nuevo="            if level == NARRATOR and False:\n",
+        pruebas=[HTTP + "test_el_jugador_sigue_viendo_lo_mismo_que_antes"],
+        esperado="R2-JUGADOR-VE-NARRADOR",
+    ),
+    Mutacion(
+        nombre="cualquier rol en la partida concede las llaves del narrador",
+        fichero=CONTEXT,
+        viejo="    if rol_en_partida != ROL_NARRADOR:\n        return False\n",
+        nuevo="    if False:\n        return False\n",
+        pruebas=[HTTP + "test_el_jugador_sigue_viendo_lo_mismo_que_antes"],
+        esperado="R2-JUGADOR-VE-NARRADOR",
+    ),
+    Mutacion(
+        nombre="el viewer recibe la llave del narrador sin rol (constructor)",
+        fichero=CONTEXT,
+        viejo="            can_view_narrator=narrador,\n            can_view_secret=False,\n            can_view_future=narrador,\n",
+        nuevo="            can_view_narrator=True,\n            can_view_secret=False,\n            can_view_future=narrador,\n",
+        pruebas=[HTTP + "test_el_jugador_sigue_viendo_lo_mismo_que_antes"],
+        esperado="R2-JUGADOR-VE-NARRADOR",
+    ),
+    Mutacion(
+        nombre="la llave del secreto vuelve a abrir la capa del narrador (R-1 revertido)",
+        fichero=ENGINE,
+        viejo="            if level == NARRATOR and not ctx.can_view_narrator:\n",
+        nuevo="            if level == NARRATOR and not ctx.can_view_secret:\n",
+        pruebas=[UNIT + "test_la_llave_del_secreto_NO_abre_la_capa_del_narrador",
+                 HTTP + "test_el_narrador_de_A_ve_la_capa_del_narrador_de_A_y_no_el_secreto"],
+        esperado="R2-NARRADOR-NO-VE-SU-CAPA",
+    ),
+    # --- la cadena del rol ---------------------------------------------------
+    Mutacion(
+        nombre="el rol no llega al contexto (inerte en la peticion)",
+        fichero=DEPS,
+        viejo="        rol_en_partida=rol,\n",
+        nuevo="        rol_en_partida=None,\n",
+        pruebas=[HTTP + "test_el_narrador_de_A_ve_la_capa_del_narrador_de_A_y_no_el_secreto"],
+        esperado="R2-NARRADOR-NO-VE-SU-CAPA",
+    ),
+    Mutacion(
+        nombre="bajar a jugador desde la web no cambia el rol",
+        fichero=ADMIN,
+        viejo="            auth_db.set_partida_role(conn, access_id, rol)\n",
+        nuevo="            pass\n",
+        pruebas=[HTTP + "test_cambiar_a_jugador_desde_la_web_retira_la_capa_en_la_siguiente_peticion"],
+        esperado="R2-BAJAR-A-JUGADOR-SIN-EFECTO",
+    ),
+    Mutacion(
+        nombre="conceder el rol de narrador no se audita",
+        fichero=ADMIN,
+        viejo="        if anterior != rol and not (anterior is None and rol == ROL_JUGADOR):\n",
+        nuevo="        if False:\n",
+        pruebas=[HTTP + "test_conceder_el_rol_de_narrador_desde_la_web_surte_efecto_y_se_audita"],
+        esperado="R2-SIN-AUDITORIA",
+    ),
+    Mutacion(
+        nombre="un POST sin rol concede narrador por omision",
+        fichero=ADMIN,
+        viejo="    rol: str = Form(ROL_JUGADOR),\n",
+        nuevo="    rol: str = Form(ROL_NARRADOR),\n",
+        pruebas=[HTTP + "test_un_POST_sin_el_campo_rol_concede_jugador"],
+        esperado="R2-DEFECTO-NARRADOR",
+    ),
+    Mutacion(
+        nombre="la migracion a v5 regala el rol de narrador a las concesiones previas",
+        fichero=DB,
+        viejo="ADD COLUMN role TEXT NOT NULL DEFAULT 'jugador'",
+        nuevo="ADD COLUMN role TEXT NOT NULL DEFAULT 'narrador'",
+        pruebas=[HTTP + "test_la_migracion_a_v5_deja_las_concesiones_previas_como_jugador"],
+        esperado="R2-MIGRACION",
+    ),
+]
+
+
+def _git_limpio() -> bool:
+    salida = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=REPO,
+        capture_output=True, text=True, check=True,
+    ).stdout.splitlines()
+    tracked = [l for l in salida if not l.startswith("??")]
+    ajenos = [l for l in salida if l.startswith("??")]
+    if ajenos:
+        print("AVISO, ficheros sin seguir en el arbol (ignorados, NO son mios):")
+        for l in ajenos:
+            print("   " + l)
+    if tracked:
+        print("ARBOL SUCIO (cambios sin commitear), no se calibra:")
+        for l in tracked:
+            print("   " + l)
+        return False
+    return True
+
+
+def _aplicar(m: Mutacion) -> None:
+    ruta = REPO / m.fichero
+    texto = ruta.read_text(encoding="utf-8")
+    apariciones = texto.count(m.viejo)
+    if apariciones != 1:
+        raise SystemExit(
+            f"[{m.nombre}] el fragmento a mutar aparece {apariciones} veces en "
+            f"{m.fichero}; una mutacion que no se aplica produce un VERDE "
+            f"enganoso, asi que se para aqui."
+        )
+    ruta.write_text(texto.replace(m.viejo, m.nuevo), encoding="utf-8")
+
+
+def _revertir(m: Mutacion) -> None:
+    subprocess.run(["git", "checkout", "--", m.fichero], cwd=REPO, check=True)
+
+
+def _pytest(pruebas) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-W", "ignore", "-p", "no:cacheprovider", *pruebas],
+        cwd=VIEWER, capture_output=True, text=True,
+    )
+
+
+def anclas() -> list[str]:
+    """Comprueba, SIN mutar nada, que cada ancla aparece exactamente una vez."""
+    problemas = []
+    for m in MUTACIONES:
+        n = (REPO / m.fichero).read_text(encoding="utf-8").count(m.viejo)
+        if n != 1:
+            problemas.append(f"{m.nombre}: el ancla aparece {n} veces en {m.fichero}")
+    return problemas
+
+
+def main() -> int:
+    if "--anclas" in sys.argv:
+        problemas = anclas()
+        for p in problemas:
+            print("ANCLA ROTA: " + p)
+        print(f"ANCLAS: {len(MUTACIONES) - len(problemas)}/{len(MUTACIONES)} unicas")
+        return 1 if problemas else 0
+
+    if not _git_limpio():
+        return 2
+
+    # CONTROL NULO: una «mutacion» que reescribe un fichero con su MISMO texto
+    # tiene que dejar la suite VERDE y el arbol limpio. Si no, el rojo de las
+    # mutaciones no se podria atribuir a la mutacion sino al propio arnes.
+    nulo = Mutacion("control nulo", CONTEXT, "from app.auth.models import ROL_NARRADOR",
+                    "from app.auth.models import ROL_NARRADOR", [], "")
+    _aplicar(nulo)
+    try:
+        base = _pytest(sorted({p for mut in MUTACIONES for p in mut.pruebas}))
+    finally:
+        _revertir(nulo)
+    print(f"CONTROL NULO / BASE: PYTEST_RC={base.returncode} (esperado 0)")
+    if base.returncode != 0:
+        print(base.stdout[-1500:])
+        print("RESULTADO: la base no esta verde; no se calibra")
+        return 2
+    if not _git_limpio():
+        print("RESULTADO: el control nulo dejo el arbol sucio")
+        return 2
+
+    fallos = []
+    for m in MUTACIONES:
+        print(f"\n{'=' * 72}\nMUTACION: {m.nombre}\n  fichero: {m.fichero}\n  prueba : {m.prueba}")
+        _aplicar(m)
+        try:
+            proc = _pytest(m.pruebas)
+        finally:
+            _revertir(m)
+
+        salida = proc.stdout + proc.stderr
+        rojo = proc.returncode != 0
+        por_su_causa = m.esperado in salida
+
+        print(f"  PYTEST_RC = {proc.returncode}  -> {'ROJO' if rojo else 'VERDE'}")
+        if not rojo:
+            fallos.append(f"{m.nombre}: la prueba NO se puso roja (PYTEST_RC=0)")
+            continue
+        if not por_su_causa:
+            fallos.append(
+                f"{m.nombre}: roja, pero NO por su causa. Se esperaba "
+                f"{m.esperado!r} en el fallo."
+            )
+            print("  ATRIBUCION: NO -- se esperaba: " + repr(m.esperado))
+            print(salida[-1200:])
+            continue
+        for linea in salida.splitlines():
+            if m.esperado in linea:
+                print("  MENSAJE   : " + linea.strip()[:200])
+                break
+        print("  ATRIBUCION: SI")
+
+    print("\n" + "=" * 72)
+    if not _git_limpio():
+        print("RESULTADO: el arbol NO quedo limpio tras revertir las mutaciones")
+        return 2
+    print("arbol limpio tras revertir todas las mutaciones")
+    if fallos:
+        print("RESULTADO: CALIBRACION FALLIDA")
+        for f in fallos:
+            print("  - " + f)
+        return 1
+    print(f"RESULTADO: {len(MUTACIONES)}/{len(MUTACIONES)} controles negativos "
+          "rojos POR SU CAUSA, con el mensaje comprobado")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

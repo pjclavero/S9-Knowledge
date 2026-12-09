@@ -17,8 +17,11 @@ Reglas (en orden; la primera denegación gana):
                               `known_by` no la salta.
   2c. known_by (M5c)       -> si está presente debe ser lista de cadenas no
                               vacías; malformado -> denegado.
-  3. nivel de visibilidad  -> reference exige can_view_reference; secret y narrator
-                              (capa GM) exigen can_view_secret.
+  3. nivel de visibilidad  -> reference exige can_view_reference; narrator (capa
+                              del director) exige can_view_narrator; secret
+                              exige can_view_secret. Son dos llaves
+                              INDEPENDIENTES (R-1, USR §4 / ESP §7): tener una
+                              no abre el otro nivel.
   4. sesión de revelación  -> bajo `scope=partida`, `known_from_session` es
                               OBLIGATORIA: ausente o inválida -> denegado; y el
                               tope debe ser un valor legible -> si no, denegado.
@@ -172,8 +175,11 @@ class VisibilityPolicy:
                 return VisibilityDecision(False, "reference_not_allowed")
             if level == SECRET and not ctx.can_view_secret:
                 return VisibilityDecision(False, "secret_not_allowed")
-            if level == NARRATOR and not ctx.can_view_secret:
-                # La capa del narrador/GM se trata como contenido elevado.
+            if level == NARRATOR and not ctx.can_view_narrator:
+                # R-1: la capa del director tiene su PROPIA llave. Antes la
+                # abría `can_view_secret`, con lo que no se podía conceder al
+                # narrador de una partida su material sin darle también los
+                # secretos de trama, que son el nivel más restringido.
                 return VisibilityDecision(False, "narrator_only")
 
         # 4. Sesión de REVELACIÓN (progresión de campaña).

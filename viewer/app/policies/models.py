@@ -1,10 +1,15 @@
 """Modelos del motor de política de visibilidad.
 
-`ViewerContext` reúne las ONCE dimensiones de política:
+`ViewerContext` reúne las DOCE dimensiones de política:
 
-    allowed_workspaces, active_character, max_visible_session, can_view_secret,
-    can_view_future, can_view_reference, can_view_lore, party_membership,
-    character_knowledge, session_public, admin_full
+    allowed_workspaces, active_character, max_visible_session, can_view_narrator,
+    can_view_secret, can_view_future, can_view_reference, can_view_lore,
+    party_membership, character_knowledge, session_public, admin_full
+
+R-1: `can_view_narrator` y `can_view_secret` son DOS permisos independientes
+(USR §4, ESP §7): el primero abre el nivel `narrator` (la capa del director,
+lo de `reservado/`) y el segundo el nivel `secret` (secreto de trama aún no
+descubierto). Hasta aquí los dos niveles se abrían con la misma llave.
 
 Es inmutable (``frozen=True``) para que una decisión nunca dependa de estado
 mutable compartido entre peticiones.
@@ -16,7 +21,7 @@ from typing import Any, Optional
 
 # --- Niveles de visibilidad de un nodo/relación (campo `visibility`) ---------
 PLAYER = "player"        # conocimiento de jugador: base
-NARRATOR = "narrator"    # capa del narrador/GM: requiere permiso elevado
+NARRATOR = "narrator"    # capa del narrador/GM: requiere can_view_narrator
 SECRET = "secret"        # secreto de trama: oculto salvo permiso explícito
 REFERENCE = "reference"  # material de reglas/manual: requiere can_view_reference
 
@@ -158,6 +163,11 @@ class ViewerContext:
     #   None/otro  -> MISSING_INVALID: no se pudo determinar. DENIEGA el
     #                 contenido de partida. Nunca significa "sin tope".
     max_visible_session: Any = None
+    # R-1. Llave del nivel `narrator` (capa del director). Independiente de
+    # `can_view_secret`: el narrador de una partida la recibe y NO recibe la
+    # de `secret`, que sigue siendo el nivel más restringido. Por defecto no
+    # concede (una dimensión booleana de concesión no puede fallar abierta).
+    can_view_narrator: bool = False
     can_view_secret: bool = False
     can_view_future: bool = False
     can_view_reference: bool = False

@@ -213,9 +213,15 @@ _CASOS = [
         {"active_character": "pc_bryn"}, {}, False),
     ("secret_admin_bypass", {"visibility": "secret"}, {"role": "admin", "admin_full": True}, {}, True),
 
-    # -- narrator: mismo criterio que secret (can_view_secret eleva).
+    # -- narrator: llave PROPIA, can_view_narrator (R-1). Independiente de
+    #    can_view_secret: ninguna de las dos abre el nivel de la otra.
     ("narrator_sin_permiso", {"visibility": "narrator"}, {}, {}, False),
-    ("narrator_con_can_view_secret", {"visibility": "narrator"}, {"can_view_secret": True}, {}, True),
+    ("narrator_con_can_view_narrator", {"visibility": "narrator"}, {"can_view_narrator": True}, {}, True),
+    ("narrator_con_solo_can_view_secret", {"visibility": "narrator"}, {"can_view_secret": True}, {}, False),
+    ("secret_con_solo_can_view_narrator", {"visibility": "secret"}, {"can_view_narrator": True}, {}, False),
+    ("narrator_con_known_by_propio", {"visibility": "narrator", "known_by": ["pc_bryn"]},
+        {"active_character": "pc_bryn"}, {}, True),
+    ("narrator_admin_bypass", {"visibility": "narrator"}, {"role": "admin", "admin_full": True}, {}, True),
 
     # -- reference: requiere can_view_reference.
     ("reference_sin_permiso", {"visibility": "reference"}, {"can_view_reference": False}, {}, False),

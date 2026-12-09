@@ -1,0 +1,195 @@
+"""R-1 -- `narrator` y `secret` son DOS niveles con DOS llaves independientes.
+
+Hasta aqui el motor abria los dos con `can_view_secret` (`engine.py`, regla 3),
+y no existia `can_view_narrator`. USR §4 y ESP §7 los separan: la capa del
+director (`narrator`, lo de `reservado/`) y el secreto de trama aun no
+descubierto (`secret`) se conceden por separado, y el secreto sigue siendo lo
+mas restringido.
+
+Aqui, sin HTTP: la tabla completa nivel x llave contra el motor de verdad, y el
+constructor del contexto para cada rol. El recorrido por HTTP esta en
+`test_r2_narrador_por_partida_http.py`.
+"""
+from __future__ import annotations
+
+import itertools
+
+import pytest
+
+from app.authz.context import build_viewer_context, context_for_simulated_character
+from app.policies.engine import POLICY
+from app.policies.models import ViewerContext
+
+WS = "juego:r1"
+P = "partida:alfa"
+PJ = "pc:ana"
+
+NIVELES = ("player", "narrator", "secret", "reference")
+LLAVES = ("can_view_narrator", "can_view_secret", "can_view_reference")
+
+
+def _nodo(nivel, **extra):
+    n = {"id": f"n_{nivel}", "workspace": WS, "scope": "partida", "partida_id": P,
+         "visibility": nivel, "known_from_session": 0}
+    n.update(extra)
+    return n
+
+
+def _ctx(**llaves):
+    base = dict(role="viewer", allowed_workspaces=frozenset({WS}), active_partida=P,
+                allowed_partida_ids=frozenset({P}), max_visible_session=5,
+                can_view_lore=True, can_view_reference=False)
+    base.update(llaves)
+    return ViewerContext(**base)
+
+
+def _esperado(nivel, llaves):
+    """El oraculo, escrito desde la documentacion y no desde el codigo."""
+    if nivel == "player":
+        return True
+    return {"narrator": "can_view_narrator", "secret": "can_view_secret",
+            "reference": "can_view_reference"}[nivel] in llaves
+
+
+# --- 1. la tabla: cuatro niveles x cada combinacion de llaves ---------------
+
+COMBINACIONES = [frozenset(c) for r in range(len(LLAVES) + 1)
+                 for c in itertools.combinations(LLAVES, r)]
+
+
+@pytest.mark.parametrize("nivel", NIVELES)
+@pytest.mark.parametrize("llaves", COMBINACIONES, ids=lambda c: "+".join(sorted(c)) or "ninguna")
+def test_cada_nivel_lo_abre_SOLO_su_llave(nivel, llaves):
+    d = POLICY.can_view(_nodo(nivel), _ctx(**{k: True for k in llaves}))
+    assert d.visible is _esperado(nivel, llaves), (
+        f"nivel {nivel!r} con llaves {sorted(llaves)}: visible={d.visible} ({d.reason})"
+    )
+
+
+def test_la_tabla_recorre_todas_las_combinaciones():
+    assert len(COMBINACIONES) == 8
+    assert len(NIVELES) * len(COMBINACIONES) == 32
+
+
+def test_la_llave_del_narrador_NO_abre_el_secreto():
+    d = POLICY.can_view(_nodo("secret"), _ctx(can_view_narrator=True))
+    assert not d.visible and d.reason == "secret_not_allowed", (
+        f"R1-NARRADOR-ABRE-SECRETO: {d}"
+    )
+
+
+def test_la_llave_del_secreto_NO_abre_la_capa_del_narrador():
+    d = POLICY.can_view(_nodo("narrator"), _ctx(can_view_secret=True))
+    assert not d.visible and d.reason == "narrator_only", (
+        f"R1-SECRETO-ABRE-NARRADOR: {d}"
+    )
+
+
+def test_known_by_abre_un_nodo_narrator_concreto_sin_la_llave():
+    """Como con `secret`: el personaje que lo vivio lo conoce."""
+    d = POLICY.can_view(_nodo("narrator", known_by=[PJ]), _ctx(active_character=PJ))
+    assert d.visible, d
+
+
+def test_la_llave_del_narrador_no_salta_ni_partida_ni_workspace_ni_deny():
+    ctx = _ctx(can_view_narrator=True)
+    assert not POLICY.can_view(_nodo("narrator", partida_id="partida:beta"), ctx).visible
+    assert not POLICY.can_view(_nodo("narrator", workspace="juego:otro"), ctx).visible
+    assert not POLICY.can_view(_nodo("deny"), ctx).visible
+
+
+def test_el_defecto_de_la_llave_del_narrador_es_no_conceder():
+    assert ViewerContext().can_view_narrator is False
+
+
+# --- 2. el constructor: que recibe cada rol ---------------------------------
+
+def _construir(role, **kw):
+    base = dict(role=role, auth_enabled=True, default_workspace=WS,
+                active_partida=P, max_visible_session=1)
+    base.update(kw)
+    return build_viewer_context(**base)
+
+
+def test_el_admin_recibe_las_dos_llaves():
+    c = _construir("admin")
+    assert c.can_view_narrator and c.can_view_secret
+
+
+@pytest.mark.parametrize("role", ["viewer", "reviewer", "anonymous"])
+def test_sin_rol_de_narrador_nadie_mas_recibe_ninguna(role):
+    """Lo que ve hoy cada rol no cambia: ni viewer ni reviewer veian
+    `narrator` (el docstring del reviewer decia lo contrario y mentia)."""
+    c = _construir(role)
+    assert not c.can_view_narrator and not c.can_view_secret, (
+        f"R1-ROL-GLOBAL: el rol global {role!r} recibe una llave que hoy no tenia"
+    )
+
+
+@pytest.mark.parametrize("role", ["viewer", "reviewer"])
+def test_el_narrador_de_la_partida_activa_recibe_narrador_futuro_y_referencia_sin_secreto(role):
+    c = _construir(role, rol_en_partida="narrador")
+    assert c.can_view_narrator is True
+    assert c.can_view_future is True
+    assert c.can_view_reference is True
+    assert c.can_view_secret is False, "el narrador ha recibido la llave del secreto"
+    assert c.admin_full is False, "el narrador ha recibido el bypass total"
+    assert c.allowed_partida_ids == frozenset({P}), "el narrador ve mas partidas que la activa"
+    assert c.allowed_workspaces == frozenset({WS})
+
+
+def test_el_jugador_de_la_partida_activa_no_recibe_nada_nuevo():
+    antes = _construir("viewer")
+    ahora = _construir("viewer", rol_en_partida="jugador")
+    assert antes == ahora
+
+
+def test_el_rol_de_narrador_sin_partida_activa_no_concede():
+    c = _construir("viewer", rol_en_partida="narrador", active_partida=None)
+    assert not c.can_view_narrator and not c.can_view_future, (
+        "R1-SIN-PARTIDA: el rol de una partida concede llaves sin partida activa"
+    )
+
+
+@pytest.mark.parametrize("raro", ["NARRADOR", "narrator", "narrador ", "admin", "", None, 1, True])
+def test_un_rol_que_no_es_literalmente_narrador_no_concede(raro):
+    c = _construir("viewer", rol_en_partida=raro)
+    assert not c.can_view_narrator and not c.can_view_future, (
+        f"R1-ROL-LITERAL: el rol {raro!r} ha concedido las llaves del narrador"
+    )
+
+
+def test_con_varios_juegos_a_la_vez_el_rol_falla_cerrado():
+    """Punto de contacto con M-1: la llave de nivel vale para todo lo que el
+    contexto deja ver. Con dos workspaces, el narrador de una partida de uno
+    abriria la capa del director del otro; hasta que el rol se ligue al
+    workspace de su partida, no se concede."""
+    c = _construir("viewer", rol_en_partida="narrador",
+                   allowed_workspaces=[WS, "juego:otro"])
+    assert not c.can_view_narrator and not c.can_view_future, (
+        "R1-MULTIJUEGO: con varios workspaces el rol de narrador concede llaves de nivel"
+    )
+
+
+def test_el_anonimo_no_recibe_el_rol_aunque_se_lo_pasen():
+    c = _construir("anonymous", rol_en_partida="narrador")
+    assert not c.can_view_narrator
+
+
+def test_con_la_autenticacion_apagada_el_rol_no_concede():
+    c = _construir("viewer", rol_en_partida="narrador", auth_enabled=False)
+    assert not c.can_view_narrator
+
+
+def test_ver_como_personaje_es_vista_de_jugador():
+    c = context_for_simulated_character(
+        default_workspace=WS, allowed_workspaces=[WS], active_character=PJ,
+        max_visible_session=1, party_membership=None, character_knowledge=None)
+    assert not c.can_view_narrator
+
+
+def test_el_docstring_del_contexto_ya_no_dice_que_el_reviewer_ve_narrator():
+    import app.authz.context as m
+
+    cabecera = m.__doc__.split("AUTORIDAD")[0]
+    assert "ve player/narrator/reference" not in cabecera

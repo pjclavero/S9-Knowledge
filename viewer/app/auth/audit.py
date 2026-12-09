@@ -57,6 +57,15 @@ ALL_EVENT_TYPES += [
     GLOSSARY_CANDIDATE_PROMOTED, GLOSSARY_CANDIDATE_DISCARDED,
 ]
 
+# R-2 — el rol de una persona en una partida cambió (jugador <-> narrador).
+# Nombre del evento de USR §8 (`workspace_permission_changed`), en el formato
+# de los demás tipos. Distinto de PARTIDA_ACCESS_GRANTED/REVOKED: dar acceso a
+# una partida y cambiar lo que esa persona ve dentro de ella son dos hechos.
+# Lleva siempre el rol anterior y el nuevo.
+WORKSPACE_PERMISSION_CHANGED = "WORKSPACE_PERMISSION_CHANGED"
+
+ALL_EVENT_TYPES += [WORKSPACE_PERMISSION_CHANGED]
+
 # ---------------------------------------------------------------------------
 # Helpers de registro
 # ---------------------------------------------------------------------------

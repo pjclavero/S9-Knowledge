@@ -376,6 +376,47 @@ CAMPOS_DEL_CONTEXTO: tuple[PolicyField, ...] = (
         in_projection=False,
         applies_to=frozenset(),
     ),
+    # -----------------------------------------------------------------------
+    # R-1 / R-2. Llave PROPIA del nivel `narrator`. Hasta aqui la abria
+    # `can_view_secret`: los dos niveles compartian llave y no se podia dar a
+    # un narrador su capa sin darle tambien los secretos de trama.
+    # -----------------------------------------------------------------------
+    PolicyField(
+        name="can_view_narrator",
+        prueba_negativa=(
+            "tests/test_registro_es_especificacion_ejecutable.py::test_una_dimension_de_contexto_ausente_nunca_amplia_lo_visible[can_view_narrator]"
+        ),
+        prueba_http=(
+            "tests/test_r2_narrador_por_partida_http.py::test_el_narrador_de_A_ve_la_capa_del_narrador_de_A_y_no_el_secreto"
+        ),
+        authority="servidor (rol global admin, o rol `narrador` de la concesión de la partida activa, releído en cada petición)",
+        producer=(
+            "viewer/app/authz/context.py (build_viewer_context) + "
+            "viewer/app/auth/db.py (grant_partida_access, set_partida_role) + "
+            "viewer/app/routers/admin.py"
+        ),
+        storage="derivado: rol global en auth.db, o auth.db partida_access.role (esquema v5)",
+        consumer="policies/engine.py (regla 3, nivel `narrator`)",
+        missing=MINIMO,
+        malformed=MINIMO,
+        revocation=(
+            "inmediata: bajar a jugador o revocar la concesión surte efecto en "
+            "la siguiente petición (el rol se relee de partida_access)"
+        ),
+        in_projection=False,
+        applies_to=frozenset(),
+        notes=(
+            "INDEPENDIENTE de `can_view_secret` (USR §4, ESP §7): abre `narrator` "
+            "y NO abre `secret`. La concede el constructor al admin y al lector "
+            "cuya concesión de la partida ACTIVA dice literalmente `narrador`; "
+            "solo si hay partida activa y `allowed_workspaces` es un singleton "
+            "(con varios juegos a la vez la llave de nivel alcanzaría la capa "
+            "del director del otro juego: falla cerrado). El rol de narrador "
+            "no es `admin_full`: no salta workspace, partida, `deny` ni datos "
+            "inválidos. `known_by` abre un nodo `narrator` concreto igual que "
+            "abre uno `secret`. Ausente/inválido = False = no conceder."
+        ),
+    ),
     PolicyField(
         name="allowed_workspaces",
         prueba_negativa=(
