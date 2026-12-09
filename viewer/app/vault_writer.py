@@ -473,7 +473,11 @@ def destino_admite_escritura_segura(directorio: Path, *, forzar: bool = False) -
     if not forzar and clave in _cache_destino:
         return _cache_destino[clave]
     resultado = _probar_destino(directorio)
-    _cache_destino[clave] = resultado
+    # P3: sólo se recuerda el ÉXITO. Un fallo cacheado era de por vida: el
+    # administrador arreglaba los permisos de la carpeta y la web seguía
+    # diciendo que no hasta reiniciar el proceso. Un fallo se vuelve a sondear.
+    if resultado[0]:
+        _cache_destino[clave] = resultado
     return resultado
 
 
@@ -826,18 +830,24 @@ def _escribir_en_el_sitio(ruta: Path, contenido: bytes) -> None:
         os.close(fd)
 
 
-def _reemplazo_atomico_propio(ruta: Path, contenido: bytes, st_previo: Optional[os.stat_result]) -> None:
+def _reemplazo_atomico_propio(ruta: Path, contenido: bytes, st_previo: Optional[os.stat_result],
+                              modo_nuevo: Optional[int] = None) -> None:
     """Caso (a) y fichero nuevo: temporal en la MISMA carpeta + ``os.replace``.
 
     Si había original (es del usuario del proceso), el TEMPORAL recibe su modo exacto
     y, si se puede sin privilegios, su grupo, antes de publicarse: el operador no ve
-    su perfil endurecido a 0600 ni ablandado. Sin original (manifiesto nuevo) queda
-    el modo de ``mkstemp`` (0600): techo declarado."""
+    su perfil endurecido a 0600 ni ablandado. Sin original, ``modo_nuevo`` (P3: el
+    modo documentado en `deploy/README.md` para la bóveda, que decide quien llama);
+    si no se da (manifiesto nuevo), queda el de ``mkstemp`` (0600): techo declarado."""
     directorio = ruta.parent
     fd, tmp_name = tempfile.mkstemp(prefix=PREFIJO_EFIMERO + _token_efimero() + "-",
                                     suffix=".tmp", dir=str(directorio))
     tmp_path = Path(tmp_name)
     try:
+        if st_previo is None and modo_nuevo is not None:
+            # fchmod del TEMPORAL recién creado: fija el modo exacto sin depender
+            # de la umask del servicio (UMask=0077 lo dejaría en 0600).
+            os.fchmod(fd, modo_nuevo)
         if st_previo is not None:
             os.fchmod(fd, stat.S_IMODE(st_previo.st_mode))
             if os.fstat(fd).st_gid != st_previo.st_gid:
@@ -864,8 +874,11 @@ def _es_del_proceso(st: os.stat_result) -> bool:
     return st.st_uid == os.geteuid()
 
 
-def _escribir_atomico(ruta: Path, datos: dict) -> None:
-    """Escribe ``datos`` en ``ruta`` SIN apropiarse del fichero del operador (H-2)."""
+def _escribir_atomico(ruta: Path, datos: dict, modo_nuevo: Optional[int] = None) -> None:
+    """Escribe ``datos`` en ``ruta`` SIN apropiarse del fichero del operador (H-2).
+
+    ``modo_nuevo`` sólo se aplica si el fichero NO existía (P3: documentos de juego
+    creados desde la web); un fichero existente conserva siempre su modo."""
     contenido = (json.dumps(datos, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     try:
         st = os.lstat(ruta)
@@ -874,7 +887,7 @@ def _escribir_atomico(ruta: Path, datos: dict) -> None:
     if st is not None and not _es_del_proceso(st):
         _escribir_en_el_sitio(ruta, contenido)
     else:
-        _reemplazo_atomico_propio(ruta, contenido, st)
+        _reemplazo_atomico_propio(ruta, contenido, st, modo_nuevo)
 
 
 def _preparar_escritura(ruta: Path) -> None:
@@ -1155,20 +1168,37 @@ def escribir_label_partida(
 # Misma autoridad que el nombre humano de arriba, no otra: ruta segura (nunca
 # symlink, nunca fuera de bóveda, nunca mkdir), limpieza de residuos y
 # respaldo pendiente ANTES de mirar, huella sha256 comparada DOS veces,
-# predicado de destino seguro EJERCIDO, «escribir nunca es apropiarse» (H-2:
-# reemplazo atómico propio o en el sitio con respaldo) y validación del
-# documento de salida. Lo que añade este bloque, y sólo esto:
+# predicado de destino seguro EJERCIDO, «escribir nunca es apropiarse» (H-2)
+# y validación del documento de salida. Cómo se escribe de verdad depende del
+# dueño del fichero, y en producción lo normal es el SEGUNDO caso:
+#
+#   - fichero del usuario del servicio o fichero nuevo -> temporal en la misma
+#     carpeta + ``os.replace`` (`_reemplazo_atomico_propio`);
+#   - fichero del OPERADOR (otro dueño, escribible por permiso de grupo) ->
+#     EN EL SITIO, mismo inodo/dueño/modo, con respaldo previo publicado de
+#     forma atómica y restauración ante cualquier fallo (`_escribir_en_el_sitio`).
+#
+# Lo que añade este bloque, y sólo esto:
 #
 #   1. sirve para los DOS ficheros de configuración del juego que lee el
 #      motor (`perfil-operador.json` y `catalogo-workspace.json`), y para
 #      ningún otro nombre;
-#   2. guarda la VERSIÓN ANTERIOR, byte a byte, en un hermano oculto
-#      ``.<nombre>.s9k-anterior`` (una sola copia: la última). Se escribe con la
-#      MISMA primitiva y ANTES de tocar el documento: si no se puede guardar la
-#      copia, el documento no se toca. `sources_catalog` la ignora en silencio
-#      igual que a un efímero: no es una fuente ni un rechazo;
-#   3. un cerrojo POR FICHERO dentro del proceso: dos peticiones del mismo
-#      visor no se cuelan entre la segunda huella y el reemplazo. Frente a un
+#   2. COPIAS, byte a byte y ANTES de tocar el documento (si no se pueden
+#      guardar, el documento no se toca):
+#        ``.<nombre>.s9k-original`` — la versión que había antes de la PRIMERA
+#          escritura desde la web sobre un fichero existente. Se escribe una
+#          vez y no se vuelve a tocar: el original del operador no se pierde
+#          por muchas ediciones que se hagan después;
+#        ``.<nombre>.s9k-anterior`` — la versión inmediatamente anterior (la
+#          última sustituida).
+#      `sources_catalog` ignora las dos en silencio, como a un efímero;
+#   3. un fichero NUEVO nace con el modo que documenta `deploy/README.md` para
+#      la bóveda —0664 si la carpeta es del modelo «grupo del servicio» (bit
+#      setgid o escritura de grupo), 0644 si no—, fijado con ``fchmod`` sobre el
+#      temporal: la ``UMask=0077`` del servicio lo dejaría en 0600 y ni el
+#      operador ni Nextcloud podrían leerlo;
+#   4. un cerrojo POR FICHERO dentro del proceso: dos peticiones del mismo
+#      visor no se cuelan entre la segunda huella y la escritura. Frente a un
 #      escritor EXTERNO (el operador editando en Nextcloud) la ventana residual
 #      de D4 sigue existiendo y sigue declarada: la huella la reduce, no la
 #      cierra.
@@ -1183,8 +1213,12 @@ import threading as _threading  # noqa: E402
 
 #: Únicos ficheros que `escribir_documento_de_juego` acepta escribir.
 DOCUMENTOS_DE_JUEGO = frozenset({sources_catalog.NOMBRE_PERFIL, sources_catalog.NOMBRE_CATALOGO})
-#: Sufijo de la copia de la versión anterior (mismo valor que excluye el catálogo).
+#: Sufijos de las copias (mismos valores que excluye el catálogo de fuentes).
 SUFIJO_COPIA_ANTERIOR = sources_catalog.SUFIJO_COPIA_ANTERIOR_ESCRITOR
+SUFIJO_COPIA_ORIGINAL = sources_catalog.SUFIJO_COPIA_ORIGINAL_ESCRITOR
+#: Modos de un documento NUEVO (`deploy/README.md`, «Bóveda externa»).
+MODO_NUEVO_DUENO = 0o644
+MODO_NUEVO_GRUPO = 0o664
 
 _cerrojos_documento: dict[str, "_threading.Lock"] = {}
 _cerrojos_guarda = _threading.Lock()
@@ -1200,22 +1234,34 @@ def ruta_copia_anterior(ruta: Path) -> Path:
     return ruta.with_name("." + ruta.name + SUFIJO_COPIA_ANTERIOR)
 
 
+def ruta_copia_original(ruta: Path) -> Path:
+    """``.<nombre>.s9k-original``: lo que había antes de la primera escritura web."""
+    return ruta.with_name("." + ruta.name + SUFIJO_COPIA_ORIGINAL)
+
+
+def modo_documento_nuevo(carpeta: Path) -> int:
+    """0664 si la carpeta es del modelo «grupo del servicio» (setgid o escribible
+    por el grupo); 0644 si no. Es la regla de `deploy/README.md`, aplicada."""
+    modo = os.stat(carpeta).st_mode
+    return MODO_NUEVO_GRUPO if modo & (stat.S_ISGID | stat.S_IWGRP) else MODO_NUEVO_DUENO
+
+
 def serializar_documento(datos: object) -> bytes:
     """La MISMA serialización que `_escribir_atomico` (``indent=2`` + salto final)."""
     return (json.dumps(datos, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
-def _escribir_bytes_sin_apropiarse(ruta: Path, contenido: bytes) -> None:
-    """Variante de `_escribir_atomico` para BYTES ya serializados: sólo la usa la
-    COPIA de la versión anterior, que se guarda tal cual estaba, sin
-    reformatearla. Mismo reparto H-2 (fichero ajeno escribible -> en el sitio
-    con respaldo; propio o nuevo -> reemplazo atómico)."""
+def _escribir_bytes_sin_apropiarse(ruta: Path, contenido: bytes, modo_nuevo: int) -> None:
+    """Variante de `_escribir_atomico` para BYTES ya serializados: sólo la usan las
+    COPIAS, que se guardan tal cual estaba el documento, sin reformatearlo. Mismo
+    reparto H-2 (fichero ajeno escribible -> en el sitio con respaldo; propio o
+    nuevo -> reemplazo atómico)."""
     try:
         st_copia = os.lstat(ruta)
     except FileNotFoundError:
         st_copia = None
     if st_copia is None or _es_del_proceso(st_copia):
-        _reemplazo_atomico_propio(ruta, contenido, st_copia)
+        _reemplazo_atomico_propio(ruta, contenido, st_copia, modo_nuevo)
     else:
         _escribir_en_el_sitio(ruta, contenido)
 
@@ -1229,12 +1275,20 @@ class ResultadoDocumento:
     sha_despues: str
     copia_anterior: bool
     sin_cambios: bool
+    copia_original: bool = False
 
 
 def leer_documento_de_juego(ruta: Path) -> tuple[Optional[bytes], Huella]:
     """``(bytes, huella)`` del documento tal cual está; ``(None, huella_ausente())``
-    si todavía no existe. Un error de lectura distinto de «no existe» se propaga:
-    «no pude leerlo» no es «no hay»."""
+    si todavía no existe.
+
+    NUNCA sigue un enlace simbólico (la misma regla que la escritura): un
+    documento que es un symlink levanta `RutaNoSeguraError` sin leer nada, para
+    que la web no pinte el contenido de un fichero de fuera de la bóveda. Un error
+    de lectura distinto de «no existe» se propaga: «no pude leerlo» no es «no hay».
+    """
+    if ruta.is_symlink():
+        raise RutaNoSeguraError("el documento es un enlace simbólico: no se lee ni se escribe")
     try:
         contenido = ruta.read_bytes()
     except FileNotFoundError:
@@ -1264,19 +1318,22 @@ def escribir_documento_de_juego(
       - `EntradaInvalidaError` si ``validar`` rechaza el documento: NO se
         escribe nada;
       - `ConflictoEscrituraError` (409) si el documento cambió desde que se
-        leyó (huella del cliente), al empezar o justo antes de reemplazar;
+        leyó (huella del cliente), al empezar o justo antes de escribir;
+        `RespaldoPendienteError` (subclase) si hay una escritura anterior
+        interrumpida que no se puede resolver sola;
       - `DestinoNoSeguroError` si la carpeta no admite escritura segura o el
         fichero no es escribible por el usuario del servicio.
 
-    NO-OP = NO ESCRIBE: si los bytes resultantes son los que ya hay, ni copia
-    ni reemplazo.
+    NO-OP = NO ESCRIBE: si los bytes resultantes son los que ya hay, ni copias
+    ni escritura.
     """
     if nombre not in DOCUMENTOS_DE_JUEGO:
         raise RutaNoSeguraError("sólo se escriben el perfil y el catálogo del juego")
     ruta = carpeta_juego / nombre
-    copia = ruta_copia_anterior(ruta)
-    _asegurar_ruta_segura(ruta, permitir_ausente=True)
-    _asegurar_ruta_segura(copia, permitir_ausente=True)
+    anterior = ruta_copia_anterior(ruta)
+    original = ruta_copia_original(ruta)
+    for destino in (ruta, anterior, original):
+        _asegurar_ruta_segura(destino, permitir_ausente=True)
 
     motivo = validar(datos)
     if motivo is not None:
@@ -1285,7 +1342,8 @@ def escribir_documento_de_juego(
 
     with _cerrojo_de(ruta):
         _preparar_escritura(ruta)
-        resolver_respaldo_pendiente(copia)
+        resolver_respaldo_pendiente(anterior)
+        resolver_respaldo_pendiente(original)
 
         actual, huella = leer_documento_de_juego(ruta)
         if not huella.coincide_contenido(huella_cliente):
@@ -1302,13 +1360,17 @@ def escribir_documento_de_juego(
             raise DestinoNoSeguroError(motivo_destino)
         _exigir_perfil_escribible(ruta)
 
-        hubo_copia = False
+        hubo_anterior = hubo_original = False
         if actual is not None:
-            _exigir_perfil_escribible(copia)
-            _escribir_bytes_sin_apropiarse(copia, actual)
-            hubo_copia = True
+            modo_actual = stat.S_IMODE(os.lstat(ruta).st_mode)
+            if not os.path.lexists(original):
+                _escribir_bytes_sin_apropiarse(original, actual, modo_actual)
+                hubo_original = True
+            _exigir_perfil_escribible(anterior)
+            _escribir_bytes_sin_apropiarse(anterior, actual, modo_actual)
+            hubo_anterior = True
 
-        # Revalidación JUSTO ANTES de reemplazar (mismo D4: reduce, no cierra).
+        # Revalidación JUSTO ANTES de escribir (mismo D4: reduce, no cierra).
         _bytes, huella_justo_antes = leer_documento_de_juego(ruta)
         if not huella_justo_antes.coincide_contenido(huella_cliente):
             raise ConflictoEscrituraError(
@@ -1318,5 +1380,6 @@ def escribir_documento_de_juego(
         # El documento se escribe con LA MISMA primitiva que el nombre humano
         # (`_escribir_atomico`, que serializa igual que `serializar_documento`):
         # una sola implementación del reparto H-2 para todo documento del juego.
-        _escribir_atomico(ruta, datos)
-        return ResultadoDocumento(nombre, sha_antes, _sha(nuevo), hubo_copia, False)
+        _escribir_atomico(ruta, datos, modo_documento_nuevo(carpeta_juego))
+        return ResultadoDocumento(nombre, sha_antes, _sha(nuevo), hubo_anterior, False,
+                                  hubo_original)

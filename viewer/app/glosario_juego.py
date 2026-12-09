@@ -23,30 +23,41 @@ autoridad sobre ellos:
     para el perfil; las de `load_catalog` para el catálogo), y el motor sigue
     leyendo exactamente los mismos ficheros con el mismo esquema;
   - la escritura la hace `vault_writer.escribir_documento_de_juego`, la misma
-    autoridad que ya escribe el nombre humano del juego (huella, temporal +
-    rename, copia de la versión anterior, «escribir nunca es apropiarse»).
+    autoridad que ya escribe el nombre humano del juego.
 
 NO crea carpetas en la bóveda (eso es la propuesta D03, no aprobada): sólo da
 de alta un juego sobre una carpeta que YA existe.
 
-UN SOLO JUEGO DADO DE ALTA, HOY
--------------------------------
-`authz.autoridad_workspace` resuelve UN workspace efectivo por despliegue: con
-dos perfiles que declaran juegos distintos el producto entero falla cerrado
-(`WORKSPACE_AUTHORITY_MULTIPLE_PROFILES`). Dar de alta un segundo juego desde
-un botón dejaría sin acceso a todo el producto, así que `dar_de_alta` lo
-rechaza con su motivo en vez de provocarlo. El modelo «varios juegos» es
-diseño pendiente (`docs/v3/49`), no algo que este paquete pueda decidir.
+UN SOLO JUEGO, Y EL DEL DESPLIEGUE
+----------------------------------
+`authz.autoridad_workspace` resuelve UN workspace efectivo por despliegue:
+
+  - con dos perfiles que declaran juegos distintos el producto entero falla
+    cerrado (`WORKSPACE_AUTHORITY_MULTIPLE_PROFILES`). Por eso el alta se
+    rechaza si CUALQUIER otra carpeta de la bóveda tiene ya un
+    ``perfil-operador.json`` —válido, roto o a medio sincronizar—, y dos altas
+    simultáneas se serializan con un cerrojo GLOBAL;
+  - un perfil que declara un identificador distinto del que ya usa el
+    despliegue (`S9K_DEFAULT_WORKSPACE`) cambiaría el ámbito de TODO el
+    producto (`WORKSPACE_AUTHORITY_DIVERGENT`). Por eso el identificador del
+    alta es el del despliegue, y sólo si el despliegue no declara ninguno se
+    admite uno nuevo, con confirmación explícita.
+
+El modelo «varios juegos» es diseño pendiente (`docs/v3/49`).
 """
 from __future__ import annotations
 
 import copy
+import fcntl
 import json
+import os
 import re
+import threading
 import unicodedata
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from app import sources_catalog, vault_mount, vault_writer
 
@@ -92,6 +103,8 @@ NOMBRE_ESTADO_CANDIDATO = {
     "PROMOTED": "Incorporado al glosario",
     "DISCARDED": "Descartado",
 }
+#: Nombres de producto de los campos que exige el motor a cada entrada.
+_NOMBRE_CAMPO = {"entity_id": "identificador interno", "type": "tipo", "name": "nombre"}
 
 
 # ---------------------------------------------------------------------------
@@ -123,8 +136,8 @@ class UnSoloJuego(ErrorDeGlosario):
 
 
 class DocumentoNoEditable(ErrorDeGlosario):
-    """El fichero existe pero no tiene un formato que el motor acepte. No se
-    toca: reescribirlo perdería lo que el operador tenga dentro."""
+    """El fichero existe pero no tiene un formato que el motor acepte (o no se
+    puede leer). No se toca: reescribirlo perdería lo que el operador tenga."""
 
     estado_http = 422
 
@@ -202,7 +215,8 @@ def catalogo_nuevo(workspace: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Texto que escribe el administrador
+# Texto que escribe el administrador. Se guarda TAL CUAL lo escribió (sólo se
+# quitan los espacios de los extremos): nada se reescribe en silencio.
 # ---------------------------------------------------------------------------
 
 def clave(texto: str) -> str:
@@ -211,7 +225,7 @@ def clave(texto: str) -> str:
 
 
 def _texto(valor: object, *, campo: str, maximo: int) -> str:
-    texto = " ".join(unicodedata.normalize("NFC", str(valor or "")).split())
+    texto = str(valor or "").strip()
     if not texto:
         raise DatosNoValidos(f"{campo} no puede estar vacío.")
     if len(texto) > maximo:
@@ -223,21 +237,26 @@ def _texto(valor: object, *, campo: str, maximo: int) -> str:
     return texto
 
 
-def _lista(valor: object, *, campo: str, maximo: int, excluir: tuple[str, ...] = ()) -> list[str]:
-    """Una entrada por línea; sin vacías, sin repetidas y sin las de ``excluir``."""
+def _lista(valor: object, *, campo: str, maximo: int, nombre: Optional[str] = None) -> list[str]:
+    """Una entrada por línea; las líneas vacías no cuentan. Una REPETIDA, o igual
+    al nombre de la entrada, es un error que se dice: no se descarta en silencio."""
     if isinstance(valor, (list, tuple)):
         lineas = [str(v) for v in valor]
     else:
         lineas = str(valor or "").splitlines()
-    vistos = {clave(e) for e in excluir}
+    vistos: dict[str, str] = {}
     salida: list[str] = []
     for linea in lineas:
         if not linea.strip():
             continue
         texto = _texto(linea, campo=campo, maximo=maximo)
+        if nombre is not None and clave(texto) == clave(nombre):
+            raise DatosNoValidos(
+                f"«{texto}» ya es el nombre de la entrada: no hace falta repetirlo como alias."
+            )
         if clave(texto) in vistos:
-            continue
-        vistos.add(clave(texto))
+            raise DatosNoValidos(f"«{texto}» está repetido en la lista.")
+        vistos[clave(texto)] = texto
         salida.append(texto)
     return salida
 
@@ -246,7 +265,7 @@ def nombre_del_juego(nombre: object, workspace: str, *, obligatorio: bool) -> st
     """El nombre humano del juego, con las reglas del nombre de contexto que ya
     aplica `/admin/partidas` (contrato de entrada de `vault_writer` y D1: el
     nombre no puede ser el propio identificador)."""
-    texto = " ".join(str(nombre or "").split())
+    texto = str(nombre or "").strip()
     if not texto:
         if obligatorio:
             raise DatosNoValidos("El nombre del juego es obligatorio.")
@@ -285,25 +304,28 @@ def _raiz_verificada():
     raiz = sources_catalog.raiz_de_bovedas()
     if raiz is None:
         raise BovedaNoDisponible(
-            "Esta instalación no tiene declarada una bóveda de juegos "
-            "(S9K_VAULT_ROOT), así que no hay carpetas de juego que administrar."
+            "Esta instalación no tiene configurada la bóveda de juegos, así que no "
+            "hay carpetas de juego que administrar. Quien administre el servidor "
+            "tiene que declarar dónde está."
         )
     montaje = vault_mount.inspeccionar(raiz, exigir_montaje=sources_catalog._exigir_montaje())
     if not montaje.utilizable:
         raise BovedaNoDisponible(
-            "La bóveda de juegos no se puede leer ahora mismo (%s). No se ha "
-            "cambiado nada." % montaje.estado.value
+            "La bóveda de juegos no se puede leer ahora mismo (no está montada o "
+            "no es legible). No se ha cambiado nada."
         )
     return raiz, montaje
 
 
 def _validar_perfil(datos: object, workspace: Optional[str] = None) -> Optional[str]:
-    """`None` si el perfil es un `GameProfile` válido (y del juego esperado)."""
+    """`None` si el perfil es un `GameProfile` válido (y del juego esperado). El
+    detalle técnico del contrato no se pinta: se dice en lenguaje de producto."""
     if not isinstance(datos, dict):
-        return "el perfil no es un objeto JSON"
+        return "el perfil no es un documento con el formato esperado"
     _perfil, error = vault_writer._game_profile_from_dict(copy.deepcopy(datos))
     if error is not None:
-        return f"el perfil no cumple el formato que exige el motor ({error})"
+        return ("el perfil no tiene el formato que necesita el motor (le falta algo, "
+                "sobra algo o un valor no es válido)")
     if workspace is not None and datos.get("workspace") != workspace:
         return "el perfil no puede cambiar de identificador de juego"
     return None
@@ -312,13 +334,19 @@ def _validar_perfil(datos: object, workspace: Optional[str] = None) -> Optional[
 def _estado_de_carpeta(raiz: Path, carpeta: str) -> Juego:
     ruta = raiz / carpeta
     perfil = ruta / sources_catalog.NOMBRE_PERFIL
-    if not perfil.exists() and not perfil.is_symlink():
+    if not os.path.lexists(perfil):
         return Juego(carpeta, ruta, SIN_ALTA, None, "", None)
+    if perfil.is_symlink():
+        return Juego(carpeta, ruta, PERFIL_NO_VALIDO, None, "",
+                     "el perfil es un enlace simbólico, y no se sigue")
     try:
         datos = json.loads(perfil.read_bytes().decode("utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
+    except OSError:
         return Juego(carpeta, ruta, PERFIL_NO_VALIDO, None, "",
-                     "el perfil del juego no se puede leer como JSON")
+                     "el perfil no se puede leer (permisos o no es un fichero)")
+    except (UnicodeDecodeError, ValueError):
+        return Juego(carpeta, ruta, PERFIL_NO_VALIDO, None, "",
+                     "el perfil no es un documento JSON válido")
     workspace = None
     try:
         workspace = sources_catalog.workspace_de_perfil(datos)
@@ -392,20 +420,19 @@ def juego_de_workspace(workspace: str) -> Juego:
     return encontrados[0]
 
 
-def identificador_sugerido(carpeta: str, declarado_por_entorno: str, hay_juegos: bool) -> str:
-    """Lo que se ofrece en el formulario de alta (el administrador lo confirma).
+def identificador_para_alta(carpeta: str, declarado_por_despliegue: str) -> tuple[str, bool]:
+    """``(identificador, fijo)`` que ofrece el formulario de alta.
 
-    Sin ningún juego dado de alta, el identificador que la instalación YA usa
-    (`S9K_DEFAULT_WORKSPACE`): así las concesiones de partida existentes siguen
-    valiendo y no aparece una divergencia de autoridad. Si no, uno derivado del
-    nombre de la carpeta. Es una SUGERENCIA visible, nunca una inferencia
-    silenciosa: el perfil es la declaración, y la escribe quien pulsa el botón.
+    Si el despliegue YA declara un identificador de juego, es ése y no se puede
+    cambiar (``fijo``): un perfil con otro cambiaría el ámbito de todo el
+    producto. Si no declara ninguno, se sugiere uno derivado de la carpeta, que
+    el administrador puede cambiar y tiene que CONFIRMAR.
     """
-    if declarado_por_entorno and not hay_juegos and PATRON_IDENTIFICADOR.match(declarado_por_entorno):
-        return declarado_por_entorno
+    if declarado_por_despliegue:
+        return declarado_por_despliegue, True
     base = unicodedata.normalize("NFKD", carpeta).encode("ascii", "ignore").decode("ascii").lower()
     base = re.sub(r"[^a-z0-9._-]+", "-", base).strip("-._")
-    return base[:64] or "juego"
+    return (base[:64] or "juego"), False
 
 
 # ---------------------------------------------------------------------------
@@ -425,13 +452,21 @@ class Documento:
 
 
 def _leer(ruta: Path) -> tuple[Optional[Any], "vault_writer.Huella", Optional[str], bool]:
-    contenido, huella = vault_writer.leer_documento_de_juego(ruta)
+    """Nunca levanta: un fichero ilegible (permisos, directorio, enlace simbólico)
+    es un documento NO editable con su causa, no un 500."""
+    try:
+        contenido, huella = vault_writer.leer_documento_de_juego(ruta)
+    except vault_writer.RutaNoSeguraError:
+        return None, vault_writer.huella_ausente(), "es un enlace simbólico, y no se sigue", True
+    except OSError:
+        return (None, vault_writer.huella_ausente(),
+                "no se puede leer (permisos, o no es un fichero)", True)
     if contenido is None:
         return None, huella, None, False
     try:
         return json.loads(contenido.decode("utf-8")), huella, None, True
     except (UnicodeDecodeError, ValueError):
-        return None, huella, "no es un JSON válido", True
+        return None, huella, "no es un documento JSON válido", True
 
 
 def leer_perfil(juego: Juego) -> Documento:
@@ -448,23 +483,25 @@ def validar_catalogo_motor(datos: object) -> Optional[str]:
     las que necesita la edición (identificadores únicos). `None` si vale."""
     entidades = datos.get("entities") if isinstance(datos, dict) else datos
     if not isinstance(entidades, list):
-        return "el catálogo no tiene una lista «entities» de entradas"
+        return "el glosario no tiene la lista de entradas que espera el motor"
     vistos: set[str] = set()
     for indice, entidad in enumerate(entidades, start=1):
         if not isinstance(entidad, dict):
-            return f"la entrada {indice} del catálogo no es un objeto"
+            return f"la entrada {indice} del glosario no tiene el formato esperado"
         faltan = {"entity_id", "type", "name"} - set(entidad)
         if faltan:
-            return f"a la entrada {indice} del catálogo le falta {', '.join(sorted(faltan))}"
+            return (f"a la entrada {indice} del glosario le falta: "
+                    + ", ".join(_NOMBRE_CAMPO[c] for c in sorted(faltan)))
         if not isinstance(entidad["name"], str) or not entidad["name"].strip():
-            return f"la entrada {indice} del catálogo no tiene nombre"
+            return f"la entrada {indice} del glosario no tiene nombre"
         alias = entidad.get("aliases")
         if alias is not None and (not isinstance(alias, list)
                                   or not all(isinstance(a, str) for a in alias)):
-            return f"los alias de la entrada {indice} del catálogo no son una lista de textos"
+            return f"los alias de la entrada {indice} del glosario no son una lista de textos"
         identificador = str(entidad["entity_id"])
         if identificador in vistos:
-            return f"hay dos entradas del catálogo con el mismo identificador ({identificador})"
+            return (f"la entrada {indice} del glosario repite el identificador interno "
+                    "de otra entrada")
         vistos.add(identificador)
     return None
 
@@ -478,7 +515,8 @@ def leer_catalogo(juego: Juego) -> Documento:
     if error is None and isinstance(datos, dict):
         declarado = datos.get("workspace")
         if declarado is not None and declarado != juego.workspace:
-            error = f"el catálogo declara otro juego («{declarado}»)"
+            error = ("el glosario dice pertenecer a otro juego (su identificador no "
+                     "coincide con el del perfil)")
     return Documento(True, datos, huella, error)
 
 
@@ -511,6 +549,11 @@ def _superficies(entidad: dict[str, Any]) -> list[str]:
     ]
 
 
+def superficies(entidad: dict[str, Any]) -> set[str]:
+    """Nombre y alias de una entrada, en forma de comparación."""
+    return {clave(s) for s in _superficies(entidad)}
+
+
 def _buscar(lista: list[dict[str, Any]], entity_id: str) -> dict[str, Any]:
     for entidad in lista:
         if str(entidad.get("entity_id")) == entity_id:
@@ -518,19 +561,19 @@ def _buscar(lista: list[dict[str, Any]], entity_id: str) -> dict[str, Any]:
     raise JuegoNoEncontrado("Esa entrada ya no está en el glosario; vuelve a cargar la página.")
 
 
-def _sin_colisiones(lista: list[dict[str, Any]], superficies: list[str], excepto: Optional[str]) -> None:
+def _sin_colisiones(lista: list[dict[str, Any]], formas: list[str], excepto: Optional[str]) -> None:
     ocupadas: dict[str, dict[str, Any]] = {}
     for entidad in lista:
         if excepto is not None and str(entidad.get("entity_id")) == excepto:
             continue
         for superficie in _superficies(entidad):
             ocupadas.setdefault(clave(superficie), entidad)
-    for superficie in superficies:
-        otra = ocupadas.get(clave(superficie))
+    for forma in formas:
+        otra = ocupadas.get(clave(forma))
         if otra is not None:
             raise DatosNoValidos(
-                f"«{superficie}» ya es el nombre o un alias de «{otra.get('name')}» "
-                f"({NOMBRE_TIPO.get(otra.get('type'), otra.get('type'))}). Un mismo "
+                f"«{forma}» ya es el nombre o un alias de «{otra.get('name')}» "
+                f"({NOMBRE_TIPO.get(otra.get('type'), 'otro tipo')}). Un mismo "
                 "nombre no puede señalar dos entradas del glosario."
             )
 
@@ -539,7 +582,7 @@ def _tipo(valor: str, permitidos: list[str]) -> str:
     if valor not in permitidos:
         raise DatosNoValidos(
             "Elige un tipo de la lista: "
-            + ", ".join(NOMBRE_TIPO[t] for t in permitidos) + "."
+            + ", ".join(NOMBRE_TIPO.get(t, t) for t in permitidos) + "."
         )
     return valor
 
@@ -561,7 +604,7 @@ def con_entidad_nueva(
     lista = entidades(nuevo)
     nombre_ok = _texto(nombre, campo="El nombre", maximo=LONGITUD_MAXIMA_NOMBRE)
     tipo_ok = _tipo(tipo, permitidos)
-    alias_ok = _lista(alias, campo="Cada alias", maximo=LONGITUD_MAXIMA_NOMBRE, excluir=(nombre_ok,))
+    alias_ok = _lista(alias, campo="Cada alias", maximo=LONGITUD_MAXIMA_NOMBRE, nombre=nombre_ok)
     _sin_colisiones(lista, [nombre_ok, *alias_ok], None)
     identificador = _identificador_nuevo(nombre_ok, lista)
     lista.append({"entity_id": identificador, "type": tipo_ok, "name": nombre_ok, "aliases": alias_ok})
@@ -572,13 +615,20 @@ def con_entidad_editada(
     datos: Any, entity_id: str, nombre: object, tipo: str, alias: object, permitidos: list[str],
 ) -> Any:
     """Cambia nombre, tipo y alias de UNA entrada; el resto de sus claves (por
-    ejemplo `provisional`) y el resto del catálogo se conservan tal cual."""
+    ejemplo `provisional`) y el resto del catálogo se conservan tal cual.
+
+    EL TIPO ACTUAL SE CONSERVA aunque el perfil no lo ofrezca: se acepta como
+    opción válida para ESA entrada, y un ``tipo`` vacío lo deja como está. Antes
+    un tipo fuera del desplegable se cambiaba en silencio por el primero de la
+    lista al guardar cualquier otra cosa."""
     nuevo = copy.deepcopy(datos)
     lista = entidades(nuevo)
     entidad = _buscar(lista, entity_id)
+    actual = entidad.get("type")
     nombre_ok = _texto(nombre, campo="El nombre", maximo=LONGITUD_MAXIMA_NOMBRE)
-    tipo_ok = _tipo(tipo, permitidos)
-    alias_ok = _lista(alias, campo="Cada alias", maximo=LONGITUD_MAXIMA_NOMBRE, excluir=(nombre_ok,))
+    tipo_ok = actual if not str(tipo or "").strip() else _tipo(
+        tipo, permitidos + ([actual] if actual and actual not in permitidos else []))
+    alias_ok = _lista(alias, campo="Cada alias", maximo=LONGITUD_MAXIMA_NOMBRE, nombre=nombre_ok)
     _sin_colisiones(lista, [nombre_ok, *alias_ok], entity_id)
     entidad["name"] = nombre_ok
     entidad["type"] = tipo_ok
@@ -601,7 +651,7 @@ def con_alias(datos: Any, entity_id: str, alias: object) -> tuple[Any, bool]:
     lista = entidades(nuevo)
     entidad = _buscar(lista, entity_id)
     alias_ok = _texto(alias, campo="El alias", maximo=LONGITUD_MAXIMA_NOMBRE)
-    if clave(alias_ok) in {clave(s) for s in _superficies(entidad)}:
+    if clave(alias_ok) in superficies(entidad):
         return nuevo, False
     _sin_colisiones(lista, [alias_ok], entity_id)
     actuales = entidad.get("aliases")
@@ -621,7 +671,7 @@ def entidad_sugerida(lista: list[dict[str, Any]], candidato: dict[str, Any]) -> 
     buscado = clave(candidato.get("canonical_value") or "")
     if buscado:
         for entidad in lista:
-            if buscado in {clave(s) for s in _superficies(entidad)}:
+            if buscado in superficies(entidad):
                 return str(entidad.get("entity_id"))
     return None
 
@@ -674,47 +724,132 @@ def guardar_catalogo(juego: Juego, datos: Any, huella: "vault_writer.Huella"):
     )
 
 
-def dar_de_alta(carpeta: str, nombre: object, identificador: object, declarados: list[str]) -> tuple[Juego, list]:
+#: Cerrojo GLOBAL del alta dentro del proceso. Se completa con un ``flock``
+#: sobre el directorio raíz de la bóveda (descriptor de SÓLO lectura: no es una
+#: escritura) para serializar también entre procesos del mismo servidor; si el
+#: sistema de ficheros no admite ``flock`` (algunos montajes FUSE), queda el
+#: cerrojo del proceso, y se declara aquí.
+_CERROJO_ALTA = threading.Lock()
+
+
+@contextmanager
+def _cerrojo_de_alta(raiz: Path) -> Iterator[None]:
+    with _CERROJO_ALTA:
+        fd = None
+        try:
+            fd = os.open(str(raiz), os.O_RDONLY)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            if fd is not None:
+                os.close(fd)
+            fd = None
+        try:
+            yield
+        finally:
+            if fd is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(fd)
+
+
+def carpetas_con_perfil(raiz: Path, excepto: str) -> list[str]:
+    """Toda carpeta de la raíz (sea cual sea su nombre) con un
+    ``perfil-operador.json`` presente —válido, roto, enlace o a medio
+    sincronizar—, salvo ``excepto``. Es el conjunto que ve la autoridad de
+    workspace (`autoridad_workspace._candidatos_de_perfil`), y algo más."""
+    salida = []
+    try:
+        entradas = sorted(os.listdir(raiz))
+    except OSError as exc:
+        raise BovedaNoDisponible(
+            "La bóveda de juegos no se puede leer ahora mismo. No se ha creado nada."
+        ) from exc
+    for nombre in entradas:
+        if nombre == excepto:
+            continue
+        carpeta = raiz / nombre
+        if carpeta.is_dir() and os.path.lexists(carpeta / sources_catalog.NOMBRE_PERFIL):
+            salida.append(nombre)
+    return salida
+
+
+def carpetas_con_perfil_en_la_boveda() -> list[str]:
+    """`carpetas_con_perfil` sobre la bóveda configurada, sin excepciones."""
+    raiz, _montaje = _raiz_verificada()
+    return carpetas_con_perfil(raiz, "")
+
+
+@dataclass(frozen=True)
+class Alta:
+    juego: Juego
+    resultados: list
+    aviso: Optional[str]
+
+
+def dar_de_alta(carpeta: str, nombre: object, identificador: object, *,
+                declarado_por_despliegue: str, confirmar_nuevo: bool) -> Alta:
     """Crea el perfil (y el catálogo vacío si no hay) en una carpeta que YA existe.
 
-    ``declarados`` son los juegos que la autoridad de workspace ve declarados
-    ahora mismo (`autoridad_workspace.declaraciones_de_perfil()`): lo pasa quien
-    llama para que esta función no abra una segunda lectura de esa autoridad.
+    Todo el recorrido —comprobaciones y escritura— va dentro del cerrojo
+    global: dos altas simultáneas no pueden pasar las dos la comprobación de
+    «no hay otro juego». Si el perfil se escribe pero el catálogo vacío no, el
+    alta SE HA HECHO (el catálogo se creará con la primera entrada) y se dice
+    en ``aviso``, para que la auditoría y la pantalla cuenten lo que pasó.
     """
-    juego = juego_por_carpeta(carpeta)
-    if juego.estado != SIN_ALTA:
-        raise JuegoYaDadoDeAlta(
-            f"La carpeta «{juego.carpeta}» ya tiene perfil de juego: no se sobrescribe. "
-            "Edítalo desde su glosario."
-        )
-    ident = str(identificador or "").strip()
-    if not PATRON_IDENTIFICADOR.match(ident):
-        raise DatosNoValidos(
-            "El identificador del juego sólo admite letras sin tilde, números, "
-            "punto, guion y guion bajo; empieza por letra o número y tiene como "
-            "mucho 128 caracteres."
-        )
-    nombre_ok = nombre_del_juego(nombre, ident, obligatorio=True)
-    if ident in declarados:
-        raise UnSoloJuego(
-            f"Otra carpeta de la bóveda ya declara el juego «{ident}». Dos carpetas "
-            "no pueden ser el mismo juego: no se ha creado nada."
-        )
-    otros = [d for d in declarados if d != ident]
-    if otros:
-        raise UnSoloJuego(
-            "Esta instalación trabaja hoy con un solo juego dado de alta "
-            f"(«{otros[0]}»). Dar de alta otro dejaría sin acceso a todo el "
-            "producto, porque los permisos de lectura y de revisión todavía no "
-            "distinguen varios juegos. No se ha creado nada."
-        )
-    resultados = [guardar_perfil(
-        Juego(juego.carpeta, juego.ruta, SIN_ALTA, ident, nombre_ok, None),
-        perfil_nuevo(ident, nombre_ok),
-        vault_writer.huella_ausente(),
-    )]
-    registrado = juego_registrado(carpeta)
-    catalogo = leer_catalogo(registrado)
-    if not catalogo.existe:
-        resultados.append(guardar_catalogo(registrado, catalogo_nuevo(ident), catalogo.huella))
-    return registrado, resultados
+    raiz, _montaje = _raiz_verificada()
+    with _cerrojo_de_alta(raiz):
+        juego = juego_por_carpeta(carpeta)
+        if juego.estado != SIN_ALTA:
+            raise JuegoYaDadoDeAlta(
+                f"La carpeta «{juego.carpeta}» ya tiene perfil de juego: no se sobrescribe."
+            )
+        otras = carpetas_con_perfil(raiz, juego.carpeta)
+        if otras:
+            raise UnSoloJuego(
+                "Esta instalación trabaja hoy con un solo juego, y la carpeta "
+                f"«{otras[0]}» de la bóveda ya tiene un perfil de juego (válido o "
+                "no). Dar de alta otro dejaría sin acceso a todo el producto, porque "
+                "los permisos de lectura y de revisión todavía no distinguen varios "
+                "juegos. No se ha creado nada."
+            )
+        ident = str(identificador or "").strip()
+        if declarado_por_despliegue:
+            if ident != declarado_por_despliegue:
+                raise DatosNoValidos(
+                    "El identificador del juego tiene que ser el que ya usa esta "
+                    "instalación; con otro cambiaría el ámbito de todo el producto "
+                    "y los permisos concedidos dejarían de valer. No se ha creado nada."
+                )
+        else:
+            if not PATRON_IDENTIFICADOR.match(ident):
+                raise DatosNoValidos(
+                    "El identificador del juego sólo admite letras sin tilde, números, "
+                    "punto, guion y guion bajo; empieza por letra o número y tiene como "
+                    "mucho 128 caracteres."
+                )
+            if not confirmar_nuevo:
+                raise DatosNoValidos(
+                    "Esta instalación todavía no tiene identificador de juego: el que "
+                    "escribas pasará a ser el de todo el producto. Marca la casilla "
+                    "de confirmación para continuar. No se ha creado nada."
+                )
+        nombre_ok = nombre_del_juego(nombre, ident, obligatorio=True)
+        resultados = [guardar_perfil(
+            Juego(juego.carpeta, juego.ruta, SIN_ALTA, ident, nombre_ok, None),
+            perfil_nuevo(ident, nombre_ok),
+            vault_writer.huella_ausente(),
+        )]
+        registrado = juego_registrado(carpeta)
+        catalogo = leer_catalogo(registrado)
+        aviso = None
+        if not catalogo.existe:
+            try:
+                resultados.append(guardar_catalogo(registrado, catalogo_nuevo(ident),
+                                                   catalogo.huella))
+            except (vault_writer.EntradaInvalidaError, vault_writer.ConflictoEscrituraError,
+                    vault_writer.DestinoNoSeguroError, vault_writer.RutaNoSeguraError,
+                    OSError):
+                aviso = ("el juego se ha dado de alta, pero no se ha podido crear su "
+                         "glosario vacío; se creará al añadir la primera entrada")
+        return Alta(registrado, resultados, aviso)

@@ -18,11 +18,12 @@
       <p>{{ boveda_no_disponible | e }}</p>
     </section>
   {% else %}
-    {% if dados_de_alta %}
+    {% if alta_cerrada %}
       <p data-state="un-solo-juego" style="color:#555;">
-        Esta instalación trabaja hoy con un solo juego dado de alta. Los
-        permisos de lectura y de revisión todavía no distinguen varios juegos,
-        así que dar de alta otro dejaría sin acceso a todo el producto.
+        Esta instalación trabaja hoy con un solo juego, y ya hay una carpeta con
+        perfil de juego. Los permisos de lectura y de revisión todavía no
+        distinguen varios juegos, así que dar de alta otro dejaría sin acceso a
+        todo el producto.
       </p>
     {% endif %}
 
@@ -46,7 +47,8 @@
             {% endif %}
           </td>
         </tr>
-        {% if j.estado == SIN_ALTA and not dados_de_alta %}
+        {% if j.estado == SIN_ALTA and not alta_cerrada %}
+        {% set ident, fijo = identificadores[j.carpeta] %}
         <tr>
           <td colspan="4">
             <form method="post" action="/admin/juegos/nuevo" style="margin:.5rem 0 1rem 1rem;">
@@ -56,10 +58,23 @@
                 <input type="text" name="nombre" required maxlength="200"
                        placeholder="Por ejemplo: La leyenda de los cinco anillos">
               </label>
-              <label>Identificador del juego (corto, sin espacios; no se puede cambiar después)
-                <input type="text" name="identificador" required maxlength="128"
-                       value="{{ sugerencias.get(j.carpeta, '') | e }}">
-              </label>
+              {% if fijo %}
+                <input type="hidden" name="identificador" value="{{ ident | e }}">
+                <p>Identificador del juego: <code>{{ ident | e }}</code>. Es el que ya
+                   usa esta instalación y no se puede cambiar desde aquí: con otro, los
+                   permisos concedidos dejarían de valer.</p>
+              {% else %}
+                <label>Identificador del juego (corto, sin espacios; no se puede cambiar después)
+                  <input type="text" name="identificador" required maxlength="128"
+                         value="{{ ident | e }}">
+                </label>
+                <p role="note">Esta instalación todavía no tiene identificador de juego:
+                   el que escribas pasará a ser el de todo el producto.</p>
+                <label>
+                  <input type="checkbox" name="confirmar_identificador" value="si" required>
+                  Entiendo que este identificador será el de toda la instalación
+                </label>
+              {% endif %}
               <button type="submit">Dar de alta «{{ j.carpeta | e }}»</button>
             </form>
           </td>

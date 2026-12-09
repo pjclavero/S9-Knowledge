@@ -513,11 +513,16 @@ La bóveda (`S9K_VAULT_ROOT`) y su `perfil-operador.json` son **contenido del op
   Una bóveda que solo se lee necesita lectura y travesía (`r-x` en directorios, `r--` en ficheros).
 - **Juegos y glosario desde la web (P3).** `/admin/juegos` da de alta un juego sobre una carpeta
   que YA existe (no crea carpetas) y edita su perfil y su `catalogo-workspace.json`. Escribe con la
-  misma autoridad (`vault_writer`): huella sha256 contra el formulario, temporal + `rename` en la
-  misma carpeta, copia de la versión sustituida en `.<nombre>.s9k-anterior` (una sola, la última;
-  el catálogo de fuentes la ignora) y auditoría `GAME_REGISTERED`, `GAME_PROFILE_UPDATED`,
-  `GLOSSARY_UPDATED` y `GLOSSARY_CANDIDATE_PROMOTED/DISCARDED`. Necesita el mismo permiso de
-  escritura sobre la carpeta del juego; sin él responde **409** sin tocar nada.
+  misma autoridad (`vault_writer`) y huella sha256 contra el formulario. Un fichero del operador
+  (otro dueño, escribible por el grupo) se escribe EN EL SITIO con respaldo previo; uno del servicio
+  o nuevo, con temporal + `rename`. Un fichero NUEVO nace **0664** si la carpeta es del modelo
+  «grupo del servicio» (setgid o escritura de grupo) y **0644** si no, sea cual sea la `UMask`.
+  Antes de escribir se guardan `.<nombre>.s9k-original` (lo que había antes de la primera escritura
+  web; no se vuelve a tocar) y `.<nombre>.s9k-anterior` (la última versión sustituida); el catálogo
+  de fuentes ignora las dos. Auditoría: `GAME_REGISTERED`, `GAME_PROFILE_UPDATED`,
+  `GLOSSARY_UPDATED` y `GLOSSARY_CANDIDATE_PROMOTED/DISCARDED`. Sin permiso de escritura sobre la
+  carpeta del juego responde **409** sin tocar nada. Solo se admite un juego dado de alta y con el
+  identificador del despliegue (`S9K_DEFAULT_WORKSPACE`).
 - **Qué ocurre si no:** la edición responde **409** «perfil-operador.json no es escribible por el
   usuario s9knowledge: …» sin cambios parciales (mismo contenido, inodo, dueño y modo); el
   componente de salud `vault` dice **VAULT READ_ONLY** (existe y se lee, no se puede escribir) o

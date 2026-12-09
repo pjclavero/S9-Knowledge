@@ -179,6 +179,9 @@ SUFIJO_RESPALDO_ESCRITOR = ".s9k-respaldo"
 #: la ultima). Es del escritor (`vault_writer.escribir_documento_de_juego`), no
 #: material del operador: mismo trato que un efimero, ni fuente ni rechazo.
 SUFIJO_COPIA_ANTERIOR_ESCRITOR = ".s9k-anterior"
+#: Y la copia de lo que habia ANTES de la primera escritura web
+#: (``.<nombre>.s9k-original``): el original del operador. Mismo trato.
+SUFIJO_COPIA_ORIGINAL_ESCRITOR = ".s9k-original"
 
 #: Motivo con el que se DECLARA un fichero auxiliar (perfil, catalogo, README)
 #: encontrado durante el recorrido de una boveda. Existe para que no haya
@@ -463,7 +466,8 @@ def listar_fuentes_boveda(
         dirnames.sort()
         for nombre in sorted(filenames):
             if (nombre.startswith(PREFIJO_EFIMERO_ESCRITOR) or nombre.endswith(SUFIJO_RESPALDO_ESCRITOR)
-                    or nombre.endswith(SUFIJO_COPIA_ANTERIOR_ESCRITOR)):
+                    or nombre.endswith((SUFIJO_COPIA_ANTERIOR_ESCRITOR,
+                                        SUFIJO_COPIA_ORIGINAL_ESCRITOR))):
                 # Residuo del escritor (canario de sonda o temporal de
                 # escritura atómica): ni fuente ni rechazo, se ignora.
                 continue

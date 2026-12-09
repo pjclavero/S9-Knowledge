@@ -11,6 +11,12 @@
     solo reconoce los personajes, lugares, facciones y demás entradas que
     estén en el glosario, por su nombre o por cualquiera de sus alias.
   </p>
+  <p style="color:#555;">
+    Si una entrada ya existe en el grafo de conocimiento, se conservan su tipo
+    y su nombre tal como están allí; los alias que añadas aquí —y un nombre
+    distinto, si lo cambias— se suman como formas por las que reconocerla.
+    Quitar aquí un alias que el grafo ya tiene no lo borra del grafo.
+  </p>
   <p><a href="{{ url_candidatos | e }}">Ver los nombres y alias propuestos en la revisión</a></p>
 
   <section style="border:1px solid #ccc;border-radius:6px;padding:1rem;margin-bottom:1.5rem;">
@@ -61,6 +67,12 @@
             </label>
             <label>Tipo
               <select name="tipo">
+                {# El tipo ACTUAL siempre está en la lista y preseleccionado, aunque
+                   el perfil no lo ofrezca: guardar otra cosa no lo cambia sin que
+                   lo elijas. #}
+                {% if e.tipo not in tipos_valores %}
+                  <option value="{{ e.tipo | e }}" selected>{{ e.tipo_nombre | e }} (tipo actual)</option>
+                {% endif %}
                 {% for valor, etiqueta in tipos %}
                   <option value="{{ valor }}" {% if valor == e.tipo %}selected{% endif %}>{{ etiqueta }}</option>
                 {% endfor %}

@@ -17,9 +17,10 @@ El juego se identifica por su CARPETA, que sólo se acepta si coincide con una
 de las que enumera la bóveda (`glosario_juego.juego_por_carpeta`). El juego al
 que va un candidato NO lo elige el navegador: sale del workspace del propio
 candidato (`glosario_juego.juego_de_workspace`), y si el formulario dice otro,
-se rechaza. Todo lo que se escribe pasa por `vault_writer` (huella, temporal +
-rename, copia de la versión anterior) y queda en la auditoría con quién, qué y
-los sha256 de antes y después.
+se rechaza. Todo lo que se escribe pasa por `vault_writer` (huella; en el sitio
+con respaldo si el fichero es del operador, temporal + rename si es del
+servicio o nuevo; copias del original y de la versión anterior) y queda en la
+auditoría con quién, qué y los sha256 de antes y después.
 """
 from __future__ import annotations
 
@@ -120,9 +121,18 @@ def _auditar(admin: User, evento: str, metadata: dict[str, Any]) -> None:
 def _resumen_escritura(resultados) -> list[dict[str, Any]]:
     return [
         {"documento": r.documento, "sha_antes": r.sha_antes, "sha_despues": r.sha_despues,
-         "copia_anterior": r.copia_anterior, "sin_cambios": r.sin_cambios}
+         "copia_anterior": r.copia_anterior, "copia_original": r.copia_original,
+         "sin_cambios": r.sin_cambios}
         for r in resultados
     ]
+
+
+_MENSAJE_RESPALDO_PENDIENTE = (
+    "Una escritura anterior de este documento se interrumpió y dejó un respaldo "
+    "que no se puede resolver solo (el documento ha cambiado desde entonces). No "
+    "se ha tocado nada: quien administre la bóveda tiene que revisar el documento "
+    "y su respaldo antes de volver a editarlo desde aquí."
+)
 
 
 def _escribir(volver: str, escritura: Callable[[], Any]):
@@ -133,6 +143,10 @@ def _escribir(volver: str, escritura: Callable[[], Any]):
         raise _Fallo(exc.estado_http, exc.mensaje, volver)
     except vault_writer.EntradaInvalidaError as exc:
         raise _Fallo(400, str(exc), volver)
+    except vault_writer.RespaldoPendienteError:
+        # Antes de `ConflictoEscrituraError`, que es su clase madre: no es que
+        # otra persona haya editado, es una escritura interrumpida.
+        raise _Fallo(409, _MENSAJE_RESPALDO_PENDIENTE, volver)
     except vault_writer.ConflictoEscrituraError:
         raise _Fallo(409, _MENSAJE_CONFLICTO, volver)
     except vault_writer.RutaNoSeguraError:
@@ -161,14 +175,19 @@ def admin_juegos(request: Request, admin: User = Depends(require_admin)):
         return admin
     juegos: list[gj.Juego] = []
     boveda_no_disponible: Optional[str] = None
+    con_perfil: list[str] = []
     try:
         juegos = gj.listar_juegos()
+        con_perfil = gj.carpetas_con_perfil_en_la_boveda()
     except gj.BovedaNoDisponible as exc:
         boveda_no_disponible = exc.mensaje
-    dados = [j for j in juegos if j.estado == gj.DADO_DE_ALTA]
-    del_entorno = autoridad_workspace.declaracion_de_entorno()
-    sugerencias = {
-        j.carpeta: gj.identificador_sugerido(j.carpeta, del_entorno, bool(dados))
+    # Alguna carpeta (de juego o no, con perfil válido o roto) ya tiene perfil:
+    # el alta de otra está cerrada, y la pantalla no ofrece formulario. Es la
+    # MISMA comprobación que hace `dar_de_alta` dentro de su cerrojo.
+    alta_cerrada = bool(con_perfil)
+    del_despliegue = autoridad_workspace.declaracion_de_entorno()
+    identificadores = {
+        j.carpeta: gj.identificador_para_alta(j.carpeta, del_despliegue)
         for j in juegos if j.estado == gj.SIN_ALTA
     }
     return templates.TemplateResponse(
@@ -176,9 +195,9 @@ def admin_juegos(request: Request, admin: User = Depends(require_admin)):
         {
             "auth_user": admin,
             "juegos": juegos,
-            "dados_de_alta": dados,
+            "alta_cerrada": alta_cerrada,
             "boveda_no_disponible": boveda_no_disponible,
-            "sugerencias": sugerencias,
+            "identificadores": identificadores,
             "csrf_token": _csrf(request),
             "SIN_ALTA": gj.SIN_ALTA,
             "DADO_DE_ALTA": gj.DADO_DE_ALTA,
@@ -192,6 +211,7 @@ def admin_juegos_alta(
     carpeta: str = Form(...),
     nombre: str = Form(""),
     identificador: str = Form(""),
+    confirmar_identificador: str = Form(""),
     csrf_token: str = Form(...),
     admin: User = Depends(require_admin),
 ):
@@ -200,19 +220,21 @@ def admin_juegos_alta(
 
     def _alta():
         _exigir_csrf(request, csrf_token, _VOLVER_JUEGOS)
-        try:
-            declarados = autoridad_workspace.declaraciones_de_perfil()
-        except autoridad_workspace.CatalogoNoAlcanzable:
-            raise _Fallo(503, "No se puede consultar la bóveda ahora mismo. No se ha creado nada.")
-        juego, resultados = _escribir(
-            _VOLVER_JUEGOS,
-            lambda: gj.dar_de_alta(carpeta.strip(), nombre, identificador, declarados),
-        )
+        alta = _escribir(_VOLVER_JUEGOS, lambda: gj.dar_de_alta(
+            carpeta.strip(), nombre, identificador,
+            declarado_por_despliegue=autoridad_workspace.declaracion_de_entorno(),
+            confirmar_nuevo=confirmar_identificador == "si",
+        ))
+        # Se audita SIEMPRE que algo se escribió, también si el alta quedó a
+        # medias (perfil sí, glosario vacío no): `resultado` lo dice.
         _auditar(admin, audit.GAME_REGISTERED, {
-            "carpeta": juego.carpeta, "workspace": juego.workspace, "nombre": juego.nombre,
-            "documentos": _resumen_escritura(resultados),
+            "carpeta": alta.juego.carpeta, "workspace": alta.juego.workspace,
+            "nombre": alta.juego.nombre,
+            "resultado": "parcial" if alta.aviso else "completo",
+            "aviso": alta.aviso,
+            "documentos": _resumen_escritura(alta.resultados),
         })
-        return RedirectResponse(url=_url_glosario(juego.carpeta), status_code=303)
+        return RedirectResponse(url=_url_glosario(alta.juego.carpeta), status_code=303)
 
     return _con_fallos(request, admin, _alta)
 
@@ -262,6 +284,7 @@ def admin_juego_glosario(
                     t for t in (datos_perfil.get("titles") or []) if isinstance(t, str)),
                 "entradas": _vista_entidades(catalogo.datos) if catalogo.error is None else [],
                 "tipos": [(t, gj.NOMBRE_TIPO[t]) for t in gj.tipos_permitidos(perfil)],
+                "tipos_valores": gj.tipos_permitidos(perfil),
                 "url_candidatos": _url_candidatos(registrado.workspace or ""),
                 "csrf_token": _csrf(request),
             },
@@ -404,21 +427,34 @@ def _candidato_visible(workspace: str, candidato: str, scope: VisibilityScope,
 
 
 def _resolver_candidato(servicio, workspace: str, item: dict, *, estado: str,
-                        hash_esperado: str, admin: User, detalle: dict, volver: str):
+                        hash_esperado: str, admin: User, detalle: dict, volver: str,
+                        glosario_ya_escrito: bool = False):
+    """Marca el candidato. Si falla y el glosario YA se había escrito, el mensaje
+    lo dice tal cual: «no se ha cambiado nada» sería falso."""
     try:
         return servicio.store.resolve_glossary_candidate(
             workspace, item["candidate_id"], status=estado, expected_hash=hash_esperado,
             actor=admin.username, now=_ahora(), detail=detalle,
         )
     except v3_review_store.GlossaryCandidateAlreadyResolved:
-        raise _Fallo(409, "Otra persona ya decidió sobre este candidato.", volver)
+        motivo, codigo = "otra persona ya había decidido sobre este candidato", 409
     except v3_review_store.GlossaryCandidateChanged:
-        raise _Fallo(409, "El candidato ha cambiado desde que lo abriste (una nueva "
-                          "corrección lo ha ampliado). Vuelve a cargar la página.", volver)
+        motivo, codigo = ("el candidato cambió mientras tanto (una nueva corrección "
+                          "lo ha ampliado)"), 409
     except v3_review_store.GlossaryCandidateNotFound:
-        raise _Fallo(404, "Ese candidato no existe en este juego.", volver)
+        motivo, codigo = "el candidato ya no existe", 404
     except ProposalStoreUnavailable as exc:
-        raise _Fallo(503, _revision_no_disponible(exc), volver)
+        if not glosario_ya_escrito:
+            raise _Fallo(503, _revision_no_disponible(exc), volver)
+        vista = store_unavailable_view(exc)
+        motivo, codigo = f"la revisión no está disponible (código {vista['code']})", 503
+    if glosario_ya_escrito:
+        raise _Fallo(codigo, (
+            "El glosario SÍ se ha actualizado con la propuesta (queda registrado en "
+            "la auditoría), pero no se ha podido marcar el candidato como "
+            f"incorporado: {motivo}. Revisa el candidato en la lista y descártalo o "
+            "déjalo como está; el glosario no se ha deshecho."), volver)
+    raise _Fallo(codigo, motivo[:1].upper() + motivo[1:] + ". No se ha cambiado nada.", volver)
 
 
 def _revision_no_disponible(exc: ProposalStoreUnavailable) -> str:
@@ -554,12 +590,28 @@ def admin_juego_candidato_incorporar(
         elif accion == "nueva":
             nuevo, entity_id = _escribir(volver, lambda: gj.con_entidad_nueva(
                 catalogo.datos, workspace, nombre, tipo, alias, gj.tipos_permitidos(perfil)))
+            # La entrada nueva tiene que CONTENER lo propuesto (como nombre o
+            # alias): si no, marcar el candidato como incorporado sería mentir.
+            creada = next(e for e in gj.entidades(nuevo) if e.get("entity_id") == entity_id)
+            if gj.clave(item.get("candidate_value") or "") not in gj.superficies(creada):
+                raise _Fallo(400, f"La entrada nueva tiene que incluir «{item.get('candidate_value')}» "
+                                  "como nombre o como alias: es lo que se propuso. No se ha "
+                                  "cambiado nada.", volver)
         else:
             raise _Fallo(400, "Elige si se añade como alias o como entrada nueva.", volver)
+        # ORDEN: el candidato ya se validó (pendiente y con la huella que se vio);
+        # se escribe el glosario; la escritura se AUDITA en el acto, pase lo que
+        # pase después; y sólo entonces se marca el candidato.
         resultado = _escribir(volver, lambda: gj.guardar_catalogo(destino, nuevo, huella_cliente))
+        _auditar(admin, audit.GLOSSARY_UPDATED, {
+            "carpeta": destino.carpeta, "workspace": workspace,
+            "cambio": {"accion": "incorporar_candidato", "modo": accion,
+                       "entity_id": entity_id, "candidate_id": item["candidate_id"]},
+            "documentos": _resumen_escritura([resultado]),
+        })
         resuelto = _resolver_candidato(
             servicio, workspace, item, estado="PROMOTED", hash_esperado=candidato_hash,
-            admin=admin, volver=volver,
+            admin=admin, volver=volver, glosario_ya_escrito=True,
             detalle={"action": accion, "entity_id": entity_id, "game_folder": destino.carpeta},
         )
         _auditar(admin, audit.GLOSSARY_CANDIDATE_PROMOTED, {

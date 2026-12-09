@@ -169,12 +169,12 @@ def _catalogo(e, carpeta="l5r") -> Path:
     return _ruta(e, carpeta, "catalogo-workspace.json")
 
 
-def _alta(c, carpeta="l5r", nombre=NOMBRE_L5R, identificador=WS):
+def _alta(c, carpeta="l5r", nombre=NOMBRE_L5R, identificador=WS, confirmar=""):
     pagina = c.get("/admin/juegos")
     assert pagina.status_code == 200, pagina.text[:300]
     return c.post("/admin/juegos/nuevo", data={
         "carpeta": carpeta, "nombre": nombre, "identificador": identificador,
-        "csrf_token": _csrf_de(pagina.text),
+        "confirmar_identificador": confirmar, "csrf_token": _csrf_de(pagina.text),
     })
 
 
@@ -398,8 +398,17 @@ def test_editar_el_perfil_nombre_y_titulos(entorno):
     c = _cliente(e, "jefa")
     assert _alta(c).status_code == 303
     pagina = _glosario(c)
+    antes = _perfil(e).read_bytes()
+    # Una lista con un título repetido NO se recorta en silencio: se rechaza.
     r = c.post("/admin/juegos/glosario/perfil", data={
         "juego": "l5r", "nombre": "Rokugan", "titulos": "daimyo\nmagistrado\ndaimyo",
+        "huella": _valor(pagina, "/admin/juegos/glosario/perfil", "huella"),
+        "csrf_token": _csrf_de(pagina),
+    })
+    assert r.status_code == 400 and "repetido" in r.text
+    assert _perfil(e).read_bytes() == antes
+    r = c.post("/admin/juegos/glosario/perfil", data={
+        "juego": "l5r", "nombre": "Rokugan", "titulos": "daimyo\nmagistrado",
         "huella": _valor(pagina, "/admin/juegos/glosario/perfil", "huella"),
         "csrf_token": _csrf_de(pagina),
     })
@@ -765,6 +774,9 @@ def test_un_perfil_invalido_se_rechaza_con_mensaje_claro_y_no_se_toca(entorno):
     assert "Perfil con errores" in pagina
     r = c.get("/admin/juegos/glosario?juego=l5r")
     assert r.status_code == 422 and "no es válido" in r.text
+    # En lenguaje de producto: ni el texto crudo del contrato ni sus claves.
+    for crudo in ("game-profile", "campo_que_no_existe", "V3ContractError", "campos desconocidos"):
+        assert crudo not in r.text and crudo not in pagina, crudo
     r = c.post("/admin/juegos/glosario/perfil", data={
         "juego": "l5r", "nombre": "Rokugan", "titulos": "", "huella": "x:0:0:0",
         "csrf_token": _csrf_de(pagina),
@@ -823,3 +835,367 @@ def test_la_plantilla_del_perfil_no_diverge_de_la_del_operador_y_es_valida():
     for vacia in ("aliases", "titles", "factions", "calendars", "identity_rules",
                   "ambiguous_terms", "evaluation_examples"):
         assert nuevo[vacia] == [], vacia
+
+
+# ===========================================================================
+# Segunda ronda (revisión de #304): P2 y P3
+# ===========================================================================
+
+def _perfil_en_disco(e, carpeta, datos):
+    _perfil(e, carpeta).write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+
+
+def test_dos_altas_simultaneas_no_pasan_las_dos(entorno, monkeypatch):
+    """P2.1(a): sin cerrojo global, las dos altas pasaban la comprobación de
+    «no hay otro juego» antes de que ninguna escribiera, y el producto quedaba
+    con dos perfiles (WORKSPACE_AUTHORITY_MULTIPLE_PROFILES)."""
+    import threading
+    import time
+
+    from app import glosario_juego as gj
+
+    original = gj.guardar_perfil
+
+    def _lento(*a, **k):
+        time.sleep(0.5)
+        return original(*a, **k)
+
+    monkeypatch.setattr(gj, "guardar_perfil", _lento)
+    resultados = {}
+
+    def _alta_directa(carpeta):
+        try:
+            gj.dar_de_alta(carpeta, "Juego " + carpeta, WS,
+                           declarado_por_despliegue=WS, confirmar_nuevo=False)
+            resultados[carpeta] = "alta"
+        except gj.UnSoloJuego:
+            resultados[carpeta] = "rechazada"
+
+    hilos = [threading.Thread(target=_alta_directa, args=(c,)) for c in ("l5r", "trudvang")]
+    for h in hilos:
+        h.start()
+    for h in hilos:
+        h.join(30)
+    assert sorted(resultados.values()) == ["alta", "rechazada"], resultados
+    perfiles = [c for c in ("l5r", "trudvang") if _perfil(e, c).exists()]
+    assert len(perfiles) == 1, perfiles
+
+
+def test_un_perfil_roto_en_otra_carpeta_tambien_cierra_el_alta(entorno):
+    """P2.1(b): un perfil inválido o a medio sincronizar en otra carpeta cuenta."""
+    e = entorno
+    _perfil(e, "trudvang").write_bytes(b'{"workspace": "trudv')
+    c = _cliente(e, "jefa")
+    pagina = c.get("/admin/juegos").text
+    assert 'action="/admin/juegos/nuevo"' not in pagina, "se ofrece un alta que se rechazaría"
+    r = _alta(c)
+    assert r.status_code == 409 and "un solo juego" in r.text
+    assert "trudvang" in r.text
+    assert not _perfil(e).exists() and not _catalogo(e).exists()
+
+
+def test_el_identificador_es_el_del_despliegue(entorno):
+    """P2.2: con un identificador distinto del que declara el despliegue, el
+    perfil cambiaría el ámbito de todo el producto (DIVERGENT)."""
+    e = entorno
+    c = _cliente(e, "jefa")
+    pagina = c.get("/admin/juegos").text
+    assert re.search(rf'type="hidden" name="identificador" value="{WS}"', pagina), (
+        "el identificador del despliegue no viene fijado en el formulario")
+    r = _alta(c, identificador="otro-juego")
+    assert r.status_code == 400 and "el que ya usa esta instalación" in r.text
+    assert not _perfil(e).exists()
+
+
+def test_sin_identificador_en_el_despliegue_hay_que_confirmar_uno_nuevo(entorno, monkeypatch):
+    from app.authz import autoridad_workspace
+    from app.config import get_settings
+
+    e = entorno
+    monkeypatch.setenv("S9K_DEFAULT_WORKSPACE", "")
+    get_settings.cache_clear()
+    assert autoridad_workspace.declaracion_de_entorno() == ""
+    c = _cliente(e, "jefa")
+    pagina = c.get("/admin/juegos").text
+    assert 'name="confirmar_identificador"' in pagina
+    r = _alta(c, identificador="rokugan")
+    assert r.status_code == 400 and "Marca la casilla" in r.text
+    assert not _perfil(e).exists()
+    r = _alta(c, identificador="rokugan", confirmar="si")
+    assert r.status_code == 303, r.text[:300]
+    assert json.loads(_perfil(e).read_text(encoding="utf-8"))["workspace"] == "rokugan"
+    get_settings.cache_clear()
+
+
+def test_promocion_a_medias_lo_dice_y_queda_auditada(entorno, monkeypatch):
+    """P2.3: si el glosario se escribe y luego no se puede marcar el candidato,
+    la respuesta lo dice tal cual y la escritura queda en la auditoría."""
+    from app.auth import audit
+    from app.services import v3_review_store
+
+    e = entorno
+    c = _cliente(e, "jefa")
+    assert _alta(c).status_code == 303
+    assert _guardar_entrada(c, "Clan Grulla", "Faction").status_code == 303
+    candidato = _sembrar(e, "p-alias", WS, {"subject_alias": "Grulla"})
+
+    def _falla(self, *a, **k):
+        raise v3_review_store.GlossaryCandidateAlreadyResolved("PROMOTED")
+
+    monkeypatch.setattr(v3_review_store.SQLiteReviewStore, "resolve_glossary_candidate", _falla)
+    r = _incorporar(c, WS, candidato, accion="alias", entidad="entity:clan-grulla")
+    assert r.status_code == 409, r.text[:300]
+    texto = htmlmod.unescape(r.text)
+    assert "SÍ se ha actualizado" in texto and "No se ha cambiado nada" not in texto
+    assert "Grulla" in _entradas(e)["entity:clan-grulla"]["aliases"]
+    cambios = [ev["cambio"] for ev in _eventos(e, audit.GLOSSARY_UPDATED)]
+    assert any(cb.get("accion") == "incorporar_candidato"
+               and cb.get("candidate_id") == candidato["candidate_id"] for cb in cambios), cambios
+    assert _eventos(e, audit.GLOSSARY_CANDIDATE_PROMOTED) == []
+
+
+def test_una_entrada_nueva_tiene_que_contener_lo_propuesto(entorno):
+    e = entorno
+    c = _cliente(e, "jefa")
+    assert _alta(c).status_code == 303
+    candidato = _sembrar(e, "p-nombre", WS, {"subject_canonical_name": "Doji Hotaru"})
+    antes = _catalogo(e).read_bytes()
+    r = _incorporar(c, WS, candidato, accion="nueva", nombre="Kakita Ryoku", tipo="Character")
+    assert r.status_code == 400 and "tiene que incluir" in r.text
+    assert _catalogo(e).read_bytes() == antes
+    assert _candidato(e, WS, candidato["candidate_id"])["status"] == "PROPOSED"
+
+
+def test_editar_una_entrada_conserva_su_tipo_aunque_el_perfil_no_lo_ofrezca(entorno):
+    """P2.4: antes el `<select>` sin el tipo actual mandaba «Personaje»."""
+    from app import glosario_juego as gj
+
+    e = entorno
+    perfil = gj.perfil_nuevo(WS, NOMBRE_L5R)
+    perfil["entity_types"] = [t for t in perfil["entity_types"] if t != "Object"]
+    perfil["predicates"] = [p for p in perfil["predicates"]
+                            if "Object" not in p["domain"] + p["range"]]
+    _perfil_en_disco(e, "l5r", perfil)
+    _catalogo(e).write_text(json.dumps({"workspace": WS, "entities": [
+        {"entity_id": "entity:katana", "type": "Object", "name": "Katana de Doji", "aliases": []},
+    ]}, ensure_ascii=False), encoding="utf-8")
+    c = _cliente(e, "jefa")
+    pagina = _glosario(c)
+    assert '<option value="Object" selected>' in pagina, "el tipo actual no viene preseleccionado"
+    r = _guardar_entrada(c, "Katana de Doji", "Object", alias="la katana",
+                         entidad="entity:katana")
+    assert r.status_code == 303, r.text[:300]
+    assert _entradas(e)["entity:katana"]["type"] == "Object"
+    r = _guardar_entrada(c, "Katana de Doji", "", alias="la katana\nla hoja",
+                         entidad="entity:katana")
+    assert r.status_code == 303, r.text[:300]
+    assert _entradas(e)["entity:katana"]["type"] == "Object"
+    assert _entradas(e)["entity:katana"]["aliases"] == ["la katana", "la hoja"]
+
+
+def test_los_alias_no_se_reescriben_en_silencio(entorno):
+    e = entorno
+    c = _cliente(e, "jefa")
+    assert _alta(c).status_code == 303
+    antes = _catalogo(e).read_bytes()
+    r = _guardar_entrada(c, "Clan Grulla", "Faction", alias="Grulla\ngrulla")
+    assert r.status_code == 400 and "repetido" in r.text
+    r = _guardar_entrada(c, "Clan Grulla", "Faction", alias="clan grulla")
+    assert r.status_code == 400 and "ya es el nombre" in r.text
+    assert _catalogo(e).read_bytes() == antes
+    assert _guardar_entrada(c, "Clan Grulla", "Faction", alias="la  Grulla").status_code == 303
+    assert _entradas(e)["entity:clan-grulla"]["aliases"] == ["la  Grulla"]
+
+
+def _modo(ruta: Path) -> int:
+    import stat as stat_mod
+
+    return stat_mod.S_IMODE(ruta.stat().st_mode)
+
+
+def test_los_ficheros_nuevos_nacen_legibles_por_el_operador(entorno):
+    """P2.5: con la UMask=0077 del servicio nacían 0600. Carpeta del modelo
+    «dueño» (0755) -> 0644."""
+    e = entorno
+    (e["boveda"] / "l5r").chmod(0o755)
+    c = _cliente(e, "jefa")
+    previa = os.umask(0o077)
+    try:
+        assert _alta(c).status_code == 303
+    finally:
+        os.umask(previa)
+    assert _modo(_perfil(e)) == 0o644
+    assert _modo(_catalogo(e)) == 0o644
+
+
+def test_en_una_carpeta_de_grupo_nacen_0664(entorno):
+    """Carpeta del modelo «grupo del servicio» (2775) -> 0664."""
+    e = entorno
+    (e["boveda"] / "l5r").chmod(0o2775)
+    c = _cliente(e, "jefa")
+    previa = os.umask(0o077)
+    try:
+        assert _alta(c).status_code == 303
+    finally:
+        os.umask(previa)
+    assert _modo(_perfil(e)) == 0o664
+    assert _modo(_catalogo(e)) == 0o664
+
+
+def test_un_glosario_ilegible_o_que_es_un_enlace_no_da_500_ni_se_sigue(entorno, tmp_path):
+    e = entorno
+    c = _cliente(e, "jefa")
+    assert _alta(c).status_code == 303
+    _catalogo(e).unlink()
+    _catalogo(e).mkdir()
+    pagina = _glosario(c)
+    assert 'data-state="glosario-no-editable"' in pagina and "no se puede leer" in pagina
+    _catalogo(e).rmdir()
+    fuera = tmp_path / "fuera.json"
+    fuera.write_text(json.dumps({"entities": [
+        {"entity_id": "entity:x", "type": "Character", "name": "SECRETO-FUERA"}]}), encoding="utf-8")
+    _catalogo(e).symlink_to(fuera)
+    pagina = _glosario(c)
+    assert "enlace simbólico" in pagina and "SECRETO-FUERA" not in pagina
+    r = c.post("/admin/juegos/glosario/entidad", data={
+        "juego": "l5r", "entidad": "", "nombre": "Doji Hotaru", "tipo": "Character", "alias": "",
+        "huella": "x:0:0:0", "csrf_token": _csrf_de(pagina),
+    })
+    assert r.status_code == 422
+    assert "SECRETO-FUERA" in fuera.read_text(encoding="utf-8")
+    assert "Doji" not in fuera.read_text(encoding="utf-8")
+
+
+def test_se_conserva_el_original_del_operador_ademas_de_la_ultima_version(entorno):
+    e = entorno
+    operador = json.dumps({"workspace": WS, "comentario": "del operador", "entities": []},
+                          ensure_ascii=False).encode("utf-8")
+    _catalogo(e).write_bytes(operador)
+    c = _cliente(e, "jefa")
+    assert _alta(c).status_code == 303
+    assert _catalogo(e).read_bytes() == operador, "el alta no respeta un catálogo existente"
+    assert _guardar_entrada(c, "Clan Grulla", "Faction").status_code == 303
+    tras_primera = _catalogo(e).read_bytes()
+    assert _guardar_entrada(c, "Doji Hotaru", "Character").status_code == 303
+    carpeta = e["boveda"] / "l5r"
+    assert (carpeta / ".catalogo-workspace.json.s9k-original").read_bytes() == operador
+    assert (carpeta / ".catalogo-workspace.json.s9k-anterior").read_bytes() == tras_primera
+
+
+def test_el_destino_no_cachea_un_fallo(tmp_path, monkeypatch):
+    from app import vault_writer
+
+    carpeta = tmp_path / "juego"
+    carpeta.mkdir()
+    real = vault_writer._probar_destino
+    respuestas = iter([(False, "carpeta sin permisos")])
+    monkeypatch.setattr(vault_writer, "_probar_destino",
+                        lambda d: next(respuestas, None) or real(d))
+    assert vault_writer.destino_admite_escritura_segura(carpeta) == (False, "carpeta sin permisos")
+    assert vault_writer.destino_admite_escritura_segura(carpeta)[0] is True
+
+
+def test_un_respaldo_pendiente_se_dice_como_tal(entorno):
+    e = entorno
+    c = _cliente(e, "jefa")
+    assert _alta(c).status_code == 303
+    respaldo = e["boveda"] / "l5r" / ".catalogo-workspace.json.s9k-respaldo"
+    respaldo.write_text("no es un sobre de respaldo", encoding="utf-8")
+    antes = _catalogo(e).read_bytes()
+    r = _guardar_entrada(c, "Clan Grulla", "Faction")
+    assert r.status_code == 409
+    assert "se interrumpió" in r.text and "Alguien ha cambiado" not in r.text
+    assert _catalogo(e).read_bytes() == antes
+
+
+def test_sin_boveda_la_pantalla_habla_en_lenguaje_de_producto(entorno, monkeypatch):
+    monkeypatch.delenv("S9K_VAULT_ROOT", raising=False)
+    c = _cliente(entorno, "jefa")
+    r = c.get("/admin/juegos")
+    assert r.status_code == 200
+    assert "bóveda de juegos" in r.text and "S9K_VAULT_ROOT" not in r.text
+
+
+def test_un_glosario_del_operador_de_otro_dueno_se_escribe_en_el_sitio(entorno, monkeypatch):
+    """El camino REAL en producción: el fichero es del operador (otro dueño) y
+    escribible por el grupo. Se escribe EN EL SITIO —mismo inodo— con respaldo
+    previo, no por rename."""
+    from app import vault_writer
+
+    e = entorno
+    c = _cliente(e, "jefa")
+    assert _alta(c).status_code == 303
+    assert _guardar_entrada(c, "Clan Grulla", "Faction").status_code == 303
+    inodo = _catalogo(e).stat().st_ino
+    anterior = _catalogo(e).read_bytes()
+    monkeypatch.setattr(vault_writer, "_es_del_proceso", lambda st: False)
+    assert _guardar_entrada(c, "Doji Hotaru", "Character").status_code == 303
+    assert _catalogo(e).stat().st_ino == inodo, "no se escribió en el sitio"
+    assert "entity:doji-hotaru" in _entradas(e)
+    carpeta = e["boveda"] / "l5r"
+    assert not list(carpeta.glob("*.s9k-respaldo")), "quedó un respaldo"
+    assert (carpeta / ".catalogo-workspace.json.s9k-anterior").read_bytes() == anterior
+
+
+def test_la_segunda_comprobacion_de_huella_no_pisa(entorno, monkeypatch):
+    """Alguien escribe DESPUÉS de la primera comprobación y ANTES de escribir:
+    la segunda huella lo detecta y lo suyo queda en disco."""
+    from app import vault_writer
+
+    e = entorno
+    c = _cliente(e, "jefa")
+    assert _alta(c).status_code == 303
+    ajeno = json.dumps({"workspace": WS, "entities": [
+        {"entity_id": "entity:kakita", "type": "Character", "name": "Kakita", "aliases": []},
+    ]}).encode("utf-8")
+    real = vault_writer._exigir_perfil_escribible
+
+    def _se_cuela(ruta):
+        if ruta.name == "catalogo-workspace.json":
+            ruta.write_bytes(ajeno)
+        return real(ruta)
+
+    monkeypatch.setattr(vault_writer, "_exigir_perfil_escribible", _se_cuela)
+    r = _guardar_entrada(c, "Doji Hotaru", "Character")
+    assert r.status_code == 409, r.text[:300]
+    assert _catalogo(e).read_bytes() == ajeno
+
+
+def test_con_la_autenticacion_desactivada_nadie_escribe(entorno, monkeypatch):
+    from app.auth.config import get_auth_settings
+
+    e = entorno
+    monkeypatch.setenv("S9K_AUTH_ENABLED", "false")
+    get_auth_settings.cache_clear()
+    anonimo = TestClient(e["app"], raise_server_exceptions=False, follow_redirects=False)
+    assert anonimo.get("/admin/juegos").status_code in (302, 401, 403)
+    r = anonimo.post("/admin/juegos/nuevo", data={
+        "carpeta": "l5r", "nombre": NOMBRE_L5R, "identificador": WS, "csrf_token": "x"})
+    assert r.status_code in (302, 401, 403), r.status_code
+    assert not _perfil(e).exists()
+    get_auth_settings.cache_clear()
+
+
+def test_aislamiento_con_un_solo_juego_dado_de_alta(entorno):
+    """Sin dos perfiles: un candidato de un juego que NO está dado de alta no
+    entra en el glosario del que sí lo está."""
+    e = entorno
+    c = _cliente(e, "jefa")
+    assert _alta(c).status_code == 303
+    assert _guardar_entrada(c, "Clan Grulla", "Faction").status_code == 303
+    l5r = _catalogo(e).read_bytes()
+    ajeno = _sembrar(e, "p-trud", WS_T, {"subject_alias": "Lobo Gris"})
+    pagina = c.get("/admin/juegos/candidato", params={
+        "workspace": WS_T, "candidato": ajeno["candidate_id"]})
+    assert pagina.status_code == 200
+    assert 'data-state="juego-no-disponible"' in pagina.text and "Clan Grulla" not in pagina.text
+    r = c.post("/admin/juegos/candidato/incorporar", data={
+        "workspace": WS_T, "candidato": ajeno["candidate_id"],
+        "candidato_hash": ajeno["candidate_hash"], "juego": "l5r", "accion": "alias",
+        "entidad": "entity:clan-grulla", "nombre": "", "tipo": "", "alias": "",
+        "huella": _valor(_glosario(c), "/admin/juegos/glosario/entidad", "huella"),
+        "csrf_token": _csrf_de(pagina.text),
+    })
+    assert r.status_code == 404, r.status_code
+    assert _catalogo(e).read_bytes() == l5r
+    assert _candidato(e, WS_T, ajeno["candidate_id"])["status"] == "PROPOSED"

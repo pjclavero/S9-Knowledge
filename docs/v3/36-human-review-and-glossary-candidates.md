@@ -80,12 +80,21 @@ propuesto»):
   un error de transcripción conocido solo se puede descartar: no son nombres.
 
 El juego de destino lo decide el workspace del propio candidato, no el
-formulario. El catálogo se escribe con `vault_writer` (huella, temporal +
-rename, copia `.<nombre>.s9k-anterior`) y la decisión queda en la cadena
-`decision_audit` del almacén de revisión
-(`SQLiteReviewStore.resolve_glossary_candidate`) y en la auditoría del visor.
-La siguiente ingesta lee el catálogo resultante. `GlossaryCandidateStore`
+formulario. El catálogo se escribe con `vault_writer` (huella; en el sitio con
+respaldo si el fichero es del operador, temporal + rename si es del servicio;
+copias `.<nombre>.s9k-original` y `.<nombre>.s9k-anterior`); la escritura se
+audita en el acto (`GLOSSARY_UPDATED`) y después se marca el candidato en la
+cadena `decision_audit` del almacén de revisión
+(`SQLiteReviewStore.resolve_glossary_candidate`). Si el marcado falla, la
+pantalla dice que el glosario sí se actualizó. `GlossaryCandidateStore`
 (JSONL heredado) sigue sin API de aplicación.
+
+La siguiente ingesta lee el catálogo resultante también para las entidades
+que ya están en el grafo (`ingest_cli.merge_catalogo`): el grafo conserva la
+identidad —`entity_id`, versión, tipo y nombre canónico—, los alias del
+catálogo y un nombre distinto se SUMAN como formas reconocibles, y una
+discrepancia de tipo o nombre se declara en la fila
+(`discrepancias_con_catalogo`).
 
 ## Qué no se aplica
 
