@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}Configuración — Admin S9 Knowledge{% endblock %}
+
+{#
+  CONFIGURACIÓN EFECTIVA (P1 · A16). Solo lectura y solo administración.
+  Cada valor sale de la MISMA función con la que el producto decide (ver
+  `app/configuracion_efectiva.py`). Ningún secreto: de la contraseña del grafo
+  se dice cómo se declara, nunca su valor ni la ruta del fichero.
+  No hay ni un formulario: cambiar la configuración se hace en el servicio.
+#}
+
+{% block body %}
+{% macro tabla(filas, rol) %}
+  <table class="data-table" data-config="{{ rol }}" style="width:100%;margin-bottom:1.5rem;">
+    <thead>
+      <tr>
+        <th>Qué</th>
+        <th>Valor actual</th>
+        <th>Ajuste</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for f in filas %}
+      <tr data-estado="{{ f.estado }}">
+        <td>{{ f.que }}</td>
+        <td>
+          <strong>{{ f.valor }}</strong>
+          {% if f.nota %}<br><span style="color:#666;font-size:.9rem;">{{ f.nota }}</span>{% endif %}
+        </td>
+        <td>{% if f.ajuste %}<code>{{ f.ajuste }}</code>{% else %}—{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% endmacro %}
+<main style="max-width:1000px;margin:2rem auto;padding:1rem;" data-role="configuracion-efectiva">
+  <h2>Configuración del servicio</h2>
+  <p style="color:#555;">
+    Esto es lo que el servicio está usando <strong>ahora mismo</strong>. Esta
+    pantalla solo muestra: no cambia nada. Para cambiar un valor, quien
+    administra el servidor edita el ajuste de la última columna en el fichero
+    de entorno del servicio (el de <code>/etc</code>, que se conserva entre
+    despliegues) y reinicia el servicio. El <code>.env</code> del visor solo
+    sirve en desarrollo: un despliegue lo borra. Allí, los paneles, la
+    biblioteca y el permiso de añadir al conocimiento se releen en cada
+    petición; el grafo se prepara al arrancar y pide reiniciar. Las contraseñas
+    no se muestran nunca.
+  </p>
+
+  <h3>Biblioteca y montaje</h3>
+  {{ tabla(config.biblioteca, "biblioteca") }}
+
+  <h3>Grafo de conocimiento</h3>
+  {{ tabla(config.grafo, "grafo") }}
+
+  <h3>Paneles</h3>
+  <p style="color:#555;">
+    Un panel encendido no da acceso a nadie más: cada uno sigue exigiendo su rol.
+  </p>
+  {{ tabla(config.paneles, "paneles") }}
+
+  <h3>Añadir al conocimiento</h3>
+  {% set aplicar = config.aplicar %}
+  <section data-config="aplicar"
+           data-permiso-causa="{{ aplicar.permiso.causa if aplicar.permiso else 'desconocida' }}">
+    {% if aplicar.permiso %}
+      <p><strong>{{ aplicar.permiso.mensaje }}</strong></p>
+      {% if aplicar.permiso.que_hacer %}
+        <p>{{ aplicar.permiso.que_hacer }}</p>
+      {% endif %}
+    {% else %}
+      <p>No se ha podido leer si añadir al conocimiento está habilitado; el
+        detalle está en el registro del servicio.</p>
+    {% endif %}
+    {% if aplicar.filas %}
+      {{ tabla(aplicar.filas, "aplicar-ajustes") }}
+    {% endif %}
+  </section>
+
+  <h3>Rutas de estado</h3>
+  {{ tabla(config.estado, "estado") }}
+</main>
+{% endblock %}
