@@ -392,7 +392,7 @@ def test_dos_carpetas_con_el_mismo_juego_se_rechazan_con_un_error_claro(entorno)
     e = entorno
     for carpeta in ("l5r", "trudvang"):
         _perfil(e, carpeta).write_text(
-            json.dumps(gj.perfil_nuevo(WS, "Leyenda"), ensure_ascii=False), encoding="utf-8")
+            json.dumps(gj.perfil_nuevo(WS, NOMBRE_L5R), ensure_ascii=False), encoding="utf-8")
 
     c = _cliente(e, "jefa")
     pagina = htmlmod.unescape(c.get("/admin/juegos").text)
