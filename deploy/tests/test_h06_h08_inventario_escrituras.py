@@ -199,6 +199,7 @@ INVENTARIO = {
     "viewer/app/vault_writer.py": (15, "EXTERNAL_OPERATOR_CONTENT", "S9K_VAULT_ROOT: perfil-operador.json en la boveda del operador (fuera del state root; escribe solo si el FS ya concede permiso; sin chown/chmod de lo preexistente, sin fallback ni copia bajo STATE). Ronda 2 (H-2): perfil propio -> reemplazo atomico conservando modo/grupo (fchmod/fchown del TEMPORAL); perfil ajeno escribible -> en el sitio con respaldo .<nombre>.s9k-respaldo; limpieza de efimeros huerfanos propios. P3 (A12/A47): con las MISMAS primitivas escribe tambien catalogo-workspace.json y la copia de la version anterior .<nombre>.s9k-anterior (sin sitios de escritura nuevos)"),
     # ---- WORKER (cierre estatico de worker.py) ----------------------------
     "data-engine/app/jobs/job_store.py": (3, "STATE", "S9K_JOBS_DB: jobs.db(-wal,-shm) (nace 0600)"),
+    "data-engine/app/jobs/limites.py": (2, "TMP", "tempdir del proceso: registro del hijo de una ingesta (mkstemp, 0600) que el padre lee si el hijo muere sin responder; se borra SIEMPRE al terminar el trabajo (P2-1). No es estado"),
     "data-engine/app/knowledge_v3/review_decisions.py": (1, "STATE", "S9K_V3_REVIEW_DATABASE_PATH: lectura de decisiones (conexion sqlite)"),
     "data-engine/app/knowledge_v3/review_paths.py": (1, "STATE", "S9K_V3_REVIEW_DATABASE_PATH: inspeccion (conexion sqlite)"),
     "data-engine/app/knowledge_v3/review_export.py": (5, "STATE", "S9K_V3_REVIEW_PROPOSALS_DIR: propuestas (UMask=0077 de la unidad)"),
