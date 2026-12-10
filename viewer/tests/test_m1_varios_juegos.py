@@ -872,12 +872,19 @@ def test_un_solo_juego_todo_usuario_lo_ve_y_no_hay_selector(un_solo_juego):
 
 def test_el_preflight_y_el_visor_leen_igual_la_lista_de_juegos_de_escritura():
     import importlib.util
+    import sys
 
     from app.services import v3_apply
 
     ruta = Path(__file__).resolve().parents[2] / "deploy" / "scripts" / "preflight_ensayo_rc.py"
     spec = importlib.util.spec_from_file_location("_m1_preflight", ruta)
     modulo = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(modulo)
+    # `@dataclass` busca el modulo en `sys.modules` al definir sus clases: sin
+    # registrarlo antes, cargarlo por ruta revienta con AttributeError.
+    sys.modules[spec.name] = modulo
+    try:
+        spec.loader.exec_module(modulo)
+    finally:
+        sys.modules.pop(spec.name, None)
     for valor in ("", "a", "a,b", "a, b", ",a,,b,", None):
         assert modulo._juegos_con_escritura(valor) == v3_apply.juegos_con_escritura(valor), valor
