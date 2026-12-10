@@ -415,12 +415,46 @@ def boveda(tmp_path):
     return juego
 
 
+class _LlamadasEntreProcesos:
+    """Lista de llamadas al nucleo que se ve desde el proceso de la prueba.
+
+    Desde P2-1 el handler ejecuta `run_ingest` en un PROCESO HIJO (`jobs/
+    limites.py`, plazo y tope de memoria). Un espia que apuntara las llamadas
+    en una lista de memoria las apuntaria en la memoria del hijo, y la prueba
+    veria siempre la lista vacia: un verde de `assert not llamadas` sin medir
+    nada. Por eso cada llamada se escribe en un fichero (una linea JSON) y se
+    relee al consultarla.
+    """
+
+    def __init__(self, ruta):
+        self._ruta = ruta
+
+    def append(self, kw: dict) -> None:
+        with open(self._ruta, "a", encoding="utf-8") as fichero:
+            fichero.write(json.dumps(kw, default=str) + "\n")
+
+    def _todas(self) -> list:
+        if not self._ruta.exists():
+            return []
+        return [json.loads(linea) for linea in
+                self._ruta.read_text(encoding="utf-8").splitlines() if linea]
+
+    def __getitem__(self, indice):
+        return self._todas()[indice]
+
+    def __len__(self) -> int:
+        return len(self._todas())
+
+    def __bool__(self) -> bool:
+        return bool(self._todas())
+
+
 @pytest.fixture
-def handler(monkeypatch):
+def handler(monkeypatch, tmp_path):
     """El handler REAL con el nucleo y la conexion sustituidos por espias."""
     from jobs.handlers import ingest_v3
 
-    llamadas: list[dict] = []
+    llamadas = _LlamadasEntreProcesos(tmp_path / "llamadas-al-nucleo.jsonl")
     abiertas: list = []
 
     def espia(path, **kw):

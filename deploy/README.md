@@ -608,6 +608,7 @@ reflexión, `subprocess` ni terceros.
 | `data-engine/app/jobs/job_store.py` | `jobs.db`, `-wal`, `-shm` | `S9K_JOBS_DB` | STATE |
 | `data-engine/app/knowledge_v3/review_export.py`, `pipeline/*`, `ledger/store.py`, `writer/*` | propuestas, informes, ledger, auditoría del escritor | `S9K_V3_REVIEW_PROPOSALS_DIR` y rutas que se le pasan | STATE |
 | `viewer/app/services/review_console.py` | almacén de laboratorio | `S9K_REVIEW_LAB_DIR` / tempdir; consola apagada por defecto | TMP |
+| `data-engine/app/jobs/limites.py` | registro del proceso hijo de una ingesta (`mkstemp`, 0600), que el padre lee si el hijo muere sin responder; se borra siempre al terminar | tempdir del proceso | TMP |
 | `viewer/app/vault_writer.py` | `perfil-operador.json`, `catalogo-workspace.json` y la copia `.<nombre>.s9k-anterior` en la bóveda del operador | `S9K_VAULT_ROOT` (fuera del state root, opt-in) | EXTERNAL OPERATOR CONTENT |
 | `data-engine/app/external_ai/cache.py`, `glossary/glossary_store.py` | caché NVIDIA, `glossary.db` | `S9K_EXTERNAL_AI_CACHE_DIR`, `S9K_GLOSSARY_DB`; por defecto bajo el state root | STATE |
 | `viewer/app/main.py::_reviews_dir` | solo **lectura** de `output/reviews` | — | — |

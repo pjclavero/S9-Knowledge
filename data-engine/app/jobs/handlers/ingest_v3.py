@@ -82,6 +82,7 @@ from __future__ import annotations
 
 import errno
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Any, Optional
@@ -108,6 +109,9 @@ from knowledge_v3.driver_neo4j import (
     read_secret,
     resolve_config,
 )
+
+# PLAZO Y TOPE DE MEMORIA DE LA CORRIDA (P2-1): la corrida va en un proceso hijo.
+from jobs import limites
 
 log = logging.getLogger("jobs.handlers.ingest_v3")
 
@@ -152,6 +156,61 @@ CODIGOS = {
     "INGEST_FAILED": (
         "La ingesta no ha terminado correctamente. El detalle queda registrado "
         "en el servidor para quien lo administra."
+    ),
+    # --- PDF (P2) ---
+    #
+    # Las dos dicen QUE le pasa al fichero y que NO es cosa del servidor: un
+    # PDF escaneado no se arregla reintentando ni avisando a nadie, y un
+    # «la ingesta no ha terminado correctamente» mandaria a buscar en el log
+    # una causa que esta en el propio documento.
+    "PDF_SIN_TEXTO_EXTRAIBLE": (
+        "Este PDF no tiene texto extraible: parece escaneado o hecho solo de "
+        "imagenes, y necesita OCR, que esta ingesta todavia no hace. No se ha "
+        "ingerido nada. Si tienes una version del documento con texto "
+        "seleccionable, sube esa."
+    ),
+    "PDF_ILEGIBLE": (
+        "Este PDF no se puede leer: esta danado o incompleto, o ninguna de sus "
+        "paginas se puede abrir. No se ha ingerido nada. Prueba a guardar o "
+        "exportar de nuevo el documento como PDF."
+    ),
+    "PDF_CON_CONTRASENA": (
+        "Este PDF esta protegido con una contrasena de apertura, y la ingesta "
+        "no tiene esa contrasena. No se ha ingerido nada. Guarda una copia del "
+        "documento sin contrasena de apertura y sube esa."
+    ),
+    "PDF_CIFRADO_NO_SOPORTADO": (
+        "Este PDF esta protegido con un cifrado que el servidor no sabe abrir "
+        "(por ejemplo, por certificado o con proteccion de derechos, DRM). No "
+        "es que el fichero este danado. No se ha ingerido nada. Si tienes una "
+        "copia del documento sin esa proteccion, sube esa."
+    ),
+    "PDF_TEXTO_SOLO_EN_ANOTACIONES": (
+        "Las paginas de este PDF no tienen texto propio: el unico texto esta en "
+        "anotaciones o en campos de formulario, que esta ingesta no lee. No se "
+        "ha ingerido nada. Si el contenido esta en la pagina como imagen, "
+        "necesitaria OCR, que esta ingesta todavia no hace."
+    ),
+    "FUENTE_DEMASIADO_GRANDE": (
+        "Esta fuente supera el tamano maximo que este servicio acepta para una "
+        "ingesta, asi que no se ha ingerido nada. Dividela en partes mas "
+        "pequenas o pide a quien administra el servicio que amplie el limite "
+        "(S9K_INGEST_MAX_FILE_MB)."
+    ),
+    # --- limites de la corrida (P2-1): fallos del SERVIDOR, no del documento ---
+    "INGEST_TIEMPO_AGOTADO": (
+        "La ingesta ha superado el tiempo maximo permitido para un trabajo y se "
+        "ha detenido, asi que no se ha ingerido nada; la cola sigue atendiendo "
+        "los demas trabajos. Si la fuente es muy grande, dividela en partes, o "
+        "pide a quien administra el servicio que amplie el limite "
+        "(S9K_INGEST_MAX_SECONDS)."
+    ),
+    "INGEST_RECURSOS_AGOTADOS": (
+        "El servidor se ha quedado sin memoria (o ha agotado un limite interno) "
+        "procesando esta fuente, y la ingesta se ha detenido. No es un defecto "
+        "demostrado del documento. No se ha ingerido nada. Avisa a quien "
+        "administra el servicio: puede hacer falta mas memoria para el trabajo "
+        "(S9K_INGEST_MAX_MEMORY_MB) o dividir la fuente."
     ),
     # --- observacion del grafo (Slice 2 - Corte 5) ---
     "GRAPH_OBSERVATION_UNCONFIGURED": (
@@ -217,10 +276,31 @@ PERMANENTES = frozenset({
     "PARTIDA_SIN_SESION_DECLARADA",
     "SESION_DE_REVELACION_INVALIDA",
     "SESION_DE_REVELACION_SIN_PARTIDA",
+    # Un PDF escaneado o danado lo sigue siendo en el segundo intento.
+    "PDF_SIN_TEXTO_EXTRAIBLE",
+    "PDF_ILEGIBLE",
+    "PDF_CON_CONTRASENA",
+    "PDF_CIFRADO_NO_SOPORTADO",
+    "PDF_TEXTO_SOLO_EN_ANOTACIONES",
+    "FUENTE_DEMASIADO_GRANDE",
+    # LOS LIMITES TAMPOCO SE REINTENTAN SOLOS. El mismo trabajo volveria a
+    # agotar el mismo plazo o la misma memoria, y en una VM compartida con
+    # Neo4j tres intentos seguidos de un trabajo que agota la memoria es
+    # castigar tres veces al resto. Relanzarlo es una decision de una persona.
+    "INGEST_TIEMPO_AGOTADO",
+    "INGEST_RECURSOS_AGOTADOS",
     # Una ruta mal declarada o un permiso mal puesto no se arreglan solos entre
     # dos intentos.
     "REVIEW_STORE_UNAVAILABLE",
     "REVIEW_STORE_PERMISSIONS",
+})
+
+#: Los codigos que `run_ingest` puede poner en `PipelineError.code` para un PDF
+#: y que este handler publica tal cual (los dos estan en `CODIGOS`).
+_CODIGOS_PDF = frozenset({
+    "PDF_SIN_TEXTO_EXTRAIBLE", "PDF_ILEGIBLE", "PDF_CON_CONTRASENA",
+    "PDF_CIFRADO_NO_SOPORTADO",
+    "PDF_TEXTO_SOLO_EN_ANOTACIONES",
 })
 
 
@@ -527,6 +607,37 @@ def _resumen(report: dict) -> dict:
         # que miro el grafo de una que se lo imagino a partir de un fichero.
         # Son la diferencia entre un plan que puede proyectar y uno que no.
         "observacion": "SI (grafo, solo lectura)",
+        **_paginas_del_pdf(report),
+    }
+
+
+def _paginas_del_pdf(report: dict) -> dict:
+    """Cuantas paginas tenia el PDF y cuantas se han podido leer. Solo para PDF.
+
+    Sale del informe del NORMALIZADOR (`pdf_pages`, `pdf_pages_with_native_text`
+    y `pdf_pages_pending_recognition`, que pone el propio adaptador), no se
+    recalcula. Para cualquier otra fuente devuelve `{}`: el resumen de un
+    Markdown no gana claves que no significan nada para el.
+
+    Las paginas sin texto NO se han leido (necesitarian OCR). Si no se dijera,
+    un manual con la mitad de las paginas escaneadas pareceria ingerido entero.
+    """
+    norma = report.get("normalization_report") or {}
+    if not isinstance(norma, dict) or "pdf_pages" not in norma:
+        return {}
+    pendientes = norma.get("pdf_pages_pending_recognition")
+    ilegibles = norma.get("pdf_pages_unreadable")
+    return {
+        "paginas_del_pdf": norma.get("pdf_pages"),
+        "paginas_con_texto": norma.get("pdf_pages_with_native_text"),
+        "paginas_sin_texto_no_leidas": (
+            len(pendientes) if isinstance(pendientes, list) else None
+        ),
+        # P2-4: una pagina que pypdf no puede leer se salta y se CUENTA aqui,
+        # igual que las escaneadas; el resto del libro sigue.
+        "paginas_ilegibles_no_leidas": (
+            len(ilegibles) if isinstance(ilegibles, list) else None
+        ),
     }
 
 
@@ -812,6 +923,97 @@ def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
     # «completo». La causa concreta (sin rutas) se registra en el log.
     _exigir_almacen_de_decisiones()
 
+    # TAMANO MAXIMO (P2-1). El catalogo ya no ofrece una fuente mas grande, pero
+    # el fichero puede crecer entre el listado y la corrida: se vuelve a mirar.
+    _exigir_tamano_maximo(fuente)
+
+    # LA CORRIDA, EN UN PROCESO HIJO CON PLAZO Y TOPE DE MEMORIA (P2-1). Ver
+    # `jobs/limites.py`: si el hijo se cuelga --incluso en codigo nativo-- el
+    # padre lo mata al vencer el plazo y la cola sigue; si agota la memoria, el
+    # fallo es del servidor y se dice asi, no como un defecto del documento.
+    segundos = limites.max_segundos()
+    memoria_mb = limites.max_memoria_mb()
+    try:
+        tipo, carga = limites.ejecutar_aislado(
+            lambda: _ingerir_en_el_hijo(
+                fuente, perfil, catalogo, workspace, partida_id, payload, job_id,
+                known_from_session, visibility),
+            segundos=segundos,
+            memoria_mb=memoria_mb,
+        )
+    except limites.TiempoAgotado as exc:
+        log.error("ingesta detenida por tiempo para %s: %s", fuente, exc)
+        raise IngestV3Error(
+            "INGEST_TIEMPO_AGOTADO", f"limite de {exc.segundos} segundos") from exc
+    except limites.RecursosAgotados as exc:
+        log.error("ingesta sin recursos para %s: %s (tope %s MB)", fuente, exc,
+                  memoria_mb)
+        raise IngestV3Error("INGEST_RECURSOS_AGOTADOS") from exc
+    except limites.FalloDelHijo as exc:
+        log.error("ingesta fallida para %s: %s", fuente, exc)
+        raise IngestV3Error("INGEST_FAILED") from exc
+    if tipo == "fallo":
+        codigo, detalle = carga
+        raise IngestV3Error(codigo, detalle)
+    return carga
+
+
+#: Tamano maximo de una fuente, en MB. MISMA variable y MISMO defecto que el
+#: catalogo del visor (`viewer/app/sources_catalog.py`); una prueba compara los
+#: dos defectos. Un valor invalido usa el defecto: el tope no se apaga.
+ENV_MAX_FICHERO_MB = "S9K_INGEST_MAX_FILE_MB"
+DEFECTO_MAX_FICHERO_MB = 256
+
+
+def max_fichero_mb() -> int:
+    crudo = os.environ.get(ENV_MAX_FICHERO_MB)
+    try:
+        valor = int(str(crudo).strip()) if crudo is not None else 0
+    except ValueError:
+        valor = 0
+    return valor if valor > 0 else DEFECTO_MAX_FICHERO_MB
+
+
+def _exigir_tamano_maximo(fuente: Path) -> None:
+    tope = max_fichero_mb()
+    try:
+        tamano = fuente.stat().st_size
+    except OSError as exc:
+        log.error("no se pudo medir la fuente %s", fuente, exc_info=exc)
+        raise IngestV3Error("SOURCE_PACKAGE_INVALID") from exc
+    if tamano > tope * 1024 * 1024:
+        log.error("fuente %s de %s bytes por encima del tope de %s MB", fuente,
+                  tamano, tope)
+        raise IngestV3Error(
+            "FUENTE_DEMASIADO_GRANDE",
+            f"pesa {tamano // (1024 * 1024)} MB y el maximo es {tope} MB",
+        )
+
+
+def _ingerir_en_el_hijo(fuente, perfil, catalogo, workspace, partida_id, payload,
+                        job_id, known_from_session, visibility) -> tuple:
+    """Lo que corre en el hijo. Devuelve algo PEQUENO y serializable.
+
+    `("ok", resultado)` o `("fallo", (codigo, detalle))`. El informe entero de
+    la corrida no cruza al padre: solo el resultado ya resumido.
+    """
+    try:
+        return ("ok", _ingerir(fuente, perfil, catalogo, workspace, partida_id,
+                               payload, job_id, known_from_session, visibility))
+    except IngestV3Error as exc:
+        return ("fallo", (exc.code, exc.detail))
+
+
+def _ingerir(fuente: Path, perfil: Path, catalogo: Optional[Path],
+             workspace: Optional[str], partida_id: Optional[str], payload: dict,
+             job_id: Optional[str], known_from_session: Optional[int],
+             visibility: Optional[str]) -> dict:
+    """La corrida y su resumen. Se ejecuta en el proceso hijo de `limites`.
+
+    `known_from_session` y `visibility` llegan YA VALIDADOS por el padre
+    (`_sesion_de_revelacion`, `_visibilidad_inicial`, P4): el hijo no vuelve
+    a leer el payload para ellos.
+    """
     # LA OBSERVACION SE ABRE ANTES DE EXTRAER, Y FALLA CERRADO.
     #
     # Va aqui, despues de validar el paquete de la fuente y antes de gastar una
@@ -851,6 +1053,12 @@ def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
         # un motivo exacto por uno generico, que es el rojo por la causa
         # equivocada del que este corte va.
         raise
+    except (MemoryError, RecursionError):
+        # FALLO DEL SERVIDOR, NO DEL DOCUMENTO (P3-1). Sube sin traducir hasta
+        # `limites`, que lo devuelve como `INGEST_RECURSOS_AGOTADOS`. Si cayera
+        # en la rama de abajo saldria `INGEST_FAILED`, o peor, `PDF_ILEGIBLE`:
+        # un defecto permanente del fichero que nadie ha demostrado.
+        raise
     except Exception as exc:
         # TODA excepcion del nucleo se traduce. `PipelineError` en particular
         # trae la ruta del fichero dentro del mensaje (medido:
@@ -871,6 +1079,25 @@ def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
             raise IngestV3Error("REVIEW_STORE_UNAVAILABLE") from exc
         if nombre == "PipelineError" and "PLAN_SESION_NO_DECLARADA" in str(exc):
             raise IngestV3Error("PARTIDA_SIN_SESION_DECLARADA") from exc
+        # EL PDF, POR SU CODIGO Y NO POR SU PROSA. `run_ingest` lo declara en
+        # `PipelineError.code` (la prosa lleva el nombre del fichero). Sin esta
+        # rama caeria en `SOURCE_PACKAGE_INVALID`, que manda a revisar el
+        # perfil y el catalogo cuando lo que falla es el documento.
+        codigo_pdf = getattr(exc, "code", None)
+        if nombre == "PipelineError" and codigo_pdf in _CODIGOS_PDF:
+            raise IngestV3Error(codigo_pdf) from exc
+        # El ADAPTADOR (no la comprobacion previa) dice que el PDF no se puede
+        # abrir o que no se puede leer ninguna pagina. Una pagina rota suelta ya
+        # no llega aqui (P2-4: se marca y el libro sigue). Es el mismo defecto
+        # del fichero, no un fallo generico del servidor.
+        motivo = getattr(exc, "reason_code", None)
+        if nombre == "NormalizationError" and fuente.suffix.lower() == ".pdf":
+            if motivo == "PASSWORD_REQUIRED":
+                raise IngestV3Error("PDF_CON_CONTRASENA") from exc
+            if motivo == "ENCRYPTION_UNSUPPORTED":
+                raise IngestV3Error("PDF_CIFRADO_NO_SOPORTADO") from exc
+            if motivo in {"CORRUPT_SOURCE", "EMPTY_SOURCE"}:
+                raise IngestV3Error("PDF_ILEGIBLE") from exc
         if nombre in {"PipelineError", "FileNotFoundError", "ValueError",
                       "UnicodeDecodeError", "JSONDecodeError"}:
             raise IngestV3Error("SOURCE_PACKAGE_INVALID") from exc
@@ -898,6 +1125,12 @@ def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
     # la cola entera, sino a las propuestas de ESTA corrida.
     # EL DESENLACE, EN UNA SOLA FUNCION Y SIN HUECOS. Ver `_desenlace`.
     carencias = _carencias_publicables(report)
+    # PDF CON PAGINAS ESCANEADAS: lo que no se ha leido tambien se dice, con
+    # codigo estable y frase en el panel (`panel_errors.CARENCIAS`).
+    if resumen.get("paginas_sin_texto_no_leidas"):
+        carencias.append("PDF_PAGINAS_SIN_TEXTO")
+    if resumen.get("paginas_ilegibles_no_leidas"):
+        carencias.append("PDF_PAGINAS_ILEGIBLES")
     codigo, mensaje = _desenlace(resumen, carencias)
     cola = report.get("cola_de_revision")
     return {
