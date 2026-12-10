@@ -74,6 +74,7 @@
     "viewer/tests/test_neo4j_integration_authz.py",
     "viewer/tests/test_p0_autoridad_admin_full.py",
     "viewer/tests/test_p0_autoridad_admin_full_http.py",
+    "viewer/tests/test_p3_juegos_y_glosario.py",
     "viewer/tests/test_p4_visibilidad_y_sesion_panel.py",
     "viewer/tests/test_panel_causa_del_plan_superseded.py",
     "viewer/tests/test_panel_entities.py",

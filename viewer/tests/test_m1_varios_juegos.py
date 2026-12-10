@@ -609,8 +609,11 @@ def test_con_un_juego_activo_la_revision_no_muestra_el_otro(entorno):
 def test_el_selector_no_acepta_un_juego_sin_acceso_ni_inventado(entorno):
     e = entorno
     c = _cliente(e, "lectora_a")
+    # El mensaje nombra la CAUSA, no el síntoma: si aparece el selector es
+    # porque se le ofrece un juego al que no tiene acceso.
     assert 'data-role="selector-de-juego"' not in c.get("/").text, (
-        "con un solo juego concedido no hay nada que elegir")
+        "se ofrece un juego sin acceso: con un solo juego concedido no hay "
+        "nada que elegir")
     for ws in (WS_B, "m1-inventado", ""):
         r = _elegir_juego(c, ws)
         assert r.status_code == 403, (
