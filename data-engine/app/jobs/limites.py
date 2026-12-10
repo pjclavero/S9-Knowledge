@@ -19,21 +19,33 @@ con un plazo:
   el GIL tomado: el que espera es otro proceso;
 * el hijo nace con `RLIMIT_AS` = lo que ya ocupa + un PRESUPUESTO. Pasarse
   produce un `MemoryError` dentro del hijo, que vuelve como `RecursosAgotados`;
-  el padre no se entera de mas memoria que la suya.
+* si a pesar de eso el OOM del cgroup (`MemoryMax` de la unidad) mata al hijo,
+  el padre ve un codigo de salida -9 y levanta tambien `RecursosAgotados`. Para
+  que el padre SIGA VIVO y pueda decirlo, la unidad declara
+  `OOMPolicy=continue` (con el defecto de systemd, `stop`, el OOM de un hijo
+  detiene la unidad entera, padre incluido, y el trabajo se queda «running»).
 
 `fork` y no `spawn`: el hijo hereda el estado del proceso tal cual (modulos
 importados, configuracion y, en las pruebas, los dobles instalados), y la
 funcion no necesita poder serializarse.
 
-Los REGISTROS (`logging`) que el hijo emite se capturan y el padre los
-re-emite al terminar, en los mismos loggers: lo que el hijo dejaba en el log
-del servidor sigue llegando al mismo sitio, una sola vez.
+LOS REGISTROS DEL HIJO
+----------------------
+Van por DOS caminos:
+
+* en memoria, y se devuelven al padre con el resultado: el padre los re-emite
+  en los mismos loggers, una sola vez, como si los hubiera emitido el;
+* a un FICHERO, linea a linea (cada registro se vuelca al escribirse). Si el
+  hijo muere sin responder --plazo agotado o `SIGKILL`--, el padre lee las
+  ULTIMAS LINEAS de ese fichero y las deja en su propio log, de modo que el
+  log del trabajo dice que estaba haciendo cuando se le paro. El fichero es
+  privado (0600) y se borra siempre al terminar.
 
 CONFIGURACION (entorno del worker, `worker.env`)
 -----------------------------------------------
 `S9K_INGEST_MAX_SECONDS`    plazo por trabajo, en segundos (defecto 3600).
 `S9K_INGEST_MAX_MEMORY_MB`  presupuesto de memoria del hijo, en MB, por encima
-                            de lo que ya ocupa al nacer (defecto 1536).
+                            de lo que ya ocupa al nacer (defecto 1024).
 Un valor ausente, vacio, no entero o <= 0 usa el defecto y se avisa en el log:
 no hay forma de APAGAR el tope desde la configuracion.
 """
@@ -43,6 +55,7 @@ import logging
 import multiprocessing
 import os
 import resource
+import tempfile
 import traceback
 from typing import Any, Callable, Optional
 
@@ -56,17 +69,44 @@ ENV_MAX_MEMORIA_MB = "S9K_INGEST_MAX_MEMORY_MB"
 #: quedar parada la cola, que tiene un solo worker.
 DEFECTO_SEGUNDOS = 3600
 
-#: 1,5 GB por encima de lo que ya ocupa el proceso. Cabe dentro del
-#: `MemoryMax=2G` de la unidad (`s9-knowledge-worker.service`), de modo que el
-#: tope propio salta ANTES que el del sistema: un `MemoryError` explicable en
-#: vez de un `SIGKILL` del kernel.
-DEFECTO_MEMORIA_MB = 1536
+#: Presupuesto del hijo POR ENCIMA de lo que ya ocupa al nacer. 1 GB.
+#:
+#: LA CUENTA QUE LO FIJA. El cgroup del servicio (`MemoryHigh`/`MemoryMax` de
+#: `s9-knowledge-worker.service`) cuenta mas cosas que las que ve `RLIMIT_AS`:
+#:
+#:   * lo que el HIJO reserva de nuevo ............ <= este presupuesto;
+#:   * la cache de paginas del fichero leido ...... <= el tope de tamano de
+#:     fuente (`S9K_INGEST_MAX_FILE_MB`, 256 MB por defecto);
+#:   * el PADRE y las paginas que el hijo COPIA al escribir sobre lo heredado
+#:     del fork (invisibles para `RLIMIT_AS`, que ya las contaba como ocupadas)
+#:     .......................................... <= `RESERVA_PADRE_MB`.
+#:
+#: Presupuesto + fichero (1280 MB) cabe bajo `MemoryHigh` (1792M): en una
+#: ingesta normal el kernel no tiene que frenar al servicio. Y presupuesto +
+#: fichero + reserva (1792 MB) cabe bajo `MemoryMax` (2G): el `MemoryError` del
+#: propio tope salta ANTES que el `SIGKILL` del cgroup. Una prueba comprueba
+#: estas dos desigualdades leyendo la unidad. Subir el tope de tamano de fuente
+#: o este presupuesto obliga a rehacer la cuenta.
+DEFECTO_MEMORIA_MB = 1024
+
+#: Lo que se reserva para el proceso PADRE del worker y para las copias que el
+#: hijo hace de paginas heredadas: el worker con el motor importado ronda unos
+#: cientos de MB de residente, y en el peor caso el hijo copia todo lo que
+#: hereda. Es una estimacion, no una medida en la VM; se deja explicita para
+#: que la cuenta de arriba se pueda revisar con un numero real.
+RESERVA_PADRE_MB = 512
 
 #: Cuantos registros del hijo se devuelven como mucho. Un trabajo que registra
 #: sin control no puede convertir el canal de vuelta en el problema.
 MAX_REGISTROS = 2000
 
+#: Cuantas lineas del fichero de registro del hijo se rescatan cuando muere sin
+#: responder, y cuantos bytes del final se leen como mucho para buscarlas.
+LINEAS_RESCATADAS = 40
+BYTES_RESCATADOS = 16 * 1024
+
 _MB = 1024 * 1024
+_FORMATO_FICHERO = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
 
 class TiempoAgotado(Exception):
@@ -79,7 +119,7 @@ class TiempoAgotado(Exception):
 
 class RecursosAgotados(Exception):
     """El hijo agoto la memoria o la pila (`MemoryError` / `RecursionError`),
-    o murio por `SIGKILL` (el kernel lo mata asi al pasar `MemoryMax`)."""
+    o murio por `SIGKILL` (el OOM del cgroup lo mata asi al pasar `MemoryMax`)."""
 
     def __init__(self, motivo: str):
         super().__init__(motivo)
@@ -144,11 +184,21 @@ class _Capturador(logging.Handler):
             pass
 
 
-def _hijo(funcion: Callable[[], Any], canal: Any, memoria_mb: int) -> None:
+def _hijo(funcion: Callable[[], Any], canal: Any, memoria_mb: int,
+          registro_en_fichero: Optional[str]) -> None:
     registros: list = []
     raiz = logging.getLogger()
     for manejador in list(raiz.handlers):
         raiz.removeHandler(manejador)
+    # El fichero va PRIMERO: si el capturador rompe un registro, la linea del
+    # fichero ya esta escrita. `FileHandler` vuelca cada registro al emitirlo.
+    if registro_en_fichero:
+        try:
+            en_fichero = logging.FileHandler(registro_en_fichero, encoding="utf-8")
+            en_fichero.setFormatter(logging.Formatter(_FORMATO_FICHERO))
+            raiz.addHandler(en_fichero)
+        except OSError:
+            pass  # sin fichero se pierde el rescate, no el trabajo
     raiz.addHandler(_Capturador(registros))
     try:
         limite = _espacio_ocupado() + memoria_mb * _MB
@@ -181,6 +231,32 @@ def _reemitir(registros: list) -> None:
             continue
 
 
+def ultimas_lineas(ruta: str, lineas: int = LINEAS_RESCATADAS,
+                   maximo: int = BYTES_RESCATADOS) -> list[str]:
+    """Las ultimas `lineas` del fichero de registro del hijo (como mucho `maximo` bytes)."""
+    try:
+        with open(ruta, "rb") as fichero:
+            fichero.seek(0, os.SEEK_END)
+            tamano = fichero.tell()
+            fichero.seek(max(0, tamano - maximo))
+            cola = fichero.read().decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    return [linea for linea in cola.splitlines() if linea.strip()][-lineas:]
+
+
+def _rescatar(ruta: Optional[str], motivo: str) -> None:
+    """Deja en el log del padre lo ultimo que el hijo registro antes de morir."""
+    if not ruta:
+        return
+    cola = ultimas_lineas(ruta)
+    if cola:
+        log.error("%s; ultimas lineas registradas por el trabajo:\n%s",
+                  motivo, "\n".join(cola))
+    else:
+        log.error("%s; el trabajo no llego a registrar nada", motivo)
+
+
 def ejecutar_aislado(
     funcion: Callable[[], Any], *, segundos: int, memoria_mb: int
 ) -> Any:
@@ -190,35 +266,48 @@ def ejecutar_aislado(
     vuelta tiene que poder serializarse (`pickle`): que sea pequeno es cosa de
     quien llama.
     """
+    try:
+        descriptor, ruta = tempfile.mkstemp(prefix="s9k-trabajo-", suffix=".log")
+        os.close(descriptor)
+    except OSError:
+        ruta = None
     contexto = multiprocessing.get_context("fork")
     lector, escritor = contexto.Pipe(duplex=False)
     proceso = contexto.Process(
-        target=_hijo, args=(funcion, escritor, memoria_mb), name="s9k-trabajo"
+        target=_hijo, args=(funcion, escritor, memoria_mb, ruta), name="s9k-trabajo"
     )
-    proceso.start()
-    escritor.close()
     try:
-        if not lector.poll(segundos):
-            log.error("trabajo sin terminar a los %s s: se detiene el proceso %s",
-                      segundos, proceso.pid)
-            proceso.kill()
-            proceso.join(10)
-            raise TiempoAgotado(segundos)
+        proceso.start()
+        escritor.close()
         try:
-            tipo, carga, registros = lector.recv()
-        except EOFError:
-            proceso.join(10)
-            codigo = proceso.exitcode
-            log.error("el proceso del trabajo termino sin respuesta (codigo %s)", codigo)
-            if codigo is not None and codigo < 0 and -codigo == 9:
-                raise RecursosAgotados("SIGKILL")
-            raise FalloDelHijo(f"el proceso del trabajo termino con codigo {codigo}")
+            if not lector.poll(segundos):
+                proceso.kill()
+                proceso.join(10)
+                _rescatar(ruta, f"trabajo detenido al agotar el plazo de {segundos} s "
+                                f"(proceso {proceso.pid})")
+                raise TiempoAgotado(segundos)
+            try:
+                tipo, carga, registros = lector.recv()
+            except EOFError:
+                proceso.join(10)
+                codigo = proceso.exitcode
+                _rescatar(ruta, f"el proceso del trabajo termino sin responder "
+                                f"(codigo de salida {codigo})")
+                if codigo is not None and codigo < 0 and -codigo == 9:
+                    raise RecursosAgotados("SIGKILL")
+                raise FalloDelHijo(f"el proceso del trabajo termino con codigo {codigo}")
+        finally:
+            lector.close()
+            proceso.join(5)
+            if proceso.is_alive():
+                proceso.kill()
+                proceso.join(10)
     finally:
-        lector.close()
-        proceso.join(5)
-        if proceso.is_alive():
-            proceso.kill()
-            proceso.join(10)
+        if ruta:
+            try:
+                os.unlink(ruta)
+            except OSError:
+                pass
     _reemitir(registros)
     if tipo == "ok":
         return carga
@@ -229,6 +318,7 @@ def ejecutar_aislado(
 
 __all__ = [
     "DEFECTO_MEMORIA_MB", "DEFECTO_SEGUNDOS", "ENV_MAX_MEMORIA_MB",
-    "ENV_MAX_SEGUNDOS", "FalloDelHijo", "RecursosAgotados", "TiempoAgotado",
-    "ejecutar_aislado", "max_memoria_mb", "max_segundos",
+    "ENV_MAX_SEGUNDOS", "FalloDelHijo", "RESERVA_PADRE_MB", "RecursosAgotados",
+    "TiempoAgotado", "ejecutar_aislado", "max_memoria_mb", "max_segundos",
+    "ultimas_lineas",
 ]

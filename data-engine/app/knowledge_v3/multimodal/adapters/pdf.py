@@ -86,10 +86,38 @@ def _open_reader(data: bytes, where: str) -> Any:
     except SERVER_FAILURES:
         raise
     except Exception as exc:  # pypdf lanza varios tipos propios
+        if _fallo_de_cifrado(exc):
+            # Cifrado por CERTIFICADO, DRM o un algoritmo que pypdf no
+            # implementa: el fichero puede estar perfecto. Decir «danado»
+            # seria falso y mandaria a reexportar algo que no se puede abrir.
+            raise errors.NormalizationError(
+                errors.ENCRYPTION_UNSUPPORTED,
+                f"{where} usa un cifrado que no se puede abrir: {type(exc).__name__}",
+            ) from exc
         raise errors.NormalizationError(
             errors.CORRUPT_SOURCE, f"{where} no se puede abrir como PDF: {exc}"
         ) from exc
     return reader
+
+
+def _fallo_de_cifrado(exc: BaseException) -> bool:
+    """¿El fallo al abrir viene del CIFRADO y no de un fichero danado?
+
+    Se decide por DONDE nace la excepcion, no por su texto: si alguno de los
+    marcos de la traza esta en los modulos de cifrado de pypdf
+    (`_encryption`, `_crypt_providers`) --que es donde pypdf rechaza un
+    `/Filter` distinto de `/Standard` o una revision que no implementa--, o si
+    es la `DependencyError` de pypdf (falta la biblioteca criptografica).
+    """
+    if type(exc).__name__ == "DependencyError":
+        return True
+    marco = exc.__traceback__
+    while marco is not None:
+        fichero = marco.tb_frame.f_code.co_filename.replace("\\", "/")
+        if "/pypdf/" in fichero and ("_encryption" in fichero or "_crypt_providers" in fichero):
+            return True
+        marco = marco.tb_next
+    return False
 
 
 def _text_outside_pages(reader: Any) -> bool:

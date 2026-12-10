@@ -210,7 +210,8 @@ def test_las_paginas_sin_leer_de_un_pdf_tienen_frase_propia():
 def test_las_paginas_ilegibles_y_los_limites_tienen_frase_propia():
     frase = panel_errors.carencia("PDF_PAGINAS_ILEGIBLES")
     assert frase.find("PDF_PAGINAS_ILEGIBLES") < 0, "carencia sin frase en el panel"
-    for codigo in ("PDF_CON_CONTRASENA", "PDF_TEXTO_SOLO_EN_ANOTACIONES",
+    for codigo in ("PDF_CON_CONTRASENA", "PDF_CIFRADO_NO_SOPORTADO",
+                   "PDF_TEXTO_SOLO_EN_ANOTACIONES",
                    "FUENTE_DEMASIADO_GRANDE", "INGEST_TIEMPO_AGOTADO",
                    "INGEST_RECURSOS_AGOTADOS"):
         assert codigo in panel_errors.CATALOGO, codigo

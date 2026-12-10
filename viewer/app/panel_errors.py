@@ -329,6 +329,11 @@ CATALOGO: dict[str, str] = {
         "Este PDF esta protegido con una contrasena de apertura, y la ingesta "
         "no tiene esa contrasena. No se ha ingerido nada. Guarda una copia del "
         "documento sin contrasena de apertura y sube esa.",
+    "PDF_CIFRADO_NO_SOPORTADO":
+        "Este PDF esta protegido con un cifrado que el servidor no sabe abrir "
+        "(por ejemplo, por certificado o con proteccion de derechos, DRM). No "
+        "es que el fichero este danado. No se ha ingerido nada. Si tienes una "
+        "copia del documento sin esa proteccion, sube esa.",
     "PDF_TEXTO_SOLO_EN_ANOTACIONES":
         "Las paginas de este PDF no tienen texto propio: el unico texto esta en "
         "anotaciones o en campos de formulario, que esta ingesta no lee. No se "

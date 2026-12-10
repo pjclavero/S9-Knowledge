@@ -316,8 +316,10 @@ ENV_DIRECTORIO_DE_FUENTES = "S9K_INGEST_SOURCES_DIR"
 #: (`jobs/handlers/ingest_v3.py`, `DEFECTO_MAX_FICHERO_MB`); una prueba compara
 #: los dos defectos. 256 MB: un PDF de ese tamano casi siempre es imagen, y su
 #: texto cabe con holgura en el presupuesto de memoria del worker
-#: (`S9K_INGEST_MAX_MEMORY_MB`, 1536 MB por defecto). Un valor invalido usa el
-#: defecto: el tope no se apaga.
+#: (`S9K_INGEST_MAX_MEMORY_MB`, 1024 MB por defecto). Un valor invalido usa el
+#: defecto: el tope no se apaga. Subirlo obliga a revisar la cuenta de memoria
+#: del worker (`jobs/limites.py`, `MemoryHigh`/`MemoryMax` de su unidad): la
+#: cache de paginas del fichero cuenta en el cgroup del servicio.
 ENV_MAX_FICHERO_MB = "S9K_INGEST_MAX_FILE_MB"
 DEFECTO_MAX_FICHERO_MB = 256
 MOTIVO_DEMASIADO_GRANDE = "FUENTE_DEMASIADO_GRANDE"

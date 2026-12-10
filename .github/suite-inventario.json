@@ -260,7 +260,7 @@
     "data-engine/app/tests/test_knowledge_v3_negation_battery.py": 31,
     "data-engine/app/tests/test_knowledge_v3_negation_policy_metrics.py": 4,
     "data-engine/app/tests/test_knowledge_v3_pdf_libros_largos.py": 14,
-    "data-engine/app/tests/test_knowledge_v3_pdf_realista_y_limites.py": 16,
+    "data-engine/app/tests/test_knowledge_v3_pdf_realista_y_limites.py": 20,
     "data-engine/app/tests/test_knowledge_v3_planner_hardening.py": 19,
     "data-engine/app/tests/test_knowledge_v3_planner_reproducibility.py": 1,
     "data-engine/app/tests/test_knowledge_v3_providers_authority.py": 15,
@@ -580,7 +580,7 @@
     "viewer/tests/test_graph_ux_v2.py",
     "viewer/tests/test_panel_apply_desde_la_ui.py"
   ],
-  "total": 11011,
+  "total": 11015,
   "modulos": {
     "contracts/knowledge-v3/v1/tests/test_contracts_v3.py": 526,
     "contracts/review-ingest/v1/tests/test_contracts_v1.py": 38,
@@ -682,7 +682,7 @@
     "data-engine/app/tests/test_knowledge_v3_negation_battery.py": 31,
     "data-engine/app/tests/test_knowledge_v3_negation_policy_metrics.py": 4,
     "data-engine/app/tests/test_knowledge_v3_pdf_libros_largos.py": 14,
-    "data-engine/app/tests/test_knowledge_v3_pdf_realista_y_limites.py": 17,
+    "data-engine/app/tests/test_knowledge_v3_pdf_realista_y_limites.py": 21,
     "data-engine/app/tests/test_knowledge_v3_planner_hardening.py": 19,
     "data-engine/app/tests/test_knowledge_v3_planner_reproducibility.py": 1,
     "data-engine/app/tests/test_knowledge_v3_providers_authority.py": 24,

@@ -179,6 +179,12 @@ CODIGOS = {
         "no tiene esa contrasena. No se ha ingerido nada. Guarda una copia del "
         "documento sin contrasena de apertura y sube esa."
     ),
+    "PDF_CIFRADO_NO_SOPORTADO": (
+        "Este PDF esta protegido con un cifrado que el servidor no sabe abrir "
+        "(por ejemplo, por certificado o con proteccion de derechos, DRM). No "
+        "es que el fichero este danado. No se ha ingerido nada. Si tienes una "
+        "copia del documento sin esa proteccion, sube esa."
+    ),
     "PDF_TEXTO_SOLO_EN_ANOTACIONES": (
         "Las paginas de este PDF no tienen texto propio: el unico texto esta en "
         "anotaciones o en campos de formulario, que esta ingesta no lee. No se "
@@ -274,6 +280,7 @@ PERMANENTES = frozenset({
     "PDF_SIN_TEXTO_EXTRAIBLE",
     "PDF_ILEGIBLE",
     "PDF_CON_CONTRASENA",
+    "PDF_CIFRADO_NO_SOPORTADO",
     "PDF_TEXTO_SOLO_EN_ANOTACIONES",
     "FUENTE_DEMASIADO_GRANDE",
     # LOS LIMITES TAMPOCO SE REINTENTAN SOLOS. El mismo trabajo volveria a
@@ -292,6 +299,7 @@ PERMANENTES = frozenset({
 #: y que este handler publica tal cual (los dos estan en `CODIGOS`).
 _CODIGOS_PDF = frozenset({
     "PDF_SIN_TEXTO_EXTRAIBLE", "PDF_ILEGIBLE", "PDF_CON_CONTRASENA",
+    "PDF_CIFRADO_NO_SOPORTADO",
     "PDF_TEXTO_SOLO_EN_ANOTACIONES",
 })
 
@@ -1086,6 +1094,8 @@ def _ingerir(fuente: Path, perfil: Path, catalogo: Optional[Path],
         if nombre == "NormalizationError" and fuente.suffix.lower() == ".pdf":
             if motivo == "PASSWORD_REQUIRED":
                 raise IngestV3Error("PDF_CON_CONTRASENA") from exc
+            if motivo == "ENCRYPTION_UNSUPPORTED":
+                raise IngestV3Error("PDF_CIFRADO_NO_SOPORTADO") from exc
             if motivo in {"CORRUPT_SOURCE", "EMPTY_SOURCE"}:
                 raise IngestV3Error("PDF_ILEGIBLE") from exc
         if nombre in {"PipelineError", "FileNotFoundError", "ValueError",

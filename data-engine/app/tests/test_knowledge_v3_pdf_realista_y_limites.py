@@ -462,9 +462,89 @@ def _a_bytes(valor: str) -> int:
 
 def test_la_unidad_del_worker_tiene_techo_de_memoria_y_cede_ante_el_oom():
     d = _directivas(UNIDAD_WORKER)
-    for clave in ("MemoryHigh", "MemoryMax", "OOMScoreAdjust"):
+    for clave in ("MemoryHigh", "MemoryMax", "OOMScoreAdjust", "OOMPolicy"):
         assert d.get(clave), f"la unidad del worker no declara {clave}"
-    assert _a_bytes(d["MemoryHigh"]) < _a_bytes(d["MemoryMax"])
     assert int(d["OOMScoreAdjust"]) > 0, "el worker tiene que ceder antes que Neo4j"
-    # El presupuesto del hijo salta ANTES que el techo del servicio.
-    assert limites.DEFECTO_MEMORIA_MB * MB < _a_bytes(d["MemoryMax"])
+    # EL OOM DEL HIJO NO PUEDE PARAR AL PADRE. Con el defecto de systemd
+    # (`stop`), el OOM del cgroup sobre el hijo detiene la unidad entera; el
+    # trabajo se quedaria «running» y la promesa INGEST_RECURSOS_AGOTADOS
+    # seria falsa.
+    assert d["OOMPolicy"] == "continue", d["OOMPolicy"]
+
+
+def test_los_topes_de_memoria_cuadran_entre_si():
+    """La relacion entre los tres valores, no solo que uno sea menor.
+
+    El cgroup cuenta el presupuesto del hijo, la cache de paginas del fichero
+    (hasta el tope de tamano de fuente) y el padre con las copias tras el fork
+    (`RESERVA_PADRE_MB`), que `RLIMIT_AS` no ve. Para que el tope propio salte
+    ANTES que el del cgroup:
+
+        hijo + fichero            <= MemoryHigh < MemoryMax
+        hijo + fichero + reserva  <= MemoryMax
+    """
+    d = _directivas(UNIDAD_WORKER)
+    alto, maximo = _a_bytes(d["MemoryHigh"]), _a_bytes(d["MemoryMax"])
+    hijo = limites.DEFECTO_MEMORIA_MB * MB
+    fichero = ingest_v3.DEFECTO_MAX_FICHERO_MB * MB
+    reserva = limites.RESERVA_PADRE_MB * MB
+    assert alto < maximo
+    assert hijo + fichero <= alto, (
+        f"presupuesto ({hijo // MB}) + fichero ({fichero // MB}) MB no caben bajo "
+        f"MemoryHigh ({alto // MB} MB): el kernel frenaria toda ingesta normal")
+    assert hijo + fichero + reserva <= maximo, (
+        f"presupuesto + fichero + reserva ({(hijo + fichero + reserva) // MB} MB) "
+        f"pasan de MemoryMax ({maximo // MB} MB): el OOM del cgroup saltaria "
+        "antes que el tope propio")
+
+
+def test_un_hijo_muerto_por_SIGKILL_es_RecursosAgotados_y_deja_su_registro(caplog):
+    """La rama exitcode -9 (lo que hace el OOM del cgroup), simulada."""
+    import logging
+    import os
+    import signal
+
+    def muere_por_oom():
+        logging.getLogger("prueba.p2").warning("MARCADOR-ANTES-DEL-SIGKILL")
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    with caplog.at_level(logging.ERROR, logger="jobs.limites"):
+        with pytest.raises(limites.RecursosAgotados) as exc:
+            limites.ejecutar_aislado(muere_por_oom, segundos=60, memoria_mb=256)
+    assert exc.value.motivo == "SIGKILL"
+    rescatado = "\n".join(r.getMessage() for r in caplog.records)
+    assert rescatado.find("MARCADOR-ANTES-DEL-SIGKILL") >= 0, (
+        "el registro del hijo muerto por SIGKILL se ha perdido")
+
+
+def test_al_agotar_el_plazo_el_registro_del_hijo_queda_en_el_log(caplog):
+    import logging
+
+    def registra_y_se_cuelga():
+        logging.getLogger("prueba.p2").warning("MARCADOR-ANTES-DEL-CUELGUE")
+        re.match(r"(a+)+$", "a" * 64 + "b")
+
+    with caplog.at_level(logging.ERROR, logger="jobs.limites"):
+        with pytest.raises(limites.TiempoAgotado):
+            limites.ejecutar_aislado(registra_y_se_cuelga, segundos=2, memoria_mb=256)
+    rescatado = "\n".join(r.getMessage() for r in caplog.records)
+    assert rescatado.find("MARCADOR-ANTES-DEL-CUELGUE") >= 0, (
+        "el registro del hijo detenido por plazo se ha perdido")
+
+
+def test_un_cifrado_no_soportado_no_se_llama_danado(tmp_path):
+    """Cifrado por certificado (`/Adobe.PubSec`): el fichero esta bien formado
+    y pypdf no sabe abrirlo. Ni «danado» ni «contrasena»: su propio codigo."""
+    datos = make_pdf(PAGINAS_NOTA)
+    cifrado = datos.replace(
+        b"/Root 1 0 R >>",
+        b"/Root 1 0 R /Encrypt << /Filter /Adobe.PubSec /SubFilter /adbe.pkcs7.s5 "
+        b"/V 4 /Length 128 /Recipients [<00>] >> "
+        b"/ID [<00112233445566778899aabbccddeeff> <00112233445566778899aabbccddeeff>] >>",
+    )
+    assert cifrado != datos
+    pdf = tmp_path / "con-certificado.pdf"
+    pdf.write_bytes(cifrado)
+    with pytest.raises(PipelineError) as exc:
+        ingest_cli.run_ingest(pdf, profile_path=PERFIL, catalog_path=CATALOGO, now=AHORA)
+    assert exc.value.code == ingest_cli.PDF_CIFRADO_NO_SOPORTADO, exc.value

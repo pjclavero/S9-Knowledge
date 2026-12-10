@@ -57,18 +57,29 @@ TimeoutStopSec=120
 # pagecache, del orden de 4 GB), el visor y el sistema: al worker le quedan
 # unos 2 GB. Tres capas, de la mas fina a la mas bruta:
 #   1. cada ingesta corre en un proceso hijo con RLIMIT_AS = lo que ya ocupa +
-#      S9K_INGEST_MAX_MEMORY_MB (1536 MB por defecto, `jobs/limites.py`):
+#      S9K_INGEST_MAX_MEMORY_MB (1024 MB por defecto, `jobs/limites.py`):
 #      pasarse es un MemoryError dentro del hijo y el trabajo termina con
 #      INGEST_RECURSOS_AGOTADOS, explicado;
 #   2. MemoryHigh: por encima, el kernel frena y reclama memoria del servicio
 #      en vez de dejar que crezca a costa de Neo4j;
-#   3. MemoryMax: techo duro del servicio entero (worker + hijo); si se toca,
-#      el OOM del cgroup mata al proceso que mas ocupa, que es el hijo, y el
-#      trabajo termina tambien con INGEST_RECURSOS_AGOTADOS.
+#   3. MemoryMax: techo duro del servicio entero (padre + hijo + cache de
+#      paginas del fichero). Si se toca, el OOM del cgroup mata al proceso que
+#      mas ocupa, que es el hijo; con OOMPolicy=continue (abajo) el padre SIGUE
+#      VIVO, ve al hijo muerto por SIGKILL y el trabajo termina tambien con
+#      INGEST_RECURSOS_AGOTADOS.
+# LA CUENTA (ver `jobs/limites.py`, DEFECTO_MEMORIA_MB): presupuesto del hijo
+# (1024) + fichero (256, S9K_INGEST_MAX_FILE_MB) = 1280 MB < MemoryHigh, y
+# + reserva del padre y de las copias tras el fork (512) = 1792 MB < MemoryMax:
+# el tope propio salta ANTES que el del cgroup. Una prueba lo comprueba.
+# Subir cualquiera de esos tres valores obliga a revisar estas dos lineas.
+# OOMPolicy=continue: el defecto de systemd es `stop`, y con el el OOM de UN
+# hijo detiene la unidad ENTERA, padre incluido; el trabajo se quedaria
+# «running» hasta que lo liberase el reaper por inactividad, y se reintentaria.
 # OOMScoreAdjust: si la VM ENTERA se queda sin memoria, que el kernel elija
 # antes este worker (relanzable, Restart=always) que Neo4j o el visor.
 MemoryHigh=1792M
 MemoryMax=2G
+OOMPolicy=continue
 OOMScoreAdjust=500
 
 [Install]

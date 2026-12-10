@@ -152,6 +152,7 @@ KIND_BY_EXTENSION = {
 PDF_SIN_TEXTO_EXTRAIBLE = "PDF_SIN_TEXTO_EXTRAIBLE"
 PDF_ILEGIBLE = "PDF_ILEGIBLE"
 PDF_CON_CONTRASENA = "PDF_CON_CONTRASENA"
+PDF_CIFRADO_NO_SOPORTADO = "PDF_CIFRADO_NO_SOPORTADO"
 PDF_TEXTO_SOLO_EN_ANOTACIONES = "PDF_TEXTO_SOLO_EN_ANOTACIONES"
 
 
@@ -304,6 +305,8 @@ def exigir_texto_nativo_pdf(source: SourceInput) -> None:
     Cada causa tiene su codigo, porque cada una pide al operador algo distinto:
 
       * `PDF_CON_CONTRASENA`: cifrado con contrasena de APERTURA;
+      * `PDF_CIFRADO_NO_SOPORTADO`: cifrado por certificado, DRM o un
+        algoritmo que no se sabe abrir (el fichero puede estar perfecto);
       * `PDF_ILEGIBLE`: no se abre, o no se puede leer ni una pagina;
       * `PDF_TEXTO_SOLO_EN_ANOTACIONES`: las paginas no tienen texto, pero hay
         texto en notas o campos de formulario (decir «escaneado» seria falso);
@@ -318,11 +321,10 @@ def exigir_texto_nativo_pdf(source: SourceInput) -> None:
     try:
         sonda = probe_native_text(source.data, where=source.original_name)
     except normalization_errors.NormalizationError as exc:
-        codigo = (
-            PDF_CON_CONTRASENA
-            if exc.reason_code == normalization_errors.PASSWORD_REQUIRED
-            else PDF_ILEGIBLE
-        )
+        codigo = {
+            normalization_errors.PASSWORD_REQUIRED: PDF_CON_CONTRASENA,
+            normalization_errors.ENCRYPTION_UNSUPPORTED: PDF_CIFRADO_NO_SOPORTADO,
+        }.get(exc.reason_code, PDF_ILEGIBLE)
         raise PipelineError(
             "input",
             f"{codigo}: {source.original_name} no se puede leer como PDF "

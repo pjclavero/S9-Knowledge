@@ -38,3 +38,6 @@ EXTERNAL_PROVIDER_NOT_ALLOWED = "EXTERNAL_PROVIDER_NOT_ALLOWED"
 #: El PDF esta cifrado y pide una contrasena de APERTURA (no la vacia). No es un
 #: fichero danado: se dice con su propio codigo.
 PASSWORD_REQUIRED = "PASSWORD_REQUIRED"
+#: El PDF usa un cifrado que no se sabe abrir (certificado, DRM, algoritmo no
+#: implementado). Tampoco es un fichero danado.
+ENCRYPTION_UNSUPPORTED = "ENCRYPTION_UNSUPPORTED"
