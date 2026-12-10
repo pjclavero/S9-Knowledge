@@ -176,17 +176,23 @@ MUTACIONES = [
         # "canonico" a un workspace real ajeno, y su partida SI esta en la
         # enumeracion, asi que el grant pasa (302) si esta mutacion no
         # enrojece.
-        "M1b — `es_workspace_canonico` devuelve siempre True: un workspace "
+        "M1b — `es_juego_del_despliegue` devuelve siempre True: un workspace "
         "inventado (o uno real pero no canónico) vuelve a comportarse como "
         "el ámbito efectivo",
         "viewer/app/authz/existencia.py",
-        """    canonico = workspace_canonico()
-    if not canonico:
+        # M-1: la guarda se llama ahora `es_juego_del_despliegue` y compara
+        # contra el CONJUNTO de juegos; la mutacion es la misma (siempre True).
+        # Su testigo HTTP ya no usa un segundo juego real (desde M-1 es un
+        # juego del despliegue y conceder en el es correcto): fuerza que la
+        # enumeracion de partidas admita la partida en un workspace que no es
+        # juego, para que solo la guarda de workspace pueda pararlo.
+        """    juegos = juegos_del_despliegue()
+    if not juegos:
         return False""",
-        """    canonico = workspace_canonico()
+        """    juegos = juegos_del_despliegue()
     if True:
         return True""",
-        ["test_conceder_a_un_workspace_real_pero_no_canonico_sigue_rechazado",
+        ["test_conceder_a_un_workspace_que_no_es_juego_del_despliegue_sigue_rechazado",
          "test_un_workspace_inventado_no_contiene_partidas_ni_las_suyas"],
         "se comporta como un ámbito real",
     ),
@@ -220,12 +226,12 @@ MUTACIONES = [
         lambda texto: mutar_en_funcion(
             texto,
             "admin_partidas_grant",
-            "    if not existencia.es_workspace_canonico(workspace):",
-            "    if False and not existencia.es_workspace_canonico(workspace):",
+            "    if not existencia.es_juego_del_despliegue(workspace):",
+            "    if False and not existencia.es_juego_del_despliegue(workspace):",
         ),
         None,
-        ["test_conceder_a_un_workspace_real_pero_no_canonico_sigue_rechazado"],
-        "se concedió acceso a un workspace real pero NO canónico",
+        ["test_conceder_a_un_workspace_que_no_es_juego_del_despliegue_sigue_rechazado"],
+        "se concedió acceso a un workspace que NO es un juego del despliegue",
     ),
     (
         # El primer pase mutaba esta linea a

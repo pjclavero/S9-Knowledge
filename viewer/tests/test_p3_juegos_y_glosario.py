@@ -313,7 +313,10 @@ def test_alta_de_juego_crea_perfil_y_catalogo_que_el_motor_acepta(entorno):
     assert NOMBRE_L5R in _glosario(c)
 
 
-def test_alta_no_pisa_un_juego_ni_abre_un_segundo_juego_ni_inventa_carpetas(entorno):
+def test_alta_no_pisa_un_juego_ni_repite_su_identificador_ni_inventa_carpetas(entorno):
+    """M-5: un segundo juego SÍ se puede dar de alta (antes, `UnSoloJuego`).
+    Lo que sigue sin poderse: pisar un juego, repetir el identificador de otro
+    juego (N-4) o inventar carpetas."""
     e = entorno
     c = _cliente(e, "jefa")
     assert _alta(c).status_code == 303
@@ -324,17 +327,87 @@ def test_alta_no_pisa_un_juego_ni_abre_un_segundo_juego_ni_inventa_carpetas(ento
     assert "ya tiene perfil de juego" in otra.text
     assert _perfil(e).read_bytes() == antes
 
-    segundo = _alta(c, carpeta="trudvang", nombre="Crónicas de Trudvang", identificador=WS_T)
-    assert segundo.status_code == 409
-    assert "un solo juego" in segundo.text
-    assert not _perfil(e, "trudvang").exists()
+    repetido = _alta(c, carpeta="trudvang", nombre="Crónicas de Trudvang",
+                     identificador=WS, confirmar="si")
+    assert repetido.status_code == 409, (
+        f"se dio de alta un juego con el identificador de otro: HTTP {repetido.status_code}")
+    assert "ya declara el juego" in htmlmod.unescape(repetido.text)
+    assert not _perfil(e, "trudvang").exists(), (
+        "se dio de alta un juego con el identificador de otro")
     assert not _catalogo(e, "trudvang").exists()
 
     for carpeta in ("no-existe", "../fuera", "_plantilla"):
-        r = _alta(c, carpeta=carpeta, nombre="X", identificador="x")
+        r = _alta(c, carpeta=carpeta, nombre="X", identificador="x", confirmar="si")
         assert r.status_code == 404, (carpeta, r.status_code)
     assert sorted(p.name for p in e["boveda"].iterdir()) == ["_plantilla", "l5r", "trudvang"]
     assert not (e["boveda"] / "_plantilla" / "perfil-operador.json").exists()
+
+
+def test_alta_de_un_segundo_juego_desde_la_web(entorno):
+    """M-5: el segundo juego se da de alta por la web, con su propio
+    identificador (que hay que confirmar: no se puede cambiar después), y la
+    autoridad de workspace ve LOS DOS juegos, cada uno con su material."""
+    from app import sources_catalog
+    from app.auth import audit
+    from app.authz import autoridad_workspace
+
+    e = entorno
+    c = _cliente(e, "jefa")
+    assert _alta(c).status_code == 303
+
+    pagina = c.get("/admin/juegos").text
+    assert 'data-state="un-solo-juego"' not in pagina
+    assert re.search(r'name="identificador"[^>]*value="trudvang"', pagina), (
+        "para el segundo juego no se sugiere un identificador propio")
+
+    sin_confirmar = _alta(c, carpeta="trudvang", nombre="Crónicas de Trudvang",
+                          identificador=WS_T)
+    assert sin_confirmar.status_code == 400 and "Marca la casilla" in htmlmod.unescape(
+        sin_confirmar.text)
+    assert not _perfil(e, "trudvang").exists()
+
+    segundo = _alta(c, carpeta="trudvang", nombre="Crónicas de Trudvang",
+                    identificador=WS_T, confirmar="si")
+    assert segundo.status_code == 303, segundo.text[:400]
+    assert json.loads(_perfil(e, "trudvang").read_text(encoding="utf-8"))["workspace"] == WS_T
+
+    resuelta = autoridad_workspace.resolver()
+    assert resuelta.juegos == tuple(sorted((WS, WS_T))), resuelta.diagnostico()
+    assert resuelta.valor == WS and resuelta.resuelto and not resuelta.diverge
+    fuentes, _ = sources_catalog.listar_fuentes_boveda()
+    assert {f.ruta.name: f.ambito.workspace for f in fuentes} == {
+        "corte.md": WS, "saga.md": WS_T}
+    assert sorted(ev["workspace"] for ev in _eventos(e, audit.GAME_REGISTERED)) == sorted(
+        [WS, WS_T])
+
+
+def test_dos_carpetas_con_el_mismo_juego_se_rechazan_con_un_error_claro(entorno):
+    """N-4: si la bóveda ya tiene dos carpetas que declaran el mismo juego
+    (escritas a mano), la pantalla de juegos lo dice, y ninguna de las dos
+    aporta material ni es un juego del despliegue."""
+    from app import glosario_juego as gj
+    from app import sources_catalog
+    from app.authz import autoridad_workspace
+
+    e = entorno
+    for carpeta in ("l5r", "trudvang"):
+        _perfil(e, carpeta).write_text(
+            json.dumps(gj.perfil_nuevo(WS, NOMBRE_L5R), ensure_ascii=False), encoding="utf-8")
+
+    c = _cliente(e, "jefa")
+    pagina = htmlmod.unescape(c.get("/admin/juegos").text)
+    assert 'data-state="juego-repetido"' in pagina
+    assert "declaran el mismo juego" in pagina
+    assert pagina.count("Juego repetido:") == 2
+
+    resuelta = autoridad_workspace.resolver()
+    assert WS not in resuelta.juegos and resuelta.juegos_duplicados == (WS,)
+    fuentes, rechazos = sources_catalog.listar_fuentes_boveda()
+    assert fuentes == []
+    assert {r["ruta"] for r in rechazos if r["motivo"] == "JUEGO_REPETIDO"} == {"l5r", "trudvang"}
+
+    r = c.get("/admin/juegos/glosario?juego=l5r")
+    assert r.status_code == 409 and "mismo juego" in htmlmod.unescape(r.text)
 
 
 def test_alta_valida_el_identificador_y_el_nombre(entorno):
@@ -846,9 +919,11 @@ def _perfil_en_disco(e, carpeta, datos):
 
 
 def test_dos_altas_simultaneas_no_pasan_las_dos(entorno, monkeypatch):
-    """P2.1(a): sin cerrojo global, las dos altas pasaban la comprobación de
-    «no hay otro juego» antes de que ninguna escribiera, y el producto quedaba
-    con dos perfiles (WORKSPACE_AUTHORITY_MULTIPLE_PROFILES)."""
+    """P2.1(a): sin cerrojo global, las dos altas pasaban la comprobación
+    antes de que ninguna escribiera. M-5: con varios juegos permitidos, lo que
+    el cerrojo impide es que dos altas SIMULTÁNEAS con el MISMO identificador
+    pasen las dos la comprobación de «nadie declara ya este juego» y dejen dos
+    carpetas con el mismo juego (N-4)."""
     import threading
     import time
 
@@ -867,9 +942,9 @@ def test_dos_altas_simultaneas_no_pasan_las_dos(entorno, monkeypatch):
     def _alta_directa(carpeta):
         try:
             gj.dar_de_alta(carpeta, "Juego " + carpeta, WS,
-                           declarado_por_despliegue=WS, confirmar_nuevo=False)
+                           declarado_por_despliegue=WS, confirmar_nuevo=True)
             resultados[carpeta] = "alta"
-        except gj.UnSoloJuego:
+        except gj.JuegoYaDeclarado:
             resultados[carpeta] = "rechazada"
 
     hilos = [threading.Thread(target=_alta_directa, args=(c,)) for c in ("l5r", "trudvang")]
@@ -883,14 +958,20 @@ def test_dos_altas_simultaneas_no_pasan_las_dos(entorno, monkeypatch):
 
 
 def test_un_perfil_roto_en_otra_carpeta_tambien_cierra_el_alta(entorno):
-    """P2.1(b): un perfil inválido o a medio sincronizar en otra carpeta cuenta."""
+    """P2.1(b): un perfil inválido o a medio sincronizar en otra carpeta cuenta.
+
+    M-5: ya no porque haya «otro juego» (se admiten varios), sino porque no se
+    sabe QUÉ juego declara: podría ser el mismo que se va a dar de alta, y dos
+    carpetas con el mismo juego dejarían las dos fuera de servicio (N-4).
+    Decisión conservadora: se rechaza hasta que se corrija."""
     e = entorno
     _perfil(e, "trudvang").write_bytes(b'{"workspace": "trudv')
     c = _cliente(e, "jefa")
     pagina = c.get("/admin/juegos").text
     assert 'action="/admin/juegos/nuevo"' not in pagina, "se ofrece un alta que se rechazaría"
+    assert 'data-state="alta-cerrada-perfil-ilegible"' in pagina
     r = _alta(c)
-    assert r.status_code == 409 and "un solo juego" in r.text
+    assert r.status_code == 409 and "no se puede leer" in htmlmod.unescape(r.text)
     assert "trudvang" in r.text
     assert not _perfil(e).exists() and not _catalogo(e).exists()
 

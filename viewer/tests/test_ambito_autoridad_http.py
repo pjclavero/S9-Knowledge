@@ -375,6 +375,12 @@ def entorno_con_autoridad_divergente(tmp_path, monkeypatch):
         valor = WS_DEL_PERFIL
         resuelto = True
         diverge = True
+        # M-1: la autoridad declara tambien el CONJUNTO de juegos. Aqui hay uno
+        # solo, el del perfil, y es el juego por defecto: el contrato completo
+        # que lee `authz.juegos`, no solo `valor`.
+        juegos = (WS_DEL_PERFIL,)
+        juegos_duplicados = ()
+        por_defecto_declarado = True
 
     monkeypatch.setattr(autoridad_workspace, "resolver_por_peticion",
                         lambda env=None: _Autoridad())

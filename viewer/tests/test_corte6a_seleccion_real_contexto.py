@@ -280,10 +280,11 @@ def test_todas_las_opciones_ofrecidas_son_realmente_seleccionables(entorno):
     from boveda_seis_a import crear_boveda_minima as _cbm
 
     for partida in ("partida:cofradia", "partida:saga-sur"):
-        base = raiz / f"juego-{partida.split(':')[1]}"
-        # Reusa el mismo `carpeta_juego` neutro por partida y el MISMO
-        # workspace para las dos, sin chocar entre sí (carpetas distintas).
-        _cbm(raiz, WS, partida, carpeta_juego=f"juego-{partida.split(':')[1]}")
+        # LAS DOS PARTIDAS EN LA MISMA CARPETA DE JUEGO. Antes se creaba una
+        # carpeta por partida con el MISMO workspace; desde M-1 eso son dos
+        # carpetas que declaran el mismo juego (N-4), y ninguna se carga. Un
+        # juego con dos partidas es una carpeta con dos `partidas/<id>/`.
+        _cbm(raiz, WS, partida, carpeta_juego="juego-unico")
     os.environ["S9K_VAULT_ROOT"] = str(raiz)
     os.environ["S9K_VAULT_REQUIRE_MOUNT"] = "0"
 

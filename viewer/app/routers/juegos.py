@@ -176,32 +176,44 @@ def admin_juegos(request: Request, admin: User = Depends(require_admin)):
         return admin
     juegos: list[gj.Juego] = []
     boveda_no_disponible: Optional[str] = None
-    con_perfil: list[str] = []
+    declarados: dict = {}
+    ilegibles: list = []
     try:
         juegos = gj.listar_juegos()
-        con_perfil = gj.carpetas_con_perfil_en_la_boveda()
+        declarados, ilegibles = gj.declaraciones_en_la_boveda()
     except gj.BovedaNoDisponible as exc:
         boveda_no_disponible = exc.mensaje
-    # Alguna carpeta (de juego o no, con perfil válido o roto) ya tiene perfil:
-    # el alta de otra está cerrada, y la pantalla no ofrece formulario. Es la
-    # MISMA comprobación que hace `dar_de_alta` dentro de su cerrojo.
-    alta_cerrada = bool(con_perfil)
+    # M-5: el alta de un segundo juego (y siguientes) YA NO está cerrada. Lo
+    # que se sigue impidiendo es repetir el identificador de un juego que otra
+    # carpeta ya declara (N-4); el formulario lo dice, y `dar_de_alta` lo
+    # comprueba de nuevo dentro de su cerrojo global. Mientras alguna carpeta
+    # tenga un perfil ilegible no se puede comprobar eso, y la pantalla no
+    # ofrece el alta (la MISMA comprobación que hace `dar_de_alta`).
+    alta_cerrada = bool(ilegibles)
     del_despliegue = autoridad_workspace.declaracion_de_entorno()
     identificadores = {
-        j.carpeta: gj.identificador_para_alta(j.carpeta, del_despliegue)
+        j.carpeta: gj.identificador_para_alta(
+            j.carpeta, del_despliegue,
+            frozenset(ws for ws, c in declarados.items() if c != j.carpeta))
         for j in juegos if j.estado == gj.SIN_ALTA
     }
+    repetidos = [j for j in juegos if j.estado == gj.JUEGO_REPETIDO]
     return templates.TemplateResponse(
         request, "auth/admin/juegos.html",
         {
             "auth_user": admin,
             "juegos": juegos,
+            "repetidos": repetidos,
+            "hay_juegos": bool(declarados),
             "alta_cerrada": alta_cerrada,
+            "ilegibles": ilegibles,
+            "aviso_juego_por_defecto": autoridad_workspace.aviso_juego_por_defecto(),
             "boveda_no_disponible": boveda_no_disponible,
             "identificadores": identificadores,
             "csrf_token": _csrf(request),
             "SIN_ALTA": gj.SIN_ALTA,
             "DADO_DE_ALTA": gj.DADO_DE_ALTA,
+            "JUEGO_REPETIDO": gj.JUEGO_REPETIDO,
         },
     )
 

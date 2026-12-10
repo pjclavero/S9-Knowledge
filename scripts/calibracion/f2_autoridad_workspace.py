@@ -183,7 +183,10 @@ MUTACIONES: list[Mutacion] = [
         nombre="10 · el ENTORNO vuelve a gobernar `allowed_workspaces`: se "
                "reintroducen las dos autoridades",
         fichero=DEPENDENCIAS,
-        viejo="        default_workspace=_workspace_canonico_de_la_peticion(settings),",
+        # M-1: el valor que llega a `allowed_workspaces` es ahora el JUEGO
+        # ACTIVO de la peticion (`juego`), que con un solo perfil es el del
+        # perfil. La mutacion es la misma: el entorno vuelve a gobernar.
+        viejo="        default_workspace=juego,",
         nuevo="        default_workspace=settings.S9K_DEFAULT_WORKSPACE,",
         prueba=f"{SUITE_PANTALLA}::test_R3_authz_resuelve_el_workspace_del_PERFIL_con_la_divergencia_puesta",
         esperado="la autorizacion NO resuelve el workspace del perfil",

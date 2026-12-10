@@ -49,6 +49,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from app.auth.models import User
+from app.authz import juegos
 from app.authz.dependencies import get_filtered_provider
 from app import chassis
 from app.config import get_settings
@@ -177,7 +178,7 @@ def resultado_de_ejecucion(
         return user
     _exigir_encendido()
 
-    ws = workspace or get_settings().S9K_DEFAULT_WORKSPACE
+    ws = workspace or juegos.workspace_por_defecto_de_la_peticion(request)
     try:
         resultado = servicio.resultado_de_apply(
             provider=provider,
@@ -231,7 +232,7 @@ def resultado_evidencia_de_hecho(
         return user
     _exigir_encendido()
 
-    ws = workspace or get_settings().S9K_DEFAULT_WORKSPACE
+    ws = workspace or juegos.workspace_por_defecto_de_la_peticion(request)
     try:
         detalle = servicio.detalle_de_asercion(
             provider=provider,

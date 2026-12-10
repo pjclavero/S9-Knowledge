@@ -1412,6 +1412,12 @@ def _accion(
     workspace = str(corrida.get("workspace") or "")
     if not workspace:
         return _fallo("SOURCE_PACKAGE_INVALID")
+    # M-1 / N-4: no se sella ni se aplica en un juego que ya no es del
+    # despliegue (borrado, o declarado por dos carpetas a la vez).
+    from app.authz import juegos  # noqa: PLC0415
+
+    if not juegos.admite_sellar_y_aplicar(workspace):
+        return _fallo("JUEGO_NO_DISPONIBLE")
 
     from app.services.v3_apply import ApplyError  # noqa: PLC0415
 

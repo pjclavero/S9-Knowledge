@@ -1,0 +1,19 @@
+{#
+  M-1 · AVISO DE ADMINISTRACION: hay varios juegos y NINGUNO es el de por
+  defecto (`autoridad_workspace.aviso_juego_por_defecto`). Pasa al dar de alta
+  el segundo juego si `S9K_DEFAULT_WORKSPACE` no nombra ninguno: los usuarios
+  sin juegos concedidos dejan de ver nada, y eso no puede pasar en silencio.
+  Solo se incluye en pantallas de administracion.
+#}
+{% if aviso_juego_por_defecto is defined and aviso_juego_por_defecto %}
+<div class="alert alert-error" role="alert" data-testid="aviso-juego-por-defecto">
+  <strong>Ningún juego es el juego por defecto.</strong>
+  <p style="margin:.4rem 0 0;">Esta instalación tiene
+  {{ aviso_juego_por_defecto.juegos | length }} juegos y la configuración del
+  servicio (<code>S9K_DEFAULT_WORKSPACE</code>) no nombra ninguno de ellos.
+  Mientras sea así, los usuarios que no tienen ningún juego concedido no ven
+  nada. Para arreglarlo, pon en ese ajuste el identificador del juego con el
+  que trabajaba esta instalación y reinicia el servicio, o concede a cada
+  usuario sus juegos desde su ficha.</p>
+</div>
+{% endif %}

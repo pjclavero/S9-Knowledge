@@ -25,16 +25,20 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
 
-def _aviso_autoridad():
+def _aviso_autoridad(request: Request):
     """RONDA 2 · D1. Esta pantalla estaba MUDA ante la divergencia.
 
     Y es la peor de las tres para estarlo: aqui el dano no es un 400
     recuperable, sino una decision humana que MUTA material de un workspace que
     el revisor no puede ver — el defecto nº2 que el propio corte documenta.
+
+    M-1: con varios juegos el aviso nombra TODOS los juegos de la instalacion;
+    se filtra por quien mira (`aviso_para_usuario`): solo la administracion lo
+    ve, y un revisor de A no recibe los identificadores de los demas juegos.
     """
     from app.authz import autoridad_workspace  # noqa: PLC0415
 
-    return autoridad_workspace.aviso_para_pantalla()
+    return autoridad_workspace.aviso_para_usuario(getattr(request.state, "user", None))
 router = APIRouter(prefix="/v3/review", tags=["v3-review"])
 _RANK = {"admin": 3, "reviewer": 2, "viewer": 1}
 
@@ -212,13 +216,13 @@ def glossary_candidates(
             request, "v3_glossary_candidates.html",
             {"auth_user": guard, "workspaces": [], "workspace": None, "items": [],
              "almacen": store_unavailable_view(exc),
-             "autoridad_workspace": _aviso_autoridad()},
+             "autoridad_workspace": _aviso_autoridad(request)},
         )
     return templates.TemplateResponse(
         request, "v3_glossary_candidates.html",
         {"auth_user": guard, "workspaces": workspaces, "workspace": selected,
          "items": items, "almacen": None,
-         "autoridad_workspace": _aviso_autoridad()},
+         "autoridad_workspace": _aviso_autoridad(request)},
     )
 
 
@@ -283,7 +287,7 @@ def queue(
             "almacen": almacen,
             "request_id": str(uuid.uuid4()),
             "notice": notice,
-            "autoridad_workspace": _aviso_autoridad(),
+            "autoridad_workspace": _aviso_autoridad(request),
         },
     )
 

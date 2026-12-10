@@ -66,16 +66,36 @@ discutir:
   - No hay perfil y el entorno calla -> `valor = ""`,
     `WORKSPACE_AUTHORITY_UNDETERMINED`. Sin ambito no se concede nada.
   - Hay **varios** perfiles con workspaces distintos (arbol de bovedas con mas
-    de un juego) -> `valor = ""`, `WORKSPACE_AUTHORITY_MULTIPLE_PROFILES`.
+    de un juego) -> CADA UNO ES UN JUEGO del despliegue (M-1, ver abajo).
+  - Dos carpetas declaran el MISMO workspace -> ese juego falla cerrado (N-4):
+    no se carga ninguna de las dos hasta que quede una sola.
 
-## Por que «varios perfiles» NO elige uno
+## VARIOS JUEGOS EN UN DESPLIEGUE (M-1)
 
-Porque el consumidor de este valor es `allowed_workspaces`, que hoy es un
-SINGLETON del despliegue y todo el codigo de autorizacion asume que lo es.
-Convertirlo en un conjunto por principal es el modelo «usuario -> varios
-workspaces» que la documentacion difiere expresamente, y NO entra en este
-corte. Elegir uno en silencio seria inventar una autoridad; se NOMBRA el caso
-y se falla cerrado.
+Un despliegue, una raiz de bovedas y un solo Neo4j albergan VARIOS juegos
+(`docs/v3/49` §0-§2.6, `docs/89` §2, `docs/90` §3, USR §4-§5). Antes de M-1
+este modulo fallaba cerrado con `WORKSPACE_AUTHORITY_MULTIPLE_PROFILES` en
+cuanto habia dos perfiles, porque `allowed_workspaces` era un singleton del
+DESPLIEGUE. Ahora:
+
+  - `resolver_juegos()` devuelve el CONJUNTO de juegos del despliegue: todo
+    perfil valido de la boveda es un juego. Ninguno se elige en silencio.
+  - `allowed_workspaces` sigue teniendo UN elemento por peticion, pero ya no
+    es el del despliegue: es el JUEGO ACTIVO del usuario (`authz.juegos`),
+    elegido por el y re-verificado en cada peticion contra sus concesiones de
+    juego. Un usuario trabaja con un juego a la vez, igual que con una mesa
+    (49 §13).
+  - `resolver().valor` pasa a ser el JUEGO POR DEFECTO: el que se abre si el
+    usuario no ha elegido otro. Con un solo juego es exactamente el de antes.
+    Con varios es el que declara el entorno si es uno de ellos; si no, el
+    primero por orden, y la discrepancia se REPORTA (`DIVERGENT`) sin denegar.
+  - `WORKSPACE_AUTHORITY_MULTIPLE_PROFILES` cambia de significado: dos
+    perfiles con juegos DISTINTOS ya no son una anomalia; lo es que dos
+    carpetas declaren el MISMO juego (N-4). Ese juego queda FUERA del conjunto
+    (`juegos_duplicados`) y los demas siguen funcionando. Elegir una de las dos
+    carpetas seria inventar una autoridad; se nombra y se espera a que el
+    operador deje una sola. Solo si NO queda ningun juego el codigo es
+    `..._MULTIPLE_PROFILES` y se falla cerrado.
 
 ## NO SE FABRICA CAUSALIDAD
 
@@ -120,7 +140,15 @@ COD_PERFIL_CONFIRMADO = "WORKSPACE_AUTHORITY_PROFILE_CONFIRMED"
 COD_FALLBACK = "WORKSPACE_AUTHORITY_ENV_FALLBACK"
 COD_DIVERGENTE = "WORKSPACE_AUTHORITY_DIVERGENT"
 COD_INDETERMINADO = "WORKSPACE_AUTHORITY_UNDETERMINED"
+#: M-1: CAMBIA DE SIGNIFICADO. Antes: «hay varios perfiles con juegos
+#: distintos». Desde M-1 eso es lo normal (varios juegos) y este codigo
+#: significa: «VARIOS PERFILES DECLARAN EL MISMO JUEGO» (N-4), y ADEMAS no queda
+#: ningun juego cargable. Si queda alguno, el despliegue resuelve con los que
+#: quedan y el repetido se reporta en `juegos_duplicados`, sin denegar el resto.
 COD_VARIOS_PERFILES = "WORKSPACE_AUTHORITY_MULTIPLE_PROFILES"
+#: M-1: varios juegos, cada uno en su carpeta. Hay juego por defecto (el que
+#: nombra el entorno) y NO es una anomalia.
+COD_VARIOS_JUEGOS = "WORKSPACE_AUTHORITY_SEVERAL_GAMES"
 #: No se pudo ni MIRAR el perfil (falta el catalogo del producto). AUSENCIA de
 #: medicion, que NO es ausencia de declaracion: por eso no cae en el fallback.
 COD_CATALOGO_INALCANZABLE = "WORKSPACE_AUTHORITY_CATALOG_UNAVAILABLE"
@@ -156,6 +184,29 @@ class Autoridad:
     declarado_por_entorno: str
     #: Cuantos perfiles legibles se encontraron (0, 1 o mas).
     perfiles_legibles: int = 0
+    #: M-1. Los JUEGOS del despliegue, ordenados: los workspaces declarados
+    #: por una sola carpeta (o el del entorno, si no hay perfil y manda el
+    #: fallback). Vacio = ningun juego: se deniega todo, igual que `valor=""`.
+    juegos: tuple = ()
+    #: N-4. Los workspaces que declaran DOS o mas carpetas. No estan en
+    #: `juegos`: ninguna de esas carpetas se carga hasta que quede una.
+    juegos_duplicados: tuple = ()
+
+    @property
+    def por_defecto_declarado(self) -> bool:
+        """¿Ha DECLARADO alguien cual es el juego por defecto?
+
+        Si con un solo juego (es ese) o sin perfil (manda el fallback del
+        entorno). Con varios, solo si el entorno nombra uno de ellos. Cuando
+        hay varios y el entorno no nombra ninguno, `valor` es el primero por
+        orden para poder abrir la pantalla, pero NADIE lo declaro: no puede
+        servir para conceder acceso implicito a nadie (`authz.juegos`).
+        """
+        if not self.valor:
+            return False
+        if len(self.juegos) <= 1:
+            return True
+        return self.declarado_por_entorno == self.valor
 
     # -----------------------------------------------------------------
     # EL VEREDICTO Y EL DIAGNOSTICO SON DOS COSAS, Y SE LEEN POR SEPARADO
@@ -187,9 +238,12 @@ class Autoridad:
           - `WORKSPACE_AUTHORITY_UNDETERMINED` / `..._CATALOG_UNAVAILABLE` =
             NO hay perfil, o no se pudo mirar. Eso NO es una discrepancia: es
             una ausencia. `diverge` es False, y `resuelto` tambien False.
-          - `..._MULTIPLE_PROFILES` = varias bovedas discordantes. Tampoco es
-            «el entorno contradice»: es que no hay UNA autoridad. `diverge`
-            False, `resuelto` False.
+          - `..._MULTIPLE_PROFILES` = varias carpetas declaran el mismo juego y
+            no queda ninguno cargable. Tampoco es «el entorno contradice»: es
+            que no hay autoridad. `diverge` False, `resuelto` False.
+          - `..._SEVERAL_GAMES` = varios juegos y el entorno nombra uno de
+            ellos (o ninguno). No hay anomalia: `diverge` False, `resuelto`
+            True.
 
         Confundirlos haria que un despliegue sin bovedas se pintase como
         «configuracion divergente», que es exactamente la clase de falso aviso
@@ -212,6 +266,16 @@ class Autoridad:
         Dice QUE declara cada autoridad y COMO se llama cada declaracion. No
         dice cual esta mal: este modulo no lo sabe.
         """
+        if self.codigo == COD_DIVERGENTE and len(self.juegos) > 1:
+            return (
+                f"{COD_DIVERGENTE}: la boveda declara los juegos "
+                f"{', '.join(self.juegos)} y {ENV_WORKSPACE_POR_DEFECTO} "
+                f"declara '{self.declarado_por_entorno}', que no es ninguno de "
+                f"ellos. El juego por defecto pasa a ser '{self.valor}' (el "
+                "primero por orden); la declaracion del entorno NO gobierna "
+                "nada, pero sigue siendo una discrepancia sin resolver: "
+                "corrigela o retirala."
+            )
         if self.codigo == COD_DIVERGENTE:
             return (
                 f"{COD_DIVERGENTE}: el perfil de la boveda declara "
@@ -224,11 +288,17 @@ class Autoridad:
             )
         if self.codigo == COD_VARIOS_PERFILES:
             return (
-                f"{COD_VARIOS_PERFILES}: se encontraron "
-                f"{self.perfiles_legibles} perfiles de boveda con workspaces "
-                "distintos. Este despliegue resuelve UN workspace efectivo "
-                "(el contexto de visibilidad es un singleton), asi que no se "
-                "elige ninguno."
+                f"{COD_VARIOS_PERFILES}: varias carpetas de la boveda declaran "
+                f"el mismo juego ({', '.join(self.juegos_duplicados)}) y no "
+                "queda ningun otro juego. No se elige ninguna carpeta: deja "
+                "una sola por juego."
+            )
+        if self.codigo == COD_VARIOS_JUEGOS:
+            return (
+                f"{COD_VARIOS_JUEGOS}: la boveda declara {len(self.juegos)} "
+                f"juegos ({', '.join(self.juegos)}). El juego por defecto es "
+                f"'{self.valor}'; cada usuario trabaja con el juego que elige "
+                "entre los que tiene concedidos."
             )
         if self.codigo == COD_CATALOGO_INALCANZABLE:
             return (
@@ -297,6 +367,37 @@ def declaraciones_de_perfil(
     la fuente. Derivarla aqui crearia la segunda verdad que este modulo existe
     para eliminar.
     """
+    valores: list[str] = []
+    for _perfil, ws in _declaraciones_por_carpeta(env, catalogo):
+        if ws not in valores:
+            valores.append(ws)
+    return sorted(valores)
+
+
+def juegos_duplicados_de_perfil(
+    env: Optional[dict] = None, catalogo: object = None
+) -> list[str]:
+    """N-4. Los workspaces que declaran DOS o mas carpetas, ordenados.
+
+    La decision (`docs/v3/66`, regla N-4) es rechazarlo con un error claro y
+    no cargar NINGUNA de las carpetas hasta que quede una sola. Elegir una por
+    orden alfabetico o por fecha seria fabricar la autoridad que este modulo
+    existe para no fabricar. QUE carpeta cuenta y QUE declara lo decide
+    `boveda_juegos`, la regla compartida con el catalogo, la pantalla de
+    juegos y el worker.
+    """
+    vistos: dict[str, int] = {}
+    for _perfil, ws in _declaraciones_por_carpeta(env, catalogo):
+        vistos[ws] = vistos.get(ws, 0) + 1
+    return sorted(ws for ws, n in vistos.items() if n > 1)
+
+
+def _declaraciones_por_carpeta(env: Optional[dict], catalogo: object) -> list:
+    """`[(ruta_del_perfil, workspace)]` de cada perfil LEGIBLE, en orden.
+
+    El unico sitio que lee los perfiles para la autoridad: lo usan la lista de
+    juegos declarados y la de duplicados, para que no puedan discrepar.
+    """
     entorno = env if env is not None else os.environ
     if catalogo is not None:
         # Inyectado: el preflight de despliegue corre FUERA del paquete `app` y
@@ -311,7 +412,7 @@ def declaraciones_de_perfil(
 
     candidatos = _candidatos_de_perfil(entorno, sources_catalog)
 
-    valores: list[str] = []
+    salida: list = []
     for perfil in candidatos:
         try:
             ws = sources_catalog._workspace_declarado(perfil)
@@ -321,9 +422,9 @@ def declaraciones_de_perfil(
             # vacia y el llamante lo trata como AUSENCIA.
             continue
         ws = _limpio(ws)
-        if ws and ws not in valores:
-            valores.append(ws)
-    return sorted(valores)
+        if ws:
+            salida.append((perfil, ws))
+    return salida
 
 
 def _candidatos_de_perfil(entorno, sources_catalog) -> list:
@@ -355,11 +456,16 @@ def _candidatos_de_perfil(entorno, sources_catalog) -> list:
     """
     raiz_bovedas = sources_catalog.raiz_de_bovedas(entorno)
     if raiz_bovedas is not None:
-        try:
-            carpetas = sorted(p for p in raiz_bovedas.iterdir() if p.is_dir())
-        except OSError:
-            carpetas = []
-        return [c / sources_catalog.NOMBRE_PERFIL for c in carpetas]
+        # M-1: QUE CARPETA ES UN JUEGO lo decide `boveda_juegos`, la misma
+        # regla que usan el catalogo de fuentes, la pantalla de juegos y el
+        # worker: ni `_plantilla/` (docs/89 §2) ni las ocultas ni los enlaces
+        # simbolicos. Con varios juegos, un perfil en cualquiera de ellas se
+        # convertiria en un juego fantasma.
+        carpetas = sources_catalog.boveda_juegos.carpetas_de_juego(raiz_bovedas)
+        # Un perfil que es un enlace simbolico no declara nada (misma regla que
+        # `boveda_juegos.workspace_declarado`).
+        return [c / sources_catalog.NOMBRE_PERFIL for c in carpetas
+                if not (c / sources_catalog.NOMBRE_PERFIL).is_symlink()]
     if not sources_catalog.ubicacion_declarada(entorno):
         # El operador no ha declarado donde esta la boveda. No hay perfil con
         # autoridad: lo que haya en el arbol del repositorio no lo es.
@@ -477,15 +583,12 @@ def resolver(env: Optional[dict] = None, catalogo: object = None) -> Autoridad:
             perfiles_legibles=0,
         )
 
-    if len(del_perfil) > 1:
-        return Autoridad(
-            valor="",
-            procedencia=PROCEDENCIA_NINGUNA,
-            codigo=COD_VARIOS_PERFILES,
-            declarado_por_perfil="",
-            declarado_por_entorno=del_entorno,
-            perfiles_legibles=len(del_perfil),
-        )
+    duplicados = (
+        tuple(juegos_duplicados_de_perfil(env, catalogo)) if del_perfil else ()
+    )
+
+    if len(del_perfil) > 1 or duplicados:
+        return _varios_juegos(del_perfil, duplicados, del_entorno)
 
     if del_perfil:
         unico = del_perfil[0]
@@ -513,6 +616,7 @@ def resolver(env: Optional[dict] = None, catalogo: object = None) -> Autoridad:
                 declarado_por_perfil=unico,
                 declarado_por_entorno=del_entorno,
                 perfiles_legibles=1,
+                juegos=(unico,),
             )
         return Autoridad(
             valor=unico,
@@ -521,6 +625,7 @@ def resolver(env: Optional[dict] = None, catalogo: object = None) -> Autoridad:
             declarado_por_perfil=unico,
             declarado_por_entorno=del_entorno,
             perfiles_legibles=1,
+            juegos=(unico,),
         )
 
     if del_entorno:
@@ -531,6 +636,7 @@ def resolver(env: Optional[dict] = None, catalogo: object = None) -> Autoridad:
             declarado_por_perfil="",
             declarado_por_entorno=del_entorno,
             perfiles_legibles=0,
+            juegos=(del_entorno,),
         )
 
     return Autoridad(
@@ -541,6 +647,61 @@ def resolver(env: Optional[dict] = None, catalogo: object = None) -> Autoridad:
         declarado_por_entorno="",
         perfiles_legibles=0,
     )
+
+
+def _varios_juegos(del_perfil: list, duplicados: tuple, del_entorno: str) -> Autoridad:
+    """M-1 + N-4: varios perfiles. Cada workspace de UNA carpeta es un juego.
+
+    - Los workspaces que declaran dos o mas carpetas (`duplicados`) quedan
+      FUERA: ninguna de esas carpetas se carga (N-4).
+    - El juego por defecto es el que nombra el entorno si es uno de los
+      juegos; si no, el primero por orden, y la discrepancia se REPORTA como
+      `DIVERGENT` sin denegar nada (docs: «si no, se reporta DIVERGENT sin
+      denegar»). Ese defecto no DECLARADO nunca concede acceso implicito
+      (`Autoridad.por_defecto_declarado`).
+    - Si no queda ningun juego (todos repetidos): `valor=""` y
+      `..._MULTIPLE_PROFILES`, fail-closed.
+    """
+    juegos = tuple(ws for ws in del_perfil if ws not in duplicados)
+    if not juegos:
+        return Autoridad(
+            valor="",
+            procedencia=PROCEDENCIA_NINGUNA,
+            codigo=COD_VARIOS_PERFILES,
+            declarado_por_perfil="",
+            declarado_por_entorno=del_entorno,
+            perfiles_legibles=len(del_perfil),
+            juegos=(),
+            juegos_duplicados=duplicados,
+        )
+    if del_entorno in juegos:
+        por_defecto = del_entorno
+        codigo = COD_VARIOS_JUEGOS if len(juegos) > 1 else COD_PERFIL_CONFIRMADO
+    else:
+        por_defecto = juegos[0]
+        if del_entorno:
+            codigo = COD_DIVERGENTE
+        else:
+            codigo = COD_VARIOS_JUEGOS if len(juegos) > 1 else COD_PERFIL
+    return Autoridad(
+        valor=por_defecto,
+        procedencia=PROCEDENCIA_PERFIL,
+        codigo=codigo,
+        declarado_por_perfil=por_defecto,
+        declarado_por_entorno=del_entorno,
+        perfiles_legibles=len(del_perfil),
+        juegos=juegos,
+        juegos_duplicados=duplicados,
+    )
+
+
+def resolver_juegos(env: Optional[dict] = None, catalogo: object = None) -> Autoridad:
+    """Los juegos del despliegue (M-1). Es `resolver`, con otro nombre a la vista.
+
+    Se expone con su propio nombre para que quien pregunta «¿que juegos hay?»
+    no lea `.valor` (el juego por defecto) creyendo que es EL juego.
+    """
+    return resolver(env, catalogo)
 
 
 def exigir(env: Optional[dict] = None, catalogo: object = None) -> Autoridad:
@@ -586,4 +747,45 @@ def aviso_para_pantalla(env: Optional[dict] = None, catalogo: object = None):
         "declarado_por_perfil": resuelta.declarado_por_perfil,
         "declarado_por_entorno": resuelta.declarado_por_entorno,
         "diverge": True,
+        # M-1: con VARIOS juegos el diagnostico enumera los juegos de la
+        # instalacion. Solo puede verlo la administracion (ver
+        # `aviso_para_usuario`), y la plantilla no dice «en todo el producto».
+        "varios_juegos": len(resuelta.juegos) > 1,
+    }
+
+
+def aviso_para_usuario(user, env: Optional[dict] = None, catalogo: object = None):
+    """`aviso_para_pantalla`, filtrado para QUIEN mira.
+
+    Con varios juegos el diagnostico de la divergencia nombra TODOS los juegos
+    de la instalacion: un revisor que solo tiene el juego A veria los
+    identificadores del B. Ese aviso es de configuracion y lo arregla la
+    administracion, asi que con varios juegos solo se le muestra a ella. Con un
+    solo juego no hay nada ajeno que revelar y se muestra a todos, como antes.
+    """
+    aviso = aviso_para_pantalla(env, catalogo)
+    if aviso is None or not aviso.get("varios_juegos"):
+        return aviso
+    es_admin = getattr(user, "is_admin", None)
+    try:
+        return aviso if (callable(es_admin) and es_admin()) else None
+    except Exception:
+        return None
+
+
+def aviso_juego_por_defecto(env: Optional[dict] = None, catalogo: object = None):
+    """Aviso para la ADMINISTRACION: hay varios juegos y ninguno es el de por defecto.
+
+    Pasa en la transicion de uno a dos juegos cuando `S9K_DEFAULT_WORKSPACE`
+    no nombra ninguno de ellos (el valor de fabrica «leyenda», por ejemplo):
+    entonces NADIE recibe un juego de forma implicita (`authz.juegos`) y los
+    usuarios sin juegos concedidos dejan de ver nada. Eso no puede pasar en
+    silencio: se dice aqui, con lo que hay que hacer. `None` si no aplica.
+    """
+    resuelta = resolver(env, catalogo)
+    if len(resuelta.juegos) <= 1 or resuelta.por_defecto_declarado:
+        return None
+    return {
+        "juegos": list(resuelta.juegos),
+        "declarado_por_entorno": resuelta.declarado_por_entorno,
     }

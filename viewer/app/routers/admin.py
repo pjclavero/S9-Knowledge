@@ -18,7 +18,7 @@ from app.auth.models import ROLES, User
 from app.auth.passwords import hash_password, validate_password
 from app import chassis, presentacion_etiquetas, sources_catalog, vault_writer
 from app import service_identity
-from app.authz import autoridad_workspace, existencia
+from app.authz import autoridad_workspace, existencia, juegos
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
@@ -94,6 +94,7 @@ async def admin_users(
             "users": users,
             "admin": admin,
             "csrf_token": _get_csrf(request, session.id if session else 0),
+            "aviso_juego_por_defecto": autoridad_workspace.aviso_juego_por_defecto(),
         },
     )
 
@@ -203,6 +204,9 @@ async def admin_user_detail(
     db_path = _get_db_path()
     with auth_db.get_conn(db_path) as conn:
         edit_user = auth_db.get_user_by_id(conn, user_id)
+        juegos_del_usuario = (
+            _juegos_de_la_ficha(conn, edit_user) if edit_user is not None else []
+        )
     if edit_user is None:
         raise HTTPException(status_code=404, detail="Usuario no encontrado")
     return templates.TemplateResponse(
@@ -215,8 +219,122 @@ async def admin_user_detail(
             "csrf_token": _get_csrf(request, session.id if session else 0),
             "errors": [],
             "mode": "edit",
+            "juegos_del_usuario": juegos_del_usuario,
+            "aviso_juego_por_defecto": autoridad_workspace.aviso_juego_por_defecto(),
         },
     )
+
+
+def _juegos_de_la_ficha(conn, edit_user: User) -> list[dict]:
+    """M-2: los juegos del despliegue y si ESTE usuario tiene acceso, y por qué.
+
+    La respuesta «tiene acceso» sale de la MISMA autoridad que decide qué ve
+    (`authz.juegos.juegos_accesibles`); el «por qué» se dice en lenguaje de
+    producto, para que el administrador no tenga que adivinar de dónde le
+    viene a alguien un juego que no recuerda haber concedido.
+    """
+    resuelta = autoridad_workspace.resolver()
+    accesibles = set(juegos.juegos_accesibles(conn, edit_user, resuelta))
+    filas = {f.workspace: f for f in auth_db.list_workspace_access(conn, user_id=edit_user.id)}
+    con_partida = {a.workspace for a in auth_db.list_partida_access(conn, user_id=edit_user.id)}
+    salida = []
+    for ws in resuelta.juegos:
+        fila = filas.get(ws)
+        if edit_user.is_admin():
+            motivo = "Administración: ve todos los juegos."
+        elif fila is not None and fila.enabled:
+            motivo = "Concedido."
+        elif fila is not None:
+            motivo = "Retirado."
+        elif ws in con_partida:
+            motivo = "Tiene una partida de este juego."
+        elif ws in accesibles:
+            motivo = ("Juego por defecto de la instalación: lo tienen todos los "
+                      "usuarios salvo que se les retire.")
+        else:
+            motivo = "Sin acceso."
+        salida.append({
+            "workspace": ws,
+            "acceso": ws in accesibles,
+            "motivo": motivo,
+            "editable": not edit_user.is_admin(),
+        })
+    return salida
+
+
+def _exigir_alcance_del_gestor(conn, gestor: User, target: User, workspace: str) -> None:
+    """Un gestor de accesos que NO es administrador solo actúa dentro de su alcance.
+
+    Hoy solo el administrador gestiona accesos, pero `can_manage_access` es
+    una capacidad propia (C3) y puede llegar a tenerla quien no lo es. Ese
+    gestor no puede darse juegos a sí mismo, ni dar o retirar a otros un
+    juego al que él no tiene acceso: si pudiera, la capacidad de conceder
+    sería una forma de saltarse el aislamiento entre juegos.
+    """
+    if gestor.is_admin():
+        return
+    if target.id == gestor.id:
+        raise HTTPException(
+            status_code=403,
+            detail="No puedes darte ni retirarte juegos o partidas a ti mismo.",
+        )
+    if workspace not in juegos.juegos_accesibles(conn, gestor):
+        raise HTTPException(
+            status_code=403,
+            detail="Solo puedes gestionar el acceso a los juegos a los que tú tienes acceso.",
+        )
+
+
+@router.post("/users/{user_id}/juegos")
+async def admin_user_juegos(
+    request: Request,
+    user_id: int,
+    workspace: str = Form(...),
+    accion: str = Form(...),
+    csrf_token: str = Form(...),
+    admin: User = Depends(require_manage_access),
+):
+    """M-2: conceder o retirar un JUEGO a un usuario. Auditado.
+
+    Retirar deja la concesión escrita como retirada (no la borra): es lo que
+    impide que una regla implícita —sus partidas, o el juego por defecto— se
+    lo vuelva a dar. Sus partidas de ese juego siguen concedidas, pero dejan
+    de verse mientras no tenga el juego.
+    """
+    if isinstance(admin, RedirectResponse):
+        return admin
+    session = getattr(request.state, "session", None)
+
+    if not _check_csrf(request, csrf_token, session.id if session else 0):
+        raise HTTPException(status_code=403, detail="CSRF inválido")
+
+    workspace = workspace.strip()
+    if accion not in ("conceder", "retirar"):
+        raise HTTPException(status_code=400, detail="Acción no reconocida.")
+    if not existencia.es_juego_del_despliegue(workspace):
+        raise HTTPException(status_code=400, detail="Ese juego no existe en este despliegue.")
+
+    db_path = _get_db_path()
+    with auth_db.get_conn(db_path) as conn:
+        target = auth_db.get_user_by_id(conn, user_id)
+        if target is None:
+            raise HTTPException(status_code=404, detail="Usuario no encontrado")
+        if target.is_admin():
+            raise HTTPException(
+                status_code=400,
+                detail="Un administrador ve todos los juegos: no hay nada que conceder ni retirar.",
+            )
+        _exigir_alcance_del_gestor(conn, admin, target, workspace)
+        conceder = accion == "conceder"
+        auth_db.set_workspace_access(
+            conn, user_id, workspace, enabled=conceder, granted_by=admin.username,
+        )
+        audit.log(conn,
+                  audit.WORKSPACE_ACCESS_GRANTED if conceder else audit.WORKSPACE_ACCESS_REVOKED,
+                  "success", user_id=admin.id, username_snapshot=admin.username,
+                  metadata={"target_user": target.username, "workspace": workspace})
+
+    return RedirectResponse(url=f"/admin/users/{user_id}", status_code=302)
 
 
 # ---------------------------------------------------------------------------
@@ -438,7 +556,12 @@ async def admin_partidas(
     session = getattr(request.state, "session", None)
     db_path = _get_db_path()
     auth_db.ensure_migrated(db_path)
-    ws = existencia.workspace_canonico()
+    # M-4: la pantalla de partidas trabaja con el JUEGO ACTIVO del
+    # administrador (el que elige en el selector de juego de la barra), no con
+    # «el» workspace del despliegue, que con varios juegos ya no existe. Con un
+    # solo juego es el mismo valor que antes.
+    ws = juegos.juego_activo_de_la_peticion(request)
+    varios_juegos = len(juegos.juegos_de_la_peticion(request)) > 1
     # CORTE F-2: la divergencia entre las DOS autoridades efectivas se detecta
     # AQUI, al pintar, y no solo en el preflight de despliegue —que un arranque
     # cualquiera no ejecuta—. Sin esto el operador ve un campo de solo lectura
@@ -555,7 +678,9 @@ async def admin_partidas(
             "users": users,
             "access": access,
             "workspace_canonico": ws,
+            "varios_juegos": varios_juegos,
             "autoridad_workspace": aviso,
+            "aviso_juego_por_defecto": autoridad_workspace.aviso_juego_por_defecto(),
             "catalogo_disponible": catalogo_disponible,
             "catalogo_detalle": catalogo_detalle,
             "partidas_descubribles": partidas_descubribles,
@@ -613,7 +738,8 @@ async def admin_partidas_grant(
     # fila, a traves de `partida_exists`, teñia de existente su `partida_id` en
     # el workspace REAL. El formulario ya no pide el ambito, pero la guarda vive
     # AQUI: un POST directo sin pasar por la pantalla se rechaza igual.
-    if not existencia.es_workspace_canonico(workspace):
+    # M-1: «el workspace del despliegue» pasa a ser «uno de sus juegos».
+    if not existencia.es_juego_del_despliegue(workspace):
         # CORTE F-2 — LA CAUSA, NO SOLO EL PORTAZO. Con los valores de fabrica
         # este 400 lo recibia precisamente quien teclea el workspace DONDE ESTA
         # EL CONOCIMIENTO, porque el perfil de la boveda y el entorno declaran
@@ -627,8 +753,8 @@ async def admin_partidas_grant(
         # sabe por que se tecleo eso y no lo inventa.
         resuelta = autoridad_workspace.resolver()
         detalle = (
-            "Ese workspace no existe en este despliegue. Las concesiones "
-            "solo pueden crearse en el workspace efectivo."
+            "Ese juego no existe en este despliegue. Las concesiones solo "
+            "pueden crearse en uno de los juegos dados de alta en la bóveda."
         )
         if resuelta.diverge and workspace == resuelta.declarado_por_perfil:
             detalle = f"{detalle} {resuelta.diagnostico()}"
@@ -693,6 +819,33 @@ async def admin_partidas_grant(
         target = auth_db.get_user_by_id(conn, user_id)
         if target is None:
             raise HTTPException(status_code=404, detail="Usuario no encontrado")
+        _exigir_alcance_del_gestor(conn, admin, target, workspace)
+        # M-2: conceder una partida exige tener concedido su JUEGO, o lo
+        # concede de forma explicita y auditada. Si el administrador RETIRO el
+        # juego a este usuario, una concesion de partida no se lo devuelve por
+        # la puerta de atras: primero hay que volver a darle el juego.
+        del_juego = {
+            f.workspace: f for f in auth_db.list_workspace_access(conn, user_id=user_id)
+        }.get(workspace)
+        if del_juego is not None and not del_juego.enabled:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{target.username} no tiene acceso al juego "
+                    f"«{presentacion_etiquetas.resolvedor_de_peticion(request).workspace(workspace)}»: "
+                    "se le retiró. Vuelve a darle acceso al juego desde su ficha "
+                    "de usuario antes de concederle una partida."
+                ),
+            )
+        if del_juego is None:
+            auth_db.set_workspace_access(
+                conn, user_id, workspace, enabled=True, granted_by=admin.username,
+            )
+            audit.log(conn, audit.WORKSPACE_ACCESS_GRANTED, "success",
+                      user_id=admin.id, username_snapshot=admin.username,
+                      metadata={"target_user": target.username, "workspace": workspace,
+                                "motivo": "concesion de partida",
+                                "partida_id": partida_id})
         auth_db.grant_partida_access(
             conn, user_id, workspace, partida_id, granted_by=admin.username,
             max_visible_session=tope, character_id=personaje,
@@ -726,6 +879,10 @@ async def admin_partidas_revoke(
         if entry is None:
             raise HTTPException(status_code=404, detail="Asignación no encontrada")
         target = auth_db.get_user_by_id(conn, entry.user_id)
+        if target is not None:
+            # M-2: un gestor que no es administrador no toca partidas de juegos
+            # fuera de su alcance (ni las suyas propias).
+            _exigir_alcance_del_gestor(conn, admin, target, entry.workspace)
         auth_db.revoke_partida_access(conn, access_id)
         audit.log(conn, audit.PARTIDA_ACCESS_REVOKED, "success",
                   user_id=admin.id, username_snapshot=admin.username,
@@ -779,10 +936,10 @@ async def admin_partidas_label(
     # MISMA guarda que `/admin/partidas/grant` (Corte F-2/6A): sólo se edita
     # el workspace EFECTIVO de este despliegue, nunca uno inventado por el
     # cliente.
-    if not existencia.es_workspace_canonico(workspace):
+    if not existencia.es_juego_del_despliegue(workspace):
         raise HTTPException(
             status_code=400,
-            detail="Ese workspace no existe en este despliegue.",
+            detail="Ese juego no existe en este despliegue.",
         )
 
     carpeta = presentacion_etiquetas.carpeta_de_juego_de_workspace(workspace)
@@ -886,10 +1043,10 @@ async def admin_partidas_label_partida(
 
     # MISMA guarda que `/admin/partidas/grant` y `/admin/partidas/label`: solo
     # el workspace EFECTIVO de este despliegue.
-    if not existencia.es_workspace_canonico(workspace):
+    if not existencia.es_juego_del_despliegue(workspace):
         raise HTTPException(
             status_code=400,
-            detail="Ese workspace no existe en este despliegue.",
+            detail="Ese juego no existe en este despliegue.",
         )
 
     # MISMA guarda que el `<select>` de "Conceder acceso" (Corte 6A): sólo se

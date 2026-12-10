@@ -75,7 +75,7 @@ from typing import Optional
 from app import config
 
 try:  # modo normal: el visor importa esto como parte del paquete `app`
-    from . import vault_mount
+    from . import boveda_juegos, vault_mount
     from .vault_scope import Ambito, NoIngerible, clasificar
 except ImportError:  # pragma: no cover - cargado POR RUTA, sin paquete padre
     # COSTURA REAL, no defensa hipotetica. El preflight del ensayo RC
@@ -106,6 +106,7 @@ except ImportError:  # pragma: no cover - cargado POR RUTA, sin paquete padre
         return _modulo
 
     vault_mount = _hermano("vault_mount")
+    boveda_juegos = _hermano("boveda_juegos")
     _vault_scope = _hermano("vault_scope")
     Ambito = _vault_scope.Ambito
     NoIngerible = _vault_scope.NoIngerible
@@ -187,6 +188,10 @@ SUFIJO_COPIA_ORIGINAL_ESCRITOR = ".s9k-original"
 #: encontrado durante el recorrido de una boveda. Existe para que no haya
 #: ninguna salida muda: ver el comentario en `listar_fuentes_boveda`.
 MOTIVO_AUXILIAR = "AUXILIAR_NO_ES_FUENTE"
+
+#: N-4 (M-1): la carpeta declara un juego que tambien declara otra carpeta.
+#: Ninguna de las dos aporta fuentes hasta que quede una sola.
+MOTIVO_JUEGO_REPETIDO = "JUEGO_REPETIDO"
 
 
 class CatalogoNoDisponible(RuntimeError):
@@ -398,10 +403,18 @@ def _perfiles_por_juego(raiz: Path, carpetas: list[str]) -> tuple[dict, list[dic
     perfiles: dict[str, dict] = {}
     rechazos: list[dict] = []
     for carpeta in carpetas:
+        if (raiz / carpeta).is_symlink():
+            # M-1: un enlace simbolico no es una carpeta de juego
+            # (`boveda_juegos.es_carpeta_de_juego`): ni declara juego ni, por
+            # tanto, aporta fuentes. El recorrido tampoco entra en el.
+            continue
         perfil = raiz / carpeta / NOMBRE_PERFIL
         catalogo = raiz / carpeta / NOMBRE_CATALOGO
         try:
-            ws = _workspace_declarado(perfil)
+            # Misma lectura que la autoridad y la pantalla de juegos
+            # (`boveda_juegos.workspace_declarado`): un perfil que es un enlace
+            # simbolico no declara nada.
+            ws = boveda_juegos.workspace_declarado(perfil)
         except (OSError, ValueError) as exc:
             rechazos.append({
                 "motivo": "PERFIL_DE_BOVEDA_INVALIDO",
@@ -420,6 +433,26 @@ def _perfiles_por_juego(raiz: Path, carpetas: list[str]) -> tuple[dict, list[dic
             "perfil": perfil,
             "catalogo": catalogo if catalogo.is_file() else None,
         }
+
+    # N-4 (M-1): DOS CARPETAS QUE DECLARAN EL MISMO JUEGO. Ninguna de las dos
+    # aporta fuentes hasta que quede una sola: elegir una seria inventar cual
+    # es «la buena», y mezclar las dos seria juntar en un juego material que el
+    # operador tiene separado. La regla de que es un juego repetido NO se
+    # escribe aqui: es `boveda_juegos.repetidos`, la MISMA que usan la
+    # autoridad de workspace, la pantalla de juegos y el worker.
+    for ws, carpetas_del_juego in boveda_juegos.repetidos(raiz).items():
+        for carpeta in carpetas_del_juego:
+            perfiles.pop(carpeta, None)
+            rechazos.append({
+                "motivo": MOTIVO_JUEGO_REPETIDO,
+                "ruta": carpeta,
+                "detalle": (
+                    "otra carpeta de la boveda (%s) declara el mismo juego. "
+                    "No se ingiere nada de ninguna de las dos hasta que quede "
+                    "una sola por juego"
+                    % ", ".join(c for c in sorted(carpetas_del_juego) if c != carpeta)
+                ),
+            })
     return perfiles, rechazos
 
 

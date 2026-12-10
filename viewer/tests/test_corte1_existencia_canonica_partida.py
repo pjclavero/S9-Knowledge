@@ -242,72 +242,93 @@ def test_conceder_con_workspace_inventado_NO_crea_existencia(entorno):
         )
 
 
-def test_conceder_a_un_workspace_real_pero_no_canonico_sigue_rechazado(entorno):
+def test_conceder_a_un_workspace_que_no_es_juego_del_despliegue_sigue_rechazado(
+    entorno, monkeypatch
+):
     """RONDA 2 DE REVISIÓN sobre PR #253 (Corte 6A), H1: aísla la guarda del
     WORKSPACE de la guarda de `partida_id` que añadió el Corte 6A.
 
-    Un `partida_id` puramente INVENTADO (`WS_FANTASMA`/`PARTIDA_FANTASMA`) ya
-    no sirve para calibrar «el panel deja de validar el workspace»: desde el
-    Corte 6A, `partidas_descubiertas_en_boveda(WS_FANTASMA)` también lo
-    rechaza (nunca hay una partida declarada bajo un workspace que nadie
-    declaró), así que esa mutación queda ENSOMBRECIDA por la guarda nueva y el
-    testigo ya no la ve.
+    Un `partida_id` puramente INVENTADO ya no sirve para calibrar «el panel
+    deja de validar el workspace»: desde el Corte 6A,
+    `partidas_descubiertas_en_boveda` también lo rechaza, así que esa mutación
+    queda ENSOMBRECIDA por la guarda nueva y el testigo ya no la ve.
 
-    Este caso usa un workspace que SÍ existe -- de verdad, en su propio perfil
-    de bóveda, con su propia partida real -- pero que NO es el canónico
-    (la bóveda declara DOS perfiles con workspaces distintos, así que
-    `workspace_canonico()` es ambiguo, `""`). Con la guarda de workspace
-    activa, sigue rechazado. Si esa guarda desaparece, la de `partida_id` NO
-    basta para pararlo, porque la partida que se concede SÍ está en la
-    enumeración de ese workspace.
+    M-1 (varios juegos). La versión anterior de este testigo usaba un segundo
+    juego REAL de la bóveda como «workspace real pero no canónico». Desde M-1
+    ese segundo juego ES un juego del despliegue y conceder en él es lo
+    correcto (`test_conceder_en_un_segundo_juego_del_despliegue_funciona`).
+    En modo bóveda la enumeración de partidas y la de juegos leen los mismos
+    perfiles, así que no queda un caso de bóveda real donde la guarda de
+    workspace sea la única que para el ataque. Para seguir aislándola se hace
+    que la enumeración de partidas ADMITA la partida en un workspace que no es
+    juego del despliegue: si la guarda de workspace desaparece, el grant pasa.
     """
     db_path, auth_db, app = entorno
     _, jugadora, tok = _usuarios(auth_db, db_path)
     c = _cliente(app, tok)
 
-    from boveda_seis_a import crear_boveda_minima
-    import tempfile
-    from pathlib import Path as _Path
+    from app import sources_catalog
+    from app.authz import existencia
 
-    raiz = _Path(tempfile.mkdtemp(prefix="s9k-m2-ambiguo-"))
+    assert not existencia.es_juego_del_despliegue(WS_FANTASMA)
+    monkeypatch.setattr(
+        sources_catalog, "partidas_descubiertas_en_boveda",
+        lambda workspace, env=None: [PARTIDA_FANTASMA],
+    )
+
+    r = _conceder(c, jugadora.id, WS_FANTASMA, PARTIDA_FANTASMA)
+    assert r.status_code == 400, (
+        f"se concedió acceso a un workspace que NO es un juego del despliegue: "
+        f"{r.status_code}. La guarda de `workspace` es la que tiene que "
+        "pararlo -- la de `partida_id` no basta, porque aquí la enumeración "
+        "SÍ la admite"
+    )
+    with auth_db.get_conn(db_path) as conn:
+        assert auth_db.list_partida_access(conn) == []
+
+
+def test_conceder_en_un_segundo_juego_del_despliegue_funciona(entorno):
+    """M-1: con DOS juegos en la bóveda los dos son del despliegue, y conceder
+    una partida del segundo funciona (antes de M-1, con dos perfiles, todo el
+    producto fallaba cerrado). Conceder la partida da también acceso a su
+    juego, por escrito."""
+    db_path, auth_db, app = entorno
+    _, jugadora, tok = _usuarios(auth_db, db_path)
+    c = _cliente(app, tok)
+
+    from boveda_seis_a import crear_boveda_minima
+
+    raiz = _Path_temporal("s9k-m1-dos-juegos-")
     WS2 = "juego:segundo-real"
     PARTIDA2 = "partida:segunda-real"
     crear_boveda_minima(raiz, WS, PARTIDA, carpeta_juego="primero")
     crear_boveda_minima(raiz, WS2, PARTIDA2, carpeta_juego="segundo")
 
     viejo_raiz = os.environ.get("S9K_VAULT_ROOT")
-    viejo_mount = os.environ.get("S9K_VAULT_REQUIRE_MOUNT")
     os.environ["S9K_VAULT_ROOT"] = str(raiz)
-    os.environ["S9K_VAULT_REQUIRE_MOUNT"] = "0"
     try:
         from app.authz import existencia
-        assert existencia.workspace_canonico() == "", (
-            "el escenario no reprodujo la ambigüedad: con DOS perfiles "
-            "declarando workspaces distintos no hay canónico"
-        )
-        from app import sources_catalog
-        assert PARTIDA2 in sources_catalog.partidas_descubiertas_en_boveda(WS2), (
-            "el escenario no tiene una partida real descubrible bajo WS2: la "
-            "guarda de partida_id no podría, de todos modos, ser la que para "
-            "este ataque"
-        )
-
+        assert existencia.juegos_del_despliegue() == tuple(sorted((WS, WS2)))
         r = _conceder(c, jugadora.id, WS2, PARTIDA2)
-        assert r.status_code == 400, (
-            f"se concedió acceso a un workspace real pero NO canónico: "
-            f"{r.status_code}. La guarda de `workspace` es la que tiene que "
-            "pararlo -- la de `partida_id` no basta, porque esa partida SÍ "
-            "está en la enumeración de ese workspace"
-        )
+        assert r.status_code == 302, r.text[:300]
+        with auth_db.get_conn(db_path) as conn:
+            assert existencia.partida_existe(conn, WS2, PARTIDA2) is True
+            assert existencia.partida_existe(conn, WS, PARTIDA2) is False
+            juegos = {f.workspace: f.enabled
+                      for f in auth_db.list_workspace_access(conn, user_id=jugadora.id)}
+        assert juegos == {WS2: True}
     finally:
         if viejo_raiz is None:
             os.environ.pop("S9K_VAULT_ROOT", None)
         else:
             os.environ["S9K_VAULT_ROOT"] = viejo_raiz
-        if viejo_mount is None:
-            os.environ.pop("S9K_VAULT_REQUIRE_MOUNT", None)
-        else:
-            os.environ["S9K_VAULT_REQUIRE_MOUNT"] = viejo_mount
+
+
+def _Path_temporal(prefijo):
+    import tempfile
+    from pathlib import Path as _Path
+
+    return _Path(tempfile.mkdtemp(prefix=prefijo))
 
 
 def test_conceder_en_el_workspace_canonico_sigue_funcionando(entorno):

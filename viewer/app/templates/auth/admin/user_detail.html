@@ -3,6 +3,7 @@
 
 {% block body %}
 <main style="max-width:600px;margin:2rem auto;padding:1rem;">
+  {% include "_aviso_juego_por_defecto.html" %}
   {% if mode == "new" %}
     <h2>Nuevo usuario</h2>
   {% else %}
@@ -97,6 +98,40 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token | e }}">
     <button type="submit" class="btn">Desbloquear cuenta</button>
   </form>
+  {% endif %}
+
+  {% if juegos_del_usuario is defined and juegos_del_usuario %}
+  <hr style="margin:2rem 0;">
+  <h3>Juegos</h3>
+  <p>Cada juego es una bóveda aislada: quien no tiene acceso a un juego no ve
+     nada de él. Con acceso a varios, elige en la barra superior con cuál trabaja.</p>
+  <table data-role="juegos-del-usuario" style="width:100%;border-collapse:collapse;">
+    <thead><tr><th style="text-align:left;">Juego</th><th style="text-align:left;">Acceso</th><th></th></tr></thead>
+    <tbody>
+    {% for juego in juegos_del_usuario %}
+      <tr data-acceso="{{ 'si' if juego.acceso else 'no' }}" style="border-top:1px solid #ddd;">
+        <td>{{ etiqueta_workspace(juego.workspace) | e }}</td>
+        <td>{{ 'Sí' if juego.acceso else 'No' }} — {{ juego.motivo | e }}</td>
+        <td>
+          {% if juego.editable %}
+          {% set workspace = juego.workspace %}
+          <form method="post" action="/admin/users/{{ edit_user.id }}/juegos" style="display:inline;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token | e }}">
+            <input type="hidden" name="workspace" value="{{ workspace | e }}">
+            {% if juego.acceso %}
+              <input type="hidden" name="accion" value="retirar">
+              <button type="submit" class="btn">Retirar el juego</button>
+            {% else %}
+              <input type="hidden" name="accion" value="conceder">
+              <button type="submit" class="btn">Dar acceso al juego</button>
+            {% endif %}
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
   {% endif %}
 
   <div style="margin-top:1rem;color:#666;font-size:.9em;">

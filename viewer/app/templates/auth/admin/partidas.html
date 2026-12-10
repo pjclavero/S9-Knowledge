@@ -12,6 +12,7 @@
   </p>
 
   {% include "_aviso_autoridad_workspace.html" %}
+  {% include "_aviso_juego_por_defecto.html" %}
 
   {# CORTE 6B-2(a) — editar el nombre humano del workspace canónico. Sólo
      "partida" (6B-2b, aparte) queda fuera; el workspace usa la MISMA
@@ -134,10 +135,18 @@
       <label for="workspace">Juego (workspace)</label>
       <input id="workspace" type="text" name="workspace"
              value="{{ workspace_canonico | e }}" readonly aria-readonly="true">
+      {% if varios_juegos %}
+      <small data-role="juego-de-la-pantalla">Esta instalación tiene varios juegos. Esta pantalla
+      concede partidas del juego con el que estás trabajando:
+      <strong>{{ etiqueta_workspace(workspace_canonico) | e }}</strong>. Para conceder
+      partidas de otro juego, cámbialo en el selector «Juego» de la barra superior.
+      Conceder una partida da también acceso a su juego.</small>
+      {% else %}
       <small>Este despliegue sirve un solo workspace: <strong>{{ etiqueta_workspace(workspace_canonico) | e }}</strong>.
       Antes este campo era texto libre y aceptaba cualquier cosa; una concesión
       en un workspace inventado se guardaba, se mostraba aquí abajo como viva, y
       hacía «existir» esa partida también en el workspace real.</small>
+      {% endif %}
     </div>
     {% if not catalogo_disponible %}
       <div class="alert alert-error" role="alert" id="aviso_boveda_no_disponible">
