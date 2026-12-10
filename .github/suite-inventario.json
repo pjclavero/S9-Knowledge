@@ -126,6 +126,7 @@
     "viewer/tests/test_multipartida_divergencia_local_neo4j.py": "CONDICIONAL",
     "viewer/tests/test_neo4j_integration_authz.py": "CONDICIONAL",
     "viewer/tests/test_p4_visibilidad_writer_a_visor_neo4j.py": "CONDICIONAL",
+    "viewer/tests/test_r2_narrador_neo4j_real.py": "CONDICIONAL",
     "viewer/tests/test_resultado_procedencia_neo4j_real.py": "CONDICIONAL",
     "viewer/tests/test_signo_de_negacion_writer_a_visor_neo4j.py": "CONDICIONAL"
   },
@@ -154,6 +155,7 @@
     "viewer/tests/test_multipartida_divergencia_local_neo4j.py": "not URI or not PASSWORD",
     "viewer/tests/test_neo4j_integration_authz.py": "not URI or not PASSWORD",
     "viewer/tests/test_p4_visibilidad_writer_a_visor_neo4j.py": "not URI or not PASSWORD",
+    "viewer/tests/test_r2_narrador_neo4j_real.py": "not URI or not PASSWORD",
     "viewer/tests/test_resultado_procedencia_neo4j_real.py": "not URI or not PASSWORD",
     "viewer/tests/test_signo_de_negacion_writer_a_visor_neo4j.py": "not URI or not PASSWORD"
   },
@@ -499,6 +501,9 @@
     "viewer/tests/test_proveedor_no_configurado.py": 27,
     "viewer/tests/test_provider_authz_fields_contract.py": 12,
     "viewer/tests/test_provider_mock.py": 3,
+    "viewer/tests/test_r1_narrador_separado_de_secreto.py": 18,
+    "viewer/tests/test_r2_narrador_neo4j_real.py": 5,
+    "viewer/tests/test_r2_narrador_por_partida_http.py": 24,
     "viewer/tests/test_rc2_02_causa_del_rechazo_en_el_log.py": 4,
     "viewer/tests/test_rc2_05_visor_omisiones.py": 19,
     "viewer/tests/test_readonly.py": 46,
@@ -577,7 +582,7 @@
     "viewer/tests/test_graph_ux_v2.py",
     "viewer/tests/test_panel_apply_desde_la_ui.py"
   ],
-  "total": 10969,
+  "total": 11068,
   "modulos": {
     "contracts/knowledge-v3/v1/tests/test_contracts_v3.py": 526,
     "contracts/review-ingest/v1/tests/test_contracts_v1.py": 38,
@@ -916,11 +921,14 @@
     "viewer/tests/test_proveedor_no_configurado.py": 33,
     "viewer/tests/test_provider_authz_fields_contract.py": 24,
     "viewer/tests/test_provider_mock.py": 3,
+    "viewer/tests/test_r1_narrador_separado_de_secreto.py": 59,
+    "viewer/tests/test_r2_narrador_neo4j_real.py": 5,
+    "viewer/tests/test_r2_narrador_por_partida_http.py": 24,
     "viewer/tests/test_rc2_02_causa_del_rechazo_en_el_log.py": 4,
     "viewer/tests/test_rc2_05_visor_omisiones.py": 19,
     "viewer/tests/test_readonly.py": 46,
-    "viewer/tests/test_registro_de_autorizacion.py": 64,
-    "viewer/tests/test_registro_es_especificacion_ejecutable.py": 55,
+    "viewer/tests/test_registro_de_autorizacion.py": 68,
+    "viewer/tests/test_registro_es_especificacion_ejecutable.py": 58,
     "viewer/tests/test_resultado_procedencia.py": 58,
     "viewer/tests/test_resultado_procedencia_neo4j_real.py": 15,
     "viewer/tests/test_review_console_apagada_por_defecto.py": 20,
@@ -955,7 +963,7 @@
     "viewer/tests/test_vault_writer_6b2b.py": 27,
     "viewer/tests/test_veracidad_de_la_tarjeta_de_review.py": 28,
     "viewer/tests/test_view_as_character.py": 3,
-    "viewer/tests/test_visibility_contract_adapter.py": 37,
+    "viewer/tests/test_visibility_contract_adapter.py": 41,
     "viewer/tests/test_visibility_policy.py": 14
   }
 }
