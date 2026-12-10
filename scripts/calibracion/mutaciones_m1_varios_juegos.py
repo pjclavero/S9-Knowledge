@@ -19,13 +19,21 @@ Tres familias, las que pide el paquete:
         (y no su juego activo): quien tiene dos juegos los ve a la vez.
     M2  el acceso por juego deja de mirar las concesiones: todo usuario tiene
         todos los juegos.
-    M7  dos carpetas que declaran el MISMO juego vuelven a cargarse (N-4).
-    M9  el usuario sin concesiones de juego recibe TODOS los juegos, no sólo el
-        juego por defecto.
-    M10 ese mismo usuario recibe un juego por defecto que NADIE declaró.
+    M7  dos carpetas que declaran el MISMO juego vuelven a cargarse (N-4), en
+        la autoridad; M13 en el catálogo de fuentes; M14 en la pantalla de
+        juegos; M21 al sellar y aplicar; M22/M23 en el worker.
+    M9  dar el juego B (o una partida de B) quita el A en silencio.
+    M10 todo usuario recibe un juego por defecto que NADIE declaró.
     M11 una retirada explícita de un juego deja de ganar a sus partidas.
+    M12 la retirada expresa del juego por defecto se ignora.
+    M15 conceder una partida devuelve un juego retirado.
+    M18 el aviso de divergencia enseña los juegos a cualquiera.
+    M19 sin juego por defecto, la administración no lo ve avisado.
+    M20 un gestor no administrador se da juegos o da juegos ajenos.
   JUEGO ACTIVO IGNORADO
     M3  el juego que eligió el usuario se ignora y siempre manda el de defecto.
+    M16 la partida activa se re-verifica en el juego por defecto.
+    M17 las pantallas sin juego en la URL abren el del entorno.
   PERMISO DE APLICAR DE OTRO JUEGO
     M4  el permiso de aplicar deja de comparar el juego de la ingesta con los
         habilitados: se aplica en cualquier juego.
@@ -53,12 +61,20 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parents[2]
 TESTIGO = "viewer/tests/test_m1_varios_juegos.py"
 TESTIGO_ALTA = "viewer/tests/test_p3_juegos_y_glosario.py"
+TESTIGO_SELLADO = "viewer/tests/test_m1_sellado_juego_no_disponible.py"
+#: Del motor: se corre en un pytest APARTE (el visor y el motor tienen cada uno
+#: su paquete `app` y no pueden convivir en el mismo proceso).
+TESTIGO_WORKER = "data-engine/app/tests/test_m1_revalidacion_del_juego.py"
 
 JUEGOS = "viewer/app/authz/juegos.py"
 DEPENDENCIAS = "viewer/app/authz/dependencies.py"
 AUTORIDAD = "viewer/app/authz/autoridad_workspace.py"
 APLICAR = "viewer/app/services/v3_apply.py"
 ALTA = "viewer/app/glosario_juego.py"
+CATALOGO = "viewer/app/sources_catalog.py"
+ADMIN = "viewer/app/routers/admin.py"
+OPERACIONES = "viewer/app/routers/chassis_operations.py"
+HANDLER = "data-engine/app/jobs/handlers/ingest_v3.py"
 
 
 def _purgar_pycache() -> None:
@@ -181,21 +197,22 @@ MUTACIONES = [
         "se dio de alta un juego con el identificador de otro",
     ),
     (
-        "M9 — FUGA: el usuario sin concesiones de juego recibe TODOS los juegos",
+        "M9 — DAR B QUITA A: el juego por defecto implícito se apaga en cuanto el "
+        "usuario tiene cualquier concesión, aunque sea de otro juego",
         JUEGOS,
-        "        return [autoridad.valor] if autoridad.valor in juegos else []\n",
-        "        return list(juegos)\n",
+        "            permitido = ws == defecto\n",
+        "            permitido = ws == defecto and not filas and not con_partida\n",
         [TESTIGO],
-        ["test_un_usuario_sin_concesiones_de_juego_conserva_el_juego_por_defecto",
+        ["test_dar_el_juego_B_desde_la_ficha_no_quita_el_A",
+         "test_conceder_una_partida_da_su_juego_y_respeta_una_retirada",
          "test_unidad_reglas_de_acceso_por_juego"],
-        "un usuario sin concesiones de juego recibe juegos que nadie le dio",
+        "dar el juego B quitó el juego A en silencio",
     ),
     (
-        "M10 — FUGA: el usuario sin concesiones recibe un juego por defecto que "
-        "nadie declaró",
+        "M10 — FUGA: todo usuario recibe un juego por defecto que NADIE declaró",
         JUEGOS,
-        "    if sin_ninguna_concesion and autoridad.por_defecto_declarado:\n",
-        "    if sin_ninguna_concesion:\n",
+        "    defecto = autoridad.valor if autoridad.por_defecto_declarado else \"\"\n",
+        "    defecto = autoridad.valor\n",
         [TESTIGO],
         ["test_unidad_reglas_de_acceso_por_juego"],
         "un defecto que NADIE declaró",
@@ -210,6 +227,126 @@ MUTACIONES = [
         ["test_unidad_reglas_de_acceso_por_juego"],
         "la retirada del juego gana a sus partidas",
     ),
+    (
+        "M12 — FUGA: la retirada EXPRESA del juego por defecto se ignora",
+        JUEGOS,
+        "        if ws in filas:\n",
+        "        if ws in filas and ws != defecto:\n",
+        [TESTIGO],
+        ["test_unidad_reglas_de_acceso_por_juego",
+         "test_dar_el_juego_B_desde_la_ficha_no_quita_el_A"],
+        "la retirada expresa del juego por defecto no se rellena",
+    ),
+    (
+        "M13 — N-4 EN EL CATÁLOGO: el catálogo de fuentes vuelve a ofrecer el "
+        "material de un juego repetido",
+        CATALOGO,
+        "    for ws, carpetas_del_juego in boveda_juegos.repetidos(raiz).items():\n",
+        "    for ws, carpetas_del_juego in {}.items():\n",
+        [TESTIGO],
+        ["test_dos_carpetas_con_el_mismo_juego_no_cargan_ninguna",
+         "test_n4_un_perfil_incompleto_tambien_repite_y_lo_ven_igual_todos"],
+        "dos carpetas con el mismo juego se cargaron",
+    ),
+    (
+        "M14 — N-4 EN LA PANTALLA DE JUEGOS: deja de ver como repetido lo que la "
+        "autoridad sí ve",
+        ALTA,
+        "    repetidos = boveda_juegos.repetidos(raiz)\n",
+        "    repetidos = {}\n",
+        [TESTIGO],
+        ["test_n4_un_perfil_incompleto_tambien_repite_y_lo_ven_igual_todos"],
+        "la pantalla de juegos no ve como repetido",
+    ),
+    (
+        "M15 — RETIRADA EN GRANT: conceder una partida devuelve el juego que se "
+        "le retiró al usuario",
+        ADMIN,
+        "        if del_juego is not None and not del_juego.enabled:\n",
+        "        if False:\n",
+        [TESTIGO],
+        ["test_conceder_una_partida_da_su_juego_y_respeta_una_retirada"],
+        "una concesión de partida devolvió un juego retirado",
+    ),
+    (
+        "M16 — PARTIDA ACTIVA: se re-verifica en el juego por defecto y no en el "
+        "juego activo",
+        DEPENDENCIAS,
+        "    if _still_has_access(user, partida_id, juego):\n",
+        "    if _still_has_access(user, partida_id):\n",
+        [TESTIGO],
+        ["test_la_partida_activa_se_reverifica_en_el_juego_activo"],
+        "la partida activa no se re-verifica en el juego activo",
+    ),
+    (
+        "M17 — JUEGO ACTIVO IGNORADO en las pantallas sin juego en la URL: "
+        "vuelven a abrir el del entorno",
+        JUEGOS,
+        "    return juego_activo_de_la_peticion(request)\n",
+        "    from app.config import get_settings  # noqa: PLC0415\n"
+        "    return get_settings().S9K_DEFAULT_WORKSPACE\n",
+        [TESTIGO],
+        ["test_las_pantallas_sin_juego_en_la_url_abren_el_juego_activo"],
+        "con varios juegos la portada no abre el juego activo",
+    ),
+    (
+        "M18 — FUGA DE IDENTIFICADORES: el aviso de divergencia, con varios "
+        "juegos, se enseña a cualquiera",
+        AUTORIDAD,
+        "    if aviso is None or not aviso.get(\"varios_juegos\"):\n",
+        "    if True:\n",
+        [TESTIGO],
+        ["test_un_revisor_de_A_no_ve_los_identificadores_de_otros_juegos"],
+        "un revisor que solo tiene A recibe los identificadores",
+    ),
+    (
+        "M19 — SILENCIO: con varios juegos y ninguno por defecto, la "
+        "administración no lo ve avisado",
+        AUTORIDAD,
+        "    if len(resuelta.juegos) <= 1 or resuelta.por_defecto_declarado:\n",
+        "    if True:\n",
+        [TESTIGO],
+        ["test_sin_juego_por_defecto_la_administracion_lo_ve_avisado"],
+        "nadie avisa",
+    ),
+    (
+        "M20 — GESTOR: un gestor de accesos no administrador se da juegos a sí "
+        "mismo o da juegos ajenos",
+        ADMIN,
+        "    if gestor.is_admin():\n        return\n",
+        "    if True:\n        return\n",
+        [TESTIGO],
+        ["test_un_gestor_no_administrador_no_se_da_juegos_ni_da_juegos_ajenos"],
+        "un gestor se dio un juego a sí mismo",
+    ),
+    (
+        "M21 — SELLADO: se sella y se aplica en un juego que ya no es del "
+        "despliegue (N-4)",
+        OPERACIONES,
+        "    if not juegos.admite_sellar_y_aplicar(workspace):\n",
+        "    if False:\n",
+        [TESTIGO_SELLADO],
+        ["test_sellar_y_aplicar_un_juego_repetido_no_hace_nada"],
+        "se sello un plan de un juego que dos carpetas declaran a la vez",
+    ),
+    (
+        "M22 — WORKER: ingiere aunque el perfil ya declare otro juego",
+        HANDLER,
+        "    if declarado != workspace:\n",
+        "    if False:\n",
+        [TESTIGO_WORKER],
+        ["test_un_perfil_que_ya_declara_otro_juego_no_se_ingiere"],
+        "el worker ingirio un trabajo cuyo perfil ya declara otro juego",
+    ),
+    (
+        "M23 — WORKER: ingiere un juego que dos carpetas declaran a la vez (N-4)",
+        HANDLER,
+        "        if workspace in boveda.repetidos(Path(raiz)):\n",
+        "        if False:\n",
+        [TESTIGO_WORKER],
+        ["test_un_juego_repetido_en_la_boveda_no_se_ingiere"],
+        "el worker ingirio un juego que dos carpetas declaran a la vez",
+    ),
 ]
 
 
@@ -219,13 +356,17 @@ def main() -> int:
               "calibrar — el checkout del arnés borra lo no commiteado.")
         return 2
 
-    todos = sorted({t for m in MUTACIONES for t in m[4]})
-    rc, salida = _correr(todos)
-    if rc != 0:
-        print(f"ABORTA: los testigos no están verdes en la base (PYTEST_RC={rc})")
-        print(salida[-3000:])
-        return 2
-    print(f"BASE: testigos verdes, PYTEST_RC={rc}\n")
+    # Control nulo: cada GRUPO de testigos en su propio pytest (el del motor no
+    # puede compartir proceso con los del visor).
+    grupos = sorted({tuple(m[4]) for m in MUTACIONES})
+    for grupo in grupos:
+        rc, salida = _correr(list(grupo))
+        if rc != 0:
+            print(f"ABORTA: los testigos {list(grupo)} no están verdes en la base "
+                  f"(PYTEST_RC={rc})")
+            print(salida[-3000:])
+            return 2
+    print(f"BASE: testigos verdes en {len(grupos)} grupos\n")
 
     veredictos = []
     for nombre, rel, viejo, nuevo, testigos, esperadas, fragmento in MUTACIONES:

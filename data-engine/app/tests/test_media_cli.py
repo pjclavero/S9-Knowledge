@@ -64,3 +64,20 @@ def test_cli_worker_processes_with_stub(env, capsys):
         rc = media_jobs.main(["worker", "--workspace", "leyenda", "--limit", "1"])
     assert rc == 0
     assert "Procesados: 1" in capsys.readouterr().out
+
+
+def test_sin_juego_declarado_no_se_elige_ninguno_en_silencio(env, monkeypatch, capsys):
+    """M-1: con varios juegos no hay juego de serie. Sin --workspace ni
+    S9K_MEDIA_DEFAULT_WORKSPACE la CLI se niega y no escanea nada (antes caia
+    en silencio en «leyenda»)."""
+    monkeypatch.delenv("S9K_MEDIA_DEFAULT_WORKSPACE", raising=False)
+    rc = media_jobs.main(["scan"])
+    assert rc == 2
+    assert "--workspace" in capsys.readouterr().err
+    assert not (env / "output" / "media").exists() or not any(
+        (env / "output" / "media").rglob("*.json"))
+
+    monkeypatch.setenv("S9K_MEDIA_DEFAULT_WORKSPACE", "trudvang")
+    with mock.patch("media.scanner.probe_media",
+                    return_value=ProbeResult(duration_seconds=30.0, audio_codec="mp3")):
+        assert media_jobs.main(["scan", "--dry-run"]) == 0

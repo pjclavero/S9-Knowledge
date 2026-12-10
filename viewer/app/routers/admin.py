@@ -94,6 +94,7 @@ async def admin_users(
             "users": users,
             "admin": admin,
             "csrf_token": _get_csrf(request, session.id if session else 0),
+            "aviso_juego_por_defecto": autoridad_workspace.aviso_juego_por_defecto(),
         },
     )
 
@@ -219,6 +220,7 @@ async def admin_user_detail(
             "errors": [],
             "mode": "edit",
             "juegos_del_usuario": juegos_del_usuario,
+            "aviso_juego_por_defecto": autoridad_workspace.aviso_juego_por_defecto(),
         },
     )
 
@@ -247,8 +249,8 @@ def _juegos_de_la_ficha(conn, edit_user: User) -> list[dict]:
         elif ws in con_partida:
             motivo = "Tiene una partida de este juego."
         elif ws in accesibles:
-            motivo = ("Juego por defecto de la instalación: este usuario todavía "
-                      "no tiene ningún juego concedido.")
+            motivo = ("Juego por defecto de la instalación: lo tienen todos los "
+                      "usuarios salvo que se les retire.")
         else:
             motivo = "Sin acceso."
         salida.append({
@@ -258,6 +260,29 @@ def _juegos_de_la_ficha(conn, edit_user: User) -> list[dict]:
             "editable": not edit_user.is_admin(),
         })
     return salida
+
+
+def _exigir_alcance_del_gestor(conn, gestor: User, target: User, workspace: str) -> None:
+    """Un gestor de accesos que NO es administrador solo actúa dentro de su alcance.
+
+    Hoy solo el administrador gestiona accesos, pero `can_manage_access` es
+    una capacidad propia (C3) y puede llegar a tenerla quien no lo es. Ese
+    gestor no puede darse juegos a sí mismo, ni dar o retirar a otros un
+    juego al que él no tiene acceso: si pudiera, la capacidad de conceder
+    sería una forma de saltarse el aislamiento entre juegos.
+    """
+    if gestor.is_admin():
+        return
+    if target.id == gestor.id:
+        raise HTTPException(
+            status_code=403,
+            detail="No puedes darte ni retirarte juegos o partidas a ti mismo.",
+        )
+    if workspace not in juegos.juegos_accesibles(conn, gestor):
+        raise HTTPException(
+            status_code=403,
+            detail="Solo puedes gestionar el acceso a los juegos a los que tú tienes acceso.",
+        )
 
 
 @router.post("/users/{user_id}/juegos")
@@ -299,6 +324,7 @@ async def admin_user_juegos(
                 status_code=400,
                 detail="Un administrador ve todos los juegos: no hay nada que conceder ni retirar.",
             )
+        _exigir_alcance_del_gestor(conn, admin, target, workspace)
         conceder = accion == "conceder"
         auth_db.set_workspace_access(
             conn, user_id, workspace, enabled=conceder, granted_by=admin.username,
@@ -654,6 +680,7 @@ async def admin_partidas(
             "workspace_canonico": ws,
             "varios_juegos": varios_juegos,
             "autoridad_workspace": aviso,
+            "aviso_juego_por_defecto": autoridad_workspace.aviso_juego_por_defecto(),
             "catalogo_disponible": catalogo_disponible,
             "catalogo_detalle": catalogo_detalle,
             "partidas_descubribles": partidas_descubribles,
@@ -792,6 +819,7 @@ async def admin_partidas_grant(
         target = auth_db.get_user_by_id(conn, user_id)
         if target is None:
             raise HTTPException(status_code=404, detail="Usuario no encontrado")
+        _exigir_alcance_del_gestor(conn, admin, target, workspace)
         # M-2: conceder una partida exige tener concedido su JUEGO, o lo
         # concede de forma explicita y auditada. Si el administrador RETIRO el
         # juego a este usuario, una concesion de partida no se lo devuelve por
@@ -851,6 +879,10 @@ async def admin_partidas_revoke(
         if entry is None:
             raise HTTPException(status_code=404, detail="Asignación no encontrada")
         target = auth_db.get_user_by_id(conn, entry.user_id)
+        if target is not None:
+            # M-2: un gestor que no es administrador no toca partidas de juegos
+            # fuera de su alcance (ni las suyas propias).
+            _exigir_alcance_del_gestor(conn, admin, target, entry.workspace)
         auth_db.revoke_partida_access(conn, access_id)
         audit.log(conn, audit.PARTIDA_ACCESS_REVOKED, "success",
                   user_id=admin.id, username_snapshot=admin.username,

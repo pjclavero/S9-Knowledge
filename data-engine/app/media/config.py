@@ -66,7 +66,11 @@ class MediaConfig:
             audio_dir=_env_path("S9K_MEDIA_AUDIO_DIR", "output/audio"),
             transcript_dir=_env_path("S9K_MEDIA_TRANSCRIPT_DIR", "output/transcriptions"),
             log_dir=_env_path("S9K_MEDIA_LOG_DIR", "logs/media"),
-            default_workspace=os.environ.get("S9K_MEDIA_DEFAULT_WORKSPACE", "leyenda"),
+            # M-1: con varios juegos no hay un juego «de serie». Antes el valor
+            # de fabrica era «leyenda», y un `scan` sin `--workspace` metia el
+            # material en ese juego aunque no existiera. Sin declaracion, vacio:
+            # la CLI exige entonces el juego explicito (`cli/media_jobs.py`).
+            default_workspace=os.environ.get("S9K_MEDIA_DEFAULT_WORKSPACE", "").strip(),
             transcriber=os.environ.get("S9K_MEDIA_TRANSCRIBER", "stub"),
             language=os.environ.get("S9K_MEDIA_LANGUAGE", "es"),
             max_duration_seconds=_env_int("S9K_MEDIA_MAX_DURATION_SECONDS", 7200),

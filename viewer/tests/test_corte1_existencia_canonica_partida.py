@@ -318,7 +318,10 @@ def test_conceder_en_un_segundo_juego_del_despliegue_funciona(entorno):
                       for f in auth_db.list_workspace_access(conn, user_id=jugadora.id)}
         assert juegos == {WS2: True}
     finally:
-        os.environ["S9K_VAULT_ROOT"] = viejo_raiz
+        if viejo_raiz is None:
+            os.environ.pop("S9K_VAULT_ROOT", None)
+        else:
+            os.environ["S9K_VAULT_ROOT"] = viejo_raiz
 
 
 def _Path_temporal(prefijo):

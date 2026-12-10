@@ -207,6 +207,7 @@ def admin_juegos(request: Request, admin: User = Depends(require_admin)):
             "hay_juegos": bool(declarados),
             "alta_cerrada": alta_cerrada,
             "ilegibles": ilegibles,
+            "aviso_juego_por_defecto": autoridad_workspace.aviso_juego_por_defecto(),
             "boveda_no_disponible": boveda_no_disponible,
             "identificadores": identificadores,
             "csrf_token": _csrf(request),

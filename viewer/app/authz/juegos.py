@@ -18,24 +18,29 @@ etiquetas— aisla por juego sin cambiar ninguna politica de visibilidad.
 
 QUIEN TIENE ACCESO A UN JUEGO (regla completa, en este orden)
 -------------------------------------------------------------
-  - Un juego que no es del despliegue no lo tiene nadie.
+  - Un juego que no es del despliegue no lo tiene nadie, y una concesion (fila
+    o partida) de un juego que ya no existe no da ni quita nada.
   - `admin` (`admin_full`): todos los juegos del despliegue (docs/v3/65).
   - Si hay una fila en `workspace_access` para (usuario, juego): lo que diga
-    `enabled`. Una RETIRADA explicita (`enabled=0`) gana a todo lo demas.
+    `enabled`. Una RETIRADA explicita (`enabled=0`) de ESE juego gana a todo
+    lo demas.
   - Si no hay fila, pero el usuario tiene una partida concedida en ese juego:
     si. Conceder una partida es conceder su juego (USR §4, 49 §13); desde M-2
     `/admin/partidas/grant` ademas lo deja escrito como concesion de juego.
-  - USUARIO SIN NINGUNA CONCESION DE JUEGO (ni filas, ni partidas en juegos
-    del despliegue): el juego POR DEFECTO, y solo si alguien lo DECLARO (un
-    solo juego, o el entorno nombra uno de los juegos). Es la regla que hace
-    que un despliegue de un solo juego se comporte EXACTAMENTE como antes de
-    M-1: alli todo usuario autenticado veia ese juego. Con varios juegos y un
-    defecto que nadie declaro, no se concede nada implicito.
+  - EL JUEGO POR DEFECTO, para todo usuario, salvo retirada expresa de ese
+    mismo juego, y solo si alguien lo DECLARO (un solo juego, o el entorno
+    nombra uno de los juegos). Es la regla que hace que un despliegue de un
+    solo juego se comporte EXACTAMENTE como antes de M-1 (alli todo usuario
+    autenticado veia ese juego), y que dar a alguien un SEGUNDO juego, o una
+    partida de otro juego, no le quite el primero en silencio.
 
-DECISION CONSERVADORA, DECLARADA: la documentacion no dice que pasa con los
-usuarios que ya existian cuando se da de alta un segundo juego. Aqui conservan
-el juego por defecto (si esta declarado) y NO reciben el nuevo: el
-administrador lo concede desde la ficha del usuario.
+DECISION DECLARADA (`docs/v3/66`): los usuarios que ya existian cuando se da de
+alta un segundo juego conservan el juego por defecto y NO reciben el nuevo: el
+administrador lo concede desde la ficha del usuario. Para dejar a alguien SOLO
+con un juego que no es el de por defecto, se le retira el de por defecto.
+Si con varios juegos nadie declara el juego por defecto (`S9K_DEFAULT_WORKSPACE`
+no nombra ninguno), NADIE recibe un juego implicito; la administracion lo ve
+avisado en sus pantallas (`autoridad_workspace.aviso_juego_por_defecto`).
 
 EL JUEGO ACTIVO
 ---------------
@@ -82,37 +87,42 @@ def juegos_accesibles(conn, user, autoridad=None) -> list:
         return list(juegos)
     user_id = getattr(user, "id", None)
 
+    del_despliegue = set(juegos)
     filas: dict = {}
     con_partida: set = set()
     if conn is not None and user_id is not None:
         from app.auth import db as auth_db  # noqa: PLC0415
 
+        # Solo cuentan las concesiones de JUEGOS DEL DESPLIEGUE: una fila o una
+        # partida de un juego que ya no existe no da ni quita nada.
         filas = {
             f.workspace: f.enabled
             for f in auth_db.list_workspace_access(conn, user_id=user_id)
+            if f.workspace in del_despliegue
         }
         con_partida = {
             a.workspace for a in auth_db.list_partida_access(conn, user_id=user_id)
-        }
+        } & del_despliegue
     # `conn is None` (no hay base de autenticacion que leer) o un principal sin
-    # identificador persistido: no hay concesiones que mirar, y se aplica la
-    # regla del usuario sin concesiones, que es EXACTAMENTE lo que este
-    # despliegue hacia antes de M-1. Con el middleware en marcha ninguno de los
-    # dos casos llega aqui: sin base no hay usuario autenticado.
+    # identificador persistido: no hay concesiones que mirar. Con el middleware
+    # en marcha ninguno de los dos casos llega aqui: sin base no hay usuario
+    # autenticado.
+    defecto = autoridad.valor if autoridad.por_defecto_declarado else ""
     resultado = []
     for ws in juegos:
         if ws in filas:
+            # Una concesion o una RETIRADA explicita de ESE juego manda.
             permitido = filas[ws]
+        elif ws in con_partida:
+            permitido = True
         else:
-            permitido = ws in con_partida
+            # EL JUEGO POR DEFECTO, IMPLICITO, salvo retirada expresa de ese
+            # mismo juego (la rama de arriba). Dar otro juego, o una partida de
+            # otro juego, NO lo quita: antes de M-1 todo usuario lo tenia, y
+            # conceder B no puede quitar A en silencio.
+            permitido = ws == defecto
         if permitido:
             resultado.append(ws)
-
-    sin_ninguna_concesion = not filas and not (con_partida & set(juegos))
-    if sin_ninguna_concesion and autoridad.por_defecto_declarado:
-        # La regla de compatibilidad (ver el docstring del modulo): el usuario
-        # que nadie ha configurado por juego conserva el juego por defecto.
-        return [autoridad.valor] if autoridad.valor in juegos else []
     return resultado
 
 
@@ -231,6 +241,24 @@ def workspace_por_defecto_de_la_peticion(request) -> str:
 
         return get_settings().S9K_DEFAULT_WORKSPACE
     return juego_activo_de_la_peticion(request)
+
+
+def admite_sellar_y_aplicar(workspace: Optional[str]) -> bool:
+    """¿Se puede sellar o aplicar un plan de ESTE juego? (M-1, N-4)
+
+    Con árbol de bóvedas, solo si es un juego del despliegue
+    (`existencia.es_juego_del_despliegue`): un juego que dejó de existir, o que
+    dos carpetas declaran a la vez (N-4), no se escribe aunque su corrida y
+    sus propuestas sigan en la cola. Sin árbol de bóvedas (un solo directorio
+    de fuentes, o el juego del entorno) no hay varios juegos y todo sigue como
+    antes de M-1.
+    """
+    from app import sources_catalog  # noqa: PLC0415
+    from app.authz import existencia  # noqa: PLC0415
+
+    if not sources_catalog.modo_boveda():
+        return True
+    return existencia.es_juego_del_despliegue(workspace)
 
 
 def hay_varios_juegos() -> bool:

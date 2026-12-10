@@ -340,6 +340,12 @@ CATALOGO: dict[str, str] = {
         "de revision, asi que la ingesta no puede respetar lo que ya se ha "
         "decidido. No se ha ingerido nada. Avisa a quien administra el "
         "servicio.",
+    # --- varios juegos (M-1, N-4) ---
+    "JUEGO_NO_DISPONIBLE":
+        "El juego de esta ingesta ya no esta disponible en la boveda: o ya no "
+        "existe, o hay dos carpetas que declaran el mismo juego y ninguna se "
+        "usa hasta que quede una sola. No se ha ingerido, sellado ni aplicado "
+        "nada. Revisalo en la pantalla «Juegos».",
 }
 
 

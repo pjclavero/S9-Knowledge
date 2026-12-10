@@ -390,11 +390,11 @@ class PermisoDeAplicar:
             paso = f"activar «añadir al conocimiento» e indicar {juego}"
         elif self.causa == PERMISO_SIN_JUEGO:
             paso = f"indicar {juego}"
-        elif len(self.juegos) > 1:
-            paso = (f"añadir {juego} a la lista de juegos en los que se puede "
-                    "escribir (separados por comas, sin espacios)")
         else:
-            paso = f"cambiar el juego en el que se puede escribir por {juego}"
+            # M-6: se AÑADE el juego a la lista; cambiar uno por otro quitaria
+            # el permiso al juego que ya lo tenia.
+            paso = (f"añadir {juego} a la lista de juegos en los que se puede "
+                    "escribir (identificadores separados por comas, sin espacios)")
         # En PRODUCCION solo vale el fichero de entorno del servicio: el `.env`
         # del visor lo borra `deploy.sh` de cada release, y un permiso puesto
         # alli se perderia en silencio en el siguiente despliegue.

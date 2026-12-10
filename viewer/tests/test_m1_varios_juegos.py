@@ -160,6 +160,8 @@ def test_unidad_reglas_de_acceso_por_juego(tmp_path, base_auth):
         solo_b = _usuario(auth_db, conn, "solo_b")
         por_partida = _usuario(auth_db, conn, "por_partida")
         retirado = _usuario(auth_db, conn, "retirado")
+        con_b = _usuario(auth_db, conn, "con_b")
+        fantasma = _usuario(auth_db, conn, "fantasma")
 
         auth_db.set_workspace_access(conn, solo_a.id, WS_A, enabled=True)
         auth_db.set_workspace_access(conn, solo_b.id, WS_B, enabled=True)
@@ -167,6 +169,9 @@ def test_unidad_reglas_de_acceso_por_juego(tmp_path, base_auth):
         auth_db.grant_partida_access(conn, por_partida.id, WS_B, PARTIDA_B)
         auth_db.grant_partida_access(conn, retirado.id, WS_B, PARTIDA_B)
         auth_db.set_workspace_access(conn, retirado.id, WS_B, enabled=False)
+        auth_db.set_workspace_access(conn, con_b.id, WS_B, enabled=True)
+        auth_db.set_workspace_access(conn, fantasma.id, "m1-juego-que-ya-no-existe",
+                                     enabled=True)
 
         def acc(u):
             return juegos.juegos_accesibles(conn, u, autoridad)
@@ -175,9 +180,15 @@ def test_unidad_reglas_de_acceso_por_juego(tmp_path, base_auth):
         assert acc(nuevo) == [WS_A], (
             "sin ninguna concesión de juego conserva el juego por DEFECTO declarado")
         assert acc(solo_a) == [WS_A]
-        assert acc(solo_b) == [WS_B], "una retirada explícita no se rellena con el defecto"
-        assert acc(por_partida) == [WS_B], "una partida concedida da su juego"
-        assert acc(retirado) == [], "la retirada del juego gana a sus partidas"
+        assert acc(solo_b) == [WS_B], (
+            "la retirada expresa del juego por defecto no se rellena con el defecto")
+        assert acc(con_b) == [WS_A, WS_B], (
+            "dar el juego B no puede quitar el A: el juego por defecto se conserva")
+        assert acc(por_partida) == [WS_A, WS_B], (
+            "una partida de B da su juego y no quita el juego por defecto")
+        assert acc(retirado) == [WS_A], "la retirada del juego gana a sus partidas"
+        assert acc(fantasma) == [WS_A], (
+            "una concesión de un juego que ya no existe no da ni quita nada")
         assert juegos.juegos_accesibles(conn, None, autoridad) == []
 
     sin_defecto = _autoridad(tmp_path / "otra", entorno_ws="ninguno")
@@ -185,6 +196,7 @@ def test_unidad_reglas_de_acceso_por_juego(tmp_path, base_auth):
         assert juegos.juegos_accesibles(conn, nuevo, sin_defecto) == [], (
             "con varios juegos y un defecto que NADIE declaró no se concede nada "
             "implícito")
+        assert juegos.juegos_accesibles(conn, por_partida, sin_defecto) == [WS_B]
 
 
 def test_unidad_el_juego_activo(tmp_path):
@@ -415,6 +427,9 @@ def entorno(tmp_path, monkeypatch):
         auth_db.set_workspace_access(conn, usuarios["rev_a"].id, WS_A, enabled=True)
         auth_db.set_workspace_access(conn, usuarios["lectora_a"].id, WS_A, enabled=True)
         auth_db.set_workspace_access(conn, usuarios["rev_b"].id, WS_B, enabled=True)
+        # A es el juego por defecto: todo usuario lo tiene salvo retirada
+        # expresa. «Solo B» se consigue retirándole A.
+        auth_db.set_workspace_access(conn, usuarios["rev_b"].id, WS_A, enabled=False)
         for ws in (WS_A, WS_B):
             auth_db.set_workspace_access(conn, usuarios["ambos"].id, ws, enabled=True)
 
@@ -720,6 +735,14 @@ def test_conceder_una_partida_da_su_juego_y_respeta_una_retirada(entorno):
         filas = {f.workspace: f.enabled
                  for f in auth_db.list_workspace_access(conn, user_id=nuevo.id)}
     assert filas == {WS_B: True}, "conceder la partida no dejó escrito su juego"
+    # Y NO le quita el juego A (el de por defecto) que tenía de forma implícita.
+    c = _cliente(e, "nuevo")
+    ids = _ids_api(c, "/api/entities")
+    assert "m1-nodo-a" in ids, (
+        "conceder una partida de B quitó el juego A en silencio")
+    assert 'data-role="selector-de-juego"' in c.get("/").text
+    assert _elegir_juego(c, WS_B).status_code == 302
+    assert "m1-nodo-b" in _ids_api(c, "/api/entities")
 
     lectora = e["usuarios"]["lectora_a"]
     with auth_db.get_conn(e["db"]) as conn:
@@ -727,7 +750,8 @@ def test_conceder_una_partida_da_su_juego_y_respeta_una_retirada(entorno):
     r = admin.post("/admin/partidas/grant", data={
         "user_id": lectora.id, "workspace": WS_B, "partida_id": PARTIDA_B,
         "csrf_token": _csrf_de(pagina.text), "max_visible_session": "1"})
-    assert r.status_code == 400, r.status_code
+    assert r.status_code == 400, (
+        f"una concesión de partida devolvió un juego retirado: HTTP {r.status_code}")
     assert "se le retiró" in htmlmod.unescape(r.text)
     with auth_db.get_conn(e["db"]) as conn:
         assert auth_db.list_partida_access(conn, user_id=lectora.id) == []
@@ -806,6 +830,193 @@ def test_los_nombres_de_juegos_sin_acceso_no_se_pintan(entorno):
         user=e["usuarios"]["lectora_a"], session=None, user_partidas=[],
         s9k_juegos=([WS_A], WS_A)))
     assert pe.ambito_de_peticion(peticion) == frozenset({WS_A})
+
+
+# --- P2-1: dar un segundo juego no quita el primero -------------------------
+
+def test_dar_el_juego_B_desde_la_ficha_no_quita_el_A(entorno):
+    """El escenario más obvio: un usuario sin concesiones de juego trabaja con
+    el juego por defecto; el admin le da B. Conserva A y ahora elige."""
+    e = entorno
+    admin = _cliente(e, "jefa")
+    nuevo = e["usuarios"]["nuevo"]
+    assert _juegos_en_la_ficha(admin, nuevo.id) == {WS_A: "si", WS_B: "no"}
+    pagina = admin.get(f"/admin/users/{nuevo.id}").text
+    r = admin.post(f"/admin/users/{nuevo.id}/juegos", data={
+        "workspace": WS_B, "accion": "conceder", "csrf_token": _csrf_de(pagina)})
+    assert r.status_code == 302, r.status_code
+    assert _juegos_en_la_ficha(admin, nuevo.id) == {WS_A: "si", WS_B: "si"}, (
+        "dar el juego B quitó el juego A en silencio")
+    c = _cliente(e, "nuevo")
+    assert "m1-nodo-a" in _ids_api(c, "/api/entities"), (
+        "dar el juego B quitó el juego A en silencio")
+
+    # Y retirarle A, expresamente, sí se lo quita.
+    r = admin.post(f"/admin/users/{nuevo.id}/juegos", data={
+        "workspace": WS_A, "accion": "retirar", "csrf_token": _csrf_de(pagina)})
+    assert r.status_code == 302
+    assert _juegos_en_la_ficha(admin, nuevo.id) == {WS_A: "no", WS_B: "si"}
+    ids = _ids_api(c, "/api/entities")
+    assert "m1-nodo-a" not in ids and "m1-nodo-b" in ids
+
+
+@pytest.fixture
+def sin_juego_por_defecto(entorno, monkeypatch):
+    """La transición de uno a dos juegos con `S9K_DEFAULT_WORKSPACE` sin un
+    juego que coincida (el valor de fábrica «leyenda»)."""
+    from app.config import get_settings
+
+    monkeypatch.setenv("S9K_DEFAULT_WORKSPACE", "leyenda")
+    get_settings.cache_clear()
+    yield entorno
+    get_settings.cache_clear()
+
+
+def test_sin_juego_por_defecto_la_administracion_lo_ve_avisado(sin_juego_por_defecto):
+    e = sin_juego_por_defecto
+    admin = _cliente(e, "jefa")
+    for ruta in ("/admin/juegos", "/admin/users", f"/admin/users/{e['usuarios']['nuevo'].id}",
+                 "/admin/partidas"):
+        r = admin.get(ruta)
+        assert r.status_code == 200, (ruta, r.status_code)
+        assert 'data-testid="aviso-juego-por-defecto"' in r.text, (
+            f"{ruta}: con dos juegos y ninguno por defecto, nadie avisa de que los "
+            "usuarios sin juegos concedidos dejan de ver nada")
+    # Y la consecuencia que se avisa es real: quien no tiene juegos no ve nada.
+    assert _cliente(e, "nuevo").get("/api/workspaces").status_code == 409
+    # Quien tiene su juego concedido sigue trabajando.
+    assert "m1-nodo-a" in _ids_api(_cliente(e, "lectora_a"), "/api/entities")
+
+
+def test_con_juego_por_defecto_no_hay_aviso(entorno):
+    """Simétrico: con el ajuste nombrando un juego, ni un adorno."""
+    admin = _cliente(entorno, "jefa")
+    assert 'data-testid="aviso-juego-por-defecto"' not in admin.get("/admin/users").text
+
+
+# --- P2-2: el aviso de configuración no revela juegos ajenos ----------------
+
+def test_un_revisor_de_A_no_ve_los_identificadores_de_otros_juegos(sin_juego_por_defecto):
+    """Con el entorno nombrando un juego que no existe hay divergencia, y el
+    diagnóstico enumera TODOS los juegos: solo la administración lo ve."""
+    e = sin_juego_por_defecto
+    revisor = _cliente(e, "rev_a")
+    r = revisor.get(f"/v3/review?workspace={WS_A}")
+    assert r.status_code == 200, r.status_code
+    texto = htmlmod.unescape(r.text)
+    assert WS_B not in texto and "Trudvang" not in texto, (
+        "un revisor que solo tiene A recibe los identificadores de los demás juegos")
+    assert 'data-testid="aviso-autoridad-workspace"' not in r.text
+
+    admin = htmlmod.unescape(_cliente(e, "jefa").get(f"/v3/review?workspace={WS_A}").text)
+    assert 'data-testid="aviso-autoridad-workspace"' in admin
+    assert 'data-role="aviso-varios-juegos"' in admin
+    cartel = admin.split('data-testid="aviso-autoridad-workspace"', 1)[1].split("</div>", 1)[0]
+    assert "en todo el" not in cartel, (
+        "con varios juegos el aviso no puede decir que un juego rige en todo el producto")
+
+
+# --- P3: N-4 con el MISMO criterio en todos los consumidores ----------------
+
+def test_n4_un_perfil_incompleto_tambien_repite_y_lo_ven_igual_todos(entorno):
+    """Los perfiles de esta bóveda solo declaran `workspace` (no son perfiles
+    completos para el motor). Repetir uno cuenta como repetición para la
+    autoridad, el catálogo y la pantalla de juegos por igual."""
+    from app import glosario_juego as gj
+    from app import sources_catalog
+    from app.authz import autoridad_workspace
+
+    raiz = entorno["raiz"]
+    _perfil(raiz, "l5r-copia", WS_A)
+    assert autoridad_workspace.resolver().juegos_duplicados == (WS_A,)
+    _fuentes, rechazos = sources_catalog.listar_fuentes_boveda()
+    assert {r["ruta"] for r in rechazos
+            if r["motivo"] == sources_catalog.MOTIVO_JUEGO_REPETIDO} == {"l5r", "l5r-copia"}
+    estados = {j.carpeta: j.estado for j in gj.listar_juegos()}
+    assert estados["l5r"] == gj.JUEGO_REPETIDO and estados["l5r-copia"] == gj.JUEGO_REPETIDO, (
+        "la pantalla de juegos no ve como repetido lo que la autoridad sí")
+
+
+def test_n4_enlaces_y_carpetas_reservadas_no_son_juegos_para_nadie(entorno):
+    """Un enlace simbólico a la carpeta de un juego, o una carpeta `_`/oculta
+    con el mismo perfil, NO repiten el juego en ningún consumidor."""
+    import os
+
+    from app import glosario_juego as gj
+    from app import sources_catalog
+    from app.authz import autoridad_workspace
+
+    raiz = entorno["raiz"]
+    os.symlink(raiz / "l5r", raiz / "l5r-enlace", target_is_directory=True)
+    _perfil(raiz, "_copia", WS_A)
+    _perfil(raiz, ".oculta", WS_A)
+    resuelta = autoridad_workspace.resolver()
+    assert resuelta.juegos == (WS_A, WS_B) and resuelta.juegos_duplicados == ()
+    _fuentes, rechazos = sources_catalog.listar_fuentes_boveda()
+    assert not [r for r in rechazos if r["motivo"] == sources_catalog.MOTIVO_JUEGO_REPETIDO]
+    assert {j.carpeta for j in gj.listar_juegos()} == {"l5r", "trudvang"}
+    assert all(j.estado != gj.JUEGO_REPETIDO for j in gj.listar_juegos())
+
+
+# --- P3: el gestor de accesos que no es administrador ----------------------
+
+def test_un_gestor_no_administrador_no_se_da_juegos_ni_da_juegos_ajenos(entorno):
+    import dataclasses
+
+    from app.auth.dependencies import require_authenticated_user
+
+    e = entorno
+    gestor = dataclasses.replace(e["usuarios"]["lectora_a"],
+                                 capability_overrides={"can_manage_access": True})
+    app = e["app"]
+    app.dependency_overrides[require_authenticated_user] = lambda: gestor
+    try:
+        c = _cliente(e, "lectora_a")
+        csrf = _csrf_de(c.get("/").text)
+        a_si_mismo = c.post(f"/admin/users/{gestor.id}/juegos", data={
+            "workspace": WS_B, "accion": "conceder", "csrf_token": csrf})
+        assert a_si_mismo.status_code == 403, (
+            f"un gestor se dio un juego a sí mismo: HTTP {a_si_mismo.status_code}")
+        ajeno = c.post(f"/admin/users/{e['usuarios']['nuevo'].id}/juegos", data={
+            "workspace": WS_B, "accion": "conceder", "csrf_token": csrf})
+        assert ajeno.status_code == 403, (
+            f"un gestor dio un juego al que él no tiene acceso: HTTP {ajeno.status_code}")
+        propio = c.post(f"/admin/users/{e['usuarios']['nuevo'].id}/juegos", data={
+            "workspace": WS_A, "accion": "conceder", "csrf_token": csrf})
+        assert propio.status_code == 302, propio.status_code
+    finally:
+        app.dependency_overrides.pop(require_authenticated_user, None)
+
+
+# --- revalidación de la partida activa y pantallas por defecto -------------
+
+def test_la_partida_activa_se_reverifica_en_el_juego_activo(entorno):
+    """Con B activo, una partida concedida SOLO en A no vale aunque esté en la
+    sesión: se limpia en la siguiente petición."""
+    from app.auth import db as auth_db
+
+    e = entorno
+    with auth_db.get_conn(e["db"]) as conn:
+        auth_db.grant_partida_access(conn, e["usuarios"]["ambos"].id, WS_A,
+                                     "partida:solo-en-a", max_visible_session=1)
+    c = _cliente(e, "ambos")
+    assert _elegir_juego(c, WS_B).status_code == 302
+    sesion = _sesion(e, "ambos")
+    with auth_db.get_conn(e["db"]) as conn:
+        auth_db.set_session_active_partida(conn, sesion.id, "partida:solo-en-a")
+    assert c.get("/api/entities").status_code == 200
+    assert _sesion(e, "ambos").active_partida is None, (
+        "la partida activa no se re-verifica en el juego activo")
+
+
+def test_las_pantallas_sin_juego_en_la_url_abren_el_juego_activo(entorno):
+    e = entorno
+    c = _cliente(e, "ambos")
+    assert "La Leyenda" in htmlmod.unescape(c.get("/").text)
+    assert _elegir_juego(c, WS_B).status_code == 302
+    portada = htmlmod.unescape(c.get("/").text)
+    assert "Workspace: Crónicas de Trudvang" in portada, (
+        "con varios juegos la portada no abre el juego activo")
 
 
 # --- un solo juego: exactamente como antes ----------------------------------

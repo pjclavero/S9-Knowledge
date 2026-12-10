@@ -379,11 +379,12 @@ def juegos_duplicados_de_perfil(
 ) -> list[str]:
     """N-4. Los workspaces que declaran DOS o mas carpetas, ordenados.
 
-    La documentacion no decidia este caso; la decision conservadora del
-    organizador (DECISIONES_SIN_DOCUMENTAR, N-4) es rechazarlo con un error
-    claro y no cargar NINGUNA de las carpetas hasta que quede una sola. Elegir
-    una por orden alfabetico o por fecha seria fabricar la autoridad que este
-    modulo existe para no fabricar.
+    La decision (`docs/v3/66`, regla N-4) es rechazarlo con un error claro y
+    no cargar NINGUNA de las carpetas hasta que quede una sola. Elegir una por
+    orden alfabetico o por fecha seria fabricar la autoridad que este modulo
+    existe para no fabricar. QUE carpeta cuenta y QUE declara lo decide
+    `boveda_juegos`, la regla compartida con el catalogo, la pantalla de
+    juegos y el worker.
     """
     vistos: dict[str, int] = {}
     for _perfil, ws in _declaraciones_por_carpeta(env, catalogo):
@@ -455,20 +456,16 @@ def _candidatos_de_perfil(entorno, sources_catalog) -> list:
     """
     raiz_bovedas = sources_catalog.raiz_de_bovedas(entorno)
     if raiz_bovedas is not None:
-        try:
-            # M-1: `_plantilla/` (se copia al añadir un juego y NO se ingiere,
-            # docs/89 §2) y las carpetas ocultas no son juegos. Con un solo
-            # juego por despliegue un perfil ahi dejaba el producto en
-            # MULTIPLE_PROFILES; con varios juegos se convertiria en un juego
-            # fantasma. Es el mismo criterio que la pantalla de juegos
-            # (`glosario_juego.listar_juegos`).
-            carpetas = sorted(
-                p for p in raiz_bovedas.iterdir()
-                if p.is_dir() and not p.name.startswith(("_", "."))
-            )
-        except OSError:
-            carpetas = []
-        return [c / sources_catalog.NOMBRE_PERFIL for c in carpetas]
+        # M-1: QUE CARPETA ES UN JUEGO lo decide `boveda_juegos`, la misma
+        # regla que usan el catalogo de fuentes, la pantalla de juegos y el
+        # worker: ni `_plantilla/` (docs/89 §2) ni las ocultas ni los enlaces
+        # simbolicos. Con varios juegos, un perfil en cualquiera de ellas se
+        # convertiria en un juego fantasma.
+        carpetas = sources_catalog.boveda_juegos.carpetas_de_juego(raiz_bovedas)
+        # Un perfil que es un enlace simbolico no declara nada (misma regla que
+        # `boveda_juegos.workspace_declarado`).
+        return [c / sources_catalog.NOMBRE_PERFIL for c in carpetas
+                if not (c / sources_catalog.NOMBRE_PERFIL).is_symlink()]
     if not sources_catalog.ubicacion_declarada(entorno):
         # El operador no ha declarado donde esta la boveda. No hay perfil con
         # autoridad: lo que haya en el arbol del repositorio no lo es.
@@ -750,4 +747,45 @@ def aviso_para_pantalla(env: Optional[dict] = None, catalogo: object = None):
         "declarado_por_perfil": resuelta.declarado_por_perfil,
         "declarado_por_entorno": resuelta.declarado_por_entorno,
         "diverge": True,
+        # M-1: con VARIOS juegos el diagnostico enumera los juegos de la
+        # instalacion. Solo puede verlo la administracion (ver
+        # `aviso_para_usuario`), y la plantilla no dice «en todo el producto».
+        "varios_juegos": len(resuelta.juegos) > 1,
+    }
+
+
+def aviso_para_usuario(user, env: Optional[dict] = None, catalogo: object = None):
+    """`aviso_para_pantalla`, filtrado para QUIEN mira.
+
+    Con varios juegos el diagnostico de la divergencia nombra TODOS los juegos
+    de la instalacion: un revisor que solo tiene el juego A veria los
+    identificadores del B. Ese aviso es de configuracion y lo arregla la
+    administracion, asi que con varios juegos solo se le muestra a ella. Con un
+    solo juego no hay nada ajeno que revelar y se muestra a todos, como antes.
+    """
+    aviso = aviso_para_pantalla(env, catalogo)
+    if aviso is None or not aviso.get("varios_juegos"):
+        return aviso
+    es_admin = getattr(user, "is_admin", None)
+    try:
+        return aviso if (callable(es_admin) and es_admin()) else None
+    except Exception:
+        return None
+
+
+def aviso_juego_por_defecto(env: Optional[dict] = None, catalogo: object = None):
+    """Aviso para la ADMINISTRACION: hay varios juegos y ninguno es el de por defecto.
+
+    Pasa en la transicion de uno a dos juegos cuando `S9K_DEFAULT_WORKSPACE`
+    no nombra ninguno de ellos (el valor de fabrica «leyenda», por ejemplo):
+    entonces NADIE recibe un juego de forma implicita (`authz.juegos`) y los
+    usuarios sin juegos concedidos dejan de ver nada. Eso no puede pasar en
+    silencio: se dice aqui, con lo que hay que hacer. `None` si no aplica.
+    """
+    resuelta = resolver(env, catalogo)
+    if len(resuelta.juegos) <= 1 or resuelta.por_defecto_declarado:
+        return None
+    return {
+        "juegos": list(resuelta.juegos),
+        "declarado_por_entorno": resuelta.declarado_por_entorno,
     }

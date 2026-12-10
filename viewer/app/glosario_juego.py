@@ -67,7 +67,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from app import sources_catalog, vault_mount, vault_writer
+from app import boveda_juegos, sources_catalog, vault_mount, vault_writer
 
 #: Tipos canónicos del motor (`_common-v3.schema.json#/$defs/entity_type`), en
 #: el orden en que se ofrecen, con su nombre de producto.
@@ -388,25 +388,25 @@ def listar_juegos() -> list[Juego]:
         if ruta.is_symlink() or not ruta.is_dir():
             continue
         juegos.append(_estado_de_carpeta(raiz, nombre))
-    return sorted(_marcar_repetidos(juegos), key=lambda j: j.carpeta)
+    return sorted(_marcar_repetidos(juegos, raiz), key=lambda j: j.carpeta)
 
 
-def _marcar_repetidos(juegos: list) -> list:
+def _marcar_repetidos(juegos: list, raiz: Path) -> list:
     """N-4: dos carpetas que declaran el MISMO juego se rechazan las dos.
 
-    Es el error claro que pide la decisión N-4 en la pantalla de juegos:
-    ninguna de las dos se carga (la autoridad de workspace las deja fuera del
-    conjunto de juegos y el catálogo de fuentes no ofrece su material) hasta
-    que el operador deje una sola.
+    Es el error claro que pide N-4 en la pantalla de juegos: ninguna de las dos
+    se carga (la autoridad de workspace las deja fuera del conjunto de juegos y
+    el catálogo de fuentes no ofrece su material) hasta que el operador deje
+    una sola. QUÉ ES un juego repetido no se decide aquí: es
+    `boveda_juegos.repetidos`, la misma regla que usan la autoridad, el
+    catálogo y el worker (cuenta cualquier perfil que declare un juego, sea o
+    no un perfil completo).
     """
-    por_juego: dict = {}
-    for j in juegos:
-        if j.estado == DADO_DE_ALTA and j.workspace:
-            por_juego.setdefault(j.workspace, []).append(j.carpeta)
+    repetidos = boveda_juegos.repetidos(raiz)
     salida = []
     for j in juegos:
-        carpetas = por_juego.get(j.workspace) if j.estado == DADO_DE_ALTA else None
-        if carpetas and len(carpetas) > 1:
+        carpetas = repetidos.get(j.workspace) if j.workspace else None
+        if carpetas and j.carpeta in carpetas:
             otras = ", ".join(f"«{c}»" for c in carpetas if c != j.carpeta)
             j = Juego(j.carpeta, j.ruta, JUEGO_REPETIDO, j.workspace, j.nombre,
                       f"la carpeta {otras} declara el mismo juego. Ninguna de las "
@@ -501,22 +501,18 @@ def _declaraciones_de_otras(raiz: Path, excepto: str) -> tuple[dict, list]:
     podría ser el mismo que se quiere dar de alta (un perfil a medio
     sincronizar), y el alta lo trata como tal (ver `dar_de_alta`).
     """
+    # QUÉ carpeta es un juego y QUÉ declara lo decide `boveda_juegos`, la misma
+    # regla que la autoridad, el catálogo y el worker.
     salida: dict = {}
-    ilegibles: list = []
-    for nombre in carpetas_con_perfil(raiz, excepto):
-        if nombre.startswith(("_", ".")):
-            # `_plantilla/` y las ocultas no son juegos (docs/89 §2).
-            continue
-        perfil = raiz / nombre / sources_catalog.NOMBRE_PERFIL
-        try:
-            if perfil.is_symlink():
-                raise ValueError("enlace simbolico")
-            datos = json.loads(perfil.read_bytes().decode("utf-8"))
-            ws = sources_catalog.workspace_de_perfil(datos)
-        except (OSError, UnicodeDecodeError, ValueError):
-            ilegibles.append(nombre)
-            continue
-        salida.setdefault(ws, nombre)
+    for nombre, ws in boveda_juegos.declaraciones(raiz):
+        if nombre != excepto:
+            salida.setdefault(ws, nombre)
+    declaran = set(salida.values()) | {
+        nombre for nombre, _ws in boveda_juegos.declaraciones(raiz)}
+    ilegibles = [
+        nombre for nombre in carpetas_con_perfil(raiz, excepto)
+        if boveda_juegos.es_carpeta_de_juego(raiz / nombre) and nombre not in declaran
+    ]
     return salida, ilegibles
 
 

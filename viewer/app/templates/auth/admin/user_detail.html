@@ -3,6 +3,7 @@
 
 {% block body %}
 <main style="max-width:600px;margin:2rem auto;padding:1rem;">
+  {% include "_aviso_juego_por_defecto.html" %}
   {% if mode == "new" %}
     <h2>Nuevo usuario</h2>
   {% else %}
