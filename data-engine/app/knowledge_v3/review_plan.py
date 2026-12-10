@@ -122,6 +122,8 @@ __all__ = [
     "PROVENANCE_KEY",
     "PROJECTION_CODES",
     "SEAL_CODES",
+    "SESION_KEY",
+    "VISIBILIDAD_KEY",
     "ReviewPlanError",
     "SealedPlanBuild",
     "ExcludedProposal",
@@ -152,6 +154,14 @@ PROVENANCE_KEY = "provenance"
 #: mismo que "no hay ninguna": la distincion la sostiene la AUSENCIA de la
 #: clave frente a un diccionario vacio.
 ALTAS_KEY = "entity_altas"
+
+#: P4. Lo que la corrida DECLARO para todo lo que escriba y que el plan
+#: sellado tiene que llevar en el payload de cada operacion, igual que el plan
+#: del motor: la SESION DE REVELACION (solo con partida) y la VISIBILIDAD
+#: INICIAL que la carpeta de origen asigna a la fuente (docs/89 §3). Mismos
+#: nombres que la clave del payload que el writer lee, a proposito.
+SESION_KEY = "known_from_session"
+VISIBILIDAD_KEY = "visibility"
 
 #: Paso declarado como productor del plan sellado. NO es `engine.plan`: no lo
 #: produjo el planificador del motor sobre una corrida, lo produjo la revision
@@ -448,8 +458,16 @@ def plan_context_from_run(
     entity_anchors: Optional[Mapping[str, Mapping[str, Any]]] = None,
     entity_altas: Optional[Mapping[str, Mapping[str, Any]]] = None,
     provenance: Optional[Mapping[str, Any]] = None,
+    known_from_session: Optional[int] = None,
+    visibility: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     """El bloque `plan_context` del sobre, o `None` si la corrida no lo tiene.
+
+    P4. `known_from_session` y `visibility` son lo que la corrida DECLARO y que
+    no vive en la raiz del plan (el contrato esta congelado: viajan en el
+    payload de cada operacion). Se publican en el sobre solo si se declararon,
+    para que un sobre sin ellos siga siendo byte a byte el de antes, y el
+    sellado los vuelve a poner en cada operacion del plan revisado.
 
     `plan_doc` es el plan que la corrida SI produjo (`run.review_plan`, o
     `run.plan` si aquel no existe): de ahi salen el `snapshot_id`, el
@@ -481,6 +499,12 @@ def plan_context_from_run(
         if identificador and decision:
             por_propuesta[str(identificador)] = dict(decision)
     contexto["decisions"] = por_propuesta
+    # P4. LO DECLARADO POR LA CORRIDA, solo si se declaro. La ausencia de la
+    # clave es «no declarado», que no es lo mismo que un valor.
+    if known_from_session is not None:
+        contexto[SESION_KEY] = known_from_session
+    if visibility is not None:
+        contexto[VISIBILIDAD_KEY] = visibility
     # LAS ANCLAS Y LOS DOCUMENTOS DE PROCEDENCIA, si la corrida los trae.
     # Se publican por SEPARADO de `decisions` y solo si no estan vacios: un
     # bloque vacio diria "la corrida no tenia entidades" cuando lo que pasa es
@@ -816,6 +840,30 @@ def _scope_fields(contexto: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _estampar_lo_declarado(
+    contexto: Mapping[str, Any], operaciones: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Sesion de revelacion y visibilidad inicial en el payload de cada operacion.
+
+    Misma regla que el motor: la sesion SOLO con ambito de partida (en capa
+    juego el estampado la descartaria, y el motor ya rechaza declararla ahi);
+    la visibilidad, siempre que la corrida la declarase. Lo que no se declaro no
+    se inventa: sin sesion, un plan de partida sigue abortando en el writer con
+    `EXEC_REVELACION_NO_DECLARADA`; sin visibilidad, el writer estampa `secret`.
+    """
+    extra: dict[str, Any] = {}
+    if contexto.get("partida_id") is not None and contexto.get(SESION_KEY) is not None:
+        extra[SESION_KEY] = contexto[SESION_KEY]
+    if contexto.get(VISIBILIDAD_KEY) is not None:
+        extra[VISIBILIDAD_KEY] = contexto[VISIBILIDAD_KEY]
+    if not extra:
+        return operaciones
+    return [
+        {**op, "payload": {**(op.get("payload") or {}), **extra}}
+        for op in operaciones
+    ]
+
+
 def _expira(now: str) -> str:
     from datetime import datetime, timedelta, timezone
 
@@ -1082,6 +1130,13 @@ def seal_review_plan(
             [o for o in operaciones if o["operation_type"] == "CREATE_ENTITY"]
             + [o for o in operaciones if o["operation_type"] != "CREATE_ENTITY"]
         )
+    # P4. LO QUE LA CORRIDA DECLARO, EN CADA OPERACION, como hace el plan del
+    # motor (`engine/planner.py::_stampar_revelacion`/`_stampar_visibilidad`).
+    # Va ANTES de sellar: la `idempotency_key` se deriva del payload, y la
+    # misma afirmacion con otra sesion o con otra visibilidad es otra
+    # declaracion. Sin declaracion en el sobre no se toca nada y el plan sale
+    # como antes.
+    operaciones = _estampar_lo_declarado(contexto, operaciones)
     decisiones.sort(key=lambda d: d["decision_id"])
 
     cuerpo = {

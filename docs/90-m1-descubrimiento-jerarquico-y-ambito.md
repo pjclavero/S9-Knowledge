@@ -284,6 +284,30 @@ silencio la sesión del path, la última sesión ni la fecha de ingesta.
 > puede revelarse. Auth decide QUIÉN puede verlo. Ninguna de las tres suplanta a
 > las otras.**
 
+### Enmienda P4 (A20/H-07): la sesión se declara en el alta, una por fuente
+
+**Lo de arriba describía el diseño previsto y ya no es lo implementado.** El
+operador eligió la vía del formulario (§9 bis):
+
+```
+fuente + sesión de revelación (formulario de alta, la escribe una persona)
+  -> ingest -> propuestas -> REVIEW (decide qué se aprueba)
+  -> plan sellado (lleva la sesión declarada en el alta) -> APPLY
+```
+
+- La sesión de revelación se declara **al solicitar la ingesta, una por
+  fuente**: vale para todo lo que esa corrida proponga.
+- **Quien revisa no la ajusta por propuesta.** Revisar decide qué se aprueba;
+  la sesión de cada hecho es la declarada en el alta, y el sellado la copia tal
+  cual en cada operación del plan.
+- Si una fuente mezcla material que se revela en sesiones distintas, hay que
+  partirla en ficheros y declarar la sesión de cada uno. No existe ajuste por
+  hecho.
+- Lo que no cambia: es una declaración **explícita de una persona**, nunca la
+  sesión de la carpeta, ni la última sesión, ni la fecha de ingesta. Si falta,
+  se falla cerrado (`PARTIDA_SIN_SESION_DECLARADA`) y se dice qué campo
+  rellenar.
+
 ## 8. Lo que este carril NO hace, a propósito
 
 - **No deriva permisos ni `known_by` de carpetas.** `known_by` se sigue
@@ -320,11 +344,43 @@ sesión de revelación en el alta de producto (un campo del formulario, una
 declaración en el perfil de la partida, u otra cosa). Se deja **abierto y
 declarado**, no resuelto por inferencia.
 
+### 9 bis. Resuelto en P4 (A20/H-07): la sesión la declara el formulario
+
+El operador eligió la primera de las vías abiertas arriba: **un campo del
+formulario de alta**, «Sesión de revelación». Es una declaración explícita de
+una persona, como exige §7 ter, y **no se rellena** con la carpeta
+`sesion-NN` ni con ningún otro valor.
+
+- Material de partida sin sesión: el panel no encola nada y responde
+  `PARTIDA_SIN_SESION_DECLARADA`, diciendo qué campo rellenar. El worker
+  conserva la misma defensa para un trabajo que llegue sin ella.
+- Valor que no es un entero ≥ 0: `SESION_DE_REVELACION_INVALIDA`.
+- Sesión para material de todo el juego: `SESION_DE_REVELACION_SIN_PARTIDA`;
+  no se descarta en silencio.
+- La sesión viaja `payload → run_ingest → PlanContext → payload de cada
+  operación` y, por la ruta de revisión, `sobre de propuestas (plan_context)
+  → plan sellado`, que hasta ahora la perdía (límite H10 de RC2-05).
+
+El modelo no usa fecha de revelación: sólo `known_from_session`.
+
 ## 10. Deuda declarada, no arreglada
 
-- **`visibility` llega al payload y se detiene ahí.** `run_ingest` no tiene
-  parámetro de visibilidad inicial, y dárselo habría sido tocar el motor. Queda
-  registrado y auditado en el trabajo; conectarlo es otro carril.
+- ~~**`visibility` llega al payload y se detiene ahí.**~~ **Resuelto en P4.**
+  La visibilidad inicial de la carpeta viaja `payload → run_ingest →
+  PlanContext → payload de cada operación → (sobre de propuestas → plan
+  sellado) → writer`, que la estampa con `visibility.stamp` como un
+  `KnowledgeVisibilityV1` con `known_by` vacío. Sin declarar, o con un valor
+  desconocido, sigue escribiéndose `secret` (`default_fail_closed`). El
+  catálogo plano no la declara: su `secret` es el defecto de §7 bis, no una
+  decisión de carpeta. El worker no se fía del trabajo: vuelve a clasificar la
+  ruta con `vault_scope` y, si no coincide, se queda con la más restrictiva.
+- **Mover un fichero de carpeta no cambia lo ya añadido** (§3, regla 2). El
+  writer es CREATE-only: reingerir la misma fuente con otra visibilidad choca
+  con lo ya escrito y el apply lo dice como tal
+  (`APPLY_REJECTED_OTRA_VISIBILIDAD`), no como «lo añadió otra ingesta». No
+  existe todavía ninguna vía para cambiar la visibilidad de lo escrito (el
+  `EXPLICIT_VISIBILITY_OVERRIDE` de docs/89 no está implementado); el remedio
+  hoy es rechazar esas propuestas.
 - **El `summary` de la capacidad `ingesta_de_fuente`** (`viewer/app/chassis.py`)
   queda **sin tocar**: está elevado al operador. Se ha medido que añadir
   `partida_id` al alta **no cambia `path`, `methods`, `role` ni `audited`** —

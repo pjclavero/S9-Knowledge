@@ -403,6 +403,12 @@ jobs:
           # el rol se concede y revoca desde el panel. Va aqui por el mismo
           # fundamento: usa la familia `NEO4J_TEST_URI`, y fuera de esta linea
           # saldria SKIPPED en `test-viewer` con rc=0.
+          # El NOVENO es P4: la visibilidad que la carpeta de origen asigna a la
+          # fuente y la sesion de revelacion, escritas por el writer real (por
+          # la CLI y por el camino de la web: cola -> revision -> sellado ->
+          # APPLY) y leidas con la politica real por jugador, revisor, narrador
+          # y administracion. Misma razon que los demas: usa la familia
+          # `NEO4J_TEST_URI`, que solo este paso define.
           out="$(python -m pytest viewer/tests/test_neo4j_integration_authz.py \
                                   viewer/tests/test_contrato_paneles_neo4j.py \
                                   viewer/tests/test_contrato_writer_a_visor_neo4j.py \
@@ -411,6 +417,7 @@ jobs:
                                   viewer/tests/test_multipartida_divergencia_local_neo4j.py \
                                   viewer/tests/test_signo_de_negacion_writer_a_visor_neo4j.py \
                                   viewer/tests/test_r2_narrador_neo4j_real.py \
+                                  viewer/tests/test_p4_visibilidad_writer_a_visor_neo4j.py \
                                   -v --no-header 2>&1)"
           rc=$?
           set -e
@@ -1598,6 +1605,24 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
           S9K_ALLOW_REAL_INGEST: ""
         run: python3 scripts/calibracion/mutaciones_r1_r2_narrador.py
+      # P4 · A20/H-07 — la visibilidad que la carpeta de origen asigna a la
+      # fuente llega, sin perderse, desde el alta de la ingesta hasta lo que
+      # escribe el writer (panel -> trabajo -> handler -> plan -> sobre de
+      # propuestas -> sellado -> writer), y la sesion de revelacion la declara
+      # una persona en el formulario. Mutantes: PERDER la visibilidad en cada
+      # eslabon, ASCENDERLA (lo desconocido o lo no declarado mas visible que
+      # `secret`), IGNORAR la sesion declarada o DEDUCIRLA de la carpeta. Cada
+      # rojo con su CAUSA; control nulo primero; restauracion por
+      # `git checkout`. EN SERIE.
+      #
+      # TECHO: motor contra el doble del driver y panel con grafo de mentira.
+      # La lectura por la politica real sobre Neo4j la ejecuta el job
+      # «Authz integration (Neo4j efímero)»; este paso no la repite.
+      - name: "La visibilidad de la carpeta y la sesion de revelacion llegan al writer sin perderse ni ascender: se pone ROJO ante cada defecto (P4)"
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          S9K_ALLOW_REAL_INGEST: ""
+        run: python3 scripts/calibracion/mutaciones_p4_visibilidad.py
 
       # MICROCARRIL DE SANEAMIENTO DE INSTRUMENTOS — los cuatro
       # `scripts/calibrar_panel_*.py`. Son los arneses de los cuatro paneles

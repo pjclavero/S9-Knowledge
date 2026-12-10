@@ -155,6 +155,7 @@ class LocalKnowledgeEngine:
         partida_id: Optional[str] = None,
         promotions: Sequence[Any] = (),
         known_from_session: Optional[int] = None,
+        visibility: Optional[str] = None,
     ) -> EngineResult:
         """Decide sobre el lote y construye los planes. No escribe nada."""
         workspace, asset_id, source_hash = self._check_inputs(
@@ -225,6 +226,9 @@ class LocalKnowledgeEngine:
             # jugo lo que hay en la fuente. `PlanContext.__post_init__` falla
             # cerrado si hay partida y no hay sesion.
             known_from_session=known_from_session,
+            # P4. La visibilidad inicial se PASA igual que el ambito: el motor
+            # no sabe de que carpeta salio la fuente. `None` = no declarada.
+            visibility=visibility,
             engine_version=self.version,
         )
         proposal_steps = {c.claim_id: c.producing_provider() for c in claims}

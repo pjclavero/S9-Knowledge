@@ -472,6 +472,7 @@ class KnowledgePipeline:
             partida_id=self.config.partida_id,
             promotions=self.config.promotions,
             known_from_session=self.config.known_from_session,
+            visibility=self.config.visibility,
         )
         run.engine_result = result
         for entrada in result.promotion_report:
@@ -643,6 +644,12 @@ class KnowledgePipeline:
                 result, review_proposals_dir,
                 workspace=self.config.workspace,
                 run=review_run,
+                # P4. Lo que la corrida DECLARO y el plan sellado necesitara,
+                # porque no lo puede deducir de una propuesta: la sesion de
+                # revelacion y la visibilidad inicial. Sin esto el sellado de
+                # la revision escribia todo `secret` y abortaba lo de partida.
+                known_from_session=self.config.known_from_session,
+                visibility=self.config.visibility,
             )
         return result
 
