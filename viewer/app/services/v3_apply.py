@@ -486,6 +486,12 @@ CODIGOS = (
     "PLAN_SUPERSEDED_AFIRMACION_YA_EXISTE",
     "APPLY_REJECTED_ANCLA_YA_APLICADA",
     "PLAN_SUPERSEDED_ANCLA_YA_APLICADA",
+    #: P4. La cuarta forma de «ya existe»: lo que se iba a crear YA esta, pero
+    #: con OTRA visibilidad (lo normal: la misma fuente, reingerida desde otra
+    #: carpeta, o anadida antes de que la carpeta declarase visibilidad). La
+    #: visibilidad de lo escrito no se cambia desde aqui.
+    "APPLY_REJECTED_OTRA_VISIBILIDAD",
+    "PLAN_SUPERSEDED_OTRA_VISIBILIDAD",
     #: EL ALTA QUE SE PIDIO APROBAR NO ES UN ALTA DE ESTA CORRIDA. Cubre los
     #: tres casos de una vez, y a proposito: un id inventado, un id de otra
     #: corrida y un id de OTRO WORKSPACE son indistinguibles desde fuera y
@@ -524,6 +530,9 @@ CONFLICTOS_DE_ENTIDAD = ("EXEC_TARGET_ALREADY_EXISTS", "EXEC_ANCHOR_NOT_CREATED_
 NOTA_CONFLICTO_DE_ENTIDAD = "APPLY_ENTITY_CONFLICT"
 NOTA_CONFLICTO_DE_AFIRMACION = "APPLY_ASSERTION_CONFLICT"
 NOTA_CONFLICTO_DE_ANCLA = "APPLY_ANCHOR_CONFLICT"
+#: P4. «Ya existe con otra visibilidad»: el writer lo marca en el DETALLE del
+#: rechazo (`otra_visibilidad`), no en el texto.
+NOTA_CONFLICTO_DE_VISIBILIDAD = "APPLY_VISIBILITY_CONFLICT"
 #: Prefijo de la nota que dice CUAL propuesta provoco el conflicto.
 PREFIJO_PROPUESTA_EN_CONFLICTO = "APPLY_CONFLICT_PROPOSAL:"
 #: nota -> (codigo del acuse de rechazo, codigo del plan superseded)
@@ -533,11 +542,17 @@ CONFLICTOS_POR_NOTA = {
         "APPLY_REJECTED_AFIRMACION_YA_EXISTE", "PLAN_SUPERSEDED_AFIRMACION_YA_EXISTE"),
     NOTA_CONFLICTO_DE_ANCLA: (
         "APPLY_REJECTED_ANCLA_YA_APLICADA", "PLAN_SUPERSEDED_ANCLA_YA_APLICADA"),
+    NOTA_CONFLICTO_DE_VISIBILIDAD: (
+        "APPLY_REJECTED_OTRA_VISIBILIDAD", "PLAN_SUPERSEDED_OTRA_VISIBILIDAD"),
 }
 #: Las causas de superseded que SON un conflicto de lo que ya existe.
 CAUSAS_DE_CONFLICTO = frozenset(v[1] for v in CONFLICTOS_POR_NOTA.values())
 #: Solo el alta bloquea el boton de preparar (el remedio es cambiar una decision).
 CAUSA_QUE_BLOQUEA = "PLAN_SUPERSEDED_YA_EXISTE"
+#: P4. Tambien bloquea «ya existe con otra visibilidad»: volver a preparar lo
+#: mismo aborta igual (nada cambia la visibilidad de lo escrito), asi que
+#: ofrecerlo seria un bucle. Lo levanta lo mismo: cambiar una decision.
+CAUSA_QUE_BLOQUEA_VISIBILIDAD = "PLAN_SUPERSEDED_OTRA_VISIBILIDAD"
 
 
 def clasificar_conflicto(rejections, documento) -> Optional[dict]:
@@ -556,7 +571,11 @@ def clasificar_conflicto(rejections, documento) -> Optional[dict]:
         detalle = getattr(r, "detail", None)
         detalle = detalle if isinstance(detalle, dict) else {}
         tipo, decision = tipos.get(str(detalle.get("operation_id")), (None, None))
-        if codigo == "EXEC_ANCHOR_NOT_CREATED_HERE":
+        if codigo == "EXEC_TARGET_ALREADY_EXISTS" and detalle.get("otra_visibilidad") is True:
+            # P4: la misma identidad, ya escrita con otra visibilidad. Va
+            # PRIMERO: decir solo «la anadio otra ingesta» ocultaria la causa.
+            nota = NOTA_CONFLICTO_DE_VISIBILIDAD
+        elif codigo == "EXEC_ANCHOR_NOT_CREATED_HERE":
             nota = NOTA_CONFLICTO_DE_ANCLA
         elif codigo == "EXEC_TARGET_ALREADY_EXISTS" and tipo == "CREATE_ENTITY":
             nota = NOTA_CONFLICTO_DE_ENTIDAD
@@ -786,6 +805,9 @@ class EstadoDelPlan:
 
         Requisito 8: sin plan aprobado no se habilita ni se finge la acción.
         """
+        if self.causa_superseded == CAUSA_QUE_BLOQUEA_VISIBILIDAD:
+            # P4: la visibilidad de lo ya escrito no cambia reintentando.
+            return False
         if self.causa_superseded == CAUSA_QUE_BLOQUEA:
             # Un ALTA que ya existe: volver a preparar lo mismo repite el
             # aborto (RC2-05 N4). El bloqueo lo levanta `estado()` cuando

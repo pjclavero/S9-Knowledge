@@ -397,7 +397,13 @@ jobs:
           # saldria SKIPPED en `test-viewer` con rc=0 y el job verde, y el
           # unico sitio donde se observa que el signo SOBREVIVE al viaje
           # (writer real -> grafo -> proveedor -> lector) seria un skip.
-          # El OCTAVO es M-1 (varios juegos): ingesta y apply REALES en DOS
+          # El OCTAVO es P4: la visibilidad que la carpeta de origen asigna a la
+          # fuente y la sesion de revelacion, escritas por el writer real (por
+          # la CLI y por el camino de la web: cola -> revision -> sellado ->
+          # APPLY) y leidas con la politica real por jugador, revisor, narrador
+          # y administracion. Misma razon que los demas: usa la familia
+          # `NEO4J_TEST_URI`, que solo este paso define.
+          # El NOVENO es M-1 (varios juegos): ingesta y apply REALES en DOS
           # juegos del mismo Neo4j con el permiso de aplicar por juego contra el
           # gate real, identidad estable de lo ya escrito y aislamiento de
           # lectura entre juegos por la API. Mismo fundamento que los otros:
@@ -409,6 +415,7 @@ jobs:
                                   viewer/tests/test_resultado_procedencia_neo4j_real.py \
                                   viewer/tests/test_multipartida_divergencia_local_neo4j.py \
                                   viewer/tests/test_signo_de_negacion_writer_a_visor_neo4j.py \
+                                  viewer/tests/test_p4_visibilidad_writer_a_visor_neo4j.py \
                                   viewer/tests/test_m1_varios_juegos_neo4j.py \
                                   -v --no-header 2>&1)"
           rc=$?
@@ -1586,6 +1593,24 @@ jobs:
           S9K_ALLOW_REAL_INGEST: ""
         run: python3 scripts/calibracion/mutaciones_d6_ruta_credencial_solo_admin.py
 
+      # P4 · A20/H-07 — la visibilidad que la carpeta de origen asigna a la
+      # fuente llega, sin perderse, desde el alta de la ingesta hasta lo que
+      # escribe el writer (panel -> trabajo -> handler -> plan -> sobre de
+      # propuestas -> sellado -> writer), y la sesion de revelacion la declara
+      # una persona en el formulario. Mutantes: PERDER la visibilidad en cada
+      # eslabon, ASCENDERLA (lo desconocido o lo no declarado mas visible que
+      # `secret`), IGNORAR la sesion declarada o DEDUCIRLA de la carpeta. Cada
+      # rojo con su CAUSA; control nulo primero; restauracion por
+      # `git checkout`. EN SERIE.
+      #
+      # TECHO: motor contra el doble del driver y panel con grafo de mentira.
+      # La lectura por la politica real sobre Neo4j la ejecuta el job
+      # «Authz integration (Neo4j efímero)»; este paso no la repite.
+      - name: "La visibilidad de la carpeta y la sesion de revelacion llegan al writer sin perderse ni ascender: se pone ROJO ante cada defecto (P4)"
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          S9K_ALLOW_REAL_INGEST: ""
+        run: python3 scripts/calibracion/mutaciones_p4_visibilidad.py
       # M-1 (varios juegos en un despliegue) — cada garantia nueva se pone ROJA
       # por su causa: fugas entre juegos (la union de juegos como ambito, el
       # acceso sin concesiones, dos carpetas con el mismo juego, el juego por

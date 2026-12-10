@@ -90,6 +90,11 @@ from typing import Any, Optional
 # que impide que existan dos ingestas.
 from knowledge_v3.pipeline.ingest_cli import run_ingest
 
+# P4. El vocabulario de visibilidad inicial que el writer admite. Se importa
+# de su UNICO sitio: una lista propia aqui podria divergir sin que nada lo
+# viera.
+from knowledge_v3.writer.visibility import NIVELES_INICIALES
+
 # LA FABRICA DE CONEXION DEL PRODUCTO, NO UNA SEGUNDA. `knowledge_v3.
 # driver_neo4j` es el unico modulo del motor que conoce el controlador de
 # Neo4j, y ya impone las reglas que este handler necesita y no va a reescribir:
@@ -126,6 +131,23 @@ CODIGOS = {
         "Esta fuente pertenece a una partida, y para ingerir material de una "
         "partida hay que declarar en que sesion se revelo. La carpeta no puede "
         "decirlo por ti."
+    ),
+    # P4 (A20/H-07). La sesion de revelacion SI viene declarada, pero no es un
+    # numero de sesion valido (entero, 0 o mayor). El panel ya lo valida antes
+    # de encolar; esto cubre un trabajo que llegue a la cola por otra via.
+    "SESION_DE_REVELACION_INVALIDA": (
+        "La sesion de revelacion indicada no es valida: tiene que ser un "
+        "numero entero, 0 si los personajes lo conocen desde el principio o el "
+        "numero de la sesion en que se revela."
+    ),
+    # P4 (A20/H-07). Sesion declarada para material de TODO EL JUEGO: el motor
+    # la rechazaria (`PLAN_SESION_SIN_AMBITO`) y antes salia como «paquete
+    # invalido», que manda a mirar un fichero que esta bien.
+    "SESION_DE_REVELACION_SIN_PARTIDA": (
+        "Se ha indicado una sesion de revelacion para una fuente que es de todo "
+        "el juego, no de una partida. El material de todo el juego no depende "
+        "de las sesiones de ninguna partida. Vuelve a solicitar la ingesta con "
+        "el campo de la sesion vacio."
     ),
     "INGEST_FAILED": (
         "La ingesta no ha terminado correctamente. El detalle queda registrado "
@@ -193,6 +215,8 @@ PERMANENTES = frozenset({
     # Un fichero de credencial ausente o con mal modo no se arregla solo.
     "GRAPH_CREDENTIAL_UNUSABLE",
     "PARTIDA_SIN_SESION_DECLARADA",
+    "SESION_DE_REVELACION_INVALIDA",
+    "SESION_DE_REVELACION_SIN_PARTIDA",
     # Una ruta mal declarada o un permiso mal puesto no se arreglan solos entre
     # dos intentos.
     "REVIEW_STORE_UNAVAILABLE",
@@ -615,6 +639,116 @@ def _desenlace(resumen: dict, carencias: list) -> tuple:
     )
 
 
+#: P4. De MENOS a MAS restrictivo. Cuando lo que dice el trabajo y lo que dice
+#: la ruta no coinciden, gana el mayor: ante la duda, restringir (docs/89 §2).
+_RESTRICCION = {"player": 0, "reference": 1, "narrator": 2, "secret": 3}
+
+#: La autoridad de la clasificacion ruta -> ambito es UNA: `vault_scope.py`
+#: (docs/90 §2). Se carga POR RUTA, igual que la carga el preflight del ensayo
+#: (docs/90 §6 bis): es un modulo puro, sin dependencias del visor.
+_VAULT_SCOPE = (
+    Path(__file__).resolve().parents[4] / "viewer" / "app" / "vault_scope.py"
+)
+_NOMBRE_VAULT_SCOPE = "s9k_vault_scope_para_el_worker"
+
+
+def _clasificador() -> Any:
+    """`vault_scope.clasificar`, o `None` si el modulo no esta en este despliegue."""
+    import importlib.util  # noqa: PLC0415
+    import sys  # noqa: PLC0415
+
+    modulo = sys.modules.get(_NOMBRE_VAULT_SCOPE)
+    if modulo is None:
+        if not _VAULT_SCOPE.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location(_NOMBRE_VAULT_SCOPE, _VAULT_SCOPE)
+        if spec is None or spec.loader is None:  # pragma: no cover - instalacion rota
+            return None
+        modulo = importlib.util.module_from_spec(spec)
+        # Registrado ANTES de ejecutar: `@dataclass` busca su modulo ahi.
+        sys.modules[_NOMBRE_VAULT_SCOPE] = modulo
+        try:
+            spec.loader.exec_module(modulo)
+        except Exception:  # noqa: BLE001 - un modulo a medias no se queda
+            del sys.modules[_NOMBRE_VAULT_SCOPE]
+            log.exception("no se pudo cargar la clasificacion de la boveda")
+            return None
+    return getattr(modulo, "clasificar", None)
+
+
+def _visibilidad_de_la_ruta(fuente: Path, perfil: Path) -> str:
+    """La visibilidad que la TABLA de la boveda da a `fuente`, recalculada aqui.
+
+    El perfil de un juego vive en `<raiz>/<juego>/perfil-operador.json`, asi
+    que la raiz de bovedas es su abuelo y la ruta relativa sale sin leer el
+    entorno. Lo que no se puede clasificar (fuera de la boveda, ruta que la
+    tabla no cubre, clasificador ausente) no se adivina: `secret`.
+    """
+    clasificar = _clasificador()
+    if clasificar is None:
+        log.error("sin clasificacion de boveda en este despliegue: se escribira `secret`")
+        return "secret"
+    try:
+        relativa = fuente.relative_to(perfil.parent.parent).as_posix()
+        return str(clasificar(relativa).visibility)
+    except Exception:  # noqa: BLE001 - NoIngerible, fuera de la boveda, etc.
+        log.warning("la ruta de la fuente no se pudo clasificar: se escribira `secret`")
+        return "secret"
+
+
+def _visibilidad_inicial(valor: Any, fuente: Path, perfil: Path) -> Optional[str]:
+    """La visibilidad que la carpeta asigno a la fuente, o `None` si no vale.
+
+    FAIL-CLOSED POR CONSTRUCCION: solo pasa un nivel del vocabulario cerrado
+    del writer (`player`, `narrator`, `secret`, `reference`). Ausente, vacia o
+    desconocida se trata como NO DECLARADA, y entonces el writer estampa
+    `secret` con `visibility_source=default_fail_closed`, como hasta hoy. Un
+    valor raro nunca se convierte en algo mas visible que `secret`.
+
+    Y NO SE CONFIA EN EL TRABAJO: la visibilidad declarada se contrasta con la
+    que la tabla de la boveda da a la RUTA de la fuente, con la misma
+    autoridad que uso el catalogo. Si no coinciden, gana la mas restrictiva.
+    """
+    if valor is None:
+        return None
+    if not (isinstance(valor, str) and valor in NIVELES_INICIALES):
+        log.warning("visibilidad inicial desconocida en el trabajo (%r): se trata "
+                    "como no declarada y se escribira `secret`", valor)
+        return None
+    de_la_ruta = _visibilidad_de_la_ruta(fuente, perfil)
+    if de_la_ruta == valor:
+        return valor
+    mas_restrictiva = max((valor, de_la_ruta), key=lambda v: _RESTRICCION.get(v, 3))
+    log.warning("el trabajo declara la visibilidad %r y la ruta de la fuente da %r: "
+                "se escribira la mas restrictiva, %r", valor, de_la_ruta, mas_restrictiva)
+    return mas_restrictiva
+
+
+def _sesion_de_revelacion(valor: Any, partida_id: Optional[str]) -> Optional[int]:
+    """La sesion de revelacion DECLARADA, validada. Nunca se deduce.
+
+    * Sin sesion: `None`, tal cual. Con partida, el NUCLEO la exige y falla
+      cerrado (`PLAN_SESION_NO_DECLARADA` -> `PARTIDA_SIN_SESION_DECLARADA`).
+      No se adelanta aqui a proposito: que ese rojo lo dé el motor es lo que
+      demuestra que la partida LLEGA al motor (si no llegara, la ingesta
+      terminaria «bien» en capa juego). La carpeta `sesion-NN` es
+      procedencia, no revelacion (docs/90 §7 ter), y aqui no se mira.
+    * Con un valor que no es un entero >= 0 (un booleano tampoco lo es):
+      `SESION_DE_REVELACION_INVALIDA`, antes de abrir el grafo.
+    * Sesion valida SIN partida: `SESION_DE_REVELACION_SIN_PARTIDA`. No se
+      descarta en silencio (quien la escribio creeria que cuenta) ni sale como
+      «paquete invalido».
+    """
+    if valor is None:
+        return None
+    if isinstance(valor, bool) or not isinstance(valor, int) or valor < 0:
+        log.error("sesion de revelacion invalida en el trabajo: %r", valor)
+        raise IngestV3Error("SESION_DE_REVELACION_INVALIDA")
+    if partida_id is None:
+        raise IngestV3Error("SESION_DE_REVELACION_SIN_PARTIDA")
+    return valor
+
+
 def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
     """Ejecuta una ingesta V3 en dry-run y devuelve el resultado, ya resumido.
 
@@ -627,8 +761,14 @@ def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
         partida_id    partida, DERIVADA DE LA RUTA por la clasificacion de la
                       boveda. Viaja explicita: no se codifica dentro de
                       `collection_id` ni se adivina aqui.
-        visibility    visibilidad INICIAL propuesta por la carpeta. Se registra
-                      y se audita; NO es `known_by` y no concede nada.
+        visibility    visibilidad INICIAL propuesta por la carpeta (docs/89 §3).
+                      P4: llega hasta el writer, que la estampa en todo lo que
+                      escribe. NO es `known_by` y no concede nada. Ausente o
+                      desconocida -> no declarada -> `secret`.
+        known_from_session
+                      sesion de REVELACION que declaro una persona en el
+                      formulario (A20/H-07). Obligatoria con partida; nunca se
+                      deriva de la carpeta `sesion-NN`.
         source_title  nombre humano de la fuente, para el acuse del panel
     """
     payload = payload or {}
@@ -641,6 +781,12 @@ def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
     # (`partida_id=...`); lo que faltaba era que el alta de producto la
     # trajera. Un payload sin partida sigue siendo capa juego, como hasta hoy.
     partida_id: Optional[str] = payload.get("partida_id") or None
+    # A20/H-07. LA SESION DE REVELACION, tal y como la declaro una persona en
+    # el formulario. Un valor que no es una sesion, o una sesion sin partida,
+    # se rechaza ya; su AUSENCIA con partida la rechaza el motor (ver
+    # `_sesion_de_revelacion`).
+    known_from_session = _sesion_de_revelacion(
+        payload.get("known_from_session"), partida_id)
 
     # FALLO CERRADO ANTES DE EMPEZAR: una fuente que no esta, o que no es un
     # fichero, es un paquete invalido. Se dice con el codigo estable; la ruta
@@ -651,6 +797,12 @@ def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
     if not perfil.is_file():
         log.error("perfil ausente o no es un fichero: %s", perfil)
         raise IngestV3Error("SOURCE_PACKAGE_INVALID")
+
+    # P4. LA VISIBILIDAD DE LA CARPETA LLEGA AL MOTOR. Antes se quedaba en el
+    # payload y todo se escribia `secret`. Ausente o desconocida se trata como
+    # NO DECLARADA (`secret`), y la declarada se contrasta con la ruta: gana la
+    # mas restrictiva. Fail-closed en los dos sentidos.
+    visibility = _visibilidad_inicial(payload.get("visibility"), fuente, perfil)
 
     # EL ALMACEN DE DECISIONES HUMANAS, ANTES DE GASTAR NADA (C1 · H-18).
     #
@@ -673,6 +825,8 @@ def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
             catalog_path=catalogo,
             workspace=workspace,
             partida_id=partida_id,
+            known_from_session=known_from_session,
+            visibility=visibility,
             # DRY-RUN EXPLICITO. `apply=False` es el defecto de `run_ingest`,
             # y aun asi se escribe: el corte que active la escritura tendra que
             # cambiar esta linea, que es donde se mira.
