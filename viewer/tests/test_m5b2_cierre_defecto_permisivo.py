@@ -33,6 +33,9 @@ def ctx(**kw):
     base = dict(
         role="player",
         allowed_workspaces=(WS,),
+        # R-1: `narrator` tiene llave propia. Este contexto concede TODAS las
+        # llaves de nivel para medir solo la validez del vocabulario.
+        can_view_narrator=True,
         can_view_secret=True,
         can_view_reference=True,
         can_view_future=True,
