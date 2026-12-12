@@ -599,7 +599,7 @@ def test_la_pantalla_ofrece_el_rol_y_lo_muestra_en_lenguaje_de_producto(entorno)
 # 3. Migracion: las concesiones anteriores quedan como jugador
 # ===========================================================================
 
-def test_la_migracion_a_v5_deja_las_concesiones_previas_como_jugador(tmp_path):
+def test_la_migracion_del_rol_deja_las_concesiones_previas_como_jugador(tmp_path):
     from app.auth import db as auth_db
 
     db = tmp_path / "auth.db"

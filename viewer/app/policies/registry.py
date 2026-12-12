@@ -395,7 +395,7 @@ CAMPOS_DEL_CONTEXTO: tuple[PolicyField, ...] = (
             "viewer/app/auth/db.py (grant_partida_access, set_partida_role) + "
             "viewer/app/routers/admin.py"
         ),
-        storage="derivado: rol global en auth.db, o auth.db partida_access.role (esquema v5)",
+        storage="derivado: rol global en auth.db, o auth.db partida_access.role (esquema v6)",
         consumer="policies/engine.py (regla 3, nivel `narrator`)",
         missing=MINIMO,
         malformed=MINIMO,

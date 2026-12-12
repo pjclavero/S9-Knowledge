@@ -188,11 +188,11 @@ MUTACIONES = [
         esperado="R2-DEFECTO-NARRADOR",
     ),
     Mutacion(
-        nombre="la migracion a v5 regala el rol de narrador a las concesiones previas",
+        nombre="la migracion del rol (v6) regala el rol de narrador a las concesiones previas",
         fichero=DB,
         viejo="ADD COLUMN role TEXT NOT NULL DEFAULT 'jugador'",
         nuevo="ADD COLUMN role TEXT NOT NULL DEFAULT 'narrador'",
-        pruebas=[HTTP + "test_la_migracion_a_v5_deja_las_concesiones_previas_como_jugador"],
+        pruebas=[HTTP + "test_la_migracion_del_rol_deja_las_concesiones_previas_como_jugador"],
         esperado="R2-MIGRACION",
     ),
 ]

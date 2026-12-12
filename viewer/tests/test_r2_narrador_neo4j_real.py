@@ -269,3 +269,41 @@ def test_conceder_y_revocar_el_rol_por_la_web_sobre_neo4j_real(entorno):
     pasos = [(json.loads(e.metadata_json)["rol_anterior"],
               json.loads(e.metadata_json)["rol_nuevo"]) for e in cambios]
     assert pasos == [(None, "narrador"), ("narrador", "jugador")], pasos
+
+    # La concesion y la revocacion tambien quedan, cada una con el rol que
+    # tenia la persona en ese momento y quien lo hizo.
+    with auth_db.get_conn(db_path) as conn:
+        concedidas = auth_db.list_audit_events(conn, event_type="PARTIDA_ACCESS_GRANTED")
+        revocadas = auth_db.list_audit_events(conn, event_type="PARTIDA_ACCESS_REVOKED")
+    assert [(e.username_snapshot, json.loads(e.metadata_json)["rol"]) for e in concedidas] \
+        == [("gm", "narrador")], "la concesion de narrador no queda en la auditoria"
+    assert [(e.username_snapshot, json.loads(e.metadata_json)["rol"]) for e in revocadas] \
+        == [("gm", "jugador")], "la revocacion no queda en la auditoria"
+
+
+def test_revocar_a_una_narradora_por_la_web_le_quita_su_capa_y_queda_auditado(entorno):
+    """Revocar directamente a quien narra (sin bajarla antes a jugador): deja de
+    ver la capa del narrador y la auditoria registra la retirada del rol."""
+    db_path, auth_db, app = entorno
+    gm = _usuario(auth_db, db_path, "gm", role="admin")
+    nora = _usuario(auth_db, db_path, "nora")
+    _conceder(auth_db, db_path, nora, P_A, "narrador")
+    lectora = _cliente(auth_db, db_path, app, nora, P_A)
+    assert "r2n_a_narrador" in _visibles(lectora), "control positivo"
+
+    admin = _cliente(auth_db, db_path, app, gm)
+    pagina = admin.get("/admin/partidas")
+    assert pagina.status_code == 200
+    token = re.search(r'name="csrf_token"\s+value="([^"]+)"', pagina.text).group(1)
+    with auth_db.get_conn(db_path) as conn:
+        (acceso,) = auth_db.list_partida_access(conn, user_id=nora.id)
+    r = admin.post(f"/admin/partidas/{acceso.id}/revoke", data={"csrf_token": token})
+    assert r.status_code == 302
+    assert not (_visibles(lectora) & {"r2n_a_narrador", "r2n_a_jugador", "r2n_a_futuro"})
+
+    with auth_db.get_conn(db_path) as conn:
+        (retirada,) = auth_db.list_audit_events(conn, event_type="WORKSPACE_PERMISSION_CHANGED")
+        (revocada,) = auth_db.list_audit_events(conn, event_type="PARTIDA_ACCESS_REVOKED")
+    meta = json.loads(retirada.metadata_json)
+    assert (meta["rol_anterior"], meta["rol_nuevo"], meta["partida_id"]) == ("narrador", None, P_A)
+    assert json.loads(revocada.metadata_json)["rol"] == "narrador"

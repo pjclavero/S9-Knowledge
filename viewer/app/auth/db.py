@@ -24,7 +24,9 @@ from app.auth.models import (
     User,
 )
 
-SCHEMA_VERSION = 5
+#: v6 y no v5: la v5 la usa M-1 (acceso por juego, `workspace_access`, PR
+#: #307), que se abrió antes. Ver `_DDL_V6_ALTER` para el orden de fusión.
+SCHEMA_VERSION = 6
 
 _DB_PATH_DEFAULT = "viewer/state/auth.db"
 _local = threading.local()
@@ -242,7 +244,16 @@ _DDL_V4_CREATE = [
 #: Clave del sello de bootstrap dentro de `install_state`.
 BOOTSTRAP_KEY = "bootstrap_completed"
 
-#: v5 (R-2) -- ROL EN LA PARTIDA, dentro de la propia concesión.
+#: v6 (R-2) -- ROL EN LA PARTIDA, dentro de la propia concesión.
+#:
+#: Numeración: la v5 queda para M-1 (`workspace_access` y juego activo por
+#: sesión, PR #307). Si M-1 se fusiona antes, su paso `current < 5` va antes
+#: que este y la cadena v4 -> v5 -> v6 queda completa. Si este se fusiona
+#: antes, una base ya sellada en v6 no pasaría por el `current < 5` de M-1, así
+#: que M-1 tendría que subir a v7 al fusionarse (sus pasos ya son idempotentes:
+#: `IF NOT EXISTS` y «duplicate column»). Este paso NO depende de M-1: solo
+#: toca `partida_access`, cuya clave `(usuario, workspace, partida)` ya liga
+#: cada concesión a un único juego.
 #:
 #: El rol de narrador se concede POR PARTIDA (USR §4 `role_in_workspace`, con
 #: la clave `(usuario, workspace, partida_id)` de docs/v3/49 §2.7 (a)). Va en
@@ -252,7 +263,7 @@ BOOTSTRAP_KEY = "bootstrap_completed"
 #:
 #: `NOT NULL DEFAULT 'jugador'`: toda concesión anterior a esta versión queda
 #: como jugador, que es exactamente lo que era. Ninguna fila migrada gana nada.
-_DDL_V5_ALTER = [
+_DDL_V6_ALTER = [
     "ALTER TABLE partida_access ADD COLUMN role TEXT NOT NULL DEFAULT 'jugador'",
 ]
 
@@ -373,9 +384,10 @@ def migrate(db_path: Optional[Path] = None) -> None:
                         (BOOTSTRAP_KEY, _utcnow()),
                     )
 
-            # v5 (R-2): rol en la partida. Va DESPUES de v2, que crea la tabla.
-            if current < 5:
-                for stmt in _DDL_V5_ALTER:
+            # v6 (R-2): rol en la partida. Va DESPUES de v2, que crea la tabla.
+            # (v5 es de M-1, PR #307: ver `_DDL_V6_ALTER`.)
+            if current < 6:
+                for stmt in _DDL_V6_ALTER:
                     try:
                         conn.execute(stmt)
                     except sqlite3.OperationalError as exc:
