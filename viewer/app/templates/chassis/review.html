@@ -170,7 +170,7 @@
               <td data-agreement="{{ (row.agreement or '') | e }}">
                 {% if row.agreement %}{{ row.agreement | e }}{% else %}sin sombra{% endif %}
               </td>
-              <td>{{ row.source_id | e if row.source_id else 'no disponible' }}</td>
+              <td>{{ row.source_id | e if row.source_id else 'no disponible' }}{% if row.evidence_page is number %} <span data-role="pagina-de-la-evidencia">(página {{ row.evidence_page }})</span>{% endif %}</td>
               {#
                 ATRIBUCIÓN. Dos ingestas de la misma fuente dejaban la pantalla
                 IDÉNTICA: la columna «Fuente» da el fichero, no la corrida.

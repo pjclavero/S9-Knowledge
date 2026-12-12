@@ -100,6 +100,111 @@ def split_paragraphs(text: str) -> list[tuple[int, int, str]]:
     return out
 
 
+#: Corte de palabra a final de linea: letra, guion (o guion blando U+00AD),
+#: salto, y la palabra sigue en MINUSCULA. Con mayuscula detras es mas probable
+#: un compuesto o un nombre propio («anglo-\nNormando») y no se toca.
+_WORD_BREAK = re.compile(r"(\w+)[-­]\n(\w+)")
+
+
+def _join_word_break(match: "re.Match[str]") -> str:
+    antes, despues = match.group(1), match.group(2)
+    if not (antes[-1].isalpha() and despues[0].isalpha() and despues[0].islower()):
+        return match.group(0)
+    # MISMA LONGITUD: «pala-\nbra» (10) -> «  palabra» (10). Los dos caracteres
+    # que sobran (guion y salto) pasan a ser dos espacios DELANTE de la palabra
+    # unida, de modo que nada de lo que hay antes ni despues se desplaza: solo
+    # cambian los offsets DENTRO de esa palabra.
+    return "  " + antes + despues
+
+
+def join_wrapped_lines(text: str) -> str:
+    """Las lineas visuales de un PDF, vueltas a unir en su parrafo. MISMA LONGITUD.
+
+    pypdf termina cada linea VISUAL con `\\n`, y el extractor trata `\\n` como
+    fin de frase (`extraction/text.py`, `_SENTENCE_END_RE`). Sin esto, toda
+    relacion cuyo sujeto y objeto caen en lineas distintas se perdia: «Sela
+    Marrec es miembro de la\\nCofradia de Ambar» eran dos frases.
+
+    Que hace, sin cambiar la longitud del texto (cada posicion sigue siendo la
+    misma, salvo dentro de una palabra cortada):
+
+      1. une los cortes de palabra con guion a final de linea («pala-\\nbra»
+         -> «  palabra»), solo si la palabra sigue en minuscula;
+      2. convierte en espacio todo salto de linea SUELTO;
+      3. deja intactos los saltos que forman parte de una linea en blanco
+         (`\\n[ \\t]*\\n`): siguen separando parrafos, igual que en un texto.
+
+    Limite declarado: un compuesto real partido justo en su guion y seguido de
+    minuscula («franco-\\nprusiana») se une sin guion («francoprusiana»). Es el
+    precio de recuperar las palabras cortadas, que son mucho mas frecuentes en
+    un libro maquetado.
+    """
+    text = _WORD_BREAK.sub(_join_word_break, normalize_newlines(text))
+    protegidos: set[int] = set()
+    for match in _PARAGRAPH_SPLIT.finditer(text):
+        for posicion in range(match.start(), match.end()):
+            if text[posicion] == "\n":
+                protegidos.add(posicion)
+    if "\n" not in text:
+        return text
+    return "".join(
+        " " if caracter == "\n" and posicion not in protegidos else caracter
+        for posicion, caracter in enumerate(text)
+    )
+
+
+def split_bounded(text: str, max_chars: int) -> list[tuple[int, int, str]]:
+    """Tramos consecutivos de `text` de como mucho `max_chars`, con offsets absolutos.
+
+    Existe para los documentos LARGOS (manuales, libros en PDF): un parrafo o
+    una frase que pase del techo del contrato congelado no puede rechazar el
+    documento entero, y subir el techo seria cambiar un contrato para tapar un
+    problema de segmentacion. Se trocea, y cada trozo sigue cumpliendo
+    `trozo == text[start:end]`, asi que la evidencia sigue anclada.
+
+    Donde corta, por orden de preferencia y SIEMPRE dentro de la ventana:
+
+      1. en el ultimo salto de linea (un PDF lo pone al final de cada linea);
+      2. tras el ultimo fin de frase;
+      3. en el ultimo espacio o tabulador;
+      4. si no hay nada de eso (una ristra sin blancos), en seco.
+
+    Los blancos de los extremos se recortan como en `split_paragraphs`, y un
+    trozo que quede solo con blancos no se emite. No pierde texto: entre dos
+    trozos consecutivos solo quedan blancos.
+    """
+    if max_chars < 1:
+        raise ValueError(f"max_chars tiene que ser >= 1, no {max_chars}")
+    out: list[tuple[int, int, str]] = []
+    total = len(text)
+    cursor = 0
+    while cursor < total:
+        while cursor < total and text[cursor].isspace():
+            cursor += 1
+        if cursor >= total:
+            break
+        limit = cursor + max_chars
+        if limit >= total:
+            end = total
+        else:
+            cut = text.rfind("\n", cursor + 1, limit)
+            if cut == -1:
+                last = None
+                for last in _SENTENCE_END.finditer(text, cursor, limit):
+                    pass
+                if last is not None and last.end() > cursor:
+                    cut = last.end()
+            if cut == -1:
+                cut = max(text.rfind(" ", cursor + 1, limit),
+                          text.rfind("\t", cursor + 1, limit))
+            end = cut if cut > cursor else limit
+        start, stop = strip_span(text, cursor, end)
+        if start < stop:
+            out.append((start, stop, text[start:stop]))
+        cursor = end
+    return out
+
+
 def split_sentences(text: str) -> list[tuple[int, int, str]]:
     """Frases de `text`, con offsets absolutos sobre `text`.
 

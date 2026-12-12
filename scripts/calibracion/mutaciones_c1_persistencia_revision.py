@@ -252,8 +252,8 @@ def _m11_validate_ignora_el_valor(texto: str):
 def _m12_ingesta_sin_comprobar_el_almacen(texto: str):
     return mutar_unico(
         texto,
-        "    _exigir_almacen_de_decisiones()\n\n    # LA OBSERVACION SE ABRE",
-        "    pass\n\n    # LA OBSERVACION SE ABRE")
+        "    _exigir_almacen_de_decisiones()\n\n    # TAMANO MAXIMO (P2-1)",
+        "    pass\n\n    # TAMANO MAXIMO (P2-1)")
 
 
 def _m13_vacia_deja_de_ser_invalida(texto: str):

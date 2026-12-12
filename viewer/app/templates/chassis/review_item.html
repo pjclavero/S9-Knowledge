@@ -77,6 +77,9 @@
 
   <section class="panel" data-role="evidencia">
     <h2>Evidencia</h2>
+    {% if row.evidence_page is number %}
+      <p data-role="pagina-de-la-evidencia">página {{ row.evidence_page }}</p>
+    {% endif %}
     {% if row.has_evidence %}
       <p>{{ row.evidence_before | e }}<mark>{{ row.evidence_literal | e }}</mark>{{ row.evidence_after | e }}</p>
     {% else %}
