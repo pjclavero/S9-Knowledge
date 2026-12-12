@@ -5,6 +5,10 @@ llama-index-embeddings-ollama
 neo4j
 pydantic
 pypdf
+# P2-2: pypdf necesita `cryptography` para abrir los PDF cifrados con AES (los
+# que solo restringen permisos y tienen contrasena de usuario vacia). Sin el,
+# esos PDF fallaban como «ilegibles».
+cryptography
 markdownify
 python-dotenv
 tenacity

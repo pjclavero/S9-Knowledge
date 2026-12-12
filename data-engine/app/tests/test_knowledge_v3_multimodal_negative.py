@@ -555,10 +555,15 @@ class TestMutacionRondaCorrecciones:
     def test_mutar_la_normalizacion_de_saltos_de_linea_pierde_el_fichero(
         self, monkeypatch
     ):
-        """H1. Sin normalizar CRLF, un .txt de Windows entero es UN episodio.
+        """H1. Sin normalizar CRLF, un .txt de Windows entero es UN parrafo.
 
-        Pasado el limite de 200.000 caracteres del contrato, ese episodio unico
-        se rechaza y la fuente se pierde COMPLETA. La mutacion lo demuestra.
+        Antes de P2, pasado el limite de 200.000 caracteres del contrato, ese
+        episodio unico se rechazaba y la fuente se perdia COMPLETA. Desde P2 un
+        parrafo que pasa del techo se TROCEA (`textutil.split_bounded`) en vez
+        de rechazar el documento, asi que la mutacion ya no pierde el fichero:
+        lo que sigue rompiendo es la GRANULARIDAD. Los 40 parrafos dejan de ser
+        40 episodios y se convierten en trozos cortados por el techo, que no
+        corresponden a ningun parrafo del autor. Eso es lo que se mide ahora.
         """
         import knowledge_v3.multimodal.adapters.text as text_adapter
         import knowledge_v3.multimodal.textutil as textutil
@@ -574,11 +579,18 @@ class TestMutacionRondaCorrecciones:
 
         monkeypatch.setattr(textutil, "normalize_newlines", lambda text: text)
         monkeypatch.setattr(text_adapter, "normalize_newlines", lambda text: text)
-        with pytest.raises(V3ContractError):
-            normalize_bytes(
-                datos, original_name="w.txt", original_location="file:///w.txt",
-                options=options(),
-            )
+        mutado = normalize_bytes(
+            datos, original_name="w.txt", original_location="file:///w.txt",
+            options=options(),
+        )
+        assert len(mutado.episodes) < 40, (
+            "sin normalizar CRLF los parrafos siguen saliendo separados: la "
+            "mutacion no se ve"
+        )
+        # Los trozos cumplen el techo (P2)... y mezclan parrafos del autor.
+        assert all(len(e.text) <= text_adapter.EPISODE_TEXT_MAX_CHARS
+                   for e in mutado.episodes)
+        assert any(e.text.find("\r\n\r\n") >= 0 for e in mutado.episodes)
 
     def test_mutar_la_guarda_de_proveedor_externo_produce_un_asset_contradictorio(
         self, monkeypatch
