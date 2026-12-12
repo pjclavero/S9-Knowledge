@@ -386,98 +386,71 @@ def juegos_duplicados_de_perfil(
     `boveda_juegos`, la regla compartida con el catalogo, la pantalla de
     juegos y el worker.
     """
-    vistos: dict[str, int] = {}
-    for _perfil, ws in _declaraciones_por_carpeta(env, catalogo):
-        vistos[ws] = vistos.get(ws, 0) + 1
-    return sorted(ws for ws, n in vistos.items() if n > 1)
-
-
-def _declaraciones_por_carpeta(env: Optional[dict], catalogo: object) -> list:
-    """`[(ruta_del_perfil, workspace)]` de cada perfil LEGIBLE, en orden.
-
-    El unico sitio que lee los perfiles para la autoridad: lo usan la lista de
-    juegos declarados y la de duplicados, para que no puedan discrepar.
-    """
     entorno = env if env is not None else os.environ
+    sources_catalog = _catalogo(catalogo)
+    raiz_bovedas = sources_catalog.raiz_de_bovedas(entorno)
+    if raiz_bovedas is None:
+        # Sin arbol de bovedas hay, como mucho, UN perfil (el del directorio
+        # de fuentes): no hay dos carpetas que puedan repetir juego.
+        return []
+    return sorted(sources_catalog.boveda_juegos.repetidos(raiz_bovedas))
+
+
+def _catalogo(catalogo: object):
+    """El modulo `sources_catalog`: el inyectado o el del paquete."""
     if catalogo is not None:
         # Inyectado: el preflight de despliegue corre FUERA del paquete `app` y
         # carga los modulos del producto por ruta. Se acepta el suyo en vez de
         # re-derivar aqui la lectura del perfil, que seria la segunda verdad.
-        sources_catalog = catalogo
-    else:
-        try:
-            from app import sources_catalog  # noqa: PLC0415
-        except Exception as exc:
-            raise CatalogoNoAlcanzable(type(exc).__name__) from exc
-
-    candidatos = _candidatos_de_perfil(entorno, sources_catalog)
-
-    salida: list = []
-    for perfil in candidatos:
-        try:
-            ws = sources_catalog._workspace_declarado(perfil)
-        except Exception:
-            # Perfil ausente o invalido. FALLA CERRADO por omision: esta
-            # boveda no aporta declaracion, y si ninguna lo hace la lista sale
-            # vacia y el llamante lo trata como AUSENCIA.
-            continue
-        ws = _limpio(ws)
-        if ws:
-            salida.append((perfil, ws))
-    return salida
+        return catalogo
+    try:
+        from app import sources_catalog  # noqa: PLC0415
+    except Exception as exc:
+        raise CatalogoNoAlcanzable(type(exc).__name__) from exc
+    return sources_catalog
 
 
-def _candidatos_de_perfil(entorno, sources_catalog) -> list:
-    """Las rutas de perfil que este despliegue DECLARA. Sin leerlas.
+def _declaraciones_por_carpeta(env: Optional[dict], catalogo: object) -> list:
+    """`[(ruta_del_perfil, workspace)]` de cada perfil que DECLARA juego, en orden.
 
-    EL MATERIAL DE EJEMPLO DEL REPOSITORIO NO ES UNA DECLARACION DEL OPERADOR
-    ------------------------------------------------------------------------
-    RONDA 3, y es una decision de contrato, no un apano para la suite.
-
-    Al hacer del perfil la autoridad efectiva aparecio esto: si el operador no
-    declara NI `S9K_VAULT_ROOT` NI `S9K_INGEST_SOURCES_DIR`, el resolvedor de
-    rutas del producto cae en `examples/ingesta-v3/` del propio repositorio —y
-    ese directorio trae un `perfil-operador.json`—. Con la regla ingenua, el
-    workspace de un fichero de EJEMPLO habria pasado a gobernar los permisos de
-    un despliegue entero. Medido: 142 pruebas rojas, y no por la semantica
-    nueva, sino por esto.
-
-    Asi que la autoridad del perfil exige que el operador haya DECLARADO donde
-    esta la boveda. Si no lo ha declarado no hay perfil que valga: la lista sale
-    vacia y el llamante lo trata como AUSENCIA —con lo que manda el fallback del
-    entorno, que es el contrato ya declarado en el docstring del modulo—.
-
-    Esto es coherente con lo que el preflight ya exige por su cuenta:
-    `S9K_INGEST_SOURCES_DIR` sin declarar es ROJO precisamente porque «el
-    catalogo caeria en los ejemplos del repositorio».
-
-    AUSENCIA != DIVERGENCIA: un despliegue que no declara boveda no tiene una
-    discrepancia, tiene una ausencia, y no se le pinta ningun aviso.
+    El unico sitio que lee los perfiles para la autoridad. Con arbol de
+    bovedas NO tiene bucle propio: QUE carpeta es un juego y QUE declara lo
+    contesta `boveda_juegos.declaraciones`, la regla unica que usan tambien el
+    catalogo de fuentes, la pantalla de juegos, las etiquetas, el health y el
+    worker (`docs/v3/66`, regla N-4).
     """
+    entorno = env if env is not None else os.environ
+    sources_catalog = _catalogo(catalogo)
+
     raiz_bovedas = sources_catalog.raiz_de_bovedas(entorno)
     if raiz_bovedas is not None:
-        # M-1: QUE CARPETA ES UN JUEGO lo decide `boveda_juegos`, la misma
-        # regla que usan el catalogo de fuentes, la pantalla de juegos y el
-        # worker: ni `_plantilla/` (docs/89 §2) ni las ocultas ni los enlaces
-        # simbolicos. Con varios juegos, un perfil en cualquiera de ellas se
-        # convertiria en un juego fantasma.
-        carpetas = sources_catalog.boveda_juegos.carpetas_de_juego(raiz_bovedas)
-        # Un perfil que es un enlace simbolico no declara nada (misma regla que
-        # `boveda_juegos.workspace_declarado`).
-        return [c / sources_catalog.NOMBRE_PERFIL for c in carpetas
-                if not (c / sources_catalog.NOMBRE_PERFIL).is_symlink()]
+        return [
+            (raiz_bovedas / carpeta / sources_catalog.NOMBRE_PERFIL, ws)
+            for carpeta, ws in sources_catalog.boveda_juegos.declaraciones(raiz_bovedas)
+        ]
+
     if not sources_catalog.ubicacion_declarada(entorno):
-        # El operador no ha declarado donde esta la boveda. No hay perfil con
-        # autoridad: lo que haya en el arbol del repositorio no lo es.
-        #
-        # EL PREDICADO ES EL DEL CATALOGO, no una copia. Tenerlo aqui por
-        # separado fue lo que permitio aplicar la regla a un solo lado del
-        # camino: authz la respetaba y la ingesta no.
+        # EL MATERIAL DE EJEMPLO DEL REPOSITORIO NO ES UNA DECLARACION DEL
+        # OPERADOR (ronda 3, decision de contrato). Si el operador no declara
+        # NI `S9K_VAULT_ROOT` NI `S9K_INGEST_SOURCES_DIR`, el resolvedor de
+        # rutas cae en `examples/ingesta-v3/`, que trae un perfil: con la regla
+        # ingenua, el workspace de un fichero de EJEMPLO gobernaria los
+        # permisos del despliegue (medido: 142 pruebas rojas). Sin ubicacion
+        # declarada no hay perfil con autoridad: la lista sale vacia y el
+        # llamante lo trata como AUSENCIA, no como divergencia. El predicado
+        # es el del catalogo, no una copia: tenerlo aparte fue lo que permitio
+        # aplicar la regla a un solo lado del camino.
         return []
-    return [
-        sources_catalog.directorio_de_fuentes(entorno)
-        / sources_catalog.NOMBRE_PERFIL
-    ]
+
+    # Boveda PLANA: un solo directorio de fuentes con un solo perfil.
+    perfil = sources_catalog.directorio_de_fuentes(entorno) / sources_catalog.NOMBRE_PERFIL
+    try:
+        ws = _limpio(sources_catalog._workspace_declarado(perfil))
+    except Exception:
+        # Perfil ausente o invalido. FALLA CERRADO por omision: la lista sale
+        # vacia y el llamante lo trata como AUSENCIA.
+        return []
+    return [(perfil, ws)] if ws else []
 
 
 #: LA CACHE DE RESOLUCION SE RETIRO, Y ESTA ES LA RAZON MEDIDA
@@ -771,21 +744,3 @@ def aviso_para_usuario(user, env: Optional[dict] = None, catalogo: object = None
         return aviso if (callable(es_admin) and es_admin()) else None
     except Exception:
         return None
-
-
-def aviso_juego_por_defecto(env: Optional[dict] = None, catalogo: object = None):
-    """Aviso para la ADMINISTRACION: hay varios juegos y ninguno es el de por defecto.
-
-    Pasa en la transicion de uno a dos juegos cuando `S9K_DEFAULT_WORKSPACE`
-    no nombra ninguno de ellos (el valor de fabrica «leyenda», por ejemplo):
-    entonces NADIE recibe un juego de forma implicita (`authz.juegos`) y los
-    usuarios sin juegos concedidos dejan de ver nada. Eso no puede pasar en
-    silencio: se dice aqui, con lo que hay que hacer. `None` si no aplica.
-    """
-    resuelta = resolver(env, catalogo)
-    if len(resuelta.juegos) <= 1 or resuelta.por_defecto_declarado:
-        return None
-    return {
-        "juegos": list(resuelta.juegos),
-        "declarado_por_entorno": resuelta.declarado_por_entorno,
-    }

@@ -779,18 +779,30 @@ def _boveda_juegos():
     return modulo
 
 
-def _revalidar_juego(perfil: Path, workspace: Optional[str]) -> None:
+def _revalidar_juego(fuente: Path, perfil: Path, workspace: Optional[str]) -> None:
     """M-1 / N-4: el juego del trabajo sigue siendo un juego de la boveda.
 
     Entre que el panel encola y el worker recoge pueden pasar cosas: que el
-    perfil cambie de juego, o que otra carpeta pase a declarar el mismo (N-4).
+    perfil cambie de juego, que la carpeta deje de ser de juego o que otra
+    carpeta pase a declarar el mismo (N-4). Se revalida SIEMPRE, sin depender
+    de que el worker tenga `S9K_VAULT_ROOT` en su entorno (en un despliegue
+    estandar no lo tiene): la raiz se DERIVA de las rutas del trabajo.
 
     * El perfil tiene que declarar EXACTAMENTE el juego del trabajo.
-    * Si el perfil vive en una carpeta de juego de la raiz de bovedas que el
-      worker conoce (`S9K_VAULT_ROOT`), ese juego no puede estar repetido.
+    * Boveda PLANA (la fuente esta junto al perfil, `S9K_INGEST_SOURCES_DIR`):
+      un solo perfil, no hay carpetas que puedan repetir juego.
+    * Arbol de bovedas (la fuente cuelga de una subcarpeta de la del perfil):
+      la carpeta del perfil tiene que ser una carpeta de juego
+      (`boveda_juegos.es_carpeta_de_juego`), y su juego no puede estar repetido
+      en la raiz, que es `perfil.parent.parent`.
+    * Si no se puede decidir (la fuente no cuelga de la carpeta del perfil, o
+      la regla no se puede cargar), falla CERRADO: `JUEGO_NO_DISPONIBLE`, y lo
+      dice en el log.
 
-    Falla CERRADO con `JUEGO_NO_DISPONIBLE`. Un trabajo sin juego declarado
-    sigue el camino de siempre (lo rechaza el motor).
+    Un trabajo sin juego declarado sigue el camino de siempre (lo rechaza el
+    motor). Un perfil que no declara juego tambien: no se adelanta aqui el
+    rechazo del motor (`SOURCE_PACKAGE_INVALID`), que sigue ocurriendo y con
+    su codigo; se deja escrito en el log por que no se revalida.
     """
     if not workspace:
         return
@@ -803,17 +815,29 @@ def _revalidar_juego(perfil: Path, workspace: Optional[str]) -> None:
     try:
         declarado = boveda.workspace_declarado(perfil)
     except (OSError, ValueError):
-        # Un perfil que no declara juego lo rechaza el motor por su camino de
-        # siempre (`SOURCE_PACKAGE_INVALID`); aqui solo se revalida el juego.
+        log.warning("el perfil no declara juego: lo rechaza el motor con su codigo")
         return
     if declarado != workspace:
         log.error("el perfil declara otro juego que el del trabajo")
         raise IngestV3Error("JUEGO_NO_DISPONIBLE")
-    raiz = os.environ.get("S9K_VAULT_ROOT", "").strip()
-    if raiz and perfil.parent.parent.resolve() == Path(raiz).resolve():
-        if workspace in boveda.repetidos(Path(raiz)):
-            log.error("dos carpetas de la boveda declaran el juego del trabajo")
-            raise IngestV3Error("JUEGO_NO_DISPONIBLE")
+
+    carpeta = perfil.parent
+    if fuente.parent == carpeta:
+        # Boveda plana: un solo perfil y sus fuentes al lado.
+        return
+    try:
+        fuente.relative_to(carpeta)
+    except ValueError:
+        log.error("no se puede decidir el juego: la fuente no esta dentro de la "
+                  "carpeta del perfil")
+        raise IngestV3Error("JUEGO_NO_DISPONIBLE") from None
+    if not boveda.es_carpeta_de_juego(carpeta):
+        log.error("la carpeta del perfil no es una carpeta de juego (empieza por "
+                  "«_» o «.», o es un enlace simbolico)")
+        raise IngestV3Error("JUEGO_NO_DISPONIBLE")
+    if workspace in boveda.repetidos(carpeta.parent):
+        log.error("dos carpetas de la boveda declaran el juego del trabajo")
+        raise IngestV3Error("JUEGO_NO_DISPONIBLE")
 
 
 def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
@@ -866,7 +890,7 @@ def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
         raise IngestV3Error("SOURCE_PACKAGE_INVALID")
     # M-1 / N-4: el juego del trabajo se REVALIDA antes de ingerir: puede haber
     # dejado de ser un juego de la boveda desde que el panel lo encolo.
-    _revalidar_juego(perfil, workspace)
+    _revalidar_juego(fuente, perfil, workspace)
 
     # P4. LA VISIBILIDAD DE LA CARPETA LLEGA AL MOTOR. Antes se quedaba en el
     # payload y todo se escribia `secret`. Ausente o desconocida se trata como

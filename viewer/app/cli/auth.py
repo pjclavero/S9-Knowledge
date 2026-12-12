@@ -126,6 +126,11 @@ def cmd_create_user(args: argparse.Namespace) -> int:
             print(f"Error: el usuario '{username}' ya existe.", file=sys.stderr)
             return 1
         pw_hash = hash_password(password)
+        # M-2: con varios juegos, el acceso de los que ya existian se escribe
+        # ANTES del alta; el usuario nuevo solo tendra lo que se le conceda.
+        from app.authz import juegos  # noqa: PLC0415
+
+        juegos.antes_de_crear_usuario(conn)
         user = auth_db.create_user(
             conn, username=username, display_name=display_name,
             password_hash=pw_hash, role=role,

@@ -76,7 +76,7 @@ from app import config
 
 try:  # modo normal: el visor importa esto como parte del paquete `app`
     from . import boveda_juegos, vault_mount
-    from .vault_scope import Ambito, NoIngerible, clasificar
+    from .vault_scope import CARPETA_PLANTILLA, Ambito, NoIngerible, clasificar
 except ImportError:  # pragma: no cover - cargado POR RUTA, sin paquete padre
     # COSTURA REAL, no defensa hipotetica. El preflight del ensayo RC
     # (`deploy/scripts/preflight_ensayo_rc.py`) carga ESTE fichero con
@@ -111,6 +111,7 @@ except ImportError:  # pragma: no cover - cargado POR RUTA, sin paquete padre
     Ambito = _vault_scope.Ambito
     NoIngerible = _vault_scope.NoIngerible
     clasificar = _vault_scope.clasificar
+    CARPETA_PLANTILLA = _vault_scope.CARPETA_PLANTILLA
 
 __all__ = [
     "FuenteDisponible",
@@ -192,6 +193,11 @@ MOTIVO_AUXILIAR = "AUXILIAR_NO_ES_FUENTE"
 #: N-4 (M-1): la carpeta declara un juego que tambien declara otra carpeta.
 #: Ninguna de las dos aporta fuentes hasta que quede una sola.
 MOTIVO_JUEGO_REPETIDO = "JUEGO_REPETIDO"
+
+#: N-4 (M-1): carpeta de primer nivel que NO es de juego (`_copia/`, oculta o
+#: enlace simbolico; `boveda_juegos.es_carpeta_de_juego`). No aporta fuentes
+#: aunque traiga un perfil, y se dice una vez por carpeta.
+MOTIVO_NO_ES_JUEGO = "CARPETA_QUE_NO_ES_DE_JUEGO"
 
 
 class CatalogoNoDisponible(RuntimeError):
@@ -396,6 +402,9 @@ def workspace_de_perfil(datos: object) -> str:
 def _perfiles_por_juego(raiz: Path, carpetas: list[str]) -> tuple[dict, list[dict]]:
     """Perfil (y catalogo) de cada carpeta de juego, mas los rechazos.
 
+    `carpetas` son las carpetas de juego que decidio `boveda_juegos` (quien
+    llama no decide por su cuenta).
+
     Una carpeta de juego SIN perfil valido no aporta ninguna fuente: sin perfil
     no hay `workspace` DECLARADO, y sin workspace declarado la alternativa seria
     inventarlo a partir del nombre de la carpeta. FALLA CERRADO.
@@ -403,11 +412,6 @@ def _perfiles_por_juego(raiz: Path, carpetas: list[str]) -> tuple[dict, list[dic
     perfiles: dict[str, dict] = {}
     rechazos: list[dict] = []
     for carpeta in carpetas:
-        if (raiz / carpeta).is_symlink():
-            # M-1: un enlace simbolico no es una carpeta de juego
-            # (`boveda_juegos.es_carpeta_de_juego`): ni declara juego ni, por
-            # tanto, aporta fuentes. El recorrido tampoco entra en el.
-            continue
         perfil = raiz / carpeta / NOMBRE_PERFIL
         catalogo = raiz / carpeta / NOMBRE_CATALOGO
         try:
@@ -490,13 +494,37 @@ def listar_fuentes_boveda(
         # es el caso por el que existe todo este modulo.
         raise CatalogoNoDisponible(f"{montaje.estado.value}: {montaje.detalle}")
 
-    carpetas = [n for n in (montaje.entradas or []) if (raiz / n).is_dir()]
+    # M-1 / N-4: QUE CARPETA ES UN JUEGO lo decide `boveda_juegos`, la regla
+    # unica (`docs/v3/66`, N-4). Una carpeta `_copia/`, una oculta o un enlace
+    # simbolico NO es un juego aunque traiga un perfil que declare uno: no
+    # aporta fuentes, y se dice con su motivo en vez de saltarla en silencio.
+    carpetas = [c.name for c in boveda_juegos.carpetas_de_juego(raiz)]
     perfiles, rechazos = _perfiles_por_juego(raiz, carpetas)
+    no_son_juego = {
+        n for n in boveda_juegos.carpetas_que_no_son_de_juego(raiz)
+        if n != CARPETA_PLANTILLA
+    }
+    for nombre in sorted(no_son_juego):
+        rechazos.append({
+            "motivo": MOTIVO_NO_ES_JUEGO,
+            "ruta": nombre,
+            "detalle": (
+                "no es una carpeta de juego (empieza por «_» o por «.», o es "
+                "un enlace simbolico): no se ingiere nada de ella, aunque "
+                "traiga un perfil que declare un juego"
+            ),
+        })
 
     fuentes: list[FuenteDisponible] = []
     vistos: dict[str, int] = {}
     for dirpath, dirnames, filenames in os.walk(raiz):
         dirnames.sort()
+        if Path(dirpath) == raiz:
+            # Solo se entra en las carpetas de juego: lo demas no se ofrece en
+            # ningun juego. `_plantilla/` si se recorre, para que cada fichero
+            # salga con su rechazo de siempre (`RUTA_RESERVADA`).
+            dirnames[:] = [d for d in dirnames
+                           if d in carpetas or d == CARPETA_PLANTILLA]
         for nombre in sorted(filenames):
             if (nombre.startswith(PREFIJO_EFIMERO_ESCRITOR) or nombre.endswith(SUFIJO_RESPALDO_ESCRITOR)
                     or nombre.endswith((SUFIJO_COPIA_ANTERIOR_ESCRITOR,

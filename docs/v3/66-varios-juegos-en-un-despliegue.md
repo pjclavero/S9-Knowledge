@@ -29,33 +29,53 @@ el límite de aquel corte, no una decisión de alcance.
 
 ### 1. Qué es un juego, y la regla N-4
 
-**Una sola regla para todo el producto**, en `viewer/app/boveda_juegos.py`. La
-usan la autoridad de workspace, el catálogo de fuentes, la pantalla de juegos y
-el worker de ingesta (que la carga por ruta):
+**Una sola regla para todo el producto**, en `viewer/app/boveda_juegos.py`
+(solo biblioteca estándar, para que el worker la cargue por ruta):
 
-* **Carpeta de juego:** carpeta de primer nivel de la raíz de bóvedas que no
-  empieza por `_` (la plantilla, `docs/89` §2) ni por `.`, y que no es un
-  enlace simbólico.
-* **Declaración:** su `perfil-operador.json`, si es un fichero normal, se lee
-  como JSON y trae un `workspace` de texto. Cuenta cualquier perfil que
-  declare un juego, sea o no un perfil completo para el motor.
-* **N-4 — dos carpetas que declaran el mismo juego:** ese juego queda **fuera**
-  y ninguna de las dos se usa: la autoridad no lo cuenta, el catálogo de
-  fuentes rechaza su material (`JUEGO_REPETIDO`), su glosario no se edita, no
-  se sella ni se aplica (`JUEGO_NO_DISPONIBLE`) y el worker no lo ingiere
-  aunque ya estuviera en la cola. La pantalla de juegos lo dice con un error
-  claro. Los demás juegos siguen funcionando. Si no queda ninguno, el código es
-  `WORKSPACE_AUTHORITY_MULTIPLE_PROFILES` (cambia de significado) y se falla
-  cerrado.
+* **Carpeta de juego** (`es_carpeta_de_juego`, `carpetas_de_juego`): carpeta
+  de primer nivel de la raíz de bóvedas que no empieza por `_` (la plantilla,
+  `docs/89` §2, o una copia como `_copia/`) ni por `.`, y que no es un enlace
+  simbólico.
+* **Declaración** (`workspace_declarado`, `declaraciones`): su
+  `perfil-operador.json`, si es un fichero normal, se lee como JSON y trae un
+  `workspace` de texto. Cuenta cualquier perfil que declare un juego, sea o no
+  un perfil completo para el motor.
+* **N-4 — juego repetido** (`repetidos`, `carpeta_del_juego`): un juego que
+  declaran dos o más carpetas de juego queda **fuera** y ninguna de las dos se
+  usa hasta que quede una sola. Los demás juegos siguen funcionando. Si no
+  queda ninguno, el código es `WORKSPACE_AUTHORITY_MULTIPLE_PROFILES` (cambia
+  de significado) y se falla cerrado.
+
+**Ningún consumidor tiene su propio bucle** sobre la raíz de bóvedas: todos
+preguntan a esa regla. Estos son todos los sitios que enumeran carpetas de la
+bóveda, leen `perfil-operador.json` o deciden qué es un juego:
+
+| Consumidor | Qué hacía (antes de esta revisión) | Qué hace ahora | Prueba |
+|---|---|---|---|
+| Autoridad de workspace (`authz/autoridad_workspace.py`: `_declaraciones_por_carpeta`, `juegos_duplicados_de_perfil`) | lista de carpetas con la regla, pero lectura de perfiles y recuento de duplicados en un bucle propio | `boveda_juegos.declaraciones` y `boveda_juegos.repetidos`; sin bóveda, el único perfil del directorio de fuentes | `test_autoridad*` |
+| Catálogo de fuentes (`sources_catalog.listar_fuentes_boveda`, `_perfiles_por_juego`) | tomaba **toda** carpeta del montaje como juego: `_copia/compartido/x.md` con un perfil que declara A se ofrecía en A | solo las carpetas de `boveda_juegos.carpetas_de_juego`; el recorrido no entra en las demás (salvo `_plantilla/`, que sigue con `RUTA_RESERVADA` fichero a fichero) y cada una sale como rechazo `CARPETA_QUE_NO_ES_DE_JUEGO`; repetidos con `JUEGO_REPETIDO` | `test_catalogo*` |
+| Clasificación de rutas (`vault_scope.clasificar`) | función pura sobre la ruta, no decide qué es un juego | igual: solo recibe rutas de carpetas que el catálogo ya decidió que son de juego | (barrido de `docs/90`) |
+| Pantalla de juegos y alta (`glosario_juego.listar_juegos`, `carpetas_con_perfil`, `_declaraciones_de_otras`, `_marcar_repetidos`) | dos bucles propios (uno con el filtro, otro con cualquier carpeta) | `boveda_juegos.carpetas_de_juego` (estricto: una raíz ilegible es «bóveda no disponible»), `declaraciones` y `repetidos` | `test_pantalla_de_juegos_y_alta` |
+| Etiquetas y su escritor (`presentacion_etiquetas._buscar_carpeta`, que usan `vault_writer` y `/admin/partidas/label`) | recorría **todas** las carpetas y se quedaba con la **primera** que declarase el juego: con `_copia/` delante, el nombre se escribía en la copia | `boveda_juegos.carpeta_del_juego`: la única carpeta de juego que lo declara, o ninguna si está repetido; las lecturas pasan por la memoria de la petición | `test_etiquetas_y_escritor_de_etiquetas` |
+| Health (`health/checks._sondear_boveda`) | bucle propio que excluía ocultas y enlaces pero no `_` | `boveda_juegos.carpetas_de_juego` | `test_health` |
+| Preflight (`deploy/scripts/preflight_ensayo_rc.py`) | usa la autoridad con el catálogo inyectado | igual, y por tanto la misma regla | `test_preflight` |
+| Sellar y aplicar (`chassis_operations._accion`) | `juegos.admite_sellar_y_aplicar` → autoridad | igual | `test_m1_sellado_juego_no_disponible.py` |
+| Worker (`jobs/handlers/ingest_v3._revalidar_juego`) | solo comprobaba repetidos si **su** entorno tenía `S9K_VAULT_ROOT` (en un despliegue estándar no la tiene) | revalida **siempre**: deriva la raíz de las rutas del trabajo; ver §8 | `test_m1_revalidacion_del_juego.py` |
+
+Las pruebas por propiedad están en `viewer/tests/test_m1_n4_regla_unica.py`:
+los mismos cinco casos (`_copia/` con perfil y fuente, carpeta oculta, enlace
+simbólico, juego repetido y el control) para cada consumidor, mirando lo que
+cada uno **ofrece**. Lo que el worker **ingiere** se mira con los mismos casos
+en `data-engine/app/tests/test_m1_revalidacion_del_juego.py`.
 
 ### 2. Juego por defecto
 
-* Es el que nombra `S9K_DEFAULT_WORKSPACE` si es uno de los juegos.
+* Es el que nombra `S9K_DEFAULT_WORKSPACE` si es uno de los juegos. Sirve para
+  elegir el juego activo y para saber, en el paso de uno a varios juegos, con
+  qué juego trabajaban los usuarios que ya existían (§3).
 * Con varios juegos y un ajuste que no nombra ninguno, se abre el primero por
   orden y se reporta `WORKSPACE_AUTHORITY_DIVERGENT` sin denegar, **pero ese
-  juego no lo ha declarado nadie y no se concede a nadie de forma implícita**.
-  La administración lo ve avisado («Ningún juego es el juego por defecto») en
-  Juegos, Usuarios, la ficha de cada usuario y Partidas.
+  juego no lo ha declarado nadie y no se usa para conceder nada**.
 * Con un solo juego, todo es exactamente como en `65`.
 
 ### 3. Acceso por juego (M-2)
@@ -65,21 +85,45 @@ enabled, granted_by, granted_at)`, única por `(user_id, workspace)`. **Sin
 `role_in_workspace`:** el rol se concede por partida (R-2), y tenerlo en dos
 sitios sería tener dos respuestas a la misma pregunta.
 
-Quién tiene acceso a un juego (`authz/juegos.juegos_accesibles`):
+Quién tiene acceso a un juego (`authz/juegos.juegos_accesibles`), tal como lo
+fija `docs/current/USERS_CHARACTERS_DESIGN.md` §4: **los juegos del despliegue
+∩ los juegos concedidos** (`enabled = 1`).
 
-1. Un juego que no es del despliegue no lo tiene nadie. Una concesión (fila o
-   partida) de un juego que ya no existe no da ni quita nada.
+1. Un juego que no es del despliegue no lo tiene nadie, y una concesión de un
+   juego que ya no existe no da ni quita nada.
 2. `admin`: todos (docs/v3/65, `admin_full`).
-3. Si hay fila para (usuario, juego): lo que diga `enabled`. **Una retirada
-   explícita de ese juego gana a todo lo demás.**
-4. Si no hay fila y tiene una partida concedida en ese juego: sí.
-5. **El juego por defecto, para todo usuario, salvo retirada expresa de ese
-   mismo juego** (y solo si está declarado, ver §2). Dar a alguien un segundo
-   juego, o una partida de otro juego, **no le quita el primero**. Así un
-   despliegue de un solo juego se comporta igual que antes de M-1.
+3. **Con varios juegos, solo lo concedido.** Una partida no da su juego por sí
+   sola: la concesión de partida deja escrita la del juego (abajo), y es esa
+   fila la que cuenta. Un usuario dado de alta solo para B no ve el lore de A.
+4. **Con un solo juego, todo usuario lo tiene salvo retirada expresa.** Así un
+   despliegue de un solo juego se comporta igual que antes de M-1, y no
+   necesita ninguna fila.
 
-Para dejar a alguien solo con un juego que no es el de por defecto, se le
-retira el de por defecto.
+**El paso de uno a varios juegos no quita nada a nadie.** Con un juego nadie
+necesitaba fila; con varios solo cuenta la fila. La primera vez que hay
+varios juegos y el juego por defecto está declarado, se escribe una concesión
+de ese juego para cada usuario que ya existía y no tenía ninguna fila de él
+(`authz/juegos.asegurar_acceso_heredado` →
+`auth/db.sembrar_acceso_heredado`):
+
+* en **una** transacción, con un evento `WORKSPACE_ACCESS_GRANTED` por usuario
+  (firmado como acceso heredado) y un sello en `install_state`;
+* **idempotente**: con el sello puesto no vuelve a hacer nada, y dos procesos a
+  la vez no duplican ni filas ni auditoría;
+* **respeta una retirada expresa** de ese juego (no la reescribe);
+* incluye a los administradores, para que conserven el juego si dejan de
+  serlo.
+
+Ocurre en la primera petición autenticada con varios juegos y, por si acaso,
+justo antes de crear un usuario (web o consola). A partir de ahí, un usuario
+nuevo no recibe nada que no se le conceda.
+
+Si con varios juegos el ajuste no nombra ninguno, **no se adivina** cuál era
+el juego de la instalación: no se escribe nada, los usuarios que ya existían
+no ven nada, y la administración lo ve avisado («Los usuarios que ya existían
+no tienen ningún juego») en Juegos, Usuarios, la ficha de cada usuario y
+Partidas, hasta que lo declare. El aviso desaparece cuando el acceso heredado
+queda escrito.
 
 Conceder una partida exige tener su juego: `/admin/partidas/grant` lo deja
 escrito como concesión de juego (auditada) si no había fila, y se niega con un
@@ -156,9 +200,20 @@ del juego A no recibe los identificadores de los demás.
 
 ### 8. Worker y ingesta
 
-* El worker revalida el juego del trabajo antes de ingerir: el perfil tiene que
-  declarar exactamente ese juego y, si el worker conoce la raíz de bóvedas
-  (`S9K_VAULT_ROOT` en su entorno), ese juego no puede estar repetido (N-4).
+* El worker revalida el juego del trabajo antes de ingerir, **siempre**, tenga
+  o no `S9K_VAULT_ROOT` en su entorno (en un despliegue estándar no la tiene).
+  Usa la misma regla que el visor (`boveda_juegos`, cargada por ruta):
+  * el perfil tiene que declarar exactamente ese juego;
+  * bóveda plana (la fuente está junto al perfil): un solo perfil, no hay
+    carpetas que puedan repetir juego;
+  * árbol de bóvedas (la fuente cuelga de la carpeta del perfil): esa carpeta
+    tiene que ser una carpeta de juego y su juego no puede estar repetido en la
+    raíz, que se deriva de la ruta del perfil;
+  * si no se puede decidir (la fuente no está dentro de la carpeta del perfil,
+    o la regla no se puede cargar), falla cerrado con `JUEGO_NO_DISPONIBLE` y
+    lo deja escrito en el log.
+* Un perfil que no declara ningún juego no se adelanta: lo rechaza el motor con
+  su código de siempre (`SOURCE_PACKAGE_INVALID`), y el worker lo anota.
 * La CLI de medios (`cli/media_jobs.py`) ya no mete el material en «leyenda»
   en silencio: sin `--workspace` ni `S9K_MEDIA_DEFAULT_WORKSPACE` se niega.
 * Las rutas de estado del worker (cola de trabajos, almacén de revisión) son
@@ -174,11 +229,13 @@ otro, y comprueba que identificador, versión y huella del primero no cambian.
 
 1. **N-4:** dos carpetas con el mismo juego → ninguna se usa hasta que quede
    una sola, con error claro en la pantalla de juegos.
-2. **Usuarios que ya existían al dar de alta un segundo juego:** conservan el
-   juego por defecto salvo retirada expresa y **no** reciben el nuevo: el
-   administrador lo concede desde su ficha.
-3. **Varios juegos y un ajuste que no nombra ninguno:** nadie recibe un juego
-   implícito, y la administración lo ve avisado.
+2. **Usuarios que ya existían al pasar a varios juegos:** conservan, por
+   escrito y auditado, el juego de la instalación (el juego por defecto
+   declarado) y **no** reciben el nuevo: el administrador lo concede desde su
+   ficha. Es la forma de cumplir USR §4 (solo cuenta lo concedido) sin quitarle
+   a nadie lo que ya tenía.
+3. **Varios juegos y un ajuste que no nombra ninguno:** no se escribe nada ni
+   se adivina, y la administración lo ve avisado.
 4. **Perfil ilegible en otra carpeta de juego:** cierra el alta hasta que se
    corrija.
 5. **Base de autenticación existente pero ilegible:** el cálculo de juegos
@@ -187,12 +244,15 @@ otro, y comprueba que identificador, versión y huella del primero no cambian.
 ## Pruebas
 
 * Unidad e integración con la app real: `viewer/tests/test_m1_varios_juegos.py`.
+* N-4 por propiedad en cada consumidor: `viewer/tests/test_m1_n4_regla_unica.py`.
 * Neo4j real (ingesta y apply en dos juegos, permiso por juego con el gate
   real, identidad estable, aislamiento de lectura):
   `viewer/tests/test_m1_varios_juegos_neo4j.py`, en «Authz integration (Neo4j
   efímero)».
 * Alta del segundo juego y N-4 en la pantalla: `test_p3_juegos_y_glosario.py`.
-* Worker: `data-engine/app/tests/test_m1_revalidacion_del_juego.py`.
+* Sellar y aplicar un juego que no está: `test_m1_sellado_juego_no_disponible.py`.
+* Worker, sin `S9K_VAULT_ROOT` en su entorno:
+  `data-engine/app/tests/test_m1_revalidacion_del_juego.py`.
 * Calibración: `scripts/calibracion/mutaciones_m1_varios_juegos.py`.
 
 ## Fuera de este paquete

@@ -193,15 +193,14 @@ class _Lector:
         raiz = sources_catalog.raiz_de_bovedas(env)
         if raiz is not None:
             self.recorridos += 1
-            try:
-                carpetas = sorted(p for p in raiz.iterdir() if p.is_dir())
-            except OSError:
-                return None
-            for carpeta in carpetas:
-                perfil = carpeta / sources_catalog.NOMBRE_PERFIL
-                if self._workspace_de(perfil) == workspace:
-                    return carpeta
-            return None
+            # QUE carpeta es un juego, QUE declara y si el juego esta repetido
+            # lo decide `boveda_juegos` (regla N-4, `docs/v3/66`): ni `_copia/`
+            # ni ocultas ni enlaces, y con dos carpetas para el mismo juego
+            # ninguna (aqui se escribe `metadata.label`: escribir en la copia
+            # equivocada seria peor que no escribir). Las lecturas pasan por la
+            # memoria de la peticion.
+            return sources_catalog.boveda_juegos.carpeta_del_juego(
+                raiz, workspace, self._json_o_error)
 
         if not sources_catalog.ubicacion_declarada(env):
             # Sin boveda declarada, el perfil que hubiera bajo `examples/` es
@@ -212,6 +211,12 @@ class _Lector:
         plano = sources_catalog.directorio_de_fuentes(env)
         perfil = plano / sources_catalog.NOMBRE_PERFIL
         return plano if self._workspace_de(perfil) == workspace else None
+
+    def _json_o_error(self, perfil: Path) -> dict:
+        datos = self.json_objeto(perfil)
+        if datos is None:
+            raise ValueError("perfil ilegible")
+        return datos
 
     def _workspace_de(self, perfil: Path) -> str:
         """El workspace que declara `perfil`, o `""`. UNA sola autoridad.

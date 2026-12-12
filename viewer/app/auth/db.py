@@ -1153,6 +1153,99 @@ def set_workspace_access(
     return _row_to_workspace_access(row)
 
 
+#: Clave de `install_state` que deja escrito que el ACCESO HEREDADO ya se
+#: convirtio en concesiones explicitas, y de que juego (`sembrar_acceso_heredado`).
+CLAVE_ACCESO_HEREDADO = "acceso_heredado_por_juego"
+
+#: Quien firma esas concesiones (`granted_by`) y su auditoria.
+ACTOR_ACCESO_HEREDADO = "sistema: acceso heredado al pasar a varios juegos"
+
+
+def acceso_heredado_sembrado(conn: sqlite3.Connection) -> Optional[str]:
+    """El juego cuyo acceso heredado ya se dejo escrito, o `None` si aun no."""
+    row = conn.execute(
+        "SELECT value FROM install_state WHERE key = ?", (CLAVE_ACCESO_HEREDADO,)
+    ).fetchone()
+    return row["value"] if row is not None else None
+
+
+def sembrar_acceso_heredado(
+    conn: sqlite3.Connection, workspace: str, evento: str
+) -> list[str]:
+    """M-2: convierte en CONCESION ESCRITA el acceso que cada usuario tenia sin fila.
+
+    Con un solo juego, todo usuario lo ve sin concesion (como antes de M-1). Al
+    pasar a varios juegos solo cuenta lo concedido (USR §4: juegos del
+    despliegue ∩ concesiones habilitadas), asi que quien ya trabajaba con ese
+    juego lo conservaria solo si alguien lo escribe: esto lo escribe.
+
+    * Una fila `enabled=1` de `workspace` para cada usuario que no tiene
+      ninguna fila de ese juego (una retirada explicita se respeta: no se
+      reescribe). Tambien a los administradores: hoy ven todos los juegos por
+      su rol, y si un dia dejan de serlo conservan el que ya tenian.
+    * Un evento de auditoria `evento` por cada concesion escrita.
+    * El sello `CLAVE_ACCESO_HEREDADO` con el juego.
+
+    Todo en UNA transaccion: o queda escrito entero o no queda nada, y se
+    vuelve a intentar en la siguiente peticion. IDEMPOTENTE: con el sello ya
+    puesto no hace nada, y dos procesos a la vez no duplican ni filas
+    (`UNIQUE(user_id, workspace)`) ni auditoria (`BEGIN IMMEDIATE`).
+    Devuelve los nombres de usuario a los que se escribio la concesion.
+    """
+    if not isinstance(workspace, str) or not workspace.strip():
+        raise ValueError("sembrar_acceso_heredado exige un juego")
+    ws = workspace.strip()
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if acceso_heredado_sembrado(conn) is not None:
+            conn.rollback()
+            return []
+        now = _utcnow()
+        candidatos = conn.execute(
+            """
+            SELECT u.id, u.username FROM users u
+            WHERE NOT EXISTS (SELECT 1 FROM workspace_access w
+                              WHERE w.user_id = u.id AND w.workspace = ?)
+            ORDER BY u.id
+            """,
+            (ws,),
+        ).fetchall()
+        escritos: list[str] = []
+        for fila in candidatos:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO workspace_access "
+                "(user_id, workspace, enabled, granted_by, granted_at) VALUES (?, ?, 1, ?, ?)",
+                (fila["id"], ws, ACTOR_ACCESO_HEREDADO, now),
+            )
+            if cur.rowcount != 1:
+                continue
+            escritos.append(fila["username"])
+            conn.execute(
+                """
+                INSERT INTO audit_events
+                    (created_at, user_id, username_snapshot, event_type, result,
+                     route, method, ip_hash, user_agent_hash, metadata_json)
+                VALUES (?, NULL, ?, ?, 'success', NULL, NULL, NULL, NULL, ?)
+                """,
+                (now, ACTOR_ACCESO_HEREDADO, evento, json.dumps({
+                    "target_user": fila["username"], "workspace": ws,
+                    "motivo": "acceso heredado: ya trabajaba con este juego "
+                              "cuando la instalacion tenia uno solo",
+                }, ensure_ascii=False)),
+            )
+        conn.execute(
+            "INSERT INTO install_state (key, value, set_at) VALUES (?, ?, ?)",
+            (CLAVE_ACCESO_HEREDADO, ws, now),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return escritos
+
+
 def _row_to_audit(row: sqlite3.Row) -> AuditEvent:
     return AuditEvent(
         id=row["id"],

@@ -21,15 +21,27 @@ Tres familias, las que pide el paquete:
         todos los juegos.
     M7  dos carpetas que declaran el MISMO juego vuelven a cargarse (N-4), en
         la autoridad; M13 en el catálogo de fuentes; M14 en la pantalla de
-        juegos; M21 al sellar y aplicar; M22/M23 en el worker.
-    M9  dar el juego B (o una partida de B) quita el A en silencio.
-    M10 todo usuario recibe un juego por defecto que NADIE declaró.
-    M11 una retirada explícita de un juego deja de ganar a sus partidas.
-    M12 la retirada expresa del juego por defecto se ignora.
+        juegos; M21 al sellar y aplicar; M23 en el worker; M27 en las
+        etiquetas (y su escritor).
+    M9  con varios juegos, un usuario sin concesión recibe el juego por
+        defecto (USR §4: solo cuenta lo concedido).
+    M11 con UN solo juego, una retirada expresa deja de respetarse.
     M15 conceder una partida devuelve un juego retirado.
     M18 el aviso de divergencia enseña los juegos a cualquiera.
-    M19 sin juego por defecto, la administración no lo ve avisado.
     M20 un gestor no administrador se da juegos o da juegos ajenos.
+  N-4: UNA SOLA REGLA PARA «QUÉ CARPETA ES UN JUEGO»
+    M24 el catálogo vuelve a tratar como juego una carpeta `_`, oculta o
+        enlace (y ofrece su material).
+    M25 la autoridad vuelve a tener su propio bucle sobre la raíz.
+    M26 el health diagnostica como juego lo que no lo es.
+    M22 el worker ingiere aunque el perfil ya declare otro juego; M28 sin
+        `S9K_VAULT_ROOT` en su entorno deja de revalidar; M29 ingiere material
+        de una carpeta que no es de juego; M30 ingiere sin poder decidir.
+  EL PASO DE UNO A VARIOS JUEGOS
+    M10 el acceso que ya se tenía no se escribe: quien existía pierde su juego.
+    M12 sin juego por defecto declarado, se adivina cuál era.
+    M19 sin juego por defecto, la administración no lo ve avisado.
+    M31 el acceso heredado se escribe sin auditoría.
   JUEGO ACTIVO IGNORADO
     M3  el juego que eligió el usuario se ignora y siempre manda el de defecto.
     M16 la partida activa se re-verifica en el juego por defecto.
@@ -62,6 +74,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 TESTIGO = "viewer/tests/test_m1_varios_juegos.py"
 TESTIGO_ALTA = "viewer/tests/test_p3_juegos_y_glosario.py"
 TESTIGO_SELLADO = "viewer/tests/test_m1_sellado_juego_no_disponible.py"
+TESTIGO_N4 = "viewer/tests/test_m1_n4_regla_unica.py"
 #: Del motor: se corre en un pytest APARTE (el visor y el motor tienen cada uno
 #: su paquete `app` y no pueden convivir en el mismo proceso).
 TESTIGO_WORKER = "data-engine/app/tests/test_m1_revalidacion_del_juego.py"
@@ -75,6 +88,8 @@ CATALOGO = "viewer/app/sources_catalog.py"
 ADMIN = "viewer/app/routers/admin.py"
 OPERACIONES = "viewer/app/routers/chassis_operations.py"
 HANDLER = "data-engine/app/jobs/handlers/ingest_v3.py"
+BOVEDA = "viewer/app/boveda_juegos.py"
+HEALTH = "viewer/app/health/checks.py"
 
 
 def _purgar_pycache() -> None:
@@ -197,45 +212,46 @@ MUTACIONES = [
         "se dio de alta un juego con el identificador de otro",
     ),
     (
-        "M9 — DAR B QUITA A: el juego por defecto implícito se apaga en cuanto el "
-        "usuario tiene cualquier concesión, aunque sea de otro juego",
+        "M9 — FUGA: con varios juegos, un usuario sin concesión recibe el juego "
+        "por defecto",
         JUEGOS,
-        "            permitido = ws == defecto\n",
-        "            permitido = ws == defecto and not filas and not con_partida\n",
+        "    return [ws for ws in juegos if concedidos.get(ws) is True]\n",
+        "    return [ws for ws in juegos if concedidos.get(ws) is True\n"
+        "            or (ws == autoridad.valor and ws not in concedidos)]\n",
         [TESTIGO],
-        ["test_dar_el_juego_B_desde_la_ficha_no_quita_el_A",
-         "test_conceder_una_partida_da_su_juego_y_respeta_una_retirada",
+        ["test_un_usuario_creado_con_dos_juegos_solo_ve_lo_que_se_le_concede",
          "test_unidad_reglas_de_acceso_por_juego"],
-        "dar el juego B quitó el juego A en silencio",
+        "un usuario creado con dos juegos recibe un juego que nadie le dio",
     ),
     (
-        "M10 — FUGA: todo usuario recibe un juego por defecto que NADIE declaró",
+        "M10 — PASO A VARIOS JUEGOS: el acceso que ya se tenía no se escribe y "
+        "quien existía pierde su juego",
         JUEGOS,
-        "    defecto = autoridad.valor if autoridad.por_defecto_declarado else \"\"\n",
-        "    defecto = autoridad.valor\n",
+        "        asegurar_acceso_heredado(conn, autoridad)\n",
+        "        pass\n",
         [TESTIGO],
-        ["test_unidad_reglas_de_acceso_por_juego"],
-        "un defecto que NADIE declaró",
+        ["test_quien_ya_existia_conserva_su_juego_por_escrito_y_no_recibe_el_nuevo",
+         "test_unidad_acceso_heredado_escrito_una_vez_y_auditado"],
+        "un usuario que ya existía perdió su juego",
     ),
     (
-        "M11 — FUGA: retirar un juego deja de ganar a las partidas concedidas "
-        "en él",
+        "M11 — UN SOLO JUEGO: una retirada expresa deja de respetarse",
         JUEGOS,
-        "            permitido = filas[ws]\n",
-        "            permitido = filas[ws] or ws in con_partida\n",
+        "        return [] if concedidos.get(unico) is False else [unico]\n",
+        "        return [unico]\n",
         [TESTIGO],
-        ["test_unidad_reglas_de_acceso_por_juego"],
-        "la retirada del juego gana a sus partidas",
+        ["test_unidad_un_solo_juego_no_escribe_nada"],
+        "una retirada expresa no se respeta con un solo juego",
     ),
     (
-        "M12 — FUGA: la retirada EXPRESA del juego por defecto se ignora",
+        "M12 — PASO A VARIOS JUEGOS: sin juego por defecto declarado se adivina "
+        "cuál era el de la instalación",
         JUEGOS,
-        "        if ws in filas:\n",
-        "        if ws in filas and ws != defecto:\n",
+        "    if len(juegos) < 2 or not autoridad.por_defecto_declarado:\n",
+        "    if len(juegos) < 2:\n",
         [TESTIGO],
-        ["test_unidad_reglas_de_acceso_por_juego",
-         "test_dar_el_juego_B_desde_la_ficha_no_quita_el_A"],
-        "la retirada expresa del juego por defecto no se rellena",
+        ["test_unidad_sin_juego_por_defecto_no_se_hereda_nada_hasta_declararlo"],
+        "se adivinó cuál era el juego de la instalación",
     ),
     (
         "M13 — N-4 EN EL CATÁLOGO: el catálogo de fuentes vuelve a ofrecer el "
@@ -302,8 +318,8 @@ MUTACIONES = [
     (
         "M19 — SILENCIO: con varios juegos y ninguno por defecto, la "
         "administración no lo ve avisado",
-        AUTORIDAD,
-        "    if len(resuelta.juegos) <= 1 or resuelta.por_defecto_declarado:\n",
+        JUEGOS,
+        "    if len(autoridad.juegos) <= 1 or autoridad.por_defecto_declarado:\n",
         "    if True:\n",
         [TESTIGO],
         ["test_sin_juego_por_defecto_la_administracion_lo_ve_avisado"],
@@ -341,11 +357,96 @@ MUTACIONES = [
     (
         "M23 — WORKER: ingiere un juego que dos carpetas declaran a la vez (N-4)",
         HANDLER,
-        "        if workspace in boveda.repetidos(Path(raiz)):\n",
-        "        if False:\n",
+        "    if workspace in boveda.repetidos(carpeta.parent):\n",
+        "    if False:\n",
         [TESTIGO_WORKER],
-        ["test_un_juego_repetido_en_la_boveda_no_se_ingiere"],
+        ["test_sin_variable_un_juego_repetido_no_se_ingiere"],
         "el worker ingirio un juego que dos carpetas declaran a la vez",
+    ),
+    (
+        "M24 — N-4 EN EL CATÁLOGO: una carpeta `_`, oculta o enlace vuelve a "
+        "contar como juego y su material se ofrece",
+        CATALOGO,
+        "    carpetas = [c.name for c in boveda_juegos.carpetas_de_juego(raiz)]\n",
+        "    carpetas = [c.name for c in sorted(raiz.iterdir()) if c.is_dir()]\n",
+        [TESTIGO_N4],
+        ["test_catalogo_ofrece_solo_material_de_carpetas_de_juego[guion]",
+         "test_catalogo_ofrece_solo_material_de_carpetas_de_juego[oculta]"],
+        "el catálogo ofrece material de una carpeta",
+    ),
+    (
+        "M25 — N-4 EN LA AUTORIDAD: vuelve a tener su propio bucle sobre la raíz",
+        AUTORIDAD,
+        "            for carpeta, ws in sources_catalog.boveda_juegos.declaraciones(raiz_bovedas)\n",
+        "            for carpeta, ws in [\n"
+        "                (c.name, sources_catalog._workspace_declarado(\n"
+        "                    c / sources_catalog.NOMBRE_PERFIL))\n"
+        "                for c in sorted(raiz_bovedas.iterdir())\n"
+        "                if (c / sources_catalog.NOMBRE_PERFIL).is_file()]\n",
+        [TESTIGO_N4],
+        ["test_autoridad_lee_los_perfiles_con_la_regla_unica[guion]",
+         "test_autoridad_lee_los_perfiles_con_la_regla_unica[oculta]"],
+        "la autoridad lee el perfil de una carpeta que no es de juego",
+    ),
+    (
+        "M26 — N-4 EN EL HEALTH: diagnostica como juego una carpeta que no lo es",
+        HEALTH,
+        "            juegos = [c.name for c in sources_catalog.boveda_juegos.carpetas_de_juego(raiz)]\n",
+        "            juegos = [n for n in (montaje.entradas or []) if (raiz / n).is_dir()]\n",
+        [TESTIGO_N4],
+        ["test_health[guion]", "test_health[enlace]"],
+        "el health diagnostica como juego una carpeta que no lo es",
+    ),
+    (
+        "M27 — N-4 EN LAS ETIQUETAS: con el juego repetido se elige una carpeta "
+        "(y su escritor escribiría en ella)",
+        BOVEDA,
+        "    return raiz / carpetas[0] if len(carpetas) == 1 else None\n",
+        "    return raiz / carpetas[0] if carpetas else None\n",
+        [TESTIGO_N4],
+        ["test_etiquetas_y_escritor_de_etiquetas[repetido]",
+         "test_la_regla_unica[repetido]"],
+        "con el juego repetido se elige una carpeta para escribir su nombre",
+    ),
+    (
+        "M28 — WORKER: sin `S9K_VAULT_ROOT` en su entorno deja de revalidar la "
+        "bóveda",
+        HANDLER,
+        "    carpeta = perfil.parent\n    if fuente.parent == carpeta:\n",
+        "    carpeta = perfil.parent\n    if not os.environ.get(\"S9K_VAULT_ROOT\"):\n",
+        [TESTIGO_WORKER],
+        ["test_sin_variable_un_juego_repetido_no_se_ingiere",
+         "test_sin_variable_un_enlace_simbolico_no_se_ingiere"],
+        "el worker ingirio a traves de un enlace simbolico",
+    ),
+    (
+        "M29 — WORKER: ingiere material de una carpeta que no es de juego",
+        HANDLER,
+        "    if not boveda.es_carpeta_de_juego(carpeta):\n",
+        "    if False:\n",
+        [TESTIGO_WORKER],
+        ["test_sin_variable_lo_de_una_carpeta_que_no_es_de_juego_no_se_ingiere[_copia]",
+         "test_sin_variable_lo_de_una_carpeta_que_no_es_de_juego_no_se_ingiere[.copia]"],
+        "que no es una carpeta de juego",
+    ),
+    (
+        "M30 — WORKER: sin poder decidir el juego, ingiere igual",
+        HANDLER,
+        "        raise IngestV3Error(\"JUEGO_NO_DISPONIBLE\") from None\n",
+        "        return\n",
+        [TESTIGO_WORKER],
+        ["test_si_no_se_puede_decidir_falla_cerrado"],
+        "sin poder decidir el juego, el worker ingirio igual",
+    ),
+    (
+        "M31 — PASO A VARIOS JUEGOS: el acceso heredado se escribe sin auditoría",
+        JUEGOS,
+        "            conn, autoridad.valor, audit.WORKSPACE_ACCESS_GRANTED)\n",
+        "            conn, autoridad.valor, \"SIN_AUDITAR\")\n",
+        [TESTIGO],
+        ["test_unidad_acceso_heredado_escrito_una_vez_y_auditado",
+         "test_quien_ya_existia_conserva_su_juego_por_escrito_y_no_recibe_el_nuevo"],
+        "el acceso heredado no queda auditado",
     ),
 ]
 

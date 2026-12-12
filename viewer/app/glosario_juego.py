@@ -373,21 +373,22 @@ def _estado_de_carpeta(raiz: Path, carpeta: str) -> Juego:
 
 
 def listar_juegos() -> list[Juego]:
-    """Las carpetas de primer nivel de la bóveda, con su estado.
+    """Las carpetas de juego de la bóveda, con su estado.
 
-    Se excluyen las que empiezan por ``_`` (la plantilla, `_plantilla/`, que no
-    se ingiere) o por ``.`` (ocultas), y los enlaces simbólicos: nunca se
-    escribe a través de uno (`vault_writer._asegurar_ruta_segura`).
+    QUÉ carpeta es un juego lo decide `boveda_juegos.carpetas_de_juego` (regla
+    N-4, `docs/v3/66`): ni las que empiezan por ``_`` (la plantilla,
+    `_plantilla/`, que no se ingiere) o por ``.`` (ocultas), ni los enlaces
+    simbólicos: nunca se escribe a través de uno
+    (`vault_writer._asegurar_ruta_segura`).
     """
-    raiz, montaje = _raiz_verificada()
-    juegos: list[Juego] = []
-    for nombre in montaje.entradas or []:
-        if nombre.startswith(("_", ".")):
-            continue
-        ruta = raiz / nombre
-        if ruta.is_symlink() or not ruta.is_dir():
-            continue
-        juegos.append(_estado_de_carpeta(raiz, nombre))
+    raiz, _montaje = _raiz_verificada()
+    try:
+        carpetas = boveda_juegos.carpetas_de_juego(raiz, estricto=True)
+    except OSError as exc:
+        raise BovedaNoDisponible(
+            "La bóveda de juegos no se puede leer ahora mismo."
+        ) from exc
+    juegos = [_estado_de_carpeta(raiz, c.name) for c in carpetas]
     return sorted(_marcar_repetidos(juegos, raiz), key=lambda j: j.carpeta)
 
 
@@ -511,7 +512,7 @@ def _declaraciones_de_otras(raiz: Path, excepto: str) -> tuple[dict, list]:
         nombre for nombre, _ws in boveda_juegos.declaraciones(raiz)}
     ilegibles = [
         nombre for nombre in carpetas_con_perfil(raiz, excepto)
-        if boveda_juegos.es_carpeta_de_juego(raiz / nombre) and nombre not in declaran
+        if nombre not in declaran
     ]
     return salida, ilegibles
 
@@ -835,27 +836,24 @@ def _cerrojo_de_alta(raiz: Path) -> Iterator[None]:
 
 
 def carpetas_con_perfil(raiz: Path, excepto: str) -> list[str]:
-    """Toda carpeta de la raíz (sea cual sea su nombre) con un
+    """Las carpetas DE JUEGO (`boveda_juegos.carpetas_de_juego`) con un
     ``perfil-operador.json`` presente —válido, roto, enlace o a medio
-    sincronizar—, salvo ``excepto``. Es el conjunto que ve la autoridad de
-    workspace (`autoridad_workspace._candidatos_de_perfil`), y algo más.
+    sincronizar—, salvo ``excepto``.
 
     M-5: ya no cierra el alta (eso era `UnSoloJuego`); sirve para saber qué
-    identificadores están ya declarados (`identificadores_declarados`)."""
-    salida = []
+    carpetas tienen un perfil que no se sabe leer (`_declaraciones_de_otras`).
+    Una carpeta que no es de juego (`_copia/`, oculta, enlace) no cuenta: lo
+    que declare no es un juego para nadie (regla N-4)."""
     try:
-        entradas = sorted(os.listdir(raiz))
+        carpetas = boveda_juegos.carpetas_de_juego(raiz, estricto=True)
     except OSError as exc:
         raise BovedaNoDisponible(
             "La bóveda de juegos no se puede leer ahora mismo. No se ha creado nada."
         ) from exc
-    for nombre in entradas:
-        if nombre == excepto:
-            continue
-        carpeta = raiz / nombre
-        if carpeta.is_dir() and os.path.lexists(carpeta / sources_catalog.NOMBRE_PERFIL):
-            salida.append(nombre)
-    return salida
+    return [
+        c.name for c in carpetas
+        if c.name != excepto and os.path.lexists(c / sources_catalog.NOMBRE_PERFIL)
+    ]
 
 
 def carpetas_con_perfil_en_la_boveda() -> list[str]:

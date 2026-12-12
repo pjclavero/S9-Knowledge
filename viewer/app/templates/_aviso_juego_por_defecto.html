@@ -1,19 +1,22 @@
 {#
-  M-1 · AVISO DE ADMINISTRACION: hay varios juegos y NINGUNO es el de por
-  defecto (`autoridad_workspace.aviso_juego_por_defecto`). Pasa al dar de alta
-  el segundo juego si `S9K_DEFAULT_WORKSPACE` no nombra ninguno: los usuarios
-  sin juegos concedidos dejan de ver nada, y eso no puede pasar en silencio.
-  Solo se incluye en pantallas de administracion.
+  M-2 · AVISO DE ADMINISTRACION: hay varios juegos, ninguno es el juego por
+  defecto y el acceso que ya tenian los usuarios todavia no se ha escrito
+  (`authz.juegos.aviso_acceso_heredado`). Con varios juegos solo cuenta lo
+  concedido: hasta que se declare el juego de la instalacion, los usuarios que
+  ya existian no ven nada. Eso no puede pasar en silencio. Solo se incluye en
+  pantallas de administracion.
 #}
 {% if aviso_juego_por_defecto is defined and aviso_juego_por_defecto %}
 <div class="alert alert-error" role="alert" data-testid="aviso-juego-por-defecto">
-  <strong>Ningún juego es el juego por defecto.</strong>
+  <strong>Los usuarios que ya existían no tienen ningún juego.</strong>
   <p style="margin:.4rem 0 0;">Esta instalación tiene
   {{ aviso_juego_por_defecto.juegos | length }} juegos y la configuración del
-  servicio (<code>S9K_DEFAULT_WORKSPACE</code>) no nombra ninguno de ellos.
-  Mientras sea así, los usuarios que no tienen ningún juego concedido no ven
-  nada. Para arreglarlo, pon en ese ajuste el identificador del juego con el
-  que trabajaba esta instalación y reinicia el servicio, o concede a cada
-  usuario sus juegos desde su ficha.</p>
+  servicio (<code>S9K_DEFAULT_WORKSPACE</code>) no nombra ninguno de ellos, así
+  que no se sabe con qué juego trabajaban los usuarios que ya existían y no se
+  les ha dado. Con varios juegos cada usuario ve solo los juegos que tiene
+  concedidos. Para arreglarlo, pon en ese ajuste el identificador del juego con
+  el que trabajaba esta instalación y reinicia el servicio: en la siguiente
+  visita se les concede a todos, una sola vez y quedando registrado. También
+  puedes conceder a cada usuario sus juegos desde su ficha.</p>
 </div>
 {% endif %}

@@ -8,10 +8,13 @@ el catálogo de fuentes contaba cualquier perfil salvo las carpetas `_`, y la
 pantalla de juegos solo contaba los perfiles válidos y no seguía enlaces. Tres
 criterios son tres respuestas distintas a «¿este juego está repetido?».
 
-Aquí vive la ÚNICA respuesta, y la usan la autoridad
-(`authz.autoridad_workspace`), el catálogo de fuentes (`sources_catalog`), la
-pantalla de juegos (`glosario_juego`) y el worker de ingesta, que la carga POR
-RUTA antes de ingerir (`jobs/handlers/ingest_v3.py`).
+Aquí vive la ÚNICA respuesta. Ningún consumidor tiene su propio bucle sobre
+la raíz de bóvedas; la tabla de consumidores está en `docs/v3/66` (regla N-4):
+la autoridad (`authz.autoridad_workspace`), el catálogo de fuentes
+(`sources_catalog`), la pantalla de juegos y el alta (`glosario_juego`), las
+etiquetas y el escritor de etiquetas (`presentacion_etiquetas`), el health
+(`health/checks.py`) y el worker de ingesta, que la carga POR RUTA antes de
+ingerir (`jobs/handlers/ingest_v3.py`).
 
 LA REGLA
 --------
@@ -48,24 +51,51 @@ def es_carpeta_de_juego(ruta: Path) -> bool:
     return ruta.is_dir()
 
 
-def carpetas_de_juego(raiz: Path) -> list:
-    """Las carpetas de juego de `raiz`, ordenadas. Una raíz ilegible no tiene ninguna."""
+def _entradas(raiz: Path, estricto: bool) -> list:
     try:
-        entradas = sorted(raiz.iterdir())
+        return sorted(raiz.iterdir())
     except OSError:
+        if estricto:
+            raise
         return []
-    return [p for p in entradas if es_carpeta_de_juego(p)]
 
 
-def workspace_declarado(perfil: Path) -> str:
+def carpetas_de_juego(raiz: Path, *, estricto: bool = False) -> list:
+    """Las carpetas de juego de `raiz`, ordenadas.
+
+    Una raíz ilegible no tiene ninguna; con `estricto=True` levanta `OSError`
+    para quien necesita distinguir «no se puede mirar» de «no hay juegos».
+    """
+    return [p for p in _entradas(raiz, estricto) if es_carpeta_de_juego(p)]
+
+
+def carpetas_que_no_son_de_juego(raiz: Path) -> list:
+    """Nombres de las carpetas (o enlaces) de primer nivel que NO son de juego.
+
+    Para quien tiene que DECIR que una carpeta no cuenta (el catálogo de
+    fuentes la rechaza con su motivo) en vez de saltarla en silencio.
+    """
+    return [
+        p.name for p in _entradas(raiz, False)
+        if not es_carpeta_de_juego(p) and (p.is_symlink() or p.is_dir())
+    ]
+
+
+def _leer_json(perfil: Path):
+    return json.loads(perfil.read_text(encoding="utf-8"))
+
+
+def workspace_declarado(perfil: Path, leer_json=None) -> str:
     """El `workspace` que declara `perfil`. Levanta `ValueError`/`OSError` si no declara.
 
     Un enlace simbólico no declara nada (`ValueError`), igual que un fichero
-    que no es JSON o que no trae `workspace`.
+    que no es JSON o que no trae `workspace`. `leer_json` permite a quien ya
+    memoiza lecturas por petición (las etiquetas de presentación) usar la suya;
+    la REGLA es la misma.
     """
     if perfil.is_symlink():
         raise ValueError("el perfil es un enlace simbolico")
-    datos = json.loads(perfil.read_text(encoding="utf-8"))
+    datos = (leer_json or _leer_json)(perfil)
     if not isinstance(datos, dict):
         raise ValueError("el perfil no es un objeto JSON")
     ws = datos.get("workspace")
@@ -74,12 +104,12 @@ def workspace_declarado(perfil: Path) -> str:
     return ws.strip()
 
 
-def declaraciones(raiz: Path) -> list:
+def declaraciones(raiz: Path, leer_json=None) -> list:
     """`[(carpeta, workspace)]` de cada carpeta de juego cuyo perfil declara uno."""
     salida = []
     for carpeta in carpetas_de_juego(raiz):
         try:
-            ws = workspace_declarado(carpeta / NOMBRE_PERFIL)
+            ws = workspace_declarado(carpeta / NOMBRE_PERFIL, leer_json)
         except (OSError, ValueError):
             continue
         salida.append((carpeta.name, ws))
@@ -92,3 +122,16 @@ def repetidos(raiz: Path) -> dict:
     for carpeta, ws in declaraciones(raiz):
         por_juego.setdefault(ws, []).append(carpeta)
     return {ws: tuple(sorted(c)) for ws, c in por_juego.items() if len(c) > 1}
+
+
+def carpeta_del_juego(raiz: Path, workspace: str, leer_json=None):
+    """La ÚNICA carpeta de juego que declara `workspace`, o `None`.
+
+    `None` si ninguna lo declara y también si lo declaran dos o más (N-4):
+    elegir una sería inventar cuál es la buena.
+    """
+    if not isinstance(workspace, str) or not workspace.strip():
+        return None
+    ws = workspace.strip()
+    carpetas = [c for c, declarado in declaraciones(raiz, leer_json) if declarado == ws]
+    return raiz / carpetas[0] if len(carpetas) == 1 else None

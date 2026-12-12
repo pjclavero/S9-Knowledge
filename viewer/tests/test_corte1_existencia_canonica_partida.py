@@ -291,7 +291,7 @@ def test_conceder_en_un_segundo_juego_del_despliegue_funciona(entorno):
     """M-1: con DOS juegos en la bóveda los dos son del despliegue, y conceder
     una partida del segundo funciona (antes de M-1, con dos perfiles, todo el
     producto fallaba cerrado). Conceder la partida da también acceso a su
-    juego, por escrito."""
+    juego, por escrito, y el juego que ya tenía se conserva por escrito."""
     db_path, auth_db, app = entorno
     _, jugadora, tok = _usuarios(auth_db, db_path)
     c = _cliente(app, tok)
@@ -316,7 +316,10 @@ def test_conceder_en_un_segundo_juego_del_despliegue_funciona(entorno):
             assert existencia.partida_existe(conn, WS, PARTIDA2) is False
             juegos = {f.workspace: f.enabled
                       for f in auth_db.list_workspace_access(conn, user_id=jugadora.id)}
-        assert juegos == {WS2: True}
+        # WS2, por la partida concedida; WS, porque la jugadora ya trabajaba
+        # con el juego de la instalación cuando pasó a haber dos: su acceso
+        # se deja ESCRITO (acceso heredado, M-2) en vez de perderse.
+        assert juegos == {WS: True, WS2: True}
     finally:
         if viejo_raiz is None:
             os.environ.pop("S9K_VAULT_ROOT", None)

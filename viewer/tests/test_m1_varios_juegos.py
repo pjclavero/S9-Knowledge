@@ -148,28 +148,32 @@ def test_unidad_la_autoridad_ve_los_dos_juegos(tmp_path):
 
 
 def test_unidad_reglas_de_acceso_por_juego(tmp_path, base_auth):
-    """La regla completa de `authz.juegos.juegos_accesibles`, caso a caso."""
+    """La regla de `authz.juegos.juegos_accesibles` (USR §4): con varios juegos,
+    los del despliegue ∩ los concedidos. Caso a caso, sin acceso heredado (el
+    sello ya está puesto: ver los tests del acceso heredado más abajo)."""
     from app.authz import juegos
 
     auth_db, db_path = base_auth
     autoridad = _autoridad(tmp_path)
     with auth_db.get_conn(db_path) as conn:
+        conn.execute("INSERT INTO install_state (key, value, set_at) VALUES (?, ?, 'x')",
+                     (auth_db.CLAVE_ACCESO_HEREDADO, WS_A))
+        conn.commit()
         admin = _usuario(auth_db, conn, "jefa", "admin")
         nuevo = _usuario(auth_db, conn, "nuevo")
         solo_a = _usuario(auth_db, conn, "solo_a")
         solo_b = _usuario(auth_db, conn, "solo_b")
         por_partida = _usuario(auth_db, conn, "por_partida")
         retirado = _usuario(auth_db, conn, "retirado")
-        con_b = _usuario(auth_db, conn, "con_b")
+        ambos = _usuario(auth_db, conn, "ambos")
         fantasma = _usuario(auth_db, conn, "fantasma")
 
         auth_db.set_workspace_access(conn, solo_a.id, WS_A, enabled=True)
         auth_db.set_workspace_access(conn, solo_b.id, WS_B, enabled=True)
-        auth_db.set_workspace_access(conn, solo_b.id, WS_A, enabled=False)
         auth_db.grant_partida_access(conn, por_partida.id, WS_B, PARTIDA_B)
-        auth_db.grant_partida_access(conn, retirado.id, WS_B, PARTIDA_B)
         auth_db.set_workspace_access(conn, retirado.id, WS_B, enabled=False)
-        auth_db.set_workspace_access(conn, con_b.id, WS_B, enabled=True)
+        for ws in (WS_A, WS_B):
+            auth_db.set_workspace_access(conn, ambos.id, ws, enabled=True)
         auth_db.set_workspace_access(conn, fantasma.id, "m1-juego-que-ya-no-existe",
                                      enabled=True)
 
@@ -177,26 +181,18 @@ def test_unidad_reglas_de_acceso_por_juego(tmp_path, base_auth):
             return juegos.juegos_accesibles(conn, u, autoridad)
 
         assert acc(admin) == [WS_A, WS_B], "el administrador ve todos los juegos"
-        assert acc(nuevo) == [WS_A], (
-            "sin ninguna concesión de juego conserva el juego por DEFECTO declarado")
+        assert acc(nuevo) == [], (
+            "con varios juegos, un usuario sin ninguna concesión no recibe el juego "
+            "por defecto: solo cuenta lo concedido")
         assert acc(solo_a) == [WS_A]
-        assert acc(solo_b) == [WS_B], (
-            "la retirada expresa del juego por defecto no se rellena con el defecto")
-        assert acc(con_b) == [WS_A, WS_B], (
-            "dar el juego B no puede quitar el A: el juego por defecto se conserva")
-        assert acc(por_partida) == [WS_A, WS_B], (
-            "una partida de B da su juego y no quita el juego por defecto")
-        assert acc(retirado) == [WS_A], "la retirada del juego gana a sus partidas"
-        assert acc(fantasma) == [WS_A], (
+        assert acc(solo_b) == [WS_B], "un usuario dado de alta solo para B ve A"
+        assert acc(ambos) == [WS_A, WS_B]
+        assert acc(por_partida) == [], (
+            "una partida sin la concesión de su juego no da el juego por sí sola")
+        assert acc(retirado) == []
+        assert acc(fantasma) == [], (
             "una concesión de un juego que ya no existe no da ni quita nada")
         assert juegos.juegos_accesibles(conn, None, autoridad) == []
-
-    sin_defecto = _autoridad(tmp_path / "otra", entorno_ws="ninguno")
-    with auth_db.get_conn(db_path) as conn:
-        assert juegos.juegos_accesibles(conn, nuevo, sin_defecto) == [], (
-            "con varios juegos y un defecto que NADIE declaró no se concede nada "
-            "implícito")
-        assert juegos.juegos_accesibles(conn, por_partida, sin_defecto) == [WS_B]
 
 
 def test_unidad_el_juego_activo(tmp_path):
@@ -227,6 +223,88 @@ def test_unidad_un_solo_juego_se_comporta_como_antes(tmp_path, base_auth):
         accesibles, activo = juegos.calcular(conn, u, SimpleNamespace(active_workspace=None),
                                              autoridad)
     assert accesibles == [WS_A] and activo == WS_A
+
+
+def test_unidad_acceso_heredado_escrito_una_vez_y_auditado(tmp_path, base_auth):
+    """El paso de uno a varios juegos: quien ya existía conserva el juego de la
+    instalación POR ESCRITO, una sola vez, auditado; quien llega después no
+    recibe nada que no se le conceda; una retirada expresa se respeta."""
+    from app.auth import audit
+    from app.authz import juegos
+
+    auth_db, db_path = base_auth
+    autoridad = _autoridad(tmp_path)
+    with auth_db.get_conn(db_path) as conn:
+        jefa = _usuario(auth_db, conn, "jefa", "admin")
+        viejo = _usuario(auth_db, conn, "viejo")
+        con_b = _usuario(auth_db, conn, "con_b")
+        sin_a = _usuario(auth_db, conn, "sin_a")
+        auth_db.set_workspace_access(conn, con_b.id, WS_B, enabled=True)
+        auth_db.set_workspace_access(conn, sin_a.id, WS_A, enabled=False)
+
+        assert juegos.juegos_accesibles(conn, viejo, autoridad) == [WS_A], (
+            "un usuario que ya trabajaba con el juego de la instalación lo pierde "
+            "al pasar a dos juegos")
+        assert juegos.juegos_accesibles(conn, con_b, autoridad) == [WS_A, WS_B]
+        assert juegos.juegos_accesibles(conn, sin_a, autoridad) == [], (
+            "el acceso heredado se saltó una retirada expresa")
+        filas = {(f.user_id, f.workspace): f for f in auth_db.list_workspace_access(conn)}
+        assert filas[(viejo.id, WS_A)].enabled
+        assert filas[(viejo.id, WS_A)].granted_by == auth_db.ACTOR_ACCESO_HEREDADO
+        assert not filas[(sin_a.id, WS_A)].enabled
+        assert (jefa.id, WS_A) in filas, "el administrador no conserva el juego si deja de serlo"
+        assert auth_db.acceso_heredado_sembrado(conn) == WS_A
+        eventos = auth_db.list_audit_events(conn, event_type=audit.WORKSPACE_ACCESS_GRANTED)
+        assert sorted(json.loads(e.metadata_json)["target_user"] for e in eventos) == [
+            "con_b", "jefa", "viejo"], "el acceso heredado no queda auditado"
+
+        # IDEMPOTENTE: ni filas ni auditoría nuevas.
+        assert auth_db.sembrar_acceso_heredado(conn, WS_A, audit.WORKSPACE_ACCESS_GRANTED) == []
+        assert juegos.asegurar_acceso_heredado(conn, autoridad) == []
+        assert len(auth_db.list_audit_events(
+            conn, event_type=audit.WORKSPACE_ACCESS_GRANTED)) == 3
+
+        # Quien llega DESPUÉS no recibe nada que no se le conceda.
+        llega_tarde = _usuario(auth_db, conn, "llega_tarde")
+        assert juegos.juegos_accesibles(conn, llega_tarde, autoridad) == [], (
+            "un usuario creado con varios juegos recibe un juego que nadie le dio")
+        auth_db.set_workspace_access(conn, llega_tarde.id, WS_B, enabled=True)
+        assert juegos.juegos_accesibles(conn, llega_tarde, autoridad) == [WS_B]
+
+
+def test_unidad_sin_juego_por_defecto_no_se_hereda_nada_hasta_declararlo(tmp_path, base_auth):
+    from app.authz import juegos
+
+    auth_db, db_path = base_auth
+    sin_defecto = _autoridad(tmp_path / "uno", entorno_ws="ninguno")
+    con_defecto = _autoridad(tmp_path / "dos", entorno_ws=WS_A)
+    with auth_db.get_conn(db_path) as conn:
+        viejo = _usuario(auth_db, conn, "viejo")
+        assert juegos.juegos_accesibles(conn, viejo, sin_defecto) == []
+        assert auth_db.acceso_heredado_sembrado(conn) is None, (
+            "se adivinó cuál era el juego de la instalación")
+        assert juegos.aviso_acceso_heredado(conn, sin_defecto) is not None
+        assert juegos.juegos_accesibles(conn, viejo, con_defecto) == [WS_A]
+        assert juegos.aviso_acceso_heredado(conn, sin_defecto) is None, (
+            "con el acceso heredado ya escrito el aviso sigue saliendo")
+
+
+def test_unidad_un_solo_juego_no_escribe_nada(tmp_path, base_auth):
+    from app.authz import autoridad_workspace, juegos
+
+    auth_db, db_path = base_auth
+    raiz = tmp_path / "solo"
+    _perfil(raiz, "l5r", WS_A)
+    autoridad = autoridad_workspace.resolver(
+        {"S9K_VAULT_ROOT": str(raiz), "S9K_DEFAULT_WORKSPACE": WS_A})
+    with auth_db.get_conn(db_path) as conn:
+        u = _usuario(auth_db, conn, "cualquiera")
+        assert juegos.juegos_accesibles(conn, u, autoridad) == [WS_A]
+        assert auth_db.list_workspace_access(conn) == []
+        assert auth_db.acceso_heredado_sembrado(conn) is None
+        auth_db.set_workspace_access(conn, u.id, WS_A, enabled=False)
+        assert juegos.juegos_accesibles(conn, u, autoridad) == [], (
+            "una retirada expresa no se respeta con un solo juego")
 
 
 # --- M-6: permiso de aplicar POR JUEGO --------------------------------------
@@ -427,8 +505,9 @@ def entorno(tmp_path, monkeypatch):
         auth_db.set_workspace_access(conn, usuarios["rev_a"].id, WS_A, enabled=True)
         auth_db.set_workspace_access(conn, usuarios["lectora_a"].id, WS_A, enabled=True)
         auth_db.set_workspace_access(conn, usuarios["rev_b"].id, WS_B, enabled=True)
-        # A es el juego por defecto: todo usuario lo tiene salvo retirada
-        # expresa. «Solo B» se consigue retirándole A.
+        # Estos usuarios ya existían cuando la instalación pasó a tener dos
+        # juegos: en la primera petición su acceso al juego de la instalación
+        # (A) se deja ESCRITO. A rev_b se le había retirado A expresamente.
         auth_db.set_workspace_access(conn, usuarios["rev_b"].id, WS_A, enabled=False)
         for ws in (WS_A, WS_B):
             auth_db.set_workspace_access(conn, usuarios["ambos"].id, ws, enabled=True)
@@ -703,7 +782,8 @@ def test_el_admin_da_y_retira_un_juego_desde_la_ficha(entorno):
         "workspace": "m1-inventado", "accion": "conceder", "csrf_token": _csrf_de(pagina)})
     assert inventado.status_code == 400
     with auth_db.get_conn(e["db"]) as conn:
-        concedidos = auth_db.list_audit_events(conn, event_type=audit.WORKSPACE_ACCESS_GRANTED)
+        concedidos = [ev for ev in auth_db.list_audit_events(
+            conn, event_type=audit.WORKSPACE_ACCESS_GRANTED) if ev.username_snapshot == "jefa"]
         retirados = auth_db.list_audit_events(conn, event_type=audit.WORKSPACE_ACCESS_REVOKED)
     assert len(concedidos) == 1 and len(retirados) == 1
 
@@ -734,8 +814,10 @@ def test_conceder_una_partida_da_su_juego_y_respeta_una_retirada(entorno):
     with auth_db.get_conn(e["db"]) as conn:
         filas = {f.workspace: f.enabled
                  for f in auth_db.list_workspace_access(conn, user_id=nuevo.id)}
-    assert filas == {WS_B: True}, "conceder la partida no dejó escrito su juego"
-    # Y NO le quita el juego A (el de por defecto) que tenía de forma implícita.
+    assert filas == {WS_A: True, WS_B: True}, (
+        "conceder la partida no dejó escrito su juego (B), o el usuario perdió el "
+        "juego que ya tenía (A, acceso heredado)")
+    # Y NO le quita el juego A que ya tenía.
     c = _cliente(e, "nuevo")
     ids = _ids_api(c, "/api/entities")
     assert "m1-nodo-a" in ids, (
@@ -779,19 +861,64 @@ def test_la_partida_activa_se_elige_dentro_del_juego_activo(entorno):
     assert _sesion(e, "ambos").active_partida == PARTIDA_B
 
 
-def test_un_usuario_sin_concesiones_de_juego_conserva_el_juego_por_defecto(entorno):
-    """La regla que mantiene igual un despliegue que pasa de uno a dos juegos:
-    quien ya trabajaba (sin concesiones de juego) sigue en el juego por
-    defecto, y NO recibe el nuevo."""
+def test_quien_ya_existia_conserva_su_juego_por_escrito_y_no_recibe_el_nuevo(entorno):
+    """El paso de uno a dos juegos no quita nada a nadie: quien ya trabajaba
+    (sin concesiones de juego) conserva el juego de la instalación, ahora por
+    ESCRITO y auditado, y NO recibe el nuevo."""
+    from app.auth import audit
+    from app.auth import db as auth_db
+
     e = entorno
     c = _cliente(e, "nuevo")
     ids = _ids_api(c, "/api/entities")
-    assert "m1-nodo-a" in ids
+    assert "m1-nodo-a" in ids, "un usuario que ya existía perdió su juego"
     assert 'data-role="selector-de-juego"' not in c.get("/").text, (
         "un usuario sin concesiones de juego recibe juegos que nadie le dio")
     assert _elegir_juego(c, WS_B).status_code == 403, (
         "un usuario sin concesiones de juego recibe juegos que nadie le dio")
     assert "m1-nodo-b" not in _ids_api(c, "/api/entities")
+    with auth_db.get_conn(e["db"]) as conn:
+        filas = {f.workspace: f for f in auth_db.list_workspace_access(
+            conn, user_id=e["usuarios"]["nuevo"].id)}
+        eventos = [json.loads(ev.metadata_json) for ev in auth_db.list_audit_events(
+            conn, event_type=audit.WORKSPACE_ACCESS_GRANTED)]
+    assert set(filas) == {WS_A} and filas[WS_A].enabled
+    assert any(ev.get("target_user") == "nuevo" and ev.get("workspace") == WS_A
+               for ev in eventos), "el acceso heredado no queda auditado"
+
+
+def test_un_usuario_creado_con_dos_juegos_solo_ve_lo_que_se_le_concede(entorno):
+    """USR §4: juegos del despliegue ∩ concedidos. Un usuario dado de alta
+    (por la pantalla) cuando ya hay dos juegos no recibe ninguno; dado de alta
+    solo para B, no ve el lore de A."""
+    from app.auth import db as auth_db
+
+    e = entorno
+    admin = _cliente(e, "jefa")
+    pagina = admin.get("/admin/users/new")
+    assert pagina.status_code == 200, pagina.status_code
+    r = admin.post("/admin/users/new", data={
+        "username": "recien", "display_name": "Recien llegada", "role": "viewer",
+        "password": PASSWORD, "csrf_token": _csrf_de(pagina.text)})
+    assert r.status_code == 302, (r.status_code, r.text[:300])
+    with auth_db.get_conn(e["db"]) as conn:
+        recien = auth_db.get_user_by_username(conn, "recien")
+        auth_db.update_user(conn, recien.id, must_change_password=False)
+        e["usuarios"]["recien"] = auth_db.get_user_by_id(conn, recien.id)
+    assert _juegos_en_la_ficha(admin, recien.id) == {WS_A: "no", WS_B: "no"}, (
+        "un usuario creado con dos juegos recibe un juego que nadie le dio")
+    c = _cliente(e, "recien")
+    assert c.get("/api/workspaces").status_code == 409
+
+    ficha = admin.get(f"/admin/users/{recien.id}").text
+    r = admin.post(f"/admin/users/{recien.id}/juegos", data={
+        "workspace": WS_B, "accion": "conceder", "csrf_token": _csrf_de(ficha)})
+    assert r.status_code == 302, r.status_code
+    assert _juegos_en_la_ficha(admin, recien.id) == {WS_A: "no", WS_B: "si"}
+    ids = _ids_api(c, "/api/entities")
+    assert "m1-nodo-b" in ids, "control positivo: con B concedido ve B"
+    assert "m1-nodo-a" not in ids, "un usuario dado de alta solo para B ve el lore de A"
+    assert _elegir_juego(c, WS_A).status_code == 403
 
 
 def test_dos_carpetas_con_el_mismo_juego_no_cargan_ninguna(tmp_path):
@@ -881,11 +1008,30 @@ def test_sin_juego_por_defecto_la_administracion_lo_ve_avisado(sin_juego_por_def
         assert r.status_code == 200, (ruta, r.status_code)
         assert 'data-testid="aviso-juego-por-defecto"' in r.text, (
             f"{ruta}: con dos juegos y ninguno por defecto, nadie avisa de que los "
-            "usuarios sin juegos concedidos dejan de ver nada")
+            "usuarios que ya existían se quedan sin juego")
     # Y la consecuencia que se avisa es real: quien no tiene juegos no ve nada.
     assert _cliente(e, "nuevo").get("/api/workspaces").status_code == 409
     # Quien tiene su juego concedido sigue trabajando.
     assert "m1-nodo-a" in _ids_api(_cliente(e, "lectora_a"), "/api/entities")
+
+
+def test_al_declarar_el_juego_por_defecto_se_hereda_y_el_aviso_desaparece(
+        sin_juego_por_defecto, monkeypatch):
+    from app.config import get_settings
+
+    e = sin_juego_por_defecto
+    assert _cliente(e, "nuevo").get("/api/workspaces").status_code == 409
+    monkeypatch.setenv("S9K_DEFAULT_WORKSPACE", WS_A)
+    get_settings.cache_clear()
+    admin = _cliente(e, "jefa")
+    assert 'data-testid="aviso-juego-por-defecto"' not in admin.get("/admin/users").text
+    assert "m1-nodo-a" in _ids_api(_cliente(e, "nuevo"), "/api/entities"), (
+        "declarado el juego de la instalación, quien ya existía sigue sin él")
+    # Una vez escrito, el aviso no vuelve aunque el ajuste cambie.
+    monkeypatch.setenv("S9K_DEFAULT_WORKSPACE", "leyenda")
+    get_settings.cache_clear()
+    assert 'data-testid="aviso-juego-por-defecto"' not in admin.get("/admin/users").text
+    assert "m1-nodo-a" in _ids_api(_cliente(e, "nuevo"), "/api/entities")
 
 
 def test_con_juego_por_defecto_no_hay_aviso(entorno):

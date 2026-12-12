@@ -94,7 +94,7 @@ async def admin_users(
             "users": users,
             "admin": admin,
             "csrf_token": _get_csrf(request, session.id if session else 0),
-            "aviso_juego_por_defecto": autoridad_workspace.aviso_juego_por_defecto(),
+            "aviso_juego_por_defecto": _aviso_acceso_heredado(),
         },
     )
 
@@ -176,6 +176,10 @@ async def admin_users_new_submit(
                 status_code=400,
             )
         pw_hash = hash_password(password)
+        # M-2: con varios juegos, el acceso que ya tenian los usuarios
+        # existentes se escribe ANTES del alta: el usuario nuevo solo tendra
+        # los juegos que se le concedan desde su ficha.
+        juegos.antes_de_crear_usuario(conn)
         new_user = auth_db.create_user(
             conn, username=username, display_name=display_name,
             password_hash=pw_hash, role=role,
@@ -220,9 +224,18 @@ async def admin_user_detail(
             "errors": [],
             "mode": "edit",
             "juegos_del_usuario": juegos_del_usuario,
-            "aviso_juego_por_defecto": autoridad_workspace.aviso_juego_por_defecto(),
+            "aviso_juego_por_defecto": _aviso_acceso_heredado(),
         },
     )
+
+
+def _aviso_acceso_heredado():
+    """M-2: el aviso de administración «varios juegos y acceso heredado sin escribir»."""
+    try:
+        with auth_db.get_conn(_get_db_path()) as conn:
+            return juegos.aviso_acceso_heredado(conn)
+    except Exception:  # noqa: BLE001 - no se pudo mirar: se avisa igual
+        return juegos.aviso_acceso_heredado(None)
 
 
 def _juegos_de_la_ficha(conn, edit_user: User) -> list[dict]:
@@ -246,11 +259,12 @@ def _juegos_de_la_ficha(conn, edit_user: User) -> list[dict]:
             motivo = "Concedido."
         elif fila is not None:
             motivo = "Retirado."
-        elif ws in con_partida:
-            motivo = "Tiene una partida de este juego."
         elif ws in accesibles:
-            motivo = ("Juego por defecto de la instalación: lo tienen todos los "
+            motivo = ("Único juego de la instalación: lo tienen todos los "
                       "usuarios salvo que se les retire.")
+        elif ws in con_partida:
+            motivo = ("Sin acceso, aunque tiene una partida de este juego: "
+                      "concédele el juego para que pueda verla.")
         else:
             motivo = "Sin acceso."
         salida.append({
@@ -262,7 +276,7 @@ def _juegos_de_la_ficha(conn, edit_user: User) -> list[dict]:
     return salida
 
 
-def _exigir_alcance_del_gestor(conn, gestor: User, target: User, workspace: str) -> None:
+def _exigir_alcance_del_gestor(conn, gestor: User, target_id: int, workspace: str) -> None:
     """Un gestor de accesos que NO es administrador solo actúa dentro de su alcance.
 
     Hoy solo el administrador gestiona accesos, pero `can_manage_access` es
@@ -270,10 +284,14 @@ def _exigir_alcance_del_gestor(conn, gestor: User, target: User, workspace: str)
     gestor no puede darse juegos a sí mismo, ni dar o retirar a otros un
     juego al que él no tiene acceso: si pudiera, la capacidad de conceder
     sería una forma de saltarse el aislamiento entre juegos.
+
+    Recibe el IDENTIFICADOR del destinatario, no el usuario: la comprobación
+    se hace también cuando ese usuario ya no existe (retirar la partida de
+    alguien borrado sigue siendo tocar un juego, y no se salta).
     """
     if gestor.is_admin():
         return
-    if target.id == gestor.id:
+    if target_id == gestor.id:
         raise HTTPException(
             status_code=403,
             detail="No puedes darte ni retirarte juegos o partidas a ti mismo.",
@@ -296,10 +314,10 @@ async def admin_user_juegos(
 ):
     """M-2: conceder o retirar un JUEGO a un usuario. Auditado.
 
-    Retirar deja la concesión escrita como retirada (no la borra): es lo que
-    impide que una regla implícita —sus partidas, o el juego por defecto— se
-    lo vuelva a dar. Sus partidas de ese juego siguen concedidas, pero dejan
-    de verse mientras no tenga el juego.
+    Retirar deja la concesión escrita como retirada (no la borra): con un solo
+    juego es lo que impide que lo siga teniendo como todos, y una concesión de
+    partida no se lo devuelve por la puerta de atrás. Sus partidas de ese juego
+    siguen concedidas, pero dejan de verse mientras no tenga el juego.
     """
     if isinstance(admin, RedirectResponse):
         return admin
@@ -324,7 +342,7 @@ async def admin_user_juegos(
                 status_code=400,
                 detail="Un administrador ve todos los juegos: no hay nada que conceder ni retirar.",
             )
-        _exigir_alcance_del_gestor(conn, admin, target, workspace)
+        _exigir_alcance_del_gestor(conn, admin, target.id, workspace)
         conceder = accion == "conceder"
         auth_db.set_workspace_access(
             conn, user_id, workspace, enabled=conceder, granted_by=admin.username,
@@ -680,7 +698,7 @@ async def admin_partidas(
             "workspace_canonico": ws,
             "varios_juegos": varios_juegos,
             "autoridad_workspace": aviso,
-            "aviso_juego_por_defecto": autoridad_workspace.aviso_juego_por_defecto(),
+            "aviso_juego_por_defecto": _aviso_acceso_heredado(),
             "catalogo_disponible": catalogo_disponible,
             "catalogo_detalle": catalogo_detalle,
             "partidas_descubribles": partidas_descubribles,
@@ -819,7 +837,7 @@ async def admin_partidas_grant(
         target = auth_db.get_user_by_id(conn, user_id)
         if target is None:
             raise HTTPException(status_code=404, detail="Usuario no encontrado")
-        _exigir_alcance_del_gestor(conn, admin, target, workspace)
+        _exigir_alcance_del_gestor(conn, admin, target.id, workspace)
         # M-2: conceder una partida exige tener concedido su JUEGO, o lo
         # concede de forma explicita y auditada. Si el administrador RETIRO el
         # juego a este usuario, una concesion de partida no se lo devuelve por
@@ -879,10 +897,10 @@ async def admin_partidas_revoke(
         if entry is None:
             raise HTTPException(status_code=404, detail="Asignación no encontrada")
         target = auth_db.get_user_by_id(conn, entry.user_id)
-        if target is not None:
-            # M-2: un gestor que no es administrador no toca partidas de juegos
-            # fuera de su alcance (ni las suyas propias).
-            _exigir_alcance_del_gestor(conn, admin, target, entry.workspace)
+        # M-2: un gestor que no es administrador no toca partidas de juegos
+        # fuera de su alcance (ni las suyas propias), exista o no todavía el
+        # usuario al que se concedieron.
+        _exigir_alcance_del_gestor(conn, admin, entry.user_id, entry.workspace)
         auth_db.revoke_partida_access(conn, access_id)
         audit.log(conn, audit.PARTIDA_ACCESS_REVOKED, "success",
                   user_id=admin.id, username_snapshot=admin.username,

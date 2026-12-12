@@ -16,31 +16,36 @@ sigue teniendo UN elemento: el juego activo. Asi, todo lo que ya filtraba por
 `allowed_workspaces` —proveedor filtrado, revision, panel, resultado, trabajos,
 etiquetas— aisla por juego sin cambiar ninguna politica de visibilidad.
 
-QUIEN TIENE ACCESO A UN JUEGO (regla completa, en este orden)
--------------------------------------------------------------
-  - Un juego que no es del despliegue no lo tiene nadie, y una concesion (fila
-    o partida) de un juego que ya no existe no da ni quita nada.
-  - `admin` (`admin_full`): todos los juegos del despliegue (docs/v3/65).
-  - Si hay una fila en `workspace_access` para (usuario, juego): lo que diga
-    `enabled`. Una RETIRADA explicita (`enabled=0`) de ESE juego gana a todo
-    lo demas.
-  - Si no hay fila, pero el usuario tiene una partida concedida en ese juego:
-    si. Conceder una partida es conceder su juego (USR §4, 49 §13); desde M-2
-    `/admin/partidas/grant` ademas lo deja escrito como concesion de juego.
-  - EL JUEGO POR DEFECTO, para todo usuario, salvo retirada expresa de ese
-    mismo juego, y solo si alguien lo DECLARO (un solo juego, o el entorno
-    nombra uno de los juegos). Es la regla que hace que un despliegue de un
-    solo juego se comporte EXACTAMENTE como antes de M-1 (alli todo usuario
-    autenticado veia ese juego), y que dar a alguien un SEGUNDO juego, o una
-    partida de otro juego, no le quite el primero en silencio.
+QUIEN TIENE ACCESO A UN JUEGO (USR §4 y `docs/v3/66`, regla 2)
+--------------------------------------------------------------
+Los juegos del despliegue ∩ los juegos CONCEDIDOS (`workspace_access` con
+`enabled=1`). Nada mas:
 
-DECISION DECLARADA (`docs/v3/66`): los usuarios que ya existian cuando se da de
-alta un segundo juego conservan el juego por defecto y NO reciben el nuevo: el
-administrador lo concede desde la ficha del usuario. Para dejar a alguien SOLO
-con un juego que no es el de por defecto, se le retira el de por defecto.
-Si con varios juegos nadie declara el juego por defecto (`S9K_DEFAULT_WORKSPACE`
-no nombra ninguno), NADIE recibe un juego implicito; la administracion lo ve
-avisado en sus pantallas (`autoridad_workspace.aviso_juego_por_defecto`).
+  - Un juego que no es del despliegue no lo tiene nadie, y una concesion de
+    un juego que ya no existe no da ni quita nada.
+  - `admin` (`admin_full`): todos los juegos del despliegue (docs/v3/65).
+  - Con VARIOS juegos, solo lo concedido. Una partida no da su juego por si
+    sola: `/admin/partidas/grant` deja escrita la concesion del juego, y es
+    esa fila la que cuenta. Un usuario dado de alta solo para B no ve A.
+  - Con UN solo juego, todo usuario lo tiene salvo retirada expresa: es la
+    regla que hace que un despliegue de un juego se comporte EXACTAMENTE como
+    antes de M-1 (alli todo usuario autenticado veia ese juego).
+
+EL PASO DE UNO A VARIOS JUEGOS NO QUITA NADA A NADIE
+----------------------------------------------------
+Con un solo juego nadie necesitaba fila; con varios solo cuenta la fila. Para
+que quien ya trabajaba con el juego de la instalacion lo conserve, la primera
+vez que hay varios juegos se ESCRIBE su concesion
+(`asegurar_acceso_heredado` -> `auth_db.sembrar_acceso_heredado`): una fila
+por usuario existente, auditada, en una transaccion, una sola vez (sello en
+`install_state`). A partir de ahi solo cuenta lo concedido, y un usuario
+creado despues no recibe nada que no se le conceda.
+
+Que juego era «el de la instalacion» no se adivina: es el juego por defecto
+DECLARADO (`Autoridad.por_defecto_declarado`, `S9K_DEFAULT_WORKSPACE` nombra
+uno de los juegos). Si no hay ninguno declarado, no se escribe nada y la
+administracion lo ve avisado en sus pantallas (`aviso_acceso_heredado`) hasta
+que lo declare.
 
 EL JUEGO ACTIVO
 ---------------
@@ -54,8 +59,11 @@ peticion, no en el proximo inicio de sesion (mismo criterio que la partida).
 """
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Iterable, Optional
+
+_log = logging.getLogger(__name__)
 
 #: Atributo de `request.state` donde se memoriza el resultado de UNA peticion.
 #: El middleware lo rellena; quien llegue sin middleware lo calcula.
@@ -83,47 +91,112 @@ def juegos_accesibles(conn, user, autoridad=None) -> list:
     juegos = tuple(autoridad.juegos)
     if user is None or not juegos:
         return []
+    if conn is not None:
+        # Antes de contestar nada con varios juegos, el acceso que cada uno ya
+        # tenia queda escrito (una sola vez). Va antes de la rama de admin:
+        # tambien una peticion del administrador lo deja hecho antes de que
+        # cree a nadie.
+        asegurar_acceso_heredado(conn, autoridad)
     if _es_admin(user):
         return list(juegos)
     user_id = getattr(user, "id", None)
 
-    del_despliegue = set(juegos)
-    filas: dict = {}
-    con_partida: set = set()
+    concedidos: dict = {}
     if conn is not None and user_id is not None:
         from app.auth import db as auth_db  # noqa: PLC0415
 
-        # Solo cuentan las concesiones de JUEGOS DEL DESPLIEGUE: una fila o una
-        # partida de un juego que ya no existe no da ni quita nada.
-        filas = {
+        # Solo cuentan las concesiones de JUEGOS DEL DESPLIEGUE.
+        del_despliegue = set(juegos)
+        concedidos = {
             f.workspace: f.enabled
             for f in auth_db.list_workspace_access(conn, user_id=user_id)
             if f.workspace in del_despliegue
         }
-        con_partida = {
-            a.workspace for a in auth_db.list_partida_access(conn, user_id=user_id)
-        } & del_despliegue
     # `conn is None` (no hay base de autenticacion que leer) o un principal sin
     # identificador persistido: no hay concesiones que mirar. Con el middleware
     # en marcha ninguno de los dos casos llega aqui: sin base no hay usuario
     # autenticado.
-    defecto = autoridad.valor if autoridad.por_defecto_declarado else ""
-    resultado = []
-    for ws in juegos:
-        if ws in filas:
-            # Una concesion o una RETIRADA explicita de ESE juego manda.
-            permitido = filas[ws]
-        elif ws in con_partida:
-            permitido = True
-        else:
-            # EL JUEGO POR DEFECTO, IMPLICITO, salvo retirada expresa de ese
-            # mismo juego (la rama de arriba). Dar otro juego, o una partida de
-            # otro juego, NO lo quita: antes de M-1 todo usuario lo tenia, y
-            # conceder B no puede quitar A en silencio.
-            permitido = ws == defecto
-        if permitido:
-            resultado.append(ws)
-    return resultado
+    if len(juegos) == 1:
+        # UN SOLO JUEGO: como antes de M-1, todo usuario lo tiene, salvo que se
+        # le haya RETIRADO expresamente.
+        unico = juegos[0]
+        return [] if concedidos.get(unico) is False else [unico]
+    # VARIOS JUEGOS: los del despliegue ∩ los concedidos. Nada implicito.
+    return [ws for ws in juegos if concedidos.get(ws) is True]
+
+
+def asegurar_acceso_heredado(conn, autoridad) -> list:
+    """Con varios juegos, deja ESCRITO el acceso que ya se tenia. Una vez.
+
+    Ver «EL PASO DE UNO A VARIOS JUEGOS» arriba. No hace nada con un solo
+    juego, sin juego por defecto declarado, o si ya se hizo. Un fallo al
+    escribir no concede nada (se registra y se reintenta en la siguiente
+    peticion): sin la fila, el usuario no tiene el juego, que es lo cerrado.
+    Devuelve los usuarios a los que se escribio la concesion.
+    """
+    juegos = tuple(autoridad.juegos)
+    if len(juegos) < 2 or not autoridad.por_defecto_declarado:
+        return []
+    if autoridad.valor not in juegos:
+        return []
+    from app.auth import audit  # noqa: PLC0415
+    from app.auth import db as auth_db  # noqa: PLC0415
+
+    try:
+        if auth_db.acceso_heredado_sembrado(conn) is not None:
+            return []
+        return auth_db.sembrar_acceso_heredado(
+            conn, autoridad.valor, audit.WORKSPACE_ACCESS_GRANTED)
+    except Exception as exc:  # noqa: BLE001 - fallo de escritura: no se concede
+        _log.error("no se pudo dejar escrito el acceso heredado al juego por "
+                   "defecto: %s", type(exc).__name__)
+        return []
+
+
+def antes_de_crear_usuario(conn) -> None:
+    """Deja escrito el acceso heredado ANTES de dar de alta a alguien.
+
+    Lo llaman el alta de usuario de la web y la de la consola: un usuario
+    creado ya con varios juegos no puede caer dentro del acceso heredado de
+    los que existian antes. Si la autoridad no se puede resolver (consola sin
+    la configuracion del servicio) no se hace nada: no escribir nunca concede.
+    """
+    try:
+        from app.authz import autoridad_workspace  # noqa: PLC0415
+
+        autoridad = autoridad_workspace.resolver()
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("no se pudo resolver los juegos antes del alta: %s",
+                     type(exc).__name__)
+        return
+    asegurar_acceso_heredado(conn, autoridad)
+
+
+def aviso_acceso_heredado(conn, autoridad=None):
+    """Aviso para la ADMINISTRACION: varios juegos y el acceso heredado sin escribir.
+
+    Pasa cuando hay varios juegos, `S9K_DEFAULT_WORKSPACE` no nombra ninguno
+    (el valor de fabrica «leyenda», por ejemplo) y todavia no se escribio el
+    acceso de los usuarios que ya existian: hasta que se declare, esos
+    usuarios no ven nada. `None` si no aplica.
+    """
+    if autoridad is None:
+        from app.authz import autoridad_workspace  # noqa: PLC0415
+
+        autoridad = autoridad_workspace.resolver_por_peticion()
+    if len(autoridad.juegos) <= 1 or autoridad.por_defecto_declarado:
+        return None
+    from app.auth import db as auth_db  # noqa: PLC0415
+
+    try:
+        if conn is not None and auth_db.acceso_heredado_sembrado(conn) is not None:
+            return None
+    except Exception:  # noqa: BLE001 - no se pudo mirar: se avisa
+        pass
+    return {
+        "juegos": list(autoridad.juegos),
+        "declarado_por_entorno": autoridad.declarado_por_entorno,
+    }
 
 
 def elegir_activo(accesibles: Iterable[str], elegido: Optional[str], por_defecto: str) -> str:

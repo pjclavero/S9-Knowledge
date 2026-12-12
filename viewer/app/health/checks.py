@@ -672,12 +672,10 @@ def _sondear_boveda(raiz_txt: str, require_mount: Optional[str]) -> tuple:
         if not montaje.utilizable:
             estado, motivo = VAULT_UNAVAILABLE, "%s: %s" % (montaje.estado.value, montaje.detalle)
         else:
-            juegos = []
-            for nombre in montaje.entradas or []:
-                p = raiz / nombre
-                if nombre.startswith(".") or os.path.islink(str(p)) or not p.is_dir():
-                    continue
-                juegos.append(nombre)
+            # QUE carpeta es un juego: la regla unica (`boveda_juegos`, N-4 en
+            # `docs/v3/66`). `_plantilla/`, `_copia/`, ocultas y enlaces no son
+            # juegos y su escritura no se diagnostica como tal.
+            juegos = [c.name for c in sources_catalog.boveda_juegos.carpetas_de_juego(raiz)]
             if not juegos:
                 if _acceso(raiz, os.W_OK | os.X_OK):
                     estado, motivo = VAULT_AVAILABLE, "sin carpetas de juego; raiz escribible segun permisos (os.access); no se ha probado una escritura real"
