@@ -52,7 +52,7 @@ def _boveda(tmp_path, carpetas):
 
 
 def test_sellar_y_aplicar_un_juego_repetido_no_hace_nada(
-    operador, cola, almacenes, monkeypatch, tmp_path
+    real_app, paneles_on, operador, cola, almacenes, monkeypatch, tmp_path
 ):
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
     raiz = _boveda(tmp_path, ("cofradia", "cofradia-copia"))
@@ -67,7 +67,7 @@ def test_sellar_y_aplicar_un_juego_repetido_no_hace_nada(
 
 
 def test_control_con_una_sola_carpeta_se_sella_como_siempre(
-    operador, cola, almacenes, monkeypatch, tmp_path
+    real_app, paneles_on, operador, cola, almacenes, monkeypatch, tmp_path
 ):
     job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
     raiz = _boveda(tmp_path, ("cofradia",))

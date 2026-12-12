@@ -28,7 +28,8 @@ Tres familias, las que pide el paquete:
     M11 con UN solo juego, una retirada expresa deja de respetarse.
     M15 conceder una partida devuelve un juego retirado.
     M18 el aviso de divergencia enseña los juegos a cualquiera.
-    M20 un gestor no administrador se da juegos o da juegos ajenos.
+    M20 un gestor no administrador se da juegos o da juegos ajenos; M32
+        retira partidas ajenas si el usuario ya no existe.
   N-4: UNA SOLA REGLA PARA «QUÉ CARPETA ES UN JUEGO»
     M24 el catálogo vuelve a tratar como juego una carpeta `_`, oculta o
         enlace (y ofrece su material).
@@ -447,6 +448,17 @@ MUTACIONES = [
         ["test_unidad_acceso_heredado_escrito_una_vez_y_auditado",
          "test_quien_ya_existia_conserva_su_juego_por_escrito_y_no_recibe_el_nuevo"],
         "el acceso heredado no queda auditado",
+    ),
+    (
+        "M32 — GESTOR: retirar la partida de un usuario que ya no existe se salta "
+        "la comprobación del gestor",
+        ADMIN,
+        "        _exigir_alcance_del_gestor(conn, admin, entry.user_id, entry.workspace)\n",
+        "        if target is not None:\n"
+        "            _exigir_alcance_del_gestor(conn, admin, entry.user_id, entry.workspace)\n",
+        [TESTIGO],
+        ["test_un_gestor_no_retira_partidas_ajenas_aunque_el_usuario_ya_no_exista"],
+        "porque el",
     ),
 ]
 

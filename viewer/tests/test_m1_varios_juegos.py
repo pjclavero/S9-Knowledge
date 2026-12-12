@@ -1134,6 +1134,44 @@ def test_un_gestor_no_administrador_no_se_da_juegos_ni_da_juegos_ajenos(entorno)
         app.dependency_overrides.pop(require_authenticated_user, None)
 
 
+def test_un_gestor_no_retira_partidas_ajenas_aunque_el_usuario_ya_no_exista(
+        entorno, monkeypatch):
+    """La comprobación del gestor no se salta cuando el destinatario de la
+    partida ya no existe: retirar esa partida sigue siendo tocar un juego."""
+    import dataclasses
+
+    from app.auth import db as auth_db
+    from app.auth.dependencies import require_authenticated_user
+
+    e = entorno
+    with auth_db.get_conn(e["db"]) as conn:
+        acceso = auth_db.grant_partida_access(conn, e["usuarios"]["nuevo"].id, WS_B,
+                                              PARTIDA_B, max_visible_session=1)
+    id_borrado = e["usuarios"]["nuevo"].id
+    original = auth_db.get_user_by_id
+
+    def sin_destinatario(conn, user_id):
+        return None if user_id == id_borrado else original(conn, user_id)
+
+    gestor = dataclasses.replace(e["usuarios"]["lectora_a"],
+                                 capability_overrides={"can_manage_access": True})
+    app = e["app"]
+    app.dependency_overrides[require_authenticated_user] = lambda: gestor
+    try:
+        c = _cliente(e, "lectora_a")
+        csrf = _csrf_de(c.get("/").text)
+        monkeypatch.setattr(auth_db, "get_user_by_id", sin_destinatario)
+        r = c.post(f"/admin/partidas/{acceso.id}/revoke", data={"csrf_token": csrf})
+    finally:
+        monkeypatch.setattr(auth_db, "get_user_by_id", original)
+        app.dependency_overrides.pop(require_authenticated_user, None)
+    assert r.status_code == 403, (
+        "un gestor retiró una partida de un juego fuera de su alcance porque el "
+        f"usuario ya no existe: HTTP {r.status_code}")
+    with auth_db.get_conn(e["db"]) as conn:
+        assert auth_db.get_partida_access_by_id(conn, acceso.id) is not None
+
+
 # --- revalidación de la partida activa y pantallas por defecto -------------
 
 def test_la_partida_activa_se_reverifica_en_el_juego_activo(entorno):

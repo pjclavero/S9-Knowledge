@@ -77,8 +77,8 @@ def _ingiere(mod, llamadas, payload) -> bool:
     if exc is None:
         assert len(llamadas) == antes + 1, "sin error y sin llegar al nucleo"
         return True
-    assert str(exc).startswith("JUEGO_NO_DISPONIBLE"), (
-        f"el worker rechazo el trabajo por otra causa: {exc}")
+    assert exc.code == "JUEGO_NO_DISPONIBLE", (
+        f"el worker rechazo el trabajo por otra causa: {exc.code}")
     assert len(llamadas) == antes, "rechazado, pero el nucleo se llamo igual"
     return False
 

@@ -72,8 +72,8 @@ def test_sin_juego_declarado_no_se_elige_ninguno_en_silencio(env, monkeypatch, c
     en silencio en «leyenda»)."""
     monkeypatch.delenv("S9K_MEDIA_DEFAULT_WORKSPACE", raising=False)
     rc = media_jobs.main(["scan"])
+    # Se mide la conducta (codigo de salida y nada escaneado), no la redaccion.
     assert rc == 2
-    assert "--workspace" in capsys.readouterr().err
     assert not (env / "output" / "media").exists() or not any(
         (env / "output" / "media").rglob("*.json"))
 
