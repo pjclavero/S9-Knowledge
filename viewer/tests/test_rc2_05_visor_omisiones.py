@@ -32,6 +32,11 @@ from markupsafe import escape
 
 # El arnes del recorrido, reutilizado tal cual (no se duplica «como se ingiere»).
 from test_panel_apply_desde_la_ui import (  # noqa: F401
+    JUEGO_A,
+    JUEGO_B,
+    _boveda_de_dos_juegos,
+    _conceder_y_elegir,
+    _gestor_de,
     _aplicable,
     _aprobar_alta_panel,
     _sellado_esperado,
@@ -1282,3 +1287,128 @@ def test_301_si_la_lectura_vence_su_limite_no_se_sella(operador, corrida, almace
         f"RC2-05B LIMITE: una lectura que vence su limite no impide sellar: {aviso!r}"
     )
     assert _filas_de_plan(almacenes["base"]) == []
+
+
+# ---------------------------------------------------------------------------
+# #301 con VARIOS JUEGOS (M-1). El recorrido con dos juegos en un Neo4j real
+# esta en `test_panel_apply_desde_la_ui.py` (`test_rc2_05b_varios_juegos_*`);
+# aqui, los testigos sin grafo que el calibrador puede correr.
+# ---------------------------------------------------------------------------
+def test_301_varios_juegos_el_sellado_lee_solo_el_juego_de_la_corrida(
+    tmp_path, monkeypatch, _grafo_de_mentira
+):
+    """Lo aprobado declara OTRO juego que la corrida: no se lee el grafo de ese
+    juego ni se sella (`SEAL_OTRO_JUEGO`). El juego de la lectura es el de la
+    corrida que se sella, no el que traiga el contexto de lo aprobado."""
+    from types import SimpleNamespace
+
+    almacen = SQLiteReviewStore(tmp_path / "revision.sqlite")
+    propuesta = _propuesta("p1", "entity:a", "entity:b", "LEADS", {"entity:a": "A"}) | {
+        "workspace": WS, "package_runs": (JOB,)}
+    propuesta["plan_context_by_run"][JOB].update(
+        {"snapshot_id": "snap:301-varios-juegos", "workspace": "ws-otro-juego"})
+    servicio = object.__new__(va.ReviewApplyService)
+    servicio.review = SimpleNamespace(proposals_dir=tmp_path)
+    monkeypatch.setattr(va.ReviewApplyService, "store", property(lambda self: almacen))
+    monkeypatch.setattr(servicio, "_aprobadas",
+                        lambda workspace, job_id: ([propuesta], {"p1": "d1"}, 0, []))
+    antes = len(_grafo_de_mentira.consultas)
+    try:
+        servicio.sellar(workspace=WS, job_id=JOB)
+        codigo = "SELLADO"
+    except Exception as exc:  # noqa: BLE001 - el codigo es lo que se mide
+        codigo = getattr(exc, "code", type(exc).__name__)
+    assert codigo == "SEAL_OTRO_JUEGO", (
+        f"RC2-05B VARIOS JUEGOS: se sella leyendo el juego que dice lo aprobado y no el "
+        f"de la corrida: {codigo!r}"
+    )
+    assert _grafo_de_mentira.consultas[antes:] == [], (
+        "RC2-05B VARIOS JUEGOS: el sellado leyo el grafo de otro juego: "
+        f"{_grafo_de_mentira.consultas[antes:]}"
+    )
+    assert almacen.last_plan(workspace=WS, job_id=JOB) is None
+
+    motor = va._motor()
+    try:
+        servicio._observar(motor, {"workspace": "ws-otro-juego", "partida_id": None,
+                                   "entity_ids": ["entity:a"]}, juego=WS)
+        codigo = "LEIDO"
+    except va.ApplyError as exc:
+        codigo = exc.code
+    assert codigo == "SEAL_OTRO_JUEGO", (
+        f"RC2-05B VARIOS JUEGOS: la lectura del sellado acepta otro juego: {codigo!r}"
+    )
+    # CONTROL: con el juego de la corrida, UNA lectura y con ESE juego.
+    servicio._observar(motor, {"workspace": WS, "partida_id": None,
+                               "entity_ids": ["entity:a"]}, juego=WS)
+    assert [p.get("ws") for _, p in _grafo_de_mentira.consultas[antes:]] == [WS]
+
+
+def test_301_varios_juegos_un_gestor_fuera_de_su_juego_recibe_403(
+    real_app, operador, corrida, almacenes, auth_on, monkeypatch, tmp_path, _grafo_de_mentira
+):
+    """Las acciones del panel --y la de «Usar la entidad que ya existe» la
+    primera-- respetan el ALCANCE DEL GESTOR: quien no es administrador y no
+    tiene el juego de la ingesta recibe 403, aunque la guarda del hueco le
+    dejara pasar. Control: con el juego concedido y elegido, deja de serlo."""
+    from app.auth.dependencies import require_admin
+
+    job_id, propuesta, altas = _hasta_aprobar_con_alta(operador, corrida)
+    assert propuesta["workspace"] == JUEGO_A
+    _como_si_otra_ingesta_la_hubiera_creado(_grafo_de_mentira, altas)
+    assert _aviso_de(_sellar(operador, job_id)) == "PLAN_SEALED_SIN_ENLACE"
+    _boveda_de_dos_juegos(tmp_path, monkeypatch)
+
+    cliente, gestor = _gestor_de(real_app, auth_on, "gestor_301", (JUEGO_B,))
+    real_app.dependency_overrides[require_admin] = lambda: gestor
+    try:
+        for ruta, extra in (("/panel/operations/enlaces", {"entidad": altas[0]}),
+                            ("/panel/operations/planes", {}),
+                            ("/panel/operations/aplicaciones", {})):
+            r = cliente.post(ruta, data={"trabajo": job_id, "csrf_token": _csrf(cliente),
+                                         **extra})
+            assert r.status_code == 403, (
+                f"RC2-05B VARIOS JUEGOS: un gestor sin el juego de la ingesta actua en "
+                f"{ruta}: HTTP {r.status_code} {r.headers.get('location')}"
+            )
+        assert SQLiteReviewStore(almacenes["base"]).entity_enlaces_aprobados(
+            workspace=JUEGO_A, job_id=job_id) == [], (
+            "RC2-05B VARIOS JUEGOS: el 403 dejo un enlace aprobado"
+        )
+        _conceder_y_elegir(cliente, auth_on, gestor, JUEGO_A)
+        r = cliente.post("/panel/operations/enlaces",
+                         data={"trabajo": job_id, "entidad": altas[0],
+                               "csrf_token": _csrf(cliente)})
+        assert r.status_code == 303, (
+            "RC2-05B VARIOS JUEGOS: con el juego concedido y elegido el gestor sigue "
+            f"recibiendo HTTP {r.status_code}: el 403 no era por el juego"
+        )
+    finally:
+        real_app.dependency_overrides.pop(require_admin, None)
+
+
+def test_301_varios_juegos_el_enlace_pasa_por_la_regla_n4(
+    operador, corrida, almacenes, monkeypatch, tmp_path, _grafo_de_mentira
+):
+    """«Usar la entidad que ya existe» en un juego que dos carpetas declaran a
+    la vez (N-4) no aprueba nada: `JUEGO_NO_DISPONIBLE`, como sellar o aplicar."""
+    from app.config import get_settings
+
+    job_id, propuesta, altas = _hasta_aprobar_con_alta(operador, corrida)
+    _como_si_otra_ingesta_la_hubiera_creado(_grafo_de_mentira, altas)
+    assert _aviso_de(_sellar(operador, job_id)) == "PLAN_SEALED_SIN_ENLACE"
+    raiz = tmp_path / "bovedas-n4"
+    for carpeta in ("cofradia", "cofradia-copia"):
+        (raiz / carpeta).mkdir(parents=True)
+        (raiz / carpeta / "perfil-operador.json").write_text(
+            json.dumps({"workspace": propuesta["workspace"]}), encoding="utf-8")
+    monkeypatch.setenv("S9K_VAULT_ROOT", str(raiz))
+    monkeypatch.setenv("S9K_VAULT_REQUIRE_MOUNT", "0")
+    get_settings.cache_clear()
+    aviso = _aviso_de(_enlazar(operador, job_id, altas[0]))
+    assert aviso == "JUEGO_NO_DISPONIBLE", (
+        f"RC2-05B VARIOS JUEGOS: se usa una entidad existente en un juego que no es del "
+        f"despliegue: {aviso!r}"
+    )
+    assert SQLiteReviewStore(almacenes["base"]).entity_enlaces_aprobados(
+        workspace=propuesta["workspace"], job_id=job_id) == []

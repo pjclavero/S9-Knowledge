@@ -432,6 +432,33 @@ contra Neo4j real (`viewer/tests/test_panel_apply_desde_la_ui.py`,
 `test_rc2_05b_*` y el N10 del alta). Calibrador: los mutantes `#301` de
 `scripts/calibracion/mutaciones_rc2_05_relaciones_primera_ingesta.py`.
 
+### Con varios juegos en el mismo despliegue (M-1)
+
+Un despliegue y un Neo4j pueden albergar varios juegos (`docs/v3/66`). Lo de
+arriba se aplica dentro del juego de la corrida, y solo dentro de él:
+
+- **La lectura del sellado es la del juego de la corrida.** El servidor saca
+  ese juego del trabajo, no del juego por defecto ni del juego activo de quien
+  pulsa. Si lo aprobado declara otro juego, no se lee nada y no se sella
+  (`SEAL_OTRO_JUEGO`). Una entidad con el mismo `entity_id` en otro juego no se
+  ve al preparar: el plan la crea en el juego propio y el nodo del otro juego no
+  se toca.
+- **«Usar la entidad que ya existe» no cruza de juego.** Solo se ofrecen y se
+  aceptan entidades que el último sellado vio en el juego de la corrida. La
+  acción pasa por el mismo esqueleto que sellar y aplicar:
+  - la regla N-4 (`JUEGO_NO_DISPONIBLE` si el juego ya no es del despliegue);
+  - el alcance del gestor, con la regla de `admin._exigir_alcance_del_gestor`.
+    Quien no es administrador y no tiene el juego de la ingesta recibe un 403.
+    Hoy la guarda del hueco solo admite al administrador, así que esto es una
+    segunda puerta.
+- **La escritura sigue el permiso por juego (M-6).** El APPLY entrega al gate
+  el juego del plan solo si está en la lista `S9K_WRITER_WORKSPACE`.
+
+Se mide con dos juegos en un Neo4j real
+(`test_panel_apply_desde_la_ui.py::test_rc2_05b_varios_juegos_*`) y sin grafo
+(`test_rc2_05_visor_omisiones.py::test_301_varios_juegos_*`, que son los
+testigos de los mutantes «varios juegos» del calibrador).
+
 ## Lo que este corte NO hace, dicho en voz alta
 
 - **No unifica el CLI con la autoridad del visor.** Son dos superficies y se

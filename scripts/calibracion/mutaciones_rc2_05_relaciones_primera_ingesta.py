@@ -392,6 +392,34 @@ MUTACIONES = [
     Mutacion("#301 (ronda 2): se aprueba usar como ajena una entidad de esta ingesta",
              VISOR_APPLY, '             and e["origen"] == "otra"),', "             and True),",
              (_v("test_301_solo_se_enlaza_lo_de_otro_origen_y_al_alcance"),), ("RC2-05B ENLACE:",)),
+
+    # #301 con VARIOS JUEGOS (M-1): el juego de la lectura del sellado, el
+    # alcance del gestor en las acciones del panel y la regla N-4 en el enlace.
+    # Lo que solo se ve con dos juegos en un Neo4j real (la entidad de otro
+    # juego ni se ofrece ni se enlaza; el sellado de B no lee A) lo sostienen
+    # los casos `test_rc2_05b_varios_juegos_*` del paso de cobertura Neo4j real.
+    Mutacion("#301 varios juegos: la lectura del sellado acepta el juego que diga lo aprobado",
+             VISOR_APPLY, "        if juego is not None and workspace != juego:",
+             "        if False:",
+             (_v("test_301_varios_juegos_el_sellado_lee_solo_el_juego_de_la_corrida"),),
+             ("RC2-05B VARIOS JUEGOS:",)),
+    Mutacion("#301 varios juegos: el sellado no le dice a la lectura cual es el juego de la corrida",
+             VISOR_APPLY,
+             "            review_plan_mod.observation_request(aprobadas, job_id, altas_aprobadas),\n"
+             "            juego=workspace,\n",
+             "            review_plan_mod.observation_request(aprobadas, job_id, altas_aprobadas),\n",
+             (_v("test_301_varios_juegos_el_sellado_lee_solo_el_juego_de_la_corrida"),),
+             ("RC2-05B VARIOS JUEGOS:",)),
+    Mutacion("#301 varios juegos: las acciones del panel no exigen el alcance del gestor",
+             VISOR_ROUTER, "    if not _al_alcance_del_gestor(\n",
+             "    if False and not _al_alcance_del_gestor(\n",
+             (_v("test_301_varios_juegos_un_gestor_fuera_de_su_juego_recibe_403"),),
+             ("RC2-05B VARIOS JUEGOS:",)),
+    Mutacion("#301 varios juegos: usar una entidad existente se salta la regla N-4",
+             VISOR_ROUTER, "    if not juegos.admite_sellar_y_aplicar(workspace):\n",
+             "    if False:\n",
+             (_v("test_301_varios_juegos_el_enlace_pasa_por_la_regla_n4"),),
+             ("RC2-05B VARIOS JUEGOS:",)),
 ]
 
 

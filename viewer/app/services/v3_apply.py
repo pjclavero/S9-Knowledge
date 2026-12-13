@@ -561,6 +561,10 @@ CODIGOS = (
     #: no se sella. Fallo cerrado: sin esa lectura el plan podria intentar
     #: crear lo que ya esta y abortar entero al aplicar.
     "SEAL_GRAPH_UNAVAILABLE",
+    #: RC2-05 (#301) con varios juegos (M-1). Lo aprobado declara un juego
+    #: distinto del de la corrida que se sella: la lectura del grafo seria la
+    #: de OTRO juego. No se lee ni se sella.
+    "SEAL_OTRO_JUEGO",
     #: El enlace con una entidad existente: sin decir cual, o una que el
     #: ultimo plan preparado no vio en el conocimiento (o que no esta al
     #: alcance de quien aprueba). Un solo codigo para los dos ultimos, por la
@@ -1771,9 +1775,13 @@ class ReviewApplyService:
         propios = self.store.plan_hashes(workspace=workspace, job_id=job_id)
         # UNA LECTURA DEL GRAFO POR SELLADO, de solo lectura y acotada al
         # ambito del plan. Si no contesta, NO se sella (`SEAL_GRAPH_UNAVAILABLE`).
+        # M-1: el juego de la lectura es el de ESTA corrida (`workspace`, el
+        # que `_accion` saco del trabajo y que N-4 acaba de admitir), nunca el
+        # juego por defecto ni el activo de quien pulsa.
         observadas = self._observar(
             motor,
             review_plan_mod.observation_request(aprobadas, job_id, altas_aprobadas),
+            juego=workspace,
         )
         try:
             construido = review_plan_mod.seal_review_plan(
@@ -1914,7 +1922,7 @@ class ReviewApplyService:
             "existentes": tuple(dict(e) for e in construido.existing_entities),
         }
 
-    def _observar(self, motor, peticion) -> dict:
+    def _observar(self, motor, peticion, *, juego: Optional[str] = None) -> dict:
         """UNA lectura del grafo por sellado. De solo lectura. Fallo cerrado.
 
         RC2-05 (#301). Devuelve `{entity_id: {version, state_hash,
@@ -1933,11 +1941,26 @@ class ReviewApplyService:
         abortar entero al aplicar, o dar por nuevo lo que no lo es. Degradar a
         «no hay nada» seria exactamente la ruta de repuesto silenciosa que el
         Corte 5 cerro en la ingesta.
+
+        VARIOS JUEGOS (M-1). En un Neo4j conviven varios juegos, y el de esta
+        lectura es `juego`: el de la CORRIDA que se sella, sacado del trabajo
+        en el servidor (nunca el juego por defecto ni el activo de quien
+        pulsa). La pregunta del motor trae el juego del contexto de lo
+        aprobado; si no es EXACTAMENTE ese, no se lee nada y no se sella
+        (`SEAL_OTRO_JUEGO`): leer el grafo de otro juego haria que el plan
+        anclase, o diese por existente, lo que es de otro juego.
         """
-        if not peticion or not peticion.get("entity_ids"):
+        if not peticion:
+            return {}
+        workspace = str(peticion.get("workspace") or "")
+        if juego is not None and workspace != juego:
+            raise ApplyError(
+                "SEAL_OTRO_JUEGO",
+                f"lo aprobado declara el juego {workspace!r} y la corrida es de {juego!r}",
+            )
+        if not peticion.get("entity_ids"):
             return {}
         ids = {str(i) for i in peticion["entity_ids"]}
-        workspace = str(peticion.get("workspace") or "")
         partida = peticion.get("partida_id")
         consulta = motor.cypher.read_entities_for_seal(sorted(ids), workspace, partida)
         try:
@@ -1988,7 +2011,7 @@ class ReviewApplyService:
             vistas = self._observar(motor, {
                 "workspace": workspace, "partida_id": partida_id,
                 "entity_ids": [str(entity_id)],
-            })
+            }, juego=workspace)
         except ApplyError:
             return False
         return str(entity_id) in vistas

@@ -4516,3 +4516,318 @@ def test_rc2_05b_un_alta_que_choca_con_otra_partida_no_entra_en_bucle(
     )
     assert _aviso_de(_sellar(operador, job_id)) == "NO_APPROVED_PROPOSALS"
     assert sorted(_entidades_del_grafo(grafo, workspace)) == antes
+
+
+# ===========================================================================
+# #301 CON VARIOS JUEGOS (M-1) -- dos juegos en el MISMO Neo4j
+# ---------------------------------------------------------------------------
+# Un despliegue, una boveda con DOS carpetas de juego y un Neo4j: el caso de
+# la primera demostracion (dos libros de juegos distintos que nombran
+# entidades con el mismo identificador). El juego de cada lectura, enlace y
+# escritura es el de la CORRIDA. Prefijo de cada fallo: `RC2-05B VARIOS
+# JUEGOS:`.
+# ===========================================================================
+
+#: El juego del ejemplo y un segundo juego del mismo despliegue.
+JUEGO_A = "ws-cofradia"
+JUEGO_B = "ws-otro-juego"
+
+
+def _directorio_de_fuente_en(base: Path, nombre: str, texto: str, juego: str) -> Path:
+    """Como `_directorio_de_fuente`, pero la fuente es del juego `juego`."""
+    directorio = _directorio_de_fuente(base, nombre, texto)
+    for fichero in ("perfil-operador.json", "catalogo-workspace.json"):
+        ruta = directorio / fichero
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        datos["workspace"] = juego
+        if "source_asset_id" in datos:
+            datos["source_asset_id"] = f"profile:{juego}"
+        ruta.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+    return directorio
+
+
+def _boveda_de_dos_juegos(tmp_path: Path, monkeypatch) -> Path:
+    """La boveda del despliegue con DOS carpetas de juego (M-1, N-4).
+
+    Se pone DESPUES de ingerir (como `test_m1_sellado_juego_no_disponible`):
+    a partir de aqui los dos juegos son del despliegue, y sellar, aplicar,
+    aprobar un alta o usar una entidad existente pasan por la regla N-4. La
+    escritura queda habilitada para los dos juegos con la LISTA de M-6, y el
+    juego por defecto no es ninguno de los dos (nadie hereda acceso).
+    """
+    from app.config import get_settings
+
+    raiz = tmp_path / "bovedas-301"
+    for carpeta, juego in (("cofradia", JUEGO_A), ("otro-juego", JUEGO_B)):
+        (raiz / carpeta).mkdir(parents=True)
+        (raiz / carpeta / "perfil-operador.json").write_text(
+            json.dumps({"workspace": juego}), encoding="utf-8")
+    monkeypatch.setenv("S9K_VAULT_ROOT", str(raiz))
+    monkeypatch.setenv("S9K_VAULT_REQUIRE_MOUNT", "0")
+    monkeypatch.setenv("S9K_DEFAULT_WORKSPACE", "leyenda")
+    monkeypatch.setenv("S9K_WRITER_WORKSPACE", f"{JUEGO_A},{JUEGO_B}")
+    get_settings.cache_clear()
+    return raiz
+
+
+def _gestor_de(real_app, auth_on, username: str, juegos: tuple):
+    """Un NO administrador que gestiona accesos y solo tiene `juegos`.
+
+    `(cliente, usuario)`. La guarda del hueco (`require_admin`) lo pararia en
+    la puerta; quien lo use la sustituye por este usuario para medir la
+    SEGUNDA puerta: el alcance del gestor dentro de la accion.
+    """
+    import dataclasses
+
+    from app.auth import db as auth_db_mod
+
+    cookie = _cookie(auth_on, username, "reviewer")
+    with auth_db_mod.get_conn(auth_on) as conn:
+        usuario = auth_db_mod.get_user_by_username(conn, username)
+        for juego in juegos:
+            auth_db_mod.set_workspace_access(conn, usuario.id, juego, enabled=True)
+    gestor = dataclasses.replace(usuario, capability_overrides={"can_manage_access": True})
+    return _cliente(real_app, cookie), gestor
+
+
+def _conceder_y_elegir(cliente, auth_on, usuario, juego: str) -> None:
+    from app.auth import db as auth_db_mod
+
+    with auth_db_mod.get_conn(auth_on) as conn:
+        auth_db_mod.set_workspace_access(conn, usuario.id, juego, enabled=True)
+    r = cliente.post("/juego/select", data={"workspace": juego, "next": "/",
+                                            "csrf_token": _csrf(cliente)})
+    assert r.status_code == 302, f"no se pudo elegir el juego {juego}: HTTP {r.status_code}"
+
+
+def _nodo(driver, workspace: str, entity_id: str) -> dict:
+    with driver.session() as sesion:
+        fila = sesion.run(
+            "MATCH (e:V3Entity {entity_id: $id, workspace: $ws}) "
+            "RETURN e.version AS version, e.state_hash AS hash, e.name AS nombre",
+            id=entity_id, ws=workspace).single()
+    return dict(fila) if fila else {}
+
+
+def _dos_juegos_ingeridos(operador, cola, almacenes, monkeypatch, tmp_path):
+    """La MISMA nota ingerida en el juego A y en el B, y la boveda de dos juegos.
+
+    `(job_a, pa, altas_a, job_b, pb, altas_b, compartidas)`: una propuesta
+    aplicable de cada juego y las altas que nombran las dos (mismo
+    `entity_id`). Las dos ingestas van ANTES de escribir nada: ninguna ve lo
+    de la otra al ingerir.
+    """
+    job_a = _ingerir_desde(operador, cola, monkeypatch, _directorio_de_fuente_en(
+        tmp_path, "fuente-juego-a", NOTA_FUENTE_A, JUEGO_A))
+    job_b = _ingerir_desde(operador, cola, monkeypatch, _directorio_de_fuente_en(
+        tmp_path, "fuente-juego-b", NOTA_FUENTE_A, JUEGO_B))
+    _boveda_de_dos_juegos(tmp_path, monkeypatch)
+    propuestas = _propuestas(almacenes["propuestas"])
+    pa, altas_a = _propuesta_con_altas(propuestas, job_a)
+    pb, altas_b = _propuesta_con_altas(propuestas, job_b)
+    assert pa is not None and pb is not None, (
+        "RC2-05B SIN CORPUS: la nota no produce una propuesta aplicable con altas en "
+        f"los dos juegos: A={_resumen_del_corpus(propuestas, job_a)} "
+        f"B={_resumen_del_corpus(propuestas, job_b)}"
+    )
+    assert (pa["workspace"], pb["workspace"]) == (JUEGO_A, JUEGO_B), (
+        "RC2-05B SIN CORPUS: las ingestas no quedaron cada una en su juego"
+    )
+    compartidas = set(altas_a) & set(altas_b)
+    assert compartidas, (
+        "RC2-05B SIN CORPUS: los dos juegos no nombran ninguna alta con el mismo "
+        f"identificador: A={altas_a} B={altas_b}"
+    )
+    return job_a, pa, altas_a, job_b, pb, altas_b, compartidas
+
+
+@neo4j_real
+def test_rc2_05b_varios_juegos_lo_que_existe_en_otro_juego_no_se_ofrece_ni_se_enlaza(
+    real_app, paneles_on, cola, operador, almacenes, grafo, monkeypatch, tmp_path
+):
+    """La entidad YA existe en el juego B --la escribio el APPLY de una ingesta
+    de B, por el panel-- y una ingesta del juego A nombra el mismo
+    `entity_id`. Al preparar A no se ve (el plan la crea en A, como con el
+    grafo vacio), la pantalla de entidades nuevas de A no ofrece «Usar la
+    entidad que ya existe» y la accion, pedida a mano, la rechaza sin guardar
+    nada. Al anadir A, la entidad existe una vez en cada juego y la de B no se
+    toca."""
+    from app.services.v3_review_store import SQLiteReviewStore
+
+    job_a, pa, altas_a, job_b, pb, altas_b, compartidas = _dos_juegos_ingeridos(
+        operador, cola, almacenes, monkeypatch, tmp_path)
+
+    _aprobar_con_sus_altas(operador, job_b, pb, altas_b)
+    assert _aviso_de(_sellar(operador, job_b)) == _sellado_esperado(pb, job_b, altas_b)
+    assert _aviso_de(_aplicar(operador, job_b)) == _aplicado_esperado(pb, job_b, altas_b), (
+        "RC2-05B VARIOS JUEGOS: el APPLY del juego B (escritura habilitada por la lista) "
+        "no termina"
+    )
+    en_b = {e: _nodo(grafo, JUEGO_B, e) for e in compartidas}
+    assert all(en_b.values()), f"RC2-05B SIN CORPUS: el juego B no tiene las altas: {en_b}"
+
+    _aprobar_con_sus_altas(operador, job_a, pa, altas_a)
+    aviso = _aviso_de(_sellar(operador, job_a))
+    assert aviso == _sellado_esperado(pa, job_a, altas_a), (
+        f"RC2-05B VARIOS JUEGOS: lo que hay en el juego B cambia lo preparado en A: {aviso!r}"
+    )
+    fila = _ultima_fila(almacenes["base"], job_a)
+    assert json.loads(fila["existing_entities_json"] or "[]") == [], (
+        "RC2-05B VARIOS JUEGOS: lo preparado en A da por existente una entidad del juego B"
+    )
+    assert set(altas_a) <= {o["target_entity_id"] for o in json.loads(fila["plan_json"])
+                            ["mutation_operations"] if o["operation_type"] == "CREATE_ENTITY"}
+
+    pantalla = operador.get(f"{SLOT_B.prefix}/altas?trabajo={job_a}")
+    assert pantalla.status_code == 200
+    assert 'data-role="form-enlace"' not in pantalla.text, (
+        "RC2-05B VARIOS JUEGOS: la pantalla de A ofrece usar una entidad del juego B"
+    )
+    for entity_id in compartidas:
+        r = operador.post("/panel/operations/enlaces",
+                          data={"trabajo": job_a, "entidad": entity_id,
+                                "csrf_token": _csrf(operador)})
+        assert _aviso_de(r) == "ENLACE_DESCONOCIDO", (
+            f"RC2-05B VARIOS JUEGOS: se aprueba usar desde A la entidad {entity_id} del juego B"
+        )
+    assert SQLiteReviewStore(almacenes["base"]).entity_enlaces_aprobados(
+        workspace=JUEGO_A, job_id=job_a) == []
+
+    assert _aviso_de(_aplicar(operador, job_a)) == _aplicado_esperado(pa, job_a, altas_a)
+    for entity_id in compartidas:
+        assert _cuantas(grafo, JUEGO_A, entity_id) == 1 and _cuantas(grafo, JUEGO_B, entity_id) == 1, (
+            f"RC2-05B VARIOS JUEGOS: {entity_id} no esta exactamente una vez en cada juego"
+        )
+        assert _nodo(grafo, JUEGO_B, entity_id) == en_b[entity_id], (
+            f"RC2-05B VARIOS JUEGOS: el APPLY de A toco el nodo {entity_id} del juego B"
+        )
+
+
+@neo4j_real
+def test_rc2_05b_varios_juegos_el_sellado_de_B_no_lee_el_grafo_de_A(
+    real_app, paneles_on, cola, operador, almacenes, grafo, monkeypatch, tmp_path
+):
+    """El simetrico, mirando la LECTURA: con la entidad ya escrita en el juego
+    A, preparar B lee el grafo SOLO con el juego B (cada consulta del sellado
+    lleva `ws = B`), no ve lo de A, y el plan de B la crea en B. Lo de A no se
+    toca."""
+    from app.services import v3_apply as va
+
+    job_a, pa, altas_a, job_b, pb, altas_b, compartidas = _dos_juegos_ingeridos(
+        operador, cola, almacenes, monkeypatch, tmp_path)
+    _aprobar_con_sus_altas(operador, job_a, pa, altas_a)
+    assert _aviso_de(_sellar(operador, job_a)) == _sellado_esperado(pa, job_a, altas_a)
+    assert _aviso_de(_aplicar(operador, job_a)) == _aplicado_esperado(pa, job_a, altas_a)
+    en_a = {e: _nodo(grafo, JUEGO_A, e) for e in compartidas}
+    assert all(en_a.values()), f"RC2-05B SIN CORPUS: el juego A no tiene las altas: {en_a}"
+
+    lecturas: list = []
+    abridor = va._driver_de_lectura
+
+    class _SesionEspia:
+        def __init__(self, sesion):
+            self._sesion = sesion
+
+        def __enter__(self):
+            self._sesion.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._sesion.__exit__(*exc)
+
+        def run(self, consulta, params=None, **kwargs):
+            lecturas.append(dict(params or {}))
+            return self._sesion.run(consulta, params, **kwargs)
+
+    class _DriverEspia:
+        def __init__(self, driver):
+            self._driver = driver
+
+        def session(self, **kwargs):
+            return _SesionEspia(self._driver.session(**kwargs))
+
+        def close(self):
+            self._driver.close()
+
+    monkeypatch.setattr(va, "_driver_de_lectura", lambda: _DriverEspia(abridor()))
+
+    _aprobar_con_sus_altas(operador, job_b, pb, altas_b)
+    aviso = _aviso_de(_sellar(operador, job_b))
+    assert lecturas and {p.get("ws") for p in lecturas} == {JUEGO_B}, (
+        f"RC2-05B VARIOS JUEGOS: el sellado de B leyo el grafo con otro juego: {lecturas}"
+    )
+    assert aviso == _sellado_esperado(pb, job_b, altas_b), (
+        f"RC2-05B VARIOS JUEGOS: lo que hay en el juego A cambia lo preparado en B: {aviso!r}"
+    )
+    fila = _ultima_fila(almacenes["base"], job_b)
+    assert json.loads(fila["existing_entities_json"] or "[]") == [], (
+        "RC2-05B VARIOS JUEGOS: lo preparado en B da por existente una entidad del juego A"
+    )
+    assert set(altas_b) <= {o["target_entity_id"] for o in json.loads(fila["plan_json"])
+                            ["mutation_operations"] if o["operation_type"] == "CREATE_ENTITY"}
+    assert _aviso_de(_aplicar(operador, job_b)) == _aplicado_esperado(pb, job_b, altas_b)
+    for entity_id in compartidas:
+        assert _cuantas(grafo, JUEGO_A, entity_id) == 1 and _cuantas(grafo, JUEGO_B, entity_id) == 1
+        assert _nodo(grafo, JUEGO_A, entity_id) == en_a[entity_id], (
+            f"RC2-05B VARIOS JUEGOS: el APPLY de B toco el nodo {entity_id} del juego A"
+        )
+
+
+@neo4j_real
+def test_rc2_05b_varios_juegos_un_gestor_no_enlaza_fuera_de_su_juego(
+    real_app, paneles_on, cola, operador, almacenes, grafo, auth_on, monkeypatch, tmp_path
+):
+    """«Usar la entidad que ya existe» respeta el ALCANCE DEL GESTOR (la regla de
+    `admin._exigir_alcance_del_gestor`): quien no es administrador y no tiene
+    el juego de la ingesta recibe 403 y no queda nada aprobado, aunque la
+    entidad sea enlazable de verdad (el administrador la enlaza y se anade). El
+    control: con ese juego concedido y elegido, deja de ser 403."""
+    from app.auth.dependencies import require_admin
+    from app.services.v3_review_store import SQLiteReviewStore
+
+    job_b = _ingerir_desde(operador, cola, monkeypatch, _directorio_de_fuente_en(
+        tmp_path, "fuente-juego-b", NOTA_FUENTE_A, JUEGO_B))
+    _boveda_de_dos_juegos(tmp_path, monkeypatch)
+    pb, altas_b = _propuesta_con_altas(_propuestas(almacenes["propuestas"]), job_b)
+    assert pb is not None and altas_b, "RC2-05B SIN CORPUS: el juego B no tiene propuesta con altas"
+    declaradas = (pb["plan_context_by_run"][job_b]).get("entity_altas") or {}
+    for entity_id in altas_b:
+        _sembrar_como_otra_ingesta(grafo, JUEGO_B, entity_id,
+                                   (declaradas.get(entity_id) or {}).get("entity_type") or "Character")
+    _aprobar_con_sus_altas(operador, job_b, pb, altas_b)
+    assert _aviso_de(_sellar(operador, job_b)) == "PLAN_SEALED_SIN_ENLACE"
+
+    cliente, gestor = _gestor_de(real_app, auth_on, "gestor_juego_a", (JUEGO_A,))
+    real_app.dependency_overrides[require_admin] = lambda: gestor
+    try:
+        fuera = cliente.post("/panel/operations/enlaces",
+                             data={"trabajo": job_b, "entidad": altas_b[0],
+                                   "csrf_token": _csrf(cliente)})
+        assert fuera.status_code == 403, (
+            "RC2-05B VARIOS JUEGOS: un gestor sin el juego de la ingesta usa una entidad "
+            f"existente de ese juego: HTTP {fuera.status_code} {fuera.headers.get('location')}"
+        )
+        assert SQLiteReviewStore(almacenes["base"]).entity_enlaces_aprobados(
+            workspace=JUEGO_B, job_id=job_b) == [], (
+            "RC2-05B VARIOS JUEGOS: el 403 dejo un enlace aprobado"
+        )
+        _conceder_y_elegir(cliente, auth_on, gestor, JUEGO_B)
+        dentro = cliente.post("/panel/operations/enlaces",
+                              data={"trabajo": job_b, "entidad": altas_b[0],
+                                    "csrf_token": _csrf(cliente)})
+        assert dentro.status_code == 303, (
+            "RC2-05B VARIOS JUEGOS: con el juego concedido y elegido el gestor sigue "
+            f"recibiendo HTTP {dentro.status_code}: el 403 no era por el juego"
+        )
+    finally:
+        real_app.dependency_overrides.pop(require_admin, None)
+
+    enlazadas = {f["entity_id"] for f in SQLiteReviewStore(almacenes["base"])
+                 .entity_enlaces_aprobados(workspace=JUEGO_B, job_id=job_b)}
+    enlazadas |= set(_enlazar_todo_lo_que_se_ofrece(operador, job_b))
+    assert enlazadas == set(altas_b)
+    assert _aviso_de(_sellar(operador, job_b)) == "PLAN_SEALED"
+    assert _aviso_de(_aplicar(operador, job_b)) == "PLAN_APPLIED"
+    for entity_id in altas_b:
+        assert _cuantas(grafo, JUEGO_B, entity_id) == 1
+        assert _cuantas(grafo, JUEGO_A, entity_id) == 0

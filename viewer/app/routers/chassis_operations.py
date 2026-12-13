@@ -1415,6 +1415,29 @@ def _vuelta(request: Request, destino: str, job_id: str, codigo: str) -> str:
     return f"{base}?{clave}={job_id}&aviso={codigo}"
 
 
+def _al_alcance_del_gestor(request: Request, user, workspace: Optional[str]) -> bool:
+    """¿Puede quien pulsa actuar sobre una corrida de ESTE juego? (M-2)
+
+    LA MISMA REGLA que `admin._exigir_alcance_del_gestor` aplica a conceder y
+    retirar: el administrador alcanza todos los juegos del despliegue; quien
+    no lo es, solo los suyos (`authz.juegos`, la unica autoridad que dice a que
+    juegos tiene acceso una peticion). Hoy la guarda del hueco solo deja pasar
+    al administrador, asi que para el no es nada nuevo; lo que esto impide es
+    que el dia que la guarda admita a un gestor (`can_manage_access` es una
+    capacidad propia, C3) las acciones del panel --sellar, aplicar, aprobar un
+    alta o usar una entidad existente-- le sirvan para escribir en un juego
+    que no tiene. Sin juego (`None`: la corrida no existe o no la ve), quien
+    no es administrador no alcanza nada.
+    """
+    if isinstance(user, User) and user.is_admin():
+        return True
+    if not workspace:
+        return False
+    from app.authz import juegos  # noqa: PLC0415
+
+    return workspace in juegos.juegos_de_la_peticion(request)
+
+
 def _accion(
     request: Request,
     user,
@@ -1429,7 +1452,8 @@ def _accion(
 
     1. autorización (la guarda del hueco: `require_admin`);
     2. CSRF, antes de mirar siquiera qué se pidió;
-    3. la corrida, resuelta y ACOTADA por ámbito en el servidor;
+    3. la corrida, resuelta y ACOTADA por ámbito en el servidor, el alcance
+       del gestor sobre su juego (M-2: 403) y la regla N-4 del juego (M-1);
     4. la acción;
     5. auditoría del intento, con su desenlace;
     6. 303 con un código estable, a `destino` (la misma pantalla desde la que
@@ -1457,6 +1481,22 @@ def _accion(
         )
 
     corrida = _corrida_visible(scope, job_id)
+    # M-2: EL ALCANCE DEL GESTOR, con la misma regla que
+    # `admin._exigir_alcance_del_gestor`. Va antes de decir nada de la corrida:
+    # a quien no es administrador, una corrida que no ve y una de un juego que
+    # no tiene le dan el MISMO 403, y la accion no hace de oraculo.
+    if not _al_alcance_del_gestor(
+        request, user, str((corrida or {}).get("workspace") or "") or None
+    ):
+        audit.warning(
+            "capacidad=%s operador=%s trabajo=%s resultado=RECHAZADO "
+            "codigo=FUERA_DEL_ALCANCE_DEL_GESTOR",
+            capacidad.name, quien, job_id,
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="Solo puedes actuar sobre ingestas de los juegos a los que tienes acceso.",
+        )
     if corrida is None:
         return _fallo("SOURCE_UNKNOWN")
     workspace = str(corrida.get("workspace") or "")

@@ -185,6 +185,12 @@ CATALOGO: dict[str, str] = {
         "se ha preparado nada: sin esa comprobacion lo preparado podria "
         "intentar crear algo que ya esta. Vuelve a intentarlo mas tarde; si "
         "sigue fallando, avisa a quien administra el servicio.",
+    # Varios juegos (M-1): lo aprobado dice ser de otro juego que la ingesta.
+    "SEAL_OTRO_JUEGO":
+        "Lo aprobado de esta ingesta dice pertenecer a un juego distinto del "
+        "de la ingesta, asi que no se ha comprobado el conocimiento ni se ha "
+        "preparado nada: hacerlo mezclaria lo de dos juegos. Avisa a quien "
+        "administra el servicio.",
     "AUDIT_CHAIN_BROKEN":
         "El registro de auditoria de esta revision no verifica, asi que no se "
         "ha preparado nada. Avisa a quien administra el servicio.",
