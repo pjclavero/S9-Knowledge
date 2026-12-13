@@ -280,7 +280,9 @@ def test_unidad_sin_juego_por_defecto_no_se_hereda_nada_hasta_declararlo(tmp_pat
     con_defecto = _autoridad(tmp_path / "dos", entorno_ws=WS_A)
     with auth_db.get_conn(db_path) as conn:
         viejo = _usuario(auth_db, conn, "viejo")
-        assert juegos.juegos_accesibles(conn, viejo, sin_defecto) == []
+        assert juegos.juegos_accesibles(conn, viejo, sin_defecto) == [], (
+            "se adivinó cuál era el juego de la instalación: sin juego por "
+            "defecto declarado, un usuario que ya existía recibe uno")
         assert auth_db.acceso_heredado_sembrado(conn) is None, (
             "se adivinó cuál era el juego de la instalación")
         assert juegos.aviso_acceso_heredado(conn, sin_defecto) is not None
