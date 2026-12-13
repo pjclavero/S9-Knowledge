@@ -193,6 +193,24 @@ def _regions_from(source: SourceInput) -> list[VisualRegion]:
     return regions
 
 
+def exigir_proveedor_permitido(provider_kind: str, options: IngestOptions) -> None:
+    """La UNICA puerta de politica de la via visual, para todo adaptador.
+
+    `processing_policy.allow_external_providers` se APLICA, no se declara: si
+    es `false`, ningun material de la fuente llega a un proveedor remoto ni la
+    traza puede decir `external`. La usan los adaptadores visuales y el PDF
+    escaneado (F-3); una copia por adaptador podria divergir sin que nadie lo
+    viera.
+    """
+    if provider_kind == "external" and not options.allow_external_providers:
+        raise errors.NormalizationError(
+            errors.EXTERNAL_PROVIDER_NOT_ALLOWED,
+            "proveedor visual externo con allow_external_providers=false: "
+            "la politica del asset prohibe exponer este material a un "
+            "proveedor remoto, y la traza no puede decir lo contrario",
+        )
+
+
 def _pending_episode(
     mode: str,
     region: VisualRegion,
@@ -484,13 +502,7 @@ class _BaseVisualAdapter(SourceAdapter):
         contradecia a si mismo: politica `false` y traza `external` en el mismo
         documento, ambos validos por separado.
         """
-        if provider_kind == "external" and not options.allow_external_providers:
-            raise errors.NormalizationError(
-                errors.EXTERNAL_PROVIDER_NOT_ALLOWED,
-                "proveedor visual externo con allow_external_providers=false: "
-                "la politica del asset prohibe exponer este material a un "
-                "proveedor remoto, y la traza no puede decir lo contrario",
-            )
+        exigir_proveedor_permitido(provider_kind, options)
 
     @property
     def is_stub(self) -> bool:  # type: ignore[override]

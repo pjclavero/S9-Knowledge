@@ -84,6 +84,9 @@ class PipelineConfig:
     #: `VisualProvider` para IMAGE/HANDWRITING/MAP/DIAGRAM. Sin el, esos
     #: adaptadores son stubs declarados y no producen evidencia.
     visual_provider: Any = None
+    #: F-3. Rasterizador de paginas de PDF (`PdftoppmRasterizer`). Con el y con
+    #: `visual_provider`, las paginas escaneadas de un PDF se leen con OCR.
+    pdf_rasterizer: Any = None
 
     # -- extraccion ---------------------------------------------------------
     with_temporal: bool = True

@@ -303,6 +303,34 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# 15. OCR local (F-1/F-3): tesseract-ocr + tesseract-ocr-spa + poppler-utils
+# ---------------------------------------------------------------------------
+# Sin ellos el servicio arranca y lee texto y PDF con texto, pero una imagen o
+# un PDF escaneado termina en OCR_NO_DISPONIBLE. Por eso es ADVERTENCIA, no
+# bloqueo; la pantalla de salud lo repite.
+ocr_cmd="${S9K_TESSERACT_CMD:-tesseract}"
+ocr_idioma="${S9K_OCR_IDIOMA:-spa}"
+if command -v "${ocr_cmd}" >/dev/null 2>&1; then
+    ok "OCR: tesseract presente (${ocr_cmd})"
+    ocr_langs="$("${ocr_cmd}" --list-langs 2>&1 || true)"
+    for ocr_l in ${ocr_idioma//+/ }; do
+        if printf '%s\n' "${ocr_langs}" | grep -qx "${ocr_l}"; then
+            ok "OCR: idioma ${ocr_l} instalado"
+        else
+            avso "OCR: falta el idioma ${ocr_l} de tesseract (paquete tesseract-ocr-${ocr_l}); imagenes y PDF escaneados terminaran en OCR_NO_DISPONIBLE"
+        fi
+    done
+else
+    avso "OCR: tesseract no instalado (paquetes tesseract-ocr tesseract-ocr-spa); imagenes y PDF escaneados terminaran en OCR_NO_DISPONIBLE"
+fi
+raster_cmd="${S9K_PDFTOPPM_CMD:-pdftoppm}"
+if command -v "${raster_cmd}" >/dev/null 2>&1; then
+    ok "OCR: pdftoppm presente (${raster_cmd})"
+else
+    avso "OCR: pdftoppm no instalado (paquete poppler-utils); los PDF escaneados terminaran en OCR_NO_DISPONIBLE"
+fi
+
+# ---------------------------------------------------------------------------
 # Resumen
 # ---------------------------------------------------------------------------
 log "=== Resumen preflight: ${warns} advertencias, ${blocks} bloqueos ==="

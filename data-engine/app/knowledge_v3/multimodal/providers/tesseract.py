@@ -190,6 +190,7 @@ class TesseractVisualProvider:
         executable: str | os.PathLike[str] | None = None,
         *,
         timeout_seconds: float = 30.0,
+        default_language: str | None = None,
     ) -> None:
         resolved = find_tesseract(executable)
         if not resolved:
@@ -198,7 +199,28 @@ class TesseractVisualProvider:
             )
         self.executable = resolved
         self.timeout_seconds = timeout_seconds
+        #: F-1. Idioma que se usa cuando la peticion no trae `language_hint`.
+        #: `None` conserva el comportamiento historico (ingles). El producto lo
+        #: fija a `spa` (`ingest_cli.proveedor_ocr_local`).
+        self.default_language = default_language
         self.version = self._version()
+
+    def languages(self) -> frozenset[str]:
+        """Idiomas instalados (`tesseract --list-langs`), p. ej. `{"spa", "eng"}`."""
+        completed = subprocess.run(
+            [self.executable, "--list-langs"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=self.timeout_seconds,
+        )
+        lineas = f"{completed.stdout or ''}\n{completed.stderr or ''}".splitlines()
+        # La cabecera («List of available languages in ... (3):») lleva espacios
+        # y dos puntos; un idioma es una sola palabra (`spa`, `eng`, `osd`).
+        return frozenset(
+            linea.strip() for linea in lineas
+            if linea.strip() and " " not in linea.strip() and ":" not in linea
+        )
 
     def _version(self) -> str:
         completed = subprocess.run(
@@ -248,7 +270,9 @@ class TesseractVisualProvider:
                 model="tesseract-lstm",
                 metadata={"diagnostic": "OCR_UNREADABLE_IMAGE", "word_count": 0},
             )
-        language_hint = (request.language_hint or "en").split("-", 1)[0].lower()
+        language_hint = (
+            request.language_hint or self.default_language or "en"
+        ).split("-", 1)[0].lower()
         language = self.LANGUAGE_CODES.get(language_hint, language_hint)
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as handle:
             handle.write(png)
@@ -271,6 +295,10 @@ class TesseractVisualProvider:
                 encoding="utf-8",
                 errors="replace",
                 timeout=self.timeout_seconds,
+                # F-1. Un solo hilo de OpenMP: cada hilo reserva su pila y su
+                # arena, y el hijo del worker vive bajo `RLIMIT_AS`
+                # (`jobs/limites`), que cuenta memoria VIRTUAL.
+                env={**os.environ, "OMP_THREAD_LIMIT": "1"},
             )
         finally:
             input_path.unlink(missing_ok=True)

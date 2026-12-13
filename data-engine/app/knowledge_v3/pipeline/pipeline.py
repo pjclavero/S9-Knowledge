@@ -380,7 +380,10 @@ class KnowledgePipeline:
             run.fragments = list(case.fragments)
             run.note("normalize", "PIPELINE_ENTERED_AT_EPISODES", case.source_id)
             return
-        registry = default_registry(visual_provider=self.config.visual_provider)
+        registry = default_registry(
+            visual_provider=self.config.visual_provider,
+            pdf_rasterizer=self.config.pdf_rasterizer,
+        )
         result: NormalizationResult = normalize(
             case.source, case.ingest_options, registry=registry
         )

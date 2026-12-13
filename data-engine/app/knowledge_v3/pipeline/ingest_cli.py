@@ -98,6 +98,7 @@ import hashlib
 import json
 import mimetypes
 import os
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -144,7 +145,44 @@ KIND_BY_EXTENSION = {
     # ofrecerlo. Un PDF escaneado NO entra por aqui: `run_ingest` lo detiene
     # antes de la corrida con `PDF_SIN_TEXTO_EXTRAIBLE` (no hay OCR).
     ".pdf": "PDF",
+    # F-1. IMAGENES CON TEXTO IMPRESO (foto, captura, escaneo). Las lee el OCR
+    # LOCAL (Tesseract + `spa`, carril `OCR_TEXT`) por el mismo camino que el
+    # PDF; una imagen sin texto se dice con `IMAGEN_SIN_TEXTO`.
+    ".png": "IMAGE",
+    ".jpg": "IMAGE",
+    ".jpeg": "IMAGE",
+    ".webp": "IMAGE",
+    ".tif": "IMAGE",
+    ".tiff": "IMAGE",
+    # F-5 (reconocido, no interpretado). Un dibujo vectorial no tiene texto
+    # que leer: necesita interpretacion visual (VLM, `VISUAL_INFERRED`), que
+    # no esta configurada. Se ofrece y termina con
+    # `INTERPRETACION_VISUAL_NO_CONFIGURADA`, no con «formato no soportado».
+    ".svg": "DIAGRAM",
 }
+
+#: F-1. `source_kind` que se leen con el OCR local.
+KINDS_OCR_IMAGEN = frozenset({"IMAGE", "CHARACTER_SHEET"})
+#: F-5. `source_kind` que solo se pueden INTERPRETAR (mapas, diagramas,
+#: dibujos) o TRANSCRIBIR a mano (manuscrito): necesitan un modelo de vision,
+#: y ninguno esta configurado en el producto.
+KINDS_INTERPRETACION_VISUAL = frozenset({"MAP", "DIAGRAM", "HANDWRITING"})
+
+#: Codigos de la via de imagen y OCR (F-1, F-3, F-5). Mismo trato que los del
+#: PDF: viajan en `PipelineError.code` y el handler los publica tal cual.
+OCR_NO_DISPONIBLE = "OCR_NO_DISPONIBLE"
+IMAGEN_SIN_TEXTO = "IMAGEN_SIN_TEXTO"
+IMAGEN_ILEGIBLE = "IMAGEN_ILEGIBLE"
+INTERPRETACION_VISUAL_NO_CONFIGURADA = "INTERPRETACION_VISUAL_NO_CONFIGURADA"
+PROVEEDOR_EXTERNO_NO_PERMITIDO = "PROVEEDOR_EXTERNO_NO_PERMITIDO"
+
+#: Idioma del OCR local. `spa` es el del contrato (`docs/v3/28` §3, §8); el
+#: despliegue puede pedir otro, o varios (`spa+eng`), en `worker.env`.
+ENV_OCR_IDIOMA = "S9K_OCR_IDIOMA"
+IDIOMA_OCR_POR_DEFECTO = "spa"
+#: Plazo de UNA llamada a Tesseract sobre una pagina a 300 ppp. El plazo del
+#: trabajo entero lo sigue mandando `jobs/limites` (S9K_INGEST_MAX_SECONDS).
+SEGUNDOS_OCR_POR_LLAMADA = 120.0
 
 #: Codigos estables con los que `run_ingest` rechaza un PDF ANTES de gastar la
 #: corrida. Viajan en `PipelineError.code`; el handler de la cola los publica
@@ -283,13 +321,28 @@ def build_source(path: Path, *, source_kind: Optional[str] = None) -> SourceInpu
         raise PipelineError("input", f"{path}: fichero vacio; no hay fuente que ingerir")
     extension = path.suffix.lower()
     mime, _ = mimetypes.guess_type(path.name)
+    kind = source_kind or KIND_BY_EXTENSION.get(extension)
     return SourceInput(
         data=data,
         original_name=path.name,
         original_location=path.resolve().as_uri(),
         mime_type=mime,
-        source_kind=source_kind or KIND_BY_EXTENSION.get(extension),
+        source_kind=kind,
+        payload=_region_de_imagen_suelta() if kind in KINDS_OCR_IMAGEN else None,
     )
+
+
+def _region_de_imagen_suelta() -> dict:
+    """F-1. Una imagen suelta es UNA pagina: la imagen entera, pagina 1.
+
+    Sin esto la evidencia de una foto no diria pagina ninguna, y la ficha de
+    revision la pintaria distinta de la de un PDF escaneado de una pagina, que
+    es el mismo material. Es la region por defecto del adaptador
+    (`visual.FULL_REGION_BBOX`, `region_id="full"`) con la pagina declarada.
+    """
+    from ..multimodal.adapters.visual import FULL_REGION_BBOX
+
+    return {"regions": [{"bbox": dict(FULL_REGION_BBOX), "region_id": "full", "page": 1}]}
 
 
 def exigir_texto_nativo_pdf(source: SourceInput) -> None:
@@ -314,6 +367,23 @@ def exigir_texto_nativo_pdf(source: SourceInput) -> None:
 
     `MemoryError` y `RecursionError` NO se traducen: son fallos del servidor y
     suben tal cual.
+
+    F-3: `run_ingest` ya no la usa para PARAR un PDF escaneado (lo manda al
+    OCR, ver `preparar_ocr`); se conserva como la comprobacion SIN OCR.
+    """
+    sonda = sondear_pdf(source)
+    if sonda.first_page is not None:
+        return
+    _pdf_sin_texto(source, sonda)
+
+
+def sondear_pdf(source: SourceInput) -> Any:
+    """La sonda de texto nativo, con cada defecto del FICHERO ya traducido.
+
+    Devuelve la `NativeTextProbe`. Levanta `PipelineError` con
+    `PDF_CON_CONTRASENA`, `PDF_CIFRADO_NO_SOPORTADO` o `PDF_ILEGIBLE` (que no se
+    abre, o ninguna pagina se puede leer). NO decide nada sobre un PDF sin
+    texto: eso depende de si hay OCR.
     """
     from ..multimodal import errors as normalization_errors
     from ..multimodal.adapters.pdf import probe_native_text
@@ -331,30 +401,320 @@ def exigir_texto_nativo_pdf(source: SourceInput) -> None:
             f"({exc.reason_code}): {exc.message}",
             code=codigo,
         ) from exc
-    if sonda.first_page is not None:
-        return
-    if sonda.unreadable_pages and len(sonda.unreadable_pages) == sonda.pages:
+    if (sonda.first_page is None and sonda.unreadable_pages
+            and len(sonda.unreadable_pages) == sonda.pages):
         raise PipelineError(
             "input",
             f"{PDF_ILEGIBLE}: {source.original_name}: ninguna de sus "
             f"{sonda.pages} paginas se puede leer",
             code=PDF_ILEGIBLE,
         )
+    return sonda
+
+
+def _pdf_sin_texto(source: SourceInput, sonda: Any, *, con_ocr: bool = False) -> None:
+    """Un PDF sin una sola pagina con texto: el codigo que corresponde.
+
+    `con_ocr=True` = el OCR local SI se paso por todas las paginas y tampoco
+    leyo nada; la prosa lo dice (el codigo es el mismo).
+    """
     if sonda.text_outside_pages:
         raise PipelineError(
             "input",
             f"{PDF_TEXTO_SOLO_EN_ANOTACIONES}: {source.original_name} no tiene "
             "texto en sus paginas; solo en anotaciones o campos de formulario, "
-            "que esta ingesta no lee",
+            "que esta ingesta no lee"
+            + ("; el OCR tampoco ha leido texto en ellas" if con_ocr else ""),
             code=PDF_TEXTO_SOLO_EN_ANOTACIONES,
         )
     raise PipelineError(
         "input",
         f"{PDF_SIN_TEXTO_EXTRAIBLE}: {source.original_name} no tiene texto "
-        "extraible en ninguna pagina (escaneado o solo imagen); necesita "
-        "OCR, y esta ingesta no lo hace",
+        "extraible en ninguna pagina (escaneado o solo imagen)"
+        + ("; el OCR local tampoco ha leido texto en ninguna" if con_ocr
+           else "; necesita OCR, y esta ingesta no lo hace"),
         code=PDF_SIN_TEXTO_EXTRAIBLE,
     )
+
+
+# ===========================================================================
+# F-1 / F-3 / F-5: OCR LOCAL PARA IMAGENES Y PDF ESCANEADOS
+# ===========================================================================
+
+class OcrConMemoria:
+    """El MISMO resultado para la MISMA peticion, sin volver a llamar al OCR.
+
+    `run_ingest` comprueba ANTES de la corrida que una imagen o un PDF
+    escaneado tienen texto que leer (si no, la corrida terminaria «bien» con
+    cero propuestas, que es justo lo que F-1 prohibe). Esa comprobacion y la
+    corrida piden lo mismo al OCR; con esta memoria la segunda vez no se
+    vuelve a ejecutar Tesseract y, sobre todo, el resultado es IDENTICO: lo
+    que se comprobo es lo que se ingiere.
+
+    La clave es la peticion entera (modo, region, pagina, idioma y el sha256 de
+    los bytes de la imagen). Solo guarda resultados (texto y cajas), no
+    imagenes.
+    """
+
+    def __init__(self, proveedor: Any) -> None:
+        self._proveedor = proveedor
+        self._memoria: dict = {}
+        self.provider_kind = str(getattr(proveedor, "provider_kind", "") or "")
+        self.name = getattr(proveedor, "name", "unknown")
+        self.version = getattr(proveedor, "version", "unknown")
+        #: Llamadas REALES al proveedor (las que no salieron de la memoria).
+        self.llamadas = 0
+
+    def recognize(self, request: Any) -> Any:
+        region = request.region
+        clave = (
+            request.mode, region.region_id, region.page, request.language_hint,
+            tuple(sorted((str(k), float(v)) for k, v in region.bbox.items()
+                         if isinstance(v, (int, float)))),
+            hashlib.sha256(request.data).hexdigest(),
+        )
+        if clave not in self._memoria:
+            self.llamadas += 1
+            self._memoria[clave] = self._proveedor.recognize(request)
+        return self._memoria[clave]
+
+
+def proveedor_ocr_local() -> Any:
+    """Tesseract local con el idioma del despliegue, o `OCR_NO_DISPONIBLE`.
+
+    Es el UNICO proveedor del carril `OCR_TEXT` (`docs/v3/28` §3, §8): un VLM no
+    puede ocupar este carril porque no da posiciones fiables. Se exige que el
+    idioma este instalado: sin `spa`, Tesseract «leeria» en ingles un texto en
+    espanol y lo daria por bueno.
+    """
+    from ..multimodal.providers.tesseract import (
+        TesseractNotAvailable,
+        TesseractVisualProvider,
+    )
+
+    pedido = (os.environ.get(ENV_OCR_IDIOMA) or "").strip() or IDIOMA_OCR_POR_DEFECTO
+    idiomas = [TesseractVisualProvider.LANGUAGE_CODES.get(i, i)
+               for i in pedido.lower().split("+") if i]
+    try:
+        proveedor = TesseractVisualProvider(
+            timeout_seconds=SEGUNDOS_OCR_POR_LLAMADA,
+            default_language="+".join(idiomas),
+        )
+        instalados = proveedor.languages()
+    except (TesseractNotAvailable, OSError, subprocess.SubprocessError) as exc:
+        raise PipelineError(
+            "input",
+            f"{OCR_NO_DISPONIBLE}: el OCR local (Tesseract) no esta disponible "
+            f"en este servidor: {type(exc).__name__}: {exc}",
+            code=OCR_NO_DISPONIBLE,
+        ) from exc
+    faltan = [i for i in idiomas if i not in instalados]
+    if faltan:
+        raise PipelineError(
+            "input",
+            f"{OCR_NO_DISPONIBLE}: Tesseract esta instalado pero le falta el "
+            f"idioma {'+'.join(faltan)} (paquete tesseract-ocr-{faltan[0]})",
+            code=OCR_NO_DISPONIBLE,
+        )
+    return proveedor
+
+
+def rasterizador_local() -> Any:
+    """`pdftoppm` (poppler-utils) local, o `OCR_NO_DISPONIBLE`."""
+    from ..multimodal.providers.rasterizer import (
+        PdftoppmRasterizer,
+        RasterizerNotAvailable,
+    )
+
+    try:
+        return PdftoppmRasterizer()
+    except RasterizerNotAvailable as exc:
+        raise PipelineError(
+            "input",
+            f"{OCR_NO_DISPONIBLE}: no se pueden convertir en imagen las paginas "
+            f"del PDF para leerlas con OCR: {exc}",
+            code=OCR_NO_DISPONIBLE,
+        ) from exc
+
+
+def _exigir_ocr(visual_provider: Any, options: IngestOptions) -> OcrConMemoria:
+    """El proveedor OCR de esta corrida, ya comprobado contra la politica (N-1).
+
+    N-1: nada sale a un proveedor externo salvo `compartido/` y `referencia/`,
+    y el externo esta APAGADO de serie. Esta ingesta no lo enciende nunca
+    (`allow_external_providers=False`), asi que un proveedor que se declare
+    externo se rechaza AQUI, antes de mandarle un solo byte, sea cual sea la
+    carpeta de la fuente.
+    """
+    from ..multimodal import errors as normalization_errors
+    from ..multimodal.adapters.visual import exigir_proveedor_permitido
+
+    proveedor = visual_provider if visual_provider is not None else proveedor_ocr_local()
+    options.processing_policy()
+    try:
+        exigir_proveedor_permitido(
+            str(getattr(proveedor, "provider_kind", "") or ""), options)
+    except normalization_errors.NormalizationError as exc:
+        raise PipelineError(
+            "input",
+            f"{PROVEEDOR_EXTERNO_NO_PERMITIDO}: el proveedor de reconocimiento "
+            "configurado es externo y esta fuente solo se procesa en local",
+            code=PROVEEDOR_EXTERNO_NO_PERMITIDO,
+        ) from exc
+    return proveedor if isinstance(proveedor, OcrConMemoria) else OcrConMemoria(proveedor)
+
+
+def _leer_con_ocr(proveedor: Any, request: Any, options: IngestOptions) -> Any:
+    """Una llamada al OCR con la politica comprobada DESPUES tambien."""
+    from ..multimodal import errors as normalization_errors
+    from ..multimodal.adapters.visual import exigir_proveedor_permitido
+
+    resultado = proveedor.recognize(request)
+    if resultado is not None:
+        try:
+            exigir_proveedor_permitido(str(resultado.provider or ""), options)
+        except normalization_errors.NormalizationError as exc:
+            raise PipelineError(
+                "input",
+                f"{PROVEEDOR_EXTERNO_NO_PERMITIDO}: el reconocimiento lo ha hecho "
+                "un proveedor externo y esta fuente solo se procesa en local",
+                code=PROVEEDOR_EXTERNO_NO_PERMITIDO,
+            ) from exc
+    return resultado
+
+
+def _lee_texto(resultado: Any) -> bool:
+    """¿El OCR ha leido TEXTO? Al menos una letra o cifra.
+
+    Un punto, una raya o una barra sueltos son la mota o el borde que el OCR
+    confunde con un signo, no texto impreso: con solo eso, la fuente no tiene
+    nada que revisar y se dice asi.
+    """
+    texto = "" if resultado is None else (resultado.text or "")
+    return any(c.isalnum() for c in texto)
+
+
+def exigir_texto_en_imagen(source: SourceInput, proveedor: Any,
+                           options: IngestOptions) -> None:
+    """Una imagen sin texto impreso legible no se ingiere: se dice por que.
+
+    La peticion es EXACTAMENTE la que hara `ImageAdapter` (region completa,
+    modo OCR), asi que con `OcrConMemoria` la corrida reutiliza este resultado.
+    """
+    from ..multimodal.adapters.visual import (
+        MODE_OCR,
+        ImageAdapter,
+        VisualRequest,
+        _regions_from,
+    )
+
+    resultado = None
+    for region in _regions_from(source):
+        resultado = _leer_con_ocr(proveedor, VisualRequest(
+            mode=MODE_OCR,
+            region=region,
+            data=source.data,
+            mime_type=source.mime_type or ImageAdapter.default_mime_type,
+            language_hint=options.language_hint,
+        ), options)
+        if _lee_texto(resultado):
+            return
+    diagnostico = "" if resultado is None else str(
+        (resultado.metadata or {}).get("diagnostic") or "")
+    if diagnostico == "OCR_UNREADABLE_IMAGE":
+        raise PipelineError(
+            "input",
+            f"{IMAGEN_ILEGIBLE}: {source.original_name} no se puede abrir como imagen",
+            code=IMAGEN_ILEGIBLE,
+        )
+    raise PipelineError(
+        "input",
+        f"{IMAGEN_SIN_TEXTO}: el OCR local no ha leido texto impreso en "
+        f"{source.original_name}; si es un dibujo, un mapa o un diagrama, "
+        "necesita interpretacion visual, que no esta configurada",
+        code=IMAGEN_SIN_TEXTO,
+    )
+
+
+def exigir_texto_en_pdf_escaneado(source: SourceInput, sonda: Any, proveedor: Any,
+                                  rasterizador: Any, options: IngestOptions) -> None:
+    """Un PDF sin texto nativo se lee con OCR; si el OCR no lee NADA, se para.
+
+    Se PARA en la primera pagina que el OCR lee: con un escaneado normal mira
+    una pagina. Las peticiones son las mismas que hara `PdfAdapter._ocr_page`,
+    asi que la memoria del proveedor evita leerla dos veces.
+    """
+    from ..multimodal.adapters.pdf import FULL_PAGE_BBOX
+    from ..multimodal.adapters.visual import MODE_OCR, VisualRegion, VisualRequest
+
+    for pagina in range(1, sonda.pages + 1):
+        try:
+            png = rasterizador.rasterize(source.data, pagina)
+        except (MemoryError, RecursionError):
+            raise
+        except Exception:  # noqa: BLE001 - esa pagina; se prueba la siguiente
+            continue
+        resultado = _leer_con_ocr(proveedor, VisualRequest(
+            mode=MODE_OCR,
+            region=VisualRegion(bbox=dict(FULL_PAGE_BBOX), region_id=f"p{pagina}",
+                                page=pagina),
+            data=png,
+            mime_type="image/png",
+            language_hint=options.language_hint,
+        ), options)
+        if _lee_texto(resultado):
+            return
+    _pdf_sin_texto(source, sonda, con_ocr=True)
+
+
+def preparar_ocr(source: SourceInput, options: IngestOptions, *,
+                 visual_provider: Any = None,
+                 pdf_rasterizer: Any = None) -> tuple:
+    """Que OCR lleva esta corrida: `(proveedor, rasterizador, estado)`.
+
+    * Dibujo, mapa, diagrama o manuscrito (F-5): `INTERPRETACION_VISUAL_NO_CONFIGURADA`.
+    * Imagen (F-1): OCR OBLIGATORIO; sin Tesseract, `OCR_NO_DISPONIBLE`; sin
+      texto, `IMAGEN_SIN_TEXTO`.
+    * PDF sin una sola pagina con texto nativo (F-3): OCR OBLIGATORIO; si el
+      OCR tampoco lee nada, `PDF_SIN_TEXTO_EXTRAIBLE`.
+    * PDF con texto nativo: el OCR es para sus paginas escaneadas, si las hay.
+      Si no esta instalado NO se para (el texto nativo se lee igual) y el
+      estado lo dice, para que la pantalla lo cuente.
+    * Texto, Markdown: `(None, None, None)`, nada cambia.
+
+    Todo ANTES de la corrida: no se gasta una ingesta en algo que no puede
+    producir nada que revisar.
+    """
+    kind = source.source_kind
+    if kind in KINDS_INTERPRETACION_VISUAL:
+        raise PipelineError(
+            "input",
+            f"{INTERPRETACION_VISUAL_NO_CONFIGURADA}: {source.original_name} es "
+            f"de tipo {kind}; necesita interpretacion visual (un modelo de "
+            "vision, VISUAL_INFERRED), que no esta configurada",
+            code=INTERPRETACION_VISUAL_NO_CONFIGURADA,
+        )
+    if kind in KINDS_OCR_IMAGEN:
+        proveedor = _exigir_ocr(visual_provider, options)
+        exigir_texto_en_imagen(source, proveedor, options)
+        return proveedor, None, {"disponible": True, "motivo": None}
+    if kind != "PDF":
+        return None, None, None
+    sonda = sondear_pdf(source)
+    if sonda.first_page is not None:
+        try:
+            proveedor = _exigir_ocr(visual_provider, options)
+            rasterizador = (pdf_rasterizer if pdf_rasterizer is not None
+                            else rasterizador_local())
+        except PipelineError as exc:
+            if exc.code != OCR_NO_DISPONIBLE:
+                raise
+            return None, None, {"disponible": False, "motivo": OCR_NO_DISPONIBLE}
+        return proveedor, rasterizador, {"disponible": True, "motivo": None}
+    proveedor = _exigir_ocr(visual_provider, options)
+    rasterizador = pdf_rasterizer if pdf_rasterizer is not None else rasterizador_local()
+    exigir_texto_en_pdf_escaneado(source, sonda, proveedor, rasterizador, options)
+    return proveedor, rasterizador, {"disponible": True, "motivo": None}
 
 
 def input_hash_of(source: SourceInput) -> dict:
@@ -368,7 +728,10 @@ def input_hash_of(source: SourceInput) -> dict:
     resultado no significaba nada. El valor coincide con `content_hash` del
     asset, que es el sha256 de los mismos bytes.
     """
-    if source.source_kind == "PDF":
+    if (source.source_kind == "PDF"
+            or source.source_kind in KINDS_OCR_IMAGEN
+            or source.source_kind in KINDS_INTERPRETACION_VISUAL):
+        # F-1: una imagen tambien es binaria; mismo criterio que el PDF.
         return {"algorithm": "sha256", "value": hashlib.sha256(source.data).hexdigest()}
     return sha256_hash(source.data.decode("utf-8", errors="replace"))
 
@@ -413,12 +776,19 @@ def run_ingest(
     writer_env: Optional[dict] = None,
     review_proposals_dir: Optional[Path] = None,
     job_id: Optional[str] = None,
+    visual_provider: Any = None,
+    pdf_rasterizer: Any = None,
 ) -> dict:
     """Corre la cadena sobre UN fichero y devuelve el informe estructurado.
 
     `driver` presente = el mundo sale del GRAFO, no del fichero `--catalogo`.
     Leer no es escribir: con `apply=False` el driver solo se usa para la
     consulta de solo lectura del catalogo, y el writer sigue simulando.
+
+    F-1/F-3. `visual_provider` y `pdf_rasterizer` existen para INYECTAR un
+    doble en las pruebas. `None` (el producto) = los LOCALES del despliegue
+    (`proveedor_ocr_local`, `rasterizador_local`), y solo cuando la fuente los
+    necesita (`preparar_ocr`). Nunca se resuelve un proveedor externo.
     """
     # EQUIPO 6C. FAIL CLOSED lo antes posible: si el ambito es de partida y no
     # hay sesion de revelacion declarada, no se abre conexion, no se extrae y
@@ -488,22 +858,27 @@ def run_ingest(
     else:
         entities = declaradas
     source = build_source(path, source_kind=source_kind)
-    if source.source_kind == "PDF":
-        # ANTES de la corrida: un PDF sin texto no produce nada que revisar, y
-        # decirlo despues de recorrer la cadena seria tarde y seria un cero.
-        exigir_texto_nativo_pdf(source)
     options = IngestOptions(
         workspace=ws,
         collection_id=collection,
         ingested_at=ingested,
         game_profile=profile.profile_id,
     )
+    # ANTES de la corrida (F-1, F-3, F-5): una imagen o un PDF sin texto que
+    # leer no produce nada que revisar, y decirlo despues de recorrer la cadena
+    # seria tarde y seria un cero. Un PDF escaneado ya no se para: va al OCR.
+    ocr_proveedor, ocr_rasterizador, ocr_estado = preparar_ocr(
+        source, options,
+        visual_provider=visual_provider, pdf_rasterizer=pdf_rasterizer)
     config = PipelineConfig(
         workspace=ws,
         collection_id=collection,
         profile=profile,
         now=moment,
         ingested_at=ingested,
+        # F-1/F-3. El OCR LOCAL que `preparar_ocr` ya comprobo (o `None`).
+        visual_provider=ocr_proveedor,
+        pdf_rasterizer=ocr_rasterizador,
         # EQUIPO 5A. `--partida` llegaba hasta aqui y se quedaba en la puerta:
         # se usaba para LEER el catalogo acotado (`catalog_rows`) y para el
         # documento de rollback, pero NUNCA entraba en la corrida, asi que el
@@ -615,6 +990,10 @@ def run_ingest(
     # Lo que el writer HIZO, publicado en el informe. `ingest_report` no lo
     # traia porque hasta ahora no habia escritura que contar; sin este bloque,
     # un APPLY exitoso y uno abortado producen actas indistinguibles.
+    # F-1/F-3. Si esta corrida necesitaba o podia usar OCR, se dice si lo
+    # tenia. Una fuente de texto no gana la clave.
+    if ocr_estado is not None:
+        report["ocr"] = dict(ocr_estado)
     run = result.runs[0]
     escritura = run.write_result
     # EL PAQUETE DE PROCEDENCIA, PUBLICADO. Es lo unico que el fichero de plan

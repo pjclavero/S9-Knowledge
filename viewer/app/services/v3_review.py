@@ -19,6 +19,7 @@ from typing import Any, Iterable, Mapping
 
 from app import service_identity
 from app.authz.scope import UNRESTRICTED, VisibilityScope
+from app.evidence_region import region_en_porcentaje
 from app.labels import negation_code, negation_label
 from app.services.v3_glossary_candidates import GlossaryCandidateStore
 from app.services.v3_review_store import SQLiteReviewStore
@@ -1055,6 +1056,9 @@ class ReviewService:
             "evidence_before": before,
             "evidence_literal": literal,
             "evidence_after": after,
+            # F-2: la region de la imagen o pagina escaneada (OCR), o `None`.
+            "evidence_region": region_en_porcentaje(
+                (proposal.get("evidence") or {}).get("bbox")),
             "reason_explanations": [
                 {"code": str(code), "label": reason_label(str(code))}
                 for code in engine.get("reason_codes", [])

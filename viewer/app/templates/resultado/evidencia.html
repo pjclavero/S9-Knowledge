@@ -80,6 +80,16 @@
           {% if ev.fragmento.start is not none and ev.fragmento.end is not none %}
             {{ ev.fragmento.start }}–{{ ev.fragmento.end }}
           {% else %}no consta{% endif %}</dd>
+        {% if ev.region %}
+        {#- F-2: solo cuando el fragmento tiene region (OCR); un texto no la
+            tiene y no se pinta un «no consta» que no aporta nada. -#}
+        <dt>Región en la imagen</dt>
+        <dd data-field="region" data-role="region-de-la-evidencia"
+            data-x="{{ ev.region.x }}" data-y="{{ ev.region.y }}"
+            data-width="{{ ev.region.width }}" data-height="{{ ev.region.height }}">
+          desde {{ ev.region.x }} % a la izquierda y {{ ev.region.y }} % arriba,
+          {{ ev.region.width }} % de ancho y {{ ev.region.height }} % de alto</dd>
+        {% endif %}
         <dt>Pasaje</dt>
         <dd data-field="episodio">
           {% if ev.episodio %}

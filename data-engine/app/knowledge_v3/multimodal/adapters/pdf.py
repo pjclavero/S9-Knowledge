@@ -28,18 +28,52 @@ un defecto de la pagina y se deja subir.
 
 Dependencias: `pypdf` y, para los PDF cifrados con AES, `cryptography`; las
 dos pineadas en `data-engine/requirements.lock`.
+
+PAGINAS ESCANEADAS -> OCR LOCAL (F-3)
+-------------------------------------
+Si se le inyectan un proveedor OCR (`ocr_provider`, Tesseract en el producto)
+y un rasterizador (`rasterizer`, `pdftoppm`), cada pagina SIN texto nativo se
+dibuja como imagen y se lee con el carril `OCR_TEXT`: sale un episodio
+`OCR_TEXT` con su `page` y fragmentos con `bbox` medido por el proveedor,
+exactamente los mismos que produce una imagen (`visual._episode_from_result`).
+La politica de proveedores es la de la via visual
+(`visual.exigir_proveedor_permitido`), ANTES y DESPUES de invocar.
+
+Una pagina que el OCR tampoco lee (en blanco, ilegible, o pdftoppm no la
+dibuja) sigue siendo un episodio pendiente `NO_NATIVE_TEXT`, ahora con el
+diagnostico del OCR en `ocr_diagnostic`, y se sigue declarando en
+`pdf_pages_pending_recognition`. Las paginas con texto nativo NO pasan por OCR.
+Sin proveedor o sin rasterizador el adaptador hace exactamente lo de antes.
 """
 from __future__ import annotations
 
 import io
+import subprocess
 from dataclasses import dataclass
 from typing import Any, Optional
 
 from .. import errors
-from ..base import AdapterOutput, EpisodeDraft, IngestOptions, SourceAdapter, SourceInput
+from ..base import (
+    AdapterOutput,
+    EpisodeDraft,
+    IngestOptions,
+    Provider,
+    SourceAdapter,
+    SourceInput,
+    provider_step,
+)
 from ..quality import NO_NATIVE_TEXT, PAGE_UNREADABLE, pending_quality, quality
 from ..textutil import join_wrapped_lines
 from .text import episodes_from_text
+from .visual import (
+    MODE_OCR,
+    STEP_VISION,
+    VisualRegion,
+    VisualRequest,
+    VisualResult,
+    _episode_from_result,
+    exigir_proveedor_permitido,
+)
 
 #: Caracteres no blancos minimos para considerar que una pagina tiene texto
 #: nativo aprovechable. Por debajo, la pagina se enruta a OCR en vez de dar por
@@ -216,7 +250,87 @@ class PdfAdapter(SourceAdapter):
 
     min_native_chars = MIN_NATIVE_CHARS
 
+    def __init__(self, ocr_provider: Optional[Any] = None,
+                 rasterizer: Optional[Any] = None) -> None:
+        #: F-3. Los dos o ninguno: sin rasterizador no hay imagen que leer, y
+        #: sin proveedor no hay quien la lea.
+        self.ocr_provider = ocr_provider
+        self.rasterizer = rasterizer
+
+    @property
+    def ocr_enabled(self) -> bool:
+        return self.ocr_provider is not None and self.rasterizer is not None
+
+    def _ocr_page(
+        self, source: SourceInput, options: IngestOptions, page: int,
+        results: list[VisualResult],
+    ) -> tuple[Optional[EpisodeDraft], Optional[str]]:
+        """Pagina sin texto nativo -> `(episodio OCR_TEXT, None)` o `(None, diagnostico)`.
+
+        Un fallo de ESTA pagina (no se puede dibujar, el OCR falla o no ve
+        texto) devuelve su diagnostico y el documento sigue. Los fallos del
+        servidor y la violacion de politica suben.
+        """
+        try:
+            png = self.rasterizer.rasterize(source.data, page)
+        except SERVER_FAILURES:
+            raise
+        except Exception as exc:  # noqa: BLE001 - la pagina, no el documento
+            return None, f"OCR_PAGINA_NO_RASTERIZABLE:{type(exc).__name__}"
+        region = VisualRegion(bbox=dict(FULL_PAGE_BBOX), region_id=f"p{page}", page=page)
+        try:
+            result = self.ocr_provider.recognize(
+                VisualRequest(
+                    mode=MODE_OCR,
+                    region=region,
+                    data=png,
+                    mime_type="image/png",
+                    language_hint=options.language_hint,
+                )
+            )
+        except SERVER_FAILURES:
+            raise
+        except (subprocess.SubprocessError, OSError) as exc:
+            return None, f"OCR_FALLIDO:{type(exc).__name__}"
+        if result is None:
+            return None, "OCR_SIN_RESPUESTA"
+        if result.mode != MODE_OCR:
+            raise errors.NormalizationError(
+                errors.MISSING_PAYLOAD,
+                f"el proveedor respondio en modo {result.mode!r} a una peticion OCR",
+            )
+        # Comprobacion POSTERIOR, como en la via visual: el resultado declara
+        # siempre su clase de proveedor.
+        exigir_proveedor_permitido(result.provider, options)
+        episode = _episode_from_result(result, region)
+        if not episode.text:
+            return None, str(result.metadata.get("diagnostic") or "OCR_NO_TEXT_DETECTED")
+        results.append(result)
+        return episode, None
+
+    @staticmethod
+    def _ocr_step(results: list[VisualResult]) -> dict:
+        first = results[0]
+        provider = {
+            "local": Provider.LOCAL,
+            "ollama": Provider.OLLAMA,
+        }.get(first.provider, Provider.EXTERNAL)
+        return provider_step(
+            STEP_VISION, provider, first.name, first.version,
+            ["text", "bbox", "confidence"], model=first.model,
+        )
+
     def extract(self, source: SourceInput, options: IngestOptions) -> AdapterOutput:
+        if self.ocr_enabled:
+            # ANTES de abrir nada: la politica se valida y el proveedor se
+            # comprueba por su clase declarada, para que una pagina privada no
+            # llegue nunca a un proveedor que no puede recibirla.
+            options.processing_policy()
+            exigir_proveedor_permitido(
+                str(getattr(self.ocr_provider, "provider_kind", "") or ""), options
+            )
+        ocr_results: list[VisualResult] = []
+        ocr_pages: list[int] = []
         reader = _open_reader(source.data, source.original_name)
         try:
             pages = list(reader.pages)
@@ -263,6 +377,14 @@ class PdfAdapter(SourceAdapter):
                 with_text += 1
                 episodes.extend(episodes_from_text(join_wrapped_lines(text), page=index))
             else:
+                ocr_diagnostic = None
+                if self.ocr_enabled:
+                    ocr_episode, ocr_diagnostic = self._ocr_page(
+                        source, options, index, ocr_results)
+                    if ocr_episode is not None:
+                        ocr_pages.append(index)
+                        episodes.append(ocr_episode)
+                        continue
                 pending.append(index)
                 episodes.append(
                     EpisodeDraft(
@@ -278,6 +400,10 @@ class PdfAdapter(SourceAdapter):
                         },
                     )
                 )
+                if ocr_diagnostic is not None:
+                    # El OCR SI se intento y no leyo nada: se dice por que,
+                    # para no confundirla con una pagina que nadie miro.
+                    episodes[-1].metadata["ocr_diagnostic"] = ocr_diagnostic
 
         if len(unreadable) == len(pages):
             # NI UNA pagina se pudo leer: eso ya no es «una pagina rota», es un
@@ -287,15 +413,22 @@ class PdfAdapter(SourceAdapter):
                 f"{source.original_name}: ninguna de sus {len(pages)} paginas se puede leer",
             )
 
+        trace_steps = [self.local_step(["episodes", "text", "page", "evidence_fragments"])]
+        report: dict[str, Any] = {
+            "pdf_pages": len(pages),
+            "pdf_pages_with_native_text": with_text,
+            "pdf_pages_pending_recognition": pending,
+            "pdf_pages_unreadable": unreadable,
+        }
+        if self.ocr_enabled:
+            # Solo cuando habia OCR: sin el, el informe queda como antes.
+            report["pdf_pages_ocr"] = ocr_pages
+            if ocr_results:
+                trace_steps.insert(0, self._ocr_step(ocr_results))
         return AdapterOutput(
             source_kind="PDF",
             mime_type="application/pdf",
             episodes=episodes,
-            trace_steps=[self.local_step(["episodes", "text", "page", "evidence_fragments"])],
-            report={
-                "pdf_pages": len(pages),
-                "pdf_pages_with_native_text": with_text,
-                "pdf_pages_pending_recognition": pending,
-                "pdf_pages_unreadable": unreadable,
-            },
+            trace_steps=trace_steps,
+            report=report,
         )

@@ -317,10 +317,35 @@ CATALOGO: dict[str, str] = {
         "en el servidor para quien lo administra.",
     # --- PDF (P2): el defecto esta en el documento, no en el servidor ---
     "PDF_SIN_TEXTO_EXTRAIBLE":
-        "Este PDF no tiene texto extraible: parece escaneado o hecho solo de "
-        "imagenes, y necesita OCR, que esta ingesta todavia no hace. No se ha "
-        "ingerido nada. Si tienes una version del documento con texto "
-        "seleccionable, sube esa.",
+        "Este PDF no tiene texto extraible en ninguna pagina, y el OCR "
+        "tampoco ha podido leer texto impreso en ellas: parecen paginas en "
+        "blanco, dibujos o fotografias sin texto. No se ha ingerido nada. Si "
+        "tienes una version del documento con texto seleccionable o un escaneo "
+        "mas nitido, sube esa.",
+    # --- imagenes y OCR local (F-1, F-3, F-5) ---
+    "OCR_NO_DISPONIBLE":
+        "Esta fuente necesita OCR para leer su texto, y el OCR local "
+        "(Tesseract con el idioma espanol, y poppler-utils para los PDF) no "
+        "esta instalado en el servidor. No se ha ingerido nada. Avisa a quien "
+        "administra el servicio; la pantalla de salud dice que falta.",
+    "IMAGEN_SIN_TEXTO":
+        "El OCR no ha leido texto impreso en esta imagen. Si es una foto, una "
+        "captura o un escaneo con texto, prueba con una imagen mas nitida. Si "
+        "es un dibujo, un mapa o un diagrama, este tipo de imagen necesita "
+        "interpretacion visual, que no esta configurada. No se ha ingerido nada.",
+    "IMAGEN_ILEGIBLE":
+        "Este fichero no se puede abrir como imagen: esta danado o no es del "
+        "formato que dice su extension. No se ha ingerido nada. Prueba a "
+        "guardarlo de nuevo como PNG o JPEG.",
+    "INTERPRETACION_VISUAL_NO_CONFIGURADA":
+        "Este tipo de imagen (dibujo, mapa, diagrama o manuscrito) necesita "
+        "interpretacion visual, que no esta configurada: no tiene texto "
+        "impreso que el OCR pueda leer. No se ha ingerido nada.",
+    "PROVEEDOR_EXTERNO_NO_PERMITIDO":
+        "El reconocimiento configurado para esta fuente es un proveedor "
+        "externo, y esta fuente solo se puede procesar en el propio servidor. "
+        "No se ha enviado nada fuera ni se ha ingerido nada. Avisa a quien "
+        "administra el servicio.",
     "PDF_ILEGIBLE":
         "Este PDF no se puede leer: esta danado o incompleto, o ninguna de sus "
         "paginas se puede abrir. No se ha ingerido nada. Prueba a guardar o "
@@ -337,8 +362,8 @@ CATALOGO: dict[str, str] = {
     "PDF_TEXTO_SOLO_EN_ANOTACIONES":
         "Las paginas de este PDF no tienen texto propio: el unico texto esta en "
         "anotaciones o en campos de formulario, que esta ingesta no lee. No se "
-        "ha ingerido nada. Si el contenido esta en la pagina como imagen, "
-        "necesitaria OCR, que esta ingesta todavia no hace.",
+        "ha ingerido nada. El OCR tampoco ha leido texto impreso en sus "
+        "paginas.",
     "FUENTE_DEMASIADO_GRANDE":
         "Esta fuente supera el tamano maximo que este servicio acepta para una "
         "ingesta, asi que no se ha ingerido nada. Dividela en partes mas "
@@ -435,9 +460,22 @@ CARENCIAS = {
     # P2. Lo publica el handler de la cola a partir del informe del propio
     # adaptador PDF: paginas sin texto nativo que se quedaron sin leer.
     "PDF_PAGINAS_SIN_TEXTO":
-        "Algunas paginas de este PDF no tienen texto extraible (parecen "
-        "escaneadas o son solo imagen) y no se han leido: necesitarian OCR, "
-        "que esta ingesta todavia no hace. El resumen dice cuantas son.",
+        "Algunas paginas de este PDF no tienen texto extraible y no se han "
+        "leido: el OCR no ha encontrado texto impreso en ellas (en blanco, "
+        "dibujos o fotografias) o no esta instalado, y entonces se avisa "
+        "aparte. El resumen dice cuantas son.",
+    # F-3. Las paginas sin texto se quedaron sin leer porque el OCR local NO
+    # esta instalado en el servidor: no es un defecto de la pagina.
+    "PDF_PAGINAS_SIN_OCR":
+        "El OCR local no esta instalado en el servidor, asi que las paginas "
+        "escaneadas de este PDF no se han leido; el resto si. Avisa a quien "
+        "administra el servicio; la pantalla de salud dice que falta.",
+    # F-1/F-5. De la imagen se ha leido el texto impreso, pero lo que es dibujo
+    # no se ha interpretado.
+    "IMAGEN_SIN_INTERPRETACION_VISUAL":
+        "Se ha leido el texto impreso de la imagen con OCR. Lo que en ella es "
+        "dibujo, mapa o diagrama no se ha interpretado: necesita "
+        "interpretacion visual, que no esta configurada.",
     # P2-4. Paginas que pypdf no pudo leer: se saltaron y el resto del libro
     # siguio. No es que esten escaneadas: es que no se pueden abrir.
     "PDF_PAGINAS_ILEGIBLES":

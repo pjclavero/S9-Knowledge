@@ -143,6 +143,19 @@ def _is_hash_block(value: Any) -> bool:
     )
 
 
+#: Las cuatro medidas de una caja de evidencia (`_common-v3#/$defs/bbox`).
+BBOX_FIELDS = ("x", "y", "width", "height")
+
+
+def _is_bbox(value: Any) -> bool:
+    """Una caja del contrato: las cuatro medidas numericas (no booleanas)."""
+    return isinstance(value, dict) and all(
+        isinstance(value.get(campo), (int, float))
+        and not isinstance(value.get(campo), bool)
+        for campo in BBOX_FIELDS
+    )
+
+
 def flatten_document(doc: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """Documento de contrato -> propiedades escalares + lista de lo omitido.
 
@@ -164,6 +177,18 @@ def flatten_document(doc: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
             continue
         if _is_hash_block(value):
             props[f"{key}_value"] = value["value"]
+            continue
+        if key == "bbox" and _is_bbox(value):
+            # F-2. La REGION de la evidencia (OCR de una imagen o de una pagina
+            # escaneada) se proyecta a cuatro escalares consultables, igual que
+            # el bloque de hash: `bbox_x`, `bbox_y`, `bbox_width`, `bbox_height`
+            # (y `bbox_page` si la caja la trae). Antes se omitia entera y la
+            # ficha de resultado no podia decir de que trozo salia la cita.
+            for campo in BBOX_FIELDS:
+                props[f"bbox_{campo}"] = float(value[campo])
+            pagina = value.get("page")
+            if isinstance(pagina, int) and not isinstance(pagina, bool):
+                props["bbox_page"] = pagina
             continue
         if isinstance(value, (str, int, float, bool)):
             props[key] = value

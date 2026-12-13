@@ -24,6 +24,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional, Sequence
 
+from app.evidence_region import region_en_porcentaje
 from app.labels import negation_code, negation_kind_label, negation_label
 from app.services.v3_review import VALID_ENGINE_DECISIONS, reason_label
 
@@ -165,6 +166,9 @@ def row_view(item: dict[str, Any]) -> dict[str, Any]:
             and not isinstance(evidence.get("page"), bool)
             else None
         ),
+        # F-2: la REGION de la imagen o de la pagina escaneada de donde sale
+        # la cita (OCR), en porcentajes. `None` = la evidencia no tiene region.
+        "evidence_region": region_en_porcentaje(evidence.get("bbox")),
         "has_evidence": bool(_text(literal).strip()),
         # Candidato
         "subject": _clean(claim.get("subject")),

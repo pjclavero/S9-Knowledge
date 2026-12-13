@@ -1,0 +1,16 @@
+{#- F-2. LA REGION DE LA EVIDENCIA (OCR de una imagen o de una pagina escaneada).
+    Espera `row.evidence_region` = {x, y, width, height} en porcentaje, o nada.
+    Se pinta en texto (lo que se lee) y como una caja proporcional sobre un
+    marco que representa la imagen o la pagina entera. No se sirve la imagen ni
+    un recorte: el contrato de evidencia no lo preve. -#}
+{% if row.evidence_region %}
+  {% set reg = row.evidence_region %}
+  <div data-role="region-de-la-evidencia"
+       data-x="{{ reg.x }}" data-y="{{ reg.y }}"
+       data-width="{{ reg.width }}" data-height="{{ reg.height }}">
+    <p>Región de la imagen leída con OCR: desde {{ reg.x }} % a la izquierda y {{ reg.y }} % arriba, {{ reg.width }} % de ancho y {{ reg.height }} % de alto.</p>
+    <div aria-hidden="true" style="position: relative; width: 8rem; height: 10rem; border: 1px solid currentColor;">
+      <div style="position: absolute; left: {{ reg.x }}%; top: {{ reg.y }}%; width: {{ reg.width }}%; height: {{ reg.height }}%; outline: 2px solid currentColor;"></div>
+    </div>
+  </div>
+{% endif %}

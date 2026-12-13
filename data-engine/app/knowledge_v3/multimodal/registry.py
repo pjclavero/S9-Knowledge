@@ -117,13 +117,18 @@ class AdapterRegistry:
 
 
 def default_registry(
-    *, visual_provider: Optional[object] = None, extra: Iterable[SourceAdapter] = ()
+    *, visual_provider: Optional[object] = None, extra: Iterable[SourceAdapter] = (),
+    pdf_rasterizer: Optional[object] = None,
 ) -> AdapterRegistry:
     """Registro con los adaptadores de serie.
 
     `visual_provider` se inyecta en los adaptadores visuales (OCR, HTR, imagen,
     dibujo). Si es `None`, esos adaptadores siguen registrados pero producen
     episodios pendientes de proveedor: declarados, no fingidos.
+
+    F-3. Con `visual_provider` Y `pdf_rasterizer`, el adaptador PDF lee con OCR
+    las paginas sin texto nativo. Con uno solo de los dos, o ninguno, el PDF
+    se comporta como antes (paginas pendientes).
     """
     from .adapters.markdown import MarkdownAdapter
     from .adapters.pdf import PdfAdapter
@@ -145,7 +150,7 @@ def default_registry(
             PlainTextAdapter(),
             MarkdownAdapter(),
             CsvTableAdapter(),
-            PdfAdapter(),
+            PdfAdapter(ocr_provider=visual_provider, rasterizer=pdf_rasterizer),
             AudioTranscriptAdapter(),
             VideoTranscriptAdapter(),
             YouTubeTranscriptAdapter(),

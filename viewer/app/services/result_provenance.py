@@ -76,6 +76,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from app.evidence_region import region_en_porcentaje
 from app.labels import NEGACION_NO_DISPONIBLE, negation_code, negation_label
 from app.providers.provenance_reader import ProvenanceReader
 
@@ -694,7 +695,14 @@ def detalle_de_asercion(
                 fuente = reader.source(workspace, fr["source_asset_id"])
             except Exception:  # noqa: BLE001
                 fuente = None
-        filas.append({"fragmento": fr, "episodio": episodio, "fuente": fuente})
+        # F-2: la REGION de la imagen o pagina escaneada de donde sale la cita
+        # (OCR), si el writer la guardo. Sin las cuatro medidas, `None`.
+        region = region_en_porcentaje({
+            "x": fr.get("bbox_x"), "y": fr.get("bbox_y"),
+            "width": fr.get("bbox_width"), "height": fr.get("bbox_height"),
+        })
+        filas.append({"fragmento": fr, "episodio": episodio, "fuente": fuente,
+                      "region": region})
 
     return DetalleEvidencia(
         apply_id=apply_id, workspace=workspace, assertion_id=assertion_id,

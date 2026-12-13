@@ -10,7 +10,7 @@ QUE DEFIENDE ESTA SUITE
    (`maxLength`): lo que pasa del techo se trocea en episodios o fragmentos,
    cada uno con sus offsets exactos y su pagina. El contrato no se toca.
 3. Un PDF SIN TEXTO (escaneado) termina en error con un codigo propio y una
-   frase que dice que necesita OCR, antes de gastar la corrida; no en un
+   frase que dice que ni el OCR lee nada, antes de gastar la corrida; no en un
    «terminado» con cero resultados.
 4. Un `.md` sigue exactamente igual: por debajo del techo la segmentacion es
    la de siempre y su propuesta no gana claves.
@@ -325,7 +325,8 @@ def test_el_worker_deja_el_pdf_escaneado_en_error_permanente_con_su_frase(
         tmp_path, grafo_vacio):
     """El recorrido de la cola de verdad: el trabajo termina FAILED a la
     primera (no se reintenta lo que no puede cambiar), con el codigo en su
-    columna y una frase que dice que hace falta OCR. Sin rutas."""
+    columna y una frase que dice que el OCR tampoco ha leido nada (F-3: el
+    PDF en blanco pasa por el OCR local antes de pararse). Sin rutas."""
     pdf = tmp_path / "escaneado.pdf"
     pdf.write_bytes(make_pdf([[], []]))
     # La fuente va junto a su perfil, como la deja el catalogo en una boveda
@@ -351,7 +352,8 @@ def test_el_worker_deja_el_pdf_escaneado_en_error_permanente_con_su_frase(
     assert final["error_code"] == "PDF_SIN_TEXTO_EXTRAIBLE"
     mensaje = final["error_message"] or ""
     assert mensaje.startswith("PDF_SIN_TEXTO_EXTRAIBLE: ")
-    assert "necesita OCR" in mensaje
+    # F-3: el PDF en blanco YA ha pasado por el OCR local, y la frase lo dice.
+    assert "OCR tampoco" in mensaje
     assert str(tmp_path) not in mensaje and "escaneado.pdf" not in mensaje
     assert "PDF_SIN_TEXTO_EXTRAIBLE" in ingest_v3.PERMANENTES
     assert "PDF_ILEGIBLE" in ingest_v3.PERMANENTES

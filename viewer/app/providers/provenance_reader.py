@@ -87,6 +87,9 @@ CAMPOS_EPISODIO: tuple[str, ...] = (
 CAMPOS_FRAGMENTO: tuple[str, ...] = (
     "fragment_id", "episode_id", "source_asset_id", "literal_text",
     "page", "start", "end", "media_type", "time_start", "time_end",
+    # F-2. La REGION de la imagen o de la pagina escaneada (OCR), proyectada
+    # por el writer (`writer/provenance.flatten_document`) en escalares.
+    "bbox_x", "bbox_y", "bbox_width", "bbox_height",
 )
 
 #: Campos que NUNCA pueden viajar, escritos aqui para que la suite pueda

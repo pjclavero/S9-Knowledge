@@ -778,6 +778,56 @@ def check_vault(vault_root: Optional[str] = None,
                     "opcional": True, "carpetas": carpetas}, latency_ms=t.ms)
 
 
+# ---------------------------------------------------------------------------
+# OCR local (F-1/F-3): Tesseract + idioma, y pdftoppm para los PDF escaneados
+# ---------------------------------------------------------------------------
+
+def check_ocr(tesseract_cmd: Optional[str] = None, pdftoppm_cmd: Optional[str] = None,
+              idioma: Optional[str] = None, timeout: float = 5.0) -> ComponentResult:
+    """¿Puede este servidor leer imagenes y PDF escaneados? Solo lectura.
+
+    Mira los MISMOS binarios que usa el worker (`S9K_TESSERACT_CMD`,
+    `S9K_PDFTOPPM_CMD`, o el PATH) y que el idioma pedido (`S9K_OCR_IDIOMA`,
+    `spa` por defecto) este instalado. Sin ellos el servicio funciona para
+    texto y PDF con texto, pero una imagen o un PDF escaneado termina en
+    OCR_NO_DISPONIBLE: por eso es DEGRADED, no UNHEALTHY. Nunca instala nada.
+    """
+    pedido = (idioma or "spa").strip() or "spa"
+    idiomas = [i for i in pedido.lower().split("+") if i]
+    tesseract = shutil.which(tesseract_cmd or "tesseract")
+    pdftoppm = shutil.which(pdftoppm_cmd or "pdftoppm")
+    faltan: List[str] = []
+    instalados: List[str] = []
+    with _Timer() as t:
+        if tesseract is None:
+            faltan.append("tesseract (paquete tesseract-ocr)")
+        else:
+            try:
+                r = subprocess.run([tesseract, "--list-langs"], capture_output=True,
+                                   text=True, timeout=timeout)
+                lineas = ("%s\n%s" % (r.stdout or "", r.stderr or "")).splitlines()
+                instalados = sorted({x.strip() for x in lineas
+                                     if x.strip() and " " not in x.strip() and ":" not in x})
+            except Exception:  # noqa: BLE001 - un check nunca lanza
+                instalados = []
+            for i in idiomas:
+                if i not in instalados:
+                    faltan.append("idioma %s de tesseract (paquete tesseract-ocr-%s)" % (i, i))
+        if pdftoppm is None:
+            faltan.append("pdftoppm (paquete poppler-utils)")
+    detalles = {"tesseract": tesseract is not None, "pdftoppm": pdftoppm is not None,
+                "idiomas_pedidos": idiomas, "idiomas_instalados": instalados,
+                "faltan": faltan}
+    if faltan:
+        return _result("ocr", HealthStatus.DEGRADED,
+                       "OCR local no disponible: falta %s; las imagenes y los PDF "
+                       "escaneados terminaran en OCR_NO_DISPONIBLE" % ", ".join(faltan),
+                       detalles, latency_ms=t.ms)
+    return _result("ocr", HealthStatus.HEALTHY,
+                   "OCR local disponible (%s)" % "+".join(idiomas), detalles,
+                   latency_ms=t.ms)
+
+
 def check_systemd(units: Optional[List[str]] = None) -> ComponentResult:
     units = units or ["s9-knowledge-viewer.service"]
     if not shutil.which("systemctl"):

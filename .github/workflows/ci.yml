@@ -50,6 +50,20 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r data-engine/requirements.lock
 
+      # F-1/F-3. OCR LOCAL: las pruebas de imagenes y PDF escaneados lo
+      # ejecutan DE VERDAD (Tesseract con `spa`, y `pdftoppm`). No se omiten si
+      # falta: fallan en rojo. Este paso lo instala y comprueba el idioma.
+      - name: OCR local (tesseract + spa + poppler-utils)
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-spa poppler-utils
+          tesseract --version
+          langs="$(tesseract --list-langs 2>&1)"
+          grep -qx spa <<<"$langs"
+          command -v pdftoppm
+
       - name: Run data engine tests
         env:
           S9K_ALLOW_REAL_INGEST: ""
@@ -609,6 +623,18 @@ jobs:
           pip install -r data-engine/requirements.lock
           pip install -r viewer/requirements.txt
 
+      # F-1/F-3: el OCR local, como en `test-data-engine` (ver alli).
+      - name: OCR local (tesseract + spa + poppler-utils)
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-spa poppler-utils
+          tesseract --version
+          langs="$(tesseract --list-langs 2>&1)"
+          grep -qx spa <<<"$langs"
+          command -v pdftoppm
+
       - name: Run combined test suite
         env:
           S9K_ALLOW_REAL_INGEST: ""
@@ -1001,6 +1027,18 @@ jobs:
           set -euo pipefail
           pip install -r data-engine/requirements.lock
           pip install -r viewer/requirements.txt
+
+      # F-1/F-3: el calibrador del OCR ejecuta las pruebas con Tesseract real.
+      - name: OCR local (tesseract + spa + poppler-utils)
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-spa poppler-utils
+          tesseract --version
+          langs="$(tesseract --list-langs 2>&1)"
+          grep -qx spa <<<"$langs"
+          command -v pdftoppm
 
       - name: Calibracion de calidad de datos (carril J)
         env:
@@ -1651,6 +1689,18 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
           S9K_ALLOW_REAL_INGEST: ""
         run: python3 scripts/calibracion/mutaciones_m1_varios_juegos.py
+      # F-1/F-2/F-3 — imagenes con texto impreso y PDF escaneados entran por el
+      # mismo camino que el PDF, con OCR LOCAL, y la region llega a revision.
+      # Mutantes: el PDF escaneado vuelve a pararse sin OCR, una imagen sin
+      # texto termina «bien» con cero, el proveedor externo recibe la imagen
+      # (N-1), la region se pierde en la exportacion o en el grafo, y el
+      # handler confunde los codigos nuevos. Control nulo primero;
+      # restauracion por `git checkout`. EN SERIE.
+      - name: "Imagenes y PDF escaneados con OCR local, region hasta la revision y nada al proveedor externo: se pone ROJO ante cada defecto (F-1)"
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          S9K_ALLOW_REAL_INGEST: ""
+        run: python3 scripts/calibracion/mutaciones_f1_ocr_imagenes.py
 
       # MICROCARRIL DE SANEAMIENTO DE INSTRUMENTOS — los cuatro
       # `scripts/calibrar_panel_*.py`. Son los arneses de los cuatro paneles
