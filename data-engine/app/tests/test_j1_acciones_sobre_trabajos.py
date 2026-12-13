@@ -231,20 +231,40 @@ def test_sin_declaracion_legible_se_trata_como_permanente(db, monkeypatch):
 # 3. La consola usa la MISMA logica
 # ===========================================================================
 
+def _codigo_de_consola(salida: str) -> str:
+    """El CODIGO que la consola emite, leido por ESTRUCTURA: la salida de una
+    accion es exactamente una linea `CODIGO: frase`, y el codigo es el primer
+    campo. No se busca una subcadena en el texto: una frase que mencionase otro
+    codigo no puede hacer pasar la prueba."""
+    lineas = salida.splitlines()
+    assert len(lineas) == 1, f"la consola debia emitir UNA linea: {lineas!r}"
+    codigo, separador, _frase = lineas[0].partition(": ")
+    assert separador, f"la linea no tiene la forma `CODIGO: frase`: {lineas[0]!r}"
+    return codigo
+
+
 def test_la_consola_aplica_las_mismas_reglas(db, capsys):
     from cli import jobs as cli_jobs
 
     codigo = sorted(PERMANENTES)[0]
     job_id = _fallado(db, job_type="ingest_v3", codigo=codigo)
-    assert cli_jobs.main(["--db", db, "retry", "--id", job_id]) == 1
-    assert "JOB_RETRY_PERMANENT" in capsys.readouterr().err
+    rc = cli_jobs.main(["--db", db, "retry", "--id", job_id])
+    assert rc == 1, "J1-M2: la consola reintento un fallo PERMANENTE sin confirmacion"
+    salida = capsys.readouterr()
+    assert _codigo_de_consola(salida.err) == "JOB_RETRY_PERMANENT"
+    assert salida.out == ""
     assert _estado(db, job_id) == "failed"
     assert cli_jobs.main(["--db", db, "retry", "--id", job_id, "--forzar"]) == 0
-    assert "JOB_RETRIED" in capsys.readouterr().out
+    salida = capsys.readouterr()
+    assert _codigo_de_consola(salida.out) == "JOB_RETRIED"
+    assert _estado(db, job_id) == "pending"
     assert cli_jobs.main(["--db", db, "ignore", "--id", job_id]) == 0
+    capsys.readouterr()
     assert _estado(db, job_id) == "ignored"
     assert cli_jobs.main(["--db", db, "cancel", "--id", job_id]) == 1
-    assert "JOB_CANCEL_NOT_ALLOWED" in capsys.readouterr().err
+    salida = capsys.readouterr()
+    assert _codigo_de_consola(salida.err) == "JOB_CANCEL_NOT_ALLOWED"
+    assert _estado(db, job_id) == "ignored"
 
 
 # ===========================================================================
@@ -328,14 +348,26 @@ def _cancelar_al_arrancar(marca: Path) -> threading.Event:
 
 
 def test_con_el_manejador_del_worker_el_hijo_muere_por_SIGTERM_sin_esperar_al_SIGKILL(
-    tmp_path, monkeypatch, caplog
+    tmp_path, monkeypatch
 ):
     """Como en `worker.py --loop`: el padre tiene un manejador de SIGTERM que solo
     pone una bandera. Heredado por el hijo, el SIGTERM de cancelar no le haria
-    nada y habria que esperar a la gracia entera hasta el SIGKILL."""
-    import logging
+    nada y habria que esperar a la gracia entera hasta el SIGKILL.
+
+    Con que senal murio se lee del VALOR DE RETORNO de `limites._detener` (que
+    devuelve `"SIGTERM"` si el hijo salio dentro de la gracia), no del texto del
+    log: la redaccion del log puede cambiar sin que cambie el desenlace."""
     import signal
 
+    desenlaces: list[str] = []
+    detener_real = limites._detener
+
+    def _detener_espiado(proceso):
+        final = detener_real(proceso)
+        desenlaces.append(final)
+        return final
+
+    monkeypatch.setattr(limites, "_detener", _detener_espiado)
     bandera = threading.Event()
     anterior = signal.signal(signal.SIGTERM, lambda *_: bandera.set())
     # Gracia ENORME: si el hijo no muere con el SIGTERM, la prueba lo nota.
@@ -344,20 +376,18 @@ def test_con_el_manejador_del_worker_el_hijo_muere_por_SIGTERM_sin_esperar_al_SI
     limites.registrar_cancelacion(_cancelar_al_arrancar(marca))
     try:
         inicio = time.monotonic()
-        with caplog.at_level(logging.WARNING, logger="jobs.limites"):
-            with pytest.raises(limites.TrabajoCancelado):
-                limites.ejecutar_aislado(_duerme_y_anota_pid(str(marca)),
-                                         segundos=PLAZO * 2, memoria_mb=256)
+        with pytest.raises(limites.TrabajoCancelado):
+            limites.ejecutar_aislado(_duerme_y_anota_pid(str(marca)),
+                                     segundos=PLAZO * 2, memoria_mb=256)
         tardo = time.monotonic() - inicio
     finally:
         limites.registrar_cancelacion(None)
         signal.signal(signal.SIGTERM, anterior)
     assert not bandera.is_set(), "el SIGTERM del hijo llego al proceso del worker"
     assert not _pid_vivo(int(marca.read_text(encoding="utf-8")))
-    detenido = [r.getMessage() for r in caplog.records if "detenido con" in r.getMessage()]
-    assert detenido and "detenido con SIGTERM" in detenido[-1], (
+    assert desenlaces == ["SIGTERM"], (
         f"J1-P4-sigterm: el hijo heredo el manejador del worker e ignoro el SIGTERM: "
-        f"{detenido}")
+        f"desenlaces de la detencion = {desenlaces}")
     assert tardo < PLAZO / 2, (
         f"J1-P4-sigterm: cancelar tardo {tardo:.1f}s: el hijo ignoro el SIGTERM y se "
         "espero a la gracia")

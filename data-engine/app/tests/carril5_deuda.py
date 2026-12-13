@@ -205,15 +205,7 @@ INVENTARIO_BASE_AMPLIO = 345
 #: catalogo `review_plan.PROJECTION_CODES["PROJECTION_NO_ANCHOR"]`, que es lo
 #: que el operador lee. El detector AMPLIO las cuenta por el nombre de la
 #: variable (`texto`); el ESTRICTO, que es la medida, no se mueve (134).
-#:
-#: J-1 (PR #310): 308 -> 312, +4, todas en `test_j1_acciones_sobre_trabajos.py`.
-#: Tres miran que la CONSOLA (`jobs_cli`) imprime el CODIGO estable del
-#: desenlace en `stdout`/`stderr` (`JOB_RETRY_PERMANENT`, `JOB_RETRIED`,
-#: `JOB_CANCEL_NOT_ALLOWED`): es la API de la consola, no la redaccion de una
-#: excepcion. La cuarta filtra las lineas de log de `jobs.limites` por su
-#: prefijo para leer con que senal se detuvo el hijo. El detector AMPLIO las
-#: cuenta por el nombre (`err`/`out`/`getMessage`); el ESTRICTO no se mueve.
-INVENTARIO_ACTUAL_AMPLIO = 312
+INVENTARIO_ACTUAL_AMPLIO = 308
 
 #: Guardas `match=` NUEVAS que introduce el carril: las dos de
 #: `test_carril5_exception_codes.py` que protegen al propio instrumento.

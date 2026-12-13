@@ -46,6 +46,7 @@ import shutil
 import sqlite3
 import subprocess
 import uuid
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
@@ -226,6 +227,62 @@ def _csrf(cliente: TestClient) -> str:
     m = re.search(r'name="csrf_token"[^>]*value="([^"]+)"', r.text)
     assert m, "base.html no publicó ningún token CSRF"
     return m.group(1)
+
+
+_VACIAS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+                     "meta", "param", "source", "track", "wbr"})
+
+
+class _Elementos(HTMLParser):
+    """Los elementos de una pagina con sus atributos y su texto, PARSEADOS.
+
+    Una prueba que busca `'data-role="x"' in pagina` pasa tambien si esa
+    cadena aparece dentro de un comentario, de un texto escapado o de otro
+    atributo; aqui un elemento es un elemento."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.elementos: list[dict] = []
+        self._abiertos: list[dict] = []
+
+    def handle_starttag(self, tag, attrs):
+        elemento = {"etiqueta": tag, "atributos": {k: v or "" for k, v in attrs},
+                    "texto": []}
+        self.elementos.append(elemento)
+        if tag not in _VACIAS:
+            self._abiertos.append(elemento)
+
+    def handle_startendtag(self, tag, attrs):
+        self.elementos.append({"etiqueta": tag, "atributos": {k: v or "" for k, v in attrs},
+                               "texto": []})
+
+    def handle_endtag(self, tag):
+        for i in range(len(self._abiertos) - 1, -1, -1):
+            if self._abiertos[i]["etiqueta"] == tag:
+                del self._abiertos[i:]
+                return
+
+    def handle_data(self, data):
+        for elemento in self._abiertos:
+            elemento["texto"].append(data)
+
+
+def _elementos(html: str, atributo: str, valor: str | None = None, *,
+               etiqueta: str | None = None) -> list[dict]:
+    """Los elementos de `html` que llevan `atributo` (con `valor`, si se da).
+
+    Cada uno: `{"etiqueta", "atributos", "texto"}`; `texto` es su contenido
+    visible, con los espacios normalizados."""
+    lector = _Elementos()
+    lector.feed(html)
+    lector.close()
+    return [
+        {**e, "texto": " ".join("".join(e["texto"]).split())}
+        for e in lector.elementos
+        if atributo in e["atributos"]
+        and (valor is None or e["atributos"][atributo] == valor)
+        and (etiqueta is None or e["etiqueta"] == etiqueta)
+    ]
 
 
 def _opciones(html: str) -> list:
@@ -1150,7 +1207,7 @@ def test_deshacer_desde_la_web_devuelve_el_grafo_a_antes_del_apply(
     assert confirmacion.status_code == 200, confirmacion.text[:300]
     m = re.search(r"data-total-hechos>(\d+)<", confirmacion.text)
     assert m and int(m.group(1)) == len(escritas), confirmacion.text[-2000:]
-    assert 'data-role="form-deshacer"' in confirmacion.text
+    assert _elementos(confirmacion.text, "data-role", "form-deshacer", etiqueta="form")
     assert _afirmaciones(grafo, workspace) == escritas
 
     r = operador.post("/panel/operations/deshacer", data={
@@ -1191,8 +1248,8 @@ def test_deshacer_desde_la_web_devuelve_el_grafo_a_antes_del_apply(
 
     # La pantalla cuenta lo que paso y no ofrece repetirlo.
     pagina = operador.get(r.headers["location"]).text
-    assert 'data-deshacer-estado="rolled_back"' in pagina
-    assert 'data-role="form-deshacer"' not in pagina
+    assert _elementos(pagina, "data-deshacer-estado", "rolled_back")
+    assert not _elementos(pagina, "data-role", "form-deshacer")
 
     # LO DESHECHO SE PUEDE VOLVER A ANADIR: la reversion retiro las marcas.
     bloque = _bloque_plan(_panel(operador, job_id))

@@ -21,7 +21,6 @@ grafo a S0 contra Neo4j real se mide en `test_panel_apply_desde_la_ui.py`
 from __future__ import annotations
 
 import json
-import logging
 import re
 import sqlite3
 
@@ -29,7 +28,7 @@ import pytest
 
 from app import jobs_client
 from test_panel_apply_desde_la_ui import (  # noqa: F401
-    FLAG_B, _aprobar_una, _aviso_de, _cliente, _cookie, _csrf, _entorno_limpio,
+    FLAG_B, _aprobar_una, _aviso_de, _cliente, _cookie, _csrf, _elementos, _entorno_limpio,
     _fila_de_plan, _filas_de_plan, _grafo_de_mentira, _salud_aislada, _sellar, _sellado_del_arnes,
     almacenes, auth_on, cola, operador, paneles_on, real_app, revisor,
 )
@@ -98,20 +97,24 @@ def test_la_ficha_ofrece_solo_lo_que_el_estado_admite(
     assert r.status_code == 200, r.status_code
     assert _formularios(r.text) == esperado, r.text[-1500:]
     if not esperado:
-        assert 'data-role="sin-acciones"' in r.text
+        assert _elementos(r.text, "data-role", "sin-acciones")
     if "cancelar" in esperado:
         # F4: la pantalla DICE que cancelar no retira propuestas ya publicadas.
-        assert 'data-role="aviso-propuestas"' in r.text, (
-            "J1-M12: la ficha no avisa de que cancelar no retira propuestas (F4)")
-        assert "no retira" in r.text.lower() or "no se retiran" in r.text.lower(), (
-            "la pantalla de cancelar no avisa de que las propuestas publicadas siguen")
+        from app import panel_errors
+
+        aviso = _elementos(r.text, "data-role", "aviso-propuestas")
+        assert aviso, "J1-M12: la ficha no avisa de que cancelar no retira propuestas (F4)"
+        # Lo que dice es la frase DECLARADA del catalogo, no otra.
+        declarada = " ".join(panel_errors.AVISO_PROPUESTAS_DE_TRABAJO.split())
+        assert [e["texto"] for e in aviso] == [declarada], (
+            f"el aviso de propuestas no es el declarado: {[e['texto'] for e in aviso]}")
 
 
 def test_un_fallo_permanente_pide_confirmacion_en_la_ficha(real_app, paneles_on, cola, operador):
     job_id = _trabajo(cola, estado="failed", job_type="ingest_v3", codigo=PERMANENTE)
     r = operador.get(f"/jobs/{job_id}")
-    assert 'data-role="fallo-permanente"' in r.text
-    assert 'name="forzar"' in r.text
+    assert _elementos(r.text, "data-role", "fallo-permanente")
+    assert _elementos(r.text, "name", "forzar", etiqueta="input")
 
 
 def test_sin_panel_o_sin_rol_no_se_ofrece_nada(real_app, cola, operador, revisor, paneles_on):
@@ -129,21 +132,23 @@ def test_sin_panel_o_sin_rol_no_se_ofrece_nada(real_app, cola, operador, revisor
 # ===========================================================================
 
 def test_reintentar_desde_la_web_lo_devuelve_a_la_cola_y_lo_audita(
-    real_app, paneles_on, cola, operador, caplog
+    real_app, paneles_on, cola, operador, auth_on
 ):
     job_id = _trabajo(cola, estado="failed")
-    with caplog.at_level(logging.INFO, logger="panel.audit"):
-        r = _post(operador, "reintentar", job_id, token=_csrf(operador))
+    r = _post(operador, "reintentar", job_id, token=_csrf(operador))
     assert r.status_code == 303
     assert r.headers["location"] == f"/jobs/{job_id}?aviso=JOB_RETRIED"
     assert _estado(cola, job_id) == "pending"
-    lineas = [m.getMessage() for m in caplog.records if m.name == "panel.audit"]
-    assert any("capacidad=reintento_de_trabajo" in l and "operador=apply_operador" in l
-               and f"trabajo={job_id}" in l and "resultado=OK" in l
-               and "codigo=JOB_RETRIED" in l for l in lineas), lineas
+    # La auditoria es el EVENTO PERSISTIDO, campo a campo; no el texto del log.
+    eventos = [(u, m) for e, r_, u, m in _auditoria_con_quien(auth_on)
+               if e == "JOB_ACTION" and r_ == "success"]
+    assert ("apply_operador", {"capacidad": "reintento_de_trabajo", "trabajo": job_id,
+                               "codigo": "JOB_RETRIED", "accion": "reintentar"}) in [
+        (u, {k: m.get(k) for k in ("capacidad", "trabajo", "codigo", "accion")})
+        for u, m in eventos], eventos
     # Y la ficha lo cuenta.
     pagina = operador.get(r.headers["location"])
-    assert 'data-aviso-codigo="JOB_RETRIED"' in pagina.text
+    assert _elementos(pagina.text, "data-aviso-codigo", "JOB_RETRIED")
 
 
 def test_cancelar_e_ignorar_desde_la_web(real_app, paneles_on, cola, operador):
@@ -171,19 +176,20 @@ def test_cancelar_e_ignorar_desde_la_web(real_app, paneles_on, cola, operador):
     ("ignorar", "running", "JOB_IGNORE_NOT_ALLOWED"),
 ])
 def test_un_estado_no_admitido_se_rechaza_sin_escribir(
-    real_app, paneles_on, cola, operador, ruta, estado, codigo, caplog
+    real_app, paneles_on, cola, operador, ruta, estado, codigo, auth_on
 ):
     job_id = _trabajo(cola, estado=estado)
     antes = _store().get_job(job_id, db_path=str(cola))
-    with caplog.at_level(logging.INFO, logger="panel.audit"):
-        r = _post(operador, ruta, job_id, token=_csrf(operador))
+    r = _post(operador, ruta, job_id, token=_csrf(operador))
     assert _aviso_de(r) == codigo
     assert _store().get_job(job_id, db_path=str(cola)) == antes
-    assert any("resultado=RECHAZADO" in m.getMessage() and codigo in m.getMessage()
-               for m in caplog.records if m.name == "panel.audit")
+    rechazos = [(m.get("trabajo"), m.get("codigo"))
+                for e, r_, _u, m in _auditoria_con_quien(auth_on)
+                if e == "JOB_ACTION" and r_ == "rejected"]
+    assert (job_id, codigo) in rechazos, rechazos
     # El rechazo se pinta con su frase, no con el codigo pelado.
     pagina = operador.get(r.headers["location"]).text
-    assert f'data-aviso-codigo="{codigo}"' in pagina
+    assert _elementos(pagina, "data-aviso-codigo", codigo)
 
 
 def test_un_fallo_permanente_no_se_reintenta_sin_confirmar_y_si_confirmando(
@@ -443,17 +449,21 @@ def test_la_confirmacion_dice_que_se_quitaria_y_ofrece_deshacer(
     ops = len(json.loads(fila["plan_json"])["mutation_operations"])
     m = re.search(r"data-total-hechos>(\d+)<", r.text)
     assert m and int(m.group(1)) == ops, "la pantalla no cuenta los hechos que se quitarian"
-    assert 'data-role="form-deshacer"' in r.text
-    assert 'name="confirmo"' in r.text and "required" in r.text
+    assert _elementos(r.text, "data-role", "form-deshacer", etiqueta="form")
+    (casilla,) = _elementos(r.text, "name", "confirmo", etiqueta="input")
+    assert "required" in casilla["atributos"], "la casilla de confirmacion no es obligatoria"
     assert reversion_doble["llamadas"] == [], "mirar la confirmacion NO puede deshacer nada"
     # Y la consola de la ingesta enlaza aqui.
     panel = operador.get(f"/panel/operations?solicitado={fila['job_id']}").text
-    assert 'data-role="deshacer-lo-aplicado"' in panel
-    assert f"apply={APPLY_ID}".replace(":", "%3A") in panel or f"apply={APPLY_ID}" in panel
+    from urllib.parse import parse_qs, urlsplit
+
+    enlaces = [parse_qs(urlsplit(e["atributos"].get("href", "")).query).get("apply")
+               for e in _elementos(panel, "data-role", "deshacer-lo-aplicado", etiqueta="a")]
+    assert enlaces and all(a == [APPLY_ID] for a in enlaces), enlaces
 
 
 def test_deshacer_limpio_deja_el_plan_deshecho_con_auditoria(
-    real_app, paneles_on, cola, operador, almacenes, monkeypatch, reversion_doble, caplog
+    real_app, paneles_on, cola, operador, almacenes, monkeypatch, reversion_doble, auth_on
 ):
     fila = _aplicado(operador, cola, almacenes, monkeypatch)
     reversion_doble["respuesta"]["acta"] = {
@@ -461,8 +471,7 @@ def test_deshacer_limpio_deja_el_plan_deshecho_con_auditoria(
         "hechos": {"deleted_nodes": 3, "deleted_relationships": 2, "deleted_marks": 1},
         "_rc": 0,
     }
-    with caplog.at_level(logging.INFO, logger="panel.audit"):
-        r = _deshacer(operador, token=_csrf(operador))
+    r = _deshacer(operador, token=_csrf(operador))
     assert _aviso_de(r) == "PLAN_ROLLED_BACK"
     # LA PIEZA DE LA CONSOLA, con lo que el panel tiene que pasarle.
     (llamada,) = reversion_doble["llamadas"]
@@ -480,15 +489,17 @@ def test_deshacer_limpio_deja_el_plan_deshecho_con_auditoria(
     eventos = _eventos(almacenes["base"])
     assert eventos[-2:] == ["REVIEW_PLAN_ROLLBACK_CLAIMED", "REVIEW_PLAN_ROLLED_BACK"], eventos
     _cadena_intacta(almacenes)
-    assert any("capacidad=reversion_del_plan_aplicado" in m.getMessage()
-               and "resultado=OK" in m.getMessage() for m in caplog.records
-               if m.name == "panel.audit")
+    hechos = [(u, m.get("apply"), m.get("codigo"))
+              for e, r_, u, m in _auditoria_con_quien(auth_on)
+              if e == "APPLY_ROLLBACK" and r_ == "success"
+              and m.get("capacidad") == "reversion_del_plan_aplicado"]
+    assert hechos == [("apply_operador", APPLY_ID, "PLAN_ROLLED_BACK")], hechos
 
     # La pantalla cuenta el desenlace REAL y ya no ofrece repetirlo.
     pagina, attrs = _confirmacion(operador)
     assert attrs["estado"] == "rolled_back"
     assert attrs["motivo"] == "ROLLBACK_ALREADY_DONE"
-    assert 'data-role="form-deshacer"' not in pagina.text
+    assert not _elementos(pagina.text, "data-role", "form-deshacer")
     assert re.search(r"data-borrados-nodos>3<", pagina.text)
     # Repetir no vuelve a llamar a la reversion.
     assert _aviso_de(_deshacer(operador, token=_csrf(operador))) == "ROLLBACK_ALREADY_DONE"
@@ -515,12 +526,14 @@ def test_un_deshacer_imposible_no_borra_y_dice_por_que(
     _cadena_intacta(almacenes)
 
     pagina = operador.get(r.headers["location"]).text
-    assert 'data-aviso-codigo="ROLLBACK_BLOCKED_DEPENDENTS"' in pagina
-    assert 'data-role="dependientes"' in pagina
-    assert "ALIADO_DE" in pagina, "la pantalla no dice QUE se apoya en lo que se quitaria"
-    assert 'data-role="nada-borrado"' in pagina
+    assert _elementos(pagina, "data-aviso-codigo", "ROLLBACK_BLOCKED_DEPENDENTS")
+    assert _elementos(pagina, "data-role", "dependientes")
+    predicados = [e["texto"] for e in _elementos(pagina, "data-dependiente-predicado")]
+    assert predicados == ["ALIADO_DE"], (
+        f"la pantalla no dice QUE se apoya en lo que se quitaria: {predicados}")
+    assert _elementos(pagina, "data-role", "nada-borrado")
     # Se puede volver a intentar cuando el dependiente desaparezca.
-    assert 'data-role="form-deshacer"' in pagina
+    assert _elementos(pagina, "data-role", "form-deshacer")
 
 
 def test_un_deshacer_que_no_termina_limpio_se_dice_y_se_puede_repetir(
@@ -535,8 +548,8 @@ def test_un_deshacer_que_no_termina_limpio_se_dice_y_se_puede_repetir(
     assert _fila_de_plan(almacenes["base"])["state"] == "rollback_incomplete"
     pagina, attrs = _confirmacion(operador)
     assert attrs["estado"] == "rollback_incomplete"
-    assert 'data-role="residuos"' in pagina.text
-    assert 'data-role="form-deshacer"' in pagina.text
+    assert _elementos(pagina.text, "data-role", "residuos")
+    assert _elementos(pagina.text, "data-role", "form-deshacer")
 
     # Segundo intento, limpio.
     reversion_doble["respuesta"]["acta"] = {
@@ -553,7 +566,7 @@ def test_sin_documento_no_se_ofrece_y_se_dice(
     _aplicado(operador, cola, almacenes, monkeypatch, con_documento=False)
     pagina, attrs = _confirmacion(operador)
     assert attrs["motivo"] == "ROLLBACK_DOCUMENT_MISSING"
-    assert 'data-role="form-deshacer"' not in pagina.text
+    assert not _elementos(pagina.text, "data-role", "form-deshacer")
     assert _aviso_de(_deshacer(operador, token=_csrf(operador))) == "ROLLBACK_DOCUMENT_MISSING"
     assert reversion_doble["llamadas"] == []
 
@@ -564,8 +577,8 @@ def test_sin_permiso_de_escritura_no_se_ofrece(
     _aplicado(operador, cola, almacenes, monkeypatch)
     monkeypatch.delenv("S9K_ALLOW_REAL_INGEST", raising=False)
     pagina, _ = _confirmacion(operador)
-    assert 'data-motivo="ROLLBACK_NOT_AUTHORIZED"' in pagina.text
-    assert 'data-role="form-deshacer"' not in pagina.text
+    assert _elementos(pagina.text, "data-motivo", "ROLLBACK_NOT_AUTHORIZED")
+    assert not _elementos(pagina.text, "data-role", "form-deshacer")
     assert _aviso_de(_deshacer(operador, token=_csrf(operador))) == "ROLLBACK_NOT_AUTHORIZED"
     assert reversion_doble["llamadas"] == []
     assert _fila_de_plan(almacenes["base"])["state"] == "applied"
@@ -609,7 +622,7 @@ def test_un_apply_que_no_existe_se_dice_igual_que_uno_ajeno(
     otro = "apply:" + "cd" * 16
     r, _ = _confirmacion(operador, otro)
     assert r.status_code == 404
-    assert 'data-deshacer-estado="sin-aplicacion"' in r.text
+    assert _elementos(r.text, "data-deshacer-estado", "sin-aplicacion")
     assert _aviso_de(_deshacer(operador, token=_csrf(operador), apply_id=otro)) == "ROLLBACK_UNKNOWN"
     assert reversion_doble["llamadas"] == []
 
@@ -633,10 +646,10 @@ def test_un_deshacer_de_desenlace_incierto_no_vuelve_a_aplicado_ni_dice_nada_bor
     assert _fila_de_plan(almacenes["base"])["state"] == "rollback_incomplete", (
         "J1G1-P3-incierto: con borrado incierto el plan volvio a su estado anterior")
     pagina = operador.get(r.headers["location"]).text
-    assert 'data-role="borrado-incierto"' in pagina
-    assert 'data-role="nada-borrado"' not in pagina, (
+    assert _elementos(pagina, "data-role", "borrado-incierto")
+    assert not _elementos(pagina, "data-role", "nada-borrado"), (
         "J1G1-P3-incierto: la pantalla dice «no se borro nada» sin saberlo")
-    assert 'data-role="form-deshacer"' in pagina, "no se ofrece reintentar"
+    assert _elementos(pagina, "data-role", "form-deshacer"), "no se ofrece reintentar"
     _cadena_intacta(almacenes)
 
 
@@ -653,7 +666,7 @@ def test_una_reversion_huerfana_se_da_por_interrumpida_y_se_puede_reintentar(
     pagina, attrs = _confirmacion(operador)
     assert attrs["estado"] == "rollback_incomplete", (
         f"J1G1-P3-huerfana: un rolling_back huerfano no se reconcilio: {attrs}")
-    assert 'data-role="borrado-incierto"' in pagina.text
+    assert _elementos(pagina.text, "data-role", "borrado-incierto")
     assert "REVIEW_PLAN_ROLLBACK_INTERRUPTED" in _eventos(almacenes["base"])
     _cadena_intacta(almacenes)
     reversion_doble["respuesta"]["acta"] = {
@@ -736,6 +749,7 @@ def test_el_apply_propio_huerfano_se_dice_y_no_promete_un_momento(
 ):
     """El plan propio en `applying`: vivo -> «vuelve en un momento»; huerfano
     -> se dice que dejo de dar senales y no se promete nada."""
+    from app import panel_errors
     from app.services import v3_apply
 
     fila = _aplicado(operador, cola, almacenes, monkeypatch)
@@ -751,9 +765,15 @@ def test_el_apply_propio_huerfano_se_dice_y_no_promete_un_momento(
         pagina, attrs = _confirmacion(operador)
         assert attrs.get("motivo") == esperado, (
             f"J1G1-P2-apply-propio: con latido {latido} el motivo es {attrs.get('motivo')}")
-        if esperado == "ROLLBACK_PLAN_APPLY_ORPHANED":
-            assert "momento" not in pagina.text.split('data-motivo="')[1][:600], (
-                "J1G1-P2-apply-propio: a un apply huerfano se le promete «un momento»")
+        # La pantalla dice la frase DECLARADA para ESE motivo, y la del huerfano
+        # no es la de «vuelve en un momento» del que sigue vivo.
+        (motivo,) = _elementos(pagina.text, "data-motivo", esperado, etiqueta="p")
+        assert motivo["texto"] == " ".join(panel_errors.CATALOGO[esperado].split()), (
+            f"J1G1-P2-apply-propio: la frase de {esperado} no es la declarada: "
+            f"{motivo['texto']!r}")
+    assert (panel_errors.CATALOGO["ROLLBACK_PLAN_APPLY_ORPHANED"]
+            != panel_errors.CATALOGO["ROLLBACK_PLAN_STILL_APPLYING"]), (
+        "J1G1-P2-apply-propio: a un apply huerfano se le promete «un momento»")
 
 
 def test_no_se_aplica_mientras_se_deshace_algo_del_mismo_juego(
@@ -940,6 +960,20 @@ def _auditoria(db) -> list:
         conexion.close()
 
 
+def _auditoria_con_quien(db) -> list:
+    """Como `_auditoria`, con el usuario que la tabla atribuye a cada evento."""
+    conexion = sqlite3.connect(str(db))
+    try:
+        return [
+            (f[0], f[1], f[2], json.loads(f[3] or "{}"))
+            for f in conexion.execute(
+                "SELECT event_type, result, username_snapshot, metadata_json "
+                "FROM audit_events ORDER BY id")
+        ]
+    finally:
+        conexion.close()
+
+
 def test_la_auditoria_de_las_acciones_persiste_con_sus_rechazos(
     real_app, paneles_on, cola, operador, revisor, auth_on
 ):
@@ -1046,10 +1080,10 @@ def test_cancelar_un_pendiente_dice_si_una_corrida_anterior_dejo_propuestas(
     pagina = operador.get(r.headers["location"]).text
     frase = (panel_errors.ACUSES_DE_TRABAJO["JOB_CANCELLED_BY_OPERATOR"]
              if esperado == "JOB_CANCELLED_BY_OPERATOR" else getattr(panel_errors, esperado))
-    import html as _html
-
-    assert _html.escape(frase, quote=False) in pagina or frase in pagina, (
-        f"J1G1-P9-cancelar: el acuse no corresponde a publico={publico}")
+    acuses = [e["texto"] for e in _elementos(pagina, "data-aviso-codigo",
+                                             "JOB_CANCELLED_BY_OPERATOR")]
+    assert acuses == [" ".join(frase.split())], (
+        f"J1G1-P9-cancelar: el acuse no corresponde a publico={publico}: {acuses}")
     assert job_id in vistos, "J1G1-P9-cancelar: no se miro si el trabajo publico"
 
 
