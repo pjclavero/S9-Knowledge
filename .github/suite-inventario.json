@@ -17,6 +17,7 @@
   "criticos": [
     "data-engine/app/tests/test_b3_worker_desatendido.py",
     "data-engine/app/tests/test_full_human_review.py",
+    "data-engine/app/tests/test_g1_deshacer_neo4j_real.py",
     "data-engine/app/tests/test_g1_reversion_nucleo.py",
     "data-engine/app/tests/test_ingest_v3_credencial_veraz.py",
     "data-engine/app/tests/test_j1_acciones_sobre_trabajos.py",

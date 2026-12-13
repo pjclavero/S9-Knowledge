@@ -299,10 +299,25 @@ def test_dos_applies_reales_independientes_deshacer_uno_no_toca_el_otro(limpio):
     assert censo(driver) == s_c, "G1-P6-independientes: deshacer A toco lo de C"
 
     # Y al reves: rehecho A, deshacer C deja A intacto.
+    #
+    # Rehacer A es OTRO apply (A'): `make_plan` sortea un `plan_id`, y el writer
+    # un `apply_id` y un `claim_token` por apply; de ahi salen `plan_hash`,
+    # `state_hash` y las marcas `V3AppliedOperation`. Su censo NO puede ser el
+    # de A (`s_ca`), y compararlos mide el sorteo, no el deshacer. La
+    # referencia exacta de A' se toma de su propio censo: lo que A' anadio sobre
+    # `s_c`. Sin mascaras: igualdad de censo completo.
     _apply_a(driver)
-    assert censo(driver) == s_ca
+    s_ca2 = censo(driver)
+    for clave in ("nodos", "aristas"):
+        assert set(s_c[clave]) <= set(s_ca2[clave]), (
+            f"G1-P6-independientes: rehacer A toco lo de C ({clave})")
+        assert len(s_ca2[clave]) - len(s_c[clave]) == len(s_ca[clave]) - len(s_c[clave]), (
+            f"G1-P6-independientes: A' no escribio lo mismo que A ({clave})")
+    solo_a2 = {clave: [x for x in s_ca2[clave] if x not in s_c[clave]]
+               for clave in ("nodos", "aristas")}
     acta = _deshacer(driver, doc_c)
     assert acta["outcome"] == "ROLLED_BACK", acta
+    assert censo(driver) == solo_a2, "G1-P6-independientes: deshacer C toco lo de A'"
     with driver.session() as s:
         quedan = sorted(r["id"] for r in s.run(
             "MATCH (n:V3Entity {workspace:$ws}) RETURN n.entity_id AS id", ws=WS_W))
