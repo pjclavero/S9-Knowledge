@@ -62,6 +62,7 @@ leer en `pdf_pages_image_without_ocr`).
 """
 from __future__ import annotations
 
+import difflib
 import io
 import subprocess
 from dataclasses import dataclass, replace
@@ -229,6 +230,16 @@ IMAGEN_DOMINANTE = "IMAGE_DOMINANT"
 IMAGEN_ILUSTRADA = "IMAGE_ILLUSTRATED"
 #: Fraccion del alto de la pagina que cuenta como franja de pie o de cabecera.
 FRANJA_DE_BORDE = 0.12
+#: Una pagina CASI ENTERA imagen (al menos esta cobertura)...
+COBERTURA_DE_ESCANEO = 0.9
+#: ...con tan poco texto nativo (caracteres no blancos) es un escaneo aunque
+#: el texto este en el centro: un sello, una marca de agua o un rotulo de
+#: archivo no convierten un escaneo en lamina. Pasa por el OCR y su texto
+#: nativo se conserva (`solo_lo_nuevo`).
+TEXTO_DE_SELLO_MAX = 30
+#: Similitud (difflib, [0,1]) a partir de la cual una LINEA del OCR es la
+#: misma linea que una del texto nativo, con alguna errata del OCR.
+SIMILITUD_DE_LINEA_REPETIDA = 0.85
 #: Profundidad maxima de Form XObjects anidados que se recorre al medir la
 #: cobertura de imagen (un escaneo envuelto en un Form; un Form que se
 #: referencia a si mismo no puede colgar la medida).
@@ -336,22 +347,29 @@ def texto_solo_en_los_bordes(page: Any, franja: float = FRANJA_DE_BORDE) -> bool
 
     Es la diferencia entre un escaneo con pie («Escaneado con CamScanner»,
     numero de pagina) y una lamina ilustrada con su rotulo o su parrafo: la
-    posicion vertical de cada trozo de texto (matriz de texto por la CTM,
-    relativa a la `MediaBox`). Si no se puede situar el texto, se trata como
-    escaneo: la cobertura ya dijo que la pagina es casi toda imagen, y pasarla
-    por el OCR no pierde el texto nativo (se conserva igual).
+    posicion de cada trozo de texto: el origen de la matriz de texto por la CTM
+    completa, relativo a la `MediaBox` y GIRADO por el `/Rotate` de la pagina
+    (un escaneo apaisado guardado en vertical con `/Rotate 90` tiene el pie en
+    el borde DERECHO del espacio de usuario, que es el de abajo en pantalla).
+    Si no se puede situar el texto, se trata como escaneo: la cobertura ya dijo
+    que la pagina es casi toda imagen, y pasarla por el OCR no pierde el texto
+    nativo (se conserva igual).
     """
     try:
         caja = page.mediabox
-        abajo, alto = float(caja.bottom), float(caja.height)
-        if alto <= 0:
+        izquierda, abajo = float(caja.left), float(caja.bottom)
+        ancho, alto = float(caja.width), float(caja.height)
+        if alto <= 0 or ancho <= 0:
             return True
+        # `rotation` resuelve el `/Rotate` heredado del arbol de paginas.
+        giro = int(getattr(page, "rotation", 0) or 0) % 360
         alturas: list[float] = []
 
         def visitante(texto: Any, cm: Any, tm: Any, *_: Any) -> None:
             if isinstance(texto, str) and texto.strip():
                 matriz = _producto([float(v) for v in tm[:6]], [float(v) for v in cm[:6]])
-                alturas.append((matriz[5] - abajo) / alto)
+                alturas.append(altura_visible((matriz[4] - izquierda) / ancho,
+                                              (matriz[5] - abajo) / alto, giro))
 
         page.extract_text(visitor_text=visitante)
         if not alturas:
@@ -363,14 +381,34 @@ def texto_solo_en_los_bordes(page: Any, franja: float = FRANJA_DE_BORDE) -> bool
         return True
 
 
+def altura_visible(u: float, v: float, giro: int) -> float:
+    """Altura [0 abajo, 1 arriba] EN PANTALLA de un punto (u, v) normalizado.
+
+    `/Rotate` gira la pagina en sentido horario al mostrarla: con 90 el borde
+    derecho del espacio de usuario queda abajo; con 180, el de arriba; con
+    270, el izquierdo.
+    """
+    if giro == 90:
+        return 1.0 - u
+    if giro == 180:
+        return 1.0 - v
+    if giro == 270:
+        return u
+    return v
+
+
 def motivo_de_ocr(page: Any, text: str, *, min_chars: int = MIN_NATIVE_CHARS) -> Optional[str]:
     """`None` si el texto nativo vale; si no, que clase de pagina es.
 
     * `SIN_TEXTO_NATIVO`: escaneada sin texto (OCR);
     * `IMAGEN_DOMINANTE`: escaneada, con un texto nativo que cabe entero en
-      una franja de pie o cabecera (OCR, y el texto nativo se conserva);
+      una franja de pie o cabecera, o casi toda imagen
+      (`COBERTURA_DE_ESCANEO`) con un texto nativo de sello
+      (`TEXTO_DE_SELLO_MAX`) este donde este (OCR, y el texto nativo se
+      conserva);
     * `IMAGEN_ILUSTRADA`: lamina con texto nativo de verdad (NO pasa por el
-      OCR: el texto nativo es el contenido; ver `necesita_ocr`).
+      OCR: el texto nativo es el contenido; ver `necesita_ocr`). El informe
+      la declara y el panel lo dice con su carencia.
 
     La MISMA decision en la sonda previa y en el adaptador.
     """
@@ -378,9 +416,13 @@ def motivo_de_ocr(page: Any, text: str, *, min_chars: int = MIN_NATIVE_CHARS) ->
     # se leia no cambie de camino.
     if len(text.strip()) < min_chars:
         return SIN_TEXTO_NATIVO
-    if (len("".join(text.split())) <= TEXTO_RESIDUAL_MAX
-            and cobertura_de_imagen(page) >= COBERTURA_MINIMA_DE_IMAGEN):
-        return IMAGEN_DOMINANTE if texto_solo_en_los_bordes(page) else IMAGEN_ILUSTRADA
+    caracteres = len("".join(text.split()))
+    if caracteres <= TEXTO_RESIDUAL_MAX:
+        cobertura = cobertura_de_imagen(page)
+        if cobertura >= COBERTURA_DE_ESCANEO and caracteres <= TEXTO_DE_SELLO_MAX:
+            return IMAGEN_DOMINANTE
+        if cobertura >= COBERTURA_MINIMA_DE_IMAGEN:
+            return IMAGEN_DOMINANTE if texto_solo_en_los_bordes(page) else IMAGEN_ILUSTRADA
     return None
 
 
@@ -393,25 +435,50 @@ def _normalizado(texto: str) -> str:
     return " ".join("".join(c.lower() if c.isalnum() else " " for c in texto).split())
 
 
+def linea_repetida(linea: str, nativas: frozenset[str]) -> bool:
+    """¿Esta LINEA del OCR es, ENTERA, una linea del texto nativo?
+
+    Se compara la linea entera (normalizada), nunca una subcadena: la linea
+    «con» o «12» del cuerpo de un escaneo NO esta repetida porque el pie diga
+    «Escaneado con CamScanner 12». La comparacion tolera las erratas del OCR
+    (similitud >= `SIMILITUD_DE_LINEA_REPETIDA`): el pie leido con una letra
+    de menos sigue siendo el pie y no se duplica. Una linea vacia no aporta.
+    """
+    propia = _normalizado(linea)
+    if not propia:
+        return True
+    if propia in nativas:
+        return True
+    for nativa in nativas:
+        mas_larga = max(len(propia), len(nativa))
+        if abs(len(propia) - len(nativa)) > mas_larga * (1.0 - SIMILITUD_DE_LINEA_REPETIDA):
+            continue
+        if (difflib.SequenceMatcher(None, propia, nativa).ratio()
+                >= SIMILITUD_DE_LINEA_REPETIDA):
+            return True
+    return False
+
+
 def solo_lo_nuevo(result: VisualResult, nativo: str) -> Optional[VisualResult]:
     """El resultado del OCR sin las lineas que YA estan en el texto nativo.
 
     Una pagina escaneada con pie nativo conserva su texto nativo; el OCR solo
     AÑADE lo que el nativo no tiene (el escaneo). `None` si no queda nada.
-    Las lineas que quedan se recolocan (offsets) sin tocar su caja.
+    Las lineas que quedan se recolocan (offsets) sin tocar su caja. Que una
+    linea este repetida lo decide `linea_repetida` (linea entera, con
+    tolerancia a erratas), nunca una subcadena.
     """
-    base = _normalizado(nativo)
-    if not base:
+    nativas = frozenset(n for n in (_normalizado(linea) for linea in nativo.splitlines()) if n)
+    if not nativas:
         return result
     if not result.spans:
         # Sin cajas por linea: se filtra por lineas del texto.
         lineas = [linea for linea in (result.text or "").splitlines()
-                  if _normalizado(linea) and _normalizado(linea) not in base]
+                  if not linea_repetida(linea, nativas)]
         if not lineas:
             return None
         return replace(result, text="\n".join(lineas))
-    quedan = [s for s in result.spans
-              if _normalizado(s.text) and _normalizado(s.text) not in base]
+    quedan = [s for s in result.spans if not linea_repetida(s.text, nativas)]
     if not quedan:
         return None
     if len(quedan) == len(result.spans):

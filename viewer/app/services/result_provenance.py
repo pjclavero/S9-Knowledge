@@ -735,15 +735,11 @@ def detalle_de_asercion(
 def _almacen_de_recortes():
     """El almacen de propuestas (donde la ingesta deja los recortes), o `None`.
 
-    UNICA derivacion: la del motor, via `v3_review.default_proposals_dir`.
-    Sin motor montado no hay recortes, no una ruta inventada.
+    UNICA derivacion: la del motor (`review_paths.default_proposals_dir`), por
+    `app.recortes`, que solo resuelve rutas. Esta superficie NO importa el
+    servicio de revision: no puede ver el estado del plan (seccion 10).
     """
-    from app.services.v3_review import default_proposals_dir  # noqa: PLC0415
-
-    try:
-        return default_proposals_dir()
-    except RuntimeError:  # pragma: no cover - entorno sin data-engine
-        return None
+    return recortes.almacen()
 
 
 def recorte_de_asercion(

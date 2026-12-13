@@ -184,6 +184,8 @@ class PipelineResult:
     review_export: object | None = None
     #: F-2. Cuantos recortes de region se guardaron junto al paquete.
     review_crops: int = 0
+    #: F-2. Regiones citadas que se quedaron sin recorte por el tope.
+    review_crops_over_limit: int = 0
 
     def _flat(self, attr: str) -> list:
         out: list = []
@@ -664,17 +666,26 @@ class KnowledgePipeline:
                 known_from_session=self.config.known_from_session,
                 visibility=self.config.visibility,
             )
-            # F-2. EL RECORTE de la region de cada fragmento con caja, junto al
-            # paquete: aqui la imagen (o la pagina dibujada) todavia esta en
-            # memoria, con Pillow y la caja. El visor lo sirve por la misma
-            # autorizacion que el fragmento; aqui solo se escribe.
-            from ..recortes import guardar_recortes_de_la_corrida
-
-            result.review_crops = sum(
-                guardar_recortes_de_la_corrida(
-                    run, review_proposals_dir, workspace=self.config.workspace)
-                for run in result.runs
+            # F-2. EL RECORTE de la region de cada fragmento con caja CITADO por
+            # una propuesta del paquete que se acaba de escribir: aqui la imagen
+            # (o la pagina dibujada) todavia esta en memoria, con Pillow y la
+            # caja. El visor lo sirve por la misma autorizacion que el
+            # fragmento; aqui solo se escribe. Despues, los recortes del juego
+            # que ya no cita NINGUN paquete del almacen se borran.
+            from ..recortes import (
+                citados_del_paquete,
+                guardar_recortes_de_la_corrida,
+                purgar_recortes_huerfanos,
             )
+
+            citados = citados_del_paquete(result.review_export.path)
+            for run in result.runs:
+                hecho = guardar_recortes_de_la_corrida(
+                    run, review_proposals_dir, workspace=self.config.workspace,
+                    citados=citados, ya_guardados=result.review_crops)
+                result.review_crops += hecho.guardados
+                result.review_crops_over_limit += hecho.fuera_de_tope
+            purgar_recortes_huerfanos(review_proposals_dir, self.config.workspace)
         return result
 
     @staticmethod

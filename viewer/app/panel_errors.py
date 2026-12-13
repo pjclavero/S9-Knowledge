@@ -497,6 +497,20 @@ CARENCIAS = {
         "OCR en una sola ingesta; las que pasan del tope no se han leido. El "
         "resumen dice cuantas son. Divide el documento o pide que se suba el "
         "tope (S9K_OCR_MAX_PAGINAS).",
+    # F-3. Paginas con una imagen grande y texto nativo propio que se han
+    # tratado como ILUSTRACION: se lee su texto, la imagen no pasa por el OCR.
+    "PDF_PAGINAS_TRATADAS_COMO_ILUSTRACION":
+        "Algunas paginas de este PDF tienen una imagen grande y ademas texto "
+        "propio, y se han tratado como ilustracion: se ha leido su texto, pero "
+        "lo que este escrito dentro de la imagen no se ha leido con OCR. El "
+        "resumen dice cuantas son. Si en realidad son paginas escaneadas, "
+        "avisa a quien administra el servicio.",
+    # F-2. Regiones que se han quedado sin recorte por el tope de la corrida.
+    "RECORTES_FUERA_DE_TOPE":
+        "Esta fuente tiene mas regiones citadas de las que el servidor recorta "
+        "en una sola ingesta; las que pasan del tope se ven en la revision "
+        "como un recuadro sobre la pagina, sin la imagen recortada. El resumen "
+        "dice cuantas son.",
     "IMAGEN_PAGINAS_SIN_TEXTO":
         "Algunas paginas de esta imagen no tienen texto impreso que el OCR "
         "pueda leer; el resto si se ha leido. El resumen dice cuantas son.",

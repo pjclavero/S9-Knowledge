@@ -15,21 +15,47 @@ asercion del resultado). Aqui solo se resuelve la ruta (la UNICA derivacion,
 """
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote, urlencode
-
-from fastapi.responses import Response
 
 #: Un recorte guardado mide unas decenas de KB; esto es un techo, no un objetivo.
 TAMANO_MAXIMO = 2 * 1024 * 1024
 FIRMA_PNG = b"\x89PNG\r\n\x1a\n"
 
 
-def ruta(base: Path, workspace: str, fragment_id: str) -> Path:
-    from app.services.v3_review import _engine_review_paths
+def _review_paths():
+    """El resolvedor CANONICO de rutas del motor (`knowledge_v3.review_paths`).
 
-    return _engine_review_paths().ruta_del_recorte(Path(base), workspace, fragment_id)
+    Mismo puente que `app.services.v3_review._engine_review_paths`, sin pasar
+    por el servicio de revision: la ficha del resultado usa este modulo y NO
+    puede alcanzar el almacen de revision ni el estado del plan (ver
+    `test_LIMITE_esta_superficie_no_puede_ver_el_estado_del_plan`). Solo
+    resuelve rutas; no lee propuestas.
+    """
+    data_engine_app_dir = Path(__file__).resolve().parents[2] / "data-engine" / "app"
+    if str(data_engine_app_dir) not in sys.path:
+        sys.path.insert(0, str(data_engine_app_dir))
+    from knowledge_v3 import review_paths  # type: ignore
+
+    return review_paths
+
+
+def almacen() -> Optional[Path]:
+    """Donde la ingesta deja los recortes (el almacen de propuestas), o `None`.
+
+    UNICA derivacion: `review_paths.default_proposals_dir` del motor. Sin motor
+    montado no hay recortes, no una ruta inventada.
+    """
+    try:
+        return Path(_review_paths().default_proposals_dir())
+    except (ImportError, RuntimeError):  # pragma: no cover - entorno sin data-engine
+        return None
+
+
+def ruta(base: Path, workspace: str, fragment_id: str) -> Path:
+    return _review_paths().ruta_del_recorte(Path(base), workspace, fragment_id)
 
 
 def fragmento_con_region(evidencia: Any) -> Optional[str]:
@@ -66,7 +92,11 @@ def existe(base: Path, workspace: str, fragment_id: str) -> bool:
         return False
 
 
-def respuesta(datos: bytes) -> Response:
+def respuesta(datos: bytes) -> "Response":
+    # FastAPI se importa AQUI, no arriba: el servicio de revision importa este
+    # modulo y el motor (sin FastAPI) importa ese servicio en sus pruebas.
+    from fastapi.responses import Response
+
     return Response(
         content=datos,
         media_type="image/png",

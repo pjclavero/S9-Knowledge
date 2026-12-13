@@ -169,6 +169,10 @@ def _casos(ctx: dict) -> dict:
             "request_id": str(uuid.uuid4()), "expected_proposal_hash": phash}),
         ("POST", "/v3/review/undo"): ("POST", "/v3/review/undo", {
             "workspace": ws, "proposal_id": pid, "request_id": str(uuid.uuid4())}),
+        # F-2: el recorte de la evidencia lee el almacen para decidir si la
+        # propuesta es visible (`ReviewService.recorte`) antes de servirlo.
+        ("GET", "/v3/review/recorte"): (
+            "GET", f"/v3/review/recorte?workspace={ws}&proposal_id={pid}", None),
         # P3 · A47: decidir sobre un candidato de glosario lee el almacén de
         # revisión (por `ReviewService.glossary_candidates`) antes de nada.
         ("GET", "/admin/juegos/candidato"): (

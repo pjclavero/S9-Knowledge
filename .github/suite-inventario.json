@@ -202,7 +202,7 @@
     "data-engine/app/tests/test_external_processing/test_validator.py": 12,
     "data-engine/app/tests/test_extract_dispatch.py": 2,
     "data-engine/app/tests/test_extractor_regression.py": 15,
-    "data-engine/app/tests/test_f1_ocr_imagenes.py": 45,
+    "data-engine/app/tests/test_f1_ocr_imagenes.py": 53,
     "data-engine/app/tests/test_full_human_review.py": 15,
     "data-engine/app/tests/test_gate4_b1_ocr_adversarial.py": 12,
     "data-engine/app/tests/test_gate4_b1_ocr_lane.py": 6,
@@ -607,7 +607,7 @@
     "viewer/tests/test_graph_ux_v2.py",
     "viewer/tests/test_panel_apply_desde_la_ui.py"
   ],
-  "total": 11397,
+  "total": 11405,
   "modulos": {
     "contracts/knowledge-v3/v1/tests/test_contracts_v3.py": 526,
     "contracts/review-ingest/v1/tests/test_contracts_v1.py": 38,
@@ -639,7 +639,7 @@
     "data-engine/app/tests/test_external_processing/test_validator.py": 12,
     "data-engine/app/tests/test_extract_dispatch.py": 3,
     "data-engine/app/tests/test_extractor_regression.py": 15,
-    "data-engine/app/tests/test_f1_ocr_imagenes.py": 51,
+    "data-engine/app/tests/test_f1_ocr_imagenes.py": 59,
     "data-engine/app/tests/test_full_human_review.py": 15,
     "data-engine/app/tests/test_gate4_b1_ocr_adversarial.py": 12,
     "data-engine/app/tests/test_gate4_b1_ocr_lane.py": 6,

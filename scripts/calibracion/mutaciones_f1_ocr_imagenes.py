@@ -54,6 +54,7 @@ SALUD = "viewer/app/health/runner.py"
 CHECKS = "viewer/app/health/checks.py"
 IMAGEN = "data-engine/app/knowledge_v3/multimodal/providers/imagen.py"
 RECORTES = "data-engine/app/knowledge_v3/recortes.py"
+CADENA = "data-engine/app/knowledge_v3/pipeline/pipeline.py"
 SERVICIO_REVISION = "viewer/app/services/v3_review.py"
 PARCIAL_REGION = "viewer/app/templates/chassis/_region_de_la_evidencia.html"
 FICHA_RESULTADO = "viewer/app/templates/resultado/evidencia.html"
@@ -376,8 +377,8 @@ MUTACIONES = [
     # --- P2 · F-3 escaneo con pie nativo ------------------------------------
     Mutacion("F-3: una pagina que es una imagen se da por texto por su pie nativo",
              ADAPTADOR_PDF,
-             '    if (len("".join(text.split())) <= TEXTO_RESIDUAL_MAX\n',
-             "    if (False\n",
+             "    if caracteres <= TEXTO_RESIDUAL_MAX:\n",
+             "    if False:\n",
              t("test_una_pagina_escaneada_con_pie_nativo_pasa_por_el_ocr"),
              ("F1 ESCANEO CON PIE:",)),
 
@@ -428,9 +429,9 @@ MUTACIONES = [
     # --- ronda 3 · P2: laminas ilustradas y texto nativo ---------------------
     Mutacion("LAMINA: una lamina con texto de cuerpo se trata como escaneo",
              ADAPTADOR_PDF,
-             "        return IMAGEN_DOMINANTE if texto_solo_en_los_bordes(page) else "
+             "            return IMAGEN_DOMINANTE if texto_solo_en_los_bordes(page) else "
              "IMAGEN_ILUSTRADA\n",
-             "        return IMAGEN_DOMINANTE\n",
+             "            return IMAGEN_DOMINANTE\n",
              t("test_una_lamina_ilustrada_conserva_su_texto_nativo_y_no_pasa_por_el_ocr",
                "test_un_libro_de_mas_de_50_laminas_no_inventa_carencias"),
              ("F1 LAMINA ILUSTRADA:", "F1 CARENCIA FALSA:")),
@@ -517,6 +518,73 @@ MUTACIONES = [
              "          {% if ev.recorte_url %}\n",
              "          {% if false %}\n",
              (TEST_RECORTE,), ("F1 RECORTE NO LLEGA A LA PANTALLA:",)),
+
+    # --- ronda 4 · P2: un escaneo no se toma por lamina ----------------------
+    Mutacion("ESCANEO GIRADO: el /Rotate de la pagina se ignora al buscar el pie",
+             ADAPTADOR_PDF,
+             '        giro = int(getattr(page, "rotation", 0) or 0) % 360\n',
+             "        giro = 0\n",
+             t("test_un_escaneo_apaisado_con_rotate_90_y_pie_nativo_pasa_por_el_ocr"),
+             ("F1 ESCANEO GIRADO:",)),
+    Mutacion("SELLO: un sello en el centro de un escaneo lo vuelve lamina",
+             ADAPTADOR_PDF,
+             "        if cobertura >= COBERTURA_DE_ESCANEO and caracteres <= TEXTO_DE_SELLO_MAX:\n",
+             "        if False:\n",
+             t("test_un_escaneo_con_un_sello_central_pasa_por_el_ocr"),
+             ("F1 SELLO:",)),
+    Mutacion("ILUSTRACION: las paginas tratadas como ilustracion no se dicen",
+             HANDLER,
+             '        carencias.append("PDF_PAGINAS_TRATADAS_COMO_ILUSTRACION")\n',
+             "        pass\n",
+             t("test_un_libro_de_mas_de_50_laminas_no_inventa_carencias"),
+             ("F1 ILUSTRACION CALLADA:",)),
+
+    # --- ronda 4 · P3: lineas enteras y erratas -----------------------------
+    Mutacion("LINEA: se compara por subcadena (se pierde «con» o «12» del cuerpo)",
+             ADAPTADOR_PDF,
+             "    if propia in nativas:\n",
+             "    if any(propia in nativa for nativa in nativas):\n",
+             t("test_solo_lo_nuevo_no_pierde_lineas_cortas_y_no_duplica_el_pie_con_errata"),
+             ("F1 LINEA PERDIDA:",)),
+    Mutacion("LINEA: sin tolerancia, el pie con errata del OCR se duplica",
+             ADAPTADOR_PDF,
+             "        if (difflib.SequenceMatcher(None, propia, nativa).ratio()\n",
+             "        if (0.0\n",
+             t("test_solo_lo_nuevo_no_pierde_lineas_cortas_y_no_duplica_el_pie_con_errata",
+               "test_un_escaneo_con_pie_y_errata_del_ocr_no_duplica_el_pie"),
+             ("F1 PIE DUPLICADO:",)),
+
+    # --- ronda 4 · P2: recortes citados, huerfanos y tope -------------------
+    Mutacion("RECORTE: se recorta un fragmento que ninguna propuesta cita",
+             RECORTES,
+             "        if citados is not None and fragment_id not in citados:\n",
+             "        if False:\n",
+             t("test_un_fragmento_no_citado_no_deja_recorte"),
+             ("F1 RECORTE NO CITADO:",)),
+    Mutacion("RECORTE: la ingesta no purga los recortes huerfanos",
+             CADENA,
+             "            purgar_recortes_huerfanos(review_proposals_dir, self.config.workspace)\n",
+             "            pass\n",
+             t("test_retirar_la_fuente_del_almacen_borra_sus_recortes_en_la_siguiente_ingesta"),
+             ("F1 RECORTE HUERFANO:",)),
+    Mutacion("RECORTE: el paquete de OTRO juego mantiene vivo un recorte",
+             RECORTES,
+             '        if isinstance(documento, dict) and documento.get("workspace") == workspace:\n',
+             "        if isinstance(documento, dict):\n",
+             t("test_quitar_o_sustituir_el_paquete_borra_sus_recortes_y_solo_esos"),
+             ("F1 RECORTE HUERFANO:",)),
+    Mutacion("RECORTE: con un paquete ilegible la purga borra a ciegas",
+             RECORTES,
+             "        except (OSError, ValueError):\n            return 0\n",
+             "        except (OSError, ValueError):\n            continue\n",
+             t("test_quitar_o_sustituir_el_paquete_borra_sus_recortes_y_solo_esos"),
+             ("F1 PURGA A CIEGAS:",)),
+    Mutacion("RECORTE: pasar del tope de recortes no se dice",
+             HANDLER,
+             '        carencias.append("RECORTES_FUERA_DE_TOPE")\n',
+             "        pass\n",
+             t("test_pasar_del_tope_de_recortes_tiene_su_carencia"),
+             ("F1 TOPE DE RECORTES:",)),
 ]
 
 

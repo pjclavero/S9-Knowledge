@@ -232,7 +232,8 @@ def test_los_codigos_y_carencias_del_ocr_tienen_frase_propia():
     for carencia in ("PDF_PAGINAS_SIN_OCR", "PDF_PAGINAS_OCR_FALLIDO",
                      "PDF_PAGINAS_OCR_FUERA_DE_TOPE", "IMAGEN_PAGINAS_SIN_TEXTO",
                      "IMAGEN_PAGINAS_OCR_FALLIDO", "IMAGEN_PAGINAS_FUERA_DE_TOPE",
-                     "IMAGEN_SIN_INTERPRETACION_VISUAL", "IMAGEN_SOLO_TEXTO_IMPRESO"):
+                     "IMAGEN_SIN_INTERPRETACION_VISUAL", "IMAGEN_SOLO_TEXTO_IMPRESO",
+                     "PDF_PAGINAS_TRATADAS_COMO_ILUSTRACION", "RECORTES_FUERA_DE_TOPE"):
         frase = panel_errors.carencia(carencia)
         assert frase.find(carencia) < 0, f"F1 CODIGO: carencia sin frase: {carencia}"
     # La frase neutra NO afirma que la imagen tenga un dibujo.

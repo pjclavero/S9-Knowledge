@@ -315,7 +315,10 @@ def test_todo_consumidor_de_load_proposals_esta_declarado():
                         and hijo.func.id == "load_proposals"):
                     consumidores.add(nodo.name)
 
-    declarados = {"queue", "workspaces", "record"}
+    # F-2: `recorte` lee el almacen para aplicar la politica de la propuesta;
+    # con el almacen caido su ruta da 503 nombrando el almacen (lo ejerce el
+    # inventario N3, `test_c1_n3_rutas_consumidoras.py`).
+    declarados = {"queue", "workspaces", "record", "recorte"}
     assert consumidores == declarados, (
         f"el censo de consumidores de load_proposals cambió: {consumidores}. "
         f"Declarados y con desenlace decidido: {declarados}. Un consumidor "

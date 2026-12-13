@@ -1206,6 +1206,13 @@ def run_ingest(
         "paquete": exportacion.path.name,
         "workspace": exportacion.workspace,
     }
+    # F-2. Los recortes de region que dejo esta corrida, y los que no pudo por
+    # el tope (el handler lo dice como carencia). Solo si se exporto.
+    if exportacion is not None:
+        report["recortes"] = {
+            "guardados": int(getattr(result, "review_crops", 0) or 0),
+            "fuera_de_tope": int(getattr(result, "review_crops_over_limit", 0) or 0),
+        }
     report["procedencia_paquete"] = ProvenanceBundle.of(
         source_asset=run.asset.to_dict() if run.asset else None,
         episodes=[e.to_dict() for e in run.episodes],

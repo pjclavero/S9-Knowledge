@@ -206,7 +206,7 @@ INVENTARIO = {
     "data-engine/app/knowledge_v3/review_decisions.py": (1, "STATE", "S9K_V3_REVIEW_DATABASE_PATH: lectura de decisiones (conexion sqlite)"),
     "data-engine/app/knowledge_v3/review_paths.py": (1, "STATE", "S9K_V3_REVIEW_DATABASE_PATH: inspeccion (conexion sqlite)"),
     "data-engine/app/knowledge_v3/review_export.py": (5, "STATE", "S9K_V3_REVIEW_PROPOSALS_DIR: propuestas (UMask=0077 de la unidad)"),
-    "data-engine/app/knowledge_v3/recortes.py": (5, "STATE", "S9K_V3_REVIEW_PROPOSALS_DIR/recortes/<hash juego>/<hash juego+fragmento>.png: recorte PNG pequeno (gris, lado <= 800) de la region de cada fragmento con caja (F-2), escritura atomica (mkdir 0700, mkstemp + fdopen + replace, unlink del temporal); lo sirve el visor con la autorizacion del fragmento"),
+    "data-engine/app/knowledge_v3/recortes.py": (6, "STATE", "S9K_V3_REVIEW_PROPOSALS_DIR/recortes/<hash juego>/<hash juego+fragmento>.png: recorte PNG pequeno (gris, lado <= 800) de la region de cada fragmento con caja CITADO por una propuesta exportada (F-2), escritura atomica (mkdir 0700, mkstemp + fdopen + replace, unlink del temporal); al terminar cada exportacion se borran (unlink) los recortes del juego que ya no cita ningun paquete. RETENCION: el producto no quita paquetes ni retira fuentes; un recorte vive mientras exista un paquete que lo cite (docs/88). Lo sirve el visor con la autorizacion del fragmento"),
     "data-engine/app/knowledge_v3/pipeline/ingest_cli.py": (7, "STATE", "S9K_V3_REVIEW_PROPOSALS_DIR + informes de la ingesta"),
     "data-engine/app/knowledge_v3/ledger/store.py": (2, "STATE", "ledger de la ingesta"),
     "data-engine/app/knowledge_v3/writer/audit.py": (3, "STATE", "auditoria del escritor (ruta que se le pasa)"),

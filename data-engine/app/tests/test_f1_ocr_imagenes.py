@@ -714,13 +714,18 @@ def _png_bomba(lado: int = 30000) -> bytes:
 
 def _pdf_con_imagen(lineas, pie: str = "Escaneado con CamScanner", *,
                     cuerpo: Optional[str] = None, forma: bool = False,
-                    paginas: int = 1, imagen: Optional[Image.Image] = None) -> bytes:
+                    paginas: int = 1, imagen: Optional[Image.Image] = None,
+                    girada: bool = False) -> bytes:
     """`paginas` paginas, cada una una IMAGEN a pagina completa con texto nativo.
 
     * `pie`: texto nativo corto en la franja de abajo (un escaneo de movil);
-    * `cuerpo`: texto nativo en MITAD de la pagina (una lamina ilustrada);
+    * `cuerpo`: texto nativo en MITAD de la pagina (una lamina ilustrada, o
+      un sello en el centro de un escaneo);
     * `forma`: la imagen se dibuja DENTRO de un Form XObject (un escaneo
-      envuelto, como lo dejan algunos programas de escaneo).
+      envuelto, como lo dejan algunos programas de escaneo);
+    * `girada`: escaneo APAISADO guardado en vertical con `/Rotate 90`: el pie
+      se escribe girado junto al borde DERECHO del espacio de usuario, que es
+      el de abajo en pantalla.
     La imagen es UN objeto compartido por todas las paginas.
     """
     import zlib
@@ -731,7 +736,10 @@ def _pdf_con_imagen(lineas, pie: str = "Escaneado con CamScanner", *,
     datos = zlib.compress(imagen.tobytes())
     dibujo = (f"q {ancho_pt:.2f} 0 0 {alto_pt:.2f} 0 0 cm /Im0 Do Q" if not forma
               else "q /Fm0 Do Q")
-    texto = f"BT /F1 7 Tf {max(ancho_pt - 120, 5):.2f} 3 Td ({pie}) Tj ET"
+    if girada:
+        texto = f"BT /F1 7 Tf 0 1 -1 0 {ancho_pt - 3:.2f} {alto_pt * 0.4:.2f} Tm ({pie}) Tj ET"
+    else:
+        texto = f"BT /F1 7 Tf {max(ancho_pt - 120, 5):.2f} 3 Td ({pie}) Tj ET"
     if cuerpo:
         texto += f"\nBT /F1 9 Tf 20 {alto_pt / 2:.2f} Td ({cuerpo}) Tj ET"
     contenido = f"{dibujo}\n{texto}".encode("latin-1")
@@ -755,7 +763,8 @@ def _pdf_con_imagen(lineas, pie: str = "Escaneado con CamScanner", *,
     for i in range(paginas):
         objetos[primera + i] = (
             f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {ancho_pt:.2f} {alto_pt:.2f}] "
-            f"/Resources << /Font << /F1 3 0 R >> /XObject << {xobjetos} >> >> "
+            + ("/Rotate 90 " if girada else "")
+            + f"/Resources << /Font << /F1 3 0 R >> /XObject << {xobjetos} >> >> "
             "/Contents 5 0 R >>").encode()
     salida = bytearray(b"%PDF-1.4\n")
     posiciones = {}
@@ -1285,6 +1294,11 @@ def test_un_libro_de_mas_de_50_laminas_no_inventa_carencias(tmp_path, grafo_vaci
         assert carencia not in r["carencias"], (
             f"F1 CARENCIA FALSA: un libro de laminas con texto declara {carencia}: "
             f"{r['carencias']}")
+    # Ronda 4: que se hayan tratado como ILUSTRACION tambien se dice.
+    assert "PDF_PAGINAS_TRATADAS_COMO_ILUSTRACION" in r["carencias"], (
+        f"F1 ILUSTRACION CALLADA: las laminas no se declaran: {r['carencias']}")
+    assert r["resumen"].get("paginas_tratadas_como_ilustracion") == 51, (
+        f"F1 ILUSTRACION CALLADA: {r['resumen']}")
 
 
 def test_un_escaneo_con_pie_conserva_el_pie_y_el_ocr_solo_anade_lo_nuevo():
@@ -1451,3 +1465,237 @@ def test_el_recorte_de_la_region_existe_y_corresponde_a_su_caja(tmp_path, grafo_
             assert recorte.convert("L").getextrema()[0] < 128, (
                 "F1 RECORTE NO ES SU CAJA: el recorte no tiene la tinta del texto")
         assert fichero.stat().st_size < 256 * 1024, "F1 RECORTE: demasiado grande"
+
+
+# ===========================================================================
+# 22. Ronda 4 · P2: un ESCANEO no se toma por lamina (giro y sello)
+# ===========================================================================
+#: Pie de escaneo de mas de `TEXTO_DE_SELLO_MAX` caracteres: solo su POSICION
+#: (con el giro de la pagina) dice que es un pie.
+PIE_LARGO = "Escaneado con CamScanner - pagina 3 de 12"
+#: Sello de archivo en el CENTRO de un escaneo: corto, pero no es un pie.
+SELLO = "ARCHIVO HISTORICO MUNICIPAL"
+
+
+def _normalizar_pdf(datos: bytes, ocr):
+    return normalize_bytes(
+        datos, original_name="scan.pdf", original_location="fixture://scan.pdf",
+        source_kind="PDF", mime_type="application/pdf", options=options(),
+        registry=default_registry(visual_provider=ocr, pdf_rasterizer=_RasterizadorFalso()))
+
+
+def test_un_escaneo_apaisado_con_rotate_90_y_pie_nativo_pasa_por_el_ocr():
+    from knowledge_v3.multimodal.adapters.pdf import (
+        IMAGEN_DOMINANTE, TEXTO_DE_SELLO_MAX, cobertura_de_imagen, motivo_de_ocr)
+    from pypdf import PdfReader
+
+    datos = _pdf_con_imagen(LINEAS, PIE_LARGO, girada=True)
+    pagina = PdfReader(io.BytesIO(datos)).pages[0]
+    texto = pagina.extract_text() or ""
+    assert texto.find("CamScanner") >= 0, f"material: sin pie nativo: {texto!r}"
+    assert len("".join(texto.split())) > TEXTO_DE_SELLO_MAX, "material: el pie es un sello"
+    assert cobertura_de_imagen(pagina) > 0.9, "material: la imagen no cubre la pagina"
+    assert motivo_de_ocr(pagina, texto) == IMAGEN_DOMINANTE, (
+        "F1 ESCANEO GIRADO: con /Rotate 90 el pie del escaneo se toma por texto de lamina")
+
+    ocr = _OcrLocalPorPagina()
+    resultado = _normalizar_pdf(datos, ocr)
+    assert ocr.paginas == [1], (
+        f"F1 ESCANEO GIRADO: el escaneo apaisado no ha pasado por el OCR: {ocr.paginas}")
+    nativo = " ".join(f.literal_text for f in resultado.fragments if f.media_type != "OCR_TEXT")
+    assert nativo.find("CamScanner") >= 0, (
+        f"F1 NATIVO SUSTITUIDO: el pie nativo del escaneo girado se ha perdido: {nativo!r}")
+
+
+def test_un_escaneo_con_un_sello_central_pasa_por_el_ocr():
+    from knowledge_v3.multimodal.adapters.pdf import (
+        IMAGEN_DOMINANTE, MIN_NATIVE_CHARS, motivo_de_ocr)
+    from pypdf import PdfReader
+
+    datos = _pdf_con_imagen(LINEAS, "", cuerpo=SELLO)
+    pagina = PdfReader(io.BytesIO(datos)).pages[0]
+    texto = pagina.extract_text() or ""
+    assert len(texto.strip()) >= MIN_NATIVE_CHARS, f"material: el sello es corto: {texto!r}"
+    assert motivo_de_ocr(pagina, texto) == IMAGEN_DOMINANTE, (
+        "F1 SELLO: un sello en el centro de un escaneo lo convierte en lamina")
+
+    ocr = _OcrLocalPorPagina()
+    resultado = _normalizar_pdf(datos, ocr)
+    assert ocr.paginas == [1], f"F1 SELLO: el escaneo con sello no pasa por el OCR: {ocr.paginas}"
+    leido = " ".join(f.literal_text for f in resultado.fragments)
+    assert leido.find("ARCHIVO HISTORICO") >= 0 and leido.find("Cofradia") >= 0, (
+        f"F1 SELLO: se pierde el sello nativo o el texto del escaneo: {leido!r}")
+
+
+# ===========================================================================
+# 23. Ronda 4 · P3: `solo_lo_nuevo` compara lineas ENTERAS y tolera erratas
+# ===========================================================================
+PIE_CON_NUMERO = "Escaneado con CamScanner 12"
+
+
+def _resultado_ocr(lineas: list, *, con_cajas: bool):
+    from knowledge_v3.multimodal.adapters.visual import (
+        MODE_OCR, VisualResult, VisualTextSpan)
+
+    spans = []
+    cursor = 0
+    for i, linea in enumerate(lineas):
+        spans.append(VisualTextSpan(
+            text=linea, start=cursor, end=cursor + len(linea),
+            bbox={"x": 0.1, "y": 0.1 * i, "width": 0.5, "height": 0.05}, confidence=0.9))
+        cursor += len(linea) + 1
+    return VisualResult(mode=MODE_OCR, region_id="p1", confidence=0.9,
+                        text="\n".join(lineas), provider="local", name="t", version="0",
+                        spans=tuple(spans) if con_cajas else ())
+
+
+def test_solo_lo_nuevo_no_pierde_lineas_cortas_y_no_duplica_el_pie_con_errata():
+    from knowledge_v3.multimodal.adapters.pdf import solo_lo_nuevo
+
+    lineas = [LINEAS[0], "con", "12", "Escaneado con CamScaner 12"]
+    for con_cajas in (True, False):
+        quedan = solo_lo_nuevo(_resultado_ocr(lineas, con_cajas=con_cajas), PIE_CON_NUMERO)
+        assert quedan is not None, "F1 LINEA PERDIDA: el OCR se ha quedado vacio"
+        propias = [linea.strip() for linea in (quedan.text or "").splitlines()]
+        for corta in ("con", "12"):
+            assert corta in propias, (
+                f"F1 LINEA PERDIDA: la linea «{corta}» del cuerpo se pierde porque esta "
+                f"DENTRO del pie (cajas={con_cajas}): {propias}")
+        assert LINEAS[0] in propias, f"F1 LINEA PERDIDA: {propias}"
+        assert not any(p.find("CamScaner") >= 0 for p in propias), (
+            f"F1 PIE DUPLICADO: el pie leido con una errata se anade otra vez "
+            f"(cajas={con_cajas}): {propias}")
+        for span in quedan.spans:
+            assert quedan.text[span.start:span.end] == span.text, (
+                f"F1 LINEA PERDIDA: offsets descolocados: {span}")
+
+
+def test_un_escaneo_con_pie_y_errata_del_ocr_no_duplica_el_pie():
+    datos = _pdf_camscanner(LINEAS, PIE_CON_NUMERO)
+    ocr = _OcrLocalPorPagina(defecto=f"{LINEAS[0]}\nEscaneado con CamScaner 12")
+    resultado = _normalizar_pdf(datos, ocr)
+    assert ocr.paginas == [1], f"F1 ESCANEO CON PIE: {ocr.paginas}"
+    leido = " ".join(f.literal_text for f in resultado.fragments if f.media_type == "OCR_TEXT")
+    assert leido.find("Cofradia") >= 0, f"F1 ESCANEO CON PIE: {leido!r}"
+    assert leido.find("CamScaner") < 0, (
+        f"F1 PIE DUPLICADO: el pie con errata del OCR se suma al pie nativo: {leido!r}")
+
+
+# ===========================================================================
+# 24. Ronda 4 · P2: solo los recortes CITADOS, y ninguno huerfano
+# ===========================================================================
+CAJA = {"x": 0.02, "y": 0.1, "width": 0.6, "height": 0.3}
+
+
+def test_un_fragmento_no_citado_no_deja_recorte(tmp_path):
+    from knowledge_v3.recortes import guardar_recortes
+    from knowledge_v3.review_paths import ruta_del_recorte
+
+    fragmentos = [{"fragment_id": "f-citado", "bbox": dict(CAJA)},
+                  {"fragment_id": "f-suelto", "bbox": dict(CAJA)}]
+    hecho = guardar_recortes(fragmentos, tmp_path, "ws-a", citados=frozenset({"f-citado"}),
+                             datos_de_la_fuente=_png(LINEAS), max_pixeles=40_000_000)
+    assert ruta_del_recorte(tmp_path, "ws-a", "f-citado").is_file(), (
+        "F1 RECORTE: el fragmento citado no tiene recorte")
+    assert not ruta_del_recorte(tmp_path, "ws-a", "f-suelto").exists(), (
+        "F1 RECORTE NO CITADO: un fragmento que ninguna propuesta cita deja recorte")
+    assert hecho.guardados == 1 and hecho.fuera_de_tope == 0, f"F1 RECORTE: {hecho}"
+
+
+def _paquete(base: Path, workspace: str, nombre: str, citados: list) -> Path:
+    ruta = base / f"{workspace}--{nombre}.json"
+    ruta.write_text(json.dumps({"workspace": workspace, "items": [
+        {"evidence": {"bbox": dict(CAJA), "fragment_id": fid}} for fid in citados]}),
+        encoding="utf-8")
+    return ruta
+
+
+def test_quitar_o_sustituir_el_paquete_borra_sus_recortes_y_solo_esos(tmp_path):
+    from knowledge_v3.recortes import purgar_recortes_huerfanos
+    from knowledge_v3.review_paths import ruta_del_recorte
+
+    def recorte(ws, fid):
+        ruta = ruta_del_recorte(tmp_path, ws, fid)
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_bytes(b"\x89PNG\r\n\x1a\n")
+        return ruta
+
+    r1, r2, r3 = recorte("ws-a", "f1"), recorte("ws-a", "f2"), recorte("ws-a", "f3")
+    otro = recorte("ws-b", "f3")
+    _paquete(tmp_path, "ws-a", "1", ["f1"])
+    segundo = _paquete(tmp_path, "ws-a", "2", ["f2"])
+    _paquete(tmp_path, "ws-b", "1", ["f3"])
+    # El paquete de OTRO juego que cita `f3` no mantiene vivo el recorte de ws-a.
+    borrados = purgar_recortes_huerfanos(tmp_path, "ws-a")
+    assert not r3.exists() and borrados == 1, (
+        f"F1 RECORTE HUERFANO: un recorte que no cita ningun paquete de SU juego sigue "
+        f"(borrados {borrados})")
+    assert r1.exists() and r2.exists() and otro.exists(), (
+        "F1 RECORTE BORRADO DE MAS: se borra un recorte que un paquete cita")
+    # Sustituir (o quitar) el paquete que lo citaba: su recorte desaparece.
+    segundo.unlink()
+    _paquete(tmp_path, "ws-a", "3", ["f1"])
+    purgar_recortes_huerfanos(tmp_path, "ws-a")
+    assert not r2.exists(), "F1 RECORTE HUERFANO: el recorte del paquete quitado sigue"
+    assert r1.exists(), f"F1 RECORTE BORRADO DE MAS: {r1}"
+    # Un paquete ilegible: no se sabe lo que cita, no se borra NADA.
+    (tmp_path / "ws-a--roto.json").write_text("{no es json", encoding="utf-8")
+    r4 = recorte("ws-a", "f4")
+    assert purgar_recortes_huerfanos(tmp_path, "ws-a") == 0 and r4.exists(), (
+        "F1 PURGA A CIEGAS: con un paquete ilegible se borran recortes")
+
+
+def test_retirar_la_fuente_del_almacen_borra_sus_recortes_en_la_siguiente_ingesta(
+        tmp_path, grafo_vacio):
+    from knowledge_v3.review_paths import ruta_del_recorte
+
+    _tesseract()
+    base = Path(os.environ["S9K_V3_REVIEW_PROPOSALS_DIR"])
+    primera = tmp_path / "primera.png"
+    primera.write_bytes(_png(LINEAS[:1] + ["Pagina de prueba sin nombres conocidos."]))
+    _ingerir_o_fallar("F1 RECORTE:", primera, "job-f1-recorte-1")
+    items = [i for i in _items_exportados() if (i["evidence"] or {}).get("bbox")]
+    assert items, "F1 RECORTE: ninguna propuesta con region"
+    workspace = items[0]["workspace"]
+    carpeta = ruta_del_recorte(base, workspace, "-").parent
+    citados = {ruta_del_recorte(base, workspace, i["evidence"]["fragment_id"]).name
+               for i in items}
+    antes = {f.name for f in carpeta.glob("*.png")}
+    assert antes == citados, (
+        f"F1 RECORTE NO CITADO: hay recortes que ninguna propuesta cita: "
+        f"{sorted(antes - citados)}; faltan {sorted(citados - antes)}")
+
+    # La fuente se retira del almacen (se quitan sus paquetes) y entra otra.
+    for paquete in base.glob(f"{workspace}--*.json"):
+        paquete.unlink()
+    segunda = tmp_path / "segunda.png"
+    segunda.write_bytes(_png(LINEAS[1:]))
+    _ingerir_o_fallar("F1 RECORTE:", segunda, "job-f1-recorte-2")
+    despues = {f.name for f in carpeta.glob("*.png")}
+    assert not (antes & despues), (
+        f"F1 RECORTE HUERFANO: los recortes de la fuente retirada siguen: "
+        f"{sorted(antes & despues)}")
+    assert despues, "F1 RECORTE: la segunda fuente no deja recortes"
+
+
+def test_pasar_del_tope_de_recortes_tiene_su_carencia(tmp_path, grafo_vacio, monkeypatch):
+    from knowledge_v3 import recortes
+
+    monkeypatch.setattr(recortes, "MAX_RECORTES_POR_CORRIDA", 1)
+    hecho = recortes.guardar_recortes(
+        [{"fragment_id": f"f{i}", "bbox": dict(CAJA)} for i in range(3)], tmp_path, "ws-a",
+        citados=frozenset({"f0", "f1", "f2"}), datos_de_la_fuente=_png(LINEAS),
+        max_pixeles=40_000_000)
+    assert hecho.guardados == 1 and hecho.fuera_de_tope == 2, (
+        f"F1 TOPE DE RECORTES: lo que pasa del tope no se cuenta: {hecho}")
+
+    _tesseract()
+    monkeypatch.setattr(recortes, "MAX_RECORTES_POR_CORRIDA", 0)
+    imagen = tmp_path / "tope.png"
+    imagen.write_bytes(_png(LINEAS))
+    r = _ingerir_o_fallar("F1 TOPE DE RECORTES:", imagen, "job-f1-recorte-tope")
+    assert "RECORTES_FUERA_DE_TOPE" in r["carencias"], (
+        f"F1 TOPE DE RECORTES: las regiones sin recorte por el tope no se dicen: "
+        f"{r['carencias']}")
+    assert (r["resumen"].get("regiones_sin_recorte_por_tope") or 0) >= 1, (
+        f"F1 TOPE DE RECORTES: {r['resumen']}")

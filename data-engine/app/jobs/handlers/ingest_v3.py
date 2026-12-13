@@ -686,9 +686,25 @@ def _resumen(report: dict) -> dict:
         # que miro el grafo de una que se lo imagino a partir de un fichero.
         # Son la diferencia entre un plan que puede proyectar y uno que no.
         "observacion": "SI (grafo, solo lectura)",
+        **_recortes_de_la_corrida(report),
         **_paginas_del_pdf(report),
         **_lectura_de_imagen(report),
     }
+
+
+def _recortes_de_la_corrida(report: dict) -> dict:
+    """F-2. Cuantas regiones citadas se quedaron SIN recorte por el tope.
+
+    Solo si las hay: una corrida sin regiones (o con todas recortadas) no gana
+    claves. Sale del bloque `recortes` del informe (`ingest_cli`).
+    """
+    bloque = report.get("recortes")
+    if not isinstance(bloque, dict):
+        return {}
+    fuera = bloque.get("fuera_de_tope")
+    if isinstance(fuera, int) and not isinstance(fuera, bool) and fuera > 0:
+        return {"regiones_sin_recorte_por_tope": fuera}
+    return {}
 
 
 def _lectura_de_imagen(report: dict) -> dict:
@@ -764,6 +780,12 @@ def _paginas_del_pdf(report: dict) -> dict:
         extra["paginas_ocr_fuera_de_tope"] = len(fuera)
     if sin_ocr:
         extra["paginas_de_imagen_sin_ocr"] = len(sin_ocr)
+    # F-3: paginas con imagen grande y texto nativo propio que se han tratado
+    # como ILUSTRACION (se lee su texto nativo, no se pasan por el OCR). Si un
+    # escaneo cayera aqui por error, la pantalla lo dice: no se calla.
+    ilustradas = norma.get("pdf_pages_illustrated")
+    if isinstance(ilustradas, list) and ilustradas:
+        extra["paginas_tratadas_como_ilustracion"] = len(ilustradas)
     return {
         **extra,
         "paginas_del_pdf": norma.get("pdf_pages"),
@@ -1372,6 +1394,11 @@ def _ingerir(fuente: Path, perfil: Path, catalogo: Optional[Path],
         carencias.append("PDF_PAGINAS_OCR_FALLIDO")
     if resumen.get("paginas_ocr_fuera_de_tope"):
         carencias.append("PDF_PAGINAS_OCR_FUERA_DE_TOPE")
+    if resumen.get("paginas_tratadas_como_ilustracion"):
+        carencias.append("PDF_PAGINAS_TRATADAS_COMO_ILUSTRACION")
+    # F-2: regiones que se quedaron sin recorte porque la corrida paso del tope.
+    if resumen.get("regiones_sin_recorte_por_tope"):
+        carencias.append("RECORTES_FUERA_DE_TOPE")
     if resumen.get("paginas_de_la_imagen_sin_texto"):
         carencias.append("IMAGEN_PAGINAS_SIN_TEXTO")
     if resumen.get("paginas_de_la_imagen_con_fallo_de_ocr"):
