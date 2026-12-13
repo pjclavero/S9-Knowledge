@@ -497,7 +497,7 @@ def _declaraciones_de_otras(raiz: Path, excepto: str) -> tuple[dict, list]:
     """``({identificador: carpeta}, [carpetas con perfil ilegible])``.
 
     Lee cada ``perfil-operador.json`` presente (salvo el de ``excepto``) sólo
-    para saber qué identificador declara. Un perfil ilegible, roto, enlace o
+    para saber qué identificador declara. Un perfil ilegible, roto o
     sin identificador NO se sabe qué juego declara: se devuelve aparte, porque
     podría ser el mismo que se quiere dar de alta (un perfil a medio
     sincronizar), y el alta lo trata como tal (ver `dar_de_alta`).

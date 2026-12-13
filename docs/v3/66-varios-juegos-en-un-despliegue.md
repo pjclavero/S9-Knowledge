@@ -37,9 +37,11 @@ el límite de aquel corte, no una decisión de alcance.
   `docs/89` §2, o una copia como `_copia/`) ni por `.`, y que no es un enlace
   simbólico.
 * **Declaración** (`workspace_declarado`, `declaraciones`): su
-  `perfil-operador.json`, si es un fichero normal, se lee como JSON y trae un
-  `workspace` de texto. Cuenta cualquier perfil que declare un juego, sea o no
-  un perfil completo para el motor.
+  `perfil-operador.json`, si se lee como JSON y trae un `workspace` de texto.
+  Cuenta cualquier perfil que declare un juego, sea o no un perfil completo
+  para el motor. Un perfil que es un enlace simbólico se **lee** (como antes de
+  M-1); escribir a través de él lo rechaza el escritor con un error explícito
+  (política H-06/H-08), no con un «no existe».
 * **N-4 — juego repetido** (`repetidos`, `carpeta_del_juego`): un juego que
   declaran dos o más carpetas de juego queda **fuera** y ninguna de las dos se
   usa hasta que quede una sola. Los demás juegos siguen funcionando. Si no
@@ -60,7 +62,7 @@ bóveda, leen `perfil-operador.json` o deciden qué es un juego:
 | Health (`health/checks._sondear_boveda`) | bucle propio que excluía ocultas y enlaces pero no `_` | `boveda_juegos.carpetas_de_juego` | `test_health` |
 | Preflight (`deploy/scripts/preflight_ensayo_rc.py`) | usa la autoridad con el catálogo inyectado | igual, y por tanto la misma regla | `test_preflight` |
 | Sellar y aplicar (`chassis_operations._accion`) | `juegos.admite_sellar_y_aplicar` → autoridad | igual | `test_m1_sellado_juego_no_disponible.py` |
-| Worker (`jobs/handlers/ingest_v3._revalidar_juego`) | solo comprobaba repetidos si **su** entorno tenía `S9K_VAULT_ROOT` (en un despliegue estándar no la tiene) | revalida **siempre**: deriva la raíz de las rutas del trabajo; ver §8 | `test_m1_revalidacion_del_juego.py` |
+| Worker (`jobs/handlers/ingest_v3._revalidar_juego`) | solo comprobaba repetidos si **su** entorno tenía `S9K_VAULT_ROOT` (en un despliegue estándar no la tiene) | revalida **siempre**: el juego lo da el perfil y la raíz se deriva de su ruta; ver §8 | `test_m1_revalidacion_del_juego.py` |
 
 Las pruebas por propiedad están en `viewer/tests/test_m1_n4_regla_unica.py`:
 los mismos cinco casos (`_copia/` con perfil y fuente, carpeta oculta, enlace
@@ -206,12 +208,14 @@ del juego A no recibe los identificadores de los demás.
   * el perfil tiene que declarar exactamente ese juego;
   * bóveda plana (la fuente está junto al perfil): un solo perfil, no hay
     carpetas que puedan repetir juego;
-  * árbol de bóvedas (la fuente cuelga de la carpeta del perfil): esa carpeta
-    tiene que ser una carpeta de juego y su juego no puede estar repetido en la
-    raíz, que se deriva de la ruta del perfil;
-  * si no se puede decidir (la fuente no está dentro de la carpeta del perfil,
-    o la regla no se puede cargar), falla cerrado con `JUEGO_NO_DISPONIBLE` y
-    lo deja escrito en el log.
+  * árbol de bóvedas (cualquier otro caso): **el juego lo da el perfil**. Su
+    carpeta tiene que ser una carpeta de juego y su juego no puede estar
+    repetido en la raíz, que se deriva de la ruta del perfil. Dónde esté la
+    fuente no decide el juego, decide su visibilidad: una fuente que la tabla
+    de la bóveda no clasifica (por ejemplo, fuera de la carpeta del juego) se
+    ingiere como `secret` (P4), no se rechaza;
+  * si no se puede decidir (la regla no se puede cargar), falla cerrado con
+    `JUEGO_NO_DISPONIBLE` y lo deja escrito en el log.
 * Un perfil que no declara ningún juego no se adelanta: lo rechaza el motor con
   su código de siempre (`SOURCE_PACKAGE_INVALID`), y el worker lo anota.
 * La CLI de medios (`cli/media_jobs.py`) ya no mete el material en «leyenda»

@@ -901,13 +901,15 @@ def _revalidar_juego(fuente: Path, perfil: Path, workspace: Optional[str]) -> No
     * El perfil tiene que declarar EXACTAMENTE el juego del trabajo.
     * Boveda PLANA (la fuente esta junto al perfil, `S9K_INGEST_SOURCES_DIR`):
       un solo perfil, no hay carpetas que puedan repetir juego.
-    * Arbol de bovedas (la fuente cuelga de una subcarpeta de la del perfil):
-      la carpeta del perfil tiene que ser una carpeta de juego
+    * Arbol de bovedas (cualquier otro caso): EL JUEGO LO DA EL PERFIL. La
+      carpeta del perfil tiene que ser una carpeta de juego
       (`boveda_juegos.es_carpeta_de_juego`), y su juego no puede estar repetido
-      en la raiz, que es `perfil.parent.parent`.
-    * Si no se puede decidir (la fuente no cuelga de la carpeta del perfil, o
-      la regla no se puede cargar), falla CERRADO: `JUEGO_NO_DISPONIBLE`, y lo
-      dice en el log.
+      en la raiz, que es `perfil.parent.parent`. Donde este la FUENTE no
+      decide el juego: decide su visibilidad, y una fuente que la tabla de la
+      boveda no clasifica (fuera de la carpeta del juego, por ejemplo) se
+      ingiere como `secret` (P4, `_visibilidad_de_la_ruta`), no se rechaza.
+    * Si no se puede decidir (la regla no se puede cargar), falla CERRADO:
+      `JUEGO_NO_DISPONIBLE`, y lo dice en el log.
 
     Un trabajo sin juego declarado sigue el camino de siempre (lo rechaza el
     motor). Un perfil que no declara juego tambien: no se adelanta aqui el
@@ -935,12 +937,6 @@ def _revalidar_juego(fuente: Path, perfil: Path, workspace: Optional[str]) -> No
     if fuente.parent == carpeta:
         # Boveda plana: un solo perfil y sus fuentes al lado.
         return
-    try:
-        fuente.relative_to(carpeta)
-    except ValueError:
-        log.error("no se puede decidir el juego: la fuente no esta dentro de la "
-                  "carpeta del perfil")
-        raise IngestV3Error("JUEGO_NO_DISPONIBLE") from None
     if not boveda.es_carpeta_de_juego(carpeta):
         log.error("la carpeta del perfil no es una carpeta de juego (empieza por "
                   "«_» o «.», o es un enlace simbolico)")

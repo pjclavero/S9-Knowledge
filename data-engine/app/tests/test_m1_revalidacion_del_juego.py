@@ -30,14 +30,40 @@ class _Cerrable:
         return None
 
 
+class _LlamadasEntreProcesos:
+    """Llamadas al núcleo vistas desde el proceso de la prueba.
+
+    Desde P2 el handler ejecuta `run_ingest` en un PROCESO HIJO (`fork`,
+    `jobs/limites.py`). Un espía que apuntara en una lista de memoria apuntaría
+    en la del hijo y la prueba la vería siempre vacía. Cada llamada se escribe
+    en un fichero y se relee al contar (el mismo patrón que la prueba de P4).
+    """
+
+    def __init__(self, ruta: Path):
+        self._ruta = ruta
+
+    def append(self, kw: dict) -> None:
+        with open(self._ruta, "a", encoding="utf-8") as fichero:
+            fichero.write(json.dumps(kw, default=str) + "\n")
+
+    def __len__(self) -> int:
+        if not self._ruta.exists():
+            return 0
+        return len([linea for linea in
+                    self._ruta.read_text(encoding="utf-8").splitlines() if linea])
+
+
 @pytest.fixture
-def handler(monkeypatch):
+def handler(monkeypatch, tmp_path):
     from jobs.handlers import ingest_v3
 
-    llamadas: list = []
-    monkeypatch.setattr(ingest_v3, "run_ingest",
-                        lambda path, **kw: llamadas.append(kw) or {
-                            "totals": {}, "run": {}, "cola_de_revision": None})
+    llamadas = _LlamadasEntreProcesos(tmp_path / "llamadas-al-nucleo.jsonl")
+
+    def espia(path, **kw):
+        llamadas.append(kw)
+        return {"totals": {}, "run": {}, "cola_de_revision": None}
+
+    monkeypatch.setattr(ingest_v3, "run_ingest", espia)
     monkeypatch.setattr(ingest_v3, "_driver_de_observacion", lambda: _Cerrable())
     monkeypatch.setattr(ingest_v3, "_exigir_almacen_de_decisiones", lambda: None)
     monkeypatch.delenv("S9K_VAULT_ROOT", raising=False)
@@ -150,16 +176,28 @@ def test_un_perfil_que_ya_declara_otro_juego_no_se_ingiere(handler, tmp_path):
         "el worker ingirio un trabajo cuyo perfil ya declara otro juego")
 
 
-def test_si_no_se_puede_decidir_falla_cerrado(handler, tmp_path):
-    """La fuente no cuelga de la carpeta del perfil: no hay raíz que derivar."""
+def test_una_fuente_fuera_de_la_carpeta_se_decide_por_su_perfil(handler, tmp_path):
+    """El juego lo da el PERFIL. Una fuente que no cuelga de la carpeta del
+    juego no se rechaza por eso: la tabla de la bóveda no la clasifica y se
+    ingiere como `secret` (P4); aquí solo se mira que el juego se revalide igual."""
     mod, llamadas = handler
-    base = _juego(tmp_path / "bovedas", "leyenda", WS)
+    raiz = tmp_path / "bovedas"
+    base = _juego(raiz, "leyenda", WS)
     fuera = tmp_path / "en-otro-sitio" / "nota.md"
     fuera.parent.mkdir()
     fuera.write_text(NOTA, encoding="utf-8")
-    payload = dict(_payload(base), source_path=str(fuera))
-    assert not _ingiere(mod, llamadas, payload), (
-        "sin poder decidir el juego, el worker ingirio igual")
+    assert _ingiere(mod, llamadas, dict(_payload(base), source_path=str(fuera)))
+    _juego(raiz, "leyenda-copia", WS)
+    assert not _ingiere(mod, llamadas, dict(_payload(base), source_path=str(fuera))), (
+        "con la fuente fuera de la carpeta, el worker no revalido el juego repetido")
+
+
+def test_si_no_se_puede_cargar_la_regla_falla_cerrado(handler, tmp_path, monkeypatch):
+    mod, llamadas = handler
+    base = _juego(tmp_path / "bovedas", "leyenda", WS)
+    monkeypatch.setattr(mod, "_BOVEDA_JUEGOS", tmp_path / "no-existe" / "boveda_juegos.py")
+    assert not _ingiere(mod, llamadas, _payload(base)), (
+        "sin poder cargar la regla de juegos, el worker ingirio igual")
 
 
 def test_la_boveda_plana_sigue_igual(handler, tmp_path):

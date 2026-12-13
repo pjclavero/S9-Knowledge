@@ -37,7 +37,7 @@ Tres familias, las que pide el paquete:
     M26 el health diagnostica como juego lo que no lo es.
     M22 el worker ingiere aunque el perfil ya declare otro juego; M28 sin
         `S9K_VAULT_ROOT` en su entorno deja de revalidar; M29 ingiere material
-        de una carpeta que no es de juego; M30 ingiere sin poder decidir.
+        de una carpeta que no es de juego; M30 ingiere sin poder cargar la regla.
   EL PASO DE UNO A VARIOS JUEGOS
     M10 el acceso que ya se tenía no se escribe: quien existía pierde su juego.
     M12 sin juego por defecto declarado, se adivina cuál era.
@@ -431,13 +431,13 @@ MUTACIONES = [
         "que no es una carpeta de juego",
     ),
     (
-        "M30 — WORKER: sin poder decidir el juego, ingiere igual",
+        "M30 — WORKER: sin poder cargar la regla de juegos, ingiere igual",
         HANDLER,
-        "        raise IngestV3Error(\"JUEGO_NO_DISPONIBLE\") from None\n",
+        "        raise IngestV3Error(\"JUEGO_NO_DISPONIBLE\") from exc\n",
         "        return\n",
         [TESTIGO_WORKER],
-        ["test_si_no_se_puede_decidir_falla_cerrado"],
-        "sin poder decidir el juego, el worker ingirio igual",
+        ["test_si_no_se_puede_cargar_la_regla_falla_cerrado"],
+        "sin poder cargar la regla de juegos, el worker ingirio igual",
     ),
     (
         "M31 — PASO A VARIOS JUEGOS: el acceso heredado se escribe sin auditoría",

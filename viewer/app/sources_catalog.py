@@ -443,8 +443,7 @@ def _perfiles_por_juego(raiz: Path, carpetas: list[str]) -> tuple[dict, list[dic
         catalogo = raiz / carpeta / NOMBRE_CATALOGO
         try:
             # Misma lectura que la autoridad y la pantalla de juegos
-            # (`boveda_juegos.workspace_declarado`): un perfil que es un enlace
-            # simbolico no declara nada.
+            # (`boveda_juegos.workspace_declarado`).
             ws = boveda_juegos.workspace_declarado(perfil)
         except (OSError, ValueError) as exc:
             rechazos.append({

@@ -295,7 +295,7 @@
     "data-engine/app/tests/test_knowledge_v3_writer_provenance.py": 13,
     "data-engine/app/tests/test_knowledge_visibility_contract_import_ligero.py": 1,
     "data-engine/app/tests/test_m0_partida_id_adversarial.py": 11,
-    "data-engine/app/tests/test_m1_revalidacion_del_juego.py": 9,
+    "data-engine/app/tests/test_m1_revalidacion_del_juego.py": 10,
     "data-engine/app/tests/test_m2_partida_isolation_adversarial.py": 36,
     "data-engine/app/tests/test_m5b1_estampado_visibilidad.py": 14,
     "data-engine/app/tests/test_markdown_writer.py": 3,
@@ -592,7 +592,7 @@
     "viewer/tests/test_graph_ux_v2.py",
     "viewer/tests/test_panel_apply_desde_la_ui.py"
   ],
-  "total": 11180,
+  "total": 11181,
   "modulos": {
     "contracts/knowledge-v3/v1/tests/test_contracts_v3.py": 526,
     "contracts/review-ingest/v1/tests/test_contracts_v1.py": 38,
@@ -720,7 +720,7 @@
     "data-engine/app/tests/test_knowledge_v3_writer_provenance.py": 13,
     "data-engine/app/tests/test_knowledge_visibility_contract_import_ligero.py": 1,
     "data-engine/app/tests/test_m0_partida_id_adversarial.py": 23,
-    "data-engine/app/tests/test_m1_revalidacion_del_juego.py": 11,
+    "data-engine/app/tests/test_m1_revalidacion_del_juego.py": 12,
     "data-engine/app/tests/test_m2_partida_isolation_adversarial.py": 36,
     "data-engine/app/tests/test_m5b1_estampado_visibilidad.py": 22,
     "data-engine/app/tests/test_markdown_writer.py": 3,

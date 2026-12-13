@@ -22,9 +22,10 @@ LA REGLA
   empieza por `_` (la plantilla, `docs/89` §2: no se ingiere) ni por `.`
   (oculta), y que NO es un enlace simbólico: lo que hay detrás de un enlace no
   es una carpeta de la bóveda, y la aplicación nunca escribe a través de uno.
-* Declaración: el `perfil-operador.json` de esa carpeta, si es un fichero
-  normal (un enlace simbólico no declara nada), se puede leer como JSON y trae
-  un `workspace` de texto no vacío. Sirve cualquier perfil que DECLARE un
+* Declaración: el `perfil-operador.json` de esa carpeta, si se puede leer
+  como JSON y trae un `workspace` de texto no vacío. Un perfil que es un
+  enlace simbólico se lee (escribir a través de él lo rechaza el escritor,
+  H-06/H-08). Sirve cualquier perfil que DECLARE un
   juego, sea o no un perfil completo para el motor: para saber si dos carpetas
   dicen ser el mismo juego basta con lo que dicen.
 * Repetido (N-4): un `workspace` que declaran dos o más carpetas de juego.
@@ -88,13 +89,15 @@ def _leer_json(perfil: Path):
 def workspace_declarado(perfil: Path, leer_json=None) -> str:
     """El `workspace` que declara `perfil`. Levanta `ValueError`/`OSError` si no declara.
 
-    Un enlace simbólico no declara nada (`ValueError`), igual que un fichero
-    que no es JSON o que no trae `workspace`. `leer_json` permite a quien ya
-    memoiza lecturas por petición (las etiquetas de presentación) usar la suya;
-    la REGLA es la misma.
+    Un fichero que no es JSON o que no trae `workspace` no declara nada. Un
+    perfil que es un enlace simbólico SE LEE, como antes de M-1: leer no
+    escribe a través de él, y la política H-06/H-08 exige que quien intente
+    escribirlo reciba un rechazo explícito del escritor
+    (`vault_writer._asegurar_ruta_segura`), no un «no existe». La CARPETA que
+    es un enlace, en cambio, no es un juego (`es_carpeta_de_juego`).
+    `leer_json` permite a quien ya memoiza lecturas por petición (las
+    etiquetas de presentación) usar la suya; la REGLA es la misma.
     """
-    if perfil.is_symlink():
-        raise ValueError("el perfil es un enlace simbolico")
     datos = (leer_json or _leer_json)(perfil)
     if not isinstance(datos, dict):
         raise ValueError("el perfil no es un objeto JSON")
