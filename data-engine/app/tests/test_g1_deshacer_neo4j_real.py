@@ -109,7 +109,9 @@ def test_lo_deshecho_vuelve_a_S0_con_auditoria_completa(limpio):
     sink = _Sink()
     acta = _revertir(driver, informe["rollback"], sink)
 
-    assert acta["outcome"] == "ROLLED_BACK", acta
+    assert acta["outcome"] == "ROLLED_BACK", (
+        "G1-S0: un apply sin nada encima no se pudo deshacer (lo propio se tomo por "
+        f"dependiente?): {acta.get('outcome')} {acta.get('dependents')}")
     assert acta["ok"] is True and acta["_rc"] == 0
     assert acta["hechos"]["deleted_nodes"] > 0, acta["hechos"]
     s2 = censo(driver)
@@ -160,3 +162,149 @@ def test_una_escritura_posterior_que_se_apoya_en_lo_creado_lo_impide(limpio):
         s.run("MATCH (a:V3Assertion {assertion_id:'assertion:ajena:g1'}) DELETE a")
     acta = _revertir(driver, informe["rollback"], _Sink())
     assert acta["outcome"] == "ROLLED_BACK", acta
+
+
+# ---------------------------------------------------------------------------
+# docs/v3/58 §9 · DOS applies REALES por el camino del producto (GraphWriter).
+#
+# A crea dos entidades. B, despues, se apoya en ellas: una RELACION entre las
+# dos (caso 1) o una AFIRMACION sobre ellas (caso 2). Deshacer A queda
+# bloqueado y nombra lo de B; deshacer B quita solo lo de B; y despues deshacer
+# A funciona. Y dos applies independientes: deshacer uno no toca el otro.
+# ---------------------------------------------------------------------------
+
+from test_knowledge_v3_writer_neo4j_real import (  # noqa: E402
+    WORKSPACE as WS_W,
+    apply_request,
+    create_assertion,
+    create_entity,
+    link_existing,
+    make_plan,
+    writer,
+)
+from knowledge_v3.writer.writer import OUTCOME_APPLIED  # noqa: E402
+
+ENTORNO_W = {"S9K_ALLOW_REAL_INGEST": "1", "S9K_WRITER_WORKSPACE": WS_W}
+
+
+def _aplicar(driver, operaciones: list) -> dict:
+    plan = make_plan(operaciones)
+    resultado = writer(driver).write(plan, apply_request(plan))
+    assert resultado.outcome == OUTCOME_APPLIED, resultado.codes
+    return resultado.rollback.to_dict()
+
+
+def _deshacer(driver, documento: dict, sink: "_Sink | None" = None) -> dict:
+    return cli_rollback.ejecutar_reversion(
+        cli_rollback.document_from_dict(documento),
+        workspace=WS_W, operator="panel:admin-g1", audit_sink=sink or _Sink(),
+        env=dict(ENTORNO_W), fabrica=lambda: (lambda: _SinCerrar(driver)),
+        comprobar_dependientes=True,
+    )
+
+
+def _version_y_hash(driver, entidad: str) -> tuple:
+    with driver.session() as s:
+        fila = s.run(
+            "MATCH (n:V3Entity {entity_id:$id, workspace:$ws}) "
+            "RETURN n.version AS version, n.state_hash AS hash",
+            id=entidad, ws=WS_W,
+        ).single()
+    assert fila is not None, f"{entidad} no esta en el grafo"
+    return fila["version"], {"algorithm": "sha256", "value": fila["hash"]}
+
+
+def _apply_a(driver) -> dict:
+    return _aplicar(driver, [
+        create_entity("op:a1", "entity:aragorn", "Aragorn"),
+        create_entity("op:a2", "entity:gondor", "Gondor"),
+    ])
+
+
+def _apply_b(driver, caso: str) -> dict:
+    if caso == "relacion":
+        version, huella = _version_y_hash(driver, "entity:aragorn")
+        operacion = link_existing("op:b1", "entity:aragorn", "entity:gondor",
+                                  decision_id="decision:2", version=version,
+                                  state_hash=huella)
+    else:
+        operacion = create_assertion("op:b1", "assertion:b:reina", "entity:aragorn",
+                                     "entity:gondor", decision_id="decision:2")
+    return _aplicar(driver, [operacion])
+
+
+@pytest.mark.parametrize("caso", ["relacion", "afirmacion"])
+def test_dos_applies_reales_B_se_apoya_en_A_bloquea_y_se_deshace_en_orden(limpio, caso):
+    driver = limpio.driver
+    s0 = censo(driver)
+    doc_a = _apply_a(driver)
+    s_a = censo(driver)
+    doc_b = _apply_b(driver, caso)
+    s_ab = censo(driver)
+    assert s_ab != s_a, "B no escribio nada: el caso no mide dependientes"
+
+    # 1. Deshacer A queda BLOQUEADO, no borra nada y nombra lo de B.
+    sink = _Sink()
+    acta = _deshacer(driver, doc_a, sink)
+    assert acta["outcome"] == "BLOCKED_DEPENDENTS", (
+        f"G1-P6-{caso}: deshacer A no se bloqueo aunque B se apoya en sus entidades: "
+        f"{acta.get('outcome')}")
+    clases = {d["clase"] for d in acta["dependents"]}
+    assert caso in clases, (
+        f"G1-P6-{caso}: el bloqueo no nombra la {caso} de B: {acta['dependents']}")
+    assert censo(driver) == s_ab, f"G1-P6-{caso}: deshacer A BLOQUEADO borro algo"
+    assert [r["outcome"] for r in sink.registros] == ["ATTEMPTED", "BLOCKED_DEPENDENTS"]
+
+    # 2. Deshacer B quita SOLO lo de B.
+    acta_b = _deshacer(driver, doc_b)
+    assert acta_b["outcome"] == "ROLLED_BACK", acta_b
+    assert censo(driver) == s_a, f"G1-P6-{caso}: deshacer B toco algo que no era de B"
+
+    # 3. Y ahora deshacer A funciona y vuelve a S0.
+    acta_a = _deshacer(driver, doc_a)
+    assert acta_a["outcome"] == "ROLLED_BACK", acta_a
+    assert censo(driver) == s0, f"G1-P6-{caso}: deshacer A no volvio a S0"
+
+
+def test_lo_propio_de_un_apply_no_es_dependiente_de_si_mismo(limpio):
+    """Un apply que crea dos entidades Y un hecho entre ellas se deshace entero:
+    su propio hecho no le bloquea. (Lo contrario haria imposible deshacer casi
+    cualquier ingesta real.)"""
+    driver = limpio.driver
+    s0 = censo(driver)
+    documento = _aplicar(driver, [
+        create_entity("op:p1", "entity:aragorn", "Aragorn"),
+        create_entity("op:p2", "entity:gondor", "Gondor"),
+        create_assertion("op:p3", "assertion:p:reina", "entity:aragorn", "entity:gondor"),
+    ])
+    acta = _deshacer(driver, documento)
+    assert acta["outcome"] == "ROLLED_BACK", (
+        "G1-P6-propio: el hecho del PROPIO apply se tomo por dependiente: "
+        f"{acta.get('outcome')} {acta.get('dependents')}")
+    assert censo(driver) == s0
+
+
+def test_dos_applies_reales_independientes_deshacer_uno_no_toca_el_otro(limpio):
+    driver = limpio.driver
+    doc_c = _aplicar(driver, [create_entity("op:c1", "entity:rohan", "Rohan",
+                                            decision_id="decision:3")])
+    s_c = censo(driver)
+    doc_a = _apply_a(driver)
+    s_ca = censo(driver)
+
+    acta = _deshacer(driver, doc_a)
+    assert acta["outcome"] == "ROLLED_BACK", (
+        f"G1-P6-independientes: un apply sin relacion con A bloqueo deshacer A: "
+        f"{acta.get('outcome')}")
+    assert censo(driver) == s_c, "G1-P6-independientes: deshacer A toco lo de C"
+
+    # Y al reves: rehecho A, deshacer C deja A intacto.
+    _apply_a(driver)
+    assert censo(driver) == s_ca
+    acta = _deshacer(driver, doc_c)
+    assert acta["outcome"] == "ROLLED_BACK", acta
+    with driver.session() as s:
+        quedan = sorted(r["id"] for r in s.run(
+            "MATCH (n:V3Entity {workspace:$ws}) RETURN n.entity_id AS id", ws=WS_W))
+    assert quedan == ["entity:aragorn", "entity:gondor"], (
+        f"G1-P6-independientes: deshacer C toco lo de A: {quedan}")

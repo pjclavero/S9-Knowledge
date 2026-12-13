@@ -39,13 +39,43 @@ class _Sink:
 
 
 class _Sesion:
-    def __init__(self, filas_por_consulta):
+    """Sesion falsa. `begin_transaction()` devuelve una transaccion que anota
+    lo que se hizo con ella; sus consultas van a la misma lista, en orden."""
+
+    def __init__(self, filas_por_consulta, *, falla_al_confirmar: bool = False):
         self.filas = list(filas_por_consulta)
         self.consultas: list = []
+        self.eventos: list = []
+        self.falla_al_confirmar = falla_al_confirmar
 
     def run(self, cypher, params=None):
         self.consultas.append((cypher, dict(params or {})))
+        if "_s9k_cerrojo_reversion" in cypher:
+            self.eventos.append("cerrojo")
+            return [{"bloqueadas": 1}]
+        self.eventos.append("consulta")
         return self.filas.pop(0) if self.filas else []
+
+    def begin_transaction(self):
+        sesion = self
+
+        class _Tx:
+            def run(self, cypher, params=None):
+                return sesion.run(cypher, params)
+
+            def commit(self):
+                sesion.eventos.append("commit")
+                if sesion.falla_al_confirmar:
+                    raise ConnectionError("la conexion se cayo al confirmar")
+
+            def rollback(self):
+                sesion.eventos.append("rollback")
+
+            def close(self):
+                sesion.eventos.append("close")
+
+        self.eventos.append("begin")
+        return _Tx()
 
     def __enter__(self):
         return self
@@ -117,7 +147,7 @@ def test_con_dependientes_no_se_borra_nada_y_se_dice_que_son(ejecutado):
         _documento(), workspace=WS, operator="panel:admin", audit_sink=sink,
         env=dict(ENV), fabrica=_fabrica(driver, llamadas), comprobar_dependientes=True,
     )
-    assert ejecutado == [], "con dependientes se llego a ejecutar la reversion"
+    assert ejecutado == [], "G1-M15: con dependientes se llego a ejecutar la reversion"
     assert acta["ok"] is False
     assert acta["outcome"] == cli_rollback.OUTCOME_BLOCKED_DEPENDENTS
     assert acta["dependents"] == [{
@@ -131,6 +161,91 @@ def test_con_dependientes_no_se_borra_nada_y_se_dice_que_son(ejecutado):
     assert [r["outcome"] for r in sink.registros] == ["ATTEMPTED", "BLOCKED_DEPENDENTS"]
     assert sink.registros[1]["detail"] == {"dependents": 1}
     assert driver.cerrado
+    # UNA transaccion: cerrojo de las entidades, dependientes DENTRO, y se
+    # ABORTA (nada que confirmar).
+    assert sesion.eventos[:3] == ["begin", "cerrojo", "consulta"], (
+        f"G1-P2-cerrojo: los dependientes no se miraron dentro de la transaccion y "
+        f"tras el cerrojo: "
+        f"{sesion.eventos}")
+    assert "rollback" in sesion.eventos and "commit" not in sesion.eventos, (
+        f"con dependientes la transaccion no se aborto: {sesion.eventos}")
+
+
+def _informe_limpio():
+    from knowledge_v3.writer.rollback_provenance import RollbackReport
+
+    return RollbackReport()
+
+
+def test_sin_dependientes_se_comprueba_y_se_borra_en_la_MISMA_transaccion(monkeypatch):
+    vistos: list = []
+
+    def _ejecutar(runner, doc, annotate=True):  # noqa: ARG001
+        vistos.append(runner)
+        return _informe_limpio()
+
+    monkeypatch.setattr(cli_rollback, "execute_rollback", _ejecutar)
+    sesion = _Sesion([[], []])
+    sink = _Sink()
+    acta = cli_rollback.ejecutar_reversion(
+        _documento(), workspace=WS, operator="panel:admin", audit_sink=sink,
+        env=dict(ENV), fabrica=_fabrica(_Driver(sesion), []), comprobar_dependientes=True,
+    )
+    assert acta["outcome"] == "ROLLED_BACK", acta
+    assert len(vistos) == 1 and vistos[0] is not sesion, (
+        "G1-P2-transaccion: el borrado no se hizo en la transaccion de la comprobacion")
+    assert sesion.eventos == ["begin", "cerrojo", "consulta", "consulta", "commit"], (
+        f"comprobar y borrar no van en UNA transaccion confirmada al final: {sesion.eventos}")
+
+
+def test_un_fallo_antes_de_confirmar_no_borra_nada_y_se_audita(monkeypatch):
+    def _ejecutar(runner, doc, annotate=True):  # noqa: ARG001
+        raise ConnectionError("Neo4j cayo a mitad del borrado")
+
+    monkeypatch.setattr(cli_rollback, "execute_rollback", _ejecutar)
+    sesion = _Sesion([[], []])
+    sink = _Sink()
+    acta = cli_rollback.ejecutar_reversion(
+        _documento(), workspace=WS, operator="panel:admin", audit_sink=sink,
+        env=dict(ENV), fabrica=_fabrica(_Driver(sesion), []), comprobar_dependientes=True,
+    )
+    assert acta["outcome"] == cli_rollback.OUTCOME_ERROR
+    assert acta["borrado_incierto"] is False, (
+        "sin confirmar, Neo4j deshace la transaccion: SI se puede afirmar que nada se borro")
+    assert acta["hechos"]["ran"] is False
+    assert "commit" not in sesion.eventos
+    assert [r["outcome"] for r in sink.registros] == ["ATTEMPTED", "ERROR"], (
+        "G1-P3-auditoria: un fallo dejo la auditoria del writer en ATTEMPTED")
+
+
+def test_un_fallo_al_confirmar_es_incierto_y_se_audita(monkeypatch):
+    monkeypatch.setattr(cli_rollback, "execute_rollback",
+                        lambda runner, doc, annotate=True: _informe_limpio())
+    sesion = _Sesion([[], []], falla_al_confirmar=True)
+    sink = _Sink()
+    acta = cli_rollback.ejecutar_reversion(
+        _documento(), workspace=WS, operator="panel:admin", audit_sink=sink,
+        env=dict(ENV), fabrica=_fabrica(_Driver(sesion), []), comprobar_dependientes=True,
+    )
+    assert acta["outcome"] == cli_rollback.OUTCOME_ERROR
+    assert acta["borrado_incierto"] is True, (
+        "G1-P3-confirmar: se envio la confirmacion sin respuesta y se afirmo saber")
+    assert acta["hechos"]["deleted_anything"] is None
+    assert [r["outcome"] for r in sink.registros] == ["ATTEMPTED", "ERROR"]
+    assert sink.registros[1]["detail"]["borrado_incierto"] is True
+
+
+def test_una_arista_ajena_entre_dos_entidades_propias_no_se_excluye():
+    """P1 (revision del PR #310): la exclusion es por la clave de la ARISTA.
+    Que el otro extremo sea tambien de este apply no la hace propia. La prueba
+    semantica, con dos applies reales, esta en `test_g1_deshacer_neo4j_real.py`."""
+    sesion = _Sesion([[], []])
+    cli_rollback.dependientes(sesion, _documento())
+    aristas = sesion.consultas[0][0]
+    assert "r.idempotency_key" in aristas
+    assert "NOT coalesce(m.idempotency_key, '') IN $claves" not in aristas, (
+        "G1-P1-consulta: la busqueda de aristas excluye por la clave del OTRO extremo: "
+        "una relacion ajena entre dos entidades propias quedaria oculta")
 
 
 def test_los_dependientes_solo_miran_entidades_que_esta_reversion_borraria():

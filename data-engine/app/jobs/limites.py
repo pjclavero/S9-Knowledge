@@ -51,14 +51,17 @@ no hay forma de APAGAR el tope desde la configuracion.
 """
 from __future__ import annotations
 
+import fnmatch
 import logging
 import multiprocessing
 import os
 import resource
+import signal
 import tempfile
 import time
 import traceback
-from typing import Any, Callable, Optional
+from pathlib import Path
+from typing import Any, Callable, Iterable, Optional
 
 log = logging.getLogger("jobs.limites")
 
@@ -164,15 +167,124 @@ def _cancelado() -> bool:
     return bool(evento is not None and evento.is_set())
 
 
-def _detener(proceso) -> None:
-    """Para al hijo: `SIGTERM`, una gracia, y `SIGKILL` si sigue vivo."""
+def _recogido(proceso) -> bool:
+    """¿El padre ya RECOGIO al hijo (`waitpid`)? Sin preguntarle al sistema.
+
+    `Process.exitcode` y `is_alive()` llaman a `waitpid` y RECOGEN al hijo si ha
+    muerto: no sirven para mirar sin tocar. Se lee el `returncode` que el
+    `Popen` de `multiprocessing` ya guardo; sin `Popen` legible se responde
+    «recogido», que es lo que impide la senal (falla cerrado).
+    """
+    popen = getattr(proceso, "_popen", None)
+    if popen is None:
+        return True
+    return getattr(popen, "returncode", None) is not None
+
+
+def _senal_al_grupo(proceso, senal: int) -> None:
+    """`senal` al GRUPO del hijo (el y sus nietos), SOLO mientras no se ha recogido.
+
+    El hijo es lider de su grupo (`os.setpgrp()` al nacer, y el padre lo fija
+    tambien con `os.setpgid` para no depender de quien llegue antes). Un nieto
+    -- `tesseract`, `pdftoppm` -- hereda el grupo, asi que `killpg` lo alcanza
+    aunque el hijo ya haya muerto y el nieto haya quedado huerfano.
+
+    EL ORDEN ES LA GARANTIA (revision de #309). El pgid es el pid del hijo.
+    Mientras el hijo no se ha recogido, aunque haya muerto, su pid sigue
+    ocupado (zombi) y nadie puede crear un grupo con ese numero: `killpg` solo
+    alcanza a ESTE grupo. Una vez recogido, si el grupo quedo vacio el numero
+    se puede reutilizar y `killpg` alcanzaria a un grupo AJENO. Por eso: se
+    mata al grupo ANTES de recoger, y sobre un hijo ya recogido no se envia
+    nada. `ProcessLookupError` es «ya no habia nadie», no un error.
+    """
+    pid = proceso.pid
+    if not pid:
+        return
+    if _recogido(proceso):
+        log.warning("senal %s NO enviada: el proceso %s ya se recogio y su numero "
+                    "de grupo puede ser de otro", senal, pid)
+        return
     try:
-        proceso.terminate()
-        proceso.join(GRACIA_AL_DETENER)
+        os.killpg(pid, senal)
+    except ProcessLookupError:
+        pass  # ni hijo ni nietos en ese grupo: ya no habia nadie
+    except PermissionError:  # pragma: no cover - el grupo no es nuestro
+        log.warning("no se pudo enviar la senal %s al grupo %s", senal, pid)
+
+
+def _esperar_sin_recoger(proceso, segundos: float) -> bool:
+    """¿Termino el hijo antes del plazo? Lo mira SIN recogerlo (`WNOWAIT`).
+
+    Deja al hijo zombi -- su pid, que es el numero del grupo, sigue reservado
+    -- para que el `killpg` que viene despues no pueda alcanzar a nadie mas.
+    """
+    pid = proceso.pid
+    if not pid or _recogido(proceso):
+        return True
+    limite = time.monotonic() + segundos
+    while True:
+        try:
+            info = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        except ChildProcessError:
+            return True
+        if info is not None:
+            return True
+        if time.monotonic() >= limite:
+            return False
+        time.sleep(0.05)
+
+
+def _detener(proceso) -> str:
+    """Para al hijo y a SUS NIETOS: `SIGTERM` al grupo, una gracia, `SIGKILL` al grupo.
+
+    Devuelve la senal que lo termino (`"SIGTERM"` o `"SIGKILL"`) para el log.
+    El `SIGKILL` final va al GRUPO aunque el hijo ya haya muerto con el
+    `SIGTERM`: un nieto que ignore el `SIGTERM` tambien tiene que morir.
+    """
+    termino = False
+    try:
+        _senal_al_grupo(proceso, signal.SIGTERM)
+        termino = _esperar_sin_recoger(proceso, GRACIA_AL_DETENER)
     finally:
-        if proceso.is_alive():
-            proceso.kill()
-            proceso.join(10)
+        # Primero el grupo, DESPUES se recoge al hijo (ver `_senal_al_grupo`).
+        _senal_al_grupo(proceso, signal.SIGKILL)
+        proceso.join(10)
+    final = "SIGTERM" if termino else "SIGKILL"
+    log.warning("proceso %s del trabajo detenido con %s (y su grupo con SIGKILL)",
+                proceso.pid, final)
+    return final
+
+
+def _temporales_presentes(temporales) -> set:
+    """Los ficheros que casan con cada `(directorio, patron)`, ahora."""
+    presentes = set()
+    for directorio, patron in temporales:
+        try:
+            for entrada in os.scandir(directorio):
+                if entrada.is_file(follow_symlinks=False) and fnmatch.fnmatch(
+                        entrada.name, patron):
+                    presentes.add(os.path.join(str(directorio), entrada.name))
+        except OSError:
+            continue
+    return presentes
+
+
+def _limpiar_temporales(temporales, previos: set) -> None:
+    """Borra los temporales que dejo un hijo MUERTO (no los que ya estaban).
+
+    El hijo los borra el mismo al terminar bien (`review_export` usa
+    `try/finally`), pero un `SIGTERM` con la accion por defecto o un `SIGKILL`
+    no ejecuta ningun `finally`: el `.review-*.tmp` a medio escribir se queda en
+    el directorio de propuestas. Solo se borran los que NO estaban antes de
+    lanzar al hijo: los de otro proceso no son de este trabajo.
+    """
+    for ruta in sorted(_temporales_presentes(temporales) - previos):
+        try:
+            os.unlink(ruta)
+            log.warning("temporal del trabajo detenido retirado: %s",
+                        os.path.basename(ruta))
+        except OSError:
+            log.warning("no se pudo retirar el temporal %s", ruta, exc_info=True)
 
 
 def _entero(nombre: str, defecto: int, env: Optional[dict]) -> int:
@@ -231,6 +343,18 @@ class _Capturador(logging.Handler):
 
 def _hijo(funcion: Callable[[], Any], canal: Any, memoria_mb: int,
           registro_en_fichero: Optional[str]) -> None:
+    # LO PRIMERO, ANTES DE NADA MAS (J-1). El hijo nace por `fork` y hereda los
+    # manejadores del worker: en `--loop`, el de SIGTERM/SIGINT solo pone una
+    # bandera de «termina tras el trabajo en curso». Heredado aqui, el SIGTERM
+    # de CANCELAR no paraba nada y habia que esperar al SIGKILL. Se restablece
+    # la accion POR DEFECTO (morir), y el hijo pasa a ser lider de su propio
+    # grupo para que el padre pueda parar tambien a sus nietos con `killpg`.
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    try:
+        os.setpgrp()
+    except OSError:  # pragma: no cover - el padre lo intenta tambien
+        pass
     registros: list = []
     raiz = logging.getLogger()
     for manejador in list(raiz.handlers):
@@ -321,14 +445,25 @@ def _esperar(lector, segundos: float) -> bool:
 
 
 def ejecutar_aislado(
-    funcion: Callable[[], Any], *, segundos: int, memoria_mb: int
+    funcion: Callable[[], Any], *, segundos: int, memoria_mb: int,
+    temporales: Iterable[tuple] = (),
 ) -> Any:
     """Ejecuta `funcion()` en un hijo con plazo y tope de memoria. Devuelve su valor.
 
-    Levanta `TiempoAgotado`, `RecursosAgotados` o `FalloDelHijo`. El valor de
-    vuelta tiene que poder serializarse (`pickle`): que sea pequeno es cosa de
-    quien llama.
+    Levanta `TiempoAgotado`, `RecursosAgotados`, `FalloDelHijo` o
+    `TrabajoCancelado`. El valor de vuelta tiene que poder serializarse
+    (`pickle`): que sea pequeno es cosa de quien llama.
+
+    `temporales`: pares `(directorio, patron)` de ficheros que el hijo crea y
+    borra el mismo al terminar bien. Si el hijo MUERE (cancelado, plazo, sin
+    responder), el padre retira los que el hijo dejo (`_limpiar_temporales`).
+
+    PARAR ES PARAR AL GRUPO (J-1). Al cancelar Y al vencer el plazo, el padre
+    manda `SIGTERM` al grupo del hijo, deja una gracia y manda `SIGKILL` al
+    grupo: los nietos mueren con el.
     """
+    temporales = tuple((Path(d), p) for d, p in temporales)
+    previos = _temporales_presentes(temporales)
     try:
         descriptor, ruta = tempfile.mkstemp(prefix="s9k-trabajo-", suffix=".log")
         os.close(descriptor)
@@ -339,26 +474,40 @@ def ejecutar_aislado(
     proceso = contexto.Process(
         target=_hijo, args=(funcion, escritor, memoria_mb, ruta), name="s9k-trabajo"
     )
+    murio = False
     try:
         proceso.start()
+        # El padre fija tambien el grupo: asi no depende de que el hijo haya
+        # llegado ya a su `os.setpgrp()` cuando haya que pararlo.
+        try:
+            os.setpgid(proceso.pid, proceso.pid)
+        except OSError:
+            pass
         escritor.close()
         try:
             if not _esperar(lector, segundos):
+                murio = True
                 if _cancelado():
                     _detener(proceso)
                     _rescatar(ruta, f"trabajo detenido por cancelacion "
                                     f"(proceso {proceso.pid})")
                     raise TrabajoCancelado()
-                proceso.kill()
-                proceso.join(10)
+                _detener(proceso)
                 _rescatar(ruta, f"trabajo detenido al agotar el plazo de {segundos} s "
                                 f"(proceso {proceso.pid})")
                 raise TiempoAgotado(segundos)
             try:
                 tipo, carga, registros = lector.recv()
             except EOFError:
+                murio = True
+                # Los nietos de un hijo que murio solo siguen vivos: al grupo,
+                # ANTES de recoger al hijo (si no, el numero del grupo podria
+                # ser ya de otro).
+                salio = _esperar_sin_recoger(proceso, 10)
+                _senal_al_grupo(proceso, signal.SIGKILL)
                 proceso.join(10)
-                codigo = proceso.exitcode
+                # Si no habia salido, el SIGKILL es nuestro: no es su codigo.
+                codigo = proceso.exitcode if salio else None
                 _rescatar(ruta, f"el proceso del trabajo termino sin responder "
                                 f"(codigo de salida {codigo})")
                 if codigo is not None and codigo < 0 and -codigo == 9:
@@ -366,10 +515,12 @@ def ejecutar_aislado(
                 raise FalloDelHijo(f"el proceso del trabajo termino con codigo {codigo}")
         finally:
             lector.close()
-            proceso.join(5)
-            if proceso.is_alive():
-                proceso.kill()
-                proceso.join(10)
+            if not _esperar_sin_recoger(proceso, 5):
+                murio = True
+                _senal_al_grupo(proceso, signal.SIGKILL)
+            proceso.join(10)
+            if murio:
+                _limpiar_temporales(temporales, previos)
     finally:
         if ruta:
             try:

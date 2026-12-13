@@ -98,6 +98,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -125,6 +126,7 @@ from .rollback import (
     RollbackInstruction,
     scope_clause,
 )
+from .provenance import REL_HAS_OBJECT, REL_HAS_SUBJECT
 from .rollback_provenance import RollbackReport, execute_rollback
 
 #: Desenlaces. Misma familia de nombres que el writer, misma disciplina.
@@ -588,8 +590,8 @@ def dependientes(runner: Any, doc: RollbackDocument) -> list[dict[str, Any]]:
 
     Mira, por cada entidad que este documento borraria:
 
-    * aristas con otra entidad o afirmacion cuya `idempotency_key` no es de
-      este documento (y cuyo otro extremo tampoco lo es);
+    * TODA arista que la toque cuya `idempotency_key` no es de este documento,
+      sea cual sea el otro extremo (tambien si es otra entidad de este apply);
     * afirmaciones de otro apply que la nombran como sujeto u objeto.
 
     LIMITE DECLARADO: no ve un cierre de vigencia posterior (UPDATE) sobre una
@@ -613,15 +615,34 @@ def dependientes(runner: Any, doc: RollbackDocument) -> list[dict[str, Any]]:
         params: dict[str, Any] = {"id": entidad, "ws": workspace, "claves": claves}
         ambito = scope_clause("n", detalle["partida_id"], params,
                               contexto=instruccion.operation_id)
+        # TODA arista que toque la entidad y no sea de ESTE documento es de otro:
+        # el `DETACH DELETE` se la llevaria. Sin excepciones por el otro
+        # extremo: que el otro extremo tambien sea de este apply NO hace propia
+        # la arista. Medido (revision del PR #310): con la condicion sobre
+        # `m.idempotency_key`, una relacion que el apply B colgo ENTRE dos
+        # entidades del apply A quedaba oculta y deshacer A la borraba en
+        # silencio. La propiedad es de la ARISTA, por su clave.
+        #
+        # La UNICA arista propia sin clave es la de procedencia que el writer
+        # cuelga de una afirmacion hacia su sujeto u objeto (`HAS_SUBJECT` /
+        # `HAS_OBJECT`, `provenance._ensure_relation`, sin `idempotency_key`):
+        # su dueno es la afirmacion de la que SALE, y es propia solo si esa
+        # afirmacion es de este documento (la reversion la borra con ella).
+        # Esto no mira el otro extremo de una relacion: identifica a quien
+        # pertenece una arista que no lleva clave, por su tipo y su origen.
+        params["procedencia"] = [REL_HAS_SUBJECT, REL_HAS_OBJECT]
         aristas = (
             f"MATCH (n:{cypher_mod.LABEL_ENTITY} {{entity_id: $id, workspace: $ws}})"
             "-[r]-(m) "
             f"WHERE {ambito} "
-            f"AND (m:{cypher_mod.LABEL_ENTITY} OR m:{cypher_mod.LABEL_ASSERTION}) "
             "AND NOT coalesce(r.idempotency_key, '') IN $claves "
-            "AND NOT coalesce(m.idempotency_key, '') IN $claves "
+            "AND NOT (type(r) IN $procedencia AND startNode(r) = m "
+            f"AND m:{cypher_mod.LABEL_ASSERTION} "
+            "AND coalesce(m.idempotency_key, '') IN $claves) "
             "RETURN type(r) AS predicado, startNode(r) = n AS saliente, "
-            "coalesce(m.entity_id, m.assertion_id) AS otro, m.name AS nombre_otro "
+            "coalesce(m.entity_id, m.assertion_id, m.fragment_id, "
+            "m.idempotency_key, head(labels(m))) AS otro, "
+            "m.name AS nombre_otro "
             f"LIMIT {MAX_DEPENDIENTES}"
         )
         for fila in [dict(r) for r in runner.run(aristas, params)]:
@@ -650,6 +671,108 @@ def dependientes(runner: Any, doc: RollbackDocument) -> list[dict[str, Any]]:
         if len(hallados) >= MAX_DEPENDIENTES:
             break
     return hallados[:MAX_DEPENDIENTES]
+
+
+def _entidades_que_se_borrarian(doc: RollbackDocument):
+    """`(instruccion, entidad, workspace, partida_id)` de cada entidad que se borra."""
+    for instruccion in doc.instructions:
+        if instruccion.action != ACTION_DELETE_NODE:
+            continue
+        detalle = dict(instruccion.detail)
+        if detalle.get("label") != cypher_mod.LABEL_ENTITY:
+            continue
+        entidad = detalle.get("created_id") or instruccion.target_id
+        workspace = detalle.get("workspace")
+        if not entidad or not workspace or "partida_id" not in detalle:
+            continue
+        yield instruccion, entidad, workspace, detalle["partida_id"]
+
+
+def bloquear_entidades(runner: Any, doc: RollbackDocument) -> int:
+    """Toma el CERROJO DE ESCRITURA de cada entidad que esta reversion borraria.
+
+    Dentro de la transaccion de la reversion y ANTES de buscar dependientes.
+    Crear una arista exige el cerrojo de sus dos extremos, asi que un apply
+    concurrente que quisiera colgar una relacion de una de estas entidades
+    espera a que la reversion termine; y si la reversion la borra, ese apply
+    falla en vez de dejar una arista que nadie ha visto. Se toma con un `SET`
+    y un `REMOVE` de una propiedad que no existe: el nodo queda igual.
+
+    Devuelve cuantas entidades se bloquearon.
+    """
+    total = 0
+    for instruccion, entidad, workspace, partida in _entidades_que_se_borrarian(doc):
+        params: dict[str, Any] = {"id": entidad, "ws": workspace}
+        ambito = scope_clause("n", partida, params, contexto=instruccion.operation_id)
+        filas = [dict(r) for r in runner.run(
+            f"MATCH (n:{cypher_mod.LABEL_ENTITY} {{entity_id: $id, workspace: $ws}}) "
+            f"WHERE {ambito} "
+            "SET n._s9k_cerrojo_reversion = true "
+            "REMOVE n._s9k_cerrojo_reversion "
+            "RETURN count(n) AS bloqueadas",
+            params,
+        )]
+        total += sum(int(f.get("bloqueadas") or 0) for f in filas)
+    return total
+
+
+#: Fases de la ejecucion, para saber que se puede afirmar si algo falla.
+FASE_SIN_EMPEZAR = "sin_empezar"          # no se ha tocado el grafo
+FASE_EN_TRANSACCION = "en_transaccion"    # dentro de la transaccion, sin confirmar
+FASE_CONFIRMANDO = "confirmando"          # se pidio confirmar y no hay respuesta
+FASE_CONFIRMADA = "confirmada"
+FASE_SIN_TRANSACCION = "sin_transaccion"  # el mando: cada instruccion se confirma sola
+
+#: Fases en las que un fallo NO permite afirmar que no se borro nada.
+FASES_INCIERTAS = frozenset({FASE_CONFIRMANDO, FASE_CONFIRMADA, FASE_SIN_TRANSACCION})
+
+
+def _fallo_de_ejecucion(
+    exc: BaseException, fase: str, *, doc: RollbackDocument, operator: Optional[str],
+    workspace: str, audit_sink: Optional[Any], code: Optional[str] = None,
+) -> dict[str, Any]:
+    """El acta de un fallo tecnico, y su linea de auditoria (no se queda en ATTEMPTED).
+
+    LO QUE SE PUEDE AFIRMAR DEPENDE DE LA FASE:
+
+    * sin empezar o dentro de la transaccion sin confirmar: NADA se ha borrado.
+      Neo4j deshace la transaccion que no se confirma, tambien si la conexion
+      se cae a mitad. `borrado_incierto: False`;
+    * confirmando (la confirmacion se envio y no llego respuesta), o el mando
+      de consola, que confirma instruccion a instruccion: NO SE SABE cuanto se
+      borro. `borrado_incierto: True`, y quien lo recibe no puede pintar «no
+      se borro nada» ni volver al estado anterior.
+    """
+    incierto = fase in FASES_INCIERTAS
+    error = f"{type(exc).__name__}: {exc}"
+    try:
+        _audit(
+            audit_sink,
+            outcome=OUTCOME_ERROR,
+            doc=doc,
+            operator=operator,
+            workspace=workspace,
+            detail={"fase": fase, "borrado_incierto": incierto,
+                    "error": type(exc).__name__, **({"code": code} if code else {})},
+        )
+    except Exception:  # noqa: BLE001 - el desenlace no puede taparse por el registro
+        logging.getLogger(__name__).exception(
+            "no se pudo registrar el desenlace ERROR de la reversion")
+    acta: dict[str, Any] = {
+        "ok": False, "outcome": OUTCOME_ERROR,
+        "error": str(exc) if code else error,
+        "fase": fase,
+        "borrado_incierto": incierto,
+        "_rc": RC_ERROR,
+    }
+    if code:
+        acta["code"] = code
+    hechos = rollback_facts(OUTCOME_ERROR, None)
+    if incierto:
+        hechos["ran"] = None
+        hechos["deleted_anything"] = None
+    acta["hechos"] = hechos
+    return acta
 
 
 def ejecutar_reversion(
@@ -732,17 +855,16 @@ def ejecutar_reversion(
             "_rc": exit_codes.exit_code_for_rollback(OUTCOME_NO_AUDIT),
         }
 
+    # Desde aqui, todo fallo deja tambien su DESENLACE en la auditoria: un
+    # registro que se queda en ATTEMPTED no dice si se borro algo.
+    comun = {"doc": doc, "operator": operator, "workspace": workspace,
+             "audit_sink": audit_sink}
     try:
         factory = fabrica()
     except DriverConfigError as exc:
         # Falla CERRADO y sin secreto en el mensaje.
-        return {
-            "ok": False,
-            "outcome": OUTCOME_ERROR,
-            "code": codes.CLI_DRIVER_CONFIG_MISSING,
-            "error": str(exc),
-            "_rc": RC_ERROR,
-        }
+        return _fallo_de_ejecucion(exc, FASE_SIN_EMPEZAR,
+                                   code=codes.CLI_DRIVER_CONFIG_MISSING, **comun)
 
     try:
         driver = factory()
@@ -750,33 +872,53 @@ def ejecutar_reversion(
         # El fichero del secreto no sirve (ausente, vacio, o legible por el
         # grupo u otros). Codigo ESTABLE: nadie deberia reconocer esto leyendo
         # la redaccion. El mensaje no lleva el secreto, solo el camino.
-        return {
-            "ok": False, "outcome": OUTCOME_ERROR,
-            "code": codes.CLI_SECRET_FILE_UNUSABLE,
-            "error": str(exc),
-            "_rc": RC_ERROR,
-        }
+        return _fallo_de_ejecucion(exc, FASE_SIN_EMPEZAR,
+                                   code=codes.CLI_SECRET_FILE_UNUSABLE, **comun)
     except Exception as exc:  # noqa: BLE001 - sin conexion no se revierte nada
-        return {
-            "ok": False, "outcome": OUTCOME_ERROR,
-            "error": f"{type(exc).__name__}: {exc}",
-            "_rc": RC_ERROR,
-        }
+        return _fallo_de_ejecucion(exc, FASE_SIN_EMPEZAR, **comun)
 
     hallados: list[dict[str, Any]] = []
     report: Optional[RollbackReport] = None
+    # En que punto se estaba si algo falla. Es lo que decide si se puede
+    # AFIRMAR que no se borro nada o si no se sabe (ver `_fallo_de_ejecucion`).
+    fase = FASE_SIN_EMPEZAR
     try:
         with driver.session() as session:
             if comprobar_dependientes:
-                hallados = dependientes(session, doc)
-            if not hallados:
+                # G-1 (docs/v3/58 §1 y §4): COMPROBAR Y BORRAR EN UNA SOLA
+                # TRANSACCION DE ESCRITURA. Primero el cerrojo de escritura de
+                # cada entidad que se borraria (una arista nueva hacia ella
+                # tiene que esperar a que esto termine), despues la busqueda de
+                # dependientes DENTRO, y solo si no hay ninguno, el borrado. Si
+                # aparece una referencia viva, la transaccion se aborta entera.
+                # Si algo falla antes de confirmar, Neo4j la deshace: o se
+                # borro TODO lo de esta reversion, o NADA.
+                tx = session.begin_transaction()
+                try:
+                    fase = FASE_EN_TRANSACCION
+                    bloquear_entidades(tx, doc)
+                    hallados = dependientes(tx, doc)
+                    if hallados:
+                        tx.rollback()
+                    else:
+                        report = execute_rollback(tx, doc, annotate=True)
+                        fase = FASE_CONFIRMANDO
+                        tx.commit()
+                        fase = FASE_CONFIRMADA
+                finally:
+                    cerrar_tx = getattr(tx, "close", None)
+                    if fase in (FASE_EN_TRANSACCION,) and callable(cerrar_tx):
+                        try:
+                            cerrar_tx()  # sin confirmar: Neo4j la deshace
+                        except Exception:  # noqa: BLE001 - lo que manda es el error
+                            pass
+            else:
+                # El mando de consola, como siempre: instruccion a instruccion.
+                fase = FASE_SIN_TRANSACCION
                 report = execute_rollback(session, doc, annotate=True)
     except Exception as exc:  # noqa: BLE001
-        return {
-            "ok": False, "outcome": OUTCOME_ERROR,
-            "error": f"{type(exc).__name__}: {exc}",
-            "_rc": RC_ERROR,
-        }
+        return _fallo_de_ejecucion(exc, fase, doc=doc, operator=operator,
+                                   workspace=workspace, audit_sink=audit_sink)
     finally:
         cerrar = getattr(driver, "close", None)
         if callable(cerrar):

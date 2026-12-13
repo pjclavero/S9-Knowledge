@@ -51,14 +51,20 @@
         </p>
       {% elif r.estado == 'rolling_back' %}
         <p data-deshacer-desenlace="rolling_back">
-          Se empezó a deshacer y <strong>no consta cómo terminó</strong>. No se
-          lanza otra vez. Si no cambia, avisa a quien administra el servicio.
+          Se está deshaciendo ahora, o se empezó y <strong>no consta cómo
+          terminó</strong>. No se lanza otra vez mientras tanto. Si en unos
+          minutos sigue así, el panel lo da por interrumpido y deja volver a
+          intentarlo.
         </p>
       {% elif r.estado == 'rollback_incomplete' %}
         <p data-deshacer-desenlace="rollback_incomplete">
-          Ya se intentó deshacer y <strong>no terminó limpio</strong>: parte se
-          quitó y parte no. Puedes volver a intentarlo; repetirlo no borra de
-          más.
+          {% if r.ultimo and r.ultimo.incierto %}
+            Ya se intentó deshacer y <strong>no se sabe cuánto se borró</strong>.
+          {% else %}
+            Ya se intentó deshacer y <strong>no terminó limpio</strong>: parte se
+            quitó y parte no, o no consta.
+          {% endif %}
+          Puedes volver a intentarlo; repetirlo no borra de más.
         </p>
       {% endif %}
 
@@ -100,6 +106,14 @@
                 deshacer desde aquí.
               </p>
             {% endif %}
+          {% elif u.incierto %}
+            <p data-role="borrado-incierto">
+              <strong>No se sabe cuánto se borró.</strong> El intento se cortó
+              en un punto en el que no consta si el borrado llegó a confirmarse
+              (se perdió la respuesta, o el proceso se interrumpió): puede que
+              se quitara todo o nada. Vuelve a intentarlo para que quede
+              claro; lo que ya no esté no se borra dos veces.
+            </p>
           {% elif not u.ok %}
             <p data-role="nada-borrado">No se borró nada.</p>
           {% endif %}

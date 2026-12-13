@@ -30,7 +30,7 @@ import pytest
 from app import jobs_client
 from test_panel_apply_desde_la_ui import (  # noqa: F401
     FLAG_B, _aprobar_una, _aviso_de, _cliente, _cookie, _csrf, _entorno_limpio,
-    _fila_de_plan, _grafo_de_mentira, _salud_aislada, _sellar, _sellado_del_arnes,
+    _fila_de_plan, _filas_de_plan, _grafo_de_mentira, _salud_aislada, _sellar, _sellado_del_arnes,
     almacenes, auth_on, cola, operador, paneles_on, real_app, revisor,
 )
 
@@ -101,7 +101,8 @@ def test_la_ficha_ofrece_solo_lo_que_el_estado_admite(
         assert 'data-role="sin-acciones"' in r.text
     if "cancelar" in esperado:
         # F4: la pantalla DICE que cancelar no retira propuestas ya publicadas.
-        assert 'data-role="aviso-propuestas"' in r.text
+        assert 'data-role="aviso-propuestas"' in r.text, (
+            "J1-M12: la ficha no avisa de que cancelar no retira propuestas (F4)")
         assert "no retira" in r.text.lower() or "no se retiran" in r.text.lower(), (
             "la pantalla de cancelar no avisa de que las propuestas publicadas siguen")
 
@@ -194,7 +195,8 @@ def test_un_fallo_permanente_no_se_reintenta_sin_confirmar_y_si_confirmando(
     assert _estado(cola, job_id) == "failed"
     # Un valor que no es la confirmacion expresa es un «no».
     r = _post(operador, "reintentar", job_id, token=_csrf(operador), forzar="true")
-    assert _aviso_de(r) == "JOB_RETRY_PERMANENT"
+    assert _aviso_de(r) == "JOB_RETRY_PERMANENT", (
+        "J1-M11: un valor de forzar que no es la confirmacion expresa se tomo como si")
     r = _post(operador, "reintentar", job_id, token=_csrf(operador), forzar="si")
     assert _aviso_de(r) == "JOB_RETRIED"
     assert _estado(cola, job_id) == "pending"
@@ -204,8 +206,9 @@ def test_un_fallo_permanente_no_se_reintenta_sin_confirmar_y_si_confirmando(
 def test_sin_csrf_403_y_nada_cambia(real_app, paneles_on, cola, operador, ruta):
     job_id = _trabajo(cola, estado="failed" if ruta != "cancelar" else "pending")
     antes = _estado(cola, job_id)
-    assert _post(operador, ruta, job_id, token=None).status_code == 403
-    assert _post(operador, ruta, job_id, token="falso").status_code == 403
+    for token in (None, "falso"):
+        codigo = _post(operador, ruta, job_id, token=token).status_code
+        assert codigo == 403, f"J1-M7: la web de {ruta} acepto token={token!r}: {codigo}"
     assert _estado(cola, job_id) == antes
 
 
@@ -216,7 +219,8 @@ def test_sin_rol_de_administracion_403_y_nada_cambia(
     job_id = _trabajo(cola, estado="failed" if ruta != "cancelar" else "pending")
     antes = _estado(cola, job_id)
     r = _post(revisor, ruta, job_id, token=_csrf(revisor))
-    assert r.status_code == 403, r.status_code
+    assert r.status_code == 403, (
+        f"J1-M10: la web de {ruta} no exigio administracion: {r.status_code}")
     assert _estado(cola, job_id) == antes
 
 
@@ -258,7 +262,7 @@ def _api(cliente, accion: str, job_id: str, *, token: str | None, consulta: str 
     return cliente.post(f"/api/jobs/{job_id}/{accion}{consulta}", headers=cabeceras)
 
 
-def test_api_reintentar_cancelar_ignorar(real_app, cola, operador):
+def test_api_reintentar_cancelar_ignorar(real_app, paneles_on, cola, operador):
     token = _csrf(operador)
     a = _trabajo(cola, estado="failed")
     r = _api(operador, "retry", a, token=token)
@@ -277,7 +281,7 @@ def test_api_reintentar_cancelar_ignorar(real_app, cola, operador):
     assert _estado(cola, b) == "ignored"
 
 
-def test_api_estado_no_admitido_409_con_codigo(real_app, cola, operador):
+def test_api_estado_no_admitido_409_con_codigo(real_app, paneles_on, cola, operador):
     job_id = _trabajo(cola, estado="complete")
     r = _api(operador, "cancel", job_id, token=_csrf(operador))
     assert r.status_code == 409
@@ -286,7 +290,7 @@ def test_api_estado_no_admitido_409_con_codigo(real_app, cola, operador):
     assert _estado(cola, job_id) == "complete"
 
 
-def test_api_fallo_permanente_solo_con_forzar(real_app, cola, operador):
+def test_api_fallo_permanente_solo_con_forzar(real_app, paneles_on, cola, operador):
     job_id = _trabajo(cola, estado="failed", job_type="ingest_v3", codigo=PERMANENTE)
     token = _csrf(operador)
     r = _api(operador, "retry", job_id, token=token)
@@ -296,27 +300,29 @@ def test_api_fallo_permanente_solo_con_forzar(real_app, cola, operador):
     assert (r.status_code, r.json()["code"]) == (200, "JOB_RETRIED")
 
 
-def test_api_trabajo_inexistente_404(real_app, cola, operador):
+def test_api_trabajo_inexistente_404(real_app, paneles_on, cola, operador):
     r = _api(operador, "cancel", "no-existe", token=_csrf(operador))
     assert (r.status_code, r.json()["code"]) == (404, "JOB_NOT_FOUND")
 
 
 @pytest.mark.parametrize("accion", ["retry", "cancel", "ignore"])
-def test_api_sin_csrf_403(real_app, cola, operador, accion):
+def test_api_sin_csrf_403(real_app, paneles_on, cola, operador, accion):
     job_id = _trabajo(cola, estado="failed" if accion != "cancel" else "pending")
     antes = _estado(cola, job_id)
-    assert _api(operador, accion, job_id, token=None).status_code == 403
-    assert _api(operador, accion, job_id, token="falso").status_code == 403
+    for token in (None, "falso"):
+        codigo = _api(operador, accion, job_id, token=token).status_code
+        assert codigo == 403, f"J1-M8: la API de {accion} acepto token={token!r}: {codigo}"
     assert _estado(cola, job_id) == antes
 
 
 @pytest.mark.parametrize("accion", ["retry", "cancel", "ignore"])
-def test_api_sin_rol_403_y_anonimo_401(real_app, cola, revisor, auth_on, accion):
+def test_api_sin_rol_403_y_anonimo_401(real_app, paneles_on, cola, revisor, auth_on, accion):
     from fastapi.testclient import TestClient
 
     job_id = _trabajo(cola, estado="failed" if accion != "cancel" else "pending")
     antes = _estado(cola, job_id)
-    assert _api(revisor, accion, job_id, token=_csrf(revisor)).status_code == 403
+    codigo = _api(revisor, accion, job_id, token=_csrf(revisor)).status_code
+    assert codigo == 403, f"J1-M9: la API de {accion} no exigio administracion: {codigo}"
     anonimo = TestClient(real_app, raise_server_exceptions=False)
     assert _api(anonimo, accion, job_id, token=None).status_code == 401
     assert _estado(cola, job_id) == antes
@@ -503,7 +509,8 @@ def test_un_deshacer_imposible_no_borra_y_dice_por_que(
     r = _deshacer(operador, token=_csrf(operador))
     assert _aviso_de(r) == "ROLLBACK_BLOCKED_DEPENDENTS"
     despues = _fila_de_plan(almacenes["base"])
-    assert despues["state"] == "applied", "nada se borro: el plan sigue aplicado"
+    assert despues["state"] == "applied", (
+        "G1-M17: un deshacer que no borro nada dejo el plan como deshecho")
     assert _eventos(almacenes["base"])[-1] == "REVIEW_PLAN_ROLLBACK_FAILED"
     _cadena_intacta(almacenes)
 
@@ -570,7 +577,8 @@ def test_sin_confirmar_no_se_deshace(
     _aplicado(operador, cola, almacenes, monkeypatch)
     for confirmo in (None, "", "no", "true"):
         r = _deshacer(operador, token=_csrf(operador), confirmo=confirmo)
-        assert _aviso_de(r) == "ROLLBACK_NOT_CONFIRMED", confirmo
+        assert _aviso_de(r) == "ROLLBACK_NOT_CONFIRMED", (
+            f"G1-M13: se deshizo sin la casilla de confirmacion (confirmo={confirmo!r})")
     assert reversion_doble["llamadas"] == []
     assert _fila_de_plan(almacenes["base"])["state"] == "applied"
 
@@ -604,3 +612,309 @@ def test_un_apply_que_no_existe_se_dice_igual_que_uno_ajeno(
     assert 'data-deshacer-estado="sin-aplicacion"' in r.text
     assert _aviso_de(_deshacer(operador, token=_csrf(operador), apply_id=otro)) == "ROLLBACK_UNKNOWN"
     assert reversion_doble["llamadas"] == []
+
+
+# ===========================================================================
+# Revision del PR #310 · P3: un fallo a mitad NO es «no se borro nada»
+# ===========================================================================
+
+def test_un_deshacer_de_desenlace_incierto_no_vuelve_a_aplicado_ni_dice_nada_borrado(
+    real_app, paneles_on, cola, operador, almacenes, monkeypatch, reversion_doble
+):
+    _aplicado(operador, cola, almacenes, monkeypatch)
+    reversion_doble["respuesta"]["acta"] = {
+        "ok": False, "outcome": "ERROR", "error": "ConnectionError: se cayo",
+        "fase": "confirmando", "borrado_incierto": True,
+        "hechos": {"ran": None, "deleted_anything": None}, "_rc": 1,
+    }
+    r = _deshacer(operador, token=_csrf(operador))
+    assert _aviso_de(r) == "ROLLBACK_UNCERTAIN", (
+        "J1G1-P3-incierto: un fallo al confirmar se presento como otra cosa")
+    assert _fila_de_plan(almacenes["base"])["state"] == "rollback_incomplete", (
+        "J1G1-P3-incierto: con borrado incierto el plan volvio a su estado anterior")
+    pagina = operador.get(r.headers["location"]).text
+    assert 'data-role="borrado-incierto"' in pagina
+    assert 'data-role="nada-borrado"' not in pagina, (
+        "J1G1-P3-incierto: la pantalla dice «no se borro nada» sin saberlo")
+    assert 'data-role="form-deshacer"' in pagina, "no se ofrece reintentar"
+    _cadena_intacta(almacenes)
+
+
+def test_una_reversion_huerfana_se_da_por_interrumpida_y_se_puede_reintentar(
+    real_app, paneles_on, cola, operador, almacenes, monkeypatch, reversion_doble
+):
+    from app.services.v3_review import ReviewService
+
+    fila = _aplicado(operador, cola, almacenes, monkeypatch)
+    store = ReviewService().store
+    # El proceso que deshacia murio hace mucho: la fila se quedo `rolling_back`.
+    assert store.claim_for_rollback(plan_id=fila["plan_id"],
+                                    now="2026-01-01T00:00:02Z")["claimed"]
+    pagina, attrs = _confirmacion(operador)
+    assert attrs["estado"] == "rollback_incomplete", (
+        f"J1G1-P3-huerfana: un rolling_back huerfano no se reconcilio: {attrs}")
+    assert 'data-role="borrado-incierto"' in pagina.text
+    assert "REVIEW_PLAN_ROLLBACK_INTERRUPTED" in _eventos(almacenes["base"])
+    _cadena_intacta(almacenes)
+    reversion_doble["respuesta"]["acta"] = {
+        "ok": True, "outcome": "ROLLED_BACK", "report": {"executed": []},
+        "hechos": {"deleted_nodes": 0}, "_rc": 0,
+    }
+    assert _aviso_de(_deshacer(operador, token=_csrf(operador))) == "PLAN_ROLLED_BACK"
+
+
+def test_una_reversion_en_curso_reciente_no_se_libera(
+    real_app, paneles_on, cola, operador, almacenes, monkeypatch, reversion_doble
+):
+    from app.services import v3_apply
+    from app.services.v3_review import ReviewService
+
+    fila = _aplicado(operador, cola, almacenes, monkeypatch)
+    store = ReviewService().store
+    assert store.claim_for_rollback(plan_id=fila["plan_id"], now=v3_apply._ahora())["claimed"]
+    _, attrs = _confirmacion(operador)
+    assert attrs["estado"] == "rolling_back", (
+        "J1G1-P3-reciente: se libero una reversion que puede estar viva")
+
+
+# ===========================================================================
+# Revision del PR #310 · P2: deshacer y aplicar se excluyen en el mismo juego
+# ===========================================================================
+
+def _otro_plan_en(base, estado: str) -> None:
+    conexion = sqlite3.connect(str(base))
+    try:
+        conexion.execute(
+            "INSERT INTO sealed_plans (plan_id, workspace, job_id, revision, state, "
+            "plan_json, plan_hash, decision_ids_json, proposal_ids_json, sealed_at) "
+            "VALUES ('plan:otro', ?, 'job-otro', 1, ?, '{}', 'h', '[]', '[]', "
+            "'2026-01-01T00:00:00Z')", (WS, estado))
+        conexion.commit()
+    finally:
+        conexion.close()
+
+
+def test_no_se_deshace_mientras_hay_un_apply_en_vuelo_en_el_mismo_juego(
+    real_app, paneles_on, cola, operador, almacenes, monkeypatch, reversion_doble
+):
+    fila = _aplicado(operador, cola, almacenes, monkeypatch)
+    _otro_plan_en(almacenes["base"], "applying")
+    reversion_doble["respuesta"]["acta"] = {"ok": True, "outcome": "ROLLED_BACK",
+                                            "report": {}, "hechos": {}, "_rc": 0}
+    assert _aviso_de(_deshacer(operador, token=_csrf(operador))) == "ROLLBACK_WAITS_APPLY", (
+        "J1G1-P2-deshacer-con-apply: se deshizo con un apply en vuelo en el mismo juego")
+    assert reversion_doble["llamadas"] == []
+    estados = {f["plan_id"]: f["state"] for f in _filas_de_plan(almacenes["base"])}
+    assert estados[fila["plan_id"]] == "applied", estados
+
+
+def test_no_se_aplica_mientras_se_deshace_algo_del_mismo_juego(
+    real_app, paneles_on, cola, operador, almacenes, monkeypatch
+):
+    from app.services.v3_review import ReviewService
+
+    fila = _aplicado(operador, cola, almacenes, monkeypatch)
+    _otro_plan_en(almacenes["base"], "sealed")
+    store = ReviewService().store
+    assert store.claim_for_rollback(plan_id=fila["plan_id"],
+                                    now="2026-01-01T00:00:02Z")["claimed"]
+    tomado = store.claim_for_apply(plan_id="plan:otro", now="2026-01-01T00:00:03Z")
+    assert tomado["claimed"] is False, (
+        "J1G1-P2-apply-con-deshacer: se tomo un plan para aplicar con una reversion en curso")
+    assert tomado["reversion_en_curso"] is True
+
+
+def test_una_reversion_huerfana_no_bloquea_para_siempre_los_applies_del_juego(
+    real_app, paneles_on, cola, operador, almacenes, monkeypatch
+):
+    """La exclusion no puede convertirse en un candado eterno: si el proceso que
+    deshacia murio, pasado el plazo la reserva del apply la da por interrumpida
+    (en su misma transaccion) y toma el plan."""
+    from app.services.v3_review import ReviewService
+
+    fila = _aplicado(operador, cola, almacenes, monkeypatch)
+    _otro_plan_en(almacenes["base"], "sealed")
+    store = ReviewService().store
+    assert store.claim_for_rollback(plan_id=fila["plan_id"],
+                                    now="2026-01-01T00:00:02Z")["claimed"]
+    tarde = "2026-01-01T01:00:00Z"  # una hora despues: mas que el plazo
+    tomado = store.claim_for_apply(plan_id="plan:otro", now=tarde)
+    assert tomado["claimed"] is True, (
+        "J1G1-P3-huerfana-apply: una reversion huerfana bloqueo el apply del juego")
+    estados = {f["plan_id"]: f["state"] for f in _filas_de_plan(almacenes["base"])}
+    assert estados[fila["plan_id"]] == "rollback_incomplete", estados
+
+
+# ===========================================================================
+# Revision del PR #310 · P5: la API obedece al interruptor del panel
+# ===========================================================================
+
+@pytest.mark.parametrize("accion", ["retry", "cancel", "ignore"])
+def test_api_con_el_panel_apagado_404_y_nada_cambia(real_app, cola, operador, accion):
+    job_id = _trabajo(cola, estado="failed" if accion != "cancel" else "pending")
+    antes = _estado(cola, job_id)
+    r = _api(operador, accion, job_id, token=_csrf(operador))
+    assert r.status_code == 404, (
+        f"J1G1-P5-interruptor: la API de {accion} respondio {r.status_code} con el panel apagado")
+    assert _estado(cola, job_id) == antes
+
+
+def test_las_rutas_de_la_api_estan_declaradas_en_el_hueco_B(real_app):
+    from app.chassis import (
+        capabilities_for_slot, iter_mounted_routes, route_path, write_methods,
+    )
+
+    declaradas = {(c.path, tuple(sorted(c.methods)))
+                  for c in capabilities_for_slot("B", via="api")}
+    montadas = {
+        (route_path(r), tuple(sorted(write_methods(r))))
+        for r in iter_mounted_routes(real_app)
+        if write_methods(r) and route_path(r).startswith("/api/jobs/")
+    }
+    assert montadas == declaradas, (montadas, declaradas)
+    assert len(declaradas) == 3
+
+
+# ===========================================================================
+# Revision del PR #310 · P8: la auditoria persiste, tambien los rechazos
+# ===========================================================================
+
+def _auditoria(db) -> list:
+    conexion = sqlite3.connect(str(db))
+    try:
+        return [
+            (f[0], f[1], json.loads(f[2] or "{}"))
+            for f in conexion.execute(
+                "SELECT event_type, result, metadata_json FROM audit_events ORDER BY id")
+        ]
+    finally:
+        conexion.close()
+
+
+def test_la_auditoria_de_las_acciones_persiste_con_sus_rechazos(
+    real_app, paneles_on, cola, operador, revisor, auth_on
+):
+    a = _trabajo(cola, estado="failed")
+    assert _aviso_de(_post(operador, "reintentar", a, token=_csrf(operador))) == "JOB_RETRIED"
+    b = _trabajo(cola, estado="failed")
+    assert _api(operador, "ignore", b, token=_csrf(operador)).status_code == 200
+    assert _post(operador, "cancelar", a, token="falso").status_code == 403
+    assert _api(operador, "cancel", a, token="falso").status_code == 403
+    assert _post(revisor, "ignorar", a, token=_csrf(revisor)).status_code == 403
+    assert _api(revisor, "ignore", a, token=_csrf(revisor)).status_code == 403
+
+    eventos = _auditoria(auth_on)
+    acciones = [(e, r, m.get("capacidad"), m.get("codigo")) for e, r, m in eventos
+                if e == "JOB_ACTION"]
+    assert ("JOB_ACTION", "success", "reintento_de_trabajo", "JOB_RETRIED") in acciones, (
+        f"J1G1-P8-persistencia: la accion por la web no quedo en audit_events: {eventos}")
+    assert ("JOB_ACTION", "success", "ignorado_de_trabajo_por_api", "JOB_IGNORED") in acciones, (
+        f"J1G1-P8-persistencia: la accion por la API no quedo en audit_events: {eventos}")
+    denegados = sorted((m.get("capacidad"), m.get("motivo")) for e, r, m in eventos
+                       if e == "ACCESS_DENIED" and r == "denied")
+    assert ("cancelacion_de_trabajo", "CSRF") in denegados, (
+        f"J1G1-P8-rechazos: el CSRF invalido de la web no se audito: {denegados}")
+    assert ("cancelacion_de_trabajo_por_api", "CSRF") in denegados, (
+        f"J1G1-P8-rechazos: el CSRF invalido de la API no se audito: {denegados}")
+    assert ("ignorado_de_trabajo", "ROL") in denegados, (
+        f"J1G1-P8-rechazos: el rol insuficiente en la web no se audito: {denegados}")
+    assert ("ignorado_de_trabajo_por_api", "ROL") in denegados, (
+        f"J1G1-P8-rechazos: el rol insuficiente en la API no se audito: {denegados}")
+
+
+def test_deshacer_deja_auditoria_persistente(
+    real_app, paneles_on, cola, operador, almacenes, monkeypatch, reversion_doble, auth_on
+):
+    _aplicado(operador, cola, almacenes, monkeypatch)
+    assert _deshacer(operador, token="falso").status_code == 403
+    assert _aviso_de(_deshacer(operador, token=_csrf(operador), confirmo="")) == (
+        "ROLLBACK_NOT_CONFIRMED")
+    reversion_doble["respuesta"]["acta"] = {"ok": True, "outcome": "ROLLED_BACK",
+                                            "report": {}, "hechos": {}, "_rc": 0}
+    assert _aviso_de(_deshacer(operador, token=_csrf(operador))) == "PLAN_ROLLED_BACK"
+    eventos = [(e, r, m.get("codigo") or m.get("motivo")) for e, r, m in _auditoria(auth_on)
+               if m.get("capacidad") == "reversion_del_plan_aplicado"]
+    assert eventos == [
+        ("ACCESS_DENIED", "denied", "CSRF"),
+        ("APPLY_ROLLBACK", "rejected", "ROLLBACK_NOT_CONFIRMED"),
+        ("APPLY_ROLLBACK", "success", "PLAN_ROLLED_BACK"),
+    ], f"J1G1-P8-deshacer: la auditoria persistente de deshacer no es la esperada: {eventos}"
+
+
+# ===========================================================================
+# Revision del PR #310 · P9: cancelar un pendiente dice la verdad
+# ===========================================================================
+
+@pytest.mark.parametrize("publico, esperado", [
+    (False, "JOB_CANCELLED_BY_OPERATOR"),
+    (True, "ACUSE_CANCELADO_CON_PROPUESTAS_PREVIAS"),
+    (None, "ACUSE_CANCELADO_SIN_SABER_SI_PUBLICO"),
+])
+def test_cancelar_un_pendiente_dice_si_una_corrida_anterior_dejo_propuestas(
+    real_app, paneles_on, cola, operador, monkeypatch, publico, esperado
+):
+    from app import jobs_acciones, panel_errors
+
+    vistos: list = []
+
+    def _dejo(job_id):
+        vistos.append(job_id)
+        return publico
+
+    monkeypatch.setattr(jobs_acciones, "dejo_propuestas", _dejo)
+    job_id = _trabajo(cola, estado="pending")
+    r = _post(operador, "cancelar", job_id, token=_csrf(operador))
+    assert _aviso_de(r) == "JOB_CANCELLED_BY_OPERATOR"
+    pagina = operador.get(r.headers["location"]).text
+    frase = (panel_errors.ACUSES_DE_TRABAJO["JOB_CANCELLED_BY_OPERATOR"]
+             if esperado == "JOB_CANCELLED_BY_OPERATOR" else getattr(panel_errors, esperado))
+    import html as _html
+
+    assert _html.escape(frase, quote=False) in pagina or frase in pagina, (
+        f"J1G1-P9-cancelar: el acuse no corresponde a publico={publico}")
+    assert job_id in vistos, "J1G1-P9-cancelar: no se miro si el trabajo publico"
+
+
+def test_dejo_propuestas_lo_lee_del_almacen_por_la_corrida(
+    real_app, paneles_on, cola, operador, almacenes, monkeypatch
+):
+    from app import jobs_acciones
+
+    job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
+    assert jobs_acciones.dejo_propuestas(job_id) is True, (
+        "J1G1-P9-cancelar: una corrida que dejo su paquete no consta como publicada")
+    assert jobs_acciones.dejo_propuestas("job-que-no-publico") is False
+
+
+# ===========================================================================
+# Revision del PR #310 · P10: un solo origen para nombres, codigos y frases
+# ===========================================================================
+
+def test_las_acciones_y_los_codigos_del_visor_son_los_del_motor():
+    """El visor no redeclara las acciones ni los codigos: son `jobs.acciones`.
+    Y cada codigo de exito del motor tiene SU frase en el catalogo unico de la
+    web (`panel_errors`), y cada rechazo, la suya."""
+    import ast
+    from pathlib import Path
+
+    from app import jobs_acciones, panel_errors
+
+    motor = jobs_acciones._modulo()
+    assert motor is not None
+    assert (jobs_acciones.REINTENTAR, jobs_acciones.CANCELAR, jobs_acciones.IGNORAR) == (
+        motor.REINTENTAR, motor.CANCELAR, motor.IGNORAR), "J1G1-P10: acciones distintas"
+    exitos = {motor.OK_REINTENTADO, motor.OK_CANCELADO, motor.OK_CANCELADO_EN_CURSO,
+              motor.OK_IGNORADO}
+    assert set(jobs_acciones.ACUSES) == exitos, (
+        f"J1G1-P10: acuses fuera del motor: {set(jobs_acciones.ACUSES) ^ exitos}")
+    assert jobs_acciones.ACUSES is panel_errors.ACUSES_DE_TRABAJO
+    for codigo in jobs_acciones.CODIGOS_DE_RECHAZO:
+        assert codigo in panel_errors.CATALOGO, f"J1G1-P10: {codigo} sin frase"
+    # Ningun literal de codigo del motor escrito a mano en el modulo del visor.
+    fuente = Path(jobs_acciones.__file__).read_text(encoding="utf-8")
+    literales = {n.value for n in ast.walk(ast.parse(fuente))
+                 if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+    codigos_del_motor = {v for k, v in vars(motor).items()
+                         if k.isupper() and isinstance(v, str) and v.startswith("JOB_")}
+    assert not (literales & codigos_del_motor), (
+        f"J1G1-P10: el visor redeclara codigos del motor: {literales & codigos_del_motor}")

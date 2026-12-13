@@ -1527,6 +1527,7 @@ una segunda versión en Jinja de ninguna de las dos unidades).
 | `ExecStart=` | `…/data-engine/.venv/bin/python …/worker.py --loop --sleep-seconds 5 --release-stale-seconds 600 --retry-backoff-seconds 30` | daemon (sin `--limit`); huérfanos liberados gastando un intento; reintentos con retroceso |
 | `Restart=` | `always` | vuelve si muere |
 | `TimeoutStopSec=` | `120` | al parar, termina el trabajo en curso; si no le da tiempo, el huérfano lo libera el siguiente arranque |
+| `KillMode=` | `mixed` | el SIGTERM de parar va solo al worker, no al proceso hijo del trabajo (que restablece SIGTERM para que cancelar lo pare, J-1); el SIGKILL final de `TimeoutStopSec` sí va a todo el cgroup |
 
 ### Qué hace el worker
 

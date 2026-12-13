@@ -2,48 +2,69 @@
 """J-1 y G-1 — calibracion de «acciones sobre un trabajo» y «deshacer un apply».
 
 Una garantia no cuenta hasta que hay una prueba capaz de ponerse ROJA POR SU
-CAUSA. Cada mutacion reintroduce UN defecto sobre el codigo NUEVO de este
-paquete, una cada vez (localizador estructural: `mutar_en_funcion` acota a la
-funcion; `mutar_unico` exige ancla unica en el fichero; ancla ausente o ambigua
-= DETECTOR ROTO, nunca un verde), corre sus testigos y comprueba:
+CAUSA. Cada mutacion reintroduce UN defecto sobre el codigo de este paquete,
+una cada vez (localizador estructural: `mutar_en_funcion` acota a la funcion;
+`mutar_unico` exige ancla unica en el fichero; ancla ausente o ambigua =
+DETECTOR ROTO, nunca un verde), corre sus testigos y comprueba:
 
   (1) que el testigo cae (PYTEST_RC != 0) y que caen LOS casos esperados;
-  (2) que la salida contiene la CAUSA (un fragmento del mensaje del rojo);
+  (2) que la CAUSA esta en las lineas del FALLO -- las `E   ...` del rastro
+      (`AssertionError: ...`, `Failed: ...`) y el motivo de la linea
+      `FAILED ... - ...` --, no en cualquier parte de la salida. Y la causa es
+      el mensaje PROPIO del testigo (`J1-M7: ...`, `G1-P6-relacion: ...`), no
+      un fragmento generico (`== 403`, `DID NOT RAISE`) que cualquier rojo
+      podria contener (revision del PR #310, P7);
   (3) que la restauracion es real: arbol tracked limpio tras cada mutacion y,
-      al final, los tres testigos enteros otra vez verdes.
+      al final, todos los testigos enteros otra vez verdes.
 
-  J-1 (motor: `jobs.acciones`, `jobs.job_store`, `jobs.limites`, `jobs.worker`)
+TESTIGOS CONTRA NEO4J REAL. M14, M16 y M18 son SEMANTICOS: sus testigos son
+pruebas contra un Neo4j efimero (`S9K_WRITER_NEO4J_REAL=1`, Docker), con dos
+applies reales. Un testigo real que sale `skipped` es un DETECTOR ROTO, no un
+verde: sin grafo no se ha medido nada.
+
+  J-1 (motor)
   M1  reintentar se admite desde `pending`/`running`/`complete`.
   M2  un fallo PERMANENTE se reintenta sin confirmacion expresa.
-  M3  si no se puede leer que fallos son permanentes, se trata como transitorio
-      (falla ABIERTO).
-  M4  el padre vuelve a esperar al hijo de una vez (`lector.poll(plazo)`): la
-      cancelacion no se mira hasta agotar el plazo.
+  M3  sin declaracion legible de permanentes, se trata como transitorio.
+  M4  el padre no mira la cancelacion hasta agotar el plazo.
   M5  el latido del worker ve que el trabajo ya no es suyo y NO lo senala.
   M6  la transicion manual deja de mirar el estado de AHORA (carrera).
+  M27 el hijo hereda el manejador de SIGTERM del worker (no se restablece).
+  M28 se senala al hijo y no a su GRUPO: los nietos sobreviven.
+  M29 el padre no retira los `.review-*.tmp` de un hijo detenido.
+  M35 el `killpg` llega DESPUES de recoger al hijo (el pgid podria ser ajeno).
+  M36 se senala a un hijo ya recogido.
   J-1 (visor)
-  M7  la web deja de exigir CSRF para reintentar/cancelar/ignorar.
-  M8  la API deja de exigir CSRF.
-  M9  la API de cancelar deja de exigir administracion.
-  M10 la web de reintentar deja de exigir administracion.
-  M11 la web toma CUALQUIER valor de `forzar` como confirmacion expresa.
-  M12 la ficha deja de decir que cancelar no retira propuestas (F4).
+  M7  la web deja de exigir CSRF.            M8  la API deja de exigir CSRF.
+  M9  la API de cancelar no exige admin.     M10 la web de reintentar tampoco.
+  M11 cualquier valor de `forzar` confirma.  M12 la ficha calla F4.
+  M30 la API no mira el interruptor del panel.
+  M31 el CSRF invalido de la web no se audita.
+  M32 el rol insuficiente de la web no se audita.
+  M33 la accion hecha por la web no queda en la auditoria persistente.
+  M34 cancelar un pendiente no mira si una corrida anterior ya publico.
   G-1
-  M13 deshacer se ejecuta sin la casilla de confirmacion.
-  M14 el panel deja de pedir la comprobacion de dependientes.
-  M15 el nucleo ejecuta la reversion AUNQUE haya dependientes.
-  M16 la busqueda de dependientes deja de excluir lo propio del documento.
+  M13 deshacer sin la casilla.               M14 el panel no pide dependientes.
+  M15 el nucleo ejecuta aunque haya dependientes.
+  M16 la busqueda de afirmaciones dependientes no excluye lo propio.
   M17 un deshacer que no borro nada deja el plan como DESHECHO.
-
-TECHO DECLARADO: sin Neo4j. Que la reversion devuelva el grafo a S0 y que un
-dependiente REAL la detenga se mide contra Neo4j efimero
-(`test_g1_deshacer_neo4j_real.py`, `test_panel_apply_desde_la_ui.py`), no aqui.
+  M18 una arista ajena entre dos entidades propias se oculta (P1).
+  M19 se borra fuera de la transaccion de la comprobacion (P2).
+  M20 no se toma el cerrojo de las entidades antes de mirar (P2).
+  M21 se deshace con un apply en vuelo en el mismo juego (P2).
+  M22 se aplica con una reversion en curso en el mismo juego (P2).
+  M23 un borrado incierto devuelve el plan a su estado anterior (P3).
+  M24 un fallo al confirmar se declara «no se borro nada» (P3).
+  M25 un fallo deja la auditoria del writer en ATTEMPTED (P3).
+  M26 una reversion huerfana bloquea para siempre (P3).
+  M37 ... y bloquea para siempre los applies de su juego (P3).
 
 Uso: python3 scripts/calibracion/mutaciones_j1_g1_acciones_y_deshacer.py
 """
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -59,7 +80,12 @@ RAIZ = Path(__file__).resolve().parents[2]
 DE_J1 = "data-engine/app/tests/test_j1_acciones_sobre_trabajos.py"
 DE_G1 = "data-engine/app/tests/test_g1_reversion_nucleo.py"
 WEB = "viewer/tests/test_j1_g1_acciones_desde_la_web.py"
-TESTIGOS = (DE_J1, DE_G1, WEB)
+#: Testigos contra Neo4j REAL. Se corren con `S9K_WRITER_NEO4J_REAL=1`.
+DE_G1_REAL = "data-engine/app/tests/test_g1_deshacer_neo4j_real.py"
+WEB_REAL = ("viewer/tests/test_panel_apply_desde_la_ui.py"
+            "::test_deshacer_desde_la_web_se_para_ante_un_dependiente_real")
+REALES = frozenset({DE_G1_REAL, WEB_REAL})
+TESTIGOS = (DE_J1, DE_G1, WEB, DE_G1_REAL, WEB_REAL)
 
 ACCIONES = "data-engine/app/jobs/acciones.py"
 JOB_STORE = "data-engine/app/jobs/job_store.py"
@@ -70,6 +96,7 @@ OPERACIONES = "viewer/app/routers/chassis_operations.py"
 API_JOBS = "viewer/app/api/jobs.py"
 APPLY = "viewer/app/services/v3_apply.py"
 ALMACEN = "viewer/app/services/v3_review_store.py"
+JOBS_ACCIONES = "viewer/app/jobs_acciones.py"
 PLANTILLA_TRABAJO = "viewer/app/templates/chassis/operations_trabajo.html"
 
 
@@ -87,21 +114,32 @@ def _arbol_limpio_tracked() -> bool:
     return r.returncode == 0 and r.stdout.strip() == ""
 
 
-def _correr(testigos) -> tuple[int, str]:
-    """Cada testigo en su propio pytest; rc = el peor. La salida, concatenada."""
+_RE_RESUMEN = re.compile(r"(\d+) (passed|failed|skipped|errors?|xfailed|xpassed)")
+
+
+def _correr(testigos) -> tuple[int, str, list[str]]:
+    """Cada testigo en su propio pytest; rc = el peor. Devuelve tambien los
+    testigos REALES que se omitieron (sin grafo no se mide nada)."""
     _purgar_pycache()
-    peor, salida = 0, ""
+    peor, salida, omitidos = 0, "", []
     for testigo in testigos:
+        entorno = {**os.environ, "COLUMNS": "4000", "PYTHONDONTWRITEBYTECODE": "1"}
+        if testigo in REALES:
+            entorno["S9K_WRITER_NEO4J_REAL"] = "1"
         r = subprocess.run(
             [sys.executable, "-m", "pytest", testigo, "-q", "--no-header",
-             "--tb=short", "--color=no", "-rfE", "-p", "no:randomly",
+             "--tb=short", "--color=no", "-rfEs", "-p", "no:randomly",
              "-p", "no:cacheprovider"],
-            cwd=RAIZ, capture_output=True, text=True,
-            env={**os.environ, "COLUMNS": "4000", "PYTHONDONTWRITEBYTECODE": "1"},
+            cwd=RAIZ, capture_output=True, text=True, env=entorno,
         )
         peor = max(peor, r.returncode)
-        salida += f"\n===== {testigo} (PYTEST_RC={r.returncode}) =====\n{r.stdout}{r.stderr}"
-    return peor, salida
+        texto = f"{r.stdout}{r.stderr}"
+        if testigo in REALES:
+            cuentas = {tipo: int(n) for n, tipo in _RE_RESUMEN.findall(texto)}
+            if cuentas.get("skipped") or not (cuentas.get("passed") or cuentas.get("failed")):
+                omitidos.append(testigo)
+        salida += f"\n===== {testigo} (PYTEST_RC={r.returncode}) =====\n{texto}"
+    return peor, salida, omitidos
 
 
 def _rojos(salida: str) -> list[str]:
@@ -111,6 +149,24 @@ def _rojos(salida: str) -> list[str]:
             nodo = linea.split(" ", 1)[1].split(" - ", 1)[0].strip()
             rojos.add(nodo.split("::", 1)[-1])
     return sorted(rojos)
+
+
+def _lineas_de_fallo(salida: str) -> str:
+    """SOLO lo que dice POR QUE cayo: las `E   ...` del rastro y el motivo de
+    cada `FAILED ... - motivo`. La causa se busca aqui, no en toda la salida
+    (un nombre de prueba o un log que pase no puede contar como causa)."""
+    lineas = []
+    for linea in salida.splitlines():
+        if linea.startswith("E "):
+            lineas.append(linea[1:].strip())
+        elif linea.startswith(("FAILED ", "ERROR ")) and " - " in linea:
+            lineas.append(linea.split(" - ", 1)[1])
+    return "\n".join(lineas)
+
+
+def _anular(t, funcion, llamada):
+    """Sustituye la llamada `llamada(` por una que no hace nada, dentro de `funcion`."""
+    return mutar_en_funcion(t, funcion, llamada, "(lambda *a, **k: None)(")
 
 
 # --- J-1: motor --------------------------------------------------------------
@@ -154,11 +210,41 @@ def _m6(t):
         "if False:")
 
 
+def _m27(t):
+    return mutar_en_funcion(t, "_hijo", "signal.signal(signal.SIGTERM, signal.SIG_DFL)",
+                            "pass")
+
+
+def _m28(t):
+    return mutar_en_funcion(t, "_senal_al_grupo", "os.killpg(pid, senal)",
+                            "os.kill(pid, senal)")
+
+
+def _m35(t):
+    """killpg DESPUES de recoger al hijo (revision de #309)."""
+    return mutar_en_funcion(
+        t, "_detener",
+        "        _senal_al_grupo(proceso, signal.SIGKILL)\n        proceso.join(10)",
+        "        proceso.join(10)\n        _senal_al_grupo(proceso, signal.SIGKILL)")
+
+
+def _m36(t):
+    return mutar_en_funcion(t, "_senal_al_grupo", "if _recogido(proceso):", "if False:")
+
+
+def _m29(t):
+    return mutar_en_funcion(
+        t, "ejecutar_aislado",
+        "if murio:\n                _limpiar_temporales(temporales, previos)",
+        "if False:\n                _limpiar_temporales(temporales, previos)")
+
+
 # --- J-1: visor --------------------------------------------------------------
 
 def _m7(t):
     return mutar_en_funcion(
-        t, "_accion_sobre_trabajo", "_check_csrf(request, csrf_token)", "pass")
+        t, "_accion_sobre_trabajo",
+        "_csrf_auditado(request, csrf_token, capacidad, user)", "None")
 
 
 def _m8(t):
@@ -170,12 +256,13 @@ def _m8(t):
 
 def _m9(t):
     return mutar_en_funcion(
-        t, "api_job_cancel", "user=Depends(require_api_admin()),", "user=None,")
+        t, "api_job_cancel", 'user=Depends(_admin_auditado("cancelar")),', "user=None,")
 
 
 def _m10(t):
     return mutar_en_funcion(
-        t, "reintentar_trabajo", "user=Depends(slot_guard(SLOT)),", "user=None,")
+        t, "reintentar_trabajo",
+        "user=Depends(_guarda_auditada(CAPACIDAD_REINTENTO)),", "user=None,")
 
 
 def _m11(t):
@@ -186,6 +273,28 @@ def _m11(t):
 def _m12(t):
     return mutar_unico(
         t, '<p data-role="aviso-propuestas">{{ aviso_propuestas }}</p>', "")
+
+
+def _m30(t):
+    return mutar_en_funcion(t, "_accion_de_api", "_panel_encendido_o_404(accion)", "None")
+
+
+def _m31(t):
+    return _anular(t, "_csrf_auditado", "auditoria_operaciones.denegado(")
+
+
+def _m32(t):
+    return mutar_en_funcion(t, "_guarda_auditada", "if exc.status_code == 403:",
+                            "if False:")
+
+
+def _m33(t):
+    return _anular(t, "_accion_sobre_trabajo", "auditoria_operaciones.registrar(")
+
+
+def _m34(t):
+    return mutar_en_funcion(t, "acuse", "publico = dejo_propuestas(job_id)",
+                            "publico = False")
 
 
 # --- G-1 ---------------------------------------------------------------------
@@ -200,7 +309,8 @@ def _m14(t):
 
 
 def _m15(t):
-    return mutar_en_funcion(t, "ejecutar_reversion", "if not hallados:", "if True:")
+    return mutar_en_funcion(t, "ejecutar_reversion", "hallados = dependientes(tx, doc)",
+                            "dependientes(tx, doc)")
 
 
 def _m16(t):
@@ -217,66 +327,211 @@ def _m17(t):
         "if True:\n                destino = self.ESTADO_REVERTIDO")
 
 
-FICHA = "test_la_ficha_ofrece_solo_lo_que_el_estado_admite"
+def _m18(t):
+    return mutar_en_funcion(
+        t, "dependientes",
+        "\"AND NOT coalesce(r.idempotency_key, '') IN $claves \"",
+        "\"AND NOT coalesce(r.idempotency_key, '') IN $claves \"\n"
+        "            \"AND NOT coalesce(m.idempotency_key, '') IN $claves \"")
 
-#: (nombre, fichero mutado, mutador, testigos, rojos esperados, causa en la salida)
+
+def _m19(t):
+    return mutar_en_funcion(
+        t, "ejecutar_reversion", "report = execute_rollback(tx, doc, annotate=True)",
+        "report = execute_rollback(session, doc, annotate=True)")
+
+
+def _m20(t):
+    return mutar_en_funcion(t, "ejecutar_reversion", "bloquear_entidades(tx, doc)", "None")
+
+
+def _m21(t):
+    return mutar_en_funcion(
+        t, "claim_for_rollback",
+        "if previo in self.ESTADOS_REVERSIBLES and not aplicando:",
+        "if previo in self.ESTADOS_REVERSIBLES:")
+
+
+def _m22(t):
+    return mutar_en_funcion(
+        t, "claim_for_apply",
+        "self.ESTADO_SELLADO, self.ESTADO_PARCIAL, self.ESTADO_REVIRTIENDO),",
+        'self.ESTADO_SELLADO, self.ESTADO_PARCIAL, "estado-que-no-existe"),')
+
+
+def _m23(t):
+    return mutar_en_funcion(
+        t, "record_rollback_result",
+        'elif ya_borro or acta.get("borrado_incierto"):', "elif ya_borro:")
+
+
+def _m24(t):
+    return mutar_unico(
+        t, "FASES_INCIERTAS = frozenset({FASE_CONFIRMANDO, FASE_CONFIRMADA, "
+           "FASE_SIN_TRANSACCION})",
+        "FASES_INCIERTAS = frozenset({FASE_SIN_TRANSACCION})")
+
+
+def _m25(t):
+    return mutar_en_funcion(
+        t, "_fallo_de_ejecucion",
+        "_audit(\n            audit_sink,\n            outcome=OUTCOME_ERROR,",
+        "(lambda *a, **k: None)(\n            audit_sink,\n            outcome=OUTCOME_ERROR,")
+
+
+def _m37(t):
+    return mutar_en_funcion(t, "claim_for_apply", "if fila_plan is not None:", "if False:")
+
+
+def _m26(t):
+    return mutar_en_funcion(
+        t, "fila_por_apply_id",
+        'if fila is not None and fila.get("state") == almacen.ESTADO_REVIRTIENDO:',
+        "if False:")
+
+
+FICHA = "test_la_ficha_ofrece_solo_lo_que_el_estado_admite"
+W = WEB + "::"
+J = DE_J1 + "::"
+G = DE_G1 + "::"
+
+#: (nombre, fichero mutado, mutador, testigos, rojos esperados, causa en el FALLO)
 MUTACIONES = [
     ("M1 — reintentar se admite desde cualquier estado", ACCIONES, _m1, (DE_J1, WEB),
      ["test_reintentar_fuera_de_estado_se_rechaza_sin_escribir[pending]",
       "test_reintentar_fuera_de_estado_se_rechaza_sin_escribir[complete]",
       "test_un_estado_no_admitido_se_rechaza_sin_escribir[reintentar-pending"],
-     "DID NOT RAISE"),
+     "J1-M1:"),
     ("M2 — un fallo permanente se reintenta sin confirmar", ACCIONES, _m2, (DE_J1, WEB),
      ["test_un_fallo_permanente_no_se_reintenta_sin_confirmacion",
       "test_la_consola_aplica_las_mismas_reglas",
       "test_un_fallo_permanente_no_se_reintenta_sin_confirmar_y_si_confirmando",
       "test_api_fallo_permanente_solo_con_forzar"],
-     "DID NOT RAISE"),
+     "J1-M2:"),
     ("M3 — sin declaracion legible, el fallo se trata como transitorio", ACCIONES, _m3,
-     (DE_J1,), ["test_sin_declaracion_legible_se_trata_como_permanente"],
-     "DID NOT RAISE"),
+     (DE_J1,), ["test_sin_declaracion_legible_se_trata_como_permanente"], "J1-M3:"),
     ("M4 — el padre no mira la cancelacion hasta agotar el plazo", LIMITES, _m4,
      (DE_J1,), ["test_ejecutar_aislado_detiene_al_hijo_cuando_cancelan",
                 "test_el_worker_detiene_el_proceso_de_un_trabajo_cancelado"],
-     "espero al plazo"),
-    ("M5 — el latido ve la cancelacion y no la senala", WORKER, _m5, (DE_J1,),
-     ["test_el_worker_detiene_el_proceso_de_un_trabajo_cancelado"],
-     "la cancelacion NO detuvo el proceso"),
+     "J1-M4:"),
+    ("M5 — el latido ve la cancelacion y no la senala", WORKER, _m5,
+     (J + "test_el_worker_detiene_el_proceso_de_un_trabajo_cancelado",),
+     ["test_el_worker_detiene_el_proceso_de_un_trabajo_cancelado"], "J1-M5:"),
     ("M6 — la transicion manual no mira el estado de AHORA", JOB_STORE, _m6, (DE_J1,),
-     ["test_la_regla_se_aplica_al_estado_de_AHORA_no_al_leido"],
-     "'ok': True"),
-    ("M7 — la web no exige CSRF", OPERACIONES, _m7, (WEB,),
+     ["test_la_regla_se_aplica_al_estado_de_AHORA_no_al_leido"], "J1-M6:"),
+    ("M7 — la web no exige CSRF", OPERACIONES, _m7, (W + "test_sin_csrf_403_y_nada_cambia",),
      ["test_sin_csrf_403_y_nada_cambia[reintentar]",
       "test_sin_csrf_403_y_nada_cambia[cancelar]",
-      "test_sin_csrf_403_y_nada_cambia[ignorar]"],
-     "== 403"),
-    ("M8 — la API no exige CSRF", API_JOBS, _m8, (WEB,),
+      "test_sin_csrf_403_y_nada_cambia[ignorar]"], "J1-M7:"),
+    ("M8 — la API no exige CSRF", API_JOBS, _m8, (W + "test_api_sin_csrf_403",),
      ["test_api_sin_csrf_403[retry]", "test_api_sin_csrf_403[cancel]",
-      "test_api_sin_csrf_403[ignore]"],
-     "== 403"),
-    ("M9 — la API de cancelar no exige administracion", API_JOBS, _m9, (WEB,),
-     ["test_api_sin_rol_403_y_anonimo_401[cancel]"], "== 403"),
-    ("M10 — la web de reintentar no exige administracion", OPERACIONES, _m10, (WEB,),
-     ["test_sin_rol_de_administracion_403_y_nada_cambia[reintentar]"], "== 403"),
-    ("M11 — cualquier `forzar` vale como confirmacion", OPERACIONES, _m11, (WEB,),
+      "test_api_sin_csrf_403[ignore]"], "J1-M8:"),
+    ("M9 — la API de cancelar no exige administracion", API_JOBS, _m9,
+     (W + "test_api_sin_rol_403_y_anonimo_401",),
+     ["test_api_sin_rol_403_y_anonimo_401[cancel]"], "J1-M9:"),
+    ("M10 — la web de reintentar no exige administracion", OPERACIONES, _m10,
+     (W + "test_sin_rol_de_administracion_403_y_nada_cambia",),
+     ["test_sin_rol_de_administracion_403_y_nada_cambia[reintentar]"], "J1-M10:"),
+    ("M11 — cualquier `forzar` vale como confirmacion", OPERACIONES, _m11,
+     (W + "test_un_fallo_permanente_no_se_reintenta_sin_confirmar_y_si_confirmando",),
      ["test_un_fallo_permanente_no_se_reintenta_sin_confirmar_y_si_confirmando"],
-     "JOB_RETRY_PERMANENT"),
+     "J1-M11:"),
     ("M12 — la ficha calla que cancelar no retira propuestas (F4)", PLANTILLA_TRABAJO,
-     _m12, (WEB,), [f"{FICHA}[pending", f"{FICHA}[running"], "aviso-propuestas"),
-    ("M13 — deshacer sin la casilla de confirmacion", OPERACIONES, _m13, (WEB,),
-     ["test_sin_confirmar_no_se_deshace"], "ROLLBACK_NOT_CONFIRMED"),
-    ("M14 — el panel no pide comprobar dependientes", APPLY, _m14, (WEB,),
-     ["test_deshacer_limpio_deja_el_plan_deshecho_con_auditoria"],
-     "comprobar_dependientes"),
-    ("M15 — el nucleo revierte aunque haya dependientes", CLI_ROLLBACK, _m15, (DE_G1,),
-     ["test_con_dependientes_no_se_borra_nada_y_se_dice_que_son"],
-     "con dependientes se llego a ejecutar la reversion"),
-    ("M16 — los dependientes no excluyen lo propio del documento", CLI_ROLLBACK, _m16,
-     (DE_G1,), ["test_los_dependientes_solo_miran_entidades_que_esta_reversion_borraria"],
-     "claves"),
-    ("M17 — un deshacer que no borro nada deja el plan DESHECHO", ALMACEN, _m17, (WEB,),
-     ["test_un_deshacer_imposible_no_borra_y_dice_por_que"],
-     "nada se borro: el plan sigue aplicado"),
+     _m12, (W + FICHA,), [f"{FICHA}[pending", f"{FICHA}[running"], "J1-M12:"),
+    ("M13 — deshacer sin la casilla de confirmacion", OPERACIONES, _m13,
+     (W + "test_sin_confirmar_no_se_deshace",), ["test_sin_confirmar_no_se_deshace"],
+     "G1-M13:"),
+    ("M14 — el panel no pide comprobar dependientes (Neo4j real)", APPLY, _m14,
+     (WEB_REAL,), ["test_deshacer_desde_la_web_se_para_ante_un_dependiente_real"],
+     "G1-M14:"),
+    ("M15 — el nucleo revierte aunque haya dependientes", CLI_ROLLBACK, _m15,
+     (G + "test_con_dependientes_no_se_borra_nada_y_se_dice_que_son",),
+     ["test_con_dependientes_no_se_borra_nada_y_se_dice_que_son"], "G1-M15:"),
+    ("M16 — lo propio del apply cuenta como dependiente (Neo4j real)", CLI_ROLLBACK, _m16,
+     (DE_G1_REAL,), ["test_lo_propio_de_un_apply_no_es_dependiente_de_si_mismo"],
+     "G1-P6-propio:"),
+    ("M17 — un deshacer que no borro nada deja el plan DESHECHO", ALMACEN, _m17,
+     (W + "test_un_deshacer_imposible_no_borra_y_dice_por_que",),
+     ["test_un_deshacer_imposible_no_borra_y_dice_por_que"], "G1-M17:"),
+    ("M18 — una arista ajena entre dos entidades propias se oculta (P1, Neo4j real)",
+     CLI_ROLLBACK, _m18, (DE_G1_REAL,),
+     ["test_dos_applies_reales_B_se_apoya_en_A_bloquea_y_se_deshace_en_orden[relacion]"],
+     "G1-P6-relacion:"),
+    ("M19 — se borra fuera de la transaccion de la comprobacion (P2)", CLI_ROLLBACK, _m19,
+     (G + "test_sin_dependientes_se_comprueba_y_se_borra_en_la_MISMA_transaccion",),
+     ["test_sin_dependientes_se_comprueba_y_se_borra_en_la_MISMA_transaccion"],
+     "G1-P2-transaccion:"),
+    ("M20 — no se toma el cerrojo antes de mirar los dependientes (P2)", CLI_ROLLBACK,
+     _m20, (G + "test_con_dependientes_no_se_borra_nada_y_se_dice_que_son",),
+     ["test_con_dependientes_no_se_borra_nada_y_se_dice_que_son"], "G1-P2-cerrojo:"),
+    ("M21 — se deshace con un apply en vuelo en el mismo juego (P2)", ALMACEN, _m21,
+     (W + "test_no_se_deshace_mientras_hay_un_apply_en_vuelo_en_el_mismo_juego",),
+     ["test_no_se_deshace_mientras_hay_un_apply_en_vuelo_en_el_mismo_juego"],
+     "J1G1-P2-deshacer-con-apply:"),
+    ("M22 — se aplica con una reversion en curso en el mismo juego (P2)", ALMACEN, _m22,
+     (W + "test_no_se_aplica_mientras_se_deshace_algo_del_mismo_juego",),
+     ["test_no_se_aplica_mientras_se_deshace_algo_del_mismo_juego"],
+     "J1G1-P2-apply-con-deshacer:"),
+    ("M23 — un borrado incierto devuelve el plan a su estado (P3)", ALMACEN, _m23,
+     (W + "test_un_deshacer_de_desenlace_incierto_no_vuelve_a_aplicado_ni_dice_nada_borrado",),
+     ["test_un_deshacer_de_desenlace_incierto_no_vuelve_a_aplicado_ni_dice_nada_borrado"],
+     "J1G1-P3-incierto:"),
+    ("M24 — un fallo al confirmar se declara «no se borro nada» (P3)", CLI_ROLLBACK, _m24,
+     (G + "test_un_fallo_al_confirmar_es_incierto_y_se_audita",),
+     ["test_un_fallo_al_confirmar_es_incierto_y_se_audita"], "G1-P3-confirmar:"),
+    ("M25 — un fallo deja la auditoria del writer en ATTEMPTED (P3)", CLI_ROLLBACK, _m25,
+     (G + "test_un_fallo_antes_de_confirmar_no_borra_nada_y_se_audita",),
+     ["test_un_fallo_antes_de_confirmar_no_borra_nada_y_se_audita"], "G1-P3-auditoria:"),
+    ("M26 — una reversion huerfana bloquea para siempre (P3)", APPLY, _m26,
+     (W + "test_una_reversion_huerfana_se_da_por_interrumpida_y_se_puede_reintentar",),
+     ["test_una_reversion_huerfana_se_da_por_interrumpida_y_se_puede_reintentar"],
+     "J1G1-P3-huerfana:"),
+    ("M27 — el hijo hereda el manejador de SIGTERM del worker (P4)", LIMITES, _m27,
+     (J + "test_con_el_manejador_del_worker_el_hijo_muere_por_SIGTERM_sin_esperar_al_SIGKILL",),
+     ["test_con_el_manejador_del_worker_el_hijo_muere_por_SIGTERM_sin_esperar_al_SIGKILL"],
+     "J1-P4-sigterm:"),
+    ("M28 — se senala al hijo y no a su grupo: los nietos viven (P4)", LIMITES, _m28,
+     (J + "test_un_nieto_muere_al_cancelar", J + "test_un_nieto_muere_al_vencer_el_plazo"),
+     ["test_un_nieto_muere_al_cancelar", "test_un_nieto_muere_al_vencer_el_plazo"],
+     "J1-P4-nieto:"),
+    ("M29 — quedan `.review-*.tmp` de un hijo detenido (P4)", LIMITES, _m29,
+     (J + "test_no_queda_ningun_review_tmp_de_un_trabajo_detenido",),
+     ["test_no_queda_ningun_review_tmp_de_un_trabajo_detenido"], "J1-P4-temporales:"),
+    ("M30 — la API no mira el interruptor del panel (P5)", API_JOBS, _m30,
+     (W + "test_api_con_el_panel_apagado_404_y_nada_cambia",),
+     ["test_api_con_el_panel_apagado_404_y_nada_cambia[retry]",
+      "test_api_con_el_panel_apagado_404_y_nada_cambia[cancel]",
+      "test_api_con_el_panel_apagado_404_y_nada_cambia[ignore]"],
+     "J1G1-P5-interruptor:"),
+    ("M31 — el CSRF invalido de la web no se audita (P8)", OPERACIONES, _m31,
+     (W + "test_la_auditoria_de_las_acciones_persiste_con_sus_rechazos",),
+     ["test_la_auditoria_de_las_acciones_persiste_con_sus_rechazos"],
+     "J1G1-P8-rechazos:"),
+    ("M32 — el rol insuficiente de la web no se audita (P8)", OPERACIONES, _m32,
+     (W + "test_la_auditoria_de_las_acciones_persiste_con_sus_rechazos",),
+     ["test_la_auditoria_de_las_acciones_persiste_con_sus_rechazos"],
+     "J1G1-P8-rechazos:"),
+    ("M33 — la accion por la web no queda en la auditoria persistente (P8)", OPERACIONES,
+     _m33, (W + "test_la_auditoria_de_las_acciones_persiste_con_sus_rechazos",),
+     ["test_la_auditoria_de_las_acciones_persiste_con_sus_rechazos"],
+     "J1G1-P8-persistencia:"),
+    ("M34 — cancelar un pendiente no mira si ya publico (P9)", JOBS_ACCIONES, _m34,
+     (W + "test_cancelar_un_pendiente_dice_si_una_corrida_anterior_dejo_propuestas",),
+     ["test_cancelar_un_pendiente_dice_si_una_corrida_anterior_dejo_propuestas[True",
+      "test_cancelar_un_pendiente_dice_si_una_corrida_anterior_dejo_propuestas[None"],
+     "J1G1-P9-cancelar:"),
+    ("M35 — killpg al grupo DESPUES de recoger al hijo (P4, revision de #309)", LIMITES,
+     _m35, (J + "test_un_nieto_que_ignora_el_SIGTERM_muere_con_el_SIGKILL_al_grupo",),
+     ["test_un_nieto_que_ignora_el_SIGTERM_muere_con_el_SIGKILL_al_grupo"],
+     "J1-P4-orden:"),
+    ("M36 — se senala a un hijo ya recogido: el grupo puede ser ajeno (P4)", LIMITES,
+     _m36, (J + "test_sobre_un_hijo_ya_recogido_no_se_envia_ninguna_senal",),
+     ["test_sobre_un_hijo_ya_recogido_no_se_envia_ninguna_senal"], "J1-P4-recogido:"),
+    ("M37 — una reversion huerfana bloquea para siempre los applies del juego (P3)",
+     ALMACEN, _m37,
+     (W + "test_una_reversion_huerfana_no_bloquea_para_siempre_los_applies_del_juego",),
+     ["test_una_reversion_huerfana_no_bloquea_para_siempre_los_applies_del_juego"],
+     "J1G1-P3-huerfana-apply:"),
 ]
 
 
@@ -288,12 +543,13 @@ def main() -> int:
     if not _arbol_limpio_tracked():
         print("ABORTA: el arbol tracked no esta limpio. Commitea antes de calibrar.")
         return 2
-    rc, salida = _correr(TESTIGOS)
-    if rc != 0:
-        print(f"ABORTA: los testigos no estan verdes en la base (PYTEST_RC={rc})")
-        print(salida[-4000:])
+    rc, salida, omitidos = _correr(TESTIGOS)
+    if rc != 0 or omitidos:
+        print(f"ABORTA: los testigos no estan verdes en la base (PYTEST_RC={rc}, "
+              f"testigos reales omitidos={omitidos})")
+        print(salida[-6000:])
         return 2
-    print(f"BASE: testigos verdes, PYTEST_RC={rc}\n")
+    print(f"BASE: testigos verdes (reales incluidos, sin omitir), PYTEST_RC={rc}\n")
 
     veredictos = []
     for nombre, fichero, mutador, testigos, esperados, causa in MUTACIONES:
@@ -307,31 +563,37 @@ def main() -> int:
             continue
         f.write_text(mutado, encoding="utf-8")
         try:
-            rc_mut, salida_mut = _correr(testigos)
+            rc_mut, salida_mut, omitidos_mut = _correr(testigos)
         finally:
             f.write_text(original, encoding="utf-8")
         rojos = _rojos(salida_mut)
         faltan = [e for e in esperados if not any(r.startswith(e) for r in rojos)]
-        causa_ok = causa in salida_mut
+        fallo = _lineas_de_fallo(salida_mut)
+        causa_ok = causa in fallo
         limpio = _arbol_limpio_tracked()
         print(f"### {nombre}")
         print(f"  fichero            : {fichero}")
         print(f"  PYTEST_RC mutado   : {rc_mut}  (esperado != 0)")
         print(f"  rojos              : {len(rojos)} -> {rojos}")
         print(f"  esperados ausentes : {faltan}")
-        print(f"  CAUSA en la salida : {causa!r} -> {causa_ok}")
+        print(f"  reales omitidos    : {omitidos_mut}  (esperado [])")
+        print(f"  CAUSA en el FALLO  : {causa!r} -> {causa_ok}")
         print(f"  restaurado (tracked limpio): {limpio}")
-        ok = bool(rc_mut != 0 and rojos and not faltan and causa_ok and limpio)
+        ok = bool(rc_mut != 0 and rojos and not faltan and causa_ok and limpio
+                  and not omitidos_mut)
         if not ok:
+            print("  --- lineas del fallo ---")
+            print(fallo[-3000:])
             print(salida_mut[-3000:])
         print(f"  VEREDICTO          : {'CALIBRADA' if ok else 'NO CALIBRADA'}\n")
         veredictos.append((nombre, "CALIBRADA" if ok else "NO CALIBRADA"))
 
-    rc_post, salida_post = _correr(TESTIGOS)
+    rc_post, salida_post, omitidos_post = _correr(TESTIGOS)
     limpio = _arbol_limpio_tracked()
-    print(f"RESTAURACION: PYTEST_RC={rc_post} (esperado 0), tracked limpio={limpio}")
-    if rc_post != 0 or not limpio:
-        print(salida_post[-4000:])
+    print(f"RESTAURACION: PYTEST_RC={rc_post} (esperado 0), tracked limpio={limpio}, "
+          f"reales omitidos={omitidos_post}")
+    if rc_post != 0 or not limpio or omitidos_post:
+        print(salida_post[-6000:])
         veredictos.append(("restauracion final", "NO RESTAURADO"))
 
     print("=" * 70)

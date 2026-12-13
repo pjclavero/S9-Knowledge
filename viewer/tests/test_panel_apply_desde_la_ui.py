@@ -4126,3 +4126,65 @@ def test_rc2_05_N10_una_afirmacion_repetida_aborta_dice_cual_y_deja_preparar(
     assert f"<span data-conflicto-predicado>{predicado}</span>" in pantalla["texto"], (
         "RC2-05 N8 CULPABLE: la pantalla no dice cual propuesta choco con lo que ya existia"
     )
+
+
+@neo4j_real
+def test_deshacer_desde_la_web_se_para_ante_un_dependiente_real(
+    real_app, paneles_on, cola, operador, almacenes, grafo, monkeypatch
+):
+    """G-1, revision del PR #310 (M14 semantico): EL PANEL, contra Neo4j real.
+
+    Aplicar por la web un plan que CREA una entidad (alta aprobada); despues,
+    otro apply cuelga una relacion de esa entidad. Deshacer por la web NO borra
+    nada, dice que es lo que se apoya y el plan sigue `applied`. Si el panel
+    dejara de pedir la comprobacion de dependientes (o el nucleo de hacerla),
+    el `DETACH DELETE` se llevaria la relacion ajena: esto se pone rojo.
+    """
+    from test_corte_altas_de_entidad import (
+        _altas_del_sobre, _aprobar as _aprobar_alta, _propuesta_que_menciona,
+    )
+
+    workspace = "ws-cofradia"
+    job_id = _ingerir(operador, cola, monkeypatch)
+    propuestas = _propuestas(almacenes["propuestas"])
+    entity_id, propuesta = None, None
+    for candidato in sorted(_altas_del_sobre(propuestas, job_id)):
+        elegida = _propuesta_que_menciona(propuestas, job_id, candidato)
+        if elegida is not None:
+            entity_id, propuesta = candidato, elegida
+            break
+    assert propuesta is not None, "el arnes no da un alta con propuesta: no se mide nada"
+    _decidir(propuesta, "APPROVE")
+    assert _aviso_de(_aprobar_alta(operador, job_id, entity_id)) == "ALTA_APPROVED"
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_esperado(
+        propuesta, job_id, [entity_id])
+    assert _aviso_de(_aplicar(operador, job_id)) == _aplicado_esperado(
+        propuesta, job_id, [entity_id])
+    fila = _fila_de_plan(almacenes["base"])
+    assert fila["state"] == "applied" and fila["apply_id"]
+
+    # OTRO apply, despues, cuelga una relacion de la entidad que este creo. Se
+    # escribe por Cypher y se dice: la prueba con DOS applies por el writer esta
+    # en `data-engine/app/tests/test_g1_deshacer_neo4j_real.py`; aqui se mide
+    # que EL PANEL pide la comprobacion y respeta su desenlace.
+    with grafo.session() as sesion:
+        creadas = sesion.run(
+            "MATCH (n {entity_id:$id, workspace:$ws}) "
+            "CREATE (n)-[:ALIADO_DE {workspace:$ws, "
+            "idempotency_key:'clave-de-otro-apply'}]->"
+            "(:V3Entity {entity_id:'entity:ajena-g1', workspace:$ws}) "
+            "RETURN count(n) AS c",
+            id=entity_id, ws=workspace).single()["c"]
+    assert creadas == 1, "no se encontro la entidad del apply en el grafo"
+    antes = _censo_del_grafo(grafo)
+
+    r = operador.post("/panel/operations/deshacer", data={
+        "apply": fila["apply_id"], "confirmo": "si", "csrf_token": _csrf(operador)})
+    assert _aviso_de(r) == "ROLLBACK_BLOCKED_DEPENDENTS", (
+        "G1-M14: el panel deshizo sin parar ante lo que otro apply colgo de su "
+        f"entidad: {r.headers.get('location')}")
+    assert _censo_del_grafo(grafo) == antes, (
+        "G1-M14: el deshacer bloqueado borro algo del grafo")
+    assert _fila_de_plan(almacenes["base"])["state"] == "applied"
+    pagina = operador.get(r.headers["location"]).text
+    assert "ALIADO_DE" in pagina, "la pantalla no dice que se apoya en lo que se quitaria"

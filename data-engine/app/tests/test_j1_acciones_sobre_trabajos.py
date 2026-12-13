@@ -38,6 +38,19 @@ def _estado(db: str, job_id: str) -> str:
     return job_store.get_job(job_id, db_path=db)["status"]
 
 
+def _rechazada(mensaje: str, accion: str, job_id: str, db: str, **kw):
+    """La accion TIENE que rechazarse. Si no, el rojo dice POR QUE (con `mensaje`).
+
+    `pytest.raises` solo dice «DID NOT RAISE», que es igual para cualquier
+    regla rota: el calibrador no podria distinguir que garantia cayo.
+    """
+    try:
+        acciones.ejecutar(accion, job_id, db_path=db, **kw)
+    except acciones.AccionRechazada as exc:
+        return exc
+    pytest.fail(mensaje)
+
+
 def _fallado(db: str, *, job_type: str = "echo", codigo: str | None = None) -> str:
     job_id = job_store.create_job("leyenda", job_type=job_type, db_path=db,
                                   max_attempts=1)
@@ -49,13 +62,29 @@ def _fallado(db: str, *, job_type: str = "echo", codigo: str | None = None) -> s
 
 
 def _pid_vivo(pid: int) -> bool:
+    """¿Sigue vivo? Un zombi (muerto, pendiente de que su padre lo recoja) NO."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:  # pragma: no cover - otro usuario con el mismo pid
         return True
-    return True
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii") as f:
+            estado = f.read().rsplit(")", 1)[1].split()[0]
+        return estado not in ("Z", "X")
+    except (OSError, IndexError):
+        return True
+
+
+def _muere_pronto(pid: int, segundos: float = 15.0) -> bool:
+    """El nieto huerfano lo recoge `init`: se le da un margen para que conste."""
+    limite = time.monotonic() + segundos
+    while time.monotonic() < limite:
+        if not _pid_vivo(pid):
+            return True
+        time.sleep(0.1)
+    return False
 
 
 # ===========================================================================
@@ -80,10 +109,10 @@ def test_reintentar_fuera_de_estado_se_rechaza_sin_escribir(db, estado):
     if estado == "complete":
         job_store.mark_complete(job_id, result={}, db_path=db)
     antes = job_store.get_job(job_id, db_path=db)
-    with pytest.raises(acciones.AccionRechazada) as exc:
-        acciones.ejecutar("reintentar", job_id, db_path=db)
-    assert exc.value.code == "JOB_RETRY_NOT_ALLOWED"
-    assert exc.value.estado == estado
+    exc = _rechazada(f"J1-M1: se admitio reintentar un trabajo en estado {estado}",
+                     "reintentar", job_id, db)
+    assert exc.code == "JOB_RETRY_NOT_ALLOWED"
+    assert exc.estado == estado
     assert job_store.get_job(job_id, db_path=db) == antes
 
 
@@ -160,7 +189,8 @@ def test_la_regla_se_aplica_al_estado_de_AHORA_no_al_leido(db):
     """Carrera: entre leer y escribir, el estado cambio. No se escribe."""
     job_id = job_store.create_job("leyenda", job_type="echo", db_path=db)
     hecho = job_store.transicion_manual(job_id, "ignorar", {"failed"}, db_path=db)
-    assert hecho == {"ok": False, "previo": "pending"}
+    assert hecho == {"ok": False, "previo": "pending"}, (
+        f"J1-M6: la transicion manual escribio sin mirar el estado de AHORA: {hecho}")
     assert _estado(db, job_id) == "pending"
 
 
@@ -172,9 +202,9 @@ def test_un_fallo_permanente_no_se_reintenta_sin_confirmacion(db):
     codigo = sorted(PERMANENTES)[0]
     job_id = _fallado(db, job_type="ingest_v3", codigo=codigo)
     assert acciones.disponibles(job_store.get_job(job_id, db_path=db))["permanente"]
-    with pytest.raises(acciones.AccionRechazada) as exc:
-        acciones.ejecutar("reintentar", job_id, db_path=db)
-    assert exc.value.code == "JOB_RETRY_PERMANENT"
+    exc = _rechazada("J1-M2: un fallo PERMANENTE se reintento sin confirmacion expresa",
+                     "reintentar", job_id, db)
+    assert exc.code == "JOB_RETRY_PERMANENT"
     assert _estado(db, job_id) == "failed"
     # Con la confirmacion expresa, si.
     assert acciones.ejecutar("reintentar", job_id, db_path=db, forzar=True)["code"] == "JOB_RETRIED"
@@ -192,9 +222,9 @@ def test_sin_declaracion_legible_se_trata_como_permanente(db, monkeypatch):
     """Falla CERRADO: si no se puede saber, se pide la confirmacion."""
     job_id = _fallado(db, job_type="ingest_v3", codigo="CUALQUIERA")
     monkeypatch.setattr(acciones, "codigos_permanentes", lambda _t: None)
-    with pytest.raises(acciones.AccionRechazada) as exc:
-        acciones.ejecutar("reintentar", job_id, db_path=db)
-    assert exc.value.code == "JOB_RETRY_PERMANENT"
+    exc = _rechazada("J1-M3: sin declaracion legible el fallo se trato como transitorio",
+                     "reintentar", job_id, db)
+    assert exc.code == "JOB_RETRY_PERMANENT"
 
 
 # ===========================================================================
@@ -257,15 +287,22 @@ def test_ejecutar_aislado_detiene_al_hijo_cuando_cancelan(tmp_path):
         hilo = threading.Thread(target=_cancelar_cuando_arranque, daemon=True)
         hilo.start()
         inicio = time.monotonic()
-        with pytest.raises(limites.TrabajoCancelado):
+        try:
             limites.ejecutar_aislado(_duerme_y_anota_pid(str(marca)),
                                      segundos=PLAZO, memoria_mb=256)
+        except limites.TrabajoCancelado:
+            pass
+        except limites.TiempoAgotado:
+            pytest.fail("J1-M4: la cancelacion no se vio hasta agotar el plazo")
+        else:
+            pytest.fail("J1-M4: el trabajo cancelado termino como si nada")
         tardo = time.monotonic() - inicio
     finally:
         limites.registrar_cancelacion(None)
     pid = int(marca.read_text(encoding="utf-8"))
     assert not _pid_vivo(pid), f"el proceso {pid} del trabajo SIGUE VIVO tras cancelar"
-    assert tardo < PLAZO / 2, f"la cancelacion tardo {tardo:.1f}s: no detuvo, espero al plazo"
+    assert tardo < PLAZO / 2, (
+        f"J1-M4: la cancelacion tardo {tardo:.1f}s: no detuvo, espero al plazo")
 
 
 def test_sin_cancelacion_el_plazo_sigue_mandando(tmp_path):
@@ -277,6 +314,235 @@ def test_sin_cancelacion_el_plazo_sigue_mandando(tmp_path):
                                      segundos=2, memoria_mb=256)
     finally:
         limites.registrar_cancelacion(None)
+
+
+def _cancelar_al_arrancar(marca: Path) -> threading.Event:
+    evento = threading.Event()
+
+    def _cancelar():
+        _espera_fichero(marca)
+        evento.set()
+
+    threading.Thread(target=_cancelar, daemon=True).start()
+    return evento
+
+
+def test_con_el_manejador_del_worker_el_hijo_muere_por_SIGTERM_sin_esperar_al_SIGKILL(
+    tmp_path, monkeypatch, caplog
+):
+    """Como en `worker.py --loop`: el padre tiene un manejador de SIGTERM que solo
+    pone una bandera. Heredado por el hijo, el SIGTERM de cancelar no le haria
+    nada y habria que esperar a la gracia entera hasta el SIGKILL."""
+    import logging
+    import signal
+
+    bandera = threading.Event()
+    anterior = signal.signal(signal.SIGTERM, lambda *_: bandera.set())
+    # Gracia ENORME: si el hijo no muere con el SIGTERM, la prueba lo nota.
+    monkeypatch.setattr(limites, "GRACIA_AL_DETENER", float(PLAZO))
+    marca = tmp_path / "pid"
+    limites.registrar_cancelacion(_cancelar_al_arrancar(marca))
+    try:
+        inicio = time.monotonic()
+        with caplog.at_level(logging.WARNING, logger="jobs.limites"):
+            with pytest.raises(limites.TrabajoCancelado):
+                limites.ejecutar_aislado(_duerme_y_anota_pid(str(marca)),
+                                         segundos=PLAZO * 2, memoria_mb=256)
+        tardo = time.monotonic() - inicio
+    finally:
+        limites.registrar_cancelacion(None)
+        signal.signal(signal.SIGTERM, anterior)
+    assert not bandera.is_set(), "el SIGTERM del hijo llego al proceso del worker"
+    assert not _pid_vivo(int(marca.read_text(encoding="utf-8")))
+    detenido = [r.getMessage() for r in caplog.records if "detenido con" in r.getMessage()]
+    assert detenido and "detenido con SIGTERM" in detenido[-1], (
+        f"J1-P4-sigterm: el hijo heredo el manejador del worker e ignoro el SIGTERM: "
+        f"{detenido}")
+    assert tardo < PLAZO / 2, (
+        f"J1-P4-sigterm: cancelar tardo {tardo:.1f}s: el hijo ignoro el SIGTERM y se "
+        "espero a la gracia")
+
+
+def _con_nieto(marca: Path, nieto: Path):
+    """Un trabajo que lanza un NIETO (como `tesseract` o `pdftoppm`) y espera."""
+    def _hijo():
+        import subprocess
+
+        proceso = subprocess.Popen(["sleep", str(PLAZO * 3)])
+        nieto.write_text(str(proceso.pid), encoding="utf-8")
+        marca.write_text(str(os.getpid()), encoding="utf-8")
+        time.sleep(PLAZO * 3)
+        return {"no": "deberia llegar"}
+    return _hijo
+
+
+def test_un_nieto_muere_al_cancelar(tmp_path):
+    marca, nieto = tmp_path / "pid", tmp_path / "nieto"
+    limites.registrar_cancelacion(_cancelar_al_arrancar(marca))
+    try:
+        with pytest.raises(limites.TrabajoCancelado):
+            limites.ejecutar_aislado(_con_nieto(marca, nieto), segundos=PLAZO,
+                                     memoria_mb=256)
+    finally:
+        limites.registrar_cancelacion(None)
+    pid_nieto = int(nieto.read_text(encoding="utf-8"))
+    assert _muere_pronto(pid_nieto), (
+        f"J1-P4-nieto: el nieto {pid_nieto} SIGUE VIVO tras cancelar: no se paro al grupo")
+
+
+def test_un_nieto_muere_al_vencer_el_plazo(tmp_path):
+    marca, nieto = tmp_path / "pid", tmp_path / "nieto"
+    limites.registrar_cancelacion(threading.Event())
+    try:
+        with pytest.raises(limites.TiempoAgotado):
+            limites.ejecutar_aislado(_con_nieto(marca, nieto), segundos=3,
+                                     memoria_mb=256)
+    finally:
+        limites.registrar_cancelacion(None)
+    pid_nieto = int(nieto.read_text(encoding="utf-8"))
+    assert _muere_pronto(pid_nieto), (
+        f"J1-P4-nieto: el nieto {pid_nieto} SIGUE VIVO tras vencer el plazo: no se paro "
+        "al grupo")
+
+
+def _con_nieto_terco(marca: Path, nieto: Path):
+    """Un nieto que IGNORA el SIGTERM: solo muere con el SIGKILL al grupo. El hijo
+    no avisa (marca) hasta que el nieto ha puesto su manejador."""
+    def _hijo():
+        import subprocess
+        import sys
+
+        listo = nieto.with_suffix(".listo")
+        proceso = subprocess.Popen([
+            sys.executable, "-c",
+            "import signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "open(sys.argv[1], 'w').write('1'); time.sleep(%d)" % (PLAZO * 3),
+            str(listo),
+        ])
+        nieto.write_text(str(proceso.pid), encoding="utf-8")
+        limite = time.monotonic() + PLAZO
+        while not listo.exists() and time.monotonic() < limite:
+            time.sleep(0.05)
+        marca.write_text(str(os.getpid()), encoding="utf-8")
+        time.sleep(PLAZO * 3)
+        return {"no": "deberia llegar"}
+    return _hijo
+
+
+def test_un_nieto_que_ignora_el_SIGTERM_muere_con_el_SIGKILL_al_grupo(tmp_path, monkeypatch):
+    """El hijo muere con el SIGTERM; el nieto no. El SIGKILL al GRUPO tiene que
+    llegar ANTES de recoger al hijo: recogido, el numero del grupo ya no es
+    seguro y la senal no se envia (revision de #309). Si se recoge primero, el
+    nieto sobrevive."""
+    monkeypatch.setattr(limites, "GRACIA_AL_DETENER", 2.0)
+    marca, nieto = tmp_path / "pid", tmp_path / "nieto"
+    limites.registrar_cancelacion(_cancelar_al_arrancar(marca))
+    try:
+        with pytest.raises(limites.TrabajoCancelado):
+            limites.ejecutar_aislado(_con_nieto_terco(marca, nieto), segundos=PLAZO,
+                                     memoria_mb=256)
+    finally:
+        limites.registrar_cancelacion(None)
+    pid_nieto = int(nieto.read_text(encoding="utf-8"))
+    assert _muere_pronto(pid_nieto), (
+        f"J1-P4-orden: el nieto {pid_nieto} que ignora SIGTERM SIGUE VIVO: el SIGKILL "
+        "al grupo no llego antes de recoger al hijo")
+
+
+def test_el_grupo_se_mata_antes_de_recoger_al_hijo(tmp_path, monkeypatch):
+    """Prueba de ORDEN, sobre las llamadas reales al sistema: ningun `killpg` al
+    numero del hijo despues del `waitpid` que lo recoge."""
+    eventos: list = []
+    killpg_real, waitpid_real = os.killpg, os.waitpid
+
+    def _killpg(pgid, senal):
+        eventos.append(("killpg", pgid))
+        return killpg_real(pgid, senal)
+
+    def _waitpid(pid, opciones):
+        resultado = waitpid_real(pid, opciones)
+        if resultado[0]:
+            eventos.append(("recogido", resultado[0]))
+        return resultado
+
+    monkeypatch.setattr(os, "killpg", _killpg)
+    monkeypatch.setattr(os, "waitpid", _waitpid)
+    marca, nieto = tmp_path / "pid", tmp_path / "nieto"
+    limites.registrar_cancelacion(_cancelar_al_arrancar(marca))
+    try:
+        with pytest.raises(limites.TrabajoCancelado):
+            limites.ejecutar_aislado(_con_nieto(marca, nieto), segundos=PLAZO,
+                                     memoria_mb=256)
+    finally:
+        limites.registrar_cancelacion(None)
+    hijo = int(marca.read_text(encoding="utf-8"))
+    senales = [i for i, (que, pid) in enumerate(eventos) if que == "killpg" and pid == hijo]
+    recogida = [i for i, (que, pid) in enumerate(eventos) if que == "recogido" and pid == hijo]
+    assert senales, f"J1-P4-orden: no se envio ninguna senal al grupo: {eventos}"
+    assert recogida, f"J1-P4-orden: el hijo no se recogio: {eventos}"
+    assert max(senales) < recogida[0], (
+        f"J1-P4-orden: killpg al grupo {hijo} DESPUES de recoger al hijo: {eventos}")
+
+
+def test_sobre_un_hijo_ya_recogido_no_se_envia_ninguna_senal(monkeypatch):
+    """Recogido el hijo, su numero puede ser ya de otro grupo: ni `killpg` ni
+    `kill`. Y `ProcessLookupError` es «ya no habia nadie», no un error."""
+    llamadas: list = []
+    monkeypatch.setattr(os, "killpg", lambda *a: llamadas.append(("killpg", a)))
+    monkeypatch.setattr(os, "kill", lambda *a: llamadas.append(("kill", a)))
+
+    class _Popen:
+        returncode = 0
+
+    class _Proceso:
+        pid = 4242
+        _popen = _Popen()
+
+    limites._senal_al_grupo(_Proceso(), 9)
+    assert llamadas == [], (
+        f"J1-P4-recogido: se senalo a un hijo YA recogido (grupo ajeno?): {llamadas}")
+
+    def _no_hay_nadie(*_a):
+        raise ProcessLookupError()
+
+    _Proceso._popen = type("_Vivo", (), {"returncode": None})()
+    monkeypatch.setattr(os, "killpg", _no_hay_nadie)
+    limites._senal_al_grupo(_Proceso(), 9)  # no levanta
+    assert llamadas == [], f"J1-P4-recogido: tras ProcessLookupError se probo otra cosa: {llamadas}"
+
+
+def test_no_queda_ningun_review_tmp_de_un_trabajo_detenido(tmp_path):
+    """`review_export` escribe en `.review-*.tmp` y lo renombra; un SIGTERM no
+    ejecuta su `finally`. Lo retira el padre; lo de OTRO proceso, no."""
+    import tempfile
+
+    propuestas = tmp_path / "propuestas"
+    propuestas.mkdir()
+    ajeno = propuestas / ".review-ajeno.tmp"
+    ajeno.write_text("de otro proceso", encoding="utf-8")
+    marca = tmp_path / "pid"
+
+    def _deja_un_temporal():
+        fd, _ruta = tempfile.mkstemp(prefix=".review-", suffix=".tmp", dir=propuestas)
+        os.write(fd, b"a medio escribir")
+        marca.write_text(str(os.getpid()), encoding="utf-8")
+        time.sleep(PLAZO * 3)
+
+    for detener in ("cancelar", "plazo"):
+        limites.registrar_cancelacion(
+            _cancelar_al_arrancar(marca) if detener == "cancelar" else threading.Event())
+        try:
+            with pytest.raises((limites.TrabajoCancelado, limites.TiempoAgotado)):
+                limites.ejecutar_aislado(
+                    _deja_un_temporal, segundos=PLAZO if detener == "cancelar" else 3,
+                    memoria_mb=256, temporales=[(propuestas, ".review-*.tmp")])
+        finally:
+            limites.registrar_cancelacion(None)
+            marca.unlink(missing_ok=True)
+        quedan = sorted(p.name for p in propuestas.glob(".review-*.tmp"))
+        assert quedan == [ajeno.name], (
+            f"J1-P4-temporales: {detener}: el trabajo detenido dejo temporales a medias: "
+            f"{quedan}")
 
 
 def test_el_worker_detiene_el_proceso_de_un_trabajo_cancelado(db, tmp_path, monkeypatch):
@@ -308,7 +574,8 @@ def test_el_worker_detiene_el_proceso_de_un_trabajo_cancelado(db, tmp_path, monk
     assert not hilo.is_alive(), "el worker NO volvio tras cancelar: el trabajo sigue corriendo"
     assert resultado["procesado"] is True
     assert resultado["tardo"] < PLAZO / 2, (
-        f"el worker tardo {resultado['tardo']:.1f}s: la cancelacion NO detuvo el proceso, espero al plazo")
+        f"J1-M5: el worker tardo {resultado['tardo']:.1f}s: la cancelacion NO detuvo "
+        "el proceso, espero al plazo")
     assert not _pid_vivo(pid), f"el proceso {pid} del trabajo SIGUE VIVO tras cancelar"
     job = job_store.get_job(job_id, db_path=db)
     assert job["status"] == "cancelled", "el worker escribio un desenlace encima de la cancelacion"

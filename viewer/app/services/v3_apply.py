@@ -1038,6 +1038,16 @@ CODIGO_POR_DESENLACE = {
 }
 
 
+def codigo_de_desenlace(acta: dict) -> str:
+    """El codigo para la pantalla. Un fallo en el que NO se sabe cuanto se borro
+    (`borrado_incierto`) no se puede llamar «no se pudo deshacer»: tiene el suyo."""
+    if acta.get("ok"):
+        return "PLAN_ROLLED_BACK"
+    if acta.get("borrado_incierto"):
+        return "ROLLBACK_UNCERTAIN"
+    return CODIGO_POR_DESENLACE.get(str(acta.get("outcome") or ""), "ROLLBACK_FAILED")
+
+
 def _modulo_de_reversion():
     """`knowledge_v3.writer.cli_rollback`, por el mismo puente que `_motor`."""
     with _PUENTE:
@@ -1203,11 +1213,13 @@ def resumen_de_reversion(fila) -> Optional[dict]:
         return None
     hechos = acta.get("hechos") or {}
     ok = bool(acta.get("ok"))
-    desenlace = str(acta.get("outcome") or "")
     _, nombres = _nombres_del_plan(fila.get("plan_json") or "") if hasattr(fila, "get") else ({}, {})
+    incierto = bool(acta.get("borrado_incierto"))
     return {
         "ok": ok,
-        "code": "PLAN_ROLLED_BACK" if ok else CODIGO_POR_DESENLACE.get(desenlace, "ROLLBACK_FAILED"),
+        "code": codigo_de_desenlace(acta),
+        # No se sabe cuanto se borro: la pantalla no puede decir «nada».
+        "incierto": incierto,
         "borrados_nodos": int(hechos.get("deleted_nodes") or 0),
         "borradas_relaciones": int(hechos.get("deleted_relationships") or 0),
         "borradas_marcas": int(hechos.get("deleted_marks") or 0),
@@ -1870,6 +1882,9 @@ class ReviewApplyService:
         if not tomado["claimed"]:
             # Otro clic llegó primero y el plan ya está tomado. Desenlace
             # EXPLÍCITO: cero duplicación semántica, y se dice.
+            if tomado.get("reversion_en_curso"):
+                # G-1: en este juego se está deshaciendo otra cosa ahora mismo.
+                raise ApplyError("PLAN_APPLY_WAITS_ROLLBACK")
             raise ApplyError("PLAN_ALREADY_APPLIED")
 
         # EL SNAPSHOT, TAL CUAL SE SELLÓ. Aquí es donde un recálculo del plan
@@ -2038,7 +2053,15 @@ class ReviewApplyService:
         almacen = self.store
         if not es_apply_id(apply_id):
             return None
-        return almacen.plan_por_apply_id(apply_id)
+        fila = almacen.plan_por_apply_id(apply_id)
+        if fila is not None and fila.get("state") == almacen.ESTADO_REVIRTIENDO:
+            # Una reversion cuyo proceso murio no puede bloquear para siempre:
+            # pasado el plazo se da por interrumpida (`rollback_incomplete`,
+            # borrado incierto) y se puede reintentar.
+            if almacen.liberar_reversiones_huerfanas(
+                    now=_ahora(), workspace=str(fila.get("workspace") or "")):
+                fila = almacen.plan_por_apply_id(apply_id)
+        return fila
 
     def _motivo_para_no_deshacer(self, fila: dict) -> Optional[str]:
         """El codigo por el que esta fila NO se puede deshacer, o `None`."""
@@ -2093,9 +2116,12 @@ class ReviewApplyService:
             cli_rollback, self.store.documentos_de_reversion(fila))
         tomado = self.store.claim_for_rollback(plan_id=fila["plan_id"], now=_ahora())
         if not tomado["claimed"]:
-            # Otro clic llego primero, o el estado cambio entre leer y tomar.
+            # Otro clic llego primero, o el estado cambio entre leer y tomar,
+            # o hay un apply en vuelo en este juego (G-1, docs/v3/58 §4).
             raise ApplyError(
-                self._motivo_para_no_deshacer(tomado["plan"]) or "ROLLBACK_IN_FLIGHT")
+                self._motivo_para_no_deshacer(tomado["plan"])
+                or ("ROLLBACK_WAITS_APPLY" if tomado.get("apply_en_curso")
+                    else "ROLLBACK_IN_FLIGHT"))
         try:
             acta = cli_rollback.ejecutar_reversion(
                 documento,
@@ -2108,7 +2134,9 @@ class ReviewApplyService:
             )
         except Exception as exc:  # noqa: BLE001 - se traduce, no se propaga
             log.exception("reversion fallida para %s", fila.get("job_id"))
-            acta = {"ok": False, "outcome": "ERROR", "error": type(exc).__name__}
+            # No se sabe en que punto fallo: no se puede afirmar que no se borro.
+            acta = {"ok": False, "outcome": "ERROR", "error": type(exc).__name__,
+                    "borrado_incierto": True}
         acta.pop("_rc", None)
         # El texto libre del error (puede llevar rutas o el motivo del driver)
         # va al LOG, no al almacen ni a la pantalla.
@@ -2122,10 +2150,7 @@ class ReviewApplyService:
             operator=operator_id, acta=acta,
         )
         if not ok:
-            raise ApplyError(
-                CODIGO_POR_DESENLACE.get(str(acta.get("outcome")), "ROLLBACK_FAILED"),
-                str(acta.get("outcome")),
-            )
+            raise ApplyError(codigo_de_desenlace(acta), str(acta.get("outcome")))
         return {"aviso": "PLAN_ROLLED_BACK", "hechos": acta.get("hechos") or {}}
 
     def _driver_factory(self):

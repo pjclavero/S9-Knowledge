@@ -929,7 +929,7 @@ def job_detail_view(request: Request, job_id: str, aviso: str | None = None):
         {
             "job": job,
             "error": error,
-            "aviso": jobs_acciones.acuse(aviso),
+            "aviso": jobs_acciones.acuse(aviso, job_id=job_id if job is not None else None),
             "acciones": acciones,
             "csrf_token": csrf_tok,
             "aviso_propuestas": jobs_acciones.AVISO_PROPUESTAS,

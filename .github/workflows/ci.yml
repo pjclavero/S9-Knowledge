@@ -1661,13 +1661,21 @@ jobs:
       # que calla que cancelar no retira propuestas (F4), deshacer sin
       # confirmar, sin comprobar dependientes o ejecutando con ellos, la
       # busqueda de dependientes sin excluir lo propio y un deshacer que no
-      # borro nada marcado como deshecho. Cada rojo con su CAUSA; restauracion
+      # borro nada marcado como deshecho. Y lo de la revision del PR #310: la
+      # arista ajena entre dos entidades propias oculta, comprobar y borrar
+      # fuera de una transaccion o sin cerrojo, deshacer y aplicar a la vez en
+      # un juego, el borrado incierto contado como «nada», la auditoria del
+      # writer sin desenlace, la reversion huerfana eterna, el hijo que hereda
+      # el SIGTERM del worker, los nietos que sobreviven, los `.review-*.tmp`
+      # que quedan, la API que ignora el interruptor, los rechazos sin
+      # auditar y el acuse de cancelar que no mira si ya se publico. Cada rojo
+      # con SU causa, buscada en las lineas del fallo; restauracion
       # verificada. EN SERIE.
       #
-      # TECHO: sin Neo4j. Que el grafo vuelva a S0 y que un dependiente REAL
-      # bloquee lo miden `test_g1_deshacer_neo4j_real.py` (Cobertura Neo4j
-      # REAL, test-data-engine) y `test_panel_apply_desde_la_ui.py` (Cobertura
-      # Neo4j REAL del recorrido del visor).
+      # M14, M16 y M18 son SEMANTICOS: sus testigos corren contra un Neo4j
+      # efimero (Docker) con `S9K_WRITER_NEO4J_REAL=1`, que el propio
+      # calibrador pone solo para ellos; un testigo real omitido es DETECTOR
+      # ROTO, no verde.
       - name: "Reintentar, cancelar e ignorar un trabajo y deshacer un apply desde la web: se pone ROJO ante cada defecto (J-1/G-1)"
         env:
           PYTHONDONTWRITEBYTECODE: '1'

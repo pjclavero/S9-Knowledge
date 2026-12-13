@@ -162,6 +162,15 @@ CATALOGO: dict[str, str] = {
         "Se empezo a anadir lo aprobado y no consta como termino, asi que no se "
         "reintenta solo: hacerlo podria duplicar conocimiento. Avisa a quien "
         "administra el servicio para que compruebe que quedo escrito.",
+    "PLAN_APPLY_WAITS_ROLLBACK":
+        "Ahora mismo se esta deshaciendo otra ingesta de este juego, y mientras "
+        "tanto no se anade nada (lo nuevo podria apoyarse en lo que se esta "
+        "quitando). No se ha anadido nada: vuelve a intentarlo en un momento.",
+    "ROLLBACK_WAITS_APPLY":
+        "Ahora mismo se esta anadiendo al conocimiento otra ingesta de este "
+        "juego, y mientras tanto no se deshace nada (podria apoyarse en lo que "
+        "quieres quitar). No se ha borrado nada: vuelve a intentarlo en un "
+        "momento.",
     # --- altas de entidad (Corte de altas) ---
     "ALTA_NO_SELECCIONADA":
         "No has indicado a que entidad das el visto bueno. Elige una de la "
@@ -458,9 +467,65 @@ CATALOGO: dict[str, str] = {
         "administra el servicio.",
     "ROLLBACK_FAILED":
         "No se ha podido deshacer: la operacion no ha terminado (por ejemplo, "
-        "el conocimiento no respondia). Puedes volver a intentarlo: repetirlo "
-        "no borra de mas. El detalle queda registrado en el servidor.",
+        "el conocimiento no respondia) y no se ha borrado nada, porque el "
+        "borrado se confirma de una vez al final. Puedes volver a intentarlo. "
+        "El detalle queda registrado en el servidor.",
+    "ROLLBACK_UNCERTAIN":
+        "No se sabe cuanto se ha borrado: el intento se corto en un punto en el "
+        "que no consta si el borrado llego a confirmarse. Puede que se quitara "
+        "todo o nada. No lo des por deshecho ni por intacto: vuelve a "
+        "intentarlo para que quede claro (lo que ya no este no se borra dos "
+        "veces). El detalle queda registrado en el servidor.",
 }
+
+
+#: J-1 · ACUSES DE EXITO de las acciones sobre un trabajo. Viven en ESTE
+#: catalogo, junto a sus rechazos (`CATALOGO`), para que las frases de la web
+#: esten en un solo sitio; `app.jobs_acciones` las usa por referencia. Las de la
+#: consola son `jobs.acciones.FRASES_CONSOLA`, con los mismos codigos.
+#:
+#: F4, DICHO EN LA PANTALLA: cancelar NO retira las propuestas que el trabajo ya
+#: hubiera publicado. Retirarlas es otro paquete (J-2) y no esta hecho.
+AVISO_PROPUESTAS_DE_TRABAJO = (
+    "Cancelar no retira propuestas que el trabajo ya hubiera dejado para "
+    "revisar. Una ingesta las deja todas de una vez al terminar: si la "
+    "cancelas antes, no deja ninguna; si ya las habia dejado, siguen en la "
+    "revision y se deciden alli."
+)
+
+ACUSES_DE_TRABAJO = {
+    "JOB_RETRIED": (
+        "El trabajo vuelve a la cola desde cero: se procesara de nuevo cuando "
+        "le toque."
+    ),
+    # Solo se pinta tal cual cuando CONSTA que ninguna corrida del trabajo dejo
+    # propuestas (`jobs_acciones.acuse` lo comprueba); si no, una de las dos
+    # variantes de abajo.
+    "JOB_CANCELLED_BY_OPERATOR": (
+        "Has cancelado el trabajo antes de que empezara. Ninguna corrida suya "
+        "ha dejado propuestas para revisar."
+    ),
+    "JOB_CANCEL_STOPPING": (
+        "Has cancelado el trabajo. Estaba en marcha: se detiene en unos "
+        "segundos y no se guardara su resultado. " + AVISO_PROPUESTAS_DE_TRABAJO
+    ),
+    "JOB_IGNORED": (
+        "Has marcado el trabajo como revisado: no se volvera a intentar. Si "
+        "cambias de idea, puedes reintentarlo."
+    ),
+}
+
+ACUSE_CANCELADO_CON_PROPUESTAS_PREVIAS = (
+    "Has cancelado el trabajo antes de que volviera a empezar. Una corrida "
+    "anterior suya YA habia dejado propuestas para revisar: cancelar no las "
+    "retira, siguen en la revision y se deciden alli."
+)
+
+ACUSE_CANCELADO_SIN_SABER_SI_PUBLICO = (
+    "Has cancelado el trabajo antes de que empezara. No se ha podido comprobar "
+    "si una corrida anterior suya dejo propuestas para revisar; si las dejo, "
+    "siguen en la revision (cancelar no las retira)."
+)
 
 
 #: LO QUE LA CORRIDA NO PUDO HACER, DICHO PARA UNA PERSONA.

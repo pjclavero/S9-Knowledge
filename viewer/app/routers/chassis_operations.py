@@ -124,7 +124,7 @@ from fastapi.templating import Jinja2Templates
 
 from pathlib import Path
 
-from app import jobs_client, panel_errors, sources_catalog
+from app import auditoria_operaciones, jobs_client, panel_errors, sources_catalog
 from app.auth.config import get_auth_settings
 from app.auth.csrf import get_csrf_token_for_session, validate_csrf
 from app.auth.models import User
@@ -1715,6 +1715,43 @@ def _vuelta_al_trabajo(request: Request, job_id: str, codigo: str) -> str:
     return f"{base}?aviso={codigo}"
 
 
+def _guarda_auditada(capacidad):
+    """La guarda del hueco (`slot_guard(SLOT)`), con su rechazo AUDITADO.
+
+    `require_admin` levanta 403 dentro de la dependencia, antes de que el
+    manejador exista: el rechazo por rol no se podia registrar desde el
+    manejador. Esta envoltura llama a la MISMA guarda y, si rechaza, lo deja en
+    la auditoria persistente (`app.auditoria_operaciones`) antes de propagarlo.
+    """
+    from app.auth.dependencies import require_authenticated_user  # noqa: PLC0415
+
+    guarda = slot_guard(SLOT)
+
+    async def _comprobar(request: Request,
+                         user=Depends(require_authenticated_user)):
+        try:
+            return await guarda(request, user)
+        except HTTPException as exc:
+            if exc.status_code == 403:
+                auditoria_operaciones.denegado(
+                    auditoria_operaciones.MOTIVO_ROL, capacidad=capacidad.name,
+                    user=user, route=capacidad.path)
+            raise
+
+    return _comprobar
+
+
+def _csrf_auditado(request: Request, token: str, capacidad, user) -> None:
+    """`_check_csrf`, con el rechazo en la auditoria persistente."""
+    try:
+        _check_csrf(request, token)
+    except HTTPException:
+        auditoria_operaciones.denegado(
+            auditoria_operaciones.MOTIVO_CSRF, capacidad=capacidad.name,
+            user=user, route=capacidad.path)
+        raise
+
+
 def _accion_sobre_trabajo(
     request: Request,
     user,
@@ -1729,8 +1766,9 @@ def _accion_sobre_trabajo(
     denegado = _authorize(request, user)
     if denegado is not None:
         return denegado
-    _check_csrf(request, csrf_token)
+    _csrf_auditado(request, csrf_token, capacidad, user)
     from app import jobs_acciones  # noqa: PLC0415
+    from app.auth import audit as auth_audit  # noqa: PLC0415
 
     quien = getattr(user, "username", None) if isinstance(user, User) else None
     job_id = (trabajo or "").strip()
@@ -1748,6 +1786,15 @@ def _accion_sobre_trabajo(
             "estado=%s",
             capacidad.name, quien, job_id, hecho["code"], hecho.get("estado"),
         )
+    auditoria_operaciones.registrar(
+        auth_audit.JOB_ACTION,
+        auditoria_operaciones.RESULTADO_OK if hecho["ok"]
+        else auditoria_operaciones.RESULTADO_RECHAZADO,
+        capacidad=capacidad.name, user=user, route=capacidad.path,
+        metadata={"accion": accion, "trabajo": job_id, "codigo": hecho["code"],
+                  "estado": hecho.get("estado"), "forzado": bool(forzar),
+                  "via": "panel"},
+    )
     return RedirectResponse(
         url=_vuelta_al_trabajo(request, job_id, hecho["code"]), status_code=303,
     )
@@ -1759,7 +1806,7 @@ def reintentar_trabajo(
     trabajo: str = Form(default=""),
     forzar: str = Form(default=""),
     csrf_token: str = Form(default=""),
-    user=Depends(slot_guard(SLOT)),
+    user=Depends(_guarda_auditada(CAPACIDAD_REINTENTO)),
     scope: VisibilityScope = Depends(get_visibility_scope),
 ):
     # `forzar` es la confirmacion EXPRESA para un fallo permanente: una casilla
@@ -1773,7 +1820,7 @@ def cancelar_trabajo(
     request: Request,
     trabajo: str = Form(default=""),
     csrf_token: str = Form(default=""),
-    user=Depends(slot_guard(SLOT)),
+    user=Depends(_guarda_auditada(CAPACIDAD_CANCELACION)),
     scope: VisibilityScope = Depends(get_visibility_scope),
 ):
     return _accion_sobre_trabajo(request, user, CAPACIDAD_CANCELACION, "cancelar",
@@ -1785,7 +1832,7 @@ def ignorar_trabajo(
     request: Request,
     trabajo: str = Form(default=""),
     csrf_token: str = Form(default=""),
-    user=Depends(slot_guard(SLOT)),
+    user=Depends(_guarda_auditada(CAPACIDAD_IGNORADO)),
     scope: VisibilityScope = Depends(get_visibility_scope),
 ):
     return _accion_sobre_trabajo(request, user, CAPACIDAD_IGNORADO, "ignorar",
@@ -1910,14 +1957,14 @@ def deshacer(
     apply: str = Form(default=""),
     confirmo: str = Form(default=""),
     csrf_token: str = Form(default=""),
-    user=Depends(slot_guard(SLOT)),
+    user=Depends(_guarda_auditada(CAPACIDAD_REVERSION)),
     scope: VisibilityScope = Depends(get_visibility_scope),
 ):
     """Deshace un apply. Mismo orden que las demas: rol, CSRF, ambito, accion."""
     denegado = _authorize(request, user)
     if denegado is not None:
         return denegado
-    _check_csrf(request, csrf_token)
+    _csrf_auditado(request, csrf_token, CAPACIDAD_REVERSION, user)
     from urllib.parse import quote  # noqa: PLC0415
 
     from app.services.v3_apply import ApplyError  # noqa: PLC0415
@@ -1933,12 +1980,22 @@ def deshacer(
             status_code=303,
         )
 
+    from app.auth import audit as auth_audit  # noqa: PLC0415
+
+    def _auditar(resultado: str, codigo: str, **extra) -> None:
+        auditoria_operaciones.registrar(
+            auth_audit.APPLY_ROLLBACK, resultado, capacidad=CAPACIDAD_REVERSION.name,
+            user=user, route=CAPACIDAD_REVERSION.path,
+            metadata={"apply": apply_id, "codigo": codigo, **extra},
+        )
+
     def _fallo(codigo: str, exc: Optional[BaseException] = None) -> RedirectResponse:
         panel_errors.registrar(codigo, exc, apply=apply_id, operador=quien)
         audit.warning(
             "capacidad=%s operador=%s apply=%s resultado=RECHAZADO codigo=%s",
             CAPACIDAD_REVERSION.name, quien, apply_id, codigo,
         )
+        _auditar(auditoria_operaciones.RESULTADO_RECHAZADO, codigo)
         return _vuelta_a_confirmar(codigo)
 
     try:
@@ -1970,4 +2027,6 @@ def deshacer(
         CAPACIDAD_REVERSION.name, quien, apply_id, fila.get("job_id"),
         hecho.get("hechos"),
     )
+    _auditar(auditoria_operaciones.RESULTADO_OK, hecho["aviso"],
+             trabajo=fila.get("job_id"), hechos=hecho.get("hechos") or {})
     return _vuelta_a_confirmar(hecho["aviso"])
