@@ -59,6 +59,10 @@ SEMILLA = [
     ("r2n_lore_jugador", WS, "juego", None, "player", None),
     ("r2n_lore_narrador", WS, "juego", None, "narrator", None),
     ("r2n_lore_secreto", WS, "juego", None, "secret", None),
+    # cuarentena: `entrada/` sin clasificar, capa de juego, `secret`
+    ("r2n_entrada", WS, "juego", None, "secret", None),
+    # aportacion de un jugador de A: `secret` hasta revision, material de A
+    ("r2n_a_aportacion", WS, "partida", P_A, "secret", 1),
     ("r2n_ajeno_jugador", OTRO_WS, "juego", None, "player", None),
     ("r2n_ajeno_narrador", OTRO_WS, "juego", None, "narrator", None),
     ("r2n_ajeno_secreto", OTRO_WS, "juego", None, "secret", None),
@@ -200,16 +204,18 @@ def _ficha(cliente, nid):
 
 def test_el_narrador_de_A_ve_player_narrator_y_secret_de_A_y_nada_mas_sobre_neo4j_real(entorno):
     """ESP R-2: el narrador ve `player`, `narrator` y `secret` de SU partida
-    (tambien lo no revelado) y la capa de SU juego; nada de B ni de otro juego."""
+    (tambien lo no revelado y las aportaciones) y de la capa de juego solo
+    `player`: ni `narrator` ni `secret` de juego, donde cae lo pendiente de
+    clasificar. Nada de B ni de otro juego."""
     db_path, auth_db, app = entorno
     nora = _usuario(auth_db, db_path, "nora")
     _conceder(auth_db, db_path, nora, P_A, "narrador")
     vis = _visibles(_cliente(auth_db, db_path, app, nora, P_A))
     assert vis == {"r2n_a_jugador", "r2n_a_narrador", "r2n_a_secreto", "r2n_a_futuro",
-                   "r2n_lore_jugador", "r2n_lore_narrador", "r2n_lore_secreto"}, sorted(vis)
+                   "r2n_a_aportacion", "r2n_lore_jugador"}, sorted(vis)
 
 
-def test_el_narrador_de_A_no_abre_por_ID_nada_de_B_ni_de_otro_juego(entorno):
+def test_el_narrador_de_A_no_abre_por_ID_ni_la_capa_de_juego_ni_B_ni_otro_juego(entorno):
     db_path, auth_db, app = entorno
     nora = _usuario(auth_db, db_path, "nora")
     _conceder(auth_db, db_path, nora, P_A, "narrador")
@@ -217,6 +223,7 @@ def test_el_narrador_de_A_no_abre_por_ID_nada_de_B_ni_de_otro_juego(entorno):
     for nid in ("r2n_a_narrador", "r2n_a_secreto"):
         assert _ficha(c, nid) == 200, f"control positivo: {nid} de su partida SI se abre"
     for nid in ("r2n_b_jugador", "r2n_b_narrador", "r2n_b_secreto",
+                "r2n_lore_narrador", "r2n_lore_secreto", "r2n_entrada",
                 "r2n_ajeno_narrador", "r2n_ajeno_jugador", "r2n_ajeno_secreto",
                 "r2n_ajeno_a_secreto"):
         assert _ficha(c, nid) == 404, f"el narrador de A abre {nid} por ID"

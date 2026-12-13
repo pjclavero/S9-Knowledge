@@ -19,10 +19,14 @@ LOS LECTORES SON LOS DEL PRODUCTO
 ---------------------------------
 `build_viewer_context` es el productor real de contextos: `viewer` (jugador),
 `reviewer` y `admin`. Desde R-1/R-2 la capa del narrador tiene llave propia,
-`can_view_narrator`, independiente de `can_view_secret`; la recibe el admin y
-quien narra la partida activa (rol de la concesion). El «lector narrador» de
-este fichero es un `ViewerContext` con esa llave y sin bypass de
-administrador, y se dice como tal. El recorrido del rol por la concesion y por
+`can_view_narrator`, independiente de `can_view_secret`. Esas dos llaves valen
+en todo el workspace, incluida la capa de juego, y hoy solo las tiene la
+administracion. El «lector con la llave global del narrador» de este fichero
+es un `ViewerContext` con esa llave y sin bypass de administrador, y se dice
+como tal. Quien narra una partida (rol de la concesion) es otro lector, del
+productor real: abre `narrator` y `secret` SOLO en material de su partida
+(`can_view_in_partida`), nunca en la capa de juego, donde `secret` es la
+cuarentena de lo no clasificado. El recorrido del rol por la concesion y por
 HTTP vive en `test_r2_narrador_neo4j_real.py`.
 
 Cada workspace es PROPIO (`ws-p4-*`) y sus identificadores de entidad llevan
@@ -198,12 +202,25 @@ def _admin(ws):
                                 default_workspace=ws, allowed_workspaces=[ws])
 
 
-def _narrador(ws):
-    """La llave de la capa del narrador (`can_view_narrator`, R-1), SIN bypass."""
+def _llave_global_del_narrador(ws):
+    """La llave GLOBAL de la capa del narrador (`can_view_narrator`, R-1), SIN
+    bypass. Hoy solo la tiene la administracion; no es el rol de narrador de
+    una partida (ver `_narrador_de_partida`)."""
     from app.policies.models import ViewerContext
     return ViewerContext(
         role="viewer", allowed_workspaces=frozenset({ws}), can_view_narrator=True,
         can_view_reference=True, can_view_lore=True, session_public=True,
+    )
+
+
+def _narrador_de_partida(ws, partida):
+    """Quien narra `partida`, por el productor real (R-2): rol de la concesion
+    de la partida activa, atado a su juego."""
+    from app.authz.context import build_viewer_context
+    return build_viewer_context(
+        role="viewer", auth_enabled=True, default_workspace=ws,
+        allowed_workspaces=[ws], active_partida=partida, max_visible_session=0,
+        rol_en_partida="narrador", workspace_del_rol=ws,
     )
 
 
@@ -269,7 +286,8 @@ def test_lo_de_compartido_lo_ve_el_jugador_del_juego(driver, proveedor, tmp_path
     assert _nada(_ve(proveedor, ws, _anonimo(ws)))
 
 
-def test_lo_de_reservado_lo_ve_el_narrador_y_no_el_jugador(driver, proveedor, tmp_path):
+def test_lo_de_reservado_del_juego_lo_ve_la_llave_global_y_no_el_jugador_ni_el_narrador_de_una_partida(
+        driver, proveedor, tmp_path):
     ws = PREFIJO + "reservado"
     _por_la_cli(driver, tmp_path, ws, visibility="narrator")
     assert all(f["visibility"] == "narrator" for f in _censo(driver, ws))
@@ -283,8 +301,14 @@ def test_lo_de_reservado_lo_ve_el_narrador_y_no_el_jugador(driver, proveedor, tm
     assert _nada(_ve(proveedor, ws, _revisor(ws))), (
         "P4 REAL RESERVADO: el revisor ve material del narrador"
     )
-    assert _ve(proveedor, ws, _narrador(ws)) == todo, (
-        "P4 REAL RESERVADO: quien tiene la llave del narrador no lo ve"
+    assert _ve(proveedor, ws, _llave_global_del_narrador(ws)) == todo, (
+        "P4 REAL RESERVADO: quien tiene la llave global del narrador no lo ve"
+    )
+    # R-2: el `reservado/` del JUEGO es capa de juego. El rol de narrador de una
+    # partida no la abre (depende de una concesion de juego, pendiente).
+    assert _nada(_ve(proveedor, ws, _narrador_de_partida(ws, PARTIDA))), (
+        "P4 REAL RESERVADO: el narrador de una partida ve el material del "
+        "narrador de la capa de juego"
     )
 
 
@@ -306,18 +330,33 @@ def test_lo_de_referencia_lo_ve_quien_tiene_la_llave_de_referencia(
     )
 
 
-def test_lo_de_secretos_no_lo_ve_ningun_lector_salvo_administracion(
+def test_lo_de_secretos_de_una_partida_solo_lo_ven_su_narrador_y_la_administracion(
         driver, proveedor, tmp_path):
     ws = PREFIJO + "secretos"
     _por_la_cli(driver, tmp_path, ws, visibility="secret", partida=PARTIDA, sesion=0)
     censo = _censo(driver, ws)
     assert censo and all(f["visibility"] == "secret" and f["fuente"] == "explicit"
                          for f in censo), censo
-    _todo(proveedor, ws)
+    todo = _todo(proveedor, ws)
     for nombre, ctx in (("jugador de la partida", _jugador(ws, PARTIDA, 99)),
-                        ("revisor", _revisor(ws)), ("anonimo", _anonimo(ws))):
+                        ("revisor", _revisor(ws)), ("anonimo", _anonimo(ws)),
+                        ("narrador de otra partida",
+                         _narrador_de_partida(ws, "partida:otra-p4"))):
         assert _nada(_ve(proveedor, ws, ctx)), (
             f"P4 REAL SECRETOS: el {nombre} ve lo de `secretos/`"
+        )
+    # R-2 (ESP R-2): los secretos de SU partida si los ve su narrador. Si todo
+    # lo escrito es de la partida, lo ve entero; si el writer dejo algo en la
+    # capa de juego, eso no (es cuarentena), pero lo de la partida si.
+    visto = _ve(proveedor, ws, _narrador_de_partida(ws, PARTIDA))
+    if all(f["scope"] == "partida" for f in censo):
+        assert visto == todo, (
+            "P4 REAL SECRETOS: el narrador de la partida no ve los secretos de su "
+            f"partida ({visto} frente a {todo})"
+        )
+    else:
+        assert visto["entidades"] + visto["hechos"] > 0, (
+            "P4 REAL SECRETOS: el narrador de la partida no ve nada de su partida"
         )
 
 
@@ -332,6 +371,11 @@ def test_sin_visibilidad_declarada_se_escribe_secret_y_no_lo_ve_el_jugador(
     )
     _todo(proveedor, ws)
     assert _nada(_ve(proveedor, ws, _jugador(ws)))
+    # Lo no clasificado de la capa de juego es la CUARENTENA: ni el narrador de
+    # una partida la ve (podria ser material de otra partida).
+    assert _nada(_ve(proveedor, ws, _narrador_de_partida(ws, PARTIDA))), (
+        "P4 REAL DEFECTO: el narrador de una partida ve lo pendiente de clasificar"
+    )
 
 
 # ===========================================================================

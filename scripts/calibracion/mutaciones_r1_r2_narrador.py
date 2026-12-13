@@ -6,16 +6,22 @@ Reintroduce, uno a uno, los defectos que R-1/R-2 dicen impedir, corre la prueba
 que debe verlos y exige que se ponga roja POR SU CAUSA (se comprueba el texto
 del fallo, no el color):
 
+  - H1: el narrador abre la capa de juego (`narrator`/`secret` de juego, donde
+    cae lo pendiente de clasificar), por el constructor o por el motor, o una
+    llave de partida malformada abre el nivel;
   - el narrador ve el `secret` de OTRA partida u otro juego, el rol de otro
     juego vale aqui (misma partida, otro juego), o el narrador recibe
-    `admin_full` (ESP R-2: el narrador SI ve `secret` de su partida, asi que
-    eso ya no es un defecto: lo es perderlo);
-  - el narrador ve otra partida, la capa del director de otra partida, u otro
-    juego;
+    `admin_full` (por la rama viewer y por la rama reviewer). Ver el `secret`
+    de SU partida no es un defecto (ESP R-2): lo es perderlo;
+  - el narrador ve otra partida u otro juego, el rol viaja de partida, con
+    varios juegos sigue concediendo, concede sin partida activa o en «ver como
+    personaje»;
   - R-1 revertido: una de las dos llaves abre el nivel de la otra;
   - el jugador ve `narrator` (por el motor y por el constructor);
-  - el rol queda inerte, no se puede bajar desde la web, no se audita, se
-    concede por omision o la migracion lo regala.
+  - el rol queda inerte; /rol no baja a jugador, no se audita, acepta un CSRF
+    falso o lo usa un gestor que no es administrador; conceder no se audita,
+    se concede narrador por omision, volver a conceder baja al narrador, o la
+    migracion lo regala.
 
 USO
 ---
@@ -61,13 +67,44 @@ class Mutacion:
 
 
 MUTACIONES = [
-    # --- el narrador ve el `secret` de OTRA partida u otro juego -------------
+    # --- H1: el narrador abre la capa de juego (y su cuarentena) ---------------
+    Mutacion(
+        nombre="el narrador recibe las llaves globales y abre la capa de juego (constructor)",
+        fichero=CONTEXT,
+        viejo=("            can_view_narrator=False,\n"
+               "            can_view_secret=False,\n"
+               "            can_view_in_partida=_NIVELES_DEL_NARRADOR if narrador else frozenset(),\n"
+               "            can_view_future=narrador,\n"),
+        nuevo=("            can_view_narrator=narrador,\n"
+               "            can_view_secret=narrador,\n"
+               "            can_view_in_partida=_NIVELES_DEL_NARRADOR if narrador else frozenset(),\n"
+               "            can_view_future=narrador,\n"),
+        pruebas=[HTTP + "test_el_narrador_de_A_no_ve_la_capa_de_juego_ni_lo_pendiente_de_clasificar"],
+        esperado="R2-NARRADOR-ABRE-CAPA-JUEGO",
+    ),
+    Mutacion(
+        nombre="la llave de partida abre tambien la capa de juego (motor)",
+        fichero=ENGINE,
+        viejo="            if scope != SCOPE_PARTIDA or not isinstance(en_partida, frozenset):\n",
+        nuevo="            if not isinstance(en_partida, frozenset):\n",
+        pruebas=[UNIT + "test_la_llave_de_partida_NO_abre_la_capa_de_juego"],
+        esperado="R2-NARRADOR-ABRE-CAPA-JUEGO",
+    ),
+    Mutacion(
+        nombre="una llave de partida malformada abre el nivel (motor)",
+        fichero=ENGINE,
+        viejo="            if scope != SCOPE_PARTIDA or not isinstance(en_partida, frozenset):\n",
+        nuevo="            if scope != SCOPE_PARTIDA:\n",
+        pruebas=[UNIT + "test_una_llave_de_partida_malformada_no_abre_nada"],
+        esperado="la llave de partida malformada",
+    ),
+    # --- el narrador ve el `secret` de OTRA partida u otro juego ---------------
     Mutacion(
         nombre="el narrador ve el secreto de otra partida (motor)",
         fichero=ENGINE,
         viejo="            if pid not in ctx.allowed_partida_ids:\n",
         nuevo=("            if pid not in ctx.allowed_partida_ids and not "
-               "(ctx.can_view_secret and level == SECRET):\n"),
+               "(SECRET in ctx.can_view_in_partida and level == SECRET):\n"),
         pruebas=[HTTP + "test_el_narrador_de_A_no_ve_nada_de_la_partida_B"],
         esperado="el narrador de A ve material de la partida B",
     ),
@@ -76,7 +113,7 @@ MUTACIONES = [
         fichero=ENGINE,
         viejo="        if ws not in ctx.allowed_workspaces:\n",
         nuevo=("        if ws not in ctx.allowed_workspaces and not "
-               "(ctx.can_view_secret and level == SECRET):\n"),
+               "(SECRET in ctx.can_view_in_partida and level == SECRET):\n"),
         pruebas=[HTTP + "test_el_narrador_de_A_no_ve_nada_de_otro_juego"],
         esperado="el narrador de A ve material de otro juego",
     ),
@@ -100,31 +137,53 @@ MUTACIONES = [
         pruebas=[UNIT + "test_el_rol_leido_de_otro_juego_no_concede_nada"],
         esperado="R2-ROL-DE-OTRO-JUEGO",
     ),
-    # --- el narrador recibe `admin_full` ---------------------------------------
+    # --- el narrador recibe `admin_full` (las dos ramas) -----------------------
     Mutacion(
-        nombre="el narrador recibe admin_full (constructor)",
+        nombre="el narrador (jugador) recibe admin_full (constructor, rama viewer)",
         fichero=CONTEXT,
-        viejo="            can_view_secret=narrador,\n            can_view_future=narrador,\n",
-        nuevo=("            can_view_secret=narrador,\n            can_view_future=narrador,\n"
+        viejo=("            can_view_in_partida=_NIVELES_DEL_NARRADOR if narrador else frozenset(),\n"
+               "            can_view_future=narrador,\n"),
+        nuevo=("            can_view_in_partida=_NIVELES_DEL_NARRADOR if narrador else frozenset(),\n"
+               "            can_view_future=narrador,\n"
                "            admin_full=narrador,\n"),
-        pruebas=[UNIT + "test_el_narrador_de_la_partida_activa_recibe_narrador_secreto_futuro_y_referencia"],
-        esperado="R2-NARRADOR-ADMIN-FULL",
+        pruebas=[UNIT + "test_el_narrador_de_la_partida_activa_recibe_las_llaves_de_su_partida"],
+        esperado="R2-NARRADOR-ADMIN-FULL: el narrador (viewer)",
     ),
-    # --- R-1: las dos llaves siguen separadas en la politica ------------------
+    Mutacion(
+        nombre="el narrador revisor recibe admin_full (constructor, rama reviewer)",
+        fichero=CONTEXT,
+        viejo=("            can_view_in_partida=_NIVELES_DEL_NARRADOR if narrador else frozenset(),\n"
+               "            can_view_future=True,"),
+        nuevo=("            can_view_in_partida=_NIVELES_DEL_NARRADOR if narrador else frozenset(),\n"
+               "            admin_full=narrador,\n"
+               "            can_view_future=True,"),
+        pruebas=[UNIT + "test_el_narrador_de_la_partida_activa_recibe_las_llaves_de_su_partida"],
+        esperado="R2-NARRADOR-ADMIN-FULL: el narrador (reviewer)",
+    ),
+    # --- R-1: las dos llaves siguen separadas en la politica -------------------
     Mutacion(
         nombre="la llave del narrador abre tambien el secreto (motor)",
         fichero=ENGINE,
-        viejo="            if level == SECRET and not ctx.can_view_secret:\n",
-        nuevo="            if level == SECRET and not (ctx.can_view_secret or ctx.can_view_narrator):\n",
+        viejo="            if level == SECRET and not (ctx.can_view_secret or SECRET in en_partida):\n",
+        nuevo=("            if level == SECRET and not (ctx.can_view_secret or "
+               "ctx.can_view_narrator or SECRET in en_partida):\n"),
         pruebas=[UNIT + "test_la_llave_del_narrador_NO_abre_el_secreto"],
         esperado="R1-NARRADOR-ABRE-SECRETO",
     ),
     Mutacion(
+        nombre="la llave del secreto vuelve a abrir la capa del narrador (R-1 revertido)",
+        fichero=ENGINE,
+        viejo="            if level == NARRATOR and not (ctx.can_view_narrator or NARRATOR in en_partida):\n",
+        nuevo="            if level == NARRATOR and not (ctx.can_view_secret or NARRATOR in en_partida):\n",
+        pruebas=[UNIT + "test_la_llave_del_secreto_NO_abre_la_capa_del_narrador"],
+        esperado="R1-SECRETO-ABRE-NARRADOR",
+    ),
+    Mutacion(
         nombre="el narrador pierde los secretos de su partida (constructor)",
         fichero=CONTEXT,
-        viejo="            can_view_secret=narrador,\n            can_view_future=narrador,\n",
-        nuevo="            can_view_secret=False,\n            can_view_future=narrador,\n",
-        pruebas=[HTTP + "test_el_narrador_de_A_ve_la_capa_del_narrador_y_los_secretos_de_A"],
+        viejo="_NIVELES_DEL_NARRADOR: frozenset[str] = frozenset({NARRATOR, SECRET})\n",
+        nuevo="_NIVELES_DEL_NARRADOR: frozenset[str] = frozenset({NARRATOR})\n",
+        pruebas=[HTTP + "test_el_narrador_de_A_ve_el_material_del_narrador_y_los_secretos_de_A"],
         esperado="R2-NARRADOR-SIN-SECRETO",
     ),
     # --- el narrador ve otra partida / otro juego -----------------------------
@@ -132,7 +191,7 @@ MUTACIONES = [
         nombre="el narrador salta el aislamiento entre partidas (motor)",
         fichero=ENGINE,
         viejo="            if pid not in ctx.allowed_partida_ids:\n",
-        nuevo="            if pid not in ctx.allowed_partida_ids and not ctx.can_view_narrator:\n",
+        nuevo="            if pid not in ctx.allowed_partida_ids and not ctx.can_view_in_partida:\n",
         pruebas=[HTTP + "test_el_narrador_de_A_no_ve_nada_de_la_partida_B"],
         esperado="el narrador de A ve material de la partida B",
     ),
@@ -152,7 +211,7 @@ MUTACIONES = [
         nombre="el narrador salta el aislamiento entre juegos (motor)",
         fichero=ENGINE,
         viejo="        if ws not in ctx.allowed_workspaces:\n",
-        nuevo="        if ws not in ctx.allowed_workspaces and not ctx.can_view_narrator:\n",
+        nuevo="        if ws not in ctx.allowed_workspaces and not ctx.can_view_in_partida:\n",
         pruebas=[HTTP + "test_el_narrador_de_A_no_ve_nada_de_otro_juego"],
         esperado="el narrador de A ve material de otro juego",
     ),
@@ -172,11 +231,19 @@ MUTACIONES = [
         pruebas=[UNIT + "test_el_rol_de_narrador_sin_partida_activa_no_concede"],
         esperado="R1-SIN-PARTIDA",
     ),
+    Mutacion(
+        nombre="«ver como personaje» recibe las llaves del narrador",
+        fichero=CONTEXT,
+        viejo="    if simulated:\n        return False\n    if rol_en_partida != ROL_NARRADOR:\n",
+        nuevo="    if False:\n        return False\n    if rol_en_partida != ROL_NARRADOR:\n",
+        pruebas=[UNIT + "test_ver_como_personaje_es_vista_de_jugador"],
+        esperado="R2-SIMULACION-CON-ROL",
+    ),
     # --- el jugador ve `narrator` -----------------------------------------
     Mutacion(
         nombre="el nivel narrator deja de exigir llave (motor)",
         fichero=ENGINE,
-        viejo="            if level == NARRATOR and not ctx.can_view_narrator:\n",
+        viejo="            if level == NARRATOR and not (ctx.can_view_narrator or NARRATOR in en_partida):\n",
         nuevo="            if level == NARRATOR and False:\n",
         pruebas=[HTTP + "test_el_jugador_sigue_viendo_lo_mismo_que_antes"],
         esperado="R2-JUGADOR-VE-NARRADOR",
@@ -190,28 +257,22 @@ MUTACIONES = [
         esperado="R2-JUGADOR-VE-NARRADOR",
     ),
     Mutacion(
-        nombre="el viewer recibe la llave del narrador sin rol (constructor)",
+        nombre="el viewer recibe los niveles del narrador sin rol (constructor)",
         fichero=CONTEXT,
-        viejo="            can_view_narrator=narrador,\n            can_view_secret=narrador,\n            can_view_future=narrador,\n",
-        nuevo="            can_view_narrator=True,\n            can_view_secret=narrador,\n            can_view_future=narrador,\n",
+        viejo=("            can_view_in_partida=_NIVELES_DEL_NARRADOR if narrador else frozenset(),\n"
+               "            can_view_future=narrador,\n"),
+        nuevo=("            can_view_in_partida=_NIVELES_DEL_NARRADOR,\n"
+               "            can_view_future=narrador,\n"),
         pruebas=[HTTP + "test_el_jugador_sigue_viendo_lo_mismo_que_antes"],
         esperado="R2-JUGADOR-VE-NARRADOR",
     ),
-    Mutacion(
-        nombre="la llave del secreto vuelve a abrir la capa del narrador (R-1 revertido)",
-        fichero=ENGINE,
-        viejo="            if level == NARRATOR and not ctx.can_view_narrator:\n",
-        nuevo="            if level == NARRATOR and not ctx.can_view_secret:\n",
-        pruebas=[UNIT + "test_la_llave_del_secreto_NO_abre_la_capa_del_narrador"],
-        esperado="R1-SECRETO-ABRE-NARRADOR",
-    ),
-    # --- la cadena del rol ---------------------------------------------------
+    # --- la cadena del rol y la pantalla -----------------------------------
     Mutacion(
         nombre="el rol no llega al contexto (inerte en la peticion)",
         fichero=DEPS,
         viejo="        rol_en_partida=rol,\n",
         nuevo="        rol_en_partida=None,\n",
-        pruebas=[HTTP + "test_el_narrador_de_A_ve_la_capa_del_narrador_y_los_secretos_de_A"],
+        pruebas=[HTTP + "test_el_narrador_de_A_ve_el_material_del_narrador_y_los_secretos_de_A"],
         esperado="R2-NARRADOR-NO-VE-SU-CAPA",
     ),
     Mutacion(
@@ -221,6 +282,42 @@ MUTACIONES = [
         nuevo="            pass\n",
         pruebas=[HTTP + "test_cambiar_a_jugador_desde_la_web_retira_la_capa_en_la_siguiente_peticion"],
         esperado="R2-BAJAR-A-JUGADOR-SIN-EFECTO",
+    ),
+    Mutacion(
+        nombre="cambiar el rol desde la fila no se audita (/rol)",
+        fichero=ADMIN,
+        viejo=("            _auditar_cambio_de_rol(\n"
+               "                conn, admin, target.username if target else entry.user_id,\n"),
+        nuevo=("            (lambda *a: None)(\n"
+               "                conn, admin, target.username if target else entry.user_id,\n"),
+        pruebas=[HTTP + "test_cambiar_a_jugador_desde_la_web_retira_la_capa_en_la_siguiente_peticion"],
+        esperado="R2-ROL-SIN-AUDITORIA",
+    ),
+    Mutacion(
+        nombre="/rol acepta un CSRF falso",
+        fichero=ADMIN,
+        viejo=('    if not _check_csrf(request, csrf_token, session.id if session else 0):\n'
+               '        raise HTTPException(status_code=403, detail="CSRF inválido")\n'
+               '\n'
+               '    rol = (rol or "").strip()\n'),
+        nuevo=('    if False:\n'
+               '        raise HTTPException(status_code=403, detail="CSRF inválido")\n'
+               '\n'
+               '    rol = (rol or "").strip()\n'),
+        pruebas=[HTTP + "test_sin_CSRF_valido_no_se_cambia_el_rol"],
+        esperado="R2-ROL-SIN-CSRF",
+    ),
+    Mutacion(
+        nombre="/rol lo puede usar un gestor de accesos que no es administrador",
+        fichero=ADMIN,
+        viejo=('    admin: User = Depends(require_admin),\n'
+               '):\n'
+               '    """R-2: cambiar SOLO el rol'),
+        nuevo=('    admin: User = Depends(require_manage_access),\n'
+               '):\n'
+               '    """R-2: cambiar SOLO el rol'),
+        pruebas=[HTTP + "test_un_gestor_de_accesos_que_no_es_administrador_no_cambia_roles"],
+        esperado="R2-ROL-SIN-PERMISO",
     ),
     Mutacion(
         nombre="conceder el rol de narrador no se audita",
@@ -233,10 +330,18 @@ MUTACIONES = [
     Mutacion(
         nombre="un POST sin rol concede narrador por omision",
         fichero=ADMIN,
-        viejo="    rol: str = Form(ROL_JUGADOR),\n",
-        nuevo="    rol: str = Form(ROL_NARRADOR),\n",
+        viejo="            rol = previa.role if previa is not None else ROL_JUGADOR\n",
+        nuevo="            rol = previa.role if previa is not None else ROL_NARRADOR\n",
         pruebas=[HTTP + "test_un_POST_sin_el_campo_rol_concede_jugador"],
         esperado="R2-DEFECTO-NARRADOR",
+    ),
+    Mutacion(
+        nombre="volver a conceder sin elegir rol baja al narrador a jugador",
+        fichero=ADMIN,
+        viejo="            rol = previa.role if previa is not None else ROL_JUGADOR\n",
+        nuevo="            rol = ROL_JUGADOR\n",
+        pruebas=[HTTP + "test_volver_a_conceder_sin_elegir_rol_no_baja_al_narrador"],
+        esperado="R2-RECONCEDER-BAJA-AL-NARRADOR",
     ),
     Mutacion(
         nombre="la migracion del rol (v6) regala el rol de narrador a las concesiones previas",

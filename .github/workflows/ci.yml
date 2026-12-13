@@ -398,9 +398,11 @@ jobs:
           # unico sitio donde se observa que el signo SOBREVIVE al viaje
           # (writer real -> grafo -> proveedor -> lector) seria un skip.
           # El OCTAVO es el rol de NARRADOR por partida (R-1/R-2): el narrador
-          # de una partida ve `player` y `narrator` de SU partida, no `secret`,
-          # ni otra partida, ni otro juego; el jugador y el admin no cambian; y
-          # el rol se concede y revoca desde el panel. Va aqui por el mismo
+          # de una partida ve `player`, `narrator` y `secret` de SU partida,
+          # pero ni la capa de juego (`narrator`/`secret` de juego, donde cae
+          # lo pendiente de clasificar), ni otra partida, ni otro juego; el
+          # jugador y el admin no cambian; y el rol se concede y revoca desde el
+          # panel. Va aqui por el mismo
           # fundamento: usa la familia `NEO4J_TEST_URI`, y fuera de esta linea
           # saldria SKIPPED en `test-viewer` con rc=0.
           # El NOVENO es P4: la visibilidad que la carpeta de origen asigna a la
@@ -1594,13 +1596,16 @@ jobs:
           S9K_ALLOW_REAL_INGEST: ""
         run: python3 scripts/calibracion/mutaciones_d6_ruta_credencial_solo_admin.py
 
-      # R-1 / R-2 — el rol de NARRADOR por partida y su llave propia
-      # (`can_view_narrator`, independiente de `can_view_secret`). Reintroduce
-      # uno a uno: el narrador ve `secret`, ve otra partida u otro juego, el rol
-      # viaja de una partida a otra, el jugador ve `narrator`, el rol queda
-      # inerte, no se baja desde la web, no se audita, se concede por omision o
-      # lo regala la migracion. Cada rojo con su CAUSA; EN SERIE.
-      - name: "El narrador de una partida no ve secretos, ni otra partida, ni otro juego: se pone ROJO ante cada defecto (R-1/R-2)"
+      # R-1 / R-2 — el rol de NARRADOR por partida. `can_view_narrator` y
+      # `can_view_secret` son llaves independientes (hoy solo de la
+      # administracion); el narrador abre esos niveles SOLO en material de su
+      # partida (`can_view_in_partida`). Reintroduce uno a uno: el narrador
+      # abre la capa de juego, ve el `secret` de otra partida u otro juego,
+      # recibe `admin_full`, el rol vale en otro juego o viaja de partida, el
+      # jugador ve `narrator`, el rol queda inerte, /rol sin CSRF, sin permiso
+      # o sin auditoria, volver a conceder baja al narrador, se concede por
+      # omision o lo regala la migracion. Cada rojo con su CAUSA; EN SERIE.
+      - name: "El narrador ve el material del narrador y los secretos de su partida, y nada de la capa de juego, de otra partida ni de otro juego: se pone ROJO ante cada defecto (R-1/R-2)"
         env:
           PYTHONDONTWRITEBYTECODE: '1'
           S9K_ALLOW_REAL_INGEST: ""

@@ -12,10 +12,9 @@
   </p>
   <p id="explicacion_roles">
     Cada asignación lleva el rol de esa persona en esa partida: <strong>Jugador</strong>
-    o <strong>Narrador</strong>. El narrador ve además el material del narrador
-    y los secretos de su partida y de su juego, y todas las sesiones de su
-    partida, pero nada de otra partida ni de otro juego. Quitar la asignación
-    quita también el rol.
+    o <strong>Narrador</strong>.
+    El narrador ve el material del narrador y los secretos de esta partida y todas sus sesiones; nada de otra partida, otro juego ni el material pendiente de clasificar.
+    Quitar la asignación quita también el rol.
   </p>
 
   {% include "_aviso_autoridad_workspace.html" %}
@@ -213,14 +212,16 @@
     <div class="field">
       <label for="rol">Rol en esta partida</label>
       <select id="rol" name="rol">
+        <option value="" selected>Mantener el rol actual (Jugador si la asignación es nueva)</option>
         {% for r in roles_en_partida %}
-          <option value="{{ r | e }}" {% if loop.first %}selected{% endif %}>{{ etiquetas_rol_en_partida[r] | e }}</option>
+          <option value="{{ r | e }}">{{ etiquetas_rol_en_partida[r] | e }}</option>
         {% endfor %}
       </select>
       <small id="ayuda_rol">Jugador: ve lo que su personaje conoce y lo revelado
-      hasta su sesión. Narrador: además ve el material del narrador y los
-      secretos de esta partida, y todas sus sesiones. El rol vale
-      solo para esta partida: no da acceso a otra partida ni a otro juego.</small>
+      hasta su sesión.
+      El narrador ve el material del narrador y los secretos de esta partida y todas sus sesiones; nada de otra partida, otro juego ni el material pendiente de clasificar.
+      Volver a conceder una asignación que ya existe no cambia su rol salvo que
+      elijas otro aquí.</small>
     </div>
     <div class="field">
       <label for="character_id">Personaje</label>

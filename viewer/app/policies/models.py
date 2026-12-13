@@ -1,15 +1,20 @@
 """Modelos del motor de política de visibilidad.
 
-`ViewerContext` reúne las DOCE dimensiones de política:
+`ViewerContext` reúne las TRECE dimensiones de política:
 
     allowed_workspaces, active_character, max_visible_session, can_view_narrator,
-    can_view_secret, can_view_future, can_view_reference, can_view_lore,
-    party_membership, character_knowledge, session_public, admin_full
+    can_view_secret, can_view_in_partida, can_view_future, can_view_reference,
+    can_view_lore, party_membership, character_knowledge, session_public,
+    admin_full
 
 R-1: `can_view_narrator` y `can_view_secret` son DOS permisos independientes
 (USR §4, ESP §7): el primero abre el nivel `narrator` (la capa del director,
-lo de `reservado/`) y el segundo el nivel `secret` (secreto de trama aún no
-descubierto). Hasta aquí los dos niveles se abrían con la misma llave.
+lo de `reservado/`) y el segundo el nivel `secret`. Hasta aquí los dos niveles
+se abrían con la misma llave. Los dos valen en todo el workspace, incluida la
+capa de juego, y hoy solo los tiene la administración.
+
+R-2: `can_view_in_partida` abre esos mismos niveles SOLO en material de
+partida. Es lo que recibe el narrador de la partida activa.
 
 Es inmutable (``frozen=True``) para que una decisión nunca dependa de estado
 mutable compartido entre peticiones.
@@ -21,8 +26,8 @@ from typing import Any, Optional
 
 # --- Niveles de visibilidad de un nodo/relación (campo `visibility`) ---------
 PLAYER = "player"        # conocimiento de jugador: base
-NARRATOR = "narrator"    # capa del narrador/GM: requiere can_view_narrator
-SECRET = "secret"        # secreto de trama: oculto salvo permiso explícito
+NARRATOR = "narrator"    # capa del narrador/GM: can_view_narrator, o can_view_in_partida en partida
+SECRET = "secret"        # secreto (y cuarentena en capa juego): can_view_secret, o can_view_in_partida en partida
 REFERENCE = "reference"  # material de reglas/manual: requiere can_view_reference
 
 DENY = "deny"            # estado terminal (M5b): nunca visible por la vía normal
@@ -163,12 +168,26 @@ class ViewerContext:
     #   None/otro  -> MISSING_INVALID: no se pudo determinar. DENIEGA el
     #                 contenido de partida. Nunca significa "sin tope".
     max_visible_session: Any = None
-    # R-1. Llave del nivel `narrator` (capa del director). Independiente de
-    # `can_view_secret`: el narrador de una partida la recibe y NO recibe la
-    # de `secret`, que sigue siendo el nivel más restringido. Por defecto no
-    # concede (una dimensión booleana de concesión no puede fallar abierta).
+    # R-1. Llave del nivel `narrator` (capa del director) en TODO lo que el
+    # contexto deja ver, incluida la capa de juego. Independiente de
+    # `can_view_secret`: ninguna abre el nivel de la otra. Hoy solo la recibe
+    # la administración. Por defecto no concede (una dimensión booleana de
+    # concesión no puede fallar abierta).
     can_view_narrator: bool = False
+    # Llave del nivel `secret` en TODO lo que el contexto deja ver, incluida la
+    # capa de juego, donde `secret` es además la CUARENTENA (lo no clasificado
+    # de `entrada/`, el valor por defecto del writer). Hoy solo la recibe la
+    # administración.
     can_view_secret: bool = False
+    # R-2. Niveles elevados (`narrator`, `secret`) que se abren SOLO en
+    # material de partida (`scope=partida`), nunca en la capa de juego. Es lo
+    # que recibe el narrador de la partida activa: ve el material del narrador
+    # y los secretos de SU partida (la partida ya la acota
+    # `allowed_partida_ids`), pero no la capa de juego ni su cuarentena, que
+    # dependerán de una concesión propia de juego (ESPECIFICACIONES §3.4.5,
+    # pendiente). Por defecto vacío = no concede; un valor que no sea un
+    # `frozenset` se trata como vacío (fallo cerrado).
+    can_view_in_partida: frozenset[str] = field(default_factory=frozenset)
     can_view_future: bool = False
     can_view_reference: bool = False
     # LORE-ANÓNIMO-DENEGADO. Llave de la CAPA JUEGO (`scope=juego`): el lore

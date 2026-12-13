@@ -272,6 +272,12 @@ _DDL_V6_ALTER = [
 # Migraciones
 # ---------------------------------------------------------------------------
 
+def _tiene_columna(conn: sqlite3.Connection, tabla: str, columna: str) -> bool:
+    """¿Existe ya esa columna en esa tabla? (pasos de migracion por existencia)."""
+    filas = conn.execute(f"PRAGMA table_info({tabla})").fetchall()
+    return any(f[1] == columna for f in filas)
+
+
 def _current_version(conn: sqlite3.Connection) -> int:
     """Versión de esquema de una conexión ya abierta.
 
@@ -386,7 +392,13 @@ def migrate(db_path: Optional[Path] = None) -> None:
 
             # v6 (R-2): rol en la partida. Va DESPUES de v2, que crea la tabla.
             # (v5 es de M-1, PR #307: ver `_DDL_V6_ALTER`.)
-            if current < 6:
+            #
+            # Se aplica por EXISTENCIA del objeto, no por numero de version: si
+            # a `partida_access` le falta la columna `role`, se anade, venga la
+            # base de la version que venga. Asi el paso es correcto en cualquier
+            # orden de fusion con M-1: una base sellada por M-1 en v5 (o en la
+            # version que le toque) sin la columna la recibe igual.
+            if not _tiene_columna(conn, "partida_access", "role"):
                 for stmt in _DDL_V6_ALTER:
                     try:
                         conn.execute(stmt)

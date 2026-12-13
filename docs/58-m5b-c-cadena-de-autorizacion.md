@@ -83,13 +83,30 @@ anterior sólo miraba campos de nodo, así que no cubría ninguna de estas.
 | `active_character` *(→ `character_id`)* | servidor (concesión) | `grant_partida_access` + panel | `partida_access` v3 | mínimo | inmediata |
 | `allowed_partida_ids` *(→ `partida_id`)* | servidor | router de partida | `partida_access` | mínimo | inmediata |
 | `can_view_future` | servidor (rol) | `context.py` | derivado del rol | `false` | inmediata |
-| `can_view_secret` | servidor (rol global, o rol `narrador` de la concesión de la partida activa, R-2) | `context.py` | derivado del rol; `partida_access.role` (auth.db v6) | `false` | inmediata |
-| `can_view_narrator` | servidor (rol global admin, o rol `narrador` de la concesión de la partida activa, R-1/R-2) | `context.py` | derivado del rol; `partida_access.role` (auth.db v6) | `false` | inmediata |
+| `can_view_secret` | servidor (rol) | `context.py` | derivado del rol | `false` | inmediata |
+| `can_view_narrator` | servidor (rol global admin, R-1) | `context.py` | derivado del rol | `false` | inmediata |
+| `can_view_in_partida` | servidor (rol `narrador` de la concesión de la partida activa, R-2) | `context.py` | `partida_access.role` (auth.db v6) | vacío; malformado → vacío | inmediata |
 | `allowed_workspaces` | servidor | `context.py` | configuración | mínimo | inmediata |
 
 Las dos flechas `→` señalan **renombrados declarados**: la dimensión se lee con
 un nombre y se escribe con otro. Declararlo es obligatorio, porque un renombrado
 tácito entre escritor y lector es exactamente T1.
+
+**Narrador por partida (R-1/R-2).** `can_view_narrator` y `can_view_secret`
+son llaves independientes: ninguna abre el nivel de la otra. Valen en todo el
+workspace, incluida la capa de juego, y hoy solo las tiene la administración.
+El rol de narrador de una partida recibe `can_view_in_partida = {narrator,
+secret}`, que abre esos niveles **solo** en nodos `scope=partida` de su partida
+activa. Eso incluye las `aportaciones/` de su partida, que son `secret` hasta
+que se revisan. No abre la capa de juego: allí `secret` es también la
+**cuarentena** (`<juego>/entrada/**` sin clasificar, el valor por defecto del
+writer y el fallback de la migración legacy), y lo que hay en ella puede ser
+material de otra partida.
+
+> **Pendiente.** Los permisos de capa de juego del narrador (`narrator` y
+> `secret` de juego) cuelgan de una **concesión propia de juego**,
+> `(usuario, workspace, partida_id NULL)` (ESPECIFICACIONES §3.4.5). Todavía no
+> existe. Hasta entonces la capa de juego elevada es solo de la administración.
 
 ### Dimensiones retiradas
 

@@ -11,8 +11,10 @@ Lo que se mide aqui, sin fabricar ningun contexto a mano:
       -> lo que devuelve el visor
 
   - el narrador de la partida A ve `player`, `narrator` y `secret` de A
-    (tambien lo no revelado de A) y la capa de su juego (ESP R-2, KV §5-§7),
-    y NO ve nada de B ni de otro juego, ni recibe `admin_full`;
+    (tambien lo no revelado de A y sus `aportaciones/`, `secret` hasta
+    revision), y de la capa de juego solo `player`: ni `narrator` ni `secret`
+    de juego, que es donde cae lo pendiente de clasificar (`entrada/`). NO ve
+    nada de B ni de otro juego, ni recibe `admin_full`;
   - el rol se ata al juego: un rol de narrador en otro juego para una partida
     con el MISMO id no concede nada aqui;
   - el jugador sigue viendo exactamente lo que veia;
@@ -56,6 +58,9 @@ NODOS = [
     {"id": "a_narrador_futuro", "label": "A narrador futuro", "type": "Evento",
      "workspace": WS, "scope": "partida", "partida_id": P_A, "visibility": "narrator",
      "known_from_session": 40},
+    # aportacion de un jugador de A: `secret` hasta revision, material de A
+    {"id": "a_aportacion", "label": "A aportacion", "type": "Evento", "workspace": WS,
+     "scope": "partida", "partida_id": P_A, "visibility": "secret", "known_from_session": 1},
     # --- partida B (mismo juego)
     {"id": "b_jugador", "label": "B jugador", "type": "Evento", "workspace": WS,
      "scope": "partida", "partida_id": P_B, "visibility": "player", "known_from_session": 0},
@@ -70,6 +75,10 @@ NODOS = [
      "scope": "juego", "visibility": "narrator"},
     {"id": "lore_secreto", "label": "Lore secreto", "type": "Regla", "workspace": WS,
      "scope": "juego", "visibility": "secret"},
+    # cuarentena: `entrada/` sin clasificar cae en la capa de juego como `secret`
+    # (y puede ser material de la partida B)
+    {"id": "entrada_sin_clasificar", "label": "Entrada sin clasificar", "type": "Evento",
+     "workspace": WS, "scope": "juego", "visibility": "secret"},
     # --- otro juego
     {"id": "ajeno_jugador", "label": "Ajeno jugador", "type": "Regla",
      "workspace": OTRO_WS, "scope": "juego", "visibility": "player"},
@@ -235,19 +244,38 @@ def _narrador_de_A(entorno, nombre="nora"):
 # 1. Lo que ve cada uno (R-1 + R-2)
 # ===========================================================================
 
-def test_el_narrador_de_A_ve_la_capa_del_narrador_y_los_secretos_de_A(entorno):
-    """El testigo HTTP de `can_view_narrator` en el registro. ESP R-2: el
-    narrador recibe tambien `can_view_secret`, asi que ve los secretos de SU
-    partida y de la capa de SU juego."""
+def test_el_narrador_de_A_ve_el_material_del_narrador_y_los_secretos_de_A(entorno):
+    """El testigo HTTP de `can_view_in_partida` en el registro. ESP R-2: el
+    narrador ve el material del narrador y los secretos de SU partida,
+    incluidas las aportaciones de sus jugadores (`secret` hasta revision)."""
     _, cliente, _ = _narrador_de_A(entorno)
     vis = _visibles(cliente)
-    for esperado in ("a_jugador", "a_narrador", "lore_jugador", "lore_narrador"):
+    for esperado in ("a_jugador", "a_narrador", "lore_jugador"):
         assert esperado in vis, (
             f"R2-NARRADOR-NO-VE-SU-CAPA: el narrador de A no ve {esperado}: {sorted(vis)}"
         )
-    for esperado in ("a_secreto", "lore_secreto"):
+    for esperado in ("a_secreto", "a_aportacion"):
         assert esperado in vis, (
             f"R2-NARRADOR-SIN-SECRETO: el narrador de A no ve {esperado}: {sorted(vis)}"
+        )
+        assert _ficha(cliente, esperado) == 200, f"la ficha de {esperado} no se abre"
+
+
+def test_el_narrador_de_A_no_ve_la_capa_de_juego_ni_lo_pendiente_de_clasificar(entorno):
+    """El testigo HTTP de `can_view_narrator` en el registro (que hoy solo
+    tiene la administracion). En la capa de juego `secret` es la cuarentena:
+    lo no clasificado de `entrada/`, que puede ser material de la partida B.
+    El rol de una partida no la abre, ni tampoco el `narrator` de juego: eso
+    depende de una concesion de juego (ESPECIFICACIONES §3.4.5), pendiente."""
+    _, cliente, _ = _narrador_de_A(entorno)
+    vis = _visibles(cliente)
+    fuga = vis & {"lore_narrador", "lore_secreto", "entrada_sin_clasificar"}
+    assert not fuga, (
+        f"R2-NARRADOR-ABRE-CAPA-JUEGO: el narrador de A ve la capa de juego: {sorted(fuga)}"
+    )
+    for nid in ("lore_narrador", "lore_secreto", "entrada_sin_clasificar"):
+        assert _ficha(cliente, nid) == 404, (
+            f"R2-NARRADOR-ABRE-CAPA-JUEGO: la ficha de {nid} se abre por ID"
         )
 
 
@@ -379,7 +407,8 @@ def test_un_revisor_narrador_ve_los_secretos_de_su_partida_y_no_los_de_otra(ento
     token, _ = _sesion(auth_db, db_path, u, P_A)
     vis = _visibles(_cliente(app, token))
     assert {"a_narrador", "a_secreto"} <= vis, sorted(vis)
-    assert not (vis & {"b_secreto", "ajeno_secreto", "ajeno_a_secreto"}), sorted(vis)
+    assert not (vis & {"b_secreto", "ajeno_secreto", "ajeno_a_secreto", "lore_narrador",
+                       "lore_secreto", "entrada_sin_clasificar"}), sorted(vis)
 
 
 def test_un_revisor_que_no_narra_sigue_sin_ver_el_secreto(entorno):
@@ -506,7 +535,9 @@ def test_cambiar_a_jugador_desde_la_web_retira_la_capa_en_la_siguiente_peticion(
     )
     cambios = _eventos(auth_db, db_path, "WORKSPACE_PERMISSION_CHANGED")
     assert cambios[-1] == {"target_user": "nora", "workspace": WS, "partida_id": P_A,
-                           "rol_anterior": "narrador", "rol_nuevo": "jugador"}, cambios
+                           "rol_anterior": "narrador", "rol_nuevo": "jugador"}, (
+        f"R2-ROL-SIN-AUDITORIA: cambiar el rol desde la fila no deja su evento: {cambios}"
+    )
 
 
 def test_cambiar_a_narrador_desde_la_fila_de_la_asignacion(entorno):
@@ -618,7 +649,7 @@ def test_sin_CSRF_valido_no_se_cambia_el_rol(entorno):
     with auth_db.get_conn(db_path) as conn:
         (acceso,) = auth_db.list_partida_access(conn, user_id=ana.id)
     r = admin.post(f"/admin/partidas/{acceso.id}/rol", data={"rol": "narrador", "csrf_token": "falso"})
-    assert r.status_code == 403
+    assert r.status_code == 403, f"R2-ROL-SIN-CSRF: /rol acepta un CSRF falso ({r.status_code})"
     with auth_db.get_conn(db_path) as conn:
         (despues,) = auth_db.list_partida_access(conn, user_id=ana.id)
     assert despues.role == "jugador"
@@ -633,9 +664,121 @@ def test_la_pantalla_ofrece_el_rol_y_lo_muestra_en_lenguaje_de_producto(entorno)
     assert 'name="rol"' in html and "Rol en esta partida" in html
     assert ">Jugador<" in html and ">Narrador<" in html
     assert 'data-rol="narrador"' in html, "la fila no dice que esa persona es narradora"
-    assert "y los secretos de su partida" in html, "la pantalla no explica que ve el narrador"
-    assert "nada de otra partida ni de otro juego" in html, "la pantalla no dice el limite del rol"
+    texto = ("El narrador ve el material del narrador y los secretos de esta partida "
+             "y todas sus sesiones; nada de otra partida, otro juego ni el material "
+             "pendiente de clasificar.")
+    assert html.count(texto) == 2, (
+        "la pantalla no dice, en los dos sitios y con el mismo texto, que ve el narrador"
+    )
+    assert "secretos de su juego" not in html and "capa de su juego" not in html, (
+        "la pantalla promete al narrador la capa de juego"
+    )
+    assert "Mantener el rol actual" in html, "el formulario no ofrece mantener el rol"
     assert 'action="/admin/partidas/' in html and '/rol"' in html
+
+
+def test_volver_a_conceder_sin_elegir_rol_no_baja_al_narrador(entorno):
+    """Volver a conceder (p. ej. para subir el tope) con el formulario tal
+    como viene no puede bajar en silencio a un narrador a jugador."""
+    db_path, auth_db, app = entorno
+    admin = _admin_web(entorno)
+    nora = _usuario(auth_db, db_path, "nora")
+    assert _conceder_web(admin, nora, P_A, rol="narrador").status_code == 302
+    assert _conceder_web(admin, nora, P_A, rol="", tope="5").status_code == 302
+    with auth_db.get_conn(db_path) as conn:
+        (acceso,) = auth_db.list_partida_access(conn, user_id=nora.id)
+    assert acceso.role == "narrador", (
+        f"R2-RECONCEDER-BAJA-AL-NARRADOR: volver a conceder la deja como {acceso.role!r}"
+    )
+    assert acceso.max_visible_session == 5, "volver a conceder no ha aplicado el tope nuevo"
+    # Y elegir otro rol de forma explicita si lo cambia.
+    assert _conceder_web(admin, nora, P_A, rol="jugador").status_code == 302
+    with auth_db.get_conn(db_path) as conn:
+        (acceso,) = auth_db.list_partida_access(conn, user_id=nora.id)
+    assert acceso.role == "jugador"
+
+
+def test_cambiar_el_rol_sin_el_campo_es_un_400_con_texto(entorno):
+    db_path, auth_db, app = entorno
+    admin = _admin_web(entorno)
+    ana = _usuario(auth_db, db_path, "ana")
+    _conceder_web(admin, ana, P_A, rol="jugador")
+    with auth_db.get_conn(db_path) as conn:
+        (acceso,) = auth_db.list_partida_access(conn, user_id=ana.id)
+    tok, _ = _csrf(admin)
+    r = admin.post(f"/admin/partidas/{acceso.id}/rol", data={"csrf_token": tok})
+    assert r.status_code == 400, r.status_code
+    assert "Jugador o Narrador" in r.text, r.text[:300]
+
+
+def _csrf_valido_de(sesion):
+    """El token CSRF que el visor espera para ESA sesion, con la misma
+    derivacion que el middleware (`auth/middleware.py`) y el formulario."""
+    import hashlib
+    import hmac
+
+    from app.auth.config import get_auth_settings
+    from app.auth.csrf import get_csrf_token_for_session
+
+    secreto = get_auth_settings().S9K_CSRF_SECRET
+    crudo = hmac.new(secreto.encode(), f"csrf:{sesion.id}:{sesion.session_hash[:8]}".encode(),
+                     hashlib.sha256).hexdigest()
+    return get_csrf_token_for_session(sesion.id, crudo, secret=secreto)
+
+
+def test_el_csrf_derivado_en_las_pruebas_es_el_del_visor(entorno):
+    """Control positivo de `_csrf_valido_de`: con el token derivado, la
+    administracion SI cambia un rol. Sin esto, el 403 del gestor podria ser
+    un CSRF mal derivado y no el permiso."""
+    db_path, auth_db, app = entorno
+    gm = _usuario(auth_db, db_path, "gm2", role="admin")
+    ana = _usuario(auth_db, db_path, "ana")
+    _conceder(auth_db, db_path, ana, P_A, rol="jugador")
+    with auth_db.get_conn(db_path) as conn:
+        (acceso,) = auth_db.list_partida_access(conn, user_id=ana.id)
+    token, sesion = _sesion(auth_db, db_path, gm)
+    r = _cliente(app, token).post(f"/admin/partidas/{acceso.id}/rol",
+                                  data={"rol": "narrador", "csrf_token": _csrf_valido_de(sesion)})
+    assert r.status_code == 302, r.status_code
+    with auth_db.get_conn(db_path) as conn:
+        (despues,) = auth_db.list_partida_access(conn, user_id=ana.id)
+    assert despues.role == "narrador"
+
+
+def test_un_gestor_de_accesos_que_no_es_administrador_no_cambia_roles(entorno):
+    """Hasta que llegue la comprobacion de alcance del gestor de M-1 (#307),
+    nombrar narrador es cosa de la administracion: un gestor de accesos que no
+    es administrador recibe 403 y el rol no cambia."""
+    import dataclasses
+
+    from app.auth.dependencies import require_authenticated_user
+
+    db_path, auth_db, app = entorno
+    admin = _admin_web(entorno)
+    ana = _usuario(auth_db, db_path, "ana")
+    _conceder_web(admin, ana, P_A, rol="jugador")
+    with auth_db.get_conn(db_path) as conn:
+        (acceso,) = auth_db.list_partida_access(conn, user_id=ana.id)
+    gestor = _usuario(auth_db, db_path, "gestora", role="viewer")
+    gestor = dataclasses.replace(gestor, capability_overrides={"can_manage_access": True})
+    assert gestor.can_manage_access() and not gestor.is_admin()
+    token, sesion = _sesion(auth_db, db_path, gestor)
+    cliente = _cliente(app, token)
+    # Un CSRF VALIDO para su sesion (la pantalla de partidas es de
+    # administracion y no se lo daria): asi el 403 solo puede venir del permiso.
+    tok = _csrf_valido_de(sesion)
+    app.dependency_overrides[require_authenticated_user] = lambda: gestor
+    try:
+        r = cliente.post(f"/admin/partidas/{acceso.id}/rol",
+                         data={"rol": "narrador", "csrf_token": tok})
+    finally:
+        app.dependency_overrides.pop(require_authenticated_user, None)
+    assert r.status_code == 403, (
+        f"R2-ROL-SIN-PERMISO: un gestor que no es administrador cambia roles ({r.status_code})"
+    )
+    with auth_db.get_conn(db_path) as conn:
+        (despues,) = auth_db.list_partida_access(conn, user_id=ana.id)
+    assert despues.role == "jugador", "R2-ROL-SIN-PERMISO: el rol ha cambiado"
 
 
 # ===========================================================================
@@ -669,3 +812,54 @@ def test_la_migracion_del_rol_deja_las_concesiones_previas_como_jugador(tmp_path
         )
         assert auth_db.partida_role(conn, u.id, WS, P_A) == "jugador"
         assert acceso.max_visible_session == 3, "la migracion ha tocado el tope"
+        assert auth_db._tiene_columna(conn, "partida_access", "role")
+
+
+def test_la_migracion_del_rol_parte_de_una_base_v5_con_las_tablas_de_M1(tmp_path):
+    """Orden de fusion con M-1 (#307): una base que M-1 ya sello en v5, con
+    `workspace_access` y `sessions.active_workspace` pero SIN la columna `role`,
+    recibe la columna por EXISTENCIA del objeto, no por numero de version, y lo
+    de M-1 queda intacto."""
+    from app.auth import db as auth_db
+
+    db = tmp_path / "auth.db"
+    auth_db.migrate(db)
+    with auth_db.get_conn(db) as conn:
+        u = auth_db.create_user(conn, username="ana", display_name="Ana",
+                                password_hash="x", role="viewer")
+    c = sqlite3.connect(db)
+    c.execute("ALTER TABLE partida_access DROP COLUMN role")
+    # Lo que M-1 escribe en su v5 (mismo DDL que `fix/m1-varios-juegos`).
+    c.execute("ALTER TABLE sessions ADD COLUMN active_workspace TEXT")
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS workspace_access (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id),
+            workspace TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            granted_by TEXT,
+            granted_at TEXT NOT NULL,
+            UNIQUE(user_id, workspace)
+        )""")
+    c.execute("INSERT INTO workspace_access (user_id, workspace, enabled, granted_at) "
+              "VALUES (?, ?, 1, '2026-01-01T00:00:00')", (u.id, WS))
+    c.execute("INSERT INTO partida_access (user_id, workspace, partida_id, granted_at, "
+              "max_visible_session) VALUES (?, ?, ?, '2026-01-01T00:00:00', 2)",
+              (u.id, WS, P_A))
+    c.execute("DELETE FROM schema_version")
+    c.execute("INSERT INTO schema_version VALUES (5, '2026-01-01T00:00:00')")
+    c.commit()
+    c.close()
+
+    auth_db.ensure_migrated(db)
+    with auth_db.get_conn(db) as conn:
+        assert auth_db._tiene_columna(conn, "partida_access", "role"), (
+            "R2-MIGRACION-POR-VERSION: una base v5 de M-1 sin la columna `role` no la recibe"
+        )
+        (acceso,) = auth_db.list_partida_access(conn, user_id=u.id)
+        assert acceso.role == "jugador" and acceso.max_visible_session == 2
+        filas = conn.execute("SELECT user_id, workspace, enabled FROM workspace_access").fetchall()
+        assert [tuple(f) for f in filas] == [(u.id, WS, 1)], "la migracion ha tocado lo de M-1"
+        assert auth_db._tiene_columna(conn, "sessions", "active_workspace")
+        version = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+        assert version == auth_db.SCHEMA_VERSION

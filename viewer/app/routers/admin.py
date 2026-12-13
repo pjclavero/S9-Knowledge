@@ -602,10 +602,11 @@ async def admin_partidas_grant(
     # "vacio = sin tope" mientras el backend ya hacia vacio => 0).
     max_visible_session: str = Form(""),
     character_id: str = Form(""),
-    # R-2: rol de esa persona EN ESTA partida. Ausente = jugador, que es lo
-    # que era toda concesion antes de que existiera el campo: un POST antiguo
-    # (sin el campo) no puede dar el rol que mas ve.
-    rol: str = Form(ROL_JUGADOR),
+    # R-2: rol de esa persona EN ESTA partida. Vacio o ausente = «mantener el
+    # rol actual»: jugador si la concesion es nueva (un POST antiguo sin el
+    # campo no puede dar el rol que mas ve), y el que ya tenia si existe (volver
+    # a conceder para cambiar el tope no baja en silencio a un narrador).
+    rol: str = Form(""),
     admin: User = Depends(require_manage_access),
 ):
     if isinstance(admin, RedirectResponse):
@@ -619,9 +620,13 @@ async def admin_partidas_grant(
     partida_id = partida_id.strip()
     if not workspace or not partida_id:
         raise HTTPException(status_code=400, detail="workspace y partida_id son obligatorios")
-    rol = (rol or "").strip()
-    if rol not in ROLES_EN_PARTIDA:
-        raise HTTPException(status_code=400, detail=_ROL_NO_VALIDO)
+    # Solo el valor VACIO significa «mantener»; cualquier otra cosa (espacios
+    # incluidos) tiene que ser un rol valido.
+    rol = rol or ""
+    if rol:
+        rol = rol.strip()
+        if rol not in ROLES_EN_PARTIDA:
+            raise HTTPException(status_code=400, detail=_ROL_NO_VALIDO)
 
     # CORTE 1 — PRIMER consumidor de la unidad de control. Conceder era el acto
     # que CREABA existencia: este campo era texto libre y nadie lo miraba, de
@@ -711,6 +716,9 @@ async def admin_partidas_grant(
         if target is None:
             raise HTTPException(status_code=404, detail="Usuario no encontrado")
         previa = _concesion(conn, user_id, workspace, partida_id)
+        if not rol:
+            # «Mantener el rol actual»: el de la concesion vigente, o jugador.
+            rol = previa.role if previa is not None else ROL_JUGADOR
         auth_db.grant_partida_access(
             conn, user_id, workspace, partida_id, granted_by=admin.username,
             max_visible_session=tope, character_id=personaje, role=rol,
@@ -759,9 +767,18 @@ def _auditar_cambio_de_rol(conn, admin: User, objetivo, workspace: str,
 async def admin_partidas_rol(
     request: Request,
     access_id: int,
-    rol: str = Form(...),
+    # Sin el campo no es un 422 de validacion: es un 400 con el texto de
+    # producto, como un rol inventado.
+    rol: str = Form(""),
     csrf_token: str = Form(...),
-    admin: User = Depends(require_manage_access),
+    # PUNTO DE FUSION CON M-1 (#307): alli `grant` y `revoke` comprueban
+    # `_exigir_alcance_del_gestor(conn, gestor, target_id, workspace)`, que
+    # limita a un gestor de accesos que no es administrador a sus juegos. Esa
+    # funcion aun no existe en `main`, asi que aqui se exige ADMINISTRACION:
+    # nombrar narrador es dar acceso a la capa del narrador y a los secretos de
+    # una partida, y un gestor sin ese alcance no puede hacerlo. Al fusionar,
+    # sustituir por `require_manage_access` + `_exigir_alcance_del_gestor`.
+    admin: User = Depends(require_admin),
 ):
     """R-2: cambiar SOLO el rol de una concesion existente (jugador/narrador).
 
