@@ -365,6 +365,59 @@ def test_partida_select_conserva_el_destino_interno(entorno, etiqueta, valor):
 
 
 # ---------------------------------------------------------------------------
+# SUPERFICIE 4 — POST /juego/select (M-3): el selector de JUEGO usa el MISMO
+# `_safe_next` de `routers/partida.py` y emite un `Location` con el valor del
+# usuario. Mismas dos tablas que las otras superficies.
+# ---------------------------------------------------------------------------
+
+def _juego_del_lab():
+    """El único juego de este entorno (fallback del entorno, sin bóveda)."""
+    from app.authz import existencia
+
+    juego = existencia.juego_por_defecto()
+    assert juego, "el entorno de la prueba no tiene ningún juego"
+    return juego
+
+
+@pytest.mark.parametrize("etiqueta,valor", RECHAZAR, ids=[e for e, _ in RECHAZAR])
+def test_juego_select_no_emite_location_externo(entorno, etiqueta, valor):
+    c = _cliente_logueado(entorno)
+    csrf = _csrf_de(c.get("/entities", headers={"accept": "text/html"}).text)
+    resp = c.post("/juego/select", data={
+        "workspace": _juego_del_lab(), "next": valor, "csrf_token": csrf,
+    })
+    assert resp.status_code == 302, (
+        f"[{etiqueta}] /juego/select devolvió {resp.status_code}: {resp.text[:200]}"
+    )
+    location = resp.headers.get("location")
+    assert not _location_lleva_el_valor_hostil(location), (
+        f"VALOR HOSTIL EN LA CABECERA de POST /juego/select: con "
+        f"next={valor!r} el Location vale {location!r}. Causa: [{etiqueta}]."
+    )
+    assert not _location_sale_del_sitio(location), (
+        f"REDIRECCIÓN ABIERTA en POST /juego/select: con next={valor!r} el "
+        f"Location vale {location!r}. Causa: [{etiqueta}]."
+    )
+    assert location == "/", (
+        f"[{etiqueta}] next={valor!r}: se esperaba caída al destino interno "
+        f"'/' y el Location vale {location!r}."
+    )
+
+
+@pytest.mark.parametrize("etiqueta,valor", ACEPTAR, ids=[e for e, _ in ACEPTAR])
+def test_juego_select_conserva_el_destino_interno(entorno, etiqueta, valor):
+    c = _cliente_logueado(entorno)
+    csrf = _csrf_de(c.get("/entities", headers={"accept": "text/html"}).text)
+    resp = c.post("/juego/select", data={
+        "workspace": _juego_del_lab(), "next": valor, "csrf_token": csrf,
+    })
+    assert resp.headers.get("location") == valor, (
+        f"REGRESIÓN DE ERGONOMÍA en POST /juego/select: next={valor!r} produjo "
+        f"Location {resp.headers.get('location')!r}. Causa: [{etiqueta}]."
+    )
+
+
+# ---------------------------------------------------------------------------
 # ALCANCE — el inventario de llamantes se comprueba, no se recuerda
 # ---------------------------------------------------------------------------
 
@@ -375,6 +428,8 @@ LLAMANTES_ESPERADOS = {
     ("app/routers/auth.py", "_login_error"),
     ("app/routers/auth.py", "login_submit"),
     ("app/routers/partida.py", "select_partida"),
+    # M-3: el selector de juego; cubierto por la SUPERFICIE 4.
+    ("app/routers/partida.py", "select_juego"),
 }
 
 

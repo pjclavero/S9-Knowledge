@@ -81,6 +81,7 @@ fichero vacio"`— se captura y se traduce; no se deja propagar.
 from __future__ import annotations
 
 import errno
+import importlib.util
 import logging
 import os
 import re
@@ -126,6 +127,14 @@ JOB_TYPE = "ingest_v3"
 #: dos tablas.
 CODIGOS = {
     "SOURCE_PACKAGE_INVALID": "El paquete de la fuente no es valido.",
+    # M-1 / N-4. El juego del trabajo ya no es un juego de la boveda cuando el
+    # worker lo recoge: el perfil declara otro juego, o dos carpetas declaran
+    # el mismo y ninguna se usa. Se revalida aqui, antes de ingerir.
+    "JUEGO_NO_DISPONIBLE": (
+        "El juego de esta ingesta ya no esta disponible en la boveda: o ya no "
+        "existe, o hay dos carpetas que declaran el mismo juego y ninguna se "
+        "usa hasta que quede una sola. No se ha ingerido nada."
+    ),
     # La fuente esta en una carpeta de partida, asi que la ingesta es de ambito
     # partida, y el motor exige la SESION DE REVELACION para ese ambito. No se
     # deriva de `sesion-NN`: el nombre de una carpeta es contrato de ENTRADA, no
@@ -270,6 +279,8 @@ CODIGOS = {
 #: intentos. Reintentarla solo retrasa el error que el operador espera ver.
 PERMANENTES = frozenset({
     "SOURCE_PACKAGE_INVALID",
+    # Dos carpetas con el mismo juego no se arreglan solas entre dos intentos.
+    "JUEGO_NO_DISPONIBLE",
     "GRAPH_OBSERVATION_UNCONFIGURED",
     # Un fichero de credencial ausente o con mal modo no se arregla solo.
     "GRAPH_CREDENTIAL_UNUSABLE",
@@ -860,6 +871,81 @@ def _sesion_de_revelacion(valor: Any, partida_id: Optional[str]) -> Optional[int
     return valor
 
 
+#: La regla UNICA de «que carpeta es un juego y cual esta repetido» vive en el
+#: visor (`viewer/app/boveda_juegos.py`, solo biblioteca estandar). El worker
+#: no tiene el visor instalado, asi que la carga POR RUTA, desde la misma
+#: release; no la copia, que seria una segunda regla.
+_BOVEDA_JUEGOS = (
+    Path(__file__).resolve().parents[4] / "viewer" / "app" / "boveda_juegos.py"
+)
+
+
+def _boveda_juegos():
+    spec = importlib.util.spec_from_file_location("_s9k_boveda_juegos", _BOVEDA_JUEGOS)
+    if spec is None or spec.loader is None:
+        raise ImportError(str(_BOVEDA_JUEGOS))
+    modulo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modulo)
+    return modulo
+
+
+def _revalidar_juego(fuente: Path, perfil: Path, workspace: Optional[str]) -> None:
+    """M-1 / N-4: el juego del trabajo sigue siendo un juego de la boveda.
+
+    Entre que el panel encola y el worker recoge pueden pasar cosas: que el
+    perfil cambie de juego, que la carpeta deje de ser de juego o que otra
+    carpeta pase a declarar el mismo (N-4). Se revalida SIEMPRE, sin depender
+    de que el worker tenga `S9K_VAULT_ROOT` en su entorno (en un despliegue
+    estandar no lo tiene): la raiz se DERIVA de las rutas del trabajo.
+
+    * El perfil tiene que declarar EXACTAMENTE el juego del trabajo.
+    * Boveda PLANA (la fuente esta junto al perfil, `S9K_INGEST_SOURCES_DIR`):
+      un solo perfil, no hay carpetas que puedan repetir juego.
+    * Arbol de bovedas (cualquier otro caso): EL JUEGO LO DA EL PERFIL. La
+      carpeta del perfil tiene que ser una carpeta de juego
+      (`boveda_juegos.es_carpeta_de_juego`), y su juego no puede estar repetido
+      en la raiz, que es `perfil.parent.parent`. Donde este la FUENTE no
+      decide el juego: decide su visibilidad, y una fuente que la tabla de la
+      boveda no clasifica (fuera de la carpeta del juego, por ejemplo) se
+      ingiere como `secret` (P4, `_visibilidad_de_la_ruta`), no se rechaza.
+    * Si no se puede decidir (la regla no se puede cargar), falla CERRADO:
+      `JUEGO_NO_DISPONIBLE`, y lo dice en el log.
+
+    Un trabajo sin juego declarado sigue el camino de siempre (lo rechaza el
+    motor). Un perfil que no declara juego tambien: no se adelanta aqui el
+    rechazo del motor (`SOURCE_PACKAGE_INVALID`), que sigue ocurriendo y con
+    su codigo; se deja escrito en el log por que no se revalida.
+    """
+    if not workspace:
+        return
+    try:
+        boveda = _boveda_juegos()
+    except Exception as exc:  # noqa: BLE001 - sin la regla no se puede revalidar
+        log.error("no se pudo cargar la regla de juegos de la boveda: %s",
+                  type(exc).__name__)
+        raise IngestV3Error("JUEGO_NO_DISPONIBLE") from exc
+    try:
+        declarado = boveda.workspace_declarado(perfil)
+    except (OSError, ValueError):
+        log.warning("el perfil no declara juego: lo rechaza el motor con su codigo")
+        return
+    if declarado != workspace:
+        log.error("el perfil declara otro juego que el del trabajo")
+        raise IngestV3Error("JUEGO_NO_DISPONIBLE")
+
+    carpeta = perfil.parent
+    if fuente.parent == carpeta:
+        # Boveda plana: un solo perfil y sus fuentes al lado.
+        return
+    if not boveda.es_carpeta_de_juego(carpeta):
+        log.error("la carpeta del perfil no es una carpeta de juego (empieza por "
+                  "«_» o «.», o es un enlace simbolico)")
+        raise IngestV3Error("JUEGO_NO_DISPONIBLE")
+    if workspace in boveda.repetidos(carpeta.parent):
+        log.error("dos carpetas de la boveda declaran el juego del trabajo")
+        raise IngestV3Error("JUEGO_NO_DISPONIBLE")
+
+
 def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
     """Ejecuta una ingesta V3 en dry-run y devuelve el resultado, ya resumido.
 
@@ -908,6 +994,9 @@ def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
     if not perfil.is_file():
         log.error("perfil ausente o no es un fichero: %s", perfil)
         raise IngestV3Error("SOURCE_PACKAGE_INVALID")
+    # M-1 / N-4: el juego del trabajo se REVALIDA antes de ingerir: puede haber
+    # dejado de ser un juego de la boveda desde que el panel lo encolo.
+    _revalidar_juego(fuente, perfil, workspace)
 
     # P4. LA VISIBILIDAD DE LA CARPETA LLEGA AL MOTOR. Antes se quedaba en el
     # payload y todo se escribia `secret`. Ausente o desconocida se trata como

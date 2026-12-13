@@ -92,6 +92,8 @@ obligaría a adivinar cuál de los dos ocurrió.
 | `RUTA_RESERVADA` | `_plantilla/**` |
 | `RUTA_NO_INGERIBLE` | `<juego>/archivo/**` |
 | `PERFIL_DE_BOVEDA_INVALIDO` | la bóveda no declara su workspace |
+| `JUEGO_REPETIDO` | dos carpetas declaran el mismo juego (regla N-4, `docs/v3/66`) |
+| `CARPETA_QUE_NO_ES_DE_JUEGO` | carpeta de primer nivel que empieza por `_` o `.`, o enlace simbólico: no se recorre aunque traiga perfil (`_plantilla/` sigue con `RUTA_RESERVADA`) |
 | `FORMATO_NO_SOPORTADO` / `FUENTE_ILEGIBLE` | la fuente no se puede leer |
 | `AUXILIAR_NO_ES_FUENTE` | perfil, catálogo o `README.md`: acompañan a las fuentes pero no lo son |
 

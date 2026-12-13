@@ -284,17 +284,48 @@ def declaracion_de_escritura() -> dict:
     }
 
 
-def entorno_del_gate() -> dict:
+#: M-6. Separador de la LISTA de juegos en `S9K_WRITER_WORKSPACE`. El
+#: identificador de juego no puede contener comas
+#: (`_common-v3.schema.json#/$defs/workspace`: `^[A-Za-z0-9][A-Za-z0-9._-]*$`),
+#: asi que la lista no es ambigua, y un valor sin comas es EXACTAMENTE la
+#: declaracion de un solo juego de siempre.
+SEPARADOR_DE_JUEGOS = ","
+
+
+def juegos_con_escritura(declarado: Optional[str]) -> tuple:
+    """Los juegos en los que la configuracion permite escribir (M-6).
+
+    Cada elemento se compara despues por IGUALDAD EXACTA con el juego de la
+    ingesta: no se recortan espacios ni se pliegan mayusculas. Un elemento mal
+    escrito (`" trudvang"`) no coincide con ningun juego y no habilita nada:
+    falla cerrado, igual que la regla del gate con un solo valor.
+    """
+    if not isinstance(declarado, str) or not declarado:
+        return ()
+    return tuple(j for j in declarado.split(SEPARADOR_DE_JUEGOS) if j)
+
+
+def entorno_del_gate(workspace: Optional[str] = None) -> dict:
     """El entorno que se entrega al gate del writer.
 
     Es el del proceso con las dos declaraciones sustituidas por su valor
     efectivo. Sin esto, la pantalla (que lee `.env`) diria «habilitado» y el
     gate (que solo veria `os.environ`) rechazaria: el boton que nunca funciona.
+
+    M-6 (permiso por juego). Con `workspace` —el juego del plan que se va a
+    aplicar— y SOLO si ese juego esta entre los habilitados por la
+    configuracion (`permiso_de_aplicar(workspace).habilitado`), el gate recibe
+    `S9K_WRITER_WORKSPACE = <ese juego>`. El gate NO cambia: sigue exigiendo el
+    permiso con valor exacto "1" y que `S9K_WRITER_WORKSPACE` coincida
+    EXACTAMENTE con el juego del plan (docs/v3/09, filas 7-8). Si el juego no
+    esta habilitado, el gate recibe la declaracion tal cual y la rechaza.
     """
     entorno = dict(os.environ)
     for clave, valor in declaracion_de_escritura().items():
         if valor is not None:
             entorno[clave] = valor
+    if workspace is not None and permiso_de_aplicar(workspace).habilitado:
+        entorno[ENV_WRITER_WORKSPACE] = workspace
     return entorno
 
 
@@ -303,25 +334,35 @@ class PermisoDeAplicar:
 
     `juego` es el juego DECLARADO en la configuracion (`S9K_WRITER_WORKSPACE`),
     o `None` si no se declaro. `pedido` es el juego de la ingesta por la que se
-    pregunta, si se pregunta por una.
+    pregunta, si se pregunta por una. `juegos` (M-6) es la LISTA de juegos
+    habilitados para escribir; con un solo juego, `(juego,)`.
     """
 
-    __slots__ = ("causa", "juego", "pedido")
+    __slots__ = ("causa", "juego", "pedido", "juegos")
 
-    def __init__(self, causa: str, juego: Optional[str], pedido: Optional[str] = None):
+    def __init__(self, causa: str, juego: Optional[str], pedido: Optional[str] = None,
+                 juegos: Optional[tuple] = None):
         if causa not in CAUSAS_DE_PERMISO:
             raise ValueError(f"causa de permiso desconocida: {causa!r}")
         self.causa = causa
         self.juego = juego
         self.pedido = pedido
+        self.juegos = tuple(juegos) if juegos is not None else juegos_con_escritura(juego)
 
     @property
     def habilitado(self) -> bool:
         return self.causa == PERMISO_HABILITADO
 
+    def _lista(self) -> str:
+        return ", ".join(f"«{j}»" for j in self.juegos)
+
     @property
     def mensaje(self) -> str:
         """Lo que pasa, en lenguaje de producto."""
+        if self.causa == PERMISO_HABILITADO and len(self.juegos) > 1:
+            if self.pedido:
+                return f"Añadir al conocimiento está habilitado para el juego «{self.pedido}»."
+            return f"Añadir al conocimiento está habilitado para los juegos {self._lista()}."
         if self.causa == PERMISO_HABILITADO:
             return f"Añadir al conocimiento está habilitado para el juego «{self.juego}»."
         if self.causa == PERMISO_DESACTIVADO:
@@ -331,6 +372,10 @@ class PermisoDeAplicar:
             return ("Añadir al conocimiento está activado, pero la configuración no "
                     "dice en qué juego se puede escribir, así que no se ofrece ni se "
                     "aplica nada.")
+        if len(self.juegos) > 1:
+            return (f"Añadir al conocimiento está habilitado solo para los juegos "
+                    f"{self._lista()}, y esta ingesta es del juego «{self.pedido}», "
+                    "así que no se ofrece ni se aplica nada.")
         return (f"Añadir al conocimiento está habilitado solo para el juego "
                 f"«{self.juego}», y esta ingesta es del juego «{self.pedido}», así "
                 "que no se ofrece ni se aplica nada.")
@@ -346,7 +391,10 @@ class PermisoDeAplicar:
         elif self.causa == PERMISO_SIN_JUEGO:
             paso = f"indicar {juego}"
         else:
-            paso = f"cambiar el juego en el que se puede escribir por {juego}"
+            # M-6: se AÑADE el juego a la lista; cambiar uno por otro quitaria
+            # el permiso al juego que ya lo tenia.
+            paso = (f"añadir {juego} a la lista de juegos en los que se puede "
+                    "escribir (identificadores separados por comas, sin espacios)")
         # En PRODUCCION solo vale el fichero de entorno del servicio: el `.env`
         # del visor lo borra `deploy.sh` de cada release, y un permiso puesto
         # alli se perderia en silencio en el siguiente despliegue.
@@ -361,6 +409,7 @@ class PermisoDeAplicar:
             "habilitado": self.habilitado,
             "causa": self.causa,
             "juego": self.juego,
+            "juegos": list(self.juegos),
             "pedido": self.pedido,
             "mensaje": self.mensaje,
             "que_hacer": self.que_hacer,
@@ -373,17 +422,26 @@ def permiso_de_aplicar(workspace: Optional[str] = None) -> PermisoDeAplicar:
     Misma regla EXACTA que el gate del writer (`S9K_ALLOW_REAL_INGEST` vale
     exactamente "1" y `S9K_WRITER_WORKSPACE` coincide con el juego), para que
     lo que dice la pantalla sea lo que el gate hara. Sin `workspace` responde
-    a «¿esta habilitado, y para que juego?».
+    a «¿esta habilitado, y para que juegos?».
+
+    M-6: `S9K_WRITER_WORKSPACE` admite una LISTA de juegos separados por comas
+    (`juegos_con_escritura`). El juego de la ingesta tiene que ser
+    EXACTAMENTE uno de ellos; un solo valor sin comas se comporta igual que
+    siempre.
     """
     declarado = declaracion_de_escritura()
     juego = declarado[ENV_WRITER_WORKSPACE] or None
+    juegos = juegos_con_escritura(juego)
     if declarado[ENV_ALLOW_REAL_INGEST] != "1":
-        return PermisoDeAplicar(PERMISO_DESACTIVADO, juego, workspace)
-    if not juego:
-        return PermisoDeAplicar(PERMISO_SIN_JUEGO, None, workspace)
-    if workspace is not None and juego != workspace:
-        return PermisoDeAplicar(PERMISO_OTRO_JUEGO, juego, workspace)
-    return PermisoDeAplicar(PERMISO_HABILITADO, juego, workspace)
+        return PermisoDeAplicar(PERMISO_DESACTIVADO, juego, workspace, juegos)
+    if not juegos:
+        return PermisoDeAplicar(PERMISO_SIN_JUEGO, None, workspace, ())
+    if workspace is not None and workspace not in juegos:
+        return PermisoDeAplicar(PERMISO_OTRO_JUEGO, juego, workspace, juegos)
+    if workspace is not None and len(juegos) > 1:
+        # El juego para el que SI esta habilitado es el pedido, no la lista.
+        return PermisoDeAplicar(PERMISO_HABILITADO, workspace, workspace, juegos)
+    return PermisoDeAplicar(PERMISO_HABILITADO, juego, workspace, juegos)
 
 #: Códigos ESTABLES de esta capacidad. Son los que el panel convierte en frase;
 #: ninguno lleva ruta, traza ni identidad interna.
@@ -1603,7 +1661,9 @@ class ReviewApplyService:
                 # LA MISMA DECLARACION QUE HA LEIDO `_habilitado`: entorno del
                 # proceso > `.env`. Con `os.environ` a pelo, lo escrito en `.env`
                 # habilitaba el boton y el gate lo rechazaba.
-                env=entorno_del_gate(),
+                # M-6: con el juego de ESTE plan, que es el que el gate compara
+                # con valor exacto; solo se le entrega si esta habilitado.
+                env=entorno_del_gate(workspace),
             )
             salida = motor.apply_v3(
                 documento, peticion, writer=writer, provenance=paquete

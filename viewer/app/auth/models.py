@@ -91,6 +91,9 @@ class Session:
     # M5a: partida activa de esta sesión (docs/v3/49 §2.6). None = sin partida
     # seleccionada -> solo capa juego visible.
     active_partida: Optional[str] = None
+    # M-3: juego activo de esta sesion. None = ninguno elegido (se abre el
+    # juego por defecto si el usuario lo tiene concedido; ver `authz.juegos`).
+    active_workspace: Optional[str] = None
 
     def is_valid(self, now: Optional[datetime] = None) -> bool:
         ts = now or _utcnow()
@@ -117,6 +120,22 @@ class PartidaAccess:
     # un permiso que el operador no sabe que ha dado.
     max_visible_session: Optional[int] = None
     character_id: Optional[str] = None
+
+
+@dataclass
+class WorkspaceAccess:
+    """Concesion usuario -> juego (M-2; USR §4 `UserWorkspacePermission.enabled`).
+
+    Sin rol por juego: el rol se concede por partida (R-2). `enabled=False` es
+    una retirada explicita que se conserva.
+    """
+
+    id: int
+    user_id: int
+    workspace: str
+    enabled: bool
+    granted_by: Optional[str]
+    granted_at: datetime
 
 
 @dataclass

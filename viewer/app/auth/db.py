@@ -14,9 +14,9 @@ from typing import Generator, Optional
 
 from app import config
 from app import service_identity
-from app.auth.models import AuditEvent, PartidaAccess, Session, User
+from app.auth.models import AuditEvent, PartidaAccess, Session, User, WorkspaceAccess
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _DB_PATH_DEFAULT = "viewer/state/auth.db"
 _local = threading.local()
@@ -234,10 +234,72 @@ _DDL_V4_CREATE = [
 #: Clave del sello de bootstrap dentro de `install_state`.
 BOOTSTRAP_KEY = "bootstrap_completed"
 
+#: v5 (M-2/M-3, varios juegos) -- ACCESO POR JUEGO y JUEGO ACTIVO POR SESION.
+#:
+#: `workspace_access` es la concesion usuario -> juego (USR §4
+#: `UserWorkspacePermission.enabled`). Vive en ESTA base, no en `access.db`,
+#: por la misma decision de 49 §13 que puso aqui `partida_access`: una sola
+#: autoridad de autorizacion del visor. SIN `role_in_workspace`: el rol se
+#: concede por partida (R-2), y tenerlo en dos sitios seria tener dos
+#: respuestas a la misma pregunta.
+#:
+#: `enabled=0` es una RETIRADA explicita y se conserva la fila: un usuario con
+#: el acceso retirado no vuelve a recibir el juego por ninguna regla implicita
+#: (`authz.juegos.juegos_accesibles`).
+#:
+#: `sessions.active_workspace` es el juego con el que trabaja la sesion (USR
+#: §5, 49 §13: una mesa activa, ahora tambien un juego activo). NULL = ninguno
+#: elegido: se usa el juego por defecto si el usuario lo tiene concedido.
+_DDL_V5_ALTER = [
+    "ALTER TABLE sessions ADD COLUMN active_workspace TEXT",
+]
+
+_DDL_V5_CREATE = [
+    """
+    CREATE TABLE IF NOT EXISTS workspace_access (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        workspace TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        granted_by TEXT,
+        granted_at TEXT NOT NULL,
+        UNIQUE(user_id, workspace)
+    )
+    """,
+]
+
 
 # ---------------------------------------------------------------------------
 # Migraciones
 # ---------------------------------------------------------------------------
+
+def _tiene_columna(conn: sqlite3.Connection, tabla: str, columna: str) -> bool:
+    """¿Existe ya esa columna en esa tabla? (pasos de migracion por existencia)."""
+    filas = conn.execute(f"PRAGMA table_info({tabla})").fetchall()
+    return any(f[1] == columna for f in filas)
+
+
+def _tiene_tabla(conn: sqlite3.Connection, tabla: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?", (tabla,)
+    ).fetchone() is not None
+
+
+def _faltan_objetos_v5(conn: sqlite3.Connection) -> bool:
+    """¿Le falta a esta base algo de la v5 (M-1)? Se mira el OBJETO, no el numero.
+
+    ORDEN DE FUSION con la v6 del narrador (PR #308): si esa se fusiona antes,
+    una base puede quedar sellada en v6 sin `workspace_access` ni
+    `sessions.active_workspace`. Con un `current < 5` esa base no recibiria
+    nunca estos objetos. Mirando si existen, los recibe venga de la version
+    que venga. Solo cuenta si la base ya tiene `sessions` (una base vacia la
+    crea `_DDL`).
+    """
+    if not _tiene_tabla(conn, "sessions"):
+        return False
+    return (not _tiene_tabla(conn, "workspace_access")
+            or not _tiene_columna(conn, "sessions", "active_workspace"))
+
 
 def _current_version(conn: sqlite3.Connection) -> int:
     """Versión de esquema de una conexión ya abierta.
@@ -299,7 +361,7 @@ def migrate(db_path: Optional[Path] = None) -> None:
                     f"Rollback correcto: código N-1 y RESTAURAR la copia v"
                     f"{SCHEMA_VERSION - 1} antes de abrir escrituras."
                 )
-            if current == SCHEMA_VERSION:
+            if current == SCHEMA_VERSION and not _faltan_objetos_v5(conn):
                 conn.close()
                 return
 
@@ -351,6 +413,25 @@ def migrate(db_path: Optional[Path] = None) -> None:
                         (BOOTSTRAP_KEY, _utcnow()),
                     )
 
+            # v5 (M-2/M-3): acceso por juego y juego activo por sesion. NO se
+            # rellena `workspace_access` a partir de nada: con un solo juego
+            # nadie necesita fila, y el paso a varios juegos escribe el acceso
+            # heredado en su momento (`authz.juegos.asegurar_acceso_heredado`).
+            #
+            # Se aplica por EXISTENCIA de los objetos, no por `current < 5`:
+            # ver `_faltan_objetos_v5` (orden de fusion con la v6 del
+            # narrador). Los dos pasos son idempotentes.
+            if not _tiene_columna(conn, "sessions", "active_workspace"):
+                for stmt in _DDL_V5_ALTER:
+                    try:
+                        conn.execute(stmt)
+                    except sqlite3.OperationalError as exc:
+                        if "duplicate column" not in str(exc).lower():
+                            raise
+            if not _tiene_tabla(conn, "workspace_access"):
+                for stmt in _DDL_V5_CREATE:
+                    conn.execute(stmt)
+
             conn.execute(
                 "INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (?, ?)",
                 (SCHEMA_VERSION, _utcnow()),
@@ -383,8 +464,9 @@ def ensure_migrated(db_path: Optional[Path] = None) -> None:
     schema_compat.assert_compatible(path)  # fuera de rango o desconocida -> raise
     conn = _connect(path)
     v = _current_version(conn)
+    faltan = _faltan_objetos_v5(conn)
     conn.close()
-    if v < SCHEMA_VERSION:
+    if v < SCHEMA_VERSION or faltan:
         migrate(path)
 
 
@@ -435,6 +517,8 @@ def _row_to_session(row: sqlite3.Row) -> Session:
         # Columna añadida en v2: ausente si la conexión ve una DB aún no
         # migrada (no debería ocurrir tras ensure_migrated, pero es fail-safe).
         active_partida=row["active_partida"] if "active_partida" in keys else None,
+        # Columna de v5 (M-3). Mismo trato que la de v2.
+        active_workspace=row["active_workspace"] if "active_workspace" in keys else None,
     )
 
 
@@ -1009,6 +1093,237 @@ def partida_exists(conn: sqlite3.Connection, workspace: str, partida_id: str) ->
 def get_partida_access_by_id(conn: sqlite3.Connection, access_id: int) -> Optional[PartidaAccess]:
     row = conn.execute("SELECT * FROM partida_access WHERE id = ?", (access_id,)).fetchone()
     return _row_to_partida_access(row) if row else None
+
+
+# ---------------------------------------------------------------------------
+# v5 (M-2/M-3): acceso por juego + juego activo de la sesion
+# ---------------------------------------------------------------------------
+
+def set_session_active_workspace(
+    conn: sqlite3.Connection, session_id: int, workspace: Optional[str]
+) -> None:
+    """Fija (o limpia, con None) el juego activo de una sesion.
+
+    Cambiar de juego LIMPIA la partida activa en la MISMA escritura: una
+    partida es de un juego, y dejarla puesta al cambiar de juego seria pedir a
+    la re-verificacion que la busque en un juego que no es el suyo (M-3).
+    """
+    if isinstance(workspace, str) and not workspace.strip():
+        workspace = None
+    conn.execute(
+        "UPDATE sessions SET active_workspace = ?, active_partida = NULL WHERE id = ?",
+        (workspace, session_id),
+    )
+    conn.commit()
+
+
+def _row_to_workspace_access(row: sqlite3.Row) -> WorkspaceAccess:
+    return WorkspaceAccess(
+        id=row["id"],
+        user_id=row["user_id"],
+        workspace=row["workspace"],
+        enabled=bool(row["enabled"]),
+        granted_by=row["granted_by"],
+        granted_at=_parse_dt(row["granted_at"]),
+    )
+
+
+def list_workspace_access(
+    conn: sqlite3.Connection,
+    *,
+    user_id: Optional[int] = None,
+    workspace: Optional[str] = None,
+) -> list[WorkspaceAccess]:
+    """Las concesiones de juego (habilitadas y retiradas), por usuario y juego."""
+    where: list[str] = []
+    params: list = []
+    if user_id is not None:
+        where.append("user_id = ?")
+        params.append(user_id)
+    if workspace is not None:
+        where.append("workspace = ?")
+        params.append(workspace)
+    clause = f"WHERE {' AND '.join(where)}" if where else ""
+    rows = conn.execute(
+        f"SELECT * FROM workspace_access {clause} ORDER BY user_id, workspace", params
+    ).fetchall()
+    return [_row_to_workspace_access(r) for r in rows]
+
+
+def set_workspace_access(
+    conn: sqlite3.Connection,
+    user_id: int,
+    workspace: str,
+    *,
+    enabled: bool,
+    granted_by: Optional[str] = None,
+) -> WorkspaceAccess:
+    """Concede (`enabled=True`) o RETIRA (`enabled=False`) un juego a un usuario.
+
+    La retirada NO borra la fila: una fila con `enabled=0` es una decision
+    explicita del administrador, y es lo que impide que una regla implicita
+    (las partidas del usuario, o el juego por defecto) se lo vuelva a dar.
+    """
+    if not isinstance(workspace, str) or not workspace.strip():
+        raise ValueError("set_workspace_access exige un workspace no vacio")
+    ws = workspace.strip()
+    now = _utcnow()
+    conn.execute(
+        """
+        INSERT INTO workspace_access (user_id, workspace, enabled, granted_by, granted_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, workspace) DO UPDATE SET
+            enabled = excluded.enabled,
+            granted_by = excluded.granted_by,
+            granted_at = excluded.granted_at
+        """,
+        (user_id, ws, 1 if enabled else 0, granted_by, now),
+    )
+    conn.commit()
+    row = conn.execute(
+        "SELECT * FROM workspace_access WHERE user_id = ? AND workspace = ?",
+        (user_id, ws),
+    ).fetchone()
+    return _row_to_workspace_access(row)
+
+
+#: Clave de `install_state` que deja escrito que el ACCESO HEREDADO ya se
+#: convirtio en concesiones explicitas, y de que juego (`sembrar_acceso_heredado`).
+CLAVE_ACCESO_HEREDADO = "acceso_heredado_por_juego"
+
+#: Quien firma esas concesiones (`granted_by`) y su auditoria.
+ACTOR_ACCESO_HEREDADO = "sistema: acceso heredado al pasar a varios juegos"
+
+
+#: Clave de `install_state` con el MOMENTO en que esta instalacion tuvo varios
+#: juegos por primera vez (`marcar_varios_juegos`). El acceso heredado solo se
+#: escribe a los usuarios creados ANTES de ese momento.
+CLAVE_VARIOS_JUEGOS_DESDE = "varios_juegos_desde"
+
+
+def varios_juegos_desde(conn: sqlite3.Connection) -> Optional[str]:
+    """Cuando se vio por primera vez mas de un juego, o `None` si nunca."""
+    row = conn.execute(
+        "SELECT value FROM install_state WHERE key = ?", (CLAVE_VARIOS_JUEGOS_DESDE,)
+    ).fetchone()
+    return row["value"] if row is not None else None
+
+
+def marcar_varios_juegos(conn: sqlite3.Connection) -> str:
+    """Deja escrito, UNA vez, el momento en que hay varios juegos. Devuelve el sello.
+
+    Es lo que separa a «los usuarios que ya existian cuando la instalacion
+    tenia un solo juego» (heredan su juego) de los creados despues (solo
+    tienen lo que se les conceda). Se escribe aunque el juego por defecto no
+    este declarado: un usuario creado mientras tanto, por ejemplo solo para B,
+    no puede recibir A cuando se declare. No confirma una transaccion ajena.
+    """
+    ya = varios_juegos_desde(conn)
+    if ya is not None:
+        return ya
+    if conn.in_transaction:
+        raise RuntimeError("marcar_varios_juegos: hay una transaccion abierta")
+    conn.execute(
+        "INSERT OR IGNORE INTO install_state (key, value, set_at) VALUES (?, ?, ?)",
+        (CLAVE_VARIOS_JUEGOS_DESDE, _utcnow(), _utcnow()),
+    )
+    conn.commit()
+    return varios_juegos_desde(conn)
+
+
+def acceso_heredado_sembrado(conn: sqlite3.Connection) -> Optional[str]:
+    """El juego cuyo acceso heredado ya se dejo escrito, o `None` si aun no."""
+    row = conn.execute(
+        "SELECT value FROM install_state WHERE key = ?", (CLAVE_ACCESO_HEREDADO,)
+    ).fetchone()
+    return row["value"] if row is not None else None
+
+
+def sembrar_acceso_heredado(
+    conn: sqlite3.Connection, workspace: str, evento: str, desde: str
+) -> list[str]:
+    """M-2: convierte en CONCESION ESCRITA el acceso que cada usuario tenia sin fila.
+
+    Con un solo juego, todo usuario lo ve sin concesion (como antes de M-1). Al
+    pasar a varios juegos solo cuenta lo concedido (USR §4: juegos del
+    despliegue ∩ concesiones habilitadas), asi que quien ya trabajaba con ese
+    juego lo conservaria solo si alguien lo escribe: esto lo escribe.
+
+    * Una fila `enabled=1` de `workspace` para cada usuario CREADO ANTES de
+      `desde` (el momento en que hubo varios juegos, `marcar_varios_juegos`)
+      que no tiene ninguna fila de ese juego (una retirada explicita se
+      respeta: no se reescribe). Un usuario creado despues no hereda nada:
+      dado de alta solo para B, no recibe A aunque el juego por defecto se
+      declare mas tarde. Tambien a los administradores que ya existian: hoy
+      ven todos los juegos por su rol, y si un dia dejan de serlo conservan
+      el que ya tenian.
+    * Un evento de auditoria `evento` por cada concesion escrita.
+    * El sello `CLAVE_ACCESO_HEREDADO` con el juego.
+
+    Todo en UNA transaccion: o queda escrito entero o no queda nada, y se
+    vuelve a intentar en la siguiente peticion. IDEMPOTENTE: con el sello ya
+    puesto no hace nada, y dos procesos a la vez no duplican ni filas
+    (`UNIQUE(user_id, workspace)`) ni auditoria (`BEGIN IMMEDIATE`).
+    Devuelve los nombres de usuario a los que se escribio la concesion.
+    """
+    if not isinstance(workspace, str) or not workspace.strip():
+        raise ValueError("sembrar_acceso_heredado exige un juego")
+    if not isinstance(desde, str) or not desde:
+        raise ValueError("sembrar_acceso_heredado exige el momento de varios juegos")
+    ws = workspace.strip()
+    if conn.in_transaction:
+        # No se cierra una transaccion AJENA: confirmarla aqui convertiria
+        # trabajo a medias de quien llama en definitivo. Se deja para la
+        # siguiente peticion, que llega sin transaccion abierta.
+        raise RuntimeError("sembrar_acceso_heredado: hay una transaccion abierta")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if acceso_heredado_sembrado(conn) is not None:
+            conn.rollback()
+            return []
+        now = _utcnow()
+        candidatos = conn.execute(
+            """
+            SELECT u.id, u.username FROM users u
+            WHERE u.created_at < ?
+              AND NOT EXISTS (SELECT 1 FROM workspace_access w
+                              WHERE w.user_id = u.id AND w.workspace = ?)
+            ORDER BY u.id
+            """,
+            (desde, ws),
+        ).fetchall()
+        escritos: list[str] = []
+        for fila in candidatos:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO workspace_access "
+                "(user_id, workspace, enabled, granted_by, granted_at) VALUES (?, ?, 1, ?, ?)",
+                (fila["id"], ws, ACTOR_ACCESO_HEREDADO, now),
+            )
+            if cur.rowcount != 1:
+                continue
+            escritos.append(fila["username"])
+            conn.execute(
+                """
+                INSERT INTO audit_events
+                    (created_at, user_id, username_snapshot, event_type, result,
+                     route, method, ip_hash, user_agent_hash, metadata_json)
+                VALUES (?, NULL, ?, ?, 'success', NULL, NULL, NULL, NULL, ?)
+                """,
+                (now, ACTOR_ACCESO_HEREDADO, evento, json.dumps({
+                    "target_user": fila["username"], "workspace": ws,
+                    "motivo": "acceso heredado: ya trabajaba con este juego "
+                              "cuando la instalacion tenia uno solo",
+                }, ensure_ascii=False)),
+            )
+        conn.execute(
+            "INSERT INTO install_state (key, value, set_at) VALUES (?, ?, ?)",
+            (CLAVE_ACCESO_HEREDADO, ws, now),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return escritos
 
 
 def _row_to_audit(row: sqlite3.Row) -> AuditEvent:
