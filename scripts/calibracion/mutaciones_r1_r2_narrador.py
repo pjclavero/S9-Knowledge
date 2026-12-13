@@ -19,9 +19,10 @@ del fallo, no el color):
   - R-1 revertido: una de las dos llaves abre el nivel de la otra;
   - el jugador ve `narrator` (por el motor y por el constructor);
   - el rol queda inerte; /rol no baja a jugador, no se audita, acepta un CSRF
-    falso o lo usa un gestor que no es administrador; conceder no se audita,
+    falso, salta el alcance del gestor o la guarda de juego del despliegue, o
+    el rol se lee del juego por defecto y no del activo; conceder no se audita,
     se concede narrador por omision, volver a conceder baja al narrador, o la
-    migracion lo regala.
+    migracion lo regala o solo migra por numero de version.
 
 USO
 ---
@@ -47,6 +48,7 @@ ADMIN = "viewer/app/routers/admin.py"
 #: Rutas RELATIVAS a `viewer/`: la suite del visor se ejecuta desde ahi.
 HTTP = "tests/test_r2_narrador_por_partida_http.py::"
 UNIT = "tests/test_r1_narrador_separado_de_secreto.py::"
+VARIOS = "tests/test_r2_narrador_varios_juegos.py::"
 
 
 class Mutacion:
@@ -308,16 +310,38 @@ MUTACIONES = [
         esperado="R2-ROL-SIN-CSRF",
     ),
     Mutacion(
-        nombre="/rol lo puede usar un gestor de accesos que no es administrador",
+        nombre="/rol no comprueba el alcance del gestor de accesos (M-1)",
         fichero=ADMIN,
-        viejo=('    admin: User = Depends(require_admin),\n'
-               '):\n'
-               '    """R-2: cambiar SOLO el rol'),
-        nuevo=('    admin: User = Depends(require_manage_access),\n'
-               '):\n'
-               '    """R-2: cambiar SOLO el rol'),
-        pruebas=[HTTP + "test_un_gestor_de_accesos_que_no_es_administrador_no_cambia_roles"],
-        esperado="R2-ROL-SIN-PERMISO",
+        viejo=("        _exigir_alcance_del_gestor(conn, admin, target_id=entry.user_id,\n"
+               "                                   workspace=entry.workspace)\n"),
+        nuevo=("        pass\n"),
+        pruebas=[VARIOS + "test_cambiar_el_rol_respeta_el_alcance_del_gestor",
+                 HTTP + "test_un_gestor_de_accesos_fuera_de_su_alcance_no_cambia_roles"],
+        esperado="R2-ROL-FUERA-DE-ALCANCE",
+    ),
+    Mutacion(
+        nombre="/rol nombra narrador en un juego que el despliegue no sirve (M-1/N-4)",
+        fichero=ADMIN,
+        viejo="        if rol == ROL_NARRADOR and not existencia.es_juego_del_despliegue(entry.workspace):\n",
+        nuevo="        if False:\n",
+        pruebas=[VARIOS + "test_no_se_nombra_narrador_en_un_juego_que_el_despliegue_no_sirve"],
+        esperado="R2-ROL-JUEGO-NO-SERVIDO",
+    ),
+    Mutacion(
+        nombre="el rol se lee del juego por defecto y no del juego activo (M-1)",
+        fichero=DEPS,
+        viejo="    workspace_del_rol = juego\n",
+        nuevo="    workspace_del_rol = _workspace_canonico_de_la_peticion(settings)\n",
+        pruebas=[VARIOS + "test_el_narrador_de_una_partida_de_B_la_ve_con_B_activo_y_nada_de_B_con_A_activo"],
+        esperado="R2-ROL-NO-ES-DEL-JUEGO-ACTIVO",
+    ),
+    Mutacion(
+        nombre="la columna del rol solo se migra por numero de version",
+        fichero=DB,
+        viejo='    return not _tiene_columna(conn, "partida_access", "role")\n',
+        nuevo="    return False\n",
+        pruebas=[HTTP + "test_una_base_sellada_en_v6_sin_la_columna_del_rol_la_recibe"],
+        esperado="R2-MIGRACION-POR-VERSION",
     ),
     Mutacion(
         nombre="conceder el rol de narrador no se audita",

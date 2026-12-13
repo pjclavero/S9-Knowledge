@@ -160,6 +160,11 @@
       <div class="v3r-context">
         <span>{{ item.source_id | e }}</span>
         <span>{{ item.episode_id | e }}</span>
+        {# P2: en un PDF la cita dice de que pagina sale. Sin pagina (Markdown,
+           TXT) no se pinta nada, ni un «pagina: no disponible». #}
+        {% if item.evidence is mapping and item.evidence.page is number %}
+        <span data-role="pagina-de-la-evidencia">página {{ item.evidence.page }}</span>
+        {% endif %}
         <span>efectiva: {{ item.engine_decision.effective_decision | default(item.engine_decision.decision) | default("Sin decisión") | e }}</span>
         <span>sombra: {{ item.engine_decision.shadow_decision | default("No disponible", true) | e }}</span>
       </div>

@@ -32,6 +32,7 @@ from app.auth.dependencies import (
 from app.auth.models import User
 from app.auth.security import enforce_auth_security
 from app.auth import db as auth_db
+from app.authz import juegos
 from app.authz.dependencies import get_filtered_provider, get_visibility_scope
 from app.authz.scope import VisibilityScope
 from app.chassis import FEATURE_SLOTS, ChassisContractError, install_nav_globals
@@ -494,7 +495,7 @@ def _reviews_workspace(request: Request, solicitado: str | None) -> str:
     """
     settings = get_settings()
     scope = get_visibility_scope(request)
-    ws = solicitado or settings.S9K_DEFAULT_WORKSPACE
+    ws = solicitado or juegos.workspace_por_defecto_de_la_peticion(request)
     if not scope.ctx.admin_full and ws not in scope.ctx.allowed_workspaces:
         raise HTTPException(status_code=404, detail="Workspace no encontrado")
     return ws
@@ -765,7 +766,7 @@ def home(request: Request, provider: GraphProvider = Depends(get_provider)):
         "index.html",
         {
             "provider_name": provider.name,
-            "workspace": settings.S9K_DEFAULT_WORKSPACE,
+            "workspace": juegos.workspace_por_defecto_de_la_peticion(request),
             "auth_user": guard,
         },
     )

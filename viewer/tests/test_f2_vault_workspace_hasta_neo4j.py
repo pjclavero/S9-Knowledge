@@ -253,10 +253,13 @@ def test_f2_el_workspace_del_perfil_es_el_que_acaba_en_neo4j(
     from app.authz.dependencies import _workspace_canonico_de_la_peticion
     from app.authz.context import build_viewer_context
 
-    assert existencia.workspace_canonico() == W, (
-        "el workspace canonico del despliegue NO es el del perfil: "
-        f"{existencia.workspace_canonico()!r} != {W!r}"
+    # M-1: el antiguo `workspace_canonico()` es hoy el juego POR DEFECTO, y
+    # con un solo perfil es el UNICO juego del despliegue.
+    assert existencia.juego_por_defecto() == W, (
+        "el juego por defecto del despliegue NO es el del perfil: "
+        f"{existencia.juego_por_defecto()!r} != {W!r}"
     )
+    assert existencia.juegos_del_despliegue() == (W,)
     contexto = build_viewer_context(
         role="reviewer", auth_enabled=True,
         default_workspace=_workspace_canonico_de_la_peticion(get_settings()),

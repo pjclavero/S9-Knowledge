@@ -66,6 +66,17 @@ WORKSPACE_PERMISSION_CHANGED = "WORKSPACE_PERMISSION_CHANGED"
 
 ALL_EVENT_TYPES += [WORKSPACE_PERMISSION_CHANGED]
 
+# M-2/M-3 (varios juegos): elegir el juego activo, y conceder o retirar un
+# juego a un usuario. Tres hechos distintos de los de partida: quien ve un
+# juego y quien ve una mesa dentro de el no son la misma decision.
+WORKSPACE_SELECTED = "WORKSPACE_SELECTED"
+WORKSPACE_ACCESS_GRANTED = "WORKSPACE_ACCESS_GRANTED"
+WORKSPACE_ACCESS_REVOKED = "WORKSPACE_ACCESS_REVOKED"
+
+ALL_EVENT_TYPES += [
+    WORKSPACE_SELECTED, WORKSPACE_ACCESS_GRANTED, WORKSPACE_ACCESS_REVOKED,
+]
+
 # ---------------------------------------------------------------------------
 # Helpers de registro
 # ---------------------------------------------------------------------------

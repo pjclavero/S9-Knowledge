@@ -19,6 +19,13 @@
      data-codigo="{{ autoridad_workspace.codigo | e }}">
   <strong>{{ autoridad_workspace.codigo | e }}</strong>
   <p style="margin:.4rem 0 0;">{{ autoridad_workspace.diagnostico | e }}</p>
+  {% if autoridad_workspace.varios_juegos %}
+  <p style="margin:.4rem 0 0;" data-role="aviso-varios-juegos">Esta instalación tiene
+  varios juegos y cada usuario trabaja con el que elige entre los suyos. La
+  configuración del entorno nombra un juego que no es ninguno de ellos, así que
+  ninguno es el juego por defecto: corrige el ajuste para que nombre uno de los
+  juegos, o déjalo vacío y concede los juegos usuario a usuario.</p>
+  {% else %}
   <p style="margin:.4rem 0 0;">Esta instalación resuelve
   <code>{{ autoridad_workspace.declarado_por_perfil | e }}</code> en todo el
   producto —permisos, partidas, revisión, apply y grafo—: lo declara el perfil
@@ -29,5 +36,6 @@
   (<code>S9K_DEFAULT_WORKSPACE=</code>). Retirar la variable del entorno
   <em>no</em> basta: el valor por defecto de la configuración vuelve a
   declararla y el aviso seguiría aquí.</p>
+  {% endif %}
 </div>
 {% endif %}

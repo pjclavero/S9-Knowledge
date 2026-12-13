@@ -674,6 +674,10 @@ def test_la_pantalla_ofrece_el_rol_y_lo_muestra_en_lenguaje_de_producto(entorno)
         "la pantalla promete al narrador la capa de juego"
     )
     assert "Mantener el rol actual" in html, "el formulario no ofrece mantener el rol"
+    assert "aportaciones de los jugadores de su partida" in html, (
+        "la pantalla no dice que el narrador ve las aportaciones de su partida"
+    )
+    assert "aviso_rol_y_juego" not in html, "con un solo juego no hay aviso de juego"
     assert 'action="/admin/partidas/' in html and '/rol"' in html
 
 
@@ -745,10 +749,11 @@ def test_el_csrf_derivado_en_las_pruebas_es_el_del_visor(entorno):
     assert despues.role == "narrador"
 
 
-def test_un_gestor_de_accesos_que_no_es_administrador_no_cambia_roles(entorno):
-    """Hasta que llegue la comprobacion de alcance del gestor de M-1 (#307),
-    nombrar narrador es cosa de la administracion: un gestor de accesos que no
-    es administrador recibe 403 y el rol no cambia."""
+def test_un_gestor_de_accesos_fuera_de_su_alcance_no_cambia_roles(entorno):
+    """Como `grant` y `revoke` (M-1): un gestor de accesos que no es
+    administrador solo actua en los juegos a los que el tiene acceso. Con el
+    juego RETIRADO al gestor, cambiar un rol en ese juego da 403 y no cambia
+    nada. (El caso con dos juegos esta en `test_r2_narrador_varios_juegos.py`.)"""
     import dataclasses
 
     from app.auth.dependencies import require_authenticated_user
@@ -762,6 +767,8 @@ def test_un_gestor_de_accesos_que_no_es_administrador_no_cambia_roles(entorno):
     gestor = _usuario(auth_db, db_path, "gestora", role="viewer")
     gestor = dataclasses.replace(gestor, capability_overrides={"can_manage_access": True})
     assert gestor.can_manage_access() and not gestor.is_admin()
+    with auth_db.get_conn(db_path) as conn:
+        auth_db.set_workspace_access(conn, gestor.id, WS, enabled=False, granted_by="gm")
     token, sesion = _sesion(auth_db, db_path, gestor)
     cliente = _cliente(app, token)
     # Un CSRF VALIDO para su sesion (la pantalla de partidas es de
@@ -774,11 +781,11 @@ def test_un_gestor_de_accesos_que_no_es_administrador_no_cambia_roles(entorno):
     finally:
         app.dependency_overrides.pop(require_authenticated_user, None)
     assert r.status_code == 403, (
-        f"R2-ROL-SIN-PERMISO: un gestor que no es administrador cambia roles ({r.status_code})"
+        f"R2-ROL-FUERA-DE-ALCANCE: un gestor cambia roles fuera de su alcance ({r.status_code})"
     )
     with auth_db.get_conn(db_path) as conn:
         (despues,) = auth_db.list_partida_access(conn, user_id=ana.id)
-    assert despues.role == "jugador", "R2-ROL-SIN-PERMISO: el rol ha cambiado"
+    assert despues.role == "jugador", "R2-ROL-FUERA-DE-ALCANCE: el rol ha cambiado"
 
 
 # ===========================================================================
@@ -829,18 +836,8 @@ def test_la_migracion_del_rol_parte_de_una_base_v5_con_las_tablas_de_M1(tmp_path
                                 password_hash="x", role="viewer")
     c = sqlite3.connect(db)
     c.execute("ALTER TABLE partida_access DROP COLUMN role")
-    # Lo que M-1 escribe en su v5 (mismo DDL que `fix/m1-varios-juegos`).
-    c.execute("ALTER TABLE sessions ADD COLUMN active_workspace TEXT")
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS workspace_access (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL REFERENCES users(id),
-            workspace TEXT NOT NULL,
-            enabled INTEGER NOT NULL DEFAULT 1,
-            granted_by TEXT,
-            granted_at TEXT NOT NULL,
-            UNIQUE(user_id, workspace)
-        )""")
+    # La base ya tiene lo que M-1 escribe en su v5 (`workspace_access` y
+    # `sessions.active_workspace`): la ha creado esta misma build.
     c.execute("INSERT INTO workspace_access (user_id, workspace, enabled, granted_at) "
               "VALUES (?, ?, 1, '2026-01-01T00:00:00')", (u.id, WS))
     c.execute("INSERT INTO partida_access (user_id, workspace, partida_id, granted_at, "
@@ -863,3 +860,34 @@ def test_la_migracion_del_rol_parte_de_una_base_v5_con_las_tablas_de_M1(tmp_path
         assert auth_db._tiene_columna(conn, "sessions", "active_workspace")
         version = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
         assert version == auth_db.SCHEMA_VERSION
+
+
+def test_una_base_sellada_en_v6_sin_la_columna_del_rol_la_recibe(tmp_path):
+    """Simetrico del de M-1 (`test_una_base_sellada_en_la_version_actual_sin_
+    los_objetos_de_M1_los_recibe`): una base ya sellada en la version ACTUAL
+    pero sin `partida_access.role` (otro orden de fusion) la recibe al migrar.
+    Por numero de version no se migraria nada: aqui solo vale la existencia."""
+    from app.auth import db as auth_db
+
+    db = tmp_path / "auth.db"
+    auth_db.ensure_migrated(db)
+    with auth_db.get_conn(db) as conn:
+        u = auth_db.create_user(conn, username="ana", display_name="Ana",
+                                password_hash="x", role="viewer")
+    c = sqlite3.connect(db)
+    c.execute("ALTER TABLE partida_access DROP COLUMN role")
+    c.execute("INSERT INTO partida_access (user_id, workspace, partida_id, granted_at, "
+              "max_visible_session) VALUES (?, ?, ?, '2026-01-01T00:00:00', 4)",
+              (u.id, WS, P_A))
+    c.commit()
+    version = c.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+    c.close()
+    assert version == auth_db.SCHEMA_VERSION
+
+    auth_db.ensure_migrated(db)
+    with auth_db.get_conn(db) as conn:
+        assert auth_db._tiene_columna(conn, "partida_access", "role"), (
+            "R2-MIGRACION-POR-VERSION: una base sellada en v6 sin `role` no la recibe"
+        )
+        (acceso,) = auth_db.list_partida_access(conn, user_id=u.id)
+        assert acceso.role == "jugador" and acceso.max_visible_session == 4

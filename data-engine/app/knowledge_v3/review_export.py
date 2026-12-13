@@ -64,19 +64,104 @@ def _lookup(items: list[Any], key: str, value: Any) -> dict[str, Any]:
     return {}
 
 
+class _Index:
+    """`_lookup` sin recorrer la lista en cada consulta. MISMA respuesta.
+
+    `_lookup` devuelve el PRIMER elemento cuyo `key` casa, y convierte cada
+    elemento a dict en cada consulta. Con una nota de dos parrafos da igual;
+    con un manual en PDF (decenas de miles de fragmentos y cientos de
+    propuestas) era una exportacion cuadratica que llamaba a `to_dict()`
+    millones de veces. Aqui cada elemento se convierte UNA vez y se indexa por
+    su primera aparicion, que es exactamente lo que `_lookup` devolvia.
+    """
+
+    def __init__(self, items: list[Any], key: str) -> None:
+        self._raws = [_dict(item) for item in items]
+        self._key = key
+        self._first: dict[Any, dict[str, Any]] = {}
+        for raw in self._raws:
+            try:
+                self._first.setdefault(raw.get(key), raw)
+            except TypeError:  # valor no indexable: solo `_lookup` lo encuentra
+                continue
+
+    def get(self, value: Any) -> dict[str, Any]:
+        try:
+            return self._first.get(value, {})
+        except TypeError:
+            return _lookup(self._raws, self._key, value)
+
+
+def _resolutions_by_mention(resolutions: list[Any]) -> dict[Any, dict[str, Any]]:
+    """`mention_id` -> la PRIMERA resolucion que la nombra (mismo orden que antes)."""
+    first: dict[Any, dict[str, Any]] = {}
+    for resolution_value in resolutions:
+        resolution = _dict(resolution_value)
+        for mention_id in resolution.get("mention_ids") or []:
+            try:
+                first.setdefault(mention_id, resolution)
+            except TypeError:
+                continue
+    return first
+
+
 def _mention_and_resolution(
     mention_ids: Any,
-    mentions: list[Any],
-    resolutions: list[Any],
+    mentions: "list[Any] | _Index",
+    resolutions: "list[Any] | dict[Any, dict[str, Any]]",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Resolve the first claim mention using the real plural contracts."""
+    """Resolve the first claim mention using the real plural contracts.
+
+    Admite las listas de siempre o los indices de `review_documents` (`_Index`
+    y `_resolutions_by_mention`); con los dos da la misma respuesta.
+    """
     mention_id = next(iter(mention_ids or []), None)
-    mention = _lookup(mentions, "mention_id", mention_id)
+    if isinstance(mentions, _Index):
+        mention = mentions.get(mention_id)
+    else:
+        mention = _lookup(mentions, "mention_id", mention_id)
+    if isinstance(resolutions, dict):
+        if mention_id is None:
+            return mention, {}
+        try:
+            return mention, resolutions.get(mention_id, {})
+        except TypeError:
+            return mention, {}
     for resolution_value in resolutions:
         resolution = _dict(resolution_value)
         if mention_id is not None and mention_id in (resolution.get("mention_ids") or []):
             return mention, resolution
     return mention, {}
+
+
+def _evidence_block(
+    episode: dict[str, Any],
+    fragment: dict[str, Any],
+    episode_text: str,
+    start: int,
+    end: int,
+) -> dict[str, Any]:
+    """La cita que ve el revisor, y su PAGINA cuando la fuente la tiene (P2).
+
+    En un libro de cuatrocientas paginas la cita sin pagina obliga a buscarla
+    a mano. La pagina sale del fragmento citado (o, si no la trae, de su
+    episodio), que es donde la puso el adaptador PDF.
+
+    Solo se anade cuando EXISTE: una fuente sin paginas (Markdown, TXT) no gana
+    una clave `page: null`, y su propuesta --y su `proposal_hash`-- quedan
+    byte a byte como antes.
+    """
+    block: dict[str, Any] = {
+        "start": start,
+        "end": end,
+        "literal_text": episode_text[start:end],
+    }
+    page = fragment.get("page")
+    if page is None:
+        page = episode.get("page")
+    if isinstance(page, int) and not isinstance(page, bool):
+        block["page"] = page
+    return block
 
 
 def _resolved_entity_id(resolution: dict[str, Any]) -> Any:
@@ -125,11 +210,12 @@ def review_documents(result: Any, *, workspace: str) -> list[dict[str, Any]]:
     documents: list[dict[str, Any]] = []
     config = getattr(result, "config_declared", {}) or {}
     for run in getattr(result, "runs", ()):
-        episodes = list(getattr(run, "episodes", ()))
-        claims = list(getattr(run, "claims", ()))
-        mentions = list(getattr(run, "mentions", ()))
-        resolutions = list(getattr(run, "resolutions", ()))
-        fragments = list(getattr(run, "fragments", ()))
+        # INDICES, no listas: ver `_Index`. Misma respuesta que `_lookup`.
+        episodes = _Index(list(getattr(run, "episodes", ())), "episode_id")
+        claims = _Index(list(getattr(run, "claims", ())), "claim_id")
+        mentions = _Index(list(getattr(run, "mentions", ())), "mention_id")
+        resolutions = _resolutions_by_mention(list(getattr(run, "resolutions", ())))
+        fragments = _Index(list(getattr(run, "fragments", ())), "fragment_id")
         shadow_by_claim_id = {
             _dict(record).get("claim_id"): _dict(record)
             for record in getattr(run, "shadow_decisions", ())
@@ -140,12 +226,12 @@ def review_documents(result: Any, *, workspace: str) -> list[dict[str, Any]]:
             if outcome not in EXPORTED_DECISIONS:
                 continue
             claim_id = decision.get("claim_id")
-            claim = _lookup(claims, "claim_id", claim_id)
+            claim = claims.get(claim_id)
             episode_id = decision.get("episode_id") or claim.get("episode_id") or "not_available"
-            episode = _lookup(episodes, "episode_id", episode_id)
+            episode = episodes.get(episode_id)
             episode_text = episode.get("text") or episode.get("content") or ""
             fragment_id = next(iter(claim.get("evidence_fragment_ids") or []), None)
-            fragment = _lookup(fragments, "fragment_id", fragment_id)
+            fragment = fragments.get(fragment_id)
             start = fragment.get("start_offset", fragment.get("start", 0))
             end = fragment.get("end_offset", fragment.get("end", start))
             try:
@@ -188,11 +274,7 @@ def review_documents(result: Any, *, workspace: str) -> list[dict[str, Any]]:
                 "source_id": getattr(run, "source_id", None) or "not_available",
                 "episode_id": episode_id,
                 "episode_text": episode_text,
-                "evidence": {
-                    "start": start,
-                    "end": end,
-                    "literal_text": episode_text[start:end],
-                },
+                "evidence": _evidence_block(episode, fragment, episode_text, start, end),
                 "proposal": proposal,
                 "engine_decision": {
                     "decision": outcome,

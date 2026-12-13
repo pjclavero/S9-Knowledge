@@ -713,8 +713,11 @@ def test_f2_perfil_ilegible_da_rojo_y_no_cae_al_entorno(entorno):
     assert _correr(entorno)["aislamiento.workspace"].estado == pf.ROJO
 
 
-def test_f2_dos_bovedas_discordantes_dan_rojo(entorno, tmp_path):
-    """Modo boveda con dos juegos que declaran workspaces distintos."""
+def test_f2_dos_bovedas_con_juegos_distintos_son_dos_juegos_y_el_del_ensayo_es_uno(
+    entorno, tmp_path
+):
+    """M-1: modo boveda con dos juegos que declaran workspaces DISTINTOS ya no
+    es un fallo: son dos juegos aislados, y el del ensayo es uno de ellos."""
     raiz = tmp_path / "bovedas"
     for carpeta, ws in (("juego-uno", WS), ("juego-dos", "ws-otro")):
         (raiz / carpeta).mkdir(parents=True)
@@ -723,8 +726,50 @@ def test_f2_dos_bovedas_discordantes_dan_rojo(entorno, tmp_path):
     entorno["S9K_VAULT_ROOT"] = str(raiz)
 
     r = _correr(entorno)["aislamiento.workspace"]
+    assert r.estado == pf.VERDE, r.detalle
+    assert "DISTINTOS" in r.detalle and "2 juegos" in r.detalle
+
+
+def test_m1_dos_carpetas_con_el_juego_del_ensayo_dan_rojo(entorno, tmp_path):
+    """N-4: dos carpetas que declaran el MISMO juego (el del ensayo): ese juego
+    no se carga, y el ensayo no puede ingerir nada de el."""
+    raiz = tmp_path / "bovedas"
+    for carpeta, ws in (("juego-uno", WS), ("juego-uno-bis", WS), ("juego-dos", "ws-otro")):
+        (raiz / carpeta).mkdir(parents=True)
+        (raiz / carpeta / "perfil-operador.json").write_text(
+            json.dumps({"workspace": ws}), encoding="utf-8")
+    entorno["S9K_VAULT_ROOT"] = str(raiz)
+
+    r = _correr(entorno)["aislamiento.workspace"]
     assert r.estado == pf.ROJO
-    assert "DISTINTOS" in r.detalle
+    assert "MISMO juego" in r.detalle
+
+
+def test_m1_el_juego_del_ensayo_tiene_que_estar_entre_los_declarados(entorno, tmp_path):
+    """Varios juegos, ninguno el del ensayo: ROJO con la causa de siempre."""
+    raiz = tmp_path / "bovedas"
+    for carpeta, ws in (("juego-uno", "ws-uno"), ("juego-dos", "ws-dos")):
+        (raiz / carpeta).mkdir(parents=True)
+        (raiz / carpeta / "perfil-operador.json").write_text(
+            json.dumps({"workspace": ws}), encoding="utf-8")
+    entorno["S9K_VAULT_ROOT"] = str(raiz)
+
+    r = _correr(entorno)["aislamiento.workspace"]
+    assert r.estado == pf.ROJO
+    assert "DISTINTO" in r.detalle
+
+
+def test_m6_el_writer_habilitado_para_varios_juegos_incluye_el_del_ensayo(entorno):
+    """M-6: `S9K_WRITER_WORKSPACE` admite una lista de juegos separados por
+    comas; basta con que el del ensayo sea uno de ellos, con valor EXACTO."""
+    entorno["S9K_WRITER_WORKSPACE"] = f"otro-juego,{WS}"
+    resultados = _correr(entorno)
+    assert resultados["apply.habilitado"].estado == pf.VERDE, resultados["apply.habilitado"].detalle
+    assert resultados["aislamiento.workspace"].estado == pf.VERDE, (
+        resultados["aislamiento.workspace"].detalle)
+
+    entorno["S9K_WRITER_WORKSPACE"] = f"otro-juego, {WS}"  # con espacio: no es exacto
+    assert _correr(entorno)["apply.habilitado"].estado == pf.ROJO
 
 
 def test_f2_el_preflight_no_re_deriva_la_lectura_del_perfil(entorno):

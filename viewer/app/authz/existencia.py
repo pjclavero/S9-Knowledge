@@ -61,6 +61,17 @@ De modo que:
                              una concesión. Sigue siendo el censo derivado de
                              concesiones — no hay otro — pero ya no es global.
 
+## M-1: varios juegos
+
+Lo anterior se escribió cuando el despliegue tenía UN workspace. Desde M-1 el
+despliegue tiene un CONJUNTO de juegos (todo perfil válido de la bóveda), y
+«workspace canónico» pasa a ser «uno de los juegos del despliegue»
+(`es_juego_del_despliegue`). La unidad de control no cambia: un workspace que
+no es un juego del despliegue sigue sin contener nada, y la existencia de una
+partida sigue siendo el PAR `(workspace, partida_id)`, ahora en el juego que
+corresponda. Qué juego mira cada petición no lo decide este módulo: es el juego
+activo del usuario (`authz.juegos`).
+
 ## Lo que este módulo NO arregla, y hay que decirlo
 
 Sin censo, **conceder una partida inventada sigue creándola** dentro del
@@ -76,42 +87,50 @@ import sqlite3
 from typing import Optional
 
 
-def workspace_canonico() -> str:
-    """El único workspace que este despliegue sabe resolver, o `""`.
+def juegos_del_despliegue() -> tuple:
+    """Los JUEGOS de este despliegue (M-1), ordenados. Vacío = ninguno.
 
-    Devuelve cadena vacía cuando no es determinable, y todos los llamantes
-    tratan eso como DENEGAR (fail-closed), igual que ya hacía
-    `_still_has_access`: sin ámbito efectivo no se concede acceso.
+    Antes de M-1 aquí vivía `workspace_canonico()`: «el ÚNICO workspace que
+    este despliegue sabe resolver». Con varios juegos en la misma bóveda y el
+    mismo Neo4j esa pregunta deja de tener respuesta, y sus consumidores se
+    reparten entre dos preguntas distintas que antes coincidían:
+
+      * «¿este workspace es un juego del despliegue?» -> `es_juego_del_despliegue`
+        (conceder, activar y re-verificar una partida; nombrar un juego);
+      * «¿con qué juego trabaja ESTA petición?» -> `authz.juegos`, el juego
+        ACTIVO del usuario, elegido por él entre los que tiene concedidos.
+
+    Vacío (sin autoridad resoluble) sigue significando DENEGAR.
     """
-    # RONDA 3: la autoridad es el PERFIL DE LA BOVEDA, no el entorno.
-    #
-    # Este es el otro extremo del mismo hueco que `authz/dependencies.py`:
-    # mientras esto leyera el entorno, `/admin/partidas` seguia ofreciendo un
-    # workspace distinto de aquel donde acaba el conocimiento, y conceder
-    # acceso al workspace real devolvia 400.
-    #
-    # La unidad de control del Corte 1 NO cambia: sigue habiendo UN workspace
-    # canonico y sigue siendo comparacion exacta. Lo que cambia es quien lo
-    # declara. Y `""` (sin autoridad resoluble) sigue significando DENEGAR.
+    from app.authz import autoridad_workspace  # noqa: PLC0415
+
+    return autoridad_workspace.resolver_por_peticion().juegos
+
+
+def juego_por_defecto() -> str:
+    """El juego que se abre si nadie ha elegido otro, o `""`.
+
+    Con un solo juego es exactamente el `workspace_canonico()` de antes.
+    """
     from app.authz import autoridad_workspace  # noqa: PLC0415
 
     return autoridad_workspace.resolver_por_peticion().valor
 
 
-def es_workspace_canonico(workspace: Optional[str]) -> bool:
-    """¿Es `workspace` EL workspace del despliegue?
+def es_juego_del_despliegue(workspace: Optional[str]) -> bool:
+    """¿Es `workspace` UNO DE LOS JUEGOS del despliegue?
 
-    Comparación exacta contra el valor efectivo, tras recortar espacios. No hay
+    Comparación exacta contra cada juego, tras recortar espacios. No hay
     normalización de alias a propósito: `juego:leyenda` y `leyenda` son ámbitos
     distintos para todo el resto del código, y fingir aquí que son el mismo
     crearía una equivalencia que ningún otro consumidor respeta.
     """
-    canonico = workspace_canonico()
-    if not canonico:
+    juegos = juegos_del_despliegue()
+    if not juegos:
         return False
     if not isinstance(workspace, str) or not workspace.strip():
         return False
-    return workspace.strip() == canonico
+    return workspace.strip() in juegos
 
 
 def partida_existe(
@@ -121,14 +140,14 @@ def partida_existe(
 
     Dos condiciones, y las dos hacen falta:
 
-      1. `workspace` es el workspace canónico del despliegue. Un workspace
-         inventado no contiene partidas: no contiene nada, porque no existe.
+      1. `workspace` es un juego del despliegue (M-1). Un workspace inventado
+         no contiene partidas: no contiene nada, porque no existe.
       2. Hay al menos una concesión para ESE par en `partida_access`.
 
     Este es el único punto del producto que responde a la pregunta. Sus tres
     consumidores —conceder, activar y re-verificar— pasan por aquí.
     """
-    if not es_workspace_canonico(workspace):
+    if not es_juego_del_despliegue(workspace):
         return False
     from app.auth import db as auth_db
 

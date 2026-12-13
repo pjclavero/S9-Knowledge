@@ -155,6 +155,16 @@ def row_view(item: dict[str, Any]) -> dict[str, Any]:
         "evidence_after": _text(item.get("evidence_after")),
         "evidence_start": evidence.get("start"),
         "evidence_end": evidence.get("end"),
+        # P2 (P3-3): la PAGINA de la cita, cuando la fuente la tiene (PDF). Es
+        # la misma clave que pinta `/v3/review`; sin ella esta consola obligaba
+        # a buscar la cita a mano en un libro de cientos de paginas. Solo un
+        # entero: cualquier otra cosa es ausencia, no una pagina.
+        "evidence_page": (
+            evidence.get("page")
+            if isinstance(evidence.get("page"), int)
+            and not isinstance(evidence.get("page"), bool)
+            else None
+        ),
         "has_evidence": bool(_text(literal).strip()),
         # Candidato
         "subject": _clean(claim.get("subject")),

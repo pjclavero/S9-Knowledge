@@ -63,6 +63,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
+from app.authz import juegos
 from app.authz.dependencies import get_filtered_provider
 from app.chassis import FEATURE_SLOTS, slot_enabled
 from app.config import get_settings
@@ -167,7 +168,7 @@ def chassis_entities(
     if limit is None:
         limit = settings.S9K_VIEWER_DEFAULT_PAGE_SIZE
     q, limit, offset, sort, order = validar_listado(q, limit, offset, sort, order, settings)
-    ws = workspace or settings.S9K_DEFAULT_WORKSPACE
+    ws = workspace or juegos.workspace_por_defecto_de_la_peticion(request)
 
     try:
         # UNA sola fuente: el proveedor FILTRADO. `list_entities` aplica la
