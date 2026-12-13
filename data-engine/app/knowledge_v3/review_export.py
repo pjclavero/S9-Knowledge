@@ -164,11 +164,16 @@ def _evidence_block(
     # F-2. LA REGION, cuando el fragmento la tiene (OCR de una imagen o de una
     # pagina escaneada): caja normalizada [0,1] sobre la imagen o la pagina,
     # tal como la midio el proveedor. Mismo criterio que la pagina: solo si
-    # EXISTE, asi que una fuente de texto queda byte a byte como antes. No se
-    # recorta ni se copia la imagen: el contrato no lo preve.
+    # EXISTE, asi que una fuente de texto queda byte a byte como antes. El
+    # RECORTE de la region no va en el paquete: lo escribe la ingesta aparte
+    # (`knowledge_v3.recortes`), nombrado por el fragmento, y el visor lo sirve
+    # con la misma autorizacion que esta propuesta.
     region = _region_de(fragment.get("bbox"))
     if region is not None:
         block["bbox"] = region
+        fragment_id = fragment.get("fragment_id")
+        if isinstance(fragment_id, str) and fragment_id:
+            block["fragment_id"] = fragment_id
         media_type = fragment.get("media_type")
         if isinstance(media_type, str) and media_type:
             block["media_type"] = media_type

@@ -800,12 +800,81 @@ def _configuracion_ocr():
     return ocr_config
 
 
-def _entorno_de_unidad(unidad: str, timeout: float = 5.0) -> Optional[Dict[str, str]]:
-    """El entorno VIVO del proceso principal de una unidad, o `None` si no se puede leer.
+#: Las UNICAS variables del worker que la salud del OCR necesita. Todo lo demas
+#: del entorno del worker (la contrasena de Neo4j si alguien la puso ahi, una
+#: clave de proveedor...) no entra NUNCA en la memoria del visor.
+VARIABLES_DEL_OCR = frozenset({"PATH", "S9K_TESSERACT_CMD", "S9K_PDFTOPPM_CMD"})
+PREFIJOS_DEL_OCR = (b"S9K_OCR_", b"S9K_PDF_")
+#: Un nombre de variable mas largo no es de las nuestras.
+_NOMBRE_MAXIMO = 128
+#: Ni un valor permitido se acepta sin techo (el PATH mas largo razonable).
+_VALOR_MAXIMO = 8192
+_BLOQUE = 4096
+
+
+def _nombre_permitido(nombre: bytes) -> bool:
+    return (nombre.decode("ascii", "replace") in VARIABLES_DEL_OCR
+            or nombre.startswith(PREFIJOS_DEL_OCR))
+
+
+def _leer_environ(ruta: Path) -> Optional[Dict[str, str]]:
+    """`/proc/<pid>/environ` FILTRADO MIENTRAS SE LEE.
+
+    Se lee por bloques y se recorre byte a byte con dos estados (nombre /
+    valor): el valor de una variable que no esta en la lista no se acumula
+    nunca; se salta hasta el siguiente `\\0`. Ni el fichero entero ni ningun
+    valor ajeno llegan a existir como objeto del visor.
+    """
+    entorno: Dict[str, str] = {}
+    nombre = bytearray()
+    valor = bytearray()
+    en_valor = False
+    guardar = False
+    descartar_nombre = False
+    try:
+        with open(ruta, "rb") as fichero:
+            while True:
+                bloque = fichero.read(_BLOQUE)
+                if not bloque:
+                    break
+                for byte in bloque:
+                    if byte == 0:
+                        if en_valor and guardar:
+                            entorno[nombre.decode("ascii", "replace")] = valor.decode(
+                                "utf-8", "replace")
+                        nombre.clear()
+                        valor.clear()
+                        en_valor = guardar = descartar_nombre = False
+                    elif en_valor:
+                        if guardar and len(valor) < _VALOR_MAXIMO:
+                            valor.append(byte)
+                    elif byte == 0x3D:  # '='
+                        en_valor = True
+                        guardar = not descartar_nombre and _nombre_permitido(bytes(nombre))
+                        if not guardar:
+                            nombre.clear()
+                    elif not descartar_nombre:
+                        if len(nombre) >= _NOMBRE_MAXIMO:
+                            descartar_nombre = True
+                            nombre.clear()
+                        else:
+                            nombre.append(byte)
+                del bloque
+        if en_valor and guardar:
+            entorno[nombre.decode("ascii", "replace")] = valor.decode("utf-8", "replace")
+    except OSError:
+        return None
+    return entorno
+
+
+def _entorno_de_unidad(unidad: str, timeout: float = 5.0,
+                       proc: Path = Path("/proc")) -> Optional[Dict[str, str]]:
+    """El entorno VIVO del worker, SOLO las variables del OCR, o `None`.
 
     Solo lectura y sin privilegios, como `check_state_validation`:
     `systemctl show -p MainPID` y `/proc/<pid>/environ` (legible por el mismo
-    usuario de servicio).
+    usuario de servicio), filtrado DURANTE la lectura (`_leer_environ`): solo
+    `PATH`, `S9K_TESSERACT_CMD`, `S9K_PDFTOPPM_CMD`, `S9K_OCR_*` y `S9K_PDF_*`.
     """
     if not shutil.which("systemctl"):
         return None
@@ -814,18 +883,20 @@ def _entorno_de_unidad(unidad: str, timeout: float = 5.0) -> Optional[Dict[str, 
                              capture_output=True, text=True, timeout=timeout).stdout.strip()
     except Exception:  # noqa: BLE001 - un check nunca lanza
         return None
-    if not pid or pid == "0":
+    if not pid.isdigit() or pid == "0":
         return None
+    return _leer_environ(proc / pid / "environ")
+
+
+def _temporal_disponible(directorio: Optional[str]) -> bool:
+    """¿El `S9K_OCR_TMPDIR` declarado existe, es un directorio y se puede escribir?"""
+    if not directorio:
+        return True  # sin declarar: el temporal del sistema
     try:
-        crudo = Path("/proc/%s/environ" % pid).read_bytes()
+        ruta = Path(directorio)
+        return ruta.is_dir() and os.access(ruta, os.W_OK | os.X_OK)
     except OSError:
-        return None
-    entorno: Dict[str, str] = {}
-    for linea in crudo.split(b"\0"):
-        nombre, igual, valor = linea.partition(b"=")
-        if igual:
-            entorno[nombre.decode("utf-8", "replace")] = valor.decode("utf-8", "replace")
-    return entorno
+        return False
 
 
 def check_ocr(unidad: str = "s9-knowledge-worker.service",
@@ -875,11 +946,22 @@ def check_ocr(unidad: str = "s9-knowledge-worker.service",
                     faltan.append("idioma %s de tesseract (paquete tesseract-ocr-%s)" % (i, i))
         if pdftoppm is None:
             faltan.append("pdftoppm (paquete poppler-utils)")
+        temporal = _temporal_disponible(config.directorio_temporal)
     detalles = {"unidad": unidad, "tesseract": tesseract is not None,
                 "pdftoppm": pdftoppm is not None,
                 "idiomas_pedidos": idiomas, "idiomas_instalados": instalados,
                 "max_paginas_ocr": config.max_paginas,
+                "temporal": "OK" if temporal else "OCR_TEMPORAL_NO_DISPONIBLE",
                 "avisos": list(config.avisos), "faltan": faltan}
+    if not temporal:
+        # Un directorio declarado que no existe no es «falta tesseract»: tiene
+        # su propio codigo, el MISMO que da la ingesta.
+        return _result("ocr", HealthStatus.DEGRADED,
+                       "OCR local no disponible para el worker: S9K_OCR_TMPDIR no existe o "
+                       "no se puede escribir; las imagenes y los PDF escaneados terminaran "
+                       "en OCR_TEMPORAL_NO_DISPONIBLE%s"
+                       % ("; ademas falta %s" % ", ".join(faltan) if faltan else ""),
+                       detalles, latency_ms=t.ms + t2.ms)
     if faltan:
         return _result("ocr", HealthStatus.DEGRADED,
                        "OCR local no disponible para el worker: falta %s; las imagenes y "

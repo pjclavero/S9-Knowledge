@@ -11,21 +11,21 @@ Solo una caja VALIDA es una region: cuatro numeros en [0,1], anchura y altura
 mayores que cero, sin salirse de la imagen. Cualquier otra cosa es AUSENCIA
 (`None`), nunca una caja inventada.
 
-EL MARCO, Y POR QUE NO HAY RECORTE
-----------------------------------
+EL MARCO Y EL RECORTE
+---------------------
 Con la region viaja el MARCO (`frame`: ancho y alto en pixeles de la imagen o
 la pagina leida, medidos por el proveedor OCR). La caja se pinta sobre un
 rectangulo con ESA proporcion (`aspect-ratio`), no sobre un cuadrado fijo: una
 caja en la mitad de un A4 apaisado cae donde cae en el original.
 
-No se sirve un recorte de la imagen porque el visor no puede hacerlo bien
-hoy: (1) no tiene Pillow ni pypdf (`viewer/requirements.txt`, con hashes), y
-pdftoppm no esta declarado para su unidad; (2) el paquete de revision no
-lleva una ruta de la fuente que el visor pueda resolver bajo autorizacion
-(`source_path` va vacio a proposito); y (3) servir bytes de la fuente exige
-comprobar, por usuario, la visibilidad de la fuente entera, no la de la
-afirmacion (politica de procedencia: ver una afirmacion da acceso solo al
-fragmento soportante). Hacerlo a medias seria un agujero; se deja declarado.
+El RECORTE (lo que se leyo, como imagen) no lo hace el visor: no tiene Pillow
+ni la fuente. Lo hace la INGESTA, que si tiene la imagen en memoria
+(`knowledge_v3.recortes`), y lo deja junto al paquete de revision. El visor
+solo lo SIRVE (`app/recortes.py`), y por la MISMA autorizacion que el
+fragmento: la ruta de revision exige que la propuesta sea visible en el ambito
+de quien pide, y la de resultado que la asercion lo sea y que el fragmento sea
+uno de SUS soportes. Nunca la fuente entera: solo el trozo soportante (politica
+de procedencia).
 """
 from __future__ import annotations
 

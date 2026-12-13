@@ -52,8 +52,14 @@ LECTOR = "viewer/app/providers/provenance_reader.py"
 REGION = "viewer/app/evidence_region.py"
 SALUD = "viewer/app/health/runner.py"
 CHECKS = "viewer/app/health/checks.py"
+IMAGEN = "data-engine/app/knowledge_v3/multimodal/providers/imagen.py"
+RECORTES = "data-engine/app/knowledge_v3/recortes.py"
+SERVICIO_REVISION = "viewer/app/services/v3_review.py"
+PARCIAL_REGION = "viewer/app/templates/chassis/_region_de_la_evidencia.html"
+FICHA_RESULTADO = "viewer/app/templates/resultado/evidencia.html"
 TEST = "data-engine/app/tests/test_f1_ocr_imagenes.py"
 TEST_VISOR = "viewer/tests/test_f1_ocr_en_el_visor.py"
+TEST_RECORTE = "viewer/tests/test_f2_recorte_de_la_evidencia.py"
 
 
 def t(*nombres: str) -> tuple:
@@ -186,9 +192,9 @@ MUTACIONES = [
     Mutacion("la ficha de procedencia del resultado pierde la region",
              RESULTADO,
              '        filas.append({"fragmento": fr, "episodio": episodio, "fuente": fuente,\n'
-             '                      "region": region})\n',
+             '                      "region": region, "recorte_url": recorte_url})\n',
              '        filas.append({"fragmento": fr, "episodio": episodio, "fuente": fuente,\n'
-             '                      "region": None})\n',
+             '                      "region": None, "recorte_url": recorte_url})\n',
              (TEST_VISOR,), ("F1 REGION NO LLEGA AL RESULTADO:",)),
     Mutacion("el lector del grafo no pide la region",
              LECTOR,
@@ -208,8 +214,8 @@ MUTACIONES = [
 
     # --- P1: imagenes de varias paginas -------------------------------------
     Mutacion("P1: el OCR lee siempre el primer fotograma del TIFF",
-             TESSERACT,
-             "                image.seek(page - 1)\n",
+             IMAGEN,
+             "                imagen.seek(page - 1)\n",
              "                pass\n",
              t("test_un_tiff_de_tres_paginas_lee_la_2_y_la_3_y_declara_la_1"),
              ("F1 TIFF MULTIPAGINA:",)),
@@ -262,7 +268,7 @@ MUTACIONES = [
              ("F1 PROCESOS:",)),
     Mutacion("TEMPORALES: Tesseract escribe fuera del directorio de la ingesta",
              INGEST_CLI,
-             "            temp_dir=ocr_temporal.directorio(),\n",
+             "            temp_dir=temporal,\n",
              "",
              t("test_los_temporales_del_ocr_van_al_directorio_de_la_ingesta_y_se_borran"),
              ("F1 TEMPORALES:",)),
@@ -316,7 +322,7 @@ MUTACIONES = [
     Mutacion("ENORME: la imagen reducida proyecta sus cajas como si fuera la original",
              TESSERACT,
              "        return output.getvalue(), cropped.width, cropped.height, frame\n",
-             "        return output.getvalue(), width, height, frame\n",
+             "        return output.getvalue(), ancho_original, alto_original, frame\n",
              t("test_una_imagen_grande_y_legitima_se_reduce_y_su_caja_sigue_en_su_sitio"),
              ("F1 IMAGEN ENORME:",)),
     Mutacion("ENORME: una bomba se dice «fallo del OCR», no «demasiado grande»",
@@ -361,9 +367,9 @@ MUTACIONES = [
 
     # --- P2 · orientacion ---------------------------------------------------
     Mutacion("EXIF: la foto se lee sin orientar",
-             TESSERACT,
-             "            return ImageOps.exif_transpose(image)\n",
-             "            return image\n",
+             IMAGEN,
+             "            transposicion = _TRANSPOSICIONES.get(orientacion)\n",
+             "            transposicion = None\n",
              t("test_una_foto_con_orientacion_exif_6_se_lee_derecha"),
              ("F1 EXIF:",)),
 
@@ -418,6 +424,99 @@ MUTACIONES = [
              "    if modulo is None or entorno is None:\n",
              "    if modulo is None:\n",
              (TEST_VISOR,), ("F1 SALUD:",)),
+
+    # --- ronda 3 · P2: laminas ilustradas y texto nativo ---------------------
+    Mutacion("LAMINA: una lamina con texto de cuerpo se trata como escaneo",
+             ADAPTADOR_PDF,
+             "        return IMAGEN_DOMINANTE if texto_solo_en_los_bordes(page) else "
+             "IMAGEN_ILUSTRADA\n",
+             "        return IMAGEN_DOMINANTE\n",
+             t("test_una_lamina_ilustrada_conserva_su_texto_nativo_y_no_pasa_por_el_ocr",
+               "test_un_libro_de_mas_de_50_laminas_no_inventa_carencias"),
+             ("F1 LAMINA ILUSTRADA:", "F1 CARENCIA FALSA:")),
+    Mutacion("LAMINA: el OCR de un escaneo SUSTITUYE su texto nativo",
+             ADAPTADOR_PDF,
+             "                por_pagina[pagina] = nativo_eps + (\n",
+             "                por_pagina[pagina] = [] + (\n",
+             t("test_un_escaneo_con_pie_conserva_el_pie_y_el_ocr_solo_anade_lo_nuevo"),
+             ("F1 NATIVO SUSTITUIDO:",)),
+    Mutacion("LAMINA: el OCR repite lo que el texto nativo ya tiene",
+             ADAPTADOR_PDF,
+             '        if nativo.strip() and (result.text or "").strip():\n',
+             "        if False:\n",
+             t("test_un_escaneo_con_pie_conserva_el_pie_y_el_ocr_solo_anade_lo_nuevo"),
+             ("F1 NATIVO DUPLICADO:",)),
+
+    # --- ronda 3 · P3: Form XObjects ----------------------------------------
+    Mutacion("FORM: la cobertura no entra en los Form XObjects",
+             ADAPTADOR_PDF,
+             '            elif subtipo == "/Form" and profundidad < PROFUNDIDAD_MAXIMA_DE_FORMS:\n',
+             "            elif False:\n",
+             t("test_un_escaneo_envuelto_en_un_form_cuenta_como_imagen"),
+             ("F1 FORM:",)),
+
+    # --- ronda 3 · P2: pixeles decodificados y memoria -----------------------
+    Mutacion("MEMORIA: una JPEG enorme se decodifica entera (sin draft)",
+             IMAGEN,
+             '                imagen.draft("L", (max(1, math.ceil(ancho * escala)),\n'
+             "                                   max(1, math.ceil(alto * escala))))\n",
+             "                pass\n",
+             t("test_una_foto_de_mas_de_40_mp_se_lee_reducida_dentro_del_presupuesto"),
+             ("F1 FOTO GRANDE:", "F1 MEMORIA:")),
+    Mutacion("MEMORIA: lo decodificado no se compara con el tope",
+             IMAGEN,
+             "            if decodificado > max_pixeles:\n",
+             "            if False:\n",
+             t("test_una_png_de_mas_de_40_mp_tiene_su_codigo_de_documento"),
+             ("F1 IMAGEN ENORME:",)),
+
+    # --- ronda 3 · P3: TMPDIR y salud ---------------------------------------
+    Mutacion("TEMPORAL: un TMPDIR ausente se dice con otro codigo",
+             INGEST_CLI,
+             "            code=OCR_TEMPORAL_NO_DISPONIBLE,\n",
+             "            code=OCR_FALLIDO,\n",
+             t("test_un_directorio_temporal_ausente_dice_ocr_temporal_no_disponible"),
+             ("F1 TEMPORAL:",)),
+    Mutacion("SALUD: el entorno del worker se lee entero (el secreto entra en el visor)",
+             CHECKS,
+             "                        guardar = not descartar_nombre and "
+             "_nombre_permitido(bytes(nombre))\n",
+             "                        guardar = not descartar_nombre\n",
+             (TEST_VISOR,), ("F1 SALUD SECRETO:",)),
+    Mutacion("SALUD: no se comprueba que el TMPDIR del OCR exista",
+             CHECKS,
+             "        temporal = _temporal_disponible(config.directorio_temporal)\n",
+             "        temporal = True\n",
+             (TEST_VISOR,), ("F1 SALUD:",)),
+
+    # --- ronda 3 · F-2: el recorte ------------------------------------------
+    Mutacion("RECORTE: el recorte no corresponde a la caja (se guarda la imagen entera)",
+             RECORTES,
+             "    x, y, ancho, alto = caja\n",
+             "    x, y, ancho, alto = 0.0, 0.0, 1.0, 1.0\n",
+             t("test_el_recorte_de_la_region_existe_y_corresponde_a_su_caja"),
+             ("F1 RECORTE NO ES SU CAJA:",)),
+    Mutacion("RECORTE: la revision sirve el recorte sin la politica de la propuesta",
+             SERVICIO_REVISION,
+             '            if (proposal["workspace"] == workspace and allowed.allows(proposal)\n',
+             '            if (proposal["workspace"] == workspace\n',
+             (TEST_RECORTE,), ("F1 RECORTE SIN AUTORIZACION:",)),
+    Mutacion("RECORTE: el resultado sirve el recorte de un fragmento que no es soporte",
+             RESULTADO,
+             "        if fragmento.get(\"fragment_id\") == fragment_id and "
+             "fila.get(\"region\") is not None:\n",
+             "        if fila.get(\"region\") is not None:\n",
+             (TEST_RECORTE,), ("F1 RECORTE SIN AUTORIZACION:",)),
+    Mutacion("RECORTE: la ficha de revision no pinta el recorte",
+             PARCIAL_REGION,
+             "    {% if row.evidence_crop_url %}\n",
+             "    {% if false %}\n",
+             (TEST_RECORTE,), ("F1 RECORTE NO LLEGA A LA PANTALLA:",)),
+    Mutacion("RECORTE: la ficha del resultado no pinta el recorte",
+             FICHA_RESULTADO,
+             "          {% if ev.recorte_url %}\n",
+             "          {% if false %}\n",
+             (TEST_RECORTE,), ("F1 RECORTE NO LLEGA A LA PANTALLA:",)),
 ]
 
 

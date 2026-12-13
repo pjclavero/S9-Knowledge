@@ -64,7 +64,7 @@ from __future__ import annotations
 
 import io
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 from .. import errors
@@ -220,6 +220,22 @@ MAX_OPERACIONES_DE_CONTENIDO = 20000
 #: Por que una pagina necesita OCR.
 SIN_TEXTO_NATIVO = "NO_NATIVE_TEXT"
 IMAGEN_DOMINANTE = "IMAGE_DOMINANT"
+#: Pagina ILUSTRADA: imagen grande y texto nativo corto FUERA de los bordes (un
+#: pie de lamina, un rotulo, un parrafo). Su texto nativo es contenido de
+#: verdad: se lee tal cual, NO pasa por el OCR, no cuenta para el tope de
+#: paginas OCR y no genera ninguna carencia. Solo una pagina cuyo texto nativo
+#: cabe ENTERO en una franja de pie o de cabecera («Escaneado con
+#: CamScanner», un numero de pagina) es un escaneo (`IMAGEN_DOMINANTE`).
+IMAGEN_ILUSTRADA = "IMAGE_ILLUSTRATED"
+#: Fraccion del alto de la pagina que cuenta como franja de pie o de cabecera.
+FRANJA_DE_BORDE = 0.12
+#: Profundidad maxima de Form XObjects anidados que se recorre al medir la
+#: cobertura de imagen (un escaneo envuelto en un Form; un Form que se
+#: referencia a si mismo no puede colgar la medida).
+PROFUNDIDAD_MAXIMA_DE_FORMS = 8
+#: El OCR de una pagina escaneada con pie nativo no ha leido NADA que no
+#: estuviera ya en el texto nativo: se leyo, y no hay nada que anadir.
+OCR_SOLO_LO_NATIVO = "OCR_ONLY_NATIVE_TEXT"
 
 
 def _producto(m: list[float], ctm: list[float]) -> list[float]:
@@ -239,6 +255,9 @@ def cobertura_de_imagen(page: Any) -> float:
     alternativa equivalente a extraer las imagenes embebidas: dice CUANTO de la
     pagina es imagen y DONDE (la pagina se rasteriza entera y el OCR mide las
     cajas en coordenadas de PAGINA, que es lo que la evidencia necesita).
+    Un `Do` de un Form XObject se RECORRE (con su `/Matrix` y sus recursos),
+    hasta `PROFUNDIDAD_MAXIMA_DE_FORMS` niveles: un escaneo envuelto en un Form
+    es tan imagen como uno dibujado directamente.
     Cualquier fallo al mirarla es 0.0: sin poder medirla no se afirma nada.
     """
     try:
@@ -249,30 +268,10 @@ def cobertura_de_imagen(page: Any) -> float:
         contenido = page.get_contents()
         if contenido is None:
             return 0.0
-        recursos = page.get("/Resources")
-        recursos = recursos.get_object() if recursos is not None else {}
-        xobjetos = recursos.get("/XObject") if hasattr(recursos, "get") else None
-        xobjetos = xobjetos.get_object() if xobjetos is not None else {}
-        ctm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
-        pila: list[list[float]] = []
-        tapado = 0.0
-        for n, (operandos, operador) in enumerate(contenido.operations):
-            if n >= MAX_OPERACIONES_DE_CONTENIDO:
-                break
-            if operador == b"q":
-                pila.append(list(ctm))
-            elif operador == b"Q":
-                ctm = pila.pop() if pila else [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
-            elif operador == b"cm" and len(operandos) == 6:
-                ctm = _producto([float(x) for x in operandos], ctm)
-            elif operador in (b"Do", b"INLINE IMAGE"):
-                if operador == b"Do":
-                    nombre = operandos[0] if operandos else None
-                    objeto = xobjetos.get(nombre) if nombre is not None else None
-                    objeto = objeto.get_object() if objeto is not None else None
-                    if objeto is None or objeto.get("/Subtype") != "/Image":
-                        continue
-                tapado += abs(ctm[0] * ctm[3] - ctm[1] * ctm[2])
+        operaciones = [0]
+        tapado = _area_de_imagen(contenido.operations, _xobjetos_de(page.get("/Resources")),
+                                 [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 0, getattr(page, "pdf", None),
+                                 operaciones)
         return max(0.0, min(1.0, tapado / area))
     except SERVER_FAILURES:
         raise
@@ -280,8 +279,98 @@ def cobertura_de_imagen(page: Any) -> float:
         return 0.0
 
 
+def _xobjetos_de(recursos: Any) -> Any:
+    recursos = recursos.get_object() if recursos is not None else {}
+    xobjetos = recursos.get("/XObject") if hasattr(recursos, "get") else None
+    return xobjetos.get_object() if xobjetos is not None else {}
+
+
+def _area_de_imagen(operations: Any, xobjetos: Any, ctm: list[float], profundidad: int,
+                    pdf: Any, operaciones: list[int]) -> float:
+    """Area (en unidades de pagina) tapada por imagenes en un flujo de contenido."""
+    pila: list[list[float]] = []
+    tapado = 0.0
+    for operandos, operador in operations:
+        operaciones[0] += 1
+        if operaciones[0] > MAX_OPERACIONES_DE_CONTENIDO:
+            break
+        if operador == b"q":
+            pila.append(list(ctm))
+        elif operador == b"Q":
+            ctm = pila.pop() if pila else [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+        elif operador == b"cm" and len(operandos) == 6:
+            ctm = _producto([float(x) for x in operandos], ctm)
+        elif operador == b"INLINE IMAGE":
+            tapado += abs(ctm[0] * ctm[3] - ctm[1] * ctm[2])
+        elif operador == b"Do":
+            nombre = operandos[0] if operandos else None
+            objeto = xobjetos.get(nombre) if nombre is not None else None
+            objeto = objeto.get_object() if objeto is not None else None
+            if objeto is None:
+                continue
+            subtipo = objeto.get("/Subtype")
+            if subtipo == "/Image":
+                tapado += abs(ctm[0] * ctm[3] - ctm[1] * ctm[2])
+            elif subtipo == "/Form" and profundidad < PROFUNDIDAD_MAXIMA_DE_FORMS:
+                tapado += _area_de_forma(objeto, xobjetos, ctm, profundidad, pdf, operaciones)
+    return tapado
+
+
+def _area_de_forma(forma: Any, xobjetos_del_padre: Any, ctm: list[float], profundidad: int,
+                   pdf: Any, operaciones: list[int]) -> float:
+    """Un Form XObject: su `/Matrix` sobre la CTM y su flujo, un nivel mas abajo."""
+    from pypdf.generic import ContentStream
+
+    matriz = forma.get("/Matrix")
+    matriz = ([float(x) for x in matriz] if matriz is not None and len(matriz) == 6
+              else [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+    recursos = forma.get("/Resources")
+    xobjetos = _xobjetos_de(recursos) if recursos is not None else xobjetos_del_padre
+    flujo = ContentStream(forma, pdf)
+    return _area_de_imagen(flujo.operations, xobjetos, _producto(matriz, ctm),
+                           profundidad + 1, pdf, operaciones)
+
+
+def texto_solo_en_los_bordes(page: Any, franja: float = FRANJA_DE_BORDE) -> bool:
+    """¿TODO el texto nativo visible cae en una franja de pie o de cabecera?
+
+    Es la diferencia entre un escaneo con pie («Escaneado con CamScanner»,
+    numero de pagina) y una lamina ilustrada con su rotulo o su parrafo: la
+    posicion vertical de cada trozo de texto (matriz de texto por la CTM,
+    relativa a la `MediaBox`). Si no se puede situar el texto, se trata como
+    escaneo: la cobertura ya dijo que la pagina es casi toda imagen, y pasarla
+    por el OCR no pierde el texto nativo (se conserva igual).
+    """
+    try:
+        caja = page.mediabox
+        abajo, alto = float(caja.bottom), float(caja.height)
+        if alto <= 0:
+            return True
+        alturas: list[float] = []
+
+        def visitante(texto: Any, cm: Any, tm: Any, *_: Any) -> None:
+            if isinstance(texto, str) and texto.strip():
+                matriz = _producto([float(v) for v in tm[:6]], [float(v) for v in cm[:6]])
+                alturas.append((matriz[5] - abajo) / alto)
+
+        page.extract_text(visitor_text=visitante)
+        if not alturas:
+            return True
+        return all(h <= franja or h >= 1.0 - franja for h in alturas)
+    except SERVER_FAILURES:
+        raise
+    except Exception:  # noqa: BLE001 - sin poder situarlo, se lee con OCR
+        return True
+
+
 def motivo_de_ocr(page: Any, text: str, *, min_chars: int = MIN_NATIVE_CHARS) -> Optional[str]:
-    """`None` si el texto nativo vale; si no, POR QUE la pagina necesita OCR.
+    """`None` si el texto nativo vale; si no, que clase de pagina es.
+
+    * `SIN_TEXTO_NATIVO`: escaneada sin texto (OCR);
+    * `IMAGEN_DOMINANTE`: escaneada, con un texto nativo que cabe entero en
+      una franja de pie o cabecera (OCR, y el texto nativo se conserva);
+    * `IMAGEN_ILUSTRADA`: lamina con texto nativo de verdad (NO pasa por el
+      OCR: el texto nativo es el contenido; ver `necesita_ocr`).
 
     La MISMA decision en la sonda previa y en el adaptador.
     """
@@ -291,8 +380,53 @@ def motivo_de_ocr(page: Any, text: str, *, min_chars: int = MIN_NATIVE_CHARS) ->
         return SIN_TEXTO_NATIVO
     if (len("".join(text.split())) <= TEXTO_RESIDUAL_MAX
             and cobertura_de_imagen(page) >= COBERTURA_MINIMA_DE_IMAGEN):
-        return IMAGEN_DOMINANTE
+        return IMAGEN_DOMINANTE if texto_solo_en_los_bordes(page) else IMAGEN_ILUSTRADA
     return None
+
+
+def necesita_ocr(motivo: Optional[str]) -> bool:
+    """Solo las paginas ESCANEADAS van al OCR (y cuentan para su tope)."""
+    return motivo in (SIN_TEXTO_NATIVO, IMAGEN_DOMINANTE)
+
+
+def _normalizado(texto: str) -> str:
+    return " ".join("".join(c.lower() if c.isalnum() else " " for c in texto).split())
+
+
+def solo_lo_nuevo(result: VisualResult, nativo: str) -> Optional[VisualResult]:
+    """El resultado del OCR sin las lineas que YA estan en el texto nativo.
+
+    Una pagina escaneada con pie nativo conserva su texto nativo; el OCR solo
+    AÑADE lo que el nativo no tiene (el escaneo). `None` si no queda nada.
+    Las lineas que quedan se recolocan (offsets) sin tocar su caja.
+    """
+    base = _normalizado(nativo)
+    if not base:
+        return result
+    if not result.spans:
+        # Sin cajas por linea: se filtra por lineas del texto.
+        lineas = [linea for linea in (result.text or "").splitlines()
+                  if _normalizado(linea) and _normalizado(linea) not in base]
+        if not lineas:
+            return None
+        return replace(result, text="\n".join(lineas))
+    quedan = [s for s in result.spans
+              if _normalizado(s.text) and _normalizado(s.text) not in base]
+    if not quedan:
+        return None
+    if len(quedan) == len(result.spans):
+        return result
+    trozos: list[str] = []
+    spans = []
+    cursor = 0
+    for span in quedan:
+        if trozos:
+            trozos.append("\n")
+            cursor += 1
+        spans.append(replace(span, start=cursor, end=cursor + len(span.text)))
+        trozos.append(span.text)
+        cursor += len(span.text)
+    return replace(result, text="".join(trozos), spans=tuple(spans))
 
 
 @dataclass(frozen=True)
@@ -347,7 +481,7 @@ def probe_native_text(
         except Exception:  # noqa: BLE001 - la pagina, no el documento
             ilegibles.append(index + 1)
             continue
-        if motivo_de_ocr(page, text, min_chars=min_chars) is None:
+        if not necesita_ocr(motivo_de_ocr(page, text, min_chars=min_chars)):
             return NativeTextProbe(index + 1, total, tuple(ilegibles), probed_pages=index + 1)
     return NativeTextProbe(None, total, tuple(ilegibles), _text_outside_pages(reader),
                            probed_pages=tope)
@@ -403,13 +537,15 @@ class PdfAdapter(SourceAdapter):
 
     def _ocr_png(
         self, png: bytes, options: IngestOptions, page: int,
-        results: list[VisualResult],
+        results: list[VisualResult], nativo: str = "",
     ) -> tuple[Optional[EpisodeDraft], str]:
         """PNG de una pagina -> `(episodio OCR_TEXT, "")` o `(None, diagnostico)`.
 
         Un fallo de ESTA pagina (el OCR falla o no ve texto) devuelve su
         diagnostico y el documento sigue. Los fallos del servidor y la
-        violacion de politica suben.
+        violacion de politica suben. Con `nativo` (escaneo con pie), el
+        episodio OCR lleva solo lo que el texto nativo NO tiene; si no queda
+        nada, `(None, OCR_SOLO_LO_NATIVO)`.
         """
         region = VisualRegion(bbox=dict(FULL_PAGE_BBOX), region_id=f"p{page}", page=page)
         try:
@@ -438,6 +574,11 @@ class PdfAdapter(SourceAdapter):
         # Comprobacion POSTERIOR, como en la via visual: el resultado declara
         # siempre su clase de proveedor.
         exigir_proveedor_permitido(result.provider, options)
+        if nativo.strip() and (result.text or "").strip():
+            nuevo = solo_lo_nuevo(result, nativo)
+            if nuevo is None:
+                return None, OCR_SOLO_LO_NATIVO
+            result = nuevo
         episode = _episode_from_result(result, region)
         if not episode.text:
             return None, str(result.metadata.get("diagnostic") or OCR_SIN_TEXTO)
@@ -484,6 +625,7 @@ class PdfAdapter(SourceAdapter):
         por_pagina: dict[int, list[EpisodeDraft]] = {}
         nativos: dict[int, str] = {}
         candidatas: list[tuple[int, str]] = []  # (pagina, motivo)
+        ilustradas: list[int] = []
         unreadable: list[int] = []
         for index, page in enumerate(pages, start=1):
             try:
@@ -509,8 +651,12 @@ class PdfAdapter(SourceAdapter):
                 ]
                 continue
             motivo = motivo_de_ocr(page, text, min_chars=self.min_native_chars)
-            if motivo is None:
+            if not necesita_ocr(motivo):
+                # Texto nativo de verdad, tambien el de una lamina ILUSTRADA:
+                # se lee tal cual, sin OCR, sin tope y sin carencia.
                 por_pagina[index] = episodes_from_text(join_wrapped_lines(text), page=index)
+                if motivo == IMAGEN_ILUSTRADA:
+                    ilustradas.append(index)
             else:
                 nativos[index] = text
                 candidatas.append((index, motivo))
@@ -526,19 +672,33 @@ class PdfAdapter(SourceAdapter):
         # F-3. OCR de las paginas que lo necesitan, HASTA el tope.
         ocr_results: list[VisualResult] = []
         leidas: dict[int, EpisodeDraft] = {}
+        solo_nativo: set[int] = set()
         diagnosticos: dict[int, str] = {}
         fuera_de_tope: list[int] = []
+        #: F-2. La pagina DIBUJADA de cada pagina leida con OCR, para recortar
+        #: despues la region de cada fragmento (`knowledge_v3.recortes`).
+        imagenes: dict[int, bytes] = {}
         if self.ocr_enabled and candidatas:
             a_leer = [pagina for pagina, _ in candidatas][: self.max_ocr_pages]
             fuera_de_tope = [pagina for pagina, _ in candidatas][self.max_ocr_pages:]
+            motivos = dict(candidatas)
             for pagina, png, diagnostico in self._paginas_dibujadas(source.data, a_leer):
                 if png is None:
                     diagnosticos[pagina] = diagnostico or "OCR_PAGINA_NO_RASTERIZABLE"
                     continue
+                nativo = nativos[pagina] if motivos.get(pagina) == IMAGEN_DOMINANTE else ""
                 episodio, diagnostico = self._ocr_png(png, options, pagina,
-                                                      ocr_results)
+                                                      ocr_results, nativo)
                 if episodio is not None:
                     leidas[pagina] = episodio
+                    # Una copia REDUCIDA, no el PNG de 3508 px (memoria).
+                    from ...recortes import pagina_para_recortes
+
+                    copia = pagina_para_recortes(png)
+                    if copia is not None:
+                        imagenes[pagina] = copia
+                elif diagnostico == OCR_SOLO_LO_NATIVO:
+                    solo_nativo.add(pagina)
                 else:
                     diagnosticos[pagina] = diagnostico
 
@@ -547,8 +707,14 @@ class PdfAdapter(SourceAdapter):
         failed: dict[str, str] = {}
         image_without_ocr: list[int] = []
         for pagina, motivo in candidatas:
-            if pagina in leidas:
-                por_pagina[pagina] = [leidas[pagina]]
+            # El texto nativo de un escaneo con pie SE CONSERVA siempre: el OCR
+            # anade lo que el nativo no tiene, no lo sustituye.
+            nativo_eps = (
+                episodes_from_text(join_wrapped_lines(nativos[pagina]), page=pagina)
+                if motivo == IMAGEN_DOMINANTE and nativos[pagina].strip() else [])
+            if pagina in leidas or pagina in solo_nativo:
+                por_pagina[pagina] = nativo_eps + (
+                    [leidas[pagina]] if pagina in leidas else [])
                 continue
             diagnostico = diagnosticos.get(pagina)
             if diagnostico is not None and diagnostico not in DIAGNOSTICOS_SIN_TEXTO:
@@ -557,8 +723,7 @@ class PdfAdapter(SourceAdapter):
                 # Escaneo con un pie de texto nativo: si el OCR no lo ha leido,
                 # al menos se lee lo nativo, y lo que falta se declara.
                 with_text += 1
-                por_pagina[pagina] = episodes_from_text(
-                    join_wrapped_lines(nativos[pagina]), page=pagina)
+                por_pagina[pagina] = nativo_eps
                 if not self.ocr_enabled:
                     image_without_ocr.append(pagina)
                 continue
@@ -596,10 +761,14 @@ class PdfAdapter(SourceAdapter):
         }
         if self.ocr_enabled:
             # Solo cuando habia OCR: sin el, el informe queda como antes.
-            report["pdf_pages_ocr"] = sorted(leidas)
+            report["pdf_pages_ocr"] = sorted(set(leidas) | solo_nativo)
             if ocr_results:
                 trace_steps.insert(0, self._ocr_step(ocr_results))
         # Solo si las hay: un PDF que se leyo entero no gana claves vacias.
+        if ilustradas:
+            # Laminas con texto nativo de verdad: se leyeron enteras por su
+            # texto; no son paginas pendientes ni cuentan para el tope OCR.
+            report["pdf_pages_illustrated"] = ilustradas
         if failed:
             report["pdf_pages_ocr_failed"] = failed
         if fuera_de_tope:
@@ -612,4 +781,5 @@ class PdfAdapter(SourceAdapter):
             episodes=episodes,
             trace_steps=trace_steps,
             report=report,
+            page_images=imagenes,
         )

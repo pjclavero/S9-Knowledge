@@ -115,6 +115,11 @@ class SourceRun:
     normalization_report: dict = field(default_factory=dict)
     reconciliation_report: dict = field(default_factory=dict)
     stage_latency_ms: dict = field(default_factory=dict)
+    #: F-2. La fuente (bytes) y las paginas dibujadas por el adaptador, SOLO
+    #: para recortar la region de cada fragmento junto al paquete de revision
+    #: (`knowledge_v3.recortes`). No se serializan.
+    source: Optional[Any] = field(default=None, repr=False, compare=False)
+    page_images: dict = field(default_factory=dict, repr=False, compare=False)
     #: Etapa en la que la cadena se detuvo, o None si llego al final.
     stopped_at: Optional[str] = None
     stop_reason: Optional[str] = None
@@ -177,6 +182,8 @@ class PipelineResult:
     #: lea tiene que distinguirlo, igual que el visor distingue almacen ausente
     #: de almacen vacio.
     review_export: object | None = None
+    #: F-2. Cuantos recortes de region se guardaron junto al paquete.
+    review_crops: int = 0
 
     def _flat(self, attr: str) -> list:
         out: list = []
@@ -392,6 +399,8 @@ class KnowledgePipeline:
         run.episodes = list(result.episodes)
         run.fragments = list(result.fragments)
         run.normalization_report = dict(result.report)
+        run.source = case.source
+        run.page_images = dict(getattr(result, "page_images", {}) or {})
 
     def extract(self, run: SourceRun) -> None:
         """Etapa 2. Episodios -> menciones + claims (propuestas, nunca grafo)."""
@@ -654,6 +663,17 @@ class KnowledgePipeline:
                 # la revision escribia todo `secret` y abortaba lo de partida.
                 known_from_session=self.config.known_from_session,
                 visibility=self.config.visibility,
+            )
+            # F-2. EL RECORTE de la region de cada fragmento con caja, junto al
+            # paquete: aqui la imagen (o la pagina dibujada) todavia esta en
+            # memoria, con Pillow y la caja. El visor lo sirve por la misma
+            # autorizacion que el fragmento; aqui solo se escribe.
+            from ..recortes import guardar_recortes_de_la_corrida
+
+            result.review_crops = sum(
+                guardar_recortes_de_la_corrida(
+                    run, review_proposals_dir, workspace=self.config.workspace)
+                for run in result.runs
             )
         return result
 

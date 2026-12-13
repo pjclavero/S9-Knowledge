@@ -1,10 +1,11 @@
 {#- F-2. LA REGION DE LA EVIDENCIA (OCR de una imagen o de una pagina escaneada).
     Espera `row.evidence_region` = {x, y, width, height} en porcentaje (y, si
-    el proveedor lo midio, `marco` = {ancho, alto} en pixeles), o nada.
-    Se pinta en texto (lo que se lee) y como una caja proporcional sobre un
-    marco con la PROPORCION REAL de la imagen o la pagina (`aspect-ratio`).
-    No se sirve un recorte: ver `app/evidence_region.py` («por que no hay
-    recorte»). -#}
+    el proveedor lo midio, `marco` = {ancho, alto} en pixeles), o nada; y
+    `row.evidence_crop_url`, la URL del RECORTE que la ingesta guardo, o nada.
+    Se pinta en texto (lo que se lee), como una caja proporcional sobre un
+    marco con la PROPORCION REAL de la imagen o la pagina (`aspect-ratio`) y,
+    si hay recorte, la propia imagen recortada. La ruta del recorte vuelve a
+    autorizar al servirlo: ver `app/evidence_region.py` y `app/recortes.py`. -#}
 {% if row.evidence_region %}
   {% set reg = row.evidence_region %}
   <div data-role="region-de-la-evidencia"
@@ -12,6 +13,11 @@
        data-width="{{ reg.width }}" data-height="{{ reg.height }}"
        {% if reg.marco %}data-marco="{{ reg.marco.ancho }}x{{ reg.marco.alto }}"{% endif %}>
     <p>Región de la imagen leída con OCR: desde {{ reg.x }} % a la izquierda y {{ reg.y }} % arriba, {{ reg.width }} % de ancho y {{ reg.height }} % de alto{% if reg.marco %}, sobre una imagen de {{ reg.marco.ancho }} × {{ reg.marco.alto }} píxeles{% endif %}.</p>
+    {% if row.evidence_crop_url %}
+      <img data-role="recorte-de-la-evidencia" src="{{ row.evidence_crop_url | e }}"
+           alt="Recorte de la región leída con OCR" loading="lazy"
+           style="max-width: 100%; height: auto; border: 1px solid currentColor;">
+    {% endif %}
     <div aria-hidden="true" data-role="marco-de-la-region"
          style="position: relative; width: 8rem; {% if reg.marco %}aspect-ratio: {{ reg.marco.ancho }} / {{ reg.marco.alto }};{% else %}height: 10rem;{% endif %} border: 1px solid currentColor;">
       <div style="position: absolute; left: {{ reg.x }}%; top: {{ reg.y }}%; width: {{ reg.width }}%; height: {{ reg.height }}%; outline: 2px solid currentColor;"></div>

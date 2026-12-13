@@ -337,6 +337,11 @@ CATALOGO: dict[str, str] = {
         "Este fichero no se puede abrir como imagen: esta danado o no es del "
         "formato que dice su extension. No se ha ingerido nada. Prueba a "
         "guardarlo de nuevo como PNG o JPEG.",
+    "OCR_TEMPORAL_NO_DISPONIBLE":
+        "El directorio temporal que el servidor usa para leer con OCR "
+        "(S9K_OCR_TMPDIR) no existe o no se puede escribir. No es un problema "
+        "de esta fuente: es la configuracion del servidor. No se ha ingerido "
+        "nada. Avisa a quien administra el servicio; la pantalla de salud lo dice.",
     "IMAGEN_DEMASIADO_GRANDE":
         "Esta imagen es demasiado grande para leerla con OCR (pasa del tamano "
         "maximo en pixeles que acepta el servidor). No se ha ingerido nada. "

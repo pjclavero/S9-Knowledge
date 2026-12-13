@@ -169,6 +169,9 @@ def row_view(item: dict[str, Any]) -> dict[str, Any]:
         # F-2: la REGION de la imagen o de la pagina escaneada de donde sale
         # la cita (OCR), en porcentajes. `None` = la evidencia no tiene region.
         "evidence_region": region_en_porcentaje(evidence.get("bbox"), evidence.get("frame")),
+        # F-2: la URL del RECORTE de esa region (la pone `ReviewService.present`
+        # solo si la ingesta lo dejo); la ruta vuelve a autorizar al servirlo.
+        "evidence_crop_url": item.get("evidence_crop_url") or None,
         "has_evidence": bool(_text(literal).strip()),
         # Candidato
         "subject": _clean(claim.get("subject")),

@@ -90,6 +90,11 @@
           desde {{ ev.region.x }} % a la izquierda y {{ ev.region.y }} % arriba,
           {{ ev.region.width }} % de ancho y {{ ev.region.height }} % de alto
           {%- if ev.region.marco %}, sobre una imagen de {{ ev.region.marco.ancho }} × {{ ev.region.marco.alto }} píxeles{% endif %}
+          {% if ev.recorte_url %}
+          <img data-role="recorte-de-la-evidencia" src="{{ ev.recorte_url | e }}"
+               alt="Recorte de la región leída con OCR" loading="lazy"
+               style="display: block; max-width: 100%; height: auto; border: 1px solid currentColor;">
+          {% endif %}
           <span aria-hidden="true" data-role="marco-de-la-region"
                 style="display: block; position: relative; width: 8rem; {% if ev.region.marco %}aspect-ratio: {{ ev.region.marco.ancho }} / {{ ev.region.marco.alto }};{% else %}height: 10rem;{% endif %} border: 1px solid currentColor;">
             <span style="position: absolute; left: {{ ev.region.x }}%; top: {{ ev.region.y }}%; width: {{ ev.region.width }}%; height: {{ ev.region.height }}%; outline: 2px solid currentColor;"></span>

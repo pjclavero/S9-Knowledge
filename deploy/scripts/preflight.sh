@@ -337,6 +337,18 @@ if command -v "${raster_cmd}" >/dev/null 2>&1; then
 else
     avso "OCR: pdftoppm no instalado (paquete poppler-utils); los PDF escaneados terminaran en OCR_NO_DISPONIBLE"
 fi
+# El directorio temporal del OCR, si se declara, tiene que existir y poderse
+# escribir; y tiene que ser LOCAL (no compartido entre hosts o contenedores).
+# Si no, imagenes y PDF escaneados terminan en OCR_TEMPORAL_NO_DISPONIBLE.
+if [ -n "${S9K_OCR_TMPDIR:-}" ]; then
+    if [ -d "${S9K_OCR_TMPDIR}" ] && [ -w "${S9K_OCR_TMPDIR}" ] && [ -x "${S9K_OCR_TMPDIR}" ]; then
+        ok "OCR: directorio temporal S9K_OCR_TMPDIR presente y escribible"
+    else
+        avso "OCR: S9K_OCR_TMPDIR no existe o no se puede escribir; imagenes y PDF escaneados terminaran en OCR_TEMPORAL_NO_DISPONIBLE"
+    fi
+else
+    ok "OCR: directorio temporal del sistema (S9K_OCR_TMPDIR no declarada)"
+fi
 
 # ---------------------------------------------------------------------------
 # Resumen

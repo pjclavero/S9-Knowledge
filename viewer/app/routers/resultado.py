@@ -51,7 +51,7 @@ from fastapi.templating import Jinja2Templates
 from app.auth.models import User
 from app.authz import juegos
 from app.authz.dependencies import get_filtered_provider
-from app import chassis
+from app import chassis, recortes
 from app.config import get_settings
 from app.providers.base import GraphProvider
 from app.providers.provenance_reader import reader_for
@@ -251,3 +251,42 @@ def resultado_evidencia_de_hecho(
         request, "resultado/evidencia.html",
         _contexto(user, detalle=detalle, estados=servicio.ESTADOS),
     )
+
+
+@router.get("/{apply_id}/hecho/{assertion_id}/recorte", name="resultado_recorte_de_fragmento")
+def resultado_recorte_de_fragmento(
+    request: Request,
+    apply_id: str,
+    assertion_id: str,
+    fragmento: str = Query(...),
+    workspace: Optional[str] = Query(default=None),
+    user=Depends(html_role_guard("reviewer")),
+    provider: GraphProvider = Depends(get_filtered_provider),
+):
+    """F-2. El recorte de la region de UN fragmento que sostiene ESE hecho.
+
+    Ni una regla nueva: la MISMA guarda, el MISMO interruptor y la MISMA
+    consulta que la ficha del hecho (`detalle_de_asercion`, por el proveedor
+    filtrado por politica). Solo se sirve si el fragmento es uno de los
+    soportes que esa ficha ensena; todo lo demas es el MISMO 404.
+    """
+    if isinstance(user, (RedirectResponse, HTMLResponse)):
+        return user
+    _exigir_encendido()
+
+    ws = workspace or juegos.workspace_por_defecto_de_la_peticion(request)
+    try:
+        detalle = servicio.detalle_de_asercion(
+            provider=provider,
+            reader=reader_for(provider),
+            workspace=ws,
+            apply_id=apply_id,
+            assertion_id=assertion_id,
+        )
+    except servicio.ProcedenciaNoDisponible as exc:
+        raise HTTPException(
+            status_code=503, detail=servicio.detalle_seguro(exc.code)) from exc
+    datos = servicio.recorte_de_asercion(detalle, fragmento)
+    if datos is None:
+        raise HTTPException(status_code=404, detail=NO_ENCONTRADO)
+    return recortes.respuesta(datos)

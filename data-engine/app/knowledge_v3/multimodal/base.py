@@ -158,6 +158,11 @@ class AdapterOutput:
     episodes: list[EpisodeDraft]
     trace_steps: list[dict] = field(default_factory=list)
     report: dict[str, Any] = field(default_factory=dict)
+    #: F-2. Imagen de cada pagina que el adaptador DIBUJO para leerla (PDF
+    #: escaneado), por numero de pagina. Solo para recortar la region de cada
+    #: fragmento (`knowledge_v3.recortes`); no es un documento del contrato y
+    #: no se serializa.
+    page_images: dict[int, bytes] = field(default_factory=dict, repr=False, compare=False)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -221,6 +226,8 @@ class NormalizationResult:
     episodes: list[SourceEpisode]
     fragments: list[EvidenceFragment]
     report: dict[str, Any]
+    #: F-2. `AdapterOutput.page_images`, para los recortes. Fuera de `to_dict`.
+    page_images: dict[int, bytes] = field(default_factory=dict, repr=False, compare=False)
 
     def validate(self) -> "NormalizationResult":
         """Valida los tres tipos de documento contra los contratos congelados."""

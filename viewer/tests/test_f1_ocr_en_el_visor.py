@@ -13,8 +13,9 @@ La mitad del visor del paquete F-1 (la del motor, con OCR real, está en
 * los códigos nuevos tienen frase en el panel, y la salud dice si falta el OCR.
 
 El catálogo no abre las imágenes, así que aquí bastan unos bytes con la firma
-del formato. No se sirve un recorte (por qué: `app/evidence_region.py`); la región
-se pinta sobre un marco con la proporción real de la imagen.
+del formato. La región se pinta sobre un marco con la proporción real de la
+imagen; el RECORTE que deja la ingesta y su autorización los mide
+`test_f2_recorte_de_la_evidencia.py`.
 
 Cada aserción lleva el prefijo de su causa (`F1 <CAUSA>:`), que exige
 `scripts/calibracion/mutaciones_f1_ocr_imagenes.py`.
@@ -285,3 +286,85 @@ def test_si_no_puede_leer_el_entorno_del_worker_la_salud_dice_no_verificable(mon
     assert r.status == HealthStatus.UNKNOWN, (
         f"F1 SALUD: sin el entorno del worker la salud da {r.status}, no «no verificable»")
     assert r.message.find("no verificable") >= 0, f"F1 SALUD: {r.message}"
+
+
+# ===========================================================================
+# 4. Ronda 3 · P3: el entorno del worker se FILTRA al leerlo; el TMPDIR existe
+# ===========================================================================
+#: Un secreto que el worker tiene en su entorno y el visor no debe tocar nunca.
+SECRETO = "ValorSecretoDelWorker-no-debe-salir"
+
+
+def test_el_entorno_del_worker_se_filtra_al_leerlo_y_el_secreto_no_sale(
+        tmp_path, monkeypatch, caplog):
+    import logging
+    import subprocess as sp
+
+    binarios = tmp_path / "bin-del-worker"
+    binarios.mkdir()
+    _ejecutable(binarios / "tesseract",
+                'echo "List of available languages in \\"/x\\" (1):"\necho spa\n')
+    _ejecutable(binarios / "pdftoppm", "exit 0\n")
+    # Un `/proc` de mentira con el environ de un worker: el secreto en MEDIO.
+    proc = tmp_path / "proc"
+    (proc / "4242").mkdir(parents=True)
+    (proc / "4242" / "environ").write_bytes(b"\0".join([
+        b"PATH=" + str(binarios).encode(),
+        b"S9K_NEO4J_PASSWORD=" + SECRETO.encode(),
+        b"S9K_OCR_IDIOMA=es",
+        b"OTRA_CLAVE=" + SECRETO.encode(),
+        b"S9K_PDF_MAX_PAGINAS_SONDEADAS=300",
+        b"",
+    ]))
+
+    class _Hecho:
+        stdout = "4242\n"
+
+    which_real, run_real = salud.shutil.which, sp.run
+    monkeypatch.setattr(salud.shutil, "which",
+                        lambda nombre, *a, **k: "/usr/bin/systemctl" if nombre == "systemctl"
+                        else which_real(nombre, *a, **k))
+    monkeypatch.setattr(salud.subprocess, "run",
+                        lambda argv, **k: _Hecho() if argv[0] == "systemctl"
+                        else run_real(argv, **k))
+    caplog.set_level(logging.DEBUG)
+    entorno = salud._entorno_de_unidad("s9-knowledge-worker.service", proc=proc)
+
+    assert entorno == {"PATH": str(binarios), "S9K_OCR_IDIOMA": "es",
+                       "S9K_PDF_MAX_PAGINAS_SONDEADAS": "300"}, (
+        f"F1 SALUD SECRETO: el visor se queda con variables del worker que no son del OCR: "
+        f"{sorted(entorno or {})}")
+    monkeypatch.setattr(salud, "_entorno_de_unidad", lambda *a, **k: entorno)
+    r = salud.check_ocr()
+    assert r.status == HealthStatus.HEALTHY, f"F1 SALUD: {r.status}: {r.message}"
+    volcado = json.dumps({"mensaje": r.message, "detalles": r.details}, default=str)
+    assert volcado.find(SECRETO) < 0 and caplog.text.find(SECRETO) < 0, (
+        "F1 SALUD SECRETO: el secreto del worker aparece en la salud o en el log")
+
+
+def test_un_tmpdir_del_ocr_que_no_existe_lo_dice_la_salud_con_su_codigo(tmp_path):
+    binarios = tmp_path / "bin-del-worker"
+    binarios.mkdir()
+    _ejecutable(binarios / "tesseract",
+                'echo "List of available languages in \\"/x\\" (1):"\necho spa\n')
+    _ejecutable(binarios / "pdftoppm", "exit 0\n")
+    bien = salud.check_ocr(entorno_worker={"PATH": str(binarios),
+                                           "S9K_OCR_TMPDIR": str(tmp_path)})
+    assert bien.status == HealthStatus.HEALTHY, f"F1 SALUD: {bien.status}: {bien.message}"
+    r = salud.check_ocr(entorno_worker={"PATH": str(binarios),
+                                        "S9K_OCR_TMPDIR": str(tmp_path / "no-existe")})
+    assert r.status == HealthStatus.DEGRADED, (
+        f"F1 SALUD: un S9K_OCR_TMPDIR que no existe da {r.status}")
+    assert r.message.find("OCR_TEMPORAL_NO_DISPONIBLE") >= 0, (
+        f"F1 SALUD: el directorio temporal ausente no tiene su codigo: {r.message}")
+    assert r.message.find("OCR_FALLIDO") < 0, f"F1 SALUD: {r.message}"
+    assert "OCR_TEMPORAL_NO_DISPONIBLE" in panel_errors.CATALOGO, (
+        "F1 CODIGO: OCR_TEMPORAL_NO_DISPONIBLE sin frase en el panel")
+
+
+def test_el_preflight_comprueba_el_tmpdir_del_ocr():
+    guion = (REPO / "deploy" / "scripts" / "preflight.sh").read_text(encoding="utf-8")
+    assert guion.find('[ -d "${S9K_OCR_TMPDIR}" ]') >= 0 and guion.find(
+        '[ -w "${S9K_OCR_TMPDIR}" ]') >= 0, (
+        "F1 SALUD: el preflight no comprueba que S9K_OCR_TMPDIR exista y se pueda escribir")
+    assert guion.find("OCR_TEMPORAL_NO_DISPONIBLE") >= 0, "F1 SALUD: preflight sin codigo"

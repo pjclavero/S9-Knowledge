@@ -186,6 +186,9 @@ OCR_FALLIDO = "OCR_FALLIDO"
 #: La imagen pasa del tope de pixeles (`S9K_OCR_MAX_MEGAPIXELES`) o es una
 #: bomba de descompresion: no se abre.
 IMAGEN_DEMASIADO_GRANDE = "IMAGEN_DEMASIADO_GRANDE"
+#: El directorio temporal del OCR (`S9K_OCR_TMPDIR`) no existe o no se puede
+#: escribir: es configuracion del servidor, no el documento ni el OCR.
+OCR_TEMPORAL_NO_DISPONIBLE = "OCR_TEMPORAL_NO_DISPONIBLE"
 
 #: Idioma, binarios, plazos y topes del OCR: la configuracion TIPADA del worker
 #: (`knowledge_v3/ocr_config.py`), la misma que lee la salud. Estos nombres se
@@ -531,6 +534,25 @@ class OcrConMemoria:
         return self._memoria[clave]
 
 
+def _directorio_temporal_del_ocr() -> Optional[str]:
+    """El directorio temporal de ESTA ingesta, o `OCR_TEMPORAL_NO_DISPONIBLE`.
+
+    Un `S9K_OCR_TMPDIR` declarado que no existe o no se puede escribir es un
+    fallo de CONFIGURACION del servidor: no es «falta Tesseract» ni un OCR que
+    fallo, y se dice con su propio codigo (el mismo que da la salud). El
+    mensaje no lleva la ruta.
+    """
+    try:
+        return ocr_temporal.directorio()
+    except OSError as exc:
+        raise PipelineError(
+            "input",
+            f"{OCR_TEMPORAL_NO_DISPONIBLE}: el directorio temporal del OCR "
+            f"(S9K_OCR_TMPDIR) no existe o no se puede escribir: {type(exc).__name__}",
+            code=OCR_TEMPORAL_NO_DISPONIBLE,
+        ) from exc
+
+
 def proveedor_ocr_local(config: Optional[ConfiguracionOcr] = None) -> Any:
     """Tesseract local con la configuracion del worker, o `OCR_NO_DISPONIBLE`.
 
@@ -550,6 +572,7 @@ def proveedor_ocr_local(config: Optional[ConfiguracionOcr] = None) -> Any:
         log.warning("configuracion del OCR: %s", aviso)
     idiomas = list(config.idiomas)
     ruta = config.ruta_tesseract()
+    temporal = _directorio_temporal_del_ocr()
     try:
         if ruta is None:
             raise TesseractNotAvailable(
@@ -560,7 +583,7 @@ def proveedor_ocr_local(config: Optional[ConfiguracionOcr] = None) -> Any:
             timeout_seconds=float(config.segundos_por_llamada),
             default_language=config.idioma,
             max_pixels=config.max_pixeles,
-            temp_dir=ocr_temporal.directorio(),
+            temp_dir=temporal,
         )
         instalados = proveedor.languages()
     except (TesseractNotAvailable, OSError, subprocess.SubprocessError) as exc:
@@ -590,13 +613,14 @@ def rasterizador_local(config: Optional[ConfiguracionOcr] = None) -> Any:
 
     config = config or ConfiguracionOcr.desde_entorno()
     ruta = config.ruta_pdftoppm()
+    temporal = _directorio_temporal_del_ocr()
     try:
         if ruta is None:
             raise RasterizerNotAvailable(
                 "pdftoppm (poppler-utils) no esta instalado"
                 + (" en la ruta declarada en S9K_PDFTOPPM_CMD" if config.pdftoppm_cmd else ""))
         return PdftoppmRasterizer(ruta, timeout_seconds=float(config.segundos_por_llamada),
-                                  temp_dir=ocr_temporal.directorio())
+                                  temp_dir=temporal)
     except (RasterizerNotAvailable, OSError) as exc:
         raise PipelineError(
             "input",
@@ -858,9 +882,9 @@ def preparar_ocr(source: SourceInput, options: IngestOptions, *,
             rasterizador = (pdf_rasterizer if pdf_rasterizer is not None
                             else rasterizador_local(config))
         except PipelineError as exc:
-            if exc.code != OCR_NO_DISPONIBLE:
+            if exc.code not in (OCR_NO_DISPONIBLE, OCR_TEMPORAL_NO_DISPONIBLE):
                 raise
-            return None, None, {"disponible": False, "motivo": OCR_NO_DISPONIBLE}
+            return None, None, {"disponible": False, "motivo": exc.code}
         return proveedor, rasterizador, {"disponible": True, "motivo": None}
     proveedor = _exigir_ocr(visual_provider, options, config)
     rasterizador = (pdf_rasterizer if pdf_rasterizer is not None

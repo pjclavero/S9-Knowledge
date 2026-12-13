@@ -43,6 +43,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Optional
 
 import pytest
 from PIL import Image, ImageDraw, ImageFont
@@ -711,40 +712,72 @@ def _png_bomba(lado: int = 30000) -> bytes:
             + trozo(b"IDAT", zlib.compress(b"\x00" * 16)) + trozo(b"IEND", b""))
 
 
-def _pdf_camscanner(lineas, pie: str = "Escaneado con CamScanner") -> bytes:
-    """Una pagina que es una IMAGEN (el escaneo) con un pie de texto nativo corto."""
+def _pdf_con_imagen(lineas, pie: str = "Escaneado con CamScanner", *,
+                    cuerpo: Optional[str] = None, forma: bool = False,
+                    paginas: int = 1, imagen: Optional[Image.Image] = None) -> bytes:
+    """`paginas` paginas, cada una una IMAGEN a pagina completa con texto nativo.
+
+    * `pie`: texto nativo corto en la franja de abajo (un escaneo de movil);
+    * `cuerpo`: texto nativo en MITAD de la pagina (una lamina ilustrada);
+    * `forma`: la imagen se dibuja DENTRO de un Form XObject (un escaneo
+      envuelto, como lo dejan algunos programas de escaneo).
+    La imagen es UN objeto compartido por todas las paginas.
+    """
     import zlib
 
-    imagen = _imagen(lineas)
+    imagen = imagen if imagen is not None else _imagen(lineas)
     ancho, alto = imagen.size
     ancho_pt, alto_pt = ancho * 72 / 150, alto * 72 / 150
     datos = zlib.compress(imagen.tobytes())
-    contenido = (f"q {ancho_pt:.2f} 0 0 {alto_pt:.2f} 0 0 cm /Im0 Do Q\n"
-                 f"BT /F1 7 Tf {ancho_pt - 120:.2f} 3 Td ({pie}) Tj ET").encode("latin-1")
+    dibujo = (f"q {ancho_pt:.2f} 0 0 {alto_pt:.2f} 0 0 cm /Im0 Do Q" if not forma
+              else "q /Fm0 Do Q")
+    texto = f"BT /F1 7 Tf {max(ancho_pt - 120, 5):.2f} 3 Td ({pie}) Tj ET"
+    if cuerpo:
+        texto += f"\nBT /F1 9 Tf 20 {alto_pt / 2:.2f} Td ({cuerpo}) Tj ET"
+    contenido = f"{dibujo}\n{texto}".encode("latin-1")
+    xobjetos = "/Fm0 7 0 R" if forma else "/Im0 6 0 R"
+    primera = 8
     objetos = {
         1: b"<< /Type /Catalog /Pages 2 0 R >>",
-        2: b"<< /Type /Pages /Count 1 /Kids [4 0 R] >>",
+        2: (f"<< /Type /Pages /Count {paginas} /Kids ["
+            + " ".join(f"{primera + i} 0 R" for i in range(paginas)) + "] >>").encode(),
         3: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-        4: (f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {ancho_pt:.2f} {alto_pt:.2f}] "
-            "/Resources << /Font << /F1 3 0 R >> /XObject << /Im0 6 0 R >> >> "
-            "/Contents 5 0 R >>").encode(),
         5: f"<< /Length {len(contenido)} >>\nstream\n".encode() + contenido + b"\nendstream",
         6: (f"<< /Type /XObject /Subtype /Image /Width {ancho} /Height {alto} "
             "/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode "
             f"/Length {len(datos)} >>\nstream\n").encode() + datos + b"\nendstream",
     }
+    if forma:
+        dentro = f"q {ancho_pt:.2f} 0 0 {alto_pt:.2f} 0 0 cm /Im0 Do Q".encode()
+        objetos[7] = (f"<< /Type /XObject /Subtype /Form /BBox [0 0 {ancho_pt:.2f} "
+                      f"{alto_pt:.2f}] /Resources << /XObject << /Im0 6 0 R >> >> "
+                      f"/Length {len(dentro)} >>\nstream\n").encode() + dentro + b"\nendstream"
+    for i in range(paginas):
+        objetos[primera + i] = (
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {ancho_pt:.2f} {alto_pt:.2f}] "
+            f"/Resources << /Font << /F1 3 0 R >> /XObject << {xobjetos} >> >> "
+            "/Contents 5 0 R >>").encode()
     salida = bytearray(b"%PDF-1.4\n")
     posiciones = {}
     for numero in sorted(objetos):
         posiciones[numero] = len(salida)
         salida += f"{numero} 0 obj\n".encode() + objetos[numero] + b"\nendobj\n"
     xref = len(salida)
-    salida += f"xref\n0 {len(objetos) + 1}\n".encode() + b"0000000000 65535 f \n"
-    for numero in sorted(objetos):
-        salida += f"{posiciones[numero]:010d} 00000 n \n".encode()
-    salida += (f"trailer\n<< /Size {len(objetos) + 1} /Root 1 0 R >>\n"
+    total = max(objetos) + 1
+    salida += f"xref\n0 {total}\n".encode() + b"0000000000 65535 f \n"
+    for numero in range(1, total):
+        if numero in posiciones:
+            salida += f"{posiciones[numero]:010d} 00000 n \n".encode()
+        else:
+            salida += b"0000000000 65535 f \n"
+    salida += (f"trailer\n<< /Size {total} /Root 1 0 R >>\n"
                f"startxref\n{xref}\n%%EOF\n").encode()
     return bytes(salida)
+
+
+def _pdf_camscanner(lineas, pie: str = "Escaneado con CamScanner") -> bytes:
+    """Una pagina que es una IMAGEN (el escaneo) con un pie de texto nativo corto."""
+    return _pdf_con_imagen(lineas, pie)
 
 
 def _normalizar_imagen(datos: bytes, nombre: str = "imagen.png", mime: str = "image/png",
@@ -919,8 +952,6 @@ def test_una_imagen_grande_y_legitima_se_reduce_y_su_caja_sigue_en_su_sitio():
     caja = ocr[0].bbox
     assert abs(caja["x"] - 0.5) < 0.02, (
         f"F1 IMAGEN ENORME: la caja no esta donde esta el texto (x~0.50): {caja}")
-    assert ocr[0].metadata.get("frame_width") == 6400, (
-        f"F1 MARCO: el marco no es el de la imagen original: {ocr[0].metadata}")
     assert ocr[0].metadata.get("frame_width") == 6400, (
         f"F1 MARCO: el marco no es el de la imagen original: {ocr[0].metadata}")
 
@@ -1192,3 +1223,231 @@ def test_el_temporal_de_una_ingesta_matada_se_borra_al_arrancar_la_siguiente(tmp
         f"F1 TEMPORALES: el temporal de la ingesta matada sigue ahi: {ruta}")
     assert vivo.is_dir(), "F1 TEMPORALES: se ha borrado el temporal de un proceso vivo"
     assert not propia.exists(), "F1 TEMPORALES: la ingesta siguiente no ha borrado el suyo"
+
+
+# ===========================================================================
+# 17. Ronda 3 · P2: una lamina ILUSTRADA conserva su texto nativo
+# ===========================================================================
+#: Texto nativo de cuerpo, en MITAD de la pagina: no es un pie de escaneo.
+CUERPO_DE_LAMINA = "Sela Marrec es miembro de la Cofradia de Ambar."
+
+
+def test_una_lamina_ilustrada_conserva_su_texto_nativo_y_no_pasa_por_el_ocr():
+    from knowledge_v3.multimodal.adapters.pdf import (
+        IMAGEN_ILUSTRADA, cobertura_de_imagen, motivo_de_ocr)
+    from pypdf import PdfReader
+
+    datos = _pdf_con_imagen(LINEAS, "pag. 3", cuerpo=CUERPO_DE_LAMINA)
+    pagina = PdfReader(io.BytesIO(datos)).pages[0]
+    texto = pagina.extract_text() or ""
+    assert texto.find("Cofradia de Ambar") >= 0, f"material: sin cuerpo nativo: {texto!r}"
+    assert cobertura_de_imagen(pagina) > 0.9, "material: la imagen no cubre la pagina"
+    assert motivo_de_ocr(pagina, texto) == IMAGEN_ILUSTRADA, (
+        "F1 LAMINA ILUSTRADA: una lamina con texto de cuerpo se trata como escaneo")
+
+    ocr, rasterizador = _OcrLocalPorPagina(), _RasterizadorFalso()
+    resultado = normalize_bytes(
+        datos, original_name="lamina.pdf", original_location="fixture://lamina.pdf",
+        source_kind="PDF", mime_type="application/pdf", options=options(),
+        registry=default_registry(visual_provider=ocr, pdf_rasterizer=rasterizador))
+    assert ocr.paginas == [] and rasterizador.paginas == [], (
+        f"F1 LAMINA ILUSTRADA: la lamina ha pasado por el OCR: {ocr.paginas}")
+    leido = " ".join(f.literal_text for f in resultado.fragments)
+    assert leido.find(CUERPO_DE_LAMINA) >= 0, (
+        f"F1 LAMINA ILUSTRADA: el texto nativo de la lamina se ha perdido: {leido!r}")
+    assert resultado.report.get("pdf_pages_illustrated") == [1], (
+        f"F1 LAMINA ILUSTRADA: {resultado.report}")
+    for clave in ("pdf_pages_ocr_over_limit", "pdf_pages_ocr_failed",
+                  "pdf_pages_image_without_ocr"):
+        assert clave not in resultado.report, (
+            f"F1 CARENCIA FALSA: una lamina con texto declara {clave}: {resultado.report}")
+
+
+def test_un_libro_de_mas_de_50_laminas_no_inventa_carencias(tmp_path, grafo_vacio,
+                                                           monkeypatch):
+    _tesseract()
+    llamadas: list = []
+
+    def _sin_ocr(self, request):
+        llamadas.append(request.region.page)
+        raise AssertionError("F1 LAMINA ILUSTRADA: una lamina con texto ha pasado por el OCR")
+
+    monkeypatch.setattr(TesseractVisualProvider, "recognize", _sin_ocr)
+    libro = tmp_path / "laminas.pdf"
+    libro.write_bytes(_pdf_con_imagen(
+        LINEAS, "Lamina", cuerpo=CUERPO_DE_LAMINA, paginas=51,
+        imagen=Image.new("L", (300, 400), 200)))
+
+    r = _ingerir_o_fallar("F1 LAMINAS:", libro, "job-f1-laminas")
+    assert llamadas == [], f"F1 LAMINA ILUSTRADA: OCR en las paginas {llamadas}"
+    for carencia in ("PDF_PAGINAS_OCR_FUERA_DE_TOPE", "PDF_PAGINAS_SIN_OCR",
+                     "PDF_PAGINAS_OCR_FALLIDO"):
+        assert carencia not in r["carencias"], (
+            f"F1 CARENCIA FALSA: un libro de laminas con texto declara {carencia}: "
+            f"{r['carencias']}")
+
+
+def test_un_escaneo_con_pie_conserva_el_pie_y_el_ocr_solo_anade_lo_nuevo():
+    pie = "Escaneado con CamScanner"
+    datos = _pdf_camscanner(LINEAS, pie)
+
+    # El OCR lee el escaneo (y el pie, porque pdftoppm dibuja la pagina entera).
+    ocr = _OcrLocalPorPagina(defecto=f"{LINEAS[0]}\n{pie}")
+    resultado = normalize_bytes(
+        datos, original_name="scan.pdf", original_location="fixture://scan.pdf",
+        source_kind="PDF", mime_type="application/pdf", options=options(),
+        registry=default_registry(visual_provider=ocr, pdf_rasterizer=_RasterizadorFalso()))
+    assert ocr.paginas == [1], f"F1 ESCANEO CON PIE: la pagina no ha pasado por el OCR: {ocr}"
+    nativo = [f.literal_text for f in resultado.fragments if f.media_type != "OCR_TEXT"]
+    leido = [f.literal_text for f in resultado.fragments if f.media_type == "OCR_TEXT"]
+    assert any(t.find(pie) >= 0 for t in nativo), (
+        f"F1 NATIVO SUSTITUIDO: el texto nativo del escaneo se ha perdido: {nativo}")
+    assert " ".join(leido).find("Cofradia") >= 0, f"F1 ESCANEO CON PIE: {leido}"
+    assert " ".join(leido).find(pie) < 0, (
+        f"F1 NATIVO DUPLICADO: el OCR repite lo que el texto nativo ya tiene: {leido}")
+
+    # Si el OCR no lee NADA nuevo, la pagina queda con su texto nativo y sin fallo.
+    solo_pie = normalize_bytes(
+        datos, original_name="scan.pdf", original_location="fixture://scan.pdf",
+        source_kind="PDF", mime_type="application/pdf", options=options(),
+        registry=default_registry(visual_provider=_OcrLocalPorPagina(defecto=pie),
+                                  pdf_rasterizer=_RasterizadorFalso()))
+    assert " ".join(f.literal_text for f in solo_pie.fragments).find(pie) >= 0, (
+        f"F1 NATIVO SUSTITUIDO: {solo_pie.fragments}")
+    assert "pdf_pages_ocr_failed" not in solo_pie.report, (
+        f"F1 CARENCIA FALSA: leer solo el pie no es un fallo: {solo_pie.report}")
+
+
+# ===========================================================================
+# 18. Ronda 3 · P3: un escaneo envuelto en un Form XObject es imagen
+# ===========================================================================
+def test_un_escaneo_envuelto_en_un_form_cuenta_como_imagen():
+    from knowledge_v3.multimodal.adapters.pdf import (
+        IMAGEN_DOMINANTE, cobertura_de_imagen, motivo_de_ocr)
+    from pypdf import PdfReader
+
+    pagina = PdfReader(io.BytesIO(_pdf_con_imagen(LINEAS, forma=True))).pages[0]
+    assert cobertura_de_imagen(pagina) > 0.9, (
+        "F1 FORM: la imagen dentro de un Form XObject no cuenta como imagen")
+    assert motivo_de_ocr(pagina, pagina.extract_text() or "") == IMAGEN_DOMINANTE, (
+        "F1 FORM: un escaneo envuelto en un Form se da por texto nativo por su pie")
+
+
+# ===========================================================================
+# 19. Ronda 3 · P2: tope de pixeles DECODIFICADOS y memoria del trabajo
+# ===========================================================================
+def _jpeg_grande(ancho: int, alto: int, texto: str) -> bytes:
+    imagen = Image.new("RGB", (ancho, alto), "white")
+    try:
+        fuente = ImageFont.truetype("DejaVuSans.ttf", 160)
+    except OSError:
+        fuente = ImageFont.load_default(size=160)
+    ImageDraw.Draw(imagen).text((ancho // 4, alto // 2), texto, font=fuente, fill="black")
+    salida = io.BytesIO()
+    imagen.save(salida, format="JPEG", quality=90)
+    del imagen
+    return salida.getvalue()
+
+
+def test_una_foto_de_mas_de_40_mp_se_lee_reducida_dentro_del_presupuesto(tmp_path):
+    _tesseract()
+    foto = tmp_path / "foto.jpg"
+    foto.write_bytes(_jpeg_grande(8000, 6000, "Cofradia de Ambar"))  # 48 MP
+    # El hijo se pone el MISMO presupuesto que `jobs/limites` da al trabajo
+    # (1 GiB de memoria virtual por encima de lo que ya ocupa) y lee la foto.
+    codigo = (
+        "import json, resource, sys\n"
+        f"sys.path.insert(0, {str(_APP_DIR)!r})\n"
+        "from knowledge_v3.multimodal.adapters.visual import (\n"
+        "    FULL_REGION_BBOX, MODE_OCR, VisualRegion, VisualRequest)\n"
+        "from knowledge_v3.multimodal.providers.tesseract import TesseractVisualProvider\n"
+        "proveedor = TesseractVisualProvider(default_language='spa')\n"
+        "datos = open(sys.argv[1], 'rb').read()\n"
+        "vm = next(int(l.split()[1]) for l in open('/proc/self/status')\n"
+        "          if l.startswith('VmSize:')) * 1024\n"
+        "tope = vm + 1024 * 1024 * 1024\n"
+        "resource.setrlimit(resource.RLIMIT_AS, (tope, tope))\n"
+        "r = proveedor.recognize(VisualRequest(mode=MODE_OCR, region=VisualRegion(\n"
+        "    bbox=dict(FULL_REGION_BBOX), region_id='full', page=1),\n"
+        "    data=datos, mime_type='image/jpeg'))\n"
+        "print(json.dumps({'texto': r.text, 'diagnostico': r.metadata.get('diagnostic'),\n"
+        "                  'ancho': r.metadata.get('image_width')}))\n"
+    )
+    hijo = subprocess.run([sys.executable, "-I", "-c", codigo, str(foto)],
+                          capture_output=True, text=True, timeout=300)
+    assert hijo.returncode == 0, (
+        f"F1 MEMORIA: leer una foto de 48 MP no cabe en el presupuesto del trabajo: "
+        f"{hijo.stderr[-2000:]}")
+    salida = json.loads(hijo.stdout.strip().splitlines()[-1])
+    assert salida["diagnostico"] != "OCR_IMAGEN_DEMASIADO_GRANDE", (
+        f"F1 FOTO GRANDE: una JPEG de 48 MP se rechaza en vez de leerse reducida: {salida}")
+    assert (salida["texto"] or "").find("Cofradia") >= 0, f"F1 FOTO GRANDE: {salida}"
+    assert salida["ancho"] == 8000, (
+        f"F1 MARCO: el marco no es el de la foto original: {salida}")
+
+
+def test_una_png_de_mas_de_40_mp_tiene_su_codigo_de_documento():
+    proveedor = _tesseract()
+    from knowledge_v3.multimodal.adapters.visual import (
+        FULL_REGION_BBOX, MODE_OCR, VisualRegion, VisualRequest)
+
+    salida = io.BytesIO()
+    Image.new("L", (7000, 6000), 255).save(salida, format="PNG")  # 42 MP
+    resultado = proveedor.recognize(VisualRequest(
+        mode=MODE_OCR, region=VisualRegion(bbox=dict(FULL_REGION_BBOX), region_id="full",
+                                           page=1),
+        data=salida.getvalue(), mime_type="image/png"))
+    assert resultado.metadata.get("diagnostic") == "OCR_IMAGEN_DEMASIADO_GRANDE", (
+        f"F1 IMAGEN ENORME: una PNG de 42 MP no tiene su codigo: {resultado.metadata}")
+
+
+# ===========================================================================
+# 20. Ronda 3 · P3: un S9K_OCR_TMPDIR que no existe tiene su codigo
+# ===========================================================================
+def test_un_directorio_temporal_ausente_dice_ocr_temporal_no_disponible(
+        tmp_path, grafo_vacio, monkeypatch):
+    _tesseract()
+    monkeypatch.setenv("S9K_OCR_TMPDIR", str(tmp_path / "no-existe"))
+    imagen = tmp_path / "cronica.png"
+    imagen.write_bytes(_png(LINEAS))
+    exc = _error_del_handler("F1 TEMPORAL:", imagen, "job-f1-temporal")
+    assert exc.error_code == "OCR_TEMPORAL_NO_DISPONIBLE", (
+        f"F1 TEMPORAL: un directorio temporal ausente se ha dicho {exc.error_code}: {exc}")
+    assert str(tmp_path) not in str(exc), "F1 TEMPORAL: el mensaje lleva la ruta"
+
+
+# ===========================================================================
+# 21. Ronda 3 · F-2: el RECORTE existe y corresponde a su caja
+# ===========================================================================
+def test_el_recorte_de_la_region_existe_y_corresponde_a_su_caja(tmp_path, grafo_vacio):
+    from knowledge_v3.recortes import LADO_MAXIMO, MARGEN
+    from knowledge_v3.review_paths import ruta_del_recorte
+
+    _tesseract()
+    ancho, alto = _imagen(LINEAS).size
+    imagen = tmp_path / "cronica.png"
+    imagen.write_bytes(_png(LINEAS))
+    _ingerir_o_fallar("F1 RECORTE:", imagen, "job-f1-recorte")
+
+    base = Path(os.environ["S9K_V3_REVIEW_PROPOSALS_DIR"])
+    con_caja = [i for i in _items_exportados() if (i["evidence"] or {}).get("bbox")]
+    assert con_caja, "F1 RECORTE: ninguna propuesta con region"
+    for item in con_caja:
+        evidencia = item["evidence"]
+        assert evidencia.get("fragment_id"), (
+            f"F1 RECORTE: la evidencia con region no dice su fragmento: {evidencia}")
+        fichero = ruta_del_recorte(base, item["workspace"], evidencia["fragment_id"])
+        assert fichero.is_file(), f"F1 RECORTE: no hay recorte para {evidencia['fragment_id']}"
+        with Image.open(fichero) as recorte:
+            recorte.load()
+            assert recorte.format == "PNG" and max(recorte.size) <= LADO_MAXIMO, (
+                f"F1 RECORTE: no es un PNG acotado: {recorte.format} {recorte.size}")
+            caja = evidencia["bbox"]
+            esperado = ((caja["width"] * (1 + 2 * MARGEN) * ancho)
+                        / (caja["height"] * (1 + 2 * MARGEN) * alto))
+            real = recorte.size[0] / recorte.size[1]
+            assert abs(real - esperado) / esperado < 0.15, (
+                f"F1 RECORTE NO ES SU CAJA: proporcion {real:.2f}, la caja {esperado:.2f}")
+            assert recorte.convert("L").getextrema()[0] < 128, (
+                "F1 RECORTE NO ES SU CAJA: el recorte no tiene la tinta del texto")
+        assert fichero.stat().st_size < 256 * 1024, "F1 RECORTE: demasiado grande"

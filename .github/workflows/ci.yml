@@ -343,6 +343,17 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r viewer/requirements.txt
 
+      # F-2 (ronda 3). La ingesta real de `test_f2_region_writer_a_visor_neo4j.py`
+      # guarda el RECORTE de cada region con Pillow (`knowledge_v3/recortes.py`),
+      # como hace el worker. Pillow es del motor, no del visor: se instala con
+      # la version FIJADA en `data-engine/requirements.lock` (constraints), no
+      # se anade a las dependencias del visor.
+      - name: Install Pillow (motor) con la version del lock
+        run: |
+          set -euo pipefail
+          pip install -c data-engine/requirements.lock pillow
+          python -c "import PIL; print('Pillow', PIL.__version__)"
+
       - name: Run authz integration tests
         env:
           NEO4J_TEST_URI: bolt://localhost:7687

@@ -197,6 +197,12 @@ CODIGOS = {
         "formato que dice su extension. No se ha ingerido nada. Prueba a "
         "guardarlo de nuevo como PNG o JPEG."
     ),
+    "OCR_TEMPORAL_NO_DISPONIBLE": (
+        "El directorio temporal que el servidor usa para leer con OCR "
+        "(S9K_OCR_TMPDIR) no existe o no se puede escribir. No es un problema "
+        "de esta fuente: es la configuracion del servidor. No se ha ingerido "
+        "nada. Avisa a quien administra el servicio; la pantalla de salud lo dice."
+    ),
     "IMAGEN_DEMASIADO_GRANDE": (
         "Esta imagen es demasiado grande para leerla con OCR (pasa del tamano "
         "maximo en pixeles que acepta el servidor). No se ha ingerido nada. "
@@ -343,6 +349,7 @@ PERMANENTES = frozenset({
     # falla o agota su plazo en la misma pagina volveria a hacerlo, y cada
     # intento son minutos de CPU en una VM compartida.
     "IMAGEN_DEMASIADO_GRANDE",
+    "OCR_TEMPORAL_NO_DISPONIBLE",
     "OCR_FALLIDO",
     "INTERPRETACION_VISUAL_NO_CONFIGURADA",
     "PROVEEDOR_EXTERNO_NO_PERMITIDO",
@@ -372,7 +379,7 @@ _CODIGOS_PDF = frozenset({
 _CODIGOS_OCR = frozenset({
     "OCR_NO_DISPONIBLE", "IMAGEN_SIN_TEXTO", "IMAGEN_ILEGIBLE",
     "INTERPRETACION_VISUAL_NO_CONFIGURADA", "PROVEEDOR_EXTERNO_NO_PERMITIDO",
-    "OCR_FALLIDO", "IMAGEN_DEMASIADO_GRANDE",
+    "OCR_FALLIDO", "IMAGEN_DEMASIADO_GRANDE", "OCR_TEMPORAL_NO_DISPONIBLE",
 })
 
 

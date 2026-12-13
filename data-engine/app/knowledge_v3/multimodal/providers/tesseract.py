@@ -5,16 +5,17 @@ F-1. LO QUE ESTE PROVEEDOR HACE ANTES DE LEER
 * PAGINAS DE UNA IMAGEN. Un TIFF o un WebP pueden traer varios fotogramas:
   cada uno es una PAGINA. La peticion dice cual con `region.page` (desde 1);
   en una imagen de un solo fotograma la pagina no selecciona nada.
-* ORIENTACION. Se aplica la orientacion EXIF (`ImageOps.exif_transpose`)
-  ANTES de recortar y leer: la caja se mide sobre la imagen tal como se ve,
-  que es la que el revisor tiene delante. Una foto de movil con
-  `Orientation=6` se lee derecha.
-* TAMANO. Por encima de `max_pixeles` (`S9K_OCR_MAX_MEGAPIXELES`) la imagen NO
-  se abre: es una bomba de descompresion o un escaneo absurdo, y se dice con
-  el diagnostico `OCR_IMAGEN_DEMASIADO_GRANDE`. Por debajo, si el lado largo
-  pasa de `LADO_MAXIMO_OCR`, se REDUCE antes de leer; las cajas salen
-  normalizadas [0,1] sobre lo que se leyo, asi que su proyeccion sobre la
-  imagen original no cambia.
+* ORIENTACION. Se aplica la orientacion EXIF ANTES de recortar y leer: la
+  caja se mide sobre la imagen tal como se ve, que es la que el revisor tiene
+  delante. Una foto de movil con `Orientation=6` se lee derecha.
+* TAMANO Y MEMORIA (`providers/imagen.cargar_pagina`). Lo que se DECODIFICA
+  tiene que caber en `max_pixeles` (`S9K_OCR_MAX_MEGAPIXELES`, 40 MP): una
+  JPEG grande se decodifica ya reducida (`Image.draft`), y lo demas que pase
+  del tope (o una bomba de descompresion) NO se abre y se dice con el
+  diagnostico `OCR_IMAGEN_DEMASIADO_GRANDE`. La imagen se reduce a
+  `LADO_MAXIMO_OCR` ANTES de cualquier copia; las cajas salen normalizadas
+  [0,1] sobre lo que se leyo, asi que su proyeccion sobre la imagen original
+  no cambia.
 * FALLOS. Un Tesseract que falla o agota su plazo es un fallo de ESA pagina:
   vuelve como resultado sin texto con su diagnostico (`OCR_FALLIDO`,
   `OCR_TIEMPO_AGOTADO`), nunca como «no hay texto».
@@ -31,12 +32,9 @@ import os
 import shutil
 import subprocess
 import tempfile
-import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-
-from PIL import Image, ImageOps, UnidentifiedImageError
 
 from ...ocr_config import (
     CODIGOS_DE_IDIOMA,
@@ -51,6 +49,7 @@ from ..adapters.visual import (
     VisualTextSpan,
 )
 from . import _proceso
+from .imagen import ImagenDemasiadoGrande, ImagenIlegible, cargar_pagina
 
 #: Diagnosticos de una lectura sin texto. `OCR_NO_TEXT_DETECTED` es el UNICO que
 #: significa «se leyo y no hay texto»; el resto son FALLOS de la lectura.
@@ -119,14 +118,6 @@ def tinta_fuera_del_texto(celdas: set[tuple[int, int]], tokens: list["_Token"],
 
 class TesseractNotAvailable(RuntimeError):
     """The configured local Tesseract executable cannot be found."""
-
-
-class _UnreadableImage(ValueError):
-    pass
-
-
-class _ImagenDemasiadoGrande(ValueError):
-    pass
 
 
 def find_tesseract(configured: str | os.PathLike[str] | None = None) -> str | None:
@@ -284,40 +275,6 @@ def _result_from_tokens(tokens: list[_Token], *, region_id: str, version: str,
     )
 
 
-def _pagina_orientada(request: VisualRequest, max_pixeles: int) -> Image.Image:
-    """La pagina pedida, ya orientada (EXIF) y cargada. Comprueba el tamano ANTES.
-
-    `_ImagenDemasiadoGrande` si declara mas pixeles que `max_pixeles` (se mira
-    la cabecera, sin descomprimir) o si Pillow la tiene por bomba.
-    """
-    anterior = Image.MAX_IMAGE_PIXELS
-    Image.MAX_IMAGE_PIXELS = max_pixeles
-    try:
-        with warnings.catch_warnings():
-            # Por encima del tope, el AVISO de Pillow es un error aqui.
-            warnings.simplefilter("error", Image.DecompressionBombWarning)
-            image = Image.open(io.BytesIO(request.data))
-            frames = int(getattr(image, "n_frames", 1) or 1)
-            page = request.region.page
-            if frames > 1 and isinstance(page, int) and not isinstance(page, bool):
-                if not 1 <= page <= frames:
-                    raise _UnreadableImage(f"la imagen no tiene pagina {page}")
-                image.seek(page - 1)
-            width, height = image.size
-            if width * height > max_pixeles:
-                raise _ImagenDemasiadoGrande(f"{width}x{height} pixeles")
-            image.load()
-            return ImageOps.exif_transpose(image)
-    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
-        raise _ImagenDemasiadoGrande(str(exc)) from exc
-    except (UnidentifiedImageError, OSError, EOFError, ValueError) as exc:
-        if isinstance(exc, (_UnreadableImage, _ImagenDemasiadoGrande)):
-            raise
-        raise _UnreadableImage("fuente visual ilegible") from exc
-    finally:
-        Image.MAX_IMAGE_PIXELS = anterior
-
-
 class TesseractVisualProvider:
     """Literal OCR only; visual description and HTR remain unsupported."""
 
@@ -377,22 +334,27 @@ class TesseractVisualProvider:
         return first_line.removeprefix("tesseract ").strip() or "unknown"
 
     def _cropped_png(self, request: VisualRequest) -> tuple[bytes, int, int, dict[str, Any]]:
-        image = _pagina_orientada(request, self.max_pixels)
+        # Ya reducida a `LADO_MAXIMO_OCR` y orientada, sin haber decodificado
+        # nunca mas de `max_pixels` (`imagen.cargar_pagina`).
+        image, (ancho_original, alto_original) = cargar_pagina(
+            request.data, request.region.page, self.max_pixels, LADO_MAXIMO_OCR)
+        # El marco es la pagina ORIGINAL orientada: la proporcion real.
+        frame = {"image_width": ancho_original, "image_height": alto_original}
         width, height = image.size
-        frame = {"image_width": width, "image_height": height}
+        if (width, height) != (ancho_original, alto_original):
+            # Reducida, NO recortada: las cajas salen normalizadas sobre lo
+            # leido y se proyectan igual sobre la imagen original.
+            frame["reduced_for_ocr"] = True
         bbox = request.region.bbox
         left = round(float(bbox["x"]) * width)
         top = round(float(bbox["y"]) * height)
         right = round((float(bbox["x"]) + float(bbox["width"])) * width)
         bottom = round((float(bbox["y"]) + float(bbox["height"])) * height)
         if not (0 <= left < right <= width and 0 <= top < bottom <= height):
-            raise _UnreadableImage("bbox de región fuera de la imagen")
-        cropped = image.crop((left, top, right, bottom)).convert("RGB")
-        if max(cropped.size) > LADO_MAXIMO_OCR:
-            # Reducida, NO recortada: las cajas salen normalizadas sobre lo
-            # leido y se proyectan igual sobre la imagen original.
-            cropped.thumbnail((LADO_MAXIMO_OCR, LADO_MAXIMO_OCR))
-            frame["reduced_for_ocr"] = True
+            raise ImagenIlegible("bbox de región fuera de la imagen")
+        cropped = image.crop((left, top, right, bottom))
+        del image
+        cropped = cropped.convert("RGB") if cropped.mode not in ("L", "RGB") else cropped
         # La rejilla de tinta, sobre lo MISMO que lee Tesseract.
         frame["_celdas"] = _celdas_con_tinta(cropped)
         output = io.BytesIO()
@@ -405,9 +367,9 @@ class TesseractVisualProvider:
         region_id = request.region.region_id
         try:
             png, width, height, frame = self._cropped_png(request)
-        except _ImagenDemasiadoGrande:
+        except ImagenDemasiadoGrande:
             return _empty_result(region_id, self.version, OCR_IMAGEN_DEMASIADO_GRANDE)
-        except _UnreadableImage:
+        except ImagenIlegible:
             return _empty_result(region_id, self.version, OCR_UNREADABLE_IMAGE)
         celdas = frame.pop("_celdas", set())
         language = "+".join(

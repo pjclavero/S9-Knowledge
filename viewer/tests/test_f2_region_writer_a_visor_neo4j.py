@@ -17,10 +17,15 @@ Las pruebas sin base (`test_f1_ocr_en_el_visor.py`) usan un lector FALSO con
 las claves ya puestas: no pueden ver si el PRODUCTOR las escribe. Esta si.
 
 El OCR es un doble LOCAL con cajas fijas: este job instala las dependencias del
-visor (sin Pillow ni Tesseract), y lo que se mide aqui es el viaje de la caja,
-no la lectura (esa la mide `data-engine/app/tests/test_f1_ocr_imagenes.py`
-con Tesseract real). La imagen es una PNG minima hecha con la biblioteca
-estandar.
+visor y Pillow (para el RECORTE que guarda la ingesta), no Tesseract; lo que
+se mide aqui es el viaje de la caja y del recorte, no la lectura (esa la mide
+`data-engine/app/tests/test_f1_ocr_imagenes.py` con Tesseract real). La imagen
+es una PNG minima hecha con la biblioteca estandar.
+
+F-2 ronda 3: el RECORTE que la ingesta real dejo junto al paquete se entrega
+por la politica del hecho (`recorte_de_asercion` sobre la ficha leida del
+grafo): quien ve el hecho lo recibe; quien no lo ve, o lo pide desde otro
+juego, no.
 
 Va en la invocacion del paso «Authz integration» de `ci.yml`: usa la familia
 `NEO4J_TEST_URI`, y fuera de esa linea saldria SKIPPED con rc=0.
@@ -137,7 +142,10 @@ def boveda(tmp_path_factory) -> dict:
     imagen.parent.mkdir(parents=True)
     imagen.write_bytes(_png_minima())
     return {"perfil": raiz / "perfil-operador.json",
-            "catalogo": raiz / "catalogo-workspace.json", "imagen": imagen}
+            "catalogo": raiz / "catalogo-workspace.json", "imagen": imagen,
+            # El almacen de propuestas (y de RECORTES) de ESTE modulo: el del
+            # conftest es de cada caso, y el apply es de todo el modulo.
+            "propuestas": raiz / "propuestas"}
 
 
 @pytest.fixture(scope="module")
@@ -170,6 +178,7 @@ def apply_real(driver, boveda):
             now=AHORA, ingested_at=AHORA, approved_altas=list(altas),
             apply=apply, operator_id=OPERADOR, writer_env=env,
             visual_provider=_OcrLocalConCajas(),
+            review_proposals_dir=boveda["propuestas"],
         )
 
     primera = ingesta()
@@ -248,3 +257,47 @@ def test_la_ficha_de_procedencia_entrega_la_region_leida_del_grafo(driver, apply
                   "marco": {"ancho": MARCO[0], "alto": MARCO[1]}} for _, c in LINEAS]
     for region in regiones:
         assert region in esperadas, f"F2 REGION EN NEO4J: {region}"
+
+
+def _detalle(driver, apply_id, asercion, *, visibles, workspace=WS):
+    from app.providers.provenance_reader import ProvenanceReader
+    from app.services import result_provenance as servicio
+    from test_resultado_procedencia import ProveedorEspia
+
+    return servicio.detalle_de_asercion(
+        provider=ProveedorEspia(visibles=visibles, workspaces=(WS,)),
+        reader=ProvenanceReader(driver), workspace=workspace, apply_id=apply_id,
+        assertion_id=asercion["assertion_id"])
+
+
+def test_el_recorte_de_la_ingesta_se_sirve_solo_a_quien_ve_el_hecho(
+        driver, apply_real, boveda, monkeypatch):
+    """F-2 ronda 3: el recorte que dejo la ingesta REAL, por la politica del hecho."""
+    from app.services import result_provenance as servicio
+
+    # El visor mira el MISMO almacen que el worker uso (invariante de despliegue).
+    monkeypatch.setenv("S9K_V3_REVIEW_PROPOSALS_DIR", str(boveda["propuestas"]))
+    asercion = _aserciones(driver, apply_real)[0]
+    visibles = [e for e in (asercion.get("subject_entity_id"),
+                            asercion.get("object_entity_id")) if e]
+
+    detalle = _detalle(driver, apply_real, asercion, visibles=visibles)
+    assert detalle is not None, "F2 RECORTE EN NEO4J: la ficha no se entrega"
+    con_recorte = [f for f in detalle.evidencias.filas if f.get("recorte_url")]
+    assert con_recorte, (
+        "F1 RECORTE NO LLEGA A LA PANTALLA: ningun soporte OCR leido del grafo trae su "
+        "recorte (¿la ingesta no lo guardo, o el fragmento del grafo no es el del paquete?)")
+    fragment_id = con_recorte[0]["fragmento"]["fragment_id"]
+    datos = servicio.recorte_de_asercion(detalle, fragment_id)
+    assert datos and datos.startswith(b"\x89PNG"), (
+        "F1 RECORTE NO SE SIRVE: el recorte del soporte no se lee")
+
+    # Quien no ve el hecho (sujeto fuera de su ambito) no recibe el recorte.
+    oculto = _detalle(driver, apply_real, asercion, visibles=[])
+    assert servicio.recorte_de_asercion(oculto, fragment_id) is None, (
+        "F1 RECORTE SIN AUTORIZACION: sin ver el hecho se entrega su recorte")
+    # Otro juego: el mismo apply y el mismo hecho pedidos en otro workspace.
+    ajeno = _detalle(driver, apply_real, asercion, visibles=visibles,
+                     workspace="f2-otro-juego")
+    assert servicio.recorte_de_asercion(ajeno, fragment_id) is None, (
+        "F1 RECORTE SIN AUTORIZACION: el recorte se entrega desde otro juego")

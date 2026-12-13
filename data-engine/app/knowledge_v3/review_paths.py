@@ -44,7 +44,7 @@ from typing import Optional
 from urllib.parse import quote
 
 __all__ = [
-    "PROPOSALS_DIR_ENV", "default_proposals_dir",
+    "PROPOSALS_DIR_ENV", "default_proposals_dir", "RECORTES_DIRNAME", "ruta_del_recorte",
     "REVIEW_DB_ENV", "REVIEW_DECISIONS_ENV", "REVIEW_DB_FILENAME",
     "ReviewDbConfigError", "ReviewDbRef", "Inspeccion",
     "CAUSA_VAR_VACIA", "CAUSA_VAR_RELATIVA", "CAUSA_NO_EXISTE",
@@ -76,6 +76,30 @@ def default_proposals_dir() -> Path:
         Path(__file__).resolve().parents[3]
         / "viewer" / "output" / "reviews-v3" / "proposals"
     )
+
+
+#: F-2. Subdirectorio del almacen de propuestas donde la ingesta deja el
+#: RECORTE de la region de cada fragmento con caja (PNG pequeno). Vive junto al
+#: paquete de revision por el mismo invariante: lo escribe el worker y lo lee
+#: el visor. `load_proposals` solo mira los `*.json` del primer nivel, asi que
+#: este subdirectorio no se confunde con una propuesta.
+RECORTES_DIRNAME = "recortes"
+
+
+def ruta_del_recorte(base: Path, workspace: str, fragment_id: str) -> Path:
+    """Donde esta (o estaria) el recorte de `fragment_id` en `workspace`.
+
+    UNICA derivacion, para el worker que lo escribe y el visor que lo sirve.
+    El nombre es un hash del workspace y del fragmento: ningun valor de la
+    peticion llega a la ruta (sin `..`, sin separadores), y el mismo
+    fragmento en otro juego es OTRO fichero.
+    """
+    import hashlib
+
+    carpeta = hashlib.sha256(workspace.encode("utf-8")).hexdigest()[:24]
+    nombre = hashlib.sha256(
+        workspace.encode("utf-8") + b"\0" + fragment_id.encode("utf-8")).hexdigest()
+    return Path(base) / RECORTES_DIRNAME / carpeta / f"{nombre}.png"
 
 
 # ===========================================================================

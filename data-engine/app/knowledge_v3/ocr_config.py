@@ -64,9 +64,13 @@ DEFECTO_MAX_PAGINAS = 50
 #: La sonda previa solo lee texto nativo (rapido), pero un PDF de miles de
 #: paginas sin texto no puede recorrerse entero antes de empezar.
 DEFECTO_MAX_PAGINAS_SONDEADAS = 300
-#: 100 MP: un A3 a 600 ppp son ~70 MP. Por encima no es un escaneo, es un
-#: riesgo (una PNG de pocos KB puede declarar 30 000 x 30 000 pixeles).
-DEFECTO_MAX_MEGAPIXELES = 100
+#: 40 MP DECODIFICADOS (un A4 a 600 ppp son ~35 MP). Es lo que cabe con
+#: holgura en la memoria del trabajo (`jobs/limites`, 1 GiB de `RLIMIT_AS`)
+#: con sus copias. Una JPEG mayor (una foto de movil de 90 MP) NO se rechaza:
+#: se decodifica ya reducida (`providers/imagen`) y lo decodificado cabe. Lo
+#: que no se puede decodificar reducido y pasa del tope (o una PNG de pocos KB
+#: que declara 30 000 x 30 000 pixeles) es `IMAGEN_DEMASIADO_GRANDE`.
+DEFECTO_MAX_MEGAPIXELES = 40
 DEFECTO_SEGUNDOS_POR_LLAMADA = 120
 
 #: Codigos ISO 639-1 -> codigo de Tesseract. Una sola tabla para el worker y
