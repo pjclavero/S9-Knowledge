@@ -325,25 +325,36 @@ def test_dos_applies_reales_independientes_deshacer_uno_no_toca_el_otro(limpio):
         f"G1-P6-independientes: deshacer C toco lo de A: {quedan}")
 
 
-def test_el_cerrojo_hace_esperar_a_una_arista_ajena_concurrente(limpio):
-    """Revision de #310 (P3): el cerrojo, medido con DOS transacciones reales.
+def test_el_cerrojo_hace_esperar_a_una_arista_ajena_concurrente(limpio, monkeypatch):
+    """Revision de #310 (P2): el cerrojo, medido por el CAMINO REAL.
 
-    La reversion toma el cerrojo de las entidades de A y, con su transaccion
-    ABIERTA, otra sesion intenta colgar una arista ajena de una de ellas. Esa
-    escritura tiene que ESPERAR (no se cuela entre la comprobacion y el
-    borrado). Cuando la reversion confirma, la otra falla o no crea nada: no
-    queda ninguna arista ajena, ni colgando de un nodo borrado.
+    Se ejerce `ejecutar_reversion` (lo que llama el panel) contra Neo4j real, y
+    otra sesion intenta colgar una arista ajena de una entidad de A JUSTO
+    ENTRE la consulta de dependientes y el borrado: la escritura concurrente se
+    lanza desde dentro de `dependientes`, con la transaccion de la reversion
+    abierta.
 
-    Determinista: mientras el cerrojo esta tomado la otra transaccion no puede
-    terminar, asi que «sigue esperando a los 3 s» no depende de la carga. Sin
-    cerrojo termina en milisegundos.
+    * CON el cerrojo (`bloquear_entidades` antes de mirar), esa escritura
+      tiene que ESPERAR: crear una arista exige el cerrojo de sus extremos. A
+      los 3 s sigue esperando; cuando la reversion confirma, la entidad ya no
+      existe y la escritura ajena FALLA (su autor se entera). El grafo vuelve
+      a S0.
+    * SIN el cerrojo, la consulta de dependientes solo LEE: la arista ajena se
+      confirma en milisegundos, despues el `DETACH DELETE` se la lleva sin
+      decirlo, y su autor cree que la escribio. Eso es lo que esta prueba
+      tiene que ver ROJO (mutante M20).
+
+    Determinista: con el cerrojo tomado la otra transaccion no PUEDE terminar
+    antes de que la reversion confirme, asi que «sigue viva a los 3 s» no
+    depende de la carga; sin el, termina en cuanto Neo4j la atiende.
     """
     import threading
 
     driver = limpio.driver
     s0 = censo(driver)
-    doc = cli_rollback.document_from_dict(_apply_a(driver))
+    documento = _apply_a(driver)
     otra: dict = {}
+    medido: dict = {}
 
     def _otra_sesion():
         try:
@@ -355,29 +366,36 @@ def test_el_cerrojo_hace_esperar_a_una_arista_ajena_concurrente(limpio):
                     ws=WS_W,
                 ).consume()
             otra["termino"] = "sin error"
-        except Exception as exc:  # noqa: BLE001 - lo que importa es que espero
+        except Exception as exc:  # noqa: BLE001 - lo que importa es si se confirmo
             otra["termino"] = type(exc).__name__
 
     hilo = threading.Thread(target=_otra_sesion, daemon=True)
-    with driver.session() as sesion:
-        tx = sesion.begin_transaction()
-        try:
-            assert cli_rollback.bloquear_entidades(tx, doc) == 2
-            hilo.start()
-            hilo.join(3)
-            assert hilo.is_alive(), (
-                "G1-P2-cerrojo-real: la arista ajena NO espero al cerrojo de la "
-                f"reversion: termino con {otra.get('termino')}")
-            assert cli_rollback.dependientes(tx, doc) == []
-            cli_rollback.execute_rollback(tx, doc, annotate=True)
-            tx.commit()
-        finally:
-            if not tx.closed():
-                tx.close()
+    dependientes_real = cli_rollback.dependientes
+
+    def _dependientes_y_entretanto_una_arista_ajena(tx, doc):
+        hallados = dependientes_real(tx, doc)
+        # Ya se miro y aun no se ha borrado: aqui es donde se colaria.
+        hilo.start()
+        hilo.join(3)
+        medido["viva_a_los_3s"] = hilo.is_alive()
+        medido["termino_entretanto"] = otra.get("termino")
+        return hallados
+
+    monkeypatch.setattr(cli_rollback, "dependientes",
+                        _dependientes_y_entretanto_una_arista_ajena)
+    acta = _deshacer(driver, documento)
     hilo.join(60)
     assert not hilo.is_alive(), "la otra sesion sigue colgada tras confirmar la reversion"
+
+    assert medido.get("viva_a_los_3s") is True, (
+        "G1-P2-cerrojo: la arista ajena NO espero a la reversion; se confirmo entre "
+        "la consulta de dependientes y el borrado (termino con "
+        f"{medido.get('termino_entretanto')!r})")
+    assert acta["outcome"] == "ROLLED_BACK", acta
+    assert otra.get("termino") != "sin error", (
+        "G1-P2-cerrojo: la escritura ajena se dio por buena y la reversion la borro "
+        "sin decirlo")
     with driver.session() as s:
         ajenas = s.run("MATCH ()-[r:ALIADO_DE]->() RETURN count(r) AS n").single()["n"]
-    assert ajenas == 0, (
-        f"G1-P2-cerrojo-real: se colo una arista ajena ({otra.get('termino')})")
-    assert censo(driver) == s0
+    assert ajenas == 0, f"G1-P2-cerrojo: se colo una arista ajena ({otra.get('termino')})"
+    assert censo(driver) == s0, "G1-P2-cerrojo: el grafo no volvio a S0"

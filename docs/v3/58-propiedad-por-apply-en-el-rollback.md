@@ -228,9 +228,15 @@ se toca; el desenlace real de Neo4j va a la cadena
 libera nadie (es G-2), y su desenlace ya se escribe con `AND state='applying'`.
 
 **Cerrojo, medido.** `test_g1_deshacer_neo4j_real.py::test_el_cerrojo_hace_esperar_a_una_arista_ajena_concurrente`
-abre la transacción de la reversión con el cerrojo tomado y, desde otra sesión,
-intenta crear una arista ajena hacia una entidad bloqueada. Esa escritura espera
-hasta que la reversión confirma, y después falla o no crea nada.
+ejerce `ejecutar_reversion` (el camino del panel) contra Neo4j real y, desde
+otra sesión, intenta crear una arista ajena hacia una entidad de A justo entre
+la consulta de dependientes y el borrado. Con el cerrojo, esa escritura espera
+hasta que la reversión confirma y después falla: su autor se entera y el grafo
+vuelve a S0. Sin el cerrojo, la consulta de dependientes solo lee: la arista se
+confirma y el `DETACH DELETE` se la lleva sin decirlo. Por eso la prueba se
+pone roja con el mutante M20 del calibrador, que quita el cerrojo. La versión
+anterior de la prueba tomaba el cerrojo por su cuenta (`bloquear_entidades`
+directamente), y M20 no la alcanzaba.
 
 **Límite declarado de la exclusión.** Un `applying` huérfano (un apply cuyo
 proceso murió) NO se libera solo: es el comportamiento previo del apply
