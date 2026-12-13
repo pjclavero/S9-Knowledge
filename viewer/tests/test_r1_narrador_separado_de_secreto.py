@@ -3,8 +3,9 @@
 Hasta aqui el motor abria los dos con `can_view_secret` (`engine.py`, regla 3),
 y no existia `can_view_narrator`. USR §4 y ESP §7 los separan: la capa del
 director (`narrator`, lo de `reservado/`) y el secreto de trama aun no
-descubierto (`secret`) se conceden por separado, y el secreto sigue siendo lo
-mas restringido.
+descubierto (`secret`) son dos llaves en la politica. El rol de narrador de una
+partida (R-2) recibe las dos (ESP R-2, KV §5-§7), pero siguen separadas para
+que otro rol o modo pueda tener una sin la otra.
 
 Aqui, sin HTTP: la tabla completa nivel x llave contra el motor de verdad, y el
 constructor del contexto para cada rol. El recorrido por HTTP esta en
@@ -105,8 +106,10 @@ def test_el_defecto_de_la_llave_del_narrador_es_no_conceder():
 # --- 2. el constructor: que recibe cada rol ---------------------------------
 
 def _construir(role, **kw):
+    # `workspace_del_rol`: la concesion de la que se leyo el rol es la del
+    # mismo juego que el contexto (lo normal en una peticion).
     base = dict(role=role, auth_enabled=True, default_workspace=WS,
-                active_partida=P, max_visible_session=1)
+                active_partida=P, max_visible_session=1, workspace_del_rol=WS)
     base.update(kw)
     return build_viewer_context(**base)
 
@@ -127,15 +130,30 @@ def test_sin_rol_de_narrador_nadie_mas_recibe_ninguna(role):
 
 
 @pytest.mark.parametrize("role", ["viewer", "reviewer"])
-def test_el_narrador_de_la_partida_activa_recibe_narrador_futuro_y_referencia_sin_secreto(role):
+def test_el_narrador_de_la_partida_activa_recibe_narrador_secreto_futuro_y_referencia(role):
+    """ESP R-2: narrador = `can_view_narrator` + `can_view_secret` +
+    `can_view_future` + `can_view_reference`, nunca `admin_full`."""
     c = _construir(role, rol_en_partida="narrador")
     assert c.can_view_narrator is True
+    assert c.can_view_secret is True, "R2-NARRADOR-SIN-SECRETO: el narrador no recibe el secreto"
     assert c.can_view_future is True
     assert c.can_view_reference is True
-    assert c.can_view_secret is False, "el narrador ha recibido la llave del secreto"
-    assert c.admin_full is False, "el narrador ha recibido el bypass total"
+    assert c.admin_full is False, (
+        "R2-NARRADOR-ADMIN-FULL: el narrador ha recibido el bypass total"
+    )
     assert c.allowed_partida_ids == frozenset({P}), "el narrador ve mas partidas que la activa"
     assert c.allowed_workspaces == frozenset({WS})
+
+
+@pytest.mark.parametrize("ajeno", ["juego:otro", "", None, 7])
+def test_el_rol_leido_de_otro_juego_no_concede_nada(ajeno):
+    """El rol se ata al workspace de la concesion de la que se leyo. Si ese
+    workspace no es el unico del contexto (otro juego con una partida del
+    mismo id, o un workspace ilegible), el rol no concede ninguna llave."""
+    c = _construir("viewer", rol_en_partida="narrador", workspace_del_rol=ajeno)
+    assert not (c.can_view_narrator or c.can_view_secret or c.can_view_future), (
+        f"R2-ROL-DE-OTRO-JUEGO: un rol leido en {ajeno!r} concede llaves en {WS!r}"
+    )
 
 
 def test_el_jugador_de_la_partida_activa_no_recibe_nada_nuevo():
@@ -162,8 +180,7 @@ def test_un_rol_que_no_es_literalmente_narrador_no_concede(raro):
 def test_con_varios_juegos_a_la_vez_el_rol_falla_cerrado():
     """Punto de contacto con M-1: la llave de nivel vale para todo lo que el
     contexto deja ver. Con dos workspaces, el narrador de una partida de uno
-    abriria la capa del director del otro; hasta que el rol se ligue al
-    workspace de su partida, no se concede."""
+    abriria la capa del director y los secretos del otro: no se concede."""
     c = _construir("viewer", rol_en_partida="narrador",
                    allowed_workspaces=[WS, "juego:otro"])
     assert not c.can_view_narrator and not c.can_view_future, (

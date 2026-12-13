@@ -83,7 +83,8 @@ anterior sólo miraba campos de nodo, así que no cubría ninguna de estas.
 | `active_character` *(→ `character_id`)* | servidor (concesión) | `grant_partida_access` + panel | `partida_access` v3 | mínimo | inmediata |
 | `allowed_partida_ids` *(→ `partida_id`)* | servidor | router de partida | `partida_access` | mínimo | inmediata |
 | `can_view_future` | servidor (rol) | `context.py` | derivado del rol | `false` | inmediata |
-| `can_view_secret` | servidor (rol) | `context.py` | derivado del rol | `false` | inmediata |
+| `can_view_secret` | servidor (rol global, o rol `narrador` de la concesión de la partida activa, R-2) | `context.py` | derivado del rol; `partida_access.role` (auth.db v6) | `false` | inmediata |
+| `can_view_narrator` | servidor (rol global admin, o rol `narrador` de la concesión de la partida activa, R-1/R-2) | `context.py` | derivado del rol; `partida_access.role` (auth.db v6) | `false` | inmediata |
 | `allowed_workspaces` | servidor | `context.py` | configuración | mínimo | inmediata |
 
 Las dos flechas `→` señalan **renombrados declarados**: la dimensión se lee con

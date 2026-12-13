@@ -366,15 +366,24 @@ CAMPOS_DEL_CONTEXTO: tuple[PolicyField, ...] = (
         prueba_http=(
             "tests/test_autorizacion_e2e_http_septima_ronda.py::test_can_view_secret_es_lo_unico_que_abre_un_secreto_ajeno"
         ),
-        authority="servidor (rol)",
+        authority="servidor (rol global admin, o rol `narrador` de la concesión de la partida activa, releído en cada petición)",
         producer="viewer/app/authz/context.py",
-        storage="derivado del rol",
+        storage="derivado: rol global en auth.db, o auth.db partida_access.role (esquema v6)",
         consumer="policies/engine.py",
         missing=MINIMO,
         malformed=MINIMO,
-        revocation="inmediata (cambio de rol)",
+        revocation=(
+            "inmediata (cambio de rol global, o bajar a jugador / revocar la "
+            "concesión de la partida activa)"
+        ),
         in_projection=False,
         applies_to=frozenset(),
+        notes=(
+            "R-2 (ESP R-2, KV §5-§7): el narrador de la partida activa la recibe "
+            "junto con `can_view_narrator`, atada al workspace de su concesión; "
+            "no salta workspace ni partida, así que solo abre los secretos de su "
+            "partida y de la capa de su juego."
+        ),
     ),
     # -----------------------------------------------------------------------
     # R-1 / R-2. Llave PROPIA del nivel `narrator`. Hasta aqui la abria
@@ -387,7 +396,7 @@ CAMPOS_DEL_CONTEXTO: tuple[PolicyField, ...] = (
             "tests/test_registro_es_especificacion_ejecutable.py::test_una_dimension_de_contexto_ausente_nunca_amplia_lo_visible[can_view_narrator]"
         ),
         prueba_http=(
-            "tests/test_r2_narrador_por_partida_http.py::test_el_narrador_de_A_ve_la_capa_del_narrador_de_A_y_no_el_secreto"
+            "tests/test_r2_narrador_por_partida_http.py::test_el_narrador_de_A_ve_la_capa_del_narrador_y_los_secretos_de_A"
         ),
         authority="servidor (rol global admin, o rol `narrador` de la concesión de la partida activa, releído en cada petición)",
         producer=(
@@ -406,15 +415,17 @@ CAMPOS_DEL_CONTEXTO: tuple[PolicyField, ...] = (
         in_projection=False,
         applies_to=frozenset(),
         notes=(
-            "INDEPENDIENTE de `can_view_secret` (USR §4, ESP §7): abre `narrator` "
-            "y NO abre `secret`. La concede el constructor al admin y al lector "
-            "cuya concesión de la partida ACTIVA dice literalmente `narrador`; "
-            "solo si hay partida activa y `allowed_workspaces` es un singleton "
-            "(con varios juegos a la vez la llave de nivel alcanzaría la capa "
-            "del director del otro juego: falla cerrado). El rol de narrador "
-            "no es `admin_full`: no salta workspace, partida, `deny` ni datos "
-            "inválidos. `known_by` abre un nodo `narrator` concreto igual que "
-            "abre uno `secret`. Ausente/inválido = False = no conceder."
+            "INDEPENDIENTE de `can_view_secret` (USR §4, ESP §7): como llave, abre "
+            "`narrator` y NO abre `secret`. El rol de narrador de una partida "
+            "recibe las dos (ESP R-2), pero siguen separadas para que otro rol o "
+            "modo pueda tener una sin la otra. La concede el constructor al "
+            "admin y al lector cuya concesión de la partida ACTIVA dice "
+            "literalmente `narrador`; solo si hay partida activa y el único "
+            "workspace del contexto es aquel de cuya concesión se leyó el rol "
+            "(con otro juego, o con varios a la vez, falla cerrado). El rol de "
+            "narrador no es `admin_full`: no salta workspace, partida, `deny` ni "
+            "datos inválidos. `known_by` abre un nodo `narrator` concreto igual "
+            "que abre uno `secret`. Ausente/inválido = False = no conceder."
         ),
     ),
     PolicyField(

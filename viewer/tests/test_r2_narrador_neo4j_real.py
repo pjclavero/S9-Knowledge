@@ -61,6 +61,9 @@ SEMILLA = [
     ("r2n_lore_secreto", WS, "juego", None, "secret", None),
     ("r2n_ajeno_jugador", OTRO_WS, "juego", None, "player", None),
     ("r2n_ajeno_narrador", OTRO_WS, "juego", None, "narrator", None),
+    ("r2n_ajeno_secreto", OTRO_WS, "juego", None, "secret", None),
+    # otra partida con el MISMO id que A, en el otro juego
+    ("r2n_ajeno_a_secreto", OTRO_WS, "partida", P_A, "secret", 0),
 ]
 DEL_JUEGO = {s[0] for s in SEMILLA if s[1] == WS}
 TODOS = {s[0] for s in SEMILLA}
@@ -195,24 +198,41 @@ def _ficha(cliente, nid):
     return cliente.get(f"/api/entities/{nid}", headers={"accept": "application/json"}).status_code
 
 
-def test_el_narrador_de_A_ve_player_y_narrator_de_A_y_nada_mas_sobre_neo4j_real(entorno):
+def test_el_narrador_de_A_ve_player_narrator_y_secret_de_A_y_nada_mas_sobre_neo4j_real(entorno):
+    """ESP R-2: el narrador ve `player`, `narrator` y `secret` de SU partida
+    (tambien lo no revelado) y la capa de SU juego; nada de B ni de otro juego."""
     db_path, auth_db, app = entorno
     nora = _usuario(auth_db, db_path, "nora")
     _conceder(auth_db, db_path, nora, P_A, "narrador")
     vis = _visibles(_cliente(auth_db, db_path, app, nora, P_A))
-    assert vis == {"r2n_a_jugador", "r2n_a_narrador", "r2n_a_futuro",
-                   "r2n_lore_jugador", "r2n_lore_narrador"}, sorted(vis)
+    assert vis == {"r2n_a_jugador", "r2n_a_narrador", "r2n_a_secreto", "r2n_a_futuro",
+                   "r2n_lore_jugador", "r2n_lore_narrador", "r2n_lore_secreto"}, sorted(vis)
 
 
-def test_el_narrador_de_A_no_abre_por_ID_ni_el_secreto_ni_B_ni_otro_juego(entorno):
+def test_el_narrador_de_A_no_abre_por_ID_nada_de_B_ni_de_otro_juego(entorno):
     db_path, auth_db, app = entorno
     nora = _usuario(auth_db, db_path, "nora")
     _conceder(auth_db, db_path, nora, P_A, "narrador")
     c = _cliente(auth_db, db_path, app, nora, P_A)
-    assert _ficha(c, "r2n_a_narrador") == 200, "control positivo: su capa SI se abre"
-    for nid in ("r2n_a_secreto", "r2n_b_jugador", "r2n_b_narrador", "r2n_b_secreto",
-                "r2n_lore_secreto", "r2n_ajeno_narrador", "r2n_ajeno_jugador"):
+    for nid in ("r2n_a_narrador", "r2n_a_secreto"):
+        assert _ficha(c, nid) == 200, f"control positivo: {nid} de su partida SI se abre"
+    for nid in ("r2n_b_jugador", "r2n_b_narrador", "r2n_b_secreto",
+                "r2n_ajeno_narrador", "r2n_ajeno_jugador", "r2n_ajeno_secreto",
+                "r2n_ajeno_a_secreto"):
         assert _ficha(c, nid) == 404, f"el narrador de A abre {nid} por ID"
+
+
+def test_el_rol_de_narrador_de_otro_juego_no_concede_nada_sobre_neo4j_real(entorno):
+    """Narradora de la partida `P_A` del OTRO juego y jugadora de la `P_A` de
+    este (mismo id, otra partida): aqui solo ve lo de jugadora."""
+    db_path, auth_db, app = entorno
+    nora = _usuario(auth_db, db_path, "nora")
+    with auth_db.get_conn(db_path) as conn:
+        auth_db.grant_partida_access(conn, nora.id, OTRO_WS, P_A, granted_by="gm",
+                                     max_visible_session=1, role="narrador")
+    _conceder(auth_db, db_path, nora, P_A, "jugador")
+    vis = _visibles(_cliente(auth_db, db_path, app, nora, P_A))
+    assert vis == {"r2n_a_jugador", "r2n_lore_jugador"}, sorted(vis)
 
 
 def test_el_jugador_sigue_viendo_solo_lo_suyo_sobre_neo4j_real(entorno):

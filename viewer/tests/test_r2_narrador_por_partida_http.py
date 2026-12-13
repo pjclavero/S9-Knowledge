@@ -10,8 +10,11 @@ Lo que se mide aqui, sin fabricar ningun contexto a mano:
       -> partida activa re-verificada -> rol releido -> contexto -> politica
       -> lo que devuelve el visor
 
-  - el narrador de la partida A ve `player` y `narrator` de A (tambien lo no
-    revelado de A), y NO ve `secret` de A, ni nada de B, ni de otro juego;
+  - el narrador de la partida A ve `player`, `narrator` y `secret` de A
+    (tambien lo no revelado de A) y la capa de su juego (ESP R-2, KV §5-§7),
+    y NO ve nada de B ni de otro juego, ni recibe `admin_full`;
+  - el rol se ata al juego: un rol de narrador en otro juego para una partida
+    con el MISMO id no concede nada aqui;
   - el jugador sigue viendo exactamente lo que veia;
   - el administrador lo sigue viendo todo;
   - el rol se concede, se cambia y se revoca DESDE LA WEB, con auditoria, y
@@ -72,6 +75,12 @@ NODOS = [
      "workspace": OTRO_WS, "scope": "juego", "visibility": "player"},
     {"id": "ajeno_narrador", "label": "Ajeno narrador", "type": "Regla",
      "workspace": OTRO_WS, "scope": "juego", "visibility": "narrator"},
+    {"id": "ajeno_secreto", "label": "Ajeno secreto", "type": "Regla",
+     "workspace": OTRO_WS, "scope": "juego", "visibility": "secret"},
+    # --- otra partida con el MISMO id que A, pero en el otro juego
+    {"id": "ajeno_a_secreto", "label": "Ajeno A secreto", "type": "Evento",
+     "workspace": OTRO_WS, "scope": "partida", "partida_id": P_A, "visibility": "secret",
+     "known_from_session": 0},
 ]
 TODOS = {n["id"] for n in NODOS}
 
@@ -226,19 +235,20 @@ def _narrador_de_A(entorno, nombre="nora"):
 # 1. Lo que ve cada uno (R-1 + R-2)
 # ===========================================================================
 
-def test_el_narrador_de_A_ve_la_capa_del_narrador_de_A_y_no_el_secreto(entorno):
-    """El testigo HTTP de `can_view_narrator` en el registro."""
+def test_el_narrador_de_A_ve_la_capa_del_narrador_y_los_secretos_de_A(entorno):
+    """El testigo HTTP de `can_view_narrator` en el registro. ESP R-2: el
+    narrador recibe tambien `can_view_secret`, asi que ve los secretos de SU
+    partida y de la capa de SU juego."""
     _, cliente, _ = _narrador_de_A(entorno)
     vis = _visibles(cliente)
     for esperado in ("a_jugador", "a_narrador", "lore_jugador", "lore_narrador"):
         assert esperado in vis, (
             f"R2-NARRADOR-NO-VE-SU-CAPA: el narrador de A no ve {esperado}: {sorted(vis)}"
         )
-    assert "a_secreto" not in vis, (
-        "el narrador de A ve el SECRETO de trama de A: el rol de narrador ha "
-        "abierto `secret`, que tiene que seguir siendo lo mas restringido"
-    )
-    assert "lore_secreto" not in vis, "el narrador ve el secreto de la capa juego"
+    for esperado in ("a_secreto", "lore_secreto"):
+        assert esperado in vis, (
+            f"R2-NARRADOR-SIN-SECRETO: el narrador de A no ve {esperado}: {sorted(vis)}"
+        )
 
 
 def test_el_narrador_de_A_ve_toda_su_partida_sin_el_tope_de_sesion(entorno):
@@ -261,9 +271,29 @@ def test_el_narrador_de_A_no_ve_nada_de_la_partida_B(entorno):
 def test_el_narrador_de_A_no_ve_nada_de_otro_juego(entorno):
     _, cliente, _ = _narrador_de_A(entorno)
     vis = _visibles(cliente)
-    fuga = vis & {"ajeno_jugador", "ajeno_narrador"}
+    fuga = vis & {"ajeno_jugador", "ajeno_narrador", "ajeno_secreto", "ajeno_a_secreto"}
     assert not fuga, f"el narrador de A ve material de otro juego: {sorted(fuga)}"
-    assert _ficha(cliente, "ajeno_narrador") == 404
+    for nid in ("ajeno_narrador", "ajeno_secreto", "ajeno_a_secreto"):
+        assert _ficha(cliente, nid) == 404, f"la ficha de {nid} se abre por ID"
+
+
+def test_el_rol_de_narrador_de_otro_juego_no_concede_nada_aqui(entorno):
+    """El rol se ata al juego. La persona narra la partida `P_A` del OTRO
+    juego y solo juega la `P_A` de este (mismo id, otra partida). Aqui es
+    jugadora: ni la capa del narrador ni los secretos de este juego."""
+    db_path, auth_db, app = entorno
+    u = _usuario(auth_db, db_path, "nora")
+    with auth_db.get_conn(db_path) as conn:
+        auth_db.grant_partida_access(conn, u.id, OTRO_WS, P_A, granted_by="gm",
+                                     max_visible_session=1, role="narrador")
+    _conceder(auth_db, db_path, u, P_A, rol="jugador", tope=1)
+    token, _ = _sesion(auth_db, db_path, u, P_A)
+    vis = _visibles(_cliente(app, token))
+    assert "a_jugador" in vis, "control positivo: es jugadora de P_A en este juego"
+    fuga = vis & {"a_narrador", "a_secreto", "a_futuro", "lore_narrador", "lore_secreto"}
+    assert not fuga, (
+        f"R2-ROL-DE-OTRO-JUEGO: el rol de narrador del otro juego concede aqui: {sorted(fuga)}"
+    )
 
 
 def test_lista_y_ficha_dicen_lo_mismo_para_el_narrador(entorno):
@@ -288,7 +318,8 @@ def test_el_rol_es_de_la_partida_y_no_viaja_a_otra(entorno):
 
     vis = _visibles(cliente)
     assert "b_jugador" in vis, "control positivo: con B activa tiene que ver B"
-    assert not (vis & {"b_narrador", "lore_narrador", "a_narrador", "a_jugador"}), (
+    assert not (vis & {"b_narrador", "b_secreto", "lore_narrador", "lore_secreto",
+                       "a_narrador", "a_secreto", "a_jugador"}), (
         f"el rol de narrador de A ha viajado a la partida B: {sorted(vis)}"
     )
 
@@ -300,7 +331,7 @@ def test_sin_partida_activa_el_narrador_no_tiene_llaves_de_narrador(entorno):
     token, _ = _sesion(auth_db, db_path, u, None)
     vis = _visibles(_cliente(app, token))
     assert "lore_jugador" in vis, "control positivo: la capa juego de jugador"
-    assert "lore_narrador" not in vis, (
+    assert not (vis & {"lore_narrador", "lore_secreto"}), (
         "sin partida activa el rol de una partida no puede abrir la capa del director"
     )
 
@@ -339,15 +370,26 @@ def test_el_administrador_lo_sigue_viendo_todo(entorno):
     assert del_juego <= vis, f"el admin ha dejado de ver: {sorted(del_juego - vis)}"
 
 
-def test_un_revisor_narrador_tampoco_ve_el_secreto(entorno):
-    """El rol de narrador se suma al rol global sin abrir `secret` ni para un
-    revisor, que ya tenia `can_view_future`."""
+def test_un_revisor_narrador_ve_los_secretos_de_su_partida_y_no_los_de_otra(entorno):
+    """El rol de narrador se suma al rol global del revisor igual que al del
+    jugador: secretos de SU partida si, de la otra partida no."""
     db_path, auth_db, app = entorno
     u = _usuario(auth_db, db_path, "rita", role="reviewer")
     _conceder(auth_db, db_path, u, P_A, rol="narrador")
     token, _ = _sesion(auth_db, db_path, u, P_A)
     vis = _visibles(_cliente(app, token))
-    assert "a_narrador" in vis and "a_secreto" not in vis, sorted(vis)
+    assert {"a_narrador", "a_secreto"} <= vis, sorted(vis)
+    assert not (vis & {"b_secreto", "ajeno_secreto", "ajeno_a_secreto"}), sorted(vis)
+
+
+def test_un_revisor_que_no_narra_sigue_sin_ver_el_secreto(entorno):
+    """Lo que el revisor veia hoy no cambia: sin rol de narrador, sin secretos."""
+    db_path, auth_db, app = entorno
+    u = _usuario(auth_db, db_path, "rita", role="reviewer")
+    _conceder(auth_db, db_path, u, P_A, rol="jugador")
+    token, _ = _sesion(auth_db, db_path, u, P_A)
+    vis = _visibles(_cliente(app, token))
+    assert not (vis & {"a_secreto", "lore_secreto"}), sorted(vis)
 
 
 def test_un_revisor_que_no_narra_sigue_sin_ver_la_capa_del_narrador(entorno):
@@ -423,7 +465,7 @@ def test_conceder_el_rol_de_narrador_desde_la_web_surte_efecto_y_se_audita(entor
 
     token, _ = _sesion(auth_db, db_path, nora, P_A)
     vis = _visibles(_cliente(app, token))
-    assert "a_narrador" in vis and "a_secreto" not in vis, sorted(vis)
+    assert {"a_narrador", "a_secreto"} <= vis, sorted(vis)
 
     cambios = _eventos(auth_db, db_path, "WORKSPACE_PERMISSION_CHANGED")
     assert cambios == [{"target_user": "nora", "workspace": WS, "partida_id": P_A,
@@ -591,7 +633,8 @@ def test_la_pantalla_ofrece_el_rol_y_lo_muestra_en_lenguaje_de_producto(entorno)
     assert 'name="rol"' in html and "Rol en esta partida" in html
     assert ">Jugador<" in html and ">Narrador<" in html
     assert 'data-rol="narrador"' in html, "la fila no dice que esa persona es narradora"
-    assert "no los secretos de trama" in html, "la pantalla no explica que ve el narrador"
+    assert "y los secretos de su partida" in html, "la pantalla no explica que ve el narrador"
+    assert "nada de otra partida ni de otro juego" in html, "la pantalla no dice el limite del rol"
     assert 'action="/admin/partidas/' in html and '/rol"' in html
 
 
