@@ -10,6 +10,13 @@
     tener asignadas varias. Sin asignación, un usuario solo ve la capa juego
     (lore compartido) — nunca material de una partida ajena.
   </p>
+  <p id="explicacion_roles">
+    Cada asignación lleva el rol de esa persona en esa partida: <strong>Jugador</strong>
+    o <strong>Narrador</strong>.
+    El narrador ve el material del narrador y los secretos de esta partida y todas sus sesiones; nada de otra partida, otro juego ni el material pendiente de clasificar.
+    Eso incluye las aportaciones de los jugadores de su partida, aunque todavía no se hayan revisado.
+    Quitar la asignación quita también el rol.
+  </p>
 
   {% include "_aviso_autoridad_workspace.html" %}
   {% include "_aviso_juego_por_defecto.html" %}
@@ -213,6 +220,20 @@
       no un hueco en este campo.</small>
     </div>
     <div class="field">
+      <label for="rol">Rol en esta partida</label>
+      <select id="rol" name="rol">
+        <option value="" selected>Mantener el rol actual (Jugador si la asignación es nueva)</option>
+        {% for r in roles_en_partida %}
+          <option value="{{ r | e }}">{{ etiquetas_rol_en_partida[r] | e }}</option>
+        {% endfor %}
+      </select>
+      <small id="ayuda_rol">Jugador: ve lo que su personaje conoce y lo revelado
+      hasta su sesión.
+      El narrador ve el material del narrador y los secretos de esta partida y todas sus sesiones; nada de otra partida, otro juego ni el material pendiente de clasificar.
+      Volver a conceder una asignación que ya existe no cambia su rol salvo que
+      elijas otro aquí.</small>
+    </div>
+    <div class="field">
       <label for="character_id">Personaje</label>
       <input id="character_id" type="text" name="character_id" placeholder="pc:ana">
       <small>Con qué personaje juega esta partida. Sin él, lo que su personaje
@@ -233,6 +254,7 @@
         <th>Fecha</th>
         <th>Sesión (tope)</th>
         <th>Personaje</th>
+        <th>Rol</th>
         <th>Acciones</th>
       </tr>
     </thead>
@@ -248,6 +270,23 @@
         <td>{{ a.granted_at }}</td>
         <td>{{ a.max_visible_session if a.max_visible_session is not none else "—" }}</td>
         <td>{{ a.character_id | e if a.character_id else "—" }}</td>
+        <td data-rol="{{ a.role | e }}">
+          <form method="post" action="/admin/partidas/{{ a.id }}/rol" style="display:inline;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token | e }}">
+            <label for="rol_{{ a.id }}" class="sr-only">Rol en la partida</label>
+            <select id="rol_{{ a.id }}" name="rol">
+              {% for r in roles_en_partida %}
+                <option value="{{ r | e }}" {% if r == a.role %}selected{% endif %}>{{ etiquetas_rol_en_partida[r] | e }}</option>
+              {% endfor %}
+            </select>
+            <button type="submit" class="btn-link">Cambiar rol</button>
+          </form>
+          {% if a.id in sin_su_juego %}
+          <small data-role="sin-su-juego">Ya no tiene acceso a este juego: cambiar
+          el rol no se lo devuelve.
+          <a href="/admin/users/{{ a.user_id }}" data-role="dar-el-juego">Dar el juego</a></small>
+          {% endif %}
+        </td>
         <td>
           <form method="post" action="/admin/partidas/{{ a.id }}/revoke" style="display:inline;">
             <input type="hidden" name="csrf_token" value="{{ csrf_token | e }}">
@@ -256,7 +295,7 @@
         </td>
       </tr>
       {% else %}
-      <tr><td colspan="6">No hay asignaciones.</td></tr>
+      <tr><td colspan="9">No hay asignaciones.</td></tr>
       {% endfor %}
     </tbody>
   </table>

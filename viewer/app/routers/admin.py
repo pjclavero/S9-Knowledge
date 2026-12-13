@@ -14,7 +14,14 @@ from app.auth import audit, db as auth_db
 from app.auth.config import get_auth_settings
 from app.auth.csrf import get_csrf_token_for_session, validate_csrf
 from app.auth.dependencies import require_admin, require_edit_context_label, require_manage_access
-from app.auth.models import ROLES, User
+from app.auth.models import (
+    ETIQUETAS_ROL_EN_PARTIDA,
+    ROL_JUGADOR,
+    ROL_NARRADOR,
+    ROLES,
+    ROLES_EN_PARTIDA,
+    User,
+)
 from app.auth.passwords import hash_password, validate_password
 from app import chassis, presentacion_etiquetas, sources_catalog, vault_writer
 from app import service_identity
@@ -590,6 +597,21 @@ async def admin_partidas(
     with auth_db.get_conn(db_path) as conn:
         users = auth_db.list_users(conn)
         access = auth_db.list_partida_access(conn)
+        # R-2 sobre M-1: asignaciones cuya persona NO tiene hoy el juego (se le
+        # retiró después de concederle la partida). Solo en esas filas es
+        # verdad que cambiar el rol no le devuelve el juego: conceder SÍ lo da
+        # cuando no hay fila de ese juego (`admin_partidas_grant`).
+        por_id = {u.id: u for u in users}
+        accesibles_de: dict = {}
+        sin_su_juego = set()
+        for a in access:
+            u = por_id.get(a.user_id)
+            if u is None:
+                continue
+            if u.id not in accesibles_de:
+                accesibles_de[u.id] = set(juegos.juegos_accesibles(conn, u))
+            if a.workspace not in accesibles_de[u.id]:
+                sin_su_juego.add(a.id)
 
     # CORTE 6A: la pantalla deja de pedir identificadores de memoria y deja de
     # fingir un censo con lo que ya se concedio (eso era la circularidad: para
@@ -697,6 +719,7 @@ async def admin_partidas(
             "access": access,
             "workspace_canonico": ws,
             "varios_juegos": varios_juegos,
+            "sin_su_juego": sin_su_juego,
             "autoridad_workspace": aviso,
             "aviso_juego_por_defecto": _aviso_acceso_heredado(),
             "catalogo_disponible": catalogo_disponible,
@@ -718,6 +741,9 @@ async def admin_partidas(
             "partida_label_actual": partida_label_actual,
             "partida_label_valor_formulario": partida_label_valor_formulario,
             "partida_label_fingerprint": partida_label_fingerprint,
+            # R-2: roles en la partida con su etiqueta de producto.
+            "roles_en_partida": ROLES_EN_PARTIDA,
+            "etiquetas_rol_en_partida": ETIQUETAS_ROL_EN_PARTIDA,
         },
     )
 
@@ -735,6 +761,11 @@ async def admin_partidas_grant(
     # "vacio = sin tope" mientras el backend ya hacia vacio => 0).
     max_visible_session: str = Form(""),
     character_id: str = Form(""),
+    # R-2: rol de esa persona EN ESTA partida. Vacio o ausente = «mantener el
+    # rol actual»: jugador si la concesion es nueva (un POST antiguo sin el
+    # campo no puede dar el rol que mas ve), y el que ya tenia si existe (volver
+    # a conceder para cambiar el tope no baja en silencio a un narrador).
+    rol: str = Form(""),
     admin: User = Depends(require_manage_access),
 ):
     if isinstance(admin, RedirectResponse):
@@ -748,6 +779,13 @@ async def admin_partidas_grant(
     partida_id = partida_id.strip()
     if not workspace or not partida_id:
         raise HTTPException(status_code=400, detail="workspace y partida_id son obligatorios")
+    # Solo el valor VACIO significa «mantener»; cualquier otra cosa (espacios
+    # incluidos) tiene que ser un rol valido.
+    rol = rol or ""
+    if rol:
+        rol = rol.strip()
+        if rol not in ROLES_EN_PARTIDA:
+            raise HTTPException(status_code=400, detail=_ROL_NO_VALIDO)
 
     # CORTE 1 — PRIMER consumidor de la unidad de control. Conceder era el acto
     # que CREABA existencia: este campo era texto libre y nadie lo miraba, de
@@ -864,15 +902,114 @@ async def admin_partidas_grant(
                       metadata={"target_user": target.username, "workspace": workspace,
                                 "motivo": "concesion de partida",
                                 "partida_id": partida_id})
+        previa = _concesion(conn, user_id, workspace, partida_id)
+        if not rol:
+            # «Mantener el rol actual»: el de la concesion vigente, o jugador.
+            rol = previa.role if previa is not None else ROL_JUGADOR
         auth_db.grant_partida_access(
             conn, user_id, workspace, partida_id, granted_by=admin.username,
-            max_visible_session=tope, character_id=personaje,
+            max_visible_session=tope, character_id=personaje, role=rol,
         )
         audit.log(conn, audit.PARTIDA_ACCESS_GRANTED, "success",
                   user_id=admin.id, username_snapshot=admin.username,
                   metadata={"target_user": target.username, "workspace": workspace,
                             "partida_id": partida_id, "max_visible_session": tope,
-                            "character_id": personaje})
+                            "character_id": personaje, "rol": rol})
+        # R-2: el cambio de rol se audita como hecho PROPIO, con antes y
+        # despues. Una concesion nueva como jugador no cambia ningun permiso
+        # mas alla del acceso, que ya registra el evento de arriba.
+        anterior = previa.role if previa is not None else None
+        if anterior != rol and not (anterior is None and rol == ROL_JUGADOR):
+            _auditar_cambio_de_rol(conn, admin, target.username, workspace,
+                                   partida_id, anterior, rol)
+
+    return RedirectResponse(url="/admin/partidas", status_code=302)
+
+
+#: Texto de producto para un rol que no existe (H-30: etiquetas en español).
+_ROL_NO_VALIDO = "El rol en la partida tiene que ser Jugador o Narrador."
+
+
+def _concesion(conn, user_id: int, workspace: str, partida_id: str):
+    """La concesion vigente de esa terna, o None."""
+    for a in auth_db.list_partida_access(conn, user_id=user_id, workspace=workspace):
+        if a.partida_id == partida_id:
+            return a
+    return None
+
+
+def _auditar_cambio_de_rol(conn, admin: User, objetivo, workspace: str,
+                           partida_id: str, antes: Optional[str],
+                           despues: Optional[str]) -> None:
+    """Evento `WORKSPACE_PERMISSION_CHANGED` (USR §8): quien, a quien, donde,
+    rol anterior y rol nuevo. ``None`` = sin concesion en esa partida."""
+    audit.log(conn, audit.WORKSPACE_PERMISSION_CHANGED, "success",
+              user_id=admin.id, username_snapshot=admin.username,
+              metadata={"target_user": objetivo, "workspace": workspace,
+                        "partida_id": partida_id,
+                        "rol_anterior": antes, "rol_nuevo": despues})
+
+
+@router.post("/partidas/{access_id}/rol")
+async def admin_partidas_rol(
+    request: Request,
+    access_id: int,
+    # Sin el campo no es un 422 de validacion: es un 400 con el texto de
+    # producto, como un rol inventado.
+    rol: str = Form(""),
+    csrf_token: str = Form(...),
+    # Igual que `grant` y `revoke` (M-1): la capacidad de gestionar accesos, y
+    # dentro de la peticion `_exigir_alcance_del_gestor`, que limita a un
+    # gestor que no es administrador a sus juegos y le impide tocarse a si
+    # mismo. Nombrar narrador abre la capa del narrador y los secretos de una
+    # partida: es tocar el acceso a ese juego.
+    admin: User = Depends(require_manage_access),
+):
+    """R-2: cambiar SOLO el rol de una concesion existente (jugador/narrador).
+
+    No toca el tope ni el personaje. El rol se relee en cada peticion, asi que
+    el cambio surte efecto en la siguiente peticion de esa persona. Tampoco da
+    ni quita el acceso al JUEGO (M-2): eso se gestiona en la ficha del usuario.
+    """
+    if isinstance(admin, RedirectResponse):
+        return admin
+    session = getattr(request.state, "session", None)
+
+    if not _check_csrf(request, csrf_token, session.id if session else 0):
+        raise HTTPException(status_code=403, detail="CSRF inválido")
+
+    rol = (rol or "").strip()
+    if rol not in ROLES_EN_PARTIDA:
+        raise HTTPException(status_code=400, detail=_ROL_NO_VALIDO)
+
+    db_path = _get_db_path()
+    with auth_db.get_conn(db_path) as conn:
+        entry = auth_db.get_partida_access_by_id(conn, access_id)
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Asignación no encontrada")
+        # M-2: un gestor que no es administrador no toca roles en juegos fuera
+        # de su alcance (ni el suyo propio). Con argumentos por nombre: el
+        # calibrador de M-1 ancla en la llamada posicional de `revoke`.
+        _exigir_alcance_del_gestor(conn, admin, target_id=entry.user_id,
+                                   workspace=entry.workspace)
+        # M-1 / N-4: solo se nombra narrador en un juego que este despliegue
+        # sirve. Un juego dado de baja, o declarado por dos carpetas (N-4),
+        # falla cerrado: no se amplian permisos sobre un ambito sin autoridad.
+        # Bajar a jugador si se permite: solo quita.
+        if rol == ROL_NARRADOR and not existencia.es_juego_del_despliegue(entry.workspace):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Ese juego no está disponible en este despliegue: no se "
+                    "puede cambiar el rol de una asignación suya."
+                ),
+            )
+        if entry.role != rol:
+            target = auth_db.get_user_by_id(conn, entry.user_id)
+            auth_db.set_partida_role(conn, access_id, rol)
+            _auditar_cambio_de_rol(
+                conn, admin, target.username if target else entry.user_id,
+                entry.workspace, entry.partida_id, entry.role, rol)
 
     return RedirectResponse(url="/admin/partidas", status_code=302)
 
@@ -902,13 +1039,20 @@ async def admin_partidas_revoke(
         # usuario al que se concedieron.
         _exigir_alcance_del_gestor(conn, admin, entry.user_id, entry.workspace)
         auth_db.revoke_partida_access(conn, access_id)
+        objetivo = target.username if target else entry.user_id
         audit.log(conn, audit.PARTIDA_ACCESS_REVOKED, "success",
                   user_id=admin.id, username_snapshot=admin.username,
                   metadata={
-                      "target_user": target.username if target else entry.user_id,
+                      "target_user": objetivo,
                       "workspace": entry.workspace,
                       "partida_id": entry.partida_id,
+                      "rol": entry.role,
                   })
+        # R-2: revocar la concesion de un narrador le retira el rol; eso
+        # tambien es un cambio de permisos y queda con su propio evento.
+        if entry.role == ROL_NARRADOR:
+            _auditar_cambio_de_rol(conn, admin, objetivo, entry.workspace,
+                                   entry.partida_id, entry.role, None)
 
     return RedirectResponse(url="/admin/partidas", status_code=302)
 

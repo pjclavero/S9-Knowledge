@@ -3,10 +3,24 @@
 Mapa rol -> capacidades (slice inicial; ampliable con datos reales de personaje):
 
   admin     : admin_full (ve todo).
-  reviewer  : ve player/narrator/reference y sesiones futuras (necesita revisar),
-              PERO no secretos RPG ajenos salvo permiso explícito.
+  reviewer  : ve player/reference y sesiones futuras (necesita revisar), PERO
+              ni la capa del narrador ni secretos RPG ajenos salvo permiso
+              explícito. (Este docstring decía que el reviewer «ve narrator»
+              mientras el código se lo denegaba; R-1 lo corrige.)
   viewer    : sólo conocimiento permitido: player + reference; nada de secreto,
               narrator ni futuro; acotado a su party y a lo que su personaje sabe.
+
+  Narrador de la partida activa (R-2): no es un rol global, sino el rol que la
+  CONCESIÓN de la partida activa declara (`partida_access.role`). Sobre el rol
+  global (viewer o reviewer) añade `can_view_in_partida={narrator, secret}`,
+  `can_view_future` y `can_view_reference` (ESP R-2, KV §5-§7): ve el material
+  del narrador y los secretos de SU partida, y todas sus sesiones. NO recibe
+  `can_view_narrator` ni `can_view_secret`, que abrirían también la capa de
+  juego, donde `secret` es la cuarentena de lo no clasificado (`entrada/`):
+  la capa de juego del narrador depende de una concesión propia de juego
+  (ESPECIFICACIONES §3.4.5), pendiente. NUNCA añade `admin_full`: sigue
+  sujeto a workspace y partida, así que no ve otra partida ni otro juego. El
+  rol se ata al workspace de la concesión de la que se leyó.
   anonymous : NADA. Ni contenido protegido, ni la capa juego. Sin principal no
               hay autoridad, y la ausencia de partida no concede visibilidad:
               `can_view_lore=False` (LORE-ANÓNIMO-DENEGADO, V3 RC).
@@ -42,9 +56,12 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Optional
 
+from app.auth.models import ROL_NARRADOR
 from app.policies.models import (
+    NARRATOR,
     NO_APLICA,
     NO_APLICABLE,
+    SECRET,
     VALOR,
     ViewerContext,
     estado_de_entero_no_negativo,
@@ -71,6 +88,44 @@ def _tope_minimo(valor: Any) -> Any:
     return 0
 
 
+#: R-2: niveles que el rol de narrador abre, SOLO en material de su partida.
+_NIVELES_DEL_NARRADOR: frozenset[str] = frozenset({NARRATOR, SECRET})
+
+
+def _narra_la_partida_activa(
+    rol_en_partida: Any,
+    active_partida: Optional[str],
+    workspaces: frozenset[str],
+    simulated: bool,
+    workspace_del_rol: Any = None,
+) -> bool:
+    """¿Recibe este lector las llaves del narrador (R-2)? Solo si TODO se cumple.
+
+    - la concesión de la partida activa dice LITERALMENTE ``narrador`` (otro
+      valor, ``None`` o un tipo inesperado no conceden nada);
+    - hay partida activa: el rol es de una partida, y sin partida no hay de qué
+      ser narrador (la capa juego sin partida sigue el rol global);
+    - el lector está acotado a UN solo workspace y ESE workspace es aquel del
+      que se leyó el rol (``workspace_del_rol``). Las llaves de nivel valen
+      para todo lo que el contexto deja ver: si el rol se leyó de la concesión
+      de la partida ``P`` del juego A y el contexto es del juego B (otra
+      partida con el mismo id), el rol de A abriría la capa del narrador y los
+      secretos de B. Con el rol ATADO al workspace del contexto eso no puede
+      ocurrir, venga de donde venga el juego activo (M-1). Sin workspace del
+      rol, con varios workspaces o con uno distinto: falla cerrado;
+    - no es una simulación de «ver como personaje», que es vista de jugador.
+    """
+    if simulated:
+        return False
+    if rol_en_partida != ROL_NARRADOR:
+        return False
+    if not isinstance(active_partida, str) or not active_partida.strip():
+        return False
+    if not isinstance(workspace_del_rol, str) or not workspace_del_rol:
+        return False
+    return workspaces == frozenset({workspace_del_rol})
+
+
 def build_viewer_context(
     *,
     role: Optional[str],
@@ -83,8 +138,15 @@ def build_viewer_context(
     character_knowledge: Optional[Iterable[str]] = None,
     simulated: bool = False,
     active_partida: Optional[str] = None,
+    rol_en_partida: Optional[str] = None,
+    workspace_del_rol: Optional[str] = None,
 ) -> ViewerContext:
     """Traduce identidad + parámetros de campaña a un ViewerContext inmutable.
+
+    ``rol_en_partida``: rol que la concesión de la partida ACTIVA declara
+    (R-2). Lo lee el servidor de ``partida_access``; nunca llega de la petición.
+    ``workspace_del_rol``: el workspace de la concesión de la que se leyó. El
+    rol solo actúa si coincide con el único workspace del contexto.
 
     ``active_partida``: partida seleccionada por el usuario en la sesión (M5a,
     docs/v3/49 §2.6). Solo la partida activa entra en ``allowed_partida_ids``
@@ -114,6 +176,12 @@ def build_viewer_context(
 
     role = (role or "anonymous").lower()
 
+    # R-2. Se calcula una vez y solo lo consumen viewer y reviewer: el admin ya
+    # lo ve todo y el anónimo no tiene concesión de la que leer un rol.
+    narrador = _narra_la_partida_activa(
+        rol_en_partida, active_partida, workspaces, simulated, workspace_del_rol
+    )
+
     if role == "admin" and not simulated:
         return ViewerContext(
             role="admin",
@@ -122,6 +190,7 @@ def build_viewer_context(
             allowed_partida_ids=partidas,
             admin_full=True,
             session_public=True,
+            can_view_narrator=True,
             can_view_secret=True,
             can_view_future=True,
             can_view_reference=True,
@@ -136,7 +205,11 @@ def build_viewer_context(
             allowed_partida_ids=partidas,
             active_character=active_character,
             max_visible_session=max_visible_session,
-            can_view_secret=False,       # no secretos RPG ajenos salvo permiso
+            # R-1/R-2: ni la capa del narrador ni secretos RPG en todo el
+            # workspace; solo los de SU partida si la narra.
+            can_view_narrator=False,
+            can_view_secret=False,
+            can_view_in_partida=_NIVELES_DEL_NARRADOR if narrador else frozenset(),
             can_view_future=True,        # revisa material aún no publicado
             can_view_reference=True,
             can_view_lore=True,          # la capa juego es su material de trabajo
@@ -154,8 +227,14 @@ def build_viewer_context(
             allowed_partida_ids=partidas,
             active_character=active_character,
             max_visible_session=max_visible_session,
+            # R-2: el narrador de la partida activa ve el material del narrador
+            # y los secretos de SU partida, y todas sus sesiones (ESP R-2, KV
+            # §5-§7). Solo en material de partida: la capa de juego (y su
+            # cuarentena) no. Nunca `admin_full`.
+            can_view_narrator=False,
             can_view_secret=False,
-            can_view_future=False,
+            can_view_in_partida=_NIVELES_DEL_NARRADOR if narrador else frozenset(),
+            can_view_future=narrador,
             can_view_reference=True,
             can_view_lore=True,          # el lore compartido es de los jugadores
             party_membership=parties,
@@ -174,6 +253,7 @@ def build_viewer_context(
         allowed_partida_ids=frozenset(),
         active_character=None,
         max_visible_session=_tope_minimo(max_visible_session),
+        can_view_narrator=False,
         can_view_secret=False,
         can_view_future=False,
         can_view_reference=False,

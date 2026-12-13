@@ -143,6 +143,18 @@ def get_visibility_context(request: Request) -> ViewerContext:
     # `active_character` tampoco, con lo que `knows()` devolvía siempre False y
     # todo el mecanismo `known_by` era inerte en producción.
     tope, personaje = _progresion_de_campana(request, active_partida, juego)
+    # R-2: el rol en la partida sale de la MISMA concesión que re-verifica la
+    # partida activa, releída en cada petición: revocar o bajar a jugador surte
+    # efecto en la siguiente petición.
+    #
+    # El rol se lee con el JUEGO ACTIVO (`juego`), el mismo que acota el
+    # contexto (abajo, `default_workspace`) y con el que `_still_has_access` y
+    # `_progresion_de_campana` leen la concesión, y se le dice al constructor de
+    # qué juego se leyó: el constructor solo lo aplica si coincide con el único
+    # workspace del contexto. Así el rol de la partida P del juego A no abre
+    # nada de otra partida P del juego B: con B activo se lee la concesión de B.
+    workspace_del_rol = juego
+    rol = _rol_en_partida_activa(request, active_partida, workspace_del_rol)
     return build_viewer_context(
         role=role,
         auth_enabled=auth_enabled,
@@ -161,6 +173,8 @@ def get_visibility_context(request: Request) -> ViewerContext:
         active_partida=active_partida,
         max_visible_session=tope,
         active_character=personaje,
+        rol_en_partida=rol,
+        workspace_del_rol=workspace_del_rol,
     )
 
 
@@ -174,6 +188,40 @@ def _juego_activo_de_la_peticion(request) -> str:
     ese juego, que hasta M-2 eran todos.
     """
     return juegos.juego_activo_de_la_peticion(request)
+
+
+def _rol_en_partida_activa(
+    request: Request, partida_id: Optional[str], workspace: Optional[str]
+) -> Optional[str]:
+    """Rol que declara la concesión de la partida activa (R-2), o None.
+
+    Se lee de la concesión ``(usuario, workspace, partida)`` con el workspace
+    que RECIBE: el juego activo, el mismo que acota el contexto de esta
+    petición. No lo
+    resuelve por su cuenta: así el rol no puede salir de la concesión de otro
+    juego que tenga una partida con el mismo id. El constructor vuelve a
+    comprobar que ese workspace es el único del contexto. Cualquier fallo (sin
+    partida, sin usuario, sin base, sin workspace, error de lectura) devuelve
+    None, que no concede nada.
+    """
+    if not partida_id:
+        return None
+    user = getattr(request.state, "user", None)
+    if user is None or getattr(user, "id", None) is None:
+        return None
+    from app.auth import db as auth_db
+
+    if not isinstance(workspace, str) or not workspace:
+        return None
+    db_path = Path(get_auth_settings().S9K_AUTH_DB_PATH)
+    if not db_path.exists():
+        return None
+    try:
+        with auth_db.get_conn(db_path) as conn:
+            return auth_db.partida_role(conn, user.id, workspace, partida_id)
+    except Exception:
+        # No poder leer el rol nunca concede el rol que más ve.
+        return None
 
 
 def _workspace_canonico_de_la_peticion(settings) -> str:

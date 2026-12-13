@@ -63,7 +63,15 @@ def _ctx(**over) -> ViewerContext:
         allowed_partida_ids=frozenset({P}),
         active_character=PJ,
         max_visible_session=5,
+        # R-1: la referencia EJERCE la llave del narrador (abre `capa_narrador`)
+        # y sigue SIN la de secreto: son independientes.
+        can_view_narrator=True,
         can_view_secret=False,
+        # R-2: la referencia EJERCE la llave de partida para `secret` (abre
+        # `secreto_ajeno`, de su partida, sin `known_by` propio). No incluye
+        # `narrator`: si lo incluyera, quitar `can_view_narrator` no cambiaria
+        # nada y su prueba pasaria por vacuidad.
+        can_view_in_partida=frozenset({"secret"}),
         can_view_future=False,
         can_view_reference=True,
         session_public=True,
@@ -177,6 +185,11 @@ CORPUS = [
     {"id": "secreto_por_id", "workspace": WS, "scope": "partida", "partida_id": P,
      "visibility": "secret", "known_from_session": 2},
     {"id": "denegado", "workspace": WS, "scope": "juego", "visibility": "deny"},
+    # R-1 -- material que SOLO abre `can_view_narrator`: la capa del director
+    # de la partida propia, sin `known_by`. Sin este nodo, quitar la llave no
+    # cambiaria nada y su prueba de ausencia pasaria por vacuidad.
+    {"id": "capa_narrador", "workspace": WS, "scope": "partida", "partida_id": P,
+     "visibility": "narrator", "known_from_session": 2},
 ]
 
 #: Representacion de "esta dimension no llega" para cada dimension del contexto,
@@ -189,6 +202,14 @@ AUSENCIAS: dict[str, list] = {
     "allowed_partida_ids": [frozenset()],
     "can_view_future": [False],
     "can_view_secret": [False],
+    # R-1. Su ausencia es `False` y retira `capa_narrador` del corpus: la
+    # referencia SI ejerce la dimension.
+    "can_view_narrator": [False],
+    # R-2. Su ausencia es el conjunto vacio y retira `secreto_ajeno`. Los
+    # valores malformados (una cadena, un dict, None, otra grafia) tienen que
+    # leerse como vacio: una cadena "secret" haria verdadero `"secret" in x`.
+    "can_view_in_partida": [frozenset(), CORRUPTO, "secret", None,
+                            frozenset({"SECRET"})],
     "allowed_workspaces": [frozenset()],
     "can_view_reference": [False],
     "character_knowledge": [frozenset()],
