@@ -261,6 +261,12 @@ CAPACIDADES_DECLARADAS = {
     "alta_de_entidad": (
         "/panel/operations/altas", frozenset({"POST"}), "admin",
     ),
+    # RC2-05 (#301). EL ENLACE CON UNA ENTIDAD QUE YA EXISTE: una tercera
+    # decision, distinta del alta --aprobar crear una entidad nueva no autoriza
+    # a colgar relaciones de un nodo que puso otra ingesta--, con su capacidad.
+    "enlace_con_entidad_existente": (
+        "/panel/operations/enlaces", frozenset({"POST"}), "admin",
+    ),
 }
 
 
