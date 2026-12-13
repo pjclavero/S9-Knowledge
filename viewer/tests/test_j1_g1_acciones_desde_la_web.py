@@ -681,14 +681,17 @@ def test_una_reversion_en_curso_reciente_no_se_libera(
 # Revision del PR #310 · P2: deshacer y aplicar se excluyen en el mismo juego
 # ===========================================================================
 
-def _otro_plan_en(base, estado: str) -> None:
+def _otro_plan_en(base, estado: str, latido: str | None = None) -> None:
+    """Otro plan del MISMO juego, en ``estado``. ``latido``: su ultimo latido
+    (`None` = ninguno: una reserva huerfana)."""
     conexion = sqlite3.connect(str(base))
     try:
         conexion.execute(
             "INSERT INTO sealed_plans (plan_id, workspace, job_id, revision, state, "
-            "plan_json, plan_hash, decision_ids_json, proposal_ids_json, sealed_at) "
+            "plan_json, plan_hash, decision_ids_json, proposal_ids_json, sealed_at, "
+            "latido_at) "
             "VALUES ('plan:otro', ?, 'job-otro', 1, ?, '{}', 'h', '[]', '[]', "
-            "'2026-01-01T00:00:00Z')", (WS, estado))
+            "'2026-01-01T00:00:00Z', ?)", (WS, estado, latido))
         conexion.commit()
     finally:
         conexion.close()
@@ -697,8 +700,11 @@ def _otro_plan_en(base, estado: str) -> None:
 def test_no_se_deshace_mientras_hay_un_apply_en_vuelo_en_el_mismo_juego(
     real_app, paneles_on, cola, operador, almacenes, monkeypatch, reversion_doble
 ):
+    from app.services import v3_apply
+
     fila = _aplicado(operador, cola, almacenes, monkeypatch)
-    _otro_plan_en(almacenes["base"], "applying")
+    # Un apply VIVO: su latido es de ahora mismo.
+    _otro_plan_en(almacenes["base"], "applying", latido=v3_apply._ahora())
     reversion_doble["respuesta"]["acta"] = {"ok": True, "outcome": "ROLLED_BACK",
                                             "report": {}, "hechos": {}, "_rc": 0}
     assert _aviso_de(_deshacer(operador, token=_csrf(operador))) == "ROLLBACK_WAITS_APPLY", (
@@ -706,6 +712,48 @@ def test_no_se_deshace_mientras_hay_un_apply_en_vuelo_en_el_mismo_juego(
     assert reversion_doble["llamadas"] == []
     estados = {f["plan_id"]: f["state"] for f in _filas_de_plan(almacenes["base"])}
     assert estados[fila["plan_id"]] == "applied", estados
+
+
+def test_un_apply_huerfano_de_otro_plan_no_bloquea_el_deshacer(
+    real_app, paneles_on, cola, operador, almacenes, monkeypatch, reversion_doble
+):
+    """Revision de #310 (P2). Un `applying` sin latido reciente no escribe nada:
+    no puede bloquear para siempre el deshacer de OTROS planes del juego."""
+    fila = _aplicado(operador, cola, almacenes, monkeypatch)
+    _otro_plan_en(almacenes["base"], "applying", latido="2026-01-01T00:00:00Z")
+    reversion_doble["respuesta"]["acta"] = {"ok": True, "outcome": "ROLLED_BACK",
+                                            "report": {}, "hechos": {}, "_rc": 0}
+    aviso = _aviso_de(_deshacer(operador, token=_csrf(operador)))
+    assert aviso == "PLAN_ROLLED_BACK", (
+        f"J1G1-P2-huerfano-vivo: un apply huerfano de otro plan bloqueo el deshacer: {aviso}")
+    estados = {f["plan_id"]: f["state"] for f in _filas_de_plan(almacenes["base"])}
+    assert estados[fila["plan_id"]] == "rolled_back", estados
+    assert estados["plan:otro"] == "applying", "el apply huerfano ajeno no es cosa de este deshacer"
+
+
+def test_el_apply_propio_huerfano_se_dice_y_no_promete_un_momento(
+    real_app, paneles_on, cola, operador, almacenes, monkeypatch
+):
+    """El plan propio en `applying`: vivo -> «vuelve en un momento»; huerfano
+    -> se dice que dejo de dar senales y no se promete nada."""
+    from app.services import v3_apply
+
+    fila = _aplicado(operador, cola, almacenes, monkeypatch)
+    for latido, esperado in (("2026-01-01T00:00:00Z", "ROLLBACK_PLAN_APPLY_ORPHANED"),
+                             (v3_apply._ahora(), "ROLLBACK_PLAN_STILL_APPLYING")):
+        conexion = sqlite3.connect(str(almacenes["base"]))
+        try:
+            conexion.execute("UPDATE sealed_plans SET state='applying', latido_at=? "
+                             "WHERE plan_id=?", (latido, fila["plan_id"]))
+            conexion.commit()
+        finally:
+            conexion.close()
+        pagina, attrs = _confirmacion(operador)
+        assert attrs.get("motivo") == esperado, (
+            f"J1G1-P2-apply-propio: con latido {latido} el motivo es {attrs.get('motivo')}")
+        if esperado == "ROLLBACK_PLAN_APPLY_ORPHANED":
+            assert "momento" not in pagina.text.split('data-motivo="')[1][:600], (
+                "J1G1-P2-apply-propio: a un apply huerfano se le promete «un momento»")
 
 
 def test_no_se_aplica_mientras_se_deshace_algo_del_mismo_juego(
@@ -728,8 +776,8 @@ def test_una_reversion_huerfana_no_bloquea_para_siempre_los_applies_del_juego(
     real_app, paneles_on, cola, operador, almacenes, monkeypatch
 ):
     """La exclusion no puede convertirse en un candado eterno: si el proceso que
-    deshacia murio, pasado el plazo la reserva del apply la da por interrumpida
-    (en su misma transaccion) y toma el plan."""
+    deshacia murio (su latido caduco), la reserva del apply la da por
+    interrumpida (en su misma transaccion) y toma el plan."""
     from app.services.v3_review import ReviewService
 
     fila = _aplicado(operador, cola, almacenes, monkeypatch)
@@ -737,13 +785,114 @@ def test_una_reversion_huerfana_no_bloquea_para_siempre_los_applies_del_juego(
     store = ReviewService().store
     assert store.claim_for_rollback(plan_id=fila["plan_id"],
                                     now="2026-01-01T00:00:02Z")["claimed"]
-    tarde = "2026-01-01T01:00:00Z"  # una hora despues: mas que el plazo
+    tarde = "2026-01-01T01:00:00Z"  # una hora sin latir
     tomado = store.claim_for_apply(plan_id="plan:otro", now=tarde)
     assert tomado["claimed"] is True, (
         "J1G1-P3-huerfana-apply: una reversion huerfana bloqueo el apply del juego")
     estados = {f["plan_id"]: f["state"] for f in _filas_de_plan(almacenes["base"])}
     assert estados[fila["plan_id"]] == "rollback_incomplete", estados
 
+
+def test_una_reversion_lenta_que_sigue_latiendo_no_se_libera_nunca(
+    real_app, paneles_on, cola, operador, almacenes, monkeypatch
+):
+    """Revision de #310 (P2): «viva» lo dice el LATIDO, no el reloj de arranque.
+    Una reversion que empezo hace mucho pero sigue latiendo no se da por
+    huerfana; una que dejo de latir, si, aunque empezara hace poco."""
+    from app.services.v3_review import ReviewService
+
+    fila = _aplicado(operador, cola, almacenes, monkeypatch)
+    store = ReviewService().store
+    inicio = "2026-01-01T00:00:00Z"
+    tomado = store.claim_for_rollback(plan_id=fila["plan_id"], now=inicio)
+    assert tomado["claimed"] and tomado["token"]
+    # Lleva casi una hora, y su ultimo latido es de hace 10 s.
+    assert store.renovar_latido(plan_id=fila["plan_id"], now="2026-01-01T00:59:50Z",
+                                token=tomado["token"])
+    assert store.liberar_reversiones_huerfanas(now="2026-01-01T01:00:00Z") == [], (
+        "J1G1-P2-latido: se libero una reversion LENTA que seguia latiendo")
+    assert {f["plan_id"]: f["state"] for f in _filas_de_plan(almacenes["base"])}[
+        fila["plan_id"]] == "rolling_back"
+    # Otro latido con un token que no es el suyo no la mantiene viva.
+    assert not store.renovar_latido(plan_id=fila["plan_id"], now="2026-01-01T01:00:30Z",
+                                    token="otro")
+    # Deja de latir: un minuto despues del ultimo latido, huerfana.
+    assert store.liberar_reversiones_huerfanas(now="2026-01-01T01:00:50Z") == [
+        fila["plan_id"]], "J1G1-P2-latido: una reserva sin latido no se libero"
+
+
+def test_el_latido_se_renueva_desde_otro_hilo_y_se_para_al_salir():
+    """`_Latido` late mientras la operacion trabaja (en su hilo) y se calla al
+    terminar; si la reserva ya no es suya, deja de latir por si solo."""
+    import time
+
+    from app.services import v3_apply
+
+    class _Almacen:
+        def __init__(self, suya: bool = True):
+            self.latidos: list = []
+            self.suya = suya
+
+        def renovar_latido(self, *, plan_id, now, token=None):
+            self.latidos.append((plan_id, token))
+            return self.suya
+
+    almacen = _Almacen()
+    with v3_apply._Latido(almacen, "plan:x", token="t", cada_s=0.05):
+        limite = time.monotonic() + 5
+        while len(almacen.latidos) < 2 and time.monotonic() < limite:
+            time.sleep(0.02)
+    assert len(almacen.latidos) >= 2, (
+        f"J1G1-P2-latido: la reserva no late mientras se trabaja: {almacen.latidos}")
+    assert set(almacen.latidos) == {("plan:x", "t")}
+    vistos = len(almacen.latidos)
+    time.sleep(0.2)
+    assert len(almacen.latidos) == vistos, "el latido sigue tras terminar la operacion"
+
+    ajena = _Almacen(suya=False)
+    with v3_apply._Latido(ajena, "plan:y", cada_s=0.05):
+        time.sleep(0.4)
+    assert len(ajena.latidos) == 1, "siguio latiendo sobre una reserva que ya no era suya"
+
+
+def test_el_desenlace_tardio_de_una_reserva_liberada_no_pisa_al_siguiente(
+    real_app, paneles_on, cola, operador, almacenes, monkeypatch, reversion_doble
+):
+    """Revision de #310 (P2). Mientras una reversion espera a Neo4j, su reserva
+    se da por huerfana y la toma otro intento. El desenlace del primero NO se
+    escribe sobre la reserva del segundo: va a la cadena, y la pantalla lo dice."""
+    from app.services import v3_apply
+    from app.services.v3_review import ReviewService
+
+    fila = _aplicado(operador, cola, almacenes, monkeypatch)
+    store = ReviewService().store
+    modulo = v3_apply._modulo_de_reversion()
+    segundo: dict = {}
+
+    def _tarda_y_entretanto_la_toma_otro(documento, **kw):  # noqa: ARG001
+        futuro = "2099-01-01T00:00:00Z"
+        assert store.liberar_reversiones_huerfanas(now=futuro) == [fila["plan_id"]]
+        segundo.update(store.claim_for_rollback(plan_id=fila["plan_id"], now=futuro))
+        return {"ok": True, "outcome": "ROLLED_BACK", "report": {"executed": []},
+                "hechos": {"deleted_nodes": 3}, "_rc": 0}
+
+    monkeypatch.setattr(modulo, "ejecutar_reversion", _tarda_y_entretanto_la_toma_otro)
+    aviso = _aviso_de(_deshacer(operador, token=_csrf(operador)))
+    assert segundo.get("claimed"), segundo
+    filas = {f["plan_id"]: f for f in _filas_de_plan(almacenes["base"])}
+    assert filas[fila["plan_id"]]["state"] == "rolling_back", (
+        "J1G1-P2-token: el desenlace tardio piso la reserva del siguiente intento: "
+        f"{filas[fila['plan_id']]['state']}")
+    assert filas[fila["plan_id"]]["reserva_token"] == segundo["token"]
+    assert aviso == "ROLLBACK_RESULT_AFTER_RELEASE", (
+        f"J1G1-P2-token: la pantalla no dice que el desenlace llego tarde: {aviso}")
+    assert "REVIEW_PLAN_ROLLBACK_RESULT_AFTER_RELEASE" in _eventos(almacenes["base"]), (
+        "J1G1-P2-token: el desenlace real del primer intento se perdio")
+    _cadena_intacta(almacenes)
+    # El segundo intento SI escribe sobre su propia reserva.
+    assert store.record_rollback_result(
+        plan_id=fila["plan_id"], ok=True, now="2099-01-01T00:00:10Z", operator="x",
+        acta={"ok": True, "outcome": "ROLLED_BACK"}, token=segundo["token"]) is True
 
 # ===========================================================================
 # Revision del PR #310 · P5: la API obedece al interruptor del panel
@@ -794,9 +943,11 @@ def _auditoria(db) -> list:
 def test_la_auditoria_de_las_acciones_persiste_con_sus_rechazos(
     real_app, paneles_on, cola, operador, revisor, auth_on
 ):
+    # Los dos se crean ANTES de reintentar: reintentado, `a` vuelve a `pending`
+    # y `_trabajo` (que reclama el siguiente) lo tomaria en lugar de `b`.
     a = _trabajo(cola, estado="failed")
-    assert _aviso_de(_post(operador, "reintentar", a, token=_csrf(operador))) == "JOB_RETRIED"
     b = _trabajo(cola, estado="failed")
+    assert _aviso_de(_post(operador, "reintentar", a, token=_csrf(operador))) == "JOB_RETRIED"
     assert _api(operador, "ignore", b, token=_csrf(operador)).status_code == 200
     assert _post(operador, "cancelar", a, token="falso").status_code == 403
     assert _api(operador, "cancel", a, token="falso").status_code == 403
@@ -820,6 +971,33 @@ def test_la_auditoria_de_las_acciones_persiste_con_sus_rechazos(
         f"J1G1-P8-rechazos: el rol insuficiente en la web no se audito: {denegados}")
     assert ("ignorado_de_trabajo_por_api", "ROL") in denegados, (
         f"J1G1-P8-rechazos: el rol insuficiente en la API no se audito: {denegados}")
+
+
+def test_con_la_autenticacion_apagada_los_rechazos_no_llenan_la_auditoria(
+    real_app, paneles_on, cola, auth_on
+):
+    """Revision de #310 (P3). Con la auth apagada la API de administracion
+    rechaza a todos por construccion y no hay a quien atribuir: no se persiste
+    una fila por peticion (decision documentada en `auditoria_operaciones`)."""
+    import os as _os
+
+    from fastapi.testclient import TestClient
+
+    from app.auth.config import get_auth_settings
+
+    job_id = _trabajo(cola, estado="failed")
+    antes = len(_auditoria(auth_on))
+    _os.environ["S9K_AUTH_ENABLED"] = "false"
+    get_auth_settings.cache_clear()
+    try:
+        cliente = TestClient(real_app, raise_server_exceptions=False)
+        for _ in range(5):
+            assert _api(cliente, "retry", job_id, token=None).status_code == 403
+    finally:
+        _os.environ["S9K_AUTH_ENABLED"] = "true"
+        get_auth_settings.cache_clear()
+    assert len(_auditoria(auth_on)) == antes, (
+        "J1G1-P8-auth-apagada: cada rechazo anonimo con la auth apagada dejo una fila")
 
 
 def test_deshacer_deja_auditoria_persistente(
@@ -889,6 +1067,20 @@ def test_dejo_propuestas_lo_lee_del_almacen_por_la_corrida(
 # ===========================================================================
 # Revision del PR #310 · P10: un solo origen para nombres, codigos y frases
 # ===========================================================================
+
+def test_el_motor_se_resuelve_en_cada_llamada_no_al_importar(monkeypatch):
+    """Revision de #310 (P3): si el visor arranca sin cola y la cola aparece
+    despues, las acciones existen desde ese momento, sin reiniciar."""
+    from app import jobs_acciones
+
+    real = jobs_acciones._modulo
+    monkeypatch.setattr(jobs_acciones, "_modulo", lambda: None)
+    assert jobs_acciones.REINTENTAR is None and jobs_acciones.ACCIONES == ()
+    assert jobs_acciones.ejecutar(None, "reintentar", "j")["code"] == "QUEUE_UNAVAILABLE"
+    monkeypatch.setattr(jobs_acciones, "_modulo", real)
+    assert jobs_acciones.REINTENTAR == "reintentar", (
+        "J1G1-P10-motor: el motor se fijo al importar y no se vuelve a mirar")
+
 
 def test_las_acciones_y_los_codigos_del_visor_son_los_del_motor():
     """El visor no redeclara las acciones ni los codigos: son `jobs.acciones`.

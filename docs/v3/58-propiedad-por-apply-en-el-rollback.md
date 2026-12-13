@@ -199,18 +199,43 @@ transacción: el acta dice `borrado_incierto: false` y el plan vuelve a su estad
 Si falla al confirmar (se envió y no hubo respuesta), no se sabe: `ERROR` con
 `borrado_incierto: true`, el plan pasa a `rollback_incomplete` y la pantalla dice
 que no se sabe cuánto se borró. En los dos casos la auditoría del writer recibe
-el desenlace `ERROR` con la fase; no se queda en `ATTEMPTED`. Un `rolling_back`
-cuyo proceso murió se da por interrumpido pasado
-`PLAZO_REVERSION_HUERFANA_S` (`liberar_reversiones_huerfanas`) y pasa a
-`rollback_incomplete` con borrado incierto. Se comprueba al abrir la pantalla de
-deshacer y, dentro de la misma transacción, al reservar un apply del mismo juego:
-una reversión huérfana no bloquea para siempre los applies de su juego.
+el desenlace `ERROR` con la fase; no se queda en `ATTEMPTED`.
+
+**Vivo = latido, no reloj.** Una reserva (`applying`, `rolling_back`) lleva
+`latido_at`. Mientras el proceso trabaja en ella, un hilo aparte la renueva cada
+`LATIDO_S` (10 s), también mientras espera a Neo4j (`v3_apply._Latido`). Está
+VIVA si su latido tiene menos de `LATIDO_VIVO_S` (3 latidos).
+
+* La exclusión por juego solo cuenta reservas vivas. Un `applying` huérfano no
+  bloquea el deshacer de OTROS planes del juego; el suyo propio sigue sin poder
+  deshacerse y la pantalla lo dice (`ROLLBACK_PLAN_APPLY_ORPHANED`). «Vuelve en un
+  momento» solo se dice con una reserva viva.
+* Un `rolling_back` se da por interrumpido cuando su latido caduca
+  (`liberar_reversiones_huerfanas`), no por lo que lleve desde que empezó: una
+  reversión lenta que sigue latiendo no se libera nunca. Pasa a
+  `rollback_incomplete` con borrado incierto. Se comprueba al abrir la pantalla
+  de deshacer y, dentro de la misma transacción, al reservar un apply del juego.
+* La transacción de Neo4j de la reversión tiene tope
+  (`S9K_ROLLBACK_TX_TIMEOUT_S`, 600 s por defecto): una colgada termina sin
+  borrar nada y deja de latir.
+
+**El desenlace no pisa a otro.** `claim_for_rollback` da un token de reserva y
+`record_rollback_result` escribe solo `WHERE state='rolling_back' AND
+reserva_token=?`. Si la reserva se liberó y la tomó otro intento, el estado no
+se toca; el desenlace real de Neo4j va a la cadena
+(`REVIEW_PLAN_ROLLBACK_RESULT_AFTER_RELEASE`) y la pantalla dice
+`ROLLBACK_RESULT_AFTER_RELEASE`. El apply no lo necesita: un `applying` no lo
+libera nadie (es G-2), y su desenlace ya se escribe con `AND state='applying'`.
+
+**Cerrojo, medido.** `test_g1_deshacer_neo4j_real.py::test_el_cerrojo_hace_esperar_a_una_arista_ajena_concurrente`
+abre la transacción de la reversión con el cerrojo tomado y, desde otra sesión,
+intenta crear una arista ajena hacia una entidad bloqueada. Esa escritura espera
+hasta que la reversión confirma, y después falla o no crea nada.
 
 **Límite declarado de la exclusión.** Un `applying` huérfano (un apply cuyo
 proceso murió) NO se libera solo: es el comportamiento previo del apply
-(`PLAN_APPLY_IN_FLIGHT`, «no se reintenta a ciegas», porque puede haber
-escrito). Mientras exista, deshacer en ese juego responde
-`ROLLBACK_WAITS_APPLY`; resolverlo es trabajo del operador.
+(`PLAN_APPLY_IN_FLIGHT`, «no se reintenta a ciegas», porque puede haber escrito).
+Resolverlo es trabajo del operador (G-2).
 
 **Límite declarado.** El mando de consola (`--execute`) sigue confirmando
 instrucción a instrucción y no comprueba dependientes; un fallo en él se declara

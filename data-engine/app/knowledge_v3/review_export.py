@@ -647,7 +647,11 @@ def export_review_package(
     )
     if target.exists():
         return exported
-    fd, temporary = tempfile.mkstemp(prefix=".review-", suffix=".tmp", dir=output_dir)
+    # El PID en el nombre dice de QUIEN es el temporal: si a este proceso lo
+    # paran a mitad (J-1), quien lo paro retira SOLO los suyos, nunca el de otro
+    # exportador que escribe en la misma carpeta (`jobs.limites`).
+    fd, temporary = tempfile.mkstemp(prefix=f".review-{os.getpid()}-", suffix=".tmp",
+                                     dir=output_dir)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(canonical_json(package_body) + "\n")

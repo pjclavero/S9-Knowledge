@@ -58,6 +58,13 @@ verde: sin grafo no se ha medido nada.
   M25 un fallo deja la auditoria del writer en ATTEMPTED (P3).
   M26 una reversion huerfana bloquea para siempre (P3).
   M37 ... y bloquea para siempre los applies de su juego (P3).
+  Segunda revision de #310:
+  M38 la liberacion mira el reloj de arranque y no el latido.
+  M39 el desenlace de una reversion se escribe sin su token de reserva.
+  M40 un `applying` huerfano cuenta como vivo en la exclusion.
+  M41 se retira el `.review-*.tmp` de otro exportador.
+  M42 con la auth apagada, cada rechazo anonimo se persiste.
+  M44 la transaccion de Neo4j de la reversion, sin tope.
 
 Uso: python3 scripts/calibracion/mutaciones_j1_g1_acciones_y_deshacer.py
 """
@@ -85,6 +92,13 @@ DE_G1_REAL = "data-engine/app/tests/test_g1_deshacer_neo4j_real.py"
 WEB_REAL = ("viewer/tests/test_panel_apply_desde_la_ui.py"
             "::test_deshacer_desde_la_web_se_para_ante_un_dependiente_real")
 REALES = frozenset({DE_G1_REAL, WEB_REAL})
+#: Ficheros de los testigos reales: un nodo concreto de uno de ellos tambien
+#: se corre contra Neo4j real.
+_FICHEROS_REALES = frozenset(r.split("::", 1)[0] for r in REALES)
+
+
+def _es_real(testigo: str) -> bool:
+    return testigo.split("::", 1)[0] in _FICHEROS_REALES
 TESTIGOS = (DE_J1, DE_G1, WEB, DE_G1_REAL, WEB_REAL)
 
 ACCIONES = "data-engine/app/jobs/acciones.py"
@@ -97,6 +111,7 @@ API_JOBS = "viewer/app/api/jobs.py"
 APPLY = "viewer/app/services/v3_apply.py"
 ALMACEN = "viewer/app/services/v3_review_store.py"
 JOBS_ACCIONES = "viewer/app/jobs_acciones.py"
+AUDITORIA = "viewer/app/auditoria_operaciones.py"
 PLANTILLA_TRABAJO = "viewer/app/templates/chassis/operations_trabajo.html"
 
 
@@ -124,7 +139,7 @@ def _correr(testigos) -> tuple[int, str, list[str]]:
     peor, salida, omitidos = 0, "", []
     for testigo in testigos:
         entorno = {**os.environ, "COLUMNS": "4000", "PYTHONDONTWRITEBYTECODE": "1"}
-        if testigo in REALES:
+        if _es_real(testigo):
             entorno["S9K_WRITER_NEO4J_REAL"] = "1"
         r = subprocess.run(
             [sys.executable, "-m", "pytest", testigo, "-q", "--no-header",
@@ -134,7 +149,7 @@ def _correr(testigos) -> tuple[int, str, list[str]]:
         )
         peor = max(peor, r.returncode)
         texto = f"{r.stdout}{r.stderr}"
-        if testigo in REALES:
+        if _es_real(testigo):
             cuentas = {tipo: int(n) for n, tipo in _RE_RESUMEN.findall(texto)}
             if cuentas.get("skipped") or not (cuentas.get("passed") or cuentas.get("failed")):
                 omitidos.append(testigo)
@@ -221,22 +236,28 @@ def _m28(t):
 
 
 def _m35(t):
-    """killpg DESPUES de recoger al hijo (revision de #309)."""
+    """killpg DESPUES de recoger al hijo (revision de #309): la gracia se
+    espera con `join`, que lo recoge, y el SIGKILL al grupo llega tarde."""
     return mutar_en_funcion(
         t, "_detener",
-        "        _senal_al_grupo(proceso, signal.SIGKILL)\n        proceso.join(10)",
-        "        proceso.join(10)\n        _senal_al_grupo(proceso, signal.SIGKILL)")
+        "        termino = _esperar_sin_recoger(proceso, GRACIA_AL_DETENER)",
+        "        proceso.join(GRACIA_AL_DETENER)\n"
+        "        termino = not proceso.is_alive()")
 
 
 def _m36(t):
     return mutar_en_funcion(t, "_senal_al_grupo", "if _recogido(proceso):", "if False:")
 
 
+def _m41(t):
+    """Se retiran los temporales de CUALQUIERA, no solo los del hijo."""
+    return mutar_en_funcion(t, "_limpiar_temporales", "_temporales_de(temporales, pid)",
+                            "_temporales_de(temporales, None)")
+
+
 def _m29(t):
     return mutar_en_funcion(
-        t, "ejecutar_aislado",
-        "if murio:\n                _limpiar_temporales(temporales, previos)",
-        "if False:\n                _limpiar_temporales(temporales, previos)")
+        t, "ejecutar_aislado", "_limpiar_temporales(temporales, proceso.pid)", "None")
 
 
 # --- J-1: visor --------------------------------------------------------------
@@ -276,7 +297,8 @@ def _m12(t):
 
 
 def _m30(t):
-    return mutar_en_funcion(t, "_accion_de_api", "_panel_encendido_o_404(accion)", "None")
+    return mutar_en_funcion(t, "api_job_cancel", '_panel_encendido_o_404("cancelar")',
+                            "None")
 
 
 def _m31(t):
@@ -285,6 +307,12 @@ def _m31(t):
 
 def _m32(t):
     return mutar_en_funcion(t, "_guarda_auditada", "if exc.status_code == 403:",
+                            "if False:")
+
+
+def _m42(t):
+    """Con la auth apagada, cada rechazo anonimo se persiste."""
+    return mutar_en_funcion(t, "denegado", "if not get_auth_settings().S9K_AUTH_ENABLED:",
                             "if False:")
 
 
@@ -383,6 +411,37 @@ def _m37(t):
     return mutar_en_funcion(t, "claim_for_apply", "if fila_plan is not None:", "if False:")
 
 
+def _m38(t):
+    """La liberacion vuelve a mirar el RELOJ DE ARRANQUE y no el latido."""
+    return mutar_en_funcion(
+        t, "_liberar_huerfanas_en",
+        "\"AND coalesce(latido_at, rollback_claimed_at, '') < ?\")",
+        "\"AND coalesce(rollback_claimed_at, '') < ?\")")
+
+
+def _m39(t):
+    """El desenlace se escribe sin mirar el token de la reserva."""
+    return mutar_en_funcion(
+        t, "record_rollback_result",
+        "AND coalesce(reserva_token, '') = ?", "AND ? IS NOT NULL")
+
+
+def _m40(t):
+    """Un `applying` huerfano cuenta como vivo en la exclusion."""
+    return mutar_en_funcion(
+        t, "_hay_viva_en_estado",
+        "\"AND coalesce(latido_at, '') >= ? LIMIT 1\"",
+        "\"AND ? IS NOT NULL LIMIT 1\"")
+
+
+def _m44(t):
+    """La transaccion de la reversion, sin tope."""
+    return mutar_en_funcion(
+        t, "ejecutar_reversion",
+        "session.begin_transaction(timeout=plazo_de_transaccion(env))",
+        "session.begin_transaction()")
+
+
 def _m26(t):
     return mutar_en_funcion(
         t, "fila_por_apply_id",
@@ -462,8 +521,10 @@ MUTACIONES = [
      ["test_sin_dependientes_se_comprueba_y_se_borra_en_la_MISMA_transaccion"],
      "G1-P2-transaccion:"),
     ("M20 — no se toma el cerrojo antes de mirar los dependientes (P2)", CLI_ROLLBACK,
-     _m20, (G + "test_con_dependientes_no_se_borra_nada_y_se_dice_que_son",),
-     ["test_con_dependientes_no_se_borra_nada_y_se_dice_que_son"], "G1-P2-cerrojo:"),
+     _m20, (G + "test_con_dependientes_no_se_borra_nada_y_se_dice_que_son",
+            DE_G1_REAL + "::test_el_cerrojo_hace_esperar_a_una_arista_ajena_concurrente"),
+     ["test_con_dependientes_no_se_borra_nada_y_se_dice_que_son",
+      "test_el_cerrojo_hace_esperar_a_una_arista_ajena_concurrente"], "G1-P2-cerrojo"),
     ("M21 — se deshace con un apply en vuelo en el mismo juego (P2)", ALMACEN, _m21,
      (W + "test_no_se_deshace_mientras_hay_un_apply_en_vuelo_en_el_mismo_juego",),
      ["test_no_se_deshace_mientras_hay_un_apply_en_vuelo_en_el_mismo_juego"],
@@ -499,9 +560,7 @@ MUTACIONES = [
      ["test_no_queda_ningun_review_tmp_de_un_trabajo_detenido"], "J1-P4-temporales:"),
     ("M30 — la API no mira el interruptor del panel (P5)", API_JOBS, _m30,
      (W + "test_api_con_el_panel_apagado_404_y_nada_cambia",),
-     ["test_api_con_el_panel_apagado_404_y_nada_cambia[retry]",
-      "test_api_con_el_panel_apagado_404_y_nada_cambia[cancel]",
-      "test_api_con_el_panel_apagado_404_y_nada_cambia[ignore]"],
+     ["test_api_con_el_panel_apagado_404_y_nada_cambia[cancel]"],
      "J1G1-P5-interruptor:"),
     ("M31 — el CSRF invalido de la web no se audita (P8)", OPERACIONES, _m31,
      (W + "test_la_auditoria_de_las_acciones_persiste_con_sus_rechazos",),
@@ -532,6 +591,29 @@ MUTACIONES = [
      (W + "test_una_reversion_huerfana_no_bloquea_para_siempre_los_applies_del_juego",),
      ["test_una_reversion_huerfana_no_bloquea_para_siempre_los_applies_del_juego"],
      "J1G1-P3-huerfana-apply:"),
+    ("M38 — una reversion se libera por el reloj de arranque, no por su latido (P2)",
+     ALMACEN, _m38,
+     (W + "test_una_reversion_lenta_que_sigue_latiendo_no_se_libera_nunca",),
+     ["test_una_reversion_lenta_que_sigue_latiendo_no_se_libera_nunca"],
+     "J1G1-P2-latido:"),
+    ("M39 — el desenlace se escribe sin el token de la reserva (P2)", ALMACEN, _m39,
+     (W + "test_el_desenlace_tardio_de_una_reserva_liberada_no_pisa_al_siguiente",),
+     ["test_el_desenlace_tardio_de_una_reserva_liberada_no_pisa_al_siguiente"],
+     "J1G1-P2-token:"),
+    ("M40 — un apply huerfano cuenta como vivo en la exclusion (P2)", ALMACEN, _m40,
+     (W + "test_un_apply_huerfano_de_otro_plan_no_bloquea_el_deshacer",),
+     ["test_un_apply_huerfano_de_otro_plan_no_bloquea_el_deshacer"],
+     "J1G1-P2-huerfano-vivo:"),
+    ("M41 — se retira el temporal de otro exportador (P3)", LIMITES, _m41,
+     (J + "test_el_temporal_de_otro_exportador_no_se_borra_nunca",),
+     ["test_el_temporal_de_otro_exportador_no_se_borra_nunca"], "J1-P3-temporal-ajeno:"),
+    ("M42 — con la auth apagada cada rechazo anonimo llena la auditoria (P3)", AUDITORIA,
+     _m42, (W + "test_con_la_autenticacion_apagada_los_rechazos_no_llenan_la_auditoria",),
+     ["test_con_la_autenticacion_apagada_los_rechazos_no_llenan_la_auditoria"],
+     "J1G1-P8-auth-apagada:"),
+    ("M44 — la transaccion de la reversion sin tope (P2)", CLI_ROLLBACK, _m44,
+     (G + "test_la_transaccion_de_la_reversion_tiene_tope",),
+     ["test_la_transaccion_de_la_reversion_tiene_tope"], "G1-P2-tope:"),
 ]
 
 

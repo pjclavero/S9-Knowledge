@@ -775,6 +775,30 @@ def _fallo_de_ejecucion(
     return acta
 
 
+#: Tope de la transaccion de Neo4j de una reversion del panel (segundos). Una
+#: reversion colgada TERMINA (Neo4j la aborta y no se borra nada) en vez de
+#: quedarse "viva" sin fin: su latido se para con ella. Configurable; tiene que
+#: ser MAYOR que lo que tarda una reversion normal.
+ENV_PLAZO_TRANSACCION = "S9K_ROLLBACK_TX_TIMEOUT_S"
+PLAZO_TRANSACCION_POR_DEFECTO_S = 600
+
+
+def plazo_de_transaccion(env: Optional[dict[str, str]] = None) -> float:
+    """El tope de la transaccion: ``env`` > entorno del proceso > defecto.
+
+    Un valor ilegible o no positivo NO deja la transaccion sin tope: se usa el
+    defecto.
+    """
+    import os  # noqa: PLC0415
+
+    crudo = (env or {}).get(ENV_PLAZO_TRANSACCION) or os.environ.get(ENV_PLAZO_TRANSACCION)
+    try:
+        valor = float(crudo) if crudo else float(PLAZO_TRANSACCION_POR_DEFECTO_S)
+    except ValueError:
+        valor = float(PLAZO_TRANSACCION_POR_DEFECTO_S)
+    return valor if valor > 0 else float(PLAZO_TRANSACCION_POR_DEFECTO_S)
+
+
 def ejecutar_reversion(
     doc: RollbackDocument,
     *,
@@ -893,7 +917,7 @@ def ejecutar_reversion(
                 # aparece una referencia viva, la transaccion se aborta entera.
                 # Si algo falla antes de confirmar, Neo4j la deshace: o se
                 # borro TODO lo de esta reversion, o NADA.
-                tx = session.begin_transaction()
+                tx = session.begin_transaction(timeout=plazo_de_transaccion(env))
                 try:
                     fase = FASE_EN_TRANSACCION
                     bloquear_entidades(tx, doc)

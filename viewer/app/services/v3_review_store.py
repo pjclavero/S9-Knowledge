@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import secrets
 import sqlite3
 import sys
 import time
@@ -81,6 +82,8 @@ CREATE TABLE IF NOT EXISTS sealed_plans (
   rolled_back_at TEXT,
   rollback_outcome_json TEXT,
   rollback_claimed_at TEXT,
+  latido_at TEXT,
+  reserva_token TEXT,
   UNIQUE (workspace, job_id, revision)
 );
 CREATE TABLE IF NOT EXISTS entity_altas (
@@ -246,6 +249,12 @@ class SQLiteReviewStore:
         # Cuando se tomo para deshacer: es lo que permite dar por interrumpida
         # una reversion que se quedo en `rolling_back` (el proceso murio).
         ("sealed_plans", "rollback_claimed_at", "TEXT"),
+        # El LATIDO de quien tiene la reserva (`applying` / `rolling_back`): una
+        # reserva esta VIVA solo si su latido es reciente. Y el TOKEN de la
+        # reserva de deshacer: el desenlace solo se escribe sobre la reserva
+        # que lo produjo (revision de #310).
+        ("sealed_plans", "latido_at", "TEXT"),
+        ("sealed_plans", "reserva_token", "TEXT"),
     )
 
     def _migrar(self, connection: sqlite3.Connection) -> None:
@@ -737,9 +746,10 @@ class SQLiteReviewStore:
             # procedencia comprueba la ausencia antes de crear. Volver a
             # `sealed` no serviria: `sealed` significa "todavia no se toco el
             # grafo", y aqui SI se toco.
-            # Una reversion HUERFANA de este juego (su proceso murio) no puede
-            # bloquear sus applies para siempre: pasado el plazo se da por
-            # interrumpida aqui mismo, en la transaccion de la reserva.
+            # Una reversion HUERFANA de este juego (su LATIDO caduco: el proceso
+            # murio) no puede bloquear sus applies para siempre: se da por
+            # interrumpida aqui mismo, en la transaccion de la reserva. Las que
+            # quedan en `rolling_back` estan VIVAS, y esas si bloquean.
             fila_plan = connection.execute(
                 "SELECT workspace FROM sealed_plans WHERE plan_id=?", (plan_id,)
             ).fetchone()
@@ -753,13 +763,13 @@ class SQLiteReviewStore:
             # exclusion es la que cierra esa ventana. Misma transaccion
             # `IMMEDIATE` que la reserva: o se ve la reversion o se toma el plan.
             cursor = connection.execute(
-                """UPDATE sealed_plans SET state=?, applied_at=?
+                """UPDATE sealed_plans SET state=?, applied_at=?, latido_at=?
                    WHERE plan_id=? AND state IN (?, ?)
                      AND NOT EXISTS (
                        SELECT 1 FROM sealed_plans otro
                         WHERE otro.workspace = sealed_plans.workspace
                           AND otro.state = ?)""",
-                (self.ESTADO_EN_VUELO, now, plan_id,
+                (self.ESTADO_EN_VUELO, now, now, plan_id,
                  self.ESTADO_SELLADO, self.ESTADO_PARCIAL, self.ESTADO_REVIRTIENDO),
             )
             tomado = (cursor.rowcount or 0) == 1
@@ -788,6 +798,72 @@ class SQLiteReviewStore:
             (workspace, estado, salvo_plan or ""),
         ).fetchone()
         return fila is not None
+
+    # -- latido de las reservas (revision de #310) -----------------------------
+    #
+    # Una reserva (`applying`, `rolling_back`) dice «alguien esta escribiendo en
+    # el grafo». Que ese alguien siga VIVO no lo dice el reloj de arranque (una
+    # reversion lenta de verdad pasaria por muerta), sino su LATIDO: el proceso
+    # que la tiene lo renueva cada `LATIDO_S` segundos desde un hilo aparte,
+    # tambien mientras espera a Neo4j. Viva = latido de hace menos de
+    # `LATIDO_VIVO_S` (3 latidos). Sin latido reciente, huerfana.
+
+    #: Cada cuanto renueva su latido quien tiene una reserva.
+    LATIDO_S = 10
+    #: Una reserva esta viva si su latido tiene menos de esto (3 latidos).
+    LATIDO_VIVO_S = 3 * LATIDO_S
+
+    def _limite_de_vida(self, now: str, plazo_s: int | None = None) -> str | None:
+        """La hora antes de la cual un latido ya no es de alguien vivo."""
+        plazo = self.LATIDO_VIVO_S if plazo_s is None else plazo_s
+        try:
+            return (datetime.strptime(now, "%Y-%m-%dT%H:%M:%SZ")
+                    - timedelta(seconds=plazo)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            log.warning("hora ilegible al medir un latido: %r", now)
+            return None
+
+    def _hay_viva_en_estado(self, connection, workspace: str, estado: str, *,
+                            now: str, salvo_plan: str | None = None) -> bool:
+        """¿Hay en el juego una reserva en ``estado`` con latido RECIENTE?
+
+        Una reserva huerfana (sin latido reciente) no cuenta: no hay nadie
+        escribiendo. Con una hora ilegible no se puede medir: cuenta como viva
+        (en la duda se espera, no se pisa).
+        """
+        limite = self._limite_de_vida(now)
+        if limite is None:
+            return self._hay_en_estado(connection, workspace, estado, salvo_plan)
+        fila = connection.execute(
+            "SELECT 1 FROM sealed_plans WHERE workspace=? AND state=? AND plan_id<>? "
+            "AND coalesce(latido_at, '') >= ? LIMIT 1",
+            (workspace, estado, salvo_plan or "", limite),
+        ).fetchone()
+        return fila is not None
+
+    def reserva_viva(self, fila: dict, *, now: str) -> bool:
+        """¿La reserva de ``fila`` (`applying`/`rolling_back`) tiene latido reciente?"""
+        limite = self._limite_de_vida(now)
+        latido = (fila.get("latido_at") if hasattr(fila, "get") else None) or ""
+        return limite is None or latido >= limite
+
+    def renovar_latido(self, *, plan_id: str, now: str, token: str | None = None) -> bool:
+        """Renueva el latido de una reserva. `False` si ya no es de quien late.
+
+        Con ``token`` (deshacer), solo la reserva con ese token; sin el (apply),
+        la reserva `applying` del plan, que nadie mas libera.
+        """
+        with self.transaction() as connection:
+            if token is not None:
+                cursor = connection.execute(
+                    "UPDATE sealed_plans SET latido_at=? WHERE plan_id=? AND state=? "
+                    "AND reserva_token=?",
+                    (now, plan_id, self.ESTADO_REVIRTIENDO, token))
+            else:
+                cursor = connection.execute(
+                    "UPDATE sealed_plans SET latido_at=? WHERE plan_id=? AND state=?",
+                    (now, plan_id, self.ESTADO_EN_VUELO))
+            return (cursor.rowcount or 0) == 1
 
     def record_apply_result(
         self, *, plan_id: str, apply_id, ok: bool, now: str,
@@ -947,10 +1023,15 @@ class SQLiteReviewStore:
             previo = row["state"]
             tomado = False
             # G-1 (docs/v3/58 §4): no se deshace mientras en el MISMO juego hay
-            # un apply en vuelo (su escritura podria apoyarse en lo que se va a
-            # quitar). Es la otra mitad de la exclusion de `claim_for_apply`.
-            aplicando = self._hay_en_estado(
-                connection, row["workspace"], self.ESTADO_EN_VUELO, salvo_plan=plan_id)
+            # un apply en vuelo VIVO (su escritura podria apoyarse en lo que se
+            # va a quitar). Es la otra mitad de la exclusion de `claim_for_apply`.
+            # Un `applying` HUERFANO (sin latido reciente) no escribe nada: no
+            # bloquea a OTROS planes del juego. El suyo sigue sin poder
+            # deshacerse (no esta en un estado reversible; eso es G-2).
+            aplicando = self._hay_viva_en_estado(
+                connection, row["workspace"], self.ESTADO_EN_VUELO, now=now,
+                salvo_plan=plan_id)
+            token = secrets.token_hex(16)
             if previo in self.ESTADOS_REVERSIBLES and not aplicando:
                 # Desde una reversion incompleta se conserva el estado de
                 # ANTES de la primera: es el del apply, no el del intento.
@@ -959,9 +1040,11 @@ class SQLiteReviewStore:
                     if previo == self.ESTADO_REVERSION_INCOMPLETA else previo
                 )
                 cursor = connection.execute(
-                    """UPDATE sealed_plans SET state=?, state_before_rollback=?, rollback_claimed_at=?
+                    """UPDATE sealed_plans
+                       SET state=?, state_before_rollback=?, rollback_claimed_at=?,
+                           latido_at=?, reserva_token=?
                        WHERE plan_id=? AND state=?""",
-                    (self.ESTADO_REVIRTIENDO, origen, now, plan_id, previo),
+                    (self.ESTADO_REVIRTIENDO, origen, now, now, token, plan_id, previo),
                 )
                 tomado = (cursor.rowcount or 0) == 1
             if tomado:
@@ -973,11 +1056,12 @@ class SQLiteReviewStore:
                     "at": now,
                 })
         return {"claimed": tomado, "plan": dict(row), "previo": previo,
-                "apply_en_curso": aplicando}
+                "apply_en_curso": aplicando, "token": token if tomado else None}
 
     def record_rollback_result(
         self, *, plan_id: str, ok: bool, now: str, operator: str, acta: dict,
-    ) -> None:
+        token: str | None = None,
+    ) -> bool:
         """Deja el desenlace REAL de la reversion sobre el plan tomado.
 
         Limpia -> `rolled_back`. Se ejecuto y no salio limpia ->
@@ -986,6 +1070,13 @@ class SQLiteReviewStore:
         conexion) -> el estado previo. En todos los casos se guarda el acta del
         intento: la pantalla cuenta que se intento y que paso, y se puede
         volver a intentar.
+
+        EL DESENLACE NO PISA A OTRO (revision de #310). Se escribe solo sobre la
+        reserva que lo produjo: `state='rolling_back' AND reserva_token=?`. Si
+        la reserva ya no es esa (se dio por huerfana y la tomo otro intento),
+        el estado NO se toca y el desenlace real va a la cadena como
+        `REVIEW_PLAN_ROLLBACK_RESULT_AFTER_RELEASE`, para que no se pierda.
+        Devuelve si se escribio sobre la reserva.
         """
         with self.transaction() as connection:
             row = connection.execute(
@@ -1017,13 +1108,32 @@ class SQLiteReviewStore:
                 destino = self.ESTADO_REVERSION_INCOMPLETA
             else:
                 destino = row["state_before_rollback"] or self.ESTADO_APLICADO
-            connection.execute(
+            cursor = connection.execute(
                 """UPDATE sealed_plans
-                   SET state=?, rolled_back_at=?, rollback_outcome_json=?
-                   WHERE plan_id=? AND state=?""",
+                   SET state=?, rolled_back_at=?, rollback_outcome_json=?,
+                       reserva_token=NULL
+                   WHERE plan_id=? AND state=?
+                     AND coalesce(reserva_token, '') = ?""",
                 (destino, now if ok else row["rolled_back_at"], canonical(acta),
-                 plan_id, self.ESTADO_REVIRTIENDO),
+                 plan_id, self.ESTADO_REVIRTIENDO, token or ""),
             )
+            if (cursor.rowcount or 0) != 1:
+                # La reserva ya no era esta: NO se escribe el estado. El
+                # desenlace REAL de Neo4j queda en la cadena.
+                self._audit(connection, row["workspace"], {
+                    "event": "REVIEW_PLAN_ROLLBACK_RESULT_AFTER_RELEASE",
+                    "plan_id": plan_id,
+                    "job_id": row["job_id"],
+                    "apply_id": row["apply_id"] or "",
+                    "operator": operator,
+                    "ok": bool(ok),
+                    "outcome": str(acta.get("outcome") or ""),
+                    "hechos": acta.get("hechos") or {},
+                    "borrado_incierto": bool(acta.get("borrado_incierto")),
+                    "estado_encontrado": row["state"],
+                    "at": now,
+                })
+                return False
             self._audit(connection, row["workspace"], {
                 "event": "REVIEW_PLAN_ROLLED_BACK" if ok else "REVIEW_PLAN_ROLLBACK_FAILED",
                 "plan_id": plan_id,
@@ -1036,11 +1146,12 @@ class SQLiteReviewStore:
                 "borrado_incierto": bool(acta.get("borrado_incierto")),
                 "at": now,
             })
+        return True
 
-    #: Cuanto puede durar una reversion del panel antes de darla por
-    #: interrumpida. Corre DENTRO de la peticion web (sincrona), asi que un
-    #: `rolling_back` mas viejo que esto es un proceso que murio a mitad.
-    PLAZO_REVERSION_HUERFANA_S = 900
+    #: Sin latido durante esto, una reversion se da por interrumpida. NO es
+    #: cuanto puede durar: una reversion lenta que sigue latiendo no se libera
+    #: nunca (revision de #310); solo la que dejo de latir.
+    PLAZO_REVERSION_HUERFANA_S = LATIDO_VIVO_S
 
     def liberar_reversiones_huerfanas(self, *, now: str, workspace: str | None = None,
                                       plazo_s: int | None = None) -> list[str]:
@@ -1048,7 +1159,8 @@ class SQLiteReviewStore:
 
         Como el `running` huerfano de la cola: si el proceso que deshacia murio
         (reinicio, OOM), la fila se quedaria en `rolling_back` para siempre y
-        la pantalla diria `ROLLBACK_IN_FLIGHT` sin fin. Pasado el plazo se da
+        la pantalla diria `ROLLBACK_IN_FLIGHT` sin fin. Cuando su LATIDO
+        caduca (no cuando pasa un tiempo desde que empezo) se da
         por INTERRUMPIDA, y como no se sabe si llego a confirmar el borrado,
         va a `rollback_incomplete` con `borrado_incierto` (nunca de vuelta a
         `applied`): se puede reintentar, y repetirla no borra de mas.
@@ -1061,18 +1173,15 @@ class SQLiteReviewStore:
                               plazo_s: int | None = None) -> list[str]:
         """Lo mismo, DENTRO de una transaccion ya abierta (la de quien toma un plan)."""
         plazo = self.PLAZO_REVERSION_HUERFANA_S if plazo_s is None else plazo_s
-        try:
-            limite = (datetime.strptime(now, "%Y-%m-%dT%H:%M:%SZ")
-                      - timedelta(seconds=plazo)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        except ValueError:
-            # Sin una hora legible no se puede medir la antiguedad: no se
-            # libera nada (liberar una reversion viva seria peor que esperar).
-            log.warning("hora ilegible al buscar reversiones huerfanas: %r", now)
+        # Sin una hora legible no se puede medir el latido: no se libera nada
+        # (liberar una reversion viva seria peor que esperar).
+        limite = self._limite_de_vida(now, plazo)
+        if limite is None:
             return []
         liberados: list[str] = []
         consulta = (
             "SELECT * FROM sealed_plans WHERE state=? "
-            "AND (rollback_claimed_at IS NULL OR rollback_claimed_at < ?)")
+            "AND coalesce(latido_at, rollback_claimed_at, '') < ?")
         parametros: list = [self.ESTADO_REVIRTIENDO, limite]
         if workspace is not None:
             consulta += " AND workspace=?"
@@ -1081,7 +1190,8 @@ class SQLiteReviewStore:
             acta = {"ok": False, "outcome": "ERROR", "interrumpida": True,
                     "borrado_incierto": True}
             cursor = connection.execute(
-                """UPDATE sealed_plans SET state=?, rollback_outcome_json=?
+                """UPDATE sealed_plans SET state=?, rollback_outcome_json=?,
+                          reserva_token=NULL
                    WHERE plan_id=? AND state=?""",
                 (self.ESTADO_REVERSION_INCOMPLETA, canonical(acta),
                  row["plan_id"], self.ESTADO_REVIRTIENDO),
@@ -1095,6 +1205,7 @@ class SQLiteReviewStore:
                 "job_id": row["job_id"],
                 "apply_id": row["apply_id"] or "",
                 "claimed_at": row["rollback_claimed_at"] or "",
+                "ultimo_latido": row["latido_at"] or "",
                 "at": now,
             })
         return liberados

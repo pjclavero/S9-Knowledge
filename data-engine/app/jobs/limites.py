@@ -218,17 +218,29 @@ def _esperar_sin_recoger(proceso, segundos: float) -> bool:
     Deja al hijo zombi -- su pid, que es el numero del grupo, sigue reservado
     -- para que el `killpg` que viene despues no pueda alcanzar a nadie mas.
     """
+    return _desenlace_sin_recoger(proceso, segundos) is not False
+
+
+def _desenlace_sin_recoger(proceso, segundos: float):
+    """El codigo de salida del hijo (negativo = senal) SIN recogerlo.
+
+    `False` si no termino en el plazo; `None` si termino y no se pudo leer como
+    (ya recogido, o el sistema no lo dice). Es lo que permite saber de que
+    murio el hijo sin `join`, que lo recogeria y liberaria su pid.
+    """
     pid = proceso.pid
     if not pid or _recogido(proceso):
-        return True
+        return None
     limite = time.monotonic() + segundos
     while True:
         try:
             info = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
         except ChildProcessError:
-            return True
+            return None
         if info is not None:
-            return True
+            if info.si_code == os.CLD_EXITED:
+                return info.si_status
+            return -info.si_status
         if time.monotonic() >= limite:
             return False
         time.sleep(0.05)
@@ -246,45 +258,97 @@ def _detener(proceso) -> str:
         _senal_al_grupo(proceso, signal.SIGTERM)
         termino = _esperar_sin_recoger(proceso, GRACIA_AL_DETENER)
     finally:
-        # Primero el grupo, DESPUES se recoge al hijo (ver `_senal_al_grupo`).
+        # Primero el grupo; al hijo lo RECOGE despues `ejecutar_aislado`, tras
+        # retirar sus temporales (ver `_senal_al_grupo`).
         _senal_al_grupo(proceso, signal.SIGKILL)
-        proceso.join(10)
+        _esperar_sin_recoger(proceso, 10)
     final = "SIGTERM" if termino else "SIGKILL"
     log.warning("proceso %s del trabajo detenido con %s (y su grupo con SIGKILL)",
                 proceso.pid, final)
     return final
 
 
-def _temporales_presentes(temporales) -> set:
-    """Los ficheros que casan con cada `(directorio, patron)`, ahora."""
-    presentes = set()
+#: Marcador del PID del dueno en el patron de un temporal (`.review-{pid}-*.tmp`).
+MARCA_PID = "{pid}"
+
+
+def _temporales_de(temporales, pid) -> dict:
+    """`{ruta: pid_del_dueno}` de los ficheros que casan con cada patron.
+
+    El patron lleva `{pid}`: con ``pid`` entero, solo los de ESE proceso; con
+    ``pid=None``, los de cualquiera, leyendo el pid de cada nombre. Un patron
+    SIN `{pid}` no identifica al dueno y no casa con nada: nunca se borra lo que
+    no se sabe de quien es.
+    """
+    hallados: dict = {}
     for directorio, patron in temporales:
-        try:
-            for entrada in os.scandir(directorio):
-                if entrada.is_file(follow_symlinks=False) and fnmatch.fnmatch(
-                        entrada.name, patron):
-                    presentes.add(os.path.join(str(directorio), entrada.name))
-        except OSError:
+        if MARCA_PID not in patron:
             continue
-    return presentes
+        antes, _, despues = patron.partition(MARCA_PID)
+        for entrada in _entradas(directorio):
+            nombre = entrada.name
+            if not (nombre.startswith(antes) and entrada.is_file(follow_symlinks=False)):
+                continue
+            cifras = nombre[len(antes):].split("-", 1)[0]
+            if not cifras.isdigit():
+                continue
+            dueno = int(cifras)
+            if pid is not None and dueno != pid:
+                continue
+            if fnmatch.fnmatch(nombre, antes + str(dueno) + despues):
+                hallados[os.path.join(str(directorio), nombre)] = dueno
+    return hallados
 
 
-def _limpiar_temporales(temporales, previos: set) -> None:
-    """Borra los temporales que dejo un hijo MUERTO (no los que ya estaban).
+def _entradas(directorio):
+    try:
+        return list(os.scandir(directorio))
+    except OSError:
+        return []
+
+
+def _vive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # existe, aunque no sea nuestro
+    return True
+
+
+def _retirar(rutas, motivo: str) -> None:
+    for ruta in sorted(rutas):
+        try:
+            os.unlink(ruta)
+            log.warning("%s: %s", motivo, os.path.basename(ruta))
+        except OSError:
+            log.warning("no se pudo retirar el temporal %s", ruta, exc_info=True)
+
+
+def _limpiar_temporales(temporales, pid: int) -> None:
+    """Borra los temporales que dejo ESTE hijo, identificado por su PID.
 
     El hijo los borra el mismo al terminar bien (`review_export` usa
     `try/finally`), pero un `SIGTERM` con la accion por defecto o un `SIGKILL`
-    no ejecuta ningun `finally`: el `.review-*.tmp` a medio escribir se queda en
-    el directorio de propuestas. Solo se borran los que NO estaban antes de
-    lanzar al hijo: los de otro proceso no son de este trabajo.
+    no ejecuta ningun `finally`: el `.review-<pid>-*.tmp` a medio escribir se
+    queda en el directorio de propuestas. Solo se borran los que llevan el PID
+    de este hijo, y se hace ANTES de recogerlo: mientras es zombi su PID no
+    puede ser de otro proceso. El temporal de otro exportador no se toca nunca.
     """
-    for ruta in sorted(_temporales_presentes(temporales) - previos):
-        try:
-            os.unlink(ruta)
-            log.warning("temporal del trabajo detenido retirado: %s",
-                        os.path.basename(ruta))
-        except OSError:
-            log.warning("no se pudo retirar el temporal %s", ruta, exc_info=True)
+    _retirar(_temporales_de(temporales, pid), "temporal del trabajo detenido retirado")
+
+
+def _retirar_temporales_de_muertos(temporales) -> None:
+    """Al ARRANCAR una corrida: los temporales cuyo dueno (por PID) ya no existe.
+
+    Son los de un hijo que murio sin que nadie limpiara (el worker cayo con el).
+    Un PID vivo -- aunque ya sea de otro proceso -- se respeta: en la duda no
+    se borra.
+    """
+    muertos = [r for r, dueno in _temporales_de(temporales, None).items()
+               if not _vive(dueno)]
+    _retirar(muertos, "temporal de una corrida muerta retirado")
 
 
 def _entero(nombre: str, defecto: int, env: Optional[dict]) -> int:
@@ -455,15 +519,18 @@ def ejecutar_aislado(
     (`pickle`): que sea pequeno es cosa de quien llama.
 
     `temporales`: pares `(directorio, patron)` de ficheros que el hijo crea y
-    borra el mismo al terminar bien. Si el hijo MUERE (cancelado, plazo, sin
-    responder), el padre retira los que el hijo dejo (`_limpiar_temporales`).
+    borra el mismo al terminar bien. El patron lleva `{pid}` (el del proceso
+    que los escribe). Si el hijo MUERE (cancelado, plazo, sin responder), el
+    padre retira SOLO los que llevan el pid de ESE hijo (`_limpiar_temporales`);
+    al arrancar, los de un dueno que ya no existe
+    (`_retirar_temporales_de_muertos`). Nunca el de otro exportador vivo.
 
     PARAR ES PARAR AL GRUPO (J-1). Al cancelar Y al vencer el plazo, el padre
     manda `SIGTERM` al grupo del hijo, deja una gracia y manda `SIGKILL` al
     grupo: los nietos mueren con el.
     """
     temporales = tuple((Path(d), p) for d, p in temporales)
-    previos = _temporales_presentes(temporales)
+    _retirar_temporales_de_muertos(temporales)
     try:
         descriptor, ruta = tempfile.mkstemp(prefix="s9k-trabajo-", suffix=".log")
         os.close(descriptor)
@@ -502,12 +569,11 @@ def ejecutar_aislado(
                 murio = True
                 # Los nietos de un hijo que murio solo siguen vivos: al grupo,
                 # ANTES de recoger al hijo (si no, el numero del grupo podria
-                # ser ya de otro).
-                salio = _esperar_sin_recoger(proceso, 10)
+                # ser ya de otro). Su codigo se lee SIN recogerlo.
+                salida = _desenlace_sin_recoger(proceso, 10)
                 _senal_al_grupo(proceso, signal.SIGKILL)
-                proceso.join(10)
                 # Si no habia salido, el SIGKILL es nuestro: no es su codigo.
-                codigo = proceso.exitcode if salio else None
+                codigo = None if salida is False else salida
                 _rescatar(ruta, f"el proceso del trabajo termino sin responder "
                                 f"(codigo de salida {codigo})")
                 if codigo is not None and codigo < 0 and -codigo == 9:
@@ -518,9 +584,11 @@ def ejecutar_aislado(
             if not _esperar_sin_recoger(proceso, 5):
                 murio = True
                 _senal_al_grupo(proceso, signal.SIGKILL)
-            proceso.join(10)
+                _esperar_sin_recoger(proceso, 10)
             if murio:
-                _limpiar_temporales(temporales, previos)
+                # ANTES de recoger: el hijo es zombi y su PID solo es suyo.
+                _limpiar_temporales(temporales, proceso.pid)
+            proceso.join(10)
     finally:
         if ruta:
             try:

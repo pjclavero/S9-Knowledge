@@ -1668,7 +1668,11 @@ jobs:
       # writer sin desenlace, la reversion huerfana eterna, el hijo que hereda
       # el SIGTERM del worker, los nietos que sobreviven, los `.review-*.tmp`
       # que quedan, la API que ignora el interruptor, los rechazos sin
-      # auditar y el acuse de cancelar que no mira si ya se publico. Cada rojo
+      # auditar y el acuse de cancelar que no mira si ya se publico. Y de la
+      # segunda revision: la liberacion por reloj y no por latido, el
+      # desenlace escrito sin el token de su reserva, el apply huerfano que
+      # cuenta como vivo, el temporal de otro exportador retirado, la
+      # auditoria llenada con la auth apagada y la transaccion sin tope. Cada rojo
       # con SU causa, buscada en las lineas del fallo; restauracion
       # verificada. EN SERIE.
       #

@@ -511,19 +511,27 @@ def test_sobre_un_hijo_ya_recogido_no_se_envia_ninguna_senal(monkeypatch):
     assert llamadas == [], f"J1-P4-recogido: tras ProcessLookupError se probo otra cosa: {llamadas}"
 
 
+def _pid_muerto() -> int:
+    """El pid de un proceso que ya termino y se recogio."""
+    import subprocess
+
+    hijo = subprocess.Popen(["true"])
+    hijo.wait()
+    return hijo.pid
+
+
 def test_no_queda_ningun_review_tmp_de_un_trabajo_detenido(tmp_path):
-    """`review_export` escribe en `.review-*.tmp` y lo renombra; un SIGTERM no
-    ejecuta su `finally`. Lo retira el padre; lo de OTRO proceso, no."""
+    """`review_export` escribe en `.review-<pid>-*.tmp` y lo renombra; un SIGTERM
+    no ejecuta su `finally`. Lo retira el padre, por el PID de SU hijo."""
     import tempfile
 
     propuestas = tmp_path / "propuestas"
     propuestas.mkdir()
-    ajeno = propuestas / ".review-ajeno.tmp"
-    ajeno.write_text("de otro proceso", encoding="utf-8")
     marca = tmp_path / "pid"
 
     def _deja_un_temporal():
-        fd, _ruta = tempfile.mkstemp(prefix=".review-", suffix=".tmp", dir=propuestas)
+        fd, _ruta = tempfile.mkstemp(prefix=f".review-{os.getpid()}-", suffix=".tmp",
+                                     dir=propuestas)
         os.write(fd, b"a medio escribir")
         marca.write_text(str(os.getpid()), encoding="utf-8")
         time.sleep(PLAZO * 3)
@@ -535,15 +543,63 @@ def test_no_queda_ningun_review_tmp_de_un_trabajo_detenido(tmp_path):
             with pytest.raises((limites.TrabajoCancelado, limites.TiempoAgotado)):
                 limites.ejecutar_aislado(
                     _deja_un_temporal, segundos=PLAZO if detener == "cancelar" else 3,
-                    memoria_mb=256, temporales=[(propuestas, ".review-*.tmp")])
+                    memoria_mb=256, temporales=[(propuestas, ".review-{pid}-*.tmp")])
         finally:
             limites.registrar_cancelacion(None)
             marca.unlink(missing_ok=True)
         quedan = sorted(p.name for p in propuestas.glob(".review-*.tmp"))
-        assert quedan == [ajeno.name], (
+        assert quedan == [], (
             f"J1-P4-temporales: {detener}: el trabajo detenido dejo temporales a medias: "
             f"{quedan}")
 
+
+def test_el_temporal_de_otro_exportador_no_se_borra_nunca(tmp_path):
+    """Revision de #310 (P3). Otro exportador VIVO escribe en la misma carpeta
+    MIENTRAS el hijo corre: su temporal no es de este trabajo y no se toca,
+    aunque no estuviera antes de lanzar al hijo. (Con «lo que no estaba antes»
+    se borraba.)"""
+    propuestas = tmp_path / "propuestas"
+    propuestas.mkdir()
+    marca = tmp_path / "pid"
+    # El "otro exportador" es este mismo proceso de pruebas: vivo, y no es el hijo.
+    ajeno = propuestas / f".review-{os.getpid()}-ajeno.tmp"
+
+    def _el_otro_escribe_mientras_tanto():
+        ajeno.write_text("de otro exportador", encoding="utf-8")
+        marca.write_text(str(os.getpid()), encoding="utf-8")
+        time.sleep(PLAZO * 3)
+
+    limites.registrar_cancelacion(_cancelar_al_arrancar(marca))
+    try:
+        with pytest.raises(limites.TrabajoCancelado):
+            limites.ejecutar_aislado(
+                _el_otro_escribe_mientras_tanto, segundos=PLAZO, memoria_mb=256,
+                temporales=[(propuestas, ".review-{pid}-*.tmp")])
+    finally:
+        limites.registrar_cancelacion(None)
+    assert ajeno.exists(), (
+        "J1-P3-temporal-ajeno: se borro el temporal de OTRO exportador vivo")
+
+
+def test_al_arrancar_se_retiran_los_temporales_de_una_corrida_muerta(tmp_path):
+    """Los de un hijo que murio sin que nadie limpiara (el worker cayo con el)
+    se retiran al arrancar la siguiente corrida; los de un pid vivo, no."""
+    propuestas = tmp_path / "propuestas"
+    propuestas.mkdir()
+    muerto = propuestas / f".review-{_pid_muerto()}-x.tmp"
+    muerto.write_text("de una corrida muerta", encoding="utf-8")
+    vivo = propuestas / f".review-{os.getpid()}-x.tmp"
+    vivo.write_text("de un exportador vivo", encoding="utf-8")
+    sin_pid = propuestas / ".review-sin-pid.tmp"
+    sin_pid.write_text("no se sabe de quien es", encoding="utf-8")
+
+    assert limites.ejecutar_aislado(lambda: {"ok": 1}, segundos=PLAZO, memoria_mb=256,
+                                    temporales=[(propuestas, ".review-{pid}-*.tmp")]) \
+        == {"ok": 1}
+    assert not muerto.exists(), (
+        "J1-P3-temporal-muerto: el temporal de una corrida muerta sigue ahi")
+    assert vivo.exists(), "J1-P3-temporal-ajeno: se borro el temporal de un pid vivo"
+    assert sin_pid.exists(), "se borro un temporal sin dueno identificable"
 
 def test_el_worker_detiene_el_proceso_de_un_trabajo_cancelado(db, tmp_path, monkeypatch):
     """De punta a punta: worker real, cancelacion por `jobs.acciones`."""

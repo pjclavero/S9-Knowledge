@@ -166,6 +166,20 @@ CATALOGO: dict[str, str] = {
         "Ahora mismo se esta deshaciendo otra ingesta de este juego, y mientras "
         "tanto no se anade nada (lo nuevo podria apoyarse en lo que se esta "
         "quitando). No se ha anadido nada: vuelve a intentarlo en un momento.",
+    "ROLLBACK_PLAN_STILL_APPLYING":
+        "Lo aprobado de esta ingesta se esta anadiendo ahora mismo (el proceso "
+        "que lo hace sigue dando senales). No se puede deshacer algo que aun no "
+        "ha terminado: vuelve en un momento.",
+    "ROLLBACK_PLAN_APPLY_ORPHANED":
+        "Se empezo a anadir lo aprobado de esta ingesta y el proceso que lo hacia "
+        "dejo de dar senales sin que conste como termino. Desde aqui no se "
+        "deshace a ciegas: avisa a quien administra el servicio para que "
+        "compruebe que quedo escrito.",
+    "ROLLBACK_RESULT_AFTER_RELEASE":
+        "Este intento de deshacer tardo tanto en responder que el panel lo dio "
+        "por interrumpido mientras seguia. Su resultado no ha cambiado el estado "
+        "del plan (para no pisar otro intento), pero ha quedado registrado: "
+        "revisa el estado actual antes de volver a intentarlo.",
     "ROLLBACK_WAITS_APPLY":
         "Ahora mismo se esta anadiendo al conocimiento otra ingesta de este "
         "juego, y mientras tanto no se deshace nada (podria apoyarse en lo que "

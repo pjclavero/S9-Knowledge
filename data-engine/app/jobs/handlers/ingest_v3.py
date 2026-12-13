@@ -1031,8 +1031,10 @@ def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
             segundos=segundos,
             memoria_mb=memoria_mb,
             # Lo que el hijo deja a medias si lo paran (`review_export` escribe
-            # el paquete en un `.review-*.tmp` y lo renombra): el padre lo retira.
-            temporales=[(default_proposals_dir(), ".review-*.tmp")],
+            # el paquete en un `.review-<pid>-*.tmp` y lo renombra): el padre
+            # retira SOLO los que llevan el pid de SU hijo. `{pid}` lo rellena
+            # `limites` con el del hijo; nunca toca el de otro exportador.
+            temporales=[(default_proposals_dir(), ".review-{pid}-*.tmp")],
         )
     except limites.TiempoAgotado as exc:
         log.error("ingesta detenida por tiempo para %s: %s", fuente, exc)

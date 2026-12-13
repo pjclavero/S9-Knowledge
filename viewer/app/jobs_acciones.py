@@ -45,32 +45,38 @@ def _modulo():
         return None
 
 
-_MOTOR = _modulo()
-
 #: Lo propio del visor: no hay cola (o no hay motor) a la que preguntar.
 COLA_NO_DISPONIBLE = "QUEUE_UNAVAILABLE"
 
-if _MOTOR is not None:
-    REINTENTAR = _MOTOR.REINTENTAR
-    CANCELAR = _MOTOR.CANCELAR
-    IGNORAR = _MOTOR.IGNORAR
-    ACCIONES = tuple(_MOTOR.ACCIONES)
-    OK_CANCELADO = _MOTOR.OK_CANCELADO
-    OK_CANCELADO_EN_CURSO = _MOTOR.OK_CANCELADO_EN_CURSO
-    #: Rechazos que puede devolver el motor, mas el propio del visor.
-    CODIGOS_DE_RECHAZO = (
-        _MOTOR.NO_EXISTE, _MOTOR.NO_SE_PUEDE_REINTENTAR, _MOTOR.NO_SE_PUEDE_CANCELAR,
-        _MOTOR.NO_SE_PUEDE_IGNORAR, _MOTOR.FALLO_PERMANENTE, _MOTOR.ACCION_DESCONOCIDA,
-        COLA_NO_DISPONIBLE,
-    )
-    NO_EXISTE = _MOTOR.NO_EXISTE
-    ACCION_DESCONOCIDA = _MOTOR.ACCION_DESCONOCIDA
-else:  # pragma: no cover - despliegue sin motor: ninguna accion es posible
-    REINTENTAR = CANCELAR = IGNORAR = None
-    ACCIONES = ()
-    OK_CANCELADO = OK_CANCELADO_EN_CURSO = None
-    CODIGOS_DE_RECHAZO = (COLA_NO_DISPONIBLE,)
-    NO_EXISTE = ACCION_DESCONOCIDA = None
+#: Nombres que vienen del MOTOR. Se resuelven EN CADA ACCESO, no al importar
+#: (revision de #310): el visor puede arrancar antes de que la cola exista, y un
+#: valor fijado al importar se quedaria en `None` para siempre.
+_DEL_MOTOR = ("REINTENTAR", "CANCELAR", "IGNORAR", "OK_CANCELADO",
+              "OK_CANCELADO_EN_CURSO", "NO_EXISTE", "ACCION_DESCONOCIDA")
+
+
+def codigos_de_rechazo(modulo=None) -> tuple:
+    """Rechazos que puede devolver el motor, mas el propio del visor."""
+    modulo = modulo if modulo is not None else _modulo()
+    if modulo is None:
+        return (COLA_NO_DISPONIBLE,)
+    return (modulo.NO_EXISTE, modulo.NO_SE_PUEDE_REINTENTAR, modulo.NO_SE_PUEDE_CANCELAR,
+            modulo.NO_SE_PUEDE_IGNORAR, modulo.FALLO_PERMANENTE,
+            modulo.ACCION_DESCONOCIDA, COLA_NO_DISPONIBLE)
+
+
+def __getattr__(nombre: str):
+    """`jobs_acciones.REINTENTAR` y compania, leidos del motor AHORA."""
+    if nombre in _DEL_MOTOR:
+        modulo = _modulo()
+        return getattr(modulo, nombre) if modulo is not None else None
+    if nombre == "ACCIONES":
+        modulo = _modulo()
+        return tuple(modulo.ACCIONES) if modulo is not None else ()
+    if nombre == "CODIGOS_DE_RECHAZO":
+        return codigos_de_rechazo()
+    raise AttributeError(f"module {__name__!r} has no attribute {nombre!r}")
+
 
 #: El catalogo de exitos, por referencia (no una copia): `app.panel_errors`.
 ACUSES = panel_errors.ACUSES_DE_TRABAJO
@@ -148,10 +154,12 @@ def acuse(codigo: Optional[str], *, job_id: Optional[str] = None) -> Optional[di
     """
     if not codigo:
         return None
+    modulo = _modulo()  # en cada llamada: el motor puede aparecer despues
     if codigo in ACUSES:
-        tipo = "aviso" if codigo == OK_CANCELADO_EN_CURSO else "ok"
+        en_curso = getattr(modulo, "OK_CANCELADO_EN_CURSO", None)
+        tipo = "aviso" if codigo == en_curso else "ok"
         mensaje = ACUSES[codigo]
-        if codigo == OK_CANCELADO:
+        if codigo == getattr(modulo, "OK_CANCELADO", None):
             publico = dejo_propuestas(job_id)
             if publico is True:
                 mensaje = panel_errors.ACUSE_CANCELADO_CON_PROPUESTAS_PREVIAS
@@ -160,7 +168,7 @@ def acuse(codigo: Optional[str], *, job_id: Optional[str] = None) -> Optional[di
                 mensaje = panel_errors.ACUSE_CANCELADO_SIN_SABER_SI_PUBLICO
                 tipo = "aviso"
         return {"tipo": tipo, "code": codigo, "message": mensaje}
-    if codigo in CODIGOS_DE_RECHAZO and codigo in panel_errors.CATALOGO:
+    if codigo in codigos_de_rechazo(modulo) and codigo in panel_errors.CATALOGO:
         return {"tipo": "error", "code": codigo, "message": panel_errors.CATALOGO[codigo]}
     return None
 

@@ -76,9 +76,22 @@ def registrar(
 
 def denegado(motivo: str, *, capacidad: str, user: Any = None,
              route: Optional[str] = None, metadata: Optional[dict] = None) -> bool:
-    """Un rechazo ANTES de la accion (rol o CSRF)."""
-    from app.auth import audit as auth_audit  # noqa: PLC0415
+    """Un rechazo ANTES de la accion (rol o CSRF).
 
+    CON LA AUTENTICACION APAGADA NO SE PERSISTE (decision de la revision de
+    #310). Entonces la API de administracion rechaza a TODO el mundo por
+    construccion (`require_api_admin`: 403 sin identidad) y no hay usuario que
+    atribuir: cada peticion seria una fila anonima mas en `audit_events`, y un
+    bucle de peticiones llenaria la tabla. El rechazo se queda en el log del
+    proceso (`log.warning`), que es donde se ve un despliegue mal configurado.
+    """
+    from app.auth import audit as auth_audit  # noqa: PLC0415
+    from app.auth.config import get_auth_settings  # noqa: PLC0415
+
+    if not get_auth_settings().S9K_AUTH_ENABLED:
+        log.warning("capacidad=%s resultado=DENEGADO motivo=%s (autenticacion apagada: "
+                    "no se persiste)", capacidad, motivo)
+        return False
     log.warning("capacidad=%s resultado=DENEGADO motivo=%s operador=%s",
                 capacidad, motivo, _usuario(user)[1])
     return registrar(auth_audit.ACCESS_DENIED, RESULTADO_DENEGADO, capacidad=capacidad,

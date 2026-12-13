@@ -56,8 +56,9 @@ class _Sesion:
         self.eventos.append("consulta")
         return self.filas.pop(0) if self.filas else []
 
-    def begin_transaction(self):
+    def begin_transaction(self, timeout=None):
         sesion = self
+        self.timeout = timeout
 
         class _Tx:
             def run(self, cypher, params=None):
@@ -196,6 +197,32 @@ def test_sin_dependientes_se_comprueba_y_se_borra_en_la_MISMA_transaccion(monkey
         "G1-P2-transaccion: el borrado no se hizo en la transaccion de la comprobacion")
     assert sesion.eventos == ["begin", "cerrojo", "consulta", "consulta", "commit"], (
         f"comprobar y borrar no van en UNA transaccion confirmada al final: {sesion.eventos}")
+
+
+def test_la_transaccion_de_la_reversion_tiene_tope(monkeypatch):
+    """Revision de #310: una reversion colgada termina (Neo4j aborta la
+    transaccion) y deja de latir; no se queda «viva» sin fin. El tope es
+    configurable y un valor invalido no la deja sin tope."""
+    monkeypatch.setattr(cli_rollback, "execute_rollback",
+                        lambda runner, doc, annotate=True: _informe_limpio())
+    for env, esperado in (
+        ({}, float(cli_rollback.PLAZO_TRANSACCION_POR_DEFECTO_S)),
+        ({cli_rollback.ENV_PLAZO_TRANSACCION: "1200"}, 1200.0),
+        ({cli_rollback.ENV_PLAZO_TRANSACCION: "0"},
+         float(cli_rollback.PLAZO_TRANSACCION_POR_DEFECTO_S)),
+        ({cli_rollback.ENV_PLAZO_TRANSACCION: "basura"},
+         float(cli_rollback.PLAZO_TRANSACCION_POR_DEFECTO_S)),
+    ):
+        monkeypatch.delenv(cli_rollback.ENV_PLAZO_TRANSACCION, raising=False)
+        sesion = _Sesion([[], []])
+        cli_rollback.ejecutar_reversion(
+            _documento(), workspace=WS, operator="panel:admin", audit_sink=_Sink(),
+            env={**ENV, **env}, fabrica=_fabrica(_Driver(sesion), []),
+            comprobar_dependientes=True,
+        )
+        assert sesion.timeout == esperado, (
+            f"G1-P2-tope: la transaccion de la reversion no lleva tope {esperado}: "
+            f"{sesion.timeout!r}")
 
 
 def test_un_fallo_antes_de_confirmar_no_borra_nada_y_se_audita(monkeypatch):

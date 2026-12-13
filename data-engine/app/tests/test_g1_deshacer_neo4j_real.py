@@ -308,3 +308,61 @@ def test_dos_applies_reales_independientes_deshacer_uno_no_toca_el_otro(limpio):
             "MATCH (n:V3Entity {workspace:$ws}) RETURN n.entity_id AS id", ws=WS_W))
     assert quedan == ["entity:aragorn", "entity:gondor"], (
         f"G1-P6-independientes: deshacer C toco lo de A: {quedan}")
+
+
+def test_el_cerrojo_hace_esperar_a_una_arista_ajena_concurrente(limpio):
+    """Revision de #310 (P3): el cerrojo, medido con DOS transacciones reales.
+
+    La reversion toma el cerrojo de las entidades de A y, con su transaccion
+    ABIERTA, otra sesion intenta colgar una arista ajena de una de ellas. Esa
+    escritura tiene que ESPERAR (no se cuela entre la comprobacion y el
+    borrado). Cuando la reversion confirma, la otra falla o no crea nada: no
+    queda ninguna arista ajena, ni colgando de un nodo borrado.
+
+    Determinista: mientras el cerrojo esta tomado la otra transaccion no puede
+    terminar, asi que «sigue esperando a los 3 s» no depende de la carga. Sin
+    cerrojo termina en milisegundos.
+    """
+    import threading
+
+    driver = limpio.driver
+    s0 = censo(driver)
+    doc = cli_rollback.document_from_dict(_apply_a(driver))
+    otra: dict = {}
+
+    def _otra_sesion():
+        try:
+            with driver.session() as s:
+                s.run(
+                    "MATCH (a:V3Entity {entity_id:'entity:aragorn', workspace:$ws}) "
+                    "MERGE (x:G1Ajeno {id:'intruso'}) "
+                    "CREATE (x)-[:ALIADO_DE {idempotency_key:'clave-ajena'}]->(a)",
+                    ws=WS_W,
+                ).consume()
+            otra["termino"] = "sin error"
+        except Exception as exc:  # noqa: BLE001 - lo que importa es que espero
+            otra["termino"] = type(exc).__name__
+
+    hilo = threading.Thread(target=_otra_sesion, daemon=True)
+    with driver.session() as sesion:
+        tx = sesion.begin_transaction()
+        try:
+            assert cli_rollback.bloquear_entidades(tx, doc) == 2
+            hilo.start()
+            hilo.join(3)
+            assert hilo.is_alive(), (
+                "G1-P2-cerrojo-real: la arista ajena NO espero al cerrojo de la "
+                f"reversion: termino con {otra.get('termino')}")
+            assert cli_rollback.dependientes(tx, doc) == []
+            cli_rollback.execute_rollback(tx, doc, annotate=True)
+            tx.commit()
+        finally:
+            if not tx.closed():
+                tx.close()
+    hilo.join(60)
+    assert not hilo.is_alive(), "la otra sesion sigue colgada tras confirmar la reversion"
+    with driver.session() as s:
+        ajenas = s.run("MATCH ()-[r:ALIADO_DE]->() RETURN count(r) AS n").single()["n"]
+    assert ajenas == 0, (
+        f"G1-P2-cerrojo-real: se colo una arista ajena ({otra.get('termino')})")
+    assert censo(driver) == s0

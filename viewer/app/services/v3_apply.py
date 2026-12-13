@@ -514,6 +514,15 @@ CODIGOS = (
     "ROLLBACK_INCOMPLETE",
     "ROLLBACK_RESIDUE",
     "ROLLBACK_FAILED",
+    #: Revision de #310: no se sabe cuanto se borro; las dos esperas por juego
+    #: (solo con una reserva VIVA); el apply propio aun en marcha o huerfano; y
+    #: el desenlace que llego cuando la reserva ya se habia liberado.
+    "ROLLBACK_UNCERTAIN",
+    "ROLLBACK_WAITS_APPLY",
+    "PLAN_APPLY_WAITS_ROLLBACK",
+    "ROLLBACK_PLAN_STILL_APPLYING",
+    "ROLLBACK_PLAN_APPLY_ORPHANED",
+    "ROLLBACK_RESULT_AFTER_RELEASE",
     #: El alta no trae tipo y quien aprueba tampoco lo declaro. El tipo no se
     #: inventa: sin el, el plan no puede crear la entidad.
     "ALTA_SIN_TIPO",
@@ -1057,6 +1066,51 @@ def _modulo_de_reversion():
     from knowledge_v3.writer import cli_rollback  # noqa: PLC0415
 
     return cli_rollback
+
+
+class _Latido:
+    """Renueva el latido de una reserva (`applying` / `rolling_back`) desde un
+    HILO APARTE mientras quien la tiene trabaja, tambien mientras espera a
+    Neo4j (revision de #310). Es lo que distingue una operacion lenta pero viva
+    de una huerfana: la liberacion mira el latido, no cuanto lleva.
+
+    Se para al salir del `with`. Si la renovacion dice que la reserva ya no es
+    suya (la liberaron), deja de latir: no resucita lo que otro tomo. Un almacen
+    sin `renovar_latido` (dobles de prueba) no late.
+    """
+
+    def __init__(self, store, plan_id: str, *, token: Optional[str] = None,
+                 cada_s: Optional[float] = None):
+        self._renovar = getattr(store, "renovar_latido", None)
+        self._plan_id = plan_id
+        self._token = token
+        self._cada = cada_s if cada_s is not None else float(
+            getattr(store, "LATIDO_S", 10))
+        self._parar = threading.Event()
+        self._hilo: Optional[threading.Thread] = None
+
+    def _bucle(self) -> None:
+        while not self._parar.wait(self._cada):
+            try:
+                if not self._renovar(plan_id=self._plan_id, now=_ahora(),
+                                     token=self._token):
+                    log.warning("la reserva de %s ya no es de este proceso: deja "
+                                "de latir", self._plan_id)
+                    return
+            except Exception:  # noqa: BLE001 - un latido perdido no tumba la operacion
+                log.exception("no se pudo renovar el latido de %s", self._plan_id)
+
+    def __enter__(self) -> "_Latido":
+        if callable(self._renovar):
+            self._hilo = threading.Thread(target=self._bucle, daemon=True,
+                                          name=f"latido-{self._plan_id}")
+            self._hilo.start()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._parar.set()
+        if self._hilo is not None:
+            self._hilo.join(5)
 
 
 class _AuditoriaDelAlmacen:
@@ -1826,6 +1880,22 @@ class ReviewApplyService:
     # -- aplicación --------------------------------------------------------
 
     def aplicar(self, *, workspace: str, job_id: str, operator_id: str) -> dict:
+        """Aplica el snapshot sellado vigente (ver `_aplicar`), con LATIDO.
+
+        Desde que se toma el plan (`applying`) hasta que se escribe su
+        desenlace, un hilo aparte renueva el latido de la reserva. Se para
+        siempre al salir, pase lo que pase.
+        """
+        latidos: list = []
+        try:
+            return self._aplicar(workspace=workspace, job_id=job_id,
+                                 operator_id=operator_id, _latidos=latidos)
+        finally:
+            for latido in latidos:
+                latido.__exit__(None, None, None)
+
+    def _aplicar(self, *, workspace: str, job_id: str, operator_id: str,
+                 _latidos: list) -> dict:
         """Aplica el snapshot sellado vigente. NO regenera el plan.
 
         El desenlace se CONFIRMA antes de devolver nada: lo que decide si esto
@@ -1886,6 +1956,8 @@ class ReviewApplyService:
                 # G-1: en este juego se está deshaciendo otra cosa ahora mismo.
                 raise ApplyError("PLAN_APPLY_WAITS_ROLLBACK")
             raise ApplyError("PLAN_ALREADY_APPLIED")
+        # La reserva esta VIVA mientras este proceso trabaja en ella.
+        _latidos.append(_Latido(self.store, plan_id).__enter__())
 
         # EL SNAPSHOT, TAL CUAL SE SELLÓ. Aquí es donde un recálculo del plan
         # sería el defecto: lo que se aplica es lo que se leyó de la fila.
@@ -2071,7 +2143,12 @@ class ReviewApplyService:
         if estado == self.store.ESTADO_REVIRTIENDO:
             return "ROLLBACK_IN_FLIGHT"
         if estado == self.store.ESTADO_EN_VUELO:
-            return "PLAN_APPLY_IN_FLIGHT"
+            # Solo «espera un momento» si de verdad hay alguien aplicando (su
+            # latido es reciente). Si no, el apply se quedo HUERFANO y se dice.
+            viva = getattr(self.store, "reserva_viva", None)
+            if callable(viva) and not viva(fila, now=_ahora()):
+                return "ROLLBACK_PLAN_APPLY_ORPHANED"
+            return "ROLLBACK_PLAN_STILL_APPLYING"
         if estado not in ESTADOS_CON_ALGO_QUE_DESHACER:
             return "ROLLBACK_NOT_APPLIED"
         if not self.store.documentos_de_reversion(fila):
@@ -2122,16 +2199,23 @@ class ReviewApplyService:
                 self._motivo_para_no_deshacer(tomado["plan"])
                 or ("ROLLBACK_WAITS_APPLY" if tomado.get("apply_en_curso")
                     else "ROLLBACK_IN_FLIGHT"))
+        token = tomado.get("token")
         try:
-            acta = cli_rollback.ejecutar_reversion(
-                documento,
-                workspace=workspace,
-                operator=operator_id,
-                audit_sink=_AuditoriaDelAlmacen(self.store, workspace),
-                env=entorno_del_gate(workspace),
-                fabrica=self._driver_factory,
-                comprobar_dependientes=True,
-            )
+            # LATIDO mientras se deshace, tambien mientras se espera a Neo4j: una
+            # reversion lenta pero viva no se da nunca por huerfana. La
+            # transaccion de Neo4j tiene su propio tope
+            # (`cli_rollback.plazo_de_transaccion`), asi que una colgada
+            # termina y deja de latir.
+            with _Latido(self.store, fila["plan_id"], token=token):
+                acta = cli_rollback.ejecutar_reversion(
+                    documento,
+                    workspace=workspace,
+                    operator=operator_id,
+                    audit_sink=_AuditoriaDelAlmacen(self.store, workspace),
+                    env=entorno_del_gate(workspace),
+                    fabrica=self._driver_factory,
+                    comprobar_dependientes=True,
+                )
         except Exception as exc:  # noqa: BLE001 - se traduce, no se propaga
             log.exception("reversion fallida para %s", fila.get("job_id"))
             # No se sabe en que punto fallo: no se puede afirmar que no se borro.
@@ -2145,10 +2229,17 @@ class ReviewApplyService:
             log.error("reversion de %s: %s | %s", fila.get("job_id"),
                       acta.get("outcome"), error)
         ok = bool(acta.get("ok"))
-        self.store.record_rollback_result(
+        registrado = self.store.record_rollback_result(
             plan_id=fila["plan_id"], ok=ok, now=_ahora(),
-            operator=operator_id, acta=acta,
+            operator=operator_id, acta=acta, token=token,
         )
+        if registrado is False:
+            # Mientras esto corria, la reserva se dio por huerfana (y quiza la
+            # tomo otro intento). El estado NO se ha pisado; el desenlace real
+            # esta en la cadena de auditoria, y la pantalla lo dice.
+            log.error("desenlace de una reversion ya liberada (%s): %s ok=%s",
+                      fila["plan_id"], acta.get("outcome"), ok)
+            raise ApplyError("ROLLBACK_RESULT_AFTER_RELEASE", str(acta.get("outcome")))
         if not ok:
             raise ApplyError(codigo_de_desenlace(acta), str(acta.get("outcome")))
         return {"aviso": "PLAN_ROLLED_BACK", "hechos": acta.get("hechos") or {}}

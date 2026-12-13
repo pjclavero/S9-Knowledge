@@ -179,12 +179,10 @@ async def _verificar_csrf_de_api(request: Request, accion: str = "", user=None) 
 
 async def _accion_de_api(request: Request, accion: str, job_id: str, user,
                          scope: VisibilityScope, forzar: bool = False):
-    """Orden: rol (dependencia) -> interruptor del hueco -> CSRF -> accion."""
+    """La accion, ya pasados rol (dependencia), interruptor y CSRF (en cada ruta)."""
     from app import auditoria_operaciones, jobs_acciones, panel_errors  # noqa: PLC0415
     from app.auth import audit as auth_audit  # noqa: PLC0415
 
-    _panel_encendido_o_404(accion)
-    await _verificar_csrf_de_api(request, accion, user)
     quien = getattr(user, "username", None)
     hecho = jobs_acciones.ejecutar(scope, accion, job_id, forzar=forzar)
     codigo = hecho["code"]
@@ -221,6 +219,11 @@ async def api_job_retry(
     scope: VisibilityScope = Depends(get_visibility_scope),
 ):
     """Reintentar. `forzar=true` es la confirmacion expresa de un fallo permanente."""
+    # Orden: rol (dependencia) -> interruptor del hueco -> CSRF -> accion. La
+    # verificacion del CSRF va AQUI, en la ruta: es la evidencia de escritura
+    # que lee `scripts/route_map/write_spec.py`.
+    _panel_encendido_o_404("reintentar")
+    await _verificar_csrf_de_api(request, "reintentar", user)
     return await _accion_de_api(request, "reintentar", job_id, user, scope, forzar=forzar)
 
 
@@ -232,6 +235,11 @@ async def api_job_cancel(
     scope: VisibilityScope = Depends(get_visibility_scope),
 ):
     """Cancelar. Si esta en curso, el worker detiene su proceso."""
+    # Orden: rol (dependencia) -> interruptor del hueco -> CSRF -> accion. La
+    # verificacion del CSRF va AQUI, en la ruta: es la evidencia de escritura
+    # que lee `scripts/route_map/write_spec.py`.
+    _panel_encendido_o_404("cancelar")
+    await _verificar_csrf_de_api(request, "cancelar", user)
     return await _accion_de_api(request, "cancelar", job_id, user, scope)
 
 
@@ -243,4 +251,9 @@ async def api_job_ignore(
     scope: VisibilityScope = Depends(get_visibility_scope),
 ):
     """Marcar como revisado: no se reintenta."""
+    # Orden: rol (dependencia) -> interruptor del hueco -> CSRF -> accion. La
+    # verificacion del CSRF va AQUI, en la ruta: es la evidencia de escritura
+    # que lee `scripts/route_map/write_spec.py`.
+    _panel_encendido_o_404("ignorar")
+    await _verificar_csrf_de_api(request, "ignorar", user)
     return await _accion_de_api(request, "ignorar", job_id, user, scope)
