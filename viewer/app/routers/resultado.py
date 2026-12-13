@@ -197,8 +197,21 @@ def resultado_de_ejecucion(
 
     return templates.TemplateResponse(
         request, "resultado/resultado.html",
-        _contexto(user, resultado=resultado, estados=servicio.ESTADOS),
+        _contexto(user, resultado=resultado, estados=servicio.ESTADOS,
+                  deshacer_disponible=_deshacer_disponible(user)),
     )
+
+
+def _deshacer_disponible(user) -> bool:
+    """G-1. ¿Se ofrece el ENLACE a deshacer? Admin y panel de operaciones encendido.
+
+    Solo decide si se pinta un enlace GET: la regla de verdad (rol, CSRF,
+    ambito, estado del plan) la aplica la capacidad al escribir.
+    """
+    if not (isinstance(user, User) and user.is_admin()):
+        return False
+    hueco_b = next(s for s in chassis.FEATURE_SLOTS if s.key == "B")
+    return chassis.slot_enabled(hueco_b)
 
 
 @router.get("/{apply_id}/hecho/{assertion_id}", response_class=HTMLResponse,

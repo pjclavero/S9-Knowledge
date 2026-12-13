@@ -655,6 +655,12 @@ RUTAS_CON_EFECTO = [
     ("post", "/login"), ("post", "/setup/admin"),
     ("post", "/panel/operations/ingestas"), ("post", "/panel/operations/planes"),
     ("post", "/panel/operations/aplicaciones"), ("post", "/panel/operations/altas"),
+    ("post", "/panel/operations/trabajos/reintentar"),
+    ("post", "/panel/operations/trabajos/cancelar"),
+    ("post", "/panel/operations/trabajos/ignorar"),
+    ("post", "/panel/operations/deshacer"), ("get", "/panel/operations/deshacer"),
+    ("post", "/api/jobs/x/retry"), ("post", "/api/jobs/x/cancel"),
+    ("post", "/api/jobs/x/ignore"),
 ]
 
 

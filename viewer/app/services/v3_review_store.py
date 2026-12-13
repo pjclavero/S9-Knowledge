@@ -71,6 +71,10 @@ CREATE TABLE IF NOT EXISTS sealed_plans (
   provenance_json TEXT,
   altas_omitidas_json TEXT,
   projections_omitted_json TEXT,
+  rollback_json TEXT,
+  state_before_rollback TEXT,
+  rolled_back_at TEXT,
+  rollback_outcome_json TEXT,
   UNIQUE (workspace, job_id, revision)
 );
 CREATE TABLE IF NOT EXISTS entity_altas (
@@ -220,6 +224,19 @@ class SQLiteReviewStore:
         # omitidas: antes solo iba al log y al acuse del sellado, y un plan
         # `applied` no decia que le faltaba una arista que el operador aprobo.
         ("sealed_plans", "projections_omitted_json", "TEXT"),
+        # G-1 (H-14). DESHACER DESDE LA WEB. El documento de reversion que el
+        # writer emite al aplicar (`salida.rollback`) moria en memoria: el panel
+        # aplicaba y no podia deshacer. Se guarda con el plan, en la MISMA
+        # transaccion que cierra el apply. Es una LISTA: un apply parcial que se
+        # reconcilia escribe dos veces, y cada vez el writer documenta solo lo
+        # que escribio en esa pasada.
+        ("sealed_plans", "rollback_json", "TEXT"),
+        # El estado al que se vuelve si la reversion no termina limpia (para
+        # poder reintentarla), el momento en que se deshizo, y el acta del
+        # ULTIMO intento, que es lo que la pantalla cuenta.
+        ("sealed_plans", "state_before_rollback", "TEXT"),
+        ("sealed_plans", "rolled_back_at", "TEXT"),
+        ("sealed_plans", "rollback_outcome_json", "TEXT"),
     )
 
     def _migrar(self, connection: sqlite3.Connection) -> None:
@@ -405,6 +422,17 @@ class SQLiteReviewStore:
     #: es el unico desde el que la reconciliacion vuelve a intentarlo.
     ESTADO_PARCIAL = "partial"
     ESTADO_SUPERSEDIDO = "superseded"
+    #: G-1. Se esta deshaciendo: tomado para la reversion, como `applying` lo
+    #: es para el apply. Si el proceso muere aqui, nadie lo lee como deshecho.
+    ESTADO_REVIRTIENDO = "rolling_back"
+    #: G-1. Deshecho LIMPIO: el writer revirtio sin residuos. Se puede volver
+    #: a preparar y a anadir (la reversion retira las marcas de idempotencia).
+    ESTADO_REVERTIDO = "rolled_back"
+    #: G-1. La reversion SE EJECUTO y no salio limpia (quedo algo, o una parte
+    #: no se podia deshacer). No es `applied` --ya se borro algo-- ni
+    #: `rolled_back`. Desde aqui se puede volver a intentar: es idempotente.
+    ESTADO_REVERSION_INCOMPLETA = "rollback_incomplete"
+    ESTADOS_REVERSIBLES = (ESTADO_APLICADO, ESTADO_PARCIAL, ESTADO_REVERSION_INCOMPLETA)
 
     def _supersede_sealed(self, connection: sqlite3.Connection, workspace: str) -> int:
         """Invalida el plan vigente de CADA corrida del workspace. Nunca lo edita.
@@ -723,7 +751,7 @@ class SQLiteReviewStore:
     def record_apply_result(
         self, *, plan_id: str, apply_id, ok: bool, now: str,
         applied_operations: int = 0, notes: list | None = None,
-        complete: bool = True,
+        complete: bool = True, rollback: dict | None = None,
     ) -> None:
         """Deja el desenlace REAL del apply sobre el plan EN VUELO.
 
@@ -766,6 +794,11 @@ class SQLiteReviewStore:
                      canonical(sorted(set(notes or ()))), plan_id,
                      self.ESTADO_EN_VUELO),
                 )
+                if rollback is not None:
+                    # G-1. El documento de reversion, en la MISMA transaccion
+                    # que el desenlace: no puede existir un `applied` sin lo
+                    # necesario para deshacerlo, ni al reves.
+                    self._anadir_reversion(connection, row, plan_id, rollback)
             else:
                 connection.execute(
                     """UPDATE sealed_plans
@@ -815,6 +848,153 @@ class SQLiteReviewStore:
             str(e["code"]) for e in entradas if isinstance(e, dict) and e.get("code")
             and e["code"] != "PROJECTION_NEGATED_FACT"
         ] if isinstance(entradas, list) else []
+
+    # -- G-1 (H-14): deshacer lo aplicado ---------------------------------
+
+    @staticmethod
+    def documentos_de_reversion(row) -> list:
+        """Los documentos de reversion guardados con el plan, en orden de apply.
+
+        Lista vacia = NO CONSTA (plan aplicado antes de que se guardaran, o fila
+        corrupta): la pantalla lo dice como ausencia, no como «nada que hacer».
+        """
+        try:
+            crudo = row["rollback_json"]
+        except (KeyError, IndexError):
+            return []
+        if not crudo:
+            return []
+        try:
+            documentos = json.loads(crudo)
+        except (TypeError, ValueError):
+            return []
+        if not isinstance(documentos, list):
+            return []
+        return [d for d in documentos if isinstance(d, dict)]
+
+    def _anadir_reversion(self, connection, row, plan_id: str, rollback: dict) -> None:
+        documentos = self.documentos_de_reversion(row)
+        documentos.append(rollback)
+        connection.execute(
+            "UPDATE sealed_plans SET rollback_json=? WHERE plan_id=?",
+            (canonical(documentos), plan_id),
+        )
+
+    def plan_por_apply_id(self, apply_id: str):
+        """La fila del plan que produjo ``apply_id``, o `None`."""
+        with self.connection() as connection:
+            row = connection.execute(
+                """SELECT * FROM sealed_plans WHERE apply_id=?
+                   ORDER BY revision DESC LIMIT 1""",
+                (apply_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def claim_for_rollback(self, *, plan_id: str, now: str) -> dict:
+        """Toma el plan para DESHACERLO. Atomico, como `claim_for_apply`.
+
+        Solo desde `applied` o `partial`, y recordando desde cual: si la
+        reversion no termina limpia se vuelve a ese estado y se puede
+        reintentar (la reversion es idempotente: borra por clave durable).
+        """
+        with self.transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM sealed_plans WHERE plan_id=?", (plan_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(plan_id)
+            previo = row["state"]
+            tomado = False
+            if previo in self.ESTADOS_REVERSIBLES:
+                # Desde una reversion incompleta se conserva el estado de
+                # ANTES de la primera: es el del apply, no el del intento.
+                origen = (
+                    row["state_before_rollback"] or self.ESTADO_APLICADO
+                    if previo == self.ESTADO_REVERSION_INCOMPLETA else previo
+                )
+                cursor = connection.execute(
+                    """UPDATE sealed_plans SET state=?, state_before_rollback=?
+                       WHERE plan_id=? AND state=?""",
+                    (self.ESTADO_REVIRTIENDO, origen, plan_id, previo),
+                )
+                tomado = (cursor.rowcount or 0) == 1
+            if tomado:
+                self._audit(connection, row["workspace"], {
+                    "event": "REVIEW_PLAN_ROLLBACK_CLAIMED",
+                    "plan_id": plan_id,
+                    "job_id": row["job_id"],
+                    "apply_id": row["apply_id"] or "",
+                    "at": now,
+                })
+        return {"claimed": tomado, "plan": dict(row), "previo": previo}
+
+    def record_rollback_result(
+        self, *, plan_id: str, ok: bool, now: str, operator: str, acta: dict,
+    ) -> None:
+        """Deja el desenlace REAL de la reversion sobre el plan tomado.
+
+        Limpia -> `rolled_back`. Se ejecuto y no salio limpia ->
+        `rollback_incomplete` (algo se borro: ya no es `applied`). No llego a
+        borrar nada (sin permiso, sin auditoria, con dependientes, sin
+        conexion) -> el estado previo. En todos los casos se guarda el acta del
+        intento: la pantalla cuenta que se intento y que paso, y se puede
+        volver a intentar.
+        """
+        with self.transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM sealed_plans WHERE plan_id=?", (plan_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(plan_id)
+            try:
+                anterior = json.loads(row["rollback_outcome_json"] or "{}")
+            except (TypeError, ValueError):
+                anterior = {}
+            if not isinstance(anterior, dict):
+                anterior = {}
+            informe_previo = anterior.get("report") or anterior.get("previous_report")
+            ya_borro = acta.get("report") is not None or informe_previo is not None
+            acta = dict(acta)
+            if acta.get("report") is None and informe_previo is not None:
+                # Se conserva el informe del intento que SI borro: es lo que
+                # explica por que el plan ya no esta como lo dejo el apply.
+                acta["previous_report"] = informe_previo
+            if ok:
+                destino = self.ESTADO_REVERTIDO
+            elif ya_borro:
+                # Este intento, o uno anterior, llego a ejecutarse: el grafo ya
+                # no es el del apply, aunque este intento no tocara nada.
+                destino = self.ESTADO_REVERSION_INCOMPLETA
+            else:
+                destino = row["state_before_rollback"] or self.ESTADO_APLICADO
+            connection.execute(
+                """UPDATE sealed_plans
+                   SET state=?, rolled_back_at=?, rollback_outcome_json=?
+                   WHERE plan_id=? AND state=?""",
+                (destino, now if ok else row["rolled_back_at"], canonical(acta),
+                 plan_id, self.ESTADO_REVIRTIENDO),
+            )
+            self._audit(connection, row["workspace"], {
+                "event": "REVIEW_PLAN_ROLLED_BACK" if ok else "REVIEW_PLAN_ROLLBACK_FAILED",
+                "plan_id": plan_id,
+                "job_id": row["job_id"],
+                "apply_id": row["apply_id"] or "",
+                "operator": operator,
+                "outcome": str(acta.get("outcome") or ""),
+                "hechos": acta.get("hechos") or {},
+                "dependents": len(acta.get("dependents") or ()),
+                "at": now,
+            })
+
+    def append_audit_event(self, workspace: str, event: dict) -> None:
+        """Un evento suelto en la cadena encadenada, en su propia transaccion.
+
+        Es el registro de auditoria del WRITER cuando revierte desde el panel
+        (`v3_apply._AuditoriaDelAlmacen`): la misma cadena que la de la revision,
+        no un fichero aparte que nadie mira.
+        """
+        with self.transaction() as connection:
+            self._audit(connection, workspace, event)
 
     def _audit(self, connection: sqlite3.Connection, workspace: str, event: dict) -> None:
         """Una entrada en la MISMA cadena de auditoría encadenada que ya existe.

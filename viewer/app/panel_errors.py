@@ -388,6 +388,78 @@ CATALOGO: dict[str, str] = {
         "existe, o hay dos carpetas que declaran el mismo juego y ninguna se "
         "usa hasta que quede una sola. No se ha ingerido, sellado ni aplicado "
         "nada. Revisalo en la pantalla «Juegos».",
+    # --- acciones sobre un trabajo (J-1) ---
+    # Los mismos codigos que devuelve `jobs.acciones` del motor, que es la
+    # misma logica que usa la consola. No se ha cambiado nada del trabajo en
+    # ninguno de estos casos: la frase lo dice.
+    "JOB_NOT_FOUND":
+        "Ese trabajo no existe o no lo puedes ver. No se ha cambiado nada.",
+    "JOB_RETRY_NOT_ALLOWED":
+        "Solo se puede reintentar un trabajo que ha fallado, o uno cancelado o "
+        "marcado como revisado. Este esta en otro estado (puede que haya "
+        "cambiado mientras mirabas la pantalla). No se ha cambiado nada.",
+    "JOB_CANCEL_NOT_ALLOWED":
+        "Solo se puede cancelar un trabajo que espera en la cola o que esta en "
+        "marcha. Este ya ha terminado (puede que haya terminado mientras "
+        "mirabas la pantalla). No se ha cambiado nada.",
+    "JOB_IGNORE_NOT_ALLOWED":
+        "Solo se puede marcar como revisado un trabajo que espera en la cola, "
+        "que ha fallado, que se ha omitido o que espera datos. Este esta en "
+        "otro estado. No se ha cambiado nada.",
+    "JOB_RETRY_PERMANENT":
+        "Este trabajo fallo por un motivo que no cambia reintentando (por "
+        "ejemplo, un documento que no se puede leer o un limite del servidor): "
+        "repetirlo dara el mismo error. Si aun asi quieres reintentarlo, marca "
+        "la casilla de reintentar igualmente. No se ha cambiado nada.",
+    "JOB_ACTION_UNKNOWN":
+        "Esa accion no existe. No se ha cambiado nada.",
+    # --- deshacer lo anadido al conocimiento (G-1, H-14) ---
+    "ROLLBACK_UNKNOWN":
+        "No hay ninguna aplicacion con esa referencia que puedas deshacer. No "
+        "se ha cambiado nada.",
+    "ROLLBACK_NOT_APPLIED":
+        "Lo preparado de esta ingesta no se ha anadido al conocimiento, asi "
+        "que no hay nada que deshacer.",
+    "ROLLBACK_ALREADY_DONE":
+        "Esto ya se deshizo. No se ha vuelto a borrar nada.",
+    "ROLLBACK_IN_FLIGHT":
+        "Ya se esta deshaciendo (o se empezo a deshacer y no consta como "
+        "termino). No se ha lanzado otra vez. Si no cambia, avisa a quien "
+        "administra el servicio.",
+    "ROLLBACK_DOCUMENT_MISSING":
+        "Esto se anadio antes de que el panel guardara lo necesario para "
+        "deshacerlo, asi que desde aqui no se puede deshacer. No se ha cambiado "
+        "nada. Quien administra el servicio puede hacerlo desde la consola si "
+        "conserva el documento de esa aplicacion.",
+    "ROLLBACK_NOT_CONFIRMED":
+        "No has confirmado que quieres deshacerlo. No se ha borrado nada: marca "
+        "la casilla de confirmacion y vuelve a pulsar.",
+    "ROLLBACK_BLOCKED_DEPENDENTS":
+        "No se ha deshecho NADA: algo anadido DESPUES (por otra ingesta) se "
+        "apoya en lo que querias quitar, y deshacerlo se lo llevaria por "
+        "delante. En esta pantalla se dice que es. Deshaz antes eso otro, o "
+        "deja las cosas como estan.",
+    "ROLLBACK_NOT_AUTHORIZED":
+        "Este despliegue no tiene permiso para escribir en el conocimiento de "
+        "este juego, y deshacer tambien es escribir. No se ha borrado nada. "
+        "Avisa a quien administra el servicio.",
+    "ROLLBACK_AUDIT_UNAVAILABLE":
+        "No se ha podido dejar constancia de quien deshace esto, y sin esa "
+        "constancia no se borra nada. No se ha borrado nada. Avisa a quien "
+        "administra el servicio.",
+    "ROLLBACK_INCOMPLETE":
+        "Se ha deshecho lo que se podia, pero alguna parte no se podia "
+        "deshacer desde aqui. En esta pantalla se dice que paso; el detalle "
+        "queda registrado en el servidor. Avisa a quien administra el servicio.",
+    "ROLLBACK_RESIDUE":
+        "Se ha intentado deshacer, pero despues de hacerlo sigue habiendo en el "
+        "conocimiento algo que deberia haberse quitado. No lo des por "
+        "deshecho. El detalle queda registrado en el servidor. Avisa a quien "
+        "administra el servicio.",
+    "ROLLBACK_FAILED":
+        "No se ha podido deshacer: la operacion no ha terminado (por ejemplo, "
+        "el conocimiento no respondia). Puedes volver a intentarlo: repetirlo "
+        "no borra de mas. El detalle queda registrado en el servidor.",
 }
 
 

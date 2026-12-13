@@ -1651,6 +1651,28 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
           S9K_ALLOW_REAL_INGEST: ""
         run: python3 scripts/calibracion/mutaciones_m1_varios_juegos.py
+      # J-1 / G-1 — reintentar, cancelar e ignorar un trabajo desde la web y
+      # la API, y deshacer lo anadido por un apply. Reintroduce uno a uno:
+      # reintentar desde cualquier estado, un fallo permanente sin
+      # confirmacion (y sin declaracion legible tratado como transitorio), la
+      # cancelacion que no detiene el proceso (el padre no la mira, el latido
+      # no la senala), la carrera de la transicion manual, web y API sin CSRF
+      # o sin administracion, `forzar` aceptando cualquier valor, la ficha
+      # que calla que cancelar no retira propuestas (F4), deshacer sin
+      # confirmar, sin comprobar dependientes o ejecutando con ellos, la
+      # busqueda de dependientes sin excluir lo propio y un deshacer que no
+      # borro nada marcado como deshecho. Cada rojo con su CAUSA; restauracion
+      # verificada. EN SERIE.
+      #
+      # TECHO: sin Neo4j. Que el grafo vuelva a S0 y que un dependiente REAL
+      # bloquee lo miden `test_g1_deshacer_neo4j_real.py` (Cobertura Neo4j
+      # REAL, test-data-engine) y `test_panel_apply_desde_la_ui.py` (Cobertura
+      # Neo4j REAL del recorrido del visor).
+      - name: "Reintentar, cancelar e ignorar un trabajo y deshacer un apply desde la web: se pone ROJO ante cada defecto (J-1/G-1)"
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          S9K_ALLOW_REAL_INGEST: ""
+        run: python3 scripts/calibracion/mutaciones_j1_g1_acciones_y_deshacer.py
 
       # MICROCARRIL DE SANEAMIENTO DE INSTRUMENTOS — los cuatro
       # `scripts/calibrar_panel_*.py`. Son los arneses de los cuatro paneles

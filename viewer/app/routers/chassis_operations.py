@@ -726,7 +726,9 @@ def _plan_de_la_corrida(resultado: Optional[dict], provider: GraphProvider) -> O
                 # Declarada, no omitida: una clave ausente se vuelve `Undefined`
                 # en Jinja y la rama del signo se apagaria EN SILENCIO.
                 "causa_superseded": None, "causa_superseded_message": None,
-                "conflicto": None, "permiso": None}
+                "conflicto": None, "permiso": None,
+                # G-1: sin almacen no se sabe si hay algo que deshacer.
+                "apply_id_reversion": None, "reversion": None}
     vista = estado.to_dict()
     # LA CAUSA DEL `superseded`, TRADUCIDA POR EL CATALOGO CERRADO.
     #
@@ -1670,3 +1672,302 @@ def aprobar_alta(
 
     return _accion(request, user, CAPACIDAD_ALTA, trabajo, csrf_token, scope,
                    _ejecutar, destino="chassis_operations_altas")
+
+
+# ===========================================================================
+# J-1. REINTENTAR, CANCELAR E IGNORAR UN TRABAJO
+# ---------------------------------------------------------------------------
+# Las tres son capacidades DECLARADAS del hueco (`app.chassis`), con el mismo
+# esqueleto que las demas: guarda de rol, CSRF, accion, auditoria y 303. La
+# accion no la decide este modulo: es `jobs.acciones` del motor --la misma que
+# usa la consola--, a traves de `app.jobs_acciones`, que le pone el AMBITO.
+# El 303 vuelve a la ficha del trabajo (`/jobs/{id}`), que es donde se pulsa.
+# ===========================================================================
+
+def _capacidad(nombre: str):
+    return next(c for c in capabilities_for_slot(SLOT.key) if c.name == nombre)
+
+
+CAPACIDAD_REINTENTO = _capacidad("reintento_de_trabajo")
+CAPACIDAD_CANCELACION = _capacidad("cancelacion_de_trabajo")
+CAPACIDAD_IGNORADO = _capacidad("ignorado_de_trabajo")
+CAPACIDAD_REVERSION = _capacidad("reversion_del_plan_aplicado")
+
+_RUTA_REINTENTO = CAPACIDAD_REINTENTO.path[len(SLOT.prefix):]
+_RUTA_CANCELACION = CAPACIDAD_CANCELACION.path[len(SLOT.prefix):]
+_RUTA_IGNORADO = CAPACIDAD_IGNORADO.path[len(SLOT.prefix):]
+_RUTA_REVERSION = CAPACIDAD_REVERSION.path[len(SLOT.prefix):]
+
+#: Lo que se admite como identificador de trabajo en la URL de vuelta. Un id que
+#: no tiene esta forma no se mete en un path: se vuelve a la consola.
+_RE_ID_DE_TRABAJO = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+
+
+def _vuelta_al_trabajo(request: Request, job_id: str, codigo: str) -> str:
+    """La URL del 303: la ficha del trabajo, o la consola si no hay trabajo.
+
+    H-05: PATH relativo, nunca un origen derivado de `Host`.
+    """
+    if codigo != "JOB_NOT_FOUND" and _RE_ID_DE_TRABAJO.fullmatch(job_id or ""):
+        base = request.app.url_path_for("job_detail_view", job_id=job_id)
+    else:
+        base = request.app.url_path_for(SLOT.route_name)
+    return f"{base}?aviso={codigo}"
+
+
+def _accion_sobre_trabajo(
+    request: Request,
+    user,
+    capacidad,
+    accion: str,
+    trabajo: str,
+    csrf_token: str,
+    scope: VisibilityScope,
+    forzar: bool = False,
+):
+    """Mismo orden que `_accion`: rol, CSRF, accion acotada por ambito, auditoria."""
+    denegado = _authorize(request, user)
+    if denegado is not None:
+        return denegado
+    _check_csrf(request, csrf_token)
+    from app import jobs_acciones  # noqa: PLC0415
+
+    quien = getattr(user, "username", None) if isinstance(user, User) else None
+    job_id = (trabajo or "").strip()
+    hecho = jobs_acciones.ejecutar(scope, accion, job_id, forzar=forzar)
+    if hecho["ok"]:
+        audit.info(
+            "capacidad=%s operador=%s trabajo=%s resultado=OK codigo=%s "
+            "estado_previo=%s forzado=%s",
+            capacidad.name, quien, job_id, hecho["code"], hecho.get("estado"),
+            bool(forzar),
+        )
+    else:
+        audit.warning(
+            "capacidad=%s operador=%s trabajo=%s resultado=RECHAZADO codigo=%s "
+            "estado=%s",
+            capacidad.name, quien, job_id, hecho["code"], hecho.get("estado"),
+        )
+    return RedirectResponse(
+        url=_vuelta_al_trabajo(request, job_id, hecho["code"]), status_code=303,
+    )
+
+
+@router.post(_RUTA_REINTENTO, name="chassis_operations_trabajo_reintentar")
+def reintentar_trabajo(
+    request: Request,
+    trabajo: str = Form(default=""),
+    forzar: str = Form(default=""),
+    csrf_token: str = Form(default=""),
+    user=Depends(slot_guard(SLOT)),
+    scope: VisibilityScope = Depends(get_visibility_scope),
+):
+    # `forzar` es la confirmacion EXPRESA para un fallo permanente: una casilla
+    # con valor `si`. Cualquier otro valor es «no».
+    return _accion_sobre_trabajo(request, user, CAPACIDAD_REINTENTO, "reintentar",
+                                 trabajo, csrf_token, scope, forzar=(forzar == "si"))
+
+
+@router.post(_RUTA_CANCELACION, name="chassis_operations_trabajo_cancelar")
+def cancelar_trabajo(
+    request: Request,
+    trabajo: str = Form(default=""),
+    csrf_token: str = Form(default=""),
+    user=Depends(slot_guard(SLOT)),
+    scope: VisibilityScope = Depends(get_visibility_scope),
+):
+    return _accion_sobre_trabajo(request, user, CAPACIDAD_CANCELACION, "cancelar",
+                                 trabajo, csrf_token, scope)
+
+
+@router.post(_RUTA_IGNORADO, name="chassis_operations_trabajo_ignorar")
+def ignorar_trabajo(
+    request: Request,
+    trabajo: str = Form(default=""),
+    csrf_token: str = Form(default=""),
+    user=Depends(slot_guard(SLOT)),
+    scope: VisibilityScope = Depends(get_visibility_scope),
+):
+    return _accion_sobre_trabajo(request, user, CAPACIDAD_IGNORADO, "ignorar",
+                                 trabajo, csrf_token, scope)
+
+
+# ===========================================================================
+# G-1 (H-14). DESHACER LO ANADIDO AL CONOCIMIENTO
+# ---------------------------------------------------------------------------
+# Dos pantallas, una capacidad:
+#
+# * `GET  /panel/operations/deshacer?apply=...` CONFIRMACION. Dice QUE se
+#   desharia (entidades, hechos y relaciones, por su nombre), si se puede y, si
+#   no, por que. No borra nada y no abre conexion con el grafo.
+# * `POST /panel/operations/deshacer` la reversion, por la pieza de la consola,
+#   con confirmacion EXPRESA (casilla) y comprobacion de dependientes antes de
+#   borrar. Vuelve a la confirmacion, que cuenta el desenlace REAL.
+#
+# `/panel/resultado/{apply_id}` sigue siendo SOLO GET: alli hay un ENLACE a la
+# confirmacion, nunca un formulario.
+# ===========================================================================
+
+#: El acuse de exito de la reversion. Los fallos salen de `panel_errors`.
+ACUSE_REVERSION = {
+    "PLAN_ROLLED_BACK": (
+        "Deshecho. Lo que esa ingesta habia anadido ya no forma parte del "
+        "conocimiento. Si quieres, puedes volver a preparar lo aprobado y "
+        "anadirlo de nuevo."
+    ),
+}
+
+
+def _aviso_de_reversion(codigo: Optional[str]) -> Optional[dict]:
+    """Solo codigos de catalogo CERRADO: nada del query string se refleja."""
+    if not codigo:
+        return None
+    if codigo in ACUSE_REVERSION:
+        return {"tipo": "ok", "code": codigo, "message": ACUSE_REVERSION[codigo]}
+    if codigo in panel_errors.CATALOGO:
+        return {"tipo": "error", "code": codigo, "message": panel_errors.CATALOGO[codigo]}
+    return None
+
+
+def _plan_visible(scope: VisibilityScope, apply_id: str):
+    """`(servicio, fila)` del apply si el llamante puede ver SU corrida.
+
+    La fila se busca por `apply_id`, pero la AUTORIDAD es la corrida: su
+    trabajo tiene que ser visible para el ambito (`_corrida_visible`) y su
+    workspace tiene que coincidir con el de la fila. Un apply ajeno y uno que no
+    existe responden igual (`fila is None`). Puede levantar `ApplyError`
+    (`REVIEW_STORE_UNAVAILABLE`).
+    """
+    from app.services.v3_apply import ReviewApplyService  # noqa: PLC0415
+
+    servicio = ReviewApplyService()
+    fila = servicio.fila_por_apply_id((apply_id or "").strip())
+    if fila is None:
+        return servicio, None
+    corrida = _corrida_visible(scope, str(fila.get("job_id") or ""))
+    if corrida is None or str(corrida.get("workspace") or "") != str(fila.get("workspace") or ""):
+        return servicio, None
+    return servicio, fila
+
+
+@router.get(_RUTA_REVERSION, response_class=HTMLResponse,
+            name="chassis_operations_deshacer_confirmar")
+def confirmar_deshacer(
+    request: Request,
+    apply: str = Query(default=""),
+    aviso: Optional[str] = Query(default=None),
+    user=Depends(slot_guard(SLOT)),
+    scope: VisibilityScope = Depends(get_visibility_scope),
+):
+    denegado = _authorize(request, user)
+    if denegado is not None:
+        return denegado
+    from app.services.v3_apply import ApplyError  # noqa: PLC0415
+
+    contexto = {
+        "csrf_token": _csrf(request),
+        "apply_id": (apply or "").strip(),
+        "aviso": _aviso_de_reversion(aviso),
+        "reversion": None,
+        "juego_disponible": True,
+        "frases": panel_errors.CATALOGO,
+        "job_id": None,
+    }
+    try:
+        servicio, fila = _plan_visible(scope, apply)
+    except ApplyError as exc:
+        contexto["aviso"] = _aviso_de_reversion(exc.code)
+        return templates.TemplateResponse(
+            request, "chassis/operations_deshacer.html",
+            _context(request, user, **contexto), status_code=503,
+        )
+    except Exception as exc:  # noqa: BLE001 - nada tecnico llega a la pantalla
+        panel_errors.registrar("REVIEW_STORE_UNAVAILABLE", exc)
+        contexto["aviso"] = _aviso_de_reversion("REVIEW_STORE_UNAVAILABLE")
+        return templates.TemplateResponse(
+            request, "chassis/operations_deshacer.html",
+            _context(request, user, **contexto), status_code=503,
+        )
+    if fila is None:
+        contexto["aviso"] = contexto["aviso"] or _aviso_de_reversion("ROLLBACK_UNKNOWN")
+        return templates.TemplateResponse(
+            request, "chassis/operations_deshacer.html",
+            _context(request, user, **contexto), status_code=404,
+        )
+    from app.authz import juegos  # noqa: PLC0415
+
+    contexto["juego_disponible"] = juegos.admite_sellar_y_aplicar(str(fila.get("workspace") or ""))
+    contexto["reversion"] = servicio.reversion(fila)
+    contexto["job_id"] = fila.get("job_id")
+    return templates.TemplateResponse(
+        request, "chassis/operations_deshacer.html", _context(request, user, **contexto),
+    )
+
+
+@router.post(_RUTA_REVERSION, name="chassis_operations_deshacer")
+def deshacer(
+    request: Request,
+    apply: str = Form(default=""),
+    confirmo: str = Form(default=""),
+    csrf_token: str = Form(default=""),
+    user=Depends(slot_guard(SLOT)),
+    scope: VisibilityScope = Depends(get_visibility_scope),
+):
+    """Deshace un apply. Mismo orden que las demas: rol, CSRF, ambito, accion."""
+    denegado = _authorize(request, user)
+    if denegado is not None:
+        return denegado
+    _check_csrf(request, csrf_token)
+    from urllib.parse import quote  # noqa: PLC0415
+
+    from app.services.v3_apply import ApplyError  # noqa: PLC0415
+
+    quien = getattr(user, "username", None) if isinstance(user, User) else None
+    apply_id = (apply or "").strip()
+
+    def _vuelta_a_confirmar(codigo: str) -> RedirectResponse:
+        # H-05: PATH relativo.
+        base = request.app.url_path_for("chassis_operations_deshacer_confirmar")
+        return RedirectResponse(
+            url=f"{base}?apply={quote(apply_id, safe=':')}&aviso={codigo}",
+            status_code=303,
+        )
+
+    def _fallo(codigo: str, exc: Optional[BaseException] = None) -> RedirectResponse:
+        panel_errors.registrar(codigo, exc, apply=apply_id, operador=quien)
+        audit.warning(
+            "capacidad=%s operador=%s apply=%s resultado=RECHAZADO codigo=%s",
+            CAPACIDAD_REVERSION.name, quien, apply_id, codigo,
+        )
+        return _vuelta_a_confirmar(codigo)
+
+    try:
+        servicio, fila = _plan_visible(scope, apply_id)
+    except ApplyError as exc:
+        return _fallo(exc.code)
+    except Exception as exc:  # noqa: BLE001
+        return _fallo("REVIEW_STORE_UNAVAILABLE", exc)
+    if fila is None:
+        return _fallo("ROLLBACK_UNKNOWN")
+    # LA CONFIRMACION EXPRESA. Sin la casilla no se borra nada: el boton solo
+    # no basta para una operacion que BORRA del conocimiento.
+    if confirmo != "si":
+        return _fallo("ROLLBACK_NOT_CONFIRMED")
+    from app.authz import juegos  # noqa: PLC0415
+
+    if not juegos.admite_sellar_y_aplicar(str(fila.get("workspace") or "")):
+        return _fallo("JUEGO_NO_DISPONIBLE")
+    try:
+        hecho = servicio.revertir(
+            fila, operator_id=f"panel:{quien}" if quien else "panel:anonimo",
+        )
+    except ApplyError as exc:
+        return _fallo(exc.code)
+    except Exception as exc:  # noqa: BLE001 - nada tecnico llega al operador
+        return _fallo("ROLLBACK_FAILED", exc)
+    audit.info(
+        "capacidad=%s operador=%s apply=%s trabajo=%s resultado=OK detalle=%s",
+        CAPACIDAD_REVERSION.name, quien, apply_id, fila.get("job_id"),
+        hecho.get("hechos"),
+    )
+    return _vuelta_a_confirmar(hecho["aviso"])

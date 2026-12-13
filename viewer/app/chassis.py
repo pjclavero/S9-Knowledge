@@ -656,9 +656,10 @@ class WriteCapability:
             )
 
 
-#: Las capacidades de escritura que el chasis aloja HOY. CUATRO, y las cuatro
-#: del hueco B (Operaciones): el alta de fuente, el alta de entidad y las dos
-#: de la cadena de apply.
+#: Las capacidades de escritura que el chasis aloja HOY. OCHO, y las ocho
+#: del hueco B (Operaciones): el alta de fuente, el alta de entidad, las dos
+#: de la cadena de apply, las tres acciones sobre un trabajo (J-1) y deshacer
+#: un apply (G-1).
 #: Los huecos C, F y G no aparecen, y por eso siguen siendo de solo lectura
 #: por construccion.
 #:
@@ -743,6 +744,69 @@ WRITE_CAPABILITIES: tuple[WriteCapability, ...] = (
             "del writer (`S9K_ALLOW_REAL_INGEST` y `S9K_WRITER_WORKSPACE`). El "
             "plan se resuelve INTERNAMENTE desde la corrida: `plan_id` jamas es "
             "entrada del operador."
+        ),
+    ),
+    # J-1. Las tres acciones manuales sobre un trabajo de la cola. Escriben en
+    # la COLA (`jobs.db`), no en el grafo, y por la MISMA funcion que la
+    # consola (`jobs.acciones`): reglas de estado y fallo permanente incluidos.
+    WriteCapability(
+        slot_key="B",
+        name="reintento_de_trabajo",
+        title="Reintentar un trabajo",
+        path="/panel/operations/trabajos/reintentar",
+        methods=frozenset({"POST"}),
+        role="admin",
+        audited=True,
+        summary=(
+            "Devuelve a la cola, desde cero, un trabajo fallido, cancelado o "
+            "ignorado (`jobs.acciones.reintentar`). Un fallo PERMANENTE solo "
+            "se reintenta si quien lo pide lo confirma expresamente."
+        ),
+    ),
+    WriteCapability(
+        slot_key="B",
+        name="cancelacion_de_trabajo",
+        title="Cancelar un trabajo",
+        path="/panel/operations/trabajos/cancelar",
+        methods=frozenset({"POST"}),
+        role="admin",
+        audited=True,
+        summary=(
+            "Cancela un trabajo pendiente o en curso (`jobs.acciones.cancelar`). "
+            "Si esta en curso, el worker detiene su proceso. NO retira "
+            "propuestas que el trabajo ya hubiera publicado (J-2)."
+        ),
+    ),
+    WriteCapability(
+        slot_key="B",
+        name="ignorado_de_trabajo",
+        title="Marcar un trabajo como revisado",
+        path="/panel/operations/trabajos/ignorar",
+        methods=frozenset({"POST"}),
+        role="admin",
+        audited=True,
+        summary=(
+            "Marca un trabajo como ignorado: visto, no se reintenta "
+            "(`jobs.acciones.ignorar`). Conserva su error."
+        ),
+    ),
+    # G-1 (H-14). Deshacer un apply hecho desde el panel. SI borra en el
+    # grafo, por la pieza de la consola (`cli_rollback.ejecutar_reversion`)
+    # con el MISMO gate que el apply; antes comprueba dependientes.
+    WriteCapability(
+        slot_key="B",
+        name="reversion_del_plan_aplicado",
+        title="Deshacer lo anadido al conocimiento",
+        path="/panel/operations/deshacer",
+        methods=frozenset({"POST"}),
+        role="admin",
+        audited=True,
+        summary=(
+            "Deshace lo que un apply del panel anadio al grafo, con el "
+            "documento de reversion que el writer emitio y por la misma pieza "
+            "que la consola (`knowledge_v3.writer.cli_rollback`): doble "
+            "declaracion del gate, operador y auditoria. No borra nada si algo "
+            "escrito despues por otro apply depende de lo que quitaria."
         ),
     ),
 )

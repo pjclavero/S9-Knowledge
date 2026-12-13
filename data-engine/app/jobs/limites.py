@@ -56,6 +56,7 @@ import multiprocessing
 import os
 import resource
 import tempfile
+import time
 import traceback
 from typing import Any, Callable, Optional
 
@@ -128,6 +129,50 @@ class RecursosAgotados(Exception):
 
 class FalloDelHijo(Exception):
     """Cualquier otra excepcion no prevista dentro del hijo, ya formateada."""
+
+
+class TrabajoCancelado(Exception):
+    """Una persona cancelo el trabajo mientras corria (J-1). Se ha detenido al hijo.
+
+    No es un fallo del trabajo: quien la recibe NO escribe desenlace (el estado
+    `cancelled` ya lo escribio la cancelacion).
+    """
+
+
+#: J-1. Cada cuanto mira el padre si le han pedido parar, en segundos. El plazo
+#: se sigue respetando: se espera en tramos de esta longitud hasta agotarlo.
+TRAMO_DE_ESPERA = 1.0
+
+#: Cuanto se deja al hijo para terminar tras `SIGTERM` antes del `SIGKILL`.
+GRACIA_AL_DETENER = 5.0
+
+#: La senal de cancelacion del trabajo EN CURSO en este proceso. La registra el
+#: worker (`worker._Latido`) mientras dura el trabajo; fuera de el es `None` y
+#: no hay nada que cancelar. Un `threading.Event`: la pone el hilo que vigila la
+#: cola y la lee este, que es el que espera al hijo.
+_cancelacion = None
+
+
+def registrar_cancelacion(evento) -> None:
+    """Registra (o retira, con `None`) la senal de cancelacion del trabajo en curso."""
+    global _cancelacion
+    _cancelacion = evento
+
+
+def _cancelado() -> bool:
+    evento = _cancelacion
+    return bool(evento is not None and evento.is_set())
+
+
+def _detener(proceso) -> None:
+    """Para al hijo: `SIGTERM`, una gracia, y `SIGKILL` si sigue vivo."""
+    try:
+        proceso.terminate()
+        proceso.join(GRACIA_AL_DETENER)
+    finally:
+        if proceso.is_alive():
+            proceso.kill()
+            proceso.join(10)
 
 
 def _entero(nombre: str, defecto: int, env: Optional[dict]) -> int:
@@ -257,6 +302,24 @@ def _rescatar(ruta: Optional[str], motivo: str) -> None:
         log.error("%s; el trabajo no llego a registrar nada", motivo)
 
 
+def _esperar(lector, segundos: float) -> bool:
+    """¿Hay respuesta del hijo antes del plazo? Corta antes si cancelan (J-1).
+
+    Se espera en TRAMOS (`TRAMO_DE_ESPERA`) y no de una vez: entre tramo y
+    tramo se mira la senal de cancelacion. Devuelve False por plazo agotado O
+    por cancelacion; quien llama distingue con `_cancelado()`.
+    """
+    limite = time.monotonic() + segundos
+    while True:
+        if _cancelado():
+            return False
+        quedan = limite - time.monotonic()
+        if quedan <= 0:
+            return False
+        if lector.poll(min(TRAMO_DE_ESPERA, quedan)):
+            return True
+
+
 def ejecutar_aislado(
     funcion: Callable[[], Any], *, segundos: int, memoria_mb: int
 ) -> Any:
@@ -280,7 +343,12 @@ def ejecutar_aislado(
         proceso.start()
         escritor.close()
         try:
-            if not lector.poll(segundos):
+            if not _esperar(lector, segundos):
+                if _cancelado():
+                    _detener(proceso)
+                    _rescatar(ruta, f"trabajo detenido por cancelacion "
+                                    f"(proceso {proceso.pid})")
+                    raise TrabajoCancelado()
                 proceso.kill()
                 proceso.join(10)
                 _rescatar(ruta, f"trabajo detenido al agotar el plazo de {segundos} s "
@@ -319,6 +387,7 @@ def ejecutar_aislado(
 __all__ = [
     "DEFECTO_MEMORIA_MB", "DEFECTO_SEGUNDOS", "ENV_MAX_MEMORIA_MB",
     "ENV_MAX_SEGUNDOS", "FalloDelHijo", "RESERVA_PADRE_MB", "RecursosAgotados",
+    "TrabajoCancelado", "registrar_cancelacion",
     "TiempoAgotado", "ejecutar_aislado", "max_memoria_mb", "max_segundos",
     "ultimas_lineas",
 ]
