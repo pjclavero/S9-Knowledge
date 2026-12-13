@@ -3,6 +3,7 @@
 
 {% block body %}
 <main style="max-width:900px;margin:2rem auto;padding:1rem;">
+  {% include "_aviso_juego_por_defecto.html" %}
   <h2>Juegos</h2>
   <p>
     Cada juego es una carpeta de la bóveda. Para que la ingesta reconozca
@@ -18,13 +19,32 @@
       <p>{{ boveda_no_disponible | e }}</p>
     </section>
   {% else %}
+    <p>
+      Una instalación puede tener varios juegos a la vez. Cada juego está
+      aislado de los demás: quien no tiene acceso a un juego no ve nada de él.
+      El acceso de cada usuario a cada juego se da en su ficha de
+      <a href="/admin/users">Usuarios</a>.
+    </p>
     {% if alta_cerrada %}
-      <p data-state="un-solo-juego" style="color:#555;">
-        Esta instalación trabaja hoy con un solo juego, y ya hay una carpeta con
-        perfil de juego. Los permisos de lectura y de revisión todavía no
-        distinguen varios juegos, así que dar de alta otro dejaría sin acceso a
-        todo el producto.
+      <p data-state="alta-cerrada-perfil-ilegible" style="color:#555;">
+        La carpeta <code>{{ ilegibles[0] | e }}</code> tiene un perfil de juego que
+        no se puede leer, así que no se puede comprobar que un juego nuevo no esté
+        repetido. Hasta que se corrija en la bóveda no se ofrece dar de alta otro.
       </p>
+    {% endif %}
+    {% if repetidos %}
+      <section role="alert" data-state="juego-repetido"
+               style="border:1px solid #c66;border-radius:6px;padding:1rem;margin-bottom:1rem;">
+        <p><strong>Hay carpetas que declaran el mismo juego.</strong> Ninguna de
+           ellas se usa (ni se ingiere su material ni se ve su conocimiento)
+           hasta que quede una sola por juego. Corrige o quita uno de los perfiles
+           en la bóveda.</p>
+        <ul>
+          {% for j in repetidos %}
+            <li><code>{{ j.carpeta | e }}</code>: {{ j.causa | e }}.</li>
+          {% endfor %}
+        </ul>
+      </section>
     {% endif %}
 
     <table style="width:100%;border-collapse:collapse;">
@@ -39,6 +59,7 @@
           <td>
             {% if j.estado == DADO_DE_ALTA %}Dado de alta
             {% elif j.estado == SIN_ALTA %}Sin dar de alta
+            {% elif j.estado == JUEGO_REPETIDO %}Juego repetido: {{ j.causa | e }}
             {% else %}Perfil con errores: {{ j.causa | e }}{% endif %}
           </td>
           <td>
@@ -67,12 +88,21 @@
                   <input type="text" name="identificador" required maxlength="128"
                          value="{{ ident | e }}">
                 </label>
-                <p role="note">Esta instalación todavía no tiene identificador de juego:
-                   el que escribas pasará a ser el de todo el producto.</p>
+                {% if hay_juegos %}
+                <p role="note">Será un juego más de esta instalación, aislado de los
+                   que ya hay. El identificador no puede ser el de otro juego.</p>
                 <label>
                   <input type="checkbox" name="confirmar_identificador" value="si" required>
-                  Entiendo que este identificador será el de toda la instalación
+                  Entiendo que este identificador no se podrá cambiar después
                 </label>
+                {% else %}
+                <p role="note">Esta instalación todavía no tiene identificador de juego:
+                   el que escribas pasará a ser el de su primer juego.</p>
+                <label>
+                  <input type="checkbox" name="confirmar_identificador" value="si" required>
+                  Entiendo que este identificador no se podrá cambiar después
+                </label>
+                {% endif %}
               {% endif %}
               <button type="submit">Dar de alta «{{ j.carpeta | e }}»</button>
             </form>

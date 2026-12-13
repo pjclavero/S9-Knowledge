@@ -16,7 +16,13 @@ elif [ -f "$REPO_ROOT/data-engine/.venv/bin/activate" ]; then
   . "$REPO_ROOT/data-engine/.venv/bin/activate"
 fi
 
-WORKSPACE="${S9K_MEDIA_DEFAULT_WORKSPACE:-leyenda}"
+# M-1: con varios juegos no hay juego «de serie». Antes caía en «leyenda» en
+# silencio; ahora el juego se declara o el ciclo no arranca.
+WORKSPACE="${S9K_MEDIA_DEFAULT_WORKSPACE:-}"
+if [ -z "$WORKSPACE" ]; then
+  echo "[run-media-worker] declara S9K_MEDIA_DEFAULT_WORKSPACE con el juego del material: con varios juegos no se elige ninguno por defecto" >&2
+  exit 2
+fi
 LIMIT="${S9K_MEDIA_WORKER_LIMIT:-1}"
 
 # La CLI vive en data-engine/app/cli/media_jobs.py y hace bootstrap de sys.path,

@@ -78,8 +78,9 @@ MUTACIONES = [
         "M1 — el middleware vuelve a pintar el selector SIN filtrar por "
         "workspace (el defecto original de 9110b67, recreado literalmente)",
         "viewer/app/auth/middleware.py",
+        # M-3: el selector de partida se pinta en el JUEGO ACTIVO de la sesion.
         """                            request.state.user_partidas = existencia.partidas_seleccionables(
-                                conn, user, existencia.workspace_canonico(),
+                                conn, user, juego_activo,
                             )""",
         """                            request.state.user_partidas = auth_db.list_partida_access(
                                 conn, user_id=user.id,

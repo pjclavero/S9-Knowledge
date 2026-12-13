@@ -30,6 +30,8 @@ TRUNCATED_TAIL = "TRUNCATED_TAIL"
 NO_DIARIZATION = "NO_DIARIZATION"
 LOW_PROVIDER_CONFIDENCE = "LOW_PROVIDER_CONFIDENCE"
 RAGGED_TABLE = "RAGGED_TABLE"
+#: Pagina de un PDF que pypdf no pudo leer: se marca y el documento sigue (P2).
+PAGE_UNREADABLE = "PAGE_UNREADABLE"
 
 #: Longitud por debajo de la cual un episodio de texto se marca como corto.
 SHORT_TEXT_CHARS = 24

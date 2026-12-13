@@ -397,12 +397,25 @@ jobs:
           # saldria SKIPPED en `test-viewer` con rc=0 y el job verde, y el
           # unico sitio donde se observa que el signo SOBREVIVE al viaje
           # (writer real -> grafo -> proveedor -> lector) seria un skip.
-          # El OCTAVO es P4: la visibilidad que la carpeta de origen asigna a la
+          # El OCTAVO es el rol de NARRADOR por partida (R-1/R-2): el narrador
+          # de una partida ve `player`, `narrator` y `secret` de SU partida,
+          # pero ni la capa de juego (`narrator`/`secret` de juego, donde cae
+          # lo pendiente de clasificar), ni otra partida, ni otro juego; el
+          # jugador y el admin no cambian; y el rol se concede y revoca desde el
+          # panel. Va aqui por el mismo
+          # fundamento: usa la familia `NEO4J_TEST_URI`, y fuera de esta linea
+          # saldria SKIPPED en `test-viewer` con rc=0.
+          # El NOVENO es P4: la visibilidad que la carpeta de origen asigna a la
           # fuente y la sesion de revelacion, escritas por el writer real (por
           # la CLI y por el camino de la web: cola -> revision -> sellado ->
           # APPLY) y leidas con la politica real por jugador, revisor, narrador
           # y administracion. Misma razon que los demas: usa la familia
           # `NEO4J_TEST_URI`, que solo este paso define.
+          # El NOVENO es M-1 (varios juegos): ingesta y apply REALES en DOS
+          # juegos del mismo Neo4j con el permiso de aplicar por juego contra el
+          # gate real, identidad estable de lo ya escrito y aislamiento de
+          # lectura entre juegos por la API. Mismo fundamento que los otros:
+          # fuera de esta linea saldria SKIPPED con rc=0 y el job verde.
           out="$(python -m pytest viewer/tests/test_neo4j_integration_authz.py \
                                   viewer/tests/test_contrato_paneles_neo4j.py \
                                   viewer/tests/test_contrato_writer_a_visor_neo4j.py \
@@ -410,7 +423,9 @@ jobs:
                                   viewer/tests/test_resultado_procedencia_neo4j_real.py \
                                   viewer/tests/test_multipartida_divergencia_local_neo4j.py \
                                   viewer/tests/test_signo_de_negacion_writer_a_visor_neo4j.py \
+                                  viewer/tests/test_r2_narrador_neo4j_real.py \
                                   viewer/tests/test_p4_visibilidad_writer_a_visor_neo4j.py \
+                                  viewer/tests/test_m1_varios_juegos_neo4j.py \
                                   -v --no-header 2>&1)"
           rc=$?
           set -e
@@ -1587,6 +1602,20 @@ jobs:
           S9K_ALLOW_REAL_INGEST: ""
         run: python3 scripts/calibracion/mutaciones_d6_ruta_credencial_solo_admin.py
 
+      # R-1 / R-2 — el rol de NARRADOR por partida. `can_view_narrator` y
+      # `can_view_secret` son llaves independientes (hoy solo de la
+      # administracion); el narrador abre esos niveles SOLO en material de su
+      # partida (`can_view_in_partida`). Reintroduce uno a uno: el narrador
+      # abre la capa de juego, ve el `secret` de otra partida u otro juego,
+      # recibe `admin_full`, el rol vale en otro juego o viaja de partida, el
+      # jugador ve `narrator`, el rol queda inerte, /rol sin CSRF, sin permiso
+      # o sin auditoria, volver a conceder baja al narrador, se concede por
+      # omision o lo regala la migracion. Cada rojo con su CAUSA; EN SERIE.
+      - name: "El narrador ve el material del narrador y los secretos de su partida, y nada de la capa de juego, de otra partida ni de otro juego: se pone ROJO ante cada defecto (R-1/R-2)"
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          S9K_ALLOW_REAL_INGEST: ""
+        run: python3 scripts/calibracion/mutaciones_r1_r2_narrador.py
       # P4 · A20/H-07 — la visibilidad que la carpeta de origen asigna a la
       # fuente llega, sin perderse, desde el alta de la ingesta hasta lo que
       # escribe el writer (panel -> trabajo -> handler -> plan -> sobre de
@@ -1605,6 +1634,23 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
           S9K_ALLOW_REAL_INGEST: ""
         run: python3 scripts/calibracion/mutaciones_p4_visibilidad.py
+      # M-1 (varios juegos en un despliegue) — cada garantia nueva se pone ROJA
+      # por su causa: fugas entre juegos (la union de juegos como ambito, el
+      # acceso sin concesiones, dos carpetas con el mismo juego, el juego por
+      # defecto que nadie declaro, la retirada que no gana a las partidas), el
+      # juego activo ignorado, el permiso de aplicar de otro juego (los dos
+      # lados: el permiso y el entorno que recibe el gate) y el alta que
+      # repite el identificador de otro juego. Control nulo primero;
+      # restauracion por escritura del original y verificacion por efecto. EN
+      # SERIE.
+      #
+      # TECHO: sin Neo4j. El recorrido con dos juegos en una base real lo
+      # ejecuta `test_m1_varios_juegos_neo4j.py` en «Authz integration».
+      - name: "Varios juegos: fugas entre juegos, juego activo y permiso de aplicar por juego se ponen ROJOS ante cada defecto (M-1)"
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          S9K_ALLOW_REAL_INGEST: ""
+        run: python3 scripts/calibracion/mutaciones_m1_varios_juegos.py
 
       # MICROCARRIL DE SANEAMIENTO DE INSTRUMENTOS — los cuatro
       # `scripts/calibrar_panel_*.py`. Son los arneses de los cuatro paneles

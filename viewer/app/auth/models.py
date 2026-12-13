@@ -12,6 +12,18 @@ def _utcnow() -> datetime:
 
 ROLES = ("admin", "reviewer", "viewer")
 
+#: R-2 — rol de una persona EN UNA PARTIDA (no global). Vive en la concesión de
+#: partida (`partida_access.role`), así que se concede y se revoca por partida y
+#: nunca alcanza otra partida ni otro juego. `jugador` es el valor de una
+#: concesión que no dice otra cosa, incluidas las anteriores a esta columna.
+#: `observador` (USR §4) NO se implementa todavía: su definición («solo
+#: `session_public`») depende del selector de modo (R-4), que no existe.
+ROL_JUGADOR = "jugador"
+ROL_NARRADOR = "narrador"
+ROLES_EN_PARTIDA = (ROL_JUGADOR, ROL_NARRADOR)
+#: Etiquetas de producto (H-30): lo que ve el operador en la pantalla.
+ETIQUETAS_ROL_EN_PARTIDA = {ROL_JUGADOR: "Jugador", ROL_NARRADOR: "Narrador"}
+
 
 @dataclass
 class User:
@@ -91,6 +103,9 @@ class Session:
     # M5a: partida activa de esta sesión (docs/v3/49 §2.6). None = sin partida
     # seleccionada -> solo capa juego visible.
     active_partida: Optional[str] = None
+    # M-3: juego activo de esta sesion. None = ninguno elegido (se abre el
+    # juego por defecto si el usuario lo tiene concedido; ver `authz.juegos`).
+    active_workspace: Optional[str] = None
 
     def is_valid(self, now: Optional[datetime] = None) -> bool:
         ts = now or _utcnow()
@@ -117,6 +132,26 @@ class PartidaAccess:
     # un permiso que el operador no sabe que ha dado.
     max_visible_session: Optional[int] = None
     character_id: Optional[str] = None
+    # R-2: rol en ESTA partida. Se expone para que el panel lo enseñe: un rol
+    # de narrador que no se ve en la interfaz es un permiso que el operador no
+    # sabe que ha dado.
+    role: str = ROL_JUGADOR
+
+
+@dataclass
+class WorkspaceAccess:
+    """Concesion usuario -> juego (M-2; USR §4 `UserWorkspacePermission.enabled`).
+
+    Sin rol por juego: el rol se concede por partida (R-2). `enabled=False` es
+    una retirada explicita que se conserva.
+    """
+
+    id: int
+    user_id: int
+    workspace: str
+    enabled: bool
+    granted_by: Optional[str]
+    granted_at: datetime
 
 
 @dataclass

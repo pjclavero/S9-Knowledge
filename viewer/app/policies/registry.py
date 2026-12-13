@@ -375,6 +375,90 @@ CAMPOS_DEL_CONTEXTO: tuple[PolicyField, ...] = (
         revocation="inmediata (cambio de rol)",
         in_projection=False,
         applies_to=frozenset(),
+        notes=(
+            "Abre `secret` en TODO el workspace, incluida la capa de juego, "
+            "donde `secret` es también la cuarentena de lo no clasificado "
+            "(`entrada/`, el valor por defecto del writer). Hoy solo la recibe "
+            "la administración. El narrador de una partida NO la recibe: abre "
+            "los secretos de su partida con `can_view_in_partida` (R-2). La "
+            "capa de juego del narrador depende de una concesión de juego "
+            "(ESPECIFICACIONES §3.4.5), pendiente."
+        ),
+    ),
+    # -----------------------------------------------------------------------
+    # R-1 / R-2. Llave PROPIA del nivel `narrator`. Hasta aqui la abria
+    # `can_view_secret`: los dos niveles compartian llave y no se podia dar a
+    # un narrador su capa sin darle tambien los secretos de trama.
+    # -----------------------------------------------------------------------
+    PolicyField(
+        name="can_view_narrator",
+        prueba_negativa=(
+            "tests/test_registro_es_especificacion_ejecutable.py::test_una_dimension_de_contexto_ausente_nunca_amplia_lo_visible[can_view_narrator]"
+        ),
+        prueba_http=(
+            "tests/test_r2_narrador_por_partida_http.py::test_el_narrador_de_A_no_ve_la_capa_de_juego_ni_lo_pendiente_de_clasificar"
+        ),
+        authority="servidor (rol global admin)",
+        producer="viewer/app/authz/context.py (build_viewer_context)",
+        storage="derivado del rol global en auth.db",
+        consumer="policies/engine.py (regla 3, nivel `narrator`)",
+        missing=MINIMO,
+        malformed=MINIMO,
+        revocation="inmediata (cambio de rol)",
+        in_projection=False,
+        applies_to=frozenset(),
+        notes=(
+            "INDEPENDIENTE de `can_view_secret` (USR §4, ESP §7): abre "
+            "`narrator` en TODO el workspace, incluida la capa de juego, y NO "
+            "abre `secret`. Hoy solo la recibe la administración. El narrador "
+            "de una partida NO la recibe: abre la capa del narrador de su "
+            "partida con `can_view_in_partida` (R-2). `known_by` abre un nodo "
+            "`narrator` concreto igual que abre uno `secret`. Ausente/inválido "
+            "= False = no conceder."
+        ),
+    ),
+    # -----------------------------------------------------------------------
+    # R-2. Niveles elevados SOLO en material de partida: el narrador de la
+    # partida activa. La capa de juego queda fuera porque alli `secret` es la
+    # cuarentena de lo no clasificado (ESPECIFICACIONES §3.4.5).
+    # -----------------------------------------------------------------------
+    PolicyField(
+        name="can_view_in_partida",
+        prueba_negativa=(
+            "tests/test_registro_es_especificacion_ejecutable.py::test_una_dimension_de_contexto_ausente_nunca_amplia_lo_visible[can_view_in_partida]"
+        ),
+        prueba_http=(
+            "tests/test_r2_narrador_por_partida_http.py::test_el_narrador_de_A_ve_el_material_del_narrador_y_los_secretos_de_A"
+        ),
+        authority="servidor (rol `narrador` de la concesión de la partida activa, releído en cada petición)",
+        producer=(
+            "viewer/app/authz/context.py (build_viewer_context) + "
+            "viewer/app/auth/db.py (grant_partida_access, set_partida_role) + "
+            "viewer/app/routers/admin.py"
+        ),
+        storage="derivado: auth.db partida_access.role (esquema v6)",
+        consumer="policies/engine.py (regla 3, niveles `narrator` y `secret` bajo `scope=partida`)",
+        missing=MINIMO,
+        malformed=MINIMO,
+        revocation=(
+            "inmediata: bajar a jugador o revocar la concesión surte efecto en "
+            "la siguiente petición (el rol se relee de partida_access)"
+        ),
+        in_projection=False,
+        applies_to=frozenset(),
+        notes=(
+            "Conjunto de niveles (`narrator`, `secret`) que se abren SOLO en "
+            "nodos `scope=partida`; la partida ya la acota `allowed_partida_ids` "
+            "(solo la activa). Nunca abre la capa de juego. La concede el "
+            "constructor al lector cuya concesión de la partida ACTIVA dice "
+            "literalmente `narrador`, solo si hay partida activa y el único "
+            "workspace del contexto es aquel de cuya concesión se leyó el rol "
+            "(con otro juego, o con varios a la vez, falla cerrado). No es "
+            "`admin_full`: no salta workspace, partida, `deny` ni datos "
+            "inválidos. Ausente = vacío; un valor que no sea `frozenset` se "
+            "trata como vacío. Incluye las `aportaciones/` de su partida "
+            "(`secret` hasta revisión), que son material de esa partida."
+        ),
     ),
     PolicyField(
         name="allowed_workspaces",

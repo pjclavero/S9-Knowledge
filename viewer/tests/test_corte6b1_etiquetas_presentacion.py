@@ -521,7 +521,15 @@ _PROTOCOLO_DECLARADO = {
         "pid": 2,
     },
     # `value` de cada opcion del selector de partida.
-    "base.html": {"p.partida_id": 1},
+    # M-3: y `value` de cada opcion del selector de JUEGO (`workspace`, el
+    # identificador que viaja en el POST a /juego/select). El texto visible
+    # de esa opcion pasa por `etiqueta_workspace(workspace)`, y solo se
+    # ofrecen los juegos a los que el usuario tiene acceso.
+    "base.html": {"p.partida_id": 1, "workspace": 1},
+    # M-2: el campo OCULTO `workspace` del formulario de dar o retirar un
+    # juego en la ficha del usuario (solo administracion). El nombre visible
+    # del juego pasa por `etiqueta_workspace`.
+    "auth/admin/user_detail.html": {"workspace": 1},
     # query-string del enlace al resultado, y `data-*` que lee el JS del filtro.
     "chassis/operations.html": {
         "plan.workspace": 1,

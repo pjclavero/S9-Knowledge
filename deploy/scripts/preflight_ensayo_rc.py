@@ -635,12 +635,26 @@ def apply_habilitado(ctx: Contexto) -> Resultado:
                          "NO ofrece el boton y el POST contesta APPLY_NOT_ENABLED")
     if not ws:
         return Resultado("apply.habilitado", ROJO, "S9K_WRITER_WORKSPACE sin declarar")
-    if ws != ctx.workspace:
+    if ctx.workspace not in _juegos_con_escritura(ws):
         return Resultado("apply.habilitado", ROJO,
-                         "S9K_WRITER_WORKSPACE no es el workspace del ensayo: el "
+                         "S9K_WRITER_WORKSPACE no incluye el workspace del ensayo: el "
                          "boton no aparecera en la pantalla que se va a usar")
     return Resultado("apply.habilitado", VERDE,
                      "permiso de escritura declarado para el workspace del ensayo")
+
+
+def _juegos_con_escritura(declarado) -> tuple:
+    """M-6: la MISMA lectura que `viewer/app/services/v3_apply.juegos_con_escritura`.
+
+    `S9K_WRITER_WORKSPACE` admite una lista de juegos separados por comas; cada
+    elemento se compara con valor EXACTO. Un valor sin comas es un solo juego,
+    como siempre. Se repite aqui (dos lineas) en vez de cargar `v3_apply`, que
+    arrastra el motor entero: la prueba del preflight fija que las dos lecturas
+    coinciden.
+    """
+    if not isinstance(declarado, str) or not declarado:
+        return ()
+    return tuple(j for j in declarado.split(",") if j)
 
 
 # ---------------------------------------------------------------------------
@@ -930,7 +944,9 @@ def aislamiento_workspace(ctx: Contexto) -> Resultado:
     if not por_defecto:
         return Resultado("aislamiento.workspace", ROJO,
                          "S9K_DEFAULT_WORKSPACE sin declarar")
-    if por_defecto != ctx.workspace or escritor != ctx.workspace:
+    # M-6: el writer puede estar habilitado para VARIOS juegos; lo que se exige
+    # es que el del ensayo sea uno de ellos, con valor exacto.
+    if por_defecto != ctx.workspace or ctx.workspace not in _juegos_con_escritura(escritor):
         return Resultado(
             "aislamiento.workspace", ROJO,
             "el workspace del ensayo, el que pinta el visor y aquel en el que el "
@@ -958,12 +974,22 @@ def aislamiento_workspace(ctx: Contexto) -> Resultado:
         return Resultado("aislamiento.workspace", ROJO,
                          "ningun perfil de boveda declara workspace: el alta de "
                          "fuente falla cerrada y el ensayo no puede ingerir nada")
-    if len(declaradas) > 1:
-        return Resultado("aislamiento.workspace", ROJO,
-                         f"{len(declaradas)} perfiles de boveda declaran workspaces "
-                         "DISTINTOS: el despliegue resuelve uno solo y el ensayo "
-                         "escribiria en el que le toque a cada fuente")
-    if declaradas[0] != ctx.workspace:
+    # M-1: varios perfiles con juegos DISTINTOS ya no son un fallo: son varios
+    # juegos, aislados entre si. Lo que sigue siendo ROJO:
+    #   - dos carpetas que declaran el MISMO juego (N-4): ese juego no se carga;
+    #   - que el juego del ensayo no este entre los declarados.
+    try:
+        repetidos = autoridad.juegos_duplicados_de_perfil(dict(ctx.env), catalogo)
+    except Exception as exc:  # noqa: BLE001
+        return Resultado("aislamiento.workspace", PENDIENTE,
+                         "no se pudo comprobar si dos carpetas declaran el mismo "
+                         f"juego: {type(exc).__name__}")
+    if ctx.workspace in repetidos:
+        return Resultado(
+            "aislamiento.workspace", ROJO,
+            "dos o mas carpetas de la boveda declaran el MISMO juego que el "
+            "ensayo: ninguna se carga hasta que quede una sola por juego")
+    if ctx.workspace not in declaradas:
         return Resultado(
             "aislamiento.workspace", ROJO,
             "el perfil de la boveda declara un workspace DISTINTO del ensayo: el "
@@ -971,6 +997,11 @@ def aislamiento_workspace(ctx: Contexto) -> Resultado:
             "el writer y el ensayo miran otro. Es la divergencia que no produce "
             "ningun error: pantalla vacia y operador tranquilo")
 
+    if len(declaradas) > 1:
+        return Resultado("aislamiento.workspace", VERDE,
+                         f"la boveda declara {len(declaradas)} juegos DISTINTOS y "
+                         "el del ensayo es uno de ellos; visor, writer y ensayo "
+                         "hablan de ese juego (cuatro declaraciones, una sola)")
     return Resultado("aislamiento.workspace", VERDE,
                      "perfil de boveda, visor, writer y ensayo hablan del mismo "
                      "workspace (cuatro declaraciones, una sola)")

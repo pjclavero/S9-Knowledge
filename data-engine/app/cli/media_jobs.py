@@ -173,6 +173,12 @@ def main(argv: list[str] | None = None) -> int:
         workspace = args.workspace
     else:
         workspace = config.default_workspace
+    if args.command in ("scan", "list", "worker", "show") and not workspace:
+        # M-1: con varios juegos no se elige ninguno en silencio.
+        print("Indica el juego con --workspace (o declara "
+              "S9K_MEDIA_DEFAULT_WORKSPACE): con varios juegos en la misma "
+              "instalacion no se elige ninguno por defecto.", file=sys.stderr)
+        return 2
     args.workspace = workspace
 
     if args.command == "scan":

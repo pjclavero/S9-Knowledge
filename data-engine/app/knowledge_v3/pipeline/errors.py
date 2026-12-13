@@ -9,14 +9,22 @@ nada es exactamente la clase de fallo que este bloque existe para detectar.
 """
 from __future__ import annotations
 
+from typing import Optional
+
 
 class PipelineError(RuntimeError):
-    """Fallo del orquestador, con la etapa en la que ocurrio."""
+    """Fallo del orquestador, con la etapa en la que ocurrio.
 
-    def __init__(self, stage: str, message: str) -> None:
+    `code` es OPCIONAL y, cuando esta, es un codigo estable (MAYUSCULAS con
+    guion bajo) que quien lo captura puede comparar sin leer la prosa. La
+    prosa lleva rutas y nombres de fichero; el codigo no lleva nada.
+    """
+
+    def __init__(self, stage: str, message: str, *, code: Optional[str] = None) -> None:
         super().__init__(f"[{stage}] {message}")
         self.stage = stage
         self.message = message
+        self.code = code
 
 
 __all__ = ["PipelineError"]
