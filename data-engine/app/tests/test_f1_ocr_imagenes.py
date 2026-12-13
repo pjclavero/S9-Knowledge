@@ -1189,12 +1189,28 @@ def test_los_temporales_del_ocr_van_al_directorio_de_la_ingesta_y_se_borran(
         return ruta
 
     monkeypatch.setattr(ocr_temporal, "directorio", espia)
+    # Pedir el directorio no es USARLO: se mira donde vive el PNG que se le
+    # entrega de verdad a Tesseract (`<carpeta>/region.png`, segundo argv).
+    entradas: list = []
+    run_real = TesseractVisualProvider._run
+
+    def run_espia(self, argv):
+        if "stdout" in argv:
+            entradas.append(Path(argv[1]))
+        return run_real(self, argv)
+
+    monkeypatch.setattr(TesseractVisualProvider, "_run", run_espia)
     imagen = tmp_path / "cronica.png"
     imagen.write_bytes(_png(LINEAS))
     ingest_cli.run_ingest(imagen, profile_path=PERFIL, catalog_path=CATALOGO, now=AHORA)
 
     assert vistos and all(Path(v).parent == base for v in vistos), (
         f"F1 TEMPORALES: el OCR no ha usado el directorio de la ingesta: {vistos}")
+    assert entradas, "F1 TEMPORALES: Tesseract no ha leido ninguna region"
+    fuera = [str(e) for e in entradas
+             if not any(e.parent.parent == Path(v) for v in vistos)]
+    assert not fuera, (
+        f"F1 TEMPORALES: Tesseract escribe fuera del directorio de la ingesta: {fuera}")
     assert list(base.iterdir()) == [], (
         f"F1 TEMPORALES: quedan temporales al terminar: {list(base.iterdir())}")
 
@@ -1632,6 +1648,10 @@ def test_quitar_o_sustituir_el_paquete_borra_sus_recortes_y_solo_esos(tmp_path):
     _paquete(tmp_path, "ws-a", "1", ["f1"])
     segundo = _paquete(tmp_path, "ws-a", "2", ["f2"])
     _paquete(tmp_path, "ws-b", "1", ["f3"])
+    # Y el de un juego cuyo NOMBRE empieza como el de ws-a: su fichero
+    # (`ws-a--b--1.json`) pasa el filtro por prefijo `ws-a--`, asi que solo el
+    # campo `workspace` del paquete impide que mantenga vivo el recorte de ws-a.
+    _paquete(tmp_path, "ws-a--b", "1", ["f3"])
     # El paquete de OTRO juego que cita `f3` no mantiene vivo el recorte de ws-a.
     borrados = purgar_recortes_huerfanos(tmp_path, "ws-a")
     assert not r3.exists() and borrados == 1, (

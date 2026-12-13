@@ -461,7 +461,7 @@
     "viewer/tests/test_f1_ocr_en_el_visor.py": 12,
     "viewer/tests/test_f2_autoridad_canonica_workspace.py": 17,
     "viewer/tests/test_f2_divergencia_visible_desde_el_producto.py": 32,
-    "viewer/tests/test_f2_recorte_de_la_evidencia.py": 11,
+    "viewer/tests/test_f2_recorte_de_la_evidencia.py": 14,
     "viewer/tests/test_f2_region_writer_a_visor_neo4j.py": 3,
     "viewer/tests/test_f2_vault_workspace_hasta_neo4j.py": 2,
     "viewer/tests/test_fixtures_sin_referencias_a_material_restringido.py": 2,

@@ -258,7 +258,7 @@ def resultado_recorte_de_fragmento(
     request: Request,
     apply_id: str,
     assertion_id: str,
-    fragmento: str = Query(...),
+    fragmento: str = Query(default=""),
     workspace: Optional[str] = Query(default=None),
     user=Depends(html_role_guard("reviewer")),
     provider: GraphProvider = Depends(get_filtered_provider),
@@ -273,6 +273,10 @@ def resultado_recorte_de_fragmento(
     if isinstance(user, (RedirectResponse, HTMLResponse)):
         return user
     _exigir_encendido()
+    # `fragmento` tiene valor por defecto para que la guarda hable ANTES que la
+    # validacion (un obligatorio daria 422 al anonimo); vacio, tras ella: 404.
+    if not fragmento:
+        raise HTTPException(status_code=404, detail=NO_ENCONTRADO)
 
     ws = workspace or juegos.workspace_por_defecto_de_la_peticion(request)
     try:

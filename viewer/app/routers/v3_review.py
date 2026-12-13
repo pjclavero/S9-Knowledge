@@ -230,8 +230,8 @@ def glossary_candidates(
 @router.get("/recorte", name="v3_review_recorte")
 def recorte(
     request: Request,
-    workspace: str = Query(...),
-    proposal_id: str = Query(...),
+    workspace: str = Query(default=""),
+    proposal_id: str = Query(default=""),
     scope: VisibilityScope = Depends(get_visibility_scope),
 ):
     """F-2. El recorte de la region de la evidencia de UNA propuesta.
@@ -240,10 +240,17 @@ def recorte(
     politica que la propuesta (`ReviewService.recorte`: workspace y partida
     visibles en el ambito). Lo que no se ve da 404, igual que un recorte que
     no existe: la respuesta no delata si la propuesta existe en otro juego.
+
+    Los parametros llevan valor por defecto A PROPOSITO, como el resto de
+    rutas del visor: un parametro obligatorio de FastAPI se valida ANTES que
+    la guarda y un anonimo recibiria un 422 en vez de la denegacion (el censo
+    de rutas lo marca como sonda inconcluyente). Vacios, tras la guarda: 404.
     """
     guard = _guard(request)
     if isinstance(guard, (RedirectResponse, HTMLResponse)):
         return guard
+    if not workspace or not proposal_id:
+        raise HTTPException(status_code=404, detail="Recorte no encontrado")
     try:
         datos = _service().recorte(workspace, proposal_id, scope=scope)
     except ProposalStoreUnavailable as exc:
