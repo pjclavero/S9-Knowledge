@@ -36,15 +36,27 @@ el límite de aquel corte, no una decisión de alcance.
   de primer nivel de la raíz de bóvedas que no empieza por `_` (la plantilla,
   `docs/89` §2, o una copia como `_copia/`) ni por `.`, y que no es un enlace
   simbólico.
-* **Declaración** (`workspace_declarado`, `declaraciones`): su
-  `perfil-operador.json`, si se lee como JSON y trae un `workspace` de texto.
-  Cuenta cualquier perfil que declare un juego, sea o no un perfil completo
-  para el motor. Un perfil que es un enlace simbólico se **lee** (como antes de
-  M-1); escribir a través de él lo rechaza el escritor con un error explícito
-  (política H-06/H-08), no con un «no existe».
+* **Declaración** (`workspace_de_carpeta`, `declaraciones`). **Un juego es su
+  carpeta** (`docs/89` §2-§3: `rol/<juego>/` es el workspace; el contrato no
+  exige perfil):
+  * **sin** `perfil-operador.json`: el juego es el **nombre de la carpeta**, tal
+    cual, si es un identificador válido (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`:
+    el patrón de `_common-v3.schema.json#/$defs/workspace` acotado a 64, lo que
+    admiten las rutas de revisión). **No se normaliza** (ni mayúsculas, ni
+    espacios, ni acentos): normalizar podría hacer de dos carpetas el mismo
+    juego sin que nadie lo decidiera. Un nombre no válido no declara juego y el
+    catálogo lo rechaza con su motivo. El árbol real del operador (sin
+    `_plantilla` ni `sesiones` todavía) funciona tal cual;
+  * **con** perfil, **manda el perfil**, como antes: declara si se lee como JSON
+    y trae un `workspace` de texto, sea o no un perfil completo para el motor.
+    Un perfil roto **no** cae al nombre de la carpeta: no declara nada. Un
+    perfil que es un enlace simbólico se **lee** (como antes de M-1); escribir
+    a través de él lo rechaza el escritor con un error explícito (política
+    H-06/H-08), no con un «no existe».
 * **N-4 — juego repetido** (`repetidos`, `carpeta_del_juego`): un juego que
-  declaran dos o más carpetas de juego queda **fuera** y ninguna de las dos se
-  usa hasta que quede una sola. Los demás juegos siguen funcionando. Si no
+  declaran dos o más carpetas de juego (por perfil o por nombre: `l5r/` sin
+  perfil y otra carpeta cuyo perfil declara `l5r` lo repiten) queda **fuera**
+  y ninguna de las dos se usa hasta que quede una sola. Los demás juegos siguen funcionando. Si no
   queda ninguno, el código es `WORKSPACE_AUTHORITY_MULTIPLE_PROFILES` (cambia
   de significado) y se falla cerrado.
 
@@ -62,7 +74,21 @@ bóveda, leen `perfil-operador.json` o deciden qué es un juego:
 | Health (`health/checks._sondear_boveda`) | bucle propio que excluía ocultas y enlaces pero no `_` | `boveda_juegos.carpetas_de_juego` | `test_health` |
 | Preflight (`deploy/scripts/preflight_ensayo_rc.py`) | usa la autoridad con el catálogo inyectado | igual, y por tanto la misma regla | `test_preflight` |
 | Sellar y aplicar (`chassis_operations._accion`) | `juegos.admite_sellar_y_aplicar` → autoridad | igual | `test_m1_sellado_juego_no_disponible.py` |
-| Worker (`jobs/handlers/ingest_v3._revalidar_juego`) | solo comprobaba repetidos si **su** entorno tenía `S9K_VAULT_ROOT` (en un despliegue estándar no la tiene) | revalida **siempre**: el juego lo da el perfil y la raíz se deriva de su ruta; ver §8 | `test_m1_revalidacion_del_juego.py` |
+| Worker (`jobs/handlers/ingest_v3._revalidar_juego`) | solo comprobaba repetidos si **su** entorno tenía `S9K_VAULT_ROOT` (en un despliegue estándar no la tiene) | revalida **siempre**: con perfil, el juego lo da el perfil y la raíz se deriva de su ruta; **sin perfil**, el juego es el nombre de la carpeta de la fuente bajo la raíz DECLARADA (`S9K_VAULT_ROOT`); ver §8 | `test_m1_revalidacion_del_juego.py` |
+
+**Carpetas sin perfil en cada consumidor.** Todos usan `workspace_de_carpeta`
+(vía `declaraciones`), así que ninguno exige el perfil: la autoridad cuenta el
+juego, el catálogo ofrece sus fuentes con `perfil=None` (el trabajo viaja sin
+`profile_path`), la pantalla de juegos la muestra «sin dar de alta» con su
+juego ya reconocido, las etiquetas resuelven la carpeta (sin perfil no hay
+nombre humano: se pinta el identificador) y el health ya la diagnosticaba.
+**Lo que escribe** (alta de `/admin/juegos`, `vault_writer`, escritor de
+etiquetas) sigue igual: escribe el perfil y, con un montaje de solo lectura,
+responde con su error de siempre sin romper la lectura. Para «¿es el primer
+juego de la instalación?» (identificador fijo del alta) solo cuentan los
+juegos con perfil (`glosario_juego.dados_de_alta`). Pruebas:
+`test_m1_n4_regla_unica.py` (§8, carpetas sin perfil) y
+`test_m1_revalidacion_del_juego.py`.
 
 Las pruebas por propiedad están en `viewer/tests/test_m1_n4_regla_unica.py`:
 los mismos cinco casos (`_copia/` con perfil y fuente, carpeta oculta, enlace
@@ -231,6 +257,18 @@ del juego A no recibe los identificadores de los demás.
     ingiere como `secret` (P4), no se rechaza;
   * si no se puede decidir (la regla no se puede cargar), falla cerrado con
     `JUEGO_NO_DISPONIBLE` y lo deja escrito en el log.
+  * **sin perfil** (carpeta de juego sin perfil): el trabajo llega sin
+    `profile_path`. La raíz ya no se puede derivar del perfil: se usa la
+    **declarada** (`S9K_VAULT_ROOT`, que por eso va en la plantilla
+    `deploy/config/worker.env.example`). La fuente tiene que colgar de una
+    carpeta de juego (ni `_plantilla` ni ocultas ni enlaces) que siga sin
+    perfil, cuyo nombre sea el juego del trabajo y que no esté repetido;
+    si no, o si falta la raíz, `JUEGO_NO_DISPONIBLE`. El motor recibe el
+    perfil neutro `boveda_juegos.perfil_por_defecto(juego)`: la misma
+    plantilla que escribe el alta (tipos, predicados, prioridades), sin alias,
+    facciones ni ningún dato de juego. La visibilidad sigue saliendo de la
+    ruta, contra la raíz declarada, fail-closed (`secret` si no se puede
+    clasificar);
 * Un perfil que no declara ningún juego no se adelanta: lo rechaza el motor con
   su código de siempre (`SOURCE_PACKAGE_INVALID`), y el worker lo anota.
 * La CLI de medios (`cli/media_jobs.py`) ya no mete el material en «leyenda»

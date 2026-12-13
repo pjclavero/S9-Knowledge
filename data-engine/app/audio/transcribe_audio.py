@@ -181,16 +181,6 @@ def transcribe_file(audio_path: Path, config: dict, args) -> int:
         json_path.write_text(doc.model_dump_json(indent=2), encoding="utf-8")
         log.info("JSON guardado: %s", json_path)
 
-        # Copiar a espacio SilverBullet si está configurado
-        spaces = audio_cfg.get("spaces", {})
-        sb_dir = spaces.get(args.workspace)
-        if sb_dir:
-            sb_path = Path(sb_dir)
-            sb_path.mkdir(parents=True, exist_ok=True)
-            sb_file = sb_path / f"{base_name}.md"
-            shutil.copy2(md_path, sb_file)
-            log.info("Exportado a SilverBullet: %s", sb_file)
-
         # Actualizar estado
         record.status = "success"
         record.processed_at = datetime.now(timezone.utc).isoformat()
@@ -250,7 +240,6 @@ def cmd_scan(argv=None):
 
     config = load_config(Path(args.config))
     audio_cfg = config.get("audio", {})
-    spaces_cfg = audio_cfg.get("spaces", {})
     state_dir = Path(audio_cfg.get("state_dir", "/opt/knowledge-services/property-graph/state/audio"))
 
     # Buscar archivos de audio en Nextcloud para el workspace

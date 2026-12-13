@@ -11,6 +11,12 @@ su detalle (tablas completas, comandos, cifras exactas). Este documento es una
 **síntesis fiel** pensada para poder entender el proyecto de un vistazo, sin
 tener que abrir 57 archivos.
 
+> **Nota (diciembre de 2026): SilverBullet ya no forma parte del sistema.** Se ha
+> retirado y S9-Knowledge lo sustituye: el código que exportaba Markdown a sus
+> espacios se ha eliminado y `deploy.sh` avisa si quedan restos (ver
+> `deploy/README.md`). Las menciones de SilverBullet de abajo describen el sistema
+> en la fecha de cada informe, no el actual.
+
 No se han tocado los subdirectorios `docs/v3/`, `docs/current/` ni
 `docs/experiments/`: siguen donde estaban. Única excepción: el capítulo 11,
 añadido el 2026-08-05 como nota de continuidad breve — no una síntesis

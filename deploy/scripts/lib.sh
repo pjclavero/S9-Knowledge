@@ -1038,6 +1038,186 @@ verificar_procesos_no_root() {
 }
 
 # ---------------------------------------------------------------------------
+# avisar_restos_de_silverbullet
+#   SilverBullet se ha retirado: S9-Knowledge lo sustituye. SOLO LECTURA y SOLO
+#   AVISO: si queda un contenedor o una unidad systemd con ese nombre, lo dice.
+#   Nunca bloquea, nunca para y nunca borra: no es de este despliegue y retirarlo
+#   es decision del administrador (deploy/README.md, «SilverBullet retirado»).
+#   rc siempre 0.
+# ---------------------------------------------------------------------------
+avisar_restos_de_silverbullet() {
+    local -a restos=()
+    local linea
+    if command -v docker >/dev/null 2>&1; then
+        while IFS= read -r linea; do
+            if [ -n "${linea}" ]; then restos+=("contenedor ${linea}"); fi
+        done < <(timeout 15 docker ps -a --format '{{.Names}}' 2>/dev/null | grep -i silverbullet || true)
+    fi
+    if command -v systemctl >/dev/null 2>&1; then
+        while IFS= read -r linea; do
+            if [ -n "${linea}" ]; then restos+=("unidad ${linea}"); fi
+        done < <( { timeout 15 systemctl list-unit-files --no-legend --no-pager 2>/dev/null
+                    timeout 15 systemctl list-units --all --no-legend --no-pager --plain 2>/dev/null; } \
+                  | awk '{print $1}' | grep -i silverbullet | sort -u || true)
+    fi
+    if [ "${#restos[@]}" -gt 0 ]; then
+        warn "AVISO: quedan restos de SilverBullet (retirado; S9-Knowledge lo sustituye). No se tocan; retirelos a mano si ya no se usan:"
+        for linea in "${restos[@]}"; do warn "  - ${linea}"; done
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# _valor_declarado <fichero> <VARIABLE>
+#   Ultimo valor no comentado de VARIABLE=... en un fichero de entorno (sin
+#   comillas envolventes). Vacio si no esta. Solo lectura.
+# ---------------------------------------------------------------------------
+_valor_declarado() {
+    local linea val
+    linea="$(grep -E "^[[:space:]]*${2}[[:space:]]*=" "${1}" 2>/dev/null | tail -1 || true)"
+    val="${linea#*=}"
+    val="${val#"${val%%[![:space:]]*}"}"; val="${val%"${val##*[![:space:]]}"}"
+    val="${val%\"}"; val="${val#\"}"; val="${val%\'}"; val="${val#\'}"
+    printf '%s' "${val}"
+}
+
+# ---------------------------------------------------------------------------
+# verificar_boveda_por_efecto <punto> [<unidad>]
+#   Bóveda externa montada como el usuario de servicio, POR EFECTO (no por la
+#   configuracion): (1) <punto> es un montaje y es de SOLO LECTURA (`ro` entre
+#   sus opciones); (2) el usuario de servicio la LISTA (`runuser -u ... ls`);
+#   (3) si se da <unidad>, su proceso principal (rclone) corre como ese usuario.
+#   rc 1 con la causa en cuanto falla una. Requiere root (runuser).
+# ---------------------------------------------------------------------------
+verificar_boveda_por_efecto() {
+    local punto="${1:?punto}" unidad="${2:-}" user opciones pid uid esperado
+    user="$(servicio_cifra service_user)" || return 1
+    opciones="$(findmnt -n -o OPTIONS --mountpoint "${punto}" 2>/dev/null | head -1 || true)"
+    if [ -z "${opciones}" ]; then
+        err "BOVEDA_NO_MONTADA: ${punto} no es un punto de montaje activo"; return 1
+    fi
+    case ",${opciones}," in
+        *,ro,*) ;;
+        *) err "BOVEDA_NO_ES_RO: ${punto} esta montada sin 'ro' (opciones: ${opciones})"; return 1 ;;
+    esac
+    if ! runuser -u "${user}" -- ls -- "${punto}" >/dev/null 2>&1; then
+        err "BOVEDA_ILEGIBLE: ${user} no puede listar ${punto} (¿el montaje corre como root sin --allow-other?)"
+        return 1
+    fi
+    if [ -n "${unidad}" ]; then
+        esperado="$(id -u "${user}")" || return 1
+        pid="$(systemctl show -p MainPID --value "${unidad}" 2>/dev/null || echo 0)"
+        if [ -z "${pid}" ] || [ "${pid}" = "0" ]; then
+            err "BOVEDA_SIN_PROCESO: ${unidad} no tiene proceso principal"; return 1
+        fi
+        uid="$(awk '/^Uid:/ {print $3}' "/proc/${pid}/status" 2>/dev/null || true)"
+        if [ "${uid}" != "${esperado}" ]; then
+            err "BOVEDA_COMO_OTRO_USUARIO: el proceso ${pid} de ${unidad} corre como uid ${uid:-?}; esperado ${esperado} (${user})"
+            return 1
+        fi
+    fi
+    log "    bóveda ${punto}: montaje ro, ${user} la lista$([ -n "${unidad}" ] && printf ' y %s corre como %s' "${unidad}" "${user}")"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# montar_boveda_como_servicio <fichero-declaracion> <config_root> <dry_run>
+#   Bóveda externa por FUSE (rclone): hace que el MISMO montaje del
+#   administrador corra como el usuario de servicio (deploy/README.md, «Bóveda
+#   externa»). Lee la declaracion (boveda-montaje.env):
+#     S9K_VAULT_MOUNT_UNIT          unidad systemd del montaje (nombre configurable)
+#     S9K_VAULT_RCLONE_CONFIG_SRC   ruta del config de rclone que usa hoy esa unidad
+#     S9K_VAULT_ROOT                punto de montaje (= S9K_VAULT_ROOT del worker)
+#     S9K_VAULT_CACHE_DIR           cache de rclone del servicio
+#   y: copia la credencial (la MISMA, sin leerla ni registrarla) a
+#   <config_root>/secrets/rclone-boveda.conf con la politica SECRET; deja punto y
+#   cache del usuario de servicio; instala un drop-in (User=/Group= de la
+#   autoridad, --read-only obligatorio, sin --allow-other, sin NoNewPrivileges,
+#   ExecStop=fusermount3 -u) y lo verifica POR EFECTO. Sin declaracion: no hace
+#   nada (rc 0). Cualquier incoherencia: rc 1 con la causa.
+# ---------------------------------------------------------------------------
+BOVEDA_DROPIN_NOMBRE="s9-knowledge-usuario-de-servicio.conf"
+montar_boveda_como_servicio() {
+    local decl="${1:?declaracion}" cfg="${2:?config_root}" dry="${3:-1}"
+    local unidad origen punto cache user grupo secreto dropin_dir dropin tmp fusermount fragmento ruta
+    local cambio=0 intentos=0 estado="sin cambios"
+    if [ ! -f "${decl}" ]; then
+        info "    sin ${decl}: no hay bóveda externa por FUSE que montar (ver deploy/README.md)"
+        return 0
+    fi
+    unidad="$(_valor_declarado "${decl}" S9K_VAULT_MOUNT_UNIT)"
+    origen="$(_valor_declarado "${decl}" S9K_VAULT_RCLONE_CONFIG_SRC)"
+    punto="$(_valor_declarado "${decl}" S9K_VAULT_ROOT)"
+    cache="$(_valor_declarado "${decl}" S9K_VAULT_CACHE_DIR)"
+    if ! [[ "${unidad}" =~ ^[A-Za-z0-9@._-]+\.service$ ]]; then
+        err "S9K_VAULT_MOUNT_UNIT inválida: '${unidad}'"; return 1
+    fi
+    for ruta in "${origen}" "${punto}" "${cache}"; do
+        case "${ruta}" in /*) ;; *) err "${decl}: ruta vacía o relativa: '${ruta}'"; return 1 ;; esac
+    done
+    user="$(servicio_cifra service_user)" || return 1
+    grupo="$(servicio_cifra service_group)" || return 1
+    secreto="${cfg}/secrets/rclone-boveda.conf"
+    fusermount="$(command -v fusermount3 || echo /usr/bin/fusermount3)"
+    dropin_dir="/etc/systemd/system/${unidad}.d"
+    dropin="${dropin_dir}/${BOVEDA_DROPIN_NOMBRE}"
+    fragmento="$(systemctl show -p FragmentPath --value "${unidad}" 2>/dev/null || true)"
+    if [ -z "${fragmento}" ] || [ ! -f "${fragmento}" ]; then
+        err "la unidad ${unidad} no está instalada (FragmentPath vacío)"; return 1
+    fi
+    if [ ! -f "${origen}" ] || [ -L "${origen}" ]; then
+        err "S9K_VAULT_RCLONE_CONFIG_SRC no es un fichero regular: ${origen}"; return 1
+    fi
+    tmp="$(mktemp)"
+    if ! python3 "${_LIB_DIR}/boveda_montaje.py" generar --unidad-fichero "${fragmento}" \
+            --usuario "${user}" --grupo "${grupo}" --config-secreto "${secreto}" \
+            --cache-dir "${cache}" --punto "${punto}" --fusermount "${fusermount}" > "${tmp}"; then
+        rm -f "${tmp}"; err "la unidad ${unidad} no se puede pasar al usuario de servicio (causa arriba)"; return 1
+    fi
+    cmp -s "${tmp}" "${dropin}" 2>/dev/null || cambio=1
+    cmp -s "${origen}" "${secreto}" 2>/dev/null || cambio=1
+    [ "${cambio}" -eq 0 ] || estado="CAMBIARÍAN"
+    if [ "${dry}" -eq 1 ]; then
+        info "(dry-run) ${unidad}: drop-in ${dropin} y credencial en ${secreto}: ${estado}"
+        rm -f "${tmp}"; return 0
+    fi
+    if [ "${cambio}" -eq 1 ]; then
+        log "- ${unidad}: parar, pasar el montaje a ${user} y volver a montar"
+        if ! _boveda_aplicar "${unidad}" "${punto}" "${cfg}" "${origen}" "${secreto}" \
+                "${user}" "${grupo}" "${cache}" "${dropin_dir}" "${dropin}" "${tmp}"; then
+            rm -f "${tmp}"; return 1
+        fi
+    fi
+    rm -f "${tmp}"
+    python3 "${_LIB_DIR}/boveda_montaje.py" validar --dropin "${dropin}" --usuario "${user}" \
+        --grupo "${grupo}" --punto "${punto}" || return 1
+    while [ "${intentos}" -lt 10 ] && ! mountpoint -q "${punto}"; do
+        sleep 3; intentos=$((intentos + 1))
+    done
+    verificar_boveda_por_efecto "${punto}" "${unidad}"
+}
+
+# _boveda_aplicar: la parte que CAMBIA el sistema de montar_boveda_como_servicio.
+# La credencial se copia con `install` (nunca se lee ni se imprime su contenido).
+_boveda_aplicar() {
+    local unidad="$1" punto="$2" cfg="$3" origen="$4" secreto="$5" user="$6" grupo="$7"
+    local cache="$8" dropin_dir="$9" dropin="${10}" tmp="${11}"
+    systemctl stop "${unidad}" || return 1
+    if mountpoint -q "${punto}"; then
+        err "${punto} sigue montado tras parar ${unidad}: no se toca"; return 1
+    fi
+    install -d -m "$(servicio_cifra secret_dir_mode)" -o root -g "${grupo}" "${cfg}/secrets" || return 1
+    install -m "$(servicio_cifra secret_file_mode)" -o root -g "${grupo}" "${origen}" "${secreto}" || return 1
+    python3 "${S9K_SERVICE_STATE_PY}" secret-check "${secreto}" || return 1
+    chown "${user}:${grupo}" "${punto}" || return 1
+    install -d -m "$(servicio_cifra dir_mode)" -o "${user}" -g "${grupo}" "${cache}" || return 1
+    install -d -m 0755 "${dropin_dir}" || return 1
+    install -m 0644 "${tmp}" "${dropin}" || return 1
+    systemctl daemon-reload || return 1
+    systemctl start "${unidad}"
+}
+
+# ---------------------------------------------------------------------------
 # verificar_entorno_efectivo <unit>...
 #   C-6 (ronda 2, §12 «sin fail-open silencioso»). La excepcion de tests
 #   (S9K_STATE_VALIDATION) o el interruptor retirado (S9K_STATE_ENFORCE) no

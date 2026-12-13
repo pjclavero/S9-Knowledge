@@ -221,3 +221,87 @@ def test_con_la_variable_declarada_decide_lo_mismo(handler, tmp_path, monkeypatc
     assert _ingiere(mod, llamadas, _payload(base))
     _juego(raiz, "leyenda-copia", WS)
     assert not _ingiere(mod, llamadas, _payload(base))
+
+
+# ---------------------------------------------------------------------------
+# UN JUEGO ES SU CARPETA (`docs/89` §2): carpeta de juego SIN perfil. El
+# trabajo llega sin `profile_path`; el juego es el nombre de la carpeta y la
+# raiz es la DECLARADA (`S9K_VAULT_ROOT`), porque ya no hay perfil del que
+# derivarla.
+# ---------------------------------------------------------------------------
+
+def _juego_sin_perfil(raiz: Path, carpeta: str) -> Path:
+    base = raiz / carpeta
+    nota = base / "compartido" / "lore" / "corte.md"
+    nota.parent.mkdir(parents=True, exist_ok=True)
+    nota.write_text(NOTA, encoding="utf-8")
+    return base
+
+
+def _payload_sin_perfil(base: Path, ws: str) -> dict:
+    return {"source_path": str(base / "compartido" / "lore" / "corte.md"),
+            "workspace": ws, "visibility": "player"}
+
+
+def _ultima_llamada(tmp_path: Path) -> dict:
+    lineas = (tmp_path / "llamadas-al-nucleo.jsonl").read_text(encoding="utf-8").splitlines()
+    return json.loads(lineas[-1])
+
+
+def test_sin_perfil_la_carpeta_es_el_juego_y_llega_al_nucleo_con_el_perfil_por_defecto(
+        handler, tmp_path, monkeypatch):
+    mod, llamadas = handler
+    raiz = tmp_path / "bovedas"
+    base = _juego_sin_perfil(raiz, "trudvang")
+    _juego(raiz, "leyenda", WS)
+    monkeypatch.setenv("S9K_VAULT_ROOT", str(raiz))
+    assert _ingiere(mod, llamadas, _payload_sin_perfil(base, "trudvang")), (
+        "JUEGO_SIN_PERFIL: la carpeta de juego sin perfil no llego al nucleo")
+    kw = _ultima_llamada(tmp_path)
+    assert kw["profile_path"] is None, kw
+    perfil = kw["profile_doc"]
+    assert perfil["workspace"] == "trudvang", perfil
+    for vacia in ("aliases", "titles", "factions", "calendars", "identity_rules",
+                  "ambiguous_terms", "evaluation_examples"):
+        assert perfil[vacia] == [], vacia
+    # La visibilidad sale de la RUTA (tabla de la boveda), con la raiz declarada.
+    assert kw["visibility"] == "player", kw
+
+
+def test_sin_perfil_y_sin_raiz_declarada_falla_cerrado(handler, tmp_path):
+    mod, llamadas = handler
+    base = _juego_sin_perfil(tmp_path / "bovedas", "trudvang")
+    assert "S9K_VAULT_ROOT" not in os.environ
+    assert not _ingiere(mod, llamadas, _payload_sin_perfil(base, "trudvang")), (
+        "sin perfil y sin raiz declarada, el worker adivino el juego")
+
+
+def test_sin_perfil_el_nombre_que_repite_el_perfil_de_otra_carpeta_no_se_ingiere(
+        handler, tmp_path, monkeypatch):
+    """N-4 con nombre de carpeta frente a perfil."""
+    mod, llamadas = handler
+    raiz = tmp_path / "bovedas"
+    base = _juego_sin_perfil(raiz, "trudvang")
+    _juego(raiz, "otra", "trudvang")
+    monkeypatch.setenv("S9K_VAULT_ROOT", str(raiz))
+    assert not _ingiere(mod, llamadas, _payload_sin_perfil(base, "trudvang")), (
+        "N4_NOMBRE_FRENTE_A_PERFIL: el worker ingirio un juego que una carpeta sin "
+        "perfil y el perfil de otra declaran a la vez")
+
+
+@pytest.mark.parametrize("carpeta", ["_plantilla", ".oculta"])
+def test_sin_perfil_lo_de_la_plantilla_no_se_ingiere(handler, tmp_path, monkeypatch, carpeta):
+    mod, llamadas = handler
+    raiz = tmp_path / "bovedas"
+    base = _juego_sin_perfil(raiz, carpeta)
+    monkeypatch.setenv("S9K_VAULT_ROOT", str(raiz))
+    assert not _ingiere(mod, llamadas, _payload_sin_perfil(base, carpeta)), (
+        f"el worker ingirio material de «{carpeta}», que no es un juego")
+
+
+def test_sin_perfil_otro_juego_que_el_de_la_carpeta_no_se_ingiere(handler, tmp_path, monkeypatch):
+    mod, llamadas = handler
+    raiz = tmp_path / "bovedas"
+    base = _juego_sin_perfil(raiz, "trudvang")
+    monkeypatch.setenv("S9K_VAULT_ROOT", str(raiz))
+    assert not _ingiere(mod, llamadas, _payload_sin_perfil(base, "leyenda"))

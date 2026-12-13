@@ -1265,10 +1265,12 @@ def solicitar_ingesta(
     #    ÁMBITO. El operador no los ha escrito. El perfil y el catálogo salen
     #    ahora de la propia fuente —en una bóveda hay uno por juego, no uno en
     #    la raíz— y el `workspace` sale del ÁMBITO, que a su vez lo tomó del
-    #    perfil de la bóveda. Sigue siendo una declaración del operador en un
-    #    fichero, nunca una inferencia a partir del nombre de la carpeta.
+    #    perfil de la bóveda o, en una carpeta de juego SIN perfil, del nombre
+    #    de la carpeta (`docs/89` §2: un juego es su carpeta;
+    #    `boveda_juegos.workspace_de_carpeta`). Sin perfil, el trabajo viaja
+    #    sin `profile_path` y el worker usa el perfil neutro por defecto.
     perfil, catalogo = elegida.perfil, elegida.catalogo
-    if not perfil.is_file():
+    if perfil is not None and not perfil.is_file():
         return _fallo("SOURCE_PACKAGE_INVALID")
     ambito = elegida.ambito
     workspace = ambito.workspace
@@ -1324,7 +1326,7 @@ def solicitar_ingesta(
             payload={
                 **declaracion_de_sesion,
                 "source_path": str(elegida.ruta),
-                "profile_path": str(perfil),
+                "profile_path": str(perfil) if perfil is not None else None,
                 "catalog_path": str(catalogo) if catalogo else None,
                 "workspace": str(workspace),
                 # LA PARTIDA VIAJA EXPLÍCITA HASTA EL ALTA, y desde aquí hasta

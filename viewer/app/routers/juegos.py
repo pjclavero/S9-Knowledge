@@ -194,7 +194,8 @@ def admin_juegos(request: Request, admin: User = Depends(require_admin)):
     identificadores = {
         j.carpeta: gj.identificador_para_alta(
             j.carpeta, del_despliegue,
-            frozenset(ws for ws, c in declarados.items() if c != j.carpeta))
+            gj.dados_de_alta(j.ruta.parent,
+                             {ws: c for ws, c in declarados.items() if c != j.carpeta}))
         for j in juegos if j.estado == gj.SIN_ALTA
     }
     repetidos = [j for j in juegos if j.estado == gj.JUEGO_REPETIDO]
@@ -204,7 +205,10 @@ def admin_juegos(request: Request, admin: User = Depends(require_admin)):
             "auth_user": admin,
             "juegos": juegos,
             "repetidos": repetidos,
-            "hay_juegos": bool(declarados),
+            # Juegos DADOS DE ALTA (con perfil): una carpeta sin perfil ya es un
+            # juego para leer e ingerir, pero el alta sigue como estaba.
+            "hay_juegos": bool(juegos) and bool(
+                gj.dados_de_alta(juegos[0].ruta.parent, declarados)),
             "alta_cerrada": alta_cerrada,
             "ilegibles": ilegibles,
             "aviso_juego_por_defecto": admin_router._aviso_acceso_heredado(),

@@ -60,6 +60,10 @@ COMMITEADO (la restauración escribe sobre el fichero). `--solo-aplicar` comprue
 SOLO que las anclas (45) se aplican (sin ejecutar pytest): es lo único que se
 ejecuta en la máquina de orquestación.
 
+BÓVEDA POR RCLONE COMO EL USUARIO DE SERVICIO y SILVERBULLET RETIRADO: MB-1..MB-7, testigo
+deploy/tests/test_boveda_montaje_servicio.py (drop-in sin --allow-other, --read-only obligatorio,
+User= de la autoridad, sin NoNewPrivileges, verificación por efecto, paso 5c con die, aviso).
+
 CRITERIOS DEL OPERADOR (bóveda externa, 2026-11-15): M56–M64 (M61–M64 = B-1: sandbox del healthcheck, UNMEASURABLE, STATE_RUNTIME/VALIDATION), testigos
 viewer/tests/test_h06_h08_vault_criterios.py y deploy/tests/test_h06_h08_vault_state.py.
 
@@ -105,8 +109,10 @@ T_RC10304 = "deploy/tests/test_rc1_03_04_validar_antes_de_parar.py"
 DRIVER_NEO4J = "data-engine/app/knowledge_v3/driver_neo4j.py"
 T_D1 = "viewer/tests/test_salud_d1_carrera_state_runtime.py"
 T_D4 = "viewer/tests/test_salud_d4_boveda_limite.py"
+# Bóveda por rclone como el usuario de servicio + aviso de SilverBullet (MB-1..MB-7).
+T_BOVEDA = "deploy/tests/test_boveda_montaje_servicio.py"
 TESTIGOS = [T_DEPLOY, T_INV, T_C1, T_DE, T_VIEWER, T_CLI, T_R2, T_VAULT, T_RESP, T_CRIT, T_VSTATE, T_B2_D8, T_B2_D2, T_B2_SEC,
-            T_D1, T_D4, T_RC106, T_RC105, T_RC10304]
+            T_D1, T_D4, T_RC106, T_RC105, T_RC10304, T_BOVEDA]
 
 U_VISOR = "viewer/systemd/s9-knowledge-viewer.service"
 U_WORKER = "data-engine/systemd/s9-knowledge-worker.service"
@@ -127,6 +133,7 @@ CLI_JOBS = "data-engine/app/cli/jobs.py"
 GLOSSARY_STORE = "data-engine/app/glossary/glossary_store.py"
 VAULT_WRITER = "viewer/app/vault_writer.py"
 HEALTH_CHECKS = "viewer/app/health/checks.py"
+BOVEDA_PY = "deploy/scripts/boveda_montaje.py"
 
 
 def _sh(cmd: list) -> subprocess.CompletedProcess:
@@ -764,6 +771,48 @@ def _rc1_m3_2c_despues_de_3b(t):
     return t2.replace(ancla, ancla + bloque)
 
 
+# ---- Bóveda por rclone como el usuario de servicio + aviso de SilverBullet ----
+def _mb1_allow_other_aceptado(t):
+    return mutar_en_funcion(
+        t, "_comprobar_banderas",
+        '            raise MontajeInvalido("ALLOW_OTHER_PROHIBIDO: %s abre el montaje a otros usuarios" % a)\n',
+        '            pass\n')
+
+
+def _mb2_read_only_opcional(t):
+    return mutar_en_funcion(
+        t, "_comprobar_banderas",
+        '    if "--read-only" not in args and "--read-only=true" not in args:\n',
+        '    if False:\n')
+
+
+def _mb3_dropin_como_root(t):
+    return mutar_en_funcion(t, "generar", '        + "User=%s\\n" % usuario\n', '        + "User=root\\n"\n')
+
+
+def _mb4_no_new_privileges(t):
+    return mutar_en_funcion(t, "generar", '        + "NoNewPrivileges=no\\n"\n', '        + "NoNewPrivileges=yes\\n"\n')
+
+
+def _mb5_montaje_rw_aceptado(t):
+    return mutar_en_funcion_bash(t, "verificar_boveda_por_efecto", "        *,ro,*) ;;\n", "        *) ;;\n")
+
+
+def _mb6_silverbullet_sin_aviso(t):
+    return mutar_en_funcion_bash(
+        t, "avisar_restos_de_silverbullet",
+        '            if [ -n "${linea}" ]; then restos+=("contenedor ${linea}"); fi\n', "            :\n")
+
+
+def _mb7_paso_5c_sin_die(t):
+    return mutar_unico(
+        t,
+        'montar_boveda_como_servicio "${S9K_CONFIG_ROOT}/boveda-montaje.env" "${S9K_CONFIG_ROOT}" "${DRY_RUN}" \\\n'
+        '    || die "la bóveda',
+        'montar_boveda_como_servicio "${S9K_CONFIG_ROOT}/boveda-montaje.env" "${S9K_CONFIG_ROOT}" "${DRY_RUN}" \\\n'
+        '    || warn "la bóveda')
+
+
 MUTACIONES = [
     ("M1 — el visor vuelve a correr como root (User=root)",
      U_VISOR, _m1_visor_root, T_DEPLOY,
@@ -1072,6 +1121,30 @@ MUTACIONES = [
     ("M69 — (D-4b) AVAILABLE vuelve a afirmar escritura sin decir que solo son permisos",
      HEALTH_CHECKS, _m69_d4_available_afirma_escritura, T_D4,
      {"test_D4b_AVAILABLE_no_afirma_una_escritura_que_no_se_ha_probado": "D-4: AVAILABLE AFIRMA MAS DE LO MEDIDO"}),
+    # ---- bóveda por rclone como el usuario de servicio + SilverBullet retirado ----
+    ("MB-1 — (BÓVEDA) una unidad con --allow-other se pasa al servicio",
+     BOVEDA_PY, _mb1_allow_other_aceptado, T_BOVEDA,
+     {"test_una_unidad_que_el_contrato_prohibe_no_se_pasa_al_servicio[allow-other]": "PASADA AL SERVICIO",
+      "test_validar_rechaza_un_dropin_que_rompe_el_contrato[allow-other]": "DROPIN_MALO_ACEPTADO"}),
+    ("MB-2 — (BÓVEDA) --read-only deja de ser obligatorio",
+     BOVEDA_PY, _mb2_read_only_opcional, T_BOVEDA,
+     {"test_una_unidad_que_el_contrato_prohibe_no_se_pasa_al_servicio[sin-read-only]": "PASADA AL SERVICIO",
+      "test_validar_rechaza_un_dropin_que_rompe_el_contrato[sin-read-only]": "DROPIN_MALO_ACEPTADO"}),
+    ("MB-3 — (BÓVEDA) el drop-in vuelve a montar como root (User=root)",
+     BOVEDA_PY, _mb3_dropin_como_root, T_BOVEDA,
+     {"test_el_dropin_hace_el_mismo_montaje_como_el_usuario_de_servicio": "MISMO_MONTAJE"}),
+    ("MB-4 — (BÓVEDA) el drop-in pone NoNewPrivileges=yes (fusermount3 setuid no funcionaria)",
+     BOVEDA_PY, _mb4_no_new_privileges, T_BOVEDA,
+     {"test_el_dropin_hace_el_mismo_montaje_como_el_usuario_de_servicio": "MISMO_MONTAJE"}),
+    ("MB-5 — (BÓVEDA) la verificacion por efecto acepta un montaje rw",
+     LIB_SH, _mb5_montaje_rw_aceptado, T_BOVEDA,
+     {"test_la_verificacion_por_efecto_falla_con_su_causa[rw]": "BOVEDA_MAL_VERIFICADA"}),
+    ("MB-6 — (SILVERBULLET) un contenedor de SilverBullet deja de avisarse",
+     LIB_SH, _mb6_silverbullet_sin_aviso, T_BOVEDA,
+     {"test_los_restos_de_silverbullet_se_avisan_sin_bloquear": "SILVERBULLET_SIN_AVISO"}),
+    ("MB-7 — (BÓVEDA) el paso 5c de deploy.sh deja de parar si el montaje falla",
+     DEPLOY_SH, _mb7_paso_5c_sin_die, T_BOVEDA,
+     {"test_deploy_monta_la_boveda_en_el_paso_5c_y_para_si_falla": "PASO_5C"}),
 ]
 
 
