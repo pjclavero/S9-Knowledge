@@ -168,7 +168,7 @@ def row_view(item: dict[str, Any]) -> dict[str, Any]:
         ),
         # F-2: la REGION de la imagen o de la pagina escaneada de donde sale
         # la cita (OCR), en porcentajes. `None` = la evidencia no tiene region.
-        "evidence_region": region_en_porcentaje(evidence.get("bbox")),
+        "evidence_region": region_en_porcentaje(evidence.get("bbox"), evidence.get("frame")),
         "has_evidence": bool(_text(literal).strip()),
         # Candidato
         "subject": _clean(claim.get("subject")),

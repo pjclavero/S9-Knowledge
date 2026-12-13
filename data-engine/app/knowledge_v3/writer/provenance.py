@@ -190,6 +190,19 @@ def flatten_document(doc: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
             if isinstance(pagina, int) and not isinstance(pagina, bool):
                 props["bbox_page"] = pagina
             continue
+        if key == "metadata" and isinstance(value, dict):
+            # F-2. Del mapa de metadatos solo se proyecta el MARCO de la caja
+            # (ancho y alto en pixeles de la imagen o pagina leida), para que
+            # la ficha pinte la region con su proporcion real. El resto del
+            # mapa sigue omitido y se declara como antes. Sin caja no hay
+            # marco: un fragmento sin region no gana medidas de region.
+            for campo in (("frame_width", "frame_height")
+                          if _is_bbox(doc.get("bbox")) else ()):
+                medida = value.get(campo)
+                if isinstance(medida, int) and not isinstance(medida, bool) and medida > 0:
+                    props[f"bbox_{campo}"] = medida
+            omitted.append(key)
+            continue
         if isinstance(value, (str, int, float, bool)):
             props[key] = value
             continue

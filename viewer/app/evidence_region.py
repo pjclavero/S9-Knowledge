@@ -9,8 +9,23 @@ revision y la ficha de resultado).
 
 Solo una caja VALIDA es una region: cuatro numeros en [0,1], anchura y altura
 mayores que cero, sin salirse de la imagen. Cualquier otra cosa es AUSENCIA
-(`None`), nunca una caja inventada. No se sirve la imagen ni un recorte: el
-contrato de evidencia no lo preve.
+(`None`), nunca una caja inventada.
+
+EL MARCO, Y POR QUE NO HAY RECORTE
+----------------------------------
+Con la region viaja el MARCO (`frame`: ancho y alto en pixeles de la imagen o
+la pagina leida, medidos por el proveedor OCR). La caja se pinta sobre un
+rectangulo con ESA proporcion (`aspect-ratio`), no sobre un cuadrado fijo: una
+caja en la mitad de un A4 apaisado cae donde cae en el original.
+
+No se sirve un recorte de la imagen porque el visor no puede hacerlo bien
+hoy: (1) no tiene Pillow ni pypdf (`viewer/requirements.txt`, con hashes), y
+pdftoppm no esta declarado para su unidad; (2) el paquete de revision no
+lleva una ruta de la fuente que el visor pueda resolver bajo autorizacion
+(`source_path` va vacio a proposito); y (3) servir bytes de la fuente exige
+comprobar, por usuario, la visibilidad de la fuente entera, no la de la
+afirmacion (politica de procedencia: ver una afirmacion da acceso solo al
+fragmento soportante). Hacerlo a medias seria un agujero; se deja declarado.
 """
 from __future__ import annotations
 
@@ -19,8 +34,23 @@ from typing import Any, Optional
 CAMPOS = ("x", "y", "width", "height")
 
 
-def region_en_porcentaje(bbox: Any) -> Optional[dict[str, float]]:
-    """`{x, y, width, height}` en porcentaje (0-100, un decimal) o `None`."""
+def marco_en_pixeles(frame: Any) -> Optional[dict[str, int]]:
+    """`{ancho, alto}` si `frame` trae `width` y `height` enteros positivos; si no, `None`."""
+    if not isinstance(frame, dict):
+        return None
+    ancho, alto = frame.get("width"), frame.get("height")
+    for valor in (ancho, alto):
+        if isinstance(valor, bool) or not isinstance(valor, int) or valor <= 0:
+            return None
+    return {"ancho": ancho, "alto": alto}
+
+
+def region_en_porcentaje(bbox: Any, frame: Any = None) -> Optional[dict[str, Any]]:
+    """`{x, y, width, height}` en porcentaje (0-100, un decimal) o `None`.
+
+    Con un `frame` valido anade `marco = {ancho, alto}` (pixeles), para pintar
+    la caja con la proporcion real de la imagen o la pagina.
+    """
     if not isinstance(bbox, dict):
         return None
     medidas: dict[str, float] = {}
@@ -38,7 +68,11 @@ def region_en_porcentaje(bbox: Any) -> Optional[dict[str, float]]:
         return None
     if medidas["y"] + medidas["height"] > 1.0 + 1e-9:
         return None
-    return {campo: round(valor * 100.0, 1) for campo, valor in medidas.items()}
+    region: dict[str, Any] = {campo: round(valor * 100.0, 1) for campo, valor in medidas.items()}
+    marco = marco_en_pixeles(frame)
+    if marco is not None:
+        region["marco"] = marco
+    return region
 
 
-__all__ = ["CAMPOS", "region_en_porcentaje"]
+__all__ = ["CAMPOS", "marco_en_pixeles", "region_en_porcentaje"]

@@ -1,15 +1,19 @@
 {#- F-2. LA REGION DE LA EVIDENCIA (OCR de una imagen o de una pagina escaneada).
-    Espera `row.evidence_region` = {x, y, width, height} en porcentaje, o nada.
+    Espera `row.evidence_region` = {x, y, width, height} en porcentaje (y, si
+    el proveedor lo midio, `marco` = {ancho, alto} en pixeles), o nada.
     Se pinta en texto (lo que se lee) y como una caja proporcional sobre un
-    marco que representa la imagen o la pagina entera. No se sirve la imagen ni
-    un recorte: el contrato de evidencia no lo preve. -#}
+    marco con la PROPORCION REAL de la imagen o la pagina (`aspect-ratio`).
+    No se sirve un recorte: ver `app/evidence_region.py` («por que no hay
+    recorte»). -#}
 {% if row.evidence_region %}
   {% set reg = row.evidence_region %}
   <div data-role="region-de-la-evidencia"
        data-x="{{ reg.x }}" data-y="{{ reg.y }}"
-       data-width="{{ reg.width }}" data-height="{{ reg.height }}">
-    <p>Región de la imagen leída con OCR: desde {{ reg.x }} % a la izquierda y {{ reg.y }} % arriba, {{ reg.width }} % de ancho y {{ reg.height }} % de alto.</p>
-    <div aria-hidden="true" style="position: relative; width: 8rem; height: 10rem; border: 1px solid currentColor;">
+       data-width="{{ reg.width }}" data-height="{{ reg.height }}"
+       {% if reg.marco %}data-marco="{{ reg.marco.ancho }}x{{ reg.marco.alto }}"{% endif %}>
+    <p>Región de la imagen leída con OCR: desde {{ reg.x }} % a la izquierda y {{ reg.y }} % arriba, {{ reg.width }} % de ancho y {{ reg.height }} % de alto{% if reg.marco %}, sobre una imagen de {{ reg.marco.ancho }} × {{ reg.marco.alto }} píxeles{% endif %}.</p>
+    <div aria-hidden="true" data-role="marco-de-la-region"
+         style="position: relative; width: 8rem; {% if reg.marco %}aspect-ratio: {{ reg.marco.ancho }} / {{ reg.marco.alto }};{% else %}height: 10rem;{% endif %} border: 1px solid currentColor;">
       <div style="position: absolute; left: {{ reg.x }}%; top: {{ reg.y }}%; width: {{ reg.width }}%; height: {{ reg.height }}%; outline: 2px solid currentColor;"></div>
     </div>
   </div>

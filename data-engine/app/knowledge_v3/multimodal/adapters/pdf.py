@@ -39,11 +39,26 @@ exactamente los mismos que produce una imagen (`visual._episode_from_result`).
 La politica de proveedores es la de la via visual
 (`visual.exigir_proveedor_permitido`), ANTES y DESPUES de invocar.
 
-Una pagina que el OCR tampoco lee (en blanco, ilegible, o pdftoppm no la
-dibuja) sigue siendo un episodio pendiente `NO_NATIVE_TEXT`, ahora con el
-diagnostico del OCR en `ocr_diagnostic`, y se sigue declarando en
-`pdf_pages_pending_recognition`. Las paginas con texto nativo NO pasan por OCR.
-Sin proveedor o sin rasterizador el adaptador hace exactamente lo de antes.
+Una pagina que el OCR tampoco lee sigue siendo un episodio pendiente
+`NO_NATIVE_TEXT`, con el diagnostico del OCR en `ocr_diagnostic`, y se sigue
+declarando en `pdf_pages_pending_recognition`. Lo que NO se mezcla:
+
+* una pagina que el OCR leyo y no tiene texto (`OCR_NO_TEXT_DETECTED`) es
+  «sin texto»;
+* una pagina que no se pudo dibujar o leer (`OCR_PAGINA_NO_RASTERIZABLE`,
+  `OCR_FALLIDO`, `OCR_TIEMPO_AGOTADO`, `OCR_IMAGEN_DEMASIADO_GRANDE`) es un
+  FALLO, y va aparte en `pdf_pages_ocr_failed` con su diagnostico;
+* una pagina que pasa del tope de paginas OCR (`max_ocr_pages`) no se lee y
+  va en `pdf_pages_ocr_over_limit`.
+
+QUE PAGINAS PASAN POR OCR (`motivo_de_ocr`): las que no tienen texto nativo
+y las que solo tienen un texto RESIDUAL (un pie «Escaneado con CamScanner»)
+sobre una IMAGEN que tapa al menos la mitad de la pagina. Las paginas con texto
+nativo de verdad NO pasan por OCR. El coste esta acotado: el PDF se escribe una
+vez y se dibuja por rangos (`rasterizer.SesionDeRasterizado`), y el numero de
+paginas leidas con OCR tiene tope. Sin proveedor o sin rasterizador el
+adaptador hace lo de antes (y declara las paginas de imagen que no ha podido
+leer en `pdf_pages_image_without_ocr`).
 """
 from __future__ import annotations
 
@@ -53,11 +68,11 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from .. import errors
+from ...ocr_config import DEFECTO_MAX_PAGINAS as DEFECTO_MAX_PAGINAS_OCR
 from ..base import (
     AdapterOutput,
     EpisodeDraft,
     IngestOptions,
-    Provider,
     SourceAdapter,
     SourceInput,
     provider_step,
@@ -73,7 +88,15 @@ from .visual import (
     VisualResult,
     _episode_from_result,
     exigir_proveedor_permitido,
+    proveedor_de_traza,
 )
+
+#: Diagnosticos de pagina que significan «se leyo y no hay texto». Todo lo
+#: demas es un FALLO de la lectura y se declara aparte.
+OCR_SIN_TEXTO = "OCR_NO_TEXT_DETECTED"
+DIAGNOSTICOS_SIN_TEXTO = frozenset({OCR_SIN_TEXTO, "NO_CONTENT_DETECTED"})
+#: Pagina que necesitaba OCR y no se leyo por el tope de paginas.
+OCR_FUERA_DE_TOPE = "OCR_FUERA_DE_TOPE"
 
 #: Caracteres no blancos minimos para considerar que una pagina tiene texto
 #: nativo aprovechable. Por debajo, la pagina se enruta a OCR en vez de dar por
@@ -182,54 +205,152 @@ def _text_outside_pages(reader: Any) -> bool:
     return False
 
 
+#: F-3. Una pagina cuyo texto nativo es RESIDUAL --un pie «Escaneado con
+#: CamScanner», un numero de pagina-- y cuyo contenido es una IMAGEN grande es
+#: un escaneo, y se lee con OCR. Criterio por cobertura de imagen: al menos
+#: esta fraccion del area de la pagina tapada por imagenes...
+COBERTURA_MINIMA_DE_IMAGEN = 0.5
+#: ...y como mucho estos caracteres no blancos de texto nativo (una pagina de
+#: libro tiene miles; un pie, decenas).
+TEXTO_RESIDUAL_MAX = 200
+#: Operaciones del flujo de contenido que se miran para medir la cobertura.
+#: Una pagina normal tiene cientos; el tope acota el coste de una patologica.
+MAX_OPERACIONES_DE_CONTENIDO = 20000
+
+#: Por que una pagina necesita OCR.
+SIN_TEXTO_NATIVO = "NO_NATIVE_TEXT"
+IMAGEN_DOMINANTE = "IMAGE_DOMINANT"
+
+
+def _producto(m: list[float], ctm: list[float]) -> list[float]:
+    a1, b1, c1, d1, e1, f1 = m
+    a2, b2, c2, d2, e2, f2 = ctm
+    return [a1 * a2 + b1 * c2, a1 * b2 + b1 * d2,
+            c1 * a2 + d1 * c2, c1 * b2 + d1 * d2,
+            e1 * a2 + f1 * c2 + e2, e1 * b2 + f1 * d2 + f2]
+
+
+def cobertura_de_imagen(page: Any) -> float:
+    """Fraccion [0,1] del area de la pagina tapada por IMAGENES.
+
+    Se recorre el flujo de contenido siguiendo la matriz de transformacion
+    (`q`/`Q`/`cm`): una imagen (`Do` de un XObject `/Image`, o imagen en linea)
+    ocupa el cuadrado unidad transformado, de area |a*d - b*c|. Es la
+    alternativa equivalente a extraer las imagenes embebidas: dice CUANTO de la
+    pagina es imagen y DONDE (la pagina se rasteriza entera y el OCR mide las
+    cajas en coordenadas de PAGINA, que es lo que la evidencia necesita).
+    Cualquier fallo al mirarla es 0.0: sin poder medirla no se afirma nada.
+    """
+    try:
+        caja = page.mediabox
+        area = abs(float(caja.width) * float(caja.height))
+        if area <= 0:
+            return 0.0
+        contenido = page.get_contents()
+        if contenido is None:
+            return 0.0
+        recursos = page.get("/Resources")
+        recursos = recursos.get_object() if recursos is not None else {}
+        xobjetos = recursos.get("/XObject") if hasattr(recursos, "get") else None
+        xobjetos = xobjetos.get_object() if xobjetos is not None else {}
+        ctm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+        pila: list[list[float]] = []
+        tapado = 0.0
+        for n, (operandos, operador) in enumerate(contenido.operations):
+            if n >= MAX_OPERACIONES_DE_CONTENIDO:
+                break
+            if operador == b"q":
+                pila.append(list(ctm))
+            elif operador == b"Q":
+                ctm = pila.pop() if pila else [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+            elif operador == b"cm" and len(operandos) == 6:
+                ctm = _producto([float(x) for x in operandos], ctm)
+            elif operador in (b"Do", b"INLINE IMAGE"):
+                if operador == b"Do":
+                    nombre = operandos[0] if operandos else None
+                    objeto = xobjetos.get(nombre) if nombre is not None else None
+                    objeto = objeto.get_object() if objeto is not None else None
+                    if objeto is None or objeto.get("/Subtype") != "/Image":
+                        continue
+                tapado += abs(ctm[0] * ctm[3] - ctm[1] * ctm[2])
+        return max(0.0, min(1.0, tapado / area))
+    except SERVER_FAILURES:
+        raise
+    except Exception:  # noqa: BLE001 - sin poder medirla no se afirma nada
+        return 0.0
+
+
+def motivo_de_ocr(page: Any, text: str, *, min_chars: int = MIN_NATIVE_CHARS) -> Optional[str]:
+    """`None` si el texto nativo vale; si no, POR QUE la pagina necesita OCR.
+
+    La MISMA decision en la sonda previa y en el adaptador.
+    """
+    # El umbral de siempre (`strip`), para que una pagina de texto corto que ya
+    # se leia no cambie de camino.
+    if len(text.strip()) < min_chars:
+        return SIN_TEXTO_NATIVO
+    if (len("".join(text.split())) <= TEXTO_RESIDUAL_MAX
+            and cobertura_de_imagen(page) >= COBERTURA_MINIMA_DE_IMAGEN):
+        return IMAGEN_DOMINANTE
+    return None
+
+
 @dataclass(frozen=True)
 class NativeTextProbe:
     """Lo que una lectura previa sabe de un PDF antes de procesarlo.
 
-    `first_page` es la primera pagina con texto nativo (desde 1) o `None`.
-    `unreadable_pages` son las paginas que pypdf no pudo leer HASTA esa (si no
-    hay ninguna con texto, todas las ilegibles). `text_outside_pages` solo se
-    calcula cuando `first_page` es `None`.
+    `first_page` es la primera pagina con texto nativo aprovechable (desde 1)
+    o `None`. `unreadable_pages` son las paginas que pypdf no pudo leer HASTA
+    esa (si no hay ninguna con texto, todas las ilegibles MIRADAS).
+    `text_outside_pages` solo se calcula cuando `first_page` es `None`.
+    `probed_pages` es cuantas paginas se miraron: menos que `pages` si la
+    sonda llego a su tope sin encontrar texto.
     """
 
     first_page: Optional[int]
     pages: int
     unreadable_pages: tuple[int, ...] = ()
     text_outside_pages: bool = False
+    probed_pages: int = 0
 
 
 def probe_native_text(
-    data: bytes, *, min_chars: int = MIN_NATIVE_CHARS, where: str = "PDF"
+    data: bytes, *, min_chars: int = MIN_NATIVE_CHARS, where: str = "PDF",
+    max_pages: Optional[int] = None,
 ) -> NativeTextProbe:
     """Busca la primera pagina con texto nativo. Se PARA en cuanto la encuentra.
 
     Existe para que la ingesta pueda decir ANTES de gastar la corrida que un
     PDF no tiene texto: sin esto, un PDF escaneado recorria la cadena entera y
     terminaba «bien» con cero menciones. Con un PDF normal mira una o dos
-    paginas; solo recorre el documento entero cuando no hay texto en ninguna.
+    paginas. Sin texto en ninguna, mira como mucho `max_pages` (F-3: un PDF
+    de miles de paginas escaneadas no se recorre entero antes de empezar).
 
-    Mismo criterio y misma llamada que `PdfAdapter.extract` (`extract_text` y
-    el umbral `min_chars`), y la misma tolerancia: una pagina que no se puede
-    leer se anota y se sigue. Levanta `NormalizationError` si el PDF no se
-    puede abrir (`CORRUPT_SOURCE`, `EMPTY_SOURCE`) o pide contrasena
-    (`PASSWORD_REQUIRED`).
+    Mismo criterio que `PdfAdapter.extract` (`motivo_de_ocr`: umbral de
+    caracteres y cobertura de imagen), y la misma tolerancia: una pagina que
+    no se puede leer se anota y se sigue. Levanta `NormalizationError` si el
+    PDF no se puede abrir (`CORRUPT_SOURCE`, `EMPTY_SOURCE`) o pide
+    contrasena (`PASSWORD_REQUIRED`).
     """
     reader = _open_reader(data, where)
     total = len(reader.pages)
     if not total:
         raise errors.NormalizationError(errors.EMPTY_SOURCE, f"{where} no tiene paginas")
+    tope = total if max_pages is None else max(1, min(total, int(max_pages)))
     ilegibles: list[int] = []
-    for index in range(total):
+    for index in range(tope):
         try:
-            text = reader.pages[index].extract_text() or ""
+            page = reader.pages[index]
+            text = page.extract_text() or ""
         except SERVER_FAILURES:
             raise
         except Exception:  # noqa: BLE001 - la pagina, no el documento
             ilegibles.append(index + 1)
             continue
-        if len(text.strip()) >= min_chars:
-            return NativeTextProbe(index + 1, total, tuple(ilegibles))
-    return NativeTextProbe(None, total, tuple(ilegibles), _text_outside_pages(reader))
+        if motivo_de_ocr(page, text, min_chars=min_chars) is None:
+            return NativeTextProbe(index + 1, total, tuple(ilegibles), probed_pages=index + 1)
+    return NativeTextProbe(None, total, tuple(ilegibles), _text_outside_pages(reader),
+                           probed_pages=tope)
 
 
 def first_page_with_native_text(
@@ -240,7 +361,7 @@ def first_page_with_native_text(
 
 
 class PdfAdapter(SourceAdapter):
-    """`PDF`: extraccion de texto por pagina; sin texto -> pendiente de OCR."""
+    """`PDF`: extraccion de texto por pagina; sin texto -> OCR local o pendiente."""
 
     name = "knowledge_v3.multimodal.adapters.pdf"
     source_kinds = ("PDF",)
@@ -251,32 +372,45 @@ class PdfAdapter(SourceAdapter):
     min_native_chars = MIN_NATIVE_CHARS
 
     def __init__(self, ocr_provider: Optional[Any] = None,
-                 rasterizer: Optional[Any] = None) -> None:
+                 rasterizer: Optional[Any] = None,
+                 max_ocr_pages: Optional[int] = None) -> None:
         #: F-3. Los dos o ninguno: sin rasterizador no hay imagen que leer, y
         #: sin proveedor no hay quien la lea.
         self.ocr_provider = ocr_provider
         self.rasterizer = rasterizer
+        #: Paginas que se leen con OCR en un documento. Las que pasan del tope
+        #: se DECLARAN (`pdf_pages_ocr_over_limit`), no se leen.
+        self.max_ocr_pages = int(max_ocr_pages) if max_ocr_pages else DEFECTO_MAX_PAGINAS_OCR
 
     @property
     def ocr_enabled(self) -> bool:
         return self.ocr_provider is not None and self.rasterizer is not None
 
-    def _ocr_page(
-        self, source: SourceInput, options: IngestOptions, page: int,
-        results: list[VisualResult],
-    ) -> tuple[Optional[EpisodeDraft], Optional[str]]:
-        """Pagina sin texto nativo -> `(episodio OCR_TEXT, None)` o `(None, diagnostico)`.
+    def _paginas_dibujadas(self, data: bytes, paginas: list[int]):
+        """`(pagina, png, diagnostico)` por pagina, escribiendo el PDF UNA vez."""
+        sesion = getattr(self.rasterizer, "sesion", None)
+        if sesion is not None:
+            with sesion(data) as abierta:
+                yield from abierta.paginas(paginas)
+            return
+        for pagina in paginas:  # un rasterizador sin sesiones (dobles de prueba)
+            try:
+                yield pagina, self.rasterizer.rasterize(data, pagina), None
+            except SERVER_FAILURES:
+                raise
+            except Exception:  # noqa: BLE001 - la pagina, no el documento
+                yield pagina, None, "OCR_PAGINA_NO_RASTERIZABLE"
 
-        Un fallo de ESTA pagina (no se puede dibujar, el OCR falla o no ve
-        texto) devuelve su diagnostico y el documento sigue. Los fallos del
-        servidor y la violacion de politica suben.
+    def _ocr_png(
+        self, png: bytes, options: IngestOptions, page: int,
+        results: list[VisualResult],
+    ) -> tuple[Optional[EpisodeDraft], str]:
+        """PNG de una pagina -> `(episodio OCR_TEXT, "")` o `(None, diagnostico)`.
+
+        Un fallo de ESTA pagina (el OCR falla o no ve texto) devuelve su
+        diagnostico y el documento sigue. Los fallos del servidor y la
+        violacion de politica suben.
         """
-        try:
-            png = self.rasterizer.rasterize(source.data, page)
-        except SERVER_FAILURES:
-            raise
-        except Exception as exc:  # noqa: BLE001 - la pagina, no el documento
-            return None, f"OCR_PAGINA_NO_RASTERIZABLE:{type(exc).__name__}"
         region = VisualRegion(bbox=dict(FULL_PAGE_BBOX), region_id=f"p{page}", page=page)
         try:
             result = self.ocr_provider.recognize(
@@ -290,8 +424,10 @@ class PdfAdapter(SourceAdapter):
             )
         except SERVER_FAILURES:
             raise
-        except (subprocess.SubprocessError, OSError) as exc:
-            return None, f"OCR_FALLIDO:{type(exc).__name__}"
+        except subprocess.TimeoutExpired:
+            return None, "OCR_TIEMPO_AGOTADO"
+        except (subprocess.SubprocessError, OSError):
+            return None, "OCR_FALLIDO"
         if result is None:
             return None, "OCR_SIN_RESPUESTA"
         if result.mode != MODE_OCR:
@@ -304,19 +440,17 @@ class PdfAdapter(SourceAdapter):
         exigir_proveedor_permitido(result.provider, options)
         episode = _episode_from_result(result, region)
         if not episode.text:
-            return None, str(result.metadata.get("diagnostic") or "OCR_NO_TEXT_DETECTED")
+            return None, str(result.metadata.get("diagnostic") or OCR_SIN_TEXTO)
         results.append(result)
-        return episode, None
+        return episode, ""
 
     @staticmethod
     def _ocr_step(results: list[VisualResult]) -> dict:
         first = results[0]
-        provider = {
-            "local": Provider.LOCAL,
-            "ollama": Provider.OLLAMA,
-        }.get(first.provider, Provider.EXTERNAL)
+        # La MISMA tabla que la via visual: la traza no puede firmar «local»
+        # lo que la puerta N-1 no admitiria como local.
         return provider_step(
-            STEP_VISION, provider, first.name, first.version,
+            STEP_VISION, proveedor_de_traza(first.provider), first.name, first.version,
             ["text", "bbox", "confidence"], model=first.model,
         )
 
@@ -329,8 +463,6 @@ class PdfAdapter(SourceAdapter):
             exigir_proveedor_permitido(
                 str(getattr(self.ocr_provider, "provider_kind", "") or ""), options
             )
-        ocr_results: list[VisualResult] = []
-        ocr_pages: list[int] = []
         reader = _open_reader(source.data, source.original_name)
         try:
             pages = list(reader.pages)
@@ -346,9 +478,12 @@ class PdfAdapter(SourceAdapter):
                 errors.EMPTY_SOURCE, f"{source.original_name} no tiene paginas"
             )
 
-        episodes: list[EpisodeDraft] = []
-        with_text = 0
-        pending: list[int] = []
+        # Los episodios se guardan POR PAGINA y se ordenan al final: el OCR
+        # corre despues de la primera pasada, y el orden del documento no
+        # puede depender de eso.
+        por_pagina: dict[int, list[EpisodeDraft]] = {}
+        nativos: dict[int, str] = {}
+        candidatas: list[tuple[int, str]] = []  # (pagina, motivo)
         unreadable: list[int] = []
         for index, page in enumerate(pages, start=1):
             try:
@@ -357,7 +492,7 @@ class PdfAdapter(SourceAdapter):
                 raise
             except Exception as exc:  # noqa: BLE001 - la pagina, no el documento
                 unreadable.append(index)
-                episodes.append(
+                por_pagina[index] = [
                     EpisodeDraft(
                         modality="IMAGE",
                         text=None,
@@ -371,39 +506,14 @@ class PdfAdapter(SourceAdapter):
                             "error_type": type(exc).__name__,
                         },
                     )
-                )
+                ]
                 continue
-            if len(text.strip()) >= self.min_native_chars:
-                with_text += 1
-                episodes.extend(episodes_from_text(join_wrapped_lines(text), page=index))
+            motivo = motivo_de_ocr(page, text, min_chars=self.min_native_chars)
+            if motivo is None:
+                por_pagina[index] = episodes_from_text(join_wrapped_lines(text), page=index)
             else:
-                ocr_diagnostic = None
-                if self.ocr_enabled:
-                    ocr_episode, ocr_diagnostic = self._ocr_page(
-                        source, options, index, ocr_results)
-                    if ocr_episode is not None:
-                        ocr_pages.append(index)
-                        episodes.append(ocr_episode)
-                        continue
-                pending.append(index)
-                episodes.append(
-                    EpisodeDraft(
-                        modality="IMAGE",
-                        text=None,
-                        page=index,
-                        bbox={**FULL_PAGE_BBOX, "page": index},
-                        quality=pending_quality(NO_NATIVE_TEXT),
-                        metadata={
-                            "pending_reason": "NO_NATIVE_TEXT",
-                            "next_adapters": ["OCR_TEXT", "HTR_TEXT", "IMAGE_DESCRIPTION"],
-                            "native_characters": len(text.strip()),
-                        },
-                    )
-                )
-                if ocr_diagnostic is not None:
-                    # El OCR SI se intento y no leyo nada: se dice por que,
-                    # para no confundirla con una pagina que nadie miro.
-                    episodes[-1].metadata["ocr_diagnostic"] = ocr_diagnostic
+                nativos[index] = text
+                candidatas.append((index, motivo))
 
         if len(unreadable) == len(pages):
             # NI UNA pagina se pudo leer: eso ya no es «una pagina rota», es un
@@ -412,6 +522,70 @@ class PdfAdapter(SourceAdapter):
                 errors.CORRUPT_SOURCE,
                 f"{source.original_name}: ninguna de sus {len(pages)} paginas se puede leer",
             )
+
+        # F-3. OCR de las paginas que lo necesitan, HASTA el tope.
+        ocr_results: list[VisualResult] = []
+        leidas: dict[int, EpisodeDraft] = {}
+        diagnosticos: dict[int, str] = {}
+        fuera_de_tope: list[int] = []
+        if self.ocr_enabled and candidatas:
+            a_leer = [pagina for pagina, _ in candidatas][: self.max_ocr_pages]
+            fuera_de_tope = [pagina for pagina, _ in candidatas][self.max_ocr_pages:]
+            for pagina, png, diagnostico in self._paginas_dibujadas(source.data, a_leer):
+                if png is None:
+                    diagnosticos[pagina] = diagnostico or "OCR_PAGINA_NO_RASTERIZABLE"
+                    continue
+                episodio, diagnostico = self._ocr_png(png, options, pagina,
+                                                      ocr_results)
+                if episodio is not None:
+                    leidas[pagina] = episodio
+                else:
+                    diagnosticos[pagina] = diagnostico
+
+        with_text = sum(1 for p in por_pagina if p not in unreadable)
+        pending: list[int] = []
+        failed: dict[str, str] = {}
+        image_without_ocr: list[int] = []
+        for pagina, motivo in candidatas:
+            if pagina in leidas:
+                por_pagina[pagina] = [leidas[pagina]]
+                continue
+            diagnostico = diagnosticos.get(pagina)
+            if diagnostico is not None and diagnostico not in DIAGNOSTICOS_SIN_TEXTO:
+                failed[str(pagina)] = diagnostico
+            if motivo == IMAGEN_DOMINANTE:
+                # Escaneo con un pie de texto nativo: si el OCR no lo ha leido,
+                # al menos se lee lo nativo, y lo que falta se declara.
+                with_text += 1
+                por_pagina[pagina] = episodes_from_text(
+                    join_wrapped_lines(nativos[pagina]), page=pagina)
+                if not self.ocr_enabled:
+                    image_without_ocr.append(pagina)
+                continue
+            pending.append(pagina)
+            episodio = EpisodeDraft(
+                modality="IMAGE",
+                text=None,
+                page=pagina,
+                bbox={**FULL_PAGE_BBOX, "page": pagina},
+                quality=pending_quality(NO_NATIVE_TEXT),
+                metadata={
+                    "pending_reason": "NO_NATIVE_TEXT",
+                    "next_adapters": ["OCR_TEXT", "HTR_TEXT", "IMAGE_DESCRIPTION"],
+                    "native_characters": len(nativos[pagina].strip()),
+                },
+            )
+            if diagnostico is not None:
+                # El OCR SI se intento y no leyo nada: se dice por que, para no
+                # confundirla con una pagina que nadie miro.
+                episodio.metadata["ocr_diagnostic"] = diagnostico
+            elif pagina in fuera_de_tope:
+                episodio.metadata["ocr_diagnostic"] = OCR_FUERA_DE_TOPE
+            por_pagina[pagina] = [episodio]
+
+        episodes: list[EpisodeDraft] = []
+        for pagina in sorted(por_pagina):
+            episodes.extend(por_pagina[pagina])
 
         trace_steps = [self.local_step(["episodes", "text", "page", "evidence_fragments"])]
         report: dict[str, Any] = {
@@ -422,9 +596,16 @@ class PdfAdapter(SourceAdapter):
         }
         if self.ocr_enabled:
             # Solo cuando habia OCR: sin el, el informe queda como antes.
-            report["pdf_pages_ocr"] = ocr_pages
+            report["pdf_pages_ocr"] = sorted(leidas)
             if ocr_results:
                 trace_steps.insert(0, self._ocr_step(ocr_results))
+        # Solo si las hay: un PDF que se leyo entero no gana claves vacias.
+        if failed:
+            report["pdf_pages_ocr_failed"] = failed
+        if fuera_de_tope:
+            report["pdf_pages_ocr_over_limit"] = fuera_de_tope
+        if image_without_ocr:
+            report["pdf_pages_image_without_ocr"] = image_without_ocr
         return AdapterOutput(
             source_kind="PDF",
             mime_type="application/pdf",

@@ -337,6 +337,15 @@ CATALOGO: dict[str, str] = {
         "Este fichero no se puede abrir como imagen: esta danado o no es del "
         "formato que dice su extension. No se ha ingerido nada. Prueba a "
         "guardarlo de nuevo como PNG o JPEG.",
+    "IMAGEN_DEMASIADO_GRANDE":
+        "Esta imagen es demasiado grande para leerla con OCR (pasa del tamano "
+        "maximo en pixeles que acepta el servidor). No se ha ingerido nada. "
+        "Prueba a reducirla o a escanearla a menos resolucion.",
+    "OCR_FALLIDO":
+        "El OCR del servidor ha fallado al leer esta fuente (se ha roto o ha "
+        "tardado mas de lo permitido en alguna pagina). No es que no tenga "
+        "texto: no se ha podido leer. No se ha ingerido nada. Si se repite con "
+        "el mismo fichero, avisa a quien administra el servicio.",
     "INTERPRETACION_VISUAL_NO_CONFIGURADA":
         "Este tipo de imagen (dibujo, mapa, diagrama o manuscrito) necesita "
         "interpretacion visual, que no esta configurada: no tiene texto "
@@ -470,12 +479,43 @@ CARENCIAS = {
         "El OCR local no esta instalado en el servidor, asi que las paginas "
         "escaneadas de este PDF no se han leido; el resto si. Avisa a quien "
         "administra el servicio; la pantalla de salud dice que falta.",
-    # F-1/F-5. De la imagen se ha leido el texto impreso, pero lo que es dibujo
-    # no se ha interpretado.
+    # F-3. Paginas en las que el OCR FALLO (no se pudieron dibujar, Tesseract
+    # se rompio o agoto su plazo): no son paginas sin texto.
+    "PDF_PAGINAS_OCR_FALLIDO":
+        "En algunas paginas escaneadas de este PDF el OCR ha fallado (no se "
+        "han podido convertir en imagen, o el OCR se ha roto o ha tardado "
+        "demasiado). No es que no tengan texto: no se han podido leer. El "
+        "resumen dice cuales y por que; el resto del documento si se ha "
+        "procesado.",
+    "PDF_PAGINAS_OCR_FUERA_DE_TOPE":
+        "Este PDF tiene mas paginas escaneadas de las que el servidor lee con "
+        "OCR en una sola ingesta; las que pasan del tope no se han leido. El "
+        "resumen dice cuantas son. Divide el documento o pide que se suba el "
+        "tope (S9K_OCR_MAX_PAGINAS).",
+    "IMAGEN_PAGINAS_SIN_TEXTO":
+        "Algunas paginas de esta imagen no tienen texto impreso que el OCR "
+        "pueda leer; el resto si se ha leido. El resumen dice cuantas son.",
+    "IMAGEN_PAGINAS_OCR_FALLIDO":
+        "En algunas paginas de esta imagen el OCR ha fallado (es demasiado "
+        "grande, no se puede abrir, o el OCR se ha roto o ha tardado demasiado). "
+        "No es que no tengan texto: no se han podido leer. El resumen dice "
+        "cuales y por que.",
+    "IMAGEN_PAGINAS_FUERA_DE_TOPE":
+        "Esta imagen tiene mas paginas de las que el servidor lee con OCR en "
+        "una sola ingesta; las que pasan del tope no se han leido. El resumen "
+        "dice cuantas son.",
+    # F-1/F-5. Solo cuando el OCR ha MEDIDO en la imagen contenido que no es el
+    # texto que ha leido.
     "IMAGEN_SIN_INTERPRETACION_VISUAL":
-        "Se ha leido el texto impreso de la imagen con OCR. Lo que en ella es "
-        "dibujo, mapa o diagrama no se ha interpretado: necesita "
-        "interpretacion visual, que no esta configurada.",
+        "Se ha leido el texto impreso de la imagen con OCR. La imagen tiene "
+        "ademas otro contenido (dibujo, mapa, diagrama o sello) que no se ha "
+        "interpretado: necesita interpretacion visual, que no esta "
+        "configurada.",
+    # La frase NEUTRA: no se afirma que haya nada mas que texto.
+    "IMAGEN_SOLO_TEXTO_IMPRESO":
+        "De esta imagen se ha leido el texto impreso con OCR. Las imagenes "
+        "solo se leen como texto: no se describe ni se interpreta su "
+        "contenido visual.",
     # P2-4. Paginas que pypdf no pudo leer: se saltaron y el resto del libro
     # siguio. No es que esten escaneadas: es que no se pueden abrir.
     "PDF_PAGINAS_ILEGIBLES":

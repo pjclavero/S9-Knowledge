@@ -2,46 +2,68 @@
 
 POR QUE EXISTE (F-3)
 --------------------
-Un PDF escaneado no tiene texto: cada pagina es una imagen. El adaptador PDF ya
-marcaba esas paginas como pendientes (`NO_NATIVE_TEXT`), y nadie las consumia.
-Para leerlas con el OCR local (Tesseract, carril `OCR_TEXT`) hay que convertir
-cada pagina en una imagen; eso es lo unico que hace este modulo.
+Un PDF escaneado no tiene texto: cada pagina es una imagen. Para leerla con el
+OCR local (Tesseract, carril `OCR_TEXT`) hay que convertirla en imagen; eso es
+lo unico que hace este modulo. No interpreta, no lee texto y no manda nada
+fuera de la maquina.
 
-Es una dependencia del SISTEMA, igual que Tesseract: `poppler-utils` lo instala
-el despliegue (`deploy/scripts/install.sh`) y lo vigilan el preflight y la
-salud. No hay paquete de Python nuevo en el lock.
+Es una dependencia del SISTEMA, igual que Tesseract: `poppler-utils` lo
+declara el despliegue y lo vigilan el preflight y la salud.
 
-QUE NO HACE
------------
-No interpreta, no lee texto y no manda nada fuera de la maquina: entra un PDF y
-sale un PNG de una pagina. Un fallo de una pagina (pdftoppm que no puede
-dibujarla) es un fallo de ESA pagina: el adaptador la deja pendiente y sigue.
+COSTE ACOTADO
+-------------
+* El PDF se escribe UNA vez por sesion (`SesionDeRasterizado`) y `pdftoppm`
+  dibuja RANGOS de paginas (`-f`/`-l`) sobre ese mismo fichero, en lotes de
+  `PAGINAS_POR_LOTE`. Nunca se reescribe el PDF por pagina.
+* El tamano de cada pagina dibujada esta acotado: `-scale-to` fija el lado
+  largo (`LADO_RASTER`, ~300 ppp en A4) sea cual sea el tamano declarado de la
+  pagina; una pagina de diez metros no produce una imagen de diez metros.
+* Si un lote falla, se reintenta pagina a pagina para que una pagina mala no
+  se lleve a las demas; la que falla vuelve con su diagnostico
+  (`OCR_PAGINA_NO_RASTERIZABLE`, `OCR_TIEMPO_AGOTADO`), no como «sin texto».
+* Cada imagen se borra en cuanto se ha leido.
 
 ESCRITURA TEMPORAL
 ------------------
-`pdftoppm` lee un fichero y escribe otro: los dos viven en un directorio
-temporal privado del proceso que se borra al terminar cada pagina (clase TMP
-del inventario de escrituras, `deploy/tests/test_h06_h08_inventario_escrituras.py`).
+El PDF y las imagenes viven en un `TemporaryDirectory` privado de la sesion,
+que se borra al cerrarla (clase TMP del inventario de escrituras). En la
+ingesta nace dentro del directorio temporal de ESA ingesta (`temp_dir`,
+`pipeline/ocr_temporal`), que se borra en su `finally` y, si al proceso lo
+mataron antes, al arrancar la ingesta siguiente.
+
+`pdftoppm` corre en el MISMO grupo de procesos que la ingesta
+(`providers/_proceso`): si se cancela el trabajo o vence su plazo, el
+`killpg` de `jobs/limites` lo alcanza.
 """
 from __future__ import annotations
 
 import os
-import shutil
+import re
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Iterator, Optional
 
-#: Resolucion de rasterizado. 300 ppp es la que Tesseract recomienda para texto
-#: impreso de cuerpo normal; por debajo pierde letras pequenas.
-DPI_POR_DEFECTO = 300
+from . import _proceso
 
-#: Plazo de una pagina. Una pagina normal tarda menos de un segundo.
+#: Lado largo de la pagina dibujada, en pixeles. 3508 px es un A4 a 300 ppp,
+#: la resolucion que Tesseract recomienda para texto impreso de cuerpo normal.
+LADO_RASTER = 3508
+
+#: Paginas que se dibujan en una sola llamada a `pdftoppm`.
+PAGINAS_POR_LOTE = 8
+
+#: Plazo de UNA pagina. Una pagina normal tarda menos de un segundo; el de un
+#: lote es este por el numero de paginas del lote.
 SEGUNDOS_POR_PAGINA = 120.0
 
-#: Variable con la que el despliegue puede fijar el binario (como
-#: `S9K_TESSERACT_CMD` para Tesseract). Sin ella se busca en el `PATH`.
+#: Variable historica con la que el despliegue fija el binario. El producto
+#: pasa la ruta ya resuelta por `ocr_config.ConfiguracionOcr`.
 ENV_PDFTOPPM_CMD = "S9K_PDFTOPPM_CMD"
+
+#: Diagnosticos de una pagina que no se pudo dibujar.
+OCR_PAGINA_NO_RASTERIZABLE = "OCR_PAGINA_NO_RASTERIZABLE"
+OCR_TIEMPO_AGOTADO = "OCR_TIEMPO_AGOTADO"
 
 
 class RasterizerNotAvailable(RuntimeError):
@@ -53,20 +75,120 @@ class PaginaNoRasterizable(RuntimeError):
 
 
 def find_pdftoppm(configured: Optional[str] = None) -> Optional[str]:
-    for candidato in (configured, os.environ.get(ENV_PDFTOPPM_CMD), shutil.which("pdftoppm")):
+    """Ruta de pdftoppm. DECLARADA = solo esa; si no, la variable y el PATH."""
+    if configured:
+        return str(Path(configured)) if Path(configured).is_file() else None
+    for candidato in (os.environ.get(ENV_PDFTOPPM_CMD), _which("pdftoppm")):
         if candidato and Path(candidato).is_file():
             return str(Path(candidato))
     return None
 
 
+def _which(nombre: str) -> Optional[str]:
+    import shutil
+
+    return shutil.which(nombre)
+
+
+def _rangos(paginas: Iterable[int], lote: int) -> list[tuple[int, int]]:
+    """[1,2,3,7,8] -> [(1,3),(7,8)], cortando cada rango en lotes de `lote`."""
+    rangos: list[tuple[int, int]] = []
+    for pagina in sorted(set(paginas)):
+        if rangos and pagina == rangos[-1][1] + 1 and pagina - rangos[-1][0] < lote:
+            rangos[-1] = (rangos[-1][0], pagina)
+        else:
+            rangos.append((pagina, pagina))
+    return rangos
+
+
+_NUMERO = re.compile(r"-(\d+)\.png$")
+
+
+class SesionDeRasterizado:
+    """Un PDF escrito UNA vez y dibujado por rangos. Usar con `with`."""
+
+    def __init__(self, rasterizador: "PdftoppmRasterizer", data: bytes) -> None:
+        self._r = rasterizador
+        self._data = data
+        self._carpeta: Optional[tempfile.TemporaryDirectory] = None
+
+    def __enter__(self) -> "SesionDeRasterizado":
+        self._carpeta = tempfile.TemporaryDirectory(prefix="pdftoppm-", dir=self._r.temp_dir)
+        self._pdf = Path(self._carpeta.name) / "fuente.pdf"
+        self._pdf.write_bytes(self._data)
+        return self
+
+    def __exit__(self, *exc) -> None:
+        if self._carpeta is not None:
+            self._carpeta.cleanup()
+            self._carpeta = None
+
+    def _dibujar(self, primera: int, ultima: int) -> dict[int, Path]:
+        raiz = Path(self._carpeta.name) / f"p{primera}"
+        _proceso.ejecutar(
+            # `-hide-annotations`: se lee la PAGINA, no las notas ni los campos
+            # de formulario que flotan encima (tampoco los lee la extraccion de
+            # texto nativo; un icono de nota no es texto).
+            [self._r.executable, "-png", "-gray", "-hide-annotations",
+             "-scale-to", str(self._r.lado),
+             "-f", str(primera), "-l", str(ultima), str(self._pdf), str(raiz)],
+            timeout=self._r.timeout_seconds * (ultima - primera + 1),
+        )
+        hechas: dict[int, Path] = {}
+        for fichero in Path(self._carpeta.name).glob(f"{raiz.name}-*.png"):
+            numero = _NUMERO.search(fichero.name)
+            if numero:
+                hechas[int(numero.group(1))] = fichero
+        return hechas
+
+    def paginas(self, paginas: Iterable[int]) -> Iterator[tuple[int, Optional[bytes], Optional[str]]]:
+        """`(pagina, png, None)` o `(pagina, None, diagnostico)`, en orden.
+
+        Es un generador: quien deja de pedir (porque ya encontro texto) no
+        paga el dibujo del resto.
+        """
+        for primera, ultima in _rangos(paginas, self._r.lote):
+            fallo_del_lote = OCR_PAGINA_NO_RASTERIZABLE
+            try:
+                hechas = self._dibujar(primera, ultima)
+            except subprocess.TimeoutExpired:
+                hechas, fallo_del_lote = None, OCR_TIEMPO_AGOTADO
+            except (subprocess.CalledProcessError, OSError):
+                hechas = None
+            for pagina in range(primera, ultima + 1):
+                if hechas is None and primera != ultima:
+                    # El lote fallo entero: esta pagina, sola.
+                    try:
+                        sola = self._dibujar(pagina, pagina)
+                    except subprocess.TimeoutExpired:
+                        yield pagina, None, OCR_TIEMPO_AGOTADO
+                        continue
+                    except (subprocess.CalledProcessError, OSError):
+                        yield pagina, None, OCR_PAGINA_NO_RASTERIZABLE
+                        continue
+                    fichero = sola.get(pagina)
+                elif hechas is None:
+                    yield pagina, None, fallo_del_lote
+                    continue
+                else:
+                    fichero = hechas.get(pagina)
+                if fichero is None or not fichero.is_file():
+                    yield pagina, None, OCR_PAGINA_NO_RASTERIZABLE
+                    continue
+                png = fichero.read_bytes()
+                fichero.unlink()
+                yield pagina, png, None
+
+
 class PdftoppmRasterizer:
-    """Una pagina de PDF -> PNG en escala de grises, con `pdftoppm`."""
+    """Paginas de PDF -> PNG en escala de grises, con `pdftoppm`."""
 
     name = "pdftoppm"
     provider_kind = "local"
 
-    def __init__(self, executable: Optional[str] = None, *, dpi: int = DPI_POR_DEFECTO,
-                 timeout_seconds: float = SEGUNDOS_POR_PAGINA) -> None:
+    def __init__(self, executable: Optional[str] = None, *, lado: int = LADO_RASTER,
+                 timeout_seconds: float = SEGUNDOS_POR_PAGINA,
+                 lote: int = PAGINAS_POR_LOTE, temp_dir: Optional[str] = None) -> None:
         resuelto = find_pdftoppm(executable)
         if not resuelto:
             raise RasterizerNotAvailable(
@@ -74,43 +196,31 @@ class PdftoppmRasterizer:
                 f"{ENV_PDFTOPPM_CMD} o instala el paquete poppler-utils"
             )
         self.executable = resuelto
-        self.dpi = int(dpi)
+        self.lado = int(lado)
         self.timeout_seconds = timeout_seconds
+        self.lote = max(1, int(lote))
+        #: Donde nace la sesion (el directorio de la ingesta, `pipeline/ocr_temporal`).
+        self.temp_dir = temp_dir
+
+    def sesion(self, data: bytes) -> SesionDeRasterizado:
+        return SesionDeRasterizado(self, data)
 
     def rasterize(self, data: bytes, page: int) -> bytes:
-        """PNG de la pagina `page` (desde 1). `PaginaNoRasterizable` si falla."""
+        """PNG de UNA pagina (desde 1). `PaginaNoRasterizable` si falla."""
         if page < 1:
             raise PaginaNoRasterizable(f"pagina {page} fuera de rango")
-        with tempfile.TemporaryDirectory(prefix="s9k-raster-") as carpeta:
-            entrada = Path(carpeta) / "fuente.pdf"
-            entrada.write_bytes(data)
-            raiz = Path(carpeta) / "pagina"
-            try:
-                subprocess.run(
-                    # `-hide-annotations`: se lee la PAGINA, no las notas ni los
-                    # campos de formulario que flotan encima (tampoco los lee la
-                    # extraccion de texto nativo; un icono de nota no es texto).
-                    [self.executable, "-png", "-gray", "-hide-annotations",
-                     "-r", str(self.dpi),
-                     "-f", str(page), "-l", str(page), "-singlefile",
-                     str(entrada), str(raiz)],
-                    check=True, capture_output=True, timeout=self.timeout_seconds,
-                )
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-                raise PaginaNoRasterizable(
-                    f"pdftoppm no pudo dibujar la pagina {page}: {type(exc).__name__}"
-                ) from exc
-            salida = raiz.with_suffix(".png")
-            if not salida.is_file():
-                raise PaginaNoRasterizable(f"pdftoppm no produjo la pagina {page}")
-            return salida.read_bytes()
+        with self.sesion(data) as sesion:
+            for _pagina, png, diagnostico in sesion.paginas([page]):
+                if png is None:
+                    raise PaginaNoRasterizable(
+                        f"pdftoppm no pudo dibujar la pagina {page}: {diagnostico}")
+                return png
+        raise PaginaNoRasterizable(f"pdftoppm no produjo la pagina {page}")
 
 
 __all__ = [
-    "DPI_POR_DEFECTO",
-    "ENV_PDFTOPPM_CMD",
-    "PaginaNoRasterizable",
-    "PdftoppmRasterizer",
-    "RasterizerNotAvailable",
+    "ENV_PDFTOPPM_CMD", "LADO_RASTER", "OCR_PAGINA_NO_RASTERIZABLE",
+    "OCR_TIEMPO_AGOTADO", "PAGINAS_POR_LOTE", "PaginaNoRasterizable",
+    "PdftoppmRasterizer", "RasterizerNotAvailable", "SesionDeRasterizado",
     "find_pdftoppm",
 ]

@@ -314,6 +314,14 @@ if command -v "${ocr_cmd}" >/dev/null 2>&1; then
     ok "OCR: tesseract presente (${ocr_cmd})"
     ocr_langs="$("${ocr_cmd}" --list-langs 2>&1 || true)"
     for ocr_l in ${ocr_idioma//+/ }; do
+        # La MISMA tabla que el worker (`knowledge_v3/ocr_config.CODIGOS_DE_IDIOMA`):
+        # `es` es `spa` tambien aqui.
+        ocr_l="${ocr_l%%-*}"
+        case "${ocr_l,,}" in
+            de) ocr_l=deu ;; en) ocr_l=eng ;; es) ocr_l=spa ;;
+            fr) ocr_l=fra ;; it) ocr_l=ita ;; pt) ocr_l=por ;;
+            *) ocr_l="${ocr_l,,}" ;;
+        esac
         if printf '%s\n' "${ocr_langs}" | grep -qx "${ocr_l}"; then
             ok "OCR: idioma ${ocr_l} instalado"
         else

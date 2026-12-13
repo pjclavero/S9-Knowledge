@@ -87,6 +87,9 @@ class PipelineConfig:
     #: F-3. Rasterizador de paginas de PDF (`PdftoppmRasterizer`). Con el y con
     #: `visual_provider`, las paginas escaneadas de un PDF se leen con OCR.
     pdf_rasterizer: Any = None
+    #: F-3. Tope de paginas de un PDF que se leen con OCR (`None` = el defecto
+    #: de `ocr_config`, `S9K_OCR_MAX_PAGINAS`).
+    pdf_ocr_max_pages: Optional[int] = None
 
     # -- extraccion ---------------------------------------------------------
     with_temporal: bool = True

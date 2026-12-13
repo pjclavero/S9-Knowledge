@@ -782,32 +782,92 @@ def check_vault(vault_root: Optional[str] = None,
 # OCR local (F-1/F-3): Tesseract + idioma, y pdftoppm para los PDF escaneados
 # ---------------------------------------------------------------------------
 
-def check_ocr(tesseract_cmd: Optional[str] = None, pdftoppm_cmd: Optional[str] = None,
-              idioma: Optional[str] = None, timeout: float = 5.0) -> ComponentResult:
-    """¿Puede este servidor leer imagenes y PDF escaneados? Solo lectura.
+def _configuracion_ocr():
+    """`knowledge_v3.ocr_config`: la MISMA resolucion de configuracion que el worker.
 
-    Mira los MISMOS binarios que usa el worker (`S9K_TESSERACT_CMD`,
-    `S9K_PDFTOPPM_CMD`, o el PATH) y que el idioma pedido (`S9K_OCR_IDIOMA`,
-    `spa` por defecto) este instalado. Sin ellos el servicio funciona para
-    texto y PDF con texto, pero una imagen o un PDF escaneado termina en
+    Modulo de solo biblioteca estandar; se importa del arbol de data-engine
+    como `jobs_client`. `None` si no se puede importar.
+    """
+    raiz = Path(__file__).resolve().parents[3] / "data-engine" / "app"
+    import sys  # noqa: PLC0415
+
+    if raiz.is_dir() and str(raiz) not in sys.path:
+        sys.path.insert(0, str(raiz))
+    try:
+        from knowledge_v3 import ocr_config  # noqa: PLC0415
+    except Exception:  # noqa: BLE001 - un check nunca lanza
+        return None
+    return ocr_config
+
+
+def _entorno_de_unidad(unidad: str, timeout: float = 5.0) -> Optional[Dict[str, str]]:
+    """El entorno VIVO del proceso principal de una unidad, o `None` si no se puede leer.
+
+    Solo lectura y sin privilegios, como `check_state_validation`:
+    `systemctl show -p MainPID` y `/proc/<pid>/environ` (legible por el mismo
+    usuario de servicio).
+    """
+    if not shutil.which("systemctl"):
+        return None
+    try:
+        pid = subprocess.run(["systemctl", "show", "-p", "MainPID", "--value", unidad],
+                             capture_output=True, text=True, timeout=timeout).stdout.strip()
+    except Exception:  # noqa: BLE001 - un check nunca lanza
+        return None
+    if not pid or pid == "0":
+        return None
+    try:
+        crudo = Path("/proc/%s/environ" % pid).read_bytes()
+    except OSError:
+        return None
+    entorno: Dict[str, str] = {}
+    for linea in crudo.split(b"\0"):
+        nombre, igual, valor = linea.partition(b"=")
+        if igual:
+            entorno[nombre.decode("utf-8", "replace")] = valor.decode("utf-8", "replace")
+    return entorno
+
+
+def check_ocr(unidad: str = "s9-knowledge-worker.service",
+              entorno_worker: Optional[Dict[str, str]] = None,
+              timeout: float = 5.0) -> ComponentResult:
+    """¿Puede el WORKER leer imagenes y PDF escaneados? Solo lectura.
+
+    Lo que importa es lo que ve el worker, no el visor: por eso se lee el
+    entorno VIVO del worker (`_entorno_de_unidad`) y se resuelve con la MISMA
+    funcion que usa el worker (`ConfiguracionOcr.desde_entorno`): binarios
+    declarados o del PATH del worker, idiomas con `es`->`spa`. Si ese entorno
+    no se puede leer, el resultado es UNKNOWN «no verificable», no un verde ni
+    una suposicion hecha con el entorno del visor. Sin OCR el servicio funciona
+    para texto y PDF con texto, pero una imagen o un PDF escaneado terminan en
     OCR_NO_DISPONIBLE: por eso es DEGRADED, no UNHEALTHY. Nunca instala nada.
     """
-    pedido = (idioma or "spa").strip() or "spa"
-    idiomas = [i for i in pedido.lower().split("+") if i]
-    tesseract = shutil.which(tesseract_cmd or "tesseract")
-    pdftoppm = shutil.which(pdftoppm_cmd or "pdftoppm")
+    with _Timer() as t:
+        modulo = _configuracion_ocr()
+        entorno = entorno_worker if entorno_worker is not None else _entorno_de_unidad(
+            unidad, timeout)
+    if modulo is None or entorno is None:
+        motivo = ("no se puede cargar la configuracion del OCR" if modulo is None
+                  else "no se puede leer el entorno del worker (%s)" % unidad)
+        return _result("ocr", HealthStatus.UNKNOWN,
+                       "OCR local no verificable: %s; el visor no ve lo que ve el worker"
+                       % motivo, {"ocr": "NO_VERIFICABLE", "unidad": unidad},
+                       latency_ms=t.ms)
+    config = modulo.ConfiguracionOcr.desde_entorno(entorno)
+    idiomas = list(config.idiomas)
     faltan: List[str] = []
     instalados: List[str] = []
-    with _Timer() as t:
+    with _Timer() as t2:
+        tesseract = config.ruta_tesseract()
+        pdftoppm = config.ruta_pdftoppm()
         if tesseract is None:
             faltan.append("tesseract (paquete tesseract-ocr)")
         else:
             try:
                 r = subprocess.run([tesseract, "--list-langs"], capture_output=True,
                                    text=True, timeout=timeout)
-                lineas = ("%s\n%s" % (r.stdout or "", r.stderr or "")).splitlines()
-                instalados = sorted({x.strip() for x in lineas
-                                     if x.strip() and " " not in x.strip() and ":" not in x})
+                instalados = sorted(modulo.idiomas_instalados(
+                    "%s\n%s" % (r.stdout or "", r.stderr or "")))
             except Exception:  # noqa: BLE001 - un check nunca lanza
                 instalados = []
             for i in idiomas:
@@ -815,17 +875,19 @@ def check_ocr(tesseract_cmd: Optional[str] = None, pdftoppm_cmd: Optional[str] =
                     faltan.append("idioma %s de tesseract (paquete tesseract-ocr-%s)" % (i, i))
         if pdftoppm is None:
             faltan.append("pdftoppm (paquete poppler-utils)")
-    detalles = {"tesseract": tesseract is not None, "pdftoppm": pdftoppm is not None,
+    detalles = {"unidad": unidad, "tesseract": tesseract is not None,
+                "pdftoppm": pdftoppm is not None,
                 "idiomas_pedidos": idiomas, "idiomas_instalados": instalados,
-                "faltan": faltan}
+                "max_paginas_ocr": config.max_paginas,
+                "avisos": list(config.avisos), "faltan": faltan}
     if faltan:
         return _result("ocr", HealthStatus.DEGRADED,
-                       "OCR local no disponible: falta %s; las imagenes y los PDF "
-                       "escaneados terminaran en OCR_NO_DISPONIBLE" % ", ".join(faltan),
-                       detalles, latency_ms=t.ms)
+                       "OCR local no disponible para el worker: falta %s; las imagenes y "
+                       "los PDF escaneados terminaran en OCR_NO_DISPONIBLE" % ", ".join(faltan),
+                       detalles, latency_ms=t.ms + t2.ms)
     return _result("ocr", HealthStatus.HEALTHY,
-                   "OCR local disponible (%s)" % "+".join(idiomas), detalles,
-                   latency_ms=t.ms)
+                   "OCR local disponible para el worker (%s)" % config.idioma, detalles,
+                   latency_ms=t.ms + t2.ms)
 
 
 def check_systemd(units: Optional[List[str]] = None) -> ComponentResult:

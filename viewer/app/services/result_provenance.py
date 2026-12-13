@@ -700,6 +700,8 @@ def detalle_de_asercion(
         region = region_en_porcentaje({
             "x": fr.get("bbox_x"), "y": fr.get("bbox_y"),
             "width": fr.get("bbox_width"), "height": fr.get("bbox_height"),
+        }, {
+            "width": fr.get("bbox_frame_width"), "height": fr.get("bbox_frame_height"),
         })
         filas.append({"fragmento": fr, "episodio": episodio, "fuente": fuente,
                       "region": region})

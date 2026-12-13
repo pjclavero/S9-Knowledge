@@ -1058,7 +1058,8 @@ class ReviewService:
             "evidence_after": after,
             # F-2: la region de la imagen o pagina escaneada (OCR), o `None`.
             "evidence_region": region_en_porcentaje(
-                (proposal.get("evidence") or {}).get("bbox")),
+                (proposal.get("evidence") or {}).get("bbox"),
+                (proposal.get("evidence") or {}).get("frame")),
             "reason_explanations": [
                 {"code": str(code), "label": reason_label(str(code))}
                 for code in engine.get("reason_codes", [])

@@ -200,8 +200,9 @@ INVENTARIO = {
     # ---- WORKER (cierre estatico de worker.py) ----------------------------
     "data-engine/app/jobs/job_store.py": (3, "STATE", "S9K_JOBS_DB: jobs.db(-wal,-shm) (nace 0600)"),
     "data-engine/app/jobs/limites.py": (2, "TMP", "tempdir del proceso: registro del hijo de una ingesta (mkstemp, 0600) que el padre lee si el hijo muere sin responder; se borra SIEMPRE al terminar el trabajo (P2-1). No es estado"),
-    "data-engine/app/knowledge_v3/multimodal/providers/tesseract.py": (2, "TMP", "tempdir del proceso: PNG de la region que lee Tesseract (NamedTemporaryFile), borrado SIEMPRE en `finally` al terminar la llamada (F-1). No es estado"),
-    "data-engine/app/knowledge_v3/multimodal/providers/rasterizer.py": (1, "TMP", "tempdir del proceso: copia del PDF que dibuja pdftoppm, dentro de un TemporaryDirectory que se borra al terminar la pagina (F-3). No es estado"),
+    "data-engine/app/knowledge_v3/multimodal/providers/tesseract.py": (1, "TMP", "directorio de la ingesta (S9K_OCR_TMPDIR o tempdir): PNG de la region que lee Tesseract (write_bytes) dentro de un TemporaryDirectory que se borra al salir de la llamada, se haya terminado de escribir o no (F-1). No es estado"),
+    "data-engine/app/knowledge_v3/multimodal/providers/rasterizer.py": (2, "TMP", "directorio de la ingesta (S9K_OCR_TMPDIR o tempdir): copia del PDF que dibuja pdftoppm (write_bytes, UNA por documento) y borrado de cada pagina dibujada en cuanto se lee (unlink), dentro de un TemporaryDirectory que se borra al cerrar la sesion (F-3). No es estado"),
+    "data-engine/app/knowledge_v3/pipeline/ocr_temporal.py": (2, "TMP", "S9K_OCR_TMPDIR o tempdir: directorio s9k-ocr-<pid>-* de UNA ingesta con OCR (mkdtemp, 0700); se borra (rmtree) en el finally de run_ingest y, si al proceso lo mataron antes (plazo o cancelacion), al arrancar la ingesta siguiente, que borra los de procesos que ya no existen. No es estado"),
     "data-engine/app/knowledge_v3/review_decisions.py": (1, "STATE", "S9K_V3_REVIEW_DATABASE_PATH: lectura de decisiones (conexion sqlite)"),
     "data-engine/app/knowledge_v3/review_paths.py": (1, "STATE", "S9K_V3_REVIEW_DATABASE_PATH: inspeccion (conexion sqlite)"),
     "data-engine/app/knowledge_v3/review_export.py": (5, "STATE", "S9K_V3_REVIEW_PROPOSALS_DIR: propuestas (UMask=0077 de la unidad)"),

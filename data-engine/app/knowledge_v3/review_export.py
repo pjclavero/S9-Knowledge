@@ -172,7 +172,23 @@ def _evidence_block(
         media_type = fragment.get("media_type")
         if isinstance(media_type, str) and media_type:
             block["media_type"] = media_type
+        # El MARCO: ancho y alto en pixeles de la imagen o la pagina leida,
+        # para pintar la caja con la proporcion real (no sobre un cuadrado).
+        marco = marco_de(fragment.get("metadata"))
+        if marco is not None:
+            block["frame"] = marco
     return block
+
+
+def marco_de(metadata: Any) -> Optional[dict[str, int]]:
+    """`{width, height}` en pixeles desde `frame_width`/`frame_height`; si no, `None`."""
+    if not isinstance(metadata, dict):
+        return None
+    ancho, alto = metadata.get("frame_width"), metadata.get("frame_height")
+    for valor in (ancho, alto):
+        if isinstance(valor, bool) or not isinstance(valor, int) or valor <= 0:
+            return None
+    return {"width": ancho, "height": alto}
 
 
 #: Las cuatro medidas de una caja de evidencia (`_common-v3#/$defs/bbox`).

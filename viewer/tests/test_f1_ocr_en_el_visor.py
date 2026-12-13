@@ -13,7 +13,8 @@ La mitad del visor del paquete F-1 (la del motor, con OCR real, está en
 * los códigos nuevos tienen frase en el panel, y la salud dice si falta el OCR.
 
 El catálogo no abre las imágenes, así que aquí bastan unos bytes con la firma
-del formato. No se sirve la imagen ni un recorte: el contrato no lo prevé.
+del formato. No se sirve un recorte (por qué: `app/evidence_region.py`); la región
+se pinta sobre un marco con la proporción real de la imagen.
 
 Cada aserción lleva el prefijo de su causa (`F1 <CAUSA>:`), que exige
 `scripts/calibracion/mutaciones_f1_ocr_imagenes.py`.
@@ -155,6 +156,18 @@ def test_la_region_del_ocr_llega_a_la_ficha_de_revision():
         f"F1 REGION NO LLEGA A LA REVISION: la ficha no pinta la region: {html!r}")
     assert html.find('data-width="50.0"') >= 0, f"F1 REGION NO LLEGA A LA REVISION: {html!r}"
 
+    # EL MARCO: con el ancho y alto de la imagen leida, la caja se pinta sobre
+    # un rectangulo con SU proporcion, no sobre un cuadrado fijo.
+    con_marco = row_view(_item({"start": 0, "end": 11, "literal_text": "Sela Marrec",
+                                "page": 1, "bbox": dict(CAJA), "media_type": "OCR_TEXT",
+                                "frame": {"width": 1900, "height": 270}}))
+    assert con_marco["evidence_region"].get("marco") == {"ancho": 1900, "alto": 270}, (
+        f"F1 MARCO: {con_marco['evidence_region']}")
+    html_marco = _parcial(con_marco)
+    assert html_marco.find("aspect-ratio: 1900 / 270") >= 0, (
+        f"F1 MARCO: la region no se pinta con la proporcion real: {html_marco!r}")
+    assert html.find("aspect-ratio") < 0, "F1 MARCO: sin marco se inventa una proporcion"
+
     tarjeta = (PLANTILLAS / "chassis" / "review_item.html").read_text(encoding="utf-8")
     consola = (PLANTILLAS / "v3_review.html").read_text(encoding="utf-8")
     parcial = "_region_de_la_evidencia.html"
@@ -184,14 +197,18 @@ def test_la_region_llega_a_la_ficha_de_procedencia_del_resultado():
         fragmentos=[{c: None for c in lector.CAMPOS_FRAGMENTO} | {
             "fragment_id": "f1", "literal_text": "Sela Marrec", "page": 1,
             "media_type": "OCR_TEXT", "bbox_x": 0.1, "bbox_y": 0.25,
-            "bbox_width": 0.5, "bbox_height": 0.125}],
+            "bbox_width": 0.5, "bbox_height": 0.125,
+            "bbox_frame_width": 1900, "bbox_frame_height": 270}],
     )
+    for campo in ("bbox_frame_width", "bbox_frame_height"):
+        assert campo in lector.CAMPOS_FRAGMENTO, f"F1 MARCO: el lector no pide {campo}"
     detalle = servicio.detalle_de_asercion(
         provider=ProveedorEspia(visibles=["entity:a"]), reader=lec, workspace=WS,
         apply_id=APPLY, assertion_id="assertion:1")
     assert detalle is not None and detalle.evidencias.filas, "sin evidencia"
     region = detalle.evidencias.filas[0].get("region")
-    assert region == {"x": 10.0, "y": 25.0, "width": 50.0, "height": 12.5}, (
+    assert region == {"x": 10.0, "y": 25.0, "width": 50.0, "height": 12.5,
+                      "marco": {"ancho": 1900, "alto": 270}}, (
         f"F1 REGION NO LLEGA AL RESULTADO: {region}")
     plantilla = (PLANTILLAS / "resultado" / "evidencia.html").read_text(encoding="utf-8")
     assert plantilla.find("ev.region") >= 0, (
@@ -205,22 +222,66 @@ def test_los_codigos_y_carencias_del_ocr_tienen_frase_propia():
     from jobs.handlers.ingest_v3 import CODIGOS
 
     for codigo in ("OCR_NO_DISPONIBLE", "IMAGEN_SIN_TEXTO", "IMAGEN_ILEGIBLE",
+                   "IMAGEN_DEMASIADO_GRANDE", "OCR_FALLIDO",
                    "INTERPRETACION_VISUAL_NO_CONFIGURADA",
                    "PROVEEDOR_EXTERNO_NO_PERMITIDO"):
         assert codigo in CODIGOS and codigo in panel_errors.CATALOGO, f"F1 CODIGO: {codigo}"
     dibujo = panel_errors.CATALOGO["INTERPRETACION_VISUAL_NO_CONFIGURADA"]
     assert dibujo.find("interpretacion visual, que no esta configurada") >= 0, dibujo
-    for carencia in ("PDF_PAGINAS_SIN_OCR", "IMAGEN_SIN_INTERPRETACION_VISUAL"):
+    for carencia in ("PDF_PAGINAS_SIN_OCR", "PDF_PAGINAS_OCR_FALLIDO",
+                     "PDF_PAGINAS_OCR_FUERA_DE_TOPE", "IMAGEN_PAGINAS_SIN_TEXTO",
+                     "IMAGEN_PAGINAS_OCR_FALLIDO", "IMAGEN_PAGINAS_FUERA_DE_TOPE",
+                     "IMAGEN_SIN_INTERPRETACION_VISUAL", "IMAGEN_SOLO_TEXTO_IMPRESO"):
         frase = panel_errors.carencia(carencia)
         assert frase.find(carencia) < 0, f"F1 CODIGO: carencia sin frase: {carencia}"
+    # La frase neutra NO afirma que la imagen tenga un dibujo.
+    neutra = panel_errors.carencia("IMAGEN_SOLO_TEXTO_IMPRESO")
+    assert neutra.find("dibujo") < 0 and neutra.find("mapa") < 0, (
+        f"F1 INTERPRETACION VISUAL: la frase neutra afirma contenido visual: {neutra}")
 
 
-def test_la_salud_dice_si_falta_el_ocr(tmp_path):
+def _ejecutable(ruta: Path, guion: str) -> Path:
+    ruta.write_text("#!/bin/sh\n" + guion, encoding="utf-8")
+    ruta.chmod(0o755)
+    return ruta
+
+
+def test_la_salud_mira_el_entorno_del_worker_y_dice_si_le_falta_el_ocr(tmp_path):
     componente = "ocr"
     assert componente in salud_runner.COMPONENT_NAMES, "F1 SALUD: la salud no mira el OCR"
-    r = salud.check_ocr(tesseract_cmd=str(tmp_path / "no-hay-tesseract"),
-                        pdftoppm_cmd=str(tmp_path / "no-hay-pdftoppm"))
+    assert salud_runner.build_default_config()["ocr"] == {
+        "unidad": "s9-knowledge-worker.service"}, "F1 SALUD: la salud no mira al worker"
+    vacio = tmp_path / "bin-vacio"
+    vacio.mkdir()
+    r = salud.check_ocr(entorno_worker={
+        "PATH": str(vacio),
+        "S9K_TESSERACT_CMD": str(tmp_path / "no-hay-tesseract"),
+        "S9K_PDFTOPPM_CMD": str(tmp_path / "no-hay-pdftoppm")})
     assert r.status == HealthStatus.DEGRADED, f"F1 SALUD: {r.status}"
     assert r.message.find("tesseract-ocr") >= 0, f"F1 SALUD: {r.message}"
     assert r.message.find("poppler-utils") >= 0, f"F1 SALUD: {r.message}"
     assert r.details["tesseract"] is False and r.details["pdftoppm"] is False
+
+
+def test_la_salud_resuelve_como_el_worker_binarios_de_su_path_y_es_es_spa(tmp_path):
+    binarios = tmp_path / "bin-del-worker"
+    binarios.mkdir()
+    _ejecutable(binarios / "tesseract",
+                'echo "List of available languages in \\"/x\\" (2):"\necho eng\necho spa\n')
+    _ejecutable(binarios / "pdftoppm", "exit 0\n")
+    r = salud.check_ocr(entorno_worker={"PATH": str(binarios), "S9K_OCR_IDIOMA": "es"})
+    assert r.status == HealthStatus.HEALTHY, f"F1 SALUD: {r.status}: {r.message}"
+    assert r.details["idiomas_pedidos"] == ["spa"], (
+        f"F1 SALUD: `es` no es `spa` para la salud: {r.details}")
+    # El MISMO pedido sin el idioma instalado: la salud lo dice, como el worker.
+    r = salud.check_ocr(entorno_worker={"PATH": str(binarios), "S9K_OCR_IDIOMA": "fr"})
+    assert r.status == HealthStatus.DEGRADED, f"F1 SALUD: {r.status}"
+    assert r.message.find("tesseract-ocr-fra") >= 0, f"F1 SALUD: {r.message}"
+
+
+def test_si_no_puede_leer_el_entorno_del_worker_la_salud_dice_no_verificable(monkeypatch):
+    monkeypatch.setattr(salud, "_entorno_de_unidad", lambda *a, **k: None)
+    r = salud.check_ocr()
+    assert r.status == HealthStatus.UNKNOWN, (
+        f"F1 SALUD: sin el entorno del worker la salud da {r.status}, no «no verificable»")
+    assert r.message.find("no verificable") >= 0, f"F1 SALUD: {r.message}"

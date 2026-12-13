@@ -131,11 +131,11 @@ def build_default_config() -> Dict[str, Any]:
         # catalogo de fuentes (entorno > .env). Opcional: nunca UNHEALTHY.
         "vault": {"vault_root": _gob("S9K_VAULT_ROOT"),
                   "require_mount": _gob("S9K_VAULT_REQUIRE_MOUNT")},
-        # F-1/F-3: el OCR local del worker (mismas variables que worker.env).
-        # Parametros operativos (como S9K_OLLAMA_*): por entorno, no por `.env`.
-        "ocr": {"tesseract_cmd": os.environ.get("S9K_TESSERACT_CMD"),
-                "pdftoppm_cmd": os.environ.get("S9K_PDFTOPPM_CMD"),
-                "idioma": os.environ.get("S9K_OCR_IDIOMA")},
+        # F-1/F-3: el OCR local del WORKER. No se leen aqui las variables del
+        # visor: `check_ocr` lee el entorno vivo de la unidad del worker y lo
+        # resuelve con la misma funcion que el worker (o dice «no verificable»).
+        "ocr": {"unidad": os.environ.get("S9K_HEALTH_WORKER_UNIT",
+                                         "s9-knowledge-worker.service")},
     }
 
 

@@ -383,6 +383,7 @@ class KnowledgePipeline:
         registry = default_registry(
             visual_provider=self.config.visual_provider,
             pdf_rasterizer=self.config.pdf_rasterizer,
+            pdf_ocr_max_pages=self.config.pdf_ocr_max_pages,
         )
         result: NormalizationResult = normalize(
             case.source, case.ingest_options, registry=registry

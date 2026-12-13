@@ -12,11 +12,19 @@ QUE DEFIENDE ESTA SUITE
 3. Una imagen sin texto se DECLARA sin texto (`IMAGEN_SIN_TEXTO`): nunca un
    «terminado» con cero propuestas, y no deja paquete de revision.
 4. Sin Tesseract (o sin el idioma espanol): `OCR_NO_DISPONIBLE`, con frase.
-5. N-1: una imagen de una carpeta privada no llega NUNCA a un proveedor
-   externo; ni la ingesta ni el adaptador PDF le mandan un byte.
+5. N-1 es una LISTA DE PERMITIDOS: solo un proveedor `local` recibe material
+   (vacio, `nvidia`, `remote`, `external` u `ollama` se rechazan antes de
+   mandar un byte), y la comprobacion POSTERIOR rechaza un resultado que no
+   es local aunque el proveedor se declarase local.
 6. Los fragmentos OCR cumplen el contrato de evidencia (OCR_TEXT => bbox) y su
    region llega al grafo como escalares consultables.
 7. Un dibujo (`.svg`) dice que necesita interpretacion visual.
+8-16. Segunda ronda: TIFF de varias paginas; topes de coste (paginas OCR,
+   paginas sondeadas, un PDF escrito una vez y dibujado por rangos); bombas
+   de descompresion e imagenes enormes; un FALLO del OCR no es «sin texto»;
+   orientacion EXIF; la caja en su sitio; escaneo con pie nativo (F-3);
+   Tesseract sin pdftoppm; «interpretacion visual» solo si hay algo que no es
+   texto; binarios en el grupo del trabajo y temporales por ingesta.
 
 EL OCR ES DE VERDAD. Las imagenes y los PDF se GENERAN aqui (PIL), no hay
 ningun documento real en el repositorio. Estas pruebas NO se omiten si falta
@@ -31,7 +39,9 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -220,6 +230,10 @@ def _exigir_region_y_pagina(items: list[dict], pagina_esperada: int) -> None:
             f"F1 REGION PERDIDA: la region es la imagen entera, no la medida: {caja}")
         assert evidencia.get("media_type") == "OCR_TEXT", (
             f"F1 REGION PERDIDA: la evidencia no dice que es OCR: {evidencia}")
+        marco = evidencia.get("frame")
+        assert isinstance(marco, dict) and marco.get("width", 0) > 0 \
+            and marco.get("height", 0) > 0, (
+                f"F1 MARCO: la evidencia no trae el marco de la imagen leida: {evidencia}")
         literal = evidencia["literal_text"]
         assert literal and item["episode_text"].find(literal) >= 0, (
             f"F1 PROPUESTA SIN ANCLA: la cita {literal!r} no esta en su texto")
@@ -388,18 +402,22 @@ def test_sin_el_idioma_pedido_tambien_es_ocr_no_disponible(tmp_path, monkeypatch
 
 
 # ===========================================================================
-# 5. N-1: nada de una carpeta privada a un proveedor externo
+# 5. N-1: solo un proveedor LOCAL recibe material (lista de permitidos)
 # ===========================================================================
-class _ProveedorExterno:
-    """Un proveedor REMOTO de mentira. Si recibe algo, deja una marca en disco
+#
+# La politica NO depende de la carpeta en esta ingesta: `run_ingest` no
+# enciende nunca el proveedor externo (`allow_external_providers=False` para
+# TODA fuente), asi que la carpeta de la imagen no cambia nada y no se finge.
+class _ProveedorNoLocal:
+    """Un proveedor que NO es local. Si recibe algo, deja una marca en disco
     (la ingesta corre en un proceso hijo: un contador en memoria no se veria)."""
 
-    provider_kind = "external"
-    name = "externo-de-mentira"
+    name = "no-local-de-mentira"
     version = "0"
 
-    def __init__(self, marca: Path):
+    def __init__(self, marca: Path, clase: str = "external"):
         self.marca = marca
+        self.provider_kind = clase
 
     def recognize(self, request):
         with self.marca.open("a", encoding="utf-8") as f:
@@ -407,32 +425,113 @@ class _ProveedorExterno:
         raise AssertionError("F1 PROVEEDOR EXTERNO: ha recibido material")
 
 
-def test_una_imagen_de_carpeta_privada_no_va_a_un_proveedor_externo(
-        tmp_path, grafo_vacio, monkeypatch):
+#: Lo que NO es `local`: vacio, una clase que alguien invento, y los remotos.
+CLASES_NO_LOCALES = ("", "nvidia", "remote", "external", "ollama")
+
+
+@pytest.mark.parametrize("clase", CLASES_NO_LOCALES)
+def test_la_puerta_n1_es_una_lista_de_permitidos(clase):
+    from knowledge_v3.multimodal.adapters.visual import exigir_proveedor_permitido
+
+    try:
+        exigir_proveedor_permitido(clase, options())
+    except NormalizationError as exc:
+        assert exc.reason_code == "EXTERNAL_PROVIDER_NOT_ALLOWED", (
+            f"F1 PROVEEDOR EXTERNO: {exc.reason_code}")
+    else:
+        pytest.fail(f"F1 PROVEEDOR EXTERNO: la clase {clase!r} pasa la puerta como si fuera local")
+    exigir_proveedor_permitido("local", options())  # la unica que pasa
+
+
+@pytest.mark.parametrize("clase", ["", "nvidia", "remote"])
+def test_una_imagen_no_llega_a_un_proveedor_que_no_se_declara_local(
+        tmp_path, grafo_vacio, monkeypatch, clase):
     marca = tmp_path / "el-externo-recibio-algo"
-    externo = _ProveedorExterno(marca)
-    privada = tmp_path / "reservado" / "lore"
-    privada.mkdir(parents=True)
-    imagen = privada / "secreto-del-director.png"
+    no_local = _ProveedorNoLocal(marca, clase)
+    imagen = tmp_path / "cronica.png"
     imagen.write_bytes(_png(LINEAS))
 
-    # La ingesta directa, con el externo inyectado.
+    # La memoria del OCR deja ver la clase del proveedor que envuelve.
+    envuelto = ingest_cli.OcrConMemoria(no_local)
+    assert envuelto.provider_kind == clase, (
+        f"F1 PROVEEDOR EXTERNO: la memoria esconde la clase: {envuelto.provider_kind!r}")
+
+    # La ingesta directa, con el proveedor inyectado.
     try:
         ingest_cli.run_ingest(imagen, profile_path=PERFIL, catalog_path=CATALOGO,
-                              now=AHORA, visual_provider=externo)
+                              now=AHORA, visual_provider=no_local)
     except PipelineError as exc:
         assert exc.code == ingest_cli.PROVEEDOR_EXTERNO_NO_PERMITIDO, (
             f"F1 PROVEEDOR EXTERNO: {exc.code}")
     else:
-        pytest.fail("F1 PROVEEDOR EXTERNO: la ingesta ha terminado con un proveedor externo")
-    assert not marca.exists(), "F1 PROVEEDOR EXTERNO: la imagen privada llego al externo"
+        pytest.fail(f"F1 PROVEEDOR EXTERNO: la ingesta ha terminado con {clase!r}")
+    assert not marca.exists(), "F1 PROVEEDOR EXTERNO: la imagen llego a un proveedor no local"
 
-    # Y por la cola: aunque el despliegue resolviera un externo, no sale nada.
-    monkeypatch.setattr(ingest_cli, "proveedor_ocr_local", lambda: externo)
-    exc = _error_del_handler("F1 PROVEEDOR EXTERNO:", imagen, "job-f1-externo")
+    # Y por la cola: aunque el despliegue resolviera uno no local, no sale nada.
+    monkeypatch.setattr(ingest_cli, "proveedor_ocr_local", lambda *a, **k: no_local)
+    exc = _error_del_handler("F1 PROVEEDOR EXTERNO:", imagen, f"job-f1-no-local-{clase}")
     assert exc.error_code == "PROVEEDOR_EXTERNO_NO_PERMITIDO", (
         f"F1 CODIGO: {exc.error_code}: {exc}")
-    assert not marca.exists(), "F1 PROVEEDOR EXTERNO: la imagen privada llego al externo"
+    assert not marca.exists(), "F1 PROVEEDOR EXTERNO: la imagen llego a un proveedor no local"
+
+
+class _MentirosoLocal:
+    """Se declara `local` por adelantado, pero su RESULTADO dice otra cosa."""
+
+    provider_kind = "local"
+    name = "mentiroso"
+    version = "0"
+
+    def __init__(self, texto: str = "Sela Marrec es miembro de la Cofradia de Ambar."):
+        self.texto = texto
+
+    def recognize(self, request):
+        from knowledge_v3.multimodal.adapters.visual import MODE_OCR, VisualResult
+
+        if request.mode != MODE_OCR:
+            return None
+        return VisualResult(mode=MODE_OCR, region_id=request.region.region_id,
+                            confidence=0.9, text=self.texto, provider="nvidia",
+                            name=self.name, version=self.version)
+
+
+def test_la_comprobacion_posterior_rechaza_un_resultado_que_no_es_local(tmp_path):
+    imagen = tmp_path / "cronica.png"
+    imagen.write_bytes(_png(LINEAS))
+    try:
+        ingest_cli.run_ingest(imagen, profile_path=PERFIL, catalog_path=CATALOGO,
+                              now=AHORA, visual_provider=_MentirosoLocal())
+    except PipelineError as exc:
+        assert exc.code == ingest_cli.PROVEEDOR_EXTERNO_NO_PERMITIDO, (
+            f"F1 COMPROBACION POSTERIOR: {exc.code}")
+    except Exception as exc:  # noqa: BLE001 - es justo lo que se mide
+        pytest.fail(f"F1 COMPROBACION POSTERIOR: la ingesta no lo dice con su codigo: "
+                    f"{type(exc).__name__}")
+    else:
+        pytest.fail("F1 COMPROBACION POSTERIOR: se ha ingerido lo que leyo un proveedor no local")
+
+    # Lo mismo en el adaptador PDF, pagina a pagina.
+    from knowledge_v3.multimodal.adapters.pdf import PdfAdapter
+
+    adaptador = PdfAdapter(ocr_provider=_MentirosoLocal(), rasterizer=_RasterizadorFalso())
+    try:
+        adaptador.extract(_fuente_pdf(make_pdf([[]])), options())
+    except NormalizationError as exc:
+        assert exc.reason_code == "EXTERNAL_PROVIDER_NOT_ALLOWED", (
+            f"F1 COMPROBACION POSTERIOR: {exc.reason_code}")
+    else:
+        pytest.fail("F1 COMPROBACION POSTERIOR: el PDF acepta una pagina leida por un no local")
+
+
+def test_la_traza_del_pdf_no_firma_local_lo_que_la_puerta_no_admite():
+    from knowledge_v3.multimodal.adapters.pdf import PdfAdapter
+    from knowledge_v3.multimodal.adapters.visual import MODE_OCR, VisualResult
+
+    resultado = VisualResult(mode=MODE_OCR, region_id="p1", confidence=0.9,
+                             text="x", provider="nvidia", name="n", version="0")
+    paso = PdfAdapter._ocr_step([resultado])
+    assert paso["provider"] == "external", (
+        f"F1 TRAZA: la traza de un resultado no local dice {paso['provider']!r}")
 
 
 def test_el_adaptador_pdf_tampoco_entrega_una_pagina_a_un_proveedor_externo(tmp_path):
@@ -446,7 +545,7 @@ def test_el_adaptador_pdf_tampoco_entrega_una_pagina_a_un_proveedor_externo(tmp_
             _pdf_escaneado(LINEAS), original_name="escaneado.pdf",
             original_location="fixture://escaneado.pdf", source_kind="PDF",
             mime_type="application/pdf", options=options(),
-            registry=default_registry(visual_provider=_ProveedorExterno(marca),
+            registry=default_registry(visual_provider=_ProveedorNoLocal(marca),
                                       pdf_rasterizer=rasterizador),
         )
     except NormalizationError as exc:
@@ -501,6 +600,9 @@ def test_la_region_llega_al_grafo_como_escalares_consultables():
             f"F1 REGION EN EL GRAFO: {clave} no llega al grafo: {sorted(props)}")
     perdido = "bbox"
     assert perdido not in omitidos, f"F1 REGION EN EL GRAFO: se omite: {omitidos}"
+    for campo in ("frame_width", "frame_height"):
+        assert props.get(f"bbox_{campo}") == fragmento.metadata[campo], (
+            f"F1 MARCO: {campo} no llega al grafo: {sorted(props)}")
 
     texto = dict(fragmento.to_dict())
     texto.pop("bbox")
@@ -524,3 +626,569 @@ def test_un_dibujo_svg_dice_que_necesita_interpretacion_visual(tmp_path, grafo_v
         f"F1 CODIGO: {exc.error_code}: {exc}")
     assert str(exc).find("interpretacion visual") >= 0, f"F1 DIBUJO: {exc}"
     assert _paquetes_exportados() == [], "F1 DIBUJO: un dibujo ha dejado un paquete"
+
+
+# ===========================================================================
+# 8. Material y dobles de la segunda ronda
+# ===========================================================================
+def _fuente_pdf(datos: bytes, nombre: str = "doc.pdf"):
+    from knowledge_v3.multimodal.base import SourceInput
+
+    return SourceInput(data=datos, original_name=nombre,
+                       original_location=f"fixture://{nombre}",
+                       mime_type="application/pdf", source_kind="PDF")
+
+
+class _RasterizadorFalso:
+    """Dibuja cualquier pagina como un PNG minimo, sin pdftoppm. Anota cuales."""
+
+    def __init__(self, fallan=()):
+        self.paginas: list = []
+        self.fallan = set(fallan)
+
+    def rasterize(self, data, page):
+        self.paginas.append(page)
+        if page in self.fallan:
+            raise RuntimeError("no se puede dibujar")
+        salida = io.BytesIO()
+        Image.new("L", (8, 8), 255).save(salida, format="PNG")
+        return salida.getvalue()
+
+
+class _OcrLocalPorPagina:
+    """OCR local de mentira: devuelve el texto que se le da para cada pagina."""
+
+    provider_kind = "local"
+    name = "ocr-por-pagina"
+    version = "0"
+
+    def __init__(self, textos=None, defecto="Sela Marrec es miembro de la Cofradia de Ambar."):
+        self.textos = dict(textos or {})
+        self.defecto = defecto
+        self.paginas: list = []
+
+    def recognize(self, request):
+        from knowledge_v3.multimodal.adapters.visual import MODE_OCR, VisualResult
+
+        if request.mode != MODE_OCR:
+            return None
+        self.paginas.append(request.region.page)
+        texto = self.textos.get(request.region.page, self.defecto)
+        return VisualResult(
+            mode=MODE_OCR, region_id=request.region.region_id,
+            confidence=0.9 if texto else 0.0, text=texto, provider="local",
+            name=self.name, version=self.version,
+            metadata={} if texto else {"diagnostic": "OCR_NO_TEXT_DETECTED"})
+
+
+def _pdf_de_imagenes(imagenes) -> bytes:
+    """Un PDF escaneado de varias paginas: una imagen por pagina, sin texto nativo."""
+    salida = io.BytesIO()
+    imagenes = list(imagenes)
+    imagenes[0].save(salida, format="PDF", resolution=150.0, save_all=True,
+                     append_images=imagenes[1:])
+    return salida.getvalue()
+
+
+def _tiff(imagenes) -> bytes:
+    salida = io.BytesIO()
+    imagenes = list(imagenes)
+    imagenes[0].save(salida, format="TIFF", save_all=True, append_images=imagenes[1:])
+    return salida.getvalue()
+
+
+def _png_bomba(lado: int = 30000) -> bytes:
+    """Una PNG de pocos bytes que DECLARA `lado` x `lado` pixeles."""
+    import struct
+    import zlib
+
+    def trozo(tipo: bytes, datos: bytes) -> bytes:
+        return (struct.pack(">I", len(datos)) + tipo + datos
+                + struct.pack(">I", zlib.crc32(tipo + datos) & 0xFFFFFFFF))
+
+    cabecera = struct.pack(">IIBBBBB", lado, lado, 8, 0, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + trozo(b"IHDR", cabecera)
+            + trozo(b"IDAT", zlib.compress(b"\x00" * 16)) + trozo(b"IEND", b""))
+
+
+def _pdf_camscanner(lineas, pie: str = "Escaneado con CamScanner") -> bytes:
+    """Una pagina que es una IMAGEN (el escaneo) con un pie de texto nativo corto."""
+    import zlib
+
+    imagen = _imagen(lineas)
+    ancho, alto = imagen.size
+    ancho_pt, alto_pt = ancho * 72 / 150, alto * 72 / 150
+    datos = zlib.compress(imagen.tobytes())
+    contenido = (f"q {ancho_pt:.2f} 0 0 {alto_pt:.2f} 0 0 cm /Im0 Do Q\n"
+                 f"BT /F1 7 Tf {ancho_pt - 120:.2f} 3 Td ({pie}) Tj ET").encode("latin-1")
+    objetos = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Count 1 /Kids [4 0 R] >>",
+        3: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        4: (f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {ancho_pt:.2f} {alto_pt:.2f}] "
+            "/Resources << /Font << /F1 3 0 R >> /XObject << /Im0 6 0 R >> >> "
+            "/Contents 5 0 R >>").encode(),
+        5: f"<< /Length {len(contenido)} >>\nstream\n".encode() + contenido + b"\nendstream",
+        6: (f"<< /Type /XObject /Subtype /Image /Width {ancho} /Height {alto} "
+            "/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode "
+            f"/Length {len(datos)} >>\nstream\n").encode() + datos + b"\nendstream",
+    }
+    salida = bytearray(b"%PDF-1.4\n")
+    posiciones = {}
+    for numero in sorted(objetos):
+        posiciones[numero] = len(salida)
+        salida += f"{numero} 0 obj\n".encode() + objetos[numero] + b"\nendobj\n"
+    xref = len(salida)
+    salida += f"xref\n0 {len(objetos) + 1}\n".encode() + b"0000000000 65535 f \n"
+    for numero in sorted(objetos):
+        salida += f"{posiciones[numero]:010d} 00000 n \n".encode()
+    salida += (f"trailer\n<< /Size {len(objetos) + 1} /Root 1 0 R >>\n"
+               f"startxref\n{xref}\n%%EOF\n").encode()
+    return bytes(salida)
+
+
+def _normalizar_imagen(datos: bytes, nombre: str = "imagen.png", mime: str = "image/png",
+                       proveedor=None):
+    return normalize_bytes(
+        datos, original_name=nombre, original_location=f"fixture://{nombre}",
+        source_kind="IMAGE", mime_type=mime, options=options(),
+        payload=ingest_cli._regiones_de_la_imagen(datos),
+        registry=default_registry(visual_provider=proveedor or _tesseract()),
+    )
+
+
+# ===========================================================================
+# 9. Imagenes de varias paginas (TIFF): cada pagina con su numero (P1)
+# ===========================================================================
+def test_un_tiff_de_tres_paginas_lee_la_2_y_la_3_y_declara_la_1(tmp_path, grafo_vacio):
+    _tesseract()
+    datos = _tiff([_imagen([]), _imagen(LINEAS[:1]), _imagen(LINEAS[1:])])
+
+    resultado = _normalizar_imagen(datos, "cronica.tiff", "image/tiff")
+    paginas = sorted({f.page for f in resultado.fragments if f.media_type == "OCR_TEXT"})
+    assert paginas == [2, 3], f"F1 TIFF MULTIPAGINA: el OCR ha leido las paginas {paginas}"
+    norma = resultado.report
+    assert norma.get("visual_ocr_without_text") == [1], (
+        f"F1 TIFF MULTIPAGINA: la pagina 1 en blanco no se declara: {norma}")
+
+    tiff = tmp_path / "cronica.tiff"
+    tiff.write_bytes(datos)
+    r = _ingerir_o_fallar("F1 TIFF MULTIPAGINA:", tiff, "job-f1-tiff")
+    assert r["resumen"].get("regiones_de_la_imagen") == 3, f"F1 TIFF MULTIPAGINA: {r['resumen']}"
+    assert r["resumen"].get("paginas_de_la_imagen_sin_texto") == 1, (
+        f"F1 TIFF MULTIPAGINA: {r['resumen']}")
+    assert "IMAGEN_PAGINAS_SIN_TEXTO" in r["carencias"], f"F1 TIFF MULTIPAGINA: {r['carencias']}"
+    for item in _items_exportados():
+        assert item["evidence"].get("page") in (2, 3), (
+            f"F1 TIFF MULTIPAGINA: evidencia sin su pagina: {item['evidence']}")
+
+
+def test_un_fallo_de_una_pagina_del_tiff_se_declara_como_fallo_de_esa_pagina(tmp_path):
+    from knowledge_v3.multimodal.providers import tesseract as modulo
+
+    class _FallaEnLaPagina2(TesseractVisualProvider):
+        def recognize(self, request):
+            if request.region.page == 2:
+                return modulo._empty_result(request.region.region_id, self.version,
+                                            modulo.OCR_FALLIDO)
+            return super().recognize(request)
+
+    proveedor = _FallaEnLaPagina2(default_language="spa")
+    datos = _tiff([_imagen(LINEAS[:1]), _imagen(LINEAS[1:])])
+    resultado = _normalizar_imagen(datos, "cronica.tiff", "image/tiff", proveedor)
+    assert resultado.report.get("visual_ocr_failed") == {"2": "OCR_FALLIDO"}, (
+        f"F1 FALLO NO ES SIN TEXTO: {resultado.report}")
+    assert not resultado.report.get("visual_ocr_without_text"), (
+        f"F1 FALLO NO ES SIN TEXTO: un fallo se cuenta como pagina sin texto: {resultado.report}")
+
+
+# ===========================================================================
+# 10. Coste acotado: tope de paginas OCR y de paginas sondeadas (P2)
+# ===========================================================================
+def test_el_pdf_lee_con_ocr_hasta_el_tope_y_declara_el_resto():
+    from knowledge_v3.multimodal.adapters.pdf import OCR_FUERA_DE_TOPE, PdfAdapter
+
+    ocr = _OcrLocalPorPagina()
+    adaptador = PdfAdapter(ocr_provider=ocr, rasterizer=_RasterizadorFalso(), max_ocr_pages=2)
+    salida = adaptador.extract(_fuente_pdf(make_pdf([[]] * 5)), options())
+
+    assert ocr.paginas == [1, 2], f"F1 TOPE DE PAGINAS: el OCR ha leido {ocr.paginas}"
+    assert salida.report.get("pdf_pages_ocr_over_limit") == [3, 4, 5], (
+        f"F1 TOPE DE PAGINAS: {salida.report}")
+    pendientes = [e for e in salida.episodes if e.text is None]
+    assert [e.page for e in pendientes] == [3, 4, 5], f"F1 TOPE DE PAGINAS: {pendientes}"
+    assert all(e.metadata.get("ocr_diagnostic") == OCR_FUERA_DE_TOPE for e in pendientes), (
+        "F1 TOPE DE PAGINAS: las paginas sin leer no dicen que pasaron del tope")
+    resumen = ingest_v3._paginas_del_pdf({"normalization_report": salida.report})
+    assert resumen.get("paginas_ocr_fuera_de_tope") == 3, f"F1 TOPE DE PAGINAS: {resumen}"
+    assert resumen.get("paginas_sin_texto_no_leidas") == 0, (
+        f"F1 TOPE DE PAGINAS: las del tope se cuentan como «sin texto»: {resumen}")
+
+
+def test_el_tope_de_paginas_ocr_sale_de_la_configuracion_del_worker(tmp_path, monkeypatch):
+    monkeypatch.setenv("S9K_OCR_MAX_PAGINAS", "1")
+    pdf = tmp_path / "escaneado.pdf"
+    pdf.write_bytes(make_pdf([[]] * 3))
+    ocr = _OcrLocalPorPagina()
+    report = ingest_cli.run_ingest(pdf, profile_path=PERFIL, catalog_path=CATALOGO, now=AHORA,
+                                   visual_provider=ocr, pdf_rasterizer=_RasterizadorFalso())
+    norma = report["normalization_report"]
+    assert norma.get("pdf_pages_ocr") == [1], f"F1 TOPE DE PAGINAS: {norma}"
+    assert norma.get("pdf_pages_ocr_over_limit") == [2, 3], f"F1 TOPE DE PAGINAS: {norma}"
+
+
+def test_la_sonda_previa_tiene_tope_de_paginas():
+    from knowledge_v3.multimodal.adapters.pdf import probe_native_text
+
+    sonda = probe_native_text(make_pdf([[]] * 6), max_pages=2)
+    assert sonda.first_page is None and sonda.pages == 6
+    assert sonda.probed_pages == 2, (
+        f"F1 TOPE DE PAGINAS: la sonda ha mirado {sonda.probed_pages} paginas de 2")
+
+
+def test_el_pdf_se_escribe_una_vez_y_se_dibuja_por_rangos(monkeypatch):
+    from knowledge_v3.multimodal.providers import rasterizer as modulo
+
+    llamadas: list = []
+    real = modulo._proceso.ejecutar
+
+    def espia(argv, **kw):
+        llamadas.append(list(argv))
+        return real(argv, **kw)
+
+    monkeypatch.setattr(modulo._proceso, "ejecutar", espia)
+    try:
+        rasterizador = PdftoppmRasterizer(lote=8)
+    except Exception as exc:  # noqa: BLE001
+        pytest.fail(f"F1 SIN OCR EN EL BANCO: {exc}")
+    datos = _pdf_de_imagenes([_imagen(LINEAS[:1])] * 3)
+    with rasterizador.sesion(datos) as sesion:
+        dibujadas = list(sesion.paginas([1, 2, 3]))
+    assert [(p, png is not None) for p, png, _ in dibujadas] == [(1, True), (2, True), (3, True)]
+    assert len(llamadas) == 1, f"F1 COSTE: {len(llamadas)} llamadas a pdftoppm para 3 paginas"
+    argv = llamadas[0]
+    assert argv[argv.index("-f") + 1] == "1" and argv[argv.index("-l") + 1] == "3", argv
+
+
+# ===========================================================================
+# 11. Imagenes enormes, bombas y fallos que no son «sin texto» (P2)
+# ===========================================================================
+def test_una_bomba_de_descompresion_no_se_abre_y_tiene_su_codigo(tmp_path):
+    proveedor = _tesseract()
+    from knowledge_v3.multimodal.adapters.visual import (
+        FULL_REGION_BBOX, MODE_OCR, VisualRegion, VisualRequest)
+
+    resultado = proveedor.recognize(VisualRequest(
+        mode=MODE_OCR, region=VisualRegion(bbox=dict(FULL_REGION_BBOX), region_id="full",
+                                           page=1),
+        data=_png_bomba(), mime_type="image/png"))
+    assert resultado.metadata.get("diagnostic") == "OCR_IMAGEN_DEMASIADO_GRANDE", (
+        f"F1 IMAGEN ENORME: {resultado.metadata}")
+
+    bomba = tmp_path / "bomba.png"
+    bomba.write_bytes(_png_bomba())
+    try:
+        ingest_cli.run_ingest(bomba, profile_path=PERFIL, catalog_path=CATALOGO, now=AHORA)
+    except PipelineError as exc:
+        assert exc.code == ingest_cli.IMAGEN_DEMASIADO_GRANDE, f"F1 IMAGEN ENORME: {exc.code}"
+    else:
+        pytest.fail("F1 IMAGEN ENORME: una bomba de descompresion se ha ingerido")
+    assert "IMAGEN_DEMASIADO_GRANDE" in ingest_v3.PERMANENTES, "F1 CODIGO: se reintentaria"
+
+
+def _texto_en(ancho: int, alto: int, x: int, y: int, texto: str) -> bytes:
+    imagen = Image.new("L", (ancho, alto), 255)
+    try:
+        fuente = ImageFont.truetype("DejaVuSans.ttf", 52)
+    except OSError:
+        fuente = ImageFont.load_default(size=52)
+    ImageDraw.Draw(imagen).text((x, y), texto, font=fuente, fill=0)
+    salida = io.BytesIO()
+    imagen.save(salida, format="PNG")
+    return salida.getvalue()
+
+
+def test_una_imagen_grande_y_legitima_se_reduce_y_su_caja_sigue_en_su_sitio():
+    # 6400 px de ancho: pasa del lado que se entrega a Tesseract y se REDUCE.
+    # El texto empieza en la MITAD: si la reduccion descolocara la caja (cajas
+    # medidas sobre la imagen reducida y proyectadas como si fuera la
+    # original), caeria hacia la izquierda.
+    resultado = _normalizar_imagen(_texto_en(6400, 300, 3200, 100, "Cofradia de Ambar"))
+    ocr = [f for f in resultado.fragments if f.media_type == "OCR_TEXT"]
+    assert ocr, "F1 IMAGEN ENORME: una imagen grande y legitima no se ha leido"
+    caja = ocr[0].bbox
+    assert abs(caja["x"] - 0.5) < 0.02, (
+        f"F1 IMAGEN ENORME: la caja no esta donde esta el texto (x~0.50): {caja}")
+    assert ocr[0].metadata.get("frame_width") == 6400, (
+        f"F1 MARCO: el marco no es el de la imagen original: {ocr[0].metadata}")
+    assert ocr[0].metadata.get("frame_width") == 6400, (
+        f"F1 MARCO: el marco no es el de la imagen original: {ocr[0].metadata}")
+
+
+def test_una_imagen_ilegible_dice_imagen_ilegible(tmp_path, grafo_vacio):
+    _tesseract()
+    rota = tmp_path / "rota.png"
+    rota.write_bytes(b"esto no es una imagen, aunque se llame .png")
+    exc = _error_del_handler("F1 IMAGEN ILEGIBLE:", rota, "job-f1-ilegible")
+    assert exc.error_code == "IMAGEN_ILEGIBLE", f"F1 CODIGO: {exc.error_code}: {exc}"
+    assert exc.retryable is False, "F1 CODIGO: una imagen rota no se arregla al reintentar"
+
+
+def test_un_ocr_que_falla_no_se_llama_sin_texto(tmp_path):
+    class _TesseractQueFalla(TesseractVisualProvider):
+        def _run(self, argv):
+            if "tsv" in argv:
+                raise subprocess.CalledProcessError(1, argv)
+            return super()._run(argv)
+
+    imagen = tmp_path / "cronica.png"
+    imagen.write_bytes(_png(LINEAS))
+    try:
+        ingest_cli.run_ingest(imagen, profile_path=PERFIL, catalog_path=CATALOGO, now=AHORA,
+                              visual_provider=_TesseractQueFalla(default_language="spa"))
+    except PipelineError as exc:
+        assert exc.code == ingest_cli.OCR_FALLIDO, (
+            f"F1 FALLO NO ES SIN TEXTO: un OCR roto se ha dicho {exc.code}")
+    else:
+        pytest.fail("F1 FALLO NO ES SIN TEXTO: se ha ingerido con un OCR que falla")
+    assert "OCR_FALLIDO" in ingest_v3.CODIGOS, "F1 CODIGO: OCR_FALLIDO sin frase"
+
+
+def test_si_la_pagina_1_agota_su_plazo_se_sigue_con_la_2(tmp_path, grafo_vacio, monkeypatch):
+    from knowledge_v3.multimodal.providers import rasterizer as modulo
+
+    real = modulo._proceso.ejecutar
+
+    def plazo_agotado_en_la_1(argv, **kw):
+        if argv[argv.index("-f") + 1] == "1":
+            raise subprocess.TimeoutExpired(argv, kw.get("timeout", 0))
+        return real(argv, **kw)
+
+    monkeypatch.setattr(modulo._proceso, "ejecutar", plazo_agotado_en_la_1)
+    try:
+        rasterizador = PdftoppmRasterizer()
+    except Exception as exc:  # noqa: BLE001
+        pytest.fail(f"F1 SIN OCR EN EL BANCO: {exc}")
+    datos = _pdf_de_imagenes([_imagen(LINEAS[:1]), _imagen(LINEAS[1:])])
+    with rasterizador.sesion(datos) as sesion:
+        dibujadas = list(sesion.paginas([1, 2]))
+    assert dibujadas[0] == (1, None, "OCR_TIEMPO_AGOTADO"), f"F1 PLAZO: {dibujadas[0][::2]}"
+    assert dibujadas[1][0] == 2 and dibujadas[1][1], "F1 PLAZO: la pagina 2 no se ha dibujado"
+
+    # Por la cola: la comprobacion previa no se para en la 1, la corrida lee
+    # la 2, y la 1 se declara como FALLO con su motivo (no como «sin texto»).
+    _tesseract()
+    monkeypatch.setattr(ingest_cli, "rasterizador_local", lambda *a, **k: rasterizador)
+    pdf = tmp_path / "dos-paginas.pdf"
+    pdf.write_bytes(datos)
+    r = _ingerir_o_fallar("F1 PLAZO:", pdf, "job-f1-plazo")
+    resumen = r["resumen"]
+    assert resumen.get("paginas_con_fallo_de_ocr") == {"1": "OCR_TIEMPO_AGOTADO"}, (
+        f"F1 FALLO NO ES SIN TEXTO: {resumen}")
+    assert resumen.get("paginas_leidas_por_ocr") == 1, f"F1 PLAZO: {resumen}"
+    assert resumen.get("paginas_sin_texto_no_leidas") == 0, (
+        f"F1 FALLO NO ES SIN TEXTO: la pagina que fallo cuenta como sin texto: {resumen}")
+    assert "PDF_PAGINAS_OCR_FALLIDO" in r["carencias"], f"F1 FALLO NO ES SIN TEXTO: {r}"
+
+
+# ===========================================================================
+# 12. Orientacion EXIF y caja en su sitio (P2, P3)
+# ===========================================================================
+def test_una_foto_con_orientacion_exif_6_se_lee_derecha():
+    derecha = _imagen(LINEAS[:1])
+    # Orientation=6: para verla bien hay que girarla 90 grados a la derecha;
+    # luego lo que se guarda esta girado 90 grados a la izquierda.
+    guardada = derecha.rotate(90, expand=True)
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    salida = io.BytesIO()
+    guardada.convert("RGB").save(salida, format="JPEG", quality=95, exif=exif.tobytes())
+
+    resultado = _normalizar_imagen(salida.getvalue(), "foto.jpg", "image/jpeg")
+    texto = " ".join(f.literal_text for f in resultado.fragments if f.media_type == "OCR_TEXT")
+    assert texto.find("Cofradia") >= 0, f"F1 EXIF: la foto girada no se ha leido: {texto!r}"
+    marco = next(f.metadata for f in resultado.fragments if f.media_type == "OCR_TEXT")
+    assert marco["frame_width"] > marco["frame_height"], (
+        f"F1 EXIF: el marco no esta en coordenadas orientadas: {marco}")
+
+
+def test_la_caja_coincide_con_la_posicion_real_del_texto():
+    resultado = _normalizar_imagen(_texto_en(2000, 1000, 1000, 600, "Cofradia de Ambar"))
+    ocr = [f for f in resultado.fragments if f.media_type == "OCR_TEXT"]
+    assert ocr, "F1 CAJA: no se ha leido el texto"
+    caja = ocr[0].bbox
+    assert abs(caja["x"] - 0.5) < 0.03 and abs(caja["y"] - 0.6) < 0.04, (
+        f"F1 CAJA: la caja no esta donde esta el texto (x~0.50, y~0.60): {caja}")
+
+
+# ===========================================================================
+# 13. F-3: un escaneo con pie de texto nativo (CamScanner) va al OCR
+# ===========================================================================
+def test_una_pagina_escaneada_con_pie_nativo_pasa_por_el_ocr():
+    from knowledge_v3.multimodal.adapters.pdf import (
+        IMAGEN_DOMINANTE, cobertura_de_imagen, motivo_de_ocr)
+    from pypdf import PdfReader
+
+    datos = _pdf_camscanner(LINEAS)
+    pagina = PdfReader(io.BytesIO(datos)).pages[0]
+    texto = pagina.extract_text() or ""
+    assert texto.find("CamScanner") >= 0, f"material: el pie nativo no se extrae: {texto!r}"
+    assert cobertura_de_imagen(pagina) > 0.9, "material: la imagen no cubre la pagina"
+    assert motivo_de_ocr(pagina, texto) == IMAGEN_DOMINANTE, (
+        "F1 ESCANEO CON PIE: una pagina que es una imagen se da por texto nativo por su pie")
+
+    try:
+        rasterizador = PdftoppmRasterizer()
+    except Exception as exc:  # noqa: BLE001
+        pytest.fail(f"F1 SIN OCR EN EL BANCO: {exc}")
+    resultado = normalize_bytes(
+        datos, original_name="camscanner.pdf", original_location="fixture://camscanner.pdf",
+        source_kind="PDF", mime_type="application/pdf", options=options(),
+        registry=default_registry(visual_provider=_tesseract(), pdf_rasterizer=rasterizador))
+    assert resultado.report.get("pdf_pages_ocr") == [1], (
+        f"F1 ESCANEO CON PIE: la pagina no ha pasado por el OCR: {resultado.report}")
+    leido = " ".join(f.literal_text for f in resultado.fragments if f.media_type == "OCR_TEXT")
+    assert leido.find("Cofradia") >= 0, f"F1 ESCANEO CON PIE: {leido!r}"
+
+
+def test_una_pagina_de_texto_nativo_de_verdad_no_pasa_por_el_ocr():
+    from knowledge_v3.multimodal.adapters.pdf import motivo_de_ocr
+    from pypdf import PdfReader
+
+    pagina = PdfReader(io.BytesIO(make_pdf([["Bren Halloway lidera la Cofradia de Ambar."]])))
+    pagina = pagina.pages[0]
+    assert motivo_de_ocr(pagina, pagina.extract_text() or "") is None, (
+        "F1 ESCANEO CON PIE: una pagina de texto se manda al OCR")
+
+
+# ===========================================================================
+# 14. Sin pdftoppm (con Tesseract): las paginas escaneadas se declaran
+# ===========================================================================
+def test_con_tesseract_pero_sin_pdftoppm_las_paginas_escaneadas_se_declaran(
+        tmp_path, grafo_vacio, monkeypatch):
+    _tesseract()
+    monkeypatch.setenv("S9K_PDFTOPPM_CMD", str(tmp_path / "no-hay-pdftoppm"))
+    pdf = tmp_path / "mixto.pdf"
+    pdf.write_bytes(_pdf_mixto())
+
+    r = _ingerir_o_fallar("F1 SIN PDFTOPPM:", pdf, "job-f1-sin-pdftoppm")
+    assert r["resumen"]["paginas_sin_texto_no_leidas"] == 1, f"F1 SIN PDFTOPPM: {r['resumen']}"
+    assert "PDF_PAGINAS_SIN_OCR" in r["carencias"], (
+        f"F1 SIN PDFTOPPM: no se dice que faltan paginas porque no hay OCR: {r['carencias']}")
+
+
+# ===========================================================================
+# 15. «Necesita interpretacion visual» solo cuando hay contenido que no es texto
+# ===========================================================================
+def test_la_interpretacion_visual_solo_se_reclama_si_hay_algo_que_no_es_texto(
+        tmp_path, grafo_vacio):
+    _tesseract()
+    solo_texto = tmp_path / "solo-texto.png"
+    solo_texto.write_bytes(_png(LINEAS))
+    r = _ingerir_o_fallar("F1 INTERPRETACION VISUAL:", solo_texto, "job-f1-solo-texto")
+    assert "IMAGEN_SIN_INTERPRETACION_VISUAL" not in r["carencias"], (
+        f"F1 INTERPRETACION VISUAL: se afirma un dibujo en una imagen de solo texto: "
+        f"{r['carencias']}")
+    assert "IMAGEN_SOLO_TEXTO_IMPRESO" in r["carencias"], f"F1 INTERPRETACION VISUAL: {r}"
+
+    imagen = _imagen(LINEAS)
+    con_dibujo = Image.new("L", (imagen.width, imagen.height + 700), 255)
+    con_dibujo.paste(imagen, (0, 0))
+    ImageDraw.Draw(con_dibujo).ellipse(
+        (300, imagen.height + 50, 1600, imagen.height + 650), outline=0, width=12)
+    ImageDraw.Draw(con_dibujo).line(
+        (300, imagen.height + 350, 1600, imagen.height + 350), fill=0, width=12)
+    ImageDraw.Draw(con_dibujo).rectangle(
+        (1680, imagen.height + 100, 1860, imagen.height + 600), fill=0)
+    mapa = tmp_path / "mapa-con-leyenda.png"
+    salida = io.BytesIO()
+    con_dibujo.save(salida, format="PNG")
+    mapa.write_bytes(salida.getvalue())
+    r = _ingerir_o_fallar("F1 INTERPRETACION VISUAL:", mapa, "job-f1-con-dibujo")
+    assert "IMAGEN_SIN_INTERPRETACION_VISUAL" in r["carencias"], (
+        f"F1 INTERPRETACION VISUAL: el dibujo no se declara: {r['carencias']}")
+
+
+# ===========================================================================
+# 16. Procesos y temporales (P2): mismo grupo, plazo, directorio por ingesta
+# ===========================================================================
+def test_los_binarios_del_ocr_corren_en_el_grupo_del_trabajo_y_con_plazo():
+    from knowledge_v3.multimodal.providers import _proceso
+
+    hecho = _proceso.ejecutar(["sh", "-c", "ps -o pgid= -p $$"], timeout=10)
+    assert int(hecho.stdout.decode().strip()) == os.getpgrp(), (
+        "F1 PROCESOS: el binario sale del grupo del trabajo; el killpg de "
+        "jobs/limites no lo alcanzaria")
+    inicio = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        _proceso.ejecutar(["sleep", "30"], timeout=0.5)
+    assert time.monotonic() - inicio < 10, "F1 PROCESOS: el plazo de la llamada no se cumple"
+
+
+def test_los_temporales_del_ocr_van_al_directorio_de_la_ingesta_y_se_borran(
+        tmp_path, monkeypatch):
+    from knowledge_v3.pipeline import ocr_temporal
+
+    _tesseract()
+    base = tmp_path / "tmp-ocr"
+    base.mkdir()
+    monkeypatch.setenv("S9K_OCR_TMPDIR", str(base))
+    vistos: list = []
+    real = ocr_temporal.directorio
+
+    def espia():
+        ruta = real()
+        vistos.append(ruta)
+        return ruta
+
+    monkeypatch.setattr(ocr_temporal, "directorio", espia)
+    imagen = tmp_path / "cronica.png"
+    imagen.write_bytes(_png(LINEAS))
+    ingest_cli.run_ingest(imagen, profile_path=PERFIL, catalog_path=CATALOGO, now=AHORA)
+
+    assert vistos and all(Path(v).parent == base for v in vistos), (
+        f"F1 TEMPORALES: el OCR no ha usado el directorio de la ingesta: {vistos}")
+    assert list(base.iterdir()) == [], (
+        f"F1 TEMPORALES: quedan temporales al terminar: {list(base.iterdir())}")
+
+
+def test_el_temporal_de_una_ingesta_matada_se_borra_al_arrancar_la_siguiente(tmp_path):
+    from knowledge_v3.pipeline import ocr_temporal
+
+    base = tmp_path / "tmp-ocr"
+    base.mkdir()
+    codigo = (
+        "import sys, time\n"
+        f"sys.path.insert(0, {str(_APP_DIR)!r})\n"
+        "from knowledge_v3.pipeline import ocr_temporal\n"
+        f"@ocr_temporal.con_directorio_del_trabajo(lambda: {str(base)!r})\n"
+        "def ingesta():\n"
+        "    ruta = ocr_temporal.directorio()\n"
+        "    open(ruta + '/pagina.png', 'wb').write(b'x')\n"
+        "    print(ruta, flush=True)\n"
+        "    time.sleep(60)\n"
+        "ingesta()\n"
+    )
+    hijo = subprocess.Popen([sys.executable, "-I", "-c", codigo], stdout=subprocess.PIPE,
+                            text=True)
+    try:
+        ruta = Path(hijo.stdout.readline().strip())
+        assert ruta.is_dir() and (ruta / "pagina.png").is_file(), f"material: {ruta}"
+    finally:
+        hijo.kill()  # SIGKILL: el finally del hijo no llega a correr
+        hijo.wait(timeout=10)
+    assert ruta.is_dir(), "material: el temporal ya no estaba antes de la limpieza"
+
+    vivo = base / f"{ocr_temporal.PREFIJO}{os.getppid()}-de-otra-ingesta"
+    vivo.mkdir()
+
+    # La ingesta SIGUIENTE, al pedir su directorio, limpia los huerfanos.
+    @ocr_temporal.con_directorio_del_trabajo(lambda: str(base))
+    def siguiente():
+        return ocr_temporal.directorio()
+
+    propia = Path(siguiente())
+    assert not ruta.exists(), (
+        f"F1 TEMPORALES: el temporal de la ingesta matada sigue ahi: {ruta}")
+    assert vivo.is_dir(), "F1 TEMPORALES: se ha borrado el temporal de un proceso vivo"
+    assert not propia.exists(), "F1 TEMPORALES: la ingesta siguiente no ha borrado el suyo"

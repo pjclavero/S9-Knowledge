@@ -197,6 +197,17 @@ CODIGOS = {
         "formato que dice su extension. No se ha ingerido nada. Prueba a "
         "guardarlo de nuevo como PNG o JPEG."
     ),
+    "IMAGEN_DEMASIADO_GRANDE": (
+        "Esta imagen es demasiado grande para leerla con OCR (pasa del tamano "
+        "maximo en pixeles que acepta el servidor). No se ha ingerido nada. "
+        "Prueba a reducirla o a escanearla a menos resolucion."
+    ),
+    "OCR_FALLIDO": (
+        "El OCR del servidor ha fallado al leer esta fuente (se ha roto o ha "
+        "tardado mas de lo permitido en alguna pagina). No es que no tenga "
+        "texto: no se ha podido leer. No se ha ingerido nada. Si se repite con "
+        "el mismo fichero, avisa a quien administra el servicio."
+    ),
     "INTERPRETACION_VISUAL_NO_CONFIGURADA": (
         "Este tipo de imagen (dibujo, mapa, diagrama o manuscrito) necesita "
         "interpretacion visual, que no esta configurada: no tiene texto "
@@ -328,6 +339,11 @@ PERMANENTES = frozenset({
     "OCR_NO_DISPONIBLE",
     "IMAGEN_SIN_TEXTO",
     "IMAGEN_ILEGIBLE",
+    # Una imagen que pasa del tope de pixeles lo sigue haciendo; un OCR que
+    # falla o agota su plazo en la misma pagina volveria a hacerlo, y cada
+    # intento son minutos de CPU en una VM compartida.
+    "IMAGEN_DEMASIADO_GRANDE",
+    "OCR_FALLIDO",
     "INTERPRETACION_VISUAL_NO_CONFIGURADA",
     "PROVEEDOR_EXTERNO_NO_PERMITIDO",
     "FUENTE_DEMASIADO_GRANDE",
@@ -356,6 +372,7 @@ _CODIGOS_PDF = frozenset({
 _CODIGOS_OCR = frozenset({
     "OCR_NO_DISPONIBLE", "IMAGEN_SIN_TEXTO", "IMAGEN_ILEGIBLE",
     "INTERPRETACION_VISUAL_NO_CONFIGURADA", "PROVEEDOR_EXTERNO_NO_PERMITIDO",
+    "OCR_FALLIDO", "IMAGEN_DEMASIADO_GRANDE",
 })
 
 
@@ -680,13 +697,29 @@ def _lectura_de_imagen(report: dict) -> dict:
         return {}
     modos = norma.get("visual_modes") or []
     pendientes = norma.get("visual_pending_requests")
-    return {
+    sin_texto = norma.get("visual_ocr_without_text")
+    fallidas = norma.get("visual_ocr_failed")
+    no_textual = norma.get("visual_non_text_content")
+    ocr = report.get("ocr") if isinstance(report.get("ocr"), dict) else {}
+    fuera = ocr.get("paginas_fuera_de_tope")
+    resumen = {
         "regiones_de_la_imagen": norma.get("visual_regions"),
         "lectura_ocr": "OCR" in modos,
         "peticiones_visuales_sin_proveedor": (
             pendientes if isinstance(pendientes, int) else None
         ),
     }
+    # Solo si las hay: el resumen de una imagen leida entera no cambia. Un
+    # FALLO no se cuenta como «sin texto», y lo de cada pagina va con su codigo.
+    if isinstance(sin_texto, list) and sin_texto:
+        resumen["paginas_de_la_imagen_sin_texto"] = len(sin_texto)
+    if isinstance(fallidas, dict) and fallidas:
+        resumen["paginas_de_la_imagen_con_fallo_de_ocr"] = dict(fallidas)
+    if isinstance(fuera, list) and fuera:
+        resumen["paginas_de_la_imagen_fuera_de_tope"] = len(fuera)
+    if isinstance(no_textual, list) and no_textual:
+        resumen["paginas_con_contenido_visual"] = len(no_textual)
+    return resumen
 
 
 def _paginas_del_pdf(report: dict) -> dict:
@@ -705,12 +738,30 @@ def _paginas_del_pdf(report: dict) -> dict:
         return {}
     pendientes = norma.get("pdf_pages_pending_recognition")
     ilegibles = norma.get("pdf_pages_unreadable")
+    # F-3. Las pendientes se reparten por CAUSA: un fallo del OCR y una pagina
+    # que paso del tope no son «paginas sin texto».
+    fallidas = norma.get("pdf_pages_ocr_failed")
+    fallidas = dict(fallidas) if isinstance(fallidas, dict) else {}
+    fuera = norma.get("pdf_pages_ocr_over_limit")
+    fuera = list(fuera) if isinstance(fuera, list) else []
+    sin_ocr = norma.get("pdf_pages_image_without_ocr")
+    sin_ocr = list(sin_ocr) if isinstance(sin_ocr, list) else []
+    sin_texto = None
+    if isinstance(pendientes, list):
+        sin_texto = len([p for p in pendientes
+                         if str(p) not in fallidas and p not in fuera])
+    extra: dict = {}
+    if fallidas:
+        extra["paginas_con_fallo_de_ocr"] = fallidas
+    if fuera:
+        extra["paginas_ocr_fuera_de_tope"] = len(fuera)
+    if sin_ocr:
+        extra["paginas_de_imagen_sin_ocr"] = len(sin_ocr)
     return {
+        **extra,
         "paginas_del_pdf": norma.get("pdf_pages"),
         "paginas_con_texto": norma.get("pdf_pages_with_native_text"),
-        "paginas_sin_texto_no_leidas": (
-            len(pendientes) if isinstance(pendientes, list) else None
-        ),
+        "paginas_sin_texto_no_leidas": sin_texto,
         # P2-4: una pagina que pypdf no puede leer se salta y se CUENTA aqui,
         # igual que las escaneadas; el resto del libro sigue.
         "paginas_ilegibles_no_leidas": (
@@ -1304,12 +1355,29 @@ def _ingerir(fuente: Path, perfil: Path, catalogo: Optional[Path],
     # F-3: si quedan paginas sin texto y el OCR NO estaba instalado, la causa
     # no es la pagina: es el servidor. Se dice aparte.
     ocr = report.get("ocr") if isinstance(report.get("ocr"), dict) else {}
-    if resumen.get("paginas_sin_texto_no_leidas") and ocr.get("disponible") is False:
+    if ((resumen.get("paginas_sin_texto_no_leidas")
+         or resumen.get("paginas_de_imagen_sin_ocr"))
+            and ocr.get("disponible") is False):
         carencias.append("PDF_PAGINAS_SIN_OCR")
-    # F-1/F-5: de una imagen se ha leido el TEXTO, pero lo que es dibujo no se
-    # ha interpretado (no hay proveedor de vision configurado).
-    if resumen.get("peticiones_visuales_sin_proveedor"):
+    # Lo que el OCR NO leyo por un FALLO, y lo que no se leyo por el tope:
+    # cada uno con su codigo, nunca como «sin texto».
+    if resumen.get("paginas_con_fallo_de_ocr"):
+        carencias.append("PDF_PAGINAS_OCR_FALLIDO")
+    if resumen.get("paginas_ocr_fuera_de_tope"):
+        carencias.append("PDF_PAGINAS_OCR_FUERA_DE_TOPE")
+    if resumen.get("paginas_de_la_imagen_sin_texto"):
+        carencias.append("IMAGEN_PAGINAS_SIN_TEXTO")
+    if resumen.get("paginas_de_la_imagen_con_fallo_de_ocr"):
+        carencias.append("IMAGEN_PAGINAS_OCR_FALLIDO")
+    if resumen.get("paginas_de_la_imagen_fuera_de_tope"):
+        carencias.append("IMAGEN_PAGINAS_FUERA_DE_TOPE")
+    # F-1/F-5, P3: «hay un dibujo sin interpretar» SOLO si el proveedor ha
+    # MEDIDO contenido que no es el texto leido. Si no, la frase neutra: solo
+    # se ha leido el texto impreso, sin afirmar que haya algo mas.
+    if resumen.get("paginas_con_contenido_visual"):
         carencias.append("IMAGEN_SIN_INTERPRETACION_VISUAL")
+    elif resumen.get("peticiones_visuales_sin_proveedor"):
+        carencias.append("IMAGEN_SOLO_TEXTO_IMPRESO")
     codigo, mensaje = _desenlace(resumen, carencias)
     cola = report.get("cola_de_revision")
     return {

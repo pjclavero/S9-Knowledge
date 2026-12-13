@@ -430,6 +430,11 @@ jobs:
           # gate real, identidad estable de lo ya escrito y aislamiento de
           # lectura entre juegos por la API. Mismo fundamento que los otros:
           # fuera de esta linea saldria SKIPPED con rc=0 y el job verde.
+          # El ULTIMO es F-2: la REGION de la evidencia OCR (caja, pagina y
+          # marco de la imagen) escrita por el writer real en un apply de una
+          # imagen y leida por el lector REAL de procedencia del visor. Las
+          # pruebas sin base usan un lector falso con las claves ya puestas y
+          # no pueden ver si el productor las escribe. Mismo fundamento.
           out="$(python -m pytest viewer/tests/test_neo4j_integration_authz.py \
                                   viewer/tests/test_contrato_paneles_neo4j.py \
                                   viewer/tests/test_contrato_writer_a_visor_neo4j.py \
@@ -440,6 +445,7 @@ jobs:
                                   viewer/tests/test_r2_narrador_neo4j_real.py \
                                   viewer/tests/test_p4_visibilidad_writer_a_visor_neo4j.py \
                                   viewer/tests/test_m1_varios_juegos_neo4j.py \
+                                  viewer/tests/test_f2_region_writer_a_visor_neo4j.py \
                                   -v --no-header 2>&1)"
           rc=$?
           set -e
