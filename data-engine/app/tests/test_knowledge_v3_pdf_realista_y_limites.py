@@ -290,8 +290,9 @@ def test_un_pdf_sin_ninguna_pagina_legible_es_PDF_ILEGIBLE_por_el_worker(
     _romper_paginas(monkeypatch, todas=True)
     pdf = tmp_path / "todo-roto.pdf"
     pdf.write_bytes(make_pdf(PAGINAS_NOTA))
-    # Con juego en el trabajo el worker lo revalida (M-1, N-4): la fuente va
-    # junto a su perfil, como la deja el catalogo (boveda plana).
+    # La fuente va junto a su perfil, como la deja el catalogo en una boveda
+    # plana: el trabajo lleva juego y el worker lo revalida (M-1, N-4) contra
+    # ese perfil antes de leer el PDF.
     perfil = tmp_path / PERFIL.name
     perfil.write_bytes(PERFIL.read_bytes())
     catalogo = tmp_path / CATALOGO.name

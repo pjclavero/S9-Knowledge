@@ -328,10 +328,9 @@ def test_el_worker_deja_el_pdf_escaneado_en_error_permanente_con_su_frase(
     columna y una frase que dice que hace falta OCR. Sin rutas."""
     pdf = tmp_path / "escaneado.pdf"
     pdf.write_bytes(make_pdf([[], []]))
-    # El trabajo lleva juego, asi que el worker lo revalida (M-1, N-4) y para
-    # eso la fuente tiene que estar donde la pone el catalogo: junto a su
-    # perfil (boveda plana). Con el perfil en otro sitio no se puede decidir el
-    # juego y el worker falla cerrado antes de leer el PDF.
+    # La fuente va junto a su perfil, como la deja el catalogo en una boveda
+    # plana: el trabajo lleva juego y el worker lo revalida (M-1, N-4) contra
+    # ese perfil antes de leer el PDF.
     perfil = tmp_path / PERFIL.name
     perfil.write_bytes(PERFIL.read_bytes())
     catalogo = tmp_path / CATALOGO.name

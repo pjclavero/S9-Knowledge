@@ -83,7 +83,11 @@ en `data-engine/app/tests/test_m1_revalidacion_del_juego.py`.
 ### 3. Acceso por juego (M-2)
 
 Tabla nueva en `auth.db` (esquema v5): `workspace_access(user_id, workspace,
-enabled, granted_by, granted_at)`, única por `(user_id, workspace)`. **Sin
+enabled, granted_by, granted_at)`, única por `(user_id, workspace)`. Los pasos
+de la v5 se aplican según **existan o no** sus objetos (`workspace_access`,
+`sessions.active_workspace`), no por el número de versión: así una base que
+otro cambio haya sellado ya en una versión posterior (la v6 del narrador, PR
+#308) los recibe igual, en cualquier orden de fusión. **Sin
 `role_in_workspace`:** el rol se concede por partida (R-2), y tenerlo en dos
 sitios sería tener dos respuestas a la misma pregunta.
 
@@ -103,8 +107,10 @@ fija `docs/current/USERS_CHARACTERS_DESIGN.md` §4: **los juegos del despliegue
 
 **El paso de uno a varios juegos no quita nada a nadie.** Con un juego nadie
 necesitaba fila; con varios solo cuenta la fila. La primera vez que hay
-varios juegos y el juego por defecto está declarado, se escribe una concesión
-de ese juego para cada usuario que ya existía y no tenía ninguna fila de él
+varios juegos se deja escrito ese **momento** (`auth/db.marcar_varios_juegos`,
+en `install_state`), esté o no declarado el juego por defecto. Cuando el juego
+por defecto está declarado, se escribe una concesión de ese juego para cada
+usuario **creado antes de ese momento** que no tenía ninguna fila de él
 (`authz/juegos.asegurar_acceso_heredado` →
 `auth/db.sembrar_acceso_heredado`):
 
@@ -113,12 +119,21 @@ de ese juego para cada usuario que ya existía y no tenía ninguna fila de él
 * **idempotente**: con el sello puesto no vuelve a hacer nada, y dos procesos a
   la vez no duplican ni filas ni auditoría;
 * **respeta una retirada expresa** de ese juego (no la reescribe);
-* incluye a los administradores, para que conserven el juego si dejan de
-  serlo.
+* incluye a los administradores que ya existían, para que conserven el juego
+  si dejan de serlo;
+* no confirma nunca una transacción abierta de quien la llama.
+
+Por qué el momento y no «quien no tiene fila de ningún juego»: con el ajuste
+sin declarar, la administración puede crear un jugador y, antes de darle nada,
+dejarlo sin filas; o dar B a alguien que ya existía. Mirar las filas daría A al
+primero y se la quitaría al segundo. El momento separa exactamente a quien ya
+trabajaba con el juego de la instalación de quien llegó cuando ya había
+varios: un usuario dado de alta solo para B no recibe A aunque el juego por
+defecto se declare después.
 
 Ocurre en la primera petición autenticada con varios juegos y, por si acaso,
-justo antes de crear un usuario (web o consola). A partir de ahí, un usuario
-nuevo no recibe nada que no se le conceda.
+justo antes de crear un usuario (web o consola, también el primer
+administrador por consola).
 
 Si con varios juegos el ajuste no nombra ninguno, **no se adivina** cuál era
 el juego de la instalación: no se escribe nada, los usuarios que ya existían

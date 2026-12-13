@@ -43,6 +43,7 @@ Tres familias, las que pide el paquete:
     M12 sin juego por defecto declarado, se adivina cuál era.
     M19 sin juego por defecto, la administración no lo ve avisado.
     M31 el acceso heredado se escribe sin auditoría.
+    M33 el acceso heredado alcanza a quien se creó con varios juegos.
   JUEGO ACTIVO IGNORADO
     M3  el juego que eligió el usuario se ignora y siempre manda el de defecto.
     M16 la partida activa se re-verifica en el juego por defecto.
@@ -91,6 +92,7 @@ OPERACIONES = "viewer/app/routers/chassis_operations.py"
 HANDLER = "data-engine/app/jobs/handlers/ingest_v3.py"
 BOVEDA = "viewer/app/boveda_juegos.py"
 HEALTH = "viewer/app/health/checks.py"
+DB = "viewer/app/auth/db.py"
 
 
 def _purgar_pycache() -> None:
@@ -248,8 +250,8 @@ MUTACIONES = [
         "M12 — PASO A VARIOS JUEGOS: sin juego por defecto declarado se adivina "
         "cuál era el de la instalación",
         JUEGOS,
-        "    if len(juegos) < 2 or not autoridad.por_defecto_declarado:\n",
-        "    if len(juegos) < 2:\n",
+        "        if not autoridad.por_defecto_declarado or autoridad.valor not in juegos:\n",
+        "        if autoridad.valor not in juegos:\n",
         [TESTIGO],
         ["test_unidad_sin_juego_por_defecto_no_se_hereda_nada_hasta_declararlo"],
         "se adivinó cuál era el juego de la instalación",
@@ -442,8 +444,8 @@ MUTACIONES = [
     (
         "M31 — PASO A VARIOS JUEGOS: el acceso heredado se escribe sin auditoría",
         JUEGOS,
-        "            conn, autoridad.valor, audit.WORKSPACE_ACCESS_GRANTED)\n",
-        "            conn, autoridad.valor, \"SIN_AUDITAR\")\n",
+        "            conn, autoridad.valor, audit.WORKSPACE_ACCESS_GRANTED, desde)\n",
+        "            conn, autoridad.valor, \"SIN_AUDITAR\", desde)\n",
         [TESTIGO],
         ["test_unidad_acceso_heredado_escrito_una_vez_y_auditado",
          "test_quien_ya_existia_conserva_su_juego_por_escrito_y_no_recibe_el_nuevo"],
@@ -459,6 +461,17 @@ MUTACIONES = [
         [TESTIGO],
         ["test_un_gestor_no_retira_partidas_ajenas_aunque_el_usuario_ya_no_exista"],
         "porque el",
+    ),
+    (
+        "M33 — PASO A VARIOS JUEGOS: el acceso heredado también se escribe a quien "
+        "se creó cuando ya había varios juegos (dado de alta solo para B, recibe A)",
+        DB,
+        "            WHERE u.created_at < ?\n",
+        "            WHERE (u.created_at < ? OR 1 = 1)\n",
+        [TESTIGO],
+        ["test_unidad_quien_se_crea_con_varios_juegos_no_hereda_al_declarar_el_defecto",
+         "test_al_declarar_el_juego_por_defecto_se_hereda_y_el_aviso_desaparece"],
+        "un usuario dado de alta solo para B recibió A",
     ),
 ]
 

@@ -81,6 +81,11 @@ def cmd_create_admin(args: argparse.Namespace) -> int:
             print(f"Error: el usuario '{username}' ya existe.", file=sys.stderr)
             return 1
         pw_hash = hash_password(password)
+        # M-2: igual que el alta de cualquier otro usuario, el acceso heredado
+        # de los que ya existian se escribe ANTES del alta.
+        from app.authz import juegos  # noqa: PLC0415
+
+        juegos.antes_de_crear_usuario(conn)
         user = auth_db.create_user(
             conn, username=username, display_name=display_name,
             password_hash=pw_hash, role="admin",

@@ -473,7 +473,7 @@
     "viewer/tests/test_lore_anonimo_denegado_invariantes.py": 7,
     "viewer/tests/test_m1_n4_regla_unica.py": 9,
     "viewer/tests/test_m1_sellado_juego_no_disponible.py": 2,
-    "viewer/tests/test_m1_varios_juegos.py": 41,
+    "viewer/tests/test_m1_varios_juegos.py": 44,
     "viewer/tests/test_m1_varios_juegos_neo4j.py": 8,
     "viewer/tests/test_m5b0_tabla_decision_exhaustiva.py": 5,
     "viewer/tests/test_m5b2_cierre_defecto_permisivo.py": 7,
@@ -592,7 +592,7 @@
     "viewer/tests/test_graph_ux_v2.py",
     "viewer/tests/test_panel_apply_desde_la_ui.py"
   ],
-  "total": 11181,
+  "total": 11184,
   "modulos": {
     "contracts/knowledge-v3/v1/tests/test_contracts_v3.py": 526,
     "contracts/review-ingest/v1/tests/test_contracts_v1.py": 38,
@@ -898,7 +898,7 @@
     "viewer/tests/test_lore_anonimo_denegado_invariantes.py": 15,
     "viewer/tests/test_m1_n4_regla_unica.py": 45,
     "viewer/tests/test_m1_sellado_juego_no_disponible.py": 2,
-    "viewer/tests/test_m1_varios_juegos.py": 41,
+    "viewer/tests/test_m1_varios_juegos.py": 44,
     "viewer/tests/test_m1_varios_juegos_neo4j.py": 8,
     "viewer/tests/test_m5b0_tabla_decision_exhaustiva.py": 5,
     "viewer/tests/test_m5b2_cierre_defecto_permisivo.py": 50,

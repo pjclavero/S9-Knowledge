@@ -34,12 +34,12 @@ Los juegos del despliegue ∩ los juegos CONCEDIDOS (`workspace_access` con
 EL PASO DE UNO A VARIOS JUEGOS NO QUITA NADA A NADIE
 ----------------------------------------------------
 Con un solo juego nadie necesitaba fila; con varios solo cuenta la fila. Para
-que quien ya trabajaba con el juego de la instalacion lo conserve, la primera
-vez que hay varios juegos se ESCRIBE su concesion
-(`asegurar_acceso_heredado` -> `auth_db.sembrar_acceso_heredado`): una fila
-por usuario existente, auditada, en una transaccion, una sola vez (sello en
-`install_state`). A partir de ahi solo cuenta lo concedido, y un usuario
-creado despues no recibe nada que no se le conceda.
+que quien ya trabajaba con el juego de la instalacion lo conserve, se ESCRIBE
+su concesion (`asegurar_acceso_heredado` -> `auth_db.sembrar_acceso_heredado`):
+una fila por cada usuario creado ANTES del momento en que hubo varios juegos
+(`auth_db.marcar_varios_juegos`, sello en `install_state`), auditada, en una
+transaccion, una sola vez. Un usuario creado despues no recibe nada que no se
+le conceda, tampoco si el juego por defecto se declara mas tarde.
 
 Que juego era «el de la instalacion» no se adivina: es el juego por defecto
 DECLARADO (`Autoridad.por_defecto_declarado`, `S9K_DEFAULT_WORKSPACE` nombra
@@ -135,18 +135,23 @@ def asegurar_acceso_heredado(conn, autoridad) -> list:
     Devuelve los usuarios a los que se escribio la concesion.
     """
     juegos = tuple(autoridad.juegos)
-    if len(juegos) < 2 or not autoridad.por_defecto_declarado:
-        return []
-    if autoridad.valor not in juegos:
+    if len(juegos) < 2:
         return []
     from app.auth import audit  # noqa: PLC0415
     from app.auth import db as auth_db  # noqa: PLC0415
 
     try:
+        # El momento en que hubo varios juegos se fija SIEMPRE, aunque el
+        # juego por defecto no este declarado todavia: lo que separa a quien
+        # ya existia de quien se creo despues no puede depender de cuando se
+        # declare.
+        desde = auth_db.marcar_varios_juegos(conn)
+        if not autoridad.por_defecto_declarado or autoridad.valor not in juegos:
+            return []
         if auth_db.acceso_heredado_sembrado(conn) is not None:
             return []
         return auth_db.sembrar_acceso_heredado(
-            conn, autoridad.valor, audit.WORKSPACE_ACCESS_GRANTED)
+            conn, autoridad.valor, audit.WORKSPACE_ACCESS_GRANTED, desde)
     except Exception as exc:  # noqa: BLE001 - fallo de escritura: no se concede
         _log.error("no se pudo dejar escrito el acceso heredado al juego por "
                    "defecto: %s", type(exc).__name__)
