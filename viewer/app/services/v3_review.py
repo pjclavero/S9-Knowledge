@@ -1124,8 +1124,16 @@ class ReviewService:
         partida), que es exactamente lo que decide si aparece en `queue`. El
         fragmento sale de la propia propuesta, nunca de la peticion: no se
         puede pedir el recorte de otro fragmento con un `proposal_id` visible.
+
+        LA MISMA LECTURA QUE LA COLA: antes de las propuestas se abre la
+        autoridad de decisiones (`self.store.decisions()`), como hace `queue`.
+        Si cualquiera de los dos almacenes no se puede consultar, sube
+        `ProposalStoreUnavailable` (o su subclase de decisiones) y la ruta
+        responde 503 nombrando el almacen, como el resto de la revision; el
+        404 queda solo para «no existe o no lo ves».
         """
         workspace = _non_empty(workspace, "workspace")
+        self.store.decisions()
         allowed = _scoped(scope)
         for proposal in load_proposals(self.proposals_dir):
             if (proposal["workspace"] == workspace and allowed.allows(proposal)

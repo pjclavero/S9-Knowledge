@@ -826,11 +826,15 @@ def test_un_tiff_de_tres_paginas_lee_la_2_y_la_3_y_declara_la_1(tmp_path, grafo_
 
 
 def test_un_fallo_de_una_pagina_del_tiff_se_declara_como_fallo_de_esa_pagina(tmp_path):
+    from knowledge_v3.multimodal.adapters.visual import MODE_OCR
     from knowledge_v3.multimodal.providers import tesseract as modulo
 
     class _FallaEnLaPagina2(TesseractVisualProvider):
         def recognize(self, request):
-            if request.region.page == 2:
+            # El doble responde SOLO a lo que responde el proveedor real: una
+            # peticion OCR. A una de descripcion el real dice `None`; contestarle
+            # en modo OCR es romper el contrato, y el adaptador lo rechaza.
+            if request.region.page == 2 and request.mode == MODE_OCR:
                 return modulo._empty_result(request.region.region_id, self.version,
                                             modulo.OCR_FALLIDO)
             return super().recognize(request)
@@ -1000,7 +1004,10 @@ def test_si_la_pagina_1_agota_su_plazo_se_sigue_con_la_2(tmp_path, grafo_vacio, 
     real = modulo._proceso.ejecutar
 
     def plazo_agotado_en_la_1(argv, **kw):
-        if argv[argv.index("-f") + 1] == "1":
+        # `_proceso.ejecutar` lo comparten pdftoppm y Tesseract (mismo grupo de
+        # procesos, por diseno): el doble solo agota el plazo del DIBUJO de la
+        # pagina 1 (`pdftoppm -f 1`); `tesseract --version` y el OCR pasan.
+        if "-f" in argv and argv[argv.index("-f") + 1] == "1":
             raise subprocess.TimeoutExpired(argv, kw.get("timeout", 0))
         return real(argv, **kw)
 
