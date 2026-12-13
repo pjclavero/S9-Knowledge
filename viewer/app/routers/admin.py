@@ -597,6 +597,21 @@ async def admin_partidas(
     with auth_db.get_conn(db_path) as conn:
         users = auth_db.list_users(conn)
         access = auth_db.list_partida_access(conn)
+        # R-2 sobre M-1: asignaciones cuya persona NO tiene hoy el juego (se le
+        # retiró después de concederle la partida). Solo en esas filas es
+        # verdad que cambiar el rol no le devuelve el juego: conceder SÍ lo da
+        # cuando no hay fila de ese juego (`admin_partidas_grant`).
+        por_id = {u.id: u for u in users}
+        accesibles_de: dict = {}
+        sin_su_juego = set()
+        for a in access:
+            u = por_id.get(a.user_id)
+            if u is None:
+                continue
+            if u.id not in accesibles_de:
+                accesibles_de[u.id] = set(juegos.juegos_accesibles(conn, u))
+            if a.workspace not in accesibles_de[u.id]:
+                sin_su_juego.add(a.id)
 
     # CORTE 6A: la pantalla deja de pedir identificadores de memoria y deja de
     # fingir un censo con lo que ya se concedio (eso era la circularidad: para
@@ -704,6 +719,7 @@ async def admin_partidas(
             "access": access,
             "workspace_canonico": ws,
             "varios_juegos": varios_juegos,
+            "sin_su_juego": sin_su_juego,
             "autoridad_workspace": aviso,
             "aviso_juego_por_defecto": _aviso_acceso_heredado(),
             "catalogo_disponible": catalogo_disponible,

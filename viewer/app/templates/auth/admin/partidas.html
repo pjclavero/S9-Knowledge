@@ -17,13 +17,6 @@
     Eso incluye las aportaciones de los jugadores de su partida, aunque todavía no se hayan revisado.
     Quitar la asignación quita también el rol.
   </p>
-  {% if varios_juegos %}
-  <p id="aviso_rol_y_juego">
-    Esta instalación tiene varios juegos. Nombrar narrador no da acceso al juego:
-    si esa persona no lo tiene, dáselo desde su ficha de usuario (enlace «Dar el
-    juego» en cada asignación).
-  </p>
-  {% endif %}
 
   {% include "_aviso_autoridad_workspace.html" %}
   {% include "_aviso_juego_por_defecto.html" %}
@@ -288,8 +281,10 @@
             </select>
             <button type="submit" class="btn-link">Cambiar rol</button>
           </form>
-          {% if varios_juegos %}
-          <a href="/admin/users/{{ a.user_id }}" data-role="dar-el-juego">Dar el juego</a>
+          {% if a.id in sin_su_juego %}
+          <small data-role="sin-su-juego">Ya no tiene acceso a este juego: cambiar
+          el rol no se lo devuelve.
+          <a href="/admin/users/{{ a.user_id }}" data-role="dar-el-juego">Dar el juego</a></small>
           {% endif %}
         </td>
         <td>

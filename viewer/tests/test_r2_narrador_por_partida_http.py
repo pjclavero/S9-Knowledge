@@ -677,7 +677,9 @@ def test_la_pantalla_ofrece_el_rol_y_lo_muestra_en_lenguaje_de_producto(entorno)
     assert "aportaciones de los jugadores de su partida" in html, (
         "la pantalla no dice que el narrador ve las aportaciones de su partida"
     )
-    assert "aviso_rol_y_juego" not in html, "con un solo juego no hay aviso de juego"
+    assert "sin-su-juego" not in html and "dar-el-juego" not in html, (
+        "con un solo juego y la persona con su juego no hay aviso ni enlace"
+    )
     assert 'action="/admin/partidas/' in html and '/rol"' in html
 
 

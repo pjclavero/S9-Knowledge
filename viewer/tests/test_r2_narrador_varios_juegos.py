@@ -204,19 +204,34 @@ def test_no_se_nombra_narrador_en_un_juego_que_el_despliegue_no_sirve(dos_juegos
         assert auth_db.get_partida_access_by_id(conn, servido.id).role == "narrador"
 
 
-def test_con_varios_juegos_la_pantalla_avisa_que_el_rol_no_da_el_juego(dos_juegos):
-    """Nombrar narrador no da acceso al juego: la pantalla lo dice y enlaza a la
-    ficha del usuario, donde se da el juego."""
+def test_el_aviso_del_juego_solo_sale_en_las_filas_a_las_que_les_falta_el_juego(dos_juegos):
+    """Conceder una partida da el juego cuando no hay fila de ese juego (M-1),
+    así que «cambiar el rol no se lo devuelve» solo es verdad en la asignación
+    de alguien a quien se le RETIRÓ el juego después. El aviso y el enlace
+    «Dar el juego» salen solo en esa fila, y la pantalla no dice a la vez que
+    el rol no da el juego y que conceder sí lo da como regla general."""
     import html as htmlmod
+    import re
 
     e = dos_juegos
+    # «ambos» tiene A: su fila no lleva aviso.
     _conceder(e, "ambos", WS_A, "partida:mesa-a", "narrador")
+    # A «rev_b» se le retiró A (fixture de M-1): su fila de A sí.
+    _conceder(e, "rev_b", WS_A, "partida:mesa-a", "jugador")
     pagina = _cliente(e, "jefa").get("/admin/partidas")
     assert pagina.status_code == 200, pagina.status_code
     texto = htmlmod.unescape(pagina.text)
-    assert 'id="aviso_rol_y_juego"' in texto and "no da acceso al juego" in texto, (
-        "con varios juegos la pantalla no avisa de que el rol no da el juego"
+
+    con_aviso = re.findall(r'href="/admin/users/(\d+)" data-role="dar-el-juego"', texto)
+    assert con_aviso == [str(e["usuarios"]["rev_b"].id)], (
+        f"el aviso de juego sale en filas a las que no les falta el juego: {con_aviso}"
     )
-    assert f'href="/admin/users/{e["usuarios"]["ambos"].id}" data-role="dar-el-juego"' in texto, (
-        "la asignación no enlaza a la ficha del usuario para darle el juego"
+    assert texto.count('data-role="sin-su-juego"') == 1
+    assert "el rol no se lo devuelve" in " ".join(texto.split())
+    # Sin afirmaciones contradictorias: la regla general de M-1 sigue, y no hay
+    # un aviso general que diga lo contrario.
+    assert "Conceder una partida da también acceso a su juego" in texto
+    assert "no da acceso al juego" not in texto, (
+        "la pantalla afirma en general que el rol no da el juego mientras dice "
+        "que conceder sí lo da"
     )
