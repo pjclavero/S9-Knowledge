@@ -146,7 +146,8 @@ como «no configurado», que es lo esperado porque no se usan.
 - **P0 restante: replicar al menos una copia verificada a otro host o soporte
   físico independiente.** Mientras no exista, todo lo anterior sigue viviendo en
   el mismo disco que los datos.
-- Automatización: propuesta en `deploy/propuestas/backup-automatico/`, **sin
-  activar**. Su puerta exige, además de lo ya cumplido, ensayar en entorno
-  aislado los fallos destructivos (espacio insuficiente, fallo parcial, lock,
-  publicación interrumpida) y una segunda ejecución idempotente.
+- Automatización: **instalada por el despliegue** (`deploy/backup/`,
+  `deploy/scripts/backup.sh`, paso 16a de `deploy.sh`; timer diario a las 04:30
+  Europe/Madrid). Los fallos destructivos (espacio insuficiente, fallo parcial,
+  lock, publicación interrumpida) se ensayan en CI en aislamiento
+  (`deploy/tests/test_copia_automatica.py`); falta su primera ejecución real.

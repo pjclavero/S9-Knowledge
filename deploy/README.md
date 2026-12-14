@@ -663,10 +663,12 @@ reflexión, `subprocess` ni terceros.
 
 ### Deudas e hipótesis de esta entrega
 
-- **TD-H06-01** (reducida) `deploy/propuestas/backup-automatico/` (NO instalada) ya apunta a
-  la raíz de backups separada (`/var/backups/s9-knowledge`); le queda ejecutar `sqlite3 .backup`
-  como `s9knowledge` (como root puede crear `-wal`/`-shm` `root:root` junto a una base viva) antes
-  de adoptarla.
+- **TD-H06-01** (cerrada) la antigua propuesta `deploy/propuestas/backup-automatico/` pasa a ser
+  la copia automática INSTALADA (`deploy/backup/`, paso 16a de `deploy.sh`; ver «Copia
+  automática»). La unidad corre como root (para y arranca Neo4j), pero las bases SQLite vivas las
+  copia `backup.sh` con `runuser -u <usuario de servicio>`: ya no puede dejar `-wal`/`-shm`
+  `root:root` junto a ellas. Lo sujeta
+  `test_la_copia_automatica_root_abre_las_bases_como_el_usuario_de_servicio`.
 - **TD-H06-02** (cerrada) `vault_writer` = EXTERNAL OPERATOR CONTENT (ver «Quinta categoría»).
 - **TD-H06-03** (cerrada) la caché de IA externa y `glossary.db` ya no tienen default dentro de
   la release: `<state root>/external_ai_cache` y `<state root>/glossary`.
@@ -1704,6 +1706,18 @@ El flujo operativo es:
 
 `rollback-release.sh` revierte solo la aplicación. `rollback-full.sh` coordina
 esa operación con `scripts/backup/neo4j-restore.sh`; no restaura SQLite.
+
+## Copia automática
+
+`deploy.sh` (paso **16a**, tras el healthcheck del 16) instala y **habilita**
+`s9-knowledge-backup.timer`: copia diaria a las **04:30 Europe/Madrid**, fuera
+de la ventana 01:30-03:45 de la copia del hipervisor, en la raíz que declara
+`viewer.env` (`S9K_BACKUP_ROOT`/`S9K_BACKUP_DIR`). Sin raíz declarada no se
+instala y el despliegue lo avisa. Cada copia (`auto-AAAAMMDD-HHMMSS/`: SQLite,
+`neo4j/neo4j.dump`, `SHA256SUMS`, metadatos) es la que el control de salud da
+por buena: menos de 48 h, dueño el usuario de servicio, 0700/0600. Retención
+acotada 7/4/3. **La copia PARA Neo4j unos minutos** (`neo4j-backup.sh`); por
+eso va a la hora de menor uso. Detalle: `deploy/backup/README.md`.
 
 ## Prueba periódica de restore
 

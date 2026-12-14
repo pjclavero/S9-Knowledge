@@ -32,8 +32,8 @@ RAIZ = _TESTS.parents[1]
 SCRIPTS = RAIZ / "deploy" / "scripts"
 SS_PY = RAIZ / "data-engine" / "app" / "knowledge_v3" / "service_state.py"
 README = RAIZ / "deploy" / "README.md"
-BACKUP_SH = RAIZ / "deploy" / "propuestas" / "backup-automatico" / "backup.sh"
-BACKUP_README = RAIZ / "deploy" / "propuestas" / "backup-automatico" / "README.md"
+BACKUP_SH = RAIZ / "deploy" / "scripts" / "backup.sh"
+BACKUP_README = RAIZ / "deploy" / "backup" / "README.md"
 UID, GID = os.getuid(), os.getgid()
 
 #: La frase que fija el criterio 6 (la misma en los tres documentos).

@@ -113,8 +113,14 @@ T_D1 = "viewer/tests/test_salud_d1_carrera_state_runtime.py"
 T_D4 = "viewer/tests/test_salud_d4_boveda_limite.py"
 # Bóveda por rclone como el usuario de servicio + aviso de SilverBullet (MB-1..MB-7).
 T_BOVEDA = "deploy/tests/test_boveda_montaje_servicio.py"
+# Copia automática instalada por el despliegue (MC-1..MC-9).
+T_COPIA = "deploy/tests/test_copia_automatica.py"
+T_RET = "deploy/tests/test_backup_retencion_propuesta.py"
 TESTIGOS = [T_DEPLOY, T_INV, T_C1, T_DE, T_VIEWER, T_CLI, T_R2, T_VAULT, T_RESP, T_CRIT, T_VSTATE, T_B2_D8, T_B2_D2, T_B2_SEC,
-            T_D1, T_D4, T_RC106, T_RC105, T_RC10304, T_BOVEDA]
+            T_D1, T_D4, T_RC106, T_RC105, T_RC10304, T_BOVEDA, T_COPIA, T_RET]
+BACKUP_SH = "deploy/scripts/backup.sh"
+BACKUP_PY = "deploy/scripts/backup_s9k.py"
+BACKUP_TIMER = "deploy/backup/s9-knowledge-backup.timer"
 
 U_VISOR = "viewer/systemd/s9-knowledge-viewer.service"
 U_WORKER = "data-engine/systemd/s9-knowledge-worker.service"
@@ -635,12 +641,78 @@ def _m69_d4_available_afirma_escritura(t):
         '                estado, motivo = VAULT_AVAILABLE, "todos los perfiles escribibles"\n')
 
 
+def _mv1_contrato_ignorado(t):
+    return mutar_en_funcion(t, "check_vault",
+                            "    elif estado == VAULT_READ_ONLY and por_contrato:\n",
+                            "    elif False:\n")
+
+
+def _mv2_todo_read_only_es_contrato(t):
+    return mutar_en_funcion(t, "_sondear_boveda",
+                            "    por_contrato = solo_lectura and estado == VAULT_READ_ONLY\n",
+                            "    por_contrato = estado == VAULT_READ_ONLY\n")
+
+
+def _mv3_contrato_por_permiso(t):
+    return mutar_en_funcion(t, "_fs_solo_lectura",
+                            "        return bool(os.statvfs(str(p)).f_flag & os.ST_RDONLY)\n",
+                            "        return not os.access(str(p), os.W_OK)\n")
+
+
 def mutar_en_funcion_bash(texto: str, nombre: str, viejo: str, nuevo: str):
     """Como `mutar_unico`, pero el ancla tiene que ser UNICA y estar DENTRO de `nombre() {...}`."""
     m = re.search(r"^%s\(\) \{\n.*?^\}\n" % re.escape(nombre), texto, re.S | re.M)
     if not m or texto.count(viejo) != 1 or m.group(0).count(viejo) != 1:
         return None
     return texto[:m.start()] + m.group(0).replace(viejo, nuevo) + texto[m.end():]
+
+
+# --- Copia automática (deploy/backup, backup.sh, backup_s9k.py, paso 16a) ----------
+
+def _mc1_timer_en_la_ventana(t):
+    return mutar_unico(t, "OnCalendar=*-*-* 04:30:00 Europe/Madrid\n",
+                       "OnCalendar=*-*-* 03:30:00 Europe/Madrid\n")
+
+
+def _mc2_sqlite_como_root(t):
+    return mutar_en_funcion_bash(t, "copiar_sqlite",
+                                 'runuser -u "${SVC_USER}" -- python3 "${AYUDANTE}" sqlite',
+                                 'python3 "${AYUDANTE}" sqlite')
+
+
+def _mc3_dump_vacio_aceptado(t):
+    return mutar_en_funcion_bash(t, "copiar", " -name neo4j.dump -size +0 ", " -name neo4j.dump ")
+
+
+def _mc4_ficheros_sin_0600(t):
+    return mutar_en_funcion_bash(t, "asegurar_permisos",
+                                 '    find "${TMP}" -type f -exec chmod 0600 {} +\n', "")
+
+
+def _mc5_retencion_sin_cota(t):
+    return mutar_en_funcion(t, "cuotas_validas",
+                            "    return all(0 <= c <= CUOTA_MAXIMA for c in cuotas)\n",
+                            "    return True\n")
+
+
+def _mc6_la_mas_reciente_no_se_protege(t):
+    return mutar_en_funcion(t, "seleccionar", "    conservar.add(items[0][1])\n", "")
+
+
+def _mc7_timer_instalado_sin_habilitar(t):
+    return mutar_en_funcion_bash(
+        t, "instalar_copia_automatica",
+        '    systemctl enable --now "${BACKUP_TIMER_NAME}" || { err "no se pudo habilitar ${BACKUP_TIMER_NAME}"; return 1; }\n',
+        "")
+
+
+def _mc8_despliegue_traga_el_fallo(t):
+    return mutar_unico(t, '    || die "la copia automática NO quedó programada',
+                       '    || warn "la copia automática NO quedó programada')
+
+
+def _mc9_fallo_deja_el_temporal(t):
+    return mutar_en_funcion_bash(t, "limpiar_si_falla", '        rm -rf -- "${TMP}"\n', "")
 
 
 def _m51_lost_found_cualquiera(t):
@@ -1049,7 +1121,7 @@ MUTACIONES = [
      SERVICE_STATE, _m58_boveda_como_ruta_de_estado, T_VSTATE,
      {"test_V5_la_boveda_no_es_una_ruta_de_estado_de_la_autoridad": "V5: LA BOVEDA ES RUTA DE ESTADO"}),
     ("M59 — (criterio 6) la copia deja de declarar que NO incluye la boveda",
-     "deploy/propuestas/backup-automatico/backup.sh", _m59_backup_no_declara_la_boveda, T_VSTATE,
+     "deploy/scripts/backup.sh", _m59_backup_no_declara_la_boveda, T_VSTATE,
      {"test_V6_la_propuesta_de_backup_lo_declara_y_no_lee_la_boveda": "V6: LOS METADATOS DE LA COPIA NO LO DICEN"}),
     ("M60 — (criterio 8) la aplicacion «repara» la carpeta de la boveda (chmod)",
      VAULT_WRITER, _m60_la_aplicacion_repara_la_carpeta, T_CRIT,
@@ -1212,6 +1284,52 @@ MUTACIONES = [
     ("MB-13 — (BÓVEDA 5c) si 5c falla, visor y worker no vuelven a la release anterior",
      DEPLOY_SH, _mb13_sin_reanudar, T_BOVEDA,
      {"test_si_5c_falla_visor_y_worker_vuelven_a_la_release_anterior_antes_del_die": "SIN_REANUDAR"}),
+    # ---- bóveda de solo lectura POR CONTRATO (5c): HEALTHY con nota ------------------
+    ("MV-1 — el contrato de solo lectura se ignora: la bóveda 5c sana sale DEGRADED",
+     HEALTH_CHECKS, _mv1_contrato_ignorado, T_CRIT,
+     {"test_V7_solo_lectura_por_contrato_es_HEALTHY_con_la_nota": "V7: SOLO LECTURA POR CONTRATO DEGRADADA",
+      "test_V7_solo_lectura_por_contrato_sin_juegos_tambien_es_HEALTHY":
+          "V7: SOLO LECTURA POR CONTRATO DEGRADADA"}),
+    ("MV-2 — cualquier READ_ONLY cuenta como contrato (una avería de permisos sale HEALTHY)",
+     HEALTH_CHECKS, _mv2_todo_read_only_es_contrato, T_CRIT,
+     {"test_V7_READ_ONLY_por_permisos_en_un_FS_escribible_sigue_DEGRADED[perfil]":
+          "V7: READ_ONLY POR PERMISOS TAPADO COMO CONTRATO",
+      "test_V7_READ_ONLY_por_permisos_en_un_FS_escribible_sigue_DEGRADED[carpeta]":
+          "V7: READ_ONLY POR PERMISOS TAPADO COMO CONTRATO"}),
+    ("MV-3 — el contrato se deduce del permiso, no de la marca del montaje",
+     HEALTH_CHECKS, _mv3_contrato_por_permiso, T_CRIT,
+     {"test_V7_el_contrato_es_la_marca_del_montaje_no_un_permiso":
+          "V7: UN PERMISO CONFUNDIDO CON EL CONTRATO DEL MONTAJE"}),
+    # --- Copia automática instalada por el despliegue ---------------------------
+    ("MC-1 — el timer de la copia cae dentro de la ventana 01:30-03:45 del hipervisor",
+     BACKUP_TIMER, _mc1_timer_en_la_ventana, T_COPIA,
+     {"test_el_timer_cae_fuera_de_la_ventana_del_hipervisor": "TIMER EN LA VENTANA"}),
+    ("MC-2 — la copia abre las bases SQLite vivas como root (sin runuser, TD-H06-01)",
+     BACKUP_SH, _mc2_sqlite_como_root, T_COPIA,
+     {"test_las_bases_las_abre_el_usuario_de_servicio": "BASES COPIADAS SIN RUNUSER"}),
+    ("MC-3 — un neo4j.dump vacío se publica como copia completa",
+     BACKUP_SH, _mc3_dump_vacio_aceptado, T_COPIA,
+     {"test_sin_dump_de_neo4j_no_se_publica_nada[vacio]": "COPIA SIN NEO4J PUBLICADA COMO COMPLETA"}),
+    ("MC-4 — los ficheros de la copia no se dejan en 0600 (el dump de docker queda 0644)",
+     BACKUP_SH, _mc4_ficheros_sin_0600, T_COPIA,
+     {"test_dueno_el_usuario_de_servicio_directorios_0700_y_ficheros_0600": "PERMISOS DE LA COPIA"}),
+    ("MC-5 — la retención acepta cualquier cuota (sin cota)",
+     BACKUP_PY, _mc5_retencion_sin_cota, T_COPIA,
+     {"test_una_cuota_absurda_falla_sin_borrar_y_con_la_copia_publicada": "RETENCION SIN COTA"}),
+    ("MC-6 — la retención deja de proteger la copia más reciente",
+     BACKUP_PY, _mc6_la_mas_reciente_no_se_protege, T_RET,
+     {"test_conserva_siempre_la_copia_mas_reciente_aunque_las_cuotas_sean_cero":
+          "RETENCION BORRA LA MAS RECIENTE"}),
+    ("MC-7 — el paso 16a instala las unidades pero no habilita el timer",
+     LIB_SH, _mc7_timer_instalado_sin_habilitar, T_COPIA,
+     {"test_el_despliegue_instala_y_habilita_el_timer": "TIMER NO HABILITADO"}),
+    ("MC-8 — el despliegue traga que el timer no quede programado",
+     DEPLOY_SH, _mc8_despliegue_traga_el_fallo, T_COPIA,
+     {"test_un_timer_que_no_queda_habilitado_hace_fallar_el_despliegue":
+          "TIMER NO HABILITADO DADO POR BUENO"}),
+    ("MC-9 — un fallo a medias deja el temporal en la raíz de copias",
+     BACKUP_SH, _mc9_fallo_deja_el_temporal, T_COPIA,
+     {"test_sin_dump_de_neo4j_no_se_publica_nada[sin_dump]": "TEMPORAL ABANDONADO"}),
 ]
 
 

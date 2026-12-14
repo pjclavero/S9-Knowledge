@@ -184,23 +184,36 @@ def test_la_unica_unidad_root_restante_es_la_prueba_de_restore_de_neo4j_y_no_toc
     for f in list(RAIZ.glob("**/*.service")) + list((ANSIBLE / "roles").rglob("*.service.j2")):
         rel = f.relative_to(RAIZ).parts
         if ".claude" in rel or "node_modules" in rel or rel[:2] == ("deploy", "propuestas"):
-            continue  # las PROPUESTAS no instaladas se declaran aparte (siguiente test)
+            continue
         t = f.read_text(encoding="utf-8")
         if _valor(t, "User") in (None, "root") and "[Service]" in t:
             root.append(f.name)
-    assert root == ["s9-knowledge-neo4j-restore-test.service.j2"], root
+    # La copia automatica es root (para y arranca Neo4j); que NO abra las bases como root
+    # lo sujeta el test siguiente.
+    assert sorted(root) == ["s9-knowledge-backup.service",
+                            "s9-knowledge-neo4j-restore-test.service.j2"], root
     for f in (ANSIBLE / "roles" / "systemd" / "templates").glob("*restore*"):
         assert "/var/lib/s9-knowledge" not in f.read_text(encoding="utf-8"), f
 
 
-def test_la_propuesta_de_backup_no_instalada_esta_declarada_como_deuda():
-    """`deploy/propuestas/backup-automatico` corre como root y escribiria ficheros
-    root:root dentro de `backups/` (estado del servicio): al adoptarla, el arranque
-    fail-closed los rechazaria. No esta instalada; queda DECLARADA, no escondida."""
-    unidad = (RAIZ / "deploy" / "propuestas" / "backup-automatico" / "s9-knowledge-backup.service")
-    assert "User=root" in unidad.read_text(encoding="utf-8")
+def test_la_copia_automatica_root_abre_las_bases_como_el_usuario_de_servicio():
+    """TD-H06-01 cerrada: la copia corre como root, pero las bases SQLite vivas las abre
+    el USUARIO DE SERVICIO (`runuser`), o dejaria `-wal`/`-shm` root:root junto a ellas y
+    el arranque fail-closed las rechazaria. Ninguna otra via toca una base."""
+    unidad = (RAIZ / "deploy" / "backup" / "s9-knowledge-backup.service").read_text(encoding="utf-8")
+    assert _valor(unidad, "User") == "root"
+    guion = (RAIZ / "deploy" / "scripts" / "backup.sh").read_text(encoding="utf-8")
+    m = re.search(r"^copiar_sqlite\(\) \{\n(.*?)^\}", guion, re.S | re.M)
+    assert m, "TD-H06-01: backup.sh no tiene copiar_sqlite()"
+    cuerpo = [l.strip() for l in m.group(1).splitlines() if l.strip() and not l.strip().startswith("#")]
+    assert cuerpo == ['runuser -u "${SVC_USER}" -- python3 "${AYUDANTE}" sqlite --origen "$1" --destino "$2"'], (
+        "TD-H06-01 REABIERTA: la copia de SQLite no va por runuser: %r" % cuerpo)
+    codigo = [l for l in guion.splitlines() if not l.lstrip().startswith("#")]
+    sueltos = [l for l in codigo if " sqlite --origen" in l and "runuser" not in l]
+    assert sueltos == [], "TD-H06-01 REABIERTA: copia de SQLite sin runuser: %r" % sueltos
+    assert not any(re.search(r"\bsqlite3\b", l) for l in codigo), "backup.sh abre una base con sqlite3 como root"
     readme = (RAIZ / "deploy" / "README.md").read_text(encoding="utf-8")
-    assert "propuestas/backup-automatico" in readme and "TD-H06-01" in readme
+    assert "deploy/backup/" in readme and "TD-H06-01" in readme
 
 
 def _estructurales_sin_literales(ruta: Path):

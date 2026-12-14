@@ -63,7 +63,7 @@ import re
 import threading
 import unicodedata
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
@@ -265,6 +265,9 @@ class Juego:
     workspace: Optional[str]
     nombre: str
     causa: Optional[str]
+    #: Las partidas de la carpeta: `<carpeta>/partidas/<p>/`, AUNQUE ESTÉN
+    #: VACÍAS (`docs/89` §2-§3, `boveda_juegos.partidas_de_juego`).
+    partidas: tuple = ()
 
     @property
     def nombre_visible(self) -> str:
@@ -354,7 +357,10 @@ def listar_juegos() -> list[Juego]:
             "La bóveda de juegos no se puede leer ahora mismo."
         ) from exc
     juegos = [_estado_de_carpeta(raiz, c.name) for c in carpetas]
-    return sorted(_marcar_repetidos(juegos, raiz), key=lambda j: j.carpeta)
+    # UNA PARTIDA ES SU CARPETA: se enseñan las de cada juego, vacías incluidas.
+    juegos = [replace(j, partidas=tuple(boveda_juegos.partidas_de_juego(j.ruta)))
+              for j in _marcar_repetidos(juegos, raiz)]
+    return sorted(juegos, key=lambda j: j.carpeta)
 
 
 def _marcar_repetidos(juegos: list, raiz: Path) -> list:

@@ -1,0 +1,35 @@
+; Instalada y habilitada por deploy.sh (paso 16a). Ver deploy/backup/README.md.
+; Copia local consistente de S9 Knowledge: SQLite (como el usuario de servicio)
+; + dump de Neo4j (PARA Neo4j unos minutos) en la raíz de copias de viewer.env.
+
+[Unit]
+Description=S9 Knowledge — copia de seguridad automática (diaria)
+Documentation=file:///opt/s9-knowledge/current/deploy/backup/README.md
+; No arrastra el visor ni el worker: la copia no los para ni los reinicia.
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/s9-knowledge/current/deploy/scripts/backup.sh
+; Ajustes opcionales (S9K_BACKUP_NEO4J, S9K_BACKUP_DIARIAS, NEO4J_CONTAINER...).
+EnvironmentFile=-/etc/s9-knowledge/backup.env
+; El guion hace su propio lock; esto evita que una corrida colgada bloquee la
+; siguiente indefinidamente (el dump de Neo4j incluido).
+TimeoutStartSec=2700
+Nice=10
+IOSchedulingClass=idle
+
+; root porque tiene que parar/arrancar Neo4j (docker) y dejar la copia con
+; dueño el usuario de servicio. Las bases SQLite NO las abre root: backup.sh
+; las copia con `runuser -u <usuario de servicio>` (TD-H06-01).
+User=root
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+StandardOutput=journal
+StandardError=journal

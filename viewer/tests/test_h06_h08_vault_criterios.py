@@ -523,3 +523,112 @@ def test_B1_STATE_VALIDATION_no_se_presenta_como_inspeccion_completa(monkeypatch
     assert "validacion de arranque" in s.message and "STATE_RUNTIME" in s.message, \
         "B-1: STATE_VALIDATION PRESENTADA COMO INSPECCION: %s" % s.message
     assert "state" not in s.details, s.details
+
+
+# ---------------------------------------------------------------------------
+# Criterio 7 · SOLO LECTURA POR CONTRATO (Boveda 5c: `rclone mount --read-only`)
+# ---------------------------------------------------------------------------
+#
+# La boveda que llega por el montaje de la Boveda 5c es de solo lectura POR CONTRATO
+# (`--read-only` obligatorio, `deploy/scripts/boveda_montaje.py`). Ahi READ_ONLY no es una
+# averia: se lee todo, y la salud lo dice HEALTHY con su nota. READ_ONLY en un sistema de
+# ficheros que deberia ser escribible (permisos) sigue siendo DEGRADED. Lo que distingue un
+# caso del otro es la marca del MONTAJE (`statvfs`, ST_RDONLY), que aqui se simula.
+
+def _montada_solo_lectura(monkeypatch, valor=True):
+    from app.health import checks
+
+    monkeypatch.setattr(checks, "_fs_solo_lectura", lambda p: valor)
+
+
+def test_V7_solo_lectura_por_contrato_es_HEALTHY_con_la_nota(boveda, monkeypatch):
+    from app.health import checks
+    from app.health.models import HealthStatus
+
+    _montada_solo_lectura(monkeypatch)
+    r = _vault(boveda)
+    assert r.details["vault"] == checks.VAULT_READ_ONLY, r.message
+    assert r.status == HealthStatus.HEALTHY, (
+        "V7: SOLO LECTURA POR CONTRATO DEGRADADA (%s): %s" % (r.status, r.message))
+    assert r.details["solo_lectura_por_contrato"] is True, r.details
+    assert checks.VAULT_NOTA_SOLO_LECTURA in r.message, r.message
+    assert r.details["nota"] == checks.VAULT_NOTA_SOLO_LECTURA
+    assert "solo lectura por contrato; la edicion de perfil/glosario desde la web no esta " \
+           "disponible" == checks.VAULT_NOTA_SOLO_LECTURA
+
+
+def test_V7_solo_lectura_por_contrato_sin_juegos_tambien_es_HEALTHY(tmp_path, monkeypatch):
+    from app.health import checks
+    from app.health.models import HealthStatus
+
+    raiz = tmp_path / "bovedas"
+    raiz.mkdir()
+    _montada_solo_lectura(monkeypatch)
+    r = _vault(raiz)
+    assert r.details["vault"] == checks.VAULT_READ_ONLY and r.status == HealthStatus.HEALTHY, (
+        "V7: SOLO LECTURA POR CONTRATO DEGRADADA (%s): %s" % (r.status, r.message))
+
+
+@pytest.mark.skipif(EUID == 0, reason="root ignora los permisos: el caso real va a VM112 (H)")
+def test_V7_por_contrato_no_tapa_una_carpeta_ilegible(boveda, monkeypatch):
+    """El contrato promete que se LEE: una carpeta de juego ilegible sigue siendo una averia."""
+    from app.health import checks
+    from app.health.models import HealthStatus
+
+    _montada_solo_lectura(monkeypatch)
+    juego = boveda / "l5r"
+    juego.chmod(0o000)
+    try:
+        r = _vault(boveda)
+    finally:
+        juego.chmod(0o755)
+    assert r.details["vault"] == checks.VAULT_UNAVAILABLE and r.status == HealthStatus.DEGRADED, (
+        "V7: EL CONTRATO TAPA UNA CARPETA ILEGIBLE: %s" % r.message)
+    assert r.details["solo_lectura_por_contrato"] is False, r.details
+
+
+@pytest.mark.skipif(EUID == 0, reason="root ignora los permisos: el caso real va a VM112 (H)")
+@pytest.mark.parametrize("que", ["perfil", "carpeta"])
+def test_V7_READ_ONLY_por_permisos_en_un_FS_escribible_sigue_DEGRADED(boveda, monkeypatch, que):
+    from app.health import checks
+    from app.health.models import HealthStatus
+
+    _montada_solo_lectura(monkeypatch, False)
+    objetivo = boveda / "l5r" / ("perfil-operador.json" if que == "perfil" else "")
+    modo = stat.S_IMODE(objetivo.stat().st_mode)
+    objetivo.chmod(0o444 if que == "perfil" else 0o555)
+    try:
+        r = _vault(boveda)
+    finally:
+        objetivo.chmod(modo)
+    assert r.details["vault"] == checks.VAULT_READ_ONLY, r.message
+    assert r.status == HealthStatus.DEGRADED, (
+        "V7: READ_ONLY POR PERMISOS TAPADO COMO CONTRATO (%s): %s" % (r.status, r.message))
+    assert r.details["solo_lectura_por_contrato"] is False, r.details
+    assert "nota" not in r.details, r.details
+
+
+def test_V7_el_contrato_es_la_marca_del_montaje_no_un_permiso(tmp_path, monkeypatch):
+    """`_fs_solo_lectura` mira `statvfs` (ST_RDONLY): un 0555 en un FS escribible NO es contrato."""
+    from types import SimpleNamespace
+
+    from app.health import checks
+
+    carpeta = tmp_path / "solo-permisos"
+    carpeta.mkdir()
+    carpeta.chmod(0o555)
+    try:
+        assert checks._fs_solo_lectura(carpeta) is False, (
+            "V7: UN PERMISO CONFUNDIDO CON EL CONTRATO DEL MONTAJE")
+    finally:
+        carpeta.chmod(0o755)
+    monkeypatch.setattr(checks.os, "statvfs", lambda p: SimpleNamespace(f_flag=os.ST_RDONLY))
+    assert checks._fs_solo_lectura(carpeta) is True, "V7: MONTAJE DE SOLO LECTURA NO RECONOCIDO"
+    monkeypatch.setattr(checks.os, "statvfs", lambda p: SimpleNamespace(f_flag=0))
+    assert checks._fs_solo_lectura(carpeta) is False
+
+    def _falla(p):
+        raise OSError("no se puede mirar")
+
+    monkeypatch.setattr(checks.os, "statvfs", _falla)
+    assert checks._fs_solo_lectura(carpeta) is False, "V7: CONTRATO PRESUMIDO SIN PODER MIRAR"

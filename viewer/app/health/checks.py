@@ -632,12 +632,36 @@ def _acceso(p: Path, modo: int) -> bool:
         return False
 
 
-def _estado_carpeta_de_juego(carpeta: Path, nombre_perfil: str) -> tuple:
+#: La boveda montada de SOLO LECTURA POR CONTRATO (Boveda 5c: `rclone mount ... --read-only`,
+#: obligatorio y validado por `deploy/scripts/boveda_montaje.py`; o cualquier sistema de
+#: ficheros montado `ro`). Ahi READ_ONLY no es una averia: es lo acordado, y la salud lo dice.
+VAULT_NOTA_SOLO_LECTURA = ("solo lectura por contrato; la edicion de perfil/glosario desde la "
+                           "web no esta disponible")
+
+
+def _fs_solo_lectura(p: Path) -> bool:
+    """¿Esta `p` en un sistema de ficheros MONTADO de solo lectura? (`statvfs`, ST_RDONLY).
+
+    Es la marca del MONTAJE, no un permiso: un directorio con modo 0555 en un sistema de
+    ficheros escribible NO es solo lectura por contrato (eso es una averia de permisos y
+    sigue degradando). Sin poder mirar, `False`: no se presume el contrato.
+    """
+    try:
+        return bool(os.statvfs(str(p)).f_flag & os.ST_RDONLY)
+    except (OSError, AttributeError):
+        return False
+
+
+def _estado_carpeta_de_juego(carpeta: Path, nombre_perfil: str,
+                             solo_lectura: bool = False) -> tuple:
     """(estado, motivo) de UNA carpeta de juego: el perfil si existe; si no, la carpeta.
 
     Escribir el perfil exige la carpeta escribible (reemplazo atomico del perfil propio o
     respaldo del ajeno) Y el perfil escribible si ya existe: es la misma precondicion que
     `vault_writer` comprueba antes de escribir.
+
+    `solo_lectura`: la boveda esta montada de solo lectura por contrato. Se sigue exigiendo
+    que se LEA (eso es lo que el contrato promete); la escritura ni se mide.
     """
     perfil = carpeta / nombre_perfil
     if os.path.islink(str(perfil)):
@@ -645,6 +669,8 @@ def _estado_carpeta_de_juego(carpeta: Path, nombre_perfil: str) -> tuple:
     hay_perfil = os.path.lexists(str(perfil))
     if not _acceso(carpeta, os.R_OK | os.X_OK) or (hay_perfil and not _acceso(perfil, os.R_OK)):
         return VAULT_UNAVAILABLE, "ilegible por el usuario del proceso"
+    if solo_lectura:
+        return VAULT_READ_ONLY, "legible; " + VAULT_NOTA_SOLO_LECTURA
     if not _acceso(carpeta, os.W_OK | os.X_OK):
         return VAULT_READ_ONLY, "la carpeta no es escribible por el usuario del proceso"
     if hay_perfil and not _acceso(perfil, os.W_OK):
@@ -654,10 +680,15 @@ def _estado_carpeta_de_juego(carpeta: Path, nombre_perfil: str) -> tuple:
 
 def _sondear_boveda(raiz_txt: str, require_mount: Optional[str]) -> tuple:
     """Sondeo de SOLO LECTURA (puede bloquearse en un montaje de red caido): (estado, motivo,
-    carpetas, configurada). Lo llama `_sondear_con_limite`, nunca el hilo del visor directamente."""
+    carpetas, configurada, por_contrato). Lo llama `_sondear_con_limite`, nunca el hilo del
+    visor directamente.
+
+    `por_contrato`: la boveda esta montada de solo lectura (`_fs_solo_lectura`) y el
+    resultado es READ_ONLY sin ninguna carpeta ilegible: lo acordado, no una averia."""
     from app import sources_catalog, vault_mount  # noqa: PLC0415
 
     nombre_perfil = sources_catalog.NOMBRE_PERFIL
+    solo_lectura = False
     if not raiz_txt:
         estado, motivo, carpetas, configurada = (
             VAULT_UNAVAILABLE, "no configurada (%s sin declarar): dependencia opcional"
@@ -672,12 +703,15 @@ def _sondear_boveda(raiz_txt: str, require_mount: Optional[str]) -> tuple:
         if not montaje.utilizable:
             estado, motivo = VAULT_UNAVAILABLE, "%s: %s" % (montaje.estado.value, montaje.detalle)
         else:
+            solo_lectura = _fs_solo_lectura(raiz)
             # QUE carpeta es un juego: la regla unica (`boveda_juegos`, N-4 en
             # `docs/v3/66`). `_plantilla/`, `_copia/`, ocultas y enlaces no son
             # juegos y su escritura no se diagnostica como tal.
             juegos = [c.name for c in sources_catalog.boveda_juegos.carpetas_de_juego(raiz)]
             if not juegos:
-                if _acceso(raiz, os.W_OK | os.X_OK):
+                if solo_lectura:
+                    estado, motivo = VAULT_READ_ONLY, "sin carpetas de juego; " + VAULT_NOTA_SOLO_LECTURA
+                elif _acceso(raiz, os.W_OK | os.X_OK):
                     estado, motivo = VAULT_AVAILABLE, "sin carpetas de juego; raiz escribible segun permisos (os.access); no se ha probado una escritura real"
                 else:
                     estado, motivo = VAULT_READ_ONLY, "sin carpetas de juego; la raiz no es escribible"
@@ -685,7 +719,7 @@ def _sondear_boveda(raiz_txt: str, require_mount: Optional[str]) -> tuple:
                 estado, motivo = VAULT_AVAILABLE, "todos los perfiles escribibles segun permisos (os.access); no se ha probado una escritura real"
                 peores = []
                 for nombre in juegos:
-                    e, m = _estado_carpeta_de_juego(raiz / nombre, nombre_perfil)
+                    e, m = _estado_carpeta_de_juego(raiz / nombre, nombre_perfil, solo_lectura)
                     carpetas[nombre] = "%s (%s)" % (e, m)
                     if _VAULT_ORDEN[e] > _VAULT_ORDEN[estado]:
                         estado, peores = e, []
@@ -693,7 +727,8 @@ def _sondear_boveda(raiz_txt: str, require_mount: Optional[str]) -> tuple:
                         peores.append("%s: %s" % (nombre, m))
                 if peores:
                     motivo = "; ".join(peores)
-    return estado, motivo, carpetas, configurada
+    por_contrato = solo_lectura and estado == VAULT_READ_ONLY
+    return estado, motivo, carpetas, configurada, por_contrato
 
 
 #: D-4(a): tiempo maximo del sondeo de la boveda. `os.access`/`stat`/`listdir` sobre un NFS caido
@@ -718,7 +753,7 @@ def _sondear_con_limite(raiz_txt: str, require_mount: Optional[str], timeout: fl
         previo = _vault_sondeo_vivo
         if previo is not None and previo.is_alive():
             return (VAULT_UNAVAILABLE, "sin respuesta: un sondeo anterior de la boveda sigue "
-                    "bloqueado (montaje sin responder); no se lanza otro", {}, True)
+                    "bloqueado (montaje sin responder); no se lanza otro", {}, True, False)
         caja: list = []
 
         def _trabajo():
@@ -733,7 +768,7 @@ def _sondear_con_limite(raiz_txt: str, require_mount: Optional[str], timeout: fl
     hilo.join(timeout)
     if hilo.is_alive():
         return (VAULT_UNAVAILABLE, "sin respuesta en %g s: el sondeo de la boveda no termino "
-                "(montaje de red caido o bloqueado)" % timeout, {}, True)
+                "(montaje de red caido o bloqueado)" % timeout, {}, True, False)
     tipo, valor = caja[0]
     if tipo == "error":
         raise valor
@@ -748,6 +783,10 @@ def check_vault(vault_root: Optional[str] = None,
     - AVAILABLE: configurada, existe y cada perfil (o su carpeta si aun no hay perfil) es
       escribible por permiso EFECTIVO. -> HEALTHY.
     - READ_ONLY: existe y es legible, pero algun perfil/carpeta no es escribible. -> DEGRADED.
+      SALVO SOLO LECTURA POR CONTRATO: la boveda esta montada de solo lectura (Boveda 5c,
+      `rclone mount --read-only`, o cualquier FS montado `ro`) y todo se lee -> HEALTHY, con
+      la nota de que la edicion de perfil/glosario desde la web no esta disponible. Un
+      READ_ONLY en un FS que deberia ser escribible (permisos) sigue DEGRADED.
     - UNAVAILABLE: no configurada, inexistente, sin montaje exigido o ilegible (con el
       motivo). Sin configurar -> HEALTHY informativo (la boveda es opcional); el resto ->
       DEGRADED. Nunca UNHEALTHY: la boveda no participa en la salud del servicio.
@@ -767,15 +806,21 @@ def check_vault(vault_root: Optional[str] = None,
                        {"vault": VAULT_UNMEASURABLE, "motivo": motivo, "configurada": bool(raiz_txt),
                         "opcional": True, "carpetas": {}})
     with _Timer() as t:
-        estado, motivo, carpetas, configurada = _sondear_con_limite(
+        estado, motivo, carpetas, configurada, por_contrato = _sondear_con_limite(
             raiz_txt, require_mount, VAULT_PROBE_TIMEOUT_S if timeout is None else timeout)
     if estado == VAULT_AVAILABLE or not configurada:
         status = HealthStatus.HEALTHY
+    elif estado == VAULT_READ_ONLY and por_contrato:
+        # Lo acordado, no una averia: se lee todo y el montaje es de solo lectura.
+        status = HealthStatus.HEALTHY
     else:
         status = HealthStatus.DEGRADED
-    return _result("vault", status, "VAULT %s: %s" % (estado, motivo),
-                   {"vault": estado, "motivo": motivo, "configurada": configurada,
-                    "opcional": True, "carpetas": carpetas}, latency_ms=t.ms)
+    detalles = {"vault": estado, "motivo": motivo, "configurada": configurada,
+                "opcional": True, "carpetas": carpetas,
+                "solo_lectura_por_contrato": bool(por_contrato)}
+    if por_contrato:
+        detalles["nota"] = VAULT_NOTA_SOLO_LECTURA
+    return _result("vault", status, "VAULT %s: %s" % (estado, motivo), detalles, latency_ms=t.ms)
 
 
 def check_systemd(units: Optional[List[str]] = None) -> ComponentResult:
