@@ -409,6 +409,7 @@ def _m29_validate_env_ignora_backups_en_el_state(t):
                             "            pass\n")
 
 
+def _m31_sin_preescaneo(t):
     return mutar_en_funcion(t, "_mover_legacy", "    _preescanear_legacy(rutas, fuentes, res)\n",
                             "    pass\n")
 
