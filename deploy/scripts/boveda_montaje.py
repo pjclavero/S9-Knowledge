@@ -19,7 +19,15 @@ inventa el montaje: lee la unidad del administrador y genera un drop-in que:
     (`--config`), y una caché del servicio (`--cache-dir`);
   * exige `--read-only` y rechaza `--allow-other`/`--allow-root`;
   * no pone `NoNewPrivileges=yes` (`fusermount3` es setuid y lo necesita);
-  * desmonta al parar con `fusermount3 -u <punto>`.
+  * desmonta al parar con `fusermount3 -u <punto>`;
+  * RETIRA `--log-file` (rclone escribe en stderr, al journal) y FALLA CERRADO
+    ante cualquier otra bandera de ruta (`--password-command`, `--rc*`, un
+    valor con forma de ruta...): una ruta root:root que el servicio no puede
+    abrir mata a rclone al arrancar, con el montaje anterior ya parado.
+
+`ejecucion` imprime el binario de rclone y el remoto, para que `deploy.sh`
+pruebe POR EFECTO, como el usuario de servicio y antes de parar nada, que
+`rclone version` y `rclone lsd <remoto>:` funcionan con la credencial copiada.
 
 `validar` comprueba un drop-in ya escrito con las mismas reglas. Nunca imprime
 el contenido de la credencial: solo maneja su RUTA.
@@ -28,6 +36,7 @@ Uso:
   boveda_montaje.py generar --unidad-fichero F --usuario U --grupo G \
       --config-secreto P --cache-dir C --punto M [--fusermount B]
   boveda_montaje.py validar --dropin F --usuario U --grupo G --punto M
+  boveda_montaje.py ejecucion --unidad-fichero F --punto M
 """
 from __future__ import annotations
 
@@ -40,6 +49,15 @@ from pathlib import PurePosixPath
 OPCIONES_PROHIBIDAS = ("--allow-other", "--allow-root")
 #: Prefijos de ExecStart que cambian la identidad o los privilegios del proceso.
 PREFIJOS_PRIVILEGIADOS = ("+", "!")
+#: Banderas de rclone que leen o escriben una ruta y este guion NO sabe llevar a
+#: una ruta del servicio: si la unidad las trae, la generación FALLA CERRADO.
+#: (`--rc*` va aparte, por prefijo; y cualquier valor con forma de ruta, también.)
+BANDERAS_DE_RUTA_NO_SOPORTADAS = frozenset({
+    "--password-command", "--temp-dir", "--files-from", "--files-from-raw",
+    "--exclude-from", "--include-from", "--filter-from", "--ca-cert", "--client-cert",
+    "--client-key", "--cpuprofile", "--memprofile", "--backup-dir", "--compare-dest",
+    "--copy-dest", "--dump-file", "--stats-log-file", "--pid-file",
+})
 CABECERA = "# Generado por deploy.sh (S9-Knowledge): el montaje corre como el usuario de servicio. No editar.\n"
 
 
@@ -118,15 +136,77 @@ def _comprobar_banderas(args: list) -> None:
         raise MontajeInvalido("SIN_READ_ONLY: --read-only desactivado")
 
 
+def remoto_de(args: list) -> str:
+    """El primer argumento posicional `<remoto>:<ruta>` tras `rclone mount` ('' si no hay)."""
+    for a in args[2:]:
+        if not a.startswith("-") and ":" in a and not a.startswith("/"):
+            return a
+    return ""
+
+
+def _es_ruta(valor: str) -> bool:
+    return valor.startswith(("/", "~", "./", "../"))
+
+
+def rutas_desconocidas(args: list, punto: str) -> list:
+    """Banderas de RUTA que este guion no sabe resolver a una ruta del servicio.
+
+    Una ruta del administrador (root:root) que el usuario de servicio tenga que
+    leer o escribir hace morir a rclone al arrancar, con el montaje ya parado:
+    medido con `--log-file` en el host. Por eso se FALLA CERRADO ante cualquier
+    bandera de ruta que no sea `--config`/`--cache-dir` (que se resuelven) o
+    `--log-file` (que se retira): las conocidas por nombre, las `--rc*` y
+    cualquier otro argumento cuyo valor sea una ruta. `args` ya sin las tres.
+    """
+    malas = []
+    remoto = remoto_de(args)
+    for i, a in enumerate(args):
+        if i < 2 or a == punto or a == remoto:
+            continue
+        nombre, igual, valor = a.partition("=")
+        if a.startswith("--"):
+            if nombre.startswith("--rc") or nombre in BANDERAS_DE_RUTA_NO_SOPORTADAS:
+                malas.append(nombre)
+            elif igual and _es_ruta(valor):
+                malas.append(nombre)
+        elif _es_ruta(a):
+            previa = args[i - 1] if args[i - 1].startswith("--") else "(posicional)"
+            malas.append(previa)
+    return malas
+
+
 def reescribir(args: list, *, config_secreto: str, cache_dir: str, punto: str) -> list:
-    """El MISMO `rclone mount`, con la credencial y la caché del servicio."""
+    """El MISMO `rclone mount`, con la credencial y la caché del servicio.
+
+    `--config` y `--cache-dir` pasan a rutas del servicio; `--log-file` se
+    RETIRA (rclone escribe en stderr y va al journal de la unidad); cualquier
+    otra bandera de ruta hace fallar la generación (BANDERA_DE_RUTA_NO_SOPORTADA).
+    """
     if len(args) < 2 or PurePosixPath(args[0]).name != "rclone" or args[1] != "mount":
         raise MontajeInvalido("NO_ES_RCLONE_MOUNT: el ExecStart no es `rclone mount ...`")
     _comprobar_banderas(args)
     if punto not in args:
         raise MontajeInvalido("PUNTO_DISTINTO: la unidad no monta %s (el S9K_VAULT_ROOT declarado)" % punto)
     nuevos = _sin_opcion(_sin_opcion(args, "--config"), "--cache-dir")
+    nuevos = _sin_opcion(nuevos, "--log-file")
+    malas = rutas_desconocidas(nuevos, punto)
+    if malas:
+        raise MontajeInvalido(
+            "BANDERA_DE_RUTA_NO_SOPORTADA: %s apunta a una ruta del administrador que el usuario "
+            "de servicio no podria usar; quitela de la unidad o lleve su efecto a --config "
+            "(solo se resuelven --config y --cache-dir, y --log-file se retira al journal)"
+            % ", ".join(sorted(set(malas))))
     return nuevos + ["--config", config_secreto, "--cache-dir", cache_dir]
+
+
+def datos_de_ejecucion(texto_unidad: str, *, punto: str) -> tuple:
+    """(binario de rclone, remoto `nombre:`) del ExecStart, con las MISMAS reglas que `generar`."""
+    args = exec_start_de_la_unidad(texto_unidad)
+    reescribir(args, config_secreto="/x", cache_dir="/x", punto=punto)
+    remoto = remoto_de(args)
+    if not remoto:
+        raise MontajeInvalido("SIN_REMOTO: el primer argumento de `rclone mount` no es <remoto>:<ruta>")
+    return args[0], remoto.split(":", 1)[0] + ":"
 
 
 def generar(texto_unidad: str, *, usuario: str, grupo: str, config_secreto: str,
@@ -165,7 +245,14 @@ def validar(texto: str, *, usuario: str, grupo: str, punto: str) -> list:
     if nnp and nnp[-1].lower() in ("yes", "true", "1", "on"):
         v.append("NO_NEW_PRIVILEGES: impide el fusermount3 setuid")
     try:
-        _comprobar_banderas(exec_start_de_la_unidad(texto))
+        args = exec_start_de_la_unidad(texto)
+        _comprobar_banderas(args)
+        propias = _sin_opcion(_sin_opcion(args, "--config"), "--cache-dir")
+        if any(a.partition("=")[0] == "--log-file" for a in propias):
+            v.append("LOG_FILE_AJENO: --log-file en el drop-in (el servicio no puede escribir el log de root)")
+        malas = [m for m in rutas_desconocidas(propias, punto) if m != "--log-file"]
+        if malas:
+            v.append("BANDERA_DE_RUTA_NO_SOPORTADA: %s" % ", ".join(sorted(set(malas))))
     except MontajeInvalido as exc:
         v.append(str(exc))
     paradas = _valores(texto, "Service", "ExecStop")
@@ -185,6 +272,9 @@ def main(argv=None) -> int:
     g.add_argument("--config-secreto", required=True)
     g.add_argument("--cache-dir", required=True)
     g.add_argument("--fusermount", default="/usr/bin/fusermount3")
+    ej = sub.add_parser("ejecucion", help="imprime binario=<rclone> y remoto=<nombre:> del ExecStart")
+    ej.add_argument("--unidad-fichero", required=True)
+    ej.add_argument("--punto", required=True)
     vl = sub.add_parser("validar")
     vl.add_argument("--dropin", required=True)
     for s in (g, vl):
@@ -193,6 +283,11 @@ def main(argv=None) -> int:
         s.add_argument("--punto", required=True)
     a = p.parse_args(argv)
     try:
+        if a.orden == "ejecucion":
+            with open(a.unidad_fichero, encoding="utf-8") as fh:
+                binario, remoto = datos_de_ejecucion(fh.read(), punto=a.punto)
+            sys.stdout.write("binario=%s\nremoto=%s\n" % (binario, remoto))
+            return 0
         if a.orden == "generar":
             with open(a.unidad_fichero, encoding="utf-8") as fh:
                 texto = fh.read()

@@ -252,22 +252,60 @@ def _cuerpo_bash(texto: str, funcion: str) -> str:
     return texto[i:texto.index("\n}\n", i)]
 
 
+def _sin_comentarios(tramo: str) -> str:
+    return "\n".join(l for l in tramo.splitlines() if not l.lstrip().startswith("#"))
+
+
 def test_deploy_monta_la_boveda_en_el_paso_5c_y_para_si_falla():
     t = DEPLOY_SH.read_text(encoding="utf-8")
     a, b = t.index("# Paso 5c: "), t.index("# --- fin del paso 5c ---")
     assert t.index("# --- fin del paso 5b ---") < a < b < t.index("# Paso 6: validar viewer.env"), "PASO_5C fuera de sitio"
-    lineas = [l for l in t[a:b].splitlines() if not l.lstrip().startswith("#")]
-    tramo = "\n".join(lineas)
-    assert "montar_boveda_como_servicio " in tramo and "|| die" in tramo, "PASO_5C sin || die: %s" % tramo
-    assert '"${DRY_RUN}"' in tramo, "PASO_5C ignora el dry-run"
+    tramo = _sin_comentarios(t[a:b])
+    assert "if ! montar_boveda_como_servicio " in tramo and "    die " in tramo, "PASO_5C sin die: %s" % tramo
+
+
+def test_si_5c_falla_visor_y_worker_vuelven_a_la_release_anterior_antes_del_die():
+    t = DEPLOY_SH.read_text(encoding="utf-8")
+    tramo = _sin_comentarios(t[t.index("# Paso 5c: "):t.index("# --- fin del paso 5c ---")])
+    assert "reanudar_servicios_tras_fallo_de_boveda " in tramo, "SIN_REANUDAR: 5c no rearranca visor y worker"
+    assert tramo.index("reanudar_servicios_tras_fallo_de_boveda ") < tramo.index("    die "), "SIN_REANUDAR: despues del die"
+    llamada = tramo[tramo.index("reanudar_servicios_tras_fallo_de_boveda "):].splitlines()[0]
+    assert '"${VIEWER_UNIT_NAME}"' in llamada and '"${WORKER_UNIT_NAME}"' in llamada, "SIN_REANUDAR: %s" % llamada
+
+
+def test_la_validacion_previa_va_antes_de_parar_nada_y_para_con_die():
+    t = DEPLOY_SH.read_text(encoding="utf-8")
+    a, b = t.index("# Paso 2e: "), t.index("# --- fin del paso 2e ---")
+    tramo = _sin_comentarios(t[a:b])
+    assert "validar_boveda_antes_de_parar " in tramo and "|| die" in tramo, (
+        "VALIDACION_PREVIA_SALTADA: 2e no valida o no para: %s" % tramo)
+    llamada = tramo[tramo.index("validar_boveda_antes_de_parar "):].splitlines()[0]
+    assert llamada.rstrip(" \\").endswith(" 0"), "VALIDACION_PREVIA_SALTADA: 2e en modo prueba: %s" % llamada
+    assert b < t.index("# Paso 3b "), "VALIDACION_PREVIA_SALTADA: 2e despues de parar visor y worker"
+    primera_parada = min(i for i in (t.find("parar_y_verificar_servicios "), t.find("systemctl stop")) if i >= 0)
+    assert b < primera_parada, "VALIDACION_PREVIA_SALTADA: algo se para antes de 2e"
+
+
+def test_el_dry_run_ejecuta_5c_en_modo_generar_y_validar():
+    t = DEPLOY_SH.read_text(encoding="utf-8")
+    a = t.index('if [ "${DRY_RUN}" -eq 1 ]; then\n    log "--- PLAN')
+    b = t.index("    exit 0\nfi", a)
+    tramo = _sin_comentarios(t[a:b])
+    llamadas = [l for l in tramo.splitlines() if "validar_boveda_antes_de_parar " in l]
+    assert llamadas and llamadas[0].rstrip().endswith(" 1; then"), "DRY_RUN_SIN_5C: %s" % llamadas
+    assert "montar_boveda_como_servicio" not in tramo, "el dry-run no puede aplicar 5c"
 
 
 def test_el_montaje_pide_la_identidad_a_la_autoridad():
-    cuerpo = _cuerpo_bash(LIB_SH.read_text(encoding="utf-8"), "montar_boveda_como_servicio")
-    assert 'user="$(servicio_cifra service_user)"' in cuerpo, "IDENTIDAD_REPETIDA"
-    assert 'grupo="$(servicio_cifra service_group)"' in cuerpo, "IDENTIDAD_REPETIDA"
-    assert '--usuario "${user}" --grupo "${grupo}"' in cuerpo, "IDENTIDAD_REPETIDA"
-    assert "allow-other" not in cuerpo, "ALLOW_OTHER en el montaje"
+    lib = LIB_SH.read_text(encoding="utf-8")
+    leer = _cuerpo_bash(lib, "_boveda_leer")
+    assert 'BOVEDA_USER="$(servicio_cifra service_user)"' in leer, "IDENTIDAD_REPETIDA"
+    assert 'BOVEDA_GRUPO="$(servicio_cifra service_group)"' in leer, "IDENTIDAD_REPETIDA"
+    generar = _cuerpo_bash(lib, "_boveda_generar")
+    assert '--usuario "${BOVEDA_USER}" --grupo "${BOVEDA_GRUPO}"' in generar, "IDENTIDAD_REPETIDA"
+    for funcion in ("_boveda_leer", "_boveda_generar", "_boveda_aplicar", "montar_boveda_como_servicio",
+                    "validar_boveda_antes_de_parar"):
+        assert "allow-other" not in _cuerpo_bash(lib, funcion), "ALLOW_OTHER en %s" % funcion
 
 
 def test_verify_deployment_comprueba_la_boveda_por_efecto():
@@ -323,3 +361,266 @@ def test_el_aviso_de_silverbullet_no_para_ni_borra_nada():
     llamada = [l for l in t.splitlines() if l.strip().startswith("avisar_restos_de_silverbullet")]
     assert llamada == ["avisar_restos_de_silverbullet"], "SILVERBULLET_BLOQUEA: %s" % llamada
     assert t.index("avisar_restos_de_silverbullet") < t.index("# Paso 3b "), "el aviso va antes de parar nada"
+
+
+# ===========================================================================
+# 6. Rutas del administrador: --log-file se retira; lo desconocido FALLA CERRADO
+#    (medido en el host: `--log-file` root:root 0640 hacía morir a rclone como el
+#    servicio, «Failed to open log file: permission denied»)
+# ===========================================================================
+
+@pytest.mark.parametrize("forma", ["--log-file /var/log/rclone-boveda.log", "--log-file=/var/log/rclone-boveda.log"],
+                         ids=["separado", "con-igual"])
+def test_el_log_file_de_root_no_pasa_al_servicio(forma):
+    texto = _unidad(sustituir=[("--read-only", "--read-only " + forma)])
+    try:
+        dropin = _generar(texto)
+    except bm.MontajeInvalido as exc:
+        pytest.fail("LOG_FILE_CONSERVADO: la unidad con --log-file no se pudo pasar al servicio: %s" % exc)
+    args = _exec_start(dropin)
+    assert not [a for a in args if a.partition("=")[0] == "--log-file"], "LOG_FILE_CONSERVADO: %s" % args
+    assert "/var/log/rclone-boveda.log" not in dropin, "LOG_FILE_CONSERVADO: la ruta de root sigue en el drop-in"
+    assert bm.validar(dropin, usuario=USUARIO, grupo=GRUPO, punto=PUNTO) == [], "LOG_FILE_CONSERVADO"
+
+
+def test_validar_rechaza_un_dropin_con_log_file():
+    dropin = _generar(_unidad()).replace("--read-only", "--read-only --log-file /var/log/x.log")
+    violaciones = bm.validar(dropin, usuario=USUARIO, grupo=GRUPO, punto=PUNTO)
+    assert any(v.startswith("LOG_FILE_AJENO") for v in violaciones), "DROPIN_MALO_ACEPTADO: %s" % violaciones
+
+
+@pytest.mark.parametrize("extra", [
+    "--password-command 'cat /root/clave'", "--rc", "--rc-addr localhost:5572", "--rc-files /srv/web",
+    "--temp-dir /root/tmp", "--bandera-nueva /root/algo", "--bandera-nueva=/root/algo", "--otra ~/algo",
+], ids=["password-command", "rc", "rc-addr", "rc-files", "temp-dir", "ruta-separada", "ruta-con-igual", "virgulilla"])
+def test_una_bandera_de_ruta_desconocida_falla_cerrado(extra):
+    try:
+        _generar(_unidad(sustituir=[("--read-only", "--read-only " + extra)]))
+        obtenido = None
+    except bm.MontajeInvalido as exc:
+        obtenido = str(exc)
+    assert obtenido is not None and obtenido.startswith("BANDERA_DE_RUTA_NO_SOPORTADA"), (
+        "PASADA AL SERVICIO: %r -> %r" % (extra, obtenido))
+
+
+def test_las_banderas_sin_ruta_se_conservan():
+    args = _exec_start(_generar(_unidad(sustituir=[("--read-only", "--read-only --vfs-cache-max-age 1h --dir-cache-time 5m")])))
+    assert "--vfs-cache-max-age" in args and "1h" in args and "--dir-cache-time" in args, args
+
+
+def test_datos_de_ejecucion_son_el_binario_y_el_remoto_de_la_unidad():
+    assert bm.datos_de_ejecucion(_unidad(), punto=PUNTO) == ("/usr/bin/rclone", "remoto:")
+
+
+# ===========================================================================
+# 7. Validación previa (paso 2e y dry-run), POR EFECTO y sin parar nada
+# ===========================================================================
+
+RCLONE_FALSO = """\
+printf '%s\\n' "$*" >> "${FAKE_RCLONE_LOG}"
+case "$1" in
+    version) exit "${FAKE_VERSION_RC:-0}" ;;
+    lsd) exit "${FAKE_LSD_RC:-0}" ;;
+esac
+exit 3
+"""
+
+
+class _Banco:
+    """Un host de mentira en tmp_path: unidad, credencial, punto, FUSE y binarios falsos."""
+
+    def __init__(self, tmp: Path, *, unidad_extra: str = ""):
+        self.tmp = tmp
+        self.bin = tmp / "bin"
+        self.bin.mkdir()
+        _falso(self.bin, "rclone", RCLONE_FALSO)
+        _falso(self.bin, "fusermount3", "exit 0")
+        (self.bin / "fusermount3").chmod(0o4755)
+        self.setuid = bool((self.bin / "fusermount3").stat().st_mode & stat.S_ISUID)
+        self.cfg = tmp / "etc"
+        self.cfg.mkdir()
+        self.origen = tmp / "rclone-del-administrador.conf"
+        self.origen.write_text("[remoto]\ntype = webdav\n", encoding="utf-8")
+        self.punto = tmp / "boveda"
+        self.punto.mkdir()
+        self.fuse = tmp / "fuse"
+        self.fuse.write_text("", encoding="utf-8")
+        self.systemd = tmp / "systemd"
+        self.systemd.mkdir()
+        self.montado = tmp / "MONTADO"
+        self.registro = tmp / "systemctl.log"
+        self.registro.write_text("", encoding="utf-8")
+        self.rclone_log = tmp / "rclone.log"
+        self.rclone_log.write_text("", encoding="utf-8")
+        self.unidad = tmp / "rclone-boveda.service"
+        self.unidad.write_text(
+            "[Service]\nExecStart=%s mount remoto:rol %s --config /root/rclone.conf --read-only "
+            "--log-file /var/log/rclone-boveda.log --vfs-cache-mode full %s\n"
+            % (self.bin / "rclone", self.punto, unidad_extra), encoding="utf-8")
+        self.decl = tmp / "boveda-montaje.env"
+        self.decl.write_text(
+            "S9K_VAULT_MOUNT_UNIT=rclone-boveda.service\nS9K_VAULT_RCLONE_CONFIG_SRC=%s\n"
+            "S9K_VAULT_ROOT=%s\nS9K_VAULT_CACHE_DIR=%s\n" % (self.origen, self.punto, tmp / "cache"),
+            encoding="utf-8")
+        self.dropin = self.systemd / "rclone-boveda.service.d" / "s9-knowledge-usuario-de-servicio.conf"
+
+    def correr(self, orden: str, entorno: dict | None = None):
+        q = shlex.quote
+        prologo = "\n".join([
+            "source %s" % q(str(LIB_SH)),
+            "BOVEDA_SYSTEMD_DIR=%s" % q(str(self.systemd)),
+            "BOVEDA_DISPOSITIVO_FUSE=%s" % q(str(self.fuse)),
+            # systemd, FUSE y la identidad, de mentira; lo demas (install, stat, cmp,
+            # python3, timeout y el rclone falso) es real.
+            'systemctl() { printf "%%s\\n" "$*" >> %s;' % q(str(self.registro)),
+            '  case "$1 ${3:-}" in',
+            '    "show FragmentPath") printf "%%s\\n" %s ;;' % q(str(self.unidad)),
+            '    "show MainPID") printf "%s\\n" "${FAKE_PID}" ;;',
+            "  esac",
+            '  case "$1" in',
+            '    start) touch %s; return "${FAKE_START_RC:-0}" ;;' % q(str(self.montado)),
+            "    stop) rm -f %s ;;" % q(str(self.montado)),
+            "  esac; return 0; }",
+            "mountpoint() { [ -e %s ]; }" % q(str(self.montado)),
+            'findmnt() { printf "%s\\n" "${FAKE_OPTS:-ro,nosuid}"; }',
+            'id() { printf "%s\\n" "${FAKE_UID}"; }',
+            'runuser() { while [ "$1" != "--" ]; do shift; done; shift;',
+            '  if [ "$1" = test ] && [ -n "${FAKE_NIEGA:-}" ]; then',
+            '    for a in "$@"; do case "$a" in *"${FAKE_NIEGA}") return 1 ;; esac; done; fi',
+            '  "$@"; }',
+            'chown() { printf "chown %s\\n" "$*" >> %s; }' % ("%s", q(str(self.registro))),
+            "chgrp() { :; }",
+            "sleep() { :; }",
+        ])
+        env = {k: v for k, v in os.environ.items() if not k.startswith("S9K_")}
+        env.update({"PATH": "%s:%s" % (self.bin, os.environ.get("PATH", "")),
+                    "FAKE_RCLONE_LOG": str(self.rclone_log), "FAKE_PID": str(os.getpid()),
+                    "FAKE_UID": str(os.getuid())})
+        env.update(entorno or {})
+        return subprocess.run(["bash", "-c", prologo + "\n" + orden + " && echo rc=0 || echo rc=$?"],
+                              capture_output=True, text=True, env=env)
+
+    def validar(self, dry: int = 1, entorno: dict | None = None):
+        return self.correr("validar_boveda_antes_de_parar %s %s %d" % (self.decl, self.cfg, dry), entorno)
+
+    def montar(self, entorno: dict | None = None):
+        return self.correr("montar_boveda_como_servicio %s %s" % (self.decl, self.cfg), entorno)
+
+
+def _exigir_setuid(banco: _Banco):
+    if not banco.setuid:
+        # Sin skip: un modulo critico no puede saltarse pruebas. Si el temporal no
+        # conserva el setuid, se dice aqui, no se oculta.
+        pytest.fail("BANCO: el sistema de ficheros temporal no conserva el bit setuid del fusermount3 falso")
+
+
+def test_la_validacion_previa_da_PROCEED_con_la_unidad_del_host_y_no_escribe_nada(tmp_path):
+    banco = _Banco(tmp_path)
+    _exigir_setuid(banco)
+    r = banco.validar()
+    assert "rc=0" in r.stdout and "5c BÓVEDA: PROCEED" in r.stdout, "VALIDACION_PREVIA: %s %s" % (r.stdout, r.stderr)
+    assert not (banco.cfg / "secrets").exists(), "VALIDACION_PREVIA: el dry-run escribio la credencial"
+    assert not (tmp_path / "cache").exists(), "VALIDACION_PREVIA: el dry-run creo la cache"
+    assert banco.registro.read_text(encoding="utf-8").count("stop") == 0, "VALIDACION_PREVIA: paro algo"
+    llamadas = banco.rclone_log.read_text(encoding="utf-8").splitlines()
+    assert llamadas[0] == "version", llamadas
+    lsd = llamadas[1].split()
+    assert lsd[:2] == ["lsd", "remoto:"] and "--max-depth" in lsd, "VALIDACION_PREVIA: %s" % lsd
+    assert lsd[lsd.index("--config") + 1] != str(banco.origen), "VALIDACION_PREVIA: probo la credencial de root"
+    assert "webdav" not in llamadas[1], "SECRETO EN ARGV"
+    assert "--log-file" not in llamadas[1], "LOG_FILE_CONSERVADO"
+
+
+@pytest.mark.parametrize("entorno,codigo", [
+    ({"FAKE_LSD_RC": "1"}, "REMOTO_INACCESIBLE"),
+    ({"FAKE_VERSION_RC": "126"}, "RCLONE_NO_EJECUTA"),
+    ({"FAKE_NIEGA": "rclone-boveda.conf"}, "CONFIG_ILEGIBLE"),
+    ({"FAKE_NIEGA": "/cache"}, "CACHE_NO_ESCRIBIBLE"),
+    ({"FAKE_NIEGA": "/fuse"}, "SIN_FUSE"),
+], ids=["lsd-falla", "rclone-no-ejecuta", "config-ilegible", "cache-no-escribible", "sin-fuse"])
+def test_la_validacion_previa_da_BLOCK_con_su_causa_y_no_para_nada(tmp_path, entorno, codigo):
+    banco = _Banco(tmp_path)
+    _exigir_setuid(banco)
+    r = banco.validar(entorno=entorno)
+    assert "rc=1" in r.stdout and codigo in r.stderr and "5c BÓVEDA: BLOCK" in r.stderr, (
+        "VALIDACION_PREVIA: se esperaba BLOCK %s: %s %s" % (codigo, r.stdout, r.stderr))
+    assert "stop" not in banco.registro.read_text(encoding="utf-8"), "VALIDACION_PREVIA: paro algo"
+
+
+def test_la_validacion_previa_bloquea_una_bandera_de_ruta_desconocida(tmp_path):
+    banco = _Banco(tmp_path, unidad_extra="--temp-dir /root/tmp")
+    r = banco.validar()
+    assert "rc=1" in r.stdout and "BANDERA_DE_RUTA_NO_SOPORTADA" in r.stderr, "VALIDACION_PREVIA: %s" % r.stderr
+
+
+def test_la_validacion_previa_bloquea_un_fusermount_sin_setuid(tmp_path):
+    banco = _Banco(tmp_path)
+    (banco.bin / "fusermount3").chmod(0o755)
+    r = banco.validar()
+    assert "rc=1" in r.stdout and "FUSERMOUNT_SIN_SETUID" in r.stderr, "VALIDACION_PREVIA: %s" % r.stderr
+
+
+def test_sin_declaracion_la_validacion_previa_no_toca_nada(tmp_path):
+    banco = _Banco(tmp_path)
+    banco.decl.unlink()
+    r = banco.validar(dry=0)
+    assert "rc=0" in r.stdout and "PROCEED" in r.stdout and banco.registro.read_text(encoding="utf-8") == ""
+
+
+# ===========================================================================
+# 8. Aplicación (paso 5c): si falla, VUELTA ATRÁS
+# ===========================================================================
+
+def _llamadas(banco: _Banco) -> list:
+    return [l for l in banco.registro.read_text(encoding="utf-8").splitlines() if not l.startswith("show ")]
+
+
+def test_5c_monta_como_el_servicio_si_todo_va_bien(tmp_path):
+    banco = _Banco(tmp_path)
+    banco.montado.touch()
+    r = banco.montar()
+    assert "rc=0" in r.stdout, "APLICACION: %s %s" % (r.stdout, r.stderr)
+    texto = banco.dropin.read_text(encoding="utf-8")
+    assert "User=%s" % USUARIO in texto and "--log-file" not in texto, texto
+    assert _llamadas(banco) == ["stop rclone-boveda.service", "chown %s:%s %s" % (USUARIO, GRUPO, banco.punto),
+                                "daemon-reload", "start rclone-boveda.service"], _llamadas(banco)
+
+
+@pytest.mark.parametrize("previo", [None, "# drop-in anterior del despliegue previo\n[Service]\n"],
+                         ids=["sin-dropin-previo", "con-dropin-previo"])
+@pytest.mark.parametrize("fallo", [{"FAKE_OPTS": "rw,nosuid"}, {"FAKE_START_RC": "1"}],
+                         ids=["montaje-rw", "rclone-no-arranca"])
+def test_si_5c_falla_aplicando_la_unidad_vuelve_a_como_estaba(tmp_path, previo, fallo):
+    banco = _Banco(tmp_path)
+    banco.montado.touch()
+    if previo is not None:
+        banco.dropin.parent.mkdir(parents=True)
+        banco.dropin.write_text(previo, encoding="utf-8")
+    dueno = "%d:%d" % (banco.punto.stat().st_uid, banco.punto.stat().st_gid)
+    r = banco.montar(entorno=fallo)
+    assert "rc=1" in r.stdout, "SIN_VUELTA_ATRAS: 5c no fallo: %s" % r.stdout
+    assert "VUELTA ATRÁS" in r.stderr, "SIN_VUELTA_ATRAS: %s" % r.stderr
+    if previo is None:
+        assert not banco.dropin.exists(), "SIN_VUELTA_ATRAS: el drop-in nuevo se quedo instalado"
+    else:
+        assert banco.dropin.read_text(encoding="utf-8") == previo, "SIN_VUELTA_ATRAS: no se restauro el drop-in"
+    llamadas = _llamadas(banco)
+    assert llamadas[-3:] == ["chown %s %s" % (dueno, banco.punto), "daemon-reload", "start rclone-boveda.service"], (
+        "SIN_VUELTA_ATRAS: la unidad no se devolvio a como estaba: %s" % llamadas)
+    assert llamadas.count("daemon-reload") == 2, "SIN_VUELTA_ATRAS: %s" % llamadas
+
+
+def test_reanudar_rearranca_visor_y_worker_si_hay_release_anterior(tmp_path):
+    banco = _Banco(tmp_path)
+    raiz = tmp_path / "opt"
+    raiz.mkdir()
+    (raiz / "current").symlink_to(tmp_path)
+    r = banco.correr("reanudar_servicios_tras_fallo_de_boveda visor.service worker.service",
+                     {"S9K_ROOT": str(raiz)})
+    assert "rc=0" in r.stdout
+    assert _llamadas(banco) == ["start visor.service", "start worker.service"], "SIN_REANUDAR: %s" % _llamadas(banco)
+    (raiz / "current").unlink()
+    banco.registro.write_text("", encoding="utf-8")
+    r = banco.correr("reanudar_servicios_tras_fallo_de_boveda visor.service worker.service",
+                     {"S9K_ROOT": str(raiz)})
+    assert "rc=0" in r.stdout and _llamadas(banco) == [], "instalacion nueva: no hay release a la que volver"
