@@ -83,6 +83,32 @@ def _politica():
     return aceptacion
 
 
+def visibilidad_verificada(trabajo: Optional[dict], job_id: str) -> Optional[str]:
+    """La visibilidad que la TABLA de la ruta da a la fuente, si se VERIFICO.
+
+    Sale del resultado del trabajo (`ingest_v3` deja `visibilidad` con lo
+    declarado, lo que da la ruta y lo aplicado). Solo vale si las tres
+    coinciden. Sin trabajo, sin ese bloque o con cualquier discrepancia:
+    `None`, y la politica no incorpora nada solo (C4).
+    """
+    if trabajo is None:
+        from app import jobs_client  # noqa: PLC0415
+
+        try:
+            crudo = jobs_client.get_job(job_id)
+        except Exception:  # noqa: BLE001 - sin cola no se verifica: fail-closed
+            crudo = None
+        trabajo = jobs_client.serialize_job(crudo) if crudo else None
+    resultado = (trabajo or {}).get("result") or {}
+    bloque = resultado.get("visibilidad") if isinstance(resultado, dict) else None
+    if not isinstance(bloque, dict):
+        return None
+    declarada, ruta, aplicada = (bloque.get(k) for k in ("declarada", "ruta", "aplicada"))
+    if not isinstance(ruta, str) or not ruta or not (declarada == ruta == aplicada):
+        return None
+    return ruta
+
+
 def _ahora() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -110,7 +136,8 @@ class AceptacionAutomatica:
 
     # -- una corrida ---------------------------------------------------------
 
-    def procesar_corrida(self, *, workspace: str, job_id: str) -> dict:
+    def procesar_corrida(self, *, workspace: str, job_id: str,
+                         trabajo: Optional[dict] = None) -> dict:
         """Procesa UNA corrida. Devuelve `{estado, ...}`; no levanta por la
         corrida (el fallo queda en el acta con su codigo)."""
         politica = _politica()
@@ -126,7 +153,7 @@ class AceptacionAutomatica:
                 ahora=_ahora()):
             return {"estado": "ya_procesada"}
         try:
-            return self._procesar(politica, workspace, job_id)
+            return self._procesar(politica, workspace, job_id, trabajo)
         except Exception as exc:  # noqa: BLE001 - se deja en el acta, no se propaga
             codigo = getattr(exc, "code", None) or type(exc).__name__
             log.exception("aceptacion automatica fallida en %s", job_id)
@@ -136,7 +163,8 @@ class AceptacionAutomatica:
                 resumen=resumen, excepciones=[], ahora=_ahora())
             return {"estado": ESTADO_ERROR, **resumen}
 
-    def _procesar(self, politica, workspace: str, job_id: str) -> dict:
+    def _procesar(self, politica, workspace: str, job_id: str,
+                  trabajo: Optional[dict]) -> dict:
         try:
             todas = load_proposals(self.review.proposals_dir, incluir_aceptadas=True)
         except ReviewError as exc:
@@ -153,7 +181,9 @@ class AceptacionAutomatica:
                 resumen=resumen, excepciones=[], ahora=_ahora())
             return {"estado": ESTADO_SIN_PROPUESTAS, **resumen}
 
-        resultado = politica.clasificar_corrida(de_la_corrida, job_id)
+        resultado = politica.clasificar_corrida(
+            de_la_corrida, job_id,
+            visibilidad_de_la_ruta=visibilidad_verificada(trabajo, job_id))
         activas = _active_decisions(self.store.decisions())
         para_registrar = de_la_corrida
         aprobadas = 0
@@ -249,7 +279,8 @@ class AceptacionAutomatica:
             if self.store.corrida_reclamada(workspace=workspace, job_id=job_id):
                 continue
             hechos.append({"job_id": job_id, **self.procesar_corrida(
-                workspace=workspace, job_id=job_id)})
+                workspace=workspace, job_id=job_id,
+                trabajo=jobs_client.serialize_job(job))})
             if len(hechos) >= limite:
                 break
         return hechos

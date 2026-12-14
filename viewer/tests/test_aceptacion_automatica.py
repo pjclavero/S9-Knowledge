@@ -93,17 +93,35 @@ def _de_la_politica(servicio_obj) -> list:
 # Falla cerrado: lo reservado no se publica solo
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("visibilidad", [None, "narrator", "secret"])
-def test_lo_reservado_no_se_aprueba_ni_se_sella(servicio, escritura_declarada, visibilidad):
+def _trabajo(declarada, ruta, aplicada) -> dict:
+    """El registro del trabajo tal y como lo deja `ingest_v3` (`result.visibilidad`)."""
+    return {"result": {"visibilidad": {
+        "declarada": declarada, "ruta": ruta, "aplicada": aplicada}}}
+
+
+#: (visibilidad escrita en la corrida, registro del trabajo). Ninguno puede
+#: incorporarse solo: secreto, sin declarar, `reservado/` que se iba a
+#: escribir mas abierto que `narrator`, y una corrida cuya ruta nadie verifico.
+CASOS_RESERVADOS = {
+    "secreto": ("secret", _trabajo("secret", "secret", "secret")),
+    "sin-declarar": (None, _trabajo(None, None, None)),
+    "reservado-mas-abierto": ("player", _trabajo("player", "narrator", "player")),
+    "sin-verificar": ("player", None),
+}
+
+
+@pytest.mark.parametrize("caso", sorted(CASOS_RESERVADOS))
+def test_lo_reservado_no_se_aprueba_ni_se_sella(servicio, escritura_declarada, caso):
     from app.services.v3_review import ReviewService, load_proposals
 
+    visibilidad, trabajo = CASOS_RESERVADOS[caso]
     job_id = _ingesta(servicio["propuestas"], visibilidad)
     todas = [p for p in load_proposals(servicio["propuestas"], incluir_aceptadas=True)
              if job_id in (p.get("package_runs") or ())]
     assert todas, "la ingesta del ejemplo no dejo propuestas: el caso no mide nada"
 
     politica = servicio["nuevo"]()
-    acta = politica.procesar_corrida(workspace=WS, job_id=job_id)
+    acta = politica.procesar_corrida(workspace=WS, job_id=job_id, trabajo=trabajo)
 
     assert acta["estado"] == "sin_aceptadas", (
         f"ACEPTACION RESERVADO: con visibilidad {visibilidad!r} la politica llego a "
@@ -126,6 +144,20 @@ def test_lo_reservado_no_se_aprueba_ni_se_sella(servicio, escritura_declarada, v
     assert set(grupos) <= {"RESERVADO", "SIN_CONTEXTO"}, grupos
     assert all(i.get("politica") for i in cola.items), (
         "la cola ensena propuestas que la politica no clasifico")
+
+
+def test_la_visibilidad_solo_se_da_por_verificada_si_todo_coincide():
+    from app.services.v3_aceptacion import visibilidad_verificada
+
+    assert visibilidad_verificada(_trabajo("narrator", "narrator", "narrator"), "j") == "narrator"
+    assert visibilidad_verificada(_trabajo("player", "player", "player"), "j") == "player"
+    for trabajo in (_trabajo("player", "narrator", "player"),
+                    _trabajo("player", "narrator", "narrator"),
+                    _trabajo("narrator", "player", "narrator"),
+                    _trabajo(None, None, None),
+                    {"result": {}}, {"result": None}, {}):
+        assert visibilidad_verificada(trabajo, "j") is None, (
+            f"ACEPTACION RESERVADO: se dio por verificada la visibilidad de {trabajo}")
 
 
 def test_repetir_la_corrida_no_la_procesa_dos_veces(servicio, escritura_declarada):

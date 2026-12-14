@@ -104,8 +104,22 @@ def _propuesta(
     }
 
 
-def _veredicto(propuesta: dict) -> A.Clasificacion:
-    return A.clasificar_corrida([propuesta], JOB).clasificaciones[0]
+_COMO_LA_RUTA = object()
+
+
+def _ruta_de(propuesta: dict):
+    """La visibilidad que la tabla de la ruta daria: la misma que el sobre."""
+    return propuesta["plan_context_by_run"].get(JOB, {}).get(review_plan.VISIBILIDAD_KEY)
+
+
+def _corrida(propuestas: list, ruta=_COMO_LA_RUTA) -> A.ResultadoCorrida:
+    if ruta is _COMO_LA_RUTA:
+        ruta = _ruta_de(propuestas[0])
+    return A.clasificar_corrida(propuestas, JOB, visibilidad_de_la_ruta=ruta)
+
+
+def _veredicto(propuesta: dict, ruta=_COMO_LA_RUTA) -> A.Clasificacion:
+    return _corrida([propuesta], ruta).clasificaciones[0]
 
 
 # ---------------------------------------------------------------------------
@@ -113,7 +127,7 @@ def _veredicto(propuesta: dict) -> A.Clasificacion:
 # ---------------------------------------------------------------------------
 
 def test_primera_carga_con_altas_limpias_se_acepta_sola():
-    resultado = A.clasificar_corrida([_propuesta()], JOB)
+    resultado = _corrida([_propuesta()])
     c = resultado.clasificaciones[0]
     assert c.veredicto == A.ACEPTAR_AUTO, (
         f"ACEPTACION FELIZ: una primera carga limpia no se acepta sola: {c}")
@@ -132,21 +146,43 @@ def test_accept_del_motor_con_extremos_observados_se_acepta():
 
 
 # ---------------------------------------------------------------------------
-# C4 -- lo reservado NUNCA se publica solo
+# C4 -- la visibilidad es la de la tabla de la ruta, tal cual; lo secreto,
+# lo no declarado y lo que no coincide con la ruta NUNCA se publica solo
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("visibilidad", ["narrator", "secret", None, "", "raro"])
+@pytest.mark.parametrize("visibilidad", ["secret", None, "", "raro"])
 @pytest.mark.parametrize("decision", ["ACCEPT", "REVIEW"])
-def test_lo_reservado_o_sin_declarar_va_a_revision(visibilidad, decision):
+def test_lo_secreto_o_sin_declarar_va_a_revision(visibilidad, decision):
     c = _veredicto(_propuesta(decision=decision, visibilidad=visibilidad))
     assert c.veredicto == A.REVISAR and c.grupo == A.GRUPO_RESERVADO, (
         f"ACEPTACION RESERVADO: la visibilidad {visibilidad!r} no fue a revision: {c}")
 
 
-def test_lo_reservado_no_aprueba_sus_altas():
-    resultado = A.clasificar_corrida([_propuesta(visibilidad="narrator")], JOB)
+def test_lo_de_reservado_se_incorpora_como_narrator():
+    c = _veredicto(_propuesta(visibilidad="narrator"), ruta="narrator")
+    assert c.veredicto == A.ACEPTAR_AUTO, (
+        f"ACEPTACION FELIZ: lo de `reservado/` con la visibilidad de su ruta no entra: {c}")
+
+
+@pytest.mark.parametrize("visibilidad", ["player", "reference"])
+def test_lo_de_reservado_con_visibilidad_mas_abierta_va_a_revision(visibilidad):
+    c = _veredicto(_propuesta(visibilidad=visibilidad), ruta="narrator")
+    assert c.veredicto == A.REVISAR and c.grupo == A.GRUPO_RESERVADO, (
+        f"ACEPTACION RESERVADO: material de `reservado/` se iba a escribir como "
+        f"{visibilidad!r}: {c}")
+
+
+@pytest.mark.parametrize("ruta", [None, "secret"])
+def test_sin_verificar_contra_la_ruta_va_a_revision(ruta):
+    c = _veredicto(_propuesta(visibilidad="player"), ruta=ruta)
+    assert c.veredicto == A.REVISAR and c.grupo == A.GRUPO_RESERVADO, (
+        f"ACEPTACION RESERVADO: con la ruta {ruta!r} se acepto material `player`: {c}")
+
+
+def test_lo_secreto_no_aprueba_sus_altas():
+    resultado = _corrida([_propuesta(visibilidad="secret")])
     assert resultado.altas_aprobadas == {}, (
-        "ACEPTACION RESERVADO: se aprobaron altas de una propuesta reservada")
+        "ACEPTACION RESERVADO: se aprobaron altas de una propuesta secreta")
 
 
 # ---------------------------------------------------------------------------
@@ -218,8 +254,8 @@ def test_alta_con_identidad_sucia_va_a_revision(motivo):
 
 
 def test_dos_propuestas_identicas_entra_una_y_la_otra_se_descarta():
-    resultado = A.clasificar_corrida(
-        [_propuesta("review:acept-1"), _propuesta("review:acept-2")], JOB)
+    resultado = _corrida(
+        [_propuesta("review:acept-1"), _propuesta("review:acept-2")])
     veredictos = sorted(c.veredicto for c in resultado.clasificaciones)
     assert veredictos == [A.ACEPTAR_AUTO, A.DESCARTAR], resultado.clasificaciones
     descartada = resultado.por_veredicto(A.DESCARTAR)[0]
@@ -292,7 +328,7 @@ def test_las_altas_de_lo_que_va_a_revision_no_se_aprueban():
                          visibilidad="secret",
                          altas={SUJETO: _alta("Sela Marrec"),
                                 "entity:new:otra": _alta("Vado Alto")})
-    resultado = A.clasificar_corrida([revisar], JOB)
+    resultado = _corrida([revisar])
     assert resultado.altas_aprobadas == {}, resultado.altas_aprobadas
 
 

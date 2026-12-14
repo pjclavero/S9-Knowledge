@@ -38,10 +38,12 @@ sus hallazgos y se aplican las reglas YA APROBADAS:
       `resolution/config.py`). Se exigen ademas, igual que a un `ACCEPT`, las
       cuatro invariantes del motor. Cualquier otro motivo `REVIEW` es una
       EXCEPCION y va a revision, agrupada por su canonico.
-  C4  Visibilidad (docs/89 §3): solo `player` y `reference` se incorporan
-      solos, y SIEMPRE con la visibilidad que la carpeta asigno (el plan la
-      estampa, no se cambia aqui). `narrator`, `secret` o NO DECLARADA ->
-      revision (`RESERVADO`). Lo reservado nunca se publica por esta via.
+  C4  Visibilidad (docs/89 §3): la decide la TABLA de la ruta y se aplica tal
+      cual. `player`, `reference` y `narrator` (este, de `reservado/`) se
+      incorporan solos, SIEMPRE con la visibilidad de la tabla (el plan la
+      estampa y el visor la aplica: `narrator` escrito como `narrator` no se
+      revela a los jugadores). `secret`, NO DECLARADA, no verificada contra la
+      tabla, o distinta de la que da la tabla -> revision (`RESERVADO`).
   C5  Procedencia completa: cita literal, fragmentos citados presentes en el
       material de procedencia y fuente identificada. Sin ella -> revision
       (`SIN_PROCEDENCIA`): no se publica nada que no se pueda rastrear.
@@ -109,9 +111,9 @@ REVISAR = "REVISAR"
 DESCARTAR = "DESCARTAR"
 VEREDICTOS = (ACEPTAR_AUTO, REVISAR, DESCARTAR)
 
-#: Visibilidades que se incorporan solas (docs/89 §3). Las demas -- y la
-#: ausencia de declaracion -- son material reservado: revision.
-VISIBILIDADES_AUTOMATICAS = frozenset({"player", "reference"})
+#: Visibilidades que se incorporan solas (docs/89 §3), con la visibilidad de la
+#: tabla. `secret` -- y la ausencia de declaracion -- van a revision.
+VISIBILIDADES_AUTOMATICAS = frozenset({"player", "reference", "narrator"})
 
 #: Los grupos de EXCEPCION. Orden = precedencia cuando una propuesta tiene
 #: varios motivos: el primero que aplica es el grupo que la pantalla ensena.
@@ -133,7 +135,7 @@ GRUPOS = (
 
 #: Lo que la pantalla dice de cada grupo. Una frase, sin identidades.
 GRUPO_ETIQUETAS = {
-    GRUPO_RESERVADO: "Material reservado o secreto (narrador, secretos o sin visibilidad declarada)",
+    GRUPO_RESERVADO: "Material secreto, sin visibilidad declarada o distinta de la de su carpeta",
     GRUPO_SIN_PROCEDENCIA: "Sin procedencia completa (cita, fragmento o fuente)",
     GRUPO_CONFLICTO: "Contradice lo que ya está en el conocimiento",
     GRUPO_TEMPORAL: "Contradicción o cambio temporal",
@@ -181,7 +183,7 @@ CRITERIOS = (
     ("C1", "ACCEPT del motor se incorpora", "docs/v3/05-local-engine.md §4 (invariantes sin umbral); engine/decision.py"),
     ("C2", "ABSTAIN y REJECT_INVALID se descartan con su motivo", "docs/v3/05-local-engine.md §4"),
     ("C3", "REVIEW solo por identidad aplazada, con altas CREATE_NEW o entidades observadas, se incorpora", "docs/v3/04-resolution.md §3; engine/identity.py; resolution/config.py"),
-    ("C4", "Solo visibilidad player/reference; reservado, secreto o sin declarar va a revisión", "docs/89-bovedas-esquema-carpetas.md §3"),
+    ("C4", "player, reference y narrator se incorporan con la visibilidad de la tabla de la ruta; secret, sin declarar o distinta de la ruta va a revisión", "docs/89-bovedas-esquema-carpetas.md §3"),
     ("C5", "Procedencia completa obligatoria (cita, fragmentos, fuente)", "docs/v3/60-ruta-canonica-de-aplicacion.md §3; review_plan.provenance_from_context"),
     ("C6", "Duplicado dudoso a revisión; duplicado exacto y ya afirmado se descartan", "engine/findings.py (DUPLICATE_IN_BATCH, ALREADY_ASSERTED); entity_decisions.reconcile"),
 )
@@ -375,11 +377,16 @@ def clasificar_propuesta(
     propuesta: Mapping[str, Any],
     job_id: str,
     altas: Optional[Mapping[str, Any]] = None,
+    visibilidad_de_la_ruta: Optional[str] = None,
 ) -> Clasificacion:
     """El veredicto de UNA propuesta en la corrida `job_id`.
 
     `altas` es el resultado de `clasificar_altas` sobre las altas declaradas
     por la corrida; si no se da, se calcula del propio contexto.
+
+    `visibilidad_de_la_ruta` es la que la TABLA de la boveda da a la fuente,
+    VERIFICADA (lo declarado por el trabajo coincide con la ruta). `None` = no
+    verificada: nada se incorpora solo.
     """
     pid = str(propuesta.get("proposal_id") or "")
     bloque = (propuesta.get("plan_context_by_run") or {}).get(job_id)
@@ -403,6 +410,11 @@ def clasificar_propuesta(
     visibilidad = bloque.get(VISIBILIDAD_KEY)
     if visibilidad not in VISIBILIDADES_AUTOMATICAS:
         motivos.append(f"VISIBILIDAD_{str(visibilidad or 'NO_DECLARADA').upper()}")
+        grupos.append(GRUPO_RESERVADO)
+    elif visibilidad != visibilidad_de_la_ruta:
+        # Lo que va a estamparse no es lo que la tabla da a la ruta (o la ruta
+        # no se pudo verificar): una persona decide.
+        motivos.append("VISIBILIDAD_DISTINTA_DE_LA_RUTA")
         grupos.append(GRUPO_RESERVADO)
 
     decision = (bloque.get("decisions") or {}).get(pid)
@@ -492,7 +504,8 @@ def clasificar_propuesta(
     return Clasificacion(pid, ACEPTAR_AUTO, None, tuple(sorted(set(codigos))))
 
 
-def clasificar_corrida(propuestas: Sequence[Mapping[str, Any]], job_id: str) -> ResultadoCorrida:
+def clasificar_corrida(propuestas: Sequence[Mapping[str, Any]], job_id: str,
+                      visibilidad_de_la_ruta: Optional[str] = None) -> ResultadoCorrida:
     """Clasifica TODAS las propuestas de la corrida `job_id`.
 
     Ademas de clasificar una a una: dos propuestas que escribirian la misma
@@ -512,7 +525,8 @@ def clasificar_corrida(propuestas: Sequence[Mapping[str, Any]], job_id: str) -> 
     altas = clasificar_altas(declaradas)
     vistas: set = set()
     for propuesta in de_la_corrida:
-        clasificacion = clasificar_propuesta(propuesta, job_id, altas)
+        clasificacion = clasificar_propuesta(
+            propuesta, job_id, altas, visibilidad_de_la_ruta=visibilidad_de_la_ruta)
         if clasificacion.veredicto == ACEPTAR_AUTO:
             bloque = (propuesta.get("plan_context_by_run") or {}).get(job_id) or {}
             decision = (bloque.get("decisions") or {}).get(clasificacion.proposal_id) or {}

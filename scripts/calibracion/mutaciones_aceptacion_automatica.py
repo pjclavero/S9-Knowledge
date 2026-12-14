@@ -49,8 +49,8 @@ class Mutacion:
 CONTROL_NULO = Mutacion(
     "CONTROL NULO (politica): tocar un comentario no cambia nada",
     POLITICA,
-    "#: Visibilidades que se incorporan solas (docs/89 §3). Las demas -- y la",
-    "#: Visibilidades que se incorporan solas (comentario tocado). Las demas -- y la",
+    "#: Visibilidades que se incorporan solas (docs/89 §3), con la visibilidad de la",
+    "#: Visibilidades que se incorporan solas (comentario tocado), con la visibilidad de la",
     (TEST,), None)
 
 CONTROL_NULO_VISOR = Mutacion(
@@ -65,11 +65,25 @@ MUTACIONES = [
              POLITICA, "    if visibilidad not in VISIBILIDADES_AUTOMATICAS:",
              "    if False:",
              (TEST,), ("ACEPTACION RESERVADO:",)),
-    Mutacion("APLICA LO RESERVADO: `narrator` y `secret` cuentan como automaticas",
-             POLITICA, 'VISIBILIDADES_AUTOMATICAS = frozenset({"player", "reference"})',
+    Mutacion("APLICA LO SECRETO: `secret` cuenta como automatica",
+             POLITICA, 'VISIBILIDADES_AUTOMATICAS = frozenset({"player", "reference", "narrator"})',
              'VISIBILIDADES_AUTOMATICAS = frozenset({"player", "reference", "narrator", '
-             '"secret", None})',
+             '"secret"})',
              (TEST,), ("ACEPTACION RESERVADO:",)),
+    Mutacion("APLICA SIN VISIBILIDAD: lo no declarado cuenta como automatico",
+             POLITICA, 'VISIBILIDADES_AUTOMATICAS = frozenset({"player", "reference", "narrator"})',
+             'VISIBILIDADES_AUTOMATICAS = frozenset({"player", "reference", "narrator", '
+             'None, ""})',
+             (TEST,), ("ACEPTACION RESERVADO:",)),
+    Mutacion("APLICA RESERVADO MAS ABIERTO: no se compara con la tabla de la ruta",
+             POLITICA, "    elif visibilidad != visibilidad_de_la_ruta:",
+             "    elif False:",
+             (TEST,), ("ACEPTACION RESERVADO:",)),
+    Mutacion("APLICA RESERVADO MAS ABIERTO: el visor da por verificada una ruta distinta",
+             SERVICIO,
+             "    if not isinstance(ruta, str) or not ruta or not (declarada == ruta == aplicada):",
+             "    if not isinstance(ruta, str) or not ruta:",
+             (TEST_VISOR,), ("ACEPTACION RESERVADO:",)),
     Mutacion("APLICA LO INCIERTO: lo no asertivo se acepta",
              POLITICA, '    if str(decision.get("epistemic_status") or UNKNOWN) != "ASSERTED":',
              "    if False:",

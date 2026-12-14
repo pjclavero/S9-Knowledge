@@ -4903,7 +4903,8 @@ def test_aceptacion_automatica_incorpora_sola_lo_que_cumple_y_se_deshace(
 
     job_id = _ingesta_directa(grafo, almacenes["propuestas"], "player")
     clasificacion = aceptacion.clasificar_corrida(
-        load_proposals(almacenes["propuestas"], incluir_aceptadas=True), job_id)
+        load_proposals(almacenes["propuestas"], incluir_aceptadas=True), job_id,
+        visibilidad_de_la_ruta="player")
     aceptadas = {c.proposal_id for c in clasificacion.por_veredicto(aceptacion.ACEPTAR_AUTO)}
     a_revision = {c.proposal_id for c in clasificacion.por_veredicto(aceptacion.REVISAR)}
     assert aceptadas, (
@@ -4912,7 +4913,12 @@ def test_aceptacion_automatica_incorpora_sola_lo_que_cumple_y_se_deshace(
         f"{[c.to_dict() for c in clasificacion.clasificaciones]}")
 
     polizas = _capturar_polizas(monkeypatch)
-    acta = AceptacionAutomatica().procesar_corrida(workspace=workspace, job_id=job_id)
+    # El registro del trabajo como lo deja `ingest_v3`: lo declarado, la tabla de
+    # la ruta (`compartido/` -> `player`) y lo aplicado coinciden.
+    verificada = {"result": {"visibilidad": {
+        "declarada": "player", "ruta": "player", "aplicada": "player"}}}
+    acta = AceptacionAutomatica().procesar_corrida(
+        workspace=workspace, job_id=job_id, trabajo=verificada)
     assert acta["estado"] == "aplicada", f"ACEPTACION APPLY: {acta}"
 
     # LAS DECISIONES SON DEL SISTEMA, con su identidad, y solo las aceptadas.
