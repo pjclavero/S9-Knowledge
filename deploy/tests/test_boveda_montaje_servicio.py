@@ -473,7 +473,7 @@ class _Banco:
             # systemd, FUSE y la identidad, de mentira; lo demas (install, stat, cmp,
             # python3, timeout y el rclone falso) es real.
             'systemctl() { printf "%%s\\n" "$*" >> %s;' % q(str(self.registro)),
-            '  case "$1 $3" in',
+            '  case "$1 ${3:-}" in',
             '    "show FragmentPath") printf "%%s\\n" %s ;;' % q(str(self.unidad)),
             '    "show MainPID") printf "%s\\n" "${FAKE_PID}" ;;',
             "  esac",
