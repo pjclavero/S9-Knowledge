@@ -162,6 +162,9 @@ def _casos(ctx: dict) -> dict:
         ("POST", "/panel/operations/deshacer"): ("POST", "/panel/operations/deshacer",
                                                  {"apply": "apply:" + "0" * 32,
                                                   "confirmo": "si"}),
+        # RC2-05 (#301): aprobar el uso de una entidad que ya existe.
+        ("POST", "/panel/operations/enlaces"): ("POST", "/panel/operations/enlaces",
+                                                {"trabajo": job, "entidad": "e"}),
         ("GET", "/panel/review"): ("GET", f"/panel/review?workspace={ws}", None),
         ("GET", "/panel/review/"): ("GET", f"/panel/review/?workspace={ws}", None),
         ("GET", "/panel/review/item/{proposal_id}"): (
