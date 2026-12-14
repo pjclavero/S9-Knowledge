@@ -63,6 +63,8 @@ ejecuta en la máquina de orquestación.
 BÓVEDA POR RCLONE COMO EL USUARIO DE SERVICIO y SILVERBULLET RETIRADO: MB-1..MB-7, testigo
 deploy/tests/test_boveda_montaje_servicio.py (drop-in sin --allow-other, --read-only obligatorio,
 User= de la autoridad, sin NoNewPrivileges, verificación por efecto, paso 5c con die, aviso).
+MB-8..MB-13 (fallo medido en el host: --log-file de root): --log-file conservado, validación
+previa (2e) saltada, sin `rclone lsd`, dry-run sin 5c, sin vuelta atrás y sin reanudar visor/worker.
 
 CRITERIOS DEL OPERADOR (bóveda externa, 2026-11-15): M56–M64 (M61–M64 = B-1: sandbox del healthcheck, UNMEASURABLE, STATE_RUNTIME/VALIDATION), testigos
 viewer/tests/test_h06_h08_vault_criterios.py y deploy/tests/test_h06_h08_vault_state.py.
@@ -807,10 +809,54 @@ def _mb6_silverbullet_sin_aviso(t):
 def _mb7_paso_5c_sin_die(t):
     return mutar_unico(
         t,
-        'montar_boveda_como_servicio "${S9K_CONFIG_ROOT}/boveda-montaje.env" "${S9K_CONFIG_ROOT}" "${DRY_RUN}" \\\n'
-        '    || die "la bóveda',
-        'montar_boveda_como_servicio "${S9K_CONFIG_ROOT}/boveda-montaje.env" "${S9K_CONFIG_ROOT}" "${DRY_RUN}" \\\n'
-        '    || warn "la bóveda')
+        '    die "la bóveda externa no quedó montada como',
+        '    warn "la bóveda externa no quedó montada como')
+
+
+# ---- 5c con validación previa y vuelta atrás (fallo medido en el host: --log-file de root) ----
+def _mb8_log_file_conservado(t):
+    """El generador vuelve a conservar --log-file (y no lo cuenta como ruta del administrador)."""
+    t = mutar_en_funcion(t, "reescribir", '    nuevos = _sin_opcion(nuevos, "--log-file")\n', "")
+    if t is None:
+        return None
+    return mutar_en_funcion(t, "rutas_desconocidas", "            continue\n",
+                            '            continue\n        if a.startswith("--log-file") or args[i - 1] == "--log-file":\n'
+                            "            continue\n")
+
+
+def _mb9_validacion_previa_saltada(t):
+    return mutar_unico(
+        t,
+        'validar_boveda_antes_de_parar "${S9K_CONFIG_ROOT}/boveda-montaje.env" "${S9K_CONFIG_ROOT}" 0 \\\n',
+        ': "${S9K_CONFIG_ROOT}/boveda-montaje.env" "${S9K_CONFIG_ROOT}" 0 \\\n')
+
+
+def _mb10_sin_lsd(t):
+    return mutar_en_funcion_bash(
+        t, "_boveda_comprobar_como_servicio",
+        '    if ! _boveda_como_servicio timeout 60 "${BOVEDA_RCLONE}" lsd',
+        '    if false && ! _boveda_como_servicio timeout 60 "${BOVEDA_RCLONE}" lsd')
+
+
+def _mb11_dry_run_sin_5c(t):
+    return mutar_unico(
+        t,
+        '    if ! validar_boveda_antes_de_parar "${S9K_CONFIG_ROOT}/boveda-montaje.env" "${S9K_CONFIG_ROOT}" 1; then\n',
+        "    if false; then\n")
+
+
+def _mb12_sin_vuelta_atras(t):
+    return mutar_en_funcion_bash(
+        t, "_boveda_aplicar",
+        '        _boveda_vuelta_atras "${previo}" "${dueno}"\n', "        :\n")
+
+
+def _mb13_sin_reanudar(t):
+    return mutar_unico(
+        t,
+        '    reanudar_servicios_tras_fallo_de_boveda "${VIEWER_UNIT_NAME}" "${WORKER_UNIT_NAME}"\n',
+        "    :\n")
+
 
 
 MUTACIONES = [
@@ -1145,6 +1191,27 @@ MUTACIONES = [
     ("MB-7 — (BÓVEDA) el paso 5c de deploy.sh deja de parar si el montaje falla",
      DEPLOY_SH, _mb7_paso_5c_sin_die, T_BOVEDA,
      {"test_deploy_monta_la_boveda_en_el_paso_5c_y_para_si_falla": "PASO_5C"}),
+    ("MB-8 — (BÓVEDA 5c) el drop-in vuelve a conservar el --log-file de root (rclone muere como el servicio)",
+     BOVEDA_PY, _mb8_log_file_conservado, T_BOVEDA,
+     {"test_el_log_file_de_root_no_pasa_al_servicio[separado]": "LOG_FILE_CONSERVADO",
+      "test_el_log_file_de_root_no_pasa_al_servicio[con-igual]": "LOG_FILE_CONSERVADO"}),
+    ("MB-9 — (BÓVEDA 5c) deploy.sh se salta la validación previa del paso 2e",
+     DEPLOY_SH, _mb9_validacion_previa_saltada, T_BOVEDA,
+     {"test_la_validacion_previa_va_antes_de_parar_nada_y_para_con_die": "VALIDACION_PREVIA_SALTADA"}),
+    ("MB-10 — (BÓVEDA 5c) la validación previa deja de probar `rclone lsd` como el servicio",
+     LIB_SH, _mb10_sin_lsd, T_BOVEDA,
+     {"test_la_validacion_previa_da_BLOCK_con_su_causa_y_no_para_nada[lsd-falla]": "VALIDACION_PREVIA"}),
+    ("MB-11 — (BÓVEDA 5c) el dry-run deja de ejecutar 5c en modo generar y validar",
+     DEPLOY_SH, _mb11_dry_run_sin_5c, T_BOVEDA,
+     {"test_el_dry_run_ejecuta_5c_en_modo_generar_y_validar": "DRY_RUN_SIN_5C"}),
+    ("MB-12 — (BÓVEDA 5c) un fallo aplicando ya no devuelve la unidad a como estaba",
+     LIB_SH, _mb12_sin_vuelta_atras, T_BOVEDA,
+     {"test_si_5c_falla_aplicando_la_unidad_vuelve_a_como_estaba[montaje-rw-sin-dropin-previo]": "SIN_VUELTA_ATRAS",
+      "test_si_5c_falla_aplicando_la_unidad_vuelve_a_como_estaba[rclone-no-arranca-con-dropin-previo]":
+          "SIN_VUELTA_ATRAS"}),
+    ("MB-13 — (BÓVEDA 5c) si 5c falla, visor y worker no vuelven a la release anterior",
+     DEPLOY_SH, _mb13_sin_reanudar, T_BOVEDA,
+     {"test_si_5c_falla_visor_y_worker_vuelven_a_la_release_anterior_antes_del_die": "SIN_REANUDAR"}),
 ]
 
 

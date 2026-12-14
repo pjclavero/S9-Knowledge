@@ -1121,100 +1121,277 @@ verificar_boveda_por_efecto() {
 }
 
 # ---------------------------------------------------------------------------
-# montar_boveda_como_servicio <fichero-declaracion> <config_root> <dry_run>
-#   Bóveda externa por FUSE (rclone): hace que el MISMO montaje del
-#   administrador corra como el usuario de servicio (deploy/README.md, «Bóveda
-#   externa»). Lee la declaracion (boveda-montaje.env):
-#     S9K_VAULT_MOUNT_UNIT          unidad systemd del montaje (nombre configurable)
-#     S9K_VAULT_RCLONE_CONFIG_SRC   ruta del config de rclone que usa hoy esa unidad
-#     S9K_VAULT_ROOT                punto de montaje (= S9K_VAULT_ROOT del worker)
-#     S9K_VAULT_CACHE_DIR           cache de rclone del servicio
-#   y: copia la credencial (la MISMA, sin leerla ni registrarla) a
-#   <config_root>/secrets/rclone-boveda.conf con la politica SECRET; deja punto y
-#   cache del usuario de servicio; instala un drop-in (User=/Group= de la
-#   autoridad, --read-only obligatorio, sin --allow-other, sin NoNewPrivileges,
-#   ExecStop=fusermount3 -u) y lo verifica POR EFECTO. Sin declaracion: no hace
-#   nada (rc 0). Cualquier incoherencia: rc 1 con la causa.
+# Bóveda externa por FUSE (rclone) montada como el USUARIO DE SERVICIO
+# (deploy/README.md, «Bóveda externa»). Declaración: boveda-montaje.env
+#   S9K_VAULT_MOUNT_UNIT          unidad systemd del montaje (nombre configurable)
+#   S9K_VAULT_RCLONE_CONFIG_SRC   ruta del config de rclone que usa hoy esa unidad
+#   S9K_VAULT_ROOT                punto de montaje (= S9K_VAULT_ROOT del worker)
+#   S9K_VAULT_CACHE_DIR           cache de rclone del servicio
+# Tres piezas, en este orden:
+#   1. validar_boveda_antes_de_parar (paso 2e y dry-run): genera el drop-in y
+#      prueba POR EFECTO, como el usuario de servicio, todo lo que rclone va a
+#      usar (config, cache, punto, FUSE, `rclone version`, `rclone lsd`). NO para
+#      nada: un BLOCK aqui deja visor, worker y montaje como estaban.
+#   2. montar_boveda_como_servicio (paso 5c): para el montaje, instala el drop-in,
+#      arranca y verifica; si algo falla, VUELTA ATRAS (_boveda_vuelta_atras):
+#      drop-in anterior (o ninguno), daemon-reload, montaje rearrancado como estaba.
+#   3. reanudar_servicios_tras_fallo_de_boveda (deploy.sh): visor y worker en la
+#      release anterior (`current` no se ha movido) si 2 falla.
+# La credencial se copia con `install` (nunca se lee ni se imprime) y rclone no
+# recibe secretos por argv: solo la RUTA del config.
 # ---------------------------------------------------------------------------
 BOVEDA_DROPIN_NOMBRE="s9-knowledge-usuario-de-servicio.conf"
-montar_boveda_como_servicio() {
+BOVEDA_SYSTEMD_DIR="/etc/systemd/system"
+BOVEDA_DISPOSITIVO_FUSE="/dev/fuse"
+
+# _boveda_leer <decl> <config_root>: lo declarado y lo derivado, en globales BOVEDA_*.
+_boveda_leer() {
+    local decl="$1" cfg="$2" ruta
+    BOVEDA_UNIDAD="$(_valor_declarado "${decl}" S9K_VAULT_MOUNT_UNIT)"
+    BOVEDA_ORIGEN="$(_valor_declarado "${decl}" S9K_VAULT_RCLONE_CONFIG_SRC)"
+    BOVEDA_PUNTO="$(_valor_declarado "${decl}" S9K_VAULT_ROOT)"
+    BOVEDA_CACHE="$(_valor_declarado "${decl}" S9K_VAULT_CACHE_DIR)"
+    if ! [[ "${BOVEDA_UNIDAD}" =~ ^[A-Za-z0-9@._-]+\.service$ ]]; then
+        err "BOVEDA_BLOCK: S9K_VAULT_MOUNT_UNIT inválida: '${BOVEDA_UNIDAD}'"; return 1
+    fi
+    for ruta in "${BOVEDA_ORIGEN}" "${BOVEDA_PUNTO}" "${BOVEDA_CACHE}"; do
+        case "${ruta}" in /*) ;; *) err "BOVEDA_BLOCK: ${decl}: ruta vacía o relativa: '${ruta}'"; return 1 ;; esac
+    done
+    BOVEDA_USER="$(servicio_cifra service_user)" || return 1
+    BOVEDA_GRUPO="$(servicio_cifra service_group)" || return 1
+    BOVEDA_SECRETO="${cfg}/secrets/rclone-boveda.conf"
+    BOVEDA_FUSERMOUNT="$(command -v fusermount3 || echo /usr/bin/fusermount3)"
+    BOVEDA_DROPIN_DIR="${BOVEDA_SYSTEMD_DIR}/${BOVEDA_UNIDAD}.d"
+    BOVEDA_DROPIN="${BOVEDA_DROPIN_DIR}/${BOVEDA_DROPIN_NOMBRE}"
+    BOVEDA_FRAGMENTO="$(systemctl show -p FragmentPath --value "${BOVEDA_UNIDAD}" 2>/dev/null || true)"
+    if [ -z "${BOVEDA_FRAGMENTO}" ] || [ ! -f "${BOVEDA_FRAGMENTO}" ]; then
+        err "BOVEDA_BLOCK: la unidad ${BOVEDA_UNIDAD} no está instalada (FragmentPath vacío)"; return 1
+    fi
+    if [ ! -f "${BOVEDA_ORIGEN}" ] || [ -L "${BOVEDA_ORIGEN}" ]; then
+        err "BOVEDA_BLOCK: S9K_VAULT_RCLONE_CONFIG_SRC no es un fichero regular: ${BOVEDA_ORIGEN}"; return 1
+    fi
+    return 0
+}
+
+# _boveda_generar <salida>: el drop-in en <salida>; y BOVEDA_RCLONE / BOVEDA_REMOTO.
+_boveda_generar() {
+    local salida="$1" datos
+    if ! python3 "${_LIB_DIR}/boveda_montaje.py" generar --unidad-fichero "${BOVEDA_FRAGMENTO}" \
+            --usuario "${BOVEDA_USER}" --grupo "${BOVEDA_GRUPO}" --config-secreto "${BOVEDA_SECRETO}" \
+            --cache-dir "${BOVEDA_CACHE}" --punto "${BOVEDA_PUNTO}" --fusermount "${BOVEDA_FUSERMOUNT}" > "${salida}"; then
+        err "BOVEDA_BLOCK: la unidad ${BOVEDA_UNIDAD} no se puede pasar al usuario de servicio (causa arriba)"; return 1
+    fi
+    datos="$(python3 "${_LIB_DIR}/boveda_montaje.py" ejecucion --unidad-fichero "${BOVEDA_FRAGMENTO}" \
+            --punto "${BOVEDA_PUNTO}")" || { err "BOVEDA_BLOCK: sin binario/remoto en ${BOVEDA_UNIDAD}"; return 1; }
+    BOVEDA_RCLONE="$(sed -n 's/^binario=//p' <<<"${datos}")"
+    BOVEDA_REMOTO="$(sed -n 's/^remoto=//p' <<<"${datos}")"
+    return 0
+}
+
+# _boveda_como_servicio <orden...>: la orden como el usuario de servicio, desde /.
+_boveda_como_servicio() {
+    ( cd / && runuser -u "${BOVEDA_USER}" -- "$@" )
+}
+
+# _boveda_comprobar_como_servicio <config> <cache>: POR EFECTO, como el servicio,
+# lo que rclone va a necesitar al arrancar. rc 1 con un código BOVEDA_BLOCK.
+_boveda_comprobar_como_servicio() {
+    local conf="$1" cache="$2" dueno
+    if ! _boveda_como_servicio test -r "${conf}"; then
+        err "BOVEDA_BLOCK: CONFIG_ILEGIBLE: ${BOVEDA_USER} no puede leer ${conf} (¿se ejecuta como root?)"; return 1
+    fi
+    if ! _boveda_como_servicio test -w "${cache}" -a -x "${cache}"; then
+        err "BOVEDA_BLOCK: CACHE_NO_ESCRIBIBLE: ${BOVEDA_USER} no puede escribir ${cache}"; return 1
+    fi
+    if [ ! -d "${BOVEDA_PUNTO}" ]; then
+        err "BOVEDA_BLOCK: PUNTO_AUSENTE: ${BOVEDA_PUNTO} no es un directorio"; return 1
+    fi
+    if ! _boveda_como_servicio test -x "$(dirname "${BOVEDA_PUNTO}")"; then
+        err "BOVEDA_BLOCK: PUNTO_INACCESIBLE: ${BOVEDA_USER} no atraviesa $(dirname "${BOVEDA_PUNTO}")"; return 1
+    fi
+    if ! mountpoint -q "${BOVEDA_PUNTO}"; then
+        dueno="$(stat -c '%U' "${BOVEDA_PUNTO}" 2>/dev/null || true)"
+        [ "${dueno}" = "${BOVEDA_USER}" ] || info "    ${BOVEDA_PUNTO} es de ${dueno:-?}: al aplicar pasa a ${BOVEDA_USER} (directorio vacío, desmontado)"
+    fi
+    if ! _boveda_como_servicio test -r "${BOVEDA_DISPOSITIVO_FUSE}" -a -w "${BOVEDA_DISPOSITIVO_FUSE}"; then
+        err "BOVEDA_BLOCK: SIN_FUSE: ${BOVEDA_USER} no puede abrir ${BOVEDA_DISPOSITIVO_FUSE}"; return 1
+    fi
+    if [ ! -u "${BOVEDA_FUSERMOUNT}" ]; then
+        err "BOVEDA_BLOCK: FUSERMOUNT_SIN_SETUID: ${BOVEDA_FUSERMOUNT} no es setuid; ${BOVEDA_USER} no podría montar"; return 1
+    fi
+    if ! _boveda_como_servicio timeout 30 "${BOVEDA_RCLONE}" version >/dev/null 2>&1; then
+        err "BOVEDA_BLOCK: RCLONE_NO_EJECUTA: ${BOVEDA_USER} no puede ejecutar ${BOVEDA_RCLONE} version"; return 1
+    fi
+    # Solo lectura y sin secretos en argv: el config va por fichero. La salida no se
+    # muestra (puede contener datos del remoto); el código basta para decidir.
+    if ! _boveda_como_servicio timeout 60 "${BOVEDA_RCLONE}" lsd "${BOVEDA_REMOTO}" --config "${conf}" \
+            --cache-dir "${cache}" --max-depth 1 >/dev/null 2>&1; then
+        err "BOVEDA_BLOCK: REMOTO_INACCESIBLE: 'rclone lsd ${BOVEDA_REMOTO}' como ${BOVEDA_USER} con ${conf} falló"; return 1
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# validar_boveda_antes_de_parar <fichero-declaracion> <config_root> <dry_run>
+#   Paso 2e (y el dry-run). SIN parar nada. Con dry_run=1 no escribe nada fuera
+#   de un temporal propio (la credencial y la cache se prueban en copias que se
+#   borran); con dry_run=0 deja la credencial en la ruta SECRET y la cache del
+#   servicio (no afectan al montaje en marcha). Imprime «5c BÓVEDA: PROCEED» o
+#   «5c BÓVEDA: BLOCK» con la causa; rc 0 / 1. Sin declaración: PROCEED.
+# ---------------------------------------------------------------------------
+validar_boveda_antes_de_parar() {
     local decl="${1:?declaracion}" cfg="${2:?config_root}" dry="${3:-1}"
-    local unidad origen punto cache user grupo secreto dropin_dir dropin tmp fusermount fragmento ruta
-    local cambio=0 intentos=0 estado="sin cambios"
+    local tmp prueba="" conf cache rc=0
+    if [ ! -f "${decl}" ]; then
+        info "    5c BÓVEDA: PROCEED (sin ${decl}: no hay bóveda externa por FUSE que montar)"
+        return 0
+    fi
+    tmp="$(mktemp)"
+    if ! _boveda_leer "${decl}" "${cfg}" || ! _boveda_generar "${tmp}"; then
+        rm -f "${tmp}"; err "    5c BÓVEDA: BLOCK (causa arriba)"; return 1
+    fi
+    rm -f "${tmp}"
+    if [ "${dry}" -eq 1 ]; then
+        prueba="$(mktemp -d)"
+        conf="${prueba}/rclone-boveda.conf"
+        cache="${prueba}/cache"
+        if ! { chgrp "${BOVEDA_GRUPO}" "${prueba}" && chmod 0750 "${prueba}" \
+               && cp "${BOVEDA_ORIGEN}" "${conf}" && chgrp "${BOVEDA_GRUPO}" "${conf}" \
+               && chmod "$(servicio_cifra secret_file_mode)" "${conf}" \
+               && mkdir "${cache}" && chown "${BOVEDA_USER}:${BOVEDA_GRUPO}" "${cache}" \
+               && chmod "$(servicio_cifra dir_mode)" "${cache}"; }; then
+            err "BOVEDA_BLOCK: no se pudo preparar la copia de prueba en ${prueba}"; rc=1
+        fi
+    else
+        conf="${BOVEDA_SECRETO}"
+        cache="${BOVEDA_CACHE}"
+        if ! { install -d -m "$(servicio_cifra secret_dir_mode)" -o root -g "${BOVEDA_GRUPO}" "${cfg}/secrets" \
+               && install -m "$(servicio_cifra secret_file_mode)" -o root -g "${BOVEDA_GRUPO}" "${BOVEDA_ORIGEN}" "${conf}" \
+               && python3 "${S9K_SERVICE_STATE_PY}" secret-check "${conf}" \
+               && install -d -m "$(servicio_cifra dir_mode)" -o "${BOVEDA_USER}" -g "${BOVEDA_GRUPO}" "${cache}"; }; then
+            err "BOVEDA_BLOCK: no se pudo dejar la credencial en ${conf} o la cache en ${cache}"; rc=1
+        fi
+    fi
+    if [ "${rc}" -eq 0 ] && ! _boveda_comprobar_como_servicio "${conf}" "${cache}"; then
+        rc=1
+    fi
+    if [ -n "${prueba}" ]; then rm -rf "${prueba}"; fi
+    if [ "${rc}" -ne 0 ]; then
+        err "    5c BÓVEDA: BLOCK (causa arriba)"; return 1
+    fi
+    log "    5c BÓVEDA: PROCEED (${BOVEDA_UNIDAD} como ${BOVEDA_USER}: config, cache, punto, FUSE, rclone version y lsd probados como él)"
+    return 0
+}
+
+# _boveda_esperar_montaje: hasta ~30 s a que el punto quede montado.
+_boveda_esperar_montaje() {
+    local intentos=0
+    while [ "${intentos}" -lt 10 ] && ! mountpoint -q "${BOVEDA_PUNTO}"; do
+        sleep 3; intentos=$((intentos + 1))
+    done
+    return 0
+}
+
+# _boveda_vuelta_atras <drop-in previo o ""> <dueño previo del punto o "">:
+#   deja la unidad como estaba: drop-in anterior (o ninguno), dueño del punto,
+#   daemon-reload y el montaje rearrancado. Nunca falla (informa).
+_boveda_vuelta_atras() {
+    local previo="$1" dueno="$2"
+    systemctl stop "${BOVEDA_UNIDAD}" || true
+    if [ -n "${previo}" ]; then
+        install -m 0644 "${previo}" "${BOVEDA_DROPIN}" || err "VUELTA ATRÁS: no se pudo restaurar ${BOVEDA_DROPIN}"
+        rm -f "${previo}"
+    else
+        rm -f "${BOVEDA_DROPIN}"
+    fi
+    if [ -n "${dueno}" ] && ! mountpoint -q "${BOVEDA_PUNTO}"; then
+        chown "${dueno}" "${BOVEDA_PUNTO}" || err "VUELTA ATRÁS: no se pudo devolver ${BOVEDA_PUNTO} a ${dueno}"
+    fi
+    systemctl daemon-reload || err "VUELTA ATRÁS: daemon-reload falló"
+    if systemctl start "${BOVEDA_UNIDAD}"; then
+        warn "VUELTA ATRÁS: ${BOVEDA_UNIDAD} rearrancada como estaba antes del despliegue"
+    else
+        err "VUELTA ATRÁS INCOMPLETA: ${BOVEDA_UNIDAD} no rearranca; revísela a mano (systemctl status ${BOVEDA_UNIDAD})"
+    fi
+    return 0
+}
+
+# _boveda_aplicar <drop-in nuevo>: la parte que CAMBIA el sistema, con vuelta atrás.
+_boveda_aplicar() {
+    local nuevo="$1" previo="" dueno=""
+    if [ -f "${BOVEDA_DROPIN}" ]; then
+        previo="$(mktemp)"
+        cp -p "${BOVEDA_DROPIN}" "${previo}"
+    fi
+    log "- ${BOVEDA_UNIDAD}: parar, pasar el montaje a ${BOVEDA_USER} y volver a montar"
+    if ! systemctl stop "${BOVEDA_UNIDAD}" || mountpoint -q "${BOVEDA_PUNTO}"; then
+        err "BOVEDA_APLICACION_FALLIDA: ${BOVEDA_UNIDAD} no se paró o ${BOVEDA_PUNTO} sigue montado; VUELTA ATRÁS"
+        _boveda_vuelta_atras "${previo}" ""
+        return 1
+    fi
+    dueno="$(stat -c '%u:%g' "${BOVEDA_PUNTO}")"
+    if ! { chown "${BOVEDA_USER}:${BOVEDA_GRUPO}" "${BOVEDA_PUNTO}" \
+           && install -d -m 0755 "${BOVEDA_DROPIN_DIR}" \
+           && install -m 0644 "${nuevo}" "${BOVEDA_DROPIN}" \
+           && python3 "${_LIB_DIR}/boveda_montaje.py" validar --dropin "${BOVEDA_DROPIN}" \
+                  --usuario "${BOVEDA_USER}" --grupo "${BOVEDA_GRUPO}" --punto "${BOVEDA_PUNTO}" \
+           && systemctl daemon-reload \
+           && systemctl start "${BOVEDA_UNIDAD}" \
+           && _boveda_esperar_montaje \
+           && verificar_boveda_por_efecto "${BOVEDA_PUNTO}" "${BOVEDA_UNIDAD}"; }; then
+        err "BOVEDA_APLICACION_FALLIDA: el montaje como ${BOVEDA_USER} no quedó en pie; VUELTA ATRÁS"
+        _boveda_vuelta_atras "${previo}" "${dueno}"
+        return 1
+    fi
+    if [ -n "${previo}" ]; then rm -f "${previo}"; fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# montar_boveda_como_servicio <fichero-declaracion> <config_root>
+#   Paso 5c (solo APLICAR, tras validar_boveda_antes_de_parar en 2e). Si el
+#   drop-in ya es el que toca y el montaje se verifica por efecto, no toca nada.
+#   Si no, _boveda_aplicar (con vuelta atrás). rc 1 = el montaje quedó como estaba.
+# ---------------------------------------------------------------------------
+montar_boveda_como_servicio() {
+    local decl="${1:?declaracion}" cfg="${2:?config_root}" tmp rc=0
     if [ ! -f "${decl}" ]; then
         info "    sin ${decl}: no hay bóveda externa por FUSE que montar (ver deploy/README.md)"
         return 0
     fi
-    unidad="$(_valor_declarado "${decl}" S9K_VAULT_MOUNT_UNIT)"
-    origen="$(_valor_declarado "${decl}" S9K_VAULT_RCLONE_CONFIG_SRC)"
-    punto="$(_valor_declarado "${decl}" S9K_VAULT_ROOT)"
-    cache="$(_valor_declarado "${decl}" S9K_VAULT_CACHE_DIR)"
-    if ! [[ "${unidad}" =~ ^[A-Za-z0-9@._-]+\.service$ ]]; then
-        err "S9K_VAULT_MOUNT_UNIT inválida: '${unidad}'"; return 1
-    fi
-    for ruta in "${origen}" "${punto}" "${cache}"; do
-        case "${ruta}" in /*) ;; *) err "${decl}: ruta vacía o relativa: '${ruta}'"; return 1 ;; esac
-    done
-    user="$(servicio_cifra service_user)" || return 1
-    grupo="$(servicio_cifra service_group)" || return 1
-    secreto="${cfg}/secrets/rclone-boveda.conf"
-    fusermount="$(command -v fusermount3 || echo /usr/bin/fusermount3)"
-    dropin_dir="/etc/systemd/system/${unidad}.d"
-    dropin="${dropin_dir}/${BOVEDA_DROPIN_NOMBRE}"
-    fragmento="$(systemctl show -p FragmentPath --value "${unidad}" 2>/dev/null || true)"
-    if [ -z "${fragmento}" ] || [ ! -f "${fragmento}" ]; then
-        err "la unidad ${unidad} no está instalada (FragmentPath vacío)"; return 1
-    fi
-    if [ ! -f "${origen}" ] || [ -L "${origen}" ]; then
-        err "S9K_VAULT_RCLONE_CONFIG_SRC no es un fichero regular: ${origen}"; return 1
-    fi
     tmp="$(mktemp)"
-    if ! python3 "${_LIB_DIR}/boveda_montaje.py" generar --unidad-fichero "${fragmento}" \
-            --usuario "${user}" --grupo "${grupo}" --config-secreto "${secreto}" \
-            --cache-dir "${cache}" --punto "${punto}" --fusermount "${fusermount}" > "${tmp}"; then
-        rm -f "${tmp}"; err "la unidad ${unidad} no se puede pasar al usuario de servicio (causa arriba)"; return 1
+    if ! _boveda_leer "${decl}" "${cfg}" || ! _boveda_generar "${tmp}"; then
+        rm -f "${tmp}"; return 1
     fi
-    cmp -s "${tmp}" "${dropin}" 2>/dev/null || cambio=1
-    cmp -s "${origen}" "${secreto}" 2>/dev/null || cambio=1
-    [ "${cambio}" -eq 0 ] || estado="CAMBIARÍAN"
-    if [ "${dry}" -eq 1 ]; then
-        info "(dry-run) ${unidad}: drop-in ${dropin} y credencial en ${secreto}: ${estado}"
-        rm -f "${tmp}"; return 0
-    fi
-    if [ "${cambio}" -eq 1 ]; then
-        log "- ${unidad}: parar, pasar el montaje a ${user} y volver a montar"
-        if ! _boveda_aplicar "${unidad}" "${punto}" "${cfg}" "${origen}" "${secreto}" \
-                "${user}" "${grupo}" "${cache}" "${dropin_dir}" "${dropin}" "${tmp}"; then
-            rm -f "${tmp}"; return 1
-        fi
+    if cmp -s "${tmp}" "${BOVEDA_DROPIN}" && verificar_boveda_por_efecto "${BOVEDA_PUNTO}" "${BOVEDA_UNIDAD}" 2>/dev/null; then
+        log "    ${BOVEDA_UNIDAD}: drop-in sin cambios y montaje verificado como ${BOVEDA_USER}"
+    elif ! _boveda_aplicar "${tmp}"; then
+        rc=1
     fi
     rm -f "${tmp}"
-    python3 "${_LIB_DIR}/boveda_montaje.py" validar --dropin "${dropin}" --usuario "${user}" \
-        --grupo "${grupo}" --punto "${punto}" || return 1
-    while [ "${intentos}" -lt 10 ] && ! mountpoint -q "${punto}"; do
-        sleep 3; intentos=$((intentos + 1))
-    done
-    verificar_boveda_por_efecto "${punto}" "${unidad}"
+    return "${rc}"
 }
 
-# _boveda_aplicar: la parte que CAMBIA el sistema de montar_boveda_como_servicio.
-# La credencial se copia con `install` (nunca se lee ni se imprime su contenido).
-_boveda_aplicar() {
-    local unidad="$1" punto="$2" cfg="$3" origen="$4" secreto="$5" user="$6" grupo="$7"
-    local cache="$8" dropin_dir="$9" dropin="${10}" tmp="${11}"
-    systemctl stop "${unidad}" || return 1
-    if mountpoint -q "${punto}"; then
-        err "${punto} sigue montado tras parar ${unidad}: no se toca"; return 1
+# ---------------------------------------------------------------------------
+# reanudar_servicios_tras_fallo_de_boveda <unidad>...
+#   Si 5c falla, la release NO se activa: `current` sigue en la anterior. Se
+#   rearrancan visor y worker en ella (en una instalación nueva no hay
+#   anterior: siguen parados). Nunca falla (informa).
+# ---------------------------------------------------------------------------
+reanudar_servicios_tras_fallo_de_boveda() {
+    local u
+    if [ ! -e "${S9K_ROOT}/current" ]; then
+        warn "sin release anterior (instalación nueva): visor y worker siguen parados"
+        return 0
     fi
-    install -d -m "$(servicio_cifra secret_dir_mode)" -o root -g "${grupo}" "${cfg}/secrets" || return 1
-    install -m "$(servicio_cifra secret_file_mode)" -o root -g "${grupo}" "${origen}" "${secreto}" || return 1
-    python3 "${S9K_SERVICE_STATE_PY}" secret-check "${secreto}" || return 1
-    chown "${user}:${grupo}" "${punto}" || return 1
-    install -d -m "$(servicio_cifra dir_mode)" -o "${user}" -g "${grupo}" "${cache}" || return 1
-    install -d -m 0755 "${dropin_dir}" || return 1
-    install -m 0644 "${tmp}" "${dropin}" || return 1
-    systemctl daemon-reload || return 1
-    systemctl start "${unidad}"
+    for u in "$@"; do
+        if systemctl start "${u}"; then
+            warn "    ${u} rearrancado en la release anterior (${S9K_ROOT}/current no se ha movido)"
+        else
+            err "    ${u} NO rearranca en la release anterior; revíselo a mano"
+        fi
+    done
+    return 0
 }
 
 # ---------------------------------------------------------------------------

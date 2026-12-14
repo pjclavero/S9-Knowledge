@@ -548,6 +548,28 @@ La bóveda (`S9K_VAULT_ROOT`) y su `perfil-operador.json` son **contenido del op
   `runuser -u s9knowledge -- ls <S9K_VAULT_ROOT>` funciona y rclone corre como `s9knowledge`. No
   cambia el remoto ni la credencial; si la unidad no es `rclone mount`, no lleva `--read-only` o
   lleva `--allow-other`, el despliegue PARA. Sin `boveda-montaje.env` no se toca ningún montaje.
+  - **Rutas del administrador en el `ExecStart`.** `--config` y `--cache-dir` pasan a rutas del
+    servicio; `--log-file` **se retira** (rclone escribe en stderr y va al journal de la unidad:
+    `journalctl -u <unidad>`); cualquier otra bandera de ruta (`--password-command`, `--rc*`,
+    `--temp-dir`, o cualquier valor con forma de ruta) hace **fallar la generación** con
+    `BANDERA_DE_RUTA_NO_SOPORTADA`: una ruta root:root que el servicio no puede abrir mataría a
+    rclone al arrancar, con el montaje anterior ya parado (medido en el host con un `--log-file`).
+  - **Validación previa, sin parar nada (paso 2e).** Antes de parar visor y worker, `deploy.sh`
+    genera el drop-in, copia la credencial a la ruta SECRET y crea la caché del servicio (nada de
+    eso afecta al montaje en marcha) y prueba POR EFECTO, como `s9knowledge`: que lee la credencial,
+    escribe la caché, atraviesa hasta el punto, abre `/dev/fuse`, que `fusermount3` es setuid, que
+    `rclone version` corre y que `rclone lsd <remoto>: --max-depth 1` (solo lectura, la credencial
+    por fichero, nunca en argv) responde. Imprime `5c BÓVEDA: PROCEED` o `5c BÓVEDA: BLOCK` con la
+    causa (`CONFIG_ILEGIBLE`, `CACHE_NO_ESCRIBIBLE`, `PUNTO_INACCESIBLE`, `SIN_FUSE`,
+    `FUSERMOUNT_SIN_SETUID`, `RCLONE_NO_EJECUTA`, `REMOTO_INACCESIBLE`…); un BLOCK para el
+    despliegue **sin haber parado nada**.
+  - **Dry-run.** `deploy.sh --dry-run` ejecuta la misma validación en modo generar y validar (con
+    copias de prueba temporales que borra; no para, instala ni monta nada) e informa PROCEED o BLOCK.
+  - **Fallo aplicando (paso 5c): vuelta atrás.** Si al parar, instalar, arrancar o verificar algo
+    falla, se retira el drop-in (o se restaura el anterior), se devuelve el punto a su dueño, se hace
+    `daemon-reload` y se rearranca el montaje como estaba; después visor y worker se rearrancan en
+    la release anterior (`current` no se ha movido) y el despliegue para. En una instalación nueva
+    no hay release anterior y siguen parados.
 - **Qué ocurre si no:** la edición responde **409** «perfil-operador.json no es escribible por el
   usuario s9knowledge: …» sin cambios parciales (mismo contenido, inodo, dueño y modo); el
   componente de salud `vault` dice **VAULT READ_ONLY** (existe y se lee, no se puede escribir) o
