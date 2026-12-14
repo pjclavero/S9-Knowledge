@@ -59,10 +59,22 @@ _SERVICE_STATE = (Path(__file__).resolve().parents[2] / "data-engine" / "app"
 # valor
 # ---------------------------------------------------------------------------
 
+_NOMBRE_AUTORIDAD = "_s9k_service_state_copia"
+
+
 def _autoridad():
-    spec = importlib.util.spec_from_file_location("_s9k_service_state_copia", _SERVICE_STATE)
+    modulo = sys.modules.get(_NOMBRE_AUTORIDAD)
+    if modulo is not None:
+        return modulo
+    spec = importlib.util.spec_from_file_location(_NOMBRE_AUTORIDAD, _SERVICE_STATE)
     modulo = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(modulo)
+    # Registrado ANTES de ejecutar: `@dataclass` busca su modulo en sys.modules.
+    sys.modules[_NOMBRE_AUTORIDAD] = modulo
+    try:
+        spec.loader.exec_module(modulo)
+    except BaseException:
+        sys.modules.pop(_NOMBRE_AUTORIDAD, None)
+        raise
     return modulo
 
 

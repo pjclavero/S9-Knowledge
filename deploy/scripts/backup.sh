@@ -155,8 +155,12 @@ copiar() {
 
 sumas() {
     log "sumas"
-    ( cd "${TMP}" && find . -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort \
-        | while IFS= read -r f; do sha256sum -- "${f}"; done > SHA256SUMS )
+    # Primero la lista (lectura), después las sumas (escritura): nunca las dos
+    # sobre el mismo fichero en la misma tubería.
+    local -a ficheros
+    mapfile -t ficheros < <(cd "${TMP}" && find . -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort)
+    [ "${#ficheros[@]}" -gt 0 ] || falla "la copia no contiene ningún fichero"
+    ( cd "${TMP}" && sha256sum -- "${ficheros[@]}" ) > "${TMP}/SHA256SUMS"
     [ -s "${TMP}/SHA256SUMS" ] || falla "SHA256SUMS vacío"
 }
 
