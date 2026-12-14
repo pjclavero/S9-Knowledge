@@ -528,18 +528,25 @@ def test_probe_secret_lee_y_no_escribe(tmp_path):
     assert v and v[0].code == "NO_ACCESS", v
 
 
-def test_backup_root_separado_del_state(tmp_path):
-    st = tmp_path / "state"
-    assert ss.inspect_backup_root(tmp_path / "backup", st) == []
-    assert ss.inspect_backup_root(st / "backups", st)[0].code == "OUTSIDE_STATE"
-    assert ss.inspect_backup_root(st, st)[0].code == "OUTSIDE_STATE"
-    assert ss.inspect_backup_root(tmp_path, st)[0].code == "OUTSIDE_STATE"   # contiene el state
+def test_la_autoridad_no_declara_raiz_de_copias():
+    """Copias EXCLUIDAS del producto (las hace el operador desde Proxmox): la autoridad
+    no declara raiz de copias, ni la valida, ni la ofrece por `get`."""
+    for nombre in ("DEFAULT_BACKUP_ROOT", "inspect_backup_root", "BACKUP_ENVS"):
+        assert not hasattr(ss, nombre), "RAIZ DE COPIAS EN LA AUTORIDAD: %s" % nombre
+        assert nombre not in ss.__all__, nombre
+    assert "backup_root" not in ss._GETTERS
 
 
-def test_backups_ya_no_son_un_subdirectorio_del_estado():
+def test_backups_ya_no_son_un_subdirectorio_del_estado(tmp_path):
+    """`<state>/backups` es un resto de versiones antiguas: no es subdirectorio del servicio
+    y, con contenido, el despliegue PARA con receta (C-1) en vez de mezclarlo con el estado."""
     assert "backups" not in ss.SERVICE_SUBDIRS
-    assert ss.DEFAULT_BACKUP_ROOT == "/var/backups/s9-knowledge"
-    assert not ss.DEFAULT_BACKUP_ROOT.startswith(ss.DEFAULT_STATE_ROOT)
+    st = tmp_path / "state"
+    (st / "backups").mkdir(parents=True)
+    assert ss.inspect_legacy_backups(st) == []
+    (st / "backups" / "copia.tar").write_bytes(b"x")
+    v = ss.inspect_legacy_backups(st)
+    assert v and "Proxmox" in v[0].detail and "RECETA" in v[0].detail, v
 
 
 def test_la_politica_secret_de_la_autoridad():

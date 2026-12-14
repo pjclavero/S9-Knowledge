@@ -20,7 +20,7 @@ paquetes `app` y no se mezclan):
   deploy/tests/test_h06_h08_autoridad_y_worker.py
   viewer/tests/test_h06_h08_estado_privado.py
 
-Mutaciones (M1–M12 del contrato §17 + refuerzo M13–M15 + fase 2 M16–M18):
+Mutaciones (M1–M12 del contrato §17 + refuerzo M13–M15 + fase 2 M16–M17):
 
   M1  el visor vuelve a correr como root (unidad sin/otro `User=`)
   M2  el worker vuelve a `www-data`
@@ -37,7 +37,8 @@ Mutaciones (M1–M12 del contrato §17 + refuerzo M13–M15 + fase 2 M16–M18):
   M13 (refuerzo) una escritura persistente nueva sin declarar en el inventario
   M14 (refuerzo) el visor deja de ejecutar la comprobación de arranque
   M15 (refuerzo) el rollback vuelve a restaurar una unidad de identidad anterior
-  M16–M18 (fase 2) validación opcional · SECRET 0644 · backup dentro del state
+  M16–M17 (fase 2) validación opcional · SECRET 0644 (M18, backup dentro del state, se
+           retiró con las copias: EXCLUIDAS del producto; ver MX-1..MX-3)
 
 RONDA 2 (tras la revisión NO APTO): M19–M24 H-1 (CLIs/escritores como root y modos de la
 umask; M24 = R14), M25–M28 H-2 (bóveda: modo, apropiación, respaldo, huérfanos), M29–M41
@@ -66,7 +67,7 @@ User= de la autoridad, sin NoNewPrivileges, verificación por efecto, paso 5c co
 MB-8..MB-13 (fallo medido en el host: --log-file de root): --log-file conservado, validación
 previa (2e) saltada, sin `rclone lsd`, dry-run sin 5c, sin vuelta atrás y sin reanudar visor/worker.
 
-CRITERIOS DEL OPERADOR (bóveda externa, 2026-11-15): M56–M64 (M61–M64 = B-1: sandbox del healthcheck, UNMEASURABLE, STATE_RUNTIME/VALIDATION), testigos
+CRITERIOS DEL OPERADOR (bóveda externa, 2026-11-15): M56–M64 sin M59, que vigilaba la copia retirada (M61–M64 = B-1: sandbox del healthcheck, UNMEASURABLE, STATE_RUNTIME/VALIDATION), testigos
 viewer/tests/test_h06_h08_vault_criterios.py y deploy/tests/test_h06_h08_vault_state.py.
 
 TECHO: no ejerce systemd ni root reales; muta por sustitución de texto exacto y no
@@ -113,14 +114,8 @@ T_D1 = "viewer/tests/test_salud_d1_carrera_state_runtime.py"
 T_D4 = "viewer/tests/test_salud_d4_boveda_limite.py"
 # Bóveda por rclone como el usuario de servicio + aviso de SilverBullet (MB-1..MB-7).
 T_BOVEDA = "deploy/tests/test_boveda_montaje_servicio.py"
-# Copia automática instalada por el despliegue (MC-1..MC-9).
-T_COPIA = "deploy/tests/test_copia_automatica.py"
-T_RET = "deploy/tests/test_backup_retencion_propuesta.py"
 TESTIGOS = [T_DEPLOY, T_INV, T_C1, T_DE, T_VIEWER, T_CLI, T_R2, T_VAULT, T_RESP, T_CRIT, T_VSTATE, T_B2_D8, T_B2_D2, T_B2_SEC,
-            T_D1, T_D4, T_RC106, T_RC105, T_RC10304, T_BOVEDA, T_COPIA, T_RET]
-BACKUP_SH = "deploy/scripts/backup.sh"
-BACKUP_PY = "deploy/scripts/backup_s9k.py"
-BACKUP_TIMER = "deploy/backup/s9-knowledge-backup.timer"
+            T_D1, T_D4, T_RC106, T_RC105, T_RC10304, T_BOVEDA]
 
 U_VISOR = "viewer/systemd/s9-knowledge-viewer.service"
 U_WORKER = "data-engine/systemd/s9-knowledge-worker.service"
@@ -141,6 +136,7 @@ CLI_JOBS = "data-engine/app/cli/jobs.py"
 GLOSSARY_STORE = "data-engine/app/glossary/glossary_store.py"
 VAULT_WRITER = "viewer/app/vault_writer.py"
 HEALTH_CHECKS = "viewer/app/health/checks.py"
+HEALTH_RUNNER = "viewer/app/health/runner.py"
 BOVEDA_PY = "deploy/scripts/boveda_montaje.py"
 
 
@@ -347,12 +343,6 @@ def _m17_secreto_0644(t):
                             "    if stat.S_IMODE(st.st_mode) & ~0o644:\n")
 
 
-def _m18_backup_dentro_del_state(t):
-    return mutar_en_funcion(t, "inspect_backup_root",
-                            "    if br == sr or _bajo(br, sr) or _bajo(sr, br):\n",
-                            "    if False:\n")
-
-
 # --- ronda 2: H-1 (CLIs y escritores) -----------------------------------------
 
 def _m19_cli_salud_sin_guarda(t):
@@ -419,11 +409,6 @@ def _m29_validate_env_ignora_backups_en_el_state(t):
                             "            pass\n")
 
 
-def _m30_alias_backup_root_ignorado(t):
-    return mutar_unico(t, 'BACKUP_ENVS = ("S9K_BACKUP_ROOT", _BACKUP_ENV)\n', "BACKUP_ENVS = (_BACKUP_ENV,)\n")
-
-
-def _m31_sin_preescaneo(t):
     return mutar_en_funcion(t, "_mover_legacy", "    _preescanear_legacy(rutas, fuentes, res)\n",
                             "    pass\n")
 
@@ -579,12 +564,6 @@ def _m58_boveda_como_ruta_de_estado(t):
                        '    "S9K_VAULT_ROOT": ("dir", "vault"),\n}\n')
 
 
-def _m59_backup_no_declara_la_boveda(t):
-    return mutar_en_funcion_bash(t, "copiar",
-                                 '        echo "boveda_externa=NO_INCLUIDA (S9K_VAULT_ROOT es contenido del '
-                                 'operador; su copia es del administrador)"\n', "")
-
-
 def _m60_la_aplicacion_repara_la_carpeta(t):
     return mutar_en_funcion(t, "_preparar_escritura", "    limpiar_efimeros_huerfanos(ruta.parent)\n",
                             "    os.chmod(str(ruta.parent), 0o777)\n    limpiar_efimeros_huerfanos(ruta.parent)\n")
@@ -667,52 +646,24 @@ def mutar_en_funcion_bash(texto: str, nombre: str, viejo: str, nuevo: str):
     return texto[:m.start()] + m.group(0).replace(viejo, nuevo) + texto[m.end():]
 
 
-# --- Copia automática (deploy/backup, backup.sh, backup_s9k.py, paso 16a) ----------
+# --- Copias EXCLUIDAS del producto (orden del operador: las hace Proxmox) -----------
+# Cada mutante devuelve al producto una pieza de copia; el testigo debe ponerse rojo.
 
-def _mc1_timer_en_la_ventana(t):
-    return mutar_unico(t, "OnCalendar=*-*-* 04:30:00 Europe/Madrid\n",
-                       "OnCalendar=*-*-* 03:30:00 Europe/Madrid\n")
-
-
-def _mc2_sqlite_como_root(t):
-    return mutar_en_funcion_bash(t, "copiar_sqlite",
-                                 'runuser -u "${SVC_USER}" -- python3 "${AYUDANTE}" sqlite',
-                                 'python3 "${AYUDANTE}" sqlite')
+def _mx1_la_autoridad_vuelve_a_ofrecer_raiz_de_copias(t):
+    return mutar_unico(t, "_GETTERS = {\n",
+                       '_GETTERS = {\n    "backup_root": lambda: "/var/backups/s9-knowledge",\n')
 
 
-def _mc3_dump_vacio_aceptado(t):
-    return mutar_en_funcion_bash(t, "copiar", " -name neo4j.dump -size +0 ", " -name neo4j.dump ")
+def _mx2_la_salud_vuelve_a_registrar_copias(t):
+    return mutar_unico(t, '    "systemd": lambda c: checks.check_systemd(**c),\n',
+                       '    "backups": lambda c: checks.check_filesystem(**c),\n'
+                       '    "systemd": lambda c: checks.check_systemd(**c),\n')
 
 
-def _mc4_ficheros_sin_0600(t):
-    return mutar_en_funcion_bash(t, "asegurar_permisos",
-                                 '    find "${TMP}" -type f -exec chmod 0600 {} +\n', "")
-
-
-def _mc5_retencion_sin_cota(t):
-    return mutar_en_funcion(t, "cuotas_validas",
-                            "    return all(0 <= c <= CUOTA_MAXIMA for c in cuotas)\n",
-                            "    return True\n")
-
-
-def _mc6_la_mas_reciente_no_se_protege(t):
-    return mutar_en_funcion(t, "seleccionar", "    conservar.add(items[0][1])\n", "")
-
-
-def _mc7_timer_instalado_sin_habilitar(t):
-    return mutar_en_funcion_bash(
-        t, "instalar_copia_automatica",
-        '    systemctl enable --now "${BACKUP_TIMER_NAME}" || { err "no se pudo habilitar ${BACKUP_TIMER_NAME}"; return 1; }\n',
-        "")
-
-
-def _mc8_despliegue_traga_el_fallo(t):
-    return mutar_unico(t, '    || die "la copia automática NO quedó programada',
-                       '    || warn "la copia automática NO quedó programada')
-
-
-def _mc9_fallo_deja_el_temporal(t):
-    return mutar_en_funcion_bash(t, "limpiar_si_falla", '        rm -rf -- "${TMP}"\n', "")
+def _mx3_ansible_vuelve_a_declarar_raiz_de_copias(t):
+    return mutar_unico(t, "s9k_log_root: /var/log/s9-knowledge\n",
+                       "s9k_log_root: /var/log/s9-knowledge\n"
+                       "s9k_backup_root: /var/backups/s9-knowledge\n")
 
 
 def _m51_lost_found_cualquiera(t):
@@ -986,9 +937,6 @@ MUTACIONES = [
     ("M17 — (fase 2 §9) la politica SECRET admite 0644",
      SERVICE_STATE, _m17_secreto_0644, T_DE,
      {"test_secret_modo_y_propietario": "0o644"}),
-    ("M18 — (fase 2 §10) el backup puede vivir dentro del state root",
-     SERVICE_STATE, _m18_backup_dentro_del_state, T_DE,
-     {"test_backup_root_separado_del_state": "IndexError"}),
     # ---- ronda 2 · H-1 -------------------------------------------------------
     ("M19 — (H-1) la CLI de salud deja de rechazar a root (health.json root:root)",
      CLI_HEALTH, _m19_cli_salud_sin_guarda, T_VIEWER,
@@ -1026,9 +974,6 @@ MUTACIONES = [
     ("M29 — (C-1) <state>/backups con contenido ya no para en las precondiciones",
      SERVICE_STATE, _m29_validate_env_ignora_backups_en_el_state, T_R2,
      {"test_C1_backups_con_contenido_en_el_state_PARA_en_las_precondiciones": "OK"}),
-    ("M30 — (C-1) S9K_BACKUP_ROOT dentro del state no se valida (solo el alias antiguo)",
-     SERVICE_STATE, _m30_alias_backup_root_ignorado, T_R2,
-     {"test_C1_la_raiz_de_backups_dentro_del_state_PARA_por_cualquiera_de_sus_dos_nombres[S9K_BACKUP_ROOT]": "OK"}),
     ("M31 — (C-2) sin pre-escaneo: se mueve antes de ver el symlink legacy",
      MIGRAR, _m31_sin_preescaneo, T_R2,
      {"test_C2_un_symlink_legacy_PARA_sin_mover_el_primer_fichero": "MOVIO ANTES DEL PRE-ESCANEO"}),
@@ -1120,9 +1065,6 @@ MUTACIONES = [
     ("M58 — (criterio 5) la boveda pasa a ser una ruta de estado de la autoridad",
      SERVICE_STATE, _m58_boveda_como_ruta_de_estado, T_VSTATE,
      {"test_V5_la_boveda_no_es_una_ruta_de_estado_de_la_autoridad": "V5: LA BOVEDA ES RUTA DE ESTADO"}),
-    ("M59 — (criterio 6) la copia deja de declarar que NO incluye la boveda",
-     "deploy/scripts/backup.sh", _m59_backup_no_declara_la_boveda, T_VSTATE,
-     {"test_V6_la_propuesta_de_backup_lo_declara_y_no_lee_la_boveda": "V6: LOS METADATOS DE LA COPIA NO LO DICEN"}),
     ("M60 — (criterio 8) la aplicacion «repara» la carpeta de la boveda (chmod)",
      VAULT_WRITER, _m60_la_aplicacion_repara_la_carpeta, T_CRIT,
      {"test_V8_tras_cada_caso_la_boveda_conserva_dueno_grupo_modo_e_inodo[escribible]":
@@ -1300,36 +1242,17 @@ MUTACIONES = [
      HEALTH_CHECKS, _mv3_contrato_por_permiso, T_CRIT,
      {"test_V7_el_contrato_es_la_marca_del_montaje_no_un_permiso":
           "V7: UN PERMISO CONFUNDIDO CON EL CONTRATO DEL MONTAJE"}),
-    # --- Copia automática instalada por el despliegue ---------------------------
-    ("MC-1 — el timer de la copia cae dentro de la ventana 01:30-03:45 del hipervisor",
-     BACKUP_TIMER, _mc1_timer_en_la_ventana, T_COPIA,
-     {"test_el_timer_cae_fuera_de_la_ventana_del_hipervisor": "TIMER EN LA VENTANA"}),
-    ("MC-2 — la copia abre las bases SQLite vivas como root (sin runuser, TD-H06-01)",
-     BACKUP_SH, _mc2_sqlite_como_root, T_COPIA,
-     {"test_las_bases_las_abre_el_usuario_de_servicio": "BASES COPIADAS SIN RUNUSER"}),
-    ("MC-3 — un neo4j.dump vacío se publica como copia completa",
-     BACKUP_SH, _mc3_dump_vacio_aceptado, T_COPIA,
-     {"test_sin_dump_de_neo4j_no_se_publica_nada[vacio]": "COPIA SIN NEO4J PUBLICADA COMO COMPLETA"}),
-    ("MC-4 — los ficheros de la copia no se dejan en 0600 (el dump de docker queda 0644)",
-     BACKUP_SH, _mc4_ficheros_sin_0600, T_COPIA,
-     {"test_dueno_el_usuario_de_servicio_directorios_0700_y_ficheros_0600": "PERMISOS DE LA COPIA"}),
-    ("MC-5 — la retención acepta cualquier cuota (sin cota)",
-     BACKUP_PY, _mc5_retencion_sin_cota, T_COPIA,
-     {"test_una_cuota_absurda_falla_sin_borrar_y_con_la_copia_publicada": "RETENCION SIN COTA"}),
-    ("MC-6 — la retención deja de proteger la copia más reciente",
-     BACKUP_PY, _mc6_la_mas_reciente_no_se_protege, T_RET,
-     {"test_conserva_siempre_la_copia_mas_reciente_aunque_las_cuotas_sean_cero":
-          "RETENCION BORRA LA MAS RECIENTE"}),
-    ("MC-7 — el paso 16a instala las unidades pero no habilita el timer",
-     LIB_SH, _mc7_timer_instalado_sin_habilitar, T_COPIA,
-     {"test_el_despliegue_instala_y_habilita_el_timer": "TIMER NO HABILITADO"}),
-    ("MC-8 — el despliegue traga que el timer no quede programado",
-     DEPLOY_SH, _mc8_despliegue_traga_el_fallo, T_COPIA,
-     {"test_un_timer_que_no_queda_habilitado_hace_fallar_el_despliegue":
-          "TIMER NO HABILITADO DADO POR BUENO"}),
-    ("MC-9 — un fallo a medias deja el temporal en la raíz de copias",
-     BACKUP_SH, _mc9_fallo_deja_el_temporal, T_COPIA,
-     {"test_sin_dump_de_neo4j_no_se_publica_nada[sin_dump]": "TEMPORAL ABANDONADO"}),
+    # --- Copias EXCLUIDAS del producto (las hace el operador desde Proxmox) --------
+    ("MX-1 — la autoridad vuelve a ofrecer una raiz de copias (`get backup_root`)",
+     SERVICE_STATE, _mx1_la_autoridad_vuelve_a_ofrecer_raiz_de_copias, T_DE,
+     {"test_la_autoridad_no_declara_raiz_de_copias": "backup_root"}),
+    ("MX-2 — el control de salud vuelve a registrar un componente de copias",
+     HEALTH_RUNNER, _mx2_la_salud_vuelve_a_registrar_copias, T_VSTATE,
+     {"test_V6_el_healthcheck_no_tiene_componente_de_copias":
+          "V6: el runner registra un componente de copias"}),
+    ("MX-3 — Ansible vuelve a declarar una raiz de copias",
+     GROUP_VARS, _mx3_ansible_vuelve_a_declarar_raiz_de_copias, T_DEPLOY,
+     {"test_no_hay_raiz_de_copias_y_una_S9K_BACKUP_antigua_no_se_lee": "RAIZ DE COPIAS EN ANSIBLE"}),
 ]
 
 

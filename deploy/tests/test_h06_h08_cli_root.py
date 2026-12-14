@@ -78,10 +78,6 @@ SIN_GUARDA_DECLARADA = {
 #: Los ``__main__`` de deploy/scripts son INSTALADORES: corren como root por diseño (los
 #: invoca deploy.sh). Lo que crean lo crean con chown explícito o lo corrige la migración.
 INSTALADORES = {
-    "deploy/scripts/backup_s9k.py": "copia automática (backup.sh): `valor` solo lee viewer.env; "
-                                    "`sqlite` lo ejecuta backup.sh con runuser como el usuario "
-                                    "de servicio (TD-H06-01); `retencion` solo borra copias "
-                                    "publicadas en la raíz de copias, fuera del state root",
     "deploy/scripts/boveda_montaje.py": "paso 5c: lee la unidad del montaje e imprime el drop-in; "
                                         "no abre estado (lo instala lib.sh con install/chown "
                                         "de la autoridad)",

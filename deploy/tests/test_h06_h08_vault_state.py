@@ -6,9 +6,9 @@
      migracion (`migrar_estado.aplicar`), la comprobacion de arranque (`enforce`), `inspect_state`
      y el `check`/`validate-env` de la autoridad NUNCA recorren ni tocan `S9K_VAULT_ROOT`, aunque
      el operador la situe en una ruta HERMANA del state root (`/var/lib/s9-knowledge-boveda`).
-  6  El backup/restore del STATE ROOT no afirma contener la boveda: la frase explicita en
-     deploy/README.md, en la propuesta de backup (cabecera y metadatos de cada copia) y en su
-     README; y la copia no lee `S9K_VAULT_ROOT`.
+  6  Ninguna copia afirma contener la boveda: las copias estan EXCLUIDAS del producto (las hace
+     el operador desde Proxmox). La frase explicita en deploy/README.md y en ROADMAP.md; ningun
+     guion, unidad ni componente de salud del producto hace o vigila copias.
 
 El paso real (state root borrado y restaurado con deploy.sh, boveda hermana, root:root) es el
 H.7 del escenario H de VM112 (deploy/tests/lab/50_escenario_H_boveda.sh).
@@ -32,12 +32,11 @@ RAIZ = _TESTS.parents[1]
 SCRIPTS = RAIZ / "deploy" / "scripts"
 SS_PY = RAIZ / "data-engine" / "app" / "knowledge_v3" / "service_state.py"
 README = RAIZ / "deploy" / "README.md"
-BACKUP_SH = RAIZ / "deploy" / "scripts" / "backup.sh"
-BACKUP_README = RAIZ / "deploy" / "backup" / "README.md"
+ROADMAP = RAIZ / "ROADMAP.md"
 UID, GID = os.getuid(), os.getgid()
 
-#: La frase que fija el criterio 6 (la misma en los tres documentos).
-FRASE_BACKUP = "El backup/restore del STATE ROOT NO contiene la bóveda externa (`S9K_VAULT_ROOT`)"
+#: La frase que fija el criterio 6 (la misma en los dos documentos).
+FRASE_EXCLUSION = "Copias de seguridad: EXCLUIDAS del producto; las hace el operador desde Proxmox"
 
 
 def _cargar(nombre, ruta):
@@ -212,42 +211,32 @@ def test_V5_la_boveda_no_es_una_ruta_de_estado_de_la_autoridad():
 
 
 # ---------------------------------------------------------------------------
-# Criterio 6 · el backup del STATE ROOT no afirma contener la boveda
+# Criterio 6 · ninguna copia afirma contener la boveda (copias EXCLUIDAS del producto)
 # ---------------------------------------------------------------------------
 
-def _funcion_bash(texto: str, nombre: str) -> str:
-    m = re.search(r"^%s\(\) \{\n(.*?)^\}" % re.escape(nombre), texto, re.S | re.M)
-    assert m, "no se encontro la funcion %s" % nombre
-    return m.group(1)
-
-
-@pytest.mark.parametrize("doc", [README, BACKUP_README], ids=["deploy-README", "backup-README"])
-def test_V6_la_documentacion_dice_que_el_backup_no_contiene_la_boveda(doc):
+@pytest.mark.parametrize("doc", [README, ROADMAP], ids=["deploy-README", "ROADMAP"])
+def test_V6_la_documentacion_dice_que_las_copias_estan_excluidas(doc):
+    """Copias EXCLUIDAS del producto por orden del operador: ni del state root ni de la boveda.
+    La documentacion lo dice con la MISMA frase (nadie puede creer que la boveda esta copiada)."""
     texto = doc.read_text(encoding="utf-8")
-    assert FRASE_BACKUP in texto, "V6: FALTA LA FRASE EN %s" % doc.relative_to(RAIZ)
+    assert FRASE_EXCLUSION in texto, "V6: FALTA LA FRASE EN %s" % doc.relative_to(RAIZ)
 
 
-def test_V6_la_propuesta_de_backup_lo_declara_y_no_lee_la_boveda():
-    texto = BACKUP_SH.read_text(encoding="utf-8")
-    cabecera = texto.split("set -Eeuo pipefail", 1)[0]
-    assert "NO incluye la bóveda externa (S9K_VAULT_ROOT)" in cabecera, "V6: LA CABECERA NO LO DICE"
-    copiar = _funcion_bash(texto, "copiar")
-    # los metadatos de CADA copia lo declaran (lo que un restore lee para saber que contiene)
-    assert 'echo "boveda_externa=NO_INCLUIDA' in copiar, "V6: LOS METADATOS DE LA COPIA NO LO DICEN"
-    # y la copia no la lee: ninguna referencia a la variable fuera de esa linea declarativa
-    lineas = [l for l in copiar.splitlines() if "VAULT" in l and "boveda_externa=NO_INCLUIDA" not in l]
-    assert lineas == [], lineas
+def test_V6_ningun_guion_del_producto_copia_el_state_ni_la_boveda():
+    """Sin copias en el producto no hay copia que pueda «dar por respaldada» la boveda."""
+    guiones = sorted(p.relative_to(RAIZ).as_posix()
+                     for d in (SCRIPTS, RAIZ / "scripts")
+                     for p in d.rglob("*") if p.is_file() and re.search(r"backup|restore", p.name, re.I))
+    assert guiones == [], "V6: COPIA EN EL PRODUCTO: %r" % guiones
+    assert not (RAIZ / "deploy" / "backup").exists(), "V6: COPIA EN EL PRODUCTO: deploy/backup/"
 
 
-def test_V6_el_healthcheck_de_backups_no_afirma_contener_la_boveda():
-    """`check_backups` mide conjuntos de copias del STATE: ni su mensaje ni su codigo hablan de la
-    boveda (no puede «darla por respaldada»)."""
+def test_V6_el_healthcheck_no_tiene_componente_de_copias():
+    """El control de salud no mide copias: ni puede darlas por buenas ni ponerse en rojo sin ellas."""
     import ast
 
     fuente = (RAIZ / "viewer" / "app" / "health" / "checks.py").read_text(encoding="utf-8")
-    arbol = ast.parse(fuente)
-    funciones = {n.name: ast.get_source_segment(fuente, n) for n in ast.walk(arbol)
-                 if isinstance(n, ast.FunctionDef)}
-    for nombre in ("check_backups", "_is_backup_set", "_find_backup_sets", "_verify_checksums"):
-        cuerpo = funciones[nombre].lower()
-        assert "vault" not in cuerpo and "boveda" not in cuerpo and "bóveda" not in cuerpo, nombre
+    funciones = [n.name for n in ast.walk(ast.parse(fuente)) if isinstance(n, ast.FunctionDef)]
+    assert not [f for f in funciones if "backup" in f.lower()], funciones
+    runner = (RAIZ / "viewer" / "app" / "health" / "runner.py").read_text(encoding="utf-8")
+    assert '"backups"' not in runner, "V6: el runner registra un componente de copias"

@@ -46,7 +46,6 @@ s9k_tls_key_file=/etc/s9-knowledge/tls/privkey.pem
 
 # Healthcheck timer (deshabilitado hasta validacion)
 s9k_healthcheck_timer_enabled=false
-s9k_restore_test_enabled=false
 
 # Los secretos (S9K_CSRF_SECRET, S9K_NEO4J_PASSWORD, etc.) NO van aqui.
 # Se gestionan en EnvironmentFiles del host (/etc/s9-knowledge/*.env, modo 0600)

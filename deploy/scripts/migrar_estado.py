@@ -173,9 +173,9 @@ def procesos_con_abiertos(prefijo: str, ignorar: Iterable[int] = ()) -> list:
 
 
 def _backups_legacy(state_root: str, res: Resultado) -> None:
-    """§10 · el BACKUP no vive dentro del estado vivo. ``<state>/backups`` (que creaba
-    Ansible, vacio) se retira si esta vacio; con contenido se PARA: moverlo es una
-    decision del operador (son copias, quizas root:root, y no se mezclan con el estado)."""
+    """``<state>/backups`` es un resto de versiones antiguas (lo creaba Ansible, vacio): el
+    producto NO hace copias (las hace el operador desde Proxmox). Vacio se retira; con
+    contenido se PARA: que hacer con esas copias es decision del operador, no del despliegue."""
     ruta = os.path.join(state_root, "backups")
     if os.path.islink(ruta):
         raise Parada("SYMLINK", "%s es un enlace simbolico" % ruta)
@@ -186,15 +186,16 @@ def _backups_legacy(state_root: str, res: Resultado) -> None:
     except OSError as exc:
         raise Parada("ILEGIBLE", "%s ilegible (%s)" % (ruta, _errno(exc)))
     if contenido:
-        raise Parada("BACKUP_EN_STATE", "%s contiene %d elemento(s): los backups viven FUERA del "
-                     "state root (raiz de backups separada, root:%s 0750). Muevalos a mano a esa "
-                     "raiz y repita; el despliegue no mezcla copias con estado vivo"
-                     % (ruta, len(contenido), _ss().SERVICE_GROUP))
+        raise Parada("BACKUP_EN_STATE", "%s contiene %d elemento(s): restos de copias de una "
+                     "version antigua; los backups viven FUERA del state root (el producto no "
+                     "hace copias: las hace el operador desde Proxmox). Muevalos a mano a un "
+                     "destino suyo y repita; el despliegue no mezcla copias con estado vivo"
+                     % (ruta, len(contenido)))
     try:
         os.rmdir(ruta)
     except OSError as exc:
         raise Parada("SIN_PERMISOS", "no se pudo retirar el directorio vacio %s (%s)" % (ruta, _errno(exc)))
-    res.decir("PASO 6", "directorio vacio %s retirado (el backup vive fuera del state root)" % ruta)
+    res.decir("PASO 6", "directorio vacio %s retirado (resto de versiones antiguas)" % ruta)
 
 
 # --------------------------------------------------------------------------

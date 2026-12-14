@@ -15,10 +15,6 @@ VIEWER_UNIT_NAME="s9-knowledge-viewer.service"
 WORKER_UNIT_NAME_LIB="s9-knowledge-worker.service"
 HEALTH_UNIT_NAME="s9-knowledge-healthcheck.service"
 HEALTH_TIMER_NAME="s9-knowledge-healthcheck.timer"
-# Copia automática (deploy/backup/, paso 16a de deploy.sh).
-BACKUP_UNIT_NAME="s9-knowledge-backup.service"
-BACKUP_TIMER_NAME="s9-knowledge-backup.timer"
-BACKUP_SYSTEMD_DIR="${BACKUP_SYSTEMD_DIR:-/etc/systemd/system}"
 
 # ---------------------------------------------------------------------------
 # Raíces configurables (sobreescribibles por variables de entorno)
@@ -993,58 +989,6 @@ preparar_secretos_del_servicio() {
         chown "root:${grupo}" "${f}" && chmod "$(servicio_cifra secret_file_mode)" "${f}" || return 1
         python3 "${S9K_SERVICE_STATE_PY}" secret-check "${f}" || return 1
     done < <(find "${cfg}/secrets" -type f -print0)
-    return 0
-}
-
-# ---------------------------------------------------------------------------
-# preparar_raiz_de_backups <ruta>
-#   §10 · BACKUP separado del state vivo: root:<grupo> 0750 (el healthcheck lee, no escribe).
-#   Rechaza una ruta dentro del state root. No toca el contenido.
-# ---------------------------------------------------------------------------
-preparar_raiz_de_backups() {
-    local ruta="${1:?ruta}" grupo
-    grupo="$(servicio_cifra service_group)" || return 1
-    case "$(realpath -m -- "${ruta}")/" in
-        "$(realpath -m -- "${S9K_STATE_ROOT}")"/*) err "la raíz de backups ${ruta} está DENTRO del state root"; return 1 ;;
-    esac
-    install -d -m 0750 -o root -g "${grupo}" "${ruta}"
-}
-
-# ---------------------------------------------------------------------------
-# instalar_copia_automatica <dir_unidades> <raiz_de_copias>
-#   Paso 16a. Instala (solo si difieren) s9-knowledge-backup.service y .timer
-#   desde <dir_unidades> (deploy/backup/ de la release), recarga systemd si
-#   cambió algo y HABILITA el timer (`enable --now`). Lo comprueba POR EFECTO:
-#   habilitado y activo, no «systemctl dijo que sí».
-#   Sin <raiz_de_copias> (viewer.env no la declara) no instala nada y lo dice:
-#   el control de salud tampoco miraría ninguna copia. rc=1 si algo falla.
-# ---------------------------------------------------------------------------
-instalar_copia_automatica() {
-    local origen="${1:?dir de unidades}" raiz="${2:-}" u cambio=0
-    if [ -z "${raiz}" ]; then
-        warn "copia automática NO instalada: viewer.env no declara S9K_BACKUP_ROOT ni S9K_BACKUP_DIR"
-        warn "(el control de salud tampoco miraría ninguna copia: declárela y vuelva a desplegar)"
-        return 0
-    fi
-    for u in "${BACKUP_UNIT_NAME}" "${BACKUP_TIMER_NAME}"; do
-        [ -f "${origen}/${u}" ] || { err "falta ${origen}/${u} en la release"; return 1; }
-        if ! cmp -s "${origen}/${u}" "${BACKUP_SYSTEMD_DIR}/${u}"; then
-            install -m 0644 "${origen}/${u}" "${BACKUP_SYSTEMD_DIR}/${u}" \
-                || { err "no se pudo instalar ${u}"; return 1; }
-            cambio=1
-        fi
-    done
-    if [ "${cambio}" -eq 1 ]; then
-        systemctl daemon-reload || { err "daemon-reload falló al instalar la copia automática"; return 1; }
-    fi
-    systemctl enable --now "${BACKUP_TIMER_NAME}" || { err "no se pudo habilitar ${BACKUP_TIMER_NAME}"; return 1; }
-    if ! systemctl is-enabled --quiet "${BACKUP_TIMER_NAME}"; then
-        err "${BACKUP_TIMER_NAME} no quedó habilitado (no volvería tras reiniciar)"; return 1
-    fi
-    if ! systemctl is-active --quiet "${BACKUP_TIMER_NAME}"; then
-        err "${BACKUP_TIMER_NAME} no quedó activo"; return 1
-    fi
-    log "copia automática programada: ${BACKUP_TIMER_NAME} (diaria 04:30 Europe/Madrid) -> ${raiz}"
     return 0
 }
 

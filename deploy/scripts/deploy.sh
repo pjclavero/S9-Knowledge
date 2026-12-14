@@ -193,14 +193,6 @@ if [ "${DRY_RUN}" -eq 1 ]; then
     if ! validar_boveda_antes_de_parar "${S9K_CONFIG_ROOT}/boveda-montaje.env" "${S9K_CONFIG_ROOT}" 1; then
         warn "  -> En APLICAR, la bóveda BLOQUEARÍA el despliegue en el paso 2e (antes de parar nada)."
     fi
-    # 16a: la copia automática, SOLO LECTURA (qué se instalaría y dónde copiaría).
-    _backup_dry="$(_env_value "${VIEWER_ENV}" S9K_BACKUP_ROOT)"
-    [ -n "${_backup_dry}" ] || _backup_dry="$(_env_value "${VIEWER_ENV}" S9K_BACKUP_DIR)"
-    if [ -n "${_backup_dry}" ]; then
-        info "  16a. Copia automática: APLICAR instala y habilita ${BACKUP_TIMER_NAME} (diaria 04:30 Europe/Madrid) con copias en ${_backup_dry}"
-    else
-        warn "  16a. Copia automática: viewer.env no declara S9K_BACKUP_ROOT/S9K_BACKUP_DIR; APLICAR NO la instalaría"
-    fi
     log "=== DRY-RUN completado. 0 archivos, 0 migraciones, 0 symlink, 0 daemon-reload, 0 reinicios. ==="
     exit 0
 fi
@@ -265,8 +257,8 @@ validate_manifest "${RELEASE_DIR}/manifest.json" || die "manifiesto inválido"
 # release, no puede dejar el servicio parado a mitad de despliegue: se rechaza
 # aquí, con los servicios todavía en marcha. (Solo lectura.)
 # Ronda 2: también las precondiciones del DISCO (`validate-env --role viewer`):
-#   C-1 `<state>/backups` con contenido o S9K_BACKUP_ROOT/S9K_BACKUP_DIR dentro del
-#       state root -> STOP con receta;
+#   C-1 `<state>/backups` con contenido (restos de versiones antiguas) -> STOP con
+#       receta;
 #   C-5 state root NO dedicado (`/`, un directorio del sistema, sticky o escribible
 #       por otros, entradas de primer nivel ajenas al servicio) -> STOP.
 # Nada de eso puede descubrirse con visor y worker ya parados.
@@ -384,14 +376,10 @@ _release_activa="$(readlink -f "${S9K_ROOT}/current" 2>/dev/null || true)"
 python3 "${HERE}/migrar_estado.py" aplicar --state-root "${S9K_STATE_ROOT}" \
     --env-file "${VIEWER_ENV}" --release-id "${RELEASE_ID}" "${_migrar_args[@]}" \
     || die "migración del estado a ${SERVICE_USER} PARADA (causa arriba). Visor y worker siguen PARADOS, la release NO se activa y el estado original se conserva; ver deploy/README.md (recuperación)"
-# SECRET (§9) y BACKUP (§10): políticas propias, fuera del state root.
+# SECRET (§9): política propia, fuera del state root. (§10 BACKUP: EXCLUIDO del
+# producto; las copias de las máquinas las hace el operador desde Proxmox.)
 preparar_secretos_del_servicio "${S9K_CONFIG_ROOT}" \
     || die "los secretos de ${S9K_CONFIG_ROOT}/secrets no cumplen la política SECRET (root:${SERVICE_GROUP} 0640; causa arriba)"
-# C-1: la raiz de backups por cualquiera de sus dos nombres (el healthcheck acepta ambos).
-_backup_dir="$(_env_value "${VIEWER_ENV}" S9K_BACKUP_ROOT)"
-[ -n "${_backup_dir}" ] || _backup_dir="$(_env_value "${VIEWER_ENV}" S9K_BACKUP_DIR)"
-[ -z "${_backup_dir}" ] || preparar_raiz_de_backups "${_backup_dir}" \
-    || die "raíz de backups inválida: ${_backup_dir}"
 verificar_estado_por_efecto "${S9K_STATE_ROOT}" "${VIEWER_ENV}" viewer \
     || die "verificación por efecto del estado FALLÓ (causa arriba): servicios parados, release NO activada"
 # --- fin del paso 5b ---
@@ -654,20 +642,6 @@ if [ "${verify_rc}" -ne 0 ]; then
     }
     die "despliegue FALLIDO tras healthcheck (verify_rc=${verify_rc}); ${S9K_ROLLBACK_RESULTADO}"
 fi
-
-# Paso 16a: COPIA AUTOMÁTICA. Instala y habilita s9-knowledge-backup.timer
-# (deploy/backup/): copia diaria a las 04:30 Europe/Madrid, FUERA de la ventana
-# 01:30-03:45 (copia del hipervisor), en la raíz de copias que declara
-# viewer.env (la misma que valida el control de salud: menos de 48 h, dueño el
-# usuario de servicio, 0700/0600). Va DESPUÉS del healthcheck del paso 16: la
-# unidad ejecuta `current`, que ya es esta release verificada. Sin raíz
-# declarada no se instala y se dice (el control de salud tampoco la miraría).
-# NO hay rollback aquí: la release activa es correcta; lo que falta es la copia,
-# y el guion se niega a terminar callándolo.
-log "--- 16a. copia automática (${BACKUP_TIMER_NAME})"
-instalar_copia_automatica "${RELEASE_DIR}/deploy/backup" "${_backup_dir:-}" \
-    || die "la copia automática NO quedó programada (la release está activa y verificada): revise ${BACKUP_TIMER_NAME}"
-# --- fin del paso 16a ---
 
 # Paso 16b: vía HTTPS, VERIFICADA POR EFECTO. No que la configuración esté
 # escrita: que el endpoint HTTPS declarado verifique certificado y nombre y

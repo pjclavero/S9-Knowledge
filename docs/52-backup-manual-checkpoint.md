@@ -1,5 +1,10 @@
 # Checkpoint — backup manual de producción (2026-08-06)
 
+> **Copias de seguridad: EXCLUIDAS del producto; las hace el operador desde
+> Proxmox.** Este documento es el registro histórico de una copia manual; los
+> guiones `scripts/backup/` y el componente `backups` del control de salud que
+> cita ya no existen.
+
 Copia de emergencia creada tras detectar que producción llevaba ~3 semanas sin
 copia fresca. El healthcheck horario lo venía señalando —`backups: backup
 válido pero rancio`— con el servicio en `failed`, pero nadie observaba ese
@@ -146,8 +151,6 @@ como «no configurado», que es lo esperado porque no se usan.
 - **P0 restante: replicar al menos una copia verificada a otro host o soporte
   físico independiente.** Mientras no exista, todo lo anterior sigue viviendo en
   el mismo disco que los datos.
-- Automatización: **instalada por el despliegue** (`deploy/backup/`,
-  `deploy/scripts/backup.sh`, paso 16a de `deploy.sh`; timer diario a las 04:30
-  Europe/Madrid). Los fallos destructivos (espacio insuficiente, fallo parcial,
-  lock, publicación interrumpida) se ensayan en CI en aislamiento
-  (`deploy/tests/test_copia_automatica.py`); falta su primera ejecución real.
+- Automatización: **EXCLUIDA del producto** por orden del operador. Las copias
+  de las máquinas las hace el operador desde Proxmox; S9 Knowledge no instala
+  copias ni las vigila (el componente `backups` del control de salud se retiró).

@@ -48,6 +48,21 @@ data-engine/app/tests/test_knowledge_v3_writer_neo4j_real.py
 data-engine/app/tests/test_knowledge_v3_e2e_neo4j_real.py
 
 # ---------------------------------------------------------------------------
+# 2026-12-14 — COPIAS DE SEGURIDAD EXCLUIDAS DEL PRODUCTO (orden del operador, PR #313)
+# ---------------------------------------------------------------------------
+# Funcionalidad ELIMINADA, no aplazada: S9 Knowledge no hace copias; las copias
+# de las maquinas las hace el operador desde Proxmox. Se retiraron la copia
+# automatica, `scripts/backup/`, la prueba periodica de restore,
+# `rollback-full.sh`, la raiz de copias de la autoridad y el componente `backups`
+# del control de salud. Los dos modulos de abajo probaban codigo que ya no
+# existe (la retencion de copias y `check_backups`). Ninguno era CRITICO en la
+# base, asi que la baja normal es la via correcta. Lo que sustituye su vigilancia
+# es la EXCLUSION, con pruebas que se ponen rojas si una pieza de copia vuelve
+# (MX-1..MX-3 en `scripts/calibracion/mutaciones_h06_h08_servicio_y_estado.py`).
+deploy/tests/test_backup_retencion_propuesta.py
+viewer/tests/test_health_backups.py
+
+# ---------------------------------------------------------------------------
 # SEGUNDA SECCION: descritificaciones (`descritificar: <ruta>`)
 # ---------------------------------------------------------------------------
 # Retirar la CRITICIDAD de una suite y RETIRAR la suite son dos actos, y estan
