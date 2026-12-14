@@ -823,6 +823,33 @@ visor luego se niega a arrancar (incoherencia consciente; endurecerla excede
 este corte). `verify-deployment.sh` clasifica el 400 de la frontera como
 «degraded» sin nombrar el `Host` (observación O5).
 
+#### Acceso LAN directo: `S9K_LAN_BASE_URLS` (recuperación)
+
+El acceso desde la red local directamente al visor (`http://<IP-privada>:8088`)
+ya estaba comprometido y funcionaba; H-05 corte B lo cortó con 400 y, antes,
+el inicio de sesión por esa vía ya fallaba con 403: la cookie CSRF de `/login`
+sale `Secure` (`S9K_SESSION_SECURE=true`), el navegador no la devuelve por HTTP
+plano y el POST se rechaza como `csrf_invalid`. `S9K_LAN_BASE_URLS` recupera
+ese acceso de forma **declarada**:
+
+- Opcional. Ausente o vacía = ninguna: el comportamiento es exactamente el de
+  H-05 corte B.
+- Lista de URL base separadas por comas, cada una con esquema (`http`/`https`)
+  y puerto **explícitos**; el host sólo puede ser una IPv4 privada (RFC 1918) o
+  un nombre sin punto. Sin ruta, credenciales, query, fragmento ni comodín.
+  Ejemplo: `S9K_LAN_BASE_URLS=http://192.168.x.y:8088`.
+- La frontera acepta además el origen **exacto** (esquema + host + puerto) de
+  esas URL; cualquier otro `Host` sigue recibiendo 400.
+- Sólo por esas URL `http://` la cookie de sesión y la CSRF de login salen sin
+  `Secure`. Por el dominio público siguen `Secure` (y el HSTS lo pone el proxy
+  público, que no interviene en el acceso LAN directo). Las redirecciones tras
+  el login son rutas relativas: se queda en el origen por el que se entró.
+- Inválida: el visor no arranca (`PublicEndpointError: LAN_URL_...`) y
+  `validate_viewer_env` (paso 2b, antes de parar nada) bloquea con el mismo
+  código vía `preflight_https.py --solo-urls-lan`.
+- Requisito previo, sin cambios: el visor tiene que escuchar en esa interfaz
+  (`S9K_VIEWER_HOST`/`S9K_VIEWER_PORT`), como ya hacía en ese acceso.
+
 Las causas que nombra el preflight son discriminantes, no un error genérico:
 `URL_PUBLICA_NO_DECLARADA`, `ESQUEMA_NO_HTTPS`, `COOKIE_SECURE_SOBRE_HTTP`,
 `CERTIFICADO_NO_VERIFICABLE`, `NOMBRE_NO_COINCIDE`, `ENDPOINT_NO_RESPONDE`,

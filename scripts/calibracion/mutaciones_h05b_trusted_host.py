@@ -20,6 +20,14 @@ las FUNCIONES de prueba esperadas, (2) que el mensaje del rojo dice la causa, y
   M8  un Host no declarado llega al endpoint (el middleware deja pasar).
   M9  quitar la guarda ASCII de `normalizar_host` (`\xdf` -> `ss` suplanta al público).
 
+Acceso LAN directo declarado (`S9K_LAN_BASE_URLS`, recuperación de la regresión):
+  M10 la LAN acepta cualquier host (la frontera deja pasar todo en cuanto hay
+      una URL LAN declarada).
+  M11 se quita `Secure` también por el dominio público (basta con que haya
+      una URL LAN declarada).
+  M12 se acepta cualquier origen como origen LAN (no se compara esquema, host
+      ni puerto).
+
 Las mutaciones se aplican sobre el FUENTE (no se fabrica la entrada de la
 prueba con la transformación bajo medida) y se restauran siempre.
 
@@ -28,8 +36,8 @@ NOTA SOBRE M9: la guarda ASCII existe DOS veces (`normalizar_host` y
 aisla la de cabecera (con la de hostname viva, la ruta de cabecera tambien
 cae), por eso M9 quita ambas.
 
-TECHO DECLARADO: calibra `public_endpoint.py`, `public_host_middleware.py` y el
-registro en `main.py`. No calibra el preflight de despliegue
+TECHO DECLARADO: calibra `public_endpoint.py`, `public_host_middleware.py`, el
+registro en `main.py` y `cookie_secure` de `auth/sessions.py`. No calibra el preflight de despliegue
 (`deploy/tests/test_h05b_endpoint_publico_despliegue.py` tiene su propia
 medida), ni el aliasing dinámico que el gate AST no ve (`getattr`,
 `importlib`), ni un proxy que reescriba el Host.
@@ -52,6 +60,7 @@ TESTIGO = "viewer/tests/test_h05b_trusted_host.py"
 ENDPOINT = "viewer/app/public_endpoint.py"
 MIDDLEWARE = "viewer/app/public_host_middleware.py"
 MAIN = "viewer/app/main.py"
+SESIONES = "viewer/app/auth/sessions.py"
 
 T = "test_"  # prefijo de las funciones de prueba nombradas abajo
 
@@ -165,7 +174,32 @@ def _m8(t: str) -> str | None:
         "await self.app(scope, receive, send)")
 
 
+def _m10(t: str) -> str | None:
+    return mutar_en_funcion(
+        t, "__call__",
+        'if host is not None and origen_lan_de_peticion(\n'
+        '                scope.get("scheme", ""), cabeceras[0], urls_lan) is not None:',
+        "if host is not None and urls_lan:")
+
+
+def _m11(t: str) -> str | None:
+    return mutar_en_funcion(
+        t, "cookie_secure",
+        'return not (origen is not None and origen.scheme == "http")',
+        "return not urls_lan")
+
+
+def _m12(t: str) -> str | None:
+    return mutar_en_funcion(
+        t, "origen_lan_de_peticion",
+        "if u.scheme == esquema and u.hostname == host and u.port == puerto:",
+        "if True:")
+
+
 LISTA_400 = T + "host_no_declarado_da_400"
+LAN_400 = T + "lan_declarada_un_host_no_declarado_da_400"
+LAN_ESQUEMA = T + "lan_declarada_otro_esquema_no_es_ese_origen"
+LAN_SECURE_PUBLICO = T + "lan_declarada_por_el_dominio_publico_las_cookies_siguen_secure"
 LLEGA = T + "host_malo_no_llega_al_endpoint_ni_al_almacen_ni_a_la_sesion"
 GATE = T + "gate_unicidad_el_arbol_real_no_tiene_segunda_autoridad"
 EXACTA = T + "la_lista_de_confianza_es_exactamente_publico_mas_loopback"
@@ -217,6 +251,19 @@ MUTACIONES = [
      [(MIDDLEWARE, _m8)],
      {LISTA_400, LLEGA, T + "host_malformado_da_400", T + "host_ausente_da_400"},
      "evil.example"),
+    ("M10 — la LAN acepta cualquier host en cuanto hay una URL LAN declarada",
+     [(MIDDLEWARE, _m10)],
+     {LAN_400, LAN_ESQUEMA},
+     "test_lan_declarada_un_host_no_declarado"),
+    ("M11 — sin `Secure` también por el dominio público",
+     [(SESIONES, _m11)],
+     {LAN_SECURE_PUBLICO},
+     "test_lan_declarada_por_el_dominio_publico"),
+    ("M12 — cualquier origen cuenta como origen LAN",
+     [(ENDPOINT, _m12)],
+     {T + "lan_origen_exacto_esquema_host_y_puerto", LAN_400, LAN_ESQUEMA,
+      LAN_SECURE_PUBLICO},
+     "test_lan_origen_exacto"),
 ]
 
 

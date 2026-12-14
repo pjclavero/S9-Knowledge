@@ -35,6 +35,18 @@ DECISIONES DEL OPERADOR (contrato H-05B) que gobiernan este módulo:
 * Hosts adicionales futuros = configuración de despliegue explícita (otro
   corte), no deducción.
 
+ACCESO LAN DIRECTO (recuperación de la regresión de H-05 corte B): el acceso
+por ``http://<IP-LAN>:8088`` ya estaba comprometido y la frontera lo cortó con
+400. ``S9K_LAN_BASE_URLS`` lo declara EXPLÍCITAMENTE: una lista de URL base
+con esquema y puerto obligatorios cuyo host es una IPv4 privada (RFC 1918) o
+un nombre de una sola etiqueta (sin punto). Se interpreta AQUÍ
+(``interpretar_urls_lan``), con fail-closed igual que la URL pública; ausente
+o vacía = ninguna, y el comportamiento es exactamente el de antes. No entra en
+``resolve_trusted_hosts`` (que sigue siendo público + loopback): la frontera
+acepta además el ``host:puerto`` EXACTO de esas URL
+(``origen_lan_de_peticion``), y sólo por ellas las cookies de sesión y de CSRF
+de login se emiten sin ``Secure`` (``app.auth.sessions.cookie_secure``).
+
 TECHO DECLARADO del gate de unicidad (viewer/tests/test_h05b_trusted_host.py):
 es AST estático sobre ``viewer/app``. NO ve: ``Settings`` pydantic paralelas
 (salvo el patrón de nombre de campo), ``URL(...).hostname`` de Starlette,
@@ -65,6 +77,11 @@ __all__ = [
     "normalizar_host_cabecera",
     "resolve_public_endpoint",
     "resolve_trusted_hosts",
+    "LAN_BASE_URLS_VAR",
+    "UrlLan",
+    "interpretar_urls_lan",
+    "resolve_lan_urls",
+    "origen_lan_de_peticion",
 ]
 
 #: Nombre de la ÚNICA variable de configuración de la URL pública.
@@ -334,3 +351,130 @@ def resolve_trusted_hosts(raw: Optional[str] = EFECTIVO,
                 "host adicional inválido: %r." % (candidato,))
         lista.append(canonico)
     return tuple(dict.fromkeys(lista))
+
+
+# ---------------------------------------------------------------------------
+# Acceso LAN directo declarado (S9K_LAN_BASE_URLS)
+# ---------------------------------------------------------------------------
+
+#: Variable OPCIONAL con las URL base de acceso directo por LAN, separadas por
+#: comas. Ausente o vacía = ninguna (comportamiento de H-05 corte B intacto).
+LAN_BASE_URLS_VAR = "S9K_LAN_BASE_URLS"
+
+#: RFC 1918 (10/8, 172.16/12, 192.168/16), construidas desde enteros: ni
+#: loopback, ni enlace local, ni rangos de documentación, ni IPv6.
+_REDES_RFC1918 = tuple(ipaddress.ip_network(red) for red in (
+    (0x0A000000, 8), (0xAC100000, 12), (0xC0A80000, 16)))
+
+_PUERTO_POR_DEFECTO = {"http": 80, "https": 443}
+
+
+@dataclass(frozen=True)
+class UrlLan:
+    scheme: str
+    hostname: str  # canónico (normalizar_host): IPv4 RFC 1918 o etiqueta sin punto
+    port: int
+
+    @property
+    def origen(self) -> str:
+        return "%s://%s:%d" % (self.scheme, self.hostname, self.port)
+
+
+def _error_lan(code: str, detalle: str) -> PublicEndpointError:
+    return PublicEndpointError(code, "%s: %s" % (LAN_BASE_URLS_VAR, detalle))
+
+
+def _es_host_lan(canonico: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(canonico)
+    except ValueError:
+        # `normalizar_host` ya validó la etiqueta DNS; aquí sólo se exige que
+        # sea UNA etiqueta. `localhost` es loopback, no LAN.
+        return "." not in canonico and canonico not in LOOPBACK_HOSTS
+    return ip.version == 4 and any(ip in red for red in _REDES_RFC1918)
+
+
+def _interpretar_una_url_lan(url: str) -> UrlLan:
+    if not url:
+        raise _error_lan("LAN_URL_MALFORMED", "hay un elemento vacío en la lista.")
+    if _BLANCOS_O_CONTROL.search(url):
+        raise _error_lan("LAN_URL_MALFORMED", "una URL contiene espacios o caracteres de control.")
+    if "*" in url:
+        raise _error_lan("LAN_URL_WILDCARD", "no se acepta ningún '*'.")
+    try:
+        partes = urlsplit(url)
+        puerto = partes.port
+        hostname = partes.hostname
+    except ValueError:
+        raise _error_lan("LAN_URL_MALFORMED", "%r no es una URL válida." % (url,)) from None
+    esquema = partes.scheme.lower()
+    if esquema not in _ESQUEMAS:
+        raise _error_lan("LAN_URL_SCHEME",
+                         "%r: el esquema es obligatorio y sólo puede ser http o https." % (url,))
+    if (partes.username is not None or partes.password is not None
+            or partes.query or partes.fragment or partes.path not in ("", "/")):
+        raise _error_lan("LAN_URL_MALFORMED",
+                         "%r: sólo esquema://host:puerto (sin credenciales, ruta, "
+                         "query ni fragmento)." % (url,))
+    if not hostname:
+        raise _error_lan("LAN_URL_NO_HOSTNAME", "%r no tiene host." % (url,))
+    if puerto is None or not _PUERTO.fullmatch(partes.netloc.rpartition(":")[2]) or puerto == 0:
+        raise _error_lan("LAN_URL_NO_PORT",
+                         "%r: el puerto es obligatorio y explícito (p. ej. :8088)." % (url,))
+    canonico = normalizar_host(hostname)
+    if canonico is None:
+        raise _error_lan("LAN_URL_INVALID_HOSTNAME", "%r: host no válido." % (url,))
+    if not _es_host_lan(canonico):
+        raise _error_lan("LAN_URL_NOT_PRIVATE",
+                         "%r: el host tiene que ser una IPv4 privada (RFC 1918) o un "
+                         "nombre sin punto; no se aceptan dominios, IP públicas, "
+                         "loopback ni IPv6." % (url,))
+    return UrlLan(scheme=esquema, hostname=canonico, port=puerto)
+
+
+def interpretar_urls_lan(raw: Optional[str]) -> Tuple[UrlLan, ...]:
+    """ÚNICA interpretación de ``S9K_LAN_BASE_URLS``. Lanza ``PublicEndpointError``.
+
+    Ausente, vacía o sólo espacios -> ``()`` (ningún acceso LAN declarado).
+    Cualquier elemento inválido aborta la lista entera: no se descarta en
+    silencio. Códigos: ``LAN_URL_MALFORMED``, ``LAN_URL_WILDCARD``,
+    ``LAN_URL_SCHEME``, ``LAN_URL_NO_HOSTNAME``, ``LAN_URL_NO_PORT``,
+    ``LAN_URL_INVALID_HOSTNAME``, ``LAN_URL_NOT_PRIVATE``.
+    """
+    if raw is None or not raw.strip():
+        return ()
+    if not raw.isascii():
+        raise _error_lan("LAN_URL_INVALID_HOSTNAME", "contiene caracteres no ASCII.")
+    return tuple(dict.fromkeys(_interpretar_una_url_lan(t.strip()) for t in raw.split(",")))
+
+
+def resolve_lan_urls(raw: Optional[str] = EFECTIVO) -> Tuple[UrlLan, ...]:
+    """URL LAN EFECTIVAS. Sin ``raw``, lee la variable por la autoridad de
+    configuración (``effective_env_value``), igual que la URL pública."""
+    if raw is EFECTIVO:
+        from app.config import effective_env_value  # perezoso: módulo sólo stdlib
+        raw = effective_env_value(LAN_BASE_URLS_VAR)
+    return interpretar_urls_lan(raw)
+
+
+def origen_lan_de_peticion(esquema: str, cabecera_host: Optional[str],
+                           urls: Iterable[UrlLan]) -> Optional[UrlLan]:
+    """La URL LAN declarada por la que llegó la petición, o ``None``.
+
+    Compara el ORIGEN EXACTO: esquema de la petición + host + puerto de la
+    cabecera ``Host`` (sin puerto, el del esquema). Otro puerto, otro esquema u
+    otro host no es ese origen.
+    """
+    urls = tuple(urls)
+    if not urls or not cabecera_host or cabecera_host.startswith("["):
+        return None
+    host = normalizar_host_cabecera(cabecera_host)
+    esquema = {"ws": "http", "wss": "https"}.get(esquema, esquema)
+    if host is None or esquema not in _PUERTO_POR_DEFECTO:
+        return None
+    _, sep, puerto_txt = cabecera_host.rpartition(":")
+    puerto = int(puerto_txt) if sep else _PUERTO_POR_DEFECTO[esquema]
+    for u in urls:
+        if u.scheme == esquema and u.hostname == host and u.port == puerto:
+            return u
+    return None
