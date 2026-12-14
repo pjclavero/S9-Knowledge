@@ -150,8 +150,34 @@
         {% endfor %}
       </select>
     </label>
+    {% if queue.grupos %}
+    <label>Motivo
+      <select name="grupo" data-filtro-grupo onchange="this.form.submit()">
+        <option value="">Todos</option>
+        {% for g in queue.grupos %}
+        <option value="{{ g.grupo | e }}" {% if g.grupo == grupo %}selected{% endif %}>{{ g.etiqueta | e }} ({{ g.cuenta }})</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endif %}
     {% endif %}
   </form>
+
+  {#
+    ACEPTACION AUTOMATICA. Lo que cumple los criterios ya aprobados se
+    incorpora solo al conocimiento; aqui llegan UNICAMENTE las excepciones, y
+    se cuentan por motivo para que se revisen por grupos y no una a una.
+  #}
+  {% if queue and queue.grupos %}
+  <section class="v3r-grupos" data-role="excepciones-por-grupo">
+    <h3>Excepciones que necesitan una persona</h3>
+    <ul>
+      {% for g in queue.grupos %}
+      <li data-grupo="{{ g.grupo | e }}" data-cuenta="{{ g.cuenta }}">{{ g.etiqueta | e }}: <strong>{{ g.cuenta }}</strong></li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
 
   {% if queue and queue.items %}
   <section class="v3r-stack" aria-live="polite">

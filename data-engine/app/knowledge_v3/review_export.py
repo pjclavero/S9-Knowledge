@@ -7,7 +7,10 @@ Direction is deliberately one way::
 The viewer never imports the engine and this module never imports the viewer.
 Policy: REVIEW is always exported. ABSTAIN and REJECT_INVALID are exported to
 the same package (and remain filterable) so that no engine outcome disappears
-silently. ACCEPT is omitted because it is not a human-review claim.
+silently. ACCEPT is not a human-review claim: it never enters `items`. When
+the package is tied to a run, it travels apart in `accepted_items` so that the
+automatic acceptance policy (`knowledge_v3.aceptacion`) can apply it through
+the canonical seal/APPLY route.
 """
 from __future__ import annotations
 
@@ -205,8 +208,26 @@ def run_plan_material(result: Any) -> tuple[Any, dict[str, Any]]:
     return None, {}
 
 
-def review_documents(result: Any, *, workspace: str) -> list[dict[str, Any]]:
-    """Adapt a real PipelineResult without inventing absent data."""
+#: Lo que el motor da por bueno. NO va a la cola de revision (`items`): viaja
+#: aparte, en `accepted_items`, para que la politica de aceptacion automatica
+#: (`knowledge_v3.aceptacion`, C1) pueda incorporarlo por la ruta canonica.
+ACCEPTED_DECISIONS = frozenset({"ACCEPT"})
+
+#: Clave del SOBRE donde viajan las propuestas que el motor acepto.
+ACCEPTED_ITEMS_KEY = "accepted_items"
+
+
+def review_documents(
+    result: Any,
+    *,
+    workspace: str,
+    decisions: "frozenset[str] | set[str]" = EXPORTED_DECISIONS,
+) -> list[dict[str, Any]]:
+    """Adapt a real PipelineResult without inventing absent data.
+
+    `decisions` elige que veredictos del motor se adaptan. Por omision, los de
+    revision (`EXPORTED_DECISIONS`), exactamente como siempre.
+    """
     documents: list[dict[str, Any]] = []
     config = getattr(result, "config_declared", {}) or {}
     for run in getattr(result, "runs", ()):
@@ -223,7 +244,7 @@ def review_documents(result: Any, *, workspace: str) -> list[dict[str, Any]]:
         for decision_value in getattr(run, "decisions", ()):
             decision = _dict(decision_value)
             outcome = str(decision.get("decision") or "UNKNOWN")
-            if outcome not in EXPORTED_DECISIONS:
+            if outcome not in decisions:
                 continue
             claim_id = decision.get("claim_id")
             claim = claims.get(claim_id)
@@ -457,6 +478,14 @@ def run_entity_altas(
         names_by_mention=nombres,
         catalog_by_entity=catalogo,
     )
+    # LA ACCION DEL RESOLUTOR, tal cual. Distingue un alta ASENTADA
+    # (`CREATE_NEW`: tipo conocido, confianza >= 0.90, sin rival; docs/v3/04
+    # §3) de una provisional o de un enlace degradado. Es lo que la politica de
+    # aceptacion automatica lee; aqui no se interpreta.
+    accion_por_resolucion = {
+        str(fila.get("resolution_id") or ""): fila.get("action")
+        for fila in resoluciones
+    }
     altas: dict[str, dict[str, Any]] = {}
     for decision in ledger.altas:
         entity_id = decision.entity_id
@@ -470,6 +499,8 @@ def run_entity_altas(
             "reason_codes": list(decision.reason_codes),
             "mention_ids": list(decision.mention_ids),
             "confidence": decision.confidence,
+            "resolution_action": accion_por_resolucion.get(
+                str(decision.resolution_id or "")),
         }
     return altas
 
@@ -595,9 +626,25 @@ def export_review_package(
         if doc["proposal_id"] in resolved
     ]
     documents = pending
+    # LO QUE EL MOTOR ACEPTO (C1 de `knowledge_v3.aceptacion`). Hasta este corte
+    # se omitia y, como la ruta de la UI solo aplica lo aprobado, ningun
+    # `ACCEPT` llegaba al grafo por el producto. Viaja APARTE de `items`: la
+    # cola de revision no lo ve y el recuento de «propuestas para revisar» no
+    # cambia. Solo con `run` (corrida identificada, unica que se puede sellar);
+    # sin `run`, o sin aceptadas, el cuerpo es byte a byte el de antes.
+    accepted: list[dict[str, Any]] = []
+    if run:
+        for doc in review_documents(result, workspace=workspace,
+                                    decisions=ACCEPTED_DECISIONS):
+            if doc["proposal_id"] in resolved:
+                consumed.append(resolved[doc["proposal_id"]].to_dict())
+            else:
+                accepted.append(doc)
     package_body: dict[str, Any] = {
         "workspace": workspace, "items": documents, "resolved": consumed,
     }
+    if accepted:
+        package_body[ACCEPTED_ITEMS_KEY] = accepted
     # ATRIBUCION A LA CORRIDA (Slice 2 · Corte 4).
     #
     # Va en el SOBRE, no dentro de cada documento. La diferencia importa: el
@@ -623,13 +670,16 @@ def export_review_package(
         # la unidad sobre la que el operador sella y aplica. Sin `run` (CLI,
         # arneses) el cuerpo del paquete sigue siendo byte a byte el de antes y
         # conserva su digest historico.
+        # El contexto cubre TAMBIEN lo aceptado: sin su decision, sus anclas y
+        # su procedencia, una aceptada no se podria sellar.
+        con_contexto = documents + accepted
         contexto = plan_context_from_run(
             plan_doc,
             decisions_by_claim,
-            documents,
-            entity_anchors=run_entity_anchors(result, documents),
-            entity_altas=run_entity_altas(result, documents),
-            provenance=run_provenance_material(result, documents, decisions_by_claim),
+            con_contexto,
+            entity_anchors=run_entity_anchors(result, con_contexto),
+            entity_altas=run_entity_altas(result, con_contexto),
+            provenance=run_provenance_material(result, con_contexto, decisions_by_claim),
             known_from_session=known_from_session,
             visibility=visibility,
         )
@@ -661,6 +711,7 @@ def export_review_package(
 
 
 __all__ = [
-    "EXPORTED_DECISIONS", "ReviewPackageExport", "export_review_package",
+    "EXPORTED_DECISIONS", "ACCEPTED_DECISIONS", "ACCEPTED_ITEMS_KEY",
+    "ReviewPackageExport", "export_review_package",
     "review_documents", "run_plan_material", "run_entity_altas",
 ]

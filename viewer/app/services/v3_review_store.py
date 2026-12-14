@@ -92,6 +92,32 @@ CREATE TABLE IF NOT EXISTS entity_enlaces (
   approved_at TEXT NOT NULL,
   PRIMARY KEY (workspace, job_id, entity_id)
 );
+CREATE TABLE IF NOT EXISTS politica_ajustes (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  clave TEXT NOT NULL,
+  valor TEXT NOT NULL,
+  quien TEXT NOT NULL,
+  cuando TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS aceptacion_corridas (
+  workspace TEXT NOT NULL,
+  job_id TEXT NOT NULL,
+  politica TEXT NOT NULL,
+  estado TEXT NOT NULL,
+  resumen_json TEXT,
+  reclamada_at TEXT NOT NULL,
+  procesada_at TEXT,
+  PRIMARY KEY (workspace, job_id)
+);
+CREATE TABLE IF NOT EXISTS aceptacion_excepciones (
+  workspace TEXT NOT NULL,
+  job_id TEXT NOT NULL,
+  proposal_id TEXT NOT NULL,
+  grupo TEXT NOT NULL,
+  etiqueta TEXT NOT NULL,
+  motivos_json TEXT NOT NULL,
+  PRIMARY KEY (workspace, job_id, proposal_id)
+);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sealed_plan_vigente
   ON sealed_plans(workspace, job_id) WHERE state='sealed';
 CREATE INDEX IF NOT EXISTS idx_sealed_plan_por_corrida
@@ -979,6 +1005,178 @@ class SQLiteReviewStore:
             return []
         return [e for e in entradas if isinstance(e, dict) and e.get("entity_id")] \
             if isinstance(entradas, list) else []
+
+    # -- POLITICA DE ACEPTACION AUTOMATICA ------------------------------------
+    #
+    # Su interruptor y su acta viven AQUI, en la misma autoridad que las
+    # decisiones que la politica registra, y cada cambio entra en la MISMA
+    # cadena de auditoria encadenada. El interruptor es global (uno por
+    # despliegue); sus eventos van a la cadena `AMBITO_POLITICA`, que no puede
+    # confundirse con un workspace (un identificador de juego no lleva `*`).
+
+    CLAVE_POLITICA = "aceptacion_automatica"
+    AMBITO_POLITICA = "*"
+    CORRIDA_EN_CURSO = "en_curso"
+
+    def politica_estado(self, *, quien: str, ahora: str) -> dict[str, Any]:
+        """Estado del interruptor. ACTIVO por omision, y la omision se ANOTA.
+
+        La primera vez que se pregunta sin ningun ajuste, se registra la
+        activacion por omision (con su autor y su momento, auditada): «activa
+        desde» no puede ser un valor inventado al leer, tiene que constar. Solo
+        se procesan las corridas terminadas desde ese instante: lo que ya
+        esperaba revision antes de existir la politica no se toca solo.
+        """
+        with self.transaction() as connection:
+            fila = connection.execute(
+                """SELECT valor, quien, cuando FROM politica_ajustes
+                   WHERE clave=? ORDER BY seq DESC LIMIT 1""",
+                (self.CLAVE_POLITICA,),
+            ).fetchone()
+            if fila is None:
+                self.verify_audit_chain(connection, self.AMBITO_POLITICA)
+                connection.execute(
+                    """INSERT INTO politica_ajustes (clave, valor, quien, cuando)
+                       VALUES (?, '1', ?, ?)""",
+                    (self.CLAVE_POLITICA, quien, ahora),
+                )
+                self._audit(connection, self.AMBITO_POLITICA, {
+                    "event": "AUTO_ACCEPTANCE_POLICY_ENABLED",
+                    "por_omision": True,
+                    "quien": quien,
+                    "cuando": ahora,
+                })
+                return {"activa": True, "desde": ahora, "quien": quien, "cuando": ahora}
+        activa = fila["valor"] == "1"
+        return {
+            "activa": activa,
+            "desde": fila["cuando"] if activa else None,
+            "quien": fila["quien"],
+            "cuando": fila["cuando"],
+        }
+
+    def fijar_politica(self, *, activa: bool, quien: str, ahora: str) -> dict[str, Any]:
+        """Enciende o apaga la politica. Auditado; append-only."""
+        if not quien:
+            raise ValueError("un cambio de politica sin autor no es un cambio")
+        with self.transaction() as connection:
+            self.verify_audit_chain(connection, self.AMBITO_POLITICA)
+            connection.execute(
+                """INSERT INTO politica_ajustes (clave, valor, quien, cuando)
+                   VALUES (?, ?, ?, ?)""",
+                (self.CLAVE_POLITICA, "1" if activa else "0", quien, ahora),
+            )
+            self._audit(connection, self.AMBITO_POLITICA, {
+                "event": ("AUTO_ACCEPTANCE_POLICY_ENABLED" if activa
+                          else "AUTO_ACCEPTANCE_POLICY_DISABLED"),
+                "por_omision": False,
+                "quien": quien,
+                "cuando": ahora,
+            })
+        return {"activa": activa, "desde": ahora if activa else None,
+                "quien": quien, "cuando": ahora}
+
+    def reclamar_corrida(self, *, workspace: str, job_id: str, politica: str,
+                         ahora: str) -> bool:
+        """Toma UNA corrida para la politica. `False` si ya la tomo alguien.
+
+        La clave primaria hace que dos procesos del visor no la procesen dos
+        veces. Una corrida tomada no se vuelve a tomar sola: si el proceso
+        muere a medias queda `en_curso` y se ve en la pantalla de
+        administracion, en vez de reintentarse a ciegas.
+        """
+        with self.transaction() as connection:
+            cursor = connection.execute(
+                """INSERT OR IGNORE INTO aceptacion_corridas
+                   (workspace, job_id, politica, estado, reclamada_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (workspace, job_id, politica, self.CORRIDA_EN_CURSO, ahora),
+            )
+            return bool(cursor.rowcount)
+
+    def cerrar_corrida(
+        self,
+        *,
+        workspace: str,
+        job_id: str,
+        estado: str,
+        resumen: dict[str, Any],
+        excepciones: list,
+        ahora: str,
+    ) -> None:
+        """El acta de la corrida, sus excepciones y su evento de auditoria.
+
+        En UNA transaccion: o queda todo, o nada. `excepciones` son tuplas
+        `(proposal_id, grupo, etiqueta, motivos)`.
+        """
+        with self.transaction() as connection:
+            self.verify_audit_chain(connection, workspace)
+            connection.execute(
+                """UPDATE aceptacion_corridas
+                   SET estado=?, resumen_json=?, procesada_at=?
+                   WHERE workspace=? AND job_id=?""",
+                (estado, canonical(resumen), ahora, workspace, job_id),
+            )
+            for proposal_id, grupo, etiqueta, motivos in excepciones:
+                connection.execute(
+                    """INSERT OR REPLACE INTO aceptacion_excepciones
+                       (workspace, job_id, proposal_id, grupo, etiqueta, motivos_json)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (workspace, job_id, proposal_id, grupo, etiqueta,
+                     canonical(list(motivos))),
+                )
+            self._audit(connection, workspace, {
+                "event": "AUTO_ACCEPTANCE_RUN",
+                "job_id": job_id,
+                "estado": estado,
+                "resumen": resumen,
+                "cuando": ahora,
+            })
+
+    def corridas_de_politica(self, *, limite: int = 50) -> list[dict[str, Any]]:
+        with self.connection() as connection:
+            filas = connection.execute(
+                """SELECT * FROM aceptacion_corridas
+                   ORDER BY reclamada_at DESC, job_id LIMIT ?""",
+                (int(limite),),
+            ).fetchall()
+        salida = []
+        for fila in filas:
+            datos = dict(fila)
+            try:
+                datos["resumen"] = json.loads(datos.pop("resumen_json") or "{}")
+            except (TypeError, ValueError):  # pragma: no cover - fila corrupta
+                datos["resumen"] = {}
+            salida.append(datos)
+        return salida
+
+    def corrida_reclamada(self, *, workspace: str, job_id: str) -> bool:
+        with self.connection() as connection:
+            fila = connection.execute(
+                "SELECT 1 FROM aceptacion_corridas WHERE workspace=? AND job_id=?",
+                (workspace, job_id),
+            ).fetchone()
+        return fila is not None
+
+    def excepciones_de_politica(self, workspace: str) -> dict[str, dict[str, Any]]:
+        """`proposal_id -> {grupo, etiqueta, motivos}` del workspace."""
+        with self.connection() as connection:
+            filas = connection.execute(
+                """SELECT proposal_id, grupo, etiqueta, motivos_json
+                   FROM aceptacion_excepciones WHERE workspace=?
+                   ORDER BY job_id, proposal_id""",
+                (workspace,),
+            ).fetchall()
+        salida: dict[str, dict[str, Any]] = {}
+        for fila in filas:
+            try:
+                motivos = json.loads(fila["motivos_json"] or "[]")
+            except (TypeError, ValueError):  # pragma: no cover - fila corrupta
+                motivos = []
+            salida[str(fila["proposal_id"])] = {
+                "grupo": fila["grupo"], "etiqueta": fila["etiqueta"], "motivos": motivos,
+            }
+        return salida
 
     def _audit(self, connection: sqlite3.Connection, workspace: str, event: dict) -> None:
         """Una entrada en la MISMA cadena de auditoría encadenada que ya existe.

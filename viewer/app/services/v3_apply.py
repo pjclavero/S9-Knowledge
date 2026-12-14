@@ -1196,6 +1196,18 @@ def _ahora() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+#: Prefijo de la identidad con la que decide la politica de aceptacion
+#: automatica (`knowledge_v3.aceptacion.SISTEMA`, `sistema/politica@<version>`).
+#: Es una identidad RESERVADA: `ReviewService.record` rechaza que una persona
+#: decida con ella (`RESERVED_REVIEWER`), asi que una aprobacion humana no
+#: puede hacerse pasar por la politica ni al reves.
+PREFIJO_IDENTIDAD_POLITICA = "sistema/politica@"
+
+
+def es_identidad_de_politica(quien: Optional[str]) -> bool:
+    return str(quien or "").startswith(PREFIJO_IDENTIDAD_POLITICA)
+
+
 class ReviewApplyService:
     """Sella y aplica el plan de UNA corrida. Una instancia, un almacén."""
 
@@ -1221,7 +1233,8 @@ class ReviewApplyService:
 
     # -- lectura -----------------------------------------------------------
 
-    def _aprobadas(self, workspace: str, job_id: str) -> tuple[list, dict, int, list]:
+    def _aprobadas(self, workspace: str, job_id: str,
+                   autores: Optional[dict] = None) -> tuple[list, dict, int, list]:
         """Propuestas de ESTA corrida con decisión humana activa `APPROVE`.
 
         Devuelve ADEMÁS las `decision_id` activas del workspace DERIVADAS DE LA
@@ -1235,9 +1248,16 @@ class ReviewApplyService:
         llama desde aquí, así que este consumidor lo cubre: la excepción se
         traduce a un código estable y NO se degrada a «no hay nada aprobado»,
         que es justo la confusión que aquel corte cerró.
+
+        INCLUYE LO QUE EL MOTOR ACEPTO (`accepted_items`): solo entra en el plan
+        si tiene una decision activa `APPROVE` --la de la politica de
+        aceptacion automatica--, y mientras no la tiene NO cuenta como
+        pendiente de revision, porque no lo es. `autores`, si se pasa, se
+        rellena con `proposal_id -> reviewer` de las aprobadas: el sellado lo
+        necesita para no llamar humana a una aprobacion de la politica.
         """
         try:
-            todas = load_proposals(self.review.proposals_dir)
+            todas = load_proposals(self.review.proposals_dir, incluir_aceptadas=True)
         except ReviewError as exc:
             raise ApplyError("REVIEW_STORE_UNAVAILABLE", str(exc)) from exc
         # UNA SOLA LECTURA. De aquí salen las dos cosas.
@@ -1255,11 +1275,14 @@ class ReviewApplyService:
             identificador = _proposal_id(propuesta)
             decision = activas.get(identificador)
             if decision is None:
-                pendientes += 1
+                if (propuesta.get("engine_decision") or {}).get("decision") != "ACCEPT":
+                    pendientes += 1
                 continue
             if decision.get("human_decision") == "APPROVE":
                 aprobadas.append(propuesta)
                 decision_ids[identificador] = str(decision.get("decision_id") or "")
+                if autores is not None:
+                    autores[identificador] = str(decision.get("reviewer") or "")
         return aprobadas, decision_ids, pendientes, esperadas
 
     # -- altas de entidad --------------------------------------------------
@@ -1291,7 +1314,9 @@ class ReviewApplyService:
         from app.authz.scope import UNRESTRICTED  # noqa: PLC0415
 
         try:
-            todas = load_proposals(self.review.proposals_dir)
+            # Con lo que el motor acepto: una corrida cuyo paquete solo trae
+            # aceptadas tambien declara sus altas y lo que vio en el grafo.
+            todas = load_proposals(self.review.proposals_dir, incluir_aceptadas=True)
         except ReviewError as exc:
             raise ApplyError("REVIEW_STORE_UNAVAILABLE", str(exc)) from exc
         permitido = (scope or UNRESTRICTED).partida_only()
@@ -1415,7 +1440,9 @@ class ReviewApplyService:
         from app.authz.scope import UNRESTRICTED  # noqa: PLC0415
 
         try:
-            todas = load_proposals(self.review.proposals_dir)
+            # Con lo que el motor acepto: una corrida cuyo paquete solo trae
+            # aceptadas tambien declara sus altas y lo que vio en el grafo.
+            todas = load_proposals(self.review.proposals_dir, incluir_aceptadas=True)
         except ReviewError as exc:
             raise ApplyError("REVIEW_STORE_UNAVAILABLE", str(exc)) from exc
         permitido = (scope or UNRESTRICTED).partida_only()
@@ -1747,7 +1774,12 @@ class ReviewApplyService:
         """
         motor = _motor()
         review_plan_mod = motor.review_plan
-        aprobadas, decision_ids, _, esperadas = self._aprobadas(workspace, job_id)
+        autores: dict = {}
+        aprobadas, decision_ids, _, esperadas = self._aprobadas(workspace, job_id, autores)
+        # LAS QUE APROBO LA POLITICA, por su identidad de sistema. Se dicen en
+        # el plan como tales (`POLICY_AUTO_APPROVED`), no como humanas.
+        por_politica = sorted(
+            pid for pid, quien in autores.items() if es_identidad_de_politica(quien))
         if not aprobadas:
             raise ApplyError("NO_APPROVED_PROPOSALS")
         # RC2-05 (#301). EL BUCLE, CERRADO TAMBIEN EN EL SERVIDOR. Si el ultimo
@@ -1799,6 +1831,7 @@ class ReviewApplyService:
                 observed_entities=observadas,
                 own_plan_hashes=propios,
                 linked_entities=enlaces,
+                policy_approved=por_politica,
             )
         except review_plan_mod.ReviewPlanError as exc:
             raise ApplyError("NO_APPLICABLE_PROPOSALS", str(exc)) from exc

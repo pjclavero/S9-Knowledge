@@ -1634,6 +1634,22 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
           S9K_ALLOW_REAL_INGEST: ""
         run: python3 scripts/calibracion/mutaciones_p4_visibilidad.py
+      # ACEPTACION AUTOMATICA — lo que la politica tiene prohibido se pone ROJO
+      # por su causa: aplicar lo reservado (visibilidad no mirada, niveles
+      # reservados como automaticos, el servicio aprobando excepciones),
+      # aplicar lo incierto (sin evidencia verificada, bajo el suelo de
+      # confianza, no asertivo), aplicar sin procedencia y decidir sin
+      # auditoria (plan firmado como humano o sin su eslabon, interruptor y
+      # acta de corrida sin rastro). Control nulo primero; restauracion por
+      # `git checkout`. EN SERIE.
+      #
+      # TECHO: politica pura y servicio del visor sin grafo. El efecto en
+      # Neo4j real lo ejecuta el paso de cobertura Neo4j real del visor.
+      - name: "La aceptacion automatica no aplica lo reservado, lo incierto ni lo que no tiene procedencia, y deja rastro: se pone ROJO ante cada defecto"
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          S9K_ALLOW_REAL_INGEST: ""
+        run: python3 scripts/calibracion/mutaciones_aceptacion_automatica.py
       # M-1 (varios juegos en un despliegue) — cada garantia nueva se pone ROJA
       # por su causa: fugas entre juegos (la union de juegos como ambito, el
       # acceso sin concesiones, dos carpetas con el mismo juego, el juego por
