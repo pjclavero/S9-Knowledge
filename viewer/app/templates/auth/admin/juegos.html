@@ -58,7 +58,7 @@
           <td>{{ j.nombre | e }}</td>
           <td>
             {% if j.estado == DADO_DE_ALTA %}Dado de alta
-            {% elif j.estado == SIN_ALTA %}Sin dar de alta
+            {% elif j.estado == SIN_ALTA %}Sin dar de alta{% if j.workspace %} (ya es el juego <code>{{ etiqueta_workspace(j.workspace) | e }}</code> por el nombre de su carpeta){% endif %}
             {% elif j.estado == JUEGO_REPETIDO %}Juego repetido: {{ j.causa | e }}
             {% else %}Perfil con errores: {{ j.causa | e }}{% endif %}
           </td>

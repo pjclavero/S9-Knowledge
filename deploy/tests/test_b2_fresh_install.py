@@ -309,6 +309,109 @@ def test_paso4_upgrade_distingue_ausencia_de_corrupcion(tmp_path):
     assert "CORRUPT" not in out, out
 
 
+# ===========================================================================
+# 2 bis. UPGRADE tras el primer despliegue: el visor MIGRA la auth nueva
+# ===========================================================================
+# Defecto real: tras el primer despliegue el visor migra el `auth.db` nuevo
+# (v1 -> v6) y el legacy, de solo lectura, se queda en v1. Comparar los conteos
+# ENTEROS (con `schema_version`) daba `CONFLICTING_STATE` y BLOCK en cada
+# upgrade posterior, con los mismos usuarios en las dos bases.
+
+def _auth_legacy(path: Path, usuarios: int, admins: int, version: int) -> Path:
+    """Base de auth del layout LEGACY, con el esquema que se pida (solo lectura
+    para el instalador; nunca se migra)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path)
+    con.executescript(
+        "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);"
+        "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE,"
+        " display_name TEXT NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'viewer',"
+        " is_active INTEGER NOT NULL DEFAULT 1);")
+    for v in range(1, version + 1):
+        con.execute("INSERT INTO schema_version VALUES (?, '2026-01-01T00:00:00Z')", (v,))
+    for i in range(usuarios):
+        con.execute("INSERT INTO users (username, display_name, password_hash, role, is_active) "
+                    "VALUES (?, ?, ?, ?, 1)",
+                    ("u%d" % i, "U%d" % i, "h" * 60, "admin" if i < admins else "viewer"))
+    con.commit()
+    con.close()
+    return path
+
+
+def _version(path: Path) -> int:
+    con = sqlite3.connect(path)
+    try:
+        return con.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+    finally:
+        con.close()
+
+
+def test_upgrade_legacy_v1_y_nueva_migrada_con_los_mismos_usuarios_es_equivalente(tmp_path):
+    la = _auth_legacy(tmp_path / "legacy/auth.db", usuarios=2, admins=2, version=1)
+    na = _auth_de_producto(tmp_path / "s/auth/auth.db", usuarios=2)
+    assert _version(na) > 1, "DETECTOR ROTO: la base del producto no está migrada por encima de v1"
+    r = ds.detect(str(la), None, str(na), None, "upgrade")
+    estado = r["per_kind"]["auth"]["state"]
+    assert estado == "MIXED_EQUIVALENT_STATE", (
+        "ESQUEMA_MIGRADO: legacy v1 y nueva v%d con los mismos usuarios y admins "
+        "tienen que ser equivalentes, no %s" % (_version(na), estado))
+    assert r["decision"] == "PROCEED", r["reasons"]
+
+
+def test_paso4_upgrade_con_la_auth_nueva_ya_migrada_sigue_sin_tocarla(tmp_path):
+    """El paso 4 REAL de deploy.sh: el upgrade siguiente al primer despliegue."""
+    la = _auth_legacy(tmp_path / "legacy/auth.db", usuarios=2, admins=2, version=1)
+    na = _auth_de_producto(tmp_path / "s/auth/auth.db", usuarios=2)
+    antes_nueva, antes_legacy = _hash(na), _hash(la)
+    rc, out = _paso4(tmp_path, "upgrade", new_auth=na,
+                     new_jobs=tmp_path / "s/jobs/jobs.db", legacy_auth=la)
+    assert rc == 0 and "TRAMO_SUPERADO" in out, (
+        "ESQUEMA_MIGRADO: el upgrade con la auth nueva ya migrada por el visor "
+        "no puede bloquear; salida:\n%s" % out)
+    assert _hash(na) == antes_nueva, "el paso 4 no migra ni pisa la auth nueva equivalente"
+    assert _hash(la) == antes_legacy, "el legacy es de solo lectura"
+
+
+def test_upgrade_con_la_auth_nueva_de_esquema_menor_es_conflicto(tmp_path):
+    la = _auth_legacy(tmp_path / "legacy/auth.db", usuarios=2, admins=1, version=6)
+    na = _auth_legacy(tmp_path / "s/auth/auth.db", usuarios=2, admins=1, version=1)
+    r = ds.detect(str(la), None, str(na), None, "upgrade")
+    assert r["per_kind"]["auth"]["state"] == "CONFLICTING_STATE", (
+        "ESQUEMA_MENOR: una auth nueva con esquema MENOR que el legacy no es una "
+        "migración hecha: %s" % r["per_kind"]["auth"]["state"])
+    assert r["decision"] == "BLOCK", r["reasons"]
+
+
+@pytest.mark.parametrize("usuarios_nuevos,admins_nuevos", [(3, 1), (2, 2)],
+                         ids=["otros-usuarios", "otros-admins"])
+def test_upgrade_con_otros_usuarios_o_admins_es_conflicto(tmp_path, usuarios_nuevos, admins_nuevos):
+    la = _auth_legacy(tmp_path / "legacy/auth.db", usuarios=2, admins=1, version=1)
+    na = _auth_legacy(tmp_path / "s/auth/auth.db", usuarios=usuarios_nuevos,
+                      admins=admins_nuevos, version=6)
+    r = ds.detect(str(la), None, str(na), None, "upgrade")
+    assert r["per_kind"]["auth"]["state"] == "CONFLICTING_STATE", (
+        "USUARIOS_DISTINTOS: con otros usuarios o administradores no hay "
+        "equivalencia aunque el esquema avance: %s" % r["per_kind"]["auth"]["state"])
+    assert r["decision"] == "BLOCK", r["reasons"]
+
+
+def test_migrate_sqlite_da_por_hecha_la_auth_ya_migrada_y_no_la_pisa(tmp_path):
+    """Misma pregunta en el migrador (ALREADY_DONE / BLOCKED_DST_CONFLICT)."""
+    import migrate_sqlite as ms  # noqa: PLC0415
+
+    la = _auth_legacy(tmp_path / "legacy/auth.db", usuarios=2, admins=1, version=1)
+    na = _auth_legacy(tmp_path / "s/auth/auth.db", usuarios=2, admins=1, version=6)
+    antes = _hash(na)
+    res = ms.plan_or_apply("auth", la, na, apply=True, confirm=True)
+    assert res["status"] == "ALREADY_DONE", (
+        "ESQUEMA_MIGRADO: el migrador tiene que reconocer la auth ya migrada: %s" % res["status"])
+    assert _hash(na) == antes
+    menor = _auth_legacy(tmp_path / "s2/auth/auth.db", usuarios=2, admins=1, version=1)
+    res2 = ms.plan_or_apply("auth", _auth_legacy(tmp_path / "l2/auth.db", 2, 1, 6), menor,
+                            apply=True, confirm=True)
+    assert res2["status"] == "BLOCKED_DST_CONFLICT", res2["status"]
+
+
 def test_paso4_ya_no_decide_por_el_estado_global():
     """El texto real del paso 4 no gobierna con `global_state`."""
     tramo = _tramo_de_deploy("# Paso 4: migrar o validar estado", "# --- fin del paso 4 ---")

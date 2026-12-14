@@ -163,6 +163,20 @@ def _utc_now() -> str:
     )
 
 
+def profile_from_doc(doc: dict, *, workspace: Optional[str] = None,
+                     origen: str = "el perfil por defecto") -> GameProfile:
+    """`GameProfile` de un documento ya en memoria, con las MISMAS reglas que
+    `load_profile`: contrato congelado y workspace exacto."""
+    profile = GameProfile.from_dict(doc)
+    if workspace is not None and profile.workspace != workspace:
+        raise PipelineError(
+            "config",
+            f"{origen} es del workspace {profile.workspace!r} y se pidio "
+            f"{workspace!r}. No se reescribe en silencio: corrige uno de los dos",
+        )
+    return profile
+
+
 def load_profile(path: Path, *, workspace: Optional[str] = None) -> GameProfile:
     """`GameProfile` del operador, validado contra el contrato congelado."""
     doc = json.loads(path.read_text(encoding="utf-8"))
@@ -395,7 +409,8 @@ def _como_provisionales(altas: Sequence[dict]) -> list[dict]:
 def run_ingest(
     path: Path,
     *,
-    profile_path: Path,
+    profile_path: Optional[Path],
+    profile_doc: Optional[dict] = None,
     catalog_path: Optional[Path] = None,
     workspace: Optional[str] = None,
     collection_id: Optional[str] = None,
@@ -455,7 +470,14 @@ def run_ingest(
             f"PLAN_VISIBILIDAD_INVALIDA: visibilidad inicial {visibility!r} no "
             f"admitida; debe ser una de {sorted(NIVELES_INICIALES)}."
         )
-    profile = load_profile(profile_path, workspace=workspace)
+    # `profile_doc`: el perfil YA en memoria (el worker, para una carpeta de
+    # juego sin perfil, `docs/89` §2). Se valida igual que uno leido de disco.
+    if profile_path is None:
+        if profile_doc is None:
+            raise PipelineError("config", "falta el perfil del juego (ni fichero ni documento)")
+        profile = profile_from_doc(profile_doc, workspace=workspace)
+    else:
+        profile = load_profile(profile_path, workspace=workspace)
     ws = profile.workspace
     moment = now or _utc_now()
     ingested = ingested_at or moment

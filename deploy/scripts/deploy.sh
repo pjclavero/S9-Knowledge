@@ -300,6 +300,11 @@ python3 "${HERE}/review_store.py" preparar --modo "${MODE}" --solo-lectura \
     || die "almacén de revisión (review.sqlite3) no preparable: STOP antes de parar nada (causa arriba); visor y worker siguen en marcha y el estado está intacto"
 # --- fin del paso 2c ---
 
+# Paso 2d: SilverBullet se ha retirado (S9-Knowledge lo sustituye). Sólo AVISA
+# si quedan restos (contenedor o unidad con ese nombre); no bloquea ni toca nada.
+log "--- 2d. restos de SilverBullet (sólo aviso)"
+avisar_restos_de_silverbullet
+
 # Paso 3: detectar layout/estado
 log "--- 3. detectar layout/estado"
 STATE_JSON="$(detect_layout_report || true)"
@@ -365,6 +370,16 @@ _backup_dir="$(_env_value "${VIEWER_ENV}" S9K_BACKUP_ROOT)"
 verificar_estado_por_efecto "${S9K_STATE_ROOT}" "${VIEWER_ENV}" viewer \
     || die "verificación por efecto del estado FALLÓ (causa arriba): servicios parados, release NO activada"
 # --- fin del paso 5b ---
+
+# Paso 5c: bóveda externa por FUSE (rclone) montada como el USUARIO DE SERVICIO.
+# Sólo si el administrador la declara en boveda-montaje.env (deploy/README.md,
+# «Bóveda externa»). El MISMO montaje, con la MISMA credencial copiada a la ruta
+# SECRET, User=/Group= de la autoridad, --read-only y sin --allow-other; se
+# verifica POR EFECTO (montaje ro, el usuario la lista, rclone corre como él).
+log "--- 5c. bóveda externa montada como ${SERVICE_USER}"
+montar_boveda_como_servicio "${S9K_CONFIG_ROOT}/boveda-montaje.env" "${S9K_CONFIG_ROOT}" "${DRY_RUN}" \
+    || die "la bóveda externa no queda montada como ${SERVICE_USER} (causa arriba): servicios parados, release NO activada"
+# --- fin del paso 5c ---
 
 # Paso 6: validar viewer.env (bloquea si faltan variables críticas o el secreto
 # CSRF / fichero de contraseña son inseguros; nunca se imprime el valor)

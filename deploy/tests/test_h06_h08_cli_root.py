@@ -78,6 +78,9 @@ SIN_GUARDA_DECLARADA = {
 #: Los ``__main__`` de deploy/scripts son INSTALADORES: corren como root por diseño (los
 #: invoca deploy.sh). Lo que crean lo crean con chown explícito o lo corrige la migración.
 INSTALADORES = {
+    "deploy/scripts/boveda_montaje.py": "paso 5c: lee la unidad del montaje e imprime el drop-in; "
+                                        "no abre estado (lo instala lib.sh con install/chown "
+                                        "de la autoridad)",
     "deploy/scripts/detect_state.py": "solo lectura (mode=ro)",
     "deploy/scripts/estado_instalacion.py": "registro en <state>/deploy (subárbol del instalador, root:root)",
     "deploy/scripts/migrar_estado.py": "la migración: chown/chmod a la identidad de la autoridad",

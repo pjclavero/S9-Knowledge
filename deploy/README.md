@@ -521,8 +521,33 @@ La bóveda (`S9K_VAULT_ROOT`) y su `perfil-operador.json` son **contenido del op
   web; no se vuelve a tocar) y `.<nombre>.s9k-anterior` (la última versión sustituida); el catálogo
   de fuentes ignora las dos. Auditoría: `GAME_REGISTERED`, `GAME_PROFILE_UPDATED`,
   `GLOSSARY_UPDATED` y `GLOSSARY_CANDIDATE_PROMOTED/DISCARDED`. Sin permiso de escritura sobre la
-  carpeta del juego responde **409** sin tocar nada. Solo se admite un juego dado de alta y con el
-  identificador del despliegue (`S9K_DEFAULT_WORKSPACE`).
+  carpeta del juego responde **409** sin tocar nada (también si la bóveda es de solo lectura).
+- **Un juego es su carpeta (docs/v3/66, contrato docs/89).** Cada carpeta de primer nivel de
+  `S9K_VAULT_ROOT` es un juego. Con `perfil-operador.json`, su workspace es el que declara el
+  perfil; **sin perfil, el workspace es el nombre de la carpeta**, tal cual (sin normalizar: ni
+  minúsculas ni acentos), si es un identificador válido (`[A-Za-z0-9][A-Za-z0-9._-]{0,63}`); si no
+  lo es, la carpeta no es un juego. Un perfil roto no cae al nombre de la carpeta. Las carpetas que
+  empiezan por `_` o `.` (p. ej. `_plantilla`) no son juegos. Dos carpetas que declaran el mismo
+  workspace (perfil frente a perfil, o nombre frente a perfil de otra) no son ninguna (N-4). La
+  ingesta de un juego sin perfil usa un perfil neutro (sin datos de juego), la visibilidad sale de
+  la ruta (`compartido/` jugadores, `reservado/` y lo demás secreto) y el worker exige su propia
+  `S9K_VAULT_ROOT` en `worker.env` (sin ella, `JUEGO_NO_DISPONIBLE`).
+- **Bóveda por rclone (FUSE) de solo lectura, montada como el usuario de servicio.** Si la bóveda
+  llega por una unidad `rclone mount <remoto>:<ruta> <punto> --read-only ...` que corre como root,
+  FUSE no deja entrar a `s9knowledge`, y `--allow-other` está **prohibido**. Se declara en
+  `/etc/s9-knowledge/boveda-montaje.env` (plantilla `deploy/config/boveda-montaje.env.example`:
+  nombre de la unidad, config de rclone que usa hoy, punto de montaje = `S9K_VAULT_ROOT`, caché) y
+  `deploy.sh` (paso 5c) instala el drop-in
+  `/etc/systemd/system/<unidad>.d/s9-knowledge-usuario-de-servicio.conf`: el MISMO `ExecStart` con
+  `User=`/`Group=` de la autoridad, la MISMA credencial copiada (sin leerla ni registrarla) a
+  `/etc/s9-knowledge/secrets/rclone-boveda.conf` con la política SECRET, `--cache-dir` del servicio,
+  `--read-only` obligatorio, sin `--allow-other`, sin `NoNewPrivileges` (`fusermount3` es setuid) y
+  `ExecStop=fusermount3 -u <punto>`. Con la unidad parada y el punto desmontado deja el punto de
+  montaje (el directorio vacío, no su contenido) y la caché con dueño `s9knowledge`. Se comprueba
+  POR EFECTO en el paso 5c y en `verify-deployment.sh`: el montaje es `ro`,
+  `runuser -u s9knowledge -- ls <S9K_VAULT_ROOT>` funciona y rclone corre como `s9knowledge`. No
+  cambia el remoto ni la credencial; si la unidad no es `rclone mount`, no lleva `--read-only` o
+  lleva `--allow-other`, el despliegue PARA. Sin `boveda-montaje.env` no se toca ningún montaje.
 - **Qué ocurre si no:** la edición responde **409** «perfil-operador.json no es escribible por el
   usuario s9knowledge: …» sin cambios parciales (mismo contenido, inodo, dueño y modo); el
   componente de salud `vault` dice **VAULT READ_ONLY** (existe y se lee, no se puede escribir) o
@@ -537,7 +562,8 @@ La bóveda (`S9K_VAULT_ROOT`) y su `perfil-operador.json` son **contenido del op
   la bóveda se ve de solo lectura o no se ve aunque el visor la escriba; por eso su componente `vault`
   dice **VAULT UNMEASURABLE** (HEALTHY) y no READ_ONLY/UNAVAILABLE. **El estado real de la bóveda se ve en
   el panel admin (`/admin/health`)**, que mide desde el visor. Un UNMEASURABLE no pide tocar permisos.
-- **S9-Knowledge NUNCA repara permisos de la bóveda**: no hace `chown`/`chmod`, no corre como root
+- **S9-Knowledge NUNCA repara permisos de la bóveda** (la única excepción es el punto de montaje
+  vacío del modo rclone, arriba): no hace `chown`/`chmod`, no corre como root
   ni usa `sudo` para escribirla, no la mueve, no la crea si falta, no guarda el perfil en otro
   sitio ni cae al STATE ROOT. La comprobación de salud es de solo lectura (`stat`/`os.access`, sin
   ficheros de sonda).
@@ -1695,11 +1721,19 @@ No registra nada en Neo4j ni ofrece gestión web.
 | Modo | Estado actual |
 |---|---|
 | Local | **Disponible hoy**: estado, workspaces y fuentes en rutas locales |
-| Con Nextcloud | Fuera de alcance; existen piezas históricas de ingesta, no un modo desplegable |
-| Híbrido | Fuera de alcance; no hay orquestación soportada local + Nextcloud |
+| Con Nextcloud | **Disponible como bóveda de solo lectura**: montaje `rclone mount --read-only` como el usuario de servicio (ver «Bóveda externa: responsabilidad del administrador»); estado y workspaces siguen siendo locales |
+| Híbrido | Fuera de alcance; no hay orquestación soportada local + Nextcloud más allá de la bóveda de solo lectura |
 
-El instalador wizard, la gestión web de workspaces y el modo Nextcloud siguen
-fuera de alcance deliberadamente.
+El instalador wizard y la gestión web de workspaces siguen fuera de alcance
+deliberadamente.
+
+## SilverBullet retirado
+
+SilverBullet ya no forma parte del sistema: S9-Knowledge lo sustituye y el código
+que exportaba Markdown a sus espacios se ha eliminado. `deploy.sh` (paso 2d)
+**solo avisa** si quedan restos (un contenedor o una unidad systemd con ese
+nombre): no bloquea, no los para y no los borra. Retirarlos es decisión del
+administrador.
 
 ## Scripts y validación
 

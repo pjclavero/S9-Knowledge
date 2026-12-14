@@ -245,3 +245,110 @@ def test_la_regla_unica(boveda):
         assert boveda_juegos.carpeta_del_juego(raiz, WS_A) == raiz / "l5r"
     if caso in ("guion", "oculta", "enlace"):
         assert boveda_juegos.carpetas_que_no_son_de_juego(raiz) == [EXTRA[caso]]
+
+
+# --- 8. UN JUEGO ES SU CARPETA (`docs/89` §2): carpetas SIN perfil -------------
+#
+# El árbol real del operador: `<juego>/{archivo,compartido/{lore,manuales},
+# entrada,partidas/<p>,referencia,reservado/{lore,manuales}}`, SIN perfil, sin
+# `_plantilla` ni `sesiones`. El contrato no exige perfil: la carpeta ES el
+# juego. Todos los consumidores lo ven con la MISMA regla.
+
+def _arbol_sin_perfil(raiz: Path, juego: str) -> None:
+    for sub in ("archivo", "compartido/lore", "compartido/manuales", "entrada",
+                "partidas/campana/notas-narrador", "referencia", "reservado/lore",
+                "reservado/manuales"):
+        (raiz / juego / sub).mkdir(parents=True, exist_ok=True)
+    (raiz / juego / "compartido" / "lore" / "clanes.md").write_text("Clanes.\n", encoding="utf-8")
+    (raiz / juego / "reservado" / "lore" / "secretos.md").write_text("Secreto.\n", encoding="utf-8")
+
+
+@pytest.fixture
+def sin_perfil(tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    raiz = tmp_path / "bovedas"
+    _arbol_sin_perfil(raiz, "l5r")
+    _arbol_sin_perfil(raiz, "trudvang")
+    monkeypatch.setenv("S9K_VAULT_ROOT", str(raiz))
+    monkeypatch.setenv("S9K_VAULT_REQUIRE_MOUNT", "0")
+    monkeypatch.delenv("S9K_DEFAULT_WORKSPACE", raising=False)
+    get_settings.cache_clear()
+    yield raiz
+    get_settings.cache_clear()
+
+
+def _env_sin_perfil(raiz: Path) -> dict:
+    return {"S9K_VAULT_ROOT": str(raiz), "S9K_VAULT_REQUIRE_MOUNT": "0"}
+
+
+def test_juego_sin_perfil_reconocido_por_todos_los_consumidores(sin_perfil):
+    from app import boveda_juegos, sources_catalog
+    from app import glosario_juego as gj
+    from app import presentacion_etiquetas as pe
+    from app.authz import autoridad_workspace
+
+    raiz = sin_perfil
+    assert boveda_juegos.declaraciones(raiz) == [("l5r", "l5r"), ("trudvang", "trudvang")], (
+        "JUEGO_SIN_PERFIL: la regla no reconoce la carpeta sin perfil como su juego")
+    resuelta = autoridad_workspace.resolver(_env_sin_perfil(raiz))
+    assert resuelta.juegos == ("l5r", "trudvang"), resuelta.diagnostico()
+    fuentes, _rechazos = sources_catalog.listar_fuentes_boveda(_env_sin_perfil(raiz))
+    vistos = {(f.ambito.workspace, f.ruta.relative_to(raiz).as_posix(), f.ambito.visibility)
+              for f in fuentes}
+    assert ("l5r", "l5r/compartido/lore/clanes.md", "player") in vistos, vistos
+    assert ("l5r", "l5r/reservado/lore/secretos.md", "narrator") in vistos, vistos
+    assert all(f.perfil is None for f in fuentes)
+    juegos = {j.carpeta: (j.estado, j.workspace) for j in gj.listar_juegos()}
+    assert juegos == {"l5r": (gj.SIN_ALTA, "l5r"), "trudvang": (gj.SIN_ALTA, "trudvang")}, juegos
+    assert pe.carpeta_de_juego_de_workspace("l5r", _env_sin_perfil(raiz)) == raiz / "l5r"
+
+
+def test_n4_nombre_de_carpeta_sin_perfil_frente_al_perfil_de_otra(sin_perfil):
+    from app import boveda_juegos, sources_catalog
+    from app import glosario_juego as gj
+    from app.authz import autoridad_workspace
+
+    raiz = sin_perfil
+    _perfil(raiz / "otra", "l5r")
+    assert boveda_juegos.repetidos(raiz) == {"l5r": ("l5r", "otra")}, (
+        "N4_NOMBRE_FRENTE_A_PERFIL: el nombre de una carpeta sin perfil no repite "
+        "el juego que declara el perfil de otra")
+    assert boveda_juegos.carpeta_del_juego(raiz, "l5r") is None
+    assert autoridad_workspace.resolver(_env_sin_perfil(raiz)).juegos == ("trudvang",)
+    fuentes, _ = sources_catalog.listar_fuentes_boveda(_env_sin_perfil(raiz))
+    assert {f.ambito.workspace for f in fuentes} == {"trudvang"}
+    juegos = {j.carpeta: j.estado for j in gj.listar_juegos()}
+    assert juegos["l5r"] == juegos["otra"] == gj.JUEGO_REPETIDO
+
+
+def test_la_plantilla_sin_perfil_no_es_un_juego(sin_perfil):
+    from app import boveda_juegos
+    from app.authz import autoridad_workspace
+
+    raiz = sin_perfil
+    _arbol_sin_perfil(raiz, "_plantilla")
+    assert "_plantilla" not in {c.name for c in boveda_juegos.carpetas_de_juego(raiz)}, (
+        "PLANTILLA_ES_JUEGO: `_plantilla` no se ingiere (docs/89 §2) y cuenta como juego")
+    assert ("_plantilla", "_plantilla") not in boveda_juegos.declaraciones(raiz)
+    assert autoridad_workspace.resolver(_env_sin_perfil(raiz)).juegos == ("l5r", "trudvang")
+
+
+def test_un_perfil_roto_no_cae_al_nombre_de_la_carpeta(sin_perfil):
+    from app import boveda_juegos
+
+    raiz = sin_perfil
+    (raiz / "l5r" / "perfil-operador.json").write_text("{roto", encoding="utf-8")
+    assert boveda_juegos.declaraciones(raiz) == [("trudvang", "trudvang")], (
+        "un perfil roto se sustituyo en silencio por el nombre de la carpeta")
+
+
+def test_el_perfil_por_defecto_es_valido_y_es_la_plantilla_del_alta():
+    from app import boveda_juegos
+    from app import glosario_juego as gj
+    from knowledge_v3.contracts.game_profile import GameProfile
+
+    defecto = boveda_juegos.perfil_por_defecto("trudvang")
+    GameProfile.from_dict(defecto, validate=True)
+    alta = gj.perfil_nuevo("trudvang", "Trudvang")
+    assert {k: v for k, v in alta.items() if k != "metadata"} == defecto

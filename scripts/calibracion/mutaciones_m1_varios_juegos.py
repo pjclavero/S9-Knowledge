@@ -38,6 +38,10 @@ Tres familias, las que pide el paquete:
     M22 el worker ingiere aunque el perfil ya declare otro juego; M28 sin
         `S9K_VAULT_ROOT` en su entorno deja de revalidar; M29 ingiere material
         de una carpeta que no es de juego; M30 ingiere sin poder cargar la regla.
+    M34/M35 la regla vuelve a exigir el perfil (visor / worker): una carpeta
+        de juego sin perfil deja de ser su juego (docs/89 §2).
+    M36/M37 el nombre de una carpeta sin perfil deja de repetir el juego que
+        declara el perfil de otra (visor / worker). M38 `_plantilla` cuenta.
   EL PASO DE UNO A VARIOS JUEGOS
     M10 el acceso que ya se tenía no se escribe: quien existía pierde su juego.
     M12 sin juego por defecto declarado, se adivina cuál era.
@@ -472,6 +476,60 @@ MUTACIONES = [
         ["test_unidad_quien_se_crea_con_varios_juegos_no_hereda_al_declarar_el_defecto",
          "test_al_declarar_el_juego_por_defecto_se_hereda_y_el_aviso_desaparece"],
         "un usuario dado de alta solo para B recibió A",
+    ),
+    # --- UN JUEGO ES SU CARPETA (docs/89 §2): la regla vuelve a exigir perfil ---
+    (
+        "M34 — REGLA: una carpeta de juego sin perfil vuelve a no ser ningún "
+        "juego (se exige el perfil)",
+        BOVEDA,
+        "    return carpeta.name\n",
+        "    raise ValueError(\"sin perfil no hay juego\")\n",
+        [TESTIGO_N4],
+        ["test_juego_sin_perfil_reconocido_por_todos_los_consumidores"],
+        "JUEGO_SIN_PERFIL",
+    ),
+    (
+        "M35 — WORKER: una carpeta de juego sin perfil vuelve a no ingerirse "
+        "(se exige el perfil)",
+        BOVEDA,
+        "    return carpeta.name\n",
+        "    raise ValueError(\"sin perfil no hay juego\")\n",
+        [TESTIGO_WORKER],
+        ["test_sin_perfil_la_carpeta_es_el_juego_y_llega_al_nucleo_con_el_perfil_por_defecto"],
+        "JUEGO_SIN_PERFIL",
+    ),
+    (
+        "M36 — N-4: el nombre de una carpeta sin perfil deja de repetir el juego "
+        "que declara el perfil de otra",
+        BOVEDA,
+        "    for carpeta, ws in declaraciones(raiz):\n",
+        "    for carpeta, ws in declaraciones(raiz):\n"
+        "        if not tiene_perfil(raiz / carpeta):\n"
+        "            continue\n",
+        [TESTIGO_N4],
+        ["test_n4_nombre_de_carpeta_sin_perfil_frente_al_perfil_de_otra"],
+        "N4_NOMBRE_FRENTE_A_PERFIL",
+    ),
+    (
+        "M37 — WORKER N-4: ingiere sin perfil un juego que el perfil de otra "
+        "carpeta también declara",
+        BOVEDA,
+        "    for carpeta, ws in declaraciones(raiz):\n",
+        "    for carpeta, ws in declaraciones(raiz):\n"
+        "        if not tiene_perfil(raiz / carpeta):\n"
+        "            continue\n",
+        [TESTIGO_WORKER],
+        ["test_sin_perfil_el_nombre_que_repite_el_perfil_de_otra_carpeta_no_se_ingiere"],
+        "N4_NOMBRE_FRENTE_A_PERFIL",
+    ),
+    (
+        "M38 — `_plantilla` vuelve a contar como carpeta de juego",
+        BOVEDA,
+        "    if not nombre or nombre.startswith((\"_\", \".\")):\n",
+        "    if not nombre or nombre.startswith(\".\"):\n",
+        [TESTIGO_N4],
+        ["test_la_plantilla_sin_perfil_no_es_un_juego"],
+        "PLANTILLA_ES_JUEGO",
     ),
 ]
 

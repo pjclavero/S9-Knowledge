@@ -294,6 +294,29 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Check bóveda: montaje externo como el usuario de servicio  [CRÍTICO si se declara]
+#   Sólo si existe boveda-montaje.env (deploy/README.md, «Bóveda externa»).
+#   POR EFECTO: el montaje es `ro`, el usuario de servicio lo lista
+#   (runuser ... ls) y rclone corre como él.
+# ---------------------------------------------------------------------------
+_VERIFY_PHASE="check-boveda"
+log "--- [bóveda] montaje externo como usuario de servicio"
+_BOVEDA_DECL="${S9K_CONFIG_ROOT}/boveda-montaje.env"
+if [ ! -f "${_BOVEDA_DECL}" ]; then
+    skip_check "sin ${_BOVEDA_DECL}: no hay bóveda externa por FUSE declarada"
+elif [ "$(id -u)" -ne 0 ]; then
+    mark_blocked "la bóveda declarada sólo se verifica como root (runuser)"
+else
+    _boveda_punto="$(_valor_declarado "${_BOVEDA_DECL}" S9K_VAULT_ROOT)"
+    _boveda_unidad="$(_valor_declarado "${_BOVEDA_DECL}" S9K_VAULT_MOUNT_UNIT)"
+    if verificar_boveda_por_efecto "${_boveda_punto}" "${_boveda_unidad}"; then
+        pass "bóveda ${_boveda_punto}: ro, legible por el usuario de servicio y montada por él"
+    else
+        mark_failed "bóveda externa: no está montada como el usuario de servicio (causa arriba)"
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # Resumen final
 # ---------------------------------------------------------------------------
 _VERIFY_PHASE="summary"

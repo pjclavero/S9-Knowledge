@@ -261,7 +261,9 @@ class FuenteDisponible:
     tamano_bytes: int
     ruta: Path
     ambito: Ambito
-    perfil: Path
+    #: `None` = carpeta de juego SIN perfil (`docs/89`: un juego es su
+    #: carpeta); el worker usa entonces el perfil neutro por defecto.
+    perfil: Optional[Path]
     catalogo: Optional[Path] = None
 
     def para_pantalla(self) -> dict:
@@ -397,12 +399,13 @@ def _exigir_montaje(env: Optional[dict] = None) -> bool:
 
 
 def _workspace_declarado(perfil: Path) -> str:
-    """El workspace que el PERFIL DE LA BOVEDA declara. No se infiere nunca.
+    """El workspace que el PERFIL declara (boveda plana). No se infiere nunca.
 
-    `l5r/` es un nombre EXTERNO de carpeta. Que corresponda al workspace
-    `leyenda` es una DECLARACION del operador en el perfil, no algo que el
-    codigo pueda deducir del nombre. Por eso no hay aqui ninguna tabla global
-    carpeta -> workspace: hay un perfil por boveda, y dice lo suyo.
+    Si `l5r/` corresponde al workspace `leyenda` es una DECLARACION del
+    operador en el perfil, no algo que el codigo deduzca. En el ARBOL de
+    bovedas, una carpeta de juego SIN perfil es el juego de su nombre
+    (`docs/89` §2, `boveda_juegos.workspace_de_carpeta`); con perfil, manda el
+    perfil. No hay ninguna tabla global carpeta -> workspace.
 
     Se reutiliza el mecanismo que YA existe (el alta lee `workspace` de un
     perfil JSON), no se inventa otro.
@@ -432,35 +435,43 @@ def _perfiles_por_juego(raiz: Path, carpetas: list[str]) -> tuple[dict, list[dic
     `carpetas` son las carpetas de juego que decidio `boveda_juegos` (quien
     llama no decide por su cuenta).
 
-    Una carpeta de juego SIN perfil valido no aporta ninguna fuente: sin perfil
-    no hay `workspace` DECLARADO, y sin workspace declarado la alternativa seria
-    inventarlo a partir del nombre de la carpeta. FALLA CERRADO.
+    UN JUEGO ES SU CARPETA (`docs/89` §2-§3): sin perfil, el workspace es el
+    nombre de la carpeta y la fuente viaja SIN perfil (`perfil=None`; el worker
+    usa el perfil neutro por defecto). Con perfil, manda el perfil. Lo decide
+    `boveda_juegos.workspace_de_carpeta`, la misma regla que la autoridad, la
+    pantalla de juegos y el worker. Una carpeta con un perfil que no declara
+    juego, o sin perfil y con un nombre que no es identificador, no aporta
+    ninguna fuente: FALLA CERRADO.
     """
     perfiles: dict[str, dict] = {}
     rechazos: list[dict] = []
     for carpeta in carpetas:
         perfil = raiz / carpeta / NOMBRE_PERFIL
         catalogo = raiz / carpeta / NOMBRE_CATALOGO
+        con_perfil = boveda_juegos.tiene_perfil(raiz / carpeta)
         try:
-            # Misma lectura que la autoridad y la pantalla de juegos
-            # (`boveda_juegos.workspace_declarado`).
-            ws = boveda_juegos.workspace_declarado(perfil)
+            ws = boveda_juegos.workspace_de_carpeta(raiz / carpeta)
         except (OSError, ValueError) as exc:
             rechazos.append({
                 "motivo": "PERFIL_DE_BOVEDA_INVALIDO",
                 "ruta": carpeta,
                 "detalle": (
                     "el perfil de esta boveda no declara a que juego "
-                    "corresponde la carpeta (%s). El nombre de la carpeta es "
-                    "un nombre EXTERNO y no se da por supuesto: sin esa "
-                    "declaracion no se ingiere nada de esta boveda"
-                    % type(exc).__name__
+                    "corresponde la carpeta (%s): un perfil roto no se "
+                    "sustituye por el nombre de la carpeta. Corrige el perfil "
+                    "o retiralo; sin esa declaracion no se ingiere nada de "
+                    "esta boveda" % type(exc).__name__
+                ) if con_perfil else (
+                    "la carpeta no tiene perfil y su nombre no es un "
+                    "identificador de juego valido (letras, cifras, «.», «_» "
+                    "o «-», hasta 64, empezando por letra o cifra). Renombrala "
+                    "o anade un perfil; no se ingiere nada de ella"
                 ),
             })
             continue
         perfiles[carpeta] = {
             "workspace": ws,
-            "perfil": perfil,
+            "perfil": perfil if con_perfil else None,
             "catalogo": catalogo if catalogo.is_file() else None,
         }
 
