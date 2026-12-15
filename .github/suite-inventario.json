@@ -370,7 +370,7 @@
     "deploy/tests/test_b2_primera_release.py": 3,
     "deploy/tests/test_b2_secretos_politica_unica.py": 12,
     "deploy/tests/test_b3_worker_unidad.py": 22,
-    "deploy/tests/test_boveda_montaje_servicio.py": 30,
+    "deploy/tests/test_boveda_montaje_servicio.py": 33,
     "deploy/tests/test_c1_revision_deploy.py": 34,
     "deploy/tests/test_create_workspace.py": 3,
     "deploy/tests/test_docs_consistency.py": 53,
@@ -602,7 +602,7 @@
     "viewer/tests/test_graph_ux_v2.py",
     "viewer/tests/test_panel_apply_desde_la_ui.py"
   ],
-  "total": 11478,
+  "total": 11484,
   "modulos": {
     "contracts/knowledge-v3/v1/tests/test_contracts_v3.py": 526,
     "contracts/review-ingest/v1/tests/test_contracts_v1.py": 38,
@@ -800,7 +800,7 @@
     "deploy/tests/test_b2_primera_release.py": 3,
     "deploy/tests/test_b2_secretos_politica_unica.py": 28,
     "deploy/tests/test_b3_worker_unidad.py": 31,
-    "deploy/tests/test_boveda_montaje_servicio.py": 62,
+    "deploy/tests/test_boveda_montaje_servicio.py": 68,
     "deploy/tests/test_c1_revision_deploy.py": 54,
     "deploy/tests/test_create_workspace.py": 3,
     "deploy/tests/test_docs_consistency.py": 83,
