@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}Aceptación automática — Admin S9 Knowledge{% endblock %}
+
+{#
+  ACEPTACION AUTOMATICA. Lo que cumple los criterios ya aprobados se incorpora
+  solo al conocimiento, con la identidad del sistema y su procedencia; a la
+  cola de revision llegan solo las excepciones, agrupadas por motivo. Esta
+  pantalla la enciende o la apaga (auditado) y dice que ha hecho.
+#}
+
+{% block body %}
+<main style="max-width:1000px;margin:2rem auto;padding:1rem;" data-role="aceptacion-automatica">
+  <h2>Aceptación automática</h2>
+  <p style="color:#555;">
+    Tras cada ingesta, lo que cumple los criterios de aceptación se añade solo
+    al conocimiento, con su cita y su fuente, y queda firmado como
+    <code>{{ identidad }}</code>. Una persona solo revisa las excepciones, por
+    grupos. Nada reservado o secreto se añade solo, y todo lo añadido se puede
+    deshacer como cualquier otro plan.
+  </p>
+
+  {% if fallo %}
+  <p data-estado="no-disponible"><strong>No se ha podido leer el almacén de revisión</strong>
+    (<code>{{ fallo }}</code>). El detalle está en el registro del servicio.</p>
+  {% elif estado %}
+  <section data-estado="{{ 'activa' if estado.activa else 'inactiva' }}">
+    {% if estado.activa %}
+    <p><strong>Activa</strong> desde {{ estado.desde }} ({{ estado.quien }}). Se
+      procesan las ingestas terminadas desde ese momento.</p>
+    {% else %}
+    <p><strong>Desactivada</strong> el {{ estado.cuando }} ({{ estado.quien }}). Todo lo
+      que salga de una ingesta espera a una persona en la cola de revisión.</p>
+    {% endif %}
+    {% if intervalo <= 0 %}
+    <p data-aviso="sin-bucle">El servicio no revisa las ingestas por sí solo
+      (<code>S9K_ACEPTACION_AUTOMATICA_INTERVALO_SEGUNDOS=0</code>).</p>
+    {% endif %}
+    <form method="post" action="/admin/aceptacion-automatica/estado">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="activa" value="{{ '0' if estado.activa else '1' }}">
+      <button type="submit" class="btn">{{ 'Desactivar' if estado.activa else 'Activar' }}</button>
+    </form>
+  </section>
+  {% endif %}
+
+  <h3>Criterios</h3>
+  <table class="data-table" data-role="criterios" style="width:100%;margin-bottom:1.5rem;">
+    <thead><tr><th></th><th>Criterio</th><th>De dónde sale</th></tr></thead>
+    <tbody>
+      {% for clave, texto, fuente in criterios %}
+      <tr data-criterio="{{ clave }}"><td>{{ clave }}</td><td>{{ texto }}</td><td><code>{{ fuente }}</code></td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <h3>Últimas ingestas procesadas</h3>
+  {% if corridas %}
+  <table class="data-table" data-role="corridas" style="width:100%;">
+    <thead>
+      <tr><th>Corrida</th><th>Resultado</th><th>Añadidas solas</th><th>Para una persona</th><th>Descartadas</th></tr>
+    </thead>
+    <tbody>
+      {% for c in corridas %}
+      <tr data-corrida="{{ c.job_id }}" data-estado="{{ c.estado }}">
+        <td><code>{{ c.job_id }}</code><br><span style="color:#666;font-size:.9rem;">{{ c.procesada_at or c.reclamada_at }}</span></td>
+        <td>{{ c.estado }}{% if c.resumen.codigo %} (<code>{{ c.resumen.codigo }}</code>){% endif %}</td>
+        <td>{{ c.resumen.aceptadas or 0 }}{% if c.resumen.afirmaciones_escritas %} ({{ c.resumen.afirmaciones_escritas }} escritas){% endif %}</td>
+        <td>
+          {{ c.resumen.revisar or 0 }}
+          {% if c.resumen.grupos %}
+          <ul style="margin:.25rem 0 0 1rem;">
+            {% for g, n in c.resumen.grupos.items() %}
+            <li data-grupo="{{ g }}">{{ grupos.get(g, g) }}: {{ n }}</li>
+            {% endfor %}
+          </ul>
+          {% endif %}
+        </td>
+        <td>{{ c.resumen.descartadas or 0 }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>Todavía no se ha procesado ninguna ingesta.</p>
+  {% endif %}
+  <p><a href="/admin/configuracion">Volver a la configuración</a></p>
+</main>
+{% endblock %}

@@ -17,8 +17,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from app import service_identity
+from app import recortes, service_identity
 from app.authz.scope import UNRESTRICTED, VisibilityScope
+from app.evidence_region import region_en_porcentaje
 from app.labels import negation_code, negation_label
 from app.services.v3_glossary_candidates import GlossaryCandidateStore
 from app.services.v3_review_store import SQLiteReviewStore
@@ -178,6 +179,10 @@ NO_ACTIVE_DECISION = "NO_ACTIVE_DECISION"
 #: que registrar, y fabricar una sería el defecto F-7 por la otra puerta.
 CORRECTION_WITHOUT_CHANGE = "CORRECTION_WITHOUT_CHANGE"
 STALE_REVIEW = "STALE_REVIEW"
+#: La identidad de la politica de aceptacion automatica esta RESERVADA: una
+#: persona no decide con ella, ni la politica con otra.
+RESERVED_REVIEWER = "RESERVED_REVIEWER"
+RESERVED_REVIEWER_PREFIX = "sistema/politica@"
 
 HISTORY_INTEGRITY = "HISTORY_INTEGRITY"
 HISTORY_ENTRY_NOT_OBJECT = "HISTORY_ENTRY_NOT_OBJECT"
@@ -632,12 +637,23 @@ def _package_run_id(raw: Any) -> str | None:
     return str(job_id) if job_id else None
 
 
-def load_proposals(directory: Path) -> list[dict[str, Any]]:
+#: Clave del sobre donde el exportador deja lo que el motor ACEPTO
+#: (`knowledge_v3.review_export.ACCEPTED_ITEMS_KEY`). Mismo literal; el visor no
+#: importa el motor para leer un paquete.
+ACCEPTED_ITEMS_KEY = "accepted_items"
+
+
+def load_proposals(directory: Path, *, incluir_aceptadas: bool = False) -> list[dict[str, Any]]:
     """Load and deterministically fold immutable proposal packages.
 
     Identical versions are deduplicated while retaining every package origin.
     Different hashes for one logical id remain versions; the deterministic
     package order selects one active version without depending on load order.
+
+    `incluir_aceptadas` anade lo que el motor ACEPTO (`accepted_items` del
+    sobre). Por omision NO: la cola de revision no lo ve. Lo piden solo la
+    politica de aceptacion automatica y el sellado, que tienen que poder
+    incorporarlo por la ruta canonica.
     """
     # --- LOS TRES DESENLACES, SEPARADOS EN EL ORIGEN -----------------------
     #
@@ -694,6 +710,11 @@ def load_proposals(directory: Path) -> list[dict[str, Any]]:
         documents = raw if isinstance(raw, list) else raw.get("items", [raw])
         if not isinstance(documents, list):
             raise ReviewError(f"paquete inválido: {path}", PACKAGE_INVALID)
+        if incluir_aceptadas and isinstance(raw, dict) and ACCEPTED_ITEMS_KEY in raw:
+            aceptadas = raw.get(ACCEPTED_ITEMS_KEY)
+            if not isinstance(aceptadas, list):
+                raise ReviewError(f"paquete inválido: {path}", PACKAGE_INVALID)
+            documents = list(documents) + aceptadas
         for proposal in documents:
             if not isinstance(proposal, dict):
                 raise ReviewError(f"propuesta inválida: {path}", PROPOSAL_INVALID)
@@ -861,6 +882,11 @@ class QueueView:
     mostradas: int = 0
     #: ¿Hay algún filtro de pantalla puesto?
     filtrado: bool = False
+    #: LAS EXCEPCIONES, AGRUPADAS. Lo que la politica de aceptacion automatica
+    #: dejo para una persona, contado por grupo (`{grupo, etiqueta, cuenta}`)
+    #: sobre lo que sigue SIN decidir y visible en el ambito. Vacio si la
+    #: politica no ha clasificado nada de este workspace.
+    grupos: tuple = ()
 
 
 def _scoped(scope: "VisibilityScope | None") -> "VisibilityScope":
@@ -981,10 +1007,14 @@ class ReviewService:
         job_id: str | None = None,
         include_decided: bool = False,
         scope: "VisibilityScope | None" = None,
+        #: EL GRUPO DE EXCEPCION que puso la politica de aceptacion automatica
+        #: (`RESERVADO`, `CONFLICTO`, ...). Filtra la cola a ese grupo.
+        grupo: str | None = None,
     ) -> QueueView:
         workspace = _non_empty(workspace, "workspace")
         history = self.store.decisions()
         active = _active_decisions(history)
+        excepciones = self.store.excepciones_de_politica(workspace)
         allowed = _scoped(scope)
         # El ámbito se aplica ANTES de contar: `total` y `remaining` tampoco
         # deben delatar propuestas de otra partida.
@@ -1006,14 +1036,32 @@ class ReviewService:
                 or (proposal.get("engine_decision") or {}).get("decision") == engine_decision
             )
             and (include_decided or _proposal_id(proposal) not in active)
+            and (not grupo or (excepciones.get(_proposal_id(proposal)) or {}).get("grupo") == grupo)
         ]
         filtered.sort(key=lambda item: (
+            str((excepciones.get(_proposal_id(item)) or {}).get("grupo") or ""),
             str(item.get("source_id", "")),
             str(item.get("episode_id", "")),
             _proposal_id(item),
         ))
-        items = [self.present(proposal, active.get(_proposal_id(proposal))) for proposal in filtered]
+        items = []
+        for proposal in filtered:
+            vista = self.present(proposal, active.get(_proposal_id(proposal)))
+            if _proposal_id(proposal) in excepciones:
+                vista["politica"] = excepciones[_proposal_id(proposal)]
+            items.append(vista)
         remaining = sum(_proposal_id(item) not in active for item in all_workspace)
+        cuentas: dict[str, dict[str, Any]] = {}
+        for proposal in all_workspace:
+            pid = _proposal_id(proposal)
+            excepcion = excepciones.get(pid)
+            if pid in active or not excepcion:
+                continue
+            fila = cuentas.setdefault(
+                str(excepcion["grupo"]),
+                {"grupo": str(excepcion["grupo"]), "etiqueta": excepcion["etiqueta"], "cuenta": 0},
+            )
+            fila["cuenta"] += 1
         return QueueView(
             items=items,
             remaining=remaining,
@@ -1021,7 +1069,8 @@ class ReviewService:
             sources=sources,
             decisions=decisions,
             mostradas=len(items),
-            filtrado=bool(source_id or engine_decision or job_id),
+            filtrado=bool(source_id or engine_decision or job_id or grupo),
+            grupos=tuple(sorted(cuentas.values(), key=lambda g: (-g["cuenta"], g["grupo"]))),
         )
 
     def present(
@@ -1055,6 +1104,10 @@ class ReviewService:
             "evidence_before": before,
             "evidence_literal": literal,
             "evidence_after": after,
+            # F-2: la region de la imagen o pagina escaneada (OCR), o `None`.
+            "evidence_region": region_en_porcentaje(
+                (proposal.get("evidence") or {}).get("bbox"),
+                (proposal.get("evidence") or {}).get("frame")),
             "reason_explanations": [
                 {"code": str(code), "label": reason_label(str(code))}
                 for code in engine.get("reason_codes", [])
@@ -1093,7 +1146,51 @@ class ReviewService:
         # retire en un solo punto es lo que hace que no pueda escaparse por
         # una vista nueva.
         vista.pop("plan_context_by_run", None)
+        # F-2. EL RECORTE de la region, si la ingesta lo dejo. Es una URL, no
+        # los bytes: la ruta que lo sirve (`/v3/review/recorte`) vuelve a
+        # exigir que ESTA propuesta sea visible para quien la pide.
+        vista["evidence_crop_url"] = None
+        fragment_id = recortes.fragmento_con_region(proposal.get("evidence"))
+        workspace = proposal.get("workspace")
+        if (fragment_id and isinstance(workspace, str)
+                and recortes.existe(self.proposals_dir, workspace, fragment_id)):
+            vista["evidence_crop_url"] = recortes.url_de_revision(
+                workspace, vista["proposal_id"])
         return vista
+
+    def recorte(
+        self,
+        workspace: str,
+        proposal_id: str,
+        *,
+        scope: "VisibilityScope | None" = None,
+    ) -> bytes | None:
+        """F-2. El recorte de la evidencia de UNA propuesta, o `None` (404).
+
+        LA MISMA POLITICA QUE LA PROPUESTA: solo si la propuesta esta en el
+        workspace pedido y es visible en el ambito (`_scoped(scope)`: juego y
+        partida), que es exactamente lo que decide si aparece en `queue`. El
+        fragmento sale de la propia propuesta, nunca de la peticion: no se
+        puede pedir el recorte de otro fragmento con un `proposal_id` visible.
+
+        LA MISMA LECTURA QUE LA COLA: antes de las propuestas se abre la
+        autoridad de decisiones (`self.store.decisions()`), como hace `queue`.
+        Si cualquiera de los dos almacenes no se puede consultar, sube
+        `ProposalStoreUnavailable` (o su subclase de decisiones) y la ruta
+        responde 503 nombrando el almacen, como el resto de la revision; el
+        404 queda solo para «no existe o no lo ves».
+        """
+        workspace = _non_empty(workspace, "workspace")
+        self.store.decisions()
+        allowed = _scoped(scope)
+        for proposal in load_proposals(self.proposals_dir):
+            if (proposal["workspace"] == workspace and allowed.allows(proposal)
+                    and _proposal_id(proposal) == proposal_id):
+                fragment_id = recortes.fragmento_con_region(proposal.get("evidence"))
+                if fragment_id is None:
+                    return None
+                return recortes.leer(self.proposals_dir, workspace, fragment_id)
+        return None
 
     def record(
         self,
@@ -1108,11 +1205,27 @@ class ReviewService:
         supersedes_decision_id: str | None = None,
         expected_proposal_hash: str | None = None,
         scope: "VisibilityScope | None" = None,
+        propuestas: "list[dict[str, Any]] | None" = None,
+        por_politica: bool = False,
     ) -> dict[str, Any]:
+        """Registra UNA decision en la autoridad de revision.
+
+        `propuestas` (opcional) es la lista ya cargada con `load_proposals`
+        contra la que se busca la propuesta. La usa la politica de aceptacion
+        automatica, que decide toda una corrida -- incluidas las que el motor
+        acepto (`incluir_aceptadas`) -- sin releer el almacen en cada decision.
+        Sin ella, se carga como siempre.
+
+        La identidad de la politica (`sistema/politica@...`) esta RESERVADA:
+        solo la usa quien llama con `por_politica=True` (el servicio de
+        aceptacion automatica), y la politica no puede decidir con otra.
+        """
         if human_decision not in VALID_HUMAN_DECISIONS:
             raise ReviewError(f"human_decision inválida: {human_decision}", INVALID_HUMAN_DECISION)
         request_id = _non_empty(request_id, "request_id")
         reviewer = _non_empty(reviewer, "reviewer")
+        if reviewer.startswith(RESERVED_REVIEWER_PREFIX) != bool(por_politica):
+            raise ReviewError("identidad de revisor reservada", RESERVED_REVIEWER)
         workspace = _non_empty(workspace, "workspace")
 
         with _lock_for(self.decisions_path):
@@ -1127,9 +1240,13 @@ class ReviewService:
                     ):
                         raise ReviewError("request_id reutilizado con otra decisión", REQUEST_ID_REUSED)
                     return existing
+            candidatas = (
+                propuestas if propuestas is not None
+                else load_proposals(self.proposals_dir)
+            )
             proposal = next(
                 (
-                    item for item in load_proposals(self.proposals_dir)
+                    item for item in candidatas
                     if _proposal_id(item) == proposal_id and item["workspace"] == workspace
                     and _scoped(scope).allows(item)
                 ),

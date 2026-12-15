@@ -131,3 +131,67 @@ def test_el_cli_solo_endpoint_publico_no_abre_sockets(tmp_path):
          "--solo-endpoint-publico", "--url", "https://cambiar.por.el.nombre.real"],
         capture_output=True, text=True, timeout=30)
     assert r.returncode == 1 and "PUBLIC_URL_PLACEHOLDER" in r.stdout
+
+
+# ---------------------------------------------------------------------------
+# Acceso LAN directo (S9K_LAN_BASE_URLS): el instalador valida la variable con
+# la MISMA interpretación que el arranque del visor.
+# ---------------------------------------------------------------------------
+
+def _viewer_env_con_lan(tmp_path, linea_lan):
+    env = tmp_path / "viewer.env"
+    texto = PLANTILLA.read_text(encoding="utf-8")
+    if linea_lan is not None:
+        texto += "\n%s\n" % linea_lan
+    env.write_text(texto, encoding="utf-8")
+    return env
+
+
+def _validate_viewer_env(env):
+    r = subprocess.run(["bash", "-c", 'source "$1"; validate_viewer_env "$2"', "_",
+                        str(VALIDATE_SH), str(env)], capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+def test_lan_la_plantilla_la_trae_comentada_con_un_ejemplo_generico():
+    lineas = PLANTILLA.read_text(encoding="utf-8").splitlines()
+    assert ph.valor_de_env_file(PLANTILLA, "S9K_LAN_BASE_URLS") is None
+    ejemplo = [l for l in lineas if l.startswith("#S9K_LAN_BASE_URLS=")]
+    assert len(ejemplo) == 1, ejemplo
+
+
+@pytest.mark.parametrize("linea", [None, "S9K_LAN_BASE_URLS=",
+                                   "S9K_LAN_BASE_URLS=http://10.11.12.13:8088",
+                                   "S9K_LAN_BASE_URLS=http://10.11.12.13:8088,http://visor-lan:8088"])
+def test_lan_validate_viewer_env_acepta_ausente_vacia_o_valida(tmp_path, linea):
+    rc, salida = _validate_viewer_env(_viewer_env_con_lan(tmp_path, linea))
+    assert rc == 0, salida
+    assert "BLOCK(lan)" not in salida
+
+
+@pytest.mark.parametrize("valor,codigo", [
+    ("http://knowledge.example.net:8088", "LAN_URL_NOT_PRIVATE"),
+    ("http://10.11.12.13", "LAN_URL_NO_PORT"),
+    ("10.11.12.13:8088", "LAN_URL_SCHEME"),
+    ("http://*:8088", "LAN_URL_WILDCARD"),
+])
+def test_lan_validate_viewer_env_bloquea_la_invalida_con_el_codigo_del_visor(
+        tmp_path, valor, codigo):
+    rc, salida = _validate_viewer_env(
+        _viewer_env_con_lan(tmp_path, "S9K_LAN_BASE_URLS=%s" % valor))
+    assert rc != 0, salida
+    assert "BLOCK(lan)" in salida and codigo in salida, salida
+    with pytest.raises(_viewer_pe().PublicEndpointError) as e:
+        _viewer_pe().interpretar_urls_lan(valor)
+    assert e.value.code == codigo
+
+
+def test_lan_el_cli_solo_urls_lan(tmp_path):
+    cli = [sys.executable, str(_SCRIPTS / "preflight_https.py"), "--solo-urls-lan",
+           "--env-file"]
+    ok = _viewer_env_con_lan(tmp_path, "S9K_LAN_BASE_URLS=http://10.11.12.13:8088")
+    r = subprocess.run(cli + [str(ok)], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stdout + r.stderr
+    malo = _viewer_env_con_lan(tmp_path, "S9K_LAN_BASE_URLS=http://8.8.8.8:8088")
+    r = subprocess.run(cli + [str(malo)], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 1 and "LAN_URL_NOT_PRIVATE" in r.stdout, r.stdout + r.stderr

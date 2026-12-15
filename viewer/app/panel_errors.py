@@ -162,6 +162,29 @@ CATALOGO: dict[str, str] = {
         "Se empezo a anadir lo aprobado y no consta como termino, asi que no se "
         "reintenta solo: hacerlo podria duplicar conocimiento. Avisa a quien "
         "administra el servicio para que compruebe que quedo escrito.",
+    "PLAN_APPLY_WAITS_ROLLBACK":
+        "Ahora mismo se esta deshaciendo otra ingesta de este juego, y mientras "
+        "tanto no se anade nada (lo nuevo podria apoyarse en lo que se esta "
+        "quitando). No se ha anadido nada: vuelve a intentarlo en un momento.",
+    "ROLLBACK_PLAN_STILL_APPLYING":
+        "Lo aprobado de esta ingesta se esta anadiendo ahora mismo (el proceso "
+        "que lo hace sigue dando senales). No se puede deshacer algo que aun no "
+        "ha terminado: vuelve en un momento.",
+    "ROLLBACK_PLAN_APPLY_ORPHANED":
+        "Se empezo a anadir lo aprobado de esta ingesta y el proceso que lo hacia "
+        "dejo de dar senales sin que conste como termino. Desde aqui no se "
+        "deshace a ciegas: avisa a quien administra el servicio para que "
+        "compruebe que quedo escrito.",
+    "ROLLBACK_RESULT_AFTER_RELEASE":
+        "Este intento de deshacer tardo tanto en responder que el panel lo dio "
+        "por interrumpido mientras seguia. Su resultado no ha cambiado el estado "
+        "del plan (para no pisar otro intento), pero ha quedado registrado: "
+        "revisa el estado actual antes de volver a intentarlo.",
+    "ROLLBACK_WAITS_APPLY":
+        "Ahora mismo se esta anadiendo al conocimiento otra ingesta de este "
+        "juego, y mientras tanto no se deshace nada (podria apoyarse en lo que "
+        "quieres quitar). No se ha borrado nada: vuelve a intentarlo en un "
+        "momento.",
     # --- altas de entidad (Corte de altas) ---
     "ALTA_NO_SELECCIONADA":
         "No has indicado a que entidad das el visto bueno. Elige una de la "
@@ -359,10 +382,49 @@ CATALOGO: dict[str, str] = {
         "en el servidor para quien lo administra.",
     # --- PDF (P2): el defecto esta en el documento, no en el servidor ---
     "PDF_SIN_TEXTO_EXTRAIBLE":
-        "Este PDF no tiene texto extraible: parece escaneado o hecho solo de "
-        "imagenes, y necesita OCR, que esta ingesta todavia no hace. No se ha "
-        "ingerido nada. Si tienes una version del documento con texto "
-        "seleccionable, sube esa.",
+        "Este PDF no tiene texto extraible en ninguna pagina, y el OCR "
+        "tampoco ha podido leer texto impreso en ellas: parecen paginas en "
+        "blanco, dibujos o fotografias sin texto. No se ha ingerido nada. Si "
+        "tienes una version del documento con texto seleccionable o un escaneo "
+        "mas nitido, sube esa.",
+    # --- imagenes y OCR local (F-1, F-3, F-5) ---
+    "OCR_NO_DISPONIBLE":
+        "Esta fuente necesita OCR para leer su texto, y el OCR local "
+        "(Tesseract con el idioma espanol, y poppler-utils para los PDF) no "
+        "esta instalado en el servidor. No se ha ingerido nada. Avisa a quien "
+        "administra el servicio; la pantalla de salud dice que falta.",
+    "IMAGEN_SIN_TEXTO":
+        "El OCR no ha leido texto impreso en esta imagen. Si es una foto, una "
+        "captura o un escaneo con texto, prueba con una imagen mas nitida. Si "
+        "es un dibujo, un mapa o un diagrama, este tipo de imagen necesita "
+        "interpretacion visual, que no esta configurada. No se ha ingerido nada.",
+    "IMAGEN_ILEGIBLE":
+        "Este fichero no se puede abrir como imagen: esta danado o no es del "
+        "formato que dice su extension. No se ha ingerido nada. Prueba a "
+        "guardarlo de nuevo como PNG o JPEG.",
+    "OCR_TEMPORAL_NO_DISPONIBLE":
+        "El directorio temporal que el servidor usa para leer con OCR "
+        "(S9K_OCR_TMPDIR) no existe o no se puede escribir. No es un problema "
+        "de esta fuente: es la configuracion del servidor. No se ha ingerido "
+        "nada. Avisa a quien administra el servicio; la pantalla de salud lo dice.",
+    "IMAGEN_DEMASIADO_GRANDE":
+        "Esta imagen es demasiado grande para leerla con OCR (pasa del tamano "
+        "maximo en pixeles que acepta el servidor). No se ha ingerido nada. "
+        "Prueba a reducirla o a escanearla a menos resolucion.",
+    "OCR_FALLIDO":
+        "El OCR del servidor ha fallado al leer esta fuente (se ha roto o ha "
+        "tardado mas de lo permitido en alguna pagina). No es que no tenga "
+        "texto: no se ha podido leer. No se ha ingerido nada. Si se repite con "
+        "el mismo fichero, avisa a quien administra el servicio.",
+    "INTERPRETACION_VISUAL_NO_CONFIGURADA":
+        "Este tipo de imagen (dibujo, mapa, diagrama o manuscrito) necesita "
+        "interpretacion visual, que no esta configurada: no tiene texto "
+        "impreso que el OCR pueda leer. No se ha ingerido nada.",
+    "PROVEEDOR_EXTERNO_NO_PERMITIDO":
+        "El reconocimiento configurado para esta fuente es un proveedor "
+        "externo, y esta fuente solo se puede procesar en el propio servidor. "
+        "No se ha enviado nada fuera ni se ha ingerido nada. Avisa a quien "
+        "administra el servicio.",
     "PDF_ILEGIBLE":
         "Este PDF no se puede leer: esta danado o incompleto, o ninguna de sus "
         "paginas se puede abrir. No se ha ingerido nada. Prueba a guardar o "
@@ -379,8 +441,8 @@ CATALOGO: dict[str, str] = {
     "PDF_TEXTO_SOLO_EN_ANOTACIONES":
         "Las paginas de este PDF no tienen texto propio: el unico texto esta en "
         "anotaciones o en campos de formulario, que esta ingesta no lee. No se "
-        "ha ingerido nada. Si el contenido esta en la pagina como imagen, "
-        "necesitaria OCR, que esta ingesta todavia no hace.",
+        "ha ingerido nada. El OCR tampoco ha leido texto impreso en sus "
+        "paginas.",
     "FUENTE_DEMASIADO_GRANDE":
         "Esta fuente supera el tamano maximo que este servicio acepta para una "
         "ingesta, asi que no se ha ingerido nada. Dividela en partes mas "
@@ -424,13 +486,151 @@ CATALOGO: dict[str, str] = {
         "de revision, asi que la ingesta no puede respetar lo que ya se ha "
         "decidido. No se ha ingerido nada. Avisa a quien administra el "
         "servicio.",
+    # --- proveedores de IA (Encargo D) ---
+    "IA_RESERVADO_SIN_PROVEEDOR_LOCAL":
+        "Esta fuente es material reservado y no hay ningun proveedor de IA local "
+        "disponible para ella. El material reservado nunca se envia a un "
+        "proveedor externo, asi que no se ha ingerido nada. Activa o da de alta "
+        "un proveedor local en «Proveedores de IA».",
+    "IA_LOCAL_BAJO_CARGA_RESERVADO":
+        "Esta fuente es material reservado y el servidor de IA local esta bajo "
+        "carga. El material reservado nunca se envia a un proveedor externo, asi "
+        "que la ingesta se reintentara cuando baje la carga. No se ha ingerido nada.",
     # --- varios juegos (M-1, N-4) ---
     "JUEGO_NO_DISPONIBLE":
         "El juego de esta ingesta ya no esta disponible en la boveda: o ya no "
         "existe, o hay dos carpetas que declaran el mismo juego y ninguna se "
         "usa hasta que quede una sola. No se ha ingerido, sellado ni aplicado "
         "nada. Revisalo en la pantalla «Juegos».",
+    # --- acciones sobre un trabajo (J-1) ---
+    # Los mismos codigos que devuelve `jobs.acciones` del motor, que es la
+    # misma logica que usa la consola. No se ha cambiado nada del trabajo en
+    # ninguno de estos casos: la frase lo dice.
+    "JOB_NOT_FOUND":
+        "Ese trabajo no existe o no lo puedes ver. No se ha cambiado nada.",
+    "JOB_RETRY_NOT_ALLOWED":
+        "Solo se puede reintentar un trabajo que ha fallado, o uno cancelado o "
+        "marcado como revisado. Este esta en otro estado (puede que haya "
+        "cambiado mientras mirabas la pantalla). No se ha cambiado nada.",
+    "JOB_CANCEL_NOT_ALLOWED":
+        "Solo se puede cancelar un trabajo que espera en la cola o que esta en "
+        "marcha. Este ya ha terminado (puede que haya terminado mientras "
+        "mirabas la pantalla). No se ha cambiado nada.",
+    "JOB_IGNORE_NOT_ALLOWED":
+        "Solo se puede marcar como revisado un trabajo que espera en la cola, "
+        "que ha fallado, que se ha omitido o que espera datos. Este esta en "
+        "otro estado. No se ha cambiado nada.",
+    "JOB_RETRY_PERMANENT":
+        "Este trabajo fallo por un motivo que no cambia reintentando (por "
+        "ejemplo, un documento que no se puede leer o un limite del servidor): "
+        "repetirlo dara el mismo error. Si aun asi quieres reintentarlo, marca "
+        "la casilla de reintentar igualmente. No se ha cambiado nada.",
+    "JOB_ACTION_UNKNOWN":
+        "Esa accion no existe. No se ha cambiado nada.",
+    # --- deshacer lo anadido al conocimiento (G-1, H-14) ---
+    "ROLLBACK_UNKNOWN":
+        "No hay ninguna aplicacion con esa referencia que puedas deshacer. No "
+        "se ha cambiado nada.",
+    "ROLLBACK_NOT_APPLIED":
+        "Lo preparado de esta ingesta no se ha anadido al conocimiento, asi "
+        "que no hay nada que deshacer.",
+    "ROLLBACK_ALREADY_DONE":
+        "Esto ya se deshizo. No se ha vuelto a borrar nada.",
+    "ROLLBACK_IN_FLIGHT":
+        "Ya se esta deshaciendo (o se empezo a deshacer y no consta como "
+        "termino). No se ha lanzado otra vez. Si no cambia, avisa a quien "
+        "administra el servicio.",
+    "ROLLBACK_DOCUMENT_MISSING":
+        "Esto se anadio antes de que el panel guardara lo necesario para "
+        "deshacerlo, asi que desde aqui no se puede deshacer. No se ha cambiado "
+        "nada. Quien administra el servicio puede hacerlo desde la consola si "
+        "conserva el documento de esa aplicacion.",
+    "ROLLBACK_NOT_CONFIRMED":
+        "No has confirmado que quieres deshacerlo. No se ha borrado nada: marca "
+        "la casilla de confirmacion y vuelve a pulsar.",
+    "ROLLBACK_BLOCKED_DEPENDENTS":
+        "No se ha deshecho NADA: algo anadido DESPUES (por otra ingesta) se "
+        "apoya en lo que querias quitar, y deshacerlo se lo llevaria por "
+        "delante. En esta pantalla se dice que es. Deshaz antes eso otro, o "
+        "deja las cosas como estan.",
+    "ROLLBACK_NOT_AUTHORIZED":
+        "Este despliegue no tiene permiso para escribir en el conocimiento de "
+        "este juego, y deshacer tambien es escribir. No se ha borrado nada. "
+        "Avisa a quien administra el servicio.",
+    "ROLLBACK_AUDIT_UNAVAILABLE":
+        "No se ha podido dejar constancia de quien deshace esto, y sin esa "
+        "constancia no se borra nada. No se ha borrado nada. Avisa a quien "
+        "administra el servicio.",
+    "ROLLBACK_INCOMPLETE":
+        "Se ha deshecho lo que se podia, pero alguna parte no se podia "
+        "deshacer desde aqui. En esta pantalla se dice que paso; el detalle "
+        "queda registrado en el servidor. Avisa a quien administra el servicio.",
+    "ROLLBACK_RESIDUE":
+        "Se ha intentado deshacer, pero despues de hacerlo sigue habiendo en el "
+        "conocimiento algo que deberia haberse quitado. No lo des por "
+        "deshecho. El detalle queda registrado en el servidor. Avisa a quien "
+        "administra el servicio.",
+    "ROLLBACK_FAILED":
+        "No se ha podido deshacer: la operacion no ha terminado (por ejemplo, "
+        "el conocimiento no respondia) y no se ha borrado nada, porque el "
+        "borrado se confirma de una vez al final. Puedes volver a intentarlo. "
+        "El detalle queda registrado en el servidor.",
+    "ROLLBACK_UNCERTAIN":
+        "No se sabe cuanto se ha borrado: el intento se corto en un punto en el "
+        "que no consta si el borrado llego a confirmarse. Puede que se quitara "
+        "todo o nada. No lo des por deshecho ni por intacto: vuelve a "
+        "intentarlo para que quede claro (lo que ya no este no se borra dos "
+        "veces). El detalle queda registrado en el servidor.",
 }
+
+
+#: J-1 · ACUSES DE EXITO de las acciones sobre un trabajo. Viven en ESTE
+#: catalogo, junto a sus rechazos (`CATALOGO`), para que las frases de la web
+#: esten en un solo sitio; `app.jobs_acciones` las usa por referencia. Las de la
+#: consola son `jobs.acciones.FRASES_CONSOLA`, con los mismos codigos.
+#:
+#: F4, DICHO EN LA PANTALLA: cancelar NO retira las propuestas que el trabajo ya
+#: hubiera publicado. Retirarlas es otro paquete (J-2) y no esta hecho.
+AVISO_PROPUESTAS_DE_TRABAJO = (
+    "Cancelar no retira propuestas que el trabajo ya hubiera dejado para "
+    "revisar. Una ingesta las deja todas de una vez al terminar: si la "
+    "cancelas antes, no deja ninguna; si ya las habia dejado, siguen en la "
+    "revision y se deciden alli."
+)
+
+ACUSES_DE_TRABAJO = {
+    "JOB_RETRIED": (
+        "El trabajo vuelve a la cola desde cero: se procesara de nuevo cuando "
+        "le toque."
+    ),
+    # Solo se pinta tal cual cuando CONSTA que ninguna corrida del trabajo dejo
+    # propuestas (`jobs_acciones.acuse` lo comprueba); si no, una de las dos
+    # variantes de abajo.
+    "JOB_CANCELLED_BY_OPERATOR": (
+        "Has cancelado el trabajo antes de que empezara. Ninguna corrida suya "
+        "ha dejado propuestas para revisar."
+    ),
+    "JOB_CANCEL_STOPPING": (
+        "Has cancelado el trabajo. Estaba en marcha: se detiene en unos "
+        "segundos y no se guardara su resultado. " + AVISO_PROPUESTAS_DE_TRABAJO
+    ),
+    "JOB_IGNORED": (
+        "Has marcado el trabajo como revisado: no se volvera a intentar. Si "
+        "cambias de idea, puedes reintentarlo."
+    ),
+}
+
+ACUSE_CANCELADO_CON_PROPUESTAS_PREVIAS = (
+    "Has cancelado el trabajo antes de que volviera a empezar. Una corrida "
+    "anterior suya YA habia dejado propuestas para revisar: cancelar no las "
+    "retira, siguen en la revision y se deciden alli."
+)
+
+ACUSE_CANCELADO_SIN_SABER_SI_PUBLICO = (
+    "Has cancelado el trabajo antes de que empezara. No se ha podido comprobar "
+    "si una corrida anterior suya dejo propuestas para revisar; si las dejo, "
+    "siguen en la revision (cancelar no las retira)."
+)
 
 
 #: LO QUE LA CORRIDA NO PUDO HACER, DICHO PARA UNA PERSONA.
@@ -458,6 +658,12 @@ CARENCIAS = {
         "la fuente, asi que esa parte solo tiene lo que reconoce el glosario. "
         "La ingesta ha seguido con el resto. Avisa a quien administra el "
         "servicio si se repite.",
+    # Encargo D: material reservado con el servidor local bajo carga a mitad de
+    # la corrida. No se deriva fuera: esa parte se queda sin semantica.
+    "IA_LOCAL_BAJO_CARGA":
+        "Parte de esta fuente es material reservado y el servidor de IA local "
+        "estaba bajo carga, asi que esa parte solo tiene lo que reconoce el "
+        "glosario. El material reservado nunca se envia a un proveedor externo.",
     "SIN_MENCIONES":
         "La fuente se leyo entera, pero ningun nombre del texto figura en el "
         "glosario: no se reconocio ni una sola mencion.",
@@ -487,9 +693,67 @@ CARENCIAS = {
     # P2. Lo publica el handler de la cola a partir del informe del propio
     # adaptador PDF: paginas sin texto nativo que se quedaron sin leer.
     "PDF_PAGINAS_SIN_TEXTO":
-        "Algunas paginas de este PDF no tienen texto extraible (parecen "
-        "escaneadas o son solo imagen) y no se han leido: necesitarian OCR, "
-        "que esta ingesta todavia no hace. El resumen dice cuantas son.",
+        "Algunas paginas de este PDF no tienen texto extraible y no se han "
+        "leido: el OCR no ha encontrado texto impreso en ellas (en blanco, "
+        "dibujos o fotografias) o no esta instalado, y entonces se avisa "
+        "aparte. El resumen dice cuantas son.",
+    # F-3. Las paginas sin texto se quedaron sin leer porque el OCR local NO
+    # esta instalado en el servidor: no es un defecto de la pagina.
+    "PDF_PAGINAS_SIN_OCR":
+        "El OCR local no esta instalado en el servidor, asi que las paginas "
+        "escaneadas de este PDF no se han leido; el resto si. Avisa a quien "
+        "administra el servicio; la pantalla de salud dice que falta.",
+    # F-3. Paginas en las que el OCR FALLO (no se pudieron dibujar, Tesseract
+    # se rompio o agoto su plazo): no son paginas sin texto.
+    "PDF_PAGINAS_OCR_FALLIDO":
+        "En algunas paginas escaneadas de este PDF el OCR ha fallado (no se "
+        "han podido convertir en imagen, o el OCR se ha roto o ha tardado "
+        "demasiado). No es que no tengan texto: no se han podido leer. El "
+        "resumen dice cuales y por que; el resto del documento si se ha "
+        "procesado.",
+    "PDF_PAGINAS_OCR_FUERA_DE_TOPE":
+        "Este PDF tiene mas paginas escaneadas de las que el servidor lee con "
+        "OCR en una sola ingesta; las que pasan del tope no se han leido. El "
+        "resumen dice cuantas son. Divide el documento o pide que se suba el "
+        "tope (S9K_OCR_MAX_PAGINAS).",
+    # F-3. Paginas con una imagen grande y texto nativo propio que se han
+    # tratado como ILUSTRACION: se lee su texto, la imagen no pasa por el OCR.
+    "PDF_PAGINAS_TRATADAS_COMO_ILUSTRACION":
+        "Algunas paginas de este PDF tienen una imagen grande y ademas texto "
+        "propio, y se han tratado como ilustracion: se ha leido su texto, pero "
+        "lo que este escrito dentro de la imagen no se ha leido con OCR. El "
+        "resumen dice cuantas son. Si en realidad son paginas escaneadas, "
+        "avisa a quien administra el servicio.",
+    # F-2. Regiones que se han quedado sin recorte por el tope de la corrida.
+    "RECORTES_FUERA_DE_TOPE":
+        "Esta fuente tiene mas regiones citadas de las que el servidor recorta "
+        "en una sola ingesta; las que pasan del tope se ven en la revision "
+        "como un recuadro sobre la pagina, sin la imagen recortada. El resumen "
+        "dice cuantas son.",
+    "IMAGEN_PAGINAS_SIN_TEXTO":
+        "Algunas paginas de esta imagen no tienen texto impreso que el OCR "
+        "pueda leer; el resto si se ha leido. El resumen dice cuantas son.",
+    "IMAGEN_PAGINAS_OCR_FALLIDO":
+        "En algunas paginas de esta imagen el OCR ha fallado (es demasiado "
+        "grande, no se puede abrir, o el OCR se ha roto o ha tardado demasiado). "
+        "No es que no tengan texto: no se han podido leer. El resumen dice "
+        "cuales y por que.",
+    "IMAGEN_PAGINAS_FUERA_DE_TOPE":
+        "Esta imagen tiene mas paginas de las que el servidor lee con OCR en "
+        "una sola ingesta; las que pasan del tope no se han leido. El resumen "
+        "dice cuantas son.",
+    # F-1/F-5. Solo cuando el OCR ha MEDIDO en la imagen contenido que no es el
+    # texto que ha leido.
+    "IMAGEN_SIN_INTERPRETACION_VISUAL":
+        "Se ha leido el texto impreso de la imagen con OCR. La imagen tiene "
+        "ademas otro contenido (dibujo, mapa, diagrama o sello) que no se ha "
+        "interpretado: necesita interpretacion visual, que no esta "
+        "configurada.",
+    # La frase NEUTRA: no se afirma que haya nada mas que texto.
+    "IMAGEN_SOLO_TEXTO_IMPRESO":
+        "De esta imagen se ha leido el texto impreso con OCR. Las imagenes "
+        "solo se leen como texto: no se describe ni se interpreta su "
+        "contenido visual.",
     # P2-4. Paginas que pypdf no pudo leer: se saltaron y el resto del libro
     # siguio. No es que esten escaneadas: es que no se pueden abrir.
     "PDF_PAGINAS_ILEGIBLES":

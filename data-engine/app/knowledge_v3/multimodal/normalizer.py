@@ -55,6 +55,7 @@ def normalize(
             f"{adapter.name} no extrajo ningun episodio de {source.original_name!r}",
         )
     result = assemble(source, options, output, content_hash_hex, len(content))
+    result.page_images = dict(output.page_images or {})
     result.report["adapter"] = adapter.name
     result.report["adapter_version"] = adapter.version
     result.report["adapter_implementation"] = "stub" if adapter.is_stub else "real"

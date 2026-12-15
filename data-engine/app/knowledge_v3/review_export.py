@@ -7,7 +7,10 @@ Direction is deliberately one way::
 The viewer never imports the engine and this module never imports the viewer.
 Policy: REVIEW is always exported. ABSTAIN and REJECT_INVALID are exported to
 the same package (and remain filterable) so that no engine outcome disappears
-silently. ACCEPT is omitted because it is not a human-review claim.
+silently. ACCEPT is not a human-review claim: it never enters `items`. When
+the package is tied to a run, it travels apart in `accepted_items` so that the
+automatic acceptance policy (`knowledge_v3.aceptacion`) can apply it through
+the canonical seal/APPLY route.
 """
 from __future__ import annotations
 
@@ -16,7 +19,7 @@ import os
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 from .contracts.base import canonical_json, sha256_hash
 from .review_decisions import resolved_proposal_ids
@@ -161,7 +164,58 @@ def _evidence_block(
         page = episode.get("page")
     if isinstance(page, int) and not isinstance(page, bool):
         block["page"] = page
+    # F-2. LA REGION, cuando el fragmento la tiene (OCR de una imagen o de una
+    # pagina escaneada): caja normalizada [0,1] sobre la imagen o la pagina,
+    # tal como la midio el proveedor. Mismo criterio que la pagina: solo si
+    # EXISTE, asi que una fuente de texto queda byte a byte como antes. El
+    # RECORTE de la region no va en el paquete: lo escribe la ingesta aparte
+    # (`knowledge_v3.recortes`), nombrado por el fragmento, y el visor lo sirve
+    # con la misma autorizacion que esta propuesta.
+    region = _region_de(fragment.get("bbox"))
+    if region is not None:
+        block["bbox"] = region
+        fragment_id = fragment.get("fragment_id")
+        if isinstance(fragment_id, str) and fragment_id:
+            block["fragment_id"] = fragment_id
+        media_type = fragment.get("media_type")
+        if isinstance(media_type, str) and media_type:
+            block["media_type"] = media_type
+        # El MARCO: ancho y alto en pixeles de la imagen o la pagina leida,
+        # para pintar la caja con la proporcion real (no sobre un cuadrado).
+        marco = marco_de(fragment.get("metadata"))
+        if marco is not None:
+            block["frame"] = marco
     return block
+
+
+def marco_de(metadata: Any) -> Optional[dict[str, int]]:
+    """`{width, height}` en pixeles desde `frame_width`/`frame_height`; si no, `None`."""
+    if not isinstance(metadata, dict):
+        return None
+    ancho, alto = metadata.get("frame_width"), metadata.get("frame_height")
+    for valor in (ancho, alto):
+        if isinstance(valor, bool) or not isinstance(valor, int) or valor <= 0:
+            return None
+    return {"width": ancho, "height": alto}
+
+
+#: Las cuatro medidas de una caja de evidencia (`_common-v3#/$defs/bbox`).
+CAMPOS_BBOX = ("x", "y", "width", "height")
+
+
+def _region_de(bbox: Any) -> Optional[dict[str, float]]:
+    """`{x, y, width, height}` en [0,1] si `bbox` es una caja valida; si no, `None`."""
+    if not isinstance(bbox, dict):
+        return None
+    region: dict[str, float] = {}
+    for campo in CAMPOS_BBOX:
+        valor = bbox.get(campo)
+        if isinstance(valor, bool) or not isinstance(valor, (int, float)):
+            return None
+        if not 0.0 <= float(valor) <= 1.0:
+            return None
+        region[campo] = float(valor)
+    return region
 
 
 def _resolved_entity_id(resolution: dict[str, Any]) -> Any:
@@ -205,8 +259,26 @@ def run_plan_material(result: Any) -> tuple[Any, dict[str, Any]]:
     return None, {}
 
 
-def review_documents(result: Any, *, workspace: str) -> list[dict[str, Any]]:
-    """Adapt a real PipelineResult without inventing absent data."""
+#: Lo que el motor da por bueno. NO va a la cola de revision (`items`): viaja
+#: aparte, en `accepted_items`, para que la politica de aceptacion automatica
+#: (`knowledge_v3.aceptacion`, C1) pueda incorporarlo por la ruta canonica.
+ACCEPTED_DECISIONS = frozenset({"ACCEPT"})
+
+#: Clave del SOBRE donde viajan las propuestas que el motor acepto.
+ACCEPTED_ITEMS_KEY = "accepted_items"
+
+
+def review_documents(
+    result: Any,
+    *,
+    workspace: str,
+    decisions: "frozenset[str] | set[str]" = EXPORTED_DECISIONS,
+) -> list[dict[str, Any]]:
+    """Adapt a real PipelineResult without inventing absent data.
+
+    `decisions` elige que veredictos del motor se adaptan. Por omision, los de
+    revision (`EXPORTED_DECISIONS`), exactamente como siempre.
+    """
     documents: list[dict[str, Any]] = []
     config = getattr(result, "config_declared", {}) or {}
     for run in getattr(result, "runs", ()):
@@ -223,7 +295,7 @@ def review_documents(result: Any, *, workspace: str) -> list[dict[str, Any]]:
         for decision_value in getattr(run, "decisions", ()):
             decision = _dict(decision_value)
             outcome = str(decision.get("decision") or "UNKNOWN")
-            if outcome not in EXPORTED_DECISIONS:
+            if outcome not in decisions:
                 continue
             claim_id = decision.get("claim_id")
             claim = claims.get(claim_id)
@@ -457,6 +529,14 @@ def run_entity_altas(
         names_by_mention=nombres,
         catalog_by_entity=catalogo,
     )
+    # LA ACCION DEL RESOLUTOR, tal cual. Distingue un alta ASENTADA
+    # (`CREATE_NEW`: tipo conocido, confianza >= 0.90, sin rival; docs/v3/04
+    # §3) de una provisional o de un enlace degradado. Es lo que la politica de
+    # aceptacion automatica lee; aqui no se interpreta.
+    accion_por_resolucion = {
+        str(fila.get("resolution_id") or ""): fila.get("action")
+        for fila in resoluciones
+    }
     altas: dict[str, dict[str, Any]] = {}
     for decision in ledger.altas:
         entity_id = decision.entity_id
@@ -470,6 +550,8 @@ def run_entity_altas(
             "reason_codes": list(decision.reason_codes),
             "mention_ids": list(decision.mention_ids),
             "confidence": decision.confidence,
+            "resolution_action": accion_por_resolucion.get(
+                str(decision.resolution_id or "")),
         }
     return altas
 
@@ -595,9 +677,25 @@ def export_review_package(
         if doc["proposal_id"] in resolved
     ]
     documents = pending
+    # LO QUE EL MOTOR ACEPTO (C1 de `knowledge_v3.aceptacion`). Hasta este corte
+    # se omitia y, como la ruta de la UI solo aplica lo aprobado, ningun
+    # `ACCEPT` llegaba al grafo por el producto. Viaja APARTE de `items`: la
+    # cola de revision no lo ve y el recuento de «propuestas para revisar» no
+    # cambia. Solo con `run` (corrida identificada, unica que se puede sellar);
+    # sin `run`, o sin aceptadas, el cuerpo es byte a byte el de antes.
+    accepted: list[dict[str, Any]] = []
+    if run:
+        for doc in review_documents(result, workspace=workspace,
+                                    decisions=ACCEPTED_DECISIONS):
+            if doc["proposal_id"] in resolved:
+                consumed.append(resolved[doc["proposal_id"]].to_dict())
+            else:
+                accepted.append(doc)
     package_body: dict[str, Any] = {
         "workspace": workspace, "items": documents, "resolved": consumed,
     }
+    if accepted:
+        package_body[ACCEPTED_ITEMS_KEY] = accepted
     # ATRIBUCION A LA CORRIDA (Slice 2 · Corte 4).
     #
     # Va en el SOBRE, no dentro de cada documento. La diferencia importa: el
@@ -623,13 +721,16 @@ def export_review_package(
         # la unidad sobre la que el operador sella y aplica. Sin `run` (CLI,
         # arneses) el cuerpo del paquete sigue siendo byte a byte el de antes y
         # conserva su digest historico.
+        # El contexto cubre TAMBIEN lo aceptado: sin su decision, sus anclas y
+        # su procedencia, una aceptada no se podria sellar.
+        con_contexto = documents + accepted
         contexto = plan_context_from_run(
             plan_doc,
             decisions_by_claim,
-            documents,
-            entity_anchors=run_entity_anchors(result, documents),
-            entity_altas=run_entity_altas(result, documents),
-            provenance=run_provenance_material(result, documents, decisions_by_claim),
+            con_contexto,
+            entity_anchors=run_entity_anchors(result, con_contexto),
+            entity_altas=run_entity_altas(result, con_contexto),
+            provenance=run_provenance_material(result, con_contexto, decisions_by_claim),
             known_from_session=known_from_session,
             visibility=visibility,
         )
@@ -647,7 +748,11 @@ def export_review_package(
     )
     if target.exists():
         return exported
-    fd, temporary = tempfile.mkstemp(prefix=".review-", suffix=".tmp", dir=output_dir)
+    # El PID en el nombre dice de QUIEN es el temporal: si a este proceso lo
+    # paran a mitad (J-1), quien lo paro retira SOLO los suyos, nunca el de otro
+    # exportador que escribe en la misma carpeta (`jobs.limites`).
+    fd, temporary = tempfile.mkstemp(prefix=f".review-{os.getpid()}-", suffix=".tmp",
+                                     dir=output_dir)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(canonical_json(package_body) + "\n")
@@ -661,6 +766,7 @@ def export_review_package(
 
 
 __all__ = [
-    "EXPORTED_DECISIONS", "ReviewPackageExport", "export_review_package",
+    "EXPORTED_DECISIONS", "ACCEPTED_DECISIONS", "ACCEPTED_ITEMS_KEY",
+    "ReviewPackageExport", "export_review_package",
     "review_documents", "run_plan_material", "run_entity_altas",
 ]

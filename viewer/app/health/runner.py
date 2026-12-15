@@ -91,6 +91,11 @@ def build_default_config() -> Dict[str, Any]:
         # catalogo de fuentes (entorno > .env). Opcional: nunca UNHEALTHY.
         "vault": {"vault_root": _gob("S9K_VAULT_ROOT"),
                   "require_mount": _gob("S9K_VAULT_REQUIRE_MOUNT")},
+        # F-1/F-3: el OCR local del WORKER. No se leen aqui las variables del
+        # visor: `check_ocr` lee el entorno vivo de la unidad del worker y lo
+        # resuelve con la misma funcion que el worker (o dice «no verificable»).
+        "ocr": {"unidad": os.environ.get("S9K_HEALTH_WORKER_UNIT",
+                                         "s9-knowledge-worker.service")},
     }
 
 
@@ -112,6 +117,8 @@ _REGISTRY: Dict[str, Callable[[Dict[str, Any]], ComponentResult]] = {
     "state_runtime": lambda c: checks.check_state_runtime(**c),
     # Criterio 7 (H-06/H-08): VAULT AVAILABLE / READ_ONLY / UNAVAILABLE / UNMEASURABLE (opcional).
     "vault": lambda c: checks.check_vault(**c),
+    # F-1/F-3: OCR local (Tesseract + idioma + pdftoppm). DEGRADED si falta.
+    "ocr": lambda c: checks.check_ocr(**c),
 }
 
 COMPONENT_NAMES: List[str] = list(_REGISTRY.keys())

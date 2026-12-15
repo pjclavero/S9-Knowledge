@@ -77,6 +77,29 @@ ALL_EVENT_TYPES += [
     WORKSPACE_SELECTED, WORKSPACE_ACCESS_GRANTED, WORKSPACE_ACCESS_REVOKED,
 ]
 
+# J-1 / G-1 — acciones de operaciones desde la web o la API: reintentar,
+# cancelar o ignorar un trabajo, y deshacer un apply. El resultado dice si se
+# hizo (`success`) o se rechazo por el estado (`rejected`, con su codigo); los
+# rechazos por rol o CSRF van como `ACCESS_DENIED` (`app.auditoria_operaciones`).
+JOB_ACTION = "JOB_ACTION"
+APPLY_ROLLBACK = "APPLY_ROLLBACK"
+
+ALL_EVENT_TYPES += [JOB_ACTION, APPLY_ROLLBACK]
+
+# Encargo D — proveedores de IA administrados desde la web. Ningún evento lleva
+# la credencial: sólo si cambió («cambiada», «borrada», «sin cambios»).
+AI_PROVIDER_SAVED = "AI_PROVIDER_SAVED"
+AI_PROVIDER_STATE_CHANGED = "AI_PROVIDER_STATE_CHANGED"
+AI_PROVIDER_DELETED = "AI_PROVIDER_DELETED"
+AI_FUNCTION_ASSIGNED = "AI_FUNCTION_ASSIGNED"
+AI_POLICY_UPDATED = "AI_POLICY_UPDATED"
+AI_PROVIDER_TESTED = "AI_PROVIDER_TESTED"
+
+ALL_EVENT_TYPES += [
+    AI_PROVIDER_SAVED, AI_PROVIDER_STATE_CHANGED, AI_PROVIDER_DELETED,
+    AI_FUNCTION_ASSIGNED, AI_POLICY_UPDATED, AI_PROVIDER_TESTED,
+]
+
 # ---------------------------------------------------------------------------
 # Helpers de registro
 # ---------------------------------------------------------------------------

@@ -80,6 +80,7 @@
     {% if row.evidence_page is number %}
       <p data-role="pagina-de-la-evidencia">página {{ row.evidence_page }}</p>
     {% endif %}
+    {% include "chassis/_region_de_la_evidencia.html" %}
     {% if row.has_evidence %}
       <p>{{ row.evidence_before | e }}<mark>{{ row.evidence_literal | e }}</mark>{{ row.evidence_after | e }}</p>
     {% else %}

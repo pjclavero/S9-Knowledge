@@ -284,6 +284,54 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# 14. OCR local (F-1/F-3): tesseract-ocr + tesseract-ocr-spa + poppler-utils
+# ---------------------------------------------------------------------------
+# Sin ellos el servicio arranca y lee texto y PDF con texto, pero una imagen o
+# un PDF escaneado termina en OCR_NO_DISPONIBLE. Por eso es ADVERTENCIA, no
+# bloqueo; la pantalla de salud lo repite.
+ocr_cmd="${S9K_TESSERACT_CMD:-tesseract}"
+ocr_idioma="${S9K_OCR_IDIOMA:-spa}"
+if command -v "${ocr_cmd}" >/dev/null 2>&1; then
+    ok "OCR: tesseract presente (${ocr_cmd})"
+    ocr_langs="$("${ocr_cmd}" --list-langs 2>&1 || true)"
+    for ocr_l in ${ocr_idioma//+/ }; do
+        # La MISMA tabla que el worker (`knowledge_v3/ocr_config.CODIGOS_DE_IDIOMA`):
+        # `es` es `spa` tambien aqui.
+        ocr_l="${ocr_l%%-*}"
+        case "${ocr_l,,}" in
+            de) ocr_l=deu ;; en) ocr_l=eng ;; es) ocr_l=spa ;;
+            fr) ocr_l=fra ;; it) ocr_l=ita ;; pt) ocr_l=por ;;
+            *) ocr_l="${ocr_l,,}" ;;
+        esac
+        if printf '%s\n' "${ocr_langs}" | grep -qx "${ocr_l}"; then
+            ok "OCR: idioma ${ocr_l} instalado"
+        else
+            avso "OCR: falta el idioma ${ocr_l} de tesseract (paquete tesseract-ocr-${ocr_l}); imagenes y PDF escaneados terminaran en OCR_NO_DISPONIBLE"
+        fi
+    done
+else
+    avso "OCR: tesseract no instalado (paquetes tesseract-ocr tesseract-ocr-spa); imagenes y PDF escaneados terminaran en OCR_NO_DISPONIBLE"
+fi
+raster_cmd="${S9K_PDFTOPPM_CMD:-pdftoppm}"
+if command -v "${raster_cmd}" >/dev/null 2>&1; then
+    ok "OCR: pdftoppm presente (${raster_cmd})"
+else
+    avso "OCR: pdftoppm no instalado (paquete poppler-utils); los PDF escaneados terminaran en OCR_NO_DISPONIBLE"
+fi
+# El directorio temporal del OCR, si se declara, tiene que existir y poderse
+# escribir; y tiene que ser LOCAL (no compartido entre hosts o contenedores).
+# Si no, imagenes y PDF escaneados terminan en OCR_TEMPORAL_NO_DISPONIBLE.
+if [ -n "${S9K_OCR_TMPDIR:-}" ]; then
+    if [ -d "${S9K_OCR_TMPDIR}" ] && [ -w "${S9K_OCR_TMPDIR}" ] && [ -x "${S9K_OCR_TMPDIR}" ]; then
+        ok "OCR: directorio temporal S9K_OCR_TMPDIR presente y escribible"
+    else
+        avso "OCR: S9K_OCR_TMPDIR no existe o no se puede escribir; imagenes y PDF escaneados terminaran en OCR_TEMPORAL_NO_DISPONIBLE"
+    fi
+else
+    ok "OCR: directorio temporal del sistema (S9K_OCR_TMPDIR no declarada)"
+fi
+
+# ---------------------------------------------------------------------------
 # Resumen
 # ---------------------------------------------------------------------------
 log "=== Resumen preflight: ${warns} advertencias, ${blocks} bloqueos ==="

@@ -3,12 +3,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import secrets
 import sqlite3
 import sys
 import time
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
+
+
+log = logging.getLogger(__name__)
 
 
 def canonical(value: Any) -> str:
@@ -71,6 +77,14 @@ CREATE TABLE IF NOT EXISTS sealed_plans (
   provenance_json TEXT,
   altas_omitidas_json TEXT,
   projections_omitted_json TEXT,
+  rollback_json TEXT,
+  state_before_rollback TEXT,
+  rolled_back_at TEXT,
+  rollback_outcome_json TEXT,
+  rollback_claimed_at TEXT,
+  latido_at TEXT,
+  reserva_token TEXT,
+
   existing_entities_json TEXT,
   insumos_json TEXT,
   UNIQUE (workspace, job_id, revision)
@@ -91,6 +105,32 @@ CREATE TABLE IF NOT EXISTS entity_enlaces (
   approved_by TEXT NOT NULL,
   approved_at TEXT NOT NULL,
   PRIMARY KEY (workspace, job_id, entity_id)
+);
+CREATE TABLE IF NOT EXISTS politica_ajustes (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  clave TEXT NOT NULL,
+  valor TEXT NOT NULL,
+  quien TEXT NOT NULL,
+  cuando TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS aceptacion_corridas (
+  workspace TEXT NOT NULL,
+  job_id TEXT NOT NULL,
+  politica TEXT NOT NULL,
+  estado TEXT NOT NULL,
+  resumen_json TEXT,
+  reclamada_at TEXT NOT NULL,
+  procesada_at TEXT,
+  PRIMARY KEY (workspace, job_id)
+);
+CREATE TABLE IF NOT EXISTS aceptacion_excepciones (
+  workspace TEXT NOT NULL,
+  job_id TEXT NOT NULL,
+  proposal_id TEXT NOT NULL,
+  grupo TEXT NOT NULL,
+  etiqueta TEXT NOT NULL,
+  motivos_json TEXT NOT NULL,
+  PRIMARY KEY (workspace, job_id, proposal_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sealed_plan_vigente
   ON sealed_plans(workspace, job_id) WHERE state='sealed';
@@ -230,6 +270,29 @@ class SQLiteReviewStore:
         # omitidas: antes solo iba al log y al acuse del sellado, y un plan
         # `applied` no decia que le faltaba una arista que el operador aprobo.
         ("sealed_plans", "projections_omitted_json", "TEXT"),
+        # G-1 (H-14). DESHACER DESDE LA WEB. El documento de reversion que el
+        # writer emite al aplicar (`salida.rollback`) moria en memoria: el panel
+        # aplicaba y no podia deshacer. Se guarda con el plan, en la MISMA
+        # transaccion que cierra el apply. Es una LISTA: un apply parcial que se
+        # reconcilia escribe dos veces, y cada vez el writer documenta solo lo
+        # que escribio en esa pasada.
+        ("sealed_plans", "rollback_json", "TEXT"),
+        # El estado al que se vuelve si la reversion no termina limpia (para
+        # poder reintentarla), el momento en que se deshizo, y el acta del
+        # ULTIMO intento, que es lo que la pantalla cuenta.
+        ("sealed_plans", "state_before_rollback", "TEXT"),
+        ("sealed_plans", "rolled_back_at", "TEXT"),
+        ("sealed_plans", "rollback_outcome_json", "TEXT"),
+        # Cuando se tomo para deshacer: es lo que permite dar por interrumpida
+        # una reversion que se quedo en `rolling_back` (el proceso murio).
+        ("sealed_plans", "rollback_claimed_at", "TEXT"),
+        # El LATIDO de quien tiene la reserva (`applying` / `rolling_back`): una
+        # reserva esta VIVA solo si su latido es reciente. Y el TOKEN de la
+        # reserva de deshacer: el desenlace solo se escribe sobre la reserva
+        # que lo produjo (revision de #310).
+        ("sealed_plans", "latido_at", "TEXT"),
+        ("sealed_plans", "reserva_token", "TEXT"),
+
         # RC2-05 (#301). LO QUE EL SELLADO VIO YA EN EL GRAFO (entidad,
         # origen, enlace aprobado) y LOS INSUMOS con los que se sello
         # (decisiones aprobadas, altas y enlaces). Lo primero lo pinta la
@@ -422,6 +485,17 @@ class SQLiteReviewStore:
     #: es el unico desde el que la reconciliacion vuelve a intentarlo.
     ESTADO_PARCIAL = "partial"
     ESTADO_SUPERSEDIDO = "superseded"
+    #: G-1. Se esta deshaciendo: tomado para la reversion, como `applying` lo
+    #: es para el apply. Si el proceso muere aqui, nadie lo lee como deshecho.
+    ESTADO_REVIRTIENDO = "rolling_back"
+    #: G-1. Deshecho LIMPIO: el writer revirtio sin residuos. Se puede volver
+    #: a preparar y a anadir (la reversion retira las marcas de idempotencia).
+    ESTADO_REVERTIDO = "rolled_back"
+    #: G-1. La reversion SE EJECUTO y no salio limpia (quedo algo, o una parte
+    #: no se podia deshacer). No es `applied` --ya se borro algo-- ni
+    #: `rolled_back`. Desde aqui se puede volver a intentar: es idempotente.
+    ESTADO_REVERSION_INCOMPLETA = "rollback_incomplete"
+    ESTADOS_REVERSIBLES = (ESTADO_APLICADO, ESTADO_PARCIAL, ESTADO_REVERSION_INCOMPLETA)
 
     def _supersede_sealed(self, connection: sqlite3.Connection, workspace: str) -> int:
         """Invalida el plan vigente de CADA corrida del workspace. Nunca lo edita.
@@ -833,11 +907,31 @@ class SQLiteReviewStore:
             # procedencia comprueba la ausencia antes de crear. Volver a
             # `sealed` no serviria: `sealed` significa "todavia no se toco el
             # grafo", y aqui SI se toco.
+            # Una reversion HUERFANA de este juego (su LATIDO caduco: el proceso
+            # murio) no puede bloquear sus applies para siempre: se da por
+            # interrumpida aqui mismo, en la transaccion de la reserva. Las que
+            # quedan en `rolling_back` estan VIVAS, y esas si bloquean.
+            fila_plan = connection.execute(
+                "SELECT workspace FROM sealed_plans WHERE plan_id=?", (plan_id,)
+            ).fetchone()
+            if fila_plan is not None:
+                self._liberar_huerfanas_en(
+                    connection, now=now, workspace=fila_plan["workspace"])
+            # G-1 (docs/v3/58 §4): NO se aplica en un juego mientras en ese
+            # mismo juego se esta deshaciendo algo. La reversion comprueba sus
+            # dependientes dentro de su transaccion, pero una afirmacion nueva
+            # que nombre una entidad solo por propiedad no toma su cerrojo; esta
+            # exclusion es la que cierra esa ventana. Misma transaccion
+            # `IMMEDIATE` que la reserva: o se ve la reversion o se toma el plan.
             cursor = connection.execute(
-                """UPDATE sealed_plans SET state=?, applied_at=?
-                   WHERE plan_id=? AND state IN (?, ?)""",
-                (self.ESTADO_EN_VUELO, now, plan_id,
-                 self.ESTADO_SELLADO, self.ESTADO_PARCIAL),
+                """UPDATE sealed_plans SET state=?, applied_at=?, latido_at=?
+                   WHERE plan_id=? AND state IN (?, ?)
+                     AND NOT EXISTS (
+                       SELECT 1 FROM sealed_plans otro
+                        WHERE otro.workspace = sealed_plans.workspace
+                          AND otro.state = ?)""",
+                (self.ESTADO_EN_VUELO, now, now, plan_id,
+                 self.ESTADO_SELLADO, self.ESTADO_PARCIAL, self.ESTADO_REVIRTIENDO),
             )
             tomado = (cursor.rowcount or 0) == 1
             row = connection.execute(
@@ -845,18 +939,97 @@ class SQLiteReviewStore:
             ).fetchone()
             if row is None:
                 raise KeyError(plan_id)
+            revirtiendo = False
             if tomado:
                 self._audit(connection, row["workspace"], {
                     "event": "REVIEW_PLAN_APPLY_CLAIMED",
                     "plan_id": plan_id,
                     "job_id": row["job_id"],
                 })
-        return {"claimed": tomado, "plan": dict(row)}
+            else:
+                revirtiendo = self._hay_en_estado(
+                    connection, row["workspace"], self.ESTADO_REVIRTIENDO)
+        return {"claimed": tomado, "plan": dict(row), "reversion_en_curso": revirtiendo}
+
+    @staticmethod
+    def _hay_en_estado(connection, workspace: str, estado: str,
+                       salvo_plan: str | None = None) -> bool:
+        fila = connection.execute(
+            "SELECT 1 FROM sealed_plans WHERE workspace=? AND state=? AND plan_id<>? LIMIT 1",
+            (workspace, estado, salvo_plan or ""),
+        ).fetchone()
+        return fila is not None
+
+    # -- latido de las reservas (revision de #310) -----------------------------
+    #
+    # Una reserva (`applying`, `rolling_back`) dice «alguien esta escribiendo en
+    # el grafo». Que ese alguien siga VIVO no lo dice el reloj de arranque (una
+    # reversion lenta de verdad pasaria por muerta), sino su LATIDO: el proceso
+    # que la tiene lo renueva cada `LATIDO_S` segundos desde un hilo aparte,
+    # tambien mientras espera a Neo4j. Viva = latido de hace menos de
+    # `LATIDO_VIVO_S` (3 latidos). Sin latido reciente, huerfana.
+
+    #: Cada cuanto renueva su latido quien tiene una reserva.
+    LATIDO_S = 10
+    #: Una reserva esta viva si su latido tiene menos de esto (3 latidos).
+    LATIDO_VIVO_S = 3 * LATIDO_S
+
+    def _limite_de_vida(self, now: str, plazo_s: int | None = None) -> str | None:
+        """La hora antes de la cual un latido ya no es de alguien vivo."""
+        plazo = self.LATIDO_VIVO_S if plazo_s is None else plazo_s
+        try:
+            return (datetime.strptime(now, "%Y-%m-%dT%H:%M:%SZ")
+                    - timedelta(seconds=plazo)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            log.warning("hora ilegible al medir un latido: %r", now)
+            return None
+
+    def _hay_viva_en_estado(self, connection, workspace: str, estado: str, *,
+                            now: str, salvo_plan: str | None = None) -> bool:
+        """¿Hay en el juego una reserva en ``estado`` con latido RECIENTE?
+
+        Una reserva huerfana (sin latido reciente) no cuenta: no hay nadie
+        escribiendo. Con una hora ilegible no se puede medir: cuenta como viva
+        (en la duda se espera, no se pisa).
+        """
+        limite = self._limite_de_vida(now)
+        if limite is None:
+            return self._hay_en_estado(connection, workspace, estado, salvo_plan)
+        fila = connection.execute(
+            "SELECT 1 FROM sealed_plans WHERE workspace=? AND state=? AND plan_id<>? "
+            "AND coalesce(latido_at, '') >= ? LIMIT 1",
+            (workspace, estado, salvo_plan or "", limite),
+        ).fetchone()
+        return fila is not None
+
+    def reserva_viva(self, fila: dict, *, now: str) -> bool:
+        """¿La reserva de ``fila`` (`applying`/`rolling_back`) tiene latido reciente?"""
+        limite = self._limite_de_vida(now)
+        latido = (fila.get("latido_at") if hasattr(fila, "get") else None) or ""
+        return limite is None or latido >= limite
+
+    def renovar_latido(self, *, plan_id: str, now: str, token: str | None = None) -> bool:
+        """Renueva el latido de una reserva. `False` si ya no es de quien late.
+
+        Con ``token`` (deshacer), solo la reserva con ese token; sin el (apply),
+        la reserva `applying` del plan, que nadie mas libera.
+        """
+        with self.transaction() as connection:
+            if token is not None:
+                cursor = connection.execute(
+                    "UPDATE sealed_plans SET latido_at=? WHERE plan_id=? AND state=? "
+                    "AND reserva_token=?",
+                    (now, plan_id, self.ESTADO_REVIRTIENDO, token))
+            else:
+                cursor = connection.execute(
+                    "UPDATE sealed_plans SET latido_at=? WHERE plan_id=? AND state=?",
+                    (now, plan_id, self.ESTADO_EN_VUELO))
+            return (cursor.rowcount or 0) == 1
 
     def record_apply_result(
         self, *, plan_id: str, apply_id, ok: bool, now: str,
         applied_operations: int = 0, notes: list | None = None,
-        complete: bool = True,
+        complete: bool = True, rollback: dict | None = None,
     ) -> None:
         """Deja el desenlace REAL del apply sobre el plan EN VUELO.
 
@@ -899,6 +1072,11 @@ class SQLiteReviewStore:
                      canonical(sorted(set(notes or ()))), plan_id,
                      self.ESTADO_EN_VUELO),
                 )
+                if rollback is not None:
+                    # G-1. El documento de reversion, en la MISMA transaccion
+                    # que el desenlace: no puede existir un `applied` sin lo
+                    # necesario para deshacerlo, ni al reves.
+                    self._anadir_reversion(connection, row, plan_id, rollback)
             else:
                 connection.execute(
                     """UPDATE sealed_plans
@@ -954,6 +1132,260 @@ class SQLiteReviewStore:
             and e["code"] != "PROJECTION_NEGATED_FACT"
         ] if isinstance(entradas, list) else []
 
+    # -- G-1 (H-14): deshacer lo aplicado ---------------------------------
+
+    @staticmethod
+    def documentos_de_reversion(row) -> list:
+        """Los documentos de reversion guardados con el plan, en orden de apply.
+
+        Lista vacia = NO CONSTA (plan aplicado antes de que se guardaran, o fila
+        corrupta): la pantalla lo dice como ausencia, no como «nada que hacer».
+        """
+        try:
+            crudo = row["rollback_json"]
+        except (KeyError, IndexError):
+            return []
+        if not crudo:
+            return []
+        try:
+            documentos = json.loads(crudo)
+        except (TypeError, ValueError):
+            return []
+        if not isinstance(documentos, list):
+            return []
+        return [d for d in documentos if isinstance(d, dict)]
+
+    def _anadir_reversion(self, connection, row, plan_id: str, rollback: dict) -> None:
+        documentos = self.documentos_de_reversion(row)
+        documentos.append(rollback)
+        connection.execute(
+            "UPDATE sealed_plans SET rollback_json=? WHERE plan_id=?",
+            (canonical(documentos), plan_id),
+        )
+
+    def plan_por_apply_id(self, apply_id: str):
+        """La fila del plan que produjo ``apply_id``, o `None`."""
+        with self.connection() as connection:
+            row = connection.execute(
+                """SELECT * FROM sealed_plans WHERE apply_id=?
+                   ORDER BY revision DESC LIMIT 1""",
+                (apply_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def claim_for_rollback(self, *, plan_id: str, now: str) -> dict:
+        """Toma el plan para DESHACERLO. Atomico, como `claim_for_apply`.
+
+        Solo desde `applied` o `partial`, y recordando desde cual: si la
+        reversion no termina limpia se vuelve a ese estado y se puede
+        reintentar (la reversion es idempotente: borra por clave durable).
+        """
+        with self.transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM sealed_plans WHERE plan_id=?", (plan_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(plan_id)
+            previo = row["state"]
+            tomado = False
+            # G-1 (docs/v3/58 §4): no se deshace mientras en el MISMO juego hay
+            # un apply en vuelo VIVO (su escritura podria apoyarse en lo que se
+            # va a quitar). Es la otra mitad de la exclusion de `claim_for_apply`.
+            # Un `applying` HUERFANO (sin latido reciente) no escribe nada: no
+            # bloquea a OTROS planes del juego. El suyo sigue sin poder
+            # deshacerse (no esta en un estado reversible; eso es G-2).
+            aplicando = self._hay_viva_en_estado(
+                connection, row["workspace"], self.ESTADO_EN_VUELO, now=now,
+                salvo_plan=plan_id)
+            token = secrets.token_hex(16)
+            if previo in self.ESTADOS_REVERSIBLES and not aplicando:
+                # Desde una reversion incompleta se conserva el estado de
+                # ANTES de la primera: es el del apply, no el del intento.
+                origen = (
+                    row["state_before_rollback"] or self.ESTADO_APLICADO
+                    if previo == self.ESTADO_REVERSION_INCOMPLETA else previo
+                )
+                cursor = connection.execute(
+                    """UPDATE sealed_plans
+                       SET state=?, state_before_rollback=?, rollback_claimed_at=?,
+                           latido_at=?, reserva_token=?
+                       WHERE plan_id=? AND state=?""",
+                    (self.ESTADO_REVIRTIENDO, origen, now, now, token, plan_id, previo),
+                )
+                tomado = (cursor.rowcount or 0) == 1
+            if tomado:
+                self._audit(connection, row["workspace"], {
+                    "event": "REVIEW_PLAN_ROLLBACK_CLAIMED",
+                    "plan_id": plan_id,
+                    "job_id": row["job_id"],
+                    "apply_id": row["apply_id"] or "",
+                    "at": now,
+                })
+        return {"claimed": tomado, "plan": dict(row), "previo": previo,
+                "apply_en_curso": aplicando, "token": token if tomado else None}
+
+    def record_rollback_result(
+        self, *, plan_id: str, ok: bool, now: str, operator: str, acta: dict,
+        token: str | None = None,
+    ) -> bool:
+        """Deja el desenlace REAL de la reversion sobre el plan tomado.
+
+        Limpia -> `rolled_back`. Se ejecuto y no salio limpia ->
+        `rollback_incomplete` (algo se borro: ya no es `applied`). No llego a
+        borrar nada (sin permiso, sin auditoria, con dependientes, sin
+        conexion) -> el estado previo. En todos los casos se guarda el acta del
+        intento: la pantalla cuenta que se intento y que paso, y se puede
+        volver a intentar.
+
+        EL DESENLACE NO PISA A OTRO (revision de #310). Se escribe solo sobre la
+        reserva que lo produjo: `state='rolling_back' AND reserva_token=?`. Si
+        la reserva ya no es esa (se dio por huerfana y la tomo otro intento),
+        el estado NO se toca y el desenlace real va a la cadena como
+        `REVIEW_PLAN_ROLLBACK_RESULT_AFTER_RELEASE`, para que no se pierda.
+        Devuelve si se escribio sobre la reserva.
+        """
+        with self.transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM sealed_plans WHERE plan_id=?", (plan_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(plan_id)
+            try:
+                anterior = json.loads(row["rollback_outcome_json"] or "{}")
+            except (TypeError, ValueError):
+                anterior = {}
+            if not isinstance(anterior, dict):
+                anterior = {}
+            informe_previo = anterior.get("report") or anterior.get("previous_report")
+            ya_borro = acta.get("report") is not None or informe_previo is not None
+            acta = dict(acta)
+            if acta.get("report") is None and informe_previo is not None:
+                # Se conserva el informe del intento que SI borro: es lo que
+                # explica por que el plan ya no esta como lo dejo el apply.
+                acta["previous_report"] = informe_previo
+            if ok:
+                destino = self.ESTADO_REVERTIDO
+            elif ya_borro or acta.get("borrado_incierto"):
+                # Este intento, o uno anterior, llego a ejecutarse: el grafo ya
+                # no es el del apply, aunque este intento no tocara nada. Y si
+                # NO SE SABE cuanto se borro (la conexion cayo al confirmar),
+                # tampoco se puede volver a `applied`: eso afirmaria que el
+                # grafo esta intacto.
+                destino = self.ESTADO_REVERSION_INCOMPLETA
+            else:
+                destino = row["state_before_rollback"] or self.ESTADO_APLICADO
+            cursor = connection.execute(
+                """UPDATE sealed_plans
+                   SET state=?, rolled_back_at=?, rollback_outcome_json=?,
+                       reserva_token=NULL
+                   WHERE plan_id=? AND state=?
+                     AND coalesce(reserva_token, '') = ?""",
+                (destino, now if ok else row["rolled_back_at"], canonical(acta),
+                 plan_id, self.ESTADO_REVIRTIENDO, token or ""),
+            )
+            if (cursor.rowcount or 0) != 1:
+                # La reserva ya no era esta: NO se escribe el estado. El
+                # desenlace REAL de Neo4j queda en la cadena.
+                self._audit(connection, row["workspace"], {
+                    "event": "REVIEW_PLAN_ROLLBACK_RESULT_AFTER_RELEASE",
+                    "plan_id": plan_id,
+                    "job_id": row["job_id"],
+                    "apply_id": row["apply_id"] or "",
+                    "operator": operator,
+                    "ok": bool(ok),
+                    "outcome": str(acta.get("outcome") or ""),
+                    "hechos": acta.get("hechos") or {},
+                    "borrado_incierto": bool(acta.get("borrado_incierto")),
+                    "estado_encontrado": row["state"],
+                    "at": now,
+                })
+                return False
+            self._audit(connection, row["workspace"], {
+                "event": "REVIEW_PLAN_ROLLED_BACK" if ok else "REVIEW_PLAN_ROLLBACK_FAILED",
+                "plan_id": plan_id,
+                "job_id": row["job_id"],
+                "apply_id": row["apply_id"] or "",
+                "operator": operator,
+                "outcome": str(acta.get("outcome") or ""),
+                "hechos": acta.get("hechos") or {},
+                "dependents": len(acta.get("dependents") or ()),
+                "borrado_incierto": bool(acta.get("borrado_incierto")),
+                "at": now,
+            })
+        return True
+
+    #: Sin latido durante esto, una reversion se da por interrumpida. NO es
+    #: cuanto puede durar: una reversion lenta que sigue latiendo no se libera
+    #: nunca (revision de #310); solo la que dejo de latir.
+    PLAZO_REVERSION_HUERFANA_S = LATIDO_VIVO_S
+
+    def liberar_reversiones_huerfanas(self, *, now: str, workspace: str | None = None,
+                                      plazo_s: int | None = None) -> list[str]:
+        """`rolling_back` HUERFANOS -> `rollback_incomplete`. Devuelve sus `plan_id`.
+
+        Como el `running` huerfano de la cola: si el proceso que deshacia murio
+        (reinicio, OOM), la fila se quedaria en `rolling_back` para siempre y
+        la pantalla diria `ROLLBACK_IN_FLIGHT` sin fin. Cuando su LATIDO
+        caduca (no cuando pasa un tiempo desde que empezo) se da
+        por INTERRUMPIDA, y como no se sabe si llego a confirmar el borrado,
+        va a `rollback_incomplete` con `borrado_incierto` (nunca de vuelta a
+        `applied`): se puede reintentar, y repetirla no borra de mas.
+        """
+        with self.transaction() as connection:
+            return self._liberar_huerfanas_en(
+                connection, now=now, workspace=workspace, plazo_s=plazo_s)
+
+    def _liberar_huerfanas_en(self, connection, *, now: str, workspace: str | None,
+                              plazo_s: int | None = None) -> list[str]:
+        """Lo mismo, DENTRO de una transaccion ya abierta (la de quien toma un plan)."""
+        plazo = self.PLAZO_REVERSION_HUERFANA_S if plazo_s is None else plazo_s
+        # Sin una hora legible no se puede medir el latido: no se libera nada
+        # (liberar una reversion viva seria peor que esperar).
+        limite = self._limite_de_vida(now, plazo)
+        if limite is None:
+            return []
+        liberados: list[str] = []
+        consulta = (
+            "SELECT * FROM sealed_plans WHERE state=? "
+            "AND coalesce(latido_at, rollback_claimed_at, '') < ?")
+        parametros: list = [self.ESTADO_REVIRTIENDO, limite]
+        if workspace is not None:
+            consulta += " AND workspace=?"
+            parametros.append(workspace)
+        for row in connection.execute(consulta, parametros).fetchall():
+            acta = {"ok": False, "outcome": "ERROR", "interrumpida": True,
+                    "borrado_incierto": True}
+            cursor = connection.execute(
+                """UPDATE sealed_plans SET state=?, rollback_outcome_json=?,
+                          reserva_token=NULL
+                   WHERE plan_id=? AND state=?""",
+                (self.ESTADO_REVERSION_INCOMPLETA, canonical(acta),
+                 row["plan_id"], self.ESTADO_REVIRTIENDO),
+            )
+            if (cursor.rowcount or 0) != 1:
+                continue
+            liberados.append(row["plan_id"])
+            self._audit(connection, row["workspace"], {
+                "event": "REVIEW_PLAN_ROLLBACK_INTERRUPTED",
+                "plan_id": row["plan_id"],
+                "job_id": row["job_id"],
+                "apply_id": row["apply_id"] or "",
+                "claimed_at": row["rollback_claimed_at"] or "",
+                "ultimo_latido": row["latido_at"] or "",
+                "at": now,
+            })
+        return liberados
+
+    def append_audit_event(self, workspace: str, event: dict) -> None:
+        """Un evento suelto en la cadena encadenada, en su propia transaccion.
+
+        Es el registro de auditoria del WRITER cuando revierte desde el panel
+        (`v3_apply._AuditoriaDelAlmacen`): la misma cadena que la de la revision,
+        no un fichero aparte que nadie mira.
+        """
+        with self.transaction() as connection:
+            self._audit(connection, workspace, event)
+
     @staticmethod
     def _altas_omitidas_de(row) -> list:
         """`["<entity_id>:<code>", ...]` de las altas aprobadas que el plan no trae."""
@@ -979,6 +1411,178 @@ class SQLiteReviewStore:
             return []
         return [e for e in entradas if isinstance(e, dict) and e.get("entity_id")] \
             if isinstance(entradas, list) else []
+
+    # -- POLITICA DE ACEPTACION AUTOMATICA ------------------------------------
+    #
+    # Su interruptor y su acta viven AQUI, en la misma autoridad que las
+    # decisiones que la politica registra, y cada cambio entra en la MISMA
+    # cadena de auditoria encadenada. El interruptor es global (uno por
+    # despliegue); sus eventos van a la cadena `AMBITO_POLITICA`, que no puede
+    # confundirse con un workspace (un identificador de juego no lleva `*`).
+
+    CLAVE_POLITICA = "aceptacion_automatica"
+    AMBITO_POLITICA = "*"
+    CORRIDA_EN_CURSO = "en_curso"
+
+    def politica_estado(self, *, quien: str, ahora: str) -> dict[str, Any]:
+        """Estado del interruptor. ACTIVO por omision, y la omision se ANOTA.
+
+        La primera vez que se pregunta sin ningun ajuste, se registra la
+        activacion por omision (con su autor y su momento, auditada): «activa
+        desde» no puede ser un valor inventado al leer, tiene que constar. Solo
+        se procesan las corridas terminadas desde ese instante: lo que ya
+        esperaba revision antes de existir la politica no se toca solo.
+        """
+        with self.transaction() as connection:
+            fila = connection.execute(
+                """SELECT valor, quien, cuando FROM politica_ajustes
+                   WHERE clave=? ORDER BY seq DESC LIMIT 1""",
+                (self.CLAVE_POLITICA,),
+            ).fetchone()
+            if fila is None:
+                self.verify_audit_chain(connection, self.AMBITO_POLITICA)
+                connection.execute(
+                    """INSERT INTO politica_ajustes (clave, valor, quien, cuando)
+                       VALUES (?, '1', ?, ?)""",
+                    (self.CLAVE_POLITICA, quien, ahora),
+                )
+                self._audit(connection, self.AMBITO_POLITICA, {
+                    "event": "AUTO_ACCEPTANCE_POLICY_ENABLED",
+                    "por_omision": True,
+                    "quien": quien,
+                    "cuando": ahora,
+                })
+                return {"activa": True, "desde": ahora, "quien": quien, "cuando": ahora}
+        activa = fila["valor"] == "1"
+        return {
+            "activa": activa,
+            "desde": fila["cuando"] if activa else None,
+            "quien": fila["quien"],
+            "cuando": fila["cuando"],
+        }
+
+    def fijar_politica(self, *, activa: bool, quien: str, ahora: str) -> dict[str, Any]:
+        """Enciende o apaga la politica. Auditado; append-only."""
+        if not quien:
+            raise ValueError("un cambio de politica sin autor no es un cambio")
+        with self.transaction() as connection:
+            self.verify_audit_chain(connection, self.AMBITO_POLITICA)
+            connection.execute(
+                """INSERT INTO politica_ajustes (clave, valor, quien, cuando)
+                   VALUES (?, ?, ?, ?)""",
+                (self.CLAVE_POLITICA, "1" if activa else "0", quien, ahora),
+            )
+            self._audit(connection, self.AMBITO_POLITICA, {
+                "event": ("AUTO_ACCEPTANCE_POLICY_ENABLED" if activa
+                          else "AUTO_ACCEPTANCE_POLICY_DISABLED"),
+                "por_omision": False,
+                "quien": quien,
+                "cuando": ahora,
+            })
+        return {"activa": activa, "desde": ahora if activa else None,
+                "quien": quien, "cuando": ahora}
+
+    def reclamar_corrida(self, *, workspace: str, job_id: str, politica: str,
+                         ahora: str) -> bool:
+        """Toma UNA corrida para la politica. `False` si ya la tomo alguien.
+
+        La clave primaria hace que dos procesos del visor no la procesen dos
+        veces. Una corrida tomada no se vuelve a tomar sola: si el proceso
+        muere a medias queda `en_curso` y se ve en la pantalla de
+        administracion, en vez de reintentarse a ciegas.
+        """
+        with self.transaction() as connection:
+            cursor = connection.execute(
+                """INSERT OR IGNORE INTO aceptacion_corridas
+                   (workspace, job_id, politica, estado, reclamada_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (workspace, job_id, politica, self.CORRIDA_EN_CURSO, ahora),
+            )
+            return bool(cursor.rowcount)
+
+    def cerrar_corrida(
+        self,
+        *,
+        workspace: str,
+        job_id: str,
+        estado: str,
+        resumen: dict[str, Any],
+        excepciones: list,
+        ahora: str,
+    ) -> None:
+        """El acta de la corrida, sus excepciones y su evento de auditoria.
+
+        En UNA transaccion: o queda todo, o nada. `excepciones` son tuplas
+        `(proposal_id, grupo, etiqueta, motivos)`.
+        """
+        with self.transaction() as connection:
+            self.verify_audit_chain(connection, workspace)
+            connection.execute(
+                """UPDATE aceptacion_corridas
+                   SET estado=?, resumen_json=?, procesada_at=?
+                   WHERE workspace=? AND job_id=?""",
+                (estado, canonical(resumen), ahora, workspace, job_id),
+            )
+            for proposal_id, grupo, etiqueta, motivos in excepciones:
+                connection.execute(
+                    """INSERT OR REPLACE INTO aceptacion_excepciones
+                       (workspace, job_id, proposal_id, grupo, etiqueta, motivos_json)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (workspace, job_id, proposal_id, grupo, etiqueta,
+                     canonical(list(motivos))),
+                )
+            self._audit(connection, workspace, {
+                "event": "AUTO_ACCEPTANCE_RUN",
+                "job_id": job_id,
+                "estado": estado,
+                "resumen": resumen,
+                "cuando": ahora,
+            })
+
+    def corridas_de_politica(self, *, limite: int = 50) -> list[dict[str, Any]]:
+        with self.connection() as connection:
+            filas = connection.execute(
+                """SELECT * FROM aceptacion_corridas
+                   ORDER BY reclamada_at DESC, job_id LIMIT ?""",
+                (int(limite),),
+            ).fetchall()
+        salida = []
+        for fila in filas:
+            datos = dict(fila)
+            try:
+                datos["resumen"] = json.loads(datos.pop("resumen_json") or "{}")
+            except (TypeError, ValueError):  # pragma: no cover - fila corrupta
+                datos["resumen"] = {}
+            salida.append(datos)
+        return salida
+
+    def corrida_reclamada(self, *, workspace: str, job_id: str) -> bool:
+        with self.connection() as connection:
+            fila = connection.execute(
+                "SELECT 1 FROM aceptacion_corridas WHERE workspace=? AND job_id=?",
+                (workspace, job_id),
+            ).fetchone()
+        return fila is not None
+
+    def excepciones_de_politica(self, workspace: str) -> dict[str, dict[str, Any]]:
+        """`proposal_id -> {grupo, etiqueta, motivos}` del workspace."""
+        with self.connection() as connection:
+            filas = connection.execute(
+                """SELECT proposal_id, grupo, etiqueta, motivos_json
+                   FROM aceptacion_excepciones WHERE workspace=?
+                   ORDER BY job_id, proposal_id""",
+                (workspace,),
+            ).fetchall()
+        salida: dict[str, dict[str, Any]] = {}
+        for fila in filas:
+            try:
+                motivos = json.loads(fila["motivos_json"] or "[]")
+            except (TypeError, ValueError):  # pragma: no cover - fila corrupta
+                motivos = []
+            salida[str(fila["proposal_id"])] = {
+                "grupo": fila["grupo"], "etiqueta": fila["etiqueta"], "motivos": motivos,
+            }
+        return salida
 
     def _audit(self, connection: sqlite3.Connection, workspace: str, event: dict) -> None:
         """Una entrada en la MISMA cadena de auditoría encadenada que ya existe.

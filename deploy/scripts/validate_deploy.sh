@@ -176,6 +176,23 @@ validate_secret_file() {
 # validate_viewer_secrets <env_file>
 #   Combina CSRF + fichero de contraseña Neo4j (si se usa *_FILE).
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# validate_providers_key <fichero>
+#   Encargo D. La clave maestra de las credenciales de proveedores de IA: misma
+#   politica que cualquier SECRET (validate_secret_file) y, ademas, al menos 32
+#   caracteres utiles. Nunca imprime el valor, solo la longitud insuficiente.
+# ---------------------------------------------------------------------------
+validate_providers_key() {
+    local path="${1:?fichero}" n
+    validate_secret_file "${path}" || return 1
+    n="$(tr -d '[:space:]' < "${path}" | wc -c)"
+    if [ "${n}" -lt 32 ]; then
+        printf 'BLOCK(providers-key): la clave de proveedores de IA es demasiado corta (%s caracteres, minimo 32): %s\n' "${n}" "${path}" >&2
+        return 1
+    fi
+    return 0
+}
+
 validate_viewer_secrets() {
     local env_file="${1}" rc=0 pwfile
     validate_csrf_secret "${env_file}" || rc=1
@@ -427,6 +444,30 @@ validate_viewer_env() {
     fi
     # C1: presente != declarada con sentido (vacia, espacios, relativa, directorio).
     validate_review_db_var "${env_file}" || return 1
+    # Acceso LAN directo: declarada e invalida -> el visor no arrancaria.
+    validate_lan_urls "${env_file}" || return 1
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# validate_lan_urls <viewer.env>
+#   Recuperacion del acceso LAN directo (`http://<IP-LAN>:8088`) que H-05 corte B
+#   corto con 400. `S9K_LAN_BASE_URLS` es OPCIONAL: ausente o vacia = ninguna y
+#   no se comprueba nada. Declarada, se valida con la MISMA interpretacion que
+#   aborta el arranque del visor (`viewer/app/public_endpoint.py`, cargada por
+#   `preflight_https.py --solo-urls-lan`): esquema y puerto explicitos, host
+#   IPv4 privada (RFC 1918) o nombre sin punto. Invalida -> BLOCK con el codigo.
+# ---------------------------------------------------------------------------
+validate_lan_urls() {
+    local env_file="${1}" val out
+    val="$(_env_value "${env_file}" S9K_LAN_BASE_URLS)"
+    [ -n "${val//[[:space:]]/}" ] || return 0
+    if ! out="$(python3 "$(dirname "${BASH_SOURCE[0]}")/preflight_https.py" \
+            --solo-urls-lan --env-file "${env_file}" 2>&1)"; then
+        printf '%s\n' "${out}" >&2
+        printf 'BLOCK(lan): S9K_LAN_BASE_URLS no es valida: el visor se negaria a arrancar con ella.\n' >&2
+        return 1
+    fi
     return 0
 }
 
@@ -673,6 +714,7 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
         csrf)    validate_csrf_secret "${2:?falta ruta viewer.env}" ;;
         secrets) validate_viewer_secrets "${2:?falta ruta viewer.env}" ;;
         secret-file) validate_secret_file "${2:?falta ruta fichero}" ;;
+        providers-key) validate_providers_key "${2:?falta ruta fichero}" ;;
         *) printf 'uso: validate_deploy.sh env|csrf|secrets <viewer.env> | https <viewer.env> [lab|production] | unit <unit> [current] | worker-env <worker.env> [viewer.env] | worker-unit <unit> [current] [release] [worker.env] | secret-file <path>\n' >&2; exit 2 ;;
     esac
 fi

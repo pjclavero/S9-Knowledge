@@ -80,6 +80,7 @@ def config_productiva(monkeypatch):
     exactamente lo que vería un despliegue real.
     """
     monkeypatch.setenv("S9K_PUBLIC_BASE_URL", URL_PUBLICA)
+    monkeypatch.delenv("S9K_LAN_BASE_URLS", raising=False)
     monkeypatch.setattr(phm, "HOSTS_EXTRA_DE_PRUEBAS", ())
     return URL_PUBLICA
 
@@ -655,6 +656,12 @@ RUTAS_CON_EFECTO = [
     ("post", "/login"), ("post", "/setup/admin"),
     ("post", "/panel/operations/ingestas"), ("post", "/panel/operations/planes"),
     ("post", "/panel/operations/aplicaciones"), ("post", "/panel/operations/altas"),
+    ("post", "/panel/operations/trabajos/reintentar"),
+    ("post", "/panel/operations/trabajos/cancelar"),
+    ("post", "/panel/operations/trabajos/ignorar"),
+    ("post", "/panel/operations/deshacer"), ("get", "/panel/operations/deshacer"),
+    ("post", "/api/jobs/x/retry"), ("post", "/api/jobs/x/cancel"),
+    ("post", "/api/jobs/x/ignore"),
 ]
 
 
@@ -1035,3 +1042,259 @@ def test_forma_numerica_control_positivo_loopback_y_localhost_siguen_aceptados()
     assert pe.normalizar_host("127.0.0.1") == "127.0.0.1"
     assert pe.normalizar_host("localhost") == "localhost"
     assert pe.normalizar_host_cabecera("127.0.0.1:8088") == "127.0.0.1"
+
+
+# ---------------------------------------------------------------------------
+# Acceso LAN directo declarado (S9K_LAN_BASE_URLS): recuperación de la
+# regresión. Sin declarar, todo como arriba; declarada, sólo su origen exacto.
+# ---------------------------------------------------------------------------
+
+LAN_HOST = "10.11.12.13:8088"
+URL_LAN = "http://10.11.12.13:8088"
+CLAVE_LAN = "TestPass_1234567890!"
+
+
+@pytest.fixture
+def lan_declarada(monkeypatch, config_productiva):
+    monkeypatch.setenv("S9K_LAN_BASE_URLS", URL_LAN)
+    return URL_LAN
+
+
+@pytest.fixture
+def login_real(monkeypatch, tmp_path):
+    """Auth ENCENDIDA, `S9K_SESSION_SECURE=true` (el default de producto) y un
+    usuario real con contraseña definitiva."""
+    from app.auth import db as auth_db
+    from app.auth.config import get_auth_settings
+    from app.auth.passwords import hash_password
+
+    db_path = tmp_path / "auth_lan.db"
+    monkeypatch.setenv("S9K_AUTH_ENABLED", "true")
+    monkeypatch.setenv("S9K_AUTH_DB_PATH", str(db_path))
+    monkeypatch.setenv("S9K_SESSION_SECURE", "true")
+    get_auth_settings.cache_clear()
+    auth_db.ensure_migrated(db_path)
+    with auth_db.get_conn(db_path) as conn:
+        user = auth_db.create_user(conn, username="lector_lan", display_name="Lector Lan",
+                                   password_hash=hash_password(CLAVE_LAN), role="reviewer")
+        auth_db.update_user(conn, user.id, must_change_password=False)
+    yield "lector_lan"
+    get_auth_settings.cache_clear()
+
+
+def _cliente_base(app, base_url: str) -> TestClient:
+    """Cliente cuyo Host y esquema salen de la URL base, como un navegador."""
+    return TestClient(app, base_url=base_url, raise_server_exceptions=False,
+                      follow_redirects=False)
+
+
+def _set_cookie(respuesta, nombre: str) -> str:
+    for valor in respuesta.headers.get_list("set-cookie"):
+        if valor.split("=", 1)[0].strip() == nombre:
+            return valor
+    raise AssertionError("sin Set-Cookie %s: %s"
+                         % (nombre, respuesta.headers.get_list("set-cookie")))
+
+
+def _es_secure(set_cookie: str) -> bool:
+    return any(p.strip().lower() == "secure" for p in set_cookie.split(";")[1:])
+
+
+def _nombre_cookie_sesion() -> str:
+    from app.auth.config import get_auth_settings
+
+    return get_auth_settings().S9K_SESSION_COOKIE_NAME
+
+
+def _login(c: TestClient, usuario: str, next_url: str = "/graph"):
+    from app.auth.csrf import LOGIN_CSRF_COOKIE
+
+    pagina = c.get("/login")
+    assert pagina.status_code == 200, pagina.text[:300]
+    token = c.cookies.get(LOGIN_CSRF_COOKIE)
+    assert token, "GET /login no emitió la cookie CSRF de login"
+    envio = c.post("/login", data={"username": usuario, "password": CLAVE_LAN,
+                                   "csrf_token": token, "next": next_url})
+    return pagina, envio
+
+
+# -- interpretación (fail-closed) -------------------------------------------
+
+@pytest.mark.parametrize("valor,esperado", [
+    (None, ()),
+    ("", ()),
+    ("   ", ()),
+    ("http://10.11.12.13:8088", (("http", "10.11.12.13", 8088),)),
+    ("http://10.11.12.13:8088/", (("http", "10.11.12.13", 8088),)),
+    ("HTTP://172.31.255.1:8088", (("http", "172.31.255.1", 8088),)),
+    ("https://192.168.50.7:8443", (("https", "192.168.50.7", 8443),)),
+    ("http://Visor-Lan:8088", (("http", "visor-lan", 8088),)),
+    ("http://10.11.12.13:8088, http://visor-lan:8088",
+     (("http", "10.11.12.13", 8088), ("http", "visor-lan", 8088))),
+])
+def test_lan_interpretacion_valida(valor, esperado):
+    urls = pe.interpretar_urls_lan(valor)
+    assert tuple((u.scheme, u.hostname, u.port) for u in urls) == esperado
+
+
+@pytest.mark.parametrize("valor,codigo", [
+    ("10.11.12.13:8088", "LAN_URL_SCHEME"),
+    ("ftp://10.11.12.13:21", "LAN_URL_SCHEME"),
+    ("http://10.11.12.13", "LAN_URL_NO_PORT"),
+    ("http://visor-lan", "LAN_URL_NO_PORT"),
+    ("http://10.11.12.13:0", "LAN_URL_NO_PORT"),
+    ("http://10.11.12.13:99999", "LAN_URL_MALFORMED"),
+    ("http://knowledge.example:8088", "LAN_URL_NOT_PRIVATE"),
+    ("http://8.8.8.8:8088", "LAN_URL_NOT_PRIVATE"),
+    ("http://172.32.0.1:8088", "LAN_URL_NOT_PRIVATE"),
+    ("http://127.0.0.1:8088", "LAN_URL_NOT_PRIVATE"),
+    ("http://localhost:8088", "LAN_URL_NOT_PRIVATE"),
+    ("http://169.254.1.1:8088", "LAN_URL_NOT_PRIVATE"),
+    ("http://[fd00::1]:8088", "LAN_URL_NOT_PRIVATE"),
+    ("http://*:8088", "LAN_URL_WILDCARD"),
+    ("http://10.11.12.13:8088/visor", "LAN_URL_MALFORMED"),
+    ("http://u:p@10.11.12.13:8088", "LAN_URL_MALFORMED"),
+    ("http://10.11.12.13:8088?x=1", "LAN_URL_MALFORMED"),
+    ("http://10.11.12.13:8088,", "LAN_URL_MALFORMED"),
+    ("http://10.11.12.13:8088,http://8.8.8.8:8088", "LAN_URL_NOT_PRIVATE"),
+    ("http://", "LAN_URL_NO_HOSTNAME"),
+])
+def test_lan_interpretacion_invalida_es_stop_con_su_codigo(valor, codigo):
+    with pytest.raises(pe.PublicEndpointError) as e:
+        pe.interpretar_urls_lan(valor)
+    assert e.value.code == codigo, (valor, e.value.code)
+    assert "S9K_LAN_BASE_URLS" in e.value.message
+
+
+def test_lan_no_amplia_la_lista_de_confianza(lan_declarada):
+    """La LAN NO entra en los hosts de confianza: sólo su origen exacto pasa."""
+    assert pe.resolve_trusted_hosts() == ("public.example", "localhost", "127.0.0.1", "::1")
+    assert [u.origen for u in pe.resolve_lan_urls()] == [URL_LAN]
+
+
+def test_lan_origen_exacto_esquema_host_y_puerto():
+    urls = pe.interpretar_urls_lan(URL_LAN)
+    assert pe.origen_lan_de_peticion("http", LAN_HOST, urls) == urls[0]
+    for esquema, host in (("https", LAN_HOST), ("http", "10.11.12.13:8089"),
+                          ("http", "10.11.12.13"), ("http", "10.11.12.14:8088"),
+                          ("http", "evil.example:8088"), ("http", "public.example"),
+                          ("http", None), ("http", "[::1]:8088")):
+        assert pe.origen_lan_de_peticion(esquema, host, urls) is None, (esquema, host)
+    assert pe.origen_lan_de_peticion("http", LAN_HOST, ()) is None
+
+
+def test_lan_arranque_aborta_con_la_variable_invalida(real_app, lan_declarada, monkeypatch):
+    monkeypatch.setenv("S9K_LAN_BASE_URLS", "http://knowledge.example:8088")
+    with pytest.raises(pe.PublicEndpointError) as e:
+        with TestClient(real_app):
+            pass
+    assert e.value.code == "LAN_URL_NOT_PRIVATE"
+
+
+def test_lan_invalida_con_el_proceso_vivo_falla_cerrada_503(real_app, lan_declarada,
+                                                           monkeypatch):
+    monkeypatch.setenv("S9K_LAN_BASE_URLS", "http://10.11.12.13")
+    for host in (LAN_HOST, PUBLICO, "evil.example"):
+        assert _status(real_app, host) == 503, host
+
+
+# -- frontera de host --------------------------------------------------------
+
+def test_lan_sin_declarar_la_ip_lan_sigue_en_400(real_app, config_productiva):
+    r = _cliente_base(real_app, URL_LAN).get(ESTADO)
+    assert r.status_code == 400 and r.text == "Invalid host header"
+
+
+def test_lan_declarada_el_host_declarado_pasa(real_app, lan_declarada):
+    assert _cliente_base(real_app, URL_LAN).get(ESTADO).status_code == 200
+    # y el dominio público y loopback, como siempre
+    assert _status(real_app, PUBLICO) == 200
+    assert _status(real_app, "127.0.0.1:8088") == 200
+
+
+@pytest.mark.parametrize("host", [
+    "10.11.12.14:8088", "10.11.12.13:8089", "10.11.12.13", "evil.example",
+    "evil.example:8088", "192.168.50.7:8088", "visor-lan:8088", "10.11.12.13:8088.evil",
+])
+def test_lan_declarada_un_host_no_declarado_da_400(real_app, lan_declarada, host):
+    r = _cliente(real_app, host).get(ESTADO)
+    assert r.status_code == 400, (host, r.status_code)
+    assert r.text == "Invalid host header"
+
+
+def test_lan_declarada_otro_esquema_no_es_ese_origen(real_app, lan_declarada):
+    assert _cliente_base(real_app, "https://10.11.12.13:8088").get(ESTADO).status_code == 400
+
+
+# -- inicio de sesión ---------------------------------------------------------
+
+def test_lan_causa_medida_del_403_cookie_secure_sobre_http(real_app, config_productiva,
+                                                           login_real):
+    """La causa del 403 del 31-oct, reproducida por un Host que la frontera
+    acepta (loopback) y por HTTP plano: la cookie CSRF de login sale Secure,
+    el cliente no la devuelve por HTTP y el POST es `csrf_invalid` (403)."""
+    from app.auth.csrf import LOGIN_CSRF_COOKIE
+
+    c = _cliente_base(real_app, "http://127.0.0.1:8088")
+    pagina, envio = _login(c, login_real)
+    assert _es_secure(_set_cookie(pagina, LOGIN_CSRF_COOKIE))
+    assert envio.status_code == 403, envio.status_code
+
+
+def test_lan_login_completo_por_http_con_cookies_sin_secure(real_app, lan_declarada,
+                                                            login_real):
+    from app.auth.csrf import LOGIN_CSRF_COOKIE
+
+    c = _cliente_base(real_app, URL_LAN)
+    pagina, envio = _login(c, login_real)
+    assert not _es_secure(_set_cookie(pagina, LOGIN_CSRF_COOKIE))
+    assert envio.status_code == 302, envio.text[:300]
+    assert envio.headers["location"] == "/graph"
+    sesion = _set_cookie(envio, _nombre_cookie_sesion())
+    assert not _es_secure(sesion), sesion
+    assert "httponly" in sesion.lower()
+    grafo = c.get("/graph")
+    assert grafo.status_code == 200, (grafo.status_code, grafo.headers.get("location"))
+
+
+def test_lan_declarada_por_el_dominio_publico_las_cookies_siguen_secure(
+        real_app, lan_declarada, login_real):
+    from app.auth.csrf import LOGIN_CSRF_COOKIE
+
+    c = _cliente_base(real_app, URL_PUBLICA)
+    pagina, envio = _login(c, login_real)
+    assert _es_secure(_set_cookie(pagina, LOGIN_CSRF_COOKIE))
+    assert envio.status_code == 302, envio.text[:300]
+    assert envio.headers["location"] == "/graph"
+    assert _es_secure(_set_cookie(envio, _nombre_cookie_sesion()))
+    assert c.get("/graph").status_code == 200
+
+
+@pytest.mark.parametrize("base,ajeno", [
+    (URL_LAN, "https://public.example/graph"),
+    (URL_PUBLICA, "http://10.11.12.13:8088/graph"),
+    (URL_LAN, "//evil.example/graph"),
+])
+def test_lan_la_redireccion_tras_el_login_no_salta_de_origen(real_app, lan_declarada,
+                                                             login_real, base, ajeno):
+    _, envio = _login(_cliente_base(real_app, base), login_real, next_url=ajeno)
+    assert envio.status_code == 302
+    assert envio.headers["location"] == "/", envio.headers["location"]
+
+
+def test_lan_un_origen_cruzado_no_inicia_sesion(real_app, lan_declarada, login_real):
+    """Un formulario enviado desde otro origen no trae la cookie CSRF de ESTE
+    navegador: el POST por la URL LAN se rechaza igual que antes."""
+    from app.auth.csrf import LOGIN_CSRF_COOKIE
+
+    ajeno = _cliente_base(real_app, URL_PUBLICA)
+    ajeno.get("/login")
+    token_ajeno = ajeno.cookies.get(LOGIN_CSRF_COOKIE)
+    assert token_ajeno
+    victima = _cliente_base(real_app, URL_LAN)
+    r = victima.post("/login", data={"username": login_real, "password": CLAVE_LAN,
+                                     "csrf_token": token_ajeno, "next": "/graph"},
+                     headers={"origin": "https://evil.example"})
+    assert r.status_code == 403, r.status_code
+    sesion = _nombre_cookie_sesion() + "="
+    assert not any(v.startswith(sesion) for v in r.headers.get_list("set-cookie"))

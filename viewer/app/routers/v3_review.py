@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
+from app import recortes
 from app.auth.config import get_auth_settings
 from app.auth.csrf import get_csrf_token_for_session, validate_csrf
 from app.authz.dependencies import get_visibility_scope
@@ -226,6 +227,41 @@ def glossary_candidates(
     )
 
 
+@router.get("/recorte", name="v3_review_recorte")
+def recorte(
+    request: Request,
+    workspace: str = Query(default=""),
+    proposal_id: str = Query(default=""),
+    scope: VisibilityScope = Depends(get_visibility_scope),
+):
+    """F-2. El recorte de la region de la evidencia de UNA propuesta.
+
+    La MISMA puerta que la cola (`_guard`: sesion y rol reviewer) y la MISMA
+    politica que la propuesta (`ReviewService.recorte`: workspace y partida
+    visibles en el ambito). Lo que no se ve da 404, igual que un recorte que
+    no existe: la respuesta no delata si la propuesta existe en otro juego.
+
+    Los parametros llevan valor por defecto A PROPOSITO, como el resto de
+    rutas del visor: un parametro obligatorio de FastAPI se valida ANTES que
+    la guarda y un anonimo recibiria un 422 en vez de la denegacion (el censo
+    de rutas lo marca como sonda inconcluyente). Vacios, tras la guarda: 404.
+    """
+    guard = _guard(request)
+    if isinstance(guard, (RedirectResponse, HTMLResponse)):
+        return guard
+    if not workspace or not proposal_id:
+        raise HTTPException(status_code=404, detail="Recorte no encontrado")
+    try:
+        datos = _service().recorte(workspace, proposal_id, scope=scope)
+    except ProposalStoreUnavailable as exc:
+        raise HTTPException(status_code=503, detail=_detalle_seguro(exc)) from exc
+    except ReviewError as exc:
+        raise HTTPException(status_code=404, detail="Recorte no encontrado") from exc
+    if datos is None:
+        raise HTTPException(status_code=404, detail="Recorte no encontrado")
+    return recortes.respuesta(datos)
+
+
 @router.get("", response_class=HTMLResponse, name="v3_review_queue")
 @router.get("/", response_class=HTMLResponse, name="v3_review_queue_slash")
 def queue(
@@ -240,6 +276,9 @@ def queue(
     job_id: str | None = Query(default=None),
     engine_decision: str | None = Query(default=None),
     notice: str | None = Query(default=None),
+    #: El grupo de EXCEPCION de la politica de aceptacion automatica. La cola
+    #: solo tiene excepciones; esto las acota a un grupo.
+    grupo: str | None = Query(default=None),
     scope: VisibilityScope = Depends(get_visibility_scope),
 ):
     guard = _guard(request)
@@ -261,6 +300,7 @@ def queue(
                 engine_decision=engine_decision,
                 job_id=job_id,
                 scope=scope,
+                grupo=grupo,
             )
             if selected_workspace else None
         )
@@ -283,6 +323,7 @@ def queue(
             "source_id": source_id,
             "engine_decision": engine_decision,
             "job_id": job_id,
+            "grupo": grupo,
             "queue": view,
             "almacen": almacen,
             "request_id": str(uuid.uuid4()),

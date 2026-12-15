@@ -709,6 +709,84 @@ def mark_cancelled(job_id: str, db_path: str = DEFAULT_DB_PATH) -> bool:
         return cur.rowcount > 0
 
 
+#: J-1. Lo que cada TRANSICION MANUAL escribe. Las pide una persona (reintentar,
+#: cancelar, ignorar) desde la consola o desde la web, y las dos pasan por
+#: `jobs.acciones`, que es quien decide si se admiten; aqui solo se escriben.
+_TRANSICIONES_MANUALES = {
+    # Vuelve a la cola como recien creado: intentos a cero y sin el error del
+    # fallo anterior (`error_message` y `error_code` se limpian JUNTOS, misma
+    # invariante que `mark_failed`).
+    "reintentar": (
+        "status = 'pending', attempts = 0, error_message = NULL, "
+        "error_code = NULL, next_retry_at = NULL, started_at = NULL, "
+        "finished_at = NULL, locked_by = NULL, locked_at = NULL, updated_at = ?"
+    ),
+    # Se suelta el cerrojo: un worker que lo tuviera ya no es su dueno, y su
+    # latido lo ve (y detiene el proceso del trabajo, `jobs.limites`).
+    "cancelar": (
+        "status = 'cancelled', next_retry_at = NULL, locked_by = NULL, "
+        "locked_at = NULL, finished_at = ?, updated_at = ?"
+    ),
+    # «Visto, no se reintenta». El error se CONSERVA: es el motivo del fallo
+    # que una persona ha decidido no volver a intentar.
+    "ignorar": (
+        "status = 'ignored', next_retry_at = NULL, locked_by = NULL, "
+        "locked_at = NULL, finished_at = COALESCE(finished_at, ?), updated_at = ?"
+    ),
+}
+
+
+def transicion_manual(job_id: str, accion: str, desde, db_path: str = DEFAULT_DB_PATH) -> dict:
+    """Aplica una transicion manual SOLO si el job esta en uno de ``desde``.
+
+    La comprobacion del estado va DENTRO de la misma transaccion que lo cambia
+    (``BEGIN IMMEDIATE`` y ``WHERE status = <el leido>``): entre mirar y
+    escribir no puede colarse el worker. Devuelve ``{"ok", "previo"}``:
+    ``previo`` es ``None`` si el job no existe.
+    """
+    if accion not in _TRANSICIONES_MANUALES:
+        raise ValueError(f"transicion manual desconocida: {accion!r}")
+    now = _now_iso()
+    conn = _connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT status FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+        if row is None:
+            conn.rollback()
+            return {"ok": False, "previo": None}
+        previo = row["status"]
+        if previo not in set(desde):
+            conn.rollback()
+            return {"ok": False, "previo": previo}
+        sets = _TRANSICIONES_MANUALES[accion]
+        valores = (now,) * sets.count("?")
+        cur = conn.execute(
+            f"UPDATE jobs SET {sets} WHERE job_id = ? AND status = ?",
+            valores + (job_id, previo),
+        )
+        conn.commit()
+        return {"ok": cur.rowcount > 0, "previo": previo}
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def sigue_siendo_de(job_id: str, worker_id: str, db_path: str = DEFAULT_DB_PATH) -> bool:
+    """¿El job sigue `running` y bloqueado por ``worker_id``? Solo lectura.
+
+    J-1. Es lo que el worker vigila mientras el trabajo corre: si una persona
+    lo cancela, deja de ser suyo y el worker detiene su proceso.
+    """
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT 1 FROM jobs WHERE job_id = ? AND status = 'running' AND locked_by = ?",
+            (job_id, worker_id),
+        ).fetchone()
+    return row is not None
+
+
 def mark_skipped(job_id: str, message: str = "", db_path: str = DEFAULT_DB_PATH,
                  locked_by: str = None) -> bool:
     """

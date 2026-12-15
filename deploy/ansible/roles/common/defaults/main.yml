@@ -14,4 +14,8 @@ s9k_system_packages:
   - python3-pip
   - curl
   - jq
+  # F-1/F-3: OCR local (ver group_vars/all.yml).
+  - tesseract-ocr
+  - tesseract-ocr-spa
+  - poppler-utils
 # s9k_service_user / s9k_service_group: UNICA definicion en group_vars/all.yml (H-06 + H-08).

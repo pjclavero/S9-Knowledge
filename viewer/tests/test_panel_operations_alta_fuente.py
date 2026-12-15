@@ -261,6 +261,21 @@ CAPACIDADES_DECLARADAS = {
     "alta_de_entidad": (
         "/panel/operations/altas", frozenset({"POST"}), "admin",
     ),
+    # J-1. Las tres acciones manuales sobre un trabajo: escriben en la COLA,
+    # por la misma funcion que la consola (`jobs.acciones`).
+    "reintento_de_trabajo": (
+        "/panel/operations/trabajos/reintentar", frozenset({"POST"}), "admin",
+    ),
+    "cancelacion_de_trabajo": (
+        "/panel/operations/trabajos/cancelar", frozenset({"POST"}), "admin",
+    ),
+    "ignorado_de_trabajo": (
+        "/panel/operations/trabajos/ignorar", frozenset({"POST"}), "admin",
+    ),
+    # G-1. Deshacer un apply: SI borra en el grafo, con el gate del apply.
+    "reversion_del_plan_aplicado": (
+        "/panel/operations/deshacer", frozenset({"POST"}), "admin",
+    ),
     # RC2-05 (#301). EL ENLACE CON UNA ENTIDAD QUE YA EXISTE: una tercera
     # decision, distinta del alta --aprobar crear una entidad nueva no autoriza
     # a colgar relaciones de un nodo que puso otra ingesta--, con su capacidad.

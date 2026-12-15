@@ -92,6 +92,24 @@ class OllamaConfig:
     retries: int = 1
     temperature: float = 0.0
     num_predict: int = 1024
+    #: OPCIONES DE RECURSOS (Encargo D). `None` = no se envian y Ollama usa las
+    #: suyas, que es lo de siempre para quien construye la configuracion a mano
+    #: (benchmark, CLI). La configuracion que sale del almacen de proveedores las
+    #: fija SIEMPRE (defectos conservadores: `num_ctx=4096`, `keep_alive="30m"`),
+    #: y entonces viajan en CADA peticion: `num_ctx` y `num_thread` dentro de
+    #: `options`, `keep_alive` en la raiz, que es donde la API nativa los lee.
+    num_ctx: Optional[int] = None
+    num_thread: Optional[int] = None
+    keep_alive: Optional[str] = None
+
+    def opciones_de_peticion(self) -> dict:
+        """`options` de la API nativa: lo de siempre mas los recursos declarados."""
+        opciones: dict[str, Any] = {"temperature": self.temperature}
+        if self.num_ctx is not None:
+            opciones["num_ctx"] = int(self.num_ctx)
+        if self.num_thread is not None:
+            opciones["num_thread"] = int(self.num_thread)
+        return opciones
 
     @classmethod
     def from_env(cls, **overrides: Any) -> "OllamaConfig":
@@ -194,10 +212,12 @@ class OllamaClient:
             "prompt": prompt,
             "stream": False,
             "options": {
-                "temperature": self.config.temperature,
+                **self.config.opciones_de_peticion(),
                 "num_predict": int(num_predict or self.config.num_predict),
             },
         }
+        if self.config.keep_alive is not None:
+            payload["keep_alive"] = self.config.keep_alive
         if json_mode:
             payload["format"] = "json"
         if system:

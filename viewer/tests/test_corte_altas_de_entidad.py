@@ -279,10 +279,18 @@ def test_la_corrida_declara_el_alta_como_PREGUNTA_y_nunca_como_aprobada(corrida)
     bloque dejara de publicarse, la fixture `corrida` se pone roja antes.
     """
     for entity_id, cuerpo in corrida["declaradas"].items():
+        # `resolution_action` es la accion que PROPUSO el resolutor
+        # (CREATE_NEW, ...), no una aprobacion: la aprobacion sigue siendo una
+        # fila de decision que aqui no existe (ver la comprobacion de abajo).
         assert set(cuerpo) <= {
             "entity_id", "entity_type", "name", "aliases", "reason_codes",
-            "mention_ids", "confidence",
+            "mention_ids", "confidence", "resolution_action",
         }, f"el sobre trae un campo de aprobación en {entity_id}: {sorted(cuerpo)}"
+        accion = cuerpo.get("resolution_action")
+        assert accion is None or (isinstance(accion, str) and accion.isupper()
+                                  and "APPROV" not in accion), (
+            f"el sobre trae un campo de aprobación en {entity_id}: "
+            f"resolution_action={cuerpo.get('resolution_action')!r}")
     # Y NADA ESCRITO TODAVÍA: declarar no es decidir.
     assert _filas_de_alta(corrida["base"]) == []
 
@@ -1204,8 +1212,11 @@ def test_negativo_el_ambito_recorta_las_altas_ANTES_de_componerlas(
     from app.services.v3_apply import ReviewApplyService
 
     def _marcar(paquete):
-        for item in paquete.get("items", []):
-            item["partida_id"] = "partida:alfa"
+        # TODAS las propuestas de la corrida: las de revision y las que el
+        # motor acepto (`accepted_items`, que el visor tambien carga).
+        for clave in ("items", "accepted_items"):
+            for item in paquete.get(clave, []):
+                item["partida_id"] = "partida:alfa"
 
     _reescribir_el_sobre(almacenes["propuestas"], _marcar)
     workspace = _propuestas(almacenes["propuestas"])[0]["workspace"]

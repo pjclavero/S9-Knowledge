@@ -337,7 +337,7 @@ def _servicio_con_plan_superseded(tmp_path, monkeypatch, notas, activas):
     ]
     monkeypatch.setattr(servicio, "_habilitado", lambda workspace: True)
     monkeypatch.setattr(servicio, "_aprobadas",
-                        lambda workspace, job_id: (aprobadas, dict(activas), 0, []))
+                        lambda workspace, job_id, autores=None: (aprobadas, dict(activas), 0, []))
     return servicio
 
 
@@ -394,7 +394,7 @@ def test_la_propuesta_culpable_se_identifica_por_la_decision_del_motor(monkeypat
     p2 = _propuesta("p2", "entity:a", "entity:b", "LEADS", {})
     p2["plan_context_by_run"][JOB]["decisions"] = {"p2": {"decision_id": "motor-2"}}
     monkeypatch.setattr(servicio, "_aprobadas",
-                        lambda workspace, job_id: ([p1, p2], {"p1": "humana-1", "p2": "humana-2"}, 0, []))
+                        lambda workspace, job_id, autores=None: ([p1, p2], {"p1": "humana-1", "p2": "humana-2"}, 0, []))
     assert servicio._propuesta_de_decision(WS, JOB, "motor-2") == "p2", (
         "RC2-05 N8 CULPABLE: no se identifica la propuesta por la decision del motor"
     )
@@ -993,7 +993,7 @@ def _servicio_aplicado(tmp_path, monkeypatch, insumos, activas, enlaces=()):
         for pid in activas
     ]
     monkeypatch.setattr(servicio, "_aprobadas",
-                        lambda workspace, job_id: (aprobadas, dict(activas), 0, []))
+                        lambda workspace, job_id, autores=None: (aprobadas, dict(activas), 0, []))
     return servicio
 
 
@@ -1147,7 +1147,7 @@ def test_301_un_alta_que_choca_con_algo_que_preparar_no_ve_bloquea_y_dice_el_rem
         f"RC2-05B BUCLE: el servidor vuelve a sellar lo que aborta igual ({codigo!r})"
     )
     # El revisor sigue el remedio: rechaza p2. El bloqueo se levanta.
-    monkeypatch.setattr(servicio, "_aprobadas", lambda workspace, job_id: (
+    monkeypatch.setattr(servicio, "_aprobadas", lambda workspace, job_id, autores=None: (
         [_propuesta("p1", "entity:a", "entity:b", "LEADS", {}) | {"proposal_id": "p1"}],
         {"p1": "d1"}, 0, []))
     despues = servicio.estado(workspace=WS, job_id=JOB)
@@ -1212,10 +1212,10 @@ def _servicio_con_existentes(tmp_path, monkeypatch):
     servicio = object.__new__(va.ReviewApplyService)
     servicio.review = SimpleNamespace(proposals_dir=tmp_path)
     monkeypatch.setattr(va.ReviewApplyService, "store", property(lambda self: almacen))
-    monkeypatch.setattr(va, "load_proposals", lambda directorio: propuestas)
+    monkeypatch.setattr(va, "load_proposals", lambda directorio, **_: propuestas)
     monkeypatch.setattr(servicio, "_habilitado", lambda workspace: True)
     monkeypatch.setattr(servicio, "_aprobadas",
-                        lambda workspace, job_id: (propuestas, {"p1": "d1", "p2": "d2"}, 0, []))
+                        lambda workspace, job_id, autores=None: (propuestas, {"p1": "d1", "p2": "d2"}, 0, []))
     return servicio, almacen
 
 
@@ -1311,7 +1311,7 @@ def test_301_varios_juegos_el_sellado_lee_solo_el_juego_de_la_corrida(
     servicio.review = SimpleNamespace(proposals_dir=tmp_path)
     monkeypatch.setattr(va.ReviewApplyService, "store", property(lambda self: almacen))
     monkeypatch.setattr(servicio, "_aprobadas",
-                        lambda workspace, job_id: ([propuesta], {"p1": "d1"}, 0, []))
+                        lambda workspace, job_id, autores=None: ([propuesta], {"p1": "d1"}, 0, []))
     antes = len(_grafo_de_mentira.consultas)
     try:
         servicio.sellar(workspace=WS, job_id=JOB)

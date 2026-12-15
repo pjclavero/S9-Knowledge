@@ -164,6 +164,9 @@ class NoVisualProvider:
 
     name = "none"
     version = "0"
+    #: No manda nada a ningun sitio: no sale de la maquina. Declararlo hace que
+    #: la puerta N-1 (lista de permitidos) no tenga que tratarlo aparte.
+    provider_kind = "local"
 
     def recognize(self, request: VisualRequest) -> Optional[VisualResult]:
         return None
@@ -191,6 +194,54 @@ def _regions_from(source: SourceInput) -> list[VisualRegion]:
             )
         )
     return regions
+
+
+#: N-1. Las UNICAS clases de proveedor que pueden recibir material cuando la
+#: politica no admite externos. Es una LISTA DE PERMITIDOS: una clase vacia,
+#: desconocida, mal escrita o nueva (`nvidia`, `remote`, `ollama` en otra
+#: maquina) NO es local hasta que alguien la anada aqui a proposito.
+PROVEEDORES_LOCALES = frozenset({"local"})
+
+#: F-1, P3. Fraccion de la region con tinta que ninguna palabra leida toca
+#: (`metadata["non_text_ink"]`, medida por el proveedor OCR) a partir de la
+#: cual se declara «hay contenido visual que no se ha interpretado». Por
+#: debajo son motas, bordes o letras que el OCR no recogio: no se afirma nada.
+UMBRAL_CONTENIDO_NO_TEXTUAL = 0.05
+
+
+def exigir_proveedor_permitido(provider_kind: str, options: IngestOptions) -> None:
+    """La UNICA puerta de politica de la via visual, para todo adaptador.
+
+    `processing_policy.allow_external_providers` se APLICA, no se declara: si
+    es `false`, SOLO un proveedor de clase `local` recibe material o puede
+    firmar un resultado. Cualquier otra clase --tambien la que no se declara--
+    se rechaza: una lista de prohibidos (`!= "external"`) dejaba pasar `""`,
+    `nvidia` o `remote`. La usan los adaptadores visuales, el PDF escaneado
+    (F-3) y la ingesta (`ingest_cli`); una copia por modulo podria divergir sin
+    que nadie lo viera.
+    """
+    if options.allow_external_providers:
+        return
+    if provider_kind in PROVEEDORES_LOCALES:
+        return
+    raise errors.NormalizationError(
+        errors.EXTERNAL_PROVIDER_NOT_ALLOWED,
+        f"proveedor visual de clase {provider_kind or 'no declarada'!s} con "
+        "allow_external_providers=false: solo un proveedor local puede "
+        "recibir este material, y la traza no puede decir lo contrario",
+    )
+
+
+def proveedor_de_traza(provider_kind: str) -> Provider:
+    """La clase de proveedor que firma la traza. La MISMA tabla para todos.
+
+    Lo que no es `local` ni `ollama` se firma `external`: la traza nunca puede
+    decir «local» de algo que la puerta no habria admitido como local.
+    """
+    return {
+        "local": Provider.LOCAL,
+        "ollama": Provider.OLLAMA,
+    }.get(provider_kind, Provider.EXTERNAL)
 
 
 def _pending_episode(
@@ -254,6 +305,19 @@ def _valid_bbox(bbox: Any) -> bool:
     )
 
 
+def _marco_de_la_pagina(result: VisualResult) -> dict[str, int]:
+    """F-2. Ancho y alto en pixeles de la imagen o pagina leida, si el
+    proveedor los dio: el marco sobre el que se pinta la region con su
+    proporcion real. Nada si no son dos enteros positivos."""
+    ancho = result.metadata.get("image_width")
+    alto = result.metadata.get("image_height")
+    if (isinstance(ancho, int) and isinstance(alto, int)
+            and not isinstance(ancho, bool) and not isinstance(alto, bool)
+            and ancho > 0 and alto > 0):
+        return {"frame_width": ancho, "frame_height": alto}
+    return {}
+
+
 def _literal_fragments(
     result: VisualResult,
     region: VisualRegion,
@@ -307,7 +371,8 @@ def _literal_fragments(
                 page=region.page,
                 frame_id=region.frame_id,
                 produced_by=STEP_VISION,
-                metadata={"anchor": "text+bbox", "region_id": region.region_id},
+                metadata={"anchor": "text+bbox", "region_id": region.region_id,
+                          **_marco_de_la_pagina(result)},
             )
         )
         previous_end = span.end
@@ -484,13 +549,7 @@ class _BaseVisualAdapter(SourceAdapter):
         contradecia a si mismo: politica `false` y traza `external` en el mismo
         documento, ambos validos por separado.
         """
-        if provider_kind == "external" and not options.allow_external_providers:
-            raise errors.NormalizationError(
-                errors.EXTERNAL_PROVIDER_NOT_ALLOWED,
-                "proveedor visual externo con allow_external_providers=false: "
-                "la politica del asset prohibe exponer este material a un "
-                "proveedor remoto, y la traza no puede decir lo contrario",
-            )
+        exigir_proveedor_permitido(provider_kind, options)
 
     @property
     def is_stub(self) -> bool:  # type: ignore[override]
@@ -507,14 +566,9 @@ class _BaseVisualAdapter(SourceAdapter):
                 ["pending_regions"],
             )
         first = results[0]
-        provider = {
-            "local": Provider.LOCAL,
-            "ollama": Provider.OLLAMA,
-            "external": Provider.EXTERNAL,
-        }.get(first.provider, Provider.EXTERNAL)
         return provider_step(
             STEP_VISION,
-            provider,
+            proveedor_de_traza(first.provider),
             first.name,
             first.version,
                 ["text", "description", "confidence"],
@@ -542,6 +596,14 @@ class _BaseVisualAdapter(SourceAdapter):
         episodes: list[EpisodeDraft] = []
         results: list[VisualResult] = []
         pending = 0
+        #: F-1. Que paginas (o regiones) leyo el OCR SIN texto y cuales NO se
+        #: pudieron leer, por separado: un fallo no es «sin texto».
+        ocr_sin_texto: list = []
+        ocr_fallidas: dict = {}
+        #: F-1, P3. Paginas con contenido que NO es el texto leido (medido por
+        #: el proveedor, `non_text_ink`): las unicas de las que se puede decir
+        #: «hay un dibujo sin interpretar».
+        contenido_no_textual: list = []
         for region in regions:
             for mode in modes:
                 result = self.provider.recognize(
@@ -579,7 +641,27 @@ class _BaseVisualAdapter(SourceAdapter):
                         **(episode.metadata or {}),
                         **_source_labels(source),
                     }
+                tinta = result.metadata.get("non_text_ink")
+                if (mode == MODE_OCR and isinstance(tinta, (int, float))
+                        and tinta >= UMBRAL_CONTENIDO_NO_TEXTUAL):
+                    contenido_no_textual.append(
+                        region.page if isinstance(region.page, int) else region.region_id)
+                if mode == MODE_OCR and not episode.text:
+                    clave = region.page if isinstance(region.page, int) else region.region_id
+                    diagnostico = str(result.metadata.get("diagnostic") or "")
+                    if diagnostico in ("", "OCR_NO_TEXT_DETECTED", "NO_CONTENT_DETECTED"):
+                        ocr_sin_texto.append(clave)
+                    else:
+                        ocr_fallidas[str(clave)] = diagnostico
                 episodes.append(episode)
+        # Solo si las hay: el informe de una imagen leida entera no cambia.
+        lectura_ocr: dict[str, Any] = {}
+        if ocr_sin_texto:
+            lectura_ocr["visual_ocr_without_text"] = ocr_sin_texto
+        if ocr_fallidas:
+            lectura_ocr["visual_ocr_failed"] = ocr_fallidas
+        if contenido_no_textual:
+            lectura_ocr["visual_non_text_content"] = contenido_no_textual
         return AdapterOutput(
             source_kind=source.source_kind
             if source.source_kind in self.source_kinds
@@ -596,6 +678,7 @@ class _BaseVisualAdapter(SourceAdapter):
                 "visual_provider": type(self.provider).__name__,
                 "visual_pending_requests": pending,
                 "visual_implementation": "stub" if self.is_stub else "real",
+                **lectura_ocr,
                 **(
                     {
                         "transcription_metrics": self.provider.metrics.snapshot()

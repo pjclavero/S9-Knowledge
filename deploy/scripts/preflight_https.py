@@ -220,6 +220,21 @@ def comprobar_endpoint_publico(url: Optional[str]) -> Optional[Hallazgo]:
     return None
 
 
+def comprobar_urls_lan(valor: Optional[str]) -> Optional[Hallazgo]:
+    """``S9K_LAN_BASE_URLS`` es UTILIZABLE por el visor (acceso LAN directo).
+
+    Misma interpretacion que ``viewer/app/public_endpoint.py::interpretar_urls_lan``
+    (la que hace abortar el arranque del visor si es invalida). Ausente o vacia
+    no es un hallazgo: es "sin acceso LAN declarado".
+    """
+    modulo = _cargar_public_endpoint()
+    try:
+        modulo.interpretar_urls_lan(valor)
+    except modulo.PublicEndpointError as exc:
+        return Hallazgo(exc.code, exc.message)
+    return None
+
+
 def comprobar_esquema_https(url: str) -> Optional[Hallazgo]:
     """El esquema de la URL publica tiene que ser ``https``."""
     esquema = urlsplit(url).scheme.lower()
@@ -478,7 +493,21 @@ def main(argv: Optional[list] = None) -> int:
                     help="solo comprueba que la URL publica es utilizable por el "
                          "visor (placeholder, comodin, sin hostname, malformada); "
                          "no abre ningun socket. Lo usa validate_deploy.sh")
+    ap.add_argument("--solo-urls-lan", action="store_true",
+                    help="solo valida S9K_LAN_BASE_URLS del --env-file con la "
+                         "interpretacion del visor; no abre ningun socket. Lo usa "
+                         "validate_deploy.sh::validate_lan_urls")
     args = ap.parse_args(argv)
+
+    if args.solo_urls_lan:
+        valor = valor_de_env_file(Path(args.env_file), "S9K_LAN_BASE_URLS") \
+            if args.env_file else None
+        hallazgo = comprobar_urls_lan(valor)
+        if hallazgo is not None:
+            print(str(hallazgo))
+            return 1
+        print("OK: S9K_LAN_BASE_URLS es utilizable por el visor (o no esta declarada).")
+        return 0
 
     if args.env_file:
         base = entrada_desde_env_file(Path(args.env_file))

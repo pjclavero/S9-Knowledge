@@ -456,8 +456,8 @@ Cinco categorías, y todo lo persistente pertenece a UNA:
 
 | Clase | Qué | Dónde y política |
 |---|---|---|
-| **STATE** | `auth.db`(-wal,-shm), `review.sqlite3`(-wal,-shm), `jobs.db`, `decisions.jsonl`, `audit.jsonl`, `glossary-candidates`, `glossary.db`, cache de IA externa (`S9K_EXTERNAL_AI_CACHE_DIR`), `.csrf_secret` | bajo el state root, `s9knowledge:s9knowledge`, dirs `0700`, ficheros `0600` |
-| **SECRET** | password Neo4j (`/etc/s9-knowledge/secrets/*`), `viewer.env`/`worker.env` | NO se mueven al state root. `/etc/s9-knowledge` `root:s9knowledge 0710` (el grupo atraviesa, no lista), `secrets/` `0750`, ficheros `root:s9knowledge 0640` o más restrictivo: **el servicio lee y NO escribe** (lo fija `preparar_secretos_del_servicio` y lo verifica POR EFECTO `secret-probe` con `runuser`). `viewer.env`/`worker.env` siguen `root 0600` (los lee systemd) |
+| **STATE** | `auth.db`(-wal,-shm), `review.sqlite3`(-wal,-shm) (incluye las tablas `ia_*` de proveedores de IA del Encargo D: mismo fichero, sin ruta nueva), `jobs.db`, `decisions.jsonl`, `audit.jsonl`, `glossary-candidates`, `glossary.db`, cache de IA externa (`S9K_EXTERNAL_AI_CACHE_DIR`), `.csrf_secret` | bajo el state root, `s9knowledge:s9knowledge`, dirs `0700`, ficheros `0600` |
+| **SECRET** | password Neo4j y clave maestra de proveedores de IA `proveedores-ia.key` (`/etc/s9-knowledge/secrets/*`), `viewer.env`/`worker.env` | NO se mueven al state root. `/etc/s9-knowledge` `root:s9knowledge 0710` (el grupo atraviesa, no lista), `secrets/` `0750`, ficheros `root:s9knowledge 0640` o más restrictivo: **el servicio lee y NO escribe** (lo fija `preparar_secretos_del_servicio` y lo verifica POR EFECTO `secret-probe` con `runuser`). `viewer.env`/`worker.env` siguen `root 0600` (los lee systemd) |
 | **RELEASE** | releases (código, venvs, templates) | `root`, inmutable para el servicio |
 | **EXTERNAL OPERATOR CONTENT** | `S9K_VAULT_ROOT`, `perfil-operador.json`, contenido del operador | fuera del state root; escribe solo si el FS ya concede permiso; sin `chown`/`chmod`, sin fallback ni copia bajo STATE |
 | **BACKUP** | copias de seguridad | **EXCLUIDAS del producto**: las copias de las máquinas las hace el operador desde Proxmox. S9 Knowledge no tiene raíz de copias, ni timers, ni pruebas de restore, ni componente de salud que las vigile; un `<state>/backups` con contenido (restos de versiones antiguas) PARA la migración (`BACKUP_EN_STATE`). Tras restaurar una máquina, re-ejecutar `migrar_estado.py` devuelve owner/modos canónicos. Ninguna copia del producto contiene la bóveda externa (`S9K_VAULT_ROOT`): no hay copias del producto |
@@ -652,11 +652,15 @@ reflexión, `subprocess` ni terceros.
 | `viewer/app/services/v3_review.py` | `decisions.jsonl`, `audit.jsonl` | `S9K_V3_REVIEW_DECISIONS_PATH` (o junto a `review.sqlite3`) | STATE |
 | `viewer/app/services/v3_glossary_candidates.py` | candidatos de glosario | `S9K_V3_GLOSSARY_CANDIDATES_DIR` | STATE |
 | `viewer/app/services/v3_review_store.py` | `review.sqlite3` (la **crea el despliegue**) | `S9K_V3_REVIEW_DATABASE_PATH` | STATE |
+| `data-engine/app/knowledge_v3/proveedores_ia.py` | tablas `ia_*` (proveedores, funciones, política, decisiones) **dentro** de `review.sqlite3`; declarado, abre `mode=rw`/`mode=ro` sin crear el fichero ni `mkdir` (solo crea en desarrollo, sin declarar) | `S9K_V3_REVIEW_DATABASE_PATH` | STATE |
 | `viewer/app/health/storage.py` | `health.json` | `S9K_HEALTH_REPORT_PATH` | STATE |
 | `data-engine/app/jobs/job_store.py` | `jobs.db`, `-wal`, `-shm` | `S9K_JOBS_DB` | STATE |
 | `data-engine/app/knowledge_v3/review_export.py`, `pipeline/*`, `ledger/store.py`, `writer/*` | propuestas, informes, ledger, auditoría del escritor | `S9K_V3_REVIEW_PROPOSALS_DIR` y rutas que se le pasan | STATE |
+| `data-engine/app/knowledge_v3/recortes.py` | F-2: el recorte PNG (gris, lado ≤ 800 px) de la región de cada fragmento con caja CITADO por una propuesta del paquete exportado (OCR de una imagen o de una página escaneada), escrito en la ingesta junto al paquete de revisión (escritura atómica, directorios 0700). Al terminar cada exportación se BORRAN (unlink) los recortes del juego que ya no cita ningún paquete. RETENCIÓN: el producto no quita paquetes ni retira fuentes, así que un recorte vive mientras su paquete exista (ver `docs/88`). Lo sirve el visor (`/v3/review/recorte` y `/panel/resultado/…/recorte`) con la MISMA autorización que el fragmento: quien no ve la aserción recibe 404 | `S9K_V3_REVIEW_PROPOSALS_DIR/recortes/<hash del juego>/<hash del juego y del fragmento>.png` | STATE |
 | `viewer/app/services/review_console.py` | almacén de laboratorio | `S9K_REVIEW_LAB_DIR` / tempdir; consola apagada por defecto | TMP |
 | `data-engine/app/jobs/limites.py` | registro del proceso hijo de una ingesta (`mkstemp`, 0600), que el padre lee si el hijo muere sin responder; se borra siempre al terminar | tempdir del proceso | TMP |
+| `data-engine/app/knowledge_v3/multimodal/providers/tesseract.py`, `providers/rasterizer.py` | OCR local (F-1/F-3): la imagen recortada que lee Tesseract (`write_bytes`) y el PDF que dibuja `pdftoppm` (una copia por documento, y el `unlink` de cada página dibujada en cuanto se lee), cada uno en un `TemporaryDirectory` que se borra al terminar la llamada o la sesión, dentro del directorio de la ingesta | `S9K_OCR_TMPDIR` o tempdir | TMP |
+| `data-engine/app/knowledge_v3/pipeline/ocr_temporal.py` | directorio `s9k-ocr-<pid>-*` (0700) de UNA ingesta con OCR (`mkdtemp`); se borra (`rmtree`) en el `finally` de `run_ingest` y, si al proceso lo mataron antes (plazo agotado o trabajo cancelado: `jobs/limites` mata el grupo entero), al arrancar la ingesta siguiente, que borra los de procesos que ya no existen. `S9K_OCR_TMPDIR` tiene que ser LOCAL de la máquina y del worker: nunca un directorio compartido entre hosts o contenedores (la limpieza de huérfanos decide por PID y borraría los de otra máquina) | `S9K_OCR_TMPDIR` o tempdir | TMP |
 | `viewer/app/vault_writer.py` | `perfil-operador.json`, `catalogo-workspace.json` y la copia `.<nombre>.s9k-anterior` en la bóveda del operador | `S9K_VAULT_ROOT` (fuera del state root, opt-in) | EXTERNAL OPERATOR CONTENT |
 | `data-engine/app/external_ai/cache.py`, `glossary/glossary_store.py` | caché NVIDIA, `glossary.db` | `S9K_EXTERNAL_AI_CACHE_DIR`, `S9K_GLOSSARY_DB`; por defecto bajo el state root | STATE |
 | `viewer/app/main.py::_reviews_dir` | solo **lectura** de `output/reviews` | — | — |
@@ -824,6 +828,33 @@ Deuda declarada: en `lab`, `validate_https_contract` solo AVISA mientras el
 visor luego se niega a arrancar (incoherencia consciente; endurecerla excede
 este corte). `verify-deployment.sh` clasifica el 400 de la frontera como
 «degraded» sin nombrar el `Host` (observación O5).
+
+#### Acceso LAN directo: `S9K_LAN_BASE_URLS` (recuperación)
+
+El acceso desde la red local directamente al visor (`http://<IP-privada>:8088`)
+ya estaba comprometido y funcionaba; H-05 corte B lo cortó con 400 y, antes,
+el inicio de sesión por esa vía ya fallaba con 403: la cookie CSRF de `/login`
+sale `Secure` (`S9K_SESSION_SECURE=true`), el navegador no la devuelve por HTTP
+plano y el POST se rechaza como `csrf_invalid`. `S9K_LAN_BASE_URLS` recupera
+ese acceso de forma **declarada**:
+
+- Opcional. Ausente o vacía = ninguna: el comportamiento es exactamente el de
+  H-05 corte B.
+- Lista de URL base separadas por comas, cada una con esquema (`http`/`https`)
+  y puerto **explícitos**; el host sólo puede ser una IPv4 privada (RFC 1918) o
+  un nombre sin punto. Sin ruta, credenciales, query, fragmento ni comodín.
+  Ejemplo: `S9K_LAN_BASE_URLS=http://192.168.x.y:8088`.
+- La frontera acepta además el origen **exacto** (esquema + host + puerto) de
+  esas URL; cualquier otro `Host` sigue recibiendo 400.
+- Sólo por esas URL `http://` la cookie de sesión y la CSRF de login salen sin
+  `Secure`. Por el dominio público siguen `Secure` (y el HSTS lo pone el proxy
+  público, que no interviene en el acceso LAN directo). Las redirecciones tras
+  el login son rutas relativas: se queda en el origen por el que se entró.
+- Inválida: el visor no arranca (`PublicEndpointError: LAN_URL_...`) y
+  `validate_viewer_env` (paso 2b, antes de parar nada) bloquea con el mismo
+  código vía `preflight_https.py --solo-urls-lan`.
+- Requisito previo, sin cambios: el visor tiene que escuchar en esa interfaz
+  (`S9K_VIEWER_HOST`/`S9K_VIEWER_PORT`), como ya hacía en ese acceso.
 
 Las causas que nombra el preflight son discriminantes, no un error genérico:
 `URL_PUBLICA_NO_DECLARADA`, `ESQUEMA_NO_HTTPS`, `COOKIE_SECURE_SOBRE_HTTP`,
@@ -1089,7 +1120,12 @@ Variables admitidas, según los adaptadores V3:
 | `S9K_NVIDIA_API_KEY` | Credencial del proveedor NVIDIA NIM |
 | `S9K_OLLAMA_URL`, `S9K_OLLAMA_MODEL` | Endpoint y modelo Ollama |
 | `S9K_OLLAMA_TIMEOUT`, `S9K_OLLAMA_RETRIES` | Límites de transporte Ollama |
-| `S9K_TESSERACT_CMD` | Ruta opcional al binario Tesseract |
+| `S9K_TESSERACT_CMD`, `S9K_PDFTOPPM_CMD` | Ruta opcional a los binarios del OCR local (declarada = solo esa) |
+| `S9K_OCR_IDIOMA` | Idioma del OCR (`spa` por defecto; `es` = `spa`; varios con `+`) |
+| `S9K_OCR_MAX_PAGINAS`, `S9K_PDF_MAX_PAGINAS_SONDEADAS` | Topes de páginas leídas con OCR (50) y sondeadas (300) por documento |
+| `S9K_OCR_MAX_MEGAPIXELES`, `S9K_OCR_SEGUNDOS_POR_LLAMADA` | Tope de píxeles DECODIFICADOS de una imagen (40 MP; una JPEG mayor se decodifica ya reducida) y plazo de una llamada a tesseract/pdftoppm (120 s) |
+| `S9K_OCR_TMPDIR` | Base del directorio temporal de cada ingesta con OCR (vacío = temporal del sistema) |
+| `S9K_HEALTH_WORKER_UNIT` | Unidad del worker cuyo entorno lee la salud del OCR (`s9-knowledge-worker.service`) |
 | `S9K_V3_EXTERNAL_ENABLED` | Habilita la política de proveedor externo |
 | `S9K_V3_EXTERNAL_CAPABILITIES` | Capacidades externas permitidas |
 | `S9K_EXTERNAL_AI_ALLOW_PRIVATE_CONTENT` | Permiso explícito para contenido privado |
@@ -1100,6 +1136,46 @@ Variables admitidas, según los adaptadores V3:
 No se versionan valores reales. `viewer.env` sigue conteniendo la configuración
 del visor y sus propios secretos; `providers.env`, solo la configuración de
 proveedores.
+
+### Proveedores de IA desde la web (Encargo D)
+
+Desde esta entrega, **qué proveedor de IA hace cada función** (extracción,
+revisión, visión), su orden, sus alternativas, sus condiciones de uso y los
+umbrales de carga se eligen en **Admin → Proveedores de IA**
+(`/admin/proveedores-ia`), no en `worker.env`. Lo guardado vale para el
+siguiente trabajo, sin reiniciar nada.
+
+- **Dónde vive**: tablas `ia_*` del MISMO `review.sqlite3` declarado
+  (`S9K_V3_REVIEW_DATABASE_PATH`), que ya comparten visor y worker. No hay un
+  servicio nuevo.
+- **Semilla**: la primera vez que el worker encuentra el almacén sin configurar,
+  lo SIEMBRA con lo que diga su entorno (`S9K_OLLAMA_URL`, `S9K_OLLAMA_MODEL`,
+  `S9K_OLLAMA_TIMEOUT`, `S9K_OLLAMA_RETRIES`, y NVIDIA si hay credencial). A
+  partir de ahí manda la web; las variables solo vuelven a contar si se vacía la
+  configuración.
+- **Credenciales**: cifradas (AES-GCM, clave derivada con HKDF) con una **clave
+  maestra** que `deploy.sh` **crea en el paso 5b** si no existe:
+  `${S9K_CONFIG_ROOT}/secrets/proveedores-ia.key`, 64 caracteres aleatorios,
+  `root:s9knowledge 0640` (la política SECRET de siempre), validada con
+  `validate_deploy.sh providers-key <fichero>`. No hay paso manual. Nunca se
+  rota sola: rotarla deja ilegibles las credenciales guardadas (habría que
+  volver a escribirlas en la web). Otra ruta: `S9K_PROVIDERS_MASTER_KEY_FILE`
+  en `viewer.env` **y** `worker.env`. La web solo enseña la pista
+  (`nvapi-…3f7a`); ni el HTML, ni el log, ni la auditoría llevan el valor.
+- **Privacidad (fija en código, no es una casilla)**: el material reservado
+  (narrador, secreto o sin visibilidad declarada) **nunca** va a un proveedor
+  remoto, ni como recambio ni bajo carga. Sin proveedor local admisible la
+  ingesta falla con `IA_RESERVADO_SIN_PROVEEDOR_LOCAL`; con el local bajo carga
+  tras la espera, con `IA_LOCAL_BAJO_CARGA_RESERVADO` (se reintenta).
+- **Derivación por carga (preventiva)**: antes y durante cada ingesta el worker
+  mide presión de memoria y de E/S (`/proc/pressure/*`, avg60), memoria
+  disponible, si Ollama tiene el modelo cargado (`/api/ps`), latencia reciente,
+  cola pendiente y tamaño de la fuente. Por encima de los umbrales (editables en
+  la web, con histéresis), el material público pasa al siguiente proveedor
+  permitido y vuelve al local cuando baja la carga. Cada decisión queda en el
+  acuse del trabajo (`enrutado_ia`) y en la pantalla.
+- **Opciones de Ollama**: `num_ctx` (4096), `num_thread` (sin fijar),
+  `keep_alive` (`30m`) y concurrencia (1) se envían de verdad en cada petición.
 
 ## Invariante: el almacén de revisión lo comparten escritor y lector
 
@@ -1577,6 +1653,7 @@ una segunda versión en Jinja de ninguna de las dos unidades).
 | `ExecStart=` | `…/data-engine/.venv/bin/python …/worker.py --loop --sleep-seconds 5 --release-stale-seconds 600 --retry-backoff-seconds 30` | daemon (sin `--limit`); huérfanos liberados gastando un intento; reintentos con retroceso |
 | `Restart=` | `always` | vuelve si muere |
 | `TimeoutStopSec=` | `120` | al parar, termina el trabajo en curso; si no le da tiempo, el huérfano lo libera el siguiente arranque |
+| `KillMode=` | `mixed` | el SIGTERM de parar va solo al worker, no al proceso hijo del trabajo (que restablece SIGTERM para que cancelar lo pare, J-1); el SIGKILL final de `TimeoutStopSec` sí va a todo el cgroup |
 
 ### Qué hace el worker
 

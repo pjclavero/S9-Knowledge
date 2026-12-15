@@ -146,10 +146,23 @@ EXTENSIONES_SOPORTADAS = {
     ".txt": "Texto",
     ".text": "Texto",
     ".note": "Nota",
-    # PDF con texto nativo (P2). Se OFRECE igual que el texto, con su ambito;
-    # si resulta ser escaneado, la ingesta termina en error con
-    # `PDF_SIN_TEXTO_EXTRAIBLE` y la pantalla lo explica. No hay OCR.
+    # PDF (P2, F-3). Se OFRECE igual que el texto, con su ambito. Las paginas
+    # escaneadas se leen con el OCR local (Tesseract); si ni el OCR lee nada,
+    # la ingesta termina con `PDF_SIN_TEXTO_EXTRAIBLE` y la pantalla lo explica.
     ".pdf": "PDF",
+    # F-1. Imagenes con texto impreso: las lee el OCR LOCAL. Mismo ambito y
+    # misma politica que cualquier fuente (N-1: las de carpetas privadas nunca
+    # van a un proveedor externo). Sin texto: `IMAGEN_SIN_TEXTO`.
+    ".png": "Imagen",
+    ".jpg": "Imagen",
+    ".jpeg": "Imagen",
+    ".webp": "Imagen",
+    ".tif": "Imagen",
+    ".tiff": "Imagen",
+    # F-5. Reconocido, NO interpretado: un dibujo necesita interpretacion
+    # visual, que no esta configurada. Se ofrece para que la ingesta lo diga
+    # (`INTERPRETACION_VISUAL_NO_CONFIGURADA`) en vez de esconderlo.
+    ".svg": "Dibujo (SVG)",
 }
 
 #: Ficheros de configuracion del workspace: acompanan a las fuentes, pero NO son

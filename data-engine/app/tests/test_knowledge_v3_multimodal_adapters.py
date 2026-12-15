@@ -803,6 +803,8 @@ class TestAdaptadoresVisuales:
         from knowledge_v3.multimodal.adapters.visual import VisualResult
 
         class Mezclador:
+            provider_kind = "local"  # N-1: lista de permitidos; aqui se mide la mezcla
+
             def recognize(self, request):
                 return VisualResult(
                     mode=request.mode,
@@ -828,6 +830,8 @@ class TestAdaptadoresVisuales:
         from knowledge_v3.multimodal.adapters.visual import VisualResult
 
         class Confundido:
+            provider_kind = "local"  # N-1: lista de permitidos; aqui se mide el modo
+
             def recognize(self, request):
                 return VisualResult(
                     mode=MODE_DESCRIPTION,

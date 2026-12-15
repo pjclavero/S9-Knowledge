@@ -46,6 +46,7 @@ import shutil
 import sqlite3
 import subprocess
 import uuid
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
@@ -226,6 +227,62 @@ def _csrf(cliente: TestClient) -> str:
     m = re.search(r'name="csrf_token"[^>]*value="([^"]+)"', r.text)
     assert m, "base.html no publicó ningún token CSRF"
     return m.group(1)
+
+
+_VACIAS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+                     "meta", "param", "source", "track", "wbr"})
+
+
+class _Elementos(HTMLParser):
+    """Los elementos de una pagina con sus atributos y su texto, PARSEADOS.
+
+    Una prueba que busca `'data-role="x"' in pagina` pasa tambien si esa
+    cadena aparece dentro de un comentario, de un texto escapado o de otro
+    atributo; aqui un elemento es un elemento."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.elementos: list[dict] = []
+        self._abiertos: list[dict] = []
+
+    def handle_starttag(self, tag, attrs):
+        elemento = {"etiqueta": tag, "atributos": {k: v or "" for k, v in attrs},
+                    "texto": []}
+        self.elementos.append(elemento)
+        if tag not in _VACIAS:
+            self._abiertos.append(elemento)
+
+    def handle_startendtag(self, tag, attrs):
+        self.elementos.append({"etiqueta": tag, "atributos": {k: v or "" for k, v in attrs},
+                               "texto": []})
+
+    def handle_endtag(self, tag):
+        for i in range(len(self._abiertos) - 1, -1, -1):
+            if self._abiertos[i]["etiqueta"] == tag:
+                del self._abiertos[i:]
+                return
+
+    def handle_data(self, data):
+        for elemento in self._abiertos:
+            elemento["texto"].append(data)
+
+
+def _elementos(html: str, atributo: str, valor: str | None = None, *,
+               etiqueta: str | None = None) -> list[dict]:
+    """Los elementos de `html` que llevan `atributo` (con `valor`, si se da).
+
+    Cada uno: `{"etiqueta", "atributos", "texto"}`; `texto` es su contenido
+    visible, con los espacios normalizados."""
+    lector = _Elementos()
+    lector.feed(html)
+    lector.close()
+    return [
+        {**e, "texto": " ".join("".join(e["texto"]).split())}
+        for e in lector.elementos
+        if atributo in e["atributos"]
+        and (valor is None or e["atributos"][atributo] == valor)
+        and (etiqueta is None or e["etiqueta"] == etiqueta)
+    ]
 
 
 def _opciones(html: str) -> list:
@@ -1110,6 +1167,98 @@ def test_aplicar_dos_veces_no_duplica_conocimiento(
     segunda = _afirmaciones(grafo, workspace)
     assert segunda == primera, "el segundo apply duplicó conocimiento"
     assert len(_filas_de_plan(almacenes["base"])) == 1
+
+
+def _censo_del_grafo(driver) -> list:
+    """Todo el grafo por CONTENIDO (etiquetas + propiedades), sin `elementId`."""
+    with driver.session() as sesion:
+        nodos = sesion.run(
+            "MATCH (n) RETURN labels(n) AS l, properties(n) AS p").data()
+        aristas = sesion.run(
+            "MATCH (a)-[r]->(b) RETURN type(r) AS t, properties(r) AS p, "
+            "properties(a) AS pa, properties(b) AS pb").data()
+    return sorted(json.dumps(x, sort_keys=True, default=str) for x in nodos + aristas)
+
+
+@neo4j_real
+def test_deshacer_desde_la_web_devuelve_el_grafo_a_antes_del_apply(
+    real_app, paneles_on, cola, operador, almacenes, grafo, monkeypatch
+):
+    """G-1 (H-14) de punta a punta: aplicar por la web, DESHACER por la web.
+
+    El grafo vuelve EXACTAMENTE al censo de antes del apply (contenido, no
+    recuentos); el plan queda `rolled_back`; la cadena de auditoria tiene la
+    toma, las dos lineas del writer (intento y desenlace) y el cierre, y sigue
+    verificando. Y lo deshecho se puede volver a preparar y anadir.
+    """
+    workspace = "ws-cofradia"
+    job_id, _ = _aprobar_una(operador, cola, almacenes, monkeypatch)
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
+    antes = _censo_del_grafo(grafo)
+    assert _aviso_de(_aplicar(operador, job_id)) == _aplicado_del_arnes(job_id)
+    escritas = _afirmaciones(grafo, workspace)
+    assert escritas, "el apply no escribio nada: el caso no mide nada"
+    fila = _fila_de_plan(almacenes["base"])
+    assert fila["state"] == "applied" and fila["apply_id"]
+    assert json.loads(fila["rollback_json"]), "el apply no guardo como deshacerlo"
+
+    # LA CONFIRMACION dice que se quitaria, y no toca nada.
+    confirmacion = operador.get(f"/panel/operations/deshacer?apply={fila['apply_id']}")
+    assert confirmacion.status_code == 200, confirmacion.text[:300]
+    m = re.search(r"data-total-hechos>(\d+)<", confirmacion.text)
+    assert m and int(m.group(1)) == len(escritas), confirmacion.text[-2000:]
+    assert _elementos(confirmacion.text, "data-role", "form-deshacer", etiqueta="form")
+    assert _afirmaciones(grafo, workspace) == escritas
+
+    r = operador.post("/panel/operations/deshacer", data={
+        "apply": fila["apply_id"], "confirmo": "si", "csrf_token": _csrf(operador)})
+    assert _aviso_de(r) == "PLAN_ROLLED_BACK", r.headers.get("location")
+
+    assert _afirmaciones(grafo, workspace) == [], "quedan afirmaciones tras deshacer"
+    despues = _censo_del_grafo(grafo)
+    assert despues == antes, {
+        "de_mas": [x for x in despues if x not in antes][:5],
+        "de_menos": [x for x in antes if x not in despues][:5],
+    }
+    final = _fila_de_plan(almacenes["base"])
+    assert final["state"] == "rolled_back"
+    acta = json.loads(final["rollback_outcome_json"])
+    assert acta["outcome"] == "ROLLED_BACK" and acta["hechos"]["deleted_nodes"] > 0
+
+    # LA AUDITORIA COMPLETA, en la cadena del almacen, y la cadena verifica.
+    conexion = sqlite3.connect(f"file:{almacenes['base']}?mode=ro", uri=True)
+    try:
+        eventos = [(t, json.loads(e)) for t, e in conexion.execute(
+            "SELECT event_type, event_json FROM decision_audit ORDER BY audit_seq")]
+    finally:
+        conexion.close()
+    tipos = [t for t, _ in eventos]
+    cola_de_eventos = tipos[tipos.index("REVIEW_PLAN_ROLLBACK_CLAIMED"):]
+    assert cola_de_eventos == [
+        "REVIEW_PLAN_ROLLBACK_CLAIMED", "WRITER_ROLLBACK", "WRITER_ROLLBACK",
+        "REVIEW_PLAN_ROLLED_BACK",
+    ], tipos
+    writer = [e for t, e in eventos if t == "WRITER_ROLLBACK"]
+    assert [e["outcome"] for e in writer] == ["ATTEMPTED", "ROLLED_BACK"]
+    assert all(e["operator_id"] == "panel:apply_operador" for e in writer)
+    from app.services.v3_review import ReviewService
+    store = ReviewService().store
+    with store.connection() as c:
+        store.verify_audit_chain(c, workspace)
+
+    # La pantalla cuenta lo que paso y no ofrece repetirlo.
+    pagina = operador.get(r.headers["location"]).text
+    assert _elementos(pagina, "data-deshacer-estado", "rolled_back")
+    assert not _elementos(pagina, "data-role", "form-deshacer")
+
+    # LO DESHECHO SE PUEDE VOLVER A ANADIR: la reversion retiro las marcas.
+    bloque = _bloque_plan(_panel(operador, job_id))
+    assert bloque["atributos"]["estado"] == "rolled_back"
+    assert bloque["form_sellado"], "tras deshacer no se ofrece volver a preparar"
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_del_arnes(job_id)
+    assert _aviso_de(_aplicar(operador, job_id)) == _aplicado_del_arnes(job_id)
+    assert sorted(f["id"] for f in _afirmaciones(grafo, workspace)) == sorted(
+        f["id"] for f in escritas)
 
 
 @neo4j_real
@@ -4111,6 +4260,68 @@ def test_rc2_05_N10_una_afirmacion_repetida_aborta_dice_cual_y_deja_preparar(
     )
 
 
+@neo4j_real
+def test_deshacer_desde_la_web_se_para_ante_un_dependiente_real(
+    real_app, paneles_on, cola, operador, almacenes, grafo, monkeypatch
+):
+    """G-1, revision del PR #310 (M14 semantico): EL PANEL, contra Neo4j real.
+
+    Aplicar por la web un plan que CREA una entidad (alta aprobada); despues,
+    otro apply cuelga una relacion de esa entidad. Deshacer por la web NO borra
+    nada, dice que es lo que se apoya y el plan sigue `applied`. Si el panel
+    dejara de pedir la comprobacion de dependientes (o el nucleo de hacerla),
+    el `DETACH DELETE` se llevaria la relacion ajena: esto se pone rojo.
+    """
+    from test_corte_altas_de_entidad import (
+        _altas_del_sobre, _aprobar as _aprobar_alta, _propuesta_que_menciona,
+    )
+
+    workspace = "ws-cofradia"
+    job_id = _ingerir(operador, cola, monkeypatch)
+    propuestas = _propuestas(almacenes["propuestas"])
+    entity_id, propuesta = None, None
+    for candidato in sorted(_altas_del_sobre(propuestas, job_id)):
+        elegida = _propuesta_que_menciona(propuestas, job_id, candidato)
+        if elegida is not None:
+            entity_id, propuesta = candidato, elegida
+            break
+    assert propuesta is not None, "el arnes no da un alta con propuesta: no se mide nada"
+    _decidir(propuesta, "APPROVE")
+    assert _aviso_de(_aprobar_alta(operador, job_id, entity_id)) == "ALTA_APPROVED"
+    assert _aviso_de(_sellar(operador, job_id)) == _sellado_esperado(
+        propuesta, job_id, [entity_id])
+    assert _aviso_de(_aplicar(operador, job_id)) == _aplicado_esperado(
+        propuesta, job_id, [entity_id])
+    fila = _fila_de_plan(almacenes["base"])
+    assert fila["state"] == "applied" and fila["apply_id"]
+
+    # OTRO apply, despues, cuelga una relacion de la entidad que este creo. Se
+    # escribe por Cypher y se dice: la prueba con DOS applies por el writer esta
+    # en `data-engine/app/tests/test_g1_deshacer_neo4j_real.py`; aqui se mide
+    # que EL PANEL pide la comprobacion y respeta su desenlace.
+    with grafo.session() as sesion:
+        creadas = sesion.run(
+            "MATCH (n {entity_id:$id, workspace:$ws}) "
+            "CREATE (n)-[:ALIADO_DE {workspace:$ws, "
+            "idempotency_key:'clave-de-otro-apply'}]->"
+            "(:V3Entity {entity_id:'entity:ajena-g1', workspace:$ws}) "
+            "RETURN count(n) AS c",
+            id=entity_id, ws=workspace).single()["c"]
+    assert creadas == 1, "no se encontro la entidad del apply en el grafo"
+    antes = _censo_del_grafo(grafo)
+
+    r = operador.post("/panel/operations/deshacer", data={
+        "apply": fila["apply_id"], "confirmo": "si", "csrf_token": _csrf(operador)})
+    assert _aviso_de(r) == "ROLLBACK_BLOCKED_DEPENDENTS", (
+        "G1-M14: el panel deshizo sin parar ante lo que otro apply colgo de su "
+        f"entidad: {r.headers.get('location')}")
+    assert _censo_del_grafo(grafo) == antes, (
+        "G1-M14: el deshacer bloqueado borro algo del grafo")
+    assert _fila_de_plan(almacenes["base"])["state"] == "applied"
+    pagina = operador.get(r.headers["location"]).text
+    assert "ALIADO_DE" in pagina, "la pantalla no dice que se apoya en lo que se quitaria"
+
+
 # ===========================================================================
 # #301 · PRIMERA CARGA CON VARIAS FUENTES, POR EL PANEL Y CONTRA NEO4J REAL
 # ===========================================================================
@@ -4831,3 +5042,165 @@ def test_rc2_05b_varios_juegos_un_gestor_no_enlaza_fuera_de_su_juego(
     for entity_id in altas_b:
         assert _cuantas(grafo, JUEGO_B, entity_id) == 1
         assert _cuantas(grafo, JUEGO_A, entity_id) == 0
+
+
+# ===========================================================================
+# ACEPTACION AUTOMATICA contra Neo4j REAL: ingesta -> politica -> grafo -> atras
+# ===========================================================================
+#
+# La orden del operador: lo que cumple los criterios de aceptacion se
+# incorpora SOLO; a revision van unicamente las excepciones. Aqui se mide el
+# recorrido entero con el grafo de verdad: la ingesta REAL de la nota del
+# ejemplo (con visibilidad `player`, la de `compartido/`), la politica
+# (`app.services.v3_aceptacion`), el sellado y el APPLY por la ruta canonica
+# del producto, lo que queda en Neo4j, y la vuelta atras con la poliza que el
+# propio APPLY emitio. El control negativo es la misma corrida sin visibilidad
+# declarada: no se escribe nada.
+#
+# Las afirmaciones llevan el prefijo `ACEPTACION <CAUSA>:` que busca el
+# calibrador `scripts/calibracion/mutaciones_aceptacion_automatica.py`.
+
+AHORA_ACEPTACION = "2026-12-01T10:00:00Z"
+
+
+def _ingesta_directa(driver, propuestas: Path, visibilidad) -> str:
+    """La ingesta REAL, en seco, observando el grafo (solo lectura)."""
+    _motor_en_ruta()
+    from knowledge_v3.pipeline import ingest_cli
+
+    job_id = f"job-acept-{uuid.uuid4().hex[:10]}"
+    ingest_cli.run_ingest(
+        EJEMPLOS / "nota-cofradia-de-ambar.md",
+        profile_path=EJEMPLOS / "perfil-operador.json",
+        catalog_path=EJEMPLOS / "catalogo-workspace.json",
+        workspace="ws-cofradia", now=AHORA_ACEPTACION, ingested_at=AHORA_ACEPTACION,
+        driver=driver, visibility=visibilidad,
+        review_proposals_dir=propuestas, job_id=job_id,
+    )
+    return job_id
+
+
+def _capturar_polizas(monkeypatch) -> list:
+    """Las polizas de rollback que emite el APPLY del producto, tal cual."""
+    _motor_en_ruta()
+    from knowledge_v3.writer import apply as apply_mod
+
+    polizas: list = []
+    original = apply_mod.apply_v3
+
+    def con_poliza(*args, **kwargs):
+        salida = original(*args, **kwargs)
+        polizas.append(salida.rollback)
+        return salida
+
+    monkeypatch.setattr(apply_mod, "apply_v3", con_poliza)
+    return polizas
+
+
+@neo4j_real
+def test_aceptacion_automatica_incorpora_sola_lo_que_cumple_y_se_deshace(
+    almacenes, grafo, monkeypatch
+):
+    _motor_en_ruta()
+    from knowledge_v3 import aceptacion
+    from knowledge_v3.writer.rollback_provenance import execute_rollback
+
+    from app.services.v3_aceptacion import AceptacionAutomatica
+    from app.services.v3_review import ReviewService, load_proposals
+
+    workspace = "ws-cofradia"
+    sembradas = _sembrar_entidades(grafo, workspace, _catalogo_del_ejemplo())
+    assert sembradas and _afirmaciones(grafo, workspace) == []
+
+    job_id = _ingesta_directa(grafo, almacenes["propuestas"], "player")
+    clasificacion = aceptacion.clasificar_corrida(
+        load_proposals(almacenes["propuestas"], incluir_aceptadas=True), job_id,
+        visibilidad_de_la_ruta="player")
+    aceptadas = {c.proposal_id for c in clasificacion.por_veredicto(aceptacion.ACEPTAR_AUTO)}
+    a_revision = {c.proposal_id for c in clasificacion.por_veredicto(aceptacion.REVISAR)}
+    assert aceptadas, (
+        "ACEPTACION SIN CORPUS: la nota del ejemplo, con sus entidades en el grafo y "
+        "visibilidad `player`, no deja nada que la politica acepte: "
+        f"{[c.to_dict() for c in clasificacion.clasificaciones]}")
+
+    polizas = _capturar_polizas(monkeypatch)
+    # El registro del trabajo como lo deja `ingest_v3`: lo declarado, la tabla de
+    # la ruta (`compartido/` -> `player`) y lo aplicado coinciden.
+    verificada = {"result": {"visibilidad": {
+        "declarada": "player", "ruta": "player", "aplicada": "player"}}}
+    acta = AceptacionAutomatica().procesar_corrida(
+        workspace=workspace, job_id=job_id, trabajo=verificada)
+    assert acta["estado"] == "aplicada", f"ACEPTACION APPLY: {acta}"
+
+    # LAS DECISIONES SON DEL SISTEMA, con su identidad, y solo las aceptadas.
+    decisiones = {d["proposal_id"]: d for d in ReviewService().store.decisions()}
+    for pid in aceptadas:
+        assert decisiones[pid]["reviewer"] == aceptacion.SISTEMA, decisiones[pid]
+        assert decisiones[pid]["human_decision"] == "APPROVE"
+    for pid in a_revision:
+        assert pid not in decisiones, (
+            f"ACEPTACION EXCEPCION: una excepcion recibio decision sin persona: {pid}")
+
+    # EL PLAN LO DICE: eslabon de la politica, motivo de la politica.
+    fila = _filas_de_plan(almacenes["base"])[-1]
+    assert fila["state"] == "applied", fila["state"]
+    documento = json.loads(fila["plan_json"])
+    cadena = [v["validator"] for v in documento["local_approval"]["validator_chain"]]
+    assert "acceptance_policy" in cadena, (
+        f"ACEPTACION AUDITORIA: el plan aplicado no dice que lo aprobo la politica: {cadena}")
+    assert "human_review" not in cadena, cadena
+    for decision in documento["decisions"]:
+        assert "POLICY_AUTO_APPROVED" in decision["reason_codes"], decision
+
+    # LO QUE ESTA EN NEO4J ES EXACTAMENTE LO QUE EL PLAN DECLARO.
+    esperadas = sorted(op["assertion_id"] for op in documento["mutation_operations"]
+                       if op["operation_type"] == "CREATE_ASSERTION")
+    escritas = _afirmaciones(grafo, workspace)
+    assert esperadas and sorted(f["id"] for f in escritas) == esperadas, (
+        f"ACEPTACION APPLY: plan={esperadas} grafo={escritas}")
+    with grafo.session() as sesion:
+        visibilidades = {f["v"] for f in sesion.run(
+            "MATCH (a:V3Assertion {workspace: $ws}) RETURN a.visibility AS v",
+            ws=workspace).data()}
+    assert visibilidades == {"player"}, (
+        f"ACEPTACION RESERVADO: la politica escribio con otra visibilidad: {visibilidades}")
+    # Con procedencia: cada afirmacion llega a su fuente.
+    for f in escritas:
+        assert _recorrido(grafo, workspace, f["id"]), (
+            f"ACEPTACION PROCEDENCIA: {f['id']} no llega a su evidencia")
+    # Sin duplicar entidades: las sembradas siguen siendo una por id.
+    for entity_id in sembradas:
+        assert _cuenta(grafo, "MATCH (n:V3Entity {workspace: $ws, entity_id: $id}) "
+                       "RETURN count(n) AS c", ws=workspace, id=entity_id) == 1
+
+    # LA COLA SOLO TIENE EXCEPCIONES.
+    en_cola = {i["proposal_id"] for i in ReviewService().queue(workspace).items}
+    assert not (en_cola & aceptadas), "lo aceptado sigue en la cola de revision"
+
+    # Y SE DESHACE con la poliza que emitio el APPLY.
+    assert polizas and polizas[-1] is not None, "el APPLY no emitio poliza de rollback"
+    with grafo.session() as sesion:
+        execute_rollback(sesion, polizas[-1])
+    assert _afirmaciones(grafo, workspace) == [], (
+        "ACEPTACION DESHACER: la vuelta atras dejo afirmaciones de la politica")
+    for entity_id in sembradas:
+        assert _cuenta(grafo, "MATCH (n:V3Entity {workspace: $ws, entity_id: $id}) "
+                       "RETURN count(n) AS c", ws=workspace, id=entity_id) == 1, (
+            "la vuelta atras se llevo una entidad que no era de este plan")
+
+
+@neo4j_real
+def test_aceptacion_automatica_sin_visibilidad_declarada_no_escribe(
+    almacenes, grafo, monkeypatch
+):
+    from app.services.v3_aceptacion import AceptacionAutomatica
+
+    workspace = "ws-cofradia"
+    _sembrar_entidades(grafo, workspace, _catalogo_del_ejemplo())
+    job_id = _ingesta_directa(grafo, almacenes["propuestas"], None)
+    acta = AceptacionAutomatica().procesar_corrida(workspace=workspace, job_id=job_id)
+    assert acta["estado"] == "sin_aceptadas", (
+        f"ACEPTACION RESERVADO: sin visibilidad declarada la politica llego a aplicar: {acta}")
+    assert _afirmaciones(grafo, workspace) == [], (
+        "ACEPTACION RESERVADO: material sin visibilidad declarada acabo en el grafo")
+    assert _filas_de_plan(almacenes["base"]) == []

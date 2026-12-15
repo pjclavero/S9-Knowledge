@@ -42,6 +42,13 @@ s9k_system_packages:
   - python3-pip
   - curl
   - jq
+  # F-1/F-3. OCR LOCAL de imagenes y PDF escaneados: Tesseract con el idioma
+  # espanol, y poppler-utils (`pdftoppm`) para convertir en imagen las paginas
+  # sin texto. Sin ellos esas fuentes terminan en OCR_NO_DISPONIBLE; el
+  # preflight (seccion 15) y /admin/health lo dicen.
+  - tesseract-ocr
+  - tesseract-ocr-spa
+  - poppler-utils
 
 # ---------------------------------------------------------------------------
 # Auth (deshabilitada por defecto; habilitar en inventory.ini si se necesita)

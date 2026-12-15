@@ -156,6 +156,12 @@ def _casos(ctx: dict) -> dict:
                                                      {"trabajo": job}),
         ("POST", "/panel/operations/altas"): ("POST", "/panel/operations/altas",
                                               {"trabajo": job, "entidad": "e", "tipo": "t"}),
+        # G-1: deshacer busca la fila del apply en el almacen ANTES que nada.
+        ("GET", "/panel/operations/deshacer"): (
+            "GET", "/panel/operations/deshacer?apply=apply:" + "0" * 32, None),
+        ("POST", "/panel/operations/deshacer"): ("POST", "/panel/operations/deshacer",
+                                                 {"apply": "apply:" + "0" * 32,
+                                                  "confirmo": "si"}),
         # RC2-05 (#301): aprobar el uso de una entidad que ya existe.
         ("POST", "/panel/operations/enlaces"): ("POST", "/panel/operations/enlaces",
                                                 {"trabajo": job, "entidad": "e"}),
@@ -172,6 +178,10 @@ def _casos(ctx: dict) -> dict:
             "request_id": str(uuid.uuid4()), "expected_proposal_hash": phash}),
         ("POST", "/v3/review/undo"): ("POST", "/v3/review/undo", {
             "workspace": ws, "proposal_id": pid, "request_id": str(uuid.uuid4())}),
+        # F-2: el recorte de la evidencia lee el almacen para decidir si la
+        # propuesta es visible (`ReviewService.recorte`) antes de servirlo.
+        ("GET", "/v3/review/recorte"): (
+            "GET", f"/v3/review/recorte?workspace={ws}&proposal_id={pid}", None),
         # P3 · A47: decidir sobre un candidato de glosario lee el almacén de
         # revisión (por `ReviewService.glossary_candidates`) antes de nada.
         ("GET", "/admin/juegos/candidato"): (

@@ -37,7 +37,7 @@ from app.authz.dependencies import get_filtered_provider, get_visibility_scope
 from app.authz.scope import VisibilityScope
 from app.chassis import FEATURE_SLOTS, ChassisContractError, install_nav_globals
 from app.presentacion_etiquetas import install_label_globals
-from app.public_endpoint import resolve_trusted_hosts
+from app.public_endpoint import resolve_lan_urls, resolve_trusted_hosts
 from app.public_host_middleware import PublicHostMiddleware
 from app.provider_banner import install_provider_banner_globals
 from app.config import get_settings
@@ -48,8 +48,10 @@ from app.routers import auth as auth_router
 from app.routers import setup as setup_router
 from app.routers import admin as admin_router
 from app.routers import admin_config as admin_config_router
+from app.routers import admin_aceptacion as admin_aceptacion_router
 from app.routers import health_admin as health_router
 from app.routers import juegos as juegos_router
+from app.routers import proveedores_ia as proveedores_ia_router
 from app.routers import partida as partida_router
 from app.routers import readonly as readonly_router
 from app.routers import reviews_console as reviews_console_router
@@ -89,8 +91,10 @@ app.add_middleware(PublicHostMiddleware)
 async def _startup_public_endpoint() -> None:
     """Fail-closed: sin URL pública válida el visor NO arranca (ni en modo
     parcialmente protegido). Lanza `PublicEndpointError` con código estable:
-    ausente, placeholder, comodín, sin hostname o malformada."""
+    ausente, placeholder, comodín, sin hostname o malformada. Lo mismo con
+    `S9K_LAN_BASE_URLS` declarada e inválida (ausente = ninguna)."""
     resolve_trusted_hosts()
+    resolve_lan_urls()
 
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
@@ -116,7 +120,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
             {"error": "campos_incompletos", "next": "/", "csrf_token": token},
             status_code=400,
         )
-        response.set_cookie(value=token, **_login_cookie_kwargs(cfg))
+        response.set_cookie(value=token, **_login_cookie_kwargs(cfg, request))
         return response
     if request.url.path == "/account/change-password":
         # Mismo principio que /login: un formulario incompleto repinta HTML.
@@ -211,9 +215,31 @@ app.include_router(setup_router.router)
 app.include_router(admin_router.router)
 # P3 (A12/A47): juegos y glosario desde la web. Solo administradores escriben.
 app.include_router(juegos_router.router)
+# Encargo D: proveedores de IA desde la web (solo administracion, CSRF).
+app.include_router(proveedores_ia_router.router)
 app.include_router(health_router.router)
 # Configuracion efectiva, solo lectura y solo administracion (P1 · A16).
 app.include_router(admin_config_router.router)
+# Aceptacion automatica: estado, interruptor auditado y actas (solo admin).
+app.include_router(admin_aceptacion_router.router)
+
+
+@app.on_event("startup")
+async def _startup_aceptacion_automatica() -> None:
+    """El hilo que pasa la politica de aceptacion a cada ingesta V3 completa.
+
+    No escribe nada por arrancar: cada vuelta comprueba el interruptor y el
+    permiso de escritura del despliegue antes de tocar una sola decision.
+    `S9K_ACEPTACION_AUTOMATICA_INTERVALO_SEGUNDOS=0` lo deja sin arrancar.
+    """
+    from app.services import v3_aceptacion
+    v3_aceptacion.arrancar_bucle()
+
+
+@app.on_event("shutdown")
+async def _shutdown_aceptacion_automatica() -> None:
+    from app.services import v3_aceptacion
+    v3_aceptacion.parar_bucle()
 app.include_router(readonly_router.router)
 app.include_router(partida_router.router)
 # Panel de revision v1 (Equipo B): consola de revision sin escritura en Neo4j.
@@ -892,7 +918,7 @@ def jobs_view(
 
 
 @app.get("/jobs/{job_id}", response_class=HTMLResponse)
-def job_detail_view(request: Request, job_id: str):
+def job_detail_view(request: Request, job_id: str, aviso: str | None = None):
     guard = _require_user_or_redirect(request)
     if guard is not None and not isinstance(guard, User):
         return guard
@@ -901,10 +927,39 @@ def job_detail_view(request: Request, job_id: str):
     error = None if status_info["ok"] else status_info["error"]
     if status_info["ok"] and job is None:
         error = "job_not_found"
+    # J-1. Las acciones (reintentar, cancelar, ignorar) se ofrecen SOLO a
+    # administración y SOLO con el panel de operaciones encendido: son
+    # capacidades de ese hueco. Ofrecer un botón cuyo POST devolverá 403 o 404
+    # sería fingir la acción. El servidor vuelve a aplicar todas las reglas.
+    from app import jobs_acciones  # noqa: PLC0415
+    from app.chassis import slot_enabled  # noqa: PLC0415
+
+    hueco_b = next(s for s in FEATURE_SLOTS if s.key == "B")
+    es_admin = isinstance(guard, User) and guard.is_admin()
+    acciones = (
+        jobs_acciones.disponibles(job)
+        if job is not None and es_admin and slot_enabled(hueco_b) else None
+    )
+    csrf_tok = ""
+    if acciones is not None:
+        from app.auth.csrf import get_csrf_token_for_session  # noqa: PLC0415
+
+        sesion = getattr(request.state, "session", None)
+        csrf_tok = get_csrf_token_for_session(
+            sesion.id if sesion else 0, getattr(request.state, "csrf_raw", ""),
+            secret=get_auth_settings().S9K_CSRF_SECRET,
+        )
     return templates.TemplateResponse(
         request,
         "job_detail.html",
-        {"job": job, "error": error},
+        {
+            "job": job,
+            "error": error,
+            "aviso": jobs_acciones.acuse(aviso, job_id=job_id if job is not None else None),
+            "acciones": acciones,
+            "csrf_token": csrf_tok,
+            "aviso_propuestas": jobs_acciones.AVISO_PROPUESTAS,
+        },
     )
 
 

@@ -50,6 +50,20 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r data-engine/requirements.lock
 
+      # F-1/F-3. OCR LOCAL: las pruebas de imagenes y PDF escaneados lo
+      # ejecutan DE VERDAD (Tesseract con `spa`, y `pdftoppm`). No se omiten si
+      # falta: fallan en rojo. Este paso lo instala y comprueba el idioma.
+      - name: OCR local (tesseract + spa + poppler-utils)
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-spa poppler-utils
+          tesseract --version
+          langs="$(tesseract --list-langs 2>&1)"
+          grep -qx spa <<<"$langs"
+          command -v pdftoppm
+
       - name: Run data engine tests
         env:
           S9K_ALLOW_REAL_INGEST: ""
@@ -329,6 +343,17 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r viewer/requirements.txt
 
+      # F-2 (ronda 3). La ingesta real de `test_f2_region_writer_a_visor_neo4j.py`
+      # guarda el RECORTE de cada region con Pillow (`knowledge_v3/recortes.py`),
+      # como hace el worker. Pillow es del motor, no del visor: se instala con
+      # la version FIJADA en `data-engine/requirements.lock` (constraints), no
+      # se anade a las dependencias del visor.
+      - name: Install Pillow (motor) con la version del lock
+        run: |
+          set -euo pipefail
+          pip install -c data-engine/requirements.lock pillow
+          python -c "import PIL; print('Pillow', PIL.__version__)"
+
       - name: Run authz integration tests
         env:
           NEO4J_TEST_URI: bolt://localhost:7687
@@ -416,6 +441,11 @@ jobs:
           # gate real, identidad estable de lo ya escrito y aislamiento de
           # lectura entre juegos por la API. Mismo fundamento que los otros:
           # fuera de esta linea saldria SKIPPED con rc=0 y el job verde.
+          # El ULTIMO es F-2: la REGION de la evidencia OCR (caja, pagina y
+          # marco de la imagen) escrita por el writer real en un apply de una
+          # imagen y leida por el lector REAL de procedencia del visor. Las
+          # pruebas sin base usan un lector falso con las claves ya puestas y
+          # no pueden ver si el productor las escribe. Mismo fundamento.
           out="$(python -m pytest viewer/tests/test_neo4j_integration_authz.py \
                                   viewer/tests/test_contrato_paneles_neo4j.py \
                                   viewer/tests/test_contrato_writer_a_visor_neo4j.py \
@@ -426,6 +456,7 @@ jobs:
                                   viewer/tests/test_r2_narrador_neo4j_real.py \
                                   viewer/tests/test_p4_visibilidad_writer_a_visor_neo4j.py \
                                   viewer/tests/test_m1_varios_juegos_neo4j.py \
+                                  viewer/tests/test_f2_region_writer_a_visor_neo4j.py \
                                   -v --no-header 2>&1)"
           rc=$?
           set -e
@@ -608,6 +639,18 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r data-engine/requirements.lock
           pip install -r viewer/requirements.txt
+
+      # F-1/F-3: el OCR local, como en `test-data-engine` (ver alli).
+      - name: OCR local (tesseract + spa + poppler-utils)
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-spa poppler-utils
+          tesseract --version
+          langs="$(tesseract --list-langs 2>&1)"
+          grep -qx spa <<<"$langs"
+          command -v pdftoppm
 
       - name: Run combined test suite
         env:
@@ -1001,6 +1044,18 @@ jobs:
           set -euo pipefail
           pip install -r data-engine/requirements.lock
           pip install -r viewer/requirements.txt
+
+      # F-1/F-3: el calibrador del OCR ejecuta las pruebas con Tesseract real.
+      - name: OCR local (tesseract + spa + poppler-utils)
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-spa poppler-utils
+          tesseract --version
+          langs="$(tesseract --list-langs 2>&1)"
+          grep -qx spa <<<"$langs"
+          command -v pdftoppm
 
       - name: Calibracion de calidad de datos (carril J)
         env:
@@ -1602,6 +1657,20 @@ jobs:
           S9K_ALLOW_REAL_INGEST: ""
         run: python3 scripts/calibracion/mutaciones_d6_ruta_credencial_solo_admin.py
 
+      # Encargo D — proveedores de IA desde la web. Reintroduce uno a uno: un
+      # remoto recibe contenido reservado (y la marca no viaja), lo reservado
+      # sale o no espera bajo presion, remoto con los externos apagados, sin
+      # derivacion tras un timeout publico, derivacion solo reactiva (ignora la
+      # presion), «solo bajo carga» sin carga, num_ctx/keep_alive sin enviar,
+      # la credencial en el log, el HTML o la auditoria, POST sin CSRF, inactivo
+      # usado, orden, resiembra y prueba de conexion ciega. Cada rojo con su
+      # CAUSA; restauracion por `git checkout`. EN SERIE.
+      - name: "Proveedores de IA desde la web: lo reservado no sale, la derivación es preventiva y la credencial no se filtra; se pone ROJO ante cada defecto (Encargo D)"
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          S9K_ALLOW_REAL_INGEST: ""
+        run: python3 scripts/calibracion/mutaciones_encargo_d_proveedores_ia.py
+
       # R-1 / R-2 — el rol de NARRADOR por partida. `can_view_narrator` y
       # `can_view_secret` son llaves independientes (hoy solo de la
       # administracion); el narrador abre esos niveles SOLO en material de su
@@ -1634,6 +1703,22 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
           S9K_ALLOW_REAL_INGEST: ""
         run: python3 scripts/calibracion/mutaciones_p4_visibilidad.py
+      # ACEPTACION AUTOMATICA — lo que la politica tiene prohibido se pone ROJO
+      # por su causa: aplicar lo reservado (visibilidad no mirada, niveles
+      # reservados como automaticos, el servicio aprobando excepciones),
+      # aplicar lo incierto (sin evidencia verificada, bajo el suelo de
+      # confianza, no asertivo), aplicar sin procedencia y decidir sin
+      # auditoria (plan firmado como humano o sin su eslabon, interruptor y
+      # acta de corrida sin rastro). Control nulo primero; restauracion por
+      # `git checkout`. EN SERIE.
+      #
+      # TECHO: politica pura y servicio del visor sin grafo. El efecto en
+      # Neo4j real lo ejecuta el paso de cobertura Neo4j real del visor.
+      - name: "La aceptacion automatica no aplica lo reservado, lo incierto ni lo que no tiene procedencia, y deja rastro: se pone ROJO ante cada defecto"
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          S9K_ALLOW_REAL_INGEST: ""
+        run: python3 scripts/calibracion/mutaciones_aceptacion_automatica.py
       # M-1 (varios juegos en un despliegue) — cada garantia nueva se pone ROJA
       # por su causa: fugas entre juegos (la union de juegos como ambito, el
       # acceso sin concesiones, dos carpetas con el mismo juego, el juego por
@@ -1651,6 +1736,52 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
           S9K_ALLOW_REAL_INGEST: ""
         run: python3 scripts/calibracion/mutaciones_m1_varios_juegos.py
+      # F-1/F-2/F-3 — imagenes con texto impreso y PDF escaneados entran por el
+      # mismo camino que el PDF, con OCR LOCAL, y la region llega a revision.
+      # Mutantes: el PDF escaneado vuelve a pararse sin OCR, una imagen sin
+      # texto termina «bien» con cero, el proveedor externo recibe la imagen
+      # (N-1), la region se pierde en la exportacion o en el grafo, y el
+      # handler confunde los codigos nuevos. Control nulo primero;
+      # restauracion por `git checkout`. EN SERIE.
+      - name: "Imagenes y PDF escaneados con OCR local, region hasta la revision y nada al proveedor externo: se pone ROJO ante cada defecto (F-1)"
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          S9K_ALLOW_REAL_INGEST: ""
+        run: python3 scripts/calibracion/mutaciones_f1_ocr_imagenes.py
+      # J-1 / G-1 — reintentar, cancelar e ignorar un trabajo desde la web y
+      # la API, y deshacer lo anadido por un apply. Reintroduce uno a uno:
+      # reintentar desde cualquier estado, un fallo permanente sin
+      # confirmacion (y sin declaracion legible tratado como transitorio), la
+      # cancelacion que no detiene el proceso (el padre no la mira, el latido
+      # no la senala), la carrera de la transicion manual, web y API sin CSRF
+      # o sin administracion, `forzar` aceptando cualquier valor, la ficha
+      # que calla que cancelar no retira propuestas (F4), deshacer sin
+      # confirmar, sin comprobar dependientes o ejecutando con ellos, la
+      # busqueda de dependientes sin excluir lo propio y un deshacer que no
+      # borro nada marcado como deshecho. Y lo de la revision del PR #310: la
+      # arista ajena entre dos entidades propias oculta, comprobar y borrar
+      # fuera de una transaccion o sin cerrojo, deshacer y aplicar a la vez en
+      # un juego, el borrado incierto contado como «nada», la auditoria del
+      # writer sin desenlace, la reversion huerfana eterna, el hijo que hereda
+      # el SIGTERM del worker, los nietos que sobreviven, los `.review-*.tmp`
+      # que quedan, la API que ignora el interruptor, los rechazos sin
+      # auditar y el acuse de cancelar que no mira si ya se publico. Y de la
+      # segunda revision: la liberacion por reloj y no por latido, el
+      # desenlace escrito sin el token de su reserva, el apply huerfano que
+      # cuenta como vivo, el temporal de otro exportador retirado, la
+      # auditoria llenada con la auth apagada y la transaccion sin tope. Cada rojo
+      # con SU causa, buscada en las lineas del fallo; restauracion
+      # verificada. EN SERIE.
+      #
+      # M14, M16 y M18 son SEMANTICOS: sus testigos corren contra un Neo4j
+      # efimero (Docker) con `S9K_WRITER_NEO4J_REAL=1`, que el propio
+      # calibrador pone solo para ellos; un testigo real omitido es DETECTOR
+      # ROTO, no verde.
+      - name: "Reintentar, cancelar e ignorar un trabajo y deshacer un apply desde la web: se pone ROJO ante cada defecto (J-1/G-1)"
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          S9K_ALLOW_REAL_INGEST: ""
+        run: python3 scripts/calibracion/mutaciones_j1_g1_acciones_y_deshacer.py
 
       # MICROCARRIL DE SANEAMIENTO DE INSTRUMENTOS — los cuatro
       # `scripts/calibrar_panel_*.py`. Son los arneses de los cuatro paneles

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI de la cola de jobs: create, list, show, counts, retry, cancel.
+"""CLI de la cola de jobs: create, list, show, counts, retry, cancel, ignore.
 
 Convención de imports del repo: `data-engine/app/` es la raíz de sys.path y
 los paquetes son top-level (`jobs`, ...). Este archivo hace bootstrap de path
@@ -23,7 +23,7 @@ _APP_DIR = Path(__file__).resolve().parents[1]
 if str(_APP_DIR) not in sys.path:
     sys.path.insert(0, str(_APP_DIR))
 
-from jobs import job_store  # noqa: E402
+from jobs import acciones, job_store  # noqa: E402
 
 
 def _db_path(args) -> str:
@@ -103,24 +103,30 @@ def cmd_counts(args) -> int:
     return 0
 
 
-def cmd_retry(args) -> int:
+def _accion(args, accion: str, **extra) -> int:
+    """J-1: la MISMA logica que la web (`jobs.acciones`), con sus reglas de estado."""
     db_path = _db_path(args)
-    job = job_store.get_job(args.id, db_path=db_path)
-    if job is None:
-        print(f"No se encontró el job '{args.id}'", file=sys.stderr)
+    try:
+        hecho = acciones.ejecutar(accion, args.id, db_path=db_path, **extra)
+    except acciones.AccionRechazada as exc:
+        frase = acciones.FRASES_CONSOLA.get(exc.code, exc.code)
+        estado = f" (estado actual: {exc.estado})" if exc.estado else ""
+        print(f"{exc.code}: {frase}{estado}", file=sys.stderr)
         return 1
-    ok = job_store.update_job(
-        args.id, status="pending", attempts=0, error_message=None, db_path=db_path,
-    )
-    print("Job reencolado (pending, attempts=0)." if ok else "No se pudo reencolar.")
-    return 0 if ok else 1
+    print(f"{hecho['code']}: {acciones.FRASES_CONSOLA.get(hecho['code'], '')}")
+    return 0
+
+
+def cmd_retry(args) -> int:
+    return _accion(args, acciones.REINTENTAR, forzar=bool(getattr(args, "forzar", False)))
 
 
 def cmd_cancel(args) -> int:
-    db_path = _db_path(args)
-    ok = job_store.mark_cancelled(args.id, db_path=db_path)
-    print("Job cancelado." if ok else "No se encontró el job.")
-    return 0 if ok else 1
+    return _accion(args, acciones.CANCELAR)
+
+
+def cmd_ignore(args) -> int:
+    return _accion(args, acciones.IGNORAR)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -150,11 +156,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_counts = sub.add_parser("counts", help="Contar jobs por estado.")
     p_counts.add_argument("--workspace", default=None)
 
-    p_retry = sub.add_parser("retry", help="Reencolar un job (vuelve a pending, attempts=0).")
+    p_retry = sub.add_parser(
+        "retry", help="Reencolar un job fallido, cancelado o ignorado (pending, attempts=0).")
     p_retry.add_argument("--id", required=True)
+    p_retry.add_argument("--forzar", action="store_true",
+                         help="Reintentar aunque su fallo sea permanente.")
 
-    p_cancel = sub.add_parser("cancel", help="Cancelar un job.")
+    p_cancel = sub.add_parser("cancel", help="Cancelar un job pendiente o en curso.")
     p_cancel.add_argument("--id", required=True)
+
+    p_ignore = sub.add_parser(
+        "ignore", help="Marcar un job como ignorado (visto, no se reintenta).")
+    p_ignore.add_argument("--id", required=True)
 
     return parser
 
@@ -170,6 +183,7 @@ def main(argv: list[str] | None = None) -> int:
         "counts": cmd_counts,
         "retry": cmd_retry,
         "cancel": cmd_cancel,
+        "ignore": cmd_ignore,
     }
     return commands[args.command](args)
 
