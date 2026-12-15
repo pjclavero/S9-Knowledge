@@ -37,7 +37,7 @@ from app.authz.dependencies import get_filtered_provider, get_visibility_scope
 from app.authz.scope import VisibilityScope
 from app.chassis import FEATURE_SLOTS, ChassisContractError, install_nav_globals
 from app.presentacion_etiquetas import install_label_globals
-from app.public_endpoint import resolve_trusted_hosts
+from app.public_endpoint import resolve_lan_urls, resolve_trusted_hosts
 from app.public_host_middleware import PublicHostMiddleware
 from app.provider_banner import install_provider_banner_globals
 from app.config import get_settings
@@ -90,8 +90,10 @@ app.add_middleware(PublicHostMiddleware)
 async def _startup_public_endpoint() -> None:
     """Fail-closed: sin URL pública válida el visor NO arranca (ni en modo
     parcialmente protegido). Lanza `PublicEndpointError` con código estable:
-    ausente, placeholder, comodín, sin hostname o malformada."""
+    ausente, placeholder, comodín, sin hostname o malformada. Lo mismo con
+    `S9K_LAN_BASE_URLS` declarada e inválida (ausente = ninguna)."""
     resolve_trusted_hosts()
+    resolve_lan_urls()
 
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
@@ -117,7 +119,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
             {"error": "campos_incompletos", "next": "/", "csrf_token": token},
             status_code=400,
         )
-        response.set_cookie(value=token, **_login_cookie_kwargs(cfg))
+        response.set_cookie(value=token, **_login_cookie_kwargs(cfg, request))
         return response
     if request.url.path == "/account/change-password":
         # Mismo principio que /login: un formulario incompleto repinta HTML.

@@ -136,12 +136,38 @@ def revoke_session_by_token(conn, token: str) -> bool:
 # Cookie helpers
 # ---------------------------------------------------------------------------
 
-def cookie_kwargs() -> dict:
+def cookie_secure(request=None) -> bool:
+    """Atributo ``Secure`` de la cookie de sesión y de la CSRF de login.
+
+    ``S9K_SESSION_SECURE`` manda (``true`` por defecto) y SÓLO se omite
+    ``Secure`` cuando la petición llega por el origen exacto de una URL LAN
+    ``http://`` declarada en ``S9K_LAN_BASE_URLS``: por HTTP plano el
+    navegador descarta una cookie ``Secure`` y el POST de ``/login`` acababa en
+    403 ``csrf_invalid`` (causa medida de la regresión del acceso LAN). Por el
+    dominio público, o con la declaración inválida, sigue siendo ``Secure``.
+    """
+    cfg = get_auth_settings()
+    if not cfg.S9K_SESSION_SECURE:
+        return False
+    if request is None:
+        return True
+    from app.public_endpoint import (  # perezoso: evita ciclos de importación
+        PublicEndpointError, origen_lan_de_peticion, resolve_lan_urls)
+    try:
+        urls_lan = resolve_lan_urls()
+    except PublicEndpointError:
+        return True
+    origen = origen_lan_de_peticion(
+        request.scope.get("scheme", ""), request.headers.get("host"), urls_lan)
+    return not (origen is not None and origen.scheme == "http")
+
+
+def cookie_kwargs(request=None) -> dict:
     cfg = get_auth_settings()
     return {
         "key": cfg.S9K_SESSION_COOKIE_NAME,
         "httponly": cfg.S9K_SESSION_HTTPONLY,
-        "secure": cfg.S9K_SESSION_SECURE,
+        "secure": cookie_secure(request),
         "samesite": cfg.S9K_SESSION_SAMESITE,
         "max_age": cfg.S9K_SESSION_TTL_HOURS * 3600,
         "path": "/",

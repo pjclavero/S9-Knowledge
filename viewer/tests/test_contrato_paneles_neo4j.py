@@ -1881,7 +1881,11 @@ def test_EXCEPCION_el_id_de_arista_en_api_graph_SI_es_el_element_id(
 #: (campo, ancla en el HTML, degradado declarado)
 ABLACIONES_FICHA = (
     ("aliases", "Alias unico de ablacion", "el campo Alias cae al guion"),
-    ("source_pages", "4242", "el campo Paginas cae al guion"),
+    # El valor desnudo `4242` no es un ancla inequivoca: la ficha lleva tokens
+    # aleatorios (CSRF en hexadecimal, nonces) que a veces contienen esos cuatro
+    # digitos, y entonces aparecia DOS veces (rojo intermitente). Con el marcado
+    # del campo (`>` ... `</div>`), ningun valor de atributo puede imitarlo.
+    ("source_pages", ">4242</div>", "el campo Paginas cae al guion"),
     ("description", TEXTO_DESCRIPCION, "el parrafo de descripcion desaparece"),
     ("created_at", "2019-01-01T00:00:00Z-creado-abl", "sale del bloque tecnico"),
     ("updated_at", "2020-02-02T00:00:00Z-actualizado-abl", "sale del bloque tecnico"),

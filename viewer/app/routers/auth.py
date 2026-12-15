@@ -23,7 +23,7 @@ from app.auth.dependencies import get_current_user, require_authenticated_user
 from app.auth.models import User
 from app.auth.next_url import ruta_interna_o_defecto
 from app.auth.passwords import hash_password, needs_rehash, validate_password, verify_password
-from app.auth.sessions import cookie_kwargs, create_session, revoke_session_by_token
+from app.auth.sessions import cookie_kwargs, cookie_secure, create_session, revoke_session_by_token
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
@@ -109,13 +109,13 @@ def _bootstrap_pendiente() -> bool:
 # GET /login
 # ---------------------------------------------------------------------------
 
-def _login_cookie_kwargs(cfg) -> dict:
+def _login_cookie_kwargs(cfg, request=None) -> dict:
     """Atributos de la cookie CSRF de login (mismos flags de seguridad)."""
     return {
         "key": LOGIN_CSRF_COOKIE,
         "max_age": LOGIN_CSRF_MAX_AGE,
         "httponly": cfg.S9K_SESSION_HTTPONLY,
-        "secure": cfg.S9K_SESSION_SECURE,
+        "secure": cookie_secure(request),
         "samesite": cfg.S9K_SESSION_SAMESITE,
         "path": "/",
     }
@@ -144,7 +144,7 @@ async def login_page(
             "csrf_token": token,
         },
     )
-    response.set_cookie(value=token, **_login_cookie_kwargs(cfg))
+    response.set_cookie(value=token, **_login_cookie_kwargs(cfg, request))
     return response
 
 
@@ -201,7 +201,7 @@ async def login_submit(
             {"error": error, "next": _safe_next(next), "csrf_token": fresh},
             status_code=status_code,
         )
-        resp.set_cookie(value=fresh, **_login_cookie_kwargs(cfg))
+        resp.set_cookie(value=fresh, **_login_cookie_kwargs(cfg, request))
         return resp
 
     # Formulario incompleto: repinta la pagina con su mensaje, como antes.
@@ -289,7 +289,7 @@ async def login_submit(
         redirect_to = "/account/change-password"
 
     response = RedirectResponse(url=redirect_to, status_code=302)
-    ck = cookie_kwargs()
+    ck = cookie_kwargs(request)
     response.set_cookie(value=token, **ck)
     # El token CSRF de login ya se consumió: eliminar su cookie.
     response.delete_cookie(LOGIN_CSRF_COOKIE, path="/")
@@ -474,5 +474,5 @@ async def change_password_submit(
         )
 
     response = RedirectResponse(url="/", status_code=302)
-    response.set_cookie(value=token, **cookie_kwargs())
+    response.set_cookie(value=token, **cookie_kwargs(request))
     return response
