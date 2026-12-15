@@ -156,6 +156,12 @@ def _casos(ctx: dict) -> dict:
                                                      {"trabajo": job}),
         ("POST", "/panel/operations/altas"): ("POST", "/panel/operations/altas",
                                               {"trabajo": job, "entidad": "e", "tipo": "t"}),
+        # G-1: deshacer busca la fila del apply en el almacen ANTES que nada.
+        ("GET", "/panel/operations/deshacer"): (
+            "GET", "/panel/operations/deshacer?apply=apply:" + "0" * 32, None),
+        ("POST", "/panel/operations/deshacer"): ("POST", "/panel/operations/deshacer",
+                                                 {"apply": "apply:" + "0" * 32,
+                                                  "confirmo": "si"}),
         # RC2-05 (#301): aprobar el uso de una entidad que ya existe.
         ("POST", "/panel/operations/enlaces"): ("POST", "/panel/operations/enlaces",
                                                 {"trabajo": job, "entidad": "e"}),

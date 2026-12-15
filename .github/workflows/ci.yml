@@ -1718,6 +1718,40 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
           S9K_ALLOW_REAL_INGEST: ""
         run: python3 scripts/calibracion/mutaciones_f1_ocr_imagenes.py
+      # J-1 / G-1 — reintentar, cancelar e ignorar un trabajo desde la web y
+      # la API, y deshacer lo anadido por un apply. Reintroduce uno a uno:
+      # reintentar desde cualquier estado, un fallo permanente sin
+      # confirmacion (y sin declaracion legible tratado como transitorio), la
+      # cancelacion que no detiene el proceso (el padre no la mira, el latido
+      # no la senala), la carrera de la transicion manual, web y API sin CSRF
+      # o sin administracion, `forzar` aceptando cualquier valor, la ficha
+      # que calla que cancelar no retira propuestas (F4), deshacer sin
+      # confirmar, sin comprobar dependientes o ejecutando con ellos, la
+      # busqueda de dependientes sin excluir lo propio y un deshacer que no
+      # borro nada marcado como deshecho. Y lo de la revision del PR #310: la
+      # arista ajena entre dos entidades propias oculta, comprobar y borrar
+      # fuera de una transaccion o sin cerrojo, deshacer y aplicar a la vez en
+      # un juego, el borrado incierto contado como «nada», la auditoria del
+      # writer sin desenlace, la reversion huerfana eterna, el hijo que hereda
+      # el SIGTERM del worker, los nietos que sobreviven, los `.review-*.tmp`
+      # que quedan, la API que ignora el interruptor, los rechazos sin
+      # auditar y el acuse de cancelar que no mira si ya se publico. Y de la
+      # segunda revision: la liberacion por reloj y no por latido, el
+      # desenlace escrito sin el token de su reserva, el apply huerfano que
+      # cuenta como vivo, el temporal de otro exportador retirado, la
+      # auditoria llenada con la auth apagada y la transaccion sin tope. Cada rojo
+      # con SU causa, buscada en las lineas del fallo; restauracion
+      # verificada. EN SERIE.
+      #
+      # M14, M16 y M18 son SEMANTICOS: sus testigos corren contra un Neo4j
+      # efimero (Docker) con `S9K_WRITER_NEO4J_REAL=1`, que el propio
+      # calibrador pone solo para ellos; un testigo real omitido es DETECTOR
+      # ROTO, no verde.
+      - name: "Reintentar, cancelar e ignorar un trabajo y deshacer un apply desde la web: se pone ROJO ante cada defecto (J-1/G-1)"
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          S9K_ALLOW_REAL_INGEST: ""
+        run: python3 scripts/calibracion/mutaciones_j1_g1_acciones_y_deshacer.py
 
       # MICROCARRIL DE SANEAMIENTO DE INSTRUMENTOS — los cuatro
       # `scripts/calibrar_panel_*.py`. Son los arneses de los cuatro paneles

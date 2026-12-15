@@ -7,7 +7,9 @@
   delante, no un filtro.
 
   Ninguna URL escrita a mano: todo por `url_for`. Ningun formulario, ningun
-  boton de accion, ningun metodo que no sea GET.
+  boton de accion, ningun metodo que no sea GET. Lo unico que lleva a una
+  accion es el ENLACE «Deshacer» (G-1), solo para administracion: abre la
+  confirmacion en el panel de operaciones, donde vive el formulario.
 #}
 {% extends "base.html" %}
 {% import "resultado/_estado.html" as e %}
@@ -144,6 +146,20 @@
     </ul>
     {% endif %}
   </section>
+
+  {#
+    G-1 (H-14). Deshacer: un ENLACE (GET) a la pantalla de confirmación del
+    panel de operaciones, solo para administración y con ese panel encendido.
+    Esta página sigue sin formularios: la acción vive allí.
+  #}
+  {% if deshacer_disponible %}
+  <section class="panel" data-role="deshacer">
+    <p>
+      <a href="{{ url_for('chassis_operations_deshacer_confirmar') }}?apply={{ resultado.apply_id | urlencode }}"
+         data-role="deshacer-lo-aplicado">Deshacer lo añadido en esta ejecución</a>
+    </p>
+  </section>
+  {% endif %}
 
 </main>
 {% endblock %}

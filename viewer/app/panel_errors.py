@@ -162,6 +162,29 @@ CATALOGO: dict[str, str] = {
         "Se empezo a anadir lo aprobado y no consta como termino, asi que no se "
         "reintenta solo: hacerlo podria duplicar conocimiento. Avisa a quien "
         "administra el servicio para que compruebe que quedo escrito.",
+    "PLAN_APPLY_WAITS_ROLLBACK":
+        "Ahora mismo se esta deshaciendo otra ingesta de este juego, y mientras "
+        "tanto no se anade nada (lo nuevo podria apoyarse en lo que se esta "
+        "quitando). No se ha anadido nada: vuelve a intentarlo en un momento.",
+    "ROLLBACK_PLAN_STILL_APPLYING":
+        "Lo aprobado de esta ingesta se esta anadiendo ahora mismo (el proceso "
+        "que lo hace sigue dando senales). No se puede deshacer algo que aun no "
+        "ha terminado: vuelve en un momento.",
+    "ROLLBACK_PLAN_APPLY_ORPHANED":
+        "Se empezo a anadir lo aprobado de esta ingesta y el proceso que lo hacia "
+        "dejo de dar senales sin que conste como termino. Desde aqui no se "
+        "deshace a ciegas: avisa a quien administra el servicio para que "
+        "compruebe que quedo escrito.",
+    "ROLLBACK_RESULT_AFTER_RELEASE":
+        "Este intento de deshacer tardo tanto en responder que el panel lo dio "
+        "por interrumpido mientras seguia. Su resultado no ha cambiado el estado "
+        "del plan (para no pisar otro intento), pero ha quedado registrado: "
+        "revisa el estado actual antes de volver a intentarlo.",
+    "ROLLBACK_WAITS_APPLY":
+        "Ahora mismo se esta anadiendo al conocimiento otra ingesta de este "
+        "juego, y mientras tanto no se deshace nada (podria apoyarse en lo que "
+        "quieres quitar). No se ha borrado nada: vuelve a intentarlo en un "
+        "momento.",
     # --- altas de entidad (Corte de altas) ---
     "ALTA_NO_SELECCIONADA":
         "No has indicado a que entidad das el visto bueno. Elige una de la "
@@ -469,7 +492,135 @@ CATALOGO: dict[str, str] = {
         "existe, o hay dos carpetas que declaran el mismo juego y ninguna se "
         "usa hasta que quede una sola. No se ha ingerido, sellado ni aplicado "
         "nada. Revisalo en la pantalla «Juegos».",
+    # --- acciones sobre un trabajo (J-1) ---
+    # Los mismos codigos que devuelve `jobs.acciones` del motor, que es la
+    # misma logica que usa la consola. No se ha cambiado nada del trabajo en
+    # ninguno de estos casos: la frase lo dice.
+    "JOB_NOT_FOUND":
+        "Ese trabajo no existe o no lo puedes ver. No se ha cambiado nada.",
+    "JOB_RETRY_NOT_ALLOWED":
+        "Solo se puede reintentar un trabajo que ha fallado, o uno cancelado o "
+        "marcado como revisado. Este esta en otro estado (puede que haya "
+        "cambiado mientras mirabas la pantalla). No se ha cambiado nada.",
+    "JOB_CANCEL_NOT_ALLOWED":
+        "Solo se puede cancelar un trabajo que espera en la cola o que esta en "
+        "marcha. Este ya ha terminado (puede que haya terminado mientras "
+        "mirabas la pantalla). No se ha cambiado nada.",
+    "JOB_IGNORE_NOT_ALLOWED":
+        "Solo se puede marcar como revisado un trabajo que espera en la cola, "
+        "que ha fallado, que se ha omitido o que espera datos. Este esta en "
+        "otro estado. No se ha cambiado nada.",
+    "JOB_RETRY_PERMANENT":
+        "Este trabajo fallo por un motivo que no cambia reintentando (por "
+        "ejemplo, un documento que no se puede leer o un limite del servidor): "
+        "repetirlo dara el mismo error. Si aun asi quieres reintentarlo, marca "
+        "la casilla de reintentar igualmente. No se ha cambiado nada.",
+    "JOB_ACTION_UNKNOWN":
+        "Esa accion no existe. No se ha cambiado nada.",
+    # --- deshacer lo anadido al conocimiento (G-1, H-14) ---
+    "ROLLBACK_UNKNOWN":
+        "No hay ninguna aplicacion con esa referencia que puedas deshacer. No "
+        "se ha cambiado nada.",
+    "ROLLBACK_NOT_APPLIED":
+        "Lo preparado de esta ingesta no se ha anadido al conocimiento, asi "
+        "que no hay nada que deshacer.",
+    "ROLLBACK_ALREADY_DONE":
+        "Esto ya se deshizo. No se ha vuelto a borrar nada.",
+    "ROLLBACK_IN_FLIGHT":
+        "Ya se esta deshaciendo (o se empezo a deshacer y no consta como "
+        "termino). No se ha lanzado otra vez. Si no cambia, avisa a quien "
+        "administra el servicio.",
+    "ROLLBACK_DOCUMENT_MISSING":
+        "Esto se anadio antes de que el panel guardara lo necesario para "
+        "deshacerlo, asi que desde aqui no se puede deshacer. No se ha cambiado "
+        "nada. Quien administra el servicio puede hacerlo desde la consola si "
+        "conserva el documento de esa aplicacion.",
+    "ROLLBACK_NOT_CONFIRMED":
+        "No has confirmado que quieres deshacerlo. No se ha borrado nada: marca "
+        "la casilla de confirmacion y vuelve a pulsar.",
+    "ROLLBACK_BLOCKED_DEPENDENTS":
+        "No se ha deshecho NADA: algo anadido DESPUES (por otra ingesta) se "
+        "apoya en lo que querias quitar, y deshacerlo se lo llevaria por "
+        "delante. En esta pantalla se dice que es. Deshaz antes eso otro, o "
+        "deja las cosas como estan.",
+    "ROLLBACK_NOT_AUTHORIZED":
+        "Este despliegue no tiene permiso para escribir en el conocimiento de "
+        "este juego, y deshacer tambien es escribir. No se ha borrado nada. "
+        "Avisa a quien administra el servicio.",
+    "ROLLBACK_AUDIT_UNAVAILABLE":
+        "No se ha podido dejar constancia de quien deshace esto, y sin esa "
+        "constancia no se borra nada. No se ha borrado nada. Avisa a quien "
+        "administra el servicio.",
+    "ROLLBACK_INCOMPLETE":
+        "Se ha deshecho lo que se podia, pero alguna parte no se podia "
+        "deshacer desde aqui. En esta pantalla se dice que paso; el detalle "
+        "queda registrado en el servidor. Avisa a quien administra el servicio.",
+    "ROLLBACK_RESIDUE":
+        "Se ha intentado deshacer, pero despues de hacerlo sigue habiendo en el "
+        "conocimiento algo que deberia haberse quitado. No lo des por "
+        "deshecho. El detalle queda registrado en el servidor. Avisa a quien "
+        "administra el servicio.",
+    "ROLLBACK_FAILED":
+        "No se ha podido deshacer: la operacion no ha terminado (por ejemplo, "
+        "el conocimiento no respondia) y no se ha borrado nada, porque el "
+        "borrado se confirma de una vez al final. Puedes volver a intentarlo. "
+        "El detalle queda registrado en el servidor.",
+    "ROLLBACK_UNCERTAIN":
+        "No se sabe cuanto se ha borrado: el intento se corto en un punto en el "
+        "que no consta si el borrado llego a confirmarse. Puede que se quitara "
+        "todo o nada. No lo des por deshecho ni por intacto: vuelve a "
+        "intentarlo para que quede claro (lo que ya no este no se borra dos "
+        "veces). El detalle queda registrado en el servidor.",
 }
+
+
+#: J-1 · ACUSES DE EXITO de las acciones sobre un trabajo. Viven en ESTE
+#: catalogo, junto a sus rechazos (`CATALOGO`), para que las frases de la web
+#: esten en un solo sitio; `app.jobs_acciones` las usa por referencia. Las de la
+#: consola son `jobs.acciones.FRASES_CONSOLA`, con los mismos codigos.
+#:
+#: F4, DICHO EN LA PANTALLA: cancelar NO retira las propuestas que el trabajo ya
+#: hubiera publicado. Retirarlas es otro paquete (J-2) y no esta hecho.
+AVISO_PROPUESTAS_DE_TRABAJO = (
+    "Cancelar no retira propuestas que el trabajo ya hubiera dejado para "
+    "revisar. Una ingesta las deja todas de una vez al terminar: si la "
+    "cancelas antes, no deja ninguna; si ya las habia dejado, siguen en la "
+    "revision y se deciden alli."
+)
+
+ACUSES_DE_TRABAJO = {
+    "JOB_RETRIED": (
+        "El trabajo vuelve a la cola desde cero: se procesara de nuevo cuando "
+        "le toque."
+    ),
+    # Solo se pinta tal cual cuando CONSTA que ninguna corrida del trabajo dejo
+    # propuestas (`jobs_acciones.acuse` lo comprueba); si no, una de las dos
+    # variantes de abajo.
+    "JOB_CANCELLED_BY_OPERATOR": (
+        "Has cancelado el trabajo antes de que empezara. Ninguna corrida suya "
+        "ha dejado propuestas para revisar."
+    ),
+    "JOB_CANCEL_STOPPING": (
+        "Has cancelado el trabajo. Estaba en marcha: se detiene en unos "
+        "segundos y no se guardara su resultado. " + AVISO_PROPUESTAS_DE_TRABAJO
+    ),
+    "JOB_IGNORED": (
+        "Has marcado el trabajo como revisado: no se volvera a intentar. Si "
+        "cambias de idea, puedes reintentarlo."
+    ),
+}
+
+ACUSE_CANCELADO_CON_PROPUESTAS_PREVIAS = (
+    "Has cancelado el trabajo antes de que volviera a empezar. Una corrida "
+    "anterior suya YA habia dejado propuestas para revisar: cancelar no las "
+    "retira, siguen en la revision y se deciden alli."
+)
+
+ACUSE_CANCELADO_SIN_SABER_SI_PUBLICO = (
+    "Has cancelado el trabajo antes de que empezara. No se ha podido comprobar "
+    "si una corrida anterior suya dejo propuestas para revisar; si las dejo, "
+    "siguen en la revision (cancelar no las retira)."
+)
 
 
 #: LO QUE LA CORRIDA NO PUDO HACER, DICHO PARA UNA PERSONA.

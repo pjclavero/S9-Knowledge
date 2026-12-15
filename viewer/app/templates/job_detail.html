@@ -2,6 +2,13 @@
 {% block title %}S9 Knowledge · Job {{ job.job_id[:8] if job else '' }}{% endblock %}
 {% block body %}
 <main class="page">
+  {# J-1: el acuse de la última acción. Solo códigos de catálogo cerrado. #}
+  {% if aviso %}
+  <div class="card" data-role="aviso" data-aviso-tipo="{{ aviso.tipo }}"
+       data-aviso-codigo="{{ aviso.code }}">
+    <p>{{ aviso.message }}</p>
+  </div>
+  {% endif %}
   {% if not job %}
   <div class="card">
     <p><span class="pill error">{{ error or 'job_not_found' }}</span></p>
@@ -43,6 +50,12 @@
     </div>
     {% endif %}
   </div>
+
+  {# J-1: reintentar, cancelar, ignorar. Solo administración y con el panel de
+     operaciones encendido (`acciones` es `None` en cualquier otro caso). #}
+  {% if acciones %}
+    {% include "chassis/operations_trabajo.html" %}
+  {% endif %}
 
   {# Payload y resultado son detalle operativo (rutas del servidor): `redact_job`
      los retira para quien no es admin. Sin esta guarda, `tojson` de un valor

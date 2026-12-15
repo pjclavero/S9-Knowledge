@@ -45,6 +45,7 @@ import logging
 import signal
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -53,7 +54,7 @@ _APP_DIR = Path(__file__).resolve().parents[1]
 if str(_APP_DIR) not in sys.path:
     sys.path.insert(0, str(_APP_DIR))
 
-from jobs import job_store  # noqa: E402
+from jobs import job_store, limites  # noqa: E402
 
 log = logging.getLogger("jobs.worker")
 
@@ -179,7 +180,20 @@ class _Latido:
     refresca `locked_at` mientras el handler corre; si deja de surtir efecto
     (el job ya no es de este worker: cancelado o liberado) lo anota en
     `perdido`, y el resultado del handler NO se escribe encima.
+
+    J-1: LA CANCELACION DETIENE EL TRABAJO, NO SOLO DESCARTA SU RESULTADO.
+    El hilo vigila SIEMPRE (con o sin latido configurado), cada
+    `VIGILANCIA_SEGUNDOS` como mucho, si el job sigue siendo de este worker.
+    Cuando deja de serlo pone `cancelado`, que esta registrado en
+    `jobs.limites` mientras dura el trabajo: si el handler corre su trabajo en
+    el proceso hijo de `limites.ejecutar_aislado` (la ingesta), el padre
+    termina ese hijo y levanta `limites.TrabajoCancelado`. Un handler que no
+    usa `limites` (los de prueba) sigue siendo cooperativo: no se le
+    interrumpe, y su resultado se descarta como antes.
     """
+
+    #: Cada cuanto se mira, como mucho, si el job sigue siendo de este worker.
+    VIGILANCIA_SEGUNDOS = 2.0
 
     def __init__(self, job_id: str, worker_id: str, db_path: str, cada: float):
         self.job_id = job_id
@@ -187,28 +201,42 @@ class _Latido:
         self.db_path = db_path
         self.cada = cada
         self.perdido = False
+        self.cancelado = threading.Event()
         self._parar = threading.Event()
         self._hilo = threading.Thread(target=self._bucle, name="latido-%s" % job_id[:8],
                                       daemon=True)
 
     def _bucle(self) -> None:
-        while not self._parar.wait(self.cada):
+        late = bool(self.cada and self.cada > 0)
+        paso = min(self.cada, self.VIGILANCIA_SEGUNDOS) if late else self.VIGILANCIA_SEGUNDOS
+        ultimo = time.monotonic()
+        while not self._parar.wait(paso):
             try:
-                if not job_store.heartbeat(self.job_id, self.worker_id, db_path=self.db_path):
+                if late and time.monotonic() - ultimo >= self.cada:
+                    ultimo = time.monotonic()
+                    sigue = job_store.heartbeat(self.job_id, self.worker_id,
+                                                db_path=self.db_path)
+                else:
+                    sigue = job_store.sigue_siendo_de(self.job_id, self.worker_id,
+                                                      db_path=self.db_path)
+                if not sigue:
                     self.perdido = True
+                    self.cancelado.set()
                     log.warning("El job %s ya no es de este worker (cancelado o "
-                                "liberado); su resultado se descartara", self.job_id)
+                                "liberado); se detiene y su resultado se descartara",
+                                self.job_id)
                     return
             except Exception:  # noqa: BLE001 - un latido fallido no tumba el job
                 log.warning("latido fallido para %s", self.job_id, exc_info=True)
 
     def __enter__(self) -> "_Latido":
-        if self.cada and self.cada > 0:
-            self._hilo.start()
+        limites.registrar_cancelacion(self.cancelado)
+        self._hilo.start()
         return self
 
     def __exit__(self, *exc) -> bool:
         self._parar.set()
+        limites.registrar_cancelacion(None)
         if self._hilo.is_alive():
             self._hilo.join(timeout=5)
         return False
@@ -222,8 +250,9 @@ def process_one(worker_id: str, job_types: list | None, workspace: str | None,
     B3 · H-02: el cierre del job (complete/failed/skipped) se escribe con
     ``locked_by=worker_id``: solo si el job SIGUE siendo de este worker. Un job
     cancelado mientras corria, o liberado por stale y reclamado por otro, no
-    se sobrescribe (la cancelacion es cooperativa: el handler no se
-    interrumpe, pero su resultado se descarta).
+    se sobrescribe. J-1: si el handler corre en el proceso hijo de
+    `jobs.limites` (la ingesta), la cancelacion DETIENE ese proceso; si no, es
+    cooperativa (no se interrumpe, y su resultado se descarta).
     """
     job = job_store.claim_next_job(worker_id, job_types=job_types, workspace=workspace,
                                    db_path=db_path)
@@ -238,6 +267,14 @@ def process_one(worker_id: str, job_types: list | None, workspace: str | None,
     try:
         with _Latido(job_id, worker_id, db_path, heartbeat_seconds or 0):
             result = dispatch(job)
+    except limites.TrabajoCancelado:
+        # J-1. Una persona lo cancelo mientras corria y su proceso ya esta
+        # detenido. El estado `cancelled` lo escribio la cancelacion: aqui NO
+        # se escribe nada (ni `failed`, que gastaria un intento y mentiria
+        # sobre la causa, ni `complete`).
+        log.warning("Job %s cancelado mientras corria: proceso detenido, sin "
+                    "resultado", job_id)
+        return True
     except JobHandlerError as exc:
         # job_type sin implementar (o payload roto): no es un fallo transitorio,
         # no tiene sentido reintentar. Se marca 'skipped' con mensaje claro.

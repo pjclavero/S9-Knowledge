@@ -353,6 +353,25 @@
               </p>
             {% endif %}
           {% endfor %}
+        {% elif plan.estado == 'rolling_back' %}
+          {# G-1. Tomado para deshacer y sin desenlace: ni deshecho ni intacto. #}
+          <p data-plan-desenlace="rolling_back">
+            Se empezó a deshacer lo añadido y <strong>no consta cómo
+            terminó</strong>. No se ha vuelto a lanzar. Si no cambia, avisa a
+            quien administra el servicio.
+          </p>
+        {% elif plan.estado == 'rolled_back' %}
+          <p data-plan-desenlace="rolled_back">
+            Lo que esta ingesta había añadido <strong>se ha deshecho</strong>:
+            ya no forma parte del conocimiento. Tus decisiones de revisión
+            siguen guardadas; si quieres, vuelve a preparar lo aprobado.
+          </p>
+        {% elif plan.estado == 'rollback_incomplete' %}
+          <p data-plan-desenlace="rollback_incomplete">
+            Se intentó deshacer lo añadido y <strong>no terminó limpio</strong>:
+            parte ya se ha quitado del conocimiento y parte no. Mira qué pasó y
+            vuelve a intentarlo desde «Deshacer lo añadido».
+          </p>
         {% elif plan.estado == 'superseded' %}
           {#
             NO SE FABRICA LA CAUSA, Y TAMPOCO SE CALLA LA QUE SE SABE.
@@ -565,7 +584,7 @@
               Preparar lo aprobado
             </button>
           </form>
-        {% elif plan.estado not in ('applied', 'partial') %}
+        {% elif plan.estado not in ('applied', 'partial', 'rolling_back', 'rollback_incomplete', 'rolled_back') %}
           <p data-plan-desenlace="nada-que-preparar">
             No hay ninguna propuesta aprobada en esta ingesta, así que no hay
             nada que preparar.
@@ -581,6 +600,21 @@
         {% endif %}
       {% endif %}
     </section>
+
+    {#
+      G-1 (H-14). DESHACER. Un ENLACE a la pantalla de confirmación, no un
+      formulario: allí se dice qué se quitaría y se confirma. Va FUERA del
+      bloque del plan a propósito: ese bloque es el camino hacia «lo aplicado»
+      y sus enlaces se miden como tales; este es otra acción.
+    #}
+    {% if plan.apply_id_reversion %}
+    <section class="panel" data-role="deshacer">
+      <p>
+        <a href="{{ url_for('chassis_operations_deshacer_confirmar') }}?apply={{ plan.apply_id_reversion | urlencode }}"
+           data-role="deshacer-lo-aplicado">Deshacer lo añadido por esta ingesta</a>
+      </p>
+    </section>
+    {% endif %}
   {% endif %}
 
   {#

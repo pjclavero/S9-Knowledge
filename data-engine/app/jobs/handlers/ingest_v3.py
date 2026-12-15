@@ -91,6 +91,7 @@ from typing import Any, Optional
 # EL NUCLEO. Es el mismo simbolo que usa `ingest_cli.main()`; importarlo es lo
 # que impide que existan dos ingestas.
 from knowledge_v3.pipeline.ingest_cli import run_ingest
+from knowledge_v3.review_paths import default_proposals_dir
 
 # P4. El vocabulario de visibilidad inicial que el writer admite. Se importa
 # de su UNICO sitio: una lista propia aqui podria divergir sin que nada lo
@@ -1284,6 +1285,11 @@ def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
                 known_from_session, visibility),
             segundos=segundos,
             memoria_mb=memoria_mb,
+            # Lo que el hijo deja a medias si lo paran (`review_export` escribe
+            # el paquete en un `.review-<pid>-*.tmp` y lo renombra): el padre
+            # retira SOLO los que llevan el pid de SU hijo. `{pid}` lo rellena
+            # `limites` con el del hijo; nunca toca el de otro exportador.
+            temporales=[(default_proposals_dir(), ".review-{pid}-*.tmp")],
         )
     except limites.TiempoAgotado as exc:
         log.error("ingesta detenida por tiempo para %s: %s", fuente, exc)
