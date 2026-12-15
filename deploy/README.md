@@ -262,7 +262,6 @@ exige) y desaparecieron las cuatro copias de `s9k_service_user` de Ansible
 | `viewer/systemd/s9-knowledge-viewer.service` | `s9knowledge` | `0077` | **única** unidad del visor: Ansible la **copia** de la release (se eliminó la plantilla Jinja que decía `www-data` mientras `deploy.sh` instalaba otra sin `User=`, es decir root: H-08); `CapabilityBoundingSet=` vacío y `NoNewPrivileges=true` (ronda 2) |
 | `data-engine/systemd/s9-knowledge-worker.service` | `s9knowledge` | `0077` | antes `www-data`; `CapabilityBoundingSet=` vacío y `NoNewPrivileges=true` (ronda 2) |
 | `viewer/systemd/s9-knowledge-healthcheck.service` | `s9knowledge` | `0077` | antes root; `CapabilityBoundingSet=` vacío, `NoNewPrivileges=true`; HTTP local + bases `mode=ro` + `systemctl is-active` (consulta, sin privilegios); no se elevó ningún permiso |
-| `s9-knowledge-neo4j-restore-test.service.j2` | `root` | — | operación de Neo4j (restore de prueba); **no toca el state root**; un test lo vigila |
 
 Las unidades NO controlan la validación de arranque (es obligatoria, ver abajo) y
 **ya no copian el secreto** de Neo4j a `/run`: lo leen directamente de
@@ -356,7 +355,7 @@ declara la excepción explícita** (`S9K_STATE_VALIDATION`, arriba).
 
 | Contrato | Dónde | Qué |
 |---|---|---|
-| 1–2 estado real y precondiciones | **2b** (ANTES de parar nada: `viewer.env`/`worker.env` con rutas de estado válidas y, ronda 2, las del DISCO: `<state>/backups` con contenido o `S9K_BACKUP_ROOT`/`S9K_BACKUP_DIR` dentro del state root → STOP con receta (C-1); state root NO dedicado —`/`, un directorio del sistema, sticky o escribible por otros, entradas de primer nivel ajenas a las del servicio— → STOP (C-5)) y 5b | state root real (no symlink), rw, con espacio; la migración repite C-5 antes de su primer `chown` |
+| 1–2 estado real y precondiciones | **2b** (ANTES de parar nada: `viewer.env`/`worker.env` con rutas de estado válidas y, ronda 2, las del DISCO: `<state>/backups` con contenido (restos de versiones antiguas) → STOP con receta (C-1); state root NO dedicado —`/`, un directorio del sistema, sticky o escribible por otros, entradas de primer nivel ajenas a las del servicio— → STOP (C-5)) y 5b | state root real (no symlink), rw, con espacio; la migración repite C-5 antes de su primer `chown` |
 | precondiciones de configuración y de decisión | **2c** y **3** (ANTES de parar nada; RC1-03/04/05) | **2c**: secretos, `worker.env` y contrato HTTPS (`S9K_PUBLIC_BASE_URL` ausente o `http://`, `S9K_NEO4J_PASSWORD` en `worker.env`, secreto vacío…) con las **mismas** funciones `validate_*` del paso 6, y el almacén de revisión (`review_store.py --solo-lectura`: un upgrade sin `review.sqlite3` y sin `--autorizar-creacion-review-db` PARA aquí); **3**: un `decision=BLOCK` de `detect_state` PARA aquí. Todos con visor y worker en marcha y el estado intacto. El paso 4 y el 6 se conservan como segunda barrera. Lo único que se difiere al 6 es el **modo** del fichero de secreto (lo normaliza 5b a `root:s9knowledge 0640`) y lo que depende de la unidad nueva (7) |
 | 3–5 parar y comprobar | **3b**, `parar_y_verificar_servicios` | hace `stop` SIEMPRE sobre cada unidad que exista (también la que está en bucle de reinicios `activating (auto-restart)`, que `is-active` no ve: el `stop` cancela el reinicio) y **verifica** por `systemctl show` que quede `inactive`/`failed`, sin PID y sin reinicio programado, en 3 lecturas seguidas (RC1-06); si no, STOP sin tocar el estado |
 | 6 inspeccionar | **5b**, `migrar_estado.py` | STOP ante symlink, tipo raro, ilegible, `-journal` pendiente o **fichero abierto por un proceso** |
@@ -397,11 +396,12 @@ deploy/scripts/deploy.sh --environment production --release-ref <tag|sha> \
 con los servicios todavía EN MARCHA; si una falla, `deploy.sh` PARA con la receta y no ha
 parado ni tocado nada):
 
-1. **Backups fuera del state.** Si existe `/var/lib/s9-knowledge/backups` con contenido,
-   STOP (`backups viven FUERA … RECETA`): muévalo a la raíz separada (`/var/backups/s9-knowledge`,
-   como root) y repita. Vacío, lo retira la migración.
-2. **`S9K_BACKUP_ROOT` / `S9K_BACKUP_DIR`** (cualquiera de los dos nombres) en `viewer.env`,
-   si se declaran, apuntan FUERA del state root (p. ej. `/var/backups/s9-knowledge`); dentro → STOP.
+1. **Restos de copias fuera del state.** Si existe `/var/lib/s9-knowledge/backups` con
+   contenido (restos de versiones antiguas), STOP (`backups viven FUERA … RECETA`): muévalo
+   como root a un destino suyo fuera del state root y repita. Vacío, lo retira la migración.
+2. **Sin raíz de copias.** El producto no hace copias (ver «Copias de seguridad»): una
+   `S9K_BACKUP_ROOT`/`S9K_BACKUP_DIR` que quede en un `viewer.env` antiguo no la lee nadie;
+   puede borrarse.
 3. **`/etc/s9-knowledge` pasa a `root:s9knowledge 0710`** (y `secrets/` `0750`, ficheros
    `0640`): lo hace el paso 5b; `viewer.env`/`worker.env` siguen `root 0600`. Nada que hacer a
    mano, pero quien tenga scripts propios que lean `/etc/s9-knowledge` debe saberlo.
@@ -460,7 +460,7 @@ Cinco categorías, y todo lo persistente pertenece a UNA:
 | **SECRET** | password Neo4j (`/etc/s9-knowledge/secrets/*`), `viewer.env`/`worker.env` | NO se mueven al state root. `/etc/s9-knowledge` `root:s9knowledge 0710` (el grupo atraviesa, no lista), `secrets/` `0750`, ficheros `root:s9knowledge 0640` o más restrictivo: **el servicio lee y NO escribe** (lo fija `preparar_secretos_del_servicio` y lo verifica POR EFECTO `secret-probe` con `runuser`). `viewer.env`/`worker.env` siguen `root 0600` (los lee systemd) |
 | **RELEASE** | releases (código, venvs, templates) | `root`, inmutable para el servicio |
 | **EXTERNAL OPERATOR CONTENT** | `S9K_VAULT_ROOT`, `perfil-operador.json`, contenido del operador | fuera del state root; escribe solo si el FS ya concede permiso; sin `chown`/`chmod`, sin fallback ni copia bajo STATE |
-| **BACKUP** | copias operativas | raíz SEPARADA (`/var/backups/s9-knowledge`, `root:s9knowledge 0750`; `S9K_BACKUP_DIR`), **nunca dentro del state root**: `validate-env` y `preparar_raiz_de_backups` lo rechazan; un `<state>/backups` con contenido PARA la migración (`BACKUP_EN_STATE`). Un restore vuelve a estado canónico re-ejecutando `migrar_estado.py` (owner/modos); no se rediseña el backup. El backup/restore del STATE ROOT NO contiene la bóveda externa (`S9K_VAULT_ROOT`): es contenido del operador y respaldarla es responsabilidad del administrador |
+| **BACKUP** | copias de seguridad | **EXCLUIDAS del producto**: las copias de las máquinas las hace el operador desde Proxmox. S9 Knowledge no tiene raíz de copias, ni timers, ni pruebas de restore, ni componente de salud que las vigile; un `<state>/backups` con contenido (restos de versiones antiguas) PARA la migración (`BACKUP_EN_STATE`). Tras restaurar una máquina, re-ejecutar `migrar_estado.py` devuelve owner/modos canónicos. Ninguna copia del producto contiene la bóveda externa (`S9K_VAULT_ROOT`): no hay copias del producto |
 
 Se **eliminó** la copia del secreto a `/run` (unidades más simples, una pieza menos).
 
@@ -521,8 +521,55 @@ La bóveda (`S9K_VAULT_ROOT`) y su `perfil-operador.json` son **contenido del op
   web; no se vuelve a tocar) y `.<nombre>.s9k-anterior` (la última versión sustituida); el catálogo
   de fuentes ignora las dos. Auditoría: `GAME_REGISTERED`, `GAME_PROFILE_UPDATED`,
   `GLOSSARY_UPDATED` y `GLOSSARY_CANDIDATE_PROMOTED/DISCARDED`. Sin permiso de escritura sobre la
-  carpeta del juego responde **409** sin tocar nada. Solo se admite un juego dado de alta y con el
-  identificador del despliegue (`S9K_DEFAULT_WORKSPACE`).
+  carpeta del juego responde **409** sin tocar nada (también si la bóveda es de solo lectura).
+- **Un juego es su carpeta (docs/v3/66, contrato docs/89).** Cada carpeta de primer nivel de
+  `S9K_VAULT_ROOT` es un juego. Con `perfil-operador.json`, su workspace es el que declara el
+  perfil; **sin perfil, el workspace es el nombre de la carpeta**, tal cual (sin normalizar: ni
+  minúsculas ni acentos), si es un identificador válido (`[A-Za-z0-9][A-Za-z0-9._-]{0,63}`); si no
+  lo es, la carpeta no es un juego. Un perfil roto no cae al nombre de la carpeta. Las carpetas que
+  empiezan por `_` o `.` (p. ej. `_plantilla`) no son juegos. Dos carpetas que declaran el mismo
+  workspace (perfil frente a perfil, o nombre frente a perfil de otra) no son ninguna (N-4). La
+  ingesta de un juego sin perfil usa un perfil neutro (sin datos de juego), la visibilidad sale de
+  la ruta (`compartido/` jugadores, `reservado/` y lo demás secreto) y el worker exige su propia
+  `S9K_VAULT_ROOT` en `worker.env` (sin ella, `JUEGO_NO_DISPONIBLE`).
+- **Bóveda por rclone (FUSE) de solo lectura, montada como el usuario de servicio.** Si la bóveda
+  llega por una unidad `rclone mount <remoto>:<ruta> <punto> --read-only ...` que corre como root,
+  FUSE no deja entrar a `s9knowledge`, y `--allow-other` está **prohibido**. Se declara en
+  `/etc/s9-knowledge/boveda-montaje.env` (plantilla `deploy/config/boveda-montaje.env.example`:
+  nombre de la unidad, config de rclone que usa hoy, punto de montaje = `S9K_VAULT_ROOT`, caché) y
+  `deploy.sh` (paso 5c) instala el drop-in
+  `/etc/systemd/system/<unidad>.d/s9-knowledge-usuario-de-servicio.conf`: el MISMO `ExecStart` con
+  `User=`/`Group=` de la autoridad, la MISMA credencial copiada (sin leerla ni registrarla) a
+  `/etc/s9-knowledge/secrets/rclone-boveda.conf` con la política SECRET, `--cache-dir` del servicio,
+  `--read-only` obligatorio, sin `--allow-other`, sin `NoNewPrivileges` (`fusermount3` es setuid) y
+  `ExecStop=fusermount3 -u <punto>`. Con la unidad parada y el punto desmontado deja el punto de
+  montaje (el directorio vacío, no su contenido) y la caché con dueño `s9knowledge`. Se comprueba
+  POR EFECTO en el paso 5c y en `verify-deployment.sh`: el montaje es `ro`,
+  `runuser -u s9knowledge -- ls <S9K_VAULT_ROOT>` funciona y rclone corre como `s9knowledge`. No
+  cambia el remoto ni la credencial; si la unidad no es `rclone mount`, no lleva `--read-only` o
+  lleva `--allow-other`, el despliegue PARA. Sin `boveda-montaje.env` no se toca ningún montaje.
+  - **Rutas del administrador en el `ExecStart`.** `--config` y `--cache-dir` pasan a rutas del
+    servicio; `--log-file` **se retira** (rclone escribe en stderr y va al journal de la unidad:
+    `journalctl -u <unidad>`); cualquier otra bandera de ruta (`--password-command`, `--rc*`,
+    `--temp-dir`, o cualquier valor con forma de ruta) hace **fallar la generación** con
+    `BANDERA_DE_RUTA_NO_SOPORTADA`: una ruta root:root que el servicio no puede abrir mataría a
+    rclone al arrancar, con el montaje anterior ya parado (medido en el host con un `--log-file`).
+  - **Validación previa, sin parar nada (paso 2e).** Antes de parar visor y worker, `deploy.sh`
+    genera el drop-in, copia la credencial a la ruta SECRET y crea la caché del servicio (nada de
+    eso afecta al montaje en marcha) y prueba POR EFECTO, como `s9knowledge`: que lee la credencial,
+    escribe la caché, atraviesa hasta el punto, abre `/dev/fuse`, que `fusermount3` es setuid, que
+    `rclone version` corre y que `rclone lsd <remoto>: --max-depth 1` (solo lectura, la credencial
+    por fichero, nunca en argv) responde. Imprime `5c BÓVEDA: PROCEED` o `5c BÓVEDA: BLOCK` con la
+    causa (`CONFIG_ILEGIBLE`, `CACHE_NO_ESCRIBIBLE`, `PUNTO_INACCESIBLE`, `SIN_FUSE`,
+    `FUSERMOUNT_SIN_SETUID`, `RCLONE_NO_EJECUTA`, `REMOTO_INACCESIBLE`…); un BLOCK para el
+    despliegue **sin haber parado nada**.
+  - **Dry-run.** `deploy.sh --dry-run` ejecuta la misma validación en modo generar y validar (con
+    copias de prueba temporales que borra; no para, instala ni monta nada) e informa PROCEED o BLOCK.
+  - **Fallo aplicando (paso 5c): vuelta atrás.** Si al parar, instalar, arrancar o verificar algo
+    falla, se retira el drop-in (o se restaura el anterior), se devuelve el punto a su dueño, se hace
+    `daemon-reload` y se rearranca el montaje como estaba; después visor y worker se rearrancan en
+    la release anterior (`current` no se ha movido) y el despliegue para. En una instalación nueva
+    no hay release anterior y siguen parados.
 - **Qué ocurre si no:** la edición responde **409** «perfil-operador.json no es escribible por el
   usuario s9knowledge: …» sin cambios parciales (mismo contenido, inodo, dueño y modo); el
   componente de salud `vault` dice **VAULT READ_ONLY** (existe y se lee, no se puede escribir) o
@@ -537,7 +584,8 @@ La bóveda (`S9K_VAULT_ROOT`) y su `perfil-operador.json` son **contenido del op
   la bóveda se ve de solo lectura o no se ve aunque el visor la escriba; por eso su componente `vault`
   dice **VAULT UNMEASURABLE** (HEALTHY) y no READ_ONLY/UNAVAILABLE. **El estado real de la bóveda se ve en
   el panel admin (`/admin/health`)**, que mide desde el visor. Un UNMEASURABLE no pide tocar permisos.
-- **S9-Knowledge NUNCA repara permisos de la bóveda**: no hace `chown`/`chmod`, no corre como root
+- **S9-Knowledge NUNCA repara permisos de la bóveda** (la única excepción es el punto de montaje
+  vacío del modo rclone, arriba): no hace `chown`/`chmod`, no corre como root
   ni usa `sudo` para escribirla, no la mueve, no la crea si falta, no guarda el perfil en otro
   sitio ni cae al STATE ROOT. La comprobación de salud es de solo lectura (`stat`/`os.access`, sin
   ficheros de sonda).
@@ -553,8 +601,8 @@ La bóveda (`S9K_VAULT_ROOT`) y su `perfil-operador.json` son **contenido del op
   respuesta» al instante.
 - **Fuera del STATE ROOT, también para el despliegue:** la migración, la comprobación de arranque
   e `inspect_state` no recorren ni tocan `S9K_VAULT_ROOT` aunque sea una ruta hermana del state
-  root; borrar, restaurar o recrear el STATE ROOT no la altera. El backup/restore del STATE ROOT NO
-  contiene la bóveda externa (`S9K_VAULT_ROOT`): su copia es responsabilidad del administrador.
+  root; borrar, restaurar o recrear el STATE ROOT no la altera. El producto no hace copias:
+  ni del STATE ROOT ni de la bóveda externa (`S9K_VAULT_ROOT`); las hace el operador desde Proxmox.
 
 Lo fijan `viewer/tests/test_h06_h08_vault_criterios.py`, `deploy/tests/test_h06_h08_vault_state.py`
 y el escenario H de VM112 (H.7 y H.8).
@@ -615,10 +663,12 @@ reflexión, `subprocess` ni terceros.
 
 ### Deudas e hipótesis de esta entrega
 
-- **TD-H06-01** (reducida) `deploy/propuestas/backup-automatico/` (NO instalada) ya apunta a
-  la raíz de backups separada (`/var/backups/s9-knowledge`); le queda ejecutar `sqlite3 .backup`
-  como `s9knowledge` (como root puede crear `-wal`/`-shm` `root:root` junto a una base viva) antes
-  de adoptarla.
+- **TD-H06-01** (cerrada por EXCLUSIÓN) las copias de seguridad quedan fuera del producto por
+  orden del operador: las copias de las máquinas las hace él desde Proxmox. Se retiraron la copia
+  automática, `scripts/backup/`, la prueba periódica de restore, `rollback-full.sh`, la raíz de
+  copias de la autoridad y el componente `backups` del control de salud. Ya no queda ninguna
+  unidad root en el producto. Lo sujetan `test_ninguna_unidad_del_producto_corre_como_root` y
+  `test_el_producto_no_instala_copias_ni_pruebas_de_restore`.
 - **TD-H06-02** (cerrada) `vault_writer` = EXTERNAL OPERATOR CONTENT (ver «Quinta categoría»).
 - **TD-H06-03** (cerrada) la caché de IA externa y `glossary.db` ya no tienen default dentro de
   la release: `<state root>/external_ai_cache` y `<state root>/glossary`.
@@ -1643,39 +1693,20 @@ El flujo operativo es:
 2. Revisar `deploy/scripts/deploy.sh ... --dry-run` y aplicar con `--confirm`
    (o la confirmación de producción que indique su ayuda).
 3. Ejecutar `deploy/scripts/verify-deployment.sh --expected-release <release>`.
-4. Si falla, planificar el rollback completo:
+4. Si falla, volver a la release anterior con `deploy/scripts/rollback-release.sh`
+   (solo aplicación). Los datos (grafo, SQLite) no tienen vuelta atrás propia del
+   producto: se recuperan restaurando la máquina desde Proxmox.
 
-   ```bash
-   deploy/scripts/rollback-full.sh --to <release-anterior> \
-     --neo4j-dump /ruta/al/neo4j.dump
-   ```
+## Copias de seguridad
 
-   El comando anterior solo simula. Tras revisar ambos planes, repetir con
-   `--apply`. Incluso en apply, el orquestador vuelve a ejecutar primero el
-   dry-run de aplicación y el de datos; si cualquiera falla, no toca ninguna
-   pata. Al terminar ejecuta `verify-deployment.sh`.
-
-`rollback-release.sh` revierte solo la aplicación. `rollback-full.sh` coordina
-esa operación con `scripts/backup/neo4j-restore.sh`; no restaura SQLite.
-
-## Prueba periódica de restore
-
-El rol instala `s9-knowledge-neo4j-restore-test.service` y su timer, pero el
-timer queda **deshabilitado y parado por defecto**. El servicio localiza el
-`neo4j.dump` más reciente bajo `s9k_neo4j_backup_root`, falla de forma visible
-si supera `s9k_restore_max_age_days` (8 por defecto) y ejecuta
-`neo4j-rollback-dryrun.sh --backup-file` dejando el resultado en journald.
-
-Para habilitarlo manualmente, después de revisar rutas y credenciales:
-
-```bash
-sudo systemctl enable --now s9-knowledge-neo4j-restore-test.timer
-systemctl list-timers s9-knowledge-neo4j-restore-test.timer
-```
-
-La periodicidad se configura con `s9k_restore_test_timer` (default `weekly`).
-También se pueden sobrescribir en el host `S9K_NEO4J_BACKUP_ROOT` y
-`S9K_RESTORE_MAX_AGE_DAYS`.
+Copias de seguridad: EXCLUIDAS del producto; las hace el operador desde Proxmox.
+S9 Knowledge no instala copias, ni timers, ni pruebas de restore; `deploy.sh`
+no deja copias persistentes de las bases (la migración de SQLite copia a un
+temporal y lo renombra de forma atómica); y el control de salud no tiene
+componente `backups` (la falta de copias no lo pone en rojo). Una
+`S9K_BACKUP_ROOT`/`S9K_BACKUP_DIR` que quede en un `viewer.env` antiguo no la
+lee nadie. Tras restaurar una máquina, re-ejecutar el despliegue (o
+`migrar_estado.py`) devuelve owner y modos canónicos al estado.
 
 ## Workspaces locales
 
@@ -1696,11 +1727,19 @@ No registra nada en Neo4j ni ofrece gestión web.
 | Modo | Estado actual |
 |---|---|
 | Local | **Disponible hoy**: estado, workspaces y fuentes en rutas locales |
-| Con Nextcloud | Fuera de alcance; existen piezas históricas de ingesta, no un modo desplegable |
-| Híbrido | Fuera de alcance; no hay orquestación soportada local + Nextcloud |
+| Con Nextcloud | **Disponible como bóveda de solo lectura**: montaje `rclone mount --read-only` como el usuario de servicio (ver «Bóveda externa: responsabilidad del administrador»); estado y workspaces siguen siendo locales |
+| Híbrido | Fuera de alcance; no hay orquestación soportada local + Nextcloud más allá de la bóveda de solo lectura |
 
-El instalador wizard, la gestión web de workspaces y el modo Nextcloud siguen
-fuera de alcance deliberadamente.
+El instalador wizard y la gestión web de workspaces siguen fuera de alcance
+deliberadamente.
+
+## SilverBullet retirado
+
+SilverBullet ya no forma parte del sistema: S9-Knowledge lo sustituye y el código
+que exportaba Markdown a sus espacios se ha eliminado. `deploy.sh` (paso 2d)
+**solo avisa** si quedan restos (un contenedor o una unidad systemd con ese
+nombre): no bloquea, no los para y no los borra. Retirarlos es decisión del
+administrador.
 
 ## Scripts y validación
 
@@ -1722,7 +1761,6 @@ fuera de alcance deliberadamente.
 - `deploy.sh`: dry-run por defecto.
 - `verify-deployment.sh`: estado de la release activa.
 - `rollback-release.sh`: rollback solo de aplicación.
-- `rollback-full.sh`: rollback coordinado de aplicación y dump Neo4j.
 
 Validación local:
 

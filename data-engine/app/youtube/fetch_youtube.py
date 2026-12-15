@@ -3,7 +3,7 @@ YouTube transcription module for property-graph knowledge pipeline.
 
 Flow:
   URL → metadata → subtitles (if available) → audio download + whisper (fallback)
-       → Markdown → SilverBullet → optional RPG extraction
+       → Markdown (staging) → optional RPG extraction
 """
 from __future__ import annotations
 
@@ -34,7 +34,6 @@ from app.youtube.youtube_utils import (
     fetch_subtitles,
     download_audio,
     parse_vtt_to_text,
-    sanitize_filename,
 )
 
 logger = logging.getLogger("property-graph-youtube")
@@ -164,33 +163,6 @@ created_at: {now}
     return header + transcript_text + "\n"
 
 
-# ── SilverBullet export ───────────────────────────────────────────────────────
-
-def export_to_silverbullet(
-    workspace: str,
-    video_id: str,
-    title: str,
-    markdown: str,
-    force: bool = False,
-) -> Path:
-    spaces_base = Path("/opt/knowledge-services/spaces")
-    out_dir = spaces_base / workspace / "Transcripciones" / "Youtube"
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    safe_title = sanitize_filename(title)
-    filename = f"{video_id}_{safe_title}.md"
-    out_path = out_dir / filename
-
-    if out_path.exists() and not force:
-        raise FileExistsError(
-            f"Markdown already exists: {out_path}. Use --force to overwrite."
-        )
-
-    out_path.write_text(markdown, encoding="utf-8")
-    logger.info(f"Exported to SilverBullet: {out_path}")
-    return out_path
-
-
 # ── RPG extraction ────────────────────────────────────────────────────────────
 
 def run_rpg_extraction(workspace: str, markdown_path: Path) -> int:
@@ -315,27 +287,10 @@ def process_youtube(args: argparse.Namespace, config: dict) -> int:
             upload_date=upload_date,
         )
 
-        # Export to SilverBullet
-        if args.export_markdown:
-            try:
-                md_path = export_to_silverbullet(
-                    workspace=args.workspace,
-                    video_id=video_id,
-                    title=title,
-                    markdown=markdown,
-                    force=args.force,
-                )
-            except FileExistsError as e:
-                logger.error(str(e))
-                return EXIT_OUTPUT_ERROR
-            except Exception as e:
-                logger.error(f"SilverBullet export failed: {e}")
-                return EXIT_OUTPUT_ERROR
-        else:
-            # Write to a temp location for RPG extraction if needed
-            tmp_md = staging_dir / f"{video_id}.md"
-            tmp_md.write_text(markdown, encoding="utf-8")
-            md_path = tmp_md
+        # El Markdown se queda en staging (SilverBullet se retiró: S9-Knowledge
+        # lo sustituye y no se exporta a ningún espacio externo).
+        md_path = staging_dir / f"{video_id}.md"
+        md_path.write_text(markdown, encoding="utf-8")
 
         # Export JSON
         if args.export_json:
@@ -409,9 +364,9 @@ def process_youtube(args: argparse.Namespace, config: dict) -> int:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="property-graph-youtube",
-        description="Transcribe a YouTube video and export to SilverBullet.",
+        description="Transcribe a YouTube video to Markdown (staging).",
     )
-    parser.add_argument("--workspace", required=True, help="SilverBullet workspace name")
+    parser.add_argument("--workspace", required=True, help="Workspace (juego) name")
     parser.add_argument("--url", required=True, help="YouTube video URL (single video only)")
     parser.add_argument("--title", help="Override video title")
     parser.add_argument("--language", default="es", help="Language code (default: es)")
@@ -428,7 +383,6 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--export-json", action="store_true", help="Export JSON metadata")
     parser.add_argument("--export-txt", action="store_true", help="Export plain text transcript")
-    parser.add_argument("--export-markdown", action="store_true", help="Export Markdown to SilverBullet")
     parser.add_argument("--extract-rpg", action="store_true", help="Run RPG entity extraction after transcription")
     parser.add_argument("--keep-staging", action="store_true", help="Keep staging files after processing")
     parser.add_argument("--force", action="store_true", help="Re-process even if already done; overwrite existing output")

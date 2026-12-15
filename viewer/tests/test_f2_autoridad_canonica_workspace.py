@@ -299,7 +299,9 @@ def test_n4_dos_carpetas_con_el_mismo_juego_lo_dejan_fuera_sin_tumbar_los_demas(
     assert resultado.juegos_duplicados == (WS_PERFIL,)
     assert resultado.valor == WS_OTRO and resultado.resuelto
 
-    (raiz / "juego-dos" / "perfil-operador.json").unlink()
+    # Un perfil ROTO no declara nada (y no cae al nombre de la carpeta, que
+    # sin perfil SÍ sería el juego `juego-dos`, docs/89 §2).
+    (raiz / "juego-dos" / "perfil-operador.json").write_text("{roto", encoding="utf-8")
     solo_repetido = autoridad.resolver(env)
     assert solo_repetido.codigo == autoridad.COD_VARIOS_PERFILES
     assert solo_repetido.valor == "" and not solo_repetido.resuelto

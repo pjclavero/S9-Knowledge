@@ -63,27 +63,29 @@ def test_disk_critical(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Backups
+# Copias: EXCLUIDAS del producto (las hace el operador desde Proxmox)
 # ---------------------------------------------------------------------------
 
-def test_backup_ausente(tmp_path):
-    assert checks.check_backups(str(tmp_path)).status == HealthStatus.UNHEALTHY
+def test_no_hay_componente_de_copias():
+    """La salud ya no exige una copia reciente: el producto no hace copias."""
+    assert "backups" not in runner.COMPONENT_NAMES
+    with pytest.raises(KeyError):
+        runner.run_component("backups", {})
 
 
-def test_backup_tarball_suelto_ya_no_es_healthy(tmp_path):
-    """CAMBIO DE CONTRATO deliberado (hotfix postdespliegue RC2).
-
-    Antes, un fichero suelto bastaba para declarar HEALTHY sin mirar dentro. Un
-    tar.gz no se puede validar (ni integrity_check, ni sumas, ni contenido), asi
-    que ya no se acepta: el criterio es 'backup validable', no 'hay algo ahi'.
-    La cobertura completa vive en test_health_backups.py.
-    """
-    (tmp_path / "backup.tar.gz").write_text("x")
-    assert checks.check_backups(str(tmp_path)).status == HealthStatus.UNHEALTHY
+def test_sin_copias_la_salud_no_se_degrada(tmp_path, monkeypatch):
+    """Sin ninguna copia y con una `S9K_BACKUP_*` antigua en el entorno, el
+    informe no trae componente de copias ni lo pinta en rojo."""
+    monkeypatch.setenv("S9K_BACKUP_DIR", str(tmp_path / "sin-copias"))
+    monkeypatch.setenv("S9K_BACKUP_ROOT", str(tmp_path / "sin-copias"))
+    cfg = runner.build_default_config()
+    assert "backups" not in cfg
+    assert not [k for k in cfg if "backup" in k.lower()]
 
 
-def test_backup_no_configurado():
-    assert checks.check_backups(None).status == HealthStatus.UNKNOWN
+def test_check_backups_ya_no_existe():
+    for nombre in ("check_backups", "BACKUP_MAX_AGE_HOURS", "BACKUP_WARN_AGE_HOURS"):
+        assert not hasattr(checks, nombre), nombre
 
 
 # ---------------------------------------------------------------------------

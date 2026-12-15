@@ -84,9 +84,9 @@ health_componentes_de_permisos() {
         case " ${e} " in *" ${c}=HEALTHY "*) ;; *) echo "${c} no HEALTHY: ${e}" >&2; return 1 ;; esac
     done
 }
-health_solo_falla_por_backups() {
+health_sin_componentes_en_rojo() {
     local e; e="$(estado_de_componentes)"
-    ! printf '%s' "${e}" | tr ' ' '\n' | grep -E '=UNHEALTHY$' | grep -vq '^backups='
+    ! printf '%s' "${e}" | tr ' ' '\n' | grep -qE '=UNHEALTHY$'
 }
 healthcheck_como_servicio() {
     ! sudo journalctl -u s9-knowledge-healthcheck.service --no-pager -n 200 | grep -qi "permission denied"
@@ -112,7 +112,7 @@ if ! getent passwd "${OTRO}" >/dev/null 2>&1; then
     lab_registrar "usuario-prueba ${OTRO}"
 fi
 lab_log "A.0 estado previo: sin usuario, sin /opt/s9-knowledge"
-lab_registrar "dir /opt/s9-knowledge /var/lib/s9-knowledge /var/backups/s9-knowledge /var/log/s9-knowledge (releases, estado, backups)"
+lab_registrar "dir /opt/s9-knowledge /var/lib/s9-knowledge /var/log/s9-knowledge (releases, estado, logs)"
 lab_registrar "usuario+grupo de sistema s9knowledge (lo crea deploy.sh paso 3b)"
 lab_registrar "unit /etc/systemd/system/s9-knowledge-{viewer,worker,healthcheck}.service"
 # Raices que en una instalacion real deja Ansible (rol common). El state root lo crea,
@@ -161,7 +161,7 @@ sudo systemctl start s9-knowledge-healthcheck.service || true   # SuccessExitSta
 lab_assert "A.5 el healthcheck dejo health.json 0600 de s9knowledge" owner_modo_es "${STATE}/health/health.json" "s9knowledge:s9knowledge 600"
 lab_assert "A.5 el healthcheck no devolvio 3 (config)" healthcheck_sin_error_de_config
 lab_assert "A.5 los componentes que dependen de permisos estan HEALTHY (viewer, job_store, auth_db, systemd)" health_componentes_de_permisos
-lab_assert "A.5 el unico ERR es «sin copias de backup» (producto, no permisos)" health_solo_falla_por_backups
+lab_assert "A.5 ningun componente UNHEALTHY (el producto no tiene copias: las hace el operador desde Proxmox)" health_sin_componentes_en_rojo
 lab_assert "A.5 el proceso del healthcheck corrio como s9knowledge y sin capabilities (journal)" healthcheck_como_servicio
 
 lab_log "A.7 P11 restart conserva owner y modos"

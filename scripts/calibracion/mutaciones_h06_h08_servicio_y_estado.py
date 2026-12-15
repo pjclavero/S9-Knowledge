@@ -20,7 +20,7 @@ paquetes `app` y no se mezclan):
   deploy/tests/test_h06_h08_autoridad_y_worker.py
   viewer/tests/test_h06_h08_estado_privado.py
 
-Mutaciones (M1–M12 del contrato §17 + refuerzo M13–M15 + fase 2 M16–M18):
+Mutaciones (M1–M12 del contrato §17 + refuerzo M13–M15 + fase 2 M16–M17):
 
   M1  el visor vuelve a correr como root (unidad sin/otro `User=`)
   M2  el worker vuelve a `www-data`
@@ -37,7 +37,8 @@ Mutaciones (M1–M12 del contrato §17 + refuerzo M13–M15 + fase 2 M16–M18):
   M13 (refuerzo) una escritura persistente nueva sin declarar en el inventario
   M14 (refuerzo) el visor deja de ejecutar la comprobación de arranque
   M15 (refuerzo) el rollback vuelve a restaurar una unidad de identidad anterior
-  M16–M18 (fase 2) validación opcional · SECRET 0644 · backup dentro del state
+  M16–M17 (fase 2) validación opcional · SECRET 0644 (M18, backup dentro del state, se
+           retiró con las copias: EXCLUIDAS del producto; ver MX-1..MX-3)
 
 RONDA 2 (tras la revisión NO APTO): M19–M24 H-1 (CLIs/escritores como root y modos de la
 umask; M24 = R14), M25–M28 H-2 (bóveda: modo, apropiación, respaldo, huérfanos), M29–M41
@@ -60,7 +61,15 @@ COMMITEADO (la restauración escribe sobre el fichero). `--solo-aplicar` comprue
 SOLO que las anclas (45) se aplican (sin ejecutar pytest): es lo único que se
 ejecuta en la máquina de orquestación.
 
-CRITERIOS DEL OPERADOR (bóveda externa, 2026-11-15): M56–M64 (M61–M64 = B-1: sandbox del healthcheck, UNMEASURABLE, STATE_RUNTIME/VALIDATION), testigos
+BÓVEDA POR RCLONE COMO EL USUARIO DE SERVICIO y SILVERBULLET RETIRADO: MB-1..MB-7, testigo
+deploy/tests/test_boveda_montaje_servicio.py (drop-in sin --allow-other, --read-only obligatorio,
+User= de la autoridad, sin NoNewPrivileges, verificación por efecto, paso 5c con die, aviso).
+MB-8..MB-13 (fallo medido en el host: --log-file de root): --log-file conservado, validación
+previa (2e) saltada, sin `rclone lsd`, dry-run sin 5c, sin vuelta atrás y sin reanudar visor/worker.
+MB-14 (medido en producción: redespliegue sobre la bóveda que ya monta el servicio): el punto se
+vuelve a mirar como root y 2e da PUNTO_AUSENTE con la bóveda sana.
+
+CRITERIOS DEL OPERADOR (bóveda externa, 2026-11-15): M56–M64 sin M59, que vigilaba la copia retirada (M61–M64 = B-1: sandbox del healthcheck, UNMEASURABLE, STATE_RUNTIME/VALIDATION), testigos
 viewer/tests/test_h06_h08_vault_criterios.py y deploy/tests/test_h06_h08_vault_state.py.
 
 TECHO: no ejerce systemd ni root reales; muta por sustitución de texto exacto y no
@@ -105,8 +114,10 @@ T_RC10304 = "deploy/tests/test_rc1_03_04_validar_antes_de_parar.py"
 DRIVER_NEO4J = "data-engine/app/knowledge_v3/driver_neo4j.py"
 T_D1 = "viewer/tests/test_salud_d1_carrera_state_runtime.py"
 T_D4 = "viewer/tests/test_salud_d4_boveda_limite.py"
+# Bóveda por rclone como el usuario de servicio + aviso de SilverBullet (MB-1..MB-7).
+T_BOVEDA = "deploy/tests/test_boveda_montaje_servicio.py"
 TESTIGOS = [T_DEPLOY, T_INV, T_C1, T_DE, T_VIEWER, T_CLI, T_R2, T_VAULT, T_RESP, T_CRIT, T_VSTATE, T_B2_D8, T_B2_D2, T_B2_SEC,
-            T_D1, T_D4, T_RC106, T_RC105, T_RC10304]
+            T_D1, T_D4, T_RC106, T_RC105, T_RC10304, T_BOVEDA]
 
 U_VISOR = "viewer/systemd/s9-knowledge-viewer.service"
 U_WORKER = "data-engine/systemd/s9-knowledge-worker.service"
@@ -127,6 +138,8 @@ CLI_JOBS = "data-engine/app/cli/jobs.py"
 GLOSSARY_STORE = "data-engine/app/glossary/glossary_store.py"
 VAULT_WRITER = "viewer/app/vault_writer.py"
 HEALTH_CHECKS = "viewer/app/health/checks.py"
+HEALTH_RUNNER = "viewer/app/health/runner.py"
+BOVEDA_PY = "deploy/scripts/boveda_montaje.py"
 
 
 def _sh(cmd: list) -> subprocess.CompletedProcess:
@@ -332,12 +345,6 @@ def _m17_secreto_0644(t):
                             "    if stat.S_IMODE(st.st_mode) & ~0o644:\n")
 
 
-def _m18_backup_dentro_del_state(t):
-    return mutar_en_funcion(t, "inspect_backup_root",
-                            "    if br == sr or _bajo(br, sr) or _bajo(sr, br):\n",
-                            "    if False:\n")
-
-
 # --- ronda 2: H-1 (CLIs y escritores) -----------------------------------------
 
 def _m19_cli_salud_sin_guarda(t):
@@ -402,10 +409,6 @@ def _m28_no_limpia_huerfanos(t):
 def _m29_validate_env_ignora_backups_en_el_state(t):
     return mutar_en_funcion(t, "main", "            viol += inspect_legacy_backups(args.state_root)\n",
                             "            pass\n")
-
-
-def _m30_alias_backup_root_ignorado(t):
-    return mutar_unico(t, 'BACKUP_ENVS = ("S9K_BACKUP_ROOT", _BACKUP_ENV)\n', "BACKUP_ENVS = (_BACKUP_ENV,)\n")
 
 
 def _m31_sin_preescaneo(t):
@@ -564,12 +567,6 @@ def _m58_boveda_como_ruta_de_estado(t):
                        '    "S9K_VAULT_ROOT": ("dir", "vault"),\n}\n')
 
 
-def _m59_backup_no_declara_la_boveda(t):
-    return mutar_en_funcion_bash(t, "copiar",
-                                 '        echo "boveda_externa=NO_INCLUIDA (S9K_VAULT_ROOT es contenido del '
-                                 'operador; su copia es del administrador)"\n', "")
-
-
 def _m60_la_aplicacion_repara_la_carpeta(t):
     return mutar_en_funcion(t, "_preparar_escritura", "    limpiar_efimeros_huerfanos(ruta.parent)\n",
                             "    os.chmod(str(ruta.parent), 0o777)\n    limpiar_efimeros_huerfanos(ruta.parent)\n")
@@ -626,12 +623,50 @@ def _m69_d4_available_afirma_escritura(t):
         '                estado, motivo = VAULT_AVAILABLE, "todos los perfiles escribibles"\n')
 
 
+def _mv1_contrato_ignorado(t):
+    return mutar_en_funcion(t, "check_vault",
+                            "    elif estado == VAULT_READ_ONLY and por_contrato:\n",
+                            "    elif False:\n")
+
+
+def _mv2_todo_read_only_es_contrato(t):
+    return mutar_en_funcion(t, "_sondear_boveda",
+                            "    por_contrato = solo_lectura and estado == VAULT_READ_ONLY\n",
+                            "    por_contrato = estado == VAULT_READ_ONLY\n")
+
+
+def _mv3_contrato_por_permiso(t):
+    return mutar_en_funcion(t, "_fs_solo_lectura",
+                            "        return bool(os.statvfs(str(p)).f_flag & os.ST_RDONLY)\n",
+                            "        return not os.access(str(p), os.W_OK)\n")
+
+
 def mutar_en_funcion_bash(texto: str, nombre: str, viejo: str, nuevo: str):
     """Como `mutar_unico`, pero el ancla tiene que ser UNICA y estar DENTRO de `nombre() {...}`."""
     m = re.search(r"^%s\(\) \{\n.*?^\}\n" % re.escape(nombre), texto, re.S | re.M)
     if not m or texto.count(viejo) != 1 or m.group(0).count(viejo) != 1:
         return None
     return texto[:m.start()] + m.group(0).replace(viejo, nuevo) + texto[m.end():]
+
+
+# --- Copias EXCLUIDAS del producto (orden del operador: las hace Proxmox) -----------
+# Cada mutante devuelve al producto una pieza de copia; el testigo debe ponerse rojo.
+
+def _mx1_la_autoridad_vuelve_a_ofrecer_raiz_de_copias(t):
+    return mutar_unico(t, "_GETTERS = {\n",
+                       '_GETTERS = {\n    "backup_root": lambda: "/var/backups/s9-knowledge",\n')
+
+
+def _mx2_la_salud_vuelve_a_registrar_copias(t):
+    return mutar_unico(t, '    "systemd": lambda c: checks.check_systemd(**c),\n',
+                       '    "backups": lambda c: checks.check_filesystem(**c),\n'
+                       '    "systemd": lambda c: checks.check_systemd(**c),\n')
+
+
+def _mx3_ansible_vuelve_a_declarar_raiz_de_copias(t):
+    return mutar_unico(t, "s9k_log_root: /var/log/s9-knowledge\n",
+                       "s9k_log_root: /var/log/s9-knowledge\n"
+                       "s9k_backup_root: /var/backups/s9-knowledge\n")
 
 
 def _m51_lost_found_cualquiera(t):
@@ -764,6 +799,100 @@ def _rc1_m3_2c_despues_de_3b(t):
     return t2.replace(ancla, ancla + bloque)
 
 
+# ---- Bóveda por rclone como el usuario de servicio + aviso de SilverBullet ----
+def _mb1_allow_other_aceptado(t):
+    return mutar_en_funcion(
+        t, "_comprobar_banderas",
+        '            raise MontajeInvalido("ALLOW_OTHER_PROHIBIDO: %s abre el montaje a otros usuarios" % a)\n',
+        '            pass\n')
+
+
+def _mb2_read_only_opcional(t):
+    return mutar_en_funcion(
+        t, "_comprobar_banderas",
+        '    if "--read-only" not in args and "--read-only=true" not in args:\n',
+        '    if False:\n')
+
+
+def _mb3_dropin_como_root(t):
+    return mutar_en_funcion(t, "generar", '        + "User=%s\\n" % usuario\n', '        + "User=root\\n"\n')
+
+
+def _mb4_no_new_privileges(t):
+    return mutar_en_funcion(t, "generar", '        + "NoNewPrivileges=no\\n"\n', '        + "NoNewPrivileges=yes\\n"\n')
+
+
+def _mb5_montaje_rw_aceptado(t):
+    return mutar_en_funcion_bash(t, "verificar_boveda_por_efecto", "        *,ro,*) ;;\n", "        *) ;;\n")
+
+
+def _mb6_silverbullet_sin_aviso(t):
+    return mutar_en_funcion_bash(
+        t, "avisar_restos_de_silverbullet",
+        '            if [ -n "${linea}" ]; then restos+=("contenedor ${linea}"); fi\n', "            :\n")
+
+
+def _mb7_paso_5c_sin_die(t):
+    return mutar_unico(
+        t,
+        '    die "la bóveda externa no quedó montada como',
+        '    warn "la bóveda externa no quedó montada como')
+
+
+# ---- 5c con validación previa y vuelta atrás (fallo medido en el host: --log-file de root) ----
+def _mb8_log_file_conservado(t):
+    """El generador vuelve a conservar --log-file (y no lo cuenta como ruta del administrador)."""
+    t = mutar_en_funcion(t, "reescribir", '    nuevos = _sin_opcion(nuevos, "--log-file")\n', "")
+    if t is None:
+        return None
+    return mutar_en_funcion(t, "rutas_desconocidas", "            continue\n",
+                            '            continue\n        if a.startswith("--log-file") or args[i - 1] == "--log-file":\n'
+                            "            continue\n")
+
+
+def _mb9_validacion_previa_saltada(t):
+    return mutar_unico(
+        t,
+        'validar_boveda_antes_de_parar "${S9K_CONFIG_ROOT}/boveda-montaje.env" "${S9K_CONFIG_ROOT}" 0 \\\n',
+        ': "${S9K_CONFIG_ROOT}/boveda-montaje.env" "${S9K_CONFIG_ROOT}" 0 \\\n')
+
+
+def _mb10_sin_lsd(t):
+    return mutar_en_funcion_bash(
+        t, "_boveda_comprobar_como_servicio",
+        '    if ! _boveda_como_servicio timeout 60 "${BOVEDA_RCLONE}" lsd',
+        '    if false && ! _boveda_como_servicio timeout 60 "${BOVEDA_RCLONE}" lsd')
+
+
+def _mb11_dry_run_sin_5c(t):
+    return mutar_unico(
+        t,
+        '    if ! validar_boveda_antes_de_parar "${S9K_CONFIG_ROOT}/boveda-montaje.env" "${S9K_CONFIG_ROOT}" 1; then\n',
+        "    if false; then\n")
+
+
+def _mb12_sin_vuelta_atras(t):
+    return mutar_en_funcion_bash(
+        t, "_boveda_aplicar",
+        '        _boveda_vuelta_atras "${previo}" "${dueno}"\n', "        :\n")
+
+
+def _mb13_sin_reanudar(t):
+    return mutar_unico(
+        t,
+        '    reanudar_servicios_tras_fallo_de_boveda "${VIEWER_UNIT_NAME}" "${WORKER_UNIT_NAME}"\n',
+        "    :\n")
+
+
+def _mb14_punto_mirado_como_root(t):
+    """El defecto medido en producción: el punto montado se vuelve a mirar como root (`[ -d ]`)."""
+    return mutar_en_funcion_bash(
+        t, "_boveda_comprobar_como_servicio",
+        '        if ! _boveda_como_servicio test -d "${BOVEDA_PUNTO}" && [ ! -d "${BOVEDA_PUNTO}" ]; then\n',
+        '        if [ ! -d "${BOVEDA_PUNTO}" ]; then\n')
+
+
+
 MUTACIONES = [
     ("M1 — el visor vuelve a correr como root (User=root)",
      U_VISOR, _m1_visor_root, T_DEPLOY,
@@ -819,9 +948,6 @@ MUTACIONES = [
     ("M17 — (fase 2 §9) la politica SECRET admite 0644",
      SERVICE_STATE, _m17_secreto_0644, T_DE,
      {"test_secret_modo_y_propietario": "0o644"}),
-    ("M18 — (fase 2 §10) el backup puede vivir dentro del state root",
-     SERVICE_STATE, _m18_backup_dentro_del_state, T_DE,
-     {"test_backup_root_separado_del_state": "IndexError"}),
     # ---- ronda 2 · H-1 -------------------------------------------------------
     ("M19 — (H-1) la CLI de salud deja de rechazar a root (health.json root:root)",
      CLI_HEALTH, _m19_cli_salud_sin_guarda, T_VIEWER,
@@ -859,9 +985,6 @@ MUTACIONES = [
     ("M29 — (C-1) <state>/backups con contenido ya no para en las precondiciones",
      SERVICE_STATE, _m29_validate_env_ignora_backups_en_el_state, T_R2,
      {"test_C1_backups_con_contenido_en_el_state_PARA_en_las_precondiciones": "OK"}),
-    ("M30 — (C-1) S9K_BACKUP_ROOT dentro del state no se valida (solo el alias antiguo)",
-     SERVICE_STATE, _m30_alias_backup_root_ignorado, T_R2,
-     {"test_C1_la_raiz_de_backups_dentro_del_state_PARA_por_cualquiera_de_sus_dos_nombres[S9K_BACKUP_ROOT]": "OK"}),
     ("M31 — (C-2) sin pre-escaneo: se mueve antes de ver el symlink legacy",
      MIGRAR, _m31_sin_preescaneo, T_R2,
      {"test_C2_un_symlink_legacy_PARA_sin_mover_el_primer_fichero": "MOVIO ANTES DEL PRE-ESCANEO"}),
@@ -953,9 +1076,6 @@ MUTACIONES = [
     ("M58 — (criterio 5) la boveda pasa a ser una ruta de estado de la autoridad",
      SERVICE_STATE, _m58_boveda_como_ruta_de_estado, T_VSTATE,
      {"test_V5_la_boveda_no_es_una_ruta_de_estado_de_la_autoridad": "V5: LA BOVEDA ES RUTA DE ESTADO"}),
-    ("M59 — (criterio 6) la copia deja de declarar que NO incluye la boveda",
-     "deploy/propuestas/backup-automatico/backup.sh", _m59_backup_no_declara_la_boveda, T_VSTATE,
-     {"test_V6_la_propuesta_de_backup_lo_declara_y_no_lee_la_boveda": "V6: LOS METADATOS DE LA COPIA NO LO DICEN"}),
     ("M60 — (criterio 8) la aplicacion «repara» la carpeta de la boveda (chmod)",
      VAULT_WRITER, _m60_la_aplicacion_repara_la_carpeta, T_CRIT,
      {"test_V8_tras_cada_caso_la_boveda_conserva_dueno_grupo_modo_e_inodo[escribible]":
@@ -1072,6 +1192,82 @@ MUTACIONES = [
     ("M69 — (D-4b) AVAILABLE vuelve a afirmar escritura sin decir que solo son permisos",
      HEALTH_CHECKS, _m69_d4_available_afirma_escritura, T_D4,
      {"test_D4b_AVAILABLE_no_afirma_una_escritura_que_no_se_ha_probado": "D-4: AVAILABLE AFIRMA MAS DE LO MEDIDO"}),
+    # ---- bóveda por rclone como el usuario de servicio + SilverBullet retirado ----
+    ("MB-1 — (BÓVEDA) una unidad con --allow-other se pasa al servicio",
+     BOVEDA_PY, _mb1_allow_other_aceptado, T_BOVEDA,
+     {"test_una_unidad_que_el_contrato_prohibe_no_se_pasa_al_servicio[allow-other]": "PASADA AL SERVICIO",
+      "test_validar_rechaza_un_dropin_que_rompe_el_contrato[allow-other]": "DROPIN_MALO_ACEPTADO"}),
+    ("MB-2 — (BÓVEDA) --read-only deja de ser obligatorio",
+     BOVEDA_PY, _mb2_read_only_opcional, T_BOVEDA,
+     {"test_una_unidad_que_el_contrato_prohibe_no_se_pasa_al_servicio[sin-read-only]": "PASADA AL SERVICIO",
+      "test_validar_rechaza_un_dropin_que_rompe_el_contrato[sin-read-only]": "DROPIN_MALO_ACEPTADO"}),
+    ("MB-3 — (BÓVEDA) el drop-in vuelve a montar como root (User=root)",
+     BOVEDA_PY, _mb3_dropin_como_root, T_BOVEDA,
+     {"test_el_dropin_hace_el_mismo_montaje_como_el_usuario_de_servicio": "MISMO_MONTAJE"}),
+    ("MB-4 — (BÓVEDA) el drop-in pone NoNewPrivileges=yes (fusermount3 setuid no funcionaria)",
+     BOVEDA_PY, _mb4_no_new_privileges, T_BOVEDA,
+     {"test_el_dropin_hace_el_mismo_montaje_como_el_usuario_de_servicio": "MISMO_MONTAJE"}),
+    ("MB-5 — (BÓVEDA) la verificacion por efecto acepta un montaje rw",
+     LIB_SH, _mb5_montaje_rw_aceptado, T_BOVEDA,
+     {"test_la_verificacion_por_efecto_falla_con_su_causa[rw]": "BOVEDA_MAL_VERIFICADA"}),
+    ("MB-6 — (SILVERBULLET) un contenedor de SilverBullet deja de avisarse",
+     LIB_SH, _mb6_silverbullet_sin_aviso, T_BOVEDA,
+     {"test_los_restos_de_silverbullet_se_avisan_sin_bloquear": "SILVERBULLET_SIN_AVISO"}),
+    ("MB-7 — (BÓVEDA) el paso 5c de deploy.sh deja de parar si el montaje falla",
+     DEPLOY_SH, _mb7_paso_5c_sin_die, T_BOVEDA,
+     {"test_deploy_monta_la_boveda_en_el_paso_5c_y_para_si_falla": "PASO_5C"}),
+    ("MB-8 — (BÓVEDA 5c) el drop-in vuelve a conservar el --log-file de root (rclone muere como el servicio)",
+     BOVEDA_PY, _mb8_log_file_conservado, T_BOVEDA,
+     {"test_el_log_file_de_root_no_pasa_al_servicio[separado]": "LOG_FILE_CONSERVADO",
+      "test_el_log_file_de_root_no_pasa_al_servicio[con-igual]": "LOG_FILE_CONSERVADO"}),
+    ("MB-9 — (BÓVEDA 5c) deploy.sh se salta la validación previa del paso 2e",
+     DEPLOY_SH, _mb9_validacion_previa_saltada, T_BOVEDA,
+     {"test_la_validacion_previa_va_antes_de_parar_nada_y_para_con_die": "VALIDACION_PREVIA_SALTADA"}),
+    ("MB-10 — (BÓVEDA 5c) la validación previa deja de probar `rclone lsd` como el servicio",
+     LIB_SH, _mb10_sin_lsd, T_BOVEDA,
+     {"test_la_validacion_previa_da_BLOCK_con_su_causa_y_no_para_nada[lsd-falla]": "VALIDACION_PREVIA"}),
+    ("MB-11 — (BÓVEDA 5c) el dry-run deja de ejecutar 5c en modo generar y validar",
+     DEPLOY_SH, _mb11_dry_run_sin_5c, T_BOVEDA,
+     {"test_el_dry_run_ejecuta_5c_en_modo_generar_y_validar": "DRY_RUN_SIN_5C"}),
+    ("MB-12 — (BÓVEDA 5c) un fallo aplicando ya no devuelve la unidad a como estaba",
+     LIB_SH, _mb12_sin_vuelta_atras, T_BOVEDA,
+     {"test_si_5c_falla_aplicando_la_unidad_vuelve_a_como_estaba[montaje-rw-sin-dropin-previo]": "SIN_VUELTA_ATRAS",
+      "test_si_5c_falla_aplicando_la_unidad_vuelve_a_como_estaba[rclone-no-arranca-con-dropin-previo]":
+          "SIN_VUELTA_ATRAS"}),
+    ("MB-13 — (BÓVEDA 5c) si 5c falla, visor y worker no vuelven a la release anterior",
+     DEPLOY_SH, _mb13_sin_reanudar, T_BOVEDA,
+     {"test_si_5c_falla_visor_y_worker_vuelven_a_la_release_anterior_antes_del_die": "SIN_REANUDAR"}),
+    ("MB-14 — (BÓVEDA 2e) el punto montado por el servicio se vuelve a mirar como root ([ -d ] con EACCES)",
+     LIB_SH, _mb14_punto_mirado_como_root, T_BOVEDA,
+     {"test_el_redespliegue_sobre_la_boveda_montada_por_el_servicio_da_PROCEED_en_2e":
+          "BOVEDA_MONTADA_BLOQUEA"}),
+    # ---- bóveda de solo lectura POR CONTRATO (5c): HEALTHY con nota ------------------
+    ("MV-1 — el contrato de solo lectura se ignora: la bóveda 5c sana sale DEGRADED",
+     HEALTH_CHECKS, _mv1_contrato_ignorado, T_CRIT,
+     {"test_V7_solo_lectura_por_contrato_es_HEALTHY_con_la_nota": "V7: SOLO LECTURA POR CONTRATO DEGRADADA",
+      "test_V7_solo_lectura_por_contrato_sin_juegos_tambien_es_HEALTHY":
+          "V7: SOLO LECTURA POR CONTRATO DEGRADADA"}),
+    ("MV-2 — cualquier READ_ONLY cuenta como contrato (una avería de permisos sale HEALTHY)",
+     HEALTH_CHECKS, _mv2_todo_read_only_es_contrato, T_CRIT,
+     {"test_V7_READ_ONLY_por_permisos_en_un_FS_escribible_sigue_DEGRADED[perfil]":
+          "V7: READ_ONLY POR PERMISOS TAPADO COMO CONTRATO",
+      "test_V7_READ_ONLY_por_permisos_en_un_FS_escribible_sigue_DEGRADED[carpeta]":
+          "V7: READ_ONLY POR PERMISOS TAPADO COMO CONTRATO"}),
+    ("MV-3 — el contrato se deduce del permiso, no de la marca del montaje",
+     HEALTH_CHECKS, _mv3_contrato_por_permiso, T_CRIT,
+     {"test_V7_el_contrato_es_la_marca_del_montaje_no_un_permiso":
+          "V7: UN PERMISO CONFUNDIDO CON EL CONTRATO DEL MONTAJE"}),
+    # --- Copias EXCLUIDAS del producto (las hace el operador desde Proxmox) --------
+    ("MX-1 — la autoridad vuelve a ofrecer una raiz de copias (`get backup_root`)",
+     SERVICE_STATE, _mx1_la_autoridad_vuelve_a_ofrecer_raiz_de_copias, T_DE,
+     {"test_la_autoridad_no_declara_raiz_de_copias": "backup_root"}),
+    ("MX-2 — el control de salud vuelve a registrar un componente de copias",
+     HEALTH_RUNNER, _mx2_la_salud_vuelve_a_registrar_copias, T_VSTATE,
+     {"test_V6_el_healthcheck_no_tiene_componente_de_copias":
+          "V6: el runner registra un componente de copias"}),
+    ("MX-3 — Ansible vuelve a declarar una raiz de copias",
+     GROUP_VARS, _mx3_ansible_vuelve_a_declarar_raiz_de_copias, T_DEPLOY,
+     {"test_no_hay_raiz_de_copias_y_una_S9K_BACKUP_antigua_no_se_lee": "RAIZ DE COPIAS EN ANSIBLE"}),
 ]
 
 

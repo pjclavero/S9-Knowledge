@@ -208,6 +208,44 @@ def test_un_perfil_de_otro_workspace_no_se_reescribe_en_silencio():
     assert exc.value.stage == "config"
 
 
+def _perfil_por_defecto(workspace: str) -> dict:
+    """El perfil neutro de `viewer/app/boveda_juegos.py` (la regla de docs/v3/66),
+    cargado por RUTA como lo carga el worker."""
+    import importlib.util  # noqa: PLC0415
+
+    ruta = REPO / "viewer" / "app" / "boveda_juegos.py"
+    spec = importlib.util.spec_from_file_location("boveda_juegos_de_prueba", ruta)
+    modulo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modulo)
+    return modulo.perfil_por_defecto(workspace)
+
+
+def test_un_juego_sin_perfil_llega_hasta_el_plan_con_el_perfil_por_defecto():
+    """Corrección 2 (docs/89): una carpeta de juego SIN perfil se ingiere con el
+    perfil neutro (sin datos de juego inventados) y con SU workspace, hasta el plan."""
+    doc = _perfil_por_defecto("juego-sin-perfil")
+    informe = ingest_cli.run_ingest(
+        FUENTE, profile_path=None, profile_doc=doc, workspace="juego-sin-perfil", now=AHORA
+    )
+    assert informe["run"]["workspace"] == "juego-sin-perfil", "JUEGO_SIN_PERFIL: otro workspace"
+    assert "plan" in informe, "JUEGO_SIN_PERFIL: la corrida no llega al plan"
+    assert informe["totals"]["episodes"] >= 1, "JUEGO_SIN_PERFIL: no se normalizo la fuente"
+
+
+def test_sin_perfil_ni_documento_la_configuracion_falla_cerrada():
+    with pytest.raises(PipelineError) as exc:
+        ingest_cli.run_ingest(FUENTE, profile_path=None, workspace="juego-sin-perfil", now=AHORA)
+    assert exc.value.stage == "config"
+
+
+def test_el_perfil_por_defecto_de_otro_workspace_no_se_reescribe():
+    with pytest.raises(PipelineError) as exc:
+        ingest_cli.run_ingest(
+            FUENTE, profile_path=None, profile_doc=_perfil_por_defecto("uno"), workspace="otro", now=AHORA
+        )
+    assert exc.value.stage == "config"
+
+
 def test_un_fichero_vacio_no_es_una_fuente(tmp_path):
     vacio = tmp_path / "vacio.md"
     vacio.write_bytes(b"")

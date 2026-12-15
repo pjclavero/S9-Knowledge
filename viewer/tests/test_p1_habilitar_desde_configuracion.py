@@ -611,26 +611,21 @@ def _fila_de(html: str, que: str):
     return m.group(1).strip(), m.group(2)
 
 
-def test_a16_las_copias_salen_de_la_regla_del_control_de_salud(
+def test_a16_no_hay_fila_de_copias_porque_el_producto_no_hace_copias(
     real_app, auth_on, monkeypatch, tmp_path
 ):
-    """La raíz de copias es la que usa el control de salud
-    (`runner.raiz_de_copias`): `S9K_BACKUP_ROOT` antes que el nombre antiguo
-    `S9K_BACKUP_DIR`, y la columna nombra la variable que DE VERDAD la dio."""
+    """Copias EXCLUIDAS del producto (las hace el operador desde Proxmox): ni
+    el control de salud tiene raíz de copias ni la pantalla la enseña, aunque
+    quede una `S9K_BACKUP_*` en el entorno de una versión antigua."""
     from app.health import runner
 
-    nueva, antigua = str(tmp_path / "copias-nuevas"), str(tmp_path / "copias-antiguas")
-    monkeypatch.setenv("S9K_BACKUP_ROOT", nueva)
-    monkeypatch.setenv("S9K_BACKUP_DIR", antigua)
-    assert runner.build_default_config()["backups"]["backup_root"] == nueva
+    monkeypatch.setenv("S9K_BACKUP_ROOT", str(tmp_path / "copias-nuevas"))
+    monkeypatch.setenv("S9K_BACKUP_DIR", str(tmp_path / "copias-antiguas"))
+    assert "backups" not in runner.build_default_config()
+    assert not hasattr(runner, "raiz_de_copias")
     admin, _ = _cliente(real_app, auth_on, "p1_cfg_copias", "admin")
-    assert _fila_de(_html(admin, "/admin/configuracion").text,
-                    "Copias de seguridad") == (nueva, "S9K_BACKUP_ROOT")
-
-    monkeypatch.delenv("S9K_BACKUP_ROOT")
-    assert runner.build_default_config()["backups"]["backup_root"] == antigua
-    assert _fila_de(_html(admin, "/admin/configuracion").text,
-                    "Copias de seguridad") == (antigua, "S9K_BACKUP_DIR")
+    html = _html(admin, "/admin/configuracion").text
+    assert "Copias de seguridad" not in html and "S9K_BACKUP" not in html
 
 
 def test_a16_un_fallo_de_lectura_se_dice_sin_nombres_de_excepcion(
@@ -639,20 +634,20 @@ def test_a16_un_fallo_de_lectura_se_dice_sin_nombres_de_excepcion(
     """NEGATIVO. Un dato que no se puede leer se dice en lenguaje de producto;
     ni el nombre de la excepción ni su mensaje llegan a la pantalla."""
     from app.configuracion_efectiva import NO_SE_PUEDE_LEER
-    from app.health import runner
+    from app.services import v3_review
 
-    def rota(env=None):
+    def rota():
         raise KeyError("marca-del-mensaje-interno")
 
-    # Se rompe un lector que SOLO consultan esta pantalla y el control de
-    # salud. Romper uno compartido con la autorización (p. ej.
-    # `sources_catalog.raiz_de_bovedas`, que lee `autoridad_workspace`)
-    # tumbaría la petición antes de llegar aquí y no mediría la pantalla.
-    monkeypatch.setattr(runner, "raiz_de_copias", rota)
+    # Se rompe un lector que en esta petición SOLO consulta esta pantalla (el
+    # router de revisión importó su propia referencia). Romper uno compartido
+    # con la autorización (p. ej. `sources_catalog.raiz_de_bovedas`, que lee
+    # `autoridad_workspace`) tumbaría la petición antes de llegar aquí.
+    monkeypatch.setattr(v3_review, "default_glossary_root", rota)
     admin, _ = _cliente(real_app, auth_on, "p1_cfg_fallo", "admin")
     r = _html(admin, "/admin/configuracion")
     assert r.status_code == 200, r.status_code
-    assert _fila_de(r.text, "Copias de seguridad")[0] == NO_SE_PUEDE_LEER
+    assert _fila_de(r.text, "Candidatos de glosario")[0] == NO_SE_PUEDE_LEER
     assert "KeyError" not in r.text and "marca-del-mensaje-interno" not in r.text
 
 

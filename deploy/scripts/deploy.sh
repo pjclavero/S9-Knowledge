@@ -187,6 +187,12 @@ if [ "${DRY_RUN}" -eq 1 ]; then
         [ $? -eq 3 ] && warn "  -> En APLICAR, el almacén de revisión BLOQUEARÍA el despliegue."
         set -e
     fi
+    # 2e/5c: la bóveda externa, GENERAR y VALIDAR por efecto como el usuario de
+    # servicio (copias de prueba temporales; no para, instala ni monta nada).
+    info "  2e/5c. Bóveda externa montada como ${SERVICE_USER}:"
+    if ! validar_boveda_antes_de_parar "${S9K_CONFIG_ROOT}/boveda-montaje.env" "${S9K_CONFIG_ROOT}" 1; then
+        warn "  -> En APLICAR, la bóveda BLOQUEARÍA el despliegue en el paso 2e (antes de parar nada)."
+    fi
     log "=== DRY-RUN completado. 0 archivos, 0 migraciones, 0 symlink, 0 daemon-reload, 0 reinicios. ==="
     exit 0
 fi
@@ -251,8 +257,8 @@ validate_manifest "${RELEASE_DIR}/manifest.json" || die "manifiesto inválido"
 # release, no puede dejar el servicio parado a mitad de despliegue: se rechaza
 # aquí, con los servicios todavía en marcha. (Solo lectura.)
 # Ronda 2: también las precondiciones del DISCO (`validate-env --role viewer`):
-#   C-1 `<state>/backups` con contenido o S9K_BACKUP_ROOT/S9K_BACKUP_DIR dentro del
-#       state root -> STOP con receta;
+#   C-1 `<state>/backups` con contenido (restos de versiones antiguas) -> STOP con
+#       receta;
 #   C-5 state root NO dedicado (`/`, un directorio del sistema, sticky o escribible
 #       por otros, entradas de primer nivel ajenas al servicio) -> STOP.
 # Nada de eso puede descubrirse con visor y worker ya parados.
@@ -299,6 +305,22 @@ python3 "${HERE}/review_store.py" preparar --modo "${MODE}" --solo-lectura \
     "${_rev2c_autorizar[@]}" \
     || die "almacén de revisión (review.sqlite3) no preparable: STOP antes de parar nada (causa arriba); visor y worker siguen en marcha y el estado está intacto"
 # --- fin del paso 2c ---
+
+# Paso 2d: SilverBullet se ha retirado (S9-Knowledge lo sustituye). Sólo AVISA
+# si quedan restos (contenedor o unidad con ese nombre); no bloquea ni toca nada.
+log "--- 2d. restos de SilverBullet (sólo aviso)"
+avisar_restos_de_silverbullet
+
+# Paso 2e: bóveda externa, VALIDACIÓN PREVIA del paso 5c SIN PARAR NADA. Genera el
+# drop-in y prueba POR EFECTO, como el usuario de servicio, lo que rclone usará:
+# leer la credencial (ya copiada a la ruta SECRET), escribir la cache, el punto,
+# FUSE, `rclone version` y `rclone lsd <remoto>:`. Un BLOCK para AQUÍ, con visor,
+# worker y el montaje como estaban (medido en el host: un `--log-file` de root
+# habría hecho morir a rclone en 5c con todo ya parado).
+log "--- 2e. bóveda externa: validación previa como ${SERVICE_USER} (sin parar nada)"
+validar_boveda_antes_de_parar "${S9K_CONFIG_ROOT}/boveda-montaje.env" "${S9K_CONFIG_ROOT}" 0 \
+    || die "la bóveda externa no se podría montar como ${SERVICE_USER} (causa arriba): NADA se ha parado; visor, worker y el montaje siguen como estaban"
+# --- fin del paso 2e ---
 
 # Paso 3: detectar layout/estado
 log "--- 3. detectar layout/estado"
@@ -354,17 +376,28 @@ _release_activa="$(readlink -f "${S9K_ROOT}/current" 2>/dev/null || true)"
 python3 "${HERE}/migrar_estado.py" aplicar --state-root "${S9K_STATE_ROOT}" \
     --env-file "${VIEWER_ENV}" --release-id "${RELEASE_ID}" "${_migrar_args[@]}" \
     || die "migración del estado a ${SERVICE_USER} PARADA (causa arriba). Visor y worker siguen PARADOS, la release NO se activa y el estado original se conserva; ver deploy/README.md (recuperación)"
-# SECRET (§9) y BACKUP (§10): políticas propias, fuera del state root.
+# SECRET (§9): política propia, fuera del state root. (§10 BACKUP: EXCLUIDO del
+# producto; las copias de las máquinas las hace el operador desde Proxmox.)
 preparar_secretos_del_servicio "${S9K_CONFIG_ROOT}" \
     || die "los secretos de ${S9K_CONFIG_ROOT}/secrets no cumplen la política SECRET (root:${SERVICE_GROUP} 0640; causa arriba)"
-# C-1: la raiz de backups por cualquiera de sus dos nombres (el healthcheck acepta ambos).
-_backup_dir="$(_env_value "${VIEWER_ENV}" S9K_BACKUP_ROOT)"
-[ -n "${_backup_dir}" ] || _backup_dir="$(_env_value "${VIEWER_ENV}" S9K_BACKUP_DIR)"
-[ -z "${_backup_dir}" ] || preparar_raiz_de_backups "${_backup_dir}" \
-    || die "raíz de backups inválida: ${_backup_dir}"
 verificar_estado_por_efecto "${S9K_STATE_ROOT}" "${VIEWER_ENV}" viewer \
     || die "verificación por efecto del estado FALLÓ (causa arriba): servicios parados, release NO activada"
 # --- fin del paso 5b ---
+
+# Paso 5c: bóveda externa por FUSE (rclone) montada como el USUARIO DE SERVICIO.
+# Sólo si el administrador la declara en boveda-montaje.env (deploy/README.md,
+# «Bóveda externa»). El MISMO montaje, con la MISMA credencial copiada a la ruta
+# SECRET, User=/Group= de la autoridad, --read-only y sin --allow-other; se
+# verifica POR EFECTO (montaje ro, el usuario la lista, rclone corre como él).
+# Lo que puede fallar sin tocar nada ya se probó en el paso 2e; si aun así falla
+# aplicando, la VUELTA ATRÁS deja el montaje como estaba y visor y worker vuelven
+# a arrancar en la release anterior (`current` no se ha movido) antes de parar.
+log "--- 5c. bóveda externa montada como ${SERVICE_USER}"
+if ! montar_boveda_como_servicio "${S9K_CONFIG_ROOT}/boveda-montaje.env" "${S9K_CONFIG_ROOT}"; then
+    reanudar_servicios_tras_fallo_de_boveda "${VIEWER_UNIT_NAME}" "${WORKER_UNIT_NAME}"
+    die "la bóveda externa no quedó montada como ${SERVICE_USER} (causa arriba): montaje devuelto a como estaba, release NO activada"
+fi
+# --- fin del paso 5c ---
 
 # Paso 6: validar viewer.env (bloquea si faltan variables críticas o el secreto
 # CSRF / fichero de contraseña son inseguros; nunca se imprime el valor)

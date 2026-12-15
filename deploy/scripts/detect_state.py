@@ -7,7 +7,10 @@ state root NUEVO antes de un despliegue (corrección RC1).
 Estados (obligatorios):
   LEGACY_STATE           solo el layout legacy tiene datos usables
   NEW_STATE              solo el state root nuevo tiene datos usables
-  MIXED_EQUIVALENT_STATE ambos existen y sus conteos coinciden (migración ya hecha)
+  MIXED_EQUIVALENT_STATE ambos existen y el nuevo conserva el legacy (migración
+                         ya hecha). auth: mismos usuarios y admins activos y
+                         schema_version nuevo >= legacy (el visor migra el
+                         nuevo; el legacy no se toca). jobs: mismos conteos.
   CONFLICTING_STATE      ambos existen y divergen -> requiere decisión humana
   EMPTY_STATE            ninguno tiene datos usables
   CORRUPT_STATE          alguna base falla integrity_check
@@ -53,7 +56,7 @@ from typing import Any, Optional
 
 # Reutilizamos la inspección de solo lectura del migrador
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from migrate_sqlite import inspect_db  # noqa: E402
+from migrate_sqlite import conteos_equivalentes, inspect_db  # noqa: E402
 
 #: Clave del SELLO de instalación del producto. MISMO literal que
 #: `viewer/app/auth/db.py::BOOTSTRAP_KEY`; el testigo de B2 cruza los dos.
@@ -119,8 +122,12 @@ def classify_pair(legacy: dict[str, Any], new: dict[str, Any], kind: str) -> str
         return "LEGACY_STATE"
     if nu and not lu:
         return "NEW_STATE"
-    # ambos usables
-    if legacy["counts"] == new["counts"]:
+    # ambos usables. EQUIVALENTE es «el nuevo conserva el legacy», no «son el
+    # mismo fichero»: en auth el visor migra el esquema del nuevo y el legacy
+    # (solo lectura) se queda en su versión. Ver `conteos_equivalentes`: mismos
+    # usuarios y admins activos y esquema nuevo >= legacy. Un esquema nuevo
+    # MENOR, u otros usuarios o admins, sigue siendo CONFLICTING_STATE.
+    if conteos_equivalentes(kind, legacy, new):
         return "MIXED_EQUIVALENT_STATE"
     if kind == "jobs":
         # Una cola VACÍA no compite con una que tiene trabajos: manda la que

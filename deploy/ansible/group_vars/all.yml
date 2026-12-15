@@ -10,8 +10,6 @@ s9k_root: /opt/s9-knowledge
 s9k_state_root: /var/lib/s9-knowledge
 s9k_config_root: /etc/s9-knowledge
 s9k_log_root: /var/log/s9-knowledge
-# Raiz de backups SEPARADA del state vivo (H-06/H-08 §10); la AUTORIDAD es service_state.DEFAULT_BACKUP_ROOT.
-s9k_backup_root: /var/backups/s9-knowledge
 
 # URL del repositorio (sin credenciales; usar deploy keys o HTTPS público)
 s9k_repo: https://github.com/pjclavero/S9-Knowledge.git
@@ -72,7 +70,3 @@ s9k_tls_ca_file: ""
 # Healthchecks (timer deshabilitado por defecto hasta validación en lab)
 # ---------------------------------------------------------------------------
 s9k_healthcheck_timer_enabled: false
-s9k_restore_test_enabled: false
-s9k_restore_test_timer: weekly
-s9k_restore_max_age_days: 8
-s9k_neo4j_backup_root: /opt/knowledge-services/backups

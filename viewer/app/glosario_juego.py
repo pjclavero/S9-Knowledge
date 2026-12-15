@@ -63,7 +63,7 @@ import re
 import threading
 import unicodedata
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
@@ -163,62 +163,22 @@ class BovedaNoDisponible(ErrorDeGlosario):
 # ---------------------------------------------------------------------------
 
 #: Predicados de la plantilla del operador (`examples/ingesta-v3/
-#: perfil-operador.json`), copiados aquí porque la release no tiene por qué
-#: llevar `examples/`. La prueba de este paquete comprueba que no divergen.
-_PREDICADOS_PLANTILLA: tuple[dict[str, Any], ...] = (
-    {"predicate": "MEMBER_OF", "domain": ["Character"], "range": ["Faction"], "inverse_of": "HAS_MEMBER", "symmetric": False, "transitive": False, "functional": False},
-    {"predicate": "HAS_MEMBER", "domain": ["Faction"], "range": ["Character"], "inverse_of": "MEMBER_OF", "symmetric": False, "transitive": False, "functional": False},
-    {"predicate": "LEADS", "domain": ["Character"], "range": ["Faction", "Location"], "inverse_of": "LED_BY", "symmetric": False, "transitive": False, "functional": False},
-    {"predicate": "LED_BY", "domain": ["Faction", "Location"], "range": ["Character"], "inverse_of": "LEADS", "symmetric": False, "transitive": False, "functional": False},
-    {"predicate": "LIVES_IN", "domain": ["Character"], "range": ["Location"], "inverse_of": None, "symmetric": False, "transitive": False, "functional": False},
-    {"predicate": "LOCATED_IN", "domain": ["Character", "Object", "Location", "Event", "Faction"], "range": ["Location"], "inverse_of": None, "symmetric": False, "transitive": True, "functional": False},
-    {"predicate": "ALLY_OF", "domain": ["Character", "Faction"], "range": ["Character", "Faction"], "inverse_of": None, "symmetric": True, "transitive": False, "functional": False},
-    {"predicate": "ENEMY_OF", "domain": ["Character", "Faction"], "range": ["Character", "Faction"], "inverse_of": None, "symmetric": True, "transitive": False, "functional": False},
-    {"predicate": "OWNS", "domain": ["Character", "Faction"], "range": ["Object", "Location"], "inverse_of": "OWNED_BY", "symmetric": False, "transitive": False, "functional": False},
-    {"predicate": "OWNED_BY", "domain": ["Object", "Location"], "range": ["Character", "Faction"], "inverse_of": "OWNS", "symmetric": False, "transitive": False, "functional": False},
-)
+#: perfil-operador.json`). Viven en `boveda_juegos` (solo biblioteca estándar)
+#: porque el worker los necesita para ingerir una carpeta de juego sin perfil:
+#: UNA sola plantilla. La prueba de este paquete comprueba que no divergen.
+_PREDICADOS_PLANTILLA: tuple[dict[str, Any], ...] = boveda_juegos.PREDICADOS_POR_DEFECTO
 
 
 def perfil_nuevo(workspace: str, nombre: str) -> dict[str, Any]:
     """El perfil de un juego recién dado de alta: la plantilla del operador
     SIN el contenido del ejemplo (sin alias, facciones, títulos, calendarios,
-    reglas ni ejemplos de la Cofradía de Ámbar), con su nombre humano."""
-    return {
-        "contract_id": "game-profile/v3-internal-v1",
-        "contract_version": "1.0.0",
-        "workspace": workspace,
-        "source_asset_id": f"profile:{workspace}",
-        "source_hash": {"algorithm": "sha256", "value": "0" * 64},
-        "provider_trace": [{
-            "step": "profile.load",
-            "provider": "local",
-            "name": "s9k.knowledge_v3",
-            "version": "3.0.0",
-            "model": None,
-            "produced": ["predicates", "entity_types"],
-        }],
-        "produced_by_step": "profile.load",
-        "profile_id": "generic",
-        "profile_version": "1.0.0",
-        "core_ontology_version": "core-1.4.0",
-        "entity_types": [tipo for tipo, _ in TIPOS],
-        "predicates": copy.deepcopy(list(_PREDICADOS_PLANTILLA)),
-        "aliases": [],
-        "titles": [],
-        "factions": [],
-        "calendars": [],
-        "identity_rules": [],
-        "ambiguous_terms": [],
-        "source_priorities": [
-            {"source_kind": "MARKDOWN", "priority": 80},
-            {"source_kind": "TEXT", "priority": 75},
-            {"source_kind": "TABLE", "priority": 70},
-            {"source_kind": "AUDIO", "priority": 50},
-            {"source_kind": "IMAGE", "priority": 30},
-        ],
-        "evaluation_examples": [],
-        "metadata": {"label": nombre},
-    }
+    reglas ni ejemplos de la Cofradía de Ámbar), con su nombre humano.
+
+    Es `boveda_juegos.perfil_por_defecto` (el mismo que usa la ingesta de una
+    carpeta sin perfil) más `metadata.label`."""
+    perfil = boveda_juegos.perfil_por_defecto(workspace)
+    perfil["metadata"] = {"label": nombre}
+    return perfil
 
 
 def catalogo_nuevo(workspace: str) -> dict[str, Any]:
@@ -305,6 +265,9 @@ class Juego:
     workspace: Optional[str]
     nombre: str
     causa: Optional[str]
+    #: Las partidas de la carpeta: `<carpeta>/partidas/<p>/`, AUNQUE ESTÉN
+    #: VACÍAS (`docs/89` §2-§3, `boveda_juegos.partidas_de_juego`).
+    partidas: tuple = ()
 
     @property
     def nombre_visible(self) -> str:
@@ -347,7 +310,12 @@ def _estado_de_carpeta(raiz: Path, carpeta: str) -> Juego:
     ruta = raiz / carpeta
     perfil = ruta / sources_catalog.NOMBRE_PERFIL
     if not os.path.lexists(perfil):
-        return Juego(carpeta, ruta, SIN_ALTA, None, "", None)
+        # UN JUEGO ES SU CARPETA (`docs/89` §2): sin perfil, la carpeta ya es
+        # el juego de su nombre (`boveda_juegos.workspace_de_carpeta`), aunque
+        # el alta (escribir su perfil y glosario) siga pendiente. Un nombre que
+        # no es identificador válido no declara juego.
+        ws = carpeta if boveda_juegos.es_identificador_de_juego(carpeta) else None
+        return Juego(carpeta, ruta, SIN_ALTA, ws, "", None)
     if perfil.is_symlink():
         return Juego(carpeta, ruta, PERFIL_NO_VALIDO, None, "",
                      "el perfil es un enlace simbólico, y no se sigue")
@@ -389,7 +357,10 @@ def listar_juegos() -> list[Juego]:
             "La bóveda de juegos no se puede leer ahora mismo."
         ) from exc
     juegos = [_estado_de_carpeta(raiz, c.name) for c in carpetas]
-    return sorted(_marcar_repetidos(juegos, raiz), key=lambda j: j.carpeta)
+    # UNA PARTIDA ES SU CARPETA: se enseñan las de cada juego, vacías incluidas.
+    juegos = [replace(j, partidas=tuple(boveda_juegos.partidas_de_juego(j.ruta)))
+              for j in _marcar_repetidos(juegos, raiz)]
+    return sorted(juegos, key=lambda j: j.carpeta)
 
 
 def _marcar_repetidos(juegos: list, raiz: Path) -> list:
@@ -411,8 +382,8 @@ def _marcar_repetidos(juegos: list, raiz: Path) -> list:
             otras = ", ".join(f"«{c}»" for c in carpetas if c != j.carpeta)
             j = Juego(j.carpeta, j.ruta, JUEGO_REPETIDO, j.workspace, j.nombre,
                       f"la carpeta {otras} declara el mismo juego. Ninguna de las "
-                      "dos se usa hasta que quede una sola: cambia o quita uno de "
-                      "los dos perfiles en la bóveda")
+                      "dos se usa hasta que quede una sola: cambia uno de los dos "
+                      "perfiles, o renombra la carpeta sin perfil, en la bóveda")
         salida.append(j)
     return salida
 
@@ -486,6 +457,20 @@ def identificador_para_alta(carpeta: str, declarado_por_despliegue: str,
     base = unicodedata.normalize("NFKD", carpeta).encode("ascii", "ignore").decode("ascii").lower()
     base = re.sub(r"[^a-z0-9._-]+", "-", base).strip("-._")
     return (base[:64] or "juego"), False
+
+
+def dados_de_alta(raiz: Path, declarados: dict) -> frozenset:
+    """Los identificadores de ``{identificador: carpeta}`` que declara un PERFIL.
+
+    Para «¿es el primer juego de la instalación?» (`identificador_para_alta`)
+    solo cuentan los juegos dados de alta (con perfil). Una carpeta sin perfil
+    ya es el juego de su nombre para leer e ingerir (`docs/89` §2), pero el
+    alta, que ESCRIBE el perfil, sigue como estaba. Para N-4 (no repetir el
+    identificador de otra carpeta) cuentan todas: eso lo mira `dar_de_alta`
+    con `declarados` entero.
+    """
+    return frozenset(ws for ws, carpeta in declarados.items()
+                     if boveda_juegos.tiene_perfil(raiz / carpeta))
 
 
 def identificadores_declarados(raiz: Path, excepto: str) -> dict:
@@ -911,7 +896,8 @@ def dar_de_alta(carpeta: str, nombre: object, identificador: object, *,
             )
         ident = str(identificador or "").strip()
         fijo, es_fijo = identificador_para_alta(
-            juego.carpeta, declarado_por_despliegue, frozenset(ya_declarados))
+            juego.carpeta, declarado_por_despliegue,
+            dados_de_alta(raiz, ya_declarados))
         if es_fijo:
             if ident != fijo:
                 raise DatosNoValidos(

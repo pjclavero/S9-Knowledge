@@ -312,7 +312,7 @@ CLASIFICACION = {
     "glossary.db": "STATE", "cache de IA externa": "STATE", ".csrf_secret": "STATE",
     "password Neo4j (/etc/s9-knowledge/secrets)": "SECRET", "viewer.env": "SECRET",
     "releases (codigo, venvs, templates)": "RELEASE",
-    "backups (raiz separada del state)": "BACKUP",
+    "copias de seguridad (EXCLUIDAS del producto: las hace el operador desde Proxmox)": "BACKUP",
     "bóveda del operador (S9K_VAULT_ROOT, perfil-operador.json)": "EXTERNAL_OPERATOR_CONTENT",
 }
 

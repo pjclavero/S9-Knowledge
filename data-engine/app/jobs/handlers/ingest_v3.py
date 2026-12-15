@@ -115,6 +115,9 @@ from knowledge_v3.driver_neo4j import (
 # PLAZO Y TOPE DE MEMORIA DE LA CORRIDA (P2-1): la corrida va en un proceso hijo.
 from jobs import limites
 
+# EL EXTRACTOR SEMANTICO (Ollama), SOLO SI EL WORKER LO DECLARA. Ver `jobs/semantica.py`.
+from jobs import semantica
+
 log = logging.getLogger("jobs.handlers.ingest_v3")
 
 __all__ = ["IngestV3Error", "handle_ingest_v3", "JOB_TYPE", "CODIGOS"]
@@ -653,7 +656,7 @@ def _paginas_del_pdf(report: dict) -> dict:
     }
 
 
-def _desenlace(resumen: dict, carencias: list) -> tuple:
+def _desenlace(resumen: dict, carencias: list, *, semantico_activo: bool = False) -> tuple:
     """El codigo y la frase del acuse. FUNCION PURA: cinco ramas, sin huecos.
 
     VIVE APARTE POR UNA RAZON MEDIDA. Cuando esto era un `if/elif` dentro del
@@ -744,7 +747,13 @@ def _desenlace(resumen: dict, carencias: list) -> tuple:
     #    extrajo nada --seria el error SIMETRICO, y mandaria al operador a
     #    revisar un glosario que funciona-- y no se tranquiliza: el motor sabe
     #    por que no llego.
-    if any(c in CARENCIAS_DE_COSECHA for c in carencias):
+    #
+    #    CON EL EXTRACTOR SEMANTICO ACTIVO, `SIN_GLOSARIO` NO EXPLICA NADA: el
+    #    semantico propone menciones sin glosario. Se sigue publicando (lo dice
+    #    `carencias`), pero no decide esta rama.
+    cosecha = (CARENCIAS_DE_COSECHA - {"SIN_GLOSARIO"} if semantico_activo
+               else CARENCIAS_DE_COSECHA)
+    if any(c in cosecha for c in carencias):
         menciones = resumen["menciones"]
         return "INGEST_OK", (
             f"La ingesta ha terminado y ha reconocido {menciones} "
@@ -799,27 +808,55 @@ def _clasificador() -> Any:
     return getattr(modulo, "clasificar", None)
 
 
-def _visibilidad_de_la_ruta(fuente: Path, perfil: Path) -> str:
+#: Raiz DECLARADA del arbol de bovedas. La misma variable que el visor
+#: (`sources_catalog.ENV_RAIZ_BOVEDAS`). Con perfil no hace falta (la raiz es
+#: el abuelo del perfil); SIN perfil es la unica forma de saber de que carpeta
+#: de juego es la fuente: no se deduce de la propia fuente.
+ENV_RAIZ_BOVEDAS = "S9K_VAULT_ROOT"
+
+
+def _raiz_declarada() -> Optional[Path]:
+    crudo = (os.environ.get(ENV_RAIZ_BOVEDAS) or "").strip()
+    return Path(crudo) if crudo else None
+
+
+def _raiz_de_bovedas(perfil: Optional[Path]) -> Optional[Path]:
+    """Raiz contra la que se clasifica la ruta de la fuente.
+
+    Con perfil, su abuelo (`<raiz>/<juego>/perfil-operador.json`), como
+    siempre. Sin perfil (carpeta de juego sin perfil, `docs/89` §2), la raiz
+    DECLARADA (`S9K_VAULT_ROOT`); sin ella, `None` y quien llama falla cerrado.
+    """
+    if perfil is not None:
+        return perfil.parent.parent
+    return _raiz_declarada()
+
+
+def _visibilidad_de_la_ruta(fuente: Path, perfil: Optional[Path]) -> str:
     """La visibilidad que la TABLA de la boveda da a `fuente`, recalculada aqui.
 
-    El perfil de un juego vive en `<raiz>/<juego>/perfil-operador.json`, asi
-    que la raiz de bovedas es su abuelo y la ruta relativa sale sin leer el
-    entorno. Lo que no se puede clasificar (fuera de la boveda, ruta que la
-    tabla no cubre, clasificador ausente) no se adivina: `secret`.
+    La ruta relativa se toma contra `_raiz_de_bovedas`. Lo que no se puede
+    clasificar (fuera de la boveda, ruta que la tabla no cubre, clasificador
+    ausente, sin raiz) no se adivina: `secret`.
     """
     clasificar = _clasificador()
     if clasificar is None:
         log.error("sin clasificacion de boveda en este despliegue: se escribira `secret`")
         return "secret"
+    raiz = _raiz_de_bovedas(perfil)
+    if raiz is None:
+        log.error("trabajo sin perfil y sin %s: la ruta no se puede clasificar, "
+                  "se escribira `secret`", ENV_RAIZ_BOVEDAS)
+        return "secret"
     try:
-        relativa = fuente.relative_to(perfil.parent.parent).as_posix()
+        relativa = fuente.relative_to(raiz).as_posix()
         return str(clasificar(relativa).visibility)
     except Exception:  # noqa: BLE001 - NoIngerible, fuera de la boveda, etc.
         log.warning("la ruta de la fuente no se pudo clasificar: se escribira `secret`")
         return "secret"
 
 
-def _visibilidad_inicial(valor: Any, fuente: Path, perfil: Path) -> Optional[str]:
+def _visibilidad_inicial(valor: Any, fuente: Path, perfil: Optional[Path]) -> Optional[str]:
     """La visibilidad que la carpeta asigno a la fuente, o `None` si no vale.
 
     FAIL-CLOSED POR CONSTRUCCION: solo pasa un nivel del vocabulario cerrado
@@ -890,7 +927,7 @@ def _boveda_juegos():
     return modulo
 
 
-def _revalidar_juego(fuente: Path, perfil: Path, workspace: Optional[str]) -> None:
+def _revalidar_juego(fuente: Path, perfil: Optional[Path], workspace: Optional[str]) -> None:
     """M-1 / N-4: el juego del trabajo sigue siendo un juego de la boveda.
 
     Entre que el panel encola y el worker recoge pueden pasar cosas: que el
@@ -911,6 +948,9 @@ def _revalidar_juego(fuente: Path, perfil: Path, workspace: Optional[str]) -> No
       ingiere como `secret` (P4, `_visibilidad_de_la_ruta`), no se rechaza.
     * Si no se puede decidir (la regla no se puede cargar), falla CERRADO:
       `JUEGO_NO_DISPONIBLE`, y lo dice en el log.
+    * SIN PERFIL (carpeta de juego sin perfil, `docs/89` §2: un juego es su
+      carpeta): ver `_revalidar_juego_sin_perfil`. La raiz ya no se puede
+      derivar del perfil: se usa la DECLARADA (`S9K_VAULT_ROOT`).
 
     Un trabajo sin juego declarado sigue el camino de siempre (lo rechaza el
     motor). Un perfil que no declara juego tambien: no se adelanta aqui el
@@ -925,6 +965,9 @@ def _revalidar_juego(fuente: Path, perfil: Path, workspace: Optional[str]) -> No
         log.error("no se pudo cargar la regla de juegos de la boveda: %s",
                   type(exc).__name__)
         raise IngestV3Error("JUEGO_NO_DISPONIBLE") from exc
+    if perfil is None:
+        _revalidar_juego_sin_perfil(boveda, fuente, workspace)
+        return
     try:
         declarado = boveda.workspace_declarado(perfil)
     except (OSError, ValueError):
@@ -947,13 +990,65 @@ def _revalidar_juego(fuente: Path, perfil: Path, workspace: Optional[str]) -> No
         raise IngestV3Error("JUEGO_NO_DISPONIBLE")
 
 
+def _revalidar_juego_sin_perfil(boveda: Any, fuente: Path, workspace: str) -> None:
+    """El juego de un trabajo SIN perfil: el de la carpeta de la fuente.
+
+    * La raiz es la DECLARADA (`S9K_VAULT_ROOT`); sin ella no se sabe de que
+      carpeta de juego es la fuente y se falla cerrado.
+    * La fuente tiene que colgar de una carpeta de juego de esa raiz
+      (`boveda_juegos.es_carpeta_de_juego`: ni `_plantilla`, ni ocultas, ni
+      enlaces).
+    * Esa carpeta tiene que seguir SIN perfil (si ahora lo tiene, manda el
+      perfil y el trabajo se encolo sin el: se vuelve a encolar) y su nombre
+      tiene que ser exactamente el juego del trabajo
+      (`boveda_juegos.workspace_de_carpeta`).
+    * N-4: el juego no puede estar repetido en la raiz.
+    """
+    raiz = _raiz_declarada()
+    if raiz is None:
+        log.error("trabajo sin perfil y sin %s en el entorno del worker: no se "
+                  "puede saber de que carpeta de juego es la fuente", ENV_RAIZ_BOVEDAS)
+        raise IngestV3Error("JUEGO_NO_DISPONIBLE")
+    try:
+        relativa = fuente.relative_to(raiz)
+    except ValueError:
+        log.error("trabajo sin perfil con la fuente fuera de la raiz de bovedas")
+        raise IngestV3Error("JUEGO_NO_DISPONIBLE") from None
+    if len(relativa.parts) < 2:
+        log.error("trabajo sin perfil con la fuente fuera de una carpeta de juego")
+        raise IngestV3Error("JUEGO_NO_DISPONIBLE")
+    carpeta = raiz / relativa.parts[0]
+    if not boveda.es_carpeta_de_juego(raiz / carpeta.name):
+        log.error("la carpeta de la fuente no es una carpeta de juego (empieza por "
+                  "«_» o «.», o es un enlace simbolico)")
+        raise IngestV3Error("JUEGO_NO_DISPONIBLE")
+    if boveda.tiene_perfil(carpeta):
+        log.error("la carpeta de la fuente tiene ahora perfil y el trabajo se encolo "
+                  "sin el: manda el perfil, hay que volver a encolarlo")
+        raise IngestV3Error("JUEGO_NO_DISPONIBLE")
+    try:
+        declarado = boveda.workspace_de_carpeta(carpeta)
+    except (OSError, ValueError):
+        log.error("la carpeta de la fuente no declara juego")
+        raise IngestV3Error("JUEGO_NO_DISPONIBLE") from None
+    if workspace != declarado:
+        log.error("la carpeta de la fuente es otro juego que el del trabajo")
+        raise IngestV3Error("JUEGO_NO_DISPONIBLE")
+    if workspace in boveda.repetidos(raiz):
+        log.error("dos carpetas de la boveda declaran el juego del trabajo")
+        raise IngestV3Error("JUEGO_NO_DISPONIBLE")
+
+
 def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
     """Ejecuta una ingesta V3 en dry-run y devuelve el resultado, ya resumido.
 
     `payload` lo construye el panel al encolar, no el operador:
 
         source_path   ruta de la fuente resuelta por el catalogo del servidor
-        profile_path  perfil del workspace
+        profile_path  perfil del workspace. AUSENTE (o `None`) en una carpeta
+                      de juego SIN perfil (`docs/89` §2): el juego es el
+                      nombre de la carpeta y el motor recibe el perfil neutro
+                      por defecto (`boveda_juegos.perfil_por_defecto`).
         catalog_path  catalogo de entidades (opcional)
         workspace     ambito, derivado del perfil de la boveda
         partida_id    partida, DERIVADA DE LA RUTA por la clasificacion de la
@@ -971,7 +1066,9 @@ def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
     """
     payload = payload or {}
     fuente = _ruta(payload.get("source_path"), campo="source_path")
-    perfil = _ruta(payload.get("profile_path"), campo="profile_path")
+    perfil_crudo = payload.get("profile_path")
+    perfil: Optional[Path] = (
+        _ruta(perfil_crudo, campo="profile_path") if perfil_crudo else None)
     catalogo_crudo = payload.get("catalog_path")
     catalogo = Path(str(catalogo_crudo)) if catalogo_crudo else None
     workspace: Optional[str] = payload.get("workspace") or None
@@ -992,7 +1089,12 @@ def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
     if not fuente.is_file():
         log.error("fuente ausente o no es un fichero: %s", fuente)
         raise IngestV3Error("SOURCE_PACKAGE_INVALID")
-    if not perfil.is_file():
+    if perfil is None and not workspace:
+        # Sin perfil, el juego solo puede venir del trabajo (y se revalida
+        # contra la carpeta). Sin ninguno de los dos no hay paquete.
+        log.error("trabajo sin perfil y sin juego declarado")
+        raise IngestV3Error("SOURCE_PACKAGE_INVALID")
+    if perfil is not None and not perfil.is_file():
         log.error("perfil ausente o no es un fichero: %s", perfil)
         raise IngestV3Error("SOURCE_PACKAGE_INVALID")
     # M-1 / N-4: el juego del trabajo se REVALIDA antes de ingerir: puede haber
@@ -1085,6 +1187,15 @@ def _exigir_tamano_maximo(fuente: Path) -> None:
         )
 
 
+def _perfil_por_defecto(workspace: Optional[str]) -> dict:
+    """`boveda_juegos.perfil_por_defecto`, la MISMA plantilla que el alta."""
+    try:
+        return _boveda_juegos().perfil_por_defecto(workspace)
+    except Exception as exc:  # noqa: BLE001 - sin la regla no hay perfil
+        log.error("no se pudo cargar el perfil por defecto: %s", type(exc).__name__)
+        raise IngestV3Error("JUEGO_NO_DISPONIBLE") from None
+
+
 def _ingerir_en_el_hijo(fuente, perfil, catalogo, workspace, partida_id, payload,
                         job_id, known_from_session, visibility) -> tuple:
     """Lo que corre en el hijo. Devuelve algo PEQUENO y serializable.
@@ -1115,10 +1226,23 @@ def _ingerir(fuente: Path, perfil: Path, catalogo: Optional[Path],
     # corrida: si el grafo no se puede mirar, esta ingesta no puede producir un
     # plan proyectable y no tiene sentido empezarla.
     driver_lectura = _driver_de_observacion()
+    # EL EXTRACTOR SEMANTICO, SI EL WORKER DECLARA `S9K_OLLAMA_URL`. Se
+    # construye AQUI, en el hijo: su presupuesto de tiempo cuenta desde el
+    # arranque de la corrida y es una fraccion del plazo del trabajo.
+    carril = semantica.carril_desde_entorno(
+        presupuesto_s=limites.max_segundos() * semantica.FRACCION_DEL_PLAZO)
     try:
         report = run_ingest(
             fuente,
             profile_path=perfil,
+            # SIN PERFIL (carpeta de juego sin perfil): el perfil NEUTRO por
+            # defecto, solo identificador y plantilla; ningun dato de juego.
+            # Solo viaja cuando hace falta: con perfil la llamada es la de
+            # siempre.
+            **({"profile_doc": _perfil_por_defecto(workspace)} if perfil is None else {}),
+            # Igual que el perfil: el cliente SOLO viaja si hay carril. Sin
+            # `S9K_OLLAMA_URL` la llamada al nucleo es la de siempre.
+            **({"ollama_client": carril.cliente} if carril is not None else {}),
             catalog_path=catalogo,
             workspace=workspace,
             partida_id=partida_id,
@@ -1226,7 +1350,27 @@ def _ingerir(fuente: Path, perfil: Path, catalogo: Optional[Path],
         carencias.append("PDF_PAGINAS_SIN_TEXTO")
     if resumen.get("paginas_ilegibles_no_leidas"):
         carencias.append("PDF_PAGINAS_ILEGIBLES")
-    codigo, mensaje = _desenlace(resumen, carencias)
+    if carril is not None:
+        # QUIEN PROPUSO Y SI CONTESTO. El informe del motor ya cuenta, por su
+        # `provider_trace`, que proveedor y modelo produjo cada mencion y cada
+        # claim; aqui se publica, junto a lo que el propio carril observo.
+        resumen["extractor_semantico"] = carril.declaracion()
+        # Un MAPA (proveedor · modelo · extractor -> cuantas), que es lo que el
+        # acuse del panel sabe pintar como `clave=valor`.
+        resumen["origen_de_las_propuestas"] = {
+            "%s · %s · %s" % (fila.get("proveedor") or "sin proveedor",
+                              fila.get("modelo") or "sin modelo",
+                              fila.get("extractor") or "sin extractor"):
+            "%s menciones, %s claims" % (fila.get("menciones", 0), fila.get("claims", 0))
+            for fila in (report.get("origen_de_las_propuestas") or [])
+            if isinstance(fila, dict)
+        }
+        # Si el carril vio caer a Ollama, se dice AUNQUE el informe no lo
+        # hubiera declarado: el circuito es un hecho observado aqui.
+        if carril.caido is not None and "OLLAMA_NO_DISPONIBLE" not in carencias:
+            carencias.append("OLLAMA_NO_DISPONIBLE")
+    codigo, mensaje = _desenlace(resumen, carencias,
+                                 semantico_activo=carril is not None)
     cola = report.get("cola_de_revision")
     return {
         "ok": True,

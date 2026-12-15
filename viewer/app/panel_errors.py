@@ -598,7 +598,17 @@ ACUSE_CANCELADO_SIN_SABER_SI_PUBLICO = (
 CARENCIAS = {
     "SIN_GLOSARIO":
         "No habia ni una entrada de glosario para esta fuente, y sin glosario "
-        "el extractor no puede reconocer ningun nombre.",
+        "el extractor determinista no puede reconocer ningun nombre. Si el "
+        "extractor semantico esta activo, sus propuestas no dependen del "
+        "glosario y van igualmente a revision.",
+    # El extractor semantico (Ollama) esta configurado, pero no contesto (caido,
+    # sin respuesta a tiempo o sin tiempo restante). La ingesta siguio con el
+    # extractor determinista: no se ha perdido lo demas.
+    "OLLAMA_NO_DISPONIBLE":
+        "El extractor semantico (Ollama) no ha respondido en toda o parte de "
+        "la fuente, asi que esa parte solo tiene lo que reconoce el glosario. "
+        "La ingesta ha seguido con el resto. Avisa a quien administra el "
+        "servicio si se repite.",
     "SIN_MENCIONES":
         "La fuente se leyo entera, pero ningun nombre del texto figura en el "
         "glosario: no se reconocio ni una sola mencion.",

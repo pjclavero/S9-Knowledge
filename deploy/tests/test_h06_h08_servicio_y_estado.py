@@ -179,28 +179,41 @@ def test_ansible_auth_se_ejecuta_como_el_usuario_de_servicio():
     assert estado["become_user"] == "{{ s9k_service_user }}"
 
 
-def test_la_unica_unidad_root_restante_es_la_prueba_de_restore_de_neo4j_y_no_toca_el_state_root():
-    root = []
-    for f in list(RAIZ.glob("**/*.service")) + list((ANSIBLE / "roles").rglob("*.service.j2")):
+def _unidades_del_producto():
+    for f in (list(RAIZ.glob("**/*.service")) + list(RAIZ.glob("**/*.timer"))
+              + list((ANSIBLE / "roles").rglob("*.service.j2"))
+              + list((ANSIBLE / "roles").rglob("*.timer.j2"))):
         rel = f.relative_to(RAIZ).parts
-        if ".claude" in rel or "node_modules" in rel or rel[:2] == ("deploy", "propuestas"):
-            continue  # las PROPUESTAS no instaladas se declaran aparte (siguiente test)
-        t = f.read_text(encoding="utf-8")
-        if _valor(t, "User") in (None, "root") and "[Service]" in t:
-            root.append(f.name)
-    assert root == ["s9-knowledge-neo4j-restore-test.service.j2"], root
-    for f in (ANSIBLE / "roles" / "systemd" / "templates").glob("*restore*"):
-        assert "/var/lib/s9-knowledge" not in f.read_text(encoding="utf-8"), f
+        if ".claude" in rel or "node_modules" in rel or rel[0] == "docs":
+            continue
+        yield f
 
 
-def test_la_propuesta_de_backup_no_instalada_esta_declarada_como_deuda():
-    """`deploy/propuestas/backup-automatico` corre como root y escribiria ficheros
-    root:root dentro de `backups/` (estado del servicio): al adoptarla, el arranque
-    fail-closed los rechazaria. No esta instalada; queda DECLARADA, no escondida."""
-    unidad = (RAIZ / "deploy" / "propuestas" / "backup-automatico" / "s9-knowledge-backup.service")
-    assert "User=root" in unidad.read_text(encoding="utf-8")
-    readme = (RAIZ / "deploy" / "README.md").read_text(encoding="utf-8")
-    assert "propuestas/backup-automatico" in readme and "TD-H06-01" in readme
+def test_ninguna_unidad_del_producto_corre_como_root():
+    """La ultima unidad root era la prueba de restore de Neo4j; las copias estan EXCLUIDAS
+    del producto (las hace el operador desde Proxmox) y con ellas se fue."""
+    root = [f.name for f in _unidades_del_producto() if f.name.endswith((".service", ".service.j2"))
+            and _valor(f.read_text(encoding="utf-8"), "User") in (None, "root")
+            and "[Service]" in f.read_text(encoding="utf-8")]
+    assert root == [], "UNIDAD ROOT EN EL PRODUCTO: %r" % root
+
+
+def test_el_producto_no_instala_copias_ni_pruebas_de_restore():
+    """Copias EXCLUIDAS por orden del operador (no aplazadas): ni unidades, ni guiones, ni
+    tareas de Ansible, ni un paso de deploy.sh que las programe."""
+    nombres = [f.relative_to(RAIZ).as_posix() for f in _unidades_del_producto()
+               if re.search(r"backup|restore", f.name, re.I)]
+    assert nombres == [], "COPIA EN EL PRODUCTO: unidades %r" % nombres
+    assert not (RAIZ / "scripts" / "backup").exists(), "COPIA EN EL PRODUCTO: scripts/backup/"
+    guiones = sorted(p.name for p in (RAIZ / "deploy" / "scripts").iterdir()
+                     if re.search(r"backup|restore|rollback-full", p.name, re.I))
+    assert guiones == [], "COPIA EN EL PRODUCTO: guiones %r" % guiones
+    for rel in ("deploy/scripts/deploy.sh", "deploy/scripts/lib.sh"):
+        codigo = "\n".join(l for _, l in _estructurales_sin_literales(RAIZ / rel))
+        assert not re.search(r"S9K_BACKUP_|backup\.timer|backup\.service", codigo), (
+            "COPIA EN EL PRODUCTO: %s programa o prepara copias" % rel)
+    tareas = "\n".join(p.read_text(encoding="utf-8") for p in (ANSIBLE / "roles").rglob("*.yml"))
+    assert not re.search(r"backup|restore", tareas, re.I), "COPIA EN EL PRODUCTO: tareas de Ansible"
 
 
 def _estructurales_sin_literales(ruta: Path):
@@ -211,7 +224,7 @@ def _estructurales_sin_literales(ruta: Path):
 
 
 @pytest.mark.parametrize("guion", ["deploy.sh", "lib.sh", "validate_deploy.sh", "preflight.sh",
-                                   "rollback-release.sh", "rollback-full.sh", "verify-deployment.sh"])
+                                   "rollback-release.sh", "s9k-cli.sh", "verify-deployment.sh"])
 def test_M12_ningun_guion_de_despliegue_repite_la_identidad(guion):
     """Los guiones PIDEN la identidad a la autoridad; no la escriben."""
     for n, linea in _estructurales_sin_literales(_SCRIPTS / guion):
@@ -402,15 +415,20 @@ def test_los_viewer_worker_env_de_ejemplo_ya_no_exigen_s9k_state_root():
     assert "S9K_STATE_ROOT" not in critica
 
 
-def test_el_backup_no_puede_estar_dentro_del_state_root(tmp_path):
+def test_no_hay_raiz_de_copias_y_una_S9K_BACKUP_antigua_no_se_lee(tmp_path):
+    """Copias EXCLUIDAS del producto: la autoridad no declara raiz de copias, Ansible no la
+    crea y una `S9K_BACKUP_*` que quede en un viewer.env antiguo no la lee nadie (no bloquea
+    ni se valida, ni siquiera apuntando dentro del state root)."""
     raiz = tmp_path / "state"
-    ok = _validar_paths(_env(tmp_path, raiz, "S9K_BACKUP_DIR=%s\n" % (tmp_path / "backups-fuera")), raiz)
-    assert ok == (0, "OK\n")
-    rc, out = _validar_paths(_env(tmp_path, raiz, "S9K_BACKUP_DIR=%s\n" % (raiz / "backups")), raiz)
-    assert rc != 0 and "DENTRO" in out, out
-    assert not ss.DEFAULT_BACKUP_ROOT.startswith(ss.DEFAULT_STATE_ROOT)
+    for var in ("S9K_BACKUP_DIR", "S9K_BACKUP_ROOT"):
+        ok = _validar_paths(_env(tmp_path, raiz, "%s=%s\n" % (var, raiz / "backups")), raiz)
+        assert ok == (0, "OK\n"), ("RAIZ DE COPIAS VALIDADA", var, ok)
+    assert not hasattr(ss, "DEFAULT_BACKUP_ROOT") and not hasattr(ss, "inspect_backup_root"), (
+        "RAIZ DE COPIAS EN LA AUTORIDAD")
+    r = subprocess.run([sys.executable, str(SS_PY), "get", "backup_root"], capture_output=True, text=True)
+    assert r.returncode != 0, "RAIZ DE COPIAS EN LA AUTORIDAD: get backup_root -> %r" % r.stdout
     gv = yaml.safe_load((ANSIBLE / "group_vars" / "all.yml").read_text(encoding="utf-8"))
-    assert gv["s9k_backup_root"] == ss.DEFAULT_BACKUP_ROOT
+    assert not [k for k in gv if "backup" in k or "restore" in k], "RAIZ DE COPIAS EN ANSIBLE"
 
 
 def test_la_validacion_de_estado_rechaza_la_excepcion_en_un_entorno_operativo(tmp_path):
@@ -427,8 +445,7 @@ def test_ansible_secretos_y_config_con_la_politica_SECRET():
     sec = por["Crear directorio de secretos (root:servicio, el servicio lee y no escribe)"]
     assert (sec["owner"], sec["group"], sec["mode"]) == ("root", "{{ s9k_service_group }}", "%04o" % ss.SECRET_DIR_MODE)
     assert sec["path"] == "{{ s9k_config_root }}/secrets" and ss.SECRETS_DIR == "/etc/s9-knowledge/secrets"
-    bk = por["Crear raiz de backups (fuera del state root)"]
-    assert bk["path"] == "{{ s9k_backup_root }}" and bk["mode"] == "0750"
+    assert not [n for n in por if n and "backup" in n.lower()], "Ansible crea una raiz de copias"
 
 
 def test_lib_prepara_los_secretos_y_la_verificacion_por_efecto_los_prueba():
