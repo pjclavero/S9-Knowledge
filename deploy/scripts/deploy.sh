@@ -257,8 +257,8 @@ validate_manifest "${RELEASE_DIR}/manifest.json" || die "manifiesto inválido"
 # release, no puede dejar el servicio parado a mitad de despliegue: se rechaza
 # aquí, con los servicios todavía en marcha. (Solo lectura.)
 # Ronda 2: también las precondiciones del DISCO (`validate-env --role viewer`):
-#   C-1 `<state>/backups` con contenido o S9K_BACKUP_ROOT/S9K_BACKUP_DIR dentro del
-#       state root -> STOP con receta;
+#   C-1 `<state>/backups` con contenido (restos de versiones antiguas) -> STOP con
+#       receta;
 #   C-5 state root NO dedicado (`/`, un directorio del sistema, sticky o escribible
 #       por otros, entradas de primer nivel ajenas al servicio) -> STOP.
 # Nada de eso puede descubrirse con visor y worker ya parados.
@@ -376,14 +376,10 @@ _release_activa="$(readlink -f "${S9K_ROOT}/current" 2>/dev/null || true)"
 python3 "${HERE}/migrar_estado.py" aplicar --state-root "${S9K_STATE_ROOT}" \
     --env-file "${VIEWER_ENV}" --release-id "${RELEASE_ID}" "${_migrar_args[@]}" \
     || die "migración del estado a ${SERVICE_USER} PARADA (causa arriba). Visor y worker siguen PARADOS, la release NO se activa y el estado original se conserva; ver deploy/README.md (recuperación)"
-# SECRET (§9) y BACKUP (§10): políticas propias, fuera del state root.
+# SECRET (§9): política propia, fuera del state root. (§10 BACKUP: EXCLUIDO del
+# producto; las copias de las máquinas las hace el operador desde Proxmox.)
 preparar_secretos_del_servicio "${S9K_CONFIG_ROOT}" \
     || die "los secretos de ${S9K_CONFIG_ROOT}/secrets no cumplen la política SECRET (root:${SERVICE_GROUP} 0640; causa arriba)"
-# C-1: la raiz de backups por cualquiera de sus dos nombres (el healthcheck acepta ambos).
-_backup_dir="$(_env_value "${VIEWER_ENV}" S9K_BACKUP_ROOT)"
-[ -n "${_backup_dir}" ] || _backup_dir="$(_env_value "${VIEWER_ENV}" S9K_BACKUP_DIR)"
-[ -z "${_backup_dir}" ] || preparar_raiz_de_backups "${_backup_dir}" \
-    || die "raíz de backups inválida: ${_backup_dir}"
 verificar_estado_por_efecto "${S9K_STATE_ROOT}" "${VIEWER_ENV}" viewer \
     || die "verificación por efecto del estado FALLÓ (causa arriba): servicios parados, release NO activada"
 # --- fin del paso 5b ---

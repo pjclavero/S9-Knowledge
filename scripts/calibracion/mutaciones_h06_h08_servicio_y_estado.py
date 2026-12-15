@@ -20,7 +20,7 @@ paquetes `app` y no se mezclan):
   deploy/tests/test_h06_h08_autoridad_y_worker.py
   viewer/tests/test_h06_h08_estado_privado.py
 
-Mutaciones (M1–M12 del contrato §17 + refuerzo M13–M15 + fase 2 M16–M18):
+Mutaciones (M1–M12 del contrato §17 + refuerzo M13–M15 + fase 2 M16–M17):
 
   M1  el visor vuelve a correr como root (unidad sin/otro `User=`)
   M2  el worker vuelve a `www-data`
@@ -37,7 +37,8 @@ Mutaciones (M1–M12 del contrato §17 + refuerzo M13–M15 + fase 2 M16–M18):
   M13 (refuerzo) una escritura persistente nueva sin declarar en el inventario
   M14 (refuerzo) el visor deja de ejecutar la comprobación de arranque
   M15 (refuerzo) el rollback vuelve a restaurar una unidad de identidad anterior
-  M16–M18 (fase 2) validación opcional · SECRET 0644 · backup dentro del state
+  M16–M17 (fase 2) validación opcional · SECRET 0644 (M18, backup dentro del state, se
+           retiró con las copias: EXCLUIDAS del producto; ver MX-1..MX-3)
 
 RONDA 2 (tras la revisión NO APTO): M19–M24 H-1 (CLIs/escritores como root y modos de la
 umask; M24 = R14), M25–M28 H-2 (bóveda: modo, apropiación, respaldo, huérfanos), M29–M41
@@ -66,7 +67,7 @@ User= de la autoridad, sin NoNewPrivileges, verificación por efecto, paso 5c co
 MB-8..MB-13 (fallo medido en el host: --log-file de root): --log-file conservado, validación
 previa (2e) saltada, sin `rclone lsd`, dry-run sin 5c, sin vuelta atrás y sin reanudar visor/worker.
 
-CRITERIOS DEL OPERADOR (bóveda externa, 2026-11-15): M56–M64 (M61–M64 = B-1: sandbox del healthcheck, UNMEASURABLE, STATE_RUNTIME/VALIDATION), testigos
+CRITERIOS DEL OPERADOR (bóveda externa, 2026-11-15): M56–M64 sin M59, que vigilaba la copia retirada (M61–M64 = B-1: sandbox del healthcheck, UNMEASURABLE, STATE_RUNTIME/VALIDATION), testigos
 viewer/tests/test_h06_h08_vault_criterios.py y deploy/tests/test_h06_h08_vault_state.py.
 
 TECHO: no ejerce systemd ni root reales; muta por sustitución de texto exacto y no
@@ -135,6 +136,7 @@ CLI_JOBS = "data-engine/app/cli/jobs.py"
 GLOSSARY_STORE = "data-engine/app/glossary/glossary_store.py"
 VAULT_WRITER = "viewer/app/vault_writer.py"
 HEALTH_CHECKS = "viewer/app/health/checks.py"
+HEALTH_RUNNER = "viewer/app/health/runner.py"
 BOVEDA_PY = "deploy/scripts/boveda_montaje.py"
 
 
@@ -341,12 +343,6 @@ def _m17_secreto_0644(t):
                             "    if stat.S_IMODE(st.st_mode) & ~0o644:\n")
 
 
-def _m18_backup_dentro_del_state(t):
-    return mutar_en_funcion(t, "inspect_backup_root",
-                            "    if br == sr or _bajo(br, sr) or _bajo(sr, br):\n",
-                            "    if False:\n")
-
-
 # --- ronda 2: H-1 (CLIs y escritores) -----------------------------------------
 
 def _m19_cli_salud_sin_guarda(t):
@@ -411,10 +407,6 @@ def _m28_no_limpia_huerfanos(t):
 def _m29_validate_env_ignora_backups_en_el_state(t):
     return mutar_en_funcion(t, "main", "            viol += inspect_legacy_backups(args.state_root)\n",
                             "            pass\n")
-
-
-def _m30_alias_backup_root_ignorado(t):
-    return mutar_unico(t, 'BACKUP_ENVS = ("S9K_BACKUP_ROOT", _BACKUP_ENV)\n', "BACKUP_ENVS = (_BACKUP_ENV,)\n")
 
 
 def _m31_sin_preescaneo(t):
@@ -573,12 +565,6 @@ def _m58_boveda_como_ruta_de_estado(t):
                        '    "S9K_VAULT_ROOT": ("dir", "vault"),\n}\n')
 
 
-def _m59_backup_no_declara_la_boveda(t):
-    return mutar_en_funcion_bash(t, "copiar",
-                                 '        echo "boveda_externa=NO_INCLUIDA (S9K_VAULT_ROOT es contenido del '
-                                 'operador; su copia es del administrador)"\n', "")
-
-
 def _m60_la_aplicacion_repara_la_carpeta(t):
     return mutar_en_funcion(t, "_preparar_escritura", "    limpiar_efimeros_huerfanos(ruta.parent)\n",
                             "    os.chmod(str(ruta.parent), 0o777)\n    limpiar_efimeros_huerfanos(ruta.parent)\n")
@@ -635,12 +621,50 @@ def _m69_d4_available_afirma_escritura(t):
         '                estado, motivo = VAULT_AVAILABLE, "todos los perfiles escribibles"\n')
 
 
+def _mv1_contrato_ignorado(t):
+    return mutar_en_funcion(t, "check_vault",
+                            "    elif estado == VAULT_READ_ONLY and por_contrato:\n",
+                            "    elif False:\n")
+
+
+def _mv2_todo_read_only_es_contrato(t):
+    return mutar_en_funcion(t, "_sondear_boveda",
+                            "    por_contrato = solo_lectura and estado == VAULT_READ_ONLY\n",
+                            "    por_contrato = estado == VAULT_READ_ONLY\n")
+
+
+def _mv3_contrato_por_permiso(t):
+    return mutar_en_funcion(t, "_fs_solo_lectura",
+                            "        return bool(os.statvfs(str(p)).f_flag & os.ST_RDONLY)\n",
+                            "        return not os.access(str(p), os.W_OK)\n")
+
+
 def mutar_en_funcion_bash(texto: str, nombre: str, viejo: str, nuevo: str):
     """Como `mutar_unico`, pero el ancla tiene que ser UNICA y estar DENTRO de `nombre() {...}`."""
     m = re.search(r"^%s\(\) \{\n.*?^\}\n" % re.escape(nombre), texto, re.S | re.M)
     if not m or texto.count(viejo) != 1 or m.group(0).count(viejo) != 1:
         return None
     return texto[:m.start()] + m.group(0).replace(viejo, nuevo) + texto[m.end():]
+
+
+# --- Copias EXCLUIDAS del producto (orden del operador: las hace Proxmox) -----------
+# Cada mutante devuelve al producto una pieza de copia; el testigo debe ponerse rojo.
+
+def _mx1_la_autoridad_vuelve_a_ofrecer_raiz_de_copias(t):
+    return mutar_unico(t, "_GETTERS = {\n",
+                       '_GETTERS = {\n    "backup_root": lambda: "/var/backups/s9-knowledge",\n')
+
+
+def _mx2_la_salud_vuelve_a_registrar_copias(t):
+    return mutar_unico(t, '    "systemd": lambda c: checks.check_systemd(**c),\n',
+                       '    "backups": lambda c: checks.check_filesystem(**c),\n'
+                       '    "systemd": lambda c: checks.check_systemd(**c),\n')
+
+
+def _mx3_ansible_vuelve_a_declarar_raiz_de_copias(t):
+    return mutar_unico(t, "s9k_log_root: /var/log/s9-knowledge\n",
+                       "s9k_log_root: /var/log/s9-knowledge\n"
+                       "s9k_backup_root: /var/backups/s9-knowledge\n")
 
 
 def _m51_lost_found_cualquiera(t):
@@ -914,9 +938,6 @@ MUTACIONES = [
     ("M17 — (fase 2 §9) la politica SECRET admite 0644",
      SERVICE_STATE, _m17_secreto_0644, T_DE,
      {"test_secret_modo_y_propietario": "0o644"}),
-    ("M18 — (fase 2 §10) el backup puede vivir dentro del state root",
-     SERVICE_STATE, _m18_backup_dentro_del_state, T_DE,
-     {"test_backup_root_separado_del_state": "IndexError"}),
     # ---- ronda 2 · H-1 -------------------------------------------------------
     ("M19 — (H-1) la CLI de salud deja de rechazar a root (health.json root:root)",
      CLI_HEALTH, _m19_cli_salud_sin_guarda, T_VIEWER,
@@ -954,9 +975,6 @@ MUTACIONES = [
     ("M29 — (C-1) <state>/backups con contenido ya no para en las precondiciones",
      SERVICE_STATE, _m29_validate_env_ignora_backups_en_el_state, T_R2,
      {"test_C1_backups_con_contenido_en_el_state_PARA_en_las_precondiciones": "OK"}),
-    ("M30 — (C-1) S9K_BACKUP_ROOT dentro del state no se valida (solo el alias antiguo)",
-     SERVICE_STATE, _m30_alias_backup_root_ignorado, T_R2,
-     {"test_C1_la_raiz_de_backups_dentro_del_state_PARA_por_cualquiera_de_sus_dos_nombres[S9K_BACKUP_ROOT]": "OK"}),
     ("M31 — (C-2) sin pre-escaneo: se mueve antes de ver el symlink legacy",
      MIGRAR, _m31_sin_preescaneo, T_R2,
      {"test_C2_un_symlink_legacy_PARA_sin_mover_el_primer_fichero": "MOVIO ANTES DEL PRE-ESCANEO"}),
@@ -1048,9 +1066,6 @@ MUTACIONES = [
     ("M58 — (criterio 5) la boveda pasa a ser una ruta de estado de la autoridad",
      SERVICE_STATE, _m58_boveda_como_ruta_de_estado, T_VSTATE,
      {"test_V5_la_boveda_no_es_una_ruta_de_estado_de_la_autoridad": "V5: LA BOVEDA ES RUTA DE ESTADO"}),
-    ("M59 — (criterio 6) la copia deja de declarar que NO incluye la boveda",
-     "deploy/propuestas/backup-automatico/backup.sh", _m59_backup_no_declara_la_boveda, T_VSTATE,
-     {"test_V6_la_propuesta_de_backup_lo_declara_y_no_lee_la_boveda": "V6: LOS METADATOS DE LA COPIA NO LO DICEN"}),
     ("M60 — (criterio 8) la aplicacion «repara» la carpeta de la boveda (chmod)",
      VAULT_WRITER, _m60_la_aplicacion_repara_la_carpeta, T_CRIT,
      {"test_V8_tras_cada_caso_la_boveda_conserva_dueno_grupo_modo_e_inodo[escribible]":
@@ -1212,6 +1227,33 @@ MUTACIONES = [
     ("MB-13 — (BÓVEDA 5c) si 5c falla, visor y worker no vuelven a la release anterior",
      DEPLOY_SH, _mb13_sin_reanudar, T_BOVEDA,
      {"test_si_5c_falla_visor_y_worker_vuelven_a_la_release_anterior_antes_del_die": "SIN_REANUDAR"}),
+    # ---- bóveda de solo lectura POR CONTRATO (5c): HEALTHY con nota ------------------
+    ("MV-1 — el contrato de solo lectura se ignora: la bóveda 5c sana sale DEGRADED",
+     HEALTH_CHECKS, _mv1_contrato_ignorado, T_CRIT,
+     {"test_V7_solo_lectura_por_contrato_es_HEALTHY_con_la_nota": "V7: SOLO LECTURA POR CONTRATO DEGRADADA",
+      "test_V7_solo_lectura_por_contrato_sin_juegos_tambien_es_HEALTHY":
+          "V7: SOLO LECTURA POR CONTRATO DEGRADADA"}),
+    ("MV-2 — cualquier READ_ONLY cuenta como contrato (una avería de permisos sale HEALTHY)",
+     HEALTH_CHECKS, _mv2_todo_read_only_es_contrato, T_CRIT,
+     {"test_V7_READ_ONLY_por_permisos_en_un_FS_escribible_sigue_DEGRADED[perfil]":
+          "V7: READ_ONLY POR PERMISOS TAPADO COMO CONTRATO",
+      "test_V7_READ_ONLY_por_permisos_en_un_FS_escribible_sigue_DEGRADED[carpeta]":
+          "V7: READ_ONLY POR PERMISOS TAPADO COMO CONTRATO"}),
+    ("MV-3 — el contrato se deduce del permiso, no de la marca del montaje",
+     HEALTH_CHECKS, _mv3_contrato_por_permiso, T_CRIT,
+     {"test_V7_el_contrato_es_la_marca_del_montaje_no_un_permiso":
+          "V7: UN PERMISO CONFUNDIDO CON EL CONTRATO DEL MONTAJE"}),
+    # --- Copias EXCLUIDAS del producto (las hace el operador desde Proxmox) --------
+    ("MX-1 — la autoridad vuelve a ofrecer una raiz de copias (`get backup_root`)",
+     SERVICE_STATE, _mx1_la_autoridad_vuelve_a_ofrecer_raiz_de_copias, T_DE,
+     {"test_la_autoridad_no_declara_raiz_de_copias": "backup_root"}),
+    ("MX-2 — el control de salud vuelve a registrar un componente de copias",
+     HEALTH_RUNNER, _mx2_la_salud_vuelve_a_registrar_copias, T_VSTATE,
+     {"test_V6_el_healthcheck_no_tiene_componente_de_copias":
+          "V6: el runner registra un componente de copias"}),
+    ("MX-3 — Ansible vuelve a declarar una raiz de copias",
+     GROUP_VARS, _mx3_ansible_vuelve_a_declarar_raiz_de_copias, T_DEPLOY,
+     {"test_no_hay_raiz_de_copias_y_una_S9K_BACKUP_antigua_no_se_lee": "RAIZ DE COPIAS EN ANSIBLE"}),
 ]
 
 
