@@ -75,6 +75,14 @@
     {% if aplicar.filas %}
       {{ tabla(aplicar.filas, "aplicar-ajustes") }}
     {% endif %}
+    {#
+      La aceptacion automatica SI se cambia desde la web, pero en su propia
+      pantalla: esta se queda sin formularios.
+    #}
+    <p data-enlace="aceptacion-automatica">Lo que cumple los criterios de
+      aceptación se añade solo y aquí solo llegan las excepciones:
+      <a href="/admin/aceptacion-automatica">aceptación automática</a>
+      (activarla o desactivarla y ver qué ha hecho).</p>
   </section>
 
   <h3>Rutas de estado</h3>

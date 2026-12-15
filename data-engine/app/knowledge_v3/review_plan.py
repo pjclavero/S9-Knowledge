@@ -182,6 +182,14 @@ SEALER_VERSION = "1"
 #: aprobo. Cumple el patron `reason_code` del contrato congelado.
 REASON_HUMAN_APPROVED = "HUMAN_APPROVED"
 
+#: Lo mismo cuando quien aprobo NO es una persona sino la politica de
+#: aceptacion automatica (`knowledge_v3.aceptacion`). Decir `HUMAN_APPROVED`
+#: de algo que ninguna persona miro falsearia el documento.
+REASON_POLICY_APPROVED = "POLICY_AUTO_APPROVED"
+
+#: Eslabon de la cadena de validacion que dice que la politica aprobo.
+VALIDATOR_POLICY = "acceptance_policy"
+
 #: Razones CANONICAS de un `ACCEPT` segun el contrato congelado
 #: (`contracts/knowledge-v3/v1/validator.py::CANONICAL_REASON_CODES`). El
 #: validador rechaza un `ACCEPT` que no lleve una de las dos: sin ella la
@@ -627,16 +635,17 @@ def _fragmentos(decision: Mapping[str, Any]) -> list[str]:
     return [str(f) for f in (decision.get("evidence_fragment_ids") or []) if f]
 
 
-def _razones(decision: Mapping[str, Any]) -> list[str]:
-    """Los motivos del motor, CONSERVADOS, mas los de la aprobacion humana.
+def _razones(decision: Mapping[str, Any], por_politica: bool = False) -> list[str]:
+    """Los motivos del motor, CONSERVADOS, mas los de la aprobacion.
 
     No se limpian los `REVIEW_*`: son ciertos --el motor si tuvo esa duda-- y
     borrarlos convertiria el plan en un documento que no permite reconstruir
     por que existio la revision. Lo que se anade es lo que el contrato exige y
-    lo que la aprobacion aporta.
+    lo que la aprobacion aporta: `HUMAN_APPROVED` si la aprobo una persona,
+    `POLICY_AUTO_APPROVED` si la aprobo la politica de aceptacion automatica.
     """
     codigos = {str(c) for c in (decision.get("reason_codes") or []) if c}
-    codigos.add(REASON_HUMAN_APPROVED)
+    codigos.add(REASON_POLICY_APPROVED if por_politica else REASON_HUMAN_APPROVED)
     if str(decision.get("decision") or "") == "ACCEPT":
         codigos.add(REASON_LOCAL_APPROVED)
     else:
@@ -1166,8 +1175,15 @@ def seal_review_plan(
     observed_entities: Optional[Mapping[str, Mapping[str, Any]]] = None,
     own_plan_hashes: Iterable[str] = (),
     linked_entities: Iterable[str] = (),
+    policy_approved: Iterable[str] = (),
 ) -> SealedPlanBuild:
     """Sella el plan de UNA corrida desde sus propuestas APROBADAS.
+
+    `policy_approved` son los `proposal_id` cuya aprobacion activa NO es de una
+    persona sino de la politica de aceptacion automatica. Su decision lleva
+    `POLICY_AUTO_APPROVED` en vez de `HUMAN_APPROVED`, y la cadena de
+    validacion del plan lo dice con su propio eslabon (`acceptance_policy`).
+    Vacio --el valor por omision-- es el plan de siempre, byte a byte.
 
     `approved` son las propuestas ya cargadas del almacen (el formato que
     devuelve `load_proposals`, con su `plan_context_by_run` puesto por el
@@ -1210,6 +1226,9 @@ def seal_review_plan(
     """
     if not approved:
         raise ReviewPlanError("NO_APPROVED_PROPOSALS", "no hay propuestas aprobadas")
+    por_politica = frozenset(str(p) for p in policy_approved if p)
+    hubo_politica = False
+    hubo_persona = False
 
     contexto: Optional[dict[str, Any]] = None
     incluidas: list[str] = []
@@ -1272,9 +1291,13 @@ def seal_review_plan(
             "epistemic_status": documento["epistemic_status"],
             "negated": documento["negated"],
             "confidence": documento["confidence"],
-            "reason_codes": _razones(decision),
+            "reason_codes": _razones(decision, identificador in por_politica),
             "evidence_fragment_ids": documento["evidence_fragment_ids"],
         })
+        if identificador in por_politica:
+            hubo_politica = True
+        else:
+            hubo_persona = True
         operaciones.append({
             "operation_id": f"op:{decision['claim_id']}:assert",
             "operation_type": "CREATE_ASSERTION",
@@ -1399,9 +1422,22 @@ def seal_review_plan(
             # from_dict` valida abajo contra el schema congelado, y
             # `human_review` es cierto porque hay decisiones `APPROVE`
             # persistidas que lo sostienen.
+            # Con decisiones de la POLITICA, la cadena lo dice con su propio
+            # eslabon, y `human_review` solo aparece si de verdad hay alguna
+            # decision de una persona en el plan. Sin politica, la cadena es la
+            # de siempre.
             "validator_chain": [
                 {"validator": "structural", "version": CONTRACT_VERSION, "result": "PASS"},
-                {"validator": "human_review", "version": SEALER_VERSION, "result": "PASS"},
+                *(
+                    [{"validator": "human_review", "version": SEALER_VERSION,
+                      "result": "PASS"}]
+                    if hubo_persona or not hubo_politica else []
+                ),
+                *(
+                    [{"validator": VALIDATOR_POLICY, "version": SEALER_VERSION,
+                      "result": "PASS", "reason_codes": [REASON_POLICY_APPROVED]}]
+                    if hubo_politica else []
+                ),
             ],
             "created_at": now,
             "approved_by": {

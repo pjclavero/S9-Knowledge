@@ -48,6 +48,7 @@ from app.routers import auth as auth_router
 from app.routers import setup as setup_router
 from app.routers import admin as admin_router
 from app.routers import admin_config as admin_config_router
+from app.routers import admin_aceptacion as admin_aceptacion_router
 from app.routers import health_admin as health_router
 from app.routers import juegos as juegos_router
 from app.routers import partida as partida_router
@@ -214,6 +215,26 @@ app.include_router(juegos_router.router)
 app.include_router(health_router.router)
 # Configuracion efectiva, solo lectura y solo administracion (P1 · A16).
 app.include_router(admin_config_router.router)
+# Aceptacion automatica: estado, interruptor auditado y actas (solo admin).
+app.include_router(admin_aceptacion_router.router)
+
+
+@app.on_event("startup")
+async def _startup_aceptacion_automatica() -> None:
+    """El hilo que pasa la politica de aceptacion a cada ingesta V3 completa.
+
+    No escribe nada por arrancar: cada vuelta comprueba el interruptor y el
+    permiso de escritura del despliegue antes de tocar una sola decision.
+    `S9K_ACEPTACION_AUTOMATICA_INTERVALO_SEGUNDOS=0` lo deja sin arrancar.
+    """
+    from app.services import v3_aceptacion
+    v3_aceptacion.arrancar_bucle()
+
+
+@app.on_event("shutdown")
+async def _shutdown_aceptacion_automatica() -> None:
+    from app.services import v3_aceptacion
+    v3_aceptacion.parar_bucle()
 app.include_router(readonly_router.router)
 app.include_router(partida_router.router)
 # Panel de revision v1 (Equipo B): consola de revision sin escritura en Neo4j.

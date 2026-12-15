@@ -4831,3 +4831,165 @@ def test_rc2_05b_varios_juegos_un_gestor_no_enlaza_fuera_de_su_juego(
     for entity_id in altas_b:
         assert _cuantas(grafo, JUEGO_B, entity_id) == 1
         assert _cuantas(grafo, JUEGO_A, entity_id) == 0
+
+
+# ===========================================================================
+# ACEPTACION AUTOMATICA contra Neo4j REAL: ingesta -> politica -> grafo -> atras
+# ===========================================================================
+#
+# La orden del operador: lo que cumple los criterios de aceptacion se
+# incorpora SOLO; a revision van unicamente las excepciones. Aqui se mide el
+# recorrido entero con el grafo de verdad: la ingesta REAL de la nota del
+# ejemplo (con visibilidad `player`, la de `compartido/`), la politica
+# (`app.services.v3_aceptacion`), el sellado y el APPLY por la ruta canonica
+# del producto, lo que queda en Neo4j, y la vuelta atras con la poliza que el
+# propio APPLY emitio. El control negativo es la misma corrida sin visibilidad
+# declarada: no se escribe nada.
+#
+# Las afirmaciones llevan el prefijo `ACEPTACION <CAUSA>:` que busca el
+# calibrador `scripts/calibracion/mutaciones_aceptacion_automatica.py`.
+
+AHORA_ACEPTACION = "2026-12-01T10:00:00Z"
+
+
+def _ingesta_directa(driver, propuestas: Path, visibilidad) -> str:
+    """La ingesta REAL, en seco, observando el grafo (solo lectura)."""
+    _motor_en_ruta()
+    from knowledge_v3.pipeline import ingest_cli
+
+    job_id = f"job-acept-{uuid.uuid4().hex[:10]}"
+    ingest_cli.run_ingest(
+        EJEMPLOS / "nota-cofradia-de-ambar.md",
+        profile_path=EJEMPLOS / "perfil-operador.json",
+        catalog_path=EJEMPLOS / "catalogo-workspace.json",
+        workspace="ws-cofradia", now=AHORA_ACEPTACION, ingested_at=AHORA_ACEPTACION,
+        driver=driver, visibility=visibilidad,
+        review_proposals_dir=propuestas, job_id=job_id,
+    )
+    return job_id
+
+
+def _capturar_polizas(monkeypatch) -> list:
+    """Las polizas de rollback que emite el APPLY del producto, tal cual."""
+    _motor_en_ruta()
+    from knowledge_v3.writer import apply as apply_mod
+
+    polizas: list = []
+    original = apply_mod.apply_v3
+
+    def con_poliza(*args, **kwargs):
+        salida = original(*args, **kwargs)
+        polizas.append(salida.rollback)
+        return salida
+
+    monkeypatch.setattr(apply_mod, "apply_v3", con_poliza)
+    return polizas
+
+
+@neo4j_real
+def test_aceptacion_automatica_incorpora_sola_lo_que_cumple_y_se_deshace(
+    almacenes, grafo, monkeypatch
+):
+    _motor_en_ruta()
+    from knowledge_v3 import aceptacion
+    from knowledge_v3.writer.rollback_provenance import execute_rollback
+
+    from app.services.v3_aceptacion import AceptacionAutomatica
+    from app.services.v3_review import ReviewService, load_proposals
+
+    workspace = "ws-cofradia"
+    sembradas = _sembrar_entidades(grafo, workspace, _catalogo_del_ejemplo())
+    assert sembradas and _afirmaciones(grafo, workspace) == []
+
+    job_id = _ingesta_directa(grafo, almacenes["propuestas"], "player")
+    clasificacion = aceptacion.clasificar_corrida(
+        load_proposals(almacenes["propuestas"], incluir_aceptadas=True), job_id,
+        visibilidad_de_la_ruta="player")
+    aceptadas = {c.proposal_id for c in clasificacion.por_veredicto(aceptacion.ACEPTAR_AUTO)}
+    a_revision = {c.proposal_id for c in clasificacion.por_veredicto(aceptacion.REVISAR)}
+    assert aceptadas, (
+        "ACEPTACION SIN CORPUS: la nota del ejemplo, con sus entidades en el grafo y "
+        "visibilidad `player`, no deja nada que la politica acepte: "
+        f"{[c.to_dict() for c in clasificacion.clasificaciones]}")
+
+    polizas = _capturar_polizas(monkeypatch)
+    # El registro del trabajo como lo deja `ingest_v3`: lo declarado, la tabla de
+    # la ruta (`compartido/` -> `player`) y lo aplicado coinciden.
+    verificada = {"result": {"visibilidad": {
+        "declarada": "player", "ruta": "player", "aplicada": "player"}}}
+    acta = AceptacionAutomatica().procesar_corrida(
+        workspace=workspace, job_id=job_id, trabajo=verificada)
+    assert acta["estado"] == "aplicada", f"ACEPTACION APPLY: {acta}"
+
+    # LAS DECISIONES SON DEL SISTEMA, con su identidad, y solo las aceptadas.
+    decisiones = {d["proposal_id"]: d for d in ReviewService().store.decisions()}
+    for pid in aceptadas:
+        assert decisiones[pid]["reviewer"] == aceptacion.SISTEMA, decisiones[pid]
+        assert decisiones[pid]["human_decision"] == "APPROVE"
+    for pid in a_revision:
+        assert pid not in decisiones, (
+            f"ACEPTACION EXCEPCION: una excepcion recibio decision sin persona: {pid}")
+
+    # EL PLAN LO DICE: eslabon de la politica, motivo de la politica.
+    fila = _filas_de_plan(almacenes["base"])[-1]
+    assert fila["state"] == "applied", fila["state"]
+    documento = json.loads(fila["plan_json"])
+    cadena = [v["validator"] for v in documento["local_approval"]["validator_chain"]]
+    assert "acceptance_policy" in cadena, (
+        f"ACEPTACION AUDITORIA: el plan aplicado no dice que lo aprobo la politica: {cadena}")
+    assert "human_review" not in cadena, cadena
+    for decision in documento["decisions"]:
+        assert "POLICY_AUTO_APPROVED" in decision["reason_codes"], decision
+
+    # LO QUE ESTA EN NEO4J ES EXACTAMENTE LO QUE EL PLAN DECLARO.
+    esperadas = sorted(op["assertion_id"] for op in documento["mutation_operations"]
+                       if op["operation_type"] == "CREATE_ASSERTION")
+    escritas = _afirmaciones(grafo, workspace)
+    assert esperadas and sorted(f["id"] for f in escritas) == esperadas, (
+        f"ACEPTACION APPLY: plan={esperadas} grafo={escritas}")
+    with grafo.session() as sesion:
+        visibilidades = {f["v"] for f in sesion.run(
+            "MATCH (a:V3Assertion {workspace: $ws}) RETURN a.visibility AS v",
+            ws=workspace).data()}
+    assert visibilidades == {"player"}, (
+        f"ACEPTACION RESERVADO: la politica escribio con otra visibilidad: {visibilidades}")
+    # Con procedencia: cada afirmacion llega a su fuente.
+    for f in escritas:
+        assert _recorrido(grafo, workspace, f["id"]), (
+            f"ACEPTACION PROCEDENCIA: {f['id']} no llega a su evidencia")
+    # Sin duplicar entidades: las sembradas siguen siendo una por id.
+    for entity_id in sembradas:
+        assert _cuenta(grafo, "MATCH (n:V3Entity {workspace: $ws, entity_id: $id}) "
+                       "RETURN count(n) AS c", ws=workspace, id=entity_id) == 1
+
+    # LA COLA SOLO TIENE EXCEPCIONES.
+    en_cola = {i["proposal_id"] for i in ReviewService().queue(workspace).items}
+    assert not (en_cola & aceptadas), "lo aceptado sigue en la cola de revision"
+
+    # Y SE DESHACE con la poliza que emitio el APPLY.
+    assert polizas and polizas[-1] is not None, "el APPLY no emitio poliza de rollback"
+    with grafo.session() as sesion:
+        execute_rollback(sesion, polizas[-1])
+    assert _afirmaciones(grafo, workspace) == [], (
+        "ACEPTACION DESHACER: la vuelta atras dejo afirmaciones de la politica")
+    for entity_id in sembradas:
+        assert _cuenta(grafo, "MATCH (n:V3Entity {workspace: $ws, entity_id: $id}) "
+                       "RETURN count(n) AS c", ws=workspace, id=entity_id) == 1, (
+            "la vuelta atras se llevo una entidad que no era de este plan")
+
+
+@neo4j_real
+def test_aceptacion_automatica_sin_visibilidad_declarada_no_escribe(
+    almacenes, grafo, monkeypatch
+):
+    from app.services.v3_aceptacion import AceptacionAutomatica
+
+    workspace = "ws-cofradia"
+    _sembrar_entidades(grafo, workspace, _catalogo_del_ejemplo())
+    job_id = _ingesta_directa(grafo, almacenes["propuestas"], None)
+    acta = AceptacionAutomatica().procesar_corrida(workspace=workspace, job_id=job_id)
+    assert acta["estado"] == "sin_aceptadas", (
+        f"ACEPTACION RESERVADO: sin visibilidad declarada la politica llego a aplicar: {acta}")
+    assert _afirmaciones(grafo, workspace) == [], (
+        "ACEPTACION RESERVADO: material sin visibilidad declarada acabo en el grafo")
+    assert _filas_de_plan(almacenes["base"]) == []

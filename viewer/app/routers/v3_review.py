@@ -240,6 +240,9 @@ def queue(
     job_id: str | None = Query(default=None),
     engine_decision: str | None = Query(default=None),
     notice: str | None = Query(default=None),
+    #: El grupo de EXCEPCION de la politica de aceptacion automatica. La cola
+    #: solo tiene excepciones; esto las acota a un grupo.
+    grupo: str | None = Query(default=None),
     scope: VisibilityScope = Depends(get_visibility_scope),
 ):
     guard = _guard(request)
@@ -261,6 +264,7 @@ def queue(
                 engine_decision=engine_decision,
                 job_id=job_id,
                 scope=scope,
+                grupo=grupo,
             )
             if selected_workspace else None
         )
@@ -283,6 +287,7 @@ def queue(
             "source_id": source_id,
             "engine_decision": engine_decision,
             "job_id": job_id,
+            "grupo": grupo,
             "queue": view,
             "almacen": almacen,
             "request_id": str(uuid.uuid4()),

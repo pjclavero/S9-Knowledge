@@ -1105,6 +1105,15 @@ def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
     # NO DECLARADA (`secret`), y la declarada se contrasta con la ruta: gana la
     # mas restrictiva. Fail-closed en los dos sentidos.
     visibility = _visibilidad_inicial(payload.get("visibility"), fuente, perfil)
+    # ACEPTACION AUTOMATICA: lo DECLARADO por el trabajo y lo que da la TABLA de
+    # la ruta, para que la politica exija que coincidan. Solo se informa en el
+    # resultado; no cambia lo que se escribe.
+    declarada = payload.get("visibility") if isinstance(payload.get("visibility"), str) else None
+    visibilidad_verificada = {
+        "declarada": declarada,
+        "ruta": _visibilidad_de_la_ruta(fuente, perfil) if declarada is not None else None,
+        "aplicada": visibility,
+    }
 
     # EL ALMACEN DE DECISIONES HUMANAS, ANTES DE GASTAR NADA (C1 · H-18).
     #
@@ -1146,6 +1155,8 @@ def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
     if tipo == "fallo":
         codigo, detalle = carga
         raise IngestV3Error(codigo, detalle)
+    if isinstance(carga, dict):
+        carga = {**carga, "visibilidad": visibilidad_verificada}
     return carga
 
 

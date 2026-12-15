@@ -51,6 +51,12 @@ os.environ.setdefault("S9K_AUTH_ENABLED", "false")
 # de test desactivamos Secure por defecto; el test dedicado de "cookie Secure"
 # lo activa explícitamente e inspecciona la cabecera Set-Cookie.
 os.environ.setdefault("S9K_SESSION_SECURE", "false")
+# Aceptacion automatica: SIN BUCLE en la suite. Un hilo que cada 20 s procesa
+# las corridas completas escribiria decisiones en mitad de pruebas que miden
+# otra cosa. Las pruebas de la politica llaman al servicio directamente
+# (`test_aceptacion_automatica.py`). EXCEPCION DECLARADA de laboratorio: en
+# producto el bucle esta encendido por omision.
+os.environ.setdefault("S9K_ACEPTACION_AUTOMATICA_INTERVALO_SEGUNDOS", "0")
 
 
 @pytest.fixture(autouse=True)
