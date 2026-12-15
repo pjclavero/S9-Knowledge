@@ -187,39 +187,6 @@
     - systemd
     - worker
 
-- name: Instalar script de prueba periodica de restore
-  ansible.builtin.template:
-    src: test-latest-neo4j-restore.sh.j2
-    dest: /usr/local/sbin/s9k-test-latest-neo4j-restore
-    owner: root
-    group: root
-    mode: "0755"
-  tags:
-    - systemd
-
-- name: Instalar unidades de prueba periodica de restore
-  ansible.builtin.template:
-    src: "{{ item }}"
-    dest: "/etc/systemd/system/{{ item | regex_replace('\\.j2$', '') }}"
-    owner: root
-    group: root
-    mode: "0644"
-  loop:
-    - s9-knowledge-neo4j-restore-test.service.j2
-    - s9-knowledge-neo4j-restore-test.timer.j2
-  notify: Recargar systemd
-  tags:
-    - systemd
-
-- name: Mantener timer de restore deshabilitado por defecto
-  ansible.builtin.systemd:
-    name: s9-knowledge-neo4j-restore-test.timer
-    enabled: "{{ s9k_restore_test_enabled | bool }}"
-    state: "{{ 'started' if s9k_restore_test_enabled | bool else 'stopped' }}"
-    daemon_reload: true
-  tags:
-    - systemd
-
 - name: Advertir si la unit no existe en la release
   ansible.builtin.debug:
     msg: >-

@@ -728,6 +728,15 @@ def partidas_descubiertas_en_boveda(
         ws_fuente = f.ambito.workspace
         if pid and ws_fuente == ws:
             vistos.add(pid)
+    # UNA PARTIDA ES SU CARPETA (`docs/89` §2-§3), aunque este vacia. Las
+    # fuentes solo descubren partidas con material; una recien creada
+    # (`<juego>/partidas/<p>/` sin nada dentro) existe igual. La carpeta del
+    # juego es la UNICA que lo declara (`boveda_juegos.carpeta_del_juego`): si
+    # dos lo declaran (N-4) no se elige ninguna, como en el resto del producto.
+    raiz = raiz_de_bovedas(env)
+    carpeta = boveda_juegos.carpeta_del_juego(raiz, ws) if raiz is not None else None
+    if carpeta is not None:
+        vistos.update(boveda_juegos.partidas_de_juego(carpeta))
     return sorted(vistos)
 
 

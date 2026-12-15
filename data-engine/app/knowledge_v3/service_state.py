@@ -60,8 +60,8 @@ __all__ = [
     "DIR_MODE", "UNIT_UMASK", "UNIT_UMASK_INT", "ENFORCE_ENV", "STATE_ROOT_ENV",
     "ADMIN_SUBTREES", "SERVICE_SUBDIRS", "STATE_PATH_VARS", "effective_state_root", "default_state_path",
     "inspect_secret", "probe_secret", "VALIDATION_EXCEPTION_ENV", "VALIDATION_EXCEPTION_VALUE",
-    "DEFAULT_BACKUP_ROOT", "SECRETS_DIR", "SECRET_DIR_MODE", "SECRET_FILE_MAX_MODE",
-    "CONFIG_DIR_MODE", "inspect_backup_root", "exception_declared",
+    "SECRETS_DIR", "SECRET_DIR_MODE", "SECRET_FILE_MAX_MODE",
+    "CONFIG_DIR_MODE", "exception_declared",
     "REVIEW_DECISIONS_ENV", "GLOSSARY_DIR_ENV", "RUNUSER_PREFIX",
     "Violation", "ServiceStateError", "effective_paths", "inspect_state",
     "inspect_process_identity", "probe_effective", "probe_denied", "enforce", "canonical_cli_command",
@@ -69,7 +69,7 @@ __all__ = [
     # ronda 2: H-1 (CLIs/escritores), C-1, C-5 y C-7
     "CLI_ROOT_RC", "CLI_WRAPPER", "RootStateWriteError", "cli_root_rejection", "reject_root_cli",
     "refuse_root_state_write", "ensure_private_dir", "create_private_file", "open_private_write",
-    "BACKUP_ENVS", "SYSTEM_DIRS", "KNOWN_TOP_LEVEL", "inspect_dedicated_state_root",
+    "SYSTEM_DIRS", "KNOWN_TOP_LEVEL", "inspect_dedicated_state_root",
     "inspect_legacy_backups", "parse_unit", "LOST_FOUND", "es_lost_found_del_fs", "inspect_unit_identity", "PRIVILEGED_GROUPS",
 ]
 
@@ -100,9 +100,6 @@ ENFORCE_ENV = "S9K_STATE_ENFORCE"
 #: ``DEFAULT_STATE_ROOT`` (``effective_state_root``): ZERO-TERMINAL, nadie edita
 #: .env para esto. Una sola funcion decide la raiz efectiva para todos.
 STATE_ROOT_ENV = "S9K_STATE_ROOT"
-#: Raiz de BACKUPS: SEPARADA del state vivo (nada root-owned dentro del state).
-#: root:s9knowledge 0750 -> el healthcheck (s9knowledge) lee, no escribe.
-DEFAULT_BACKUP_ROOT = "/var/backups/s9-knowledge"
 #: SECRETOS provisionados (no son estado): se quedan en /etc, root:s9knowledge,
 #: directorio 0750, fichero 0640 o mas restrictivo; el servicio los LEE, no los escribe.
 SECRETS_DIR = "/etc/s9-knowledge/secrets"
@@ -143,11 +140,6 @@ _PROPOSALS_ENV = _RP.PROPOSALS_DIR_ENV
 _AUTH_DB_ENV = "S9K_AUTH_DB_PATH"
 _JOBS_DB_ENV = "S9K_JOBS_DB"
 _HEALTH_ENV = "S9K_HEALTH_REPORT_PATH"
-_BACKUP_ENV = "S9K_BACKUP_DIR"
-#: Las DOS variables que declaran la raiz de backups (el healthcheck acepta ambas:
-#: ``S9K_BACKUP_ROOT`` y el nombre antiguo ``S9K_BACKUP_DIR``). Ninguna puede caer
-#: dentro del state root (C-1, ronda 2).
-BACKUP_ENVS = ("S9K_BACKUP_ROOT", _BACKUP_ENV)
 
 #: Variable -> (tipo, clave logica). Inventario de rutas de estado que se
 #: declaran por entorno (el resto del inventario esta en deploy/README.md).
@@ -806,16 +798,6 @@ def exception_declared(env: Mapping[str, str]) -> bool:
     return (env.get(VALIDATION_EXCEPTION_ENV) or "") == VALIDATION_EXCEPTION_VALUE
 
 
-def inspect_backup_root(backup_root, state_root) -> list:
-    """El backup vive FUERA del state vivo (TD-H06-01): nada root-owned dentro de el."""
-    br, sr = Path(os.path.normpath(str(backup_root))), Path(os.path.normpath(str(state_root)))
-    if br == sr or _bajo(br, sr) or _bajo(sr, br):
-        return [Violation(OUTSIDE_STATE, str(br), "la raiz de backups esta DENTRO (o contiene) "
-                          "el state root %s: un backup como root dejaria ficheros root:root en el "
-                          "estado vivo" % sr)]
-    return []
-
-
 def inspect_secret(path, *, gid=None, group: str = SERVICE_GROUP) -> list:
     """Politica SECRET: fichero root:<grupo de servicio>, modo <= 0640, no symlink.
 
@@ -1021,8 +1003,9 @@ def inspect_dedicated_state_root(state_root, declared: Optional[Mapping[str, Pat
 
 
 def inspect_legacy_backups(state_root) -> list:
-    """C-1 · ``<state>/backups`` con contenido es una precondicion que el operador resuelve
-    ANTES de parar nada (los backups viven fuera del state vivo; moverlos es decision suya)."""
+    """C-1 · ``<state>/backups`` con contenido (restos de versiones antiguas) es una precondicion
+    que el operador resuelve ANTES de parar nada. El producto NO hace copias (las hace el
+    operador desde Proxmox); que hacer con esos restos es decision suya, no del despliegue."""
     ruta = os.path.join(os.path.normpath(str(state_root)), "backups")
     if os.path.islink(ruta):
         return [Violation(SYMLINK, ruta, "es un enlace simbolico")]
@@ -1033,12 +1016,12 @@ def inspect_legacy_backups(state_root) -> list:
     except OSError as exc:
         return [Violation(UNREADABLE, ruta, "ilegible: %s" % exc.strerror)]
     if contenido:
-        return [Violation(OUTSIDE_STATE, ruta, "contiene %d elemento(s): los backups viven FUERA "
-                          "del state root (raiz separada, p. ej. %s, root:%s 0750). RECETA: "
-                          "`mkdir -p %s && mv %s/* %s/` (como root) y repita el despliegue; "
-                          "nada se ha parado ni tocado" % (len(contenido), DEFAULT_BACKUP_ROOT,
-                                                         SERVICE_GROUP, DEFAULT_BACKUP_ROOT, ruta,
-                                                         DEFAULT_BACKUP_ROOT))]
+        return [Violation(OUTSIDE_STATE, ruta, "contiene %d elemento(s): restos de copias de una "
+                          "version antigua. S9 Knowledge no hace copias (las hace el operador "
+                          "desde Proxmox) y los backups viven FUERA del state root. RECETA: "
+                          "muevalos (como root) a un destino suyo fuera del state root, p. ej. "
+                          "`mkdir -p <destino> && mv %s/* <destino>/`, y repita el despliegue; "
+                          "nada se ha parado ni tocado" % (len(contenido), ruta))]
     return []
 
 
@@ -1299,7 +1282,6 @@ _GETTERS = {
     "dir_mode": lambda: "%04o" % DIR_MODE,
     "umask": lambda: UNIT_UMASK,
     "subdirs": lambda: "\n".join(SERVICE_SUBDIRS),
-    "backup_root": lambda: DEFAULT_BACKUP_ROOT,
     "secrets_dir": lambda: SECRETS_DIR,
     "secret_dir_mode": lambda: "%04o" % SECRET_DIR_MODE,
     "secret_file_mode": lambda: "%04o" % SECRET_FILE_MAX_MODE,
@@ -1420,16 +1402,8 @@ def main(argv: Optional[list] = None) -> int:
                 env, "el env-file %s (rol %s)" % (os.path.basename(args.env_file), args.role))
         except RuntimeError as exc:
             viol.append(Violation(VAULT_DECLARATION, HEALTH_VAULT_AUTHORITY, str(exc)))
-        # C-1: la raiz de backups, por CUALQUIERA de sus dos nombres, fuera del state root.
-        for var_backup in BACKUP_ENVS:
-            backup = (env.get(var_backup) or "").strip()
-            if not backup:
-                continue
-            if not os.path.isabs(backup):
-                viol.append(Violation(NOT_ABSOLUTE, var_backup, "no es absoluta"))
-            else:
-                viol += [Violation(v.code, "%s=%s" % (var_backup, v.path), v.detail)
-                         for v in inspect_backup_root(backup, args.state_root)]
+        # Copias: EXCLUIDAS del producto (las hace el operador desde Proxmox). Una
+        # `S9K_BACKUP_*` que quede en un viewer.env antiguo no la lee nadie: no se valida.
         if args.role == "viewer":
             # C-1 y C-5: precondiciones del DISCO, aun en solo lectura y ANTES de parar nada
             # (viewer.env declara el superconjunto de rutas; worker.env se cruza con el).

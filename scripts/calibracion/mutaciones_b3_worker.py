@@ -85,6 +85,11 @@ T_ENV = "deploy/tests/test_worker_env_validacion.py"
 LIB_SH = "deploy/scripts/lib.sh"
 VALIDATE_SH = "deploy/scripts/validate_deploy.sh"
 README = "deploy/README.md"
+# Extractor semantico (Ollama) en la ingesta real.
+T_SEM = "data-engine/app/tests/test_ingesta_semantica_ollama.py"
+INGEST_V3 = "data-engine/app/jobs/handlers/ingest_v3.py"
+INGEST_CLI = "data-engine/app/knowledge_v3/pipeline/ingest_cli.py"
+SEMANTICA = "data-engine/app/jobs/semantica.py"
 
 
 def _sh(cmd: list) -> subprocess.CompletedProcess:
@@ -338,6 +343,51 @@ def _mq_contador_sin_reinicio(t):
     return mutar_en_funcion(t, "run", "            fallidas = 0\n", "            pass\n")
 
 
+
+
+# --- Extractor semantico en la ingesta real (Ollama) ---
+
+def _mo1_cliente_no_pasado(t):
+    """El handler construye el carril pero NO le pasa el cliente al nucleo."""
+    return mutar_en_funcion(
+        t, "_ingerir",
+        '            **({"ollama_client": carril.cliente} if carril is not None else {}),\n',
+        "")
+
+
+def _mo2_cliente_no_llega_a_la_config(t):
+    """`run_ingest` recibe el cliente y no lo pone en la configuracion."""
+    return mutar_en_funcion(t, "run_ingest", "        ollama_client=ollama_client,\n", "")
+
+
+def _mo3_error_tragado(t):
+    """El transporte se traga el fallo de Ollama y devuelve una respuesta vacia."""
+    ancla = ("        except Exception as exc:  # noqa: BLE001 - cualquier fallo de "
+             "transporte abre el circuito\n")
+    return mutar_en_funcion(
+        t, "_transporte", ancla,
+        ancla + '            return {"response": "{}", "model": self.config.model}\n')
+
+
+def _mo4_sin_circuito(t):
+    """Un fallo no abre el circuito: se reintenta por episodio."""
+    return mutar_en_funcion(t, "_transporte", "            self.caido = SIN_RESPUESTA\n",
+                            "            pass\n")
+
+
+def _mo5_sin_presupuesto(t):
+    """Cada llamada usa el plazo de la configuracion, sin acotarlo a lo que queda."""
+    return mutar_en_funcion(
+        t, "_transporte",
+        "            return self._base(url, payload, min(float(timeout), self._techo, restante))\n",
+        "            return self._base(url, payload, float(timeout))\n")
+
+
+def _mo6_sin_glosario_sigue_bloqueando(t):
+    return mutar_en_funcion(
+        t, "_desenlace",
+        '    cosecha = (CARENCIAS_DE_COSECHA - {"SIN_GLOSARIO"} if semantico_activo\n',
+        "    cosecha = (CARENCIAS_DE_COSECHA if semantico_activo\n")
 MUTACIONES = [
     ("M1 — `--loop` vuelve a `if once or limit` (daemon que termina al instante)",
      WORKER, _m1_loop_vuelve_a_once_or_limit, [T_DE, T_E2E],
@@ -427,6 +477,27 @@ MUTACIONES = [
     ("MQ — el contador de vueltas fallidas no se reinicia tras una buena",
      WORKER, _mq_contador_sin_reinicio, [T_DE],
      {"test_el_contador_de_vueltas_fallidas_se_reinicia_tras_una_buena": "CONTADOR SIN REINICIO"}),
+    # --- Extractor semantico en la ingesta real (Ollama) ---
+    ("MO1 — el handler no pasa el cliente de Ollama al nucleo",
+     INGEST_V3, _mo1_cliente_no_pasado, [T_SEM],
+     {"test_con_ollama_los_candidatos_del_modelo_llegan_a_la_cola_de_revision":
+          "SEMANTICO SIN CABLEAR"}),
+    ("MO2 — run_ingest no pone el cliente en la configuracion de la cadena",
+     INGEST_CLI, _mo2_cliente_no_llega_a_la_config, [T_SEM],
+     {"test_con_ollama_los_candidatos_del_modelo_llegan_a_la_cola_de_revision":
+          "SEMANTICO SIN CABLEAR"}),
+    ("MO3 — el fallo de Ollama se traga (cero mudo)",
+     SEMANTICA, _mo3_error_tragado, [T_SEM],
+     {"test_ollama_caido_se_declara_y_la_corrida_sigue_sin_colgarse": "OLLAMA CALLADO"}),
+    ("MO4 — un fallo de Ollama no abre el circuito (reintento por episodio)",
+     SEMANTICA, _mo4_sin_circuito, [T_SEM],
+     {"test_ollama_caido_se_declara_y_la_corrida_sigue_sin_colgarse": "OLLAMA REINTENTADO"}),
+    ("MO5 — la llamada no se acota al presupuesto que queda",
+     SEMANTICA, _mo5_sin_presupuesto, [T_SEM],
+     {"test_cada_llamada_se_acota_al_presupuesto_y_agotado_no_se_llama": "LLAMADA SIN ACOTAR"}),
+    ("MO6 — con el semantico activo SIN_GLOSARIO sigue decidiendo el desenlace",
+     INGEST_V3, _mo6_sin_glosario_sigue_bloqueando, [T_SEM],
+     {"test_con_semantico_sin_glosario_no_decide_el_desenlace": "SIN_GLOSARIO BLOQUEANTE"}),
 ]
 
 
@@ -437,7 +508,7 @@ def main() -> int:
               "(la restauración escribe sobre el fichero).")
         return 2
 
-    rc, salida = _correr([T_DE, T_DEPLOY, T_E2E, T_ENV])
+    rc, salida = _correr([T_DE, T_DEPLOY, T_E2E, T_ENV, T_SEM])
     cifras = _recuento(salida)
     if rc != 0 or not _ejecutado_de_verdad(cifras):
         print("ABORTA: los testigos no están verdes y ejecutados en la base "

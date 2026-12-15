@@ -81,6 +81,8 @@ TESTIGO = "viewer/tests/test_m1_varios_juegos.py"
 TESTIGO_ALTA = "viewer/tests/test_p3_juegos_y_glosario.py"
 TESTIGO_SELLADO = "viewer/tests/test_m1_sellado_juego_no_disponible.py"
 TESTIGO_N4 = "viewer/tests/test_m1_n4_regla_unica.py"
+#: Una partida es su carpeta, aunque esté vacía (`docs/89` §2-§3).
+TESTIGO_PARTIDAS = "viewer/tests/test_partidas_por_carpeta.py"
 #: Del motor: se corre en un pytest APARTE (el visor y el motor tienen cada uno
 #: su paquete `app` y no pueden convivir en el mismo proceso).
 TESTIGO_WORKER = "data-engine/app/tests/test_m1_revalidacion_del_juego.py"
@@ -530,6 +532,37 @@ MUTACIONES = [
         [TESTIGO_N4],
         ["test_la_plantilla_sin_perfil_no_es_un_juego"],
         "PLANTILLA_ES_JUEGO",
+    ),
+    (
+        "M39 — el catálogo vuelve a conocer solo las partidas con material "
+        "(una carpeta de partida vacía no se puede conceder)",
+        CATALOGO,
+        "        vistos.update(boveda_juegos.partidas_de_juego(carpeta))\n",
+        "        pass\n",
+        [TESTIGO_PARTIDAS],
+        ["test_el_catalogo_reconoce_la_partida_vacia_sin_cruzar_de_juego",
+         "test_el_admin_ve_y_concede_una_partida_vacia"],
+        "PARTIDA VACIA INVISIBLE",
+    ),
+    (
+        "M40 — la pantalla de juegos deja de listar las partidas",
+        ALTA,
+        "    juegos = [replace(j, partidas=tuple(boveda_juegos.partidas_de_juego(j.ruta)))\n",
+        "    juegos = [replace(j, partidas=())\n",
+        [TESTIGO_PARTIDAS],
+        ["test_la_pantalla_de_juegos_lista_las_partidas_de_cada_juego"],
+        "PARTIDA VACIA INVISIBLE",
+    ),
+    (
+        "M41 — cualquier entrada de `partidas/` (fichero, enlace, `_x`, `.x`) "
+        "cuenta como partida",
+        BOVEDA,
+        "    return [p.name for p in _entradas(raiz, False) if es_carpeta_de_partida(p)]\n",
+        "    return [p.name for p in _entradas(raiz, False)]\n",
+        [TESTIGO_PARTIDAS],
+        ["test_partidas_de_juego_cuenta_las_carpetas_vacias_y_nada_mas",
+         "test_no_se_concede_una_partida_que_no_es_carpeta"],
+        "PARTIDA VACIA INVISIBLE",
     ),
 ]
 

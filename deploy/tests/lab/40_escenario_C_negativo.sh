@@ -15,7 +15,6 @@
 #   C4 conflicto de estado   : decisions.jsonl distinto en release y en state root
 #   --- ronda 2 ---
 #   C5 (C-1) <state>/backups con contenido      -> STOP en 2b, ANTES de parar nada
-#   C6 (C-1) S9K_BACKUP_ROOT dentro del state   -> STOP en 2b
 #   C7 (C-5) entrada AJENA en el state root     -> STOP en 2b
 #   C8 (C-2) symlink legacy                     -> STOP en 5b SIN mover el primer fichero
 #   C9 (C-3) estado legacy en DOS sitios (distinto) -> STOP en 5b sin mover nada
@@ -148,9 +147,6 @@ caso_pre() {   # caso_pre <nombre> <preparar> <deshacer> <patron del STOP>
 # C5 · C-1: <state>/backups con contenido
 c5_preparar() { sudo install -d -m 0755 "${STATE}/backups"; printf 'copia' | sudo tee "${STATE}/backups/copia-lab.tar" >/dev/null; }
 c5_deshacer() { sudo rm -rf "${STATE}/backups"; }
-# C6 · C-1: S9K_BACKUP_ROOT (el alias que no se validaba) dentro del state root
-c6_preparar() { printf 'S9K_BACKUP_ROOT=%s/copias\n' "${STATE}" | sudo tee -a /etc/s9-knowledge/viewer.env >/dev/null; }
-c6_deshacer() { sudo sed -i '/^S9K_BACKUP_ROOT=/d' /etc/s9-knowledge/viewer.env; }
 # C7 · C-5: entrada de primer nivel AJENA en el state root
 c7_preparar() { sudo install -d -m 0755 "${STATE}/otra-aplicacion"; }
 c7_deshacer() { sudo rmdir "${STATE}/otra-aplicacion"; }
@@ -271,7 +267,6 @@ if [ "${S9K_LAB_C_SOLO_R2:-}" != "1" ]; then
 fi
 # ronda 2
 caso_pre C5-backups-en-el-state       c5_preparar c5_deshacer 'backups viven FUERA'
-caso_pre C6-backup-root-en-el-state   c6_preparar c6_deshacer 'S9K_BACKUP_ROOT=.*DENTRO'
 caso_pre C7-state-root-no-dedicado    c7_preparar c7_deshacer 'AJENAS'
 caso_5b_sin_mover C8-symlink-legacy   c8_preparar c8_deshacer 'STOP\[SYMLINK\]'
 caso_5b_sin_mover C9-legacy-duplicado c9_preparar c9_deshacer 'STOP\[ESTADO_LEGACY_DUPLICADO\]'

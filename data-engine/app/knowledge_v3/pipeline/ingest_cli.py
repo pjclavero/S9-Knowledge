@@ -118,7 +118,7 @@ from ..extraction.lexicon import Lexicon, LexiconEntry
 from ..multimodal.base import IngestOptions, SourceInput
 from ..multimodal.registry import default_registry
 from ..resolution.catalog import CatalogEntity, InMemoryEntityCatalog
-from .config import PipelineConfig
+from .config import LOCAL_WITH_OLLAMA, NO_OLLAMA, PipelineConfig
 from . import bridge
 from .errors import PipelineError
 from ..writer import exit_codes
@@ -428,12 +428,20 @@ def run_ingest(
     writer_env: Optional[dict] = None,
     review_proposals_dir: Optional[Path] = None,
     job_id: Optional[str] = None,
+    ollama_client: Any = None,
 ) -> dict:
     """Corre la cadena sobre UN fichero y devuelve el informe estructurado.
 
     `driver` presente = el mundo sale del GRAFO, no del fichero `--catalogo`.
     Leer no es escribir: con `apply=False` el driver solo se usa para la
     consulta de solo lectura del catalogo, y el writer sigue simulando.
+
+    `ollama_client` presente = el extractor SEMANTICO (el medido en
+    `docs/v3/12`, el mismo motor que el benchmark) corre ademas del
+    determinista, con proveedor `ollama` (LLM local, permitido por la
+    politica de proveedores). Todo lo que propone sale con `force_review`
+    y con su proveedor y modelo en `provider_trace`: a revision humana,
+    nunca a escritura. Sin cliente, la corrida es exactamente la de siempre.
     """
     # EQUIPO 6C. FAIL CLOSED lo antes posible: si el ambito es de partida y no
     # hay sesion de revelacion declarada, no se abre conexion, no se extrae y
@@ -566,6 +574,13 @@ def run_ingest(
         # sigue siendo del operador, no de este modulo.
         writer_env=dict(writer_env) if writer_env is not None else dict(os.environ),
         ablation="operator_ingest",
+        # EL CARRIL SEMANTICO, SOLO SI QUIEN LLAMA LO TRAE. Sin cliente la
+        # configuracion es byte a byte la de antes (`NO_OLLAMA`, sin cliente).
+        providers=LOCAL_WITH_OLLAMA if ollama_client is not None else NO_OLLAMA,
+        ollama_client=ollama_client,
+        # Un fallo del proveedor NO es contenido que revisar: se queda en los
+        # diagnosticos y el informe lo declara (`OLLAMA_NO_DISPONIBLE`).
+        semantic_abstain_on_failure=ollama_client is None,
     )
     case = SourceCase(
         source_id=path.name, source=source, ingest_options=options
