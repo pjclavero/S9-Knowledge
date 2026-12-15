@@ -673,9 +673,11 @@ def _banco_con_fuse_del_servicio(tmp_path: Path) -> _Banco:
     banco.fuse_del_servicio()
     # Sin esto el testigo no probaría nada: como root el punto NO es un directorio
     # ni un montaje visible por stat, y como el servicio sí, con los juegos dentro.
+    # (`stat -L`: el punto del banco es un enlace y el stat sin -L lo resolvería
+    # con lstat; el EACCES del host lo modela seguir el enlace.)
     q = shlex.quote
     p = q(str(banco.punto))
-    r = banco.correr("[ ! -d %s ] && ! stat %s >/dev/null 2>&1 && ! mountpoint -q %s"
+    r = banco.correr("[ ! -d %s ] && ! stat -L %s >/dev/null 2>&1 && ! mountpoint -q %s"
                      " && runuser -u s -- test -d %s && runuser -u s -- ls %s" % (p, p, p, p, p))
     assert "rc=0" in r.stdout and "juego-1" in r.stdout, "BANCO: no reproduce el FUSE del servicio: %s %s" % (
         r.stdout, r.stderr)
