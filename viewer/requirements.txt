@@ -24,3 +24,7 @@ httpx>=0.28.1,<1.0
 argon2-cffi>=25.1.0,<26.0
 # Validacion de los contratos review/ingest v1 (contracts/review-ingest/v1)
 jsonschema>=4.26.0,<5.0
+# Encargo D: el visor CIFRA las credenciales de los proveedores de IA que se dan
+# de alta desde la web (AES-GCM, `knowledge_v3/proveedores_ia.py`). Misma
+# version mayor que el lock del motor, que las DESCIFRA en el worker.
+cryptography>=51.0.1,<52.0

@@ -262,6 +262,8 @@ NAV: tuple[NavItem, ...] = (
     NavItem("Configuración", "admin_config", "admin", 22),
     # P3 · A12: alta de juego y edición de su glosario.
     NavItem("Juegos", "admin_juegos", "admin", 23),
+    # Encargo D: proveedores de IA por función, sin editar ficheros de entorno.
+    NavItem("Proveedores de IA", "admin_proveedores_ia", "admin", 24),
 ) + tuple(
     NavItem(s.nav_label, s.route_name, s.role, s.nav_order) for s in FEATURE_SLOTS
 )

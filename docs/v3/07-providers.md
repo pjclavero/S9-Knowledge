@@ -545,3 +545,41 @@ en lugar de mirar el primero. Queda anotado aquí, no escondido en el código.
 * **ASR y OCR no tienen proveedor real todavía.** Las capacidades están
   tipadas, enrutables y probadas con el mock; los proveedores deterministas
   (faster-whisper, tesseract) pertenecen al bloque multimodal.
+
+## 12. Proveedores desde la web (Encargo D, docs/v3/30 §D)
+
+Desde el Encargo D el worker **no decide con `S9K_OLLAMA_*`** con quién habla:
+en cada ingesta pide la cadena de la función `extraccion` a la configuración
+que la web guarda en **Admin → Proveedores de IA**.
+
+* **Almacén**: `knowledge_v3/proveedores_ia.py`, tablas `ia_*` del MISMO
+  `review.sqlite3` declarado que ya comparten visor y worker. Sin servicio
+  nuevo. Si el almacén nunca se configuró, se **siembra una vez** desde
+  `S9K_OLLAMA_*` (y NVIDIA si hay credencial): D10.
+* **Credenciales**: AES-GCM con clave derivada (HKDF) de la clave maestra que
+  crea el instalador (`deploy/README.md`, «Proveedores de IA desde la web»).
+  Se descifran en el momento de enviar; la web solo ve la pista.
+* **Resolver único**: `knowledge_v3/providers/cadena.py`. Reutiliza los
+  conectores que ya había (`OllamaClient` con `num_ctx`/`num_thread`/
+  `keep_alive` reales; `NvidiaProcessingProvider` para NVIDIA NIM y cualquier
+  servicio compatible con OpenAI, con su `base_url` y su credencial
+  inyectadas) y `RoutingPolicy.desde_configuracion`. Reglas: inactivo nunca;
+  **lo reservado (narrador, secreto, sin declarar) nunca a un remoto**, ni de
+  recambio ni bajo carga (tope en el código, no casilla); remoto solo con la
+  política de externos encendida en la web; local antes que remoto; recambio
+  ante transporte, 5xx, 429, timeout y 404 de modelo no habilitado (D4-D7).
+* **Derivación preventiva**: `knowledge_v3/providers/carga.py` mide PSI de
+  memoria y E/S, memoria disponible, `/api/ps` (modelo en frío), latencia,
+  cola y tamaño (con `external_processing.planner._select_mode`), con
+  histéresis entre trabajos. Bajo carga, lo público salta al siguiente
+  permitido antes de llamar al local; lo reservado espera con comprobaciones
+  espaciadas y, si no baja, falla con `IA_LOCAL_BAJO_CARGA_RESERVADO`.
+* **Trazabilidad**: cada decisión (proveedor y motivo) va al acuse del trabajo
+  (`enrutado_ia`) y a `ia_decisiones`, visible en la pantalla.
+
+Límites declarados: la atribución de la cadena es **conservadora** (si un
+remoto puede contestar, se declara externa y el extractor aplica su tope de
+confianza); el techo de concurrencia se impone **por proceso**; las funciones
+`revision` y `vision` se guardan pero hoy ningún proceso las consume (la
+pantalla lo dice); un servicio «compatible con OpenAI» es **siempre remoto**.
+Calibración: `scripts/calibracion/mutaciones_encargo_d_proveedores_ia.py`.

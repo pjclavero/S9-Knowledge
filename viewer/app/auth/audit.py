@@ -77,6 +77,20 @@ ALL_EVENT_TYPES += [
     WORKSPACE_SELECTED, WORKSPACE_ACCESS_GRANTED, WORKSPACE_ACCESS_REVOKED,
 ]
 
+# Encargo D — proveedores de IA administrados desde la web. Ningún evento lleva
+# la credencial: sólo si cambió («cambiada», «borrada», «sin cambios»).
+AI_PROVIDER_SAVED = "AI_PROVIDER_SAVED"
+AI_PROVIDER_STATE_CHANGED = "AI_PROVIDER_STATE_CHANGED"
+AI_PROVIDER_DELETED = "AI_PROVIDER_DELETED"
+AI_FUNCTION_ASSIGNED = "AI_FUNCTION_ASSIGNED"
+AI_POLICY_UPDATED = "AI_POLICY_UPDATED"
+AI_PROVIDER_TESTED = "AI_PROVIDER_TESTED"
+
+ALL_EVENT_TYPES += [
+    AI_PROVIDER_SAVED, AI_PROVIDER_STATE_CHANGED, AI_PROVIDER_DELETED,
+    AI_FUNCTION_ASSIGNED, AI_POLICY_UPDATED, AI_PROVIDER_TESTED,
+]
+
 # ---------------------------------------------------------------------------
 # Helpers de registro
 # ---------------------------------------------------------------------------

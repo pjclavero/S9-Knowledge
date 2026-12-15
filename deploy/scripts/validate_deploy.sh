@@ -176,6 +176,23 @@ validate_secret_file() {
 # validate_viewer_secrets <env_file>
 #   Combina CSRF + fichero de contraseña Neo4j (si se usa *_FILE).
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# validate_providers_key <fichero>
+#   Encargo D. La clave maestra de las credenciales de proveedores de IA: misma
+#   politica que cualquier SECRET (validate_secret_file) y, ademas, al menos 32
+#   caracteres utiles. Nunca imprime el valor, solo la longitud insuficiente.
+# ---------------------------------------------------------------------------
+validate_providers_key() {
+    local path="${1:?fichero}" n
+    validate_secret_file "${path}" || return 1
+    n="$(tr -d '[:space:]' < "${path}" | wc -c)"
+    if [ "${n}" -lt 32 ]; then
+        printf 'BLOCK(providers-key): la clave de proveedores de IA es demasiado corta (%s caracteres, minimo 32): %s\n' "${n}" "${path}" >&2
+        return 1
+    fi
+    return 0
+}
+
 validate_viewer_secrets() {
     local env_file="${1}" rc=0 pwfile
     validate_csrf_secret "${env_file}" || rc=1
@@ -673,6 +690,7 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
         csrf)    validate_csrf_secret "${2:?falta ruta viewer.env}" ;;
         secrets) validate_viewer_secrets "${2:?falta ruta viewer.env}" ;;
         secret-file) validate_secret_file "${2:?falta ruta fichero}" ;;
+        providers-key) validate_providers_key "${2:?falta ruta fichero}" ;;
         *) printf 'uso: validate_deploy.sh env|csrf|secrets <viewer.env> | https <viewer.env> [lab|production] | unit <unit> [current] | worker-env <worker.env> [viewer.env] | worker-unit <unit> [current] [release] [worker.env] | secret-file <path>\n' >&2; exit 2 ;;
     esac
 fi

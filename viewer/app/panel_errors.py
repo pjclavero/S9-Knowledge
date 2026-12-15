@@ -424,6 +424,16 @@ CATALOGO: dict[str, str] = {
         "de revision, asi que la ingesta no puede respetar lo que ya se ha "
         "decidido. No se ha ingerido nada. Avisa a quien administra el "
         "servicio.",
+    # --- proveedores de IA (Encargo D) ---
+    "IA_RESERVADO_SIN_PROVEEDOR_LOCAL":
+        "Esta fuente es material reservado y no hay ningun proveedor de IA local "
+        "disponible para ella. El material reservado nunca se envia a un "
+        "proveedor externo, asi que no se ha ingerido nada. Activa o da de alta "
+        "un proveedor local en «Proveedores de IA».",
+    "IA_LOCAL_BAJO_CARGA_RESERVADO":
+        "Esta fuente es material reservado y el servidor de IA local esta bajo "
+        "carga. El material reservado nunca se envia a un proveedor externo, asi "
+        "que la ingesta se reintentara cuando baje la carga. No se ha ingerido nada.",
     # --- varios juegos (M-1, N-4) ---
     "JUEGO_NO_DISPONIBLE":
         "El juego de esta ingesta ya no esta disponible en la boveda: o ya no "
@@ -458,6 +468,12 @@ CARENCIAS = {
         "la fuente, asi que esa parte solo tiene lo que reconoce el glosario. "
         "La ingesta ha seguido con el resto. Avisa a quien administra el "
         "servicio si se repite.",
+    # Encargo D: material reservado con el servidor local bajo carga a mitad de
+    # la corrida. No se deriva fuera: esa parte se queda sin semantica.
+    "IA_LOCAL_BAJO_CARGA":
+        "Parte de esta fuente es material reservado y el servidor de IA local "
+        "estaba bajo carga, asi que esa parte solo tiene lo que reconoce el "
+        "glosario. El material reservado nunca se envia a un proveedor externo.",
     "SIN_MENCIONES":
         "La fuente se leyo entera, pero ningun nombre del texto figura en el "
         "glosario: no se reconocio ni una sola mencion.",
