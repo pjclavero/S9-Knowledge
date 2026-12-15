@@ -207,6 +207,7 @@ INVENTARIO = {
     "data-engine/app/knowledge_v3/ledger/store.py": (2, "STATE", "ledger de la ingesta"),
     "data-engine/app/knowledge_v3/writer/audit.py": (3, "STATE", "auditoria del escritor (ruta que se le pasa)"),
     "data-engine/app/knowledge_v3/writer/idempotency.py": (4, "STATE", "indice de idempotencia del escritor"),
+    "data-engine/app/knowledge_v3/proveedores_ia.py": (3, "STATE", "S9K_V3_REVIEW_DATABASE_PATH: tablas ia_* (proveedores de IA, Encargo D) DENTRO de review.sqlite3, sin ruta nueva. Declarada: sqlite mode=rw/ro (no crea el fichero ni hace mkdir; si falta, AlmacenNoDisponible); el mkdir y el connect sin URI solo corren en desarrollo, sin declarar"),
     "data-engine/app/knowledge_v3/service_state.py": (7, "STATE", "sondas efimeras de acceso (se borran) + los creadores canonicos de estado privado (ensure_private_dir, create_private_file, open_private_write: modo EXACTO de la autoridad y rechazo de root bajo el state root)"),
     # Alcanzables por importacion estatica pero NO ejecutados en la ruta del
     # worker (modulos de herramientas): sus escrituras estan DECLARADAS, no ocultas.

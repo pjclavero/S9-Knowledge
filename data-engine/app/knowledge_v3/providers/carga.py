@@ -142,13 +142,14 @@ def paginas_estimadas(tamano_bytes: Optional[int]) -> Optional[int]:
 def modo_del_planificador(paginas: Optional[int], umbrales: dict) -> tuple:
     """El planificador de la rafaga externa, con los umbrales del almacen.
 
-    Se REUTILIZA `external_processing.planner._select_mode`: mismo criterio
+    Se REUTILIZA `_select_mode` del planificador (`external_processing.
+    seleccion_de_modo`, que `planner` reexporta): mismo criterio
     (LOCAL / HYBRID / BURST) y mismos reason_codes que el orquestador de
     rafaga; solo cambian los umbrales, que aqui salen de la web y no del
     entorno.
     """
     from external_processing.models import ProcessingMode  # noqa: PLC0415
-    from external_processing.planner import PlannerConfig, SourceLoad, _select_mode  # noqa: PLC0415
+    from external_processing.seleccion_de_modo import PlannerConfig, SourceLoad, _select_mode  # noqa: PLC0415
 
     if paginas is None:
         return ProcessingMode.LOCAL, ("SIZE_UNKNOWN",)

@@ -208,10 +208,12 @@ def test_D7_todos_caidos_es_un_error_claro_y_no_un_vacio():
     registro: list = []
     cadena = _cadena(_cfg(_prov("l1"), _prov("l2")), "player", registro,
                      fallan=("l1", "l2"))
-    with pytest.raises(ProviderUnavailable) as info:
+    # El codigo se comprueba por CONDUCTA (la decision registrada, que es lo que
+    # el acuse publica), no por la redaccion del mensaje; que se probaron los
+    # dos lo dice `registro`.
+    with pytest.raises(ProviderUnavailable):
         cadena.complete_json(PETICION)
-    texto = str(info.value)
-    assert "TODOS_LOS_PROVEEDORES_FALLARON" in texto and "l1" in texto and "l2" in texto
+    assert cadena.decisiones[("ninguno", "TODOS_LOS_PROVEEDORES_FALLARON")] == 1
     assert registro == ["l1", "l2"]
     assert cadena.caido is not None
     # Y con el circuito abierto, la siguiente llamada falla sin llamar a nadie.
