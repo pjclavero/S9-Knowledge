@@ -171,5 +171,7 @@ Si algún paquete no se puede leer, no borra nada.
 retira fuentes: los paquetes son inmutables y una reingesta escribe uno nuevo.
 Por eso un recorte se conserva hasta que el operador quite a mano los paquetes
 que lo citan. Entonces lo borra la siguiente ingesta de ese juego, no el
-borrado del paquete. Deshacer una aplicación (G-1, #310) se coordina cuando
-entre en `main`.
+borrado del paquete. Deshacer una aplicación (G-1) sí los quita: tras una
+reversión limpia se borran los recortes que citan los paquetes de ese trabajo
+y ningún paquete de otro trabajo del juego. Una reversión que no termina
+limpia no borra ninguno.

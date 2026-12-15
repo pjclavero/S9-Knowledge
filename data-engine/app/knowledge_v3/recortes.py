@@ -27,8 +27,9 @@ lo que viva un paquete de su juego que lo cite: al terminar cada exportacion,
 `purgar_recortes_huerfanos` borra los recortes del juego que ya no cita
 NINGUN paquete del almacen (un paquete quitado o sustituido, una fuente
 retirada). Hoy el producto no quita paquetes ni retira fuentes: si lo hace el
-operador a mano, la siguiente ingesta del juego limpia. Lo que deshaga G-1
-(#310) se coordina cuando entre en `main`.
+operador a mano, la siguiente ingesta del juego limpia. Al DESHACER (G-1) lo
+que aplico un trabajo, `retirar_recortes_del_trabajo` borra los recortes que
+citan los paquetes de ESE trabajo y que no cita el paquete de ningun otro.
 
 QUE NO HACE
 -----------
@@ -321,6 +322,49 @@ def purgar_recortes_huerfanos(base: Path, workspace: str) -> int:
     return borrados
 
 
+def retirar_recortes_del_trabajo(base: Path, workspace: str, job_id: str) -> int:
+    """G-1. Borra los recortes que dejo el trabajo `job_id` en `workspace`. Cuantos.
+
+    Son los de los fragmentos que citan los paquetes de ESE trabajo (los que
+    llevan `run.job_id == job_id`). Un fragmento que cita tambien el paquete de
+    OTRO trabajo del juego (la misma fuente ingerida dos veces) sigue haciendo
+    falta y no se toca; los de otro juego viven en otra carpeta. FALLA CERRADA,
+    como la purga: si un paquete del juego no se puede leer, no se borra nada
+    (no se sabe lo que cita).
+    """
+    base = Path(base)
+    if not job_id:
+        return 0
+    prefijo = f"{workspace}--"
+    try:
+        paquetes = [p for p in base.iterdir()
+                    if p.name.startswith(prefijo) and p.suffix == ".json" and p.is_file()]
+    except OSError:
+        return 0
+    propios: set[str] = set()
+    ajenos: set[str] = set()
+    for paquete in paquetes:
+        try:
+            documento = json.loads(paquete.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return 0
+        if not isinstance(documento, dict) or documento.get("workspace") != workspace:
+            continue
+        corrida = documento.get("run") if isinstance(documento.get("run"), dict) else {}
+        if corrida.get("job_id") == job_id:
+            propios |= citados_de(documento)
+        else:
+            ajenos |= citados_de(documento)
+    borrados = 0
+    for fragment_id in sorted(propios - ajenos):
+        try:
+            ruta_del_recorte(base, workspace, fragment_id).unlink()
+        except OSError:  # ya no estaba, o no se pudo: no cuenta como borrado
+            continue
+        borrados += 1
+    return borrados
+
+
 def guardar_recortes_de_la_corrida(
     run: Any,
     base: Optional[Path],
@@ -348,5 +392,5 @@ __all__ = [
     "LADO_MAXIMO", "MAX_RECORTES_POR_CORRIDA", "RECORTES_DIRNAME", "ResultadoDeRecortes",
     "caja_valida", "citados_de", "citados_del_paquete", "guardar_recortes",
     "guardar_recortes_de_la_corrida", "pagina_para_recortes", "purgar_recortes_huerfanos",
-    "recortar",
+    "recortar", "retirar_recortes_del_trabajo",
 ]

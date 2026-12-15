@@ -65,6 +65,10 @@ verde: sin grafo no se ha medido nada.
   M41 se retira el `.review-*.tmp` de otro exportador.
   M42 con la auth apagada, cada rechazo anonimo se persiste.
   M44 la transaccion de Neo4j de la reversion, sin tope.
+  Punto 4 de la revision de #309 (F-1 sobre J-1/G-1):
+  M45 el binario del OCR (`_proceso`) sale del grupo del hijo: cancelar o
+      vencer el plazo no lo mata.
+  M46 deshacer un apply deja en disco los recortes de region de su trabajo.
 
 Uso: python3 scripts/calibracion/mutaciones_j1_g1_acciones_y_deshacer.py
 """
@@ -113,6 +117,7 @@ ALMACEN = "viewer/app/services/v3_review_store.py"
 JOBS_ACCIONES = "viewer/app/jobs_acciones.py"
 AUDITORIA = "viewer/app/auditoria_operaciones.py"
 PLANTILLA_TRABAJO = "viewer/app/templates/chassis/operations_trabajo.html"
+PROCESO_OCR = "data-engine/app/knowledge_v3/multimodal/providers/_proceso.py"
 
 
 def _sh(cmd: list[str]) -> subprocess.CompletedProcess:
@@ -442,6 +447,17 @@ def _m44(t):
         "session.begin_transaction()")
 
 
+def _m45(t):
+    """El binario del OCR sale del grupo del hijo (revision de #309, punto 4)."""
+    return mutar_en_funcion(t, "ejecutar", "stdin=subprocess.DEVNULL,",
+                            "stdin=subprocess.DEVNULL, process_group=0,")
+
+
+def _m46(t):
+    """Deshacer no retira los recortes de su trabajo (revision de #309, punto 4)."""
+    return _anular(t, "revertir", "retirar_recortes_del_trabajo(")
+
+
 def _m26(t):
     return mutar_en_funcion(
         t, "fila_por_apply_id",
@@ -614,6 +630,15 @@ MUTACIONES = [
     ("M44 — la transaccion de la reversion sin tope (P2)", CLI_ROLLBACK, _m44,
      (G + "test_la_transaccion_de_la_reversion_tiene_tope",),
      ["test_la_transaccion_de_la_reversion_tiene_tope"], "G1-P2-tope:"),
+    ("M45 — el binario del OCR sale del grupo del hijo: sobrevive (punto 4 de #309)",
+     PROCESO_OCR, _m45,
+     (J + "test_el_binario_del_ocr_muere_al_cancelar_el_trabajo",
+      J + "test_el_binario_del_ocr_muere_al_vencer_el_plazo_del_trabajo"),
+     ["test_el_binario_del_ocr_muere_al_cancelar_el_trabajo",
+      "test_el_binario_del_ocr_muere_al_vencer_el_plazo_del_trabajo"], "J1-F1-ocr:"),
+    ("M46 — deshacer deja los recortes de region de su trabajo (punto 4 de #309)",
+     APPLY, _m46, (W + "test_deshacer_retira_los_recortes_que_dejo_ese_trabajo",),
+     ["test_deshacer_retira_los_recortes_que_dejo_ese_trabajo"], "G1-F2-recortes:"),
 ]
 
 

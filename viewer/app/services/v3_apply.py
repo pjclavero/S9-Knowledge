@@ -1288,6 +1288,38 @@ def _modulo_de_reversion():
     return cli_rollback
 
 
+def retirar_recortes_del_trabajo(workspace: str, job_id: Any) -> int:
+    """G-1 + F-2: lo DESHECHO deja de necesitar los recortes de su trabajo.
+
+    Por la pieza del motor (`knowledge_v3.recortes.retirar_recortes_del_trabajo`),
+    sobre el MISMO almacen en el que la ingesta los dejo (`app.recortes.almacen`).
+    Solo se llama tras una reversion LIMPIA. No cambia el desenlace: lo que ya se
+    deshizo en el grafo esta deshecho; un recorte que no se pudo quitar se dice
+    en el log y lo retira la purga de la siguiente ingesta del juego si ningun
+    paquete lo cita.
+    """
+    if not job_id:
+        return 0
+    try:
+        from app import recortes as recortes_del_visor  # noqa: PLC0415
+
+        base = recortes_del_visor.almacen()
+        if base is None:
+            return 0
+        with _PUENTE:
+            raiz = Path(__file__).resolve().parents[3] / "data-engine" / "app"
+            if raiz.is_dir() and str(raiz) not in sys.path:
+                sys.path.insert(0, str(raiz))
+        from knowledge_v3 import recortes as recortes_del_motor  # noqa: PLC0415
+
+        return recortes_del_motor.retirar_recortes_del_trabajo(
+            Path(base), workspace, str(job_id))
+    except Exception as exc:  # noqa: BLE001 - lo deshecho ya esta deshecho
+        log.warning("no se pudieron retirar los recortes del trabajo %s: %s",
+                    job_id, type(exc).__name__)
+        return 0
+
+
 class _Latido:
     """Renueva el latido de una reserva (`applying` / `rolling_back`) desde un
     HILO APARTE mientras quien la tiene trabaja, tambien mientras espera a
@@ -2781,6 +2813,8 @@ class ReviewApplyService:
             raise ApplyError("ROLLBACK_RESULT_AFTER_RELEASE", str(acta.get("outcome")))
         if not ok:
             raise ApplyError(codigo_de_desenlace(acta), str(acta.get("outcome")))
+        # F-2: lo deshecho se lleva los recortes de region que dejo su trabajo.
+        retirar_recortes_del_trabajo(workspace, fila.get("job_id"))
         return {"aviso": "PLAN_ROLLED_BACK", "hechos": acta.get("hechos") or {}}
 
     def _driver_factory(self):

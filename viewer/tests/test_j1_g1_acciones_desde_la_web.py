@@ -560,6 +560,78 @@ def test_un_deshacer_que_no_termina_limpio_se_dice_y_se_puede_repetir(
     assert _fila_de_plan(almacenes["base"])["state"] == "rolled_back"
 
 
+def _paquete_con_regiones(propuestas, digito: str, *, workspace: str, job_id: str,
+                          fragmentos) -> None:
+    """Un paquete de revision con la FORMA del exportador que cita regiones (F-2):
+    cada evidencia con caja lleva su `fragment_id`, y el sobre su corrida."""
+    propuestas.mkdir(parents=True, exist_ok=True)
+    caja = {"x": 0.1, "y": 0.1, "width": 0.5, "height": 0.2}
+    documento = {
+        "workspace": workspace,
+        "run": {"job_id": job_id},
+        "items": [{"evidence": {"start": 0, "end": 1, "literal_text": "x",
+                                "bbox": dict(caja), "fragment_id": f}}
+                  for f in fragmentos],
+        "resolved": [],
+    }
+    (propuestas / f"{workspace}--{digito * 64}.json").write_text(
+        json.dumps(documento), encoding="utf-8")
+
+
+def test_deshacer_retira_los_recortes_que_dejo_ese_trabajo(
+    real_app, paneles_on, cola, operador, almacenes, monkeypatch, reversion_doble
+):
+    """G-1 + F-2 (punto 4 de la revision de #309): al deshacer LIMPIO un apply se
+    borran los recortes de region que dejo SU trabajo. No los que cita tambien
+    otro trabajo del juego, ni los de otro juego; y un deshacer que no termina
+    limpio no borra ninguno."""
+    from app import recortes
+
+    fila = _aplicado(operador, cola, almacenes, monkeypatch)
+    job_id = fila["job_id"]
+    propuestas = almacenes["propuestas"]
+    _paquete_con_regiones(propuestas, "a", workspace=WS, job_id=job_id,
+                          fragmentos=["frag:propio", "frag:compartido"])
+    _paquete_con_regiones(propuestas, "b", workspace=WS, job_id="otro-trabajo",
+                          fragmentos=["frag:compartido", "frag:ajeno"])
+    _paquete_con_regiones(propuestas, "c", workspace="ws-otro-juego", job_id=job_id,
+                          fragmentos=["frag:propio"])
+    base = recortes.almacen()
+    assert base is not None and base.resolve() == propuestas.resolve(), (base, propuestas)
+    ficheros = {
+        (ws, f): recortes.ruta(base, ws, f)
+        for ws, f in ((WS, "frag:propio"), (WS, "frag:compartido"), (WS, "frag:ajeno"),
+                      ("ws-otro-juego", "frag:propio"))
+    }
+    for ruta in ficheros.values():
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_bytes(recortes.FIRMA_PNG + b"recorte")
+
+    # Un deshacer que NO termina limpio no toca ningun recorte.
+    reversion_doble["respuesta"]["acta"] = {
+        "ok": False, "outcome": "INCOMPLETE", "report": {"executed": ["x"]},
+        "hechos": {"deleted_nodes": 1, "residues": 1}, "_rc": 1,
+    }
+    assert _aviso_de(_deshacer(operador, token=_csrf(operador))) == "ROLLBACK_INCOMPLETE"
+    quedan = sorted(k for k, r in ficheros.items() if r.exists())
+    assert quedan == sorted(ficheros), (
+        f"G1-F2-recortes: un deshacer INCOMPLETO borro recortes: quedan {quedan}")
+
+    reversion_doble["respuesta"]["acta"] = {
+        "ok": True, "outcome": "ROLLED_BACK", "report": {"executed": []},
+        "hechos": {"deleted_nodes": 1}, "_rc": 0,
+    }
+    assert _aviso_de(_deshacer(operador, token=_csrf(operador))) == "PLAN_ROLLED_BACK"
+    assert not ficheros[(WS, "frag:propio")].exists(), (
+        "G1-F2-recortes: deshacer el apply deja en disco el recorte de region que "
+        "genero su trabajo")
+    vivos = {k for k, r in ficheros.items() if r.exists()}
+    assert vivos == {(WS, "frag:compartido"), (WS, "frag:ajeno"),
+                     ("ws-otro-juego", "frag:propio")}, (
+        f"G1-F2-recortes: deshacer borro un recorte que no era solo de su trabajo: "
+        f"quedan {sorted(vivos)}")
+
+
 def test_sin_documento_no_se_ofrece_y_se_dice(
     real_app, paneles_on, cola, operador, almacenes, monkeypatch, reversion_doble
 ):
