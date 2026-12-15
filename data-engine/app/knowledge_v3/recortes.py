@@ -346,7 +346,7 @@ def retirar_recortes_del_trabajo(base: Path, workspace: str, job_id: str) -> int
     for paquete in paquetes:
         try:
             documento = json.loads(paquete.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (ValueError, OSError):  # ilegible: no se sabe lo que cita
             return 0
         if not isinstance(documento, dict) or documento.get("workspace") != workspace:
             continue
