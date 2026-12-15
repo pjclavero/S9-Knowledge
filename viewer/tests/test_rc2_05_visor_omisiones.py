@@ -1215,7 +1215,7 @@ def _servicio_con_existentes(tmp_path, monkeypatch):
     monkeypatch.setattr(va, "load_proposals", lambda directorio, **_: propuestas)
     monkeypatch.setattr(servicio, "_habilitado", lambda workspace: True)
     monkeypatch.setattr(servicio, "_aprobadas",
-                        lambda workspace, job_id: (propuestas, {"p1": "d1", "p2": "d2"}, 0, []))
+                        lambda workspace, job_id, autores=None: (propuestas, {"p1": "d1", "p2": "d2"}, 0, []))
     return servicio, almacen
 
 
@@ -1311,7 +1311,7 @@ def test_301_varios_juegos_el_sellado_lee_solo_el_juego_de_la_corrida(
     servicio.review = SimpleNamespace(proposals_dir=tmp_path)
     monkeypatch.setattr(va.ReviewApplyService, "store", property(lambda self: almacen))
     monkeypatch.setattr(servicio, "_aprobadas",
-                        lambda workspace, job_id: ([propuesta], {"p1": "d1"}, 0, []))
+                        lambda workspace, job_id, autores=None: ([propuesta], {"p1": "d1"}, 0, []))
     antes = len(_grafo_de_mentira.consultas)
     try:
         servicio.sellar(workspace=WS, job_id=JOB)
