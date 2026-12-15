@@ -114,6 +114,9 @@ from knowledge_v3.driver_neo4j import (
 # PLAZO Y TOPE DE MEMORIA DE LA CORRIDA (P2-1): la corrida va en un proceso hijo.
 from jobs import limites
 
+# EL EXTRACTOR SEMANTICO (Ollama), SOLO SI EL WORKER LO DECLARA. Ver `jobs/semantica.py`.
+from jobs import semantica
+
 log = logging.getLogger("jobs.handlers.ingest_v3")
 
 __all__ = ["IngestV3Error", "handle_ingest_v3", "JOB_TYPE", "CODIGOS"]
@@ -652,7 +655,7 @@ def _paginas_del_pdf(report: dict) -> dict:
     }
 
 
-def _desenlace(resumen: dict, carencias: list) -> tuple:
+def _desenlace(resumen: dict, carencias: list, *, semantico_activo: bool = False) -> tuple:
     """El codigo y la frase del acuse. FUNCION PURA: cinco ramas, sin huecos.
 
     VIVE APARTE POR UNA RAZON MEDIDA. Cuando esto era un `if/elif` dentro del
@@ -743,7 +746,13 @@ def _desenlace(resumen: dict, carencias: list) -> tuple:
     #    extrajo nada --seria el error SIMETRICO, y mandaria al operador a
     #    revisar un glosario que funciona-- y no se tranquiliza: el motor sabe
     #    por que no llego.
-    if any(c in CARENCIAS_DE_COSECHA for c in carencias):
+    #
+    #    CON EL EXTRACTOR SEMANTICO ACTIVO, `SIN_GLOSARIO` NO EXPLICA NADA: el
+    #    semantico propone menciones sin glosario. Se sigue publicando (lo dice
+    #    `carencias`), pero no decide esta rama.
+    cosecha = (CARENCIAS_DE_COSECHA - {"SIN_GLOSARIO"} if semantico_activo
+               else CARENCIAS_DE_COSECHA)
+    if any(c in cosecha for c in carencias):
         menciones = resumen["menciones"]
         return "INGEST_OK", (
             f"La ingesta ha terminado y ha reconocido {menciones} "
@@ -1222,6 +1231,11 @@ def _ingerir(fuente: Path, perfil: Path, catalogo: Optional[Path],
     # corrida: si el grafo no se puede mirar, esta ingesta no puede producir un
     # plan proyectable y no tiene sentido empezarla.
     driver_lectura = _driver_de_observacion()
+    # EL EXTRACTOR SEMANTICO, SI EL WORKER DECLARA `S9K_OLLAMA_URL`. Se
+    # construye AQUI, en el hijo: su presupuesto de tiempo cuenta desde el
+    # arranque de la corrida y es una fraccion del plazo del trabajo.
+    carril = semantica.carril_desde_entorno(
+        presupuesto_s=limites.max_segundos() * semantica.FRACCION_DEL_PLAZO)
     try:
         report = run_ingest(
             fuente,
@@ -1231,6 +1245,9 @@ def _ingerir(fuente: Path, perfil: Path, catalogo: Optional[Path],
             # Solo viaja cuando hace falta: con perfil la llamada es la de
             # siempre.
             **({"profile_doc": _perfil_por_defecto(workspace)} if perfil is None else {}),
+            # Igual que el perfil: el cliente SOLO viaja si hay carril. Sin
+            # `S9K_OLLAMA_URL` la llamada al nucleo es la de siempre.
+            **({"ollama_client": carril.cliente} if carril is not None else {}),
             catalog_path=catalogo,
             workspace=workspace,
             partida_id=partida_id,
@@ -1338,7 +1355,27 @@ def _ingerir(fuente: Path, perfil: Path, catalogo: Optional[Path],
         carencias.append("PDF_PAGINAS_SIN_TEXTO")
     if resumen.get("paginas_ilegibles_no_leidas"):
         carencias.append("PDF_PAGINAS_ILEGIBLES")
-    codigo, mensaje = _desenlace(resumen, carencias)
+    if carril is not None:
+        # QUIEN PROPUSO Y SI CONTESTO. El informe del motor ya cuenta, por su
+        # `provider_trace`, que proveedor y modelo produjo cada mencion y cada
+        # claim; aqui se publica, junto a lo que el propio carril observo.
+        resumen["extractor_semantico"] = carril.declaracion()
+        # Un MAPA (proveedor · modelo · extractor -> cuantas), que es lo que el
+        # acuse del panel sabe pintar como `clave=valor`.
+        resumen["origen_de_las_propuestas"] = {
+            "%s · %s · %s" % (fila.get("proveedor") or "sin proveedor",
+                              fila.get("modelo") or "sin modelo",
+                              fila.get("extractor") or "sin extractor"):
+            "%s menciones, %s claims" % (fila.get("menciones", 0), fila.get("claims", 0))
+            for fila in (report.get("origen_de_las_propuestas") or [])
+            if isinstance(fila, dict)
+        }
+        # Si el carril vio caer a Ollama, se dice AUNQUE el informe no lo
+        # hubiera declarado: el circuito es un hecho observado aqui.
+        if carril.caido is not None and "OLLAMA_NO_DISPONIBLE" not in carencias:
+            carencias.append("OLLAMA_NO_DISPONIBLE")
+    codigo, mensaje = _desenlace(resumen, carencias,
+                                 semantico_activo=carril is not None)
     cola = report.get("cola_de_revision")
     return {
         "ok": True,

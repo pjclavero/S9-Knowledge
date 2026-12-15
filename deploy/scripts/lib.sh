@@ -993,20 +993,6 @@ preparar_secretos_del_servicio() {
 }
 
 # ---------------------------------------------------------------------------
-# preparar_raiz_de_backups <ruta>
-#   §10 · BACKUP separado del state vivo: root:<grupo> 0750 (el healthcheck lee, no escribe).
-#   Rechaza una ruta dentro del state root. No toca el contenido.
-# ---------------------------------------------------------------------------
-preparar_raiz_de_backups() {
-    local ruta="${1:?ruta}" grupo
-    grupo="$(servicio_cifra service_group)" || return 1
-    case "$(realpath -m -- "${ruta}")/" in
-        "$(realpath -m -- "${S9K_STATE_ROOT}")"/*) err "la raíz de backups ${ruta} está DENTRO del state root"; return 1 ;;
-    esac
-    install -d -m 0750 -o root -g "${grupo}" "${ruta}"
-}
-
-# ---------------------------------------------------------------------------
 # verificar_procesos_no_root <unit>...
 #   H-06 §13 / N8. El proceso VIVO de cada unidad corre como el usuario de
 #   servicio: ni root ni otro. Lee /proc/<MainPID>/status (no la unidad).

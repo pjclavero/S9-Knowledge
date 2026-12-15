@@ -223,6 +223,37 @@ def workspace_de_carpeta(carpeta: Path, leer_json=None) -> str:
     return carpeta.name
 
 
+#: La carpeta de las partidas dentro de una carpeta de juego (`docs/89` §2).
+CARPETA_PARTIDAS = "partidas"
+
+
+def es_carpeta_de_partida(ruta: Path) -> bool:
+    """¿Es `ruta` (hija de `<juego>/partidas/`) una partida? Misma regla que un juego.
+
+    No empieza por `_` ni por `.` y no es un enlace simbólico: lo que hay
+    detrás de un enlace no es una carpeta de la bóveda.
+    """
+    return es_carpeta_de_juego(ruta)
+
+
+def partidas_de_juego(carpeta: Path) -> list:
+    """Nombres de las partidas de una carpeta de juego, ordenados.
+
+    UNA PARTIDA ES SU CARPETA (`docs/89` §2-§3): `<juego>/partidas/<p>/` es la
+    partida `<p>` AUNQUE ESTÉ VACÍA. Hasta ahora una partida solo existía si
+    tenía algún fichero clasificable dentro: una partida recién creada, sin
+    material todavía, no salía en ningún selector y no se podía conceder.
+
+    `partidas/` ausente, ilegible o que no es carpeta (o es un enlace) = ninguna
+    partida; no se distingue aquí «no se puede mirar» porque quien llama ya
+    sabe si la carpeta de juego se puede leer.
+    """
+    raiz = carpeta / CARPETA_PARTIDAS
+    if raiz.is_symlink() or not raiz.is_dir():
+        return []
+    return [p.name for p in _entradas(raiz, False) if es_carpeta_de_partida(p)]
+
+
 def declaraciones(raiz: Path, leer_json=None) -> list:
     """`[(carpeta, workspace)]` de cada carpeta de juego que declara uno (por perfil o por nombre)."""
     salida = []

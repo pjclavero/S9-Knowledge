@@ -206,7 +206,7 @@ def test_health(boveda):
     from app.health import checks
 
     caso, raiz = boveda
-    _estado, _motivo, carpetas, _configurada = checks._sondear_boveda(str(raiz), "0")
+    _estado, _motivo, carpetas, _configurada, _contrato = checks._sondear_boveda(str(raiz), "0")
     esperadas = {"l5r", "trudvang"} | ({"l5r-copia"} if caso == "repetido" else set())
     assert set(carpetas) == esperadas, (
         f"{caso}: el health diagnostica como juego una carpeta que no lo es: "

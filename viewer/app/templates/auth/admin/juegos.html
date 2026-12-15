@@ -49,7 +49,7 @@
 
     <table style="width:100%;border-collapse:collapse;">
       <thead>
-        <tr><th style="text-align:left;">Carpeta</th><th style="text-align:left;">Juego</th><th style="text-align:left;">Estado</th><th></th></tr>
+        <tr><th style="text-align:left;">Carpeta</th><th style="text-align:left;">Juego</th><th style="text-align:left;">Estado</th><th style="text-align:left;">Partidas</th><th></th></tr>
       </thead>
       <tbody>
       {% for j in juegos %}
@@ -62,6 +62,14 @@
             {% elif j.estado == JUEGO_REPETIDO %}Juego repetido: {{ j.causa | e }}
             {% else %}Perfil con errores: {{ j.causa | e }}{% endif %}
           </td>
+          {# UNA PARTIDA ES SU CARPETA: `partidas/<p>/`, aunque esté vacía (docs/89 §2-§3). #}
+          <td data-role="partidas" data-partidas-total="{{ j.partidas | length }}">
+            {% if j.partidas %}
+              <ul style="margin:0;padding-left:1rem;">
+                {% for p in j.partidas %}<li data-partida-carpeta="{{ loop.index }}">{{ etiqueta_partida(j.workspace, p) | e }}</li>{% endfor %}
+              </ul>
+            {% else %}Ninguna todavía{% endif %}
+          </td>
           <td>
             {% if j.estado == DADO_DE_ALTA %}
               <a href="/admin/juegos/glosario?juego={{ j.carpeta | urlencode }}">Editar glosario</a>
@@ -71,7 +79,7 @@
         {% if j.estado == SIN_ALTA and not alta_cerrada %}
         {% set ident, fijo = identificadores[j.carpeta] %}
         <tr>
-          <td colspan="4">
+          <td colspan="5">
             <form method="post" action="/admin/juegos/nuevo" style="margin:.5rem 0 1rem 1rem;">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="hidden" name="carpeta" value="{{ j.carpeta | e }}">
@@ -110,7 +118,7 @@
         </tr>
         {% endif %}
       {% else %}
-        <tr><td colspan="4">La bóveda no tiene ninguna carpeta de juego.</td></tr>
+        <tr><td colspan="5">La bóveda no tiene ninguna carpeta de juego.</td></tr>
       {% endfor %}
       </tbody>
     </table>

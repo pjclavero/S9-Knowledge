@@ -54,7 +54,7 @@ Ninguno de estos programas implica despliegue en VM105: son estado de `main`
 | Restore real de VM105 desde `vzdump` (2026-08-08) | **ENSAYADO** | Copia del 2026-08-02 restaurada a VMID de prueba sin red: `zstd` OK, 70 GiB en **8,2 min**, `e2fsck` limpio, arranque en 23 s, `auth.db` íntegro. **No** se validó el contenido semántico del grafo ni la validez funcional de los secretos. |
 | RTO hasta servicio | **SIN MEDIR** | 8,2 min es la fase de restore, no el tiempo hasta volver a dar servicio. |
 | Copia fuera del chasis | **NO EXISTE — P0 abierto** | Las copias viven en el mismo servidor físico que protegen. El hipervisor de la VM **no** es off-host. |
-| Backup automático | **PROPUESTO, SIN ACTIVAR** | `deploy/propuestas/backup-automatico/`; su puerta exige ensayo de fallos destructivos y una segunda ejecución idempotente. |
+| Backup automático | **EXCLUIDO DEL PRODUCTO** (orden del operador) | Copias de seguridad: EXCLUIDAS del producto; las hace el operador desde Proxmox. S9 Knowledge no instala copias, ni timers, ni pruebas de restore, y su control de salud no las vigila. |
 
 ## Legacy (v1/v2)
 

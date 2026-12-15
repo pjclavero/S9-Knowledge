@@ -23,7 +23,7 @@ propia:
 * biblioteca: `sources_catalog` (`raiz_de_bovedas`, `_exigir_montaje`,
   `directorio_de_fuentes`, `ubicacion_declarada`) y `vault_mount.inspeccionar`;
 * rutas de estado: sus resolvedores (`v3_review`, `jobs_client`,
-  `AuthSettings`, `service_state`); copias: `health.runner.raiz_de_copias`.
+  `AuthSettings`, `service_state`). Copias: EXCLUIDAS del producto (Proxmox).
 
 Un valor que solo tiene espacios se ensena como tal: lo que se pinta es lo que
 el producto usa, no una version limpiada que el producto no ve.
@@ -324,7 +324,6 @@ def _aplicar() -> dict:
 def _rutas_de_estado() -> list[dict]:
     from app import jobs_client, service_identity  # noqa: PLC0415
     from app.auth.config import get_auth_settings  # noqa: PLC0415
-    from app.health import runner  # noqa: PLC0415
     from app.services import v3_review  # noqa: PLC0415
 
     # LOS NOMBRES DE LOS AJUSTES DE REVISION Y DE ESTADO SE TOMAN DE SU
@@ -366,26 +365,6 @@ def _rutas_de_estado() -> list[dict]:
         else:
             filas.append(_fila(que, _texto(valor), ajuste=ajuste))
 
-    # COPIAS: las usa el CONTROL DE SALUD con su propia regla
-    # (`runner.raiz_de_copias`: entorno del proceso, `S9K_BACKUP_ROOT` antes que
-    # el nombre antiguo `S9K_BACKUP_DIR`). Se dice el valor y la variable que
-    # de verdad lo dio, y que no se lee del `.env` del visor.
-    copias, fallo = _seguro(runner.raiz_de_copias, "las copias de seguridad")
-    nota = ("La usa el control de salud, que la lee del entorno de su servicio "
-            "(no del .env del visor).")
-    primera = runner.VARIABLES_DE_COPIAS[0]
-    if fallo:
-        filas.append(_fila("Copias de seguridad", NO_SE_PUEDE_LEER, ajuste=primera,
-                           nota=nota, estado="aviso"))
-    else:
-        valor, variable = copias
-        if valor is None:
-            filas.append(_fila("Copias de seguridad",
-                               "sin declarar en el entorno de este servicio",
-                               ajuste=primera, nota=nota, estado="aviso"))
-        else:
-            filas.append(_fila("Copias de seguridad", _texto(valor), ajuste=variable,
-                               nota=nota))
     return filas
 
 
