@@ -139,6 +139,22 @@ CODIGOS = {
         "existe, o hay dos carpetas que declaran el mismo juego y ninguna se "
         "usa hasta que quede una sola. No se ha ingerido nada."
     ),
+    # Encargo D (PRIVATE_CONTENT_STAYS_LOCAL). La fuente es RESERVADA y ningun
+    # proveedor de IA LOCAL esta activo y admitido para ella: no se manda a un
+    # remoto ni como recambio. Lo arregla una persona en la web.
+    "IA_RESERVADO_SIN_PROVEEDOR_LOCAL": (
+        "Esta fuente es material reservado y no hay ningun proveedor de IA local "
+        "disponible para ella. El material reservado nunca se envia a un "
+        "proveedor externo, asi que no se ha ingerido nada. Activa o da de alta "
+        "un proveedor local en «Proveedores de IA»."
+    ),
+    # Reservado + servidor local bajo carga tras la espera: se reintenta mas
+    # tarde, nunca se deriva fuera.
+    "IA_LOCAL_BAJO_CARGA_RESERVADO": (
+        "Esta fuente es material reservado y el servidor de IA local esta bajo "
+        "carga. El material reservado nunca se envia a un proveedor externo, asi "
+        "que la ingesta se reintentara cuando baje la carga. No se ha ingerido nada."
+    ),
     # La fuente esta en una carpeta de partida, asi que la ingesta es de ambito
     # partida, y el motor exige la SESION DE REVELACION para ese ambito. No se
     # deriva de `sesion-NN`: el nombre de una carpeta es contrato de ENTRADA, no
@@ -330,6 +346,8 @@ CODIGOS = {
 #: intentos. Reintentarla solo retrasa el error que el operador espera ver.
 PERMANENTES = frozenset({
     "SOURCE_PACKAGE_INVALID",
+    # Encargo D: sin proveedor local para lo reservado no se arregla solo.
+    "IA_RESERVADO_SIN_PROVEEDOR_LOCAL",
     # Dos carpetas con el mismo juego no se arreglan solas entre dos intentos.
     "JUEGO_NO_DISPONIBLE",
     "GRAPH_OBSERVATION_UNCONFIGURED",
@@ -1360,6 +1378,32 @@ def _perfil_por_defecto(workspace: Optional[str]) -> dict:
         raise IngestV3Error("JUEGO_NO_DISPONIBLE") from None
 
 
+def _carril_semantico(fuente: Path, visibility: Optional[str]):
+    """El carril semantico de ESTA corrida, desde el almacen de proveedores.
+
+    Lo RESERVADO (visibilidad no publica o no declarada) sin proveedor local
+    admisible falla con `IA_RESERVADO_SIN_PROVEEDOR_LOCAL`, y con el local bajo
+    carga tras la espera con `IA_LOCAL_BAJO_CARGA_RESERVADO` (reintentable): en
+    ningun caso se degrada a un proveedor remoto.
+    """
+    from knowledge_v3.providers import cadena  # noqa: PLC0415
+
+    try:
+        tamano = fuente.stat().st_size
+    except OSError:
+        tamano = None
+    try:
+        return semantica.carril_para_la_ingesta(
+            presupuesto_s=limites.max_segundos() * semantica.FRACCION_DEL_PLAZO,
+            visibilidad=visibility, tamano_bytes=tamano)
+    except cadena.SinProveedorLocal:
+        log.error("contenido reservado sin proveedor local admisible: no se envia fuera")
+        raise IngestV3Error("IA_RESERVADO_SIN_PROVEEDOR_LOCAL") from None
+    except cadena.LocalBajoCargaReservado:
+        log.warning("contenido reservado con el servidor local bajo carga: se reintentara")
+        raise IngestV3Error("IA_LOCAL_BAJO_CARGA_RESERVADO") from None
+
+
 def _ingerir_en_el_hijo(fuente, perfil, catalogo, workspace, partida_id, payload,
                         job_id, known_from_session, visibility) -> tuple:
     """Lo que corre en el hijo. Devuelve algo PEQUENO y serializable.
@@ -1389,12 +1433,19 @@ def _ingerir(fuente: Path, perfil: Path, catalogo: Optional[Path],
     # Va aqui, despues de validar el paquete de la fuente y antes de gastar una
     # corrida: si el grafo no se puede mirar, esta ingesta no puede producir un
     # plan proyectable y no tiene sentido empezarla.
-    driver_lectura = _driver_de_observacion()
-    # EL EXTRACTOR SEMANTICO, SI EL WORKER DECLARA `S9K_OLLAMA_URL`. Se
+    # EL EXTRACTOR SEMANTICO, DESDE EL ALMACEN DE PROVEEDORES (Encargo D). Se
     # construye AQUI, en el hijo: su presupuesto de tiempo cuenta desde el
-    # arranque de la corrida y es una fraccion del plazo del trabajo.
-    carril = semantica.carril_desde_entorno(
-        presupuesto_s=limites.max_segundos() * semantica.FRACCION_DEL_PLAZO)
+    # arranque de la corrida y es una fraccion del plazo del trabajo. La
+    # configuracion es la de la web (sembrada una vez desde `S9K_OLLAMA_*`), y la
+    # VISIBILIDAD del trabajo viaja hasta el resolver: lo reservado no sale a un
+    # remoto ni como recambio ni bajo carga. Si falla cerrado, la conexion de
+    # observacion se cierra antes de propagar el codigo.
+    driver_lectura = _driver_de_observacion()
+    try:
+        carril = _carril_semantico(fuente, visibility)
+    except IngestV3Error:
+        driver_lectura.close()
+        raise
     try:
         report = run_ingest(
             fuente,
@@ -1572,6 +1623,12 @@ def _ingerir(fuente: Path, perfil: Path, catalogo: Optional[Path],
         # hubiera declarado: el circuito es un hecho observado aqui.
         if carril.caido is not None and "OLLAMA_NO_DISPONIBLE" not in carencias:
             carencias.append("OLLAMA_NO_DISPONIBLE")
+        # ENCARGO D: CADA DECISION DE ENRUTADO (proveedor elegido y motivo), en el
+        # acuse del trabajo y en el almacen de proveedores (visible en la web).
+        resumen["enrutado_ia"] = carril.decisiones()
+        if carril.caido == "LOCAL_BAJO_CARGA" and "IA_LOCAL_BAJO_CARGA" not in carencias:
+            carencias.append("IA_LOCAL_BAJO_CARGA")
+        carril.registrar(job_id)
     codigo, mensaje = _desenlace(resumen, carencias,
                                  semantico_activo=carril is not None)
     cola = report.get("cola_de_revision")

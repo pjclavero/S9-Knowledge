@@ -1,0 +1,293 @@
+{% extends "base.html" %}
+{% block title %}Proveedores de IA — Admin S9 Knowledge{% endblock %}
+
+{#
+  ENCARGO D. Proveedores de IA por función, con orden, alternativas y
+  condiciones de uso. Lo que se guarda aquí lo usa el SIGUIENTE trabajo.
+  Ninguna credencial llega a esta plantilla: sólo su pista (`nvapi-…3f7a`).
+  Ningún nombre de variable de entorno.
+#}
+
+{% macro campos_proveedor(p) %}
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% if p %}<input type="hidden" name="proveedor_id" value="{{ p.id | e }}">{% endif %}
+  <p><label>Nombre
+    <input type="text" name="nombre" required maxlength="60" value="{{ (p.nombre if p else '') | e }}">
+  </label></p>
+  <p><label>Tipo
+    <select name="tipo">
+      {% for valor, etiqueta in TIPOS %}
+        <option value="{{ valor }}" {% if p and p.tipo == valor %}selected{% endif %}>{{ etiqueta }}</option>
+      {% endfor %}
+    </select>
+  </label></p>
+  <p><label>Dirección del servicio
+    <input type="url" name="endpoint" required size="50" value="{{ (p.endpoint if p else '') | e }}"
+           placeholder="https://servidor:puerto">
+  </label></p>
+  <p><label>Modelo
+    <input type="text" name="modelo" required maxlength="200" value="{{ (p.modelo if p else '') | e }}">
+  </label></p>
+  <p><label>Credencial (sólo servicios remotos)
+    <input type="password" name="credencial" autocomplete="new-password"
+           placeholder="{% if p and p.tiene_credencial %}guardada: {{ p.pista | e }} — déjalo vacío para conservarla{% else %}clave de la cuenta{% endif %}">
+  </label>
+  {% if p and p.tiene_credencial %}
+    <label><input type="checkbox" name="borrar_credencial" value="1"> Borrar la credencial guardada</label>
+  {% endif %}</p>
+  <p><label><input type="checkbox" name="activo" value="1" {% if not p or p.activo %}checked{% endif %}> Activo</label></p>
+  <fieldset>
+    <legend>Condiciones de uso</legend>
+    <p><label>Cuándo se usa
+      <select name="uso">
+        {% for valor, etiqueta in USOS %}
+          <option value="{{ valor }}" {% if (p.uso if p else defectos.uso) == valor %}selected{% endif %}>{{ etiqueta }}</option>
+        {% endfor %}
+      </select>
+    </label></p>
+    <p>Material que puede recibir:
+      {% for valor, etiqueta in VISIBILIDADES %}
+        <label><input type="checkbox" name="visibilidades" value="{{ valor }}"
+          {% if p %}{% if valor in p.visibilidades %}checked{% endif %}{% elif valor in VISIBILIDADES_REMOTO %}checked{% endif %}>
+          {{ etiqueta }}</label>
+      {% endfor %}
+      <br><small>Un servicio remoto nunca recibe material reservado al narrador ni
+      secreto, aunque se marque aquí: es una regla fija del producto.</small></p>
+    <p><label>Tamaño máximo de una fuente (KB, vacío = sin límite)
+      <input type="number" name="max_kb" min="1" value="{{ (p.max_kb if p and p.max_kb else '') }}">
+    </label></p>
+    <p><label>Peticiones a la vez como máximo
+      <input type="number" name="concurrencia" min="1" max="16" value="{{ p.concurrencia if p else defectos.concurrencia }}">
+    </label></p>
+    <p><label>Tiempo máximo por petición (segundos)
+      <input type="number" name="tiempo_max_s" min="5" max="1800" value="{{ p.tiempo_max_s if p else defectos.tiempo_max_s }}">
+    </label>
+    <label>Reintentos
+      <input type="number" name="reintentos" min="0" max="5" value="{{ p.reintentos if p else defectos.reintentos }}">
+    </label></p>
+  </fieldset>
+  <fieldset>
+    <legend>Recursos del servidor local (Ollama)</legend>
+    <p><label>Contexto en tokens (num_ctx)
+      <input type="number" name="num_ctx" min="256" max="262144" value="{{ p.num_ctx if p else defectos.num_ctx }}">
+    </label>
+    <label>Hilos de CPU (num_thread, vacío = los que decida el servidor)
+      <input type="number" name="num_thread" min="1" max="256" value="{{ (p.num_thread if p and p.num_thread else '') }}">
+    </label>
+    <label>Mantener el modelo cargado (keep_alive)
+      <input type="text" name="keep_alive" maxlength="10" value="{{ p.keep_alive if p else defectos.keep_alive }}">
+    </label></p>
+  </fieldset>
+{% endmacro %}
+
+{% block body %}
+<main style="max-width:1000px;margin:2rem auto;padding:1rem;">
+  <h2>Proveedores de IA</h2>
+  <p>
+    Aquí eliges qué servicios de IA usa S9 Knowledge para cada función, en qué
+    orden, cuáles son alternativas y en qué condiciones se usan. El cambio vale
+    para el siguiente trabajo: no hay que reiniciar nada ni editar ficheros.
+  </p>
+  <p>
+    <strong>El material reservado y el secreto nunca salen de tu infraestructura.</strong>
+    Sólo el material de jugadores o de referencia puede ir a un servicio remoto, y
+    sólo si lo permites abajo. Si no hay un servidor local disponible para el
+    material reservado, la ingesta se detiene y lo dice; nunca lo manda fuera.
+  </p>
+
+  {% if aviso %}<p role="status" data-state="aviso">{{ aviso }}</p>{% endif %}
+  {% if no_disponible %}
+    <section role="alert" data-state="almacen-no-disponible" style="border:1px solid #c66;border-radius:6px;padding:1rem;">
+      <p>{{ no_disponible }}</p>
+    </section>
+  {% endif %}
+  {% if not clave_maestra %}
+    <p role="note" data-state="sin-clave-maestra" style="color:#844;">
+      Esta instalación no tiene clave para cifrar credenciales, así que no se
+      pueden guardar claves de servicios remotos. El instalador la crea al
+      desplegar; avisa a quien administra el servicio.
+    </p>
+  {% endif %}
+  {% if sembrado == "entorno" %}
+    <p role="note">La configuración inicial se tomó de la instalación. A partir
+    de aquí manda lo que guardes en esta pantalla.</p>
+  {% endif %}
+
+  {% if prueba %}
+    <section data-state="prueba" data-ok="{{ 'si' if prueba.ok else 'no' }}"
+             style="border:1px solid {{ '#6a6' if prueba.ok else '#c66' }};border-radius:6px;padding:1rem;margin:1rem 0;">
+      <h3>Prueba de conexión: {{ prueba.proveedor }}</h3>
+      <ul>
+        <li>Código de respuesta: <strong data-role="codigo-http">{{ prueba.codigo_http if prueba.codigo_http is not none else "sin respuesta" }}</strong></li>
+        <li>Tiempo de respuesta: <strong data-role="latencia">{{ prueba.latencia_ms }} ms</strong></li>
+        <li>¿Existe el modelo?: <strong data-role="modelo-existe">{% if prueba.modelo_existe is none %}no se pudo comprobar{% elif prueba.modelo_existe %}sí{% else %}no{% endif %}</strong></li>
+        {% if prueba.codigo_respuesta is not none %}
+          <li>Respuesta real del modelo: <strong data-role="codigo-respuesta">{{ prueba.codigo_respuesta }}</strong></li>
+        {% endif %}
+      </ul>
+      <p>{{ prueba.mensaje }}</p>
+    </section>
+  {% endif %}
+
+  <h3>Servicios dados de alta</h3>
+  {% if not proveedores %}
+    <p data-state="vacio">Todavía no hay ningún servicio de IA. Sin ninguno, la
+    ingesta sólo reconoce lo que está en el glosario.</p>
+  {% endif %}
+  {% for p in proveedores %}
+    <article data-proveedor="{{ p.id | e }}" style="border-top:1px solid #ddd;padding:.5rem 0;">
+      <h4>{{ p.nombre }} <small>— {{ p.tipo_etiqueta }}</small></h4>
+      <p>
+        Modelo <code>{{ p.modelo }}</code> ·
+        {% if p.activo %}activo{% else %}<strong>desactivado</strong>{% endif %} ·
+        {{ p.uso_etiqueta }} ·
+        {% if p.remoto %}credencial: {% if p.tiene_credencial %}<code data-role="pista">{{ p.pista }}</code>{% else %}<strong>sin credencial</strong>{% endif %}{% endif %}
+        {% if p.saturado %} · <strong>marcado como saturado</strong>{% endif %}
+      </p>
+      <form method="post" action="/admin/proveedores-ia/probar" style="display:inline;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="proveedor_id" value="{{ p.id | e }}">
+        <button type="submit">Probar conexión</button>
+      </form>
+      <form method="post" action="/admin/proveedores-ia/activar" style="display:inline;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="proveedor_id" value="{{ p.id | e }}">
+        <input type="hidden" name="activo" value="{{ '0' if p.activo else '1' }}">
+        <button type="submit">{{ 'Desactivar' if p.activo else 'Activar' }}</button>
+      </form>
+      {% if not p.remoto %}
+      <form method="post" action="/admin/proveedores-ia/saturado" style="display:inline;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="proveedor_id" value="{{ p.id | e }}">
+        <input type="hidden" name="saturado" value="{{ '0' if p.saturado else '1' }}">
+        <button type="submit">{{ 'Quitar «saturado»' if p.saturado else 'Marcar como saturado' }}</button>
+      </form>
+      {% endif %}
+      <form method="post" action="/admin/proveedores-ia/borrar" style="display:inline;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="proveedor_id" value="{{ p.id | e }}">
+        <button type="submit">Quitar</button>
+      </form>
+      <details>
+        <summary>Editar</summary>
+        <form method="post" action="/admin/proveedores-ia/guardar">
+          {{ campos_proveedor(p) }}
+          <button type="submit">Guardar cambios</button>
+        </form>
+      </details>
+    </article>
+  {% endfor %}
+
+  <details {% if not proveedores %}open{% endif %}>
+    <summary><strong>Dar de alta un servicio</strong></summary>
+    <form method="post" action="/admin/proveedores-ia/guardar" data-role="alta">
+      {{ campos_proveedor(none) }}
+      <button type="submit">Dar de alta</button>
+    </form>
+  </details>
+
+  <h3>Qué servicio hace cada cosa</h3>
+  <p>Marca los servicios de cada función y su orden (1 = el primero). Los
+  servicios de tu infraestructura siempre se prueban antes que los remotos; el
+  orden elige entre los de la misma clase. Si uno falla, se pasa al siguiente.</p>
+  {% for f in funciones %}
+    <section data-funcion="{{ f.clave }}" style="margin-bottom:1rem;">
+      <h4>{{ f.etiqueta }}{% if not f.en_uso %} <small>(todavía ningún proceso la usa; la elección queda guardada)</small>{% endif %}</h4>
+      {% if f.elegidos %}
+        <ol>
+          {% for e in f.elegidos %}
+            <li>{{ e.nombre }} — <code>{{ e.modelo }}</code>{% if e.remoto %} (remoto){% endif %}{% if not e.activo %} — desactivado{% endif %} — {{ e.uso_etiqueta }}
+              <form method="post" action="/admin/proveedores-ia/mover" style="display:inline;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="funcion" value="{{ f.clave }}">
+                <input type="hidden" name="proveedor_id" value="{{ e.id | e }}">
+                <button type="submit" name="sentido" value="arriba">↑</button>
+                <button type="submit" name="sentido" value="abajo">↓</button>
+              </form>
+            </li>
+          {% endfor %}
+        </ol>
+      {% else %}
+        <p>Sin servicios asignados.</p>
+      {% endif %}
+      {% if proveedores %}
+      <form method="post" action="/admin/proveedores-ia/funcion">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="funcion" value="{{ f.clave }}">
+        <table>
+          <thead><tr><th>Usar</th><th>Servicio</th><th>Orden</th><th>Modelo para esta función (vacío = el del servicio)</th></tr></thead>
+          <tbody>
+          {% for p in proveedores %}
+            <tr>
+              <td><input type="checkbox" name="incluir_{{ p.id }}" value="1" {% if p.id in f.ids %}checked{% endif %}></td>
+              <td>{{ p.nombre }}</td>
+              <td><input type="number" name="orden_{{ p.id }}" min="0" value="{{ (f.ids.index(p.id) + 1) if p.id in f.ids else loop.index }}"></td>
+              <td><input type="text" name="modelo_{{ p.id }}" maxlength="200" value="{{ f.modelos.get(p.id, '') | e }}"></td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+        <button type="submit">Guardar esta función</button>
+      </form>
+      {% endif %}
+    </section>
+  {% endfor %}
+
+  <h3>Servicios remotos y carga del servidor local</h3>
+  <form method="post" action="/admin/proveedores-ia/politica" data-role="politica">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <p><label><input type="checkbox" name="externos_permitidos" value="1" {% if externos_permitidos %}checked{% endif %}>
+      Permitir servicios remotos para material de jugadores y de referencia</label></p>
+    <p>Cuando el servidor local está bajo carga, el material no reservado pasa al
+    siguiente servicio permitido y vuelve al local cuando la carga baja; el
+    reservado espera y, si la carga no baja, la ingesta se reintenta más tarde.
+    Se considera carga cualquiera de estas señales (entre paréntesis, el valor
+    por defecto):</p>
+    <p><label>Presión de memoria del sistema, % ({{ umbrales_defecto.psi_memoria_some_avg60 }})
+      <input type="text" name="psi_memoria_some_avg60" value="{{ umbrales.psi_memoria_some_avg60 }}"></label></p>
+    <p><label>Presión de disco del sistema, % ({{ umbrales_defecto.psi_io_some_avg60 }})
+      <input type="text" name="psi_io_some_avg60" value="{{ umbrales.psi_io_some_avg60 }}"></label></p>
+    <p><label>Memoria libre mínima, MB ({{ umbrales_defecto.memoria_disponible_min_mb }})
+      <input type="text" name="memoria_disponible_min_mb" value="{{ umbrales.memoria_disponible_min_mb }}"></label></p>
+    <p><label>Tiempo de respuesta máximo del servidor local, s ({{ umbrales_defecto.latencia_max_s }})
+      <input type="text" name="latencia_max_s" value="{{ umbrales.latencia_max_s }}"></label></p>
+    <p><label>Trabajos esperando en cola ({{ umbrales_defecto.cola_max }})
+      <input type="text" name="cola_max" value="{{ umbrales.cola_max }}"></label></p>
+    <p><label>Páginas que caben en local ({{ umbrales_defecto.paginas_local_max }})
+      <input type="text" name="paginas_local_max" value="{{ umbrales.paginas_local_max }}"></label>
+    <label>Páginas a partir de las que se deriva la fuente entera ({{ umbrales_defecto.paginas_rafaga_min }})
+      <input type="text" name="paginas_rafaga_min" value="{{ umbrales.paginas_rafaga_min }}"></label></p>
+    <p><label>Factor de retorno, para no oscilar ({{ umbrales_defecto.factor_retorno }})
+      <input type="text" name="factor_retorno" value="{{ umbrales.factor_retorno }}"></label></p>
+    <p><label>Espera máxima del material reservado, s ({{ umbrales_defecto.espera_reservado_s }})
+      <input type="text" name="espera_reservado_s" value="{{ umbrales.espera_reservado_s }}"></label></p>
+    <p><label><input type="checkbox" name="modelo_frio_con_presion" value="1" {% if umbrales.modelo_frio_con_presion %}checked{% endif %}>
+      Contar como carga tener que cargar el modelo en frío si ya hay algo de presión</label></p>
+    <button type="submit">Guardar política y umbrales</button>
+  </form>
+
+  <h3>Última medida de carga</h3>
+  {% if estado_carga %}
+    <p data-state="carga" data-bajo-carga="{{ 'si' if estado_carga.bajo_carga else 'no' }}">
+      {% if estado_carga.bajo_carga %}<strong>Bajo carga</strong>: {{ (estado_carga.motivos or []) | join(", ") }}{% else %}Sin carga{% endif %}.
+      {% for k, v in (estado_carga.senales or {}).items() %}{{ k }}={{ v }}{% if not loop.last %}, {% endif %}{% endfor %}
+    </p>
+  {% else %}
+    <p>Todavía no se ha medido (se mide en cada ingesta).</p>
+  {% endif %}
+
+  <h3>Últimas decisiones de enrutado</h3>
+  {% if decisiones %}
+    <table data-role="decisiones">
+      <thead><tr><th>Cuándo</th><th>Trabajo</th><th>Servicio</th><th>Motivo</th><th>Reservado</th></tr></thead>
+      <tbody>
+      {% for d in decisiones %}
+        <tr><td>{{ d.momento }}</td><td>{{ d.trabajo or "—" }}</td><td>{{ d.proveedor or "ninguno" }}</td><td><code>{{ d.motivo }}</code></td><td>{{ "sí" if d.reservado else "no" }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p>Todavía no hay decisiones registradas.</p>
+  {% endif %}
+</main>
+{% endblock %}

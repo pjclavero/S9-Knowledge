@@ -106,6 +106,23 @@ class RoutingPolicy:
             ),
         )
 
+    @classmethod
+    def desde_configuracion(cls, configuracion) -> "RoutingPolicy":
+        """Politica desde el ALMACEN de proveedores (Encargo D), no del entorno.
+
+        El interruptor del externo es el de la web. Lo privado/reservado NO sale
+        nunca por esta via: `allow_private_content_external` queda en `False`
+        sin parametro que lo cambie (`PRIVATE_CONTENT_STAYS_LOCAL`, doc 30 §6).
+        """
+        from knowledge_v3.providers.capability import V3Capability
+
+        abiertas = frozenset(V3Capability) if configuracion.externos_permitidos else frozenset()
+        return cls(
+            external_enabled=bool(configuracion.externos_permitidos),
+            allow_external_for=abiertas,
+            allow_private_content_external=False,
+        )
+
     def timeout_for(self, tier: Tier) -> int:
         return int(self.timeout_seconds_by_tier.get(tier, 120))
 

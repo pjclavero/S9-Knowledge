@@ -171,7 +171,180 @@ def _num(crudo: Any, defecto, tipo):
         return defecto
 
 
+# ===========================================================================
+# ENCARGO D: el carril sale del ALMACEN de proveedores, no de `worker.env`
+# ===========================================================================
+#
+# `carril_para_la_ingesta` es lo que llama la ingesta del producto. Lee la
+# configuracion que la web guarda (`knowledge_v3.proveedores_ia`), sembrada UNA
+# vez desde `S9K_OLLAMA_*` si nunca se configuro (D10), y monta la cadena de la
+# funcion `extraccion` (`knowledge_v3.providers.cadena`): varios proveedores con
+# orden, recambio, opciones de recursos, techo de concurrencia, derivacion
+# preventiva por carga y la marca de RESERVADO, que llega hasta el resolver.
+# `carril_desde_entorno` se conserva tal cual para quien lo llame a mano.
+
+
+class CarrilMultiproveedor:
+    """La cadena de UNA corrida, con la misma cara que `CarrilSemantico`."""
+
+    def __init__(self, cadena, *, almacen=None, estado_inicial=None) -> None:
+        self.cadena = cadena
+        #: Lo que viaja a `run_ingest` como `ollama_client`: un `ProviderPort`
+        #: (`complete_json`), que el pipeline acepta tal cual.
+        self.cliente = cadena
+        self.almacen = almacen
+        self.estado_inicial = estado_inicial
+
+    @property
+    def caido(self) -> Optional[str]:
+        return self.cadena.caido
+
+    @property
+    def llamadas(self) -> int:
+        return self.cadena.llamadas
+
+    def declaracion(self) -> dict:
+        datos = self.cadena.declaracion()
+        hay_remoto = any("(remoto)" in c for c in datos["candidatos"])
+        return {
+            # «ollama» si toda la cadena es local (lo de siempre); si un remoto
+            # puede contestar, se dice.
+            "proveedor": "ollama + remoto" if hay_remoto else "ollama",
+            "politica": ("local primero; remoto solo con contenido no reservado y la "
+                         "politica de externos encendida en la web" if hay_remoto else
+                         "solo proveedores locales"),
+            "modelo": self.cadena.model,
+            "llamadas": self.cadena.llamadas,
+            "disponible": self.cadena.caido is None,
+            "motivo": self.cadena.caido,
+            "reservado": datos["reservado"],
+            "candidatos": ", ".join(datos["candidatos"]) or "ninguno",
+            "carga_al_empezar": ", ".join((self.estado_inicial or {}).get("motivos") or [])
+            or "sin carga",
+        }
+
+    def decisiones(self) -> dict:
+        return self.cadena.decisiones_publicables()
+
+    def registrar(self, trabajo: Optional[str]) -> None:
+        """Deja cada decision en el almacen (visible en la web). Nunca tumba nada."""
+        if self.almacen is None:
+            return
+        filas = [{"funcion": "extraccion", "proveedor": None if n == "ninguno" else n,
+                  "motivo": f"{m} x{v}", "reservado": self.cadena.resolucion.reservado}
+                 for (n, m), v in sorted(self.cadena.decisiones.items())]
+        try:
+            self.almacen.registrar_decisiones(trabajo, filas)
+            monitor = self.cadena.monitor
+            if monitor is not None and monitor._ultimo is not None:
+                self.almacen.guardar_estado_carga(monitor._ultimo.to_dict())
+        except Exception:  # noqa: BLE001 - registrar no puede cambiar el desenlace
+            log.warning("no se pudieron registrar las decisiones de enrutado", exc_info=True)
+
+
+def _cola_pendiente() -> Optional[int]:
+    try:
+        from jobs import job_store  # noqa: PLC0415
+
+        cuentas = job_store.get_counts_by_status(db_path=job_store.resolve_db_path())
+        return int(cuentas.get("pending", 0)) + int(cuentas.get("ready", 0))
+    except Exception:  # noqa: BLE001 - una senal que no se mide no decide
+        return None
+
+
+def carril_para_la_ingesta(*, presupuesto_s: float, visibilidad: Optional[str],
+                           tamano_bytes: Optional[int] = None,
+                           env: Optional[dict] = None, almacen=None,
+                           medir=None, fabrica=None,
+                           dormir: Callable[[float], None] = time.sleep):
+    """El carril semantico de UN trabajo, o `None` si no hay proveedor alguno.
+
+    Levanta `cadena.SinProveedorLocal` si el contenido es RESERVADO y no queda
+    ningun proveedor local admisible, y `cadena.LocalBajoCargaReservado` si el
+    local sigue bajo carga tras la espera: lo reservado NUNCA se degrada a la
+    nube. Con contenido publico, un local bajo carga deriva al siguiente
+    permitido (si la web enciende los externos).
+    """
+    from knowledge_v3 import proveedores_ia as pia  # noqa: PLC0415
+    from knowledge_v3.providers import cadena as cad  # noqa: PLC0415
+    from knowledge_v3.providers import carga  # noqa: PLC0415
+
+    configuracion, alm = pia.configuracion_para_el_worker(env, almacen)
+    if not configuracion.de_funcion("extraccion"):
+        return None
+    resolucion = cad.resolver(configuracion, "extraccion", visibilidad=visibilidad,
+                              tamano_bytes=tamano_bytes)
+    if not resolucion.candidatos:
+        if resolucion.reservado and resolucion.descartado_por(cad.PRIVADO_SE_QUEDA):
+            raise cad.SinProveedorLocal(
+                "contenido reservado y ningun proveedor local admisible")
+        log.warning("extractor semantico: ningun proveedor admisible (%s)",
+                    ", ".join(f"{n}: {m}" for n, m in resolucion.descartes))
+        return None
+    if resolucion.reservado and not any(not c.remoto for c in resolucion.candidatos):
+        raise cad.SinProveedorLocal("contenido reservado y ningun proveedor local admisible")
+
+    techos = RoutingPolicy.desde_configuracion(configuracion)
+    holder: dict = {}
+
+    def _fabrica(c):
+        from knowledge_v3.extraction.provider_port import OllamaProviderPort  # noqa: PLC0415
+
+        techo = float(techos.timeout_for(c.tier))
+        if c.remoto:
+            return cad.puerto_real(c, techo_s=techo, env=env)
+        # LOCAL: el MISMO `CarrilSemantico` de siempre (circuito al primer fallo
+        # de transporte, presupuesto de pared y techo de la politica), ahora con
+        # la configuracion del almacen (modelo y recursos). Su presupuesto es lo
+        # que le queda a la cadena cuando se usa por primera vez.
+        restante = holder["cadena"]._restante() if "cadena" in holder else presupuesto_s
+        carril_local = CarrilSemantico(cad.config_ollama(c, techo_s=techo),
+                                       presupuesto_s=max(0.0, restante),
+                                       techo_por_llamada_s=techo)
+        return OllamaProviderPort(carril_local.cliente)
+
+    primer_local = next((c for c in resolucion.candidatos if not c.remoto), None)
+
+    def _modelo_cargado() -> Optional[bool]:
+        if primer_local is None:
+            return None
+        return carga.modelo_cargado_en_ollama(primer_local.proveedor.endpoint,
+                                              primer_local.modelo)
+
+    monitor = carga.MonitorDeCarga(
+        umbrales=dict(configuracion.umbrales),
+        medir=medir or carga.medidor_del_sistema(
+            latencia=lambda: holder["cadena"].latencia_local_s() if "cadena" in holder
+            else (configuracion.estado_carga.get("senales") or {}).get("latencia_s"),
+            cola=_cola_pendiente,
+            modelo_cargado=_modelo_cargado,
+            paginas=carga.paginas_estimadas(tamano_bytes)),
+        anterior=configuracion.estado_carga or None,
+    )
+    cadena = cad.PuertoEnCadena(
+        resolucion=resolucion, fabrica=fabrica or _fabrica, presupuesto_s=presupuesto_s,
+        monitor=monitor,
+        espera_reservado_s=min(float(configuracion.umbral("espera_reservado_s") or 0),
+                               max(0.0, float(presupuesto_s) * 0.25)),
+        dormir=dormir,
+    )
+    holder["cadena"] = cadena
+    estado = monitor.estado()
+    carril = CarrilMultiproveedor(cadena, almacen=alm, estado_inicial=estado.to_dict())
+    # PREVENTIVO: lo reservado no empieza contra un local bajo carga; espera y,
+    # si no baja, el trabajo falla con su codigo (reintentable mas tarde).
+    try:
+        cadena.esperar_si_reservado_bajo_carga()
+    except cad.LocalBajoCargaReservado:
+        carril.registrar(None)
+        raise
+    log.info("extractor semantico activo: %s (reservado=%s, carga=%s)",
+             ", ".join(c.nombre for c in resolucion.candidatos), resolucion.reservado,
+             ",".join(estado.motivos) or "no")
+    return carril
+
+
 __all__ = [
-    "FRACCION_DEL_PLAZO", "PRESUPUESTO_AGOTADO", "SIN_RESPUESTA", "CarrilSemantico",
-    "carril_desde_entorno",
+    "FRACCION_DEL_PLAZO", "PRESUPUESTO_AGOTADO", "SIN_RESPUESTA", "CarrilMultiproveedor",
+    "CarrilSemantico", "carril_desde_entorno", "carril_para_la_ingesta",
 ]

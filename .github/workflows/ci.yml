@@ -1657,6 +1657,20 @@ jobs:
           S9K_ALLOW_REAL_INGEST: ""
         run: python3 scripts/calibracion/mutaciones_d6_ruta_credencial_solo_admin.py
 
+      # Encargo D — proveedores de IA desde la web. Reintroduce uno a uno: un
+      # remoto recibe contenido reservado (y la marca no viaja), lo reservado
+      # sale o no espera bajo presion, remoto con los externos apagados, sin
+      # derivacion tras un timeout publico, derivacion solo reactiva (ignora la
+      # presion), «solo bajo carga» sin carga, num_ctx/keep_alive sin enviar,
+      # la credencial en el log, el HTML o la auditoria, POST sin CSRF, inactivo
+      # usado, orden, resiembra y prueba de conexion ciega. Cada rojo con su
+      # CAUSA; restauracion por `git checkout`. EN SERIE.
+      - name: "Proveedores de IA desde la web: lo reservado no sale, la derivación es preventiva y la credencial no se filtra; se pone ROJO ante cada defecto (Encargo D)"
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          S9K_ALLOW_REAL_INGEST: ""
+        run: python3 scripts/calibracion/mutaciones_encargo_d_proveedores_ia.py
+
       # R-1 / R-2 — el rol de NARRADOR por partida. `can_view_narrator` y
       # `can_view_secret` son llaves independientes (hoy solo de la
       # administracion); el narrador abre esos niveles SOLO en material de su

@@ -943,6 +943,38 @@ verificar_estado_por_efecto() {
 }
 
 # ---------------------------------------------------------------------------
+# asegurar_clave_de_proveedores_ia [<config_root>]
+#   Encargo D. Clave MAESTRA con la que visor y worker cifran las credenciales
+#   de los proveedores de IA que se dan de alta desde la web. Si no existe, se
+#   CREA (64 caracteres aleatorios de /dev/urandom); si existe, NO se toca
+#   (rotarla dejaria ilegibles las credenciales guardadas). El valor nunca pasa
+#   por la linea de ordenes ni por el log: va de /dev/urandom al fichero por una
+#   tuberia, con umask 077 y renombrado atomico. Los modos definitivos
+#   (root:<grupo> 0640) los fija despues preparar_secretos_del_servicio.
+# ---------------------------------------------------------------------------
+PROVEEDORES_IA_CLAVE_NOMBRE="proveedores-ia.key"
+
+asegurar_clave_de_proveedores_ia() {
+    local cfg="${1:-${S9K_CONFIG_ROOT}}" destino tmp
+    destino="${cfg}/secrets/${PROVEEDORES_IA_CLAVE_NOMBRE}"
+    [ -d "${cfg}" ] || { err "no existe ${cfg}"; return 1; }
+    if [ -e "${destino}" ] || [ -L "${destino}" ]; then
+        log "    clave de proveedores de IA: ya existe, se conserva"
+        return 0
+    fi
+    install -d -m 0750 "${cfg}/secrets" || return 1
+    tmp="${destino}.nueva.$$"
+    ( umask 077; head -c 96 /dev/urandom | base64 -w0 | tr -dc 'A-Za-z0-9' | cut -c1-64 > "${tmp}" ) \
+        || { rm -f "${tmp}"; return 1; }
+    if [ "$(wc -c < "${tmp}")" -lt 64 ]; then
+        rm -f "${tmp}"; err "no se pudo generar la clave de proveedores de IA"; return 1
+    fi
+    mv -f "${tmp}" "${destino}" || { rm -f "${tmp}"; return 1; }
+    log "    clave de proveedores de IA: creada en ${destino}"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
 # credenciales_prohibidas_en_secretos [<config_root>]
 #   RC2-02 (N1/N9). SOLO LECTURA. TODO fichero de <config_root>/secrets acaba
 #   legible por el servicio (preparar_secretos_del_servicio), asi que una

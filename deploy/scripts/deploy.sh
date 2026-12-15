@@ -378,8 +378,14 @@ python3 "${HERE}/migrar_estado.py" aplicar --state-root "${S9K_STATE_ROOT}" \
     || die "migración del estado a ${SERVICE_USER} PARADA (causa arriba). Visor y worker siguen PARADOS, la release NO se activa y el estado original se conserva; ver deploy/README.md (recuperación)"
 # SECRET (§9): política propia, fuera del state root. (§10 BACKUP: EXCLUIDO del
 # producto; las copias de las máquinas las hace el operador desde Proxmox.)
+# Encargo D: la clave maestra de las credenciales de proveedores de IA se CREA
+# aqui si falta (nunca se rota sola) y se valida tras fijar sus modos.
+asegurar_clave_de_proveedores_ia "${S9K_CONFIG_ROOT}" \
+    || die "no se pudo crear la clave de proveedores de IA en ${S9K_CONFIG_ROOT}/secrets (causa arriba)"
 preparar_secretos_del_servicio "${S9K_CONFIG_ROOT}" \
     || die "los secretos de ${S9K_CONFIG_ROOT}/secrets no cumplen la política SECRET (root:${SERVICE_GROUP} 0640; causa arriba)"
+validate_providers_key "${S9K_CONFIG_ROOT}/secrets/${PROVEEDORES_IA_CLAVE_NOMBRE}" \
+    || die "la clave de proveedores de IA no cumple la politica SECRET (causa arriba)"
 verificar_estado_por_efecto "${S9K_STATE_ROOT}" "${VIEWER_ENV}" viewer \
     || die "verificación por efecto del estado FALLÓ (causa arriba): servicios parados, release NO activada"
 # --- fin del paso 5b ---

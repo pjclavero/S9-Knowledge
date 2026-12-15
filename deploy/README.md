@@ -1136,6 +1136,46 @@ No se versionan valores reales. `viewer.env` sigue conteniendo la configuración
 del visor y sus propios secretos; `providers.env`, solo la configuración de
 proveedores.
 
+### Proveedores de IA desde la web (Encargo D)
+
+Desde esta entrega, **qué proveedor de IA hace cada función** (extracción,
+revisión, visión), su orden, sus alternativas, sus condiciones de uso y los
+umbrales de carga se eligen en **Admin → Proveedores de IA**
+(`/admin/proveedores-ia`), no en `worker.env`. Lo guardado vale para el
+siguiente trabajo, sin reiniciar nada.
+
+- **Dónde vive**: tablas `ia_*` del MISMO `review.sqlite3` declarado
+  (`S9K_V3_REVIEW_DATABASE_PATH`), que ya comparten visor y worker. No hay un
+  servicio nuevo.
+- **Semilla**: la primera vez que el worker encuentra el almacén sin configurar,
+  lo SIEMBRA con lo que diga su entorno (`S9K_OLLAMA_URL`, `S9K_OLLAMA_MODEL`,
+  `S9K_OLLAMA_TIMEOUT`, `S9K_OLLAMA_RETRIES`, y NVIDIA si hay credencial). A
+  partir de ahí manda la web; las variables solo vuelven a contar si se vacía la
+  configuración.
+- **Credenciales**: cifradas (AES-GCM, clave derivada con HKDF) con una **clave
+  maestra** que `deploy.sh` **crea en el paso 5b** si no existe:
+  `${S9K_CONFIG_ROOT}/secrets/proveedores-ia.key`, 64 caracteres aleatorios,
+  `root:s9knowledge 0640` (la política SECRET de siempre), validada con
+  `validate_deploy.sh providers-key <fichero>`. No hay paso manual. Nunca se
+  rota sola: rotarla deja ilegibles las credenciales guardadas (habría que
+  volver a escribirlas en la web). Otra ruta: `S9K_PROVIDERS_MASTER_KEY_FILE`
+  en `viewer.env` **y** `worker.env`. La web solo enseña la pista
+  (`nvapi-…3f7a`); ni el HTML, ni el log, ni la auditoría llevan el valor.
+- **Privacidad (fija en código, no es una casilla)**: el material reservado
+  (narrador, secreto o sin visibilidad declarada) **nunca** va a un proveedor
+  remoto, ni como recambio ni bajo carga. Sin proveedor local admisible la
+  ingesta falla con `IA_RESERVADO_SIN_PROVEEDOR_LOCAL`; con el local bajo carga
+  tras la espera, con `IA_LOCAL_BAJO_CARGA_RESERVADO` (se reintenta).
+- **Derivación por carga (preventiva)**: antes y durante cada ingesta el worker
+  mide presión de memoria y de E/S (`/proc/pressure/*`, avg60), memoria
+  disponible, si Ollama tiene el modelo cargado (`/api/ps`), latencia reciente,
+  cola pendiente y tamaño de la fuente. Por encima de los umbrales (editables en
+  la web, con histéresis), el material público pasa al siguiente proveedor
+  permitido y vuelve al local cuando baja la carga. Cada decisión queda en el
+  acuse del trabajo (`enrutado_ia`) y en la pantalla.
+- **Opciones de Ollama**: `num_ctx` (4096), `num_thread` (sin fijar),
+  `keep_alive` (`30m`) y concurrencia (1) se envían de verdad en cada petición.
+
 ## Invariante: el almacén de revisión lo comparten escritor y lector
 
 `S9K_V3_REVIEW_PROPOSALS_DIR` **no es configuración de un servicio: es un
