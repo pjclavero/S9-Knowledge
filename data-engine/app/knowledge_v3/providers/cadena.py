@@ -202,23 +202,32 @@ def _semaforo(proveedor) -> threading.BoundedSemaphore:
         return _SEMAFOROS[clave]
 
 
+def config_ollama(candidato: Candidato, *, techo_s: float):
+    """`OllamaConfig` de un candidato local: modelo, plazo y RECURSOS del almacen."""
+    from knowledge_v3.extraction.ollama_client import OllamaConfig  # noqa: PLC0415
+
+    proveedor = candidato.proveedor
+    hilos = proveedor.opcion("num_thread")
+    return OllamaConfig(
+        url=proveedor.endpoint.rstrip("/"), model=candidato.modelo,
+        timeout=float(min(float(proveedor.opcion("tiempo_max_s") or 300), techo_s)),
+        retries=int(proveedor.opcion("reintentos") or 0),
+        num_ctx=int(proveedor.opcion("num_ctx") or 4096),
+        num_thread=int(hilos) if hilos else None,
+        keep_alive=str(proveedor.opcion("keep_alive") or "30m"),
+    )
+
+
 def puerto_real(candidato: Candidato, *, techo_s: float, transporte_ollama=None,
                 urlopen_remoto=None, env: Optional[dict] = None):
     """El `ProviderPort` de un candidato, con el conector que ya existia."""
     proveedor = candidato.proveedor
     tiempo = float(min(float(proveedor.opcion("tiempo_max_s") or 300), techo_s))
     if not candidato.remoto:
-        from knowledge_v3.extraction.ollama_client import OllamaClient, OllamaConfig  # noqa: PLC0415
+        from knowledge_v3.extraction.ollama_client import OllamaClient  # noqa: PLC0415
         from knowledge_v3.extraction.provider_port import OllamaProviderPort  # noqa: PLC0415
 
-        hilos = proveedor.opcion("num_thread")
-        config = OllamaConfig(
-            url=proveedor.endpoint.rstrip("/"), model=candidato.modelo, timeout=tiempo,
-            retries=int(proveedor.opcion("reintentos") or 0),
-            num_ctx=int(proveedor.opcion("num_ctx") or 4096),
-            num_thread=int(hilos) if hilos else None,
-            keep_alive=str(proveedor.opcion("keep_alive") or "30m"),
-        )
+        config = config_ollama(candidato, techo_s=techo_s)
         return OllamaProviderPort(OllamaClient(config=config, transport=transporte_ollama))
     from external_processing.providers.nvidia import NvidiaProcessingProvider  # noqa: PLC0415
     from knowledge_v3.extraction.provider_port import NvidiaProviderPort  # noqa: PLC0415

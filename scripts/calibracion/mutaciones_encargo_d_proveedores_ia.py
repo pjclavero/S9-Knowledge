@@ -174,7 +174,7 @@ MUTACIONES = [
     ),
     Mutacion(
         "las opciones del almacen no llegan al cliente (defecto 4096 perdido)",
-        [(CADENA, '            num_ctx=int(proveedor.opcion("num_ctx") or 4096),\n', "")],
+        [(CADENA, '        num_ctx=int(proveedor.opcion("num_ctx") or 4096),\n', "")],
         [T_ALMACEN + "::test_los_defectos_de_ollama_tambien_se_envian"],
         "KeyError: 'num_ctx'",
     ),

@@ -287,28 +287,21 @@ def carril_para_la_ingesta(*, presupuesto_s: float, visibilidad: Optional[str],
     techos = RoutingPolicy.desde_configuracion(configuracion)
     holder: dict = {}
 
-    abiertos: set = set()
-
-    def _transporte_acotado(url: str, payload: dict, timeout: float) -> dict:
-        # MISMO CIRCUITO QUE `CarrilSemantico`: el primer fallo de transporte de
-        # un servidor lo abre para el resto de la corrida (ni reintentos ni
-        # episodios vuelven a llamarle); la cadena pasa al siguiente candidato.
-        if url in abiertos:
-            raise OllamaUnavailable("circuito abierto (%s)" % SIN_RESPUESTA)
-        restante = holder["cadena"]._restante() if "cadena" in holder else timeout
-        if restante <= 0:
-            raise OllamaUnavailable("presupuesto de tiempo del extractor semantico agotado")
-        try:
-            return _oc._urllib_transport(url, payload, min(float(timeout), restante))
-        except Exception as exc:  # noqa: BLE001 - cualquier fallo de transporte abre el circuito
-            abiertos.add(url)
-            raise OllamaUnavailable(
-                "sin respuesta de %s: %s" % (_oc.redact_url(url), type(exc).__name__)) from None
-
     def _fabrica(c):
-        techo = techos.timeout_for(c.tier)
-        return cad.puerto_real(c, techo_s=techo, transporte_ollama=_transporte_acotado,
-                               env=env)
+        from knowledge_v3.extraction.provider_port import OllamaProviderPort  # noqa: PLC0415
+
+        techo = float(techos.timeout_for(c.tier))
+        if c.remoto:
+            return cad.puerto_real(c, techo_s=techo, env=env)
+        # LOCAL: el MISMO `CarrilSemantico` de siempre (circuito al primer fallo
+        # de transporte, presupuesto de pared y techo de la politica), ahora con
+        # la configuracion del almacen (modelo y recursos). Su presupuesto es lo
+        # que le queda a la cadena cuando se usa por primera vez.
+        restante = holder["cadena"]._restante() if "cadena" in holder else presupuesto_s
+        carril_local = CarrilSemantico(cad.config_ollama(c, techo_s=techo),
+                                       presupuesto_s=max(0.0, restante),
+                                       techo_por_llamada_s=techo)
+        return OllamaProviderPort(carril_local.cliente)
 
     primer_local = next((c for c in resolucion.candidatos if not c.remoto), None)
 
