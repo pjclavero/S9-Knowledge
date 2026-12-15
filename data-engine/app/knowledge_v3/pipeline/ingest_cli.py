@@ -122,7 +122,7 @@ from ..multimodal.base import IngestOptions, SourceInput
 from ..ocr_config import ENV_IDIOMA, IDIOMA_POR_DEFECTO, ConfiguracionOcr
 from ..multimodal.registry import default_registry
 from ..resolution.catalog import CatalogEntity, InMemoryEntityCatalog
-from .config import PipelineConfig
+from .config import LOCAL_WITH_OLLAMA, NO_OLLAMA, PipelineConfig
 from . import bridge
 from .errors import PipelineError
 from ..writer import exit_codes
@@ -211,6 +211,20 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace(
         "+00:00", "Z"
     )
+
+
+def profile_from_doc(doc: dict, *, workspace: Optional[str] = None,
+                     origen: str = "el perfil por defecto") -> GameProfile:
+    """`GameProfile` de un documento ya en memoria, con las MISMAS reglas que
+    `load_profile`: contrato congelado y workspace exacto."""
+    profile = GameProfile.from_dict(doc)
+    if workspace is not None and profile.workspace != workspace:
+        raise PipelineError(
+            "config",
+            f"{origen} es del workspace {profile.workspace!r} y se pidio "
+            f"{workspace!r}. No se reescribe en silencio: corrige uno de los dos",
+        )
+    return profile
 
 
 def load_profile(path: Path, *, workspace: Optional[str] = None) -> GameProfile:
@@ -937,7 +951,8 @@ def _como_provisionales(altas: Sequence[dict]) -> list[dict]:
 def run_ingest(
     path: Path,
     *,
-    profile_path: Path,
+    profile_path: Optional[Path],
+    profile_doc: Optional[dict] = None,
     catalog_path: Optional[Path] = None,
     workspace: Optional[str] = None,
     collection_id: Optional[str] = None,
@@ -957,6 +972,7 @@ def run_ingest(
     job_id: Optional[str] = None,
     visual_provider: Any = None,
     pdf_rasterizer: Any = None,
+    ollama_client: Any = None,
 ) -> dict:
     """Corre la cadena sobre UN fichero y devuelve el informe estructurado.
 
@@ -968,6 +984,13 @@ def run_ingest(
     doble en las pruebas. `None` (el producto) = los LOCALES del despliegue
     (`proveedor_ocr_local`, `rasterizador_local`), y solo cuando la fuente los
     necesita (`preparar_ocr`). Nunca se resuelve un proveedor externo.
+
+    `ollama_client` presente = el extractor SEMANTICO (el medido en
+    `docs/v3/12`, el mismo motor que el benchmark) corre ademas del
+    determinista, con proveedor `ollama` (LLM local, permitido por la
+    politica de proveedores). Todo lo que propone sale con `force_review`
+    y con su proveedor y modelo en `provider_trace`: a revision humana,
+    nunca a escritura. Sin cliente, la corrida es exactamente la de siempre.
     """
     # EQUIPO 6C. FAIL CLOSED lo antes posible: si el ambito es de partida y no
     # hay sesion de revelacion declarada, no se abre conexion, no se extrae y
@@ -1004,7 +1027,14 @@ def run_ingest(
             f"PLAN_VISIBILIDAD_INVALIDA: visibilidad inicial {visibility!r} no "
             f"admitida; debe ser una de {sorted(NIVELES_INICIALES)}."
         )
-    profile = load_profile(profile_path, workspace=workspace)
+    # `profile_doc`: el perfil YA en memoria (el worker, para una carpeta de
+    # juego sin perfil, `docs/89` §2). Se valida igual que uno leido de disco.
+    if profile_path is None:
+        if profile_doc is None:
+            raise PipelineError("config", "falta el perfil del juego (ni fichero ni documento)")
+        profile = profile_from_doc(profile_doc, workspace=workspace)
+    else:
+        profile = load_profile(profile_path, workspace=workspace)
     ws = profile.workspace
     moment = now or _utc_now()
     ingested = ingested_at or moment
@@ -1103,6 +1133,13 @@ def run_ingest(
         # sigue siendo del operador, no de este modulo.
         writer_env=dict(writer_env) if writer_env is not None else dict(os.environ),
         ablation="operator_ingest",
+        # EL CARRIL SEMANTICO, SOLO SI QUIEN LLAMA LO TRAE. Sin cliente la
+        # configuracion es byte a byte la de antes (`NO_OLLAMA`, sin cliente).
+        providers=LOCAL_WITH_OLLAMA if ollama_client is not None else NO_OLLAMA,
+        ollama_client=ollama_client,
+        # Un fallo del proveedor NO es contenido que revisar: se queda en los
+        # diagnosticos y el informe lo declara (`OLLAMA_NO_DISPONIBLE`).
+        semantic_abstain_on_failure=ollama_client is None,
     )
     case = SourceCase(
         source_id=path.name, source=source, ingest_options=options

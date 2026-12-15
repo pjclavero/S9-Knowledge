@@ -142,21 +142,24 @@ def test_C1_backups_vacio_no_bloquea_las_precondiciones(esc):
 
 
 @pytest.mark.parametrize("var", ["S9K_BACKUP_ROOT", "S9K_BACKUP_DIR"])
-def test_C1_la_raiz_de_backups_dentro_del_state_PARA_por_cualquiera_de_sus_dos_nombres(esc, var):
-    rc, out = _validate_env(esc.env_file("%s=%s\n" % (var, esc.state / "copias")), esc.state)
-    assert rc != 0 and ("%s=" % var) in out and "DENTRO" in out, out
-    ok = _validate_env(esc.env_file("%s=%s\n" % (var, esc.tmp / "backups-fuera")), esc.state)
-    assert ok == (0, "OK\n"), ok
+def test_C1_una_S9K_BACKUP_antigua_ya_no_se_valida_ni_bloquea(esc, var):
+    """Copias EXCLUIDAS del producto (las hace el operador desde Proxmox): una raiz de copias
+    que quede en un viewer.env antiguo no la lee nadie, ni dentro ni fuera del state root."""
+    for ruta in (esc.state / "copias", esc.tmp / "backups-fuera"):
+        ok = _validate_env(esc.env_file("%s=%s\n" % (var, ruta)), esc.state)
+        assert ok == (0, "OK\n"), (var, ruta, ok)
 
 
 def test_C1_deploy_valida_las_precondiciones_del_disco_antes_de_parar():
     """El paso 2b (antes de 3b, que para los servicios) llama a validate_state_paths del visor,
-    que es `validate-env --role viewer` (backups + state root dedicado)."""
+    que es `validate-env --role viewer` (restos de backups + state root dedicado). El paso 5b
+    ya no prepara ninguna raiz de copias."""
     t = DEPLOY_SH.read_text(encoding="utf-8")
     a, b = t.index("# Paso 2b "), t.index("# --- fin del paso 2b ---")
     assert 'validate_state_paths "${VIEWER_ENV}" viewer' in t[a:b]
     assert t.index("# Paso 2b ") < t.index("# Paso 3b ")
-    assert "S9K_BACKUP_ROOT" in t[t.index("# Paso 5b "):t.index("# --- fin del paso 5b ---")]
+    paso5b = t[t.index("# Paso 5b "):t.index("# --- fin del paso 5b ---")]
+    assert "S9K_BACKUP" not in paso5b and "preparar_raiz_de_backups" not in t, "COPIA EN EL DESPLIEGUE"
 
 
 # ===========================================================================

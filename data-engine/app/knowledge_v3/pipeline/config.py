@@ -77,6 +77,13 @@ class PipelineConfig:
     #: hecho. El orquestador lo envuelve en `OllamaProviderPort` y se lo entrega
     #: al extractor SEMANTICO. Sin el, no hay carril Ollama.
     ollama_client: Any = None
+    #: ¿El extractor semantico de Ollama emite una ABSTENCION por cada episodio
+    #: en el que el proveedor falla? `True` = lo de siempre (benchmark). La
+    #: ingesta real del operador lo apaga: un Ollama caido no es contenido que
+    #: revisar, y cien abstenciones «PROVIDER_UNAVAILABLE» llenarian la cola de
+    #: revision de propuestas vacias. El fallo NO se calla: queda en los
+    #: diagnosticos y el informe lo declara (`OLLAMA_NO_DISPONIBLE`).
+    semantic_abstain_on_failure: bool = True
     #: `ProviderPort` del carril externo (`NvidiaProviderPort` en produccion, un
     #: doble guionizado en pruebas). Antes era un `ExternalProposalPort`: ese
     #: puerto solo servia al extractor LEGACY, que la cadena V3 ya no monta.

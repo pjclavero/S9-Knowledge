@@ -132,18 +132,6 @@
     - common
     - directories
 
-# §10 · BACKUP separado del estado vivo: nada root-owned dentro del state root.
-- name: Crear raiz de backups (fuera del state root)
-  ansible.builtin.file:
-    path: "{{ s9k_backup_root }}"
-    state: directory
-    owner: root
-    group: "{{ s9k_service_group }}"
-    mode: "0750"
-  tags:
-    - common
-    - directories
-
 - name: Crear directorio de logs
   ansible.builtin.file:
     path: "{{ s9k_log_root }}"

@@ -59,6 +59,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from knowledge_v3.extraction.semantic import SEMANTIC_STEP
 from knowledge_v3.writer import exit_codes
 from typing import Any, Optional, Sequence
 
@@ -187,25 +188,69 @@ def _carencias(
     lexicon_size: Optional[int],
     *,
     driver_opened: bool = False,
+    semantico_activo: bool = False,
 ) -> list[dict]:
     """Lo que la corrida NO pudo enseñar, cada cosa con su motivo observado.
 
     `driver_opened` NO es decorativo: la ultima entrada de esta lista habla de
     la conexion, y antes lo hacia con una frase fija que se escribia igual con
     driver que sin el. Ahora la afirmacion sale del hecho observado.
+
+    `semantico_activo`: el extractor semantico (Ollama) corrio en esta
+    corrida. Cambia lo que `SIN_GLOSARIO` puede afirmar --el determinista
+    sigue sin reconocer nombres, pero ya no es el unico que propone menciones,
+    asi que deja de ser bloqueante y se dice-- y hace que un proveedor que no
+    contesto se declare (`OLLAMA_NO_DISPONIBLE`) en vez de quedarse en cero.
     """
     faltas: list[dict] = []
     if lexicon_size == 0:
-        faltas.append(
-            {
-                "code": "SIN_GLOSARIO",
-                "detail": (
-                    "ni el perfil ni el catalogo aportan una sola entrada de "
-                    "glosario. El extractor determinista no tiene reconocedor "
-                    "propio (D-6): sin glosario no puede haber menciones"
-                ),
-            }
-        )
+        if semantico_activo:
+            faltas.append(
+                {
+                    "code": "SIN_GLOSARIO",
+                    "detail": (
+                        "ni el perfil ni el catalogo aportan una sola entrada de "
+                        "glosario: el extractor determinista no reconoce ningun "
+                        "nombre (D-6). NO es bloqueante en esta corrida: el "
+                        "extractor semantico propone menciones sin glosario, y "
+                        "todas van a revision humana"
+                    ),
+                    "bloqueante": False,
+                }
+            )
+        else:
+            faltas.append(
+                {
+                    "code": "SIN_GLOSARIO",
+                    "detail": (
+                        "ni el perfil ni el catalogo aportan una sola entrada de "
+                        "glosario. El extractor determinista no tiene reconocedor "
+                        "propio (D-6): sin glosario no puede haber menciones"
+                    ),
+                }
+            )
+    if semantico_activo:
+        sin_proveedor = sorted({
+            str(d.get("episode_id") or "")
+            for d in report["diagnostics"]
+            if isinstance(d, dict)
+            and d.get("step") == SEMANTIC_STEP
+            and d.get("code") == "PROVIDER_UNAVAILABLE"
+        })
+        if sin_proveedor:
+            faltas.append(
+                {
+                    "code": "OLLAMA_NO_DISPONIBLE",
+                    "detail": (
+                        f"el extractor semantico no obtuvo respuesta de Ollama en "
+                        f"{len(sin_proveedor)} de {len(report['episodes'])} "
+                        "episodios (caido, sin respuesta en plazo o sin "
+                        "presupuesto de tiempo). Esos episodios solo tienen lo "
+                        "que propuso el determinista"
+                    ),
+                    "episodios": len(sin_proveedor),
+                }
+            )
     if not report["mentions"]:
         faltas.append(
             {
@@ -214,6 +259,8 @@ def _carencias(
                     "la fuente se normalizo pero no se detecto ninguna mencion: "
                     "ningun nombre del texto esta en el glosario ni sigue el "
                     "patron <titulo declarado> <Nombre Propio>"
+                    + (", y el extractor semantico no propuso ninguna"
+                       if semantico_activo else "")
                 ),
             }
         )
@@ -400,10 +447,39 @@ def ingest_report(
         por_veredicto[fila["decision"]] = por_veredicto.get(fila["decision"], 0) + 1
     report["totals"]["decisions_by_outcome"] = dict(sorted(por_veredicto.items()))
     report["run"]["lexicon_entries"] = int(lexicon_entries)
+    semantico_activo = bool(config.get("ollama_active"))
+    if semantico_activo:
+        # QUIEN PROPUSO CADA COSA, CONTADO. Solo con el carril semantico activo:
+        # sin el, el informe conserva su forma de siempre.
+        report["origen_de_las_propuestas"] = origen_de_las_propuestas(report)
     report["carencias"] = _carencias(
-        report, run, int(lexicon_entries), driver_opened=bool(driver_opened)
+        report, run, int(lexicon_entries), driver_opened=bool(driver_opened),
+        semantico_activo=semantico_activo,
     )
     return report
+
+
+def origen_de_las_propuestas(report: dict) -> list[dict]:
+    """`[{proveedor, modelo, extractor, menciones, claims}]`, del `provider_trace`.
+
+    El PRODUCTOR de una mencion o de un claim es la primera entrada de su
+    `provider_trace` (`extraction.base.emit`: la del extractor que lo
+    produjo); las siguientes son pasos que lo completaron. Se cuenta por
+    (proveedor, modelo, extractor) tal cual lo dice la traza: no se deduce el
+    proveedor del nombre del paso ni se rellena un modelo ausente.
+    """
+    filas: dict[tuple, dict] = {}
+    for clave, documentos in (("menciones", report["mentions"]), ("claims", report["claims"])):
+        for doc in documentos:
+            traza = doc.get("provider_trace") if isinstance(doc, dict) else None
+            primero = traza[0] if isinstance(traza, list) and traza and isinstance(traza[0], dict) else {}
+            k = (primero.get("provider"), primero.get("model"), primero.get("name"))
+            fila = filas.setdefault(k, {
+                "proveedor": k[0], "modelo": k[1], "extractor": k[2],
+                "menciones": 0, "claims": 0,
+            })
+            fila[clave] += 1
+    return [filas[k] for k in sorted(filas, key=lambda t: tuple(str(x) for x in t))]
 
 
 # --------------------------------------------------------------------------

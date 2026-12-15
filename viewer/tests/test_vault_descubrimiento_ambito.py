@@ -591,18 +591,46 @@ def test_el_workspace_nunca_lleva_dos_puntos(entorno_boveda):
         assert patron.match(f.ambito.workspace or ""), f.ambito.workspace
 
 
-def test_boveda_sin_perfil_no_aporta_nada(tmp_path, boveda):
-    """Sin `workspace` DECLARADO no se inventa uno a partir de la carpeta."""
+def test_boveda_sin_perfil_es_el_juego_de_su_carpeta(tmp_path, boveda):
+    """`docs/89` §2: `rol/<juego>/` ES el workspace; el contrato no exige
+    perfil. Sin perfil, el juego es el nombre de la carpeta, y la fuente viaja
+    sin perfil (`perfil=None`: el worker usa el perfil neutro por defecto)."""
     (boveda / "trudvang" / sources_catalog.NOMBRE_PERFIL).unlink()
     env = {sources_catalog.ENV_RAIZ_BOVEDAS: str(boveda),
            sources_catalog.ENV_EXIGIR_MONTAJE: "0"}
     fuentes, rechazos = sources_catalog.listar_fuentes_boveda(env)
+    de_trudvang = [f for f in fuentes if f.ambito.carpeta_juego == "trudvang"]
+    assert de_trudvang, "JUEGO_SIN_PERFIL: la carpeta de juego sin perfil no aporta fuentes"
+    assert {f.ambito.workspace for f in de_trudvang} == {"trudvang"}
+    assert all(f.perfil is None for f in de_trudvang)
+    assert all(r["ruta"] != "trudvang" for r in rechazos), rechazos
+    # La visibilidad sigue saliendo de la RUTA (tabla §3).
+    por_ruta = {f.ruta.relative_to(boveda).as_posix(): f.ambito.visibility for f in de_trudvang}
+    assert por_ruta["trudvang/reservado/lore/tierras-sombrias.md"] == "narrator"
+    assert por_ruta["trudvang/compartido/lore/clanes.md"] == "player"
+
+
+def test_boveda_con_perfil_roto_no_cae_al_nombre_de_la_carpeta(tmp_path, boveda):
+    """Con perfil, manda el perfil: uno roto NO se sustituye por el nombre."""
+    (boveda / "trudvang" / sources_catalog.NOMBRE_PERFIL).write_text("{no es json", encoding="utf-8")
+    env = {sources_catalog.ENV_RAIZ_BOVEDAS: str(boveda),
+           sources_catalog.ENV_EXIGIR_MONTAJE: "0"}
+    fuentes, rechazos = sources_catalog.listar_fuentes_boveda(env)
     assert all(f.ambito.carpeta_juego != "trudvang" for f in fuentes)
-    motivos = {r["motivo"] for r in rechazos}
-    assert "PERFIL_DE_BOVEDA_INVALIDO" in motivos
     detalle = next(r["detalle"] for r in rechazos
-                   if r["motivo"] == "PERFIL_DE_BOVEDA_INVALIDO")
-    assert "no se da por supuesto" in detalle
+                   if r["motivo"] == "PERFIL_DE_BOVEDA_INVALIDO" and r["ruta"] == "trudvang")
+    assert "no se sustituye por el nombre" in detalle
+
+
+def test_boveda_sin_perfil_con_nombre_que_no_es_identificador_no_aporta_nada(tmp_path, boveda):
+    """Sin perfil y con un nombre que no es identificador: no se normaliza."""
+    _escribir(boveda / "Mi Juego" / "compartido" / "lore" / "x.md")
+    env = {sources_catalog.ENV_RAIZ_BOVEDAS: str(boveda),
+           sources_catalog.ENV_EXIGIR_MONTAJE: "0"}
+    fuentes, rechazos = sources_catalog.listar_fuentes_boveda(env)
+    assert all(f.ambito.carpeta_juego != "Mi Juego" for f in fuentes)
+    detalle = next(r["detalle"] for r in rechazos if r["ruta"] == "Mi Juego")
+    assert "identificador de juego valido" in detalle
 
 
 # ===========================================================================

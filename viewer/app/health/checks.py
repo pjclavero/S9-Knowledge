@@ -6,8 +6,6 @@ lanzar excepciones.
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import shutil
 import sqlite3
@@ -24,14 +22,6 @@ DISK_CRITICAL_PCT = 90
 # Un job 'running' mas antiguo que esto se considera atascado (segundos).
 JOB_STUCK_SECONDS = 3600
 JOB_MAX_ATTEMPTS = 5
-
-# Backups. El aviso a 26h cubre un backup diario con margen para que un retraso
-# normal no pinte DEGRADED; a 48h ya es un fallo operativo real.
-BACKUP_WARN_AGE_HOURS = 26
-BACKUP_MAX_AGE_HOURS = 48
-# Los conjuntos cuelgan directamente de la raiz: 2 niveles bastan y acotan el
-# escaneo para que el check no recorra un arbol grande.
-BACKUP_MAX_SCAN_DEPTH = 2
 
 
 class _Timer:
@@ -284,272 +274,6 @@ def check_filesystem(path: str = "/", warning_pct: int = DISK_WARNING_PCT,
 
 
 # ---------------------------------------------------------------------------
-# Backups: ultimo backup, antiguedad
-# ---------------------------------------------------------------------------
-
-def _is_backup_set(d: Path) -> bool:
-    """Un conjunto de backup es un directorio con al menos una base .db dentro."""
-    try:
-        return any(p.is_file() and p.suffix == ".db" for p in d.iterdir())
-    except OSError:
-        return False
-
-
-def _find_backup_sets(root: Path, max_depth: int) -> List[Path]:
-    """Busca conjuntos de backup hasta `max_depth` niveles.
-
-    El layout real los guarda como DIRECTORIOS (pre-deploy-<ts>/auth.db, ...),
-    no como ficheros sueltos en la raiz: mirar solo el primer nivel con
-    `is_file()` daba siempre 'sin backups' y un UNHEALTHY falso.
-    """
-    found: List[Path] = []
-    if _is_backup_set(root):
-        found.append(root)
-
-    def walk(d: Path, depth: int) -> None:
-        if depth > max_depth:
-            return
-        try:
-            entries = sorted(d.iterdir())
-        except OSError:
-            return
-        for p in entries:
-            if p.is_symlink() or not p.is_dir():
-                continue
-            if _is_backup_set(p):
-                found.append(p)
-            else:
-                walk(p, depth + 1)
-
-    walk(root, 1)
-    return found
-
-
-def _set_mtime(d: Path) -> float:
-    """Edad del conjunto medida por sus FICHEROS, no por el directorio.
-
-    El mtime del directorio cambia en cuanto alguien crea un fichero dentro
-    (p.ej. un -shm de SQLite), y eso rejuvenece un backup rancio: justo el error
-    que debe detectar. Los ficheros conservan la fecha real de la copia.
-    """
-    try:
-        mtimes = [p.stat().st_mtime for p in d.iterdir() if p.is_file()]
-    except OSError:
-        mtimes = []
-    if not mtimes:
-        try:
-            return d.stat().st_mtime
-        except OSError:
-            return 0.0
-    return max(mtimes)
-
-
-def _pending_wal(d: Path) -> List[str]:
-    """Un -wal con datos significa que la copia no se cerro limpiamente."""
-    problems = []
-    for p in d.iterdir():
-        if p.is_file() and p.name.endswith("-wal"):
-            try:
-                if p.stat().st_size > 0:
-                    problems.append(f"{p.name} con datos sin consolidar")
-            except OSError:
-                continue
-    return problems
-
-
-def _sqlite_integrity_ro(path: Path) -> Optional[str]:
-    """integrity_check sin escribir NADA. None = ok; str = motivo del fallo.
-
-    `mode=ro` NO basta: ante una base en modo WAL, SQLite crea los ficheros
-    -shm/-wal aunque solo vaya a leer, y eso ensucia el conjunto y altera el
-    mtime del directorio. `immutable=1` promete que el fichero no cambia, con lo
-    que SQLite se salta el WAL y no crea nada.
-
-    A cambio, immutable ignora un -wal pendiente. Es correcto aqui porque un
-    backup es estatico y se genera con la API .backup (que no deja WAL); si
-    apareciera un -wal con datos, se reporta aparte en _pending_wal().
-    """
-    try:
-        conn = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True, timeout=5)
-    except sqlite3.Error as e:
-        return f"no se pudo abrir: {e}"
-    try:
-        row = conn.execute("PRAGMA integrity_check").fetchone()
-        return None if row and row[0] == "ok" else f"integrity_check: {row[0] if row else 'sin salida'}"
-    except sqlite3.Error as e:
-        return f"integrity_check fallo: {e}"
-    finally:
-        conn.close()
-
-
-def _verify_checksums(d: Path) -> tuple[Optional[bool], str]:
-    """Verifica el fichero de sumas del conjunto, si lo hay.
-
-    Devuelve (None, motivo) si no hay ninguno; (True/False, detalle) si lo hay.
-    Los nombres varian segun quien creo el backup (SHA256SUMS, checksums.sha256).
-    """
-    sums = None
-    for name in ("SHA256SUMS", "checksums.sha256", "sha256sums.txt"):
-        if (d / name).is_file():
-            sums = d / name
-            break
-    if sums is None:
-        return None, "sin fichero de sumas"
-    try:
-        lines = sums.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError as e:
-        return False, f"sumas ilegibles: {e}"
-
-    checked = 0
-    for line in lines:
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split(None, 1)
-        if len(parts) != 2:
-            continue
-        expected, name = parts[0], parts[1].lstrip("*").strip()
-        target = d / name
-        if not target.is_file():
-            continue  # el fichero pudo no formar parte de este conjunto
-        h = hashlib.sha256()
-        try:
-            with target.open("rb") as fh:
-                for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-                    h.update(chunk)
-        except OSError as e:
-            return False, f"no se pudo leer {name}: {e}"
-        if h.hexdigest() != expected:
-            return False, f"checksum incorrecto en {name}"
-        checked += 1
-    if checked == 0:
-        return None, "fichero de sumas sin entradas aplicables"
-    return True, f"{checked} checksums verificados"
-
-
-def _is_sensitive(name: str) -> bool:
-    """Miembros que portan datos o secretos y exigen 0600."""
-    low = name.lower()
-    return low.endswith(".db") or ".env" in low or "secret" in low or "password" in low
-
-
-def _insecure_members(d: Path) -> List[str]:
-    """Permisos y symlinks del conjunto.
-
-    El control que de verdad protege es el del DIRECTORIO: si es 0700, nadie
-    salvo root entra. Dentro solo se exige 0600 a lo sensible (bases, .env):
-    exigirselo a todo marcaba como inseguras copias de unidades systemd y
-    manifiestos .md, que no son secretos -> otro falso UNHEALTHY.
-    """
-    problems: List[str] = []
-    try:
-        st = d.stat()
-    except OSError as e:
-        return [f"{d.name}: {e}"]
-    if st.st_mode & 0o077:
-        problems.append(f"el directorio {d.name}/ es accesible a terceros "
-                        f"({oct(st.st_mode & 0o777)})")
-    try:
-        entries = list(d.iterdir())
-    except OSError as e:
-        return problems + [f"{d.name}: {e}"]
-    for p in entries:
-        if p.is_symlink():
-            problems.append(f"symlink inesperado: {p.name}")
-            continue
-        try:
-            pst = p.stat()
-        except OSError:
-            continue
-        if p.is_file() and _is_sensitive(p.name) and pst.st_mode & 0o077:
-            problems.append(f"{p.name} con permisos {oct(pst.st_mode & 0o777)}")
-    return problems
-
-
-def check_backups(backup_root: Optional[str] = None,
-                  warn_age_hours: int = BACKUP_WARN_AGE_HOURS,
-                  max_age_hours: int = BACKUP_MAX_AGE_HOURS,
-                  max_scan_depth: int = BACKUP_MAX_SCAN_DEPTH,
-                  backup_dir: Optional[str] = None) -> ComponentResult:
-    """Valida el backup mas reciente. SOLO LECTURA: no crea, borra ni modifica nada.
-
-    Encontrar un directorio no basta para declarar HEALTHY: se valida contenido,
-    integridad SQLite, sumas, edad y permisos.
-    """
-    root_str = backup_root or backup_dir  # backup_dir: nombre antiguo, se acepta
-    if not root_str:
-        return _result("backups", HealthStatus.UNKNOWN, "no configurado")
-    root = Path(root_str)
-    if not root.exists():
-        return _result("backups", HealthStatus.UNHEALTHY, "la raiz de backups no existe",
-                       {"root": str(root)})
-    if not os.access(root, os.R_OK | os.X_OK):
-        return _result("backups", HealthStatus.UNKNOWN, "raiz de backups inaccesible",
-                       {"root": str(root)})
-
-    with _Timer() as t:
-        sets = _find_backup_sets(root, max_scan_depth)
-    if not sets:
-        return _result("backups", HealthStatus.UNHEALTHY, "sin conjuntos de backup",
-                       {"root": str(root), "scan_depth": max_scan_depth}, latency_ms=t.ms)
-
-    latest = max(sets, key=_set_mtime)
-    age_h = round((time.time() - _set_mtime(latest)) / 3600, 1)
-    meta: Dict[str, Any] = {"root": str(root), "sets": len(sets), "latest": latest.name,
-                            "age_hours": age_h}
-
-    problems: List[str] = []
-
-    # Manifiesto, si el conjunto lo trae.
-    manifest = latest / "manifest.json"
-    if manifest.is_file():
-        try:
-            meta["manifest"] = bool(json.loads(manifest.read_text(encoding="utf-8")))
-        except (ValueError, OSError) as e:
-            problems.append(f"manifiesto invalido: {e}")
-
-    # Bases SQLite: deben existir, no estar vacias y pasar integrity_check.
-    dbs = sorted(p for p in latest.iterdir() if p.is_file() and p.suffix == ".db")
-    meta["dbs"] = [p.name for p in dbs]
-    if not dbs:
-        problems.append("el conjunto no contiene ninguna base")
-    for db in dbs:
-        if db.stat().st_size == 0:
-            problems.append(f"{db.name} vacia (0 bytes)")
-            continue
-        err = _sqlite_integrity_ro(db)
-        if err:
-            problems.append(f"{db.name}: {err}")
-
-    ok_sums, sums_detail = _verify_checksums(latest)
-    meta["checksums"] = sums_detail
-    if ok_sums is False:
-        problems.append(sums_detail)
-
-    problems.extend(_pending_wal(latest))
-
-    insecure = _insecure_members(latest)
-    if insecure:
-        problems.extend(insecure)
-
-    if problems:
-        return _result("backups", HealthStatus.UNHEALTHY,
-                       "backup mas reciente no valido: " + "; ".join(problems[:3]),
-                       {**meta, "problems": problems}, latency_ms=t.ms)
-
-    if age_h > max_age_hours:
-        return _result("backups", HealthStatus.UNHEALTHY,
-                       "backup valido pero rancio: hace %.1fh (max %dh)" % (age_h, max_age_hours),
-                       meta, latency_ms=t.ms)
-    if age_h > warn_age_hours:
-        return _result("backups", HealthStatus.DEGRADED,
-                       "backup valido pero antiguo: hace %.1fh (aviso %dh)" % (age_h, warn_age_hours),
-                       meta, latency_ms=t.ms)
-    return _result("backups", HealthStatus.HEALTHY,
-                   "backup validado hace %.1fh" % age_h, meta, latency_ms=t.ms)
-
-
-# ---------------------------------------------------------------------------
 # systemd: servicios activos (no reinicia)
 # ---------------------------------------------------------------------------
 
@@ -632,12 +356,36 @@ def _acceso(p: Path, modo: int) -> bool:
         return False
 
 
-def _estado_carpeta_de_juego(carpeta: Path, nombre_perfil: str) -> tuple:
+#: La boveda montada de SOLO LECTURA POR CONTRATO (Boveda 5c: `rclone mount ... --read-only`,
+#: obligatorio y validado por `deploy/scripts/boveda_montaje.py`; o cualquier sistema de
+#: ficheros montado `ro`). Ahi READ_ONLY no es una averia: es lo acordado, y la salud lo dice.
+VAULT_NOTA_SOLO_LECTURA = ("solo lectura por contrato; la edicion de perfil/glosario desde la "
+                           "web no esta disponible")
+
+
+def _fs_solo_lectura(p: Path) -> bool:
+    """¿Esta `p` en un sistema de ficheros MONTADO de solo lectura? (`statvfs`, ST_RDONLY).
+
+    Es la marca del MONTAJE, no un permiso: un directorio con modo 0555 en un sistema de
+    ficheros escribible NO es solo lectura por contrato (eso es una averia de permisos y
+    sigue degradando). Sin poder mirar, `False`: no se presume el contrato.
+    """
+    try:
+        return bool(os.statvfs(str(p)).f_flag & os.ST_RDONLY)
+    except (OSError, AttributeError):
+        return False
+
+
+def _estado_carpeta_de_juego(carpeta: Path, nombre_perfil: str,
+                             solo_lectura: bool = False) -> tuple:
     """(estado, motivo) de UNA carpeta de juego: el perfil si existe; si no, la carpeta.
 
     Escribir el perfil exige la carpeta escribible (reemplazo atomico del perfil propio o
     respaldo del ajeno) Y el perfil escribible si ya existe: es la misma precondicion que
     `vault_writer` comprueba antes de escribir.
+
+    `solo_lectura`: la boveda esta montada de solo lectura por contrato. Se sigue exigiendo
+    que se LEA (eso es lo que el contrato promete); la escritura ni se mide.
     """
     perfil = carpeta / nombre_perfil
     if os.path.islink(str(perfil)):
@@ -645,6 +393,8 @@ def _estado_carpeta_de_juego(carpeta: Path, nombre_perfil: str) -> tuple:
     hay_perfil = os.path.lexists(str(perfil))
     if not _acceso(carpeta, os.R_OK | os.X_OK) or (hay_perfil and not _acceso(perfil, os.R_OK)):
         return VAULT_UNAVAILABLE, "ilegible por el usuario del proceso"
+    if solo_lectura:
+        return VAULT_READ_ONLY, "legible; " + VAULT_NOTA_SOLO_LECTURA
     if not _acceso(carpeta, os.W_OK | os.X_OK):
         return VAULT_READ_ONLY, "la carpeta no es escribible por el usuario del proceso"
     if hay_perfil and not _acceso(perfil, os.W_OK):
@@ -654,10 +404,15 @@ def _estado_carpeta_de_juego(carpeta: Path, nombre_perfil: str) -> tuple:
 
 def _sondear_boveda(raiz_txt: str, require_mount: Optional[str]) -> tuple:
     """Sondeo de SOLO LECTURA (puede bloquearse en un montaje de red caido): (estado, motivo,
-    carpetas, configurada). Lo llama `_sondear_con_limite`, nunca el hilo del visor directamente."""
+    carpetas, configurada, por_contrato). Lo llama `_sondear_con_limite`, nunca el hilo del
+    visor directamente.
+
+    `por_contrato`: la boveda esta montada de solo lectura (`_fs_solo_lectura`) y el
+    resultado es READ_ONLY sin ninguna carpeta ilegible: lo acordado, no una averia."""
     from app import sources_catalog, vault_mount  # noqa: PLC0415
 
     nombre_perfil = sources_catalog.NOMBRE_PERFIL
+    solo_lectura = False
     if not raiz_txt:
         estado, motivo, carpetas, configurada = (
             VAULT_UNAVAILABLE, "no configurada (%s sin declarar): dependencia opcional"
@@ -672,12 +427,15 @@ def _sondear_boveda(raiz_txt: str, require_mount: Optional[str]) -> tuple:
         if not montaje.utilizable:
             estado, motivo = VAULT_UNAVAILABLE, "%s: %s" % (montaje.estado.value, montaje.detalle)
         else:
+            solo_lectura = _fs_solo_lectura(raiz)
             # QUE carpeta es un juego: la regla unica (`boveda_juegos`, N-4 en
             # `docs/v3/66`). `_plantilla/`, `_copia/`, ocultas y enlaces no son
             # juegos y su escritura no se diagnostica como tal.
             juegos = [c.name for c in sources_catalog.boveda_juegos.carpetas_de_juego(raiz)]
             if not juegos:
-                if _acceso(raiz, os.W_OK | os.X_OK):
+                if solo_lectura:
+                    estado, motivo = VAULT_READ_ONLY, "sin carpetas de juego; " + VAULT_NOTA_SOLO_LECTURA
+                elif _acceso(raiz, os.W_OK | os.X_OK):
                     estado, motivo = VAULT_AVAILABLE, "sin carpetas de juego; raiz escribible segun permisos (os.access); no se ha probado una escritura real"
                 else:
                     estado, motivo = VAULT_READ_ONLY, "sin carpetas de juego; la raiz no es escribible"
@@ -685,7 +443,7 @@ def _sondear_boveda(raiz_txt: str, require_mount: Optional[str]) -> tuple:
                 estado, motivo = VAULT_AVAILABLE, "todos los perfiles escribibles segun permisos (os.access); no se ha probado una escritura real"
                 peores = []
                 for nombre in juegos:
-                    e, m = _estado_carpeta_de_juego(raiz / nombre, nombre_perfil)
+                    e, m = _estado_carpeta_de_juego(raiz / nombre, nombre_perfil, solo_lectura)
                     carpetas[nombre] = "%s (%s)" % (e, m)
                     if _VAULT_ORDEN[e] > _VAULT_ORDEN[estado]:
                         estado, peores = e, []
@@ -693,7 +451,8 @@ def _sondear_boveda(raiz_txt: str, require_mount: Optional[str]) -> tuple:
                         peores.append("%s: %s" % (nombre, m))
                 if peores:
                     motivo = "; ".join(peores)
-    return estado, motivo, carpetas, configurada
+    por_contrato = solo_lectura and estado == VAULT_READ_ONLY
+    return estado, motivo, carpetas, configurada, por_contrato
 
 
 #: D-4(a): tiempo maximo del sondeo de la boveda. `os.access`/`stat`/`listdir` sobre un NFS caido
@@ -718,7 +477,7 @@ def _sondear_con_limite(raiz_txt: str, require_mount: Optional[str], timeout: fl
         previo = _vault_sondeo_vivo
         if previo is not None and previo.is_alive():
             return (VAULT_UNAVAILABLE, "sin respuesta: un sondeo anterior de la boveda sigue "
-                    "bloqueado (montaje sin responder); no se lanza otro", {}, True)
+                    "bloqueado (montaje sin responder); no se lanza otro", {}, True, False)
         caja: list = []
 
         def _trabajo():
@@ -733,7 +492,7 @@ def _sondear_con_limite(raiz_txt: str, require_mount: Optional[str], timeout: fl
     hilo.join(timeout)
     if hilo.is_alive():
         return (VAULT_UNAVAILABLE, "sin respuesta en %g s: el sondeo de la boveda no termino "
-                "(montaje de red caido o bloqueado)" % timeout, {}, True)
+                "(montaje de red caido o bloqueado)" % timeout, {}, True, False)
     tipo, valor = caja[0]
     if tipo == "error":
         raise valor
@@ -748,6 +507,10 @@ def check_vault(vault_root: Optional[str] = None,
     - AVAILABLE: configurada, existe y cada perfil (o su carpeta si aun no hay perfil) es
       escribible por permiso EFECTIVO. -> HEALTHY.
     - READ_ONLY: existe y es legible, pero algun perfil/carpeta no es escribible. -> DEGRADED.
+      SALVO SOLO LECTURA POR CONTRATO: la boveda esta montada de solo lectura (Boveda 5c,
+      `rclone mount --read-only`, o cualquier FS montado `ro`) y todo se lee -> HEALTHY, con
+      la nota de que la edicion de perfil/glosario desde la web no esta disponible. Un
+      READ_ONLY en un FS que deberia ser escribible (permisos) sigue DEGRADED.
     - UNAVAILABLE: no configurada, inexistente, sin montaje exigido o ilegible (con el
       motivo). Sin configurar -> HEALTHY informativo (la boveda es opcional); el resto ->
       DEGRADED. Nunca UNHEALTHY: la boveda no participa en la salud del servicio.
@@ -767,15 +530,21 @@ def check_vault(vault_root: Optional[str] = None,
                        {"vault": VAULT_UNMEASURABLE, "motivo": motivo, "configurada": bool(raiz_txt),
                         "opcional": True, "carpetas": {}})
     with _Timer() as t:
-        estado, motivo, carpetas, configurada = _sondear_con_limite(
+        estado, motivo, carpetas, configurada, por_contrato = _sondear_con_limite(
             raiz_txt, require_mount, VAULT_PROBE_TIMEOUT_S if timeout is None else timeout)
     if estado == VAULT_AVAILABLE or not configurada:
         status = HealthStatus.HEALTHY
+    elif estado == VAULT_READ_ONLY and por_contrato:
+        # Lo acordado, no una averia: se lee todo y el montaje es de solo lectura.
+        status = HealthStatus.HEALTHY
     else:
         status = HealthStatus.DEGRADED
-    return _result("vault", status, "VAULT %s: %s" % (estado, motivo),
-                   {"vault": estado, "motivo": motivo, "configurada": configurada,
-                    "opcional": True, "carpetas": carpetas}, latency_ms=t.ms)
+    detalles = {"vault": estado, "motivo": motivo, "configurada": configurada,
+                "opcional": True, "carpetas": carpetas,
+                "solo_lectura_por_contrato": bool(por_contrato)}
+    if por_contrato:
+        detalles["nota"] = VAULT_NOTA_SOLO_LECTURA
+    return _result("vault", status, "VAULT %s: %s" % (estado, motivo), detalles, latency_ms=t.ms)
 
 
 # ---------------------------------------------------------------------------

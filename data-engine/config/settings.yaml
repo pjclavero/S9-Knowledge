@@ -88,7 +88,3 @@ audio:
   output_dir: "/opt/knowledge-services/property-graph/output/audio"
   state_dir: "/opt/knowledge-services/property-graph/state/audio"
   log_dir: "/opt/knowledge-services/property-graph/logs/audio"
-  spaces:
-    leyenda: "/opt/knowledge-services/spaces/leyenda/Transcripciones"
-    mundo_tinieblas: "/opt/knowledge-services/spaces/mundo_tinieblas/Transcripciones"
-    trudvang: "/opt/knowledge-services/spaces/trudvang/Transcripciones"

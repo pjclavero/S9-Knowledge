@@ -362,7 +362,10 @@ class KnowledgePipeline:
             extractors.append(TableExtractor())
         if cfg.wants_ollama:
             extractors.append(
-                SemanticEpisodeExtractor(self._ollama_port(cfg.ollama_client))
+                SemanticEpisodeExtractor(
+                    self._ollama_port(cfg.ollama_client),
+                    emit_abstention_on_failure=cfg.semantic_abstain_on_failure,
+                )
             )
         if cfg.wants_external:
             extractors.append(

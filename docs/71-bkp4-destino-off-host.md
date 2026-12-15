@@ -1,5 +1,9 @@
 # 71 · BKP-4 — Diseño del destino off-host
 
+> **Copias de seguridad: EXCLUIDAS del producto; las hace el operador desde
+> Proxmox.** Este diseño queda como registro histórico y no se implementará en
+> S9 Knowledge.
+
 **Estado: DISEÑO. NADA DE ESTO ESTÁ INSTALADO NI ACTIVO.**
 No crea repositorios de copia, no toca producción, no modifica unidades ni
 timers, no genera ni usa credenciales. Es un documento de diseño sometido a las

@@ -12,8 +12,9 @@ Diseño (continuidad de estado — corrección del despliegue RC1):
     origen y destino/temporal.
   - Rename atómico (os.replace) al destino final; permisos 0600.
   - Conserva la base legacy INTACTA (nunca la borra ni la modifica).
-  - Idempotente: si el destino ya coincide con el origen (mismos conteos e
-    integridad), no reescribe.
+  - Idempotente: si el destino ya equivale al origen (íntegro y, para auth,
+    mismos usuarios y admins activos con esquema >= el del origen; ver
+    `conteos_equivalentes`), no reescribe.
   - Rechaza symlinks y path traversal en origen y destino.
   - NUNCA imprime hashes de contraseña, tokens ni filas sensibles (solo conteos).
 
@@ -115,7 +116,37 @@ def _backup_to_temp(src: Path, tmp: Path) -> None:
 
 
 def _counts_match(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Igualdad EXACTA de conteos. Es la pregunta «¿la copia es fiel?»: la usa
+    la verificación del temporal recién copiado, donde el esquema también tiene
+    que coincidir (es el mismo fichero)."""
     return a.get("counts") == b.get("counts")
+
+
+def conteos_equivalentes(kind: str, legacy: dict[str, Any], nuevo: dict[str, Any]) -> bool:
+    """¿El estado NUEVO conserva el LEGACY? (la pregunta del upgrade).
+
+    No es la misma pregunta que `_counts_match`. Tras el primer despliegue el
+    visor MIGRA el `auth.db` nuevo (v1 -> v6, por ejemplo) y el legacy, que es
+    de solo lectura y no se toca nunca, se queda en su versión. Exigir el mismo
+    `schema_version` convertía cada upgrade posterior en `CONFLICTING_STATE`
+    con los mismos usuarios en las dos bases.
+
+    auth: equivalentes si coinciden `users` y `active_admins` y el esquema
+    nuevo es MAYOR O IGUAL que el legacy. Un esquema nuevo MENOR (alguien
+    restauró una base más vieja), u otros usuarios o administradores, sigue sin
+    serlo. Si alguna versión no se pudo leer, se exige igualdad (sin adivinar).
+    jobs (y cualquier otro tipo): igualdad exacta, como siempre.
+    """
+    a = legacy.get("counts") or {}
+    b = nuevo.get("counts") or {}
+    if kind != "auth":
+        return a == b
+    if a.get("users") != b.get("users") or a.get("active_admins") != b.get("active_admins"):
+        return False
+    va, vb = a.get("schema_version"), b.get("schema_version")
+    if isinstance(va, int) and isinstance(vb, int):
+        return vb >= va
+    return va == vb
 
 
 def plan_or_apply(kind: str, src: Path, dst: Path, apply: bool, confirm: bool) -> dict[str, Any]:
@@ -141,14 +172,16 @@ def plan_or_apply(kind: str, src: Path, dst: Path, apply: bool, confirm: bool) -
         result["status"] = "BLOCKED_SRC_CORRUPT"
         return result
 
-    # Idempotencia: destino ya equivalente (existe, íntegro, mismos conteos)
-    if dst_info["exists"] and dst_info["integrity"] == "ok" and _counts_match(src_info, dst_info):
+    # Idempotencia: destino ya equivalente (existe, íntegro, conserva el
+    # origen). auth: mismo nº de usuarios y admins y esquema >= el del origen
+    # (el visor migra el destino; el origen legacy no se toca nunca).
+    if dst_info["exists"] and dst_info["integrity"] == "ok" and conteos_equivalentes(kind, src_info, dst_info):
         result["status"] = "ALREADY_DONE"
         result["idempotent"] = True
         return result
 
-    # Conflicto: destino existe con conteos distintos (no sobrescribir en silencio)
-    if dst_info["exists"] and not _counts_match(src_info, dst_info):
+    # Conflicto: destino existe y no equivale al origen (no sobrescribir en silencio)
+    if dst_info["exists"] and not conteos_equivalentes(kind, src_info, dst_info):
         result["status"] = "BLOCKED_DST_CONFLICT"
         return result
 

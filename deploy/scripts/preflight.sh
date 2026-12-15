@@ -284,26 +284,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 14. Backup reciente (solo si S9K_BACKUP_DIR configurada)
-# ---------------------------------------------------------------------------
-if [ -n "${S9K_BACKUP_DIR:-}" ]; then
-    if [ -d "${S9K_BACKUP_DIR}" ]; then
-        # Buscar backup de las últimas 24h
-        recent="$(find "${S9K_BACKUP_DIR}" -maxdepth 1 -newer /proc/version -type f 2>/dev/null | head -1 || printf '')"
-        if [ -n "${recent}" ]; then
-            ok "backup reciente encontrado en ${S9K_BACKUP_DIR}"
-        else
-            avso "no se encontró backup reciente en ${S9K_BACKUP_DIR} (últimas 24h)"
-        fi
-    else
-        avso "directorio de backups no existe: ${S9K_BACKUP_DIR}"
-    fi
-else
-    ok "backup: no configurado (S9K_BACKUP_DIR no definida — omitido)"
-fi
-
-# ---------------------------------------------------------------------------
-# 15. OCR local (F-1/F-3): tesseract-ocr + tesseract-ocr-spa + poppler-utils
+# 14. OCR local (F-1/F-3): tesseract-ocr + tesseract-ocr-spa + poppler-utils
 # ---------------------------------------------------------------------------
 # Sin ellos el servicio arranca y lee texto y PDF con texto, pero una imagen o
 # un PDF escaneado termina en OCR_NO_DISPONIBLE. Por eso es ADVERTENCIA, no

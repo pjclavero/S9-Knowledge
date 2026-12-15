@@ -23,7 +23,7 @@ def _gob(name: str, default: Optional[str] = None) -> Optional[str]:
     aquí en el healthcheck en vez del catálogo de fuentes.
 
     Las demás claves de `build_default_config` (S9K_OLLAMA_*,
-    S9K_RCLONE_MOUNT, S9K_EXTERNAL_*, S9K_HEALTH_*, S9K_BACKUP_*) NO están en
+    S9K_RCLONE_MOUNT, S9K_EXTERNAL_*, S9K_HEALTH_*) NO están en
     la plantilla y siguen leyendo `os.environ` directamente a proposito: son
     parametros operativos de esta unidad systemd, declarados sólo por
     entorno (`EnvironmentFile=`), no ofrecidos como configurables de `.env`.
@@ -50,17 +50,6 @@ def _gob_ruta(name: str, default: Optional[str]) -> Optional[str]:
     return default
 
 
-def _env_int(name: str, default: int) -> int:
-    """Entero de entorno tolerante: un valor mal escrito no tumba el healthcheck."""
-    raw = os.environ.get(name)
-    if raw is None or not raw.strip():
-        return default
-    try:
-        return int(raw.strip())
-    except ValueError:
-        return default
-
-
 def _read_password_file(path: Optional[str]) -> Optional[str]:
     if not path:
         return None
@@ -68,28 +57,6 @@ def _read_password_file(path: Optional[str]) -> Optional[str]:
         return Path(path).read_text(encoding="utf-8").strip() or None
     except Exception:
         return None
-
-
-#: Variables de la raiz de copias, por precedencia: `S9K_BACKUP_ROOT` manda;
-#: `S9K_BACKUP_DIR` es el nombre antiguo y se sigue aceptando.
-VARIABLES_DE_COPIAS = ("S9K_BACKUP_ROOT", "S9K_BACKUP_DIR")
-
-
-def raiz_de_copias(env: Optional[Dict[str, str]] = None) -> tuple:
-    """`(valor, variable)` de la raiz de copias que usa el control de salud.
-
-    UNA sola regla, la que usa `build_default_config`, para que quien tenga
-    que ENSEÑARLA (la pantalla de configuracion) diga el valor y el nombre de
-    la variable que de verdad lo dio. Se lee del ENTORNO del proceso: es un
-    parametro operativo de la unidad, declarado por `EnvironmentFile=`, no
-    un ajuste de `.env` (ver `_gob`). `(None, None)` si no hay ninguna.
-    """
-    entorno = os.environ if env is None else env
-    for variable in VARIABLES_DE_COPIAS:
-        valor = entorno.get(variable)
-        if valor:
-            return valor, variable
-    return None, None
 
 
 def build_default_config() -> Dict[str, Any]:
@@ -115,13 +82,6 @@ def build_default_config() -> Dict[str, Any]:
         "external_ai": {"enabled": os.environ.get("S9K_EXTERNAL_AI_ENABLED", "false").lower() == "true"},
         "burst": {"enabled": os.environ.get("S9K_EXTERNAL_PROCESSING_ENABLED", "false").lower() == "true"},
         "filesystem": {"path": os.environ.get("S9K_HEALTH_DISK_PATH", "/")},
-        "backups": {
-            # S9K_BACKUP_DIR es el nombre antiguo; se sigue aceptando.
-            "backup_root": raiz_de_copias()[0],
-            "warn_age_hours": _env_int("S9K_BACKUP_WARN_AGE_HOURS", checks.BACKUP_WARN_AGE_HOURS),
-            "max_age_hours": _env_int("S9K_BACKUP_MAX_AGE_HOURS", checks.BACKUP_MAX_AGE_HOURS),
-            "max_scan_depth": _env_int("S9K_BACKUP_MAX_SCAN_DEPTH", checks.BACKUP_MAX_SCAN_DEPTH),
-        },
         "systemd": {"units": [u for u in os.environ.get(
             "S9K_HEALTH_UNITS", "s9-knowledge-viewer.service").split(",") if u]},
         "state_validation": {"units": [u for u in os.environ.get(
@@ -150,7 +110,6 @@ _REGISTRY: Dict[str, Callable[[Dict[str, Any]], ComponentResult]] = {
     "external_ai": lambda c: checks.check_external_ai(**c),
     "burst": lambda c: checks.check_burst(**c),
     "filesystem": lambda c: checks.check_filesystem(**c),
-    "backups": lambda c: checks.check_backups(**c),
     "systemd": lambda c: checks.check_systemd(**c),
     # C-6 (H-06/H-08 ronda 2): la excepcion de tests no entra en el entorno efectivo.
     "state_validation": lambda c: checks.check_state_validation(**c),

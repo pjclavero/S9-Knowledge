@@ -34,6 +34,12 @@ Y las de la ronda de corrección de la revisión independiente de #271:
   M14 setup.py invierte sus dos mensajes de CSRF    M15/M16 CSRF ausente sin efecto
   MP14 GRUPO_DESPLIEGUE pierde una comprobación     M17 estado del producto desde el registro
 
+Y las del CONFLICTING_STATE falso en cada upgrade (auth migrada por el visor):
+
+  M18 la equivalencia vuelve a exigir el mismo schema_version
+  M19 detect_state vuelve a comparar los conteos enteros
+  M20 la equivalencia acepta un esquema nuevo MENOR
+
 LOCALIZADORES
 -------------
 Python: `localizadores.mutar_en_funcion` (AST; DETECTOR ROTO si el ancla no
@@ -261,6 +267,23 @@ def _m17_producto_desde_el_registro(texto: str):
                             "        producto = estado_alcanzado(datos)")
 
 
+def _m18_equivalencia_vuelve_a_exigir_el_mismo_esquema(texto: str):
+    return mutar_en_funcion(texto, "conteos_equivalentes",
+                            "        return vb >= va", "        return vb == va")
+
+
+def _m19_detect_vuelve_a_comparar_los_conteos_enteros(texto: str):
+    return mutar_en_funcion(texto, "classify_pair",
+                            "    if conteos_equivalentes(kind, legacy, new):",
+                            '    if legacy["counts"] == new["counts"]:')
+
+
+def _m20_equivalencia_ignora_el_esquema(texto: str):
+    return mutar_en_funcion(texto, "conteos_equivalentes",
+                            "        return vb >= va", "        return True")
+
+
+MIGRATE = "deploy/scripts/migrate_sqlite.py"
 _PROMOCION = "test_ningun_estado_se_promociona_sin_toda_la_evidencia"
 SETUP_PY = "viewer/app/routers/setup.py"
 ENSAYO = "deploy/scripts/preflight_ensayo_rc.py"
@@ -340,6 +363,19 @@ MUTACIONES = [
      ESTADOS, _m17_producto_desde_el_registro,
      {"test_upgrade_no_hereda_el_estado_de_otra_release": "PRODUCTO MAL LEIDO",
       "test_upgrade_sin_admin_el_producto_dice_first_admin_pendiente": "PRODUCTO MAL LEIDO"}),
+    # --- CONFLICTING_STATE falso en cada upgrade (auth migrada por el visor) ---
+    ("M18 — la equivalencia de auth vuelve a exigir el MISMO schema_version",
+     MIGRATE, _m18_equivalencia_vuelve_a_exigir_el_mismo_esquema,
+     {"test_upgrade_legacy_v1_y_nueva_migrada_con_los_mismos_usuarios_es_equivalente": "ESQUEMA_MIGRADO",
+      "test_paso4_upgrade_con_la_auth_nueva_ya_migrada_sigue_sin_tocarla": "ESQUEMA_MIGRADO",
+      "test_migrate_sqlite_da_por_hecha_la_auth_ya_migrada_y_no_la_pisa": "ESQUEMA_MIGRADO"}),
+    ("M19 — detect_state vuelve a comparar los conteos ENTEROS (con schema_version)",
+     DETECT, _m19_detect_vuelve_a_comparar_los_conteos_enteros,
+     {"test_upgrade_legacy_v1_y_nueva_migrada_con_los_mismos_usuarios_es_equivalente": "ESQUEMA_MIGRADO",
+      "test_paso4_upgrade_con_la_auth_nueva_ya_migrada_sigue_sin_tocarla": "ESQUEMA_MIGRADO"}),
+    ("M20 — la equivalencia de auth ignora el esquema (acepta uno MENOR)",
+     MIGRATE, _m20_equivalencia_ignora_el_esquema,
+     {"test_upgrade_con_la_auth_nueva_de_esquema_menor_es_conflicto": "ESQUEMA_MENOR"}),
 ]
 
 
