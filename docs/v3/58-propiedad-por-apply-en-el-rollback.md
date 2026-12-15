@@ -165,3 +165,84 @@ contenido sin `elementId`**
   * la propiedad deja de acotar (`ownership_clause` devuelve `true`) → la prueba
     de propiedad falla con `['fr-1','fr-2','fr-3','fr-4'] == ['fr-4']`;
   * el censo deja de mirar las marcas colgantes → la prueba del censo falla.
+
+## 10 · Deshacer desde el panel (G-1): dependientes, atomicidad y concurrencia
+
+El panel (`v3_apply.ReviewApplyService.revertir`) llama a
+`cli_rollback.ejecutar_reversion(..., comprobar_dependientes=True)`. Ese camino
+añade tres cosas que el mando de consola no tiene:
+
+* **Dependientes = toda arista ajena.** `cli_rollback.dependientes` lista, para
+  cada entidad que se borraría, toda arista que la toque y que NO sea de este
+  apply (`r.idempotency_key` fuera de las claves del documento), y toda
+  afirmación de otro apply que la nombre. No hay excepciones por el otro
+  extremo: una relación de B entre dos entidades de A es un dependiente. Las
+  relaciones son aristas sueltas, no afirmaciones.
+* **Comprobar y borrar en UNA transacción de escritura.** Se abre
+  `session.begin_transaction()`; dentro, primero se toma el cerrojo de escritura
+  de cada entidad que se borraría (`bloquear_entidades`: un `SET`/`REMOVE` de una
+  propiedad auxiliar, el nodo queda igual), después se buscan los dependientes y,
+  solo si no hay ninguno, se ejecuta la reversión y se confirma. Si aparece una
+  referencia viva, la transacción se aborta entera. Crear una arista exige el
+  cerrojo de sus dos extremos, así que un apply concurrente que cuelgue algo de
+  esas entidades espera y, si la reversión las borra, falla en vez de dejar una
+  arista huérfana.
+* **Exclusión por juego en el almacén del panel.** Una afirmación nueva puede
+  nombrar una entidad solo por propiedad (sin arista), y eso no toma su
+  cerrojo. Para esa ventana, `claim_for_apply` no reserva un plan si en el mismo
+  workspace hay uno `rolling_back`, y `claim_for_rollback` no reserva si hay uno
+  `applying`; las dos comprobaciones van en la misma transacción `IMMEDIATE`
+  que la reserva (`PLAN_APPLY_WAITS_ROLLBACK` / `ROLLBACK_WAITS_APPLY`).
+
+**Fallos a mitad.** Si algo falla antes de confirmar, Neo4j deshace la
+transacción: el acta dice `borrado_incierto: false` y el plan vuelve a su estado.
+Si falla al confirmar (se envió y no hubo respuesta), no se sabe: `ERROR` con
+`borrado_incierto: true`, el plan pasa a `rollback_incomplete` y la pantalla dice
+que no se sabe cuánto se borró. En los dos casos la auditoría del writer recibe
+el desenlace `ERROR` con la fase; no se queda en `ATTEMPTED`.
+
+**Vivo = latido, no reloj.** Una reserva (`applying`, `rolling_back`) lleva
+`latido_at`. Mientras el proceso trabaja en ella, un hilo aparte la renueva cada
+`LATIDO_S` (10 s), también mientras espera a Neo4j (`v3_apply._Latido`). Está
+VIVA si su latido tiene menos de `LATIDO_VIVO_S` (3 latidos).
+
+* La exclusión por juego solo cuenta reservas vivas. Un `applying` huérfano no
+  bloquea el deshacer de OTROS planes del juego; el suyo propio sigue sin poder
+  deshacerse y la pantalla lo dice (`ROLLBACK_PLAN_APPLY_ORPHANED`). «Vuelve en un
+  momento» solo se dice con una reserva viva.
+* Un `rolling_back` se da por interrumpido cuando su latido caduca
+  (`liberar_reversiones_huerfanas`), no por lo que lleve desde que empezó: una
+  reversión lenta que sigue latiendo no se libera nunca. Pasa a
+  `rollback_incomplete` con borrado incierto. Se comprueba al abrir la pantalla
+  de deshacer y, dentro de la misma transacción, al reservar un apply del juego.
+* La transacción de Neo4j de la reversión tiene tope
+  (`S9K_ROLLBACK_TX_TIMEOUT_S`, 600 s por defecto): una colgada termina sin
+  borrar nada y deja de latir.
+
+**El desenlace no pisa a otro.** `claim_for_rollback` da un token de reserva y
+`record_rollback_result` escribe solo `WHERE state='rolling_back' AND
+reserva_token=?`. Si la reserva se liberó y la tomó otro intento, el estado no
+se toca; el desenlace real de Neo4j va a la cadena
+(`REVIEW_PLAN_ROLLBACK_RESULT_AFTER_RELEASE`) y la pantalla dice
+`ROLLBACK_RESULT_AFTER_RELEASE`. El apply no lo necesita: un `applying` no lo
+libera nadie (es G-2), y su desenlace ya se escribe con `AND state='applying'`.
+
+**Cerrojo, medido.** `test_g1_deshacer_neo4j_real.py::test_el_cerrojo_hace_esperar_a_una_arista_ajena_concurrente`
+ejerce `ejecutar_reversion` (el camino del panel) contra Neo4j real y, desde
+otra sesión, intenta crear una arista ajena hacia una entidad de A justo entre
+la consulta de dependientes y el borrado. Con el cerrojo, esa escritura espera
+hasta que la reversión confirma y después falla: su autor se entera y el grafo
+vuelve a S0. Sin el cerrojo, la consulta de dependientes solo lee: la arista se
+confirma y el `DETACH DELETE` se la lleva sin decirlo. Por eso la prueba se
+pone roja con el mutante M20 del calibrador, que quita el cerrojo. La versión
+anterior de la prueba tomaba el cerrojo por su cuenta (`bloquear_entidades`
+directamente), y M20 no la alcanzaba.
+
+**Límite declarado de la exclusión.** Un `applying` huérfano (un apply cuyo
+proceso murió) NO se libera solo: es el comportamiento previo del apply
+(`PLAN_APPLY_IN_FLIGHT`, «no se reintenta a ciegas», porque puede haber escrito).
+Resolverlo es trabajo del operador (G-2).
+
+**Límite declarado.** El mando de consola (`--execute`) sigue confirmando
+instrucción a instrucción y no comprueba dependientes; un fallo en él se declara
+siempre `borrado_incierto: true`. Es una herramienta de operador, no del panel.

@@ -553,6 +553,29 @@ CODIGOS = (
     "ALTA_DESCONOCIDA",
     #: Se pidio aprobar sin decir cual. No se aprueba "la primera".
     "ALTA_NO_SELECCIONADA",
+    #: G-1 (H-14). DESHACER lo anadido. Cada codigo dice si se borro algo o
+    #: no; ninguno lleva identidades internas.
+    "ROLLBACK_UNKNOWN",
+    "ROLLBACK_NOT_APPLIED",
+    "ROLLBACK_ALREADY_DONE",
+    "ROLLBACK_IN_FLIGHT",
+    "ROLLBACK_DOCUMENT_MISSING",
+    "ROLLBACK_NOT_CONFIRMED",
+    "ROLLBACK_BLOCKED_DEPENDENTS",
+    "ROLLBACK_NOT_AUTHORIZED",
+    "ROLLBACK_AUDIT_UNAVAILABLE",
+    "ROLLBACK_INCOMPLETE",
+    "ROLLBACK_RESIDUE",
+    "ROLLBACK_FAILED",
+    #: Revision de #310: no se sabe cuanto se borro; las dos esperas por juego
+    #: (solo con una reserva VIVA); el apply propio aun en marcha o huerfano; y
+    #: el desenlace que llego cuando la reserva ya se habia liberado.
+    "ROLLBACK_UNCERTAIN",
+    "ROLLBACK_WAITS_APPLY",
+    "PLAN_APPLY_WAITS_ROLLBACK",
+    "ROLLBACK_PLAN_STILL_APPLYING",
+    "ROLLBACK_PLAN_APPLY_ORPHANED",
+    "ROLLBACK_RESULT_AFTER_RELEASE",
     #: El alta no trae tipo y quien aprueba tampoco lo declaro. El tipo no se
     #: inventa: sin el, el plan no puede crear la entidad.
     "ALTA_SIN_TIPO",
@@ -887,6 +910,7 @@ class EstadoDelPlan:
         "estado", "aprobadas", "pendientes", "en_el_plan", "excluidas",
         "afirmaciones_escritas", "habilitado", "avisos", "apply_id",
         "causa_superseded", "relaciones_no_proyectadas", "conflicto",
+        "apply_id_reversion", "reversion",
         "ampliable", "pendientes_de_enlace",
     )
 
@@ -905,9 +929,19 @@ class EstadoDelPlan:
         causa_superseded: Optional[str] = None,
         relaciones_no_proyectadas: tuple = (),
         conflicto: Optional[dict] = None,
+        apply_id_reversion: Optional[str] = None,
+        reversion: Optional[dict] = None,
         ampliable: bool = False,
         pendientes_de_enlace: int = 0,
     ):
+        #: G-1. La identidad del apply que se puede DESHACER desde la web, o
+        #: `None`. Es la misma `apply_id` publica que la pantalla de resultado
+        #: usa en su URL, pero se publica tambien en estados en los que esa
+        #: pantalla ya no tiene que ensenar (`rollback_incomplete`).
+        self.apply_id_reversion = apply_id_reversion
+        #: G-1. El acta resumida del ULTIMO intento de deshacer (`None` si no
+        #: hubo ninguno): desenlace y recuentos, sin identidades internas.
+        self.reversion = reversion
         #: RC2-05 (#301). Tras un APPLY, hay decisiones, altas o enlaces
         #: APROBADOS que el plan aplicado no tenia en cuenta: se puede preparar
         #: de nuevo para anadir lo nuevo (lo ya anadido sale sin cambios). Sin
@@ -962,6 +996,10 @@ class EstadoDelPlan:
             # repetiria el aborto (bucle). `estado()` levanta el bloqueo en
             # cuanto cambia una decision del plan; la pantalla dice el remedio.
             return False
+        if self.estado == "rolled_back":
+            # G-1: lo DESHECHO limpio se puede volver a preparar (la reversion
+            # retira las marcas de idempotencia del apply deshecho).
+            return self.aprobadas > 0
         return self.estado in ("sin_plan", "superseded") and self.aprobadas > 0
 
     @property
@@ -992,6 +1030,8 @@ class EstadoDelPlan:
             "causa_superseded": self.causa_superseded,
             "relaciones_no_proyectadas": [dict(r) for r in self.relaciones_no_proyectadas],
             "conflicto": dict(self.conflicto) if self.conflicto else None,
+            "apply_id_reversion": self.apply_id_reversion,
+            "reversion": dict(self.reversion) if self.reversion else None,
             "ampliable": self.ampliable,
             "pendientes_de_enlace": self.pendientes_de_enlace,
         }
@@ -1206,6 +1246,278 @@ PREFIJO_IDENTIDAD_POLITICA = "sistema/politica@"
 
 def es_identidad_de_politica(quien: Optional[str]) -> bool:
     return str(quien or "").startswith(PREFIJO_IDENTIDAD_POLITICA)
+
+
+# ===========================================================================
+# G-1 (H-14). DESHACER DESDE LA WEB LO QUE SE ANADIO DESDE LA WEB
+# ---------------------------------------------------------------------------
+# NO HAY UNA SEGUNDA REVERSION. La pieza que borra es la de la consola
+# (`knowledge_v3.writer.cli_rollback.ejecutar_reversion`), con su MISMA
+# autorizacion (`authorize`: las dos declaraciones del gate, operador con la
+# forma del gate y registro de auditoria utilizable), su mismo filtro de ambito
+# y su misma decision de desenlace por los hechos. El panel solo le da:
+#
+# * el documento que el writer emitio al aplicar, guardado con el plan;
+# * el entorno del gate de ESTE juego (`entorno_del_gate`), como el apply;
+# * un registro de auditoria: la cadena encadenada del almacen de revision;
+# * la peticion de comprobar DEPENDIENTES antes de borrar (`dependientes`).
+# ===========================================================================
+
+#: Estados en los que hay algo escrito que se puede intentar deshacer.
+ESTADOS_CON_ALGO_QUE_DESHACER = ("applied", "partial", "rollback_incomplete")
+
+#: Desenlace de la reversion (`cli_rollback`) -> codigo de operador. CERRADO:
+#: lo que no este aqui sale como `ROLLBACK_FAILED`, que no afirma de mas.
+CODIGO_POR_DESENLACE = {
+    "BLOCKED_DEPENDENTS": "ROLLBACK_BLOCKED_DEPENDENTS",
+    "BLOCKED": "ROLLBACK_NOT_AUTHORIZED",
+    "NO_OPERATOR": "ROLLBACK_NOT_AUTHORIZED",
+    "NO_AUDIT": "ROLLBACK_AUDIT_UNAVAILABLE",
+    "INCOMPLETE": "ROLLBACK_INCOMPLETE",
+    "UNEXPECTED_RESIDUE": "ROLLBACK_RESIDUE",
+    "ERROR": "ROLLBACK_FAILED",
+}
+
+
+def codigo_de_desenlace(acta: dict) -> str:
+    """El codigo para la pantalla. Un fallo en el que NO se sabe cuanto se borro
+    (`borrado_incierto`) no se puede llamar «no se pudo deshacer»: tiene el suyo."""
+    if acta.get("ok"):
+        return "PLAN_ROLLED_BACK"
+    if acta.get("borrado_incierto"):
+        return "ROLLBACK_UNCERTAIN"
+    return CODIGO_POR_DESENLACE.get(str(acta.get("outcome") or ""), "ROLLBACK_FAILED")
+
+
+def _modulo_de_reversion():
+    """`knowledge_v3.writer.cli_rollback`, por el mismo puente que `_motor`."""
+    with _PUENTE:
+        raiz = Path(__file__).resolve().parents[3] / "data-engine" / "app"
+        if raiz.is_dir() and str(raiz) not in sys.path:
+            sys.path.insert(0, str(raiz))
+    from knowledge_v3.writer import cli_rollback  # noqa: PLC0415
+
+    return cli_rollback
+
+
+class _Latido:
+    """Renueva el latido de una reserva (`applying` / `rolling_back`) desde un
+    HILO APARTE mientras quien la tiene trabaja, tambien mientras espera a
+    Neo4j (revision de #310). Es lo que distingue una operacion lenta pero viva
+    de una huerfana: la liberacion mira el latido, no cuanto lleva.
+
+    Se para al salir del `with`. Si la renovacion dice que la reserva ya no es
+    suya (la liberaron), deja de latir: no resucita lo que otro tomo. Un almacen
+    sin `renovar_latido` (dobles de prueba) no late.
+    """
+
+    def __init__(self, store, plan_id: str, *, token: Optional[str] = None,
+                 cada_s: Optional[float] = None):
+        self._renovar = getattr(store, "renovar_latido", None)
+        self._plan_id = plan_id
+        self._token = token
+        self._cada = cada_s if cada_s is not None else float(
+            getattr(store, "LATIDO_S", 10))
+        self._parar = threading.Event()
+        self._hilo: Optional[threading.Thread] = None
+
+    def _bucle(self) -> None:
+        while not self._parar.wait(self._cada):
+            try:
+                if not self._renovar(plan_id=self._plan_id, now=_ahora(),
+                                     token=self._token):
+                    log.warning("la reserva de %s ya no es de este proceso: deja "
+                                "de latir", self._plan_id)
+                    return
+            except Exception:  # noqa: BLE001 - un latido perdido no tumba la operacion
+                log.exception("no se pudo renovar el latido de %s", self._plan_id)
+
+    def __enter__(self) -> "_Latido":
+        if callable(self._renovar):
+            self._hilo = threading.Thread(target=self._bucle, daemon=True,
+                                          name=f"latido-{self._plan_id}")
+            self._hilo.start()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._parar.set()
+        if self._hilo is not None:
+            self._hilo.join(5)
+
+
+class _AuditoriaDelAlmacen:
+    """Registro de auditoria del WRITER cuando revierte desde el panel.
+
+    Cumple el contrato de sink que `cli_rollback.authorize` exige
+    (`available()` y `append(record)`). Escribe en la cadena encadenada por
+    hash del almacen de revision --la misma que lleva los eventos del plan--,
+    no en un fichero aparte: la historia de un apply y de su reversion se lee
+    en un solo sitio. Si el almacen no responde, `available()` es `False` y la
+    reversion NO se ejecuta (`NO_AUDIT`).
+    """
+
+    def __init__(self, store, workspace: str):
+        self.store = store
+        self.workspace = workspace
+
+    def available(self) -> bool:
+        try:
+            with self.store.connection() as conexion:
+                conexion.execute("SELECT 1 FROM decision_audit LIMIT 1").fetchall()
+            return True
+        except Exception:  # noqa: BLE001 - sin almacen no hay rastro
+            return False
+
+    def append(self, record) -> None:
+        self.store.append_audit_event(
+            self.workspace, {"event": "WRITER_ROLLBACK", **record.to_dict()}
+        )
+
+
+def _documento_unico(cli_rollback, documentos: list):
+    """Los documentos de un plan, como UN documento que se ejecuta de una vez.
+
+    Un apply parcial reconciliado escribe dos veces; cada pasada documenta lo
+    que escribio ella. Se deshace en orden INVERSO de escritura: lo ultimo
+    escrito, primero. La identidad de la raiz (`apply_id`, `ownership_id`) es
+    la misma en todos (el mismo plan), y se toma del ultimo.
+    """
+    piezas = [cli_rollback.document_from_dict(d) for d in documentos]
+    unico = piezas[-1]
+    for anterior in reversed(piezas[:-1]):
+        unico.instructions.extend(anterior.instructions)
+        unico.unrecoverable.extend(anterior.unrecoverable)
+    return unico
+
+
+def _nombres_del_plan(plan_json: str) -> tuple[dict, dict]:
+    """Del plan sellado: `idempotency_key -> operacion` y `entity_id -> nombre`."""
+    try:
+        documento = json.loads(plan_json or "{}")
+    except (TypeError, ValueError):
+        return {}, {}
+    por_clave: dict = {}
+    nombres: dict = {}
+    for op in documento.get("mutation_operations") or ():
+        if not isinstance(op, dict):
+            continue
+        if op.get("idempotency_key"):
+            por_clave[str(op["idempotency_key"])] = op
+        if op.get("operation_type") == "CREATE_ENTITY" and op.get("target_entity_id"):
+            nombre = (op.get("payload") or {}).get("name")
+            nombres[str(op["target_entity_id"])] = str(nombre or op["target_entity_id"])
+    return por_clave, nombres
+
+
+def contenido_de_reversion(fila: dict) -> Optional[dict]:
+    """QUE se deshara, en lenguaje de producto. `None` si no consta el documento.
+
+    Se lee del documento guardado (lo que el writer DIJO haber escrito) y se
+    nombra con el plan sellado (lo que se reviso). Sin identidades internas
+    del servidor: entidades por su nombre, hechos y relaciones por sus
+    extremos y su predicado.
+    """
+    from app.services.v3_review_store import SQLiteReviewStore  # noqa: PLC0415
+
+    documentos = SQLiteReviewStore.documentos_de_reversion(fila)
+    if not documentos:
+        return None
+    por_clave, nombres = _nombres_del_plan(fila.get("plan_json") or "")
+
+    def _nombre(entity_id) -> str:
+        return nombres.get(str(entity_id), str(entity_id or "?"))
+
+    entidades, hechos, relaciones = [], [], []
+    restauraciones = procedencias = no_reversibles = 0
+    for documento in reversed(documentos):
+        no_reversibles += len(documento.get("unrecoverable") or ())
+        for ins in documento.get("instructions") or ():
+            accion = ins.get("action")
+            detalle = ins.get("detail") or {}
+            op = por_clave.get(str(detalle.get("idempotency_key") or "")) or {}
+            payload = op.get("payload") or {}
+            if accion == "DELETE_NODE" and detalle.get("label") == "V3Entity":
+                entidad = detalle.get("created_id") or ins.get("target_id")
+                entidades.append({
+                    "nombre": _nombre(entidad),
+                    "tipo": payload.get("entity_type"),
+                })
+            elif accion == "DELETE_NODE":
+                hechos.append({
+                    "sujeto": _nombre(payload.get("subject_entity_id")),
+                    "predicado": payload.get("predicate"),
+                    "objeto": _nombre(payload.get("object_entity_id")),
+                })
+            elif accion == "DELETE_RELATIONSHIP":
+                relaciones.append({
+                    "sujeto": _nombre(detalle.get("subject")),
+                    "predicado": detalle.get("predicate"),
+                    "objeto": _nombre(detalle.get("object")),
+                })
+            elif accion == "RESTORE_PROPERTIES":
+                restauraciones += 1
+            elif accion == "PURGE_PROVENANCE":
+                procedencias += 1
+    return {
+        "entidades": entidades,
+        "hechos": hechos,
+        "relaciones": relaciones,
+        "restauraciones": restauraciones,
+        "procedencias": procedencias,
+        "no_reversibles": no_reversibles,
+    }
+
+
+def _dependiente_para_pantalla(d: dict, nombres: dict) -> dict:
+    def _n(x):
+        return nombres.get(str(x), str(x or "?"))
+    if d.get("clase") == "afirmacion":
+        return {"clase": "afirmacion", "entidad": _n(d.get("entidad")),
+                "sujeto": _n(d.get("sujeto")), "predicado": d.get("predicado"),
+                "objeto": _n(d.get("objeto"))}
+    saliente = bool(d.get("saliente"))
+    otro = d.get("nombre_otro") or _n(d.get("otro"))
+    return {"clase": "relacion", "entidad": _n(d.get("entidad")),
+            "sujeto": _n(d.get("entidad")) if saliente else otro,
+            "predicado": d.get("predicado"),
+            "objeto": otro if saliente else _n(d.get("entidad"))}
+
+
+def resumen_de_reversion(fila) -> Optional[dict]:
+    """El ULTIMO intento de deshacer, para la pantalla. `None` si no hubo."""
+    try:
+        crudo = fila["rollback_outcome_json"]
+    except (KeyError, IndexError, TypeError):
+        return None
+    if not crudo:
+        return None
+    try:
+        acta = json.loads(crudo)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(acta, dict):
+        return None
+    hechos = acta.get("hechos") or {}
+    ok = bool(acta.get("ok"))
+    _, nombres = _nombres_del_plan(fila.get("plan_json") or "") if hasattr(fila, "get") else ({}, {})
+    incierto = bool(acta.get("borrado_incierto"))
+    return {
+        "ok": ok,
+        "code": codigo_de_desenlace(acta),
+        # No se sabe cuanto se borro: la pantalla no puede decir «nada».
+        "incierto": incierto,
+        "borrados_nodos": int(hechos.get("deleted_nodes") or 0),
+        "borradas_relaciones": int(hechos.get("deleted_relationships") or 0),
+        "borradas_marcas": int(hechos.get("deleted_marks") or 0),
+        "residuos": int(hechos.get("residues") or 0),
+        "no_reconstruibles": int(hechos.get("not_reconstructible") or 0),
+        "conservados": int(hechos.get("retained") or 0),
+        "llego_a_borrar": acta.get("report") is not None,
+        "dependientes": [
+            _dependiente_para_pantalla(d, nombres)
+            for d in (acta.get("dependents") or ()) if isinstance(d, dict)
+        ],
+    }
 
 
 class ReviewApplyService:
@@ -1709,6 +2021,10 @@ class ReviewApplyService:
                         break
         bruto = ultimo["apply_id"] if estado in ("applied", "partial") else None
         identidad = bruto if es_apply_id(bruto) else None
+        # G-1. Lo que se puede DESHACER, y lo que paso la ultima vez que se
+        # intento. La identidad sale de la misma fila y con la misma forma
+        # comprobada; solo en los estados en los que hay algo escrito.
+        reversible = ultimo["apply_id"] if estado in ESTADOS_CON_ALGO_QUE_DESHACER else None
         # RC2-05 (#301). ¿Hay algo APROBADO que el plan aplicado no tenia en
         # cuenta? Solo cuenta lo NUEVO (una decision, un alta o un enlace que
         # no estaba entre los insumos del sellado): rechazar despues algo ya
@@ -1733,6 +2049,8 @@ class ReviewApplyService:
             log.warning("no se pudo contar las entidades pendientes de enlace")
             pendientes_de_enlace = 0
         return EstadoDelPlan(
+            apply_id_reversion=reversible if es_apply_id(reversible) else None,
+            reversion=resumen_de_reversion(ultimo),
             ampliable=ampliable,
             pendientes_de_enlace=pendientes_de_enlace,
             apply_id=identidad,
@@ -2115,6 +2433,22 @@ class ReviewApplyService:
     # -- aplicación --------------------------------------------------------
 
     def aplicar(self, *, workspace: str, job_id: str, operator_id: str) -> dict:
+        """Aplica el snapshot sellado vigente (ver `_aplicar`), con LATIDO.
+
+        Desde que se toma el plan (`applying`) hasta que se escribe su
+        desenlace, un hilo aparte renueva el latido de la reserva. Se para
+        siempre al salir, pase lo que pase.
+        """
+        latidos: list = []
+        try:
+            return self._aplicar(workspace=workspace, job_id=job_id,
+                                 operator_id=operator_id, _latidos=latidos)
+        finally:
+            for latido in latidos:
+                latido.__exit__(None, None, None)
+
+    def _aplicar(self, *, workspace: str, job_id: str, operator_id: str,
+                 _latidos: list) -> dict:
         """Aplica el snapshot sellado vigente. NO regenera el plan.
 
         El desenlace se CONFIRMA antes de devolver nada: lo que decide si esto
@@ -2171,7 +2505,12 @@ class ReviewApplyService:
         if not tomado["claimed"]:
             # Otro clic llegó primero y el plan ya está tomado. Desenlace
             # EXPLÍCITO: cero duplicación semántica, y se dice.
+            if tomado.get("reversion_en_curso"):
+                # G-1: en este juego se está deshaciendo otra cosa ahora mismo.
+                raise ApplyError("PLAN_APPLY_WAITS_ROLLBACK")
             raise ApplyError("PLAN_ALREADY_APPLIED")
+        # La reserva esta VIVA mientras este proceso trabaja en ella.
+        _latidos.append(_Latido(self.store, plan_id).__enter__())
 
         # EL SNAPSHOT, TAL CUAL SE SELLÓ. Aquí es donde un recálculo del plan
         # sería el defecto: lo que se aplica es lo que se leyó de la fila.
@@ -2300,9 +2639,15 @@ class ReviewApplyService:
             notas.append("APPLY_EFFECTS_UNVERIFIED")
         elif informe is not None:
             notas.extend(informe.codes)
+        # G-1 (H-14). EL DOCUMENTO PARA DESHACERLO se guarda con el desenlace,
+        # en la misma transaccion. Antes moria aqui: el writer lo emitia y el
+        # panel no lo conservaba, asi que lo anadido desde la web no se podia
+        # deshacer desde la web.
+        reversion = getattr(salida, "rollback", None) if aplicado else None
         self.store.record_apply_result(
             plan_id=plan_id, apply_id=apply_id, ok=aplicado, now=_ahora(),
             applied_operations=escritas, notes=notas, complete=completo,
+            rollback=reversion.to_dict() if reversion is not None else None,
         )
         if not aplicado:
             log.error("apply rechazado para %s: %s; causas: %s", job_id, rechazos,
@@ -2340,6 +2685,136 @@ class ReviewApplyService:
             "relaciones_no_proyectadas": sin_proyectar,
             "altas_no_creadas": altas_fuera,
         }
+
+    # -- deshacer (G-1, H-14) --------------------------------------------------
+
+    def fila_por_apply_id(self, apply_id: str) -> Optional[dict]:
+        """La fila del plan de ``apply_id``, o `None`. La forma se comprueba antes.
+
+        El almacen se resuelve PRIMERO: sin almacen, la causa es esa
+        (`REVIEW_STORE_UNAVAILABLE`), no «esa referencia no existe».
+        """
+        almacen = self.store
+        if not es_apply_id(apply_id):
+            return None
+        fila = almacen.plan_por_apply_id(apply_id)
+        if fila is not None and fila.get("state") == almacen.ESTADO_REVIRTIENDO:
+            # Una reversion cuyo proceso murio no puede bloquear para siempre:
+            # pasado el plazo se da por interrumpida (`rollback_incomplete`,
+            # borrado incierto) y se puede reintentar.
+            if almacen.liberar_reversiones_huerfanas(
+                    now=_ahora(), workspace=str(fila.get("workspace") or "")):
+                fila = almacen.plan_por_apply_id(apply_id)
+        return fila
+
+    def _motivo_para_no_deshacer(self, fila: dict) -> Optional[str]:
+        """El codigo por el que esta fila NO se puede deshacer, o `None`."""
+        estado = fila.get("state")
+        if estado == self.store.ESTADO_REVERTIDO:
+            return "ROLLBACK_ALREADY_DONE"
+        if estado == self.store.ESTADO_REVIRTIENDO:
+            return "ROLLBACK_IN_FLIGHT"
+        if estado == self.store.ESTADO_EN_VUELO:
+            # Solo «espera un momento» si de verdad hay alguien aplicando (su
+            # latido es reciente). Si no, el apply se quedo HUERFANO y se dice.
+            viva = getattr(self.store, "reserva_viva", None)
+            if callable(viva) and not viva(fila, now=_ahora()):
+                return "ROLLBACK_PLAN_APPLY_ORPHANED"
+            return "ROLLBACK_PLAN_STILL_APPLYING"
+        if estado not in ESTADOS_CON_ALGO_QUE_DESHACER:
+            return "ROLLBACK_NOT_APPLIED"
+        if not self.store.documentos_de_reversion(fila):
+            return "ROLLBACK_DOCUMENT_MISSING"
+        return None
+
+    def reversion(self, fila: dict) -> dict:
+        """Lo que la pantalla de confirmacion ensena. NO BORRA NADA.
+
+        `motivo` es el codigo por el que no se ofrece deshacer (o `None`);
+        `contenido`, lo que se desharia; `habilitado`, si este despliegue tiene
+        permiso de escritura para el juego (deshacer tambien es escribir);
+        `ultimo`, el acta resumida del ultimo intento.
+        """
+        workspace = str(fila.get("workspace") or "")
+        motivo = self._motivo_para_no_deshacer(fila)
+        return {
+            "estado": fila.get("state"),
+            "motivo": motivo,
+            "contenido": contenido_de_reversion(fila),
+            "habilitado": self._habilitado(workspace),
+            "ultimo": resumen_de_reversion(fila),
+            "job_id": fila.get("job_id"),
+        }
+
+    def revertir(self, fila: dict, *, operator_id: str) -> dict:
+        """DESHACE el apply de ``fila`` con la pieza de la consola. Desenlace REAL.
+
+        Exito solo si la reversion sale LIMPIA (`ROLLED_BACK`): sin residuos y
+        sin partes no reconstruibles. Cualquier otra cosa es un `ApplyError` con
+        su codigo, y el acta queda guardada con el plan.
+        """
+        motivo = self._motivo_para_no_deshacer(fila)
+        if motivo is not None:
+            raise ApplyError(motivo)
+        workspace = str(fila["workspace"])
+        if not self._habilitado(workspace):
+            # Igual que el apply: se dice ANTES de tomar el plan.
+            raise ApplyError("ROLLBACK_NOT_AUTHORIZED")
+        cli_rollback = _modulo_de_reversion()
+        documento = _documento_unico(
+            cli_rollback, self.store.documentos_de_reversion(fila))
+        tomado = self.store.claim_for_rollback(plan_id=fila["plan_id"], now=_ahora())
+        if not tomado["claimed"]:
+            # Otro clic llego primero, o el estado cambio entre leer y tomar,
+            # o hay un apply en vuelo en este juego (G-1, docs/v3/58 §4).
+            raise ApplyError(
+                self._motivo_para_no_deshacer(tomado["plan"])
+                or ("ROLLBACK_WAITS_APPLY" if tomado.get("apply_en_curso")
+                    else "ROLLBACK_IN_FLIGHT"))
+        token = tomado.get("token")
+        try:
+            # LATIDO mientras se deshace, tambien mientras se espera a Neo4j: una
+            # reversion lenta pero viva no se da nunca por huerfana. La
+            # transaccion de Neo4j tiene su propio tope
+            # (`cli_rollback.plazo_de_transaccion`), asi que una colgada
+            # termina y deja de latir.
+            with _Latido(self.store, fila["plan_id"], token=token):
+                acta = cli_rollback.ejecutar_reversion(
+                    documento,
+                    workspace=workspace,
+                    operator=operator_id,
+                    audit_sink=_AuditoriaDelAlmacen(self.store, workspace),
+                    env=entorno_del_gate(workspace),
+                    fabrica=self._driver_factory,
+                    comprobar_dependientes=True,
+                )
+        except Exception as exc:  # noqa: BLE001 - se traduce, no se propaga
+            log.exception("reversion fallida para %s", fila.get("job_id"))
+            # No se sabe en que punto fallo: no se puede afirmar que no se borro.
+            acta = {"ok": False, "outcome": "ERROR", "error": type(exc).__name__,
+                    "borrado_incierto": True}
+        acta.pop("_rc", None)
+        # El texto libre del error (puede llevar rutas o el motivo del driver)
+        # va al LOG, no al almacen ni a la pantalla.
+        error = acta.pop("error", None)
+        if error:
+            log.error("reversion de %s: %s | %s", fila.get("job_id"),
+                      acta.get("outcome"), error)
+        ok = bool(acta.get("ok"))
+        registrado = self.store.record_rollback_result(
+            plan_id=fila["plan_id"], ok=ok, now=_ahora(),
+            operator=operator_id, acta=acta, token=token,
+        )
+        if registrado is False:
+            # Mientras esto corria, la reserva se dio por huerfana (y quiza la
+            # tomo otro intento). El estado NO se ha pisado; el desenlace real
+            # esta en la cadena de auditoria, y la pantalla lo dice.
+            log.error("desenlace de una reversion ya liberada (%s): %s ok=%s",
+                      fila["plan_id"], acta.get("outcome"), ok)
+            raise ApplyError("ROLLBACK_RESULT_AFTER_RELEASE", str(acta.get("outcome")))
+        if not ok:
+            raise ApplyError(codigo_de_desenlace(acta), str(acta.get("outcome")))
+        return {"aviso": "PLAN_ROLLED_BACK", "hechos": acta.get("hechos") or {}}
 
     def _driver_factory(self):
         """Fábrica de driver que el writer invoca DESPUÉS del gate.

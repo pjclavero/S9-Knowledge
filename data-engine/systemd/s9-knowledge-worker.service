@@ -53,6 +53,14 @@ ExecStart=/opt/s9-knowledge/current/data-engine/.venv/bin/python /opt/s9-knowled
 Restart=always
 RestartSec=5
 TimeoutStopSec=120
+# J-1. El hijo de cada trabajo (`jobs/limites.py`) restablece SIGTERM a su
+# accion por defecto y es lider de su propio grupo de procesos, para que
+# CANCELAR lo pare de verdad a el y a sus nietos (tesseract, pdftoppm). Con el
+# `KillMode` por defecto (control-group), parar la unidad le mandaria SIGTERM
+# tambien a el y el trabajo en curso moriria en vez de terminar. `mixed`: el
+# SIGTERM va solo al worker (que termina el trabajo en curso y sale) y, si
+# vence `TimeoutStopSec`, el SIGKILL va a todo el cgroup.
+KillMode=mixed
 # MEMORIA (P2-1). La VM tiene unos 8 GB y los comparte con Neo4j (heap mas
 # pagecache, del orden de 4 GB), el visor y el sistema: al worker le quedan
 # unos 2 GB. Tres capas, de la mas fina a la mas bruta:

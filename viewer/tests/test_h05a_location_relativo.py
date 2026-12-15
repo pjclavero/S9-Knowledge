@@ -282,6 +282,8 @@ def test_el_censo_ast_no_encuentra_request_url_for_en_chassis_operations():
     # El censo no puede estar ciego: tiene que ver una llamada plantada.
     plantada = ast.parse("def f(request):\n    return request.url_for('x')\n")
     assert _llamadas_url_for(plantada), "el censo no detecta ni una llamada plantada"
-    # Y las tres redirecciones usan la ruta relativa.
+    # Y las redirecciones usan la ruta relativa: las tres del corte A y las tres
+    # de J-1/G-1 (vuelta a la ficha del trabajo o al panel, `_vuelta_al_trabajo`,
+    # y vuelta a la confirmacion de deshacer, `deshacer`).
     fuente = FUENTE_PY.read_text(encoding="utf-8")
-    assert fuente.count("request.app.url_path_for(") == 3
+    assert fuente.count("request.app.url_path_for(") == 6

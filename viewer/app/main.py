@@ -915,7 +915,7 @@ def jobs_view(
 
 
 @app.get("/jobs/{job_id}", response_class=HTMLResponse)
-def job_detail_view(request: Request, job_id: str):
+def job_detail_view(request: Request, job_id: str, aviso: str | None = None):
     guard = _require_user_or_redirect(request)
     if guard is not None and not isinstance(guard, User):
         return guard
@@ -924,10 +924,39 @@ def job_detail_view(request: Request, job_id: str):
     error = None if status_info["ok"] else status_info["error"]
     if status_info["ok"] and job is None:
         error = "job_not_found"
+    # J-1. Las acciones (reintentar, cancelar, ignorar) se ofrecen SOLO a
+    # administración y SOLO con el panel de operaciones encendido: son
+    # capacidades de ese hueco. Ofrecer un botón cuyo POST devolverá 403 o 404
+    # sería fingir la acción. El servidor vuelve a aplicar todas las reglas.
+    from app import jobs_acciones  # noqa: PLC0415
+    from app.chassis import slot_enabled  # noqa: PLC0415
+
+    hueco_b = next(s for s in FEATURE_SLOTS if s.key == "B")
+    es_admin = isinstance(guard, User) and guard.is_admin()
+    acciones = (
+        jobs_acciones.disponibles(job)
+        if job is not None and es_admin and slot_enabled(hueco_b) else None
+    )
+    csrf_tok = ""
+    if acciones is not None:
+        from app.auth.csrf import get_csrf_token_for_session  # noqa: PLC0415
+
+        sesion = getattr(request.state, "session", None)
+        csrf_tok = get_csrf_token_for_session(
+            sesion.id if sesion else 0, getattr(request.state, "csrf_raw", ""),
+            secret=get_auth_settings().S9K_CSRF_SECRET,
+        )
     return templates.TemplateResponse(
         request,
         "job_detail.html",
-        {"job": job, "error": error},
+        {
+            "job": job,
+            "error": error,
+            "aviso": jobs_acciones.acuse(aviso, job_id=job_id if job is not None else None),
+            "acciones": acciones,
+            "csrf_token": csrf_tok,
+            "aviso_propuestas": jobs_acciones.AVISO_PROPUESTAS,
+        },
     )
 
 

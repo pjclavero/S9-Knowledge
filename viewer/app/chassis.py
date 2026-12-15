@@ -610,6 +610,11 @@ def install_nav_globals(app, envs: Iterable) -> None:
 # enumeracion (`undeclared_writes`), no por revision ocular — la misma doctrina
 # que `FEATURE_SLOTS` aplica a las rutas muertas.
 
+#: Las dos vias por las que una capacidad se ofrece, y el prefijo de la API.
+VIAS_DE_CAPACIDAD = ("panel", "api")
+API_PREFIX = "/api"
+
+
 @dataclass(frozen=True)
 class WriteCapability:
     """Una capacidad de producto que MUTA, declarada como dato.
@@ -627,6 +632,10 @@ class WriteCapability:
     role: str           # rol minimo: uno de ROLES
     audited: bool       # deja rastro de auditoria en el servidor
     summary: str        # que hace, en una frase
+    #: Por donde se ofrece: `panel` (un formulario bajo el prefijo del hueco) o
+    #: `api` (una ruta JSON bajo `/api/`). Una capacidad `api` sigue siendo del
+    #: hueco: su interruptor la apaga igual (404) y su rol la guarda igual.
+    via: str = "panel"
 
     def __post_init__(self) -> None:
         if self.role not in ROLES:
@@ -649,17 +658,24 @@ class WriteCapability:
             raise ChassisContractError(
                 f"capacidad {self.name!r}: hueco {self.slot_key!r} no declarado"
             )
-        if not path_in_prefix(self.path, slot.prefix):
+        if self.via not in VIAS_DE_CAPACIDAD:
+            raise ChassisContractError(
+                f"capacidad {self.name!r}: via {self.via!r} fuera de {VIAS_DE_CAPACIDAD}"
+            )
+        prefijo = slot.prefix if self.via == "panel" else API_PREFIX
+        if not path_in_prefix(self.path, prefijo):
             raise ChassisContractError(
                 f"capacidad {self.name!r}: {self.path!r} cae fuera del espacio "
-                f"de URL del hueco {self.slot_key} ({slot.prefix})"
+                f"de URL de su via ({self.via}: {prefijo}) en el hueco {self.slot_key}"
             )
 
 
-#: Las capacidades de escritura que el chasis aloja HOY. CINCO, y las cinco
-#: del hueco B (Operaciones): el alta de fuente, el alta de entidad, el enlace
-#: con una entidad que ya existe (RC2-05, #301) y las dos
-#: de la cadena de apply.
+#: Las capacidades de escritura que el chasis aloja HOY. DOCE, y las doce
+#: del hueco B (Operaciones). Nueve por formulario: el alta de fuente, el alta
+#: de entidad, el enlace con una entidad que ya existe (RC2-05, #301), las dos
+#: de la cadena de apply, las tres acciones sobre un trabajo (J-1) y deshacer
+#: un apply (G-1). Y tres por API (`via="api"`): las mismas acciones sobre un
+#: trabajo, en JSON.
 #: Los huecos C, F y G no aparecen, y por eso siguen siendo de solo lectura
 #: por construccion.
 #:
@@ -765,12 +781,113 @@ WRITE_CAPABILITIES: tuple[WriteCapability, ...] = (
             "entrada del operador."
         ),
     ),
+    # J-1. Las tres acciones manuales sobre un trabajo de la cola. Escriben en
+    # la COLA (`jobs.db`), no en el grafo, y por la MISMA funcion que la
+    # consola (`jobs.acciones`): reglas de estado y fallo permanente incluidos.
+    WriteCapability(
+        slot_key="B",
+        name="reintento_de_trabajo",
+        title="Reintentar un trabajo",
+        path="/panel/operations/trabajos/reintentar",
+        methods=frozenset({"POST"}),
+        role="admin",
+        audited=True,
+        summary=(
+            "Devuelve a la cola, desde cero, un trabajo fallido, cancelado o "
+            "ignorado (`jobs.acciones.reintentar`). Un fallo PERMANENTE solo "
+            "se reintenta si quien lo pide lo confirma expresamente."
+        ),
+    ),
+    WriteCapability(
+        slot_key="B",
+        name="cancelacion_de_trabajo",
+        title="Cancelar un trabajo",
+        path="/panel/operations/trabajos/cancelar",
+        methods=frozenset({"POST"}),
+        role="admin",
+        audited=True,
+        summary=(
+            "Cancela un trabajo pendiente o en curso (`jobs.acciones.cancelar`). "
+            "Si esta en curso, el worker detiene su proceso. NO retira "
+            "propuestas que el trabajo ya hubiera publicado (J-2)."
+        ),
+    ),
+    WriteCapability(
+        slot_key="B",
+        name="ignorado_de_trabajo",
+        title="Marcar un trabajo como revisado",
+        path="/panel/operations/trabajos/ignorar",
+        methods=frozenset({"POST"}),
+        role="admin",
+        audited=True,
+        summary=(
+            "Marca un trabajo como ignorado: visto, no se reintenta "
+            "(`jobs.acciones.ignorar`). Conserva su error."
+        ),
+    ),
+    # G-1 (H-14). Deshacer un apply hecho desde el panel. SI borra en el
+    # grafo, por la pieza de la consola (`cli_rollback.ejecutar_reversion`)
+    # con el MISMO gate que el apply; antes comprueba dependientes.
+    WriteCapability(
+        slot_key="B",
+        name="reversion_del_plan_aplicado",
+        title="Deshacer lo anadido al conocimiento",
+        path="/panel/operations/deshacer",
+        methods=frozenset({"POST"}),
+        role="admin",
+        audited=True,
+        summary=(
+            "Deshace lo que un apply del panel anadio al grafo, con el "
+            "documento de reversion que el writer emitio y por la misma pieza "
+            "que la consola (`knowledge_v3.writer.cli_rollback`): doble "
+            "declaracion del gate, operador y auditoria. No borra nada si algo "
+            "escrito despues por otro apply depende de lo que quitaria."
+        ),
+    ),
+    # J-1 POR API. Las mismas tres acciones sobre un trabajo, en JSON. Son del
+    # hueco B: con el panel apagado responden 404 igual que la web (revision
+    # del PR #310: antes solo miraban el rol y el CSRF). Se declaran aparte de
+    # los formularios (`via="api"`) porque viven bajo `/api/`, no bajo el
+    # prefijo del hueco.
+    *(
+        WriteCapability(
+            slot_key="B",
+            name=f"{nombre}_por_api",
+            title=f"{titulo} (API)",
+            path=f"/api/jobs/{{job_id}}/{sufijo}",
+            methods=frozenset({"POST"}),
+            role="admin",
+            audited=True,
+            summary=f"Lo mismo que `{nombre}`, en JSON, con CSRF por cabecera.",
+            via="api",
+        )
+        for nombre, titulo, sufijo in (
+            ("reintento_de_trabajo", "Reintentar un trabajo", "retry"),
+            ("cancelacion_de_trabajo", "Cancelar un trabajo", "cancel"),
+            ("ignorado_de_trabajo", "Marcar un trabajo como revisado", "ignore"),
+        )
+    ),
 )
 
 
-def capabilities_for_slot(slot_key: str) -> tuple[WriteCapability, ...]:
-    """Capacidades declaradas de un hueco. Vacio = hueco de solo lectura."""
-    return tuple(c for c in WRITE_CAPABILITIES if c.slot_key == slot_key)
+def capabilities_for_slot(slot_key: str, via: Optional[str] = "panel"
+                          ) -> tuple[WriteCapability, ...]:
+    """Capacidades declaradas de un hueco. Vacio = hueco de solo lectura.
+
+    Por defecto, las que se ofrecen como formulario bajo el prefijo del hueco
+    (`via="panel"`): es lo que cuentan las guardas de plantillas y rutas
+    montadas bajo el prefijo. `via="api"` da las de la API; `via=None`, todas.
+    """
+    return tuple(c for c in WRITE_CAPABILITIES
+                 if c.slot_key == slot_key and (via is None or c.via == via))
+
+
+def slot_de_capacidad_api(path: str, method: str) -> Optional["FeatureSlot"]:
+    """El hueco al que pertenece una escritura de la API, o `None` si no esta declarada."""
+    cap = declared_write(path, method)
+    if cap is None or cap.via != "api":
+        return None
+    return next((s for s in FEATURE_SLOTS if s.key == cap.slot_key), None)
 
 
 def declared_write(path: str, method: str) -> Optional[WriteCapability]:
