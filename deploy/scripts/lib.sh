@@ -1179,6 +1179,16 @@ _boveda_como_servicio() {
     ( cd / && runuser -u "${BOVEDA_USER}" -- "$@" )
 }
 
+# _boveda_montado: ¿hay un montaje activo en el punto? Lo dice la TABLA de montajes
+# (findmnt lee /proc/self/mountinfo), nunca un stat del punto como root: con el FUSE
+# del usuario de servicio (sin allow_other, como manda el contrato) root recibe EACCES
+# en el punto, así que `mountpoint -q`, `stat` y `[ -d ]` dirían «no montado» o «no es
+# un directorio» con la bóveda sana. Root solo opera sobre el directorio subyacente
+# DESPUÉS de desmontar.
+_boveda_montado() {
+    [ -n "$(findmnt -n -o TARGET --mountpoint "${BOVEDA_PUNTO}" 2>/dev/null | head -1 || true)" ]
+}
+
 # _boveda_comprobar_como_servicio <config> <cache>: POR EFECTO, como el servicio,
 # lo que rclone va a necesitar al arrancar. rc 1 con un código BOVEDA_BLOCK.
 _boveda_comprobar_como_servicio() {
@@ -1189,13 +1199,21 @@ _boveda_comprobar_como_servicio() {
     if ! _boveda_como_servicio test -w "${cache}" -a -x "${cache}"; then
         err "BOVEDA_BLOCK: CACHE_NO_ESCRIBIBLE: ${BOVEDA_USER} no puede escribir ${cache}"; return 1
     fi
-    if [ ! -d "${BOVEDA_PUNTO}" ]; then
+    # El punto. MONTADO (cada redespliegue): basta que lo vea como directorio el
+    # servicio (su FUSE; root recibe EACCES) o root (un montaje antiguo de root, que
+    # 5c migra). Ninguno de los dos = BLOCK. DESMONTADO: el directorio subyacente,
+    # que root sí puede mirar. Inexistente = BLOCK en los dos casos.
+    if _boveda_montado; then
+        if ! _boveda_como_servicio test -d "${BOVEDA_PUNTO}" && [ ! -d "${BOVEDA_PUNTO}" ]; then
+            err "BOVEDA_BLOCK: PUNTO_AUSENTE: ${BOVEDA_PUNTO} está montado pero ni ${BOVEDA_USER} ni root lo ven como directorio"; return 1
+        fi
+    elif [ ! -d "${BOVEDA_PUNTO}" ]; then
         err "BOVEDA_BLOCK: PUNTO_AUSENTE: ${BOVEDA_PUNTO} no es un directorio"; return 1
     fi
     if ! _boveda_como_servicio test -x "$(dirname "${BOVEDA_PUNTO}")"; then
         err "BOVEDA_BLOCK: PUNTO_INACCESIBLE: ${BOVEDA_USER} no atraviesa $(dirname "${BOVEDA_PUNTO}")"; return 1
     fi
-    if ! mountpoint -q "${BOVEDA_PUNTO}"; then
+    if ! _boveda_montado; then
         dueno="$(stat -c '%U' "${BOVEDA_PUNTO}" 2>/dev/null || true)"
         [ "${dueno}" = "${BOVEDA_USER}" ] || info "    ${BOVEDA_PUNTO} es de ${dueno:-?}: al aplicar pasa a ${BOVEDA_USER} (directorio vacío, desmontado)"
     fi
@@ -1272,7 +1290,7 @@ validar_boveda_antes_de_parar() {
 # _boveda_esperar_montaje: hasta ~30 s a que el punto quede montado.
 _boveda_esperar_montaje() {
     local intentos=0
-    while [ "${intentos}" -lt 10 ] && ! mountpoint -q "${BOVEDA_PUNTO}"; do
+    while [ "${intentos}" -lt 10 ] && ! _boveda_montado; do
         sleep 3; intentos=$((intentos + 1))
     done
     return 0
@@ -1290,7 +1308,7 @@ _boveda_vuelta_atras() {
     else
         rm -f "${BOVEDA_DROPIN}"
     fi
-    if [ -n "${dueno}" ] && ! mountpoint -q "${BOVEDA_PUNTO}"; then
+    if [ -n "${dueno}" ] && ! _boveda_montado; then
         chown "${dueno}" "${BOVEDA_PUNTO}" || err "VUELTA ATRÁS: no se pudo devolver ${BOVEDA_PUNTO} a ${dueno}"
     fi
     systemctl daemon-reload || err "VUELTA ATRÁS: daemon-reload falló"
@@ -1310,11 +1328,13 @@ _boveda_aplicar() {
         cp -p "${BOVEDA_DROPIN}" "${previo}"
     fi
     log "- ${BOVEDA_UNIDAD}: parar, pasar el montaje a ${BOVEDA_USER} y volver a montar"
-    if ! systemctl stop "${BOVEDA_UNIDAD}" || mountpoint -q "${BOVEDA_PUNTO}"; then
+    if ! systemctl stop "${BOVEDA_UNIDAD}" || _boveda_montado; then
         err "BOVEDA_APLICACION_FALLIDA: ${BOVEDA_UNIDAD} no se paró o ${BOVEDA_PUNTO} sigue montado; VUELTA ATRÁS"
         _boveda_vuelta_atras "${previo}" ""
         return 1
     fi
+    # Ya desmontado (lo dice la tabla de montajes): stat y chown van al directorio
+    # subyacente, que root sí ve; con el FUSE del servicio puesto recibiría EACCES.
     dueno="$(stat -c '%u:%g' "${BOVEDA_PUNTO}")"
     if ! { chown "${BOVEDA_USER}:${BOVEDA_GRUPO}" "${BOVEDA_PUNTO}" \
            && install -d -m 0755 "${BOVEDA_DROPIN_DIR}" \

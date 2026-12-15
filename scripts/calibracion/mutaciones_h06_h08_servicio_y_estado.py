@@ -66,6 +66,8 @@ deploy/tests/test_boveda_montaje_servicio.py (drop-in sin --allow-other, --read-
 User= de la autoridad, sin NoNewPrivileges, verificación por efecto, paso 5c con die, aviso).
 MB-8..MB-13 (fallo medido en el host: --log-file de root): --log-file conservado, validación
 previa (2e) saltada, sin `rclone lsd`, dry-run sin 5c, sin vuelta atrás y sin reanudar visor/worker.
+MB-14 (medido en producción: redespliegue sobre la bóveda que ya monta el servicio): el punto se
+vuelve a mirar como root y 2e da PUNTO_AUSENTE con la bóveda sana.
 
 CRITERIOS DEL OPERADOR (bóveda externa, 2026-11-15): M56–M64 sin M59, que vigilaba la copia retirada (M61–M64 = B-1: sandbox del healthcheck, UNMEASURABLE, STATE_RUNTIME/VALIDATION), testigos
 viewer/tests/test_h06_h08_vault_criterios.py y deploy/tests/test_h06_h08_vault_state.py.
@@ -882,6 +884,14 @@ def _mb13_sin_reanudar(t):
         "    :\n")
 
 
+def _mb14_punto_mirado_como_root(t):
+    """El defecto medido en producción: el punto montado se vuelve a mirar como root (`[ -d ]`)."""
+    return mutar_en_funcion_bash(
+        t, "_boveda_comprobar_como_servicio",
+        '        if ! _boveda_como_servicio test -d "${BOVEDA_PUNTO}" && [ ! -d "${BOVEDA_PUNTO}" ]; then\n',
+        '        if [ ! -d "${BOVEDA_PUNTO}" ]; then\n')
+
+
 
 MUTACIONES = [
     ("M1 — el visor vuelve a correr como root (User=root)",
@@ -1227,6 +1237,10 @@ MUTACIONES = [
     ("MB-13 — (BÓVEDA 5c) si 5c falla, visor y worker no vuelven a la release anterior",
      DEPLOY_SH, _mb13_sin_reanudar, T_BOVEDA,
      {"test_si_5c_falla_visor_y_worker_vuelven_a_la_release_anterior_antes_del_die": "SIN_REANUDAR"}),
+    ("MB-14 — (BÓVEDA 2e) el punto montado por el servicio se vuelve a mirar como root ([ -d ] con EACCES)",
+     LIB_SH, _mb14_punto_mirado_como_root, T_BOVEDA,
+     {"test_el_redespliegue_sobre_la_boveda_montada_por_el_servicio_da_PROCEED_en_2e":
+          "BOVEDA_MONTADA_BLOQUEA"}),
     # ---- bóveda de solo lectura POR CONTRATO (5c): HEALTHY con nota ------------------
     ("MV-1 — el contrato de solo lectura se ignora: la bóveda 5c sana sale DEGRADED",
      HEALTH_CHECKS, _mv1_contrato_ignorado, T_CRIT,

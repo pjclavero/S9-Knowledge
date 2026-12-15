@@ -17,6 +17,10 @@ QUÉ FIJA
    comprueba; las plantillas declaran lo necesario.
 5. `lib.sh::avisar_restos_de_silverbullet` AVISA de restos y nunca bloquea ni
    borra.
+6. Un REDESPLIEGUE sobre la bóveda que ya monta el usuario de servicio (FUSE sin
+   allow_other: root recibe EACCES en el punto) da PROCEED en 2e y 5c: lo que
+   debe verse como el servicio se mira como él, «montado» sale de la tabla de
+   montajes y root solo toca el directorio subyacente tras desmontar.
 
 TECHO: no ejerce systemd, FUSE ni root reales (los binarios del sistema se
 sustituyen por falsos en el PATH); el montaje real va al laboratorio.
@@ -463,6 +467,22 @@ class _Banco:
             "S9K_VAULT_ROOT=%s\nS9K_VAULT_CACHE_DIR=%s\n" % (self.origen, self.punto, tmp / "cache"),
             encoding="utf-8")
         self.dropin = self.systemd / "rclone-boveda.service.d" / "s9-knowledge-usuario-de-servicio.conf"
+        # FUSE del usuario de servicio (sin allow_other): con la MARCA puesta, montar
+        # deja el punto como un enlace a VISTA, que solo existe mientras corre una
+        # orden como el servicio (runuser); el resto del tiempo esta en OCULTA. Asi,
+        # como root el punto no es un directorio y `stat` falla (lo que da EACCES en
+        # el host) y como el servicio es un directorio con los juegos.
+        self.marca_fuse = tmp / "FUSE_DEL_SERVICIO"
+        self.vista = tmp / "vista-del-servicio"
+        self.oculta = tmp / "vista-del-servicio.oculta"
+
+    def fuse_del_servicio(self) -> None:
+        """El estado que deja 5c: la bóveda ya montada por el usuario de servicio."""
+        self.marca_fuse.touch()
+        (self.oculta / "juego-1").mkdir(parents=True)
+        self.punto.rmdir()
+        self.punto.symlink_to(self.vista)
+        self.montado.touch()
 
     def correr(self, orden: str, entorno: dict | None = None):
         q = shlex.quote
@@ -478,16 +498,30 @@ class _Banco:
             '    "show MainPID") printf "%s\\n" "${FAKE_PID}" ;;',
             "  esac",
             '  case "$1" in',
-            '    start) touch %s; return "${FAKE_START_RC:-0}" ;;' % q(str(self.montado)),
-            "    stop) rm -f %s ;;" % q(str(self.montado)),
+            "    start) touch %s;" % q(str(self.montado)),
+            "      if [ -e %s ] && [ ! -L %s ]; then rmdir %s && ln -s %s %s; fi" % (
+                q(str(self.marca_fuse)), q(str(self.punto)), q(str(self.punto)), q(str(self.vista)),
+                q(str(self.punto))),
+            '      return "${FAKE_START_RC:-0}" ;;',
+            "    stop) rm -f %s;" % q(str(self.montado)),
+            "      if [ -L %s ]; then rm -f %s && mkdir %s; fi ;;" % (
+                q(str(self.punto)), q(str(self.punto)), q(str(self.punto))),
             "  esac; return 0; }",
-            "mountpoint() { [ -e %s ]; }" % q(str(self.montado)),
-            'findmnt() { printf "%s\\n" "${FAKE_OPTS:-ro,nosuid}"; }',
+            # Como root: `mountpoint` hace stat del punto (falla con el FUSE del
+            # servicio); la tabla de montajes (findmnt) no lo toca.
+            "mountpoint() { [ -d %s ] && [ -e %s ]; }" % (q(str(self.punto)), q(str(self.montado))),
+            'findmnt() { [ -e %s ] || return 1; printf "%%s\\n" "${FAKE_OPTS:-ro,nosuid}"; }'
+            % q(str(self.montado)),
             'id() { printf "%s\\n" "${FAKE_UID}"; }',
             'runuser() { while [ "$1" != "--" ]; do shift; done; shift;',
             '  if [ "$1" = test ] && [ -n "${FAKE_NIEGA:-}" ]; then',
             '    for a in "$@"; do case "$a" in *"${FAKE_NIEGA}") return 1 ;; esac; done; fi',
-            '  "$@"; }',
+            # El servicio ve su FUSE: VISTA existe solo mientras corre su orden.
+            '  local rc=0; if [ -d %s ]; then mv %s %s; fi' % (q(str(self.oculta)), q(str(self.oculta)),
+                                                                q(str(self.vista))),
+            '  "$@" || rc=$?',
+            '  if [ -d %s ]; then mv %s %s; fi; return "${rc}"; }' % (q(str(self.vista)), q(str(self.vista)),
+                                                                      q(str(self.oculta))),
             'chown() { printf "chown %s\\n" "$*" >> %s; }' % ("%s", q(str(self.registro))),
             "chgrp() { :; }",
             "sleep() { :; }",
@@ -624,3 +658,78 @@ def test_reanudar_rearranca_visor_y_worker_si_hay_release_anterior(tmp_path):
     r = banco.correr("reanudar_servicios_tras_fallo_de_boveda visor.service worker.service",
                      {"S9K_ROOT": str(raiz)})
     assert "rc=0" in r.stdout and _llamadas(banco) == [], "instalacion nueva: no hay release a la que volver"
+
+
+# ===========================================================================
+# 9. Redespliegue sobre la bóveda que YA monta el usuario de servicio
+# ===========================================================================
+# Medido en producción: tras el primer 5c, rclone corre como el servicio y sin
+# allow_other; como root, `stat` del punto da EACCES y `[ -d ]` es falso. El
+# instalador daba «5c BÓVEDA: BLOCK ... PUNTO_AUSENTE» y no podía redesplegar
+# sobre lo que él mismo deja. El banco reproduce esa asimetría (_Banco.fuse_del_servicio).
+
+def _banco_con_fuse_del_servicio(tmp_path: Path) -> _Banco:
+    banco = _Banco(tmp_path)
+    banco.fuse_del_servicio()
+    # Sin esto el testigo no probaría nada: como root el punto NO es un directorio
+    # ni un montaje visible por stat, y como el servicio sí, con los juegos dentro.
+    q = shlex.quote
+    p = q(str(banco.punto))
+    r = banco.correr("[ ! -d %s ] && ! stat %s >/dev/null 2>&1 && ! mountpoint -q %s"
+                     " && runuser -u s -- test -d %s && runuser -u s -- ls %s" % (p, p, p, p, p))
+    assert "rc=0" in r.stdout and "juego-1" in r.stdout, "BANCO: no reproduce el FUSE del servicio: %s %s" % (
+        r.stdout, r.stderr)
+    return banco
+
+
+def test_el_redespliegue_sobre_la_boveda_montada_por_el_servicio_da_PROCEED_en_2e(tmp_path):
+    banco = _banco_con_fuse_del_servicio(tmp_path)
+    _exigir_setuid(banco)
+    r = banco.validar()
+    assert "rc=0" in r.stdout and "5c BÓVEDA: PROCEED" in r.stdout and "PUNTO_AUSENTE" not in r.stderr, (
+        "BOVEDA_MONTADA_BLOQUEA: root mira el punto del FUSE del servicio: %s %s" % (r.stdout, r.stderr))
+    assert "es de ?" not in r.stdout + r.stderr, "BOVEDA_MONTADA_STAT_DE_ROOT: %s" % r.stdout
+    assert "stop" not in banco.registro.read_text(encoding="utf-8"), "VALIDACION_PREVIA: paro algo"
+
+
+@pytest.mark.parametrize("dropin", ["igual", "anterior"])
+def test_el_redespliegue_sobre_la_boveda_montada_por_el_servicio_da_PROCEED_en_5c(tmp_path, dropin):
+    banco = _banco_con_fuse_del_servicio(tmp_path)
+    banco.dropin.parent.mkdir(parents=True)
+    if dropin == "igual":
+        r = banco.correr("_boveda_leer %s %s && _boveda_generar %s"
+                         % (banco.decl, banco.cfg, shlex.quote(str(banco.dropin))))
+        assert "rc=0" in r.stdout, "BANCO: %s %s" % (r.stdout, r.stderr)
+    else:
+        banco.dropin.write_text("# drop-in del despliegue anterior\n[Service]\n", encoding="utf-8")
+    banco.registro.write_text("", encoding="utf-8")
+    r = banco.montar()
+    assert "rc=0" in r.stdout, "BOVEDA_MONTADA_BLOQUEA_5C: %s %s" % (r.stdout, r.stderr)
+    assert "VUELTA ATRÁS" not in r.stderr, "BOVEDA_MONTADA_BLOQUEA_5C: %s" % r.stderr
+    if dropin == "igual":
+        assert _llamadas(banco) == [], "5c toco una bóveda ya correcta: %s" % _llamadas(banco)
+    else:
+        assert _llamadas(banco) == ["stop rclone-boveda.service", "chown %s:%s %s" % (USUARIO, GRUPO, banco.punto),
+                                    "daemon-reload", "start rclone-boveda.service"], _llamadas(banco)
+        assert "User=%s" % USUARIO in banco.dropin.read_text(encoding="utf-8")
+    assert banco.punto.is_symlink(), "el montaje del servicio no quedó en pie"
+
+
+@pytest.mark.parametrize("caso,codigo", [
+    ("punto-inexistente", "PUNTO_AUSENTE"),
+    ("montado-y-nadie-lo-ve", "PUNTO_AUSENTE"),
+    ("servicio-no-atraviesa", "PUNTO_INACCESIBLE"),
+])
+def test_el_punto_sigue_fallando_cerrado(tmp_path, caso, codigo):
+    banco = _Banco(tmp_path)
+    _exigir_setuid(banco)
+    entorno = {}
+    if caso == "punto-inexistente":
+        banco.punto.rmdir()
+    else:
+        banco.fuse_del_servicio()
+        entorno["FAKE_NIEGA"] = "/boveda" if caso == "montado-y-nadie-lo-ve" else "/" + tmp_path.name
+    r = banco.validar(entorno=entorno)
+    assert "rc=1" in r.stdout and codigo in r.stderr and "5c BÓVEDA: BLOCK" in r.stderr, (
+        "PUNTO_FAIL_OPEN: se esperaba BLOCK %s: %s %s" % (codigo, r.stdout, r.stderr))
+    assert "stop" not in banco.registro.read_text(encoding="utf-8"), "VALIDACION_PREVIA: paro algo"
