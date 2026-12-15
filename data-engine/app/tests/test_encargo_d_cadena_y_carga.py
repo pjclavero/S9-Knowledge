@@ -322,9 +322,11 @@ def test_con_presion_lo_publico_va_al_remoto_sin_esperar_a_que_falle_el_local():
     cfg = _cfg(_prov("local"), _prov("remoto", tipo=pia.TIPO_NVIDIA))
     cadena = _cadena(cfg, "player", registro, senales=PRESION_IO)
     reply = cadena.complete_json(PETICION)
-    assert reply.payload == {"de": "remoto"}
+    # Primero la CONDUCTA (a quien se llamo), con su causa en el mensaje; luego
+    # el contenido de la respuesta, que es consecuencia de lo anterior.
     assert registro == ["remoto"], (
         "DERIVACION SOLO REACTIVA: con presion de E/S se llamo al local (%s)" % registro)
+    assert reply.payload == {"de": "remoto"}
     assert cadena.decisiones[("local", cad.DERIVADO_POR_CARGA)] == 1, cadena.decisiones
 
 
