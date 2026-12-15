@@ -17,8 +17,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from app import service_identity
+from app import recortes, service_identity
 from app.authz.scope import UNRESTRICTED, VisibilityScope
+from app.evidence_region import region_en_porcentaje
 from app.labels import negation_code, negation_label
 from app.services.v3_glossary_candidates import GlossaryCandidateStore
 from app.services.v3_review_store import SQLiteReviewStore
@@ -1103,6 +1104,10 @@ class ReviewService:
             "evidence_before": before,
             "evidence_literal": literal,
             "evidence_after": after,
+            # F-2: la region de la imagen o pagina escaneada (OCR), o `None`.
+            "evidence_region": region_en_porcentaje(
+                (proposal.get("evidence") or {}).get("bbox"),
+                (proposal.get("evidence") or {}).get("frame")),
             "reason_explanations": [
                 {"code": str(code), "label": reason_label(str(code))}
                 for code in engine.get("reason_codes", [])
@@ -1141,7 +1146,51 @@ class ReviewService:
         # retire en un solo punto es lo que hace que no pueda escaparse por
         # una vista nueva.
         vista.pop("plan_context_by_run", None)
+        # F-2. EL RECORTE de la region, si la ingesta lo dejo. Es una URL, no
+        # los bytes: la ruta que lo sirve (`/v3/review/recorte`) vuelve a
+        # exigir que ESTA propuesta sea visible para quien la pide.
+        vista["evidence_crop_url"] = None
+        fragment_id = recortes.fragmento_con_region(proposal.get("evidence"))
+        workspace = proposal.get("workspace")
+        if (fragment_id and isinstance(workspace, str)
+                and recortes.existe(self.proposals_dir, workspace, fragment_id)):
+            vista["evidence_crop_url"] = recortes.url_de_revision(
+                workspace, vista["proposal_id"])
         return vista
+
+    def recorte(
+        self,
+        workspace: str,
+        proposal_id: str,
+        *,
+        scope: "VisibilityScope | None" = None,
+    ) -> bytes | None:
+        """F-2. El recorte de la evidencia de UNA propuesta, o `None` (404).
+
+        LA MISMA POLITICA QUE LA PROPUESTA: solo si la propuesta esta en el
+        workspace pedido y es visible en el ambito (`_scoped(scope)`: juego y
+        partida), que es exactamente lo que decide si aparece en `queue`. El
+        fragmento sale de la propia propuesta, nunca de la peticion: no se
+        puede pedir el recorte de otro fragmento con un `proposal_id` visible.
+
+        LA MISMA LECTURA QUE LA COLA: antes de las propuestas se abre la
+        autoridad de decisiones (`self.store.decisions()`), como hace `queue`.
+        Si cualquiera de los dos almacenes no se puede consultar, sube
+        `ProposalStoreUnavailable` (o su subclase de decisiones) y la ruta
+        responde 503 nombrando el almacen, como el resto de la revision; el
+        404 queda solo para «no existe o no lo ves».
+        """
+        workspace = _non_empty(workspace, "workspace")
+        self.store.decisions()
+        allowed = _scoped(scope)
+        for proposal in load_proposals(self.proposals_dir):
+            if (proposal["workspace"] == workspace and allowed.allows(proposal)
+                    and _proposal_id(proposal) == proposal_id):
+                fragment_id = recortes.fragmento_con_region(proposal.get("evidence"))
+                if fragment_id is None:
+                    return None
+                return recortes.leer(self.proposals_dir, workspace, fragment_id)
+        return None
 
     def record(
         self,

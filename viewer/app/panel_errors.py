@@ -382,10 +382,49 @@ CATALOGO: dict[str, str] = {
         "en el servidor para quien lo administra.",
     # --- PDF (P2): el defecto esta en el documento, no en el servidor ---
     "PDF_SIN_TEXTO_EXTRAIBLE":
-        "Este PDF no tiene texto extraible: parece escaneado o hecho solo de "
-        "imagenes, y necesita OCR, que esta ingesta todavia no hace. No se ha "
-        "ingerido nada. Si tienes una version del documento con texto "
-        "seleccionable, sube esa.",
+        "Este PDF no tiene texto extraible en ninguna pagina, y el OCR "
+        "tampoco ha podido leer texto impreso en ellas: parecen paginas en "
+        "blanco, dibujos o fotografias sin texto. No se ha ingerido nada. Si "
+        "tienes una version del documento con texto seleccionable o un escaneo "
+        "mas nitido, sube esa.",
+    # --- imagenes y OCR local (F-1, F-3, F-5) ---
+    "OCR_NO_DISPONIBLE":
+        "Esta fuente necesita OCR para leer su texto, y el OCR local "
+        "(Tesseract con el idioma espanol, y poppler-utils para los PDF) no "
+        "esta instalado en el servidor. No se ha ingerido nada. Avisa a quien "
+        "administra el servicio; la pantalla de salud dice que falta.",
+    "IMAGEN_SIN_TEXTO":
+        "El OCR no ha leido texto impreso en esta imagen. Si es una foto, una "
+        "captura o un escaneo con texto, prueba con una imagen mas nitida. Si "
+        "es un dibujo, un mapa o un diagrama, este tipo de imagen necesita "
+        "interpretacion visual, que no esta configurada. No se ha ingerido nada.",
+    "IMAGEN_ILEGIBLE":
+        "Este fichero no se puede abrir como imagen: esta danado o no es del "
+        "formato que dice su extension. No se ha ingerido nada. Prueba a "
+        "guardarlo de nuevo como PNG o JPEG.",
+    "OCR_TEMPORAL_NO_DISPONIBLE":
+        "El directorio temporal que el servidor usa para leer con OCR "
+        "(S9K_OCR_TMPDIR) no existe o no se puede escribir. No es un problema "
+        "de esta fuente: es la configuracion del servidor. No se ha ingerido "
+        "nada. Avisa a quien administra el servicio; la pantalla de salud lo dice.",
+    "IMAGEN_DEMASIADO_GRANDE":
+        "Esta imagen es demasiado grande para leerla con OCR (pasa del tamano "
+        "maximo en pixeles que acepta el servidor). No se ha ingerido nada. "
+        "Prueba a reducirla o a escanearla a menos resolucion.",
+    "OCR_FALLIDO":
+        "El OCR del servidor ha fallado al leer esta fuente (se ha roto o ha "
+        "tardado mas de lo permitido en alguna pagina). No es que no tenga "
+        "texto: no se ha podido leer. No se ha ingerido nada. Si se repite con "
+        "el mismo fichero, avisa a quien administra el servicio.",
+    "INTERPRETACION_VISUAL_NO_CONFIGURADA":
+        "Este tipo de imagen (dibujo, mapa, diagrama o manuscrito) necesita "
+        "interpretacion visual, que no esta configurada: no tiene texto "
+        "impreso que el OCR pueda leer. No se ha ingerido nada.",
+    "PROVEEDOR_EXTERNO_NO_PERMITIDO":
+        "El reconocimiento configurado para esta fuente es un proveedor "
+        "externo, y esta fuente solo se puede procesar en el propio servidor. "
+        "No se ha enviado nada fuera ni se ha ingerido nada. Avisa a quien "
+        "administra el servicio.",
     "PDF_ILEGIBLE":
         "Este PDF no se puede leer: esta danado o incompleto, o ninguna de sus "
         "paginas se puede abrir. No se ha ingerido nada. Prueba a guardar o "
@@ -402,8 +441,8 @@ CATALOGO: dict[str, str] = {
     "PDF_TEXTO_SOLO_EN_ANOTACIONES":
         "Las paginas de este PDF no tienen texto propio: el unico texto esta en "
         "anotaciones o en campos de formulario, que esta ingesta no lee. No se "
-        "ha ingerido nada. Si el contenido esta en la pagina como imagen, "
-        "necesitaria OCR, que esta ingesta todavia no hace.",
+        "ha ingerido nada. El OCR tampoco ha leido texto impreso en sus "
+        "paginas.",
     "FUENTE_DEMASIADO_GRANDE":
         "Esta fuente supera el tamano maximo que este servicio acepta para una "
         "ingesta, asi que no se ha ingerido nada. Dividela en partes mas "
@@ -638,9 +677,67 @@ CARENCIAS = {
     # P2. Lo publica el handler de la cola a partir del informe del propio
     # adaptador PDF: paginas sin texto nativo que se quedaron sin leer.
     "PDF_PAGINAS_SIN_TEXTO":
-        "Algunas paginas de este PDF no tienen texto extraible (parecen "
-        "escaneadas o son solo imagen) y no se han leido: necesitarian OCR, "
-        "que esta ingesta todavia no hace. El resumen dice cuantas son.",
+        "Algunas paginas de este PDF no tienen texto extraible y no se han "
+        "leido: el OCR no ha encontrado texto impreso en ellas (en blanco, "
+        "dibujos o fotografias) o no esta instalado, y entonces se avisa "
+        "aparte. El resumen dice cuantas son.",
+    # F-3. Las paginas sin texto se quedaron sin leer porque el OCR local NO
+    # esta instalado en el servidor: no es un defecto de la pagina.
+    "PDF_PAGINAS_SIN_OCR":
+        "El OCR local no esta instalado en el servidor, asi que las paginas "
+        "escaneadas de este PDF no se han leido; el resto si. Avisa a quien "
+        "administra el servicio; la pantalla de salud dice que falta.",
+    # F-3. Paginas en las que el OCR FALLO (no se pudieron dibujar, Tesseract
+    # se rompio o agoto su plazo): no son paginas sin texto.
+    "PDF_PAGINAS_OCR_FALLIDO":
+        "En algunas paginas escaneadas de este PDF el OCR ha fallado (no se "
+        "han podido convertir en imagen, o el OCR se ha roto o ha tardado "
+        "demasiado). No es que no tengan texto: no se han podido leer. El "
+        "resumen dice cuales y por que; el resto del documento si se ha "
+        "procesado.",
+    "PDF_PAGINAS_OCR_FUERA_DE_TOPE":
+        "Este PDF tiene mas paginas escaneadas de las que el servidor lee con "
+        "OCR en una sola ingesta; las que pasan del tope no se han leido. El "
+        "resumen dice cuantas son. Divide el documento o pide que se suba el "
+        "tope (S9K_OCR_MAX_PAGINAS).",
+    # F-3. Paginas con una imagen grande y texto nativo propio que se han
+    # tratado como ILUSTRACION: se lee su texto, la imagen no pasa por el OCR.
+    "PDF_PAGINAS_TRATADAS_COMO_ILUSTRACION":
+        "Algunas paginas de este PDF tienen una imagen grande y ademas texto "
+        "propio, y se han tratado como ilustracion: se ha leido su texto, pero "
+        "lo que este escrito dentro de la imagen no se ha leido con OCR. El "
+        "resumen dice cuantas son. Si en realidad son paginas escaneadas, "
+        "avisa a quien administra el servicio.",
+    # F-2. Regiones que se han quedado sin recorte por el tope de la corrida.
+    "RECORTES_FUERA_DE_TOPE":
+        "Esta fuente tiene mas regiones citadas de las que el servidor recorta "
+        "en una sola ingesta; las que pasan del tope se ven en la revision "
+        "como un recuadro sobre la pagina, sin la imagen recortada. El resumen "
+        "dice cuantas son.",
+    "IMAGEN_PAGINAS_SIN_TEXTO":
+        "Algunas paginas de esta imagen no tienen texto impreso que el OCR "
+        "pueda leer; el resto si se ha leido. El resumen dice cuantas son.",
+    "IMAGEN_PAGINAS_OCR_FALLIDO":
+        "En algunas paginas de esta imagen el OCR ha fallado (es demasiado "
+        "grande, no se puede abrir, o el OCR se ha roto o ha tardado demasiado). "
+        "No es que no tengan texto: no se han podido leer. El resumen dice "
+        "cuales y por que.",
+    "IMAGEN_PAGINAS_FUERA_DE_TOPE":
+        "Esta imagen tiene mas paginas de las que el servidor lee con OCR en "
+        "una sola ingesta; las que pasan del tope no se han leido. El resumen "
+        "dice cuantas son.",
+    # F-1/F-5. Solo cuando el OCR ha MEDIDO en la imagen contenido que no es el
+    # texto que ha leido.
+    "IMAGEN_SIN_INTERPRETACION_VISUAL":
+        "Se ha leido el texto impreso de la imagen con OCR. La imagen tiene "
+        "ademas otro contenido (dibujo, mapa, diagrama o sello) que no se ha "
+        "interpretado: necesita interpretacion visual, que no esta "
+        "configurada.",
+    # La frase NEUTRA: no se afirma que haya nada mas que texto.
+    "IMAGEN_SOLO_TEXTO_IMPRESO":
+        "De esta imagen se ha leido el texto impreso con OCR. Las imagenes "
+        "solo se leen como texto: no se describe ni se interpreta su "
+        "contenido visual.",
     # P2-4. Paginas que pypdf no pudo leer: se saltaron y el resto del libro
     # siguio. No es que esten escaneadas: es que no se pueden abrir.
     "PDF_PAGINAS_ILEGIBLES":

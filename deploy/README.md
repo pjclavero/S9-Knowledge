@@ -655,8 +655,11 @@ reflexión, `subprocess` ni terceros.
 | `viewer/app/health/storage.py` | `health.json` | `S9K_HEALTH_REPORT_PATH` | STATE |
 | `data-engine/app/jobs/job_store.py` | `jobs.db`, `-wal`, `-shm` | `S9K_JOBS_DB` | STATE |
 | `data-engine/app/knowledge_v3/review_export.py`, `pipeline/*`, `ledger/store.py`, `writer/*` | propuestas, informes, ledger, auditoría del escritor | `S9K_V3_REVIEW_PROPOSALS_DIR` y rutas que se le pasan | STATE |
+| `data-engine/app/knowledge_v3/recortes.py` | F-2: el recorte PNG (gris, lado ≤ 800 px) de la región de cada fragmento con caja CITADO por una propuesta del paquete exportado (OCR de una imagen o de una página escaneada), escrito en la ingesta junto al paquete de revisión (escritura atómica, directorios 0700). Al terminar cada exportación se BORRAN (unlink) los recortes del juego que ya no cita ningún paquete. RETENCIÓN: el producto no quita paquetes ni retira fuentes, así que un recorte vive mientras su paquete exista (ver `docs/88`). Lo sirve el visor (`/v3/review/recorte` y `/panel/resultado/…/recorte`) con la MISMA autorización que el fragmento: quien no ve la aserción recibe 404 | `S9K_V3_REVIEW_PROPOSALS_DIR/recortes/<hash del juego>/<hash del juego y del fragmento>.png` | STATE |
 | `viewer/app/services/review_console.py` | almacén de laboratorio | `S9K_REVIEW_LAB_DIR` / tempdir; consola apagada por defecto | TMP |
 | `data-engine/app/jobs/limites.py` | registro del proceso hijo de una ingesta (`mkstemp`, 0600), que el padre lee si el hijo muere sin responder; se borra siempre al terminar | tempdir del proceso | TMP |
+| `data-engine/app/knowledge_v3/multimodal/providers/tesseract.py`, `providers/rasterizer.py` | OCR local (F-1/F-3): la imagen recortada que lee Tesseract (`write_bytes`) y el PDF que dibuja `pdftoppm` (una copia por documento, y el `unlink` de cada página dibujada en cuanto se lee), cada uno en un `TemporaryDirectory` que se borra al terminar la llamada o la sesión, dentro del directorio de la ingesta | `S9K_OCR_TMPDIR` o tempdir | TMP |
+| `data-engine/app/knowledge_v3/pipeline/ocr_temporal.py` | directorio `s9k-ocr-<pid>-*` (0700) de UNA ingesta con OCR (`mkdtemp`); se borra (`rmtree`) en el `finally` de `run_ingest` y, si al proceso lo mataron antes (plazo agotado o trabajo cancelado: `jobs/limites` mata el grupo entero), al arrancar la ingesta siguiente, que borra los de procesos que ya no existen. `S9K_OCR_TMPDIR` tiene que ser LOCAL de la máquina y del worker: nunca un directorio compartido entre hosts o contenedores (la limpieza de huérfanos decide por PID y borraría los de otra máquina) | `S9K_OCR_TMPDIR` o tempdir | TMP |
 | `viewer/app/vault_writer.py` | `perfil-operador.json`, `catalogo-workspace.json` y la copia `.<nombre>.s9k-anterior` en la bóveda del operador | `S9K_VAULT_ROOT` (fuera del state root, opt-in) | EXTERNAL OPERATOR CONTENT |
 | `data-engine/app/external_ai/cache.py`, `glossary/glossary_store.py` | caché NVIDIA, `glossary.db` | `S9K_EXTERNAL_AI_CACHE_DIR`, `S9K_GLOSSARY_DB`; por defecto bajo el state root | STATE |
 | `viewer/app/main.py::_reviews_dir` | solo **lectura** de `output/reviews` | — | — |
@@ -1116,7 +1119,12 @@ Variables admitidas, según los adaptadores V3:
 | `S9K_NVIDIA_API_KEY` | Credencial del proveedor NVIDIA NIM |
 | `S9K_OLLAMA_URL`, `S9K_OLLAMA_MODEL` | Endpoint y modelo Ollama |
 | `S9K_OLLAMA_TIMEOUT`, `S9K_OLLAMA_RETRIES` | Límites de transporte Ollama |
-| `S9K_TESSERACT_CMD` | Ruta opcional al binario Tesseract |
+| `S9K_TESSERACT_CMD`, `S9K_PDFTOPPM_CMD` | Ruta opcional a los binarios del OCR local (declarada = solo esa) |
+| `S9K_OCR_IDIOMA` | Idioma del OCR (`spa` por defecto; `es` = `spa`; varios con `+`) |
+| `S9K_OCR_MAX_PAGINAS`, `S9K_PDF_MAX_PAGINAS_SONDEADAS` | Topes de páginas leídas con OCR (50) y sondeadas (300) por documento |
+| `S9K_OCR_MAX_MEGAPIXELES`, `S9K_OCR_SEGUNDOS_POR_LLAMADA` | Tope de píxeles DECODIFICADOS de una imagen (40 MP; una JPEG mayor se decodifica ya reducida) y plazo de una llamada a tesseract/pdftoppm (120 s) |
+| `S9K_OCR_TMPDIR` | Base del directorio temporal de cada ingesta con OCR (vacío = temporal del sistema) |
+| `S9K_HEALTH_WORKER_UNIT` | Unidad del worker cuyo entorno lee la salud del OCR (`s9-knowledge-worker.service`) |
 | `S9K_V3_EXTERNAL_ENABLED` | Habilita la política de proveedor externo |
 | `S9K_V3_EXTERNAL_CAPABILITIES` | Capacidades externas permitidas |
 | `S9K_EXTERNAL_AI_ALLOW_PRIVATE_CONTENT` | Permiso explícito para contenido privado |

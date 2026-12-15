@@ -547,6 +547,200 @@ def check_vault(vault_root: Optional[str] = None,
     return _result("vault", status, "VAULT %s: %s" % (estado, motivo), detalles, latency_ms=t.ms)
 
 
+# ---------------------------------------------------------------------------
+# OCR local (F-1/F-3): Tesseract + idioma, y pdftoppm para los PDF escaneados
+# ---------------------------------------------------------------------------
+
+def _configuracion_ocr():
+    """`knowledge_v3.ocr_config`: la MISMA resolucion de configuracion que el worker.
+
+    Modulo de solo biblioteca estandar; se importa del arbol de data-engine
+    como `jobs_client`. `None` si no se puede importar.
+    """
+    raiz = Path(__file__).resolve().parents[3] / "data-engine" / "app"
+    import sys  # noqa: PLC0415
+
+    if raiz.is_dir() and str(raiz) not in sys.path:
+        sys.path.insert(0, str(raiz))
+    try:
+        from knowledge_v3 import ocr_config  # noqa: PLC0415
+    except Exception:  # noqa: BLE001 - un check nunca lanza
+        return None
+    return ocr_config
+
+
+#: Las UNICAS variables del worker que la salud del OCR necesita. Todo lo demas
+#: del entorno del worker (la contrasena de Neo4j si alguien la puso ahi, una
+#: clave de proveedor...) no entra NUNCA en la memoria del visor.
+VARIABLES_DEL_OCR = frozenset({"PATH", "S9K_TESSERACT_CMD", "S9K_PDFTOPPM_CMD"})
+PREFIJOS_DEL_OCR = (b"S9K_OCR_", b"S9K_PDF_")
+#: Un nombre de variable mas largo no es de las nuestras.
+_NOMBRE_MAXIMO = 128
+#: Ni un valor permitido se acepta sin techo (el PATH mas largo razonable).
+_VALOR_MAXIMO = 8192
+_BLOQUE = 4096
+
+
+def _nombre_permitido(nombre: bytes) -> bool:
+    return (nombre.decode("ascii", "replace") in VARIABLES_DEL_OCR
+            or nombre.startswith(PREFIJOS_DEL_OCR))
+
+
+def _leer_environ(ruta: Path) -> Optional[Dict[str, str]]:
+    """`/proc/<pid>/environ` FILTRADO MIENTRAS SE LEE.
+
+    Se lee por bloques y se recorre byte a byte con dos estados (nombre /
+    valor): el valor de una variable que no esta en la lista no se acumula
+    nunca; se salta hasta el siguiente `\\0`. Ni el fichero entero ni ningun
+    valor ajeno llegan a existir como objeto del visor.
+    """
+    entorno: Dict[str, str] = {}
+    nombre = bytearray()
+    valor = bytearray()
+    en_valor = False
+    guardar = False
+    descartar_nombre = False
+    try:
+        with open(ruta, "rb") as fichero:
+            while True:
+                bloque = fichero.read(_BLOQUE)
+                if not bloque:
+                    break
+                for byte in bloque:
+                    if byte == 0:
+                        if en_valor and guardar:
+                            entorno[nombre.decode("ascii", "replace")] = valor.decode(
+                                "utf-8", "replace")
+                        nombre.clear()
+                        valor.clear()
+                        en_valor = guardar = descartar_nombre = False
+                    elif en_valor:
+                        if guardar and len(valor) < _VALOR_MAXIMO:
+                            valor.append(byte)
+                    elif byte == 0x3D:  # '='
+                        en_valor = True
+                        guardar = not descartar_nombre and _nombre_permitido(bytes(nombre))
+                        if not guardar:
+                            nombre.clear()
+                    elif not descartar_nombre:
+                        if len(nombre) >= _NOMBRE_MAXIMO:
+                            descartar_nombre = True
+                            nombre.clear()
+                        else:
+                            nombre.append(byte)
+                del bloque
+        if en_valor and guardar:
+            entorno[nombre.decode("ascii", "replace")] = valor.decode("utf-8", "replace")
+    except OSError:
+        return None
+    return entorno
+
+
+def _entorno_de_unidad(unidad: str, timeout: float = 5.0,
+                       proc: Path = Path("/proc")) -> Optional[Dict[str, str]]:
+    """El entorno VIVO del worker, SOLO las variables del OCR, o `None`.
+
+    Solo lectura y sin privilegios, como `check_state_validation`:
+    `systemctl show -p MainPID` y `/proc/<pid>/environ` (legible por el mismo
+    usuario de servicio), filtrado DURANTE la lectura (`_leer_environ`): solo
+    `PATH`, `S9K_TESSERACT_CMD`, `S9K_PDFTOPPM_CMD`, `S9K_OCR_*` y `S9K_PDF_*`.
+    """
+    if not shutil.which("systemctl"):
+        return None
+    try:
+        pid = subprocess.run(["systemctl", "show", "-p", "MainPID", "--value", unidad],
+                             capture_output=True, text=True, timeout=timeout).stdout.strip()
+    except Exception:  # noqa: BLE001 - un check nunca lanza
+        return None
+    if not pid.isdigit() or pid == "0":
+        return None
+    return _leer_environ(proc / pid / "environ")
+
+
+def _temporal_disponible(directorio: Optional[str]) -> bool:
+    """¿El `S9K_OCR_TMPDIR` declarado existe, es un directorio y se puede escribir?"""
+    if not directorio:
+        return True  # sin declarar: el temporal del sistema
+    try:
+        ruta = Path(directorio)
+        return ruta.is_dir() and os.access(ruta, os.W_OK | os.X_OK)
+    except OSError:
+        return False
+
+
+def check_ocr(unidad: str = "s9-knowledge-worker.service",
+              entorno_worker: Optional[Dict[str, str]] = None,
+              timeout: float = 5.0) -> ComponentResult:
+    """¿Puede el WORKER leer imagenes y PDF escaneados? Solo lectura.
+
+    Lo que importa es lo que ve el worker, no el visor: por eso se lee el
+    entorno VIVO del worker (`_entorno_de_unidad`) y se resuelve con la MISMA
+    funcion que usa el worker (`ConfiguracionOcr.desde_entorno`): binarios
+    declarados o del PATH del worker, idiomas con `es`->`spa`. Si ese entorno
+    no se puede leer, el resultado es UNKNOWN «no verificable», no un verde ni
+    una suposicion hecha con el entorno del visor. Sin OCR el servicio funciona
+    para texto y PDF con texto, pero una imagen o un PDF escaneado terminan en
+    OCR_NO_DISPONIBLE: por eso es DEGRADED, no UNHEALTHY. Nunca instala nada.
+    """
+    with _Timer() as t:
+        modulo = _configuracion_ocr()
+        entorno = entorno_worker if entorno_worker is not None else _entorno_de_unidad(
+            unidad, timeout)
+    if modulo is None or entorno is None:
+        motivo = ("no se puede cargar la configuracion del OCR" if modulo is None
+                  else "no se puede leer el entorno del worker (%s)" % unidad)
+        return _result("ocr", HealthStatus.UNKNOWN,
+                       "OCR local no verificable: %s; el visor no ve lo que ve el worker"
+                       % motivo, {"ocr": "NO_VERIFICABLE", "unidad": unidad},
+                       latency_ms=t.ms)
+    config = modulo.ConfiguracionOcr.desde_entorno(entorno)
+    idiomas = list(config.idiomas)
+    faltan: List[str] = []
+    instalados: List[str] = []
+    with _Timer() as t2:
+        tesseract = config.ruta_tesseract()
+        pdftoppm = config.ruta_pdftoppm()
+        if tesseract is None:
+            faltan.append("tesseract (paquete tesseract-ocr)")
+        else:
+            try:
+                r = subprocess.run([tesseract, "--list-langs"], capture_output=True,
+                                   text=True, timeout=timeout)
+                instalados = sorted(modulo.idiomas_instalados(
+                    "%s\n%s" % (r.stdout or "", r.stderr or "")))
+            except Exception:  # noqa: BLE001 - un check nunca lanza
+                instalados = []
+            for i in idiomas:
+                if i not in instalados:
+                    faltan.append("idioma %s de tesseract (paquete tesseract-ocr-%s)" % (i, i))
+        if pdftoppm is None:
+            faltan.append("pdftoppm (paquete poppler-utils)")
+        temporal = _temporal_disponible(config.directorio_temporal)
+    detalles = {"unidad": unidad, "tesseract": tesseract is not None,
+                "pdftoppm": pdftoppm is not None,
+                "idiomas_pedidos": idiomas, "idiomas_instalados": instalados,
+                "max_paginas_ocr": config.max_paginas,
+                "temporal": "OK" if temporal else "OCR_TEMPORAL_NO_DISPONIBLE",
+                "avisos": list(config.avisos), "faltan": faltan}
+    if not temporal:
+        # Un directorio declarado que no existe no es «falta tesseract»: tiene
+        # su propio codigo, el MISMO que da la ingesta.
+        return _result("ocr", HealthStatus.DEGRADED,
+                       "OCR local no disponible para el worker: S9K_OCR_TMPDIR no existe o "
+                       "no se puede escribir; las imagenes y los PDF escaneados terminaran "
+                       "en OCR_TEMPORAL_NO_DISPONIBLE%s"
+                       % ("; ademas falta %s" % ", ".join(faltan) if faltan else ""),
+                       detalles, latency_ms=t.ms + t2.ms)
+    if faltan:
+        return _result("ocr", HealthStatus.DEGRADED,
+                       "OCR local no disponible para el worker: falta %s; las imagenes y "
+                       "los PDF escaneados terminaran en OCR_NO_DISPONIBLE" % ", ".join(faltan),
+                       detalles, latency_ms=t.ms + t2.ms)
+    return _result("ocr", HealthStatus.HEALTHY,
+                   "OCR local disponible para el worker (%s)" % config.idioma, detalles,
+                   latency_ms=t.ms + t2.ms)
+
+
 def check_systemd(units: Optional[List[str]] = None) -> ComponentResult:
     units = units or ["s9-knowledge-viewer.service"]
     if not shutil.which("systemctl"):

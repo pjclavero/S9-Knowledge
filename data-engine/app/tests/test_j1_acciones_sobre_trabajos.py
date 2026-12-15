@@ -435,6 +435,65 @@ def test_un_nieto_muere_al_vencer_el_plazo(tmp_path):
         "al grupo")
 
 
+def _con_ocr_colgado(nieto: Path):
+    """Un trabajo cuyo hijo lanza un binario del OCR por SU lanzador real
+    (`knowledge_v3.multimodal.providers._proceso`, el de `tesseract` y
+    `pdftoppm`) y se queda esperando, como un `tesseract` colgado. El binario
+    anota su pid (`exec` lo conserva) antes de quedarse dormido."""
+    def _hijo():
+        from knowledge_v3.multimodal.providers import _proceso
+
+        _proceso.ejecutar(
+            ["sh", "-c", 'echo $$ > "$1.tmp" && mv "$1.tmp" "$1" && exec sleep 300',
+             "sh", str(nieto)],
+            timeout=PLAZO * 10)
+        return {"no": "deberia llegar"}
+    return _hijo
+
+
+def _el_ocr_murio(pid: int) -> bool:
+    """¿Murio? Si NO, se le mata aqui (que un rojo no deje un `sleep` suelto)."""
+    if _muere_pronto(pid):
+        return True
+    try:
+        os.kill(pid, 9)
+    except OSError:
+        pass
+    return False
+
+
+def test_el_binario_del_ocr_muere_al_cancelar_el_trabajo(tmp_path):
+    """Punto 4 de la revision de #309: cancelar mata tambien al nieto del OCR."""
+    nieto = tmp_path / "ocr"
+    limites.registrar_cancelacion(_cancelar_al_arrancar(nieto))
+    try:
+        with pytest.raises(limites.TrabajoCancelado):
+            limites.ejecutar_aislado(_con_ocr_colgado(nieto), segundos=PLAZO,
+                                     memoria_mb=256)
+    finally:
+        limites.registrar_cancelacion(None)
+    pid = _espera_fichero(nieto)
+    assert _el_ocr_murio(pid), (
+        f"J1-F1-ocr: el binario del OCR {pid} SIGUE VIVO tras cancelar el trabajo: "
+        "salio del grupo del hijo y el killpg no lo alcanzo")
+
+
+def test_el_binario_del_ocr_muere_al_vencer_el_plazo_del_trabajo(tmp_path):
+    """Punto 4 de la revision de #309: vencer el plazo mata tambien al nieto del OCR."""
+    nieto = tmp_path / "ocr"
+    limites.registrar_cancelacion(threading.Event())
+    try:
+        with pytest.raises(limites.TiempoAgotado):
+            limites.ejecutar_aislado(_con_ocr_colgado(nieto), segundos=5,
+                                     memoria_mb=256)
+    finally:
+        limites.registrar_cancelacion(None)
+    pid = _espera_fichero(nieto)
+    assert _el_ocr_murio(pid), (
+        f"J1-F1-ocr: el binario del OCR {pid} SIGUE VIVO tras vencer el plazo del "
+        "trabajo: salio del grupo del hijo y el killpg no lo alcanzo")
+
+
 def _con_nieto_terco(marca: Path, nieto: Path):
     """Un nieto que IGNORA el SIGTERM: solo muere con el SIGKILL al grupo. El hijo
     no avisa (marca) hasta que el nieto ha puesto su manejador."""

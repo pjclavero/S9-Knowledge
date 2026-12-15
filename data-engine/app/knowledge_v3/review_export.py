@@ -19,7 +19,7 @@ import os
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 from .contracts.base import canonical_json, sha256_hash
 from .review_decisions import resolved_proposal_ids
@@ -164,7 +164,58 @@ def _evidence_block(
         page = episode.get("page")
     if isinstance(page, int) and not isinstance(page, bool):
         block["page"] = page
+    # F-2. LA REGION, cuando el fragmento la tiene (OCR de una imagen o de una
+    # pagina escaneada): caja normalizada [0,1] sobre la imagen o la pagina,
+    # tal como la midio el proveedor. Mismo criterio que la pagina: solo si
+    # EXISTE, asi que una fuente de texto queda byte a byte como antes. El
+    # RECORTE de la region no va en el paquete: lo escribe la ingesta aparte
+    # (`knowledge_v3.recortes`), nombrado por el fragmento, y el visor lo sirve
+    # con la misma autorizacion que esta propuesta.
+    region = _region_de(fragment.get("bbox"))
+    if region is not None:
+        block["bbox"] = region
+        fragment_id = fragment.get("fragment_id")
+        if isinstance(fragment_id, str) and fragment_id:
+            block["fragment_id"] = fragment_id
+        media_type = fragment.get("media_type")
+        if isinstance(media_type, str) and media_type:
+            block["media_type"] = media_type
+        # El MARCO: ancho y alto en pixeles de la imagen o la pagina leida,
+        # para pintar la caja con la proporcion real (no sobre un cuadrado).
+        marco = marco_de(fragment.get("metadata"))
+        if marco is not None:
+            block["frame"] = marco
     return block
+
+
+def marco_de(metadata: Any) -> Optional[dict[str, int]]:
+    """`{width, height}` en pixeles desde `frame_width`/`frame_height`; si no, `None`."""
+    if not isinstance(metadata, dict):
+        return None
+    ancho, alto = metadata.get("frame_width"), metadata.get("frame_height")
+    for valor in (ancho, alto):
+        if isinstance(valor, bool) or not isinstance(valor, int) or valor <= 0:
+            return None
+    return {"width": ancho, "height": alto}
+
+
+#: Las cuatro medidas de una caja de evidencia (`_common-v3#/$defs/bbox`).
+CAMPOS_BBOX = ("x", "y", "width", "height")
+
+
+def _region_de(bbox: Any) -> Optional[dict[str, float]]:
+    """`{x, y, width, height}` en [0,1] si `bbox` es una caja valida; si no, `None`."""
+    if not isinstance(bbox, dict):
+        return None
+    region: dict[str, float] = {}
+    for campo in CAMPOS_BBOX:
+        valor = bbox.get(campo)
+        if isinstance(valor, bool) or not isinstance(valor, (int, float)):
+            return None
+        if not 0.0 <= float(valor) <= 1.0:
+            return None
+        region[campo] = float(valor)
+    return region
 
 
 def _resolved_entity_id(resolution: dict[str, Any]) -> Any:

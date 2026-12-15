@@ -151,3 +151,27 @@ La capacidad `ingesta_de_fuente` de `chassis.WRITE_CAPABILITIES` declara ahora
 que el trabajo, al correr, deja una escritura **fuera del grafo**: la cola de
 revisión. Se declara aunque la haga el worker y no la petición, porque es una
 escritura de esa capacidad.
+
+## Los recortes de región (F-2) y su retención
+
+Junto a la cola de revisión, la ingesta de una imagen o de un PDF escaneado
+deja en `S9K_V3_REVIEW_PROPOSALS_DIR/recortes/` un PNG pequeño por cada
+fragmento con caja **citado por una propuesta del paquete que acaba de
+escribir** (`knowledge_v3/recortes.py`). Un fragmento que ninguna propuesta
+cita no deja recorte. Hay un tope de 5000 por corrida; si se pasa, el resumen
+lo dice con la carencia `RECORTES_FUERA_DE_TOPE`.
+
+Un recorte vive mientras un paquete de su juego lo cite. Al terminar cada
+exportación, `purgar_recortes_huerfanos` borra los recortes del juego que ya
+no cita ningún paquete del almacén. Primero hace una foto de los recortes y
+después lee los paquetes, así que una ingesta concurrente no pierde los suyos.
+Si algún paquete no se puede leer, no borra nada.
+
+**Retención declarada.** Hoy el producto no quita ni sustituye paquetes y no
+retira fuentes: los paquetes son inmutables y una reingesta escribe uno nuevo.
+Por eso un recorte se conserva hasta que el operador quite a mano los paquetes
+que lo citan. Entonces lo borra la siguiente ingesta de ese juego, no el
+borrado del paquete. Deshacer una aplicación (G-1) sí los quita: tras una
+reversión limpia se borran los recortes que citan los paquetes de ese trabajo
+y ningún paquete de otro trabajo del juego. Una reversión que no termina
+limpia no borra ninguno.

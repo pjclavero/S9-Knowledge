@@ -196,6 +196,7 @@
       </div>
 
       <blockquote class="v3r-evidence">{{ item.evidence_before | e }}<mark>{{ item.evidence_literal | e }}</mark>{{ item.evidence_after | e }}</blockquote>
+      {% with row = item %}{% include "chassis/_region_de_la_evidencia.html" %}{% endwith %}
 
       <div class="v3r-grid">
         <section>

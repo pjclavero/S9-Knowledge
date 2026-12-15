@@ -11,7 +11,7 @@ La mitad del VISOR del paquete P2 (la del motor está en
 * el catálogo del visor y el núcleo de ingesta declaran las MISMAS extensiones
   (si divergen, el panel ofrecería algo que el worker no sabe leer o al revés);
 * un trabajo que termina con `PDF_SIN_TEXTO_EXTRAIBLE` se explica en el panel
-  y en `/jobs/{id}` con la frase que dice que hace falta OCR.
+  y en `/jobs/{id}` con la frase que dice que ni el OCR lee nada (F-3).
 
 El catálogo no abre los PDF (no los necesita para ofrecerlos), así que aquí
 basta con ficheros que empiecen por `%PDF-`. La lectura real con `pypdf` se
@@ -187,12 +187,12 @@ def test_un_pdf_sin_texto_se_explica_en_el_panel_y_en_el_detalle_del_trabajo(
     assert panel.status_code == 200
     assert 'data-resultado-estado="error"' in panel.text
     assert 'data-resultado-code="PDF_SIN_TEXTO_EXTRAIBLE"' in panel.text
-    assert "necesita OCR" in panel.text
+    assert "OCR tampoco" in panel.text
 
     detalle = operador.get(f"/jobs/{job_id}")
     assert detalle.status_code == 200
     assert "PDF_SIN_TEXTO_EXTRAIBLE" in detalle.text
-    assert "necesita OCR" in detalle.text
+    assert "OCR tampoco" in detalle.text
 
 
 def test_las_paginas_sin_leer_de_un_pdf_tienen_frase_propia():

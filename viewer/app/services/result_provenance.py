@@ -76,6 +76,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from app import recortes
+from app.evidence_region import region_en_porcentaje
 from app.labels import NEGACION_NO_DISPONIBLE, negation_code, negation_label
 from app.providers.provenance_reader import ProvenanceReader
 
@@ -86,7 +88,7 @@ __all__ = [
     "Bloque", "Resultado", "DetalleEvidencia", "ProcedenciaNoDisponible",
     "CODIGOS", "detalle_seguro",
     "RESULT_NOT_FOUND", "PROVENANCE_READER_UNAVAILABLE",
-    "resultado_de_apply", "detalle_de_asercion", "es_apply_id",
+    "resultado_de_apply", "detalle_de_asercion", "recorte_de_asercion", "es_apply_id",
     "alcanzable_para",
 ]
 
@@ -694,7 +696,25 @@ def detalle_de_asercion(
                 fuente = reader.source(workspace, fr["source_asset_id"])
             except Exception:  # noqa: BLE001
                 fuente = None
-        filas.append({"fragmento": fr, "episodio": episodio, "fuente": fuente})
+        # F-2: la REGION de la imagen o pagina escaneada de donde sale la cita
+        # (OCR), si el writer la guardo. Sin las cuatro medidas, `None`.
+        region = region_en_porcentaje({
+            "x": fr.get("bbox_x"), "y": fr.get("bbox_y"),
+            "width": fr.get("bbox_width"), "height": fr.get("bbox_height"),
+        }, {
+            "width": fr.get("bbox_frame_width"), "height": fr.get("bbox_frame_height"),
+        })
+        # F-2: el RECORTE de esa region, si la ingesta lo dejo. Es una URL; la
+        # ruta que lo sirve vuelve a pasar por ESTA funcion (misma politica).
+        recorte_url = None
+        fragment_id = fr.get("fragment_id")
+        if region is not None and isinstance(fragment_id, str) and fragment_id:
+            base = _almacen_de_recortes()
+            if base is not None and recortes.existe(base, workspace, fragment_id):
+                recorte_url = recortes.url_de_resultado(
+                    apply_id, assertion_id, fragment_id, workspace)
+        filas.append({"fragmento": fr, "episodio": episodio, "fuente": fuente,
+                      "region": region, "recorte_url": recorte_url})
 
     return DetalleEvidencia(
         apply_id=apply_id, workspace=workspace, assertion_id=assertion_id,
@@ -707,3 +727,38 @@ def detalle_de_asercion(
         # justo al reves de donde hace falta.
         signo=negation_code(elegida.get("negated")),
     )
+
+
+# --------------------------------------------------------------------------
+# 3. F-2 · El RECORTE de la region de un fragmento de ESE hecho
+# --------------------------------------------------------------------------
+def _almacen_de_recortes():
+    """El almacen de propuestas (donde la ingesta deja los recortes), o `None`.
+
+    UNICA derivacion: la del motor (`review_paths.default_proposals_dir`), por
+    `app.recortes`, que solo resuelve rutas. Esta superficie NO importa el
+    servicio de revision: no puede ver el estado del plan (seccion 10).
+    """
+    return recortes.almacen()
+
+
+def recorte_de_asercion(
+    detalle: Optional[DetalleEvidencia], fragment_id: str
+) -> Optional[bytes]:
+    """Los bytes del recorte de `fragment_id`, SOLO si es soporte de `detalle`.
+
+    LA MISMA POLITICA QUE LA FICHA: `detalle` es lo que `detalle_de_asercion`
+    devolvio para quien pide (`None` si no puede ver el hecho), y el fragmento
+    tiene que ser UNO DE SUS SOPORTES con region. Un `fragment_id` de otro
+    hecho, de otro juego o de otra partida no esta en esas filas: `None` -> 404.
+    """
+    if detalle is None or detalle.evidencias.estado != DISPONIBLE:
+        return None
+    for fila in detalle.evidencias.filas:
+        fragmento = fila.get("fragmento") or {}
+        if fragmento.get("fragment_id") == fragment_id and fila.get("region") is not None:
+            base = _almacen_de_recortes()
+            if base is None:
+                return None
+            return recortes.leer(base, detalle.workspace, fragment_id)
+    return None
