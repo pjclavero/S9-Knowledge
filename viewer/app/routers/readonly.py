@@ -281,6 +281,39 @@ def api_entity_detail(
 
 
 # ---------------------------------------------------------------------------
+# API /api/entities/{entity_id}/procedencia — documento, página y cita (reviewer+)
+# ---------------------------------------------------------------------------
+# Carril D. La ficha del árbol (`/graph`) y la ficha completa piden aquí de
+# dónde sale lo que se sabe de una entidad. Misma política y MISMO rol que
+# `/panel/resultado/.../hecho/...` (docs/v3/64 §2 y §5): reviewer, entidad
+# visible, hecho sólo con TODOS sus extremos visibles, sólo el fragmento que lo
+# sostiene. Sólo GET; no escribe nada.
+
+@router.get("/api/entities/{entity_id}/procedencia")
+def api_entity_provenance(
+    entity_id: str,
+    provider: GraphProvider = Depends(get_filtered_provider),
+    _=Depends(require_api_role("reviewer")),
+):
+    from app.providers.provenance_reader import reader_for  # noqa: PLC0415
+    from app.services import entity_provenance  # noqa: PLC0415
+    from app.services import result_provenance as servicio  # noqa: PLC0415
+
+    try:
+        datos = entity_provenance.procedencia_de_entidad(
+            provider, reader_for(provider), entity_id)
+    except servicio.ProcedenciaNoDisponible as exc:
+        raise HTTPException(
+            status_code=503, detail=servicio.detalle_seguro(exc.code)) from exc
+    if datos is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"error": {"code": "ENTITY_NOT_FOUND", "message": "Entidad no encontrada"}},
+        )
+    return datos
+
+
+# ---------------------------------------------------------------------------
 # HTML /entities — listado (viewer+)
 # ---------------------------------------------------------------------------
 
@@ -402,8 +435,19 @@ def entity_detail_page(
             "outgoing": [_with_other(e, "to") for e in outgoing],
             "incoming": [_with_other(e, "from") for e in incoming],
             "auth_user": user,
+            # Carril D: las superficies de corrección que YA existen, resueltas
+            # por rol, ruta montada y hueco encendido (`app.graph_acceso`).
+            "correcciones": _correcciones(request, user),
         },
     )
+
+
+def _correcciones(request: Request, user) -> list:
+    from app import graph_acceso  # noqa: PLC0415
+
+    if isinstance(user, RedirectResponse):
+        return []
+    return graph_acceso.correcciones_para(request.app, user)
 
 
 # ---------------------------------------------------------------------------

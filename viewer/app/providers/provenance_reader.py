@@ -216,6 +216,31 @@ class ProvenanceReader:
         with self._driver.session() as s:
             return [dict(r) for r in s.run(q, {"ws": workspace, "keys": keys})]
 
+    def assertions_of_entity(self, workspace: str, entity_id: str,
+                             limite: int = 50) -> list[dict[str, Any]]:
+        """Aserciones en las que ESA entidad es sujeto u objeto. SIN filtrar.
+
+        Carril D: la ficha de un nodo del arbol muestra su procedencia. Mismos
+        campos que ``assertions_for_keys`` mas ``status``: quien la recibe
+        (``app.services.entity_provenance``) descarta lo no vigente y exige que
+        TODOS los extremos sean visibles antes de pedir un solo fragmento.
+        """
+        if not entity_id:
+            return []
+        q = (
+            f"MATCH (a:{LABEL_ASSERTION}) WHERE a.workspace = $ws "
+            "AND (a.subject_entity_id = $eid OR a.object_entity_id = $eid) "
+            "RETURN DISTINCT a.assertion_id AS assertion_id, "
+            "a.subject_entity_id AS subject_entity_id, "
+            "a.object_entity_id AS object_entity_id, "
+            "a.predicate AS predicate, a.negated AS negated, "
+            "a.status AS status "
+            "ORDER BY assertion_id LIMIT $limite"
+        )
+        with self._driver.session() as s:
+            return [dict(r) for r in s.run(
+                q, {"ws": workspace, "eid": entity_id, "limite": int(limite)})]
+
     def apply_persistio_procedencia(self, workspace: str, keys: list[str]) -> bool:
         """¿Dejó ESTE apply alguna cadena de procedencia, aunque sea una?
 

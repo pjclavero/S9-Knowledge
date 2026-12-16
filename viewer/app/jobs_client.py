@@ -126,6 +126,9 @@ _PUBLIC_JOB_FIELDS = (
     "session_number", "session_title", "session_date", "campaign_arc",
     "neo4j_nodes_created", "neo4j_relationships_created",
     "manual_review_required_count", "error_code",
+    # Carril D: el progreso CURADO (`app.jobs_progreso`), nunca el `result`
+    # crudo. Sólo números, nombres de modelo con forma de nombre y códigos.
+    "progreso",
 )
 
 _SCOPE_LIMIT = 100_000  # ventana amplia: filtrar ANTES de paginar/contar
@@ -240,6 +243,11 @@ def redact_job(job: dict, scope) -> dict[str, Any]:
     pasar `UNRESTRICTED` de forma explícita.
     """
     publico = _error_publico(job)
+    # Carril D: el progreso curado se calcula sobre el trabajo ENTERO (lee
+    # `result`, que a un no-admin no le llega) y viaja a todos los roles.
+    from app.jobs_progreso import progreso_del_trabajo  # noqa: PLC0415
+
+    job = {**job, "progreso": progreso_del_trabajo(job)}
     if scope is not None and scope.sees_operational_detail:
         if publico is None:
             return job

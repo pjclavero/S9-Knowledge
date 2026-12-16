@@ -53,6 +53,9 @@
       {% endfor %}
       <br><small>Un servicio remoto nunca recibe material reservado al narrador ni
       secreto, aunque se marque aquí: es una regla fija del producto.</small></p>
+    <p><label><input type="checkbox" name="admite_imagenes" value="1" data-role="admite-imagenes"
+      {% if p and p.admite_imagenes %}checked{% endif %}>
+      Admite imágenes (puede usarse para la interpretación visual)</label></p>
     <p><label>Tamaño máximo de una fuente (KB, vacío = sin límite)
       <input type="number" name="max_kb" min="1" value="{{ (p.max_kb if p and p.max_kb else '') }}">
     </label></p>
@@ -94,6 +97,33 @@
     sólo si lo permites abajo. Si no hay un servidor local disponible para el
     material reservado, la ingesta se detiene y lo dice; nunca lo manda fuera.
   </p>
+
+  {#
+    Carril D · DÓNDE SE PROCESA. Calculado con las mismas condiciones que la
+    cadena del worker (activo, envío a remotos permitido, credencial), sobre
+    las funciones que HOY usa algún proceso.
+  #}
+  {% if alcance %}
+    <section data-role="alcance" data-alcance="{{ alcance.estado }}"
+             style="border:1px solid #888;border-radius:6px;padding:.75rem 1rem;margin:1rem 0;">
+      {% if alcance.estado == "local" %}
+        <p><strong>Todo se procesa en local</strong>, en tu infraestructura. Ningún
+        contenido sale a un servicio remoto.</p>
+        {% if alcance.remotos_sin_uso %}
+          <p><small>Hay servicios remotos dados de alta ({{ alcance.remotos_sin_uso | join(', ') }}),
+          pero hoy no se les manda nada: el envío a remotos está desactivado, les falta
+          la credencial, están desactivados o no están asignados a ninguna función en uso.</small></p>
+        {% endif %}
+      {% elif alcance.estado == "mixto" %}
+        <p><strong>Procesamiento mixto.</strong> El material de jugadores y de referencia
+        puede enviarse a: {{ alcance.remotos_utilizables | join(', ') }}. El material
+        reservado al narrador y el secreto se procesan siempre en local.</p>
+      {% else %}
+        <p><strong>Ningún servicio de IA activo</strong> en las funciones en uso: la
+        ingesta solo reconoce lo que está en el glosario. Nada sale de tu infraestructura.</p>
+      {% endif %}
+    </section>
+  {% endif %}
 
   {% if aviso %}<p role="status" data-state="aviso">{{ aviso }}</p>{% endif %}
   {% if no_disponible %}
@@ -209,6 +239,30 @@
         </ol>
       {% else %}
         <p>Sin servicios asignados.</p>
+      {% endif %}
+      {% if f.clave == "vision" and alcance %}
+        {# Carril D · VISIÓN: local o externo, cualquier tipo de proveedor. #}
+        <div data-role="vision" data-vision-configurada="{{ 'si' if alcance.vision_configurada else 'no' }}">
+          {% if not alcance.vision_configurada %}
+            <p data-state="vision-no-configurada"><strong>Interpretación visual: no configurada; las imágenes se procesan solo con OCR.</strong></p>
+          {% endif %}
+          {% if alcance.vision %}
+            <ul>
+              {% for v in alcance.vision %}
+                <li data-vision-proveedor="{{ v.nombre | e }}">{{ v.nombre }} — <code>{{ v.modelo }}</code>
+                  — {% if v.remoto %}externo{% else %}local{% endif %}
+                  — <span data-role="admite-imagenes-estado">{% if v.admite_imagenes is none %}admite imágenes: sin declarar{% elif v.admite_imagenes %}admite imágenes{% else %}<strong>no admite imágenes</strong>{% endif %}</span>
+                  {% if not v.activo %} — desactivado{% endif %}
+                  {% if v.remoto %}
+                    — <small>solo recibe material de jugadores o de referencia{% if not v.utilizable_remoto %}; hoy no se le manda nada (envío a remotos desactivado o sin credencial){% endif %}</small>
+                  {% endif %}
+                </li>
+              {% endfor %}
+            </ul>
+          {% endif %}
+          <p><small>Lo reservado al narrador y lo secreto nunca se envía a un servicio
+          externo para interpretar imágenes: es una regla fija del producto.</small></p>
+        </div>
       {% endif %}
       {% if proveedores %}
       <form method="post" action="/admin/proveedores-ia/funcion">

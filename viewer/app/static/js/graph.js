@@ -21,6 +21,10 @@
   // solo lo que la petición pide, nunca lo que se sirve.
   var workspace = window.S9K_WORKSPACE || "";
   var defaultLimit = window.S9K_GRAPH_LIMIT || 300;
+  // Carril D: lo que el SERVIDOR ha decidido que quien mira puede abrir desde
+  // la ficha (procedencia y superficies de corrección existentes). El cliente
+  // no decide nada: si falta, no se ofrece nada.
+  var acceso = window.S9K_GRAPH_ACCESO || {};
 
   // --- Referencias al DOM -------------------------------------------------
   var $ = function (id) { return document.getElementById(id); };
@@ -471,12 +475,90 @@
       '<button type="button" class="btn" id="expand-node-btn">Expandir vecinos</button> ' +
       '<a class="btn" href="/entities/' + encodeURIComponent(node.id) + '">Ficha completa</a>' +
       "</div>" +
-      '<p class="panel-note" id="expand-note" hidden></p>'
+      '<p class="panel-note" id="expand-note" hidden></p>' +
+      '<section class="panel-procedencia" id="procedencia-box" data-role="procedencia"></section>' +
+      correccionesHtml()
     );
     var centerBtn = $("center-node-btn");
     if (centerBtn) centerBtn.addEventListener("click", function () { focusNode(node.id); });
     var expandBtn = $("expand-node-btn");
     if (expandBtn) expandBtn.addEventListener("click", function () { expandNeighbors(node.id); });
+    loadProvenance(node.id);
+  }
+
+  // ---------------------------------------------------------------------
+  // Carril D: procedencia (documento, página, cita) y corrección
+  // ---------------------------------------------------------------------
+
+  function correccionesHtml() {
+    var items = acceso.correcciones || [];
+    if (!items.length) return "";
+    var html = '<section class="panel-correccion" data-role="correccion"><h3>Corregir este conocimiento</h3><ul>';
+    items.forEach(function (c) {
+      // `url` la resolvió el servidor por nombre de ruta; aquí solo se escapa.
+      html += '<li><a href="' + esc(c.url) + '" data-correccion="' + esc(c.clave) + '">' +
+        esc(c.etiqueta) + "</a></li>";
+    });
+    return html + "</ul></section>";
+  }
+
+  function loadProvenance(nodeId) {
+    var box = $("procedencia-box");
+    if (!box) return;
+    if (!acceso.procedencia) {
+      box.innerHTML = "<h3>Procedencia</h3>" +
+        '<p class="empty-hint">Documento y páginas arriba. La cita literal la ve quien revisa.</p>';
+      return;
+    }
+    box.innerHTML = "<h3>Procedencia</h3><p class=\"empty-hint\">Cargando la procedencia…</p>";
+    fetch("/api/entities/" + encodeURIComponent(nodeId) + "/procedencia",
+          { headers: { accept: "application/json" } })
+      .then(function (res) {
+        if (!res.ok) { var e = new Error("http"); e.status = res.status; throw e; }
+        return res.json();
+      })
+      .then(function (data) {
+        if (selectedId !== String(nodeId)) return; // el usuario ya cambió de nodo
+        box.innerHTML = "<h3>Procedencia</h3>" + provenanceHtml(data);
+      })
+      .catch(function (err) {
+        if (selectedId !== String(nodeId)) return;
+        var msg = err && err.status === 503
+          ? "Este despliegue no puede consultar la procedencia ahora mismo."
+          : "No se ha podido cargar la procedencia.";
+        box.innerHTML = "<h3>Procedencia</h3><p class=\"empty-hint\">" + esc(msg) + "</p>";
+      });
+  }
+
+  function provenanceHtml(data) {
+    if (!data || data.estado === "ERROR") {
+      return '<p class="empty-hint">No se ha podido leer la procedencia.</p>';
+    }
+    var hechos = data.hechos || [];
+    if (!hechos.length) {
+      return '<p class="empty-hint">No consta ningún hecho vigente con su cita para esta entidad.</p>';
+    }
+    var html = '<ul class="procedencia-lista">';
+    hechos.forEach(function (h) {
+      html += "<li><p><strong>" + esc(h.sujeto) + "</strong> " +
+        (h.negado ? "<em>no</em> " : "") + esc(h.predicado) +
+        (h.objeto ? " <strong>" + esc(h.objeto) + "</strong>" : "") + "</p>";
+      if (h.citas === null || h.citas === undefined) {
+        html += '<p class="empty-hint">No se ha podido leer su cita.</p>';
+      } else if (!h.citas.length) {
+        html += '<p class="empty-hint">No consta cita para este hecho.</p>';
+      } else {
+        h.citas.forEach(function (c) {
+          html += '<div class="procedencia-cita">' +
+            fieldRow("Documento", c.documento) +
+            fieldRow("Página", c.pagina) +
+            (c.cita ? "<blockquote>" + esc(c.cita) + "</blockquote>" : fieldRow("Cita", null)) +
+            "</div>";
+        });
+      }
+      html += "</li>";
+    });
+    return html + "</ul>";
   }
 
   function renderEdgePanel(edge) {

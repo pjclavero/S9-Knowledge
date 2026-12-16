@@ -10,7 +10,26 @@
 {% block body %}
 <div class="graph-toolbar">
   <button type="button" class="btn" id="filters-toggle" aria-expanded="true" aria-controls="filters-panel">Filtros</button>
-  <span class="pill">Workspace: <strong id="workspace-label">{{ etiqueta_workspace(workspace) }}</strong></span>
+  <span class="pill">Juego: <strong id="workspace-label">{{ etiqueta_workspace(workspace) }}</strong></span>
+  {#
+    Carril D · SELECTOR DE JUEGO del árbol. Es el MISMO formulario que el de la
+    barra superior (`/juego/select`, M-3): cambia el juego activo de la sesión
+    y vuelve aquí. No hay un segundo parámetro de ámbito: `/api/graph` sigue
+    consultando lo que resuelva la autoridad. Solo aparece con más de un juego.
+  #}
+  {% if request.state.user_juegos is defined and request.state.user_juegos and request.state.user_juegos | length > 1 %}
+  <form method="post" action="/juego/select" class="toolbar-field" data-role="selector-de-juego-grafo">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token | default(request.state.csrf_token, true) | default('') | e }}">
+    <input type="hidden" name="next" value="/graph">
+    <label for="juego_del_grafo">Ver juego</label>
+    <select id="juego_del_grafo" name="workspace" onchange="this.form.submit()">
+      {% for ws in request.state.user_juegos %}
+        <option value="{{ ws | e }}" {% if ws == workspace %}selected{% endif %}>{{ etiqueta_workspace(ws) | e }}</option>
+      {% endfor %}
+    </select>
+    <noscript><button type="submit" class="btn">Cambiar</button></noscript>
+  </form>
+  {% endif %}
 
   <div class="search-box">
     <label class="sr-only" for="search-input">Buscar entidad</label>
@@ -91,6 +110,7 @@
 <script>
   window.S9K_WORKSPACE = {{ workspace | tojson }};
   window.S9K_GRAPH_LIMIT = {{ graph_limit | tojson }};
+  window.S9K_GRAPH_ACCESO = {{ (graph_acceso or {}) | tojson }};
 </script>
 <script src="/static/js/graph-core.js"></script>
 <script src="/static/js/graph.js"></script>

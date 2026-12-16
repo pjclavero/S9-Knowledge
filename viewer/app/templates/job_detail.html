@@ -51,6 +51,9 @@
     {% endif %}
   </div>
 
+  {# Carril D: progreso y resultados reales del procesamiento. #}
+  {% include "_progreso_trabajo.html" %}
+
   {# J-1: reintentar, cancelar, ignorar. Solo administración y con el panel de
      operaciones encendido (`acciones` es `None` en cualquier otro caso). #}
   {% if acciones %}
@@ -75,4 +78,9 @@
   {% endif %}
   {% endif %}
 </main>
+{% endblock %}
+{% block scripts %}
+{% if job and job.progreso and job.progreso.en_curso %}
+<script src="/static/js/jobs-progreso.js"></script>
+{% endif %}
 {% endblock %}
