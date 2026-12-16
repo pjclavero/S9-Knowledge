@@ -119,10 +119,12 @@ MUTACIONES = [
              "page=None)\n",
              t("test_en_un_pdf_mixto_solo_pasan_por_el_ocr_las_paginas_sin_texto"),
              ("F1 PAGINA PERDIDA:", "F1 PDF MIXTO:")),
-    Mutacion("una imagen sin texto termina «bien» con cero propuestas",
+    # CARRIL C: una imagen sin texto ya no para; tiene que DECLARARLO.
+    Mutacion("una imagen sin texto no declara IMAGEN_SIN_TEXTO",
              INGEST_CLI,
-             "        exigir_texto_en_imagen(source, proveedor, options)\n",
-             "        pass\n",
+             "        sin_texto = not exigir_texto_en_imagen(source, proveedor, options,\n"
+             "                                               tolerar_sin_texto=True)\n",
+             "        sin_texto = False\n",
              t("test_una_imagen_sin_texto_se_declara_sin_texto_y_no_deja_paquete",
                "test_run_ingest_dice_imagen_sin_texto_por_su_codigo"),
              ("F1 IMAGEN SIN TEXTO:",)),
@@ -155,16 +157,17 @@ MUTACIONES = [
              ("F1 REGION EN EL GRAFO:",)),
     Mutacion("la imagen pierde sus paginas",
              INGEST_CLI,
-             "        payload=(_regiones_de_la_imagen(data, max_paginas)\n"
-             "                 if kind in KINDS_OCR_IMAGEN else None),\n",
-             "        payload=None,\n",
+             "        payload = _regiones_de_la_imagen(data, max_paginas)\n",
+             "        payload = {}\n",
              t("test_una_imagen_con_texto_impreso_llega_a_propuestas_con_pagina_y_region"),
              ("F1 PAGINA PERDIDA:",)),
     Mutacion("el handler convierte los codigos del OCR en «paquete invalido»",
              HANDLER,
              '        if nombre == "PipelineError" and codigo_pdf in _CODIGOS_OCR:\n',
              "        if False:\n",
-             t("test_una_imagen_sin_texto_se_declara_sin_texto_y_no_deja_paquete"),
+             # CARRIL C: la imagen sin texto ya no es un error; el codigo del
+             # OCR que sigue viajando por el handler es `OCR_NO_DISPONIBLE`.
+             t("test_sin_tesseract_una_imagen_termina_con_un_error_claro"),
              ("F1 CODIGO:",)),
     Mutacion("sin el idioma pedido se lee igual (o revienta sin decirlo)",
              INGEST_CLI,

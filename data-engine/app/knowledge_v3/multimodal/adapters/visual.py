@@ -56,6 +56,20 @@ from ..quality import (
 
 #: Paso de traza del proveedor de reconocimiento visual.
 STEP_VISION = "vision"
+#: Paso de traza de la INTERPRETACION visual (descripcion, mapa, diagrama)
+#: cuando la hace un modelo de vision. Va aparte de `STEP_VISION` porque el
+#: OCR (Tesseract, local) y la interpretacion (un VLM, local o remoto) son
+#: proveedores distintos y la traza tiene que poder decir cada uno.
+STEP_INTERPRETACION = "vision.interpretacion"
+
+#: Contexto del FICHERO (nombre, carpeta, metadatos incrustados) cuando no hay
+#: interpretacion visual: `payload["contexto"]` de la fuente.
+LANE_CONTEXTO = "CONTEXTO_DE_FICHERO"
+#: Calidad de un episodio de contexto: baja a proposito. No es lo que la
+#: imagen muestra, es lo que el operador escribio alrededor de ella.
+CALIDAD_CONTEXTO = 0.3
+#: Tope de caracteres del contexto de un fichero.
+MAX_CONTEXTO = 2000
 
 #: Region por defecto: la imagen entera.
 FULL_REGION_BBOX = {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0}
@@ -438,8 +452,19 @@ def _transcription_fragments(
 
 
 def _episode_from_result(
-    result: VisualResult, region: VisualRegion
+    result: VisualResult, region: VisualRegion, *, extraible: bool = False
 ) -> EpisodeDraft:
+    """Proyeccion de un resultado a episodio.
+
+    `extraible` (solo lo pide un proveedor que lo declara,
+    `interpretacion_extraible`, hoy el carril de vision del producto): la
+    descripcion de un modo de INTERPRETACION va TAMBIEN al texto del episodio,
+    para que la lea el extractor. Sigue siendo un episodio `IMAGE`/`MAP`/
+    `DIAGRAM` --nunca `OCR_TEXT`--, asi que el motor no coteja su texto como
+    literal (`engine/evidence.py`: modalidad no textual, nunca ACCEPT) y todo
+    lo que salga de el va a revision. Sin `extraible`, la convencion H10 de
+    siempre: `text=None` y fragmento anclado solo por caja.
+    """
     modality, media_type = MODE_TARGETS[result.mode]
     literal = result.mode in LITERAL_MODES
     if literal and result.description:
@@ -501,6 +526,36 @@ def _episode_from_result(
     # ambos valen 0 — un tramo vacio — y `metadata.anchor = "bbox"` dice cual es
     # el anclaje real. Poner `end = len(descripcion)` habria fabricado offsets
     # que parecen de texto y no recortan nada de ningun sitio.
+    if extraible:
+        # La descripcion ES el texto del episodio de interpretacion, asi que
+        # aqui los offsets si recortan algo: la descripcion entera. La caja
+        # sigue siendo la de la region interpretada.
+        flags = {"VISUAL_INFERRED"} | ({LOW_PROVIDER_CONFIDENCE} if low else set())
+        return EpisodeDraft(
+            modality=modality,
+            text=content,
+            page=region.page,
+            bbox=region.bbox,
+            quality=quality(confidence, sorted(flags)),
+            fragments=[FragmentDraft(
+                literal_text=content,
+                start=0,
+                end=len(content),
+                media_type=media_type,
+                confidence=confidence,
+                bbox=region.bbox,
+                page=region.page,
+                frame_id=region.frame_id,
+                produced_by=STEP_INTERPRETACION,
+                metadata={"anchor": "bbox+description", "lane": "VISUAL_INFERRED",
+                          "region_id": region.region_id,
+                          **({"model": result.model} if result.model else {})},
+            )],
+            produced_by=STEP_INTERPRETACION,
+            metadata={"region_id": region.region_id, "description": content,
+                      "lane": "VISUAL_INFERRED",
+                      **({"model": result.model} if result.model else {})},
+        )
     fragment = FragmentDraft(
         literal_text=content,
         start=0,
@@ -522,6 +577,49 @@ def _episode_from_result(
         fragments=[fragment],
         produced_by=STEP_VISION,
         metadata={"region_id": region.region_id, "description": content},
+    )
+
+
+def _contexto_de(source: SourceInput) -> str:
+    """El contexto declarado de la fuente (`payload["contexto"]`), acotado."""
+    valor = dict(source.payload or {}).get("contexto")
+    if not isinstance(valor, str):
+        return ""
+    return valor.strip()[:MAX_CONTEXTO]
+
+
+def _episodio_de_contexto(source: SourceInput, region: VisualRegion,
+                          contexto: str) -> EpisodeDraft:
+    """UN episodio con el contexto del fichero, citable y con su procedencia.
+
+    Modalidad `IMAGE` (no textual: el motor no lo da nunca por cotejado) y
+    evidencia `CAPTION` sobre la imagen entera de la primera pagina: dice de
+    QUE fichero sale y que no es una lectura de la imagen. `origen` cuenta de
+    donde salio cada trozo (nombre, carpeta, metadatos).
+    """
+    origen = list(dict(source.payload or {}).get("contexto_origen") or [])
+    return EpisodeDraft(
+        modality="IMAGE",
+        text=contexto,
+        page=region.page,
+        bbox=dict(FULL_REGION_BBOX),
+        quality=quality(CALIDAD_CONTEXTO, [LANE_CONTEXTO]),
+        fragments=[FragmentDraft(
+            literal_text=contexto,
+            start=0,
+            end=len(contexto),
+            media_type="CAPTION",
+            confidence=CALIDAD_CONTEXTO,
+            bbox=dict(FULL_REGION_BBOX),
+            page=region.page,
+            produced_by=STEP_EXTRACT,
+            metadata={"anchor": "contexto_de_fichero", "lane": LANE_CONTEXTO,
+                      "origen": origen, "source_file": source.original_name},
+        )],
+        produced_by=STEP_EXTRACT,
+        metadata={"lane": LANE_CONTEXTO, "origen": origen,
+                  "source_file": source.original_name,
+                  "region_id": region.region_id},
     )
 
 
@@ -604,6 +702,10 @@ class _BaseVisualAdapter(SourceAdapter):
         #: el proveedor, `non_text_ink`): las unicas de las que se puede decir
         #: «hay un dibujo sin interpretar».
         contenido_no_textual: list = []
+        #: Resultados del modelo de vision (traza aparte) y cuantas regiones
+        #: quedaron INTERPRETADAS de verdad (con descripcion).
+        interpretaciones: list[VisualResult] = []
+        interpretadas = 0
         for region in regions:
             for mode in modes:
                 result = self.provider.recognize(
@@ -634,8 +736,15 @@ class _BaseVisualAdapter(SourceAdapter):
                 # Comprobacion POSTERIOR: el proveedor puede no haber declarado
                 # su clase por adelantado, pero el resultado siempre la lleva.
                 self._check_external_allowed(result.provider, options)
-                results.append(result)
-                episode = _episode_from_result(result, region)
+                extraible = (mode not in LITERAL_MODES and bool(
+                    getattr(self.provider, "interpretacion_extraible", False)))
+                if extraible:
+                    interpretaciones.append(result)
+                else:
+                    results.append(result)
+                episode = _episode_from_result(result, region, extraible=extraible)
+                if extraible and episode.text:
+                    interpretadas += 1
                 if mode == MODE_HTR:
                     episode.metadata = {
                         **(episode.metadata or {}),
@@ -662,6 +771,31 @@ class _BaseVisualAdapter(SourceAdapter):
             lectura_ocr["visual_ocr_failed"] = ocr_fallidas
         if contenido_no_textual:
             lectura_ocr["visual_non_text_content"] = contenido_no_textual
+        if interpretaciones:
+            lectura_ocr["visual_interpreted_regions"] = interpretadas
+        # SIN INTERPRETACION, EL CONTEXTO DEL FICHERO. Si ningun modo de
+        # interpretacion dio descripcion (no hay modelo de vision, o fallo, o
+        # el formato no se le puede mandar) y la fuente trae contexto
+        # (`payload["contexto"]`: nombre, carpeta, metadatos incrustados), ese
+        # contexto entra como UN episodio propio, marcado como tal. No es lo
+        # que la imagen muestra y no se presenta asi: carril
+        # `CONTEXTO_DE_FICHERO`, evidencia `CAPTION`, calidad baja.
+        contexto = _contexto_de(source)
+        transcrito = any(e.modality == "HTR_TEXT" and e.text for e in episodes)
+        if contexto and not interpretadas and not transcrito and modes != (MODE_OCR,):
+            episodes.append(_episodio_de_contexto(source, regions[0], contexto))
+            lectura_ocr["visual_context_episode"] = True
+        trace = [self._provider_step(results)]
+        if interpretaciones:
+            primero = interpretaciones[0]
+            trace.append(provider_step(
+                STEP_INTERPRETACION,
+                proveedor_de_traza(primero.provider),
+                primero.name,
+                primero.version,
+                ["description", "transcription"],
+                model=primero.model,
+            ))
         return AdapterOutput(
             source_kind=source.source_kind
             if source.source_kind in self.source_kinds
@@ -669,7 +803,7 @@ class _BaseVisualAdapter(SourceAdapter):
             mime_type=mime,
             episodes=episodes,
             trace_steps=[
-                self._provider_step(results),
+                *trace,
                 self.local_step(["episodes", "bbox", "evidence_fragments"], step=STEP_EXTRACT),
             ],
             report={
