@@ -623,11 +623,23 @@ class TestAntiHallucination:
         )
 
     def test_tipo_fuera_del_catalogo_no_se_acepta(self):
+        # Una etiqueta SIN proyeccion en la ontologia generica: la mencion se
+        # conserva sin tipo (mejor sin tipo que con el equivocado) y lo dice.
         ctx, episode = self._ctx()
-        payload = {"mentions": [{"surface": "Kael", "type": "Deity"}], "claims": []}
+        payload = {"mentions": [{"surface": "Kael", "type": "Cosa rara"}], "claims": []}
         out = normalize_payload(payload, ctx=ctx, episode=episode, info=DETERMINISTIC_INFO)
         assert out.mentions[0].type_candidates == []
         assert "UNKNOWN_ENTITY_TYPE" in out.codes()
+        assert out.mentions[0].metadata["entity_type_labels"][0]["label"] == "Cosa rara"
+
+    def test_subtipo_generico_se_proyecta_y_conserva_su_etiqueta(self):
+        # "Deity" no es un tipo del contrato, pero si un subtipo de la
+        # ontologia generica: se proyecta a Character y la etiqueta viaja.
+        ctx, episode = self._ctx()
+        payload = {"mentions": [{"surface": "Kael", "type": "Deity"}], "claims": []}
+        out = normalize_payload(payload, ctx=ctx, episode=episode, info=DETERMINISTIC_INFO)
+        assert [t["type"] for t in out.mentions[0].type_candidates] == ["Character"]
+        assert out.mentions[0].metadata["entity_subtype"] == "Deity"
 
     def test_predicado_no_normalizable_se_convierte_en_abstencion(self):
         ctx, episode = self._ctx()

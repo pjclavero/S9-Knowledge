@@ -141,13 +141,13 @@ CONDITIONAL_PHRASES: tuple[str, ...] = (
 
 #: Bloque B1 (puerta 6): "mientras" es AMBIGUO entre conjuncion TEMPORAL
 #: ("mientras cenaban, llego X" -- indicativo, no suspende nada) y
-#: CONDICIONAL ("mientras Toturi no rompa la tregua..." -- subjuntivo, "a
+#: CONDICIONAL ("mientras Zenobia no rompa la tregua..." -- subjuntivo, "a
 #: menos que"). No se puede distinguir por texto llano sin un analizador
 #: morfologico de modo verbal completo, pero SI hay una regla gramatical
 #: cerrada y no ad-hoc que cubre el caso que produce ambiguedad real: en
 #: espanol, "mientras no" + verbo SIEMPRE toma subjuntivo (es la
 #: construccion "a menos que"/"hasta que no" -- nunca temporal-indicativo).
-#: `(?:\w+ ){0,4}` deja hueco para el sujeto interpuesto ("mientras Toturi
+#: `(?:\w+ ){0,4}` deja hueco para el sujeto interpuesto ("mientras Zenobia
 #: no rompa"). Un "mientras" SIN "no" cercano se queda fuera a proposito
 #: (sigue leyendose como conjuncion de clausula en `CLAUSE_CONJUNCTIONS`,
 #: nunca como condicional): forzar esa lectura convertiria un "mientras"
@@ -407,8 +407,8 @@ ADJUNCT_PREPOSITIONS: frozenset[str] = frozenset({
 })
 
 #: Verbos de ACTITUD o de REPORTE. Si la negacion va pegada a uno de ellos, lo
-#: negado es la creencia, no la relacion: "El magistrado no cree que Toturi
-#: pertenezca al clan" no dice que Toturi no pertenezca.
+#: negado es la creencia, no la relacion: "El magistrado no cree que Zenobia
+#: pertenezca a la Hermandad" no dice que Zenobia no pertenezca.
 #:
 #: Bloque B4 (puerta 4): las formas irregulares se quedan declaradas a mano
 #: aqui (son las excepciones que ninguna tabla regular cubre). Los verbos de
@@ -829,8 +829,8 @@ def scope_negation(
 
     Se busca en TODA la ventana, no solo en la ventana corta de negacion: lo que
     importa no es la distancia sino que la relacion cuelgue de una creencia
-    ajena. "El magistrado no cree que Toturi pertenezca al clan" no dice que
-    Toturi pertenezca ni que no pertenezca, y ese "no" esta lejos del verbo de la
+    ajena. "El magistrado no cree que Zenobia pertenezca a la Hermandad" no dice que
+    Zenobia pertenezca ni que no pertenezca, y ese "no" esta lejos del verbo de la
     relacion.
     """
     marcas = NEGATION_CUES if negation_cues is None else tuple(negation_cues)

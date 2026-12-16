@@ -127,6 +127,14 @@ class ResolutionConfig:
     #: `generic`); existe el hueco para no cambiar la firma cuando se use.
     profile_overrides: dict[str, Any] = field(default_factory=dict)
 
+    #: Tratamientos PROPIOS del juego (`GameProfile.titles`) que, ademas de los
+    #: genericos del nucleo (`generic_ontology.GENERIC_HONORIFICS`), pueden
+    #: encabezar un nombre sin formar parte de el. Es DATO del perfil: el
+    #: codigo comun no conoce ningun titulo de ningun juego. Solo anade
+    #: variantes de superficie (`normalization.surface_variants`); no toca
+    #: ningun umbral.
+    honorifics: frozenset[str] = frozenset()
+
     def __post_init__(self) -> None:
         unknown = [s for s in self.step_order if s not in GENERATOR_STEPS]
         if unknown:

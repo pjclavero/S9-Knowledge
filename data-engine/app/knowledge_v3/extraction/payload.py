@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
 from ..contracts import SourceEpisode
+from ..generic_ontology import GENERIC_RELATION, map_entity_type, map_predicate_label
 from .base import (
     ALLOWED_ENTITY_TYPES,
     ALLOWED_EPISTEMIC,
@@ -88,9 +89,50 @@ DEFAULT_CONFIDENCE_CAP = 0.7
 MAX_MENTIONS_PER_EPISODE = 64
 MAX_CLAIMS_PER_EPISODE = 32
 
+#: Tope de confianza de un claim que solo sobrevive como relacion GENERICA
+#: (`RELATED_TO`): el modelo vio una relacion con cita literal pero no supo
+#: decir cual. Se conserva para el revisor; no compite con una especifica.
+GENERIC_RELATION_CONFIDENCE_CAP = 0.5
+
+#: Confianza de una mencion que se ancla desde la CITA de un claim (ver
+#: `normalize_semantic_payload`): existe en el texto, pero el modelo no la
+#: listo como mencion. Baja a proposito.
+GROUNDED_FROM_EVIDENCE_CONFIDENCE = 0.4
+
+#: Pronombres y deicticos que NUNCA se anclan como entidad desde una cita. Lista
+#: cerrada de la lengua (es/en), no de ningun juego: "El" o "Ella" encabezando
+#: la frase citada no son el nombre de nadie.
+_PRONOUNS: frozenset = frozenset({
+    "el", "ella", "ellos", "ellas", "este", "esta", "esto", "estos", "estas",
+    "ese", "esa", "eso", "esos", "esas", "aquel", "aquella", "aquello",
+    "aquellos", "aquellas", "su", "sus", "lo", "la", "le", "les", "los", "las",
+    "usted", "ustedes", "nosotros", "nosotras", "vosotros", "vosotras", "yo", "tu",
+    "he", "she", "it", "they", "him", "her", "them", "his", "its", "their",
+    "this", "that", "these", "those", "we", "you", "i",
+})
+
 
 class PayloadError(ValueError):
     """El payload del modelo no tiene la forma pactada."""
+
+
+def project_type_label(raw_type: Any, allowed_types: Sequence[str]) -> tuple[Optional[str], Optional[dict]]:
+    """Tipo propuesto por un modelo -> `(tipo canonico permitido o None, etiqueta)`.
+
+    Un tipo fuera del catalogo ya no se pierde: se proyecta sobre el tipo
+    canonico mas cercano (`generic_ontology.map_entity_type`) y la etiqueta
+    original se devuelve para viajar en `metadata`. `None` como tipo significa
+    que no hay proyeccion admisible (subtipo `Other`, o un tipo que el perfil
+    no admite): la mencion se conserva SIN tipo, que el contrato prefiere a un
+    tipo inventado.
+    """
+    if not isinstance(raw_type, str) or not raw_type.strip():
+        return None, None
+    mapping = map_entity_type(raw_type)
+    etiqueta = None if mapping.exact else {"label": mapping.original, "subtype": mapping.subtype}
+    if mapping.canonical is None or mapping.canonical not in allowed_types:
+        return None, etiqueta
+    return mapping.canonical, etiqueta
 
 
 def normalize_predicate(raw: str) -> Optional[str]:
@@ -244,8 +286,15 @@ def normalize_payload(  # noqa: C901 - una comprobacion por regla anti-alucinaci
         confidence = min(clamp(raw_confidence, default=0.0), confidence_cap)
         raw_type = raw.get("type")
         types = []
-        if isinstance(raw_type, str) and raw_type in ALLOWED_ENTITY_TYPES:
-            types.append({"type": raw_type, "confidence": confidence})
+        extra_meta: dict = {}
+        tipo, etiqueta = project_type_label(raw_type, ALLOWED_ENTITY_TYPES)
+        if etiqueta is not None:
+            # El tipo propuesto no es canonico: su etiqueta se CONSERVA aunque
+            # no se pueda proyectar (subtipo `Other`). No se descarta nada.
+            extra_meta["entity_type_labels"] = [etiqueta]
+            extra_meta["entity_subtype"] = etiqueta["subtype"]
+        if tipo is not None:
+            types.append({"type": tipo, "confidence": confidence})
         elif raw_type not in (None, "", "null"):
             out.diagnostics.append(
                 Diagnostic(
@@ -265,6 +314,7 @@ def normalize_payload(  # noqa: C901 - una comprobacion por regla anti-alucinaci
             metadata={
                 "model_proposed": True,
                 "anchor_reason_codes": list(anchor.reason_codes),
+                **extra_meta,
             },
         )
         if emit(mention, out, info, episode.episode_id):
@@ -330,6 +380,22 @@ def normalize_payload(  # noqa: C901 - una comprobacion por regla anti-alucinaci
         ]
         predicate = normalize_predicate(str(raw.get("predicate") or ""))
         reasons: list[str] = []
+        if (
+            predicate is not None
+            and profile_predicates
+            and predicate not in profile_predicates
+        ):
+            # Una etiqueta que es sinonimo conocido de un predicado del perfil
+            # ("pertenece a", "hijo de") se proyecta sobre el; no se tira.
+            mapeado = map_predicate_label(raw.get("predicate"), profile_predicates)
+            if mapeado is not None:
+                out.diagnostics.append(
+                    Diagnostic(
+                        "PREDICATE_LABEL_MAPPED", info.step, episode.episode_id,
+                        f"{predicate} -> {mapeado}",
+                    )
+                )
+                predicate = mapeado
         if predicate is None:
             reasons.append("PREDICATE_NOT_NORMALIZABLE")
         elif profile_predicates and predicate not in profile_predicates:
@@ -435,7 +501,7 @@ MAX_DIRECTION_CANDIDATES = 3
 #: Campos de texto de la forma semantica.
 SEMANTIC_TEXT_FIELDS = (
     "surface", "evidence_quote", "local_ref", "subject_ref", "object_ref",
-    "relation_phrase", "epistemic_status", "reason",
+    "relation_phrase", "epistemic_status", "reason", "type_label", "relation_label",
 )
 
 _REASON_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
@@ -746,17 +812,31 @@ def normalize_semantic_payload(  # noqa: C901 - una comprobacion por regla
             )
             continue
         tipos: list[dict] = []
+        etiquetas: list[dict] = []
         for cand in raw.get("type_candidates") or []:
             if not isinstance(cand, dict):
                 continue
-            tipo = cand.get("type")
-            if not isinstance(tipo, str) or tipo not in allowed_types:
+            # Un tipo fuera del catalogo YA NO se tira: se proyecta sobre el
+            # canonico mas cercano y su etiqueta viaja en metadata. Solo lo que
+            # no tiene proyeccion admisible se queda sin tipo (y lo dice).
+            tipo, etiqueta = project_type_label(cand.get("type"), allowed_types)
+            if etiqueta is not None and etiqueta not in etiquetas:
+                etiquetas.append(etiqueta)
+            if tipo is None:
                 out.diagnostics.append(
                     Diagnostic(
-                        "UNKNOWN_ENTITY_TYPE", info.step, episode.episode_id, str(tipo)[:64]
+                        "UNKNOWN_ENTITY_TYPE", info.step, episode.episode_id,
+                        str(cand.get("type"))[:64],
                     )
                 )
                 continue
+            if etiqueta is not None:
+                out.diagnostics.append(
+                    Diagnostic(
+                        "ENTITY_TYPE_PROJECTED", info.step, episode.episode_id,
+                        f"{surface!r}: {etiqueta['label']} -> {tipo}",
+                    )
+                )
             bruta = cand.get("confidence", 0.5)
             if not is_number(bruta):
                 out.diagnostics.append(
@@ -766,7 +846,19 @@ def normalize_semantic_payload(  # noqa: C901 - una comprobacion por regla
                     )
                 )
             tipos.append({"type": tipo, "confidence": min(clamp(bruta, default=0.0), confidence_cap)})
+        # `type_label`: la etiqueta libre del modelo. Se conserva siempre y, si
+        # no llego ningun tipo admisible por `type_candidates`, su proyeccion
+        # entra como candidato con confianza baja.
+        tipo_libre, etiqueta_libre = project_type_label(raw.get("type_label"), allowed_types)
+        if etiqueta_libre is not None and etiqueta_libre not in etiquetas:
+            etiquetas.append(etiqueta_libre)
+        if not tipos and tipo_libre is not None:
+            tipos.append({"type": tipo_libre, "confidence": min(0.5, confidence_cap)})
         confianza = max((t["confidence"] for t in tipos), default=min(0.5, confidence_cap))
+        meta_tipos: dict = {}
+        if etiquetas:
+            meta_tipos["entity_type_labels"] = etiquetas[:4]
+            meta_tipos["entity_subtype"] = etiquetas[0]["subtype"]
         mention = build_mention(
             info=info,
             episode=episode,
@@ -786,6 +878,7 @@ def normalize_semantic_payload(  # noqa: C901 - una comprobacion por regla
                 "metadata_block_version": "1",
                 "untrusted_origin": True,
                 "anchor_reason_codes": list(anchor.reason_codes),
+                **meta_tipos,
             },
         )
         if not emit(mention, out, info, episode.episode_id):
@@ -816,6 +909,75 @@ def normalize_semantic_payload(  # noqa: C901 - una comprobacion por regla
             return None
         return by_ref.get(texto) or by_surface.get(normalize(texto))
 
+    def _ground_from_evidence(ref: Any, quote: Any) -> Optional[_Grounded]:
+        """Ancla un argumento que el modelo NO listo como mencion, si y solo si
+        su superficie esta LITERALMENTE dentro de la cita del claim.
+
+        Relajacion acotada de la regla 3 de este modulo ("nunca se crea una
+        mencion de apoyo"). Lo que aquella regla protege sigue intacto: no se
+        fabrica evidencia. Se exige, todo a la vez:
+
+        - una cita del claim que ancla en el texto real, sin ambiguedad;
+        - la superficie del argumento, tal cual, DENTRO del tramo citado (no en
+          cualquier parte del episodio);
+        - que parezca un nombre: con alguna mayuscula, de 3 o mas caracteres y
+          que no sea un pronombre (`_PRONOUNS`).
+
+        El fallo que corrige: el modelo citaba "Zenobia Trask gobierna Puerto Nix",
+        listaba "Puerto Nix" y olvidaba listar al sujeto; la relacion, con su
+        evidencia literal delante, moria como `SUBJECT_NOT_GROUNDED`.
+        """
+        texto = str(ref or "").strip()
+        cita = str(quote or "").strip()
+        if len(texto) < 3 or not cita or not any(c.isupper() for c in texto):
+            return None
+        if normalize(texto) in _PRONOUNS or not index.has_text:
+            return None
+        ancla_cita = anchor_in_episode(index, cita)
+        if ancla_cita is None or ancla_cita.ambiguous:
+            return None
+        fuente = index.text or ""
+        inicio = fuente.find(texto, ancla_cita.start, ancla_cita.end)
+        if inicio < 0:
+            return None
+        fin = inicio + len(texto)
+        solapados = [f for f in index.fragments if f.start < fin and inicio < f.end]
+        if not solapados:
+            return None
+        contenedores = [f for f in solapados if f.start <= inicio and fin <= f.end]
+        elegido = min(
+            contenedores or solapados, key=lambda f: (f.end - f.start, f.start, f.fragment_id)
+        )
+        mention = build_mention(
+            info=info,
+            episode=episode,
+            surface=texto,
+            start=inicio,
+            end=fin,
+            evidence_fragment_ids=[elegido.fragment_id],
+            type_candidates=[],
+            confidence=min(GROUNDED_FROM_EVIDENCE_CONFIDENCE, confidence_cap),
+            basis=OFFSET_BASIS_EPISODE,
+            allowed_types=allowed_types,
+            metadata={
+                "model_proposed": True,
+                "metadata_block_version": "1",
+                "untrusted_origin": True,
+                "grounded_from_claim_evidence": True,
+                "anchor_reason_codes": [],
+            },
+        )
+        if not emit(mention, out, info, episode.episode_id):
+            return None
+        grounded = _Grounded(mention.mention_id, normalize(texto), elegido.fragment_id, None)
+        by_surface.setdefault(normalize(texto), grounded)
+        out.diagnostics.append(
+            Diagnostic(
+                "ARGUMENT_GROUNDED_FROM_EVIDENCE", info.step, episode.episode_id, texto[:64]
+            )
+        )
+        return grounded
+
     # --- claims -----------------------------------------------------------
     for raw in shaped["claims"][:MAX_CLAIMS_PER_EPISODE]:
         malos = semantic_text_field_errors(raw)
@@ -827,8 +989,12 @@ def normalize_semantic_payload(  # noqa: C901 - una comprobacion por regla
                 )
             )
             continue
-        subj_hit = _resolve(raw.get("subject_ref"))
-        obj_hit = _resolve(raw.get("object_ref"))
+        subj_hit = _resolve(raw.get("subject_ref")) or _ground_from_evidence(
+            raw.get("subject_ref"), raw.get("evidence_quote")
+        )
+        obj_hit = _resolve(raw.get("object_ref")) or _ground_from_evidence(
+            raw.get("object_ref"), raw.get("evidence_quote")
+        )
         if subj_hit is None or obj_hit is None or subj_hit.mention_id == obj_hit.mention_id:
             codigo = (
                 "SUBJECT_NOT_GROUNDED" if subj_hit is None
@@ -866,16 +1032,33 @@ def normalize_semantic_payload(  # noqa: C901 - una comprobacion por regla
         # --- predicados: CANDIDATOS filtrados contra la ontologia ---------
         pred_confidences: dict[str, float] = {}
         descartados: list[str] = []
+        #: Confianza de cada etiqueta descartada, por si el claim solo puede
+        #: sobrevivir como relacion GENERICA (ver mas abajo).
+        descartados_conf: list[float] = []
+        proyectados: list[str] = []
         for cand in raw.get("predicate_candidates") or []:
             if not isinstance(cand, dict):
                 continue
-            normalizado = normalize_predicate(str(cand.get("predicate") or ""))
-            if normalizado is None:
-                descartados.append(str(cand.get("predicate"))[:64])
-                continue
-            if allowed_predicates and normalizado not in allowed_predicates:
-                descartados.append(normalizado)
-                continue
+            bruto_pred = cand.get("predicate")
+            normalizado = normalize_predicate(str(bruto_pred or ""))
+            if normalizado is None or (
+                allowed_predicates and normalizado not in allowed_predicates
+            ):
+                # Antes de tirar la etiqueta: ¿es un sinonimo conocido de un
+                # predicado de la ontologia ("pertenece a", "hijo de")? Se
+                # traduce la ETIQUETA del modelo, no el texto de la fuente.
+                mapeado = (
+                    map_predicate_label(bruto_pred, allowed_predicates)
+                    if allowed_predicates else None
+                )
+                if mapeado is None:
+                    descartados.append(normalizado or str(bruto_pred)[:64])
+                    bruta_d = cand.get("confidence", 0.5)
+                    if is_number(bruta_d) and 0.0 <= float(bruta_d) <= 1.0:
+                        descartados_conf.append(float(bruta_d))
+                    continue
+                proyectados.append(f"{normalizado or str(bruto_pred)[:32]}->{mapeado}")
+                normalizado = mapeado
             bruta = cand.get("confidence", 0.5)
             if not is_number(bruta) or not 0.0 <= float(bruta) <= 1.0:
                 out.diagnostics.append(
@@ -900,6 +1083,42 @@ def normalize_semantic_payload(  # noqa: C901 - una comprobacion por regla
                 Diagnostic(
                     "PREDICATE_NOT_IN_PROFILE", info.step, episode.episode_id,
                     ", ".join(sorted(dict.fromkeys(descartados))[:8]),
+                )
+            )
+        if proyectados:
+            out.diagnostics.append(
+                Diagnostic(
+                    "PREDICATE_LABEL_MAPPED", info.step, episode.episode_id,
+                    ", ".join(proyectados[:8]),
+                )
+            )
+
+        # --- relacion GENERICA: lo que el texto afirma y nadie sabe nombrar --
+        # Antes, una relacion con cita literal cuyo predicado no estaba en la
+        # ontologia moria como abstencion `PREDICATE_NOT_IN_PROFILE`: el
+        # conocimiento estaba en el texto y se perdia. Ahora, si la ontologia
+        # ofrece el predicado generico, NINGUN candidato especifico
+        # sobrevivio y hay CITA ANCLADA (sin evidencia literal no se relaja
+        # nada), el claim se conserva como `RELATED_TO`, con la etiqueta
+        # original y la confianza acotada. Sigue naciendo `review_required`.
+        relation_label = str(raw.get("relation_label") or "").strip()[:64]
+        if (
+            not preds
+            and descartados
+            and GENERIC_RELATION in allowed_predicates
+            and anchor is not None
+            and not anchor.ambiguous
+        ):
+            tope = min(confidence_cap, GENERIC_RELATION_CONFIDENCE_CAP)
+            preds = [{
+                "predicate": GENERIC_RELATION,
+                "confidence": min(max(descartados_conf, default=tope), tope),
+            }]
+            relation_label = relation_label or descartados[0][:64]
+            out.diagnostics.append(
+                Diagnostic(
+                    "PREDICATE_GENERIC_FALLBACK", info.step, episode.episode_id,
+                    f"{descartados[0][:64]} -> {GENERIC_RELATION}",
                 )
             )
 
@@ -1032,6 +1251,12 @@ def normalize_semantic_payload(  # noqa: C901 - una comprobacion por regla
             metadata["negation_kind_model"] = kind_declarado
         if descartados:
             metadata["dropped_predicates"] = sorted(dict.fromkeys(descartados))[:8]
+        if proyectados:
+            metadata["mapped_predicate_labels"] = proyectados[:8]
+        if relation_label and any(p["predicate"] == GENERIC_RELATION for p in preds):
+            # La etiqueta ORIGINAL de una relacion generica: es lo unico que le
+            # dice al revisor que relacion vio el modelo.
+            metadata["relation_label"] = relation_label
         if temporal_codes:
             metadata["temporal_codes"] = list(temporal_codes)
 

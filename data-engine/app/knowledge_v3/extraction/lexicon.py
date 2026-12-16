@@ -57,10 +57,21 @@ GLOSSARY_TYPE_MAP = {
 
 
 def map_term_type(term_type: Optional[str]) -> Optional[str]:
-    """`term_type` de V1 -> tipo canonico V3, o None si no se sabe."""
+    """`term_type` de V1 -> tipo canonico V3, o None si no se sabe.
+
+    Primero el mapa historico; despues los subtipos genericos del nucleo
+    (`generic_ontology`: deidad, criatura, raza, cultura, hechizo...), que es
+    la MISMA tabla que proyecta los tipos que propone un modelo. Lo que tampoco
+    esta alli sigue sin tipo: mejor sin tipo que con el equivocado.
+    """
     if not term_type:
         return None
-    return GLOSSARY_TYPE_MAP.get(normalize(term_type))
+    mapped = GLOSSARY_TYPE_MAP.get(normalize(term_type))
+    if mapped is not None:
+        return mapped
+    from ..generic_ontology import map_entity_type  # noqa: PLC0415 - sin ciclos
+
+    return map_entity_type(term_type).canonical
 
 
 @dataclass(frozen=True)
