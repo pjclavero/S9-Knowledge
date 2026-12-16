@@ -292,6 +292,7 @@ def api_entity_detail(
 @router.get("/api/entities/{entity_id}/procedencia")
 def api_entity_provenance(
     entity_id: str,
+    request: Request,
     provider: GraphProvider = Depends(get_filtered_provider),
     _=Depends(require_api_role("reviewer")),
 ):
@@ -310,6 +311,19 @@ def api_entity_provenance(
             status_code=404,
             detail={"error": {"code": "ENTITY_NOT_FOUND", "message": "Entidad no encontrada"}},
         )
+    # REEVALUAR (carril D): para quien puede pedir una ingesta (admin, hueco B
+    # encendido), cada cita lleva el `handle` del catálogo del servidor si su
+    # documento identifica UNA fuente del juego. Es un slug, no una ruta.
+    from app import graph_acceso  # noqa: PLC0415
+
+    usuario = getattr(request.state, "user", None)
+    if graph_acceso.reevaluacion_para(request.app, usuario) is not None:
+        nombres = [c.get("documento") for h in datos.get("hechos") or []
+                   for c in (h.get("citas") or [])]
+        handles = graph_acceso.handles_de_documentos(datos.get("workspace") or "", nombres)
+        for h in datos.get("hechos") or []:
+            for c in h.get("citas") or []:
+                c["reevaluar"] = handles.get(c.get("documento"))
     return datos
 
 

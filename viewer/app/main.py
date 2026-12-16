@@ -847,6 +847,7 @@ def graph_view(request: Request):
             "graph_acceso": {
                 "procedencia": graph_acceso.ve_procedencia(usuario),
                 "correcciones": graph_acceso.correcciones_para(request.app, usuario),
+                "reevaluar": graph_acceso.reevaluacion_para(request.app, usuario, request),
             },
         },
     )

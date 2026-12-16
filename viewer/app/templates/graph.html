@@ -47,6 +47,19 @@
     </select>
   </label>
 
+  {# Carril D · NAVEGACIÓN TEMPORAL. Vacío = estado vigente. El servidor
+     aplica el corte sobre lo ya autorizado (`app.graph_temporal`). #}
+  <form id="temporal-form" class="toolbar-field" data-role="navegacion-temporal">
+    <label for="fecha-input">A fecha de
+      <input type="date" id="fecha-input" name="a_fecha">
+    </label>
+    <label for="sesion-input">Hasta la sesión
+      <input type="number" id="sesion-input" name="hasta_sesion" min="0" step="1" style="width:5em;">
+    </label>
+    <button class="btn" type="submit">Ver</button>
+    <button class="btn" type="button" id="temporal-reset-btn">Hoy</button>
+  </form>
+
   <button class="btn" type="button" id="fit-btn" title="Encajar el grafo en pantalla (tecla F)">Encajar</button>
   <button class="btn" type="button" id="reset-btn" title="Quitar filtros y volver a la vista inicial">Reiniciar vista</button>
   <button class="btn" type="button" id="reload-btn">Recargar</button>

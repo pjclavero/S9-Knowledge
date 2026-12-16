@@ -269,6 +269,122 @@ def test_correcciones_por_rol_y_hueco(monkeypatch):
     assert all(c["url"].startswith("/") for c in admin_on)
 
 
+# --- 6. navegación temporal (`app.graph_temporal`) ----------------------------
+
+def _n(eid, **kw):
+    return {"id": eid, **kw}
+
+
+def test_vista_vigente_oculta_lo_retractado_y_sus_aristas():
+    from app import graph_temporal as gt
+
+    nodos = [_n("a"), _n("b", status="RETRACTED", updated_at="2026-11-01T10:00:00Z"),
+             _n("c", valid_to="2020-01-01")]
+    aristas = [{"id": "r1", "from": "a", "to": "b"}, {"id": "r2", "from": "a", "to": "a"}]
+    vivos, vivas = gt.filtrar(nodos, aristas)
+    assert [n["id"] for n in vivos] == ["a"]
+    assert [e["id"] for e in vivas] == ["r2"]
+
+
+def test_a_fecha_de_muestra_lo_que_habia_entonces():
+    from app import graph_temporal as gt
+
+    nodos = [_n("viejo", created_at="2026-01-01T00:00:00Z"),
+             _n("nuevo", created_at="2026-12-01T00:00:00Z"),
+             _n("retirado_despues", created_at="2026-01-01T00:00:00Z",
+                status="RETRACTED", updated_at="2026-11-15T00:00:00Z"),
+             _n("sin_fecha")]
+    t = gt.instante_de("2026-06-30")
+    ids = [n["id"] for n in gt.filtrar(nodos, [], instante=t)[0]]
+    assert ids == ["viejo", "retirado_despues", "sin_fecha"]
+
+
+def test_cerrado_sin_fecha_se_oculta_siempre():
+    from app import graph_temporal as gt
+
+    n = _n("x", status="SUPERSEDED")
+    assert gt.vigente(n, None) is False
+    assert gt.vigente(n, gt.instante_de("2000-01-01")) is False
+
+
+def test_hasta_sesion_conserva_la_capa_de_juego():
+    from app import graph_temporal as gt
+
+    nodos = [_n("s1", session_index=1), _n("s5", session_index=5), _n("juego")]
+    ids = [n["id"] for n in gt.filtrar(nodos, [], hasta_sesion=3)[0]]
+    assert ids == ["s1", "juego"]
+
+
+def test_fecha_ilegible_es_error_declarado():
+    from app import graph_temporal as gt
+
+    with pytest.raises(gt.InstanteInvalido):
+        gt.instante_de("ayer")
+    assert gt.instante_de("") is None
+
+
+def test_api_graph_rechaza_fecha_invalida_con_400(cliente_lector):
+    from app.main import app
+
+    r = cliente_lector(app).get("/api/graph", params={"a_fecha": "no-es-fecha"})
+    assert r.status_code == 400
+    assert "FECHA_NO_VALIDA" in r.text
+
+
+def test_api_graph_publica_el_corte_temporal(cliente_lector):
+    from app.main import app
+
+    r = cliente_lector(app).get("/api/graph", params={"workspace": "leyenda",
+                                                      "a_fecha": "2026-06-30",
+                                                      "hasta_sesion": 3})
+    assert r.status_code == 200
+    assert r.json()["temporal"]["hasta_sesion"] == 3
+    assert r.json()["temporal"]["a_fecha"].startswith("2026-06-30")
+
+
+def test_la_proyeccion_lleva_el_eje_temporal():
+    from app.providers.neo4j_provider import _node_to_dict, _rel_to_dict
+
+    nodo = _Nodo("4:x:t", entity_id="t", status="RETRACTED", valid_to="2026-01-01")
+    d = _node_to_dict(nodo)
+    assert d["status"] == "RETRACTED" and d["valid_to"] == "2026-01-01"
+    rel = _rel_to_dict(_Rel("5:x:r", "X", status="SUPERSEDED", created_at="2026-01-01"), "a", "b")
+    assert rel["status"] == "SUPERSEDED" and rel["created_at"] == "2026-01-01"
+
+
+# --- 7. reevaluar: la capacidad de ingesta que ya existe --------------------
+
+def test_reevaluar_solo_admin_con_hueco_b(monkeypatch):
+    from app import graph_acceso
+    from app.main import app
+
+    monkeypatch.setenv("S9K_PANEL_B_ENABLED", "true")
+    assert graph_acceso.reevaluacion_para(app, _Usuario(False, True)) is None
+    r = graph_acceso.reevaluacion_para(app, _Usuario(True, True))
+    assert r is not None and r["url"].endswith("/ingestas")
+    monkeypatch.setenv("S9K_PANEL_B_ENABLED", "false")
+    assert graph_acceso.reevaluacion_para(app, _Usuario(True, True)) is None
+
+
+def test_handles_de_documentos_no_elige_entre_ambiguos(monkeypatch):
+    from types import SimpleNamespace
+
+    from app import graph_acceso, sources_catalog
+
+    def _f(handle, nombre, ws):
+        return SimpleNamespace(handle=handle, ruta=Path("/x") / nombre,
+                               ambito=SimpleNamespace(workspace=ws))
+
+    monkeypatch.setattr(sources_catalog, "listar_fuentes", lambda: [
+        _f("h-unico", "manual.pdf", "leyenda"),
+        _f("h-a", "repetido.pdf", "leyenda"), _f("h-b", "repetido.pdf", "leyenda"),
+        _f("h-otro", "ajeno.pdf", "otro-juego"),
+    ])
+    out = graph_acceso.handles_de_documentos(
+        "leyenda", ["manual.pdf", "repetido.pdf", "ajeno.pdf"])
+    assert out == {"manual.pdf": "h-unico"}
+
+
 def test_la_ficha_del_grafo_pinta_procedencia_y_correccion():
     js = (STATIC / "graph.js").read_text(encoding="utf-8")
     assert "/procedencia" in js

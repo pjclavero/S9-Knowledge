@@ -25,6 +25,8 @@
   // la ficha (procedencia y superficies de corrección existentes). El cliente
   // no decide nada: si falta, no se ofrece nada.
   var acceso = window.S9K_GRAPH_ACCESO || {};
+  // Carril D: navegación temporal. Vacío = vista vigente.
+  var temporal = { aFecha: "", hastaSesion: null };
 
   // --- Referencias al DOM -------------------------------------------------
   var $ = function (id) { return document.getElementById(id); };
@@ -530,6 +532,18 @@
       });
   }
 
+  // REEVALUAR = volver a pedir la ingesta del documento por la capacidad que
+  // ya existe (POST de Operaciones, admin, CSRF). El servidor decide si se
+  // ofrece (`acceso.reevaluar`) y qué fuente es (`handle`).
+  function reevaluarHtml(handle) {
+    var r = acceso.reevaluar;
+    if (!r || !r.url || !handle) return "";
+    return '<form method="post" action="' + esc(r.url) + '" data-role="reevaluar">' +
+      '<input type="hidden" name="csrf_token" value="' + esc(r.csrf_token || "") + '">' +
+      '<input type="hidden" name="fuente" value="' + esc(handle) + '">' +
+      '<button type="submit" class="btn">Reevaluar este documento</button></form>';
+  }
+
   function provenanceHtml(data) {
     if (!data || data.estado === "ERROR") {
       return '<p class="empty-hint">No se ha podido leer la procedencia.</p>';
@@ -553,6 +567,7 @@
             fieldRow("Documento", c.documento) +
             fieldRow("Página", c.pagina) +
             (c.cita ? "<blockquote>" + esc(c.cita) + "</blockquote>" : fieldRow("Cita", null)) +
+            reevaluarHtml(c.reevaluar) +
             "</div>";
         });
       }
@@ -705,6 +720,10 @@
     // ausencia por su propia autoridad.
     if (workspace) { params.set("workspace", workspace); }
     params.set("limit", String(state.limit || defaultLimit));
+    // Carril D: corte temporal. No viaja en la URL de la página (no es un
+    // parámetro de presentación de `graph-core`); sólo en la petición.
+    if (temporal.aFecha) { params.set("a_fecha", temporal.aFecha); }
+    if (temporal.hastaSesion !== null) { params.set("hasta_sesion", String(temporal.hastaSesion)); }
     return "/api/graph?" + params.toString();
   }
 
@@ -812,6 +831,30 @@
     resetBtn.addEventListener("click", resetView);
     detailClose.addEventListener("click", clearDetail);
     clearFiltersBtn.addEventListener("click", clearAllFilters);
+
+    // Carril D: navegación temporal («a fecha de», «hasta la sesión»).
+    var temporalForm = $("temporal-form");
+    var fechaInput = $("fecha-input");
+    var sesionInput = $("sesion-input");
+    if (temporalForm) {
+      temporalForm.addEventListener("submit", function (e) {
+        e.preventDefault();
+        temporal.aFecha = fechaInput ? (fechaInput.value || "") : "";
+        var n = sesionInput ? parseInt(sesionInput.value, 10) : NaN;
+        temporal.hastaSesion = isNaN(n) || n < 0 ? null : n;
+        loadGraph();
+      });
+      var temporalReset = $("temporal-reset-btn");
+      if (temporalReset) {
+        temporalReset.addEventListener("click", function () {
+          if (fechaInput) fechaInput.value = "";
+          if (sesionInput) sesionInput.value = "";
+          temporal.aFecha = "";
+          temporal.hastaSesion = null;
+          loadGraph();
+        });
+      }
+    }
 
     searchInput.addEventListener("keydown", function (e) {
       if (e.key === "Enter") {

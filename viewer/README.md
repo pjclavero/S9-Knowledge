@@ -226,6 +226,7 @@ Añadidos del cierre 2026-12 (carril D, solo lectura):
 | Ruta | Rol | Qué devuelve |
 |---|---|---|
 | `GET /api/entities/{entity_id}/procedencia` | reviewer | Hechos vigentes de la entidad con documento, página y cita literal del fragmento que los sostiene. Misma política que `/panel/resultado/.../hecho/...` (docs/v3/64): entidad visible, hecho sólo con todos sus extremos visibles; 404 si no es visible, 503 si el despliegue no lee procedencia. |
+| `GET /api/graph?a_fecha=AAAA-MM-DD&hasta_sesion=N` (ampliada) | viewer | Navegación temporal (`app.graph_temporal`), aplicada sobre lo ya autorizado. Sin parámetros, la vista VIGENTE: lo retractado o sustituido (`status`/`valid_to` del cierre del writer) no se dibuja. `a_fecha` usa `created_at` y el cierre; `hasta_sesion`, `session_index` (lo que no declara sesión se conserva). Fecha ilegible → 400 `FECHA_NO_VALIDA`. La respuesta lleva `temporal`. |
 | `GET /api/jobs/{job_id}` (ampliada) | viewer | El trabajo trae `progreso` curado (`app.jobs_progreso`): fragmentos hechos/total, entidades y relaciones propuestas/aplicadas, en revisión, proveedor, modelo, segundos por fragmento y códigos de error. Lo ausente va como `null`. |
 
 Pantallas afectadas: `/jobs` y `/jobs/{id}` (progreso, refresco automático

@@ -113,6 +113,13 @@ def _node_to_dict(record_node) -> dict[str, Any]:
         "manual_review_required": props.get("manual_review_required"),
         "created_at": props.get("created_at"),
         "updated_at": props.get("updated_at"),
+        # --- Carril D: EJE TEMPORAL. No es presentación ni autorización: lo
+        # lee `app.graph_temporal` para la vista vigente / «a fecha de». Son
+        # las propiedades que fija el cierre de vigencia del writer
+        # (`UPDATE_ENTITY`: `status`, `valid_to`) y la vigencia declarada.
+        "status": props.get("status"),
+        "valid_from": props.get("valid_from"),
+        "valid_to": props.get("valid_to"),
         "extractor_version": props.get("extractor_version"),
         "prompt_version": props.get("prompt_version"),
         "source_hash": props.get("source_hash"),
@@ -255,6 +262,12 @@ def _rel_to_dict(rel, from_entity_id=None, to_entity_id=None) -> dict[str, Any]:
         "source_pages": props.get("source_pages", []),
         "confidence": props.get("confidence"),
         "review_status": props.get("review_status"),
+        # Carril D: eje temporal de la arista (ver `_node_to_dict`).
+        "created_at": props.get("created_at"),
+        "updated_at": props.get("updated_at"),
+        "status": props.get("status"),
+        "valid_from": props.get("valid_from"),
+        "valid_to": props.get("valid_to"),
     }
 
 

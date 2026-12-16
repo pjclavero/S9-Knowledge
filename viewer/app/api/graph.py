@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from app import graph_temporal
 from app.authz.ambito import MENSAJE_SIN_AMBITO, ambito_de_la_peticion
 from app.authz.dependencies import get_filtered_provider, get_visibility_scope
 from app.authz.scope import VisibilityScope
@@ -34,8 +35,18 @@ def api_graph(
     q: str | None = Query(default=None),
     provider: GraphProvider = Depends(get_filtered_provider),
     scope: VisibilityScope = Depends(get_visibility_scope),
+    a_fecha: str | None = Query(default=None, max_length=40),
+    hasta_sesion: int | None = Query(default=None, ge=0, le=100_000),
 ):
     limit = limit or get_graph_limit()
+    # Carril D · NAVEGACIÓN TEMPORAL. Se valida ANTES de consultar nada.
+    try:
+        instante = graph_temporal.instante_de(a_fecha)
+    except graph_temporal.InstanteInvalido:
+        raise HTTPException(
+            status_code=400,
+            detail="FECHA_NO_VALIDA: la fecha tiene que ser AAAA-MM-DD o una fecha ISO completa.",
+        ) from None
     ws = _ambito_de_la_peticion(scope, workspace)
     if ws is None:
         # FAIL-CLOSED VISIBLE. No se responde 200 con `nodes: []`: eso es
@@ -55,8 +66,16 @@ def api_graph(
     todos_nodos, todas_relaciones = provider.graph(
         ws, limit=SIN_TOPE, entity_type=entity_type, q=q
     )
+    # Corte temporal SOBRE LO YA AUTORIZADO (sólo quita; `app.graph_temporal`).
+    # Sin parámetros, la vista VIGENTE: lo retractado o sustituido no se dibuja.
+    todos_nodos, todas_relaciones = graph_temporal.filtrar(
+        todos_nodos, todas_relaciones, instante=instante, hasta_sesion=hasta_sesion)
     nodes, edges, view = vista_truncada(todos_nodos, todas_relaciones, limit)
     cuerpo = serialize_graph(ws, nodes, edges, view=view)
+    cuerpo["temporal"] = {
+        "a_fecha": instante.isoformat() if instante is not None else None,
+        "hasta_sesion": hasta_sesion,
+    }
     # PR-2 (USABLE-V1): el grafo dice en qué modo está en su PROPIA
     # respuesta. Igual que `/api/entities`, y con la misma clave y el mismo
     # valor que `/api/status` (`provider.name`, la identidad que el proveedor
