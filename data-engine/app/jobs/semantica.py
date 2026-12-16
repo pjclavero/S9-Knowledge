@@ -30,14 +30,19 @@ QUE PASA SI OLLAMA NO CONTESTA
 ------------------------------
 Ni se cuelga el trabajo ni se publica un cero mudo:
 
-* CIRCUITO. El primer fallo de transporte (caido, sin respuesta en plazo,
-  respuesta que no es de Ollama) ABRE el circuito: los episodios siguientes no
-  vuelven a llamar. Sin esto, un Ollama caido costaria `timeout x reintentos`
-  POR EPISODIO, y cien episodios agotarian el plazo del trabajo entero.
+* CIRCUITO. `UMBRAL_DE_FALLOS_SEGUIDOS` fallos de transporte SEGUIDOS (caido,
+  sin respuesta en plazo, respuesta que no es de Ollama) ABREN el circuito: los
+  episodios siguientes no vuelven a llamar. Un timeout AISLADO no lo abre (un
+  pico de latencia de `qwen2.5:7b` es normal: se han medido 589 s) y un exito
+  pone la cuenta a cero. Sin circuito, un Ollama caido costaria `timeout x
+  reintentos` POR EPISODIO; con el, como mucho el umbral.
 * PRESUPUESTO. Las llamadas tienen un presupuesto de tiempo de PARED que es
-  una fraccion del plazo del trabajo (`S9K_INGEST_MAX_SECONDS`); cada llamada
-  se acota a lo que quede. Agotado, el circuito se abre y el determinista,
-  el motor y la cola de revision siguen con su parte del plazo intacta.
+  CASI TODO el plazo del trabajo (`FRACCION_DEL_PLAZO` de
+  `S9K_INGEST_MAX_SECONDS`, 7200 s por defecto); cada llamada se acota a lo
+  que quede. Agotado, el circuito se abre y el determinista, el motor y la
+  cola de revision siguen con el resto del plazo. Con escritura progresiva
+  (`knowledge_v3.pipeline.por_lotes`) el trabajo ademas deja de empezar
+  fragmentos que no le daria tiempo a terminar y se CONTINUA en otro trabajo.
 * DECLARADO. Cada episodio sin respuesta deja su diagnostico
   `PROVIDER_UNAVAILABLE`, el informe lo convierte en `OLLAMA_NO_DISPONIBLE` y
   el acuse del panel lo pinta. Este modulo lo dice ademas en
@@ -66,10 +71,15 @@ from knowledge_v3.providers.policy import RoutingPolicy, Tier
 
 log = logging.getLogger("jobs.semantica")
 
-#: Fraccion del plazo del trabajo que pueden gastar las llamadas a Ollama. El
-#: resto queda para normalizar, el determinista, el motor y la exportacion de la
-#: cola: un Ollama lento nunca deja sin terminar la parte que no depende de el.
-FRACCION_DEL_PLAZO = 0.5
+#: Fraccion del plazo del trabajo que pueden gastar las llamadas a Ollama. Era
+#: 0,5: la mitad de cada trabajo se reservaba para lo que no depende del LLM,
+#: que en la practica (normalizar, determinista, motor, exportar) son segundos
+#: o pocos minutos. Con el LLM como cuello de botella (100-190 s por fragmento)
+#: esa mitad se tiraba. 0,9 deja el 10 % (720 s con 7200 s) para el resto.
+FRACCION_DEL_PLAZO = 0.9
+
+#: Fallos de transporte SEGUIDOS que abren el circuito (el de la politica).
+UMBRAL_DE_FALLOS_SEGUIDOS = RoutingPolicy().circuit_failure_threshold
 
 #: Motivos (codigos) por los que el circuito queda abierto.
 SIN_RESPUESTA = "SIN_RESPUESTA"
@@ -98,6 +108,7 @@ class CarrilSemantico:
         transporte: Optional[Callable[[str, dict, float], dict]] = None,
         reloj: Callable[[], float] = time.monotonic,
         techo_por_llamada_s: Optional[float] = None,
+        umbral_de_fallos: int = UMBRAL_DE_FALLOS_SEGUIDOS,
     ) -> None:
         self.config = config
         # El transporte REAL se busca en el modulo al construir, no al
@@ -107,9 +118,12 @@ class CarrilSemantico:
         self._limite = reloj() + max(0.0, float(presupuesto_s))
         self._techo = float(techo_por_llamada_s if techo_por_llamada_s is not None
                             else _techo_de_la_politica())
+        self._umbral = max(1, int(umbral_de_fallos))
         #: `None` = circuito cerrado (Ollama contesta). Si no, el motivo.
         self.caido: Optional[str] = None
         self.llamadas = 0
+        #: Fallos de transporte seguidos (un exito la pone a cero).
+        self.fallos_seguidos = 0
         self.cliente = OllamaClient(config=config, transport=self._transporte)
 
     def _transporte(self, url: str, payload: dict, timeout: float) -> dict:
@@ -123,14 +137,24 @@ class CarrilSemantico:
             raise OllamaUnavailable("presupuesto de tiempo del extractor semantico agotado")
         self.llamadas += 1
         try:
-            return self._base(url, payload, min(float(timeout), self._techo, restante))
-        except Exception as exc:  # noqa: BLE001 - cualquier fallo de transporte abre el circuito
-            self.caido = SIN_RESPUESTA
-            log.warning("extractor semantico: Ollama no contesta (%s); se abre el "
-                        "circuito y la corrida sigue con el determinista",
-                        type(exc).__name__)
+            respuesta = self._base(url, payload, min(float(timeout), self._techo, restante))
+        except Exception as exc:  # noqa: BLE001 - todo fallo de transporte CUENTA
+            self.fallos_seguidos += 1
+            if self.fallos_seguidos >= self._umbral:
+                self.caido = SIN_RESPUESTA
+                log.warning("extractor semantico: Ollama no contesta (%s, %s fallos "
+                            "seguidos); se abre el circuito y la corrida sigue con el "
+                            "determinista", type(exc).__name__, self.fallos_seguidos)
+            else:
+                # UN FALLO AISLADO NO ABRE EL CIRCUITO: se reintenta (si el
+                # cliente tiene reintentos) o pasa al episodio siguiente.
+                log.warning("extractor semantico: Ollama no contesto esta llamada (%s, "
+                            "%s de %s seguidos); el circuito sigue cerrado",
+                            type(exc).__name__, self.fallos_seguidos, self._umbral)
             raise OllamaUnavailable(
                 f"sin respuesta de {_oc.redact_url(url)}: {type(exc).__name__}") from None
+        self.fallos_seguidos = 0
+        return respuesta
 
     def declaracion(self) -> dict:
         """Lo que el acuse publica: quien, con que modelo, y si contesto."""
@@ -242,6 +266,20 @@ class CarrilMultiproveedor:
             log.warning("no se pudieron registrar las decisiones de enrutado", exc_info=True)
 
 
+def hay_externo_configurado(configuracion) -> bool:
+    """¿Hay algun proveedor REMOTO activo asignado a la extraccion?
+
+    Es la condicion de la que depende que la carga pueda BLOQUEAR al local: si
+    no hay ninguno, no hay alternativa a la que derivar o por la que esperar.
+    Se mira la CONFIGURACION (lo que el operador dio de alta), no la
+    resolucion de este trabajo: un remoto apagado por la politica o descartado
+    por reservado sigue siendo un externo configurado, y con el se conserva el
+    comportamiento de siempre (lo reservado espera y, si no baja, falla).
+    """
+    return any(getattr(p, "remoto", False) and getattr(p, "activo", False)
+               for p, _modelo in configuracion.de_funcion("extraccion"))
+
+
 def _cola_pendiente() -> Optional[int]:
     try:
         from jobs import job_store  # noqa: PLC0415
@@ -264,6 +302,12 @@ def carril_para_la_ingesta(*, presupuesto_s: float, visibilidad: Optional[str],
     local sigue bajo carga tras la espera: lo reservado NUNCA se degrada a la
     nube. Con contenido publico, un local bajo carga deriva al siguiente
     permitido (si la web enciende los externos).
+
+    SOLO OLLAMA (ningun proveedor externo configurado y activo para la
+    extraccion): la carga NO bloquea el local. No hay espera preventiva ni
+    `LocalBajoCargaReservado`: no hay a donde derivar, asi que el trabajo se
+    hace en local, mas despacio si hace falta (orden del operador). La carga se
+    sigue midiendo y publicando en el acuse.
     """
     from knowledge_v3 import proveedores_ia as pia  # noqa: PLC0415
     from knowledge_v3.providers import cadena as cad  # noqa: PLC0415
@@ -321,12 +365,15 @@ def carril_para_la_ingesta(*, presupuesto_s: float, visibilidad: Optional[str],
             paginas=carga.paginas_estimadas(tamano_bytes)),
         anterior=configuracion.estado_carga or None,
     )
+    hay_externo = hay_externo_configurado(configuracion)
     cadena = cad.PuertoEnCadena(
         resolucion=resolucion, fabrica=fabrica or _fabrica, presupuesto_s=presupuesto_s,
         monitor=monitor,
-        espera_reservado_s=min(float(configuracion.umbral("espera_reservado_s") or 0),
-                               max(0.0, float(presupuesto_s) * 0.25)),
+        espera_reservado_s=(min(float(configuracion.umbral("espera_reservado_s") or 0),
+                                max(0.0, float(presupuesto_s) * 0.25))
+                            if hay_externo else 0.0),
         dormir=dormir,
+        bloqueo_por_carga=hay_externo,
     )
     holder["cadena"] = cadena
     estado = monitor.estado()
@@ -346,5 +393,6 @@ def carril_para_la_ingesta(*, presupuesto_s: float, visibilidad: Optional[str],
 
 __all__ = [
     "FRACCION_DEL_PLAZO", "PRESUPUESTO_AGOTADO", "SIN_RESPUESTA", "CarrilMultiproveedor",
-    "CarrilSemantico", "carril_desde_entorno", "carril_para_la_ingesta",
+    "CarrilSemantico", "UMBRAL_DE_FALLOS_SEGUIDOS", "carril_desde_entorno",
+    "carril_para_la_ingesta", "hay_externo_configurado",
 ]

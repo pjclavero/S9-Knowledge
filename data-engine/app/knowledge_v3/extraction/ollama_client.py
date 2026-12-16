@@ -9,7 +9,7 @@ es OBLIGATORIA y sin ella `OllamaConfig.from_env()` falla cerrado.
 
     S9K_OLLAMA_URL      http://<host-ollama>:11434   OBLIGATORIA, sin default
     S9K_OLLAMA_MODEL    qwen2.5:7b                   (unico modelo instalado)
-    S9K_OLLAMA_TIMEOUT  300                          (segundos; medido, ver DEFAULT_TIMEOUT)
+    S9K_OLLAMA_TIMEOUT  900                          (segundos; medido, ver DEFAULT_TIMEOUT)
     S9K_OLLAMA_RETRIES  1                            (reintentos de transporte)
     S9K_LIVE_OLLAMA     0                            (activa los tests de humo)
 
@@ -38,11 +38,62 @@ from typing import Any, Callable, Optional
 OLLAMA_URL_ENV_VAR = "S9K_OLLAMA_URL"
 DEFAULT_OLLAMA_MODEL = "qwen2.5:7b"
 
-#: 300 s, no 60. Medido: una extraccion de UNA frase corta contra qwen2.5:7b en
-#: el servidor de la instalacion tardo ~190 s (2026-07-27). Con 60 s se abstenia
-#: por timeout aunque el servidor estuviese perfectamente vivo, que es la peor
-#: clase de falso negativo: parece un fallo del modelo y es de configuracion.
-DEFAULT_TIMEOUT = 300.0
+#: 900 s por LLAMADA. Historia de la cifra, toda medida contra qwen2.5:7b en el
+#: servidor de la instalacion:
+#:
+#: * 60 s: se abstenia por timeout con el servidor vivo (una frase corta tardo
+#:   ~190 s, 2026-07-27): el peor falso negativo, parece un fallo del modelo.
+#: * 300 s: cubria la MEDIA (100-190 s por fragmento de texto real) pero no los
+#:   PICOS medidos (589 s: respuesta conjunta larga, cerca de `num_predict`, con
+#:   el modelo en frio). Cada pico perdido era un episodio entero sin extraer.
+#: * 900 s: el pico medido con margen (x1.5). El plazo del TRABAJO
+#:   (`S9K_INGEST_MAX_SECONDS`, 7200 s) y el circuito de `jobs.semantica` (que
+#:   ya no se abre con un timeout aislado) acotan lo que un Ollama colgado
+#:   puede costar en total.
+DEFAULT_TIMEOUT = 900.0
+
+#: CONTEXTO (`num_ctx`). El prompt del extractor semantico es GRANDE: sistema
+#: (~4,6k caracteres) + ontologia (3-6k) + ejemplos (~4,6k) + esquema y tarea
+#: (~3k) + el texto del episodio (hasta 6000, `ontology_prompt.DEFAULT_MAX_CHARS`)
+#: = ~22-24k caracteres, ~6-8k tokens; y la respuesta reserva `num_predict`
+#: (3072, `semantic.DEFAULT_MAX_TOKENS`). Con el `num_ctx=4096` que se enviaba
+#: por defecto NO CABIA: Ollama recorta el prompt por el principio y el modelo
+#: recibia el texto sin la ontologia ni las instrucciones. Dos defensas:
+#:
+#: * el defecto del almacen de proveedores pasa a 16384
+#:   (`proveedores_ia.OPCIONES_POR_DEFECTO`);
+#: * `OllamaClient.generate` ESTIMA lo que necesita cada peticion y, si no cabe
+#:   en el `num_ctx` declarado, lo amplia SOLO para esa peticion (multiplo de
+#:   2048, con techo `NUM_CTX_MAXIMO`, el contexto nativo de qwen2.5) y lo
+#:   cuenta en `contexto_ampliado`. Nunca lo reduce.
+#:
+#: La estimacion es CONSERVADORA (3 caracteres por token: el espanol con el
+#: tokenizador de qwen ronda 3,5-4) para que el error caiga del lado de ampliar.
+CARACTERES_POR_TOKEN_ESTIMADOS = 3.0
+MARGEN_DE_CONTEXTO_TOKENS = 256
+NUM_CTX_MAXIMO = 32768
+_PASO_NUM_CTX = 2048
+
+
+def contexto_necesario(prompt: str, system: Optional[str], num_predict: int) -> int:
+    """Tokens que una peticion necesita en contexto (estimacion conservadora)."""
+    caracteres = len(prompt or "") + len(system or "")
+    entrada = int(caracteres / CARACTERES_POR_TOKEN_ESTIMADOS) + 1
+    return entrada + int(num_predict) + MARGEN_DE_CONTEXTO_TOKENS
+
+
+def contexto_para(necesario: int, declarado: Optional[int]) -> Optional[int]:
+    """El `num_ctx` que hay que enviar: el declarado si cabe; si no, ampliado.
+
+    `None` (configuracion a mano, sin recursos declarados) se respeta: quien no
+    declara contexto usa el de Ollama, como siempre.
+    """
+    if declarado is None:
+        return None
+    if necesario <= int(declarado):
+        return int(declarado)
+    ampliado = -(-int(necesario) // _PASO_NUM_CTX) * _PASO_NUM_CTX
+    return max(int(declarado), min(NUM_CTX_MAXIMO, ampliado))
 
 _HOST_RE = re.compile(r"//[^/\s]+")
 
@@ -95,7 +146,7 @@ class OllamaConfig:
     #: OPCIONES DE RECURSOS (Encargo D). `None` = no se envian y Ollama usa las
     #: suyas, que es lo de siempre para quien construye la configuracion a mano
     #: (benchmark, CLI). La configuracion que sale del almacen de proveedores las
-    #: fija SIEMPRE (defectos conservadores: `num_ctx=4096`, `keep_alive="30m"`),
+    #: fija SIEMPRE (defectos conservadores: `num_ctx=16384`, `keep_alive="30m"`),
     #: y entonces viajan en CADA peticion: `num_ctx` y `num_thread` dentro de
     #: `options`, `keep_alive` en la raiz, que es donde la API nativa los lee.
     num_ctx: Optional[int] = None
@@ -190,6 +241,8 @@ class OllamaClient:
         self.config = config or OllamaConfig.from_env()
         self._transport = transport or _urllib_transport
         self.calls: int = 0
+        #: Peticiones cuyo `num_ctx` se amplio porque el declarado no bastaba.
+        self.contexto_ampliado: int = 0
 
     def generate(
         self,
@@ -207,14 +260,20 @@ class OllamaClient:
         invalido" cuando en realidad es un limite nuestro. Se sube donde hace
         falta, no en la configuracion global.
         """
+        prediccion = int(num_predict or self.config.num_predict)
+        opciones = {**self.config.opciones_de_peticion(), "num_predict": prediccion}
+        # QUE QUEPA (ver `contexto_necesario`): un prompt que no cabe en el
+        # `num_ctx` declarado se recortaria en silencio por el principio.
+        necesario = contexto_necesario(prompt, system, prediccion)
+        contexto = contexto_para(necesario, self.config.num_ctx)
+        if contexto is not None and contexto != self.config.num_ctx:
+            opciones["num_ctx"] = contexto
+            self.contexto_ampliado += 1
         payload: dict[str, Any] = {
             "model": self.config.model,
             "prompt": prompt,
             "stream": False,
-            "options": {
-                **self.config.opciones_de_peticion(),
-                "num_predict": int(num_predict or self.config.num_predict),
-            },
+            "options": opciones,
         }
         if self.config.keep_alive is not None:
             payload["keep_alive"] = self.config.keep_alive
@@ -264,9 +323,13 @@ class OllamaClient:
 
 
 __all__ = [
+    "CARACTERES_POR_TOKEN_ESTIMADOS",
     "DEFAULT_OLLAMA_MODEL",
+    "NUM_CTX_MAXIMO",
     "OLLAMA_URL_ENV_VAR",
     "DEFAULT_TIMEOUT",
+    "contexto_necesario",
+    "contexto_para",
     "OllamaBadResponse",
     "OllamaClient",
     "OllamaConfig",

@@ -226,7 +226,9 @@ def test_ollama_caido_se_declara_y_la_corrida_sigue_sin_colgarse(
     assert "OLLAMA_NO_DISPONIBLE" in r["carencias"], (
         "OLLAMA CALLADO: Ollama no contesto y el acuse no lo dice (%s)" % r["carencias"])
     hechas = llamadas.todas()
-    assert len(hechas) == 1, (
+    # Tres intentos (RETRIES=2) del PRIMER episodio = el umbral: el circuito se
+    # abre ahi y ningun episodio posterior vuelve a llamar.
+    assert len(hechas) == semantica.UMBRAL_DE_FALLOS_SEGUIDOS, (
         "OLLAMA REINTENTADO: con el circuito abierto se le volvio a llamar %d veces "
         "(reintentos x episodios)" % len(hechas))
     decl = r["resumen"]["extractor_semantico"]
@@ -288,6 +290,83 @@ def test_el_techo_por_llamada_es_el_de_la_politica_para_el_llm_local():
 
 def test_el_presupuesto_del_handler_es_una_fraccion_del_plazo_del_trabajo():
     assert 0 < semantica.FRACCION_DEL_PLAZO < 1
+    # «Casi todo» el plazo (orden del operador): la mitad tiraba tiempo de LLM.
+    assert semantica.FRACCION_DEL_PLAZO >= 0.85
+
+
+def test_los_limites_por_defecto_son_los_ordenados():
+    from jobs import limites
+    from knowledge_v3.extraction.ollama_client import DEFAULT_TIMEOUT
+    from knowledge_v3.providers.policy import RoutingPolicy, Tier
+
+    assert limites.DEFECTO_SEGUNDOS == 7200
+    assert DEFAULT_TIMEOUT == 900.0
+    assert RoutingPolicy().timeout_for(Tier.OLLAMA) == 900
+
+
+def _carril_con(transporte, umbral=3):
+    return semantica.CarrilSemantico(
+        OllamaConfig(url="http://ollama.example.invalid:11434", model="m", timeout=5,
+                     retries=0),
+        presupuesto_s=100_000, transporte=transporte, umbral_de_fallos=umbral)
+
+
+def test_un_timeout_aislado_no_abre_el_circuito():
+    respuestas = iter([TimeoutError(), {"response": "{}", "model": "m"}])
+
+    def transporte(url, payload, timeout):
+        r = next(respuestas)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    carril = _carril_con(transporte)
+    with pytest.raises(OllamaUnavailable):
+        carril.cliente.generate("uno")
+    assert carril.caido is None, "UN TIMEOUT AISLADO abrio el circuito"
+    assert carril.fallos_seguidos == 1
+    carril.cliente.generate("dos")
+    assert carril.fallos_seguidos == 0, "un exito no pone la cuenta a cero"
+    assert carril.declaracion()["disponible"] is True
+
+
+def test_los_fallos_seguidos_abren_el_circuito_en_el_umbral():
+    vistas: list = []
+
+    def transporte(url, payload, timeout):
+        vistas.append(1)
+        raise TimeoutError()
+
+    carril = _carril_con(transporte, umbral=3)
+    for _ in range(2):
+        with pytest.raises(OllamaUnavailable):
+            carril.cliente.generate("x")
+        assert carril.caido is None
+    with pytest.raises(OllamaUnavailable):
+        carril.cliente.generate("x")
+    assert carril.caido == semantica.SIN_RESPUESTA
+    with pytest.raises(OllamaUnavailable):
+        carril.cliente.generate("x")
+    assert len(vistas) == 3, "con el circuito abierto se siguio llamando"
+
+
+def test_fallos_no_seguidos_no_abren_el_circuito():
+    secuencia = iter([TimeoutError(), TimeoutError(), {"response": "{}", "model": "m"},
+                      TimeoutError(), TimeoutError(), {"response": "{}", "model": "m"}])
+
+    def transporte(url, payload, timeout):
+        r = next(secuencia)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    carril = _carril_con(transporte, umbral=3)
+    for _ in range(2):
+        for _ in range(2):
+            with pytest.raises(OllamaUnavailable):
+                carril.cliente.generate("x")
+        carril.cliente.generate("x")
+    assert carril.caido is None and carril.llamadas == 6
 
 
 # ===========================================================================
