@@ -181,3 +181,18 @@ def test_pantalla_con_solo_ollama_dice_local_y_vision_no_configurada(entorno):
             "con OCR") in texto
     assert "nunca se envía a un servicio" in texto
     assert 'name="admite_imagenes"' in texto
+
+
+def test_las_carencias_de_vision_tienen_frase_propia():
+    """Carril C: las carencias de visión (e `IMAGEN_SIN_TEXTO`, que ya no para
+    la corrida) se explican a una persona, no se muestran como código."""
+    from app import panel_errors
+
+    for codigo in ("VISION_NO_CONFIGURADA", "VISION_RESERVADO_SIN_PROVEEDOR_LOCAL",
+                   "VISION_FALLIDA", "VISION_FORMATO_NO_ADMITIDO",
+                   "IMAGEN_SIN_TEXTO"):
+        assert codigo in panel_errors.CARENCIAS, codigo
+        frase = panel_errors.carencia(codigo)
+        assert codigo not in frase, f"carencia sin frase: {codigo}"
+    reservado = panel_errors.CARENCIAS["VISION_RESERVADO_SIN_PROVEEDOR_LOCAL"]
+    assert "nunca se envia a un proveedor externo" in reservado

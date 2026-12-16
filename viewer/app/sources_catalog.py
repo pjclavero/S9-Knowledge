@@ -159,9 +159,11 @@ EXTENSIONES_SOPORTADAS = {
     ".webp": "Imagen",
     ".tif": "Imagen",
     ".tiff": "Imagen",
-    # F-5. Reconocido, NO interpretado: un dibujo necesita interpretacion
-    # visual, que no esta configurada. Se ofrece para que la ingesta lo diga
-    # (`INTERPRETACION_VISUAL_NO_CONFIGURADA`) en vez de esconderlo.
+    # F-5 / C. El SVG ahora entra con su contexto (nombre, carpeta y los
+    # `<title>`/`<desc>`/`<text>` que el propio SVG declara) y la corrida
+    # declara la carencia de vision que corresponda (`VISION_NO_CONFIGURADA`,
+    # `VISION_FORMATO_NO_ADMITIDO`...). No se pueden mandar sus pixeles a un
+    # modelo de vision: el dibujo en si no se interpreta.
     ".svg": "Dibujo (SVG)",
 }
 

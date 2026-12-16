@@ -754,6 +754,35 @@ CARENCIAS = {
         "De esta imagen se ha leido el texto impreso con OCR. Las imagenes "
         "solo se leen como texto: no se describe ni se interpreta su "
         "contenido visual.",
+    # C. Carril de vision. Ninguna para la corrida: se declaran y lo demas
+    # sigue. Sin vision, la imagen se lee con OCR y con el contexto del fichero.
+    "VISION_NO_CONFIGURADA":
+        "La interpretacion visual no esta configurada: esta imagen se ha "
+        "procesado solo con OCR y con el contexto del fichero (nombre y "
+        "carpeta). Lo que muestre como dibujo, mapa o diagrama no se ha "
+        "interpretado. Se configura en Proveedores de IA, funcion vision.",
+    "VISION_RESERVADO_SIN_PROVEEDOR_LOCAL":
+        "Esta imagen es material reservado y la interpretacion visual solo "
+        "tiene proveedores externos, asi que no se ha enviado fuera: se ha "
+        "procesado solo con OCR y con el contexto del fichero. El material "
+        "reservado nunca se envia a un proveedor externo.",
+    "VISION_FALLIDA":
+        "La interpretacion visual no ha dado una respuesta valida en parte de "
+        "esta fuente (ningun proveedor de vision contesto bien). Esa parte "
+        "queda sin interpretar; no se ha inventado ninguna descripcion. El "
+        "resto se ha procesado. Avisa a quien administra el servicio si se "
+        "repite.",
+    "VISION_FORMATO_NO_ADMITIDO":
+        "Este formato no se puede enviar a un modelo de vision (por ejemplo, un "
+        "dibujo SVG). Se ha procesado con el contexto del fichero y con los "
+        "textos que el propio fichero declara; el dibujo no se ha interpretado.",
+    # Antes paraba la ingesta (error); ahora la corrida sigue y lo declara.
+    "IMAGEN_SIN_TEXTO":
+        "El OCR ha leido la imagen entera y no ha encontrado texto impreso. Si "
+        "es una foto, una captura o un escaneo con texto, prueba con una imagen "
+        "mas nitida. Si es un dibujo, un mapa o un diagrama, lo que se haya "
+        "sacado viene del contexto del fichero o de la interpretacion visual, "
+        "si esta configurada.",
     # P2-4. Paginas que pypdf no pudo leer: se saltaron y el resto del libro
     # siguio. No es que esten escaneadas: es que no se pueden abrir.
     "PDF_PAGINAS_ILEGIBLES":
