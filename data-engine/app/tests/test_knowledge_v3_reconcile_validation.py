@@ -130,7 +130,10 @@ class _RepeticionPorEpisodio:
         # Cuantas citas de cada respuesta aparecen en ESTA peticion. Un modelo
         # de 7B puede haber grabado alguna cita no literal (por eso no se exige
         # TODAS); la que contesto a este episodio es la UNICA con mas aciertos.
-        aciertos = [sum(c in request.prompt for c in _citas(p)) for p in self.respuestas]
+        # Solo el TEXTO del episodio: la ontologia del prompt puede traer frases
+        # de otros episodios (ejemplos del perfil) y casaria la respuesta ajena.
+        texto = request.prompt.split('"""\n', 1)[-1].split('\n"""', 1)[0]
+        aciertos = [sum(c in texto for c in _citas(p)) for p in self.respuestas]
         mejor = max(aciertos, default=0)
         casan = [p for p, n in zip(self.respuestas, aciertos) if n == mejor]
         if mejor == 0 or len(casan) != 1:
