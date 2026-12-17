@@ -287,7 +287,7 @@ def test_los_defectos_de_ollama_tambien_se_envian(servidor):
     puerto = cad.puerto_real(cad.Candidato(p, "m", Tier.OLLAMA), techo_s=10)
     puerto.complete_json(ProviderRequest(system="s", prompt="hola"))
     cuerpo = json.loads(s.peticiones[0]["cuerpo"])
-    assert cuerpo["options"]["num_ctx"] == 16384, cuerpo
+    assert cuerpo["options"]["num_ctx"] == 8192, cuerpo
     assert "num_thread" not in cuerpo["options"], cuerpo
     assert cuerpo["keep_alive"] == "30m", cuerpo
 

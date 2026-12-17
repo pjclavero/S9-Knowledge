@@ -184,7 +184,7 @@ MUTACIONES = [
         "KeyError: 'keep_alive'",
     ),
     Mutacion(
-        "las opciones del almacen no llegan al cliente (defecto 16384 perdido)",
+        "las opciones del almacen no llegan al cliente (defecto 8192 perdido)",
         [(CADENA, '        num_ctx=int(proveedor.opcion("num_ctx") or _defecto("num_ctx")),\n',
           "")],
         [T_ALMACEN + "::test_los_defectos_de_ollama_tambien_se_envian"],

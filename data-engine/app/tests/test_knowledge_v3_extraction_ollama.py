@@ -331,6 +331,24 @@ def test_un_prompt_que_cabe_usa_el_contexto_declarado():
     assert cliente.contexto_ampliado == 0
 
 
+def test_defecto_8192_y_ampliacion_solo_en_la_peticion_que_no_cabe():
+    """El host va justo de memoria: el defecto del almacen es 8192 (no 16384)
+    y solo la peticion cuyo prompt no cabe pide mas; la siguiente vuelve a 8192."""
+    from knowledge_v3 import proveedores_ia as pia
+    from knowledge_v3.extraction import ollama_client as oc
+
+    defecto = pia.OPCIONES_POR_DEFECTO["num_ctx"]
+    assert defecto == 8192
+    cliente, vistas = _cliente_que_registra(defecto)
+    cliente.generate("x" * 24_000, system="s" * 4_000, num_predict=3072)
+    cliente.generate("hola", num_predict=3072)
+    grande, pequena = (v["options"]["num_ctx"] for v in vistas)
+    assert grande > defecto
+    assert grande >= oc.contexto_necesario("x" * 24_000, "s" * 4_000, 3072)
+    assert pequena == defecto
+    assert cliente.contexto_ampliado == 1
+
+
 def test_sin_contexto_declarado_no_se_envia_ninguno():
     cliente, vistas = _cliente_que_registra(None)
     cliente.generate("x" * 50_000, num_predict=3072)

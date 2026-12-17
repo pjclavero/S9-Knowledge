@@ -60,8 +60,8 @@ DEFAULT_TIMEOUT = 900.0
 #: por defecto NO CABIA: Ollama recorta el prompt por el principio y el modelo
 #: recibia el texto sin la ontologia ni las instrucciones. Dos defensas:
 #:
-#: * el defecto del almacen de proveedores pasa a 16384
-#:   (`proveedores_ia.OPCIONES_POR_DEFECTO`);
+#: * el defecto del almacen de proveedores pasa a 8192 (no mas: el host va justo
+#:   de memoria; `proveedores_ia.OPCIONES_POR_DEFECTO`);
 #: * `OllamaClient.generate` ESTIMA lo que necesita cada peticion y, si no cabe
 #:   en el `num_ctx` declarado, lo amplia SOLO para esa peticion (multiplo de
 #:   2048, con techo `NUM_CTX_MAXIMO`, el contexto nativo de qwen2.5) y lo
@@ -146,7 +146,7 @@ class OllamaConfig:
     #: OPCIONES DE RECURSOS (Encargo D). `None` = no se envian y Ollama usa las
     #: suyas, que es lo de siempre para quien construye la configuracion a mano
     #: (benchmark, CLI). La configuracion que sale del almacen de proveedores las
-    #: fija SIEMPRE (defectos conservadores: `num_ctx=16384`, `keep_alive="30m"`),
+    #: fija SIEMPRE (defectos conservadores: `num_ctx=8192`, `keep_alive="30m"`),
     #: y entonces viajan en CADA peticion: `num_ctx` y `num_thread` dentro de
     #: `options`, `keep_alive` en la raiz, que es donde la API nativa los lee.
     num_ctx: Optional[int] = None
