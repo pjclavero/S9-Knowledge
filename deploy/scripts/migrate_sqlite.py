@@ -29,6 +29,7 @@ Salida: JSON con el plan/resultado (apto para logs y para el laboratorio).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sqlite3
@@ -65,6 +66,29 @@ def _resolve_safe(raw: str, must_exist: bool) -> Path:
     return p
 
 
+#: Cuentas de auth: quien existe y si es administrador activo. Se leen para
+#: comparar POR USERNAME (`conteos_equivalentes`), no solo recuentos.
+_CUENTAS_AUTH = "SELECT username, role, is_active FROM users"
+
+
+def _huella_de_usuario(username: Any) -> str:
+    """Identidad comparable de un username SIN publicarlo: la salida de estas
+    herramientas va a logs, y un nombre de cuenta no tiene que ir a un log."""
+    return hashlib.sha256(str(username).encode("utf-8")).hexdigest()[:16]
+
+
+def _cuentas(conn: sqlite3.Connection) -> Optional[dict[str, bool]]:
+    """`huella del username -> es admin activo`, o `None` si no se puede leer."""
+    try:
+        filas = conn.execute(_CUENTAS_AUTH).fetchall()
+    except sqlite3.OperationalError:
+        return None  # tabla o columna ausente: no se adivina
+    return {
+        _huella_de_usuario(username): (role == "admin" and bool(is_active))
+        for username, role, is_active in filas
+    }
+
+
 def _safe_count(conn: sqlite3.Connection, sql: str) -> Optional[int]:
     """Ejecuta un COUNT tolerando que la tabla no exista (base vacía/parcial)."""
     try:
@@ -95,6 +119,10 @@ def inspect_db(path: Path, kind: str) -> dict[str, Any]:
         info["integrity"] = row[0] if row else "unknown"
         for label, sql in _COUNTS.get(kind, {}).items():
             info["counts"][label] = _safe_count(conn, sql)
+        if kind == "auth":
+            # Aparte de `counts` (que es la pregunta «¿copia fiel?»): huellas,
+            # nunca usernames, hashes ni otras columnas.
+            info["cuentas"] = _cuentas(conn)
     except sqlite3.DatabaseError:
         info["integrity"] = "corrupt"
         info["counts"] = {}
@@ -131,22 +159,48 @@ def conteos_equivalentes(kind: str, legacy: dict[str, Any], nuevo: dict[str, Any
     `schema_version` convertía cada upgrade posterior en `CONFLICTING_STATE`
     con los mismos usuarios en las dos bases.
 
-    auth: equivalentes si coinciden `users` y `active_admins` y el esquema
-    nuevo es MAYOR O IGUAL que el legacy. Un esquema nuevo MENOR (alguien
-    restauró una base más vieja), u otros usuarios o administradores, sigue sin
-    serlo. Si alguna versión no se pudo leer, se exige igualdad (sin adivinar).
+    auth: equivalentes si el nuevo CONSERVA el legacy, comparado POR USERNAME
+    (huellas de `cuentas`, leídas en solo lectura):
+
+    * todo usuario del legacy existe en el nuevo;
+    * todo administrador activo del legacy sigue siéndolo en el nuevo;
+    * el esquema nuevo es MAYOR O IGUAL que el legacy.
+
+    Las cuentas AÑADIDAS en el nuevo (con la CLI o la web del producto) no son
+    conflicto: antes, crear cualquier usuario bloqueaba para siempre las
+    actualizaciones mientras existiera el legacy. Un usuario del legacy que
+    falta, un administrador del legacy que perdió el rol o quedó inactivo, o un
+    esquema nuevo MENOR (alguien restauró una base más vieja) siguen sin serlo.
+    Si las cuentas de alguna base no se pudieron leer, se exigen los mismos
+    recuentos (sin adivinar); si alguna versión no se pudo leer, igualdad.
     jobs (y cualquier otro tipo): igualdad exacta, como siempre.
     """
     a = legacy.get("counts") or {}
     b = nuevo.get("counts") or {}
     if kind != "auth":
         return a == b
-    if a.get("users") != b.get("users") or a.get("active_admins") != b.get("active_admins"):
+    if not _conserva_las_cuentas(legacy, nuevo):
         return False
     va, vb = a.get("schema_version"), b.get("schema_version")
     if isinstance(va, int) and isinstance(vb, int):
         return vb >= va
     return va == vb
+
+
+def _conserva_las_cuentas(legacy: dict[str, Any], nuevo: dict[str, Any]) -> bool:
+    """¿Están en el nuevo todas las cuentas del legacy, con sus admins activos?"""
+    ca, cb = legacy.get("cuentas"), nuevo.get("cuentas")
+    if not isinstance(ca, dict) or not isinstance(cb, dict):
+        a = legacy.get("counts") or {}
+        b = nuevo.get("counts") or {}
+        return (a.get("users") == b.get("users")
+                and a.get("active_admins") == b.get("active_admins"))
+    for huella, admin_activo in ca.items():
+        if huella not in cb:
+            return False  # falta un usuario del legacy
+        if admin_activo and not cb[huella]:
+            return False  # un admin del legacy perdió el rol o está inactivo
+    return True
 
 
 def plan_or_apply(kind: str, src: Path, dst: Path, apply: bool, confirm: bool) -> dict[str, Any]:

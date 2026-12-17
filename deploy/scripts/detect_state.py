@@ -8,9 +8,11 @@ Estados (obligatorios):
   LEGACY_STATE           solo el layout legacy tiene datos usables
   NEW_STATE              solo el state root nuevo tiene datos usables
   MIXED_EQUIVALENT_STATE ambos existen y el nuevo conserva el legacy (migración
-                         ya hecha). auth: mismos usuarios y admins activos y
-                         schema_version nuevo >= legacy (el visor migra el
-                         nuevo; el legacy no se toca). jobs: mismos conteos.
+                         ya hecha). auth, POR USERNAME: todo usuario del legacy
+                         está en el nuevo, todo admin activo del legacy lo sigue
+                         siendo y schema_version nuevo >= legacy (el visor migra
+                         el nuevo; el legacy no se toca). Las cuentas añadidas
+                         en el nuevo no son conflicto. jobs: mismos conteos.
   CONFLICTING_STATE      ambos existen y divergen -> requiere decisión humana
   EMPTY_STATE            ninguno tiene datos usables
   CORRUPT_STATE          alguna base falla integrity_check
@@ -124,9 +126,11 @@ def classify_pair(legacy: dict[str, Any], new: dict[str, Any], kind: str) -> str
         return "NEW_STATE"
     # ambos usables. EQUIVALENTE es «el nuevo conserva el legacy», no «son el
     # mismo fichero»: en auth el visor migra el esquema del nuevo y el legacy
-    # (solo lectura) se queda en su versión. Ver `conteos_equivalentes`: mismos
-    # usuarios y admins activos y esquema nuevo >= legacy. Un esquema nuevo
-    # MENOR, u otros usuarios o admins, sigue siendo CONFLICTING_STATE.
+    # (solo lectura) se queda en su versión. Ver `conteos_equivalentes`: todo
+    # usuario y admin activo del legacy sigue en el nuevo (por username) y
+    # esquema nuevo >= legacy. Un esquema nuevo MENOR, un usuario del legacy
+    # que falta o un admin del legacy que perdió el rol siguen siendo
+    # CONFLICTING_STATE; las cuentas añadidas en el nuevo, no.
     if conteos_equivalentes(kind, legacy, new):
         return "MIXED_EQUIVALENT_STATE"
     if kind == "jobs":

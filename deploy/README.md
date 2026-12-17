@@ -111,6 +111,18 @@ respuesta a «¿se puede seguir?» (el paso 4 la aplica en
 | `jobs.db` ausente o **cola vacía** (base válida, tabla `jobs` sin filas) | no bloquea (H-43) | no bloquea |
 | `jobs.db` **fichero de 0 bytes** | BLOCK (`CORRUPT_STATE`: no es una base usable, posible creación vacía indebida) | BLOCK |
 
+**Legacy y nueva a la vez (auth).** Son **equivalentes** (`MIXED_EQUIVALENT_STATE`,
+PROCEED) cuando la nueva **conserva** la legacy, comparado **por username** con las
+dos bases abiertas en solo lectura (`migrate_sqlite.conteos_equivalentes`):
+todo usuario de la legacy existe en la nueva, todo admin activo de la legacy
+sigue siendo admin activo en la nueva y el `schema_version` nuevo es mayor o
+igual. Las cuentas **añadidas** en la nueva (con `auth-cli.sh create-admin` o
+desde la web) no son conflicto. Es `CONFLICTING_STATE` (BLOCK) si falta un
+usuario de la legacy, si un admin de la legacy perdió el rol o está inactivo,
+o si el esquema nuevo es menor. La salida no publica usernames: compara huellas
+(`cuentas`). El migrador usa la misma regla (`ALREADY_DONE` /
+`BLOCKED_DST_CONFLICT`).
+
 ### Los estados de la instalación, y cómo se mide cada uno
 
 «`deploy.sh` terminó» **no** es «instalación completa». La autoridad única de

@@ -382,17 +382,62 @@ def test_upgrade_con_la_auth_nueva_de_esquema_menor_es_conflicto(tmp_path):
     assert r["decision"] == "BLOCK", r["reasons"]
 
 
-@pytest.mark.parametrize("usuarios_nuevos,admins_nuevos", [(3, 1), (2, 2)],
-                         ids=["otros-usuarios", "otros-admins"])
-def test_upgrade_con_otros_usuarios_o_admins_es_conflicto(tmp_path, usuarios_nuevos, admins_nuevos):
+def _sql(path: Path, sentencia: str) -> None:
+    con = sqlite3.connect(path)
+    con.execute(sentencia)
+    con.commit()
+    con.close()
+
+
+@pytest.mark.parametrize("cambio", [
+    "UPDATE users SET username = 'otro' WHERE username = 'u1'",
+    "DELETE FROM users WHERE username = 'u1'",
+    "UPDATE users SET role = 'viewer' WHERE username = 'u0'",
+    "UPDATE users SET is_active = 0 WHERE username = 'u0'",
+], ids=["falta-un-usuario", "usuario-borrado", "admin-sin-rol", "admin-inactivo"])
+def test_upgrade_que_no_conserva_el_legacy_es_conflicto(tmp_path, cambio):
+    la = _auth_legacy(tmp_path / "legacy/auth.db", usuarios=2, admins=1, version=1)
+    na = _auth_legacy(tmp_path / "s/auth/auth.db", usuarios=3, admins=2, version=6)
+    _sql(na, cambio)
+    r = ds.detect(str(la), None, str(na), None, "upgrade")
+    assert r["per_kind"]["auth"]["state"] == "CONFLICTING_STATE", (
+        "USUARIOS_DISTINTOS: el nuevo no conserva el legacy (%s) y aun asi es "
+        "equivalente: %s" % (cambio, r["per_kind"]["auth"]["state"]))
+    assert r["decision"] == "BLOCK", r["reasons"]
+
+
+@pytest.mark.parametrize("usuarios_nuevos,admins_nuevos", [(3, 1), (2, 2), (4, 3)],
+                         ids=["otro-usuario", "otro-admin", "varios"])
+def test_upgrade_con_cuentas_anadidas_en_el_nuevo_es_equivalente(
+        tmp_path, usuarios_nuevos, admins_nuevos):
     la = _auth_legacy(tmp_path / "legacy/auth.db", usuarios=2, admins=1, version=1)
     na = _auth_legacy(tmp_path / "s/auth/auth.db", usuarios=usuarios_nuevos,
                       admins=admins_nuevos, version=6)
     r = ds.detect(str(la), None, str(na), None, "upgrade")
-    assert r["per_kind"]["auth"]["state"] == "CONFLICTING_STATE", (
-        "USUARIOS_DISTINTOS: con otros usuarios o administradores no hay "
-        "equivalencia aunque el esquema avance: %s" % r["per_kind"]["auth"]["state"])
-    assert r["decision"] == "BLOCK", r["reasons"]
+    assert r["per_kind"]["auth"]["state"] == "MIXED_EQUIVALENT_STATE", (
+        "CUENTAS_ANADIDAS: crear una cuenta con el producto bloquea el upgrade: %s"
+        % r["per_kind"]["auth"]["state"])
+    assert r["decision"] == "PROCEED", r["reasons"]
+
+
+def test_paso4_upgrade_con_una_cuenta_creada_por_el_producto_no_bloquea(tmp_path):
+    """El caso real: legacy v1 con un admin; la nueva, migrada y sellada por el
+    producto, con ese admin y otra cuenta creada despues con la CLI."""
+    import app.auth.db as auth_db  # noqa: PLC0415
+
+    la = _auth_legacy(tmp_path / "legacy/auth.db", usuarios=1, admins=1, version=1)
+    na = _auth_de_producto(tmp_path / "s/auth/auth.db", usuarios=1, sello=True)
+    with auth_db.get_conn(na) as con:
+        auth_db.create_user(con, "validacion", "Validacion", "h" * 60, role="admin")
+        con.commit()
+    antes_nueva, antes_legacy = _hash(na), _hash(la)
+    rc, out = _paso4(tmp_path, "upgrade", new_auth=na,
+                     new_jobs=tmp_path / "s/jobs/jobs.db", legacy_auth=la)
+    assert rc == 0 and "TRAMO_SUPERADO" in out, (
+        "CUENTAS_ANADIDAS: una cuenta creada con el producto bloquea el upgrade; "
+        "salida:\n%s" % out)
+    assert "validacion" not in out, "la salida publica un username"
+    assert _hash(na) == antes_nueva and _hash(la) == antes_legacy
 
 
 def test_migrate_sqlite_da_por_hecha_la_auth_ya_migrada_y_no_la_pisa(tmp_path):

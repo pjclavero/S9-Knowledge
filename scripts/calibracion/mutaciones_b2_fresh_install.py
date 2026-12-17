@@ -40,6 +40,13 @@ Y las del CONFLICTING_STATE falso en cada upgrade (auth migrada por el visor):
   M19 detect_state vuelve a comparar los conteos enteros
   M20 la equivalencia acepta un esquema nuevo MENOR
 
+Y las del CONFLICTING_STATE falso al crear una cuenta con el producto (la
+equivalencia de auth se compara POR USERNAME):
+
+  M21 no exige que estén los usuarios del legacy
+  M22 no exige que los admins del legacy sigan siéndolo
+  M23 vuelve a exigir los mismos recuentos
+
 LOCALIZADORES
 -------------
 Python: `localizadores.mutar_en_funcion` (AST; DETECTOR ROTO si el ancla no
@@ -283,6 +290,25 @@ def _m20_equivalencia_ignora_el_esquema(texto: str):
                             "        return vb >= va", "        return True")
 
 
+def _m21_equivalencia_ignora_un_usuario_del_legacy_que_falta(texto: str):
+    return mutar_en_funcion(texto, "_conserva_las_cuentas",
+                            "            return False  # falta un usuario del legacy",
+                            "            continue")
+
+
+def _m22_equivalencia_ignora_un_admin_del_legacy_degradado(texto: str):
+    return mutar_en_funcion(
+        texto, "_conserva_las_cuentas",
+        "            return False  # un admin del legacy perdió el rol o está inactivo",
+        "            pass")
+
+
+def _m23_equivalencia_vuelve_a_exigir_los_mismos_recuentos(texto: str):
+    return mutar_en_funcion(texto, "conteos_equivalentes",
+                            "    if not _conserva_las_cuentas(legacy, nuevo):",
+                            '    if a.get("users") != b.get("users"):')
+
+
 MIGRATE = "deploy/scripts/migrate_sqlite.py"
 _PROMOCION = "test_ningun_estado_se_promociona_sin_toda_la_evidencia"
 SETUP_PY = "viewer/app/routers/setup.py"
@@ -376,6 +402,25 @@ MUTACIONES = [
     ("M20 — la equivalencia de auth ignora el esquema (acepta uno MENOR)",
      MIGRATE, _m20_equivalencia_ignora_el_esquema,
      {"test_upgrade_con_la_auth_nueva_de_esquema_menor_es_conflicto": "ESQUEMA_MENOR"}),
+    # --- CONFLICTING_STATE falso al crear una cuenta con el producto ---
+    ("M21 — la equivalencia de auth no exige que estén los usuarios del legacy",
+     MIGRATE, _m21_equivalencia_ignora_un_usuario_del_legacy_que_falta,
+     {"test_upgrade_que_no_conserva_el_legacy_es_conflicto[falta-un-usuario]":
+          "USUARIOS_DISTINTOS",
+      "test_upgrade_que_no_conserva_el_legacy_es_conflicto[usuario-borrado]":
+          "USUARIOS_DISTINTOS"}),
+    ("M22 — la equivalencia de auth no exige que los admins del legacy sigan siéndolo",
+     MIGRATE, _m22_equivalencia_ignora_un_admin_del_legacy_degradado,
+     {"test_upgrade_que_no_conserva_el_legacy_es_conflicto[admin-sin-rol]":
+          "USUARIOS_DISTINTOS",
+      "test_upgrade_que_no_conserva_el_legacy_es_conflicto[admin-inactivo]":
+          "USUARIOS_DISTINTOS"}),
+    ("M23 — la equivalencia de auth vuelve a exigir los mismos recuentos",
+     MIGRATE, _m23_equivalencia_vuelve_a_exigir_los_mismos_recuentos,
+     {"test_upgrade_con_cuentas_anadidas_en_el_nuevo_es_equivalente[otro-usuario]":
+          "CUENTAS_ANADIDAS",
+      "test_paso4_upgrade_con_una_cuenta_creada_por_el_producto_no_bloquea":
+          "CUENTAS_ANADIDAS"}),
 ]
 
 

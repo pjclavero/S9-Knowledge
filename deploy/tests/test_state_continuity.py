@@ -212,11 +212,26 @@ def test_13_mixed_equivalente(tmp_path):
 
 
 def test_14_mixed_divergente(tmp_path):
+    """Divergen: falta en el nuevo un usuario del legacy (aunque tenga más)."""
     la = tmp_path / "la.db"; make_auth(la, 2, 1)
     na = tmp_path / "na.db"; make_auth(na, 5, 1)
+    c = sqlite3.connect(str(na))
+    c.execute("UPDATE users SET username = 'otro' WHERE username = 'u1'")
+    c.commit()
+    c.close()
     r = det(legacy_auth=str(la), new_auth=str(na), mode="upgrade")
     assert r["per_kind"]["auth"]["state"] == "CONFLICTING_STATE"
     assert r["decision"] == "BLOCK"
+
+
+def test_14b_cuentas_anadidas_en_el_nuevo_no_son_conflicto(tmp_path):
+    la = tmp_path / "la.db"; make_auth(la, 2, 1)
+    na = tmp_path / "na.db"; make_auth(na, 5, 2)
+    r = det(legacy_auth=str(la), new_auth=str(na), mode="upgrade")
+    assert r["per_kind"]["auth"]["state"] == "MIXED_EQUIVALENT_STATE"
+    assert r["decision"] == "PROCEED"
+    # La salida NO publica usernames: solo huellas.
+    assert "u0" not in json.dumps(r)
 
 
 def test_15_db_ausente_empty(tmp_path):
