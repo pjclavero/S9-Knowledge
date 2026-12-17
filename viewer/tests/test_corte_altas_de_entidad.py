@@ -282,9 +282,13 @@ def test_la_corrida_declara_el_alta_como_PREGUNTA_y_nunca_como_aprobada(corrida)
         # `resolution_action` es la accion que PROPUSO el resolutor
         # (CREATE_NEW, ...), no una aprobacion: la aprobacion sigue siendo una
         # fila de decision que aqui no existe (ver la comprobacion de abajo).
+        # La evidencia (`evidence_fragment_ids`) y el origen (`produced_by`,
+        # `providers`, `sin_relacion`) DESCRIBEN la candidata para la politica
+        # (C8); tampoco son una aprobacion.
         assert set(cuerpo) <= {
             "entity_id", "entity_type", "name", "aliases", "reason_codes",
             "mention_ids", "confidence", "resolution_action",
+            "evidence_fragment_ids", "produced_by", "providers", "sin_relacion",
         }, f"el sobre trae un campo de aprobación en {entity_id}: {sorted(cuerpo)}"
         accion = cuerpo.get("resolution_action")
         assert accion is None or (isinstance(accion, str) and accion.isupper()

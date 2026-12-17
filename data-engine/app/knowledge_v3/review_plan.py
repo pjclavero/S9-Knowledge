@@ -1162,7 +1162,7 @@ def _decisiones_de_altas(
             "subject_entity_id": entity_id,
             "object_entity_id": None,
             "confidence": confianza,
-            "reason_codes": sorted([REASON_ENTITY_WITHOUT_RELATION, REASON_POLICY_APPROVED,
+            "reason_codes": sorted([REASON_ENTITY_WITHOUT_RELATION, REASON_POLICY_APPROVED, "REVIEW_ENTITY",
                                     REASON_LOCAL_APPROVED_WITH_WARNINGS]),
             "evidence_fragment_ids": fragmentos,
         })
