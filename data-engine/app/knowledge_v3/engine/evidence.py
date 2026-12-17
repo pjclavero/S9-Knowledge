@@ -21,7 +21,9 @@ Para modalidades sin texto plano (imagen, mapa, diagrama) el cotejo literal no
 es posible; en ese caso el motor **no da por buena** la comprobacion: la marca
 como no verificable (`EVIDENCE_NOT_VERIFIABLE`, aviso), y esos claims arrastran
 ademas su propio estatus epistemico (`VISUAL_INFERRED`), que ya los manda a
-revision.
+revision. La UNICA excepcion es la descripcion del carril de vision cuando es
+el texto del episodio (`es_descripcion_cotejable`): ahi la cita se coteja
+contra la descripcion exactamente igual que contra un texto.
 """
 from __future__ import annotations
 
@@ -36,6 +38,27 @@ from .config import EngineConfig
 
 #: Modalidades con texto plano cotejable por offsets.
 TEXTUAL_MODALITIES = frozenset({"TEXT", "OCR_TEXT", "HTR_TEXT", "ASR_TEXT", "SPEAKER_TURN", "MESSAGE"})
+
+#: La DESCRIPCION de una imagen hecha por el carril de vision
+#: (`multimodal/adapters/visual.py`, `STEP_INTERPRETACION`). Orden del
+#: operador: lo que se extrae de una descripcion visual sigue las MISMAS reglas
+#: que el texto, con la evidencia en la descripcion. Esa descripcion es el
+#: `text` del episodio (IMAGE/MAP/DIAGRAM) y su fragmento la abarca entera
+#: (`anchor = "bbox+description"`), asi que la cita SI se puede cotejar por
+#: offsets: contra lo que la descripcion dice, no contra la imagen. Solo ese
+#: fragmento, con ese paso y ese anclaje; una imagen sin descripcion (H10:
+#: `text=None`, `anchor = "bbox"`) sigue sin ser cotejable.
+DESCRIPTION_STEP = "vision.interpretacion"
+DESCRIPTION_ANCHOR = "bbox+description"
+
+
+def es_descripcion_cotejable(fragment: EvidenceFragment, episode: SourceEpisode) -> bool:
+    """¿El fragmento es la descripcion visual que ES el texto del episodio?"""
+    return (
+        bool(episode.text)
+        and fragment.produced_by_step == DESCRIPTION_STEP
+        and (fragment.metadata or {}).get("anchor") == DESCRIPTION_ANCHOR
+    )
 
 
 @dataclass
@@ -145,7 +168,10 @@ def _verify_literal(
     if episode is None:
         out.append(F.EVIDENCE_NOT_VERIFIABLE(f"{fragment.fragment_id}: episodio ausente"))
         return False
-    if episode.modality not in TEXTUAL_MODALITIES or not episode.text:
+    if not episode.text or (
+        episode.modality not in TEXTUAL_MODALITIES
+        and not es_descripcion_cotejable(fragment, episode)
+    ):
         out.append(
             F.EVIDENCE_NOT_VERIFIABLE(
                 f"{fragment.fragment_id}: modalidad {episode.modality} sin texto cotejable"

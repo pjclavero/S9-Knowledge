@@ -27,11 +27,15 @@ LO QUE NO HACE
 * No ocupa el carril `OCR_TEXT`: un VLM no da posiciones fiables
   (`docs/v3/28` §8). El OCR sigue siendo Tesseract; este proveedor declina
   `OCR` (`ProveedorVisualCompuesto` lo reparte).
-* No decide nada: su salida es INTERPRETACION (`VISUAL_INFERRED`). La
-  confianza que declara es FIJA y baja (`CONFIANZA_VISION`), porque un VLM no
-  da una confianza calibrada; con ella el episodio queda por debajo del umbral
-  de calidad y todo lo que salga de el pide revision. Ademas el motor no
-  ACEPTA nunca un claim de un episodio no textual (`engine/evidence.py`).
+* No decide nada: su salida es una DESCRIPCION (`VISUAL_INFERRED`), y lo que
+  el extractor saque de ella sigue las MISMAS reglas que el texto (orden del
+  operador; C1-C6 de `knowledge_v3.aceptacion`): el motor coteja la cita
+  contra la descripcion (`engine/evidence.es_descripcion_cotejable`) y la
+  revision humana queda para lo dudoso de verdad. La confianza que declara
+  es FIJA (`CONFIANZA_VISION`, marcada `FIJA_SIN_CALIBRAR`) porque un VLM no
+  da una confianza calibrada: se registra, pero no rebaja la calidad de la
+  descripcion (`adapters/visual.py`). Lo que SI va a revision: la lectura
+  UNICA de un manuscrito (`LECTURA_UNICA`) y lo que dos lecturas discrepan.
 * No elige proveedores ni aplica la privacidad por su cuenta: recibe la
   lista ya RESUELTA por `providers.cadena.resolver` (lo reservado no llega
   nunca a un remoto) y la recorre con recambio ante fallo.
@@ -47,6 +51,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, Sequence
 
 from ..adapters.visual import (
+    CONFIANZA_SIN_CALIBRAR,
     MODE_DESCRIPTION,
     MODE_DIAGRAM,
     MODE_HTR,
@@ -62,9 +67,10 @@ log = logging.getLogger(__name__)
 VERSION = "1.0.0"
 NOMBRE = "knowledge_v3.multimodal.vision"
 
-#: Confianza declarada de una interpretacion visual. FIJA y por debajo del
-#: umbral de calidad (0.5): un VLM no la calibra y lo inferido de una imagen
-#: nace pidiendo revision (dosier 7.6).
+#: Confianza DECLARADA de una interpretacion visual: FIJA y baja porque un VLM
+#: no la calibra. Va marcada `FIJA_SIN_CALIBRAR` y por eso no es una puerta:
+#: la calidad de la descripcion se mide como la de un texto
+#: (`adapters/visual.py`), y lo dudoso lo deciden los ejes del motor.
 CONFIANZA_VISION = 0.45
 
 #: Tope de caracteres de una descripcion (el contrato admite 20000 en un
@@ -367,7 +373,7 @@ class ProveedorVision:
             name=modelo.nombre,
             version=self.version,
             model=modelo.model,
-            metadata={"lane": "VISUAL_INFERRED", "confidence_source": "FIJA_SIN_CALIBRAR"},
+            metadata={"lane": "VISUAL_INFERRED", "confidence_source": CONFIANZA_SIN_CALIBRAR},
         )
 
     # -- manuscrito ---------------------------------------------------------

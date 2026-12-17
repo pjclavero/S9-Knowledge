@@ -61,6 +61,11 @@ STEP_VISION = "vision"
 #: OCR (Tesseract, local) y la interpretacion (un VLM, local o remoto) son
 #: proveedores distintos y la traza tiene que poder decir cada uno.
 STEP_INTERPRETACION = "vision.interpretacion"
+#: Anclaje del fragmento de una descripcion que ES el texto del episodio.
+ANCLA_DESCRIPCION = "bbox+description"
+#: `metadata.confidence_source` de un proveedor cuya confianza es FIJA y no
+#: medida (el carril de vision): no rebaja la calidad de la descripcion.
+CONFIANZA_SIN_CALIBRAR = "FIJA_SIN_CALIBRAR"
 
 #: Contexto del FICHERO (nombre, carpeta, metadatos incrustados) cuando no hay
 #: interpretacion visual: `payload["contexto"]` de la fuente.
@@ -460,10 +465,12 @@ def _episode_from_result(
     `interpretacion_extraible`, hoy el carril de vision del producto): la
     descripcion de un modo de INTERPRETACION va TAMBIEN al texto del episodio,
     para que la lea el extractor. Sigue siendo un episodio `IMAGE`/`MAP`/
-    `DIAGRAM` --nunca `OCR_TEXT`--, asi que el motor no coteja su texto como
-    literal (`engine/evidence.py`: modalidad no textual, nunca ACCEPT) y todo
-    lo que salga de el va a revision. Sin `extraible`, la convencion H10 de
-    siempre: `text=None` y fragmento anclado solo por caja.
+    `DIAGRAM` --nunca `OCR_TEXT`: no es lectura literal de la imagen--, pero
+    su fragmento (`STEP_INTERPRETACION`, `anchor = "bbox+description"`) SI es
+    cotejable contra la descripcion (`engine/evidence.es_descripcion_cotejable`):
+    lo extraido de ella sigue las mismas reglas que el texto (C1-C6). Sin
+    `extraible`, la convencion H10 de siempre: `text=None` y fragmento
+    anclado solo por caja, no cotejable.
     """
     modality, media_type = MODE_TARGETS[result.mode]
     literal = result.mode in LITERAL_MODES
@@ -530,24 +537,40 @@ def _episode_from_result(
         # La descripcion ES el texto del episodio de interpretacion, asi que
         # aqui los offsets si recortan algo: la descripcion entera. La caja
         # sigue siendo la de la region interpretada.
-        flags = {"VISUAL_INFERRED"} | ({LOW_PROVIDER_CONFIDENCE} if low else set())
+        #
+        # MISMAS REGLAS QUE EL TEXTO (orden del operador): la calidad es la de
+        # la descripcion como texto (`text_quality`), y el motor coteja la cita
+        # contra ella (`engine/evidence.es_descripcion_cotejable`). Una
+        # confianza que el proveedor declara FIJA, sin calibrar
+        # (`confidence_source = FIJA_SIN_CALIBRAR`, la del carril de vision) no
+        # dice nada de esta descripcion y no la rebaja; una confianza medida
+        # si, igual que en el OCR. Lo dudoso lo siguen decidiendo los ejes del
+        # motor (identidad, predicado, direccion, estatus epistemico) y la
+        # politica C1-C6, no una cifra fija.
+        episode_quality = text_quality(content)
+        flags = set(episode_quality["flags"]) | {"VISUAL_INFERRED"}
+        if (result.metadata or {}).get("confidence_source") != CONFIANZA_SIN_CALIBRAR:
+            episode_quality["score"] = min(episode_quality["score"], confidence)
+            if low:
+                flags.add(LOW_PROVIDER_CONFIDENCE)
+        episode_quality["flags"] = sorted(flags)
         return EpisodeDraft(
             modality=modality,
             text=content,
             page=region.page,
             bbox=region.bbox,
-            quality=quality(confidence, sorted(flags)),
+            quality=episode_quality,
             fragments=[FragmentDraft(
                 literal_text=content,
                 start=0,
                 end=len(content),
                 media_type=media_type,
-                confidence=confidence,
+                confidence=episode_quality["score"],
                 bbox=region.bbox,
                 page=region.page,
                 frame_id=region.frame_id,
                 produced_by=STEP_INTERPRETACION,
-                metadata={"anchor": "bbox+description", "lane": "VISUAL_INFERRED",
+                metadata={"anchor": ANCLA_DESCRIPCION, "lane": "VISUAL_INFERRED",
                           "region_id": region.region_id,
                           **({"model": result.model} if result.model else {})},
             )],

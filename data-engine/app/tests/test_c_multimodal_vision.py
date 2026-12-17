@@ -10,15 +10,18 @@ QUE DEFIENDE ESTA SUITE
 2. Manuscrito: con un solo modelo, lectura unica con TODO a revision; con dos
    modelos distintos, la cascada marca a revision solo lo que difiere.
 3. La descripcion llega al EXTRACTOR: el episodio de interpretacion lleva el
-   texto (modalidad IMAGE, nunca OCR_TEXT), con fichero, pagina y region.
+   texto (modalidad IMAGE, nunca OCR_TEXT), con fichero, pagina y region, y
+   el motor coteja la cita contra la descripcion como contra un texto (orden
+   del operador: mismas reglas C1-C6 que el texto). Una imagen sin
+   descripcion sigue sin ser cotejable.
 4. Sin vision, el CONTEXTO del fichero (nombre, carpeta, metadatos) entra
    como episodio propio `CONTEXTO_DE_FICHERO`, y la corrida no falla.
 5. La eleccion es de la web: `resolver_vision` usa la funcion `vision` del
    almacen, exige `admite_imagenes=true`, y lo reservado nunca va a un remoto.
 6. `validar_opciones` acepta y valida `admite_imagenes`.
 7. Extremo a extremo (`run_ingest`): una imagen sin texto con vision produce
-   menciones desde la descripcion y ningun ACCEPT; sin vision, termina con
-   `VISION_NO_CONFIGURADA`.
+   desde la descripcion LAS MISMAS decisiones que el mismo texto escrito; sin
+   vision, termina con `VISION_NO_CONFIGURADA`.
 
 Sin red, sin Tesseract y sin modelos: todo son dobles del puerto. El OCR real
 lo cubre `test_f1_ocr_imagenes.py`.
@@ -220,8 +223,11 @@ def test_la_descripcion_entra_como_texto_con_fichero_pagina_y_region():
     assert ocr and ocr[0].text == "KERDAN"
     assert len(interpretacion) == 1 and interpretacion[0].text == DESCRIPCION
     assert "VISUAL_INFERRED" in interpretacion[0].quality["flags"]
-    assert interpretacion[0].quality["score"] < 0.5
+    # Orden del operador: la descripcion se mide como un TEXTO. La confianza
+    # FIJA del VLM (0.45, sin calibrar) ya no la hunde bajo el umbral (0.5).
+    assert interpretacion[0].quality["score"] >= 0.5
     fragmento = result.fragments_of(interpretacion[0].episode_id)[0]
+    assert fragmento.confidence == interpretacion[0].quality["score"]
     assert fragmento.media_type == "IMAGE_DESCRIPTION"
     assert interpretacion[0].text[fragmento.start:fragmento.end] == fragmento.literal_text
     assert fragmento.page == 1 and fragmento.bbox is not None
@@ -233,6 +239,70 @@ def test_la_descripcion_entra_como_texto_con_fichero_pagina_y_region():
     assert not [e for e in result.episodes
                 if (e.metadata or {}).get("lane") == "CONTEXTO_DE_FICHERO"]
     result.validate()
+
+
+def _descripcion_normalizada():
+    compuesto = vis.ProveedorVisualCompuesto(
+        OcrFalso(), _vision(ModeloFalso([{"description": DESCRIPCION}])))
+    result = normalize_bytes(
+        PNG, original_name="retrato.png", original_location="file:///retrato.png",
+        options=options(), source_kind="IMAGE",
+        payload={"regions": [{"bbox": dict(FULL_REGION_BBOX), "region_id": "full",
+                              "page": 1}]},
+        registry=default_registry(visual_provider=compuesto))
+    episodio = next(e for e in result.episodes if e.modality == "IMAGE" and e.text)
+    return episodio, result.fragments_of(episodio.episode_id)[0]
+
+
+def _cotejo(fragmento, episodio):
+    from knowledge_v3.engine import evidence as ev
+    from knowledge_v3.engine.config import EngineConfig
+
+    hallazgos: list = []
+    verificado = ev._verify_literal(fragmento, episodio, EngineConfig(), hallazgos)
+    return verificado, [h.code for h in hallazgos]
+
+
+def test_el_motor_coteja_la_cita_contra_la_descripcion_como_contra_un_texto():
+    episodio, fragmento = _descripcion_normalizada()
+    verificado, codigos = _cotejo(fragmento, episodio)
+    assert verificado is True, codigos
+    assert codigos == []
+
+
+def test_solo_la_descripcion_del_carril_de_vision_es_cotejable():
+    import dataclasses
+
+    from knowledge_v3.engine import findings as F
+
+    episodio, fragmento = _descripcion_normalizada()
+    no_verificable = F.EVIDENCE_NOT_VERIFIABLE("x").code
+    # Otro paso (p. ej. el H10 de siempre, anclado solo por caja): NO.
+    otro_paso = dataclasses.replace(fragmento, produced_by_step="vision")
+    assert _cotejo(otro_paso, episodio) == (False, [no_verificable])
+    otra_ancla = dataclasses.replace(fragmento, metadata={**fragmento.metadata,
+                                                          "anchor": "bbox"})
+    assert _cotejo(otra_ancla, episodio) == (False, [no_verificable])
+    # Una imagen SIN descripcion en el texto del episodio: NO.
+    sin_texto = dataclasses.replace(episodio, text=None)
+    assert _cotejo(fragmento, sin_texto) == (False, [no_verificable])
+    # Y la cita tiene que estar de verdad en la descripcion.
+    inventada = dataclasses.replace(fragmento, literal_text="Narek traiciona a Sela.")
+    verificado, codigos = _cotejo(inventada, episodio)
+    assert verificado is False and codigos == [F.EVIDENCE_TEXT_MISMATCH("x").code]
+
+
+def test_una_confianza_medida_si_rebaja_la_descripcion():
+    """Solo la confianza FIJA sin calibrar se ignora; una medida baja, cuenta."""
+    from knowledge_v3.multimodal.adapters import visual as av
+
+    medida = VisualResult(mode=MODE_DESCRIPTION, region_id="full", confidence=0.3,
+                          description=DESCRIPCION, provider="local", name="vlm",
+                          version="1", metadata={})
+    region = VisualRegion(bbox=dict(FULL_REGION_BBOX), region_id="full", page=1)
+    episodio = av._episode_from_result(medida, region, extraible=True)
+    assert episodio.quality["score"] == 0.3
+    assert av.LOW_PROVIDER_CONFIDENCE in episodio.quality["flags"]
 
 
 def test_sin_vision_entra_el_contexto_del_fichero_y_con_vision_no():
@@ -382,7 +452,10 @@ def _png_real() -> bytes:
     return salida.getvalue()
 
 
-def test_extremo_a_extremo_la_descripcion_llega_al_extractor_y_no_se_acepta(tmp_path):
+def test_extremo_a_extremo_la_descripcion_sigue_las_reglas_del_texto(tmp_path):
+    """Orden del operador: lo extraido de una descripcion visual sigue las
+    MISMAS reglas que el texto. La misma frase, como descripcion de una imagen
+    y como texto escrito, da las mismas decisiones del motor."""
     imagen = tmp_path / "escena.png"
     imagen.write_bytes(_png_real())
     modelo = ModeloFalso([{"description": DESCRIPCION}])
@@ -391,7 +464,13 @@ def test_extremo_a_extremo_la_descripcion_llega_al_extractor_y_no_se_acepta(tmp_
         visual_provider=OcrFalso(),
         vision_provider=vis.ProveedorVision([modelo]))
     assert report["totals"]["mentions"] > 0, report["totals"]
-    assert not report["totals"].get("decisions_by_outcome", {}).get("ACCEPT")
+    texto = tmp_path / "escena.md"
+    texto.write_text(DESCRIPCION + "\n", encoding="utf-8")
+    report_texto = ingest_cli.run_ingest(
+        texto, profile_path=PERFIL, catalog_path=CATALOGO, now=AHORA)
+    decisiones_texto = report_texto["totals"].get("decisions_by_outcome") or {}
+    assert decisiones_texto, report_texto["totals"]
+    assert (report["totals"].get("decisions_by_outcome") or {}) == decisiones_texto
     episodios = report["procedencia_paquete"]["episodes"]
     assert any(e["modality"] == "IMAGE" and e.get("text") == DESCRIPCION for e in episodios)
     codigos = [c["code"] for c in report["carencias"]]
