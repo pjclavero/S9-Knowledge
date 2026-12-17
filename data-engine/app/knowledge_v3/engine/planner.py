@@ -283,9 +283,26 @@ def assertion_for(
         supersedes=decision.supersedes.assertion_id if decision.supersedes else None,
         superseded_by=None,
         calendar_id=temporal.calendar_id if temporal else None,
+        metadata=_metadata_de_relacion(decision),
     )
     doc.validate()
     return doc
+
+
+def _metadata_de_relacion(decision: ClaimDecision) -> Optional[dict]:
+    """`{"relation_label": ...}` para una relacion GENERICA etiquetada; si no, `None`.
+
+    La etiqueta ya entra en el `assertion_id` y en el payload; aqui viaja
+    ademas en el documento de la afirmacion para que el ledger -- y con el el
+    snapshot del motor de la corrida siguiente -- la conserve. Sin ella, dos
+    `RELATED_TO` con distinta etiqueta entre los mismos extremos se veian en
+    el snapshot como la misma afirmacion (`ALREADY_ASSERTED`). `None` en
+    cualquier otro caso: el documento de siempre, byte a byte.
+    """
+    if decision.predicate != GENERIC_RELATION:
+        return None
+    etiqueta = getattr(decision, "relation_label", "") or ""
+    return {"relation_label": etiqueta} if etiqueta else None
 
 
 #: Campos de la afirmacion que viajan en el `payload` de la operacion.
@@ -413,6 +430,17 @@ def _payload_alta(node, entity_id: str) -> dict:
         # dato del mundo. Sin esto, dos corridas iguales darian dos
         # `idempotency_key` distintas.
         payload["aliases"] = sorted({str(a) for a in aliases if str(a).strip()})
+    # TIPO DESCUBIERTO Y ATRIBUTOS (revision 1 del motor), con el MISMO
+    # criterio que la ruta de sellado (`review_plan`): subtipo recortado a 64,
+    # atributos no vacios en su orden, y cada clave OMITIDA si no hay valor.
+    subtipo = getattr(node, "entity_subtype", None)
+    if isinstance(subtipo, str) and subtipo.strip():
+        payload["entity_subtype"] = subtipo.strip()[:64]
+    atributos = [
+        str(a) for a in (getattr(node, "attributes", ()) or ()) if str(a).strip()
+    ]
+    if atributos:
+        payload["attributes"] = atributos
     return payload
 
 
@@ -620,24 +648,28 @@ def plan_is_self_consistent(operations: Sequence[dict], profile: ProfileIndex) -
 
     Se compara sobre la clave canonica, igual que el eje: decir lo mismo al
     reves, o con la inversa del predicado, no lo convierte en otra cosa.
+
+    La etiqueta de una relacion GENERICA (`payload.relation_label`) entra en la
+    clave: dos `RELATED_TO` con distinta etiqueta son dos relaciones.
     """
-    seen: dict[tuple[str, str, str], bool] = {}
-    pairs: dict[tuple[frozenset, str], tuple[str, str, str]] = {}
+    seen: dict[tuple, bool] = {}
+    pairs: dict[tuple, tuple] = {}
     for op in operations:
         if op["operation_type"] != "CREATE_ASSERTION":
             continue
         payload = op["payload"]
+        etiqueta = str(payload.get("relation_label") or "")
         key = canonical_key(
             profile,
             payload["subject_entity_id"],
             payload["object_entity_id"],
             payload["predicate"],
             payload["direction"],
-        )
+        ) + (etiqueta,)
         negated = bool(payload["negated"])
         if key in seen:
             return False  # duplicado o contradiccion sobre la misma clave
-        pair_key = (frozenset({key[0], key[2]}), key[1])
+        pair_key = (frozenset({key[0], key[2]}), key[1], etiqueta)
         if pair_key in pairs and pairs[pair_key] != key:
             return False  # misma pareja y predicado, orientacion contraria
         seen[key] = negated

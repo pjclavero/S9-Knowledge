@@ -122,6 +122,8 @@ def snapshot_entities(
             pending_creation=True,
             canonical_name=alta.get("name"),
             aliases=tuple(alta.get("aliases") or ()),
+            entity_subtype=alta.get("entity_subtype") or None,
+            attributes=tuple(alta.get("attributes") or ()),
         ))
     return sorted(out, key=lambda e: e.entity_id)
 

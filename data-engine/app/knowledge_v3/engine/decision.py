@@ -307,6 +307,9 @@ def decide_claim(
             skip_assertion_ids=(
                 frozenset({negation.closes.assertion_id}) if negation.closes else frozenset()
             ),
+            # Una generica con otra etiqueta es otra relacion: ni la repite
+            # ni la contradice.
+            relation_label=_relation_label(claim, predicate_outcome.predicate),
         )
 
     material_temporal: list[str] = []
@@ -442,6 +445,7 @@ def apply_batch_contradictions(
                 key=key,
                 negated=decision.negated,
                 functional=bool(spec and spec.functional),
+                relation_label=decision.relation_label or "",
             )
         )
 

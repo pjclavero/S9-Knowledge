@@ -83,8 +83,19 @@ IDENTITY_FIELDS: Tuple[str, ...] = (
 
 
 def logical_identity(doc: dict) -> Tuple:
-    """Identidad logica de una afirmacion (independiente de `assertion_id`)."""
-    return tuple(doc.get(f) for f in IDENTITY_FIELDS)
+    """Identidad logica de una afirmacion (independiente de `assertion_id`).
+
+    Una relacion GENERICA etiquetada (`metadata.relation_label`, revision 1 del
+    motor) suma su etiqueta a la identidad: "mentor_de" y "rescato_a" entre los
+    mismos extremos son dos hechos, igual que ya lo son para el `assertion_id`.
+    Sin etiqueta, la tupla es la de siempre.
+    """
+    identidad = tuple(doc.get(f) for f in IDENTITY_FIELDS)
+    meta = doc.get("metadata")
+    etiqueta = meta.get("relation_label") if isinstance(meta, dict) else None
+    if isinstance(etiqueta, str) and etiqueta:
+        return identidad + (etiqueta,)
+    return identidad
 
 
 def _as_dict(assertion: "FactAssertion | dict") -> dict:

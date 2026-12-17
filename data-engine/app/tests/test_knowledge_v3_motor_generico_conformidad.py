@@ -22,6 +22,7 @@ descartando.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Optional
 
 import pytest
@@ -49,8 +50,26 @@ from knowledge_v3.generic_ontology import (  # noqa: E402
 )
 from knowledge_v3.pipeline import por_lotes  # noqa: E402
 from knowledge_v3 import review_export, review_plan  # noqa: E402
+from knowledge_v3.engine import planner as planner_module  # noqa: E402
+from knowledge_v3.engine.contradiction import (  # noqa: E402
+    BatchClaimKey,
+    batch_conflicts,
+    check_contradictions,
+)
+from knowledge_v3.engine.ontology import ProfileIndex, canonical_key  # noqa: E402
+from knowledge_v3.engine.planner import plan_is_self_consistent  # noqa: E402
+from knowledge_v3.engine.snapshot import InMemoryGraphSnapshot, SnapshotAssertion  # noqa: E402
+from knowledge_v3.ledger import (  # noqa: E402
+    IDENTITY_FIELDS,
+    InMemoryLedgerStore,
+    TemporalLedger,
+    logical_identity,
+)
+from knowledge_v3.ledger.projection import ProjectedEdge  # noqa: E402
+from knowledge_v3.pipeline import bridge, entity_decisions, graph_catalog, ingest_cli  # noqa: E402
 
 from test_knowledge_v3_extraction import make_profile, single_context  # noqa: E402
+from test_knowledge_v3_ledger import WORKSPACE as WS_LEDGER, make_assertion  # noqa: E402
 
 TEXT = "Mirena Holt, de cuarenta años, gobierna el puerto de Sauce desde la Gran Sequía."
 
@@ -360,3 +379,202 @@ class TestHastaElGrafo:
         propuesta = {"proposal": {"temporal": {"valid_from": "1041", "basura": "x"}}}
         assert review_plan._vigencia(propuesta) == {"valid_from": "1041"}
         assert review_plan._vigencia({"proposal": {}}) == {}
+
+
+# ==========================================================================
+# 7. La etiqueta de la relacion generica llega al SNAPSHOT y a la comparacion
+# ==========================================================================
+#: Dos `RELATED_TO` con distinta etiqueta entre los mismos extremos son dos
+#: relaciones. Antes, la etiqueta entraba en el `assertion_id` pero no en el
+#: snapshot del motor: la segunda, en una corrida posterior, caia como
+#: `ALREADY_ASSERTED` y no se escribia nunca.
+A, B = "entity:a", "entity:b"
+S2O = "SUBJECT_TO_OBJECT"
+
+
+def _indice():
+    return ProfileIndex(effective_profile(make_profile()))
+
+
+def _generica_vigente(etiqueta, *, negated=False):
+    return SnapshotAssertion(
+        assertion_id=f"assertion:{etiqueta or 'sin-etiqueta'}",
+        subject_entity_id=A, object_entity_id=B, predicate=GENERIC_RELATION,
+        direction=S2O, negated=negated, status="ASSERTED", state="ACTIVE",
+        relation_label=etiqueta,
+    )
+
+
+def _comparar(snapshot_assertions, etiqueta, *, negated=False):
+    snap = InMemoryGraphSnapshot.build("snap:t", "ws", assertions=snapshot_assertions)
+    return check_contradictions(
+        _indice(), snap, A, B, GENERIC_RELATION, S2O, negated, relation_label=etiqueta)
+
+
+class TestEtiquetaEnElSnapshot:
+    def test_otra_etiqueta_no_es_ya_afirmada(self):
+        out = _comparar([_generica_vigente("mentor_de")], "rescato_a")
+        assert out.duplicate_of is None
+        assert out.conflicts == ()
+        assert out.findings == ()
+
+    def test_la_misma_etiqueta_sigue_siendo_ya_afirmada(self):
+        vigente = _generica_vigente("mentor_de")
+        out = _comparar([vigente], "mentor_de")
+        assert out.duplicate_of == vigente
+        assert [f.code for f in out.findings] == ["ALREADY_ASSERTED"]
+
+    def test_negar_otra_relacion_no_contradice_esta(self):
+        out = _comparar([_generica_vigente("mentor_de")], "rescato_a", negated=True)
+        assert not out.has_conflict
+        mismo = _comparar([_generica_vigente("mentor_de")], "mentor_de", negated=True)
+        assert mismo.has_conflict
+        assert [f.code for f in mismo.findings] == ["CONTRADICTS_VIGENTE_ASSERTION"]
+
+    def test_sin_etiqueta_el_eje_es_el_de_siempre(self):
+        vigente = _generica_vigente("")
+        assert _comparar([vigente], "").duplicate_of == vigente
+        assert _comparar([vigente], "mentor_de").duplicate_of is None
+
+    def test_el_ledger_conserva_la_etiqueta_hasta_el_snapshot_del_motor(self):
+        ledger = TemporalLedger(WS_LEDGER, InMemoryLedgerStore())
+        for n, etiqueta in enumerate(("mentor_de", "rescato_a"), start=1):
+            doc = make_assertion(f"assertion:gen{n:04d}", predicate=GENERIC_RELATION)
+            doc["metadata"] = {"relation_label": etiqueta}
+            # Antes la segunda chocaba como DUPLICATE_LOGICAL_IDENTITY.
+            ledger.assert_fact(doc)
+        snap = bridge.engine_snapshot(ledger)
+        etiquetas = sorted(a.relation_label for a in snap.assertions)
+        assert etiquetas == ["mentor_de", "rescato_a"]
+
+    def test_la_identidad_logica_solo_cambia_con_etiqueta(self):
+        sin = make_assertion(predicate=GENERIC_RELATION)
+        assert len(logical_identity(sin)) == len(IDENTITY_FIELDS)
+        uno = dict(sin, metadata={"relation_label": "mentor_de"})
+        otro = dict(sin, metadata={"relation_label": "rescato_a"})
+        assert len({logical_identity(sin), logical_identity(uno), logical_identity(otro)}) == 3
+        assert logical_identity(dict(sin, metadata={"otra": 1})) == logical_identity(sin)
+
+    def test_la_proyeccion_omite_la_etiqueta_si_no_la_hay(self):
+        campos = dict(
+            subject_entity_id=A, predicate=GENERIC_RELATION, object_entity_id=B,
+            direction=S2O, assertion_id="assertion:x", revision=1, status="ASSERTED",
+            epistemic_status="ASSERTED", confidence=0.9, negated=False, valid_from=None,
+            valid_to=None, event_time=None, state="ACTIVE")
+        assert "relation_label" not in ProjectedEdge(**campos).to_dict()
+        con = ProjectedEdge(**campos, relation_label="mentor_de").to_dict()
+        assert con["relation_label"] == "mentor_de"
+
+    def test_la_afirmacion_lleva_la_etiqueta_solo_si_es_generica(self):
+        meta = planner_module._metadata_de_relacion
+        assert meta(SimpleNamespace(predicate=GENERIC_RELATION, relation_label="mentor_de")) \
+            == {"relation_label": "mentor_de"}
+        assert meta(SimpleNamespace(predicate=GENERIC_RELATION, relation_label="")) is None
+        assert meta(SimpleNamespace(predicate="MEMBER_OF", relation_label="x")) is None
+
+    def test_el_lote_no_toma_por_duplicadas_dos_genericas_distintas(self):
+        indice = _indice()
+        clave = canonical_key(indice, A, B, GENERIC_RELATION, S2O)
+
+        def item(ref, etiqueta):
+            return BatchClaimKey(ref=ref, key=clave, negated=False, functional=False,
+                                 relation_label=etiqueta)
+
+        assert batch_conflicts(indice, [item("d1", "mentor_de"), item("d2", "rescato_a")]) == {}
+        repetida = batch_conflicts(indice, [item("d1", "mentor_de"), item("d2", "mentor_de")])
+        assert sorted(repetida) == ["d2"]
+        assert [f.code for f in repetida["d2"]] == ["DUPLICATE_IN_BATCH"]
+
+    def test_el_plan_con_dos_genericas_distintas_es_coherente(self):
+        def op(n, etiqueta):
+            payload = {"subject_entity_id": A, "object_entity_id": B,
+                       "predicate": GENERIC_RELATION, "direction": S2O, "negated": False}
+            if etiqueta:
+                payload["relation_label"] = etiqueta
+            return {"operation_type": "CREATE_ASSERTION", "payload": payload,
+                    "operation_id": f"op:{n}"}
+
+        indice = _indice()
+        assert plan_is_self_consistent([op(1, "mentor_de"), op(2, "rescato_a")], indice)
+        assert not plan_is_self_consistent([op(1, "mentor_de"), op(2, "mentor_de")], indice)
+        assert not plan_is_self_consistent([op(1, None), op(2, None)], indice)
+
+
+# ==========================================================================
+# 8. `ingest_cli --apply` lleva subtipo y atributos al CREATE_ENTITY
+# ==========================================================================
+#: La ruta de sellado y aceptacion automatica ya los llevaba (`review_plan`);
+#: la del `--apply` de la CLI, no: el nodo nacia sin subtipo ni atributos
+#: aunque la mencion los trajera.
+ALTA = "entity:new:casa-vey"
+
+METADATOS = {
+    "m1": {"entity_subtype": "Family",
+           "entity_attributes": [{"name": "lema", "value": "Firmes"}]},
+    "m2": {"entity_subtype": "Family",
+           "entity_attributes": [{"name": "sede", "value": "Sauce"},
+                                 {"name": "lema", "value": "Firmes"}]},
+}
+
+
+def _reconciliar(metadatos):
+    fila = {"action": "CREATE_NEW", "resolution_id": "res:1", "mention_ids": ["m1", "m2"],
+            "assigned_entity_id": ALTA, "entity_type": "Faction", "confidence": 0.95,
+            "reason_codes": []}
+    return entity_decisions.reconcile(
+        resolutions=[fila], graph_entity_ids=[], workspace="ws",
+        source_path="fuente.md", names_by_mention={"m1": "Casa Vey"},
+        catalog_by_entity={}, metadata_by_mention=metadatos)
+
+
+def _altas_aprobadas(ledger):
+    aprobado = entity_decisions.approve(ledger, [ALTA], reviewer="op", at="2026-12-17T00:00:00Z")
+    return entity_decisions.approved_snapshot_entities(aprobado)
+
+
+class TestApplyDeLaCliLlevaSubtipoYAtributos:
+    def test_la_reconciliacion_toma_subtipo_y_atributos_de_las_menciones(self):
+        (alta,) = _reconciliar(METADATOS).altas
+        assert alta.entity_subtype == "Family"
+        assert alta.attributes == ("lema: Firmes", "sede: Sauce")
+
+    def test_el_documento_de_decisiones_los_conserva(self):
+        ledger = _reconciliar(METADATOS)
+        doc = ledger.to_dict()
+        assert entity_decisions.DecisionLedger.from_dict(doc) == ledger
+        (fila,) = doc["decisions"]
+        assert fila["entity_subtype"] == "Family"
+        assert fila["attributes"] == ["lema: Firmes", "sede: Sauce"]
+
+    def test_llegan_al_payload_del_create_entity(self):
+        (alta,) = _altas_aprobadas(_reconciliar(METADATOS))
+        assert alta["entity_subtype"] == "Family"
+        assert alta["attributes"] == ["lema: Firmes", "sede: Sauce"]
+        (nodo,) = graph_catalog.snapshot_entities([], altas=[alta])
+        assert planner_module._payload_alta(nodo, ALTA) == {
+            "entity_type": "Faction", "name": "Casa Vey",
+            "entity_subtype": "Family", "attributes": ["lema: Firmes", "sede: Sauce"]}
+
+    def test_mismo_criterio_que_la_exportacion_a_revision(self):
+        metas = [METADATOS["m1"], METADATOS["m2"]]
+        assert review_export._subtype_and_attributes(metas) == \
+            entity_decisions.subtype_and_attributes(metas)
+
+    def test_sin_metadatos_la_forma_es_la_de_siempre(self):
+        ledger = _reconciliar(None)
+        (fila,) = ledger.to_dict()["decisions"]
+        assert "entity_subtype" not in fila and "attributes" not in fila
+        (alta,) = _altas_aprobadas(ledger)
+        assert "entity_subtype" not in alta and "attributes" not in alta
+        (nodo,) = graph_catalog.snapshot_entities([], altas=[alta])
+        assert planner_module._payload_alta(nodo, ALTA) == {
+            "entity_type": "Faction", "name": "Casa Vey"}
+
+    def test_la_cli_extrae_los_metadatos_del_informe(self):
+        informe = {"mentions": [
+            {"mention_id": "m1", "metadata": {"entity_subtype": "Family"}},
+            {"mention_id": "m2"},
+            {"mention_id": "m3", "metadata": None},
+        ]}
+        assert ingest_cli._metadatos_por_mencion(informe) == {
+            "m1": {"entity_subtype": "Family"}}

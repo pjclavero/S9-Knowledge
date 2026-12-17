@@ -217,7 +217,13 @@ INVENTARIO_BASE_AMPLIO = 345
 #:     llegan al extractor, `texto` y `contexto[0].text`).
 #:   C `test_f1_ocr_imagenes.py`: +1 (el contexto del pie de imagen,
 #:     `contexto[0]["text"]`).
-INVENTARIO_ACTUAL_AMPLIO = 323
+#:
+#: REVISION 1 DEL MOTOR: 323 -> 324, +1. `test_knowledge_v3_motor_generico_
+#: conformidad.py` comprueba un CODIGO de diagnostico estable
+#: (`"ATTRIBUTE_NOT_GROUNDED" in _codes(out)`), que el detector AMPLIO cuenta
+#: por el nombre de la variable (`out`). No mira el mensaje de una excepcion;
+#: el ESTRICTO no se mueve (134).
+INVENTARIO_ACTUAL_AMPLIO = 324
 
 #: Guardas `match=` NUEVAS que introduce el carril: las dos de
 #: `test_carril5_exception_codes.py` que protegen al propio instrumento.

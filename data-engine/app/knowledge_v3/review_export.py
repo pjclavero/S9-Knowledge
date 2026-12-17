@@ -624,32 +624,14 @@ def run_entity_altas(
 def _subtype_and_attributes(
     metadatas: Sequence[Optional[Mapping[str, Any]]],
 ) -> tuple[Optional[str], list[str]]:
-    """Subtipo (el mas frecuente, desempate por aparicion) y atributos literales.
+    """Subtipo y atributos literales: `entity_decisions.subtype_and_attributes`.
 
-    Los atributos salen como cadenas `"nombre: valor"` (Neo4j no guarda mapas
-    en una propiedad), deduplicadas y en orden de aparicion.
+    Un solo criterio para las dos rutas que crean entidades (esta exportacion
+    y la reconciliacion de `ingest_cli --apply`).
     """
-    cuenta: dict[str, int] = {}
-    atributos: list[str] = []
-    for meta in metadatas:
-        if not isinstance(meta, Mapping):
-            continue
-        subtipo = meta.get("entity_subtype")
-        if isinstance(subtipo, str) and subtipo.strip() and subtipo != "Other":
-            cuenta[subtipo.strip()] = cuenta.get(subtipo.strip(), 0) + 1
-        for item in meta.get("entity_attributes") or ():
-            if not isinstance(item, Mapping):
-                continue
-            nombre, valor = item.get("name"), item.get("value")
-            if isinstance(nombre, str) and isinstance(valor, str) and nombre and valor:
-                texto = f"{nombre}: {valor}"
-                if texto not in atributos:
-                    atributos.append(texto)
-    subtipo = None
-    if cuenta:
-        maximo = max(cuenta.values())
-        subtipo = next(s for s, n in cuenta.items() if n == maximo)
-    return subtipo, atributos[:24]
+    from .pipeline.entity_decisions import subtype_and_attributes  # noqa: PLC0415
+
+    return subtype_and_attributes(metadatas)
 
 
 def _entidades_citadas(documents: Sequence[Mapping[str, Any]]) -> set[str]:

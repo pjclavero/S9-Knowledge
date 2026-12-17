@@ -750,6 +750,9 @@ CAMPOS_CLASIFICADOS: dict[str, str] = {
     "source_document": "ABLACIONES:G",
     "visibility": "ABLACIONES:G",
     "workspace": "ABLACIONES:G",
+    # Revision 1 del motor: el subtipo completa la etiqueta del tipo
+    # (`type_label`) en la celda del panel G.
+    "entity_subtype": "ABLACIONES:G",
     # Panel F (fuentes), misma tabla.
     "source_kind": "ABLACIONES:F",
     # Ficha `/entity/{id}` (`entity.html`), tabla `ABLACIONES_FICHA`.
@@ -761,6 +764,8 @@ CAMPOS_CLASIFICADOS: dict[str, str] = {
     "extractor_version": "ABLACIONES_FICHA",
     "prompt_version": "ABLACIONES_FICHA",
     "source_hash": "ABLACIONES_FICHA",
+    # Revision 1 del motor: atributos literales de la entidad.
+    "attributes": "ABLACIONES_FICHA",
     # Dos que no caben en ninguna tabla y tienen prueba propia, NOMBRADA:
     # `display_name` no esta sembrado (su respaldo es `canonical_name`), asi que
     # su ablacion necesita ponerlo primero; y quitar `entity_id` deja al nodo sin

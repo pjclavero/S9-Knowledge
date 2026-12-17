@@ -88,6 +88,12 @@ class EntityDecision:
     review: str = NO_PROCEDE
     approved_by: Optional[str] = None
     approved_at: Optional[str] = None
+    #: TIPO DESCUBIERTO Y ATRIBUTOS (revision 1 del motor), de las menciones
+    #: que resolvieron esta identidad. Viajan con el alta hasta el
+    #: `CREATE_ENTITY` igual que en la ruta de sellado (`review_plan`). Se
+    #: omiten del documento si no hay valor: la forma de siempre no cambia.
+    entity_subtype: Optional[str] = None
+    attributes: tuple[str, ...] = ()
 
     @property
     def bloquea(self) -> bool:
@@ -95,7 +101,7 @@ class EntityDecision:
         return self.review == PENDIENTE
 
     def to_dict(self) -> dict:
-        return {
+        doc = {
             "resolution_id": self.resolution_id,
             "decision": self.decision,
             "entity_id": self.entity_id,
@@ -109,6 +115,11 @@ class EntityDecision:
             "approved_by": self.approved_by,
             "approved_at": self.approved_at,
         }
+        if self.entity_subtype:
+            doc["entity_subtype"] = self.entity_subtype
+        if self.attributes:
+            doc["attributes"] = list(self.attributes)
+        return doc
 
     @staticmethod
     def from_dict(doc: Mapping[str, Any]) -> "EntityDecision":
@@ -125,6 +136,9 @@ class EntityDecision:
             review=doc.get("review", NO_PROCEDE),
             approved_by=doc.get("approved_by"),
             approved_at=doc.get("approved_at"),
+            entity_subtype=doc.get("entity_subtype") or None,
+            attributes=tuple(
+                str(a) for a in (doc.get("attributes") or ()) if str(a).strip()),
         )
 
 
@@ -222,6 +236,7 @@ def reconcile(
     generated_at: Optional[str] = None,
     names_by_mention: Mapping[str, str],
     catalog_by_entity: Mapping[str, Mapping[str, Any]],
+    metadata_by_mention: Optional[Mapping[str, Any]] = None,
 ) -> DecisionLedger:
     """Contrasta lo que el resolutor PIDIO con lo que el grafo TIENE.
 
@@ -248,11 +263,23 @@ def reconcile(
     ruta pasa y otra no ES una segunda ruta. Ahora hay que declararlo: quien no
     tenga nombres pasa `{}` A PROPOSITO, y la carencia queda escrita en el
     documento en vez de descubrirse una ingesta despues.
+
+    `metadata_by_mention` (`mention_id -> metadata` de la mencion): de ahi
+    salen el SUBTIPO y los ATRIBUTOS de cada alta, con el mismo criterio que
+    la exportacion a revision (`subtype_and_attributes`). Sin el, las altas
+    salen sin ellos, como antes.
     """
     presentes = set(graph_entity_ids)
     nombres = dict(names_by_mention)
     catalogo = dict(catalog_by_entity)
+    metadatos = dict(metadata_by_mention or {})
     salida: list[EntityDecision] = []
+
+    def tipo_fino(mention_ids: Sequence[str]) -> dict:
+        """`entity_subtype`/`attributes` de las menciones, para un alta."""
+        subtipo, atributos = subtype_and_attributes(
+            [metadatos.get(m) for m in mention_ids])
+        return {"entity_subtype": subtipo, "attributes": tuple(atributos)}
 
     def identidad(entity_id: Optional[str]) -> tuple[Optional[str], tuple[str, ...]]:
         """Como se llama DE VERDAD la entidad, y por que otras formas se la alcanza.
@@ -329,6 +356,7 @@ def reconcile(
                 confidence=fila.get("confidence"),
                 reason_codes=tuple(motivos + ["ENLACE_SIN_RESPALDO_EN_GRAFO"]),
                 review=PENDIENTE,
+                **tipo_fino(mention_ids),
             ))
             continue
 
@@ -362,6 +390,7 @@ def reconcile(
                 confidence=fila.get("confidence"),
                 reason_codes=tuple(motivos + ["AUSENTE_DEL_GRAFO"]),
                 review=PENDIENTE,
+                **tipo_fino(mention_ids),
             ))
             continue
 
@@ -473,6 +502,8 @@ def approve(
             review=APROBADA if d.entity_id in elegidos else d.review,
             approved_by=reviewer if d.entity_id in elegidos else d.approved_by,
             approved_at=at if d.entity_id in elegidos else d.approved_at,
+            entity_subtype=d.entity_subtype,
+            attributes=d.attributes,
         )
         for d in ledger.decisions
     )
@@ -550,17 +581,58 @@ def approved_snapshot_entities(ledger: DecisionLedger) -> list[dict]:
     faltan_tipo = [d for d in ledger.aprobadas if d.entity_id and not d.entity_type]
     if faltan_tipo:
         raise AltaAprobadaSinTipo(faltan_tipo)
-    return [
-        {
+    out: list[dict] = []
+    for d in ledger.aprobadas:
+        if not (d.entity_id and d.entity_type):
+            continue
+        alta = {
             "entity_id": d.entity_id,
             "type": d.entity_type,
             "name": d.name or d.entity_id,
             "aliases": list(d.aliases),
             "pending_creation": True,
         }
-        for d in ledger.aprobadas
-        if d.entity_id and d.entity_type
-    ]
+        # Subtipo y atributos solo si existen: la forma de siempre no cambia.
+        if d.entity_subtype:
+            alta["entity_subtype"] = d.entity_subtype
+        if d.attributes:
+            alta["attributes"] = list(d.attributes)
+        out.append(alta)
+    return out
+
+
+def subtype_and_attributes(
+    metadatas: Sequence[Optional[Mapping[str, Any]]],
+) -> tuple[Optional[str], list[str]]:
+    """Subtipo (el mas frecuente, desempate por aparicion) y atributos literales.
+
+    Los atributos salen como cadenas `"nombre: valor"` (Neo4j no guarda mapas
+    en una propiedad), deduplicadas y en orden de aparicion. Es el UNICO
+    criterio: lo usan la exportacion a revision (`review_export`) y la
+    reconciliacion de `ingest_cli`, para que las dos rutas que crean una
+    entidad le den el mismo subtipo y los mismos atributos.
+    """
+    cuenta: dict[str, int] = {}
+    atributos: list[str] = []
+    for meta in metadatas:
+        if not isinstance(meta, Mapping):
+            continue
+        subtipo = meta.get("entity_subtype")
+        if isinstance(subtipo, str) and subtipo.strip() and subtipo != "Other":
+            cuenta[subtipo.strip()] = cuenta.get(subtipo.strip(), 0) + 1
+        for item in meta.get("entity_attributes") or ():
+            if not isinstance(item, Mapping):
+                continue
+            nombre, valor = item.get("name"), item.get("value")
+            if isinstance(nombre, str) and isinstance(valor, str) and nombre and valor:
+                texto = f"{nombre}: {valor}"
+                if texto not in atributos:
+                    atributos.append(texto)
+    subtipo = None
+    if cuenta:
+        maximo = max(cuenta.values())
+        subtipo = next(s for s, n in cuenta.items() if n == maximo)
+    return subtipo, atributos[:24]
 
 
 __all__ = [
@@ -579,4 +651,5 @@ __all__ = [
     "approve",
     "require_reviewed",
     "approved_snapshot_entities",
+    "subtype_and_attributes",
 ]

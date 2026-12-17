@@ -37,9 +37,13 @@ class ProjectedEdge:
     valid_to: Optional[str]
     event_time: Optional[str]
     state: str
+    #: Etiqueta propia de una relacion GENERICA (`metadata.relation_label` del
+    #: documento). `None` en cualquier otra: `to_dict` la omite entonces y la
+    #: forma de siempre no cambia.
+    relation_label: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        doc = {
             "subject_entity_id": self.subject_entity_id,
             "predicate": self.predicate,
             "object_entity_id": self.object_entity_id,
@@ -55,6 +59,9 @@ class ProjectedEdge:
             "event_time": self.event_time,
             "state": self.state,
         }
+        if self.relation_label:
+            doc["relation_label"] = self.relation_label
+        return doc
 
 
 def project(
@@ -105,12 +112,20 @@ def project(
                 valid_to=doc.get("valid_to"),
                 event_time=doc.get("event_time"),
                 state=doc["state"],
+                relation_label=_relation_label(doc),
             )
         )
     edges.sort(
         key=lambda e: (e.subject_entity_id, e.predicate, e.object_entity_id, e.assertion_id)
     )
     return edges
+
+
+def _relation_label(doc: Dict[str, Any]) -> Optional[str]:
+    """`metadata.relation_label` del documento, o `None` si no la trae."""
+    meta = doc.get("metadata")
+    valor = meta.get("relation_label") if isinstance(meta, dict) else None
+    return str(valor) if isinstance(valor, str) and valor else None
 
 
 __all__ = ["ProjectedEdge", "project"]

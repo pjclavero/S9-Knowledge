@@ -62,6 +62,7 @@ def assertion_from_edge(edge: ProjectedEdge, state_hash: dict) -> SnapshotAssert
         valid_to=edge.valid_to,
         confidence=edge.confidence,
         state_hash=dict(state_hash),
+        relation_label=edge.relation_label or "",
     )
 
 

@@ -164,6 +164,11 @@ SEMILLA: tuple[dict, ...] = (
          extractor_version="extractor-9.9.9-abl",
          prompt_version="prompt-8.8.8-abl",
          source_hash="hash-de-ablacion-7777",
+         # Revision 1 del motor: subtipo descubierto (lo pinta el panel G
+         # dentro de `type_label`) y atributos literales (los pinta la ficha).
+         # Valores unicos por lo mismo que las demas anclas.
+         entity_subtype="Subtipo unico de ablacion",
+         attributes=["rasgo: valor unico de ablacion"],
          workspace=WS, scope="juego", visibility="player"),
     # --- testigo: NUNCA se toca. Si una ablacion lo moviera, la ablacion no
     #     estaria midiendo lo que dice medir.
@@ -690,6 +695,9 @@ def _obs_g(app_real, entorno, elid, nombre_usuario):
 ABLACIONES = (
     ("canonical_name", "Nodo de ablacion", "G", "etiqueta vacia"),
     ("entity_type", "PERSONAJE", "G", 'data-entity-type=""'),
+    # El subtipo NO tiene celda propia: completa la etiqueta del tipo
+    # ("Personaje · <subtipo>"). Sin el, la celda vuelve al tipo solo.
+    ("entity_subtype", "Subtipo unico de ablacion", "G", "tipo sin subtipo"),
     ("confidence", 0.91, "G", "no disponible"),
     ("review_status", "reviewed", "G", "no disponible"),
     ("source_document", FUENTE_ABL, "G", "no disponible"),
@@ -751,6 +759,9 @@ def test_quitar_un_campo_que_el_panel_consume_pone_algo_ROJO(
         assert atributo(despues, "data-entity-type") == "", despues[:200]
     elif degradado == "etiqueta vacia":
         assert "Nodo de ablacion" not in despues, despues[:200]
+    elif degradado == "tipo sin subtipo":
+        assert str(valor) not in despues, despues[:200]
+        assert atributo(despues, "data-entity-type") == "PERSONAJE", despues[:200]
 
     # el testigo no se movio: la ablacion mide lo suyo y nada mas.
     restaurada = observar("restaurada")
@@ -1892,6 +1903,7 @@ ABLACIONES_FICHA = (
     ("extractor_version", "extractor-9.9.9-abl", "sale del bloque tecnico"),
     ("prompt_version", "prompt-8.8.8-abl", "sale del bloque tecnico"),
     ("source_hash", "hash-de-ablacion-7777", "sale del bloque tecnico"),
+    ("attributes", "rasgo: valor unico de ablacion", "el campo Atributos desaparece"),
 )
 
 #: Valor sembrado de cada campo de la ficha, para poder RESTAURARLO. Sale de

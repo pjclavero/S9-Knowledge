@@ -72,8 +72,15 @@ def check_contradictions(
     direction: str,
     negated: bool,
     skip_assertion_ids: frozenset[str] = frozenset(),
+    relation_label: str = "",
 ) -> ContradictionOutcome:
     """Contrasta una relacion candidata contra las afirmaciones vigentes.
+
+    `relation_label` es la etiqueta propia de una relacion GENERICA
+    (`RELATED_TO`). Dos genericas con distinta etiqueta entre los mismos
+    extremos ("mentor_de" y "rescato_a") son dos relaciones distintas: ni la
+    segunda repite a la primera (`ALREADY_ASSERTED`) ni la contradice. Vacia
+    para cualquier otro predicado, donde no cambia nada.
 
     `skip_assertion_ids` deja fuera afirmaciones que OTRO eje ya esta tratando y
     que no son un choque. Hoy tiene un solo uso: la positiva vigente que una
@@ -91,6 +98,9 @@ def check_contradictions(
 
     for existing in snapshot.assertions_for_pair(subject_entity_id, object_entity_id):
         if not existing.blocks_new_claims() or existing.assertion_id in skip_assertion_ids:
+            continue
+        if (existing.relation_label or "") != (relation_label or ""):
+            # Otra relacion generica entre la misma pareja: no es la misma.
             continue
         existing_key = canonical_key(
             index,
@@ -170,6 +180,8 @@ class BatchClaimKey:
     key: tuple[str, str, str]
     negated: bool
     functional: bool
+    #: Etiqueta de una relacion GENERICA; distinta etiqueta = distinta relacion.
+    relation_label: str = ""
 
 
 def batch_conflicts(
@@ -194,7 +206,10 @@ def batch_conflicts(
 
     for i, first in enumerate(items):
         for second in items[i + 1 :]:
-            same_pair = {first.key[0], first.key[2]} == {second.key[0], second.key[2]}
+            if (first.relation_label or "") != (second.relation_label or ""):
+                # Dos relaciones genericas distintas: ni duplicado ni choque.
+                continue
+            same_pair ={first.key[0], first.key[2]} == {second.key[0], second.key[2]}
             same_predicate = first.key[1] == second.key[1]
 
             if first.key == second.key:

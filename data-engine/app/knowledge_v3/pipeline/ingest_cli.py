@@ -1903,6 +1903,15 @@ def _nombres_por_mencion(report: dict) -> dict:
     }
 
 
+def _metadatos_por_mencion(report: dict) -> dict:
+    """`mention_id -> metadata`. De ahi salen el subtipo y los atributos del alta."""
+    return {
+        m["mention_id"]: m.get("metadata")
+        for m in (report.get("mentions") or ())
+        if m.get("mention_id") and isinstance(m.get("metadata"), dict)
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="knowledge_v3.pipeline.ingest_cli",
@@ -2310,6 +2319,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 catalog_by_entity=identidades_por_entidad(
                     merge_catalogo(filas, load_catalog(args.catalogo))
                 ),
+                # Subtipo y atributos de las menciones: viajan con el alta
+                # aprobada hasta el `CREATE_ENTITY` del `--apply`, igual que
+                # en la ruta de sellado y aceptacion automatica.
+                metadata_by_mention=_metadatos_por_mencion(report),
             )
             # Una revision previa no se pierde al reingerir: lo aprobado sigue
             # aprobado si la decision sigue siendo la misma alta pendiente.

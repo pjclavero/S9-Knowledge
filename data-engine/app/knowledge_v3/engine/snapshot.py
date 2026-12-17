@@ -77,6 +77,12 @@ class SnapshotEntity:
     #: entidad nacia sin ninguna forma alternativa por la que alcanzarla, y
     #: la corrida siguiente no podia resolverla mas que por el nombre exacto.
     aliases: tuple[str, ...] = ()
+    #: Subtipo descubierto y atributos literales del alta aprobada (revision 1
+    #: del motor). Como `canonical_name` y `aliases`, solo los consume el
+    #: `payload` del `CREATE_ENTITY`, con el mismo criterio que la ruta de
+    #: sellado (`review_plan`).
+    entity_subtype: Optional[str] = None
+    attributes: tuple[str, ...] = ()
 
     @staticmethod
     def of(entity_id: str, entity_type: str, version: int = 1, **kw) -> "SnapshotEntity":
@@ -114,6 +120,10 @@ class SnapshotAssertion:
     valid_to: Optional[str] = None
     confidence: float = 1.0
     state_hash: Optional[dict] = None
+    #: Etiqueta propia de una relacion GENERICA (`RELATED_TO`). Forma parte de
+    #: su identidad: dos `RELATED_TO` con distinta etiqueta entre los mismos
+    #: extremos son dos relaciones, no un duplicado. Vacia en cualquier otra.
+    relation_label: str = ""
 
     def is_live(self) -> bool:
         """Vigente = viva en el ledger Y viva en el eje temporal.
