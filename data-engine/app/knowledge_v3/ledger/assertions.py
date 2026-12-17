@@ -83,19 +83,8 @@ IDENTITY_FIELDS: Tuple[str, ...] = (
 
 
 def logical_identity(doc: dict) -> Tuple:
-    """Identidad logica de una afirmacion (independiente de `assertion_id`).
-
-    Una relacion GENERICA etiquetada (`metadata.relation_label`, revision 1 del
-    motor) suma su etiqueta a la identidad: "mentor_de" y "rescato_a" entre los
-    mismos extremos son dos hechos, igual que ya lo son para el `assertion_id`.
-    Sin etiqueta, la tupla es la de siempre.
-    """
-    identidad = tuple(doc.get(f) for f in IDENTITY_FIELDS)
-    meta = doc.get("metadata")
-    etiqueta = meta.get("relation_label") if isinstance(meta, dict) else None
-    if isinstance(etiqueta, str) and etiqueta:
-        return identidad + (etiqueta,)
-    return identidad
+    """Identidad logica (sin `assertion_id`); ver `_etiqueta_generica`."""
+    return tuple(doc.get(f) for f in IDENTITY_FIELDS) + _etiqueta_generica(doc)
 
 
 def _as_dict(assertion: "FactAssertion | dict") -> dict:
@@ -665,6 +654,19 @@ class TemporalLedger:
             recorded_at=recorded_at,
             reason_code=reason_code,
         )
+
+
+def _etiqueta_generica(doc: dict) -> Tuple:
+    """`(relation_label,)` de una relacion GENERICA etiquetada; `()` si no la hay.
+
+    Revision 1 del motor: "mentor_de" y "rescato_a" entre los mismos extremos
+    son dos hechos, igual que ya lo son para el `assertion_id`. Sin etiqueta,
+    la identidad logica es la tupla de siempre. Va al final del modulo para no
+    mover las lineas de los sitios con codigo que el carril 5 nombra uno a uno.
+    """
+    meta = doc.get("metadata")
+    etiqueta = meta.get("relation_label") if isinstance(meta, dict) else None
+    return (etiqueta,) if isinstance(etiqueta, str) and etiqueta else ()
 
 
 __all__ = [
