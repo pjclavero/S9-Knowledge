@@ -182,6 +182,9 @@ def test_el_sellado_escribe_la_entidad_sin_relacion_con_su_decision():
     assert op["evidence_fragment_ids"] == [FRAG_SUELTA]
     (decision,) = plan["decisions"]
     assert decision["decision_id"] == op["decision_id"] == f"decision:alta:{SUELTA}"
+    assert decision["decision"] == "ACCEPT" and decision["negated"] is False
+    assert decision["subject_entity_id"] == decision["object_entity_id"] == SUELTA
+    assert decision["predicate"] == review_plan.PREDICATE_ENTITY_ALTA
     assert review_plan.REASON_ENTITY_WITHOUT_RELATION in decision["reason_codes"]
     assert review_plan.REASON_POLICY_APPROVED in decision["reason_codes"]
     cadena = [v["validator"] for v in plan["local_approval"]["validator_chain"]]

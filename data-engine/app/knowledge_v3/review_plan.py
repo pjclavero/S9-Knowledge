@@ -1120,6 +1120,12 @@ def _altas_aprobadas(
 
 #: Motivo de la decision de un alta que entra sin relacion (C8).
 REASON_ENTITY_WITHOUT_RELATION = "ENTITY_WITHOUT_RELATION"
+#: Predicado de la DECISION de un alta sin relacion. Solo da forma a la
+#: decision (el contrato exige predicado, direccion y extremos para ACCEPT, y
+#: solo ACCEPT genera escritura): el plan no escribe ninguna afirmacion ni
+#: arista con el. Mismo patron que las correcciones (`CORRECCION_EDITAR`):
+#: `UNDIRECTED` y la entidad en los dos extremos.
+PREDICATE_ENTITY_ALTA = "ALTA_DE_ENTIDAD"
 
 
 def _decisiones_de_altas(
@@ -1131,8 +1137,10 @@ def _decisiones_de_altas(
 
     El validador exige que toda operacion tenga su decision. Para una entidad
     que ninguna afirmacion nombra no se inventa una relacion: es la decision
-    del motor sobre la mencion (`REVIEW`, porque el extractor pide revision),
-    aprobada por la politica, con la evidencia del alta. Solo para altas que
+    del motor sobre la mencion, aprobada por la politica: `ACCEPT` (solo ACCEPT
+    genera escritura) con `PREDICATE_ENTITY_ALTA`, la entidad en los dos
+    extremos, los motivos `REVIEW_ENTITY` (el extractor pidio revision) y
+    `ENTITY_WITHOUT_RELATION`, y la evidencia del alta. Solo para altas que
     la corrida DECLARA con evidencia y que ninguna decision del plan nombra.
     """
     if contexto is None or not sueltas:
@@ -1143,6 +1151,8 @@ def _decisiones_de_altas(
         str(d.get(campo) or "")
         for d in decisiones for campo in ("subject_entity_id", "object_entity_id")
     }
+    # (las sinteticas nombran la entidad en los dos extremos: se filtran por
+    # `decision_id` en `seal_review_plan`.)
     salida: list[dict[str, Any]] = []
     for entity_id in sueltas:
         alta = declaradas.get(entity_id)
@@ -1158,12 +1168,17 @@ def _decisiones_de_altas(
         salida.append({
             "decision_id": f"decision:alta:{entity_id}",
             "claim_id": f"claim:alta:{entity_id}",
-            "decision": "REVIEW",
+            "decision": "ACCEPT",
+            "predicate": PREDICATE_ENTITY_ALTA,
+            "direction": "UNDIRECTED",
             "subject_entity_id": entity_id,
-            "object_entity_id": None,
+            "object_entity_id": entity_id,
+            "epistemic_status": "ASSERTED",
+            "negated": False,
             "confidence": confianza,
-            "reason_codes": sorted([REASON_ENTITY_WITHOUT_RELATION, REASON_POLICY_APPROVED, "REVIEW_ENTITY",
-                                    REASON_LOCAL_APPROVED_WITH_WARNINGS]),
+            "reason_codes": sorted([
+                REASON_ENTITY_WITHOUT_RELATION, REASON_POLICY_APPROVED, "REVIEW_ENTITY",
+                REASON_LOCAL_APPROVED_WITH_WARNINGS]),
             "evidence_fragment_ids": fragmentos,
         })
     return salida
@@ -1415,7 +1430,7 @@ def seal_review_plan(
     C8 (`aceptacion`). `standalone_entities` son altas que la POLITICA aprobo
     sin relacion: entidades que el texto ancla y que ninguna afirmacion del
     plan nombra. Cada una entra con su propia decision (`_decisiones_de_altas`,
-    veredicto `REVIEW` del motor aprobado por la politica, con la evidencia del
+    `ACCEPT` con `PREDICATE_ENTITY_ALTA`, aprobada por la politica, con la evidencia del
     alta) y su `CREATE_ENTITY`. `run_context` es el bloque de la corrida, para
     cuando no hay ninguna propuesta aprobada que lo aporte. Vacios --el valor
     por omision-- es el plan de siempre.

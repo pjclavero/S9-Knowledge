@@ -851,8 +851,11 @@ La politica 3 (criterio C8) aprueba sola un alta sin relacion cuando:
 * la visibilidad del sobre es automatica y coincide con la de la ruta (C4).
 
 Entra por el MISMO sellado, APPLY y writer: un `CREATE_ENTITY` atado a una
-decision propia (`decision:alta:<entity_id>`, veredicto `REVIEW` del motor con
-`ENTITY_WITHOUT_RELATION` y `POLICY_AUTO_APPROVED`, y la evidencia del alta).
+decision propia (`decision:alta:<entity_id>`: `ACCEPT` con el predicado de forma
+`ALTA_DE_ENTIDAD`, `UNDIRECTED` y la entidad en los dos extremos, como las
+correcciones; motivos `REVIEW_ENTITY`, `ENTITY_WITHOUT_RELATION` y
+`POLICY_AUTO_APPROVED`; la evidencia del alta). No se escribe ninguna afirmacion
+ni arista con ese predicado.
 Si la entidad ya esta en el grafo no se duplica. Un alta aprobada por una
 persona sin relacion sigue saliendo `ALTA_NOT_REFERENCED`. Limite: una corrida
 sin ninguna propuesta no publica sobre, y sus entidades no se escriben.
