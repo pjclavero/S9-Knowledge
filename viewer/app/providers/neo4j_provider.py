@@ -210,6 +210,10 @@ def _extremo_durable(nodo) -> str | None:
         return None
 
 
+#: Carril D: el eje temporal que una arista lleva al visor (`app.graph_temporal`).
+_EJE_TEMPORAL_DE_ARISTA = ("created_at", "updated_at", "status", "valid_from", "valid_to")
+
+
 def _rel_to_dict(rel, from_entity_id=None, to_entity_id=None) -> dict[str, Any]:
     props = dict(rel)
     return {
@@ -262,12 +266,11 @@ def _rel_to_dict(rel, from_entity_id=None, to_entity_id=None) -> dict[str, Any]:
         "source_pages": props.get("source_pages", []),
         "confidence": props.get("confidence"),
         "review_status": props.get("review_status"),
-        # Carril D: eje temporal de la arista (ver `_node_to_dict`).
-        "created_at": props.get("created_at"),
-        "updated_at": props.get("updated_at"),
-        "status": props.get("status"),
-        "valid_from": props.get("valid_from"),
-        "valid_to": props.get("valid_to"),
+        # Carril D: eje temporal de la arista (ver `_node_to_dict`). Va por la
+        # tupla y no campo a campo: la proyeccion del NODO es la que ablaciona
+        # la calibracion de identidad durable linea a linea (MC2 sobre
+        # `updated_at`), y su ancla tiene que seguir siendo UNICA en el fichero.
+        **{campo: props.get(campo) for campo in _EJE_TEMPORAL_DE_ARISTA},
     }
 
 
