@@ -157,7 +157,8 @@ def test_aceptacion_los_ocho_claims_de_c1_sobreviven_en_D_R():
 
     assert port.hits == len(ctx.episodes) and port.misses == 0
     a_claims = score(a, gold, ctx)["harness_extractor"]["claims"]
-    c1_claims = score(c1, gold, ctx)["harness_extractor"]["claims"]
+    c1_score = score(c1, gold, ctx)
+    c1_claims = c1_score["harness_extractor"]["claims"]
     d_claims = score(d, gold, ctx)["harness_extractor"]["claims"]
     dr_claims = score(dr, gold, ctx)["harness_extractor"]["claims"]
     # Las cuatro configuraciones se comprueban con tp Y fp. La version anterior
@@ -165,7 +166,8 @@ def test_aceptacion_los_ocho_claims_de_c1_sobreviven_en_D_R():
     # regresion real de integracion: los falsos positivos que la union metia en
     # D-R no los veia nadie. Aqui no hay ninguna metrica de precision sin su
     # aserto.
-    assert c1_claims["tp"] == 8 and c1_claims["fp"] == 10
+    assert c1_claims["tp"] == 8 and c1_claims["fp"] == 10, (
+        c1_claims, len(c1.output.claims), len(c1.output.mentions), c1_score["diagnostics"])
     assert a_claims["tp"] == 2 and a_claims["fp"] == 0, (
         "el extractor determinista propone 2 claims en dev desde B2, ambos "
         "verdaderos positivos: si aparece un fp, es una regresion de precision"
