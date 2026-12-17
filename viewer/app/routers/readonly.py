@@ -452,8 +452,23 @@ def entity_detail_page(
             # Carril D: las superficies de corrección que YA existen, resueltas
             # por rol, ruta montada y hueco encendido (`app.graph_acceso`).
             "correcciones": _correcciones(request, user),
+            # Carril E: los formularios para CORREGIR lo ya aplicado (editar,
+            # retractar, fusionar, visibilidad). Solo admin con el hueco B
+            # encendido; `None` en cualquier otro caso y no se pinta nada.
+            "correccion_web": _correccion_web(request, user, provider, node),
         },
     )
+
+
+def _correccion_web(request: Request, user, provider, node):
+    from app import graph_acceso  # noqa: PLC0415
+
+    if isinstance(user, RedirectResponse):
+        return None
+    try:
+        return graph_acceso.ficha_de_correccion(request, user, provider, node)
+    except Exception:  # noqa: BLE001 - la ficha se lee aunque no se pueda corregir
+        return None
 
 
 def _correcciones(request: Request, user) -> list:

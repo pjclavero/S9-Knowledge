@@ -67,6 +67,21 @@ def state_hash_value(props: Mapping[str, Any]) -> str:
     return sha256_hash(hashable_props(props))["value"]
 
 
+def effective_state_hash(props: Mapping[str, Any]) -> str:
+    """El hash que DESCRIBE el nodo: el guardado si lo hay, si no el recalculado.
+
+    Carril E. Las aserciones que crea el writer no guardan `state_hash`, pero
+    el contrato exige `expected_hash` a toda operacion que toca algo existente.
+    Quien construye el plan y el writer que lo comprueba llaman a ESTA funcion
+    sobre el mismo mapa de propiedades, asi que un cambio de cualquier
+    propiedad entre la observacion y el apply cambia el hash y aborta.
+    """
+    guardado = props.get("state_hash")
+    if isinstance(guardado, str) and guardado:
+        return guardado
+    return state_hash_value(props)
+
+
 def hash_doc(value: Optional[str]) -> Optional[dict[str, str]]:
     """Hexadecimal -> `{algorithm, value}` del contrato. `None` sigue siendo `None`."""
     if value is None:
@@ -91,4 +106,4 @@ def hash_value(hash_or_doc: Any) -> Optional[str]:
     return hash_or_doc
 
 
-__all__ = ["hashable_props", "state_hash_value", "hash_doc", "hash_value"]
+__all__ = ["hashable_props", "state_hash_value", "effective_state_hash", "hash_doc", "hash_value"]

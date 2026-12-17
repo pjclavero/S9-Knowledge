@@ -672,12 +672,14 @@ class WriteCapability:
             )
 
 
-#: Las capacidades de escritura que el chasis aloja HOY. DOCE, y las doce
-#: del hueco B (Operaciones). Nueve por formulario: el alta de fuente, el alta
-#: de entidad, el enlace con una entidad que ya existe (RC2-05, #301), las dos
-#: de la cadena de apply, las tres acciones sobre un trabajo (J-1) y deshacer
-#: un apply (G-1). Y tres por API (`via="api"`): las mismas acciones sobre un
-#: trabajo, en JSON.
+#: Las capacidades de escritura que el chasis aloja HOY. DIECISIETE, y las
+#: diecisiete del hueco B (Operaciones). Catorce por formulario: el alta de
+#: fuente, el alta de entidad, el enlace con una entidad que ya existe (RC2-05,
+#: #301), las dos de la cadena de apply, las tres acciones sobre un trabajo
+#: (J-1), deshacer un apply (G-1) y las cinco de corregir conocimiento ya
+#: aplicado (carril E: editar, retractar, fusionar, visibilidad y aplicar una
+#: correccion pendiente). Y tres por API (`via="api"`): las mismas acciones
+#: sobre un trabajo, en JSON.
 #: Los huecos C, F y G no aparecen, y por eso siguen siendo de solo lectura
 #: por construccion.
 #:
@@ -845,6 +847,49 @@ WRITE_CAPABILITIES: tuple[WriteCapability, ...] = (
             "declaracion del gate, operador y auditoria. No borra nada si algo "
             "escrito despues por otro apply depende de lo que quitaria."
         ),
+    ),
+    # CARRIL E. CORREGIR CONOCIMIENTO YA APLICADO desde la ficha de la entidad
+    # y desde la ficha del arbol. Cada una construye un PLAN SELLADO
+    # (`knowledge_v3.correction_plan`) con motivo del catalogo cerrado y
+    # `expected_version`/`expected_hash` observados, lo guarda en el almacen
+    # de planes y lo aplica por el apply de siempre (o lo deja pendiente si el
+    # despliegue no tiene permiso de escritura). Se deshace con G-1.
+    *(
+        WriteCapability(
+            slot_key="B",
+            name=nombre,
+            title=titulo,
+            path=f"/panel/operations/correcciones/{sufijo}",
+            methods=frozenset({"POST"}),
+            role="admin",
+            audited=True,
+            summary=resumen,
+        )
+        for nombre, titulo, sufijo, resumen in (
+            ("correccion_editar_entidad", "Editar nombre, tipo o alias de una entidad",
+             "editar",
+             "Edicion minima en el sitio (`UPDATE_ENTITY`, motivo "
+             "`CORRECTED_EXTRACTION`): version avanzada, `state_hash` "
+             "recalculado y valor previo guardado para deshacerla."),
+            ("correccion_retractar", "Retractar una entidad o un hecho",
+             "retractar",
+             "`status=RETRACTED` + `valid_to` + motivo de la familia RETRACT del "
+             "ledger (por defecto `OPERATOR_RETRACTION`). Nada se borra; la "
+             "arista proyectada de un hecho se cierra con el."),
+            ("correccion_fusionar_entidades", "Fusionar dos entidades del mismo juego",
+             "fusionar",
+             "La absorbida se cierra con `superseded_by` y sus hechos vigentes "
+             "se re-proyectan sobre la superviviente. Solo en el mismo juego y "
+             "el mismo ambito (capa juego o partida)."),
+            ("correccion_visibilidad", "Cambiar la visibilidad (override explicito)",
+             "visibilidad",
+             "`EXPLICIT_VISIBILITY_OVERRIDE` auditado (docs/89 §3) sobre una "
+             "entidad o un hecho y su arista."),
+            ("correccion_aplicar_pendiente", "Aplicar una correccion pendiente",
+             "aplicar",
+             "Aplica una correccion que quedo sellada porque el despliegue no "
+             "tenia permiso de escritura en el grafo para ese juego."),
+        )
     ),
     # J-1 POR API. Las mismas tres acciones sobre un trabajo, en JSON. Son del
     # hueco B: con el panel apagado responden 404 igual que la web (revision

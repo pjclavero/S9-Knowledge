@@ -19,10 +19,15 @@ Superficies existentes (y sólo éstas):
 * reevaluar un documento: volver a pedir su ingesta (`reevaluacion_para`,
   capacidad `ingesta_de_fuente`) — rol admin, hueco B.
 
-La navegación temporal vive en `app.graph_temporal`. Editar, fusionar y
-retractar una entidad o un hecho YA APLICADO no tienen superficie web: el
-motor no tiene todavía quien construya y selle esos planes (ver el informe
-del carril D). No se fingen aquí: no aparecen.
+La navegación temporal vive en `app.graph_temporal`.
+
+Carril E: editar, retractar, fusionar y cambiar la visibilidad de una entidad
+o un hecho YA APLICADO tienen ya superficie web (`correccion_web_para` y
+`ficha_de_correccion`): cinco capacidades declaradas del hueco B
+(`/panel/operations/correcciones/*`, admin, CSRF, auditadas) que construyen un
+PLAN SELLADO (`knowledge_v3.correction_plan`) y lo aplican por el apply de
+siempre; se deshacen con G-1. Se ofrecen sólo si las cinco rutas están
+montadas, el hueco B encendido y quien mira es admin.
 """
 from __future__ import annotations
 
@@ -116,5 +121,144 @@ def ve_procedencia(user: Any) -> bool:
     return bool(user is not None and chassis._user_passes(user, "reviewer"))
 
 
-__all__ = ["CORRECCIONES", "correcciones_para", "handles_de_documentos",
+# ---------------------------------------------------------------------------
+# Carril E: CORREGIR desde la ficha (entidad y árbol)
+# ---------------------------------------------------------------------------
+
+#: (clave del formulario, nombre de ruta). Las cinco o ninguna.
+RUTAS_DE_CORRECCION: tuple = (
+    ("editar", "chassis_operations_correccion_editar"),
+    ("retractar", "chassis_operations_correccion_retractar"),
+    ("fusionar", "chassis_operations_correccion_fusionar"),
+    ("visibilidad", "chassis_operations_correccion_visibilidad"),
+    ("aplicar", "chassis_operations_correccion_aplicar"),
+)
+
+#: Techo de lo que la ficha ofrece (hechos que se pueden corregir uno a uno y
+#: entidades candidatas a fusionar). No es un límite de seguridad.
+MAX_HECHOS_EN_FICHA = 50
+MAX_CANDIDATAS_DE_FUSION = 200
+
+
+def correccion_web_para(app: Any, user: Any, request: Any = None) -> Optional[dict]:
+    """`{urls, csrf_token, niveles, motivos_retractar, motivo_retractar}` o None.
+
+    Mismo criterio que `reevaluacion_para`: admin, hueco B encendido y las
+    rutas montadas de verdad (resueltas por NOMBRE). Si falta una, no se
+    ofrece ninguna: un formulario que daría 404 sería fingir la acción.
+    """
+    if user is None or not chassis._user_passes(user, "admin"):
+        return None
+    slot = _hueco("B")
+    if slot is None or not chassis.slot_enabled(slot):
+        return None
+    urls = {}
+    for clave, nombre in RUTAS_DE_CORRECCION:
+        try:
+            urls[clave] = str(app.url_path_for(nombre))
+        except Exception:  # noqa: BLE001 - ruta no montada: no se ofrece nada
+            return None
+    try:
+        urls["deshacer"] = str(app.url_path_for("chassis_operations_deshacer_confirmar"))
+    except Exception:  # noqa: BLE001
+        urls["deshacer"] = None
+    token = ""
+    if request is not None:
+        from app.routers.chassis_operations import _csrf  # noqa: PLC0415
+
+        token = _csrf(request)
+    from app.services import v3_correccion  # noqa: PLC0415
+
+    return {"urls": urls, "csrf_token": token, **v3_correccion.catalogo()}
+
+
+#: Avisos que la ficha sabe pintar tras una corrección: SOLO los del catálogo.
+def _aviso_de_correccion(codigo: Optional[str]) -> Optional[dict]:
+    if not codigo:
+        return None
+    from app import panel_errors  # noqa: PLC0415
+
+    frase = panel_errors.CATALOGO.get(str(codigo))
+    if frase is None:
+        return None
+    tipo = "ok" if codigo in ("CORRECTION_APPLIED", "CORRECTION_PENDING") else "error"
+    return {"tipo": tipo, "code": str(codigo), "message": frase}
+
+
+def ficha_de_correccion(request: Any, user: Any, provider: Any, node: dict) -> Optional[dict]:
+    """Lo que la ficha de UNA entidad necesita para pintar los formularios.
+
+    Todo sale de lo que ESTE lector ve (`provider` es el filtrado): los hechos
+    son los visibles de la entidad y las candidatas a fusión son las entidades
+    visibles del MISMO juego y el MISMO ámbito. El servidor lo vuelve a
+    comprobar al recibir el formulario; aquí sólo se decide qué ofrecer.
+    """
+    base = correccion_web_para(getattr(request, "app", None), user, request)
+    if base is None or not isinstance(node, dict):
+        return None
+    workspace = str(node.get("workspace") or "")
+    entity_id = str(node.get("entity_id") or node.get("id") or "")
+    if not workspace or not entity_id:
+        return None
+    hechos = []
+    try:
+        crudos = provider.list_assertions(workspace, subject_entity_id=entity_id)
+    except Exception:  # noqa: BLE001 - sin hechos se ofrece lo demás
+        crudos = []
+    nombres: dict = {}
+    for a in list(crudos or [])[:MAX_HECHOS_EN_FICHA]:
+        objeto = a.get("object_entity_id")
+        if objeto not in nombres:
+            try:
+                otro = provider.entity(objeto) if objeto else None
+            except Exception:  # noqa: BLE001
+                otro = None
+            nombres[objeto] = (otro or {}).get("label") or str(objeto or "?")
+        hechos.append({
+            "id": a.get("assertion_id"),
+            "texto": " ".join(filter(None, [
+                str(node.get("label") or entity_id),
+                "no" if a.get("negated") else "",
+                str(a.get("predicate") or "?"),
+                nombres[objeto],
+            ])),
+            "nivel": a.get("visibility"),
+        })
+    candidatas = []
+    try:
+        items, _total = provider.list_entities(
+            workspace, limit=MAX_CANDIDATAS_DE_FUSION, offset=0)
+    except Exception:  # noqa: BLE001
+        items = []
+    for n in items or []:
+        nid = n.get("entity_id") or n.get("id")
+        if not nid or nid == entity_id:
+            continue
+        if n.get("partida_id") != node.get("partida_id"):
+            continue
+        candidatas.append({"id": nid, "nombre": n.get("label") or nid,
+                           "tipo": n.get("type") or ""})
+    candidatas.sort(key=lambda c: (str(c["nombre"]).lower(), str(c["id"])))
+    consulta = getattr(request, "query_params", {}) or {}
+    apply_id = str(consulta.get("apply") or "")
+    pendiente = str(consulta.get("pendiente") or "")
+    return {
+        **base,
+        "entidad": {
+            "id": entity_id,
+            "nombre": node.get("label") or entity_id,
+            "tipo": node.get("type") or "",
+            "alias": ", ".join(str(x) for x in (node.get("aliases") or [])),
+            "nivel": node.get("visibility"),
+        },
+        "hechos": hechos,
+        "candidatas": candidatas,
+        "aviso": _aviso_de_correccion(consulta.get("correccion")),
+        "apply_id": apply_id if apply_id.startswith("apply:") else "",
+        "pendiente": pendiente if pendiente.startswith("correccion:") else "",
+    }
+
+
+__all__ = ["CORRECCIONES", "RUTAS_DE_CORRECCION", "correccion_web_para",
+           "correcciones_para", "ficha_de_correccion", "handles_de_documentos",
            "reevaluacion_para", "ve_procedencia"]

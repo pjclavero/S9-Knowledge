@@ -73,6 +73,7 @@ from .provenance import (
 from .rollback import (
     ACTION_FORGET_APPLIED,
     ACTION_PURGE_PROVENANCE,
+    ACTION_RESTORE_PROPERTIES,
     RollbackDocument,
     RollbackInstruction,
     RollbackNotReconstructible,
@@ -1022,6 +1023,20 @@ def execute_rollback(
                 "result": filas,
             }
         )
+        if instruction.action == ACTION_RESTORE_PROPERTIES and not any(
+            int(f.get("restauradas") or 0) > 0 for f in filas
+        ):
+            # Carril E: la restauracion esta guardada por la version y el sello
+            # que dejo el cambio. Cero filas = otra escritura lo movio despues
+            # (o ya no esta): no se pisa, y se dice. Mismo canal que una
+            # instruccion no reconstruible -> desenlace `INCOMPLETE`.
+            motivo = (
+                f"{instruction.operation_id}: {ACTION_RESTORE_PROPERTIES} no "
+                "restauro nada: el objeto ya no esta como lo dejo el cambio "
+                "(otra escritura posterior lo modifico)"
+            )
+            report.unrecoverable.append(motivo)
+            report.not_reconstructible.append(motivo)
 
     report.residues = residues(runner, doc)
     # Canal SEPARADO, a proposito: lo que otro apply dejo se VE pero no decide

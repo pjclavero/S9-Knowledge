@@ -261,7 +261,21 @@ def _verificar_operacion(driver: Any, op: dict, workspace: str) -> Optional[Efec
         if not filas:
             return EfectoAusente(op_id, tipo, CODE_EFFECT_MISSING, identidad,
                                  "la afirmacion que se iba a cerrar no esta en el grafo")
-        if str(filas[0].get("status") or "") != "SUPERSEDED":
+        # Carril E: el estado ESPERADO es el que el payload fija (una
+        # retractacion deja `RETRACTED`, no `SUPERSEDED`). Un override de
+        # visibilidad no cambia el estado: lo que se comprueba es que la
+        # version avanzo, igual que en `UPDATE_ENTITY`.
+        estado_esperado = _payload(op).get("status")
+        if estado_esperado is None and _payload(op).get("visibility_override") is not None:
+            esperada = op.get("expected_version")
+            try:
+                if esperada is not None and int(filas[0].get("version") or 0) <= int(esperada):
+                    return EfectoAusente(op_id, tipo, CODE_EFFECT_MISSING, identidad,
+                                         "la version de la afirmacion no avanzo")
+            except (TypeError, ValueError):  # pragma: no cover - fila corrupta
+                pass
+            return None
+        if str(filas[0].get("status") or "") != str(estado_esperado or "SUPERSEDED"):
             return EfectoAusente(op_id, tipo, CODE_EFFECT_MISSING, identidad,
                                  "la afirmacion sigue sin su vigencia cerrada")
         return None

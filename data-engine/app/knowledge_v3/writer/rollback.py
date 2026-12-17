@@ -227,6 +227,32 @@ def build_rollback(
                 doc.unrecoverable.append(
                     f"{op.operation_id}: no se leyo el valor previo de {missing}"
                 )
+            # Carril E: las aristas proyectadas que este cierre modifico. Van
+            # DESPUES del nodo en el documento (el orden entre restauraciones
+            # es indiferente: ninguna borra). `idempotency_key` es la de la
+            # OPERACION, no la de la arista: la arista conserva la suya de
+            # alta, y si se pusiera aqui la familia de residuos la tomaria por
+            # algo de este apply que deberia haber desaparecido.
+            for proyeccion in getattr(op, "projections", None) or []:
+                doc.instructions.append(
+                    RollbackInstruction(
+                        operation_id=op.operation_id,
+                        action=ACTION_RESTORE_PROPERTIES,
+                        target_id=proyeccion.get("subject"),
+                        detail={
+                            "kind": "RELATIONSHIP",
+                            "subject": proyeccion.get("subject"),
+                            "predicate": proyeccion.get("predicate"),
+                            "object": proyeccion.get("object"),
+                            "edge_idempotency_key": proyeccion.get("edge_idempotency_key"),
+                            "restore": dict(proyeccion.get("restore") or {}),
+                            "changed": dict(proyeccion.get("changed") or {}),
+                            "workspace": view.workspace,
+                            "partida_id": op.partida_id,
+                            "idempotency_key": op.idempotency_key,
+                        },
+                    )
+                )
         else:  # SIMULATED u otro: no escribio nada, no hay nada que deshacer.
             continue
         # La marca de idempotencia vive en el grafo (`V3AppliedOperation`) y es
@@ -568,9 +594,118 @@ def rollback_query(instruction: RollbackInstruction) -> RollbackQuery:
             key,
             contexto=instruction.operation_id,
         )
+    if instruction.action == ACTION_RESTORE_PROPERTIES:
+        return restore_properties_query(instruction)
     raise RollbackNotReconstructible(
         f"{instruction.operation_id}: {instruction.action} no se traduce a "
-        "consulta (RESTORE_PROPERTIES lo decide el operador con el estado previo)"
+        "consulta"
+    )
+
+
+def _restauracion(
+    detail: dict[str, Any], instruction: RollbackInstruction, *, exige_version: bool
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """`(changed, restore)` validados, o `RollbackNotReconstructible`.
+
+    Solo se restaura lo que se sabe restaurar: TODA propiedad cambiada tiene
+    que traer su valor previo (aunque sea `None`, que es «no existia»), y
+    tiene que estar en la lista blanca `cypher.RESTORABLE_PROPS`. Un documento
+    que no lo cumple --por ejemplo uno emitido antes de que el executor leyera
+    las previas, con `restore = {version, state_hash}`-- se declara no
+    reconstruible en vez de restaurar a medias.
+    """
+    changed = detail.get("changed")
+    restore = detail.get("restore")
+    if not isinstance(changed, dict) or not isinstance(restore, dict) or not changed:
+        raise RollbackNotReconstructible(
+            f"{instruction.operation_id}: la restauracion no trae que se cambio "
+            "ni su valor previo"
+        )
+    if exige_version and "version" not in changed:
+        raise RollbackNotReconstructible(
+            f"{instruction.operation_id}: la restauracion no trae la version que "
+            "dejo el cambio; sin ella no se puede comprobar que nadie lo movio"
+        )
+    if "updated_at" not in changed:
+        raise RollbackNotReconstructible(
+            f"{instruction.operation_id}: la restauracion no trae el sello "
+            "`updated_at` del cambio"
+        )
+    faltan = sorted(set(changed) - set(restore))
+    if faltan:
+        raise RollbackNotReconstructible(
+            f"{instruction.operation_id}: no se leyo el valor previo de {faltan}"
+        )
+    ajenas = sorted(k for k in changed if k not in cypher_mod.RESTORABLE_PROPS)
+    if ajenas:
+        raise RollbackNotReconstructible(
+            f"{instruction.operation_id}: {ajenas} no son restaurables"
+        )
+    return changed, restore
+
+
+def restore_properties_query(instruction: RollbackInstruction) -> RollbackQuery:
+    """Carril E · G-1 de un cierre, una edicion, una fusion o un override.
+
+    Vuelve a fijar el VALOR PREVIO de cada propiedad que el cambio fijo. Solo
+    si el objeto sigue EXACTAMENTE como el cambio lo dejo (misma `version` y
+    mismo `updated_at` en un nodo; mismo `updated_at` en una arista): si otra
+    escritura lo movio despues, la consulta no casa ninguna fila, la
+    reversion lo cuenta como no reconstruible (`INCOMPLETE`) y no pisa lo que
+    escribio otro. Localizacion por identidad durable, nunca `elementId`.
+    """
+    detail = dict(instruction.detail)
+    workspace = _require(detail, "workspace", instruction)
+    if detail.get("kind") == "RELATIONSHIP":
+        changed, restore = _restauracion(detail, instruction, exige_version=False)
+        subject = _require(detail, "subject", instruction)
+        obj = _require(detail, "object", instruction)
+        predicate = cypher_mod.safe_token(
+            _require(detail, "predicate", instruction), "predicate"
+        )
+        clave = _require(detail, "edge_idempotency_key", instruction)
+        scope, params = _scope_clause("r", detail, instruction)
+        sets = ", ".join(f"r.{k} = $r_{k}" for k in sorted(changed))
+        params.update({f"r_{k}": restore.get(k) for k in changed})
+        params.update({
+            "subject": subject, "object": obj, "ws": workspace, "key": clave,
+            "guard_updated_at": changed["updated_at"],
+        })
+        return RollbackQuery(
+            f"MATCH (a:{cypher_mod.LABEL_ENTITY} {{entity_id: $subject, workspace: $ws}})"
+            f"-[r:{predicate} {{workspace: $ws, idempotency_key: $key}}]->"
+            f"(b:{cypher_mod.LABEL_ENTITY} {{entity_id: $object, workspace: $ws}}) "
+            f"WHERE {scope} AND r.updated_at = $guard_updated_at "
+            f"SET {sets} RETURN count(r) AS restauradas",
+            params,
+        )
+    changed, restore = _restauracion(detail, instruction, exige_version=True)
+    node_id = instruction.target_id
+    if not node_id:
+        raise RollbackNotReconstructible(
+            f"{instruction.operation_id}: sin identificador durable del nodo"
+        )
+    label = _require(detail, "label", instruction)
+    id_field = DELETABLE_NODE_LABELS.get(label)
+    if id_field is None:
+        raise RollbackNotReconstructible(
+            f"{instruction.operation_id}: etiqueta {label!r} fuera de la lista blanca"
+        )
+    etiqueta = cypher_mod.safe_token(label, "label")
+    scope, params = _scope_clause("n", detail, instruction)
+    sets = ", ".join(f"n.{k} = $r_{k}" for k in sorted(changed))
+    params.update({f"r_{k}": restore.get(k) for k in changed})
+    params.update({
+        "id": node_id, "ws": workspace,
+        "guard_version": changed["version"],
+        "guard_updated_at": changed["updated_at"],
+    })
+    return RollbackQuery(
+        f"MATCH (n:{etiqueta} {{{id_field}: $id, workspace: $ws}}) "
+        f"WHERE {scope} AND n.version = $guard_version "
+        "AND n.updated_at = $guard_updated_at "
+        f"SET {sets} RETURN count(n) AS restauradas",
+        params,
     )
 
 
@@ -588,6 +723,7 @@ __all__ = [
     "RollbackQuery",
     "RollbackNotReconstructible",
     "rollback_query",
+    "restore_properties_query",
     "DELETABLE_NODE_LABELS",
     "delete_node_query",
     "scope_clause",

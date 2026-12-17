@@ -55,6 +55,13 @@
   </section>
   {% endif %}
 
+  {# Carril E: corregir lo YA APLICADO (editar, retractar, fusionar,
+     visibilidad). Los formularios viven en la plantilla del hueco B: son
+     capacidades declaradas de Operaciones, no de esta ficha. #}
+  {% if correccion_web %}
+  {% include "chassis/operations_correcciones.html" %}
+  {% endif %}
+
   <details>
     <summary style="cursor:pointer;color:#888;">Datos técnicos</summary>
     <pre id="entity-tech"></pre>
