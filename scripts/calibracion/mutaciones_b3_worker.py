@@ -362,8 +362,8 @@ def _mo2_cliente_no_llega_a_la_config(t):
 
 def _mo3_error_tragado(t):
     """El transporte se traga el fallo de Ollama y devuelve una respuesta vacia."""
-    ancla = ("        except Exception as exc:  # noqa: BLE001 - cualquier fallo de "
-             "transporte abre el circuito\n")
+    ancla = ("        except Exception as exc:  # noqa: BLE001 - todo fallo de "
+             "transporte CUENTA\n")
     return mutar_en_funcion(
         t, "_transporte", ancla,
         ancla + '            return {"response": "{}", "model": self.config.model}\n')
@@ -371,16 +371,17 @@ def _mo3_error_tragado(t):
 
 def _mo4_sin_circuito(t):
     """Un fallo no abre el circuito: se reintenta por episodio."""
-    return mutar_en_funcion(t, "_transporte", "            self.caido = SIN_RESPUESTA\n",
-                            "            pass\n")
+    return mutar_en_funcion(t, "_transporte", "                self.caido = SIN_RESPUESTA\n",
+                            "                pass\n")
 
 
 def _mo5_sin_presupuesto(t):
     """Cada llamada usa el plazo de la configuracion, sin acotarlo a lo que queda."""
     return mutar_en_funcion(
         t, "_transporte",
-        "            return self._base(url, payload, min(float(timeout), self._techo, restante))\n",
-        "            return self._base(url, payload, float(timeout))\n")
+        "            respuesta = self._base(url, payload, min(float(timeout), self._techo, "
+        "restante))\n",
+        "            respuesta = self._base(url, payload, float(timeout))\n")
 
 
 def _mo6_sin_glosario_sigue_bloqueando(t):

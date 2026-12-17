@@ -418,6 +418,57 @@ def _resumen(**kw):
     return base
 
 
+# ===========================================================================
+# 6. Carril B: con la cola del worker, la ingesta se escribe POR FRAGMENTOS
+# ===========================================================================
+
+def test_con_la_cola_cada_fragmento_queda_como_trabajo_terminado_para_aceptarse(
+        juego_sin_glosario, monkeypatch, tmp_path):
+    import os
+
+    from jobs import job_store
+
+    _con_ollama(monkeypatch, tmp_path, _modelo_que_contesta,
+                S9K_INGEST_EPISODIOS_POR_LOTE="1")
+    monkeypatch.setenv("S9K_V3_REVIEW_PROPOSALS_DIR",
+                       os.environ.get("S9K_V3_REVIEW_PROPOSALS_DIR")
+                       or str(tmp_path / "propuestas"))
+    cola = str(tmp_path / "jobs.db")
+    job_store.init_db(cola)
+    padre = job_store.create_job("ws-semantica", job_type="ingest_v3",
+                                 payload=dict(juego_sin_glosario), db_path=cola)
+
+    r = ingest_v3.handle_ingest_v3(dict(juego_sin_glosario), job_id=padre, cola=cola)
+
+    lotes = r.get("por_lotes") or {}
+    assert lotes.get("total", 0) > 1 and lotes["estado"] == "COMPLETO", lotes
+    filas = [f for f in job_store.list_jobs(job_type="ingest_v3", db_path=cola)
+             if f["job_id"].startswith(padre + "-l")]
+    assert len(filas) == lotes["total"], (
+        "ESCRITURA NO PROGRESIVA: %d filas de fragmento para %d fragmentos"
+        % (len(filas), lotes["total"]))
+    for fila in filas:
+        assert fila["status"] == "complete" and fila["finished_at"], fila
+        resultado = json.loads(fila["result_json"])
+        # C4 de la aceptacion automatica exige el bloque `visibilidad`.
+        assert isinstance(resultado.get("visibilidad"), dict), resultado
+        assert resultado["revision"]["job_id"] == fila["job_id"], resultado["revision"]
+    progreso = json.loads(job_store.get_job(padre, db_path=cola)["progress_json"])
+    assert progreso["version"] == 1 and progreso["estado"] == "COMPLETO", progreso
+    assert progreso["fragmentos"]["hechos"] == progreso["fragmentos"]["total"]
+    assert progreso["modelo"] == MODELO, progreso
+    assert r["resumen"]["menciones"] >= 2, r["resumen"]
+    assert "continuacion" not in r
+
+
+def test_sin_la_cola_la_ingesta_con_ollama_es_la_de_siempre(
+        juego_sin_glosario, monkeypatch, tmp_path):
+    _con_ollama(monkeypatch, tmp_path, _modelo_que_contesta,
+                S9K_INGEST_EPISODIOS_POR_LOTE="1")
+    r = ingest_v3.handle_ingest_v3(juego_sin_glosario, job_id="job-sin-cola")
+    assert "por_lotes" not in r and "progreso" not in r
+
+
 def test_con_semantico_sin_glosario_no_decide_el_desenlace():
     _codigo, con = ingest_v3._desenlace(_resumen(), ["SIN_GLOSARIO"], semantico_activo=True)
     _codigo, sin = ingest_v3._desenlace(_resumen(), ["SIN_GLOSARIO"])

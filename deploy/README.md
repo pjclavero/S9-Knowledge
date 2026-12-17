@@ -655,6 +655,7 @@ reflexión, `subprocess` ni terceros.
 | `data-engine/app/knowledge_v3/proveedores_ia.py` | tablas `ia_*` (proveedores, funciones, política, decisiones) **dentro** de `review.sqlite3`; declarado, abre `mode=rw`/`mode=ro` sin crear el fichero ni `mkdir` (solo crea en desarrollo, sin declarar) | `S9K_V3_REVIEW_DATABASE_PATH` | STATE |
 | `viewer/app/health/storage.py` | `health.json` | `S9K_HEALTH_REPORT_PATH` | STATE |
 | `data-engine/app/jobs/job_store.py` | `jobs.db`, `-wal`, `-shm` | `S9K_JOBS_DB` | STATE |
+| `data-engine/app/jobs/progreso.py` | NADA nuevo: lee en SOLO LECTURA (`mode=ro`, URI de `sqlite_uri`) el acta de la aceptación automática (`aceptacion_corridas`) para publicar el progreso de una ingesta por fragmentos; las filas de fragmento y `progress`/`progress_json` las escribe `job_store` | `S9K_V3_REVIEW_DATABASE_PATH` (lectura) | STATE |
 | `data-engine/app/knowledge_v3/review_export.py`, `pipeline/*`, `ledger/store.py`, `writer/*` | propuestas, informes, ledger, auditoría del escritor | `S9K_V3_REVIEW_PROPOSALS_DIR` y rutas que se le pasan | STATE |
 | `data-engine/app/knowledge_v3/recortes.py` | F-2: el recorte PNG (gris, lado ≤ 800 px) de la región de cada fragmento con caja CITADO por una propuesta del paquete exportado (OCR de una imagen o de una página escaneada), escrito en la ingesta junto al paquete de revisión (escritura atómica, directorios 0700). Al terminar cada exportación se BORRAN (unlink) los recortes del juego que ya no cita ningún paquete. RETENCIÓN: el producto no quita paquetes ni retira fuentes, así que un recorte vive mientras su paquete exista (ver `docs/88`). Lo sirve el visor (`/v3/review/recorte` y `/panel/resultado/…/recorte`) con la MISMA autorización que el fragmento: quien no ve la aserción recibe 404 | `S9K_V3_REVIEW_PROPOSALS_DIR/recortes/<hash del juego>/<hash del juego y del fragmento>.png` | STATE |
 | `viewer/app/services/review_console.py` | almacén de laboratorio | `S9K_REVIEW_LAB_DIR` / tempdir; consola apagada por defecto | TMP |
@@ -1689,6 +1690,85 @@ una segunda versión en Jinja de ninguna de las dos unidades).
   queda huérfano y el siguiente arranque lo libera gastando un intento.
 * **Techo: no hay tiempo máximo por trabajo.** Un handler colgado sigue
   latiendo y bloquea la cola (un solo worker) hasta que alguien lo pare (F6).
+
+### Ingesta automática por fragmentos (carril B)
+
+Con el extractor semántico local (Ollama, `qwen2.5:7b`) cada episodio cuesta
+100-190 s (picos medidos de 589 s). Límites, todos en `worker.env`:
+
+| Variable | Defecto | Qué acota |
+|---|---|---|
+| `S9K_INGEST_MAX_SECONDS` | 7200 | plazo de UN trabajo; el semántico puede usar casi todo (90 %, o el plazo entero por fragmentos) |
+| `S9K_OLLAMA_TIMEOUT` | 900 | UNA llamada al modelo (el pico medido con margen) |
+| `S9K_INGEST_EPISODIOS_POR_LOTE` | 4 | episodios con texto de cada fragmento (1..64) |
+| `S9K_INGEST_MAX_CONTINUACIONES` | 20 | trabajos de continuación de un mismo documento |
+
+* **Contexto que cabe.** El prompt del extractor (~6-8k tokens + 3072 de
+  respuesta) no cabía en `num_ctx=4096`: Ollama lo recortaba por el principio
+  sin avisar. El defecto pasa a 16384 y el cliente amplía `num_ctx` por
+  petición si su estimación no cabe (`ollama_client.contexto_necesario`). Un
+  almacén de proveedores ya sembrado conserva sus valores (300 s / 4096): se
+  suben desde la web.
+* **Circuitos.** Tres fallos de transporte SEGUIDOS abren el circuito; un
+  timeout aislado no, y un éxito pone la cuenta a cero.
+* **Carga.** Sin ningún proveedor externo dado de alta, la carga del servidor
+  no bloquea la ingesta (ni espera ni `IA_LOCAL_BAJO_CARGA_RESERVADO`): no hay
+  a dónde derivar, así que se hace en local, más despacio.
+* **Escritura progresiva.** Con el carril semántico, el worker corre la
+  ingesta POR FRAGMENTOS (`knowledge_v3/pipeline/por_lotes.py`,
+  `jobs/progreso.py`): la fuente se normaliza (y se pasa por OCR) UNA vez, y
+  cada fragmento recorre la cadena entera y queda como un trabajo `ingest_v3`
+  terminado propio (título «… · fragmento i/n»). La aceptación automática del
+  visor (cada 20 s, reglas C1-C6) lo acepta y lo escribe en Neo4j mientras se
+  extrae el siguiente; antes de cada fragmento se relee el catálogo del grafo.
+  El `job_id` del fragmento es determinista (trabajo raíz + número + huella del
+  contenido) y es su **marca de hecho**: reanudar no rehace un fragmento
+  terminado. Si no cabe otro fragmento en el plazo, el trabajo se para limpio
+  y encola una **continuación** (mismo documento, `raiz` en el payload); si lo
+  mata el plazo a mitad de un fragmento, lo hecho se conserva y también se
+  continúa. Límite declarado: la correferencia no cruza la frontera de un
+  fragmento.
+* **OCR.** Un PDF escaneado o una imagen llegan al extractor semántico por el
+  mismo camino que un PDF con texto: cada página leída es un episodio
+  `OCR_TEXT`. El prompt envía como mucho 6000 caracteres por episodio; las
+  páginas más densas se cuentan en `episodios.recortados_para_el_modelo`.
+
+**Progreso** (`jobs.progress` 0..1 y `jobs.progress_json`, formato v1,
+documentado en `data-engine/app/jobs/progreso.py`):
+
+```json
+{"version": 1, "estado": "EN_CURSO|PARCIAL|COMPLETO", "raiz": "<job_id original>",
+ "fragmentos": {"hechos": 3, "total": 12, "en_este_intento": 3},
+ "episodios": {"hechos": 12, "total": 48, "recortados_para_el_modelo": 0},
+ "entidades": {"propuestas": 9, "aplicadas": 7, "en_revision_de_identidad": 1},
+ "relaciones": {"propuestas": 21, "aplicadas": 15, "en_revision": 2},
+ "proveedor": "ollama", "modelo": "qwen2.5:7b",
+ "segundos_por_fragmento": {"ultimo": 512.3, "medio": 498.0},
+ "ultimo_fragmento": "<job_id>", "lote_ids": ["<job_id>", "..."],
+ "aceptacion": {"fragmentos_procesados": 2}, "actualizado": "<ISO-8601 UTC>"}
+```
+
+`aplicadas`/`en_revision` salen del acta de la aceptación automática (lectura
+`mode=ro` de `review.sqlite3`); `null` = no se pudo leer, no «cero».
+
+**Cola de un juego entero.** `jobs.py encolar-juego --workspace <juego>
+[--simular]` (con `--partida P --sesion N` para el material de una partida)
+encola, con el mismo payload que el panel, todas las fuentes del juego sin un
+trabajo previo; el worker las procesa una tras otra. El catálogo de fuentes es
+del visor, así que se ejecuta como el usuario de servicio, con el entorno del
+visor y **su** intérprete (el de `data-engine` no trae `pydantic-settings` y la
+orden lo dice y sale):
+
+```bash
+sudo runuser -u s9knowledge -- bash -c 'set -a; . /etc/s9-knowledge/viewer.env; set +a;
+  exec <release>/viewer/.venv/bin/python <release>/data-engine/app/cli/jobs.py \
+  encolar-juego --workspace <juego> --simular'
+```
+
+(el entorno se carga DENTRO del proceso, sin pasar valores por la línea de
+órdenes).
+
+El botón equivalente en `/panel/operations` es del carril del visor.
 
 ### Estado compartido con el visor, y permisos
 
