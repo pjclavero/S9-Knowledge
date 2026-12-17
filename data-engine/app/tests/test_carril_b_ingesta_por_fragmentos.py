@@ -125,7 +125,7 @@ def test_el_texto_de_ocr_va_por_el_mismo_carril_semantico_y_de_evidencia():
     from knowledge_v3.engine.evidence import TEXTUAL_MODALITIES
     from knowledge_v3.extraction.semantic import SemanticEpisodeExtractor
 
-    assert "OCR_TEXT" in TEXTUAL_MODALITIES
+    assert {"OCR_TEXT"} <= TEXTUAL_MODALITIES  # pertenencia a un conjunto, no un mensaje
     pagina = SimpleNamespace(text="Sela Marrec vive en Vado Alto.", modality="OCR_TEXT",
                              table=None)
     assert SemanticEpisodeExtractor.supports(None, pagina) is True
