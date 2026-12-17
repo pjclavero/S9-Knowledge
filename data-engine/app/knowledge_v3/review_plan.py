@@ -635,6 +635,42 @@ def _fragmentos(decision: Mapping[str, Any]) -> list[str]:
     return [str(f) for f in (decision.get("evidence_fragment_ids") or []) if f]
 
 
+def relation_label_of(cuerpo: Mapping[str, Any], predicate: str) -> Optional[str]:
+    """`relation_label` de una relacion GENERICA aprobada, o `None`.
+
+    Solo cuenta con el predicado generico: un predicado especifico ya ES el
+    nombre de la relacion y no se le cuelga una segunda etiqueta.
+    """
+    from .generic_ontology import GENERIC_RELATION  # noqa: PLC0415
+
+    if predicate != GENERIC_RELATION:
+        return None
+    valor = " ".join(str(cuerpo.get("relation_label") or "").split())[:64]
+    return valor or None
+
+
+def _con_etiqueta(payload: dict[str, Any], etiqueta: Optional[str]) -> dict[str, Any]:
+    """El payload, con `relation_label` SOLO si hay etiqueta (forma de siempre si no)."""
+    if etiqueta:
+        payload["relation_label"] = etiqueta
+    return payload
+
+
+#: Campos de vigencia que el sellado acepta de la propuesta (los resolvio el
+#: motor sobre el texto; `review_export._temporal_of`).
+_VIGENCIA = ("valid_from", "valid_to", "event_time", "state", "calendar_id")
+
+
+def _vigencia(proposal: Mapping[str, Any]) -> dict[str, Any]:
+    temporal = (proposal.get("proposal") or {}).get("temporal")
+    if not isinstance(temporal, Mapping):
+        return {}
+    return {
+        k: str(temporal[k]) for k in _VIGENCIA
+        if isinstance(temporal.get(k), str) and temporal.get(k)
+    }
+
+
 def _razones(decision: Mapping[str, Any], por_politica: bool = False) -> list[str]:
     """Los motivos del motor, CONSERVADOS, mas los de la aprobacion.
 
@@ -672,6 +708,40 @@ def _afirmacion(
     """
     negado = bool((proposal.get("proposal") or {}).get("negated", False))
     epistemico = str(decision.get("epistemic_status") or UNKNOWN)
+    vigencia = _vigencia(proposal)
+    if vigencia:
+        # La VIGENCIA que el motor resolvio sobre el texto (desde/hasta/cuando)
+        # viaja ahora con la propuesta. Si no cabe en el contrato, la
+        # afirmacion se escribe SIN ella --como antes--, nunca se pierde entera.
+        try:
+            return _afirmacion_con(
+                contexto, proposal, decision, subject=subject, object_=object_,
+                predicate=predicate, direction=direction, now=now, negado=negado,
+                epistemico=epistemico, vigencia=vigencia,
+            )
+        except (V3ContractError, TypeError, ValueError):
+            pass
+    return _afirmacion_con(
+        contexto, proposal, decision, subject=subject, object_=object_,
+        predicate=predicate, direction=direction, now=now, negado=negado,
+        epistemico=epistemico, vigencia={},
+    )
+
+
+def _afirmacion_con(
+    contexto: Mapping[str, Any],
+    proposal: Mapping[str, Any],
+    decision: Mapping[str, Any],
+    *,
+    subject: str,
+    object_: str,
+    predicate: str,
+    direction: str,
+    now: str,
+    negado: bool,
+    epistemico: str,
+    vigencia: Mapping[str, str],
+) -> FactAssertion:
     documento = FactAssertion(
         contract_version=str(contexto.get("contract_version") or CONTRACT_VERSION),
         workspace=str(contexto["workspace"]),
@@ -696,22 +766,23 @@ def _afirmacion(
             direction=direction,
             negated=negado,
             partida_id=contexto.get("partida_id"),
+            relation_label=relation_label_of(proposal.get("proposal") or {}, predicate),
         ),
         subject_entity_id=subject,
         object_entity_id=object_,
         predicate=predicate,
         direction=direction,
-        # TEMPORALIDAD: no se inventa. La propuesta no lleva vigencias y la
-        # decision del motor tampoco viaja con ellas en su forma de contrato.
+        # TEMPORALIDAD: no se inventa. Solo la que el MOTOR resolvio sobre el
+        # texto y viaja en la propuesta (`proposal.temporal`); sin ella, `None`.
         # Una fecha plausible aqui seria una vigencia que nadie declaro.
-        valid_from=None,
-        valid_to=None,
+        valid_from=vigencia.get("valid_from"),
+        valid_to=vigencia.get("valid_to"),
         recorded_at=now,
         epistemic_status=epistemico,
         confidence=float(decision.get("confidence") or 0.0),
         status="ASSERTED" if epistemico == "ASSERTED" else "PROVISIONAL",
-        state=UNKNOWN,
-        event_time=None,
+        state=vigencia.get("state") or UNKNOWN,
+        event_time=vigencia.get("event_time"),
         negated=negado,
         collection_id=str(contexto["collection_id"]),
         game_profile=str(contexto["game_profile"]),
@@ -725,7 +796,7 @@ def _afirmacion(
         # operador algo que no se le pregunto.
         supersedes=None,
         superseded_by=None,
-        calendar_id=None,
+        calendar_id=vigencia.get("calendar_id"),
     )
     documento.validate()
     return documento
@@ -752,8 +823,12 @@ def _proyeccion(
     documento: Mapping[str, Any],
     altas_del_plan: frozenset[str] = frozenset(),
     bloqueos: Optional[Mapping[str, str]] = None,
+    etiqueta: Optional[str] = None,
 ) -> tuple[Optional[dict[str, Any]], Optional[str]]:
     """La arista de un hecho aprobado, o el CODIGO por el que no la hay.
+
+    `etiqueta`: el `relation_label` de una relacion generica descubierta; la
+    arista lo lleva como propiedad para que el grafo y el visor la nombren.
 
     Mismas reglas que `engine/planner.py`, no unas propias:
 
@@ -832,13 +907,13 @@ def _proyeccion(
             "decision_id": decision["decision_id"],
             "target_entity_id": sujeto,
             "assertion_id": afirmacion.assertion_id,
-            "payload": {
+            "payload": _con_etiqueta({
                 "predicate": documento["predicate"],
                 "direction": documento["direction"],
                 "subject_entity_id": sujeto,
                 "object_entity_id": objeto,
                 "negated": documento["negated"],
-            },
+            }, etiqueta),
             "evidence_fragment_ids": documento["evidence_fragment_ids"],
             "idempotency_key": "",  # la deriva `seal_plan`
             "expected_state": (
@@ -1009,6 +1084,19 @@ def _altas_aprobadas(
             # `engine/planner._payload_alta`: una lista vacia entraria en el
             # `state_hash` del nodo y haria distintos dos nodos iguales.
             payload["aliases"] = alias
+        # TIPO DESCUBIERTO Y ATRIBUTOS (revision 1 del motor). El subtipo es
+        # la clase fina que el texto da a la entidad ("Familia", "Religion",
+        # o una etiqueta nueva que el nucleo no tenia); los atributos son
+        # datos literales del texto ("edad: cuarenta anos"). Mismo criterio
+        # que los alias: la clave se OMITE si no hay valor.
+        subtipo = declarada.get("entity_subtype")
+        if isinstance(subtipo, str) and subtipo.strip():
+            payload["entity_subtype"] = subtipo.strip()[:64]
+        atributos = [
+            str(a) for a in (declarada.get("attributes") or ()) if str(a).strip()
+        ]
+        if atributos:
+            payload["attributes"] = atributos
         ops.append({
             "operation_id": f"op:alta:{entity_id}",
             "operation_type": "CREATE_ENTITY",
@@ -1237,7 +1325,7 @@ def seal_review_plan(
     omitidas: list[OmittedProjection] = []
     decisiones: list[dict[str, Any]] = []
     usadas: list[str] = []
-    pendientes: list[tuple[str, Any, Mapping[str, Any], dict[str, Any]]] = []
+    pendientes: list[tuple[str, Any, Mapping[str, Any], dict[str, Any], Optional[str]]] = []
 
     for propuesta in sorted(approved, key=lambda p: str(p.get("proposal_id") or "")):
         identificador = str(propuesta.get("proposal_id") or "")
@@ -1298,13 +1386,15 @@ def seal_review_plan(
             hubo_politica = True
         else:
             hubo_persona = True
+        etiqueta = relation_label_of(cuerpo, predicado)
         operaciones.append({
             "operation_id": f"op:{decision['claim_id']}:assert",
             "operation_type": "CREATE_ASSERTION",
             "decision_id": decision["decision_id"],
             "target_entity_id": None,
             "assertion_id": afirmacion.assertion_id,
-            "payload": {k: documento[k] for k in PAYLOAD_FIELDS if k in documento},
+            "payload": _con_etiqueta(
+                {k: documento[k] for k in PAYLOAD_FIELDS if k in documento}, etiqueta),
             "evidence_fragment_ids": documento["evidence_fragment_ids"],
             "idempotency_key": "",  # la deriva `seal_plan`
             "expected_state": "WOULD_CREATE",
@@ -1313,7 +1403,7 @@ def seal_review_plan(
         })
         # LA PROYECCION SE DECIDE MAS ABAJO, cuando ya se sabe que altas
         # entran en el plan: un extremo nuevo se ancla en SU alta (RC2-05).
-        pendientes.append((identificador, afirmacion, decision, documento))
+        pendientes.append((identificador, afirmacion, decision, documento, etiqueta))
         incluidas.append(identificador)
         usadas.append(decision_ids.get(identificador, ""))
 
@@ -1352,9 +1442,10 @@ def seal_review_plan(
     # por esta corrida y referenciados por una afirmacion que entra.
     en_plan = frozenset(altas_incluidas)
     ancladas_en_plan = False
-    for identificador, afirmacion, decision, documento in pendientes:
+    for identificador, afirmacion, decision, documento, etiqueta in pendientes:
         proyeccion, motivo = _proyeccion(
-            contexto_proyeccion, afirmacion, decision, documento, en_plan, bloqueos
+            contexto_proyeccion, afirmacion, decision, documento, en_plan, bloqueos,
+            etiqueta=etiqueta,
         )
         if proyeccion is not None:
             operaciones.append(proyeccion)

@@ -30,6 +30,17 @@ from .models import ReconcileResult, ReconcileStats
 
 RECONCILE_STEP = "reconcile.proposals"
 
+#: Campos de `metadata` con semantica abierta (subtipo descubierto, atributos
+#: literales, etiqueta de una relacion generica) que un grupo conserva aunque
+#: su primer miembro no los traiga.
+_OPEN_SEMANTIC_FIELDS = (
+    "entity_subtype",
+    "entity_subtype_discovered",
+    "entity_type_labels",
+    "entity_attributes",
+    "relation_label",
+)
+
 
 class ProposalReconciler:
     """Alinea propuestas que apuntan a la misma aparicion textual.
@@ -412,6 +423,16 @@ class ProposalReconciler:
     def _merged_metadata(self, docs: Iterable, id_getter) -> dict:
         docs = tuple(docs)
         base_metadata = without_reconciliation_metadata(docs[0].metadata)
+        # SEMANTICA ABIERTA DEL GRUPO. La base es la del primer miembro; si ese
+        # miembro (p. ej. el determinista) no trae subtipo, atributos o la
+        # etiqueta de una relacion generica, se toman del primero que SI los
+        # traiga. Antes se perdian al fundir y el tipo descubierto nunca
+        # llegaba al grafo.
+        for doc in docs[1:]:
+            meta = dict(doc.metadata or {})
+            for campo in _OPEN_SEMANTIC_FIELDS:
+                if campo not in base_metadata and campo in meta:
+                    base_metadata[campo] = meta[campo]
         origins: list[Origin] = []
         original_ids: set[str] = set()
         for doc in docs:

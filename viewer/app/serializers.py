@@ -45,6 +45,19 @@ def _confidence_label(confidence: float | None) -> str:
         return ""
 
 
+def _type_label_with_subtype(entity_type: str, subtype: Any) -> str:
+    """Tipo legible y, si el motor lo dio, su clase fina: "Grupo · Familia".
+
+    El subtipo es la etiqueta que el texto dio a la entidad (conocida o
+    descubierta). Si coincide con el tipo, no se repite.
+    """
+    base = entity_type_label(entity_type)
+    fino = str(subtype or "").strip()
+    if not fino or fino in (entity_type, base, "Other"):
+        return base
+    return f"{base} · {fino}"
+
+
 def serialize_node(node: dict[str, Any]) -> dict[str, Any]:
     """Convierte un nodo crudo (mock o Neo4j) en la forma humana usada por la API/UI."""
     node = dict(node)
@@ -71,7 +84,10 @@ def serialize_node(node: dict[str, Any]) -> dict[str, Any]:
         "entity_id": node.get("entity_id") or "",
         "label": name,
         "type": entity_type,
-        "type_label": node.get("type_label") or entity_type_label(entity_type),
+        "type_label": node.get("type_label") or _type_label_with_subtype(
+            entity_type, node.get("entity_subtype")),
+        "subtype": node.get("entity_subtype") or "",
+        "attributes": [str(a) for a in (node.get("attributes") or []) if str(a).strip()],
         "description": node.get("description") or "",
         "short_summary": node.get("short_summary") or node.get("summary") or "",
         "aliases": node.get("aliases") or [],

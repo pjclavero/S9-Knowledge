@@ -365,11 +365,15 @@ class KnowledgePipeline:
                 SemanticEpisodeExtractor(
                     self._ollama_port(cfg.ollama_client),
                     emit_abstention_on_failure=cfg.semantic_abstain_on_failure,
+                    document_context=cfg.document_context,
                 )
             )
         if cfg.wants_external:
             extractors.append(
-                SemanticEpisodeExtractor(self._external_port(cfg.external_port))
+                SemanticEpisodeExtractor(
+                    self._external_port(cfg.external_port),
+                    document_context=cfg.document_context,
+                )
             )
         if cfg.wants_local_extractors and cfg.with_temporal:
             extractors.append(TemporalExtractor())
@@ -382,6 +386,24 @@ class KnowledgePipeline:
                 "una cadena sin extractor no es una cadena degradada, es ninguna",
             )
         return ExtractionPipeline(tuple(extractors))
+
+    def document_context(self) -> dict:
+        """Contexto de documento acumulado por los extractores semanticos.
+
+        `{source_asset_id: [(superficie, tipo), ...]}`. Lo lee `por_lotes` para
+        sembrar el fragmento SIGUIENTE: sin el, la correferencia y el
+        reconocimiento de una entidad ya nombrada no cruzaban la frontera de un
+        fragmento (limite declarado del carril B).
+        """
+        out: dict = {}
+        for extractor in getattr(self._extraction, "extractors", ()) or ():
+            leer = getattr(extractor, "document_context", None)
+            if not callable(leer):
+                continue
+            for clave, lista in leer().items():
+                destino = out.setdefault(clave, [])
+                destino.extend(lista)
+        return out
 
     # -- etapas --------------------------------------------------------------
     def normalize(self, case: SourceCase, run: SourceRun) -> None:

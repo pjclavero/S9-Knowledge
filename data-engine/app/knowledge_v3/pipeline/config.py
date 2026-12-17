@@ -84,6 +84,11 @@ class PipelineConfig:
     #: revision de propuestas vacias. El fallo NO se calla: queda en los
     #: diagnosticos y el informe lo declara (`OLLAMA_NO_DISPONIBLE`).
     semantic_abstain_on_failure: bool = True
+    #: CONTEXTO DE DOCUMENTO que siembra el extractor semantico: `{source_asset_id:
+    #: [(superficie, tipo), ...]}` de lo que fragmentos ANTERIORES del mismo
+    #: documento ya anclaron (`por_lotes` lo pasa de un fragmento al siguiente).
+    #: `None` = sin siembra (el contexto se acumula igual dentro de la corrida).
+    document_context: Optional[dict] = None
     #: `ProviderPort` del carril externo (`NvidiaProviderPort` en produccion, un
     #: doble guionizado en pruebas). Antes era un `ExternalProposalPort`: ese
     #: puerto solo servia al extractor LEGACY, que la cadena V3 ya no monta.

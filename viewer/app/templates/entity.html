@@ -23,6 +23,12 @@
       <div class="field-label">Alias</div>
       <div class="field-value">{{ entity.aliases | join(', ') if entity.aliases else '—' }}</div>
     </div>
+    {% if entity.attributes %}
+    <div class="field">
+      <div class="field-label">Atributos</div>
+      <div class="field-value">{{ entity.attributes | join('; ') }}</div>
+    </div>
+    {% endif %}
     <div class="field">
       <div class="field-label">Fuente</div>
       <div class="field-value">{{ entity.source_document or '—' }}</div>

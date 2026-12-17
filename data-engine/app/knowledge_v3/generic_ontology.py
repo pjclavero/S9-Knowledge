@@ -1,5 +1,13 @@
 # -*- coding: utf-8 -*-
-"""Ontologia GENERICA del nucleo: una sola fuente para cualquier juego de rol.
+"""Ontologia GENERICA del nucleo: una sola fuente para CUALQUIER mundo.
+
+Un solo motor para juegos de rol, novelas de cualquier genero, documentacion
+historica y mundos reales o ficticios. Ningun corpus de prueba condiciona esta
+tabla: los seis tipos y los predicados del nucleo son el PUNTO DE PARTIDA, no
+el limite. Lo que un modelo descubre y el nucleo no nombra se conserva con su
+etiqueta propia (subtipo descubierto en la mencion, `relation_label` en la
+relacion), y esa etiqueta llega al grafo como propiedad consultable
+(`entity_subtype`, `relation_label`).
 
 Por que existe
 --------------
@@ -23,12 +31,15 @@ titulos, facciones, calendarios) siguen siendo DATOS del perfil, nunca codigo.
 Que NO cambia
 -------------
 * El catalogo de tipos del contrato congelado (`_common-v3.schema.json`)
-  sigue teniendo seis tipos. Los tipos finos que pide un juego de rol
-  (criatura, deidad, raza, cultura, regla...) son SUBTIPOS: se proyectan sobre
-  el tipo canonico mas cercano y su etiqueta original viaja en `metadata`, el
-  unico bloque abierto de la familia `v3-internal-v1`. Lo que no se puede
-  proyectar queda SIN tipo (`type_candidates: []`, que el contrato admite y
-  prefiere a tipar mal) y con subtipo `Other`: se conserva, no se descarta.
+  sigue teniendo seis tipos. Los tipos finos que pide cualquier mundo
+  (criatura, deidad, familia, religion, costumbre, periodo, regla...) son
+  SUBTIPOS: se proyectan sobre el tipo canonico mas cercano y su etiqueta
+  original viaja en `metadata` (el unico bloque abierto de la familia
+  `v3-internal-v1`) y, al dar de alta la entidad, como propiedad
+  `entity_subtype` del nodo. Una etiqueta que la tabla no conoce se conserva
+  COMO subtipo descubierto (`effective_subtype`); el prompt pide al modelo el
+  tipo canonico mas cercano para ella, y solo si ni eso cabe queda SIN tipo
+  (`type_candidates: []`, que el contrato admite y prefiere a tipar mal).
 * El motor (`engine/`) no lee esta tabla: sigue eligiendo entre los
   candidatos del extractor con la ontologia del perfil efectivo. Aqui no hay
   ni una regla sobre el TEXTO; las tablas de etiquetas traducen lo que un
@@ -54,7 +65,12 @@ from typing import Any, Iterable, Mapping, Optional
 #: No sustituye a `GameProfile.core_ontology_version` (el motor la contrasta con
 #: `EngineConfig.ontology_version` y cambiarla en silencio romperia esa
 #: comprobacion para quien la fije); se declara al lado.
-CORE_ONTOLOGY_VERSION = "core-2.0.0"
+#: core-2.1.0: subtipos genericos de familia, gobierno, religion, creencia,
+#: costumbre, titulo, atributo y periodo; predicados de jerarquia
+#: (SUBORDINATE_OF/SUPERIOR_OF, HOLDS_TITLE), tiempo (PRECEDES/FOLLOWS,
+#: SUCCESSOR_OF), territorio (BORDERS, ORIGINATES_FROM), linaje
+#: (DESCENDS_FROM), vinculo personal (FRIEND_OF) y practica (PRACTICES).
+CORE_ONTOLOGY_VERSION = "core-2.1.0"
 
 #: Catalogo canonico del contrato congelado. NO se amplia aqui.
 CANONICAL_ENTITY_TYPES: tuple[str, ...] = (
@@ -71,37 +87,54 @@ GENERIC_RELATION = "RELATED_TO"
 OTHER_SUBTYPE = "Other"
 
 # --------------------------------------------------------------------------
-# Tipos de entidad: subtipos genericos de rol -> tipo canonico
+# Tipos de entidad: subtipos genericos -> tipo canonico
 # --------------------------------------------------------------------------
-#: Subtipo -> tipo canonico del contrato (o `None` = sin tipo).
+#: Subtipo -> tipo canonico del contrato (o `None` = sin tipo). Genericos de
+#: cualquier dominio (rol, novela, historia, mundo real o ficticio).
 ENTITY_SUBTYPES: dict[str, Optional[str]] = {
     "Character": "Character",
     "Creature": "Character",
     "Deity": "Character",
     "Location": "Location",
     "Faction": "Faction",
+    "Family": "Faction",
+    "Government": "Faction",
     "Race": "Faction",
     "Culture": "Faction",
     "Object": "Object",
     "Event": "Event",
+    "Period": "Event",
     "Concept": "Concept",
+    "Religion": "Concept",
+    "Belief": "Concept",
+    "Custom": "Concept",
+    "Title": "Concept",
+    "Attribute": "Concept",
     "Rule": "Concept",
     OTHER_SUBTYPE: None,
 }
 
-#: Descripcion de cada subtipo, para el prompt. Generica: ningun juego.
+#: Descripcion de cada subtipo, para el prompt. Generica: ningun mundo.
 ENTITY_SUBTYPE_DESCRIPTIONS: dict[str, str] = {
-    "Character": "personaje: persona con nombre, PJ o PNJ",
-    "Creature": "criatura o monstruo individual con nombre",
+    "Character": "persona o personaje con nombre (real o ficticio)",
+    "Creature": "criatura, animal o ser individual con nombre",
     "Deity": "deidad, dios, espiritu o ser venerado",
-    "Location": "lugar: ciudad, region, reino, edificio, plano",
-    "Faction": "organizacion o faccion: clan, casa, gremio, orden, ejercito, secta",
+    "Location": "lugar: ciudad, region, territorio, pais, edificio, accidente geografico, plano",
+    "Faction": "organizacion o grupo: clan, casa, gremio, orden, ejercito, partido, empresa",
+    "Family": "familia, linaje familiar o dinastia",
+    "Government": "gobierno, estado, reino o institucion politica (como organizacion)",
     "Race": "raza, especie o linaje (como colectivo)",
-    "Culture": "cultura, pueblo o nacion (como colectivo)",
-    "Object": "objeto: arma, artefacto, reliquia, documento",
-    "Event": "evento: batalla, guerra, ceremonia, catastrofe",
-    "Concept": "concepto abstracto, titulo o idea",
-    "Rule": "regla, hechizo, habilidad, tecnica o mecanica del juego",
+    "Culture": "cultura, pueblo, etnia o nacion (como colectivo)",
+    "Object": "objeto: arma, artefacto, vehiculo, documento, obra",
+    "Event": "acontecimiento: batalla, guerra, tratado, ceremonia, catastrofe, suceso historico",
+    "Period": "epoca, era, periodo o etapa de una cronologia",
+    "Concept": "concepto abstracto o idea",
+    "Religion": "religion, culto o iglesia (como sistema de creencias)",
+    "Belief": "mito, mitologia, leyenda, creencia o supersticion",
+    "Custom": "costumbre, tradicion, rito, ley o norma social",
+    "Title": "titulo, cargo o rango",
+    "Attribute": "atributo, capacidad o caracteristica con nombre propio",
+    "Rule": "regla, sistema, hechizo, habilidad, tecnica o mecanica (de un juego o de un mundo)",
     OTHER_SUBTYPE: "otra cosa con nombre que no encaja en ninguna categoria",
 }
 
@@ -133,27 +166,57 @@ _register_type("Location", "lugar", "location", "place", "ubicacion", "region", 
                "city", "pueblo_lugar", "aldea", "village", "reino", "kingdom", "pais",
                "country", "provincia", "province", "castillo", "castle", "templo", "temple",
                "edificio", "building", "plano", "plane", "mundo", "world", "planeta",
-               "planet", "territorio", "territory", "zona", "area", "geografia")
+               "planet", "territorio", "territory", "zona", "area", "geografia",
+               "continente", "continent", "isla", "island", "rio", "river", "montana",
+               "mountain", "cordillera", "bosque", "forest", "mar", "sea", "lago", "lake",
+               "desierto", "desert", "valle", "valley", "estructura", "structure",
+               "fortaleza", "fortress", "puerto", "port", "calle", "street", "barrio",
+               "district", "estado_lugar", "condado", "county", "comarca")
 _register_type("Faction", "faccion", "faction", "organizacion", "organization",
-               "organisation", "grupo", "group", "clan", "casa", "house", "familia_noble",
+               "organisation", "grupo", "group", "clan", "casa", "house",
                "gremio", "guild", "orden", "order", "secta", "sect", "culto", "cult",
                "ejercito", "army", "compania", "company", "hermandad", "brotherhood",
-               "consejo", "council", "escuela", "school", "dinastia", "dynasty",
-               "partido", "party", "tribu", "tribe")
+               "consejo", "council", "escuela", "school",
+               "partido", "party", "tribu", "tribe", "empresa", "corporation",
+               "institucion", "institution", "sociedad", "society", "banda", "gang")
+_register_type("Family", "familia", "family", "familia_noble", "dinastia", "dynasty",
+               "estirpe_familiar", "saga_familiar", "casa_noble", "noble_house")
+_register_type("Government", "gobierno", "government", "estado", "state", "imperio",
+               "empire", "republica", "republic", "monarquia", "monarchy", "senado",
+               "senate", "parlamento", "parliament", "corte", "court", "administracion")
 _register_type("Race", "raza", "race", "especie", "species", "linaje", "lineage", "estirpe")
 _register_type("Culture", "cultura", "culture", "pueblo", "people", "nacion", "nation",
                "etnia", "ethnicity", "civilizacion", "civilization")
 _register_type("Object", "objeto", "object", "item", "artefacto", "artifact", "artefact",
                "arma", "weapon", "armadura", "armor", "armour", "reliquia", "relic",
                "documento", "document", "libro", "book", "tesoro", "treasure",
-               "vehiculo", "vehicle", "nave", "ship", "herramienta", "tool")
+               "vehiculo", "vehicle", "nave", "ship", "herramienta", "tool",
+               "obra", "work", "carta", "letter", "mapa", "map", "moneda", "coin")
 _register_type("Event", "evento", "event", "suceso", "batalla", "battle", "guerra", "war",
                "ceremonia", "ceremony", "catastrofe", "catastrophe", "festival",
                "torneo", "tournament", "asedio", "siege", "boda", "wedding",
-               "funeral", "conflicto", "conflict", "acontecimiento")
-_register_type("Concept", "concepto", "concept", "idea", "titulo", "title", "cargo",
-               "rank", "rango", "virtud", "virtue", "filosofia", "philosophy",
-               "religion", "fe", "faith", "ley", "law", "idioma", "language", "lengua")
+               "funeral", "conflicto", "conflict", "acontecimiento", "tratado", "treaty",
+               "revolucion", "revolution", "rebelion", "rebellion", "coronacion",
+               "coronation", "viaje", "journey", "expedicion", "expedition",
+               "suceso_historico", "historical_event", "hecho_historico")
+_register_type("Period", "periodo", "period", "epoca", "era", "edad", "age",
+               "cronologia", "chronology", "reinado", "reign", "dinastia_periodo",
+               "siglo", "century", "etapa")
+_register_type("Concept", "concepto", "concept", "idea", "virtud", "virtue",
+               "filosofia", "philosophy", "idioma", "language", "lengua", "ciencia",
+               "science", "arte", "art", "doctrina", "doctrine", "ideologia", "ideology")
+_register_type("Religion", "religion", "fe", "faith", "iglesia", "church", "credo",
+               "creed", "panteon", "pantheon")
+_register_type("Belief", "creencia", "belief", "mito", "myth", "mitologia", "mythology",
+               "leyenda", "legend", "supersticion", "superstition", "profecia", "prophecy")
+_register_type("Custom", "costumbre", "custom", "tradicion", "tradition", "rito", "rite",
+               "ley", "law", "norma", "norm", "codigo", "code", "etiqueta_social",
+               "festividad", "holiday")
+_register_type("Title", "titulo", "title", "cargo", "rank", "rango", "puesto", "position",
+               "oficio", "office", "grado", "dignidad")
+_register_type("Attribute", "atributo", "attribute", "caracteristica", "characteristic",
+               "rasgo", "trait", "capacidad", "capability", "cualidad", "quality",
+               "propiedad", "property")
 _register_type("Rule", "regla", "rule", "mecanica", "mechanic", "hechizo", "spell",
                "conjuro", "magia", "magic", "habilidad", "ability", "skill", "tecnica",
                "technique", "kata", "ritual", "poder", "power", "dote", "feat", "talento",
@@ -183,6 +246,19 @@ def map_entity_type(label: Any) -> TypeMapping:
         return TypeMapping(original, original, original, True)
     subtype = _TYPE_LABELS.get(_plain(original), OTHER_SUBTYPE)
     return TypeMapping(original, subtype, ENTITY_SUBTYPES[subtype], False)
+
+
+def effective_subtype(mapping: TypeMapping) -> str:
+    """Subtipo que se CONSERVA para una etiqueta: el conocido o el descubierto.
+
+    Una etiqueta que el nucleo no conoce ("nave estelar", "gremio mercante
+    menor", "constelacion") no se aplana a `Other`: esa palabra no dice nada y
+    perderia justo lo que el modelo descubrio. Se conserva la etiqueta original
+    como subtipo propio; `Other` queda solo para una etiqueta vacia.
+    """
+    if mapping.subtype != OTHER_SUBTYPE:
+        return mapping.subtype
+    return mapping.original.strip()[:64] or OTHER_SUBTYPE
 
 
 # --------------------------------------------------------------------------
@@ -247,6 +323,19 @@ CORE_PREDICATES: tuple[dict, ...] = (
        inverse_of="CREATED"),
     _p("WORSHIPS", _AGENTS, ["Character", "Concept"]),
     _p("PARTICIPATED_IN", _AGENTS, ["Event"]),
+    # -- core-2.1.0: jerarquia, tiempo, territorio, linaje y practica ----------
+    _p("SUBORDINATE_OF", _AGENTS, _AGENTS, transitive=True, inverse_of="SUPERIOR_OF"),
+    _p("SUPERIOR_OF", _AGENTS, _AGENTS, transitive=True, inverse_of="SUBORDINATE_OF"),
+    _p("HOLDS_TITLE", _AGENTS, ["Concept"]),
+    _p("SUCCESSOR_OF", _AGENTS, _AGENTS),
+    _p("PRECEDES", ["Event"], ["Event"], transitive=True, inverse_of="FOLLOWS"),
+    _p("FOLLOWS", ["Event"], ["Event"], transitive=True, inverse_of="PRECEDES"),
+    _p("BORDERS", ["Location", "Faction"], ["Location", "Faction"], symmetric=True),
+    _p("ORIGINATES_FROM", ["Character", "Faction", "Object", "Concept"],
+       ["Location", "Faction"]),
+    _p("DESCENDS_FROM", ["Character", "Faction"], ["Character", "Faction"], transitive=True),
+    _p("FRIEND_OF", ["Character"], ["Character"], symmetric=True),
+    _p("PRACTICES", _AGENTS, ["Concept"]),
     _p("ALIAS_OF", _ALL, _ALL, symmetric=True),
     _p(GENERIC_RELATION, _ALL, _ALL, symmetric=True),
 )
@@ -282,6 +371,21 @@ CORE_PREDICATE_DEFINITIONS: dict[str, str] = {
     "CREATED_BY": "el sujeto fue creado, forjado, escrito o fabricado por el objeto",
     "WORSHIPS": "el sujeto venera o rinde culto al objeto (una deidad o una creencia)",
     "PARTICIPATED_IN": "el sujeto tomo parte en el evento objeto",
+    "SUBORDINATE_OF": "el sujeto esta por debajo del objeto en una jerarquia (vasallo, "
+                      "subordinado, rango inferior, filial)",
+    "SUPERIOR_OF": "el sujeto esta por encima del objeto en una jerarquia",
+    "HOLDS_TITLE": "el sujeto ostenta el titulo, cargo o rango del objeto",
+    "SUCCESSOR_OF": "el sujeto sucede al objeto en un cargo, titulo, trono o dominio",
+    "PRECEDES": "el acontecimiento sujeto ocurrio antes que el objeto",
+    "FOLLOWS": "el acontecimiento sujeto ocurrio despues que el objeto",
+    "BORDERS": "sujeto y objeto son territorios que limitan entre si; vale en los dos "
+               "sentidos",
+    "ORIGINATES_FROM": "el sujeto procede o es originario del lugar o grupo objeto",
+    "DESCENDS_FROM": "el sujeto desciende del objeto por linaje, no necesariamente "
+                     "de forma directa",
+    "FRIEND_OF": "sujeto y objeto son amigos; vale en los dos sentidos",
+    "PRACTICES": "el sujeto sigue o practica la religion, costumbre, disciplina o "
+                 "doctrina del objeto",
     "ALIAS_OF": "sujeto y objeto son DOS NOMBRES de la misma entidad (apodo, titulo "
                 "por el que se la conoce, nombre antiguo); vale en los dos sentidos",
     GENERIC_RELATION: "el texto AFIRMA una relacion entre sujeto y objeto que ningun "
@@ -359,6 +463,29 @@ _register_predicate("WORSHIPS", "adora", "venera", "rinde_culto_a", "devoto_de",
                     "devota_de", "worships", "devotee_of")
 _register_predicate("PARTICIPATED_IN", "participo_en", "lucho_en", "combatio_en",
                     "tomo_parte_en", "fought_in", "took_part_in", "participant_in")
+_register_predicate("SUBORDINATE_OF", "subordinado_a", "subordinada_a", "subordinado_de",
+                    "vasallo_feudal_de", "a_las_ordenes_de", "bajo_el_mando_de",
+                    "subordinate_of", "reports_to", "inferior_a", "filial_de")
+_register_predicate("SUPERIOR_OF", "superior_de", "jefe_superior_de", "senor_feudal_de",
+                    "superior_of", "manda_sobre", "por_encima_de")
+_register_predicate("HOLDS_TITLE", "ostenta", "ostenta_el_titulo", "tiene_el_cargo",
+                    "ocupa_el_cargo", "con_titulo", "holds_title", "titled", "es_titulado")
+_register_predicate("SUCCESSOR_OF", "sucesor_de", "sucesora_de", "sucede_a", "sucedio_a",
+                    "successor_of", "succeeds", "succeeded")
+_register_predicate("PRECEDES", "precede", "precede_a", "anterior_a", "antes_de",
+                    "precedes", "before")
+_register_predicate("FOLLOWS", "sigue_a", "posterior_a", "despues_de", "tras",
+                    "follows", "after")
+_register_predicate("BORDERS", "limita_con", "linda_con", "frontera_con", "fronteriza_con",
+                    "vecino_de", "borders", "adjacent_to", "colinda_con")
+_register_predicate("ORIGINATES_FROM", "procede_de", "originario_de", "originaria_de",
+                    "natural_de", "nacido_en", "nacida_en", "viene_de", "origin",
+                    "originates_from", "comes_from", "born_in")
+_register_predicate("DESCENDS_FROM", "desciende_de", "descends_from", "descendant_of")
+_register_predicate("FRIEND_OF", "amigo_de", "amiga_de", "amigos", "friend_of", "friend",
+                    "amistad_con")
+_register_predicate("PRACTICES", "practica", "profesa", "sigue_la_costumbre",
+                    "practices", "follows_tradition")
 _register_predicate("ALIAS_OF", "alias_de", "conocido_como", "conocida_como",
                     "tambien_llamado", "tambien_llamada", "apodo_de", "apodado",
                     "also_known_as", "aka", "same_as", "mismo_que")
@@ -575,6 +702,7 @@ __all__ = [
     "OTHER_SUBTYPE",
     "TypeMapping",
     "core_predicates",
+    "effective_subtype",
     "effective_profile",
     "effective_profile_doc",
     "generic_profile_doc",

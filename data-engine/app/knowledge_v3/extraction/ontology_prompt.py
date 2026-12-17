@@ -47,7 +47,16 @@ from .text import EvidenceIndex
 #: prompts distintos no son comparables, y hay que poder verlo en el informe.
 #: 1.3.0: subtipos de entidad con etiqueta original, `relation_label` para lo
 #: que ningun predicado describe y definiciones del nucleo generico.
-ONTOLOGY_PROMPT_VERSION = "1.3.0"
+#: 1.4.0 (revision 1 del motor, 17-dic): prompt NEUTRAL de dominio (novela,
+#: historia, mundos reales o ficticios, rol); un tipo que no encaja en ningun
+#: subtipo se tipa con el canonico mas cercano y conserva su etiqueta como
+#: subtipo descubierto (antes se pedia dejarlo sin tipo y la entidad no podia
+#: darse de alta); la TAREA ya no manda a `abstentions` lo que el predicado
+#: generico puede conservar (contradecia la regla 3); `attributes` literales
+#: por mencion; relaciones jerarquicas y temporales pedidas expresamente; y
+#: bloque de ENTIDADES YA MENCIONADAS en episodios anteriores del MISMO
+#: documento (contexto entre fragmentos). Nucleo `core-2.1.0`.
+ONTOLOGY_PROMPT_VERSION = "1.4.0"
 
 # `CORE_PREDICATE_DEFINITIONS` vive en `knowledge_v3.generic_ontology` (una
 # sola fuente para el perfil efectivo y para el prompt) y se reexporta aqui con
@@ -119,10 +128,13 @@ class OntologySpec:
             f"ONTOLOGIA DEL WORKSPACE (perfil {self.profile_id}, v{self.version})",
             "",
             f"TIPOS DE ENTIDAD PERMITIDOS: {', '.join(self.entity_types)}",
-            "SUBTIPOS (si la entidad es de uno de estos, pon en 'type' el tipo de la "
-            "derecha y en 'type_label' el subtipo o tu propia etiqueta; si no encaja en "
-            "ninguno, deja 'type_candidates' vacio y escribe igualmente 'type_label'): "
-            + render_subtypes(),
+            "SUBTIPOS (punto de partida, NO lista cerrada). Si la entidad es de uno de "
+            "estos, pon en 'type' el tipo de la derecha y en 'type_label' el subtipo. Si "
+            "es de una clase que no esta en la lista, NO la omitas ni la fuerces a un "
+            "subtipo que no es: pon en 'type' el tipo permitido mas cercano (Concept para "
+            "lo abstracto) y en 'type_label' TU nombre breve de esa clase; se conserva "
+            "como tipo nuevo. Deja 'type_candidates' vacio solo si ningun tipo permitido "
+            "le cuadra en absoluto: " + render_subtypes(),
             "",
             "PREDICADOS PERMITIDOS (elige de esta lista, o abstente):",
         ]
@@ -132,8 +144,10 @@ class OntologySpec:
                 "",
                 f"Si el texto AFIRMA una relacion entre dos entidades mencionadas y ningun "
                 f"predicado especifico la describe, NO la omitas: usa {GENERIC_RELATION} "
-                "y escribe en 'relation_label' tu etiqueta breve (p. ej. 'mentor_de'). "
-                f"Nunca uses {GENERIC_RELATION} si un predicado especifico encaja.",
+                "y escribe SIEMPRE en 'relation_label' tu etiqueta breve y especifica (p. ej. "
+                "'mentor_de', 'rescato_a', 'firmo_tratado_con'); esa etiqueta se conserva "
+                f"como el nombre de la relacion. Nunca uses {GENERIC_RELATION} si un "
+                "predicado especifico encaja, ni una etiqueta vaga como 'relacionado'.",
             ]
         if self.known_entities:
             conocidas = [
@@ -289,7 +303,9 @@ def compile_ontology(
 # Prompt
 # --------------------------------------------------------------------------
 SYSTEM_PROMPT = (
-    "Eres un extractor de conocimiento sobre textos de ficcion y partidas de rol. "
+    "Eres un extractor de conocimiento sobre textos de CUALQUIER dominio: novelas de "
+    "cualquier genero, documentacion historica, mundos reales o ficticios y material "
+    "de juegos de rol. No supongas ningun mundo concreto: todo sale del texto. "
     "Respondes UNICAMENTE con un objeto JSON valido: sin texto antes ni despues, "
     "sin markdown, sin comentarios.\n"
     "\n"
@@ -357,7 +373,16 @@ SYSTEM_PROMPT = (
     "Propones. Otro sistema verifica cada cita contra el texto real y descarta lo "
     "que no aparezca.\n"
     "10. 'confidence' es tu confianza real entre 0 y 1. No copies los numeros del "
-    "ejemplo. Los candidatos van ordenados de mayor a menor confianza."
+    "ejemplo. Los candidatos van ordenados de mayor a menor confianza.\n"
+    "11. ATRIBUTOS: si el texto da un dato, capacidad o caracteristica de una entidad "
+    "(edad, aspecto, poder, poblacion, lema, fecha de fundacion...), ponlo en "
+    "'attributes' de SU mencion, con 'name' breve y 'value' COPIADO LITERALMENTE del "
+    "texto. Sin texto literal que lo diga, no hay atributo.\n"
+    "12. No te limites a las relaciones mas obvias: cuentan las familiares, personales, "
+    "politicas, sociales, territoriales, jerarquicas (quien depende de quien, titulos y "
+    "cargos) y temporales (que ocurrio antes o despues, quien sucedio a quien, desde o "
+    "hasta cuando; las expresiones de tiempo van literales en 'temporal_expressions'). "
+    "Si el texto dice que dos nombres son la misma entidad, eso es ALIAS_OF."
 )
 
 #: Forma EXACTA de la respuesta. Va en el prompt como esquema, con valores de
@@ -367,7 +392,9 @@ RESPONSE_SCHEMA = """{
     {"local_ref": "m1", "surface": "texto literal del texto",
      "type_candidates": [{"type": "Character", "confidence": 0.0}],
      "type_label": "subtipo o etiqueta original, si la hay",
-     "evidence_quote": "frase literal del texto que contiene la superficie"}
+     "evidence_quote": "frase literal del texto que contiene la superficie",
+     "attributes": [{"name": "nombre breve del dato",
+                     "value": "valor copiado literalmente del texto"}]}
   ],
   "claims": [
     {"subject_ref": "m1", "object_ref": "m2",
@@ -474,6 +501,42 @@ EJEMPLO 7 — la negacion es de OTRA cosa: la relacion sigue positiva.
 #: por un fallo nuestro, no del modelo.
 DEFAULT_MAX_CHARS = 6000
 
+#: Tope de entidades del contexto de documento que viajan al prompt. Las MAS
+#: RECIENTES (lo ultimo mencionado es lo que una referencia suele retomar).
+MAX_DOCUMENT_ENTITIES = 80
+
+
+def render_document_context(
+    document_entities: Sequence[tuple[str, Optional[str]]],
+    *,
+    max_entities: int = MAX_DOCUMENT_ENTITIES,
+) -> str:
+    """Bloque de ENTIDADES YA MENCIONADAS en el documento, o "" si no hay.
+
+    Determinista: mismo contexto, mismo texto. Se deduplica por superficie
+    (sin distinguir mayusculas) conservando la ULTIMA aparicion y se recorta a
+    las `max_entities` mas recientes, en su orden de aparicion.
+    """
+    vistas: dict[str, tuple[str, Optional[str]]] = {}
+    for surface, etype in document_entities or ():
+        nombre = str(surface or "").strip()
+        if not nombre:
+            continue
+        clave = nombre.lower()
+        vistas.pop(clave, None)
+        vistas[clave] = (nombre[:80], etype or None)
+    if not vistas:
+        return ""
+    recientes = list(vistas.values())[-max(1, int(max_entities)):]
+    partes = [f"{n} ({t})" if t else n for n, t in recientes]
+    return (
+        "ENTIDADES YA MENCIONADAS EN PARTES ANTERIORES DE ESTE MISMO DOCUMENTO (contexto "
+        "para resolver referencias como 'el rey', 'su hermana' o un nombre abreviado, y "
+        "para reconocer la misma entidad; NO son texto de este episodio: solo puedes "
+        "citar y listar lo que aparezca en el TEXTO de abajo; si el TEXTO nombra a una "
+        "de ellas, usa la superficie del TEXTO):\n  " + "; ".join(partes) + "\n\n"
+    )
+
 
 def render_prompt(
     ontology: OntologySpec,
@@ -481,25 +544,49 @@ def render_prompt(
     index: EvidenceIndex,
     *,
     max_chars: int = DEFAULT_MAX_CHARS,
+    document_entities: Sequence[tuple[str, Optional[str]]] = (),
 ) -> str:
     """Prompt completo de un episodio: ontologia + texto real + esquema.
 
     Los `fragment_id` NO se mandan. El modelo no puede aportarlos (los calcula
     el sistema local a partir de la cita), asi que ensenarselos solo le da algo
     mas que alucinar.
+
+    `document_entities`: entidades que episodios ANTERIORES del mismo documento
+    ya mencionaron (superficie, tipo). Es CONTEXTO para resolver referencias
+    ("el rey", "su hermana", un nombre abreviado) y reconocer la misma entidad
+    con su nombre de siempre; NO es evidencia: toda superficie y toda cita se
+    siguen anclando al TEXTO de este episodio o se descartan. Vacio = el bloque
+    no se emite (el prompt de un primer episodio no cambia).
     """
     texto = (episode.text or "")[:max_chars]
     if not texto:
         texto = "\n".join(f.literal_text for f in index.fragments)[:max_chars]
+    contexto = render_document_context(document_entities)
+    if GENERIC_RELATION in ontology.predicate_names:
+        sin_predicado = (
+            f"4. Si ves una relacion afirmada que no encaja en ningun predicado "
+            f"especifico, NO la mandes a 'abstentions': usa {GENERIC_RELATION} con su "
+            "'relation_label'. 'abstentions' es para lo que no sabes leer.\n"
+        )
+    else:
+        sin_predicado = (
+            "4. Si ves una relacion que no encaja en ningun predicado, ponla en "
+            "'abstentions' con su cita.\n"
+        )
     return (
         f"{ontology.render()}\n\n"
+        f"{contexto}"
         f"EPISODIO: {episode.episode_id}\n"
         f"MODALIDAD: {episode.modality}\n\n"
         f"TEXTO (unica fuente admisible; copia de aqui, literalmente):\n"
         f"\"\"\"\n{texto}\n\"\"\"\n\n"
         "TAREA:\n"
         "1. Lista TODAS las entidades mencionadas en el texto, esten o no en la lista "
-        "de conocidas. Cada una con su superficie literal y su cita.\n"
+        "de conocidas: personas, seres, colectivos (pueblos, especies, familias, "
+        "organizaciones), lugares, objetos, acontecimientos y periodos, y lo abstracto "
+        "con nombre (religiones, mitos, costumbres, titulos, reglas). Cada una con su "
+        "superficie literal, su cita y sus 'attributes' literales si el texto los da.\n"
         "2. Lista las relaciones entre esas entidades que el texto AFIRME —incluidas "
         "las que AFIRME EN NEGATIVO, con 'negated': true y su 'negation_kind'—, usando "
         "solo predicados de la ontologia y citando la frase completa. Para cada una, "
@@ -509,8 +596,7 @@ def render_prompt(
         "interrogativo, lo que ocurre dentro de una obra/farsa/serial/leyenda "
         "contada en el texto, ni para lo que el propio texto desmiente. Sus "
         "entidades si van en 'mentions'.\n"
-        "4. Si ves una relacion que no encaja en ningun predicado, ponla en "
-        "'abstentions' con su cita.\n\n"
+        f"{sin_predicado}\n"
         f"{FEW_SHOT_EXAMPLES}\n\n"
         "Devuelve exactamente esta forma JSON:\n"
         f"{RESPONSE_SCHEMA}"
@@ -556,6 +642,7 @@ __all__ = [
     "CORE_PREDICATE_DEFINITIONS",
     "DEFAULT_MAX_CHARS",
     "FEW_SHOT_EXAMPLES",
+    "MAX_DOCUMENT_ENTITIES",
     "ONTOLOGY_PROMPT_VERSION",
     "OntologySpec",
     "PredicateSpec",
@@ -564,6 +651,7 @@ __all__ = [
     "TEMPORAL_RESPONSE_SCHEMA",
     "TEMPORAL_SYSTEM_PROMPT",
     "compile_ontology",
+    "render_document_context",
     "render_prompt",
     "render_temporal_prompt",
 ]

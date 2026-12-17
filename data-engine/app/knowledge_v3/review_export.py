@@ -41,6 +41,44 @@ def _dict(value: Any) -> dict[str, Any]:
     return dict(vars(value))
 
 
+def _relation_label_of(claim: Mapping[str, Any], predicate: Any) -> Optional[str]:
+    """Etiqueta propia de una relacion GENERICA, o `None`."""
+    from .generic_ontology import GENERIC_RELATION  # noqa: PLC0415
+
+    if predicate != GENERIC_RELATION:
+        return None
+    meta = claim.get("metadata") if isinstance(claim, Mapping) else None
+    valor = (meta or {}).get("relation_label") if isinstance(meta, Mapping) else None
+    valor = " ".join(str(valor or "").split())[:64]
+    return valor or None
+
+
+#: Campos de la vigencia resuelta por el motor que viajan con la propuesta.
+_TEMPORAL_FIELDS = ("valid_from", "valid_to", "event_time", "state", "calendar_id")
+
+
+def _temporal_of(decision_value: Any) -> Optional[dict[str, Any]]:
+    """Vigencia que el motor RESOLVIO para la decision, o `None` si no hay.
+
+    Se lee del objeto `ClaimDecision` (su `temporal`), que la forma de
+    contrato `to_contract_dict` no transporta. Solo valores presentes: nada se
+    rellena con un valor plausible.
+    """
+    temporal = getattr(decision_value, "temporal", None)
+    if temporal is None and isinstance(decision_value, Mapping):
+        temporal = decision_value.get("temporal")
+    if temporal is None:
+        return None
+    out: dict[str, Any] = {}
+    for campo in _TEMPORAL_FIELDS:
+        valor = (
+            temporal.get(campo) if isinstance(temporal, Mapping) else getattr(temporal, campo, None)
+        )
+        if isinstance(valor, str) and valor and valor != "UNKNOWN":
+            out[campo] = valor
+    return out or None
+
+
 def _semantic_hash(document: dict[str, Any]) -> str:
     body = {k: v for k, v in document.items() if k not in {"proposal_id", "proposal_hash"}}
     result = sha256_hash(body)
@@ -339,6 +377,18 @@ def review_documents(
                 "epistemic_status": claim.get("epistemic_status") or "UNKNOWN",
                 "temporal_status": claim.get("temporal_status") or "UNKNOWN",
             }
+            # RELACION DESCUBIERTA: la etiqueta propia de un `RELATED_TO` viaja
+            # con la propuesta (y de ahi a la arista del grafo como
+            # `relation_label`). Solo se publica cuando existe: el resto de
+            # propuestas conserva su forma y su hash de siempre.
+            etiqueta = _relation_label_of(claim, proposal["predicate"])
+            if etiqueta:
+                proposal["relation_label"] = etiqueta
+            # VIGENCIA que el motor resolvio (desde/hasta/cuando). Sin esto el
+            # sellado escribia `valid_from=None` aunque el texto la fechase.
+            temporal = _temporal_of(decision_value)
+            if temporal:
+                proposal["temporal"] = temporal
             trace = claim.get("provider_trace") or []
             shadow = shadow_by_claim_id.get(claim_id)
             document: dict[str, Any] = {
@@ -521,6 +571,11 @@ def run_entity_altas(
         for m in (getattr(result, "mentions", ()) or ())
         if getattr(m, "mention_id", None) and getattr(m, "surface", None)
     }
+    metadatos = {
+        str(getattr(m, "mention_id", "") or ""): getattr(m, "metadata", None)
+        for m in (getattr(result, "mentions", ()) or ())
+        if getattr(m, "mention_id", None)
+    }
     ledger = entity_decisions.reconcile(
         resolutions=resoluciones,
         graph_entity_ids=sorted(observadas),
@@ -553,7 +608,48 @@ def run_entity_altas(
             "resolution_action": accion_por_resolucion.get(
                 str(decision.resolution_id or "")),
         }
+        # SUBTIPO Y ATRIBUTOS de las menciones que resolvieron esta alta. Se
+        # anaden solo si existen (la forma de siempre no cambia sin ellos) y
+        # viajan hasta el `CREATE_ENTITY` como `entity_subtype`/`attributes`.
+        subtipo, atributos = _subtype_and_attributes(
+            [metadatos.get(m) for m in decision.mention_ids]
+        )
+        if subtipo:
+            altas[entity_id]["entity_subtype"] = subtipo
+        if atributos:
+            altas[entity_id]["attributes"] = atributos
     return altas
+
+
+def _subtype_and_attributes(
+    metadatas: Sequence[Optional[Mapping[str, Any]]],
+) -> tuple[Optional[str], list[str]]:
+    """Subtipo (el mas frecuente, desempate por aparicion) y atributos literales.
+
+    Los atributos salen como cadenas `"nombre: valor"` (Neo4j no guarda mapas
+    en una propiedad), deduplicadas y en orden de aparicion.
+    """
+    cuenta: dict[str, int] = {}
+    atributos: list[str] = []
+    for meta in metadatas:
+        if not isinstance(meta, Mapping):
+            continue
+        subtipo = meta.get("entity_subtype")
+        if isinstance(subtipo, str) and subtipo.strip() and subtipo != "Other":
+            cuenta[subtipo.strip()] = cuenta.get(subtipo.strip(), 0) + 1
+        for item in meta.get("entity_attributes") or ():
+            if not isinstance(item, Mapping):
+                continue
+            nombre, valor = item.get("name"), item.get("value")
+            if isinstance(nombre, str) and isinstance(valor, str) and nombre and valor:
+                texto = f"{nombre}: {valor}"
+                if texto not in atributos:
+                    atributos.append(texto)
+    subtipo = None
+    if cuenta:
+        maximo = max(cuenta.values())
+        subtipo = next(s for s, n in cuenta.items() if n == maximo)
+    return subtipo, atributos[:24]
 
 
 def _entidades_citadas(documents: Sequence[Mapping[str, Any]]) -> set[str]:

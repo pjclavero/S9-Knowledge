@@ -37,7 +37,13 @@ from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
 from ..contracts import SourceEpisode
-from ..generic_ontology import GENERIC_RELATION, map_entity_type, map_predicate_label
+from ..generic_ontology import (
+    GENERIC_RELATION,
+    OTHER_SUBTYPE,
+    effective_subtype,
+    map_entity_type,
+    map_predicate_label,
+)
 from .base import (
     ALLOWED_ENTITY_TYPES,
     ALLOWED_EPISTEMIC,
@@ -129,10 +135,72 @@ def project_type_label(raw_type: Any, allowed_types: Sequence[str]) -> tuple[Opt
     if not isinstance(raw_type, str) or not raw_type.strip():
         return None, None
     mapping = map_entity_type(raw_type)
-    etiqueta = None if mapping.exact else {"label": mapping.original, "subtype": mapping.subtype}
+    etiqueta = None
+    if not mapping.exact:
+        # Una etiqueta que el nucleo no conoce se conserva COMO subtipo
+        # descubierto (su propio nombre), no aplanada a `Other`.
+        etiqueta = {"label": mapping.original, "subtype": effective_subtype(mapping)}
+        if mapping.subtype == OTHER_SUBTYPE:
+            etiqueta["discovered"] = True
     if mapping.canonical is None or mapping.canonical not in allowed_types:
         return None, etiqueta
     return mapping.canonical, etiqueta
+
+
+#: Atributos que se conservan por mencion, y longitudes maximas.
+MAX_ATTRIBUTES_PER_MENTION = 12
+MAX_ATTRIBUTE_NAME = 48
+MAX_ATTRIBUTE_VALUE = 200
+
+
+@dataclass(frozen=True)
+class GroundedAttributes:
+    """Atributos de una mencion: los anclados al texto y los descartados."""
+
+    kept: list
+    dropped: list
+
+
+def grounded_attributes(raw: Any, index: EvidenceIndex) -> GroundedAttributes:
+    """`attributes` del modelo -> solo los que el TEXTO respalda literalmente.
+
+    Misma frontera anti-alucinacion que una superficie: el VALOR tiene que
+    aparecer en el texto real del episodio (y la cita, si la hay, tambien). El
+    nombre del atributo es una etiqueta del modelo (como `type_label`), no un
+    dato del mundo, y por eso no se ancla. Lo que no ancla se descarta y se
+    cuenta; nunca se inventa un valor.
+    """
+    kept: list[dict] = []
+    dropped: list[str] = []
+    if not isinstance(raw, list):
+        return GroundedAttributes(kept, dropped)
+    vistos: set[tuple[str, str]] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        nombre = item.get("name")
+        valor = item.get("value")
+        if not isinstance(nombre, str) or not isinstance(valor, str):
+            dropped.append(str(nombre)[:32])
+            continue
+        nombre = " ".join(nombre.split())[:MAX_ATTRIBUTE_NAME]
+        valor = " ".join(valor.split())[:MAX_ATTRIBUTE_VALUE]
+        if not nombre or not valor:
+            continue
+        cita = item.get("evidence_quote")
+        if anchor_in_episode(index, valor) is None or (
+            isinstance(cita, str) and cita.strip() and anchor_in_episode(index, cita) is None
+        ):
+            dropped.append(nombre[:32])
+            continue
+        clave = (nombre.lower(), valor.lower())
+        if clave in vistos:
+            continue
+        vistos.add(clave)
+        kept.append({"name": nombre, "value": valor})
+        if len(kept) >= MAX_ATTRIBUTES_PER_MENTION:
+            break
+    return GroundedAttributes(kept, dropped)
 
 
 def normalize_predicate(raw: str) -> Optional[str]:
@@ -859,6 +927,18 @@ def normalize_semantic_payload(  # noqa: C901 - una comprobacion por regla
         if etiquetas:
             meta_tipos["entity_type_labels"] = etiquetas[:4]
             meta_tipos["entity_subtype"] = etiquetas[0]["subtype"]
+            if etiquetas[0].get("discovered"):
+                meta_tipos["entity_subtype_discovered"] = True
+        atributos = grounded_attributes(raw.get("attributes"), index)
+        if atributos.dropped:
+            out.diagnostics.append(
+                Diagnostic(
+                    "ATTRIBUTE_NOT_GROUNDED", info.step, episode.episode_id,
+                    f"{surface!r}: {', '.join(atributos.dropped[:8])}",
+                )
+            )
+        if atributos.kept:
+            meta_tipos["entity_attributes"] = atributos.kept
         mention = build_mention(
             info=info,
             episode=episode,
@@ -1253,10 +1333,19 @@ def normalize_semantic_payload(  # noqa: C901 - una comprobacion por regla
             metadata["dropped_predicates"] = sorted(dict.fromkeys(descartados))[:8]
         if proyectados:
             metadata["mapped_predicate_labels"] = proyectados[:8]
-        if relation_label and any(p["predicate"] == GENERIC_RELATION for p in preds):
+        if any(p["predicate"] == GENERIC_RELATION for p in preds):
             # La etiqueta ORIGINAL de una relacion generica: es lo unico que le
-            # dice al revisor que relacion vio el modelo.
-            metadata["relation_label"] = relation_label
+            # dice al revisor (y al grafo, donde se escribe como propiedad
+            # `relation_label` de la arista) que relacion vio el modelo. Si el
+            # modelo no la escribio, la frase literal que la expresa es mejor
+            # nombre que ninguno: un `RELATED_TO` mudo es demasiado generico.
+            if not relation_label:
+                frase = " ".join(relation_phrase.split())
+                if frase and anchor_in_episode(index, frase) is not None:
+                    relation_label = frase[:64]
+                    metadata["relation_label_from_phrase"] = True
+            if relation_label:
+                metadata["relation_label"] = relation_label
         if temporal_codes:
             metadata["temporal_codes"] = list(temporal_codes)
 
@@ -1341,6 +1430,8 @@ def normalize_semantic_payload(  # noqa: C901 - una comprobacion por regla
 __all__ = [
     "CONTRACT_DIRECTIONS",
     "DEFAULT_CONFIDENCE_CAP",
+    "GroundedAttributes",
+    "MAX_ATTRIBUTES_PER_MENTION",
     "MAX_CLAIMS_PER_EPISODE",
     "MAX_DIRECTION_CANDIDATES",
     "MAX_MENTIONS_PER_EPISODE",
@@ -1351,6 +1442,7 @@ __all__ = [
     "UNRESOLVED_DIRECTION",
     "check_payload_shape",
     "check_semantic_shape",
+    "grounded_attributes",
     "semantic_context_window",
     "normalize_payload",
     "normalize_predicate",

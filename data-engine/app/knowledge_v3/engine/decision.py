@@ -29,7 +29,7 @@ ANTES de construir ningun plan.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 
 from ..contracts.claim import ClaimProposal
 from . import findings as F
@@ -82,6 +82,11 @@ class ClaimDecision:
     #: conflicto: es una transicion, y el plan la materializa con un
     #: `SUPERSEDE_ASSERTION` ademas de la afirmacion negativa.
     supersedes: Optional[SnapshotAssertion] = None
+    #: Etiqueta propia de una relacion GENERICA (`metadata.relation_label` del
+    #: claim). Vacia para cualquier predicado especifico. No decide nada:
+    #: distingue dos relaciones descubiertas entre los mismos extremos y viaja
+    #: al grafo como propiedad de la arista.
+    relation_label: str = ""
 
     @property
     def decision_id(self) -> str:
@@ -384,7 +389,19 @@ def decide_claim(
         duplicate_of=contradictions.duplicate_of,
         negation_kind=negation.kind,
         supersedes=negation.closes,
+        relation_label=_relation_label(claim, predicate_outcome.predicate),
     )
+
+
+def _relation_label(claim: Any, predicate: Optional[str]) -> str:
+    """`metadata.relation_label` del claim, solo para el predicado generico."""
+    from ..generic_ontology import GENERIC_RELATION  # noqa: PLC0415
+
+    if predicate != GENERIC_RELATION:
+        return ""
+    meta = getattr(claim, "metadata", None)
+    valor = meta.get("relation_label") if isinstance(meta, dict) else None
+    return " ".join(str(valor or "").split())[:64]
 
 
 # --------------------------------------------------------------------------

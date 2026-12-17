@@ -32,6 +32,7 @@ from typing import Iterable, Optional, Sequence
 from ..contracts import GraphMutationPlan
 from ..contracts.assertion import FactAssertion
 from ..contracts.base import V3ContractError, provider_step, seal_plan, sha256_hash
+from ..generic_ontology import GENERIC_RELATION
 from . import findings as F
 from .config import ENGINE_NAME, ENGINE_VERSION, STEP_DECIDE, STEP_PLAN, EngineConfig
 from .decision import ClaimDecision
@@ -163,8 +164,15 @@ def assertion_identity(
     direction: Optional[str],
     negated: bool,
     partida_id: Optional[str] = None,
+    relation_label: Optional[str] = None,
 ) -> str:
     """LA derivacion del `assertion_id`, sobre campos y no sobre un contexto.
+
+    `relation_label` (revision 1 del motor) entra SOLO para el predicado
+    generico y SOLO si existe: dos relaciones descubiertas distintas entre los
+    mismos extremos ("mentor_de" y "rescato_a", ambas `RELATED_TO`) son dos
+    afirmaciones, no un duplicado. Ausente, el cuerpo es el de siempre y el
+    `assertion_id` de todo lo ya sellado no cambia.
 
     Se extrae de `derive_assertion_id` SIN cambiar ni un campo ni el orden del
     cuerpo (el `assertion_id` de todo lo ya sellado sigue siendo el mismo,
@@ -189,6 +197,8 @@ def assertion_identity(
     }
     if partida_id is not None:
         body["partida_id"] = partida_id
+    if relation_label and predicate == GENERIC_RELATION:
+        body["relation_label"] = relation_label
     return "assertion:" + sha256_hash(body)["value"][:32]
 
 
@@ -228,6 +238,7 @@ def derive_assertion_id(context: PlanContext, decision: ClaimDecision) -> str:
         direction=decision.direction,
         negated=decision.negated,
         partida_id=context.partida_id,
+        relation_label=getattr(decision, "relation_label", None) or None,
     )
 
 
@@ -430,6 +441,13 @@ def _operations(
 ) -> list[dict]:
     doc = assertion.to_dict()
     payload = {k: doc[k] for k in PAYLOAD_FIELDS if k in doc}
+    # Etiqueta propia de una relacion GENERICA descubierta: viaja a la
+    # afirmacion y a la arista como `relation_label` (consultable en el grafo).
+    etiqueta = (
+        getattr(decision, "relation_label", "") if assertion.predicate == GENERIC_RELATION else ""
+    )
+    if etiqueta:
+        payload["relation_label"] = etiqueta
     ops = _altas(context, decision)
     ops.append(
         {
@@ -523,6 +541,7 @@ def _operations(
                 "subject_entity_id": assertion.subject_entity_id,
                 "object_entity_id": assertion.object_entity_id,
                 "negated": assertion.negated,
+                **({"relation_label": etiqueta} if etiqueta else {}),
             },
             "evidence_fragment_ids": list(decision.evidence_fragment_ids),
             "idempotency_key": "",

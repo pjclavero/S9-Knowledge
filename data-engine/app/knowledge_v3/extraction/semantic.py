@@ -99,6 +99,10 @@ EXTERNAL_SEMANTIC_NAME = "external.semantic"
 #: truncado, que en el informe aparece como "JSON invalido" y no lo es.
 DEFAULT_MAX_TOKENS = 3072
 
+#: Entidades de contexto que se recuerdan por documento (el prompt lleva las
+#: `MAX_DOCUMENT_ENTITIES` mas recientes, deduplicadas).
+MAX_DOCUMENT_MEMORY = 400
+
 
 @dataclass
 class EpisodeRun:
@@ -133,8 +137,21 @@ class SemanticEpisodeExtractor(Extractor):
         emit_abstention_on_failure: bool = True,
         max_chars: int = 6000,
         max_recorded_runs: int = 256,
+        document_context: Optional[dict] = None,
     ) -> None:
         self.port = port
+        # CONTEXTO ENTRE EPISODIOS Y FRAGMENTOS DEL MISMO DOCUMENTO. Clave =
+        # `source_asset_id` del episodio: dos documentos (o dos mundos) nunca
+        # comparten contexto. Lo que el extractor ANCLO en episodios anteriores
+        # viaja al prompt del siguiente como lista de entidades ya mencionadas
+        # (superficie, tipo), para que una referencia ("el rey", "su hermana")
+        # o un nombre abreviado se reconozca. Es contexto, no evidencia: el
+        # anclaje al texto del episodio no cambia. `document_context` siembra
+        # lo que fragmentos ANTERIORES (otras corridas de `por_lotes`) dejaron.
+        self._document_entities: dict[str, list[tuple[str, Optional[str]]]] = {
+            str(k): [(str(s), t) for s, t in (v or ())]
+            for k, v in (document_context or {}).items()
+        }
         provider = getattr(port, "provider", Provider.LOCAL)
         # El tope NUNCA sube por parametro (misma regla que el camino Ollama):
         # un LLM sin calibrar no puede firmar un 0.99. Y si el puerto es EXTERNO
@@ -203,7 +220,40 @@ class SemanticEpisodeExtractor(Extractor):
             episode,
             ctx.index_of(episode),
             max_chars=self.max_chars,
+            document_entities=self.document_entities_for(episode),
         )
+
+    # -- contexto de documento --------------------------------------------
+    @staticmethod
+    def _document_key(episode: SourceEpisode) -> str:
+        return str(getattr(episode, "source_asset_id", "") or "")
+
+    def document_entities_for(self, episode: SourceEpisode) -> list[tuple[str, Optional[str]]]:
+        """Entidades ya ancladas en episodios ANTERIORES del mismo documento."""
+        clave = self._document_key(episode)
+        return list(self._document_entities.get(clave, ())) if clave else []
+
+    def _remember(self, episode: SourceEpisode, out: ExtractionOutput) -> None:
+        clave = self._document_key(episode)
+        if not clave:
+            return
+        lista = self._document_entities.setdefault(clave, [])
+        for mention in out.mentions:
+            surface = str(getattr(mention, "surface", "") or "").strip()
+            if not surface:
+                continue
+            try:
+                tipo = mention.best_type()
+            except (AttributeError, ValueError, KeyError):  # pragma: no cover - defensivo
+                tipo = None
+            lista.append((surface, tipo))
+        # Acotado: el prompt solo lleva las mas recientes; guardar mas es memoria.
+        if len(lista) > MAX_DOCUMENT_MEMORY:
+            del lista[: len(lista) - MAX_DOCUMENT_MEMORY]
+
+    def document_context(self) -> dict[str, list[tuple[str, Optional[str]]]]:
+        """Copia del contexto acumulado, para sembrar el fragmento siguiente."""
+        return {k: list(v) for k, v in self._document_entities.items()}
 
     # -- temporalidad escalonada -----------------------------------------
     def _temporal_hook(
@@ -332,7 +382,10 @@ class SemanticEpisodeExtractor(Extractor):
             reply = self.port.complete_json(
                 ProviderRequest(
                     system=SYSTEM_PROMPT,
-                    prompt=render_prompt(ontology, episode, index, max_chars=self.max_chars),
+                    prompt=render_prompt(
+                        ontology, episode, index, max_chars=self.max_chars,
+                        document_entities=self.document_entities_for(episode),
+                    ),
                     max_tokens=self.max_tokens,
                     purpose="extraction",
                 )
@@ -395,6 +448,7 @@ class SemanticEpisodeExtractor(Extractor):
             )
             return out
 
+        self._remember(episode, out)
         run.ok = True
         run.mentions = len(out.mentions)
         run.claims = len([c for c in out.claims if not c.abstained])
@@ -430,6 +484,7 @@ class SemanticEpisodeExtractor(Extractor):
 
 __all__ = [
     "DEFAULT_MAX_TOKENS",
+    "MAX_DOCUMENT_MEMORY",
     "EXTERNAL_SEMANTIC_NAME",
     "SEMANTIC_NAME",
     "SEMANTIC_STEP",

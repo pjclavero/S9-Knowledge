@@ -364,6 +364,10 @@ def _clave_de_afirmacion(propuesta: Mapping[str, Any], decision: Mapping[str, An
         str(cuerpo.get("predicate") or decision.get("predicate") or ""),
         str(cuerpo.get("direction") or decision.get("direction") or ""),
         bool(cuerpo.get("negated", False)),
+        # Dos relaciones GENERICAS con etiqueta propia distinta entre los
+        # mismos extremos no son la misma afirmacion (tienen `assertion_id`
+        # distinto, `engine/planner.assertion_identity`). Vacio en el resto.
+        str(cuerpo.get("relation_label") or ""),
     )
 
 

@@ -82,6 +82,11 @@ def _node_to_dict(record_node) -> dict[str, Any]:
         "entity_id": props.get("entity_id"),
         "label": props.get("display_name") or props.get("canonical_name") or "",
         "type": props.get("entity_type", ""),
+        # Clase FINA de la entidad (subtipo conocido o descubierto por el motor:
+        # "Familia", "Religion", "Nave estelar"...) y sus atributos literales
+        # ("edad: cuarenta anos"). Los escribe el alta (`CREATE_ENTITY`).
+        "entity_subtype": props.get("entity_subtype"),
+        "attributes": props.get("attributes", []),
         "description": props.get("description", ""),
         "aliases": props.get("aliases", []),
         # --- Campos de AUTORIZACIÓN. No son decorado: el motor de política
@@ -239,7 +244,12 @@ def _rel_to_dict(rel, from_entity_id=None, to_entity_id=None) -> dict[str, Any]:
         "from": from_entity_id if from_entity_id is not None else _extremo_durable(getattr(rel, "start_node", None)),
         "to": to_entity_id if to_entity_id is not None else _extremo_durable(getattr(rel, "end_node", None)),
         "type": rel.type,
-        "label": props.get("relation_label_es", ""),
+        # `relation_label_es` (modelo legacy) o, en V3, la etiqueta propia de
+        # una relacion GENERICA descubierta (`relation_label`, p. ej.
+        # "mentor_de" -> "mentor de"): sin ella el visor diria solo
+        # "relacionado con".
+        "label": props.get("relation_label_es")
+        or str(props.get("relation_label") or "").replace("_", " "),
         # --- Campos de AUTORIZACIÓN de la relación (ver nota en _node_to_dict).
         # Sin `visibility` aquí, TODA relación caía en `visibility_invalid`: el
         # visor real se quedaba sin una sola arista y la herencia restrictiva de

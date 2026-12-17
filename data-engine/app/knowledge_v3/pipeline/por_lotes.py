@@ -28,11 +28,22 @@ identidad del trabajo (sin filas extra). La cadena, el motor, las reglas de
 aceptacion y el writer son los mismos: este modulo solo decide QUE episodios
 entran en cada corrida.
 
+CONTEXTO ENTRE FRAGMENTOS
+-------------------------
+Las entidades que el extractor semantico ANCLO en fragmentos anteriores del
+mismo documento viajan al siguiente (`PipelineConfig.document_context`) y
+entran en su prompt como "ENTIDADES YA MENCIONADAS": el modelo reconoce a
+quien ya se nombro aunque el fragmento solo diga "el rey" o un nombre
+abreviado. Es contexto, no evidencia (todo se sigue anclando al texto del
+episodio), y no cruza documentos: la clave es el `source_asset_id`.
+
 LIMITE DECLARADO
 ----------------
-La correferencia y el contexto temporal no cruzan la frontera de un
-fragmento (cada uno es una corrida). Por eso los fragmentos son CONTIGUOS y
-de varios episodios, y el tamano es configurable.
+La correferencia DETERMINISTA y el contexto temporal siguen sin cruzar la
+frontera de un fragmento (cada uno es una corrida), y un fragmento ya hecho
+en un trabajo ANTERIOR no aporta contexto al reanudar (no se re-extrae). Por
+eso los fragmentos son CONTIGUOS y de varios episodios, y el tamano es
+configurable.
 """
 from __future__ import annotations
 
@@ -175,6 +186,28 @@ class _CadenaDeUnLote(KnowledgePipeline):
         run.page_images = base.page_images
 
 
+def _acotar_contexto(contexto: dict) -> dict:
+    """El contexto de documento, acotado por documento a lo mas reciente."""
+    from ..extraction.semantic import MAX_DOCUMENT_MEMORY  # noqa: PLC0415
+
+    return {
+        clave: list(lista)[-MAX_DOCUMENT_MEMORY:]
+        for clave, lista in (contexto or {}).items()
+        if lista
+    }
+
+
+def _con_contexto_de_documento(cfg: Any, contexto: dict) -> Any:
+    """`cfg` con el contexto de documento sembrado (si la config lo admite)."""
+    import dataclasses  # noqa: PLC0415
+
+    if dataclasses.is_dataclass(cfg) and any(
+        f.name == "document_context" for f in dataclasses.fields(cfg)
+    ):
+        return dataclasses.replace(cfg, document_context=dict(contexto))
+    return cfg
+
+
 def recortados_para_el_modelo(episodios: Sequence[Any]) -> int:
     """Episodios cuyo texto pasa de lo que el prompt semantico envia al modelo.
 
@@ -235,6 +268,9 @@ def correr_por_lotes(
     parcial = False
 
     hechos_ids: set = set()
+    # Lo que el extractor semantico ANCLO en fragmentos anteriores de ESTE
+    # documento: viaja al siguiente como contexto (no como evidencia).
+    contexto_documento: dict = {}
 
     def _id(lote: Lote) -> Optional[str]:
         return id_de_lote(raiz, lote) if total > 1 else job_id
@@ -278,12 +314,18 @@ def correr_por_lotes(
             parcial = True
             break
         cfg, entidades_snap, vistas, lex = refrescar()
+        if contexto_documento:
+            cfg = _con_contexto_de_documento(cfg, contexto_documento)
         corrida = {"job_id": lote_id, "source_id": case.source_id,
                    "exported_at": utc_now()} if lote_id else None
         inicio = reloj()
-        resultado = _CadenaDeUnLote(cfg, base, lote).run(
+        cadena = _CadenaDeUnLote(cfg, base, lote)
+        resultado = cadena.run(
             [case], catalog_entities=entidades_snap,
             review_proposals_dir=proposals_dir, review_run=corrida)
+        leer_contexto = getattr(cadena, "document_context", None)
+        if callable(leer_contexto):
+            contexto_documento = _acotar_contexto(leer_contexto())
         rep = informe(resultado, vistas, lex)
         segundos = reloj() - inicio
         cuenta.sumar(rep, segundos)

@@ -642,3 +642,74 @@ Informe completo de esta ronda:
 **`docs/v3/measurements/2026-07-28-semantic-prompt-r2-dev.report.json`**, con las
 respuestas crudas del modelo en
 **`…-r2-dev.raw-responses.json`**.
+
+## 8. Revision 1 del motor generico (17-dic): prompt 1.4.0, nucleo core-2.1.0
+
+Requisito del operador: UN motor generico para rol, novela de cualquier genero,
+documentacion historica y mundos reales o ficticios. Los corpus de prueba no
+condicionan ni la ontologia ni el prompt. Esta revision corrige lo que la
+auditoria encontro en contra; no cambia ningun criterio de aceptacion ni
+relaja ninguna frontera anti-alucinacion.
+
+### 8.1 Prompt (`ONTOLOGY_PROMPT_VERSION = "1.4.0"`, CONGELADO tras esta revision)
+
+| Cambio | Por que |
+|---|---|
+| `SYSTEM_PROMPT` neutral de dominio ("textos de CUALQUIER dominio...") | decia "textos de ficcion y partidas de rol": sesgaba al modelo hacia un dominio |
+| Subtipos = punto de partida; una clase nueva se tipa con el canonico mas cercano y su nombre va en `type_label` | antes se pedia dejar `type_candidates` vacio: la entidad no tenia tipo y el resolutor no podia darla de alta (perdida de entidades) |
+| TAREA 4: con `RELATED_TO` en la ontologia, lo que no encaja va a `RELATED_TO` + `relation_label`, no a `abstentions` | contradecia la regla 3 y tiraba relaciones validas |
+| `relation_label` obligatorio y especifico con `RELATED_TO` | un `RELATED_TO` mudo es una relacion demasiado generica |
+| Regla 11: `attributes` por mencion (`name`, `value` literal) | el motor no representaba atributos, capacidades ni caracteristicas |
+| Regla 12: relaciones familiares, personales, politicas, sociales, territoriales, jerarquicas y temporales; `ALIAS_OF` si el texto identifica dos nombres | perdida de jerarquias y cambios temporales |
+| Bloque "ENTIDADES YA MENCIONADAS EN PARTES ANTERIORES DE ESTE MISMO DOCUMENTO" | la correferencia no cruzaba episodios ni fragmentos (aviso del carril B) |
+
+El bloque de contexto solo aparece cuando hay contexto: el prompt de un primer
+episodio no lo lleva. Es CONTEXTO, no evidencia: toda superficie, cita y
+atributo se siguen anclando al TEXTO del episodio. La clave es el
+`source_asset_id`: dos documentos (o dos mundos) nunca comparten contexto.
+`por_lotes` pasa el contexto de un fragmento al siguiente
+(`PipelineConfig.document_context`).
+
+**Consecuencia para C1.** El hash de cada peticion depende del prompt: la cache
+`docs/v3/measurements/runs/c1-cache.json` queda obsoleta y hay que REGRABARLA
+con la respuesta real del modelo. Esta revision no la toca, ni las
+expectativas del test de C1.
+
+### 8.2 Nucleo `core-2.1.0`
+
+* Subtipos genericos nuevos: `Family`, `Government` (-> Faction), `Period`
+  (-> Event), `Religion`, `Belief`, `Custom`, `Title`, `Attribute` (-> Concept).
+* Predicados nuevos: `SUBORDINATE_OF`/`SUPERIOR_OF`, `HOLDS_TITLE` (jerarquia),
+  `PRECEDES`/`FOLLOWS`, `SUCCESSOR_OF` (tiempo y sucesion), `BORDERS`,
+  `ORIGINATES_FROM` (territorio y origen), `DESCENDS_FROM` (linaje),
+  `FRIEND_OF` (vinculo personal), `PRACTICES` (religion, costumbre, doctrina).
+* Una etiqueta de tipo que la tabla no conoce se conserva COMO subtipo
+  descubierto (`effective_subtype`), con `entity_subtype_discovered: true`.
+
+### 8.3 Lo descubierto llega al grafo y a la web
+
+| Dato | Donde nace | Donde queda |
+|---|---|---|
+| subtipo (conocido o descubierto) | `metadata.entity_subtype` de la mencion | alta (`review_export.run_entity_altas`) -> `CREATE_ENTITY.payload.entity_subtype` -> propiedad `entity_subtype` del nodo; la ficha del visor lo muestra junto al tipo |
+| atributos | `metadata.entity_attributes` (solo si el valor ancla en el texto; si no, `ATTRIBUTE_NOT_GROUNDED`) | `CREATE_ENTITY.payload.attributes` ("nombre: valor") -> propiedad `attributes`; la ficha los lista |
+| etiqueta de relacion generica | `metadata.relation_label` (si el modelo no la da, la `relation_phrase` LITERAL anclada) | `proposal.relation_label` -> `CREATE_ASSERTION`/`PROJECT_RELATION` `.payload.relation_label` -> propiedad de la afirmacion y de la arista; el visor la usa como nombre de la arista |
+| vigencia resuelta por el motor | `ClaimDecision.temporal` | `proposal.temporal` -> `valid_from`/`valid_to`/`event_time`/`state` de la afirmacion sellada (antes el sellado escribia siempre `None`) |
+
+El reconciliador conserva subtipo, atributos y etiqueta aunque el primer
+miembro del grupo (p. ej. el determinista) no los traiga. Dos relaciones
+genericas con etiqueta distinta entre los mismos extremos son dos afirmaciones
+(`assertion_identity` incluye la etiqueta SOLO para `RELATED_TO` y solo si
+existe: el `assertion_id` de todo lo ya sellado no cambia), y la aceptacion no
+las toma por duplicado en lote.
+
+### 8.4 Limites que quedan declarados
+
+* La deteccion de duplicado contra el GRAFO (`ALREADY_ASSERTED`,
+  `engine/contradiction.py`) compara por clave canonica sin etiqueta: un segundo
+  `RELATED_TO` con otra etiqueta entre el mismo par, en una corrida POSTERIOR,
+  se descarta como ya afirmado. Corregirlo exige llevar la etiqueta al
+  snapshot del motor.
+* El camino de `ingest_cli --apply` (planificador del motor) proyecta la
+  etiqueta de relacion pero no el subtipo ni los atributos del alta; el camino
+  del producto (sellado de revision y aceptacion automatica) si.
+* Un fragmento ya hecho en un trabajo ANTERIOR no aporta contexto al reanudar.
