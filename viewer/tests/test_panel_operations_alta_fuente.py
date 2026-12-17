@@ -248,6 +248,11 @@ def test_el_worker_conoce_ingest_v3():
 #: revisión (el snapshot del plan) y la tercera escribe EN EL GRAFO.
 CAPACIDADES_DECLARADAS = {
     "ingesta_de_fuente": ("/panel/operations/ingestas", frozenset({"POST"}), "admin"),
+    # «Procesar todo el juego»: la misma ingesta, para cada documento nuevo
+    # del juego, con el plan de la cola de juego del worker.
+    "ingesta_de_juego": (
+        "/panel/operations/ingestas/juego", frozenset({"POST"}), "admin",
+    ),
     "sellado_del_plan_revisado": (
         "/panel/operations/planes", frozenset({"POST"}), "admin",
     ),

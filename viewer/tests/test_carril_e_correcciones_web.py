@@ -513,3 +513,55 @@ def test_la_ficha_del_arbol_corrige_con_lo_que_da_el_servidor():
         encoding="utf-8")
     assert "acceso.corregir" in js and "corregirHtml(node)" in js
     assert "corregirHechoHtml(nodeId, h.assertion_id)" in js
+
+
+# --- 6. G-1 sobre una corrección: deshacer RESTAURA, no borra --------------------
+
+class _ServicioDeReversion:
+    """Lo que G-1 necesita del apply: la reversión de la fila y revertirla."""
+
+    revertidas: list = []
+
+    def reversion(self, fila):
+        return {"estado": "applied", "motivo": None, "habilitado": True,
+                "contenido": None, "ultimo": None}
+
+    def revertir(self, fila, *, operator_id):
+        _ServicioDeReversion.revertidas.append((fila["apply_id"], operator_id))
+        return {"aviso": "PLAN_ROLLED_BACK", "hechos": {}}
+
+
+@pytest.fixture
+def correccion_aplicada(real_app, monkeypatch):
+    from app.authz import juegos
+    from app.routers import chassis_operations as ops
+
+    fila = {"apply_id": "apply:correccion", "job_id": "correccion:abc", "workspace": WS}
+    _ServicioDeReversion.revertidas = []
+    monkeypatch.setattr(ops, "_plan_visible",
+                        lambda scope, apply_id: (_ServicioDeReversion(), dict(fila)))
+    monkeypatch.setattr(juegos, "admite_sellar_y_aplicar", lambda ws: ws == WS)
+    return fila
+
+
+def test_deshacer_una_correccion_dice_que_restaura_los_valores_anteriores(
+        admin, panel_on, correccion_aplicada):
+    r = admin.get("/panel/operations/deshacer?apply=apply:correccion")
+    assert r.status_code == 200, r.text[:300]
+    assert 'data-deshacer-tipo="correccion"' in r.text
+    assert "restauran los valores" in r.text
+    assert "borra del conocimiento" not in r.text
+    assert "se quitará del conocimiento" not in r.text
+
+
+def test_deshecha_la_correccion_el_acuse_dice_restaurado_no_borrado(
+        admin, panel_on, correccion_aplicada):
+    token = _csrf(admin)
+    r = _post(admin, "/panel/operations/deshacer", token,
+              apply="apply:correccion", confirmo="si")
+    destino = _vuelta(r)
+    assert destino.endswith("aviso=CORRECTION_ROLLED_BACK"), destino
+    assert _ServicioDeReversion.revertidas == [("apply:correccion", "panel:admin_correccion")]
+    pantalla = admin.get(destino)
+    assert "Se han restaurado los valores anteriores" in pantalla.text
+    assert "ya no forma parte del conocimiento" not in pantalla.text

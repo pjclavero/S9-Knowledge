@@ -46,8 +46,13 @@
 
       {% if r.estado == 'rolled_back' %}
         <p data-deshacer-desenlace="rolled_back">
+          {% if es_correccion %}
+          <strong>Ya está deshecha.</strong> Se restauraron los valores
+          anteriores a la corrección.
+          {% else %}
           <strong>Ya está deshecho.</strong> Lo que esta ingesta había añadido
           ya no forma parte del conocimiento.
+          {% endif %}
         </p>
       {% elif r.estado == 'rolling_back' %}
         <p data-deshacer-desenlace="rolling_back">
@@ -138,7 +143,7 @@
 
       {% if r.contenido %}
         {% set c = r.contenido %}
-        <h2>Qué se quitaría</h2>
+        <h2>{% if es_correccion %}Qué cambió la corrección{% else %}Qué se quitaría{% endif %}</h2>
         <p data-role="resumen-contenido">
           <strong data-total-entidades>{{ c.entidades | length }}</strong>
           {{ 'entidad' if c.entidades | length == 1 else 'entidades' }},
@@ -172,9 +177,9 @@
             {% endfor %}
           </ul>
         {% endif %}
-        {% if c.restauraciones or c.no_reversibles %}
+        {% if (c.restauraciones and not es_correccion) or c.no_reversibles %}
           <p data-role="limites">
-            {% if c.restauraciones %}
+            {% if c.restauraciones and not es_correccion %}
               {{ c.restauraciones }}
               {{ 'cambio sobre algo que ya existía no se deshace' if c.restauraciones == 1 else 'cambios sobre cosas que ya existían no se deshacen' }}
               desde aquí.
@@ -201,12 +206,27 @@
           {{ frases['ROLLBACK_NOT_AUTHORIZED'] }}
         </p>
       {% else %}
+        {#
+          G-1 SOBRE UNA CORRECCIÓN (carril E): deshacerla NO borra nada,
+          RESTAURA los valores anteriores (nombre, tipo, alias, vigencia,
+          visibilidad, lo fusionado). Decir «se borra» asustaría al operador
+          con una pérdida que no ocurre.
+        #}
+        {% if es_correccion %}
+        <p data-role="advertencia" data-deshacer-tipo="correccion">
+          Al deshacer esta corrección se <strong>restauran los valores
+          anteriores</strong>: lo corregido vuelve a estar como antes de
+          corregirlo. No se borra nada. Si algo hecho después se apoya en la
+          corrección, no se deshace y se dice qué es.
+        </p>
+        {% else %}
         <p data-role="advertencia">
           Al deshacerlo se <strong>borra del conocimiento</strong> lo listado
           arriba. Antes de borrar se comprueba si algo añadido después se apoya
           en ello; si es así, no se borra nada y se dice qué es. Tus decisiones
           de revisión no se tocan.
         </p>
+        {% endif %}
         <form method="post" action="{{ url_for('chassis_operations_deshacer') }}"
               data-role="form-deshacer">
           <input type="hidden" name="csrf_token" value="{{ csrf_token | e }}">
@@ -214,13 +234,13 @@
           <label>
             <input type="checkbox" name="confirmo" value="si" required
                    data-role="confirmo-deshacer">
-            Entiendo que se quitará del conocimiento lo listado arriba.
+            {% if es_correccion %}Entiendo que se restaurarán los valores anteriores a la corrección.{% else %}Entiendo que se quitará del conocimiento lo listado arriba.{% endif %}
           </label>
           <button type="submit" data-role="deshacer">Deshacer</button>
         </form>
       {% endif %}
 
-      {% if job_id %}
+      {% if job_id and not es_correccion %}
         <p><a href="{{ url_for('chassis_operations') }}?solicitado={{ job_id | urlencode }}">Volver a la ingesta</a></p>
       {% endif %}
     </section>

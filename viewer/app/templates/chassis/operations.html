@@ -712,6 +712,33 @@
         fichero a otra carpeta no cambia la visibilidad de lo que ya se añadió
         al conocimiento, y desde aquí no se puede cambiar.
       </p>
+      {#
+        CAPACIDAD `ingesta_de_juego`: la misma ingesta, para cada documento
+        NUEVO del juego elegido. Sólo se ofrecen los juegos de las fuentes de
+        arriba. El material de una partida no entra: necesita su sesión de
+        revelación, y esa se declara fuente a fuente con el formulario de arriba.
+      #}
+      {% if fuentes.juegos %}
+      <form method="post" action="{{ url_for('chassis_operations_ingesta_juego') }}"
+            data-role="form-ingesta-juego">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token | e }}">
+        <label>Juego
+          <select name="juego" data-role="selector-juego" required>
+            <option value="">Elige un juego…</option>
+            {% for j in fuentes.juegos %}
+            <option value="{{ j | e }}">{{ etiqueta_workspace(j) | e }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button type="submit" data-role="procesar-todo-el-juego">Procesar todo el juego</button>
+        <p class="muted" data-role="ayuda-procesar-juego">
+          Pone en la cola, uno tras otro, todos los documentos del juego que aún
+          no se han ingerido. Lo que ya está en la cola o ya se ingirió no se
+          repite. El material de una partida se ingiere fuente a fuente, con su
+          sesión de revelación.
+        </p>
+      </form>
+      {% endif %}
     {% endif %}
     {#
       LO QUE NO ENTRA, Y POR QUÉ. El defecto que este corte corrige era

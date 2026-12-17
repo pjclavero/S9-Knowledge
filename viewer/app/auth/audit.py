@@ -108,6 +108,13 @@ KNOWLEDGE_CORRECTION = "KNOWLEDGE_CORRECTION"
 
 ALL_EVENT_TYPES += [KNOWLEDGE_CORRECTION]
 
+# «Procesar todo el juego» desde /panel/operations: encola la ingesta de cada
+# documento nuevo de un juego. El evento lleva el juego, cuantos trabajos y sus
+# ids, y cuantas fuentes se omitieron y por que; nunca rutas.
+GAME_INGEST_REQUESTED = "GAME_INGEST_REQUESTED"
+
+ALL_EVENT_TYPES += [GAME_INGEST_REQUESTED]
+
 # ---------------------------------------------------------------------------
 # Helpers de registro
 # ---------------------------------------------------------------------------

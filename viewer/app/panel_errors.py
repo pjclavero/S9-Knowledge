@@ -124,6 +124,14 @@ CATALOGO: dict[str, str] = {
         "de las sesiones de ninguna partida, así que la sesión no se usaría. "
         "Deja el campo vacío y vuelve a solicitar la ingesta. No se ha "
         "solicitado nada.",
+    # --- procesar todo un juego ---
+    "GAME_NOT_SELECTED":
+        "No has elegido ningún juego. Selecciona uno de la lista y vuelve a "
+        "pulsar «Procesar todo el juego». No se ha encolado nada.",
+    "GAME_UNKNOWN":
+        "Ese juego no tiene ninguna fuente disponible en este despliegue. "
+        "Vuelve a cargar la pantalla y elígelo de la lista actualizada. No se "
+        "ha encolado nada.",
     # --- cola de trabajos ---
     "QUEUE_UNAVAILABLE":
         "La cola de trabajos no esta disponible en este despliegue, asi que la "

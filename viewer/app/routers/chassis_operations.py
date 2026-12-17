@@ -367,6 +367,10 @@ def _fuentes() -> dict:
         "available": True,
         "lista": [f.para_pantalla() for f in fuentes],
         "rechazos": rechazos,
+        # Los JUEGOS que «Procesar todo el juego» ofrece: los de las fuentes
+        # que el panel ya lista, y ninguno más.
+        "juegos": sorted({str(f.ambito.workspace) for f in fuentes
+                          if f.ambito.workspace}),
     }
 
 
@@ -548,6 +552,26 @@ ACUSES_DE_EXITO = {
         "Esa entidad ya tenia tu visto bueno. No se ha vuelto a dar de alta: "
         "no se duplica nada."
     ),
+    # «PROCESAR TODO EL JUEGO» (`ingesta_de_juego`).
+    "GAME_INGEST_REQUESTED": (
+        "Se han puesto en la cola todos los documentos nuevos del juego. Se "
+        "procesan uno tras otro y cada uno va añadiendo al conocimiento lo que "
+        "cumple las reglas según avanza; abajo ves su progreso. El material de "
+        "una partida no entra así: se ingiere fuente a fuente, con su sesión "
+        "de revelación."
+    ),
+    "GAME_INGEST_NOTHING_NEW": (
+        "No había ningún documento nuevo de ese juego: lo que se puede ingerir "
+        "sin declarar una sesión ya está en la cola o ya se ingirió. El "
+        "material de una partida se ingiere fuente a fuente, con su sesión de "
+        "revelación. No se ha encolado nada."
+    ),
+    "GAME_INGEST_PARTIAL": (
+        "Se han puesto en la cola algunos documentos del juego, pero la cola "
+        "dejó de admitir trabajos antes de terminar. Lo encolado sigue en la "
+        "cola; vuelve a pulsar «Procesar todo el juego» para añadir solo lo "
+        "que falta."
+    ),
 }
 
 
@@ -563,6 +587,8 @@ ACUSES_DE_AVISO = frozenset({
     "PLAN_APPLIED_SIN_PROYECCION",
     "PLAN_APPLIED_SIN_ALTAS",
     "PLAN_APPLIED_INCOMPLETO",
+    "GAME_INGEST_NOTHING_NEW",
+    "GAME_INGEST_PARTIAL",
 })
 
 
@@ -1989,7 +2015,20 @@ ACUSE_REVERSION = {
         "conocimiento. Si quieres, puedes volver a preparar lo aprobado y "
         "anadirlo de nuevo."
     ),
+    # CARRIL E. Deshacer una CORRECCION no borra: RESTAURA los valores
+    # anteriores (nombre, tipo, alias, vigencia, visibilidad) y devuelve lo
+    # fusionado a como estaba. Decir «ya no forma parte del conocimiento»
+    # haria creer al operador que ha perdido la entidad.
+    "CORRECTION_ROLLED_BACK": (
+        "Deshecha la corrección. Se han restaurado los valores anteriores: "
+        "lo corregido vuelve a estar como antes de corregirlo."
+    ),
 }
+
+
+def _es_correccion(fila: Optional[dict]) -> bool:
+    """¿El apply es una CORRECCION (carril E) y no lo añadido por una ingesta?"""
+    return str((fila or {}).get("job_id") or "").startswith("correccion:")
 
 
 def _aviso_de_reversion(codigo: Optional[str]) -> Optional[dict]:
@@ -2055,6 +2094,7 @@ def confirmar_deshacer(
         "juego_disponible": True,
         "frases": panel_errors.CATALOGO,
         "job_id": None,
+        "es_correccion": False,
     }
     try:
         servicio, fila = _plan_visible(scope, apply)
@@ -2082,6 +2122,9 @@ def confirmar_deshacer(
     contexto["juego_disponible"] = juegos.admite_sellar_y_aplicar(str(fila.get("workspace") or ""))
     contexto["reversion"] = servicio.reversion(fila)
     contexto["job_id"] = fila.get("job_id")
+    # G-1 sobre una CORRECCION: deshacer restaura, no borra (la pantalla lo
+    # dice con sus propias frases).
+    contexto["es_correccion"] = _es_correccion(fila)
     return templates.TemplateResponse(
         request, "chassis/operations_deshacer.html", _context(request, user, **contexto),
     )
@@ -2165,7 +2208,10 @@ def deshacer(
     )
     _auditar(auditoria_operaciones.RESULTADO_OK, hecho["aviso"],
              trabajo=fila.get("job_id"), hechos=hecho.get("hechos") or {})
-    return _vuelta_a_confirmar(hecho["aviso"])
+    codigo = hecho["aviso"]
+    if codigo == "PLAN_ROLLED_BACK" and _es_correccion(fila):
+        codigo = "CORRECTION_ROLLED_BACK"
+    return _vuelta_a_confirmar(codigo)
 
 
 # ===========================================================================
@@ -2210,6 +2256,142 @@ def aprobar_enlace(
 
     return _accion(request, user, CAPACIDAD_ENLACE, trabajo, csrf_token, scope,
                    _ejecutar, destino="chassis_operations_altas")
+
+
+# ===========================================================================
+# CAPACIDAD DE ESCRITURA DECLARADA: procesar TODO un juego
+# ---------------------------------------------------------------------------
+# Declarada como `ingesta_de_juego`. Es la ingesta de fuente, repetida para
+# cada documento NUEVO del juego elegido, por el MISMO camino: el plan lo hace
+# la cola de juego del worker (`jobs.cola_de_juego.planificar`, la misma que la
+# orden `jobs encolar-juego`), con el MISMO payload que la ingesta de una
+# fuente, y cada trabajo entra por la MISMA costura (`_crear_job`). No ejecuta
+# nada: encola y vuelve; el worker los procesa uno tras otro y cada uno escribe
+# segun avanza.
+#
+# Lo que NO hace, a proposito: el material de una PARTIDA necesita su sesion de
+# revelacion, que declara una persona fuente a fuente (A20/H-07). Esas fuentes
+# no se encolan aqui: quedan como omitidas y se ingieren con el formulario de
+# una fuente.
+# ===========================================================================
+
+CAPACIDAD_INGESTA_JUEGO = next(
+    c for c in capabilities_for_slot(SLOT.key) if c.name == "ingesta_de_juego"
+)
+_RUTA_INGESTA_JUEGO = CAPACIDAD_INGESTA_JUEGO.path[len(SLOT.prefix):]
+
+
+def _cola_de_juego():
+    """`jobs.cola_de_juego` del data-engine, por el mismo puente que la cola."""
+    if jobs_client._load_job_store() is None:
+        raise panel_errors.de_codigo("QUEUE_UNAVAILABLE")
+    from jobs import cola_de_juego  # noqa: PLC0415
+
+    return cola_de_juego
+
+
+def _trabajos_de_ingesta(workspace: str) -> list:
+    """TODOS los `ingest_v3` del juego (sin tope: decide que es «nuevo»)."""
+    store = jobs_client._load_job_store()
+    if store is None:
+        raise panel_errors.de_codigo("QUEUE_UNAVAILABLE")
+    db_path = store.resolve_db_path(jobs_client._resolve_db_path())
+    store.init_db(db_path)
+    return store.list_jobs(workspace=workspace, job_type="ingest_v3", db_path=db_path)
+
+
+@router.post(_RUTA_INGESTA_JUEGO, name="chassis_operations_ingesta_juego")
+def solicitar_ingesta_de_juego(
+    request: Request,
+    juego: str = Form(default=""),
+    csrf_token: str = Form(default=""),
+    user=Depends(_guarda_auditada(CAPACIDAD_INGESTA_JUEGO)),
+):
+    # 1. AUTORIZADA (la guarda del hueco, con el rechazo auditado) y 2. CSRF.
+    denegado = _authorize(request, user)
+    if denegado is not None:
+        return denegado
+    _csrf_auditado(request, csrf_token, CAPACIDAD_INGESTA_JUEGO, user)
+
+    quien = getattr(user, "username", None) if isinstance(user, User) else None
+    juego = (juego or "").strip()
+    vuelta = request.app.url_path_for("chassis_operations")
+    from app.auth import audit as auth_audit  # noqa: PLC0415
+
+    def _auditar(resultado: str, codigo: str, **extra) -> None:
+        auditoria_operaciones.registrar(
+            auth_audit.GAME_INGEST_REQUESTED, resultado,
+            capacidad=CAPACIDAD_INGESTA_JUEGO.name,
+            user=user, route=CAPACIDAD_INGESTA_JUEGO.path,
+            metadata={"juego": juego, "codigo": codigo, **extra},
+        )
+
+    def _fallo(codigo: str, exc: Optional[BaseException] = None) -> RedirectResponse:
+        """Vuelve al panel con un CÓDIGO. Nunca con una ruta ni una traza."""
+        panel_errors.registrar(codigo, exc, juego=juego, operador=quien)
+        audit.warning("capacidad=%s operador=%s juego=%s resultado=RECHAZADO codigo=%s",
+                      CAPACIDAD_INGESTA_JUEGO.name, quien, juego, codigo)
+        _auditar(auditoria_operaciones.RESULTADO_RECHAZADO, codigo)
+        return RedirectResponse(url=f"{vuelta}?aviso={codigo}", status_code=303)
+
+    # 3. El juego se valida contra el catálogo del SERVIDOR: tiene que ser el
+    #    de alguna fuente que el panel ofrece. Nada se compone con lo recibido.
+    if not juego:
+        return _fallo("GAME_NOT_SELECTED")
+    try:
+        fuentes = sources_catalog.listar_fuentes()
+    except sources_catalog.CatalogoNoDisponible as exc:
+        return _fallo("SOURCE_CATALOG_UNAVAILABLE", exc)
+    if juego not in {str(f.ambito.workspace or "") for f in fuentes}:
+        return _fallo("GAME_UNKNOWN")
+    if not _al_alcance_del_gestor(request, user, juego):
+        return _fallo("GAME_UNKNOWN")
+
+    # 4. EL PLAN DE LA COLA DE JUEGO (carril B): que es nuevo, que no y por que.
+    try:
+        cola_de_juego = _cola_de_juego()
+        plan = cola_de_juego.planificar(
+            fuentes, _trabajos_de_ingesta(juego), workspace=juego,
+            plano_regla=sources_catalog.AMBITO_PLANO.regla,
+            solicitante=quien or "panel:anonimo")
+    except panel_errors.OperatorError as exc:
+        return _fallo(exc.code)
+    except Exception as exc:  # noqa: BLE001 - la cola no se pudo leer
+        return _fallo("INGEST_REQUEST_FAILED", exc)
+
+    # 5. Se encola, uno a uno, por la MISMA costura que la ingesta de una fuente.
+    encolados: list = []
+    for titulo, payload in plan.encolar:
+        try:
+            encolados.append(_crear_job(workspace=str(payload["workspace"]),
+                                        job_type="ingest_v3", payload=payload))
+        except panel_errors.OperatorError as exc:
+            if not encolados:
+                return _fallo(exc.code)
+            break
+        except Exception as exc:  # noqa: BLE001 - la cola no admitió el trabajo
+            if not encolados:
+                return _fallo("INGEST_REQUEST_FAILED", exc)
+            # LO ENCOLADO QUEDA ENCOLADO y se dice: repetir la orden solo añade
+            # lo que falta (lo ya encolado cuenta como «ya ingerido»).
+            panel_errors.registrar("INGEST_REQUEST_FAILED", exc, juego=juego,
+                                   operador=quien, titulo=titulo)
+            break
+
+    codigo = "GAME_INGEST_REQUESTED" if encolados else "GAME_INGEST_NOTHING_NEW"
+    if encolados and len(encolados) < len(plan.encolar):
+        codigo = "GAME_INGEST_PARTIAL"
+    omitidas: dict = {}
+    for _titulo, motivo in plan.omitidas:
+        omitidas[motivo] = omitidas.get(motivo, 0) + 1
+    # 6. AUDITABLE: quién, qué juego, cuántos trabajos y cuáles.
+    audit.info(
+        "capacidad=%s operador=%s juego=%s resultado=ENCOLADO trabajos=%d omitidas=%s "
+        "ids=%s", CAPACIDAD_INGESTA_JUEGO.name, quien, juego, len(encolados),
+        omitidas, ",".join(encolados))
+    _auditar(auditoria_operaciones.RESULTADO_OK, codigo, encolados=len(encolados),
+             trabajos=list(encolados), omitidas=omitidas)
+    return RedirectResponse(url=f"{vuelta}?aviso={codigo}", status_code=303)
 
 
 # ===========================================================================

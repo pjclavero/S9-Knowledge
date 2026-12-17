@@ -672,9 +672,9 @@ class WriteCapability:
             )
 
 
-#: Las capacidades de escritura que el chasis aloja HOY. DIECISIETE, y las
-#: diecisiete del hueco B (Operaciones). Catorce por formulario: el alta de
-#: fuente, el alta de entidad, el enlace con una entidad que ya existe (RC2-05,
+#: Las capacidades de escritura que el chasis aloja HOY. DIECIOCHO, y las
+#: dieciocho del hueco B (Operaciones). Quince por formulario: el alta de
+#: fuente, procesar todo un juego, el alta de entidad, el enlace con una entidad que ya existe (RC2-05,
 #: #301), las dos de la cadena de apply, las tres acciones sobre un trabajo
 #: (J-1), deshacer un apply (G-1) y las cinco de corregir conocimiento ya
 #: aplicado (carril E: editar, retractar, fusionar, visibilidad y aplicar una
@@ -709,6 +709,22 @@ WRITE_CAPABILITIES: tuple[WriteCapability, ...] = (
             "(`S9K_V3_REVIEW_PROPOSALS_DIR`), que es lo que `/panel/review` "
             "lee. Se declara aqui porque es una escritura de esta capacidad, "
             "aunque la haga el worker y no la peticion."
+        ),
+    ),
+    WriteCapability(
+        slot_key="B",
+        name="ingesta_de_juego",
+        title="Procesar todo el juego",
+        path="/panel/operations/ingestas/juego",
+        methods=frozenset({"POST"}),
+        role="admin",
+        audited=True,
+        summary=(
+            "Encola un trabajo `ingest_v3` por cada documento NUEVO del juego "
+            "elegido, con el mismo payload y por la misma costura que "
+            "`ingesta_de_fuente` (plan de `jobs.cola_de_juego`). El worker los "
+            "procesa uno tras otro. El material de una partida no entra: "
+            "necesita su sesion de revelacion, fuente a fuente."
         ),
     ),
     WriteCapability(
