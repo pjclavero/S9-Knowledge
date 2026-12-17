@@ -223,7 +223,12 @@ INVENTARIO_BASE_AMPLIO = 345
 #: (`"ATTRIBUTE_NOT_GROUNDED" in _codes(out)`), que el detector AMPLIO cuenta
 #: por el nombre de la variable (`out`). No mira el mensaje de una excepcion;
 #: el ESTRICTO no se mueve (134).
-INVENTARIO_ACTUAL_AMPLIO = 324
+#:
+#: PUESTA A PUNTO PARA CPU: 324 -> 327, +3, en el mismo fichero. Dos miran el
+#: PROMPT (una entidad de contexto en su parte variable, `b.texto`) y una el
+#: CODIGO `TYPE_CONFIDENCE_UNSPECIFIED` (`_codes(out)`). Ninguna mira el
+#: mensaje de una excepcion; el ESTRICTO no se mueve (134).
+INVENTARIO_ACTUAL_AMPLIO = 327
 
 #: Guardas `match=` NUEVAS que introduce el carril: las dos de
 #: `test_carril5_exception_codes.py` que protegen al propio instrumento.
