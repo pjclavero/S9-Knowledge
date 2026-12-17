@@ -53,6 +53,30 @@
     <div class="field-label">Tiempo por fragmento</div>
     <div class="field-value"><span data-progreso-campo="segundos_por_fragmento">{{ dato(pr.segundos_por_fragmento) }}</span> s</div>
   </div>
+  <details data-role="consumo-del-modelo">
+    <summary>Consumo del modelo</summary>
+    <table class="progreso-tabla">
+      <tbody>
+        {% for clave, titulo in [
+          ('modelo_llamadas', 'Llamadas hechas'),
+          ('modelo_contexto', 'Contexto enviado (tokens ×llamadas)'),
+          ('modelo_tokens_prompt', 'Tokens de prompt evaluados'),
+          ('modelo_tokens_generados', 'Tokens generados'),
+          ('modelo_segundos_carga', 'Segundos cargando el modelo'),
+          ('modelo_segundos_prompt', 'Segundos evaluando el prompt'),
+          ('modelo_segundos_generacion', 'Segundos generando'),
+          ('modelo_errores', 'Fallos de llamada'),
+          ('modelo_texto_recortado', 'Episodios con texto recortado'),
+          ('modelo_entidades_omitidas', 'Entidades de contexto que no cupieron'),
+          ('diagnosticos', 'Descartes y avisos del extractor'),
+        ] %}
+        <tr><th>{{ titulo }}</th><td data-progreso-campo="{{ clave }}">{{ dato(pr[clave]) }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p>Los tokens de prompt no incluyen, según la versión de Ollama, lo que ya tenía
+      en caché. Más de un contexto indica que el modelo se ha recargado.</p>
+  </details>
   <div class="field">
     <div class="field-label">Errores</div>
     <div class="field-value" data-progreso-campo="errores">

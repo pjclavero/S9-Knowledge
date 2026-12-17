@@ -20,7 +20,11 @@
     "fragmentos_hechos", "fragmentos_total", "porcentaje",
     "entidades_propuestas", "entidades_aplicadas",
     "relaciones_propuestas", "relaciones_aplicadas",
-    "en_revision", "proveedor", "modelo", "segundos_por_fragmento"
+    "en_revision", "proveedor", "modelo", "segundos_por_fragmento",
+    "modelo_llamadas", "modelo_contexto", "modelo_tokens_prompt",
+    "modelo_tokens_generados", "modelo_segundos_carga", "modelo_segundos_prompt",
+    "modelo_segundos_generacion", "modelo_errores", "modelo_texto_recortado",
+    "modelo_entidades_omitidas", "diagnosticos"
   ];
 
   function texto(valor) {

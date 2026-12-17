@@ -1175,7 +1175,7 @@ siguiente trabajo, sin reiniciar nada.
   la web, con histéresis), el material público pasa al siguiente proveedor
   permitido y vuelve al local cuando baja la carga. Cada decisión queda en el
   acuse del trabajo (`enrutado_ia`) y en la pantalla.
-- **Opciones de Ollama**: `num_ctx` (8192, ampliado solo en la petición que no cabe), `num_thread` (sin fijar),
+- **Opciones de Ollama**: `num_ctx` (16384, estable: cambiarlo recarga el modelo), `num_thread` (sin fijar),
   `keep_alive` (`30m`) y concurrencia (1) se envían de verdad en cada petición.
 
 ## Invariante: el almacén de revisión lo comparten escritor y lector
@@ -1703,14 +1703,13 @@ Con el extractor semántico local (Ollama, `qwen2.5:7b`) cada episodio cuesta
 | `S9K_INGEST_EPISODIOS_POR_LOTE` | 4 | episodios con texto de cada fragmento (1..64) |
 | `S9K_INGEST_MAX_CONTINUACIONES` | 20 | trabajos de continuación de un mismo documento |
 
-* **Contexto que cabe.** El prompt del extractor (~6-8k tokens + 3072 de
-  respuesta) no cabía en `num_ctx=4096`: Ollama lo recortaba por el principio
-  sin avisar. El defecto pasa a 8192 (no más: el host va justo de memoria y
-  el contexto reserva memoria en cada petición) y el cliente amplía `num_ctx`
-  SOLO en la petición cuya estimación no cabe
-  (`ollama_client.contexto_necesario`). Un
-  almacén de proveedores ya sembrado conserva sus valores (300 s / 4096): se
-  suben desde la web.
+* **Contexto que cabe y no oscila.** El prompt del extractor (hasta ~12k tokens
+  + 3072 de respuesta) no cabía en `num_ctx=4096`: Ollama lo recortaba por el
+  principio sin avisar. El defecto es 16384 (~0,9 GB de caché con qwen2.5 7B).
+  Ollama recarga el modelo cada vez que cambia `num_ctx`: si se declara menos,
+  la primera petición que no cabe lo sube y ya no baja. Un almacén de
+  proveedores ya sembrado conserva sus valores (300 s / 4096): ponlos desde la
+  web en tiempo máximo 900, contexto 16384 y `keep_alive` 30m.
 * **Circuitos.** Tres fallos de transporte SEGUIDOS abren el circuito; un
   timeout aislado no, y un éxito pone la cuenta a cero.
 * **Carga.** Sin ningún proveedor externo dado de alta, la carga del servidor

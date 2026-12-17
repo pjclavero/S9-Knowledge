@@ -287,3 +287,28 @@ def test_el_result_progreso_v1_del_handler_tambien_se_aplana():
     assert pr["fragmentos_hechos"] == 2 and pr["fragmentos_total"] == 5
     assert pr["relaciones_aplicadas"] == 3 and pr["en_revision"] == 0
     assert pr["segundos_por_fragmento"] == 12.0
+
+
+# --- 6. consumo del modelo --------------------------------------------------
+
+def test_la_ficha_pinta_el_consumo_del_modelo_sin_texto_libre():
+    job = jobs_client.redact_job(_job(status="completed", result={"resumen": {
+        "uso_del_modelo": {
+            "llamadas": 3, "tokens_prompt_evaluados": 9000, "tokens_generados": 700,
+            "contextos": {"16384": 3}, "carga_ms": 41000, "prompt_eval_ms": 120400,
+            "eval_ms": 60000, "errores": {"TIMEOUT": 1, RUTA_SECRETA: 2},
+            "recortes": {"entidades_del_documento_omitidas": 4}},
+        "diagnosticos_por_codigo": {"QUOTE_NOT_FOUND": 2}}}), _Ambito(False))
+    html = _pinta(job)
+    for clave, valor in (("modelo_llamadas", "3"), ("modelo_contexto", "16384 ×3"),
+                         ("modelo_tokens_prompt", "9000"), ("modelo_segundos_prompt", "120"),
+                         ("modelo_errores", "TIMEOUT ×1"), ("modelo_entidades_omitidas", "4"),
+                         ("modelo_texto_recortado", "0"),
+                         ("diagnosticos", "QUOTE_NOT_FOUND ×2")):
+        assert f'data-progreso-campo="{clave}">{valor}<' in html, clave
+    assert RUTA_SECRETA not in html
+
+
+def test_sin_consumo_declarado_la_ficha_pinta_guiones():
+    html = _pinta(jobs_client.redact_job(_job(), _Ambito(False)))
+    assert 'data-progreso-campo="modelo_llamadas">—<' in html

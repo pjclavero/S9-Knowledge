@@ -24,12 +24,16 @@ from __future__ import annotations
 
 import json
 import os
+import logging
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
+
+log = logging.getLogger(__name__)
 
 #: Nombre de la variable que da el endpoint. NO hay valor por defecto: el
 #: servidor de esta instalacion es una maquina interna y cablear su direccion
@@ -52,25 +56,30 @@ DEFAULT_OLLAMA_MODEL = "qwen2.5:7b"
 #:   puede costar en total.
 DEFAULT_TIMEOUT = 900.0
 
-#: CONTEXTO (`num_ctx`). El prompt del extractor semantico es GRANDE: sistema
-#: (~4,6k caracteres) + ontologia (3-6k) + ejemplos (~4,6k) + esquema y tarea
-#: (~3k) + el texto del episodio (hasta 6000, `ontology_prompt.DEFAULT_MAX_CHARS`)
-#: = ~22-24k caracteres, ~6-8k tokens; y la respuesta reserva `num_predict`
-#: (3072, `semantic.DEFAULT_MAX_TOKENS`). Con el `num_ctx=4096` que se enviaba
-#: por defecto NO CABIA: Ollama recorta el prompt por el principio y el modelo
-#: recibia el texto sin la ontologia ni las instrucciones. Dos defensas:
+#: CONTEXTO (`num_ctx`). El prompt del extractor semantico es GRANDE, y con un
+#: `num_ctx` corto Ollama lo recorta por el principio: el modelo recibe el texto
+#: sin la ontologia ni las instrucciones. La cuenta, con el perfil generico
+#: efectivo (nucleo core-2.1.0) y el prompt 1.5.0, en caracteres:
 #:
-#: * el defecto del almacen de proveedores pasa a 8192 (no mas: el host va justo
-#:   de memoria; `proveedores_ia.OPCIONES_POR_DEFECTO`);
-#: * `OllamaClient.generate` ESTIMA lo que necesita cada peticion y, si no cabe
-#:   en el `num_ctx` declarado, lo amplia SOLO para esa peticion (multiplo de
-#:   2048, con techo `NUM_CTX_MAXIMO`, el contexto nativo de qwen2.5) y lo
-#:   cuenta en `contexto_ampliado`. Nunca lo reduce.
+#:     sistema ~6k + ontologia, tarea, ejemplos y esquema ~20k
+#:     + entidades de contexto <=3,5k (acotadas) + texto <=6k   = <=36k
+#:     -> ~12k tokens estimados a lo alto + 3072 de respuesta + margen = <=16384
+#:
+#: `NUM_CTX_ESTABLE` es ese contexto: el defecto del almacen de proveedores y el
+#: escalon al que se sube cuando el declarado no alcanza.
+#:
+#: POR QUE NO SE AMPLIA PETICION A PETICION: Ollama RECARGA el modelo cada vez
+#: que cambia `num_ctx` (decenas de segundos, y se pierde la evaluacion del
+#: prefijo). Por eso el contexto NO OSCILA: si una peticion no cabe en lo
+#: declarado se sube, y ese valor queda como SUELO para todas las siguientes del
+#: mismo servidor y modelo en este proceso (`contexto_estable`). Nunca se
+#: reduce, y cada subida se registra.
 #:
 #: La estimacion es CONSERVADORA (3 caracteres por token: el espanol con el
 #: tokenizador de qwen ronda 3,5-4) para que el error caiga del lado de ampliar.
 CARACTERES_POR_TOKEN_ESTIMADOS = 3.0
 MARGEN_DE_CONTEXTO_TOKENS = 256
+NUM_CTX_ESTABLE = 16384
 NUM_CTX_MAXIMO = 32768
 _PASO_NUM_CTX = 2048
 
@@ -95,19 +104,100 @@ def contexto_para(necesario: int, declarado: Optional[int]) -> Optional[int]:
     ampliado = -(-int(necesario) // _PASO_NUM_CTX) * _PASO_NUM_CTX
     return max(int(declarado), min(NUM_CTX_MAXIMO, ampliado))
 
+
+#: Suelo de contexto por (servidor, modelo) de ESTE proceso. Solo sube.
+_SUELO_DE_CONTEXTO: dict[tuple[str, str], int] = {}
+_SUELO_LOCK = threading.Lock()
+
+
+def contexto_estable(
+    clave: tuple[str, str], necesario: int, declarado: Optional[int]
+) -> Optional[int]:
+    """El `num_ctx` que hay que enviar SIN que oscile entre peticiones.
+
+    El mayor entre lo declarado y el suelo ya alcanzado con ese servidor y
+    modelo. Si la peticion no cabe ahi, sube —como poco a `NUM_CTX_ESTABLE`— y el
+    valor queda fijado para las siguientes. Lo que pide la web se respeta
+    siempre como minimo.
+    """
+    if declarado is None:
+        return None
+    with _SUELO_LOCK:
+        actual = max(int(declarado), _SUELO_DE_CONTEXTO.get(clave, 0))
+        if necesario > actual:
+            nuevo = max(contexto_para(necesario, actual) or 0, NUM_CTX_ESTABLE)
+            if nuevo > actual:
+                log.warning(
+                    "num_ctx %d no alcanza (hacen falta ~%d tokens): se fija en %d "
+                    "para este modelo. Declara ese valor en el proveedor.",
+                    actual, necesario, nuevo)
+                _SUELO_DE_CONTEXTO[clave] = actual = nuevo
+        return actual
+
+
+def reiniciar_suelo_de_contexto() -> None:
+    """Olvida los suelos alcanzados. Solo para pruebas."""
+    with _SUELO_LOCK:
+        _SUELO_DE_CONTEXTO.clear()
+
+
 _HOST_RE = re.compile(r"//[^/\s]+")
 
 
 class OllamaError(RuntimeError):
     """Fallo de comunicacion con Ollama. Fail-closed: nunca devuelve datos."""
 
+    #: Lo que costaron los intentos hechos (ver `uso_de_la_respuesta`).
+    llamadas: tuple = ()
+
 
 class OllamaUnavailable(OllamaError):
     """No se pudo contactar con el servidor (red, timeout, 5xx)."""
 
 
+class OllamaTimeout(OllamaUnavailable):
+    """El servidor no contesto dentro del tiempo maximo por llamada."""
+
+
+class OllamaNoEnviada(OllamaUnavailable):
+    """La peticion NO salio (circuito abierto, presupuesto agotado): no cuenta
+    como llamada."""
+
+
 class OllamaBadResponse(OllamaError):
     """El servidor respondio algo que no es una respuesta de Ollama."""
+
+
+def es_timeout(exc: BaseException) -> bool:
+    """Plazo vencido, tambien cuando `urllib` lo envuelve en un `URLError`."""
+    return isinstance(exc, (TimeoutError, OllamaTimeout)) or isinstance(
+        getattr(exc, "reason", None), TimeoutError)
+
+
+def uso_de_la_respuesta(raw: dict, *, num_ctx: Optional[int], latencia_ms: int) -> dict:
+    """Lo que Ollama DICE que costo una llamada. Numeros y codigos, sin texto.
+
+    `prompt_eval_count` hay que leerlo con cuidado: segun la version, Ollama
+    cuenta el prompt entero o solo los tokens que ha tenido que evaluar, es
+    decir, SIN el prefijo que ya tenia en cache. Un valor bajo con un prompt
+    largo es cache aprovechada, no un prompt recortado; lo que lo distingue es
+    `prompt_eval_ms`, que es tiempo real de evaluacion. Un prompt recortado se
+    reconoce por `prompt_eval_count` pegado a `num_ctx` menos la respuesta.
+    `done_reason = "length"`: la respuesta se corto por `num_predict`.
+    """
+    uso: dict[str, Any] = {"ok": True, "num_ctx": num_ctx, "latencia_ms": latencia_ms}
+    for campo in ("prompt_eval_count", "eval_count"):
+        if isinstance(raw.get(campo), int):
+            uso[campo] = raw[campo]
+    for campo, nombre in (("load_duration", "carga_ms"),
+                          ("prompt_eval_duration", "prompt_eval_ms"),
+                          ("eval_duration", "eval_ms")):
+        if isinstance(raw.get(campo), (int, float)):
+            uso[nombre] = int(raw[campo] / 1_000_000)  # Ollama mide en ns
+    motivo = raw.get("done_reason")
+    if isinstance(motivo, str) and re.fullmatch(r"[a-z_]{1,20}", motivo):
+        uso["done_reason"] = motivo
+    return uso
 
 
 def redact_url(url: str) -> str:
@@ -146,7 +236,7 @@ class OllamaConfig:
     #: OPCIONES DE RECURSOS (Encargo D). `None` = no se envian y Ollama usa las
     #: suyas, que es lo de siempre para quien construye la configuracion a mano
     #: (benchmark, CLI). La configuracion que sale del almacen de proveedores las
-    #: fija SIEMPRE (defectos conservadores: `num_ctx=8192`, `keep_alive="30m"`),
+    #: fija SIEMPRE (defectos: `num_ctx=16384`, `keep_alive="30m"`),
     #: y entonces viajan en CADA peticion: `num_ctx` y `num_thread` dentro de
     #: `options`, `keep_alive` en la raiz, que es donde la API nativa los lee.
     num_ctx: Optional[int] = None
@@ -205,6 +295,8 @@ class OllamaResponse:
     latency_ms: int
     attempts: int = 1
     raw: dict = field(default_factory=dict)
+    #: Una entrada por intento hecho, tambien los fallidos (`uso_de_la_respuesta`).
+    llamadas: tuple = ()
 
 
 def _urllib_transport(url: str, payload: dict, timeout: float) -> dict:
@@ -219,7 +311,8 @@ def _urllib_transport(url: str, payload: dict, timeout: float) -> dict:
     except urllib.error.HTTPError as exc:  # pragma: no cover - requiere servidor
         raise OllamaUnavailable(f"HTTP {exc.code} de {redact_url(url)}") from None
     except (urllib.error.URLError, OSError) as exc:  # pragma: no cover - requiere red
-        raise OllamaUnavailable(f"sin respuesta de {redact_url(url)}: {type(exc).__name__}") from None
+        raise (OllamaTimeout if es_timeout(exc) else OllamaUnavailable)(
+            f"sin respuesta de {redact_url(url)}: {type(exc).__name__}") from None
     try:
         return json.loads(raw)
     except json.JSONDecodeError as exc:  # pragma: no cover - requiere servidor raro
@@ -241,7 +334,7 @@ class OllamaClient:
         self.config = config or OllamaConfig.from_env()
         self._transport = transport or _urllib_transport
         self.calls: int = 0
-        #: Peticiones cuyo `num_ctx` se amplio porque el declarado no bastaba.
+        #: Peticiones enviadas con mas `num_ctx` del declarado en el proveedor.
         self.contexto_ampliado: int = 0
 
     def generate(
@@ -262,10 +355,11 @@ class OllamaClient:
         """
         prediccion = int(num_predict or self.config.num_predict)
         opciones = {**self.config.opciones_de_peticion(), "num_predict": prediccion}
-        # QUE QUEPA (ver `contexto_necesario`): un prompt que no cabe en el
+        # QUE QUEPA Y QUE NO OSCILE (ver `NUM_CTX_ESTABLE`): un prompt que no cabe en el
         # `num_ctx` declarado se recortaria en silencio por el principio.
         necesario = contexto_necesario(prompt, system, prediccion)
-        contexto = contexto_para(necesario, self.config.num_ctx)
+        contexto = contexto_estable(
+            (self.config.url, self.config.model), necesario, self.config.num_ctx)
         if contexto is not None and contexto != self.config.num_ctx:
             opciones["num_ctx"] = contexto
             self.contexto_ampliado += 1
@@ -282,29 +376,44 @@ class OllamaClient:
         if system:
             payload["system"] = system
 
-        last: Optional[Exception] = None
+        last: Optional[OllamaError] = None
+        llamadas: list[dict] = []
         started = time.monotonic()
         for attempt in range(1, max(1, self.config.retries + 1) + 1):
             self.calls += 1
+            inicio = time.monotonic()
             try:
                 raw = self._transport(self.config.generate_endpoint, payload, self.config.timeout)
-            except OllamaError as exc:
+                if not isinstance(raw, dict) or "response" not in raw:
+                    raise OllamaBadResponse("la respuesta no trae el campo 'response'")
+            except OllamaNoEnviada as exc:
                 last = exc
                 continue
-            except Exception as exc:  # transporte inyectado que falla de otro modo
-                last = OllamaUnavailable(f"{type(exc).__name__}")
+            except Exception as exc:  # tambien un transporte inyectado que falla de otro modo
+                vencido = es_timeout(exc)
+                last = exc if isinstance(exc, OllamaError) else (
+                    OllamaTimeout if vencido else OllamaUnavailable)(type(exc).__name__)
+                llamadas.append({
+                    "ok": False, "num_ctx": contexto,
+                    "error": ("TIMEOUT" if vencido else
+                              "RESPUESTA_INVALIDA" if isinstance(exc, OllamaBadResponse) else
+                              "SIN_RESPUESTA"),
+                    "latencia_ms": int((time.monotonic() - inicio) * 1000)})
                 continue
-            if not isinstance(raw, dict) or "response" not in raw:
-                last = OllamaBadResponse("la respuesta no trae el campo 'response'")
-                continue
+            fin = time.monotonic()
+            llamadas.append(uso_de_la_respuesta(
+                raw, num_ctx=contexto, latencia_ms=int((fin - inicio) * 1000)))
             return OllamaResponse(
                 text=str(raw.get("response") or ""),
                 model=str(raw.get("model") or self.config.model),
-                latency_ms=int((time.monotonic() - started) * 1000),
+                latency_ms=int((fin - started) * 1000),
                 attempts=attempt,
                 raw=raw,
+                llamadas=tuple(llamadas),
             )
-        raise last or OllamaUnavailable("sin intentos ejecutados")
+        fallo = last or OllamaUnavailable("sin intentos ejecutados")
+        fallo.llamadas = tuple(llamadas)
+        raise fallo
 
     def list_models(self) -> list[str]:
         """Modelos instalados. Solo lectura; se usa en el test de humo."""
@@ -324,17 +433,24 @@ class OllamaClient:
 
 __all__ = [
     "CARACTERES_POR_TOKEN_ESTIMADOS",
+    "NUM_CTX_ESTABLE",
     "DEFAULT_OLLAMA_MODEL",
     "NUM_CTX_MAXIMO",
     "OLLAMA_URL_ENV_VAR",
     "DEFAULT_TIMEOUT",
+    "contexto_estable",
     "contexto_necesario",
     "contexto_para",
+    "es_timeout",
     "OllamaBadResponse",
     "OllamaClient",
     "OllamaConfig",
     "OllamaError",
+    "OllamaNoEnviada",
     "OllamaResponse",
+    "OllamaTimeout",
     "OllamaUnavailable",
     "redact_url",
+    "reiniciar_suelo_de_contexto",
+    "uso_de_la_respuesta",
 ]

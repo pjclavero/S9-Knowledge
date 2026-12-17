@@ -331,22 +331,55 @@ def test_un_prompt_que_cabe_usa_el_contexto_declarado():
     assert cliente.contexto_ampliado == 0
 
 
-def test_defecto_8192_y_ampliacion_solo_en_la_peticion_que_no_cabe():
-    """El host va justo de memoria: el defecto del almacen es 8192 (no 16384)
-    y solo la peticion cuyo prompt no cabe pide mas; la siguiente vuelve a 8192."""
+def test_el_contexto_no_oscila_entre_peticiones():
+    """Ollama recarga el modelo al cambiar `num_ctx`: si una peticion no cabe en
+    lo declarado el contexto sube UNA vez y las siguientes lo conservan."""
     from knowledge_v3 import proveedores_ia as pia
     from knowledge_v3.extraction import ollama_client as oc
 
-    defecto = pia.OPCIONES_POR_DEFECTO["num_ctx"]
-    assert defecto == 8192
-    cliente, vistas = _cliente_que_registra(defecto)
+    assert pia.OPCIONES_POR_DEFECTO["num_ctx"] == oc.NUM_CTX_ESTABLE == 16384
+    cliente, vistas = _cliente_que_registra(4096)
     cliente.generate("x" * 24_000, system="s" * 4_000, num_predict=3072)
     cliente.generate("hola", num_predict=3072)
-    grande, pequena = (v["options"]["num_ctx"] for v in vistas)
-    assert grande > defecto
-    assert grande >= oc.contexto_necesario("x" * 24_000, "s" * 4_000, 3072)
-    assert pequena == defecto
-    assert cliente.contexto_ampliado == 1
+    otro, vistas_de_otro = _cliente_que_registra(4096)  # el fragmento siguiente
+    otro.generate("hola", num_predict=3072)
+    enviados = [v["options"]["num_ctx"] for v in vistas + vistas_de_otro]
+    assert enviados == [oc.NUM_CTX_ESTABLE] * 3, "CONTEXTO OSCILANTE: %s" % enviados
+
+
+def test_con_el_defecto_el_contexto_es_siempre_el_declarado():
+    from knowledge_v3 import proveedores_ia as pia
+
+    defecto = pia.OPCIONES_POR_DEFECTO["num_ctx"]
+    cliente, vistas = _cliente_que_registra(defecto)
+    for prompt in ("x" * 30_000, "hola", "x" * 20_000):
+        cliente.generate(prompt, system="s" * 4_000, num_predict=3072)
+    assert {v["options"]["num_ctx"] for v in vistas} == {defecto}
+    assert cliente.contexto_ampliado == 0
+
+
+def test_el_uso_de_la_respuesta_son_solo_numeros_y_el_motivo_de_fin():
+    from knowledge_v3.extraction import ollama_client as oc
+
+    crudo = {"response": "texto que no debe salir", "model": "m", "done_reason": "length",
+             "prompt_eval_count": 120, "eval_count": 30, "load_duration": 2_500_000_000,
+             "prompt_eval_duration": 4_000_000_000, "eval_duration": 1_000_000_000}
+    uso = oc.uso_de_la_respuesta(crudo, num_ctx=16384, latencia_ms=7600)
+    assert uso["prompt_eval_count"] == 120 and uso["eval_count"] == 30
+    assert (uso["carga_ms"], uso["prompt_eval_ms"], uso["eval_ms"]) == (2500, 4000, 1000)
+    assert uso["num_ctx"] == 16384 and uso["done_reason"] == "length"
+    assert uso["latencia_ms"] == 7600
+    assert "texto que no debe salir" not in json.dumps(uso)
+
+
+def test_un_timeout_lleva_sus_llamadas_y_se_distingue():
+    from knowledge_v3.extraction import ollama_client as oc
+
+    cliente = client_with([TimeoutError("timed out")], retries=1)
+    with pytest.raises(oc.OllamaTimeout) as caso:
+        cliente.generate("hola")
+    assert len(caso.value.llamadas) == 2, caso.value.llamadas
+    assert {c["error"] for c in caso.value.llamadas} == {"TIMEOUT"}
 
 
 def test_sin_contexto_declarado_no_se_envia_ninguno():

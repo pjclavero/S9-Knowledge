@@ -5,7 +5,7 @@ Fija COMPORTAMIENTO de cada correccion de la revision, una familia por
 requisito del operador:
 
 1. prompt NEUTRAL de dominio (novela, historia, mundos reales o ficticios,
-   rol) y version 1.4.0;
+   rol) y version 1.5.0;
 2. ontologia extensible: subtipos genericos nuevos, predicados de jerarquia,
    tiempo y territorio, y tipo DESCUBIERTO conservado con su etiqueta;
 3. atributos de entidad, solo si el texto los respalda literalmente;
@@ -103,7 +103,7 @@ def _codes(out):
 # ==========================================================================
 class TestPromptNeutral:
     def test_version_del_prompt_subida(self):
-        assert ONTOLOGY_PROMPT_VERSION == "1.4.0"
+        assert ONTOLOGY_PROMPT_VERSION == "1.5.0"
 
     def test_el_prompt_no_presupone_un_dominio(self):
         assert "partidas de rol." not in SYSTEM_PROMPT
@@ -578,3 +578,82 @@ class TestApplyDeLaCliLlevaSubtipoYAtributos:
         ]}
         assert ingest_cli._metadatos_por_mencion(informe) == {
             "m1": {"entity_subtype": "Family"}}
+
+
+# ==========================================================================
+# Prefijo estable y prompt acotado (1.5.0)
+# ==========================================================================
+from dataclasses import replace as _cambiar  # noqa: E402
+
+from knowledge_v3.extraction import ollama_client, ontology_prompt  # noqa: E402
+from knowledge_v3.extraction.payload import _acotar_candidatos  # noqa: E402
+from knowledge_v3.extraction.semantic import DEFAULT_MAX_TOKENS  # noqa: E402
+
+
+def _ontologia(conocidas=()):
+    onto = compile_ontology(effective_profile(make_profile()))
+    return _cambiar(onto, known_entities=tuple(conocidas))
+
+
+class TestPrefijoEstable:
+    def test_lo_fijo_es_identico_entre_episodios_y_al_crecer_el_grafo(self):
+        ctx, uno = single_context("ep:p1", TEXT, lexicon=None)
+        ctx2, dos = single_context("ep:p2", "Otro texto, sin nada que ver.", lexicon=None)
+        a = ontology_prompt.componer_prompt(_ontologia(), uno, ctx.index_of(uno))
+        b = ontology_prompt.componer_prompt(
+            _ontologia([("Ana Vela", "Character")]), dos, ctx2.index_of(dos),
+            document_entities=[("Sauce", "Location")])
+        assert a.prefijo_fijo == b.prefijo_fijo > 10_000
+        assert a.texto[:a.prefijo_fijo] == b.texto[:b.prefijo_fijo]
+        assert "Ana Vela" in b.texto[b.prefijo_fijo:]
+        assert "Sauce (Location)" in b.texto[b.prefijo_fijo:]
+        temporal = ontology_prompt.render_temporal_sobre_prefijo(
+            _ontologia(), "la Gran Sequía", ["la Gran Sequía"], TEXT)
+        assert temporal.startswith(a.texto[:a.prefijo_fijo])
+
+    def test_el_peor_caso_cabe_en_el_contexto_estable(self):
+        largo = "Palabra " * 2_000
+        ctx, episode = single_context("ep:largo", largo, lexicon=None)
+        muchas = [(f"Entidad numero {i} de nombre bastante largo", "Character")
+                  for i in range(500)]
+        p = ontology_prompt.componer_prompt(
+            _ontologia(muchas), episode, ctx.index_of(episode), document_entities=muchas)
+        necesario = ollama_client.contexto_necesario(p.texto, SYSTEM_PROMPT, DEFAULT_MAX_TOKENS)
+        assert necesario <= ollama_client.NUM_CTX_ESTABLE, (
+            f"PROMPT SIN COTA: {len(p.texto)} caracteres, {necesario} tokens")
+        # Lo que no cupo se cuenta, todo.
+        assert all(v > 0 for v in p.recortes().values()), p.recortes()
+
+    def test_compactar_no_pierde_ningun_tipo_ni_predicado(self):
+        perfil = effective_profile(make_profile())
+        fijo = _ontologia().render_fijo()
+        for p in perfil.predicates:
+            assert p["predicate"] in fijo, p["predicate"]
+        for tipo in _ontologia().entity_types:
+            assert tipo in fijo, tipo
+
+    def test_las_conocidas_que_salen_en_el_texto_entran_primero(self):
+        relleno = [(f"Entidad {i} {'x' * 60}", None) for i in range(200)]
+        bloque, fuera = _ontologia(relleno + [("Mirena Holt", "Character")]).render_conocidas(
+            texto=TEXT)
+        assert "Mirena Holt (Character)" in bloque and fuera > 0
+
+    def test_el_esquema_no_ofrece_un_cero_que_copiar(self):
+        assert '"confidence": 0.0' not in ontology_prompt.RESPONSE_SCHEMA
+
+
+class TestConfianzasDelModelo:
+    def test_el_tope_conserva_la_diferencia(self):
+        acotadas = _acotar_candidatos({"LEADS": 0.95, "MEMBER_OF": 0.75}, 0.7)
+        assert acotadas["LEADS"] == 0.7
+        assert acotadas["MEMBER_OF"] < 0.6
+        assert _acotar_candidatos({"A": 0.6, "B": 0.5}, 0.7) == {"A": 0.6, "B": 0.5}
+
+    def test_tipos_todos_a_cero_son_confianza_no_declarada(self):
+        out, *_ = _run({
+            "mentions": [_mention("m1", "Mirena Holt", type_candidates=[
+                {"type": "Character", "confidence": 0.0}])],
+            "claims": [], "abstentions": [],
+        })
+        assert out.mentions[0].best_type() == "Character"
+        assert "TYPE_CONFIDENCE_UNSPECIFIED" in _codes(out)

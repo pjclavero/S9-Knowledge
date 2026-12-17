@@ -51,7 +51,7 @@ import logging
 import threading
 import time
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -410,6 +410,9 @@ class PuertoEnCadena:
             bajo_carga = self._estado().bajo_carga
         orden = self._orden(bajo_carga)
         fallos: list = []
+        #: Llamadas que SI se hicieron y fallaron en un candidato anterior: son
+        #: coste de esta peticion aunque conteste otro.
+        gastadas: list = []
         hubo_fallo = False
         for i, c in enumerate(orden):
             salud = self._salud_de(c)
@@ -458,6 +461,7 @@ class PuertoEnCadena:
                     abierto = salud.fallo(self.umbral_de_fallos)
                     hubo_fallo = True
                     fallos.append(f"{c.nombre}({type(exc).__name__})")
+                    gastadas.extend(exc.llamadas)
                     log.warning("proveedor %s sin respuesta (%s seguidos%s); se prueba "
                                 "el siguiente", c.nombre, salud.fallos_seguidos,
                                 ", circuito abierto" if abierto else "")
@@ -469,6 +473,8 @@ class PuertoEnCadena:
                       TRAS_FALLO if hubo_fallo else
                       DERIVADO_POR_CARGA if c.remoto and bajo_carga else POR_ORDEN)
             self._anotar(c, motivo)
+            if gastadas:
+                reply = replace(reply, llamadas=tuple(gastadas) + tuple(reply.llamadas))
             return reply
         # D7: todos caidos (o sin candidato utilizable): error CLARO, nunca vacio.
         # La CADENA solo se da por caida cuando TODOS sus circuitos estan
@@ -480,7 +486,8 @@ class PuertoEnCadena:
             self.caido = SIN_RESPUESTA
         self._anotar(None, "TODOS_LOS_PROVEEDORES_FALLARON")
         raise ProviderUnavailable(
-            "TODOS_LOS_PROVEEDORES_FALLARON: " + (", ".join(fallos) or "sin candidatos"))
+            "TODOS_LOS_PROVEEDORES_FALLARON: " + (", ".join(fallos) or "sin candidatos"),
+            llamadas=gastadas)
 
     def declaracion(self) -> dict:
         return {

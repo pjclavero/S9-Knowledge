@@ -651,7 +651,7 @@ condicionan ni la ontologia ni el prompt. Esta revision corrige lo que la
 auditoria encontro en contra; no cambia ningun criterio de aceptacion ni
 relaja ninguna frontera anti-alucinacion.
 
-### 8.1 Prompt (`ONTOLOGY_PROMPT_VERSION = "1.4.0"`, CONGELADO tras esta revision)
+### 8.1 Prompt (`ONTOLOGY_PROMPT_VERSION = "1.4.0"`; la version vigente es la 1.5.0, §9)
 
 | Cambio | Por que |
 |---|---|
@@ -713,3 +713,92 @@ las toma por duplicado en lote.
   etiqueta de relacion pero no el subtipo ni los atributos del alta; el camino
   del producto (sellado de revision y aceptacion automatica) si.
 * Un fragmento ya hecho en un trabajo ANTERIOR no aporta contexto al reanudar.
+
+## 9. Puesta a punto para Ollama en CPU (17-dic): prompt 1.5.0
+
+Mismo contenido y mismas fronteras; cambia el ORDEN del prompt, su tamano y lo
+que se mide. No se quita ningun tipo, predicado ni regla.
+
+### 9.1 Prefijo estable
+
+Ollama reutiliza la evaluacion del prefijo que dos peticiones seguidas
+comparten, y en CPU evaluar el prompt es la parte cara. Orden del prompt:
+
+1. `SYSTEM_PROMPT`;
+2. `prefijo_fijo`: ontologia (`render_fijo`), TAREA, ejemplos y esquema. Solo
+   depende del perfil: identico entre episodios, fragmentos y trabajos;
+3. variable: entidades conocidas (glosario y grafo, que crecen), entidades ya
+   mencionadas en el documento, episodio y texto.
+
+La segunda pasada temporal, con el modelo LOCAL, va sobre el mismo prefijo
+(`render_temporal_sobre_prefijo`): con otro principio tiraria la evaluacion
+guardada. A un proveedor remoto se le sigue mandando el prompt corto.
+
+### 9.2 Tamano
+
+| Parte | 1.4.0 | 1.5.0 |
+|---|---|---|
+| Confundibles | lista entera en cada predicado | regla general una vez; lista propia solo si tiene 8 o menos o la declara el perfil |
+| Tipos de sujeto/objeto | lista entera | «cualquiera» si los admite todos |
+| Entidades conocidas | 60, sin tope de caracteres | 60 y 1500 caracteres; primero las que aparecen en el texto |
+| Entidades del documento | sin tope de caracteres | 80 y 2000 caracteres; las mas recientes |
+| Texto del episodio | 6000 caracteres | 6000 caracteres |
+
+El peor caso tiene que caber en `NUM_CTX_ESTABLE` (16384): lo fija
+`test_el_peor_caso_cabe_en_el_contexto_estable`. Lo que no cabe se CUENTA: sale
+en `uso_del_modelo.recortes` y, si es texto del episodio, ademas como
+diagnostico `EPISODE_TEXT_TRUNCATED`.
+
+El esquema ya no trae `0.0` como confianza de muestra (el modelo lo copiaba y la
+entidad se quedaba sin tipo). Si aun asi llegan TODOS los tipos a cero, se leen
+como confianza no declarada (0,5) con el diagnostico
+`TYPE_CONFIDENCE_UNSPECIFIED`. El tope de confianza se aplica en proporcion: un
+0,95 y un 0,75 ya no se igualan en 0,7.
+
+### 9.3 Contexto que no oscila
+
+Ollama recarga el modelo cada vez que cambia `num_ctx`. El defecto es 16384. Si
+se declara menos y una peticion no cabe, el cliente sube a 16384 (o mas, hasta
+32768) y ese valor queda para todas las siguientes del proceso.
+
+### 9.4 Lo que se mide
+
+`uso_del_modelo` (`extraction/uso.py`), por fragmento y por trabajo, en el
+progreso, en el resultado del trabajo y en su ficha del visor. Solo numeros y
+codigos: ni texto del documento ni direcciones.
+
+* `tokens_prompt_evaluados` es la suma de `prompt_eval_count`. **Segun la
+  version de Ollama cuenta el prompt entero o solo lo que NO estaba en cache.**
+  Un valor bajo con `prompt_eval_ms` bajo es cache aprovechada, no un prompt
+  recortado.
+* `contexto_lleno` cuenta las llamadas con prompt + respuesta al limite de
+  `num_ctx`: ahi si hay sospecha de recorte.
+* `contextos` con mas de una clave, o `cargas_del_modelo` mayor que 1: el modelo
+  se ha recargado.
+* `fin.length`: respuestas cortadas por el limite de salida.
+* `errores`: `TIMEOUT`, `SIN_RESPUESTA`, `RESPUESTA_INVALIDA`, `JSON_INVALIDO`.
+* `diagnosticos_por_codigo`: lo que el extractor descarto y por que.
+
+### 9.5 Aceptacion automatica de lo que propone el modelo local (C7)
+
+Todo claim del extractor semantico nace con `EXTRACTOR_REQUESTED_REVIEW`, y sus
+entidades nuevas como `CREATE_PROVISIONAL`. La politica mandaba las dos cosas a
+revision: en un juego sin glosario, el cien por cien de lo extraido iba a una
+persona. Esas marcas dicen de donde viene el hecho, no que sea dudoso.
+
+`knowledge_v3/aceptacion.py` (politica 2, criterio C7) las admite, y solo esas,
+cuando el hecho tiene **cita literal cotejada por el motor**, es una afirmacion,
+tiene predicado y direccion, confianza de 0,5 o mas, procedencia y visibilidad
+completas, y sus dos entidades tienen tipo y nombre sin parecidos ni homonimos.
+
+Siguen yendo a revision: lecturas ambiguas, tipos en conflicto, nombres
+parecidos o repetidos, negaciones de alcance dudoso, lo no asertivo, lo que se
+contradice dentro de la corrida o con lo ya escrito, `RELATED_TO` sin etiqueta y
+todo lo propuesto por un proveedor EXTERNO.
+
+Al incorporar, el visor mira ademas el grafo de ESE momento:
+
+* un hecho ya escrito por otro fragmento se descarta (antes abortaba el plan
+  entero, que es CREATE-only);
+* una entidad que otro fragmento dio de alta mientras tanto se enlaza por su id
+  determinista (antes la relacion se escribia sin arista).

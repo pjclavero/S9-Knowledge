@@ -33,6 +33,9 @@ Claves de la pantalla (si faltan, pinta «—»):
     relaciones_propuestas, relaciones_aplicadas,
     en_revision, proveedor, modelo, segundos_por_fragmento, errores
 
+Y el consumo del modelo (`CLAVES_DEL_MODELO`), del bloque `uso_del_modelo` del
+progreso o, en un fragmento ya terminado, de `result.resumen`.
+
 Respaldos que YA existen hoy en el trabajo, usados sólo si el bloque no trae
 la clave: `provider`/`model` (columnas de la cola), `progress` (fracción
 0..1 de la cola), `result.resumen.en_revision` (veredicto `REVIEW` real del
@@ -74,6 +77,7 @@ ESTADOS_EN_CURSO = frozenset({
 ESTADOS_INTERRUMPIDOS = frozenset({"failed", "cancelled", "skipped"})
 
 _FORMA_CODIGO = re.compile(r"[A-Z][A-Z0-9_]{2,63}")
+_FORMA_NUMERO = re.compile(r"[0-9]{1,9}")
 #: Nombre de proveedor o de modelo: `qwen2.5:7b`, `meta/llama-3.3-70b-instruct`,
 #: `Ollama local`. Sin barras iniciales (no una ruta), sin `..`, acotado.
 _FORMA_NOMBRE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._:@+\-/]{0,119}")
@@ -137,6 +141,59 @@ def _codigos(valor: Any) -> list[str]:
     return salida
 
 
+#: Claves del consumo del modelo (`uso_del_modelo`, `extraction/uso.py`).
+CLAVES_DEL_MODELO = (
+    "modelo_llamadas", "modelo_tokens_prompt", "modelo_tokens_generados",
+    "modelo_contexto", "modelo_segundos_prompt", "modelo_segundos_generacion",
+    "modelo_segundos_carga", "modelo_errores", "modelo_texto_recortado",
+    "modelo_entidades_omitidas", "diagnosticos",
+)
+
+
+def _recuento(valor: Any, forma: "re.Pattern[str]") -> Optional[str]:
+    """`{"TIMEOUT": 2}` -> `TIMEOUT ×2`. Solo claves con la forma pedida."""
+    if not isinstance(valor, dict):
+        return None
+    partes = [f"{k} ×{_entero(v)}" for k, v in sorted(valor.items())
+              if forma.fullmatch(str(k)) and _entero(v)]
+    return ", ".join(partes) or None
+
+
+def consumo_del_modelo(uso: Any, diagnosticos: Any = None) -> dict[str, Any]:
+    """Lo que costó el modelo, con claves planas. Sin bloque, todo `None`.
+
+    `modelo_contexto` es el `num_ctx` enviado; si aparece más de uno, el modelo
+    se ha recargado entre medias. `modelo_tokens_prompt` son los tokens de
+    prompt que el servidor dice haber EVALUADO: según su versión no cuenta lo
+    que sirvió de caché.
+    """
+    salida: dict[str, Any] = {clave: None for clave in CLAVES_DEL_MODELO}
+    salida["diagnosticos"] = _recuento(diagnosticos, _FORMA_CODIGO)
+    if not isinstance(uso, dict):
+        return salida
+
+    def segundos(campo: str) -> Optional[int]:
+        ms = _entero(uso.get(campo))
+        return None if ms is None else round(ms / 1000)
+
+    recortes = uso.get("recortes") if isinstance(uso.get("recortes"), dict) else {}
+    salida.update({
+        "modelo_llamadas": _entero(uso.get("llamadas")),
+        "modelo_tokens_prompt": _entero(uso.get("tokens_prompt_evaluados")),
+        "modelo_tokens_generados": _entero(uso.get("tokens_generados")),
+        "modelo_contexto": _recuento(uso.get("contextos"), _FORMA_NUMERO),
+        "modelo_segundos_prompt": segundos("prompt_eval_ms"),
+        "modelo_segundos_generacion": segundos("eval_ms"),
+        "modelo_segundos_carga": segundos("carga_ms"),
+        "modelo_errores": _recuento(uso.get("errores"), _FORMA_CODIGO),
+        "modelo_texto_recortado": _entero(recortes.get("episodios_con_texto_recortado", 0)),
+        "modelo_entidades_omitidas": sum(
+            _entero(recortes.get(c, 0)) or 0
+            for c in ("entidades_conocidas_omitidas", "entidades_del_documento_omitidas")),
+    })
+    return salida
+
+
 def es_v1(bloque: Any) -> bool:
     """¿Es el formato ANIDADO que publica el worker (`jobs/progreso.py`)?"""
     return isinstance(bloque, dict) and (
@@ -173,6 +230,7 @@ def aplanar_v1(doc: dict) -> dict:
         "modelo": doc.get("modelo"),
         "segundos_por_fragmento": medio if medio is not None else segundos.get("ultimo"),
         "errores": doc.get("errores"),
+        "uso_del_modelo": doc.get("uso_del_modelo"),
     }
 
 
@@ -223,6 +281,10 @@ def progreso_del_trabajo(job: dict) -> dict:
     salida["modelo"] = _nombre(crudo.get("modelo")) or _nombre(job.get("model"))
     salida["segundos_por_fragmento"] = _real(crudo.get("segundos_por_fragmento"))
 
+    salida.update(consumo_del_modelo(
+        crudo.get("uso_del_modelo") or resumen.get("uso_del_modelo"),
+        resumen.get("diagnosticos_por_codigo")))
+
     hechos, total = salida["fragmentos_hechos"], salida["fragmentos_total"]
     porcentaje: Optional[int] = None
     if hechos is not None and total:
@@ -255,6 +317,6 @@ def texto(valor: Any) -> str:
 
 
 __all__ = [
-    "CLAVES", "CLAVES_ENTERAS", "ESTADOS_EN_CURSO", "ESTADOS_INTERRUMPIDOS",
-    "aplanar_v1", "bloque_de_progreso", "es_v1", "progreso_del_trabajo", "texto",
+    "CLAVES", "CLAVES_DEL_MODELO", "CLAVES_ENTERAS", "ESTADOS_EN_CURSO", "ESTADOS_INTERRUMPIDOS",
+    "aplanar_v1", "bloque_de_progreso", "consumo_del_modelo", "es_v1", "progreso_del_trabajo", "texto",
 ]

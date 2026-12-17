@@ -293,6 +293,8 @@ def correr_por_lotes(
                 "medio": (round(sum(cuenta.segundos) / len(cuenta.segundos), 1)
                           if cuenta.segundos else None),
             },
+            # Lo que ha costado el modelo en ESTE intento (`extraction.uso`).
+            "uso_del_modelo": _sumado(informes, "uso_del_modelo"),
             "ultimo_fragmento": ultimo,
             "lote_ids": [id_de_lote(raiz, l) for l in lotes] if total > 1 else [],
         })
@@ -361,7 +363,8 @@ def correr_por_lotes(
 #: de menciones, claims y plan no: ya estan en su paquete y en su trabajo).
 _CLAVES_ESENCIALES = ("run", "totals", "carencias", "cola_de_revision", "recortes",
                       "normalization_report", "ocr", "origen_de_las_propuestas",
-                      "revision", "apply_identity")
+                      "revision", "apply_identity", "uso_del_modelo",
+                      "diagnosticos_por_codigo")
 
 
 def _esencial(informe: dict) -> dict:
@@ -381,6 +384,17 @@ def _sumar(a: Any, b: Any) -> Any:
     return a if b is None else b
 
 
+def _sumado(informes: Sequence[dict], clave: str) -> Optional[dict]:
+    """El bloque de recuentos `clave`, sumado; `None` si ningun informe lo trae."""
+    from ..extraction.uso import sumar_uso  # noqa: PLC0415
+
+    salida: Optional[dict] = None
+    for inf in informes:
+        if isinstance(inf.get(clave), dict):
+            salida = sumar_uso(salida or {}, inf[clave])
+    return salida
+
+
 def agregar(informes: Sequence[dict], *, raiz: str) -> dict:
     """El informe de VARIOS fragmentos, con la forma del de uno.
 
@@ -390,6 +404,7 @@ def agregar(informes: Sequence[dict], *, raiz: str) -> dict:
     * `cola_de_revision`: propuestas sumadas, ids unidos, `job_ids` de cada
       fragmento; `None` solo si ningun fragmento exporto;
     * `origen_de_las_propuestas`: filas por proveedor/modelo/extractor, sumadas;
+    * `uso_del_modelo` y `diagnosticos_por_codigo`: recuentos sumados;
     * lo demas (`run`, `normalization_report`, `ocr`): el del primero, que es
       el de la fuente entera (se normalizo una vez).
     """
@@ -446,6 +461,11 @@ def agregar(informes: Sequence[dict], *, raiz: str) -> dict:
             "guardados": sum(int(r.get("guardados") or 0) for r in recortes),
             "fuera_de_tope": sum(int(r.get("fuera_de_tope") or 0) for r in recortes),
         }
+
+    for clave in ("uso_del_modelo", "diagnosticos_por_codigo"):
+        sumado = _sumado(informes, clave)
+        if sumado is not None:
+            salida[clave] = sumado
 
     filas: dict = {}
     hay_origen = False

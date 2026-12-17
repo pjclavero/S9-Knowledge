@@ -1622,6 +1622,15 @@ def _run_ingest_informe(
     if vision_estado is not None:
         _declarar_vision(report, vision, vision_estado, ocr_estado, source)
     run = result.runs[0]
+    # LO QUE COSTO EL MODELO Y LO QUE SE DESCARTO, POR CODIGO. Recuentos: ni
+    # texto del documento ni direcciones (el detalle de cada diagnostico, que si
+    # puede llevarlos, se queda en `diagnostics` y no se publica).
+    if run.uso_del_modelo is not None:
+        report["uso_del_modelo"] = dict(run.uso_del_modelo)
+        codigos: dict = {}
+        for d in run.diagnostics:
+            codigos[d["code"]] = codigos.get(d["code"], 0) + 1
+        report["diagnosticos_por_codigo"] = dict(sorted(codigos.items()))
     escritura = run.write_result
     # EL PAQUETE DE PROCEDENCIA, PUBLICADO. Es lo unico que el fichero de plan
     # no puede contener y sin lo cual el conocimiento se escribe con las

@@ -167,6 +167,22 @@ def test_el_agregado_suma_y_solo_conserva_una_ausencia_si_todos_la_declaran():
         {"proveedor": "ollama", "modelo": "m", "extractor": "x", "menciones": 5, "claims": 2}]
 
 
+def test_el_agregado_suma_el_consumo_del_modelo_y_los_descartes():
+    from knowledge_v3.extraction.uso import uso_vacio
+
+    def informe(n, fin):
+        return {"totals": {}, "uso_del_modelo": {
+            **uso_vacio(), "llamadas": n, "contextos": {"16384": n}, "fin": {fin: n}},
+            "diagnosticos_por_codigo": {"QUOTE_NOT_FOUND": n}}
+
+    agregado = por_lotes.agregar([informe(2, "stop"), informe(1, "length")], raiz="r")
+    uso = agregado["uso_del_modelo"]
+    assert uso["llamadas"] == 3 and uso["contextos"] == {"16384": 3}
+    assert uso["fin"] == {"stop": 2, "length": 1}
+    assert agregado["diagnosticos_por_codigo"] == {"QUOTE_NOT_FOUND": 3}
+    assert "uso_del_modelo" not in por_lotes.agregar([{"totals": {}}], raiz="r")
+
+
 def test_el_agregado_sin_ninguna_cola_dice_none_y_no_cero():
     assert por_lotes.agregar([{"totals": {}}], raiz="r")["cola_de_revision"] is None
 

@@ -30,8 +30,9 @@ dia el perfil los declara, este modulo los prefiere sin cambiar el prompt.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Any, Iterable, Optional, Sequence
+import re
+from dataclasses import dataclass
+from typing import Any, Optional, Sequence
 
 from ..contracts import SourceEpisode
 from ..generic_ontology import (
@@ -56,7 +57,28 @@ from .text import EvidenceIndex
 #: por mencion; relaciones jerarquicas y temporales pedidas expresamente; y
 #: bloque de ENTIDADES YA MENCIONADAS en episodios anteriores del MISMO
 #: documento (contexto entre fragmentos). Nucleo `core-2.1.0`.
-ONTOLOGY_PROMPT_VERSION = "1.4.0"
+#: 1.5.0 (puesta a punto para CPU, 17-dic): MISMO contenido, otro ORDEN y sin
+#: repeticiones. Ollama reutiliza el prefijo que dos peticiones seguidas
+#: comparten; todo lo que no depende del episodio (ontologia, tarea, ejemplos y
+#: esquema) va primero (`prefijo_fijo`) y lo que cambia (entidades del grafo y
+#: del documento, episodio y texto) al final. La lista de confundibles ya no se
+#: repite entera en cada predicado: la regla se dice una vez y cada predicado
+#: lista los suyos solo si son pocos. Las entidades de contexto van acotadas por
+#: caracteres y lo que no cabe SE CUENTA (`PromptDelEpisodio`). El esquema ya no
+#: lleva `0.0` de relleno: el modelo lo copiaba como confianza.
+ONTOLOGY_PROMPT_VERSION = "1.5.0"
+
+#: Con mas confundibles que estos, el predicado no los enumera: remite a la
+#: regla general del bloque CONFUNDIBLES (son, por construccion, los que
+#: comparten tipos). Solo se aplica a las listas CALCULADAS; una declarada por
+#: el perfil se escribe siempre entera.
+MAX_CONFUNDIBLES_LISTADOS = 8
+
+#: Presupuesto de caracteres de los dos bloques de entidades de contexto. Junto
+#: con el prefijo fijo y `DEFAULT_MAX_CHARS` es lo que garantiza que la peticion
+#: cabe en `ollama_client.NUM_CTX_ESTABLE`.
+MAX_CARACTERES_CONOCIDAS = 1500
+MAX_CARACTERES_DOCUMENTO = 2000
 
 # `CORE_PREDICATE_DEFINITIONS` vive en `knowledge_v3.generic_ontology` (una
 # sola fuente para el perfil efectivo y para el prompt) y se reexporta aqui con
@@ -76,11 +98,22 @@ class PredicateSpec:
     functional: bool = False
     inverse_of: Optional[str] = None
     confusable_with: tuple[str, ...] = ()
+    #: `True` si la lista la DECLARA el perfil: entonces se escribe entera.
+    confusables_declared: bool = False
 
-    def render(self) -> str:
+    def render(self, *, entity_types: Sequence[str] = ()) -> str:
+        """`entity_types`: todos los del mundo, para decir "cualquiera" y no
+        repetir la lista completa en cada predicado que los admite todos."""
+        todos = set(entity_types)
+
+        def tipos(valores: tuple[str, ...]) -> str:
+            if len(todos) > 3 and set(valores) >= todos:
+                return "cualquiera"
+            return ", ".join(valores)
+
         partes = [
             f"- {self.predicate}: {self.definition}",
-            f"    sujeto: {', '.join(self.domain)} | objeto: {', '.join(self.range)}",
+            f"    sujeto: {tipos(self.domain)} | objeto: {tipos(self.range)}",
         ]
         rasgos = []
         if self.symmetric:
@@ -93,15 +126,11 @@ class PredicateSpec:
             rasgos.append(f"inverso de {self.inverse_of}")
         if rasgos:
             partes.append(f"    rasgos: {'; '.join(rasgos)}")
-        if self.confusable_with:
-            # No basta con avisar de que se confunden: hay que decirle QUE HACER
-            # con esa lista. Medido en dev: con "no confundir con" el modelo
-            # devolvia siempre UN solo candidato, asi que la capacidad de
-            # desempate del motor no se ejercitaba nunca.
-            partes.append(
-                f"    no confundir con (y por eso mismo, CANDIDATOS ALTERNATIVOS "
-                f"obligatorios si dudas): {', '.join(self.confusable_with)}"
-            )
+        if self.confusable_with and (
+            self.confusables_declared
+            or len(self.confusable_with) <= MAX_CONFUNDIBLES_LISTADOS
+        ):
+            partes.append(f"    no confundir con: {', '.join(self.confusable_with)}")
         return "\n".join(partes)
 
 
@@ -123,7 +152,13 @@ class OntologySpec:
         return tuple(p.predicate for p in self.predicates)
 
     def render(self, *, max_entities: int = 60) -> str:
-        """Bloque de ontologia del prompt. Determinista: mismo perfil, mismo texto."""
+        """Ontologia entera: la parte fija y las entidades conocidas."""
+        conocidas, _ = self.render_conocidas(max_entities=max_entities)
+        return "\n\n".join(b for b in (self.render_fijo(), conocidas) if b)
+
+    def render_fijo(self) -> str:
+        """Lo que no cambia entre episodios ni al crecer el grafo. Determinista:
+        mismo perfil, mismo texto. Encabeza el prompt (ver `prefijo_fijo`)."""
         lineas = [
             f"ONTOLOGIA DEL WORKSPACE (perfil {self.profile_id}, v{self.version})",
             "",
@@ -135,10 +170,26 @@ class OntologySpec:
             "lo abstracto) y en 'type_label' TU nombre breve de esa clase; se conserva "
             "como tipo nuevo. Deja 'type_candidates' vacio solo si ningun tipo permitido "
             "le cuadra en absoluto: " + render_subtypes(),
-            "",
-            "PREDICADOS PERMITIDOS (elige de esta lista, o abstente):",
         ]
-        lineas.extend(p.render() for p in self.predicates)
+        sueltos = [n for n in self.predicate_names if n in NON_CONFUSABLE]
+        if any(p.confusable_with for p in self.predicates):
+            # No basta con avisar de que se confunden: hay que decirle QUE HACER
+            # con ello. Medido en dev: con "no confundir con" a secas el modelo
+            # devolvia siempre UN solo candidato, asi que la capacidad de
+            # desempate del motor no se ejercitaba nunca.
+            lineas += [
+                "",
+                "CONFUNDIBLES: son confundibles entre si el predicado y su inverso, y todos "
+                "los que admiten los mismos tipos de sujeto y objeto (tambien cruzados). Los "
+                "que un predicado trae en 'no confundir con' —y, si no trae lista, los de "
+                "sus mismos tipos— son, por eso mismo, CANDIDATOS ALTERNATIVOS obligatorios "
+                "si dudas." + (
+                    f" Excepcion: {', '.join(sueltos)} nunca van como alternativa."
+                    if sueltos else ""
+                ),
+            ]
+        lineas += ["", "PREDICADOS PERMITIDOS (elige de esta lista, o abstente):"]
+        lineas.extend(p.render(entity_types=self.entity_types) for p in self.predicates)
         if GENERIC_RELATION in self.predicate_names:
             lineas += [
                 "",
@@ -148,17 +199,6 @@ class OntologySpec:
                 "'mentor_de', 'rescato_a', 'firmo_tratado_con'); esa etiqueta se conserva "
                 f"como el nombre de la relacion. Nunca uses {GENERIC_RELATION} si un "
                 "predicado especifico encaja, ni una etiqueta vaga como 'relacionado'.",
-            ]
-        if self.known_entities:
-            conocidas = [
-                f"{name} ({etype})" if etype else name
-                for name, etype in self.known_entities[:max_entities]
-            ]
-            lineas += [
-                "",
-                "ENTIDADES YA CONOCIDAS (para RECONOCERLAS, no para limitarte a ellas;",
-                "encontrar entidades nuevas que no esten en esta lista es parte del trabajo):",
-                "  " + "; ".join(conocidas),
             ]
         if self.titles:
             lineas += [
@@ -180,6 +220,60 @@ class OntologySpec:
             if marcas:
                 lineas += ["", "CALENDARIOS DEL MUNDO: " + "; ".join(marcas)]
         return "\n".join(lineas)
+
+    def render_conocidas(
+        self,
+        *,
+        texto: str = "",
+        max_entities: int = 60,
+        max_chars: int = MAX_CARACTERES_CONOCIDAS,
+    ) -> tuple[str, int]:
+        """Bloque de ENTIDADES YA CONOCIDAS y cuantas se quedaron fuera.
+
+        Es la parte que crece con el grafo, asi que NO va en el prefijo fijo. Si
+        no caben todas, entran primero las que comparten una palabra con el
+        `texto` del episodio: son las unicas que aqui se pueden reconocer.
+        """
+        if not self.known_entities:
+            return "", 0
+        palabras = _palabras(texto)
+        orden = sorted(
+            range(len(self.known_entities)),
+            key=lambda i: (not (_palabras(self.known_entities[i][0]) & palabras), i),
+        )
+        partes, fuera = _acotar(
+            [_con_tipo(*self.known_entities[i]) for i in orden], max_entities, max_chars
+        )
+        return (
+            "ENTIDADES YA CONOCIDAS (para RECONOCERLAS, no para limitarte a ellas;\n"
+            "encontrar entidades nuevas que no esten en esta lista es parte del trabajo):\n"
+            "  " + "; ".join(partes),
+            fuera,
+        )
+
+
+_PALABRA = re.compile(r"\w{4,}")
+
+
+def _palabras(texto: str) -> set[str]:
+    """Palabras de 4 letras o mas, en minusculas (las cortas son articulos)."""
+    return set(_PALABRA.findall((texto or "").lower()))
+
+
+def _con_tipo(nombre: str, tipo: Optional[str]) -> str:
+    return f"{nombre[:80]} ({tipo})" if tipo else nombre[:80]
+
+
+def _acotar(partes: Sequence[str], max_entities: int, max_chars: int) -> tuple[list[str], int]:
+    """Las primeras que caben en los dos topes, y cuantas NO han cabido."""
+    dentro: list[str] = []
+    usados = 0
+    for parte in partes[: max(1, int(max_entities))]:
+        usados += len(parte) + 2
+        if dentro and usados > max_chars:
+            break
+        dentro.append(parte)
+    return dentro, len(partes) - len(dentro)
 
 
 def _generic_definition(predicate: str, domain: Sequence[str], rango: Sequence[str]) -> str:
@@ -231,7 +325,7 @@ def compile_ontology(
     *,
     lexicon: Any = None,
     entity_types: Sequence[str] = ALLOWED_ENTITY_TYPES,
-    max_entities: int = 60,
+    max_entities: Optional[int] = None,
 ) -> OntologySpec:
     """Compila el `GameProfile` (y el lexico del workspace) en una `OntologySpec`.
 
@@ -274,6 +368,7 @@ def compile_ontology(
                 functional=bool(entry.get("functional")),
                 inverse_of=entry.get("inverse_of") or None,
                 confusable_with=confundibles,
+                confusables_declared=bool(entry.get("confusable_with")),
             )
         )
 
@@ -323,8 +418,8 @@ SYSTEM_PROMPT = (
     "un tipo que no esta en la lista no se descarta, se proyecta sobre el permitido "
     "mas cercano y su nombre original va en 'type_label'.\n"
     "4. OBLIGATORIO: 'predicate_candidates' lleva AL MENOS DOS predicados cuando la "
-    "lectura admita mas de una. Y casi siempre admite mas de una: cada predicado de "
-    "la ontologia trae su lista de confundibles, y si el que has elegido tiene "
+    "lectura admita mas de una. Y casi siempre admite mas de una: la ontologia dice con "
+    "cuales se confunde cada predicado (bloque CONFUNDIBLES), y si el elegido tiene "
     "confundibles compatibles con los tipos de sujeto y objeto, EVALUALOS y ponlos "
     "como segundo candidato con su confianza. Solo puedes dar UN candidato cuando el "
     "texto sea inequivoco; en ese caso dilo escribiendo en 'relation_phrase' la frase "
@@ -390,7 +485,7 @@ SYSTEM_PROMPT = (
 RESPONSE_SCHEMA = """{
   "mentions": [
     {"local_ref": "m1", "surface": "texto literal del texto",
-     "type_candidates": [{"type": "Character", "confidence": 0.0}],
+     "type_candidates": [{"type": "Character", "confidence": <tu confianza, de 0 a 1>}],
      "type_label": "subtipo o etiqueta original, si la hay",
      "evidence_quote": "frase literal del texto que contiene la superficie",
      "attributes": [{"name": "nombre breve del dato",
@@ -400,10 +495,10 @@ RESPONSE_SCHEMA = """{
     {"subject_ref": "m1", "object_ref": "m2",
      "relation_phrase": "frase literal que expresa la relacion",
      "relation_label": "tu etiqueta breve de la relacion, solo con el predicado generico",
-     "predicate_candidates": [{"predicate": "PREDICADO_DE_LA_ONTOLOGIA", "confidence": 0.0},
-                              {"predicate": "SEGUNDO_PREDICADO_CONFUNDIBLE", "confidence": 0.0}],
-     "direction_candidates": [{"direction": "SUBJECT_TO_OBJECT", "confidence": 0.0},
-                              {"direction": "OBJECT_TO_SUBJECT", "confidence": 0.0}],
+     "predicate_candidates": [{"predicate": "PREDICADO_DE_LA_ONTOLOGIA", "confidence": <tu confianza, de 0 a 1>},
+                              {"predicate": "SEGUNDO_PREDICADO_CONFUNDIBLE", "confidence": <tu confianza, de 0 a 1>}],
+     "direction_candidates": [{"direction": "SUBJECT_TO_OBJECT", "confidence": <tu confianza, de 0 a 1>},
+                              {"direction": "OBJECT_TO_SUBJECT", "confidence": <tu confianza, de 0 a 1>}],
      "evidence_quote": "frase literal completa que sostiene la relacion",
      "negated": false, "negation_kind": null, "epistemic_status": "ASSERTED",
      "temporal_expressions": ["texto literal de tiempo, si lo hay"],
@@ -506,17 +601,30 @@ DEFAULT_MAX_CHARS = 6000
 MAX_DOCUMENT_ENTITIES = 80
 
 
-def render_document_context(
-    document_entities: Sequence[tuple[str, Optional[str]]],
-    *,
-    max_entities: int = MAX_DOCUMENT_ENTITIES,
-) -> str:
-    """Bloque de ENTIDADES YA MENCIONADAS en el documento, o "" si no hay.
+@dataclass(frozen=True)
+class PromptDelEpisodio:
+    """El prompt y LO QUE NO HA CABIDO en el. Un recorte nunca es silencioso."""
 
-    Determinista: mismo contexto, mismo texto. Se deduplica por superficie
-    (sin distinguir mayusculas) conservando la ULTIMA aparicion y se recorta a
-    las `max_entities` mas recientes, en su orden de aparicion.
-    """
+    texto: str
+    #: Caracteres del prefijo que comparten todos los episodios del mismo mundo.
+    prefijo_fijo: int
+    entidades_conocidas_omitidas: int = 0
+    entidades_del_documento_omitidas: int = 0
+    caracteres_del_texto_omitidos: int = 0
+
+    def recortes(self) -> dict[str, int]:
+        return {
+            "entidades_conocidas_omitidas": self.entidades_conocidas_omitidas,
+            "entidades_del_documento_omitidas": self.entidades_del_documento_omitidas,
+            "caracteres_del_texto_omitidos": self.caracteres_del_texto_omitidos,
+        }
+
+
+def _contexto_de_documento(
+    document_entities: Sequence[tuple[str, Optional[str]]],
+    max_entities: int,
+    max_chars: int,
+) -> tuple[str, int]:
     vistas: dict[str, tuple[str, Optional[str]]] = {}
     for surface, etype in document_entities or ():
         nombre = str(surface or "").strip()
@@ -524,45 +632,46 @@ def render_document_context(
             continue
         clave = nombre.lower()
         vistas.pop(clave, None)
-        vistas[clave] = (nombre[:80], etype or None)
+        vistas[clave] = (nombre, etype or None)
     if not vistas:
-        return ""
-    recientes = list(vistas.values())[-max(1, int(max_entities)):]
-    partes = [f"{n} ({t})" if t else n for n, t in recientes]
+        return "", 0
+    # De la mas reciente a la mas antigua para acotar; se escriben en su orden.
+    recientes, fuera = _acotar(
+        [_con_tipo(n, t) for n, t in reversed(list(vistas.values()))], max_entities, max_chars
+    )
     return (
         "ENTIDADES YA MENCIONADAS EN PARTES ANTERIORES DE ESTE MISMO DOCUMENTO (contexto "
         "para resolver referencias como 'el rey', 'su hermana' o un nombre abreviado, y "
         "para reconocer la misma entidad; NO son texto de este episodio: solo puedes "
         "citar y listar lo que aparezca en el TEXTO de abajo; si el TEXTO nombra a una "
-        "de ellas, usa la superficie del TEXTO):\n  " + "; ".join(partes) + "\n\n"
+        "de ellas, usa la superficie del TEXTO):\n  " + "; ".join(reversed(recientes)) + "\n\n",
+        fuera,
     )
 
 
-def render_prompt(
-    ontology: OntologySpec,
-    episode: SourceEpisode,
-    index: EvidenceIndex,
+def render_document_context(
+    document_entities: Sequence[tuple[str, Optional[str]]],
     *,
-    max_chars: int = DEFAULT_MAX_CHARS,
-    document_entities: Sequence[tuple[str, Optional[str]]] = (),
+    max_entities: int = MAX_DOCUMENT_ENTITIES,
+    max_chars: int = MAX_CARACTERES_DOCUMENTO,
 ) -> str:
-    """Prompt completo de un episodio: ontologia + texto real + esquema.
+    """Bloque de ENTIDADES YA MENCIONADAS en el documento, o "" si no hay.
 
-    Los `fragment_id` NO se mandan. El modelo no puede aportarlos (los calcula
-    el sistema local a partir de la cita), asi que ensenarselos solo le da algo
-    mas que alucinar.
-
-    `document_entities`: entidades que episodios ANTERIORES del mismo documento
-    ya mencionaron (superficie, tipo). Es CONTEXTO para resolver referencias
-    ("el rey", "su hermana", un nombre abreviado) y reconocer la misma entidad
-    con su nombre de siempre; NO es evidencia: toda superficie y toda cita se
-    siguen anclando al TEXTO de este episodio o se descartan. Vacio = el bloque
-    no se emite (el prompt de un primer episodio no cambia).
+    Determinista: mismo contexto, mismo texto. Se deduplica por superficie
+    (sin distinguir mayusculas) conservando la ULTIMA aparicion y se recorta a
+    las mas recientes que quepan, en su orden de aparicion.
     """
-    texto = (episode.text or "")[:max_chars]
-    if not texto:
-        texto = "\n".join(f.literal_text for f in index.fragments)[:max_chars]
-    contexto = render_document_context(document_entities)
+    return _contexto_de_documento(document_entities, max_entities, max_chars)[0]
+
+
+def prefijo_fijo(ontology: OntologySpec) -> str:
+    """Todo lo que NO depende del episodio: ontologia, tarea, ejemplos y esquema.
+
+    Va al principio para que el servidor local reutilice su evaluacion entre
+    episodios, fragmentos y trabajos del mismo mundo: en CPU evaluar el prompt es
+    la parte cara, y solo se reutiliza el prefijo IDENTICO. Nada variable puede
+    entrar aqui.
+    """
     if GENERIC_RELATION in ontology.predicate_names:
         sin_predicado = (
             f"4. Si ves una relacion afirmada que no encaja en ningun predicado "
@@ -575,14 +684,9 @@ def render_prompt(
             "'abstentions' con su cita.\n"
         )
     return (
-        f"{ontology.render()}\n\n"
-        f"{contexto}"
-        f"EPISODIO: {episode.episode_id}\n"
-        f"MODALIDAD: {episode.modality}\n\n"
-        f"TEXTO (unica fuente admisible; copia de aqui, literalmente):\n"
-        f"\"\"\"\n{texto}\n\"\"\"\n\n"
-        "TAREA:\n"
-        "1. Lista TODAS las entidades mencionadas en el texto, esten o no en la lista "
+        f"{ontology.render_fijo()}\n\n"
+        "TAREA (sobre el TEXTO que va al final):\n"
+        "1. Lista TODAS las entidades mencionadas en el texto, esten o no en las listas "
         "de conocidas: personas, seres, colectivos (pueblos, especies, familias, "
         "organizaciones), lugares, objetos, acontecimientos y periodos, y lo abstracto "
         "con nombre (religiones, mitos, costumbres, titulos, reglas). Cada una con su "
@@ -599,8 +703,71 @@ def render_prompt(
         f"{sin_predicado}\n"
         f"{FEW_SHOT_EXAMPLES}\n\n"
         "Devuelve exactamente esta forma JSON:\n"
-        f"{RESPONSE_SCHEMA}"
+        f"{RESPONSE_SCHEMA}\n\n"
     )
+
+
+def componer_prompt(
+    ontology: OntologySpec,
+    episode: SourceEpisode,
+    index: EvidenceIndex,
+    *,
+    max_chars: int = DEFAULT_MAX_CHARS,
+    document_entities: Sequence[tuple[str, Optional[str]]] = (),
+) -> PromptDelEpisodio:
+    """Prompt completo de un episodio: lo fijo (`prefijo_fijo`) y lo variable.
+
+    Los `fragment_id` NO se mandan. El modelo no puede aportarlos (los calcula
+    el sistema local a partir de la cita), asi que ensenarselos solo le da algo
+    mas que alucinar.
+
+    `document_entities`: entidades que episodios ANTERIORES del mismo documento
+    ya mencionaron (superficie, tipo). Es CONTEXTO para resolver referencias
+    ("el rey", "su hermana", un nombre abreviado) y reconocer la misma entidad
+    con su nombre de siempre; NO es evidencia: toda superficie y toda cita se
+    siguen anclando al TEXTO de este episodio o se descartan. Vacio = el bloque
+    no se emite.
+    """
+    entero = episode.text or "\n".join(f.literal_text for f in index.fragments)
+    texto = entero[:max_chars]
+    fijo = prefijo_fijo(ontology)
+    conocidas, conocidas_fuera = ontology.render_conocidas(texto=texto)
+    documento, documento_fuera = _contexto_de_documento(
+        document_entities, MAX_DOCUMENT_ENTITIES, MAX_CARACTERES_DOCUMENTO
+    )
+    if conocidas:
+        conocidas += "\n\n"
+    variable = (
+        f"{conocidas}"
+        f"{documento}"
+        f"EPISODIO: {episode.episode_id}\n"
+        f"MODALIDAD: {episode.modality}\n\n"
+        f"TEXTO (unica fuente admisible; copia de aqui, literalmente):\n"
+        f"\"\"\"\n{texto}\n\"\"\"\n\n"
+        "Haz ahora la TAREA sobre este TEXTO y devuelve solo el objeto JSON con "
+        "'mentions', 'claims' y 'abstentions'."
+    )
+    return PromptDelEpisodio(
+        texto=fijo + variable,
+        prefijo_fijo=len(fijo),
+        entidades_conocidas_omitidas=conocidas_fuera,
+        entidades_del_documento_omitidas=documento_fuera,
+        caracteres_del_texto_omitidos=len(entero) - len(texto),
+    )
+
+
+def render_prompt(
+    ontology: OntologySpec,
+    episode: SourceEpisode,
+    index: EvidenceIndex,
+    *,
+    max_chars: int = DEFAULT_MAX_CHARS,
+    document_entities: Sequence[tuple[str, Optional[str]]] = (),
+) -> str:
+    """El texto de `componer_prompt`."""
+    return componer_prompt(
+        ontology, episode, index, max_chars=max_chars, document_entities=document_entities
+    ).texto
 
 
 #: Segunda llamada, SOLO para lo que quedo temporalmente ambiguo. No se hace
@@ -638,20 +805,49 @@ def render_temporal_prompt(quote: str, expressions: Sequence[str], context: str)
     )
 
 
+#: Encabezado de la segunda pasada cuando se sirve sobre el prefijo fijo.
+TEMPORAL_SOBRE_PREFIJO = (
+    "ESTA PETICION NO ES LA TAREA DE ARRIBA, sino otra mas corta. No devuelvas "
+    "'mentions', 'claims' ni 'abstentions'.\n"
+)
+
+
+def render_temporal_sobre_prefijo(
+    ontology: OntologySpec, quote: str, expressions: Sequence[str], context: str
+) -> str:
+    """La segunda pasada temporal para el modelo LOCAL: mismo prefijo, otra tarea.
+
+    Ollama guarda UNA evaluacion. Mandarle un prompt corto con otro principio la
+    tira, y el episodio siguiente vuelve a evaluar el prefijo entero (minutos en
+    CPU). Con el mismo principio solo se evaluan estas lineas.
+    """
+    return (
+        f"{prefijo_fijo(ontology)}{TEMPORAL_SOBRE_PREFIJO}{TEMPORAL_SYSTEM_PROMPT}\n\n"
+        f"{render_temporal_prompt(quote, expressions, context)}"
+    )
+
+
 __all__ = [
     "CORE_PREDICATE_DEFINITIONS",
     "DEFAULT_MAX_CHARS",
     "FEW_SHOT_EXAMPLES",
+    "MAX_CARACTERES_CONOCIDAS",
+    "MAX_CARACTERES_DOCUMENTO",
     "MAX_DOCUMENT_ENTITIES",
     "ONTOLOGY_PROMPT_VERSION",
     "OntologySpec",
     "PredicateSpec",
+    "PromptDelEpisodio",
     "RESPONSE_SCHEMA",
     "SYSTEM_PROMPT",
     "TEMPORAL_RESPONSE_SCHEMA",
+    "TEMPORAL_SOBRE_PREFIJO",
     "TEMPORAL_SYSTEM_PROMPT",
     "compile_ontology",
+    "componer_prompt",
+    "prefijo_fijo",
     "render_document_context",
     "render_prompt",
     "render_temporal_prompt",
+    "render_temporal_sobre_prefijo",
 ]

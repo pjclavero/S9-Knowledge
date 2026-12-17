@@ -709,9 +709,27 @@ def _resumen(report: dict) -> dict:
         # Son la diferencia entre un plan que puede proyectar y uno que no.
         "observacion": "SI (grafo, solo lectura)",
         **_recortes_de_la_corrida(report),
+        **_consumo_del_modelo(report),
         **_paginas_del_pdf(report),
         **_lectura_de_imagen(report),
     }
+
+
+def _consumo_del_modelo(report: dict) -> dict:
+    """Lo que costo el modelo y lo que el extractor descarto, por CODIGO.
+
+    Solo recuentos (`extraction.uso`): el bloque nace sin texto del documento ni
+    direcciones, y de los diagnosticos se publica el codigo y cuantas veces,
+    nunca su `detail`. Sin carril semantico no hay claves.
+    """
+    salida: dict = {}
+    if isinstance(report.get("uso_del_modelo"), dict):
+        salida["uso_del_modelo"] = dict(report["uso_del_modelo"])
+    if isinstance(report.get("diagnosticos_por_codigo"), dict):
+        salida["diagnosticos_por_codigo"] = {
+            codigo: n for codigo, n in report["diagnosticos_por_codigo"].items()
+            if _CODIGO_DE_CARENCIA.match(str(codigo))}
+    return salida
 
 
 def _recortes_de_la_corrida(report: dict) -> dict:

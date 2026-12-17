@@ -32,6 +32,7 @@ FORMATO DE `progress_json` (version 1)
       "relaciones": {"propuestas": n, "aplicadas": n|null, "en_revision": n|null},
       "proveedor": "<proveedor>" | null, "modelo": "<modelo>" | null,
       "segundos_por_fragmento": {"ultimo": s|null, "medio": s|null},
+      "uso_del_modelo": {"llamadas": n, "tokens_prompt_evaluados": n, ...} | null,
       "ultimo_fragmento": "<job_id del fragmento>" | null,
       "lote_ids": ["<job_id>", ...],
       "aceptacion": {"fragmentos_procesados": n} | null,
@@ -47,6 +48,10 @@ FORMATO DE `progress_json` (version 1)
 * `recortados_para_el_modelo`: episodios (p. ej. paginas de OCR muy densas)
   cuyo texto pasa del tope que el prompt semantico envia al modelo
   (`ontology_prompt.DEFAULT_MAX_CHARS`); el resto lo ve solo el determinista.
+* `uso_del_modelo`: lo que ha costado el modelo en ESTE intento (llamadas,
+  tokens, contexto enviado, tiempos, fallos y recortes), con la forma y las
+  advertencias de `knowledge_v3.extraction.uso`. Cada fragmento lleva el suyo en
+  `result.resumen.uso_del_modelo`, junto a `diagnosticos_por_codigo`.
 """
 from __future__ import annotations
 

@@ -58,8 +58,10 @@ from .ontology_prompt import (
     TEMPORAL_SYSTEM_PROMPT,
     OntologySpec,
     compile_ontology,
+    componer_prompt,
     render_prompt,
     render_temporal_prompt,
+    render_temporal_sobre_prefijo,
 )
 from .payload import (
     DEFAULT_CONFIDENCE_CAP,
@@ -81,6 +83,7 @@ from .temporal import (
     validate_model_expressions,
 )
 from .text import Anchor, EvidenceIndex
+from .uso import resumir_uso, sumar_uso, uso_vacio
 
 SEMANTIC_STEP = "extract.semantic"
 
@@ -119,6 +122,27 @@ class EpisodeRun:
     mentions: int = 0
     claims: int = 0
     abstentions: int = 0
+    #: Una entrada por llamada REAL al modelo, con su proposito (`extraction` o
+    #: `temporal`). Numeros y codigos; nunca texto del documento.
+    llamadas: list = field(default_factory=list)
+    #: Lo que no cupo en el prompt (`PromptDelEpisodio.recortes`).
+    recortes: dict = field(default_factory=dict)
+
+    def anotar(self, proposito: str, origen: Any) -> None:
+        """Apunta lo que costo una respuesta o un fallo del puerto."""
+        hechas = list(getattr(origen, "llamadas", ()) or ())
+        if not hechas and not isinstance(origen, Exception):
+            # Un puerto que no detalla (remoto, doble de prueba): una respuesta
+            # demuestra una llamada, con los totales que declare.
+            uso = getattr(origen, "usage", None) or {}
+            hechas = [{
+                "ok": True,
+                "latencia_ms": getattr(origen, "latency_ms", 0),
+                **{clave: uso[campo] for campo, clave in (
+                    ("prompt_tokens", "prompt_eval_count"),
+                    ("completion_tokens", "eval_count")) if campo in uso},
+            }]
+        self.llamadas.extend({**h, "proposito": proposito} for h in hechas)
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -161,6 +185,8 @@ class SemanticEpisodeExtractor(Extractor):
         if provider is Provider.EXTERNAL:
             cap = min(cap, EXTERNAL_CONFIDENCE_CAP)
         self.confidence_cap = cap
+        #: El LLM local guarda UNA evaluacion de prompt; un remoto, no nos consta.
+        self.port_is_local_llm = provider is Provider.OLLAMA
         self.max_tokens = int(max_tokens)
         self.temporal_second_pass = bool(temporal_second_pass)
         self.emit_abstention_on_failure = bool(emit_abstention_on_failure)
@@ -168,6 +194,9 @@ class SemanticEpisodeExtractor(Extractor):
         if int(max_recorded_runs) <= 0:
             raise ValueError("max_recorded_runs debe ser mayor que cero")
         self.runs: deque[EpisodeRun] = deque(maxlen=int(max_recorded_runs))
+        #: Suma de lo que costo el modelo desde el ultimo `exportar_uso`. Aparte
+        #: de `runs`, que es un buffer acotado y perderia episodios.
+        self._uso = uso_vacio()
         self._ontology_cache: dict[str, OntologySpec] = {}
         self.info = ExtractorInfo(
             step=SEMANTIC_STEP,
@@ -209,6 +238,15 @@ class SemanticEpisodeExtractor(Extractor):
         exported = [run.to_dict() for run in self.runs]
         self.runs.clear()
         return exported
+
+    def _cerrar(self, run: EpisodeRun) -> None:
+        self.runs.append(run)
+        self._uso = sumar_uso(self._uso, resumir_uso([run]))
+
+    def exportar_uso(self) -> dict:
+        """Lo que costo el modelo desde la ultima lectura, y lo pone a cero."""
+        uso, self._uso = self._uso, uso_vacio()
+        return uso
 
     def supports(self, episode: SourceEpisode) -> bool:
         return bool(episode.text) or bool(getattr(episode, "table", None))
@@ -261,6 +299,7 @@ class SemanticEpisodeExtractor(Extractor):
         ctx: ExtractionContext,
         episode: SourceEpisode,
         run: EpisodeRun,
+        ontology: OntologySpec,
     ):
         calendars = ctx.calendars()
 
@@ -300,21 +339,32 @@ class SemanticEpisodeExtractor(Extractor):
                 frag = index.get(anchor.fragment_id)
                 contexto = frag.literal_text if frag is not None else ""
             cita = (index.text or "")[lo:hi] if lo is not None and hi is not None else ""
-            try:
-                reply = self.port.complete_json(
-                    ProviderRequest(
-                        system=TEMPORAL_SYSTEM_PROMPT,
-                        prompt=render_temporal_prompt(
-                            cita, [e["text"] for e in expresiones], contexto or (index.text or "")
-                        ),
-                        max_tokens=512,
-                        purpose="temporal",
-                    )
+            fechas = [e["text"] for e in expresiones]
+            if self.port_is_local_llm:
+                # MISMO PREFIJO que la extraccion: no tira la evaluacion que el
+                # servidor guarda (ver `render_temporal_sobre_prefijo`).
+                peticion = ProviderRequest(
+                    system=SYSTEM_PROMPT,
+                    prompt=render_temporal_sobre_prefijo(
+                        ontology, cita, fechas, contexto or (index.text or "")),
+                    max_tokens=512,
+                    purpose="temporal",
                 )
+            else:
+                peticion = ProviderRequest(
+                    system=TEMPORAL_SYSTEM_PROMPT,
+                    prompt=render_temporal_prompt(cita, fechas, contexto or (index.text or "")),
+                    max_tokens=512,
+                    purpose="temporal",
+                )
+            try:
+                reply = self.port.complete_json(peticion)
             except ProviderPortError as exc:
+                run.anotar("temporal", exc)
                 codigos.append("TEMPORAL_SECOND_PASS_FAILED")
                 run.error = run.error or f"temporal: {type(exc).__name__}"
                 return expresiones, sorted(dict.fromkeys(codigos)), True
+            run.anotar("temporal", reply)
             run.temporal_calls += 1
             run.calls += 1
             run.latency_ms += reply.latency_ms
@@ -374,45 +424,61 @@ class SemanticEpisodeExtractor(Extractor):
             ontology = self.ontology_for(ctx)
         except ValueError as exc:
             run.error = "NO_ONTOLOGY"
-            self.runs.append(run)
+            self._cerrar(run)
             self._abstain(out, episode, index, "SEMANTIC_WITHOUT_ONTOLOGY", str(exc))
             return out
 
+        peticion = componer_prompt(
+            ontology, episode, index, max_chars=self.max_chars,
+            document_entities=self.document_entities_for(episode),
+        )
+        run.recortes = {k: v for k, v in peticion.recortes().items() if v}
+        if run.recortes.get("caracteres_del_texto_omitidos"):
+            # NUNCA EN SILENCIO: esa parte del episodio no la ha leido el modelo.
+            out.diagnostics.append(
+                Diagnostic(
+                    "EPISODE_TEXT_TRUNCATED",
+                    self.info.step,
+                    episode.episode_id,
+                    f"{run.recortes['caracteres_del_texto_omitidos']} caracteres del "
+                    "final del episodio no han cabido en el prompt",
+                )
+            )
         try:
             reply = self.port.complete_json(
                 ProviderRequest(
                     system=SYSTEM_PROMPT,
-                    prompt=render_prompt(
-                        ontology, episode, index, max_chars=self.max_chars,
-                        document_entities=self.document_entities_for(episode),
-                    ),
+                    prompt=peticion.texto,
                     max_tokens=self.max_tokens,
                     purpose="extraction",
                 )
             )
         except ProviderUnavailable as exc:
+            run.anotar("extraction", exc)
             run.error = f"UNAVAILABLE: {exc}"
             run.latency_ms = int((time.monotonic() - started) * 1000)
             run.calls += 1
-            self.runs.append(run)
+            self._cerrar(run)
             self._abstain(out, episode, index, "PROVIDER_UNAVAILABLE", str(exc))
             return out
         except ProviderPortError as exc:
+            run.anotar("extraction", exc)
             run.error = f"BAD_JSON: {exc}"
             run.latency_ms = int((time.monotonic() - started) * 1000)
             run.calls += 1
-            self.runs.append(run)
+            self._cerrar(run)
             self._abstain(out, episode, index, "PROVIDER_INVALID_JSON", str(exc))
             return out
 
         run.calls += 1
+        run.anotar("extraction", reply)
         run.json_retries = reply.json_retries
         run.latency_ms = reply.latency_ms
         run.model = reply.model or run.model
         try:
             check_semantic_shape(reply.payload)
         except PayloadError as exc:
-            self.runs.append(run)
+            self._cerrar(run)
             self._abstain(out, episode, index, "MODEL_PAYLOAD_MALFORMED", str(exc))
             return out
 
@@ -436,13 +502,13 @@ class SemanticEpisodeExtractor(Extractor):
                     ontology=ontology,
                     confidence_cap=self.confidence_cap,
                     force_review=True,
-                    temporal_hook=self._temporal_hook(ctx, episode, run),
+                    temporal_hook=self._temporal_hook(ctx, episode, run, ontology),
                 )
             )
         except (ValueError, TypeError) as exc:
             # Un payload con tipos imposibles se lleva por delante SU episodio,
             # nunca el lote: los demas episodios estaban bien.
-            self.runs.append(run)
+            self._cerrar(run)
             self._abstain(
                 out, episode, index, "MODEL_PAYLOAD_MALFORMED", f"{type(exc).__name__}: {exc}"
             )
@@ -453,7 +519,7 @@ class SemanticEpisodeExtractor(Extractor):
         run.mentions = len(out.mentions)
         run.claims = len([c for c in out.claims if not c.abstained])
         run.abstentions = len([c for c in out.claims if c.abstained])
-        self.runs.append(run)
+        self._cerrar(run)
         return out
 
     # -- medicion ---------------------------------------------------------

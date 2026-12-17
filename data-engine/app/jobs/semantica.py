@@ -65,6 +65,8 @@ from knowledge_v3.extraction.ollama_client import (
     OLLAMA_URL_ENV_VAR,
     OllamaClient,
     OllamaConfig,
+    OllamaNoEnviada,
+    OllamaTimeout,
     OllamaUnavailable,
 )
 from knowledge_v3.providers.policy import RoutingPolicy, Tier
@@ -128,13 +130,13 @@ class CarrilSemantico:
 
     def _transporte(self, url: str, payload: dict, timeout: float) -> dict:
         if self.caido is not None:
-            raise OllamaUnavailable(f"circuito abierto ({self.caido})")
+            raise OllamaNoEnviada(f"circuito abierto ({self.caido})")
         restante = self._limite - self._reloj()
         if restante <= 0:
             self.caido = PRESUPUESTO_AGOTADO
             log.warning("extractor semantico: presupuesto de tiempo agotado; "
                         "el resto de la fuente sigue solo con el determinista")
-            raise OllamaUnavailable("presupuesto de tiempo del extractor semantico agotado")
+            raise OllamaNoEnviada("presupuesto de tiempo del extractor semantico agotado")
         self.llamadas += 1
         try:
             respuesta = self._base(url, payload, min(float(timeout), self._techo, restante))
@@ -151,7 +153,7 @@ class CarrilSemantico:
                 log.warning("extractor semantico: Ollama no contesto esta llamada (%s, "
                             "%s de %s seguidos); el circuito sigue cerrado",
                             type(exc).__name__, self.fallos_seguidos, self._umbral)
-            raise OllamaUnavailable(
+            raise (OllamaTimeout if _oc.es_timeout(exc) else OllamaUnavailable)(
                 f"sin respuesta de {_oc.redact_url(url)}: {type(exc).__name__}") from None
         self.fallos_seguidos = 0
         return respuesta

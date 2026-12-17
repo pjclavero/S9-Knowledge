@@ -56,6 +56,7 @@ from ..extraction.provider_port import OllamaProviderPort
 from ..extraction.semantic import SemanticEpisodeExtractor
 from ..extraction.table import TableExtractor
 from ..extraction.temporal import TemporalExtractor
+from ..extraction.uso import sumar_uso
 from ..ledger.assertions import TemporalLedger
 from ..ledger.store import InMemoryLedgerStore
 from ..multimodal.base import IngestOptions, NormalizationResult, SourceInput
@@ -112,6 +113,9 @@ class SourceRun:
     apply_outcome: Optional[Any] = None
     #: Diagnosticos del extractor + notas de coordinacion del orquestador.
     diagnostics: list[dict] = field(default_factory=list)
+    #: Lo que costo el modelo en esta corrida (`extraction.uso`), o `None` sin
+    #: extractor semantico.
+    uso_del_modelo: Optional[dict] = None
     normalization_report: dict = field(default_factory=dict)
     reconciliation_report: dict = field(default_factory=dict)
     stage_latency_ms: dict = field(default_factory=dict)
@@ -439,6 +443,10 @@ class KnowledgePipeline:
             lexicon=self.config.lexicon,
         )
         out: ExtractionOutput = self._extraction.run(ctx)
+        for extractor in getattr(self._extraction, "extractors", ()) or ():
+            leer = getattr(extractor, "exportar_uso", None)
+            if callable(leer):
+                run.uso_del_modelo = sumar_uso(run.uso_del_modelo or {}, leer())
         run.mentions = list(out.mentions)
         run.claims = list(out.claims)
         run.diagnostics.extend(

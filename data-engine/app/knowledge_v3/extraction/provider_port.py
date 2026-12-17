@@ -50,7 +50,15 @@ JSON_RETRY_INSTRUCTION = (
 
 
 class ProviderPortError(RuntimeError):
-    """Fallo del puerto de inferencia. Nunca acompanado de datos utilizables."""
+    """Fallo del puerto de inferencia. Nunca acompanado de datos utilizables.
+
+    `llamadas`: lo que costaron los intentos hechos antes de fallar (misma forma
+    que `ProviderReply.llamadas`). Vacio si no llego a salir ninguna.
+    """
+
+    def __init__(self, *args: Any, llamadas: Sequence[dict] = ()) -> None:
+        super().__init__(*args)
+        self.llamadas: tuple[dict, ...] = tuple(llamadas)
 
 
 class ProviderUnavailable(ProviderPortError):
@@ -82,6 +90,9 @@ class ProviderReply:
     attempts: int = 1
     json_retries: int = 0
     usage: dict = field(default_factory=dict)
+    #: UNA entrada por llamada real, con lo que el servidor dice que costo (ver
+    #: `ollama_client.uso_de_la_respuesta`). Numeros y codigos; nunca texto.
+    llamadas: tuple[dict, ...] = ()
 
     def to_metrics(self) -> dict:
         return {
@@ -140,6 +151,7 @@ class OllamaProviderPort:
         last: Optional[Exception] = None
         started = time.monotonic()
         attempts = 0
+        llamadas: list[dict] = []
         for retry in range(self.json_retries + 1):
             prompt = request.prompt if retry == 0 else request.prompt + JSON_RETRY_INSTRUCTION
             try:
@@ -147,12 +159,17 @@ class OllamaProviderPort:
                     prompt, system=request.system, num_predict=request.max_tokens
                 )
             except OllamaError as exc:
-                raise ProviderUnavailable(str(exc)) from None
+                raise ProviderUnavailable(
+                    str(exc), llamadas=[*llamadas, *exc.llamadas]) from None
             attempts += response.attempts
+            llamadas.extend(dict(u) for u in response.llamadas)
             try:
                 payload = _parse_or_raise(response.text)
             except ProviderBadJSON as exc:
                 last = exc
+                if llamadas:
+                    # Contesto, pero no sirve: la llamada se pago igual.
+                    llamadas[-1].update(ok=False, error="JSON_INVALIDO")
                 continue
             return ProviderReply(
                 payload=payload,
@@ -161,8 +178,9 @@ class OllamaProviderPort:
                 latency_ms=int((time.monotonic() - started) * 1000),
                 attempts=attempts,
                 json_retries=retry,
+                llamadas=tuple(llamadas),
             )
-        raise ProviderBadJSON(str(last or "sin respuesta JSON"))
+        raise ProviderBadJSON(str(last or "sin respuesta JSON"), llamadas=llamadas)
 
 
 # --------------------------------------------------------------------------
@@ -232,7 +250,11 @@ class NvidiaProviderPort:
                 if name in ("InvalidResponseError",):
                     last = ProviderBadJSON(name)
                     continue
-                raise ProviderUnavailable(f"{name}") from None
+                raise ProviderUnavailable(f"{name}", llamadas=[{
+                    "ok": False,
+                    "error": "TIMEOUT" if "Timeout" in name else "SIN_RESPUESTA",
+                    "latencia_ms": int((time.monotonic() - started) * 1000),
+                }]) from None
             payload = out.get("parsed")
             if not isinstance(payload, dict):
                 last = ProviderBadJSON("la respuesta no es un objeto JSON")

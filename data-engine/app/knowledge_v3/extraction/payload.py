@@ -803,6 +803,21 @@ def _drop_non_factive(
     )
 
 
+def _acotar_candidatos(confianzas: dict, tope: float) -> dict:
+    """Aplica el tope al MEJOR candidato y escala los demas en proporcion.
+
+    Recortar cada uno por su cuenta (`min(c, tope)`) igualaba un 0.95 y un 0.75
+    en el mismo 0.7: el modelo distinguia las dos lecturas y el motor recibia un
+    empate inventado aqui. El tope manda igual (nadie lo pasa) y la diferencia
+    que el modelo declaro se conserva.
+    """
+    maxima = max(confianzas.values(), default=0.0)
+    if maxima <= tope:
+        return confianzas
+    return {nombre: tope if c == maxima else min(tope, c * tope / maxima)
+            for nombre, c in confianzas.items()}
+
+
 def normalize_semantic_payload(  # noqa: C901 - una comprobacion por regla
     payload: Any,
     *,
@@ -881,6 +896,7 @@ def normalize_semantic_payload(  # noqa: C901 - una comprobacion por regla
             continue
         tipos: list[dict] = []
         etiquetas: list[dict] = []
+        sin_declarar = 0
         for cand in raw.get("type_candidates") or []:
             if not isinstance(cand, dict):
                 continue
@@ -913,7 +929,23 @@ def normalize_semantic_payload(  # noqa: C901 - una comprobacion por regla
                         f"{surface!r}: {str(bruta)[:32]!r} no es un numero",
                     )
                 )
-            tipos.append({"type": tipo, "confidence": min(clamp(bruta, default=0.0), confidence_cap)})
+            if is_number(bruta) and float(bruta) == 0.0:
+                sin_declarar += 1
+            tipos.append({"type": tipo, "confidence": clamp(bruta, default=0.0)})
+        if tipos and sin_declarar == len(tipos):
+            # TODOS a cero no es «ninguno vale»: es un modelo que ha nombrado el
+            # tipo sin decir su confianza (copia el relleno del esquema). Se trata
+            # como lo que es, una confianza NO DECLARADA, y se dice.
+            for tipo_sin in tipos:
+                tipo_sin["confidence"] = 0.5
+            out.diagnostics.append(
+                Diagnostic(
+                    "TYPE_CONFIDENCE_UNSPECIFIED", info.step, episode.episode_id, repr(surface)
+                )
+            )
+        acotadas = _acotar_candidatos(
+            {i: t["confidence"] for i, t in enumerate(tipos)}, confidence_cap)
+        tipos = [{**t, "confidence": acotadas[i]} for i, t in enumerate(tipos)]
         # `type_label`: la etiqueta libre del modelo. Se conserva siempre y, si
         # no llego ningun tipo admisible por `type_candidates`, su proyeccion
         # entra como candidato con confianza baja.
@@ -1148,10 +1180,11 @@ def normalize_semantic_payload(  # noqa: C901 - una comprobacion por regla
                     )
                 )
                 continue
-            confidence = min(float(bruta), confidence_cap)
+            confidence = float(bruta)
             pred_confidences[normalizado] = max(
                 confidence, pred_confidences.get(normalizado, 0.0)
             )
+        pred_confidences = _acotar_candidatos(pred_confidences, confidence_cap)
         preds = [
             {"predicate": name, "confidence": confidence}
             for name, confidence in sorted(
@@ -1227,10 +1260,11 @@ def normalize_semantic_payload(  # noqa: C901 - una comprobacion por regla
                     )
                 )
                 continue
-            confidence = min(float(bruta), confidence_cap)
+            confidence = float(bruta)
             direction_confidences[valor] = max(
                 confidence, direction_confidences.get(valor, 0.0)
             )
+        direction_confidences = _acotar_candidatos(direction_confidences, confidence_cap)
         dirs = [
             {"direction": name, "confidence": confidence}
             for name, confidence in sorted(

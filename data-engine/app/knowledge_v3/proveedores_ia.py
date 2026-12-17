@@ -130,16 +130,17 @@ VISIBILIDADES_REMOTO_MAX = VISIBILIDADES_PUBLICAS
 #: Defectos CONSERVADORES de un proveedor. El coordinador los puede ajustar
 #: desde la web tras el diagnostico de carga (docs/v3/17).
 #:
-#: `num_ctx` 8192 y `tiempo_max_s` 900 (antes 4096 y 300): con 4096 el prompt
-#: del extractor semantico NO CABIA (~6-8k tokens de entrada + 3072 de
-#: respuesta) y Ollama lo recortaba por el principio; 300 s perdia los picos
-#: medidos de 589 s por fragmento. El defecto NO sube a 16384: el host va justo
-#: de memoria y el contexto reserva memoria (cache KV) en CADA peticion. 8192
-#: basta para los prompts pequenos; el que no cabe se amplia SOLO en su
-#: peticion (`extraction.ollama_client.contexto_para`). La cuenta esta en
-#: `extraction.ollama_client` (`DEFAULT_TIMEOUT`, `contexto_necesario`).
+#: `num_ctx` 16384 (antes 8192) y `tiempo_max_s` 900. El prompt del extractor
+#: semantico con la ontologia general completa, el contexto acotado de entidades
+#: y los 3072 tokens de respuesta necesita entre 9k y 15k tokens: con 8192 cada
+#: peticion de extraccion se ampliaba y la siguiente volvia atras, y Ollama
+#: RECARGA el modelo en cada cambio de `num_ctx`. Con 16384 caben todas y no
+#: cambia nunca. Memoria (estimada, qwen2.5 7B Q4): ~4,7 GB de pesos, ~0,9 GB de
+#: cache KV a 16384 y ~0,5 GB de computo. Si se declara menos, la primera
+#: peticion que no cabe sube el contexto y ya no baja
+#: (`extraction.ollama_client.contexto_estable`).
 OPCIONES_POR_DEFECTO = {
-    "num_ctx": 8192,
+    "num_ctx": 16384,
     "num_thread": None,
     "keep_alive": "30m",
     "concurrencia": 1,
