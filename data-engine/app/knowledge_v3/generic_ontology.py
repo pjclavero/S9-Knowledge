@@ -80,7 +80,7 @@ CANONICAL_ENTITY_TYPES: tuple[str, ...] = (
 #: Predicado comodin para relaciones que el texto AFIRMA y que ningun
 #: predicado especifico describe. Existe para no tirar conocimiento con
 #: evidencia literal; no es una eleccion por defecto (el prompt lo prohibe si
-#: un predicado especifico encaja, y todo lo que lo usa va a revision humana).
+#: un predicado especifico encaja). Sin etiqueta propia va a revision humana.
 GENERIC_RELATION = "RELATED_TO"
 
 #: Subtipo de lo que no se deja proyectar sobre ningun tipo canonico.

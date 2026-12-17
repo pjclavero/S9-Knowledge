@@ -53,6 +53,27 @@ sus hallazgos y se aplican las reglas YA APROBADAS:
       otra se descarta (`DUPLICADO_EN_LOTE`), que es lo que el motor hace con
       `DUPLICATE_IN_BATCH`. Lo ya afirmado en el grafo (`ALREADY_ASSERTED`) se
       descarta: no se escribe dos veces.
+  C7  LO QUE PROPONE EL MODELO LOCAL. Todo claim del extractor semantico nace
+      con revision pedida (`EXTRACTOR_REQUESTED_REVIEW`) y sus menciones van
+      topadas en 0.7, de modo que el resolutor las da de alta como
+      `CREATE_PROVISIONAL` (confianza <= 0.50) y sus repeticiones dentro de la
+      misma corrida enlazan con un id que el grafo aun no tiene. Son marcas
+      puestas POR EL ORIGEN, iguales para todas: no dicen que ESTE hecho sea
+      dudoso. Con ellas, en un juego sin glosario, el cien por cien de lo
+      extraido iba a una persona. C7 admite esas marcas, y SOLO esas, cuando el
+      hecho se sostiene por si mismo: cita literal cotejada por el motor,
+      afirmacion asertiva, predicado y direccion fijados, confianza >= suelo
+      duro, procedencia y visibilidad completas, y los dos extremos con tipo y
+      nombre, sin parecidos ni homonimos. Una relacion generica
+      (`RELATED_TO`), cuya confianza esta topada por construccion, se admite
+      solo con etiqueta propia. Todo lo que el motor senala por OTRO motivo
+      —lectura ambigua, tipos en conflicto, parecidos, negacion de alcance
+      dudoso, contradiccion— sigue yendo a revision. Lo propuesto por un
+      proveedor EXTERNO no entra por aqui.
+      Con extremos sin asentar el motor no puede buscar contradicciones; las
+      que haya dentro de la corrida (mismo enunciado con signo opuesto, o
+      sentidos opuestos de una relacion asimetrica) se buscan aqui -> revision
+      (`CONFLICTO`).
 
 Lo que NO esta definido en los contratos se resuelve con el criterio MAS
 CONSERVADOR definido, y se declara aqui:
@@ -83,6 +104,7 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from .engine import findings as F
 from .engine.config import HARD_CONFIDENCE_FLOOR
+from .generic_ontology import GENERIC_RELATION
 from .resolution.config import ResolutionConfig
 from .review_plan import (
     ALTAS_KEY,
@@ -96,7 +118,7 @@ from .review_plan import (
 
 #: Version de la politica. Entra en la identidad del sistema y en cada
 #: decision que registra: cambiar una regla es cambiar de version.
-POLITICA_VERSION = "1"
+POLITICA_VERSION = "2"
 
 #: La identidad con la que el sistema decide (`decided_by`). Fija por version.
 SISTEMA = f"sistema/politica@{POLITICA_VERSION}"
@@ -176,6 +198,28 @@ ACCION_CREATE_NEW = "CREATE_NEW"
 MOTIVOS_DE_ALTA_DUDOSA = frozenset({"ENLACE_SIN_RESPALDO_EN_GRAFO", "ALTA_CON_ID_YA_EXISTENTE"})
 CONFIANZA_MINIMA_DE_ALTA = ResolutionConfig().create_new_min_confidence
 
+# -- C7: lo que propone el modelo local -------------------------------------
+MOTIVO_LLM_LOCAL = "OLLAMA_PROPOSAL"
+MOTIVO_EXTERNO = "EXTERNAL_PROPOSAL"
+#: Marca ciega del extractor semantico: la lleva todo claim suyo.
+MOTIVO_REVISION_PEDIDA = "EXTRACTOR_REQUESTED_REVIEW"
+#: Como se ve, desde el motor, un extremo que es un alta de la propia corrida.
+#: Solo se admiten si de verdad hay un extremo asi (`_marcas_de_origen`).
+MOTIVOS_DE_ALTA_PROPIA = frozenset({
+    "ENTITY_PROVISIONAL", "ENTITY_LOW_CONFIDENCE", "ENTITY_NOT_IN_SNAPSHOT"})
+#: La relacion generica lleva su confianza topada por debajo de ese umbral.
+MOTIVO_PREDICADO_BAJO = "PREDICATE_LOW_CONFIDENCE"
+ACCION_CREATE_PROVISIONAL = "CREATE_PROVISIONAL"
+#: Los UNICOS motivos con los que un alta provisional es «nadie la conoce aun».
+#: Lista cerrada: superficie corta, sin tipo, parecida a otra, ambigua o
+#: cualquier motivo futuro la dejan en revision.
+MOTIVOS_DE_ALTA_LIMPIA = frozenset({
+    "NO_CANDIDATE", "LOW_SUPPORT", "DERIVED_ID", "AUSENTE_DEL_GRAFO",
+    "WORKSPACE_ISOLATED", "PARTIDA_ISOLATED"})
+#: Veredicto de `clasificar_altas` para un alta provisional limpia: se aprueba,
+#: pero solo de la mano de una propuesta que entre por C7.
+ALTA_SOLO_C7 = "C7"
+
 #: Las reglas aplicadas, con su fuente. Lo pinta la pantalla de
 #: administracion y lo cita la PR: una regla sin fuente no es una regla
 #: aprobada.
@@ -186,6 +230,7 @@ CRITERIOS = (
     ("C4", "player, reference y narrator se incorporan con la visibilidad de la tabla de la ruta; secret, sin declarar o distinta de la ruta va a revisión", "docs/89-bovedas-esquema-carpetas.md §3"),
     ("C5", "Procedencia completa obligatoria (cita, fragmentos, fuente)", "docs/v3/60-ruta-canonica-de-aplicacion.md §3; review_plan.provenance_from_context"),
     ("C6", "Duplicado dudoso a revisión; duplicado exacto y ya afirmado se descartan", "engine/findings.py (DUPLICATE_IN_BATCH, ALREADY_ASSERTED); entity_decisions.reconcile"),
+    ("C7", "Lo que propone el modelo local se incorpora si solo arrastra las marcas de su origen (revisión pedida, alta provisional) y tiene cita literal cotejada, tipo, predicado y dirección; las dudas reales van a revisión", "docs/v3/12-semantic-extractor.md §9; extraction/payload.py (force_review, tope de confianza); resolution/config.py"),
 )
 
 
@@ -284,7 +329,8 @@ def normalizar_nombre(nombre: Any) -> str:
 # ---------------------------------------------------------------------------
 
 def clasificar_altas(declaradas: Mapping[str, Mapping[str, Any]]) -> dict:
-    """`entity_id -> None` si el alta se puede aprobar sola, o `(grupo, motivo)`.
+    """`entity_id -> None` si el alta se puede aprobar sola, `ALTA_SOLO_C7` si
+    solo de la mano de una propuesta de C7, o `(grupo, motivo)`.
 
     Solo `CREATE_NEW` (docs/v3/04 §3), con tipo y nombre, con confianza >= la
     del resolutor para crear, sin motivos de identidad sucia y sin otra alta de
@@ -312,6 +358,13 @@ def clasificar_altas(declaradas: Mapping[str, Mapping[str, Any]]) -> dict:
             salida[entity_id] = (GRUPO_DUPLICADO_DUDOSO, "ALTA_NOMBRE_COMPARTIDO")
         elif motivos & MOTIVOS_DE_ALTA_DUDOSA:
             salida[entity_id] = (GRUPO_DUPLICADO_DUDOSO, sorted(motivos & MOTIVOS_DE_ALTA_DUDOSA)[0])
+        elif (
+            alta.get("resolution_action") == ACCION_CREATE_PROVISIONAL
+            and motivos <= MOTIVOS_DE_ALTA_LIMPIA
+            and alta.get("entity_type") and nombre
+            and _confianza(alta.get("confidence"), HARD_CONFIDENCE_FLOOR)
+        ):
+            salida[entity_id] = ALTA_SOLO_C7
         elif alta.get("resolution_action") != ACCION_CREATE_NEW:
             salida[entity_id] = (GRUPO_IDENTIDAD, "ALTA_NO_ASENTADA")
         elif not alta.get("entity_type"):
@@ -377,6 +430,49 @@ def _revisar(pid: str, motivos: Iterable[str], grupos: Iterable[str]) -> Clasifi
     return Clasificacion(pid, REVISAR, grupo, tuple(sorted(set(motivos))))
 
 
+def _marcas_de_origen(codigos: Sequence[str], propuesta: Mapping[str, Any],
+                      predicado: str, altas: Mapping[str, Any]) -> frozenset:
+    """C7. Los motivos `REVIEW` de esta propuesta que son SOLO marca de origen.
+
+    Cada uno se admite unicamente si se comprueba que viene de donde dice venir:
+    los de identidad, si algun extremo es un alta aprobable de esta corrida; el
+    de predicado, si es la relacion generica y trae etiqueta. Vacio para lo
+    propuesto por un proveedor externo.
+    """
+    presentes = set(codigos)
+    if MOTIVO_EXTERNO in presentes:
+        return frozenset()
+    admitidos: set = set()
+    if any(e in altas and altas[e] in (None, ALTA_SOLO_C7) for e in _resuelto(propuesta)):
+        admitidos |= MOTIVOS_DE_ALTA_PROPIA
+    if MOTIVO_LLM_LOCAL in presentes:
+        admitidos.add(MOTIVO_REVISION_PEDIDA)
+        etiqueta = str((propuesta.get("proposal") or {}).get("relation_label") or "").strip()
+        if predicado == GENERIC_RELATION and etiqueta:
+            admitidos.add(MOTIVO_PREDICADO_BAJO)
+    return frozenset(admitidos & presentes)
+
+
+def _contradictorias(aceptadas: Mapping[str, tuple]) -> frozenset:
+    """`proposal_id` que chocan ENTRE SI dentro de la corrida. Los dos de cada par.
+
+    El criterio de `engine/contradiction.batch_conflicts` (mismo enunciado con
+    signo opuesto; sentidos opuestos de una relacion con sentido), que el motor
+    solo puede aplicar dentro de UN fragmento y con extremos asentados.
+    `aceptadas` es `proposal_id -> _clave_de_afirmacion`.
+    """
+    por_relacion: dict = {}
+    for pid, (sujeto, objeto, predicado, direccion, negado, etiqueta) in aceptadas.items():
+        origen, destino = (objeto, sujeto) if direccion == "OBJECT_TO_SUBJECT" else (sujeto, objeto)
+        if direccion == "UNDIRECTED":
+            origen, destino = sorted((str(sujeto), str(objeto)))
+        pareja = (frozenset((origen, destino)), predicado, etiqueta)
+        por_relacion.setdefault(pareja, {}).setdefault((origen, destino, negado), []).append(pid)
+    return frozenset(
+        pid for variantes in por_relacion.values() if len(variantes) > 1
+        for pids in variantes.values() for pid in pids)
+
+
 def clasificar_propuesta(
     propuesta: Mapping[str, Any],
     job_id: str,
@@ -432,10 +528,21 @@ def clasificar_propuesta(
         motivos.append("PROCEDENCIA_INCOMPLETA")
         grupos.append(GRUPO_SIN_PROCEDENCIA)
 
+    cuerpo = propuesta.get("proposal") or {}
+    predicado = str(cuerpo.get("predicate") or decision.get("predicate") or "")
+    direccion = str(cuerpo.get("direction") or decision.get("direction") or "")
+    declaradas = bloque.get(ALTAS_KEY) if isinstance(bloque.get(ALTAS_KEY), Mapping) else {}
+    anclas = bloque.get(ANCHORS_KEY) if isinstance(bloque.get(ANCHORS_KEY), Mapping) else {}
+    if altas is None:
+        altas = clasificar_altas(declaradas)
+    # C7. Marcas de origen que no cuentan como duda, y sus canonicos.
+    de_origen = _marcas_de_origen(codigos, propuesta, predicado, altas)
+    canonicos_de_origen = {_CATALOGO[c][1] for c in de_origen if c in _CATALOGO}
+
     # C1/C3. Hallazgos del motor.
     descartar: list = []
     for codigo in codigos:
-        if codigo in _CANONICOS:
+        if codigo in _CANONICOS or codigo in de_origen:
             continue
         info = _CATALOGO.get(codigo)
         if info is None:
@@ -455,7 +562,8 @@ def clasificar_propuesta(
             grupos.append(_grupo_de_codigo(codigo))
     # Un canonico que no casa con los descriptivos tampoco pasa en silencio.
     for codigo in codigos:
-        if codigo in _GRUPO_POR_CANONICO and codigo != "REVIEW_ENTITY":
+        if (codigo in _GRUPO_POR_CANONICO and codigo != "REVIEW_ENTITY"
+                and codigo not in canonicos_de_origen):
             if _GRUPO_POR_CANONICO[codigo] not in grupos:
                 motivos.append(codigo)
                 grupos.append(_GRUPO_POR_CANONICO[codigo])
@@ -470,18 +578,11 @@ def clasificar_propuesta(
     if str(decision.get("epistemic_status") or UNKNOWN) != "ASSERTED":
         motivos.append("EPISTEMIC_NOT_ASSERTED")
         grupos.append(GRUPO_INCERTIDUMBRE)
-    cuerpo = propuesta.get("proposal") or {}
-    predicado = str(cuerpo.get("predicate") or decision.get("predicate") or "")
-    direccion = str(cuerpo.get("direction") or decision.get("direction") or "")
     if predicado in ("", UNKNOWN) or direccion in ("", UNKNOWN):
         motivos.append("PREDICATE_OR_DIRECTION_UNKNOWN")
         grupos.append(GRUPO_PREDICADO)
 
     # Extremos: alta asentada de esta corrida, o entidad OBSERVADA en el grafo.
-    declaradas = bloque.get(ALTAS_KEY) if isinstance(bloque.get(ALTAS_KEY), Mapping) else {}
-    anclas = bloque.get(ANCHORS_KEY) if isinstance(bloque.get(ANCHORS_KEY), Mapping) else {}
-    if altas is None:
-        altas = clasificar_altas(declaradas)
     for extremo in _resuelto(propuesta):
         if not extremo or extremo == NOT_AVAILABLE:
             motivos.append("EXTREMO_SIN_RESOLVER")
@@ -489,6 +590,10 @@ def clasificar_propuesta(
             continue
         if extremo in declaradas:
             veredicto_alta = altas.get(extremo, (GRUPO_IDENTIDAD, "ALTA_ILEGIBLE"))
+            if veredicto_alta == ALTA_SOLO_C7:
+                # Sin la marca del motor que la acompana no es el caso de C7.
+                veredicto_alta = (None if de_origen & MOTIVOS_DE_ALTA_PROPIA
+                                  else (GRUPO_IDENTIDAD, "ALTA_NO_ASENTADA"))
             if veredicto_alta is not None:
                 motivos.append(veredicto_alta[1])
                 grupos.append(veredicto_alta[0])
@@ -509,13 +614,22 @@ def clasificar_propuesta(
 
 
 def clasificar_corrida(propuestas: Sequence[Mapping[str, Any]], job_id: str,
-                      visibilidad_de_la_ruta: Optional[str] = None) -> ResultadoCorrida:
+                      visibilidad_de_la_ruta: Optional[str] = None,
+                      ya_en_el_grafo: Iterable[str] = (),
+                      contrarias_en_el_grafo: Iterable[str] = ()) -> ResultadoCorrida:
     """Clasifica TODAS las propuestas de la corrida `job_id`.
 
     Ademas de clasificar una a una: dos propuestas que escribirian la misma
     afirmacion no entran las dos (se incorpora la primera por `proposal_id` y la
-    otra se descarta, C6), y se calculan las altas que la politica aprueba.
+    otra se descarta, C6); las que se contradicen entre si van las dos a
+    revision (C7); y se calculan las altas que la politica aprueba.
+
+    `ya_en_el_grafo` y `contrarias_en_el_grafo` son `proposal_id` que quien
+    llama COMPROBO en el grafo (esta politica no lo lee): lo ya escrito se
+    descarta y lo que contradice algo escrito va a revision.
     """
+    repetidas = frozenset(ya_en_el_grafo)
+    contrarias = frozenset(contrarias_en_el_grafo)
     resultado = ResultadoCorrida(job_id=job_id)
     de_la_corrida = sorted(
         (p for p in propuestas if job_id in (p.get("package_runs") or ())),
@@ -527,21 +641,36 @@ def clasificar_corrida(propuestas: Sequence[Mapping[str, Any]], job_id: str,
         for entity_id, alta in (bloque.get(ALTAS_KEY) or {}).items():
             declaradas.setdefault(str(entity_id), alta)
     altas = clasificar_altas(declaradas)
-    vistas: set = set()
+    clasificadas = []
+    claves: dict = {}
     for propuesta in de_la_corrida:
         clasificacion = clasificar_propuesta(
             propuesta, job_id, altas, visibilidad_de_la_ruta=visibilidad_de_la_ruta)
-        if clasificacion.veredicto == ACEPTAR_AUTO:
+        pid = clasificacion.proposal_id
+        if clasificacion.veredicto == ACEPTAR_AUTO and pid in contrarias:
+            clasificacion = _revisar(pid, ["CONTRADICE_LO_ESCRITO"], [GRUPO_CONFLICTO])
+        elif clasificacion.veredicto == ACEPTAR_AUTO:
             bloque = (propuesta.get("plan_context_by_run") or {}).get(job_id) or {}
-            decision = (bloque.get("decisions") or {}).get(clasificacion.proposal_id) or {}
-            clave = _clave_de_afirmacion(propuesta, decision)
-            if clave in vistas:
+            decision = (bloque.get("decisions") or {}).get(pid) or {}
+            claves[pid] = _clave_de_afirmacion(propuesta, decision)
+        clasificadas.append((propuesta, clasificacion))
+    enfrentadas = _contradictorias(claves)
+    vistas: set = set()
+    for propuesta, clasificacion in clasificadas:
+        pid = clasificacion.proposal_id
+        if clasificacion.veredicto == ACEPTAR_AUTO:
+            if pid in enfrentadas:
+                clasificacion = _revisar(pid, ["CONTRADICCION_EN_LA_CORRIDA"], [GRUPO_CONFLICTO])
+            elif pid in repetidas:
                 clasificacion = Clasificacion(
-                    clasificacion.proposal_id, DESCARTAR, None, (DESCARTE_DUPLICADO_EN_LOTE,))
+                    pid, DESCARTAR, None, (DESCARTE_YA_EN_EL_GRAFO,))
+            elif claves[pid] in vistas:
+                clasificacion = Clasificacion(
+                    pid, DESCARTAR, None, (DESCARTE_DUPLICADO_EN_LOTE,))
             else:
-                vistas.add(clave)
+                vistas.add(claves[pid])
                 for extremo in _resuelto(propuesta):
-                    if extremo in declaradas and altas.get(extremo) is None:
+                    if extremo in declaradas and altas.get(extremo) in (None, ALTA_SOLO_C7):
                         resultado.altas_aprobadas[extremo] = str(
                             declaradas[extremo].get("entity_type") or "")
         resultado.clasificaciones.append(clasificacion)

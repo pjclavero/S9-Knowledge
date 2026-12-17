@@ -329,3 +329,61 @@ def test_configuracion_enlaza_sin_ganar_un_formulario(servicio, auth_on):
     assert pagina.status_code == 200
     assert 'href="/admin/aceptacion-automatica"' in pagina.text
     assert "<form" not in pagina.text.split('data-role="configuracion-efectiva"', 1)[1]
+
+
+# ---------------------------------------------------------------------------
+# La entidad que otro fragmento dio de alta mientras tanto
+# ---------------------------------------------------------------------------
+
+class _AplicadorDeMentira:
+    """Registra lo que la politica pide; `existentes` es lo que el sellado vio."""
+
+    def __init__(self, existentes):
+        self._existentes = existentes
+        self.pasos: list = []
+
+    def ya_en_el_conocimiento(self, **_kw):
+        return frozenset(), frozenset()
+
+    def sellar(self, **_kw):
+        self.pasos.append("sellar")
+        return {"en_el_plan": 1, "revision": 1}
+
+    def existentes(self, **_kw):
+        return self._existentes
+
+    def aprobar_enlace(self, *, entity_id, quien, **_kw):
+        self.pasos.append((entity_id, quien))
+
+    def aplicar(self, **_kw):
+        self.pasos.append("aplicar")
+        return {"afirmaciones_escritas": 1}
+
+
+def test_un_alta_que_otro_fragmento_ya_creo_se_enlaza_y_se_resella(monkeypatch, servicio):
+    from types import SimpleNamespace
+
+    from app.services import v3_aceptacion as va
+
+    politica = va._politica()
+    resultado = politica.ResultadoCorrida(job_id="j1")
+    resultado.clasificaciones.append(
+        politica.Clasificacion("p1", politica.ACEPTAR_AUTO, None, ()))
+    resultado.altas_aprobadas["entity:prov:a"] = "Character"
+    monkeypatch.setattr(politica, "clasificar_corrida", lambda *a, **k: resultado)
+    monkeypatch.setattr(va, "load_proposals", lambda *a, **k: [
+        {"proposal_id": "p1", "workspace": WS, "package_runs": ["j1"]}])
+    aplicador = _AplicadorDeMentira([
+        {"entity_id": "entity:prov:a", "enlazable": True},
+        # La nombra la corrida, pero esta politica no aprobo su alta: no se toca.
+        {"entity_id": "entity:ajena", "enlazable": True},
+    ])
+    store = SimpleNamespace(
+        decisions=lambda: [], approve_entity_alta=lambda **_k: None,
+        cerrar_corrida=lambda **_k: None)
+    review = SimpleNamespace(store=store, proposals_dir=None, record=lambda **_k: None)
+    acta = va.AceptacionAutomatica(review, aplicador)._procesar(politica, WS, "j1", None)
+
+    assert aplicador.pasos == [
+        "sellar", ("entity:prov:a", politica.SISTEMA), "sellar", "aplicar"], aplicador.pasos
+    assert acta["estado"] == va.ESTADO_APLICADA and acta["enlaces"] == 1, acta

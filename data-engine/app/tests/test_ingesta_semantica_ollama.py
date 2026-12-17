@@ -43,7 +43,7 @@ from jobs import semantica  # noqa: E402
 from jobs.handlers import ingest_v3  # noqa: E402
 from knowledge_v3.extraction import ollama_client as oc  # noqa: E402
 from knowledge_v3.extraction.ollama_client import OllamaConfig, OllamaUnavailable  # noqa: E402
-from knowledge_v3.extraction.ontology_prompt import TEMPORAL_SYSTEM_PROMPT  # noqa: E402
+from knowledge_v3.extraction.ontology_prompt import TEMPORAL_SOBRE_PREFIJO  # noqa: E402
 
 FRASE = "Ilaria Vandreth dirigió la Casa del Ciervo"
 MODELO = "modelo-de-prueba"
@@ -149,7 +149,7 @@ def _con_ollama(monkeypatch, tmp_path, transporte, **extra) -> _Llamadas:
 
 
 def _modelo_que_contesta(url, payload, timeout):
-    if payload.get("system") == TEMPORAL_SYSTEM_PROMPT:
+    if TEMPORAL_SOBRE_PREFIJO in payload["prompt"]:
         return {"response": json.dumps(RESPUESTA_TEMPORAL), "model": payload["model"]}
     return {"response": json.dumps(PAYLOAD, ensure_ascii=False), "model": payload["model"]}
 
@@ -193,6 +193,62 @@ def test_con_ollama_los_candidatos_del_modelo_llegan_a_la_cola_de_revision(
     origen = r["resumen"]["origen_de_las_propuestas"]
     assert any(k.startswith("ollama · %s" % MODELO) for k in origen), origen
     assert r["resumen"]["escritura"] == "NO (simulacion)"
+
+
+def test_el_consumo_del_modelo_queda_en_el_resultado_sin_texto_del_documento(
+        juego_sin_glosario, monkeypatch, tmp_path):
+    def con_contadores(url, payload, timeout):
+        return {**_modelo_que_contesta(url, payload, timeout), "done_reason": "stop",
+                "prompt_eval_count": 100, "eval_count": 20, "load_duration": 5_000_000,
+                "prompt_eval_duration": 3_000_000_000, "eval_duration": 2_000_000_000}
+
+    _con_ollama(monkeypatch, tmp_path, con_contadores)
+    r = ingest_v3.handle_ingest_v3(juego_sin_glosario, job_id="job-semantica-consumo")
+    uso = r["resumen"]["uso_del_modelo"]
+    n = uso["llamadas"]
+    assert n >= 1 and n == r["resumen"]["extractor_semantico"]["llamadas"], uso
+    assert uso["tokens_prompt_evaluados"] == 100 * n and uso["tokens_generados"] == 20 * n
+    assert uso["prompt_eval_ms"] == 3000 * n and uso["eval_ms"] == 2000 * n
+    assert uso["fin"] == {"stop": n} and uso["errores"] == {}
+    assert len(uso["contextos"]) <= 1, "CONTEXTO OSCILANTE: %s" % uso["contextos"]
+    assert isinstance(r["resumen"]["diagnosticos_por_codigo"], dict)
+    publicado = json.dumps([uso, r["resumen"]["diagnosticos_por_codigo"]], ensure_ascii=False)
+    for prohibido in ("Ilaria", "Ciervo", "ollama.example"):
+        assert prohibido not in publicado, publicado
+
+
+def _propuestas_con_contexto(job_id: str, visibilidad: str) -> list:
+    """Lo exportado, con la forma en que lo carga el visor (`load_proposals`)."""
+    import os
+
+    propuestas: list = []
+    for p in sorted(Path(os.environ["S9K_V3_REVIEW_PROPOSALS_DIR"]).glob("*.json")):
+        sobre = json.loads(p.read_text(encoding="utf-8"))
+        contexto = {**sobre["plan_context"], "visibility": visibilidad}
+        for item in [*(sobre.get("items") or ()), *(sobre.get("accepted_items") or ())]:
+            propuestas.append({**item, "package_runs": [job_id],
+                               "plan_context_by_run": {job_id: contexto}})
+    return propuestas
+
+
+def test_un_hecho_citado_de_un_juego_vacio_lo_incorpora_la_politica(
+        juego_sin_glosario, monkeypatch, tmp_path):
+    """El recorrido de verdad: modelo local, sin glosario y con el grafo vacio.
+
+    Antes, TODO lo del extractor semantico acababa en revision humana.
+    """
+    from knowledge_v3 import aceptacion
+
+    _con_ollama(monkeypatch, tmp_path, _modelo_que_contesta)
+    ingest_v3.handle_ingest_v3(juego_sin_glosario, job_id="job-semantica-c7")
+    resultado = aceptacion.clasificar_corrida(
+        _propuestas_con_contexto("job-semantica-c7", "player"), "job-semantica-c7",
+        visibilidad_de_la_ruta="player")
+    aceptadas = resultado.por_veredicto(aceptacion.ACEPTAR_AUTO)
+    assert aceptadas, "TODO A REVISION: %s" % [
+        (c.veredicto, c.grupo, c.motivos) for c in resultado.clasificaciones]
+    assert sorted(resultado.altas_aprobadas.values()) == ["Character", "Faction"], (
+        resultado.altas_aprobadas)
 
 
 def test_con_ollama_sin_glosario_se_sigue_declarando_pero_no_decide_el_desenlace(

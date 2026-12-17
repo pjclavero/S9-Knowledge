@@ -332,8 +332,127 @@ def test_las_altas_de_lo_que_va_a_revision_no_se_aprueban():
     assert resultado.altas_aprobadas == {}, resultado.altas_aprobadas
 
 
+# ---------------------------------------------------------------------------
+# C7 -- lo que propone el modelo local entra si solo arrastra las marcas de su
+# origen; las dudas de verdad siguen yendo a una persona
+# ---------------------------------------------------------------------------
+
+#: Lo que el motor dice de TODO claim del extractor semantico en un juego vacio.
+DEL_MODELO = ("OLLAMA_PROPOSAL", "EXTRACTOR_REQUESTED_REVIEW", "ENTITY_PROVISIONAL",
+              "ENTITY_LOW_CONFIDENCE", "EVIDENCE_LITERAL_VERIFIED", "REVIEW_ENTITY",
+              "REVIEW_EVIDENCE")
+
+
+def _provisional(nombre: str, **cambios) -> dict:
+    return _alta(nombre, **{
+        "resolution_action": "CREATE_PROVISIONAL", "confidence": 0.5,
+        "reason_codes": ["NO_CANDIDATE", "LOW_SUPPORT", "DERIVED_ID", "AUSENTE_DEL_GRAFO"],
+        **cambios})
+
+
+def _del_modelo(pid="review:acept-1", *, etiqueta=None, sujeto_alta=None, **cambios) -> dict:
+    base = dict(
+        codigos=DEL_MODELO, confianza=0.5,
+        altas={SUJETO: sujeto_alta or _provisional("Sela Marrec"),
+               OBJETO: _provisional("Cofradia de Ambar", entity_type="Faction")})
+    base.update(cambios)
+    propuesta = _propuesta(pid, **base)
+    if etiqueta:
+        propuesta["proposal"]["relation_label"] = etiqueta
+    return propuesta
+
+
+def test_lo_del_modelo_local_con_cita_verificada_se_acepta_solo():
+    resultado = _corrida([_del_modelo()])
+    c = resultado.clasificaciones[0]
+    assert c.veredicto == A.ACEPTAR_AUTO, (
+        f"ACEPTACION FELIZ: un hecho con cita verificada del modelo local no entra solo: {c}")
+    assert resultado.altas_aprobadas == {SUJETO: "Character", OBJETO: "Faction"}
+
+
+def test_lo_de_un_proveedor_externo_no_entra_por_c7():
+    codigos = ("EXTERNAL_PROPOSAL",) + DEL_MODELO[1:]
+    c = _veredicto(_del_modelo(codigos=codigos))
+    assert c.veredicto == A.REVISAR, (
+        f"ACEPTACION EXTERNO: lo de un proveedor externo entro solo: {c}")
+
+
+@pytest.mark.parametrize("cambio", [
+    {"reason_codes": ["NO_CANDIDATE", "NEAR_MISS_CANDIDATE", "DERIVED_ID"]},
+    {"reason_codes": ["NO_CANDIDATE", "SURFACE_TOO_SHORT"]},
+    {"reason_codes": ["UN_MOTIVO_FUTURO"]},
+    {"entity_type": None},
+    {"confidence": 0.3},
+])
+def test_un_alta_provisional_dudosa_va_a_revision(cambio):
+    resultado = _corrida([_del_modelo(sujeto_alta=_provisional("Sela Marrec", **cambio))])
+    c = resultado.clasificaciones[0]
+    assert c.veredicto == A.REVISAR and resultado.altas_aprobadas == {}, (
+        f"ACEPTACION PROVISIONAL: un alta dudosa entro sola ({cambio}): {c}")
+
+
+@pytest.mark.parametrize("cambio,grupo", [
+    ({"codigos": tuple(c for c in DEL_MODELO if c != "EVIDENCE_LITERAL_VERIFIED")},
+     A.GRUPO_INCERTIDUMBRE),
+    ({"epistemico": "REPORTED"}, A.GRUPO_INCERTIDUMBRE),
+    ({"confianza": 0.4}, A.GRUPO_INCERTIDUMBRE),
+    ({"codigos": DEL_MODELO + ("CLAIM_LOW_CONFIDENCE",)}, A.GRUPO_INCERTIDUMBRE),
+    ({"codigos": DEL_MODELO + ("PREDICATE_LOW_CONFIDENCE", "REVIEW_PREDICATE")},
+     A.GRUPO_PREDICADO),
+    ({"predicado": "UNKNOWN"}, A.GRUPO_PREDICADO),
+])
+def test_c7_no_perdona_ninguna_duda_del_motor(cambio, grupo):
+    c = _veredicto(_del_modelo(**cambio))
+    assert c.veredicto == A.REVISAR and c.grupo == grupo, (
+        f"ACEPTACION INCIERTO: {cambio} no fue a revision: {c}")
+
+
+@pytest.mark.parametrize("etiqueta,veredicto", [("mentor de", A.ACEPTAR_AUTO), (None, A.REVISAR)])
+def test_la_relacion_descubierta_entra_solo_si_dice_cual_es(etiqueta, veredicto):
+    c = _veredicto(_del_modelo(
+        etiqueta=etiqueta, predicado="RELATED_TO", direccion="UNDIRECTED",
+        codigos=DEL_MODELO + ("PREDICATE_LOW_CONFIDENCE", "REVIEW_PREDICATE")))
+    assert c.veredicto == veredicto, c
+
+
+@pytest.mark.parametrize("otra", [
+    {"negado": True},
+    {"sujeto": OBJETO, "objeto": SUJETO},
+    {"direccion": "OBJECT_TO_SUBJECT"},
+])
+def test_lo_que_se_contradice_en_la_corrida_va_entero_a_revision(otra):
+    resultado = _corrida([_del_modelo(), _del_modelo("review:acept-2", **otra)])
+    assert all(c.veredicto == A.REVISAR and c.grupo == A.GRUPO_CONFLICTO
+               for c in resultado.clasificaciones), (
+        f"ACEPTACION CONTRADICCION: entro una de dos que se contradicen: "
+        f"{resultado.clasificaciones}")
+    assert resultado.altas_aprobadas == {}
+
+
+def test_lo_ya_escrito_se_descarta_y_lo_contrario_a_lo_escrito_va_a_revision():
+    def con(**kw):
+        return A.clasificar_corrida(
+            [_del_modelo()], JOB, visibilidad_de_la_ruta="player", **kw).clasificaciones[0]
+
+    repetida = con(ya_en_el_grafo=["review:acept-1"])
+    assert repetida.veredicto == A.DESCARTAR and repetida.motivos == (A.DESCARTE_YA_EN_EL_GRAFO,)
+    contraria = con(contrarias_en_el_grafo=["review:acept-1"])
+    assert contraria.veredicto == A.REVISAR and contraria.grupo == A.GRUPO_CONFLICTO, contraria
+
+
+def test_la_identidad_prevista_es_la_que_el_sellado_escribe():
+    contexto = R._contexto(altas=R._altas(), anclas={R.ILARIA: R._ancla(7, "cd"),
+                                                     R.CASA: R._ancla(3, "ef")})
+    prop = R._propuesta(1, contexto, R.ILARIA, R.CASA)
+    _pid, build = _sellar()
+    escrita = {op["assertion_id"] for op in build.plan_doc["mutation_operations"]
+               if op["operation_type"] == "CREATE_ASSERTION"}
+    misma, contraria = review_plan.identidades_previstas([prop], R.JOB)[prop["proposal_id"]]
+    assert {misma} == escrita and contraria != misma
+
+
 def test_cada_criterio_lleva_su_fuente():
-    assert [c[0] for c in A.CRITERIOS] == ["C1", "C2", "C3", "C4", "C5", "C6"]
+    assert [c[0] for c in A.CRITERIOS] == ["C1", "C2", "C3", "C4", "C5", "C6", "C7"]
     assert all(c[2] for c in A.CRITERIOS)
 
 

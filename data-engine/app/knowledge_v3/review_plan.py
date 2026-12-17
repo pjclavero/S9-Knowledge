@@ -131,6 +131,7 @@ __all__ = [
     "OmittedAlta",
     "ORIGIN_ELSEWHERE",
     "ORIGIN_THIS_RUN",
+    "identidades_previstas",
     "observation_request",
     "plan_context_from_run",
     "provenance_from_context",
@@ -1119,6 +1120,43 @@ def _con_contexto(approved: Sequence[Mapping[str, Any]], job_id: str):
         bloque = (propuesta.get("plan_context_by_run") or {}).get(job_id)
         if isinstance(bloque, Mapping) and bloque.get("snapshot_id"):
             yield propuesta, bloque
+
+
+def identidades_previstas(
+    approved: Sequence[Mapping[str, Any]], job_id: str
+) -> dict[str, tuple[str, str]]:
+    """`proposal_id -> (assertion_id, assertion_id de lo contrario)`.
+
+    La identidad con la que el sellado escribiria cada propuesta (la misma
+    `assertion_identity`) y la de la misma relacion con el signo cambiado. Con
+    ellas, quien aplica puede preguntar al grafo ANTES de sellar si el hecho ya
+    esta: el plan es CREATE-only y un hecho repetido lo aborta entero.
+    """
+    salida: dict[str, tuple[str, str]] = {}
+    for propuesta, bloque in _con_contexto(approved, job_id):
+        pid = str(propuesta.get("proposal_id") or "")
+        decision = (bloque.get("decisions") or {}).get(pid)
+        if not isinstance(decision, Mapping):
+            continue
+        cuerpo = propuesta.get("proposal") or {}
+        sujeto, objeto = _resuelto(propuesta)
+        predicado = str(cuerpo.get("predicate") or decision.get("predicate") or "")
+        negado = bool(cuerpo.get("negated", False))
+        salida[pid] = tuple(
+            assertion_identity(
+                workspace=str(bloque.get("workspace") or ""),
+                collection_id=str(bloque.get("collection_id") or ""),
+                subject_entity_id=sujeto,
+                object_entity_id=objeto,
+                predicate=predicado,
+                direction=str(cuerpo.get("direction") or decision.get("direction") or ""),
+                negated=signo,
+                partida_id=bloque.get("partida_id"),
+                relation_label=relation_label_of(cuerpo, predicado),
+            )
+            for signo in (negado, not negado)
+        )
+    return salida
 
 
 def observation_request(

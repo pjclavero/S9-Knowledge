@@ -181,9 +181,27 @@ class AceptacionAutomatica:
                 resumen=resumen, excepciones=[], ahora=_ahora())
             return {"estado": ESTADO_SIN_PROPUESTAS, **resumen}
 
+        ruta = visibilidad_verificada(trabajo, job_id)
         resultado = politica.clasificar_corrida(
-            de_la_corrida, job_id,
-            visibilidad_de_la_ruta=visibilidad_verificada(trabajo, job_id))
+            de_la_corrida, job_id, visibilidad_de_la_ruta=ruta)
+        aceptables = {c.proposal_id for c in resultado.por_veredicto(politica.ACEPTAR_AUTO)}
+        if aceptables:
+            # LO QUE EL GRAFO YA DICE (C6, y la contradiccion con lo vigente).
+            # El motor no lo pudo mirar al extraer: otro fragmento lo escribio
+            # despues. Un hecho repetido abortaria el plan entero.
+            try:
+                repetidas, contrarias = self.aplicador.ya_en_el_conocimiento(
+                    workspace=workspace, job_id=job_id,
+                    propuestas=[p for p in de_la_corrida
+                                if str(p.get("proposal_id") or "") in aceptables])
+            except ApplyError as exc:
+                # El sellado lee el mismo grafo y falla cerrado con su codigo.
+                log.warning("no se pudo mirar lo ya escrito en %s: %s", job_id, exc.code)
+            else:
+                if repetidas or contrarias:
+                    resultado = politica.clasificar_corrida(
+                        de_la_corrida, job_id, visibilidad_de_la_ruta=ruta,
+                        ya_en_el_grafo=repetidas, contrarias_en_el_grafo=contrarias)
         activas = _active_decisions(self.store.decisions())
         para_registrar = de_la_corrida
         aprobadas = 0
@@ -226,6 +244,25 @@ class AceptacionAutomatica:
         if any(c.veredicto == politica.ACEPTAR_AUTO for c in resultado.clasificaciones):
             try:
                 sellado = self.aplicador.sellar(workspace=workspace, job_id=job_id)
+                # LA ENTIDAD YA ESTA: otro fragmento u otro documento la dio de
+                # alta DESPUES de que esta corrida leyera el grafo (la ingesta
+                # va por delante de este bucle). El id del alta es determinista
+                # —mismo juego, mismo nombre normalizado, mismo tipo—, que es el
+                # criterio con el que el resolutor la habria enlazado de haberla
+                # visto. Sin este enlace la relacion se escribiria sin arista.
+                # Solo para altas que ESTA politica ya aprobo en ESTA corrida.
+                enlazadas = [
+                    e["entity_id"]
+                    for e in self.aplicador.existentes(workspace=workspace, job_id=job_id)
+                    if e["enlazable"] and e["entity_id"] in resultado.altas_aprobadas
+                ]
+                if enlazadas:
+                    for entity_id in enlazadas:
+                        self.aplicador.aprobar_enlace(
+                            workspace=workspace, job_id=job_id, entity_id=entity_id,
+                            quien=politica.SISTEMA)
+                    sellado = self.aplicador.sellar(workspace=workspace, job_id=job_id)
+                resumen["enlaces"] = len(enlazadas)
                 resumen["en_el_plan"] = int(sellado.get("en_el_plan") or 0)
                 resumen["revision"] = sellado.get("revision")
                 aplicado = self.aplicador.aplicar(

@@ -2305,6 +2305,38 @@ class ReviewApplyService:
             "existentes": tuple(dict(e) for e in construido.existing_entities),
         }
 
+    def ya_en_el_conocimiento(self, *, workspace: str, job_id: str,
+                              propuestas) -> tuple:
+        """`(repetidas, contrarias)`: propuestas cuyo hecho YA esta escrito, y
+        propuestas cuyo hecho CONTRARIO (mismo enunciado, signo opuesto) lo esta.
+
+        El plan es CREATE-only: una sola afirmacion repetida aborta el de la
+        corrida entera. En un documento largo el mismo hecho se cuenta en varios
+        fragmentos y el motor no lo ve (su lectura del grafo trae entidades, no
+        afirmaciones), asi que se pregunta aqui. Una lectura, de solo lectura,
+        con el mismo limite y el mismo fallo cerrado que la del sellado.
+        """
+        motor = _motor()
+        previstas = motor.review_plan.identidades_previstas(propuestas, job_id)
+        if not previstas:
+            return frozenset(), frozenset()
+        consulta = motor.cypher.read_existing_assertion_ids(
+            [i for par in previstas.values() for i in par], workspace)
+        try:
+            driver = _driver_de_lectura()
+            try:
+                texto = _consulta_con_limite(
+                    consulta.cypher, _limite_de_lectura())
+                with driver.session(default_access_mode=ACCESO_LECTURA) as sesion:
+                    escritas = {str(dict(f).get("assertion_id") or "")
+                                for f in sesion.run(texto, consulta.params)}
+            finally:
+                driver.close()
+        except Exception as exc:  # noqa: BLE001 - se traduce, no se propaga
+            raise ApplyError("SEAL_GRAPH_UNAVAILABLE", "repetidas: " + type(exc).__name__) from exc
+        return (frozenset(p for p, (misma, _) in previstas.items() if misma in escritas),
+                frozenset(p for p, (_, contraria) in previstas.items() if contraria in escritas))
+
     def _observar(self, motor, peticion, *, juego: Optional[str] = None) -> dict:
         """UNA lectura del grafo por sellado. De solo lectura. Fallo cerrado.
 

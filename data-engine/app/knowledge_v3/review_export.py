@@ -593,7 +593,13 @@ def run_entity_altas(
         for fila in resoluciones
     }
     altas: dict[str, dict[str, Any]] = {}
-    for decision in ledger.altas:
+    # LAS DE CREACION PRIMERO: si una mencion posterior del mismo id llega como
+    # enlace degradado, describe la MISMA entidad que ya se da de alta aqui; el
+    # alta se cuenta por su creacion, que es la que trae su respaldo.
+    for decision in sorted(
+        ledger.altas,
+        key=lambda d: "ENLACE_SIN_RESPALDO_EN_GRAFO" in d.reason_codes,
+    ):
         entity_id = decision.entity_id
         if not entity_id or entity_id not in interesan or entity_id in altas:
             continue

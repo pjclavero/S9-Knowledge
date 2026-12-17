@@ -5204,3 +5204,26 @@ def test_aceptacion_automatica_sin_visibilidad_declarada_no_escribe(
     assert _afirmaciones(grafo, workspace) == [], (
         "ACEPTACION RESERVADO: material sin visibilidad declarada acabo en el grafo")
     assert _filas_de_plan(almacenes["base"]) == []
+
+
+@neo4j_real
+def test_aceptacion_automatica_lo_que_ya_escribio_otra_ingesta_no_se_repite(
+    almacenes, grafo
+):
+    """Dos ingestas leen el grafo ANTES de que ninguna se aplique --lo normal con
+    los fragmentos de un documento--. El plan es CREATE-only: un hecho repetido
+    abortaba el de la segunda entero."""
+    from app.services.v3_aceptacion import AceptacionAutomatica
+
+    workspace = "ws-cofradia"
+    _sembrar_entidades(grafo, workspace, _catalogo_del_ejemplo())
+    trabajos = [_ingesta_directa(grafo, almacenes["propuestas"], "player") for _ in range(2)]
+    verificada = {"result": {"visibilidad": {
+        "declarada": "player", "ruta": "player", "aplicada": "player"}}}
+    primera, segunda = (AceptacionAutomatica().procesar_corrida(
+        workspace=workspace, job_id=j, trabajo=verificada) for j in trabajos)
+    assert primera["estado"] == "aplicada", f"ACEPTACION APPLY: {primera}"
+    assert segunda["estado"] == "sin_aceptadas" and segunda["descartadas"] >= 1, (
+        f"ACEPTACION REPETIDA: lo ya escrito no se descarto: {segunda}")
+    escritas = [f["id"] for f in _afirmaciones(grafo, workspace)]
+    assert len(escritas) == len(set(escritas)) == primera["afirmaciones_escritas"], escritas

@@ -398,6 +398,19 @@ def read_assertion_state_any_scope(assertion_id: str, workspace: str) -> Query:
     )
 
 
+def read_existing_assertion_ids(assertion_ids: Any, workspace: str) -> Query:
+    """Cuales de estas afirmaciones YA estan escritas. Solo lectura.
+
+    Sin filtro de partida, como `read_assertion_state_any_scope` y por lo mismo:
+    la identidad es unica en el workspace y lleva dentro su ambito.
+    """
+    return Query(
+        f"MATCH (n:{LABEL_ASSERTION} {{workspace: $ws}}) "
+        "WHERE n.assertion_id IN $ids RETURN n.assertion_id AS assertion_id",
+        {"ids": sorted({str(i) for i in (assertion_ids or ()) if i}), "ws": workspace},
+    )
+
+
 def claim_applied_operation(
     workspace: str,
     idempotency_key: str,
@@ -1025,6 +1038,7 @@ __all__ = [
     "list_visible_assertions_query",
     "list_entities_query",
     "read_entities_for_seal",
+    "read_existing_assertion_ids",
     "locate_entity_query",
     "LIVE_STATUS_VALUES",
     "LABEL_ENTITY",
