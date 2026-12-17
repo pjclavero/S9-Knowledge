@@ -93,8 +93,12 @@ FUNCIONES = {
                    "capacidad": "EXTRACTION", "en_uso": True},
     "revision": {"etiqueta": "Revisión asistida de candidatos",
                  "capacidad": "REVIEW", "en_uso": False},
-    "vision": {"etiqueta": "Descripción de imágenes",
-               "capacidad": "VISION", "en_uso": False},
+    # Carril C: la ingesta de imagenes, mapas, dibujos y manuscritos la
+    # consume (`pipeline.ingest_cli.resolver_vision`). El proveedor tiene que
+    # admitir imagenes (un modelo multimodal); la prueba de conexion solo
+    # comprueba que el modelo existe, no manda imagenes.
+    "vision": {"etiqueta": "Interpretación de imágenes (visión)",
+               "capacidad": "VISION", "en_uso": True},
 }
 
 #: Cuando se usa un proveedor dentro de su funcion.
@@ -140,6 +144,9 @@ OPCIONES_POR_DEFECTO = {
     "reintentos": 1,
     "uso": USO_SIEMPRE,
     "max_kb": None,
+    #: Carril C: el modelo acepta imagenes (multimodal). Sin declararlo, el
+    #: proveedor no se usa para la funcion `vision`.
+    "admite_imagenes": False,
     "visibilidades": list(VISIBILIDADES),
 }
 
@@ -521,7 +528,31 @@ def validar_opciones(datos: dict, *, remoto: bool) -> dict:
         # TOPE: lo reservado no se guarda para un remoto aunque llegue marcado.
         elegidas = [v for v in elegidas if v in VISIBILIDADES_REMOTO_MAX]
     opciones["visibilidades"] = elegidas
+    opciones["admite_imagenes"] = _booleano(datos.get("admite_imagenes"),
+                                            "«Admite imágenes»")
     return opciones
+
+
+#: Valores de formulario admitidos para una casilla (ademas de `bool`).
+_VERDADEROS = frozenset({"true", "1", "on", "si", "sí", "yes"})
+_FALSOS = frozenset({"false", "0", "off", "no", ""})
+
+
+def _booleano(valor: Any, nombre: str) -> bool:
+    """Casilla del formulario. Ausente = `False`; algo que no es un si/no, error.
+
+    `admite_imagenes` (carril C): solo un proveedor que lo declara recibe la
+    funcion `vision`. Un valor raro no se interpreta como «si».
+    """
+    if valor is None:
+        return False
+    if isinstance(valor, bool):
+        return valor
+    if isinstance(valor, int) and valor in (0, 1):
+        return bool(valor)
+    if isinstance(valor, str) and valor.strip().lower() in _VERDADEROS | _FALSOS:
+        return valor.strip().lower() in _VERDADEROS
+    raise DatoInvalido(f"{nombre}: se esperaba sí o no.")
 
 
 def validar_umbrales(datos: dict) -> dict:

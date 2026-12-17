@@ -9,8 +9,9 @@ QUE DEFIENDE ESTA SUITE
 2. Un PDF escaneado ya no termina en `PDF_SIN_TEXTO_EXTRAIBLE`: pasa por el
    OCR y deja propuestas con pagina y region. En un PDF mixto, SOLO las
    paginas sin texto nativo pasan por el OCR.
-3. Una imagen sin texto se DECLARA sin texto (`IMAGEN_SIN_TEXTO`): nunca un
-   «terminado» con cero propuestas, y no deja paquete de revision.
+3. Una imagen sin texto se DECLARA sin texto (`IMAGEN_SIN_TEXTO`, carencia
+   desde el carril C, con `VISION_NO_CONFIGURADA` si no hay vision): nunca un
+   «terminado» mudo, y no deja propuestas de OCR.
 4. Sin Tesseract (o sin el idioma espanol): `OCR_NO_DISPONIBLE`, con frase.
 5. N-1 es una LISTA DE PERMITIDOS: solo un proveedor `local` recibe material
    (vacio, `nvidia`, `remote`, `external` u `ollama` se rechazan antes de
@@ -18,7 +19,8 @@ QUE DEFIENDE ESTA SUITE
    es local aunque el proveedor se declarase local.
 6. Los fragmentos OCR cumplen el contrato de evidencia (OCR_TEXT => bbox) y su
    region llega al grafo como escalares consultables.
-7. Un dibujo (`.svg`) dice que necesita interpretacion visual.
+7. Un dibujo (`.svg`) dice que necesita interpretacion visual (carencia
+   `VISION_NO_CONFIGURADA`) y entra con su contexto, sin parar.
 8-16. Segunda ronda: TIFF de varias paginas; topes de coste (paginas OCR,
    paginas sondeadas, un PDF escrito una vez y dibujado por rangos); bombas
    de descompresion e imagenes enormes; un FALLO del OCR no es «sin texto»;
@@ -329,31 +331,50 @@ def test_un_pdf_mixto_sin_ocr_instalado_se_lee_y_dice_que_le_faltan_paginas(
 # ===========================================================================
 # 3. Una imagen sin texto se dice sin texto
 # ===========================================================================
+#
+# CARRIL C (2026-12): decision del operador. Sin modelo de vision, una imagen
+# se procesa con OCR MAS el contexto del fichero y la corrida termina con la
+# carencia declarada, SIN fallar. Una imagen sin texto ya no para con
+# `IMAGEN_SIN_TEXTO`: lo DECLARA como carencia (con `VISION_NO_CONFIGURADA`),
+# nunca como un «terminado» mudo.
 def test_una_imagen_sin_texto_se_declara_sin_texto_y_no_deja_paquete(
         tmp_path, grafo_vacio):
     _tesseract()
     imagen = tmp_path / "pared-en-blanco.png"
     imagen.write_bytes(_png([]))
 
-    exc = _error_del_handler("F1 IMAGEN SIN TEXTO:", imagen, "job-f1-sin-texto")
+    r = _ingerir_o_fallar("F1 IMAGEN SIN TEXTO:", imagen, "job-f1-sin-texto")
 
-    assert exc.error_code == "IMAGEN_SIN_TEXTO", f"F1 CODIGO: {exc.error_code}: {exc}"
-    assert exc.retryable is False, "F1 CODIGO: una imagen sin texto no cambia al reintentar"
-    assert _paquetes_exportados() == [], (
-        "F1 IMAGEN SIN TEXTO: una imagen sin texto ha dejado un paquete de revision")
+    assert "IMAGEN_SIN_TEXTO" in r["carencias"], (
+        f"F1 IMAGEN SIN TEXTO: no se declara que no tiene texto: {r['carencias']}")
+    assert "VISION_NO_CONFIGURADA" in r["carencias"], (
+        f"F1 IMAGEN SIN TEXTO: no se declara que falta la vision: {r['carencias']}")
+    ocr = [i for i in _items_exportados()
+           if (i.get("evidence") or {}).get("media_type") == "OCR_TEXT"]
+    assert ocr == [], (
+        "F1 IMAGEN SIN TEXTO: una imagen sin texto ha dejado propuestas de OCR")
 
 
 def test_run_ingest_dice_imagen_sin_texto_por_su_codigo(tmp_path):
+    from knowledge_v3.proveedores_ia import ConfiguracionIA
+
     _tesseract()
     imagen = tmp_path / "pared-en-blanco.png"
     imagen.write_bytes(_png([]))
     try:
         report = ingest_cli.run_ingest(imagen, profile_path=PERFIL,
-                                       catalog_path=CATALOGO, now=AHORA)
+                                       catalog_path=CATALOGO, now=AHORA,
+                                       vision_config=ConfiguracionIA())
     except PipelineError as exc:
-        assert exc.code == ingest_cli.IMAGEN_SIN_TEXTO, f"F1 CODIGO: {exc.code}"
-        return
-    pytest.fail(f"F1 IMAGEN SIN TEXTO: la corrida termino con cero: {report.get('summary')}")
+        pytest.fail(f"F1 IMAGEN SIN TEXTO: sin vision la corrida tenia que seguir: {exc.code}")
+    codigos = [c["code"] for c in report["carencias"]]
+    assert ingest_cli.IMAGEN_SIN_TEXTO in codigos, f"F1 IMAGEN SIN TEXTO: {codigos}"
+    assert report["vision"]["motivo"] == ingest_cli.VISION_NO_CONFIGURADA, (
+        f"F1 CODIGO: {report['vision']}")
+    contexto = [e for e in report["procedencia_paquete"]["episodes"]
+                if (e.get("metadata") or {}).get("lane") == "CONTEXTO_DE_FICHERO"]
+    assert contexto and "pared en blanco" in contexto[0]["text"], (
+        f"F1 IMAGEN SIN TEXTO: el contexto del fichero no entra: {contexto}")
 
 
 # ===========================================================================
@@ -616,17 +637,19 @@ def test_la_region_llega_al_grafo_como_escalares_consultables():
 # 7. Dibujos, mapas y diagramas: necesitan interpretacion visual (F-5)
 # ===========================================================================
 def test_un_dibujo_svg_dice_que_necesita_interpretacion_visual(tmp_path, grafo_vacio):
+    # CARRIL C: ya no para. Entra con su contexto (nombre, carpeta y los
+    # textos que el SVG declara) y la carencia de vision se DICE.
     dibujo = tmp_path / "mapa-del-valle.svg"
     dibujo.write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">'
+        '<title>Sela Marrec en el valle</title>'
         '<rect width="10" height="10"/></svg>', encoding="utf-8")
 
-    exc = _error_del_handler("F1 DIBUJO:", dibujo, "job-f1-svg")
+    r = _ingerir_o_fallar("F1 DIBUJO:", dibujo, "job-f1-svg")
 
-    assert exc.error_code == "INTERPRETACION_VISUAL_NO_CONFIGURADA", (
-        f"F1 CODIGO: {exc.error_code}: {exc}")
-    assert str(exc).find("interpretacion visual") >= 0, f"F1 DIBUJO: {exc}"
-    assert _paquetes_exportados() == [], "F1 DIBUJO: un dibujo ha dejado un paquete"
+    assert "VISION_NO_CONFIGURADA" in r["carencias"], (
+        f"F1 DIBUJO: no se declara que falta la interpretacion visual: {r['carencias']}")
+    assert r["resumen"]["formato_detectado"] == "DIAGRAM", f"F1 DIBUJO: {r['resumen']}"
 
 
 # ===========================================================================

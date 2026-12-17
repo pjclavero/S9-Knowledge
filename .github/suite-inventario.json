@@ -199,6 +199,7 @@
     "data-engine/app/tests/test_b14_synthetic_rehearsal.py": 10,
     "data-engine/app/tests/test_b3_worker_desatendido.py": 24,
     "data-engine/app/tests/test_benchmark_runner.py": 11,
+    "data-engine/app/tests/test_c_multimodal_vision.py": 23,
     "data-engine/app/tests/test_carril10a_contraccion.py": 9,
     "data-engine/app/tests/test_carril5_anclas_rc.py": 8,
     "data-engine/app/tests/test_carril5_exception_codes.py": 22,
@@ -636,7 +637,7 @@
     "viewer/tests/test_graph_ux_v2.py",
     "viewer/tests/test_panel_apply_desde_la_ui.py"
   ],
-  "total": 11871,
+  "total": 11899,
   "modulos": {
     "contracts/knowledge-v3/v1/tests/test_contracts_v3.py": 526,
     "contracts/review-ingest/v1/tests/test_contracts_v1.py": 38,
@@ -650,6 +651,7 @@
     "data-engine/app/tests/test_b14_synthetic_rehearsal.py": 10,
     "data-engine/app/tests/test_b3_worker_desatendido.py": 25,
     "data-engine/app/tests/test_benchmark_runner.py": 11,
+    "data-engine/app/tests/test_c_multimodal_vision.py": 28,
     "data-engine/app/tests/test_carril10a_contraccion.py": 19,
     "data-engine/app/tests/test_carril5_anclas_rc.py": 8,
     "data-engine/app/tests/test_carril5_exception_codes.py": 32,

@@ -162,26 +162,46 @@ KIND_BY_EXTENSION = {
     ".pdf": "PDF",
     # F-1. IMAGENES CON TEXTO IMPRESO (foto, captura, escaneo). Las lee el OCR
     # LOCAL (Tesseract + `spa`, carril `OCR_TEXT`) por el mismo camino que el
-    # PDF; una imagen sin texto se dice con `IMAGEN_SIN_TEXTO`.
+    # PDF. C: ademas, la funcion `vision` (si la web la asigna) la INTERPRETA;
+    # sin vision, el contexto del fichero entra junto al OCR y la corrida
+    # declara `VISION_NO_CONFIGURADA`. Una imagen sin texto ya no para: se
+    # declara la carencia `IMAGEN_SIN_TEXTO`.
     ".png": "IMAGE",
     ".jpg": "IMAGE",
     ".jpeg": "IMAGE",
     ".webp": "IMAGE",
     ".tif": "IMAGE",
     ".tiff": "IMAGE",
-    # F-5 (reconocido, no interpretado). Un dibujo vectorial no tiene texto
-    # que leer: necesita interpretacion visual (VLM, `VISUAL_INFERRED`), que
-    # no esta configurada. Se ofrece y termina con
-    # `INTERPRETACION_VISUAL_NO_CONFIGURADA`, no con «formato no soportado».
+    # F-5 / C. Un dibujo vectorial no tiene pixeles que leer ni se puede mandar
+    # a un modelo de vision (no hay conversor local): entra con su CONTEXTO
+    # (nombre, carpeta y los `<title>`/`<desc>`/`<text>` que el propio SVG
+    # declara) y la corrida declara la carencia de vision que corresponda.
     ".svg": "DIAGRAM",
 }
 
 #: F-1. `source_kind` que se leen con el OCR local.
 KINDS_OCR_IMAGEN = frozenset({"IMAGE", "CHARACTER_SHEET"})
 #: F-5. `source_kind` que solo se pueden INTERPRETAR (mapas, diagramas,
-#: dibujos) o TRANSCRIBIR a mano (manuscrito): necesitan un modelo de vision,
-#: y ninguno esta configurado en el producto.
+#: dibujos) o TRANSCRIBIR a mano (manuscrito): necesitan un modelo de vision
+#: (funcion `vision` de `/admin/proveedores-ia`). Sin el, una imagen RASTER de
+#: estos tipos se lee como imagen (OCR + contexto) y la corrida declara
+#: `VISION_NO_CONFIGURADA`; un SVG, que no se puede leer con OCR, entra solo
+#: con su contexto (nombre, carpeta y los textos que el propio SVG declara).
 KINDS_INTERPRETACION_VISUAL = frozenset({"MAP", "DIAGRAM", "HANDWRITING"})
+#: Toda fuente visual: lleva contexto de fichero y puede usar la vision.
+KINDS_VISUALES = KINDS_OCR_IMAGEN | KINDS_INTERPRETACION_VISUAL
+#: Carpetas cuyo nombre DECLARA manuscritos (`docs/89`: las carpetas de formato
+#: son del operador y transparentes para el ambito). Solo con vision
+#: configurada: sin ella, un manuscrito se lee como imagen (OCR + contexto).
+CARPETAS_DE_MANUSCRITOS = frozenset({"manuscritos", "manuscrito", "a-mano", "a_mano"})
+
+#: Carencias del carril de vision (no paran la corrida: se declaran).
+VISION_NO_CONFIGURADA = "VISION_NO_CONFIGURADA"
+VISION_RESERVADO_SIN_LOCAL = "VISION_RESERVADO_SIN_PROVEEDOR_LOCAL"
+VISION_FALLIDA = "VISION_FALLIDA"
+VISION_FORMATO_NO_ADMITIDO = "VISION_FORMATO_NO_ADMITIDO"
+#: Motivo de descarte (no carencia): proveedor de `vision` sin `admite_imagenes`.
+VISION_SIN_ADMITE_IMAGENES = "PROVIDER_NOT_IMAGE_CAPABLE"
 
 #: Codigos de la via de imagen y OCR (F-1, F-3, F-5). Mismo trato que los del
 #: PDF: viajan en `PipelineError.code` y el handler los publica tal cual.
@@ -363,15 +383,116 @@ def build_source(path: Path, *, source_kind: Optional[str] = None,
     extension = path.suffix.lower()
     mime, _ = mimetypes.guess_type(path.name)
     kind = source_kind or KIND_BY_EXTENSION.get(extension)
+    payload: Optional[dict] = None
+    if kind in KINDS_VISUALES:
+        # F-1: las PAGINAS de la imagen como regiones (un SVG es una pagina).
+        payload = _regiones_de_la_imagen(data, max_paginas)
+        # C: el CONTEXTO del fichero, para cuando no hay interpretacion visual
+        # (y como dato para el modelo de vision cuando la hay).
+        contexto, origen = contexto_del_fichero(path, data, mime)
+        if contexto:
+            payload["contexto"] = contexto
+            payload["contexto_origen"] = origen
     return SourceInput(
         data=data,
         original_name=path.name,
         original_location=path.resolve().as_uri(),
         mime_type=mime,
         source_kind=kind,
-        payload=(_regiones_de_la_imagen(data, max_paginas)
-                 if kind in KINDS_OCR_IMAGEN else None),
+        payload=payload,
     )
+
+
+#: Claves de texto incrustado que se leen de una imagen (PNG `tEXt`/`iTXt`).
+_CLAVES_DE_METADATOS = ("Title", "Description", "Subject", "Comment", "title",
+                        "description", "comment")
+#: EXIF `ImageDescription`.
+_EXIF_DESCRIPCION = 0x010E
+#: Tope de caracteres por trozo de contexto.
+_MAX_TROZO = 300
+
+
+def _humanizar(nombre: str) -> str:
+    """`retrato-de_Liora.Vale` -> `retrato de Liora Vale` (sin inventar nada)."""
+    limpio = "".join(" " if c in "-_.+" else c for c in nombre)
+    return " ".join(limpio.split())[:_MAX_TROZO]
+
+
+def _textos_del_svg(data: bytes) -> list[str]:
+    """`<title>`, `<desc>` y `<text>` de un SVG, sin interpretar el XML.
+
+    Se buscan con una expresion acotada sobre los primeros 2 MB, no con un
+    parser XML: un SVG es material del operador y un parser con entidades es
+    una puerta (XXE, bomba de entidades) que aqui no hace falta abrir.
+    """
+    import html
+    import re
+
+    texto = data[: 2 * 1024 * 1024].decode("utf-8", errors="replace")
+    salida: list[str] = []
+    for bruto in re.findall(r"<(?:title|desc|text)\b[^>]*>(.*?)</(?:title|desc|text)>",
+                            texto, flags=re.IGNORECASE | re.DOTALL)[:200]:
+        limpio = " ".join(html.unescape(re.sub(r"<[^>]*>", " ", bruto)).split())
+        if limpio and limpio not in salida:
+            salida.append(limpio[:_MAX_TROZO])
+    return salida
+
+
+def _metadatos_de_la_imagen(data: bytes) -> list[str]:
+    """Titulo/descripcion/comentario incrustados (PNG) y EXIF ImageDescription."""
+    try:
+        import warnings
+
+        from PIL import Image
+    except ImportError:  # el visor no instala Pillow; el worker si
+        return []
+    salida: list[str] = []
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with Image.open(io.BytesIO(data)) as imagen:
+                info = dict(getattr(imagen, "info", {}) or {})
+                valores = [info.get(k) for k in _CLAVES_DE_METADATOS]
+                try:
+                    valores.append(imagen.getexif().get(_EXIF_DESCRIPCION))
+                except Exception:  # noqa: BLE001 - sin EXIF legible
+                    pass
+    except Exception:  # noqa: BLE001 - lo dira el OCR, con su codigo
+        return []
+    for valor in valores:
+        if isinstance(valor, bytes):
+            valor = valor.decode("utf-8", errors="replace")
+        if isinstance(valor, str):
+            limpio = " ".join(valor.replace("\x00", " ").split())
+            if limpio and limpio not in salida:
+                salida.append(limpio[:_MAX_TROZO])
+    return salida
+
+
+def contexto_del_fichero(path: Path, data: bytes, mime: Optional[str]) -> tuple[str, list]:
+    """`(texto, origen)`: lo que el FICHERO dice de si mismo, sin mirar pixeles.
+
+    Nombre del fichero, nombre de SU carpeta (solo esa: nada de la ruta del
+    servidor) y los textos incrustados (metadatos de la imagen o textos de un
+    SVG). Es lo que entra al extractor cuando no hay interpretacion visual.
+    `origen` dice de donde sale cada trozo, para la procedencia.
+    """
+    trozos: list[str] = []
+    origen: list[str] = []
+    nombre = _humanizar(path.stem)
+    if nombre:
+        trozos.append(f"Imagen «{nombre}».")
+        origen.append("NOMBRE_DEL_FICHERO")
+    carpeta = _humanizar(path.parent.name) if path.parent.name else ""
+    if carpeta:
+        trozos.append(f"Carpeta «{carpeta}».")
+        origen.append("NOMBRE_DE_LA_CARPETA")
+    incrustados = (_textos_del_svg(data) if mime == "image/svg+xml"
+                   else _metadatos_de_la_imagen(data))
+    if incrustados:
+        trozos.extend(t if t.endswith((".", "!", "?")) else t + "." for t in incrustados)
+        origen.append("TEXTO_DEL_SVG" if mime == "image/svg+xml" else "METADATOS_DE_LA_IMAGEN")
+    return " ".join(trozos), origen
 
 
 def paginas_de_la_imagen(data: bytes) -> int:
@@ -654,16 +775,148 @@ def rasterizador_local(config: Optional[ConfiguracionOcr] = None) -> Any:
         ) from exc
 
 
+# ===========================================================================
+# C: EL CARRIL DE VISION (funcion `vision` del almacen de proveedores)
+# ===========================================================================
+
+
+def _modelo_de_vision(candidato: Any, env: Optional[dict] = None) -> Any:
+    """El `ModeloVision` de un candidato ya ADMITIDO, con el conector existente."""
+    from ..multimodal.providers.vision import (
+        ModeloVisionCompatibleOpenAI,
+        ModeloVisionOllama,
+    )
+
+    proveedor = candidato.proveedor
+    tiempo = int(max(1, float(proveedor.opcion("tiempo_max_s") or 300)))
+    if not candidato.remoto:
+        from external_processing.providers.ollama import OllamaProcessingProvider
+
+        cliente = OllamaProcessingProvider(
+            base_url=proveedor.endpoint, model=candidato.modelo,
+            vision_model=candidato.modelo, timeout_seconds=tiempo,
+            max_retries=int(proveedor.opcion("reintentos") or 0))
+        return ModeloVisionOllama(cliente, modelo=candidato.modelo, nombre=proveedor.nombre)
+    from external_processing.providers.nvidia import NvidiaProcessingProvider
+
+    from ..proveedores_ia import descifrar_credencial
+
+    cliente = NvidiaProcessingProvider(
+        Path("."), base_url=proveedor.endpoint,
+        # POR DEMANDA: la clave se descifra al enviar y no se guarda en ningun
+        # atributo (misma regla que `providers.cadena.puerto_real`).
+        api_key_getter=lambda: descifrar_credencial(proveedor, env=env),
+        timeout_seconds=tiempo, chat_model=candidato.modelo)
+    return ModeloVisionCompatibleOpenAI(cliente, modelo=candidato.modelo,
+                                        nombre=proveedor.nombre)
+
+
+def resolver_vision(visibility: Optional[str], *, configuracion: Any = None,
+                    contexto: Optional[str] = None,
+                    glosario: frozenset = frozenset(),
+                    env: Optional[dict] = None,
+                    construir: Any = None) -> tuple:
+    """`(ProveedorVision | None, estado)` para UNA corrida.
+
+    La eleccion es de la web (`/admin/proveedores-ia`, funcion `vision`), y la
+    hace el MISMO resolver que la extraccion (`providers.cadena.resolver`):
+    inactivo fuera, lo reservado (visibilidad no publica o no declarada) nunca
+    a un remoto, el remoto solo con los externos encendidos, con credencial y
+    si sus visibilidades lo admiten; local primero y el orden de la web.
+
+    «Solo bajo carga» no entra: esta corrida no mide la carga del local.
+    «Solo como alternativa» va detras de los demas (recambio).
+
+    Nunca lanza por la configuracion: sin proveedor admisible, `None` y el
+    motivo en `estado["motivo"]` (la corrida lo declara como carencia).
+    """
+    from ..proveedores_ia import USO_ALTERNATIVA, USO_BAJO_CARGA
+    from ..providers import cadena
+
+    estado: dict = {"funcion": "vision", "configurada": False, "motivo": None,
+                    "candidatos": [], "descartes": []}
+    try:
+        if configuracion is None:
+            from ..proveedores_ia import configuracion_para_el_worker
+
+            configuracion, _almacen = configuracion_para_el_worker(env)
+        resolucion = cadena.resolver(configuracion, "vision", visibilidad=visibility)
+    except Exception as exc:  # noqa: BLE001 - la vision nunca tumba la corrida
+        log.warning("vision: no se pudo leer la configuracion (%s)", type(exc).__name__)
+        estado["motivo"] = VISION_NO_CONFIGURADA
+        return None, estado
+    estado["descartes"] = [{"proveedor": n, "motivo": m} for n, m in resolucion.descartes]
+    # SOLO quien DECLARA que admite imagenes (`admite_imagenes`, casilla del
+    # formulario de la web). Falso o no declarado: fuera, con su motivo. Un
+    # modelo de texto asignado por error a `vision` no recibe la imagen.
+    admiten = []
+    for c in resolucion.candidatos:
+        if c.proveedor.opcion("admite_imagenes") is True:
+            admiten.append(c)
+        else:
+            estado["descartes"].append({"proveedor": c.nombre,
+                                        "motivo": VISION_SIN_ADMITE_IMAGENES})
+    candidatos = [c for c in admiten if c.proveedor.uso != USO_BAJO_CARGA]
+    candidatos.sort(key=lambda c: c.proveedor.uso == USO_ALTERNATIVA)  # estable
+    if not candidatos:
+        asignados = bool(configuracion.de_funcion("vision")) if configuracion else False
+        estado["configurada"] = asignados
+        # Reservado-sin-local SOLO si lo unico que habia eran remotos apartados
+        # por privacidad; un proveedor sin `admite_imagenes` es «no configurada».
+        estado["motivo"] = (VISION_RESERVADO_SIN_LOCAL
+                            if (asignados and not resolucion.candidatos
+                                and resolucion.descartado_por(cadena.PRIVADO_SE_QUEDA))
+                            else VISION_NO_CONFIGURADA)
+        return None, estado
+    estado["configurada"] = True
+    estado["candidatos"] = [{"proveedor": c.nombre, "modelo": c.modelo, "remoto": c.remoto}
+                            for c in candidatos]
+    from ..multimodal.providers.vision import ProveedorVision
+
+    hacer = construir or (lambda c: _modelo_de_vision(c, env))
+    return ProveedorVision([hacer(c) for c in candidatos], contexto=contexto,
+                           glosario=glosario), estado
+
+
+def ajustar_tipo_visual(source: SourceInput, vision: Any) -> SourceInput:
+    """El `source_kind` con el que se lee una fuente visual, segun haya vision.
+
+    * Sin vision, un mapa, diagrama o manuscrito RASTER se lee como IMAGEN
+      (OCR + contexto): es lo unico que se puede hacer en local sin modelo, y
+      es mejor que parar. El tipo pedido queda en el payload.
+    * Con vision, una imagen de una carpeta de manuscritos se transcribe
+      (HTR) en vez de pasar por el OCR de impresos.
+    """
+    from dataclasses import replace
+
+    from ..multimodal.providers.vision import MIME_RASTER
+
+    kind = source.source_kind
+    raster = (source.mime_type or "").lower() in MIME_RASTER
+    payload = dict(source.payload or {})
+    if vision is None and kind in KINDS_INTERPRETACION_VISUAL and raster:
+        payload["tipo_solicitado"] = kind
+        return replace(source, source_kind="IMAGE", payload=payload)
+    if vision is not None and kind == "IMAGE" and raster:
+        carpeta = Path(source.original_location).parent.name.lower() \
+            if source.original_location.startswith("file:") else ""
+        if carpeta in CARPETAS_DE_MANUSCRITOS:
+            payload["tipo_por_carpeta"] = "HANDWRITING"
+            return replace(source, source_kind="HANDWRITING", payload=payload)
+    return source
+
+
 def _exigir_ocr(visual_provider: Any, options: IngestOptions,
                 config: Optional[ConfiguracionOcr] = None) -> OcrConMemoria:
     """El proveedor OCR de esta corrida, ya comprobado contra la politica (N-1).
 
     N-1: nada sale a un proveedor externo salvo `compartido/` y `referencia/`,
-    y el externo esta APAGADO de serie. Esta ingesta no lo enciende NUNCA
-    (`allow_external_providers=False` para TODA fuente, sea cual sea su
-    carpeta), asi que solo un proveedor que se declare `local` pasa: uno que
-    se declare externo, `nvidia`, `remote` o nada se rechaza AQUI, antes de
-    mandarle un solo byte.
+    y el externo esta APAGADO de serie. Esta ingesta solo lo enciende para la
+    VISION y solo cuando `providers.cadena.resolver` admitio un remoto
+    (contenido publico, externos encendidos en la web, credencial); en
+    cualquier otro caso `allow_external_providers=False`, y solo un proveedor
+    que se declare `local` pasa: uno que se declare externo, `nvidia`,
+    `remote` o nada se rechaza AQUI, antes de mandarle un solo byte.
     """
     from ..multimodal import errors as normalization_errors
     from ..multimodal.adapters.visual import exigir_proveedor_permitido
@@ -682,6 +935,23 @@ def _exigir_ocr(visual_provider: Any, options: IngestOptions,
             code=PROVEEDOR_EXTERNO_NO_PERMITIDO,
         ) from exc
     return proveedor if isinstance(proveedor, OcrConMemoria) else OcrConMemoria(proveedor)
+
+
+def _exigir_permitido(proveedor: Any, options: IngestOptions) -> None:
+    """N-1 para el proveedor COMPUESTO (OCR + vision), antes de mandar nada."""
+    from ..multimodal import errors as normalization_errors
+    from ..multimodal.adapters.visual import exigir_proveedor_permitido
+
+    try:
+        exigir_proveedor_permitido(
+            str(getattr(proveedor, "provider_kind", "") or ""), options)
+    except normalization_errors.NormalizationError as exc:
+        raise PipelineError(
+            "input",
+            f"{PROVEEDOR_EXTERNO_NO_PERMITIDO}: el proveedor de vision configurado "
+            "no es local y esta fuente solo se procesa en local",
+            code=PROVEEDOR_EXTERNO_NO_PERMITIDO,
+        ) from exc
 
 
 def _leer_con_ocr(proveedor: Any, request: Any, options: IngestOptions) -> Any:
@@ -726,8 +996,16 @@ def _paginas_en_texto(paginas: Any) -> str:
 
 
 def exigir_texto_en_imagen(source: SourceInput, proveedor: Any,
-                           options: IngestOptions) -> None:
+                           options: IngestOptions, *,
+                           tolerar_sin_texto: bool = False) -> bool:
     """Una imagen sin texto impreso legible no se ingiere: se dice por que.
+
+    Devuelve `True` si alguna pagina tiene texto. `tolerar_sin_texto` (C):
+    una imagen que se LEYO entera y no tiene texto devuelve `False` en vez de
+    `IMAGEN_SIN_TEXTO`, porque la corrida aun tiene que ofrecer (la
+    interpretacion visual, o el contexto del fichero) y la carencia se declara
+    despues. Un FALLO de la lectura (ilegible, demasiado grande, OCR roto)
+    sigue parando con su codigo: eso no es «sin texto».
 
     Mira sus PAGINAS en orden y se para en la primera con texto. Las
     peticiones son EXACTAMENTE las que hara `ImageAdapter` (cada region, modo
@@ -757,7 +1035,7 @@ def exigir_texto_en_imagen(source: SourceInput, proveedor: Any,
             language_hint=options.language_hint,
         ), options)
         if _lee_texto(resultado):
-            return
+            return True
         diagnostico = _diagnostico(resultado)
         if diagnostico not in DIAGNOSTICOS_SIN_TEXTO:
             fallos[region.page if isinstance(region.page, int) else 1] = diagnostico
@@ -782,6 +1060,8 @@ def exigir_texto_en_imagen(source: SourceInput, proveedor: Any,
             f"paginas con fallo: {_paginas_en_texto(fallos)}",
             code=OCR_FALLIDO,
         )
+    if tolerar_sin_texto:
+        return False
     raise PipelineError(
         "input",
         f"{IMAGEN_SIN_TEXTO}: el OCR local no ha leido texto impreso en "
@@ -860,12 +1140,19 @@ def exigir_texto_en_pdf_escaneado(source: SourceInput, sonda: Any, proveedor: An
 def preparar_ocr(source: SourceInput, options: IngestOptions, *,
                  visual_provider: Any = None,
                  pdf_rasterizer: Any = None,
-                 config: Optional[ConfiguracionOcr] = None) -> tuple:
+                 config: Optional[ConfiguracionOcr] = None,
+                 vision: Any = None) -> tuple:
     """Que OCR lleva esta corrida: `(proveedor, rasterizador, estado)`.
 
-    * Dibujo, mapa, diagrama o manuscrito (F-5): `INTERPRETACION_VISUAL_NO_CONFIGURADA`.
-    * Imagen (F-1): OCR OBLIGATORIO; sin Tesseract, `OCR_NO_DISPONIBLE`; sin
-      texto, `IMAGEN_SIN_TEXTO` (o el fallo que corresponda).
+    * Dibujo, mapa, diagrama o manuscrito (F-5, C): con `vision`, el proveedor
+      es el de vision (sin OCR: esos adaptadores no lo piden). Sin vision
+      (`ajustar_tipo_visual` ya paso los raster a IMAGEN), lo que queda es un
+      SVG: entra sin OCR y sin proveedor, solo con su contexto.
+    * Imagen (F-1): OCR OBLIGATORIO; sin Tesseract, `OCR_NO_DISPONIBLE`. Sin
+      texto ya NO para (C): `estado["sin_texto"]` y la corrida sigue con la
+      interpretacion visual o, sin ella, con el contexto del fichero. Con
+      `vision`, el proveedor es el COMPUESTO: OCR para `OCR`, vision para lo
+      demas.
     * PDF sin una sola pagina con texto nativo (F-3): OCR OBLIGATORIO; si el
       OCR tampoco lee nada, `PDF_SIN_TEXTO_EXTRAIBLE` (o `OCR_FALLIDO`).
     * PDF con texto nativo: el OCR es para sus paginas escaneadas, si las hay.
@@ -880,17 +1167,25 @@ def preparar_ocr(source: SourceInput, options: IngestOptions, *,
     config = config or ConfiguracionOcr.desde_entorno()
     kind = source.source_kind
     if kind in KINDS_INTERPRETACION_VISUAL:
-        raise PipelineError(
-            "input",
-            f"{INTERPRETACION_VISUAL_NO_CONFIGURADA}: {source.original_name} es "
-            f"de tipo {kind}; necesita interpretacion visual (un modelo de "
-            "vision, VISUAL_INFERRED), que no esta configurada",
-            code=INTERPRETACION_VISUAL_NO_CONFIGURADA,
-        )
+        if vision is None:
+            return None, None, None
+        from ..multimodal.providers.vision import ProveedorVisualCompuesto
+
+        compuesto = ProveedorVisualCompuesto(None, vision)
+        _exigir_permitido(compuesto, options)
+        return compuesto, None, None
     if kind in KINDS_OCR_IMAGEN:
         proveedor = _exigir_ocr(visual_provider, options, config)
-        exigir_texto_en_imagen(source, proveedor, options)
+        sin_texto = not exigir_texto_en_imagen(source, proveedor, options,
+                                               tolerar_sin_texto=True)
         estado: dict = {"disponible": True, "motivo": None}
+        if sin_texto:
+            estado["sin_texto"] = True
+        if vision is not None:
+            from ..multimodal.providers.vision import ProveedorVisualCompuesto
+
+            proveedor = ProveedorVisualCompuesto(proveedor, vision)
+            _exigir_permitido(proveedor, options)
         payload = dict(source.payload or {})
         total = payload.get("paginas_totales")
         leidas = len(payload.get("regions") or ())
@@ -984,6 +1279,8 @@ def run_ingest(
     pdf_rasterizer: Any = None,
     ollama_client: Any = None,
     lotes: Any = None,
+    vision_provider: Any = None,
+    vision_config: Any = None,
 ) -> dict:
     """Corre la cadena sobre UN fichero y devuelve el informe estructurado.
 
@@ -991,6 +1288,12 @@ def run_ingest(
     FRAGMENTOS de episodios y cada fragmento terminado se entrega al control
     (`por_lotes.ControlDeLotes`) para que se acepte y escriba mientras el
     resto sigue. `None`: la corrida de siempre, sin cambio alguno.
+
+    C. Vision: para una fuente VISUAL, `vision_provider` (un `ProveedorVision`
+    o un doble) se usa tal cual; si no se da, se resuelve la funcion `vision`
+    del almacen de proveedores (`resolver_vision`), o de `vision_config` (una
+    `ConfiguracionIA`) si se inyecta. Sin proveedor admisible la corrida NO
+    falla: OCR + contexto del fichero y la carencia `VISION_NO_CONFIGURADA`.
 
     `driver` presente = el mundo sale del GRAFO, no del fichero `--catalogo`.
     Leer no es escribir: con `apply=False` el driver solo se usa para la
@@ -1095,11 +1398,36 @@ def run_ingest(
     ocr_config = ConfiguracionOcr.desde_entorno()
     source = build_source(path, source_kind=source_kind,
                           max_paginas=ocr_config.max_paginas)
+    # C. EL CARRIL DE VISION, solo para fuentes visuales. Se resuelve ANTES de
+    # decidir como se lee la fuente: con vision un manuscrito se transcribe y
+    # un mapa se interpreta; sin ella, se leen como imagen (OCR + contexto).
+    vision: Any = None
+    vision_estado: Optional[dict] = None
+    if source.source_kind in KINDS_VISUALES:
+        if vision_provider is not None:
+            vision = vision_provider
+            vision_estado = {"funcion": "vision", "configurada": True, "motivo": None,
+                             "candidatos": [], "descartes": [], "origen": "inyectado"}
+        else:
+            vision, vision_estado = resolver_vision(
+                visibility, configuracion=vision_config,
+                contexto=dict(source.payload or {}).get("contexto"),
+                glosario=frozenset(
+                    str(n) for e in entities
+                    for n in [e.get("name"), *(e.get("aliases") or ())] if n))
+        source = ajustar_tipo_visual(source, vision)
     options = IngestOptions(
         workspace=ws,
         collection_id=collection,
         ingested_at=ingested,
         game_profile=profile.profile_id,
+        # C. Solo la VISION puede ser remota, y solo si `cadena.resolver` la
+        # admitio: contenido publico (`player`/`reference`), externos
+        # encendidos en la web y credencial. Lo reservado no llega aqui nunca
+        # con un remoto. El OCR sigue siendo Tesseract local.
+        allow_external_providers=bool(
+            vision is not None
+            and str(getattr(vision, "provider_kind", "") or "") != "local"),
     )
     # ANTES de la corrida (F-1, F-3, F-5): una imagen o un PDF sin texto que
     # leer no produce nada que revisar, y decirlo despues de recorrer la cadena
@@ -1107,7 +1435,7 @@ def run_ingest(
     ocr_proveedor, ocr_rasterizador, ocr_estado = preparar_ocr(
         source, options,
         visual_provider=visual_provider, pdf_rasterizer=pdf_rasterizer,
-        config=ocr_config)
+        config=ocr_config, vision=vision)
     config = PipelineConfig(
         workspace=ws,
         collection_id=collection,
@@ -1286,6 +1614,11 @@ def _run_ingest_informe(
     # tenia. Una fuente de texto no gana la clave.
     if ocr_estado is not None:
         report["ocr"] = dict(ocr_estado)
+    # C. Lo que la vision hizo, o por que no estaba, DECLARADO. Nada de esto
+    # para la corrida: son carencias, con codigo estable, que el handler
+    # publica tal cual (`_carencias_publicables`).
+    if vision_estado is not None:
+        _declarar_vision(report, vision, vision_estado, ocr_estado, source)
     run = result.runs[0]
     escritura = run.write_result
     # EL PAQUETE DE PROCEDENCIA, PUBLICADO. Es lo unico que el fichero de plan
@@ -1386,6 +1719,50 @@ def _run_ingest_informe(
     if run.provenance_result is not None:
         report["provenance"] = run.provenance_result.to_dict()
     return report
+
+
+def _declarar_vision(report: dict, vision: Any, estado: dict,
+                     ocr_estado: Optional[dict], source: SourceInput) -> None:
+    """`report["vision"]` y las carencias del carril visual (C)."""
+    bloque = dict(estado)
+    registro = getattr(vision, "registro", None)
+    if registro is not None and hasattr(registro, "resumen"):
+        bloque["uso"] = registro.resumen()
+    payload = dict(source.payload or {})
+    for clave in ("tipo_solicitado", "tipo_por_carpeta"):
+        if payload.get(clave):
+            bloque[clave] = payload[clave]
+    if payload.get("contexto_origen"):
+        bloque["contexto_origen"] = list(payload["contexto_origen"])
+    report["vision"] = bloque
+    faltas = report.setdefault("carencias", [])
+
+    def falta(codigo: str, detalle: str) -> None:
+        if not any(isinstance(f, dict) and f.get("code") == codigo for f in faltas):
+            faltas.append({"code": codigo, "detail": detalle})
+
+    if ocr_estado and ocr_estado.get("sin_texto"):
+        falta(IMAGEN_SIN_TEXTO, "el OCR local leyo la imagen entera y no encontro "
+                                "texto impreso")
+    if vision is None:
+        if estado.get("motivo") == VISION_RESERVADO_SIN_LOCAL:
+            falta(VISION_RESERVADO_SIN_LOCAL,
+                  "la vision solo tiene proveedores remotos y este contenido es "
+                  "reservado: no sale de la infraestructura; se proceso con OCR y "
+                  "el contexto del fichero")
+        else:
+            falta(VISION_NO_CONFIGURADA,
+                  "ningun proveedor asignado a la funcion vision en "
+                  "/admin/proveedores-ia; se proceso con OCR y el contexto del fichero")
+        return
+    if registro is not None:
+        if getattr(registro, "fallidas", 0):
+            falta(VISION_FALLIDA, f"{registro.fallidas} peticion(es) de vision sin "
+                                  "respuesta valida de ningun proveedor")
+        if getattr(registro, "formato_no_admitido", 0):
+            falta(VISION_FORMATO_NO_ADMITIDO,
+                  "el formato no se puede enviar a un modelo de vision (SVG); "
+                  "se proceso con el contexto del fichero")
 
 
 def _creado_durable(escritura: Any) -> list:
