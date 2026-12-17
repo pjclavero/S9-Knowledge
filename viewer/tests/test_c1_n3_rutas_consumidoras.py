@@ -47,7 +47,11 @@ from test_panel_apply_desde_la_ui import (  # noqa: F401
 )
 
 VAR = "S9K_V3_REVIEW_DATABASE_PATH"
-CONSUMIDORES = frozenset({"_service", "ReviewService", "ReviewApplyService"})
+#: `CorreccionService` (carril E) sella y aplica las correcciones en el MISMO
+#: almacen de planes (`ReviewApplyService.store`): sus rutas tambien lo
+#: consumen, aunque lo alcancen a traves del servicio de otro modulo.
+CONSUMIDORES = frozenset({"_service", "ReviewService", "ReviewApplyService",
+                          "CorreccionService"})
 #: Lo que una respuesta tiene que decir para NOMBRAR el almacen ausente: el
 #: codigo estable (cuerpo o `aviso=` del 303) o, en la consola de operaciones,
 #: el parrafo `no_disponible` del bloque «Lo aprobado de esta ingesta», que es
@@ -193,7 +197,68 @@ def _casos(ctx: dict) -> dict:
         ("POST", "/admin/juegos/candidato/descartar"): (
             "POST", "/admin/juegos/candidato/descartar", {
                 "workspace": ws, "candidato": "glossary:n3", "candidato_hash": "0" * 64}),
+        # CARRIL E: corregir lo ya aplicado. Cada correccion se SELLA en el
+        # almacen de planes (`CorreccionService._sellar`) y la pendiente se
+        # busca en el antes de aplicarse.
+        ("POST", "/panel/operations/correcciones/editar"): (
+            "POST", "/panel/operations/correcciones/editar",
+            {"entidad": "entity:n3-a", "nombre": "Otro nombre"}),
+        ("POST", "/panel/operations/correcciones/retractar"): (
+            "POST", "/panel/operations/correcciones/retractar",
+            {"entidad": "entity:n3-a", "confirmo": "si"}),
+        ("POST", "/panel/operations/correcciones/fusionar"): (
+            "POST", "/panel/operations/correcciones/fusionar",
+            {"entidad": "entity:n3-a", "con": "entity:n3-b", "confirmo": "si"}),
+        ("POST", "/panel/operations/correcciones/visibilidad"): (
+            "POST", "/panel/operations/correcciones/visibilidad",
+            {"entidad": "entity:n3-a", "nivel": "player"}),
+        ("POST", "/panel/operations/correcciones/aplicar"): (
+            "POST", "/panel/operations/correcciones/aplicar",
+            {"entidad": "entity:n3-a", "pendiente": "correccion:n3"}),
     }
+
+
+class _ProveedorDeCorreccion:
+    """Lo que el LECTOR de la ficha ve: dos entidades del juego de la corrida.
+
+    Las rutas de correccion sacan el ambito del NODO; sin uno visible, paran
+    en «no existe» antes del almacen y el caso mediria otra cosa.
+    """
+
+    def __init__(self, ws: str):
+        self.nodos = {
+            eid: {"id": eid, "entity_id": eid, "label": eid, "type": "Personaje",
+                  "workspace": ws, "partida_id": None, "visibility": "player"}
+            for eid in ("entity:n3-a", "entity:n3-b")
+        }
+
+    def entity(self, entity_id, **_kw):
+        return self.nodos.get(entity_id)
+
+    def list_assertions(self, workspace, *, subject_entity_id=None):
+        return []
+
+
+def _mundo_de_correccion(real_app, monkeypatch, ws: str) -> None:
+    """Que las rutas de correccion LLEGUEN al almacen: nodo visible, juego
+    admitido y la lectura del grafo resuelta (no es lo que N3 mide). Lo que
+    sigue es el producto: `_sellar`/`aplicar_pendiente` piden el almacen."""
+    from types import SimpleNamespace
+
+    from app.authz import juegos
+    from app.authz.dependencies import get_filtered_provider
+    from app.services import v3_correccion
+
+    proveedor = _ProveedorDeCorreccion(ws)
+    real_app.dependency_overrides[get_filtered_provider] = lambda: proveedor
+    monkeypatch.setattr(juegos, "admite_sellar_y_aplicar", lambda w: w == ws)
+    construido = SimpleNamespace(
+        plan_doc={"plan_id": "plan:correccion:n3", "mutation_operations": []},
+        plan_hash="0" * 64, job_id="correccion:n3", decision_id="decision:correccion:n3",
+        action="UPDATE_ENTITY", reason_code="CORRECTED_EXTRACTION",
+        target_id="entity:n3-a", summary={})
+    monkeypatch.setattr(v3_correccion.CorreccionService, "_construir",
+                        lambda self, *a, **k: construido)
 
 
 def _arbol(base: Path):
@@ -233,15 +298,27 @@ def test_n3_ninguna_ruta_del_visor_da_500_ni_crea_nada_con_la_ruta_ausente(
     assert not huerfanos, "N3 CASO HUERFANO (la ruta ya no consume o no existe): %r" % (
         sorted(huerfanos),)
 
+    from app.authz.dependencies import get_filtered_provider
+
     resultados: dict = {}
     for clave in sorted(inventariadas):
         metodo, url, datos = casos[clave]
-        if metodo == "GET":
-            r = operador.get(url)
-        else:
-            r = operador.post(url, data={**datos, "csrf_token": token}, follow_redirects=False)
+        # El mundo de la correccion SOLO para sus rutas: el resto se ejerce
+        # exactamente como antes.
+        with monkeypatch.context() as parche:
+            if url.startswith("/panel/operations/correcciones/"):
+                _mundo_de_correccion(real_app, parche, ctx["ws"])
+            try:
+                if metodo == "GET":
+                    r = operador.get(url)
+                else:
+                    r = operador.post(url, data={**datos, "csrf_token": token},
+                                      follow_redirects=False)
+            finally:
+                real_app.dependency_overrides.pop(get_filtered_provider, None)
         resultados[clave] = (r.status_code, _lo_que_dice(r))
-        assert _arbol(estado) == [], "N3 EL RUNTIME CREO ALGO en %r: %r" % (clave, _arbol(estado))
+        assert _arbol(estado) == [], "N3 EL RUNTIME CREO ALGO en %r: %r" % (
+            clave, _arbol(estado))
 
     malas = {k: c for k, (c, _) in resultados.items() if c >= 500 and c != 503}
     assert not malas, "N3 RUTA CON 500: %r" % (malas,)
