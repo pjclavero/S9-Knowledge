@@ -1552,7 +1552,8 @@ def run_ingest(
     def _informe_de_la_corrida(res: Any, vistas: Sequence[dict], lex: Any) -> dict:
         return _run_ingest_informe(
             res, path=path, source=source, entities=vistas, profile=profile,
-            lexicon=lex, now=now, driver=driver, ocr_estado=ocr_estado, ws=ws)
+            lexicon=lex, now=now, driver=driver, ocr_estado=ocr_estado, ws=ws,
+            vision=vision, vision_estado=vision_estado)
 
     if lotes is not None:
         # ESCRITURA PROGRESIVA (carril B): la MISMA cadena, por fragmentos de
@@ -1592,6 +1593,7 @@ def run_ingest(
 def _run_ingest_informe(
     result: Any, *, path: Path, source: Any, entities: Sequence[dict], profile: Any,
     lexicon: Any, now: Optional[str], driver: Any, ocr_estado: Optional[dict], ws: str,
+    vision: Any = None, vision_estado: Optional[dict] = None,
 ) -> dict:
     """El informe de UNA corrida de la cadena (la de siempre o un fragmento)."""
     report = ingest_report(
