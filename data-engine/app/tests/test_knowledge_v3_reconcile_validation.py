@@ -97,12 +97,14 @@ def test_rendimiento_escala_razonablemente_hasta_mil_propuestas():
 
 
 def _citas(payload: dict) -> frozenset:
-    return frozenset(
-        str(item.get("evidence_quote") or "")
-        for clave in ("mentions", "claims")
-        for item in payload.get(clave) or ()
-        if item.get("evidence_quote")
-    )
+    """Lo literal que una respuesta dice haber leido: citas y superficies."""
+    citas = {str(item.get("evidence_quote") or "")
+             for clave in ("mentions", "claims")
+             for item in payload.get(clave) or ()
+             if item.get("evidence_quote")}
+    superficies = {str(m.get("surface") or "") for m in payload.get("mentions") or ()
+                   if m.get("surface")}
+    return frozenset(citas | superficies)
 
 
 class _RepeticionPorEpisodio:
@@ -133,10 +135,13 @@ class _RepeticionPorEpisodio:
         # Solo el TEXTO del episodio: la ontologia del prompt puede traer frases
         # de otros episodios (ejemplos del perfil) y casaria la respuesta ajena.
         texto = request.prompt.split('"""\n', 1)[-1].split('\n"""', 1)[0]
-        aciertos = [sum(c in texto for c in _citas(p)) for p in self.respuestas]
+        # Acierto: lo leido (citas y superficies) que esta en ESTE texto, menos
+        # lo que no esta: una respuesta ajena comparte alguna superficie, no casi
+        # todo.
+        aciertos = [sum(1 if c in texto else -1 for c in _citas(p)) for p in self.respuestas]
         mejor = max(aciertos, default=0)
         casan = [p for p, n in zip(self.respuestas, aciertos) if n == mejor]
-        if mejor == 0 or len(casan) != 1:
+        if mejor <= 0 or any(p != casan[0] for p in casan):
             self.misses += 1
             pytest.fail("cache C1 incompleto o ambiguo: %d respuestas grabadas casan con "
                         "este episodio; se habria intentado inferencia" % len(casan))
