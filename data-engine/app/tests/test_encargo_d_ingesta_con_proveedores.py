@@ -117,8 +117,11 @@ def juego(tmp_path, monkeypatch):
     perfil.write_text(json.dumps(ingest_v3._perfil_por_defecto("ws-proveedores")),
                       encoding="utf-8")
     fuente = carpeta / "cronica.md"
-    fuente.write_text("# Cronica\n\nIlaria Vandreth dirigio la Casa del Ciervo.\n\n"
-                      "La lluvia cayo toda la noche.\n", encoding="utf-8")
+    # Una seccion por frase: hacen falta VARIOS episodios, y los parrafos de una
+    # misma seccion viajan juntos al modelo.
+    fuente.write_text("# Cronica\n\n## La casa\n\n"
+                      "Ilaria Vandreth dirigio la Casa del Ciervo.\n\n"
+                      "## La noche\n\nLa lluvia cayo toda la noche.\n", encoding="utf-8")
     return {"source_path": str(fuente), "profile_path": str(perfil)}
 
 

@@ -90,6 +90,11 @@ class IngestOptions:
     allow_external_providers: bool = False
     allow_media_persistence: bool = False
     retention_days: Optional[int] = None
+    #: Tamano objetivo de los episodios de texto, en caracteres. `None` = la
+    #: segmentacion del adaptador, sin tocar (un parrafo, un episodio). La ingesta
+    #: del producto lo pide porque paga una llamada al modelo por episodio: ver
+    #: `multimodal.agrupacion`.
+    episode_target_chars: Optional[int] = None
 
     def processing_policy(self) -> dict[str, Any]:
         """Bloque `processing_policy` del asset, ya validado contra la clase de privacidad."""

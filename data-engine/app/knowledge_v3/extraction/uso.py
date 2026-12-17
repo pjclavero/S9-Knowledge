@@ -19,7 +19,9 @@ misma forma. Por eso los contextos y los finales son recuentos, no valores.
     contexto_lleno           llamadas con prompt + respuesta al limite de `num_ctx`
     fin                      {"stop": n, "length": n}; `length` = respuesta cortada
     errores                  {"TIMEOUT": n, "SIN_RESPUESTA": n, "JSON_INVALIDO": n...}
-    recortes                 lo que no cupo en el prompt, sumado
+    recortes                 lo que no cupo en el prompt, sumado; y, si la respuesta
+                             se corto por longitud, `respuestas_cortadas`
+                             (episodios repartidos en dos) y `partes_perdidas`
 
 Nada de aqui lleva texto del documento, direcciones ni nombres de servidor.
 """

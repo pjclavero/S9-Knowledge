@@ -22,7 +22,7 @@ el límite de aquel corte, no una decisión de alcance.
 | `authz/autoridad_workspace.resolver` | con dos perfiles, `WORKSPACE_AUTHORITY_MULTIPLE_PROFILES` y todo el producto fallaba cerrado | devuelve el **conjunto** de juegos (`Autoridad.juegos`); `valor` pasa a ser el **juego por defecto** |
 | `authz/existencia.workspace_canonico()` | «el único workspace del despliegue» | sustituido por `juegos_del_despliegue()`, `juego_por_defecto()` y `es_juego_del_despliegue(ws)` |
 | `ViewerContext.allowed_workspaces` | el workspace del despliegue, el mismo para todos | el **juego activo** del usuario (`authz/juegos.py`); sigue teniendo un elemento |
-| Permiso de aplicar | un solo `S9K_WRITER_WORKSPACE` | `S9K_WRITER_WORKSPACE` admite una **lista** separada por comas; el gate recibe el juego del plan |
+| Permiso de aplicar | un solo `S9K_WRITER_WORKSPACE` | `S9K_WRITER_WORKSPACE` admite una **lista** separada por comas, o `*` (todos los de la bóveda); el gate recibe el juego del plan |
 | Alta de juego (`/admin/juegos`) | un segundo juego se rechazaba | se admite; se rechaza repetir el identificador de otro juego |
 
 ## Las reglas, enteras
@@ -233,6 +233,11 @@ del juego A no recibe los identificadores de los demás.
 * `permiso_de_aplicar(juego)`: `S9K_ALLOW_REAL_INGEST` vale exactamente `1` y
   el juego es **exactamente** uno de la lista (no se recortan espacios). Si
   falta, la pantalla dice que hay que **añadir** ese juego a la lista.
+* `S9K_WRITER_WORKSPACE=*` (el valor **entero**) = cualquier juego reconocido en
+  la bóveda en ese momento: los de la regla del §1, sin los repetidos (N-4). Un
+  juego nuevo queda habilitado al crear su carpeta. Un workspace que no es un
+  juego de la bóveda no se escribe; sin `S9K_VAULT_ROOT`, o si no se puede leer,
+  no se escribe en ninguno. `*` dentro de una lista no significa nada.
 * El gate del writer **no se toca**. El visor le entrega
   `S9K_WRITER_WORKSPACE = <juego del plan>` **solo si** ese juego está
   habilitado; si no, el gate recibe la declaración tal cual y la rechaza

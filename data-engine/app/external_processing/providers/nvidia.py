@@ -219,9 +219,14 @@ class NvidiaProcessingProvider(ExternalProcessingProvider):
         try:
             parsed = json.loads(content)
         except json.JSONDecodeError as exc:
-            raise InvalidResponseError(
+            fallo = InvalidResponseError(
                 f"el contenido del modelo no es JSON estricto: {exc}"
-            ) from None
+            )
+            # Cortada por `max_tokens` no es «contesta mal»: quien llama tiene
+            # que pedir menos, no repetir lo mismo.
+            fallo.cortada_por_longitud = (
+                (response["choices"][0] or {}).get("finish_reason") == "length")
+            raise fallo from None
         if not isinstance(parsed, dict):
             raise InvalidResponseError(
                 f"se esperaba un objeto JSON y llego {type(parsed).__name__}"

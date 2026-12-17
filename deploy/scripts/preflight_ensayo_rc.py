@@ -635,7 +635,7 @@ def apply_habilitado(ctx: Contexto) -> Resultado:
                          "NO ofrece el boton y el POST contesta APPLY_NOT_ENABLED")
     if not ws:
         return Resultado("apply.habilitado", ROJO, "S9K_WRITER_WORKSPACE sin declarar")
-    if ctx.workspace not in _juegos_con_escritura(ws):
+    if not _admite_escritura(ctx, ws):
         return Resultado("apply.habilitado", ROJO,
                          "S9K_WRITER_WORKSPACE no incluye el workspace del ensayo: el "
                          "boton no aparecera en la pantalla que se va a usar")
@@ -655,6 +655,23 @@ def _juegos_con_escritura(declarado) -> tuple:
     if not isinstance(declarado, str) or not declarado:
         return ()
     return tuple(j for j in declarado.split(",") if j)
+
+
+def _admite_escritura(ctx: Contexto, declarado) -> bool:
+    """¿Se puede escribir en el workspace del ensayo? Tambien con `*`.
+
+    `*` = cualquier juego que la boveda reconozca, con la regla del producto
+    (`boveda_juegos.carpeta_del_juego`). Sin boveda, o sin poder mirarla, no.
+    """
+    if declarado != "*":
+        return ctx.workspace in _juegos_con_escritura(declarado)
+    try:
+        catalogo = _sources_catalog()
+        raiz = catalogo.raiz_de_bovedas(dict(ctx.env))
+        return raiz is not None and (
+            catalogo.boveda_juegos.carpeta_del_juego(raiz, ctx.workspace) is not None)
+    except Exception:  # noqa: BLE001 - no poder mirar no es estar habilitado
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -946,7 +963,7 @@ def aislamiento_workspace(ctx: Contexto) -> Resultado:
                          "S9K_DEFAULT_WORKSPACE sin declarar")
     # M-6: el writer puede estar habilitado para VARIOS juegos; lo que se exige
     # es que el del ensayo sea uno de ellos, con valor exacto.
-    if por_defecto != ctx.workspace or ctx.workspace not in _juegos_con_escritura(escritor):
+    if por_defecto != ctx.workspace or not _admite_escritura(ctx, escritor):
         return Resultado(
             "aislamiento.workspace", ROJO,
             "el workspace del ensayo, el que pinta el visor y aquel en el que el "

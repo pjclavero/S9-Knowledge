@@ -707,6 +707,11 @@ def prefijo_fijo(ontology: OntologySpec) -> str:
     )
 
 
+def texto_del_episodio(episode: SourceEpisode, index: EvidenceIndex) -> str:
+    """Lo que el modelo lee de un episodio, antes de acotarlo."""
+    return episode.text or "\n".join(f.literal_text for f in index.fragments)
+
+
 def componer_prompt(
     ontology: OntologySpec,
     episode: SourceEpisode,
@@ -714,6 +719,7 @@ def componer_prompt(
     *,
     max_chars: int = DEFAULT_MAX_CHARS,
     document_entities: Sequence[tuple[str, Optional[str]]] = (),
+    tramo: Optional[tuple[int, int]] = None,
 ) -> PromptDelEpisodio:
     """Prompt completo de un episodio: lo fijo (`prefijo_fijo`) y lo variable.
 
@@ -727,8 +733,14 @@ def componer_prompt(
     con su nombre de siempre; NO es evidencia: toda superficie y toda cita se
     siguen anclando al TEXTO de este episodio o se descartan. Vacio = el bloque
     no se emite.
+
+    `tramo`: solo esa parte (`[desde, hasta)`) de `texto_del_episodio`. Lo usa el
+    reparto de un episodio cuya respuesta se corto; la evidencia se sigue anclando
+    al episodio entero.
     """
-    entero = episode.text or "\n".join(f.literal_text for f in index.fragments)
+    entero = texto_del_episodio(episode, index)
+    if tramo is not None:
+        entero = entero[tramo[0]:tramo[1]].strip()
     texto = entero[:max_chars]
     fijo = prefijo_fijo(ontology)
     conocidas, conocidas_fuera = ontology.render_conocidas(texto=texto)
@@ -850,4 +862,5 @@ __all__ = [
     "render_prompt",
     "render_temporal_prompt",
     "render_temporal_sobre_prefijo",
+    "texto_del_episodio",
 ]

@@ -298,6 +298,13 @@ def _aplicar() -> dict:
     declarado = declarado or {}
     permitido = declarado.get(v3_apply.ENV_ALLOW_REAL_INGEST)
     juego = declarado.get(v3_apply.ENV_WRITER_WORKSPACE)
+    if juego == v3_apply.TODA_LA_BOVEDA:
+        juegos, _ = _seguro(v3_apply.juegos_de_la_boveda, "los juegos de la boveda")
+        donde = ("todos los de la bóveda: " + ", ".join(juegos) if juegos
+                 else "todos los de la bóveda (ahora no se reconoce ninguno)")
+    else:
+        juegos = v3_apply.juegos_con_escritura(juego)
+        donde = ", ".join(juegos) if juegos else "sin declarar"
     filas = [
         _fila("Permiso para escribir en el grafo",
               _texto(permitido) if permitido not in (None, "") else "sin declarar",
@@ -305,13 +312,13 @@ def _aplicar() -> dict:
               nota="Solo el valor 1 lo activa, y el nombre tiene que ir en mayúsculas.",
               estado="ok" if permitido == "1" else "aviso"),
         _fila("Juegos en los que se puede escribir",
-              _texto(", ".join(v3_apply.juegos_con_escritura(juego)))
-              if v3_apply.juegos_con_escritura(juego) else "sin declarar",
+              _texto(donde),
               ajuste=v3_apply.ENV_WRITER_WORKSPACE,
-              nota=("El nombre tiene que ir en mayúsculas. Admite uno o varios "
-                    "identificadores de juego separados por comas, sin espacios."),
-              estado=("ok" if any(j.strip() for j in v3_apply.juegos_con_escritura(juego))
-                      else "aviso")),
+              nota=("El nombre tiene que ir en mayúsculas. Con «*» vale cualquier "
+                    "juego con carpeta en la bóveda, también los que se creen "
+                    "después. También admite uno o varios identificadores de juego "
+                    "separados por comas, sin espacios."),
+              estado="ok" if any(j.strip() for j in juegos or ()) else "aviso"),
     ]
     return {"permiso": None if (fallo or permiso is None) else permiso.para_pantalla(),
             "fallo": fallo, "filas": filas}

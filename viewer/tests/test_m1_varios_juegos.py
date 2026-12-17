@@ -533,6 +533,119 @@ def test_aplicar_en_un_juego_no_habilitado_no_llega_al_gate(sin_permiso):
         "se aplicó en un juego que la configuración no habilita para escribir")
 
 
+# --- `S9K_WRITER_WORKSPACE=*`: cualquier juego reconocido en la bóveda --------
+
+@pytest.fixture
+def toda_la_boveda(sin_permiso, tmp_path):
+    """Dos juegos con perfil, uno solo con carpeta, y lo que NO es un juego."""
+    raiz = _boveda_dos_juegos(tmp_path / "bovedas")
+    (raiz / "sin-perfil").mkdir()
+    (raiz / "_plantilla").mkdir()
+    (raiz / ".oculta").mkdir()
+    (raiz / "con espacio").mkdir()
+    fuera = tmp_path / "fuera"
+    fuera.mkdir()
+    (raiz / "enlazada").symlink_to(fuera, target_is_directory=True)
+    _perfil(raiz, "repe-uno", "m1-repetido")
+    _perfil(raiz, "repe-dos", "m1-repetido")
+    sin_permiso.setenv(ALLOW, "1")
+    sin_permiso.setenv(WRITER, "*")
+    sin_permiso.setenv("S9K_VAULT_ROOT", str(raiz))
+    sin_permiso.setenv("S9K_VAULT_REQUIRE_MOUNT", "0")
+    return sin_permiso, raiz
+
+
+def test_comodin_escribe_en_cualquier_juego_de_la_boveda_con_su_nombre_exacto(toda_la_boveda):
+    from app.services import v3_apply
+
+    monkeypatch, _raiz = toda_la_boveda
+    for ws in (WS_A, WS_B, "sin-perfil"):
+        p = v3_apply.permiso_de_aplicar(ws)
+        assert p.habilitado and p.juego == ws, (ws, p.para_pantalla())
+        assert v3_apply.entorno_del_gate(ws)[WRITER] == ws
+        codigo, veredicto = _aplicar_hasta_el_gate(monkeypatch, ws)
+        assert veredicto is not None and veredicto.allowed, (ws, codigo, veredicto)
+    general = v3_apply.permiso_de_aplicar()
+    assert general.habilitado and general.juegos == tuple(sorted((WS_A, WS_B, "sin-perfil")))
+
+
+@pytest.mark.parametrize("ws", [
+    "no-existe", "*", "", "fuera", "enlazada", "_plantilla", ".oculta", "con espacio",
+    "l5r", "m1-repetido", "repe-uno", WS_A.upper(), f"{WS_A},{WS_B}", "../bovedas",
+])
+def test_comodin_no_escribe_en_lo_que_no_es_un_juego_de_la_boveda(toda_la_boveda, ws):
+    """`l5r` es una carpeta, pero su perfil declara OTRO juego: manda el perfil."""
+    from app.services import v3_apply
+
+    monkeypatch, _raiz = toda_la_boveda
+    p = v3_apply.permiso_de_aplicar(ws)
+    assert p.causa == v3_apply.PERMISO_OTRO_JUEGO, (
+        "ESCRITURA FUERA DE LA BÓVEDA: «*» admite %r" % ws)
+    assert "no es uno de ellos" in p.mensaje and "reiniciar" in p.que_hacer
+    # El gate recibe la declaración tal cual y la rechaza por no coincidir.
+    assert v3_apply.entorno_del_gate(ws)[WRITER] == "*"
+    if ws:
+        codigo, veredicto = _aplicar_hasta_el_gate(monkeypatch, ws)
+        assert codigo == "APPLY_NOT_ENABLED" and veredicto is None
+
+
+def test_comodin_un_juego_nuevo_no_pide_configuracion_ni_reinicio(toda_la_boveda):
+    from app.services import v3_apply
+
+    _monkeypatch, raiz = toda_la_boveda
+    assert not v3_apply.permiso_de_aplicar("mundo-nuevo").habilitado
+    (raiz / "mundo-nuevo").mkdir()
+    assert v3_apply.permiso_de_aplicar("mundo-nuevo").habilitado
+    # Y un segundo con el mismo nombre declarado lo cierra (N-4).
+    _perfil(raiz, "impostor", "mundo-nuevo")
+    assert not v3_apply.permiso_de_aplicar("mundo-nuevo").habilitado
+
+
+def test_comodin_sin_boveda_o_sin_permiso_sigue_cerrado(toda_la_boveda, tmp_path):
+    from app.services import v3_apply
+
+    monkeypatch, raiz = toda_la_boveda
+    monkeypatch.setenv(ALLOW, "0")
+    assert v3_apply.permiso_de_aplicar(WS_A).causa == v3_apply.PERMISO_DESACTIVADO
+    monkeypatch.setenv(ALLOW, "1")
+    for vault in (None, str(tmp_path / "no-montada")):
+        if vault is None:
+            monkeypatch.delenv("S9K_VAULT_ROOT")
+        else:
+            monkeypatch.setenv("S9K_VAULT_ROOT", vault)
+        for ws in (WS_A, None):
+            p = v3_apply.permiso_de_aplicar(ws)
+            assert p.causa == v3_apply.PERMISO_SIN_JUEGO and p.mensaje and p.que_hacer
+    monkeypatch.setenv("S9K_VAULT_ROOT", str(raiz))
+    monkeypatch.delenv(WRITER)
+    assert v3_apply.permiso_de_aplicar(WS_A).causa == v3_apply.PERMISO_SIN_JUEGO
+
+
+def test_el_comodin_solo_vale_entero_no_dentro_de_una_lista(toda_la_boveda):
+    from app.services import v3_apply
+
+    monkeypatch, _raiz = toda_la_boveda
+    for declarado in (f"{WS_A},*", " *", "* ", "**", "m1-*"):
+        monkeypatch.setenv(WRITER, declarado)
+        assert not v3_apply.permiso_de_aplicar(WS_B).habilitado, declarado
+
+
+def test_configuracion_dice_en_que_juegos_se_puede_escribir_con_el_comodin(toda_la_boveda):
+    from app import configuracion_efectiva
+
+    monkeypatch, raiz = toda_la_boveda
+    fila = next(f for f in configuracion_efectiva._aplicar()["filas"]
+                if f["ajuste"] == WRITER)
+    for ws in (WS_A, WS_B, "sin-perfil"):
+        assert ws in fila["valor"], fila
+    assert "m1-repetido" not in fila["valor"] and fila["estado"] == "ok"
+    assert str(raiz) not in fila["valor"]
+    monkeypatch.delenv("S9K_VAULT_ROOT")
+    fila = next(f for f in configuracion_efectiva._aplicar()["filas"]
+                if f["ajuste"] == WRITER)
+    assert "ninguno" in fila["valor"] and fila["estado"] == "aviso"
+
+
 # ===========================================================================
 # NIVEL 2 — INTEGRACIÓN con la app real
 # ===========================================================================

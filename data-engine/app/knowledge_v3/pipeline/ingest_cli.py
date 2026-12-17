@@ -1281,6 +1281,7 @@ def run_ingest(
     lotes: Any = None,
     vision_provider: Any = None,
     vision_config: Any = None,
+    caracteres_por_episodio: Optional[int] = None,
 ) -> dict:
     """Corre la cadena sobre UN fichero y devuelve el informe estructurado.
 
@@ -1288,6 +1289,10 @@ def run_ingest(
     FRAGMENTOS de episodios y cada fragmento terminado se entrega al control
     (`por_lotes.ControlDeLotes`) para que se acepte y escriba mientras el
     resto sigue. `None`: la corrida de siempre, sin cambio alguno.
+
+    `caracteres_por_episodio` (el worker, con carril semantico): junta parrafos
+    contiguos en episodios de ese tamano, porque cada episodio cuesta una llamada
+    al modelo (`multimodal.agrupacion`). `None`: un parrafo, un episodio.
 
     C. Vision: para una fuente VISUAL, `vision_provider` (un `ProveedorVision`
     o un doble) se usa tal cual; si no se da, se resuelve la funcion `vision`
@@ -1428,6 +1433,7 @@ def run_ingest(
         allow_external_providers=bool(
             vision is not None
             and str(getattr(vision, "provider_kind", "") or "") != "local"),
+        episode_target_chars=caracteres_por_episodio,
     )
     # ANTES de la corrida (F-1, F-3, F-5): una imagen o un PDF sin texto que
     # leer no produce nada que revisar, y decirlo despues de recorrer la cadena

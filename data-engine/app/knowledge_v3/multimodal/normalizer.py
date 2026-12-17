@@ -18,6 +18,7 @@ from __future__ import annotations
 from typing import Optional
 
 from . import errors, ids
+from .agrupacion import agrupar_episodios
 from .base import (
     AdapterOutput,
     IngestOptions,
@@ -54,7 +55,15 @@ def normalize(
             errors.NO_CONTENT_EXTRACTED,
             f"{adapter.name} no extrajo ningun episodio de {source.original_name!r}",
         )
+    antes = len(output.episodes)
+    if options.episode_target_chars:
+        output.episodes = agrupar_episodios(output.episodes, options.episode_target_chars)
     result = assemble(source, options, output, content_hash_hex, len(content))
+    if options.episode_target_chars:
+        result.report["episode_grouping"] = {
+            "target_chars": int(options.episode_target_chars),
+            "before": antes, "after": len(output.episodes),
+        }
     result.page_images = dict(output.page_images or {})
     result.report["adapter"] = adapter.name
     result.report["adapter_version"] = adapter.version

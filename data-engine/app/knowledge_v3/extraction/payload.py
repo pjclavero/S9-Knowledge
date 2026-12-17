@@ -1135,10 +1135,18 @@ def normalize_semantic_payload(  # noqa: C901 - una comprobacion por regla
         # Toda la evidencia que respalda la cita, no solo el primer fragmento:
         # una frase completa se apoya en varios tramos y quedarse con uno
         # dejaria el claim peor anclado de lo que realmente esta.
+        #
+        # El fragmento de la mencion solo se anade si la cita NO nombra ya a la
+        # entidad: la mencion se ancla en su PRIMERA aparicion del episodio, que
+        # puede ser una frase lejana que no dice nada de esta relacion.
+        citados = _fragments_covering(index, anchor)
         fragments = list(
-            dict.fromkeys(
-                [*_fragments_covering(index, anchor), subj_hit.fragment_id, obj_hit.fragment_id]
-            )
+            dict.fromkeys([
+                *citados,
+                *(hit.fragment_id for hit in (subj_hit, obj_hit)
+                  if not any(index.contains_quote(f, hit.normalized_surface)
+                             for f in citados)),
+            ])
         )
 
         # --- predicados: CANDIDATOS filtrados contra la ontologia ---------

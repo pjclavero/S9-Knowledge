@@ -297,12 +297,14 @@ def test_la_ficha_pinta_el_consumo_del_modelo_sin_texto_libre():
             "llamadas": 3, "tokens_prompt_evaluados": 9000, "tokens_generados": 700,
             "contextos": {"16384": 3}, "carga_ms": 41000, "prompt_eval_ms": 120400,
             "eval_ms": 60000, "errores": {"TIMEOUT": 1, RUTA_SECRETA: 2},
-            "recortes": {"entidades_del_documento_omitidas": 4}},
+            "recortes": {"entidades_del_documento_omitidas": 4,
+                         "respuestas_cortadas": 2, "partes_perdidas": 1}},
         "diagnosticos_por_codigo": {"QUOTE_NOT_FOUND": 2}}}), _Ambito(False))
     html = _pinta(job)
     for clave, valor in (("modelo_llamadas", "3"), ("modelo_contexto", "16384 ×3"),
                          ("modelo_tokens_prompt", "9000"), ("modelo_segundos_prompt", "120"),
                          ("modelo_errores", "TIMEOUT ×1"), ("modelo_entidades_omitidas", "4"),
+                         ("modelo_respuestas_cortadas", "2"), ("modelo_partes_perdidas", "1"),
                          ("modelo_texto_recortado", "0"),
                          ("diagnosticos", "QUOTE_NOT_FOUND ×2")):
         assert f'data-progreso-campo="{clave}">{valor}<' in html, clave

@@ -58,6 +58,8 @@ Tres familias, las que pide el paquete:
     M5  el visor deja de entregar al gate el juego del plan: el gate recibe la
         lista tal cual y rechaza hasta los juegos habilitados.
     M6  el visor entrega al gate el nombre de CUALQUIER juego, habilitado o no.
+    M39 con `S9K_WRITER_WORKSPACE=*` se admite un workspace que no es un juego
+        de la bóveda.
   ALTA
     M8  el alta vuelve a admitir el identificador de un juego que ya declara
         otra carpeta.
@@ -199,6 +201,16 @@ MUTACIONES = [
         [TESTIGO],
         ["test_unidad_permiso_de_aplicar_por_juego"],
         "el gate recibe el nombre de un juego NO habilitado",
+    ),
+    (
+        "M39 — PERMISO DE OTRO JUEGO: con `*` se escribe en un workspace que no "
+        "es un juego de la bóveda",
+        APLICAR,
+        "    elif workspace is not None and workspace not in juegos:\n",
+        "    elif False:\n",
+        [TESTIGO],
+        ["test_comodin_no_escribe_en_lo_que_no_es_un_juego_de_la_boveda[no-existe]"],
+        "ESCRITURA FUERA DE LA BÓVEDA",
     ),
     (
         "M7 — FUGA (N-4): dos carpetas que declaran el mismo juego vuelven a "

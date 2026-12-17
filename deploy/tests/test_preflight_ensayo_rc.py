@@ -335,6 +335,21 @@ def test_writer_en_otro_workspace_da_rojo(entorno):
     assert _correr(entorno)["apply.habilitado"].estado == pf.ROJO
 
 
+def test_writer_para_toda_la_boveda_exige_que_el_workspace_sea_un_juego(entorno, tmp_path):
+    """`S9K_WRITER_WORKSPACE=*` vale solo si la boveda reconoce el workspace."""
+    entorno["S9K_WRITER_WORKSPACE"] = "*"
+    ctx = pf.Contexto(env=dict(entorno), workspace=WS)
+    assert pf.apply_habilitado(ctx).estado == pf.ROJO, "SIN BOVEDA NO HAY JUEGOS"
+    raiz = tmp_path / "bovedas"
+    (raiz / "otro-juego").mkdir(parents=True)
+    entorno["S9K_VAULT_ROOT"] = str(raiz)
+    ctx = pf.Contexto(env=dict(entorno), workspace=WS)
+    assert pf.apply_habilitado(ctx).estado == pf.ROJO, "WORKSPACE QUE NO ES CARPETA"
+    (raiz / WS).mkdir()
+    r = pf.apply_habilitado(ctx)
+    assert r.estado == pf.VERDE, r.detalle
+
+
 def test_visor_y_writer_en_workspaces_distintos_dan_rojo(entorno):
     """Leer en uno y escribir en otro sin que se note es el fallo de aislamiento."""
     entorno["S9K_DEFAULT_WORKSPACE"] = "otro-mundo"

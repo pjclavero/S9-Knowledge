@@ -1700,9 +1700,17 @@ Con el extractor semántico local (Ollama, `qwen2.5:7b`) cada episodio cuesta
 |---|---|---|
 | `S9K_INGEST_MAX_SECONDS` | 7200 | plazo de UN trabajo; el semántico puede usar casi todo (90 %, o el plazo entero por fragmentos) |
 | `S9K_OLLAMA_TIMEOUT` | 900 | UNA llamada al modelo (el pico medido con margen) |
-| `S9K_INGEST_EPISODIOS_POR_LOTE` | 4 | episodios con texto de cada fragmento (1..64) |
+| `S9K_INGEST_EPISODIOS_POR_LOTE` | 2 | episodios con texto de cada fragmento (1..64) |
 | `S9K_INGEST_MAX_CONTINUACIONES` | 20 | trabajos de continuación de un mismo documento |
 
+* **Una llamada por episodio, y un episodio son unos 3000 caracteres.** La
+  ingesta con extractor semántico junta los párrafos seguidos de una misma
+  página y sección; uno solo se parte (por frases) si pasa de 4500. Si la
+  respuesta del modelo se corta por longitud, ese episodio se relee una vez en
+  dos mitades y la ficha del trabajo lo cuenta. Con 2 episodios por fragmento lo
+  extraído llega al grafo cada dos llamadas; quien tuviera un 4 declarado de
+  antes debe quitarlo o bajarlo. Al cambiar de versión, un documento a medias
+  vuelve a empezar sus fragmentos (lo ya escrito no se duplica).
 * **Contexto que cabe y no oscila.** El prompt del extractor (hasta ~12k tokens
   + 3072 de respuesta) no cabía en `num_ctx=4096`: Ollama lo recortaba por el
   principio sin avisar. El defecto es 16384 (~0,9 GB de caché con qwen2.5 7B).
@@ -1864,6 +1872,24 @@ componente `backups` (la falta de copias no lo pone en rojo). Una
 `S9K_BACKUP_ROOT`/`S9K_BACKUP_DIR` que quede en un `viewer.env` antiguo no la
 lee nadie. Tras restaurar una máquina, re-ejecutar el despliegue (o
 `migrar_estado.py`) devuelve owner y modos canónicos al estado.
+
+## Escribir en el grafo: en qué juegos
+
+En `/etc/s9-knowledge/viewer.env`, las dos declaraciones:
+
+```
+S9K_ALLOW_REAL_INGEST=1
+S9K_WRITER_WORKSPACE=*
+```
+
+`*` (el valor entero) significa **cualquier juego reconocido en la bóveda**
+(`S9K_VAULT_ROOT`): una carpeta de primer nivel válida que ninguna otra repite,
+con la regla de `docs/89` y `docs/v3/66`. Se mira en cada petición: **añadir un
+mundo es crear su carpeta**, sin editar ficheros ni reiniciar. Un nombre que no
+es un juego de la bóveda no se escribe, y sin bóveda disponible no se escribe en
+ninguno. También vale un juego, o una lista separada por comas sin espacios. Sin
+la variable, la escritura está cerrada. «Configuración» enseña los juegos
+habilitados en ese momento. La CLI del motor no entiende `*`: exige el juego.
 
 ## Workspaces locales
 

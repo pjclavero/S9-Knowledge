@@ -776,8 +776,36 @@ codigos: ni texto del documento ni direcciones.
 * `contextos` con mas de una clave, o `cargas_del_modelo` mayor que 1: el modelo
   se ha recargado.
 * `fin.length`: respuestas cortadas por el limite de salida.
-* `errores`: `TIMEOUT`, `SIN_RESPUESTA`, `RESPUESTA_INVALIDA`, `JSON_INVALIDO`.
+* `errores`: `TIMEOUT`, `SIN_RESPUESTA`, `RESPUESTA_INVALIDA`, `JSON_INVALIDO`,
+  `RESPUESTA_CORTADA`.
 * `diagnosticos_por_codigo`: lo que el extractor descarto y por que.
+
+### 9.4 bis Un episodio de tamano util
+
+El extractor hace una llamada por episodio, y los adaptadores crean uno por
+parrafo: un dialogo de 4.500 caracteres en 40 parrafos eran 40 llamadas sin
+contexto. `multimodal/agrupacion.py` corrige el tamano despues del adaptador,
+solo si se pide (`IngestOptions.episode_target_chars`; lo pide el worker cuando
+hay carril semantico):
+
+* junta parrafos seguidos de la misma pagina, seccion y calidad hasta **3000
+  caracteres**; un parrafo solo se parte, por frases, si pasa de 4500. Esas 40
+  llamadas pasan a ser 2;
+* vale para txt, Markdown y PDF con texto. Una pagina de OCR densa se parte por
+  el final de una frase; las ventanas de una transcripcion se juntan. No se
+  juntan turnos con hablante, tablas, paginas ni secciones distintas;
+* la evidencia no cambia: los mismos fragmentos (frase, linea con su caja,
+  segmento con sus tiempos), con los offsets sobre el episodio nuevo.
+
+El tamano lo fija la RESPUESTA (3072 tokens, unas 12 entidades y 9 relaciones con
+su cita), no el prompt. Si aun asi se corta (`done_reason=length`), no se repite
+la misma peticion: el episodio se relee UNA vez en dos mitades. Se cuenta en
+`recortes.respuestas_cortadas`, y en `recortes.partes_perdidas` la mitad que
+tampoco cupo (diagnosticos `EPISODE_SPLIT_AFTER_TRUNCATION`, `EPISODE_PART_LOST`
+y `PROVIDER_RESPONSE_TRUNCATED`).
+
+El lote de la ingesta por fragmentos baja de 4 a 2 episodios: unos 6000
+caracteres. El contexto del documento pasa de un lote al siguiente.
 
 ### 9.5 Aceptacion automatica de lo que propone el modelo local (C7)
 

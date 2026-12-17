@@ -54,9 +54,15 @@ from typing import Any, Callable, Optional, Protocol, Sequence
 
 from .pipeline import KnowledgePipeline, SourceCase, SourceRun
 
-#: Variable del worker: episodios con texto por fragmento (1..64, defecto 4).
+#: Variable del worker: episodios con texto por fragmento (1..64, defecto 2).
+#:
+#: Eran 4 cuando un episodio era un parrafo. Con episodios de ~3000 caracteres
+#: (`multimodal.agrupacion`) dos son ~6000: unos minutos de modelo entre escritura
+#: y escritura. Uno solo llegaria antes al arbol, pero la correferencia y el
+#: contexto temporal no cruzan la frontera de un fragmento, y cada uno relee el
+#: catalogo del grafo y deja su trabajo en la cola.
 ENV_EPISODIOS_POR_LOTE = "S9K_INGEST_EPISODIOS_POR_LOTE"
-DEFECTO_EPISODIOS_POR_LOTE = 4
+DEFECTO_EPISODIOS_POR_LOTE = 2
 MAX_EPISODIOS_POR_LOTE = 64
 
 #: Las carencias que dicen que la COSECHA se quedo corta. En el agregado solo

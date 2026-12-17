@@ -127,9 +127,12 @@ def juego_sin_glosario(tmp_path, monkeypatch):
     perfil.write_text(json.dumps(ingest_v3._perfil_por_defecto("ws-semantica")),
                       encoding="utf-8")
     fuente = carpeta / "cronica.md"
+    # Una seccion por frase: los parrafos de una misma seccion viajan juntos al
+    # modelo (`multimodal.agrupacion`) y aqui hacen falta VARIOS episodios.
     fuente.write_text(
-        "# Cronica\n\n" + FRASE + ".\n\nLa lluvia cayo toda la noche.\n\n"
-        "Nadie salio al camino.\n", encoding="utf-8")
+        "# Cronica\n\n## La casa\n\n" + FRASE + ".\n\n"
+        "## La noche\n\nLa lluvia cayo toda la noche.\n\n"
+        "## El camino\n\nNadie salio al camino.\n", encoding="utf-8")
     return {"source_path": str(fuente), "profile_path": str(perfil)}
 
 

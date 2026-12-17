@@ -69,6 +69,14 @@ class ProviderBadJSON(ProviderPortError):
     """El proveedor contesto, pero no con un objeto JSON."""
 
 
+class ProviderResponseTruncated(ProviderBadJSON):
+    """La respuesta se corto por LONGITUD (`max_tokens`): el JSON quedo a medias.
+
+    No es un fallo de formato: repetir la misma peticion vuelve a cortarse. Quien
+    llama tiene que pedir MENOS (ver `semantic.SemanticEpisodeExtractor`).
+    """
+
+
 @dataclass(frozen=True)
 class ProviderRequest:
     """Peticion al puerto. `purpose` solo sirve para trazar y medir."""
@@ -166,6 +174,12 @@ class OllamaProviderPort:
             try:
                 payload = _parse_or_raise(response.text)
             except ProviderBadJSON as exc:
+                if response.raw.get("done_reason") == "length":
+                    if llamadas:
+                        llamadas[-1].update(ok=False, error="RESPUESTA_CORTADA")
+                    raise ProviderResponseTruncated(
+                        f"la respuesta se corto a los {request.max_tokens} tokens",
+                        llamadas=llamadas) from None
                 last = exc
                 if llamadas:
                     # Contesto, pero no sirve: la llamada se pago igual.
@@ -247,6 +261,14 @@ class NvidiaProviderPort:
                 )
             except Exception as exc:  # noqa: BLE001 - la familia real vive en external_processing
                 name = type(exc).__name__
+                if getattr(exc, "cortada_por_longitud", False):
+                    raise ProviderResponseTruncated(
+                        f"la respuesta se corto a los {request.max_tokens} tokens",
+                        llamadas=[{
+                            "ok": False, "error": "RESPUESTA_CORTADA",
+                            "done_reason": "length",
+                            "latencia_ms": int((time.monotonic() - started) * 1000),
+                        }]) from None
                 if name in ("InvalidResponseError",):
                     last = ProviderBadJSON(name)
                     continue
@@ -338,5 +360,6 @@ __all__ = [
     "ProviderPortError",
     "ProviderReply",
     "ProviderRequest",
+    "ProviderResponseTruncated",
     "ProviderUnavailable",
 ]

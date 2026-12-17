@@ -90,6 +90,7 @@ from typing import Any, Optional
 
 # EL NUCLEO. Es el mismo simbolo que usa `ingest_cli.main()`; importarlo es lo
 # que impide que existan dos ingestas.
+from knowledge_v3.multimodal.agrupacion import CARACTERES_POR_EPISODIO
 from knowledge_v3.pipeline.ingest_cli import run_ingest
 from knowledge_v3.review_paths import default_proposals_dir
 
@@ -1605,6 +1606,10 @@ def _ingerir(fuente: Path, perfil: Path, catalogo: Optional[Path],
             # Igual que el perfil: el cliente SOLO viaja si hay carril. Sin
             # `S9K_OLLAMA_URL` la llamada al nucleo es la de siempre.
             **({"ollama_client": carril.cliente} if carril is not None else {}),
+            # Con carril, los parrafos viajan AGRUPADOS: cada episodio cuesta
+            # una llamada al modelo (`multimodal.agrupacion`).
+            **({"caracteres_por_episodio": CARACTERES_POR_EPISODIO}
+               if carril is not None else {}),
             # Igual: los fragmentos SOLO viajan si hay control (ver arriba).
             **({"lotes": control} if control is not None else {}),
             catalog_path=catalogo,

@@ -62,6 +62,7 @@ from .ontology_prompt import (
     render_prompt,
     render_temporal_prompt,
     render_temporal_sobre_prefijo,
+    texto_del_episodio,
 )
 from .payload import (
     DEFAULT_CONFIDENCE_CAP,
@@ -73,6 +74,7 @@ from .provider_port import (
     ProviderPort,
     ProviderPortError,
     ProviderRequest,
+    ProviderResponseTruncated,
     ProviderUnavailable,
 )
 from .temporal import (
@@ -101,6 +103,11 @@ EXTERNAL_SEMANTIC_NAME = "external.semantic"
 #: camino anterior: con 1024 el modelo se quedaba a medias y el JSON llegaba
 #: truncado, que en el informe aparece como "JSON invalido" y no lo es.
 DEFAULT_MAX_TOKENS = 3072
+
+#: Por debajo de esto no se reparte un episodio cuya respuesta se corto: una
+#: respuesta de 3072 tokens para cuatro frases es un modelo en bucle, y repetir
+#: con dos frases no lo arregla.
+MIN_CARACTERES_PARA_REPARTIR = 400
 
 #: Entidades de contexto que se recuerdan por documento (el prompt lleva las
 #: `MAX_DOCUMENT_ENTITIES` mas recientes, deduplicadas).
@@ -428,22 +435,92 @@ class SemanticEpisodeExtractor(Extractor):
             self._abstain(out, episode, index, "SEMANTIC_WITHOUT_ONTOLOGY", str(exc))
             return out
 
-        peticion = componer_prompt(
-            ontology, episode, index, max_chars=self.max_chars,
-            document_entities=self.document_entities_for(episode),
-        )
-        run.recortes = {k: v for k, v in peticion.recortes().items() if v}
-        if run.recortes.get("caracteres_del_texto_omitidos"):
-            # NUNCA EN SILENCIO: esa parte del episodio no la ha leido el modelo.
+        mitades: Optional[tuple[tuple[int, int], tuple[int, int]]] = None
+        fallo = self._extraer_tramo(ctx, episode, index, ontology, run, out)
+        if fallo is not None and fallo[0] == "PROVIDER_RESPONSE_TRUNCATED":
+            # NO SE PIERDE EL EPISODIO: pedia mas de lo que cabe en la respuesta.
+            # Se reparte en dos UNA vez y cada mitad se pide aparte.
+            run.recortes["respuestas_cortadas"] = 1
+            mitades = self._repartir(episode, index)
+        if mitades is not None:
             out.diagnostics.append(
                 Diagnostic(
-                    "EPISODE_TEXT_TRUNCATED",
-                    self.info.step,
-                    episode.episode_id,
-                    f"{run.recortes['caracteres_del_texto_omitidos']} caracteres del "
-                    "final del episodio no han cabido en el prompt",
+                    "EPISODE_SPLIT_AFTER_TRUNCATION", self.info.step, episode.episode_id,
+                    "la respuesta no cabia: el episodio se ha leido en dos partes",
                 )
             )
+            fallos = [
+                self._extraer_tramo(ctx, episode, index, ontology, run, out, tramo=mitad)
+                for mitad in mitades
+            ]
+            perdidos = [f for f in fallos if f is not None]
+            if perdidos:
+                run.recortes["partes_perdidas"] = len(perdidos)
+            fallo = perdidos[0] if len(perdidos) == len(mitades) else None
+            if perdidos and fallo is None:
+                # Media lectura es una lectura, pero se dice que falta la otra.
+                codigo, detalle, error = perdidos[0]
+                run.error = run.error or error
+                out.diagnostics.extend(
+                    Diagnostic(c, self.info.step, episode.episode_id, detalle[:300])
+                    for c in ("EPISODE_PART_LOST", codigo)
+                )
+        if fallo is not None:
+            codigo, detalle, error = fallo
+            run.error = error
+            run.latency_ms = int((time.monotonic() - started) * 1000)
+            self._cerrar(run)
+            self._abstain(out, episode, index, codigo, detalle)
+            return out
+
+        run.ok = True
+        run.mentions = len(out.mentions)
+        run.claims = len([c for c in out.claims if not c.abstained])
+        run.abstentions = len([c for c in out.claims if c.abstained])
+        self._cerrar(run)
+        return out
+
+    @staticmethod
+    def _repartir(
+        episode: SourceEpisode, index: EvidenceIndex
+    ) -> Optional[tuple[tuple[int, int], tuple[int, int]]]:
+        """Dos tramos de tamano parecido, cortados donde empieza un fragmento."""
+        texto = texto_del_episodio(episode, index)
+        if len(texto) < MIN_CARACTERES_PARA_REPARTIR:
+            return None
+        medio = len(texto) // 2
+        # Sin texto propio (una tabla) lo que se manda es un fragmento por linea.
+        cortes = ([f.start for f in index.fragments] if index.has_text
+                  else [i + 1 for i, c in enumerate(texto) if c == "\n"])
+        # Un corte junto al borde no reparte nada: se exige el tercio central.
+        utiles = [c for c in cortes if abs(c - medio) <= len(texto) // 6]
+        corte = (min(utiles, key=lambda c: abs(c - medio)) if utiles
+                 else texto.find(" ", medio) + 1)
+        if not 0 < corte < len(texto):
+            return None
+        return (0, corte), (corte, len(texto))
+
+    def _extraer_tramo(
+        self,
+        ctx: ExtractionContext,
+        episode: SourceEpisode,
+        index: EvidenceIndex,
+        ontology: OntologySpec,
+        run: EpisodeRun,
+        out: ExtractionOutput,
+        tramo: Optional[tuple[int, int]] = None,
+    ) -> Optional[tuple[str, str, str]]:
+        """Pide y normaliza el episodio (o solo `tramo`) y lo anade a `out`.
+
+        `None` si salio bien; si no, `(codigo, detalle, error)` y `out` intacto.
+        La evidencia se ancla SIEMPRE al episodio entero, tambien con `tramo`.
+        """
+        peticion = componer_prompt(
+            ontology, episode, index, max_chars=self.max_chars,
+            document_entities=self.document_entities_for(episode), tramo=tramo,
+        )
+        recortes = {k: v for k, v in peticion.recortes().items() if v}
+        run.calls += 1
         try:
             reply = self.port.complete_json(
                 ProviderRequest(
@@ -453,34 +530,25 @@ class SemanticEpisodeExtractor(Extractor):
                     purpose="extraction",
                 )
             )
-        except ProviderUnavailable as exc:
+        except ProviderResponseTruncated as exc:
             run.anotar("extraction", exc)
-            run.error = f"UNAVAILABLE: {exc}"
-            run.latency_ms = int((time.monotonic() - started) * 1000)
-            run.calls += 1
-            self._cerrar(run)
-            self._abstain(out, episode, index, "PROVIDER_UNAVAILABLE", str(exc))
-            return out
+            return "PROVIDER_RESPONSE_TRUNCATED", str(exc), f"TRUNCATED: {exc}"
         except ProviderPortError as exc:
             run.anotar("extraction", exc)
-            run.error = f"BAD_JSON: {exc}"
-            run.latency_ms = int((time.monotonic() - started) * 1000)
-            run.calls += 1
-            self._cerrar(run)
-            self._abstain(out, episode, index, "PROVIDER_INVALID_JSON", str(exc))
-            return out
+            self._apuntar_recortes(run, recortes, out, episode)
+            if isinstance(exc, ProviderUnavailable):
+                return "PROVIDER_UNAVAILABLE", str(exc), f"UNAVAILABLE: {exc}"
+            return "PROVIDER_INVALID_JSON", str(exc), f"BAD_JSON: {exc}"
 
-        run.calls += 1
+        self._apuntar_recortes(run, recortes, out, episode)
         run.anotar("extraction", reply)
-        run.json_retries = reply.json_retries
-        run.latency_ms = reply.latency_ms
+        run.json_retries += reply.json_retries
+        run.latency_ms += reply.latency_ms
         run.model = reply.model or run.model
         try:
             check_semantic_shape(reply.payload)
         except PayloadError as exc:
-            self._cerrar(run)
-            self._abstain(out, episode, index, "MODEL_PAYLOAD_MALFORMED", str(exc))
-            return out
+            return "MODEL_PAYLOAD_MALFORMED", str(exc), run.error
 
         if not reply.payload.get("claims") and not reply.payload.get("abstentions"):
             out.diagnostics.append(
@@ -493,34 +561,48 @@ class SemanticEpisodeExtractor(Extractor):
             )
 
         try:
-            out.extend(
-                normalize_semantic_payload(
-                    reply.payload,
-                    ctx=ctx,
-                    episode=episode,
-                    info=self.info,
-                    ontology=ontology,
-                    confidence_cap=self.confidence_cap,
-                    force_review=True,
-                    temporal_hook=self._temporal_hook(ctx, episode, run, ontology),
-                )
+            leido = normalize_semantic_payload(
+                reply.payload,
+                ctx=ctx,
+                episode=episode,
+                info=self.info,
+                ontology=ontology,
+                confidence_cap=self.confidence_cap,
+                force_review=True,
+                temporal_hook=self._temporal_hook(ctx, episode, run, ontology),
             )
         except (ValueError, TypeError) as exc:
             # Un payload con tipos imposibles se lleva por delante SU episodio,
             # nunca el lote: los demas episodios estaban bien.
-            self._cerrar(run)
-            self._abstain(
-                out, episode, index, "MODEL_PAYLOAD_MALFORMED", f"{type(exc).__name__}: {exc}"
-            )
-            return out
+            return "MODEL_PAYLOAD_MALFORMED", f"{type(exc).__name__}: {exc}", run.error
 
-        self._remember(episode, out)
-        run.ok = True
-        run.mentions = len(out.mentions)
-        run.claims = len([c for c in out.claims if not c.abstained])
-        run.abstentions = len([c for c in out.claims if c.abstained])
-        self._cerrar(run)
-        return out
+        if tramo is not None:
+            # Las dos mitades comparten episodio: quien sale en las dos ancla en
+            # el mismo sitio y con el mismo id. Una sola vez.
+            menciones = {m.mention_id for m in out.mentions}
+            claims = {c.claim_id for c in out.claims}
+            leido.mentions = [m for m in leido.mentions if m.mention_id not in menciones]
+            leido.claims = [c for c in leido.claims if c.claim_id not in claims]
+        out.extend(leido)
+        self._remember(episode, leido)
+        return None
+
+    def _apuntar_recortes(
+        self, run: EpisodeRun, recortes: dict, out: ExtractionOutput, episode: SourceEpisode
+    ) -> None:
+        for clave, cuanto in recortes.items():
+            run.recortes[clave] = run.recortes.get(clave, 0) + cuanto
+        if recortes.get("caracteres_del_texto_omitidos"):
+            # NUNCA EN SILENCIO: esa parte del episodio no la ha leido el modelo.
+            out.diagnostics.append(
+                Diagnostic(
+                    "EPISODE_TEXT_TRUNCATED",
+                    self.info.step,
+                    episode.episode_id,
+                    f"{recortes['caracteres_del_texto_omitidos']} caracteres del "
+                    "final del episodio no han cabido en el prompt",
+                )
+            )
 
     # -- medicion ---------------------------------------------------------
     def performance(self) -> dict:
@@ -551,6 +633,7 @@ class SemanticEpisodeExtractor(Extractor):
 __all__ = [
     "DEFAULT_MAX_TOKENS",
     "MAX_DOCUMENT_MEMORY",
+    "MIN_CARACTERES_PARA_REPARTIR",
     "EXTERNAL_SEMANTIC_NAME",
     "SEMANTIC_NAME",
     "SEMANTIC_STEP",

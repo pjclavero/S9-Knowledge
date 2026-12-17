@@ -358,6 +358,31 @@ def juegos_con_escritura(declarado: Optional[str]) -> tuple:
     return tuple(j for j in declarado.split(SEPARADOR_DE_JUEGOS) if j)
 
 
+#: `S9K_WRITER_WORKSPACE=*`: se puede escribir en cualquier juego RECONOCIDO EN
+#: LA BOVEDA. Solo si es el valor ENTERO: dentro de una lista es un nombre que no
+#: coincide con ningun juego (el identificador no admite `*`).
+TODA_LA_BOVEDA = "*"
+
+
+def juegos_de_la_boveda() -> tuple:
+    """Los juegos que la boveda reconoce AHORA, sin los repetidos (N-4).
+
+    La regla es la unica del producto (`boveda_juegos`, docs/89 y docs/v3/66):
+    carpeta de primer nivel valida, con el juego que declara su perfil o su
+    nombre. Sin boveda declarada, o si no se puede mirar, ninguno: con `*` no
+    poder mirar es no poder escribir.
+    """
+    from app import boveda_juegos, sources_catalog  # noqa: PLC0415
+
+    raiz = sources_catalog.raiz_de_bovedas()
+    if raiz is None:
+        return ()
+    declarados = [ws for _carpeta, ws in boveda_juegos.declaraciones(raiz)]
+    return tuple(sorted(
+        ws for ws in set(declarados)
+        if declarados.count(ws) == 1 and boveda_juegos.es_identificador_de_juego(ws)))
+
+
 def entorno_del_gate(workspace: Optional[str] = None) -> dict:
     """El entorno que se entrega al gate del writer.
 
@@ -388,19 +413,21 @@ class PermisoDeAplicar:
     `juego` es el juego DECLARADO en la configuracion (`S9K_WRITER_WORKSPACE`),
     o `None` si no se declaro. `pedido` es el juego de la ingesta por la que se
     pregunta, si se pregunta por una. `juegos` (M-6) es la LISTA de juegos
-    habilitados para escribir; con un solo juego, `(juego,)`.
+    habilitados para escribir; con un solo juego, `(juego,)`. `toda_la_boveda`:
+    la declaracion es `*` y `juegos` son los que la boveda reconoce ahora.
     """
 
-    __slots__ = ("causa", "juego", "pedido", "juegos")
+    __slots__ = ("causa", "juego", "pedido", "juegos", "toda_la_boveda")
 
     def __init__(self, causa: str, juego: Optional[str], pedido: Optional[str] = None,
-                 juegos: Optional[tuple] = None):
+                 juegos: Optional[tuple] = None, toda_la_boveda: bool = False):
         if causa not in CAUSAS_DE_PERMISO:
             raise ValueError(f"causa de permiso desconocida: {causa!r}")
         self.causa = causa
         self.juego = juego
         self.pedido = pedido
         self.juegos = tuple(juegos) if juegos is not None else juegos_con_escritura(juego)
+        self.toda_la_boveda = bool(toda_la_boveda)
 
     @property
     def habilitado(self) -> bool:
@@ -412,6 +439,8 @@ class PermisoDeAplicar:
     @property
     def mensaje(self) -> str:
         """Lo que pasa, en lenguaje de producto."""
+        if self.toda_la_boveda and self.causa != PERMISO_DESACTIVADO:
+            return self._mensaje_de_toda_la_boveda()
         if self.causa == PERMISO_HABILITADO and len(self.juegos) > 1:
             if self.pedido:
                 return f"Añadir al conocimiento está habilitado para el juego «{self.pedido}»."
@@ -433,11 +462,29 @@ class PermisoDeAplicar:
                 f"«{self.juego}», y esta ingesta es del juego «{self.pedido}», así "
                 "que no se ofrece ni se aplica nada.")
 
+    def _mensaje_de_toda_la_boveda(self) -> str:
+        if self.causa == PERMISO_HABILITADO:
+            if self.pedido:
+                return f"Añadir al conocimiento está habilitado para el juego «{self.pedido}»."
+            return ("Añadir al conocimiento está habilitado para todos los juegos de "
+                    f"la bóveda: {self._lista()}.")
+        if self.causa == PERMISO_SIN_JUEGO:
+            return ("Añadir al conocimiento está habilitado para todos los juegos de la "
+                    "bóveda, pero ahora mismo no se reconoce ninguno, así que no se "
+                    "ofrece ni se aplica nada.")
+        return ("Añadir al conocimiento está habilitado para todos los juegos de la "
+                f"bóveda, y «{self.pedido}» no es uno de ellos: no tiene carpeta propia "
+                "o la declaran varias. No se ofrece ni se aplica nada.")
+
     @property
     def que_hacer(self) -> Optional[str]:
         """Qué hacer para habilitarlo. `None` si ya lo está."""
         if self.causa == PERMISO_HABILITADO:
             return None
+        if self.toda_la_boveda and self.causa != PERMISO_DESACTIVADO:
+            return ("Comprueba que la bóveda está disponible y que el juego tiene una "
+                    "sola carpeta de primer nivel en ella. No hace falta cambiar la "
+                    "configuración ni reiniciar.")
         juego = f"el juego «{self.pedido}»" if self.pedido else "el juego en el que se va a escribir"
         if self.causa == PERMISO_DESACTIVADO:
             paso = f"activar «añadir al conocimiento» e indicar {juego}"
@@ -481,9 +528,15 @@ def permiso_de_aplicar(workspace: Optional[str] = None) -> PermisoDeAplicar:
     (`juegos_con_escritura`). El juego de la ingesta tiene que ser
     EXACTAMENTE uno de ellos; un solo valor sin comas se comporta igual que
     siempre.
+
+    `S9K_WRITER_WORKSPACE=*`: los juegos son los de la boveda
+    (`juegos_de_la_boveda`). Anadir un mundo es crear su carpeta; no se toca la
+    configuracion. El gate sigue recibiendo el juego del plan, uno y exacto.
     """
     declarado = declaracion_de_escritura()
     juego = declarado[ENV_WRITER_WORKSPACE] or None
+    if declarado[ENV_ALLOW_REAL_INGEST] == "1" and juego == TODA_LA_BOVEDA:
+        return _permiso_en_toda_la_boveda(workspace)
     juegos = juegos_con_escritura(juego)
     if declarado[ENV_ALLOW_REAL_INGEST] != "1":
         return PermisoDeAplicar(PERMISO_DESACTIVADO, juego, workspace, juegos)
@@ -495,6 +548,20 @@ def permiso_de_aplicar(workspace: Optional[str] = None) -> PermisoDeAplicar:
         # El juego para el que SI esta habilitado es el pedido, no la lista.
         return PermisoDeAplicar(PERMISO_HABILITADO, workspace, workspace, juegos)
     return PermisoDeAplicar(PERMISO_HABILITADO, juego, workspace, juegos)
+
+
+def _permiso_en_toda_la_boveda(workspace: Optional[str]) -> PermisoDeAplicar:
+    """`permiso_de_aplicar` con `S9K_WRITER_WORKSPACE=*`."""
+    juegos = juegos_de_la_boveda()
+    if not juegos:
+        causa = PERMISO_SIN_JUEGO
+    elif workspace is not None and workspace not in juegos:
+        causa = PERMISO_OTRO_JUEGO
+    else:
+        causa = PERMISO_HABILITADO
+    return PermisoDeAplicar(causa, workspace if causa == PERMISO_HABILITADO else None,
+                            workspace, juegos, toda_la_boveda=True)
+
 
 #: Códigos ESTABLES de esta capacidad. Son los que el panel convierte en frase;
 #: ninguno lleva ruta, traza ni identidad interna.
