@@ -184,3 +184,106 @@ def test_el_refresco_solo_usa_textcontent():
     js = (TEMPLATES.parent / "static" / "js" / "jobs-progreso.js").read_text(encoding="utf-8")
     assert "innerHTML" not in js
     assert "/api/jobs/" in js
+
+
+# --- 6. integración: lo que publica el worker (carril B) es lo que se ve -------
+#
+# El worker escribe la columna `jobs.progress_json` con el formato v1 ANIDADO
+# de `data-engine/app/jobs/progreso.py`. Estas pruebas no copian ese formato a
+# mano: usan el propio `ControlDeLaCola` del worker sobre una cola real, y lo
+# que sale de `get_job` es lo que lee la web.
+
+def _modulos_del_worker():
+    job_store = jobs_client._load_job_store()
+    assert job_store is not None, "data-engine/app no es importable desde el visor"
+    from jobs import progreso as progreso_worker  # noqa: PLC0415
+
+    return job_store, progreso_worker
+
+
+def _estado_de_por_lotes(hechos, total):
+    """La forma exacta que `por_lotes._publicar` entrega a `control.progreso`."""
+    return {
+        "estado": "EN_CURSO", "raiz": "job-raiz",
+        "fragmentos": {"hechos": hechos, "total": total, "en_este_intento": hechos},
+        "episodios": {"hechos": 6, "total": 20, "recortados_para_el_modelo": 0},
+        "entidades": {"propuestas": 11, "en_revision_de_identidad": 1},
+        "relaciones": {"propuestas": 17},
+        "segundos_por_fragmento": {"ultimo": 41.2, "medio": 38.75},
+        "ultimo_fragmento": "job-raiz-l0003", "lote_ids": ["job-raiz-l0001"],
+    }
+
+
+def _control(progreso_worker, cola, job_id):
+    return progreso_worker.ControlDeLaCola(
+        cola=cola, job_id=job_id, raiz=job_id, workspace="leyenda",
+        payload={"source_path": "fuente.md"}, plazo_s=7200,
+        episodios_por_lote=4, resultado_de_un_lote=lambda *a: {},
+        proveedor="ollama", modelo="qwen2.5:7b")
+
+
+def _cola_con_un_trabajo(tmp_path, job_store):
+    cola = str(tmp_path / "jobs.db")
+    job_store.init_db(cola)
+    job_id = job_store.create_job("leyenda", job_type="ingest_v3",
+                                  payload={"source_path": "fuente.md"}, db_path=cola)
+    return cola, job_id
+
+
+def test_la_web_lee_la_columna_progress_json_que_escribe_el_worker(tmp_path, monkeypatch):
+    job_store, progreso_worker = _modulos_del_worker()
+    cola, job_id = _cola_con_un_trabajo(tmp_path, job_store)
+    monkeypatch.setattr(progreso_worker, "aplicado_en_el_acta", lambda ws, ids: {
+        "entidades": 4, "relaciones": 9, "en_revision": 2, "procesados": 1})
+
+    _control(progreso_worker, cola, job_id).progreso(_estado_de_por_lotes(3, 12))
+
+    fila = job_store.get_job(job_id, db_path=cola)
+    assert fila.get("progress_json"), "el worker no publicó progress_json"
+    pr = progreso_del_trabajo(jobs_client.serialize_job(fila))
+    assert pr["fragmentos_hechos"] == 3 and pr["fragmentos_total"] == 12
+    assert pr["porcentaje"] == 25
+    assert pr["entidades_propuestas"] == 11 and pr["entidades_aplicadas"] == 4
+    assert pr["relaciones_propuestas"] == 17 and pr["relaciones_aplicadas"] == 9
+    assert pr["en_revision"] == 3  # 2 del acta + 1 alta en revisión de identidad
+    assert pr["proveedor"] == "ollama" and pr["modelo"] == "qwen2.5:7b"
+    assert pr["segundos_por_fragmento"] == 38.75
+    assert pr["hay_datos"] is True
+
+    # Y llega igual a quien no es administración, sin la columna cruda.
+    publico = jobs_client.redact_job(jobs_client.serialize_job(fila), _Ambito(False))
+    assert publico["progreso"]["fragmentos_hechos"] == 3
+    assert "progress_json" not in publico
+
+
+def test_acta_ilegible_sigue_siendo_desconocido_no_cero(tmp_path, monkeypatch):
+    job_store, progreso_worker = _modulos_del_worker()
+    cola, job_id = _cola_con_un_trabajo(tmp_path, job_store)
+    monkeypatch.setattr(progreso_worker, "aplicado_en_el_acta", lambda ws, ids: None)
+
+    _control(progreso_worker, cola, job_id).progreso(_estado_de_por_lotes(1, 4))
+
+    pr = progreso_del_trabajo(job_store.get_job(job_id, db_path=cola))
+    assert pr["fragmentos_hechos"] == 1 and pr["porcentaje"] == 25
+    assert pr["entidades_aplicadas"] is None
+    assert pr["relaciones_aplicadas"] is None
+    assert pr["en_revision"] == 1  # sólo lo que sí se sabe (identidad)
+
+
+def test_la_columna_progress_json_manda_sobre_el_result():
+    v1 = {"version": 1, "fragmentos": {"hechos": 7, "total": 7},
+          "entidades": {}, "relaciones": {}}
+    pr = progreso_del_trabajo(_job(
+        status="complete", progress_json=json.dumps(v1),
+        result={"progreso": {"fragmentos_hechos": 1, "fragmentos_total": 7}}))
+    assert pr["fragmentos_hechos"] == 7 and pr["porcentaje"] == 100
+
+
+def test_el_result_progreso_v1_del_handler_tambien_se_aplana():
+    v1 = {"version": 1, "fragmentos": {"hechos": 2, "total": 5},
+          "relaciones": {"propuestas": 3, "aplicadas": 3, "en_revision": 0},
+          "segundos_por_fragmento": {"ultimo": 12.0, "medio": None}}
+    pr = progreso_del_trabajo(_job(status="complete", result={"progreso": v1}))
+    assert pr["fragmentos_hechos"] == 2 and pr["fragmentos_total"] == 5
+    assert pr["relaciones_aplicadas"] == 3 and pr["en_revision"] == 0
+    assert pr["segundos_por_fragmento"] == 12.0

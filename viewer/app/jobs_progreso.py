@@ -12,13 +12,21 @@ DE DÓNDE SE LEE (sin inventar nada)
 -----------------------------------
 El bloque `progreso` se busca, en este orden, en:
 
-1. la columna/clave `progreso` del propio trabajo (dict o JSON), si el worker
-   la publica ahí;
-2. `result.progreso` (el acuse que deja el handler al terminar o mientras
-   corre);
-3. `result.resumen.progreso`.
+1. la columna `progress_json` de la cola (`jobs.db`), que el worker
+   actualiza MIENTRAS la ingesta por fragmentos corre (carril B,
+   `data-engine/app/jobs/progreso.py`, formato v1);
+2. la clave `progreso` del propio trabajo (dict o JSON);
+3. `result.progreso` (el acuse que deja el handler al terminar: la misma
+   foto v1 del último progreso publicado);
+4. `result.resumen.progreso`.
 
-Claves previstas (las escribe el worker; si faltan, la pantalla pinta «—»):
+El formato v1 del worker es ANIDADO (`fragmentos.hechos`,
+`entidades.aplicadas`, `segundos_por_fragmento.medio`...); `aplanar_v1` lo
+traduce a las claves planas de abajo sin inventar nada: lo que el worker
+publica como `null` (p. ej. `aplicadas` cuando el acta no se pudo leer) sigue
+siendo `None`, nunca «0».
+
+Claves de la pantalla (si faltan, pinta «—»):
 
     fragmentos_hechos, fragmentos_total,
     entidades_propuestas, entidades_aplicadas,
@@ -129,10 +137,49 @@ def _codigos(valor: Any) -> list[str]:
     return salida
 
 
-def bloque_de_progreso(job: dict) -> Optional[dict]:
-    """El bloque `progreso` crudo que publicó el worker, o `None`."""
-    if not isinstance(job, dict):
-        return None
+def es_v1(bloque: Any) -> bool:
+    """¿Es el formato ANIDADO que publica el worker (`jobs/progreso.py`)?"""
+    return isinstance(bloque, dict) and (
+        bloque.get("version") == 1 or isinstance(bloque.get("fragmentos"), dict))
+
+
+def aplanar_v1(doc: dict) -> dict:
+    """El progreso v1 del worker (anidado) con las claves planas de la web.
+
+    Sólo traduce: un `null` del worker sigue siendo `None`. `en_revision` es
+    lo que la política dejó a una persona (relaciones del acta) más las altas
+    que esperan revisión de identidad; si ninguno de los dos se sabe, `None`.
+    `segundos_por_fragmento` es la media; sin media, el último.
+    """
+    def sub(nombre: str) -> dict:
+        valor = doc.get(nombre)
+        return valor if isinstance(valor, dict) else {}
+
+    fragmentos, entidades = sub("fragmentos"), sub("entidades")
+    relaciones, segundos = sub("relaciones"), sub("segundos_por_fragmento")
+    revision = [v for v in (_entero(relaciones.get("en_revision")),
+                            _entero(entidades.get("en_revision_de_identidad")))
+                if v is not None]
+    medio = segundos.get("medio")
+    return {
+        "fragmentos_hechos": fragmentos.get("hechos"),
+        "fragmentos_total": fragmentos.get("total"),
+        "entidades_propuestas": entidades.get("propuestas"),
+        "entidades_aplicadas": entidades.get("aplicadas"),
+        "relaciones_propuestas": relaciones.get("propuestas"),
+        "relaciones_aplicadas": relaciones.get("aplicadas"),
+        "en_revision": sum(revision) if revision else None,
+        "proveedor": doc.get("proveedor"),
+        "modelo": doc.get("modelo"),
+        "segundos_por_fragmento": medio if medio is not None else segundos.get("ultimo"),
+        "errores": doc.get("errores"),
+    }
+
+
+def _bloque_crudo(job: dict) -> Optional[dict]:
+    columna = _como_dict(job.get("progress_json"))
+    if columna is not None:
+        return columna
     propio = _como_dict(job.get("progreso"))
     if propio is not None:
         return propio
@@ -146,6 +193,20 @@ def bloque_de_progreso(job: dict) -> Optional[dict]:
     if resumen is not None:
         return _como_dict(resumen.get("progreso"))
     return None
+
+
+def bloque_de_progreso(job: dict) -> Optional[dict]:
+    """El bloque `progreso` que publicó el worker, con claves PLANAS, o `None`.
+
+    El v1 anidado de la columna `progress_json` (o de `result.progreso`) se
+    aplana con `aplanar_v1`; un bloque ya plano se devuelve tal cual.
+    """
+    if not isinstance(job, dict):
+        return None
+    bloque = _bloque_crudo(job)
+    if bloque is not None and es_v1(bloque):
+        return aplanar_v1(bloque)
+    return bloque
 
 
 def progreso_del_trabajo(job: dict) -> dict:
@@ -195,5 +256,5 @@ def texto(valor: Any) -> str:
 
 __all__ = [
     "CLAVES", "CLAVES_ENTERAS", "ESTADOS_EN_CURSO", "ESTADOS_INTERRUMPIDOS",
-    "bloque_de_progreso", "progreso_del_trabajo", "texto",
+    "aplanar_v1", "bloque_de_progreso", "es_v1", "progreso_del_trabajo", "texto",
 ]
