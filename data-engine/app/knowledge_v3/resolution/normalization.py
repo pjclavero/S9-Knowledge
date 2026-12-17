@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from typing import Iterable
 
 #: Caracteres que separan palabras. Se sustituyen por espacio antes de dividir.
 _SEPARATORS = re.compile(r"[\s_\-‐-―/\\|,;:.!?¡¿\"'’`()\[\]{}<>*«»]+")
@@ -111,7 +112,68 @@ def strip_leading_determiners(normalized: str) -> str:
     return " ".join(parts[i:])
 
 
-def surface_variants(text: str) -> tuple[str, ...]:
+#: Determinantes PLURALES: solo detras de uno de ellos se prueba la forma
+#: singular ("los Escorpiones" -> "escorpion"). Sin determinante plural no se
+#: singulariza nada: "Marcus" no es el plural de nadie.
+PLURAL_DETERMINERS: frozenset[str] = frozenset({"los", "las", "unos", "unas"})
+
+#: Preposiciones que impiden recortar un tratamiento: "senor de los cuervos"
+#: no es "de los cuervos", y "rey del norte" no es "del norte".
+_TITLE_BLOCKERS: frozenset[str] = frozenset({"de", "del", "of", "y", "e", "and"})
+
+_VOWELS = frozenset("aeiou")
+
+
+def _title_keys(honorifics: Iterable[str] | None) -> tuple[tuple[str, ...], ...]:
+    """Tratamientos normalizados como secuencias de tokens, los largos primero."""
+    from ..generic_ontology import GENERIC_HONORIFICS  # noqa: PLC0415 - sin ciclos
+
+    claves = {tuple(normalize_surface(h).split()) for h in GENERIC_HONORIFICS}
+    for h in honorifics or ():
+        clave = tuple(normalize_surface(h).split())
+        if clave:
+            claves.add(clave)
+    return tuple(sorted((c for c in claves if c), key=lambda c: (-len(c), c)))
+
+
+def strip_leading_title(normalized: str, honorifics: Iterable[str] | None = None) -> str:
+    """Quita UN tratamiento inicial ("lord kael" -> "kael"), si deja un nombre.
+
+    Tratamientos: los genericos del nucleo (`generic_ontology.GENERIC_HONORIFICS`)
+    mas los TITULOS DEL PERFIL del juego (`GameProfile.titles`, dato, no
+    codigo). No recorta si no queda nada detras ni si lo que queda empieza por
+    preposicion o conjuncion ("senor de los cuervos" se queda como esta).
+    """
+    parts = normalized.split()
+    for clave in _title_keys(honorifics):
+        n = len(clave)
+        if len(parts) > n and tuple(parts[:n]) == clave and parts[n] not in _TITLE_BLOCKERS:
+            return " ".join(parts[n:])
+    return normalized
+
+
+def singular_variant(normalized: str) -> str:
+    """Singular de un nombre de UNA palabra en plural espanol, o la misma cadena.
+
+    Reglas de la lengua, no de un juego: vocal + `s` -> sin `s` ("grullas" ->
+    "grulla"); consonante + `es` -> sin `es` ("escorpiones" -> "escorpion").
+    Solo para una palabra y de al menos cinco letras: los nombres compuestos
+    no se tocan.
+    """
+    parts = normalized.split()
+    if len(parts) != 1 or len(parts[0]) < 5:
+        return normalized
+    word = parts[0]
+    if word.endswith("es") and word[-3] not in _VOWELS:
+        return word[:-2]
+    if word.endswith("s") and word[-2] in _VOWELS:
+        return word[:-1]
+    return normalized
+
+
+def surface_variants(
+    text: str, *, honorifics: Iterable[str] | None = None
+) -> tuple[str, ...]:
     """Formas normalizadas de una superficie, la literal SIEMPRE primero.
 
     Existe porque la superficie que produce el extractor y el nombre que guarda
@@ -129,14 +191,36 @@ def surface_variants(text: str) -> tuple[str, ...]:
     regla de ambiguedad las ve a las dos y la decision sigue siendo `REVIEW`.
 
     Orden estable y sin duplicados: la literal manda, la variante acompana.
+
+    Dos variantes mas, con la MISMA garantia (se anaden, no sustituyen; no
+    tocan umbrales ni ambiguedad):
+
+    * sin tratamiento inicial: "Lord Kael", "el capitan Rhys" -> "kael",
+      "rhys" (`strip_leading_title`; los titulos propios de un juego llegan
+      en `honorifics`, desde su perfil);
+    * singular, solo detras de un determinante plural y para una palabra:
+      "los Escorpiones" -> "escorpion" (`singular_variant`).
+
+    Todas las variantes son estrictamente mas cortas que la literal, asi que
+    la superficie primaria del grupo (la mas larga) y los identificadores que
+    se derivan de ella no cambian.
     """
     base = normalize_surface(text)
     if not base:
         return ()
+    out = [base]
     stripped = strip_leading_determiners(base)
     if stripped and stripped != base:
-        return (base, stripped)
-    return (base,)
+        out.append(stripped)
+    sin_titulo = strip_leading_title(stripped or base, honorifics)
+    if sin_titulo and sin_titulo not in out:
+        out.append(sin_titulo)
+    primero = base.split()[0]
+    if primero in PLURAL_DETERMINERS and stripped != base:
+        singular = singular_variant(stripped)
+        if singular and singular not in out:
+            out.append(singular)
+    return tuple(out)
 
 
 __all__ = [
@@ -149,4 +233,7 @@ __all__ = [
     "LEADING_DETERMINERS",
     "strip_leading_determiners",
     "surface_variants",
+    "PLURAL_DETERMINERS",
+    "strip_leading_title",
+    "singular_variant",
 ]

@@ -34,36 +34,24 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional, Sequence
 
 from ..contracts import SourceEpisode
+from ..generic_ontology import (
+    CORE_PREDICATE_DEFINITIONS,
+    GENERIC_RELATION,
+    NON_CONFUSABLE,
+    render_subtypes,
+)
 from .base import ALLOWED_ENTITY_TYPES
 from .text import EvidenceIndex
 
 #: Version del compilador de ontologia. Va en la traza: dos ejecuciones con
 #: prompts distintos no son comparables, y hay que poder verlo en el informe.
-ONTOLOGY_PROMPT_VERSION = "1.2.0"
+#: 1.3.0: subtipos de entidad con etiqueta original, `relation_label` para lo
+#: que ningun predicado describe y definiciones del nucleo generico.
+ONTOLOGY_PROMPT_VERSION = "1.3.0"
 
-#: Definiciones del nucleo comun. Son ONTOLOGICAS (que significa el predicado),
-#: no instrucciones de estilo: describen la relacion, no como contestar.
-CORE_PREDICATE_DEFINITIONS: dict[str, str] = {
-    "MEMBER_OF": "el sujeto pertenece al grupo, casa u organizacion del objeto",
-    "HAS_MEMBER": "el grupo sujeto cuenta al objeto entre sus miembros",
-    "LEADS": "el sujeto dirige, manda o encabeza al objeto",
-    "LED_BY": "el grupo sujeto esta dirigido por el objeto",
-    "RULES": "el sujeto gobierna el territorio o dominio del objeto",
-    "LOCATED_IN": "el sujeto se encuentra fisicamente dentro del lugar objeto",
-    "LIVES_IN": "el sujeto reside habitualmente en el lugar objeto",
-    "ALLY_OF": "sujeto y objeto estan aliados; la relacion vale en los dos sentidos",
-    "RIVAL_OF": "sujeto y objeto se oponen o compiten; vale en los dos sentidos",
-    "ENEMY_OF": "sujeto y objeto son enemigos declarados; vale en los dos sentidos",
-    "SIBLING_OF": "sujeto y objeto son hermanos; vale en los dos sentidos",
-    "PARENT_OF": "el sujeto es progenitor del objeto",
-    "CHILD_OF": "el sujeto es descendiente directo del objeto",
-    "OWNS": "el sujeto posee el objeto",
-    "OWNED_BY": "el sujeto pertenece como propiedad al objeto",
-    "SERVES": "el sujeto sirve o jura lealtad al objeto sin ser necesariamente miembro",
-    "KILLED": "el sujeto dio muerte al objeto",
-    "FOUNDED": "el sujeto fundo o creo el objeto",
-    "WORKS_FOR": "el sujeto trabaja para el objeto sin afirmar pertenencia formal",
-}
+# `CORE_PREDICATE_DEFINITIONS` vive en `knowledge_v3.generic_ontology` (una
+# sola fuente para el perfil efectivo y para el prompt) y se reexporta aqui con
+# el mismo nombre de siempre.
 
 
 @dataclass(frozen=True)
@@ -131,10 +119,22 @@ class OntologySpec:
             f"ONTOLOGIA DEL WORKSPACE (perfil {self.profile_id}, v{self.version})",
             "",
             f"TIPOS DE ENTIDAD PERMITIDOS: {', '.join(self.entity_types)}",
+            "SUBTIPOS (si la entidad es de uno de estos, pon en 'type' el tipo de la "
+            "derecha y en 'type_label' el subtipo o tu propia etiqueta; si no encaja en "
+            "ninguno, deja 'type_candidates' vacio y escribe igualmente 'type_label'): "
+            + render_subtypes(),
             "",
-            "PREDICADOS PERMITIDOS (elige SOLO de esta lista, o abstente):",
+            "PREDICADOS PERMITIDOS (elige de esta lista, o abstente):",
         ]
         lineas.extend(p.render() for p in self.predicates)
+        if GENERIC_RELATION in self.predicate_names:
+            lineas += [
+                "",
+                f"Si el texto AFIRMA una relacion entre dos entidades mencionadas y ningun "
+                f"predicado especifico la describe, NO la omitas: usa {GENERIC_RELATION} "
+                "y escribe en 'relation_label' tu etiqueta breve (p. ej. 'mentor_de'). "
+                f"Nunca uses {GENERIC_RELATION} si un predicado especifico encaja.",
+            ]
         if self.known_entities:
             conocidas = [
                 f"{name} ({etype})" if etype else name
@@ -193,12 +193,18 @@ def _confusables(entry: dict, todos: Sequence[dict]) -> tuple[str, ...]:
     razon para preferir uno.
     """
     nombre = entry["predicate"]
+    # Los predicados que abarcan TODOS los tipos (`RELATED_TO`, `ALIAS_OF`)
+    # comparten hueco con cualquiera; listarlos como alternativa obligatoria de
+    # cada predicado empujaria al modelo a ponerlos de segundo candidato por
+    # sistema. Ni se proponen como confundibles ni reciben confundibles.
+    if nombre in NON_CONFUSABLE:
+        return ()
     dom, rng = set(entry["domain"]), set(entry["range"])
     fuera: set[str] = set()
     if entry.get("inverse_of"):
         fuera.add(str(entry["inverse_of"]))
     for otro in todos:
-        if otro["predicate"] == nombre:
+        if otro["predicate"] == nombre or otro["predicate"] in NON_CONFUSABLE:
             continue
         odom, orng = set(otro["domain"]), set(otro["range"])
         if (dom & odom and rng & orng) or (dom & orng and rng & odom):
@@ -294,7 +300,12 @@ SYSTEM_PROMPT = (
     "2. No inventas identificadores, ni offsets, ni fechas, ni entidades. Tu unica "
     "prueba admisible es una CITA literal del texto.\n"
     "3. Los predicados salen SOLO de la ontologia que se te da. Si ninguno encaja, "
-    "no elijas 'el mas parecido': abstente y explica por que.\n"
+    "no elijas 'el mas parecido': usa el predicado generico si la ontologia lo "
+    "ofrece (con tu etiqueta en 'relation_label'), o abstente y explica por que. "
+    "Una relacion solo existe si sus DOS entidades aparecen en el texto y la "
+    "'evidence_quote' es la frase literal que la afirma. Lo mismo con los tipos: "
+    "un tipo que no esta en la lista no se descarta, se proyecta sobre el permitido "
+    "mas cercano y su nombre original va en 'type_label'.\n"
     "4. OBLIGATORIO: 'predicate_candidates' lleva AL MENOS DOS predicados cuando la "
     "lectura admita mas de una. Y casi siempre admite mas de una: cada predicado de "
     "la ontologia trae su lista de confundibles, y si el que has elegido tiene "
@@ -355,11 +366,13 @@ RESPONSE_SCHEMA = """{
   "mentions": [
     {"local_ref": "m1", "surface": "texto literal del texto",
      "type_candidates": [{"type": "Character", "confidence": 0.0}],
+     "type_label": "subtipo o etiqueta original, si la hay",
      "evidence_quote": "frase literal del texto que contiene la superficie"}
   ],
   "claims": [
     {"subject_ref": "m1", "object_ref": "m2",
      "relation_phrase": "frase literal que expresa la relacion",
+     "relation_label": "tu etiqueta breve de la relacion, solo con el predicado generico",
      "predicate_candidates": [{"predicate": "PREDICADO_DE_LA_ONTOLOGIA", "confidence": 0.0},
                               {"predicate": "SEGUNDO_PREDICADO_CONFUNDIBLE", "confidence": 0.0}],
      "direction_candidates": [{"direction": "SUBJECT_TO_OBJECT", "confidence": 0.0},

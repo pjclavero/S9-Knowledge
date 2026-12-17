@@ -106,7 +106,7 @@ class EntityResolver:
         """Resuelve un grupo de menciones y emite su `EntityResolution`."""
         cfg = self.config
         envelope = _read_envelope(request.mentions)
-        ctx = _build_context(request, envelope)
+        ctx = _build_context(request, envelope, honorifics=cfg.honorifics)
         ctx.entities = tuple(
             self.catalog.entities(envelope.workspace, partida_scope=envelope.partida_id)
         )
@@ -325,7 +325,12 @@ def _read_envelope(mentions: Sequence[EntityMention]) -> _Envelope:
     )
 
 
-def _build_context(request: ResolutionRequest, envelope: _Envelope) -> CascadeContext:
+def _build_context(
+    request: ResolutionRequest,
+    envelope: _Envelope,
+    *,
+    honorifics: frozenset[str] = frozenset(),
+) -> CascadeContext:
     surfaces = tuple(m.surface for m in request.mentions)
     # Cada mencion aporta su forma literal normalizada Y, si la superficie viene
     # encabezada por un determinante ("la Marea Negra", "del Consejo de Umbra"),
@@ -339,7 +344,9 @@ def _build_context(request: ResolutionRequest, envelope: _Envelope) -> CascadeCo
             [
                 form
                 for m in request.mentions
-                for form in surface_variants(m.normalized_surface or m.surface)
+                for form in surface_variants(
+                    m.normalized_surface or m.surface, honorifics=honorifics
+                )
             ]
         )
     )
@@ -351,6 +358,7 @@ def _build_context(request: ResolutionRequest, envelope: _Envelope) -> CascadeCo
         mention_confidence=aggregate_confidence(request.mentions),
         context_entity_ids=request.context_entity_ids,
         partida_scope=envelope.partida_id,
+        honorifics=tuple(sorted(honorifics)),
     )
 
 

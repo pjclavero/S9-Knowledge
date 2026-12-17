@@ -19,6 +19,19 @@ Configuraciones (dosier del bloque):
     python -m knowledge_v3.extraction.semantic_bench --config C1 --cache runs/c1.json
     S9K_NVIDIA_API_KEY=... python -m knowledge_v3.extraction.semantic_bench --config C2
 
+MEDICION DE CIERRE (carril A, motor generico): la ingesta real usa el perfil
+EFECTIVO (nucleo generico + perfil) y un juego nuevo llega sin glosario. Cada
+informe lleva `quality_gate` contra los criterios ORIGINALES del archivado 34
+(`ORIGINAL_QUALITY_CRITERIA`), y `--exigir-criterios` convierte un FAIL en rc=3:
+
+    cd data-engine/app
+    python -m knowledge_v3.extraction.semantic_bench --config A --config C1 \\
+        --perfil-efectivo --cache runs/cierre-c1.json --out runs/cierre-con-glosario.json \\
+        --exigir-criterios
+    python -m knowledge_v3.extraction.semantic_bench --config A --config C1 \\
+        --perfil-efectivo --sin-glosario --cache runs/cierre-c1-sg.json \\
+        --out runs/cierre-sin-glosario.json --exigir-criterios
+
 NUNCA toca `heldout`: el split esta cableado a `dev` y cambiarlo exige tocar
 esta linea, que es justo lo que se quiere que cueste.
 """
@@ -60,24 +73,110 @@ CONFIGS = ("A", "C1", "C2", "D", "D-R")
 # --------------------------------------------------------------------------
 # Contexto a partir del gold
 # --------------------------------------------------------------------------
-def build_context(gold: GoldDataset, *, profile_id: str = "generic") -> ExtractionContext:
+def build_context(
+    gold: GoldDataset,
+    *,
+    profile_id: str = "generic",
+    effective: bool = False,
+    without_glossary: bool = False,
+) -> ExtractionContext:
     """`ExtractionContext` con los documentos gold, SIN sus menciones ni claims.
 
     Se cargan episodios, fragmentos y perfil: exactamente lo que un extractor
     ve en produccion. El lexico sale del PERFIL, no del catalogo de entidades
     del benchmark: alimentar al extractor con las respuestas seria medir otra
     cosa.
+
+    `effective=True`: el perfil del gold se une al NUCLEO generico
+    (`generic_ontology.effective_profile_doc`), que es lo que hace la ingesta
+    real del producto (`ingest_cli.run_ingest`). Sin el, se mide el perfil
+    del gold tal cual, como siempre.
+
+    `without_glossary=True`: lexico vacio. Mide el caso del juego nuevo, sin
+    glosario ni alias: el extractor semantico es entonces la via principal.
     """
     episodes = [SourceEpisode.from_dict(dict(e), validate=False) for e in gold.episodes]
     fragments = [EvidenceFragment.from_dict(dict(f), validate=False) for f in gold.fragments]
-    profile = GameProfile.from_dict(dict(gold.profiles[profile_id]), validate=False)
+    doc = dict(gold.profiles[profile_id])
+    if effective:
+        from ..generic_ontology import effective_profile_doc  # noqa: PLC0415
+
+        doc = effective_profile_doc(doc)
+    profile = GameProfile.from_dict(doc, validate=False)
     return ExtractionContext(
         workspace=episodes[0].workspace,
         episodes=episodes,
         fragments=fragments,
         profile=profile,
-        lexicon=Lexicon.from_profile(profile),
+        lexicon=Lexicon() if without_glossary else Lexicon.from_profile(profile),
     )
+
+
+#: CRITERIOS DE CALIDAD ORIGINALES del extractor, recuperados de
+#: `docs/archivados/34-extractor-quality-benchmark-results.md` (§ "Contra
+#: umbrales" y "Criterios de desbloqueo de la primera ingesta"). No se
+#: inventan aqui ni se rebajan: son los mismos numeros.
+#:
+#:   entidades   P >= 0.85 · R >= 0.70 · F1 >= 0.75
+#:   relaciones  P >= 0.75 · R >= 0.60
+#:   sin evidencia = 0 · argumentos inventados = 0 · superficies inventadas = 0
+ORIGINAL_QUALITY_CRITERIA: dict[str, tuple[str, float]] = {
+    "entities_precision": (">=", 0.85),
+    "entities_recall": (">=", 0.70),
+    "entities_f1": (">=", 0.75),
+    "relations_precision": (">=", 0.75),
+    "relations_recall": (">=", 0.60),
+    "claims_without_evidence": ("==", 0),
+    "claims_with_invented_arguments": ("==", 0),
+    "hallucinated_surfaces": ("==", 0),
+}
+
+
+def _f1(p: Optional[float], r: Optional[float]) -> Optional[float]:
+    if p is None or r is None or (p + r) == 0:
+        return None
+    return round(2 * p * r / (p + r), 4)
+
+
+def quality_gate(metrics: dict[str, Any]) -> dict[str, Any]:
+    """Veredicto contra `ORIGINAL_QUALITY_CRITERIA` a partir de `block_metrics`.
+
+    Una metrica que no se pudo calcular (`None`) NO pasa: un hueco no es un
+    aprobado. El veredicto es `PASS` solo si TODOS los criterios pasan.
+    """
+    menciones = metrics.get("mentions") or {}
+    claims = metrics.get("claims") or {}
+    propuestos = claims.get("predicted_active", 0) + claims.get("predicted_abstained", 0)
+    anclados = claims.get("evidence_anchored")
+    valores: dict[str, Any] = {
+        "entities_precision": menciones.get("precision"),
+        "entities_recall": menciones.get("recall"),
+        "entities_f1": _f1(menciones.get("precision"), menciones.get("recall")),
+        "relations_precision": claims.get("precision"),
+        "relations_recall": claims.get("recall"),
+        "claims_without_evidence": (
+            None if anclados is None else max(0, propuestos - int(anclados))
+        ),
+        "claims_with_invented_arguments": claims.get("claims_with_invented_arguments"),
+        "hallucinated_surfaces": menciones.get("hallucinated_surfaces"),
+    }
+    detalle: dict[str, Any] = {}
+    for nombre, (op, umbral) in ORIGINAL_QUALITY_CRITERIA.items():
+        valor = valores.get(nombre)
+        if isinstance(valor, (list, tuple, set)):
+            valor = len(valor)
+        if valor is None:
+            ok = False
+        elif op == ">=":
+            ok = float(valor) >= umbral
+        else:
+            ok = float(valor) == umbral
+        detalle[nombre] = {"value": valor, "op": op, "threshold": umbral, "pass": ok}
+    return {
+        "source": "docs/archivados/34-extractor-quality-benchmark-results.md",
+        "verdict": "PASS" if all(d["pass"] for d in detalle.values()) else "FAIL",
+        "criteria": detalle,
+    }
 
 
 # --------------------------------------------------------------------------
@@ -533,6 +632,7 @@ def score(result: RunResult, gold: GoldDataset, ctx: ExtractionContext) -> dict[
     bundle = to_bundle(result, ctx)
     config = MatchConfig(symmetric_predicates=gold.symmetric_predicates)
     informe = harness_run(gold, bundle, config=config)
+    metricas = block_metrics(gold, bundle, config, ctx.lexicon)
     diagnosticos: dict[str, int] = {}
     for d in result.output.diagnostics:
         diagnosticos[d.code] = diagnosticos.get(d.code, 0) + 1
@@ -542,7 +642,8 @@ def score(result: RunResult, gold: GoldDataset, ctx: ExtractionContext) -> dict[
         "model": result.model,
         "wall_ms": result.wall_ms,
         "harness_extractor": informe["extractor"],
-        "block_metrics": block_metrics(gold, bundle, config, ctx.lexicon),
+        "block_metrics": metricas,
+        "quality_gate": quality_gate(metricas),
         "performance": result.performance or {"status": "not_evaluated", "reason": "sin proveedor"},
         "diagnostics": dict(sorted(diagnosticos.items())),
     }
@@ -557,10 +658,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--cache", type=Path, default=None, help="cache de respuestas del modelo")
     parser.add_argument("--mock", action="store_true", help="puerto guionizado (sin red)")
     parser.add_argument("--out", type=Path, default=None, help="fichero JSON de salida")
+    parser.add_argument(
+        "--perfil-efectivo", dest="perfil_efectivo", action="store_true",
+        help="une el perfil del gold al nucleo generico, como la ingesta real",
+    )
+    parser.add_argument(
+        "--sin-glosario", dest="sin_glosario", action="store_true",
+        help="lexico vacio: el caso del juego nuevo sin glosario",
+    )
+    parser.add_argument(
+        "--exigir-criterios", dest="exigir_criterios", action="store_true",
+        help="rc=3 si algun informe no cumple ORIGINAL_QUALITY_CRITERIA",
+    )
     args = parser.parse_args(argv)
 
     gold = load_gold(SPLIT)
-    ctx = build_context(gold)
+    ctx = build_context(
+        gold, effective=args.perfil_efectivo, without_glossary=args.sin_glosario
+    )
     resultados: dict[str, RunResult] = {}
     informes = []
     for config in args.config:
@@ -580,10 +695,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(
             json.dumps(
-                {"split": SPLIT, "reports": informes}, ensure_ascii=False, indent=1, sort_keys=True
+                {
+                    "split": SPLIT,
+                    "reports": informes,
+                    "perfil_efectivo": bool(args.perfil_efectivo),
+                    "sin_glosario": bool(args.sin_glosario),
+                },
+                ensure_ascii=False,
+                indent=1,
+                sort_keys=True,
             ),
             encoding="utf-8",
         )
+    if args.exigir_criterios and any(
+        i["quality_gate"]["verdict"] != "PASS" for i in informes
+    ):
+        # La puerta de calidad ORIGINAL no se cumple: el rc lo dice, para que
+        # nadie lea un informe en FAIL como una medicion aprobada.
+        return 3
     return 0
 
 
@@ -595,6 +724,8 @@ __all__ = [
     "block_metrics",
     "build_context",
     "negation_metrics",
+    "ORIGINAL_QUALITY_CRITERIA",
+    "quality_gate",
     "make_port",
     "run_config",
     "score",

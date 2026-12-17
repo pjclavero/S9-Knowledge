@@ -41,7 +41,7 @@ from .catalog import CatalogEntity, EntityCatalog
 from .config import ResolutionConfig
 from .glossary import GlossarySource
 from .history import HistoryEntry, ResolutionHistory
-from .normalization import normalize_surface
+from .normalization import normalize_surface, strip_leading_title
 from .similarity import SurfaceSimilarity
 
 # -- Codigos de razon -------------------------------------------------------
@@ -144,6 +144,10 @@ class CascadeContext:
     #: Ambito de partida de la mencion que se resuelve (M2). `None` = capa
     #: juego compartida. Ver `filter_partida_scope` para la regla exacta.
     partida_scope: str | None = None
+    #: Tratamientos propios del juego (`ResolutionConfig.honorifics`). Sirven
+    #: para que una entidad del grafo nombrada CON tratamiento ("Lord Kael")
+    #: sea alcanzable desde una mencion sin el ("Kael"). Ver `step_alias`.
+    honorifics: tuple[str, ...] = ()
 
     @property
     def primary_surface(self) -> str:
@@ -286,6 +290,15 @@ def step_alias(ctx: CascadeContext, cfg: ResolutionConfig, **_: object) -> list[
     surfaces = set(ctx.normalized_surfaces)
     for entity in ctx.entities:
         matched = sorted(entity.normalized_aliases & surfaces)
+        if not matched and entity.normalized_name:
+            # El nombre del GRAFO puede llevar el tratamiento ("Lord Kael") y la
+            # mencion no ("Kael"): su forma sin tratamiento cuenta como alias.
+            # Solo el tratamiento (genericos + titulos del perfil); ni
+            # determinantes ni plurales del lado del grafo. Mismo workspace
+            # siempre: `ctx.entities` ya viene filtrado (INVARIANTE 1).
+            sin_titulo = strip_leading_title(entity.normalized_name, ctx.honorifics)
+            if sin_titulo != entity.normalized_name and sin_titulo in surfaces:
+                matched = [sin_titulo]
         if matched:
             hits.append(
                 SignalHit(entity.entity_id, "alias", cfg.alias_score, R_EXACT_ALIAS, matched[0])

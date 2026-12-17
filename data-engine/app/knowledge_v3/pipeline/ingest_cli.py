@@ -83,7 +83,13 @@ menciones salen del GLOSARIO (alias del perfil + nombres del catalogo) o del
 patron `<titulo declarado> <Nombre Propio>` (defecto D-6, `docs/v3/11-e2e.md`).
 Por eso el CLI pide un perfil y admite un catalogo, y por eso, cuando el
 glosario queda vacio, lo DECLARA (`SIN_GLOSARIO`) en vez de publicar un cero
-mudo.
+mudo. Con el extractor semantico activo, `SIN_GLOSARIO` es solo un aviso: el
+modelo es la via principal y el glosario, opcional.
+
+El perfil que entra en la cadena es el EFECTIVO
+(`generic_ontology.effective_profile`): el perfil del juego unido al nucleo
+generico de tipos y relaciones, para que un juego nuevo no tenga que declarar
+nada antes de que el motor escriba lo que ya sabe leer.
 
 DETERMINISMO
 ------------
@@ -102,6 +108,7 @@ import mimetypes
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -121,7 +128,9 @@ from ..extraction.lexicon import Lexicon, LexiconEntry
 from ..multimodal.base import IngestOptions, SourceInput
 from ..ocr_config import ENV_IDIOMA, IDIOMA_POR_DEFECTO, ConfiguracionOcr
 from ..multimodal.registry import default_registry
+from ..generic_ontology import effective_profile
 from ..resolution.catalog import CatalogEntity, InMemoryEntityCatalog
+from ..resolution.config import DEFAULT_CONFIG as RESOLUTION_DEFAULT
 from .config import LOCAL_WITH_OLLAMA, NO_OLLAMA, PipelineConfig
 from . import bridge
 from .errors import PipelineError
@@ -1035,6 +1044,15 @@ def run_ingest(
         profile = profile_from_doc(profile_doc, workspace=workspace)
     else:
         profile = load_profile(profile_path, workspace=workspace)
+    # EL NUCLEO GENERICO, SIEMPRE. El perfil del juego (el neutro de la
+    # plantilla o uno escrito a mano) se une a la ontologia comun
+    # (`generic_ontology.effective_profile`): un juego nuevo no prepara nada
+    # para que el motor pueda escribir las relaciones que ya sabe leer. Antes,
+    # 8 de las 14 reglas del determinista y la mayoria de las definiciones del
+    # prompt semantico apuntaban a predicados que el perfil neutro no tenia, y
+    # morian como `PREDICATE_NOT_IN_PROFILE`. Un perfil PROPIO conserva sus
+    # restricciones de tipos y sus predicados tal cual.
+    profile = effective_profile(profile)
     ws = profile.workspace
     moment = now or _utc_now()
     ingested = ingested_at or moment
@@ -1119,6 +1137,12 @@ def run_ingest(
         promotions=tuple(promotions),
         catalog=build_catalog(entities, ws),
         lexicon=build_lexicon(entities, profile),
+        # Los TITULOS del perfil son tratamientos del juego: el resolutor los
+        # recorta como variante ("<titulo> Nombre" alcanza a "Nombre"). Dato
+        # del perfil, no codigo; sin titulos, solo los genericos del nucleo.
+        resolution_config=replace(
+            RESOLUTION_DEFAULT, honorifics=frozenset(profile.titles or ())
+        ),
         # El writer solo escribe si el operador lo pidio Y hay driver. Sin
         # `--apply` sigue siendo DRY-RUN aunque la conexion exista, porque el
         # driver tambien se usa para LEER el catalogo.
