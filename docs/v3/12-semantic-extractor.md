@@ -830,3 +830,43 @@ Al incorporar, el visor mira ademas el grafo de ESE momento:
   entero, que es CREATE-only);
 * una entidad que otro fragmento dio de alta mientras tanto se enlaza por su id
   determinista (antes la relacion se escribia sin arista).
+
+### 9.6 Entidades sin relacion (C8)
+
+El sobre de la corrida (`review_export.run_entity_altas`) publica TODAS las
+altas de entidad, no solo las que nombran las propuestas. Antes una entidad que
+el texto ancla pero que no participa en ninguna relacion aceptada no llegaba al
+grafo: de 14 entidades propuestas se escribian 2. Cada alta lleva ahora su
+evidencia (`evidence_fragment_ids`, los fragmentos de sus menciones, que
+viajan en la procedencia del sobre) y su origen (`produced_by`, `providers`);
+las que no nombra ninguna propuesta, `sin_relacion: true`.
+
+La politica 3 (criterio C8) aprueba sola un alta sin relacion cuando:
+
+* el alta es limpia (las mismas reglas que los extremos de C7: tipo, nombre,
+  confianza, motivos de identidad limpios y ningun nombre o alias compartido);
+* la propuso `extract.semantic` y ningun proveedor `external`;
+* sus fragmentos estan en la procedencia de la corrida y el nombre (o un alias)
+  aparece LITERALMENTE en alguno;
+* la visibilidad del sobre es automatica y coincide con la de la ruta (C4).
+
+Entra por el MISMO sellado, APPLY y writer: un `CREATE_ENTITY` atado a una
+decision propia (`decision:alta:<entity_id>`, veredicto `REVIEW` del motor con
+`ENTITY_WITHOUT_RELATION` y `POLICY_AUTO_APPROVED`, y la evidencia del alta).
+Si la entidad ya esta en el grafo no se duplica. Un alta aprobada por una
+persona sin relacion sigue saliendo `ALTA_NOT_REFERENCED`. Limite: una corrida
+sin ninguna propuesta no publica sobre, y sus entidades no se escriben.
+
+### 9.7 Carga en frio del modelo
+
+Con el disco del hipervisor ocupado, cargar el modelo tardo mas de 20 minutos:
+la primera llamada caducaba a los 900 s y su episodio se perdia. El carril de la
+ingesta (`jobs/semantica.CarrilSemantico`) mira `/api/ps` antes de cada llamada:
+si el modelo no esta en memoria pide la carga (`/api/generate` sin prompt, con
+el mismo `num_ctx` y `keep_alive`), sondea cada 15 s y la repite si Ollama la
+aborta, hasta 40 minutos en total por corrida (`ESPERA_DE_CARGA_MAX_S`) y
+siempre dentro del presupuesto. Si una llamada falla y `/api/ps` dice que el
+modelo no esta cargado, espera igual y la repite una vez sin gastar un
+reintento ni contar para el circuito (error `MODELO_EN_CARGA`). Un timeout con
+el modelo ya cargado sigue como antes. `uso_del_modelo` lo cuenta en
+`esperas_de_carga` y `espera_de_carga_ms`, y la ficha del trabajo lo pinta.

@@ -18,7 +18,11 @@ misma forma. Por eso los contextos y los finales son recuentos, no valores.
     carga_ms, prompt_eval_ms, eval_ms, latencia_ms
     contexto_lleno           llamadas con prompt + respuesta al limite de `num_ctx`
     fin                      {"stop": n, "length": n}; `length` = respuesta cortada
-    errores                  {"TIMEOUT": n, "SIN_RESPUESTA": n, "JSON_INVALIDO": n...}
+    errores                  {"TIMEOUT": n, "SIN_RESPUESTA": n, "JSON_INVALIDO": n...};
+                             `MODELO_EN_CARGA` = fallo porque el modelo se estaba
+                             cargando: se espero a la carga y se repitio
+    esperas_de_carga, espera_de_carga_ms   solo si hubo alguna: veces que la
+                             corrida espero a que Ollama cargara el modelo, y cuanto
     recortes                 lo que no cupo en el prompt, sumado; y, si la respuesta
                              se corto por longitud, `respuestas_cortadas`
                              (episodios repartidos en dos) y `partes_perdidas`
@@ -69,6 +73,11 @@ def resumir_uso(runs: Iterable[Any]) -> dict:
             salida["tokens_generados"] += respuesta
             for tiempo in _TIEMPOS:
                 salida[tiempo] += int(llamada.get(tiempo) or 0)
+            if llamada.get("espera_de_carga_ms") is not None:
+                # La corrida espero a que Ollama cargara el modelo (carga en frio).
+                salida["esperas_de_carga"] = salida.get("esperas_de_carga", 0) + 1
+                salida["espera_de_carga_ms"] = (
+                    salida.get("espera_de_carga_ms", 0) + int(llamada["espera_de_carga_ms"]))
             if int(llamada.get("carga_ms") or 0) > UMBRAL_DE_CARGA_MS:
                 salida["cargas_del_modelo"] += 1
             contexto = llamada.get("num_ctx")

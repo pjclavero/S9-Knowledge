@@ -241,7 +241,10 @@ class AceptacionAutomatica:
 
         resumen = dict(resultado.resumen())
         estado = ESTADO_SIN_ACEPTADAS
-        if any(c.veredicto == politica.ACEPTAR_AUTO for c in resultado.clasificaciones):
+        hay_aceptadas = any(
+            c.veredicto == politica.ACEPTAR_AUTO for c in resultado.clasificaciones)
+        # C8: tambien se sella y se aplica con SOLO entidades sin relacion.
+        if hay_aceptadas or getattr(resultado, "altas_sin_relacion", None):
             try:
                 sellado = self.aplicador.sellar(workspace=workspace, job_id=job_id)
                 # LA ENTIDAD YA ESTA: otro fragmento u otro documento la dio de
@@ -279,7 +282,11 @@ class AceptacionAutomatica:
                 # registran igual.
                 log.error("aceptacion automatica sin aplicar en %s: %s", job_id, exc.code)
                 resumen["codigo"] = exc.code
-                estado = ESTADO_ERROR
+                # Solo entidades sin relacion y ninguna por escribir (ya estaban
+                # en el grafo): no es un error, no habia nada que aplicar.
+                estado = (ESTADO_SIN_ACEPTADAS
+                          if not hay_aceptadas and exc.code == "NO_APPLICABLE_PROPOSALS"
+                          else ESTADO_ERROR)
         resumen["decisiones_registradas"] = aprobadas
         excepciones = [
             (c.proposal_id, c.grupo, politica.GRUPO_ETIQUETAS.get(c.grupo, c.grupo),

@@ -562,7 +562,8 @@ ACUSES_DE_EXITO = {
     ),
     "GAME_INGEST_NOTHING_NEW": (
         "No había ningún documento nuevo de ese juego: lo que se puede ingerir "
-        "sin declarar una sesión ya está en la cola o ya se ingirió. El "
+        "sin declarar una sesión ya está en la cola o ya se ingirió con esta "
+        "versión del motor (cuando cambie, se podrá volver a procesar). El "
         "material de una partida se ingiere fuente a fuente, con su sesión de "
         "revelación. No se ha encolado nada."
     ),
@@ -1246,6 +1247,19 @@ def _crear_job(**kwargs) -> str:
     return store.create_job(db_path=db_path, **kwargs)
 
 
+def _version_de_procesado() -> dict:
+    """`{"version_de_procesado": ...}` de la cola de juego, o `{}` si no se sabe."""
+    try:
+        if jobs_client._load_job_store() is None:  # el puente pone el data-engine
+            return {}
+        from jobs import cola_de_juego  # noqa: PLC0415
+
+        version = cola_de_juego.version_de_procesado()
+    except Exception:  # noqa: BLE001 - sin version, el trabajo es «de antes»
+        return {}
+    return {} if version is None else {cola_de_juego.CLAVE_VERSION: version}
+
+
 @router.post(_RUTA_INGESTA, name="chassis_operations_ingesta")
 def solicitar_ingesta(
     request: Request,
@@ -1374,6 +1388,9 @@ def solicitar_ingesta(
                 # ATRIBUCIÓN DURABLE: quién pidió esta ingesta queda en el
                 # propio trabajo, no sólo en un log que rota.
                 "requested_by": quien,
+                # Con qué versión de procesado se pidió: «Procesar todo el
+                # juego» vuelve a procesarla cuando la versión cambie.
+                **_version_de_procesado(),
             },
         )
     except panel_errors.OperatorError as exc:

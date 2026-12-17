@@ -17,7 +17,14 @@ fuentes es del visor)::
         --partida <partida> --sesion <N>
 
 «NUEVO» = sin ningun trabajo `ingest_v3` previo (en cualquier estado salvo
-cancelado o ignorado) de la MISMA ruta en ese juego. Lo que no se encola se
+cancelado o ignorado) de la MISMA ruta en ese juego CON LA MISMA VERSION DE
+PROCESADO (`version_de_procesado`: motor, extractor, prompt del modelo y
+politica de aceptacion). Un documento ya ingerido NO queda bloqueado para
+siempre: cuando cambia cualquiera de esas versiones, la misma orden --y el
+boton «Procesar todo el juego» de la web-- lo vuelve a poner en la cola. Lo
+que esta en la cola o procesandose cuenta siempre, sea de la version que sea:
+repetir la orden no lo duplica. Volver a procesar es seguro: el writer no
+duplica lo que ya esta en el grafo. Lo que no se encola se
 lista con su motivo: ya ingerido, material de una partida sin sesion de
 revelacion declarada (la sesion la declara una persona: docs/90 §7 ter), o de
 otra partida.
@@ -35,6 +42,32 @@ JOB_TYPE = "ingest_v3"
 ESTADOS_QUE_NO_CUENTAN = frozenset({"cancelled", "ignored"})
 
 YA_INGERIDA = "YA_INGERIDA"
+#: Clave del payload con la version de procesado con la que se encolo.
+CLAVE_VERSION = "version_de_procesado"
+#: Estados de un trabajo que AUN NO HA TERMINADO: cuentan sea cual sea su version.
+ESTADOS_EN_CURSO = frozenset({
+    "pending", "ready", "needs_metadata", "processing", "transcribing",
+    "extracting", "running",
+})
+
+
+def version_de_procesado() -> Optional[str]:
+    """Version de lo que decide que sale de un documento, o `None` si no se sabe.
+
+    Motor, extractor, prompt del modelo (ontologia) y politica de aceptacion:
+    si cambia cualquiera, un documento ya procesado puede dar otro resultado.
+    """
+    try:
+        from knowledge_v3.aceptacion import POLITICA_VERSION  # noqa: PLC0415
+        from knowledge_v3.engine.config import ENGINE_VERSION  # noqa: PLC0415
+        from knowledge_v3.extraction.base import EXTRACTOR_VERSION  # noqa: PLC0415
+        from knowledge_v3.extraction.ontology_prompt import (  # noqa: PLC0415
+            ONTOLOGY_PROMPT_VERSION,
+        )
+    except ImportError:
+        return None
+    return (f"motor={ENGINE_VERSION};extractor={EXTRACTOR_VERSION};"
+            f"prompt={ONTOLOGY_PROMPT_VERSION};politica={POLITICA_VERSION}")
 PARTIDA_SIN_SESION = "PARTIDA_SIN_SESION_DECLARADA"
 OTRA_PARTIDA = "OTRA_PARTIDA"
 
@@ -45,8 +78,13 @@ class Plan:
     omitidas: list = field(default_factory=list)  # [(titulo, motivo)]
 
 
-def rutas_ya_ingeridas(trabajos: Iterable[dict]) -> set:
-    """Rutas de fuente con algun trabajo `ingest_v3` que cuenta."""
+def rutas_ya_ingeridas(trabajos: Iterable[dict], version: Optional[str] = None) -> set:
+    """Rutas de fuente con algun trabajo `ingest_v3` que cuenta.
+
+    Con `version`, un trabajo TERMINADO solo cuenta si se encolo con esa misma
+    version de procesado (uno sin version es de antes: no cuenta). Uno que aun
+    no ha terminado cuenta siempre. Sin `version` (no se sabe), todos cuentan.
+    """
     import json  # noqa: PLC0415
 
     rutas = set()
@@ -58,8 +96,12 @@ def rutas_ya_ingeridas(trabajos: Iterable[dict]) -> set:
         except ValueError:
             continue
         ruta = payload.get("source_path") if isinstance(payload, dict) else None
-        if ruta:
-            rutas.add(str(ruta))
+        if not ruta:
+            continue
+        if (version is not None and t.get("status") not in ESTADOS_EN_CURSO
+                and payload.get(CLAVE_VERSION) != version):
+            continue  # procesado con otra version: se puede volver a procesar
+        rutas.add(str(ruta))
     return rutas
 
 
@@ -79,6 +121,9 @@ def payload_de_la_fuente(fuente: Any, *, plano_regla: str, sesion: Optional[int]
         "source_title": fuente.titulo,
         "requested_by": solicitante,
     })
+    version = version_de_procesado()
+    if version is not None:
+        payload[CLAVE_VERSION] = version
     return payload
 
 
@@ -86,7 +131,7 @@ def planificar(fuentes: Iterable[Any], trabajos: Iterable[dict], *, workspace: s
                partida: Optional[str] = None, sesion: Optional[int] = None,
                plano_regla: str = "", solicitante: str = "cli:encolar-juego") -> Plan:
     """Que se encola y que no (y por que). Funcion PURA: no toca la cola."""
-    hechas = rutas_ya_ingeridas(trabajos)
+    hechas = rutas_ya_ingeridas(trabajos, version_de_procesado())
     plan = Plan()
     for fuente in fuentes:
         ambito = fuente.ambito
@@ -156,4 +201,5 @@ def encolar_juego(*, workspace: str, db_path: str, partida: Optional[str] = None
 __all__ = [
     "OTRA_PARTIDA", "PARTIDA_SIN_SESION", "Plan", "YA_INGERIDA", "encolar_juego",
     "payload_de_la_fuente", "planificar", "rutas_ya_ingeridas",
+    "CLAVE_VERSION", "version_de_procesado",
 ]

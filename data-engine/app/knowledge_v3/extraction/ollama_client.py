@@ -164,6 +164,18 @@ class OllamaNoEnviada(OllamaUnavailable):
     como llamada."""
 
 
+class OllamaModeloEnCarga(OllamaUnavailable):
+    """La llamada fallo porque el modelo AUN SE ESTABA CARGANDO, y ya esta en
+    memoria: se puede repetir una vez sin gastar un reintento.
+
+    La levanta el transporte de la corrida (`jobs.semantica.CarrilSemantico`),
+    que es quien mira `/api/ps` y espera a la carga. `espera_ms` es lo que se
+    espero.
+    """
+
+    espera_ms: int = 0
+
+
 class OllamaBadResponse(OllamaError):
     """El servidor respondio algo que no es una respuesta de Ollama."""
 
@@ -172,6 +184,11 @@ def es_timeout(exc: BaseException) -> bool:
     """Plazo vencido, tambien cuando `urllib` lo envuelve en un `URLError`."""
     return isinstance(exc, (TimeoutError, OllamaTimeout)) or isinstance(
         getattr(exc, "reason", None), TimeoutError)
+
+
+#: Clave que el transporte de la corrida anade a la respuesta cruda cuando tuvo
+#: que esperar a que Ollama cargara el modelo antes de enviarla. No es de Ollama.
+CAMPO_ESPERA_DE_CARGA = "_s9k_espera_de_carga_ms"
 
 
 def uso_de_la_respuesta(raw: dict, *, num_ctx: Optional[int], latencia_ms: int) -> dict:
@@ -197,6 +214,10 @@ def uso_de_la_respuesta(raw: dict, *, num_ctx: Optional[int], latencia_ms: int) 
     motivo = raw.get("done_reason")
     if isinstance(motivo, str) and re.fullmatch(r"[a-z_]{1,20}", motivo):
         uso["done_reason"] = motivo
+    espera = raw.get(CAMPO_ESPERA_DE_CARGA)
+    if isinstance(espera, int) and espera >= 0:
+        # El transporte espero a que el modelo se cargara ANTES de esta llamada.
+        uso["espera_de_carga_ms"] = espera
     return uso
 
 
@@ -379,7 +400,11 @@ class OllamaClient:
         last: Optional[OllamaError] = None
         llamadas: list[dict] = []
         started = time.monotonic()
-        for attempt in range(1, max(1, self.config.retries + 1) + 1):
+        intentos = max(1, self.config.retries + 1)
+        repetida_por_carga = False
+        attempt = 0
+        while attempt < intentos:
+            attempt += 1
             self.calls += 1
             inicio = time.monotonic()
             try:
@@ -388,6 +413,19 @@ class OllamaClient:
                     raise OllamaBadResponse("la respuesta no trae el campo 'response'")
             except OllamaNoEnviada as exc:
                 last = exc
+                continue
+            except OllamaModeloEnCarga as exc:
+                # EL MODELO NO ESTABA EN MEMORIA y el transporte ya espero a que
+                # se cargara: el episodio no se pierde. Una sola vez por
+                # peticion, y sin gastar un reintento.
+                last = exc
+                llamadas.append({
+                    "ok": False, "num_ctx": contexto, "error": "MODELO_EN_CARGA",
+                    "espera_de_carga_ms": int(exc.espera_ms or 0),
+                    "latencia_ms": int((time.monotonic() - inicio) * 1000)})
+                if not repetida_por_carga:
+                    repetida_por_carga = True
+                    intentos += 1
                 continue
             except Exception as exc:  # tambien un transporte inyectado que falla de otro modo
                 vencido = es_timeout(exc)
@@ -446,6 +484,8 @@ __all__ = [
     "OllamaClient",
     "OllamaConfig",
     "OllamaError",
+    "OllamaModeloEnCarga",
+    "CAMPO_ESPERA_DE_CARGA",
     "OllamaNoEnviada",
     "OllamaResponse",
     "OllamaTimeout",

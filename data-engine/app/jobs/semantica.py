@@ -65,6 +65,7 @@ from knowledge_v3.extraction.ollama_client import (
     OLLAMA_URL_ENV_VAR,
     OllamaClient,
     OllamaConfig,
+    OllamaModeloEnCarga,
     OllamaNoEnviada,
     OllamaTimeout,
     OllamaUnavailable,
@@ -82,6 +83,14 @@ FRACCION_DEL_PLAZO = 0.9
 
 #: Fallos de transporte SEGUIDOS que abren el circuito (el de la politica).
 UMBRAL_DE_FALLOS_SEGUIDOS = RoutingPolicy().circuit_failure_threshold
+
+#: CARGA EN FRIO. Lo mas que una corrida espera, EN TOTAL, a que Ollama termine
+#: de cargar el modelo en memoria (acotado ademas por su presupuesto). Medido en
+#: produccion: con el disco del hipervisor ocupado la carga paso de 20 minutos,
+#: y Ollama aborta una carga a los 5 (`OLLAMA_LOAD_TIMEOUT`): se vuelve a pedir.
+ESPERA_DE_CARGA_MAX_S = 2400.0
+#: Cada cuanto se vuelve a mirar `/api/ps` mientras se espera.
+SONDEO_DE_CARGA_S = 15.0
 
 #: Motivos (codigos) por los que el circuito queda abierto.
 SIN_RESPUESTA = "SIN_RESPUESTA"
@@ -111,6 +120,9 @@ class CarrilSemantico:
         reloj: Callable[[], float] = time.monotonic,
         techo_por_llamada_s: Optional[float] = None,
         umbral_de_fallos: int = UMBRAL_DE_FALLOS_SEGUIDOS,
+        modelo_cargado: Optional[Callable[[], Optional[bool]]] = None,
+        dormir: Callable[[float], None] = time.sleep,
+        espera_de_carga_max_s: float = ESPERA_DE_CARGA_MAX_S,
     ) -> None:
         self.config = config
         # El transporte REAL se busca en el modulo al construir, no al
@@ -126,7 +138,70 @@ class CarrilSemantico:
         self.llamadas = 0
         #: Fallos de transporte seguidos (un exito la pone a cero).
         self.fallos_seguidos = 0
+        # CARGA EN FRIO: `/api/ps` dice si el modelo esta en memoria. Con un
+        # transporte inyectado (pruebas) no se mira nada salvo que se inyecte
+        # tambien quien lo diga: `None` = no se sabe, y entonces nada cambia.
+        if modelo_cargado is None and transporte is None:
+            def modelo_cargado() -> Optional[bool]:
+                from knowledge_v3.providers import carga  # noqa: PLC0415
+
+                return carga.modelo_cargado_en_ollama(config.url, config.model)
+        self._modelo_cargado = modelo_cargado
+        self._dormir = dormir
+        self._espera_restante = max(0.0, float(espera_de_carga_max_s))
+        #: Veces que se espero a la carga del modelo, y cuanto.
+        self.esperas_de_carga = 0
+        self.espera_de_carga_ms = 0
         self.cliente = OllamaClient(config=config, transport=self._transporte)
+
+    def _cargado(self) -> Optional[bool]:
+        if self._modelo_cargado is None:
+            return None
+        try:
+            return self._modelo_cargado()
+        except Exception:  # noqa: BLE001 - una senal que no se mide no decide nada
+            return None
+
+    def _esperar_carga(self, url: str, payload: dict) -> Optional[tuple]:
+        """Si `/api/ps` dice que el modelo NO esta en memoria, lo carga y espera.
+
+        Devuelve `(ms esperados, cargado)`, o `None` si no hacia falta o no se
+        sabe (sin `/api/ps` no se espera: lo de siempre). La carga se pide con
+        la API nativa (`/api/generate` sin prompt, con el mismo `num_ctx` y
+        `keep_alive`: otro `num_ctx` la repetiria). Si Ollama la aborta, se
+        vuelve a pedir; el disco ya ha leido parte del modelo.
+        """
+        if not str(url).endswith("/api/generate"):
+            return None
+        if self._espera_restante <= 0 or self._cargado() is not False:
+            return None
+        inicio = self._reloj()
+        fin = inicio + min(self._espera_restante, max(0.0, self._limite - inicio))
+        opciones = payload.get("options") if isinstance(payload.get("options"), dict) else {}
+        carga = {"model": payload.get("model"), "stream": False,
+                 "options": {k: opciones[k] for k in ("num_ctx", "num_thread")
+                             if k in opciones}}
+        if payload.get("keep_alive") is not None:
+            carga["keep_alive"] = payload["keep_alive"]
+        log.warning("extractor semantico: el modelo no esta en memoria; se espera a "
+                    "que Ollama lo cargue (hasta %.0f s)", fin - inicio)
+        cargado = False
+        while self._reloj() < fin:
+            try:
+                self._base(url, carga, max(1.0, fin - self._reloj()))
+            except Exception:  # noqa: BLE001 - p. ej. Ollama aborta la carga: se repite
+                pass
+            if self._cargado():
+                cargado = True
+                break
+            self._dormir(max(0.0, min(SONDEO_DE_CARGA_S, fin - self._reloj())))
+        esperado = max(0.0, self._reloj() - inicio)
+        self._espera_restante = max(0.0, self._espera_restante - esperado)
+        self.esperas_de_carga += 1
+        self.espera_de_carga_ms += int(esperado * 1000)
+        log.warning("extractor semantico: espera de carga de %.0f s (%s)", esperado,
+                    "cargado" if cargado else "sin cargar")
+        return int(esperado * 1000), cargado
 
     def _transporte(self, url: str, payload: dict, timeout: float) -> dict:
         if self.caido is not None:
@@ -137,10 +212,27 @@ class CarrilSemantico:
             log.warning("extractor semantico: presupuesto de tiempo agotado; "
                         "el resto de la fuente sigue solo con el determinista")
             raise OllamaNoEnviada("presupuesto de tiempo del extractor semantico agotado")
+        # ANTES de enviar: si el modelo no esta en memoria, la llamada gastaria
+        # su plazo entero esperando a la carga y el episodio se perderia.
+        previa = self._esperar_carga(url, payload)
+        restante = self._limite - self._reloj()
+        if restante <= 0:
+            self.caido = PRESUPUESTO_AGOTADO
+            raise OllamaNoEnviada("presupuesto agotado esperando a que se cargara el modelo")
         self.llamadas += 1
         try:
             respuesta = self._base(url, payload, min(float(timeout), self._techo, restante))
         except Exception as exc:  # noqa: BLE001 - todo fallo de transporte CUENTA
+            # ¿Fallo porque el modelo se estaba cargando? Si `/api/ps` dice que
+            # no esta en memoria, se espera a la carga y la peticion se repite
+            # (`OllamaModeloEnCarga`): no cuenta como fallo de Ollama. Con el
+            # modelo cargado, o sin saberlo, todo sigue como siempre.
+            espera = self._esperar_carga(url, payload)
+            if espera is not None and espera[1]:
+                fallo = OllamaModeloEnCarga(
+                    f"el modelo se estaba cargando ({type(exc).__name__}); ya esta en memoria")
+                fallo.espera_ms = espera[0]
+                raise fallo from None
             self.fallos_seguidos += 1
             if self.fallos_seguidos >= self._umbral:
                 self.caido = SIN_RESPUESTA
@@ -156,6 +248,8 @@ class CarrilSemantico:
             raise (OllamaTimeout if _oc.es_timeout(exc) else OllamaUnavailable)(
                 f"sin respuesta de {_oc.redact_url(url)}: {type(exc).__name__}") from None
         self.fallos_seguidos = 0
+        if previa is not None and isinstance(respuesta, dict):
+            respuesta = {**respuesta, _oc.CAMPO_ESPERA_DE_CARGA: previa[0]}
         return respuesta
 
     def declaracion(self) -> dict:

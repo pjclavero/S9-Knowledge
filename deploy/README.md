@@ -1779,6 +1779,15 @@ sudo runuser -u s9knowledge -- bash -c 'set -a; . /etc/s9-knowledge/viewer.env; 
 
 El botón equivalente en `/panel/operations` es del carril del visor.
 
+**Volver a procesar un juego.** Cada trabajo guarda la versión de procesado con
+la que se encoló (`version_de_procesado`: motor, extractor, prompt del modelo y
+política de aceptación). «Procesar todo el juego» y `encolar-juego` vuelven a
+encolar lo ya ingerido cuando esa versión cambia (los trabajos de antes no la
+llevan, así que la primera vez tras instalar una versión nueva se procesan
+todos); lo que está en la cola o procesándose no se duplica. Un documento suelto
+se vuelve a procesar con «Ingerir una fuente», que nunca ha comprobado si ya se
+ingirió. El writer no duplica lo que ya está en el grafo.
+
 ### Estado compartido con el visor, y permisos
 
 `jobs.db`, el almacén de propuestas y la base de decisiones humanas

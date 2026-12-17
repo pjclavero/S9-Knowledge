@@ -452,7 +452,7 @@ def test_la_identidad_prevista_es_la_que_el_sellado_escribe():
 
 
 def test_cada_criterio_lleva_su_fuente():
-    assert [c[0] for c in A.CRITERIOS] == ["C1", "C2", "C3", "C4", "C5", "C6", "C7"]
+    assert [c[0] for c in A.CRITERIOS] == ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8"]
     assert all(c[2] for c in A.CRITERIOS)
 
 

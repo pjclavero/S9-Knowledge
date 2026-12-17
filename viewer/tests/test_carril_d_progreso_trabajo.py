@@ -311,6 +311,18 @@ def test_la_ficha_pinta_el_consumo_del_modelo_sin_texto_libre():
     assert RUTA_SECRETA not in html
 
 
+def test_la_ficha_pinta_la_espera_a_la_carga_del_modelo():
+    job = jobs_client.redact_job(_job(status="completed", result={"resumen": {
+        "uso_del_modelo": {"llamadas": 2, "errores": {"MODELO_EN_CARGA": 1},
+                           "esperas_de_carga": 2, "espera_de_carga_ms": 1_500_400}}}),
+        _Ambito(False))
+    html = _pinta(job)
+    for clave, valor in (("modelo_esperas_de_carga", "2"),
+                         ("modelo_segundos_esperando_carga", "1500"),
+                         ("modelo_errores", "MODELO_EN_CARGA ×1")):
+        assert f'data-progreso-campo="{clave}">{valor}<' in html, clave
+
+
 def test_sin_consumo_declarado_la_ficha_pinta_guiones():
     html = _pinta(jobs_client.redact_job(_job(), _Ambito(False)))
     assert 'data-progreso-campo="modelo_llamadas">—<' in html

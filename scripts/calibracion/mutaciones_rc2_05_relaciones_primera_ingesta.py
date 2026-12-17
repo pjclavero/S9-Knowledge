@@ -405,9 +405,9 @@ MUTACIONES = [
              ("RC2-05B VARIOS JUEGOS:",)),
     Mutacion("#301 varios juegos: el sellado no le dice a la lectura cual es el juego de la corrida",
              VISOR_APPLY,
-             "            review_plan_mod.observation_request(aprobadas, job_id, altas_aprobadas),\n"
+             "                aprobadas, job_id, altas_aprobadas, run_context=bloque_corrida),\n"
              "            juego=workspace,\n",
-             "            review_plan_mod.observation_request(aprobadas, job_id, altas_aprobadas),\n",
+             "                aprobadas, job_id, altas_aprobadas, run_context=bloque_corrida),\n",
              (_v("test_301_varios_juegos_el_sellado_lee_solo_el_juego_de_la_corrida"),),
              ("RC2-05B VARIOS JUEGOS:",)),
     Mutacion("#301 varios juegos: las acciones del panel no exigen el alcance del gestor",

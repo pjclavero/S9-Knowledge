@@ -25,6 +25,7 @@
     "modelo_tokens_generados", "modelo_segundos_carga", "modelo_segundos_prompt",
     "modelo_segundos_generacion", "modelo_errores", "modelo_texto_recortado",
     "modelo_respuestas_cortadas", "modelo_partes_perdidas",
+    "modelo_esperas_de_carga", "modelo_segundos_esperando_carga",
     "modelo_entidades_omitidas", "diagnosticos"
   ];
 

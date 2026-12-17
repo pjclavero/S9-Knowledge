@@ -381,7 +381,9 @@ def test_la_cola_de_un_juego_solo_encola_lo_nuevo_con_el_payload_del_panel():
                _fuente("de-partida", partida="p1"), _fuente("cancelada")]
     trabajos = [
         {"job_type": "ingest_v3", "status": "complete",
-         "payload_json": json.dumps({"source_path": "/boveda/ws/vieja.md"})},
+         "payload_json": json.dumps({"source_path": "/boveda/ws/vieja.md",
+                                     cola_de_juego.CLAVE_VERSION:
+                                         cola_de_juego.version_de_procesado()})},
         {"job_type": "ingest_v3", "status": "cancelled",
          "payload_json": json.dumps({"source_path": "/boveda/ws/cancelada.md"})},
     ]

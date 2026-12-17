@@ -1023,7 +1023,11 @@ def _altas_aprobadas(
        workspace. Se dice con `ALTA_NOT_DECLARED_IN_RUN`.
     3. **REFERENCIADA POR EL PLAN.** La entidad tiene que ser sujeto u objeto
        de alguna afirmacion que entra. Crear un nodo que ninguna afirmacion
-       menciona seria escribir en el grafo algo que nadie reviso.
+       menciona seria escribir en el grafo algo que nadie reviso. La unica
+       referencia que no es una afirmacion es la decision propia de un alta
+       que la POLITICA aprobo sin relacion (C8, `_decisiones_de_altas`), con
+       la evidencia literal del alta; un alta aprobada por una persona sin
+       afirmacion sigue saliendo `ALTA_NOT_REFERENCED`.
 
     El `decision_id` de cada alta NO se inventa: es el de una decision REAL
     del plan que menciona esa entidad. El validador congelado exige que toda
@@ -1114,6 +1118,57 @@ def _altas_aprobadas(
     return ops, incluidas, omitidas
 
 
+#: Motivo de la decision de un alta que entra sin relacion (C8).
+REASON_ENTITY_WITHOUT_RELATION = "ENTITY_WITHOUT_RELATION"
+
+
+def _decisiones_de_altas(
+    contexto: Optional[Mapping[str, Any]],
+    sueltas: Sequence[str],
+    decisiones: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """C8. Una decision por alta aprobada SIN relacion: la que ata su `CREATE_ENTITY`.
+
+    El validador exige que toda operacion tenga su decision. Para una entidad
+    que ninguna afirmacion nombra no se inventa una relacion: es la decision
+    del motor sobre la mencion (`REVIEW`, porque el extractor pide revision),
+    aprobada por la politica, con la evidencia del alta. Solo para altas que
+    la corrida DECLARA con evidencia y que ninguna decision del plan nombra.
+    """
+    if contexto is None or not sueltas:
+        return []
+    declaradas = contexto.get(ALTAS_KEY)
+    declaradas = declaradas if isinstance(declaradas, Mapping) else {}
+    nombradas = {
+        str(d.get(campo) or "")
+        for d in decisiones for campo in ("subject_entity_id", "object_entity_id")
+    }
+    salida: list[dict[str, Any]] = []
+    for entity_id in sueltas:
+        alta = declaradas.get(entity_id)
+        if entity_id in nombradas or not isinstance(alta, Mapping):
+            continue
+        fragmentos = sorted({str(f) for f in (alta.get("evidence_fragment_ids") or ()) if f})
+        if not fragmentos:
+            continue
+        try:
+            confianza = min(1.0, max(0.0, float(alta.get("confidence") or 0.0)))
+        except (TypeError, ValueError):
+            confianza = 0.0
+        salida.append({
+            "decision_id": f"decision:alta:{entity_id}",
+            "claim_id": f"claim:alta:{entity_id}",
+            "decision": "REVIEW",
+            "subject_entity_id": entity_id,
+            "object_entity_id": None,
+            "confidence": confianza,
+            "reason_codes": sorted([REASON_ENTITY_WITHOUT_RELATION, REASON_POLICY_APPROVED,
+                                    REASON_LOCAL_APPROVED_WITH_WARNINGS]),
+            "evidence_fragment_ids": fragmentos,
+        })
+    return salida
+
+
 def _con_contexto(approved: Sequence[Mapping[str, Any]], job_id: str):
     """Las propuestas, en el MISMO orden que el sellado, con su bloque de corrida."""
     for propuesta in sorted(approved, key=lambda p: str(p.get("proposal_id") or "")):
@@ -1163,6 +1218,7 @@ def observation_request(
     approved: Sequence[Mapping[str, Any]],
     job_id: str,
     approved_entities: Sequence[Mapping[str, Any]] = (),
+    run_context: Optional[Mapping[str, Any]] = None,
 ) -> Optional[dict[str, Any]]:
     """QUE tiene que leer quien sella del grafo, y en que ambito. Nada mas.
 
@@ -1185,6 +1241,10 @@ def observation_request(
         for extremo in _resuelto(propuesta):
             if extremo:
                 ids.add(extremo)
+    if contexto is None and isinstance(run_context, Mapping) and run_context.get("snapshot_id"):
+        # C8: un plan solo de entidades sin relacion no tiene propuesta aprobada
+        # que aporte el contexto; lo aporta la corrida (`seal_review_plan`).
+        contexto = run_context
     if contexto is None:
         return None
     for alta in approved_entities:
@@ -1302,6 +1362,8 @@ def seal_review_plan(
     own_plan_hashes: Iterable[str] = (),
     linked_entities: Iterable[str] = (),
     policy_approved: Iterable[str] = (),
+    standalone_entities: Iterable[str] = (),
+    run_context: Optional[Mapping[str, Any]] = None,
 ) -> SealedPlanBuild:
     """Sella el plan de UNA corrida desde sus propuestas APROBADAS.
 
@@ -1349,8 +1411,17 @@ def seal_review_plan(
     Levanta `ReviewPlanError` cuando no hay nada aplicable. No devuelve un plan
     vacio: un plan con cero operaciones es un plan que el writer admitiria y
     que no escribiria nada, es decir, un exito que no hace nada.
+
+    C8 (`aceptacion`). `standalone_entities` son altas que la POLITICA aprobo
+    sin relacion: entidades que el texto ancla y que ninguna afirmacion del
+    plan nombra. Cada una entra con su propia decision (`_decisiones_de_altas`,
+    veredicto `REVIEW` del motor aprobado por la politica, con la evidencia del
+    alta) y su `CREATE_ENTITY`. `run_context` es el bloque de la corrida, para
+    cuando no hay ninguna propuesta aprobada que lo aporte. Vacios --el valor
+    por omision-- es el plan de siempre.
     """
-    if not approved:
+    sueltas = sorted({str(e) for e in standalone_entities if e})
+    if not approved and not (sueltas and isinstance(run_context, Mapping)):
         raise ReviewPlanError("NO_APPROVED_PROPOSALS", "no hay propuestas aprobadas")
     por_politica = frozenset(str(p) for p in policy_approved if p)
     hubo_politica = False
@@ -1445,7 +1516,11 @@ def seal_review_plan(
         incluidas.append(identificador)
         usadas.append(decision_ids.get(identificador, ""))
 
-    if contexto is None or not operaciones:
+    if (contexto is None and sueltas and isinstance(run_context, Mapping)
+            and run_context.get("snapshot_id")):
+        contexto = {k: v for k, v in run_context.items() if k != "decisions"}
+    sinteticas = _decisiones_de_altas(contexto, sueltas, decisiones)
+    if contexto is None or not (operaciones or sinteticas):
         raise ReviewPlanError(
             "NO_APPLICABLE_PROPOSALS",
             "ninguna propuesta aprobada produce una operacion aplicable",
@@ -1467,10 +1542,24 @@ def seal_review_plan(
     else:
         contexto_proyeccion, en_grafo, bloqueos, existentes = contexto, None, None, ()
 
+    decisiones.extend(sinteticas)
     altas_ops, altas_incluidas, altas_omitidas = _altas_aprobadas(
         contexto, approved_entities, decisiones, en_grafo,
     )
     operaciones.extend(altas_ops)
+    if sinteticas:
+        # La decision de un alta sin relacion que no entra (ya estaba en el
+        # grafo, sin tipo...) no viaja: una decision sin operacion no es nada.
+        creadas = frozenset(altas_incluidas)
+        decisiones = [d for d in decisiones
+                      if d not in sinteticas or d["subject_entity_id"] in creadas]
+        hubo_politica = hubo_politica or any(
+            d["subject_entity_id"] in creadas for d in sinteticas)
+    if not operaciones:
+        raise ReviewPlanError(
+            "NO_APPLICABLE_PROPOSALS",
+            "ninguna propuesta ni alta aprobada produce una operacion aplicable",
+        )
 
     # LA PROYECCION, si hay con que anclarla. Reutiliza el tipo de operacion
     # que el writer YA sabe ejecutar: aqui no hay proyector nuevo ni segundo

@@ -147,6 +147,7 @@ CLAVES_DEL_MODELO = (
     "modelo_contexto", "modelo_segundos_prompt", "modelo_segundos_generacion",
     "modelo_segundos_carga", "modelo_errores", "modelo_texto_recortado",
     "modelo_respuestas_cortadas", "modelo_partes_perdidas",
+    "modelo_esperas_de_carga", "modelo_segundos_esperando_carga",
     "modelo_entidades_omitidas", "diagnosticos",
 )
 
@@ -190,6 +191,8 @@ def consumo_del_modelo(uso: Any, diagnosticos: Any = None) -> dict[str, Any]:
         "modelo_texto_recortado": _entero(recortes.get("episodios_con_texto_recortado", 0)),
         "modelo_respuestas_cortadas": _entero(recortes.get("respuestas_cortadas", 0)),
         "modelo_partes_perdidas": _entero(recortes.get("partes_perdidas", 0)),
+        "modelo_esperas_de_carga": _entero(uso.get("esperas_de_carga", 0)),
+        "modelo_segundos_esperando_carga": segundos("espera_de_carga_ms") or 0,
         "modelo_entidades_omitidas": sum(
             _entero(recortes.get(c, 0)) or 0
             for c in ("entidades_conocidas_omitidas", "entidades_del_documento_omitidas")),

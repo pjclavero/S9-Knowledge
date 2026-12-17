@@ -524,16 +524,19 @@ def run_entity_altas(
     contra que inferirlo-- y se publica ASI, como ausencia. No se rellena con
     un tipo plausible: quien aprueba lo declara, igual que en `--tipo-alta`.
 
-    Acotado a las entidades que las propuestas EXPORTADAS nombran, por la
-    misma razon que las anclas: el paquete no engorda con material que la
-    pantalla no va a usar.
+    TODAS LAS ALTAS DE LA CORRIDA, no solo las que nombran las propuestas
+    exportadas. Antes se acotaba a esas, y una entidad que el texto ancla pero
+    que no participa en ninguna relacion no llegaba nunca al grafo: con un
+    modelo que propone 14 entidades y 1 relacion, se escribian 2. Las que no
+    nombra ninguna propuesta llevan `sin_relacion: true`; cada alta lleva
+    ademas su evidencia (`evidence_fragment_ids`, los fragmentos donde el
+    texto la nombra) y su origen (`produced_by`, `providers`), que es lo que la
+    politica de aceptacion lee para incorporarla sola (C8).
     """
     from .pipeline.ingest_report import resolution_rows  # noqa: PLC0415
     from .pipeline import entity_decisions  # noqa: PLC0415
 
     interesan = _entidades_citadas(documents)
-    if not interesan:
-        return {}
     resoluciones = resolution_rows(getattr(result, "resolutions", ()) or ())
     if not resoluciones:
         return {}
@@ -576,6 +579,11 @@ def run_entity_altas(
         for m in (getattr(result, "mentions", ()) or ())
         if getattr(m, "mention_id", None)
     }
+    menciones = {
+        str(getattr(m, "mention_id", "") or ""): m
+        for m in (getattr(result, "mentions", ()) or ())
+        if getattr(m, "mention_id", None)
+    }
     ledger = entity_decisions.reconcile(
         resolutions=resoluciones,
         graph_entity_ids=sorted(observadas),
@@ -601,7 +609,7 @@ def run_entity_altas(
         key=lambda d: "ENLACE_SIN_RESPALDO_EN_GRAFO" in d.reason_codes,
     ):
         entity_id = decision.entity_id
-        if not entity_id or entity_id not in interesan or entity_id in altas:
+        if not entity_id or entity_id in altas:
             continue
         altas[entity_id] = {
             "entity_id": entity_id,
@@ -624,7 +632,47 @@ def run_entity_altas(
             altas[entity_id]["entity_subtype"] = subtipo
         if atributos:
             altas[entity_id]["attributes"] = atributos
+        altas[entity_id].update(_evidencia_y_origen(
+            [menciones[m] for m in decision.mention_ids if m in menciones]))
+        if entity_id not in interesan:
+            altas[entity_id]["sin_relacion"] = True
     return altas
+
+
+#: Fragmentos de evidencia que se publican por alta, como mucho.
+MAX_FRAGMENTOS_POR_ALTA = 8
+
+
+def _evidencia_y_origen(mentions: Sequence[Any]) -> dict[str, Any]:
+    """Donde nombra el texto a la entidad y quien lo propuso. Sin texto libre.
+
+    `evidence_fragment_ids`: los fragmentos de sus menciones (las menciones se
+    anclan por construccion a un fragmento real). `produced_by`: los pasos que
+    las extrajeron. `providers`: las clases de proveedor de sus trazas
+    (`local`, `ollama`, `external`). Una clave sin valor se omite.
+    """
+    fragmentos: list[str] = []
+    pasos: set[str] = set()
+    proveedores: set[str] = set()
+    for mencion in mentions:
+        for fid in getattr(mencion, "evidence_fragment_ids", None) or ():
+            if fid and str(fid) not in fragmentos:
+                fragmentos.append(str(fid))
+        paso = getattr(mencion, "produced_by_step", None)
+        if paso:
+            pasos.add(str(paso))
+        for entrada in getattr(mencion, "provider_trace", None) or ():
+            proveedor = entrada.get("provider") if isinstance(entrada, Mapping) else None
+            if proveedor:
+                proveedores.add(str(getattr(proveedor, "value", proveedor)))
+    salida: dict[str, Any] = {}
+    if fragmentos:
+        salida["evidence_fragment_ids"] = sorted(fragmentos)[:MAX_FRAGMENTOS_POR_ALTA]
+    if pasos:
+        salida["produced_by"] = sorted(pasos)
+    if proveedores:
+        salida["providers"] = sorted(proveedores)
+    return salida
 
 
 def _subtype_and_attributes(
@@ -656,6 +704,7 @@ def run_provenance_material(
     result: Any,
     documents: Sequence[Mapping[str, Any]],
     decisions_by_claim: Mapping[str, Mapping[str, Any]],
+    extra_fragment_ids: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Los DOCUMENTOS de procedencia que las propuestas exportadas citan.
 
@@ -670,8 +719,11 @@ def run_provenance_material(
     propuestas exportadas nombran, los episodios de esos fragmentos y la
     fuente. Un paquete que arrastrase toda la corrida crecerria sin relacion
     con lo que hay que revisar.
+
+    `extra_fragment_ids`: los fragmentos que citan las ALTAS de la corrida
+    (`run_entity_altas`): una entidad sin relacion se escribe con su evidencia.
     """
-    citados: set[str] = set()
+    citados: set[str] = {str(f) for f in extra_fragment_ids if f}
     for documento in documents:
         decision = decisions_by_claim.get(str(documento.get("claim_id") or "")) or {}
         for fid in decision.get("evidence_fragment_ids") or ():
@@ -808,13 +860,18 @@ def export_review_package(
         # El contexto cubre TAMBIEN lo aceptado: sin su decision, sus anclas y
         # su procedencia, una aceptada no se podria sellar.
         con_contexto = documents + accepted
+        altas_de_la_corrida = run_entity_altas(result, con_contexto)
         contexto = plan_context_from_run(
             plan_doc,
             decisions_by_claim,
             con_contexto,
             entity_anchors=run_entity_anchors(result, con_contexto),
-            entity_altas=run_entity_altas(result, con_contexto),
-            provenance=run_provenance_material(result, con_contexto, decisions_by_claim),
+            entity_altas=altas_de_la_corrida,
+            provenance=run_provenance_material(
+                result, con_contexto, decisions_by_claim,
+                extra_fragment_ids=[
+                    f for alta in altas_de_la_corrida.values()
+                    for f in alta.get("evidence_fragment_ids") or ()]),
             known_from_session=known_from_session,
             visibility=visibility,
         )

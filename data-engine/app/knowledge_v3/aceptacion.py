@@ -74,6 +74,17 @@ sus hallazgos y se aplican las reglas YA APROBADAS:
       que haya dentro de la corrida (mismo enunciado con signo opuesto, o
       sentidos opuestos de una relacion asimetrica) se buscan aqui -> revision
       (`CONFLICTO`).
+  C8  ENTIDADES SIN RELACION. Una entidad que el extractor semantico LOCAL
+      ancla en el texto se incorpora aunque no participe en ninguna relacion
+      aceptada: sin esto, de 14 entidades propuestas solo se escribian las 2
+      de la unica relacion. Mismas exigencias que a un extremo de C7: alta
+      limpia (`clasificar_altas`: CREATE_NEW asentada o provisional sin motivos
+      de identidad, con tipo, nombre y confianza; sin otra alta con el mismo
+      nombre), propuesta por `extract.semantic` y por ningun proveedor
+      externo, con sus fragmentos en el material de procedencia de la corrida
+      (C5), el nombre LITERALMENTE en alguno de ellos y la visibilidad de la
+      tabla de la ruta (C4). Se escribe como `:Entity` con su evidencia por el
+      MISMO sellado, APPLY y writer; si ya existe en el grafo no se duplica.
 
 Lo que NO esta definido en los contratos se resuelve con el criterio MAS
 CONSERVADOR definido, y se declara aqui:
@@ -118,7 +129,7 @@ from .review_plan import (
 
 #: Version de la politica. Entra en la identidad del sistema y en cada
 #: decision que registra: cambiar una regla es cambiar de version.
-POLITICA_VERSION = "2"
+POLITICA_VERSION = "3"
 
 #: La identidad con la que el sistema decide (`decided_by`). Fija por version.
 SISTEMA = f"sistema/politica@{POLITICA_VERSION}"
@@ -231,6 +242,7 @@ CRITERIOS = (
     ("C5", "Procedencia completa obligatoria (cita, fragmentos, fuente)", "docs/v3/60-ruta-canonica-de-aplicacion.md §3; review_plan.provenance_from_context"),
     ("C6", "Duplicado dudoso a revisión; duplicado exacto y ya afirmado se descartan", "engine/findings.py (DUPLICATE_IN_BATCH, ALREADY_ASSERTED); entity_decisions.reconcile"),
     ("C7", "Lo que propone el modelo local se incorpora si solo arrastra las marcas de su origen (revisión pedida, alta provisional) y tiene cita literal cotejada, tipo, predicado y dirección; las dudas reales van a revisión", "docs/v3/12-semantic-extractor.md §9; extraction/payload.py (force_review, tope de confianza); resolution/config.py"),
+    ("C8", "Una entidad que el modelo local ancla en el texto se incorpora aunque no tenga relación, con alta limpia, su cita literal en un fragmento de la procedencia y la visibilidad de la ruta", "docs/v3/12-semantic-extractor.md §9; review_export.run_entity_altas"),
 )
 
 
@@ -258,9 +270,11 @@ class ResultadoCorrida:
 
     job_id: str
     clasificaciones: list = field(default_factory=list)
-    #: `entity_id -> entity_type` de las altas que la politica aprueba: solo
-    #: las que nombra alguna propuesta `ACEPTAR_AUTO`.
+    #: `entity_id -> entity_type` de las altas que la politica aprueba: las
+    #: que nombra alguna propuesta `ACEPTAR_AUTO` y las de C8.
     altas_aprobadas: dict = field(default_factory=dict)
+    #: C8: las de `altas_aprobadas` que entran SIN relacion aceptada.
+    altas_sin_relacion: list = field(default_factory=list)
 
     def por_veredicto(self, veredicto: str) -> list:
         return [c for c in self.clasificaciones if c.veredicto == veredicto]
@@ -279,6 +293,8 @@ class ResultadoCorrida:
             "descartadas": len(self.por_veredicto(DESCARTAR)),
             "grupos": self.grupos(),
             "altas": sorted(self.altas_aprobadas),
+            **({"entidades_sin_relacion": len(self.altas_sin_relacion)}
+               if self.altas_sin_relacion else {}),
         }
 
 
@@ -613,6 +629,42 @@ def clasificar_propuesta(
     return Clasificacion(pid, ACEPTAR_AUTO, None, tuple(sorted(set(codigos))))
 
 
+#: C8. El paso del extractor semantico (`extraction.semantic.SEMANTIC_STEP`;
+#: una prueba ata la copia) y la clase de proveedor que nunca entra sola.
+PASO_SEMANTICO = "extract.semantic"
+PROVEEDOR_EXTERNO = "external"
+
+
+def alta_sin_relacion_admisible(alta: Mapping[str, Any], veredicto: Any,
+                                bloque: Mapping[str, Any],
+                                visibilidad_de_la_ruta: Optional[str]) -> bool:
+    """C8: ¿se incorpora esta alta aunque no tenga relacion aceptada?"""
+    if veredicto not in (None, ALTA_SOLO_C7) or not isinstance(alta, Mapping):
+        return False
+    nombre = normalizar_nombre(alta.get("name"))
+    if not alta.get("entity_type") or not nombre:
+        return False
+    if PASO_SEMANTICO not in (alta.get("produced_by") or ()):
+        return False
+    proveedores = set(alta.get("providers") or ())
+    if not proveedores or PROVEEDOR_EXTERNO in proveedores:
+        return False
+    visibilidad = bloque.get(VISIBILIDAD_KEY)
+    if visibilidad not in VISIBILIDADES_AUTOMATICAS or visibilidad != visibilidad_de_la_ruta:
+        return False
+    material = bloque.get(PROVENANCE_KEY) if isinstance(bloque.get(PROVENANCE_KEY), Mapping) else {}
+    textos = {
+        str(f.get("fragment_id") or ""): normalizar_nombre(f.get("literal_text"))
+        for f in (material.get("fragments") or ()) if isinstance(f, Mapping)
+    }
+    fragmentos = [str(f) for f in (alta.get("evidence_fragment_ids") or ()) if f]
+    if not fragmentos or any(f not in textos for f in fragmentos):
+        return False
+    # LA CITA LITERAL: el nombre (o un alias) esta, tal cual, en su evidencia.
+    nombres = {nombre} | {normalizar_nombre(a) for a in (alta.get("aliases") or ())}
+    return any(n and n in textos[f] for f in fragmentos for n in nombres)
+
+
 def clasificar_corrida(propuestas: Sequence[Mapping[str, Any]], job_id: str,
                       visibilidad_de_la_ruta: Optional[str] = None,
                       ya_en_el_grafo: Iterable[str] = (),
@@ -674,6 +726,19 @@ def clasificar_corrida(propuestas: Sequence[Mapping[str, Any]], job_id: str,
                         resultado.altas_aprobadas[extremo] = str(
                             declaradas[extremo].get("entity_type") or "")
         resultado.clasificaciones.append(clasificacion)
+    # C8. Las altas limpias que no entran de la mano de ninguna relacion.
+    bloque_corrida = next((
+        b for b in ((p.get("plan_context_by_run") or {}).get(job_id) for p in de_la_corrida)
+        if isinstance(b, Mapping) and b.get("snapshot_id")), None)
+    if bloque_corrida is not None:
+        for entity_id in sorted(declaradas):
+            if entity_id in resultado.altas_aprobadas:
+                continue
+            if alta_sin_relacion_admisible(declaradas[entity_id], altas.get(entity_id),
+                                           bloque_corrida, visibilidad_de_la_ruta):
+                resultado.altas_aprobadas[entity_id] = str(
+                    declaradas[entity_id].get("entity_type") or "")
+                resultado.altas_sin_relacion.append(entity_id)
     return resultado
 
 
@@ -682,5 +747,5 @@ __all__ = [
     "OPERADOR_SISTEMA", "POLITICA_VERSION", "GRUPOS", "GRUPO_ETIQUETAS",
     "CRITERIOS", "Clasificacion", "ResultadoCorrida", "clasificar_altas",
     "clasificar_propuesta", "clasificar_corrida", "normalizar_nombre",
-    "VISIBILIDADES_AUTOMATICAS",
+    "VISIBILIDADES_AUTOMATICAS", "alta_sin_relacion_admisible", "PASO_SEMANTICO",
 ]

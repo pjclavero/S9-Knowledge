@@ -1696,6 +1696,26 @@ class ReviewApplyService:
                     autores[identificador] = str(decision.get("reviewer") or "")
         return aprobadas, decision_ids, pendientes, esperadas
 
+    def _propuesta_con_contexto(self, workspace: str, job_id: str) -> Optional[dict]:
+        """Una propuesta de la corrida que trae su contexto (C8), o `None`.
+
+        El contexto (`plan_context`) es del SOBRE de la corrida y lo llevan
+        todas sus propuestas: se toma el de la primera por `proposal_id`.
+        """
+        try:
+            todas = load_proposals(self.review.proposals_dir, incluir_aceptadas=True)
+        except ReviewError as exc:
+            raise ApplyError("REVIEW_STORE_UNAVAILABLE", str(exc)) from exc
+        for propuesta in sorted(todas, key=lambda p: str(p.get("proposal_id") or "")):
+            if propuesta.get("workspace") != workspace:
+                continue
+            if job_id not in (propuesta.get("package_runs") or ()):
+                continue
+            bloque = (propuesta.get("plan_context_by_run") or {}).get(job_id)
+            if isinstance(bloque, dict) and bloque.get("snapshot_id"):
+                return propuesta
+        return None
+
     # -- altas de entidad --------------------------------------------------
 
     def altas(self, *, workspace: str, job_id: str, scope=None) -> tuple:
@@ -2197,7 +2217,17 @@ class ReviewApplyService:
         # el plan como tales (`POLICY_AUTO_APPROVED`), no como humanas.
         por_politica = sorted(
             pid for pid, quien in autores.items() if es_identidad_de_politica(quien))
-        if not aprobadas:
+        # C8. LAS ENTIDADES SIN RELACION que la politica aprobo: entran con su
+        # propia decision aunque ninguna propuesta aprobada las nombre. El
+        # contexto de la corrida lo aporta cualquiera de sus propuestas.
+        sueltas = sorted(
+            str(fila["entity_id"])
+            for fila in self.store.entity_altas_aprobadas(workspace=workspace, job_id=job_id)
+            if es_identidad_de_politica(fila.get("approved_by")))
+        portadora = self._propuesta_con_contexto(workspace, job_id) if sueltas else None
+        bloque_corrida = (
+            (portadora.get("plan_context_by_run") or {}).get(job_id) if portadora else None)
+        if not aprobadas and not (sueltas and bloque_corrida):
             raise ApplyError("NO_APPROVED_PROPOSALS")
         # RC2-05 (#301). EL BUCLE, CERRADO TAMBIEN EN EL SERVIDOR. Si el ultimo
         # intento choco con una entidad que el sellado no ve y ninguna decision
@@ -2229,7 +2259,8 @@ class ReviewApplyService:
         # juego por defecto ni el activo de quien pulsa.
         observadas = self._observar(
             motor,
-            review_plan_mod.observation_request(aprobadas, job_id, altas_aprobadas),
+            review_plan_mod.observation_request(
+                aprobadas, job_id, altas_aprobadas, run_context=bloque_corrida),
             juego=workspace,
         )
         try:
@@ -2249,6 +2280,8 @@ class ReviewApplyService:
                 own_plan_hashes=propios,
                 linked_entities=enlaces,
                 policy_approved=por_politica,
+                standalone_entities=sueltas,
+                run_context=bloque_corrida,
             )
         except review_plan_mod.ReviewPlanError as exc:
             raise ApplyError("NO_APPLICABLE_PROPOSALS", str(exc)) from exc
@@ -2263,7 +2296,8 @@ class ReviewApplyService:
         # afirmaciones. Ir a buscarlo al almacen en el momento del apply seria
         # una SEGUNDA lectura: el almacen puede haber cambiado, y entonces la
         # evidencia persistida no seria la que el operador reviso.
-        paquete = self._procedencia(review_plan_mod, aprobadas, job_id)
+        paquete = self._procedencia(
+            review_plan_mod, aprobadas + ([portadora] if portadora else []), job_id)
         # LO QUE SE PASA AQUÍ ES, LITERALMENTE, LO QUE SE LEYÓ (B1).
         #
         # `esperadas` viene de la MISMA lectura con la que se construyó el plan.
