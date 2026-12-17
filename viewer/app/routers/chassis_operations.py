@@ -2018,7 +2018,16 @@ def _plan_visible(scope: VisibilityScope, apply_id: str):
     fila = servicio.fila_por_apply_id((apply_id or "").strip())
     if fila is None:
         return servicio, None
-    corrida = _corrida_visible(scope, str(fila.get("job_id") or ""))
+    # CARRIL E. Una CORRECCION (`correccion:<hash>`) no es un trabajo de la
+    # cola: no hay corrida que leer. Su autoridad es el JUEGO de la fila, que
+    # el ambito tiene que admitir (mismo criterio que la ficha desde la que se
+    # hizo). Sin esta rama, deshacer una correccion daria siempre «no existe».
+    job_id = str(fila.get("job_id") or "")
+    if job_id.startswith("correccion:"):
+        if scope.allows_workspace(str(fila.get("workspace") or "")):
+            return servicio, fila
+        return servicio, None
+    corrida = _corrida_visible(scope, job_id)
     if corrida is None or str(corrida.get("workspace") or "") != str(fila.get("workspace") or ""):
         return servicio, None
     return servicio, fila
@@ -2201,3 +2210,14 @@ def aprobar_enlace(
 
     return _accion(request, user, CAPACIDAD_ENLACE, trabajo, csrf_token, scope,
                    _ejecutar, destino="chassis_operations_altas")
+
+
+# ===========================================================================
+# CARRIL E · CORREGIR CONOCIMIENTO YA APLICADO (editar, retractar, fusionar,
+# visibilidad y aplicar una correccion pendiente). Las rutas viven en su
+# propio modulo (`chassis_correcciones`) y se registran sobre ESTE router, que
+# es el que el chasis monta para el hueco B: heredan prefijo, guarda e
+# interruptor del hueco sin una segunda declaracion de montaje. Se importa al
+# FINAL porque ese modulo usa los ayudantes de este.
+# ===========================================================================
+from app.routers import chassis_correcciones as _correcciones  # noqa: E402,F401

@@ -1,5 +1,11 @@
 {% extends "base.html" %}
 {% block title %}S9 Knowledge · Jobs{% endblock %}
+{% block head %}
+{# Carril D: mientras haya algún trabajo en curso, la lista se refresca sola. #}
+{% if jobs is defined and jobs and (jobs | selectattr("progreso") | map(attribute="progreso") | selectattr("en_curso") | list) %}
+<meta http-equiv="refresh" content="10" data-role="refresco-en-curso">
+{% endif %}
+{% endblock %}
 {% block body %}
 <main class="page">
   <div class="card">
@@ -38,6 +44,7 @@
           <td><strong>Tipo</strong></td>
           <td><strong>Workspace</strong></td>
           <td><strong>Estado</strong></td>
+          <td><strong>Progreso</strong></td>
           <td><strong>Intentos</strong></td>
           <td><strong>Creado</strong></td>
           <td><strong>Actualizado</strong></td>
@@ -50,6 +57,8 @@
         <td>{{ job.type }}</td>
         <td>{{ etiqueta_workspace(job.workspace) }}</td>
         <td><span class="pill">{{ job.status }}</span></td>
+        {% set pr = job.progreso or {} %}
+        <td data-role="progreso-fila">{{ "—" if pr.fragmentos_hechos is none else pr.fragmentos_hechos }}/{{ "—" if pr.fragmentos_total is none else pr.fragmentos_total }}{% if pr.porcentaje is not none %} ({{ pr.porcentaje }} %){% endif %}{% if pr.interrumpido %} · <a href="/jobs/{{ job.job_id }}#acciones-trabajo" data-role="enlace-reanudar">reintentar desde su ficha</a>{% endif %}</td>
         <td>{{ job.attempts }}/{{ job.max_attempts }}</td>
         <td>{{ job.created_at }}</td>
         <td>{{ job.updated_at }}</td>

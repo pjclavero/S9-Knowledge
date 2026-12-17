@@ -108,6 +108,35 @@ ALLOWED_UPDATE_PROPS = frozenset(
     }
 )
 
+#: Carril E (correccion desde la web). EDICION MINIMA de una entidad ya
+#: aplicada: nombre, tipo y alias. NO entran en `ALLOWED_UPDATE_PROPS` --un
+#: cierre de vigencia sigue sin poder tocarlas-- sino en una lista APARTE que
+#: el executor solo admite en un `UPDATE_ENTITY` cuyo motivo es
+#: `CORRECTED_EXTRACTION` (docs/v3/06 §5.6). Asi la edicion no es «encubierta»:
+#: lleva su motivo de catalogo, avanza la version, recalcula el `state_hash` y
+#: guarda el valor previo de cada campo para que G-1 lo restaure.
+#:
+#: `entity_type` es la PROPIEDAD que el visor lee (`n.entity_type`); la
+#: etiqueta Neo4j que el alta puso no se cambia (cambiarla exigiria `REMOVE`,
+#: que la guardia de este modulo prohibe sin excepcion).
+ALLOWED_EDIT_PROPS = frozenset(
+    {"name", "canonical_name", "display_name", "aliases", "entity_type"}
+)
+
+#: Carril E. `EXPLICIT_VISIBILITY_OVERRIDE` (docs/89 §3): la UNICA via por la
+#: que cambia la visibilidad de algo ya escrito. Son propiedades RESERVADAS
+#: --un payload no puede fijarlas-- y por eso no salen del payload: el executor
+#: las compone desde `visibility_override` y estampa `visibility_source`.
+ALLOWED_OVERRIDE_PROPS = frozenset({"visibility", "visibility_source"})
+
+#: `visibility_source` que deja un override explicito. Distinto de `explicit`
+#: (la visibilidad inicial declarada al escribir) y de `default_fail_closed`.
+VISIBILITY_SOURCE_OVERRIDE = "explicit_override"
+
+#: Todo lo que una restauracion de G-1 puede volver a escribir. Ni una mas: la
+#: restauracion devuelve lo que un cierre, una edicion o un override cambiaron.
+RESTORABLE_PROPS = ALLOWED_UPDATE_PROPS | ALLOWED_EDIT_PROPS | ALLOWED_OVERRIDE_PROPS
+
 #: Propiedades que el writer fija el mismo y que un payload no puede sobrescribir.
 #: M3: `partida_id` se une a `workspace` -- el ambito lo estampa el writer
 #: desde el `SignedView`, nunca el payload (docs/v3/49 §2.4).
@@ -583,16 +612,25 @@ def create_relation(
     )
 
 
-def _set_clause(alias: str, props: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """`SET x.a = $set_a, x.b = $set_b`, propiedad a propiedad y con whitelist."""
+def _set_clause(
+    alias: str, props: dict[str, Any], extra_allowed: frozenset = frozenset()
+) -> tuple[str, dict[str, Any]]:
+    """`SET x.a = $set_a, x.b = $set_b`, propiedad a propiedad y con whitelist.
+
+    `extra_allowed` (carril E) amplia la whitelist SOLO para quien la pasa: el
+    executor la usa en una edicion (`ALLOWED_EDIT_PROPS`) o en un override de
+    visibilidad (`ALLOWED_OVERRIDE_PROPS`), con su motivo de catalogo ya
+    comprobado. Nunca acepta una propiedad fuera de `RESTORABLE_PROPS`.
+    """
+    permitidas = ALLOWED_UPDATE_PROPS | (frozenset(extra_allowed) & RESTORABLE_PROPS)
     parts: list[str] = []
     params: dict[str, Any] = {}
     for key in sorted(props):
-        if key not in ALLOWED_UPDATE_PROPS:
+        if key not in permitidas or not _SAFE_PROP.match(key):
             raise WriterAbort(
                 codes.EXEC_UNSUPPORTED_PAYLOAD,
                 f"propiedad {key!r} fuera de la whitelist de cierre de vigencia",
-                {"property": key, "allowed": sorted(ALLOWED_UPDATE_PROPS)},
+                {"property": key, "allowed": sorted(permitidas)},
             )
         parts.append(f"{alias}.{key} = $set_{key}")
         params[f"set_{key}"] = props[key]
@@ -605,26 +643,163 @@ def _set_clause(alias: str, props: dict[str, Any]) -> tuple[str, dict[str, Any]]
 
 
 def close_entity_validity(
-    entity_id: str, workspace: str, props: dict, partida_id: str | None = None
+    entity_id: str, workspace: str, props: dict, partida_id: str | None = None,
+    *, extra_allowed: frozenset = frozenset(),
 ) -> Query:
-    clause, params = _set_clause("n", props)
+    """Cierre/edicion de una entidad. Devuelve tambien sus propiedades PREVIAS.
+
+    `properties(n)` se evalua en el `WITH`, ANTES del `SET`: es un mapa
+    (un valor), no una referencia al nodo, asi que lo que vuelve es el estado
+    de antes. G-1 lo necesita para restaurar exactamente lo que se cambio.
+    """
+    clause, params = _set_clause("n", props, extra_allowed)
     pattern, match_params = _scoped_match(LABEL_ENTITY, "entity_id", entity_id, workspace, partida_id)
     return Query(
-        f"{pattern} {clause} RETURN n.entity_id AS id",
+        f"{pattern} WITH n, properties(n) AS previas {clause} "
+        "RETURN n.entity_id AS id, previas AS previous",
         {**match_params, **params},
     )
 
 
 def close_assertion_validity(
-    assertion_id: str, workspace: str, props: dict, partida_id: str | None = None
+    assertion_id: str, workspace: str, props: dict, partida_id: str | None = None,
+    *, extra_allowed: frozenset = frozenset(),
 ) -> Query:
-    clause, params = _set_clause("n", props)
+    """Gemela de `close_entity_validity` para aserciones (mismas previas)."""
+    clause, params = _set_clause("n", props, extra_allowed)
     pattern, match_params = _scoped_match(
         LABEL_ASSERTION, "assertion_id", assertion_id, workspace, partida_id
     )
     return Query(
-        f"{pattern} {clause} RETURN n.assertion_id AS id",
+        f"{pattern} WITH n, properties(n) AS previas {clause} "
+        "RETURN n.assertion_id AS id, previas AS previous",
         {**match_params, **params},
+    )
+
+
+def read_assertion_props(
+    assertion_id: str, workspace: str, partida_id: str | None = None
+) -> Query:
+    """TODAS las propiedades de una asercion, con su ambito EXACTO.
+
+    Carril E. Las aserciones que crea el writer no guardan `state_hash`
+    (`create_assertion` no lo calcula). Para que una operacion que las
+    modifica pueda llevar el `expected_hash` que el contrato exige, su hash
+    EFECTIVO se recalcula desde el grafo (`state.effective_state_hash`), y para
+    eso hace falta el mapa completo. Solo lectura.
+    """
+    pattern, params = _scoped_match(
+        LABEL_ASSERTION, "assertion_id", assertion_id, workspace, partida_id
+    )
+    return Query(f"{pattern} RETURN properties(n) AS props", params)
+
+
+def close_projection_query(
+    predicate: str,
+    subject_id: str,
+    object_id: str,
+    workspace: str,
+    decision_id: str,
+    props: dict,
+    partida_id: str | None = None,
+    *,
+    extra_allowed: frozenset = frozenset(),
+) -> Query:
+    """Carril E. Aplica a la ARISTA proyectada de una asercion el mismo cambio.
+
+    Una asercion es el objeto de conocimiento durable y su arista es su
+    PROYECCION (`create_relation`). Retractar el hecho o cambiar su
+    visibilidad sin tocar la arista dejaria el arbol dibujando lo que el
+    conocimiento ya no sostiene. La arista se identifica por DOMINIO, nunca
+    por `elementId`: extremos, predicado, workspace, ambito y la `decision_id`
+    que comparte con su asercion (la misma decision emite `CREATE_ASSERTION` y
+    `PROJECT_RELATION`). Solo las VIGENTES: una ya cerrada no se vuelve a
+    cerrar. Devuelve, por arista, su `idempotency_key` y sus propiedades
+    PREVIAS, para que G-1 la restaure.
+    """
+    rel = safe_token(predicate, "predicate")
+    clause, params = _set_clause("r", props, extra_allowed)
+    params.update({
+        "subject": subject_id,
+        "object": object_id,
+        "ws": workspace,
+        "decision": decision_id,
+        "cerrados": ["SUPERSEDED", "RETRACTED"],
+    })
+    if partida_id is None:
+        ambito = "r.partida_id IS NULL"
+    else:
+        params["partida_id"] = partida_id
+        ambito = "r.partida_id = $partida_id"
+    return Query(
+        f"MATCH (a:{LABEL_ENTITY} {{entity_id: $subject, workspace: $ws}})"
+        f"-[r:{rel}]->(b:{LABEL_ENTITY} {{entity_id: $object, workspace: $ws}}) "
+        f"WHERE r.workspace = $ws AND r.decision_id = $decision AND {ambito} "
+        "AND (r.status IS NULL OR NOT r.status IN $cerrados) "
+        f"WITH r, properties(r) AS previas {clause} "
+        "RETURN r.idempotency_key AS clave, previas AS previous",
+        params,
+    )
+
+
+# --- Lecturas de la correccion desde la web (carril E) ----------------------
+def read_entity_for_correction(entity_id: str, workspace: str) -> Query:
+    """Una entidad COMPLETA para construir un plan de correccion. Solo lectura.
+
+    Sin filtro de partida a proposito: la correccion opera en el ambito DEL
+    NODO (que se devuelve), y quien construye el plan lo declara como ambito
+    del plan. Lo que si se exige es el workspace: un juego nunca lee otro.
+    """
+    return Query(
+        f"MATCH (n:{LABEL_ENTITY} {{entity_id: $id, workspace: $ws}}) "
+        "RETURN properties(n) AS props, labels(n) AS labels",
+        {"id": entity_id, "ws": workspace},
+    )
+
+
+def read_assertion_for_correction(assertion_id: str, workspace: str) -> Query:
+    """Una asercion COMPLETA y cuantas aristas VIGENTES la proyectan. Solo lectura."""
+    return Query(
+        f"MATCH (n:{LABEL_ASSERTION} {{assertion_id: $id, workspace: $ws}}) "
+        f"OPTIONAL MATCH (:{LABEL_ENTITY} {{entity_id: n.subject_entity_id, workspace: $ws}})"
+        f"-[r]->(:{LABEL_ENTITY} {{entity_id: n.object_entity_id, workspace: $ws}}) "
+        "WHERE type(r) = n.predicate AND r.decision_id = n.decision_id "
+        "AND r.workspace = $ws "
+        "AND (r.status IS NULL OR NOT r.status IN $cerrados) "
+        "RETURN properties(n) AS props, count(r) AS proyecciones",
+        {"id": assertion_id, "ws": workspace, "cerrados": ["SUPERSEDED", "RETRACTED"]},
+    )
+
+
+def assertions_touching_entity_query(entity_id: str, workspace: str) -> Query:
+    """Toda asercion del workspace que nombra a la entidad como sujeto u objeto.
+
+    En TODOS los estados y ambitos: quien fusiona tiene que saber tambien lo
+    que no puede re-anclar (otro ambito) para decirlo, no para ignorarlo. Con
+    sus aristas vigentes contadas, igual que `read_assertion_for_correction`.
+    Solo lectura.
+    """
+    return Query(
+        f"MATCH (n:{LABEL_ASSERTION} {{workspace: $ws}}) "
+        "WHERE n.subject_entity_id = $id OR n.object_entity_id = $id "
+        f"OPTIONAL MATCH (:{LABEL_ENTITY} {{entity_id: n.subject_entity_id, workspace: $ws}})"
+        f"-[r]->(:{LABEL_ENTITY} {{entity_id: n.object_entity_id, workspace: $ws}}) "
+        "WHERE type(r) = n.predicate AND r.decision_id = n.decision_id "
+        "AND r.workspace = $ws "
+        "AND (r.status IS NULL OR NOT r.status IN $cerrados) "
+        "RETURN properties(n) AS props, count(r) AS proyecciones "
+        "ORDER BY n.assertion_id",
+        {"id": entity_id, "ws": workspace, "cerrados": ["SUPERSEDED", "RETRACTED"]},
+    )
+
+
+def read_assertions_by_id_query(assertion_ids: Any, workspace: str) -> Query:
+    """Que aserciones de esa lista EXISTEN ya (cualquier ambito). Solo lectura."""
+    return Query(
+        f"MATCH (n:{LABEL_ASSERTION} {{workspace: $ws}}) "
+        "WHERE n.assertion_id IN $ids "
+        "RETURN properties(n) AS props ORDER BY n.assertion_id",
+        {"ids": sorted({str(i) for i in (assertion_ids or ()) if i}), "ws": workspace},
     )
 
 

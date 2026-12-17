@@ -43,6 +43,25 @@
     <strong>Tipo de fuente:</strong> {{ entity.source_kind | e or '—' }}
   </div>
 
+  {# Carril D: corrección desde la web, por las superficies que ya existen. #}
+  {% if correcciones %}
+  <section data-role="correccion" style="margin:1rem 0;">
+    <h3>Corregir este conocimiento</h3>
+    <ul>
+      {% for c in correcciones %}
+      <li><a href="{{ c.url | e }}" data-correccion="{{ c.clave | e }}">{{ c.etiqueta | e }}</a></li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  {# Carril E: corregir lo YA APLICADO (editar, retractar, fusionar,
+     visibilidad). Los formularios viven en la plantilla del hueco B: son
+     capacidades declaradas de Operaciones, no de esta ficha. #}
+  {% if correccion_web %}
+  {% include "chassis/operations_correcciones.html" %}
+  {% endif %}
+
   <details>
     <summary style="cursor:pointer;color:#888;">Datos técnicos</summary>
     <pre id="entity-tech"></pre>

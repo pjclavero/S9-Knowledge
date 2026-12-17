@@ -29,6 +29,7 @@ from typing import Any, Optional
 from ..ledger.entries import LedgerOperation
 from ..ledger.supersession import CANONICAL_REASONS as _LEDGER_CANONICAL_REASONS
 from . import codes, cypher, state
+from . import correction_reasons
 from .apply_identity import apply_id_for_view
 from .ownership_identity import ownership_id_for_view
 from .admission import declares_local_override
@@ -94,6 +95,11 @@ class AppliedOperation:
     #: que mirar sin conocer la forma interna del grafo (sin tener que buscar
     #: `local_override_of IS NOT NULL` a mano).
     review_marks: list[dict[str, Any]] = field(default_factory=list)
+    #: Carril E. Aristas PROYECTADAS que este cierre de asercion modifico
+    #: tambien (`apply_to_projection`): por cada una, su identidad de dominio
+    #: (sujeto, predicado, objeto, `idempotency_key` de la arista), lo que se
+    #: le fijo y lo que tenia antes. G-1 las restaura con eso.
+    projections: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -112,6 +118,7 @@ class AppliedOperation:
             "previous_state": self.previous_state,
             "changed_props": dict(self.changed_props),
             "review_marks": [dict(m) for m in self.review_marks],
+            "projections": [dict(p) for p in self.projections],
         }
 
 
@@ -243,6 +250,20 @@ def _check_expected_state(
         )
     version = _field(record, "version")
     state_hash = _field(record, "state_hash")
+    if (
+        is_assertion
+        and state_hash is None
+        and (op.get("expected_hash") or {}).get("value") is not None
+    ):
+        # Carril E: las aserciones que crea el writer no guardan `state_hash`.
+        # Su hash EFECTIVO se recalcula aqui desde el mapa completo, con la
+        # MISMA funcion con la que quien construyo el plan lo observo. No es
+        # relajar el control: un plan que traiga otro hash sigue abortando, y
+        # el valor devuelto es el recalculado, no el del plan.
+        props = _field(_single(tx, cypher.read_assertion_props(target_id, workspace, partida_id)),
+                       "props")
+        if props is not None and hasattr(props, "keys"):
+            state_hash = state.effective_state_hash(dict(props))
     if ancla_en_plan:
         # El extremo lo ha creado el `CREATE_ENTITY` de ESTE apply, unas
         # operaciones mas arriba y dentro de esta misma transaccion (el llamante
@@ -512,6 +533,36 @@ def _validated_payload(op: dict) -> tuple[dict[str, Any], dict[str, Any]]:
     # Se retira antes de calcular `props` para que no acabe como propiedad
     # cruda del nodo: la estampa `visibility.stamp`, no el payload.
     payload.pop("known_from_session", None)
+    # Carril E: banderas de la CORRECCION desde la web. No son propiedades del
+    # nodo: `visibility_override` es un NIVEL (se valida aqui, comun a apply y
+    # dry-run) y `apply_to_projection` dice si el cierre de una asercion
+    # alcanza tambien a su arista proyectada. Solo en cierres de vigencia.
+    override = payload.pop("visibility_override", None)
+    proyeccion = payload.pop("apply_to_projection", None)
+    if (override is not None or proyeccion is not None) and op_type not in CLOSING_TYPES:
+        raise WriterAbort(
+            codes.EXEC_UNSUPPORTED_PAYLOAD,
+            "visibility_override/apply_to_projection solo valen en un cierre de vigencia",
+            {"operation_id": op["operation_id"], "operation_type": op_type},
+        )
+    if proyeccion is not None and (
+        not isinstance(proyeccion, bool) or op_type != "SUPERSEDE_ASSERTION"
+    ):
+        raise WriterAbort(
+            codes.EXEC_UNSUPPORTED_PAYLOAD,
+            "apply_to_projection es un booleano y solo vale en SUPERSEDE_ASSERTION",
+            {"operation_id": op["operation_id"]},
+        )
+    if override is not None:
+        try:
+            if nivel_inicial(override) is None:  # pragma: no cover - None filtrado arriba
+                raise VisibilityStampError("override vacio")
+        except VisibilityStampError as exc:
+            raise WriterAbort(
+                codes.EXEC_UNSUPPORTED_PAYLOAD,
+                str(exc),
+                {"operation_id": op["operation_id"]},
+            ) from exc
     # P4: la VISIBILIDAD INICIAL viaja por el mismo punto de extension y por
     # la misma razon. Se retira antes de `safe_props` --que la rechazaria por
     # reservada-- y se valida AQUI, comun a apply y dry-run: un nivel que el
@@ -554,8 +605,74 @@ def _validated_payload(op: dict) -> tuple[dict[str, Any], dict[str, Any]]:
             op,
             "assertion_id" if op_type == "SUPERSEDE_ASSERTION" else "target_entity_id",
         )
-        _reason_code(op)
+        _correction_extras(op, props, _reason_code(op), override)
     return payload, props
+
+
+def _correction_extras(
+    op: dict, props: dict[str, Any], reason: str, override: Any
+) -> tuple[dict[str, Any], frozenset]:
+    """Carril E: lo que un cierre de vigencia fija ADEMAS de la vigencia.
+
+    Devuelve `(extra, permitidas)`: las propiedades de edicion o de override
+    que esta operacion escribe y la ampliacion de whitelist que eso exige.
+    Cada ampliacion va atada a SU motivo de catalogo
+    (`correction_reasons`): una edicion sin `CORRECTED_EXTRACTION` o un
+    override sin `EXPLICIT_VISIBILITY_OVERRIDE` abortan. Asi ninguna de las
+    dos puede viajar escondida en un cierre corriente.
+    """
+    extra: dict[str, Any] = {}
+    permitidas: frozenset = frozenset()
+    edicion = {k: v for k, v in props.items() if k in cypher.ALLOWED_EDIT_PROPS}
+    if edicion:
+        if op["operation_type"] != "UPDATE_ENTITY":
+            raise WriterAbort(
+                codes.EXEC_UNSUPPORTED_PAYLOAD,
+                "nombre, tipo y alias solo se editan en una entidad (UPDATE_ENTITY)",
+                {"operation_id": op["operation_id"], "properties": sorted(edicion)},
+            )
+        if reason not in correction_reasons.EDIT_REASONS:
+            raise WriterAbort(
+                codes.EXEC_UNSUPPORTED_PAYLOAD,
+                f"editar {sorted(edicion)} exige un motivo de "
+                f"{sorted(correction_reasons.EDIT_REASONS)}, no {reason!r}",
+                {"operation_id": op["operation_id"], "reason_code": reason},
+            )
+        if "entity_type" in edicion:
+            cypher.safe_token(edicion["entity_type"], "etiqueta")
+        for clave in ("name", "canonical_name", "display_name"):
+            if clave in edicion and (
+                not isinstance(edicion[clave], str) or not edicion[clave].strip()
+            ):
+                raise WriterAbort(
+                    codes.EXEC_UNSUPPORTED_PAYLOAD,
+                    f"{clave} no puede quedar vacio",
+                    {"operation_id": op["operation_id"], "property": clave},
+                )
+        if "aliases" in edicion and not (
+            isinstance(edicion["aliases"], list)
+            and all(isinstance(a, str) for a in edicion["aliases"])
+        ):
+            raise WriterAbort(
+                codes.EXEC_UNSUPPORTED_PAYLOAD,
+                "aliases es una lista de cadenas",
+                {"operation_id": op["operation_id"], "property": "aliases"},
+            )
+        extra.update(edicion)
+        permitidas |= cypher.ALLOWED_EDIT_PROPS
+    es_override = reason in correction_reasons.VISIBILITY_REASONS
+    if (override is not None) != es_override:
+        raise WriterAbort(
+            codes.EXEC_UNSUPPORTED_PAYLOAD,
+            "un cambio de visibilidad exige a la vez visibility_override y el motivo "
+            f"{correction_reasons.EXPLICIT_VISIBILITY_OVERRIDE} (docs/89 §3)",
+            {"operation_id": op["operation_id"], "reason_code": reason},
+        )
+    if override is not None:
+        extra["visibility"] = override
+        extra["visibility_source"] = cypher.VISIBILITY_SOURCE_OVERRIDE
+        permitidas |= cypher.ALLOWED_OVERRIDE_PROPS
+    return extra, permitidas
 
 
 # --- Procedencia ----------------------------------------------------------
@@ -756,10 +873,15 @@ def execute_operation(
         "assertion_id" if is_assertion else "target_entity_id",
     )
     reason = _reason_code(op)
+    raw_payload = op.get("payload") or {}
+    extra, permitidas = _correction_extras(
+        op, props, reason, raw_payload.get("visibility_override")
+    )
     previous = _check_expected_state(tx, op, ws, target, is_assertion=is_assertion, partida_id=partida_id)
     changed = {
         k: v for k, v in props.items() if k in cypher.ALLOWED_UPDATE_PROPS and k != "version"
     }
+    changed.update(extra)
     changed["reason_code"] = reason
     changed["version"] = int(op["expected_version"]) + 1
     changed["updated_at"] = ctx.written_at
@@ -773,10 +895,35 @@ def execute_operation(
         actual = _single(tx, cypher.read_entity_props(target, ws, partida_id))
         previas = dict(_field(actual, "props") or {}) if actual is not None else {}
         changed["state_hash"] = state.state_hash_value({**previas, **changed})
+    # Aserciones: su `state_hash` no se toca aqui (comportamiento previo). Las
+    # que no lo guardan se comparan por su hash EFECTIVO, recalculado al leer
+    # (`state.effective_state_hash`, carril E).
     writer_fn = (
         cypher.close_assertion_validity if is_assertion else cypher.close_entity_validity
     )
-    _single(tx, writer_fn(target, ws, changed, partida_id))
+    record = _single(tx, writer_fn(target, ws, changed, partida_id, extra_allowed=permitidas))
+    # G-1 (carril E): el VALOR PREVIO de cada propiedad cambiada, leido en la
+    # misma sentencia que la cambia (`WITH n, properties(n) AS previas`). Una
+    # propiedad que no existia vuelve como `None`, que es justo lo que hay que
+    # restaurar (en Neo4j, `SET n.x = null` la quita). Si el driver no las
+    # devuelve, el estado previo se queda en `{version, state_hash}` como
+    # antes y el rollback lo declara irrecuperable en vez de inventarlo.
+    anteriores = _field(record, "previous")
+    if isinstance(anteriores, dict) or hasattr(anteriores, "keys"):
+        anteriores = dict(anteriores)
+        previous = {
+            **previous,
+            **{k: anteriores.get(k) for k in changed},
+            "version": anteriores.get("version", previous.get("version")),
+            "state_hash": anteriores.get("state_hash"),
+        }
+    else:
+        anteriores = None
+    proyecciones: list[dict[str, Any]] = []
+    if is_assertion and raw_payload.get("apply_to_projection") is True:
+        proyecciones = _cerrar_proyecciones(
+            tx, op, ws, partida_id, target, anteriores, changed, permitidas
+        )
     return AppliedOperation(
         operation_id=op["operation_id"],
         operation_type=op_type,
@@ -787,7 +934,74 @@ def execute_operation(
         node_label=cypher.LABEL_ASSERTION if is_assertion else cypher.LABEL_ENTITY,
         previous_state=previous,
         changed_props=changed,
+        projections=proyecciones,
     )
+
+
+#: Lo que un cierre de asercion traslada a su arista proyectada. NO la version
+#: ni el hash (son de la asercion) ni `superseded_by` (la arista sucesora, si
+#: la hay, la escribe su propio `PROJECT_RELATION`).
+_PROPS_DE_PROYECCION = frozenset(
+    {"status", "valid_to", "reason_code", "updated_at", "visibility", "visibility_source"}
+)
+
+
+def _cerrar_proyecciones(
+    tx: Any,
+    op: dict,
+    ws: str,
+    partida_id: Optional[str],
+    assertion_id: str,
+    anteriores: Optional[dict[str, Any]],
+    changed: dict[str, Any],
+    permitidas: frozenset,
+) -> list[dict[str, Any]]:
+    """Aplica a la(s) arista(s) proyectada(s) de la asercion el mismo cambio.
+
+    La arista se identifica por DOMINIO desde la propia asercion (sus
+    extremos, su predicado y su `decision_id`), leidos en la sentencia que la
+    cerro. Sin eso no hay identidad y se aborta: cerrar el hecho dejando su
+    arista dibujada es exactamente el arbol mentiroso que esto evita.
+    """
+    a = anteriores or {}
+    faltan = [c for c in ("predicate", "subject_entity_id", "object_entity_id", "decision_id")
+              if not a.get(c)]
+    if faltan:
+        raise WriterAbort(
+            codes.EXEC_UNSUPPORTED_PAYLOAD,
+            f"la asercion {assertion_id!r} no permite localizar su proyeccion "
+            f"(faltan {faltan})",
+            {"operation_id": op["operation_id"], "assertion_id": assertion_id},
+        )
+    props = {k: v for k, v in changed.items() if k in _PROPS_DE_PROYECCION}
+    query = cypher.close_projection_query(
+        a["predicate"], a["subject_entity_id"], a["object_entity_id"], ws,
+        a["decision_id"], props, partida_id, extra_allowed=permitidas,
+    )
+    try:
+        resultado = tx.run(query.cypher, query.params)
+        filas = list(resultado) if resultado is not None else []
+    except WriterAbort:
+        raise
+    except Exception as exc:
+        raise WriterAbort(
+            codes.EXEC_DRIVER_FAILURE,
+            f"el driver fallo cerrando la proyeccion: {exc}",
+            {"cypher": query.cypher},
+        ) from exc
+    fuera: list[dict[str, Any]] = []
+    for fila in filas:
+        previas = _field(fila, "previous")
+        previas = dict(previas) if previas is not None else {}
+        fuera.append({
+            "subject": a["subject_entity_id"],
+            "predicate": a["predicate"],
+            "object": a["object_entity_id"],
+            "edge_idempotency_key": _field(fila, "clave"),
+            "changed": dict(props),
+            "restore": {k: previas.get(k) for k in props},
+        })
+    return fuera
 
 
 # --- El plan entero -------------------------------------------------------

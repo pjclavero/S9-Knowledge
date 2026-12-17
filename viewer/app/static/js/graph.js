@@ -21,6 +21,12 @@
   // solo lo que la petición pide, nunca lo que se sirve.
   var workspace = window.S9K_WORKSPACE || "";
   var defaultLimit = window.S9K_GRAPH_LIMIT || 300;
+  // Carril D: lo que el SERVIDOR ha decidido que quien mira puede abrir desde
+  // la ficha (procedencia y superficies de corrección existentes). El cliente
+  // no decide nada: si falta, no se ofrece nada.
+  var acceso = window.S9K_GRAPH_ACCESO || {};
+  // Carril D: navegación temporal. Vacío = vista vigente.
+  var temporal = { aFecha: "", hastaSesion: null };
 
   // --- Referencias al DOM -------------------------------------------------
   var $ = function (id) { return document.getElementById(id); };
@@ -471,12 +477,180 @@
       '<button type="button" class="btn" id="expand-node-btn">Expandir vecinos</button> ' +
       '<a class="btn" href="/entities/' + encodeURIComponent(node.id) + '">Ficha completa</a>' +
       "</div>" +
-      '<p class="panel-note" id="expand-note" hidden></p>'
+      '<p class="panel-note" id="expand-note" hidden></p>' +
+      '<section class="panel-procedencia" id="procedencia-box" data-role="procedencia"></section>' +
+      correccionesHtml() +
+      corregirHtml(node)
     );
     var centerBtn = $("center-node-btn");
     if (centerBtn) centerBtn.addEventListener("click", function () { focusNode(node.id); });
     var expandBtn = $("expand-node-btn");
     if (expandBtn) expandBtn.addEventListener("click", function () { expandNeighbors(node.id); });
+    loadProvenance(node.id);
+  }
+
+  // ---------------------------------------------------------------------
+  // Carril D: procedencia (documento, página, cita) y corrección
+  // ---------------------------------------------------------------------
+
+  function correccionesHtml() {
+    var items = acceso.correcciones || [];
+    if (!items.length) return "";
+    var html = '<section class="panel-correccion" data-role="correccion"><h3>Corregir este conocimiento</h3><ul>';
+    items.forEach(function (c) {
+      // `url` la resolvió el servidor por nombre de ruta; aquí solo se escapa.
+      html += '<li><a href="' + esc(c.url) + '" data-correccion="' + esc(c.clave) + '">' +
+        esc(c.etiqueta) + "</a></li>";
+    });
+    return html + "</ul></section>";
+  }
+
+  // Carril E: CORREGIR lo ya aplicado desde la ficha del árbol. Las URLs, el
+  // CSRF, los niveles y los motivos los da el SERVIDOR (`acceso.corregir`,
+  // sólo admin con el hueco B encendido); si falta, no se ofrece nada. Cada
+  // envío vuelve a la ficha completa de la entidad con el resultado y el
+  // enlace para deshacerlo. El servidor revalida ámbito, hecho y fusión.
+  function campoOculto(nombre, valor) {
+    return '<input type="hidden" name="' + esc(nombre) + '" value="' + esc(valor) + '">';
+  }
+
+  function opciones(lista, elegido) {
+    return (lista || []).map(function (v) {
+      return '<option value="' + esc(v) + '"' + (v === elegido ? " selected" : "") + ">" +
+        esc(v) + "</option>";
+    }).join("");
+  }
+
+  function formCorregir(url, rol, campos, boton, confirmacion) {
+    var c = acceso.corregir;
+    return '<form method="post" action="' + esc(url) + '" data-role="' + esc(rol) + '">' +
+      campoOculto("csrf_token", c.csrf_token || "") + campos +
+      (confirmacion
+        ? '<label><input type="checkbox" name="confirmo" value="si" required> ' +
+          esc(confirmacion) + "</label><br>"
+        : "") +
+      '<button type="submit" class="btn">' + esc(boton) + "</button></form>";
+  }
+
+  function corregirHtml(node) {
+    var c = acceso.corregir;
+    if (!c || !c.urls || !node || !node.id) return "";
+    var u = c.urls;
+    var id = campoOculto("entidad", node.id);
+    var candidatas = (loaded.nodes || []).filter(function (n) {
+      return String(n.id) !== String(node.id) &&
+        (!node.workspace || !n.workspace || n.workspace === node.workspace);
+    }).sort(function (a, b) { return String(a.label).localeCompare(String(b.label)); });
+    var html = '<section class="panel-correccion" data-role="corregir"><h3>Corregir lo ya aplicado</h3>';
+    html += "<details><summary>Editar nombre, tipo o alias</summary>" +
+      formCorregir(u.editar, "corregir-editar", id +
+        '<label>Nombre <input type="text" name="nombre" maxlength="200" value="' + esc(node.label) + '"></label><br>' +
+        '<label>Tipo <input type="text" name="tipo" maxlength="64" value="' + esc(node.type || "") + '"></label><br>' +
+        '<label>Alias <input type="text" name="alias" maxlength="2000" value="' +
+        esc((node.aliases || []).join(", ")) + '"></label><br>',
+        "Guardar la corrección", null) + "</details>";
+    html += "<details><summary>Retractar la entidad</summary>" +
+      formCorregir(u.retractar, "corregir-retractar", id +
+        '<label>Motivo <select name="motivo">' +
+        opciones(c.motivos_retractar, c.motivo_retractar) + "</select></label><br>",
+        "Retractar", "Deja de estar vigente con sus hechos (se puede deshacer).") + "</details>";
+    html += "<details><summary>Cambiar la visibilidad</summary>" +
+      formCorregir(u.visibilidad, "corregir-visibilidad", id +
+        '<label>Nuevo nivel <select name="nivel" required>' + opciones(c.niveles, node.visibility) +
+        "</select></label><br>", "Cambiar la visibilidad", null) + "</details>";
+    if (candidatas.length) {
+      html += "<details><summary>Fusionar con otra entidad</summary>" +
+        formCorregir(u.fusionar, "corregir-fusionar", id +
+          '<label>Se absorbe en <select name="con" required><option value="">— elige —</option>' +
+          candidatas.map(function (n) {
+            return '<option value="' + esc(n.id) + '">' + esc(n.label) + "</option>";
+          }).join("") + "</select></label><br>",
+          "Fusionar", "Esta entidad deja de estar vigente y la otra la sustituye.") + "</details>";
+    }
+    return html + "</section>";
+  }
+
+  // Corregir UN hecho (retractarlo) desde su fila de procedencia.
+  function corregirHechoHtml(nodeId, assertionId) {
+    var c = acceso.corregir;
+    if (!c || !c.urls || !assertionId) return "";
+    return formCorregir(c.urls.retractar, "corregir-hecho",
+      campoOculto("entidad", nodeId) + campoOculto("hecho", assertionId) +
+      '<label>Motivo <select name="motivo">' +
+      opciones(c.motivos_retractar, c.motivo_retractar) + "</select></label><br>",
+      "Retractar este hecho", "Deja de estar vigente (se puede deshacer).");
+  }
+
+  function loadProvenance(nodeId) {
+    var box = $("procedencia-box");
+    if (!box) return;
+    if (!acceso.procedencia) {
+      box.innerHTML = "<h3>Procedencia</h3>" +
+        '<p class="empty-hint">Documento y páginas arriba. La cita literal la ve quien revisa.</p>';
+      return;
+    }
+    box.innerHTML = "<h3>Procedencia</h3><p class=\"empty-hint\">Cargando la procedencia…</p>";
+    fetch("/api/entities/" + encodeURIComponent(nodeId) + "/procedencia",
+          { headers: { accept: "application/json" } })
+      .then(function (res) {
+        if (!res.ok) { var e = new Error("http"); e.status = res.status; throw e; }
+        return res.json();
+      })
+      .then(function (data) {
+        if (selectedId !== String(nodeId)) return; // el usuario ya cambió de nodo
+        box.innerHTML = "<h3>Procedencia</h3>" + provenanceHtml(data, nodeId);
+      })
+      .catch(function (err) {
+        if (selectedId !== String(nodeId)) return;
+        var msg = err && err.status === 503
+          ? "Este despliegue no puede consultar la procedencia ahora mismo."
+          : "No se ha podido cargar la procedencia.";
+        box.innerHTML = "<h3>Procedencia</h3><p class=\"empty-hint\">" + esc(msg) + "</p>";
+      });
+  }
+
+  // REEVALUAR = volver a pedir la ingesta del documento por la capacidad que
+  // ya existe (POST de Operaciones, admin, CSRF). El servidor decide si se
+  // ofrece (`acceso.reevaluar`) y qué fuente es (`handle`).
+  function reevaluarHtml(handle) {
+    var r = acceso.reevaluar;
+    if (!r || !r.url || !handle) return "";
+    return '<form method="post" action="' + esc(r.url) + '" data-role="reevaluar">' +
+      '<input type="hidden" name="csrf_token" value="' + esc(r.csrf_token || "") + '">' +
+      '<input type="hidden" name="fuente" value="' + esc(handle) + '">' +
+      '<button type="submit" class="btn">Reevaluar este documento</button></form>';
+  }
+
+  function provenanceHtml(data, nodeId) {
+    if (!data || data.estado === "ERROR") {
+      return '<p class="empty-hint">No se ha podido leer la procedencia.</p>';
+    }
+    var hechos = data.hechos || [];
+    if (!hechos.length) {
+      return '<p class="empty-hint">No consta ningún hecho vigente con su cita para esta entidad.</p>';
+    }
+    var html = '<ul class="procedencia-lista">';
+    hechos.forEach(function (h) {
+      html += "<li><p><strong>" + esc(h.sujeto) + "</strong> " +
+        (h.negado ? "<em>no</em> " : "") + esc(h.predicado) +
+        (h.objeto ? " <strong>" + esc(h.objeto) + "</strong>" : "") + "</p>";
+      if (h.citas === null || h.citas === undefined) {
+        html += '<p class="empty-hint">No se ha podido leer su cita.</p>';
+      } else if (!h.citas.length) {
+        html += '<p class="empty-hint">No consta cita para este hecho.</p>';
+      } else {
+        h.citas.forEach(function (c) {
+          html += '<div class="procedencia-cita">' +
+            fieldRow("Documento", c.documento) +
+            fieldRow("Página", c.pagina) +
+            (c.cita ? "<blockquote>" + esc(c.cita) + "</blockquote>" : fieldRow("Cita", null)) +
+            reevaluarHtml(c.reevaluar) +
+            "</div>";
+        });
+      }
+      html += corregirHechoHtml(nodeId, h.assertion_id) + "</li>";
+    });
+    return html + "</ul>";
   }
 
   function renderEdgePanel(edge) {
@@ -623,6 +797,10 @@
     // ausencia por su propia autoridad.
     if (workspace) { params.set("workspace", workspace); }
     params.set("limit", String(state.limit || defaultLimit));
+    // Carril D: corte temporal. No viaja en la URL de la página (no es un
+    // parámetro de presentación de `graph-core`); sólo en la petición.
+    if (temporal.aFecha) { params.set("a_fecha", temporal.aFecha); }
+    if (temporal.hastaSesion !== null) { params.set("hasta_sesion", String(temporal.hastaSesion)); }
     return "/api/graph?" + params.toString();
   }
 
@@ -730,6 +908,30 @@
     resetBtn.addEventListener("click", resetView);
     detailClose.addEventListener("click", clearDetail);
     clearFiltersBtn.addEventListener("click", clearAllFilters);
+
+    // Carril D: navegación temporal («a fecha de», «hasta la sesión»).
+    var temporalForm = $("temporal-form");
+    var fechaInput = $("fecha-input");
+    var sesionInput = $("sesion-input");
+    if (temporalForm) {
+      temporalForm.addEventListener("submit", function (e) {
+        e.preventDefault();
+        temporal.aFecha = fechaInput ? (fechaInput.value || "") : "";
+        var n = sesionInput ? parseInt(sesionInput.value, 10) : NaN;
+        temporal.hastaSesion = isNaN(n) || n < 0 ? null : n;
+        loadGraph();
+      });
+      var temporalReset = $("temporal-reset-btn");
+      if (temporalReset) {
+        temporalReset.addEventListener("click", function () {
+          if (fechaInput) fechaInput.value = "";
+          if (sesionInput) sesionInput.value = "";
+          temporal.aFecha = "";
+          temporal.hastaSesion = null;
+          loadGraph();
+        });
+      }
+    }
 
     searchInput.addEventListener("keydown", function (e) {
       if (e.key === "Enter") {

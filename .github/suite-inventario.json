@@ -123,6 +123,7 @@
     "viewer/tests/test_veracidad_de_la_tarjeta_de_review.py"
   ],
   "silenciados": {
+    "data-engine/app/tests/test_carril_e_correcciones_neo4j_real.py": "CONDICIONAL",
     "data-engine/app/tests/test_equipo5a_partida_y_esquema_neo4j_real.py": "CONDICIONAL",
     "data-engine/app/tests/test_equipo6c_sesion_de_partida_neo4j_real.py": "CONDICIONAL",
     "data-engine/app/tests/test_equipo8a_reutilizacion_entidad_neo4j_real.py": "CONDICIONAL",
@@ -155,6 +156,7 @@
     "viewer/tests/test_signo_de_negacion_writer_a_visor_neo4j.py": "CONDICIONAL"
   },
   "condiciones": {
+    "data-engine/app/tests/test_carril_e_correcciones_neo4j_real.py": "not LIVE",
     "data-engine/app/tests/test_equipo5a_partida_y_esquema_neo4j_real.py": "not LIVE",
     "data-engine/app/tests/test_equipo6c_sesion_de_partida_neo4j_real.py": "not LIVE",
     "data-engine/app/tests/test_equipo8a_reutilizacion_entidad_neo4j_real.py": "not LIVE",
@@ -205,6 +207,7 @@
     "data-engine/app/tests/test_carril5_exception_codes.py": 22,
     "data-engine/app/tests/test_carril9_ambito_juego_partida.py": 8,
     "data-engine/app/tests/test_carril_b_ingesta_por_fragmentos.py": 19,
+    "data-engine/app/tests/test_carril_e_correcciones.py": 23,
     "data-engine/app/tests/test_controlled_ingest_policy.py": 10,
     "data-engine/app/tests/test_encargo_d_cadena_y_carga.py": 29,
     "data-engine/app/tests/test_encargo_d_ingesta_con_proveedores.py": 3,
@@ -473,6 +476,7 @@
     "viewer/tests/test_c1_n3_rutas_consumidoras.py": 2,
     "viewer/tests/test_c1_revision_runtime.py": 27,
     "viewer/tests/test_calidad_de_datos_v2.py": 27,
+    "viewer/tests/test_carril_e_correcciones_web.py": 22,
     "viewer/tests/test_chassis_mount_contract.py": 45,
     "viewer/tests/test_config.py": 2,
     "viewer/tests/test_contrato_paneles_derivacion.py": 14,
@@ -606,6 +610,7 @@
     "viewer/tests/browser/test_browser_accessibility.py": 7
   },
   "delegados": [
+    "data-engine/app/tests/test_carril_e_correcciones_neo4j_real.py",
     "data-engine/app/tests/test_equipo5a_partida_y_esquema_neo4j_real.py",
     "data-engine/app/tests/test_equipo6c_sesion_de_partida_neo4j_real.py",
     "data-engine/app/tests/test_equipo8a_reutilizacion_entidad_neo4j_real.py",
@@ -637,7 +642,7 @@
     "viewer/tests/test_graph_ux_v2.py",
     "viewer/tests/test_panel_apply_desde_la_ui.py"
   ],
-  "total": 11899,
+  "total": 11965,
   "modulos": {
     "contracts/knowledge-v3/v1/tests/test_contracts_v3.py": 526,
     "contracts/review-ingest/v1/tests/test_contracts_v1.py": 38,
@@ -657,6 +662,7 @@
     "data-engine/app/tests/test_carril5_exception_codes.py": 32,
     "data-engine/app/tests/test_carril9_ambito_juego_partida.py": 8,
     "data-engine/app/tests/test_carril_b_ingesta_por_fragmentos.py": 19,
+    "data-engine/app/tests/test_carril_e_correcciones.py": 33,
     "data-engine/app/tests/test_controlled_ingest_policy.py": 10,
     "data-engine/app/tests/test_encargo_d_cadena_y_carga.py": 29,
     "data-engine/app/tests/test_encargo_d_ingesta_con_proveedores.py": 3,
@@ -921,6 +927,7 @@
     "viewer/tests/test_c1_n3_rutas_consumidoras.py": 2,
     "viewer/tests/test_c1_revision_runtime.py": 36,
     "viewer/tests/test_calidad_de_datos_v2.py": 86,
+    "viewer/tests/test_carril_e_correcciones_web.py": 33,
     "viewer/tests/test_chassis_mount_contract.py": 89,
     "viewer/tests/test_config.py": 2,
     "viewer/tests/test_contrato_paneles_derivacion.py": 39,

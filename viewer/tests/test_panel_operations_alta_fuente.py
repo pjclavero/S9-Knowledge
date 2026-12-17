@@ -282,6 +282,23 @@ CAPACIDADES_DECLARADAS = {
     "enlace_con_entidad_existente": (
         "/panel/operations/enlaces", frozenset({"POST"}), "admin",
     ),
+    # CARRIL E. Corregir conocimiento YA APLICADO: cada una es un plan sellado
+    # que pasa por el apply de siempre y se deshace con G-1.
+    "correccion_editar_entidad": (
+        "/panel/operations/correcciones/editar", frozenset({"POST"}), "admin",
+    ),
+    "correccion_retractar": (
+        "/panel/operations/correcciones/retractar", frozenset({"POST"}), "admin",
+    ),
+    "correccion_fusionar_entidades": (
+        "/panel/operations/correcciones/fusionar", frozenset({"POST"}), "admin",
+    ),
+    "correccion_visibilidad": (
+        "/panel/operations/correcciones/visibilidad", frozenset({"POST"}), "admin",
+    ),
+    "correccion_aplicar_pendiente": (
+        "/panel/operations/correcciones/aplicar", frozenset({"POST"}), "admin",
+    ),
 }
 
 

@@ -236,6 +236,31 @@ es que deja de contar como conocimiento vigente.
 Mismo criterio que `CANONICAL_REASON_CODES` del validador de contratos: un motivo
 de texto libre convierte la auditoría del ledger en prosa no agregable.
 
+### 5.7. Corregir lo ya aplicado desde la web (carril E)
+
+Editar, retractar, fusionar y cambiar la visibilidad de una entidad o un hecho
+YA escrito en el grafo usan **este mismo catálogo**
+(`knowledge_v3/writer/correction_reasons.py`), nunca uno propio:
+
+| Corrección | Operaciones del plan | `reason_code` |
+|---|---|---|
+| Retractar un hecho | `SUPERSEDE_ASSERTION` `status=RETRACTED` (+ su arista proyectada) | familia `RETRACT` (por defecto `OPERATOR_RETRACTION`) |
+| Retractar una entidad | lo anterior por cada hecho vivo de SU ámbito + `UPDATE_ENTITY` `status=RETRACTED` | familia `RETRACT` |
+| Editar nombre, tipo, alias | `UPDATE_ENTITY` en el sitio (versión +1, `state_hash` recalculado) | `CORRECTED_EXTRACTION` |
+| Fusionar A en B | hechos de A re-creados sobre B (`CREATE_ASSERTION` + `PROJECT_RELATION`), los viejos `SUPERSEDED` con `superseded_by`; A `SUPERSEDED` con `superseded_by=B` | `CORRECTED_EXTRACTION` |
+| Visibilidad | `UPDATE_ENTITY` / `SUPERSEDE_ASSERTION` con `visibility_override` (sin cerrar nada; `visibility_source=explicit_override`) | `EXPLICIT_VISIBILITY_OVERRIDE` (docs/89 §3) |
+
+Reglas que el writer impone, no la pantalla: las propiedades de edición sólo
+viajan en `UPDATE_ENTITY` con `CORRECTED_EXTRACTION`, y el override sólo con
+`EXPLICIT_VISIBILITY_OVERRIDE` (y viceversa); una fusión nunca cruza juego o
+partida (`MERGE_SCOPE_MIXED`). Cada corrección es un **plan sellado**
+(`knowledge_v3/correction_plan.py`) con `expected_version`/`expected_hash`
+OBSERVADOS en el grafo: si otra escritura movió el objeto, el writer aborta el
+plan entero. Nada se borra. Lo aplicado se deshace con G-1: el executor guarda
+el valor previo de cada propiedad que cambia y el rollback emite
+`RESTORE_PROPERTIES`, guardado por `version` y `updated_at` (si alguien escribió
+después, no se pisa: queda `INCOMPLETE`).
+
 ---
 
 ## 6. Matriz de transiciones de `status`

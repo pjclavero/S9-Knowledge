@@ -107,6 +107,7 @@ def _vista(pia, configuracion) -> dict:
             "keep_alive": p.opcion("keep_alive"), "concurrencia": p.opcion("concurrencia"),
             "tiempo_max_s": p.opcion("tiempo_max_s"), "reintentos": p.opcion("reintentos"),
             "max_kb": p.opcion("max_kb"),
+            "admite_imagenes": admite_imagenes(p),
         })
     funciones = []
     for clave, datos in pia.FUNCIONES.items():
@@ -121,7 +122,77 @@ def _vista(pia, configuracion) -> dict:
             "modelos": {p.proveedor_id: (m if m != p.modelo else "") for p, m in elegidos},
             "ids": ids,
         })
-    return {"proveedores": proveedores, "funciones": funciones}
+    return {"proveedores": proveedores, "funciones": funciones,
+            "alcance": alcance_del_procesamiento(pia, configuracion)}
+
+
+#: Clave (en `opciones_json` del proveedor) con la que se DECLARA que el
+#: proveedor/modelo admite imágenes. Mismo almacén y misma forma que el resto
+#: de opciones (`uso`, `visibilidades`, `max_kb`). Hasta que el motor la acepte
+#: en `validar_opciones`, la pantalla la muestra como «sin declarar».
+OPCION_ADMITE_IMAGENES = "admite_imagenes"
+
+
+def admite_imagenes(proveedor) -> Optional[bool]:
+    """`True`/`False` si está declarado; `None` si nadie lo ha declarado."""
+    valor = proveedor.opciones.get(OPCION_ADMITE_IMAGENES) if isinstance(
+        getattr(proveedor, "opciones", None), dict) else None
+    if isinstance(valor, bool):
+        return valor
+    if isinstance(valor, str) and valor in ("1", "0", "true", "false"):
+        return valor in ("1", "true")
+    return None
+
+
+def _remoto_utilizable(pia, configuracion, proveedor) -> bool:
+    """¿Podría el worker mandarle algo HOY? Las mismas condiciones que la
+    cadena del motor (`knowledge_v3.providers.cadena`): activo, permitido el
+    envío a remotos y con credencial. Lo reservado nunca, aunque lo sea."""
+    return bool(proveedor.remoto and proveedor.activo and configuracion.externos_permitidos
+                and proveedor.tiene_credencial)
+
+
+def alcance_del_procesamiento(pia, configuracion) -> dict:
+    """Dónde se procesa el material, dicho por funciones EN USO y por visión.
+
+    `estado`:
+      * `sin_proveedores`: ninguna función en uso tiene un servicio activo;
+      * `local`: todo lo que se procesa se queda en tu infraestructura;
+      * `mixto`: material de jugadores/referencia PUEDE ir a un remoto.
+    Lo reservado y lo secreto nunca salen: es un tope del código, no un ajuste.
+    """
+    activos_en_uso, remotos = [], []
+    for clave, datos in pia.FUNCIONES.items():
+        if not datos.get("en_uso"):
+            continue
+        for p, _modelo in configuracion.de_funcion(clave):
+            if not p.activo:
+                continue
+            activos_en_uso.append(p.nombre)
+            if _remoto_utilizable(pia, configuracion, p) and p.nombre not in remotos:
+                remotos.append(p.nombre)
+    remotos_dados_de_alta = [p.nombre for p in configuracion.proveedores if p.remoto]
+    if not activos_en_uso:
+        estado = "sin_proveedores"
+    elif remotos:
+        estado = "mixto"
+    else:
+        estado = "local"
+    vision = []
+    for p, modelo in configuracion.de_funcion("vision"):
+        vision.append({
+            "nombre": p.nombre, "modelo": modelo, "remoto": p.remoto, "activo": p.activo,
+            "admite_imagenes": admite_imagenes(p),
+            "utilizable_remoto": _remoto_utilizable(pia, configuracion, p),
+            "visibilidades": sorted(p.visibilidades_admitidas()),
+        })
+    return {
+        "estado": estado,
+        "remotos_utilizables": remotos,
+        "remotos_sin_uso": [n for n in remotos_dados_de_alta if n not in remotos],
+        "vision": vision,
+        "vision_configurada": any(v["activo"] for v in vision),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -159,6 +230,7 @@ def _pagina(request: Request, admin: User, *, aviso: Optional[str] = None,
             "no_disponible": no_disponible,
             "proveedores": vista["proveedores"],
             "funciones": vista["funciones"],
+            "alcance": vista["alcance"],
             "externos_permitidos": configuracion.externos_permitidos,
             "umbrales": configuracion.umbrales,
             "umbrales_defecto": pia.UMBRALES_POR_DEFECTO,
@@ -204,6 +276,9 @@ async def guardar(request: Request, admin: User = Depends(require_admin)):
         "concurrencia", "tiempo_max_s", "reintentos", "max_kb", "uso")
         if formulario.get(k) is not None}
     datos["activo"] = "1" if formulario.get("activo") else "0"
+    # Visión: la declaración «admite imágenes» viaja con las demás opciones.
+    # La valida y la guarda el motor (`validar_opciones`); el visor no decide.
+    datos[OPCION_ADMITE_IMAGENES] = "1" if formulario.get(OPCION_ADMITE_IMAGENES) else "0"
     datos["visibilidades"] = formulario.getlist("visibilidades")
     proveedor_id = str(formulario.get("proveedor_id") or "").strip() or None
     credencial = str(formulario.get("credencial") or "")

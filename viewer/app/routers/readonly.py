@@ -281,6 +281,53 @@ def api_entity_detail(
 
 
 # ---------------------------------------------------------------------------
+# API /api/entities/{entity_id}/procedencia — documento, página y cita (reviewer+)
+# ---------------------------------------------------------------------------
+# Carril D. La ficha del árbol (`/graph`) y la ficha completa piden aquí de
+# dónde sale lo que se sabe de una entidad. Misma política y MISMO rol que
+# `/panel/resultado/.../hecho/...` (docs/v3/64 §2 y §5): reviewer, entidad
+# visible, hecho sólo con TODOS sus extremos visibles, sólo el fragmento que lo
+# sostiene. Sólo GET; no escribe nada.
+
+@router.get("/api/entities/{entity_id}/procedencia")
+def api_entity_provenance(
+    entity_id: str,
+    request: Request,
+    provider: GraphProvider = Depends(get_filtered_provider),
+    _=Depends(require_api_role("reviewer")),
+):
+    from app.providers.provenance_reader import reader_for  # noqa: PLC0415
+    from app.services import entity_provenance  # noqa: PLC0415
+    from app.services import result_provenance as servicio  # noqa: PLC0415
+
+    try:
+        datos = entity_provenance.procedencia_de_entidad(
+            provider, reader_for(provider), entity_id)
+    except servicio.ProcedenciaNoDisponible as exc:
+        raise HTTPException(
+            status_code=503, detail=servicio.detalle_seguro(exc.code)) from exc
+    if datos is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"error": {"code": "ENTITY_NOT_FOUND", "message": "Entidad no encontrada"}},
+        )
+    # REEVALUAR (carril D): para quien puede pedir una ingesta (admin, hueco B
+    # encendido), cada cita lleva el `handle` del catálogo del servidor si su
+    # documento identifica UNA fuente del juego. Es un slug, no una ruta.
+    from app import graph_acceso  # noqa: PLC0415
+
+    usuario = getattr(request.state, "user", None)
+    if graph_acceso.reevaluacion_para(request.app, usuario) is not None:
+        nombres = [c.get("documento") for h in datos.get("hechos") or []
+                   for c in (h.get("citas") or [])]
+        handles = graph_acceso.handles_de_documentos(datos.get("workspace") or "", nombres)
+        for h in datos.get("hechos") or []:
+            for c in h.get("citas") or []:
+                c["reevaluar"] = handles.get(c.get("documento"))
+    return datos
+
+
+# ---------------------------------------------------------------------------
 # HTML /entities — listado (viewer+)
 # ---------------------------------------------------------------------------
 
@@ -402,8 +449,34 @@ def entity_detail_page(
             "outgoing": [_with_other(e, "to") for e in outgoing],
             "incoming": [_with_other(e, "from") for e in incoming],
             "auth_user": user,
+            # Carril D: las superficies de corrección que YA existen, resueltas
+            # por rol, ruta montada y hueco encendido (`app.graph_acceso`).
+            "correcciones": _correcciones(request, user),
+            # Carril E: los formularios para CORREGIR lo ya aplicado (editar,
+            # retractar, fusionar, visibilidad). Solo admin con el hueco B
+            # encendido; `None` en cualquier otro caso y no se pinta nada.
+            "correccion_web": _correccion_web(request, user, provider, node),
         },
     )
+
+
+def _correccion_web(request: Request, user, provider, node):
+    from app import graph_acceso  # noqa: PLC0415
+
+    if isinstance(user, RedirectResponse):
+        return None
+    try:
+        return graph_acceso.ficha_de_correccion(request, user, provider, node)
+    except Exception:  # noqa: BLE001 - la ficha se lee aunque no se pueda corregir
+        return None
+
+
+def _correcciones(request: Request, user) -> list:
+    from app import graph_acceso  # noqa: PLC0415
+
+    if isinstance(user, RedirectResponse):
+        return []
+    return graph_acceso.correcciones_para(request.app, user)
 
 
 # ---------------------------------------------------------------------------

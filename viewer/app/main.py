@@ -831,6 +831,12 @@ def graph_view(request: Request):
         return guard
     settings = get_settings()
     scope = get_visibility_scope(request)
+    # Carril D: qué puede abrir quien mira desde la ficha de un nodo
+    # (procedencia y superficies de corrección que YA existen), resuelto aquí
+    # por rol, rutas montadas y huecos encendidos. El cliente solo lo pinta.
+    from app import graph_acceso  # noqa: PLC0415
+
+    usuario = guard if isinstance(guard, User) else None
     return templates.TemplateResponse(
         request,
         "graph.html",
@@ -838,6 +844,13 @@ def graph_view(request: Request):
             "workspace": _workspace_inicial_del_grafo(scope),
             "graph_limit": settings.S9K_GRAPH_LIMIT,
             "auth_user": guard,
+            "graph_acceso": {
+                "procedencia": graph_acceso.ve_procedencia(usuario),
+                "correcciones": graph_acceso.correcciones_para(request.app, usuario),
+                "reevaluar": graph_acceso.reevaluacion_para(request.app, usuario, request),
+                # Carril E: corregir lo ya aplicado desde la ficha del árbol.
+                "corregir": graph_acceso.correccion_web_para(request.app, usuario, request),
+            },
         },
     )
 

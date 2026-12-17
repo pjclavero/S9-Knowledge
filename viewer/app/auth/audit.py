@@ -100,6 +100,14 @@ ALL_EVENT_TYPES += [
     AI_FUNCTION_ASSIGNED, AI_POLICY_UPDATED, AI_PROVIDER_TESTED,
 ]
 
+# Carril E — corregir desde la web conocimiento ya aplicado: editar, retractar,
+# fusionar y cambiar la visibilidad (EXPLICIT_VISIBILITY_OVERRIDE). Cada uno es
+# un plan sellado; el evento lleva la accion, el objetivo y el `apply_id` para
+# deshacerlo, nunca el contenido.
+KNOWLEDGE_CORRECTION = "KNOWLEDGE_CORRECTION"
+
+ALL_EVENT_TYPES += [KNOWLEDGE_CORRECTION]
+
 # ---------------------------------------------------------------------------
 # Helpers de registro
 # ---------------------------------------------------------------------------

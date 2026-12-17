@@ -10,7 +10,26 @@
 {% block body %}
 <div class="graph-toolbar">
   <button type="button" class="btn" id="filters-toggle" aria-expanded="true" aria-controls="filters-panel">Filtros</button>
-  <span class="pill">Workspace: <strong id="workspace-label">{{ etiqueta_workspace(workspace) }}</strong></span>
+  <span class="pill">Juego: <strong id="workspace-label">{{ etiqueta_workspace(workspace) }}</strong></span>
+  {#
+    Carril D · SELECTOR DE JUEGO del árbol. Es el MISMO formulario que el de la
+    barra superior (`/juego/select`, M-3): cambia el juego activo de la sesión
+    y vuelve aquí. No hay un segundo parámetro de ámbito: `/api/graph` sigue
+    consultando lo que resuelva la autoridad. Solo aparece con más de un juego.
+  #}
+  {% if request.state.user_juegos is defined and request.state.user_juegos and request.state.user_juegos | length > 1 %}
+  <form method="post" action="/juego/select" class="toolbar-field" data-role="selector-de-juego-grafo">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token | default(request.state.csrf_token, true) | default('') | e }}">
+    <input type="hidden" name="next" value="/graph">
+    <label for="juego_del_grafo">Ver juego</label>
+    <select id="juego_del_grafo" name="workspace" onchange="this.form.submit()">
+      {% for ws in request.state.user_juegos %}
+        <option value="{{ ws | e }}" {% if ws == workspace %}selected{% endif %}>{{ etiqueta_workspace(ws) | e }}</option>
+      {% endfor %}
+    </select>
+    <noscript><button type="submit" class="btn">Cambiar</button></noscript>
+  </form>
+  {% endif %}
 
   <div class="search-box">
     <label class="sr-only" for="search-input">Buscar entidad</label>
@@ -27,6 +46,19 @@
       <option value="1000">1000</option>
     </select>
   </label>
+
+  {# Carril D · NAVEGACIÓN TEMPORAL. Vacío = estado vigente. El servidor
+     aplica el corte sobre lo ya autorizado (`app.graph_temporal`). #}
+  <form id="temporal-form" class="toolbar-field" data-role="navegacion-temporal">
+    <label for="fecha-input">A fecha de
+      <input type="date" id="fecha-input" name="a_fecha">
+    </label>
+    <label for="sesion-input">Hasta la sesión
+      <input type="number" id="sesion-input" name="hasta_sesion" min="0" step="1" style="width:5em;">
+    </label>
+    <button class="btn" type="submit">Ver</button>
+    <button class="btn" type="button" id="temporal-reset-btn">Hoy</button>
+  </form>
 
   <button class="btn" type="button" id="fit-btn" title="Encajar el grafo en pantalla (tecla F)">Encajar</button>
   <button class="btn" type="button" id="reset-btn" title="Quitar filtros y volver a la vista inicial">Reiniciar vista</button>
@@ -91,6 +123,7 @@
 <script>
   window.S9K_WORKSPACE = {{ workspace | tojson }};
   window.S9K_GRAPH_LIMIT = {{ graph_limit | tojson }};
+  window.S9K_GRAPH_ACCESO = {{ (graph_acceso or {}) | tojson }};
 </script>
 <script src="/static/js/graph-core.js"></script>
 <script src="/static/js/graph.js"></script>

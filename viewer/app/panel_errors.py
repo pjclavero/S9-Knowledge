@@ -581,6 +581,79 @@ CATALOGO: dict[str, str] = {
         "todo o nada. No lo des por deshecho ni por intacto: vuelve a "
         "intentarlo para que quede claro (lo que ya no este no se borra dos "
         "veces). El detalle queda registrado en el servidor.",
+    # --- Carril E: corregir conocimiento YA APLICADO desde la ficha ---------
+    # Cada correccion es un plan sellado que pasa por el mismo apply y se
+    # deshace con el mismo G-1. Las frases dicen si se cambio algo o no.
+    "CORRECTION_APPLIED":
+        "Corrección aplicada al conocimiento. Puedes deshacerla desde el enlace "
+        "de esta misma pantalla.",
+    "CORRECTION_PENDING":
+        "La corrección está preparada y sellada, pero este despliegue no tiene "
+        "permiso de escritura en el grafo para este juego, así que no se ha "
+        "aplicado. Cuando se habilite, pulsa «Aplicar la corrección pendiente».",
+    "CORRECTION_UNKNOWN_ACTION":
+        "Esa corrección no existe. No se ha cambiado nada.",
+    "CORRECTION_TARGET_MISSING":
+        "Lo que querías corregir ya no está en el conocimiento de este juego "
+        "(o no puedes verlo). No se ha cambiado nada.",
+    "CORRECTION_TARGET_CLOSED":
+        "Eso ya está retractado o sustituido: no hay nada vigente que corregir. "
+        "No se ha cambiado nada.",
+    "CORRECTION_TARGET_UNVERSIONED":
+        "Ese elemento no lleva el control de versiones que exige una corrección "
+        "segura (es anterior al conocimiento V3). No se ha cambiado nada.",
+    "CORRECTION_TARGET_UNREADABLE":
+        "Ese hecho no tiene una relación y unos extremos legibles, así que no "
+        "se puede corregir desde aquí. No se ha cambiado nada.",
+    "CORRECTION_SCOPE_INVALID":
+        "No se ha podido leer a qué partida pertenece ese elemento. No se ha "
+        "cambiado nada.",
+    "CORRECTION_NOTHING_TO_DO":
+        "No hay ningún cambio que aplicar: lo que has enviado es lo que ya "
+        "consta. No se ha cambiado nada.",
+    "CORRECTION_NAME_EMPTY":
+        "El nombre no puede quedar vacío. No se ha cambiado nada.",
+    "CORRECTION_TYPE_INVALID":
+        "El tipo tiene que empezar por mayúscula y llevar solo letras, cifras "
+        "y guion bajo (por ejemplo «Personaje» o «Lugar»). No se ha cambiado "
+        "nada.",
+    "CORRECTION_VISIBILITY_INVALID":
+        "Ese nivel de visibilidad no existe. Elige uno de la lista. No se ha "
+        "cambiado nada.",
+    "CORRECTION_REASON_NOT_ALLOWED":
+        "Ese motivo no está en el catálogo para esta corrección. Elige uno de "
+        "la lista. No se ha cambiado nada.",
+    "CORRECTION_NOT_CONFIRMED":
+        "No has confirmado la corrección. Marca la casilla y vuelve a pulsar. "
+        "No se ha cambiado nada.",
+    "CORRECTION_SEAL_CONFLICT":
+        "Mientras se preparaba la corrección alguien decidió algo en la "
+        "revisión de este juego. No se ha cambiado nada: vuelve a intentarlo.",
+    "CORRECTION_GRAPH_UNAVAILABLE":
+        "No se ha podido leer el conocimiento para preparar la corrección. No "
+        "se ha cambiado nada. Avisa a quien administra el servicio si se repite.",
+    "CORRECTION_FAILED":
+        "No se ha podido preparar la corrección. No se ha cambiado nada. El "
+        "detalle queda registrado en el servidor.",
+    "CORRECTION_NOT_PENDING":
+        "No hay ninguna corrección pendiente con esa referencia en este juego. "
+        "No se ha cambiado nada.",
+    "MERGE_SAME_ENTITY":
+        "Has elegido la misma entidad dos veces. Elige otra para fusionar. No "
+        "se ha cambiado nada.",
+    "MERGE_SCOPE_MIXED":
+        "No se pueden fusionar: las dos entidades (o alguno de sus hechos "
+        "vigentes) están en ámbitos distintos — una en el juego y otra en una "
+        "partida, o en partidas distintas. Fusionarlas mezclaría partidas. No "
+        "se ha cambiado nada.",
+    "MERGE_SESSION_UNKNOWN":
+        "Un hecho de partida de la entidad que se absorbe no declara desde qué "
+        "sesión se conoce, y re-anclarlo sin ese dato le daría a los personajes "
+        "un conocimiento que nadie declaró. No se ha cambiado nada.",
+    "MERGE_FACT_CONFLICT":
+        "La entidad que queda ya tiene ese mismo hecho y está retractado o "
+        "sustituido, así que la fusión lo resucitaría sin que nadie lo decida. "
+        "No se ha cambiado nada: revisa ese hecho primero.",
 }
 
 
