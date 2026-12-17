@@ -130,8 +130,12 @@ MUTACIONES = [
              ("F1 IMAGEN SIN TEXTO:",)),
     Mutacion("N-1: la ingesta entrega la imagen a un proveedor que no es local",
              INGEST_CLI,
+             "    options.processing_policy()\n"
+             "    try:\n"
              "        exigir_proveedor_permitido(\n"
              '            str(getattr(proveedor, "provider_kind", "") or ""), options)\n',
+             "    options.processing_policy()\n"
+             "    try:\n"
              "        pass\n",
              t("test_una_imagen_no_llega_a_un_proveedor_que_no_se_declara_local"),
              ("F1 PROVEEDOR EXTERNO:",)),
