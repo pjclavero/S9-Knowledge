@@ -202,6 +202,13 @@ def _semaforo(proveedor) -> threading.BoundedSemaphore:
         return _SEMAFOROS[clave]
 
 
+def _defecto(nombre: str):
+    """El defecto del ALMACEN (`proveedores_ia.OPCIONES_POR_DEFECTO`), no otro."""
+    from knowledge_v3.proveedores_ia import OPCIONES_POR_DEFECTO  # noqa: PLC0415
+
+    return OPCIONES_POR_DEFECTO[nombre]
+
+
 def config_ollama(candidato: Candidato, *, techo_s: float):
     """`OllamaConfig` de un candidato local: modelo, plazo y RECURSOS del almacen."""
     from knowledge_v3.extraction.ollama_client import OllamaConfig  # noqa: PLC0415
@@ -210,9 +217,10 @@ def config_ollama(candidato: Candidato, *, techo_s: float):
     hilos = proveedor.opcion("num_thread")
     return OllamaConfig(
         url=proveedor.endpoint.rstrip("/"), model=candidato.modelo,
-        timeout=float(min(float(proveedor.opcion("tiempo_max_s") or 300), techo_s)),
+        timeout=float(min(float(proveedor.opcion("tiempo_max_s") or _defecto("tiempo_max_s")),
+                          techo_s)),
         retries=int(proveedor.opcion("reintentos") or 0),
-        num_ctx=int(proveedor.opcion("num_ctx") or 4096),
+        num_ctx=int(proveedor.opcion("num_ctx") or _defecto("num_ctx")),
         num_thread=int(hilos) if hilos else None,
         keep_alive=str(proveedor.opcion("keep_alive") or "30m"),
     )
@@ -222,7 +230,8 @@ def puerto_real(candidato: Candidato, *, techo_s: float, transporte_ollama=None,
                 urlopen_remoto=None, env: Optional[dict] = None):
     """El `ProviderPort` de un candidato, con el conector que ya existia."""
     proveedor = candidato.proveedor
-    tiempo = float(min(float(proveedor.opcion("tiempo_max_s") or 300), techo_s))
+    tiempo = float(min(float(proveedor.opcion("tiempo_max_s") or _defecto("tiempo_max_s")),
+                       techo_s))
     if not candidato.remoto:
         from knowledge_v3.extraction.ollama_client import OllamaClient  # noqa: PLC0415
         from knowledge_v3.extraction.provider_port import OllamaProviderPort  # noqa: PLC0415
@@ -249,19 +258,44 @@ def puerto_real(candidato: Candidato, *, techo_s: float, transporte_ollama=None,
 # ===========================================================================
 
 
+#: Fallos de transporte SEGUIDOS de un proveedor que abren SU circuito. Es el
+#: umbral de la politica (`RoutingPolicy.circuit_failure_threshold`). Un
+#: timeout AISLADO no abre nada: con `qwen2.5:7b` un pico de latencia es
+#: normal, y abrir al primero dejaba el resto del documento sin extraer. Un
+#: exito pone la cuenta a cero.
+UMBRAL_DE_FALLOS_SEGUIDOS = RoutingPolicy().circuit_failure_threshold
+
+
 @dataclass
 class _Salud:
     abierto: Optional[str] = None
     latencia_ewma_s: Optional[float] = None
+    fallos_seguidos: int = 0
 
     def exito(self, latencia_s: float) -> None:
+        self.fallos_seguidos = 0
         self.latencia_ewma_s = (latencia_s if self.latencia_ewma_s is None
                                 else 0.3 * latencia_s + 0.7 * self.latencia_ewma_s)
+
+    def fallo(self, umbral: int) -> bool:
+        """Cuenta un fallo de transporte. `True` si con el se abre el circuito."""
+        self.fallos_seguidos += 1
+        if self.fallos_seguidos >= max(1, int(umbral)):
+            self.abierto = SIN_RESPUESTA
+            return True
+        return False
 
 
 @dataclass
 class PuertoEnCadena:
-    """`ProviderPort` con recambio, derivacion por carga y techo de concurrencia."""
+    """`ProviderPort` con recambio, derivacion por carga y techo de concurrencia.
+
+    `bloqueo_por_carga=False` (lo fija `jobs.semantica` cuando NO hay ningun
+    proveedor externo configurado): la carga del local no BLOQUEA nada. No hay
+    a donde derivar, asi que lo reservado no espera ni falla por carga: el
+    trabajo se hace en local, mas despacio si hace falta. La carga se sigue
+    midiendo y publicando.
+    """
 
     resolucion: Resolucion
     fabrica: Callable[[Candidato], Any]
@@ -274,6 +308,8 @@ class PuertoEnCadena:
     caido: Optional[str] = None
     llamadas: int = 0
     decisiones: Counter = field(default_factory=Counter)
+    umbral_de_fallos: int = UMBRAL_DE_FALLOS_SEGUIDOS
+    bloqueo_por_carga: bool = True
     _puertos: dict = field(default_factory=dict)
     _salud: dict = field(default_factory=dict)
 
@@ -327,8 +363,12 @@ class PuertoEnCadena:
 
     # -- espera del reservado ----------------------------------------------
     def esperar_si_reservado_bajo_carga(self) -> None:
-        """Reservado + local bajo carga: espera espaciada; si no baja, falla."""
-        if not self.resolucion.reservado:
+        """Reservado + local bajo carga: espera espaciada; si no baja, falla.
+
+        Sin ningun externo configurado (`bloqueo_por_carga=False`) no espera ni
+        falla: no hay alternativa a la que esperar, y el local hace el trabajo.
+        """
+        if not self.resolucion.reservado or not self.bloqueo_por_carga:
             return
         estado = self._estado()
         restante = min(float(self.espera_reservado_s), max(0.0, self._restante()))
@@ -361,7 +401,8 @@ class PuertoEnCadena:
             raise ProviderUnavailable("presupuesto de tiempo del extractor semantico agotado")
         estado = self._estado()
         bajo_carga = estado.bajo_carga
-        if self.resolucion.reservado and self._local_cargado(estado):
+        if (self.bloqueo_por_carga and self.resolucion.reservado
+                and self._local_cargado(estado)):
             try:
                 self.esperar_si_reservado_bajo_carga()
             except LocalBajoCargaReservado as exc:
@@ -411,11 +452,15 @@ class PuertoEnCadena:
                     self.llamadas += 1
                     reply = puerto.complete_json(request)
                 except ProviderUnavailable as exc:
-                    salud.abierto = SIN_RESPUESTA
+                    # UN FALLO AISLADO NO ABRE EL CIRCUITO: se cuenta, y solo
+                    # `umbral_de_fallos` seguidos lo abren. ESTA peticion pasa
+                    # al siguiente candidato igual (recambio).
+                    abierto = salud.fallo(self.umbral_de_fallos)
                     hubo_fallo = True
                     fallos.append(f"{c.nombre}({type(exc).__name__})")
-                    log.warning("proveedor %s sin respuesta; se prueba el siguiente",
-                                c.nombre)
+                    log.warning("proveedor %s sin respuesta (%s seguidos%s); se prueba "
+                                "el siguiente", c.nombre, salud.fallos_seguidos,
+                                ", circuito abierto" if abierto else "")
                     continue
                 salud.exito(max(0.0, self.reloj() - inicio))
             finally:
@@ -426,7 +471,12 @@ class PuertoEnCadena:
             self._anotar(c, motivo)
             return reply
         # D7: todos caidos (o sin candidato utilizable): error CLARO, nunca vacio.
-        if self.caido is None:
+        # La CADENA solo se da por caida cuando TODOS sus circuitos estan
+        # abiertos (o no hay candidatos): una peticion que falla con circuitos
+        # aun cerrados es un fallo de ESTA peticion, y la siguiente lo vuelve a
+        # intentar.
+        if self.caido is None and all(self._salud_de(c).abierto is not None
+                                      for c in self.resolucion.candidatos):
             self.caido = SIN_RESPUESTA
         self._anotar(None, "TODOS_LOS_PROVEEDORES_FALLARON")
         raise ProviderUnavailable(
@@ -468,6 +518,7 @@ def _bloquear_secretos(cliente, request: ProviderRequest) -> None:
 
 __all__ = [
     "ALTERNATIVA", "CODIGO_BAJO_CARGA_RESERVADO", "CODIGO_SIN_LOCAL", "CONCURRENCIA",
+    "UMBRAL_DE_FALLOS_SEGUIDOS",
     "Candidato", "DERIVADO_POR_CARGA", "LocalBajoCargaReservado", "POR_ORDEN",
     "PuertoEnCadena", "Resolucion", "SinProveedorLocal", "TRAS_FALLO", "es_reservado",
     "puerto_real", "resolver",

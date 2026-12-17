@@ -169,7 +169,44 @@ def build_parser() -> argparse.ArgumentParser:
         "ignore", help="Marcar un job como ignorado (visto, no se reintenta).")
     p_ignore.add_argument("--id", required=True)
 
+    p_juego = sub.add_parser(
+        "encolar-juego",
+        help="Encolar la ingesta de TODOS los documentos nuevos de un juego (se procesan "
+             "uno tras otro). Requiere el interprete del visor (catalogo de fuentes).")
+    p_juego.add_argument("--workspace", required=True, help="El juego (su carpeta).")
+    p_juego.add_argument("--partida", default=None,
+                         help="Solo el material de esta partida (exige --sesion).")
+    p_juego.add_argument("--sesion", type=int, default=None,
+                         help="Sesion de REVELACION del material de la partida.")
+    p_juego.add_argument("--simular", action="store_true",
+                         help="Decir que se encolaria, sin encolar nada.")
+
     return parser
+
+
+def cmd_encolar_juego(args) -> int:
+    from jobs import cola_de_juego  # noqa: PLC0415
+
+    if (args.partida is None) != (args.sesion is None):
+        print("ERROR: --partida y --sesion van juntas (la sesion de revelacion la declara "
+              "una persona).", file=sys.stderr)
+        return 2
+    db_path = _db_path(args)
+    try:
+        plan = cola_de_juego.encolar_juego(
+            workspace=args.workspace, db_path=db_path, partida=args.partida,
+            sesion=args.sesion, simular=bool(args.simular))
+    except Exception as exc:  # noqa: BLE001 - se dice la causa, sin traza
+        print("ERROR: %s" % exc, file=sys.stderr)
+        return 1
+    verbo = "se encolarian" if args.simular else "encolados"
+    print("%s: %d" % (verbo, len(plan.encolar)))
+    for fila in plan.encolar:
+        print("  + %s%s" % (fila[0], "" if args.simular else "  (%s)" % fila[2]))
+    print("omitidos: %d" % len(plan.omitidas))
+    for titulo, motivo in plan.omitidas:
+        print("  - %s  [%s]" % (titulo, motivo))
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -184,6 +221,7 @@ def main(argv: list[str] | None = None) -> int:
         "retry": cmd_retry,
         "cancel": cmd_cancel,
         "ignore": cmd_ignore,
+        "encolar-juego": cmd_encolar_juego,
     }
     return commands[args.command](args)
 

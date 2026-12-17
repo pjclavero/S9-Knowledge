@@ -106,7 +106,7 @@ if _INGEST_V3 is not None:
     HANDLERS["ingest_v3"] = _INGEST_V3
 
 
-def dispatch(job: dict) -> dict:
+def dispatch(job: dict, db_path: str | None = None) -> dict:
     """Ejecuta el handler correspondiente a job['job_type']. Lanza JobHandlerError
     si no hay handler registrado (el llamador decide si eso es 'skipped' o 'failed').
     """
@@ -135,9 +135,18 @@ def dispatch(job: dict) -> dict:
     #
     # Se entrega como ARGUMENTO, y solo a quien lo DECLARA en su firma. Un
     # handler que no lo pide se sigue llamando exactamente igual que antes.
-    if "job_id" in inspect.signature(handler).parameters:
-        return handler(payload, job_id=job.get("job_id"))
-    return handler(payload)
+    #
+    # `cola` (la ruta de `jobs.db` de ESTE worker) sigue la misma regla: solo a
+    # quien la declara. La usa la ingesta por fragmentos (`jobs/progreso.py`)
+    # para publicar su progreso y dejar cada fragmento terminado como su propia
+    # fila. Sin ella (llamada directa, pruebas) la ingesta es la de siempre.
+    parametros = inspect.signature(handler).parameters
+    extra = {}
+    if "job_id" in parametros:
+        extra["job_id"] = job.get("job_id")
+    if "cola" in parametros and db_path:
+        extra["cola"] = db_path
+    return handler(payload, **extra)
 
 
 class ColaInutilizable(RuntimeError):
@@ -266,7 +275,7 @@ def process_one(worker_id: str, job_types: list | None, workspace: str | None,
 
     try:
         with _Latido(job_id, worker_id, db_path, heartbeat_seconds or 0):
-            result = dispatch(job)
+            result = dispatch(job, db_path=db_path)
     except limites.TrabajoCancelado:
         # J-1. Una persona lo cancelo mientras corria y su proceso ya esta
         # detenido. El estado `cancelled` lo escribio la cancelacion: aqui NO

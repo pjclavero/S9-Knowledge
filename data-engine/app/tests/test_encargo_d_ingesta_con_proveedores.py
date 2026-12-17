@@ -223,7 +223,7 @@ def test_la_ingesta_usa_lo_elegido_en_la_web_y_registra_cada_decision(
     monkeypatch.setenv("S9K_OLLAMA_MODEL", "el-del-fichero")
     alm = _configurar([{"nombre": "Local", "tipo": pia.TIPO_OLLAMA,
                         "endpoint": "http://local.example.invalid:11434",
-                        "modelo": MODELO_WEB, "num_ctx": "8192", "keep_alive": "10m"}],
+                        "modelo": MODELO_WEB, "num_ctx": "20480", "keep_alive": "10m"}],
                       externos=False)
     r = ingest_v3.handle_ingest_v3(juego, job_id="job-d-enrutado")
 
@@ -232,7 +232,7 @@ def test_la_ingesta_usa_lo_elegido_en_la_web_y_registra_cada_decision(
     assert all(h["modelo"] == MODELO_WEB for h in hechas), hechas
     assert all(h["url"].startswith("http://local.example.invalid:11434") for h in hechas), (
         "SE SIGUIO USANDO worker.env: %s" % hechas)
-    assert all(h["options"]["num_ctx"] == 8192 and h["keep_alive"] == "10m"
+    assert all(h["options"]["num_ctx"] == 20480 and h["keep_alive"] == "10m"
                for h in hechas), hechas
     enrutado = r["resumen"].get("enrutado_ia") or {}
     assert any(k.startswith("Local · ") for k in enrutado), enrutado

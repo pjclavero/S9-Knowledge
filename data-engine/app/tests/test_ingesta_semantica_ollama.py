@@ -226,7 +226,9 @@ def test_ollama_caido_se_declara_y_la_corrida_sigue_sin_colgarse(
     assert "OLLAMA_NO_DISPONIBLE" in r["carencias"], (
         "OLLAMA CALLADO: Ollama no contesto y el acuse no lo dice (%s)" % r["carencias"])
     hechas = llamadas.todas()
-    assert len(hechas) == 1, (
+    # Tres intentos (RETRIES=2) del PRIMER episodio = el umbral: el circuito se
+    # abre ahi y ningun episodio posterior vuelve a llamar.
+    assert len(hechas) == semantica.UMBRAL_DE_FALLOS_SEGUIDOS, (
         "OLLAMA REINTENTADO: con el circuito abierto se le volvio a llamar %d veces "
         "(reintentos x episodios)" % len(hechas))
     decl = r["resumen"]["extractor_semantico"]
@@ -288,6 +290,83 @@ def test_el_techo_por_llamada_es_el_de_la_politica_para_el_llm_local():
 
 def test_el_presupuesto_del_handler_es_una_fraccion_del_plazo_del_trabajo():
     assert 0 < semantica.FRACCION_DEL_PLAZO < 1
+    # «Casi todo» el plazo (orden del operador): la mitad tiraba tiempo de LLM.
+    assert semantica.FRACCION_DEL_PLAZO >= 0.85
+
+
+def test_los_limites_por_defecto_son_los_ordenados():
+    from jobs import limites
+    from knowledge_v3.extraction.ollama_client import DEFAULT_TIMEOUT
+    from knowledge_v3.providers.policy import RoutingPolicy, Tier
+
+    assert limites.DEFECTO_SEGUNDOS == 7200
+    assert DEFAULT_TIMEOUT == 900.0
+    assert RoutingPolicy().timeout_for(Tier.OLLAMA) == 900
+
+
+def _carril_con(transporte, umbral=3):
+    return semantica.CarrilSemantico(
+        OllamaConfig(url="http://ollama.example.invalid:11434", model="m", timeout=5,
+                     retries=0),
+        presupuesto_s=100_000, transporte=transporte, umbral_de_fallos=umbral)
+
+
+def test_un_timeout_aislado_no_abre_el_circuito():
+    respuestas = iter([TimeoutError(), {"response": "{}", "model": "m"}])
+
+    def transporte(url, payload, timeout):
+        r = next(respuestas)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    carril = _carril_con(transporte)
+    with pytest.raises(OllamaUnavailable):
+        carril.cliente.generate("uno")
+    assert carril.caido is None, "UN TIMEOUT AISLADO abrio el circuito"
+    assert carril.fallos_seguidos == 1
+    carril.cliente.generate("dos")
+    assert carril.fallos_seguidos == 0, "un exito no pone la cuenta a cero"
+    assert carril.declaracion()["disponible"] is True
+
+
+def test_los_fallos_seguidos_abren_el_circuito_en_el_umbral():
+    vistas: list = []
+
+    def transporte(url, payload, timeout):
+        vistas.append(1)
+        raise TimeoutError()
+
+    carril = _carril_con(transporte, umbral=3)
+    for _ in range(2):
+        with pytest.raises(OllamaUnavailable):
+            carril.cliente.generate("x")
+        assert carril.caido is None
+    with pytest.raises(OllamaUnavailable):
+        carril.cliente.generate("x")
+    assert carril.caido == semantica.SIN_RESPUESTA
+    with pytest.raises(OllamaUnavailable):
+        carril.cliente.generate("x")
+    assert len(vistas) == 3, "con el circuito abierto se siguio llamando"
+
+
+def test_fallos_no_seguidos_no_abren_el_circuito():
+    secuencia = iter([TimeoutError(), TimeoutError(), {"response": "{}", "model": "m"},
+                      TimeoutError(), TimeoutError(), {"response": "{}", "model": "m"}])
+
+    def transporte(url, payload, timeout):
+        r = next(secuencia)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    carril = _carril_con(transporte, umbral=3)
+    for _ in range(2):
+        for _ in range(2):
+            with pytest.raises(OllamaUnavailable):
+                carril.cliente.generate("x")
+        carril.cliente.generate("x")
+    assert carril.caido is None and carril.llamadas == 6
 
 
 # ===========================================================================
@@ -337,6 +416,57 @@ def _resumen(**kw):
     base = {"propuestas_de_revision": 0, "en_revision": 0, "menciones": 3, "afirmaciones": 0}
     base.update(kw)
     return base
+
+
+# ===========================================================================
+# 6. Carril B: con la cola del worker, la ingesta se escribe POR FRAGMENTOS
+# ===========================================================================
+
+def test_con_la_cola_cada_fragmento_queda_como_trabajo_terminado_para_aceptarse(
+        juego_sin_glosario, monkeypatch, tmp_path):
+    import os
+
+    from jobs import job_store
+
+    _con_ollama(monkeypatch, tmp_path, _modelo_que_contesta,
+                S9K_INGEST_EPISODIOS_POR_LOTE="1")
+    monkeypatch.setenv("S9K_V3_REVIEW_PROPOSALS_DIR",
+                       os.environ.get("S9K_V3_REVIEW_PROPOSALS_DIR")
+                       or str(tmp_path / "propuestas"))
+    cola = str(tmp_path / "jobs.db")
+    job_store.init_db(cola)
+    padre = job_store.create_job("ws-semantica", job_type="ingest_v3",
+                                 payload=dict(juego_sin_glosario), db_path=cola)
+
+    r = ingest_v3.handle_ingest_v3(dict(juego_sin_glosario), job_id=padre, cola=cola)
+
+    lotes = r.get("por_lotes") or {}
+    assert lotes.get("total", 0) > 1 and lotes["estado"] == "COMPLETO", lotes
+    filas = [f for f in job_store.list_jobs(job_type="ingest_v3", db_path=cola)
+             if f["job_id"].startswith(padre + "-l")]
+    assert len(filas) == lotes["total"], (
+        "ESCRITURA NO PROGRESIVA: %d filas de fragmento para %d fragmentos"
+        % (len(filas), lotes["total"]))
+    for fila in filas:
+        assert fila["status"] == "complete" and fila["finished_at"], fila
+        resultado = json.loads(fila["result_json"])
+        # C4 de la aceptacion automatica exige el bloque `visibilidad`.
+        assert isinstance(resultado.get("visibilidad"), dict), resultado
+        assert resultado["revision"]["job_id"] == fila["job_id"], resultado["revision"]
+    progreso = json.loads(job_store.get_job(padre, db_path=cola)["progress_json"])
+    assert progreso["version"] == 1 and progreso["estado"] == "COMPLETO", progreso
+    assert progreso["fragmentos"]["hechos"] == progreso["fragmentos"]["total"]
+    assert progreso["modelo"] == MODELO, progreso
+    assert r["resumen"]["menciones"] >= 2, r["resumen"]
+    assert "continuacion" not in r
+
+
+def test_sin_la_cola_la_ingesta_con_ollama_es_la_de_siempre(
+        juego_sin_glosario, monkeypatch, tmp_path):
+    _con_ollama(monkeypatch, tmp_path, _modelo_que_contesta,
+                S9K_INGEST_EPISODIOS_POR_LOTE="1")
+    r = ingest_v3.handle_ingest_v3(juego_sin_glosario, job_id="job-sin-cola")
+    assert "por_lotes" not in r and "progreso" not in r
 
 
 def test_con_semantico_sin_glosario_no_decide_el_desenlace():

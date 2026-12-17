@@ -152,7 +152,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     attempt_burst                 INTEGER NOT NULL DEFAULT 0,
     next_retry_at                 TEXT,
     latency_ms                    REAL,
-    error_code                    TEXT
+    error_code                    TEXT,
+    -- Carril B (ingesta por fragmentos): progreso estructurado (JSON, v1)
+    progress_json                 TEXT
 );
 """
 
@@ -179,6 +181,9 @@ _MIGRATION_COLUMNS = [
     ("next_retry_at", "TEXT"),
     ("latency_ms", "REAL"),
     ("error_code", "TEXT"),
+    # Carril B: progreso estructurado de la ingesta por fragmentos (JSON, v1;
+    # formato en `jobs/progreso.py` y deploy/README.md).
+    ("progress_json", "TEXT"),
 ]
 
 
@@ -304,6 +309,12 @@ def create_job(
       Siempre status='pending' (sin lógica de needs_metadata).
 
     Devuelve el job_id (UUID4 como str).
+
+    `job_id` explicito (en `optional`): SOLO para los fragmentos de una
+    ingesta por lotes (`jobs/progreso.py`), cuya identidad es DETERMINISTA
+    (raiz + numero + huella del contenido) porque es su marca de hecho: un
+    reintento no rehace un fragmento cuya fila ya existe. Un id repetido falla
+    (clave primaria), nunca sobrescribe.
     """
     if not workspace or not workspace.strip():
         raise ValueError("workspace no puede estar vacío.")
@@ -315,7 +326,7 @@ def create_job(
         source_kind = "generic"
     _validate_source_kind(source_kind)
 
-    job_id = str(uuid.uuid4())
+    job_id = str(optional.pop("job_id", None) or uuid.uuid4())
     now = _now_iso()
 
     if is_generic:
@@ -350,6 +361,9 @@ def create_job(
         "output_transcript_path", "output_markdown_path", "output_json_path",
         "neo4j_nodes_created", "neo4j_relationships_created",
         "manual_review_required_count",
+        # Un fragmento de ingesta nace YA terminado, en una sola insercion: la
+        # aceptacion automatica nunca ve una fila `complete` sin `finished_at`.
+        "started_at", "finished_at", "progress", "progress_json",
     } | _GENERIC_QUEUE_FIELDS
     extra = {k: v for k, v in optional.items() if k in allowed_fields}
 

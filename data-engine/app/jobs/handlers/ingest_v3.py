@@ -113,7 +113,7 @@ from knowledge_v3.driver_neo4j import (
 )
 
 # PLAZO Y TOPE DE MEMORIA DE LA CORRIDA (P2-1): la corrida va en un proceso hijo.
-from jobs import limites
+from jobs import job_store, limites
 
 # EL EXTRACTOR SEMANTICO (Ollama), SOLO SI EL WORKER LO DECLARA. Ver `jobs/semantica.py`.
 from jobs import semantica
@@ -1210,8 +1210,13 @@ def _revalidar_juego_sin_perfil(boveda: Any, fuente: Path, workspace: str) -> No
         raise IngestV3Error("JUEGO_NO_DISPONIBLE")
 
 
-def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
+def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None,
+                     cola: Optional[str] = None) -> dict:
     """Ejecuta una ingesta V3 en dry-run y devuelve el resultado, ya resumido.
+
+    `cola` (la pone el worker: su `jobs.db`) activa, con carril semantico, la
+    ESCRITURA PROGRESIVA por fragmentos (`jobs.progreso`,
+    `knowledge_v3.pipeline.por_lotes`). Sin ella, la corrida de siempre.
 
     `payload` lo construye el panel al encolar, no el operador:
 
@@ -1305,11 +1310,14 @@ def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
     # fallo es del servidor y se dice asi, no como un defecto del documento.
     segundos = limites.max_segundos()
     memoria_mb = limites.max_memoria_mb()
+    raiz = _raiz(payload, job_id)
+    antes = (_fragmentos_registrados(cola, raiz) if cola and job_id else 0)
     try:
         tipo, carga = limites.ejecutar_aislado(
             lambda: _ingerir_en_el_hijo(
                 fuente, perfil, catalogo, workspace, partida_id, payload, job_id,
-                known_from_session, visibility),
+                known_from_session, visibility, cola=cola,
+                visibilidad_verificada=visibilidad_verificada),
             segundos=segundos,
             memoria_mb=memoria_mb,
             # Lo que el hijo deja a medias si lo paran (`review_export` escribe
@@ -1320,8 +1328,17 @@ def handle_ingest_v3(payload: dict, *, job_id: Optional[str] = None) -> dict:
         )
     except limites.TiempoAgotado as exc:
         log.error("ingesta detenida por tiempo para %s: %s", fuente, exc)
-        raise IngestV3Error(
-            "INGEST_TIEMPO_AGOTADO", f"limite de {exc.segundos} segundos") from exc
+        detalle = f"limite de {exc.segundos} segundos"
+        # LO HECHO NO SE PIERDE. Si el hijo dejo fragmentos terminados antes de
+        # que lo pararan (ya entregados a la aceptacion automatica), el
+        # documento CONTINUA en otro trabajo que salta esos fragmentos. Sin
+        # avance no se encola nada: seria un bucle.
+        if cola and job_id and _fragmentos_registrados(cola, raiz) > antes:
+            siguiente = _encolar_continuacion(
+                cola, _workspace_de_la_cola(cola, job_id, workspace), payload, raiz)
+            if siguiente:
+                detalle += "; lo hecho se conserva y el resto continua en otro trabajo"
+        raise IngestV3Error("INGEST_TIEMPO_AGOTADO", detalle) from exc
     except limites.RecursosAgotados as exc:
         log.error("ingesta sin recursos para %s: %s (tope %s MB)", fuente, exc,
                   memoria_mb)
@@ -1378,8 +1395,13 @@ def _perfil_por_defecto(workspace: Optional[str]) -> dict:
         raise IngestV3Error("JUEGO_NO_DISPONIBLE") from None
 
 
-def _carril_semantico(fuente: Path, visibility: Optional[str]):
+def _carril_semantico(fuente: Path, visibility: Optional[str], *,
+                      fraccion: Optional[float] = None):
     """El carril semantico de ESTA corrida, desde el almacen de proveedores.
+
+    `fraccion`: la parte del plazo del trabajo que pueden gastar las llamadas
+    (defecto `semantica.FRACCION_DEL_PLAZO`; 1.0 por fragmentos, donde la
+    parada limpia entre fragmentos ya reserva el margen final).
 
     Lo RESERVADO (visibilidad no publica o no declarada) sin proveedor local
     admisible falla con `IA_RESERVADO_SIN_PROVEEDOR_LOCAL`, y con el local bajo
@@ -1394,7 +1416,8 @@ def _carril_semantico(fuente: Path, visibility: Optional[str]):
         tamano = None
     try:
         return semantica.carril_para_la_ingesta(
-            presupuesto_s=limites.max_segundos() * semantica.FRACCION_DEL_PLAZO,
+            presupuesto_s=limites.max_segundos() * (
+                semantica.FRACCION_DEL_PLAZO if fraccion is None else float(fraccion)),
             visibilidad=visibility, tamano_bytes=tamano)
     except cadena.SinProveedorLocal:
         log.error("contenido reservado sin proveedor local admisible: no se envia fuera")
@@ -1404,8 +1427,99 @@ def _carril_semantico(fuente: Path, visibility: Optional[str]):
         raise IngestV3Error("IA_LOCAL_BAJO_CARGA_RESERVADO") from None
 
 
+#: Tope de trabajos de CONTINUACION de un mismo documento (corta un bucle que
+#: no avanza). Variable del worker; invalido o <= 0 = defecto.
+ENV_MAX_CONTINUACIONES = "S9K_INGEST_MAX_CONTINUACIONES"
+DEFECTO_MAX_CONTINUACIONES = 20
+
+
+def max_continuaciones() -> int:
+    crudo = os.environ.get(ENV_MAX_CONTINUACIONES)
+    try:
+        valor = int(str(crudo).strip()) if crudo is not None else 0
+    except ValueError:
+        valor = 0
+    return valor if valor > 0 else DEFECTO_MAX_CONTINUACIONES
+
+
+def _fragmentos_registrados(cola: str, raiz: str) -> int:
+    from jobs.progreso import fragmentos_registrados  # noqa: PLC0415
+
+    return fragmentos_registrados(cola, raiz)
+
+
+def _raiz(payload: dict, job_id: Optional[str]) -> str:
+    """La identidad del DOCUMENTO a traves de sus continuaciones."""
+    raiz = payload.get("raiz")
+    return str(raiz) if isinstance(raiz, str) and raiz.strip() else str(job_id or "")
+
+
+def _workspace_de_la_cola(cola: str, job_id: str, respaldo: Optional[str]) -> str:
+    try:
+        fila = job_store.get_job(job_id, db_path=cola) or {}
+    except Exception:  # noqa: BLE001
+        fila = {}
+    return str(fila.get("workspace") or respaldo or "")
+
+
+def _encolar_continuacion(cola: Optional[str], workspace: str, payload: dict,
+                          raiz: str) -> Optional[str]:
+    """Encola el trabajo que CONTINUA un documento a medias, o `None`.
+
+    Mismo payload (los fragmentos hechos se saltan por su marca) mas `raiz` y
+    el numero de continuacion; pasado el tope no se encola (se dice en el log
+    y en el acuse).
+    """
+    if not cola or not workspace:
+        return None
+    numero = int(payload.get("continuacion") or 0) + 1
+    if numero > max_continuaciones():
+        log.error("documento %s: tope de %s continuaciones alcanzado; no se encola otra",
+                  raiz, max_continuaciones())
+        return None
+    try:
+        return job_store.create_job(
+            workspace, job_type=JOB_TYPE,
+            payload={**payload, "raiz": raiz, "continuacion": numero},
+            source_path=payload.get("source_path"), db_path=cola)
+    except Exception:  # noqa: BLE001 - se dice en el acuse; el trabajo no se pierde
+        log.exception("no se pudo encolar la continuacion de %s", raiz)
+        return None
+
+
+def _control_de_fragmentos(cola: str, job_id: str, payload: dict,
+                           workspace: Optional[str], carril: Any, fuente: Path,
+                           visibilidad_verificada: dict):
+    """El control de `por_lotes` para ESTE trabajo (ver `jobs.progreso`)."""
+    from knowledge_v3.pipeline.por_lotes import episodios_por_lote  # noqa: PLC0415
+
+    from jobs.progreso import ControlDeLaCola  # noqa: PLC0415
+
+    cliente = getattr(carril, "cliente", None)
+    proveedor = getattr(cliente, "provider", None)
+    proveedor = getattr(proveedor, "value", proveedor) or "ollama"
+    modelo = (getattr(cliente, "model", None)
+              or getattr(getattr(cliente, "config", None), "model", None))
+    titulo = payload.get("source_title") or None
+
+    def _de_un_lote(informe: dict, lote_id: str, numero: int, total: int) -> dict:
+        resultado = _resultado(informe, carril, payload, lote_id, fuente, registrar=False)
+        resultado["visibilidad"] = dict(visibilidad_verificada)
+        if titulo:
+            resultado["source_title"] = "%s · fragmento %d/%d" % (titulo, numero, total)
+        return resultado
+
+    return ControlDeLaCola(
+        cola=cola, job_id=job_id, raiz=_raiz(payload, job_id),
+        workspace=_workspace_de_la_cola(cola, job_id, workspace),
+        payload=payload, plazo_s=limites.max_segundos(),
+        episodios_por_lote=episodios_por_lote(), resultado_de_un_lote=_de_un_lote,
+        proveedor=str(proveedor), modelo=str(modelo) if modelo else None)
+
+
 def _ingerir_en_el_hijo(fuente, perfil, catalogo, workspace, partida_id, payload,
-                        job_id, known_from_session, visibility) -> tuple:
+                        job_id, known_from_session, visibility, cola=None,
+                        visibilidad_verificada=None) -> tuple:
     """Lo que corre en el hijo. Devuelve algo PEQUENO y serializable.
 
     `("ok", resultado)` o `("fallo", (codigo, detalle))`. El informe entero de
@@ -1413,7 +1527,8 @@ def _ingerir_en_el_hijo(fuente, perfil, catalogo, workspace, partida_id, payload
     """
     try:
         return ("ok", _ingerir(fuente, perfil, catalogo, workspace, partida_id,
-                               payload, job_id, known_from_session, visibility))
+                               payload, job_id, known_from_session, visibility,
+                               cola=cola, visibilidad_verificada=visibilidad_verificada))
     except IngestV3Error as exc:
         return ("fallo", (exc.code, exc.detail))
 
@@ -1421,7 +1536,8 @@ def _ingerir_en_el_hijo(fuente, perfil, catalogo, workspace, partida_id, payload
 def _ingerir(fuente: Path, perfil: Path, catalogo: Optional[Path],
              workspace: Optional[str], partida_id: Optional[str], payload: dict,
              job_id: Optional[str], known_from_session: Optional[int],
-             visibility: Optional[str]) -> dict:
+             visibility: Optional[str], cola: Optional[str] = None,
+             visibilidad_verificada: Optional[dict] = None) -> dict:
     """La corrida y su resumen. Se ejecuta en el proceso hijo de `limites`.
 
     `known_from_session` y `visibility` llegan YA VALIDADOS por el padre
@@ -1441,11 +1557,24 @@ def _ingerir(fuente: Path, perfil: Path, catalogo: Optional[Path],
     # remoto ni como recambio ni bajo carga. Si falla cerrado, la conexion de
     # observacion se cierra antes de propagar el codigo.
     driver_lectura = _driver_de_observacion()
+    # ESCRITURA PROGRESIVA (carril B): con la cola del worker, la identidad del
+    # trabajo y el carril semantico, la corrida va POR FRAGMENTOS
+    # (`por_lotes`): cada uno se acepta y escribe mientras el resto sigue, y el
+    # semantico puede usar el plazo ENTERO (la parada limpia entre fragmentos
+    # deja el margen final). Sin cola (llamada directa, pruebas, CLI) o sin
+    # carril, la corrida es la de siempre.
+    por_fragmentos = bool(cola and job_id)
     try:
-        carril = _carril_semantico(fuente, visibility)
+        carril = _carril_semantico(fuente, visibility,
+                                   fraccion=1.0 if por_fragmentos else None)
     except IngestV3Error:
         driver_lectura.close()
         raise
+    control = None
+    if por_fragmentos and carril is not None:
+        control = _control_de_fragmentos(
+            cola, job_id, payload, workspace, carril, fuente,
+            visibilidad_verificada or {})
     try:
         report = run_ingest(
             fuente,
@@ -1458,6 +1587,8 @@ def _ingerir(fuente: Path, perfil: Path, catalogo: Optional[Path],
             # Igual que el perfil: el cliente SOLO viaja si hay carril. Sin
             # `S9K_OLLAMA_URL` la llamada al nucleo es la de siempre.
             **({"ollama_client": carril.cliente} if carril is not None else {}),
+            # Igual: los fragmentos SOLO viajan si hay control (ver arriba).
+            **({"lotes": control} if control is not None else {}),
             catalog_path=catalogo,
             workspace=workspace,
             partida_id=partida_id,
@@ -1554,6 +1685,35 @@ def _ingerir(fuente: Path, perfil: Path, catalogo: Optional[Path],
             log.warning("no se pudo cerrar el driver de observacion",
                         exc_info=True)
 
+    resultado = _resultado(report, carril, payload, job_id, fuente)
+    por_lotes = report.get("por_lotes")
+    if control is not None and isinstance(por_lotes, dict):
+        # LO QUE SE HIZO POR FRAGMENTOS, Y SI QUEDA ALGO: el agregado de este
+        # intento, el progreso publicado y, si el plazo no dio para todo, el
+        # trabajo que CONTINUA (los fragmentos hechos no se rehacen).
+        resultado["por_lotes"] = dict(por_lotes)
+        resultado["progreso"] = control.ultimo_estado
+        if por_lotes.get("estado") == "PARCIAL":
+            siguiente = _encolar_continuacion(cola, control.workspace, payload, control.raiz)
+            resultado["continuacion"] = siguiente
+            resultado["message"] = (
+                "Procesados %s de %s fragmentos; lo hecho ya se ha entregado a la "
+                "aceptacion automatica. %s " % (
+                    por_lotes.get("hechos"), por_lotes.get("total"),
+                    "El resto continua en otro trabajo de la cola." if siguiente else
+                    "NO se ha podido encolar la continuacion: reintenta este trabajo "
+                    "(los fragmentos hechos no se repiten).")
+                + resultado["message"])
+    return resultado
+
+
+def _resultado(report: dict, carril: Any, payload: dict, job_id: Optional[str],
+               fuente: Path, *, registrar: bool = True) -> dict:
+    """El resultado publicable de UN informe: el del trabajo o el de un fragmento.
+
+    `registrar=False` (un fragmento): las decisiones de enrutado se registran
+    una vez, con el trabajo, no por fragmento.
+    """
     resumen = _resumen(report)
     log.info(
         "ingesta completada: %s claims=%s assertions=%s",
@@ -1628,7 +1788,8 @@ def _ingerir(fuente: Path, perfil: Path, catalogo: Optional[Path],
         resumen["enrutado_ia"] = carril.decisiones()
         if carril.caido == "LOCAL_BAJO_CARGA" and "IA_LOCAL_BAJO_CARGA" not in carencias:
             carencias.append("IA_LOCAL_BAJO_CARGA")
-        carril.registrar(job_id)
+        if registrar:
+            carril.registrar(job_id)
     codigo, mensaje = _desenlace(resumen, carencias,
                                  semantico_activo=carril is not None)
     cola = report.get("cola_de_revision")

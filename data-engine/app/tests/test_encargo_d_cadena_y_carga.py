@@ -215,11 +215,76 @@ def test_D7_todos_caidos_es_un_error_claro_y_no_un_vacio():
         cadena.complete_json(PETICION)
     assert cadena.decisiones[("ninguno", "TODOS_LOS_PROVEEDORES_FALLARON")] == 1
     assert registro == ["l1", "l2"]
+    # UN FALLO AISLADO NO ABRE NINGUN CIRCUITO: la siguiente peticion vuelve a
+    # probar los dos. Solo `UMBRAL_DE_FALLOS_SEGUIDOS` seguidos los abren.
+    assert cadena.caido is None
+    for _ in range(cad.UMBRAL_DE_FALLOS_SEGUIDOS - 1):
+        with pytest.raises(ProviderUnavailable):
+            cadena.complete_json(PETICION)
+    assert registro == ["l1", "l2"] * cad.UMBRAL_DE_FALLOS_SEGUIDOS
     assert cadena.caido is not None
     # Y con el circuito abierto, la siguiente llamada falla sin llamar a nadie.
     with pytest.raises(ProviderUnavailable):
         cadena.complete_json(PETICION)
-    assert registro == ["l1", "l2"]
+    assert registro == ["l1", "l2"] * cad.UMBRAL_DE_FALLOS_SEGUIDOS
+
+
+def test_un_exito_pone_a_cero_los_fallos_seguidos_del_proveedor():
+    registro: list = []
+    fallos = {"n": 0}
+
+    class _Intermitente:
+        def complete_json(self, request):
+            registro.append("l1")
+            fallos["n"] += 1
+            if fallos["n"] % 3:  # falla, falla, contesta, falla, falla, contesta
+                raise ProviderUnavailable("timeout")
+            return ProviderReply(payload={}, model="m", provider="x", latency_ms=1)
+
+    cadena = cad.PuertoEnCadena(
+        cad.resolver(_cfg(_prov("l1")), "extraccion", visibilidad="player"),
+        lambda c: _Intermitente(), monitor=_monitor(TRANQUILO))
+    for _ in range(2):
+        for _ in range(2):
+            with pytest.raises(ProviderUnavailable):
+                cadena.complete_json(PETICION)
+        cadena.complete_json(PETICION)
+    assert cadena.caido is None and len(registro) == 6, (
+        "FALLOS NO SEGUIDOS ABRIERON EL CIRCUITO: %s" % registro)
+
+
+def test_solo_ollama_la_carga_no_bloquea_lo_reservado(tmp_path):
+    """Sin ningun externo dado de alta no hay espera ni fallo por carga."""
+    alm = _almacen_con(tmp_path, [
+        {"nombre": "Local", "tipo": pia.TIPO_OLLAMA,
+         "endpoint": "http://local.example.invalid:11434", "modelo": "m"},
+    ], externos=False)
+    registro: list = []
+    dormidas: list = []
+    carril = semantica.carril_para_la_ingesta(
+        presupuesto_s=600, visibilidad="narrator", env=ENV, almacen=alm,
+        medir=lambda: PRESION_IO, fabrica=_fabrica(registro), dormir=dormidas.append)
+    assert carril is not None
+    assert dormidas == [], "ESPERA PREVENTIVA sin ningun externo: %s" % dormidas
+    motivos = [d["motivo"] for d in alm.decisiones()]
+    assert not any(cad.CODIGO_BAJO_CARGA_RESERVADO in m for m in motivos), motivos
+
+
+def test_solo_ollama_la_cadena_bajo_presion_llama_al_local():
+    registro: list = []
+    cadena = cad.PuertoEnCadena(
+        cad.resolver(_cfg(_prov("local"), externos=False), "extraccion",
+                     visibilidad="secret"),
+        _fabrica(registro), monitor=_monitor(PRESION_IO), espera_reservado_s=60,
+        intervalo_espera_s=10, dormir=lambda s: pytest.fail("espero sin externo"),
+        bloqueo_por_carga=False)
+    cadena.complete_json(PETICION)
+    assert registro == ["local"]
+    assert semantica.hay_externo_configurado(
+        _cfg(_prov("local"), _prov("r", tipo=pia.TIPO_NVIDIA))) is True
+    assert semantica.hay_externo_configurado(_cfg(_prov("local"))) is False
+    assert semantica.hay_externo_configurado(
+        _cfg(_prov("local"), _prov("r", tipo=pia.TIPO_NVIDIA, activo=False))) is False
 
 
 # ===========================================================================

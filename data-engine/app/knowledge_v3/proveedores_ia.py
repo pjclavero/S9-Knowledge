@@ -125,12 +125,18 @@ VISIBILIDADES_REMOTO_MAX = VISIBILIDADES_PUBLICAS
 
 #: Defectos CONSERVADORES de un proveedor. El coordinador los puede ajustar
 #: desde la web tras el diagnostico de carga (docs/v3/17).
+#:
+#: `num_ctx` 16384 y `tiempo_max_s` 900 (antes 4096 y 300): con 4096 el prompt
+#: del extractor semantico NO CABIA (~6-8k tokens de entrada + 3072 de
+#: respuesta) y Ollama lo recortaba por el principio; 300 s perdia los picos
+#: medidos de 589 s por fragmento. La cuenta esta en
+#: `extraction.ollama_client` (`DEFAULT_TIMEOUT`, `contexto_necesario`).
 OPCIONES_POR_DEFECTO = {
-    "num_ctx": 4096,
+    "num_ctx": 16384,
     "num_thread": None,
     "keep_alive": "30m",
     "concurrencia": 1,
-    "tiempo_max_s": 300,
+    "tiempo_max_s": 900,
     "reintentos": 1,
     "uso": USO_SIEMPRE,
     "max_kb": None,
@@ -492,7 +498,8 @@ def validar_opciones(datos: dict, *, remoto: bool) -> dict:
         "num_thread": _entero(datos.get("num_thread"), "hilos (num_thread)", 1, 256,
                               opcional=True),
         "concurrencia": _entero(datos.get("concurrencia", 1), "concurrencia máxima", 1, 16),
-        "tiempo_max_s": _entero(datos.get("tiempo_max_s", 300), "tiempo máximo por llamada",
+        "tiempo_max_s": _entero(datos.get("tiempo_max_s", OPCIONES_POR_DEFECTO["tiempo_max_s"]),
+                                "tiempo máximo por llamada",
                                 5, 1800),
         "reintentos": _entero(datos.get("reintentos", 1), "reintentos", 0, 5),
         "max_kb": _entero(datos.get("max_kb"), "tamaño máximo del trabajo (KB)", 1,
@@ -909,7 +916,8 @@ def semilla_de_entorno(entorno: dict) -> dict:
     url = str(entorno.get("S9K_OLLAMA_URL") or "").strip().rstrip("/")
     if url:
         opciones = dict(OPCIONES_POR_DEFECTO)
-        opciones["tiempo_max_s"] = int(_num(entorno.get("S9K_OLLAMA_TIMEOUT"), 300.0, float))
+        opciones["tiempo_max_s"] = int(_num(entorno.get("S9K_OLLAMA_TIMEOUT"),
+                                            float(OPCIONES_POR_DEFECTO["tiempo_max_s"]), float))
         opciones["reintentos"] = _num(entorno.get("S9K_OLLAMA_RETRIES"), 1, int)
         proveedores.append({
             "proveedor_id": ID_SEMILLA_OLLAMA, "nombre": "Ollama (configuración de arranque)",

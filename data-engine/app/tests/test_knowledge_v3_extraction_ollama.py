@@ -115,7 +115,7 @@ class TestConfig:
     def test_timeout_invalido_no_rompe_el_arranque(self, monkeypatch):
         monkeypatch.setenv("S9K_OLLAMA_URL", "http://ollama.test:11434")
         monkeypatch.setenv("S9K_OLLAMA_TIMEOUT", "no-es-un-numero")
-        assert OllamaConfig.from_env().timeout == DEFAULT_TIMEOUT == 300.0
+        assert OllamaConfig.from_env().timeout == DEFAULT_TIMEOUT == 900.0
 
     def test_los_errores_no_filtran_el_host(self):
         assert redact_url("http://192.168.1.157:11434/api/generate") == (
@@ -287,3 +287,58 @@ class TestLiveOllama:
                 sorted(set(out.codes())),
             )
         )
+
+
+# ---------------------------------------------------------------------------
+# Contexto: el prompt del extractor tiene que CABER (num_ctx)
+# ---------------------------------------------------------------------------
+
+def _cliente_que_registra(num_ctx):
+    from knowledge_v3.extraction.ollama_client import OllamaClient
+
+    vistas: list = []
+
+    def transporte(url, payload, timeout):
+        vistas.append(payload)
+        return {"response": "{}", "model": "m"}
+
+    cliente = OllamaClient(
+        config=OllamaConfig(url="http://ollama.example.invalid:11434", model="m",
+                            num_ctx=num_ctx, retries=0),
+        transport=transporte)
+    return cliente, vistas
+
+
+def test_un_prompt_que_no_cabe_amplia_el_contexto_de_esa_peticion():
+    from knowledge_v3.extraction import ollama_client as oc
+
+    cliente, vistas = _cliente_que_registra(4096)
+    prompt = "x" * 24_000  # ~ el prompt real del extractor semantico
+    cliente.generate(prompt, system="s" * 4_000, num_predict=3072)
+    enviado = vistas[0]["options"]["num_ctx"]
+    necesario = oc.contexto_necesario(prompt, "s" * 4_000, 3072)
+    assert enviado >= necesario, "PROMPT RECORTADO: num_ctx %s < %s" % (enviado, necesario)
+    assert enviado % 2048 == 0 and enviado <= oc.NUM_CTX_MAXIMO
+    assert cliente.contexto_ampliado == 1
+    # La configuracion no se toca: la ampliacion es de ESA peticion.
+    assert cliente.config.num_ctx == 4096
+
+
+def test_un_prompt_que_cabe_usa_el_contexto_declarado():
+    cliente, vistas = _cliente_que_registra(16384)
+    cliente.generate("hola", num_predict=3072)
+    assert vistas[0]["options"]["num_ctx"] == 16384
+    assert cliente.contexto_ampliado == 0
+
+
+def test_sin_contexto_declarado_no_se_envia_ninguno():
+    cliente, vistas = _cliente_que_registra(None)
+    cliente.generate("x" * 50_000, num_predict=3072)
+    assert "num_ctx" not in vistas[0]["options"]
+
+
+def test_el_contexto_nunca_pasa_del_maximo_ni_se_reduce():
+    from knowledge_v3.extraction import ollama_client as oc
+
+    assert oc.contexto_para(10 ** 9, 4096) == oc.NUM_CTX_MAXIMO
+    assert oc.contexto_para(100, 65536) == 65536

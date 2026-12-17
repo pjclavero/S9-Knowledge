@@ -103,6 +103,7 @@ import argparse
 import hashlib
 import io
 import json
+import dataclasses
 import logging
 import mimetypes
 import os
@@ -982,8 +983,14 @@ def run_ingest(
     visual_provider: Any = None,
     pdf_rasterizer: Any = None,
     ollama_client: Any = None,
+    lotes: Any = None,
 ) -> dict:
     """Corre la cadena sobre UN fichero y devuelve el informe estructurado.
+
+    `lotes` presente (el worker, con carril semantico): la corrida se hace por
+    FRAGMENTOS de episodios y cada fragmento terminado se entrega al control
+    (`por_lotes.ControlDeLotes`) para que se acepte y escriba mientras el
+    resto sigue. `None`: la corrida de siempre, sin cambio alguno.
 
     `driver` presente = el mundo sale del GRAFO, no del fichero `--catalogo`.
     Leer no es escribir: con `apply=False` el driver solo se usa para la
@@ -1213,12 +1220,52 @@ def run_ingest(
         "source_id": case.source_id,
         "exported_at": _utc_now(),
     } if job_id else None
+
+    def _informe_de_la_corrida(res: Any, vistas: Sequence[dict], lex: Any) -> dict:
+        return _run_ingest_informe(
+            res, path=path, source=source, entities=vistas, profile=profile,
+            lexicon=lex, now=now, driver=driver, ocr_estado=ocr_estado, ws=ws)
+
+    if lotes is not None:
+        # ESCRITURA PROGRESIVA (carril B): la MISMA cadena, por fragmentos de
+        # episodios, cada uno exportado con su propia identidad para que la
+        # aceptacion automatica lo escriba mientras el resto sigue. Ver
+        # `por_lotes`. Sin `lotes` (CLI, pruebas, sin carril semantico) esta
+        # rama no existe y la corrida es byte a byte la de siempre.
+        from .por_lotes import correr_por_lotes  # noqa: PLC0415
+
+        def _refrescar() -> tuple:
+            """Lo que el grafo dice AHORA: lo aceptado de un fragmento anterior
+            se enlaza en el siguiente en vez de volver a proponerse."""
+            if driver is None:
+                return config, snapshot_entities, entities, lexicon
+            filas = graph_catalog.catalog_rows(driver, ws, partida_id)
+            vistas = merge_catalogo(filas, declaradas)
+            lex = build_lexicon(vistas, profile)
+            cfg = dataclasses.replace(config, catalog=build_catalog(vistas, ws), lexicon=lex)
+            return (cfg, graph_catalog.snapshot_entities(filas, altas=approved_altas),
+                    vistas, lex)
+
+        return correr_por_lotes(
+            config=config, case=case, control=lotes, proposals_dir=proposals_dir,
+            job_id=job_id, refrescar=_refrescar,
+            informe=lambda res, vistas, lex: _informe_de_la_corrida(res, vistas, lex),
+            utc_now=_utc_now,
+        )
     result = KnowledgePipeline(config).run(
         [case],
         catalog_entities=snapshot_entities,
         review_proposals_dir=proposals_dir,
         review_run=review_run,
     )
+    return _informe_de_la_corrida(result, entities, lexicon)
+
+
+def _run_ingest_informe(
+    result: Any, *, path: Path, source: Any, entities: Sequence[dict], profile: Any,
+    lexicon: Any, now: Optional[str], driver: Any, ocr_estado: Optional[dict], ws: str,
+) -> dict:
+    """El informe de UNA corrida de la cadena (la de siempre o un fragmento)."""
     report = ingest_report(
         result,
         source_path=path,

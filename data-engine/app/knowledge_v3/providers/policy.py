@@ -66,14 +66,16 @@ class RoutingPolicy:
     #: Plazos de PARED por tier, en segundos. Los aplica el router al
     #: registrar (`ProviderRouter.register`), no son decorativos.
     #:
-    #: El de Ollama es 300 y no 120 por una medida real, no por prudencia
-    #: generica: en la instalacion (VM102, `qwen2.5:7b`) una llamada **en frio**
-    #: tarda entre 89 y 166 s, casi todo `load_duration` del modelo. Con 120 s
-    #: la primera peticion tras un rato de inactividad moria por timeout,
-    #: gastaba un reintento y alimentaba el circuit breaker — para acabar
-    #: funcionando a la segunda, que es el sintoma mas confuso posible.
+    #: El de Ollama es 900 por medidas reales, no por prudencia generica: en la
+    #: instalacion (`qwen2.5:7b`) una llamada en frio tarda 89-166 s (casi todo
+    #: `load_duration`), un fragmento de texto real de la ingesta 100-190 s, y
+    #: los PICOS medidos llegan a 589 s (respuesta conjunta larga). Con 120 s
+    #: moria la primera peticion tras un rato de inactividad; con 300 s se
+    #: perdia cada pico, y con el, un episodio entero sin extraer. 900 s es el
+    #: pico con margen (`ollama_client.DEFAULT_TIMEOUT`); el plazo del trabajo y
+    #: el circuito (que no se abre con un timeout aislado) acotan el total.
     timeout_seconds_by_tier: dict = field(
-        default_factory=lambda: {Tier.LOCAL: 600, Tier.OLLAMA: 300, Tier.EXTERNAL: 180}
+        default_factory=lambda: {Tier.LOCAL: 600, Tier.OLLAMA: 900, Tier.EXTERNAL: 180}
     )
     circuit_failure_threshold: int = 3
     circuit_cooldown_seconds: float = 60.0

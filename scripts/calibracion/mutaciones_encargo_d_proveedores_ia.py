@@ -64,6 +64,12 @@ _TOPE_VISIBILIDAD = (
     "            motivo = VISIBILIDAD_NO_ADMITIDA\n"
 )
 _SIN_BARRERAS = [(CADENA, _GUARDA_RESERVADO, ""), (CADENA, _TOPE_VISIBILIDAD, "")]
+#: Carril B: la espera de lo reservado bajo carga solo existe si hay un externo
+#: configurado (`bloqueo_por_carga`); la condicion ocupa dos lineas.
+_ESPERA_RESERVADO = (
+    "        if (self.bloqueo_por_carga and self.resolucion.reservado\n"
+    "                and self._local_cargado(estado)):\n"
+)
 
 
 class Mutacion:
@@ -97,7 +103,7 @@ MUTACIONES = [
     Mutacion(
         "lo reservado sale a un remoto bajo presion",
         _SIN_BARRERAS + [
-            (CADENA, "        if self.resolucion.reservado and self._local_cargado(estado):\n",
+            (CADENA, _ESPERA_RESERVADO,
              "        if False:\n"),
             (CADENA, "            if cargado and not self.resolucion.reservado and "
                      "any(d.remoto for d in despues):\n",
@@ -108,7 +114,7 @@ MUTACIONES = [
     ),
     Mutacion(
         "lo reservado no espera bajo presion (va al local cargado)",
-        [(CADENA, "        if self.resolucion.reservado and self._local_cargado(estado):\n",
+        [(CADENA, _ESPERA_RESERVADO,
           "        if False:\n")],
         [T_CADENA + "::test_bajo_presion_lo_reservado_espera_y_falla_sin_salir"],
         "CONTENIDO RESERVADO ENVIADO BAJO PRESION: ['local']",
@@ -125,8 +131,11 @@ MUTACIONES = [
     ),
     Mutacion(
         "no se deriva pese al timeout del local con contenido publico",
-        [(CADENA, '                    log.warning("proveedor %s sin respuesta; se prueba el '
-                  'siguiente",\n                                c.nombre)\n'
+        [(CADENA, '                    log.warning("proveedor %s sin respuesta (%s seguidos%s); '
+                  'se prueba "\n'
+                  '                                "el siguiente", c.nombre, '
+                  'salud.fallos_seguidos,\n'
+                  '                                ", circuito abierto" if abierto else "")\n'
                   "                    continue\n",
           "                    raise\n")],
         [T_CADENA + "::test_un_timeout_del_local_con_contenido_publico_deriva_al_remoto"],
@@ -160,8 +169,10 @@ MUTACIONES = [
     ),
     Mutacion(
         "num_ctx no se envia a Ollama",
-        [(OLLAMA, "                **self.config.opciones_de_peticion(),\n",
-          '                "temperature": self.config.temperature,\n')],
+        [(OLLAMA, '        opciones = {**self.config.opciones_de_peticion(), '
+                  '"num_predict": prediccion}\n',
+          '        opciones = {"temperature": self.config.temperature, '
+          '"num_predict": prediccion}\n')],
         [T_ALMACEN + "::test_las_opciones_de_recursos_de_ollama_llegan_al_servidor"],
         "KeyError: 'num_ctx'",
     ),
@@ -173,8 +184,9 @@ MUTACIONES = [
         "KeyError: 'keep_alive'",
     ),
     Mutacion(
-        "las opciones del almacen no llegan al cliente (defecto 4096 perdido)",
-        [(CADENA, '        num_ctx=int(proveedor.opcion("num_ctx") or 4096),\n', "")],
+        "las opciones del almacen no llegan al cliente (defecto 16384 perdido)",
+        [(CADENA, '        num_ctx=int(proveedor.opcion("num_ctx") or _defecto("num_ctx")),\n',
+          "")],
         [T_ALMACEN + "::test_los_defectos_de_ollama_tambien_se_envian"],
         "KeyError: 'num_ctx'",
     ),

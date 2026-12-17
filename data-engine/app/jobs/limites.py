@@ -43,7 +43,7 @@ Van por DOS caminos:
 
 CONFIGURACION (entorno del worker, `worker.env`)
 -----------------------------------------------
-`S9K_INGEST_MAX_SECONDS`    plazo por trabajo, en segundos (defecto 3600).
+`S9K_INGEST_MAX_SECONDS`    plazo por trabajo, en segundos (defecto 7200).
 `S9K_INGEST_MAX_MEMORY_MB`  presupuesto de memoria del hijo, en MB, por encima
                             de lo que ya ocupa al nacer (defecto 1024).
 Un valor ausente, vacio, no entero o <= 0 usa el defecto y se avisa en el log:
@@ -68,10 +68,15 @@ log = logging.getLogger("jobs.limites")
 ENV_MAX_SEGUNDOS = "S9K_INGEST_MAX_SECONDS"
 ENV_MAX_MEMORIA_MB = "S9K_INGEST_MAX_MEMORY_MB"
 
-#: Una hora. Un manual de cientos de paginas se estima en minutos (no medido
-#: aun con los PDF reales); una hora deja margen amplio y acota cuanto puede
-#: quedar parada la cola, que tiene un solo worker.
-DEFECTO_SEGUNDOS = 3600
+#: DOS HORAS (orden del operador). Era una hora, estimada cuando la ingesta
+#: no tenia LLM: con el extractor semantico local (`qwen2.5:7b`, 100-190 s por
+#: fragmento, picos de 589 s) una hora son ~20-30 fragmentos, y la mitad se
+#: reservaba para lo demas. Con 7200 s, y el semantico usando casi todo
+#: (`jobs.semantica.FRACCION_DEL_PLAZO`), un trabajo hace ~40-60 fragmentos;
+#: un documento mas largo no falla: escribe lo hecho segun avanza y se CONTINUA
+#: en otro trabajo (`knowledge_v3.pipeline.por_lotes`). Sigue acotando cuanto
+#: puede quedar parada la cola, que tiene un solo worker.
+DEFECTO_SEGUNDOS = 7200
 
 #: Presupuesto del hijo POR ENCIMA de lo que ya ocupa al nacer. 1 GB.
 #:
