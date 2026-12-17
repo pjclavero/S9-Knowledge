@@ -1,0 +1,141 @@
+{# Carril E · CORREGIR CONOCIMIENTO YA APLICADO.
+   Se incluye desde la ficha de la entidad (`entity_detail.html`) con
+   `correccion_web` = `graph_acceso.ficha_de_correccion(...)`. Cinco
+   formularios POST, uno por capacidad declarada del hueco B
+   (`correccion_*` en `app.chassis.WRITE_CAPABILITIES`); el recuento lo
+   vigila `test_la_plantilla_solo_ofrece_los_formularios_de_las_capacidades_declaradas`.
+   Las acciones son PATHS relativos ya resueltos por nombre de ruta (H-05).
+   Nada de lo que viene del grafo se escribe sin escapar. #}
+{% set cw = correccion_web %}
+<section data-role="correccion-web" style="margin:1rem 0;padding:.75rem;border:1px solid #ccc;border-radius:6px;">
+  <h3>Corregir lo ya aplicado</h3>
+  <p style="color:#666;margin:.25rem 0 .75rem;">
+    Cada corrección es un plan sellado con su motivo que pasa por la misma
+    aplicación que una ingesta, queda registrada y se puede deshacer. Nada se
+    borra: lo corregido queda en el historial con su fecha.
+  </p>
+
+  {% if cw.aviso %}
+  <p data-role="aviso-correccion" data-tipo="{{ cw.aviso.tipo | e }}" data-code="{{ cw.aviso.code | e }}"
+     style="padding:.5rem;border-radius:4px;background:{{ '#e8f5e9' if cw.aviso.tipo == 'ok' else '#fdecea' }};">
+    {{ cw.aviso.message | e }}
+  </p>
+  {% endif %}
+
+  {% if cw.apply_id and cw.urls.deshacer %}
+  <p data-role="deshacer-correccion">
+    <a href="{{ cw.urls.deshacer | e }}?apply={{ cw.apply_id | urlencode }}">Deshacer esta corrección</a>
+  </p>
+  {% endif %}
+
+  {% if cw.pendiente %}
+  <form method="post" action="{{ cw.urls.aplicar | e }}" data-role="form-correccion-aplicar">
+    <input type="hidden" name="csrf_token" value="{{ cw.csrf_token | e }}">
+    <input type="hidden" name="entidad" value="{{ cw.entidad.id | e }}">
+    <input type="hidden" name="pendiente" value="{{ cw.pendiente | e }}">
+    <button type="submit">Aplicar la corrección pendiente</button>
+  </form>
+  {% endif %}
+
+  {% if cw.cerrada %}
+  <p data-role="correccion-cerrada" style="color:#666;">
+    Esta entidad ya está retractada o fusionada en otra: no hay nada vigente
+    que corregir. Si fue un error, deshaz la corrección que la cerró.
+  </p>
+  {% else %}
+
+  <details data-role="correccion-editar" style="margin:.5rem 0;">
+    <summary style="cursor:pointer;">Editar nombre, tipo o alias</summary>
+    <form method="post" action="{{ cw.urls.editar | e }}" data-role="form-correccion-editar">
+      <input type="hidden" name="csrf_token" value="{{ cw.csrf_token | e }}">
+      <input type="hidden" name="entidad" value="{{ cw.entidad.id | e }}">
+      <label>Nombre <input type="text" name="nombre" value="{{ cw.entidad.nombre | e }}" maxlength="200"></label><br>
+      <label>Tipo <input type="text" name="tipo" value="{{ cw.entidad.tipo | e }}" maxlength="64"
+                         pattern="[A-Z][A-Za-z0-9_]{0,63}"></label><br>
+      <label>Alias (separados por comas) <input type="text" name="alias" value="{{ cw.entidad.alias | e }}" maxlength="2000"></label><br>
+      <small>Un campo que no cambies no se toca. Motivo: corrección de la extracción.</small><br>
+      <button type="submit">Guardar la corrección</button>
+    </form>
+  </details>
+
+  <details data-role="correccion-retractar" style="margin:.5rem 0;">
+    <summary style="cursor:pointer;">Retractar la entidad o uno de sus hechos</summary>
+    <form method="post" action="{{ cw.urls.retractar | e }}" data-role="form-correccion-retractar">
+      <input type="hidden" name="csrf_token" value="{{ cw.csrf_token | e }}">
+      <input type="hidden" name="entidad" value="{{ cw.entidad.id | e }}">
+      <label>Qué
+        <select name="hecho">
+          <option value="">La entidad entera (y sus hechos vigentes)</option>
+          {% for h in cw.hechos %}
+          <option value="{{ h.id | e }}">Hecho: {{ h.texto | e }}</option>
+          {% endfor %}
+        </select>
+      </label><br>
+      <label>Motivo
+        <select name="motivo">
+          {% for m in cw.motivos_retractar %}
+          <option value="{{ m | e }}" {% if m == cw.motivo_retractar %}selected{% endif %}>{{ m | e }}</option>
+          {% endfor %}
+        </select>
+      </label><br>
+      <label>
+        <input type="checkbox" name="confirmo" value="si" required>
+        Entiendo que deja de estar vigente (no se borra y se puede deshacer).
+      </label><br>
+      <button type="submit">Retractar</button>
+    </form>
+  </details>
+
+  <details data-role="correccion-fusionar" style="margin:.5rem 0;">
+    <summary style="cursor:pointer;">Fusionar con otra entidad</summary>
+    {% if cw.candidatas %}
+    <form method="post" action="{{ cw.urls.fusionar | e }}" data-role="form-correccion-fusionar">
+      <input type="hidden" name="csrf_token" value="{{ cw.csrf_token | e }}">
+      <input type="hidden" name="entidad" value="{{ cw.entidad.id | e }}">
+      <label>Esta entidad se absorbe en
+        <select name="con" required>
+          <option value="">— elige la que queda —</option>
+          {% for c in cw.candidatas %}
+          <option value="{{ c.id | e }}">{{ c.nombre | e }}{% if c.tipo %} ({{ c.tipo | e }}){% endif %}</option>
+          {% endfor %}
+        </select>
+      </label><br>
+      <small>Sus hechos vigentes pasan a la que queda y esta se cierra como
+        sustituida. Solo entre entidades del mismo juego y el mismo ámbito.</small><br>
+      <label>
+        <input type="checkbox" name="confirmo" value="si" required>
+        Entiendo que esta entidad deja de estar vigente y la otra la sustituye.
+      </label><br>
+      <button type="submit">Fusionar</button>
+    </form>
+    {% else %}
+    <p style="color:#666;">No hay otra entidad del mismo ámbito con la que fusionarla.</p>
+    {% endif %}
+  </details>
+
+  <details data-role="correccion-visibilidad" style="margin:.5rem 0;">
+    <summary style="cursor:pointer;">Cambiar la visibilidad</summary>
+    <form method="post" action="{{ cw.urls.visibilidad | e }}" data-role="form-correccion-visibilidad">
+      <input type="hidden" name="csrf_token" value="{{ cw.csrf_token | e }}">
+      <input type="hidden" name="entidad" value="{{ cw.entidad.id | e }}">
+      <label>De
+        <select name="hecho">
+          <option value="">La entidad{% if cw.entidad.nivel %} (ahora: {{ cw.entidad.nivel | e }}){% endif %}</option>
+          {% for h in cw.hechos %}
+          <option value="{{ h.id | e }}">Hecho: {{ h.texto | e }}{% if h.nivel %} (ahora: {{ h.nivel | e }}){% endif %}</option>
+          {% endfor %}
+        </select>
+      </label><br>
+      <label>Nuevo nivel
+        <select name="nivel" required>
+          {% for n in cw.niveles %}
+          <option value="{{ n | e }}">{{ n | e }}</option>
+          {% endfor %}
+        </select>
+      </label><br>
+      <small>Queda como decisión explícita (EXPLICIT_VISIBILITY_OVERRIDE), auditada.</small><br>
+      <button type="submit">Cambiar la visibilidad</button>
+    </form>
+  </details>
+  {% endif %}
+</section>

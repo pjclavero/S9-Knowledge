@@ -251,6 +251,9 @@ def ficha_de_correccion(request: Any, user: Any, provider: Any, node: dict) -> O
             "alias": ", ".join(str(x) for x in (node.get("aliases") or [])),
             "nivel": node.get("visibility"),
         },
+        # Retractada o absorbida: ya no hay nada vigente que corregir; la
+        # ficha sólo enseña el aviso y el enlace para deshacer.
+        "cerrada": str(node.get("status") or "") in ("RETRACTED", "SUPERSEDED"),
         "hechos": hechos,
         "candidatas": candidatas,
         "aviso": _aviso_de_correccion(consulta.get("correccion")),

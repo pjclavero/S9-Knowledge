@@ -479,7 +479,8 @@
       "</div>" +
       '<p class="panel-note" id="expand-note" hidden></p>' +
       '<section class="panel-procedencia" id="procedencia-box" data-role="procedencia"></section>' +
-      correccionesHtml()
+      correccionesHtml() +
+      corregirHtml(node)
     );
     var centerBtn = $("center-node-btn");
     if (centerBtn) centerBtn.addEventListener("click", function () { focusNode(node.id); });
@@ -504,6 +505,82 @@
     return html + "</ul></section>";
   }
 
+  // Carril E: CORREGIR lo ya aplicado desde la ficha del árbol. Las URLs, el
+  // CSRF, los niveles y los motivos los da el SERVIDOR (`acceso.corregir`,
+  // sólo admin con el hueco B encendido); si falta, no se ofrece nada. Cada
+  // envío vuelve a la ficha completa de la entidad con el resultado y el
+  // enlace para deshacerlo. El servidor revalida ámbito, hecho y fusión.
+  function campoOculto(nombre, valor) {
+    return '<input type="hidden" name="' + esc(nombre) + '" value="' + esc(valor) + '">';
+  }
+
+  function opciones(lista, elegido) {
+    return (lista || []).map(function (v) {
+      return '<option value="' + esc(v) + '"' + (v === elegido ? " selected" : "") + ">" +
+        esc(v) + "</option>";
+    }).join("");
+  }
+
+  function formCorregir(url, rol, campos, boton, confirmacion) {
+    var c = acceso.corregir;
+    return '<form method="post" action="' + esc(url) + '" data-role="' + esc(rol) + '">' +
+      campoOculto("csrf_token", c.csrf_token || "") + campos +
+      (confirmacion
+        ? '<label><input type="checkbox" name="confirmo" value="si" required> ' +
+          esc(confirmacion) + "</label><br>"
+        : "") +
+      '<button type="submit" class="btn">' + esc(boton) + "</button></form>";
+  }
+
+  function corregirHtml(node) {
+    var c = acceso.corregir;
+    if (!c || !c.urls || !node || !node.id) return "";
+    var u = c.urls;
+    var id = campoOculto("entidad", node.id);
+    var candidatas = (loaded.nodes || []).filter(function (n) {
+      return String(n.id) !== String(node.id) &&
+        (!node.workspace || !n.workspace || n.workspace === node.workspace);
+    }).sort(function (a, b) { return String(a.label).localeCompare(String(b.label)); });
+    var html = '<section class="panel-correccion" data-role="corregir"><h3>Corregir lo ya aplicado</h3>';
+    html += "<details><summary>Editar nombre, tipo o alias</summary>" +
+      formCorregir(u.editar, "corregir-editar", id +
+        '<label>Nombre <input type="text" name="nombre" maxlength="200" value="' + esc(node.label) + '"></label><br>' +
+        '<label>Tipo <input type="text" name="tipo" maxlength="64" value="' + esc(node.type || "") + '"></label><br>' +
+        '<label>Alias <input type="text" name="alias" maxlength="2000" value="' +
+        esc((node.aliases || []).join(", ")) + '"></label><br>',
+        "Guardar la corrección", null) + "</details>";
+    html += "<details><summary>Retractar la entidad</summary>" +
+      formCorregir(u.retractar, "corregir-retractar", id +
+        '<label>Motivo <select name="motivo">' +
+        opciones(c.motivos_retractar, c.motivo_retractar) + "</select></label><br>",
+        "Retractar", "Deja de estar vigente con sus hechos (se puede deshacer).") + "</details>";
+    html += "<details><summary>Cambiar la visibilidad</summary>" +
+      formCorregir(u.visibilidad, "corregir-visibilidad", id +
+        '<label>Nuevo nivel <select name="nivel" required>' + opciones(c.niveles, node.visibility) +
+        "</select></label><br>", "Cambiar la visibilidad", null) + "</details>";
+    if (candidatas.length) {
+      html += "<details><summary>Fusionar con otra entidad</summary>" +
+        formCorregir(u.fusionar, "corregir-fusionar", id +
+          '<label>Se absorbe en <select name="con" required><option value="">— elige —</option>' +
+          candidatas.map(function (n) {
+            return '<option value="' + esc(n.id) + '">' + esc(n.label) + "</option>";
+          }).join("") + "</select></label><br>",
+          "Fusionar", "Esta entidad deja de estar vigente y la otra la sustituye.") + "</details>";
+    }
+    return html + "</section>";
+  }
+
+  // Corregir UN hecho (retractarlo) desde su fila de procedencia.
+  function corregirHechoHtml(nodeId, assertionId) {
+    var c = acceso.corregir;
+    if (!c || !c.urls || !assertionId) return "";
+    return formCorregir(c.urls.retractar, "corregir-hecho",
+      campoOculto("entidad", nodeId) + campoOculto("hecho", assertionId) +
+      '<label>Motivo <select name="motivo">' +
+      opciones(c.motivos_retractar, c.motivo_retractar) + "</select></label><br>",
+      "Retractar este hecho", "Deja de estar vigente (se puede deshacer).");
+  }
+
   function loadProvenance(nodeId) {
     var box = $("procedencia-box");
     if (!box) return;
@@ -521,7 +598,7 @@
       })
       .then(function (data) {
         if (selectedId !== String(nodeId)) return; // el usuario ya cambió de nodo
-        box.innerHTML = "<h3>Procedencia</h3>" + provenanceHtml(data);
+        box.innerHTML = "<h3>Procedencia</h3>" + provenanceHtml(data, nodeId);
       })
       .catch(function (err) {
         if (selectedId !== String(nodeId)) return;
@@ -544,7 +621,7 @@
       '<button type="submit" class="btn">Reevaluar este documento</button></form>';
   }
 
-  function provenanceHtml(data) {
+  function provenanceHtml(data, nodeId) {
     if (!data || data.estado === "ERROR") {
       return '<p class="empty-hint">No se ha podido leer la procedencia.</p>';
     }
@@ -571,7 +648,7 @@
             "</div>";
         });
       }
-      html += "</li>";
+      html += corregirHechoHtml(nodeId, h.assertion_id) + "</li>";
     });
     return html + "</ul>";
   }

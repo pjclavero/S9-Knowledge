@@ -660,6 +660,12 @@ RUTAS_CON_EFECTO = [
     ("post", "/panel/operations/trabajos/cancelar"),
     ("post", "/panel/operations/trabajos/ignorar"),
     ("post", "/panel/operations/deshacer"), ("get", "/panel/operations/deshacer"),
+    # Carril E: corregir conocimiento ya aplicado.
+    ("post", "/panel/operations/correcciones/editar"),
+    ("post", "/panel/operations/correcciones/retractar"),
+    ("post", "/panel/operations/correcciones/fusionar"),
+    ("post", "/panel/operations/correcciones/visibilidad"),
+    ("post", "/panel/operations/correcciones/aplicar"),
     ("post", "/api/jobs/x/retry"), ("post", "/api/jobs/x/cancel"),
     ("post", "/api/jobs/x/ignore"),
 ]
