@@ -212,8 +212,13 @@ def _vuelta(r):
 # --- 1. contrato y puertas -------------------------------------------------------
 
 def test_las_cinco_capacidades_estan_declaradas_y_montadas(real_app):
+    # La tabla EFECTIVA: segun la version de FastAPI, el hueco B queda
+    # aplanado en `app.routes` o envuelto con su prefijo (el mismo recorrido
+    # que usa el censo N3; mirar solo `app.routes` no ve el panel montado).
+    from test_c1_n3_rutas_consumidoras import _rutas_efectivas
+
     declaradas = {c.path: c for c in capabilities_for_slot("B")}
-    montadas = {(m, r.path) for r in real_app.routes
+    montadas = {(m, camino) for camino, r in _rutas_efectivas(real_app.routes)
                 for m in (getattr(r, "methods", None) or ())}
     for ruta in RUTAS.values():
         c = declaradas[ruta]

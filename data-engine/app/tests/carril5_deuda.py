@@ -205,7 +205,19 @@ INVENTARIO_BASE_AMPLIO = 345
 #: catalogo `review_plan.PROJECTION_CODES["PROJECTION_NO_ANCHOR"]`, que es lo
 #: que el operador lee. El detector AMPLIO las cuenta por el nombre de la
 #: variable (`texto`); el ESTRICTO, que es la medida, no se mueve (134).
-INVENTARIO_ACTUAL_AMPLIO = 308
+#:
+#: CIERRE FUNCIONAL (integracion de carriles A-E): 308 -> 323, +15. Ninguna
+#: mira el mensaje de una excepcion: son pertenencias a un CODIGO estable o a
+#: un texto de ENTRADA que el detector AMPLIO cuenta por el nombre de la
+#: variable (`out`, `texto`, `.text`). El ESTRICTO no se mueve (134).
+#:   A `test_knowledge_v3_generic_ontology.py`: +9 (siete codigos de
+#:     diagnostico en `_codes(out)`, `widened_predicates` de `out` y un
+#:     candidato en `out.resolution`).
+#:   C `test_c_multimodal_vision.py`: +5 (el contexto y la descripcion que
+#:     llegan al extractor, `texto` y `contexto[0].text`).
+#:   C `test_f1_ocr_imagenes.py`: +1 (el contexto del pie de imagen,
+#:     `contexto[0]["text"]`).
+INVENTARIO_ACTUAL_AMPLIO = 323
 
 #: Guardas `match=` NUEVAS que introduce el carril: las dos de
 #: `test_carril5_exception_codes.py` que protegen al propio instrumento.

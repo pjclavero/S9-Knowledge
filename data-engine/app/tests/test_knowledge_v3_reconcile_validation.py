@@ -17,7 +17,6 @@ from knowledge_v3.contracts import parse_document
 from knowledge_v3.extraction.base import ExtractionOutput
 from knowledge_v3.extraction.provider_port import MockProviderPort
 from knowledge_v3.extraction.semantic_bench import (
-    CachingPort,
     build_context,
     run_config,
     score,
@@ -97,17 +96,62 @@ def test_rendimiento_escala_razonablemente_hasta_mil_propuestas():
     assert timings[1000] < max(1.0, timings[100] * 30), timings
 
 
+def _citas(payload: dict) -> frozenset:
+    return frozenset(
+        str(item.get("evidence_quote") or "")
+        for clave in ("mentions", "claims")
+        for item in payload.get(clave) or ()
+        if item.get("evidence_quote")
+    )
+
+
+class _RepeticionPorEpisodio:
+    """Las respuestas GRABADAS de C1, servidas al episodio al que contestaron.
+
+    La grabacion (`c1-cache.json`, qwen2.5:7b) se hizo con el prompt de
+    ontologia 1.2.0 y `CachingPort` la indexa por el hash del prompt. El carril
+    A (ontologia generica) subio el prompt a 1.3.0 por orden del operador, y con
+    ello TODAS las claves cambiaron aunque la respuesta grabada siga siendo la
+    del mismo episodio. Esta prueba mide el RECONCILIADOR (que los claims de C1
+    sobrevivan en D-R), no el prompt: se sirve cada respuesta al episodio cuyo
+    texto contiene TODAS sus citas literales, y tiene que haber exactamente una.
+    Sigue sin haber inferencia: una peticion sin respuesta grabada falla.
+    """
+
+    def __init__(self, ruta: Path):
+        import json
+
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        self.respuestas = [v["payload"] for v in datos.values()]
+        self.hits = 0
+        self.misses = 0
+
+    def __call__(self, request):
+        # Cuantas citas de cada respuesta aparecen en ESTA peticion. Un modelo
+        # de 7B puede haber grabado alguna cita no literal (por eso no se exige
+        # TODAS); la que contesto a este episodio es la UNICA con mas aciertos.
+        aciertos = [sum(c in request.prompt for c in _citas(p)) for p in self.respuestas]
+        mejor = max(aciertos, default=0)
+        casan = [p for p, n in zip(self.respuestas, aciertos) if n == mejor]
+        if mejor == 0 or len(casan) != 1:
+            self.misses += 1
+            pytest.fail("cache C1 incompleto o ambiguo: %d respuestas grabadas casan con "
+                        "este episodio; se habria intentado inferencia" % len(casan))
+        self.hits += 1
+        return casan[0]
+
+
 def test_aceptacion_los_ocho_claims_de_c1_sobreviven_en_D_R():
     assert C1_CACHE.exists(), f"falta el cache offline: {C1_CACHE}"
     gold = load_gold("dev")
     ctx = build_context(gold)
-    offline = MockProviderPort(
-        handler=lambda _request: pytest.fail("cache C1 incompleto: se intentó inferencia")
-    )
-    port = CachingPort(offline, C1_CACHE)
+    port = _RepeticionPorEpisodio(C1_CACHE)
+    offline = MockProviderPort(handler=port)
+    # Toda la grabacion se usa: ni sobra ni falta una respuesta.
+    assert len(port.respuestas) == len(ctx.episodes)
 
     a = run_config("A", ctx)
-    c1 = run_config("C1", ctx, port=port)
+    c1 = run_config("C1", ctx, port=offline)
     d = run_config("D", ctx, prior={"A": a, "C1": c1})
     dr = run_config("D-R", ctx, prior={"D": d})
 

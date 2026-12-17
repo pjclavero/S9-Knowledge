@@ -110,7 +110,15 @@ class TestFugasEndToEnd:
             )
         )
         assert out_a.resolution.selected_entity_id == "entity:verros-a"
-        assert len(history) == 1
+        # El historial de A queda poblado. Desde la ontologia generica (carril
+        # A) una mencion con tratamiento generico ("Capitan") indexa tambien su
+        # forma sin el ("verros"), asi que son DOS superficies; lo que importa
+        # aqui es que TODAS son de A y de su partida, no cuantas son.
+        entradas = history.entries()
+        assert {e.normalized_surface for e in entradas} >= {"capitan verros"}
+        assert {(e.entity_id, e.partida_id) for e in entradas} == {
+            ("entity:verros-a", F.PARTIDA_A)
+        }
 
         out_b = res.resolve(
             ResolutionRequest.of(
@@ -308,7 +316,7 @@ class TestAsimetriaGet:
         # Se conoce y se acepta exactamente un call site de produccion: el de
         # `cascade.py::history_entry_allowed`. Cualquier otro es una sorpresa
         # y, dada la asimetria documentada, un candidato a P0.
-        assert call_sites == [("cascade.py", 261, "catalog")], (
+        assert call_sites == [("cascade.py", 265, "catalog")], (
             f"call sites de <catalog>.get() inesperados: {call_sites}. Si es "
             f"uno nuevo, comprobar que NO alimenta candidatos de resolucion "
             f"sin pasar por filter_partida_scope."
