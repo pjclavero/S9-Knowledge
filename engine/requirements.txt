@@ -1,0 +1,10 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+# Dependencias directas del motor (B02.4, DO-12). Lock completo: requirements.lock.
+torch==2.15.0+cpu  # 2.16 rechaza con weights_only=True los .pt antiguos de los recursos 1.15.0 de Stanza
+stanza==1.15.1
+langextract==1.7.2
+sentence-transformers==6.3.0
+transformers==5.27.1
+peft==0.22.0
+pydantic==2.13.4
+pytest==9.0.3
