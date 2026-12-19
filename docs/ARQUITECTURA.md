@@ -8,10 +8,13 @@ Documento explicativo. Texto normativo: v1 §5 (canalización, contrato de datos
 Nextcloud (bóveda según plantilla, solo lectura)              [B]
   → lectura: texto, PDF, OCR, visión                          [B]
   → normalización y fragmentos con id, hash y offsets  ──►  SourceChunk v1
-  → motor semántico genérico: una o dos bibliotecas, API pública [A]
-    (se selecciona en B02.3, SELECCION_MOTOR.md)
-  → candidatos: menciones, entidades, afirmaciones, atributos, eventos
-  → resolución de identidad y comprobación de soporte          [A]
+  → Stanza: entidades, menciones y correferencias              [A]
+  → LangExtract, pasada E: entidades, conceptos, tipos y alias [A]
+  → Sentence Transformers: candidatos contextuales por bóveda  [B]
+  → resolución de identidades: confirmar, separar, vincular    [A]
+  → LangExtract, pasada R: relaciones, atributos, eventos,
+    fechas, reglas, negaciones y atribuciones                  [A]
+  → verificación semántica y consolidación                     [A]
   → lote canónico + estados + métricas                 ──►  KnowledgeBatch v1
   → escritor único Neo4j, aislado por bóveda, idempotente      [B]
   → API web: árbol, grafo, evidencias, progreso, administración [B]
@@ -37,8 +40,8 @@ Detalle por componente: [`INVENTARIO_REUTILIZACION.md`](INVENTARIO_REUTILIZACION
 
 ## 3. Decisiones de diseño que condicionan el trabajo
 
-- **Una arquitectura, una o dos bibliotecas (DO-10).** Responsabilidades funcionales de referencia: procesamiento documental, OCR y visión → `SourceChunk` → extracción semántica y evidencias → identidades y consolidación → relaciones, atributos, eventos y temporalidad → validación semántica y castellano → `KnowledgeBatch` → escritor canónico → Neo4j → web. Son responsabilidades, no llamadas al modelo ni capas obligatorias: se agrupan cuando es más eficiente y no se crean capas sin responsabilidad necesaria. Dos bibliotecas se reparten responsabilidades distintas, sin duplicar extracción, identidad, almacenamiento ni conocimiento publicado. Más de dos bibliotecas principales de conocimiento requieren autorización expresa.
-- **Estado interno de candidatos.** Si una biblioteca guarda su propio estado (por ejemplo, Graphiti escribe su esquema), es estado interno del motor, aislado por bóveda y versión; **solo el escritor canónico de B publica hechos** y hay un solo grafo publicado (DT-12, DP-12). Si el aislamiento es lógico, se demuestra; no se finge (v1 §5.5.4).
+- **Una arquitectura de tres bibliotecas (DO-12): Stanza, LangExtract y Sentence Transformers.** Detalle de implementación, interfaces y reparto: [`IMPLEMENTACION_MOTOR_INTEGRADO.md`](IMPLEMENTACION_MOTOR_INTEGRADO.md). Responsabilidades funcionales de referencia: procesamiento documental, OCR y visión → `SourceChunk` → extracción semántica y evidencias → identidades y consolidación → relaciones, atributos, eventos y temporalidad → validación semántica y castellano → `KnowledgeBatch` → escritor canónico → Neo4j → web. Son responsabilidades, no llamadas al modelo ni capas obligatorias: se agrupan cuando es más eficiente y no se crean capas sin responsabilidad necesaria. Dos bibliotecas se reparten responsabilidades distintas, sin duplicar extracción, identidad, almacenamiento ni conocimiento publicado. Otra biblioteca principal de conocimiento requiere autorización expresa.
+- **Estado interno de candidatos.** Si una biblioteca guarda estado propio, es estado interno del motor, aislado por bóveda y versión; **solo el escritor canónico de B publica hechos** y hay un solo grafo publicado (DT-12, DP-12). Si el aislamiento es lógico, se demuestra; no se finge (v1 §5.5.4).
 - **Identificadores y métricas deterministas los calcula el código**, no el LLM (v1 §5.3).
 - **Un único presupuesto de concurrencia hacia Ollama**; plazo de 2 h por trabajo con checkpoint por fragmento y continuación (v1 §5.6).
 - **Etiquetas:** código de relación estable más etiqueta en castellano, normalizadas en el lote y controladas por el escritor y la API (v1 §5.4, §5.7).

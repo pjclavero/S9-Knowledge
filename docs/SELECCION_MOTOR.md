@@ -1,14 +1,37 @@
 # Selección de la arquitectura del motor (B02.1 a B02.3)
 
-**Responsable:** Equipo A (`ENCARGO_EQUIPO_A_B02.md`). **Revisa:** organizador (revisión independiente única). **Aprueba:** propietario (B02.3).
+**Estado: B02.3 CERRADO** por decisión del propietario del 19-12-2026 (DO-12). No se reabre: no hay otra ronda de selección tecnológica.
 
-**Estado:** entregado por A el 19-12-2026 para aprobación de B02.3. **Parada obligatoria**: B02.4 no empieza hasta que el propietario lo apruebe.
+## 1. Arquitectura seleccionada (vigente)
 
-**Base de trabajo:** `main@dfd8298` (contrato `s9k-contrato` 1.0.0). Fragmentos de calibración de B: entrega del 19-12-2026 (17 documentos, 48 `SourceChunk`, sumas SHA-256 comprobadas sin discrepancias).
+Un único motor integrado de **tres bibliotecas complementarias**, con un solo contrato, una sola canalización, un solo escritor canónico y un solo grafo publicado:
 
-Único documento de la selección (DO-10). Se distingue siempre lo **medido** (ejecutado y registrado) de lo **estimado** (lectura de código o cálculo) y se cita la evidencia: repositorio, commit y ruta.
+| Biblioteca | Decisión | Responsabilidad |
+|---|---|---|
+| Stanza | Seleccionada | Análisis lingüístico, entidades, menciones y correferencias |
+| LangExtract | Seleccionada | Extracción semántica en dos pasadas especializadas (entidades y alias; relaciones, atributos, acontecimientos, cronología, reglas, negaciones y atribuciones) con anclaje a evidencias |
+| Sentence Transformers | Seleccionada | Comparación contextual y búsqueda de identidades candidatas entre fragmentos y documentos |
+| LinkTransformer, FreeLing, Graphiti y otras plataformas GraphRAG | No se incorporan | — |
 
-## 0. Resumen
+La **especificación de implementación** es [`IMPLEMENTACION_MOTOR_INTEGRADO.md`](IMPLEMENTACION_MOTOR_INTEGRADO.md): funciones de cada biblioteca, interfaces públicas, flujo, desarrollo propio imprescindible, cambios mínimos del contrato, reutilización, reparto entre equipos, orden de ejecución y pruebas. Este documento no la repite.
+
+Elegir estas bibliotecas **no demuestra** la calidad del conjunto: la integración y su comprobación corresponden a B02.4 y la evaluación a H1 (B03), con los criterios ratificados sin cambios.
+
+## 2. Antecedentes que se conservan de la propuesta anterior (PR #327)
+
+La propuesta del Equipo A (LangExtract como única biblioteca más desarrollo propio) queda **sustituida**. Sigue siendo útil como antecedente técnico, no normativo:
+
+- Revisión del código de las ocho tecnologías y motivos de descarte (§A.1 a §A.3).
+- Medido sin el modelo: el alineador de LangExtract deja sin anclar lo inventado y lo parafraseado, pero puede asignar a una mención repetida la posición de otra aparición (incidencia #664) y su estado no es fiable: el anclaje se verifica por código (§A.4.4). LangExtract envía por defecto `num_ctx` 2048 (§A.4.2).
+- Medido sin el modelo: Graphiti funde homónimos por nombre exacto (§A.1.1, §A.4.3).
+- Presupuesto de inferencia de B02: **41,7 min consumidos** de los 60 autorizados (todo en esperas de carga, 0 tokens); **saldo de 18,3 min** para B02.4. El cambio de arquitectura no lo reinicia.
+- El modelo generativo no se pudo medir porque `qwen2.5:7b` no termina de cargar en el servidor de IA (§A.4.2); el diagnóstico está en [`ESTADO_DEL_PROYECTO.md`](ESTADO_DEL_PROYECTO.md).
+
+Los apartados siguientes reproducen la propuesta revisada (revisión independiente única: conforme con observaciones, 12 hallazgos corregidos) con su numeración precedida de «A.»; sus referencias internas «§n» remiten a «§A.n».
+
+---
+
+## A.0 Resumen de la propuesta del Equipo A (sustituida)
 
 - **Arquitectura recomendada: una sola biblioteca, Google LangExtract 1.7.2**, responsable de la extracción con menciones ancladas al texto, más un **desarrollo propio acotado** en `engine/` para identidad, ensamblado de afirmaciones, verificación de soporte, decisión y `KnowledgeBatch`. Sin embeddings, sin almacén interno de candidatos y sin modelos nuevos.
 - **Graphiti queda descartado también como componente de identidad.** Su resolución funde por nombre exacto, sin llamar al modelo y sin mirar el tipo, a dos entidades homónimas. Se ha **medido ejecutándolo**, sin inferencia. Solo se evita guardando antes los nodos con uuids propios, es decir, con una identidad propia (§1.1). Además, `add_triplet` hace entre 0 y 2 llamadas lógicas al modelo por triplete aunque la extracción venga hecha. Medido: 1 llamada lógica, de datación, que fueron 12 peticiones HTTP con los reintentos. Si esa datación falla, sigue adelante en silencio. La combinación LangExtract + Graphiti no cumple las condiciones 4, 9, 10 y 11 de la orden (§3).
@@ -16,7 +39,7 @@
 - **Presupuesto:** B02.2 consumió **41,7 de 40 min**, con un **exceso de 1,7 min declarado**. Fueron 30,0 min de A más 11,7 de las sondas del organizador (§4.6), y todo fue espera de cargas que no terminaron: no se generó ningún token. **B02.4 dispone de 18,3 min** de los 60 de B02.
 - **Pendiente de decisión:** §6.3. Es una petición de autorización por la carga en frío del servidor de IA y por cómo completar la comprobación de rendimiento, que es el riesgo principal de esta selección.
 
-## 1. Tecnologías revisadas y descartes (B02.1)
+## A.1 Tecnologías revisadas y descartes (B02.1)
 
 La revisión se hizo sobre el código fuente, sin instalar las bibliotecas salvo en las comprobaciones de B02.2, en entornos aislados. Abreviaturas de los commits revisados:
 
@@ -42,7 +65,7 @@ La revisión se hizo sobre el código fuente, sin instalar las bibliotecas salvo
 
 Las comparativas archivadas de la V3 (`legacy/v3/docs/v3/S9_KNOWLEDGE_V3_DOSIER_REDISENO_INTEGRAL.md` §5) son conceptuales, sin versión ni lectura de código, y no mencionan LangExtract. Solo se reutilizan como patrón (estado por fuente y reintento), no como evidencia.
 
-### 1.1 Graphiti: por qué se descarta también como componente
+### A.1.1 Graphiti: por qué se descarta también como componente
 
 Lo esencial que Graphiti aportaría en una combinación es la **identidad**. Los fallos están verificados en código y los dos primeros, además, medidos:
 
@@ -57,7 +80,7 @@ Lo esencial que Graphiti aportaría en una combinación es la **identidad**. Los
 5. **La datación falla en silencio.** `_extract_edge_timestamps` captura la excepción y solo deja un aviso (`edge_operations.py:882`). **Medido**: con la llamada rechazada, `add_triplet` terminó «completado», con `Failed to extract timestamps…` solo en el registro. En cambio, `decide_edge_against_candidates` **propaga** el error (`:981`; visto en la primera ejecución, en la que `add_triplet` terminó con excepción). La pérdida silenciosa se limita, pues, a las fechas, pero contradice los estados honestos del contrato.
 6. **Necesita infraestructura añadida:** un modelo de embeddings (DP-11), un almacén interno de candidatos (Relate 1.0.1 *alpha* o una base de Neo4j aparte) que habría que sincronizar con el grafo canónico y con las correcciones humanas, y más memoria en un anfitrión de IA de unos 9 GB de RAM, donde la carga del modelo generativo ya es crítica (§4.2).
 
-## 2. Matriz de capacidades
+## A.2 Matriz de capacidades
 
 Clases: **N** nativa · **C** por configuración · **A** adaptación pequeña · **D** desarrollo propio significativo · **X** no disponible · **I** incompatible · **?** no verificada. Las cinco tecnologías descartadas sin ser finalistas (LR, NG, LGB, TG y MG) comparten los mismos motivos esenciales (§1) y se resumen en una columna. Las combinaciones se valoran en el §3.
 
@@ -93,7 +116,7 @@ Columnas: **LX** = LangExtract 1.7.2; **GR** = Graphiti 1.0.1; **LI** = LlamaInd
 | Servicios añadidos | ninguno | almacén | almacén | plataforma | ninguno | almacén embebido o base aparte | GR: `driver/` (Neo4j, FalkorDB, Neptune, Relate); resto: estimado (ficha) |
 | Mantenimiento y madurez | activo, 3 versiones en 3 meses | activo; la 1.0 rompió la API de la 0.x | activo | variable o beta | igual que LX | dos dependencias principales y Relate *alpha* | §1 (versiones y fechas); `relate_db-1.0.1.dist-info/METADATA` («Development Status :: 3 - Alpha») |
 
-## 3. Arquitecturas combinadas consideradas
+## A.3 Arquitecturas combinadas consideradas
 
 Las 12 condiciones de la orden del propietario: (1) responsabilidades distintas; (2) aprovechan funciones reales; (3) no duplican la extracción; (4) no duplican la identidad; (5) no duplican las llamadas a la IA; (6) no duplican el almacenamiento ni la publicación; (7) interfaces públicas; (8) sin modificar las bibliotecas; (9) reducen el código propio; (10) mantienen el contrato; (11) ventaja real frente a una sola; (12) mantenible.
 
@@ -108,9 +131,9 @@ Las 12 condiciones de la orden del propietario: (1) responsabilidades distintas;
 
 Conclusión: **ninguna combinación de dos bibliotecas aporta una ventaja real** frente a LangExtract sola. La única con una responsabilidad distinta, la identidad de Graphiti, es incompatible con el contrato en homónimos. Cuando se evita guardando antes los nodos, Graphiti deja de aportar identidad y solo añade almacén, embeddings y llamadas. Por eso se recomienda una sola biblioteca más un desarrollo propio acotado (§5), con su coste declarado honestamente.
 
-## 4. Comprobaciones prácticas (B02.2)
+## A.4 Comprobaciones prácticas (B02.2)
 
-### 4.1 Reparto previo del presupuesto y configuración
+### A.4.1 Reparto previo del presupuesto y configuración
 
 **Reparto registrado antes de la primera llamada** (05:32 CET): de los 60 min de B02, 40 para B02.2 y 20 reservados para B02.4. Los 40 se repartían así: C1 LangExtract 16, C2 Graphiti 18, C3 embeddings 2 y reserva 4.
 
@@ -124,7 +147,7 @@ Configuración común:
 - Modelo `qwen2.5:7b` (Q4_K_M) en el servidor de IA, con versión de Ollama 0.31.1.
 - Fragmentos: calibración de B (`cal-12`, Quijote II-15, castellano, 1736 caracteres). El modo por obra no llegó a usarse.
 
-### 4.2 C1: LangExtract con `qwen2.5:7b` (no completada)
+### A.4.2 C1: LangExtract con `qwen2.5:7b` (no completada)
 
 | Llamada | Hora | Petición | Resultado | Tiempo de pared | Tokens |
 |---|---|---|---|---:|---|
@@ -142,7 +165,7 @@ Configuración común:
 
 **Hallazgo de configuración (verificado en código):** LangExtract envía `num_ctx = 2048` por defecto (`LX:langextract/providers/ollama.py:109`, `_DEFAULT_NUM_CTX`). Con un prompt de descripción, un ejemplo y un fragmento de 2000 caracteres, Ollama recortaría la entrada en silencio (**estimado**: no se ha medido). `GenerationRequest` no tiene `num_ctx` (`contracts/s9k_contrato/proveedores.py:69-75`). Lo fija la configuración del proveedor de B en `ProviderConfig.params` (`:42`; 8192 por defecto en `PERFIL_INICIAL`, `:52`), y debe ser coherente con `EngineSettings.max_context_tokens`. Si A necesitara controlarlo por petición, lo pediría según `CONTRATO.md` §4. Además, un `num_ctx` distinto entre clientes del mismo servidor obliga a recargar el modelo (estimado), un coste grave aquí.
 
-### 4.3 C2: Graphiti 1.0.1, resolución de homónimos (medida sin inferencia)
+### A.4.3 C2: Graphiti 1.0.1, resolución de homónimos (medida sin inferencia)
 
 Montaje:
 - Almacén embebido `RelateDriver(':memory:')`.
@@ -163,7 +186,7 @@ C2 se ejecutó **3 veces**, porque las dos primeras eran montajes fallidos del s
 
 No se midió la calidad de Graphiti con alias (por ejemplo, «Alonso Quijano» y «don Quijote»), porque exige el modelo real y embeddings. No cambia el veredicto: la fusión de homónimos ocurre antes y sin modelo.
 
-### 4.4 C1b: alineador de LangExtract sobre texto real (medido sin inferencia)
+### A.4.4 C1b: alineador de LangExtract sobre texto real (medido sin inferencia)
 
 `lx.resolver.Resolver.align` aplicado al texto de `cal-12:0` con 12 salidas simuladas de un modelo:
 
@@ -192,11 +215,11 @@ Conclusiones medidas:
 
 Por tanto, el motor necesita una **verificación de anclaje propia y pequeña**: comparar `texto[ini:fin] == cita` y asignar las apariciones repetidas por orden y contexto. Además, `anchor_verified` lo calcula el código, nunca el estado de LangExtract. Coste estimado: menos de 150 líneas.
 
-### 4.5 C3: embeddings
+### A.4.5 C3: embeddings
 
 **No se descargó `qwen3-embedding:0.6b`** ni ningún otro modelo: la arquitectura recomendada no lo necesita (DP-11). No se cambió nada en el servidor de IA.
 
-### 4.6 Consumo acumulado
+### A.4.6 Consumo acumulado
 
 | Apartado | Asignado (revisado) | Consumido | Observación |
 |---|---:|---:|---|
@@ -212,9 +235,9 @@ Por tanto, el motor necesita una **verificación de anclaje propia y pequeña**:
 
 Errores: 2 esperas agotadas (`TimeoutError` a los 900 s). Carga en frío: no terminó en ningún caso (más de 900 s). Recursos: memoria residente del proceso del modelo de 1,5 GB como máximo, sin llegar a terminar la carga (§4.2).
 
-## 5. Arquitectura recomendada (B02.3)
+## A.5 Arquitectura que recomendaba A (sustituida por la decisión del §1)
 
-### 5.1 Bibliotecas y responsabilidades
+### A.5.1 Bibliotecas y responsabilidades
 
 **Una sola biblioteca: `langextract==1.7.2`** (Apache-2.0). Es responsable de:
 - la extracción por fragmento, con una llamada estructurada por `SourceChunk` (`max_char_buffer` ≥ longitud del fragmento y una pasada; nunca `extraction_passes` > 1, por la incidencia #645);
@@ -234,7 +257,7 @@ Errores: 2 esperas agotadas (`TimeoutError` a los 900 s). Carga en frío: no ter
 
 **Funciones de la biblioteca que se desactivan:** plugins (`LANGEXTRACT_DISABLE_PLUGINS`), `fetch_urls`, varias pasadas, la aceptación de `match_lesser` y `match_fuzzy` como anclaje verificado, y los proveedores de Google y OpenAI (no se configuran).
 
-### 5.2 Ventaja frente a las alternativas
+### A.5.2 Ventaja frente a las alternativas
 
 Frente a una combinación, se evitan:
 - un segundo almacén y su sincronización con el grafo canónico;
@@ -250,7 +273,7 @@ Frente a un núcleo totalmente propio, LangExtract aporta la extracción estruct
 - sin cascadas, glosarios ni perfiles;
 - la evaluación de H1 la hace B.
 
-### 5.3 Flujo de datos `SourceChunk` → `KnowledgeBatch`
+### A.5.3 Flujo de datos `SourceChunk` → `KnowledgeBatch`
 
 ```text
 SourceChunk (B) ─► comprobar versión, bóveda y privacidad (puede_enviar)
@@ -268,13 +291,13 @@ SourceChunk (B) ─► comprobar versión, bóveda y privacidad (puede_enviar)
 
 Datos intercambiados: solo los DTO del contrato y las `Extraction` de LangExtract dentro del motor. No hay estado persistente propio: la memoria entre lotes es el grafo canónico, consultado a través de `CandidateLookup`, más `PriorContext`.
 
-### 5.4 Componentes reutilizados y por desarrollar
+### A.5.4 Componentes reutilizados y por desarrollar
 
 - **Del contrato** (no se copian, se importan): `s9k_contrato.ids` (`derive_id`), los DTO, `validar_lote`, `es_publicable` y `puede_enviar`.
 - **De `legacy/v3/`:** **ninguno del núcleo semántico**, que estaba clasificado como «Sustituir» (`INVENTARIO_REUTILIZACION.md` §3). Como mucho, y solo si en B02.4 se demuestra útil y genérico, se copiarían listas de marcas de negación y modalidad en castellano de `legacy/v3/data-engine/app/knowledge_v3/extraction/cues.py@v3-archivada`, citando el origen. Ese fichero no está revisado y no es un compromiso.
 - **Por desarrollar:** los cinco componentes del §5.1.
 
-### 5.5 Dependencias, recursos y modelos
+### A.5.5 Dependencias, recursos y modelos
 
 - **Dependencias:** `langextract==1.7.2` y las transitivas observadas (`google-genai==3.12.0`, `google-cloud-storage==3.18.2`, `pandas==3.1.2`, `numpy==2.5.5`, `aiohttp==3.14.5`, `requests==2.34.2`, `absl-py==2.5.1`, `ml_collections==1.1.0`, `regex`, `PyYAML==6.0.5`, `tqdm`, `more-itertools`, `python-dotenv`, `pydantic==2.14.4`). Requiere un lock con hashes en B02.4. Hay que comprobar que `pydantic` sea compatible con `s9k_contrato` (`>=2.7,<3`): lo es en la prueba. Las dependencias de Google son peso muerto, no salida de red.
 - **Recursos:**
@@ -282,7 +305,7 @@ Datos intercambiados: solo los DTO del contrato y las `Extraction` de LangExtrac
   - **Almacenamiento:** ninguno propio.
   - **Servicios añadidos:** ninguno.
 
-### 5.6 Esfuerzo y rendimiento esperado
+### A.5.6 Esfuerzo y rendimiento esperado
 
 **Esfuerzo estimado** (jornadas de A):
 
@@ -304,7 +327,7 @@ Datos intercambiados: solo los DTO del contrato y las `Extraction` de LangExtrac
 
 Mitigaciones dentro de la arquitectura: un solo ejemplo corto, salida acotada (`num_predict` según `EngineSettings`), verificación agrupada por fragmento y verificación por regla siempre que sea posible. Si no basta, el contrato prevé que se entregue `parcial` con continuación (CA-07). **CA-07 y los umbrales no cambian** (DO-08, DT-13), y el tamaño del corpus de H1 **no se ajusta a la tecnología**. **Este es el riesgo principal**, y vale para cualquier arquitectura con un modelo de 7B en CPU.
 
-### 5.7 Riesgos pendientes
+### A.5.7 Riesgos pendientes
 
 1. **Rendimiento sin medir** y servidor de IA que no carga el modelo en 15 min (§4.2, §6.3).
 2. **Calidad de la extracción en castellano y francés con 7B:** alineación real, sujetos y objetos en atributos, y polaridad, modalidad y atribución. No medida.
@@ -316,9 +339,9 @@ Mitigaciones dentro de la arquitectura: un solo ejemplo corto, salida acotada (`
 4. **Pérdidas silenciosas de LangExtract:** `suppress_parse_errors` y #664. Se contabilizan como incidencias y se corrige el anclaje en código.
 5. Las dependencias de Google son peso y superficie, aunque no se usen.
 
-## 6. Plan de implementación de B02.4 (tras aprobar B02.3)
+## A.6 Plan de B02.4 que proponía A (sustituido por la especificación)
 
-### 6.1 Orden de trabajo
+### A.6.1 Orden de trabajo
 
 1. Crear `engine/` con un lock de dependencias (`langextract==1.7.2` y sus transitivas fijadas), el adaptador de modelo sobre `ProviderSet` y el `num_ctx` tomado de la configuración del proveedor (§4.2).
 2. Anclaje y evidencias, con pruebas deterministas sobre los casos del §4.4.
@@ -330,11 +353,11 @@ Mitigaciones dentro de la arquitectura: un solo ejemplo corto, salida acotada (`
 5. Soporte, decisión, lote, plazo y métricas, y `validar_lote` sin violaciones.
 6. T02 y T03, pocas y útiles. Grupo 2 del CI en verde.
 
-### 6.2 Comprobación mínima
+### A.6.2 Comprobación mínima
 
 Con los **18,3 min** disponibles de B02: 3-5 fragmentos de calibración, para medir llamadas, tokens, segundos por fragmento, carga en frío, la tasa de anclaje verificado y la validez del lote. No es la evaluación de H1.
 
-### 6.3 Peticiones de autorización
+### A.6.3 Peticiones de autorización
 
 Al organizador, y a través de él al propietario:
 
@@ -351,7 +374,7 @@ Al organizador, y a través de él al propietario:
 - **Alternativa:** aprobar B02.3 con el rendimiento como riesgo abierto.
 - **Archivos afectados:** ninguno.
 
-## 7. Confirmación
+## A.7 Confirmación
 
 - No se ha empezado ninguna adaptación ni implementación definitiva.
 - No se ha creado nada en `engine/` ni se ha modificado ninguna biblioteca.
