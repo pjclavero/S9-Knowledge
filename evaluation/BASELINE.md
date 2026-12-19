@@ -49,3 +49,7 @@ grep -v '^#' <repo>/evaluation/manifiestos/linea-base-2026-12-17.sha256 | sha256
 ## 4. Rendimiento de referencia (CA-09)
 
 La validación de diciembre no midió tokens/s ni fragmentos por hora con el método de `docs/PLAN_DE_PRUEBAS.md` §5. B lo mide con el motor V3 sobre el corpus de calibración, en la misma campaña de H1 y con el mismo método, antes de comparar. Si no se puede medir sin tocar la instalación, se declara y CA-09 se evalúa contra la estimación de H1.
+
+## 5. Comparador y línea base (B02.4)
+
+El comparador independiente (`COMPARADOR.md`, versión 1.0.0) no recalcula las cifras de diciembre del §2: aquel gold no declara fragmentos exhaustivos ni menciones con posición, así que con las reglas de `PLAN_DE_PRUEBAS.md` §5 solo admitiría una precisión aproximada y ningún recobrado ni identidad. La comparación con la línea base se hará en H1, con el mismo comparador, sobre el corpus congelado y tras la adjudicación humana pendiente.

@@ -1,0 +1,248 @@
+"""Carga e índice del gold `s9k-gold/1` (evaluation/esquemas/gold-v1.schema.json).
+
+El gold vive FUERA del repositorio (DT-08); aquí solo se lee. Reglas de
+PLAN_DE_PRUEBAS §4.1 que el índice aplica:
+- Una entidad se identifica por su `id` en toda la bóveda (une documentos).
+- Solo cuentan para recobrado los fragmentos con `exhaustivo: true`.
+- Un elemento `menor` no cuenta como FN, pero sí como TP si aparece.
+- Una relación sin objeto-entidad y con `valor` se trata como atributo.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable
+
+from .normalizacion import INVERSA, norm
+
+ESQUEMA = Path(__file__).resolve().parent.parent / "esquemas" / "gold-v1.schema.json"
+
+
+def validar_esquema(gold: dict) -> list[str]:
+    """Errores de esquema del gold (requiere jsonschema)."""
+    import jsonschema  # dependencia declarada en evaluation/requirements.txt
+
+    esquema = json.loads(ESQUEMA.read_text(encoding="utf-8"))
+    val = jsonschema.Draft202012Validator(esquema)
+    return [f"{'/'.join(map(str, e.path))}: {e.message}" for e in val.iter_errors(gold)]
+
+
+@dataclass
+class Fragmento:
+    sha: str
+    inicio: int | None
+    fin: int | None
+    exhaustivo: bool
+
+    def contiene(self, pos: int | None) -> bool:
+        if pos is None:
+            return True
+        return (self.inicio is None or pos >= self.inicio) and (self.fin is None or pos < self.fin)
+
+
+@dataclass
+class GEntidad:
+    id: str
+    nombre: str
+    tipo: str | None
+    nombres: set[str]
+    menciones: list[tuple[str, int, int]]  # (sha, inicio, fin)
+    obligatorio: bool
+    en_alcance: bool
+    homonimos: set[str] = field(default_factory=set)
+
+
+@dataclass
+class GRelacion:
+    clave: str
+    sujeto: str
+    objeto: str
+    etiqueta: str              # predicado del gold, tal cual
+    predicados: set[str]       # forma directa
+    inversos: set[str]         # valen con sujeto/objeto cambiados
+    polaridad: str | None
+    factual: bool | None       # None = modalidad pendiente
+    simetrica: bool
+    obligatorio: bool
+    en_alcance: bool
+    evidencias: list[tuple[str, int | None, int | None]]
+
+
+@dataclass
+class GAtributo:
+    clave: str
+    sujeto: str
+    atributo: str
+    valor: Any
+    unidad: str | None
+    obligatorio: bool
+    en_alcance: bool
+
+
+@dataclass
+class GEvento:
+    id: str
+    descripcion: str
+    participantes: set[str]
+    lugar: str | None
+    tiempo: str | None
+    obligatorio: bool
+    en_alcance: bool
+    evidencias: list[tuple[str, int | None, int | None]]
+
+
+@dataclass
+class GoldBoveda:
+    vault_id: str
+    ambito: str | None
+    particion: str
+    sha_gold: str
+    fragmentos: list[Fragmento]
+    entidades: dict[str, GEntidad]
+    relaciones: list[GRelacion]
+    atributos: list[GAtributo]
+    eventos: dict[str, GEvento]
+    cronologia: list[tuple[str, str, bool]]  # (antes, después, obligatorio) en alcance
+    negativos: list[tuple[str, str, str]]    # (sujeto, predicado normalizado, objeto)
+    negativos_sin_estructura: int
+    exhaustivo: bool
+
+    @property
+    def documentos(self) -> set[str]:
+        return {f.sha for f in self.fragmentos}
+
+    def en_alcance(self, sha: str | None, pos: int | None) -> bool:
+        """¿Una posición cae en un fragmento exhaustivo? Sin posición: sí (conservador)."""
+        if sha is None:
+            return True
+        return any(f.sha == sha and f.exhaustivo and f.contiene(pos) for f in self.fragmentos)
+
+
+def _factual(modalidad: str | None) -> bool | None:
+    if modalidad is None:
+        return None
+    return modalidad == "afirmada"
+
+
+def _span(ev: dict | None, sha: str) -> tuple[str, int | None, int | None]:
+    ev = ev or {}
+    return (sha, ev.get("inicio"), ev.get("fin"))
+
+
+def indexar(gold: dict, sha_gold: str | None = None) -> GoldBoveda:
+    if gold.get("formato") != "s9k-gold/1":
+        raise ValueError("el gold no tiene formato s9k-gold/1")
+    sha_gold = sha_gold or hashlib.sha256(json.dumps(gold, sort_keys=True).encode()).hexdigest()
+    frags: list[Fragmento] = []
+    ents: dict[str, GEntidad] = {}
+    rels: dict[str, GRelacion] = {}
+    atrs: dict[str, GAtributo] = {}
+    evs: dict[str, GEvento] = {}
+    crono: dict[tuple[str, str], bool] = {}
+    negs: list[tuple[str, str, str]] = []
+    neg_libres = 0
+
+    for d in gold["documentos"]:
+        sha = d["sha256"]
+        fr = d["fragmento"]
+        frag = Fragmento(sha, fr.get("inicio"), fr.get("fin"), fr.get("exhaustivo") is True)
+        frags.append(frag)
+        alc = frag.exhaustivo
+
+        for e in d["entidades"]:
+            g = ents.get(e["id"])
+            nombres = {norm(e["nombre"]), *map(norm, e.get("alias") or [])}
+            mencs = [(sha, m["inicio"], m["fin"]) for m in (e.get("menciones") or [])]
+            nombres |= {norm(m["texto"]) for m in (e.get("menciones") or [])}
+            if g is None:
+                ents[e["id"]] = GEntidad(e["id"], e["nombre"], e.get("tipo"), nombres - {""}, mencs,
+                                         e["peso"] == "obligatorio", alc, set(e.get("homonimos_distintos") or []))
+            else:
+                g.nombres |= nombres - {""}
+                g.menciones += mencs
+                g.obligatorio |= e["peso"] == "obligatorio"
+                g.en_alcance |= alc
+                g.tipo = g.tipo or e.get("tipo")
+                g.homonimos |= set(e.get("homonimos_distintos") or [])
+
+        for r in d["relaciones"]:
+            if r.get("objeto") is None or r.get("valor") is not None:
+                # Relación con valor literal: se evalúa como atributo.
+                clave = f"A|{r['sujeto']}|{norm(r['predicado'])}|{norm(str(r.get('valor')))}"
+                a = atrs.setdefault(clave, GAtributo(clave, r["sujeto"], r["predicado"], r.get("valor"),
+                                                     r.get("unidad"), False, False))
+                a.obligatorio |= r["peso"] == "obligatorio"
+                a.en_alcance |= alc
+                continue
+            directos = {norm(r["predicado"])}
+            inversos: set[str] = set()
+            for q in r.get("equivalentes") or []:
+                (inversos if q.endswith(INVERSA) else directos).add(norm(q.removesuffix(INVERSA)))
+            pol = r.get("polaridad")
+            clave = f"R|{r['sujeto']}|{norm(r['predicado'])}|{r['objeto']}|{pol}"
+            g = rels.get(clave)
+            if g is None:
+                rels[clave] = GRelacion(clave, r["sujeto"], r["objeto"], r["predicado"], directos - {""}, inversos - {""},
+                                        pol, _factual(r.get("modalidad")), r.get("simetrica") is True,
+                                        r["peso"] == "obligatorio", alc, [_span(r.get("evidencia"), sha)])
+            else:
+                g.predicados |= directos
+                g.inversos |= inversos
+                g.obligatorio |= r["peso"] == "obligatorio"
+                g.en_alcance |= alc
+                g.evidencias.append(_span(r.get("evidencia"), sha))
+
+        for a in d["atributos"]:
+            clave = f"A|{a['sujeto']}|{norm(a['atributo'])}|{norm(str(a['valor']))}"
+            g = atrs.setdefault(clave, GAtributo(clave, a["sujeto"], a["atributo"], a["valor"], a.get("unidad"),
+                                                 False, False))
+            g.obligatorio |= a["peso"] == "obligatorio"
+            g.en_alcance |= alc
+
+        for ev in d["eventos"]:
+            g = evs.get(ev["id"])
+            if g is None:
+                evs[ev["id"]] = GEvento(ev["id"], ev["descripcion"], set(ev.get("participantes") or []),
+                                        ev.get("lugar"), ev.get("tiempo"), ev["peso"] == "obligatorio", alc,
+                                        [_span(ev.get("evidencia"), sha)])
+            else:
+                g.participantes |= set(ev.get("participantes") or [])
+                g.obligatorio |= ev["peso"] == "obligatorio"
+                g.en_alcance |= alc
+                g.evidencias.append(_span(ev.get("evidencia"), sha))
+
+        for c in d["cronologia"]:
+            k = (c["antes"], c["despues"])
+            crono[k] = crono.get(k, False) or c["peso"] == "obligatorio"
+
+        for n in d["negativos"]:
+            s = n.get("salida_erronea")
+            if isinstance(s, list) and len(s) == 3 and all(isinstance(x, str) for x in s):
+                negs.append((s[0], norm(s[1]), s[2]))
+            else:
+                neg_libres += 1
+
+    for c in gold.get("cronologia_entre_documentos") or []:
+        k = (c["antes"], c["despues"])
+        crono[k] = crono.get(k, False) or c["peso"] == "obligatorio"
+
+    cron = [(a, b, ob) for (a, b), ob in crono.items()
+            if a in evs and b in evs and evs[a].en_alcance and evs[b].en_alcance]
+    return GoldBoveda(gold["vault_id"], gold.get("ambito"), gold["particion"], sha_gold, frags, ents,
+                      list(rels.values()), list(atrs.values()), evs, cron, negs, neg_libres,
+                      all(f.exhaustivo for f in frags))
+
+
+def cargar(rutas: Iterable[str | Path], validar: bool = True) -> list[GoldBoveda]:
+    salida = []
+    for r in rutas:
+        datos = Path(r).read_bytes()
+        gold = json.loads(datos)
+        if validar:
+            errores = validar_esquema(gold)
+            if errores:
+                raise ValueError(f"gold inválido ({Path(r).name}): {errores[:5]}")
+        salida.append(indexar(gold, hashlib.sha256(datos).hexdigest()))
+    return salida
