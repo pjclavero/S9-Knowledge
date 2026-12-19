@@ -9,3 +9,12 @@ a02f7227f734a3377692503046c6171d76b2eddcce7897db577a423bc01f2609  MANIFIESTO-res
 #    (reservado-2) que se añadirá aquí sin borrar este.
 #    Sin gold todavía: PDF escaneado, 2 imágenes y 1 diagrama.
 4fd4acfea78892f3f7d1b1440abb435ce048457b3dd6c44c5fab1ffdf1d9b8bc  MANIFIESTO-gold-reservado.json
+# 3) Gold «reservado-2» (19-12-2026, B02.4): reservado-1 con correcciones automáticas OBJETIVAS del verificador
+#    (s9k_evaluacion.verificacion 1.0.0): un documento PDF anotado sobre otra extracción, reanclado al texto del lector
+#    del producto (offsets, páginas y fragmento). 1107 hechos verificados literalmente, 89 corregidos, 0 sin corrección.
+#    No es revisión humana.
+d6b67aafc2cd8c501eafebfe8c474401f7c1ee35f1487340c585454e5528814c  MANIFIESTO-gold-reservado-2.json
+# 4) Gold «reservado-3-candidato» (19-12-2026): reservado-2 + segunda anotación independiente (modelo) de una muestra
+#    estratificada y resolución automática (VERIFICACION_Y_ADJUDICACION.md §4). PENDIENTE de la revisión humana
+#    concentrada; el gold final será «reservado-3», que se añadirá aquí sin borrar este.
+473f587ad4310604161947fcaff3884a75e53b6fe32e6d152a1b276000d1affa  MANIFIESTO-gold-reservado-3-candidato.json

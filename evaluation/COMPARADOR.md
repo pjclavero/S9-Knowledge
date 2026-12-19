@@ -52,3 +52,7 @@ CA-01 etiquetas no castellanas (heurística léxica independiente), CA-02 eviden
 - Las menciones pronominales no se evalúan (el gold solo anota menciones nominales).
 - El emparejamiento de eventos depende de que la evidencia solape; un evento sin evidencia solo coincide por descripción idéntica o por juez.
 - Sin `textos`, CA-02 queda «pendiente» (citas no recomprobadas).
+
+## Verificación del gold, acuerdo entre anotadores y rendimiento (B02.4)
+
+Ver `VERIFICACION_Y_ADJUDICACION.md`: verificador del gold contra el texto de referencia (`verificacion.py`, con `documentos.py`, que usa el lector de fuentes de `integration/`), muestra de la segunda anotación (`muestra.py`), acuerdo medido con este comparador (`acuerdo.py`), resolución automática y muestra humana (`adjudicacion.py`) y CA-07/CA-09 (`rendimiento.py`). `pytest.ini` añade `../integration` al `pythonpath` por ese lector.
