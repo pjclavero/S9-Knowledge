@@ -53,6 +53,10 @@ class Resultado:
     notas: dict[str, str] = field(default_factory=dict)
     uso: Usage = field(default_factory=Usage)
     incidencias: list[str] = field(default_factory=list)   # códigos
+    #: Elementos cuya petición no llegó a ejecutarse con éxito (error del proveedor,
+    #: presupuesto agotado, respuesta cortada o no JSON): no es «no comprobado por
+    #: el modelo» sino trabajo pendiente y reintentable.
+    no_ejecutados: set[str] = field(default_factory=set)
 
 
 def _parsear(texto: str, parsed) -> list[dict] | None:
@@ -94,6 +98,7 @@ def verificar(elementos: list[Elemento], verificador: GenerativeModel | None, pr
         except Exception:
             r.uso.failures += 1
             r.incidencias.append("verificacion_error_proveedor")
+            r.no_ejecutados.update(e.id_local for e in lote)
             continue
         finally:
             r.uso.inference_seconds += time.monotonic() - t
@@ -104,10 +109,12 @@ def verificar(elementos: list[Elemento], verificador: GenerativeModel | None, pr
         r.uso.queue_seconds += res.usage.queue_seconds
         if res.finish_reason != FinishReason.stop:
             r.incidencias.append("verificacion_incompleta")
+            r.no_ejecutados.update(e.id_local for e in lote)
             continue
         filas = _parsear(res.text, res.parsed)
         if filas is None:
             r.incidencias.append("verificacion_json_invalido")
+            r.no_ejecutados.update(e.id_local for e in lote)
             continue
         r.modelo = res.model.model
         pedidos = {e.id_local for e in lote}

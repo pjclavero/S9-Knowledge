@@ -47,7 +47,7 @@ _TOKEN = re.compile(r"\w+|[^\w\s]")
 
 
 def documento_stanza(texto: str, entidades=(), cadenas=(), pronombres=(), mwt: dict[str, tuple[str, str]] | None = None,
-                     verbos=(), arbol: dict | None = None):
+                     verbos=(), arbol: dict | None = None, upos: dict | None = None, posesivos=()):
     """Document de Stanza a partir de tokens del texto.
 
     - entidades: [(literal, tipo, n-ésima aparición)] -> etiquetas BIOES en los tokens;
@@ -58,6 +58,7 @@ def documento_stanza(texto: str, entidades=(), cadenas=(), pronombres=(), mwt: d
       de palabras cuelga de la raíz (head 0). Sin árbol, las palabras no tienen head.
     """
     mwt = mwt or {}
+    upos = upos or {}
 
     def pos(lit, n=0):
         i = -1
@@ -101,8 +102,10 @@ def documento_stanza(texto: str, entidades=(), cadenas=(), pronombres=(), mwt: d
                 wid += 2
             else:
                 filas.append({"id": wid, "text": t, "start_char": s, "end_char": e, "ner": etiqueta(s, e),
-                              "upos": "PRON" if t in pronombres else "VERB" if t in verbos
-                              else "PROPN" if t[:1].isupper() else "NOUN"})
+                              "upos": upos.get(t) or ("PRON" if t in pronombres else "VERB" if t in verbos
+                                                      else "PROPN" if t[:1].isupper() else "NOUN")})
+                if t in posesivos:
+                    filas[-1]["upos"], filas[-1]["feats"] = "DET", "Number=Sing|Poss=Yes"
                 palabras.append((s, e))
                 wid += 1
         oraciones.append(filas)

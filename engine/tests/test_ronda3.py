@@ -1,0 +1,145 @@
+"""B02.4, ronda 3: defectos de la primera comprobación conjunta real (sin modelos).
+
+1) falso completo con verificaciones no ejecutadas; 3) alias explícitos y tramos
+coordinados; 4) cargos, gentilicios y descripciones no son entidades; 5) cópula;
+6) variante gráfica propuesta como candidata sin fusionar.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from s9k_contrato.comun import Etiqueta
+from s9k_contrato.conocimiento import BatchOutcome, Evidence, MentionKind, es_publicable
+from s9k_contrato.ids import derive_id
+from s9k_contrato.motor import EntityCandidate
+from s9k_contrato.proveedores import FinishReason
+from s9k_contrato.validacion import validar_lote
+
+from fabricas import (VAULT, BusquedaFalsa, GeneradorFalso, VerificadorFalso, documento_stanza, ejecutar, fragmento,
+                      respuesta_le, resultado)
+
+NAR = {"pol": "+", "mod": "hecho", "atr": "narrador"}
+
+
+def sin_violaciones(lote, *chunks):
+    v = validar_lote(lote, {c.chunk_id: c for c in chunks})
+    assert v == [], [f"{x.code}@{x.path}: {x.message_es}" for x in v]
+
+
+class VerificadorQueFalla(VerificadorFalso):
+    """Falla (excepción o respuesta cortada) en las peticiones que citan `marca`."""
+
+    def __init__(self, marca, modo):
+        super().__init__()
+        self.marca, self.modo = marca, modo
+
+    def generate(self, req):
+        if self.marca in req.prompt:
+            self.peticiones.append(req)
+            if self.modo == "excepcion":
+                raise RuntimeError("presupuesto de inferencia agotado")
+            return resultado('{"resultados": [', FinishReason.length)
+        return super().generate(req)
+
+
+@pytest.mark.parametrize("modo", ["excepcion", "cortada"])
+def test_1_verificacion_no_ejecutada_no_es_completo(modo):
+    malo = fragmento("Irene Valdés llegó a Montefrío.", seq=0)
+    bueno = fragmento("Tomás Ruiz vive en Lugarna.", seq=1, inicio=100)
+    e = [("entidad", n, {"tipo": t}) for n, t in (("Irene Valdés", "persona"), ("Montefrío", "ciudad"),
+                                                  ("Tomás Ruiz", "persona"), ("Lugarna", "ciudad"))]
+    r = [("afirmacion", "Irene Valdés llegó a Montefrío", {"s": "Irene Valdés", "p": "llegó a", "o": "Montefrío", **NAR}),
+         ("afirmacion", "Tomás Ruiz vive en Lugarna", {"s": "Tomás Ruiz", "p": "vive en", "o": "Lugarna", **NAR})]
+    ver = VerificadorQueFalla("Montefrío", modo)
+    lote = ejecutar([malo, bueno], GeneradorFalso(e, r), ver)
+    sin_violaciones(lote, malo, bueno)
+    assert lote.outcome == BatchOutcome.parcial
+    assert lote.chunk_ids_pending == [malo.chunk_id] and lote.chunk_ids_processed == [bueno.chunk_id]
+    assert any(i.code == "verificacion_no_ejecutada" and i.retryable and i.chunk_id == malo.chunk_id for i in lote.issues)
+    assert not any(m.chunk_id == malo.chunk_id for m in lote.mentions)
+    assert not any(ev.chunk_id == malo.chunk_id for ev in lote.evidences)
+    # Lo verificado del otro fragmento se conserva y es publicable.
+    vive = next(c for c in lote.claims if c.predicate.code == "vive_en")
+    assert es_publicable(vive.decision)
+    # La segunda consolidación no vuelve a llamar al verificador.
+    assert len([p for p in ver.peticiones if "Montefrío" in p.prompt]) == 1
+
+
+TEXTO_ALIAS = ("Nicolás Barra fue capitán de la flota. "
+               "También fue conocido como Nikolai Barr y Niccolò Barra.")
+
+
+def test_3_alias_explicitos_coordinados_y_copula():
+    ch = fragmento(TEXTO_ALIAS)
+    doc = documento_stanza(TEXTO_ALIAS, entidades=[("Nicolás Barra", "PER"), ("Barr", "MISC", 1)],
+                           cadenas=[["Nicolás Barra", ("fue", 1)]], verbos={"fue"})
+    e = [("entidad", "Nicolás Barra", {"tipo": "persona"}),
+         ("entidad", "Nikolai Barr y Niccolò Barra", {"tipo": "persona"})]
+    cita = "También fue conocido como Nikolai Barr y Niccolò Barra"
+    r = [("afirmacion", cita, {"s": "Nicolás Barra", "p": "fue conocido como", "v": "Nikolai Barr y Niccolò Barra", **NAR}),
+         ("afirmacion", "Nicolás Barra fue capitán de la flota",
+          {"s": "Nicolás Barra", "p": "fue", "v": "capitán de la flota", **NAR}),
+         ("afirmacion", "Nicolás Barra fue capitán de la flota",
+          {"s": "Nicolás Barra", "p": "cargo", "v": "capitán de la flota", **NAR})]
+    lote = ejecutar([ch], GeneradorFalso(e, r), VerificadorFalso(), documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    personas = [x for x in lote.entities if not x.is_event]
+    assert [x.preferred_label for x in personas] == ["Nicolás Barra"]
+    nb = personas[0]
+    assert [a.text for a in nb.aliases] == ["Nikolai Barr", "Niccolò Barra"] and es_publicable(nb.decision)
+    evs = {x.evidence_id: x.quote for x in lote.evidences}
+    assert all(evs[a.evidence_ids[0]] == cita for a in nb.aliases)
+    # El tramo coordinado y el nombre parcial siguen como menciones, sin entidad propia.
+    coord = next(m for m in lote.mentions if m.text == "Nikolai Barr y Niccolò Barra")
+    barr = next(m for m in lote.mentions if m.text == "Barr")
+    assert coord.kind == MentionKind.descripcion and coord.entity_id is None and barr.entity_id is None
+    assert {m.entity_id for m in lote.mentions if m.text in ("Nikolai Barr", "Niccolò Barra")} == {nb.entity_id}
+    # «conocido como» no es una relación; la cópula «fue» no es un predicado; el atributo con nombre sí.
+    assert [c.predicate.code for c in lote.claims] == ["cargo"]
+    assert lote.metrics.discarded_by_reason.get("predicado_copulativo") == 1
+
+
+def test_4_cargos_gentilicios_y_descripciones_no_son_entidades():
+    texto = "El General Ulrico Brand llegó con su madre. Alemán de origen, sirvió al Príncipe Odo."
+    ch = fragmento(texto)
+    doc = documento_stanza(texto, entidades=[("Ulrico Brand", "PER"), ("Odo", "PER")],
+                           upos={"General": "NOUN", "Alemán": "ADJ", "Príncipe": "NOUN"}, posesivos={"su"})
+    e = [("entidad", t, {"tipo": "persona"}) for t in ("General", "Ulrico Brand", "su madre", "Alemán", "Príncipe",
+                                                         "Alemán de origen, sirvió al Príncipe Odo", "Odo")]
+    lote = ejecutar([ch], GeneradorFalso(e, []), VerificadorFalso(), documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    assert sorted(x.preferred_label for x in lote.entities) == ["Odo", "Ulrico Brand"]
+    for t in ("General", "su madre", "Alemán", "Príncipe", "Alemán de origen, sirvió al Príncipe Odo"):
+        m = next(m for m in lote.mentions if m.text == t)
+        assert m.entity_id is None and m.kind == MentionKind.descripcion, t
+    d = lote.metrics.discarded_by_reason
+    assert d.get("cargo_o_nombre_comun") == 2 and d.get("gentilicio_o_adjetivo") == 1
+    assert d.get("descripcion_no_entidad") == 2
+
+
+def test_6_variante_grafica_propuesta_sin_fusion():
+    ch = fragmento("Ulrico Brand desembarcó en Brindiz.")
+    frase = "La flota partió de Brindisi."
+    pub = EntityCandidate(
+        entity_id=derive_id("ent", VAULT, "publicada", "Brindisi"), preferred_label="Brindisi",
+        entity_type=Etiqueta(code="lugar", label_es="lugar"), retrieved_by=["semantica"], similarity=0.88,
+        evidences=[Evidence(evidence_id=derive_id("evd", VAULT, frase), document_id=derive_id("doc", VAULT, "otro"),
+                            source_hash="sha256:" + "3" * 64, chunk_id=derive_id("chk", VAULT, "otro"),
+                            quote=frase, char_start=0, char_end=len(frase), anchor_verified=True)])
+
+    class Busqueda(BusquedaFalsa):
+        def find_contextual(self, vault_id, profile, limit=10):
+            return [pub]
+    e = [("entidad", "Ulrico Brand", {"tipo": "persona"}), ("entidad", "Brindiz", {"tipo": "lugar"})]
+    lote = ejecutar([ch], GeneradorFalso(e, []), VerificadorFalso(identidad=lambda el: "insuficiente"), Busqueda())
+    sin_violaciones(lote, ch)
+    brindiz = next(m for m in lote.mentions if m.text == "Brindiz")
+    assert pub.entity_id in brindiz.candidate_entity_ids and brindiz.entity_id != pub.entity_id
+    ent = next(x for x in lote.entities if x.preferred_label == "Brindiz")
+    assert not es_publicable(ent.decision) and lote.identity_operations == []     # retenida, no fusionada
+    # Una candidata solo semántica de otro nombre se propone, pero no retiene la publicación.
+    ulrico = next(m for m in lote.mentions if m.text == "Ulrico Brand")
+    assert pub.entity_id in ulrico.candidate_entity_ids
+    assert es_publicable(next(x for x in lote.entities if x.preferred_label == "Ulrico Brand").decision)

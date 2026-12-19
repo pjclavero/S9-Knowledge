@@ -101,6 +101,7 @@ class MentionCandidate:
     pronominal: bool = False
     token_multipalabra: bool = False
     nucleo: tuple[int, int] | None = None  # caracteres del núcleo sintáctico (solo menciones de cadena)
+    no_entidad: str | None = None          # motivo por el que el tramo no puede anclar una entidad
     aposiciones: list[tuple[int, int]] = field(default_factory=list)  # palabras en aposición al núcleo
 
     @property
@@ -144,6 +145,9 @@ class ResultadoStanza:
     palabras: int = 0
     segundos: float = 0.0
     ventana: tuple[str, ...] = ()                                   # chunk_ids analizados juntos
+    #: Palabras del fragmento: (inicio, fin, upos, posesivo) locales. Sirven para decidir
+    #: si un tramo puede ser una entidad (cargo, gentilicio o descripción no lo son).
+    palabras_pos: list[tuple[int, int, str | None, bool]] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------- conversión
@@ -238,6 +242,14 @@ def convertir_ventana(doc, tramos: Sequence[tuple[SourceChunk, int]]) -> dict[st
         return m
 
     for s in doc.sentences:
+        for w in s.words:
+            a, b, _ = _limites_palabra(w)
+            if a is None:
+                continue
+            loc = mapa.local(a, b)
+            if loc:
+                poss = "Poss=Yes" in (getattr(w, "feats", None) or "")
+                res[loc[0].chunk_id].palabras_pos.append((loc[1], loc[2], w.upos, poss))
         if s.tokens and s.tokens[0].start_char is not None:
             for ch, a, b in mapa.recorte(s.tokens[0].start_char, s.tokens[-1].end_char):
                 res[ch.chunk_id].frases.append((a, b))

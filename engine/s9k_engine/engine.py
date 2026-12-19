@@ -13,6 +13,7 @@ calcula el código, nunca el modelo.
 """
 from __future__ import annotations
 
+import re
 import time
 from collections import Counter, OrderedDict
 from dataclasses import dataclass
@@ -36,7 +37,8 @@ from s9k_contrato.version import CONTRACT_VERSION
 
 from . import claims as cl
 from .anchoring import AsignadorApariciones, a_documento, cita_verificada, pagina_de
-from .identity import EnlaceAlias, Grupo, Veredicto, construir_grupos, decidir, es_nominal, normalizar
+from .identity import (EnlaceAlias, Grupo, Veredicto, construir_grupos, decidir, es_nominal, normalizar,
+                       variante_grafica)
 from .langextract_adapter import (VERSION_INSTRUCCIONES, MotivoFallo, PuenteProveedor, RegistroLlamadas,
                                   atributo, ejecutar_pasada)
 from .stanza_adapter import (AnalizadorStanza, MentionCandidate, ResultadoStanza, agrupar_ventanas, rss_pico_mib,
@@ -68,6 +70,7 @@ _MENSAJES = {
     "ventana_supera_limite": "Fragmento mayor que la ventana lingüística medida: se analiza solo, con más memoria.",
     "salvaguarda_contrato": "El lote violaba el contrato; se han retirado todas las aceptaciones.",
     "manifiesto_incompleto": "No se pudo leer el manifiesto de recursos lingüísticos.",
+    "verificacion_no_ejecutada": "Una verificación necesaria no se ejecutó (error, presupuesto o plazo): el fragmento queda pendiente y reintentable, sin nada publicado.",
 }
 
 
@@ -117,6 +120,64 @@ def _por_veredicto(v: str | None, modelo: str | None, bloqueo: str | None = None
         return _decision(_ESTADO[v], f"verificacion_{v}", _TEXTO_ESTADO[v], v, modelo, False)
     return _decision(ClaimStatus.candidato, "no_comprobado", "Sin verificación de soporte: queda como candidato.",
                      None, None, False)
+
+
+#: Cópulas: no son predicados útiles (el atributo debe tener nombre: profesión, cargo…).
+COPULAS = frozenset({"es", "era", "fue", "son", "eran", "fueron", "ser", "sera", "seria", "sido", "ha_sido",
+                     "habia_sido", "estar", "esta", "estaba", "estuvo", "estan", "parece", "parecia", "resulta",
+                     "is", "was", "are", "were", "be", "est", "etait", "fut", "sont", "etre"})
+_ALIAS_PRED = re.compile(r"(^|_)(conocid[oa]s?|llamad[oa]s?|apodad[oa]s?|alias|apodo|sobrenombre|"
+                         r"denominad[oa]s?|nombrad[oa]s?|apellidad[oa]s?|tambien_dicho)(_|$)")
+_COORD = re.compile(r"\s*[,;]\s*|\s+(?:y|e|o|u|ni|and|or|et|ou)\s+")
+_VERBALES = frozenset({"VERB", "AUX"})
+
+
+def es_predicado_alias(texto: str | None) -> bool:
+    e = cl.slug(texto) if texto else None
+    return bool(e and _ALIAS_PRED.search(e))
+
+
+def partes_coordinadas(texto: str) -> list[str]:
+    return [p.strip() for p in _COORD.split(texto) if p and p.strip()]
+
+
+def clasificar_tramos(menciones: list[MentionCandidate], palabras: list) -> None:
+    """Marca los tramos que no pueden anclar una entidad (siguen siendo menciones):
+    tramos coordinados de varios nombres, descripciones (coma, verbo, más de 8
+    palabras, posesivo sin nombre propio), gentilicios o adjetivos sueltos y
+    sustantivos comunes con mayúscula (cargos, títulos); y nombres NER que son
+    solo una parte de otro nombre propio («Blume» dentro de «Rutger Blume»)."""
+    for m in menciones:
+        m.no_entidad = None
+        if m.pronominal or not (m.origen & {"ner", "le_entidad", "le_extremo", "le_alias"}):
+            continue
+        pal = [p for p in palabras if m.inicio <= p[0] and p[1] <= m.fin]
+        upos = [p[2] for p in pal]
+        partes = partes_coordinadas(m.texto)
+        if "ner" not in m.origen and len(partes) >= 2 and sum(1 for x in partes if x[:1].isupper()) >= 2:
+            m.no_entidad = "tramo_coordinado"
+        elif "le_alias" in m.origen:
+            continue
+        elif "," in m.texto or ";" in m.texto or len(m.texto.split()) > 8 or any(u in _VERBALES for u in upos):
+            m.no_entidad = "descripcion_no_entidad"
+        elif pal and pal[0][3] and "PROPN" not in upos:
+            m.no_entidad = "descripcion_no_entidad"
+        elif len(pal) == 1 and upos[0] == "ADJ":
+            m.no_entidad = "gentilicio_o_adjetivo"
+        elif len(pal) == 1 and upos[0] == "NOUN" and m.texto[:1].isupper():
+            m.no_entidad = "cargo_o_nombre_comun"
+    validas = [m for m in menciones if not m.no_entidad and not m.pronominal
+               and m.origen & {"ner", "le_entidad", "le_extremo", "le_alias"}]
+    for m in menciones:
+        if m.no_entidad or m.origen - {"ner", "coref"} or "ner" not in m.origen:
+            continue
+        for n in validas:
+            if n is m or not (n.inicio <= m.inicio and m.fin <= n.fin) or (n.inicio, n.fin) == (m.inicio, m.fin):
+                continue
+            resto = (n.texto[:m.inicio - n.inicio] + " " + n.texto[m.fin - n.inicio:]).split()
+            if resto and all(w[:1].isupper() for w in resto):
+                m.no_entidad = "nombre_parcial_anidado"
+                break
 
 
 class MotorIntegrado:
@@ -179,6 +240,10 @@ class _Ejecucion:
             for c in v:
                 self.ventana_de[c.chunk_id] = v
         self.cadenas_descartadas: set[str] = set()
+        self.memo: dict[tuple, str] = {}           # veredictos por contenido del elemento
+        self.no_verificados: set[str] = set()      # fragmentos con verificación necesaria no ejecutada
+        self.solo_memoria = False
+        self.palabras: dict[str, list] = {}
         self.diag = {"ventanas": [], "reutilizados": 0}
         self.t0 = time.monotonic()
         self.reg = RegistroLlamadas()
@@ -239,7 +304,29 @@ class _Ejecucion:
                 self.pendientes.append(ch.chunk_id)
                 continue
             self.fragmento(ch)
+        descartes = Counter(self.descartes)
+        lote = self.consolidar()
+        if not self.no_verificados:
+            return lote
+        # Falso completo prohibido: los fragmentos con alguna verificación necesaria sin
+        # ejecutar pasan a pendientes (reintentables) y se retira todo lo que aportaban.
+        # Segunda consolidación solo con los veredictos ya obtenidos: ninguna llamada más.
+        afectados = sorted(self.no_verificados & set(self.procesados))
+        for cid in afectados:
+            self.incidencia("verificacion_no_ejecutada", Severidad.error, self.por_id[cid], retryable=True)
+        self.retirar(set(afectados))
+        self.descartes = descartes
+        self.solo_memoria = True
         return self.consolidar()
+
+    def retirar(self, ids: set[str]) -> None:
+        self.procesados = [c for c in self.procesados if c not in ids]
+        self.pendientes += [c for c in sorted(ids, key=lambda c: (self.por_id[c].document_id, self.por_id[c].sequence))]
+        self.menciones = {k: v for k, v in self.menciones.items() if k[0] not in ids}
+        self.borradores = [b for b in self.borradores if b.chunk_id not in ids]
+        self.alias = [a for a in self.alias if not ({a.nombre[0], a.alias[0], a.evidencia[0]} & ids)]
+        for c in ids:
+            self.frases.pop(c, None)
 
     def analisis(self, ch: SourceChunk) -> ResultadoStanza:
         """Stanza bajo demanda: una llamada por ventana, reutilizando lo ya analizado."""
@@ -325,17 +412,15 @@ class _Ejecucion:
             elif ex.extraction_class == "alias":
                 nom, ali = atributo(ex, "nombre"), atributo(ex, "alias")
                 an = cl.anclar_dentro(ch.text, nom or "", a.inicio, a.fin) if nom else None
-                aa = cl.anclar_dentro(ch.text, ali or "", a.inicio, a.fin) if ali else None
-                if not (an and aa and an.verificado and aa.verificado) or (an.inicio, an.fin) == (aa.inicio, aa.fin):
+                if not (an and an.verificado and ali):
                     self.descartes["alias_no_localizado"] += 1
                     continue
                 kn = registrar("le_entidad", an.inicio, an.fin)
-                ka = registrar("le_alias", aa.inicio, aa.fin)
-                alias_ch.append(EnlaceAlias(kn, ka, ali, atributo(ex, "tipo_alias") or "alias",
-                                            (ch.chunk_id, a.inicio, a.fin)))
+                self.alias_de(ch, kn, ali, atributo(ex, "tipo_alias") or "alias", a.inicio, a.fin, registrar, alias_ch)
             else:
                 self.descartes["clase_no_esperada_e"] += 1
 
+        clasificar_tramos(list(locales.values()), st.palabras_pos)
         # Nombres (NER/LangExtract) que son el núcleo de un sintagma de una cadena: se
         # añaden a la cadena ya (si el fragmento falla, construir_grupos los ignora).
         for cadena, claves in self.enlazar_nucleos(locales):
@@ -357,6 +442,16 @@ class _Ejecucion:
             if not a.verificado:
                 self.descartes[f"anclaje_{a.estado.value}"] += 1
                 continue
+            if ex.extraction_class == "afirmacion" and es_predicado_alias(atributo(ex, "predicado_es")):
+                # «conocido como X y Y», «llamado X»: alias de la entidad con su cita, no una relación.
+                suj = cl.localizar_extremo(ch.text, atributo(ex, "sujeto"), a.inicio, a.fin,
+                                           lambda i, f: registrar("le_extremo", i, f), referente)
+                if not suj or len(set(suj.claves)) != 1 or suj.sin_estructura:
+                    self.descartes["alias_sin_sujeto_localizado"] += 1
+                    continue
+                self.alias_de(ch, suj.claves[0], atributo(ex, "objeto") or atributo(ex, "valor") or "", "alias",
+                              a.inicio, a.fin, registrar, alias_ch)
+                continue
             b = cl.preparar(ex, ch.chunk_id, ch.text, a.inicio, a.fin,
                             lambda i, f: registrar("le_extremo", i, f), referente)
             if b.motivo:
@@ -369,8 +464,27 @@ class _Ejecucion:
         self.alias += alias_ch
         self.borradores += borr
         self.frases[ch.chunk_id] = st.frases
+        self.palabras[ch.chunk_id] = st.palabras_pos
         self.descartes.update(st.descartes)
         self.procesados.append(ch.chunk_id)
+
+    def alias_de(self, ch: SourceChunk, nombre: tuple, texto: str, tipo: str, ini: int, fin: int, registrar,
+                 destino: list) -> None:
+        """Alias documentado en la cita [ini, fin): cada nombre coordinado («X y Y») es
+        un alias distinto, anclado literalmente; nunca el tramo coordinado entero."""
+        partes = partes_coordinadas(texto) if texto else []
+        if not partes:
+            self.descartes["alias_no_localizado"] += 1
+        for parte in partes:
+            aa = cl.anclar_dentro(ch.text, parte, ini, fin)
+            if not aa.verificado or (ch.chunk_id, aa.inicio, aa.fin) == nombre:
+                self.descartes["alias_no_localizado"] += 1
+                continue
+            if not any(c.isupper() for c in parte):
+                self.descartes["alias_sin_nombre_propio"] += 1     # «señor», «el capitán»: atributo, no alias
+                continue
+            ka = registrar("le_alias", aa.inicio, aa.fin)
+            destino.append(EnlaceAlias(nombre, ka, parte, tipo, (ch.chunk_id, ini, fin)))
 
     # ------------------------------------------------------------ Stanza -> LangExtract
     def texto_de(self, clave: tuple) -> str:
@@ -509,6 +623,11 @@ class _Ejecucion:
         return out
 
     def identidad(self):
+        for cid in {k[0] for k in self.menciones}:
+            clasificar_tramos([m for k, m in self.menciones.items() if k[0] == cid], self.palabras.get(cid, []))
+        for m in self.menciones.values():
+            if m.no_entidad:
+                self.descartes[m.no_entidad] += 1
         grupos, descartadas = construir_grupos(list(self.menciones.values()), self.cadenas, self.alias)
         self.cadenas_descartadas = descartadas
         if descartadas:
@@ -558,13 +677,20 @@ class _Ejecucion:
         pares_lote = []
         for i, a in enumerate(nominales):
             for b in nominales[i + 1:]:
-                if a.nombres() & b.nombres():
+                if any(variante_grafica(x, y) for x in a.nombres() for y in b.nombres()):
                     pares_lote.append((a.clave, b.clave))
                     j = f"l{len(elementos)}"
                     mapa_lote[j] = (a.clave, b.clave)
                     elementos.append(Elemento(j, f"«{a.nombre}» y «{b.nombre}»", self.citas_grupo(a),
                                               self.citas_grupo(b)))
-        ver = self.verificar(elementos, self.privacidad(self.procesados), identidad=True)
+        por_grupo = {g.clave: {m.chunk_id for m in g.menciones} for g in nominales}
+
+        def chunks_de(i):
+            if i in mapa_pub:
+                return por_grupo[mapa_pub[i][0]]
+            a, b = mapa_lote[i]
+            return por_grupo[a] | por_grupo[b]
+        ver = self.verificar(elementos, self.privacidad(self.procesados), identidad=True, chunks_de=chunks_de)
         vpub = {mapa_pub[i]: v for i, v in ver.items() if i in mapa_pub}
         vlote = {}
         for i, v in ver.items():
@@ -588,14 +714,28 @@ class _Ejecucion:
             self.descartes["candidata_semantica_fuera_de_ranking"] += len(semanticas) - self.MAX_SEMANTICAS
         return lexicas + semanticas[:self.MAX_SEMANTICAS]
 
-    def verificar(self, elementos, privacidad, identidad=False) -> dict[str, str]:
+    def verificar(self, elementos, privacidad, identidad=False, chunks_de=None) -> dict[str, str]:
+        """Verificación agrupada con memoria por contenido del elemento.
+
+        `chunks_de(id_local) -> fragmentos` dice qué fragmentos dependen de cada
+        elemento. Un elemento cuya petición no se ejecutó (error del proveedor,
+        presupuesto, respuesta cortada, JSON roto o plazo) marca esos fragmentos
+        como no verificados: el lote no puede declararlos completos (§8, CA falso
+        completo). En la segunda consolidación (`solo_memoria`) no se llama al
+        proveedor: se reutilizan los veredictos ya obtenidos."""
         if not elementos:
             return {}
+        clave = {e.id_local: (identidad, e.proposicion_es, tuple(e.citas), tuple(e.lado_b or ())) for e in elementos}
+        out = {e.id_local: self.memo[clave[e.id_local]] for e in elementos if clave[e.id_local] in self.memo}
+        pendientes = [e for e in elementos if e.id_local not in out]
+        if not pendientes or self.solo_memoria:
+            return out
         verificador = self.ctx.providers.verification if self.ctx.settings.verification_enabled else None
-        if self.restante() <= self.m.config.margen_plazo_s:
+        if verificador is not None and self.restante() <= self.m.config.margen_plazo_s:
             self.incidencia("plazo_agotado", Severidad.aviso, detalle="verificación", retryable=True)
-            return {}
-        r = verificar(elementos, verificador, privacidad, identidad=identidad,
+            self.marcar_no_verificados({e.id_local for e in pendientes}, chunks_de)
+            return out
+        r = verificar(pendientes, verificador, privacidad, identidad=identidad,
                       max_tokens=self.ctx.settings.max_output_tokens)
         for k, v in r.uso.model_dump().items():
             setattr(self.uso_ver, k, getattr(self.uso_ver, k) + v)
@@ -603,7 +743,14 @@ class _Ejecucion:
             self.incidencia(code, Severidad.aviso)
         if r.modelo:
             self.modelo_ver = r.modelo
-        return r.veredictos
+        for i, v in r.veredictos.items():
+            self.memo[clave[i]] = v
+        self.marcar_no_verificados(r.no_ejecutados, chunks_de)
+        return {**out, **r.veredictos}
+
+    def marcar_no_verificados(self, ids: set[str], chunks_de) -> None:
+        for i in ids:
+            self.no_verificados.update(chunks_de(i) if chunks_de else self.procesados)
 
     # ------------------------------------------------------------ consolidación
     def consolidar(self) -> KnowledgeBatch:
@@ -736,7 +883,8 @@ class _Ejecucion:
                 pedir(b.chunk_id, "v", id(d), d["texto"], [b.cita])
         veredictos: dict[str, str] = {}
         for chunk_id, elems in elementos_por_chunk.items():
-            veredictos.update(self.verificar(elems, self.por_id[chunk_id].privacy))
+            veredictos.update(self.verificar(elems, self.por_id[chunk_id].privacy,
+                                             chunks_de=lambda i, c=chunk_id: {c}))
         por_ref = {(t, r): veredictos.get(i) for i, (t, r) in clave_elem.items()}
         mv = self.modelo_ver
 
@@ -829,7 +977,7 @@ class _Ejecucion:
             kind = MentionKind.pronombre
         elif "le_alias" in m.origen:
             kind = MentionKind.alias
-        elif m.origen <= {"coref"}:
+        elif m.origen <= {"coref"} or m.no_entidad:
             kind = MentionKind.descripcion
         else:
             kind = MentionKind.nombre
@@ -850,6 +998,9 @@ class _Ejecucion:
             return None
         if es_predicado_generico(pred.code):
             self.descartes["predicado_generico"] += 1
+            return None
+        if pred.code in COPULAS:
+            self.descartes["predicado_copulativo"] += 1      # «fue»: debe ser un atributo con nombre
             return None
         if objeto is not None and objeto == sujeto:
             self.descartes["sujeto_igual_objeto"] += 1
@@ -875,7 +1026,7 @@ class _Ejecucion:
         literales = [b.sujeto.literal] + ([b.objeto.literal] if b.objeto else [])
         if cl.solo_nombres(b.cita, literales):
             bloqueo = bloqueo or "evidencia_solo_nombres"
-        original = atributo(ex, "predicado_original") or pred.label_es
+        original = atributo(ex, "predicado_original") or b.cita
         claim = dict(
             claim_id=derive_id("clm", self.vault, b.chunk_id, str(b.inicio), str(b.fin), sujeto, pred.code,
                                objeto or (valor.original_text if valor else ""), pol.value, mod.value, atr.value),
