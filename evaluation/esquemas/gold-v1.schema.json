@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "s9k/evaluation/gold-v1.schema.json",
+  "title": "Gold v1 de S9-Knowledge (una bóveda)",
+  "description": "Formato del gold del Equipo B (docs/PLAN_DE_PRUEBAS.md §4.1). El gold se guarda FUERA del repositorio (DT-08); aquí solo su formato. Un campo que el gold de origen no trae no se inventa: vale null y su nombre figura en `pendientes` del elemento. `original` conserva, sin cambios, el elemento del que procede.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["formato", "vault_id", "particion", "idioma", "documentos", "procedencia"],
+  "properties": {
+    "formato": {"const": "s9k-gold/1"},
+    "vault_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{1,62}$"},
+    "particion": {"enum": ["calibracion", "control", "reservado", "fuera"]},
+    "ambito": {"enum": ["rol", "novela", "historia", "mundo", null]},
+    "idioma": {"type": "string"},
+    "version_gold": {"type": "string"},
+    "procedencia": {"$ref": "#/$defs/procedencia"},
+    "documentos": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/documento"}},
+    "identidades_entre_documentos": {"type": "array", "items": {"$ref": "#/$defs/identidad"}},
+    "cronologia_entre_documentos": {"type": "array", "items": {"$ref": "#/$defs/cronologia"}},
+    "notas": {"type": "array", "items": {"type": "object"}},
+    "pendientes": {"$ref": "#/$defs/pendientes"},
+    "original": {"type": "object", "description": "Campos de cabecera del gold de origen, sin cambios."}
+  },
+  "$defs": {
+    "pendientes": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+    "peso": {"enum": ["obligatorio", "menor"]},
+    "procedencia": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["anotador", "revisiones"],
+      "properties": {
+        "anotador": {"$ref": "#/$defs/agente"},
+        "fecha_anotacion": {"type": ["string", "null"]},
+        "revisiones": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["revisor", "fecha", "decision"],
+            "properties": {
+              "revisor": {"$ref": "#/$defs/agente"},
+              "fecha": {"type": "string"},
+              "decision": {"enum": ["confirmado", "corregido", "discrepancia_pendiente", "rechazado"]},
+              "alcance": {"type": "string"},
+              "nota": {"type": "string"}
+            }
+          }
+        },
+        "origen_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "agente": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tipo", "id"],
+      "properties": {
+        "tipo": {"enum": ["humano", "modelo"]},
+        "id": {"type": "string", "minLength": 1}
+      }
+    },
+    "evidencia": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cita"],
+      "properties": {
+        "cita": {"type": ["string", "null"]},
+        "pagina": {"type": ["integer", "null"], "minimum": 1},
+        "inicio": {"type": ["integer", "null"], "minimum": 0},
+        "fin": {"type": ["integer", "null"], "minimum": 0}
+      }
+    },
+    "fragmento": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exhaustivo"],
+      "properties": {
+        "inicio": {"type": ["integer", "null"], "minimum": 0},
+        "fin": {"type": ["integer", "null"], "minimum": 0},
+        "paginas": {"type": ["array", "null"], "items": {"type": "integer", "minimum": 1}},
+        "exhaustivo": {"type": ["boolean", "null"], "description": "null = pendiente de declarar."},
+        "muestreo": {"type": ["string", "null"], "description": "Qué se muestreó y por qué es representativo, si no es exhaustivo."}
+      }
+    },
+    "documento": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["documento", "sha256", "modalidad", "fragmento", "entidades", "relaciones", "atributos", "eventos", "cronologia", "negativos"],
+      "properties": {
+        "documento": {"type": "string"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "modalidad": {"enum": ["texto", "pdf_texto", "pdf_escaneado", "imagen", "diagrama"]},
+        "pasaje": {"type": ["string", "null"]},
+        "transcripcion_de_referencia": {"type": ["string", "null"]},
+        "documentos_equivalentes": {"type": "array", "items": {"type": "string"}},
+        "fragmento": {"$ref": "#/$defs/fragmento"},
+        "entidades": {"type": "array", "items": {"$ref": "#/$defs/entidad"}},
+        "relaciones": {"type": "array", "items": {"$ref": "#/$defs/relacion"}},
+        "atributos": {"type": "array", "items": {"$ref": "#/$defs/atributo"}},
+        "eventos": {"type": "array", "items": {"$ref": "#/$defs/evento"}},
+        "cronologia": {"type": "array", "items": {"$ref": "#/$defs/cronologia"}},
+        "negativos": {"type": "array", "items": {"$ref": "#/$defs/negativo"}},
+        "pendientes": {"$ref": "#/$defs/pendientes"}
+      }
+    },
+    "entidad": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "nombre", "tipo", "alias", "menciones", "peso", "evidencia", "pendientes"],
+      "properties": {
+        "id": {"type": "string"},
+        "nombre": {"type": "string"},
+        "tipo": {"type": ["string", "null"], "description": "Tipo en castellano; null si el de origen no lo está (pendiente)."},
+        "alias": {"type": "array", "items": {"type": "string"}},
+        "menciones": {
+          "type": ["array", "null"],
+          "description": "Menciones con posición; null = pendiente.",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["texto", "inicio", "fin"],
+            "properties": {"texto": {"type": "string"}, "inicio": {"type": "integer"}, "fin": {"type": "integer"}, "pagina": {"type": ["integer", "null"]}}
+          }
+        },
+        "homonimos_distintos": {"type": "array", "items": {"type": "string"}},
+        "peso": {"$ref": "#/$defs/peso"},
+        "evidencia": {"$ref": "#/$defs/evidencia"},
+        "pendientes": {"$ref": "#/$defs/pendientes"},
+        "original": {"type": "object"}
+      }
+    },
+    "relacion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sujeto", "predicado", "equivalentes", "objeto", "valor", "polaridad", "modalidad", "atribucion", "tiempo", "simetrica", "peso", "evidencia", "pendientes"],
+      "properties": {
+        "sujeto": {"type": "string"},
+        "predicado": {"type": "string", "description": "En castellano."},
+        "equivalentes": {"type": "array", "items": {"type": "string"}, "description": "Los que acaban en «(inversa)» valen con sujeto y objeto intercambiados."},
+        "objeto": {"type": ["string", "null"], "description": "Id de entidad; o texto libre si el de origen no lo es (ver pendientes)."},
+        "valor": {"type": ["string", "number", "null"]},
+        "unidad": {"type": ["string", "null"]},
+        "polaridad": {"enum": ["afirmativa", "negativa", null]},
+        "modalidad": {"enum": ["afirmada", "intencion", "imaginada", "hipotetica", "atribuida", null]},
+        "atribucion": {"type": ["string", "null"]},
+        "tiempo": {"type": ["string", "array", "null"]},
+        "simetrica": {"type": ["boolean", "null"]},
+        "peso": {"$ref": "#/$defs/peso"},
+        "evidencia": {"$ref": "#/$defs/evidencia"},
+        "pendientes": {"$ref": "#/$defs/pendientes"},
+        "original": {"type": "object"}
+      }
+    },
+    "atributo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sujeto", "atributo", "valor", "peso", "evidencia", "pendientes"],
+      "properties": {
+        "sujeto": {"type": "string"},
+        "atributo": {"type": "string"},
+        "valor": {"type": ["string", "number"]},
+        "unidad": {"type": ["string", "null"]},
+        "peso": {"$ref": "#/$defs/peso"},
+        "evidencia": {"$ref": "#/$defs/evidencia"},
+        "pendientes": {"$ref": "#/$defs/pendientes"}
+      }
+    },
+    "evento": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "descripcion", "participantes", "lugar", "tiempo", "peso", "evidencia", "pendientes"],
+      "properties": {
+        "id": {"type": "string"},
+        "descripcion": {"type": "string"},
+        "participantes": {"type": "array", "items": {"type": "string"}},
+        "lugar": {"type": ["string", "null"]},
+        "tiempo": {"type": ["string", "null"]},
+        "tiempo_normalizado": {"type": ["string", "null"]},
+        "peso": {"$ref": "#/$defs/peso"},
+        "evidencia": {"$ref": "#/$defs/evidencia"},
+        "pendientes": {"$ref": "#/$defs/pendientes"},
+        "original": {"type": "object"}
+      }
+    },
+    "cronologia": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["antes", "despues", "base", "peso"],
+      "properties": {
+        "antes": {"type": "string"},
+        "despues": {"type": "string"},
+        "base": {"type": "string"},
+        "peso": {"$ref": "#/$defs/peso"},
+        "evidencia": {"$ref": "#/$defs/evidencia"}
+      }
+    },
+    "negativo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tipo", "descripcion", "salida_erronea", "pendientes"],
+      "properties": {
+        "tipo": {"type": ["string", "null"], "description": "homonimo, falsa, hipotetica, atribuida, negacion, sin_relacion, dato_ausente, comparacion_figurada…; null = pendiente."},
+        "descripcion": {"type": "string"},
+        "salida_erronea": {"type": ["string", "array", "null"], "description": "Qué salida del motor sería un error; null = pendiente."},
+        "evidencia": {"$ref": "#/$defs/evidencia"},
+        "pendientes": {"$ref": "#/$defs/pendientes"},
+        "original": {"type": ["object", "string"]}
+      }
+    },
+    "identidad": {
+      "type": "object",
+      "properties": {
+        "entidad": {"type": "string"},
+        "tipo": {"enum": ["misma", "distinta", "discrepancia", null]},
+        "peso": {"$ref": "#/$defs/peso"},
+        "original": {"type": "object"}
+      },
+      "required": ["entidad", "original"]
+    }
+  }
+}
