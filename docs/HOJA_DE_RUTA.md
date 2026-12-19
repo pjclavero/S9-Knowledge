@@ -9,7 +9,7 @@ Documento explicativo. Las acciones de cada fase están en v1 §7; los bloques, 
 | (preparación) | B00 | Archivo de la V3, documentación, CI | Organizador |
 | P0 y P1 | B01 | Línea base, inventarios, contrato ejecutable, criterios ratificados, metodología de evaluación y encargos | Organizador, por orden del propietario |
 | P2 | B02.1-B02.3 | Selección de la arquitectura del motor: comparación técnica, comprobaciones mínimas de como máximo dos finalistas y aprobación de **una** arquitectura (`SELECCION_MOTOR.md`) | A (B prepara el corpus en paralelo) |
-| P2 | B02.4 | Implementación de la arquitectura aprobada, una sola vez | A (B: productor de `SourceChunk`, proveedores y comparador) |
+| P2 | B02.4 | Implementación de la arquitectura de DO-12 (Stanza + LangExtract + Sentence Transformers), una sola vez, según [`IMPLEMENTACION_MOTOR_INTEGRADO.md`](IMPLEMENTACION_MOTOR_INTEGRADO.md) | A (motor) y B (proveedores, embeddings, búsqueda de candidatos, procesamiento documental, corpus y comparador) |
 | P2 y **H1** | B03 | Evaluación independiente H1 | B |
 | P3 | B04, B05 | Motor completo: extracción, identidad y relaciones; atributos, eventos, cronología y evidencias | A |
 | P3 | B06, B07 | Integración Nextcloud, worker y Neo4j; web y administración | B |
@@ -28,7 +28,7 @@ B00 ──► B01 ──┬──► B02.1-3 (A) ─► B02.4 (A) ─► B03 = H
 ```
 
 - **B00 y B01 aprobados** antes de abrir las ramas de los equipos (ramas creadas desde `main`, ver `ESTADO_DEL_PROYECTO.md`).
-- **Primero seleccionar, después implementar una sola vez y finalmente verificar.** Ninguna adaptación ni implementación antes de aprobar B02.3. Una o dos bibliotecas principales complementarias, pero una sola arquitectura, un solo motor, un solo contrato, una sola canalización, un solo escritor canónico y un solo grafo publicado (DO-10).
+- **Primero seleccionar, después implementar una sola vez y finalmente verificar.** Ninguna adaptación ni implementación antes de aprobar B02.3. Arquitectura decidida (DO-12): Stanza, LangExtract y Sentence Transformers, con una sola arquitectura, un solo motor, un solo contrato, una sola canalización, un solo escritor canónico y un solo grafo publicado (DO-10).
 - **Contrato congelado (B01)** antes de que nadie desarrolle contra él.
 - **Criterios ratificados (B01)** antes de evaluar nada.
 - **H1 aprobado** antes de cualquier integración costosa (B04-B07 en su parte dependiente del motor). Durante B02 y B03, B solo prepara corpus, evaluador, adaptaciones contractuales baratas y lo que no dependa de H1 (v1 §6.4).
