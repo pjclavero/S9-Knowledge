@@ -1,0 +1,252 @@
+"""Etapas 3 y 4 — identidad con evidencia (especificación §5.2 y §5.4).
+
+B recupera candidatos (nombre/alias exacto y similitud con Sentence
+Transformers) mediante `CandidateLookup`; aquí solo se decide. Reglas:
+
+- nunca se fusiona por nombre ni por puntuación: la similitud ordena, no prueba;
+- los únicos enlaces automáticos entre menciones son las cadenas de Stanza
+  compatibles y los alias que el texto documenta (que luego se verifican con
+  la entidad); el resto exige un veredicto «misma» del verificador con citas
+  de ambos lados;
+- varias identidades plausibles confirmadas = `ambigua`; sin evidencia
+  verificable de la candidata publicada, no se confirma por esa vía;
+- `blocked_merge_ids` prohíbe la unión; no hay transitividad: un componente
+  con un par «distinta», tipos incompatibles o un bloqueo no se une.
+"""
+from __future__ import annotations
+
+import unicodedata
+from dataclasses import dataclass, field
+
+from s9k_contrato.comun import Etiqueta
+from s9k_contrato.motor import EntityCandidate
+
+from .stanza_adapter import MentionCandidate
+
+ORIGENES_NOMINALES = frozenset({"ner", "le_entidad", "le_alias", "le_extremo"})
+
+
+def normalizar(texto: str) -> str:
+    t = unicodedata.normalize("NFKC", texto).casefold().strip()
+    t = "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn")
+    return " ".join(t.split())
+
+
+def es_nominal(m: MentionCandidate) -> bool:
+    return not m.pronominal and bool(m.origen & ORIGENES_NOMINALES)
+
+
+@dataclass
+class EnlaceAlias:
+    nombre: tuple[str, int, int]
+    alias: tuple[str, int, int]
+    texto_alias: str
+    tipo_alias: str
+    evidencia: tuple[str, int, int]          # fragmento literal que documenta la equivalencia
+
+
+@dataclass
+class Grupo:
+    """Hipótesis local de identidad: menciones unidas por evidencia, no por nombre."""
+
+    clave: str
+    menciones: list[MentionCandidate]
+    alias: list[EnlaceAlias] = field(default_factory=list)
+
+    @property
+    def nominales(self) -> list[MentionCandidate]:
+        return sorted((m for m in self.menciones if es_nominal(m)), key=lambda m: (m.chunk_id, m.inicio))
+
+    @property
+    def ancla(self) -> MentionCandidate | None:
+        """Primera mención nominal (no la más larga): ancla estable del id."""
+        n = self.nominales
+        return n[0] if n else None
+
+    @property
+    def nombre(self) -> str | None:
+        a = self.ancla
+        if a is None:
+            return None
+        nombres = [m for m in self.nominales if "le_alias" not in m.origen or len(self.nominales) == 1]
+        return (nombres[0] if nombres else a).texto
+
+    def nombres(self) -> set[str]:
+        return {normalizar(m.texto) for m in self.nominales}
+
+
+class _Union:
+    def __init__(self):
+        self.p: dict = {}
+
+    def find(self, x):
+        self.p.setdefault(x, x)
+        while self.p[x] != x:
+            self.p[x] = self.p[self.p[x]]
+            x = self.p[x]
+        return x
+
+    def union(self, a, b):
+        self.p[self.find(a)] = self.find(b)
+
+
+def cadena_compatible(menciones: list[MentionCandidate], alias: list[EnlaceAlias]) -> bool:
+    """Una cadena de Stanza se usa solo si no une nombres propios distintos sin
+    alias documentado ni tipos NER distintos (Stanza puede fusionar mal)."""
+    nombradas = [m for m in menciones if not m.pronominal and m.origen & {"ner", "le_entidad"}]
+    tipos = {m.tipo_ner for m in nombradas if m.tipo_ner}
+    if len(tipos) > 1:
+        return False
+    distintos = {normalizar(m.texto) for m in nombradas}
+    if len(distintos) <= 1:
+        return True
+    pares = {frozenset((normalizar(a.texto_alias), normalizar(_texto(a, menciones)))) for a in alias}
+    lista = sorted(distintos)
+    return all(frozenset((lista[0], x)) in pares for x in lista[1:])
+
+
+def _texto(a: EnlaceAlias, menciones: list[MentionCandidate]) -> str:
+    for m in menciones:
+        if m.clave == a.nombre:
+            return m.texto
+    return ""
+
+
+def construir_grupos(menciones: list[MentionCandidate], cadenas: dict[str, list[tuple[str, int, int]]],
+                     alias: list[EnlaceAlias]) -> tuple[list[Grupo], int]:
+    """Une menciones por cadenas compatibles y alias documentados. Devuelve los
+    grupos y el número de cadenas descartadas por incompatibles."""
+    por_clave = {m.clave: m for m in menciones}
+    u = _Union()
+    for m in menciones:
+        u.find(m.clave)
+    descartadas = 0
+    for _, claves in cadenas.items():
+        miembros = [por_clave[k] for k in claves if k in por_clave]
+        if not cadena_compatible(miembros, alias):
+            descartadas += 1
+            continue
+        for k in claves[1:]:
+            u.union(claves[0], k)
+    for a in alias:
+        if a.nombre in por_clave and a.alias in por_clave:
+            u.union(a.nombre, a.alias)
+    comp: dict = {}
+    for m in menciones:
+        comp.setdefault(u.find(m.clave), []).append(m)
+    grupos = []
+    for i, (raiz, ms) in enumerate(sorted(comp.items(), key=lambda kv: min((m.chunk_id, m.inicio) for m in kv[1]))):
+        claves = {m.clave for m in ms}
+        grupos.append(Grupo(f"g{i}", sorted(ms, key=lambda m: (m.chunk_id, m.inicio)),
+                            [a for a in alias if a.nombre in claves]))
+    return grupos, descartadas
+
+
+# ---------------------------------------------------------------- decisión
+class Veredicto:
+    misma = "misma"
+    distinta = "distinta"
+    insuficiente = "insuficiente"
+
+
+@dataclass
+class Resolucion:
+    """Resultado de identidad de un grupo nominal."""
+
+    grupo: Grupo
+    publicada: str | None = None                      # entity_id ya publicado al que se vincula
+    candidatas: list[str] = field(default_factory=list)
+    ambigua: bool = False
+    pendiente: bool = False                           # hay candidata plausible sin verificar: no publicable
+    union_con: list[str] = field(default_factory=list)  # claves de otros grupos del lote unidos a este
+    motivo: str = ""
+
+
+def tipos_compatibles(a: Etiqueta | None, b: Etiqueta | None) -> bool:
+    return a is None or b is None or a.code == b.code or "otra_entidad" in (a.code, b.code) \
+        or "sin_clasificar" in (a.code, b.code)
+
+
+def decidir(grupos: list[Grupo], tipos: dict[str, Etiqueta | None],
+            candidatos: dict[str, list[EntityCandidate]],
+            veredictos_pub: dict[tuple[str, str], str],
+            veredictos_lote: dict[tuple[str, str], str],
+            pares_lote: list[tuple[str, str]]) -> dict[str, Resolucion]:
+    """Decide la identidad de cada grupo nominal.
+
+    - `candidatos[g]`: candidatas publicadas recuperadas para g (ya en la bóveda).
+    - `veredictos_pub[(g, entity_id)]` y `veredictos_lote[(g1, g2)]`: misma/distinta/insuficiente.
+    - `pares_lote`: pares del lote con nombre o alias exacto común (candidatos textuales).
+    """
+    res = {g.clave: Resolucion(g) for g in grupos if g.ancla is not None}
+
+    # 1. Uniones dentro del lote: componentes de «misma», rechazados si contienen
+    #    un «distinta», tipos incompatibles o candidatas publicadas bloqueadas entre sí.
+    u = _Union()
+    for g in res:
+        u.find(g)
+    for a, b in pares_lote:
+        if veredictos_lote.get((a, b)) == Veredicto.misma and a in res and b in res:
+            u.union(a, b)
+    comp: dict[str, list[str]] = {}
+    for g in res:
+        comp.setdefault(u.find(g), []).append(g)
+    for miembros in comp.values():
+        if len(miembros) < 2:
+            continue
+        conflicto = any(veredictos_lote.get((a, b)) == Veredicto.distinta or veredictos_lote.get((b, a)) == Veredicto.distinta
+                        or not tipos_compatibles(tipos.get(a), tipos.get(b))
+                        for a in miembros for b in miembros if a < b)
+        if conflicto:
+            for g in miembros:
+                res[g].motivo = "union_incompatible"
+                res[g].pendiente = True
+            continue
+        for g in miembros:
+            res[g].union_con = [x for x in miembros if x != g]
+
+    # 2. Vinculación con entidades publicadas.
+    for g, r in res.items():
+        miembros = [g, *r.union_con]
+        confirmadas: set[str] = set()
+        plausibles: set[str] = set()
+        bloqueos: set[frozenset] = set()
+        for m in miembros:
+            for c in candidatos.get(m, []):
+                v = veredictos_pub.get((m, c.entity_id), Veredicto.insuficiente)
+                for b in c.blocked_merge_ids:
+                    bloqueos.add(frozenset((c.entity_id, b)))
+                if v == Veredicto.misma:
+                    confirmadas.add(c.entity_id)
+                elif v == Veredicto.insuficiente and _plausible(c, res[m].grupo):
+                    plausibles.add(c.entity_id)
+        if len(confirmadas) == 1:
+            r.publicada = next(iter(confirmadas))
+            r.candidatas = sorted(plausibles - confirmadas)
+            r.motivo = "vinculada_con_evidencia"
+        elif len(confirmadas) > 1:
+            r.ambigua = True
+            r.candidatas = sorted(confirmadas)
+            r.motivo = "varias_identidades_confirmadas" if not any(
+                frozenset((a, b)) in bloqueos for a in confirmadas for b in confirmadas if a != b) else "bloqueo_humano"
+        elif plausibles:
+            r.pendiente = True
+            r.candidatas = sorted(plausibles)
+            r.motivo = r.motivo or "identidad_no_verificada"
+    # Pares del lote sin veredicto «misma» ni «distinta» con el mismo nombre: no publicables.
+    for a, b in pares_lote:
+        v = veredictos_lote.get((a, b))
+        if v not in (Veredicto.misma, Veredicto.distinta) and a in res and b in res:
+            for x in (a, b):
+                if not res[x].publicada and not res[x].union_con:
+                    res[x].pendiente = True
+                    res[x].motivo = res[x].motivo or "homonimo_sin_resolver"
+    return res
+
+
+def _plausible(c: EntityCandidate, g: Grupo) -> bool:
+    """Una candidata con nombre o alias exacto común es plausible aunque no se
+    pueda verificar: impide publicar un posible duplicado. Una candidata solo
+    semántica sin verificar no bloquea la creación (la similitud no prueba nada)."""
+    nombres = {normalizar(c.preferred_label), *(normalizar(a.text) for a in c.aliases)}
+    return bool(nombres & g.nombres())
