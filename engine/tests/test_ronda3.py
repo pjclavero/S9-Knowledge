@@ -28,6 +28,10 @@ def sin_violaciones(lote, *chunks):
     assert v == [], [f"{x.code}@{x.path}: {x.message_es}" for x in v]
 
 
+class PresupuestoAgotado(RuntimeError):
+    codigo, retryable = "presupuesto_agotado", True
+
+
 class VerificadorQueFalla(VerificadorFalso):
     """Falla (excepción o respuesta cortada) en las peticiones que citan `marca`."""
 
@@ -39,7 +43,7 @@ class VerificadorQueFalla(VerificadorFalso):
         if self.marca in req.prompt:
             self.peticiones.append(req)
             if self.modo == "excepcion":
-                raise RuntimeError("presupuesto de inferencia agotado")
+                raise PresupuestoAgotado("presupuesto de inferencia agotado")
             return resultado('{"resultados": [', FinishReason.length)
         return super().generate(req)
 
@@ -58,6 +62,9 @@ def test_1_verificacion_no_ejecutada_no_es_completo(modo):
     assert lote.outcome == BatchOutcome.parcial
     assert lote.chunk_ids_pending == [malo.chunk_id] and lote.chunk_ids_processed == [bueno.chunk_id]
     assert any(i.code == "verificacion_no_ejecutada" and i.retryable and i.chunk_id == malo.chunk_id for i in lote.issues)
+    if modo == "excepcion":   # se propagan el código y el `retryable` del proveedor
+        assert any(i.code == "verificacion_error_proveedor" and i.retryable and "presupuesto_agotado" in i.message_es
+                   for i in lote.issues)
     assert not any(m.chunk_id == malo.chunk_id for m in lote.mentions)
     assert not any(ev.chunk_id == malo.chunk_id for ev in lote.evidences)
     # Lo verificado del otro fragmento se conserva y es publicable.
@@ -143,3 +150,23 @@ def test_6_variante_grafica_propuesta_sin_fusion():
     ulrico = next(m for m in lote.mentions if m.text == "Ulrico Brand")
     assert pub.entity_id in ulrico.candidate_entity_ids
     assert es_publicable(next(x for x in lote.entities if x.preferred_label == "Ulrico Brand").decision)
+
+
+def test_1_sin_llamadas_nuevas_tras_retirar_fragmentos():
+    """Al retirar un fragmento cambian elementos (aquí, el homónimo sin pareja ya
+    no está retenido): la segunda consolidación no consume más inferencia."""
+    bueno = fragmento("Tomás Ruiz vive en Lugarna.", seq=0)
+    malo = fragmento("Tomás Ruiz llegó a Montefrío.", seq=1, inicio=100)
+    e = [("entidad", n, {"tipo": t}) for n, t in (("Tomás Ruiz", "persona"), ("Lugarna", "ciudad"),
+                                                  ("Montefrío", "ciudad"))]
+
+    class FallaSoporte(VerificadorQueFalla):
+        def generate(self, req):
+            if "verificador de identidad" in (req.system or ""):
+                return VerificadorFalso.generate(self, req)
+            return super().generate(req)
+    ver = FallaSoporte("Montefrío", "excepcion")
+    lote = ejecutar([bueno, malo], GeneradorFalso(e, []), ver)
+    sin_violaciones(lote, bueno, malo)
+    assert lote.chunk_ids_pending == [malo.chunk_id] and lote.outcome == BatchOutcome.parcial
+    assert not any("«Tomás Ruiz» es" in p.prompt for p in ver.peticiones)

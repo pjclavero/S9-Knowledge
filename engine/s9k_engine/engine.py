@@ -739,8 +739,8 @@ class _Ejecucion:
                       max_tokens=self.ctx.settings.max_output_tokens)
         for k, v in r.uso.model_dump().items():
             setattr(self.uso_ver, k, getattr(self.uso_ver, k) + v)
-        for code in r.incidencias:
-            self.incidencia(code, Severidad.aviso)
+        for code, reintentable, detalle in r.incidencias:
+            self.incidencia(code, Severidad.aviso, detalle=detalle, retryable=reintentable)
         if r.modelo:
             self.modelo_ver = r.modelo
         for i, v in r.veredictos.items():

@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import json
 import math
 import time
 from dataclasses import dataclass, field
@@ -23,6 +24,7 @@ from typing import Any, Iterator, Sequence
 
 import langextract as lx
 from langextract.core import exceptions as lx_exc
+from langextract.core import format_handler as lx_fh
 from langextract.core.base_model import BaseLanguageModel
 from langextract.core.types import ScoredOutput
 from langextract.prompt_validation import PromptValidationLevel
@@ -203,6 +205,21 @@ class ResultadoPasada:
         return self.fallo is None
 
 
+class FormatoCompacto(lx_fh.FormatHandler):
+    """Ejemplos en JSON de una línea por extracción, sin sangría: el modelo imita el
+    formato del ejemplo, y la sangría de LangExtract (indent=2) son tokens de
+    salida generados a ~5,7 tok/s sin información. El analizador es el mismo."""
+
+    def format_extraction_example(self, extractions) -> str:
+        filas = [json.dumps({x.extraction_class: x.extraction_text,
+                             f"{x.extraction_class}{self.attribute_suffix}": x.attributes or {}},
+                            ensure_ascii=False, separators=(",", ":")) for x in extractions]
+        cuerpo = "[\n" + ",\n".join(filas) + "\n]"
+        if self.use_wrapper and self.wrapper_key:
+            cuerpo = "{\"" + self.wrapper_key + "\":" + cuerpo + "}"
+        return self._add_fences(cuerpo) if self.use_fences else cuerpo
+
+
 def ejecutar_pasada(etapa: str, texto: str, puente: PuenteProveedor, *,
                     contexto: str | None, max_char_buffer: int | None) -> ResultadoPasada:
     """Una invocación especializada de `lx.extract` (E o R)."""
@@ -220,7 +237,7 @@ def ejecutar_pasada(etapa: str, texto: str, puente: PuenteProveedor, *,
             max_workers=1,
             extraction_passes=1,
             fetch_urls=False,
-            resolver_params={"suppress_parse_errors": False},
+            resolver_params={"suppress_parse_errors": False, "format_handler": FormatoCompacto(use_fences=puente.requires_fence_output)},
             use_schema_constraints=False,
             prompt_validation_level=PromptValidationLevel.ERROR,
             show_progress=False,
