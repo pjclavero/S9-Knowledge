@@ -68,6 +68,7 @@ Un cambio lo solicita el equipo propietario de la materia (`docs/RESPONSABILIDAD
 | Versión | Fecha | Cambio |
 |---|---|---|
 | 1.0.0 | 19-12-2026 | Versión inicial (B01), con las correcciones de su revisión independiente |
+| 1.1.0 | 19-12-2026 | MINOR, retrocompatible (B02.4, DO-12; especificación §7): `EntityProfile`, `RetrievalRoute` y `CandidateLookup.find_contextual` (se conserva `find`); `EntityCandidate` con evidencias, vía de recuperación y similitud; `LibraryRef` y `EngineInfo.libraries` para registrar las tres bibliotecas; `ProviderKind.local_en_proceso` (embeddings o reranking en proceso, sin URL ni credenciales) y `ModelResource` como manifiesto de modelos. Partes de A (`motor.py`, `conocimiento.py`) y de B (`proveedores.py`) en una PR común |
 
 ## 6. Plan de integración
 

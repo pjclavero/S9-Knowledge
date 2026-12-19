@@ -11,14 +11,29 @@ from typing import Protocol, Sequence
 
 from pydantic import Field
 
-from .comun import Etiqueta, Modelo, ObjId, VaultId
-from .conocimiento import Alias, KnowledgeBatch
+from enum import StrEnum
+
+from .comun import Etiqueta, Modelo, ObjId, PrivacyClass, VaultId
+from .conocimiento import Alias, Evidence, KnowledgeBatch
 from .fuente import SourceChunk
 from .proveedores import ProviderSet
 
 
+class RetrievalRoute(StrEnum):
+    """Vía por la que la búsqueda de B encontró un candidato (1.1.0). Ordena, no prueba identidad."""
+
+    nombre_exacto = "nombre_exacto"
+    alias = "alias"
+    semantica = "semantica"
+
+
 class EntityCandidate(Modelo):
-    """Entidad ya publicada en la bóveda, ofrecida al motor para resolver identidad."""
+    """Entidad ya publicada en la bóveda, ofrecida al motor para resolver identidad.
+
+    Desde 1.1.0 puede traer evidencias verificables (las mismas `Evidence`
+    publicadas, con su cita y posición) para que el motor compare fuentes. Sin
+    evidencias, el motor no puede confirmar una identidad por esa vía.
+    """
 
     entity_id: ObjId
     preferred_label: str
@@ -27,6 +42,27 @@ class EntityCandidate(Modelo):
     description_es: str | None = None
     blocked_merge_ids: list[ObjId] = Field(default_factory=list, description="Entidades que una persona separó de esta: no fusionar.")
     human_confirmed: bool = False
+    evidences: list[Evidence] = Field(default_factory=list, max_length=20,
+                                      description="Evidencias publicadas de la entidad, acotadas y ya filtradas por privacidad (1.1.0).")
+    retrieved_by: list[RetrievalRoute] = Field(default_factory=list, description="Vías de recuperación (1.1.0).")
+    similarity: float | None = Field(default=None, description="Puntuación de la búsqueda semántica: solo ordena; no es probabilidad de identidad (1.1.0).")
+
+
+class EntityProfile(Modelo):
+    """Perfil mínimo de una entidad candidata para la consulta contextual (1.1.0).
+
+    Lo construye el motor con datos literales del fragmento; B lo compara con
+    su índice de la bóveda (p. ej. con Sentence Transformers). No es un hecho
+    publicado ni sustituye a las citas.
+    """
+
+    name: str = Field(min_length=1, description="Nombre literal, sin traducir.")
+    entity_type: Etiqueta | None = None
+    aliases: list[str] = Field(default_factory=list, max_length=20)
+    context: list[str] = Field(default_factory=list, max_length=5, description="Frases literales de la fuente donde aparece.")
+    description_es: str | None = Field(default=None, max_length=600)
+    language: str = Field(default="und", pattern=r"^([a-z]{2,3}(-[A-Za-z0-9]{2,8})*|und)$")
+    privacy: PrivacyClass
 
 
 class CandidateLookup(Protocol):
@@ -34,11 +70,16 @@ class CandidateLookup(Protocol):
 
     Implementación de B; nunca devuelve entidades de otra bóveda. El motor la
     usa para reconocer entidades ya conocidas sin reenviar documentos enteros.
+    La bóveda y los permisos se aplican antes de recuperar, no filtrando después.
     """
 
     def find(self, vault_id: VaultId, names: Sequence[str], limit: int = 10) -> list[EntityCandidate]: ...
 
     def get(self, vault_id: VaultId, entity_ids: Sequence[ObjId]) -> list[EntityCandidate]: ...
+
+    def find_contextual(self, vault_id: VaultId, profile: EntityProfile, limit: int = 10) -> list[EntityCandidate]:
+        """Candidatos por nombre/alias exacto y por similitud del perfil (1.1.0)."""
+        ...
 
 
 class EngineSettings(Modelo):

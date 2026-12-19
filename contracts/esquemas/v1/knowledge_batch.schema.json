@@ -456,6 +456,14 @@
     "EngineInfo": {
       "additionalProperties": false,
       "properties": {
+        "libraries": {
+          "description": "Bibliotecas de la ejecución y sus versiones (1.1.0).",
+          "items": {
+            "$ref": "#/$defs/LibraryRef"
+          },
+          "title": "Libraries",
+          "type": "array"
+        },
         "library": {
           "anyOf": [
             {
@@ -466,7 +474,7 @@
             }
           ],
           "default": null,
-          "description": "Biblioteca base, p. ej. graphiti-core",
+          "description": "Biblioteca base única (1.0.0). Con varias bibliotecas se usa `libraries`.",
           "title": "Library"
         },
         "library_version": {
@@ -482,6 +490,7 @@
           "title": "Library Version"
         },
         "models": {
+          "description": "Modelos y recursos usados: generativo, verificador, paquetes lingüísticos y embeddings.",
           "items": {
             "$ref": "#/$defs/ModelRef"
           },
@@ -955,6 +964,43 @@
         "message_es"
       ],
       "title": "Issue",
+      "type": "object"
+    },
+    "LibraryRef": {
+      "additionalProperties": false,
+      "description": "Biblioteca usada en la ejecución, con su versión exacta (manifiesto reproducible, 1.1.0).",
+      "properties": {
+        "name": {
+          "description": "Nombre del paquete publicado, p. ej. 'stanza'.",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "role_es": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Función en el motor, en castellano.",
+          "title": "Role Es"
+        },
+        "version": {
+          "description": "Versión exacta instalada.",
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "title": "LibraryRef",
       "type": "object"
     },
     "Mention": {
