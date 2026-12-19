@@ -1,6 +1,6 @@
 # Viabilidad de Graphiti: ficha técnica y riesgos para B02 y H1
 
-Material de entrada del Equipo A para B02 (DT-13). Graphiti **no está adjudicado** (DO-03): esta ficha dice qué comprobar, no qué concluir.
+Material de entrada del Equipo A para B02.1 (DT-13). Graphiti es **uno de los candidatos** (DO-10): esta ficha dice qué comprobar, no qué concluir, y su §4 solo se aplica si Graphiti forma parte de la arquitectura aprobada en B02.3.
 
 **Origen.** Lectura del código de `graphiti-core` en la etiqueta `v1.0.1` (publicada el 17-12-2026), hecha el 19-12-2026 sin instalar ni ejecutar nada. Las rutas citadas son de `github.com/getzep/graphiti` en esa etiqueta. Lo marcado **(no verificado)** debe medirlo A.
 

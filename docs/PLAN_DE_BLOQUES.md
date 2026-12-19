@@ -9,8 +9,8 @@ Estados posibles: `no iniciado` · `autorizado` · `en curso` · `en revisión` 
 | Bloque | Objetivo | Responsable | Depende de | Estado |
 |---|---|---|---|---|
 | B00 | Archivo, documentación y preparación del CI | Organizador | — | aprobado |
-| B01 | Contrato técnico compartido, línea base, metodología y encargos | Organizador (orden del propietario) | B00 | en revisión |
-| B02 | Viabilidad del nuevo motor (corte vertical) | A | B01 | no iniciado |
+| B01 | Contrato técnico compartido, línea base, metodología y encargos | Organizador (orden del propietario) | B00 | aprobado |
+| B02 | Selección de la arquitectura del motor (B02.1-B02.3) e implementación única (B02.4) | A; B en paralelo con el corpus | B01 | B02.1-B02.3 autorizados |
 | B03 | Evaluación independiente **H1** | B | B02 y la preparación paralela de B (corpus, gold y comparador congelados) | no iniciado |
 | B04 | Extracción, identidad y relaciones | A | H1 aprobado | no iniciado |
 | B05 | Atributos, eventos, cronología y evidencias | A | B04 | no iniciado |
@@ -54,20 +54,28 @@ Cada ficha tiene: requisitos (IDs de `CONTRATO.md`), responsable, dependencias, 
   - criterios ratificados;
   - ningún modelo descargado ni infraestructura tocada;
   - revisión independiente única conforme.
-- **Estado:** en revisión. **PR:** la de B01. **Revisión:** ver la PR.
+- **Estado:** aprobado el 19-12-2026. **PR:** #323, merge commit `ddc60b6`. **Revisión:** independiente única, NO CONFORME con 25 hallazgos, todos corregidos; CI ajustado a la orden de aprobación (grupo sin código = no aplicable).
 
-### B02 — Viabilidad del nuevo motor
-- **Requisitos:** REQ-01 a REQ-07, REQ-13, REQ-15, REQ-22.
+### B02 — Selección de la arquitectura del motor e implementación única
+- **Requisitos:** REQ-01 a REQ-07, REQ-13, REQ-15 y REQ-22.
 - **Responsable:** A. **Depende de:** B01. **Encargo:** [`ENCARGO_EQUIPO_A_B02.md`](ENCARGO_EQUIPO_A_B02.md). En paralelo, B ejecuta [`ENCARGO_EQUIPO_B_B02.md`](ENCARGO_EQUIPO_B_B02.md).
-- **Archivos:** `engine/`, su manifiesto de dependencias, sus pruebas unitarias e `engine/INFORME_B02.md`.
-- **Entregables:** adaptador mínimo sobre la API pública de Graphiti con el proveedor real (Qwen 2.5 7B local) que produce `KnowledgeBatch` con entidades, identidades, relaciones dirigidas, atributos, eventos, tiempo, evidencia y etiquetas en castellano desde fragmentos auténticos; telemetría (tokens, llamadas, latencias, fallos); lote completo y trazas; informe de compatibilidad.
-- **Pruebas:** T02 y T03 (invariantes en CI); el corpus de calibración solo con el material permitido a A.
-- **Criterios:** contractualmente evaluable; sin métodos privados como única vía; sin escribir candidatos como hechos canónicos; si no hay una adaptación pequeña, compatible y segura, se declara en este bloque (v1 §5.5).
-- **Estado:** no iniciado. **Commit/PR:** —. **Revisión:** —.
+- **Etapas** (un mismo desarrollo, una sola rama, sin un proyecto ni un motor por alternativa):
+
+  | Etapa | Trabajo | Salida |
+  |---|---|---|
+  | B02.1 | Comparación técnica de las tecnologías (como mínimo las ocho de DO-10) y de las combinaciones razonables de dos bibliotecas; descarte de las incompatibles | Matriz en `SELECCION_MOTOR.md` |
+  | B02.2 | Comprobaciones prácticas mínimas de como máximo dos finalistas, solo para resolver incertidumbres relevantes; presupuesto común de 60 min de inferencia para todo B02 | Resultados medidos en `SELECCION_MOTOR.md` |
+  | B02.3 | Recomendación de **una** arquitectura y su plan de implementación | **Parada: aprobación del propietario** |
+  | B02.4 | Implementación de la arquitectura aprobada (`KnowledgeEngine`) | PR de A con el motor mínimo |
+
+- **Archivos:** en B02.1-B02.3, `docs/SELECCION_MOTOR.md` (excepción a la propiedad de `docs/`, ver `RESPONSABILIDADES.md`) y código de comprobación desechable fuera del repositorio; en B02.4, `engine/`.
+- **Pruebas:** B02.1-B02.3 no producen código del producto. En B02.4, T02 y T03 en CI.
+- **Criterios:** una sola arquitectura con responsabilidades exactas por biblioteca; capacidades nativas verificadas en código, separando lo medido de lo estimado; sin adaptaciones antes de aprobar B02.3; requisitos del producto intactos.
+- **Estado:** B02.1-B02.3 autorizados el 19-12-2026. B02.4 no iniciado. **Commit/PR:** —. **Revisión:** —.
 
 ### B03 — Evaluación independiente H1
 - **Requisitos:** REQ-20, REQ-21 y todos los de calidad.
-- **Responsable:** B. **Depende de:** B02.
+- **Responsable:** B. **Depende de:** B02.4 (arquitectura aprobada e implementada).
 - **Archivos:** `evaluation/` (código e informe; los datos reservados fuera del repo).
 - **Entregables:** una única campaña en una ventana de inferencia de 2 h como máximo, con material de los cuatro ámbitos que incluya material no visto por A; métricas por ámbito con TP, FP y FN; tiempos y recursos, con la carga en frío aparte; fallos clasificados; comparación con la línea base solo si es legítima; estimación de la campaña de H2; informe H1 con veredicto.
 - **Pruebas:** T06.

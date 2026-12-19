@@ -6,13 +6,14 @@ Solo hechos verificados, con fecha. Lo mantiene el organizador. Última actualiz
 
 | Bloque | Estado | PR | Revisión |
 |---|---|---|---|
-| B00 — Archivo, documentación y CI | **Aprobado** el 19-12-2026 (DO-07) | #321, merge commit `9cf0e98` | Independiente: 19 hallazgos, todos corregidos |
-| B01 — Contrato técnico común | **En revisión**: pendiente de aprobación del propietario | Rama `b01/contrato` | Ver la PR |
-| B02-B10 | No iniciados | — | — |
+| B00 — Archivo, documentación y CI | **Aprobado** (DO-07) | #321, merge commit `9cf0e98` | Independiente: 19 hallazgos, corregidos |
+| B01 — Contrato técnico común | **Aprobado** (DO-11) | #323, merge commit `ddc60b6` | Independiente única: 25 hallazgos, corregidos |
+| B02.1-B02.3 — Selección de la arquitectura | **En curso** (A); corpus en paralelo (B) | Ramas `equipo-a/motor` y `equipo-b/integracion` | — |
+| B02.4-B10 | No iniciados | — | — |
 
 ## 2. Repositorio (verificado el 19-12-2026)
 
-- `main` = `9cf0e98`: B00 integrado con merge commit. Contiene `abea27e` (#319) y `8e63ee9` (#320), que GitHub da por fusionadas. El CI del push a `main` terminó en verde.
+- `main`: B00 integrado en `9cf0e98` y B01 en `ddc60b6` (merge commits). Contiene `abea27e` (#319) y `8e63ee9` (#320). El CI de `main` está en verde. El commit de partida de las ramas de los equipos se registra al crearlas (ver más abajo).
 - Archivo: etiqueta `v3-archivada` y 30 etiquetas `archivo-v3/*`. Ninguna rama se ha borrado. Detalle: [`legacy/v3/MANIFIESTO_ARCHIVO.md`](../legacy/v3/MANIFIESTO_ARCHIVO.md).
 - PR cerrados por obsoletos tras comprobar que su commit coincide con su etiqueta `archivo-v3/<rama>`: #146, #149, #156, #188, #190, #191, #201, #202, #209 y #299 (DP-06). Sigue abierta #322 (Dependabot del CI nuevo, `actions/checkout` 4→7), a revisar aparte.
 - Protección de `main` (DP-08):
@@ -20,7 +21,8 @@ Solo hechos verificados, con fecha. Lo mantiene el organizador. Última actualiz
   - `strict` y `enforce_admins` activos;
   - PR obligatoria y conversaciones resueltas;
   - sin force-push ni borrado.
-- Contrato ejecutable v1 en `contracts/` (rama de B01): 50 pruebas T01 en verde y 20 mutaciones detectadas. Revisión independiente única: NO CONFORME con 1 bloqueante y 24 hallazgos más, todos corregidos en la misma PR.
+- Contrato ejecutable v1 en `contracts/`: 50 pruebas T01 en verde y 20 mutaciones detectadas.
+- CI: un grupo sin código es «no aplicable» (nunca «pasó»); con código, la falta de pruebas lo pone en rojo.
 
 ## 3. Línea de partida medida (validación integral del 17-18 de diciembre de 2026)
 
@@ -45,4 +47,4 @@ Sigue pendiente retirar los restos de la validación de diciembre en VM105, en B
 
 ## 5. Próximo paso
 
-Aprobación de B01 por el propietario y resolución de DP-11, DP-12, DP-13, DP-15 y DP-16 y de las solicitudes SD-01 y SD-02. A continuación, el organizador crea `equipo-a/motor` y `equipo-b/integracion` desde el mismo commit de `main`, cada una con su worktree, y empiezan B02 (A) y la preparación paralela (B).
+Selección de la arquitectura (B02.1-B02.3) por A, con el corpus preparado en paralelo por B. **Parada obligatoria** en la aprobación de B02.3; ninguna implementación antes.

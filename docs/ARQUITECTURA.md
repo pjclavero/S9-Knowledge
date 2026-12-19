@@ -8,7 +8,8 @@ Documento explicativo. Texto normativo: v1 §5 (canalización, contrato de datos
 Nextcloud (bóveda según plantilla, solo lectura)              [B]
   → lectura: texto, PDF, OCR, visión                          [B]
   → normalización y fragmentos con id, hash y offsets  ──►  SourceChunk v1
-  → motor semántico genérico (Graphiti candidato, API pública) [A]
+  → motor semántico genérico: una o dos bibliotecas, API pública [A]
+    (se selecciona en B02.3, SELECCION_MOTOR.md)
   → candidatos: menciones, entidades, afirmaciones, atributos, eventos
   → resolución de identidad y comprobación de soporte          [A]
   → lote canónico + estados + métricas                 ──►  KnowledgeBatch v1
@@ -25,7 +26,7 @@ Nextcloud (bóveda según plantilla, solo lectura)              [B]
 | Fuente | Montaje rclone de Nextcloud en lectura, detección de bóvedas y plantilla | B | Se conserva de la V3 |
 | Lectura | PDF, OCR (Tesseract), imagen y visión, normalización e ids/hashes | B | Se adapta de la V3 (`multimodal/`) |
 | Orquestación | Cola SQLite, worker, límites, progreso y checkpoints | B | Se conserva y se registra un handler nuevo |
-| Motor | Extracción, identidad, relaciones, atributos, eventos, tiempo, evidencia, castellano | A | **Nuevo**, sobre Graphiti si supera H1 |
+| Motor | Extracción, identidad, relaciones, atributos, eventos, tiempo, evidencia, castellano | A | **Nuevo**, sobre la arquitectura aprobada en B02.3 |
 | Proveedor IA | Un solo puerto hacia Ollama (generación y embeddings), configurable desde la web | B; A define necesidades | Se adapta (hoy hay tres capas solapadas) |
 | Publicación | Escritor Neo4j único, ledger e idempotencia | B | Se adapta, sin la identidad ni la aceptación de la V3 |
 | Presentación | API, árbol, grafo, ficha, evidencias, administración, autenticación | B | Se conserva y adapta (etiquetas nuevas, sin `sys.path` cruzados) |
@@ -36,12 +37,13 @@ Detalle por componente: [`INVENTARIO_REUTILIZACION.md`](INVENTARIO_REUTILIZACION
 
 ## 3. Decisiones de diseño que condicionan el trabajo
 
-- **Graphiti escribe su propio esquema.** Sus datos son candidatos en un espacio aislado (namespace o grupo por bóveda y versión); **solo el escritor canónico de B publica hechos**. Si Neo4j Community no permite bases separadas, se demuestra el aislamiento lógico; no se finge (v1 §5.5.4).
+- **Una arquitectura, una o dos bibliotecas (DO-10).** Responsabilidades funcionales de referencia: procesamiento documental, OCR y visión → `SourceChunk` → extracción semántica y evidencias → identidades y consolidación → relaciones, atributos, eventos y temporalidad → validación semántica y castellano → `KnowledgeBatch` → escritor canónico → Neo4j → web. Son responsabilidades, no llamadas al modelo ni capas obligatorias: se agrupan cuando es más eficiente y no se crean capas sin responsabilidad necesaria. Dos bibliotecas se reparten responsabilidades distintas, sin duplicar extracción, identidad, almacenamiento ni conocimiento publicado. Más de dos bibliotecas principales de conocimiento requieren autorización expresa.
+- **Estado interno de candidatos.** Si una biblioteca guarda su propio estado (por ejemplo, Graphiti escribe su esquema), es estado interno del motor, aislado por bóveda y versión; **solo el escritor canónico de B publica hechos** y hay un solo grafo publicado (DT-12, DP-12). Si el aislamiento es lógico, se demuestra; no se finge (v1 §5.5.4).
 - **Identificadores y métricas deterministas los calcula el código**, no el LLM (v1 §5.3).
 - **Un único presupuesto de concurrencia hacia Ollama**; plazo de 2 h por trabajo con checkpoint por fragmento y continuación (v1 §5.6).
 - **Etiquetas:** código de relación estable más etiqueta en castellano, normalizadas en el lote y controladas por el escritor y la API (v1 §5.4, §5.7).
 - **Sin escrituras Cypher con etiquetas o predicados concatenados.**
-- **No entran:** RAG, chat, agentes, LightRAG desplegado, LangExtract como segunda canalización, SilverBullet, ni un segundo visor o motor (v1 §1, §2.2).
+- **No entran:** RAG, chat, agentes, plataformas desplegadas aparte, una segunda canalización, SilverBullet, ni un segundo visor o motor (v1 §1, §2.2). Una segunda biblioteca solo entra como parte de la arquitectura aprobada en B02.3, nunca como canalización paralela (DO-10).
 
 ## 4. Estructura del repositorio (DT-07, aprobada; ubicación del motor según DP-03)
 

@@ -18,6 +18,7 @@
 | `README.md`, `AGENTS.md`, `LICENSE` | Organizador | Propietario | |
 | `docs/` (todo) | Organizador | Propietario | Los equipos proponen cambios por PR; `docs/GUIA_EQUIPO_*.md` los mantiene el organizador |
 | `docs/S9-Knowledge_Hoja_de_ruta_y_contrato_dos_equipos_v1.md` | Propietario | — | Inmutable (`CONTRATO.md` §1) |
+| `docs/SELECCION_MOTOR.md` | **A** | Organizador | Única excepción a la propiedad de `docs/`: el resultado de la selección (B02.1-B02.3) |
 | `.github/` (CI, scripts, dependabot) | Organizador | El equipo afectado | Cada equipo puede proponer pasos de su grupo |
 | `contracts/s9k_contrato/conocimiento.py`, `motor.py` y `validacion.py` (salida semántica, interfaz del motor y validación común) | **A** | B | Un único materializador por cambio (`CONTRATO.md` §4) |
 | `contracts/s9k_contrato/fuente.py`, `ejecucion.py`, `publicacion.py`, `proveedores.py` y `web.py` (entrada, ejecución, escritor, proveedores y vistas) | **B** | A | |
