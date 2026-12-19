@@ -12,7 +12,7 @@ from typing import Self
 
 from pydantic import Field, model_validator
 
-from .comun import Issue, Modelo, ObjId, Sha256, Usage, VaultId
+from .comun import Issue, Modelo, ObjId, SchemaVersion, Sha256, Usage, VaultId
 
 PLAZO_POR_TRABAJO_S = 7200
 
@@ -54,9 +54,28 @@ class Checkpoint(Modelo):
     completed_chunk_ids: list[ObjId] = Field(default_factory=list, description="Procesados Y con escritura confirmada.")
 
 
+class DocumentProgress(Modelo):
+    """Estado de un documento dentro del trabajo (la web lo muestra por documento)."""
+
+    document_id: ObjId
+    source_hash: Sha256
+    state: JobState
+    chunks_total: int | None = Field(default=None, ge=0)
+    chunks_processed: int = Field(default=0, ge=0)
+    chunks_failed: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def _honesto(self) -> Self:
+        if self.state in (JobState.completo, JobState.completo_sin_hechos) and (
+                self.chunks_total is None or self.chunks_failed or self.chunks_processed != self.chunks_total):
+            raise ValueError("ESTADO_INCOHERENTE: documento 'completo' con fragmentos sin procesar o fallidos")
+        return self
+
+
 class JobProgress(Modelo):
     """Estado observable de un trabajo, tal como lo muestra la web."""
 
+    schema_version: SchemaVersion
     job_id: ObjId
     vault_id: VaultId
     operation: JobOperation
@@ -64,7 +83,8 @@ class JobProgress(Modelo):
     stage: Stage
     continuation_of: ObjId | None = Field(default=None, description="Trabajo anterior que este continúa.")
     documents_detected: int = Field(default=0, ge=0)
-    documents_completed: int = Field(default=0, ge=0)
+    documents_completed: int = Field(default=0, ge=0, description="Documentos completos con la escritura confirmada.")
+    documents: list[DocumentProgress] = Field(default_factory=list)
     chunks_total: int | None = Field(default=None, ge=0, description="None mientras no se conoce: no se inventa un porcentaje.")
     chunks_processed: int = Field(default=0, ge=0)
     chunks_pending: int = Field(default=0, ge=0)
@@ -96,6 +116,13 @@ class JobProgress(Modelo):
         if self.state in (JobState.completo, JobState.completo_sin_hechos):
             if self.chunks_total is None or self.chunks_pending or self.chunks_failed or self.chunks_processed != self.chunks_total:
                 raise ValueError("ESTADO_INCOHERENTE: 'completo' exige todos los fragmentos procesados, sin pendientes ni fallidos")
+        if self.documents_completed > self.documents_detected:
+            raise ValueError("no puede haber más documentos completos que detectados")
+        if self.state in (JobState.completo, JobState.completo_sin_hechos):
+            if self.documents_completed != self.documents_detected:
+                raise ValueError("ESTADO_INCOHERENTE: 'completo' exige todos los documentos completos")
+            if any(d.state not in (JobState.completo, JobState.completo_sin_hechos) for d in self.documents):
+                raise ValueError("ESTADO_INCOHERENTE: 'completo' con algún documento no completo")
         if self.state == JobState.completo_sin_hechos and self.claims_written:
             raise ValueError("ESTADO_INCOHERENTE: 'completo_sin_hechos' no puede haber escrito afirmaciones")
         if self.state == JobState.parcial and not (self.chunks_pending or self.chunks_failed):

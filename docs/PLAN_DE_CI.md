@@ -53,11 +53,11 @@ Garantías que se **añaden**: la topología interna nunca se publica (antes sol
 |---|---|---|---|---|
 | 1 Documentación | `1 · Documentación` | `docs/`, `README.md`, `AGENTS.md`, `LICENSE`, `contracts/`, `.github/` | Documentos obligatorios, índice del README, enlaces relativos | — |
 | 2 Contrato y motor | `2 · Motor` | `engine/`, `contracts/`, `.github/` | Pruebas del contrato (T01, con sincronía de esquemas y ejemplos) y, cuando exista, pytest de `engine/`; 0 pruebas = rojo | T02 y T03 |
-| 3 Integración | `3 · Integración` | `integration/`, `engine/`, `evaluation/`, `contracts/`, `.github/` | pytest de `integration/` | T01, T04 (servicio Neo4j 5.26 efímero) |
+| 3 Integración y evaluación | `3 · Integración` | `integration/`, `engine/`, `evaluation/`, `contracts/`, `.github/` | pytest de `integration/` y de `evaluation/` (calibración del comparador) en cuanto tengan código | T01, T04 (servicio Neo4j 5.26 efímero) |
 | 4 Web | `4 · Web` | `web/`, `integration/`, `contracts/`, `.github/` | pytest de `web/` | T05, login en navegador, métodos de escritura, censo de rutas |
 | 5 Seguridad e instalación | `5 · Seguridad e instalación` | **Siempre** (es barato y aplica a todo cambio) | Autopruebas, archivo inerte, topología, secretos, Unicode, `sys.path`, shellcheck de `deploy/`, pip-audit | Reproducibilidad de entorno con locks |
 
-Un grupo existe cuando existe uno de sus componentes: el 2, con `contracts/` o `engine/` (desde B01 existe `contracts/`); el 3, con `integration/`; el 4, con `web/`. Un grupo inexistente se informa como «no aplicable», **no como verde**. En cuanto un directorio tenga contenido, su grupo se ejecuta y exige pruebas reales. Los grupos 2, 3 y 4 instalan el paquete del contrato antes de sus pruebas.
+Un grupo existe cuando existe uno de sus componentes: el 2, con `contracts/` o `engine/` (desde B01 existe `contracts/`); el 3, con `integration/` o `evaluation/`; el 4, con `web/`. Un grupo inexistente se informa como «no aplicable», **no como verde**. En cuanto un directorio tenga contenido, su grupo se ejecuta y exige pruebas reales. Los grupos 2, 3 y 4 instalan el paquete del contrato antes de sus pruebas.
 
 Cada comprobación del grupo 5 tiene autoprueba: `check_repo.py autoprueba` (topología, incluida una IP a final de frase; secretos, incluidos una clave cifrada y un `.env` versionado; `sys.path`; documentación; archivo inerte), `grupos_aplicables.py --autoprueba` (incluido el renombrado) y un fichero con U+202E para `check_unicode.py`.
 

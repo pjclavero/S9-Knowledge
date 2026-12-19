@@ -454,10 +454,10 @@
       "default": null
     },
     "offset_map": {
+      "description": "Vacío solo si text está vacío (fragmento puramente visual).",
       "items": {
         "$ref": "#/$defs/OffsetSpan"
       },
-      "minItems": 1,
       "title": "Offset Map",
       "type": "array"
     },
@@ -537,7 +537,6 @@
     "language",
     "char_start",
     "char_end",
-    "offset_map",
     "source_kind",
     "run_id",
     "job_id",

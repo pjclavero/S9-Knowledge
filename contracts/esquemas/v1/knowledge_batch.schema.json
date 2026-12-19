@@ -688,7 +688,7 @@
     },
     "Evidence": {
       "additionalProperties": false,
-      "description": "Apoyo documental localizable. `anchor_verified` lo calcula el código, no el modelo.",
+      "description": "Apoyo documental localizable. `anchor_verified` lo calcula el código, no el modelo.\n\nDos formas de anclaje:\n- texto: `char_start`/`char_end` en el texto normalizado del documento;\n- región visual: `region_id` (sin posiciones); la cita se busca en el texto\n  leído de la región o, si la región es una descripción de visión, en esa\n  descripción, y entonces se exige `bbox` y una verificación de soporte\n  independiente del modelo que la generó (validacion.py).",
       "properties": {
         "anchor_verified": {
           "title": "Anchor Verified",
@@ -706,15 +706,31 @@
           "default": null
         },
         "char_end": {
-          "exclusiveMinimum": 0,
-          "title": "Char End",
-          "type": "integer"
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Char End"
         },
         "char_start": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
           "description": "Posición en el texto normalizado del documento.",
-          "minimum": 0,
-          "title": "Char Start",
-          "type": "integer"
+          "title": "Char Start"
         },
         "chunk_id": {
           "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
@@ -779,8 +795,6 @@
         "source_hash",
         "chunk_id",
         "quote",
-        "char_start",
-        "char_end",
         "anchor_verified"
       ],
       "title": "Evidence",
@@ -1619,6 +1633,16 @@
     },
     "outcome": {
       "$ref": "#/$defs/BatchOutcome"
+    },
+    "referenced_chunk_ids": {
+      "description": "Fragmentos de lotes anteriores de la bóveda citados como evidencia (contexto previo).",
+      "items": {
+        "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+        "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+        "type": "string"
+      },
+      "title": "Referenced Chunk Ids",
+      "type": "array"
     },
     "referenced_entity_ids": {
       "description": "Entidades ya publicadas en la bóveda a las que se refiere el lote.",

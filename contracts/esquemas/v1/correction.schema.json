@@ -46,6 +46,11 @@
       "title": "Reason Es",
       "type": "string"
     },
+    "schema_version": {
+      "pattern": "^1\\.\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
     "target_ids": {
       "items": {
         "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
@@ -78,6 +83,7 @@
     }
   },
   "required": [
+    "schema_version",
     "correction_id",
     "vault_id",
     "op",

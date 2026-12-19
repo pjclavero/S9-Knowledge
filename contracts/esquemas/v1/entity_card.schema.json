@@ -108,6 +108,10 @@
           ],
           "default": null
         },
+        "auto_accepted": {
+          "title": "Auto Accepted",
+          "type": "boolean"
+        },
         "claim_id": {
           "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
           "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
@@ -177,6 +181,10 @@
         "predicate": {
           "$ref": "#/$defs/Etiqueta"
         },
+        "state": {
+          "$ref": "#/$defs/PublishedState",
+          "default": "vigente"
+        },
         "subject_id": {
           "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
           "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
@@ -207,7 +215,8 @@
         "polarity",
         "modality",
         "evidences",
-        "decided_by"
+        "decided_by",
+        "auto_accepted"
       ],
       "title": "ClaimView",
       "type": "object"
@@ -314,6 +323,16 @@
         "negativa"
       ],
       "title": "Polarity",
+      "type": "string"
+    },
+    "PublishedState": {
+      "description": "Estado de un hecho ya publicado en el grafo canónico.",
+      "enum": [
+        "vigente",
+        "reemplazada",
+        "retractada"
+      ],
+      "title": "PublishedState",
       "type": "string"
     },
     "RelacionTemporal": {

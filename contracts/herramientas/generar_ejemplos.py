@@ -85,7 +85,7 @@ def chunk_imagen() -> dict:
         "source_ref": {"vault_path": "mapas/bruma.png", "mime_type": "image/png"},
         "privacy": "privado", "chunk_id": derive_id("chk", V, doc, h, "imagen-1", "0"), "sequence": 0, "chunk_count": 1,
         "chunking_version": "imagen-1", "text": "", "language": "und", "char_start": 0, "char_end": 0,
-        "offset_map": [{"chunk_start": 0, "chunk_end": 1, "region_id": region}],
+        "offset_map": [],
         "source_kind": "diagram",
         "visual_regions": [
             {"region_id": region, "bbox": {"x": 0.1, "y": 0.1, "w": 0.5, "h": 0.2}, "extracted_text": "Bruma",
@@ -160,7 +160,7 @@ def lote() -> dict:
         "identity_operations": [
             {"op_id": derive_id("idn", V, "ella"), "op": "vincular_mencion", "entity_ids": [e_clara], "mention_ids": [m["ella"]],
              "evidence_ids": [ev["negacion"]["evidence_id"]], "reason_es": "El pronombre se refiere a Clara por el contexto inmediato.",
-             "decision": decision("sustentado", "correferencia_contextual", "Único antecedente femenino compatible.", "sustenta")},
+             "decision": decision("sustentado", "correferencia_contextual", "Único antecedente femenino compatible.", "sustenta", auto=True)},
         ],
         "claims": claims,
         "events": [{"event_id": e_evento,
@@ -178,7 +178,7 @@ def lote() -> dict:
 
 def progreso_parcial() -> dict:
     return {
-        "job_id": JOB, "vault_id": V, "operation": "procesar", "state": "parcial", "stage": "terminado",
+        "schema_version": CONTRACT_VERSION, "job_id": JOB, "vault_id": V, "operation": "procesar", "state": "parcial", "stage": "terminado",
         "documents_detected": 3, "documents_completed": 2, "chunks_total": 40, "chunks_processed": 31,
         "chunks_pending": 9, "chunks_failed": 0, "usage": {"calls": 62, "prompt_tokens": 90000, "completion_tokens": 21000,
                                                             "inference_seconds": 7050, "cold_load_seconds": 95},
@@ -190,9 +190,35 @@ def progreso_parcial() -> dict:
     }
 
 
+def lote_diagrama() -> dict:
+    """Hecho que solo aparece en un dibujo: anclado a la región visual (texto leído por OCR)."""
+    ch = chunk_imagen()
+    region = ch["visual_regions"][0]["region_id"]
+    e_bruma = derive_id("ent", V, "bruma")
+    m = derive_id("men", V, "bruma-mapa")
+    ev = {"evidence_id": derive_id("evd", V, "bruma-mapa"), "document_id": ch["document_id"],
+          "source_hash": ch["source_hash"], "chunk_id": ch["chunk_id"], "quote": "Bruma",
+          "region_id": region, "bbox": {"x": 0.1, "y": 0.1, "w": 0.5, "h": 0.2}, "anchor_verified": True}
+    d = decision("sustentado", "rotulo_en_mapa", "El mapa rotula el lugar con su nombre.", "sustenta", auto=True)
+    return {
+        "schema_version": CONTRACT_VERSION, "batch_id": derive_id("bat", V, "diagrama"), "vault_id": V, "run_id": RUN,
+        "job_id": JOB, "config_snapshot_id": CFG, "engine": {"name": "motor-ejemplo", "version": "0.0.0"},
+        "created_at": T0, "chunk_ids_processed": [ch["chunk_id"]],
+        "mentions": [{"mention_id": m, "chunk_id": ch["chunk_id"], "text": "Bruma", "region_id": region,
+                      "kind": "nombre", "resolution": "resuelta", "entity_id": e_bruma}],
+        "entities": [{"entity_id": e_bruma, "preferred_label": "Bruma", "entity_type": {"code": "lugar", "label_es": "lugar"},
+                      "mention_ids": [m], "evidence_ids": [ev["evidence_id"]], "identity_state": "provisional", "decision": d}],
+        "evidences": [ev],
+        "metrics": {"chunks_received": 1, "chunks_processed": 1, "chunks_pending": 0, "chunks_failed": 0,
+                    "wall_seconds": 3.0, "mentions": 1, "entities_new": 1, "entities_linked": 0},
+        "outcome": "completo_sin_hechos",
+    }
+
+
 EJEMPLOS = {
     "source_chunk_texto": chunk_texto, "source_chunk_ocr": chunk_ocr, "source_chunk_diagrama": chunk_imagen,
-    "knowledge_batch_basico": lote, "job_progress_parcial": progreso_parcial,
+    "knowledge_batch_basico": lote, "knowledge_batch_diagrama": lote_diagrama,
+    "job_progress_parcial": progreso_parcial,
 }
 DESTINO = RAIZ / "ejemplos" / "v1"
 

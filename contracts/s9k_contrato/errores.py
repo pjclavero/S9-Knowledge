@@ -30,6 +30,7 @@ class CodigoError(StrEnum):
     # Estado y cobertura
     ESTADO_INCOHERENTE = "ESTADO_INCOHERENTE"
     ACEPTACION_INDEBIDA = "ACEPTACION_INDEBIDA"
+    EXTREMO_NO_PUBLICABLE = "EXTREMO_NO_PUBLICABLE"
 
 
 MENSAJES_ES: dict[CodigoError, str] = {
@@ -47,6 +48,7 @@ MENSAJES_ES: dict[CodigoError, str] = {
     CodigoError.SOPORTE_NO_COMPROBADO: "No consta que la evidencia sustente la afirmación completa.",
     CodigoError.ESTADO_INCOHERENTE: "El estado declarado no concuerda con lo procesado y lo pendiente.",
     CodigoError.ACEPTACION_INDEBIDA: "Aceptación automática de algo que no está sustentado.",
+    CodigoError.EXTREMO_NO_PUBLICABLE: "Un hecho publicable apunta a una entidad que no es publicable ni está ya publicada.",
 }
 
 

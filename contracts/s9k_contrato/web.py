@@ -11,7 +11,8 @@ from pydantic import Field
 
 from .comun import Etiqueta, Modelo, ObjId, TemporalValue, TypedValue, VaultId
 from .conocimiento import Alias, Attribution, Modality, Polarity
-from .ejecucion import JobProgress
+from .ejecucion import JobProgress, JobState
+from .publicacion import PublishedState
 
 
 class VaultSummary(Modelo):
@@ -47,7 +48,23 @@ class ClaimView(Modelo):
     valid_time: TemporalValue | None = None
     evidences: list[EvidenceView] = Field(min_length=1)
     decided_by: str
+    auto_accepted: bool
+    state: PublishedState = PublishedState.vigente
     corrected: bool = False
+
+
+class DocumentView(Modelo):
+    """Documento de la bóveda con su estado de procesamiento."""
+
+    document_id: ObjId
+    vault_path: str
+    title: str | None = None
+    revision: int = Field(ge=1)
+    state: JobState
+    chunks_total: int | None = Field(default=None, ge=0)
+    chunks_processed: int = Field(default=0, ge=0)
+    chunks_failed: int = Field(default=0, ge=0)
+    claims_published: int = Field(default=0, ge=0)
 
 
 class EntityCard(Modelo):

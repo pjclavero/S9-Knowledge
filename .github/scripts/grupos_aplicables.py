@@ -33,7 +33,7 @@ GRUPOS = ("documentacion", "motor", "integracion", "web", "seguridad")
 COMPONENTE: dict[str, tuple[str, ...] | None] = {
     "documentacion": None,
     "motor": ("contracts", "engine"),
-    "integracion": ("integration",),
+    "integracion": ("integration", "evaluation"),  # el evaluador de B se prueba en el grupo 3
     "web": ("web",),
     "seguridad": None,
 }

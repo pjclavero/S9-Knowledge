@@ -38,6 +38,58 @@
       "title": "Checkpoint",
       "type": "object"
     },
+    "DocumentProgress": {
+      "additionalProperties": false,
+      "description": "Estado de un documento dentro del trabajo (la web lo muestra por documento).",
+      "properties": {
+        "chunks_failed": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Chunks Failed",
+          "type": "integer"
+        },
+        "chunks_processed": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Chunks Processed",
+          "type": "integer"
+        },
+        "chunks_total": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Chunks Total"
+        },
+        "document_id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Document Id",
+          "type": "string"
+        },
+        "source_hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Source Hash",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/JobState"
+        }
+      },
+      "required": [
+        "document_id",
+        "source_hash",
+        "state"
+      ],
+      "title": "DocumentProgress",
+      "type": "object"
+    },
     "Issue": {
       "additionalProperties": false,
       "description": "Incidencia de procesamiento visible en la web (v1 §5.7).",
@@ -292,8 +344,16 @@
       "title": "Discarded By Reason",
       "type": "object"
     },
+    "documents": {
+      "items": {
+        "$ref": "#/$defs/DocumentProgress"
+      },
+      "title": "Documents",
+      "type": "array"
+    },
     "documents_completed": {
       "default": 0,
+      "description": "Documentos completos con la escritura confirmada.",
       "minimum": 0,
       "title": "Documents Completed",
       "type": "integer"
@@ -345,6 +405,11 @@
     "operation": {
       "$ref": "#/$defs/JobOperation"
     },
+    "schema_version": {
+      "pattern": "^1\\.\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
     "stage": {
       "$ref": "#/$defs/Stage"
     },
@@ -386,6 +451,7 @@
     }
   },
   "required": [
+    "schema_version",
     "job_id",
     "vault_id",
     "operation",

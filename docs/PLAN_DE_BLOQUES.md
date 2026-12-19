@@ -48,7 +48,7 @@ Cada ficha tiene: requisitos (IDs de `CONTRATO.md`), responsable, dependencias, 
 - **Movido, con su motivo:**
   - Congelar el gold y calibrar el comparador pasan a la preparación paralela de B. Exigen revisión humana del gold (DP-13) y material nuevo (DP-14), y se hacen siempre antes de recibir resultados de A (`PLAN_DE_PRUEBAS.md` §3.3).
   - La lista exacta de módulos reutilizados pasa a B02 (A).
-- **Pruebas:** T01 en el grupo 2 del CI. Las ocho mutaciones del validador (aislamiento, soporte, anclaje, aceptación indebida, predicado genérico, estado completo, privacidad e idempotencia) ponen la batería en rojo.
+- **Pruebas:** T01 en el grupo 2 del CI: 50 pruebas. 20 mutaciones del validador y de los DTO ponen la batería en rojo: aislamiento (también del hablante), soporte, anclaje de texto, de documento y de región visual, fragmento ausente, menciones, aceptación indebida, operaciones de identidad, extremos, predicado genérico por raíz, estados del lote y del trabajo, privacidad e idempotencia (también simétrica).
 - **Criterios:**
   - ambos equipos importan el mismo paquete;
   - criterios ratificados;

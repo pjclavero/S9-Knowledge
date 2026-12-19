@@ -32,8 +32,11 @@ def cargar(nombre: str) -> dict:
 
 
 def chunks() -> dict[str, SourceChunk]:
-    c = SourceChunk.model_validate(cargar("source_chunk_texto"))
-    return {c.chunk_id: c}
+    out = {}
+    for n in ("source_chunk_texto", "source_chunk_ocr", "source_chunk_diagrama"):
+        c = SourceChunk.model_validate(cargar(n))
+        out[c.chunk_id] = c
+    return out
 
 
 def codigos(datos: dict) -> set[CodigoError]:
@@ -53,6 +56,7 @@ def test_artefactos_sincronizados(herramienta):
     ("source_chunk_ocr", "source_chunk", SourceChunk),
     ("source_chunk_diagrama", "source_chunk", SourceChunk),
     ("knowledge_batch_basico", "knowledge_batch", KnowledgeBatch),
+    ("knowledge_batch_diagrama", "knowledge_batch", KnowledgeBatch),
     ("job_progress_parcial", "job_progress", JobProgress),
 ])
 def test_ejemplo_valido_en_modelo_y_esquema(ejemplo, esquema, modelo):
@@ -61,8 +65,9 @@ def test_ejemplo_valido_en_modelo_y_esquema(ejemplo, esquema, modelo):
     jsonschema.Draft202012Validator(json.loads((ESQ / f"{esquema}.schema.json").read_text())).validate(datos)
 
 
-def test_lote_de_ejemplo_sin_violaciones():
-    assert codigos(cargar("knowledge_batch_basico")) == set()
+@pytest.mark.parametrize("ejemplo", ["knowledge_batch_basico", "knowledge_batch_diagrama"])
+def test_lotes_de_ejemplo_sin_violaciones(ejemplo):
+    assert codigos(cargar(ejemplo)) == set()
 
 
 # --------------------------------------------------------------- lote: defectos semánticos
@@ -186,3 +191,109 @@ def test_clave_logica_idempotente_e_independiente_de_la_evidencia():
     assert clave_logica_afirmacion(c) == clave_logica_afirmacion(otra)
     negada = Claim.model_validate({**c.model_dump(), "polarity": "negativa"})
     assert clave_logica_afirmacion(c) != clave_logica_afirmacion(negada)
+
+
+# --------------------------------------------------------------- hallazgos de la revisión de B01
+OTRA = "otra-boveda"
+
+
+@pytest.mark.parametrize("mutar,codigo", [
+    # aislamiento en referencias secundarias
+    (lambda d: d["claims"][3]["attribution"].update(speaker_entity_id=derive_id("ent", OTRA, "x")), CodigoError.AISLAMIENTO_BOVEDA),
+    (lambda d: d["claims"][0]["valid_time"].update(precision="relativa", relation="antes",
+                                                    relative_to_id=derive_id("clm", OTRA, "x")), CodigoError.AISLAMIENTO_BOVEDA),
+    # anclaje: documento ajeno, hash distinto, mención desplazada, fragmento ausente
+    (lambda d: d["evidences"][0].update(document_id=derive_id("doc", "boveda-ejemplo", "otro")), CodigoError.ANCLAJE_INEXACTO),
+    (lambda d: d["evidences"][0].update(source_hash="sha256:" + "0" * 64), CodigoError.ANCLAJE_INEXACTO),
+    (lambda d: d["mentions"][0].update(text="Zeus"), CodigoError.ANCLAJE_INEXACTO),
+    # identidad: misma mención en dos entidades; fusión publicable sin soporte
+    (lambda d: d["identity_operations"][0].update(evidence_ids=[]), CodigoError.EVIDENCIA_INSUFICIENTE),
+    # extremo no publicable
+    (lambda d: d["entities"][1]["decision"].update(status="rechazado", auto_accepted=False), CodigoError.EXTREMO_NO_PUBLICABLE),
+    # aceptación automática que no marca el motor
+    (lambda d: d["claims"][0]["decision"].update(decided_by="humano"), CodigoError.ACEPTACION_INDEBIDA),
+    # contador de recibidos incoherente; lote fallido sin fallidos
+    (lambda d: d["metrics"].update(chunks_received=5), CodigoError.ESTADO_INCOHERENTE),
+    (lambda d: d.update(outcome="fallido"), CodigoError.ESTADO_INCOHERENTE),
+    # etiquetas: camelCase y frase inglesa con palabra funcional
+    (lambda d: d["claims"][2]["predicate"].update(label_es="movesTo"), CodigoError.ETIQUETA_NO_CASTELLANO),
+    (lambda d: d["claims"][2]["predicate"].update(label_es="located in"), CodigoError.ETIQUETA_NO_CASTELLANO),
+])
+def test_defectos_detectados(mutar, codigo):
+    d = _lote()
+    mutar(d)
+    assert codigo in codigos(d)
+
+
+def test_fragmento_citado_ausente_no_se_omite():
+    b = KnowledgeBatch.model_validate(_lote())
+    v = validar_lote(b, {})
+    assert any(x.code == CodigoError.ANCLAJE_INEXACTO and x.path.startswith("evidences") for x in v)
+
+
+def test_mencion_en_dos_entidades():
+    d = _lote()
+    d["entities"][3]["mention_ids"].append(d["mentions"][0]["mention_id"])
+    v = validar_lote(KnowledgeBatch.model_validate(d), chunks())
+    assert any(x.code == CodigoError.RESOLUCION_INCOHERENTE and x.path == "entities.mention_ids" for x in v)
+
+
+def test_evidencia_visual_inexacta_se_rechaza():
+    d = copy.deepcopy(cargar("knowledge_batch_diagrama"))
+    d["evidences"][0]["quote"] = "Niebla"
+    assert CodigoError.ANCLAJE_INEXACTO in codigos(d)
+
+
+def test_predicado_generico_por_raiz():
+    d = _lote()
+    d["claims"][0]["predicate"]["code"] = "se_relaciona_con"
+    with pytest.raises(ValidationError, match="PREDICADO_GENERICO"):
+        KnowledgeBatch.model_validate(d)
+
+
+def test_soporte_contradictorio_rechazado():
+    d = _lote()
+    d["claims"][0]["decision"]["support"] = {"method": "no_comprobado", "verdict": "sustenta"}
+    with pytest.raises(ValidationError, match="SOPORTE_NO_COMPROBADO"):
+        KnowledgeBatch.model_validate(d)
+
+
+def test_trabajo_completo_con_documentos_sin_completar():
+    d = cargar("job_progress_parcial")
+    d.update(state="completo", chunks_processed=40, chunks_pending=0, documents_completed=2)
+    with pytest.raises(ValidationError, match="ESTADO_INCOHERENTE"):
+        JobProgress.model_validate(d)
+
+
+def test_clave_logica_simetrica_y_sin_texto_libre():
+    b = KnowledgeBatch.model_validate(_lote())
+    Claim = type(b.claims[0])
+    base = b.claims[2].model_dump()
+    sim = Claim.model_validate({**base, "symmetric": True})
+    inv = Claim.model_validate({**base, "symmetric": True, "subject_id": base["object_entity_id"],
+                                "object_entity_id": base["subject_id"]})
+    assert clave_logica_afirmacion(sim) == clave_logica_afirmacion(inv)
+    otra_redaccion = Claim.model_validate({**base, "valid_time": {**base["valid_time"], "original_text": "el año 1643"}})
+    assert clave_logica_afirmacion(b.claims[2]) == clave_logica_afirmacion(otra_redaccion)
+
+
+def test_publicacion_exige_aceptacion_o_humano():
+    from s9k_contrato.conocimiento import es_publicable
+    b = KnowledgeBatch.model_validate(_lote())
+    d = b.claims[0].decision
+    assert es_publicable(d)
+    assert not es_publicable(d.model_copy(update={"auto_accepted": False}))
+
+
+@pytest.mark.parametrize("mutar,codigo", [
+    (lambda d: d.update(schema_version="2.0.0"), CodigoError.VERSION_INCOMPATIBLE),
+    (lambda d: d.pop("metrics"), CodigoError.ESQUEMA_INVALIDO),
+])
+def test_carga_con_codigos_del_contrato(mutar, codigo):
+    from s9k_contrato.errores import ContratoInvalido
+    from s9k_contrato.validacion import cargar_lote
+    d = _lote()
+    mutar(d)
+    with pytest.raises(ContratoInvalido) as e:
+        cargar_lote(d)
+    assert {x.code for x in e.value.violaciones} == {codigo}

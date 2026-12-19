@@ -69,6 +69,14 @@ class SupportCheck(Modelo):
     model: str | None = None
     note_es: str | None = None
 
+    @model_validator(mode="after")
+    def _coherente(self) -> Self:
+        if (self.method == SupportMethod.no_comprobado) != (self.verdict == SupportVerdict.no_comprobado):
+            raise ValueError("SOPORTE_NO_COMPROBADO: method y verdict 'no_comprobado' van juntos")
+        if self.method == SupportMethod.modelo and not self.model:
+            raise ValueError("una verificación con modelo debe identificar el modelo")
+        return self
+
 
 class Decision(Modelo):
     """Por qué un objeto tiene su estado. Trazable; sin probabilidades inventadas."""
@@ -79,6 +87,14 @@ class Decision(Modelo):
     decided_by: DecidedBy = DecidedBy.motor
     auto_accepted: bool = Field(default=False, description="Publicado sin revisión humana. Debe medirse su precisión (≥ 98 %).")
     support: SupportCheck
+
+
+def es_publicable(decision: Decision) -> bool:
+    """Regla única de publicación (E4): sustentado y, además, aceptado
+    automáticamente por el motor o confirmado por una persona. Lo demás
+    sustentado queda en revisión pendiente y NO se publica ni cuenta como publicado."""
+    return decision.status == ClaimStatus.sustentado and (
+        decision.auto_accepted or decision.decided_by == DecidedBy.humano)
 
 
 # ----------------------------------------------------------------- menciones
@@ -242,6 +258,12 @@ PREDICADOS_GENERICOS = frozenset({
     "asociado_con", "asociada_con", "vinculado_a", "vinculada_a", "conectado_con",
     "tiene_relacion_con", "tiene_conexion_con", "menciona", "aparece_con", "esta_relacionado_con",
 })
+#: Raíces que delatan un predicado genérico aunque cambie la forma («se_relaciona_con»).
+RAICES_GENERICAS = ("relacion", "related", "vincul", "conexion", "conectad", "asociad", "associated", "linked")
+
+
+def es_predicado_generico(code: str) -> bool:
+    return code in PREDICADOS_GENERICOS or any(r in code for r in RAICES_GENERICAS)
 
 
 class Claim(Modelo):
@@ -273,7 +295,7 @@ class Claim(Modelo):
             raise ValueError("OBJETO_AMBIGUO: exactamente uno de object_entity_id u object_value")
         if self.object_entity_id == self.subject_id:
             raise ValueError("sujeto y objeto no pueden ser la misma entidad")
-        if self.predicate.code in PREDICADOS_GENERICOS:
+        if es_predicado_generico(self.predicate.code):
             raise ValueError(f"PREDICADO_GENERICO: '{self.predicate.code}' oculta el significado")
         return self
 
@@ -303,15 +325,23 @@ class Event(Modelo):
 
 # ----------------------------------------------------------------- evidencias
 class Evidence(Modelo):
-    """Apoyo documental localizable. `anchor_verified` lo calcula el código, no el modelo."""
+    """Apoyo documental localizable. `anchor_verified` lo calcula el código, no el modelo.
+
+    Dos formas de anclaje:
+    - texto: `char_start`/`char_end` en el texto normalizado del documento;
+    - región visual: `region_id` (sin posiciones); la cita se busca en el texto
+      leído de la región o, si la región es una descripción de visión, en esa
+      descripción, y entonces se exige `bbox` y una verificación de soporte
+      independiente del modelo que la generó (validacion.py).
+    """
 
     evidence_id: ObjId
     document_id: ObjId
     source_hash: Sha256
     chunk_id: ObjId
     quote: str = Field(min_length=1, description="Cita literal, sin traducir.")
-    char_start: int = Field(ge=0, description="Posición en el texto normalizado del documento.")
-    char_end: int = Field(gt=0)
+    char_start: int | None = Field(default=None, ge=0, description="Posición en el texto normalizado del documento.")
+    char_end: int | None = Field(default=None, gt=0)
     page: int | None = Field(default=None, ge=1)
     region_id: ObjId | None = None
     bbox: BBox | None = None
@@ -319,7 +349,11 @@ class Evidence(Modelo):
 
     @model_validator(mode="after")
     def _coherente(self) -> Self:
-        if self.char_end - self.char_start != len(self.quote):
+        if (self.char_start is None) != (self.char_end is None):
+            raise ValueError("char_start y char_end van juntos")
+        if self.char_start is None and self.region_id is None:
+            raise ValueError("una evidencia necesita posiciones de texto o una región visual")
+        if self.char_start is not None and self.char_end - self.char_start != len(self.quote):
             raise ValueError("la longitud de quote debe coincidir con sus posiciones")
         return self
 
@@ -386,6 +420,7 @@ class KnowledgeBatch(Modelo):
     chunk_ids_pending: list[ObjId] = Field(default_factory=list)
     chunk_ids_failed: list[ObjId] = Field(default_factory=list)
     referenced_entity_ids: list[ObjId] = Field(default_factory=list, description="Entidades ya publicadas en la bóveda a las que se refiere el lote.")
+    referenced_chunk_ids: list[ObjId] = Field(default_factory=list, description="Fragmentos de lotes anteriores de la bóveda citados como evidencia (contexto previo).")
     mentions: list[Mention] = Field(default_factory=list)
     entities: list[Entity] = Field(default_factory=list)
     identity_operations: list[IdentityOperation] = Field(default_factory=list)

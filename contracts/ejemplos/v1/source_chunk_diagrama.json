@@ -17,13 +17,7 @@
   "language": "und",
   "char_start": 0,
   "char_end": 0,
-  "offset_map": [
-    {
-      "chunk_start": 0,
-      "chunk_end": 1,
-      "region_id": "reg:boveda-ejemplo:d7710e036d5a6c543f8e3cf23408e7f4"
-    }
-  ],
+  "offset_map": [],
   "source_kind": "diagram",
   "visual_regions": [
     {

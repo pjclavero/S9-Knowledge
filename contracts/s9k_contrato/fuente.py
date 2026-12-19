@@ -91,6 +91,12 @@ class OffsetSpan(Modelo):
     source_start: int | None = Field(default=None, ge=0, description="Posición en el texto original (antes de normalizar), si existe.")
     source_end: int | None = Field(default=None, ge=0)
 
+    @model_validator(mode="after")
+    def _coherente(self) -> Self:
+        if self.source_start is not None and self.source_end is not None and self.source_end < self.source_start:
+            raise ValueError("source_end no puede ser menor que source_start")
+        return self
+
 
 class OcrInfo(Modelo):
     engine: str
@@ -125,7 +131,7 @@ class SourceChunk(Modelo):
     language: str = Field(pattern=r"^([a-z]{2,3}(-[A-Za-z0-9]{2,8})*|und)$", description="BCP 47 o 'und'.")
     char_start: int = Field(ge=0, description="Inicio en el texto normalizado del documento.")
     char_end: int = Field(ge=0)
-    offset_map: list[OffsetSpan] = Field(min_length=1)
+    offset_map: list[OffsetSpan] = Field(default_factory=list, description="Vacío solo si text está vacío (fragmento puramente visual).")
     source_kind: SourceKind
     ocr: OcrInfo | None = None
     visual_regions: list[VisualRegion] = Field(default_factory=list)
@@ -147,8 +153,13 @@ class SourceChunk(Modelo):
             if span.chunk_start != cursor or span.chunk_end <= span.chunk_start:
                 raise ValueError("offset_map debe cubrir text de forma contigua desde 0")
             cursor = span.chunk_end
-        if self.text and cursor != len(self.text):
+        if cursor != len(self.text):
             raise ValueError("offset_map debe cubrir todo text")
+        if self.source_ref.pages:
+            fuera = [s.page for s in self.offset_map if s.page is not None and s.page not in self.source_ref.pages]
+            fuera += [r.page for r in self.visual_regions if r.page is not None and r.page not in self.source_ref.pages]
+            if fuera:
+                raise ValueError(f"páginas fuera de source_ref.pages: {fuera}")
         if self.source_kind == SourceKind.ocr and self.ocr is None:
             raise ValueError("un fragmento OCR necesita ocr")
         if self.source_kind in (SourceKind.image, SourceKind.diagram) and not self.visual_regions:
@@ -158,6 +169,7 @@ class SourceChunk(Modelo):
         # Aislamiento: todo id del fragmento pertenece a su bóveda.
         ids = [self.document_id, self.chunk_id, self.run_id, self.job_id]
         ids += [r.region_id for r in self.visual_regions]
+        ids += [s.region_id for s in self.offset_map if s.region_id]
         if self.prior_context:
             ids += self.prior_context.previous_chunk_ids + self.prior_context.known_entity_ids
         ajenos = [i for i in ids if vault_de(i) != self.vault_id]

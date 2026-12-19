@@ -28,7 +28,7 @@ Un fallo comprobado de infraestructura durante H1 o H2 se retoma desde el checkp
 ## 3. Corpus
 
 - **Manifiesto inmutable** por partición: `vault_id`, documento y hash, páginas o fragmentos delimitados, idioma, modalidad, ámbito, volumen y tiempo estimados, versión del gold, del comparador y de los criterios.
-- **Ámbitos:** rol, novela, historia y documentación de mundo real, y documentación de mundo ficticio, con casos difíciles repartidos: alias, homónimos, negación, dirección, atributos, cronología, discrepancia entre fuentes y reglas con condiciones (tabla de v1 §8.1).
+- **Cuatro ámbitos** (v1 §1.4 y §8.1): rol, novela, historia y documentación de mundos reales o ficticios, con casos difíciles repartidos: alias, homónimos, negación, dirección, atributos, cronología, discrepancia entre fuentes y reglas con condiciones (tabla de v1 §8.1).
 - **Modalidades:** texto, PDF con texto, PDF escaneado e imagen o dibujo con hechos comprobables (obligatorias en H2; en H1, si caben).
 - Las páginas se fijan **antes** de ejecutar, nunca después de ver resultados. El mismo documento en PDF y en TXT no cuenta dos veces.
 - Solo documentos disponibles legalmente. **Los documentos no se suben al repositorio**: en él van solo manifiestos y hashes (DT-08).
@@ -56,9 +56,13 @@ Material de la validación del 17-18 de diciembre (7 bóvedas, 25 documentos), s
 
 ### 3.2 Particiones
 
-- **Calibración (visible para A):** el material ya expuesto en la evaluación de diciembre, es decir, `los-tres-mosqueteros` y su gold complementario, `cyberpunk-2077` y `el-principito`, y los pasajes q1 y q2 de `don-quijote`.
-- **Reservada (solo B):** el resto del material de diciembre tras su revisión humana (DP-13) **más material nuevo** que cubra los ámbitos y modalidades que faltan (DP-14). Lo derivado de diciembre se informa aparte como «semirreservado», porque ya se expuso a un evaluador IA. H1 y H2 deben incluir material nuevo realmente no visto.
-- El manifiesto de calibración se versiona en `evaluation/`. El reservado lo custodia B fuera del repositorio y en el repositorio solo figura su **compromiso**: el SHA-256 del manifiesto y del gold. Así A no ve qué documentos son, y nadie puede cambiarlos después sin que se note.
+Todo el material de diciembre ya está expuesto: lo procesó el motor anterior, lo juzgó un evaluador IA y sus nombres de documento figuran en el repositorio público (manifiesto de la línea base). Por eso **no puede ser el reservado**.
+
+- **Calibración (visible para A):** el material de diciembre que tras la revisión humana resulte válido, con prioridad para `los-tres-mosqueteros` (menciones exhaustivas y negativos tipados), `don-quijote`, `corona-de-aragon` (único escaneado) y `mundo-de-tinieblas`. `cyberpunk-2077` solo tras reanotarla; `el-principito`, solo como calibración interna, fuera de cualquier entrega, por ser obra protegida.
+- **Diciembre de control (solo B):** B puede reservarse parte del material de diciembre para detectar sobreajuste a la calibración. Se informa aparte y **nunca cuenta como material no visto**.
+- **Reservada (solo B):** **material nuevo** que no ha visto ningún motor ni evaluador, que cubra los cuatro ámbitos y las modalidades que faltan (DP-14): rol real, documentación de mundo real no histórica, un escaneado de más páginas e imagen o dibujo. H1 y H2 se califican sobre ella.
+- El manifiesto de calibración puede versionarse en `evaluation/`. Del reservado, en el repositorio solo figura su **compromiso**: el SHA-256 del manifiesto y del gold. Ni los nombres ni los documentos ni el gold se publican, así que A no sabe qué documentos son y nadie puede cambiarlos sin que se note.
+- **Ningún gold se versiona** en el repositorio, tampoco el de calibración: contiene citas de obras de terceros (DT-08). En el repositorio van su formato y sus hashes.
 - Los emparejamientos y juicios de diciembre (`evaluacion/` de aquella carpeta) quedan fuera del alcance del Equipo A.
 
 ### 3.3 Calendario de congelación
@@ -66,7 +70,7 @@ Material de la validación del 17-18 de diciembre (7 bóvedas, 25 documentos), s
 v1 §6.2 B01 exige fijar manifiesto y comparador **antes de recibir resultados de A**. Con la orden de B01 §17, B prepara el corpus en paralelo con B02:
 
 1. **B01 (este bloque):** auditoría, partición, formato del gold, método de anotación y especificación del comparador.
-2. **Antes de que A entregue resultados de B02:** B congela la calibración (manifiesto, gold y comparador, con versión y hash) y deposita el compromiso del reservado.
+2. **Antes de que A entregue resultados de B02:** B congela la calibración (manifiesto, gold y comparador, con versión y hash) y deposita el compromiso de lo que ya tenga del reservado.
 3. **Antes de H1:** reservado completo y revisado. Si falta, H1 no se ejecuta con ese ámbito y lo declara N/A con motivo (`CRITERIOS_DE_ACEPTACION.md` §1).
 
 ## 4. Gold

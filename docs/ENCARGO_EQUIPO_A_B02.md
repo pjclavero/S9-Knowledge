@@ -16,13 +16,15 @@ Demostrar con datos reales si un motor genérico, con Graphiti como candidato, c
 
 ## 3. Qué hacer
 
+0. **Revisar el contrato** (v1 §6.3) y pedir por `CONTRATO.md` §4, en una PR separada, lo que impida implementarlo. Mientras B entrega los `SourceChunk` de calibración (su primer hito), trabaja con los ejemplos de `contracts/ejemplos/v1/` y con fragmentos sintéticos propios.
 1. **Verificar Graphiti** (`graphiti-core==1.0.1`) en un entorno virtual dentro de tu worktree. Comprueba G1 a G11 con su API pública, la telemetría desactivada y los tres clientes explícitos (generación, embeddings y reranker). El almacén de candidatos es el que fije DP-12. Si DP-11 o DP-12 no están resueltas, detente en este paso y avisa.
 2. **Implementar `KnowledgeEngine`** en `engine/` (`process(chunks, context) -> KnowledgeBatch`):
    - un episodio por fragmento y un `group_id` por bóveda y configuración;
    - conversión del resultado de Graphiti en menciones, entidades, operaciones de identidad, afirmaciones, eventos y evidencias del contrato;
    - **anclaje por código**: cada hecho apunta a una cita exacta del fragmento; si no se encuentra, el hecho no es `sustentado` (G1);
    - polaridad, modalidad y atribución (G2); etiquetas en castellano (G4); tiempo tal como lo documenta la fuente (G5);
-   - **verificación de soporte** focalizada: la evidencia sostiene sujeto, predicado, objeto, dirección y polaridad; solo entonces `sustentado`, y `auto_accepted` solo si cumple tu política;
+   - **verificación de soporte** focalizada: la evidencia sostiene sujeto, predicado, objeto, dirección y polaridad; solo entonces `sustentado`. Solo se publica lo que cumple `es_publicable` (sustentado y `auto_accepted`): lo sustentado sin aceptar queda en revisión pendiente y cuenta como no publicado en H1;
+   - lo que solo aparece en una imagen o dibujo se ancla a su región visual; si procede de una descripción de visión, lo verifica un método distinto del modelo que la generó;
    - presupuesto: plazo del `EngineContext`, concurrencia 1 hacia Ollama, respuesta truncada → subdividir o reanudar de forma acotada, `parcial` con pendientes cuando no alcanza;
    - métricas `Usage` reales (llamadas, tokens, segundos, carga en frío aparte).
 3. **Validar** cada lote con `validar_lote(batch, chunks)`: cero violaciones es requisito para entregar.

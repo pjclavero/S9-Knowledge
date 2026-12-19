@@ -109,16 +109,24 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Dependencias declaradas de integración
+      - name: Dependencias declaradas de integración y evaluación
         run: |
           python -m pip install ./contracts
-          for f in integration/requirements*.txt integration/requirements*.lock; do
+          for f in integration/requirements*.txt integration/requirements*.lock evaluation/requirements*.txt evaluation/requirements*.lock; do
             [ -f "$f" ] && python -m pip install -r "$f"
           done
           python -m pip install pytest
-      - name: Pruebas de integración (0 pruebas recogidas = rojo)
+      - name: Pruebas de integración y del evaluador (0 pruebas recogidas = rojo)
         # Las pruebas con Neo4j real se añaden en B06 como servicio del job (T04).
-        run: python -m pytest integration -q -p no:cacheprovider
+        # Cada directorio existente debe recoger pruebas: un evaluador sin calibración no pasa.
+        run: |
+          for d in integration evaluation; do
+            if [ -d "$d" ] && git ls-files --error-unmatch "$d" >/dev/null 2>&1 && find "$d" -name '*.py' | grep -q .; then
+              python -m pytest "$d" -q -p no:cacheprovider
+            else
+              echo "$d: sin código Python todavía"
+            fi
+          done
 
   # ------------------------------------------------------------ Grupo 4
   web:

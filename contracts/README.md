@@ -22,21 +22,24 @@ Contrato ejecutable entre el Equipo A (motor) y el Equipo B (integración y acep
 | §9 | Afirmaciones | `Claim`: sujeto, predicado (código y etiqueta castellana), objeto **o** valor tipado, dirección, polaridad, modalidad, atribución, tiempo, evidencias y `Decision` con `SupportCheck`. Predicados genéricos prohibidos |
 | §10 | Almacenamiento y publicación | `publicacion.py`: `KnowledgeWriter` (escritor único de B), `PublicationReceipt`, `Correction`, `clave_logica_afirmacion` (idempotencia) y las etiquetas reservadas de Graphiti. Véase DT-12 |
 | §11 | Proveedores de IA | `proveedores.py`: `ProviderConfig`, `puede_enviar` (política de privacidad), `GenerativeModel`, `EmbeddingModel`, `VisionModel`, `Reranker`, `ProviderSet` y `PERFIL_INICIAL` |
-| §12 | Ejecución y progreso | `ejecucion.py`: `JobProgress` (estados honestos, plazo de 7200 s, continuación), `Checkpoint` y `JobOperation` (reanudar, reprocesar) |
-| §13 | Web | `web.py`: `VaultSummary`, `EntityCard`, `ClaimView`, `EvidenceView`, `GraphView`, `TreeNode`, `TimelineItem` y `AuditEntry`; además `JobProgress`, `Issue`, `ProviderConfig` y `Correction` |
+| §12 | Ejecución y progreso | `ejecucion.py`: `JobProgress` (estados honestos, plazo de 7200 s, continuación), `DocumentProgress` (estado por documento), `Checkpoint` y `JobOperation` (reanudar, reprocesar) |
+| §13 | Web | `web.py`: `VaultSummary`, `DocumentView`, `EntityCard`, `ClaimView` (con estado publicado: vigente, reemplazada o retractada), `EvidenceView`, `GraphView`, `TreeNode`, `TimelineItem` y `AuditEntry`; además `JobProgress`, `Issue`, `ProviderConfig` y `Correction` |
 | §14 | Contrato ejecutable | Este paquete: versión, esquemas, DTO, validación (`validacion.py`), errores (`errores.py`), identificadores (`ids.py`), ejemplos y pruebas |
 | v1 §5.1 | Frontera del motor | `motor.py`: `KnowledgeEngine.process(chunks, context) -> KnowledgeBatch`, `EngineContext`, `CandidateLookup` y `EngineSettings` |
 
 ## 3. Reglas que el contrato impone
 
 - **Aislamiento:** todo id lleva su bóveda (`<prefijo>:<bóveda>:<hash>`, `ids.py`). Un id ajeno es una violación `AISLAMIENTO_BOVEDA`.
-- **Evidencia:** solo `sustentado` se publica. Requiere al menos una evidencia con el anclaje comprobado por código (`anchor_verified`) **y** que se haya comprobado que sustenta la afirmación completa (`support.verdict = sustenta`). Una cita presente no basta.
+- **Evidencia:** solo `sustentado` puede publicarse. Requiere al menos una evidencia con el anclaje comprobado por código (`anchor_verified`) **y** que se haya comprobado que sustenta la afirmación completa (`support.verdict = sustenta`). Una cita presente no basta. El anclaje es al texto del fragmento o, para imágenes y dibujos, a una región visual; lo que procede de una descripción de visión lo verifica un método distinto del modelo que la generó.
+- **Publicación:** regla única `es_publicable`: sustentado **y** (aceptado automáticamente por el motor **o** confirmado por una persona). Lo sustentado sin aceptar queda en revisión pendiente y no cuenta como publicado.
+- **Extremos:** un hecho publicable solo apunta a entidades publicables del lote o ya publicadas (`referenced_entity_ids`).
 - **Mención ≠ identidad ≠ afirmación.** Una mención no resuelta se conserva sin inventar una identidad.
 - **Ontología abierta:** tipo o predicado nuevo con código estable y `label_es`; `is_new` lo marca.
 - **Castellano:** etiquetas visibles en castellano; nombres propios y citas en original.
 - **Estados honestos:** «completo» exige todos los fragmentos procesados; el plazo agotado produce «parcial» con pendientes.
 - **Privacidad:** `reservado` nunca sale a un proveedor externo.
-- `validar_lote(batch, chunks)` aplica todo lo que el esquema no puede expresar. A la ejecuta antes de entregar y B antes de publicar.
+- `validar_lote(batch, chunks)` aplica todo lo que el esquema no puede expresar. A la ejecuta antes de entregar y B antes de publicar. `cargar_lote(datos)` convierte un JSON en lote con los códigos `VERSION_INCOMPATIBLE` y `ESQUEMA_INVALIDO`.
+- **Autoridad:** los DTO y `validar_lote`. Los JSON Schema son solo estructurales y sirven a herramientas externas; no expresan las reglas entre campos.
 
 ## 4. Uso
 
@@ -52,7 +55,7 @@ Los equipos instalan el paquete (`pip install -e contracts`) y lo importan como 
 
 ## 5. Versionado y cambios
 
-Versionado semántico (DT-11). Cada objeto lleva `schema_version` y la implementación rechaza un MAJOR distinto del suyo.
+Versionado semántico (DT-11). Los objetos de intercambio llevan `schema_version` y la implementación rechaza un MAJOR distinto del suyo. Como los DTO prohíben campos desconocidos, un MINOR obliga a actualizar productor y consumidor a la vez; ambos usan el mismo paquete de `main`, así que basta con incorporar `main`.
 
 - **MAJOR:** cambio incompatible (campo obligatorio nuevo, renombrado, cambio de significado).
 - **MINOR:** campo opcional, valor de enumeración o código de error nuevos.
@@ -64,7 +67,7 @@ Un cambio lo solicita el equipo propietario de la materia (`docs/RESPONSABILIDAD
 
 | Versión | Fecha | Cambio |
 |---|---|---|
-| 1.0.0 | 19-12-2026 | Versión inicial (B01) |
+| 1.0.0 | 19-12-2026 | Versión inicial (B01), con las correcciones de su revisión independiente |
 
 ## 6. Plan de integración
 

@@ -20,7 +20,7 @@ Solo hechos verificados, con fecha. Lo mantiene el organizador. Última actualiz
   - `strict` y `enforce_admins` activos;
   - PR obligatoria y conversaciones resueltas;
   - sin force-push ni borrado.
-- Contrato ejecutable v1 en `contracts/` (rama de B01): 26 pruebas T01 en verde; ocho mutaciones del validador detectadas.
+- Contrato ejecutable v1 en `contracts/` (rama de B01): 50 pruebas T01 en verde y 20 mutaciones detectadas. Revisión independiente única: NO CONFORME con 1 bloqueante y 24 hallazgos más, todos corregidos en la misma PR.
 
 ## 3. Línea de partida medida (validación integral del 17-18 de diciembre de 2026)
 

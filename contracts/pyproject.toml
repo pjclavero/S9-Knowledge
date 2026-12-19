@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = ["pydantic>=2.7,<3"]
 
 [project.optional-dependencies]
-pruebas = ["pytest>=8", "jsonschema>=4.21"]
+pruebas = ["pytest>=9.0.3", "jsonschema>=4.21"]
 
 [tool.setuptools]
 packages = ["s9k_contrato"]

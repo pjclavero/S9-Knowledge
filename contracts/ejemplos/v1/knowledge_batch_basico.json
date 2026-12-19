@@ -229,7 +229,7 @@
         "reason_code": "correferencia_contextual",
         "reason_es": "Único antecedente femenino compatible.",
         "decided_by": "motor",
-        "auto_accepted": false,
+        "auto_accepted": true,
         "support": {
           "method": "modelo",
           "verdict": "sustenta",

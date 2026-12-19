@@ -91,6 +91,12 @@
       "title": "Objects Not Published",
       "type": "integer"
     },
+    "objects_pending_review": {
+      "description": "Sustentados sin aceptación automática ni confirmación humana.",
+      "minimum": 0,
+      "title": "Objects Pending Review",
+      "type": "integer"
+    },
     "published_at": {
       "format": "date-time",
       "title": "Published At",
@@ -109,6 +115,11 @@
       "title": "Rejected",
       "type": "array"
     },
+    "schema_version": {
+      "pattern": "^1\\.\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
     "state": {
       "$ref": "#/$defs/PublicationState"
     },
@@ -120,6 +131,7 @@
     }
   },
   "required": [
+    "schema_version",
     "receipt_id",
     "batch_id",
     "vault_id",
@@ -129,6 +141,7 @@
     "claims_written",
     "claims_unchanged",
     "claims_superseded",
+    "objects_pending_review",
     "objects_not_published",
     "graph_revision",
     "published_at"

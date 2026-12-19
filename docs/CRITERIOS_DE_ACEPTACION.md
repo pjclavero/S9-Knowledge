@@ -16,7 +16,7 @@ Cómo se cuentan TP, FP y FN, qué es una coincidencia y cómo se forma el corpu
 | Cronología | 75 % | 60 % | ≈ 66,7 % |
 | Conocimiento aceptado automáticamente | **98 %** | se mide la **cobertura final** (§2) | — |
 
-- Se aplican **al conjunto y a cada ámbito** suficientemente representado (rol, novela, historia, mundo real, mundo ficticio). Un promedio global no aprueba un ámbito fallido.
+- Se aplican **al conjunto y a cada uno de los cuatro ámbitos** de v1 §1.4 suficientemente representado (rol, novela, historia y documentación de mundos reales o ficticios). Un promedio global no aprueba un ámbito fallido.
 - Una categoría sin gold suficiente es **N/A con motivo**, y se completa el corpus antes de congelarlo. Un criterio obligatorio no evaluable **impide aceptar**.
 - **No se acepta una precisión elevada obtenida descartando casi todo o enviándolo a revisión humana** (DO-06, orden de ratificación). Por eso los mínimos de recobrado se exigen sobre el conocimiento **finalmente publicado** (§2).
 
@@ -29,10 +29,10 @@ Cada métrica se calcula en cada etapa. Así se ve dónde se pierde el conocimie
 | E1 · Extraído | Todo lo que propone el motor (`KnowledgeBatch`, cualquier estado) | Lote del motor | Diagnóstico: techo de recobrado |
 | E2 · Resuelto y validado | Objetos `sustentado` del lote, con identidad resuelta y evidencia comprobada | Lote del motor | Diagnóstico: coste de la validación |
 | E3 · Aceptado automáticamente | Subconjunto de E2 con `auto_accepted = true` | Lote del motor y recibo del escritor | **Precisión ≥ 98 %** y cobertura |
-| E4 · Persistido en Neo4j | Lo que el escritor canónico confirma (`PublicationReceipt`) | Consulta al grafo canónico | **Umbrales del §1** (H2) |
+| E4 · Persistido en Neo4j | Lo que el escritor canónico confirma (`PublicationReceipt`): solo lo que cumple `es_publicable` (sustentado y aceptado automáticamente o confirmado por una persona) | Consulta al grafo canónico | **Umbrales del §1** (H2) |
 | E5 · Disponible en la web | Lo que muestran las vistas de la web (`EntityCard`, `GraphView`…) | Vistas de la web | **Umbrales del §1** (H2) y 0 divergencias con E4 |
 
-- **H1** mide E1, E2 y E3, y calcula E4 como «lo que se publicaría»: los objetos `sustentado` que superan la validación común (`validar_lote`), sin escribir en el Neo4j de producción.
+- **H1** mide E1, E2 y E3, y calcula E4 como «lo que se publicaría»: los objetos que cumplen `es_publicable` en lotes sin violaciones de `validar_lote`, sin escribir en el Neo4j de producción. Como en H1 no hay revisión humana, E4 de H1 coincide con E3.
 - **H2** mide las cinco etapas sobre la instalación real.
 - **Cobertura final del conocimiento aceptado automáticamente** = hechos gold encontrados en E3 / hechos gold. Se informa siempre, por categoría y ámbito, junto con la fracción de E4 que procede de la aceptación automática.
 - Lo que queda **en revisión humana pendiente cuenta como no publicado** (FN si está en el gold). En la medición no se simula una revisión humana.

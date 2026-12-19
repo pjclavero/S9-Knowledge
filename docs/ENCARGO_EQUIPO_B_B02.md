@@ -22,13 +22,18 @@ Sin desplegar nada, sin escribir en Neo4j y sin integrar Graphiti.
 
 ## 3. Qué hacer
 
+### 3.0 Primer paso y primer hito
+
+1. Revisar el contrato (v1 §6.3) y pedir por `CONTRATO.md` §4, en una PR separada, lo que impida implementarlo.
+2. **Primer hito, antes de cualquier otra tarea:** entregar a A los `SourceChunk` del material de calibración (texto y PDF con texto como mínimo), fuera del repositorio y con sus hashes. A depende de ello para medir en B02. Si una modalidad no está lista, se entrega lo disponible y se declara lo que falta.
+
 ### 3.1 Corpus y gold
 
 1. Fijar el **formato del gold** como JSON Schema en `evaluation/esquemas/gold-v1.schema.json`, con lo que exige `PLAN_DE_PRUEBAS.md` §4.1: exhaustividad declarada, polaridad, página, negativos estructurados, pesos y procedencia.
 2. Convertir los `esperado.json` de diciembre a ese formato **sin cambiar su contenido**. Lo que falta queda marcado como pendiente de anotar.
 3. Organizar la **revisión humana** del gold según DP-13 y añadir el material nuevo según DP-14.
-4. **Calibración:** congelar manifiesto, gold y comparador con versión y hash en `evaluation/manifiestos/`, antes de que A entregue resultados de B02. Entregar a A sus `SourceChunk`, nunca el gold.
-5. **Reservado:** custodiarlo fuera del repositorio y depositar en él solo su compromiso (SHA-256 del manifiesto y del gold) antes de H1. Ni el material ni los emparejamientos de diciembre llegan a A.
+4. **Calibración:** congelar manifiesto, gold y comparador con versión y hash antes de que A entregue resultados de B02. En el repositorio solo van el formato del gold, los manifiestos y los hashes; **el gold se guarda fuera** (DT-08). Entregar a A sus `SourceChunk`, nunca el gold.
+5. **Reservado:** solo material nuevo (`PLAN_DE_PRUEBAS.md` §3.2). Custodiarlo fuera del repositorio y depositar en él solo su compromiso (SHA-256 del manifiesto y del gold) antes de H1, sin nombres de documento. Ni el material ni los emparejamientos de diciembre llegan a A.
 
 ### 3.2 Comparador (`evaluation/`)
 
@@ -80,13 +85,13 @@ Si al implementar el productor o el comparador encuentras un hueco o un error de
   - offsets verificables en las cuatro modalidades con documentos sintéticos;
   - política de privacidad en el `ProviderSet`.
 - **`evaluation/`:** las pruebas de calibración del comparador (los ocho errores).
-- **CI:** el grupo 3 debe quedar verde. Ninguna prueba del CI llama al modelo real ni usa documentos del corpus.
+- **CI:** el grupo 3 (que prueba `integration/` y `evaluation/`) debe quedar verde. Ninguna prueba del CI llama al modelo real ni usa documentos del corpus.
 
 ## 8. Entregables
 
 PR de `equipo-b/integracion` a `main` con:
 
-1. Formato del gold, gold de calibración convertido y revisado, y manifiestos con hashes.
+1. Formato del gold y manifiestos con los hashes del gold de calibración convertido y revisado. El gold, fuera del repositorio.
 2. Compromiso del reservado.
 3. Comparador calibrado.
 4. `BASELINE.md` completo.
