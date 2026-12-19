@@ -16,9 +16,11 @@ Estados posibles: `no iniciado` · `autorizado` · `en curso` · `en revisión` 
 | B05 | Atributos, eventos, cronología y evidencias | A | B04 | no iniciado |
 | B06 | Integración con Nextcloud, worker y Neo4j | B | H1 aprobado, contrato | no iniciado |
 | B07 | Web y administración | B | B06 | no iniciado |
-| B08 | Instalación definitiva en VM105 | B | B05, B07; SHA candidato | no iniciado |
-| B09 | Evaluación integral **H2** | B | B08 | no iniciado |
-| B10 | Retirada del motor anterior y cierre | A y B | H2 aprobado | no iniciado |
+| B08 | Instalación definitiva en VM110 (DO-13) | B | B05, B07; SHA candidato | no iniciado |
+| B09 | Evaluación integral **H2**, solo sobre VM110 | B | B08 | no iniciado |
+| B10 | Retirada del motor anterior, de los componentes anteriores y cierre | A y B | H2 aprobado | no iniciado |
+
+**Infraestructura (DO-13, 19-12-2026).** VM110 («S9-Knowledge») es la única máquina del proyecto. Hasta el 19-12-2026 la instalación definitiva estaba prevista en VM105 (DO-04). La **preparación de VM110** (usuarios por equipo, directorios del instalador, entorno común según el lock, modelos de SD-05 y montaje de Nextcloud en solo lectura) está **autorizada** y no adelanta B08. Los criterios de aceptación no cambian.
 
 ## 2. Fichas
 
@@ -71,7 +73,7 @@ Cada ficha tiene: requisitos (IDs de `CONTRATO.md`), responsable, dependencias, 
 - **Archivos:** en B02.4, A en `engine/` y B en `integration/` y `evaluation/`; la extensión del contrato, en una PR común coordinada por el organizador (`CONTRATO.md` §4).
 - **Pruebas:** T01 a T03 en CI según la especificación §12; las métricas semánticas solo cuentan con modelos y documentos reales.
 - **Criterios:** una sola arquitectura con responsabilidades exactas por biblioteca; capacidades nativas verificadas en código, separando lo medido de lo estimado; sin adaptaciones antes de aprobar B02.3; requisitos del producto intactos.
-- **Estado:** B02.1-B02.3 terminados; propuesta de A (PR #327) sustituida por la decisión del propietario DO-12, que cierra B02.3. **B02.4 en curso** desde el 19-12-2026. **Revisión:** B02.1-B02.3, conforme con observaciones (12 hallazgos corregidos).
+- **Estado:** B02.1-B02.3 terminados; propuesta de A (PR #327) sustituida por la decisión del propietario DO-12, que cierra B02.3. **B02.4 en curso** desde el 19-12-2026: contrato 1.1.0 integrado (PR #330, merge commit `eee0f85`), modelos aprobados (SD-05) y desarrollo y pruebas en VM110 (DO-13). **Revisión:** B02.1-B02.3, conforme con observaciones (12 hallazgos corregidos).
 
 ### B03 — Evaluación independiente H1
 - **Requisitos:** REQ-20, REQ-21 y todos los de calidad.
@@ -115,17 +117,17 @@ Cada ficha tiene: requisitos (IDs de `CONTRATO.md`), responsable, dependencias, 
 - **Criterios:** 100 % de etiquetas visibles en castellano; ninguna divergencia entre Neo4j y la web; ningún candidato mostrado como hecho.
 - **Estado:** no iniciado. **Commit/PR:** —. **Revisión:** —.
 
-### B08 — Instalación definitiva en VM105
-- **Requisitos:** REQ-16, REQ-17, REQ-19. **Responsable:** B. **Depende de:** B05 y B07, y un SHA candidato único.
+### B08 — Instalación definitiva en VM110
+- **Requisitos:** REQ-16, REQ-17, REQ-19. **Responsable:** B. **Depende de:** B05 y B07, y un SHA candidato único. Ubicación según DO-13 (hasta el 19-12-2026, VM105).
 - **Archivos:** `deploy/`.
-- **Entregables:** instalación con el instalador oficial; registro del commit instalado, la salud de los servicios, el worker, el proveedor y la conectividad; configuración de Nextcloud y del proxy conservada.
-- **Autorización expresa del propietario antes de tocar VM105.**
+- **Entregables:** instalación con el instalador oficial, que funciona en cualquier Linux compatible sin depender del VMID; registro del commit instalado, la salud de los servicios, el worker, el proveedor y la conectividad; conexión a Nextcloud y proveedores de IA configurados desde la web. Con la instalación verificada, cambio del destino de S9-Knowledge en el proxy de VM104 a VM110.
+- **Autorización expresa del propietario antes de la instalación definitiva y antes de cambiar el proxy.** Antes de B08 se resuelve la excepción de SD-06 o se pide decisión expresa.
 - **Pruebas:** verificación del instalador, salud de los servicios, login autenticado por la URL externa (sin guardar credenciales).
 - **Criterios:** instalado el mismo SHA candidato; servicios ajenos, router y Nextcloud intactos; sin backups automáticos.
 - **Estado:** no iniciado. **Commit/PR:** —. **Revisión:** —.
 
 ### B09 — Evaluación integral H2
-- **Requisitos:** todos. **Responsable:** B. **Depende de:** B08.
+- **Requisitos:** todos. **Responsable:** B. **Depende de:** B08. Solo sobre la instalación de VM110.
 - **Archivos:** `evaluation/` (código e informe; los datos reservados fuera del repo).
 - **Entregables:** H2 según v1 §7 P4, pasos 1 a 9, iniciado desde la web; informe único de aceptación (v1 §8.5).
 - **Pruebas:** T07, T08 y T09.
@@ -135,7 +137,7 @@ Cada ficha tiene: requisitos (IDs de `CONTRATO.md`), responsable, dependencias, 
 
 ### B10 — Retirada del motor anterior y cierre
 - **Requisitos:** REQ-15, REQ-17. **Responsable:** B (retirada y operación) y A (documentación del núcleo). **Depende de:** H2 aprobado.
-- **Entregables:** desactivar las rutas de ejecución de la V3 en VM105; retirar los componentes propios sin uso demostrado, SilverBullet incluido si procede, con autorización; manual web; versión, URL y límites demostrados. Sin una nueva ola de funcionalidades.
+- **Entregables:** desactivar las rutas de ejecución de la V3 en VM105 y retirar allí los restos exclusivos de S9-Knowledge, tras verificar su sustitución en VM110 (VM105 conserva sus servicios compartidos); retirar los componentes propios sin uso demostrado, SilverBullet incluido si procede, con autorización; manual web; versión, URL y límites demostrados. Sin una nueva ola de funcionalidades.
 - **Archivos:** `deploy/` (retirada), `docs/` (manual y estado), `engine/` (documentación del núcleo).
 - **Pruebas:** repetir solo las comprobaciones de H2 afectadas por la retirada; verificar que la web y el worker siguen sanos.
 - **Criterios:** ningún runtime de la V3 activo; ningún servicio ajeno tocado; Git conserva la historia; sin backups ni segundo motor.

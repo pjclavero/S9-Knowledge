@@ -44,9 +44,9 @@ R = responsable de ejecutar · A = aprueba · C = consultado · I = informado
 | B03 / H1 | Revisa | C (diagnóstico) | R | A |
 | B04, B05 | Revisa | R | C | I |
 | B06, B07 | Revisa | C (adaptador) | R | I |
-| B08 | Revisa | C | R | A (autoriza VM105) |
+| B08 | Revisa | C | R | A (autoriza la instalación en VM110 y el cambio del proxy; DO-13) |
 | B09 / H2 | Revisa | C | R | A |
-| B10 | Revisa | R (documentación del núcleo) | R (retirada) | A |
+| B10 | Revisa | R (documentación del núcleo) | R (retirada, incluidos los restos exclusivos en VM105) | A |
 
 ## 4. Accesos por equipo (inventario de accesos, v1 §7 P1)
 
@@ -55,9 +55,10 @@ Ningún acceso implica credenciales en el repositorio. Las credenciales se entre
 | Recurso | Equipo A | Equipo B | Organizador |
 |---|---|---|---|
 | Repositorio | Su rama y su worktree | Su rama y su worktree | `main` por PR, protecciones y etiquetas |
-| API de Ollama (servidor de IA) | Solo consumo, con presupuesto (DP-15) | Solo consumo | Lectura de inventario |
+| VM110, máquina del proyecto (DO-13) | Su propio usuario: desarrollo y pruebas; entorno común y modelos en solo lectura; **sin acceso por permisos** al material reservado | Su propio usuario: desarrollo, pruebas, evaluación y custodia del reservado; instalación definitiva solo en B08, con autorización | Preparación de la máquina (autorizada el 19-12-2026) y coordinación del cerrojo de tareas pesadas |
+| API de Ollama (ia-server) | Solo consumo, con presupuesto (DP-15) | Solo consumo | Lectura de inventario |
 | Material de calibración | Como `SourceChunk` entregados por B | Completo | Completo |
 | Material reservado, gold y emparejamientos de diciembre | **Ninguno** | Custodia | Lectura para auditar |
-| VM105 (instalación y Neo4j) | Ninguno | Lectura hasta B08; escritura solo con autorización en B08 y B10 | Ninguno sin autorización |
-| Nextcloud | Ninguno | Lectura (rclone en solo lectura) desde B06 | Ninguno |
-| Router, VM104 e hipervisor | Ninguno | Ninguno | Ninguno |
+| VM105 (instalación anterior y Neo4j de producción) | Ninguno | Ninguno; en B10, retirada de los restos exclusivos de S9-Knowledge con autorización. *Hasta el 19-12-2026: lectura hasta B08 y escritura con autorización en B08 y B10* | Ninguno sin autorización |
+| Nextcloud (NextS9) | Ninguno | Lectura con el usuario de servicio (rclone en solo lectura, sin `--allow-other`, montado en VM110) | Ninguno |
+| Router, VM104 e hipervisor | Ninguno | Ninguno; en B08, cambio del destino de S9-Knowledge en el proxy de VM104 con autorización | Ninguno |

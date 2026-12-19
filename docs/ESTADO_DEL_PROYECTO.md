@@ -9,12 +9,13 @@ Solo hechos verificados, con fecha. Lo mantiene el organizador. Última actualiz
 | B00 — Archivo, documentación y CI | **Aprobado** (DO-07) | #321, merge commit `9cf0e98` | Independiente: 19 hallazgos, corregidos |
 | B01 — Contrato técnico común | **Aprobado** (DO-11) | #323, merge commit `ddc60b6` | Independiente única: 25 hallazgos, corregidos |
 | B02.1-B02.3 — Selección de la arquitectura | **Cerrado** por decisión del propietario (DO-12): Stanza + LangExtract + Sentence Transformers. La propuesta anterior de A (#327) se conserva como antecedente en `SELECCION_MOTOR.md` | #327 (antecedente), #328 (especificación) | Independiente única de #327: conforme con observaciones, 12 hallazgos corregidos |
-| B02.4 — Implementación del motor integrado | **En curso** (A y B en paralelo) | Ramas `equipo-a/motor` y `equipo-b/integracion`; #325 (corpus de B) | — |
+| B02.4 — Implementación del motor integrado | **En curso** (A y B en paralelo). Contrato 1.1.0 integrado; SD-05 aprobada | Ramas `equipo-a/motor` y `equipo-b/integracion`; #325 (corpus de B); #330 (contrato 1.1.0) | — |
+| Preparación de VM110 (DO-13) | **Autorizada y realizada en lo descrito en §4.1**; no adelanta B08 | — | — |
 | B03-B10 | No iniciados | — | — |
 
 ## 2. Repositorio (verificado el 19-12-2026)
 
-- `main`: B00 integrado en `9cf0e98`, B01 en `ddc60b6`, la organización de B02 en `dfd8298`, la corrección del CI para Markdown (#326) en `ef4ffe8` y la especificación del motor integrado (#328) en `c57282b` (merge commits). Contiene `abea27e` (#319) y `8e63ee9` (#320). El CI de `main` está en verde. El commit de partida de las ramas de los equipos se registra al crearlas (ver más abajo).
+- `main`: B00 integrado en `9cf0e98`, B01 en `ddc60b6`, la organización de B02 en `dfd8298`, la corrección del CI para Markdown (#326) en `ef4ffe8` la especificación del motor integrado (#328) en `c57282b`, el cierre de B02.3 con la arquitectura integrada (#329) en `8e284ae` y el contrato 1.1.0 de B02.4 (#330) en `eee0f85` (merge commits). Contiene `abea27e` (#319) y `8e63ee9` (#320). El CI de `main` está en verde. El commit de partida de las ramas de los equipos se registra al crearlas (ver más abajo).
 - Archivo: etiqueta `v3-archivada` y 30 etiquetas `archivo-v3/*`. Ninguna rama se ha borrado. Detalle: [`legacy/v3/MANIFIESTO_ARCHIVO.md`](../legacy/v3/MANIFIESTO_ARCHIVO.md).
 - PR cerrados por obsoletos tras comprobar que su commit coincide con su etiqueta `archivo-v3/<rama>`: #146, #149, #156, #188, #190, #191, #201, #202, #209 y #299 (DP-06). Sigue abierta #322 (Dependabot del CI nuevo, `actions/checkout` 4→7), a revisar aparte.
 - Protección de `main` (DP-08):
@@ -37,16 +38,43 @@ Fuente: informe final de la validación integral (fuera del repositorio, DP-10),
 
 ## 4. Infraestructura
 
-**Ni B00 ni B01 han modificado infraestructura alguna.** No se han tocado VMs, VM105, VM104, Nextcloud, Neo4j, el servidor de IA ni el router. No se han instalado dependencias en servidores, ni descargado modelos, ni creado backups.
+**Antecedente (hasta el 19-12-2026). Ni B00 ni B01 han modificado infraestructura alguna.** No se han tocado VMs, VM105, VM104, Nextcloud, Neo4j, el servidor de IA ni el router. No se han instalado dependencias en servidores, ni descargado modelos, ni creado backups.
 
 B01 solo ha hecho lecturas:
 
 - consulta de inventario a la API de Ollama (`/api/version` y `/api/tags`);
 - comprobación de los hashes del material de diciembre, que sigue fuera del repositorio.
 
-Sigue pendiente retirar los restos de la validación de diciembre en VM105, en B08 (DP-09).
+Sigue pendiente retirar los restos de la validación de diciembre en VM105; desde DO-13 se hace en B10, junto con los demás restos exclusivos de S9-Knowledge, tras verificar su sustitución (DP-09).
 
-## 5. Bloqueo del servidor de IA (diagnóstico del 19-12-2026, solo lectura)
+### 4.1 Reorganización: VM110 como máquina del proyecto (DO-13, verificado el 19-12-2026)
+
+Preparación autorizada por el propietario el 19-12-2026. No es la instalación definitiva (B08).
+
+- **Máquina:** VM110, renombrada «S9-Knowledge», encendida; 6 vCPU, 8 GB de RAM y 80 GB de disco; Debian 13 con Python 3.13.5.
+- **Arranque:** reparado copiando el disco EFI desde un almacenamiento deshabilitado; los originales se conservan sin uso. El snapshot `base-limpia` **no** se restauró: solo existe en los discos antiguos, y el disco actual es esa base más restos inocuos del laboratorio.
+- **Usuarios:** un usuario de servicio y usuarios separados por equipo.
+- **Directorios:** la estructura del instalador V3 (`/opt/s9-knowledge`, `/etc/s9-knowledge`, `/var/lib/s9-knowledge`, `/var/log/s9-knowledge` y `/var/cache/s9-knowledge`), más un directorio de modelos compartidos y un entorno virtual común idéntico al lock.
+- **Modelos (SD-05):** trasladados con los hashes verificados (65 archivos); XLM-RoBERTa Large descargado. Stanza con correferencia funciona **sin red**, con un pico de unos 4,3 GB de memoria residente.
+- **Nextcloud:** montado en VM110 con el usuario de servicio, en solo lectura y sin `--allow-other`; 9 bóvedas visibles; el montaje sobrevive al reinicio.
+- **IA:** la API de Ollama de ia-server es accesible desde VM110.
+- **Producción:** la instalación de VM105 sigue activa y sin cambios hasta su sustitución.
+- **ia-server:** la caché duplicada de modelos se eliminó tras verificar la copia en VM110.
+- **Pendientes de B06-B08:** el manual de administración y el instalador nuevo todavía no existen en el árbol activo. El instalador debe funcionar en cualquier Linux compatible, sin depender del VMID.
+
+## 5. Bloqueo del servidor de IA
+
+### 5.1 Resuelto (19-12-2026)
+
+**Qwen 2.5 7B cargó por primera vez** tras una precarga controlada:
+- lectura secuencial del modelo a la caché de la VM: 63 s, a 73,7 MB/s;
+- carga: 261 s con contexto 4096; recarga con `num_ctx` 8192: 278,6 s;
+- en CPU, unos 12 tok/s de entrada y unos 6,5 tok/s de salida;
+- inferencia consumida: 4,5 s; **saldo de B02: unos 18,2 min** (DP-15).
+
+**Causa:** lecturas pequeñas sobre un disco virtual de alta latencia, en un almacenamiento compartido con el hipervisor, que estaba usando unos 8 GB de *swap*. Esas lecturas superaban el plazo de carga de Ollama. La lectura secuencial previa lo evita. El desarrollo y las pruebas pesadas de los equipos se trasladan a VM110 (DO-13), así que ya no compiten con el modelo en el mismo anfitrión.
+
+### 5.2 Antecedente: diagnóstico del 19-12-2026 (solo lectura), anterior a la resolución
 
 `qwen2.5:7b` no termina de cargar. Cuatro intentos fallidos:
 - dos del Equipo A, de 900 s cada uno, con unos 1,5 GB cargados de 4,7 GB;
@@ -64,11 +92,17 @@ Sigue pendiente retirar los restos de la validación de diciembre en VM105, en B
 - La carga lee los pesos con operaciones pequeñas sobre un disco con mucha latencia. Al no estar ya en la caché de páginas, no termina en el plazo de carga que Ollama aplica por defecto, de 5 min (sin verificar en su registro).
 - El desarrollo de los equipos se ejecuta en el **mismo anfitrión** (agentes, entornos virtuales, clones, descargas). Eso desaloja los pesos de la caché y compite por el disco, y además choca con v1 §3.4 («sin ejecución de código en ia02: solo consumir la API del modelo autorizada»).
 
-**Intervención que se propone al propietario** (requiere autorización, no se ha hecho nada):
+**Intervención que se propuso al propietario** (antes de la resolución de §5.1):
 1. Que el responsable de infraestructura revise el almacenamiento del disco virtual del servidor de IA en el hipervisor y el registro de Ollama.
 2. Precargar el modelo una vez con una lectura secuencial y mantenerlo residente durante las campañas (`keep_alive`).
 3. Decidir dónde se ejecuta el desarrollo y las pruebas pesadas de los equipos (PyTorch, Stanza y embeddings), para que no compitan con el modelo en ese anfitrión.
 
 ## 6. Próximo paso
 
-B02.4: implementación del motor integrado por A y B según [`IMPLEMENTACION_MOTOR_INTEGRADO.md`](IMPLEMENTACION_MOTOR_INTEGRADO.md) §11, pasos 1-3. La comprobación funcional conjunta con el modelo real depende de dos autorizaciones: los modelos nuevos (SD-05) y el desbloqueo del servidor de IA.
+B02.4: implementación del motor integrado por A y B según [`IMPLEMENTACION_MOTOR_INTEGRADO.md`](IMPLEMENTACION_MOTOR_INTEGRADO.md) §11, pasos 1-3, con el desarrollo y las pruebas en VM110. Las dos condiciones de la comprobación funcional conjunta con el modelo real ya se cumplen: los modelos están aprobados (SD-05) e instalados, y Qwen carga con precarga controlada (§5.1).
+
+Pendiente antes de B08:
+- resolver la excepción temporal de pip-audit para `orjson` (SD-06; revisión el 2027-01-31) o pedir decisión expresa;
+- revisar, antes de cualquier distribución, las dependencias GPL transitivas de stanza (`DECISIONES_TECNICAS.md` §6).
+
+*Antecedente:* hasta el 19-12-2026, la comprobación conjunta dependía de autorizar SD-05 y de desbloquear el servidor de IA.
