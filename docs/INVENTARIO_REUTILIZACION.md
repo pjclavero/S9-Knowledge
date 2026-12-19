@@ -40,7 +40,7 @@ Clasificación: **Conservar** (se reutiliza casi tal cual) · **Adaptar** (se re
 - `knowledge_v3/writer/idempotency.py`, `provenance.py`, `visibility.py`, `cypher.py` (etiquetas públicas).
 - `external_processing/http_safe.py` (`safe_urlopen`, `read_bounded`); `external_ai/security.py` (`assert_no_secrets`, `sanitize_request`).
 
-Antes de usar Graphiti, A comprueba qué hace ya la biblioteca, para no copiar a mano lo que esta resuelve (v1 §2.2).
+Antes de desarrollar nada, A comprueba qué hacen ya Stanza, LangExtract y Sentence Transformers, para no copiar a mano lo que resuelven (v1 §2.2). Qué se recupera, adapta o sustituye con la arquitectura de DO-12: [`IMPLEMENTACION_MOTOR_INTEGRADO.md`](IMPLEMENTACION_MOTOR_INTEGRADO.md) §9.
 
 ## 3. Núcleo que sustituye el Equipo A (todo en `data-engine/app/knowledge_v3/`)
 
