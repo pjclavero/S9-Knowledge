@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block title %}S9 Knowledge · Grafo{% endblock %}
+{% block head %}
+<!-- vis-network vendorizado (sin CDN): el visor funciona sin acceso a Internet.
+     Fichero: viewer/app/static/js/vendor/vis-network.min.js (v9.1.9). -->
+<script src="/static/js/vendor/vis-network.min.js"
+        integrity="sha384-yxKDWWf0wwdUj/gPeuL11czrnKFQROnLgY8ll7En9NYoXibgg3C6NK/UDHNtUgWJ"
+        crossorigin="anonymous"></script>
+{% endblock %}
+{% block body %}
+<div class="graph-toolbar">
+  <button type="button" class="btn" id="filters-toggle" aria-expanded="true" aria-controls="filters-panel">Filtros</button>
+  <span class="pill">Juego: <strong id="workspace-label">{{ etiqueta_workspace(workspace) }}</strong></span>
+  {#
+    Carril D · SELECTOR DE JUEGO del árbol. Es el MISMO formulario que el de la
+    barra superior (`/juego/select`, M-3): cambia el juego activo de la sesión
+    y vuelve aquí. No hay un segundo parámetro de ámbito: `/api/graph` sigue
+    consultando lo que resuelva la autoridad. Solo aparece con más de un juego.
+  #}
+  {% if request.state.user_juegos is defined and request.state.user_juegos and request.state.user_juegos | length > 1 %}
+  <form method="post" action="/juego/select" class="toolbar-field" data-role="selector-de-juego-grafo">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token | default(request.state.csrf_token, true) | default('') | e }}">
+    <input type="hidden" name="next" value="/graph">
+    <label for="juego_del_grafo">Ver juego</label>
+    <select id="juego_del_grafo" name="workspace" onchange="this.form.submit()">
+      {% for ws in request.state.user_juegos %}
+        <option value="{{ ws | e }}" {% if ws == workspace %}selected{% endif %}>{{ etiqueta_workspace(ws) | e }}</option>
+      {% endfor %}
+    </select>
+    <noscript><button type="submit" class="btn">Cambiar</button></noscript>
+  </form>
+  {% endif %}
+
+  <div class="search-box">
+    <label class="sr-only" for="search-input">Buscar entidad</label>
+    <input id="search-input" type="search" placeholder="Buscar entidad (tecla /)"
+           autocomplete="off" aria-describedby="search-help" aria-controls="search-results">
+    <ul id="search-results" class="search-results" hidden></ul>
+  </div>
+  <span id="search-help" class="sr-only">Escribe y pulsa Intro para centrar la primera coincidencia.</span>
+
+  <label class="toolbar-field" for="limit-select">Límite
+    <select id="limit-select">
+      <option value="100">100</option>
+      <option value="300" selected>300</option>
+      <option value="1000">1000</option>
+    </select>
+  </label>
+
+  {# Carril D · NAVEGACIÓN TEMPORAL. Vacío = estado vigente. El servidor
+     aplica el corte sobre lo ya autorizado (`app.graph_temporal`). #}
+  <form id="temporal-form" class="toolbar-field" data-role="navegacion-temporal">
+    <label for="fecha-input">A fecha de
+      <input type="date" id="fecha-input" name="a_fecha">
+    </label>
+    <label for="sesion-input">Hasta la sesión
+      <input type="number" id="sesion-input" name="hasta_sesion" min="0" step="1" style="width:5em;">
+    </label>
+    <button class="btn" type="submit">Ver</button>
+    <button class="btn" type="button" id="temporal-reset-btn">Hoy</button>
+  </form>
+
+  <button class="btn" type="button" id="fit-btn" title="Encajar el grafo en pantalla (tecla F)">Encajar</button>
+  <button class="btn" type="button" id="reset-btn" title="Quitar filtros y volver a la vista inicial">Reiniciar vista</button>
+  <button class="btn" type="button" id="reload-btn">Recargar</button>
+
+  <span class="graph-counters" aria-live="polite">
+    <span class="pill">Nodos: <strong id="counter-nodes">0</strong></span>
+    <span class="pill">Relaciones: <strong id="counter-edges">0</strong></span>
+  </span>
+</div>
+
+<div class="graph-layout">
+  <aside id="filters-panel" class="filters-panel" aria-label="Filtros del grafo">
+    <section class="filters-section">
+      <h3>Tipos de entidad</h3>
+      <div id="entity-type-filters" class="filter-list"></div>
+    </section>
+    <section class="filters-section">
+      <h3>Tipos de relación</h3>
+      <div id="relation-type-filters" class="filter-list"></div>
+    </section>
+    <section class="filters-section">
+      <h3>Visualización</h3>
+      <label class="filter-row" for="labels-toggle">
+        <input type="checkbox" id="labels-toggle" checked>
+        <span class="filter-label">Etiquetas de relación</span>
+      </label>
+      <label class="filter-row" for="isolated-toggle">
+        <input type="checkbox" id="isolated-toggle">
+        <span class="filter-label">Ocultar nodos sueltos</span>
+      </label>
+      <button type="button" class="btn" id="clear-filters-btn">Quitar filtros</button>
+    </section>
+    <section class="filters-section">
+      <h3>Leyenda</h3>
+      <ul id="graph-legend" class="graph-legend"></ul>
+    </section>
+  </aside>
+
+  <div class="graph-main">
+    <!-- `aria-live` va AQUI, no solo en los contadores: esta es la zona que
+         anuncia "cargando", "sin resultados" y los errores. Antes el test de
+         accesibilidad se conformaba con el `aria-live` de `.graph-counters`,
+         asi que este mensaje podia quedarse mudo sin que nada fallara. -->
+    <p id="graph-status" class="graph-status" role="status" aria-live="polite" aria-atomic="true" hidden></p>
+    <!-- Declaracion de parcialidad. `role="alert"` y no `status`: no es un
+         estado mas de carga, es una advertencia de que lo dibujado NO es el
+         grafo entero y que sacar conclusiones de su forma seria un error.
+         Va aqui arriba, pegado al lienzo, porque un aviso que hay que buscar
+         no es un aviso. -->
+    <p id="graph-partiality" class="graph-partiality" role="alert" aria-live="assertive" aria-atomic="true" hidden></p>
+    <div id="graph-canvas" role="application" aria-label="Grafo de conocimiento" tabindex="0"></div>
+  </div>
+
+  <aside id="side-panel" class="side-panel side-panel-closed" aria-label="Ficha del elemento seleccionado" aria-hidden="true">
+    <button id="side-panel-close" type="button" class="side-panel-close-btn" aria-label="Cerrar ficha">&#x2715;</button>
+    <div id="side-panel-body"></div>
+  </aside>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+  window.S9K_WORKSPACE = {{ workspace | tojson }};
+  window.S9K_GRAPH_LIMIT = {{ graph_limit | tojson }};
+  window.S9K_GRAPH_ACCESO = {{ (graph_acceso or {}) | tojson }};
+</script>
+<script src="/static/js/graph-core.js"></script>
+<script src="/static/js/graph.js"></script>
+{% endblock %}

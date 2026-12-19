@@ -1,0 +1,66 @@
+# Arquitectura
+
+Documento explicativo. Texto normativo: v1 §5 (canalización, contrato de datos, identidad, adaptación de Graphiti, fragmentación, publicación). Aquí se explica el diseño y cómo se proyecta sobre el repositorio.
+
+## 1. Flujo de datos (canalización única, v1 §5.1)
+
+```text
+Nextcloud (bóveda según plantilla, solo lectura)              [B]
+  → lectura: texto, PDF, OCR, visión                          [B]
+  → normalización y fragmentos con id, hash y offsets  ──►  SourceChunk v1
+  → motor semántico genérico (Graphiti candidato, API pública) [A]
+  → candidatos: menciones, entidades, afirmaciones, atributos, eventos
+  → resolución de identidad y comprobación de soporte          [A]
+  → lote canónico + estados + métricas                 ──►  KnowledgeBatch v1
+  → escritor único Neo4j, aislado por bóveda, idempotente      [B]
+  → API web: árbol, grafo, evidencias, progreso, administración [B]
+```
+
+**Frontera entre equipos:** B entrega `SourceChunk` y consume `KnowledgeBatch`. A no controla Nextcloud, la interfaz ni la publicación canónica; B no decide la semántica de las afirmaciones.
+
+## 2. Componentes y su destino
+
+| Capa | Componente | Equipo | Origen |
+|---|---|---|---|
+| Fuente | Montaje rclone de Nextcloud en lectura, detección de bóvedas y plantilla | B | Se conserva de la V3 |
+| Lectura | PDF, OCR (Tesseract), imagen y visión, normalización e ids/hashes | B | Se adapta de la V3 (`multimodal/`) |
+| Orquestación | Cola SQLite, worker, límites, progreso y checkpoints | B | Se conserva y se registra un handler nuevo |
+| Motor | Extracción, identidad, relaciones, atributos, eventos, tiempo, evidencia, castellano | A | **Nuevo**, sobre Graphiti si supera H1 |
+| Proveedor IA | Un solo puerto hacia Ollama (generación y embeddings), configurable desde la web | B; A define necesidades | Se adapta (hoy hay tres capas solapadas) |
+| Publicación | Escritor Neo4j único, ledger e idempotencia | B | Se adapta, sin la identidad ni la aceptación de la V3 |
+| Presentación | API, árbol, grafo, ficha, evidencias, administración, autenticación | B | Se conserva y adapta (etiquetas nuevas, sin `sys.path` cruzados) |
+| Operación | Instalador, migraciones, systemd, VM105 y proxy en VM104 | B | Se conserva y adapta |
+| Evaluación | Evaluador independiente, manifiestos, comparador y gold | B | Nuevo; el gold reservado queda fuera del repo |
+
+Detalle por componente: [`INVENTARIO_REUTILIZACION.md`](INVENTARIO_REUTILIZACION.md).
+
+## 3. Decisiones de diseño que condicionan el trabajo
+
+- **Graphiti escribe su propio esquema.** Sus datos son candidatos en un espacio aislado (namespace o grupo por bóveda y versión); **solo el escritor canónico de B publica hechos**. Si Neo4j Community no permite bases separadas, se demuestra el aislamiento lógico; no se finge (v1 §5.5.4).
+- **Identificadores y métricas deterministas los calcula el código**, no el LLM (v1 §5.3).
+- **Un único presupuesto de concurrencia hacia Ollama**; plazo de 2 h por trabajo con checkpoint por fragmento y continuación (v1 §5.6).
+- **Etiquetas:** código de relación estable más etiqueta en castellano, normalizadas en el lote y controladas por el escritor y la API (v1 §5.4, §5.7).
+- **Sin escrituras Cypher con etiquetas o predicados concatenados.**
+- **No entran:** RAG, chat, agentes, LightRAG desplegado, LangExtract como segunda canalización, SilverBullet, ni un segundo visor o motor (v1 §1, §2.2).
+
+## 4. Estructura del repositorio (propuesta DT-07, se ratifica en B01)
+
+```text
+contracts/       esquemas JSON Schema y DTO de SourceChunk y KnowledgeBatch, más
+                 ejemplos sintéticos neutrales. Propiedad compartida: A los
+                 semánticos, B el origen y el recibo de escritura (RESPONSABILIDADES.md)
+engine/          motor de conocimiento (A). Un paquete Python; solo consume
+                 contracts/ y el puerto de proveedor IA
+integration/     lectura y normalización, worker y cola, puerto IA, escritor
+                 Neo4j, migraciones (B)
+web/             API, árbol, grafo, autenticación, administración (B)
+deploy/          instalador, systemd, configuración de ejemplo (B)
+evaluation/      evaluador independiente y manifiestos con hashes (B); sin
+                 documentos de terceros ni gold reservado
+docs/            documentación (organizador)
+legacy/v3/       archivo inerte de la versión anterior
+```
+
+v1 §6.1 propone `data-engine/app/knowledge_engine/`, que suponía mantener la estructura de la V3. Al archivarse esa estructura, se propone `engine/` en la raíz (DP-03). El CI ya está preparado para estas rutas (`PLAN_DE_CI.md`).
+
+Reglas de dependencia: `engine/` no importa `integration/` ni `web/`; `web/` no importa `engine/` (lee Neo4j y la API de B); nada importa `legacy/`; no se usan `sys.path.insert` entre componentes (era un defecto de la V3).
