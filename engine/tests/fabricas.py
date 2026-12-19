@@ -21,7 +21,7 @@ from s9k_contrato.motor import EngineContext, EngineSettings
 from s9k_contrato.proveedores import FinishReason, GenerationResult
 
 from s9k_engine import MotorIntegrado
-from s9k_engine.stanza_adapter import convertir_documento
+from s9k_engine.stanza_adapter import convertir_documento, convertir_ventana
 
 VAULT = "boveda-prueba"
 RUN = derive_id("run", VAULT, "r")
@@ -46,13 +46,16 @@ def fragmento(texto: str, *, seq: int = 0, inicio: int = 0, idioma: str = "es",
 _TOKEN = re.compile(r"\w+|[^\w\s]")
 
 
-def documento_stanza(texto: str, entidades=(), cadenas=(), pronombres=(), mwt: dict[str, tuple[str, str]] | None = None):
+def documento_stanza(texto: str, entidades=(), cadenas=(), pronombres=(), mwt: dict[str, tuple[str, str]] | None = None,
+                     verbos=(), arbol: dict | None = None):
     """Document de Stanza a partir de tokens del texto.
 
     - entidades: [(literal, tipo, n-ésima aparición)] -> etiquetas BIOES en los tokens;
     - cadenas: [[literal o (literal, n), ...]] -> CorefChain con índices de palabra;
-    - pronombres: literales cuyo upos es PRON;
-    - mwt: token -> (palabra1, palabra2), sin posiciones de carácter propias.
+    - pronombres: literales cuyo upos es PRON; verbos: literales cuyo upos es VERB;
+    - mwt: token -> (palabra1, palabra2), sin posiciones de carácter propias;
+    - arbol: {palabra o (palabra, n): (núcleo o (núcleo, n), deprel)}; si se da, el resto
+      de palabras cuelga de la raíz (head 0). Sin árbol, las palabras no tienen head.
     """
     mwt = mwt or {}
 
@@ -98,11 +101,29 @@ def documento_stanza(texto: str, entidades=(), cadenas=(), pronombres=(), mwt: d
                 wid += 2
             else:
                 filas.append({"id": wid, "text": t, "start_char": s, "end_char": e, "ner": etiqueta(s, e),
-                              "upos": "PRON" if t in pronombres else "PROPN" if t[:1].isupper() else "NOUN"})
+                              "upos": "PRON" if t in pronombres else "VERB" if t in verbos
+                              else "PROPN" if t[:1].isupper() else "NOUN"})
                 palabras.append((s, e))
                 wid += 1
         oraciones.append(filas)
         mapa_palabras.append(palabras)
+    if arbol is not None:
+        visto: dict[str, int] = {}
+        donde = {}
+        for si, filas in enumerate(oraciones):
+            for f in filas:
+                if isinstance(f["id"], int):
+                    n = visto.get(f["text"], 0)
+                    visto[f["text"]] = n + 1
+                    donde[(f["text"], n)] = (si, f)
+                    f["head"], f["deprel"] = 0, "root"
+        for dep, (nucleo, rel) in arbol.items():
+            dep = dep if isinstance(dep, tuple) else (dep, 0)
+            nucleo = nucleo if isinstance(nucleo, tuple) else (nucleo, 0)
+            si, f = donde[dep]
+            sj, g = donde[nucleo]
+            assert si == sj, "núcleo en otra frase"
+            f["head"], f["deprel"] = g["id"], rel
     doc = Document(oraciones, text=texto)
 
     def palabra_mencion(lit, n=0):
@@ -127,9 +148,22 @@ class AnalizadorFalso:
 
     documentos: dict[str, Document] = field(default_factory=dict)
 
+    llamadas: int = 0
+
     def analizar(self, chunk):
-        doc = self.documentos.get(chunk.chunk_id) or documento_stanza(chunk.text)
-        return convertir_documento(doc, chunk)
+        return self.analizar_ventana([chunk])[chunk.chunk_id]
+
+    def analizar_ventana(self, chunks):
+        """Como `AnalizadorStanza.analizar_ventana`: el Document de la ventana se busca
+        por el primer fragmento (o se construye sobre el texto contiguo)."""
+        self.llamadas += 1
+        texto = "".join(c.text for c in chunks)
+        doc = self.documentos.get(chunks[0].chunk_id) or documento_stanza(texto)
+        tramos, off = [], 0
+        for c in chunks:
+            tramos.append((c, off))
+            off += len(c.text)
+        return convertir_ventana(doc, tramos)
 
 
 # ------------------------------------------------------------------ proveedores simulados
@@ -214,6 +248,6 @@ def contexto(generador, verificador=None, busqueda=None, plazo=7200.0) -> Engine
                          lookup=busqueda or BusquedaFalsa(), settings=EngineSettings())
 
 
-def ejecutar(chunks, generador, verificador=None, busqueda=None, documentos=None, plazo=7200.0):
-    motor = MotorIntegrado(analizador=AnalizadorFalso(documentos or {}))
+def ejecutar(chunks, generador, verificador=None, busqueda=None, documentos=None, plazo=7200.0, motor=None):
+    motor = motor or MotorIntegrado(analizador=AnalizadorFalso(documentos or {}))
     return motor.process(chunks, contexto(generador, verificador, busqueda, plazo))
