@@ -1,0 +1,215 @@
+"""Proveedor generativo Ollama local (`GenerativeModel` del contrato).
+
+Adaptado de `legacy/v3/data-engine/app/external_processing/providers/ollama.py@v3-archivada`
+(`OllamaProcessingProvider._post` y `chat_json`): API nativa `/api/chat`, sin
+endpoint por defecto (la dirección del servidor es configuración del despliegue y
+nunca se versiona), transporte sin redirecciones y con tope de bytes y de tiempo.
+
+Cambios respecto a la V3:
+
+- implementa `GenerativeModel.generate(GenerationRequest) -> GenerationResult`;
+- aplica `puede_enviar` antes de cualquier llamada;
+- `num_ctx` es obligatorio y explícito (la V3 no lo fijaba y el servidor
+  decidía el contexto efectivo);
+- `finish_reason` honesto: `length` si el servidor cortó la salida, `error`
+  ante fallo de red, salida vacía, JSON inválido cuando se pidió esquema o
+  posible truncado de la entrada; nunca `stop` para algo incompleto;
+- concurrencia global por servidor (un semáforo compartido por todas las
+  instancias que apuntan al mismo servidor: generación y verificación);
+- sin reintentos propios por defecto: los reintenta el motor
+  (`EngineSettings.max_retries_per_call`), para no anidar reintentos.
+"""
+from __future__ import annotations
+
+import json
+import socket
+import threading
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from s9k_contrato.comun import ModelRef, Usage
+from s9k_contrato.proveedores import (
+    Capability,
+    FinishReason,
+    GenerationRequest,
+    GenerationResult,
+    ProviderConfig,
+    ProviderKind,
+    puede_enviar,
+)
+
+from .errores import EntradaDemasiadoLarga, EnvioNoPermitido, ErrorIntegracion, ProveedorNoDisponible
+from .http_seguro import abrir_seguro, leer_acotado
+
+MAX_RESPUESTA_BYTES = 4 * 1024 * 1024
+
+_SEMAFOROS: dict[str, threading.BoundedSemaphore] = {}
+_SEMAFOROS_LOCK = threading.Lock()
+
+
+def semaforo_de(base_url: str, concurrencia: int) -> threading.BoundedSemaphore:
+    """Semáforo único por servidor. La primera concurrencia registrada manda."""
+    with _SEMAFOROS_LOCK:
+        if base_url not in _SEMAFOROS:
+            _SEMAFOROS[base_url] = threading.BoundedSemaphore(max(1, concurrencia))
+        return _SEMAFOROS[base_url]
+
+
+@dataclass
+class ConfigOllama:
+    """Parámetros efectivos de una conexión. `base_url` viene del despliegue, no del repositorio."""
+
+    base_url: str
+    model: str
+    num_ctx: int
+    timeout_s: float = 600.0
+    concurrencia: int = 1
+    keep_alive: str | None = None
+    seed: int | None = 0
+    digest: str | None = None
+    max_respuesta_bytes: int = MAX_RESPUESTA_BYTES
+
+    def __post_init__(self) -> None:
+        self.base_url = (self.base_url or "").rstrip("/")
+        if not self.base_url:
+            raise ProveedorNoDisponible("Ollama sin endpoint configurado: no hay valor por defecto")
+        if not self.base_url.startswith(("http://", "https://")):
+            raise ProveedorNoDisponible("el endpoint de Ollama debe ser http(s)")
+        if int(self.num_ctx) < 512:
+            raise ProveedorNoDisponible("num_ctx debe fijarse explícitamente (>= 512)")
+
+
+def config_desde_proveedor(cfg: ProviderConfig, base_url: str) -> ConfigOllama:
+    """Construye la conexión desde la configuración de la web y el endpoint del despliegue."""
+    if cfg.kind != ProviderKind.ollama:
+        raise ProveedorNoDisponible(f"{cfg.provider_id}: tipo {cfg.kind} no es Ollama")
+    p = cfg.params
+    if "num_ctx" not in p:
+        raise ProveedorNoDisponible(f"{cfg.provider_id}: falta params.num_ctx (debe ser explícito)")
+    return ConfigOllama(
+        base_url=base_url,
+        model=cfg.model,
+        num_ctx=int(p["num_ctx"]),
+        timeout_s=float(p.get("timeout_s", 600)),
+        concurrencia=int(p.get("concurrency", 1)),
+        keep_alive=p.get("keep_alive"),
+        seed=p.get("seed", 0),
+        digest=p.get("digest"),
+    )
+
+
+@dataclass
+class OllamaGenerativo:
+    """`GenerativeModel` sobre Ollama local. Un `GenerationResult` por petición."""
+
+    proveedor: ProviderConfig
+    conexion: ConfigOllama
+    capability: Capability = Capability.generacion
+    abrir: Callable[..., Any] = field(default=abrir_seguro, repr=False)
+    ultimo_error: str | None = field(default=None, init=False)
+
+    def _ref(self, modelo: str | None = None) -> ModelRef:
+        return ModelRef(provider_id=self.proveedor.provider_id, capability=self.capability.value,
+                        model=modelo or self.conexion.model, digest=self.conexion.digest,
+                        context_tokens=self.conexion.num_ctx)
+
+    def _fallo(self, motivo: str, texto: str = "", usage: Usage | None = None, modelo: str | None = None) -> GenerationResult:
+        self.ultimo_error = motivo
+        u = usage or Usage(calls=1, failures=1)
+        if u.failures == 0:
+            u = u.model_copy(update={"failures": 1})
+        return GenerationResult(text=texto, parsed=None, finish_reason=FinishReason.error,
+                                model=self._ref(modelo), usage=u)
+
+    def generate(self, request: GenerationRequest) -> GenerationResult:
+        if not puede_enviar(request.privacy, self.proveedor):
+            raise EnvioNoPermitido(f"{self.proveedor.provider_id}: la política de privacidad impide el envío")
+        if request.max_tokens >= self.conexion.num_ctx:
+            raise EntradaDemasiadoLarga("max_tokens no deja contexto para la entrada (num_ctx)")
+        self.ultimo_error = None
+        mensajes = ([{"role": "system", "content": request.system}] if request.system else [])
+        mensajes.append({"role": "user", "content": request.prompt})
+        opciones: dict[str, Any] = {"temperature": request.temperature, "num_ctx": self.conexion.num_ctx,
+                                    "num_predict": request.max_tokens}
+        if self.conexion.seed is not None:
+            opciones["seed"] = self.conexion.seed
+        cuerpo: dict[str, Any] = {"model": self.conexion.model, "messages": mensajes, "stream": False,
+                                  "options": opciones}
+        if request.json_schema is not None:
+            cuerpo["format"] = request.json_schema
+        if self.conexion.keep_alive is not None:
+            cuerpo["keep_alive"] = self.conexion.keep_alive
+
+        sem = semaforo_de(self.conexion.base_url, self.conexion.concurrencia)
+        t_cola = time.monotonic()
+        with sem:
+            espera = time.monotonic() - t_cola
+            try:
+                datos = self._post("/api/chat", cuerpo)
+            except ErrorIntegracion as exc:
+                return self._fallo(f"{exc.codigo}: {exc}", usage=Usage(calls=1, failures=1, queue_seconds=espera))
+        return self._interpretar(datos, request, espera)
+
+    def _post(self, ruta: str, cuerpo: dict[str, Any]) -> dict[str, Any]:
+        req = urllib.request.Request(self.conexion.base_url + ruta,
+                                     data=json.dumps(cuerpo, ensure_ascii=False).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        limite = time.monotonic() + self.conexion.timeout_s
+        try:
+            with self.abrir(req, timeout=self.conexion.timeout_s) as resp:
+                crudo = leer_acotado(resp, self.conexion.max_respuesta_bytes, deadline=limite,
+                                     que="respuesta de Ollama")
+        except urllib.error.HTTPError as exc:
+            raise ProveedorNoDisponible(f"Ollama HTTP {exc.code}") from exc
+        except (socket.timeout, TimeoutError) as exc:
+            raise ErrorIntegracion("tiempo agotado contra Ollama", codigo="plazo_agotado") from exc
+        except urllib.error.URLError as exc:
+            raise ProveedorNoDisponible(f"Ollama inalcanzable ({type(exc.reason).__name__})") from exc
+        try:
+            datos = json.loads(crudo.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ErrorIntegracion("Ollama devolvió algo que no es JSON", codigo="respuesta_invalida") from exc
+        if not isinstance(datos, dict):
+            raise ErrorIntegracion("respuesta de Ollama sin objeto", codigo="respuesta_invalida")
+        return datos
+
+    def _interpretar(self, datos: dict[str, Any], request: GenerationRequest, espera: float) -> GenerationResult:
+        ns = 1e-9
+        carga = float(datos.get("load_duration") or 0) * ns
+        total = float(datos.get("total_duration") or 0) * ns
+        p_tok = int(datos.get("prompt_eval_count") or 0)
+        usage = Usage(calls=1, prompt_tokens=p_tok, completion_tokens=int(datos.get("eval_count") or 0),
+                      inference_seconds=max(0.0, total - carga), cold_load_seconds=carga, queue_seconds=espera)
+        modelo = datos.get("model") or self.conexion.model
+        if "error" in datos:
+            return self._fallo(f"error del servidor: {str(datos['error'])[:200]}", usage=usage, modelo=modelo)
+        texto = (datos.get("message") or {}).get("content")
+        if not isinstance(texto, str):
+            return self._fallo("respuesta sin contenido", usage=usage, modelo=modelo)
+        if not datos.get("done", False):
+            return self._fallo("respuesta no terminada", texto, usage, modelo)
+        motivo = datos.get("done_reason")
+        if motivo == "length":
+            self.ultimo_error = "salida cortada por num_predict"
+            return GenerationResult(text=texto, parsed=None, finish_reason=FinishReason.length,
+                                    model=self._ref(modelo), usage=usage)
+        if motivo != "stop":
+            return self._fallo(f"done_reason inesperado: {motivo!r}", texto, usage, modelo)
+        if p_tok + request.max_tokens > self.conexion.num_ctx:
+            # Ollama recorta la entrada que no cabe sin avisar: si la entrada
+            # contada llena el contexto, no se puede afirmar que llegó entera.
+            return self._fallo("posible truncado de la entrada: prompt_eval_count + max_tokens > num_ctx",
+                               texto, usage, modelo)
+        if not texto.strip():
+            return self._fallo("salida vacía anómala", texto, usage, modelo)
+        parsed = None
+        if request.json_schema is not None:
+            try:
+                parsed = json.loads(texto)
+            except json.JSONDecodeError:
+                return self._fallo("la salida no es JSON válido", texto, usage, modelo)
+        return GenerationResult(text=texto, parsed=parsed, finish_reason=FinishReason.stop,
+                                model=self._ref(modelo), usage=usage)
