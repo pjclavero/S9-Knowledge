@@ -10,7 +10,7 @@ Estados posibles: `no iniciado` · `autorizado` · `en curso` · `en revisión` 
 |---|---|---|---|---|
 | B00 | Archivo, documentación y preparación del CI | Organizador | — | aprobado |
 | B01 | Contrato técnico compartido, línea base, metodología y encargos | Organizador (orden del propietario) | B00 | aprobado |
-| B02 | Selección de la arquitectura del motor (B02.1-B02.3) e implementación única (B02.4) | A; B en paralelo con el corpus | B01 | B02.1-B02.3 autorizados |
+| B02 | Selección de la arquitectura del motor (B02.1-B02.3) e implementación única (B02.4) | A y B en paralelo | B01 | B02.3 cerrado (DO-12); B02.4 en curso |
 | B03 | Evaluación independiente **H1** | B | B02 y la preparación paralela de B (corpus, gold y comparador congelados) | no iniciado |
 | B04 | Extracción, identidad y relaciones | A | H1 aprobado | no iniciado |
 | B05 | Atributos, eventos, cronología y evidencias | A | B04 | no iniciado |
@@ -66,12 +66,12 @@ Cada ficha tiene: requisitos (IDs de `CONTRATO.md`), responsable, dependencias, 
   | B02.1 | Comparación técnica de las tecnologías (como mínimo las ocho de DO-10) y de las combinaciones razonables de dos bibliotecas; descarte de las incompatibles | Matriz en `SELECCION_MOTOR.md` |
   | B02.2 | Comprobaciones prácticas mínimas de como máximo dos finalistas, solo para resolver incertidumbres relevantes; presupuesto común de 60 min de inferencia para todo B02 | Resultados medidos en `SELECCION_MOTOR.md` |
   | B02.3 | Recomendación de **una** arquitectura y su plan de implementación | **Parada: aprobación del propietario** |
-  | B02.4 | Implementación de la arquitectura aprobada (`KnowledgeEngine`) | PR de A con el motor mínimo |
+  | B02.4 | Implementación de la arquitectura de DO-12 según [`IMPLEMENTACION_MOTOR_INTEGRADO.md`](IMPLEMENTACION_MOTOR_INTEGRADO.md) §11 pasos 1-3: precondiciones y extensión mínima del contrato, integración de Stanza y LangExtract, identidades con Sentence Transformers, verificación y comprobación funcional conjunta | PR de A (motor) y PR de B (proveedores, embeddings, búsqueda de candidatos, procesamiento documental, corpus y comparador) |
 
-- **Archivos:** en B02.1-B02.3, `docs/SELECCION_MOTOR.md` (excepción a la propiedad de `docs/`, ver `RESPONSABILIDADES.md`) y código de comprobación desechable fuera del repositorio; en B02.4, `engine/`.
-- **Pruebas:** B02.1-B02.3 no producen código del producto. En B02.4, T02 y T03 en CI.
+- **Archivos:** en B02.4, A en `engine/` y B en `integration/` y `evaluation/`; la extensión del contrato, en una PR común coordinada por el organizador (`CONTRATO.md` §4).
+- **Pruebas:** T01 a T03 en CI según la especificación §12; las métricas semánticas solo cuentan con modelos y documentos reales.
 - **Criterios:** una sola arquitectura con responsabilidades exactas por biblioteca; capacidades nativas verificadas en código, separando lo medido de lo estimado; sin adaptaciones antes de aprobar B02.3; requisitos del producto intactos.
-- **Estado:** B02.1-B02.3 autorizados el 19-12-2026. B02.4 no iniciado. **Commit/PR:** —. **Revisión:** —.
+- **Estado:** B02.1-B02.3 terminados; propuesta de A (PR #327) sustituida por la decisión del propietario DO-12, que cierra B02.3. **B02.4 en curso** desde el 19-12-2026. **Revisión:** B02.1-B02.3, conforme con observaciones (12 hallazgos corregidos).
 
 ### B03 — Evaluación independiente H1
 - **Requisitos:** REQ-20, REQ-21 y todos los de calidad.
