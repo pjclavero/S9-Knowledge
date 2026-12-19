@@ -62,6 +62,10 @@ SIEMPRE = {"seguridad"}
 def grupos_de(ruta: str) -> set[str]:
     for prefijo, grupos in REGLAS:
         if ruta == prefijo or ruta.startswith(prefijo):
+            # check_repo.py docs comprueba los enlaces de todo .md fuera de
+            # legacy/: un Markdown cambiado en cualquier componente lo activa.
+            if ruta.endswith(".md") and prefijo != "legacy/":
+                return set(grupos) | {"documentacion"}
             return set(grupos)
     # Ruta no clasificada (fichero nuevo en la raíz, etc.): se comprueba todo
     # lo que existe. Mejor ejecutar de más que dejar un cambio sin control.
@@ -109,6 +113,7 @@ def autoprueba() -> int:
     casos = [
         (["docs/HOJA_DE_RUTA.md"], {"documentacion", "seguridad"}),
         (["legacy/v3/README.md"], {"seguridad"}),
+        (["evaluation/BASELINE.md"], {"integracion", "documentacion", "seguridad"}),
         (["deploy/x.sh"], {"seguridad"}),
         ([".github/workflows/ci.yml"], set(GRUPOS)),
         (["engine/a.py"], {"motor", "integracion", "seguridad"}),
