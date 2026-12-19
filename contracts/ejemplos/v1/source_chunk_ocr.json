@@ -1,0 +1,42 @@
+{
+  "schema_version": "1.0.0",
+  "vault_id": "boveda-ejemplo",
+  "document_id": "doc:boveda-ejemplo:b42ed64626d1e24c82f5a32bc9f18050",
+  "source_hash": "sha256:5433646d6309a6b51904a8dddcd1e61b1625085b574456fb44c20fc1a042bf8a",
+  "document_revision": 1,
+  "source_ref": {
+    "vault_path": "archivo/registro.pdf",
+    "mime_type": "application/pdf",
+    "pages": [
+      3
+    ]
+  },
+  "privacy": "reservado",
+  "chunk_id": "chk:boveda-ejemplo:816e3a82eae866533360fb40ba3c354e",
+  "sequence": 0,
+  "chunk_count": 1,
+  "chunking_version": "paginas-1",
+  "text": "Registro del puerto de Bruma, año 1650.",
+  "language": "es",
+  "char_start": 0,
+  "char_end": 39,
+  "offset_map": [
+    {
+      "chunk_start": 0,
+      "chunk_end": 39,
+      "page": 3
+    }
+  ],
+  "source_kind": "ocr",
+  "ocr": {
+    "engine": "tesseract",
+    "languages": [
+      "spa"
+    ],
+    "mean_confidence": 0.91
+  },
+  "run_id": "run:boveda-ejemplo:b665f28d51e84109e78b83532d889d6b",
+  "job_id": "job:boveda-ejemplo:1fad3bb2f67eb4341bf3b6afc2386da7",
+  "config_snapshot_id": "cfg:890115e6df05642026d5c394859f600c",
+  "created_at": "2026-12-19T10:00:00Z"
+}

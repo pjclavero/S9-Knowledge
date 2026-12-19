@@ -26,13 +26,15 @@ REPO = Path(__file__).resolve().parents[2]
 
 GRUPOS = ("documentacion", "motor", "integracion", "web", "seguridad")
 
-#: Directorio cuyo contenido debe existir para que el grupo se ejecute.
+#: Directorios de los que basta que exista uno para que el grupo se ejecute.
 #: None = el grupo siempre existe (no depende de un componente).
-COMPONENTE = {
+#: El grupo 2 prueba también el contrato compartido: desde B01 existe
+#: `contracts/` aunque todavía no exista `engine/`.
+COMPONENTE: dict[str, tuple[str, ...] | None] = {
     "documentacion": None,
-    "motor": "engine",
-    "integracion": "integration",
-    "web": "web",
+    "motor": ("contracts", "engine"),
+    "integracion": ("integration",),
+    "web": ("web",),
     "seguridad": None,
 }
 
@@ -66,11 +68,12 @@ def grupos_de(ruta: str) -> set[str]:
     return set(GRUPOS)
 
 
-def existe(componente: str | None) -> bool:
+def existe(componente: tuple[str, ...] | str | None) -> bool:
     if componente is None:
         return True
-    d = REPO / componente
-    return d.is_dir() and any(p.is_file() for p in d.rglob("*"))
+    if isinstance(componente, str):
+        componente = (componente,)
+    return any((REPO / c).is_dir() and any(p.is_file() for p in (REPO / c).rglob("*")) for c in componente)
 
 
 def calcula(rutas: list[str], todos: bool = False) -> dict[str, bool]:
@@ -131,7 +134,7 @@ def autoprueba() -> int:
             fallos += 1
             print("AUTOPRUEBA ROJA: un renombrado oculta la ruta de origen")
     # Un componente inexistente nunca se declara aplicable.
-    if existe("componente-que-no-existe-xyz"):
+    if existe(("componente-que-no-existe-xyz",)):
         fallos += 1
         print("AUTOPRUEBA ROJA: un componente inexistente figura como existente")
     print("autoprueba grupos_aplicables:", "OK" if not fallos else f"{fallos} fallos")

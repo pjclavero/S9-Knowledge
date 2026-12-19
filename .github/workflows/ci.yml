@@ -79,15 +79,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Dependencias declaradas del motor
+      - name: Dependencias declaradas del contrato y del motor
         run: |
-          for f in engine/requirements*.txt engine/requirements*.lock; do
+          python -m pip install pytest
+          for f in contracts/requirements*.txt engine/requirements*.txt engine/requirements*.lock; do
             [ -f "$f" ] && python -m pip install -r "$f"
           done
-          python -m pip install pytest
+      - name: Contrato compartido (esquemas y ejemplos sincronizados, T01)
+        # pytest sale con 5 si no recoge ninguna prueba: un contrato sin pruebas no pasa.
+        run: cd contracts && python -m pytest -q
       - name: Pruebas del motor (0 pruebas recogidas = rojo)
-        # pytest sale con 5 si no recoge ninguna prueba: código sin pruebas no pasa.
-        run: python -m pytest engine -q -p no:cacheprovider
+        run: |
+          if [ -d engine ]; then
+            python -m pytest engine -q -p no:cacheprovider
+          else
+            echo "engine/ no existe todavía: solo se prueba el contrato"
+          fi
 
   # ------------------------------------------------------------ Grupo 3
   integracion:

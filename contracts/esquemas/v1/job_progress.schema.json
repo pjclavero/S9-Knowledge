@@ -1,0 +1,398 @@
+{
+  "$defs": {
+    "Checkpoint": {
+      "additionalProperties": false,
+      "description": "Punto de reanudación por versión de documento y fragmento.",
+      "properties": {
+        "chunking_version": {
+          "title": "Chunking Version",
+          "type": "string"
+        },
+        "completed_chunk_ids": {
+          "description": "Procesados Y con escritura confirmada.",
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "title": "Completed Chunk Ids",
+          "type": "array"
+        },
+        "document_id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Document Id",
+          "type": "string"
+        },
+        "source_hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Source Hash",
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id",
+        "source_hash",
+        "chunking_version"
+      ],
+      "title": "Checkpoint",
+      "type": "object"
+    },
+    "Issue": {
+      "additionalProperties": false,
+      "description": "Incidencia de procesamiento visible en la web (v1 §5.7).",
+      "properties": {
+        "chunk_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Chunk Id"
+        },
+        "code": {
+          "description": "p. ej. 'respuesta_truncada', 'ocr_ilegible', 'plazo_agotado', 'modelo_no_disponible'",
+          "pattern": "^[a-z][a-z0-9_]{1,63}$",
+          "title": "Code",
+          "type": "string"
+        },
+        "document_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document Id"
+        },
+        "issue_id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Issue Id",
+          "type": "string"
+        },
+        "message_es": {
+          "minLength": 1,
+          "title": "Message Es",
+          "type": "string"
+        },
+        "retryable": {
+          "default": false,
+          "title": "Retryable",
+          "type": "boolean"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severidad"
+        }
+      },
+      "required": [
+        "issue_id",
+        "code",
+        "severity",
+        "message_es"
+      ],
+      "title": "Issue",
+      "type": "object"
+    },
+    "JobOperation": {
+      "enum": [
+        "procesar",
+        "reanudar",
+        "reprocesar",
+        "cancelar"
+      ],
+      "title": "JobOperation",
+      "type": "string"
+    },
+    "JobState": {
+      "enum": [
+        "pendiente",
+        "ejecutando",
+        "parcial",
+        "completo",
+        "completo_sin_hechos",
+        "fallido",
+        "cancelado"
+      ],
+      "title": "JobState",
+      "type": "string"
+    },
+    "Severidad": {
+      "enum": [
+        "info",
+        "aviso",
+        "error"
+      ],
+      "title": "Severidad",
+      "type": "string"
+    },
+    "Stage": {
+      "enum": [
+        "en_cola",
+        "detectando",
+        "leyendo",
+        "fragmentando",
+        "extrayendo",
+        "resolviendo",
+        "publicando",
+        "terminado"
+      ],
+      "title": "Stage",
+      "type": "string"
+    },
+    "Usage": {
+      "additionalProperties": false,
+      "description": "Consumo de una llamada o de un conjunto de llamadas a IA.",
+      "properties": {
+        "calls": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Calls",
+          "type": "integer"
+        },
+        "cold_load_seconds": {
+          "default": 0,
+          "description": "Carga en frío del modelo, contabilizada aparte.",
+          "minimum": 0,
+          "title": "Cold Load Seconds",
+          "type": "number"
+        },
+        "completion_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Completion Tokens",
+          "type": "integer"
+        },
+        "failures": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Failures",
+          "type": "integer"
+        },
+        "inference_seconds": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Inference Seconds",
+          "type": "number"
+        },
+        "prompt_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Prompt Tokens",
+          "type": "integer"
+        },
+        "queue_seconds": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Queue Seconds",
+          "type": "number"
+        },
+        "retries": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Retries",
+          "type": "integer"
+        }
+      },
+      "title": "Usage",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Estado observable de un trabajo, tal como lo muestra la web.",
+  "properties": {
+    "checkpoints": {
+      "items": {
+        "$ref": "#/$defs/Checkpoint"
+      },
+      "title": "Checkpoints",
+      "type": "array"
+    },
+    "chunks_failed": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Chunks Failed",
+      "type": "integer"
+    },
+    "chunks_pending": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Chunks Pending",
+      "type": "integer"
+    },
+    "chunks_processed": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Chunks Processed",
+      "type": "integer"
+    },
+    "chunks_total": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "None mientras no se conoce: no se inventa un porcentaje.",
+      "title": "Chunks Total"
+    },
+    "claims_extracted": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Claims Extracted",
+      "type": "integer"
+    },
+    "claims_written": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Claims Written",
+      "type": "integer"
+    },
+    "continuation_of": {
+      "anyOf": [
+        {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Trabajo anterior que este continúa.",
+      "title": "Continuation Of"
+    },
+    "deadline_seconds": {
+      "default": 7200,
+      "maximum": 7200,
+      "minimum": 1,
+      "title": "Deadline Seconds",
+      "type": "integer"
+    },
+    "discarded_by_reason": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Discarded By Reason",
+      "type": "object"
+    },
+    "documents_completed": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Documents Completed",
+      "type": "integer"
+    },
+    "documents_detected": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Documents Detected",
+      "type": "integer"
+    },
+    "entities_extracted": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Entities Extracted",
+      "type": "integer"
+    },
+    "entities_written": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Entities Written",
+      "type": "integer"
+    },
+    "finished_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Finished At"
+    },
+    "issues": {
+      "items": {
+        "$ref": "#/$defs/Issue"
+      },
+      "title": "Issues",
+      "type": "array"
+    },
+    "job_id": {
+      "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Job Id",
+      "type": "string"
+    },
+    "operation": {
+      "$ref": "#/$defs/JobOperation"
+    },
+    "stage": {
+      "$ref": "#/$defs/Stage"
+    },
+    "started_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Started At"
+    },
+    "state": {
+      "$ref": "#/$defs/JobState"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    },
+    "usage": {
+      "$ref": "#/$defs/Usage"
+    },
+    "vault_id": {
+      "description": "Identidad interna y estable de la bóveda; no es el nombre de un juego ni de una obra.",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,62}$",
+      "title": "Vault Id",
+      "type": "string"
+    },
+    "wall_seconds": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Wall Seconds",
+      "type": "number"
+    }
+  },
+  "required": [
+    "job_id",
+    "vault_id",
+    "operation",
+    "state",
+    "stage",
+    "updated_at"
+  ],
+  "title": "JobProgress",
+  "type": "object"
+}

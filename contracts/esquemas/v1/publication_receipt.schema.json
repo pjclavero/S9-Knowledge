@@ -1,0 +1,138 @@
+{
+  "$defs": {
+    "PublicationState": {
+      "enum": [
+        "publicado",
+        "parcial",
+        "rechazado"
+      ],
+      "title": "PublicationState",
+      "type": "string"
+    },
+    "Rejection": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "message_es": {
+          "title": "Message Es",
+          "type": "string"
+        },
+        "object_id": {
+          "title": "Object Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "object_id",
+        "code",
+        "message_es"
+      ],
+      "title": "Rejection",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Recibo de escritura: lo que B confirma haber publicado. Base de los contadores de la web.",
+  "properties": {
+    "batch_id": {
+      "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Batch Id",
+      "type": "string"
+    },
+    "claims_superseded": {
+      "description": "Reemplazadas por una versión nueva del documento.",
+      "minimum": 0,
+      "title": "Claims Superseded",
+      "type": "integer"
+    },
+    "claims_unchanged": {
+      "description": "Ya publicadas: idempotencia.",
+      "minimum": 0,
+      "title": "Claims Unchanged",
+      "type": "integer"
+    },
+    "claims_written": {
+      "minimum": 0,
+      "title": "Claims Written",
+      "type": "integer"
+    },
+    "confirmed_chunk_ids": {
+      "description": "Fragmentos cuya escritura queda confirmada (para el checkpoint).",
+      "items": {
+        "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+        "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+        "type": "string"
+      },
+      "title": "Confirmed Chunk Ids",
+      "type": "array"
+    },
+    "entities_created": {
+      "minimum": 0,
+      "title": "Entities Created",
+      "type": "integer"
+    },
+    "entities_updated": {
+      "minimum": 0,
+      "title": "Entities Updated",
+      "type": "integer"
+    },
+    "graph_revision": {
+      "minimum": 0,
+      "title": "Graph Revision",
+      "type": "integer"
+    },
+    "objects_not_published": {
+      "description": "No sustentados: se conservan fuera del grafo canónico.",
+      "minimum": 0,
+      "title": "Objects Not Published",
+      "type": "integer"
+    },
+    "published_at": {
+      "format": "date-time",
+      "title": "Published At",
+      "type": "string"
+    },
+    "receipt_id": {
+      "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Receipt Id",
+      "type": "string"
+    },
+    "rejected": {
+      "items": {
+        "$ref": "#/$defs/Rejection"
+      },
+      "title": "Rejected",
+      "type": "array"
+    },
+    "state": {
+      "$ref": "#/$defs/PublicationState"
+    },
+    "vault_id": {
+      "description": "Identidad interna y estable de la bóveda; no es el nombre de un juego ni de una obra.",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,62}$",
+      "title": "Vault Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "receipt_id",
+    "batch_id",
+    "vault_id",
+    "state",
+    "entities_created",
+    "entities_updated",
+    "claims_written",
+    "claims_unchanged",
+    "claims_superseded",
+    "objects_not_published",
+    "graph_revision",
+    "published_at"
+  ],
+  "title": "PublicationReceipt",
+  "type": "object"
+}

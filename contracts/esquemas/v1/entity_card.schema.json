@@ -1,0 +1,602 @@
+{
+  "$defs": {
+    "Alias": {
+      "additionalProperties": false,
+      "description": "Alias documentado. Una referencia o un título no es alias automáticamente: requiere evidencia.",
+      "properties": {
+        "evidence_ids": {
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/AliasKind"
+        },
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "kind",
+        "evidence_ids"
+      ],
+      "title": "Alias",
+      "type": "object"
+    },
+    "AliasKind": {
+      "enum": [
+        "nombre",
+        "alias",
+        "titulo",
+        "apodo",
+        "grafia",
+        "traduccion"
+      ],
+      "title": "AliasKind",
+      "type": "string"
+    },
+    "Attribution": {
+      "additionalProperties": false,
+      "description": "Quién afirma. Lo que un personaje dice o cree no es un hecho establecido.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AttributionKind"
+        },
+        "speaker_entity_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Speaker Entity Id"
+        },
+        "verb_es": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "«dice», «cree», «según»…",
+          "title": "Verb Es"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "Attribution",
+      "type": "object"
+    },
+    "AttributionKind": {
+      "enum": [
+        "narrador",
+        "personaje",
+        "fuente",
+        "documento"
+      ],
+      "title": "AttributionKind",
+      "type": "string"
+    },
+    "ClaimView": {
+      "additionalProperties": false,
+      "properties": {
+        "attribution": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Attribution"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "claim_id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Claim Id",
+          "type": "string"
+        },
+        "corrected": {
+          "default": false,
+          "title": "Corrected",
+          "type": "boolean"
+        },
+        "decided_by": {
+          "title": "Decided By",
+          "type": "string"
+        },
+        "evidences": {
+          "items": {
+            "$ref": "#/$defs/EvidenceView"
+          },
+          "minItems": 1,
+          "title": "Evidences",
+          "type": "array"
+        },
+        "modality": {
+          "$ref": "#/$defs/Modality"
+        },
+        "object_entity_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Object Entity Id"
+        },
+        "object_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Object Label"
+        },
+        "object_value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TypedValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "polarity": {
+          "$ref": "#/$defs/Polarity"
+        },
+        "predicate": {
+          "$ref": "#/$defs/Etiqueta"
+        },
+        "subject_id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Subject Id",
+          "type": "string"
+        },
+        "subject_label": {
+          "title": "Subject Label",
+          "type": "string"
+        },
+        "valid_time": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TemporalValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "claim_id",
+        "subject_id",
+        "subject_label",
+        "predicate",
+        "polarity",
+        "modality",
+        "evidences",
+        "decided_by"
+      ],
+      "title": "ClaimView",
+      "type": "object"
+    },
+    "Etiqueta": {
+      "additionalProperties": false,
+      "description": "Tipo o predicado: código estable interno + etiqueta visible en castellano.\n\nLa ontología es abierta: un tipo o predicado nuevo se admite con su código y\nsu etiqueta castellana, sin mapearlo a la fuerza a una categoría previa\n(`is_new` = descubierto en esta ejecución).",
+      "properties": {
+        "code": {
+          "description": "Código estable interno, no visible al usuario.",
+          "pattern": "^[a-z][a-z0-9_]{1,63}$",
+          "title": "Code",
+          "type": "string"
+        },
+        "is_new": {
+          "default": false,
+          "title": "Is New",
+          "type": "boolean"
+        },
+        "label_es": {
+          "description": "Texto visible al usuario, en castellano.",
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Label Es",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "label_es"
+      ],
+      "title": "Etiqueta",
+      "type": "object"
+    },
+    "EvidenceView": {
+      "additionalProperties": false,
+      "properties": {
+        "char_end": {
+          "title": "Char End",
+          "type": "integer"
+        },
+        "char_start": {
+          "title": "Char Start",
+          "type": "integer"
+        },
+        "document_title": {
+          "title": "Document Title",
+          "type": "string"
+        },
+        "evidence_id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Evidence Id",
+          "type": "string"
+        },
+        "page": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page"
+        },
+        "quote": {
+          "title": "Quote",
+          "type": "string"
+        },
+        "vault_path": {
+          "title": "Vault Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidence_id",
+        "document_title",
+        "vault_path",
+        "quote",
+        "char_start",
+        "char_end"
+      ],
+      "title": "EvidenceView",
+      "type": "object"
+    },
+    "Modality": {
+      "enum": [
+        "hecho",
+        "posible",
+        "hipotetico",
+        "condicional",
+        "deseo",
+        "pregunta",
+        "prediccion"
+      ],
+      "title": "Modality",
+      "type": "string"
+    },
+    "Polarity": {
+      "enum": [
+        "afirmativa",
+        "negativa"
+      ],
+      "title": "Polarity",
+      "type": "string"
+    },
+    "RelacionTemporal": {
+      "enum": [
+        "antes",
+        "despues",
+        "durante",
+        "simultaneo"
+      ],
+      "title": "RelacionTemporal",
+      "type": "string"
+    },
+    "TemporalPrecision": {
+      "enum": [
+        "exacta",
+        "intervalo",
+        "aproximada",
+        "relativa",
+        "desconocida"
+      ],
+      "title": "TemporalPrecision",
+      "type": "string"
+    },
+    "TemporalValue": {
+      "additionalProperties": false,
+      "description": "Tiempo del mundo o del documento, separado del tiempo de ingesta (v1 §5.3).\n\nSe conserva tal como lo documenta la fuente: un calendario ficticio o una\nfecha histórica no se convierten. Una novela sin año no recibe la fecha del\nsistema: `precision = desconocida`.",
+      "properties": {
+        "calendar": {
+          "default": "desconocido",
+          "description": "'gregoriano', el nombre del calendario del documento o 'desconocido'.",
+          "title": "Calendar",
+          "type": "string"
+        },
+        "end": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End"
+        },
+        "original_text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Expresión temporal literal de la fuente.",
+          "title": "Original Text"
+        },
+        "precision": {
+          "$ref": "#/$defs/TemporalPrecision"
+        },
+        "relation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RelacionTemporal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "relative_to_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Afirmación o evento de referencia, si es relativa.",
+          "title": "Relative To Id"
+        },
+        "start": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Inicio tal como se documenta; ISO 8601 solo si el calendario es gregoriano.",
+          "title": "Start"
+        }
+      },
+      "required": [
+        "precision"
+      ],
+      "title": "TemporalValue",
+      "type": "object"
+    },
+    "TypedValue": {
+      "additionalProperties": false,
+      "description": "Valor literal tipado de un atributo. Conserva siempre el texto original.",
+      "properties": {
+        "boolean": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/ValueKind"
+        },
+        "number": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Number"
+        },
+        "original_text": {
+          "minLength": 1,
+          "title": "Original Text",
+          "type": "string"
+        },
+        "temporal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TemporalValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "text_es": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Normalización en castellano, si procede; el original no se pierde.",
+          "title": "Text Es"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit"
+        }
+      },
+      "required": [
+        "kind",
+        "original_text"
+      ],
+      "title": "TypedValue",
+      "type": "object"
+    },
+    "ValueKind": {
+      "enum": [
+        "texto",
+        "numero",
+        "cantidad",
+        "fecha",
+        "booleano",
+        "enumerado"
+      ],
+      "title": "ValueKind",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Ficha de entidad: identidad, alias, tipo, atributos, relaciones, eventos y evidencias.",
+  "properties": {
+    "aliases": {
+      "items": {
+        "$ref": "#/$defs/Alias"
+      },
+      "title": "Aliases",
+      "type": "array"
+    },
+    "attributes": {
+      "items": {
+        "$ref": "#/$defs/ClaimView"
+      },
+      "title": "Attributes",
+      "type": "array"
+    },
+    "description_es": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Description Es"
+    },
+    "entity_id": {
+      "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Entity Id",
+      "type": "string"
+    },
+    "entity_type": {
+      "$ref": "#/$defs/Etiqueta"
+    },
+    "events": {
+      "items": {
+        "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+        "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+        "type": "string"
+      },
+      "title": "Events",
+      "type": "array"
+    },
+    "incoming": {
+      "items": {
+        "$ref": "#/$defs/ClaimView"
+      },
+      "title": "Incoming",
+      "type": "array"
+    },
+    "is_event": {
+      "default": false,
+      "title": "Is Event",
+      "type": "boolean"
+    },
+    "outgoing": {
+      "items": {
+        "$ref": "#/$defs/ClaimView"
+      },
+      "title": "Outgoing",
+      "type": "array"
+    },
+    "preferred_label": {
+      "title": "Preferred Label",
+      "type": "string"
+    },
+    "vault_id": {
+      "description": "Identidad interna y estable de la bóveda; no es el nombre de un juego ni de una obra.",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,62}$",
+      "title": "Vault Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "entity_id",
+    "vault_id",
+    "preferred_label",
+    "entity_type"
+  ],
+  "title": "EntityCard",
+  "type": "object"
+}

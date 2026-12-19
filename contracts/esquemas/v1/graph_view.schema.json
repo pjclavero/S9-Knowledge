@@ -1,0 +1,146 @@
+{
+  "$defs": {
+    "Etiqueta": {
+      "additionalProperties": false,
+      "description": "Tipo o predicado: código estable interno + etiqueta visible en castellano.\n\nLa ontología es abierta: un tipo o predicado nuevo se admite con su código y\nsu etiqueta castellana, sin mapearlo a la fuerza a una categoría previa\n(`is_new` = descubierto en esta ejecución).",
+      "properties": {
+        "code": {
+          "description": "Código estable interno, no visible al usuario.",
+          "pattern": "^[a-z][a-z0-9_]{1,63}$",
+          "title": "Code",
+          "type": "string"
+        },
+        "is_new": {
+          "default": false,
+          "title": "Is New",
+          "type": "boolean"
+        },
+        "label_es": {
+          "description": "Texto visible al usuario, en castellano.",
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Label Es",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "label_es"
+      ],
+      "title": "Etiqueta",
+      "type": "object"
+    },
+    "GraphEdge": {
+      "additionalProperties": false,
+      "properties": {
+        "claim_id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Claim Id",
+          "type": "string"
+        },
+        "directed": {
+          "default": true,
+          "title": "Directed",
+          "type": "boolean"
+        },
+        "polarity": {
+          "$ref": "#/$defs/Polarity",
+          "default": "afirmativa"
+        },
+        "predicate": {
+          "$ref": "#/$defs/Etiqueta"
+        },
+        "source": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Source",
+          "type": "string"
+        },
+        "target": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Target",
+          "type": "string"
+        }
+      },
+      "required": [
+        "claim_id",
+        "source",
+        "target",
+        "predicate"
+      ],
+      "title": "GraphEdge",
+      "type": "object"
+    },
+    "GraphNode": {
+      "additionalProperties": false,
+      "properties": {
+        "entity_id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Entity Id",
+          "type": "string"
+        },
+        "entity_type": {
+          "$ref": "#/$defs/Etiqueta"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "entity_id",
+        "label",
+        "entity_type"
+      ],
+      "title": "GraphNode",
+      "type": "object"
+    },
+    "Polarity": {
+      "enum": [
+        "afirmativa",
+        "negativa"
+      ],
+      "title": "Polarity",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "edges": {
+      "items": {
+        "$ref": "#/$defs/GraphEdge"
+      },
+      "title": "Edges",
+      "type": "array"
+    },
+    "nodes": {
+      "items": {
+        "$ref": "#/$defs/GraphNode"
+      },
+      "title": "Nodes",
+      "type": "array"
+    },
+    "truncated": {
+      "default": false,
+      "description": "True si se recortó: la web lo dice, no lo oculta.",
+      "title": "Truncated",
+      "type": "boolean"
+    },
+    "vault_id": {
+      "description": "Identidad interna y estable de la bóveda; no es el nombre de un juego ni de una obra.",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,62}$",
+      "title": "Vault Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "vault_id",
+    "nodes",
+    "edges"
+  ],
+  "title": "GraphView",
+  "type": "object"
+}

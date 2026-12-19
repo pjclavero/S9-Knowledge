@@ -1,0 +1,42 @@
+{
+  "job_id": "job:boveda-ejemplo:1fad3bb2f67eb4341bf3b6afc2386da7",
+  "vault_id": "boveda-ejemplo",
+  "operation": "procesar",
+  "state": "parcial",
+  "stage": "terminado",
+  "documents_detected": 3,
+  "documents_completed": 2,
+  "chunks_total": 40,
+  "chunks_processed": 31,
+  "chunks_pending": 9,
+  "chunks_failed": 0,
+  "usage": {
+    "calls": 62,
+    "prompt_tokens": 90000,
+    "completion_tokens": 21000,
+    "inference_seconds": 7050,
+    "cold_load_seconds": 95
+  },
+  "wall_seconds": 7200,
+  "deadline_seconds": 7200,
+  "entities_extracted": 120,
+  "entities_written": 88,
+  "claims_extracted": 210,
+  "claims_written": 140,
+  "discarded_by_reason": {
+    "sin_evidencia": 30,
+    "soporte_insuficiente": 40
+  },
+  "issues": [
+    {
+      "issue_id": "iss:boveda-ejemplo:1b5492954d585d9891107b7915303548",
+      "code": "plazo_agotado",
+      "severity": "aviso",
+      "message_es": "Se alcanzó el plazo de 2 h; quedan 9 fragmentos para la continuación.",
+      "retryable": true
+    }
+  ],
+  "started_at": "2026-12-19T08:00:00Z",
+  "updated_at": "2026-12-19T10:00:00Z",
+  "finished_at": "2026-12-19T10:00:00Z"
+}
