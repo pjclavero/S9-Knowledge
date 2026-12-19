@@ -1,0 +1,461 @@
+{
+  "schema_version": "1.0.0",
+  "batch_id": "bat:boveda-ejemplo:33537b071bbb9187735848fa886431ca",
+  "vault_id": "boveda-ejemplo",
+  "run_id": "run:boveda-ejemplo:b665f28d51e84109e78b83532d889d6b",
+  "job_id": "job:boveda-ejemplo:1fad3bb2f67eb4341bf3b6afc2386da7",
+  "config_snapshot_id": "cfg:890115e6df05642026d5c394859f600c",
+  "engine": {
+    "name": "motor-ejemplo",
+    "version": "0.0.0",
+    "models": [
+      {
+        "provider_id": "ollama-local",
+        "capability": "generacion",
+        "model": "qwen2.5:7b"
+      }
+    ]
+  },
+  "created_at": "2026-12-19T10:00:00Z",
+  "chunk_ids_processed": [
+    "chk:boveda-ejemplo:f2d386bf85a687fc040e72ba5a8c17b1"
+  ],
+  "mentions": [
+    {
+      "mention_id": "men:boveda-ejemplo:9225e4c4df32dd6aff526b3c6355e7a4",
+      "chunk_id": "chk:boveda-ejemplo:f2d386bf85a687fc040e72ba5a8c17b1",
+      "text": "Clara",
+      "char_start": 9,
+      "char_end": 14,
+      "kind": "nombre",
+      "resolution": "resuelta",
+      "entity_id": "ent:boveda-ejemplo:92492e40f342f912c28b790e86f5ea12"
+    },
+    {
+      "mention_id": "men:boveda-ejemplo:255eb378c1e0bbe2b23eb5389cac68eb",
+      "chunk_id": "chk:boveda-ejemplo:f2d386bf85a687fc040e72ba5a8c17b1",
+      "text": "consejo",
+      "char_start": 23,
+      "char_end": 30,
+      "kind": "descripcion",
+      "resolution": "resuelta",
+      "entity_id": "ent:boveda-ejemplo:b20d851da1441e4d3ececb22bd9e18cf"
+    },
+    {
+      "mention_id": "men:boveda-ejemplo:1d707ad71921b2388d5125710f2222cc",
+      "chunk_id": "chk:boveda-ejemplo:f2d386bf85a687fc040e72ba5a8c17b1",
+      "text": "Bruma",
+      "char_start": 50,
+      "char_end": 55,
+      "kind": "nombre",
+      "resolution": "resuelta",
+      "entity_id": "ent:boveda-ejemplo:47a5bb02f034a637fb41c53ae44a96cc"
+    },
+    {
+      "mention_id": "men:boveda-ejemplo:51876c9ea1e0b5f61434a73dfdf6d1c1",
+      "chunk_id": "chk:boveda-ejemplo:f2d386bf85a687fc040e72ba5a8c17b1",
+      "text": "Tomás",
+      "char_start": 63,
+      "char_end": 68,
+      "kind": "nombre",
+      "resolution": "resuelta",
+      "entity_id": "ent:boveda-ejemplo:d76fc1d4d5cdc4f15c1933603b9e5e78"
+    },
+    {
+      "mention_id": "men:boveda-ejemplo:9e65dd99d4cd16035db5a7b9edfc00ba",
+      "chunk_id": "chk:boveda-ejemplo:f2d386bf85a687fc040e72ba5a8c17b1",
+      "text": "ella",
+      "char_start": 70,
+      "char_end": 74,
+      "kind": "pronombre",
+      "resolution": "resuelta",
+      "entity_id": "ent:boveda-ejemplo:92492e40f342f912c28b790e86f5ea12"
+    }
+  ],
+  "entities": [
+    {
+      "entity_id": "ent:boveda-ejemplo:92492e40f342f912c28b790e86f5ea12",
+      "preferred_label": "Clara",
+      "entity_type": {
+        "code": "persona",
+        "label_es": "persona"
+      },
+      "mention_ids": [
+        "men:boveda-ejemplo:9225e4c4df32dd6aff526b3c6355e7a4",
+        "men:boveda-ejemplo:9e65dd99d4cd16035db5a7b9edfc00ba"
+      ],
+      "evidence_ids": [
+        "evd:boveda-ejemplo:a7ec037977835800e2b08a2864d751da"
+      ],
+      "identity_state": "provisional",
+      "decision": {
+        "status": "sustentado",
+        "reason_code": "evidencia_directa",
+        "reason_es": "La cita sostiene sujeto, predicado, objeto y fecha.",
+        "decided_by": "motor",
+        "auto_accepted": true,
+        "support": {
+          "method": "modelo",
+          "verdict": "sustenta",
+          "model": "ollama/qwen2.5:7b"
+        }
+      }
+    },
+    {
+      "entity_id": "ent:boveda-ejemplo:b20d851da1441e4d3ececb22bd9e18cf",
+      "preferred_label": "consejo",
+      "entity_type": {
+        "code": "organizacion",
+        "label_es": "organización"
+      },
+      "mention_ids": [
+        "men:boveda-ejemplo:255eb378c1e0bbe2b23eb5389cac68eb"
+      ],
+      "evidence_ids": [
+        "evd:boveda-ejemplo:a7ec037977835800e2b08a2864d751da"
+      ],
+      "identity_state": "provisional",
+      "decision": {
+        "status": "sustentado",
+        "reason_code": "evidencia_directa",
+        "reason_es": "La cita sostiene sujeto, predicado, objeto y fecha.",
+        "decided_by": "motor",
+        "auto_accepted": true,
+        "support": {
+          "method": "modelo",
+          "verdict": "sustenta",
+          "model": "ollama/qwen2.5:7b"
+        }
+      }
+    },
+    {
+      "entity_id": "ent:boveda-ejemplo:47a5bb02f034a637fb41c53ae44a96cc",
+      "preferred_label": "Bruma",
+      "entity_type": {
+        "code": "lugar",
+        "label_es": "lugar"
+      },
+      "mention_ids": [
+        "men:boveda-ejemplo:1d707ad71921b2388d5125710f2222cc"
+      ],
+      "evidence_ids": [
+        "evd:boveda-ejemplo:1b96e4c0a6a299c96f2a3f43ad550e0a"
+      ],
+      "identity_state": "provisional",
+      "decision": {
+        "status": "sustentado",
+        "reason_code": "evidencia_directa",
+        "reason_es": "La cita sostiene sujeto, predicado, objeto y fecha.",
+        "decided_by": "motor",
+        "auto_accepted": true,
+        "support": {
+          "method": "modelo",
+          "verdict": "sustenta",
+          "model": "ollama/qwen2.5:7b"
+        }
+      }
+    },
+    {
+      "entity_id": "ent:boveda-ejemplo:d76fc1d4d5cdc4f15c1933603b9e5e78",
+      "preferred_label": "Tomás",
+      "entity_type": {
+        "code": "persona",
+        "label_es": "persona"
+      },
+      "mention_ids": [
+        "men:boveda-ejemplo:51876c9ea1e0b5f61434a73dfdf6d1c1"
+      ],
+      "evidence_ids": [
+        "evd:boveda-ejemplo:fc12bbe53d3635e0bea7cab5c5de5e7b"
+      ],
+      "identity_state": "provisional",
+      "decision": {
+        "status": "sustentado",
+        "reason_code": "evidencia_directa",
+        "reason_es": "La cita sostiene sujeto, predicado, objeto y fecha.",
+        "decided_by": "motor",
+        "auto_accepted": true,
+        "support": {
+          "method": "modelo",
+          "verdict": "sustenta",
+          "model": "ollama/qwen2.5:7b"
+        }
+      }
+    },
+    {
+      "entity_id": "ent:boveda-ejemplo:f7a73a1b8b7febeb78ab333ba039e335",
+      "preferred_label": "Abandono del consejo por Clara",
+      "entity_type": {
+        "code": "abandono",
+        "label_es": "abandono",
+        "is_new": true
+      },
+      "mention_ids": [],
+      "evidence_ids": [
+        "evd:boveda-ejemplo:a7ec037977835800e2b08a2864d751da"
+      ],
+      "identity_state": "provisional",
+      "decision": {
+        "status": "sustentado",
+        "reason_code": "evidencia_directa",
+        "reason_es": "La cita sostiene sujeto, predicado, objeto y fecha.",
+        "decided_by": "motor",
+        "auto_accepted": true,
+        "support": {
+          "method": "modelo",
+          "verdict": "sustenta",
+          "model": "ollama/qwen2.5:7b"
+        }
+      },
+      "is_event": true
+    }
+  ],
+  "identity_operations": [
+    {
+      "op_id": "idn:boveda-ejemplo:d4321cee48ddc0cc94c7ceb353114726",
+      "op": "vincular_mencion",
+      "entity_ids": [
+        "ent:boveda-ejemplo:92492e40f342f912c28b790e86f5ea12"
+      ],
+      "mention_ids": [
+        "men:boveda-ejemplo:9e65dd99d4cd16035db5a7b9edfc00ba"
+      ],
+      "evidence_ids": [
+        "evd:boveda-ejemplo:fc12bbe53d3635e0bea7cab5c5de5e7b"
+      ],
+      "reason_es": "El pronombre se refiere a Clara por el contexto inmediato.",
+      "decision": {
+        "status": "sustentado",
+        "reason_code": "correferencia_contextual",
+        "reason_es": "Único antecedente femenino compatible.",
+        "decided_by": "motor",
+        "auto_accepted": true,
+        "support": {
+          "method": "modelo",
+          "verdict": "sustenta",
+          "model": "ollama/qwen2.5:7b"
+        }
+      }
+    }
+  ],
+  "claims": [
+    {
+      "claim_id": "clm:boveda-ejemplo:9f5afaaf0728141257a7ba5c63f8c3bf",
+      "subject_id": "ent:boveda-ejemplo:92492e40f342f912c28b790e86f5ea12",
+      "predicate": {
+        "code": "abandona",
+        "label_es": "abandona"
+      },
+      "predicate_original": "dejó",
+      "object_entity_id": "ent:boveda-ejemplo:b20d851da1441e4d3ececb22bd9e18cf",
+      "valid_time": {
+        "precision": "exacta",
+        "calendar": "desconocido",
+        "start": "1643",
+        "original_text": "En 1643"
+      },
+      "evidence_ids": [
+        "evd:boveda-ejemplo:a7ec037977835800e2b08a2864d751da"
+      ],
+      "decision": {
+        "status": "sustentado",
+        "reason_code": "evidencia_directa",
+        "reason_es": "La cita sostiene sujeto, predicado, objeto y fecha.",
+        "decided_by": "motor",
+        "auto_accepted": true,
+        "support": {
+          "method": "modelo",
+          "verdict": "sustenta",
+          "model": "ollama/qwen2.5:7b"
+        }
+      }
+    },
+    {
+      "claim_id": "clm:boveda-ejemplo:f194a757e67b5eac2f56d9293b66fdbf",
+      "subject_id": "ent:boveda-ejemplo:92492e40f342f912c28b790e86f5ea12",
+      "predicate": {
+        "code": "protagoniza",
+        "label_es": "protagoniza"
+      },
+      "predicate_original": "dejó",
+      "object_entity_id": "ent:boveda-ejemplo:f7a73a1b8b7febeb78ab333ba039e335",
+      "valid_time": {
+        "precision": "exacta",
+        "calendar": "desconocido",
+        "start": "1643",
+        "original_text": "En 1643"
+      },
+      "evidence_ids": [
+        "evd:boveda-ejemplo:a7ec037977835800e2b08a2864d751da"
+      ],
+      "decision": {
+        "status": "sustentado",
+        "reason_code": "evidencia_directa",
+        "reason_es": "La cita sostiene sujeto, predicado, objeto y fecha.",
+        "decided_by": "motor",
+        "auto_accepted": true,
+        "support": {
+          "method": "modelo",
+          "verdict": "sustenta",
+          "model": "ollama/qwen2.5:7b"
+        }
+      }
+    },
+    {
+      "claim_id": "clm:boveda-ejemplo:dfaa1a3c463a0eb6bb3f300e206e1d15",
+      "subject_id": "ent:boveda-ejemplo:92492e40f342f912c28b790e86f5ea12",
+      "predicate": {
+        "code": "se_traslada_a",
+        "label_es": "se traslada a"
+      },
+      "predicate_original": "instalarse en",
+      "object_entity_id": "ent:boveda-ejemplo:47a5bb02f034a637fb41c53ae44a96cc",
+      "valid_time": {
+        "precision": "exacta",
+        "calendar": "desconocido",
+        "start": "1643",
+        "original_text": "En 1643"
+      },
+      "evidence_ids": [
+        "evd:boveda-ejemplo:1b96e4c0a6a299c96f2a3f43ad550e0a"
+      ],
+      "decision": {
+        "status": "sustentado",
+        "reason_code": "evidencia_directa",
+        "reason_es": "La cita sostiene sujeto, predicado, objeto y fecha.",
+        "decided_by": "motor",
+        "auto_accepted": true,
+        "support": {
+          "method": "modelo",
+          "verdict": "sustenta",
+          "model": "ollama/qwen2.5:7b"
+        }
+      }
+    },
+    {
+      "claim_id": "clm:boveda-ejemplo:40afbd918819b57ea9187d6d3d80d942",
+      "subject_id": "ent:boveda-ejemplo:92492e40f342f912c28b790e86f5ea12",
+      "predicate": {
+        "code": "es_miembro_de",
+        "label_es": "es miembro de"
+      },
+      "predicate_original": "fue consejera",
+      "object_entity_id": "ent:boveda-ejemplo:b20d851da1441e4d3ececb22bd9e18cf",
+      "polarity": "negativa",
+      "attribution": {
+        "kind": "personaje",
+        "speaker_entity_id": "ent:boveda-ejemplo:d76fc1d4d5cdc4f15c1933603b9e5e78",
+        "verb_es": "según"
+      },
+      "evidence_ids": [
+        "evd:boveda-ejemplo:fc12bbe53d3635e0bea7cab5c5de5e7b"
+      ],
+      "decision": {
+        "status": "incierto",
+        "reason_code": "afirmacion_atribuida",
+        "reason_es": "Lo afirma un personaje; no queda establecido.",
+        "decided_by": "motor",
+        "auto_accepted": false,
+        "support": {
+          "method": "modelo",
+          "verdict": "parcial",
+          "model": "ollama/qwen2.5:7b"
+        }
+      }
+    }
+  ],
+  "events": [
+    {
+      "event_id": "ent:boveda-ejemplo:f7a73a1b8b7febeb78ab333ba039e335",
+      "participants": [
+        {
+          "entity_id": "ent:boveda-ejemplo:92492e40f342f912c28b790e86f5ea12",
+          "role": {
+            "code": "protagonista",
+            "label_es": "protagonista"
+          },
+          "claim_id": "clm:boveda-ejemplo:f194a757e67b5eac2f56d9293b66fdbf"
+        }
+      ],
+      "time": {
+        "precision": "exacta",
+        "calendar": "desconocido",
+        "start": "1643",
+        "original_text": "En 1643"
+      },
+      "claim_ids": [
+        "clm:boveda-ejemplo:9f5afaaf0728141257a7ba5c63f8c3bf",
+        "clm:boveda-ejemplo:f194a757e67b5eac2f56d9293b66fdbf"
+      ],
+      "evidence_ids": [
+        "evd:boveda-ejemplo:a7ec037977835800e2b08a2864d751da"
+      ],
+      "decision": {
+        "status": "sustentado",
+        "reason_code": "evidencia_directa",
+        "reason_es": "La cita sostiene sujeto, predicado, objeto y fecha.",
+        "decided_by": "motor",
+        "auto_accepted": true,
+        "support": {
+          "method": "modelo",
+          "verdict": "sustenta",
+          "model": "ollama/qwen2.5:7b"
+        }
+      }
+    }
+  ],
+  "evidences": [
+    {
+      "evidence_id": "evd:boveda-ejemplo:a7ec037977835800e2b08a2864d751da",
+      "document_id": "doc:boveda-ejemplo:07994f6912f568d2db0d777ebe3c89a7",
+      "source_hash": "sha256:ff5120497831429ad11c4b27ba2697926756853b3aa54ed1a20dc4b23922627d",
+      "chunk_id": "chk:boveda-ejemplo:f2d386bf85a687fc040e72ba5a8c17b1",
+      "quote": "En 1643, Clara dejó el consejo",
+      "char_start": 0,
+      "char_end": 30,
+      "anchor_verified": true
+    },
+    {
+      "evidence_id": "evd:boveda-ejemplo:1b96e4c0a6a299c96f2a3f43ad550e0a",
+      "document_id": "doc:boveda-ejemplo:07994f6912f568d2db0d777ebe3c89a7",
+      "source_hash": "sha256:ff5120497831429ad11c4b27ba2697926756853b3aa54ed1a20dc4b23922627d",
+      "chunk_id": "chk:boveda-ejemplo:f2d386bf85a687fc040e72ba5a8c17b1",
+      "quote": "Clara dejó el consejo para instalarse en Bruma",
+      "char_start": 9,
+      "char_end": 55,
+      "anchor_verified": true
+    },
+    {
+      "evidence_id": "evd:boveda-ejemplo:fc12bbe53d3635e0bea7cab5c5de5e7b",
+      "document_id": "doc:boveda-ejemplo:07994f6912f568d2db0d777ebe3c89a7",
+      "source_hash": "sha256:ff5120497831429ad11c4b27ba2697926756853b3aa54ed1a20dc4b23922627d",
+      "chunk_id": "chk:boveda-ejemplo:f2d386bf85a687fc040e72ba5a8c17b1",
+      "quote": "Según Tomás, ella nunca fue consejera.",
+      "char_start": 57,
+      "char_end": 95,
+      "anchor_verified": true
+    }
+  ],
+  "metrics": {
+    "chunks_received": 1,
+    "chunks_processed": 1,
+    "chunks_pending": 0,
+    "chunks_failed": 0,
+    "wall_seconds": 12.5,
+    "mentions": 5,
+    "entities_new": 5,
+    "entities_linked": 0,
+    "usage_generation": {
+      "calls": 3,
+      "prompt_tokens": 1800,
+      "completion_tokens": 420,
+      "inference_seconds": 11.0
+    },
+    "claims_by_status": {
+      "sustentado": 3,
+      "incierto": 1
+    },
+    "discarded_by_reason": {}
+  },
+  "outcome": "completo"
+}

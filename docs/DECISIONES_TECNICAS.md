@@ -12,35 +12,68 @@
 | DO-04 | Instalación definitiva en VM105; sin VMs nuevas, sin cambios de recursos, router ni servicios ajenos; sin backups automáticos | 19-12-2026 | Aprobada |
 | DO-05 | Empezar exclusivamente por B00 | 19-12-2026 | Aprobada |
 | DO-06 | No se acepta subir la precisión a costa del recobrado; los criterios no se tocan | 17-12-2026 (orden de requisitos del motor genérico) | Aprobada |
+| DO-07 | Aprobación de B00 (PR #321, merge commit `9cf0e98`) y de sus decisiones DT-01 a DT-09; orden de ejecutar B01 | 19-12-2026 | Aprobada |
+| DO-08 | Criterios de aceptación ratificados y congelados, con la aceptación automática ≥ 98 % y las métricas separadas por etapa (`CRITERIOS_DE_ACEPTACION.md`) | 19-12-2026 | Aprobada |
+| DO-09 | Configuración inicial de IA: Ollama local con Qwen 2.5 7B, 8 vCPU, 7200 s por trabajo; es configuración, no dependencia de la arquitectura | 19-12-2026 | Aprobada |
 
-Las casillas de v1 §10 (alcance, sustitución, umbrales, H1 con 8 vCPU y Qwen, VM105, sin infraestructura externa, reparto A/B) se marcan aquí cuando el propietario las apruebe en B00 y B01.
+Casillas de v1 §10: alcance, sustitución del núcleo, umbrales, H1 con 8 vCPU y Qwen, instalación en VM105, sin infraestructura externa y reparto A/B, **aprobadas** con DO-01 a DO-09.
 
-## 2. Decisiones del organizador en B00 (propuestas; rigen al aprobarse B00)
+## 2. Decisiones del organizador en B00 (aprobadas con DO-07)
 
 | ID | Decisión | Justificación | Estado |
 |---|---|---|---|
-| DT-01 | Se archiva **`abea27e`** (PR #319) y no `main` | `main` (`53fb5ec`) no contenía los 41 commits de #319; `abea27e` es la base declarada en v1 y lo instalado en VM105 | Propuesta |
-| DT-02 | El archivo se hace con `git mv` en un commit de solo renombrados, y la PR se fusiona **con merge commit** | Conserva el historial completo y `git log --follow`; el squash lo cortaría | Propuesta |
-| DT-03 | Etiqueta `v3-archivada` y 30 etiquetas `archivo-v3/<rama>` para las ramas con trabajo no contenido | Ningún trabajo se pierde aunque una rama se borre; no se borra ninguna. `legacy/v3` no puede ser nombre de etiqueta porque `legacy/` ya es prefijo de 80 etiquetas de V1/V2 | Propuesta (etiquetas ya publicadas; son aditivas) |
-| DT-04 | `legacy/v3/` es de solo lectura; reutilizar es **copiar** citando el origen | El archivo sigue siendo fiel a `v3-archivada` | Propuesta |
-| DT-05 | #320 se incorpora fusionando su commit `8e63ee9`, sin reescribir el documento | Un solo texto del documento de origen, con su autoría; GitHub dará #320 por integrada | Propuesta |
-| DT-06 | CI nuevo en cinco grupos con detección por rutas y un único check obligatorio, `Control obligatorio` | Encargo §12; ver `PLAN_DE_CI.md` | Propuesta |
-| DT-07 | Estructura del producto: `contracts/`, `engine/`, `integration/`, `web/`, `deploy/` y `evaluation/` | Fronteras de equipo visibles y CI por grupos; ver DP-03 | Propuesta; se ratifica en B01 |
-| DT-08 | Ni documentos de terceros, ni corpus, ni gold reservado en el repositorio; solo manifiestos y hashes | Repositorio público, derechos de autor e independencia de la evaluación (v1 §9) | Propuesta |
-| DT-09 | `LICENSE` provisional: «todos los derechos reservados» | Refleja la situación legal actual sin elegir por el propietario; ver DP-01 | Propuesta |
+| DT-01 | Se archiva **`abea27e`** (PR #319) y no `main` | `main` (`53fb5ec`) no contenía los 41 commits de #319; `abea27e` es la base declarada en v1 y lo instalado en VM105 | Aprobada |
+| DT-02 | El archivo se hace con `git mv` en un commit de solo renombrados, y la PR se fusiona **con merge commit** | Conserva el historial completo y `git log --follow`; el squash lo cortaría | Aprobada |
+| DT-03 | Etiqueta `v3-archivada` y 30 etiquetas `archivo-v3/<rama>` para las ramas con trabajo no contenido | Ningún trabajo se pierde aunque una rama se borre; no se borra ninguna. `legacy/v3` no puede ser nombre de etiqueta porque `legacy/` ya es prefijo de 80 etiquetas de V1/V2 | Aprobada |
+| DT-04 | `legacy/v3/` es de solo lectura; reutilizar es **copiar** citando el origen | El archivo sigue siendo fiel a `v3-archivada` | Aprobada |
+| DT-05 | #320 se incorpora fusionando su commit `8e63ee9`, sin reescribir el documento | Un solo texto del documento de origen, con su autoría; GitHub dará #320 por integrada | Aprobada |
+| DT-06 | CI nuevo en cinco grupos con detección por rutas y un único check obligatorio, `Control obligatorio` | Encargo §12; ver `PLAN_DE_CI.md` | Aprobada |
+| DT-07 | Estructura del producto: `contracts/`, `engine/`, `integration/`, `web/`, `deploy/` y `evaluation/` | Fronteras de equipo visibles y CI por grupos; ver DP-03 | Aprobada |
+| DT-08 | Ni documentos de terceros, ni corpus, ni gold reservado en el repositorio; solo manifiestos y hashes | Repositorio público, derechos de autor e independencia de la evaluación (v1 §9) | Aprobada |
+| DT-09 | `LICENSE` provisional: «todos los derechos reservados» | Refleja la situación legal actual sin elegir por el propietario; ver DP-01 | Aprobada |
 
-## 3. Decisiones pendientes del propietario
+## 3. Decisiones del organizador en B01 (propuestas; rigen al aprobarse B01)
+
+| ID | Decisión | Justificación | Estado |
+|---|---|---|---|
+| DT-10 | El contrato ejecutable vive en `contracts/s9k_contrato/` (Pydantic v2). La **autoridad** son sus DTO más `validar_lote`. Los JSON Schema de `contracts/esquemas/v1/` se **generan** desde él, el CI comprueba la sincronía y son **solo estructurales**: no expresan las reglas entre campos | Una sola fuente de nombres de campo y de reglas: los dos equipos importan el mismo paquete. Pydantic y jsonschema ya eran dependencias de la V3 | Propuesta |
+| DT-11 | Versionado semántico del contrato (`1.0.0`). MAJOR: cambio incompatible; MINOR: campo opcional, valor o código de error nuevo; PATCH: aclaración. Los objetos de intercambio (`SourceChunk`, `KnowledgeBatch`, `JobProgress`, `PublicationReceipt` y `Correction`) llevan `schema_version` y se rechaza un MAJOR distinto. Como los DTO prohíben campos desconocidos, un MINOR obliga a que productor y consumidor actualicen el paquete a la vez (es uno solo, en `main`) | Evita roturas silenciosas entre equipos | Propuesta |
+| DT-12 | **Un único escritor canónico (B)**, que publica solo lo que cumple `es_publicable`: sustentado y aceptado automáticamente o confirmado por una persona. Lo sustentado sin aceptar queda en revisión pendiente. Si el motor usa Graphiti, su grafo es **memoria interna de candidatos del motor**, nunca conocimiento publicado. El grafo canónico usa etiquetas con prefijo `S9K` y no reutiliza las de Graphiti (`Entity`, `Episodic`, `Community`, `Saga`, `RELATES_TO`, `MENTIONS`…). El motor entrega siempre un `KnowledgeBatch` | Graphiti tiene esquema propio y muta su grafo (invalida, fusiona, resume). Dos escritores canónicos o candidatos visibles como hechos violarían v1 §5.7 | Propuesta |
+| DT-13 | Graphiti se evalúa en B02 y H1 con la ficha de [`VIABILIDAD_GRAPHITI.md`](VIABILIDAD_GRAPHITI.md). Sus incompatibilidades son **problemas de viabilidad de H1**, no motivos para cambiar el contrato | Orden de B01 §10 | Propuesta |
+| DT-14 | Identificadores deterministas `<prefijo>:<bóveda>:<hash>` calculados por código. La bóveda va dentro del id: una referencia ajena es detectable sin consultas | Aislamiento verificable (REQ-08) e idempotencia | Propuesta |
+| DT-15 | Clases de privacidad `publico`, `privado` y `reservado`. `reservado` nunca va a un proveedor externo; `privado` solo si el proveedor lo permite expresamente. Una única función (`puede_enviar`) decide | B01 §11 | Propuesta |
+| DT-16 | El material de evaluación de diciembre se reutiliza **solo tras revisión humana**, como calibración o control, **nunca como reservado**: el reservado es solo material nuevo ([`PLAN_DE_PRUEBAS.md`](PLAN_DE_PRUEBAS.md) §3.2). Ningún gold anotado por IA se usa sin revisar y ningún gold se versiona | La auditoría de B01 muestra que los 7 gold los anotó un modelo sin revisión humana, y todo ese material ya está expuesto | Propuesta |
+
+## 4. Decisiones del propietario ya resueltas
+
+| ID | Asunto | Resolución (19-12-2026) |
+|---|---|---|
+| DP-01 | Licencia | Mantener provisionalmente «todos los derechos reservados», respetando licencias y atribuciones de terceros. No adoptar una licencia abierta sin autorización |
+| DP-02 | Nombres de las ramas de equipo | `equipo-a/motor` y `equipo-b/integracion` |
+| DP-03 | Ubicación del motor | `engine/` |
+| DP-04 | Criterios de aceptación | Ratificados y congelados (DO-08) |
+| DP-05 | Ramas locales no publicadas | Se dejan intactas; no se revisan salvo necesidad concreta |
+| DP-06 | PR obsoletos | Cerrados tras comprobar que su trabajo está archivado: #146, #149, #156, #188, #190, #191, #201, #202, #209 y #299, cada uno con la etiqueta `archivo-v3/<rama>` correspondiente |
+| DP-07 | Historial de Git | Sin reescrituras destructivas; el CI impide nuevas publicaciones de topología |
+| DP-08 | Checks obligatorios | Sustituidos por `Control obligatorio`, manteniendo PR obligatoria, conversaciones resueltas, rama actualizada, sin force-push ni borrado y aplicable también a administradores (`PLAN_DE_CI.md` §4) |
+| DP-09 | Cuenta temporal de validación en VM105 | Se retira cuando corresponda (B08), sin modificar ahora VM105 |
+| DP-10 | Custodia del material de diciembre | Se entrega a B como punto de partida, fuera del repositorio |
+
+## 5. Decisiones pendientes del propietario
 
 | ID | Asunto | Opciones | Recomendación del organizador | Necesaria para |
 |---|---|---|---|---|
-| DP-01 | Licencia del repositorio | Mantener «todos los derechos reservados» / elegir una licencia abierta | Decisión del propietario | Sin urgencia |
-| DP-02 | Nombres de las ramas de equipo: el encargo dice `equipo-a/motor` y `equipo-b/integracion`; v1 §6.3, `motor-nuevo` e `integracion-motor` | Una u otra | Las del encargo, que es posterior y más explícito | B01 |
-| DP-03 | Ubicación del motor: v1 §6.1 propone `data-engine/app/knowledge_engine/` (estructura de la V3, ya archivada) | `engine/` en la raíz (DT-07) / recrear `data-engine/` | `engine/` | B01 |
-| DP-04 | Ratificar los criterios de aceptación, incluidos los tres puntos de `CRITERIOS_DE_ACEPTACION.md` §3 (aceptación automática ≥ 0,98, tamaño mínimo de muestra y referencias históricas) | Ratificar / ajustar **antes** de congelar el corpus | Ratificar con los tres puntos | B01, antes de congelar el corpus |
-| DP-05 | 75 ramas locales con commits no publicados en el clon de trabajo del organizador (listado en el manifiesto y en el informe de B00) | Dejarlas como están / revisarlas y publicar las que tengan valor / desecharlas | Dejarlas intactas; revisar solo si alguna resulta necesaria. No publicarlas sin revisar (repositorio público) | Sin urgencia |
-| DP-06 | PR abiertos tras B00: #319 quedará como fusionada al integrarse B00 (su commit entra en `main`, archivado); los 7 de Dependabot de la V3, #146, #149 y #299 quedan obsoletos | Cerrar con referencia a `archivo-v3/<rama>` / mantener | Cerrar tras fusionar B00 | Después de B00 |
-| DP-07 | IPs privadas y nombres de máquina ya publicados en el historial | Aceptarlo / purgar el historial (reescritura, prohibida en B00) | Aceptarlo; el CI impide nuevas publicaciones | Sin urgencia |
-| DP-08 | Sustituir los 17 checks obligatorios por `Control obligatorio` y, opcionalmente, exigir revisión en las PR | Procedimiento de `PLAN_DE_CI.md` §4 | Aprobar la sustitución; revisión obligatoria solo si los equipos usan otra cuenta | Para fusionar B00 |
-| DP-09 | Restos de la validación del 17-18 de diciembre en VM105: cuenta web temporal «validacion», utilidades auxiliares y su fichero de contraseña | Retirarlos ya (requiere autorización) / en B08 / en B10 | En B08, dentro de la instalación autorizada | B08 |
-| DP-10 | Custodia del corpus, el gold y las evaluaciones de diciembre (hoy fuera del repositorio, en el equipo de trabajo del organizador) | Entregárselos a B como punto de partida de B01 | Entregárselos a B | B01 |
-| DP-11 | Modelo de embeddings para Graphiti, si no hay uno adecuado instalado | Autorizar la descarga con su coste estimado / no | Decidir en B01 con el inventario de A | B02 |
+| DP-11 | Modelo de embeddings, si el motor los necesita. Hoy el servidor de IA solo tiene `qwen2.5:7b` | Autorizar la descarga de un modelo de embeddings con su tamaño y coste / prescindir de ellos | Decidir con la medición de B02; Graphiti los exige | Antes de ejecutar Graphiti en B02 |
+| DP-12 | Dónde guarda Graphiti sus candidatos durante B02 y H1 | (a) backend embebido sin servidor (nueva dependencia, sin servicio; FalkorDBLite exige Python ≥ 3.12, mientras que el CI usa 3.11, así que habría que subirlo o usar otro backend embebido); (b) Neo4j efímero en el entorno de pruebas (requiere un servicio temporal); (c) el Neo4j de VM105 con `group_id` propio (toca la base de producción) | (a) para B02; (b) solo si (a) no es viable. Nunca (c) antes de H1 | Antes de ejecutar Graphiti en B02 |
+| DP-13 | Revisión humana del gold | (a) revisión completa por una persona; (b) segunda anotación independiente con otro modelo o agente, y adjudicación humana de las discrepancias más una muestra aleatoria | (b): coste acotado y juez independiente | Antes de congelar el corpus (B02-B03) |
+| DP-14 | Material nuevo para el **reservado** (es el único válido) y para los ámbitos sin cubrir: rol real (manual, módulo o ficha), mundo real no histórico, escaneado de varias páginas e imagen o dibujo | El propietario aporta documentos propios o autorizados / se usan solo fuentes libres | Documentos del propietario para rol; fuentes libres para el resto | Antes de congelar el corpus |
+| DP-15 | Dónde ejecuta A las llamadas reales al modelo durante B02 (máximo 60 min de inferencia, en serie) | (a) desde su entorno de desarrollo, consumiendo solo la API de Ollama; (b) solo B, en VM105, como en H1 | (a), con el presupuesto y la franja de `ENCARGO_EQUIPO_A_B02.md` §7; v1 §3.4 permite consumir la API autorizada | Inicio de B02 |
+| DP-16 | Juez de equivalencia semántica del comparador (no puede ser el modelo del motor) | (a) solo humano; (b) un modelo externo autorizado, únicamente con documentos `publico` y revisión humana por muestreo; (c) otro modelo local (requiere descarga) | (b) para calibración y (a) para lo que decide un criterio; nunca documentos reservados fuera | Antes de congelar el comparador |
+
+## 6. Solicitudes de dependencia (AGENTS.md §2)
+
+| ID | Dependencia | Para qué | Estado |
+|---|---|---|---|
+| SD-01 | `pydantic>=2.7,<3` y, solo para pruebas, `jsonschema` y `pytest` en `contracts/` | Contrato ejecutable (DT-10). Ya eran dependencias de la V3 | Se solicita con B01 |
+| SD-02 | `graphiti-core==1.0.1` y sus dependencias (incluidas `openai` y `posthog`, que se instalan aunque no se usen), en un entorno virtual de `engine/` | Prueba de viabilidad de B02 (DO-03, DT-13). Con telemetría desactivada y sin clientes externos | Se solicita con B01 |
+

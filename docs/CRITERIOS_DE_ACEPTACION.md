@@ -1,14 +1,12 @@
 # Criterios de aceptación
 
-Concreción operativa de v1 §8.3 (`CONTRATO.md` §1): si algo diverge, prevalece v1. **Estado: PROPUESTOS; el propietario debe ratificarlos antes de congelar el corpus en B01** (v1 §10; DP-04). Una vez ratificados quedan congelados: no se rebajan para aprobar un resultado (REQ-20).
+Concreción operativa de v1 §8.3 (`CONTRATO.md` §1). **Estado: RATIFICADOS por el propietario el 19-12-2026 (DP-04 resuelta). Congelados: no se modifican** (orden de ratificación: «No modificar estos criterios posteriormente»; REQ-20). Si algo diverge, prevalecen v1 y la orden de ratificación.
 
-Origen: v1 §8.3 y el encargo de dirección del 19-12-2026, que coinciden en todas las cifras. El encargo separa atributos, eventos y cronología; v1 los agrupa con el mismo mínimo.
+Cómo se cuentan TP, FP y FN, qué es una coincidencia y cómo se forma el corpus: [`PLAN_DE_PRUEBAS.md`](PLAN_DE_PRUEBAS.md) §3-§5.
 
-## 1. Calidad del conocimiento (H1 y H2)
+## 1. Umbrales de calidad
 
-Se mide sobre los **hechos publicados** (en H1, sobre el lote que se publicaría; en H2, sobre lo persistido en Neo4j), no sobre los candidatos.
-
-| Métrica | Precisión mínima | Recobrado mínimo | F1 mínimo derivado |
+| Métrica | Precisión mínima | Recobrado mínimo | F1 derivado (informativo) |
 |---|---:|---:|---:|
 | Entidades canónicas | 85 % | 75 % | ≈ 79,7 % |
 | Relaciones dirigidas | 75 % | 60 % | ≈ 66,7 % |
@@ -16,32 +14,49 @@ Se mide sobre los **hechos publicados** (en H1, sobre el lote que se publicaría
 | Atributos | 75 % | 60 % | ≈ 66,7 % |
 | Eventos | 75 % | 60 % | ≈ 66,7 % |
 | Cronología | 75 % | 60 % | ≈ 66,7 % |
+| Conocimiento aceptado automáticamente | **98 %** | se mide la **cobertura final** (§2) | — |
 
-- Se aplican **al conjunto y a cada ámbito** suficientemente representado (rol, novela, historia, mundo). Un promedio global no aprueba un ámbito fallido.
+- Se aplican **al conjunto y a cada uno de los cuatro ámbitos** de v1 §1.4 suficientemente representado (rol, novela, historia y documentación de mundos reales o ficticios). Un promedio global no aprueba un ámbito fallido.
 - Una categoría sin gold suficiente es **N/A con motivo**, y se completa el corpus antes de congelarlo. Un criterio obligatorio no evaluable **impide aceptar**.
-- No se acepta subir la precisión a costa del recobrado (DO-06).
-- Cómo se cuentan TP, FP y FN y qué es una coincidencia: [`PLAN_DE_PRUEBAS.md`](PLAN_DE_PRUEBAS.md) §5.
+- **No se acepta una precisión elevada obtenida descartando casi todo o enviándolo a revisión humana** (DO-06, orden de ratificación). Por eso los mínimos de recobrado se exigen sobre el conocimiento **finalmente publicado** (§2).
 
-## 2. Condiciones absolutas
+## 2. Etapas que se miden por separado
+
+Cada métrica se calcula en cada etapa. Así se ve dónde se pierde el conocimiento.
+
+| Etapa | Qué contiene | Fuente de la medida | Uso |
+|---|---|---|---|
+| E1 · Extraído | Todo lo que propone el motor (`KnowledgeBatch`, cualquier estado) | Lote del motor | Diagnóstico: techo de recobrado |
+| E2 · Resuelto y validado | Objetos `sustentado` del lote, con identidad resuelta y evidencia comprobada | Lote del motor | Diagnóstico: coste de la validación |
+| E3 · Aceptado automáticamente | Subconjunto de E2 con `auto_accepted = true` | Lote del motor y recibo del escritor | **Precisión ≥ 98 %** y cobertura |
+| E4 · Persistido en Neo4j | Lo que el escritor canónico confirma (`PublicationReceipt`): solo lo que cumple `es_publicable` (sustentado y aceptado automáticamente o confirmado por una persona) | Consulta al grafo canónico | **Umbrales del §1** (H2) |
+| E5 · Disponible en la web | Lo que muestran las vistas de la web (`EntityCard`, `GraphView`…) | Vistas de la web | **Umbrales del §1** (H2) y 0 divergencias con E4 |
+
+- **H1** mide E1, E2 y E3, y calcula E4 como «lo que se publicaría»: los objetos que cumplen `es_publicable` en lotes sin violaciones de `validar_lote`, sin escribir en el Neo4j de producción. Como en H1 no hay revisión humana, E4 de H1 coincide con E3.
+- **H2** mide las cinco etapas sobre la instalación real.
+- **Cobertura final del conocimiento aceptado automáticamente** = hechos gold encontrados en E3 / hechos gold. Se informa siempre, por categoría y ámbito, junto con la fracción de E4 que procede de la aceptación automática.
+- Lo que queda **en revisión humana pendiente cuenta como no publicado** (FN si está en el gold). En la medición no se simula una revisión humana.
+
+## 3. Condiciones absolutas
 
 | ID | Condición | Mínimo |
 |---|---|---|
-| CA-01 | Etiquetas y relaciones semánticas visibles en castellano | 100 % (nombres propios y citas exceptuados) |
-| CA-02 | Hechos publicados con fuente y anclaje comprobable; además se mide su soporte semántico | 100 % |
-| CA-03 | Afirmaciones inventadas aceptadas detectadas en el material evaluado | 0 |
+| CA-01 | Etiquetas, tipos y relaciones visibles en castellano | 100 % (nombres propios y citas originales exceptuados) |
+| CA-02 | Hechos publicados con fuente y evidencia anclada; se mide además que la evidencia sustente el hecho completo | 100 % |
+| CA-03 | Afirmaciones inventadas aceptadas | 0 |
 | CA-04 | Fugas entre bóvedas | 0 |
-| CA-05 | Duplicados indebidos, también tras reprocesar | 0 |
-| CA-06 | Estados y cobertura: documentos incompletos marcados como completos; todos los fragmentos contabilizados; en H2, todos los materiales válidos completos y verificables | 0 completos falsos; 100 % contabilizado |
-| CA-07 | Tiempo por trabajo; en H1, campaña acotada; en H2, tiempo total estimado en H1 y medido | ≤ 2 h por trabajo; el resto queda como continuación contabilizada |
+| CA-05 | Duplicados, también tras reprocesar | 0 |
+| CA-06 | Documentos incompletos marcados como completos; fragmentos sin contabilizar | 0 y 0; en H2, todos los materiales válidos completos y verificables |
+| CA-07 | Tiempo por trabajo | ≤ 2 h por trabajo; lo demás queda como continuación contabilizada. En H2, tiempo total estimado en H1 y medido |
 | CA-08 | H2: cada bóveda con gold no vacía tiene conocimiento válido visible en la web; 0 divergencias entre Neo4j y la web; acceso externo autenticado real | Obligatorio |
-| CA-09 | Rendimiento comparable no peor que la línea base, salvo excepción aprobada | Obligatorio en H1 y H2 |
+| CA-09 | Rendimiento comparable no peor que la línea base (`evaluation/BASELINE.md`) salvo excepción aprobada | Obligatorio en H1 y H2 |
 
-## 3. Puntos que el propietario debe decidir al ratificar (DP-04)
+## 4. Precisiones de aplicación (concreción del organizador; no cambian umbrales)
 
-1. **Exigencias anteriores más altas.** v1 §8.3 manda que prevalezcan si existían. La documentación archivada fijaba para la **aceptación automática** una precisión ≥ 0,98 y una tasa de falsas aceptaciones ≤ 0,02 (`legacy/v3/docs/coordination/sequential-program/block-8-review-policy-report.md`, `legacy/v3/docs/v3/00-audit-current-system.md`). Es una métrica distinta (la calidad de lo que se acepta sin humano), más exigente que el 75 % de relaciones. **Propuesta del organizador:** mantenerla como criterio adicional de la decisión automática, medida en H1. Para entidades, el criterio anterior era R ≥ 0,70; el nuevo, 0,75, ya es más alto.
-2. **Tamaño mínimo de muestra** por ámbito y categoría para que una tasa cuente (v1 §8.3). Propuesta: al menos 30 hechos gold por categoría y ámbito en H2, y al menos 15 en H1; por debajo, se listan todos los hechos y errores y la categoría es N/A con motivo.
-3. **Referencias históricas.** F1 84,6 % (entidades) y 16,3 % (relaciones) proceden de otras pruebas; la última validación real dio 63,2 % y 7,3 %. Ninguna es comparable salvo con el mismo corpus, modelo y método (v1 §2.1). Son contexto, no umbrales.
+1. **Tamaño mínimo de muestra** para que una tasa cuente: 30 hechos gold por categoría y ámbito en H2 y 15 en H1. Por debajo se listan todos los hechos y errores, y la categoría es N/A con motivo, lo que obliga a completar el corpus (§1).
+2. **Exigencias anteriores.** La V3 ya exigía a la aceptación automática una precisión ≥ 0,98 y falsas aceptaciones ≤ 0,02 (`legacy/v3/docs/coordination/sequential-program/block-8-review-policy-report.md`). Ahora la exigencia está en la tabla del §1.
+3. **Referencias históricas.** El F1 de 84,6 % (entidades) y 16,3 % (relaciones) procede de otras pruebas; la última validación real dio 63,2 % y 7,3 %. Son contexto y no umbrales: ninguna es comparable salvo con el mismo corpus, modelo y método (v1 §2.1).
 
-## 4. Veredicto
+## 5. Veredicto
 
 Cada criterio se informa como **conforme**, **no conforme** o **no evaluable**. Conclusión única: **APROBADO** o **NO APROBADO**. Un hito con cualquier criterio obligatorio no conforme o no evaluable es NO APROBADO, aunque el CI esté verde.

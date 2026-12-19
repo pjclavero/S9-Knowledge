@@ -24,6 +24,7 @@ Toda persona o agente lee primero [`AGENTS.md`](AGENTS.md). Es obligatorio.
 - [`docs/CRITERIOS_DE_ACEPTACION.md`](docs/CRITERIOS_DE_ACEPTACION.md): métricas, umbrales y condiciones de H1 y H2.
 - [`docs/RESPONSABILIDADES.md`](docs/RESPONSABILIDADES.md): propiedad de componentes, archivos y directorios.
 - [`docs/DECISIONES_TECNICAS.md`](docs/DECISIONES_TECNICAS.md): decisiones aprobadas, propuestas y pendientes.
+- [`contracts/README.md`](contracts/README.md): contrato técnico ejecutable v1 (DTO, esquemas, interfaces, validación y errores).
 
 **Planificación**
 - [`docs/HOJA_DE_RUTA.md`](docs/HOJA_DE_RUTA.md): fases, hitos y dependencias.
@@ -33,9 +34,13 @@ Toda persona o agente lee primero [`AGENTS.md`](AGENTS.md). Es obligatorio.
 **Equipos**
 - [`docs/GUIA_EQUIPO_A.md`](docs/GUIA_EQUIPO_A.md): Equipo A, motor de conocimiento.
 - [`docs/GUIA_EQUIPO_B.md`](docs/GUIA_EQUIPO_B.md): Equipo B, integración, operación y evaluación independiente.
+- [`docs/ENCARGO_EQUIPO_A_B02.md`](docs/ENCARGO_EQUIPO_A_B02.md): encargo ejecutable del Equipo A para B02.
+- [`docs/ENCARGO_EQUIPO_B_B02.md`](docs/ENCARGO_EQUIPO_B_B02.md): encargo ejecutable del Equipo B, en paralelo a B02.
+- [`docs/VIABILIDAD_GRAPHITI.md`](docs/VIABILIDAD_GRAPHITI.md): ficha técnica de Graphiti y riesgos que se comprueban en B02 y H1.
 
 **Calidad**
-- [`docs/PLAN_DE_PRUEBAS.md`](docs/PLAN_DE_PRUEBAS.md): niveles de prueba, corpus, gold y metodología.
+- [`docs/PLAN_DE_PRUEBAS.md`](docs/PLAN_DE_PRUEBAS.md): niveles de prueba y metodología de evaluación: corpus, gold, equivalencia y comparador.
+- [`evaluation/BASELINE.md`](evaluation/BASELINE.md): línea base preservada de la versión anterior.
 - [`docs/PLAN_DE_CI.md`](docs/PLAN_DE_CI.md): CI nuevo, revisión del anterior y protecciones de `main`.
 
 **Partida**
@@ -47,14 +52,16 @@ Toda persona o agente lee primero [`AGENTS.md`](AGENTS.md). Es obligatorio.
 ```text
 S9-Knowledge/
 ├── README.md            este índice
-├── LICENSE              pendiente de decisión del propietario
+├── LICENSE              todos los derechos reservados, provisional (DP-01)
 ├── AGENTS.md            instrucciones obligatorias para todos los agentes
 ├── .github/             CI nuevo (cinco grupos y un control obligatorio)
+├── contracts/           contrato técnico ejecutable v1 (compartido)
+├── evaluation/          línea base y, después, evaluador independiente (B)
 ├── docs/                documentación normativa y de planificación
 └── legacy/v3/           versión anterior archivada e inerte
 ```
 
-Los directorios del producto nuevo (`contracts/`, `engine/`, `integration/`, `web/`, `deploy/`, `evaluation/`) se crean a partir de B01, según [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.md) §4 y una vez aprobada la estructura.
+`engine/` (A), `integration/`, `web/` y `deploy/` (B) se crean en sus bloques, según [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.md) §4.
 
 ## Licencia
 

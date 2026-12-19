@@ -10,8 +10,8 @@ Garantizar que el conocimiento real sale de Nextcloud, pasa por el motor y termi
 
 | Bloque | Tu entrega |
 |---|---|
-| B01 | `evaluation/BASELINE.md`, en solo lectura y sin tocar nada: VM105, ia-server, modelo, embeddings, contexto, recursos y commit instalado. Auditoría de la calidad del gold existente (validación de diciembre, ver `ESTADO_DEL_PROYECTO.md` §3). Manifiestos del corpus de calibración y del reservado, congelados con hashes **antes** de recibir resultados de A. Origen del contrato (`SourceChunk`) y recibo de escritura. Evaluador calibrado con los ocho errores de v1 §7 P1. |
-| B02 (en paralelo) | Corpus, evaluador, adaptaciones contractuales baratas y correcciones inequívocas de castellano. **Nada** de migraciones costosas ni de desplegar Graphiti. |
+| B01 | Lo ejecutó el organizador por orden del propietario: contrato, auditoría del gold, partición y línea base preservada (`evaluation/BASELINE.md`). Desde su aprobación eres dueño de la parte de entrada, ejecución, escritor, proveedores y web del contrato, y de `evaluation/`. |
+| B02 (en paralelo) | [`ENCARGO_EQUIPO_B_B02.md`](ENCARGO_EQUIPO_B_B02.md): corpus y gold revisados y congelados **antes** de recibir resultados de A, comparador calibrado con los ocho errores de v1 §7 P1, línea base completa y componentes reutilizables de integración. **Nada** de migraciones costosas ni de desplegar Graphiti. |
 | B03 | Ejecutar y calificar H1 (T06): una campaña de 2 h como máximo; informe con veredicto. |
 | B06, B07 | Integración: lector → `SourceChunk` → motor → `KnowledgeBatch` → escritor → API y web. Reutilizar lo que el inventario marca como conservar o adaptar. |
 | B08 | Instalación oficial en VM105, solo con autorización expresa. |
@@ -20,7 +20,7 @@ Garantizar que el conocimiento real sale de Nextcloud, pasa por el motor y termi
 
 ## 3. Reglas específicas
 
-- **Trabajas en** `integration/`, `web/`, `deploy/`, `evaluation/` y en la parte de origen y recibo de `contracts/`.
+- **Trabajas en** `integration/`, `web/`, `deploy/` y `evaluation/`. Tu parte de `contracts/` se cambia por petición en una PR aparte (`CONTRATO.md` §4).
 - **No modificas el motor** para ocultar defectos semánticos: los devuelves a A con ID, criterio incumplido, evidencia mínima y propuesta acotada.
 - **No construyes otro extractor** ni otra interfaz para el motor distinta de la publicada por A.
 - **El material reservado no llega a A.** A recibe el contrato, las clases de dificultad y ejemplos sintéticos.

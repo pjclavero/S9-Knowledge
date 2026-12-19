@@ -1,0 +1,97 @@
+{
+  "$defs": {
+    "CorrectionOp": {
+      "enum": [
+        "editar",
+        "retractar",
+        "fusionar",
+        "separar",
+        "cambiar_visibilidad",
+        "deshacer"
+      ],
+      "title": "CorrectionOp",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Corrección desde la web. Prevalece sobre el motor y llega a A como contexto.",
+  "properties": {
+    "author": {
+      "description": "Usuario de la web, nunca un secreto.",
+      "minLength": 1,
+      "title": "Author",
+      "type": "string"
+    },
+    "correction_id": {
+      "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Correction Id",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "op": {
+      "$ref": "#/$defs/CorrectionOp"
+    },
+    "payload": {
+      "additionalProperties": true,
+      "title": "Payload",
+      "type": "object"
+    },
+    "reason_es": {
+      "minLength": 1,
+      "title": "Reason Es",
+      "type": "string"
+    },
+    "schema_version": {
+      "pattern": "^1\\.\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "target_ids": {
+      "items": {
+        "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+        "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Target Ids",
+      "type": "array"
+    },
+    "undo_of": {
+      "anyOf": [
+        {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Undo Of"
+    },
+    "vault_id": {
+      "description": "Identidad interna y estable de la bóveda; no es el nombre de un juego ni de una obra.",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,62}$",
+      "title": "Vault Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "correction_id",
+    "vault_id",
+    "op",
+    "target_ids",
+    "reason_es",
+    "author",
+    "created_at"
+  ],
+  "title": "Correction",
+  "type": "object"
+}

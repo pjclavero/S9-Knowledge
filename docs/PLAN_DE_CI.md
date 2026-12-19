@@ -52,12 +52,12 @@ Garantías que se **añaden**: la topología interna nunca se publica (antes sol
 | Grupo | Job | Rutas que lo activan | Contenido actual | Al crecer el producto |
 |---|---|---|---|---|
 | 1 Documentación | `1 · Documentación` | `docs/`, `README.md`, `AGENTS.md`, `LICENSE`, `contracts/`, `.github/` | Documentos obligatorios, índice del README, enlaces relativos | — |
-| 2 Motor | `2 · Motor` | `engine/`, `contracts/`, `.github/` | pytest de `engine/`; 0 pruebas = rojo | T01, T02 y T03 |
-| 3 Integración | `3 · Integración` | `integration/`, `engine/`, `evaluation/`, `contracts/`, `.github/` | pytest de `integration/` | T01, T04 (servicio Neo4j 5.26 efímero) |
+| 2 Contrato y motor | `2 · Motor` | `engine/`, `contracts/`, `.github/` | Pruebas del contrato (T01, con sincronía de esquemas y ejemplos) y, cuando exista, pytest de `engine/`; 0 pruebas = rojo | T02 y T03 |
+| 3 Integración y evaluación | `3 · Integración` | `integration/`, `engine/`, `evaluation/`, `contracts/`, `.github/` | pytest de `integration/` y de `evaluation/` (calibración del comparador) en cuanto tengan código | T01, T04 (servicio Neo4j 5.26 efímero) |
 | 4 Web | `4 · Web` | `web/`, `integration/`, `contracts/`, `.github/` | pytest de `web/` | T05, login en navegador, métodos de escritura, censo de rutas |
 | 5 Seguridad e instalación | `5 · Seguridad e instalación` | **Siempre** (es barato y aplica a todo cambio) | Autopruebas, archivo inerte, topología, secretos, Unicode, `sys.path`, shellcheck de `deploy/`, pip-audit | Reproducibilidad de entorno con locks |
 
-Los grupos 2, 3 y 4 **no existen todavía**: sus directorios se crean a partir de B01. Hasta entonces el agregador los informa como «no aplicable», **no como verdes**. En cuanto un directorio tenga contenido, su grupo se ejecuta y exige pruebas reales.
+Un grupo existe cuando uno de sus componentes tiene **código Python** (documentos, manifiestos o hashes sueltos no cuentan): el 2, con `contracts/` o `engine/`; el 3, con `integration/` o `evaluation/`; el 4, con `web/`. Un grupo sin código se informa como «no aplicable», **nunca como superado**, y dentro de un grupo solo se ejecutan los pasos de los directorios con código (los demás figuran como omitidos). En cuanto un directorio tiene código, su paso se ejecuta y la falta de pruebas lo pone en rojo (pytest sale con 5). `grupos_aplicables.py --autoprueba` comprueba ambos casos. Los grupos 2, 3 y 4 instalan el paquete del contrato antes de sus pruebas.
 
 Cada comprobación del grupo 5 tiene autoprueba: `check_repo.py autoprueba` (topología, incluida una IP a final de frase; secretos, incluidos una clave cifrada y un `.env` versionado; `sys.path`; documentación; archivo inerte), `grupos_aplicables.py --autoprueba` (incluido el renombrado) y un fichero con U+202E para `check_unicode.py`.
 
@@ -74,13 +74,17 @@ Su nombre es estable. Es el **único** check obligatorio que se propone para `ma
 
 ## 4. Protecciones de `main`
 
-**Estado actual**, verificado el 19-12-2026: 17 checks obligatorios, `strict: true`, `enforce_admins: true`, sin revisión obligatoria, force-push y borrado prohibidos.
+**Estado actual**, aplicado el 19-12-2026 tras aprobarse B00 (DP-08) y verificado con `gh api`:
 
-**Propuesta:** mantener `strict`, `enforce_admins`, la prohibición de force-push y la de borrado, y **sustituir la lista de 17 checks por uno solo: `Control obligatorio`**.
+- único check obligatorio: `Control obligatorio`, con la rama actualizada antes de fusionar (`strict: true`);
+- aplicable también a administradores (`enforce_admins: true`);
+- **PR obligatoria** para entrar en `main`, con descarte de aprobaciones obsoletas; 0 aprobaciones exigidas, porque con una sola cuenta el autor no puede aprobarse a sí mismo;
+- conversaciones resueltas obligatorias;
+- force-push y borrado prohibidos.
 
-**Por qué no se aplica antes de aprobar:** tras archivar el CI anterior, la PR de B00 ya no emite los 17 checks antiguos. Por eso **no puede fusionarse sin cambiar la protección**, y ese cambio requiere la aprobación del propietario (REQ-24, DP-08). Es intencionado: B00 queda bloqueada hasta su aprobación.
+`main` no estuvo desprotegida en ningún momento: la protección se sustituyó en una sola operación.
 
-**Procedimiento de transición** (lo ejecuta el organizador **solo** tras la aprobación de B00):
+**Procedimiento de transición** (ejecutado; se conserva como registro y para la vuelta atrás):
 
 1. Comprobar que la PR de B00 tiene `Control obligatorio` en verde sobre su último commit.
 2. Sustituir la lista de checks en **una sola operación**. La protección nunca se elimina: solo se reemplaza la lista, y `main` no queda desprotegida en ningún momento.
@@ -94,7 +98,7 @@ Su nombre es estable. Es el **único** check obligatorio que se propone para `ma
 4. Verificar con `gh api repos/pjclavero/S9-Knowledge/branches/main/protection` que solo figura `Control obligatorio` y que `enforce_admins` sigue activo, y que el CI del push a `main` termina en verde.
 5. **Vuelta atrás**, si algo falla antes del merge: restaurar la lista anterior con el mismo PATCH y estos 17 contextos: «Especificacion JS del grafo (Node obligatorio)», «Integridad de gates (cobertura de ramas, 0 tests, skips criticos)», «Calibracion de gates (cada violacion tiene que ponerse ROJA)», «Reproducibilidad de entorno (declarado == instalado)», «Combined Test Suite (no collection errors)», «Contratos internos V3 (v3-internal-v1)», «Contratos review/ingest v1 (JSON Schema)», «Data Engine Tests», «Deployment scripts validation», «Login browser contract (Playwright)», «No dangerous Unicode (Trojan Source)», «No hardcoded absolute paths in sys.path», «Viewer Tests», «pip-audit (data-engine + viewer)», «Authz integration (Neo4j efímero)», «Censo de rutas (configuracion canonica en codigo)», «Metodos de escritura (especificacion independiente del montaje)».
 
-Mejora opcional, a decidir por el propietario (DP-08): exigir una revisión aprobada en las PR a `main`. Con un único propietario como administrador, solo es útil si los equipos trabajan con otra cuenta.
+Si los equipos llegan a trabajar con otra cuenta, el número de aprobaciones exigidas puede subir a 1 sin tocar nada más.
 
 ## 5. Dependabot
 

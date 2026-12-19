@@ -1,0 +1,1689 @@
+{
+  "$defs": {
+    "Alias": {
+      "additionalProperties": false,
+      "description": "Alias documentado. Una referencia o un título no es alias automáticamente: requiere evidencia.",
+      "properties": {
+        "evidence_ids": {
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/AliasKind"
+        },
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "kind",
+        "evidence_ids"
+      ],
+      "title": "Alias",
+      "type": "object"
+    },
+    "AliasKind": {
+      "enum": [
+        "nombre",
+        "alias",
+        "titulo",
+        "apodo",
+        "grafia",
+        "traduccion"
+      ],
+      "title": "AliasKind",
+      "type": "string"
+    },
+    "Attribution": {
+      "additionalProperties": false,
+      "description": "Quién afirma. Lo que un personaje dice o cree no es un hecho establecido.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AttributionKind"
+        },
+        "speaker_entity_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Speaker Entity Id"
+        },
+        "verb_es": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "«dice», «cree», «según»…",
+          "title": "Verb Es"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "Attribution",
+      "type": "object"
+    },
+    "AttributionKind": {
+      "enum": [
+        "narrador",
+        "personaje",
+        "fuente",
+        "documento"
+      ],
+      "title": "AttributionKind",
+      "type": "string"
+    },
+    "BBox": {
+      "additionalProperties": false,
+      "description": "Caja normalizada 0-1 sobre la página o imagen.",
+      "properties": {
+        "h": {
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "H",
+          "type": "number"
+        },
+        "w": {
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "W",
+          "type": "number"
+        },
+        "x": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Y",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "w",
+        "h"
+      ],
+      "title": "BBox",
+      "type": "object"
+    },
+    "BatchMetrics": {
+      "additionalProperties": false,
+      "properties": {
+        "chunks_failed": {
+          "minimum": 0,
+          "title": "Chunks Failed",
+          "type": "integer"
+        },
+        "chunks_pending": {
+          "minimum": 0,
+          "title": "Chunks Pending",
+          "type": "integer"
+        },
+        "chunks_processed": {
+          "minimum": 0,
+          "title": "Chunks Processed",
+          "type": "integer"
+        },
+        "chunks_received": {
+          "minimum": 0,
+          "title": "Chunks Received",
+          "type": "integer"
+        },
+        "claims_by_status": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ClaimStatus"
+          },
+          "title": "Claims By Status",
+          "type": "object"
+        },
+        "discarded_by_reason": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "description": "reason_code -> número de descartes",
+          "title": "Discarded By Reason",
+          "type": "object"
+        },
+        "entities_linked": {
+          "description": "Resueltas contra entidades ya publicadas.",
+          "minimum": 0,
+          "title": "Entities Linked",
+          "type": "integer"
+        },
+        "entities_new": {
+          "minimum": 0,
+          "title": "Entities New",
+          "type": "integer"
+        },
+        "mentions": {
+          "minimum": 0,
+          "title": "Mentions",
+          "type": "integer"
+        },
+        "usage_embeddings": {
+          "$ref": "#/$defs/Usage"
+        },
+        "usage_generation": {
+          "$ref": "#/$defs/Usage"
+        },
+        "usage_verification": {
+          "$ref": "#/$defs/Usage"
+        },
+        "wall_seconds": {
+          "minimum": 0,
+          "title": "Wall Seconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "chunks_received",
+        "chunks_processed",
+        "chunks_pending",
+        "chunks_failed",
+        "wall_seconds",
+        "mentions",
+        "entities_new",
+        "entities_linked"
+      ],
+      "title": "BatchMetrics",
+      "type": "object"
+    },
+    "BatchOutcome": {
+      "enum": [
+        "parcial",
+        "completo",
+        "completo_sin_hechos",
+        "fallido"
+      ],
+      "title": "BatchOutcome",
+      "type": "string"
+    },
+    "Claim": {
+      "additionalProperties": false,
+      "description": "Afirmación completa: sujeto, predicado, objeto o valor, dirección, polaridad,\nmodalidad, atribución, tiempo, evidencia y estado (v1 §5.3).\n\nUn atributo es una afirmación con `object_value`; una relación entre\nentidades lleva `object_entity_id`.",
+      "properties": {
+        "attribution": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Attribution"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "claim_id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Claim Id",
+          "type": "string"
+        },
+        "contradicts": {
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "title": "Contradicts",
+          "type": "array"
+        },
+        "decision": {
+          "$ref": "#/$defs/Decision"
+        },
+        "evidence_ids": {
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "modality": {
+          "$ref": "#/$defs/Modality",
+          "default": "hecho"
+        },
+        "object_entity_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Object Entity Id"
+        },
+        "object_value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TypedValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "polarity": {
+          "$ref": "#/$defs/Polarity",
+          "default": "afirmativa"
+        },
+        "predicate": {
+          "$ref": "#/$defs/Etiqueta"
+        },
+        "predicate_original": {
+          "description": "Expresión original de la fuente (verbo o frase).",
+          "minLength": 1,
+          "title": "Predicate Original",
+          "type": "string"
+        },
+        "subject_id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Subject Id",
+          "type": "string"
+        },
+        "symmetric": {
+          "default": false,
+          "description": "Solo si la simetría está demostrada; por defecto la dirección importa.",
+          "title": "Symmetric",
+          "type": "boolean"
+        },
+        "valid_time": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TemporalValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Tiempo del mundo/documento; nunca la fecha de ingesta."
+        }
+      },
+      "required": [
+        "claim_id",
+        "subject_id",
+        "predicate",
+        "predicate_original",
+        "decision"
+      ],
+      "title": "Claim",
+      "type": "object"
+    },
+    "ClaimStatus": {
+      "description": "Estado de validación (v1 §5.3). Solo `sustentado` se publica como hecho.",
+      "enum": [
+        "candidato",
+        "sustentado",
+        "incierto",
+        "contradictorio",
+        "rechazado"
+      ],
+      "title": "ClaimStatus",
+      "type": "string"
+    },
+    "Contradiction": {
+      "additionalProperties": false,
+      "description": "Contradicción detectada. No borra hechos automáticamente.",
+      "properties": {
+        "claim_ids": {
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "minItems": 2,
+          "title": "Claim Ids",
+          "type": "array"
+        },
+        "contradiction_id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Contradiction Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ContradictionKind"
+        },
+        "note_es": {
+          "minLength": 1,
+          "title": "Note Es",
+          "type": "string"
+        }
+      },
+      "required": [
+        "contradiction_id",
+        "claim_ids",
+        "kind",
+        "note_es"
+      ],
+      "title": "Contradiction",
+      "type": "object"
+    },
+    "ContradictionKind": {
+      "enum": [
+        "incompatibles",
+        "versiones_discrepantes",
+        "temporal"
+      ],
+      "title": "ContradictionKind",
+      "type": "string"
+    },
+    "DecidedBy": {
+      "enum": [
+        "motor",
+        "humano"
+      ],
+      "title": "DecidedBy",
+      "type": "string"
+    },
+    "Decision": {
+      "additionalProperties": false,
+      "description": "Por qué un objeto tiene su estado. Trazable; sin probabilidades inventadas.",
+      "properties": {
+        "auto_accepted": {
+          "default": false,
+          "description": "Publicado sin revisión humana. Debe medirse su precisión (≥ 98 %).",
+          "title": "Auto Accepted",
+          "type": "boolean"
+        },
+        "decided_by": {
+          "$ref": "#/$defs/DecidedBy",
+          "default": "motor"
+        },
+        "reason_code": {
+          "pattern": "^[a-z][a-z0-9_]{1,63}$",
+          "title": "Reason Code",
+          "type": "string"
+        },
+        "reason_es": {
+          "minLength": 1,
+          "title": "Reason Es",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ClaimStatus"
+        },
+        "support": {
+          "$ref": "#/$defs/SupportCheck"
+        }
+      },
+      "required": [
+        "status",
+        "reason_code",
+        "reason_es",
+        "support"
+      ],
+      "title": "Decision",
+      "type": "object"
+    },
+    "EngineInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "library": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Biblioteca base, p. ej. graphiti-core",
+          "title": "Library"
+        },
+        "library_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Library Version"
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/ModelRef"
+          },
+          "title": "Models",
+          "type": "array"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "title": "EngineInfo",
+      "type": "object"
+    },
+    "Entity": {
+      "additionalProperties": false,
+      "description": "Identidad: una entidad de la bóveda, distinta de sus menciones.",
+      "properties": {
+        "aliases": {
+          "items": {
+            "$ref": "#/$defs/Alias"
+          },
+          "title": "Aliases",
+          "type": "array"
+        },
+        "decision": {
+          "$ref": "#/$defs/Decision"
+        },
+        "description_es": {
+          "anyOf": [
+            {
+              "maxLength": 600,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Resumen en castellano, solo con hechos sustentados.",
+          "title": "Description Es"
+        },
+        "entity_id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Entity Id",
+          "type": "string"
+        },
+        "entity_type": {
+          "$ref": "#/$defs/Etiqueta"
+        },
+        "evidence_ids": {
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "identity_state": {
+          "$ref": "#/$defs/IdentityState"
+        },
+        "is_event": {
+          "default": false,
+          "description": "La entidad representa un evento (ver Event).",
+          "title": "Is Event",
+          "type": "boolean"
+        },
+        "mention_ids": {
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "title": "Mention Ids",
+          "type": "array"
+        },
+        "preferred_label": {
+          "description": "Nombre original, sin traducir.",
+          "minLength": 1,
+          "title": "Preferred Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "entity_id",
+        "preferred_label",
+        "entity_type",
+        "identity_state",
+        "decision"
+      ],
+      "title": "Entity",
+      "type": "object"
+    },
+    "Etiqueta": {
+      "additionalProperties": false,
+      "description": "Tipo o predicado: código estable interno + etiqueta visible en castellano.\n\nLa ontología es abierta: un tipo o predicado nuevo se admite con su código y\nsu etiqueta castellana, sin mapearlo a la fuerza a una categoría previa\n(`is_new` = descubierto en esta ejecución).",
+      "properties": {
+        "code": {
+          "description": "Código estable interno, no visible al usuario.",
+          "pattern": "^[a-z][a-z0-9_]{1,63}$",
+          "title": "Code",
+          "type": "string"
+        },
+        "is_new": {
+          "default": false,
+          "title": "Is New",
+          "type": "boolean"
+        },
+        "label_es": {
+          "description": "Texto visible al usuario, en castellano.",
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Label Es",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "label_es"
+      ],
+      "title": "Etiqueta",
+      "type": "object"
+    },
+    "Event": {
+      "additionalProperties": false,
+      "description": "Evento: una entidad (`is_event`) con participantes, lugar y tiempo.\n\nSus enlaces siguen el contrato de afirmaciones; no es un segundo motor.\nNo se fabrican participantes ni fechas.",
+      "properties": {
+        "claim_ids": {
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "title": "Claim Ids",
+          "type": "array"
+        },
+        "decision": {
+          "$ref": "#/$defs/Decision"
+        },
+        "event_id": {
+          "description": "entity_id de una Entity con is_event = true.",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "evidence_ids": {
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "participants": {
+          "items": {
+            "$ref": "#/$defs/Participant"
+          },
+          "title": "Participants",
+          "type": "array"
+        },
+        "place_entity_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Place Entity Id"
+        },
+        "time": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TemporalValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "event_id",
+        "decision"
+      ],
+      "title": "Event",
+      "type": "object"
+    },
+    "Evidence": {
+      "additionalProperties": false,
+      "description": "Apoyo documental localizable. `anchor_verified` lo calcula el código, no el modelo.\n\nDos formas de anclaje:\n- texto: `char_start`/`char_end` en el texto normalizado del documento;\n- región visual: `region_id` (sin posiciones); la cita se busca en el texto\n  leído de la región o, si la región es una descripción de visión, en esa\n  descripción, y entonces se exige `bbox` y una verificación de soporte\n  independiente del modelo que la generó (validacion.py).",
+      "properties": {
+        "anchor_verified": {
+          "title": "Anchor Verified",
+          "type": "boolean"
+        },
+        "bbox": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BBox"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "char_end": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Char End"
+        },
+        "char_start": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Posición en el texto normalizado del documento.",
+          "title": "Char Start"
+        },
+        "chunk_id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Chunk Id",
+          "type": "string"
+        },
+        "document_id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Document Id",
+          "type": "string"
+        },
+        "evidence_id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Evidence Id",
+          "type": "string"
+        },
+        "page": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page"
+        },
+        "quote": {
+          "description": "Cita literal, sin traducir.",
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        },
+        "region_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Region Id"
+        },
+        "source_hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Source Hash",
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidence_id",
+        "document_id",
+        "source_hash",
+        "chunk_id",
+        "quote",
+        "anchor_verified"
+      ],
+      "title": "Evidence",
+      "type": "object"
+    },
+    "IdentityOp": {
+      "enum": [
+        "crear",
+        "vincular_mencion",
+        "fusionar",
+        "separar",
+        "corregir"
+      ],
+      "title": "IdentityOp",
+      "type": "string"
+    },
+    "IdentityOperation": {
+      "additionalProperties": false,
+      "description": "Cambio de identidad propuesto por el motor (o recibido de una corrección humana).\n\nUna fusión o separación decidida por una persona prevalece: el motor no la\ndeshace (ver `EntityCandidate.blocked_merge_ids` en motor.py).",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/Decision"
+        },
+        "entity_ids": {
+          "description": "Entidades afectadas (origen).",
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Entity Ids",
+          "type": "array"
+        },
+        "evidence_ids": {
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "mention_ids": {
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "title": "Mention Ids",
+          "type": "array"
+        },
+        "op": {
+          "$ref": "#/$defs/IdentityOp"
+        },
+        "op_id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Op Id",
+          "type": "string"
+        },
+        "reason_es": {
+          "minLength": 1,
+          "title": "Reason Es",
+          "type": "string"
+        },
+        "result_entity_ids": {
+          "description": "Entidades resultantes.",
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "title": "Result Entity Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "op_id",
+        "op",
+        "entity_ids",
+        "reason_es",
+        "decision"
+      ],
+      "title": "IdentityOperation",
+      "type": "object"
+    },
+    "IdentityState": {
+      "enum": [
+        "provisional",
+        "consolidada"
+      ],
+      "title": "IdentityState",
+      "type": "string"
+    },
+    "Issue": {
+      "additionalProperties": false,
+      "description": "Incidencia de procesamiento visible en la web (v1 §5.7).",
+      "properties": {
+        "chunk_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Chunk Id"
+        },
+        "code": {
+          "description": "p. ej. 'respuesta_truncada', 'ocr_ilegible', 'plazo_agotado', 'modelo_no_disponible'",
+          "pattern": "^[a-z][a-z0-9_]{1,63}$",
+          "title": "Code",
+          "type": "string"
+        },
+        "document_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document Id"
+        },
+        "issue_id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Issue Id",
+          "type": "string"
+        },
+        "message_es": {
+          "minLength": 1,
+          "title": "Message Es",
+          "type": "string"
+        },
+        "retryable": {
+          "default": false,
+          "title": "Retryable",
+          "type": "boolean"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severidad"
+        }
+      },
+      "required": [
+        "issue_id",
+        "code",
+        "severity",
+        "message_es"
+      ],
+      "title": "Issue",
+      "type": "object"
+    },
+    "Mention": {
+      "additionalProperties": false,
+      "description": "Aparición concreta en el texto o en una región visual. Cada aparición conserva su referencia.",
+      "properties": {
+        "candidate_entity_ids": {
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "title": "Candidate Entity Ids",
+          "type": "array"
+        },
+        "char_end": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Char End"
+        },
+        "char_start": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Posición en el texto normalizado del documento.",
+          "title": "Char Start"
+        },
+        "chunk_id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Chunk Id",
+          "type": "string"
+        },
+        "entity_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entity Id"
+        },
+        "kind": {
+          "$ref": "#/$defs/MentionKind"
+        },
+        "mention_id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Mention Id",
+          "type": "string"
+        },
+        "region_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Region Id"
+        },
+        "resolution": {
+          "$ref": "#/$defs/ResolutionState"
+        },
+        "suggested_type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Etiqueta"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "text": {
+          "description": "Texto literal, sin traducir.",
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mention_id",
+        "chunk_id",
+        "text",
+        "kind",
+        "resolution"
+      ],
+      "title": "Mention",
+      "type": "object"
+    },
+    "MentionKind": {
+      "enum": [
+        "nombre",
+        "alias",
+        "titulo",
+        "apodo",
+        "pronombre",
+        "descripcion",
+        "referencia"
+      ],
+      "title": "MentionKind",
+      "type": "string"
+    },
+    "Modality": {
+      "enum": [
+        "hecho",
+        "posible",
+        "hipotetico",
+        "condicional",
+        "deseo",
+        "pregunta",
+        "prediccion"
+      ],
+      "title": "Modality",
+      "type": "string"
+    },
+    "ModelRef": {
+      "additionalProperties": false,
+      "description": "Modelo concreto usado (para trazabilidad; no es una dependencia del producto).",
+      "properties": {
+        "capability": {
+          "title": "Capability",
+          "type": "string"
+        },
+        "context_tokens": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Context Tokens"
+        },
+        "digest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Digest"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "provider_id": {
+          "title": "Provider Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider_id",
+        "capability",
+        "model"
+      ],
+      "title": "ModelRef",
+      "type": "object"
+    },
+    "Participant": {
+      "additionalProperties": false,
+      "properties": {
+        "claim_id": {
+          "description": "Afirmación que sustenta la participación.",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Claim Id",
+          "type": "string"
+        },
+        "entity_id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Entity Id",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/Etiqueta"
+        }
+      },
+      "required": [
+        "entity_id",
+        "role",
+        "claim_id"
+      ],
+      "title": "Participant",
+      "type": "object"
+    },
+    "Polarity": {
+      "enum": [
+        "afirmativa",
+        "negativa"
+      ],
+      "title": "Polarity",
+      "type": "string"
+    },
+    "RelacionTemporal": {
+      "enum": [
+        "antes",
+        "despues",
+        "durante",
+        "simultaneo"
+      ],
+      "title": "RelacionTemporal",
+      "type": "string"
+    },
+    "ResolutionState": {
+      "enum": [
+        "resuelta",
+        "no_resuelta",
+        "ambigua"
+      ],
+      "title": "ResolutionState",
+      "type": "string"
+    },
+    "Severidad": {
+      "enum": [
+        "info",
+        "aviso",
+        "error"
+      ],
+      "title": "Severidad",
+      "type": "string"
+    },
+    "SupportCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "method": {
+          "$ref": "#/$defs/SupportMethod"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "note_es": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note Es"
+        },
+        "verdict": {
+          "$ref": "#/$defs/SupportVerdict"
+        }
+      },
+      "required": [
+        "method",
+        "verdict"
+      ],
+      "title": "SupportCheck",
+      "type": "object"
+    },
+    "SupportMethod": {
+      "enum": [
+        "regla",
+        "modelo",
+        "humano",
+        "no_comprobado"
+      ],
+      "title": "SupportMethod",
+      "type": "string"
+    },
+    "SupportVerdict": {
+      "enum": [
+        "sustenta",
+        "parcial",
+        "no_sustenta",
+        "no_comprobado"
+      ],
+      "title": "SupportVerdict",
+      "type": "string"
+    },
+    "TemporalPrecision": {
+      "enum": [
+        "exacta",
+        "intervalo",
+        "aproximada",
+        "relativa",
+        "desconocida"
+      ],
+      "title": "TemporalPrecision",
+      "type": "string"
+    },
+    "TemporalValue": {
+      "additionalProperties": false,
+      "description": "Tiempo del mundo o del documento, separado del tiempo de ingesta (v1 §5.3).\n\nSe conserva tal como lo documenta la fuente: un calendario ficticio o una\nfecha histórica no se convierten. Una novela sin año no recibe la fecha del\nsistema: `precision = desconocida`.",
+      "properties": {
+        "calendar": {
+          "default": "desconocido",
+          "description": "'gregoriano', el nombre del calendario del documento o 'desconocido'.",
+          "title": "Calendar",
+          "type": "string"
+        },
+        "end": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End"
+        },
+        "original_text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Expresión temporal literal de la fuente.",
+          "title": "Original Text"
+        },
+        "precision": {
+          "$ref": "#/$defs/TemporalPrecision"
+        },
+        "relation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RelacionTemporal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "relative_to_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Afirmación o evento de referencia, si es relativa.",
+          "title": "Relative To Id"
+        },
+        "start": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Inicio tal como se documenta; ISO 8601 solo si el calendario es gregoriano.",
+          "title": "Start"
+        }
+      },
+      "required": [
+        "precision"
+      ],
+      "title": "TemporalValue",
+      "type": "object"
+    },
+    "TypedValue": {
+      "additionalProperties": false,
+      "description": "Valor literal tipado de un atributo. Conserva siempre el texto original.",
+      "properties": {
+        "boolean": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/ValueKind"
+        },
+        "number": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Number"
+        },
+        "original_text": {
+          "minLength": 1,
+          "title": "Original Text",
+          "type": "string"
+        },
+        "temporal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TemporalValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "text_es": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Normalización en castellano, si procede; el original no se pierde.",
+          "title": "Text Es"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit"
+        }
+      },
+      "required": [
+        "kind",
+        "original_text"
+      ],
+      "title": "TypedValue",
+      "type": "object"
+    },
+    "Usage": {
+      "additionalProperties": false,
+      "description": "Consumo de una llamada o de un conjunto de llamadas a IA.",
+      "properties": {
+        "calls": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Calls",
+          "type": "integer"
+        },
+        "cold_load_seconds": {
+          "default": 0,
+          "description": "Carga en frío del modelo, contabilizada aparte.",
+          "minimum": 0,
+          "title": "Cold Load Seconds",
+          "type": "number"
+        },
+        "completion_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Completion Tokens",
+          "type": "integer"
+        },
+        "failures": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Failures",
+          "type": "integer"
+        },
+        "inference_seconds": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Inference Seconds",
+          "type": "number"
+        },
+        "prompt_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Prompt Tokens",
+          "type": "integer"
+        },
+        "queue_seconds": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Queue Seconds",
+          "type": "number"
+        },
+        "retries": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Retries",
+          "type": "integer"
+        }
+      },
+      "title": "Usage",
+      "type": "object"
+    },
+    "ValueKind": {
+      "enum": [
+        "texto",
+        "numero",
+        "cantidad",
+        "fecha",
+        "booleano",
+        "enumerado"
+      ],
+      "title": "ValueKind",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Lote de conocimiento de una ejecución sobre fragmentos de una bóveda.",
+  "properties": {
+    "batch_id": {
+      "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Batch Id",
+      "type": "string"
+    },
+    "chunk_ids_failed": {
+      "items": {
+        "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+        "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+        "type": "string"
+      },
+      "title": "Chunk Ids Failed",
+      "type": "array"
+    },
+    "chunk_ids_pending": {
+      "items": {
+        "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+        "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+        "type": "string"
+      },
+      "title": "Chunk Ids Pending",
+      "type": "array"
+    },
+    "chunk_ids_processed": {
+      "items": {
+        "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+        "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+        "type": "string"
+      },
+      "title": "Chunk Ids Processed",
+      "type": "array"
+    },
+    "claims": {
+      "items": {
+        "$ref": "#/$defs/Claim"
+      },
+      "title": "Claims",
+      "type": "array"
+    },
+    "config_snapshot_id": {
+      "pattern": "^cfg:[0-9a-f]{32}$",
+      "title": "Config Snapshot Id",
+      "type": "string"
+    },
+    "contradictions": {
+      "items": {
+        "$ref": "#/$defs/Contradiction"
+      },
+      "title": "Contradictions",
+      "type": "array"
+    },
+    "created_at": {
+      "description": "Tiempo de observación/ingesta; distinto del tiempo de los hechos.",
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "engine": {
+      "$ref": "#/$defs/EngineInfo"
+    },
+    "entities": {
+      "items": {
+        "$ref": "#/$defs/Entity"
+      },
+      "title": "Entities",
+      "type": "array"
+    },
+    "events": {
+      "items": {
+        "$ref": "#/$defs/Event"
+      },
+      "title": "Events",
+      "type": "array"
+    },
+    "evidences": {
+      "items": {
+        "$ref": "#/$defs/Evidence"
+      },
+      "title": "Evidences",
+      "type": "array"
+    },
+    "identity_operations": {
+      "items": {
+        "$ref": "#/$defs/IdentityOperation"
+      },
+      "title": "Identity Operations",
+      "type": "array"
+    },
+    "issues": {
+      "items": {
+        "$ref": "#/$defs/Issue"
+      },
+      "title": "Issues",
+      "type": "array"
+    },
+    "job_id": {
+      "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Job Id",
+      "type": "string"
+    },
+    "mentions": {
+      "items": {
+        "$ref": "#/$defs/Mention"
+      },
+      "title": "Mentions",
+      "type": "array"
+    },
+    "metrics": {
+      "$ref": "#/$defs/BatchMetrics"
+    },
+    "outcome": {
+      "$ref": "#/$defs/BatchOutcome"
+    },
+    "referenced_chunk_ids": {
+      "description": "Fragmentos de lotes anteriores de la bóveda citados como evidencia (contexto previo).",
+      "items": {
+        "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+        "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+        "type": "string"
+      },
+      "title": "Referenced Chunk Ids",
+      "type": "array"
+    },
+    "referenced_entity_ids": {
+      "description": "Entidades ya publicadas en la bóveda a las que se refiere el lote.",
+      "items": {
+        "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+        "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+        "type": "string"
+      },
+      "title": "Referenced Entity Ids",
+      "type": "array"
+    },
+    "run_id": {
+      "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "pattern": "^1\\.\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "vault_id": {
+      "description": "Identidad interna y estable de la bóveda; no es el nombre de un juego ni de una obra.",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,62}$",
+      "title": "Vault Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "batch_id",
+    "vault_id",
+    "run_id",
+    "job_id",
+    "config_snapshot_id",
+    "engine",
+    "created_at",
+    "metrics",
+    "outcome"
+  ],
+  "title": "KnowledgeBatch",
+  "type": "object"
+}

@@ -43,12 +43,12 @@ Detalle por componente: [`INVENTARIO_REUTILIZACION.md`](INVENTARIO_REUTILIZACION
 - **Sin escrituras Cypher con etiquetas o predicados concatenados.**
 - **No entran:** RAG, chat, agentes, LightRAG desplegado, LangExtract como segunda canalización, SilverBullet, ni un segundo visor o motor (v1 §1, §2.2).
 
-## 4. Estructura del repositorio (propuesta DT-07, se ratifica en B01)
+## 4. Estructura del repositorio (DT-07, aprobada; ubicación del motor según DP-03)
 
 ```text
-contracts/       esquemas JSON Schema y DTO de SourceChunk y KnowledgeBatch, más
-                 ejemplos sintéticos neutrales. Propiedad compartida: A los
-                 semánticos, B el origen y el recibo de escritura (RESPONSABILIDADES.md)
+contracts/       paquete s9k_contrato (DTO, interfaces, validador y errores),
+                 JSON Schema generados y ejemplos neutrales. Reparto por
+                 archivo en RESPONSABILIDADES.md §2
 engine/          motor de conocimiento (A). Un paquete Python; solo consume
                  contracts/ y el puerto de proveedor IA
 integration/     lectura y normalización, worker y cola, puerto IA, escritor
@@ -61,6 +61,6 @@ docs/            documentación (organizador)
 legacy/v3/       archivo inerte de la versión anterior
 ```
 
-v1 §6.1 propone `data-engine/app/knowledge_engine/`, que suponía mantener la estructura de la V3. Al archivarse esa estructura, se propone `engine/` en la raíz (DP-03). El CI ya está preparado para estas rutas (`PLAN_DE_CI.md`).
+v1 §6.1 proponía `data-engine/app/knowledge_engine/`, que suponía mantener la estructura de la V3. Al archivarse esa estructura, el propietario aprobó `engine/` en la raíz (DP-03). El CI ya está preparado para estas rutas (`PLAN_DE_CI.md`).
 
-Reglas de dependencia: `engine/` no importa `integration/` ni `web/`; `web/` no importa `engine/` (lee Neo4j y la API de B); nada importa `legacy/`; no se usan `sys.path.insert` entre componentes (era un defecto de la V3).
+Reglas de dependencia: `engine/`, `integration/`, `web/` y `evaluation/` importan el contrato como paquete instalado (`s9k_contrato`), nunca lo copian; `engine/` no importa `integration/` ni `web/`; `web/` no importa `engine/` (lee Neo4j y la API de B); nada importa `legacy/`; no se usan `sys.path.insert` entre componentes (era un defecto de la V3).
