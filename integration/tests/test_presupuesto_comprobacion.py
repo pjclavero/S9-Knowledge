@@ -38,13 +38,16 @@ def test_presupuesto_cuenta_inferencia_separa_carga_y_corta(ollama):
     assert ps.generation.opciones[0].modelo.plazo_maximo_s == pytest.approx(5.0 + 300)   # restante + carga máxima
     ps.verification.generate(req)
     assert p.consumido_s == pytest.approx(6.0) and p.carga_s == pytest.approx(20.0) and p.agotado
-    with pytest.raises(PresupuestoAgotado):
+    with pytest.raises(PresupuestoAgotado) as exc:
         ps.generation.generate(req)
+    assert exc.value.retryable and exc.value.codigo == "presupuesto_agotado"   # distinguible y reintentable
+    assert exc.value.estimacion["tokens_entrada_estimados"] == 11 and exc.value.estimacion["restante_s"] == 0
     assert len(ollama.peticiones) == 2                       # la tercera no se envió
     assert ollama.peticiones[0]["cuerpo"]["options"]["num_ctx"] == 8192
     assert ollama.peticiones[0]["cuerpo"]["keep_alive"] == "2h"
     ult = ps.traza.llamadas[-1]
-    assert ult.rechazo and ult.rechazo.startswith("presupuesto_agotado")
+    assert ult.estado == "rechazada_por_presupuesto" and ult.rechazo.startswith("rechazada_por_presupuesto")
+    assert ult.estimacion == exc.value.estimacion and ult.tokens_entrada == 0
     llamada = ps.traza.llamadas[0]
     assert (llamada.inferencia_s, llamada.carga_s, llamada.tokens_entrada) == (3.0, 10.0, 40)
 
@@ -65,24 +68,41 @@ def _docs(tmp_path):
     return ["--documento", f"docs/a.txt={a}", "--documento", f"docs/b.txt={b}"]
 
 
-def test_comprobacion_real_corta_por_presupuesto_y_deja_registro(ollama, tmp_path, monkeypatch):
+def test_comprobacion_real_corta_por_presupuesto_y_deja_trabajo_continuable(ollama, tmp_path, monkeypatch):
+    """Con el comportamiento de A (verificación fallida → lote «completo»), B deja la fase parcial y continuable."""
     monkeypatch.setenv("S9K_OLLAMA_URL", ollama.url)
     for v in ("S9K_E5_DIR", "S9K_ENGINE_SRC"):
         monkeypatch.delenv(v, raising=False)
-    ollama.programar(_ollama_resp(prellenado=2.0, salida=1.0))
+    for _ in range(2):
+        ollama.programar(_ollama_resp(prellenado=2.0, salida=1.0))
     res = tmp_path / "res"
     rc = comprobacion._main(["--boveda", "boveda-a", "--idioma", "es", "--privacidad", "publico", *_docs(tmp_path),
-                             "--resultados", str(res), "--presupuesto-s", "3.5", "--motor", "motor_doble_b5:crear_motor"])
+                             "--resultados", str(res), "--presupuesto-s", "6.5", "--motor", "motor_doble_b5:crear_motor"])
     assert rc == comprobacion.SALIDA_PRESUPUESTO_AGOTADO
     resumen = json.loads((res / "resumen.json").read_text())
-    assert resumen["presupuesto"]["consumido_s"] == 3.0 and resumen["presupuesto"]["carga_s"] == 10.0
-    assert [f["outcome"] for f in resumen["fases"]] == ["completo_sin_hechos", "fallido"]
-    assert all(not f["contabilidad"] and not f["violaciones"] for f in resumen["fases"])
+    f1, f2 = resumen["fases"]
+    assert f1["outcome"] == "completo_sin_hechos" and f1["estado_trabajo"] == "parcial_continuable"
+    assert len(f1["defectos_del_motor"]) == 2 and f2["estado_trabajo"] == "no_iniciada"
+    fragmentos = [json.loads(x)["chunk_id"] for x in (res / "01_fragmentos.jsonl").read_text().splitlines()]
+    assert resumen["estado_trabajo"] == "parcial_continuable" and resumen["reintentar"] == fragmentos
+    assert resumen["presupuesto"]["consumido_s"] == 6.0 and resumen["presupuesto"]["carga_s"] == 20.0
     llamadas = [json.loads(x) for x in (res / "llamadas_ia.jsonl").read_text().splitlines()]
-    assert [bool(x["rechazo"]) for x in llamadas] == [False, True] and len(ollama.peticiones) == 1
-    opciones = ollama.peticiones[0]["cuerpo"]
-    assert opciones["options"]["num_ctx"] == 8192 and opciones["keep_alive"] == "2h"
-    assert (res / "etapa_candidatos.jsonl").exists() and (res / "lote_fase2.json").exists()
+    assert [x["tarea"] for x in llamadas] == ["pasada_E", "pasada_R", "verificacion_soporte"]
+    assert [x["estado"] for x in llamadas] == ["enviada", "enviada", "rechazada_por_presupuesto"]
+    est = llamadas[2]["estimacion"]
+    assert est["tokens_entrada_estimados"] > 0 and est["prellenado_estimado_s"] > est["restante_s"] == 0.5
+    assert len(ollama.peticiones) == 2
+    cuerpo = ollama.peticiones[0]["cuerpo"]
+    assert cuerpo["options"]["num_ctx"] == 8192 and cuerpo["keep_alive"] == "2h"
+    t = resumen["tiempos"]
+    assert t["stanza_carga_s"] >= 0.04 and t["stanza_analisis_s"] >= 0.015
+    assert t["stanza_s"] == pytest.approx(t["stanza_carga_s"] + t["stanza_analisis_s"], abs=0.002)
+    assert resumen["llamadas_por_tarea"]["verificacion_soporte"] == {"enviadas": 0, "rechazadas": 1}
+    assert resumen["llamadas_por_funcion"] == {"entidades": 2, "verificacion": 1}
+    fija = resumen["entrada_fija_estimada"]
+    esperado = len("\n" + "[E] instrucciones fijas\n" + "\nQ: " + "\nA: ")
+    assert fija["pasada_E"]["caracteres_fijos_medios"] == fija["pasada_R"]["caracteres_fijos_medios"] == esperado
+    assert fija["verificacion_soporte"]["caracteres_fijos_medios"] == len("sistema de verificación")
     manifiesto = (res / "manifiesto.json").read_text()
     assert ollama.url not in manifiesto and ollama.url not in (res / "llamadas_ia.jsonl").read_text()
 

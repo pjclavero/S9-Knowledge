@@ -61,13 +61,14 @@ from .fragmentacion import fragmentar
 from .politica import mas_restrictiva
 from .proveedores import construir_proveedores
 from .simulacion import GenerativoSimulado
-from .trazas import Presupuesto, Traza
+from .trazas import RECHAZADA_POR_PRESUPUESTO, Presupuesto, Traza, con_tarea
 
 MOTOR_POR_DEFECTO = "s9k_engine:crear_motor"
 NUM_CTX = 8192
 KEEP_ALIVE = "2h"
 RAIZ_REPO = Path(__file__).resolve().parents[2]
 SALIDA_PRESUPUESTO_AGOTADO = 3
+CARACTERES_POR_TOKEN = 3.0
 
 
 # ------------------------------------------------------------------ motor
@@ -114,6 +115,36 @@ def comprobar_contabilidad(batch: KnowledgeBatch, chunks: Sequence[SourceChunk])
     if batch.outcome in (BatchOutcome.completo, BatchOutcome.completo_sin_hechos) and (q or f):
         errores.append("lote declarado completo con fragmentos pendientes o fallidos")
     return errores
+
+
+def estado_de_fase(batch: KnowledgeBatch | None, chunk_ids: Sequence[str], rechazadas_por_presupuesto: int) -> dict[str, Any]:
+    """Estado del TRABAJO de una fase, decidido por B (orquestador), no copiado del `outcome` del motor.
+
+    Si alguna llamada de la fase se rechazó por presupuesto, lo que dependía de
+    ella no se hizo: la fase queda `parcial_continuable` y sus fragmentos se
+    reintentan con presupuesto nuevo, aunque el motor haya cerrado el lote como
+    completo (el contrato 1.1.0 no le dice al motor que el rechazo es reintentable
+    si lo captura como un error genérico). Nunca `completo` ni definitivo.
+    """
+    if batch is None:
+        return {"estado_trabajo": "no_iniciada", "motivo": "presupuesto_agotado", "reintentar": list(chunk_ids),
+                "defectos_del_motor": []}
+    if rechazadas_por_presupuesto:
+        defectos = []
+        if batch.outcome in (BatchOutcome.completo, BatchOutcome.completo_sin_hechos):
+            defectos.append(f"el motor declara «{batch.outcome.value}» con {rechazadas_por_presupuesto} llamada(s) "
+                            "rechazada(s) por presupuesto")
+        no_reint = sorted({i.code for i in batch.issues if not i.retryable and i.code.endswith("error_proveedor")})
+        if no_reint:
+            defectos.append("incidencias no reintentables por un rechazo de presupuesto: " + ", ".join(no_reint))
+        return {"estado_trabajo": "parcial_continuable", "motivo": "presupuesto_agotado",
+                "rechazadas_por_presupuesto": rechazadas_por_presupuesto, "reintentar": list(chunk_ids),
+                "defectos_del_motor": defectos}
+    pend = list(batch.chunk_ids_pending) + list(batch.chunk_ids_failed)
+    if batch.outcome in (BatchOutcome.completo, BatchOutcome.completo_sin_hechos) and not pend:
+        return {"estado_trabajo": "completo", "reintentar": [], "defectos_del_motor": []}
+    return {"estado_trabajo": "parcial" if batch.chunk_ids_processed else "fallido", "reintentar": pend,
+            "defectos_del_motor": []}
 
 
 def ejecutar(motor: KnowledgeEngine, chunks: Sequence[SourceChunk], contexto: EngineContext) -> ResultadoComprobacion:
@@ -177,6 +208,7 @@ class Observador:
         self.notas: list[str] = []
         self.textos: dict[str, str] = {}        # texto del fragmento -> chunk_id
         self.fase = 0
+        self.traza: Traza | None = None
         self._restaurar: list[tuple[Any, str, Any]] = []
 
     def anotar(self, etapa: str, datos: dict[str, Any]) -> None:
@@ -190,7 +222,8 @@ class Observador:
         else:
             self.notas.append("etapa Stanza no observable: el motor no expone `analizador`")
         mod = sys.modules.get(type(motor).__module__)
-        for nombre, envolver in (("ejecutar_pasada", self._pasada), ("decidir", self._decidir)):
+        for nombre, envolver in (("ejecutar_pasada", self._pasada), ("decidir", self._decidir),
+                                 ("verificar", self._verificar)):
             f = getattr(mod, nombre, None) if mod else None
             if callable(f):
                 setattr(mod, nombre, envolver(f))
@@ -203,17 +236,32 @@ class Observador:
             setattr(mod, nombre, f)
         self._restaurar.clear()
 
+    def _n_llamadas(self) -> int:
+        return len(self.traza.llamadas) if self.traza is not None else 0
+
     def _pasada(self, f: Callable) -> Callable:
         def envuelta(etapa, texto, puente, **kw):
-            t0 = time.monotonic()
-            r = f(etapa, texto, puente, **kw)
+            t0, n0 = time.monotonic(), self._n_llamadas()
+            with con_tarea(f"pasada_{etapa}"):
+                r = f(etapa, texto, puente, **kw)
+            ctx_c = len(kw.get("contexto") or "")
+            llamadas = self.traza.llamadas[n0:] if self.traza is not None else []
             self.anotar("langextract", {
                 "pasada": etapa, "chunk_id": self.textos.get(texto), "caracteres": len(texto),
-                "contexto_caracteres": len(kw.get("contexto") or ""), "segundos": round(time.monotonic() - t0, 3),
+                "contexto_caracteres": ctx_c, "segundos": round(time.monotonic() - t0, 3),
+                "llamadas_ia": [x.n for x in llamadas],
+                # Entrada fija = lo que no es el texto ni el contexto (instrucciones y ejemplos de LangExtract).
+                "entrada_fija_caracteres": [max(0, x.entrada_caracteres - len(texto) - ctx_c) for x in llamadas],
                 "ok": getattr(r, "ok", None), "fallo": _plano(getattr(r, "fallo", None)),
                 "detalle": getattr(r, "detalle", None), "llamadas": getattr(r, "llamadas", None),
                 "extracciones": [_extraccion(e) for e in getattr(r, "extracciones", [])]})
             return r
+        return envuelta
+
+    def _verificar(self, f: Callable) -> Callable:
+        def envuelta(*a, **kw):
+            with con_tarea("verificacion_identidad" if kw.get("identidad") else "verificacion_soporte"):
+                return f(*a, **kw)
         return envuelta
 
     def _decidir(self, f: Callable) -> Callable:
@@ -237,23 +285,59 @@ class Observador:
 
 
 class _AnalizadorObservado:
+    """Mide la etapa Stanza: carga de Pipelines (delta de `carga_segundos` del analizador) y análisis, por separado.
+
+    Expone `analizar_ventana` solo si el analizador real la tiene: el motor elige
+    su camino con `hasattr` y la observación no debe cambiarlo.
+    """
+
     def __init__(self, interno: Any, obs: Observador) -> None:
         self._interno, self._obs = interno, obs
+        if hasattr(interno, "analizar_ventana"):
+            self.analizar_ventana = self._analizar_ventana
 
     def __getattr__(self, nombre: str) -> Any:
         return getattr(self._interno, nombre)
 
-    def analizar(self, chunk: SourceChunk):
-        t0 = time.monotonic()
+    def _carga_total(self) -> float:
+        c = getattr(self._interno, "carga_segundos", None)
+        return float(sum(c.values())) if isinstance(c, dict) else 0.0
+
+    def _medir(self, llamada: Callable[[], Any], ids: list[str]) -> tuple[Any, float, float]:
+        c0, t0 = self._carga_total(), time.monotonic()
         try:
-            r = self._interno.analizar(chunk)
+            r = llamada()
         except Exception as exc:
-            self._obs.anotar("stanza", {"chunk_id": chunk.chunk_id, "error": type(exc).__name__,
-                                        "segundos": round(time.monotonic() - t0, 3)})
+            self._obs.anotar("stanza", {"chunk_ids": ids, "error": type(exc).__name__,
+                                        "segundos": round(time.monotonic() - t0, 3),
+                                        "carga_s": round(self._carga_total() - c0, 3)})
             raise
+        total = time.monotonic() - t0
+        carga = max(0.0, self._carga_total() - c0)
+        return r, total, carga
+
+    def _analizar_ventana(self, chunks):
+        ids = [c.chunk_id for c in chunks]
+        res, total, carga = self._medir(lambda: self._interno.analizar_ventana(chunks), ids)
+        self._obs.anotar("stanza_ventana", {"chunk_ids": ids, "caracteres": sum(len(c.text) for c in chunks),
+                                            "segundos": round(total, 3), "carga_s": round(carga, 3),
+                                            "analisis_s": round(max(0.0, total - carga), 3)})
+        for cid, r in (res or {}).items():
+            self._registrar(cid, r)
+        return res
+
+    def analizar(self, chunk: SourceChunk):
+        r, total, carga = self._medir(lambda: self._interno.analizar(chunk), [chunk.chunk_id])
+        self._obs.anotar("stanza_ventana", {"chunk_ids": [chunk.chunk_id], "caracteres": len(chunk.text),
+                                            "segundos": round(total, 3), "carga_s": round(carga, 3),
+                                            "analisis_s": round(max(0.0, total - carga), 3)})
+        self._registrar(chunk.chunk_id, r)
+        return r
+
+    def _registrar(self, chunk_id: str, r: Any) -> None:
         menciones = getattr(r, "menciones", [])
         self._obs.anotar("stanza", {
-            "chunk_id": chunk.chunk_id, "segundos": round(time.monotonic() - t0, 3),
+            "chunk_id": chunk_id, "segundos_fragmento": getattr(r, "segundos", None),
             "carga_s": _plano(getattr(self._interno, "carga_segundos", None)),
             "sin_correferencia": _plano(getattr(self._interno, "sin_coref", None)),
             "palabras": getattr(r, "palabras", None), "degradaciones": _plano(getattr(r, "degradaciones", None)),
@@ -262,7 +346,6 @@ class _AnalizadorObservado:
                            "ner": m.tipo_ner, "cadena": m.cadena, "pronominal": m.pronominal} for m in menciones],
             "cadenas": [{"clave": c.clave, "representativo": c.representativo, "menciones": _plano(c.menciones),
                          "ceros": len(getattr(c, "ceros", []) or [])} for c in getattr(r, "cadenas", [])]})
-        return r
 
 
 class _BusquedaObservada:
@@ -319,7 +402,7 @@ def embudo(batch: KnowledgeBatch, obs: Observador, fase: int) -> dict[str, Any]:
                      "eventos_publicables": pub(batch.events), "afirmaciones_publicables": pub(batch.claims),
                      "afirmaciones_por_estado": dict(estados)},
         "descartes_del_motor": dict(batch.metrics.discarded_by_reason),
-        "incidencias": [{"codigo": i.code, "severidad": i.severity.value, "chunk_id": i.chunk_id, "mensaje": i.message_es}
+        "incidencias": [{"codigo": i.code, "severidad": i.severity.value, "chunk_id": i.chunk_id, "reintentable": i.retryable, "mensaje": i.message_es}
                         for i in batch.issues],
     }
 
@@ -371,6 +454,33 @@ def _jsonl(ruta: Path, filas: list[dict[str, Any]]) -> None:
             f.write(json.dumps(x, ensure_ascii=False, default=str) + "\n")
 
 
+def entrada_fija(obs: Observador, traza: Traza) -> dict[str, Any]:
+    """Tokens de entrada fijos estimados por tarea: lo que se paga en cada llamada sea cual sea el texto.
+
+    Pasadas E/R: entrada − texto − contexto (instrucciones y ejemplos de
+    LangExtract). Verificación: el mensaje de sistema (el esquema va como
+    gramática de salida, no como texto de entrada). Tokens = caracteres/3 y, si
+    hubo respuesta, también en proporción a los tokens reales de la llamada.
+    """
+    por_n = {x.n: x for x in traza.llamadas}
+    filas: dict[str, list[tuple[int, Any]]] = {}
+    for e in obs.etapas.get("langextract", []):
+        for n, fijo in zip(e.get("llamadas_ia", []), e.get("entrada_fija_caracteres", [])):
+            filas.setdefault(f"pasada_{e['pasada']}", []).append((fijo, por_n.get(n)))
+    for x in traza.llamadas:
+        if x.tarea.startswith("verificacion") or x.tarea == "verificacion":
+            filas.setdefault(x.tarea, []).append((x.sistema_caracteres, x))
+    out: dict[str, Any] = {}
+    for tarea, xs in filas.items():
+        fijos = [f for f, _ in xs]
+        prop = [x.tokens_entrada * f / x.entrada_caracteres for f, x in xs
+                if x is not None and x.tokens_entrada and x.entrada_caracteres]
+        out[tarea] = {"llamadas": len(xs), "caracteres_fijos_medios": round(sum(fijos) / len(fijos)),
+                      "tokens_fijos_estimados": round(sum(fijos) / len(fijos) / CARACTERES_POR_TOKEN),
+                      "tokens_fijos_por_proporcion_real": round(sum(prop) / len(prop)) if prop else None}
+    return out
+
+
 # --------------------------------------------------------------------- CLI
 def _argumentos(argv: list[str] | None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="Comprobación conjunta B5 (sin escritor ni Neo4j)")
@@ -383,6 +493,8 @@ def _argumentos(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--simulado", action="store_true", help="sin Qwen: proveedor simulado local, nada aceptado")
     ap.add_argument("--presupuesto-s", type=float, default=None, help="tope de inferencia real (obligatorio sin --simulado)")
     ap.add_argument("--carga-max-s", type=float, default=300.0)
+    ap.add_argument("--prellenado-tok-s", type=float, default=12.0,
+                    help="velocidad de prellenado supuesta para rechazar antes de enviar (medida en real-01: ≈28)")
     ap.add_argument("--modelo", default="qwen2.5:7b")
     ap.add_argument("--keep-alive", default=KEEP_ALIVE)
     ap.add_argument("--timeout-s", type=float, default=900.0)
@@ -440,7 +552,8 @@ def _main(argv: list[str] | None = None) -> int:
     salida = _preparar_resultados(a.resultados)
     t_inicio = time.monotonic()
     traza = Traza(guardar_salidas=a.guardar_salidas)
-    presupuesto = None if a.simulado else Presupuesto(tope_s=a.presupuesto_s, carga_max_s=a.carga_max_s)
+    presupuesto = None if a.simulado else Presupuesto(tope_s=a.presupuesto_s, carga_max_s=a.carga_max_s,
+                                                       tokens_por_s_entrada=a.prellenado_tok_s)
     provs, configs = _proveedores(a, traza, presupuesto)
 
     documentos = []
@@ -470,6 +583,7 @@ def _main(argv: list[str] | None = None) -> int:
     _jsonl(salida / "01_fragmentos.jsonl", [c.model_dump(mode="json") for c in todos])
 
     obs = Observador()
+    obs.traza = traza
     obs.textos = {c.text: c.chunk_id for c in todos}
     opciones = {"hilos": a.hilos} if a.hilos else {}
     motor = cargar_motor(a.motor, **opciones)
@@ -481,14 +595,23 @@ def _main(argv: list[str] | None = None) -> int:
     try:
         for n, chunks in enumerate(fases, start=1):
             obs.fase = n
+            ids = [c.chunk_id for c in chunks]
+            if presupuesto is not None and presupuesto.agotado:
+                # Sin presupuesto no se empieza otra fase: sus fragmentos quedan para continuar.
+                resultados.append({"fase": n, "documentos": sorted({c.source_ref.vault_path for c in chunks}),
+                                   "outcome": None, **estado_de_fase(None, ids, 0)})
+                continue
+            n0 = len(traza.llamadas)
             ctx = EngineContext(vault_id=a.boveda, run_id=run_id, job_id=derive_id("job", a.boveda, run_id, str(n)),
                                 config_snapshot_id=snapshot, deadline_seconds=a.plazo_s, providers=provs,
                                 lookup=_BusquedaObservada(lookup, obs),
                                 settings=EngineSettings(max_context_tokens=NUM_CTX, max_output_tokens=a.max_salida_tokens))
             res = ejecutar(motor, chunks, ctx)
             (salida / f"lote_fase{n}.json").write_text(res.batch.model_dump_json(indent=2), encoding="utf-8")
+            rech = sum(1 for x in traza.llamadas[n0:] if x.estado == RECHAZADA_POR_PRESUPUESTO)
             resultados.append({"fase": n, "documentos": sorted({c.source_ref.vault_path for c in chunks}),
-                               "outcome": res.batch.outcome.value, "segundos": round(res.segundos, 3),
+                               "outcome": res.batch.outcome.value, **estado_de_fase(res.batch, ids, rech),
+                               "segundos": round(res.segundos, 3),
                                "violaciones": [v.model_dump(mode="json") for v in res.violaciones],
                                "contabilidad": res.contabilidad, "embudo": embudo(res.batch, obs, n)})
             if not res.valido:
@@ -505,13 +628,17 @@ def _main(argv: list[str] | None = None) -> int:
     agotado = presupuesto is not None and presupuesto.agotado
     if agotado and codigo == 0:
         codigo = SALIDA_PRESUPUESTO_AGOTADO
+    ventanas = obs.etapas.get("stanza_ventana", [])
     tiempos = {
         "total_s": round(time.monotonic() - t_inicio, 3),
-        "stanza_s": round(sum(e.get("segundos", 0) for e in obs.etapas.get("stanza", [])), 3),
+        "stanza_s": round(sum(e.get("segundos", 0) for e in ventanas), 3),
+        "stanza_carga_s": round(sum(e.get("carga_s", 0) for e in ventanas), 3),
+        "stanza_analisis_s": round(sum(e.get("analisis_s", 0) for e in ventanas), 3),
         "langextract_s": round(sum(e["segundos"] for e in obs.etapas.get("langextract", [])), 3),
         "candidatos_s": round(sum(e["segundos"] for e in obs.etapas.get("candidatos", [])), 3),
         "identidad_s": round(sum(e["segundos"] for e in obs.etapas.get("identidad", [])), 3),
         "por_funcion_ia": traza.resumen(),
+        "por_tarea_ia": traza.resumen("tarea"),
     }
     recursos = []
     if provs.embeddings is not None:
@@ -527,21 +654,33 @@ def _main(argv: list[str] | None = None) -> int:
                         "fragmentos": len(cs), "caracteres": sum(len(c.text) for c in cs)}
                        for (rel, d, h), cs in zip(documentos, chunks_por_doc)],
         "motor": {"nombre": getattr(motor, "name", None), "version": getattr(motor, "version", None),
-                  "commit": _commit(Path(src)) if src else None,
+                  "commit": os.environ.get("S9K_ENGINE_COMMIT") or (_commit(Path(src)) if src else None),
                   "fabrica": a.motor, "opciones": opciones},
         "integracion": {"commit": _commit(RAIZ_REPO)},
         "bibliotecas": {p: _version(p) for p in ("stanza", "langextract", "sentence-transformers", "torch",
                                                  "transformers", "peft", "pydantic")},
         "recursos_modelo": recursos, "notas_proveedores": provs.notas, "notas_observacion": obs.notas,
     }
-    resumen = {"codigo_salida": codigo, "presupuesto": presupuesto.estado() if presupuesto else None,
-               "rss": rss_mib(), "tiempos": tiempos, "fases": resultados}
+    estados = [r["estado_trabajo"] for r in resultados]
+    estado_trabajo = ("completo" if all(e == "completo" for e in estados)
+                      else "parcial_continuable" if any(e in ("parcial_continuable", "no_iniciada") for e in estados)
+                      else "parcial")
+    resumen = {"codigo_salida": codigo, "estado_trabajo": estado_trabajo,
+               "reintentar": [c for r in resultados for c in r["reintentar"]],
+               "presupuesto": presupuesto.estado() if presupuesto else None,
+               "rss": rss_mib(), "tiempos": tiempos,
+               "llamadas_por_funcion": {k: v["llamadas"] + v["rechazadas"] for k, v in tiempos["por_funcion_ia"].items()},
+               "llamadas_por_tarea": {k: {"enviadas": v["llamadas"], "rechazadas": v["rechazadas"]}
+                                      for k, v in tiempos["por_tarea_ia"].items()},
+               "entrada_fija_estimada": entrada_fija(obs, traza), "fases": resultados}
     _escribir(salida / "manifiesto.json", manifiesto)
     _escribir(salida / "resumen.json", resumen)
-    print(json.dumps({"codigo_salida": codigo, "presupuesto": resumen["presupuesto"],
-                      "fases": [{k: r[k] for k in ("fase", "outcome", "segundos", "contabilidad")} | {"validado": r["embudo"]["validado"]}
-                                for r in resultados],
-                      "tiempos_s": {k: v for k, v in tiempos.items() if k != "por_funcion_ia"}},
+    print(json.dumps({"codigo_salida": codigo, "estado_trabajo": estado_trabajo, "presupuesto": resumen["presupuesto"],
+                      "fases": [{k: r.get(k) for k in ("fase", "outcome", "estado_trabajo", "segundos", "contabilidad",
+                                                       "defectos_del_motor")}
+                                | {"validado": r["embudo"]["validado"] if "embudo" in r else None} for r in resultados],
+                      "llamadas_por_tarea": resumen["llamadas_por_tarea"],
+                      "tiempos_s": {k: v for k, v in tiempos.items() if not k.startswith("por_")}},
                      ensure_ascii=False, indent=2))
     return codigo
 

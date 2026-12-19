@@ -24,10 +24,12 @@ import json
 import math
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 from s9k_contrato.comun import PrivacyClass
 from s9k_contrato.proveedores import FinishReason, GenerationRequest, GenerationResult, ProviderConfig
@@ -41,12 +43,31 @@ PARAMS_TRAZABLES = ("num_ctx", "keep_alive", "timeout_s", "temperature", "seed",
 #: Fallos de transporte que admiten reintento (no los de contenido: longitud, JSON, vacío).
 _TRANSPORTE = ("plazo_agotado", "modelo_no_disponible", "proveedor_no_disponible")
 
+RECHAZADA_POR_PRESUPUESTO = "rechazada_por_presupuesto"
+RECHAZADA_POR_POLITICA = "rechazada_por_politica"
+
+#: Tarea de la llamada en curso (pasada E, pasada R, verificación…). El contrato
+#: 1.1.0 tiene un único puerto de generación y `GenerationRequest` no lleva la
+#: tarea (propuesta: `GenerationRequest.task`); mientras, quien orquesta la
+#: marca con `con_tarea` y, si un día la petición la trae, prevalece la suya.
+TAREA: ContextVar[str | None] = ContextVar("s9k_tarea_ia", default=None)
+
+
+@contextmanager
+def con_tarea(nombre: str) -> Iterator[None]:
+    marca = TAREA.set(nombre)
+    try:
+        yield
+    finally:
+        TAREA.reset(marca)
+
 
 @dataclass
 class RegistroLlamada:
     n: int
     momento: str
     funcion: str
+    tarea: str
     proveedor_id: str
     tipo: str
     local: bool
@@ -70,7 +91,10 @@ class RegistroLlamada:
     intento: int = 1
     reintentos: int = 0
     cambio_de_proveedor: str | None = None
+    estado: str = "enviada"            # enviada | rechazada_por_presupuesto | rechazada_por_politica | error
     rechazo: str | None = None
+    estimacion: dict[str, Any] | None = None   # números con los que el presupuesto la rechazó
+    sistema_caracteres: int = 0
     salida: str | None = None
 
 
@@ -88,13 +112,19 @@ class Traza:
             self.llamadas.append(r)
             return r
 
-    def resumen(self) -> dict[str, Any]:
+    def resumen(self, clave: str = "funcion") -> dict[str, Any]:
+        """Por función del puerto (`funcion`) o por tarea (`tarea`): enviadas, rechazadas, tokens y tiempos."""
         por: dict[str, dict[str, float]] = {}
         for r in self.llamadas:
-            d = por.setdefault(r.funcion, {"llamadas": 0, "rechazadas": 0, "errores": 0, "tokens_entrada": 0,
-                                           "tokens_salida": 0, "inferencia_s": 0.0, "carga_s": 0.0, "pared_s": 0.0})
+            d = por.setdefault(getattr(r, clave), {
+                "llamadas": 0, "rechazadas": 0, "rechazadas_por_presupuesto": 0, "errores": 0, "tokens_entrada": 0,
+                "tokens_salida": 0, "tokens_entrada_estimados_rechazadas": 0, "inferencia_s": 0.0, "carga_s": 0.0,
+                "pared_s": 0.0})
             if r.rechazo:
                 d["rechazadas"] += 1
+                if r.estado == RECHAZADA_POR_PRESUPUESTO:
+                    d["rechazadas_por_presupuesto"] += 1
+                    d["tokens_entrada_estimados_rechazadas"] += int((r.estimacion or {}).get("tokens_entrada_estimados", 0))
                 continue
             d["llamadas"] += 1
             d["errores"] += 1 if r.finish_reason != FinishReason.stop.value else 0
@@ -140,9 +170,15 @@ class Presupuesto:
             if self.agotado or self.consumido_s >= self.tope_s or estimado > self.restante_s:
                 self.agotado = True
                 self.rechazadas += 1
+                estimacion = {
+                    "caracteres": caracteres,
+                    "tokens_entrada_estimados": math.ceil(caracteres / self.caracteres_por_token),
+                    "prellenado_estimado_s": round(estimado, 3), "restante_s": round(self.restante_s, 3),
+                    "consumido_s": round(self.consumido_s, 3), "tope_s": self.tope_s,
+                    "caracteres_por_token": self.caracteres_por_token, "tokens_por_s_entrada": self.tokens_por_s_entrada}
                 raise PresupuestoAgotado(
                     f"presupuesto de inferencia agotado: {self.consumido_s:.1f}/{self.tope_s:.1f} s; "
-                    f"la entrada necesitaría ~{estimado:.0f} s de prellenado")
+                    f"la entrada necesitaría ~{estimado:.0f} s de prellenado", estimacion=estimacion)
             return self.restante_s + self.carga_max_s
 
     def cargar(self, inferencia_s: float, carga_s: float) -> None:
@@ -191,8 +227,9 @@ class ProveedorTrazado:
         return self.opciones[0].cfg
 
     def _anotar(self, o: Opcion, req: GenerationRequest, entrada: str, **kw: Any):
+        tarea = getattr(req, "task", None) or TAREA.get() or self.funcion
         return self.traza.anotar(
-            funcion=self.funcion, proveedor_id=o.cfg.provider_id, tipo=o.cfg.kind.value, local=o.cfg.local,
+            funcion=self.funcion, tarea=str(tarea), sistema_caracteres=len(req.system or ""), proveedor_id=o.cfg.provider_id, tipo=o.cfg.kind.value, local=o.cfg.local,
             modelo=o.cfg.model, version=o.cfg.params.get("version") or o.cfg.params.get("digest"),
             configuracion=configuracion_efectiva(o.cfg), privacidad=PrivacyClass(req.privacy).value,
             entrada_caracteres=len(entrada), entrada_sha256=hashlib.sha256(entrada.encode("utf-8")).hexdigest(),
@@ -206,7 +243,7 @@ class ProveedorTrazado:
         for o in self.opciones:
             motivo = self.politica.motivo_rechazo(request.privacy, o.cfg)
             if motivo:
-                self._anotar(o, request, entrada, rechazo=motivo)
+                self._anotar(o, request, entrada, rechazo=motivo, estado=RECHAZADA_POR_POLITICA)
                 rechazos.append(f"{o.cfg.provider_id}: {motivo}")
                 continue
             cambio = f"{anterior}->{o.cfg.provider_id}" if anterior else None
@@ -229,7 +266,8 @@ class ProveedorTrazado:
             try:
                 plazo = self.presupuesto.reservar(len(entrada))
             except PresupuestoAgotado as exc:
-                self._anotar(o, req, entrada, rechazo=f"presupuesto_agotado: {exc}")
+                self._anotar(o, req, entrada, rechazo=f"{RECHAZADA_POR_PRESUPUESTO}: {exc}",
+                             estado=RECHAZADA_POR_PRESUPUESTO, estimacion=exc.estimacion)
                 raise
             if hasattr(o.modelo, "plazo_maximo_s"):
                 o.modelo.plazo_maximo_s = plazo
@@ -240,7 +278,7 @@ class ProveedorTrazado:
             pared = time.monotonic() - t0
             if self.presupuesto is not None:
                 self.presupuesto.cargar(pared, 0.0)   # sin métricas: se cuenta la pared entera
-            self._anotar(o, req, entrada, pared_s=pared, error=f"{exc.codigo}: {exc}", intento=intento,
+            self._anotar(o, req, entrada, pared_s=pared, error=f"{exc.codigo}: {exc}", estado="error", intento=intento,
                          reintentos=intento - 1, cambio_de_proveedor=cambio)
             raise
         pared = time.monotonic() - t0
@@ -255,6 +293,7 @@ class ProveedorTrazado:
                      inferencia_s=round(inferencia, 3), prellenado_s=m.get("prompt_eval_s"),
                      generacion_s=m.get("eval_s"), carga_s=round(carga, 3), cola_s=round(res.usage.queue_seconds, 3),
                      pared_s=round(pared, 3), finish_reason=res.finish_reason.value,
+                     estado="enviada" if res.finish_reason == FinishReason.stop else "error",
                      error=getattr(o.modelo, "ultimo_error", None), intento=intento, reintentos=intento - 1,
                      cambio_de_proveedor=cambio,
                      salida=res.text if self.traza.guardar_salidas else None)
@@ -279,19 +318,19 @@ class EmbeddingsTrazados:
     def embed(self, texts: list[str], privacy: PrivacyClass):
         o = self.opcion
         entrada = "\n".join(texts)
-        base = dict(funcion="embeddings", proveedor_id=o.cfg.provider_id, tipo=o.cfg.kind.value, local=o.cfg.local,
+        base = dict(funcion="embeddings", tarea=TAREA.get() or "embeddings", proveedor_id=o.cfg.provider_id, tipo=o.cfg.kind.value, local=o.cfg.local,
                     modelo=o.cfg.model, version=o.cfg.params.get("version"), configuracion=configuracion_efectiva(o.cfg),
                     privacidad=PrivacyClass(privacy).value, entrada_caracteres=len(entrada),
                     entrada_sha256=hashlib.sha256(entrada.encode("utf-8")).hexdigest())
         motivo = self.politica.motivo_rechazo(privacy, o.cfg)
         if motivo:
-            self.traza.anotar(**base, rechazo=motivo)
+            self.traza.anotar(**base, rechazo=motivo, estado=RECHAZADA_POR_POLITICA)
             raise EnvioNoPermitido(f"{o.cfg.provider_id}: {motivo}")
         t0 = time.monotonic()
         try:
             res = o.modelo.embed(texts, privacy)
         except ErrorIntegracion as exc:
-            self.traza.anotar(**base, pared_s=round(time.monotonic() - t0, 3), error=f"{exc.codigo}: {exc}")
+            self.traza.anotar(**base, pared_s=round(time.monotonic() - t0, 3), error=f"{exc.codigo}: {exc}", estado="error")
             raise
         self.traza.anotar(**base, tokens_entrada=res.usage.prompt_tokens, inferencia_s=round(res.usage.inference_seconds, 3),
                           carga_s=round(res.usage.cold_load_seconds, 3), pared_s=round(time.monotonic() - t0, 3),

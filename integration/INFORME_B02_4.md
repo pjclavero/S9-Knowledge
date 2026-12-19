@@ -148,3 +148,31 @@ Nuevas (pocas, cada una calibrada con una mutación que la pone roja):
 3. **Reintentos:** el puente de A deja los reintentos al proveedor; en B son `params.max_retries` (0 por defecto). Acordar con A que no haya dos capas.
 4. Sin pruebas con claves reales de proveedores externos (ni autorización para usarlas); el adaptador compatible con OpenAI solo está probado contra un servidor falso.
 5. Cliente WebDAV, web e instalador: B06–B08.
+
+### R2.8 Ejecución real del organizador (`real-01-minimo`) y correcciones de B
+
+El organizador ejecutó el juego mínimo con `--presupuesto-s 1080` y el motor de A `bf44507`: 7 llamadas enviadas, 916,7 s de inferencia, 5 verificaciones rechazadas por presupuesto, código de salida 3. Las correcciones se hicieron **sin llamar a Ollama**.
+
+**Medido en esa ejecución** (sirve para recalibrar la estimación de R2.2):
+
+| Llamada | Tokens entrada | Tokens salida | Prellenado | Generación |
+|---|---|---|---|---|
+| E, doc. A / doc. B | 830 / 832 | 380 / 495 | 30,4 / 27,8 s | 64,1 / 84,5 s |
+| R, doc. A / doc. B | 1412 / 1420 | 688 / 777 | 47,9 / 28,2 s | 121,0 / 139,0 s |
+| verificación (3 enviadas) | 1229 / 512 / 2228 | 618 / 153 / 576 | 42,6 / 11,7 / 79,9 s | 107,4 / 24,9 / 107,2 s |
+
+- Prellenado real ≈ 28 tok/s (no 12) y generación ≈ 5,7 tok/s: **el coste lo domina la salida** (≈70 % del tiempo), no la entrada. El rechazo previo con 12 tok/s es conservador; `--prellenado-tok-s` permite ajustarlo.
+- Entrada fija medida (entrada − texto − contexto, en proporción a los tokens reales): pasada E ≈ 570 tokens y pasada R ≈ 1 175 tokens por llamada, con ≈3,2 caracteres por token.
+- Tras el primer rechazo, el presupuesto queda agotado para el resto de la ejecución (incluida la verificación de 840 caracteres que habría cabido): es deliberado para no dejar verificaciones sueltas; el trabajo queda continuable.
+
+**Defectos de B corregidos:**
+
+1. **El rechazo por presupuesto llegaba al motor como un error genérico y la fase se veía completa.** `PresupuestoAgotado` lleva ahora `codigo="presupuesto_agotado"`, `retryable=True` y la `estimacion` que lo provocó: es distinguible por tipo y atributos. Además, como el estado del trabajo lo decide quien orquesta, B ya no copia el `outcome` del motor: `estado_de_fase` deja **`parcial_continuable`** toda fase con alguna llamada rechazada por presupuesto (con sus fragmentos en `reintentar`), no empieza fases nuevas con el presupuesto agotado (`no_iniciada`) y anota como `defectos_del_motor` un lote «completo» o una incidencia no reintentable causados por ese rechazo. El resumen lleva `estado_trabajo` y `reintentar` globales. **Pendiente de A:** `verification.py` captura cualquier excepción del proveedor como `verificacion_error_proveedor` con `retryable=False`; debería propagar `retryable`/`codigo` de la excepción (o no capturar `PresupuestoAgotado`) para que el propio lote no sea completo.
+2. **La traza no distinguía pasada E, pasada R y verificación.** Cada llamada lleva ahora `tarea` (`pasada_E`, `pasada_R`, `verificacion_soporte`, `verificacion_identidad`) además de la `funcion` del puerto. `GenerationRequest` no tiene campo para ello (ni `params`), así que la tarea se marca con una variable de contexto (`con_tarea`), que la comprobación pone al envolver `ejecutar_pasada` y `verificar` del motor; si un día la petición trae `task`, prevalece. **Propuesta de contrato:** `GenerationRequest.task: str | None` (MINOR); sin ella, en producción solo se ve la función del puerto.
+3. **`stanza_s` = 0.** El motor `bf44507` usa `analizar_ventana` y la observación solo envolvía `analizar`. Ahora se envuelven las dos (`analizar_ventana` solo si el analizador real la tiene, para no cambiar el camino del motor) y se separan **carga** (delta de `carga_segundos` del analizador) y **análisis**: `tiempos.stanza_s`, `stanza_carga_s`, `stanza_analisis_s` y `etapa_stanza_ventana.jsonl`.
+4. **Llamadas rechazadas con tokens 0 y sin motivo.** Cada rechazo registra `estado="rechazada_por_presupuesto"`, `rechazo` con el texto y `estimacion` (caracteres, tokens estimados, prellenado estimado, restante, consumido, tope y supuestos). `tokens_entrada` sigue a 0 porque no se envió nada.
+5. **Resumen:** `llamadas_por_funcion`, `llamadas_por_tarea` (enviadas y rechazadas) y `entrada_fija_estimada` por tarea (caracteres fijos medios, tokens por caracteres/3 y tokens en proporción a los reales).
+
+Prueba nueva: la comprobación completa con un motor doble que **reproduce el comportamiento de A** (verificación que captura el error y cierra el lote como completo), contra un Ollama falso: fase 1 `parcial_continuable` con dos defectos del motor, fase 2 `no_iniciada`, `reintentar` = todos los fragmentos, tareas `pasada_E`/`pasada_R`/`verificacion_soporte`, estimación del rechazo, carga y análisis de Stanza separados, entrada fija por pasada. Mutaciones nuevas: C1 (fase con rechazos tratada como completa) y C2 (rechazo no reintentable).
+
+Verificación de estas correcciones (sin Ollama): `python -m pytest integration -q -p no:cacheprovider` → **38 passed, 1 skipped, PYTEST_RC=0**; calibración → base verde y **16/16 mutaciones detectadas** (`CAL_RC=0`). Ejecución simulada con el motor real de A `bf44507`, Stanza con correferencia y e5 (`sim-minimo-bf44507`, rc=0): Stanza 28,7 s = carga 15,2 s + análisis 13,5 s; tareas registradas `pasada_E`, `pasada_R` y `verificacion_soporte` (2 de cada).

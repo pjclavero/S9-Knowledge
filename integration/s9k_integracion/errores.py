@@ -4,6 +4,8 @@ from __future__ import annotations
 
 class ErrorIntegracion(Exception):
     codigo = "error_integracion"
+    #: Si el trabajo puede continuar más tarde con el mismo resultado esperado (p. ej. con presupuesto nuevo).
+    retryable = False
 
     def __init__(self, mensaje: str, *, codigo: str | None = None) -> None:
         super().__init__(mensaje)
@@ -70,9 +72,19 @@ class SecretoEnCarga(ErrorIntegracion):
 
 
 class PresupuestoAgotado(ErrorIntegracion):
-    """El presupuesto de inferencia de la ejecución no admite otra llamada."""
+    """El presupuesto de inferencia de la ejecución no admite otra llamada.
+
+    No es un fallo del proveedor ni de la entrada: la llamada no se envió y el
+    trabajo afectado es reintentable (`retryable=True`) cuando haya presupuesto.
+    `estimacion` lleva los números con los que se rechazó.
+    """
 
     codigo = "presupuesto_agotado"
+    retryable = True
+
+    def __init__(self, mensaje: str, *, estimacion: dict | None = None) -> None:
+        super().__init__(mensaje)
+        self.estimacion = dict(estimacion or {})
 
 
 class OrigenNoDisponible(ErrorIntegracion):
