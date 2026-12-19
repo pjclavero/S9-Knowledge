@@ -145,12 +145,23 @@ class ResultadoStanza:
     palabras: int = 0
     segundos: float = 0.0
     ventana: tuple[str, ...] = ()                                   # chunk_ids analizados juntos
-    #: Palabras del fragmento: (inicio, fin, upos, posesivo) locales. Sirven para decidir
-    #: si un tramo puede ser una entidad (cargo, gentilicio o descripción no lo son).
-    palabras_pos: list[tuple[int, int, str | None, bool]] = field(default_factory=list)
+    #: Palabras del fragmento (posiciones locales). Sirven para decidir si un tramo
+    #: puede ser una entidad (cargo, gentilicio, atributo o descripción no lo son).
+    palabras_pos: list[Palabra] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------- conversión
+@dataclass(frozen=True)
+class Palabra:
+    inicio: int
+    fin: int
+    upos: str | None
+    posesivo: bool = False
+    deprel: str | None = None
+    copula: bool = False                     # tiene un dependiente `cop`: es predicado nominal
+    nucleo: tuple[int, int] | None = None    # caracteres de su núcleo sintáctico (mismo fragmento)
+
+
 def _limites_palabra(word) -> tuple[int | None, int | None, bool]:
     """Caracteres de una palabra; si es parte de un token multipalabra sin
     posiciones propias, los del token (marcando la imprecisión)."""
@@ -242,14 +253,24 @@ def convertir_ventana(doc, tramos: Sequence[tuple[SourceChunk, int]]) -> dict[st
         return m
 
     for s in doc.sentences:
+        por_id = {w.id: w for w in s.words}
+        con_cop = {w.head for w in s.words if (getattr(w, "deprel", None) or "") == "cop"}
         for w in s.words:
             a, b, _ = _limites_palabra(w)
             if a is None:
                 continue
             loc = mapa.local(a, b)
-            if loc:
-                poss = "Poss=Yes" in (getattr(w, "feats", None) or "")
-                res[loc[0].chunk_id].palabras_pos.append((loc[1], loc[2], w.upos, poss))
+            if not loc:
+                continue
+            h = por_id.get(getattr(w, "head", None) or 0)
+            hl = None
+            if h is not None:
+                ha, hb, _ = _limites_palabra(h)
+                hloc = mapa.local(ha, hb) if ha is not None else None
+                hl = (hloc[1], hloc[2]) if hloc and hloc[0].chunk_id == loc[0].chunk_id else None
+            res[loc[0].chunk_id].palabras_pos.append(Palabra(
+                loc[1], loc[2], w.upos, "Poss=Yes" in (getattr(w, "feats", None) or ""),
+                getattr(w, "deprel", None), w.id in con_cop, hl))
         if s.tokens and s.tokens[0].start_char is not None:
             for ch, a, b in mapa.recorte(s.tokens[0].start_char, s.tokens[-1].end_char):
                 res[ch.chunk_id].frases.append((a, b))

@@ -109,21 +109,31 @@ def test_3_alias_explicitos_coordinados_y_copula():
 
 
 def test_4_cargos_gentilicios_y_descripciones_no_son_entidades():
-    texto = "El General Ulrico Brand llegó con su madre. Alemán de origen, sirvió al Príncipe Odo."
+    texto = ("El General Ulrico Brand llegó con su madre. Alemán de origen, sirvió al Príncipe Odo. "
+             "Era Barón y señor. Le recibió el Conde Aimar.")
     ch = fragmento(texto)
-    doc = documento_stanza(texto, entidades=[("Ulrico Brand", "PER"), ("Odo", "PER")],
-                           upos={"General": "NOUN", "Alemán": "ADJ", "Príncipe": "NOUN"}, posesivos={"su"})
+    # Etiquetas como las que da Stanza real (medido): «Barón» y «Conde» salen PROPN;
+    # «Barón» lleva cópula y «Conde» es núcleo de «Aimar» (appos).
+    doc = documento_stanza(texto, entidades=[("Ulrico Brand", "PER"), ("Odo", "PER"), ("Conde Aimar", "PER")],
+                           upos={"General": "NOUN", "Alemán": "ADJ", "Príncipe": "NOUN", "Era": "AUX",
+                                 "señor": "NOUN"},
+                           posesivos={"su"},
+                           arbol={"Era": ("Barón", "cop"), "y": ("señor", "cc"), "señor": ("Barón", "conj"),
+                                  "Aimar": ("Conde", "appos")})
     e = [("entidad", t, {"tipo": "persona"}) for t in ("General", "Ulrico Brand", "su madre", "Alemán", "Príncipe",
-                                                         "Alemán de origen, sirvió al Príncipe Odo", "Odo")]
+                                                         "Alemán de origen, sirvió al Príncipe Odo", "Odo",
+                                                         "Barón", "Conde", "Aimar")]
     lote = ejecutar([ch], GeneradorFalso(e, []), VerificadorFalso(), documentos={ch.chunk_id: doc})
     sin_violaciones(lote, ch)
-    assert sorted(x.preferred_label for x in lote.entities) == ["Odo", "Ulrico Brand"]
-    for t in ("General", "su madre", "Alemán", "Príncipe", "Alemán de origen, sirvió al Príncipe Odo"):
+    assert sorted(x.preferred_label for x in lote.entities) == ["Aimar", "Conde Aimar", "Odo", "Ulrico Brand"]
+    for t in ("General", "su madre", "Alemán", "Príncipe", "Alemán de origen, sirvió al Príncipe Odo", "Barón",
+              "Conde"):
         m = next(m for m in lote.mentions if m.text == t)
         assert m.entity_id is None and m.kind == MentionKind.descripcion, t
     d = lote.metrics.discarded_by_reason
     assert d.get("cargo_o_nombre_comun") == 2 and d.get("gentilicio_o_adjetivo") == 1
     assert d.get("descripcion_no_entidad") == 2
+    assert d.get("predicado_nominal") == 1 and d.get("nombre_parcial") == 1
 
 
 def test_6_variante_grafica_propuesta_sin_fusion():

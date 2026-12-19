@@ -143,16 +143,19 @@ def partes_coordinadas(texto: str) -> list[str]:
 
 def clasificar_tramos(menciones: list[MentionCandidate], palabras: list) -> None:
     """Marca los tramos que no pueden anclar una entidad (siguen siendo menciones):
-    tramos coordinados de varios nombres, descripciones (coma, verbo, más de 8
-    palabras, posesivo sin nombre propio), gentilicios o adjetivos sueltos y
-    sustantivos comunes con mayúscula (cargos, títulos); y nombres NER que son
-    solo una parte de otro nombre propio («Blume» dentro de «Rutger Blume»)."""
+    tramos coordinados de varios nombres; descripciones (coma, verbo, más de 8
+    palabras, posesivo sin nombre propio); predicados nominales («Era X»: X tiene
+    cópula); adjetivos sueltos y sustantivos comunes con mayúscula (cargos);
+    títulos o nombres que son solo una parte de un nombre propio contiguo
+    («Príncipe» de «Príncipe Federico») o de otra mención («Blume» de «Rutger Blume»).
+    Solo usa sintaxis y morfología de Stanza: ninguna lista de palabras."""
+    nominal = {"ner", "le_entidad", "le_extremo", "le_alias"}
     for m in menciones:
         m.no_entidad = None
-        if m.pronominal or not (m.origen & {"ner", "le_entidad", "le_extremo", "le_alias"}):
+        if m.pronominal or not (m.origen & nominal):
             continue
-        pal = [p for p in palabras if m.inicio <= p[0] and p[1] <= m.fin]
-        upos = [p[2] for p in pal]
+        pal = [p for p in palabras if m.inicio <= p.inicio and p.fin <= m.fin]
+        upos = [p.upos for p in pal]
         partes = partes_coordinadas(m.texto)
         if "ner" not in m.origen and len(partes) >= 2 and sum(1 for x in partes if x[:1].isupper()) >= 2:
             m.no_entidad = "tramo_coordinado"
@@ -160,14 +163,17 @@ def clasificar_tramos(menciones: list[MentionCandidate], palabras: list) -> None
             continue
         elif "," in m.texto or ";" in m.texto or len(m.texto.split()) > 8 or any(u in _VERBALES for u in upos):
             m.no_entidad = "descripcion_no_entidad"
-        elif pal and pal[0][3] and "PROPN" not in upos:
+        elif pal and pal[0].posesivo and "PROPN" not in upos:
             m.no_entidad = "descripcion_no_entidad"
+        elif any(p.copula for p in pal):
+            m.no_entidad = "predicado_nominal"
         elif len(pal) == 1 and upos[0] == "ADJ":
             m.no_entidad = "gentilicio_o_adjetivo"
         elif len(pal) == 1 and upos[0] == "NOUN" and m.texto[:1].isupper():
             m.no_entidad = "cargo_o_nombre_comun"
-    validas = [m for m in menciones if not m.no_entidad and not m.pronominal
-               and m.origen & {"ner", "le_entidad", "le_extremo", "le_alias"}]
+        elif len(pal) == 1 and upos[0] == "PROPN" and _parte_de_nombre(pal[0], palabras):
+            m.no_entidad = "nombre_parcial"
+    validas = [m for m in menciones if not m.no_entidad and not m.pronominal and m.origen & nominal]
     for m in menciones:
         if m.no_entidad or m.origen - {"ner", "coref"} or "ner" not in m.origen:
             continue
@@ -178,6 +184,18 @@ def clasificar_tramos(menciones: list[MentionCandidate], palabras: list) -> None
             if resto and all(w[:1].isupper() for w in resto):
                 m.no_entidad = "nombre_parcial_anidado"
                 break
+
+
+def _parte_de_nombre(w, palabras) -> bool:
+    """`w` es el núcleo de un nombre propio contiguo (flat/appos) que queda fuera del tramo."""
+    for x in palabras:
+        if x is w or x.upos != "PROPN" or not (0 <= x.inicio - w.fin <= 1 or 0 <= w.inicio - x.fin <= 1):
+            continue
+        # Solo el núcleo («Príncipe» en «Príncipe Federico», donde «Federico» depende de
+        # él); el dependiente («Federico») sí puede nombrar a la entidad.
+        if x.nucleo == (w.inicio, w.fin) and (x.deprel or "").split(":")[0] in ("flat", "appos"):
+            return True
+    return False
 
 
 class MotorIntegrado:
