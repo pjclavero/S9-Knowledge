@@ -16,8 +16,12 @@ Cambios respecto a la V3:
   posible truncado de la entrada; nunca `stop` para algo incompleto;
 - concurrencia global por servidor (un semáforo compartido por todas las
   instancias que apuntan al mismo servidor: generación y verificación);
-- sin reintentos propios por defecto: los reintenta el motor
-  (`EngineSettings.max_retries_per_call`), para no anidar reintentos.
+- sin reintentos propios: los reintentos de transporte, si se configuran, los
+  hace una sola capa (`trazas.ProveedorTrazado`), para no anidarlos;
+- conserva las duraciones crudas de Ollama (`ultima_metrica`): la inferencia
+  es `prompt_eval_duration + eval_duration` y la carga (`load_duration`) va
+  aparte, que es lo que cuenta el presupuesto de inferencia;
+- `plazo_maximo_s` permite acotar una llamada al presupuesto restante.
 """
 from __future__ import annotations
 
@@ -110,6 +114,8 @@ class OllamaGenerativo:
     capability: Capability = Capability.generacion
     abrir: Callable[..., Any] = field(default=abrir_seguro, repr=False)
     ultimo_error: str | None = field(default=None, init=False)
+    ultima_metrica: dict[str, Any] | None = field(default=None, init=False)
+    plazo_maximo_s: float | None = field(default=None, init=False)
 
     def _ref(self, modelo: str | None = None) -> ModelRef:
         return ModelRef(provider_id=self.proveedor.provider_id, capability=self.capability.value,
@@ -130,6 +136,7 @@ class OllamaGenerativo:
         if request.max_tokens >= self.conexion.num_ctx:
             raise EntradaDemasiadoLarga("max_tokens no deja contexto para la entrada (num_ctx)")
         self.ultimo_error = None
+        self.ultima_metrica = None
         mensajes = ([{"role": "system", "content": request.system}] if request.system else [])
         mensajes.append({"role": "user", "content": request.prompt})
         opciones: dict[str, Any] = {"temperature": request.temperature, "num_ctx": self.conexion.num_ctx,
@@ -157,9 +164,12 @@ class OllamaGenerativo:
         req = urllib.request.Request(self.conexion.base_url + ruta,
                                      data=json.dumps(cuerpo, ensure_ascii=False).encode("utf-8"),
                                      headers={"Content-Type": "application/json"}, method="POST")
-        limite = time.monotonic() + self.conexion.timeout_s
+        plazo = self.conexion.timeout_s
+        if self.plazo_maximo_s is not None:
+            plazo = max(1.0, min(plazo, float(self.plazo_maximo_s)))
+        limite = time.monotonic() + plazo
         try:
-            with self.abrir(req, timeout=self.conexion.timeout_s) as resp:
+            with self.abrir(req, timeout=plazo) as resp:
                 crudo = leer_acotado(resp, self.conexion.max_respuesta_bytes, deadline=limite,
                                      que="respuesta de Ollama")
         except urllib.error.HTTPError as exc:
@@ -180,9 +190,15 @@ class OllamaGenerativo:
         ns = 1e-9
         carga = float(datos.get("load_duration") or 0) * ns
         total = float(datos.get("total_duration") or 0) * ns
+        prefill = float(datos.get("prompt_eval_duration") or 0) * ns
+        salida = float(datos.get("eval_duration") or 0) * ns
         p_tok = int(datos.get("prompt_eval_count") or 0)
-        usage = Usage(calls=1, prompt_tokens=p_tok, completion_tokens=int(datos.get("eval_count") or 0),
-                      inference_seconds=max(0.0, total - carga), cold_load_seconds=carga, queue_seconds=espera)
+        c_tok = int(datos.get("eval_count") or 0)
+        inferencia = prefill + salida if (prefill or salida) else max(0.0, total - carga)
+        self.ultima_metrica = {"load_s": carga, "prompt_eval_s": prefill, "eval_s": salida, "total_s": total,
+                               "prompt_eval_count": p_tok, "eval_count": c_tok, "inferencia_s": inferencia}
+        usage = Usage(calls=1, prompt_tokens=p_tok, completion_tokens=c_tok,
+                      inference_seconds=inferencia, cold_load_seconds=carga, queue_seconds=espera)
         modelo = datos.get("model") or self.conexion.model
         if "error" in datos:
             return self._fallo(f"error del servidor: {str(datos['error'])[:200]}", usage=usage, modelo=modelo)

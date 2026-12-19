@@ -67,3 +67,84 @@ Qué cubren (sin red externa ni pesos; servidor HTTP simulado en `localhost`, ve
 8. **Dependencias:** `integration/requirements.txt` usa las versiones de `engine/requirements.txt` de A. `pypdf==6.1.1` no está en el lock común: lo instalé en el venv común con `--no-deps` y versión fija; hay que incorporarlo al lock. Divergencia a resolver por el organizador: el lock de A fija `pydantic==2.14.4` y `contracts/requirements.txt`, `2.13.4`.
 9. **Caché duplicada:** la descarga de Stanza dejó 1,4 GiB en la caché de usuario de Hugging Face. Sin borrar; se puede eliminar si se autoriza.
 10. Sin ejecución real de B5: inferencia congelada y motor de A sin punto de entrada publicado.
+
+## Ronda 2 en VM110
+
+**Base:** `equipo-b/integracion@a40d343` → commit de esta ronda en el clon de la máquina de pruebas del Equipo B (sin push). **Motor de A:** `origin/equipo-a/motor@56ec1f0` (exportado con `git archive`, sin modificar, importado por `S9K_ENGINE_SRC`). **Inferencia:** ninguna llamada a Ollama en esta ronda; todo con proveedor simulado o servidores HTTP falsos locales. Toda ejecución con Stanza/xlm-roberta/e5 se hizo bajo el cerrojo compartido de carga pesada.
+
+### R2.1 Comprobación conjunta (B5): `python -m s9k_integracion.comprobacion`
+
+documento → `SourceChunk` → `crear_motor` de A → `KnowledgeBatch` → `validar_lote` + contabilidad de B. Por defecto **una fase por documento** (la segunda ve como candidatas las entidades de la primera: identidad entre documentos); `--un-lote` lo hace en una sola llamada.
+
+- **Registro por etapa** en un directorio de resultados que **debe estar fuera del repositorio y vacío** (permisos 700): `etapa_stanza.jsonl` (menciones, cadenas, degradaciones, carga y RSS), `etapa_langextract.jsonl` (por pasada E/R: extracciones, fallo, llamadas), `etapa_candidatos.jsonl` (consulta, vía `nombre_exacto|alias|semantica`, similitud), `etapa_identidad.jsonl` (cada decisión: pendiente, motivo, candidatas, unión), `etapa_registro_candidatos.jsonl`, `lote_faseN.json`, `llamadas_ia.jsonl` (una línea por llamada) y `resumen.json` (embudo con pérdidas entre etapas, contabilidad, conocimiento validado, tiempos por etapa y por función, tokens, RSS y pico). La observación envuelve `ejecutar_pasada`, `decidir` y el analizador de A en tiempo de ejecución y los restaura; no cambia el motor.
+- **Modo real:** `S9K_OLLAMA_URL` (solo por entorno), `num_ctx=8192` fijo, `keep_alive` largo (2 h por defecto), `--presupuesto-s` **obligatorio**. **Presupuesto de inferencia:** suma `prompt_eval_duration + eval_duration`; `load_duration` se contabiliza aparte y no consume presupuesto. Antes de cada llamada se estima el prellenado (caracteres/3 a 12 tok/s); si no cabe en lo que queda o el presupuesto está agotado, **la llamada no se envía** (`PresupuestoAgotado`), se registra el rechazo y el proceso termina limpio con código 3 tras escribir el registro. El plazo de cada petición HTTP es `restante + carga máxima`, de modo que una llamada no puede rebasar el presupuesto más de lo que tarda en cortarse.
+- **`--simulado`:** proveedor local sin red que reproduce el formato de LangExtract y del verificador y nunca respalda nada (`insuficiente`/`parcial`): prueba la tubería entera con Stanza, LangExtract y e5 reales sin inferencia. `--registrar todas` registra también las no publicables como candidatas para ejercitar la vía de identidad entre documentos.
+
+### R2.2 Documentos para la comprobación conjunta y coste estimado
+
+Del corpus de calibración del Equipo B (**no reservado**): extractos del primer fragmento de dos documentos sobre la misma persona (una biografía moderna y una crónica en castellano antiguo). Fuera del repositorio, en el almacén de evaluación de B, con su hash.
+
+| Juego | Doc. A (biografía) | Doc. B (crónica) | Fenómenos |
+|---|---|---|---|
+| **mínimo** | 353 car. `sha256:f0b559da…` | 371 car. `sha256:4cb4d17d…` | identidad compartida (Roger de Flor); alias totalmente distintos (Roger von Blume, Rutger Blume); Brindisi ↔ Brindiz; homónimos (emperador Federico II / Federico); sujeto omitido; padre «Ricardo de Flor»; relación dirigida (hijo de); fechas (c. 1267, 1305); atributos (caballero templario, alemán) |
+| **recomendado** | 1118 car. `sha256:1ae8e9a3…` | 1447 car. `sha256:2886438b…` | lo anterior + Federico II emperador frente a Federico II de Sicilia; Acre = San Juan de Acre = Ptolemayde; atribución («como refiere Pachimerio», «los templarios le acusaron»); negación («no se podia defender»); evento con fecha (defensa de Acre, 1291); entidades sin relaciones (Valencia, Mallorca) |
+| completo (sim-01) | 1488 car. | 1950 car. | todo el primer fragmento |
+
+Coste, medido con el **proveedor simulado sobre el motor real de A** (prompts reales; tokens = caracteres/3) y velocidades medidas de Qwen 2.5 7B en CPU (≈12 tok/s entrada, ≈6,5 tok/s salida). La salida es una estimación (la simulada no es representativa) y el pase R simulado no devuelve relaciones, así que en real habrá además verificación de relaciones:
+
+| Juego | Llamadas (sim.) | Tokens entrada | Prellenado | Salida estimada | **Inferencia estimada** |
+|---|---|---|---|---|---|
+| mínimo | 9 (4 E/R + 5 verificación) | ≈8 400 | ≈700 s | ≈2 000–2 800 tok ≈ 310–430 s | **≈17–19 min** (+2–4 min si hay relaciones) |
+| recomendado | 14 | ≈20 800 | ≈1 730 s | ≈4 000 tok ≈ 615 s | **≈39–45 min** |
+| completo | 16 | ≈26 200 | ≈2 190 s | ≈4 500 tok ≈ 700 s | **≈48–55 min** |
+
+Más una carga en frío (≈280 s, fuera del presupuesto) si el modelo no está ya cargado con `num_ctx=8192`. El coste está dominado por la **entrada fija** de los prompts (ejemplos de LangExtract ≈1 300 tokens por pase y contexto de verificación), no por el texto del documento. **Propuesta:** el juego **mínimo** con `--presupuesto-s 1080` es el mínimo útil y prueba la tubería real con un modelo real; probablemente se corte por presupuesto en la verificación del segundo documento (el corte limpio también es un resultado). El **recomendado** necesita ≈45 min de inferencia: solo si el organizador lo autoriza. Una reducción del coste fijo de los prompts es decisión de A.
+
+Observaciones de las ejecuciones simuladas (no miden calidad; para A):
+- La primera carga de Stanza con correferencia tarda ≈147 s; RSS ≈4,5–4,8 GiB y pico ≈5,9 GiB con el juego completo (de 8 GiB de la máquina).
+- Llegan a identidad, como entidades, menciones de correferencia que no son nominales («fue», «Ejerció», «también», cláusulas completas): consultan al lookup y entran en el lote como entidades (fase 1 del completo: 56 entidades para 57 menciones no pronominales).
+- Con e5-small las similitudes entre perfiles quedan comprimidas (≈0,85–0,90 para casi todo): la vía semántica devuelve siempre los mismos candidatos y no discrimina; la textual sí encontró «Roger de Flor» entre documentos y el motor pidió la verificación de identidad (simulada: pendiente `identidad_no_verificada`, que es lo correcto sin respaldo).
+
+### R2.3 Multiproveedor y privacidad (§11)
+
+| Destino | Origen V3 | Qué se conserva | Qué cambia |
+|---|---|---|---|
+| `externos.py` | `legacy/v3/data-engine/app/external_ai/openai_compatible.py@v3-archivada`, `legacy/v3/data-engine/app/external_processing/providers/nvidia.py@v3-archivada` | `/chat/completions` y `/embeddings`, Bearer, validación de URL base, mapa de errores HTTP, `finish_reason` | `GenerativeModel`/`EmbeddingModel` del contrato; política antes de conectar; clave resuelta por llamada desde `secret_ref`; transporte de `http_seguro.py` |
+| `credenciales.py` | `legacy/v3/data-engine/app/knowledge_v3/proveedores_ia.py@v3-archivada` | AES-GCM con clave derivada por HKDF de una clave maestra, máscara de claves | Clave maestra solo por entorno o fichero 0600 (sin ruta por defecto); dato asociado = referencia (un token no se puede mover de referencia); almacén 0600 obligatorio |
+| `seguridad.py`, `politica.py` | `legacy/v3/data-engine/app/external_ai/security.py@v3-archivada`, visibilidades tope de `proveedores_ia.py@v3-archivada` | Patrones de secretos; tope por visibilidad | Bloqueo de la carga si contiene un secreto o la propia clave; política sobre `puede_enviar` del contrato |
+| `origenes.py` (no-montado ≠ vacío) | `legacy/v3/viewer/app/vault_mount.py@v3-archivada` | Un origen que no responde no es una bóveda vacía | Reconciliación de inventario con estado `no_disponible` |
+
+La V3 **no tenía** adaptadores propios de Anthropic ni de Gemini (solo una mención en el analizador de respuestas): no se implementan; ambos son utilizables por su endpoint compatible con OpenAI como `openai_compatible`.
+
+- **Política de salida en código** (`PoliticaSalida`, sobre `puede_enviar`): `reservado` nunca a externos; `privado` solo con autorización expresa por proveedor (`privado_autorizado`) **y** `allows_private_data`; `publico` solo a externos habilitados y con externos permitidos en el despliegue (desactivado por defecto). Se aplica al texto **y** al contexto recuperado: el lookup recorta evidencias, alias y descripción de una candidata más restrictiva que la petición (queda la etiqueta); los embeddings externos se piden por clase de privacidad y una candidata sin clase cuenta como `reservado`.
+- **Sin caída automática a externos:** el relevo solo va a proveedores locales; un externo nunca entra como relevo y, si la política lo rechaza, no se prueba el siguiente externo.
+- **Selección por función** (entidades, relaciones, atributos, eventos/cronología, verificación, visión, embeddings, reranking): `seleccion` por función o, en su defecto, capacidad y prioridad. El contrato tiene **un solo puerto de generación**, así que las cuatro funciones generativas deben resolver al mismo proveedor; si no, `ConfiguracionInvalida` (ver propuestas de contrato).
+- **Trazabilidad por llamada** (`llamadas_ia.jsonl`): función, proveedor, tipo, local, modelo y versión, configuración efectiva (lista blanca de parámetros), privacidad, tamaño y SHA-256 de la entrada, tokens, inferencia/prellenado/generación/carga/cola/pared, `finish_reason`, error, intento, reintentos, cambio de proveedor y motivo de rechazo. **Nunca** la URL, la clave ni el texto. Reintentos: `params.max_retries` (0 por defecto) en una sola capa, solo ante errores de transporte y nunca con credencial rechazada.
+
+### R2.4 Independencia de Nextcloud (§10), a nivel de modelo
+
+`ConexionDocumental` (nombre, URL WebDAV, usuario, referencia de credencial, raíz, plazo): rechaza URL con credenciales embebidas, referencias con forma de secreto y raíces que salen de sí mismas; su `repr` no muestra la URL. La identidad de bóveda y documento sale de la **ruta relativa a la raíz** + hash del contenido, nunca de servidor, URL, raíz o ruta absoluta. `reconciliar` distingue `nuevo`, `sin_cambios`, `modificado` (mismo `document_id`), `borrado` (solo si la bóveda se listó bien y el documento falta) y `no_disponible` (origen caído o bóveda ausente: el inventario se conserva). Cliente WebDAV real y su configuración web: **pendiente (B06–B08)**.
+
+### R2.5 Pruebas
+
+En la máquina de pruebas del Equipo B, venv común (solo lectura), sin red y con el contrato de la rama en `PYTHONPATH`: `python -m pytest integration -q -p no:cacheprovider` → **38 passed, 1 skipped, PYTEST_RC=0** (16,9 s). El omitido es la prueba con pesos reales de e5 (requiere `S9K_E5_DIR`).
+
+Nuevas (pocas, cada una calibrada con una mutación que la pone roja):
+- `test_privacidad_multiproveedor.py`: matriz de la política; cliente compatible con OpenAI contra un servidor falso (Bearer, `finish_reason`, `reservado` rechazado sin conexión, carga con la clave bloqueada); sin caída a externos y relevo local trazado; selección por función; credenciales cifradas (dato asociado, clave maestra, permisos); recorte de privacidad en el lookup.
+- `test_presupuesto_comprobacion.py`: suma de prellenado + generación con carga aparte, llamada no enviada al agotarse, prellenado estimado que no cabe; comprobación completa (con un motor doble mínimo) en modo real contra un Ollama falso que se corta con código 3 dejando registro sin URL; modo simulado; resultados dentro del repositorio y modo real sin presupuesto rechazados.
+- `test_origenes.py`: dos «servidores» (directorios en rutas distintas) dan las mismas bóvedas, documentos, ids de documento y de fragmento; modificación conserva el id; bóveda ausente y origen desmontado no son borrado; validación de la conexión.
+
+**Calibración** (`integration/herramientas/calibrar_mutaciones.py`, sobre una copia temporal; el árbol no se toca): base verde (3/3) y **14/14 mutaciones detectadas** (rc=1 de pytest en cada una; rc de la herramienta = 0). Mutaciones: externos no habilitados, privado sin autorización, reservado a externos, relevo a externos, política antes de conectar, secreto en la carga, recorte del lookup, dato asociado del cifrado, llamada enviada con el presupuesto agotado, carga contada como inferencia, inferencia = total, `num_ctx` ≠ 8192, id dependiente de la raíz, desconexión como borrado. El filtro duplicado de relevo en `construir_proveedores` no cambia el comportamiento (la regla vive en `ProveedorTrazado`) y no se calibra.
+
+### R2.6 Propuestas de contrato (no aplicadas; `contracts/` no se toca)
+
+1. **`EntityCandidate.privacy`** (opcional, por defecto `reservado`): hoy la clase de la candidata y de sus evidencias la guarda B aparte; en el contrato evitaría que otro lookup la pierda. Motivo: §11, la política alcanza al contexto recuperado.
+2. **Función en `GenerationRequest`** (`task`/`funcion`, opcional) o un puerto por función en `ProviderSet`: sin ello la selección por función solo puede validarse (un proveedor para las cuatro funciones generativas), no aplicarse.
+
+### R2.7 Pendientes y bloqueos
+
+1. **Ejecución real de B5** con Qwen: pendiente de la ventana de inferencia del organizador (`S9K_OLLAMA_URL` y `--presupuesto-s`). Propuesta: juego mínimo, 1080 s.
+2. **`cryptography`** como dependencia directa de B (ya instalada y en el lock común de A como transitiva): **pendiente de autorización**; solo la usa `credenciales.py` y se importa al usarla.
+3. **Reintentos:** el puente de A deja los reintentos al proveedor; en B son `params.max_retries` (0 por defecto). Acordar con A que no haya dos capas.
+4. Sin pruebas con claves reales de proveedores externos (ni autorización para usarlas); el adaptador compatible con OpenAI solo está probado contra un servidor falso.
+5. Cliente WebDAV, web e instalador: B06–B08.

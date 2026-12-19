@@ -16,6 +16,7 @@ class ServidorOllamaSimulado:
     def __init__(self) -> None:
         self.respuestas: list[tuple[int, dict | bytes, float, dict]] = []
         self.peticiones: list[dict] = []
+        self.cabeceras: list[dict] = []
         padre = self
 
         class H(BaseHTTPRequestHandler):
@@ -25,6 +26,7 @@ class ServidorOllamaSimulado:
             def do_POST(self):
                 n = int(self.headers.get("Content-Length", 0))
                 padre.peticiones.append({"ruta": self.path, "cuerpo": json.loads(self.rfile.read(n))})
+                padre.cabeceras.append(dict(self.headers))
                 estado, cuerpo, espera, cabeceras = padre.respuestas.pop(0)
                 time.sleep(espera)
                 datos = cuerpo if isinstance(cuerpo, bytes) else json.dumps(cuerpo).encode()

@@ -1,0 +1,299 @@
+"""Trazabilidad por llamada, presupuesto de inferencia y relevo de proveedores.
+
+Desarrollo nuevo (§11, §14). Una sola capa envuelve a cada proveedor real:
+
+- `Traza`: un registro por llamada con proveedor, tipo, modelo, versión,
+  función, configuración efectiva (sin secretos ni direcciones), privacidad,
+  tamaño y hash de la entrada, tokens, tiempos (inferencia, carga, cola y
+  pared), `finish_reason`, error, reintentos y cambio de proveedor;
+- `Presupuesto`: suma la inferencia real (Ollama: `prompt_eval_duration +
+  eval_duration`; otros: tiempo de pared de la llamada), lleva la carga en
+  frío (`load_duration`) aparte y, al llegar al tope, rechaza la llamada
+  siguiente sin enviarla (`PresupuestoAgotado`). Antes de cada llamada
+  comprueba también que el prellenado estimado de la entrada cabe en lo que
+  queda, y acota el plazo de la llamada a lo restante más la carga máxima;
+- `ProveedorTrazado`: aplica la política de salida, los reintentos de
+  transporte configurados (`params.max_retries`, por defecto 0: una sola capa
+  de reintentos) y el relevo ordenado **solo hacia proveedores locales**: no
+  hay caída automática a un externo.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Sequence
+
+from s9k_contrato.comun import PrivacyClass
+from s9k_contrato.proveedores import FinishReason, GenerationRequest, GenerationResult, ProviderConfig
+
+from .errores import EnvioNoPermitido, ErrorIntegracion, PresupuestoAgotado
+from .politica import PoliticaSalida
+
+#: Parámetros de configuración que se registran (nunca secretos ni direcciones).
+PARAMS_TRAZABLES = ("num_ctx", "keep_alive", "timeout_s", "temperature", "seed", "concurrency", "max_retries",
+                    "version", "digest", "input_type")
+#: Fallos de transporte que admiten reintento (no los de contenido: longitud, JSON, vacío).
+_TRANSPORTE = ("plazo_agotado", "modelo_no_disponible", "proveedor_no_disponible")
+
+
+@dataclass
+class RegistroLlamada:
+    n: int
+    momento: str
+    funcion: str
+    proveedor_id: str
+    tipo: str
+    local: bool
+    modelo: str
+    version: str | None
+    configuracion: dict[str, Any]
+    privacidad: str
+    entrada_caracteres: int
+    entrada_sha256: str
+    max_tokens: int | None = None
+    tokens_entrada: int = 0
+    tokens_salida: int = 0
+    inferencia_s: float = 0.0
+    prellenado_s: float | None = None
+    generacion_s: float | None = None
+    carga_s: float = 0.0
+    cola_s: float = 0.0
+    pared_s: float = 0.0
+    finish_reason: str | None = None
+    error: str | None = None
+    intento: int = 1
+    reintentos: int = 0
+    cambio_de_proveedor: str | None = None
+    rechazo: str | None = None
+    salida: str | None = None
+
+
+class Traza:
+    """Registro en memoria; `volcar` lo escribe como JSONL fuera del repositorio."""
+
+    def __init__(self, *, guardar_salidas: bool = False) -> None:
+        self.llamadas: list[RegistroLlamada] = []
+        self.guardar_salidas = guardar_salidas
+        self._lock = threading.Lock()
+
+    def anotar(self, **kw: Any) -> RegistroLlamada:
+        with self._lock:
+            r = RegistroLlamada(n=len(self.llamadas) + 1, momento=datetime.now(timezone.utc).isoformat(), **kw)
+            self.llamadas.append(r)
+            return r
+
+    def resumen(self) -> dict[str, Any]:
+        por: dict[str, dict[str, float]] = {}
+        for r in self.llamadas:
+            d = por.setdefault(r.funcion, {"llamadas": 0, "rechazadas": 0, "errores": 0, "tokens_entrada": 0,
+                                           "tokens_salida": 0, "inferencia_s": 0.0, "carga_s": 0.0, "pared_s": 0.0})
+            if r.rechazo:
+                d["rechazadas"] += 1
+                continue
+            d["llamadas"] += 1
+            d["errores"] += 1 if r.finish_reason != FinishReason.stop.value else 0
+            d["tokens_entrada"] += r.tokens_entrada
+            d["tokens_salida"] += r.tokens_salida
+            d["inferencia_s"] += r.inferencia_s
+            d["carga_s"] += r.carga_s
+            d["pared_s"] += r.pared_s
+        return por
+
+    def volcar(self, ruta: Path) -> None:
+        with ruta.open("w", encoding="utf-8") as f:
+            for r in self.llamadas:
+                f.write(json.dumps(asdict(r), ensure_ascii=False) + "\n")
+
+
+@dataclass
+class Presupuesto:
+    """Tope de segundos de inferencia real de una ejecución (la carga en frío no cuenta)."""
+
+    tope_s: float
+    carga_max_s: float = 300.0
+    tokens_por_s_entrada: float = 12.0
+    caracteres_por_token: float = 3.0
+    consumido_s: float = 0.0
+    carga_s: float = 0.0
+    llamadas: int = 0
+    rechazadas: int = 0
+    agotado: bool = False
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    @property
+    def restante_s(self) -> float:
+        return max(0.0, self.tope_s - self.consumido_s)
+
+    def prellenado_estimado_s(self, caracteres: int) -> float:
+        return math.ceil(caracteres / self.caracteres_por_token) / self.tokens_por_s_entrada
+
+    def reservar(self, caracteres: int) -> float:
+        """Antes de llamar: rechaza si no queda presupuesto. Devuelve el plazo máximo de la llamada."""
+        with self._lock:
+            estimado = self.prellenado_estimado_s(caracteres)
+            if self.agotado or self.consumido_s >= self.tope_s or estimado > self.restante_s:
+                self.agotado = True
+                self.rechazadas += 1
+                raise PresupuestoAgotado(
+                    f"presupuesto de inferencia agotado: {self.consumido_s:.1f}/{self.tope_s:.1f} s; "
+                    f"la entrada necesitaría ~{estimado:.0f} s de prellenado")
+            return self.restante_s + self.carga_max_s
+
+    def cargar(self, inferencia_s: float, carga_s: float) -> None:
+        with self._lock:
+            self.llamadas += 1
+            self.consumido_s += max(0.0, inferencia_s)
+            self.carga_s += max(0.0, carga_s)
+            if self.consumido_s >= self.tope_s:
+                self.agotado = True
+
+    def estado(self) -> dict[str, Any]:
+        return {"tope_s": self.tope_s, "consumido_s": round(self.consumido_s, 3), "carga_s": round(self.carga_s, 3),
+                "restante_s": round(self.restante_s, 3), "llamadas": self.llamadas, "rechazadas": self.rechazadas,
+                "agotado": self.agotado}
+
+
+def configuracion_efectiva(cfg: ProviderConfig) -> dict[str, Any]:
+    return {k: cfg.params[k] for k in PARAMS_TRAZABLES if k in cfg.params}
+
+
+@dataclass
+class Opcion:
+    """Un proveedor concreto (configuración + instancia del modelo) dentro de la lista de una función."""
+
+    cfg: ProviderConfig
+    modelo: Any
+
+
+class ProveedorTrazado:
+    """`GenerativeModel` del contrato: política, presupuesto, reintentos, relevo local y traza."""
+
+    def __init__(self, funcion: str, opciones: Sequence[Opcion], *, politica: PoliticaSalida, traza: Traza,
+                 presupuesto: Presupuesto | None = None) -> None:
+        if not opciones:
+            raise ValueError("sin proveedores")
+        primaria, *resto = opciones
+        # Relevo solo hacia locales: ninguna caída automática a un externo.
+        self.opciones = [primaria, *[o for o in resto if o.cfg.local]]
+        self.funcion = funcion
+        self.politica = politica
+        self.traza = traza
+        self.presupuesto = presupuesto
+
+    @property
+    def proveedor(self) -> ProviderConfig:
+        return self.opciones[0].cfg
+
+    def _anotar(self, o: Opcion, req: GenerationRequest, entrada: str, **kw: Any):
+        return self.traza.anotar(
+            funcion=self.funcion, proveedor_id=o.cfg.provider_id, tipo=o.cfg.kind.value, local=o.cfg.local,
+            modelo=o.cfg.model, version=o.cfg.params.get("version") or o.cfg.params.get("digest"),
+            configuracion=configuracion_efectiva(o.cfg), privacidad=PrivacyClass(req.privacy).value,
+            entrada_caracteres=len(entrada), entrada_sha256=hashlib.sha256(entrada.encode("utf-8")).hexdigest(),
+            max_tokens=req.max_tokens, **kw)
+
+    def generate(self, request: GenerationRequest) -> GenerationResult:
+        entrada = (request.system or "") + "\n" + request.prompt
+        ultimo: GenerationResult | None = None
+        rechazos: list[str] = []
+        anterior: str | None = None
+        for o in self.opciones:
+            motivo = self.politica.motivo_rechazo(request.privacy, o.cfg)
+            if motivo:
+                self._anotar(o, request, entrada, rechazo=motivo)
+                rechazos.append(f"{o.cfg.provider_id}: {motivo}")
+                continue
+            cambio = f"{anterior}->{o.cfg.provider_id}" if anterior else None
+            reintentos = int(o.cfg.params.get("max_retries", 0))
+            for intento in range(1, reintentos + 2):
+                ultimo = self._una(o, request, entrada, intento, cambio)
+                err = getattr(o.modelo, "ultimo_error", None) or ""
+                if (ultimo.finish_reason != FinishReason.error or not err.startswith(_TRANSPORTE)
+                        or "autenticacion_rechazada" in err):
+                    break
+            if ultimo.finish_reason != FinishReason.error:
+                return ultimo
+            anterior = o.cfg.provider_id
+        if ultimo is None:
+            raise EnvioNoPermitido("ningún proveedor admite esta petición: " + "; ".join(rechazos))
+        return ultimo
+
+    def _una(self, o: Opcion, req: GenerationRequest, entrada: str, intento: int, cambio: str | None) -> GenerationResult:
+        if self.presupuesto is not None:
+            try:
+                plazo = self.presupuesto.reservar(len(entrada))
+            except PresupuestoAgotado as exc:
+                self._anotar(o, req, entrada, rechazo=f"presupuesto_agotado: {exc}")
+                raise
+            if hasattr(o.modelo, "plazo_maximo_s"):
+                o.modelo.plazo_maximo_s = plazo
+        t0 = time.monotonic()
+        try:
+            res: GenerationResult = o.modelo.generate(req)
+        except ErrorIntegracion as exc:
+            pared = time.monotonic() - t0
+            if self.presupuesto is not None:
+                self.presupuesto.cargar(pared, 0.0)   # sin métricas: se cuenta la pared entera
+            self._anotar(o, req, entrada, pared_s=pared, error=f"{exc.codigo}: {exc}", intento=intento,
+                         reintentos=intento - 1, cambio_de_proveedor=cambio)
+            raise
+        pared = time.monotonic() - t0
+        m = getattr(o.modelo, "ultima_metrica", None) or {}
+        inferencia = float(m.get("inferencia_s", res.usage.inference_seconds))
+        carga = float(m.get("load_s", res.usage.cold_load_seconds))
+        if not m and res.finish_reason == FinishReason.error and not res.usage.inference_seconds:
+            inferencia = max(0.0, pared - carga)    # cortada sin métricas: cuenta lo que pudo inferir
+        if self.presupuesto is not None:
+            self.presupuesto.cargar(inferencia, carga)
+        self._anotar(o, req, entrada, tokens_entrada=res.usage.prompt_tokens, tokens_salida=res.usage.completion_tokens,
+                     inferencia_s=round(inferencia, 3), prellenado_s=m.get("prompt_eval_s"),
+                     generacion_s=m.get("eval_s"), carga_s=round(carga, 3), cola_s=round(res.usage.queue_seconds, 3),
+                     pared_s=round(pared, 3), finish_reason=res.finish_reason.value,
+                     error=getattr(o.modelo, "ultimo_error", None), intento=intento, reintentos=intento - 1,
+                     cambio_de_proveedor=cambio,
+                     salida=res.text if self.traza.guardar_salidas else None)
+        return res
+
+
+class EmbeddingsTrazados:
+    """`EmbeddingModel` con política y traza. Sin relevo: no se mezclan espacios vectoriales."""
+
+    def __init__(self, opcion: Opcion, *, politica: PoliticaSalida, traza: Traza) -> None:
+        self.opcion = opcion
+        self.politica = politica
+        self.traza = traza
+
+    @property
+    def proveedor(self) -> ProviderConfig:
+        return self.opcion.cfg
+
+    def __getattr__(self, nombre: str) -> Any:     # `vectores`, `recurso`, `dimension`… del modelo local
+        return getattr(self.opcion.modelo, nombre)
+
+    def embed(self, texts: list[str], privacy: PrivacyClass):
+        o = self.opcion
+        entrada = "\n".join(texts)
+        base = dict(funcion="embeddings", proveedor_id=o.cfg.provider_id, tipo=o.cfg.kind.value, local=o.cfg.local,
+                    modelo=o.cfg.model, version=o.cfg.params.get("version"), configuracion=configuracion_efectiva(o.cfg),
+                    privacidad=PrivacyClass(privacy).value, entrada_caracteres=len(entrada),
+                    entrada_sha256=hashlib.sha256(entrada.encode("utf-8")).hexdigest())
+        motivo = self.politica.motivo_rechazo(privacy, o.cfg)
+        if motivo:
+            self.traza.anotar(**base, rechazo=motivo)
+            raise EnvioNoPermitido(f"{o.cfg.provider_id}: {motivo}")
+        t0 = time.monotonic()
+        try:
+            res = o.modelo.embed(texts, privacy)
+        except ErrorIntegracion as exc:
+            self.traza.anotar(**base, pared_s=round(time.monotonic() - t0, 3), error=f"{exc.codigo}: {exc}")
+            raise
+        self.traza.anotar(**base, tokens_entrada=res.usage.prompt_tokens, inferencia_s=round(res.usage.inference_seconds, 3),
+                          carga_s=round(res.usage.cold_load_seconds, 3), pared_s=round(time.monotonic() - t0, 3),
+                          finish_reason="stop")
+        return res

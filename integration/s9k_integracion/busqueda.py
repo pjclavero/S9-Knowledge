@@ -13,19 +13,30 @@ Cada resultado se revalida contra la bóveda pedida. La puntuación ordena, no e
 una probabilidad de identidad: ningún candidato se descarta por puntuación salvo
 que la configuración fije un mínimo explícito, y la decisión de identidad es de A.
 
+Privacidad (ronda 2): cada candidata y cada evidencia se registran con su
+clase (sin clase = `reservado`). Si hay proveedores externos activos
+(`filtrar_privacidad=True`), lo que se devuelve para un perfil de clase P no
+lleva evidencias, alias ni descripción de una clase más restrictiva que P: el
+contexto recuperado, las evidencias y los alias siguen la misma política que el
+texto. El nombre preferente se conserva para que el motor no cree un duplicado,
+pero sin evidencias el motor no puede confirmar la identidad por esa vía.
+Las vías de recuperación y la puntuación van en `retrieved_by` y `similarity`
+(contrato 1.1.0): ordenan, no prueban identidad.
+
 Durante H1 esta clase no toca Neo4j: B06 la adaptará al grafo canónico.
 """
 from __future__ import annotations
 
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from s9k_contrato.comun import Etiqueta, PrivacyClass
 from s9k_contrato.ids import vault_de
-from s9k_contrato.motor import EntityCandidate
+from s9k_contrato.motor import EntityCandidate, RetrievalRoute
 
-from .errores import AislamientoBoveda
+from .errores import AislamientoBoveda, ErrorIntegracion
+from .politica import admite
 
 
 def clave_textual(texto: str) -> str:
@@ -55,6 +66,7 @@ class Acierto:
     candidato: EntityCandidate
     via: str                 # "textual" o "semantica"
     puntuacion: float | None # solo en la vía semántica; ordena, no prueba identidad
+    filtrado: bool = False   # se retiraron evidencias/alias por privacidad
 
 
 def _etiqueta(t: Any) -> str | None:
@@ -108,25 +120,35 @@ class _Particion:
     textos: dict[str, str] = field(default_factory=dict)
     claves: dict[str, set[str]] = field(default_factory=dict)
     orden: list[str] = field(default_factory=list)
+    privacidad: dict[str, PrivacyClass] = field(default_factory=dict)   # entidad o evidencia -> clase
     vectores: Any = None  # tensor (n, d) normalizado, alineado con `orden`
+    sin_vector: set[str] = field(default_factory=set)
 
 
 class BusquedaCandidatos:
     """Implementación de `CandidateLookup` (+ `find_contextual`) para evaluación aislada."""
 
-    def __init__(self, embeddings: Any | None = None, *, puntuacion_minima: float | None = None) -> None:
+    def __init__(self, embeddings: Any | None = None, *, puntuacion_minima: float | None = None,
+                 filtrar_privacidad: bool = False) -> None:
         self.embeddings = embeddings
         self.puntuacion_minima = puntuacion_minima
+        self.filtrar_privacidad = filtrar_privacidad
         self._bovedas: dict[str, _Particion] = {}
 
     # ------------------------------------------------------------- registro
-    def registrar(self, vault_id: str, candidatos: Sequence[EntityCandidate]) -> None:
-        """Añade o sustituye candidatos de UNA bóveda. Un id ajeno se rechaza entero."""
+    def registrar(self, vault_id: str, candidatos: Sequence[EntityCandidate],
+                  privacidad: Mapping[str, PrivacyClass] | None = None) -> None:
+        """Añade o sustituye candidatos de UNA bóveda. Un id ajeno se rechaza entero.
+
+        `privacidad`: clase de cada candidata (`entity_id`) y de cada evidencia
+        (`evidence_id`). Lo que no figure se trata como `reservado`."""
         ajenos = [c.entity_id for c in candidatos if vault_de(c.entity_id) != vault_id]
         ajenos += [b for c in candidatos for b in c.blocked_merge_ids if vault_de(b) != vault_id]
         if ajenos:
             raise AislamientoBoveda(f"ids de otra bóveda: {ajenos}")
         part = self._bovedas.setdefault(vault_id, _Particion())
+        for k, v in (privacidad or {}).items():
+            part.privacidad[k] = PrivacyClass(v)
         for c in candidatos:
             if c.entity_id not in part.candidatos:
                 part.orden.append(c.entity_id)
@@ -135,10 +157,49 @@ class BusquedaCandidatos:
             part.claves[c.entity_id] = {clave_textual(c.preferred_label)} | {clave_textual(a) for a in _alias_textos(c.aliases)}
         part.vectores = None
 
+    def _priv(self, part: _Particion, oid: str) -> PrivacyClass:
+        return part.privacidad.get(oid, PrivacyClass.reservado)
+
+    def _codificar(self, textos: list[str], privacidad: PrivacyClass):
+        """Proveedor en proceso: `vectores`; cualquier otro `EmbeddingModel`: `embed` con su privacidad."""
+        if hasattr(self.embeddings, "vectores"):
+            return self.embeddings.vectores(textos)
+        import torch
+
+        return torch.tensor(self.embeddings.embed(textos, privacidad).vectors, dtype=torch.float32)
+
     def _vectores(self, part: _Particion):
         if part.vectores is None and part.orden:
-            part.vectores = self.embeddings.vectores([part.textos[i] for i in part.orden])
+            part.sin_vector = set()
+            if hasattr(self.embeddings, "vectores"):        # en proceso: no sale nada; una sola codificación
+                part.vectores = self.embeddings.vectores([part.textos[i] for i in part.orden])
+                return part.vectores
+            import torch
+
+            filas: dict[str, Any] = {}
+            for clase in PrivacyClass:                       # un envío por clase, con su privacidad
+                ids = [i for i in part.orden if self._priv(part, i) == clase]
+                if not ids:
+                    continue
+                try:
+                    for i, v in zip(ids, self._codificar([part.textos[i] for i in ids], clase)):
+                        filas[i] = v
+                except ErrorIntegracion:     # p. ej. externo que no admite esa clase: solo vía textual
+                    part.sin_vector.update(ids)
+            dim = next((v.shape[-1] for v in filas.values()), 1)
+            part.vectores = torch.stack([filas.get(i, torch.zeros(dim)) for i in part.orden])
         return part.vectores
+
+    def _filtrar(self, part: _Particion, c: EntityCandidate, privacidad: PrivacyClass | None) -> tuple[EntityCandidate, bool]:
+        if not self.filtrar_privacidad:
+            return c, False
+        p = privacidad or PrivacyClass.publico
+        if not admite(p, self._priv(part, c.entity_id)):
+            return c.model_copy(update={"aliases": [], "evidences": [], "description_es": None}), True
+        evs = [e for e in c.evidences if admite(p, self._priv(part, e.evidence_id))]
+        alias = [a for a in c.aliases if a.evidence_ids and all(admite(p, self._priv(part, x)) for x in a.evidence_ids)]
+        filtrado = len(evs) != len(c.evidences) or len(alias) != len(c.aliases)
+        return c.model_copy(update={"evidences": evs, "aliases": alias}), filtrado
 
     # -------------------------------------------------------------- consulta
     def _revalidar(self, vault_id: str, aciertos: list[Acierto]) -> list[Acierto]:
@@ -148,8 +209,11 @@ class BusquedaCandidatos:
         return aciertos
 
     def buscar(self, vault_id: str, nombres: Sequence[str], consulta_semantica: str | None,
-               limit: int = 10) -> list[Acierto]:
-        """Núcleo común: vía textual y luego semántica, sin duplicados y acotado a la bóveda."""
+               limit: int = 10, privacidad: PrivacyClass | None = None) -> list[Acierto]:
+        """Núcleo común: vía textual y luego semántica, sin duplicados y acotado a la bóveda.
+
+        `privacidad`: clase de la consulta (la del perfil); decide qué contenido
+        de cada candidata puede volver si hay externos activos."""
         if limit <= 0:
             return []
         part = self._bovedas.get(vault_id)
@@ -158,39 +222,53 @@ class BusquedaCandidatos:
         buscadas = {clave_textual(n) for n in nombres if n and n.strip()}
         out: list[Acierto] = []
         vistos: set[str] = set()
+
+        def anadir(eid: str, via: str, rutas: list[RetrievalRoute], score: float | None) -> None:
+            c, filtrado = self._filtrar(part, part.candidatos[eid], privacidad)
+            c = c.model_copy(update={"retrieved_by": rutas, "similarity": score})
+            out.append(Acierto(c, via, score, filtrado))
+            vistos.add(eid)
+
         for eid in part.orden:
             if part.claves[eid] & buscadas:
-                out.append(Acierto(part.candidatos[eid], "textual", None))
-                vistos.add(eid)
+                nombre = clave_textual(part.candidatos[eid].preferred_label) in buscadas
+                anadir(eid, "textual", [RetrievalRoute.nombre_exacto if nombre else RetrievalRoute.alias], None)
         if consulta_semantica and self.embeddings is not None and len(out) < limit:
             from sentence_transformers import util
 
             corpus = self._vectores(part)
-            q = self.embeddings.vectores([consulta_semantica])
+            q = self._codificar([consulta_semantica], privacidad or PrivacyClass.reservado)
             hits = util.semantic_search(q, corpus, top_k=min(len(part.orden), limit + len(vistos)))[0]
             for h in hits:
                 eid = part.orden[int(h["corpus_id"])]
                 score = float(h["score"])
-                if eid in vistos:
+                if eid in vistos or eid in part.sin_vector:
                     continue
                 if self.puntuacion_minima is not None and score < self.puntuacion_minima:
                     continue
-                out.append(Acierto(part.candidatos[eid], "semantica", score))
-                vistos.add(eid)
+                anadir(eid, "semantica", [RetrievalRoute.semantica], score)
         return self._revalidar(vault_id, out[:limit])
 
     def find(self, vault_id: str, names: Sequence[str], limit: int = 10) -> list[EntityCandidate]:
+        """Sin perfil no hay clase de la consulta: se filtra como `publico` si hay externos."""
         nombres = [n for n in names if n and n.strip()]
         consulta = "; ".join(f"nombre: {n}" for n in nombres) if nombres else None
-        return [a.candidato for a in self.buscar(vault_id, nombres, consulta, limit)]
+        return [a.candidato for a in self.buscar(vault_id, nombres, consulta, limit, PrivacyClass.publico)]
 
-    def find_contextual(self, vault_id: str, profile: Any, limit: int = 10) -> list[EntityCandidate]:
+    def find_contextual_detallado(self, vault_id: str, profile: Any, limit: int = 10) -> list[Acierto]:
         nombres = [getattr(profile, "name", None) or getattr(profile, "preferred_label", "")]
         nombres += _alias_textos(getattr(profile, "aliases", None) or [])
-        return [a.candidato for a in self.buscar(vault_id, nombres, texto_de_perfil(profile), limit)]
+        priv = getattr(profile, "privacy", None)
+        return self.buscar(vault_id, nombres, texto_de_perfil(profile), limit,
+                           PrivacyClass(priv) if priv is not None else PrivacyClass.publico)
+
+    def find_contextual(self, vault_id: str, profile: Any, limit: int = 10) -> list[EntityCandidate]:
+        return [a.candidato for a in self.find_contextual_detallado(vault_id, profile, limit)]
 
     def get(self, vault_id: str, entity_ids: Sequence[str]) -> list[EntityCandidate]:
+        """Sin clase de consulta: con externos activos se devuelve filtrado como `publico`."""
         part = self._bovedas.get(vault_id)
         if part is None:
             return []
-        return [part.candidatos[i] for i in entity_ids if vault_de(i) == vault_id and i in part.candidatos]
+        return [self._filtrar(part, part.candidatos[i], PrivacyClass.publico)[0]
+                for i in entity_ids if vault_de(i) == vault_id and i in part.candidatos]

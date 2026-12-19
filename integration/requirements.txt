@@ -10,3 +10,6 @@ pytest==9.0.3
 # Propia de B (lectura de PDF, recuperada de la V3); incluida en el lock común de engine/requirements.lock:
 pypdf==6.21.4
 # El contrato se instala desde el repositorio: pip install -e contracts -e integration
+# Ronda 2 (credenciales cifradas, recuperado de la V3): ya está en el lock común de A como dependencia
+# transitiva (google-auth, vía langextract). Uso directo PENDIENTE DE AUTORIZACIÓN (AGENTS.md §2).
+cryptography==51.0.1

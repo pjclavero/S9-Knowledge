@@ -1,50 +1,81 @@
-"""B5: ruta de comprobación `SourceChunk -> motor real de A -> KnowledgeBatch`.
+"""B5: comprobación conjunta `documento → SourceChunk → motor real de A → KnowledgeBatch`.
 
-No es un extractor: importa el motor de A (`KnowledgeEngine`) por su nombre de
-módulo y le entrega fragmentos, proveedores y lookup de B. No hay escritor ni
-Neo4j: el lote se valida con `validar_lote` y se guarda como JSON para el
-evaluador. Si el motor de A no está instalado, falla con `MotorNoDisponible`;
-nunca lo sustituye por otra cosa.
+No es un extractor: carga el motor de A (`s9k_engine:crear_motor`; si
+`S9K_ENGINE_SRC` está definida, se importa desde esa ruta) y le entrega
+fragmentos, proveedores y búsqueda de candidatos de B. No hay escritor ni
+Neo4j: cada lote se valida con `validar_lote` y la contabilidad propia de B.
 
-Uso (configuración fuera del repositorio, sin secretos):
+Registra por etapa, en un directorio de resultados FUERA del repositorio:
+salida de Stanza, extracciones de LangExtract por pasada, consultas y
+candidatos de Sentence Transformers, decisiones de identidad, lote final,
+conocimiento validado, errores, pérdidas entre etapas, tiempos, tokens y RSS.
+La observación envuelve objetos y funciones del motor en tiempo de ejecución
+para mirar sus entradas y salidas; no cambia lo que devuelven.
 
-    python -m s9k_integracion.comprobacion --config <fichero.toml> \
-        --fichero <documento> --boveda <vault_id> --ruta-relativa <ruta> \
-        --idioma es --salida <lote.json>
+Inferencia: Ollama local con `num_ctx=8192` y `keep_alive` largo siempre (otro
+contexto obliga a recargar el modelo). Presupuesto (`--presupuesto-s`)
+obligatorio en modo real: suma `prompt_eval_duration + eval_duration`, separa
+`load_duration` y, al agotarse, rechaza las llamadas siguientes sin enviarlas;
+el motor recibe el error, cierra el lote (fragmentos fallidos, nada sustentado
+sin verificación) y la ejecución termina con código 3.
+
+Uso (sin secretos en la línea de órdenes; la URL de Ollama va en `S9K_OLLAMA_URL`):
+
+    flock <cerrojo de procesos pesados> python -m s9k_integracion.comprobacion \\
+        --boveda comprobacion-b5 --idioma es --privacidad publico \\
+        --documento docs/a.txt=<fichero a> --documento docs/b.txt=<fichero b> \\
+        --resultados <directorio nuevo> --presupuesto-s 1000 [--simulado]
 """
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import importlib
 import json
+import os
+import resource
+import subprocess
 import sys
 import time
-import tomllib
+from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from importlib import metadata
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from s9k_contrato.comun import PrivacyClass
-from s9k_contrato.conocimiento import BatchOutcome, KnowledgeBatch
+from s9k_contrato.conocimiento import BatchOutcome, KnowledgeBatch, es_publicable
 from s9k_contrato.errores import Violacion
 from s9k_contrato.fuente import SourceChunk
 from s9k_contrato.ids import config_id, derive_id, sha256_de
-from s9k_contrato.motor import EngineContext, EngineSettings, KnowledgeEngine
+from s9k_contrato.motor import EngineContext, EngineSettings, EntityCandidate, KnowledgeEngine
 from s9k_contrato.proveedores import ProviderConfig
 from s9k_contrato.validacion import validar_lote
 
 from .busqueda import BusquedaCandidatos
 from .documentos import leer_fuente
 from .embeddings import ConfigEmbeddings
-from .errores import AislamientoBoveda, MotorNoDisponible
+from .errores import AislamientoBoveda, ConfiguracionInvalida, MotorNoDisponible
 from .fragmentacion import fragmentar
+from .politica import mas_restrictiva
 from .proveedores import construir_proveedores
+from .simulacion import GenerativoSimulado
+from .trazas import Presupuesto, Traza
 
 MOTOR_POR_DEFECTO = "s9k_engine:crear_motor"
+NUM_CTX = 8192
+KEEP_ALIVE = "2h"
+RAIZ_REPO = Path(__file__).resolve().parents[2]
+SALIDA_PRESUPUESTO_AGOTADO = 3
 
 
-def cargar_motor(especificacion: str = MOTOR_POR_DEFECTO) -> KnowledgeEngine:
-    """`modulo:objeto`. Si el objeto es invocable sin argumentos y no es ya un motor, se invoca."""
+# ------------------------------------------------------------------ motor
+def cargar_motor(especificacion: str = MOTOR_POR_DEFECTO, **opciones: Any) -> KnowledgeEngine:
+    """`modulo:objeto`. Si el objeto es invocable y no es ya un motor, se invoca con `opciones`."""
+    src = os.environ.get("S9K_ENGINE_SRC")
+    if src and src not in sys.path:
+        sys.path.insert(0, src)
     modulo, _, nombre = especificacion.partition(":")
     try:
         mod = importlib.import_module(modulo)
@@ -53,7 +84,7 @@ def cargar_motor(especificacion: str = MOTOR_POR_DEFECTO) -> KnowledgeEngine:
     obj = getattr(mod, nombre or "crear_motor", None)
     if obj is None:
         raise MotorNoDisponible(f"{modulo} no expone {nombre!r}")
-    motor = obj if hasattr(obj, "process") and not isinstance(obj, type) else obj()
+    motor = obj if hasattr(obj, "process") and not isinstance(obj, type) else obj(**opciones)
     if not hasattr(motor, "process"):
         raise MotorNoDisponible(f"{especificacion} no produce un KnowledgeEngine")
     return motor
@@ -98,48 +129,426 @@ def ejecutar(motor: KnowledgeEngine, chunks: Sequence[SourceChunk], contexto: En
     return ResultadoComprobacion(batch, viol, comprobar_contabilidad(batch, chunks), dur)
 
 
-def _main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Ruta de comprobación B5 (sin escritor ni Neo4j)")
-    ap.add_argument("--config", required=True, type=Path)
-    ap.add_argument("--fichero", required=True, type=Path)
+# ------------------------------------------------------------- observación
+def rss_mib() -> dict[str, float]:
+    actual = None
+    try:
+        for linea in Path("/proc/self/status").read_text().splitlines():
+            if linea.startswith("VmRSS:"):
+                actual = int(linea.split()[1]) / 1024
+    except OSError:
+        pass
+    return {"rss_mib": round(actual, 1) if actual else None,
+            "pico_mib": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)}
+
+
+def _plano(v: Any, prof: int = 0) -> Any:
+    """Serialización acotada de objetos internos del motor (dataclasses, enums, tuplas)."""
+    if v is None or isinstance(v, (str, int, float, bool)):
+        return v
+    if prof > 3:
+        return repr(v)[:200]
+    if isinstance(v, dict):
+        return {str(k): _plano(x, prof + 1) for k, x in v.items()}
+    if isinstance(v, (list, tuple, set, frozenset)):
+        return [_plano(x, prof + 1) for x in (sorted(v, key=repr) if isinstance(v, (set, frozenset)) else v)]
+    if hasattr(v, "value") and type(v).__module__ != "builtins" and not dataclasses.is_dataclass(v):
+        return getattr(v, "value")
+    if dataclasses.is_dataclass(v):
+        return {f.name: _plano(getattr(v, f.name), prof + 1) for f in dataclasses.fields(v)}
+    if hasattr(v, "model_dump"):
+        return v.model_dump(mode="json")
+    return repr(v)[:200]
+
+
+def _extraccion(e: Any) -> dict[str, Any]:
+    ci = getattr(e, "char_interval", None)
+    return {"clase": getattr(e, "extraction_class", None), "texto": getattr(e, "extraction_text", None),
+            "atributos": _plano(getattr(e, "attributes", None)),
+            "intervalo": [ci.start_pos, ci.end_pos] if ci is not None else None,
+            "alineacion": _plano(getattr(e, "alignment_status", None))}
+
+
+class Observador:
+    """Envuelve las etapas del motor y la búsqueda para registrar entradas, salidas, tiempos y RSS."""
+
+    def __init__(self) -> None:
+        self.etapas: dict[str, list[dict[str, Any]]] = {}
+        self.notas: list[str] = []
+        self.textos: dict[str, str] = {}        # texto del fragmento -> chunk_id
+        self.fase = 0
+        self._restaurar: list[tuple[Any, str, Any]] = []
+
+    def anotar(self, etapa: str, datos: dict[str, Any]) -> None:
+        datos = {"fase": self.fase, **datos, **rss_mib()}
+        self.etapas.setdefault(etapa, []).append(datos)
+
+    def instrumentar(self, motor: Any) -> None:
+        an = getattr(motor, "analizador", None)
+        if an is not None:
+            motor.analizador = _AnalizadorObservado(an, self)
+        else:
+            self.notas.append("etapa Stanza no observable: el motor no expone `analizador`")
+        mod = sys.modules.get(type(motor).__module__)
+        for nombre, envolver in (("ejecutar_pasada", self._pasada), ("decidir", self._decidir)):
+            f = getattr(mod, nombre, None) if mod else None
+            if callable(f):
+                setattr(mod, nombre, envolver(f))
+                self._restaurar.append((mod, nombre, f))
+            else:
+                self.notas.append(f"etapa no observable: el motor no usa `{nombre}`")
+
+    def restaurar(self) -> None:
+        for mod, nombre, f in reversed(self._restaurar):
+            setattr(mod, nombre, f)
+        self._restaurar.clear()
+
+    def _pasada(self, f: Callable) -> Callable:
+        def envuelta(etapa, texto, puente, **kw):
+            t0 = time.monotonic()
+            r = f(etapa, texto, puente, **kw)
+            self.anotar("langextract", {
+                "pasada": etapa, "chunk_id": self.textos.get(texto), "caracteres": len(texto),
+                "contexto_caracteres": len(kw.get("contexto") or ""), "segundos": round(time.monotonic() - t0, 3),
+                "ok": getattr(r, "ok", None), "fallo": _plano(getattr(r, "fallo", None)),
+                "detalle": getattr(r, "detalle", None), "llamadas": getattr(r, "llamadas", None),
+                "extracciones": [_extraccion(e) for e in getattr(r, "extracciones", [])]})
+            return r
+        return envuelta
+
+    def _decidir(self, f: Callable) -> Callable:
+        def envuelta(*a, **kw):
+            t0 = time.monotonic()
+            res = f(*a, **kw)
+            ver_pub = a[3] if len(a) > 3 else kw.get("veredictos_pub")
+            ver_lote = a[4] if len(a) > 4 else kw.get("veredictos_lote")
+            filas = []
+            for clave, r in (res or {}).items():
+                g = getattr(r, "grupo", None)
+                filas.append({"grupo": clave, "nombre": getattr(g, "nombre", None),
+                              "menciones": [[m.texto, m.chunk_id, m.inicio, m.fin] for m in getattr(g, "menciones", [])],
+                              **{k: _plano(getattr(r, k, None)) for k in
+                                 ("publicada", "candidatas", "ambigua", "pendiente", "union_con", "motivo")}})
+            self.anotar("identidad", {"segundos": round(time.monotonic() - t0, 3), "resoluciones": filas,
+                                      "veredictos_publicadas": _plano({"|".join(k): v for k, v in (ver_pub or {}).items()}),
+                                      "veredictos_lote": _plano({"|".join(k): v for k, v in (ver_lote or {}).items()})})
+            return res
+        return envuelta
+
+
+class _AnalizadorObservado:
+    def __init__(self, interno: Any, obs: Observador) -> None:
+        self._interno, self._obs = interno, obs
+
+    def __getattr__(self, nombre: str) -> Any:
+        return getattr(self._interno, nombre)
+
+    def analizar(self, chunk: SourceChunk):
+        t0 = time.monotonic()
+        try:
+            r = self._interno.analizar(chunk)
+        except Exception as exc:
+            self._obs.anotar("stanza", {"chunk_id": chunk.chunk_id, "error": type(exc).__name__,
+                                        "segundos": round(time.monotonic() - t0, 3)})
+            raise
+        menciones = getattr(r, "menciones", [])
+        self._obs.anotar("stanza", {
+            "chunk_id": chunk.chunk_id, "segundos": round(time.monotonic() - t0, 3),
+            "carga_s": _plano(getattr(self._interno, "carga_segundos", None)),
+            "sin_correferencia": _plano(getattr(self._interno, "sin_coref", None)),
+            "palabras": getattr(r, "palabras", None), "degradaciones": _plano(getattr(r, "degradaciones", None)),
+            "omitidas_no_entidad": getattr(r, "omitidas_no_entidad", None),
+            "menciones": [{"texto": m.texto, "inicio": m.inicio, "fin": m.fin, "origen": _plano(m.origen),
+                           "ner": m.tipo_ner, "cadena": m.cadena, "pronominal": m.pronominal} for m in menciones],
+            "cadenas": [{"clave": c.clave, "representativo": c.representativo, "menciones": _plano(c.menciones),
+                         "ceros": len(getattr(c, "ceros", []) or [])} for c in getattr(r, "cadenas", [])]})
+        return r
+
+
+class _BusquedaObservada:
+    """`CandidateLookup` que registra cada consulta (perfil, vías, puntuaciones) y delega en B."""
+
+    def __init__(self, interna: BusquedaCandidatos, obs: Observador) -> None:
+        self._interna, self._obs = interna, obs
+
+    def find(self, vault_id, names, limit=10):
+        t0 = time.monotonic()
+        out = self._interna.find(vault_id, names, limit)
+        self._obs.anotar("candidatos", {"consulta": "find", "nombres": list(names), "segundos": round(time.monotonic() - t0, 3),
+                                        "resultados": [[c.entity_id, c.preferred_label, _plano(c.retrieved_by), c.similarity]
+                                                       for c in out]})
+        return out
+
+    def get(self, vault_id, entity_ids):
+        return self._interna.get(vault_id, entity_ids)
+
+    def find_contextual(self, vault_id, profile, limit=10):
+        t0 = time.monotonic()
+        aciertos = self._interna.find_contextual_detallado(vault_id, profile, limit)
+        self._obs.anotar("candidatos", {
+            "consulta": "find_contextual", "perfil": _plano(profile), "segundos": round(time.monotonic() - t0, 3),
+            "resultados": [{"entity_id": a.candidato.entity_id, "nombre": a.candidato.preferred_label, "via": a.via,
+                            "puntuacion": a.puntuacion, "evidencias": len(a.candidato.evidences),
+                            "filtrado_por_privacidad": a.filtrado} for a in aciertos]})
+        return [a.candidato for a in aciertos]
+
+
+# ---------------------------------------------------------------- informe
+def embudo(batch: KnowledgeBatch, obs: Observador, fase: int) -> dict[str, Any]:
+    """Pérdidas entre etapas de una fase (lo que entra en cada etapa y lo que llega al lote)."""
+    st = [e for e in obs.etapas.get("stanza", []) if e["fase"] == fase and "menciones" in e]
+    le = [e for e in obs.etapas.get("langextract", []) if e["fase"] == fase]
+    pub = lambda xs: sum(1 for x in xs if es_publicable(x.decision))  # noqa: E731
+    estados = Counter(c.decision.status.value for c in batch.claims)
+    return {
+        "fragmentos": {"recibidos": batch.metrics.chunks_received, "procesados": batch.metrics.chunks_processed,
+                       "pendientes": batch.metrics.chunks_pending, "fallidos": batch.metrics.chunks_failed},
+        "stanza": {"menciones": sum(len(e["menciones"]) for e in st),
+                   "no_pronominales": sum(1 for e in st for m in e["menciones"] if not m["pronominal"]),
+                   "cadenas": sum(len(e["cadenas"]) for e in st)},
+        "langextract_E": {"ok": sum(1 for e in le if e["pasada"] == "E" and e["ok"]),
+                          "fallidas": sum(1 for e in le if e["pasada"] == "E" and not e["ok"]),
+                          "extracciones": sum(len(e["extracciones"]) for e in le if e["pasada"] == "E")},
+        "langextract_R": {"ok": sum(1 for e in le if e["pasada"] == "R" and e["ok"]),
+                          "fallidas": sum(1 for e in le if e["pasada"] == "R" and not e["ok"]),
+                          "extracciones": sum(len(e["extracciones"]) for e in le if e["pasada"] == "R")},
+        "lote": {"menciones": len(batch.mentions), "entidades": sum(1 for e in batch.entities if not e.is_event),
+                 "eventos": len(batch.events), "afirmaciones": len(batch.claims), "evidencias": len(batch.evidences),
+                 "operaciones_identidad": len(batch.identity_operations), "contradicciones": len(batch.contradictions)},
+        "validado": {"entidades_publicables": pub([e for e in batch.entities if not e.is_event]),
+                     "eventos_publicables": pub(batch.events), "afirmaciones_publicables": pub(batch.claims),
+                     "afirmaciones_por_estado": dict(estados)},
+        "descartes_del_motor": dict(batch.metrics.discarded_by_reason),
+        "incidencias": [{"codigo": i.code, "severidad": i.severity.value, "chunk_id": i.chunk_id, "mensaje": i.message_es}
+                        for i in batch.issues],
+    }
+
+
+def candidatos_de_lote(batch: KnowledgeBatch, chunks: dict[str, SourceChunk],
+                       solo_publicables: bool) -> tuple[list[EntityCandidate], dict[str, PrivacyClass]]:
+    """Entidades del lote como candidatas de la búsqueda para la fase siguiente (sin escritor ni Neo4j)."""
+    evs = {e.evidence_id: e for e in batch.evidences}
+    priv: dict[str, PrivacyClass] = {}
+    out = []
+    for e in batch.entities:
+        if e.is_event or (solo_publicables and not es_publicable(e.decision)):
+            continue
+        ids = list(dict.fromkeys(e.evidence_ids + [x for a in e.aliases for x in a.evidence_ids]))
+        propias = [evs[i] for i in ids if i in evs][:20]
+        for ev in propias:
+            priv[ev.evidence_id] = chunks[ev.chunk_id].privacy if ev.chunk_id in chunks else PrivacyClass.reservado
+        priv[e.entity_id] = mas_restrictiva(*[priv[ev.evidence_id] for ev in propias]) if propias else PrivacyClass.reservado
+        out.append(EntityCandidate(entity_id=e.entity_id, preferred_label=e.preferred_label, entity_type=e.entity_type,
+                                   aliases=e.aliases, evidences=propias,
+                                   human_confirmed=False))
+    return out, priv
+
+
+def _version(paquete: str) -> str:
+    try:
+        return metadata.version(paquete)
+    except metadata.PackageNotFoundError:
+        return "no_instalada"
+
+
+def _commit(ruta: Path | None) -> str | None:
+    if ruta is None:
+        return None
+    try:
+        r = subprocess.run(["git", "-C", str(ruta), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10)
+        return (r.stdout.strip() or None) if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _escribir(ruta: Path, datos: Any) -> None:
+    ruta.write_text(json.dumps(datos, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+
+
+def _jsonl(ruta: Path, filas: list[dict[str, Any]]) -> None:
+    with ruta.open("w", encoding="utf-8") as f:
+        for x in filas:
+            f.write(json.dumps(x, ensure_ascii=False, default=str) + "\n")
+
+
+# --------------------------------------------------------------------- CLI
+def _argumentos(argv: list[str] | None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(description="Comprobación conjunta B5 (sin escritor ni Neo4j)")
     ap.add_argument("--boveda", required=True)
-    ap.add_argument("--ruta-relativa", required=True)
+    ap.add_argument("--documento", action="append", required=True, metavar="RUTA_RELATIVA=FICHERO",
+                    help="documento de la bóveda; el orden es el de procesamiento")
     ap.add_argument("--idioma", default="und")
     ap.add_argument("--privacidad", default="privado", choices=[p.value for p in PrivacyClass])
-    ap.add_argument("--revision", type=int, default=1)
-    ap.add_argument("--salida", required=True, type=Path)
-    a = ap.parse_args(argv)
+    ap.add_argument("--resultados", required=True, type=Path)
+    ap.add_argument("--simulado", action="store_true", help="sin Qwen: proveedor simulado local, nada aceptado")
+    ap.add_argument("--presupuesto-s", type=float, default=None, help="tope de inferencia real (obligatorio sin --simulado)")
+    ap.add_argument("--carga-max-s", type=float, default=300.0)
+    ap.add_argument("--modelo", default="qwen2.5:7b")
+    ap.add_argument("--keep-alive", default=KEEP_ALIVE)
+    ap.add_argument("--timeout-s", type=float, default=900.0)
+    ap.add_argument("--max-caracteres", type=int, default=2000)
+    ap.add_argument("--max-salida-tokens", type=int, default=2048)
+    ap.add_argument("--plazo-s", type=float, default=7200.0)
+    ap.add_argument("--un-lote", action="store_true", help="todos los documentos en una sola llamada al motor")
+    ap.add_argument("--registrar", choices=["publicables", "todas"], default="publicables",
+                    help="qué entidades de una fase pasan a candidatas de la siguiente")
+    ap.add_argument("--motor", default=MOTOR_POR_DEFECTO)
+    ap.add_argument("--hilos", type=int, default=None)
+    ap.add_argument("--guardar-salidas", action="store_true", help="guarda la salida cruda del modelo por llamada")
+    return ap.parse_args(argv)
 
-    cfg: dict[str, Any] = tomllib.loads(a.config.read_text(encoding="utf-8"))
-    datos = a.fichero.read_bytes()
-    source_hash = sha256_de(datos)
-    snapshot = config_id(json.dumps(cfg.get("proveedores", []), sort_keys=True),
-                         json.dumps(cfg.get("embeddings", {}), sort_keys=True), cfg.get("motor", MOTOR_POR_DEFECTO))
-    run_id = derive_id("run", a.boveda, source_hash, snapshot)
+
+def _preparar_resultados(ruta: Path) -> Path:
+    r = ruta.resolve()
+    if r == RAIZ_REPO or RAIZ_REPO in r.parents:
+        raise ConfiguracionInvalida("el directorio de resultados debe estar fuera del repositorio")
+    if r.exists() and any(r.iterdir()):
+        raise ConfiguracionInvalida("el directorio de resultados ya tiene contenido: usa uno nuevo")
+    r.mkdir(parents=True, exist_ok=True)
+    os.chmod(r, 0o700)
+    return r
+
+
+def _proveedores(a: argparse.Namespace, traza: Traza, presupuesto: Presupuesto | None):
+    params = {"num_ctx": NUM_CTX, "keep_alive": a.keep_alive, "timeout_s": a.timeout_s, "seed": 0}
+    configs = [ProviderConfig(provider_id="simulado" if a.simulado else "ollama-ia", kind="ollama", local=True,
+                              capabilities=["generacion", "verificacion"],
+                              model="simulado" if a.simulado else a.modelo, params=params)]
+    e5 = os.environ.get("S9K_E5_DIR")
+    emb = None
+    if e5:
+        configs.append(ProviderConfig(provider_id="st-local", kind="local_en_proceso", local=True,
+                                      capabilities=["embeddings"], model="intfloat/multilingual-e5-small"))
+        emb = ConfigEmbeddings(ruta_local=e5, revision=os.environ.get("S9K_E5_REVISION"), licencia="MIT", hilos=a.hilos)
+    endpoints: dict[str, str] = {}
+    fabricas = {}
+    if a.simulado:
+        fabricas["simulado"] = lambda c, cap: GenerativoSimulado(c, cap)
+    else:
+        url = os.environ.get("S9K_OLLAMA_URL")
+        if not url:
+            raise ConfiguracionInvalida("modo real sin S9K_OLLAMA_URL (la dirección no se versiona ni va en argumentos)")
+        endpoints["ollama-ia"] = url
+    return construir_proveedores(configs, endpoints=endpoints, embeddings=emb, traza=traza, presupuesto=presupuesto,
+                                 fabricas=fabricas), configs
+
+
+def _main(argv: list[str] | None = None) -> int:
+    a = _argumentos(argv)
+    if not a.simulado and (a.presupuesto_s is None or a.presupuesto_s <= 0):
+        raise ConfiguracionInvalida("modo real: --presupuesto-s es obligatorio y positivo")
+    salida = _preparar_resultados(a.resultados)
+    t_inicio = time.monotonic()
+    traza = Traza(guardar_salidas=a.guardar_salidas)
+    presupuesto = None if a.simulado else Presupuesto(tope_s=a.presupuesto_s, carga_max_s=a.carga_max_s)
+    provs, configs = _proveedores(a, traza, presupuesto)
+
+    documentos = []
+    for spec in a.documento:
+        rel, sep, fichero = spec.partition("=")
+        if not sep:
+            raise ConfiguracionInvalida("--documento espera RUTA_RELATIVA=FICHERO")
+        datos = Path(fichero).read_bytes()
+        documentos.append((rel, datos, sha256_de(datos)))
+    priv = PrivacyClass(a.privacidad)
+    config_publica = {"modo": "simulado" if a.simulado else "real", "num_ctx": NUM_CTX, "keep_alive": a.keep_alive,
+                      "modelo": configs[0].model, "max_caracteres": a.max_caracteres, "max_salida_tokens": a.max_salida_tokens,
+                      "registrar": a.registrar, "un_lote": a.un_lote, "motor": a.motor, "idioma": a.idioma,
+                      "privacidad": priv.value, "embeddings": "e5-local" if provs.embeddings is not None else None}
+    snapshot = config_id(json.dumps(config_publica, sort_keys=True))
+    run_id = derive_id("run", a.boveda, snapshot, *[h for _, _, h in documentos])
     job_id = derive_id("job", a.boveda, run_id)
-    doc = leer_fuente(datos, nombre=a.fichero.name)
-    chunks = fragmentar(doc, vault_id=a.boveda, vault_path=a.ruta_relativa, source_hash=source_hash,
-                        document_revision=a.revision, run_id=run_id, job_id=job_id,
-                        config_snapshot_id=snapshot, language=a.idioma,
-                        privacy=PrivacyClass(a.privacidad),
-                        max_caracteres=int(cfg.get("fragmentacion", {}).get("max_caracteres", 4000)))
-    emb_cfg = ConfigEmbeddings(**cfg["embeddings"]) if "embeddings" in cfg else None
-    provs = construir_proveedores([ProviderConfig.model_validate(p) for p in cfg.get("proveedores", [])],
-                                  endpoints=cfg.get("endpoints", {}), embeddings=emb_cfg)
-    lookup = BusquedaCandidatos(provs.embeddings)
-    ctx = EngineContext(vault_id=a.boveda, run_id=run_id, job_id=job_id, config_snapshot_id=snapshot,
-                        deadline_seconds=float(cfg.get("plazo_s", 7200)), providers=provs, lookup=lookup,
-                        settings=EngineSettings.model_validate(cfg.get("motor_ajustes", {})))
-    res = ejecutar(cargar_motor(cfg.get("motor", MOTOR_POR_DEFECTO)), chunks, ctx)
-    a.salida.write_text(res.batch.model_dump_json(indent=2), encoding="utf-8")
-    resumen = {"fragmentos": len(chunks), "paginas_sin_texto": doc.paginas_sin_texto,
-               "paginas_ilegibles": doc.paginas_ilegibles, "notas_proveedores": provs.notas,
-               "outcome": res.batch.outcome.value, "segundos": round(res.segundos, 3),
-               "violaciones": [v.model_dump(mode="json") for v in res.violaciones],
-               "contabilidad": res.contabilidad}
-    print(json.dumps(resumen, ensure_ascii=False, indent=2))
-    return 0 if res.valido else 1
+
+    chunks_por_doc: list[list[SourceChunk]] = []
+    for rel, datos, h in documentos:
+        doc = leer_fuente(datos, nombre=Path(rel).name)
+        chunks_por_doc.append(fragmentar(doc, vault_id=a.boveda, vault_path=rel, source_hash=h, document_revision=1,
+                                         run_id=run_id, job_id=job_id, config_snapshot_id=snapshot, language=a.idioma,
+                                         privacy=priv, max_caracteres=a.max_caracteres))
+    todos = [c for cs in chunks_por_doc for c in cs]
+    por_id = {c.chunk_id: c for c in todos}
+    _jsonl(salida / "01_fragmentos.jsonl", [c.model_dump(mode="json") for c in todos])
+
+    obs = Observador()
+    obs.textos = {c.text: c.chunk_id for c in todos}
+    opciones = {"hilos": a.hilos} if a.hilos else {}
+    motor = cargar_motor(a.motor, **opciones)
+    obs.instrumentar(motor)
+    lookup = BusquedaCandidatos(provs.embeddings, filtrar_privacidad=provs.externos_activos)
+    fases = [todos] if a.un_lote else chunks_por_doc
+    resultados: list[dict[str, Any]] = []
+    codigo = 0
+    try:
+        for n, chunks in enumerate(fases, start=1):
+            obs.fase = n
+            ctx = EngineContext(vault_id=a.boveda, run_id=run_id, job_id=derive_id("job", a.boveda, run_id, str(n)),
+                                config_snapshot_id=snapshot, deadline_seconds=a.plazo_s, providers=provs,
+                                lookup=_BusquedaObservada(lookup, obs),
+                                settings=EngineSettings(max_context_tokens=NUM_CTX, max_output_tokens=a.max_salida_tokens))
+            res = ejecutar(motor, chunks, ctx)
+            (salida / f"lote_fase{n}.json").write_text(res.batch.model_dump_json(indent=2), encoding="utf-8")
+            resultados.append({"fase": n, "documentos": sorted({c.source_ref.vault_path for c in chunks}),
+                               "outcome": res.batch.outcome.value, "segundos": round(res.segundos, 3),
+                               "violaciones": [v.model_dump(mode="json") for v in res.violaciones],
+                               "contabilidad": res.contabilidad, "embudo": embudo(res.batch, obs, n)})
+            if not res.valido:
+                codigo = 1
+            cands, priv_c = candidatos_de_lote(res.batch, por_id, a.registrar == "publicables")
+            lookup.registrar(a.boveda, cands, priv_c)
+            obs.anotar("registro_candidatos", {"registradas": len(cands), "politica": a.registrar})
+    finally:
+        obs.restaurar()
+        for etapa, filas in obs.etapas.items():
+            _jsonl(salida / f"etapa_{etapa}.jsonl", filas)
+        traza.volcar(salida / "llamadas_ia.jsonl")
+
+    agotado = presupuesto is not None and presupuesto.agotado
+    if agotado and codigo == 0:
+        codigo = SALIDA_PRESUPUESTO_AGOTADO
+    tiempos = {
+        "total_s": round(time.monotonic() - t_inicio, 3),
+        "stanza_s": round(sum(e.get("segundos", 0) for e in obs.etapas.get("stanza", [])), 3),
+        "langextract_s": round(sum(e["segundos"] for e in obs.etapas.get("langextract", [])), 3),
+        "candidatos_s": round(sum(e["segundos"] for e in obs.etapas.get("candidatos", [])), 3),
+        "identidad_s": round(sum(e["segundos"] for e in obs.etapas.get("identidad", [])), 3),
+        "por_funcion_ia": traza.resumen(),
+    }
+    recursos = []
+    if provs.embeddings is not None:
+        try:
+            recursos.append(provs.embeddings.recurso().model_dump(mode="json"))
+        except Exception as exc:  # el manifiesto no debe tumbar el informe
+            recursos.append({"error": type(exc).__name__})
+    src = os.environ.get("S9K_ENGINE_SRC")
+    manifiesto = {
+        "fecha": datetime.now(timezone.utc).isoformat(), "config": config_publica, "config_snapshot_id": snapshot,
+        "run_id": run_id, "boveda": a.boveda,
+        "documentos": [{"ruta_relativa": rel, "source_hash": h, "bytes": len(d),
+                        "fragmentos": len(cs), "caracteres": sum(len(c.text) for c in cs)}
+                       for (rel, d, h), cs in zip(documentos, chunks_por_doc)],
+        "motor": {"nombre": getattr(motor, "name", None), "version": getattr(motor, "version", None),
+                  "commit": _commit(Path(src)) if src else None,
+                  "fabrica": a.motor, "opciones": opciones},
+        "integracion": {"commit": _commit(RAIZ_REPO)},
+        "bibliotecas": {p: _version(p) for p in ("stanza", "langextract", "sentence-transformers", "torch",
+                                                 "transformers", "peft", "pydantic")},
+        "recursos_modelo": recursos, "notas_proveedores": provs.notas, "notas_observacion": obs.notas,
+    }
+    resumen = {"codigo_salida": codigo, "presupuesto": presupuesto.estado() if presupuesto else None,
+               "rss": rss_mib(), "tiempos": tiempos, "fases": resultados}
+    _escribir(salida / "manifiesto.json", manifiesto)
+    _escribir(salida / "resumen.json", resumen)
+    print(json.dumps({"codigo_salida": codigo, "presupuesto": resumen["presupuesto"],
+                      "fases": [{k: r[k] for k in ("fase", "outcome", "segundos", "contabilidad")} | {"validado": r["embudo"]["validado"]}
+                                for r in resultados],
+                      "tiempos_s": {k: v for k, v in tiempos.items() if k != "por_funcion_ia"}},
+                     ensure_ascii=False, indent=2))
+    return codigo
 
 
 if __name__ == "__main__":
-    sys.exit(_main())
+    try:
+        sys.exit(_main())
+    except (ConfiguracionInvalida, MotorNoDisponible) as exc:
+        print(f"{exc.codigo}: {exc}", file=sys.stderr)
+        sys.exit(2)

@@ -1,0 +1,72 @@
+"""Política de salida de datos hacia proveedores de IA (§11, REQ-18).
+
+La decisión contractual es `s9k_contrato.proveedores.puede_enviar`. Este módulo
+la aplica SIEMPRE y le añade una compuerta del despliegue que solo puede
+restringir, nunca ampliar:
+
+- `reservado` nunca sale a un proveedor externo (lo garantiza ya el contrato);
+- `privado` a un externo solo con autorización expresa: el proveedor debe
+  declarar `allows_private_data` **y** figurar en `privado_autorizado` (lista
+  de autorizaciones del propietario, fuera del formulario del proveedor);
+- `publico` a un externo solo si el despliegue habilita externos
+  (`externos_permitidos`, apagado por defecto) y el proveedor está habilitado;
+- los proveedores locales reciben todo.
+
+La misma regla se aplica a lo que acompaña al texto (contexto recuperado,
+evidencias y alias de candidatas): `mas_restrictiva` calcula la clase del
+conjunto y `admite` dice si un dato cabe en una petición de cierta clase.
+Adaptado de la idea de `visibilidades_admitidas` y `VISIBILIDADES_REMOTO_MAX`
+de `legacy/v3/data-engine/app/knowledge_v3/proveedores_ia.py@v3-archivada`
+(tope en el código, no una casilla del formulario).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from s9k_contrato.comun import PrivacyClass
+from s9k_contrato.proveedores import ProviderConfig, puede_enviar
+
+_ORDEN = {PrivacyClass.publico: 0, PrivacyClass.privado: 1, PrivacyClass.reservado: 2}
+
+
+def mas_restrictiva(*clases: PrivacyClass | None) -> PrivacyClass:
+    """La clase más restrictiva. Sin datos o con una clase desconocida: `reservado` (falla cerrado)."""
+    vistas = [PrivacyClass(c) for c in clases if c is not None]
+    if not vistas or len(vistas) != len(clases):
+        return PrivacyClass.reservado
+    return max(vistas, key=_ORDEN.__getitem__)
+
+
+def admite(peticion: PrivacyClass, dato: PrivacyClass | None) -> bool:
+    """¿Puede viajar un dato de clase `dato` dentro de una petición de clase `peticion`?"""
+    if dato is None:
+        return False
+    return _ORDEN[PrivacyClass(dato)] <= _ORDEN[PrivacyClass(peticion)]
+
+
+@dataclass(frozen=True)
+class PoliticaSalida:
+    """Compuerta del despliegue. Por defecto: ningún externo."""
+
+    externos_permitidos: bool = False
+    privado_autorizado: frozenset[str] = field(default_factory=frozenset)
+
+    def motivo_rechazo(self, privacy: PrivacyClass, cfg: ProviderConfig) -> str | None:
+        """None si se permite; si no, el motivo (sin datos del documento)."""
+        privacy = PrivacyClass(privacy)
+        if not puede_enviar(privacy, cfg):
+            if not cfg.enabled:
+                return "proveedor_deshabilitado"
+            if privacy == PrivacyClass.reservado:
+                return "reservado_nunca_a_externos"
+            return "privado_sin_autorizacion_del_proveedor"
+        if cfg.local:
+            return None
+        if not self.externos_permitidos:
+            return "externos_no_habilitados_en_el_despliegue"
+        if privacy == PrivacyClass.privado and cfg.provider_id not in self.privado_autorizado:
+            return "privado_sin_autorizacion_expresa"
+        return None
+
+    def permite(self, privacy: PrivacyClass, cfg: ProviderConfig) -> bool:
+        return self.motivo_rechazo(privacy, cfg) is None
