@@ -64,6 +64,9 @@ _NER_A_TIPO: dict[str, tuple[str, str] | None] = {
 _PRONOMBRES_POS = frozenset({"PRON", "DET"})
 _NOMINALES_POS = frozenset({"NOUN", "PROPN", "PRON", "DET", "NUM", "X", "SYM"})
 _VERBALES_POS = frozenset({"VERB", "AUX"})
+#: Un tramo de cadena más largo que esto y con un verbo es una cláusula (medido en
+#: calibración: «don Quijote de la Mancha, con que, a su parecer, declaraba…»).
+MAX_PALABRAS_MENCION = 8
 #: Dependientes del núcleo que nombran al mismo referente («la capitana Irene Valdés»).
 #: `nmod` no: «el rey de Castilla» no es Castilla.
 _DEP_APOSICION = frozenset({"appos", "flat", "flat:name", "compound"})
@@ -282,6 +285,13 @@ def convertir_ventana(doc, tramos: Sequence[tuple[SourceChunk, int]]) -> dict[st
                 continue
             if all(u is not None for u in upos) and not any(u in _NOMINALES_POS for u in upos):
                 res[primero].descartes["mencion_coref_no_nominal"] += 1
+                continue
+            n = _nucleo(palabras) if len(palabras) > 1 else palabras[0]
+            if n is not None and n.upos is not None and n.upos not in _NOMINALES_POS:
+                res[primero].descartes["mencion_coref_no_nominal"] += 1   # p. ej. núcleo verbal o adverbial
+                continue
+            if len(palabras) > MAX_PALABRAS_MENCION and any(u in _VERBALES_POS for u in upos):
+                res[primero].descartes["mencion_coref_clausula"] += 1     # cláusula entera, no una mención
                 continue
             ini, _, mwt_i = _limites_palabra(palabras[0])
             _, fin, mwt_f = _limites_palabra(palabras[-1])

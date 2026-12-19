@@ -137,6 +137,19 @@ def test_t03_d_similitud_semantica_no_fusiona():
     assert lucia.entity_id != pub.entity_id and lote.identity_operations == []
     nueva = next(x for x in lote.entities if x.entity_id == lucia.entity_id)
     assert es_publicable(nueva.decision)                              # la similitud no bloquea ni fusiona
+    # La similitud solo ordena (sin umbral absoluto): de las candidatas solo semánticas
+    # se verifican las mejores por orden relativo; las demás no llegan al verificador.
+    otras = [pub.model_copy(update={"entity_id": derive_id("ent", VAULT, "otra", str(i)), "similarity": 0.86 + i / 100})
+             for i in range(4)]
+
+    class Muchas(BusquedaFalsa):
+        def find_contextual(self, vault_id, profile, limit=10):
+            return [*otras, pub]
+    ver = VerificadorFalso(identidad=lambda el: "insuficiente")
+    acotado = ejecutar([ch], GeneradorFalso(e, []), ver, Muchas())
+    sin_violaciones(acotado, ch)
+    pares = [x for p in ver.peticiones if "identidad" in (p.system or "") for x in __import__("json").loads(p.prompt)["elementos"]]
+    assert len(pares) == 3 and acotado.metrics.discarded_by_reason["candidata_semantica_fuera_de_ranking"] == 2
     # Solo un veredicto «misma» con citas de ambos lados vincula.
     misma = ejecutar([ch], GeneradorFalso(e, []), VerificadorFalso(identidad=lambda el: "misma"), Semantica())
     sin_violaciones(misma, ch)

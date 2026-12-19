@@ -534,6 +534,7 @@ class _Ejecucion:
                 busqueda_ok = False
                 self.incidencia("busqueda_no_disponible", Severidad.error, detalle=type(e).__name__, retryable=True)
                 cands = []
+            cands = self.acotar_semanticas(list(cands))
             propios = []
             for c in cands:
                 if vault_de(c.entity_id) != self.vault:
@@ -572,6 +573,20 @@ class _Ejecucion:
                 vlote[(a, b)] = vlote[(b, a)] = v
         res = decidir(nominales, tipos, candidatos, vpub, vlote, pares_lote)
         return grupos, tipos, res, busqueda_ok
+
+    #: Candidatas recuperadas solo por similitud que se llevan a verificación.
+    MAX_SEMANTICAS = 3
+
+    def acotar_semanticas(self, cands: list[EntityCandidate]) -> list[EntityCandidate]:
+        """La similitud solo ordena: con e5-small casi todo queda en 0,85-0,90 (medido
+        por B), así que no hay umbral absoluto. Se conservan siempre las candidatas
+        por nombre o alias y, de las solo semánticas, las mejores por orden relativo.
+        Ninguna se une sin veredicto «misma» con citas de ambos lados."""
+        lexicas = [c for c in cands if not c.retrieved_by or set(c.retrieved_by) - {"semantica"}]
+        semanticas = sorted((c for c in cands if c not in lexicas), key=lambda c: -(c.similarity or 0))
+        if len(semanticas) > self.MAX_SEMANTICAS:
+            self.descartes["candidata_semantica_fuera_de_ranking"] += len(semanticas) - self.MAX_SEMANTICAS
+        return lexicas + semanticas[:self.MAX_SEMANTICAS]
 
     def verificar(self, elementos, privacidad, identidad=False) -> dict[str, str]:
         if not elementos:
