@@ -37,17 +37,25 @@ Se aprovecha lo que ya hacen las bibliotecas. Solo se desarrollan las adaptacion
 
 ## 4. Recursos y límites
 
-- **Modelos:** ningún peso nuevo se descarga hasta que el propietario autorice la solicitud única de modelos (SD-05). Mientras tanto, las pruebas de CI usan objetos construidos sin modelo (por ejemplo, un `Document` de Stanza montado a partir de tokens) y un proveedor simulado.
-- **Inferencia real:** saldo de B02 de **18,3 min** (no se reinicia). Una petición simultánea, fuera de la franja 01:30-03:45, coordinada con B. Se registran llamadas, tokens, tiempos, errores, carga en frío y tiempo total. No se reintenta mientras el bloqueo de carga de Ollama no esté resuelto (`ESTADO_DEL_PROYECTO.md`).
+- **Modelos:** los de SD-05, **aprobada** el 19-12-2026 (Stanza es/fr/en con correferencia, `multilingual-e5-small` y XLM-RoBERTa Large), ya instalados con hash en la máquina del proyecto. Nada se descarga en ejecución. Las pruebas de CI siguen usando objetos construidos sin modelo (por ejemplo, un `Document` de Stanza montado a partir de tokens) y un proveedor simulado.
+- **Inferencia real:** saldo de B02 de unos **18,2 min** (no se reinicia). Una petición simultánea, fuera de la franja 01:30-03:45, coordinada con B. Se registran llamadas, tokens, tiempos, errores, carga en frío y tiempo total. El bloqueo de carga de Ollama se resolvió con una precarga controlada (`ESTADO_DEL_PROYECTO.md` §5); la carga en frío sigue siendo de varios minutos y se coordina antes de cada uso.
 - Sin proveedores generativos externos, sin acceso a Nextcloud, Neo4j ni servicios: solo las interfaces del contrato.
 - Nada de perfiles, glosarios ni ontologías de una obra; ejemplos e instrucciones genéricos.
 
-## 5. Cuándo detenerse
+## 5. Lugar de trabajo (DO-13, desde el 19-12-2026)
+
+- **Máquina:** la máquina dedicada del proyecto, VM110. El desarrollo, las pruebas y la evaluación se ejecutan allí; el servidor de IA solo se consume por la API de Ollama, sin ejecutar código en él.
+- **Usuarios separados por equipo.** Cada equipo trabaja con su propio usuario y su propio clon o worktree; el entorno virtual común (idéntico al lock) y los modelos compartidos son de solo lectura para los equipos.
+- **Material reservado:** **inaccesible para A por permisos** del sistema, no solo por norma. A no intenta leerlo ni pide copias.
+- **Cerrojo para tareas pesadas.** La máquina tiene 8 GB de RAM y Stanza con correferencia alcanza unos 4,3 GB de memoria residente. Las tareas pesadas (cargar modelos de Stanza o de embeddings, pruebas con modelos reales, evaluación) se ejecutan **de una en una**, tomando antes el cerrojo común acordado entre A y B; las pruebas de CI con objetos simulados no lo necesitan.
+- Sin cambios de recursos ni de configuración de la máquina, sin servicios permanentes y sin instalación definitiva antes de B08.
+
+## 6. Cuándo detenerse
 
 - Si hace falta un modelo, una biblioteca principal o un servicio no autorizados, o superar el saldo de inferencia.
 - Si una capacidad obligatoria no cabe en el contrato sin pérdida: se propone una extensión puntual, nunca se fuerza a una relación genérica.
 - Si una biblioteca no ofrece la interfaz que da por hecha la especificación: se adapta a la API estable y se informa, sin fork ni rama de desarrollo.
 
-## 6. Entrega
+## 7. Entrega
 
 PR de `equipo-a/motor` con la entrega de AGENTS.md §5. Después viene la comprobación funcional conjunta (especificación §11, paso 3; orden del 19-12-2026 §12) y luego H1, que hace B.

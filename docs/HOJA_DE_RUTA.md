@@ -13,9 +13,9 @@ Documento explicativo. Las acciones de cada fase están en v1 §7; los bloques, 
 | P2 y **H1** | B03 | Evaluación independiente H1 | B |
 | P3 | B04, B05 | Motor completo: extracción, identidad y relaciones; atributos, eventos, cronología y evidencias | A |
 | P3 | B06, B07 | Integración Nextcloud, worker y Neo4j; web y administración | B |
-| P4 | B08 | Instalación definitiva en VM105 | B |
-| P4 y **H2** | B09 | Evaluación integral H2 | B |
-| P5 | B10 | Retirada del motor anterior y cierre | A y B |
+| P4 | B08 | Instalación definitiva en VM110 (DO-13; hasta el 19-12-2026, VM105) | B |
+| P4 y **H2** | B09 | Evaluación integral H2, solo sobre VM110 | B |
+| P5 | B10 | Retirada del motor anterior y de los componentes anteriores (VM105), y cierre | A y B |
 
 ## 2. Dependencias
 
@@ -33,6 +33,7 @@ B00 ──► B01 ──┬──► B02.1-3 (A) ─► B02.4 (A) ─► B03 = H
 - **Criterios ratificados (B01)** antes de evaluar nada.
 - **H1 aprobado** antes de cualquier integración costosa (B04-B07 en su parte dependiente del motor). Durante B02 y B03, B solo prepara corpus, evaluador, adaptaciones contractuales baratas y lo que no dependa de H1 (v1 §6.4).
 - **Un solo SHA candidato** entra en B08; el mismo artefacto se instala y se evalúa en H2.
+- **Infraestructura (DO-13):** VM110 es la única máquina del proyecto. Su **preparación** (usuarios, directorios, entorno común, modelos y montaje de Nextcloud en solo lectura) está autorizada desde el 19-12-2026 y no adelanta B08: la instalación definitiva, el cambio de destino del proxy de VM104 y la retirada de VM105 siguen en B08 y B10, con sus autorizaciones.
 
 ## 3. Puntos de parada obligatorios
 

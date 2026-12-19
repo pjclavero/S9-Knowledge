@@ -8,6 +8,8 @@ Es genérico para cuatro ámbitos: **cualquier juego de rol, novelas de cualquie
 
 **Nuevo desarrollo en preparación.** El motor anterior (V3) no alcanzó la calidad exigida: F1 de entidades 63,2 % y de relaciones 7,3 % en la última validación real. Por eso se sustituye su núcleo y se conservan los componentes aprovechables. Toda la versión anterior está archivada en [`legacy/v3/`](legacy/v3/LEEME_ARCHIVO.md) y no se ejecuta.
 
+Motor en implementación (B02.4): Stanza + LangExtract + Sentence Transformers (DO-12). Desde el 19-12-2026 el proyecto entero (desarrollo, pruebas, evaluación e instalación definitiva) vive en una única máquina dedicada, VM110; la IA generativa se consume por API del servidor de IA compartido y Nextcloud se lee en solo lectura (DO-13). El producto no depende de máquinas concretas: Nextcloud y los proveedores de IA se configuran desde la web.
+
 Estado real y bloque en curso: [`docs/ESTADO_DEL_PROYECTO.md`](docs/ESTADO_DEL_PROYECTO.md).
 
 ## Antes de trabajar en este repositorio
@@ -29,7 +31,7 @@ Toda persona o agente lee primero [`AGENTS.md`](AGENTS.md). Es obligatorio.
 **Planificación**
 - [`docs/HOJA_DE_RUTA.md`](docs/HOJA_DE_RUTA.md): fases, hitos y dependencias.
 - [`docs/PLAN_DE_BLOQUES.md`](docs/PLAN_DE_BLOQUES.md): bloques B00-B10, fichas y revisiones.
-- [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.md): diseño, flujo de datos y estructura del repositorio.
+- [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.md): diseño, flujo de datos, estructura del repositorio y distribución en máquinas (DO-13).
 
 **Equipos**
 - [`docs/GUIA_EQUIPO_A.md`](docs/GUIA_EQUIPO_A.md): Equipo A, motor de conocimiento.

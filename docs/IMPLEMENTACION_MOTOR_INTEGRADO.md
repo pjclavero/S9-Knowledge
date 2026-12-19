@@ -16,7 +16,9 @@ Se mantienen el contrato ejecutable B01, los criterios de aceptación ratificado
 
 **Objetivo funcional:** un motor genérico para juegos de rol, novelas de cualquier género, historia y documentación de mundos reales o ficticios. Los juegos o textos usados como ejemplos no son perfiles obligatorios ni ontologías cerradas. Debe reconocer entidades, conceptos, reglas, identidades, alias, relaciones, atributos, acontecimientos, fechas y contradicciones; conservar fuente y evidencia; presentar todo el vocabulario semántico visible en castellano, sin traducir nombres propios ni citas originales. Administración y corrección desde web; aceptación automática con revisión humana excepcional, no previa obligatoria.
 
-**Restricciones:** VM105 definitiva y compartida; VM104 proxy existente; ia-server VM102 para Ollama, Qwen 2.5 7B como generativo inicial, 8 vCPU actuales. Sin nuevas VMs, servicios permanentes, GPU, cambios de CPU/RAM/router/proxy, backups del proyecto, alteraciones ajenas ni escrituras sobre Nextcloud. No modificar VM105 ni Neo4j canónico durante B02/H1. No descargar modelos nuevos ni instalar dependencias en servidores sin la autorización correspondiente. La aprobación de la arquitectura no equivale a aprobación de despliegue. Nextcloud en solo lectura, cuenta y permisos existentes, sin `--allow-other`; copias temporales eliminadas al concluir. No perfiles manuales por juego. No trasladar documentos reservados a servicios externos.
+**Ubicación (actualizada el 19-12-2026, DO-13):** VM110 es la única máquina del proyecto (desarrollo, pruebas, evaluación e instalación definitiva); Ollama sigue en ia-server (VM102), Nextcloud en NextS9 y el proxy en VM104; VM105 deja de alojar S9-Knowledge. Las menciones a VM105 como destino de este documento rigen solo hasta esa fecha; el texto original se conserva como antecedente.
+
+**Restricciones** (texto original; VM105 como destino, hasta el 19-12-2026): VM105 definitiva y compartida; VM104 proxy existente; ia-server VM102 para Ollama, Qwen 2.5 7B como generativo inicial, 8 vCPU actuales. Sin nuevas VMs, servicios permanentes, GPU, cambios de CPU/RAM/router/proxy, backups del proyecto, alteraciones ajenas ni escrituras sobre Nextcloud. No modificar VM105 ni Neo4j canónico durante B02/H1. No descargar modelos nuevos ni instalar dependencias en servidores sin la autorización correspondiente. La aprobación de la arquitectura no equivale a aprobación de despliegue. Nextcloud en solo lectura, cuenta y permisos existentes, sin `--allow-other`; copias temporales eliminadas al concluir. No perfiles manuales por juego. No trasladar documentos reservados a servicios externos.
 
 ## 1. Qué proporciona cada biblioteca y qué no
 
@@ -197,7 +199,7 @@ Fuentes: [API extract](https://github.com/google/langextract/blob/0c2cd083/lange
 
 ### 5.1. Responsabilidades sin duplicación
 
-B implementa `EmbeddingModel` y la recuperación de candidatos de `CandidateLookup`, incluyendo el índice. A no vuelve a generar los mismos vectores ni construye otra base vectorial; consume las consultas de B y toma la decisión semántica. En B02/H1 B proporciona la misma interfaz sobre almacenamiento aislado de evaluación; en B06 se adapta al Neo4j canónico y sus capacidades de índice reales. No crear un nuevo servicio de embeddings por defecto: biblioteca local en el entorno existente, ubicación final tras medir recursos. Si se usa el embedding Ollama previamente autorizado, no se instala a la vez otro modelo para la misma función sin motivo. La arquitectura seleccionada usa Sentence Transformers para la comparación, sea sobre vectores locales o recibidos por el puerto contractual.
+B implementa `EmbeddingModel` y la recuperación de candidatos de `CandidateLookup`, incluyendo el índice. A no vuelve a generar los mismos vectores ni construye otra base vectorial; consume las consultas de B y toma la decisión semántica. En B02/H1 B proporciona la misma interfaz sobre almacenamiento aislado de evaluación; en B06 se adapta al Neo4j canónico y sus capacidades de índice reales. No crear un nuevo servicio de embeddings por defecto: biblioteca local en el entorno existente, ubicación final tras medir recursos (fijada en VM110 por DO-13). Si se usa el embedding Ollama previamente autorizado, no se instala a la vez otro modelo para la misma función sin motivo. La arquitectura seleccionada usa Sentence Transformers para la comparación, sea sobre vectores locales o recibidos por el puerto contractual.
 
 ### 5.2. Perfil contextual de una identidad
 
@@ -390,7 +392,7 @@ A no certifica su propio motor. B no modifica el motor para hacerlo superar H1: 
 
 **A+B en paralelo.** Comprobar versiones de Python y dependencias de las tres bibliotecas en entorno aislado, seleccionar paquetes estables y un único manifiesto de modelos mínimos por idioma; comprobar licencias de pesos, espacio y memoria disponibles. Solicitar en una única propuesta las descargas nuevas que sean imprescindibles, si aún no están autorizadas. Revisar bloqueo de carga de Qwen con registros reales; si persiste, documentar causa e intervención concreta autorizable. No contar intentos de carga fallidos como extracción válida.
 
-A y B acuerdan el puerto contextual y evidencia de candidatos, tipo de proveedor local y representación reproducible de versiones. T01 en CI. Entrega: lock, manifiesto, pequeño ejemplo de intercambio y contrato común. No despliegue en VM105.
+A y B acuerdan el puerto contextual y evidencia de candidatos, tipo de proveedor local y representación reproducible de versiones. T01 en CI. Entrega: lock, manifiesto, pequeño ejemplo de intercambio y contrato común. No despliegue en VM105 ni despliegue definitivo en VM110 (B08).
 
 ### Paso 2 — Integración funcional de Stanza y LangExtract (B02.4)
 
@@ -406,7 +408,7 @@ Entregable: una sección vertical real de la arquitectura seleccionada, código 
 
 ### Paso 4 — H1 independiente (B03)
 
-**B.** Ejecutar la versión candidata completa con material reservado congelado, Qwen real y las tres bibliotecas reales, sin mocks ni revisión humana simulada. Evaluar salida contractual publicable y diagnósticos por etapa. No escribir en VM105. Aplicar todos los mínimos del documento normativo de aceptación. Si no alcanza alguno o una categoría obligatoria no es evaluable, el resultado es NO APROBADO. Identificar dónde se pierde el conocimiento y si el problema es infraestructura, extracción, identidad, verificación o limitación contractual.
+**B.** Ejecutar la versión candidata completa con material reservado congelado, Qwen real y las tres bibliotecas reales, sin mocks ni revisión humana simulada. Evaluar salida contractual publicable y diagnósticos por etapa. No escribir en VM105 ni en el Neo4j definitivo de VM110. Aplicar todos los mínimos del documento normativo de aceptación. Si no alcanza alguno o una categoría obligatoria no es evaluable, el resultado es NO APROBADO. Identificar dónde se pierde el conocimiento y si el problema es infraestructura, extracción, identidad, verificación o limitación contractual.
 
 Si H1 falla, corregir el defecto concreto de la arquitectura elegida y repetir la porción afectada y sus regresiones conforme al plan; no instalar otro motor ni iniciar automáticamente una campaña completa. Una limitación estructural sin solución razonable se comunica al propietario; no se oculta con más pruebas verdes ni se añaden bibliotecas sin autorización.
 
@@ -416,11 +418,11 @@ Si H1 falla, corregir el defecto concreto de la arquitectura elegida y repetir l
 
 ### Paso 6 — Instalación definitiva y H2 (B08/B09)
 
-**B.** Solo tras autorización expresa de instalación en VM105, usar instalador oficial y ubicación definitiva. Conservar configuración de Nextcloud, proxy, permisos y servicios ajenos. Registrar commit instalado y salud. H2 se inicia desde la web real, con los documentos disponibles en Nextcloud: lectura, worker, IA, persistencia, árbol/grafo y evidencia. Verificar acceso autenticado por LAN y URL externa, aislamiento, correcciones, reprocesado y recuperación. Sin inserciones manuales ni banco de pruebas sustituyendo al producto. Medir todas las etapas E1–E5 y emitir veredicto único.
+**B.** Solo tras autorización expresa de instalación en VM110 (DO-13; hasta el 19-12-2026, VM105), usar instalador oficial y ubicación definitiva. H2 solo sobre VM110; el destino del proxy de VM104 cambia a VM110 cuando la instalación esté verificada. Conservar configuración de Nextcloud, proxy, permisos y servicios ajenos. Registrar commit instalado y salud. H2 se inicia desde la web real, con los documentos disponibles en Nextcloud: lectura, worker, IA, persistencia, árbol/grafo y evidencia. Verificar acceso autenticado por LAN y URL externa, aislamiento, correcciones, reprocesado y recuperación. Sin inserciones manuales ni banco de pruebas sustituyendo al producto. Medir todas las etapas E1–E5 y emitir veredicto único.
 
 ### Paso 7 — Cierre (B10)
 
-**A+B.** Solo tras H2 aprobado, retirar runtime antiguo y componentes propios sin uso, mantener archivo Git, manual de administración web y versión final. Comprobar los efectos de esa retirada, no repetir toda la evaluación sin causa. No crear un segundo producto ni introducir funcionalidades nuevas fuera del alcance.
+**A+B.** Solo tras H2 aprobado, retirar runtime antiguo y componentes propios sin uso (en VM105, tras verificar su sustitución en VM110; DO-13), mantener archivo Git, manual de administración web y versión final. Comprobar los efectos de esa retirada, no repetir toda la evaluación sin causa. No crear un segundo producto ni introducir funcionalidades nuevas fuera del alcance.
 
 ## 12. Pruebas que debe superar
 
@@ -497,7 +499,7 @@ El gold debe ser exhaustivo en los fragmentos utilizados para recobrado, revisad
 
 ## 14. Recursos, rendimiento y operación local
 
-No se presupone que los tres modelos residentes a la vez que Qwen quepan en la infraestructura. El último problema de carga de Ollama requiere diagnóstico con datos, no atribución automática a la arquitectura. B inventaría memoria física, swap, disco, presión y procesos reales de las VMs; A mide los módulos. No adoptar una ubicación final hasta comprobar impacto en servicios compartidos. Procesar por ventanas y reutilizar el análisis Stanza y embeddings de candidatos ya calculados. Evitar cargar y descargar modelos por cada párrafo. Preferir una carga por fase o lote, con límites de hilos y concurrencia acordes a CPU disponible; no imponer paralelismo que haga thrashing.
+No se presupone que los tres modelos residentes a la vez que Qwen quepan en la infraestructura. El último problema de carga de Ollama requiere diagnóstico con datos, no atribución automática a la arquitectura. B inventaría memoria física, swap, disco, presión y procesos reales de las VMs; A mide los módulos. No adoptar una ubicación final hasta comprobar impacto en servicios compartidos (ubicación fijada en VM110 por DO-13; las tareas pesadas se ejecutan de una en una por sus 8 GB de RAM). Procesar por ventanas y reutilizar el análisis Stanza y embeddings de candidatos ya calculados. Evitar cargar y descargar modelos por cada párrafo. Preferir una carga por fase o lote, con límites de hilos y concurrencia acordes a CPU disponible; no imponer paralelismo que haga thrashing.
 
 Manifiesto mínimo por ejecución: biblioteca/versiones, hashes de modelos y tokenizer, idiomas/paquetes, dispositivo, contexto efectivo, tamaño de lote/ventana, versión de instrucciones E/R, política de lookup y aceptación, commit, consumo y resultado por etapa. Descargar previamente solo recursos autorizados; ejecución local sin llamadas automáticas a hubs, telemetría ni código remoto. Verificar recursos sin necesidad de instalar nuevas plataformas.
 

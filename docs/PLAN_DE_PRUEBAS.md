@@ -121,6 +121,8 @@ B lo implementa en `evaluation/`. Es determinista salvo el juez, que queda regis
 ## 6. Reglas de ejecución
 
 - H1: una sola campaña, de 2 h de inferencia como máximo, con Qwen 2.5 7B en ia-server (8 vCPU). La carga en frío se mide aparte y no se oculta. Si no cabe, se declara incompleto; el gold no se recorta después.
-- H2: instalación oficial en VM105 e ingesta lanzada **desde la web** con «Procesar todo»; ni scripts que la sustituyan, ni inserciones manuales en Neo4j, ni mocks.
+- H2: solo sobre la instalación oficial en VM110 (DO-13; hasta el 19-12-2026, VM105) e ingesta lanzada **desde la web** con «Procesar todo»; ni scripts que la sustituyan, ni inserciones manuales en Neo4j, ni mocks.
+- Ejecución de las pruebas y de la evaluación: en la máquina del proyecto (VM110), con las tareas pesadas de una en una por la memoria disponible; la generación se consume por la API de Ollama en ia-server.
+- **Intervención humana mínima (DO-13):** la evaluación se automatiza y la revisión humana se concentra en los casos ambiguos y en las muestras y adjudicaciones que exige este plan (§3 y §5.1). Una evaluación automática nunca se presenta como humana.
 - Durante H1 y H2 no se toca la infraestructura salvo lo autorizado. Las credenciales no aparecen en las evidencias.
 - Informe: v1 §8.5, con un veredicto APROBADO o NO APROBADO.
