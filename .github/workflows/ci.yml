@@ -87,15 +87,13 @@ jobs:
           done
           python -m pip install ./contracts
       - name: Contrato compartido (esquemas y ejemplos sincronizados, T01)
+        if: hashFiles('contracts/**/*.py') != ''
         # pytest sale con 5 si no recoge ninguna prueba: un contrato sin pruebas no pasa.
         run: cd contracts && python -m pytest -q
       - name: Pruebas del motor (0 pruebas recogidas = rojo)
-        run: |
-          if [ -d engine ]; then
-            python -m pytest engine -q -p no:cacheprovider
-          else
-            echo "engine/ no existe todavía: solo se prueba el contrato"
-          fi
+        # Se ejecuta solo si engine/ tiene código; entonces 0 pruebas = rojo.
+        if: hashFiles('engine/**/*.py') != ''
+        run: python -m pytest engine -q -p no:cacheprovider
 
   # ------------------------------------------------------------ Grupo 3
   integracion:
@@ -119,14 +117,14 @@ jobs:
       - name: Pruebas de integración y del evaluador (0 pruebas recogidas = rojo)
         # Las pruebas con Neo4j real se añaden en B06 como servicio del job (T04).
         # Cada directorio existente debe recoger pruebas: un evaluador sin calibración no pasa.
+        # Solo se llega aquí si alguno tiene código (grupos_aplicables.py); cada
+        # directorio con código debe recoger pruebas. Los que no tienen código no se citan.
         run: |
+          DIRS=()
           for d in integration evaluation; do
-            if [ -d "$d" ] && git ls-files --error-unmatch "$d" >/dev/null 2>&1 && find "$d" -name '*.py' | grep -q .; then
-              python -m pytest "$d" -q -p no:cacheprovider
-            else
-              echo "$d: sin código Python todavía"
-            fi
+            if [ -d "$d" ] && [ -n "$(find "$d" -name '*.py' -print -quit)" ]; then DIRS+=("$d"); fi
           done
+          for d in "${DIRS[@]}"; do python -m pytest "$d" -q -p no:cacheprovider; done
 
   # ------------------------------------------------------------ Grupo 4
   web:

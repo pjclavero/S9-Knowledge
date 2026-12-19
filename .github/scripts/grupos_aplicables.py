@@ -68,12 +68,23 @@ def grupos_de(ruta: str) -> set[str]:
     return set(GRUPOS)
 
 
-def existe(componente: tuple[str, ...] | str | None) -> bool:
+def implementado(directorio: Path) -> bool:
+    """Un componente está implementado si contiene código Python.
+
+    Documentos, manifiestos o hashes sueltos no lo hacen aplicable: un grupo
+    sin código se informa como «no aplicable», nunca como «pasó». En cuanto
+    hay código, el grupo se ejecuta y la falta de pruebas lo pone en rojo
+    (pytest sale con 5 si no recoge ninguna).
+    """
+    return directorio.is_dir() and any(directorio.rglob("*.py"))
+
+
+def existe(componente: tuple[str, ...] | str | None, raiz: Path = REPO) -> bool:
     if componente is None:
         return True
     if isinstance(componente, str):
         componente = (componente,)
-    return any((REPO / c).is_dir() and any(p.is_file() for p in (REPO / c).rglob("*")) for c in componente)
+    return any(implementado(raiz / c) for c in componente)
 
 
 def calcula(rutas: list[str], todos: bool = False) -> dict[str, bool]:
@@ -133,10 +144,21 @@ def autoprueba() -> int:
         if "engine/test_x.py" not in salida:
             fallos += 1
             print("AUTOPRUEBA ROJA: un renombrado oculta la ruta de origen")
-    # Un componente inexistente nunca se declara aplicable.
+    # Un componente inexistente o sin código nunca se declara aplicable.
     if existe(("componente-que-no-existe-xyz",)):
         fallos += 1
         print("AUTOPRUEBA ROJA: un componente inexistente figura como existente")
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "solo_docs").mkdir()
+        (Path(tmp) / "solo_docs" / "LEEME.md").write_text("x")
+        (Path(tmp) / "con_codigo").mkdir()
+        (Path(tmp) / "con_codigo" / "m.py").write_text("x = 1\n")
+        if existe(("solo_docs",), Path(tmp)):
+            fallos += 1
+            print("AUTOPRUEBA ROJA: un directorio sin código figura como implementado")
+        if not existe(("con_codigo",), Path(tmp)):
+            fallos += 1
+            print("AUTOPRUEBA ROJA: un directorio con código no figura como implementado")
     print("autoprueba grupos_aplicables:", "OK" if not fallos else f"{fallos} fallos")
     return 1 if fallos else 0
 
