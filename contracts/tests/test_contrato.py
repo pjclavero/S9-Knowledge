@@ -297,3 +297,26 @@ def test_carga_con_codigos_del_contrato(mutar, codigo):
     with pytest.raises(ContratoInvalido) as e:
         cargar_lote(d)
     assert {x.code for x in e.value.violaciones} == {codigo}
+
+
+# --------------------------------------------------------------- 1.1.0: identidad contextual y manifiesto (propuesta A)
+def test_candidato_con_evidencia_verificable_y_perfil_contextual():
+    from s9k_contrato.motor import EntityCandidate, EntityProfile
+    b = KnowledgeBatch.model_validate(_lote())
+    ent, ev = b.entities[0], b.evidences[0]
+    cand = EntityCandidate(entity_id=ent.entity_id, preferred_label=ent.preferred_label, entity_type=ent.entity_type,
+                           evidences=[ev], retrieved_by=["nombre_exacto", "semantica"], similarity=0.8)
+    assert cand.evidences[0].quote == ev.quote
+    # Sin evidencias sigue siendo válido (1.0.0), y la privacidad del perfil es obligatoria.
+    EntityCandidate(entity_id=ent.entity_id, preferred_label="x", entity_type=ent.entity_type)
+    with pytest.raises(ValidationError):
+        EntityProfile(name="Clara")
+    with pytest.raises(ValidationError):
+        EntityProfile(name="Clara", privacy="privado", puntuacion=1)
+
+
+def test_lote_registra_varias_bibliotecas_sin_romper_1_0():
+    d = _lote()
+    d["engine"]["libraries"] = [{"name": "stanza", "version": "1.15.1"}, {"name": "langextract", "version": "1.7.2"}]
+    assert codigos(d) == set()
+    assert KnowledgeBatch.model_validate(_lote()).engine.libraries == []

@@ -13,6 +13,18 @@ Datos preservados **en solo lectura** antes de desarrollar el motor nuevo (v1 §
 | Recursos del servidor de IA | 8 vCPU (configuración aprobada, DO-09) | Orden del propietario |
 | Plazo por trabajo | 7200 s | DO-09 |
 
+### 1.1 Completado por el Equipo B (19-12-2026, solo lectura)
+
+| Aspecto | Valor | Cómo se obtuvo |
+|---|---|---|
+| Versión del servidor de IA | Ollama 0.31.1 | `GET /api/version` (19-12-2026, 05:28 CET) |
+| Modelo | `qwen2.5:7b`: Qwen2.5 7B Instruct, 7 615 616 512 parámetros, GGUF Q4_K_M, familia qwen2, capacidades `completion` y `tools`, licencia Apache-2.0 | `GET /api/tags` y `POST /api/show` (consulta de lectura) |
+| Hash del modelo | Manifiesto `845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e`; pesos (blob GGUF) `sha256:2bada8a7450677000f678be90653b85d364de7db25eb5ea54136ada5f3933730`; modificado el 2026-07-08 | `/api/tags` (`digest`) y `/api/show` (`FROM` del modelfile) |
+| Contexto máximo del modelo | 32 768 tokens (`qwen2.context_length`) | `/api/show` (`model_info`) |
+| Contexto **efectivo** | **Pendiente.** El modelfile no fija `num_ctx` (sin `parameters`), así que el efectivo lo decide la configuración del servicio (`OLLAMA_CONTEXT_LENGTH`) o el `num_ctx` de cada petición. No se puede leer con las tres consultas autorizadas; hace falta leer la configuración del servicio o `/api/ps` con el modelo cargado, con autorización | — |
+| Prompt de sistema por defecto | El de Qwen («You are Qwen, created by Alibaba Cloud…»); el motor debe fijar el suyo | `/api/show` |
+| VM105: Python, Neo4j (versión y edición), CPU, RAM, swap, disco y commit instalado | **Pendiente.** El Equipo B no tiene acceso autorizado a VM105 en esta sesión; el commit sigue siendo el de la tabla anterior (fuente documental, no comprobado de nuevo) | — |
+
 ## 2. Resultados de la última evaluación real
 
 Validación integral del 17-18 de diciembre de 2026: 7 bóvedas, 25 documentos, 263 entidades y 98 relaciones persistidas. Recorrido real web → worker → Qwen 2.5 7B → Neo4j → web, con la web igual a Neo4j.
@@ -37,3 +49,7 @@ grep -v '^#' <repo>/evaluation/manifiestos/linea-base-2026-12-17.sha256 | sha256
 ## 4. Rendimiento de referencia (CA-09)
 
 La validación de diciembre no midió tokens/s ni fragmentos por hora con el método de `docs/PLAN_DE_PRUEBAS.md` §5. B lo mide con el motor V3 sobre el corpus de calibración, en la misma campaña de H1 y con el mismo método, antes de comparar. Si no se puede medir sin tocar la instalación, se declara y CA-09 se evalúa contra la estimación de H1.
+
+## 5. Comparador y línea base (B02.4)
+
+El comparador independiente (`COMPARADOR.md`, versión 1.0.0) no recalcula las cifras de diciembre del §2: aquel gold no declara fragmentos exhaustivos ni menciones con posición, así que con las reglas de `PLAN_DE_PRUEBAS.md` §5 solo admitiría una precisión aproximada y ningún recobrado ni identidad. La comparación con la línea base se hará en H1, con el mismo comparador, sobre el corpus congelado y tras la adjudicación humana pendiente.

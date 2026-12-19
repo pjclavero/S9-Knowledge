@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "s9k-integracion"
+version = "0.1.0"
+description = "Integración del Equipo B: documentos -> SourceChunk, ProviderSet, embeddings y CandidateLookup"
+requires-python = ">=3.11"
+dependencies = ["s9k-contrato"]
+
+[tool.setuptools]
+packages = ["s9k_integracion"]

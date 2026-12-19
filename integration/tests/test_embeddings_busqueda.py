@@ -1,0 +1,112 @@
+"""T01 (parte B): EmbeddingModel en proceso y CandidateLookup acotado a la bóveda."""
+from __future__ import annotations
+
+import pytest
+
+from s9k_contrato.comun import Etiqueta, PrivacyClass
+from s9k_contrato.conocimiento import Alias
+from s9k_contrato.ids import derive_id
+from s9k_contrato.motor import EntityCandidate
+from s9k_contrato.proveedores import ProviderConfig
+
+from s9k_integracion import embeddings as emb_mod
+from s9k_integracion.busqueda import BusquedaCandidatos, PerfilConsulta
+from s9k_integracion.embeddings import ConfigEmbeddings, EmbeddingsLocales
+from s9k_integracion.errores import AislamientoBoveda, EntradaDemasiadoLarga
+
+from conftest import SentenceTransformerSimulado
+
+PERSONA = Etiqueta(code="persona", label_es="Persona")
+LUGAR = Etiqueta(code="lugar", label_es="Lugar")
+PROV = ProviderConfig(provider_id="st-local", kind="local_en_proceso", local=True, capabilities=["embeddings"],
+                      model="intfloat/multilingual-e5-small")
+
+
+def _cand(vault, nombre, tipo=PERSONA, desc=None, alias=()):
+    eid = derive_id("ent", vault, nombre, desc or "")
+    al = [Alias(text=a, kind="alias", evidence_ids=[derive_id("evd", vault, a)]) for a in alias]
+    return EntityCandidate(entity_id=eid, preferred_label=nombre, entity_type=tipo, description_es=desc, aliases=al)
+
+
+def _emb(modelo=None):
+    m = modelo or SentenceTransformerSimulado()
+    return EmbeddingsLocales(PROV, ConfigEmbeddings(ruta_local="<dir_modelos>/e5", revision="rev"), fabrica=lambda c: m), m
+
+
+def test_fabrica_real_sin_red_ni_codigo_remoto(monkeypatch):
+    import sentence_transformers
+
+    llamadas = {}
+
+    class Falso(SentenceTransformerSimulado):
+        def __init__(self, ruta, **kw):
+            llamadas.update(kw, ruta=ruta)
+            super().__init__()
+
+    monkeypatch.setattr(sentence_transformers, "SentenceTransformer", Falso)
+    e = EmbeddingsLocales(PROV, ConfigEmbeddings(ruta_local="modelos/e5", revision="rev"))
+    r = e.embed(["Rodrigo"], PrivacyClass.reservado)
+    assert llamadas == {"ruta": "modelos/e5", "device": "cpu", "local_files_only": True, "trust_remote_code": False}
+    assert r.dimension == 64 and len(r.vectors[0]) == 64 and r.model.digest == "rev"
+    assert e.recurso().dimension == 64
+
+
+def test_prefijo_e5_y_sin_truncamiento_silencioso():
+    e, m = _emb(SentenceTransformerSimulado(max_seq_length=6))
+    e.embed(["capitán Rodrigo"], PrivacyClass.privado)
+    assert m.codificados[-1] == ["query: capitán Rodrigo"]
+    with pytest.raises(EntradaDemasiadoLarga):
+        e.embed(["una frase con demasiadas palabras para el límite"], PrivacyClass.privado)
+
+
+def test_filtra_por_boveda_antes_de_buscar():
+    e, m = _emb()
+    lk = BusquedaCandidatos(e)
+    a = [_cand("boveda-a", "Felipe", desc="rey de Aragón"), _cand("boveda-a", "Toledo", LUGAR, "ciudad")]
+    b = [_cand("boveda-b", "Felipe", desc="rey de Castilla")]
+    lk.registrar("boveda-a", a)
+    lk.registrar("boveda-b", b)
+    r = lk.find("boveda-b", ["Felipe", "Toledo"], limit=5)
+    assert [c.entity_id for c in r] == [b[0].entity_id]
+    # Lo único codificado hasta ahora: el corpus de b y la consulta. Nada de la bóveda a.
+    codificado = [t for lote in m.codificados for t in lote]
+    assert not any("Aragón" in t or "ciudad" in t for t in codificado)
+    assert lk.find("boveda-c", ["Felipe"]) == []
+    with pytest.raises(AislamientoBoveda):
+        lk.registrar("boveda-a", b)
+
+
+def test_textual_no_se_pierde_y_semantica_ordena():
+    e, _ = _emb()
+    lk = BusquedaCandidatos(e)
+    rey = _cand("boveda-a", "Felipe", desc="rey de Castilla", alias=["el Rey"])
+    criado = _cand("boveda-a", "Felipe", desc="criado de un mercader en Toledo")
+    capitan = _cand("boveda-a", "Rodrigo", desc="capitán enviado a Toledo")
+    lk.registrar("boveda-a", [capitan, rey, criado])
+    # Alias exacto (sin depender de la puntuación) y homónimos: ambos Felipe vuelven, ninguno se fusiona.
+    assert lk.find("boveda-a", ["el rey"], limit=1)[0].entity_id == rey.entity_id
+    homonimos = lk.find("boveda-a", ["Felipe"], limit=10)
+    assert {c.entity_id for c in homonimos[:2]} == {rey.entity_id, criado.entity_id}
+    perfil = PerfilConsulta(name="el criado", entity_type="Persona", description="criado de un mercader",
+                            context=["vivía en Toledo"])
+    aciertos = lk.buscar("boveda-a", ["el criado"], "nombre: el criado; descripción: criado de un mercader en Toledo", 3)
+    assert aciertos[0].candidato.entity_id == criado.entity_id and aciertos[0].via == "semantica"
+    assert lk.find_contextual("boveda-a", perfil, limit=3)[0].entity_id == criado.entity_id
+    assert lk.get("boveda-b", [rey.entity_id]) == []
+
+
+def test_e5_real_local_si_existe():
+    """Comprobación opcional con los pesos aprobados (no corre en CI): define S9K_E5_DIR."""
+    import os
+
+    ruta = os.environ.get("S9K_E5_DIR")
+    if not ruta:
+        pytest.skip("S9K_E5_DIR no definido: sin pesos locales")
+    e = EmbeddingsLocales(PROV, ConfigEmbeddings(ruta_local=ruta, revision="614241f622f53c4eeff9890bdc4f31cfecc418b3"))
+    lk = BusquedaCandidatos(e)
+    rey = _cand("boveda-a", "Felipe", desc="rey de Castilla")
+    criado = _cand("boveda-a", "Felipe", desc="criado de un mercader en Toledo")
+    lk.registrar("boveda-a", [rey, criado])
+    r = lk.buscar("boveda-a", ["el sirviente"], "nombre: el sirviente; descripción: sirviente de un comerciante", 2)
+    assert e.dimension == 384 and e.max_tokens == 512
+    assert r[0].candidato.entity_id == criado.entity_id
