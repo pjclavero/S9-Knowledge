@@ -228,3 +228,80 @@ Prueba marcada con modelos reales: `S9K_STANZA_DIR=… pytest engine -m modelos`
 - `Claim.condition_text` (o `conditions: list[ObjId]`): hoy la condición de una regla solo queda literal en la cita y en la proposición verificada.
 - Un estado de resolución de mención «propuesta» (o `Mention.resolution_source`), para distinguir un vínculo de correferencia no confirmado de una mención sin hipótesis; hoy se usa `no_resuelta` + `candidate_entity_ids`.
 - Operación de alias nuevo sobre entidad ya publicada (pendiente de la ronda 1, punto 6).
+
+# Ronda 3 (defectos de la primera comprobación conjunta real)
+
+Base: `82edf25` (integrada como `bf44507`). Sin inferencia: ninguna llamada a Ollama ni a Qwen; todo con pruebas sin modelo, mutaciones y, para el tipado, Stanza real sobre una frase inventada.
+
+## R3.1 Defecto 1 — falso completo (criterio absoluto de H1)
+
+- `verification.verificar` devuelve `no_ejecutados`: los elementos cuya petición lanzó excepción, se cortó (`finish_reason` ≠ `stop`) o devolvió JSON no válido. Las incidencias llevan ahora `(código, reintentable, detalle)`; la excepción del proveedor conserva su `codigo` (p. ej. `presupuesto_agotado`) y su `retryable` (por defecto reintentable: una verificación no hecha siempre se puede repetir).
+- `engine.verificar` sabe qué fragmentos dependen de cada elemento (soporte: su fragmento; identidad con publicada: los fragmentos del grupo; identidad dentro del lote: los de ambos grupos). El plazo agotado antes de verificar cuenta igual.
+- Si algún fragmento queda con verificación necesaria sin ejecutar: pasa de procesados a `chunk_ids_pending`, se emite `verificacion_no_ejecutada` (error, `retryable=True`) por fragmento, se retira todo lo que aportaba (menciones, borradores, alias, frases) y se **consolida otra vez solo con los veredictos ya obtenidos** (memoria por contenido del elemento; ninguna llamada nueva). Resultado: `outcome=parcial`; lo de los demás fragmentos se conserva.
+- Se mantiene: **sin verificador configurado** el lote sigue `completo_sin_hechos` (lo exige `test_t02_f`: no hay nada que verificar con qué; nada se publica). Si el organizador quiere que también sea `parcial`, es un cambio de criterio y se pide.
+
+## R3.2 Defectos 2, 5 y 7 — instrucciones, cópula y coste
+
+- Instrucciones `e3-r3`, genéricas y en castellano, más cortas. R pide «TODOS los hechos; una frase puede tener varios», y la regla de cópula: con ser/estar/parecer `p` es el atributo (profesión, cargo, nacionalidad…) y `v` su valor. Salvaguarda en código: un predicado copulativo (`fue`, `es`, `era`, `ser`, `estar`…) se descarta (`predicado_copulativo`).
+- E: cargos, títulos, profesiones, gentilicios y descripciones no son entidades; nombres enumerados, uno por extracción; nunca el tramo coordinado.
+- Ejemplo R nuevo, inventado («Íñigo Sala, cartógrafo nacido en Puerto Ceniza hacia el año 312, sirvió a la Hermandad del Faro. Según la cronista Lía Brun, nunca visitó Valdeluz. Si un viajero…»): una frase con atributo de profesión, evento de nacimiento con lugar y fecha aproximada y relación; negación atribuida con sujeto omitido; regla.
+- **Salida más corta** (prioridad indicada por B): claves de atributo cortas (`s`, `o`, `v`, `p`, `pol` `+`/`-`, `mod`, `atr`, `h`, `vh`, `t`, `tp`, `ti`, `tf`, `cond`, `tipo`, `part`, `ta`; el código acepta también las largas); no se pide `predicado_original` (se toma la cita); y el ejemplo se presenta en **JSON compacto, una extracción por línea, sin sangría** (`FormatoCompacto`, subclase del `FormatHandler` de LangExtract; mismo analizador), porque el modelo imita la sangría del ejemplo y eso eran tokens generados sin información. `extraction_text` se mantiene: el anclaje del código lo necesita para localizar el hecho.
+- Sobre el parseo: con `suppress_parse_errors=False` un JSON roto ya hacía fallar la pasada (no se pierden extracciones en silencio). El recobrado bajo encaja con las instrucciones (una relación por frase de facto y `fue` como predicado, que además se descartaba o rechazaba); no puedo medirlo sin inferencia.
+
+Coste estimado (sin inferencia; tokens ≈ caracteres/3, que sobrestima ≈8 % frente a lo medido por B; velocidades medidas por B: prellenado ≈28 tok/s, generación ≈5,7 tok/s). Texto inventado de 1000 caracteres; salida equivalente de 8 entidades y 8 afirmaciones:
+
+| | Antes (`e2-r2`) | Ahora (`e3-r3`) |
+|---|---|---|
+| Entrada fija E / R (tokens) | 627 / 1254 | 557 / 919 |
+| Entrada total E+R por 1000 caracteres | 2547 → ≈91 s | 2142 → ≈76 s |
+| Salida E (8 entidades) | 210 | 191 |
+| Salida R (8 afirmaciones) | 751 (≈94 por afirmación) | 490 (≈61 por afirmación) |
+| Salida total → tiempo | 961 → ≈169 s | 681 → ≈119 s |
+| **Extracción por 1000 caracteres** | **≈260 s** | **≈196 s** (−25 %) |
+
+La verificación va aparte (≈1 petición por fragmento y tipo, en lotes de 12). Advertencia: al pedir todos los hechos, el número de extracciones por frase debe subir; el coste por hecho baja ≈35 %, el coste total por 1000 caracteres puede no bajar tanto. Es una estimación, no una medida.
+
+## R3.3 Defecto 3 — alias
+
+- En R, un predicado de alias (`conocido como`, `llamado`, `apodado`, `alias`, `apodo`, `sobrenombre`, `denominado`…) no crea afirmación: se convierte en alias del sujeto, con la cita como evidencia.
+- Un valor coordinado («X y Y», «X, Y o Z») se separa: cada nombre se ancla literalmente en la cita y es un alias distinto. Una parte sin mayúscula («señor») no es alias.
+- Los tramos coordinados de varios nombres no crean entidad (siguen como mención de tipo descripción); un nombre NER contenido en otro nombre válido («Barr» dentro de «Nikolai Barr») queda absorbido.
+- El verificador ya no ve una relación `fue_conocido_como` (era la que rechazaba): el alias se publica con evidencia y la identidad sigue el camino normal.
+
+## R3.4 Defecto 4 — tipado
+
+Con sintaxis y morfología de Stanza (ninguna lista de palabras), una mención NER/LangExtract no ancla entidad si es: tramo coordinado de nombres; descripción (coma, verbo, más de 8 palabras, o posesivo sin nombre propio: «su madre»); predicado nominal (su palabra tiene cópula: «Era Principe y señor»); adjetivo suelto; sustantivo común con mayúscula («General»); o núcleo de un nombre propio contiguo que queda fuera del tramo («Príncipe» en «Príncipe Federico»: el dependiente «Federico» sí vale). Queda como mención de tipo descripción, se cuenta en `discarded_by_reason`.
+
+Comprobado con Stanza real sobre una frase inventada que reproduce los patrones del informe: «General» → cargo; «Principe» (con cópula) → predicado nominal; «Príncipe» (de «Príncipe Federico») → nombre parcial; «su madre» y «Alemán, llamado … Federico» → descripción; «Ulrich von Brand y Ulrico Brande» → tramo coordinado; «Ulrico Brand», «Brindiz», «Federico» → válidas. **Residual conocido**: un gentilicio con mayúscula en aposición («Ulrico Brand, Alemán,») sale `PROPN`/`appos` en Stanza, igual que un nombre en aposición («la ciudad, Brindiz,»): sin lista de palabras no lo distingo; depende de la instrucción E.
+
+## R3.5 Defecto 6 — identidad por variante gráfica
+
+- Dos nombres normalizados con la misma inicial, longitud ≥ 4 y semejanza ≥ 0,8 («Brindiz»/«Brindisi») son candidata plausible: se verifica con citas de ambos lados; sin veredicto «misma», la entidad nueva queda retenida (no publicable) con la candidata, **nunca fusionada**. También entre grupos del mismo lote.
+- Las candidatas solo semánticas no confirmadas se proponen en `candidate_entity_ids` sin retener la publicación.
+
+## R3.6 Pruebas y mutaciones (VM110, rc real)
+
+- `PYTHONPATH=contracts python -m pytest engine -q -p no:cacheprovider` → **28 passed, 1 skipped, PYTEST_RC=0** (6 pruebas nuevas en `tests/test_ronda3.py`).
+- Con modelos reales (`-m modelos`, bajo el lock compartido) → **1 passed, PYTEST_RC=0**.
+- Mutaciones (harness fuera del repo, copia aislada por mutante), todas en ROJO con rc=1, además de m7-m15 de la ronda 2 (siguen en ROJO):
+
+| Mutante | Defecto | Prueba que lo detecta |
+|---|---|---|
+| m16 lote completo pese a verificación no ejecutada | 1 | `test_1_*` (3) |
+| m17 la segunda consolidación vuelve a llamar | 1 | `test_1_sin_llamadas_nuevas_tras_retirar_fragmentos` |
+| m23 error del proveedor no reintentable | 1 | `test_1_verificacion_no_ejecutada_no_es_completo[excepcion]` |
+| m18 alias coordinado entero | 3 | `test_3_alias_explicitos_coordinados_y_copula` |
+| m19 alias como relación | 3 | ídem |
+| m21 tramo coordinado como entidad | 3 | ídem |
+| m20 cargos y descripciones como entidad | 4 | `test_3_*`, `test_4_*` |
+| m24 predicado nominal como entidad | 4 | `test_4_*` |
+| m25 título núcleo como entidad | 4 | `test_4_*` |
+| m22 variante gráfica no retiene | 6 | `test_6_variante_grafica_propuesta_sin_fusion` |
+
+## R3.7 Riesgos y pendientes
+
+1. Nada semántico medido: recobrado, tipado y alias con Qwen solo los mide B en la siguiente comprobación conjunta.
+2. Un fallo de verificación retira el fragmento entero (también lo que sí se verificó en él). Es lo conservador para «nada completo sin verificar»; el reintento repite el fragmento completo.
+3. Si la verificación de identidad falla, se retiran todos los fragmentos de los grupos implicados; con un nombre muy repetido puede ser casi el lote entero.
+4. Gentilicio con mayúscula en aposición: residual (R3.4).
+5. La regla «núcleo de nombre propio contiguo» descarta también un nombre de pila suelto si el apellido va pegado y fuera del tramo; la entidad queda en el tramo completo.

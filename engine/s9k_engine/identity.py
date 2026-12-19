@@ -15,6 +15,7 @@ Transformers) mediante `CandidateLookup`; aquí solo se decide. Reglas:
 """
 from __future__ import annotations
 
+import difflib
 import unicodedata
 from dataclasses import dataclass, field
 
@@ -33,7 +34,7 @@ def normalizar(texto: str) -> str:
 
 
 def es_nominal(m: MentionCandidate) -> bool:
-    return not m.pronominal and bool(m.origen & ORIGENES_NOMINALES)
+    return not m.pronominal and not m.no_entidad and bool(m.origen & ORIGENES_NOMINALES)
 
 
 @dataclass
@@ -211,6 +212,7 @@ def decidir(grupos: list[Grupo], tipos: dict[str, Etiqueta | None],
         miembros = [g, *r.union_con]
         confirmadas: set[str] = set()
         plausibles: set[str] = set()
+        propuestas: set[str] = set()
         bloqueos: set[frozenset] = set()
         for m in miembros:
             for c in candidatos.get(m, []):
@@ -221,9 +223,11 @@ def decidir(grupos: list[Grupo], tipos: dict[str, Etiqueta | None],
                     confirmadas.add(c.entity_id)
                 elif v == Veredicto.insuficiente and _plausible(c, res[m].grupo):
                     plausibles.add(c.entity_id)
+                elif v == Veredicto.insuficiente:
+                    propuestas.add(c.entity_id)          # semántica: se propone, no bloquea ni une
         if len(confirmadas) == 1:
             r.publicada = next(iter(confirmadas))
-            r.candidatas = sorted(plausibles - confirmadas)
+            r.candidatas = sorted((plausibles | propuestas) - confirmadas)
             r.motivo = "vinculada_con_evidencia"
         elif len(confirmadas) > 1:
             r.ambigua = True
@@ -232,8 +236,10 @@ def decidir(grupos: list[Grupo], tipos: dict[str, Etiqueta | None],
                 frozenset((a, b)) in bloqueos for a in confirmadas for b in confirmadas if a != b) else "bloqueo_humano"
         elif plausibles:
             r.pendiente = True
-            r.candidatas = sorted(plausibles)
+            r.candidatas = sorted(plausibles | propuestas)
             r.motivo = r.motivo or "identidad_no_verificada"
+        elif propuestas:
+            r.candidatas = sorted(propuestas)
     # Pares del lote sin veredicto «misma» ni «distinta» con el mismo nombre: no publicables.
     for a, b in pares_lote:
         v = veredictos_lote.get((a, b))
@@ -245,9 +251,21 @@ def decidir(grupos: list[Grupo], tipos: dict[str, Etiqueta | None],
     return res
 
 
+def variante_grafica(a: str, b: str) -> bool:
+    """Dos nombres normalizados que difieren en pocas letras («Brindiz» / «Brindisi»).
+    Solo sirve para proponer una candidata y retener la publicación hasta verificar:
+    nunca une por sí mismo."""
+    if a == b:
+        return True
+    if min(len(a), len(b)) < 4 or a[0] != b[0]:
+        return False
+    return difflib.SequenceMatcher(None, a, b).ratio() >= 0.8
+
+
 def _plausible(c: EntityCandidate, g: Grupo) -> bool:
-    """Una candidata con nombre o alias exacto común es plausible aunque no se
-    pueda verificar: impide publicar un posible duplicado. Una candidata solo
-    semántica sin verificar no bloquea la creación (la similitud no prueba nada)."""
+    """Una candidata con nombre o alias exacto común, o una variante gráfica, es
+    plausible aunque no se pueda verificar: impide publicar un posible duplicado.
+    Una candidata solo semántica sin verificar no bloquea la creación (la
+    similitud no prueba nada), pero se propone como candidata."""
     nombres = {normalizar(c.preferred_label), *(normalizar(a.text) for a in c.aliases)}
-    return bool(nombres & g.nombres())
+    return any(variante_grafica(x, y) for x in nombres for y in g.nombres())

@@ -52,7 +52,13 @@ class Resultado:
     modelo: str | None = None
     notas: dict[str, str] = field(default_factory=dict)
     uso: Usage = field(default_factory=Usage)
-    incidencias: list[str] = field(default_factory=list)   # códigos
+    #: (código, reintentable, detalle). El error del proveedor conserva su `codigo`
+    #: y su `retryable` (p. ej. presupuesto agotado = reintentable).
+    incidencias: list[tuple[str, bool, str]] = field(default_factory=list)
+    #: Elementos cuya petición no llegó a ejecutarse con éxito (error del proveedor,
+    #: presupuesto agotado, respuesta cortada o no JSON): no es «no comprobado por
+    #: el modelo» sino trabajo pendiente y reintentable.
+    no_ejecutados: set[str] = field(default_factory=set)
 
 
 def _parsear(texto: str, parsed) -> list[dict] | None:
@@ -79,7 +85,7 @@ def verificar(elementos: list[Elemento], verificador: GenerativeModel | None, pr
     if not elementos:
         return r
     if verificador is None:
-        r.incidencias.append("verificador_no_disponible")
+        r.incidencias.append(("verificador_no_disponible", False, ""))
         return r
     for i in range(0, len(elementos), MAX_ELEMENTOS_POR_PETICION):
         lote = elementos[i:i + MAX_ELEMENTOS_POR_PETICION]
@@ -91,9 +97,11 @@ def verificar(elementos: list[Elemento], verificador: GenerativeModel | None, pr
         t = time.monotonic()
         try:
             res = verificador.generate(req)
-        except Exception:
+        except Exception as e:
             r.uso.failures += 1
-            r.incidencias.append("verificacion_error_proveedor")
+            codigo = getattr(e, "codigo", None) or getattr(e, "code", None) or type(e).__name__
+            r.incidencias.append(("verificacion_error_proveedor", bool(getattr(e, "retryable", True)), str(codigo)))
+            r.no_ejecutados.update(e.id_local for e in lote)
             continue
         finally:
             r.uso.inference_seconds += time.monotonic() - t
@@ -103,11 +111,13 @@ def verificar(elementos: list[Elemento], verificador: GenerativeModel | None, pr
         r.uso.cold_load_seconds += res.usage.cold_load_seconds
         r.uso.queue_seconds += res.usage.queue_seconds
         if res.finish_reason != FinishReason.stop:
-            r.incidencias.append("verificacion_incompleta")
+            r.incidencias.append(("verificacion_incompleta", True, ""))
+            r.no_ejecutados.update(e.id_local for e in lote)
             continue
         filas = _parsear(res.text, res.parsed)
         if filas is None:
-            r.incidencias.append("verificacion_json_invalido")
+            r.incidencias.append(("verificacion_json_invalido", True, ""))
+            r.no_ejecutados.update(e.id_local for e in lote)
             continue
         r.modelo = res.model.model
         pedidos = {e.id_local for e in lote}
@@ -121,5 +131,5 @@ def verificar(elementos: list[Elemento], verificador: GenerativeModel | None, pr
             if len(vs) == 1 and vs[0] in validos:
                 r.veredictos[i_local] = vs[0]
         if len([x for x in vistos if x in pedidos]) < len(pedidos):
-            r.incidencias.append("verificacion_respuesta_incompleta")
+            r.incidencias.append(("verificacion_respuesta_incompleta", True, ""))
     return r
