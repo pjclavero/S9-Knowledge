@@ -17,6 +17,6 @@ venv/
 .claude/
 .worktrees/
 .recovery/
-# Material de evaluación y documentos de terceros: fuera del repositorio (docs/PLAN_DE_PRUEBAS.md §4)
+# Material de evaluación y documentos de terceros: fuera del repositorio (docs/PLAN_DE_PRUEBAS.md §3)
 corpus/
 holdout/

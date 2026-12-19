@@ -17,7 +17,7 @@ on:
     - cron: "0 5 * * 1" # auditoría semanal de dependencias y controles de seguridad
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -152,14 +152,15 @@ jobs:
         run: python3 .github/scripts/check_repo.py topologia
       - name: Sin secretos reconocibles
         run: python3 .github/scripts/check_repo.py secretos
-      - name: Sin Unicode peligroso (Trojan Source)
-        run: python3 .github/scripts/check_unicode.py --root .
-      - name: Sin rutas absolutas en sys.path
+      - name: Sin Unicode peligroso (Trojan Source), con autoprueba
         run: |
-          if grep -rnE "sys\.path\.(insert|append)\(.*['\"]/(opt|home|srv|root|var)/" \
-               --include='*.py' --exclude-dir=legacy --exclude-dir=.git . ; then
-            echo "Ruta absoluta en sys.path"; exit 1
+          T=$(mktemp -d); printf 'x = 1  # \xe2\x80\xae oculto\n' > "$T/malo.py"
+          if python3 .github/scripts/check_unicode.py --root "$T" >/dev/null; then
+            echo "AUTOPRUEBA ROJA: check_unicode no detecta U+202E"; exit 1
           fi
+          python3 .github/scripts/check_unicode.py --root .
+      - name: Sin rutas absolutas en sys.path
+        run: python3 .github/scripts/check_repo.py syspath
       - name: Scripts de instalación (sintaxis y shellcheck)
         run: |
           mapfile -t SH < <(git ls-files 'deploy/*.sh' 'deploy/**/*.sh')

@@ -34,13 +34,14 @@ Cada ficha tiene: requisitos (IDs de `CONTRATO.md`), responsable, dependencias, 
 - **Estado:** en revisión. **PR:** la de B00. **Revisión:** pendiente.
 
 ### B01 — Contrato técnico compartido
-- **Requisitos:** REQ-02 a REQ-08, REQ-13, REQ-20, REQ-21.
-- **Responsable:** A (estructuras semánticas y validadores) y B (origen, recibo de escritura, evaluador). Un único materializador del contrato: B integra el PR y A aprueba la parte semántica.
+- **Requisitos:** REQ-02 a REQ-08, REQ-13, REQ-20, REQ-21, REQ-26.
+- **Responsable:** A (estructuras semánticas y validadores) y B (origen, recibo de escritura, evaluador). Un materializador por parte (`RESPONSABILIDADES.md` §2): A las estructuras semánticas y B el origen y el recibo; cada parte la revisa el otro equipo. Al final de B01, el organizador abre las ramas de equipo (REQ-26).
 - **Depende de:** B00 aprobado.
 - **Archivos:** `contracts/` (nuevo), `docs/DECISIONES_TECNICAS.md`, `docs/CRITERIOS_DE_ACEPTACION.md` (solo el estado de ratificación), `evaluation/BASELINE.md`.
 - **Entregables:** (B) `BASELINE.md` de VM105 e ia-server (versiones de Python, Neo4j y Ollama, modelo, tag y hash, embeddings instalados, contexto efectivo, CPU, RAM, swap y disco) obtenido **en solo lectura**; manifiesto del corpus de calibración y del reservado, con hashes; plan del gold. (A) lista exacta de módulos reutilizados y retirados; dependencias, licencia y compatibilidad de Graphiti (versión fijada, Python, Neo4j 5.26, Ollama, embeddings, reranking); riesgos y esfuerzo del adaptador. (Ambos) JSON Schema y DTO de `SourceChunk` y `KnowledgeBatch` v1 con ejemplos sintéticos neutrales; definición de denominadores y de la coincidencia; estructura de directorios ratificada (DP-03).
 - **Pruebas:** T01 (validación de esquema y errores de contrato con ejemplo neutral). Calibración del evaluador: demostrar que detecta un hecho falso, uno faltante, una fusión incorrecta, una inversión, falta de evidencia, etiquetas en inglés, una fuga entre bóvedas y un duplicado (v1 §7 P1).
 - **Criterios:** ambos equipos importan las mismas estructuras; criterios ratificados por el propietario; sin modelo nuevo descargado sin autorización.
+- **Estado:** no iniciado. **Commit/PR:** —. **Revisión:** —.
 
 ### B02 — Viabilidad del nuevo motor
 - **Requisitos:** REQ-01 a REQ-07, REQ-13, REQ-15, REQ-22.
@@ -49,6 +50,7 @@ Cada ficha tiene: requisitos (IDs de `CONTRATO.md`), responsable, dependencias, 
 - **Entregables:** adaptador mínimo sobre la API pública de Graphiti con el proveedor real (Qwen 2.5 7B local) que produce `KnowledgeBatch` con entidades, identidades, relaciones dirigidas, atributos, eventos, tiempo, evidencia y etiquetas en castellano desde fragmentos auténticos; telemetría (tokens, llamadas, latencias, fallos); lote completo y trazas; informe de compatibilidad.
 - **Pruebas:** T02 y T03 (invariantes en CI); el corpus de calibración solo con el material permitido a A.
 - **Criterios:** contractualmente evaluable; sin métodos privados como única vía; sin escribir candidatos como hechos canónicos; si no hay una adaptación pequeña, compatible y segura, se declara en este bloque (v1 §5.5).
+- **Estado:** no iniciado. **Commit/PR:** —. **Revisión:** —.
 
 ### B03 — Evaluación independiente H1
 - **Requisitos:** REQ-20, REQ-21 y todos los de calidad.
@@ -58,6 +60,7 @@ Cada ficha tiene: requisitos (IDs de `CONTRATO.md`), responsable, dependencias, 
 - **Pruebas:** T06.
 - **Criterios:** los de `CRITERIOS_DE_ACEPTACION.md`. Lo incompleto cuenta.
 - **Parada:** decisión del propietario.
+- **Estado:** no iniciado. **Commit/PR:** —. **Revisión:** —.
 
 ### B04 — Extracción, identidad y relaciones
 - **Requisitos:** REQ-02, REQ-03, REQ-06, REQ-07. **Responsable:** A. **Depende de:** H1 aprobado.
@@ -65,10 +68,15 @@ Cada ficha tiene: requisitos (IDs de `CONTRATO.md`), responsable, dependencias, 
 - **Entregables:** correcciones autorizadas tras H1 y capacidades completas de identidad y relaciones; motor y dependencias congelados con lock.
 - **Pruebas:** T02, T03 y nueva medición **solo** de la porción afectada, con la misma configuración (v1 §7 P3).
 - **Criterios:** sin regresión de calidad frente a H1; sin vocabulario por obra.
+- **Estado:** no iniciado. **Commit/PR:** —. **Revisión:** —.
 
 ### B05 — Atributos, eventos, cronología y evidencias
 - **Requisitos:** REQ-04, REQ-05. **Responsable:** A. **Depende de:** B04.
-- **Archivos, entregables y pruebas:** como B04, para estas categorías; entrega final de A con commit, lock, documentación del núcleo y lista de piezas antiguas que se desactivan.
+- **Archivos:** `engine/`.
+- **Entregables:** capacidades completas de atributos, eventos, cronología y evidencias; entrega final de A con commit, lock, documentación del núcleo y lista de piezas antiguas que se desactivan.
+- **Pruebas:** T02, T03 y nueva medición solo de la porción afectada, con la misma configuración.
+- **Criterios:** sin regresión frente a H1; evidencia localizable en el 100 % de los hechos; sin fechas ni participantes fabricados.
+- **Estado:** no iniciado. **Commit/PR:** —. **Revisión:** —.
 
 ### B06 — Integración con Nextcloud, worker y Neo4j
 - **Requisitos:** REQ-08 a REQ-10, REQ-13, REQ-14, REQ-18. **Responsable:** B. **Depende de:** H1 aprobado y contrato.
@@ -76,28 +84,41 @@ Cada ficha tiene: requisitos (IDs de `CONTRATO.md`), responsable, dependencias, 
 - **Entregables:** lector y normalizador hacia `SourceChunk`; handler del worker para el motor nuevo; puerto único de proveedor IA; escritor único idempotente y transaccional, aislado por bóveda, con migración mínima; progreso, checkpoints, reanudación y estados honestos.
 - **Pruebas:** T04 (Neo4j efímero en CI); prueba real de OCR y visión si H1 no la incluyó.
 - **Criterios:** sin heredar la semántica de aceptación de la V3; sin dos escritores.
+- **Estado:** no iniciado. **Commit/PR:** —. **Revisión:** —.
 
 ### B07 — Web y administración
 - **Requisitos:** REQ-06, REQ-11, REQ-12. **Responsable:** B. **Depende de:** B06.
 - **Archivos:** `web/`.
 - **Entregables:** árbol, grafo, ficha con alias, atributos, eventos, fechas, fuente y evidencia; etiquetas del vocabulario nuevo en castellano en todas las rutas; administración de bóvedas, modelos, cola, reintento y reprocesado.
 - **Pruebas:** T05; contrato de login en navegador; métodos de escritura no aceptan GET.
+- **Criterios:** 100 % de etiquetas visibles en castellano; ninguna divergencia entre Neo4j y la web; ningún candidato mostrado como hecho.
+- **Estado:** no iniciado. **Commit/PR:** —. **Revisión:** —.
 
 ### B08 — Instalación definitiva en VM105
 - **Requisitos:** REQ-16, REQ-17, REQ-19. **Responsable:** B. **Depende de:** B05 y B07, y un SHA candidato único.
 - **Archivos:** `deploy/`.
 - **Entregables:** instalación con el instalador oficial; registro del commit instalado, la salud de los servicios, el worker, el proveedor y la conectividad; configuración de Nextcloud y del proxy conservada.
 - **Autorización expresa del propietario antes de tocar VM105.**
+- **Pruebas:** verificación del instalador, salud de los servicios, login autenticado por la URL externa (sin guardar credenciales).
+- **Criterios:** instalado el mismo SHA candidato; servicios ajenos, router y Nextcloud intactos; sin backups automáticos.
+- **Estado:** no iniciado. **Commit/PR:** —. **Revisión:** —.
 
 ### B09 — Evaluación integral H2
 - **Requisitos:** todos. **Responsable:** B. **Depende de:** B08.
+- **Archivos:** `evaluation/` (código e informe; los datos reservados fuera del repo).
 - **Entregables:** H2 según v1 §7 P4, pasos 1 a 9, iniciado desde la web; informe único de aceptación (v1 §8.5).
 - **Pruebas:** T07, T08 y T09.
+- **Criterios:** todos los de `CRITERIOS_DE_ACEPTACION.md`, por bóveda y por ámbito.
 - **Parada:** decisión del propietario.
+- **Estado:** no iniciado. **Commit/PR:** —. **Revisión:** —.
 
 ### B10 — Retirada del motor anterior y cierre
 - **Requisitos:** REQ-15, REQ-17. **Responsable:** B (retirada y operación) y A (documentación del núcleo). **Depende de:** H2 aprobado.
 - **Entregables:** desactivar las rutas de ejecución de la V3 en VM105; retirar los componentes propios sin uso demostrado, SilverBullet incluido si procede, con autorización; manual web; versión, URL y límites demostrados. Sin una nueva ola de funcionalidades.
+- **Archivos:** `deploy/` (retirada), `docs/` (manual y estado), `engine/` (documentación del núcleo).
+- **Pruebas:** repetir solo las comprobaciones de H2 afectadas por la retirada; verificar que la web y el worker siguen sanos.
+- **Criterios:** ningún runtime de la V3 activo; ningún servicio ajeno tocado; Git conserva la historia; sin backups ni segundo motor.
+- **Estado:** no iniciado. **Commit/PR:** —. **Revisión:** —.
 
 ## 3. Procedimiento de trabajo en paralelo
 
@@ -111,7 +132,7 @@ Cada ficha tiene: requisitos (IDs de `CONTRATO.md`), responsable, dependencias, 
 ## 4. Plan de revisiones
 
 - **Cada bloque tiene una revisión independiente** antes de pasar a `aprobado`. Revisa alguien que no sea su autor: un revisor del organizador, sin contexto del implementador, más el otro equipo cuando el bloque produce algo que este consume.
-- **Lista de comprobación (encargo §14):** (1) cumplimiento del contrato y de los REQ de la ficha; (2) corrección funcional; (3) calidad del código; (4) ausencia de desviaciones de arquitectura y alcance; (5) ausencia de duplicaciones; (6) pruebas necesarias, ni más ni menos; (7) documentación actualizada.
+- **Lista de comprobación (REQ-25):** (1) cumplimiento del contrato y de los REQ de la ficha; (2) corrección funcional; (3) calidad del código; (4) ausencia de desviaciones de arquitectura y alcance; (5) ausencia de duplicaciones; (6) pruebas necesarias, ni más ni menos; (7) documentación actualizada.
 - **Alcance:** solo el diff del bloque y sus dependencias. **No** se audita el repositorio entero en cada bloque.
 - **Ante un defecto:** se corrige y se repiten solo las pruebas afectadas y las regresiones necesarias. **Máximo dos rondas de revisión** por bloque; si a la segunda persiste un defecto, el organizador lo eleva al propietario con causa y coste.
 - **Resultado:** una nota breve en la PR (conforme o no conforme, con IDs de hallazgos) y una línea en `ESTADO_DEL_PROYECTO.md`. No se producen informes repetitivos.

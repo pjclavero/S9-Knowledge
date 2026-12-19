@@ -1,11 +1,11 @@
 # AGENTS.md — instrucciones obligatorias
 
-Se aplican a **todo agente y toda persona** que trabaje en este repositorio: organizador, Equipo A, Equipo B, revisores y herramientas automáticas. Ante cualquier conflicto con otras instrucciones del repositorio, prevalecen estas, salvo una decisión del propietario registrada en [`docs/DECISIONES_TECNICAS.md`](docs/DECISIONES_TECNICAS.md).
+Se aplican a **todo agente y toda persona** que trabaje en este repositorio: organizador, Equipo A, Equipo B, revisores y herramientas automáticas. Son normas de trabajo: están subordinadas al documento de origen v1, a las decisiones aprobadas del propietario y a [`docs/CONTRATO.md`](docs/CONTRATO.md) (jerarquía en su §1), y prevalecen sobre cualquier otra instrucción del repositorio.
 
 ## 1. Antes de empezar cualquier tarea
 
 1. Lee [`docs/CONTRATO.md`](docs/CONTRATO.md) y, del documento de origen [`docs/S9-Knowledge_Hoja_de_ruta_y_contrato_dos_equipos_v1.md`](docs/S9-Knowledge_Hoja_de_ruta_y_contrato_dos_equipos_v1.md), las secciones que cite tu tarea.
-2. Localiza tu bloque en [`docs/PLAN_DE_BLOQUES.md`](docs/PLAN_DE_BLOQUES.md). Si tu tarea no pertenece al bloque en curso, o el bloque no está autorizado, **no empieces**.
+2. Sigue la hoja de ruta ([`docs/HOJA_DE_RUTA.md`](docs/HOJA_DE_RUTA.md)) y localiza tu bloque en [`docs/PLAN_DE_BLOQUES.md`](docs/PLAN_DE_BLOQUES.md). Si tu tarea no pertenece al bloque en curso, o el bloque no está autorizado, **no empieces**. H1 y H2 son paradas obligatorias: nadie avanza más allá sin decisión del propietario.
 3. Comprueba en [`docs/RESPONSABILIDADES.md`](docs/RESPONSABILIDADES.md) que los archivos que vas a tocar son de tu equipo.
 4. Registra al empezar el repositorio, la rama y el `HEAD` exacto sobre el que trabajas.
 
@@ -34,17 +34,17 @@ La solicitud indica: motivo, alternativas, coste, riesgo y archivos afectados (`
 - **Pruebas útiles y pocas.** No crear pruebas que solo reproducen hipótesis del implementador ni baterías redundantes. No simular comprobaciones verdes.
 - **No reabrir decisiones aprobadas** ni repetir auditorías generales. Ante un defecto: se corrige y se repiten solo las pruebas afectadas.
 - **`legacy/v3/` es de solo lectura.** Para reutilizar algo se copia a su nueva ubicación, citando el origen (`legacy/v3/<ruta>@v3-archivada`), dentro del bloque autorizado.
-- **Git.** Una rama por equipo y bloque (ver `PLAN_DE_BLOQUES.md` §3). Nunca force-push, reescribir historia, borrar ramas con trabajo no archivado ni fusionar a `main` sin revisión y check «Control obligatorio» verde. Los PR que integran historia se fusionan con merge commit.
+- **Git.** Una rama de trabajo por equipo, sin docenas de ramas (ver `PLAN_DE_BLOQUES.md` §3). Nunca force-push, reescribir historia, borrar ramas con trabajo no archivado ni fusionar a `main` sin revisión y check «Control obligatorio» verde. Los PR que integran historia se fusionan con merge commit.
 
 ## 4. Infraestructura y datos: prohibido sin autorización expresa
 
 - No crear máquinas virtuales ni cambiar CPU, memoria o disco.
-- No modificar el router, VM104, Nextcloud, Neo4j, ia-server ni servicios ajenos al proyecto.
-- No desplegar, instalar dependencias en servidores ni modificar la instalación de VM105 fuera del bloque que lo autorice (B08).
+- No modificar el router, VM104, Nextcloud, la instalación o configuración de Neo4j, ia-server ni servicios ajenos al proyecto. Escribir conocimiento en Neo4j es función del producto (escritor de B), no una modificación de infraestructura.
+- No desplegar, instalar dependencias en servidores ni modificar la instalación de VM105 fuera de los bloques que lo autoricen (B08 y B10), y siempre con autorización expresa del propietario.
 - No crear copias de seguridad automáticas, cron, timers ni servicios de backup del proyecto.
 - No borrar datos, documentos ni bóvedas.
 - No enviar datos, documentos ni telemetría a servicios externos; IA solo local salvo autorización.
-- **Nunca** versionar credenciales, secretos, `.env`, documentos de terceros, corpus, gold reservado, IPs internas ni nombres de red interna: el repositorio es **público**. El CI lo comprueba.
+- **Nunca** versionar credenciales, secretos, `.env`, documentos de terceros, corpus, gold reservado, IPs internas ni nombres de red interna: el repositorio es **público**. El CI rechaza IPs privadas, ficheros `.env` y secretos con forma reconocible; los nombres de máquina y de red no los detecta, así que la responsabilidad es de quien escribe.
 - Los secretos no se pasan en la línea de órdenes ni se vuelcan en registros o informes.
 
 ## 5. Entregar

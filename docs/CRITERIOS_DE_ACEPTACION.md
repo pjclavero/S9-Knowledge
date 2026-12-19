@@ -1,8 +1,8 @@
 # Criterios de aceptación
 
-**Única fuente normativa de los umbrales** (`CONTRATO.md` §1). **Estado: PROPUESTOS; deben ratificarse por el propietario antes de B02** (DP-04). Una vez ratificados quedan congelados: no se rebajan para aprobar un resultado (REQ-20).
+Concreción operativa de v1 §8.3 (`CONTRATO.md` §1): si algo diverge, prevalece v1. **Estado: PROPUESTOS; el propietario debe ratificarlos antes de congelar el corpus en B01** (v1 §10; DP-04). Una vez ratificados quedan congelados: no se rebajan para aprobar un resultado (REQ-20).
 
-Origen: encargo de dirección §17 y v1 §8.3, que coinciden en todas las cifras. El encargo separa atributos, eventos y cronología; v1 los agrupa con el mismo mínimo.
+Origen: v1 §8.3 y el encargo de dirección del 19-12-2026, que coinciden en todas las cifras. El encargo separa atributos, eventos y cronología; v1 los agrupa con el mismo mínimo.
 
 ## 1. Calidad del conocimiento (H1 y H2)
 
@@ -19,7 +19,7 @@ Se mide sobre los **hechos publicados** (en H1, sobre el lote que se publicaría
 
 - Se aplican **al conjunto y a cada ámbito** suficientemente representado (rol, novela, historia, mundo). Un promedio global no aprueba un ámbito fallido.
 - Una categoría sin gold suficiente es **N/A con motivo**, y se completa el corpus antes de congelarlo. Un criterio obligatorio no evaluable **impide aceptar**.
-- No se acepta subir la precisión a costa del recobrado (orden del propietario del 17-12-2026).
+- No se acepta subir la precisión a costa del recobrado (DO-06).
 - Cómo se cuentan TP, FP y FN y qué es una coincidencia: [`PLAN_DE_PRUEBAS.md`](PLAN_DE_PRUEBAS.md) §5.
 
 ## 2. Condiciones absolutas
@@ -27,14 +27,14 @@ Se mide sobre los **hechos publicados** (en H1, sobre el lote que se publicaría
 | ID | Condición | Mínimo |
 |---|---|---|
 | CA-01 | Etiquetas y relaciones semánticas visibles en castellano | 100 % (nombres propios y citas exceptuados) |
-| CA-02 | Hechos publicados con fuente y evidencia localizable | 100 % |
+| CA-02 | Hechos publicados con fuente y anclaje comprobable; además se mide su soporte semántico | 100 % |
 | CA-03 | Afirmaciones inventadas aceptadas detectadas en el material evaluado | 0 |
 | CA-04 | Fugas entre bóvedas | 0 |
 | CA-05 | Duplicados indebidos, también tras reprocesar | 0 |
-| CA-06 | Documentos incompletos marcados como completos | 0 |
-| CA-07 | Tiempo por trabajo | ≤ 2 h; el resto queda como continuación contabilizada |
+| CA-06 | Estados y cobertura: documentos incompletos marcados como completos; todos los fragmentos contabilizados; en H2, todos los materiales válidos completos y verificables | 0 completos falsos; 100 % contabilizado |
+| CA-07 | Tiempo por trabajo; en H1, campaña acotada; en H2, tiempo total estimado en H1 y medido | ≤ 2 h por trabajo; el resto queda como continuación contabilizada |
 | CA-08 | H2: cada bóveda con gold no vacía tiene conocimiento válido visible en la web; 0 divergencias entre Neo4j y la web; acceso externo autenticado real | Obligatorio |
-| CA-09 | Rendimiento comparable no peor que la línea base, salvo excepción aprobada | Obligatorio en H2 |
+| CA-09 | Rendimiento comparable no peor que la línea base, salvo excepción aprobada | Obligatorio en H1 y H2 |
 
 ## 3. Puntos que el propietario debe decidir al ratificar (DP-04)
 

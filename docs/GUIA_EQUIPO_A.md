@@ -23,7 +23,7 @@ Construir un núcleo **genérico y pequeño** que convierta `SourceChunk` en `Kn
 - **Los candidatos de Graphiti no son hechos.** Su almacenamiento queda aislado por bóveda y versión; publicar es cosa del escritor de B.
 - **Nada específico de una obra:** ni perfiles, ni glosarios, ni tipos o predicados cerrados como condición de admisión, ni ejemplos de libros en los prompts.
 - **Salida generativa compacta.** Los ids, hashes y metadatos los calcula el código. Una puntuación del modelo no es una probabilidad.
-- **Presupuesto:** contexto de 8192 por defecto, ampliado solo con medida que lo justifique; un único límite de concurrencia hacia Ollama; respuesta truncada → subdividir o reanudar de forma acotada; 2 h por trabajo.
+- **Presupuesto** (texto normativo en v1 §5.6): contexto de 8192 por defecto, ampliado solo con medida que lo justifique; un único límite de concurrencia hacia Ollama; respuesta truncada → subdividir o reanudar de forma acotada; 2 h por trabajo.
 - **No toques** `integration/`, `web/`, `deploy/` ni `evaluation/`, ni el escritor canónico, ni la infraestructura.
 - **No descargues modelos.** Si hace falta un modelo de embeddings que no está instalado, pídelo con su coste (v1 §7 P0).
 - **No ajustes contra el material de evaluación** ni pidas el reservado. Trabajas con el de calibración y con ejemplos sintéticos.

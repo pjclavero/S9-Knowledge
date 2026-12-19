@@ -11,6 +11,7 @@
 | DO-03 | Graphiti como candidato principal, condicionado a una prueba real (H1); LangExtract y LightRAG solo como referencias | 19-12-2026 | Aprobada como propuesta; Graphiti **no** está adjudicado |
 | DO-04 | Instalación definitiva en VM105; sin VMs nuevas, sin cambios de recursos, router ni servicios ajenos; sin backups automáticos | 19-12-2026 | Aprobada |
 | DO-05 | Empezar exclusivamente por B00 | 19-12-2026 | Aprobada |
+| DO-06 | No se acepta subir la precisión a costa del recobrado; los criterios no se tocan | 17-12-2026 (orden de requisitos del motor genérico) | Aprobada |
 
 Las casillas de v1 §10 (alcance, sustitución, umbrales, H1 con 8 vCPU y Qwen, VM105, sin infraestructura externa, reparto A/B) se marcan aquí cuando el propietario las apruebe en B00 y B01.
 
@@ -35,7 +36,7 @@ Las casillas de v1 §10 (alcance, sustitución, umbrales, H1 con 8 vCPU y Qwen, 
 | DP-01 | Licencia del repositorio | Mantener «todos los derechos reservados» / elegir una licencia abierta | Decisión del propietario | Sin urgencia |
 | DP-02 | Nombres de las ramas de equipo: el encargo dice `equipo-a/motor` y `equipo-b/integracion`; v1 §6.3, `motor-nuevo` e `integracion-motor` | Una u otra | Las del encargo, que es posterior y más explícito | B01 |
 | DP-03 | Ubicación del motor: v1 §6.1 propone `data-engine/app/knowledge_engine/` (estructura de la V3, ya archivada) | `engine/` en la raíz (DT-07) / recrear `data-engine/` | `engine/` | B01 |
-| DP-04 | Ratificar los criterios de aceptación, incluidos los tres puntos de `CRITERIOS_DE_ACEPTACION.md` §3 (aceptación automática ≥ 0,98, tamaño mínimo de muestra y referencias históricas) | Ratificar / ajustar **antes** de evaluar | Ratificar con los tres puntos | B02 |
+| DP-04 | Ratificar los criterios de aceptación, incluidos los tres puntos de `CRITERIOS_DE_ACEPTACION.md` §3 (aceptación automática ≥ 0,98, tamaño mínimo de muestra y referencias históricas) | Ratificar / ajustar **antes** de congelar el corpus | Ratificar con los tres puntos | B01, antes de congelar el corpus |
 | DP-05 | 75 ramas locales con commits no publicados en el clon de trabajo del organizador (listado en el manifiesto y en el informe de B00) | Dejarlas como están / revisarlas y publicar las que tengan valor / desecharlas | Dejarlas intactas; revisar solo si alguna resulta necesaria. No publicarlas sin revisar (repositorio público) | Sin urgencia |
 | DP-06 | PR abiertos tras B00: #319 quedará como fusionada al integrarse B00 (su commit entra en `main`, archivado); los 7 de Dependabot de la V3, #146, #149 y #299 quedan obsoletos | Cerrar con referencia a `archivo-v3/<rama>` / mantener | Cerrar tras fusionar B00 | Después de B00 |
 | DP-07 | IPs privadas y nombres de máquina ya publicados en el historial | Aceptarlo / purgar el historial (reescritura, prohibida en B00) | Aceptarlo; el CI impide nuevas publicaciones | Sin urgencia |

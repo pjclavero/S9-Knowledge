@@ -30,7 +30,7 @@ Clasificación de cada check:
 | Reproducibilidad de entorno | Lo declarado es lo instalado | Simplificar | Grupo 5 cuando existan locks (B01/B06); hoy no hay dependencias |
 | Especificación JS del grafo | Pruebas JS del grafo con Node | Consolidar | Grupo 4 |
 | No dangerous Unicode | Trojan Source | **Conservar** | Grupo 5, mismo script (`check_unicode.py`) |
-| No hardcoded absolute paths | `sys.path` con rutas absolutas | **Conservar** (ampliado) | Grupo 5; ahora cubre `/opt`, `/home`, `/srv`, `/root` y `/var` |
+| No hardcoded absolute paths | `sys.path` con rutas absolutas | **Conservar** (ampliado) | Grupo 5 (`check_repo.py syspath`); ahora cubre `/opt`, `/home`, `/srv`, `/root`, `/var`, `/usr` y `/mnt` |
 | Deployment scripts validation | `bash -n`, shellcheck, yamllint, Ansible y grep de secretos en `deploy/` | Simplificar | Grupo 5: sintaxis y shellcheck de `deploy/`; secretos en todo el repositorio |
 | Censo de rutas | Superficie HTTP declarada | Simplificar | Grupo 4 cuando exista `web/` |
 | Métodos de escritura | Una escritura nunca acepta GET (tipo CSRF) | Conservar (adaptado) | Grupo 4 cuando exista `web/` |
@@ -42,7 +42,12 @@ Garantías que se **añaden**: la topología interna nunca se publica (antes sol
 
 **Disparadores:** `pull_request` (cualquier base), `push` **solo a `main`**, `workflow_dispatch` y un `schedule` semanal. Un cambio en una PR se ejecuta una sola vez. `concurrency` cancela las ejecuciones obsoletas de la misma PR.
 
-**Detección de grupos** (`grupos_aplicables.py`): un grupo se ejecuta si el cambio toca sus rutas o las de una dependencia **y** su componente existe. Con `workflow_dispatch` y `schedule`, todos los grupos existentes.
+**Detección de grupos** (`grupos_aplicables.py`): un grupo se ejecuta si el cambio toca sus rutas o las de una dependencia **y** su componente existe. Con `workflow_dispatch` y `schedule`, todos los grupos existentes. Reglas adicionales:
+- Un cambio solo en `legacy/` activa únicamente el grupo 5.
+- Una ruta no clasificada (por ejemplo, un fichero nuevo en la raíz) activa todos los grupos existentes.
+- Las rutas se calculan con `git diff --no-renames`: un renombrado cuenta como borrado en el origen y alta en el destino, así que mover una prueba fuera de `engine/` activa el grupo Motor.
+- En una PR se compara `base...head` con el historial completo (`fetch-depth: 0`). En un push a `main` se compara con `before`; si `before` es una rama nueva (ceros), se ejecutan todos los grupos; si `before` no está disponible, la detección falla y el control obligatorio queda en rojo, nunca en verde.
+- `concurrency`: en una PR, un push nuevo cancela la ejecución anterior; en `main`, cada commit tiene su propio grupo y no se cancela.
 
 | Grupo | Job | Rutas que lo activan | Contenido actual | Al crecer el producto |
 |---|---|---|---|---|
@@ -53,6 +58,8 @@ Garantías que se **añaden**: la topología interna nunca se publica (antes sol
 | 5 Seguridad e instalación | `5 · Seguridad e instalación` | **Siempre** (es barato y aplica a todo cambio) | Autopruebas, archivo inerte, topología, secretos, Unicode, `sys.path`, shellcheck de `deploy/`, pip-audit | Reproducibilidad de entorno con locks |
 
 Los grupos 2, 3 y 4 **no existen todavía**: sus directorios se crean a partir de B01. Hasta entonces el agregador los informa como «no aplicable», **no como verdes**. En cuanto un directorio tenga contenido, su grupo se ejecuta y exige pruebas reales.
+
+Cada comprobación del grupo 5 tiene autoprueba: `check_repo.py autoprueba` (topología, incluida una IP a final de frase; secretos, incluidos una clave cifrada y un `.env` versionado; `sys.path`; documentación; archivo inerte), `grupos_aplicables.py --autoprueba` (incluido el renombrado) y un fichero con U+202E para `check_unicode.py`.
 
 Fuera del CI, y **nunca en cada commit**: benchmarks, campañas con modelos reales y pruebas de horas. Se reservan para H1 y H2 (`PLAN_DE_PRUEBAS.md`).
 
@@ -71,7 +78,7 @@ Su nombre es estable. Es el **único** check obligatorio que se propone para `ma
 
 **Propuesta:** mantener `strict`, `enforce_admins`, la prohibición de force-push y la de borrado, y **sustituir la lista de 17 checks por uno solo: `Control obligatorio`**.
 
-**Por qué no se aplica antes de aprobar:** tras archivar el CI anterior, la PR de B00 ya no emite los 17 checks antiguos. Por eso **no puede fusionarse sin cambiar la protección**, y ese cambio requiere la aprobación del propietario (encargo §12). Es intencionado: B00 queda bloqueada hasta su aprobación.
+**Por qué no se aplica antes de aprobar:** tras archivar el CI anterior, la PR de B00 ya no emite los 17 checks antiguos. Por eso **no puede fusionarse sin cambiar la protección**, y ese cambio requiere la aprobación del propietario (REQ-24, DP-08). Es intencionado: B00 queda bloqueada hasta su aprobación.
 
 **Procedimiento de transición** (lo ejecuta el organizador **solo** tras la aprobación de B00):
 

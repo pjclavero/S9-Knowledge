@@ -9,6 +9,7 @@ Modos:
   legacy      el archivo legacy/v3 es inerte: ningún workflow activo lo
               ejecuta, ninguna configuración de pruebas de la raíz lo recoge,
               y existen su manifiesto y su aviso.
+  syspath     ningún sys.path con rutas absolutas fuera de legacy/.
   topologia   ninguna IP privada o CGNAT fuera de legacy/ (repo público).
   secretos    ningún secreto con forma reconocible fuera de legacy/.
   autoprueba  demuestra que cada comprobación se pone ROJA con una muestra mala.
@@ -47,16 +48,18 @@ DOCS_OBLIGATORIOS = [
 ENLACE_MD = re.compile(r"\]\(([^)\s]+)\)")
 
 IP_PRIVADA = re.compile(
-    r"(?<![\d.])(?:10\.(?:\d{1,3}\.){2}\d{1,3}"
+    r"(?<!\d)(?<!\d\.)(?:10\.(?:\d{1,3}\.){2}\d{1,3}"
     r"|192\.168\.\d{1,3}\.\d{1,3}"
     r"|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}"
-    r"|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})(?![\d.])"
+    r"|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})(?!\d|\.\d)"
 )
 EXCEPCION_TOPOLOGIA = re.compile(r"topologia: excepcion declarada \S+")
 
 SECRETOS = {
-    "clave privada": re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"),
-    "token GitHub": re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b"),
+    "clave privada": re.compile(r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----"),
+    "token GitHub": re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{22,}"),
+    "token Slack": re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}"),
+    "contraseña literal": re.compile(r"(?i)\b(?:password|passwd|contrase(?:ñ|n)a|secret)\s*[:=]\s*[\"'][^\"'\s$<{]{8,}[\"']"),
     "clave AWS": re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     "clave API tipo sk-": re.compile(r"\bsk-[A-Za-z0-9_-]{32,}\b"),
     "token NVIDIA": re.compile(r"\bnvapi-[A-Za-z0-9_-]{32,}\b"),
@@ -78,9 +81,12 @@ def ficheros_versionados(root: Path) -> list[str]:
 
 def lee(root: Path, rel: str) -> str | None:
     try:
-        return (root / rel).read_text(encoding="utf-8")
-    except (UnicodeDecodeError, IsADirectoryError, FileNotFoundError):
+        datos = (root / rel).read_bytes()
+    except (IsADirectoryError, FileNotFoundError):
         return None
+    if b"\x00" in datos[:8192]:
+        return None  # binario
+    return datos.decode("utf-8", errors="replace")
 
 
 # ---------------------------------------------------------------- docs
@@ -150,10 +156,16 @@ def check_topologia(root: Path) -> list[str]:
 
 
 # ---------------------------------------------------------------- secretos
+ENV_VERSIONADO = re.compile(r"(^|/)\.env(\.[^/]*)?$")
+
+
 def check_secretos(root: Path) -> list[str]:
     fallos = []
     for f in ficheros_versionados(root):
         if f.startswith("legacy/") or f in PROPIOS:
+            continue
+        if ENV_VERSIONADO.search(f) and not f.endswith(".example"):
+            fallos.append(f"{f}: fichero de entorno versionado (solo se admite *.example)")
             continue
         texto = lee(root, f)
         if texto is None:
@@ -165,7 +177,21 @@ def check_secretos(root: Path) -> list[str]:
     return fallos
 
 
-MODOS = {"docs": check_docs, "legacy": check_legacy,
+SYSPATH_ABSOLUTO = re.compile(r"sys\.path\.(?:insert|append)\(.*['\"]/(?:opt|home|srv|root|var|usr|mnt)/")
+
+
+def check_syspath(root: Path) -> list[str]:
+    fallos = []
+    for f in ficheros_versionados(root):
+        if not f.endswith(".py") or f.startswith("legacy/") or f in PROPIOS:
+            continue
+        for n, linea in enumerate((lee(root, f) or "").splitlines(), 1):
+            if SYSPATH_ABSOLUTO.search(linea):
+                fallos.append(f"{f}:{n} ruta absoluta en sys.path")
+    return fallos
+
+
+MODOS = {"docs": check_docs, "syspath": check_syspath, "legacy": check_legacy,
          "topologia": check_topologia, "secretos": check_secretos}
 
 
@@ -174,7 +200,11 @@ def autoprueba() -> int:
     """Cada comprobación debe ponerse roja con una muestra mala conocida."""
     malos = {
         "topologia": ("docs/x.md", "servidor en 192.168.1.10\n"),
+        "topologia#fin-de-frase": ("docs/x.md", "esta en 192.168.1.152.\n"),
         "secretos": ("docs/x.md", "token " + "ghp_" + "a" * 36 + "\n"),
+        "secretos#clave-cifrada": ("docs/x.md", "-----BEGIN " + "ENCRYPTED PRIVATE KEY-----\n"),
+        "secretos#env": (".env", "X=1\n"),
+        "syspath": ("a.py", "import sys; sys.path.insert(0, '/opt/app')\n"),
         "legacy": ("conftest.py", "# recoge todo\n"),
         "docs": ("README.md", "sin enlaces\n"),
     }
@@ -184,7 +214,7 @@ def autoprueba() -> int:
             raiz = Path(tmp)
             (raiz / rel).parent.mkdir(parents=True, exist_ok=True)
             (raiz / rel).write_text(contenido, encoding="utf-8")
-            if not MODOS[modo](raiz):
+            if not MODOS[modo.split("#")[0]](raiz):
                 fallos += 1
                 print(f"AUTOPRUEBA ROJA: '{modo}' no detecta la muestra mala {rel}")
     # Control negativo: la excepción declarada sí exime.

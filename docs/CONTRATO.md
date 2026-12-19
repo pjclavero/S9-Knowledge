@@ -6,16 +6,17 @@ Este documento **no repite** el texto del documento de origen. Asigna un identif
 
 ## 1. Jerarquía y mapa de fuentes normativas
 
-En caso de conflicto prevalece, por este orden:
+El **documento de origen**, [`S9-Knowledge_Hoja_de_ruta_y_contrato_dos_equipos_v1.md`](S9-Knowledge_Hoja_de_ruta_y_contrato_dos_equipos_v1.md) (en adelante, «v1»), es la **única fuente de requisitos** (v1, preámbulo). En caso de conflicto prevalece, por este orden:
 
-1. Las **decisiones del propietario** registradas como «Aprobada» en [`DECISIONES_TECNICAS.md`](DECISIONES_TECNICAS.md).
-2. El **documento de origen**, [`S9-Knowledge_Hoja_de_ruta_y_contrato_dos_equipos_v1.md`](S9-Knowledge_Hoja_de_ruta_y_contrato_dos_equipos_v1.md) (en adelante, «v1»), y el encargo de dirección del 19-12-2026, resumido en §3.
-3. Los documentos derivados, cada uno **solo** en su materia:
+1. Las **decisiones del propietario** registradas como «Aprobada» en [`DECISIONES_TECNICAS.md`](DECISIONES_TECNICAS.md), mientras no se hayan incorporado a una versión nueva de v1.
+2. **v1**, y el encargo de dirección del 19-12-2026 en lo que v1 no regula. El encargo es la instrucción del propietario al organizador; no está versionado en el repositorio, y su contenido normativo se recoge como DO-01 a DO-06 y REQ-23 a REQ-26.
+3. **Este documento** (identificadores y control de cambios).
+4. Los documentos derivados. Cada uno **concreta** v1 en su materia y es la referencia operativa para el detalle que v1 no fija; **nunca puede contradecir a v1**. Si diverge, prevalece v1 y el derivado se corrige:
 
 | Materia | Única fuente normativa |
 |---|---|
 | Requisitos de producto, reglas no negociables, arquitectura de referencia, contrato de datos `SourceChunk`/`KnowledgeBatch` | v1 §1, §3, §5 (identificados en §2 de este documento) |
-| Umbrales y condiciones de aceptación | [`CRITERIOS_DE_ACEPTACION.md`](CRITERIOS_DE_ACEPTACION.md) |
+| Umbrales y condiciones de aceptación (concreción de v1 §8.3) | [`CRITERIOS_DE_ACEPTACION.md`](CRITERIOS_DE_ACEPTACION.md) |
 | Propiedad de archivos y componentes | [`RESPONSABILIDADES.md`](RESPONSABILIDADES.md) |
 | Bloques, orden, entregables y revisiones | [`PLAN_DE_BLOQUES.md`](PLAN_DE_BLOQUES.md) |
 | Metodología de prueba, corpus y gold | [`PLAN_DE_PRUEBAS.md`](PLAN_DE_PRUEBAS.md) |
@@ -24,7 +25,7 @@ En caso de conflicto prevalece, por este orden:
 
 Los demás documentos (hoja de ruta, arquitectura, guías, inventario, estado) son **explicativos**. Si contradicen una fuente normativa, prevalece la fuente y el documento explicativo se corrige.
 
-v1 no se edita para introducir cambios: los cambios aprobados se registran en `DECISIONES_TECNICAS.md`, y una nueva versión del documento (v2) solo se publica si el propietario la pide.
+Conforme a v1 (preámbulo), los cambios aprobados por el propietario se incorporan a v1 como **versiones nuevas** (v1.1, v1.2…), con su registro en `DECISIONES_TECNICAS.md`. La versión de v1 la edita solo el organizador y solo con la decisión aprobada; nadie la cambia por iniciativa propia.
 
 ## 2. Requisitos obligatorios
 

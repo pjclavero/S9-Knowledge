@@ -8,13 +8,16 @@ Las pruebas automáticas protegen **invariantes rápidas**; la calidad del produ
 
 ## 2. Niveles y dónde corre cada uno
 
+Resumen de v1 §8.4; en caso de diferencia, prevalece v1.
+
+
 | ID | Ejecuta | Qué prueba | Dónde | Grupo de CI |
 |---|---|---|---|---|
 | T01 | A y B | Versión y validación de esquema, ids y metadatos, errores de contrato, con un ejemplo neutral | CI | 2 y 3 |
 | T02 | A | Anclaje literal, solape, respuesta truncada, estados y plazo; no promover evidencia inconexa | CI | 2 |
 | T03 | A | Alias, homónimos, dirección, negación y fecha desconocida como invariantes; un mock no es una puntuación | CI | 2 |
 | T04 | B | Escritura idempotente, extremos válidos, aislamiento por bóveda, transacciones y fallos (Neo4j efímero) | CI | 3 |
-| T05 | B | Castellano, tipos desconocidos, evidencia, atributos y eventos visibles desde la API y el visor | CI | 4 |
+| T05 | B | Castellano, tipos desconocidos, evidencia, atributos y eventos visibles desde la API y el visor | CI de integración | 3 y 4 |
 | T06 | B | Modelo local real, corpus breve congelado, salida contractual frente al gold | **H1** (B03) | — |
 | T07 | B | Nextcloud → web → worker → IA → Neo4j → visor con el corpus final | **H2** (B09) | — |
 | T08 | B | Reingesta, versión cambiada, cancelación o fallo y reanudación, aislamiento | **H2** | — |
@@ -37,9 +40,12 @@ Un fallo comprobado de infraestructura durante H1 o H2 se retoma desde el checkp
 - Exhaustivo dentro de fragmentos delimitados, con adjudicación de las predicciones nuevas reales dentro de ese alcance. Si se muestrea, se declara qué y su representatividad; no hay recobrado sobre páginas sin gold exhaustivo.
 - Incluye verdaderos negativos: nombres repetidos distintos, afirmaciones falsas o hipotéticas, negaciones, frases sin relación y datos ausentes.
 - Un gold generado por un modelo se verifica con revisión humana independiente; el extractor nunca es el juez final.
-- Se congela con versión y hash antes de H1. Correcciones posteriores: solo errores incuestionables, informados con resultados antiguos y nuevos y con aprobación.
+- Manifiesto, gold y comparador se congelan con versión y hash **en B01, antes de recibir ningún resultado de A** (v1 §6.2 B01). Correcciones posteriores: solo errores incuestionables, informados con resultados antiguos y nuevos y con aprobación.
 
 ## 5. Cómputo
+
+Concreción de v1 §8.2; en caso de diferencia, prevalece v1.
+
 
 - P = TP/(TP+FP); R = TP/(TP+FN); F1 = 2PR/(P+R). Se publican siempre TP, FP y FN.
 - Predicción vacía con gold no vacío: R = F1 = 0 y P no definida. Esas bóvedas no se excluyen.

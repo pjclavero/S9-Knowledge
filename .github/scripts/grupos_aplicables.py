@@ -85,7 +85,7 @@ def rutas_cambiadas(base: str, head: str) -> list[str]:
     if not base or set(base) == {"0"}:
         return []  # rama nueva sin base: el llamador usará --todos
     salida = subprocess.run(
-        ["git", "diff", "--name-only", f"{base}...{head}"],
+        ["git", "diff", "--name-only", "--no-renames", f"{base}...{head}"],
         cwd=REPO, check=True, capture_output=True, text=True,
     ).stdout
     return [l for l in salida.splitlines() if l]
@@ -109,6 +109,27 @@ def autoprueba() -> int:
         if obtenido != esperado:
             fallos += 1
             print(f"AUTOPRUEBA ROJA: {rutas} -> {sorted(obtenido)}, esperado {sorted(esperado)}")
+    # Un renombrado debe listar origen y destino (--no-renames): mover una
+    # prueba de engine/ a docs/ tiene que activar también el grupo Motor.
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        def g(*a):
+            return subprocess.run(["git", *a], cwd=tmp, check=True,
+                                  capture_output=True, text=True).stdout
+        g("init", "-q")
+        g("config", "user.email", "ci@example.invalid")
+        g("config", "user.name", "ci")
+        (Path(tmp) / "engine").mkdir()
+        (Path(tmp) / "engine" / "test_x.py").write_text("def test_x():\n    pass\n" * 5)
+        g("add", "-A"); g("commit", "-qm", "a")
+        base = g("rev-parse", "HEAD").strip()
+        (Path(tmp) / "docs").mkdir()
+        g("mv", "engine/test_x.py", "docs/test_x.py"); g("commit", "-qm", "b")
+        salida = subprocess.run(["git", "diff", "--name-only", "--no-renames", f"{base}...HEAD"],
+                                cwd=tmp, check=True, capture_output=True, text=True).stdout
+        if "engine/test_x.py" not in salida:
+            fallos += 1
+            print("AUTOPRUEBA ROJA: un renombrado oculta la ruta de origen")
     # Un componente inexistente nunca se declara aplicable.
     if existe("componente-que-no-existe-xyz"):
         fallos += 1

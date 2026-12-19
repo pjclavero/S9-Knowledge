@@ -38,7 +38,7 @@ B00 ──► B01 ──┬──► B02 (A) ──► B03 = H1 ──┬──�
 |---|---|---|
 | Aprobación B00 | Propietario | Se corrige B00; no empieza nada más |
 | Aprobación B01 (contrato y criterios) | Propietario | No se abren las ramas de los equipos |
-| **H1** (fin de B03) | Propietario | Se para el avance. B presenta causas (extracción o modelo, dependencia, identidad, evidencia, tiempo o infraestructura), alternativas y coste de una corrección acotada. Sin otras cinco pruebas ni cambio de plataforma por iniciativa propia (v1 §7 P2) |
+| **H1** (fin de B03) | Propietario | Se para el avance. B presenta las causas medidas y A presenta la causa y la solución estimada en el motor (v1 §9); juntas, clasifican las causas (extracción o modelo, dependencia, identidad, evidencia, tiempo o infraestructura), alternativas y coste de una corrección acotada. Sin otras cinco pruebas ni cambio de plataforma por iniciativa propia (v1 §7 P2) |
 | **H2** (fin de B09) | Propietario | NO FUNCIONA; corrección concreta con responsable y estimación; sin declarar la versión entregada |
 
 ## 4. Esfuerzo orientativo (v1 §7)
