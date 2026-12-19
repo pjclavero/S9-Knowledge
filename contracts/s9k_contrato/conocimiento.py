@@ -381,12 +381,21 @@ class BatchOutcome(StrEnum):
     fallido = "fallido"
 
 
+class LibraryRef(Modelo):
+    """Biblioteca usada en la ejecución, con su versión exacta (manifiesto reproducible, 1.1.0)."""
+
+    name: str = Field(min_length=1, description="Nombre del paquete publicado, p. ej. 'stanza'.")
+    version: str = Field(min_length=1, description="Versión exacta instalada.")
+    role_es: str | None = Field(default=None, description="Función en el motor, en castellano.")
+
+
 class EngineInfo(Modelo):
     name: str
     version: str
-    library: str | None = Field(default=None, description="Biblioteca base, p. ej. graphiti-core")
+    library: str | None = Field(default=None, description="Biblioteca base única (1.0.0). Con varias bibliotecas se usa `libraries`.")
     library_version: str | None = None
-    models: list[ModelRef] = Field(default_factory=list)
+    libraries: list[LibraryRef] = Field(default_factory=list, description="Bibliotecas de la ejecución y sus versiones (1.1.0).")
+    models: list[ModelRef] = Field(default_factory=list, description="Modelos y recursos usados: generativo, verificador, paquetes lingüísticos y embeddings.")
 
 
 class BatchMetrics(Modelo):

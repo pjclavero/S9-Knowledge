@@ -8,11 +8,11 @@ concreto es una dependencia de la arquitectura: el perfil inicial (Qwen 2.5 7B,
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Any, Protocol, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
-from .comun import ModelRef, Modelo, PrivacyClass, Usage
+from .comun import ModelRef, Modelo, PrivacyClass, Sha256, Usage
 
 
 class Capability(StrEnum):
@@ -26,6 +26,14 @@ class Capability(StrEnum):
 class ProviderKind(StrEnum):
     ollama = "ollama"
     openai_compatible = "openai_compatible"
+    #: Biblioteca cargada en el mismo proceso (p. ej. Sentence Transformers con
+    #: pesos locales aprobados). Sin URL, sin red y sin credenciales (1.1.0).
+    local_en_proceso = "local_en_proceso"
+
+
+#: Capacidades que un proveedor en proceso puede declarar. La generación y la
+#: verificación siguen pasando por el servidor de IA (Ollama) con su cola única.
+CAPACIDADES_EN_PROCESO = frozenset({Capability.embeddings, Capability.reranking})
 
 
 class ProviderConfig(Modelo):
@@ -41,6 +49,42 @@ class ProviderConfig(Modelo):
     allows_private_data: bool = Field(default=False, description="Solo relevante para externos; nunca habilita 'reservado'.")
     params: dict[str, Any] = Field(default_factory=dict, description="num_ctx, temperature, timeout_s, keep_alive…")
     secret_ref: str | None = Field(default=None, description="Nombre de la credencial en el almacén cifrado; nunca el valor.")
+
+    @model_validator(mode="after")
+    def _en_proceso(self) -> Self:
+        if self.kind == ProviderKind.local_en_proceso:
+            if not self.local:
+                raise ValueError("un proveedor en proceso es local por definición")
+            if self.secret_ref is not None:
+                raise ValueError("un proveedor en proceso no usa credenciales")
+            ajenas = [c for c in self.capabilities if c not in CAPACIDADES_EN_PROCESO]
+            if ajenas:
+                raise ValueError(f"capacidades no admitidas en proceso: {ajenas}")
+            if any(k in self.params for k in ("base_url", "url", "endpoint")):
+                raise ValueError("un proveedor en proceso no tiene URL")
+        return self
+
+
+class ModelResource(Modelo):
+    """Recurso de modelo realmente cargado: manifiesto reproducible (1.1.0).
+
+    Registra qué biblioteca, versión, modelo, revisión y ficheros de pesos se
+    usaron en una ejecución, para no comparar vectores de modelos distintos ni
+    medir con un recurso distinto del declarado. Sin rutas del servidor.
+    """
+
+    provider_id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{1,40}$")
+    capability: Capability
+    library: str = Field(min_length=1, description="p. ej. 'sentence-transformers' o 'stanza'.")
+    library_version: str = Field(min_length=1)
+    model: str = Field(min_length=1, description="Nombre público del modelo o paquete.")
+    revision: str | None = Field(default=None, description="Commit o versión de recursos del modelo.")
+    language: str | None = Field(default=None, pattern=r"^([a-z]{2,3}(-[A-Za-z0-9]{2,8})*|und)$")
+    files_sha256: dict[str, Sha256] = Field(default_factory=dict, description="Fichero relativo -> hash de sus bytes.")
+    dimension: int | None = Field(default=None, ge=1, description="Dimensión de los vectores, si es un modelo de embeddings.")
+    max_input_tokens: int | None = Field(default=None, ge=1, description="Entrada máxima sin truncar.")
+    license: str | None = None
+    device: str = "cpu"
 
 
 #: Configuración inicial aprobada (DO-04 y orden del 17-12-2026). Es un perfil, no una dependencia.
