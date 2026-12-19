@@ -1,0 +1,22 @@
+# Entorno local y secretos: nunca se versionan (AGENTS.md §4).
+.env
+.env.*
+!.env.example
+*.pass
+*.key
+*.pem
+secrets/
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+# Herramientas y agentes
+.claude/
+.worktrees/
+.recovery/
+# Material de evaluación y documentos de terceros: fuera del repositorio (docs/PLAN_DE_PRUEBAS.md §4)
+corpus/
+holdout/

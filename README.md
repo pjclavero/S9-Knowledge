@@ -1,0 +1,61 @@
+# S9-Knowledge
+
+S9-Knowledge transforma documentación real almacenada en Nextcloud (textos, PDF, escaneados, imágenes y dibujos) en conocimiento estructurado y verificable: entidades, identidades, relaciones, atributos, eventos y cronología, cada hecho con su evidencia documental. Lo escribe en Neo4j por bóvedas aisladas y lo muestra en castellano en una web con árbol y grafo, administrable íntegramente desde la propia web.
+
+Es genérico para cuatro ámbitos: **cualquier juego de rol, novelas de cualquier género, documentación histórica y documentación de mundos reales o ficticios**. Las obras usadas en las pruebas son solo ejemplos.
+
+## Estado
+
+**Nuevo desarrollo en preparación.** El motor anterior (V3) no alcanzó la calidad exigida: F1 de entidades 63,2 % y de relaciones 7,3 % en la última validación real. Por eso se sustituye su núcleo y se conservan los componentes aprovechables. Toda la versión anterior está archivada en [`legacy/v3/`](legacy/v3/LEEME_ARCHIVO.md) y no se ejecuta.
+
+Estado real y bloque en curso: [`docs/ESTADO_DEL_PROYECTO.md`](docs/ESTADO_DEL_PROYECTO.md).
+
+## Antes de trabajar en este repositorio
+
+Toda persona o agente lee primero [`AGENTS.md`](AGENTS.md). Es obligatorio.
+
+## Documentación
+
+**Documento de origen** (íntegro, aprobado como referencia):
+- [`docs/S9-Knowledge_Hoja_de_ruta_y_contrato_dos_equipos_v1.md`](docs/S9-Knowledge_Hoja_de_ruta_y_contrato_dos_equipos_v1.md): hoja de ruta, contrato técnico y mandato de los dos equipos, v1.
+
+**Normativos.** Cada requisito tiene una sola fuente; el mapa de fuentes está en `CONTRATO.md` §1.
+- [`docs/CONTRATO.md`](docs/CONTRATO.md): requisitos obligatorios, jerarquía normativa y control de cambios.
+- [`docs/CRITERIOS_DE_ACEPTACION.md`](docs/CRITERIOS_DE_ACEPTACION.md): métricas, umbrales y condiciones de H1 y H2.
+- [`docs/RESPONSABILIDADES.md`](docs/RESPONSABILIDADES.md): propiedad de componentes, archivos y directorios.
+- [`docs/DECISIONES_TECNICAS.md`](docs/DECISIONES_TECNICAS.md): decisiones aprobadas, propuestas y pendientes.
+
+**Planificación**
+- [`docs/HOJA_DE_RUTA.md`](docs/HOJA_DE_RUTA.md): fases, hitos y dependencias.
+- [`docs/PLAN_DE_BLOQUES.md`](docs/PLAN_DE_BLOQUES.md): bloques B00-B10, fichas y revisiones.
+- [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.md): diseño, flujo de datos y estructura del repositorio.
+
+**Equipos**
+- [`docs/GUIA_EQUIPO_A.md`](docs/GUIA_EQUIPO_A.md): Equipo A, motor de conocimiento.
+- [`docs/GUIA_EQUIPO_B.md`](docs/GUIA_EQUIPO_B.md): Equipo B, integración, operación y evaluación independiente.
+
+**Calidad**
+- [`docs/PLAN_DE_PRUEBAS.md`](docs/PLAN_DE_PRUEBAS.md): niveles de prueba, corpus, gold y metodología.
+- [`docs/PLAN_DE_CI.md`](docs/PLAN_DE_CI.md): CI nuevo, revisión del anterior y protecciones de `main`.
+
+**Partida**
+- [`docs/INVENTARIO_REUTILIZACION.md`](docs/INVENTARIO_REUTILIZACION.md): componentes de la V3 que se conservan, adaptan, sustituyen o descartan.
+- [`docs/ESTADO_DEL_PROYECTO.md`](docs/ESTADO_DEL_PROYECTO.md): estado real de ejecución.
+
+## Estructura
+
+```text
+S9-Knowledge/
+├── README.md            este índice
+├── LICENSE              pendiente de decisión del propietario
+├── AGENTS.md            instrucciones obligatorias para todos los agentes
+├── .github/             CI nuevo (cinco grupos y un control obligatorio)
+├── docs/                documentación normativa y de planificación
+└── legacy/v3/           versión anterior archivada e inerte
+```
+
+Los directorios del producto nuevo (`contracts/`, `engine/`, `integration/`, `web/`, `deploy/`, `evaluation/`) se crean a partir de B01, según [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.md) §4 y una vez aprobada la estructura.
+
+## Licencia
+
+Ver [`LICENSE`](LICENSE).

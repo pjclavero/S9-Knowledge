@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.docx binary
+*.pdf binary
+*.png binary
+# Archivo de la versión anterior: no cuenta como código activo del proyecto.
+legacy/** linguist-vendored

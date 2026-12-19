@@ -1,0 +1,206 @@
+# CI de S9-Knowledge (nuevo desarrollo). Diseño y justificación: docs/PLAN_DE_CI.md
+#
+# - Un único disparo por cambio: pull_request (cualquier base) y push solo a main.
+# - Cinco grupos; cada uno corre solo si el cambio le afecta y su componente existe.
+# - «Control obligatorio» es el único check requerido en main: falla si algún
+#   grupo aplicable falla, se cancela o no se ejecuta. Un grupo no aplicable
+#   queda como «skipped» y el agregador lo declara, no lo pinta de verde.
+# - Sin modelos reales ni benchmarks: la calidad se mide en H1/H2 (docs/PLAN_DE_PRUEBAS.md).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "0 5 * * 1" # auditoría semanal de dependencias y controles de seguridad
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  cambios:
+    name: Grupos aplicables
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      documentacion: ${{ steps.g.outputs.documentacion }}
+      motor: ${{ steps.g.outputs.motor }}
+      integracion: ${{ steps.g.outputs.integracion }}
+      web: ${{ steps.g.outputs.web }}
+      seguridad: ${{ steps.g.outputs.seguridad }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Autoprueba del mapeo de grupos
+        run: python3 .github/scripts/grupos_aplicables.py --autoprueba
+      - id: g
+        name: Calcular grupos
+        env:
+          EVENTO: ${{ github.event_name }}
+          BASE_PR: ${{ github.event.pull_request.base.sha }}
+          ANTES: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          case "$EVENTO" in
+            pull_request) python3 .github/scripts/grupos_aplicables.py --base "$BASE_PR" --head "$HEAD_SHA" >> "$GITHUB_OUTPUT" ;;
+            push)         python3 .github/scripts/grupos_aplicables.py --base "$ANTES" --head "$HEAD_SHA" >> "$GITHUB_OUTPUT" ;;
+            *)            python3 .github/scripts/grupos_aplicables.py --todos >> "$GITHUB_OUTPUT" ;;
+          esac
+          cat "$GITHUB_OUTPUT"
+
+  # ------------------------------------------------------------ Grupo 1
+  documentacion:
+    name: "1 · Documentación"
+    needs: cambios
+    if: needs.cambios.outputs.documentacion == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Documentos obligatorios, índice del README y enlaces
+        run: python3 .github/scripts/check_repo.py docs
+
+  # ------------------------------------------------------------ Grupo 2
+  motor:
+    name: "2 · Motor"
+    needs: cambios
+    if: needs.cambios.outputs.motor == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Dependencias declaradas del motor
+        run: |
+          for f in engine/requirements*.txt engine/requirements*.lock; do
+            [ -f "$f" ] && python -m pip install -r "$f"
+          done
+          python -m pip install pytest
+      - name: Pruebas del motor (0 pruebas recogidas = rojo)
+        # pytest sale con 5 si no recoge ninguna prueba: código sin pruebas no pasa.
+        run: python -m pytest engine -q -p no:cacheprovider
+
+  # ------------------------------------------------------------ Grupo 3
+  integracion:
+    name: "3 · Integración"
+    needs: cambios
+    if: needs.cambios.outputs.integracion == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Dependencias declaradas de integración
+        run: |
+          for f in integration/requirements*.txt integration/requirements*.lock; do
+            [ -f "$f" ] && python -m pip install -r "$f"
+          done
+          python -m pip install pytest
+      - name: Pruebas de integración (0 pruebas recogidas = rojo)
+        # Las pruebas con Neo4j real se añaden en B06 como servicio del job (T04).
+        run: python -m pytest integration -q -p no:cacheprovider
+
+  # ------------------------------------------------------------ Grupo 4
+  web:
+    name: "4 · Web"
+    needs: cambios
+    if: needs.cambios.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Dependencias declaradas de la web
+        run: |
+          for f in web/requirements*.txt web/requirements*.lock; do
+            [ -f "$f" ] && python -m pip install -r "$f"
+          done
+          python -m pip install pytest
+      - name: Pruebas de la web (0 pruebas recogidas = rojo)
+        run: python -m pytest web -q -p no:cacheprovider
+
+  # ------------------------------------------------------------ Grupo 5
+  seguridad:
+    name: "5 · Seguridad e instalación"
+    needs: cambios
+    if: needs.cambios.outputs.seguridad == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Autoprueba de las comprobaciones (cada una debe ponerse roja)
+        run: python3 .github/scripts/check_repo.py autoprueba
+      - name: Archivo legacy v3 inerte
+        run: python3 .github/scripts/check_repo.py legacy
+      - name: Sin topología interna publicada (repo público)
+        run: python3 .github/scripts/check_repo.py topologia
+      - name: Sin secretos reconocibles
+        run: python3 .github/scripts/check_repo.py secretos
+      - name: Sin Unicode peligroso (Trojan Source)
+        run: python3 .github/scripts/check_unicode.py --root .
+      - name: Sin rutas absolutas en sys.path
+        run: |
+          if grep -rnE "sys\.path\.(insert|append)\(.*['\"]/(opt|home|srv|root|var)/" \
+               --include='*.py' --exclude-dir=legacy --exclude-dir=.git . ; then
+            echo "Ruta absoluta en sys.path"; exit 1
+          fi
+      - name: Scripts de instalación (sintaxis y shellcheck)
+        run: |
+          mapfile -t SH < <(git ls-files 'deploy/*.sh' 'deploy/**/*.sh')
+          if [ "${#SH[@]}" -eq 0 ]; then echo "No aplicable: aún no hay scripts en deploy/"; exit 0; fi
+          for f in "${SH[@]}"; do bash -n "$f"; done
+          shellcheck -S warning "${SH[@]}"
+      - name: Dependencias con vulnerabilidades conocidas (pip-audit)
+        run: |
+          mapfile -t REQ < <(git ls-files '*requirements*.txt' '*requirements*.lock' | grep -v '^legacy/' || true)  # legacy-inerte-permitido: se excluye, no se ejecuta
+          if [ "${#REQ[@]}" -eq 0 ]; then echo "No aplicable: aún no hay dependencias declaradas"; exit 0; fi
+          python -m pip install pip-audit
+          for f in "${REQ[@]}"; do echo "== $f"; pip-audit -r "$f" --progress-spinner off; done
+
+  # ------------------------------------------------------------ Único check obligatorio
+  requerido:
+    name: Control obligatorio
+    if: always()
+    needs: [cambios, documentacion, motor, integracion, web, seguridad]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Todos los controles aplicables han pasado
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS"])
+          c = needs["cambios"]
+          if c["result"] != "success":
+              print(f"ROJO: la detección de grupos terminó en '{c['result']}'"); sys.exit(1)
+          aplicable = c["outputs"]
+          rojo = False
+          for g in ("documentacion", "motor", "integracion", "web", "seguridad"):
+              r = needs[g]["result"]
+              debe = aplicable.get(g) == "true"
+              if debe and r != "success":
+                  print(f"ROJO  {g}: aplicable y terminó en '{r}'"); rojo = True
+              elif not debe and r != "skipped":
+                  print(f"ROJO  {g}: no aplicable y sin embargo '{r}'"); rojo = True
+              else:
+                  print(f"{'OK   ' if debe else 'N/A  '} {g}: {'pasó' if debe else 'no aplicable a este cambio o componente inexistente'}")
+          sys.exit(1 if rojo else 0)
+          EOF
