@@ -36,7 +36,8 @@ Toda persona o agente lee primero [`AGENTS.md`](AGENTS.md). Es obligatorio.
 - [`docs/GUIA_EQUIPO_B.md`](docs/GUIA_EQUIPO_B.md): Equipo B, integración, operación y evaluación independiente.
 - [`docs/ENCARGO_EQUIPO_A_B02.md`](docs/ENCARGO_EQUIPO_A_B02.md): encargo ejecutable del Equipo A para B02.
 - [`docs/ENCARGO_EQUIPO_B_B02.md`](docs/ENCARGO_EQUIPO_B_B02.md): encargo ejecutable del Equipo B, en paralelo a B02.
-- [`docs/VIABILIDAD_GRAPHITI.md`](docs/VIABILIDAD_GRAPHITI.md): ficha técnica de Graphiti y riesgos que se comprueban en B02 y H1.
+- [`docs/SELECCION_MOTOR.md`](docs/SELECCION_MOTOR.md): selección de la arquitectura del motor (B02.1-B02.3).
+- [`docs/VIABILIDAD_GRAPHITI.md`](docs/VIABILIDAD_GRAPHITI.md): ficha técnica de Graphiti, uno de los candidatos.
 
 **Calidad**
 - [`docs/PLAN_DE_PRUEBAS.md`](docs/PLAN_DE_PRUEBAS.md): niveles de prueba y metodología de evaluación: corpus, gold, equivalencia y comparador.

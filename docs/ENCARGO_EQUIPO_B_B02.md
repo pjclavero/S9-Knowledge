@@ -1,109 +1,111 @@
-# Encargo del Equipo B — preparación paralela a B02 (corpus, evaluador e integración reutilizable)
+# Encargo del Equipo B — preparación durante B02 (corpus y línea base)
 
-**Estado:** se ejecuta cuando el propietario apruebe B01. **Rama:** `equipo-b/integracion`, creada por el organizador desde el mismo commit de `main` que `equipo-a/motor`, con su propio worktree. **Normas:** `AGENTS.md`, [`CONTRATO.md`](CONTRATO.md), [`GUIA_EQUIPO_B.md`](GUIA_EQUIPO_B.md) y [`PLAN_DE_PRUEBAS.md`](PLAN_DE_PRUEBAS.md).
+**Estado:**
+- La preparación del corpus está autorizada (19-12-2026).
+- El comparador, el productor de `SourceChunk` y las adaptaciones de integración empiezan **cuando se apruebe B02.3**.
+
+**Rama:** `equipo-b/integracion`, con su propio worktree.
+
+**Normas:** `AGENTS.md`, [`CONTRATO.md`](CONTRATO.md), [`GUIA_EQUIPO_B.md`](GUIA_EQUIPO_B.md) y [`PLAN_DE_PRUEBAS.md`](PLAN_DE_PRUEBAS.md).
 
 ## 1. Objetivo
 
-Que al terminar B02 todo esté listo para ejecutar H1 en cuanto se apruebe:
+Que, cuando se apruebe la arquitectura (B02.3), el corpus esté listo:
+- material de calibración preparado;
+- gold revisado;
+- reservado nuevo comprometido;
+- línea base completa.
 
-- corpus de calibración congelado y reservado comprometido;
-- comparador calibrado;
-- línea base completa;
-- componentes de integración capaces de producir `SourceChunk` reales y de dar al motor sus proveedores.
-
-Sin desplegar nada, sin escribir en Neo4j y sin integrar Graphiti.
+Durante la selección no se modifican componentes funcionales del producto ni se implementan adaptaciones.
 
 ## 2. Qué leer antes de empezar
 
-1. `contracts/README.md` y `contracts/s9k_contrato/` (sobre todo `fuente.py`, `proveedores.py`, `ejecucion.py`, `publicacion.py` y `validacion.py`).
-2. [`PLAN_DE_PRUEBAS.md`](PLAN_DE_PRUEBAS.md) §3 a §5 (auditoría, partición, calendario, gold, equivalencia y comparador) y [`CRITERIOS_DE_ACEPTACION.md`](CRITERIOS_DE_ACEPTACION.md).
+1. `contracts/README.md` y `contracts/s9k_contrato/fuente.py` (el `SourceChunk`).
+2. [`PLAN_DE_PRUEBAS.md`](PLAN_DE_PRUEBAS.md) §3 a §5 y [`CRITERIOS_DE_ACEPTACION.md`](CRITERIOS_DE_ACEPTACION.md).
 3. `evaluation/BASELINE.md`.
-4. [`INVENTARIO_REUTILIZACION.md`](INVENTARIO_REUTILIZACION.md) §1, §2 y §4.
+4. [`DECISIONES_TECNICAS.md`](DECISIONES_TECNICAS.md): DP-13, DP-14 y DP-16.
 
-## 3. Qué hacer
+## 3. Qué hacer durante B02.1 a B02.3
 
-### 3.0 Primer paso y primer hito
+### 3.1 Primer hito: fragmentos de calibración para A
 
-1. Revisar el contrato (v1 §6.3) y pedir por `CONTRATO.md` §4, en una PR separada, lo que impida implementarlo.
-2. **Primer hito, antes de cualquier otra tarea:** entregar a A los `SourceChunk` del material de calibración (texto y PDF con texto como mínimo), fuera del repositorio y con sus hashes. A depende de ello para medir en B02. Si una modalidad no está lista, se entrega lo disponible y se declara lo que falta.
+Entregar a A, **fuera del repositorio** y con sus hashes, el material de calibración convertido en `SourceChunk` válidos (texto y PDF con texto como mínimo). Durante la selección se pueden producir con un script desechable que use el contrato; el productor definitivo es de B02.4. Nunca se entrega el gold.
 
-### 3.1 Corpus y gold
+### 3.2 Recuperación y revisión del gold (DP-13)
 
-1. Fijar el **formato del gold** como JSON Schema en `evaluation/esquemas/gold-v1.schema.json`, con lo que exige `PLAN_DE_PRUEBAS.md` §4.1: exhaustividad declarada, polaridad, página, negativos estructurados, pesos y procedencia.
-2. Convertir los `esperado.json` de diciembre a ese formato **sin cambiar su contenido**. Lo que falta queda marcado como pendiente de anotar.
-3. Organizar la **revisión humana** del gold según DP-13 y añadir el material nuevo según DP-14.
-4. **Calibración:** congelar manifiesto, gold y comparador con versión y hash antes de que A entregue resultados de B02. En el repositorio solo van el formato del gold, los manifiestos y los hashes; **el gold se guarda fuera** (DT-08). Entregar a A sus `SourceChunk`, nunca el gold.
-5. **Reservado:** solo material nuevo (`PLAN_DE_PRUEBAS.md` §3.2). Custodiarlo fuera del repositorio y depositar en él solo su compromiso (SHA-256 del manifiesto y del gold) antes de H1, sin nombres de documento. Ni el material ni los emparejamientos de diciembre llegan a A.
+1. Fijar el formato del gold como JSON Schema en `evaluation/esquemas/gold-v1.schema.json` (`PLAN_DE_PRUEBAS.md` §4.1).
+2. Convertir los `esperado.json` de diciembre a ese formato **sin cambiar su contenido**. Lo que falte queda marcado como pendiente.
+3. **Segunda anotación independiente**, con otro modelo o agente que no sea el motor evaluado, y adjudicación humana de las discrepancias relevantes y de una muestra representativa.
+   - Solo se corrigen errores demostrados.
+   - No se rehace todo desde cero.
+   - Una discrepancia relevante sin persona independiente que la resuelva queda **pendiente**.
+   - Una segunda anotación automática **nunca** se presenta como revisión humana.
+   - No se traslada al propietario la revisión manual de cientos de elementos.
+4. El gold se guarda **fuera del repositorio**; en el repositorio, su formato, sus manifiestos y sus hashes.
 
-### 3.2 Comparador (`evaluation/`)
+### 3.3 Material nuevo y reservado (DP-14)
 
-1. Implementar el cómputo de `PLAN_DE_PRUEBAS.md` §5 por etapas E1 a E5, ámbito, bóveda, modalidad y categoría, con TP, FP y FN.
-2. Implementar la equivalencia semántica de §5.1 y el registro del juez. El juez no es el modelo del motor; cuál es lo fija DP-16.
-3. **Calibrarlo** con casos sembrados que demuestren que detecta los ocho errores de v1 §7 P1: hecho falso, hecho faltante, fusión incorrecta, inversión, falta de evidencia, etiqueta en inglés, fuga entre bóvedas y duplicado. Cada caso debe poder ponerse rojo.
+- Localizar material de **fuentes libres o debidamente autorizadas** para los cuatro ámbitos (rol real, novelas de géneros distintos, historia, y documentación de mundos reales o ficticios) y para todas las modalidades (texto, PDF con texto, PDF escaneado, e imágenes, mapas, dibujos y diagramas).
+  - Prioridad: manuales, módulos y documentación oficial de rol disponibles legalmente (por ejemplo, documentos de referencia publicados con licencia abierta).
+  - No limitarse a artículos de Wikipedia sobre ambientaciones.
+  - La documentación comercial se pide al propietario solo si es imprescindible.
+- Registrar fuente, licencia, fecha y hash de cada documento.
+- El **reservado** es solo material nuevo y desconocido para A. Se custodia fuera del repositorio y en él solo figura su compromiso (SHA-256 del manifiesto y del gold), sin nombres de documento.
+- Se anota con el mismo método (segunda anotación y adjudicación).
 
-### 3.3 Línea base (solo lectura)
+### 3.4 Línea base en solo lectura
 
-Completar en `evaluation/BASELINE.md` lo que falta:
+Completar `evaluation/BASELINE.md`:
+- VM105: versión de Python y de Neo4j (edición incluida), CPU, RAM, swap y disco, y commit instalado;
+- servidor de IA: contexto efectivo y hash del modelo.
 
-- en VM105: versión de Python y de Neo4j (edición incluida), CPU, RAM, swap y disco, y commit instalado;
-- en el servidor de IA: contexto efectivo y hash del modelo.
+Condiciones:
+- solo órdenes de lectura;
+- sin anotar credenciales, IPs ni nombres de red;
+- respetando la franja 01:30-03:45.
 
-Solo con órdenes de lectura, sin reiniciar ni cambiar nada, sin anotar credenciales, IPs ni nombres de red, y respetando la franja 01:30-03:45.
+### 3.5 Componentes reutilizables (solo identificarlos)
 
-### 3.4 Componentes reutilizables de integración (`integration/`)
+Confirmar en el inventario qué copiar de `legacy/v3/` para el productor de `SourceChunk`, OCR y visión, proveedores, cola y escritor, sin copiarlo todavía.
 
-1. **Productor de `SourceChunk`:** texto, PDF con texto, escaneado (OCR) e imagen o dibujo. Se copian y adaptan los adaptadores multimodales de la V3 (`legacy/v3/data-engine/app/knowledge_v3/multimodal/`, OCR y rasterizado) citando `legacy/v3/<ruta>@v3-archivada`. Fragmentación por estructura natural, `offset_map` verificable y sin glosario.
-2. **`ProviderSet` real:** Ollama local para generación (y embeddings, si DP-11 lo autoriza), con un único límite de concurrencia, `puede_enviar` aplicado en todas las salidas y fallo cerrado sin proveedor. Se reutilizan `http_safe` y `security` de la V3.
-3. **`CandidateLookup`:** su interfaz y una implementación en memoria para pruebas. La real sobre Neo4j es de B06.
-4. Correspondencia entre los estados de la cola de la V3 y `JobProgress`, sin registrar todavía el handler en ningún servicio.
+## 4. Qué hacer tras aprobarse B02.3
 
-### 3.5 Adaptaciones del contrato
+Implementar:
+- el productor de `SourceChunk` y el procesamiento documental;
+- OCR e interfaces de visión;
+- `ProviderSet` (Ollama local, `puede_enviar`, concurrencia 1);
+- el **comparador** independiente, calibrado con los ocho errores de v1 §7 P1 y con juez según DP-16;
+- la recepción de `KnowledgeBatch`.
 
-Si al implementar el productor o el comparador encuentras un hueco o un error del contrato, lo pides por `CONTRATO.md` §4 con una PR separada a `main`. No lo resuelves en tu rama.
-
-## 4. Qué reutilizar y qué descartar
-
-- **Reutilizar:** lo que el inventario marca como Conservar o Adaptar para B: multimodal, proveedores, `http_safe`, `security`, cola y worker. Todo se copia, nunca se importa de `legacy/`.
-- **Descartar:** el gold y los benchmarks de la V3, la revisión V1 y el motor semántico V3. No hay que montar ningún escritor, web ni instalador en esta fase.
+Nada de integración costosa, despliegue ni publicación canónica antes de superar H1. El detalle se concretará con la arquitectura aprobada.
 
 ## 5. Archivos
 
 | Puedes crear o modificar | No puedes modificar |
 |---|---|
-| `evaluation/**` e `integration/**` (con `integration/requirements.txt` fijado y `integration/tests/`) | `engine/`, `contracts/` (solo por petición), `web/` y `deploy/` (B07 y B08), `docs/`, `.github/`, `legacy/` (solo lectura) |
+| `evaluation/**` (formato del gold, manifiestos, hashes y `BASELINE.md`). Desde B02.4, también `integration/**` | `engine/`, `contracts/` (solo por petición), `web/` y `deploy/` (B07 y B08), `docs/`, `.github/`, `legacy/` (solo lectura) |
 
-## 6. Tecnología permitida
+El corpus, el gold, el reservado y los documentos de terceros se guardan **fuera** del repositorio, en el almacenamiento de trabajo de B. No se crean copias de seguridad.
 
-- Python ≥ 3.11 y `s9k-contrato` 1.x.
-- Las dependencias que ya usaba la V3 para lo que reutilizas (pypdf, Pillow, cryptography; tesseract y pdftoppm como binarios). Decláralas fijadas y lístalas en la PR para su aprobación.
-- Ninguna dependencia nueva, ningún modelo ni ningún servicio sin pedirlo.
+## 6. Juez y proveedores (DP-16)
 
-## 7. Pruebas
+- Para comparar material público puede usarse otro modelo o agente ya disponible, justificando cada juicio con el documento.
+- Nada privado, reservado, secreto, credenciales ni datos de infraestructura a proveedores externos.
+- No se contratan servicios ni se descargan modelos.
 
-- **`integration/tests/`:**
-  - T01 del lado de B: tus `SourceChunk` validan con el contrato;
-  - offsets verificables en las cuatro modalidades con documentos sintéticos;
-  - política de privacidad en el `ProviderSet`.
-- **`evaluation/`:** las pruebas de calibración del comparador (los ocho errores).
-- **CI:** el grupo 3 (que prueba `integration/` y `evaluation/`) debe quedar verde. Ninguna prueba del CI llama al modelo real ni usa documentos del corpus.
+## 7. Entregable durante la selección
 
-## 8. Entregables
+Informe breve en la PR de `equipo-b/integracion` con el estado del corpus:
+- fragmentos entregados a A;
+- gold convertido y revisado (cifras de acuerdo y discrepancias pendientes);
+- material nuevo (fuentes, licencias y cobertura de ámbitos y modalidades);
+- compromiso del reservado;
+- línea base.
 
-PR de `equipo-b/integracion` a `main` con:
+Debe incluir la entrega de AGENTS.md §5.
 
-1. Formato del gold y manifiestos con los hashes del gold de calibración convertido y revisado. El gold, fuera del repositorio.
-2. Compromiso del reservado.
-3. Comparador calibrado.
-4. `BASELINE.md` completo.
-5. Productor de `SourceChunk`, `ProviderSet` y `CandidateLookup` de prueba.
-6. Informe breve con lo que falta para H1.
-7. La entrega de AGENTS.md §5.
-
-## 9. Cuándo detenerte y pedir autorización
+## 8. Cuándo detenerse
 
 - Cualquier acción que no sea de lectura sobre VM105, Neo4j, Nextcloud o el servidor de IA.
-- Una dependencia, un modelo o un servicio nuevos, o enviar documentos a un proveedor externo (también como juez).
-- Un cambio del contrato, de los criterios o del gold ya congelado.
-- No poder cubrir un ámbito o una modalidad (DP-14): lo declaras y no lo rellenas con material de peor calidad.
-
-**Final:** entregas la PR y te detienes. H1 (B03) empieza solo cuando el propietario apruebe B02.
+- Una dependencia, un modelo o un servicio nuevos, o enviar material no público a un proveedor externo.
+- No poder cubrir un ámbito o una modalidad: se declara y no se rellena con material de peor calidad.

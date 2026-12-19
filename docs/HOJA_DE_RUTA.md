@@ -8,7 +8,8 @@ Documento explicativo. Las acciones de cada fase están en v1 §7; los bloques, 
 |---|---|---|---|
 | (preparación) | B00 | Archivo de la V3, documentación, CI | Organizador |
 | P0 y P1 | B01 | Línea base, inventarios, contrato ejecutable, criterios ratificados, metodología de evaluación y encargos | Organizador, por orden del propietario |
-| P2 | B02 | Corte vertical mínimo del motor real | A |
+| P2 | B02.1-B02.3 | Selección de la arquitectura del motor: comparación técnica, comprobaciones mínimas de como máximo dos finalistas y aprobación de **una** arquitectura (`SELECCION_MOTOR.md`) | A (B prepara el corpus en paralelo) |
+| P2 | B02.4 | Implementación de la arquitectura aprobada, una sola vez | A (B: productor de `SourceChunk`, proveedores y comparador) |
 | P2 y **H1** | B03 | Evaluación independiente H1 | B |
 | P3 | B04, B05 | Motor completo: extracción, identidad y relaciones; atributos, eventos, cronología y evidencias | A |
 | P3 | B06, B07 | Integración Nextcloud, worker y Neo4j; web y administración | B |
@@ -19,14 +20,15 @@ Documento explicativo. Las acciones de cada fase están en v1 §7; los bloques, 
 ## 2. Dependencias
 
 ```text
-B00 ──► B01 ──┬──► B02 (A) ──► B03 = H1 ──┬──► B04 (A) ──► B05 (A) ──┐
+B00 ──► B01 ──┬──► B02.1-3 (A) ─► B02.4 (A) ─► B03 = H1 ─┬─► B04 (A) ─► B05 (A) ─┐
               │                            │                           ├──► B08 ──► B09 = H2 ──► B10
               └──► preparación de B ───────┴──► B06 (B) ──► B07 (B) ───┘
                    (corpus, gold, evaluador,      ▲
                     adaptaciones sin coste)       └── consume el motor de A por el contrato
 ```
 
-- **B00 y B01 aprobados** antes de abrir las ramas de los equipos.
+- **B00 y B01 aprobados** antes de abrir las ramas de los equipos (ramas creadas desde `main`, ver `ESTADO_DEL_PROYECTO.md`).
+- **Primero seleccionar, después implementar una sola vez y finalmente verificar.** Ninguna adaptación ni implementación antes de aprobar B02.3. Una o dos bibliotecas principales complementarias, pero una sola arquitectura, un solo motor, un solo contrato, una sola canalización, un solo escritor canónico y un solo grafo publicado (DO-10).
 - **Contrato congelado (B01)** antes de que nadie desarrolle contra él.
 - **Criterios ratificados (B01)** antes de evaluar nada.
 - **H1 aprobado** antes de cualquier integración costosa (B04-B07 en su parte dependiente del motor). Durante B02 y B03, B solo prepara corpus, evaluador, adaptaciones contractuales baratas y lo que no dependa de H1 (v1 §6.4).
@@ -38,9 +40,10 @@ B00 ──► B01 ──┬──► B02 (A) ──► B03 = H1 ──┬──�
 |---|---|---|
 | Aprobación B00 | Propietario | Se corrige B00; no empieza nada más |
 | Aprobación B01 (contrato y criterios) | Propietario | No se abren las ramas de los equipos |
-| **H1** (fin de B03) | Propietario | Se para el avance. B presenta las causas medidas y A presenta la causa y la solución estimada en el motor (v1 §9); juntas, clasifican las causas (extracción o modelo, dependencia, identidad, evidencia, tiempo o infraestructura), alternativas y coste de una corrección acotada. Sin otras cinco pruebas ni cambio de plataforma por iniciativa propia (v1 §7 P2) |
+| **Aprobación B02.3** (arquitectura del motor) | Propietario | No empieza ninguna implementación; A corrige la propuesta de selección |
+| **H1** (fin de B03) | Propietario | Se para el avance. B presenta las causas medidas y A presenta la causa y la solución estimada en el motor (v1 §9); juntas, clasifican las causas (extracción o modelo, dependencia, identidad, evidencia, tiempo o infraestructura), alternativas y coste de una corrección acotada. Sin otras cinco pruebas ni cambio de plataforma por iniciativa propia (v1 §7 P2). H1 no es otra ronda de selección: los defectos se clasifican como implementación, configuración, limitación del modelo o incompatibilidad de la arquitectura, con causa, evidencia y solución propuesta (DO-10) |
 | **H2** (fin de B09) | Propietario | NO FUNCIONA; corrección concreta con responsable y estimación; sin declarar la versión entregada |
 
 ## 4. Esfuerzo orientativo (v1 §7)
 
-B01: hasta una jornada conjunta. B02-B03: hasta dos jornadas más una ventana de inferencia de 2 h como máximo. B04-B08: de tres a cinco jornadas si H1 se supera y las dependencias son compatibles. El tiempo del corpus de H2 se estima con el rendimiento medido en H1. Un exceso sustancial se comunica y se decide; no se amplía por iniciativa propia.
+B01: hasta una jornada conjunta. B02.1-B02.3: revisión de código y como máximo dos comprobaciones mínimas. B02.4-B03: hasta dos jornadas más una ventana de inferencia de 2 h como máximo. B04-B08: de tres a cinco jornadas si H1 se supera y las dependencias son compatibles. El tiempo del corpus de H2 se estima con el rendimiento medido en H1. Un exceso sustancial se comunica y se decide; no se amplía por iniciativa propia.

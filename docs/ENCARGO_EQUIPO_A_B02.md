@@ -1,78 +1,147 @@
-# Encargo del Equipo A — B02: viabilidad del nuevo motor
+# Encargo del Equipo A — B02: selección de la arquitectura del motor e implementación única
 
-**Estado:** se ejecuta cuando el propietario apruebe B01. **Rama:** `equipo-a/motor`, creada por el organizador desde el commit de `main` que integra B01, con su propio worktree. **Normas:** `AGENTS.md`, [`CONTRATO.md`](CONTRATO.md), [`GUIA_EQUIPO_A.md`](GUIA_EQUIPO_A.md) y la ficha B02 de [`PLAN_DE_BLOQUES.md`](PLAN_DE_BLOQUES.md).
+**Estado:**
+- B02.1 a B02.3 están autorizados (19-12-2026, DO-10).
+- **B02.4 no** está autorizado: empieza solo cuando el propietario apruebe B02.3.
 
-## 1. Objetivo
+**Rama:** `equipo-a/motor`, con su propio worktree.
 
-Demostrar con datos reales si un motor genérico, con Graphiti como candidato, convierte `SourceChunk` en `KnowledgeBatch` válidos con Qwen 2.5 7B local, y a qué coste. Si no se puede con una adaptación pequeña, compatible y segura, **se declara**: es un resultado válido de B02. No es un motor definitivo ni una medida de calidad, que corresponde a H1 y la hace B.
+**Normas:** `AGENTS.md`, [`CONTRATO.md`](CONTRATO.md), [`GUIA_EQUIPO_A.md`](GUIA_EQUIPO_A.md) y la ficha B02 de [`PLAN_DE_BLOQUES.md`](PLAN_DE_BLOQUES.md).
+
+**Consigna del propietario:** «Primero seleccionar la mejor arquitectura, utilizando una o dos bibliotecas complementarias si resulta conveniente. Después implementar una sola vez. Finalmente verificar que funciona.» No se repite el ciclo de desarrollar, probar, descartar y volver a empezar.
+
+## 1. Objetivo de B02.1 a B02.3
+
+Determinar con evidencia de código **qué arquitectura usar**, qué aporta cada biblioteca, cuánto desarrollo propio queda y con qué riesgos. El resultado se entrega en un único documento, [`SELECCION_MOTOR.md`](SELECCION_MOTOR.md).
+
+La arquitectura puede usar una biblioteca o dos complementarias, pero siempre debe haber:
+- un solo motor;
+- un solo contrato;
+- una sola canalización;
+- un solo escritor canónico (el de B);
+- un solo grafo publicado.
 
 ## 2. Qué leer antes de empezar
 
-1. `contracts/README.md` y el paquete `contracts/s9k_contrato/` (sobre todo `conocimiento.py`, `motor.py`, `proveedores.py` y `validacion.py`).
-2. [`VIABILIDAD_GRAPHITI.md`](VIABILIDAD_GRAPHITI.md): riesgos G1 a G11.
-3. v1 §5 (contrato), §5.5 (Graphiti), §5.6 (presupuesto) y §9 (consigna de A).
-4. [`INVENTARIO_REUTILIZACION.md`](INVENTARIO_REUTILIZACION.md) §2 y §3.
-5. [`CRITERIOS_DE_ACEPTACION.md`](CRITERIOS_DE_ACEPTACION.md): lo que medirá H1.
+1. `contracts/README.md` y `contracts/s9k_contrato/`. El contrato **no** se adapta a ninguna tecnología.
+2. [`CRITERIOS_DE_ACEPTACION.md`](CRITERIOS_DE_ACEPTACION.md).
+3. [`VIABILIDAD_GRAPHITI.md`](VIABILIDAD_GRAPHITI.md): ficha ya hecha de Graphiti 1.0.1. No se repite; solo se completa lo que quede sin verificar.
+4. Comparativas e investigaciones archivadas. Se reutilizan si siguen siendo válidas, comprobando la versión de lo que evaluaron:
+   - `legacy/v3/docs/v3/S9_KNOWLEDGE_V3_DOSIER_REDISENO_INTEGRAL.md`
+   - `legacy/v3/docs/archivados/S9_KNOWLEDGE_INFORME_MEJORA_MOTOR_CONSOLIDADO_V2.md`
+   - `legacy/v3/docs/audits/AUDITORIA_GLOBAL_S9_KNOWLEDGE_2026-10-10.md`
+   - `legacy/v3/docs/S9_KNOWLEDGE_DOCUMENTACION_CONSOLIDADA.md`
+5. v1 §5 (contrato y presupuesto) y [`INVENTARIO_REUTILIZACION.md`](INVENTARIO_REUTILIZACION.md) §2 y §3.
 
-## 3. Qué hacer
+## 3. B02.1 — Comparación técnica y descarte
 
-0. **Revisar el contrato** (v1 §6.3) y pedir por `CONTRATO.md` §4, en una PR separada, lo que impida implementarlo. Mientras B entrega los `SourceChunk` de calibración (su primer hito), trabaja con los ejemplos de `contracts/ejemplos/v1/` y con fragmentos sintéticos propios.
-1. **Verificar Graphiti** (`graphiti-core==1.0.1`) en un entorno virtual dentro de tu worktree. Comprueba G1 a G11 con su API pública, la telemetría desactivada y los tres clientes explícitos (generación, embeddings y reranker). El almacén de candidatos es el que fije DP-12. Si DP-11 o DP-12 no están resueltas, detente en este paso y avisa.
-2. **Implementar `KnowledgeEngine`** en `engine/` (`process(chunks, context) -> KnowledgeBatch`):
-   - un episodio por fragmento y un `group_id` por bóveda y configuración;
-   - conversión del resultado de Graphiti en menciones, entidades, operaciones de identidad, afirmaciones, eventos y evidencias del contrato;
-   - **anclaje por código**: cada hecho apunta a una cita exacta del fragmento; si no se encuentra, el hecho no es `sustentado` (G1);
-   - polaridad, modalidad y atribución (G2); etiquetas en castellano (G4); tiempo tal como lo documenta la fuente (G5);
-   - **verificación de soporte** focalizada: la evidencia sostiene sujeto, predicado, objeto, dirección y polaridad; solo entonces `sustentado`. Solo se publica lo que cumple `es_publicable` (sustentado y `auto_accepted`): lo sustentado sin aceptar queda en revisión pendiente y cuenta como no publicado en H1;
-   - lo que solo aparece en una imagen o dibujo se ancla a su región visual; si procede de una descripción de visión, lo verifica un método distinto del modelo que la generó;
-   - presupuesto: plazo del `EngineContext`, concurrencia 1 hacia Ollama, respuesta truncada → subdividir o reanudar de forma acotada, `parcial` con pendientes cuando no alcanza;
-   - métricas `Usage` reales (llamadas, tokens, segundos, carga en frío aparte).
-3. **Validar** cada lote con `validar_lote(batch, chunks)`: cero violaciones es requisito para entregar.
-4. **Medir** sobre el material de calibración (`docs/PLAN_DE_PRUEBAS.md` §3.2), que te entrega B como `SourceChunk`: llamadas, tokens, segundos por fragmento, respuestas inválidas y truncadas, y proporción de hechos anclables y con soporte. No calcules P/R oficiales: eso es H1.
+**Tecnologías** (como mínimo):
+- Graphiti;
+- LightRAG;
+- Google LangExtract;
+- Neo4j GraphRAG (`neo4j-graphrag-python`);
+- Neo4j LLM Graph Builder;
+- TrustGraph;
+- LlamaIndex Property Graph;
+- Microsoft GraphRAG.
 
-## 4. Qué reutilizar y qué descartar
+Otras alternativas solo si aportan una ventaja técnica relevante.
 
-- **Reutilizar:** el paquete `s9k_contrato` (importado, nunca copiado), la API pública de Graphiti y, si te sirven, las primitivas de texto de la V3 (`legacy/v3/data-engine/app/knowledge_v3/multimodal/textutil.py`), copiadas a `engine/` citando `legacy/v3/<ruta>@v3-archivada`.
-- **Descartar:** el núcleo semántico de la V3 ([`INVENTARIO_REUTILIZACION.md`](INVENTARIO_REUTILIZACION.md) §3), glosarios, perfiles por obra, `rpg_schema`, consenso y calibraciones antiguas. Puedes leerlos para entender errores pasados, pero no se trasladan.
+**Método.** Se revisa el **código fuente** de una versión concreta: interfaces públicas, prompts, modelo de datos, dependencias, telemetría, salidas de red e incidencias abiertas relevantes. No basta con el README.
 
-## 5. Archivos
+**Clasificación.** Cada capacidad se clasifica como:
+- nativa;
+- por configuración;
+- adaptación pequeña;
+- desarrollo propio significativo;
+- no disponible;
+- incompatible;
+- no verificada.
+
+«Permite añadir código propio» **no** cuenta como cumplir un requisito.
+
+**Capacidades que se comparan:**
+- **Extracción:** extracción genérica sin perfiles de obra, tipos y relaciones descubiertos, entidades y conceptos, menciones, identidades, alias, correferencias, homónimos, relaciones dirigidas, atributos, eventos, cronología, reglas documentadas, negaciones, atribuciones, incertidumbres y contradicciones.
+- **Calidad y evidencias:** procedencia, citas literales, localización, verificación semántica, prevención de lo inventado, identidad entre fragmentos y entre documentos, prevención de duplicados, actualización incremental, contexto, y corrección y retractación.
+- **Idioma:** documentos en varios idiomas, etiquetas y relaciones en castellano, normalización de equivalentes, y nombres propios y citas intactos.
+- **Arquitectura:** encaje con `SourceChunk` y `KnowledgeBatch`, Neo4j, Ollama, aislamiento por bóveda, separación entre candidatos y conocimiento publicado, escritor canónico único, proveedores configurables, dependencias, licencia, madurez, mantenimiento e infraestructura existente.
+- **Rendimiento:** Qwen 2.5 7B en 8 vCPU sin GPU, RAM, modelos adicionales, llamadas por fragmento, tamaño de los prompts, tokens, fragmentación, recuperación de errores, modo incremental y servicios adicionales.
+- **Coste:** funciones que aporta la biblioteca, código propio necesario, complejidad, esfuerzo, mantenimiento, componentes reutilizables y riesgo de reproducir los defectos de la V3.
+
+**Combinaciones de dos bibliotecas.** Se analizan las que tengan sentido por revisión de código (hipótesis de partida: Graphiti + LangExtract, LightRAG + LangExtract, LangExtract + Neo4j GraphRAG y LangExtract + LlamaIndex PG). No se prueban todas. Una combinación solo es válida si cumple las 12 condiciones de la orden del propietario (§7). En particular:
+- responsabilidades distintas;
+- sin duplicar la extracción, la identidad, el almacenamiento ni las llamadas a la IA;
+- interfaces públicas;
+- menos código propio;
+- una ventaja real frente a usar una sola biblioteca.
+
+**Descarte.** Se descarta lo que:
+- exija infraestructura incompatible o proveedores externos obligatorios;
+- necesite modelos o recursos no autorizados;
+- no permita aislamiento ni conocimiento estructurado;
+- sea solo búsqueda;
+- obligue a construir otro motor completo alrededor o a mantener un fork;
+- no cubra requisitos esenciales;
+- tenga un coste desproporcionado.
+
+## 4. B02.2 — Comprobaciones prácticas mínimas
+
+- **Como máximo dos arquitecturas finalistas.** Si una es claramente superior y está bien fundamentada, no hace falta probar la segunda.
+- Solo para resolver **incertidumbres relevantes** que el código no resuelve.
+- Mismo modelo local (`qwen2.5:7b`), mismos fragmentos de calibración (los entrega B; mientras tanto, fragmentos sintéticos o los ejemplos de `contracts/ejemplos/v1/`), mismas condiciones y mismos criterios.
+- **Permitido:** API públicas, configuraciones oficiales, ejemplos ejecutables existentes y el código mínimo para invocarlas y recoger resultados. Todo ello en entornos virtuales aislados de desarrollo, fuera del repositorio.
+- **Prohibido:**
+  - implementar `KnowledgeEngine` o adaptadores definitivos;
+  - modificar bibliotecas;
+  - crear extractores complementarios o sistemas propios de identidad;
+  - reescribir prompts internos para tapar deficiencias;
+  - integrar candidatos en S9-Knowledge;
+  - desplegar plataformas;
+  - tocar máquinas virtuales.
+- **Presupuesto común de 60 min de inferencia real para todo B02** (B02.2 y la comprobación mínima de B02.4). Se reparte **antes** de empezar y se registra el consumo en `SELECCION_MOTOR.md`. Condiciones de uso del modelo:
+  - una petición simultánea;
+  - fuera de la franja 01:30-03:45;
+  - coordinado con B;
+  - registrando llamadas, tokens, tiempos, errores, carga en frío y tiempo total.
+
+  No se hacen campañas largas para que funcione un candidato incompatible.
+- **Embeddings:** `qwen3-embedding:0.6b` solo si un finalista lo necesita de verdad (DP-11). Se registra su versión, hash, dimensión, memoria, rendimiento y si provoca recargas del generativo.
+- **Almacenamiento:** según DP-12 (embebido y aislado; nunca el Neo4j de VM105). Para un servicio temporal hay que pedir autorización.
+- **Dependencias:** SD-02 y SD-03, con versiones fijadas, telemetría desactivada y sin clientes externos ni descargas automáticas de modelos. Al terminar se eliminan los entornos experimentales.
+
+## 5. B02.3 — Selección: qué entregar
+
+Se completa `docs/SELECCION_MOTOR.md` con todas sus secciones:
+- una **única matriz** comparativa, con versiones concretas, que separe lo medido de lo estimado;
+- motivos de descarte;
+- resultados de las comprobaciones;
+- **una arquitectura recomendada**. Si usa dos bibliotecas, hay que precisar qué hace cada una en extracción, identidad, consolidación, evidencias, atributos, eventos y fechas, qué datos e interfaces intercambian, el almacenamiento de cada una, qué funciones se desactivan para no duplicar, el código propio y la ventaja frente a usar una sola;
+- flujo de datos, componentes reutilizados y por desarrollar, dependencias, esfuerzo, rendimiento esperado y riesgos;
+- el plan de implementación de B02.4.
+
+Si ninguna alternativa cumple razonablemente el contrato, se presenta **una** propuesta de núcleo simplificado con su coste.
+
+## 6. Archivos
 
 | Puedes crear o modificar | No puedes modificar |
 |---|---|
-| `engine/**` (código, `engine/requirements.txt` con versiones fijadas, `engine/tests/`, `engine/README.md` e `engine/INFORME_B02.md`) | `contracts/` (cambios solo por petición, `CONTRATO.md` §4), `integration/`, `web/`, `deploy/`, `evaluation/`, `docs/`, `.github/`, `legacy/` (solo lectura) |
+| En B02.1-B02.3: `docs/SELECCION_MOTOR.md` (único archivo de `docs/` que es tuyo). Código de comprobación desechable **fuera** del repositorio | `engine/` (hasta aprobar B02.3), `contracts/` (solo por petición, `CONTRATO.md` §4), `integration/`, `web/`, `deploy/`, `evaluation/`, el resto de `docs/`, `.github/`, `legacy/` (solo lectura) |
 
-## 6. Tecnología permitida
+## 7. Cuándo detenerse
 
-- Python ≥ 3.11 (el CI usa 3.11), `s9k-contrato` 1.x y `graphiti-core==1.0.1` (solicitada con B01) con sus dependencias.
-- Ollama local con `qwen2.5:7b`. Embeddings: lo que resuelva DP-11.
-- **Nada más sin pedirlo**: ni otra biblioteca, ni modelo, ni servicio, ni proveedor externo.
+- Al entregar `SELECCION_MOTOR.md` (PR de `equipo-a/motor` a `main`): **parada obligatoria** hasta que el propietario apruebe B02.3.
+- Si hace falta un modelo distinto de los autorizados, un servicio temporal, superar el presupuesto, tocar infraestructura o el Neo4j de VM105, o cambiar el contrato o los criterios.
+- Si la mejor opción exige más de dos bibliotecas principales de conocimiento.
 
-## 7. Pruebas
+## 8. B02.4 — Implementación (solo tras aprobar B02.3)
 
-- `engine/tests/`: T02 (anclaje literal, solape, respuesta truncada, estados y plazo; evidencia inconexa nunca promovida) y T03 (alias, homónimos, dirección, negación y fecha desconocida como invariantes). Con un `ProviderSet` falso que devuelve respuestas fijas: comprueban la lógica del motor, **no** su calidad. Pocas y útiles: cada una protege una conducta del contrato.
-- El grupo 2 del CI debe quedar verde (contrato y motor). Ninguna prueba del CI llama al modelo real.
-- Llamadas reales al modelo: solo fuera del CI, en serie, con un **máximo de 60 min de inferencia en todo B02**, fuera de la franja 01:30-03:45 (copias del servidor) y vigilando que no se degraden otros servicios. Dónde se ejecutan lo fija DP-15.
+Se implementa en `engine/` **exclusivamente** la arquitectura aprobada:
+- `KnowledgeEngine` y la integración de la biblioteca o bibliotecas elegidas;
+- extracción, identidades, relaciones, atributos, eventos, cronología y evidencias;
+- verificación semántica, castellano y rendimiento.
 
-## 8. Entregables
+No se duplican funciones que ya den las bibliotecas, ni se añade otra biblioteca principal sin autorización.
 
-PR de `equipo-a/motor` a `main` con:
+**Pruebas:** T02 y T03 en `engine/tests/`, pocas y útiles. El grupo 2 del CI debe quedar verde.
 
-1. `engine/` con `KnowledgeEngine` y sus pruebas, y el lock de dependencias.
-2. `engine/INFORME_B02.md` con:
-   - G1 a G11, cada uno resuelto, mitigado o incompatible, con evidencia;
-   - coste por fragmento;
-   - lista exacta de módulos de la V3 reutilizados y retirados;
-   - riesgos y esfuerzo para B04 y B05;
-   - si Graphiti no sirve, la alternativa con su coste.
-3. Lotes completos de la calibración, incluidos los errores y los fragmentos fallidos, guardados **fuera del repositorio** (contienen texto de las fuentes). En el informe, sus hashes.
-4. La entrega de AGENTS.md §5: requisitos, archivos, pruebas con su resultado real y desviaciones.
-
-## 9. Cuándo detenerte y pedir autorización
-
-- Necesitas otra dependencia, un modelo nuevo (también de embeddings), un servicio o una base de datos.
-- Necesitas cambiar el contrato.
-- Graphiti exige métodos privados, un fork o un cambio upstream, o G1, G2 o G6 no tienen una solución de coste razonable. Lo declaras y **no** construyes un segundo extractor para tapar el hueco.
-- Vas a superar el presupuesto de inferencia.
-- Algo te obliga a tocar infraestructura, el Neo4j de VM105 o archivos de B.
-
-**Final del bloque:** entregas la PR y te detienes. No empiezas B04: depende de H1 y de la decisión del propietario.
+**Entrega:** PR con lock de dependencias, informe y la entrega de AGENTS.md §5. Después le corresponde a H1, que hace B. Esta sección se concretará con el plan aprobado en B02.3.

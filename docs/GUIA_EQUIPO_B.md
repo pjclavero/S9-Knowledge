@@ -11,7 +11,7 @@ Garantizar que el conocimiento real sale de Nextcloud, pasa por el motor y termi
 | Bloque | Tu entrega |
 |---|---|
 | B01 | Lo ejecutó el organizador por orden del propietario: contrato, auditoría del gold, partición y línea base preservada (`evaluation/BASELINE.md`). Desde su aprobación eres dueño de la parte de entrada, ejecución, escritor, proveedores y web del contrato, y de `evaluation/`. |
-| B02 (en paralelo) | [`ENCARGO_EQUIPO_B_B02.md`](ENCARGO_EQUIPO_B_B02.md): corpus y gold revisados y congelados **antes** de recibir resultados de A, comparador calibrado con los ocho errores de v1 §7 P1, línea base completa y componentes reutilizables de integración. **Nada** de migraciones costosas ni de desplegar Graphiti. |
+| B02 (en paralelo) | [`ENCARGO_EQUIPO_B_B02.md`](ENCARGO_EQUIPO_B_B02.md): durante la selección, corpus (fragmentos de calibración para A, gold revisado, material nuevo y reservado) y línea base; tras aprobarse B02.3, productor de `SourceChunk`, proveedores y comparador calibrado con los ocho errores de v1 §7 P1. **Nada** de migraciones costosas ni de desplegar ninguna plataforma. |
 | B03 | Ejecutar y calificar H1 (T06): una campaña de 2 h como máximo; informe con veredicto. |
 | B06, B07 | Integración: lector → `SourceChunk` → motor → `KnowledgeBatch` → escritor → API y web. Reutilizar lo que el inventario marca como conservar o adaptar. |
 | B08 | Instalación oficial en VM105, solo con autorización expresa. |
