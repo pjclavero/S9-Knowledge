@@ -113,18 +113,19 @@ def _texto(a: EnlaceAlias, menciones: list[MentionCandidate]) -> str:
 
 
 def construir_grupos(menciones: list[MentionCandidate], cadenas: dict[str, list[tuple[str, int, int]]],
-                     alias: list[EnlaceAlias]) -> tuple[list[Grupo], int]:
+                     alias: list[EnlaceAlias]) -> tuple[list[Grupo], set[str]]:
     """Une menciones por cadenas compatibles y alias documentados. Devuelve los
-    grupos y el número de cadenas descartadas por incompatibles."""
+    grupos y las claves de las cadenas descartadas por incompatibles."""
     por_clave = {m.clave: m for m in menciones}
     u = _Union()
     for m in menciones:
         u.find(m.clave)
-    descartadas = 0
-    for _, claves in cadenas.items():
-        miembros = [por_clave[k] for k in claves if k in por_clave]
+    descartadas: set[str] = set()
+    for clave_cadena, claves in cadenas.items():
+        claves = [k for k in claves if k in por_clave]          # menciones de fragmentos fallidos: fuera
+        miembros = [por_clave[k] for k in claves]
         if not cadena_compatible(miembros, alias):
-            descartadas += 1
+            descartadas.add(clave_cadena)
             continue
         for k in claves[1:]:
             u.union(claves[0], k)

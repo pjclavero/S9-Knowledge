@@ -50,7 +50,8 @@ def caso_base():
     ch = fragmento(TEXTO, inicio=100)
     doc = documento_stanza(TEXTO, entidades=[("Irene Valdés", "PER"), ("Montefrío", "LOC"), ("Irene", "PER", 1),
                                              ("Tomás Ruiz", "PER"), ("802", "DATE")],
-                           cadenas=[[("Irene", 1), "Ella"], ["Tomás Ruiz", "del herrero"]],
+                           cadenas=[[("Irene", 1), "Ella"], ["Tomás Ruiz", "del herrero"],
+                                    ["Irene Valdés", ("capitana", 1)]],    # «la capitana» del final: sin cadena no se publicaría
                            pronombres={"Ella"}, mwt={"del": ("de", "el")})
     e = [("entidad", "Irene Valdés", {"tipo_es": "persona"}), ("entidad", "Montefrío", {"tipo_es": "ciudad"}),
          ("entidad", "Era del Cobre", {"tipo_es": "era"})]

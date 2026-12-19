@@ -130,3 +130,101 @@ Además, el motor completo (`crear_motor`) con Stanza real (es) y proveedores si
 - Suite de integración de B con el venv común tras el cambio de torch: `python -m pytest integration -q -p no:cacheprovider` → **21 passed, 1 skipped, rc=0**.
 - B: `find_contextual` con Sentence Transformers dentro de la bóveda y `EntityCandidate.evidences`; `ProviderSet` real; modelo base `xlm-roberta-large` de la correferencia en el manifiesto; chunks de calibración.
 - Desbloqueo de Ollama y autorización de la ventana de inferencia; entonces: medir llamadas, tokens, subllamadas de LangExtract por fragmento, tamaño de `max_char_buffer`, tiempos y RAM, con el saldo de 18,3 min.
+
+---
+
+# Ronda 2 en VM110 (B02.4, orden del propietario §20)
+
+**Base:** clon de `equipo-a/motor` en VM110 (máquina dedicada), `HEAD` de partida `1d21d5e`. Commits de esta ronda encima (el último figura en la entrega al organizador). Contrato 1.1.0 (PR #330) sin tocar. **Sin llamadas a Ollama/Qwen** (saldo B02 reservado para la comprobación conjunta); generación y verificación simuladas solo en pruebas.
+Entorno: venv común (`engine/requirements.lock`), recursos de Stanza es/fr/en y `FacebookAI/xlm-roberta-large` (rev. `c23d21b0`) ya autorizados, siempre con `HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1`. Toda ejecución con modelos, dentro de `flock` del cerrojo pesado común.
+
+## R2.1 Qué se ha completado
+
+| Orden §20 | Qué hace ahora el motor | Dónde |
+|---|---|---|
+| 1. Correferencia real | El adaptador pide `coref` (`udcoref_xlm-roberta-lora`) y convierte `CorefChain`/`CorefMention` a posiciones exactas del documento. **Hallazgo medido:** el modelo de castellano no crea nodos vacíos para el sujeto omitido: mete el **verbo** en la cadena («Fue», «procuraba», «formó»…). Antes eso se habría convertido en una mención de entidad con el texto de un verbo. Ahora un verbo de una sola palabra sin sujeto explícito (`nsubj`/`csubj` en `depparse`) de una cadena es una `CeroAnafora` (inferencia interna anclada a la palabra real, nunca `Mention`); con sujeto explícito se descarta; los nodos vacíos (tuplas) se tratan igual atándose a su palabra. Las menciones de cadena no nominales (p. ej. adverbios) se descartan y se cuentan | `stanza_adapter.py` |
+| 1. Cadenas → identidad | Stanza da sintagmas completos («el valeroso Amadís») y NER/LangExtract el nombre («Amadís»). El nombre se une a la cadena **solo si contiene el núcleo sintáctico del sintagma o una palabra en aposición** (`appos`, `flat`, `compound`): «la capitana Irene Valdés» sí; «la hermana de Tomás Ruiz» no arrastra a Tomás (`nmod`). Se mantiene: cadena que une nombres propios distintos sin alias o tipos NER distintos = descartada (sin transitividad) | `engine.enlazar_nucleos`, `identity.construir_grupos` |
+| 1. Sin aceptar agrupaciones | Pronombres y descripciones unidos solo por una cadena quedan **`no_resuelta` con la entidad como candidata**; pasan a `resuelta` solo si una afirmación que pasa por ellos queda `sustentado` por el verificador, que ve en la proposición «X se refiere a Y, según la correferencia» y la frase literal del antecedente. Los nombres iguales unidos por la cadena sí se agrupan (dos señales: superficie y modelo) | `engine.consolidar`, `engine.contexto_coref` |
+| 1. Pro-drop sin citas inventadas | Un extremo que no está en la cita se resuelve solo si **dentro de la cita** hay un pronombre/descripción o un verbo con sujeto omitido de una cadena y esa cadena contiene un antecedente con el texto del extremo. La cita sigue siendo el texto real; la frase del antecedente se añade como **segunda `Evidence`** (anclada) y como cita para el verificador. Sin ese apoyo, el extremo se resuelve por sus apariciones pero la afirmación queda bloqueada (`extremo_omitido_sin_estructura`, candidato no publicable) | `claims.localizar_extremo`, `engine.referente_de` |
+| 2. Contexto de Stanza en LangExtract | Pasada E: entidades NER con su tipo castellano y cadenas («A ~ B; sujeto omitido de: «compró»»), marcadas como pistas. Pasada R: entidades del fragmento y cadenas; nueva regla en la instrucción para dar el referente literal de un sujeto omitido o pronominal (instrucciones `e2-r2`). LangExtract no recibe posiciones: todo lo que devuelve se ancla por código contra el texto (lo que no aparece literalmente se descarta, `anclaje_ausente`) | `engine.pistas_e/pistas_r`, `langextract_adapter.py` |
+| 3. Identidades | Sin cambios de política: alias solo documentados con cita; homónimos sin veredicto «misma» no se unen; candidatas solo semánticas (sin nombre/alias común) no bloquean ni fusionan, aunque su similitud sea 0,97; `blocked_merge_ids` → `ambigua`; sin transitividad. NER sin relaciones se conserva. Nueva prueba de no fusión por similitud | `identity.py` |
+| 4. Pasada R | Igual que ronda 1 (relaciones dirigidas, atributos, eventos con participantes, fechas literales, negación, atribución obligatoria, contradicciones, reglas con condición literal en la cita y en la proposición verificada). Corregido un defecto que habría aparecido con la nueva regla: el bloqueo de un valor (`object_value`) pisaba un bloqueo previo del borrador | `engine.preparar_claim` |
+| 5. Lote | Estados, ids, métricas y descartes por código; nuevos motivos de descarte en castellano (`correferencia_sin_confirmar`, `extremo_por_cadena_descartada`, `referente_ambiguo`, `nucleo_ambiguo`, `mencion_coref_no_nominal`, `verbo_con_sujeto_en_cadena`, `mencion_cruza_fragmentos`). `EngineInfo.models` incluye el manifiesto de Stanza (paquete por procesador e idioma con su MD5 de `resources.json`, y el modelo base de la correferencia) | `engine.lote`, `AnalizadorStanza.modelos` |
+| 6. Memoria, plazos y reanudación | Un `Pipeline` por idioma, **cargado bajo demanda y reutilizado** en todos los fragmentos y lotes del proceso; como mucho `max_idiomas_residentes=1` a la vez (al pedir otro idioma se libera el anterior y se devuelve memoria con `gc` + `malloc_trim`); el motor **ordena el trabajo por idioma** para no alternar cargas. Ventana lingüística de fragmentos contiguos (mismo documento, revisión, hash e idioma, sin hueco: mapa explícito tramo→fragmento; menciones que cruzan un límite se descartan) con `max_caracteres_ventana=2000` fijado por medición (R2.4). **Reanudación mínima:** caché LRU del análisis de Stanza por fragmento (clave: bóveda, fragmento, documento, revisión, hash, fragmentación, posiciones, idioma y correferencia); un reintento o continuación no repite Stanza. El checkpoint persistente sigue siendo de B (§8). `motor.liberar_modelos()` para que B libere Stanza antes de cargar e5; el motor de A no carga e5. `motor.diagnostico`: ventanas, tiempos, cargas, liberaciones y pico de RSS | `stanza_adapter.py`, `engine.py` |
+
+## R2.2 Pruebas
+
+`PYTHONPATH=contracts python -m pytest engine -q -p no:cacheprovider` en VM110 (venv común, Python 3.13.5): **22 passed, 1 skipped, PYTEST_RC=0**. El omitido es la prueba con modelos reales (marca `modelos`, requiere `S9K_STANZA_DIR`); en CI no se carga ningún modelo.
+
+Pruebas nuevas (4 sin modelos + 1 local; `test_t03_d` incluye además el orden relativo de candidatas semánticas), en `engine/tests/test_correferencia.py`:
+
+| Prueba | Garantía |
+|---|---|
+| `test_t03_c_correferencia_aplicada_sujeto_omitido_y_sin_aceptacion_automatica` | Verbo de cadena ≠ mención; sujeto omitido con cadena → afirmación publicable con 2 evidencias (cita real + frase del antecedente); sin cadena → bloqueada; «la hermana de Tomás Ruiz» ~ «Ella» no arrastra a Tomás; clítico de la cadena sin confirmar → `no_resuelta` con candidata; pistas de Stanza en el prompt de la pasada E |
+| `test_ventana_contigua_correferencia_entre_fragmentos_y_reutilizacion` | Una llamada de Stanza por ventana; pronombre del 2.º fragmento resuelto al nombre del 1.º con posiciones exactas en coordenadas del documento; la evidencia del antecedente queda en su fragmento; reprocesar no repite Stanza |
+| `test_t03_d_similitud_semantica_no_fusiona` | Candidata solo semántica (similitud 0,97, otro nombre) con «insuficiente»: entidad nueva publicable y sin operación; solo «misma» con citas de ambos lados vincula |
+| `test_un_pipeline_residente_y_carga_agrupada_por_idioma` | es→fr→es: nunca más de un Pipeline residente; el motor con documentos es, fr, es carga cada idioma una vez; sin modelo de coref se degrada con incidencia |
+| `test_stanza_real_correferencia_con_offsets_exactos` (marca `modelos`) | Recursos reales: coref cargada, al menos una cadena, offsets exactos, lote válido |
+
+Cambio en una prueba existente (`test_motor.py::caso_base`): se añade la cadena «Irene Valdés ~ la capitana» porque, con la regla nueva, un objeto que no está en la cita («Irene Valdés» frente a «la capitana») necesita apoyo estructural para publicarse. Sin esa cadena la afirmación queda candidata, que es el comportamiento buscado.
+
+### R2.3 Mutaciones (copias fuera del clon; el árbol de trabajo no se tocó; commit previo)
+
+| Mutación | Resultado |
+|---|---|
+| m7: el verbo de una cadena se trata como mención | rojo (`test_t03_c…`), rc=1 |
+| m8: el sujeto omitido sin estructura no bloquea | rojo (`test_t03_c…`), rc=1 |
+| m9: unir el nombre a la cadena por inclusión, sin núcleo | rojo (`test_t03_c…`), rc=1 |
+| m10: aceptar la correferencia sin confirmación | rojo (`test_t03_c…`), rc=1 |
+| m11: posiciones de ventana sin el mapa tramo→fragmento | rojo (`test_ventana…`), rc=1 |
+| m12: fusionar con la candidata si la similitud ≥ 0,9 | rojo (`test_t03_d…` y `test_t03_a…`), rc=1 |
+| m13: no agrupar el trabajo por idioma | rojo (`test_un_pipeline…`), rc=1 |
+| m14: no reutilizar el análisis | rojo (`test_ventana…`), rc=1 |
+| m15: llevar al verificador todas las candidatas semánticas, sin orden relativo | rojo (`test_t03_d…`), rc=1 |
+
+Las mutaciones m1-m6 de la ronda 1 no se han repetido (su código no cambió salvo el bloqueo de `preparar_claim`, cubierto por m8).
+
+Las 9 mutaciones se ejecutaron de nuevo sobre el código final (tras las correcciones de R2.5): todas rojas, rc=1.
+
+## R2.4 Medición real de Stanza con correferencia (VM110, bajo el cerrojo pesado)
+
+Fragmentos de calibración de B (carpeta de calibración de A, solo lectura; su texto no se copia al repositorio). 4 hilos, sin red. `AnalizadorStanza` del motor, un fragmento por ventana. RSS de `/proc/self/status` (VmHWM = pico).
+
+| Fragmento | Idioma | Caracteres / palabras | Carga (s) | Análisis (s) | RSS pico / residente tras (MiB) | Menciones (NER) | Cadenas | Sujetos omitidos (verbo) | Offsets exactos |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `cal-10` frag. 0 (narrativa clásica) | es | 1824 / 410 | 12,9 | 9,9 | 5851 / 5097 | 45 (14) | 7 | 18 | sí |
+| `cal-13` frag. 0 (biografía histórica) | es | 1489 / 299 | (reutilizado) | 3,9 | 5851 / 5106 | 48 (28) | 9 | 5 | sí |
+| `cal-05` frag. 0 (narrativa) | fr | 1984 / 461 | 10,4 | 10,0 | 5851 / 4936 | 108 (15) | 36 | 0 | sí |
+
+(Análisis = total de la llamada menos la carga.) Cargas: es 1, fr 1; al pasar a francés se liberó el castellano (residente final solo `fr`, y el RSS bajó). Descartes medidos: `mencion_coref_clausula` 2 y 6, `mencion_coref_no_nominal` 1, 5 y 1, `verbo_con_sujeto_en_cadena` 1. Ejemplos de cadenas (texto abreviado): es, un personaje anónimo → [le, él, sí mismo, su, se…] + verbos con sujeto omitido [Fue, procuraba, estaba, formó, borró…]; «el valeroso Amadís» ~ [su, se, la suya, la] + [añadió, quiso]; «la Orden del Temple» ~ «la orden» ~ «la orden»; fr, un narrador ~ «Athos» ~ «le comte» ~ [il, son…]. Errores visibles del modelo: en `cal-13` une a «emperador Federico II» con «rey Federico II de Sicilia» (dos personas distintas) y a «Roger de Flor» con «Roger»; la regla de nombres distintos sin alias descarta ambas cadenas (no hay fusión, pero se pierden sus pronombres).
+
+Motor completo sobre `cal-10` con Stanza real (análisis reutilizado de la caché) y generación/verificación simuladas vacías: lote `completo_sin_hechos`, **0 violaciones** de `validar_lote`, 45 menciones (14 resueltas = NER; 31 `no_resuelta`, de ellas 7 pronombres con candidata sin confirmar), 14 entidades. No es medida semántica.
+
+Medición exploratoria previa (mismo día, script fuera del repo): una ventana de 2 fragmentos contiguos de `cal-10` (3547 caracteres) llevó el pico a **7229 MiB** (con 1824 caracteres, 5810). Con 8 GB, una ventana mayor que un fragmento de ~2000 caracteres no es segura: de ahí `max_caracteres_ventana=2000` (fragmentos pequeños contiguos sí se agrupan). El Equipo B mide, con su recorrido, primera carga ≈147 s (disco frío), residente 4,5-4,8 GiB y pico 5,9 GiB: coherente con lo anterior.
+
+Prueba marcada con modelos reales: `S9K_STANZA_DIR=… pytest engine -m modelos` → **1 passed, PYTEST_RC=0** (22,4 s).
+
+## R2.5 Hallazgos del Equipo B sobre el commit anterior y respuesta
+
+| Hallazgo de B | Respuesta |
+|---|---|
+| Menciones de cadena no nominales («fue», «Ejerció», «también», cláusulas) llegaban a identidad | Corregido: verbo de una palabra → `CeroAnafora` (no mención); palabra única no nominal → descartada; tramo cuyo **núcleo** no es nominal → descartado; tramo de más de 8 palabras con verbo → cláusula, descartado. Además, las menciones solo de cadena nunca anclan una entidad ni consultan candidatos (solo los grupos con un nombre NER/LangExtract) |
+| Similitudes de e5-small comprimidas (≈0,85-0,90) | La similitud nunca decide: ni fusiona ni bloquea. Ahora además solo ordena: se conservan las candidatas por nombre/alias y, de las solo semánticas, las 3 mejores **por orden relativo** (sin umbral absoluto); las demás se cuentan (`candidata_semantica_fuera_de_ranking`) y no llegan al verificador |
+| Primera carga ≈147 s, residente 4,5-4,8 GiB | Una carga por idioma y proceso, reutilizada; un idioma residente; `liberar_modelos()` |
+| Reintentos en una sola capa | El puente no reintenta (`PuenteProveedor.generar` llama una vez; un fallo marca el fragmento fallido con `retryable`). Los reintentos quedan en `params.max_retries` del proveedor de B |
+
+## R2.6 Limitaciones y riesgos
+
+1. **Nada semántico medido.** Sin Qwen; la comprobación conjunta la lanza el organizador con este commit.
+2. **Cadenas con nombres parciales** («Roger de Flor» ~ «Roger») se descartan enteras por la regla anti-fusión: se pierden sus pronombres. Aceptarlas por inclusión de nombre fusionaría casos como los dos Federico II medidos. Decisión conservadora; H1 medirá el coste en recobrado.
+3. **Correferencia confirmada solo vía afirmaciones**: un pronombre que no participa en ninguna afirmación sustentada queda `no_resuelta` con candidata. Reduce el recobrado de pares de identidad a cambio de no aceptar agrupaciones automáticas.
+4. **Sujeto omitido en francés/inglés**: no aplica (no hay pro-drop); en castellano depende de que el modelo meta el verbo en la cadena (medido: 18 y 5 verbos en dos fragmentos).
+5. **Ventana**: con fragmentos de ~2000 caracteres no hay correferencia entre fragmentos (memoria). Se registra; no se afirma correferencia global.
+6. Eventos: sus participantes omitidos se resuelven igual, pero la frase del antecedente no se añade todavía a la evidencia del evento (sí a las afirmaciones).
+7. La caché de análisis vive en el proceso del motor (B debe reutilizar la instancia); no hay checkpoint persistente en A.
+
+## R2.7 Cambios de contrato propuestos (no aplicados)
+
+- `Claim.condition_text` (o `conditions: list[ObjId]`): hoy la condición de una regla solo queda literal en la cita y en la proposición verificada.
+- Un estado de resolución de mención «propuesta» (o `Mention.resolution_source`), para distinguir un vínculo de correferencia no confirmado de una mención sin hipótesis; hoy se usa `no_resuelta` + `candidate_entity_ids`.
+- Operación de alias nuevo sobre entidad ya publicada (pendiente de la ronda 1, punto 6).

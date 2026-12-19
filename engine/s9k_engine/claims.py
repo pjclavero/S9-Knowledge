@@ -114,6 +114,14 @@ def valor(ex, cita: str) -> tuple[TypedValue | None, str | None]:
 class Extremo:
     literal: str
     claves: list[tuple[str, int, int]] = field(default_factory=list)   # menciones candidatas (todas la misma superficie)
+    #: Extremo ausente de la cita resuelto por la estructura de Stanza (pronombre o
+    #: verbo de una cadena dentro de la cita): la cadena usada, la vía y la frase
+    #: del antecedente como evidencia contextual. Nunca se fabrica una mención.
+    cadena: str | None = None
+    via: str | None = None                                              # "pronombre" | "verbo_en_cadena" | "nodo_vacio"
+    enlace: tuple | None = None                                         # mención de la cita o (ini, fin) del verbo
+    contexto: list[tuple[str, int, int]] = field(default_factory=list)  # frases literales del antecedente
+    sin_estructura: bool = False                                        # ausente de la cita y sin cadena que lo sostenga
 
 
 @dataclass
@@ -136,9 +144,12 @@ class Borrador:
 
 
 def localizar_extremo(texto: str, literal: str | None, ini: int, fin: int,
-                      registrar) -> Extremo | None:
-    """Extremo dentro de la cita; si no está (sujeto omitido), sus apariciones en
-    el fragmento, sin fabricar una mención en la cita."""
+                      registrar, referente=None) -> Extremo | None:
+    """Extremo dentro de la cita. Si no está (sujeto omitido, pronombre), se busca
+    apoyo estructural con `referente(literal, ini, fin)` —una cadena de Stanza con
+    un pronombre o un verbo dentro de la cita y el antecedente con ese texto—. Sin
+    ese apoyo se toman sus apariciones en el fragmento y el extremo queda marcado
+    `sin_estructura` (no publicable). Nunca se fabrica una mención en la cita."""
     if not literal:
         return None
     e = Extremo(literal)
@@ -148,8 +159,13 @@ def localizar_extremo(texto: str, literal: str | None, ini: int, fin: int,
         return e
     if a.estado == EstadoAnclaje.ambiguo:
         return e
+    if referente is not None:
+        r = referente(literal, ini, fin)
+        if r is not None:
+            return r
     for p in apariciones(texto, literal):
         e.claves.append(registrar(p, p + len(literal)))
+    e.sin_estructura = bool(e.claves)
     return e
 
 
@@ -173,30 +189,35 @@ def factualidad(ex) -> tuple[Polarity, Modality, AttributionKind, str | None, st
     return pol, mod, atr, hablante, verbo
 
 
-def preparar(ex, chunk_id: str, texto: str, ini: int, fin: int, registrar) -> Borrador:
+def preparar(ex, chunk_id: str, texto: str, ini: int, fin: int, registrar, referente=None) -> Borrador:
     clase = ex.extraction_class
     b = Borrador(clase, chunk_id, ini, fin, texto[ini:fin], ex)
+
+    def extremo(literal):
+        return localizar_extremo(texto, literal, ini, fin, registrar, referente)
+
     if clase == "evento":
         for p in atributo_lista(ex, "participantes"):
             nombre, _, rol = p.partition("|")
-            e = localizar_extremo(texto, nombre.strip(), ini, fin, registrar)
+            e = extremo(nombre.strip())
             if e and e.claves:
                 b.participantes.append((rol.strip() or "participante", e))
-        b.lugar = localizar_extremo(texto, atributo(ex, "lugar"), ini, fin, registrar)
+        b.lugar = extremo(atributo(ex, "lugar"))
         if isinstance(factualidad(ex), str):
             b.motivo = factualidad(ex)
+        _bloqueo_estructura(b)
         return b
     f = factualidad(ex)
     if isinstance(f, str):
         b.motivo = f
         return b
-    b.sujeto = localizar_extremo(texto, atributo(ex, "sujeto"), ini, fin, registrar)
+    b.sujeto = extremo(atributo(ex, "sujeto"))
     if not b.sujeto or not b.sujeto.claves:
         b.motivo = "extremo_no_localizado"
         return b
     obj = atributo(ex, "objeto")
     if obj:
-        b.objeto = localizar_extremo(texto, obj, ini, fin, registrar)
+        b.objeto = extremo(obj)
         if not b.objeto or not b.objeto.claves:
             b.motivo = "extremo_no_localizado"
             return b
@@ -204,5 +225,16 @@ def preparar(ex, chunk_id: str, texto: str, ini: int, fin: int, registrar) -> Bo
         b.motivo = "sin_objeto"
         return b
     if f[3]:
-        b.hablante = localizar_extremo(texto, f[3], ini, fin, registrar)
+        b.hablante = extremo(f[3])
+    _bloqueo_estructura(b)
     return b
+
+
+def extremos_de(b: Borrador) -> list[Extremo]:
+    return [x for x in (b.sujeto, b.objeto, b.hablante, b.lugar, *(e for _, e in b.participantes)) if x]
+
+
+def _bloqueo_estructura(b: Borrador) -> None:
+    """Un extremo ausente de la cita sin cadena que lo sostenga no se publica."""
+    if any(x.sin_estructura for x in extremos_de(b)):
+        b.bloqueo = "extremo_omitido_sin_estructura"

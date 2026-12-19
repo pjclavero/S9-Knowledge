@@ -14,7 +14,7 @@ calcula el código, nunca el modelo.
 from __future__ import annotations
 
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from importlib import metadata
@@ -39,7 +39,8 @@ from .anchoring import AsignadorApariciones, a_documento, cita_verificada, pagin
 from .identity import EnlaceAlias, Grupo, Veredicto, construir_grupos, decidir, es_nominal, normalizar
 from .langextract_adapter import (VERSION_INSTRUCCIONES, MotivoFallo, PuenteProveedor, RegistroLlamadas,
                                   atributo, ejecutar_pasada)
-from .stanza_adapter import AnalizadorStanza, MentionCandidate, ResultadoStanza, tipo_ner
+from .stanza_adapter import (AnalizadorStanza, MentionCandidate, ResultadoStanza, agrupar_ventanas, rss_pico_mib,
+                             tipo_ner)
 from .verification import Elemento, verificar
 
 SIN_CLASIFICAR = Etiqueta(code="sin_clasificar", label_es="sin clasificar")
@@ -64,7 +65,9 @@ _MENSAJES = {
     "verificacion_json_invalido": "La respuesta de verificación no es JSON válido: lo afectado queda no comprobado.",
     "verificacion_respuesta_incompleta": "La verificación no respondió a todos los elementos: los ausentes quedan no comprobados.",
     "degradacion_linguistica": "Análisis lingüístico degradado en este fragmento (véase el detalle).",
+    "ventana_supera_limite": "Fragmento mayor que la ventana lingüística medida: se analiza solo, con más memoria.",
     "salvaguarda_contrato": "El lote violaba el contrato; se han retirado todas las aceptaciones.",
+    "manifiesto_incompleto": "No se pudo leer el manifiesto de recursos lingüísticos.",
 }
 
 
@@ -76,6 +79,12 @@ class ConfiguracionMotor:
     margen_plazo_s: float = 5.0
     hilos: int | None = None
     correferencia: bool = True               # sin el modelo autorizado se degrada y se registra
+    #: Ventana lingüística máxima (caracteres) para analizar fragmentos contiguos juntos.
+    #: Medido en VM110 (ronda 2): ~1800 caracteres con correferencia = pico ~5,8 GB;
+    #: ~3500 = ~7,2 GB. Con 8 GB, por defecto no se agrupan fragmentos de ~2000.
+    max_caracteres_ventana: int = 2000
+    max_idiomas_residentes: int = 1          # Pipelines de Stanza cargados a la vez
+    max_cache_stanza: int = 256              # análisis reutilizables (fragmentos) entre lotes del mismo proceso
 
 
 def _version(paquete: str) -> str:
@@ -120,8 +129,37 @@ class MotorIntegrado:
         self.config = config or ConfiguracionMotor()
         if analizador is None and self.config.dir_modelos_stanza:
             analizador = AnalizadorStanza(self.config.dir_modelos_stanza, self.config.hilos,
-                                          self.config.correferencia)
+                                          self.config.correferencia, self.config.max_idiomas_residentes)
         self.analizador = analizador
+        #: Reanudación mínima (§8): el análisis de Stanza de un fragmento ya
+        #: analizado se reutiliza si B reenvía el fragmento (continuación o
+        #: reintento tras un fallo de la pasada generativa). La clave incluye
+        #: documento, revisión, hash, fragmentación y configuración lingüística.
+        self._cache: OrderedDict[tuple, ResultadoStanza] = OrderedDict()
+        self.diagnostico: dict = {}
+
+    def clave_cache(self, ch: SourceChunk) -> tuple:
+        return (ch.vault_id, ch.chunk_id, ch.document_id, ch.document_revision, ch.source_hash,
+                ch.chunking_version, ch.char_start, ch.char_end, ch.language, self.config.correferencia)
+
+    def recordar(self, ch: SourceChunk, r: ResultadoStanza) -> None:
+        k = self.clave_cache(ch)
+        self._cache[k] = r
+        self._cache.move_to_end(k)
+        while len(self._cache) > self.config.max_cache_stanza:
+            self._cache.popitem(last=False)
+
+    def recuperar(self, ch: SourceChunk) -> ResultadoStanza | None:
+        k = self.clave_cache(ch)
+        r = self._cache.get(k)
+        if r is not None:
+            self._cache.move_to_end(k)
+        return r
+
+    def liberar_modelos(self) -> None:
+        """Libera los Pipelines de Stanza (p. ej. antes de que B cargue otro modelo pesado)."""
+        if hasattr(self.analizador, "liberar"):
+            self.analizador.liberar()
 
     # ------------------------------------------------------------------ API
     def process(self, chunks: Sequence[SourceChunk], context: EngineContext) -> KnowledgeBatch:
@@ -133,6 +171,15 @@ class _Ejecucion:
         self.m, self.ctx, self.vault = motor, ctx, ctx.vault_id
         self.chunks = sorted(chunks, key=lambda c: (c.document_id, c.sequence))
         self.por_id = {c.chunk_id: c for c in self.chunks}
+        # Orden de trabajo: por idioma, para cargar cada Pipeline una vez y no alternar.
+        self.orden = sorted(self.chunks, key=lambda c: (c.language.split("-")[0], c.document_id, c.sequence))
+        validos = [c for c in self.orden if c.vault_id == ctx.vault_id and c.text]
+        self.ventana_de: dict[str, list[SourceChunk]] = {}
+        for v in agrupar_ventanas(validos, motor.config.max_caracteres_ventana):
+            for c in v:
+                self.ventana_de[c.chunk_id] = v
+        self.cadenas_descartadas: set[str] = set()
+        self.diag = {"ventanas": [], "reutilizados": 0}
         self.t0 = time.monotonic()
         self.reg = RegistroLlamadas()
         self.uso_ver = Usage()
@@ -184,7 +231,7 @@ class _Ejecucion:
     # ------------------------------------------------------------ fragmentos
     def ejecutar(self) -> KnowledgeBatch:
         agotado = False
-        for ch in self.chunks:
+        for ch in self.orden:
             if agotado or self.restante() <= self.m.config.margen_plazo_s:
                 if not agotado:
                     self.incidencia("plazo_agotado", Severidad.aviso, retryable=True)
@@ -193,6 +240,32 @@ class _Ejecucion:
                 continue
             self.fragmento(ch)
         return self.consolidar()
+
+    def analisis(self, ch: SourceChunk) -> ResultadoStanza:
+        """Stanza bajo demanda: una llamada por ventana, reutilizando lo ya analizado."""
+        r = self.m.recuperar(ch)
+        if r is not None:
+            self.diag["reutilizados"] += 1
+            return r
+        an = self.m.analizador
+        if not hasattr(an, "analizar_ventana"):
+            r = an.analizar(ch)
+            self.m.recordar(ch, r)
+            return r
+        ventana = self.ventana_de.get(ch.chunk_id, [ch])
+        if len(ch.text) > self.m.config.max_caracteres_ventana:
+            self.incidencia("ventana_supera_limite", Severidad.aviso, ch, str(len(ch.text)))
+        t = time.monotonic()
+        res = an.analizar_ventana(ventana)
+        self.diag["ventanas"].append({
+            "idioma": ch.language, "fragmentos": len(ventana), "caracteres": sum(len(c.text) for c in ventana),
+            "segundos": round(time.monotonic() - t, 2), "rss_pico_mib": rss_pico_mib(),
+            "cadenas": len(next(iter(res.values())).cadenas) if res else 0,
+            "ceros": sum(len(x.ceros) for x in res.values())})
+        for c in ventana:
+            if c.chunk_id in res:
+                self.m.recordar(c, res[c.chunk_id])
+        return res[ch.chunk_id]
 
     def fallar(self, ch: SourceChunk, code: str, detalle: str = "", retryable: bool = False) -> None:
         self.fallidos.append(ch.chunk_id)
@@ -209,12 +282,14 @@ class _Ejecucion:
             self.fallar(ch, "stanza_no_disponible", retryable=True)
             return
         try:
-            st: ResultadoStanza = self.m.analizador.analizar(ch)
+            st: ResultadoStanza = self.analisis(ch)
         except Exception as e:  # modelo ausente, memoria…: incidencia, nunca éxito fingido
             self.fallar(ch, "stanza_no_disponible", type(e).__name__, retryable=True)
             return
         for d in sorted(set(st.degradaciones)):
             self.incidencia("degradacion_linguistica", Severidad.aviso, ch, d)
+        for c in st.cadenas:                       # copia: el análisis puede estar en la caché
+            self.cadenas.setdefault(c.clave, list(c.menciones))
 
         locales: dict[tuple, MentionCandidate] = {m.clave: m for m in st.menciones}
         pron = {(m.inicio, m.fin) for m in st.menciones if m.pronominal}
@@ -234,10 +309,8 @@ class _Ejecucion:
         puente = PuenteProveedor(self.ctx.providers.generation, ch.privacy,
                                  max_context_tokens=self.ctx.settings.max_context_tokens,
                                  max_output_tokens=self.ctx.settings.max_output_tokens, registro=self.reg)
-        nombres_st = sorted({m.texto for m in st.menciones if not m.pronominal})[:60]
-        ctx_e = ("Menciones detectadas por el análisis lingüístico (pueden faltar otras): " + "; ".join(nombres_st)) \
-            if nombres_st else None
-        pe = ejecutar_pasada("E", ch.text, puente, contexto=ctx_e, max_char_buffer=self.m.config.max_char_buffer)
+        pe = ejecutar_pasada("E", ch.text, puente, contexto=self.pistas_e(st, ch),
+                             max_char_buffer=self.m.config.max_char_buffer)
         if not pe.ok:
             self.fallar(ch, pe.fallo.value, "pasada E", pe.fallo in _REINTENTABLES)
             return
@@ -263,13 +336,18 @@ class _Ejecucion:
             else:
                 self.descartes["clase_no_esperada_e"] += 1
 
-        nombres_ctx = sorted({m.texto for m in locales.values() if es_nominal(m)})[:80]
-        ctx_r = ("Entidades del fragmento (referencias locales, no hechos): " + "; ".join(nombres_ctx)) \
-            if nombres_ctx else None
-        pr = ejecutar_pasada("R", ch.text, puente, contexto=ctx_r, max_char_buffer=self.m.config.max_char_buffer)
+        # Nombres (NER/LangExtract) que son el núcleo de un sintagma de una cadena: se
+        # añaden a la cadena ya (si el fragmento falla, construir_grupos los ignora).
+        for cadena, claves in self.enlazar_nucleos(locales):
+            lista = self.cadenas.setdefault(cadena, [])
+            lista += [k for k in claves if k not in lista]
+
+        pr = ejecutar_pasada("R", ch.text, puente, contexto=self.pistas_r(locales, st, ch),
+                             max_char_buffer=self.m.config.max_char_buffer)
         if not pr.ok:
             self.fallar(ch, pr.fallo.value, "pasada R", pr.fallo in _REINTENTABLES)
             return
+        referente = self.referente_de(ch, locales, st)
         asig_r, borr = AsignadorApariciones(ch.text), []
         for ex in pr.extracciones:
             if ex.extraction_class not in ("afirmacion", "regla", "evento"):
@@ -280,7 +358,7 @@ class _Ejecucion:
                 self.descartes[f"anclaje_{a.estado.value}"] += 1
                 continue
             b = cl.preparar(ex, ch.chunk_id, ch.text, a.inicio, a.fin,
-                            lambda i, f: registrar("le_extremo", i, f))
+                            lambda i, f: registrar("le_extremo", i, f), referente)
             if b.motivo:
                 self.descartes[b.motivo] += 1
                 continue
@@ -288,12 +366,123 @@ class _Ejecucion:
 
         # Fragmento completo: se incorpora todo de una vez.
         self.menciones.update(locales)
-        for c in st.cadenas:
-            self.cadenas[c.clave] = list(c.menciones)
         self.alias += alias_ch
         self.borradores += borr
         self.frases[ch.chunk_id] = st.frases
+        self.descartes.update(st.descartes)
         self.procesados.append(ch.chunk_id)
+
+    # ------------------------------------------------------------ Stanza -> LangExtract
+    def texto_de(self, clave: tuple) -> str:
+        ch = self.por_id.get(clave[0])
+        return ch.text[clave[1]:clave[2]] if ch else ""
+
+    def enlazar_nucleos(self, locales: dict[tuple, MentionCandidate]) -> list[tuple[str, list[tuple]]]:
+        """Las menciones de cadena de Stanza son sintagmas completos («el valeroso
+        Amadís»); NER y LangExtract dan el nombre («Amadís»). Se unen a la cadena
+        solo si el nombre contiene el núcleo sintáctico del sintagma o una palabra
+        en aposición a él («la capitana Irene Valdés»). «La hermana del herrero
+        Tomás» no se une a «Tomás»: su núcleo es «hermana»."""
+        nominales = [m for m in locales.values() if es_nominal(m)]
+        out = []
+        for m in locales.values():
+            if not m.cadena or es_nominal(m) or m.nucleo is None:
+                continue
+            puntos = [m.nucleo, *m.aposiciones]
+            dentro = [n for n in nominales if m.inicio <= n.inicio and n.fin <= m.fin and n.clave != m.clave
+                      and any(n.inicio <= a and b <= n.fin for a, b in puntos)]
+            if len({normalizar(n.texto) for n in dentro}) == 1:
+                out.append((m.cadena, [n.clave for n in dentro]))
+            elif dentro:
+                self.descartes["nucleo_ambiguo"] += 1
+        return out
+
+    def _cadenas_legibles(self, st: ResultadoStanza, ch: SourceChunk, limite: int = 12) -> list[str]:
+        out = []
+        for c in st.cadenas:
+            textos = []
+            for k in self.cadenas.get(c.clave, c.menciones):
+                t = self.texto_de(k)
+                if t and t not in textos:
+                    textos.append(t)
+            verbos = [ch.text[z.verbo_inicio:z.verbo_fin] for z in c.ceros
+                      if z.chunk_id == ch.chunk_id and z.verbo_inicio is not None]
+            if len(textos) + len(verbos) >= 2 and textos:
+                linea = " ~ ".join(f"«{t}»" for t in textos[:8])
+                if verbos:
+                    linea += "; sujeto omitido de: " + ", ".join(f"«{v}»" for v in verbos[:6])
+                out.append(linea)
+            if len(out) >= limite:
+                break
+        return out
+
+    def pistas_e(self, st: ResultadoStanza, ch: SourceChunk) -> str | None:
+        """Contexto de Stanza para la pasada E: entidades NER con su tipo y cadenas.
+        Son pistas: LangExtract no recibe posiciones y todo lo que devuelva se
+        ancla por código contra el texto del fragmento."""
+        ner = sorted({(m.texto, (tipo_ner(m.tipo_ner).label_es if m.tipo_ner and tipo_ner(m.tipo_ner) else ""))
+                      for m in st.menciones if "ner" in m.origen and m.chunk_id == ch.chunk_id})[:60]
+        partes = []
+        if ner:
+            partes.append("Entidades detectadas por el análisis lingüístico (pueden faltar otras): "
+                          + "; ".join(f"{t} ({e})" if e else t for t, e in ner))
+        cad = self._cadenas_legibles(st, ch)
+        if cad:
+            partes.append("Cadenas de correferencia (hipótesis, no hechos): " + " | ".join(cad))
+        return "\n".join(partes) if partes else None
+
+    def pistas_r(self, locales: dict[tuple, MentionCandidate], st: ResultadoStanza, ch: SourceChunk) -> str | None:
+        nombres = sorted({m.texto for m in locales.values() if es_nominal(m)})[:80]
+        partes = []
+        if nombres:
+            partes.append("Entidades del fragmento (referencias locales, no hechos): " + "; ".join(nombres))
+        cad = self._cadenas_legibles(st, ch)
+        if cad:
+            partes.append("Cadenas de correferencia (hipótesis, no hechos): " + " | ".join(cad))
+        return "\n".join(partes) if partes else None
+
+    def referente_de(self, ch: SourceChunk, locales: dict[tuple, MentionCandidate], st: ResultadoStanza):
+        """Apoyo estructural para un extremo que no aparece en la cita: un pronombre
+        o descripción de una cadena, o un verbo con sujeto omitido de una cadena,
+        dentro de la cita, y en esa misma cadena un antecedente con el texto del
+        extremo. Solo evidencia contextual: la cita sigue siendo el texto real y la
+        frase del antecedente se añade como segunda evidencia."""
+        def buscar(literal: str, ini: int, fin: int):
+            objetivo = normalizar(literal)
+            vias = []
+            for m in locales.values():
+                if m.cadena and not es_nominal(m) and ini <= m.inicio and m.fin <= fin:
+                    vias.append((m.cadena, "pronombre" if m.pronominal else "descripcion", m.clave))
+            for z in st.ceros:
+                if z.chunk_id == ch.chunk_id and z.verbo_inicio is not None and ini <= z.verbo_inicio and z.verbo_fin <= fin:
+                    vias.append((z.cadena, z.origen, (z.verbo_inicio, z.verbo_fin)))
+            hallados = {}
+            for cadena, via, enlace in vias:
+                miembros = [k for k in self.cadenas.get(cadena, []) if normalizar(self.texto_de(k)) == objetivo]
+                if miembros:
+                    hallados.setdefault(cadena, (via, enlace, miembros))
+            if len(hallados) != 1:
+                if len(hallados) > 1:
+                    self.descartes["referente_ambiguo"] += 1
+                return None
+            cadena, (via, enlace, miembros) = next(iter(hallados.items()))
+            antecedente = min(miembros, key=lambda k: (k[0] != ch.chunk_id, abs(k[1] - ini)))
+            frase = self.frase_clave(antecedente)
+            return cl.Extremo(literal, claves=sorted(miembros), cadena=cadena, via=via, enlace=enlace,
+                              contexto=[frase])
+        return buscar
+
+    def frase_clave(self, clave: tuple) -> tuple[str, int, int]:
+        """Frase (local a su fragmento) que contiene una mención; los fragmentos aún
+        en curso se buscan en su análisis de Stanza."""
+        frases = self.frases.get(clave[0])
+        if frases is None:
+            r = self.m.recuperar(self.por_id[clave[0]]) if clave[0] in self.por_id else None
+            frases = r.frases if r else []
+        for a, b in frases:
+            if a <= clave[1] and clave[2] <= b:
+                return clave[0], a, b
+        return clave
 
     # ------------------------------------------------------------ identidad
     def tipo_grupo(self, g: Grupo) -> Etiqueta:
@@ -321,8 +510,9 @@ class _Ejecucion:
 
     def identidad(self):
         grupos, descartadas = construir_grupos(list(self.menciones.values()), self.cadenas, self.alias)
+        self.cadenas_descartadas = descartadas
         if descartadas:
-            self.descartes["cadena_incompatible"] += descartadas
+            self.descartes["cadena_incompatible"] += len(descartadas)
         nominales = [g for g in grupos if g.ancla is not None]
         tipos = {g.clave: self.tipo_grupo(g) for g in nominales}
         candidatos: dict[str, list[EntityCandidate]] = {}
@@ -344,6 +534,7 @@ class _Ejecucion:
                 busqueda_ok = False
                 self.incidencia("busqueda_no_disponible", Severidad.error, detalle=type(e).__name__, retryable=True)
                 cands = []
+            cands = self.acotar_semanticas(list(cands))
             propios = []
             for c in cands:
                 if vault_de(c.entity_id) != self.vault:
@@ -383,6 +574,20 @@ class _Ejecucion:
         res = decidir(nominales, tipos, candidatos, vpub, vlote, pares_lote)
         return grupos, tipos, res, busqueda_ok
 
+    #: Candidatas recuperadas solo por similitud que se llevan a verificación.
+    MAX_SEMANTICAS = 3
+
+    def acotar_semanticas(self, cands: list[EntityCandidate]) -> list[EntityCandidate]:
+        """La similitud solo ordena: con e5-small casi todo queda en 0,85-0,90 (medido
+        por B), así que no hay umbral absoluto. Se conservan siempre las candidatas
+        por nombre o alias y, de las solo semánticas, las mejores por orden relativo.
+        Ninguna se une sin veredicto «misma» con citas de ambos lados."""
+        lexicas = [c for c in cands if not c.retrieved_by or set(c.retrieved_by) - {"semantica"}]
+        semanticas = sorted((c for c in cands if c not in lexicas), key=lambda c: -(c.similarity or 0))
+        if len(semanticas) > self.MAX_SEMANTICAS:
+            self.descartes["candidata_semantica_fuera_de_ranking"] += len(semanticas) - self.MAX_SEMANTICAS
+        return lexicas + semanticas[:self.MAX_SEMANTICAS]
+
     def verificar(self, elementos, privacidad, identidad=False) -> dict[str, str]:
         if not elementos:
             return {}
@@ -410,6 +615,12 @@ class _Ejecucion:
         ops: list[IdentityOperation] = []
         vistos: set[str] = set()
         enlazadas = 0
+        ref_ent: dict[str, tuple[str, str]] = {}        # entidad -> (nombre, evidencia de su ancla)
+        #: Pronombres y descripciones unidos solo por una cadena de Stanza: hipótesis.
+        #: Se resuelven si una afirmación que pasa por ellos queda sustentada por el
+        #: verificador (que ve el referente y la frase del antecedente); si no,
+        #: quedan `no_resuelta` con la entidad como candidata.
+        por_confirmar: dict[tuple, str] = {}
         for g in grupos:
             r = res.get(g.clave)
             if r is None:                               # grupo sin nombre (solo pronombres o descripciones)
@@ -463,8 +674,12 @@ class _Ejecucion:
                 entidades[eid] = dict(nombre=ancla.texto, tipo=tipos[g.clave], ev=[ev], alias=alias,
                                       chunk=ch.chunk_id, bloqueo=bloqueo, menciones=[],
                                       candidatas=r.candidatas, grupo=g)
+            ref_ent[eid] = (ancla.texto, ev)
             for m in menciones:
                 entidad_de[m.clave] = eid
+                if "coref" in m.origen and not es_nominal(m):
+                    por_confirmar[m.clave] = eid
+                    continue
                 mencion_dto[m.clave] = {"resolution": ResolutionState.resuelta, "entity_id": eid,
                                         "candidate_entity_ids": [c for c in r.candidatas if c != eid]}
                 if eid in entidades:
@@ -475,6 +690,9 @@ class _Ejecucion:
         def extremo(e: cl.Extremo | None) -> str | None | bool:
             if e is None:
                 return None
+            if e.cadena and e.cadena in self.cadenas_descartadas:
+                self.descartes["extremo_por_cadena_descartada"] += 1
+                return False
             ids = {entidad_de.get(k) for k in e.claves}
             if len(ids) != 1 or None in ids:
                 return False
@@ -492,6 +710,7 @@ class _Ejecucion:
                 continue
             datos = self.preparar_claim(b, ch, ev, extremo)
             if datos:
+                self.contexto_coref(b, datos, entidad_de, ref_ent)
                 borr_claims.append((b, datos))
 
         # ---- verificación agrupada por fragmento
@@ -511,7 +730,7 @@ class _Ejecucion:
                 pedir(d["chunk"], "e", eid, f"«{d['nombre']}» es {d['tipo'].label_es}{alias_txt}", citas)
         for b, d in borr_claims:
             if not d["bloqueo"]:
-                pedir(b.chunk_id, "c", id(d), d["texto"], [b.cita])
+                pedir(b.chunk_id, "c", id(d), d["texto"], d["citas"])
         for b, d in borr_eventos:
             if not d["bloqueo"]:
                 pedir(b.chunk_id, "v", id(d), d["texto"], [b.cita])
@@ -556,10 +775,23 @@ class _Ejecucion:
                                      claim_ids=[c.claim_id for c in d["claims"]], evidence_ids=[d["ev"]],
                                      decision=dec_auto))
 
+        confirmadas: set[tuple] = set()
         for b, d in borr_claims:
             dec = _por_veredicto(por_ref.get(("c", id(d))), mv, d["bloqueo"])
             ok = dec.status == ClaimStatus.sustentado and all(x in publicables for x in d["extremos"])
+            if dec.status == ClaimStatus.sustentado:
+                confirmadas.update(d["coref"])
             claims_dto.append(Claim(**d["claim"], decision=dec.model_copy(update={"auto_accepted": ok})))
+        for k, eid in por_confirmar.items():
+            if k in confirmadas:
+                mencion_dto[k] = {"resolution": ResolutionState.resuelta, "entity_id": eid}
+                if eid in entidades:
+                    for e in entidades_dto:
+                        if e.entity_id == eid:
+                            e.mention_ids.append(self.id_mencion(k))
+            else:
+                mencion_dto[k] = {"resolution": ResolutionState.no_resuelta, "candidate_entity_ids": [eid]}
+                self.descartes["correferencia_sin_confirmar"] += 1
 
         claims_dto = self.deduplicar(claims_dto, {cid for e in eventos_dto for cid in e.claim_ids})
         contradicciones = self.contradicciones(claims_dto)
@@ -623,14 +855,14 @@ class _Ejecucion:
             self.descartes["sujeto_igual_objeto"] += 1
             return None
         pol, mod, atr, _, verbo = cl.factualidad(ex)
-        bloqueo = None
+        bloqueo = b.bloqueo
         valor = None
         if objeto is None:
             valor, motivo = cl.valor(ex, b.cita)
             if valor is None:
                 self.descartes[motivo] += 1
                 return None
-            bloqueo = motivo
+            bloqueo = bloqueo or motivo
         t, motivo_t = cl.tiempo(ex, b.cita)
         bloqueo = bloqueo or motivo_t
         if b.clase == "regla":
@@ -658,7 +890,43 @@ class _Ejecucion:
                  f"{'; condición: ' + atributo(ex, 'condicion') if b.clase == 'regla' and atributo(ex, 'condicion') else ''}"
                  f"{'; tiempo: ' + t.original_text if t and t.original_text else ''}")
         extremos = [x for x in (sujeto, objeto, hablante) if x]
-        return dict(claim=claim, bloqueo=bloqueo, texto=texto, extremos=extremos)
+        return dict(claim=claim, bloqueo=bloqueo, texto=texto, extremos=extremos, citas=[b.cita], coref=set())
+
+    def contexto_coref(self, b: cl.Borrador, d: dict, entidad_de: dict, ref_ent: dict) -> None:
+        """Si un extremo se resolvió a través de una cadena de Stanza (pronombre o
+        descripción de la cita, o verbo con sujeto omitido), la verificación ve el
+        referente y la frase literal del antecedente, que se añade como segunda
+        evidencia de la afirmación. La correferencia no se da por buena: la
+        confirma (o no) el verificador al juzgar la proposición completa."""
+        notas, evs = [], []
+        for e in cl.extremos_de(b):
+            eid = {entidad_de.get(k) for k in e.claves}
+            eid = next(iter(eid)) if len(eid) == 1 else None
+            if eid is None:
+                continue
+            nombre, ev_ancla = ref_ent.get(eid, (None, None))
+            if e.via:                                   # ausente de la cita: cadena con pronombre o verbo
+                ch = self.por_id[e.contexto[0][0]] if e.contexto else None
+                if ch is not None:
+                    evs.append(self.evidencia(ch, e.contexto[0][1], e.contexto[0][2]))
+                enlace = self.texto_de((b.chunk_id, *e.enlace[-2:])) if e.enlace else ""
+                tipo = "sujeto omitido del verbo" if e.via in ("verbo_en_cadena", "nodo_vacio") else "referencia"
+                notas.append(f"«{e.literal}» no está en la cita: {tipo} «{enlace}», según la correferencia")
+                if e.via in ("pronombre", "descripcion") and isinstance(e.enlace, tuple) and len(e.enlace) == 3:
+                    d["coref"].add(e.enlace)
+                continue
+            pron = [k for k in e.claves if k in self.menciones and not es_nominal(self.menciones[k])]
+            if pron and nombre:
+                if ev_ancla:
+                    evs.append(ev_ancla)
+                notas.append(f"«{e.literal}» se refiere a «{nombre}», según la correferencia")
+                d["coref"].update(pron)
+        if not notas:
+            return
+        evs = [x for x in dict.fromkeys(evs) if x not in d["claim"]["evidence_ids"]]
+        d["claim"]["evidence_ids"] = d["claim"]["evidence_ids"] + evs
+        d["citas"] = d["citas"] + [self.evidencias[x].quote for x in evs]
+        d["texto"] += "; " + "; ".join(notas)
 
     def preparar_evento(self, b: cl.Borrador, ch: SourceChunk, ev: str, extremo) -> dict | None:
         ex = b.ex
@@ -694,7 +962,7 @@ class _Ejecucion:
                  + (f"; tiempo: {t.original_text}" if t and t.original_text else "")
                  + f"; polaridad {pol.value}; modalidad {mod.value}; atribución {atr.value}")
         return dict(event_id=event_id, tipo=tipo, ev=ev, participantes=participantes, claims=claims,
-                    lugar=lugar, tiempo=t, extremos=extremos, texto=texto, bloqueo=motivo_t)
+                    lugar=lugar, tiempo=t, extremos=extremos, texto=texto, bloqueo=b.bloqueo or motivo_t)
 
     def deduplicar(self, claims: list[Claim], protegidas: set[str]) -> list[Claim]:
         """Mismo contenido semántico completo = un hecho con todas sus evidencias."""
@@ -767,6 +1035,18 @@ class _Ejecucion:
         if self.modelo_ver:
             modelos.setdefault(("verificacion", self.modelo_ver),
                                ModelRef(provider_id="verificacion", capability="verificacion", model=self.modelo_ver))
+        if hasattr(self.m.analizador, "modelos"):
+            try:
+                for mr in self.m.analizador.modelos():
+                    modelos.setdefault((mr.provider_id, mr.model), mr)
+            except Exception:
+                self.incidencia("manifiesto_incompleto", Severidad.aviso)
+        an = self.m.analizador
+        self.m.diagnostico = dict(self.diag, cargas=dict(getattr(an, "cargas", {})),
+                                  liberaciones=dict(getattr(an, "liberaciones", {})),
+                                  carga_segundos=dict(getattr(an, "carga_segundos", {})),
+                                  sin_correferencia=dict(getattr(an, "sin_coref", {})),
+                                  rss_pico_mib=rss_pico_mib())
         info = EngineInfo(
             name=self.m.name, version=self.m.version,
             libraries=[LibraryRef(name="stanza", version=_version("stanza"), role_es="análisis lingüístico y correferencia"),
