@@ -7,7 +7,7 @@ Documento explicativo. Las acciones de cada fase están en v1 §7; los bloques, 
 | Fase v1 | Bloques | Contenido | Responsable |
 |---|---|---|---|
 | (preparación) | B00 | Archivo de la V3, documentación, CI | Organizador |
-| P0 y P1 | B01 | Línea base, inventarios, contrato ejecutable, criterios ratificados | A y B |
+| P0 y P1 | B01 | Línea base, inventarios, contrato ejecutable, criterios ratificados, metodología de evaluación y encargos | Organizador, por orden del propietario |
 | P2 | B02 | Corte vertical mínimo del motor real | A |
 | P2 y **H1** | B03 | Evaluación independiente H1 | B |
 | P3 | B04, B05 | Motor completo: extracción, identidad y relaciones; atributos, eventos, cronología y evidencias | A |

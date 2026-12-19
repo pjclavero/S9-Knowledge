@@ -10,15 +10,15 @@ Construir un núcleo **genérico y pequeño** que convierta `SourceChunk` en `Kn
 
 | Bloque | Tu entrega |
 |---|---|
-| B01 | Lista exacta de módulos de la V3 reutilizados y retirados (punto de partida: [`INVENTARIO_REUTILIZACION.md`](INVENTARIO_REUTILIZACION.md) §3). Ficha de Graphiti: versión fijada y hash, licencia, Python, Neo4j efectivo, clientes Ollama de generación y embeddings, reranking, rutas de todas las solicitudes (ninguna externa). Estructuras semánticas del contrato y sus validadores. |
-| B02 | Corte vertical real con Qwen 2.5 7B local: entidades, identidades, relaciones dirigidas, atributos, eventos, tiempo, evidencia y etiquetas en castellano desde fragmentos auténticos. Telemetría y lote completo, incluidos errores. Informe de compatibilidad. |
+| B01 | Lo ejecutó el organizador por orden del propietario: contrato (`contracts/`) y ficha de Graphiti ([`VIABILIDAD_GRAPHITI.md`](VIABILIDAD_GRAPHITI.md)). Desde su aprobación eres dueño de la parte semántica del contrato. |
+| B02 | [`ENCARGO_EQUIPO_A_B02.md`](ENCARGO_EQUIPO_A_B02.md): corte vertical real con Qwen 2.5 7B local, lista exacta de módulos de la V3 reutilizados y retirados, e informe de compatibilidad. |
 | B03 | Diagnóstico si B lo pide. No calificas tu motor. |
 | B04, B05 | Solo las correcciones y capacidades autorizadas tras H1; congelar el motor y sus dependencias con lock; documentación del núcleo. |
 | B10 | Lista de piezas antiguas a desactivar y documentación final del núcleo. |
 
 ## 3. Reglas específicas
 
-- **Trabajas solo en** `engine/` y en la parte semántica de `contracts/`.
+- **Trabajas solo en** `engine/`. La parte semántica de `contracts/` es tuya, pero se cambia por petición en una PR aparte (`CONTRATO.md` §4).
 - Usa la **API pública** de la biblioteca. No copies repositorios, no mantengas un fork, no dependas de métodos privados como única vía, no modifiques el código upstream.
 - **Los candidatos de Graphiti no son hechos.** Su almacenamiento queda aislado por bóveda y versión; publicar es cosa del escritor de B.
 - **Nada específico de una obra:** ni perfiles, ni glosarios, ni tipos o predicados cerrados como condición de admisión, ni ejemplos de libros en los prompts.

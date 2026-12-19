@@ -1,6 +1,6 @@
 # Contrato — requisitos obligatorios
 
-**Estado:** propuesto en B00; pendiente de aprobación del propietario. **Versión:** 1.0-b00.
+**Estado:** aprobado con B00 (DO-07); actualizado en B01, pendiente de aprobación. **Versión:** 1.1-b01.
 
 Este documento **no repite** el texto del documento de origen. Asigna un identificador a cada requisito obligatorio, indica dónde está su texto normativo y fija cómo se resuelven los conflictos y los cambios. Las revisiones, PR e informes citan estos identificadores.
 
@@ -9,7 +9,7 @@ Este documento **no repite** el texto del documento de origen. Asigna un identif
 El **documento de origen**, [`S9-Knowledge_Hoja_de_ruta_y_contrato_dos_equipos_v1.md`](S9-Knowledge_Hoja_de_ruta_y_contrato_dos_equipos_v1.md) (en adelante, «v1»), es la **única fuente de requisitos** (v1, preámbulo). En caso de conflicto prevalece, por este orden:
 
 1. Las **decisiones del propietario** registradas como «Aprobada» en [`DECISIONES_TECNICAS.md`](DECISIONES_TECNICAS.md), mientras no se hayan incorporado a una versión nueva de v1.
-2. **v1**, y el encargo de dirección del 19-12-2026 en lo que v1 no regula. El encargo es la instrucción del propietario al organizador; no está versionado en el repositorio, y su contenido normativo se recoge como DO-01 a DO-06 y REQ-23 a REQ-26.
+2. **v1**, y el encargo de dirección del 19-12-2026 en lo que v1 no regula. El encargo es la instrucción del propietario al organizador; no está versionado en el repositorio, y su contenido normativo se recoge como DO-01 a DO-06 y REQ-23 a REQ-26. Las órdenes posteriores (aprobación de B00, ratificación de criterios y orden de B01, 19-12-2026) se recogen como DO-07 a DO-09 y en las resoluciones de `DECISIONES_TECNICAS.md` §4.
 3. **Este documento** (identificadores y control de cambios).
 4. Los documentos derivados. Cada uno **concreta** v1 en su materia y es la referencia operativa para el detalle que v1 no fija; **nunca puede contradecir a v1**. Si diverge, prevalece v1 y el derivado se corrige:
 
@@ -19,9 +19,10 @@ El **documento de origen**, [`S9-Knowledge_Hoja_de_ruta_y_contrato_dos_equipos_v
 | Umbrales y condiciones de aceptación (concreción de v1 §8.3) | [`CRITERIOS_DE_ACEPTACION.md`](CRITERIOS_DE_ACEPTACION.md) |
 | Propiedad de archivos y componentes | [`RESPONSABILIDADES.md`](RESPONSABILIDADES.md) |
 | Bloques, orden, entregables y revisiones | [`PLAN_DE_BLOQUES.md`](PLAN_DE_BLOQUES.md) |
-| Metodología de prueba, corpus y gold | [`PLAN_DE_PRUEBAS.md`](PLAN_DE_PRUEBAS.md) |
+| Metodología de prueba y de evaluación, corpus y gold | [`PLAN_DE_PRUEBAS.md`](PLAN_DE_PRUEBAS.md) |
 | CI y protecciones de `main` | [`PLAN_DE_CI.md`](PLAN_DE_CI.md) |
-| Esquemas ejecutables del contrato | `contracts/` (se crea en B01; prevalece sobre la prosa en los nombres de campo) |
+| Contrato ejecutable: DTO, esquemas, interfaces, validación y errores | [`contracts/`](../contracts/README.md) (prevalece sobre la prosa en nombres de campo y reglas de validación) |
+| Encargos de bloque de cada equipo | `ENCARGO_EQUIPO_A_B02.md` y `ENCARGO_EQUIPO_B_B02.md` |
 
 Los demás documentos (hoja de ruta, arquitectura, guías, inventario, estado) son **explicativos**. Si contradicen una fuente normativa, prevalece la fuente y el documento explicativo se corrige.
 
@@ -61,7 +62,7 @@ Conforme a v1 (preámbulo), los cambios aprobados por el propietario se incorpor
 | REQ-23 | La versión anterior se archiva en `legacy/v3/` con el historial completo, y `main` no arrastra código activo del motor anterior. | `PLAN_DE_BLOQUES.md` B00 |
 | REQ-24 | CI en cinco grupos, ejecución solo de lo aplicable y un único control obligatorio estable; sin benchmarks con modelos reales en cada commit. | `PLAN_DE_CI.md` |
 | REQ-25 | Cada bloque pasa una revisión independiente antes de cerrarse, sin auditorías completas repetidas. | `PLAN_DE_BLOQUES.md` §4 |
-| REQ-26 | Las ramas `equipo-a/motor` y `equipo-b/integracion` parten del mismo commit, una vez aprobados B00 y B01. | `PLAN_DE_BLOQUES.md` §3 (nombres pendientes de DP-02) |
+| REQ-26 | Las ramas `equipo-a/motor` y `equipo-b/integracion` parten del mismo commit, una vez aprobados B00 y B01. | `PLAN_DE_BLOQUES.md` §3 (nombres según DP-02) |
 
 ## 4. Control de cambios
 

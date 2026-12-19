@@ -19,13 +19,14 @@
 | `docs/` (todo) | Organizador | Propietario | Los equipos proponen cambios por PR; `docs/GUIA_EQUIPO_*.md` los mantiene el organizador |
 | `docs/S9-Knowledge_Hoja_de_ruta_y_contrato_dos_equipos_v1.md` | Propietario | — | Inmutable (`CONTRATO.md` §1) |
 | `.github/` (CI, scripts, dependabot) | Organizador | El equipo afectado | Cada equipo puede proponer pasos de su grupo |
-| `contracts/` estructuras semánticas (menciones, entidades, afirmaciones, eventos, temporalidad, evidencia y estados) y sus validadores | **A** | B | Un único materializador por cambio |
-| `contracts/` origen (`SourceChunk`) y recibo de escritura | **B** | A | |
-| `engine/` | **A** | Organizador; B en la interfaz | Incluye el manifiesto de dependencias y las pruebas unitarias del motor |
+| `contracts/s9k_contrato/conocimiento.py`, `motor.py` y `validacion.py` (salida semántica, interfaz del motor y validación común) | **A** | B | Un único materializador por cambio (`CONTRATO.md` §4) |
+| `contracts/s9k_contrato/fuente.py`, `ejecucion.py`, `publicacion.py`, `proveedores.py` y `web.py` (entrada, ejecución, escritor, proveedores y vistas) | **B** | A | |
+| `contracts/s9k_contrato/version.py`, `ids.py`, `comun.py`, `errores.py`, `__init__.py`, `contracts/herramientas/`, `contracts/tests/`, `contracts/README.md`, `pyproject.toml`, `requirements.txt` y `pytest.ini` | Organizador | A y B | Lo común. `esquemas/` y `ejemplos/` se generan; nadie los edita a mano |
+| `engine/` | **A** | Organizador; B en la interfaz | Incluye el manifiesto de dependencias, las pruebas unitarias del motor y sus informes de bloque |
 | `integration/` (lectura, multimodal, normalización, worker, cola, puerto IA, escritor, ledger, migraciones) | **B** | Organizador; A en el adaptador del motor | |
 | `web/` | **B** | Organizador | |
 | `deploy/` | **B** | Organizador | |
-| `evaluation/` (evaluador, manifiestos, hashes e informes) | **B** | Organizador | A no accede al material reservado |
+| `evaluation/` (evaluador, formato del gold, manifiestos, hashes, `BASELINE.md` e informes) | **B** | Organizador | A no accede al material reservado. `BASELINE.md` y `manifiestos/linea-base-2026-12-17.sha256` los creó el organizador en B01 y pasan a B |
 | Material de evaluación reservado (fuera del repo) | **B** | — | Nunca se versiona ni se entrega a A |
 | `legacy/v3/` | Organizador | — | Solo lectura; nadie lo edita |
 
@@ -36,7 +37,8 @@ R = responsable de ejecutar · A = aprueba · C = consultado · I = informado
 | Bloque | Organizador | Equipo A | Equipo B | Propietario |
 |---|---|---|---|---|
 | B00 | R | I | I | A |
-| B01 | C, revisa | R (semántica) | R (origen, evaluador, línea base) | A |
+| B01 | R (por orden del propietario) | I | I | A |
+| Preparación paralela a B02 | Revisa | — | R | I |
 | B02 | Revisa | R | C (interfaz) | I |
 | B03 / H1 | Revisa | C (diagnóstico) | R | A |
 | B04, B05 | Revisa | R | C | I |
@@ -44,3 +46,17 @@ R = responsable de ejecutar · A = aprueba · C = consultado · I = informado
 | B08 | Revisa | C | R | A (autoriza VM105) |
 | B09 / H2 | Revisa | C | R | A |
 | B10 | Revisa | R (documentación del núcleo) | R (retirada) | A |
+
+## 4. Accesos por equipo (inventario de accesos, v1 §7 P1)
+
+Ningún acceso implica credenciales en el repositorio. Las credenciales se entregan fuera de él y nunca por la línea de órdenes.
+
+| Recurso | Equipo A | Equipo B | Organizador |
+|---|---|---|---|
+| Repositorio | Su rama y su worktree | Su rama y su worktree | `main` por PR, protecciones y etiquetas |
+| API de Ollama (servidor de IA) | Solo consumo, con presupuesto (DP-15) | Solo consumo | Lectura de inventario |
+| Material de calibración | Como `SourceChunk` entregados por B | Completo | Completo |
+| Material reservado, gold y emparejamientos de diciembre | **Ninguno** | Custodia | Lectura para auditar |
+| VM105 (instalación y Neo4j) | Ninguno | Lectura hasta B08; escritura solo con autorización en B08 y B10 | Ninguno sin autorización |
+| Nextcloud | Ninguno | Lectura (rclone en solo lectura) desde B06 | Ninguno |
+| Router, VM104 e hipervisor | Ninguno | Ninguno | Ninguno |

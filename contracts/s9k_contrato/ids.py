@@ -6,6 +6,9 @@ de otra bóveda es reconocible sin consultar nada, y el validador lo rechaza
 (aislamiento, REQ-08).
 
 Formato: ``<prefijo>:<vault_id>:<32 hex>``.
+
+Mismo principio que `legacy/v3/data-engine/app/knowledge_v3/multimodal/ids.py@v3-archivada`
+(SHA-256 de un material canónico); diseño nuevo que añade la bóveda al id.
 """
 from __future__ import annotations
 

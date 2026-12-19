@@ -37,7 +37,12 @@ class Etiqueta(Modelo):
 
 
 class PrivacyClass(StrEnum):
-    """Clase de privacidad de un documento. `reservado` nunca sale a un proveedor externo."""
+    """Clase de privacidad de un documento. `reservado` nunca sale a un proveedor externo.
+
+    Sustituye a `PrivacyClass` y `allows_external_providers` de
+    `legacy/v3/data-engine/app/knowledge_v3/contracts/source_asset.py@v3-archivada`:
+    la decisión pasa a una sola función, `proveedores.puede_enviar`.
+    """
 
     publico = "publico"
     privado = "privado"
