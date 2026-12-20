@@ -277,3 +277,29 @@ def test_sujeto_omitido_del_propio_verbo_y_no_del_clitico_de_otro_verbo():
     # Con el sujeto omitido de «fue» en la cadena, se usa ese y se publica.
     c = expulsada([["Irene Valdés", "le", "fue"]])
     assert es_publicable(c.decision)
+
+
+def test_atributo_de_copula_en_la_cadena_del_sujeto_no_es_objeto():
+    # «fue la jefa»: la descripción es la clasificación del sujeto (misma cadena), no otra entidad.
+    texto = "Irene Valdés fue la jefa."
+    arbol = {"fue": ("jefa", "cop"), "la": ("jefa", "det"), "Irene": ("jefa", "nsubj"), "Valdés": ("Irene", "flat")}
+    r = [("afirmacion", "fue la jefa", {"s": "Irene Valdés", "p": "fue", "v": "jefa", **F})]
+    lote = _lote(texto, [["Irene Valdés", "la jefa"]], [("Irene Valdés", "PER")], r, arbol)
+    [c] = [c for c in lote.claims if c.object_value is not None or c.object_entity_id is not None]
+    assert c.object_entity_id is None and c.object_value.original_text == "jefa"
+
+
+def test_clitico_de_un_verbo_cuyo_sujeto_es_de_la_cadena_sostiene_el_sujeto():
+    # «Valdés se presentó … y fue expulsada»: el «se» es de un verbo con sujeto de la misma cadena.
+    texto = "Irene Valdés nació en Lugarna. Valdés se presentó ante los jueces y fue expulsada de la Compañía Blanca."
+    arbol = {("Valdés", 1): ("presentó", "nsubj"), "se": ("presentó", "obj")}
+    r = [("afirmacion", "fue expulsada de", {"s": "Irene Valdés", "p": "expulsada de", "o": "Compañía Blanca", **F})]
+    ch = fragmento(texto)
+    doc = documento_stanza(texto, entidades=[("Irene Valdés", "PER"), ("Lugarna", "LOC"), ("Compañía Blanca", "ORG")],
+                           cadenas=[["Irene Valdés", ("Valdés", 1), "se"]], pronombres={"se"},
+                           verbos={"nació", "presentó", "fue"}, upos=UPOS, arbol=arbol)
+    lote = ejecutar([ch], GeneradorFalso(E, r), VerificadorFalso(), documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    c = next(c for c in lote.claims if c.predicate.label_es == "expulsada de")
+    assert c.decision.reason_code != "referente_por_complemento_de_otro_verbo"
+    assert c.subject_id is not None
