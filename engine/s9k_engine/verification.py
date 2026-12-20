@@ -38,8 +38,13 @@ alguna designa otra. Compartir profesión, especie, lugar o un nombre no basta. 
 Responde solo JSON con un veredicto por id (misma|distinta|insuficiente), sin explicaciones: {"p1":"insuficiente"}"""
 
 
-def _esquema(validos: set[str]) -> dict:
-    return {"type": "object", "additionalProperties": {"type": "string", "enum": sorted(validos)}}
+def _esquema(validos: set[str], ids: list[str]) -> dict:
+    """Ronda 5 (defecto «respuesta incompleta»): cada id pedido es una propiedad
+    obligatoria y no se admite ninguna otra. Con salida estructurada, el proveedor
+    no puede omitir un elemento ni inventar ids."""
+    enum = {"type": "string", "enum": sorted(validos)}
+    return {"type": "object", "properties": {i: enum for i in ids}, "required": list(ids),
+            "additionalProperties": False}
 
 
 @dataclass
@@ -151,9 +156,25 @@ def verificar(elementos: list[Elemento], verificador: GenerativeModel | None, pr
     if verificador is None:
         r.incidencias.append(("verificador_no_disponible", False, ""))
         return r
+    ausentes = _ronda(elementos, verificador, privacidad, identidad, max_tokens, cache, ambito, validos, r)
+    if ausentes:
+        # Un id sin respuesta se pide una vez más, solo él. Si sigue sin respuesta, es
+        # trabajo no ejecutado (pendiente y reintentable), no un «no comprobado» silencioso.
+        r.incidencias.append(("verificacion_respuesta_incompleta", True, ""))
+        faltan = _ronda([e for e in elementos if e.id_local in ausentes], verificador, privacidad, identidad,
+                        max_tokens, cache, ambito, validos, r)
+        r.no_ejecutados.update(faltan)
+    return r
+
+
+def _ronda(elementos, verificador, privacidad, identidad, max_tokens, cache, ambito, validos, r: Resultado) -> set[str]:
+    """Una pasada de peticiones. Devuelve los ids que la respuesta omitió."""
+    from .langextract_adapter import generar_con_cache
+    ausentes: set[str] = set()
     for lote, prompt in _peticiones(elementos):
         req = GenerationRequest(system=SISTEMA_IDENTIDAD if identidad else SISTEMA_SOPORTE, prompt=prompt,
-                                json_schema=_esquema(validos), max_tokens=max_tokens, temperature=0, privacy=privacidad)
+                                json_schema=_esquema(validos, [e.id_local for e in lote]), max_tokens=max_tokens,
+                                temperature=0, privacy=privacidad)
         t = time.monotonic()
         try:
             res, reutilizada, clave = generar_con_cache(verificador, req, cache, ambito)
@@ -190,6 +211,5 @@ def verificar(elementos: list[Elemento], verificador: GenerativeModel | None, pr
             vs = vistos.get(i_local, [])
             if len(vs) == 1 and vs[0] in validos:
                 r.veredictos[i_local] = vs[0]
-        if len([x for x in vistos if x in pedidos]) < len(pedidos):
-            r.incidencias.append(("verificacion_respuesta_incompleta", True, ""))
-    return r
+        ausentes |= {i for i in pedidos if i not in vistos}
+    return ausentes

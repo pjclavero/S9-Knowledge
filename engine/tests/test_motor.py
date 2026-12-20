@@ -6,6 +6,8 @@ es una puntuación: estas pruebas no miden calidad semántica.
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from s9k_contrato.comun import Etiqueta, PrivacyClass
@@ -151,15 +153,23 @@ def test_t02_f_sin_verificador_o_cita_de_solo_nombres_no_se_publica():
     assert sin.claims and not any(es_publicable(c.decision) for c in sin.claims + sin.entities)
     assert sin.outcome == BatchOutcome.completo_sin_hechos
     assert any(i.code == "verificador_no_disponible" for i in sin.issues)
-    # Con verificador que dice «sustenta» a todo, la cita de solo nombres sigue bloqueada,
-    # y un elemento sin respuesta individual queda no comprobado.
-    omite = VerificadorFalso(lambda el: None if "llegó a" in el["proposicion"] else "sustenta")
-    con = ejecutar([ch], GeneradorFalso(e, r), omite)
+    # Con verificador que dice «sustenta» a todo, la cita de solo nombres sigue bloqueada.
+    con = ejecutar([ch], GeneradorFalso(e, r), VerificadorFalso())
     sin_violaciones(con, ch)
     aliada = next(c for c in con.claims if c.predicate.code == "es_aliada_de")
     llego = next(c for c in con.claims if c.predicate.code == "llego_a")
     assert aliada.decision.reason_code == "evidencia_solo_nombres" and not es_publicable(aliada.decision)
-    assert llego.decision.support.verdict.value == "no_comprobado" and not es_publicable(llego.decision)
+    assert llego.decision.support.verdict.value == "sustenta"
+    # Ronda 5: un elemento sin respuesta individual se vuelve a pedir una vez; si sigue sin
+    # respuesta es trabajo no ejecutado: el fragmento queda pendiente, nada publicado (no un
+    # «completo sin hechos» silencioso).
+    omite = VerificadorFalso(lambda el: None if "llegó a" in el["proposicion"] else "sustenta")
+    falta = ejecutar([ch], GeneradorFalso(e, r), omite)
+    sin_violaciones(falta, ch)
+    assert falta.chunk_ids_pending == [ch.chunk_id] and falta.outcome != BatchOutcome.completo_sin_hechos
+    assert not any(es_publicable(x.decision) for x in falta.claims + falta.entities)
+    pedidas = [json.loads(p.prompt) for p in omite.peticiones if "identidad" not in (p.system or "")]
+    assert [len(c["elementos"]) for c in pedidas][-1] == 1          # reintento: solo el ausente
 
 
 def test_t02_g_solo_proveedor_del_contrato_y_privacidad(monkeypatch):

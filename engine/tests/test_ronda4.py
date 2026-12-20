@@ -161,14 +161,18 @@ def test_verificacion_compacta_citas_compartidas_y_respuesta_por_id():
     ver = Duplica()
     lote = ejecutar([ch], GeneradorFalso(ent("Irene Valdés", "Montefrío", "Lugarna"), r), ver)
     sin_violaciones(lote, ch)
-    [p] = [p for p in ver.peticiones if "identidad" not in (p.system or "")]
+    p, *reintento = [p for p in ver.peticiones if "identidad" not in (p.system or "")]
     carga = json.loads(p.prompt)
     assert list(carga["citas"].values()) == [texto]                  # una sola vez para todos los elementos
     assert all(e["citas"] == ["1"] for e in carga["elementos"])
     assert "nota" not in p.system and '{"c1":"sustenta"' in p.system
-    assert p.json_schema["additionalProperties"]["enum"] == ["no_sustenta", "parcial", "sustenta"]
-    for c in lote.claims:                                             # omitido o duplicado = no comprobado
-        assert c.decision.support.verdict.value == "no_comprobado" and not es_publicable(c.decision)
+    # Ronda 5: cada id pedido es obligatorio y no se admite otro.
+    ids = [e["id"] for e in carga["elementos"]]
+    assert p.json_schema["required"] == ids and p.json_schema["additionalProperties"] is False
+    assert all(p.json_schema["properties"][i]["enum"] == ["no_sustenta", "parcial", "sustenta"] for i in ids)
+    # El omitido («fundó») se vuelve a pedir solo; sigue omitido: el fragmento queda pendiente.
+    assert [len(json.loads(x.prompt)["elementos"]) for x in reintento] == [1]
+    assert lote.chunk_ids_pending == [ch.chunk_id] and not any(es_publicable(c.decision) for c in lote.claims)
     assert any(i.code == "verificacion_respuesta_incompleta" for i in lote.issues)
 
 
