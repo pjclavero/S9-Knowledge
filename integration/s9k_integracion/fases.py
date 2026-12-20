@@ -1,0 +1,245 @@
+"""Orquestador de fases: Stanza y el modelo generativo nunca cargados a la vez (orden del propietario, 20-12, §2).
+
+Un trabajo se ejecuta en dos procesos, cada uno con su reserva del coordinador (`recursos.py`):
+
+1. **Fase 1, `stanza_coref`**: lectura, OCR si corresponde y análisis de Stanza con correferencia por
+   grupos de fragmentos (`motor.analizar`, mismas ventanas que `process`). El análisis versionado se
+   guarda en el almacén operativo del trabajo; el proceso termina y la memoria de Stanza se libera
+   con él. El coordinador no admite esta fase mientras haya un modelo generativo del producto
+   cargado en Ollama (`/api/ps`) o una fase LLM viva.
+2. **Fase 2, `fase_llm`**: lectura (el OCR sale de su reanudación), pasadas generativas con
+   `process(..., analisis_precalculado=…)` sin cargar Stanza, Sentence Transformers, identidad,
+   verificación y consolidación. `keep_alive` corto: Ollama libera el modelo solo; si lo cargó este
+   trabajo y nadie lo usó después, se libera al terminar (`liberar_si_propio`).
+
+**Reanudación por etapa:**
+- un grupo con análisis válido en el almacén no se reanaliza;
+- una respuesta del modelo ya obtenida no se pide otra vez (punto de control en `almacén/llm`);
+- el OCR por página tiene su propia reanudación.
+
+**Limpieza:** los intermedios son datos operativos temporales, no copias de seguridad.
+- Al terminar bien la fase 2 se borran, o se marcan con la retención configurada.
+- `limpiar` retira los marcados y vencidos.
+- Un trabajo que no terminó conserva sus intermedios para continuar.
+
+Uso:
+
+    python -m s9k_integracion.fases ejecutar --almacen DIR --resultados DIR [--keep-alive 5m] -- <opciones de la comprobación>
+    python -m s9k_integracion.fases limpiar --raiz DIR
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Sequence
+
+from .recursos import TIPOS, Coordinador, Ollama, desde_entorno, ejecutar as ejecutar_reservado, memoria_disponible_mib
+
+MARCA_COMPLETADO = "completado.json"
+
+
+class Almacen:
+    """Almacén operativo de un trabajo: `analisis/<clave>.json` (fase 1) y `llm/` (punto de control, fase 2)."""
+
+    def __init__(self, raiz: Path) -> None:
+        self.raiz = Path(raiz)
+        self.raiz.mkdir(parents=True, exist_ok=True)
+        (self.raiz / "analisis").mkdir(exist_ok=True)
+
+    @staticmethod
+    def clave(chunks: Sequence[Any], ventana: int, correferencia: bool) -> str:
+        """Identidad del grupo: fragmentos (id, revisión, hash, fragmentación, posiciones, idioma, texto) y
+        configuración lingüística. Otro texto u otra configuración = otra clave (nunca se mezcla)."""
+        h = hashlib.sha256()
+        for c in sorted(chunks, key=lambda c: c.chunk_id):
+            h.update(json.dumps([c.vault_id, c.chunk_id, c.document_revision, c.source_hash, c.chunking_version,
+                                 c.char_start, c.char_end, c.language,
+                                 hashlib.sha256(c.text.encode("utf-8")).hexdigest()]).encode())
+        h.update(json.dumps([int(ventana), bool(correferencia)]).encode())
+        return h.hexdigest()
+
+    def ruta(self, chunks: Sequence[Any], ventana: int, correferencia: bool) -> Path:
+        return self.raiz / "analisis" / f"{self.clave(chunks, ventana, correferencia)}.json"
+
+    def guardar(self, chunks: Sequence[Any], ventana: int, correferencia: bool, documento: dict) -> Path:
+        destino = self.ruta(chunks, ventana, correferencia)
+        tmp = destino.with_suffix(".tmp")
+        tmp.write_text(json.dumps(documento, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(destino)
+        return destino
+
+    def analisis(self, chunks: Sequence[Any], ventana: int, correferencia: bool = True) -> dict | None:
+        """El análisis guardado del grupo (lo valida el motor de A al usarlo) o None si no existe."""
+        r = self.ruta(chunks, ventana, correferencia)
+        return json.loads(r.read_text(encoding="utf-8")) if r.exists() else None
+
+
+def modelos_cargados_al_inicio(a: argparse.Namespace) -> list[str] | None:
+    """Modelos residentes al empezar la fase LLM (para saber después si los cargó este trabajo)."""
+    url = os.environ.get("S9K_OLLAMA_URL")
+    if a.simulado or not url:
+        return None
+    try:
+        return [m["name"] for m in Ollama(url).cargados()]
+    except Exception:  # noqa: BLE001 - sin poder saberlo, al final no se libera nada (se espera al vencimiento)
+        return None
+
+
+def segundos_keep_alive(valor: str) -> float:
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([smh]?)\s*", str(valor))
+    if not m:
+        raise ValueError(f"keep_alive no reconocido: {valor!r}")
+    return float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[m.group(2)]
+
+
+def _instante(iso: str) -> float:
+    iso = re.sub(r"(\.\d{6})\d+", r"\1", iso)          # Ollama da nanosegundos
+    return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+
+
+def liberar_si_propio(ollama: Any, modelo: str, *, presente_al_inicio: list[str] | None, fin_ultima_llamada: float | None,
+                      keep_alive_s: float, otras_fases_llm: bool, tolerancia_s: float = 15.0) -> str:
+    """Libera `modelo` solo si es seguro saber que lo cargó este trabajo y que nadie lo ha usado después.
+
+    Ollama no dice quién usa un modelo. Se libera únicamente si:
+    1. se sabe que NO estaba cargado al empezar la fase (`presente_al_inicio` conocido y sin él);
+    2. no hay otra fase LLM del producto viva;
+    3. su vencimiento (`expires_at`) coincide, con tolerancia, con fin de nuestra última llamada +
+       nuestro `keep_alive`: una petición posterior de otro cliente lo habría movido.
+    En cualquier otro caso se espera al vencimiento (Ollama lo libera solo). Devuelve la decisión.
+    """
+    if presente_al_inicio is None or fin_ultima_llamada is None:
+        return "sin_datos_suficientes_se_espera_al_vencimiento"
+    if modelo in presente_al_inicio:
+        return "cargado_antes_de_la_fase_no_se_toca"
+    if otras_fases_llm:
+        return "otra_fase_llm_activa"
+    actual = next((m for m in ollama.cargados() if m["name"] == modelo), None)
+    if actual is None:
+        return "ya_no_cargado"
+    if not actual.get("expires_at"):
+        return "sin_vencimiento_se_espera"
+    if abs(_instante(actual["expires_at"]) - (fin_ultima_llamada + keep_alive_s)) > tolerancia_s:
+        return "uso_posterior_ajeno_se_espera_al_vencimiento"
+    ollama.liberar(modelo)
+    return "liberado"
+
+
+def cerrar_almacen(almacen: Path, retencion_s: float, ahora: float | None = None) -> str:
+    """Trabajo terminado bien: borra sus intermedios (0), los marca para borrar (N s) o los conserva (<0)."""
+    if retencion_s < 0:
+        return "conservados"
+    if retencion_s == 0:
+        shutil.rmtree(almacen, ignore_errors=True)
+        return "borrados"
+    (Path(almacen) / MARCA_COMPLETADO).write_text(json.dumps({"borrar_desde": (ahora or time.time()) + retencion_s}))
+    return "marcados"
+
+
+def limpiar(raiz: Path, ahora: float | None = None) -> list[str]:
+    """Borra los almacenes marcados como completados cuya retención ha vencido. Nunca uno sin marca."""
+    ahora = ahora or time.time()
+    borrados = []
+    for d in sorted(Path(raiz).iterdir()) if Path(raiz).exists() else []:
+        m = d / MARCA_COMPLETADO
+        if d.is_dir() and m.exists() and json.loads(m.read_text())["borrar_desde"] <= ahora:
+            shutil.rmtree(d, ignore_errors=True)
+            borrados.append(d.name)
+    return borrados
+
+
+def otras_fases_llm_vivas() -> bool:
+    """¿Hay en el coordinador otra reserva que use el modelo generativo? Si no se puede saber: sí."""
+    if not os.environ.get("S9K_RECURSOS_DIR"):
+        return False
+    try:
+        propio = os.environ.get("S9K_RESERVA_TICKET")
+        return any(TIPOS[r["tipo"]].usa_llm and str(r["ticket"]) != propio for r in desde_entorno().estado()["reservas"])
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def tras_fase_llm(a: argparse.Namespace, estado_trabajo: str, traza: Any, al_inicio: list[str] | None,
+                  otras_fases_llm: bool | None = None) -> dict:
+    """Cierre de la fase 2: liberar el modelo si procede y limpiar los intermedios si terminó bien."""
+    out: dict[str, Any] = {"estado_trabajo": estado_trabajo}
+    if otras_fases_llm is None:
+        otras_fases_llm = otras_fases_llm_vivas()
+    url = os.environ.get("S9K_OLLAMA_URL")
+    if a.liberar_llm and not a.simulado and url:
+        enviadas = [r for r in traza.llamadas if r.estado == "enviada"]
+        fin = _instante(enviadas[-1].momento) if enviadas else None
+        try:
+            out["liberacion_llm"] = liberar_si_propio(Ollama(url), a.modelo, presente_al_inicio=al_inicio,
+                                                      fin_ultima_llamada=fin, keep_alive_s=segundos_keep_alive(a.keep_alive),
+                                                      otras_fases_llm=otras_fases_llm)
+        except Exception as exc:  # noqa: BLE001 - si no se puede comprobar, se espera al vencimiento
+            out["liberacion_llm"] = f"no_comprobable_se_espera: {type(exc).__name__}"
+    out["intermedios"] = (cerrar_almacen(a.almacen, a.retener_intermedios_s) if estado_trabajo == "completo"
+                          else "conservados_para_continuar")
+    return out
+
+
+def _resumen(directorio: Path) -> dict:
+    r = directorio / "resumen.json"
+    return json.loads(r.read_text()) if r.exists() else {}
+
+
+def orquestar(coord: Coordinador, opciones: list[str], *, almacen: Path, resultados: Path, keep_alive: str = "5m",
+              retener_s: float = 0.0, python: str = sys.executable) -> dict:
+    """Fase 1 y fase 2 en procesos distintos, cada una con su reserva; el coordinador decide cuándo."""
+    base = [python, "-m", "s9k_integracion.comprobacion", *opciones, "--almacen", str(almacen)]
+    informe: dict[str, Any] = {}
+    m0 = memoria_disponible_mib()
+    t = time.time()
+    rc1 = ejecutar_reservado(coord, "stanza_coref", [*base, "--fase", "analisis", "--resultados", str(resultados / "fase1")],
+                             etiqueta="fase 1 (Stanza)")
+    time.sleep(1.0)
+    informe["fase1"] = {"rc": rc1, "segundos": round(time.time() - t, 1), "memoria_disponible_antes_mib": m0,
+                        "memoria_disponible_despues_mib": memoria_disponible_mib(),
+                        "resumen": _resumen(resultados / "fase1")}
+    if rc1 != 0:
+        return informe
+    t = time.time()
+    rc2 = ejecutar_reservado(coord, "fase_llm", [*base, "--fase", "llm", "--keep-alive", keep_alive, "--liberar-llm",
+                                                 "--reanudacion", str(almacen / "llm"),
+                                                 "--retener-intermedios-s", str(retener_s),
+                                                 "--resultados", str(resultados / "fase2")], etiqueta="fase 2 (LLM)")
+    informe["fase2"] = {"rc": rc2, "segundos": round(time.time() - t, 1), "resumen": _resumen(resultados / "fase2")}
+    return informe
+
+
+def _main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Trabajo en dos fases (Stanza / modelo generativo)")
+    sub = ap.add_subparsers(dest="orden", required=True)
+    ej = sub.add_parser("ejecutar")
+    ej.add_argument("--almacen", type=Path, required=True)
+    ej.add_argument("--resultados", type=Path, required=True)
+    ej.add_argument("--keep-alive", default="5m")
+    ej.add_argument("--retener-intermedios-s", type=float, default=0.0)
+    ej.add_argument("resto", nargs=argparse.REMAINDER)
+    li = sub.add_parser("limpiar")
+    li.add_argument("--raiz", type=Path, required=True)
+    a = ap.parse_args(argv)
+    if a.orden == "limpiar":
+        print(json.dumps({"borrados": limpiar(a.raiz)}, ensure_ascii=False))
+        return 0
+    resto = a.resto[1:] if a.resto[:1] == ["--"] else a.resto
+    a.resultados.mkdir(parents=True, exist_ok=True)
+    inf = orquestar(desde_entorno(), resto, almacen=a.almacen, resultados=a.resultados, keep_alive=a.keep_alive,
+                    retener_s=a.retener_intermedios_s)
+    (a.resultados / "orquestacion.json").write_text(json.dumps(inf, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps({k: {"rc": v["rc"], "segundos": v["segundos"]} for k, v in inf.items()}, ensure_ascii=False))
+    return max(v["rc"] for v in inf.values())
+
+
+if __name__ == "__main__":
+    sys.exit(_main())

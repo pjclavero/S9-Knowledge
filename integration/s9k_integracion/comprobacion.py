@@ -61,6 +61,7 @@ from .fragmentacion import fragmentar
 from .politica import PoliticaSalida, mas_restrictiva
 from .proveedores import construir_proveedores
 from .simulacion import GenerativoSimulado
+from . import fases as fases_mod
 from .trazas import RECHAZADA_POR_PRESUPUESTO, Presupuesto, RespuestasPersistentes, Traza, con_tarea
 
 MOTOR_POR_DEFECTO = "s9k_engine:crear_motor"
@@ -147,12 +148,14 @@ def estado_de_fase(batch: KnowledgeBatch | None, chunk_ids: Sequence[str], recha
             "defectos_del_motor": []}
 
 
-def ejecutar(motor: KnowledgeEngine, chunks: Sequence[SourceChunk], contexto: EngineContext) -> ResultadoComprobacion:
+def ejecutar(motor: KnowledgeEngine, chunks: Sequence[SourceChunk], contexto: EngineContext,
+             analisis_precalculado: Any = None) -> ResultadoComprobacion:
     bovedas = {c.vault_id for c in chunks}
     if bovedas != {contexto.vault_id}:
         raise AislamientoBoveda(f"fragmentos de bóvedas {sorted(bovedas)} para el contexto {contexto.vault_id}")
     t0 = time.monotonic()
-    batch = motor.process(list(chunks), contexto)
+    batch = (motor.process(list(chunks), contexto) if analisis_precalculado is None
+             else motor.process(list(chunks), contexto, analisis_precalculado=analisis_precalculado))
     dur = time.monotonic() - t0
     if not isinstance(batch, KnowledgeBatch):
         batch = KnowledgeBatch.model_validate(batch)
@@ -510,6 +513,16 @@ def _argumentos(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--ocr-idiomas", default=None, help="idiomas de Tesseract (p. ej. spa, spa+eng); por defecto, --idioma")
     ap.add_argument("--ocr-procesos", type=int, default=2, help="páginas OCR en paralelo (1-4)")
     ap.add_argument("--ocr-reanudacion", type=Path, default=None, help="directorio de reanudación del OCR por página")
+    ap.add_argument("--fase", choices=("completa", "analisis", "llm"), default="completa",
+                    help="analisis: lectura, OCR y Stanza por grupos, guardado en --almacen, sin modelo generativo; "
+                         "llm: pasadas generativas con el análisis guardado, sin cargar Stanza")
+    ap.add_argument("--almacen", type=Path, default=None,
+                    help="almacén operativo del trabajo (intermedios temporales, fuera del repo; no es copia de seguridad)")
+    ap.add_argument("--retener-intermedios-s", type=float, default=0.0,
+                    help="al terminar bien la fase llm: 0 borra los intermedios ya; N los marca para borrar a los N s; "
+                         "negativo los conserva")
+    ap.add_argument("--liberar-llm", action="store_true",
+                    help="al terminar la fase llm, liberar el modelo si lo cargó este trabajo y nadie lo usó después")
     ap.add_argument("--reanudacion", type=Path, default=None,
                     help="punto de control (fuera del repo): respuestas terminadas y diario de llamadas; "
                          "repetir la misma orden continúa sin repetir llamadas ya hechas")
@@ -566,8 +579,63 @@ def _diagnostico_motor(motor: Any) -> Any:
         return None
 
 
+def _config_linguistica(motor: Any) -> tuple[int, bool]:
+    """Ventana y correferencia del motor: forman parte de la clave del análisis guardado."""
+    cfg = getattr(motor, "config", None)
+    return int(getattr(cfg, "max_caracteres_ventana", 0) or 0), bool(getattr(cfg, "correferencia", True))
+
+
+def _fase_analisis(a: argparse.Namespace, salida: Path, grupos: list[list[SourceChunk]], ventana: int | None,
+                   t_inicio: float) -> int:
+    """Fase 1: análisis de Stanza por grupos, guardado en el almacén; reanuda los grupos ya analizados."""
+    opciones: dict[str, Any] = {"hilos": a.hilos} if a.hilos else {}
+    if ventana:
+        opciones["max_caracteres_ventana"] = ventana
+    motor = cargar_motor(a.motor, **opciones)
+    if not hasattr(motor, "analizar"):
+        raise MotorNoDisponible(f"{a.motor} no ofrece analizar(): no hay fase 1 separada")
+    almacen = fases_mod.Almacen(a.almacen)
+    vent, coref = _config_linguistica(motor)
+    filas, codigo = [], 0
+    for n, chunks in enumerate(grupos, start=1):
+        if not chunks:
+            continue
+        ruta = almacen.ruta(chunks, vent, coref)
+        if ruta.exists():
+            filas.append({"grupo": n, "fragmentos": len(chunks), "estado": "reutilizado", "fichero": ruta.name})
+            continue
+        t = time.monotonic()
+        try:
+            doc = motor.analizar(chunks)
+        except Exception as exc:  # noqa: BLE001 - el grupo queda sin análisis: la fase 2 lo dejará pendiente
+            filas.append({"grupo": n, "fragmentos": len(chunks), "estado": "fallido", "error": type(exc).__name__})
+            codigo = 1
+            continue
+        almacen.guardar(chunks, vent, coref, doc)
+        filas.append({"grupo": n, "fragmentos": len(chunks), "caracteres": sum(len(c.text) for c in chunks),
+                      "analizados": len(doc.get("fragmentos", {})), "ventanas": len(doc.get("ventanas", [])),
+                      "estado": "analizado", "segundos": round(time.monotonic() - t, 2), "rss": rss_mib(),
+                      "fichero": ruta.name})
+    rss_antes = rss_mib()
+    if hasattr(motor, "liberar_modelos"):
+        motor.liberar_modelos()
+    resumen = {"fase": "analisis", "codigo_salida": codigo, "grupos": filas, "ventana": vent, "correferencia": coref,
+               "rss_antes_de_liberar": rss_antes, "rss_tras_liberar_en_proceso": rss_mib(),
+               "diagnostico_motor": _diagnostico_motor(motor), "total_s": round(time.monotonic() - t_inicio, 2)}
+    _escribir(salida / "resumen.json", resumen)
+    print(json.dumps({k: resumen[k] for k in ("fase", "codigo_salida", "grupos", "rss_tras_liberar_en_proceso")},
+                     ensure_ascii=False))
+    return codigo
+
+
 def _main(argv: list[str] | None = None) -> int:
     a = _argumentos(argv)
+    if a.fase != "completa" and a.almacen is None:
+        raise ConfiguracionInvalida(f"--fase {a.fase} necesita --almacen")
+    if a.fase == "analisis":
+        a.simulado = True          # la fase 1 no usa el modelo generativo: ningún proveedor real
+    if a.fase == "llm":
+        os.environ.pop("S9K_STANZA_DIR", None)   # la fase 2 no puede cargar Stanza aunque quisiera
     if not a.simulado and (a.presupuesto_s is None or a.presupuesto_s <= 0):
         raise ConfiguracionInvalida("modo real: --presupuesto-s es obligatorio y positivo")
     salida = _preparar_resultados(a.resultados)
@@ -620,6 +688,10 @@ def _main(argv: list[str] | None = None) -> int:
     todos = [c for cs in chunks_por_doc for c in cs]
     por_id = {c.chunk_id: c for c in todos}
     _jsonl(salida / "01_fragmentos.jsonl", [c.model_dump(mode="json") for c in todos])
+    if a.fase == "analisis":
+        return _fase_analisis(a, salida, chunks_por_doc if not a.un_lote else [todos], ventana_reserva, t_inicio)
+    almacen_llm = fases_mod.Almacen(a.almacen) if a.fase == "llm" else None
+    llm_al_inicio = fases_mod.modelos_cargados_al_inicio(a) if a.fase == "llm" else None
 
     obs = Observador()
     obs.traza = traza
@@ -647,7 +719,8 @@ def _main(argv: list[str] | None = None) -> int:
                                 config_snapshot_id=snapshot, deadline_seconds=a.plazo_s, providers=provs,
                                 lookup=_BusquedaObservada(lookup, obs),
                                 settings=EngineSettings(max_context_tokens=NUM_CTX, max_output_tokens=a.max_salida_tokens))
-            res = ejecutar(motor, chunks, ctx)
+            pre = almacen_llm.analisis(chunks, *_config_linguistica(motor)) if almacen_llm else None
+            res = ejecutar(motor, chunks, ctx, analisis_precalculado=pre)
             (salida / f"lote_fase{n}.json").write_text(res.batch.model_dump_json(indent=2), encoding="utf-8")
             rech = sum(1 for x in traza.llamadas[n0:] if x.estado == RECHAZADA_POR_PRESUPUESTO)
             resultados.append({"fase": n, "documentos": sorted({c.source_ref.vault_path for c in chunks}),
@@ -724,6 +797,8 @@ def _main(argv: list[str] | None = None) -> int:
                                     if respuestas else None),
                "diagnostico_motor": _diagnostico_motor(motor)}
     _escribir(salida / "manifiesto.json", manifiesto)
+    if a.fase == "llm":
+        resumen["cierre_fase_llm"] = fases_mod.tras_fase_llm(a, estado_trabajo, traza, llm_al_inicio)
     _escribir(salida / "resumen.json", resumen)
     print(json.dumps({"codigo_salida": codigo, "estado_trabajo": estado_trabajo, "presupuesto": resumen["presupuesto"],
                       "fases": [{k: r.get(k) for k in ("fase", "outcome", "estado_trabajo", "segundos", "contabilidad",

@@ -1,0 +1,154 @@
+"""Separación Stanza / modelo generativo: coordinador con Ollama, fases, reanudación por etapa y limpieza."""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+
+import pytest
+
+from s9k_integracion import comprobacion, fases
+from s9k_integracion.recursos import Coordinador, Ollama
+
+
+def _coord(tmp_path, cargados):
+    estado = {"v": cargados}
+
+    def ollama():
+        if isinstance(estado["v"], Exception):
+            raise estado["v"]
+        return [{"name": n} for n in estado["v"]]
+
+    c = Coordinador(tmp_path / "cola", capacidad_mib=7000, margen_mib=0, intervalo_s=0.01, memoria=lambda: 10_000,
+                    rss=lambda pids: 0, ollama=ollama, modelos_producto=("qwen2.5:7b",))
+    return c, estado
+
+
+def test_stanza_espera_mientras_el_modelo_del_producto_esta_cargado(tmp_path):
+    c, ollama = _coord(tmp_path, ["qwen2.5:7b"])
+    t = c.solicitar("stanza_coref")
+    assert not c.intentar(t)
+    assert "modelo_generativo_cargado" in c.motivo_llm()
+    ollama["v"] = ["otro-proyecto:3b"]                  # un modelo ajeno no bloquea con la regla «producto»
+    assert c.intentar(t)
+    c.liberar(t)
+    c.bloquean_stanza = "cualquiera"                    # regla prudente: cualquiera bloquea
+    t = c.solicitar("stanza_coref")
+    assert not c.intentar(t)
+    ollama["v"] = []
+    assert c.intentar(t)
+
+
+def test_sin_saber_el_estado_de_ollama_stanza_espera(tmp_path):
+    c, ollama = _coord(tmp_path, ConnectionError("sin red"))
+    t = c.solicitar("stanza_coref")
+    assert not c.intentar(t) and c.motivo_llm().startswith("estado_de_ollama_desconocido")
+    assert c.estado()["servidor_de_modelos"]["accesible"] is False
+
+
+def test_fase_llm_y_stanza_se_excluyen(tmp_path):
+    c, _ = _coord(tmp_path, [])
+    s = c.solicitar("stanza_coref")
+    assert c.intentar(s)
+    llm = c.solicitar("fase_llm")
+    assert not c.intentar(llm)                          # cabe en memoria, pero Stanza está viva
+    c.liberar(s)
+    assert c.intentar(llm)
+    s2 = c.solicitar("stanza_coref")
+    assert not c.intentar(s2)                           # y al revés: la fase LLM puede cargar el modelo
+    est = c.estado()
+    assert est["servidor_de_modelos"]["stanza_admitible"] is True and est["salud_hipervisor"]["disponible"] is False
+
+
+class OllamaFalso:
+    def __init__(self, expira_en: float | None) -> None:
+        self.expira_en, self.liberados = expira_en, []
+
+    def cargados(self):
+        if self.expira_en is None:
+            return []
+        iso = datetime.fromtimestamp(self.expira_en, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "123+00:00"
+        return [{"name": "qwen2.5:7b", "expires_at": iso}]
+
+    def liberar(self, modelo):
+        self.liberados.append(modelo)
+
+
+@pytest.mark.parametrize("caso,al_inicio,otras,expira,esperado", [
+    ("propio", [], False, 1000 + 300, "liberado"),
+    ("estaba_cargado", ["qwen2.5:7b"], False, 1300, "cargado_antes_de_la_fase_no_se_toca"),
+    ("otra_fase", [], True, 1300, "otra_fase_llm_activa"),
+    ("uso_ajeno_posterior", [], False, 1000 + 300 + 120, "uso_posterior_ajeno_se_espera_al_vencimiento"),
+    ("sin_datos", None, False, 1300, "sin_datos_suficientes_se_espera_al_vencimiento"),
+])
+def test_solo_se_libera_el_modelo_que_cargo_el_trabajo(caso, al_inicio, otras, expira, esperado):
+    o = OllamaFalso(expira)
+    r = fases.liberar_si_propio(o, "qwen2.5:7b", presente_al_inicio=al_inicio, fin_ultima_llamada=1000.0,
+                                keep_alive_s=300, otras_fases_llm=otras)
+    assert r == esperado and o.liberados == (["qwen2.5:7b"] if esperado == "liberado" else [])
+
+
+def test_la_liberacion_usa_la_interfaz_oficial_sin_generar(ollama):
+    ollama.programar({"model": "qwen2.5:7b", "done": True, "done_reason": "unload"})
+    Ollama(ollama.url).liberar("qwen2.5:7b")
+    assert ollama.peticiones == [{"ruta": "/api/generate", "cuerpo": {"model": "qwen2.5:7b", "keep_alive": 0}}]
+
+
+def _docs(tmp_path):
+    a = tmp_path / "a.txt"
+    a.write_text("Ana vive en Roma. Ana es pintora.\n\nLuis viaja a Lisboa.", encoding="utf-8")
+    return ["--documento", f"docs/a.txt={a}"]
+
+
+def test_dos_fases_sin_stanza_en_la_segunda_reanudacion_y_limpieza(tmp_path, monkeypatch):
+    for v in ("S9K_OLLAMA_URL", "S9K_E5_DIR", "S9K_ENGINE_SRC", "S9K_VENTANA_MAX"):
+        monkeypatch.delenv(v, raising=False)
+    registro = tmp_path / "registro.json"
+    monkeypatch.setenv("S9K_DOBLE_REGISTRO", str(registro))
+    monkeypatch.setenv("S9K_STANZA_DIR", str(tmp_path))
+    almacen = tmp_path / "almacen"
+    base = ["--boveda", "boveda-a", *_docs(tmp_path), "--simulado", "--motor", "motor_doble_fases:crear_motor",
+            "--almacen", str(almacen)]
+    assert comprobacion._main(base + ["--fase", "analisis", "--resultados", str(tmp_path / "f1")]) == 0
+    r1 = json.loads((tmp_path / "f1" / "resumen.json").read_text())
+    assert [g["estado"] for g in r1["grupos"]] == ["analizado"] and json.loads(registro.read_text())["liberaciones"] == 1
+    n_stanza = json.loads(registro.read_text())["analisis_stanza"]
+    # Reanudación: el grupo ya analizado no se vuelve a analizar.
+    monkeypatch.setenv("S9K_STANZA_DIR", str(tmp_path))
+    assert comprobacion._main(base + ["--fase", "analisis", "--resultados", str(tmp_path / "f1b")]) == 0
+    r1b = json.loads((tmp_path / "f1b" / "resumen.json").read_text())
+    assert [g["estado"] for g in r1b["grupos"]] == ["reutilizado"]
+    assert json.loads(registro.read_text())["analisis_stanza"] == n_stanza
+    # Fase 2: sin Stanza (la propia comprobación retira S9K_STANZA_DIR) y con el análisis guardado.
+    monkeypatch.setenv("S9K_STANZA_DIR", str(tmp_path))
+    assert comprobacion._main(base + ["--fase", "llm", "--resultados", str(tmp_path / "f2"),
+                                      "--retener-intermedios-s", "3600"]) == 0
+    reg = json.loads(registro.read_text())
+    assert reg["usos_precalculado"] == 1 and reg["analisis_stanza"] == n_stanza
+    assert reg["motores_con_stanza"] == 2                 # las dos fases 1; la fase 2 no pudo ni construirlo
+    r2 = json.loads((tmp_path / "f2" / "resumen.json").read_text())
+    assert r2["estado_trabajo"] == "completo" and r2["cierre_fase_llm"]["intermedios"] == "marcados"
+    assert fases.limpiar(tmp_path, ahora=0) == [] and almacen.exists()          # aún no ha vencido
+    assert fases.limpiar(tmp_path, ahora=10**12) == ["almacen"] and not almacen.exists()
+
+
+def test_fase_llm_sin_analisis_no_procesa_y_conserva_intermedios(tmp_path, monkeypatch):
+    for v in ("S9K_OLLAMA_URL", "S9K_E5_DIR", "S9K_ENGINE_SRC", "S9K_VENTANA_MAX", "S9K_DOBLE_REGISTRO"):
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv("S9K_STANZA_DIR", str(tmp_path))
+    almacen = tmp_path / "almacen"
+    base = ["--boveda", "boveda-a", *_docs(tmp_path), "--simulado", "--motor", "motor_doble_fases:crear_motor",
+            "--almacen", str(almacen)]
+    comprobacion._main(base + ["--fase", "llm", "--resultados", str(tmp_path / "f2")])
+    r2 = json.loads((tmp_path / "f2" / "resumen.json").read_text())
+    assert r2["estado_trabajo"] != "completo" and r2["cierre_fase_llm"]["intermedios"] == "conservados_para_continuar"
+    assert almacen.exists()
+
+
+def test_cerrar_almacen_borra_marca_o_conserva(tmp_path):
+    for n, ret, esperado in (("a", 0, "borrados"), ("b", 60, "marcados"), ("c", -1, "conservados")):
+        d = tmp_path / n
+        d.mkdir()
+        assert fases.cerrar_almacen(d, ret, ahora=100) == esperado
+    assert not (tmp_path / "a").exists() and (tmp_path / "b" / fases.MARCA_COMPLETADO).exists()
+    assert fases.limpiar(tmp_path, ahora=159) == [] and fases.limpiar(tmp_path, ahora=160) == ["b"]
+    assert (tmp_path / "c").exists()                     # sin marca nunca se borra

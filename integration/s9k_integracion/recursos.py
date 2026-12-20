@@ -54,6 +54,10 @@ class TipoTarea:
     descripcion_es: str
     #: Ventana lingüística máxima (caracteres) con la que la reserva se cumple; None si no carga Stanza.
     ventana_max: int | None = None
+    #: Carga Stanza (con correferencia): excluyente con cualquier fase que use el modelo generativo.
+    usa_stanza: bool = False
+    #: Usa el modelo generativo de Ollama (fase LLM): excluyente con Stanza.
+    usa_llm: bool = False
 
 
 @dataclass(frozen=True)
@@ -62,9 +66,9 @@ class PresupuestoMaquina:
 
     Lo residente fijo (sistema, Neo4j, visor y worker) se descuenta del objetivo; lo que queda es
     la capacidad de las tareas pesadas que admite el coordinador. Neo4j figura con su límite
-    (`mem_limit`), no con su uso: puede crecer hasta él. 1280 es la PROPUESTA (hoy 2048, uso
-    medido ~750): pendiente de autorización; con 2048 la capacidad baja a 4140 y una reserva
-    de modelos de 4800 se rechaza al pedirla (`ReservaImposible`), nunca acaba en OOM.
+    (`mem_limit`), no con su uso: puede crecer hasta él. 1280 (heap 640m) aplicado con autorización
+    del propietario el 20-12 (antes 2048; uso medido ~750). Con 2048 la capacidad bajaría a 4140 y
+    una reserva de Stanza de 4800 se rechazaría al pedirla (`ReservaImposible`), nunca en OOM.
     """
 
     total: int = 7880
@@ -91,16 +95,48 @@ PRESUPUESTO = PresupuestoMaquina()
 #: A midió ~5,8 GB con ~1800 y ~7,2 GB con ~3500. 4800 con ventana 1200 es la cifra a confirmar
 #: midiendo (informe); cambiarla exige medir de nuevo.
 TIPOS: dict[str, TipoTarea] = {
-    "modelos": TipoTarea(4800, "Proceso único de modelos: Stanza con correferencia, Sentence Transformers "
-                               "y motor de A, cargados una vez", ventana_max=1200),
-    "stanza_coref": TipoTarea(4800, "Proceso suelto que carga Stanza con correferencia", ventana_max=1200),
-    "evaluacion": TipoTarea(4800, "Evaluación o comprobación que carga el motor completo", ventana_max=1200),
-    "pruebas_modelos": TipoTarea(4800, "Pruebas `-m modelos` (cargan Stanza y embeddings reales)", ventana_max=1200),
+    # Fase 1: lectura, OCR y Stanza con correferencia por grupos; nunca con el modelo generativo cargado.
+    "stanza_coref": TipoTarea(4800, "Fase 1: análisis de Stanza con correferencia por grupos de fragmentos",
+                              ventana_max=1200, usa_stanza=True),
+    # Fase 2: pasadas LLM con el análisis guardado, Sentence Transformers, identidad y verificación.
+    "fase_llm": TipoTarea(1280, "Fase 2: LangExtract y verificación con el análisis guardado (sin Stanza), "
+                                "Sentence Transformers e identidad", ventana_max=1200, usa_llm=True),
+    "modelos": TipoTarea(4800, "Proceso de modelos con Stanza residente (solo si no hay fase LLM)",
+                         ventana_max=1200, usa_stanza=True),
+    "evaluacion": TipoTarea(4800, "Evaluación que carga el motor completo en un proceso (Stanza y LLM)",
+                            ventana_max=1200, usa_stanza=True, usa_llm=True),
+    "pruebas_modelos": TipoTarea(4800, "Pruebas `-m modelos` (cargan Stanza y embeddings reales)",
+                                 ventana_max=1200, usa_stanza=True),
     "sentence_transformers": TipoTarea(768, "Solo embeddings locales (multilingual-e5-small)"),
     "ocr": TipoTarea(640, "OCR con Tesseract (2 procesos) y orden de lectura"),
     "ingesta": TipoTarea(256, "Picos de lectura de documentos grandes fuera del proceso de modelos"),
     "pruebas": TipoTarea(512, "Suite sin modelos"),
 }
+
+
+class Ollama:
+    """Estado del servidor de modelos por su interfaz oficial (`GET /api/ps`) y liberación de un modelo
+    (`POST /api/generate` con `keep_alive: 0`, sin prompt: no genera). La URL viene del despliegue."""
+
+    def __init__(self, url: str, plazo_s: float = 5.0) -> None:
+        self.url = url.rstrip("/")
+        self.plazo_s = plazo_s
+
+    def _pedir(self, ruta: str, cuerpo: dict | None = None) -> dict:
+        import urllib.request
+        datos = None if cuerpo is None else json.dumps(cuerpo).encode()
+        req = urllib.request.Request(self.url + ruta, data=datos, method="GET" if cuerpo is None else "POST",
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=self.plazo_s) as r:
+            return json.loads(r.read() or b"{}")
+
+    def cargados(self) -> list[dict]:
+        """[{name, size, size_vram, context_length, expires_at}] de los modelos residentes."""
+        return [{k: m.get(k) for k in ("name", "size", "size_vram", "context_length", "expires_at")}
+                for m in self._pedir("/api/ps").get("models", [])]
+
+    def liberar(self, modelo: str) -> None:
+        self._pedir("/api/generate", {"model": modelo, "keep_alive": 0})
 
 
 class ReservaImposible(ValueError):
@@ -164,6 +200,12 @@ class Coordinador:
     rss: Callable[[Sequence[int]], int] = rss_mib
     reloj: Callable[[], float] = time.time
     vivo: Callable[[int, int], bool] = field(default=lambda pid, inicio: inicio_proceso(pid) == inicio)
+    #: Modelos residentes en Ollama (`Ollama.cargados`); None: sin servidor de modelos configurado.
+    ollama: Callable[[], list[dict]] | None = None
+    #: Modelos que usa el producto. Con `bloquean_stanza="producto"` solo estos impiden la fase de Stanza;
+    #: con "cualquiera", cualquier modelo residente (más prudente si el servidor de modelos comparte memoria).
+    modelos_producto: tuple[str, ...] = ("qwen2.5:7b",)
+    bloquean_stanza: str = "producto"
 
     def __post_init__(self) -> None:
         self.directorio = Path(self.directorio)
@@ -217,7 +259,29 @@ class Coordinador:
             e["cola"].append(Entrada(t, tipo, mib, [self._proceso(pid)], self.reloj(), etiqueta))
         return t
 
+    def motivo_llm(self) -> str | None:
+        """Por qué la fase de Stanza no puede empezar por el lado del servidor de modelos (o None)."""
+        if self.ollama is None:
+            return None
+        try:
+            cargados = self.ollama()
+        except Exception as exc:  # noqa: BLE001 - sin poder saberlo, se espera (nunca se supone libre)
+            return f"estado_de_ollama_desconocido: {type(exc).__name__}"
+        bloquean = [m["name"] for m in cargados
+                    if self.bloquean_stanza == "cualquiera" or m["name"] in self.modelos_producto]
+        return f"modelo_generativo_cargado: {', '.join(bloquean)}" if bloquean else None
+
+    def _excluido(self, e: dict, x: Entrada) -> bool:
+        t = TIPOS[x.tipo]
+        if t.usa_stanza and any(TIPOS[r.tipo].usa_llm for r in e["reservas"]):
+            return True
+        if t.usa_llm and any(TIPOS[r.tipo].usa_stanza for r in e["reservas"]):
+            return True
+        return bool(t.usa_stanza and not t.usa_llm and self.motivo_llm())
+
     def _cabe(self, e: dict, x: Entrada) -> bool:
+        if self._excluido(e, x):
+            return False
         if sum(r.mib for r in e["reservas"]) + x.mib > self.capacidad_mib:
             return False
         crecimiento = sum(max(0, r.mib - self.rss([p for p, _ in r.procesos])) for r in e["reservas"])
@@ -287,8 +351,23 @@ class Coordinador:
                      for r in e["reservas"]]
             cola = [{"ticket": x.ticket, "tipo": x.tipo, "reserva_mib": x.mib, "etiqueta": x.etiqueta,
                      "esperando_s": round(ahora - x.desde, 1)} for x in sorted(e["cola"], key=lambda x: x.ticket)]
+        if self.ollama is None:
+            llm = {"configurado": False}
+        else:
+            try:
+                llm = {"configurado": True, "accesible": True, "cargados": self.ollama()}
+            except Exception as exc:  # noqa: BLE001
+                llm = {"configurado": True, "accesible": False, "error": type(exc).__name__}
+            llm.update(modelos_producto=list(self.modelos_producto), bloquean_stanza=self.bloquean_stanza,
+                       stanza_admitible=self.motivo_llm() is None)
         return {"limites": {"capacidad_mib": self.capacidad_mib, "margen_mib": self.margen_mib,
                             "max_adelanto_s": self.max_adelanto_s},
+                "servidor_de_modelos": llm,
+                # No hay interfaz de salud del hipervisor desde esta máquina: no se inventa. La protección
+                # es el margen, la exclusión Stanza/LLM y el estado de Ollama (límite registrado).
+                "salud_hipervisor": {"disponible": False,
+                                     "nota_es": "sin interfaz desde la máquina del producto; se usan márgenes y el "
+                                                "estado de Ollama"},
                 "memoria_disponible_mib": self.memoria(), "reservado_mib": sum(r["reserva_mib"] for r in vivas),
                 "reservas": vivas, "cola": cola, "tipos": {k: asdict(v) for k, v in TIPOS.items()}}
 
@@ -301,6 +380,12 @@ def desde_entorno(**kw: Any) -> Coordinador:
                        ("max_adelanto_s", "S9K_RECURSOS_MAX_ADELANTO_S")):
         if os.environ.get(var):
             kw.setdefault(clave, float(os.environ[var]) if clave.endswith("_s") else int(os.environ[var]))
+    if os.environ.get("S9K_OLLAMA_URL") and "ollama" not in kw:
+        kw["ollama"] = Ollama(os.environ["S9K_OLLAMA_URL"]).cargados
+    if os.environ.get("S9K_MODELOS_PRODUCTO"):
+        kw.setdefault("modelos_producto", tuple(x.strip() for x in os.environ["S9K_MODELOS_PRODUCTO"].split(",") if x.strip()))
+    if os.environ.get("S9K_BLOQUEAN_STANZA"):
+        kw.setdefault("bloquean_stanza", os.environ["S9K_BLOQUEAN_STANZA"])
     return Coordinador(Path(d), **kw)
 
 

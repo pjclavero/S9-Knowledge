@@ -26,6 +26,7 @@ T_ORD = "tests/test_orden_lectura.py"
 T_PROV = "tests/test_proveedores_evaluacion.py"
 T_REAN = "tests/test_reanudacion.py"
 T_REC = "tests/test_recursos.py"
+T_FAS = "tests/test_fases.py"
 
 # La regla «sin caída automática a externos» vive en ProveedorTrazado (P4); el
 # filtro equivalente de construir_proveedores solo anota y evita instanciar: su
@@ -163,6 +164,34 @@ MUTACIONES = [
      "        if self._modelos is None:", "        if True:", T_REC),
     ("K12", "el proceso de modelos ocioso cede la memoria a quien espera", "servicio_modelos.py",
      "                    if ocioso >= self.ceder_s and self.coordinador.hay_espera_bloqueada(ticket):", "                    if False:", T_REC),
+    # Separación Stanza / modelo generativo (orden del propietario del 20-12, §2 y §3)
+    ("F1", "Stanza espera mientras el modelo del producto está cargado", "recursos.py",
+     "        return bool(t.usa_stanza and not t.usa_llm and self.motivo_llm())", "        return False", T_FAS),
+    ("F2", "sin saber el estado de Ollama, Stanza espera", "recursos.py",
+     '            return f"estado_de_ollama_desconocido: {type(exc).__name__}"', "            return None", T_FAS),
+    ("F3", "un modelo ajeno no bloquea con la regla del producto", "recursos.py",
+     'if self.bloquean_stanza == "cualquiera" or m["name"] in self.modelos_producto]', "]", T_FAS),
+    ("F4", "Stanza no entra con una fase LLM viva", "recursos.py",
+     "        if t.usa_stanza and any(TIPOS[r.tipo].usa_llm for r in e[\"reservas\"]):\n            return True\n", "", T_FAS),
+    ("F5", "la fase LLM no entra con Stanza viva", "recursos.py",
+     "        if t.usa_llm and any(TIPOS[r.tipo].usa_stanza for r in e[\"reservas\"]):\n            return True\n", "", T_FAS),
+    ("F6", "no se libera un modelo que ya estaba cargado", "fases.py",
+     "    if modelo in presente_al_inicio:\n", "    if False:\n", T_FAS),
+    ("F7", "no se libera si otro cliente lo usó después", "fases.py",
+     "    if abs(_instante(actual[\"expires_at\"]) - (fin_ultima_llamada + keep_alive_s)) > tolerancia_s:", "    if False:", T_FAS),
+    ("F8", "no se libera con otra fase LLM activa", "fases.py",
+     "    if otras_fases_llm:\n", "    if False:\n", T_FAS),
+    ("F9", "la fase 2 no puede cargar Stanza", "comprobacion.py",
+     '        os.environ.pop("S9K_STANZA_DIR", None)', "        pass", T_FAS),
+    ("F10", "un grupo ya analizado no se reanaliza", "comprobacion.py",
+     "        if ruta.exists():\n", "        if False:\n", T_FAS),
+    ("F11", "la fase 2 usa el análisis guardado", "comprobacion.py",
+     "            pre = almacen_llm.analisis(chunks, *_config_linguistica(motor)) if almacen_llm else None", "            pre = None", T_FAS),
+    ("F12", "los intermedios de un trabajo incompleto se conservan", "fases.py",
+     '    out["intermedios"] = (cerrar_almacen(a.almacen, a.retener_intermedios_s) if estado_trabajo == "completo"',
+     '    out["intermedios"] = (cerrar_almacen(a.almacen, a.retener_intermedios_s) if True', T_FAS),
+    ("F13", "solo se borra lo marcado y vencido", "fases.py",
+     '        if d.is_dir() and m.exists() and json.loads(m.read_text())["borrar_desde"] <= ahora:', "        if d.is_dir():", T_FAS),
     ("C3", "la continuación reutiliza las respuestas terminadas", "trazas.py",
      "            if previa is not None:   # continuación: ni llamada ni presupuesto", "            if False:", T_REAN),
     ("C4", "una respuesta cortada no se guarda en el punto de control", "trazas.py",
