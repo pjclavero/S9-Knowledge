@@ -215,3 +215,65 @@ def test_el_antecedente_es_la_mencion_anterior_aunque_haya_una_posterior_mas_cer
     sin_violaciones(lote, ch)
     carga, e = _peticion_de(ver, "mandó")
     assert [carga["citas"][c] for c in e["contexto"]] == ["Irene Valdés nació en la vieja ciudad de Lugarna."]
+
+
+# ---- objeto por correferencia y sujeto omitido del propio verbo («fue expulsado de la orden»)
+E2 = entidades(("Irene Valdés", "persona"), ("Orden Gris", "organización"), ("Lugarna", "lugar"))
+DEJO = [("afirmacion", "dejó la orden", {"s": "Irene Valdés", "p": "dejó", "v": "orden", **F})]
+ARBOL_DEJO = {"la": ("orden", "det"), "orden": ("dejó", "obj")}
+
+
+def _dejo(texto, cadenas, ents):
+    ch = fragmento(texto)
+    doc = documento_stanza(texto, entidades=ents, cadenas=cadenas, verbos={"entró", "dejó", "fundó"}, upos=UPOS,
+                           arbol=ARBOL_DEJO)
+    ver = VerificadorFalso()
+    lote = ejecutar([ch], GeneradorFalso(E2, DEJO), ver, documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    [c] = [c for c in lote.claims if c.predicate.label_es == "dejó"]
+    return lote, c, ver
+
+
+def test_objeto_dado_como_valor_se_resuelve_por_la_cadena_con_su_contexto():
+    texto = "Irene Valdés entró en Orden Gris. Años después dejó la orden."
+    lote, c, ver = _dejo(texto, [["Irene Valdés", "dejó"], ["Orden Gris", "la orden"]],
+                         [("Irene Valdés", "PER"), ("Orden Gris", "ORG")])
+    orden = next(x for x in lote.entities if x.preferred_label == "Orden Gris")
+    assert c.object_entity_id == orden.entity_id and c.object_value is None and es_publicable(c.decision)
+    carga, e = _peticion_de(ver, "dejó")
+    assert "Irene Valdés entró en Orden Gris." in [carga["citas"][x] for x in e["contexto"]]
+
+
+def test_objeto_por_cadena_con_dos_nombres_o_cadena_descartada_queda_pendiente():
+    texto = "Irene Valdés entró en Orden Gris y en Orden Roja. Años después dejó la orden."
+    _, c, _ = _dejo(texto, [["Irene Valdés", "dejó"], ["Orden Gris", "Orden Roja", "la orden"]],
+                    [("Irene Valdés", "PER"), ("Orden Gris", "ORG"), ("Orden Roja", "ORG")])
+    assert c.object_entity_id is None and c.decision.reason_code == "objeto_correferencia_ambigua"
+    assert not es_publicable(c.decision)
+    # Un solo nombre, pero la cadena se descarta (tipos NER distintos): vuelve al valor, pendiente.
+    texto = "Irene Valdés entró en Orden Gris. Orden Gris fundó Lugarna. Años después dejó la orden."
+    _, c, _ = _dejo(texto, [["Irene Valdés", "dejó"], ["Orden Gris", ("Orden Gris", 1), "la orden"]],
+                    [("Irene Valdés", "PER"), ("Orden Gris", "ORG"), ("Orden Gris", "LOC", 1), ("Lugarna", "LOC")])
+    assert c.object_entity_id is None and c.object_value.original_text == "orden"
+    assert c.decision.reason_code == "objeto_correferencia_no_resuelta" and not es_publicable(c.decision)
+
+
+def test_sujeto_omitido_del_propio_verbo_y_no_del_clitico_de_otro_verbo():
+    texto = "Irene Valdés nació en Lugarna. Los jueces le acusaron de robo y fue expulsada de la Compañía Blanca."
+    arbol = {"Los": ("jueces", "det"), "jueces": ("acusaron", "nsubj"), "le": ("acusaron", "obl:arg")}
+    r = [("afirmacion", "fue expulsada de", {"s": "Irene Valdés", "p": "expulsada de", "o": "Compañía Blanca", **F})]
+    ents = [("Irene Valdés", "PER"), ("Lugarna", "LOC"), ("Compañía Blanca", "ORG")]
+
+    def expulsada(cadenas):
+        ch = fragmento(texto)
+        doc = documento_stanza(texto, entidades=ents, cadenas=cadenas, pronombres={"le"},
+                               verbos={"nació", "acusaron", "fue"}, upos=UPOS, arbol=arbol)
+        lote = ejecutar([ch], GeneradorFalso(E, r), VerificadorFalso(), documentos={ch.chunk_id: doc})
+        sin_violaciones(lote, ch)
+        return next(c for c in lote.claims if c.predicate.label_es == "expulsada de")
+    # Solo el «le» de «los jueces le acusaron»: no sostiene el sujeto de «fue expulsada». Pendiente.
+    c = expulsada([["Irene Valdés", "le"]])
+    assert c.decision.reason_code == "referente_por_complemento_de_otro_verbo" and not es_publicable(c.decision)
+    # Con el sujeto omitido de «fue» en la cadena, se usa ese y se publica.
+    c = expulsada([["Irene Valdés", "le", "fue"]])
+    assert es_publicable(c.decision)

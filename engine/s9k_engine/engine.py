@@ -719,6 +719,8 @@ class _Ejecucion:
                 continue
             if b.clase == "afirmacion" and b.objeto is None:
                 self.objeto_en_valor(b, ch, locales, st.palabras_pos)
+            if b.clase == "afirmacion" and b.objeto is None:
+                self.objeto_por_correferencia(b, ch, locales, st)
             borr.append(b)
 
         # Fragmento completo: se incorpora todo de una vez.
@@ -755,6 +757,50 @@ class _Ejecucion:
             m = cands[0]
             b.objeto = cl.Extremo(m.texto, claves=[m.clave])
             self.diag["objeto_en_valor"] = self.diag.get("objeto_en_valor", 0) + 1
+
+    def objeto_por_correferencia(self, b: cl.Borrador, ch: SourceChunk, locales: dict, st: ResultadoStanza) -> None:
+        """Ronda 6g («expulsado de → valor "orden"», de «fue expulsado de la orden»): si el valor está dentro de una
+        descripción de una cadena de Stanza («la orden») y la cadena tiene un único nombre («Orden del Temple»), el
+        objeto es esa entidad, con la frase del nombre como contexto (como el sujeto). La cadena se comprueba
+        después en la identidad (sin fusiones indebidas ni homónimos); si se descarta, el hecho vuelve a su
+        valor y queda pendiente. Con dos nombres distintos en la cadena, pendiente."""
+        v = atributo(b.ex, "valor")
+        if not v:
+            return
+        foco = (b.ext_inicio, b.ext_fin) if b.ext_inicio is not None else (b.inicio, b.fin)
+        pos = [p for p in (foco[0] + q for q in cl.apariciones(ch.text[foco[0]:foco[1]], v))]
+        if len(pos) != 1:
+            pos = [p for p in (b.inicio + q for q in cl.apariciones(b.cita, v))]
+        if len(pos) != 1:
+            return
+        p = pos[0]
+        pal = st.palabras_pos
+        descr = [m for m in locales.values() if m.cadena and not m.pronominal and not es_nominal(m)
+                 and m.inicio <= p and p + len(v) <= m.fin]
+        if len(descr) != 1:
+            return
+        m = descr[0]
+        h = fs.cabeza(pal, m.inicio, m.fin)
+        if h is None or h.copula or not (p <= h.inicio and h.fin <= p + len(v)):
+            # Solo si el valor es el núcleo de la descripción («la orden»), nunca el atributo de una
+            # cópula («fue un caballero templario…»): eso es una clasificación del sujeto, no otra entidad.
+            return
+        nombres = {}
+        for k in self.cadenas.get(m.cadena, []):
+            n = locales.get(k) if k[0] == ch.chunk_id else self.menciones.get(k)
+            if n is not None and not n.pronominal and not n.no_entidad and n.origen & {"ner", "le_entidad"}:
+                nombres.setdefault(normalizar(n.texto), []).append(k)
+        if len(nombres) != 1:
+            if len(nombres) > 1:
+                b.bloqueo = b.bloqueo or "objeto_correferencia_ambigua"
+            return
+        [claves] = nombres.values()
+        antecedente = min(claves, key=lambda k: (k[0] != ch.chunk_id, k[1] >= b.inicio, abs(k[1] - b.inicio)))
+        frase = self.frase_clave(antecedente, st.frases if antecedente[0] == ch.chunk_id else None)
+        nombre = self.texto_de(antecedente) if antecedente[0] != ch.chunk_id else ch.text[antecedente[1]:antecedente[2]]
+        b.objeto = cl.Extremo(nombre, claves=[m.clave], cadena=m.cadena, via="descripcion", enlace=m.clave,
+                              contexto=[frase], de_valor=True)
+        self.diag["objeto_por_correferencia"] = self.diag.get("objeto_por_correferencia", 0) + 1
 
     def alias_de(self, ch: SourceChunk, nombre: tuple, texto: str, tipo: str, ini: int, fin: int, registrar,
                  destino: list, descartes: Counter, foco: tuple[int, int] | None = None) -> None:
@@ -858,18 +904,38 @@ class _Ejecucion:
             for cadena, via, enlace in vias:
                 miembros = [k for k in self.cadenas.get(cadena, []) if normalizar(self.texto_de(k)) == objetivo]
                 if miembros:
-                    hallados.setdefault(cadena, (via, enlace, miembros))
+                    # Ronda 6g: de las vías de una misma cadena, la que no es complemento de otro verbo con
+                    # sujeto propio (un sujeto omitido, un «se» o un posesivo, antes que el «le» de «los
+                    # templarios le acusaron»).
+                    indirecta = via == "pronombre" and self.complemento_de_otro_sujeto(enlace, cadena, st)
+                    previo = hallados.get(cadena)
+                    if previo is None or (previo[3] and not indirecta):
+                        hallados[cadena] = (via, enlace, miembros, indirecta)
             if len(hallados) != 1:
                 if len(hallados) > 1:
                     self.descartes["referente_ambiguo"] += 1
                 return None
-            cadena, (via, enlace, miembros) = next(iter(hallados.items()))
+            cadena, (via, enlace, miembros, indirecta) = next(iter(hallados.items()))
             # Ronda 6g: el antecedente que precede a la cita (anáfora) antes que una mención posterior.
             antecedente = min(miembros, key=lambda k: (k[0] != ch.chunk_id, k[1] >= ini, abs(k[1] - ini)))
             frase = self.frase_clave(antecedente, st.frases if antecedente[0] == ch.chunk_id else None)
             return cl.Extremo(literal, claves=sorted(miembros), cadena=cadena, via=via, enlace=enlace,
-                              contexto=[frase])
+                              contexto=[frase], indirecto=indirecta)
         return buscar
+
+    def complemento_de_otro_sujeto(self, clave: tuple, cadena: str, st: ResultadoStanza) -> bool:
+        """El pronombre depende (complemento o clítico: «le acusaron», «se desarrolló») de una palabra cuyo
+        sujeto explícito no es de la cadena: no sostiene el sujeto omitido de otro verbo."""
+        pal = st.palabras_pos
+        w = next((p for p in pal if p.inicio == clave[1] and p.fin == clave[2]), None)
+        if w is None or w.nucleo is None or (w.deprel or "").startswith("nsubj"):
+            return False
+        de_cadena = {(k[1], k[2]) for k in self.cadenas.get(cadena, []) if k[0] == clave[0]}
+        for p in pal:
+            if p.nucleo == w.nucleo and (p.deprel or "").startswith("nsubj"):
+                if not any(a <= p.inicio and p.fin <= b for a, b in de_cadena):
+                    return True
+        return False
 
     def frase_clave(self, clave: tuple, frases: list | None = None) -> tuple[str, int, int]:
         """Frase (local a su fragmento) que contiene una mención; los fragmentos aún
@@ -1435,6 +1501,10 @@ class _Ejecucion:
     def preparar_claim(self, b: cl.Borrador, ch: SourceChunk, ev: str, extremo) -> dict | None:
         ex = b.ex
         sujeto, objeto = extremo(b.sujeto), extremo(b.objeto)
+        if objeto is False and b.objeto is not None and b.objeto.de_valor:
+            # Ronda 6g: la cadena del objeto no se usó (incompatible): vuelve a ser el valor literal, pendiente.
+            b.objeto, objeto = None, None
+            b.bloqueo = b.bloqueo or "objeto_correferencia_no_resuelta"
         if sujeto is False or sujeto is None or objeto is False:
             self.descartes["extremo_no_resuelto"] += 1
             return None

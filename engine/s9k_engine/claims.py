@@ -122,6 +122,12 @@ class Extremo:
     enlace: tuple | None = None                                         # mención de la cita o (ini, fin) del verbo
     contexto: list[tuple[str, int, int]] = field(default_factory=list)  # frases literales del antecedente
     sin_estructura: bool = False                                        # ausente de la cita y sin cadena que lo sostenga
+    #: Ronda 6g: la única vía es un complemento (le, lo) de otro verbo que tiene su propio sujeto explícito
+    #: («los templarios le acusaron…, por lo que fue expulsado»): no se publica (pendiente).
+    indirecto: bool = False
+    #: Ronda 6g: objeto que el modelo dio como valor («orden») y que es una descripción de una cadena con
+    #: un único nombre («la orden» → «Orden del Temple»). Si la cadena no se usa, vuelve a ser el valor, pendiente.
+    de_valor: bool = False
 
 
 @dataclass
@@ -263,6 +269,8 @@ def _bloqueo_estructura(b: Borrador) -> None:
     """Un extremo ausente de la cita sin cadena que lo sostenga no se publica."""
     if any(x.sin_estructura for x in extremos_de(b)):
         b.bloqueo = "extremo_omitido_sin_estructura"
+    elif any(x.indirecto for x in extremos_de(b)):
+        b.bloqueo = "referente_por_complemento_de_otro_verbo"
 
 
 def literales_hecho(ex) -> list[str]:
