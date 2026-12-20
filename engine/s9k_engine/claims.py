@@ -316,16 +316,12 @@ def anclar_hecho(texto: str, ex, frases: list[tuple[int, int]], pista: int | Non
     Devuelve (estado, cita, tramo extraído). Nunca se reescribe el texto."""
     lit = ex.extraction_text or ""
     pos = apariciones(texto, lit)
-    if not pos and lit.strip():
-        # Ronda 6 (comprobación real: «ejerció como» / «Ejerció como», «murió» / «Murió»): el
-        # modelo cambia la mayúscula inicial del tramo. Mismo texto salvo mayúsculas; la
-        # cita y los desplazamientos son los del documento, nunca los del modelo.
-        pos = [m.start() for m in re.finditer(re.escape(lit), texto, re.IGNORECASE)]
     largo = {}
     if not pos and lit.strip():
-        # Ronda 6 (OCR real: «engañáronle siempre , negándole», «Muret acompañado de   ochocientos»):
-        # el modelo normaliza los espacios. Mismas palabras y signos en el mismo orden; solo
-        # cambian los espacios. La cita es el texto del documento tal cual.
+        # Ronda 6. El modelo cambia la mayúscula inicial («ejerció como» / «Ejerció como», «murió» /
+        # «Murió») o normaliza los espacios del OCR («engañáronle siempre , negándole», «Muret
+        # acompañado de   ochocientos»). Mismas palabras y signos en el mismo orden, sin distinguir
+        # mayúsculas; la cita y los desplazamientos son los del documento, nunca los del modelo.
         for m in re.finditer(_patron_espacios(lit), texto, re.IGNORECASE):
             pos.append(m.start())
             largo[m.start()] = m.end() - m.start()
