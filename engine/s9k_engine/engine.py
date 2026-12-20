@@ -271,14 +271,15 @@ def clasificar_tramos(menciones: list[MentionCandidate], palabras: list, exentas
                 m.no_entidad = "nombre_parcial_anidado"
                 contenedor[m.clave] = n.clave
                 break
-    # Ronda 6c («Blume», «Federico», «Ricardo» sueltos junto a «Rutger Blume», «Emperador Federico»,
-    # «Ricardo de Flor»): un nombre propio de una palabra que es parte del nombre completo de una
-    # persona mencionada en el mismo fragmento no es otra entidad. No se resuelve a esa persona
-    # (puede haber dos con el mismo nombre de pila): el extremo queda sin resolver.
-    personas = [n for n in validas if not n.no_entidad and len(n.texto.split()) > 1
-                and (n.tipo_ner == "PER" or normalizar(n.tipo_le or "") == "persona")]
+    # Ronda 6c («Blume» suelto, que el NER no da como persona, junto a «Rutger Blume»): un nombre
+    # propio de una palabra que es parte del nombre completo de una persona del fragmento, y que
+    # no se reconoce él mismo como persona, es la palabra del nombre (uso metalingüístico), no
+    # otra entidad. Si es persona («otra Irene», «Murió Ricardo») puede ser otra o la misma: lo
+    # decide la identidad, no esta regla.
+    es_persona = lambda n: n.tipo_ner == "PER" or normalizar(n.tipo_le or "") == "persona"
+    personas = [n for n in validas if not n.no_entidad and len(n.texto.split()) > 1 and es_persona(n)]
     for m in menciones:
-        if m.no_entidad or m.pronominal or not (m.origen & nominal) or "le_alias" in m.origen:
+        if m.no_entidad or m.pronominal or not (m.origen & nominal) or "le_alias" in m.origen or es_persona(m):
             continue
         pal = [p for p in palabras if m.inicio <= p.inicio and p.fin <= m.fin and p.upos not in _FUNCIONALES]
         if len(pal) != 1 or pal[0].upos != "PROPN" or len(m.texto.split()) != 1:

@@ -4,7 +4,8 @@
   entidad) tiraba el fragmento entero (`json_invalido`): se quita solo ese elemento.
 - Dos acontecimientos con el mismo disparador en la misma frase producían el mismo
   identificador y el lote era inválido (`ID_DUPLICADO`): se fusionan.
-- Un gentilicio («alemán», «Italiana») nunca es entidad persona u organización.
+- Un gentilicio («alemán», «Italiana») nunca es entidad persona u organización, ni un nombre
+  suelto que el NER no da como persona y es parte del nombre de una persona («Blume»).
 """
 from __future__ import annotations
 
@@ -55,7 +56,7 @@ def test_dos_acontecimientos_con_el_mismo_disparador_se_fusionan():
 
 
 GENT = ("Tomás Ruiz nació en Lugarna; su padre fue Alemán, llamado Oto Brand, y su madre Italiana. "
-        "Murió Oto de viejo.")
+        "Brand significa marca.")
 # «fue Alemán»: cópula (Stanza da el nombre propio como predicado); «Italiana» adjetivo de «madre».
 ARBOL_GENT = {"fue": ("Alemán", "cop"), "padre": ("Alemán", "nsubj"), ("su", 0): ("padre", "det"),
               "Italiana": ("madre", "amod"), ("su", 1): ("madre", "det")}
@@ -64,16 +65,16 @@ ARBOL_GENT = {"fue": ("Alemán", "cop"), "padre": ("Alemán", "nsubj"), ("su", 0
 def test_gentilicio_y_nombre_suelto_nunca_son_entidades():
     ch = fragmento(GENT)
     doc = documento_stanza(GENT, entidades=[("Tomás Ruiz", "PER"), ("Lugarna", "LOC"), ("Alemán", "PER"),
-                                            ("Oto Brand", "PER"), ("Italiana", "LOC"), ("Oto", "PER")],
+                                            ("Oto Brand", "PER"), ("Italiana", "LOC"), ("Brand", "MISC", 1)],
                            arbol=ARBOL_GENT, upos={"Italiana": "ADJ", "su": "DET", "y": "CCONJ", "en": "ADP"},
-                           verbos={"nació", "llamado", "Murió"})
+                           verbos={"nació", "llamado", "significa"})
     e = entidades(("Tomás Ruiz", "persona"), ("Lugarna", "lugar"), ("Alemán", "persona"), ("Oto Brand", "persona"),
                   ("madre Italiana", "persona")) + [
         ("alias", "llamado Oto Brand", {"nombre": "Alemán", "alias": "Oto Brand", "ta": "apodo"}),
         ("alias", "su padre fue Alemán, llamado Oto Brand", {"nombre": "Oto Brand", "alias": "Alemán", "ta": "apodo"})]
     r = [("afirmacion", "su padre fue Alemán", {"s": "Tomás Ruiz", "p": "padre", "o": "Alemán", **F}),
          ("afirmacion", "su madre Italiana", {"s": "Tomás Ruiz", "p": "madre", "o": "madre Italiana", **F}),
-         ("afirmacion", "Murió", {"s": "Oto", "p": "causa de muerte", "v": "viejo", **F})]
+         ("afirmacion", "significa", {"s": "Brand", "p": "significa", "v": "marca", **F})]
     lote = ejecutar([ch], GeneradorFalso(e, r), VerificadorFalso(), documentos={ch.chunk_id: doc})
     sin_violaciones(lote, ch)
     nombres = sorted(x.preferred_label for x in lote.entities if not x.is_event)

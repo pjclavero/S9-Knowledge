@@ -262,11 +262,12 @@ def test_t03_e_bloqueo_humano_y_sin_transitividad():
 
 
 def test_t03_f_acusacion_atribuida_no_pasa_a_hecho():
-    texto = "Tomás Ruiz aseguró que Irene Valdés robó un caballo. Irene Valdés lo negó."
+    # Ronda 6c: objeto con nombre propio; «un caballo» (sustantivo común) no es entidad con Stanza real.
+    texto = "Tomás Ruiz aseguró que Irene Valdés robó la Corona Blanca. Irene Valdés lo negó."
     ch = fragmento(texto)
     e = [("entidad", "Tomás Ruiz", {"tipo_es": "persona"}), ("entidad", "Irene Valdés", {"tipo_es": "persona"})]
-    cita = "Tomás Ruiz aseguró que Irene Valdés robó un caballo"
-    base = {"sujeto": "Irene Valdés", "predicado_es": "robó", "predicado_original": "robó", "objeto": "un caballo",
+    cita = "Tomás Ruiz aseguró que Irene Valdés robó la Corona Blanca"
+    base = {"sujeto": "Irene Valdés", "predicado_es": "robó", "predicado_original": "robó", "objeto": "la Corona Blanca",
             "polaridad": "afirmativa"}
     r = [("afirmacion", cita, {**base, "modalidad": "hecho", "atribucion": "personaje", "hablante": "Tomás Ruiz",
                                "verbo_atribucion": "aseguró"}),
