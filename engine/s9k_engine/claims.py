@@ -1,4 +1,4 @@
-"""Etapa 6 — de extracciones de la pasada R a borradores de `Claim`/`Event` (especificación §6.1 y §6.3).
+"""Etapa 6 — de los hechos extraídos a borradores de `Claim`/`Event` (especificación §6.1 y §6.3).
 
 Sin ontología cerrada: el predicado es el que propone el modelo en
 castellano, con código estable derivado. Lo que el modelo omite no se completa

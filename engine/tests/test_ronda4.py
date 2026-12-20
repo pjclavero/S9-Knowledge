@@ -50,12 +50,12 @@ def test_prefijo_estable_pasadas_agrupadas_y_contexto_tras_los_ejemplos():
     cont = ContadorProveedor(gen, textos=(a.text, b.text))
     lote = ejecutar([a, b], cont, VerificadorFalso(), documentos=docs)
     sin_violaciones(lote, a, b)
-    assert [x.etapa for x in cont.registro] == ["E", "E", "R", "R"]          # no alterna E/R
-    pe, pr = prefijo_fijo("E"), prefijo_fijo("R")
+    assert [x.etapa for x in cont.registro] == ["ER", "ER"]                  # una llamada por fragmento
+    pe = prefijo_fijo("ER")
     prompts = [p.prompt for p in gen.peticiones]
-    assert all(p.startswith(pe) for p in prompts[:2]) and all(p.startswith(pr) for p in prompts[2:])
-    # La 2.ª llamada de cada pasada reutiliza todo el prefijo fijo (instrucciones + ejemplos).
-    assert cont.registro[1].prefijo_comun >= len(pe) and cont.registro[3].prefijo_comun >= len(pr)
+    assert all(p.startswith(pe) for p in prompts)
+    # La 2.ª llamada reutiliza todo el prefijo fijo (instrucciones + ejemplos).
+    assert cont.registro[1].prefijo_comun >= len(pe)
     # El contexto de Stanza no se pierde: va tras los ejemplos y antes del texto.
     p0 = prompts[0]
     i_ctx, i_txt = p0.index("Entidades ya detectadas"), p0.rindex(a.text)
@@ -334,14 +334,14 @@ def test_cache_reintento_sin_repetir_llamadas_y_aislada_por_boveda():
     n_gen = len(gen.peticiones)
     l2 = motor.process([ch], contexto(gen, ver))                      # reintento del fragmento
     sin_violaciones(l2, ch)
-    assert l2.outcome == BatchOutcome.completo and len(gen.peticiones) == n_gen   # E y R reutilizadas
-    assert motor.diagnostico["respuestas_reutilizadas"]["E"] == 1
+    assert l2.outcome == BatchOutcome.completo and len(gen.peticiones) == n_gen   # respuesta reutilizada
+    assert motor.diagnostico["respuestas_reutilizadas"]["ER"] == 1
     # Otra bóveda con el mismo texto: nunca reutiliza respuestas de la primera.
     otra = fragmento("Irene Valdés llegó a Montefrío.", vault="otra-boveda")
     ctx = dataclasses.replace(contexto(gen, VerificadorFalso()), vault_id="otra-boveda",
                               run_id=derive_id("run", "otra-boveda", "r"), job_id=derive_id("job", "otra-boveda", "j"))
     motor.process([otra], ctx)
-    assert len(gen.peticiones) == n_gen + 2
+    assert len(gen.peticiones) == n_gen + 1
 
 
 def test_cache_no_guarda_respuestas_rotas():

@@ -1,9 +1,9 @@
-"""Comparación real de las dos modalidades de extracción (ronda 6, orden del propietario §5).
+"""Ejecución real del motor con presupuesto (ronda 6; desde la 6d, solo la modalidad ER).
 
-Ejecuta «E+R» (dos llamadas) y «ER» (una llamada con ids de mención) sobre los MISMOS
-fragmentos, con el análisis de Stanza ya guardado (fase 2: no se carga Stanza), y graba
-los contadores de Ollama de cada llamada. Por documento se ejecutan las dos variantes
-seguidas (E+R y luego ER), así que un corte por presupuesto deja pares comparables.
+Nació para comparar «E+R» y «ER» sobre los mismos fragmentos; elegida ER (orden del
+propietario §5), E+R se retiró del motor y la comparación queda en el historial
+(e247856e). Ejecuta el motor con el análisis de Stanza ya guardado (fase 2: no se carga
+Stanza) y graba los contadores de Ollama de cada llamada y sus respuestas.
 
 Entrada (`--conjunto DIR`, fuera del repositorio):
   - fragmentos.jsonl: `SourceChunk` (uno por línea);
@@ -16,8 +16,8 @@ superarse, la llamada siguiente no se hace: el proveedor lanza `PresupuestoAgota
 motor deja el fragmento pendiente y el ejecutor no empieza más documentos.
 
 Salida (`--salida DIR`): por variante y documento, `lote.json` y `llamadas.jsonl`; y
-`resumen.json` con totales por variante (llamadas, tokens, segundos, afirmaciones por
-estado, aceptadas) para los documentos completados por ambas variantes.
+`resumen.json` con totales (llamadas, tokens, segundos, afirmaciones por estado,
+aceptadas) de los documentos completados.
 """
 from __future__ import annotations
 
@@ -39,7 +39,8 @@ from s9k_contrato.proveedores import FinishReason, GenerationResult
 
 from s9k_engine import ConfiguracionMotor, MotorIntegrado
 
-VARIANTES = ("E+R", "ER")
+#: Ronda 6d: E+R retirada del motor; la comparación queda en el historial (e247856e).
+VARIANTES = ("ER",)
 
 
 class PresupuestoAgotado(RuntimeError):
@@ -146,7 +147,7 @@ def main(argv=None) -> int:
     ap.add_argument("--documentos", default="", help="ids de documento separados por comas (vacío: todos)")
     ap.add_argument("--max-fragmentos", type=int, default=0,
                     help="solo los N primeros fragmentos de cada documento (0: todos)")
-    ap.add_argument("--variantes", default=",".join(VARIANTES), help="variantes separadas por comas (E+R, ER)")
+    ap.add_argument("--variantes", default=",".join(VARIANTES), help="modalidad (solo ER)")
     a = ap.parse_args(argv)
     variantes = [v for v in a.variantes.split(",") if v]
     if not variantes or set(variantes) - set(VARIANTES):
@@ -177,7 +178,7 @@ def main(argv=None) -> int:
                                 config_snapshot_id=config_id(f"comparacion-{v}"), deadline_seconds=1e6,
                                 providers=Proveedores(gen, ver), lookup=SinPublicadas(),
                                 settings=EngineSettings(max_output_tokens=a.max_salida, max_context_tokens=a.num_ctx))
-            motor = MotorIntegrado(ConfiguracionMotor(modalidad_extraccion=v))
+            motor = MotorIntegrado(ConfiguracionMotor())
             t = time.monotonic()
             d = a.salida / v.replace("+", "mas") / doc.split(":")[-1]
             d.mkdir(parents=True, exist_ok=True)

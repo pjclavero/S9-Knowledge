@@ -42,16 +42,14 @@ def _comun(a: str, b: str) -> int:
 
 
 def etapa_de(system: str | None, prompt: str) -> str:
-    from .langextract_adapter import INSTRUCCION_E, INSTRUCCION_R
+    from .langextract_adapter import INSTRUCCION_ER
     from .verification import SISTEMA_IDENTIDAD, SISTEMA_SOPORTE
     if system == SISTEMA_IDENTIDAD or "verificador de identidad" in (system or ""):
         return "verificacion_identidad"
     if system == SISTEMA_SOPORTE or "Eres un verificador" in (system or ""):
         return "verificacion_soporte"
-    if prompt.startswith(INSTRUCCION_E[:60]):
-        return "E"
-    if prompt.startswith(INSTRUCCION_R[:60]):
-        return "R"
+    if prompt.startswith(INSTRUCCION_ER[:60]):
+        return "ER"
     return "otra"
 
 
@@ -68,7 +66,7 @@ class ContadorProveedor:
     def generate(self, req):
         entrada = (req.system or "") + "\x00" + req.prompt
         etapa = etapa_de(req.system, req.prompt)
-        pn = " ".join(req.prompt.split()) if etapa in ("E", "R") else ""
+        pn = " ".join(req.prompt.split()) if etapa == "ER" else ""
         texto = max((len(t) for t in self.textos if t and " ".join(t.split()) in pn), default=0)
         fija = self.fijas.get(etapa, len(req.system or ""))
         res = self.modelo.generate(req)

@@ -1,8 +1,8 @@
 """`KnowledgeEngine.process` — coordinación del motor integrado (especificación §2, §2.2 y §8).
 
-Por fragmento: Stanza (menciones y cadenas) -> LangExtract pasada E (entidades
-y alias) -> LangExtract pasada R (afirmaciones, eventos y reglas). Un fragmento
-solo cuenta como procesado si sus dos pasadas terminaron bien; si una falla
+Por fragmento: Stanza (menciones y cadenas) -> una llamada de LangExtract (ER:
+entidades, alias, afirmaciones, eventos y reglas). Un fragmento solo cuenta como
+procesado si la llamada terminó bien; si falla
 (respuesta cortada, JSON roto, error del proveedor, contexto excedido) va a
 `chunk_ids_failed` con su incidencia y no aporta nada al lote.
 
@@ -97,10 +97,6 @@ class ConfiguracionMotor:
     max_cache_respuestas: int = 2048
     #: Verificación por regla sintáctica (ronda 4) de las afirmaciones más simples.
     verificacion_por_regla: bool = True
-    #: Ronda 6 (orden del propietario §5), SOLO para comparar sobre los mismos fragmentos:
-    #: «E+R» (dos llamadas: entidades y después hechos) o «ER» (una llamada con ids de mención).
-    #: Tras la comparación se elige una y se retira la otra.
-    modalidad_extraccion: str = "E+R"
 
 
 def _version(paquete: str) -> str:
@@ -486,9 +482,8 @@ class _Ejecucion:
 
     # ------------------------------------------------------------ fragmentos
     def ejecutar(self) -> KnowledgeBatch:
-        # Ronda 4: primero la pasada E de todos los fragmentos y después la R. Llamadas
-        # consecutivas de la misma pasada comparten el prefijo exacto (instrucciones y
-        # ejemplos), que Ollama no vuelve a evaluar; alternar E/R lo invalidaría cada vez.
+        # Primero la llamada de extracción de todos los fragmentos (prefijo exacto común, que
+        # Ollama no vuelve a evaluar) y después el anclaje de sus hechos (sin llamadas).
         # Un fragmento sigue contando como procesado solo si sus dos pasadas terminan bien.
         self.agotado = False
         estados: dict[str, dict] = {}
@@ -583,7 +578,8 @@ class _Ejecucion:
         self.incidencia(code, Severidad.error, ch, detalle, retryable)
 
     def fragmento_e(self, ch: SourceChunk) -> dict | None:
-        """Stanza y pasada E. Devuelve el estado del fragmento para la pasada R, o None si falló."""
+        """Stanza y llamada de extracción (ER): entidades y alias ya anclados; los hechos se
+        devuelven en el estado para `fragmento_r`. None si falló."""
         if ch.vault_id != self.vault:
             self.fallar(ch, "fragmento_de_otra_boveda")
             return None
@@ -627,21 +623,17 @@ class _Ejecucion:
                     setattr(m, k, v)
             return clave
 
-        unica = self.m.config.modalidad_extraccion == "ER"
-        if unica:
-            contexto, ids = self.pistas_er(st, ch)
-            pe = self.pasada("ER", ch, contexto)
-        else:
-            pe = self.pasada("E", ch, self.pistas_e(st, ch))
+        # Ronda 6d (decisión del organizador, orden §5): una sola llamada de extracción (ER) con
+        # entidades, alias y hechos; la modalidad de dos pasadas (E+R) se retiró.
+        contexto, ids = self.pistas_er(st, ch)
+        pe = self.pasada("ER", ch, contexto)
         if not pe.ok:
-            self.fallar(ch, pe.fallo.value, ("pasada ER" if unica else "pasada E") + (f": {pe.detalle}" if pe.detalle else ""),
+            self.fallar(ch, pe.fallo.value, "pasada ER" + (f": {pe.detalle}" if pe.detalle else ""),
                         pe.fallo in _REINTENTABLES)
             return None
-        hechos = []
-        if unica:
-            hechos = [sustituir_ids(ex, ids) for ex in pe.extracciones
-                      if ex.extraction_class in ("afirmacion", "regla", "evento")]
-            pe.extracciones = [ex for ex in pe.extracciones if ex.extraction_class not in ("afirmacion", "regla", "evento")]
+        hechos = [sustituir_ids(ex, ids) for ex in pe.extracciones
+                  if ex.extraction_class in ("afirmacion", "regla", "evento")]
+        pe.extracciones = [ex for ex in pe.extracciones if ex.extraction_class not in ("afirmacion", "regla", "evento")]
         asig_e, alias_ch = AsignadorApariciones(ch.text), []
         descartes_e = Counter()
         for ex in pe.extracciones:
@@ -670,19 +662,13 @@ class _Ejecucion:
             lista = self.cadenas.setdefault(cadena, [])
             lista += [k for k in claves if k not in lista]
         return dict(st=st, locales=locales, registrar=registrar, alias=alias_ch, descartes=descartes_e,
-                    hechos=hechos if unica else None)
+                    hechos=hechos)
 
     def fragmento_r(self, ch: SourceChunk, est: dict) -> None:
-        """Pasada R sobre un fragmento cuya pasada E terminó bien; incorpora el fragmento entero."""
+        """Anclaje de los hechos de la llamada de extracción; incorpora el fragmento entero."""
         st, locales, registrar, alias_ch, descartes = (est["st"], est["locales"], est["registrar"], est["alias"],
                                                        est["descartes"])
-        if est.get("hechos") is not None:
-            pr = ResultadoPasada("ER", extracciones=est["hechos"])       # ya devueltos por la llamada única
-        else:
-            pr = self.pasada("R", ch, self.pistas_r(locales, st, ch))
-        if not pr.ok:
-            self.fallar(ch, pr.fallo.value, "pasada R" + (f": {pr.detalle}" if pr.detalle else ""), pr.fallo in _REINTENTABLES)
-            return
+        pr = ResultadoPasada("ER", extracciones=est["hechos"])           # devueltos por la llamada única
         referente = self.referente_de(ch, locales, st)
         borr = []
         for ex in pr.extracciones:
@@ -791,26 +777,10 @@ class _Ejecucion:
                 break
         return out
 
-    def pistas_e(self, st: ResultadoStanza, ch: SourceChunk) -> str | None:
-        """Contexto de Stanza para la pasada E: entidades NER con su tipo y cadenas.
-        Son pistas: LangExtract no recibe posiciones y todo lo que devuelva se
-        ancla por código contra el texto del fragmento."""
-        ner = sorted({(m.texto, (tipo_ner(m.tipo_ner).label_es if m.tipo_ner and tipo_ner(m.tipo_ner) else ""))
-                      for m in st.menciones if "ner" in m.origen and m.chunk_id == ch.chunk_id})[:60]
-        partes = []
-        if ner:
-            # Ronda 4: no se piden de nuevo a la pasada E (salida = tiempo); se conservan como
-            # menciones NER con su tipo, y E solo las repite para precisar el tipo.
-            partes.append("Entidades ya detectadas por el análisis lingüístico (tipo provisional; pueden faltar otras): "
-                          + "; ".join(f"{t} ({e})" if e else t for t, e in ner))
-        cad = self._cadenas_legibles(st, ch)
-        if cad:
-            partes.append("Cadenas de correferencia (hipótesis, no hechos): " + " | ".join(cad))
-        return "\n".join(partes) if partes else None
-
     def pistas_er(self, st: ResultadoStanza, ch: SourceChunk) -> tuple[str | None, dict[str, str]]:
-        """Como `pistas_e`, con un id corto por entidad («m1=Roger de Flor (persona)»): en los
-        hechos el modelo puede escribir «@m1» en lugar del nombre (menos salida)."""
+        """Contexto de Stanza para la llamada de extracción: entidades NER con su tipo y un id corto
+        («m1=Roger de Flor (persona)»; en los hechos el modelo puede escribir «@m1», menos salida) y
+        cadenas de correferencia. Son pistas: todo lo que devuelva se ancla por código."""
         ner = sorted({(m.texto, (tipo_ner(m.tipo_ner).label_es if m.tipo_ner and tipo_ner(m.tipo_ner) else ""))
                       for m in st.menciones if "ner" in m.origen and m.chunk_id == ch.chunk_id})[:60]
         ids = {f"m{i + 1}": t for i, (t, _) in enumerate(ner)}
@@ -822,16 +792,6 @@ class _Ejecucion:
         if cad:
             partes.append("Cadenas de correferencia (hipótesis, no hechos): " + " | ".join(cad))
         return ("\n".join(partes) if partes else None), ids
-
-    def pistas_r(self, locales: dict[tuple, MentionCandidate], st: ResultadoStanza, ch: SourceChunk) -> str | None:
-        nombres = sorted({m.texto for m in locales.values() if es_nominal(m)})[:80]
-        partes = []
-        if nombres:
-            partes.append("Entidades del fragmento (referencias locales, no hechos): " + "; ".join(nombres))
-        cad = self._cadenas_legibles(st, ch)
-        if cad:
-            partes.append("Cadenas de correferencia (hipótesis, no hechos): " + " | ".join(cad))
-        return "\n".join(partes) if partes else None
 
     def referente_de(self, ch: SourceChunk, locales: dict[tuple, MentionCandidate], st: ResultadoStanza):
         """Apoyo estructural para un extremo que no aparece en la cita: un pronombre

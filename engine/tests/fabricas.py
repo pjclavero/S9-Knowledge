@@ -188,7 +188,9 @@ def resultado(texto: str, fin: FinishReason = FinishReason.stop, parsed=None) ->
 
 
 class GeneradorFalso:
-    """Devuelve la respuesta preparada para la pasada E o R según la instrucción del prompt."""
+    """Respuesta de la llamada única de extracción (ER): `e` (entidades y alias) y `r` (hechos) en
+    la misma respuesta, como las devolvería el modelo. Una respuesta preparada como función o como
+    resultado (fallos, truncados) se toma tal cual, la primera que lo sea."""
 
     def __init__(self, e=None, r=None):
         self.e, self.r = e if e is not None else [], r if r is not None else []
@@ -196,12 +198,12 @@ class GeneradorFalso:
 
     def generate(self, req):
         self.peticiones.append(req)
-        etapa = self.e if "Extrae del texto las entidades" in req.prompt else self.r
-        if callable(etapa):
-            return etapa(req)
-        if isinstance(etapa, GenerationResult):
-            return etapa
-        return resultado(respuesta_le(etapa))
+        for parte in (self.e, self.r):
+            if callable(parte):
+                return parte(req)
+            if isinstance(parte, GenerationResult):
+                return parte
+        return resultado(respuesta_le(list(self.e) + list(self.r)))
 
 
 class VerificadorFalso:

@@ -283,9 +283,9 @@ def test_acontecimiento_negado_en_la_sintaxis_corrige_el_mas_del_modelo():
     assert [c.polarity for c in lote.claims] == [Polarity.negativa]
 
 
-def test_llamada_unica_er_equivale_a_e_mas_r_con_ids_de_mencion():
-    from fabricas import AnalizadorFalso
-    from s9k_engine import ConfiguracionMotor, MotorIntegrado
+def test_llamada_unica_con_ids_de_mencion():
+    # Ronda 6d: ER es la única modalidad. Los hechos pueden nombrar las entidades del contexto por id
+    # («@m2»); un id desconocido no se resuelve y el hecho se descarta. Mismo resultado que con nombres.
     ch = fragmento(BIO)
     doc = documento_stanza(BIO, entidades=[("Irene Valdés", "PER"), ("Lugarna", "LOC"), ("Montefrío", "LOC"),
                                            ("Liga Austral", "ORG"), ("Compañía Blanca", "ORG"),
@@ -300,12 +300,11 @@ def test_llamada_unica_er_equivale_a_e_mas_r_con_ids_de_mencion():
     # Ids por orden alfabético de las entidades NER: m1 = Compañía Blanca, m2 = Irene Valdés.
     r_ids = [r[0], ("afirmacion", "ejerció como", {"s": "@m2", "p": "jefa", "o": "@m1", **F}),
              ("afirmacion", "fue", {"s": "@m9", "p": "cargo", "v": "capitana", **F})]      # id desconocido
-    dos = ejecutar([ch], GeneradorFalso(e, r), VerificadorFalso(), documentos={ch.chunk_id: doc})
-    gen = GeneradorFalso(r_ids, e + r_ids)        # el prompt ER no es el de E: recibe la respuesta conjunta
-    motor = MotorIntegrado(ConfiguracionMotor(modalidad_extraccion="ER"), analizador=AnalizadorFalso({ch.chunk_id: doc}))
-    una = ejecutar([ch], gen, VerificadorFalso(), motor=motor)
-    sin_violaciones(una, ch)
+    nombres = ejecutar([ch], GeneradorFalso(e, r), VerificadorFalso(), documentos={ch.chunk_id: doc})
+    gen = GeneradorFalso(e, r_ids)
+    ids = ejecutar([ch], gen, VerificadorFalso(), documentos={ch.chunk_id: doc})
+    sin_violaciones(ids, ch)
     assert len(gen.peticiones) == 1 and "m2=Irene Valdés" in gen.peticiones[0].prompt
     resumen = lambda lote: sorted((c.predicate.code, c.subject_id, c.object_entity_id) for c in lote.claims)
-    assert resumen(una) == resumen(dos) and len(una.claims) == 2
-    assert sorted(x.preferred_label for x in una.entities) == sorted(x.preferred_label for x in dos.entities)
+    assert resumen(ids) == resumen(nombres) and len(ids.claims) == 2
+    assert sorted(x.preferred_label for x in ids.entities) == sorted(x.preferred_label for x in nombres.entities)

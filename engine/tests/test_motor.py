@@ -183,7 +183,7 @@ def test_t02_g_solo_proveedor_del_contrato_y_privacidad(monkeypatch):
     gen, ver = GeneradorFalso([("entidad", "Irene Valdés", {"tipo_es": "persona"})], []), VerificadorFalso()
     lote = ejecutar([ch], gen, ver)
     sin_violaciones(lote, ch)
-    assert len(gen.peticiones) == 2                                   # una pasada E y una R, nada más
+    assert len(gen.peticiones) == 1                                   # una sola llamada de extracción (ER)
     assert {p.privacy for p in gen.peticiones + ver.peticiones} == {PrivacyClass.reservado}
 
 

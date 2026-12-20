@@ -247,12 +247,11 @@ class GeneradorSimulado:
         ents, hechos = _contenido(ch, st)
         t = ch.text
         filas = []
-        if "Extrae del texto las entidades" in p:
-            # e3: todas las entidades; e4: las de NER no se repiten salvo para precisar el
-            # tipo (se simula que solo se precisan las de tipo genérico «otra entidad»).
-            filas = [{"entidad": n, f"entidad{suf}": {"tipo": tp}} for n, tp in ents
-                     if viejo or tp == "otra entidad"]
-        else:
+        # Ronda 6d: una sola llamada (ER) con entidades y hechos. Las de NER no se repiten salvo
+        # para precisar el tipo (se simula que solo se precisan las de tipo «otra entidad»).
+        filas = [{"entidad": n, f"entidad{suf}": {"tipo": tp}} for n, tp in ents
+                 if viejo or tp == "otra entidad"]
+        if True:
             for h in hechos:
                 a, b = h["ext_viejo"] if viejo else h["ext_nuevo"]
                 at = {"s": t[slice(*h["s"])]}
@@ -308,7 +307,7 @@ def _fijas() -> dict[str, int]:
     import s9k_engine.verification as ve
     suf = getattr(la, "SUFIJO_ATRIBUTOS", "_attributes")
     out = {}
-    for etapa, ins in (("E", la.INSTRUCCION_E), ("R", la.INSTRUCCION_R)):
+    for etapa, ins in (("ER", la.INSTRUCCION_ER),):
         gen = prompting.QAPromptGenerator(prompting.PromptTemplateStructured(description=ins, examples=la.ejemplos(etapa)),
                                           format_handler=la.FormatoCompacto(use_fences=True, attribute_suffix=suf))
         out[etapa] = len(gen.render("")) - len("Q: \nA: ")
