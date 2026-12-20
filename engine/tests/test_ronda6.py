@@ -189,3 +189,23 @@ def test_acontecimiento_por_argumentos_en_dos_frases_es_ambiguo():
                     VerificadorFalso(), documentos={ch.chunk_id: doc})
     sin_violaciones(lote, ch)
     assert not lote.events and lote.metrics.discarded_by_reason.get("anclaje_ausente") == 1
+
+
+def test_tramo_ocr_con_otros_espacios_se_ancla_al_texto_del_documento():
+    texto = "Tomás Ruiz   engañó siempre , negándole todo , a Irene Valdés."
+    ch = fragmento(texto)
+    doc = documento_stanza(texto, entidades=[("Tomás Ruiz", "PER"), ("Irene Valdés", "PER")], verbos={"engañó"})
+    r = [("afirmacion", "Tomás Ruiz engañó siempre, negándole todo, a Irene Valdés",
+          {"s": "Tomás Ruiz", "p": "engañó", "o": "Irene Valdés", **F})]
+    lote = ejecutar([ch], GeneradorFalso(entidades(("Tomás Ruiz", "persona"), ("Irene Valdés", "persona")), r),
+                    VerificadorFalso(), documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    [c] = lote.claims
+    evs = {x.evidence_id: x.quote for x in lote.evidences}
+    assert evs[c.evidence_ids[0]] == texto and es_publicable(c.decision)
+    # Una palabra distinta no se ancla: no es una diferencia de espacios.
+    r2 = [("afirmacion", "Tomás Ruiz engañó siempre, negándole nada, a Irene Valdés",
+           {"s": "Tomás Ruiz", "p": "engañó", "o": "Irene Valdés", **F})]
+    lote2 = ejecutar([ch], GeneradorFalso(entidades(("Tomás Ruiz", "persona"), ("Irene Valdés", "persona")), r2),
+                     VerificadorFalso(), documentos={ch.chunk_id: doc})
+    assert not lote2.claims and lote2.metrics.discarded_by_reason.get("anclaje_ausente") == 1

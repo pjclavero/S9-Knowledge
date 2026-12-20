@@ -272,6 +272,19 @@ def literales_hecho(ex) -> list[str]:
     return [x for x in out if x]
 
 
+def _patron_espacios(lit: str) -> str:
+    """Palabras y signos de `lit` en orden; entre dos palabras, uno o más espacios; junto a un
+    signo, cero o más."""
+    toks = re.findall(r"\w+|[^\w\s]", lit)
+    out = ""
+    for i, t in enumerate(toks):
+        if i:
+            out += r"\s+" if (toks[i - 1][-1].isalnum() or toks[i - 1][-1] == "_") and (t[0].isalnum() or t[0] == "_") \
+                else r"\s*"
+        out += re.escape(t)
+    return out
+
+
 def anclar_por_argumentos(texto: str, ex, frases: list[tuple[int, int]], extremos: list[str]
                           ) -> tuple[EstadoAnclaje, tuple[int, int] | None, tuple[int, int] | None]:
     """Solo acontecimientos: el disparador no es literal (el texto expresa el nacimiento con
@@ -308,14 +321,23 @@ def anclar_hecho(texto: str, ex, frases: list[tuple[int, int]], pista: int | Non
         # modelo cambia la mayúscula inicial del tramo. Mismo texto salvo mayúsculas; la
         # cita y los desplazamientos son los del documento, nunca los del modelo.
         pos = [m.start() for m in re.finditer(re.escape(lit), texto, re.IGNORECASE)]
+    largo = {}
+    if not pos and lit.strip():
+        # Ronda 6 (OCR real: «engañáronle siempre , negándole», «Muret acompañado de   ochocientos»):
+        # el modelo normaliza los espacios. Mismas palabras y signos en el mismo orden; solo
+        # cambian los espacios. La cita es el texto del documento tal cual.
+        for m in re.finditer(_patron_espacios(lit), texto, re.IGNORECASE):
+            pos.append(m.start())
+            largo[m.start()] = m.end() - m.start()
     extremos = literales_hecho(ex)
     if not pos:
         return anclar_por_argumentos(texto, ex, frases, extremos)
 
     def frase(p: int) -> tuple[int, int]:
-        tocadas = [(a, b) for a, b in frases if a < p + len(lit) and p < b]
+        n = largo.get(p, len(lit))
+        tocadas = [(a, b) for a, b in frases if a < p + n and p < b]
         if not tocadas:
-            return p, p + len(lit)
+            return p, p + n
         return min(a for a, _ in tocadas), max(b for _, b in tocadas)
 
     puntuadas = [(sum(1 for x in extremos if x in texto[a:b]), p, (a, b)) for p in pos for a, b in [frase(p)]]
@@ -329,4 +351,4 @@ def anclar_hecho(texto: str, ex, frases: list[tuple[int, int]], pista: int | Non
     else:
         return EstadoAnclaje.ambiguo, None, None
     f = next(f for q, f in cand if q == p)
-    return estado, f, (p, p + len(lit))
+    return estado, f, (p, p + largo.get(p, len(lit)))
