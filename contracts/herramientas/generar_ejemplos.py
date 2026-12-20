@@ -215,10 +215,47 @@ def lote_diagrama() -> dict:
     }
 
 
+# --------------------------------------------------------------- 1.2.0 (B): partida, sesión y revelación grupal
+RAIZ_AMB = derive_id("amb", V, "raiz")
+CAMPANA = derive_id("amb", V, "campana-ejemplo")
+PARTIDA = derive_id("amb", V, "partida-ejemplo")
+
+
+def chunk_partida() -> dict:
+    """Fragmento de una partida, de la sesión 3, clasificado para la partida (sintético)."""
+    from s9k_contrato.ids import sesion_id
+    ch = chunk_texto()
+    ch.update(ambito={"ambito_id": PARTIDA, "nivel": "partida", "cadena": [RAIZ_AMB, CAMPANA]},
+              session_id=sesion_id(V, PARTIDA, 3), session_order=3, visibilidad_documental="partida")
+    return ch
+
+
+def revelacion_grupal() -> dict:
+    """El grupo conoce una afirmación desde la sesión 3, por decisión de la dirección (sintético)."""
+    from s9k_contrato.comun import ElementoRef
+    from s9k_contrato.ids import sesion_id
+    from s9k_contrato.publicacion import Destinatario, grupo_id, revelacion_id
+    elementos = [ElementoRef(tipo="afirmacion", id=derive_id("clm", V, "c-consejo"))]
+    dest = Destinatario(tipo="grupo", id=grupo_id(V, PARTIDA, "La compañía"))
+    ses = sesion_id(V, PARTIDA, 3)
+    return {
+        "schema_version": CONTRACT_VERSION,
+        "revelacion_id": revelacion_id(V, PARTIDA, elementos, dest, ses),
+        "vault_id": V, "ambito_id": PARTIDA,
+        "elementos": [e.model_dump(mode="json") for e in elementos],
+        "destinatario": dest.model_dump(mode="json"),
+        "session_id": ses, "session_order": 3,
+        "concedida_por": "direccion-ejemplo", "fuente": {"evidence_ids": [], "document_id": DOC,
+                                                         "nota_es": "La dirección lo cuenta al grupo."},
+        "procedencia": "manual", "registrada_en": T0, "estado": "vigente", "miembros_materializados": [],
+    }
+
+
 EJEMPLOS = {
     "source_chunk_texto": chunk_texto, "source_chunk_ocr": chunk_ocr, "source_chunk_diagrama": chunk_imagen,
     "knowledge_batch_basico": lote, "knowledge_batch_diagrama": lote_diagrama,
     "job_progress_parcial": progreso_parcial,
+    "source_chunk_partida": chunk_partida, "revelacion_grupal": revelacion_grupal,
 }
 DESTINO = RAIZ / "ejemplos" / "v1"
 

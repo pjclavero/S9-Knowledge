@@ -1,5 +1,37 @@
 {
   "$defs": {
+    "AmbitoRef": {
+      "additionalProperties": false,
+      "description": "Ámbito de conocimiento con su cadena de ancestros (sin hermanos).",
+      "properties": {
+        "ambito_id": {
+          "description": "Prefijo `amb`.",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Ambito Id",
+          "type": "string"
+        },
+        "cadena": {
+          "description": "Ancestros desde la raíz, sin el propio.",
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Cadena",
+          "type": "array"
+        },
+        "nivel": {
+          "$ref": "#/$defs/NivelAmbito"
+        }
+      },
+      "required": [
+        "ambito_id",
+        "nivel"
+      ],
+      "title": "AmbitoRef",
+      "type": "object"
+    },
     "BBox": {
       "additionalProperties": false,
       "description": "Caja normalizada 0-1 sobre la página o imagen.",
@@ -37,6 +69,39 @@
       ],
       "title": "BBox",
       "type": "object"
+    },
+    "NivelAmbito": {
+      "description": "Nivel de un ámbito de conocimiento. Todos opcionales salvo la bóveda.",
+      "enum": [
+        "boveda",
+        "mundo",
+        "sistema",
+        "obra",
+        "ambientacion",
+        "campana",
+        "partida"
+      ],
+      "title": "NivelAmbito",
+      "type": "string"
+    },
+    "NivelVisibilidad": {
+      "description": "Quién puede ver un elemento de conocimiento. Independiente de `PrivacyClass`,\nque solo decide qué puede enviarse a un proveedor de IA.",
+      "enum": [
+        "general",
+        "referencia",
+        "campana",
+        "partida",
+        "grupo",
+        "personaje",
+        "usuario",
+        "director",
+        "secreto",
+        "futuro",
+        "pendiente_clasificacion",
+        "denegado"
+      ],
+      "title": "NivelVisibilidad",
+      "type": "string"
     },
     "OcrInfo": {
       "additionalProperties": false,
@@ -359,6 +424,18 @@
           "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
           "title": "Region Id",
           "type": "string"
+        },
+        "visibilidad": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NivelVisibilidad"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "1.2.0: puede ser más restrictiva que su fragmento; la efectiva es combinar_restrictivo(fragmento, región). None = la del fragmento."
         }
       },
       "required": [
@@ -372,6 +449,18 @@
   "additionalProperties": false,
   "description": "Fragmento normalizado de un documento, con origen exacto y posiciones verificables.",
   "properties": {
+    "ambito": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AmbitoRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Ámbito de conocimiento. B lo declara siempre desde 1.2.0 (la raíz si la bóveda no se organiza); None solo por compatibilidad: el escritor lo trata como cuarentena."
+    },
     "char_end": {
       "minimum": 0,
       "title": "Char End",
@@ -492,6 +581,34 @@
       "title": "Sequence",
       "type": "integer"
     },
+    "session_id": {
+      "anyOf": [
+        {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Sesión de ORIGEN (solo campaña o partida). Nunca es tiempo del mundo, vigencia ni momento de revelación.",
+      "title": "Session Id"
+    },
+    "session_order": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Session Order"
+    },
     "source_hash": {
       "description": "Hash del contenido original: identifica la versión.",
       "pattern": "^sha256:[0-9a-f]{64}$",
@@ -514,6 +631,18 @@
       "pattern": "^[a-z0-9][a-z0-9_-]{1,62}$",
       "title": "Vault Id",
       "type": "string"
+    },
+    "visibilidad_documental": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NivelVisibilidad"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Clasificación del conocimiento del documento. None = pendiente_clasificacion."
     },
     "visual_regions": {
       "items": {
