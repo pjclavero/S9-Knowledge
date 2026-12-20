@@ -745,3 +745,53 @@ La salida no se gastaba en entidades: los hechos se perdían en el motor.
 - La misma proposición con las mismas citas se verifica una sola vez.
 - Un valor que es un nombre de entidad, o un sustantivo con ese nombre en aposición («rey X de Y
   (hijo de Z)»), pasa a ser el objeto (la entidad), si hay exactamente una.
+
+## Ronda 6e/6f — nombre corto de otra persona (`posible_duplicado`)
+
+- Un nombre de una palabra que el NER (o LangExtract) da como persona y que es una palabra del
+  nombre completo de otra persona del mismo fragmento («Ricardo» junto a «Ricardo de Flor») no se
+  fusiona por regla: tiene su entidad, que no se publica (`posible_duplicado`). Si un alias documentado
+  lo une al nombre completo, sí se publica. «Otra Irene» sigue siendo otra persona.
+
+## Ronda 6h/6i — verificación real acotada y cierre de la ronda
+
+Banco `verificar_acotado.py` (fuera del repositorio): generación grabada, análisis guardado (sin
+Stanza), veredictos grabados y Qwen real solo para lo que no tiene veredicto. Dos ejecuciones del
+organizador: 42,7 s y 35,7 + 3,7 + 5,2 s de inferencia.
+
+Biografía real, fragmento 0, misma respuesta de Qwen (1221 tokens):
+
+| | Motor de la corrida | Al cierre |
+|---|---|---|
+| Aceptadas | 1 | 7 |
+| Perdidas en identidad (cadena descartada) | 10 + participante | 1 («hijo de…»: la frase dice «Roger») |
+| Perdidas en consolidación (valores fundidos) | 1 | 0 |
+| Rechazadas por falta del antecedente | — | 0 (antes 4 «parcial») |
+
+- La entidad con sus alias («también llamada…») sale sustentada: el riesgo de los alias se descartó.
+- **Atributo de una cópula como predicado** («Roger de Flor — Hermano sargento → Halcón», de «allí fue
+  Hermano sargento al mando del navío Halcón»): candidata (`predicado_atributo_copulativo`). Con
+  ser/estar el atributo es el valor (`p` cargo); el complemento («al mando de») sí es una relación.
+- «expulsado de → orden» (`no_sustenta`): el hecho está en el texto («…le acusaron…, por lo que fue
+  expulsado de la orden»), así que el rechazo es incorrecto en el fondo. Lo explican dos defectos de
+  extracción: el valor «orden» es un sustantivo genérico (debía ser la entidad «Orden del Temple», a
+  la que remite «la orden» por correferencia) y el enlace del sujeto es el «le» complemento de otro
+  verbo, no el sujeto omitido de «fue expulsado». Queda como propuesta: resolver el objeto por la
+  cadena de correferencia como ya se hace con el sujeto.
+- Antecedente en otro fragmento de la misma ventana: se muestra y se verifica (decisión del organizador).
+- Mutaciones: m141 (copia repetida sin veredicto propio) es equivalente: `deduplicar` conserva la
+  copia mejor clasificada. m144 (contexto fuera de la memoria de verificación) tiene prueba: la
+  misma frase en dos fragmentos con antecedentes distintos se verifica dos veces.
+- Efecto colateral medido: un valor que es exactamente una entidad («servicio → Corona de Aragón»,
+  «nacimiento → Brindiz») pasa a objeto entidad; la verificación real los mantiene sustentados.
+
+### Parte B de la comprobación real: preparada, sin lanzar
+
+Ocho fragmentos de calibración en castellano (`conjunto-parte-b/seleccion.json`): homónimos
+(cal-13#1, cal-14#0), negación (cal-09#2, cal-16#2), atribución (cal-12#1, cal-15#0), cronología
+(cal-13#1) y entidad sin relaciones (cal-09#0, cal-17#2). Análisis de Stanza ya hecho (fase 1).
+Estimación con la longitud exacta de los prompts `er9` y las tasas medidas (prefill 29 tok/s sin
+caché, generación 5,6 tok/s, salida 0,65–1,0 tokens por carácter): 18 690 tokens de entrada, de
+7 500 a 11 600 de salida, de 48 a 60 min de inferencia (unos 6 min menos si el prefijo se reutiliza
+en caché) y unos 55 s de carga. Hace falta `--max-salida 3072`: con 2048 se cortarían los fragmentos
+de ~1950 caracteres.
