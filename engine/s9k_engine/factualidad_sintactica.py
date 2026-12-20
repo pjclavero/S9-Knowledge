@@ -51,6 +51,66 @@ def negacion(palabras: list[Palabra], ini: int, fin: int) -> bool:
                for p in palabras)
 
 
+def verbo_del_predicado(palabras: list[Palabra], texto: str, ini: int, fin: int, predicado: str) -> Palabra | None:
+    """La única palabra VERB/AUX de [ini, fin) cuya forma es una palabra del predicado
+    («conferian» en «…de honor que conferian los ricoshombres…»); None si no hay
+    exactamente una (no se juzga)."""
+    formas = {w.casefold() for w in predicado.split()}
+    verbos = [p for p in palabras if ini <= p.inicio and p.fin <= fin and p.upos in ("VERB", "AUX")
+              and texto[p.inicio:p.fin].casefold() in formas]
+    return verbos[0] if len(verbos) == 1 else None
+
+
+def sujetos_del_predicado(palabras: list[Palabra], texto: str, ini: int, fin: int, predicado: str
+                          ) -> list[tuple[int, int]] | None:
+    """Sujetos (`nsubj`, no pasivos) del verbo del predicado; None si no se localiza el verbo."""
+    v = verbo_del_predicado(palabras, texto, ini, fin, predicado)
+    if v is None:
+        return None
+    return [(p.inicio, p.fin) for p in palabras if p.nucleo == (v.inicio, v.fin) and (p.deprel or "") == "nsubj"]
+
+
+def cabeza(palabras: list[Palabra], i: int, f: int) -> Palabra | None:
+    """La única palabra de [i, f) cuyo núcleo queda fuera del tramo (None si no hay una sola)."""
+    hs = [p for p in palabras if i <= p.inicio and p.fin <= f
+          and (p.nucleo is None or not (i <= p.nucleo[0] and p.nucleo[1] <= f))]
+    return hs[0] if len(hs) == 1 else None
+
+
+def nucleo_comun(palabras: list[Palabra], tramos: list[tuple[int, int]]) -> Palabra | None:
+    """Primer antecesor común de las cabezas de los tramos (sujeto y objeto o valor)."""
+    idx = _indice(palabras)
+    cadenas = []
+    for i, f in tramos:
+        p = cabeza(palabras, i, f)
+        if p is None:
+            return None
+        cadena, vistos = [], set()
+        while p is not None and (p.inicio, p.fin) not in vistos:
+            vistos.add((p.inicio, p.fin))
+            cadena.append((p.inicio, p.fin))
+            p = idx.get(p.nucleo) if p.nucleo else None
+        cadenas.append(cadena)
+    if len(cadenas) < 2:
+        return None
+    comunes = [k for k in cadenas[0] if all(k in c for c in cadenas[1:])]
+    return idx[comunes[0]] if comunes else None
+
+
+def negacion_del_hecho(palabras: list[Palabra], ini: int, fin: int, tramos: list[tuple[int, int]]) -> bool:
+    """Ronda 6: la negación tiene que afectar al predicado que une los extremos, no estar en
+    cualquier sitio del tramo («pero no así en Aragón, donde las caballerías… constituyen
+    nobleza»: el «no» niega lo anterior, no «constituyen»). Con árbol: palabra negativa
+    dependiente del núcleo común de sujeto y objeto (o dentro de un extremo). Sin árbol
+    o sin núcleo común (extremo fuera de la frase): la regla de la ronda 5 sobre el tramo."""
+    h = nucleo_comun(palabras, tramos)
+    if h is None:
+        return negacion(palabras, ini, fin)
+    k = (h.inicio, h.fin)
+    return any(_negativa(p) and (p.nucleo == k or any(i <= p.inicio and p.fin <= f for i, f in tramos))
+               for p in palabras)
+
+
 def discurso_referido(palabras: list[Palabra], ini: int, fin: int) -> bool:
     """El núcleo del predicado (subiendo por coordinaciones) es completiva de un verbo."""
     idx = _indice(palabras)

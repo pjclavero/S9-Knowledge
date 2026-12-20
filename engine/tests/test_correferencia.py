@@ -188,7 +188,6 @@ def test_un_pipeline_residente_y_carga_agrupada_por_idioma():
 
 
 @pytest.mark.modelos
-@pytest.mark.skipif(not os.environ.get("S9K_STANZA_DIR"), reason="requiere los recursos reales de Stanza (VM110)")
 def test_stanza_real_correferencia_con_offsets_exactos():
     texto = ("Marta Ruiz fundó la compañía en Valdeluz. Ella la dirigió durante años. "
              "Después vendió su parte y se marchó a Puerto Ceniza.")

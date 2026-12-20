@@ -22,6 +22,9 @@ class EstadoAnclaje(StrEnum):
     por_orden = "por_orden"           # aparición repetida; queda una sola libre
     ambiguo = "ambiguo"               # varias apariciones libres: no se elige
     ausente = "ausente"               # no aparece literalmente (paráfrasis, invención, grafía distinta)
+    #: Ronda 6: el disparador del hecho no es literal («nacido» en «Roger de Flor (Brindisi…; c. 1267-…)»),
+    #: pero todos sus argumentos literales están en una única frase de Stanza, que es la cita.
+    por_argumentos = "por_argumentos"
 
 
 @dataclass(frozen=True)

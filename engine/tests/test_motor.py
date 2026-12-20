@@ -54,7 +54,8 @@ def caso_base():
                                              ("Tomás Ruiz", "PER"), ("802", "DATE")],
                            cadenas=[[("Irene", 1), "Ella"], ["Tomás Ruiz", "del herrero"],
                                     ["Irene Valdés", ("capitana", 1)]],    # «la capitana» del final: sin cadena no se publicaría
-                           pronombres={"Ella"}, mwt={"del": ("de", "el")})
+                           pronombres={"Ella"}, mwt={"del": ("de", "el")},
+                           feats={"no": "Polarity=Neg"})   # como Stanza real: la negación del «-» del modelo
     e = [("entidad", "Irene Valdés", {"tipo_es": "persona"}), ("entidad", "Montefrío", {"tipo_es": "ciudad"}),
          ("entidad", "Era del Cobre", {"tipo_es": "era"})]
     r = [afirm("La capitana Irene Valdés llegó a Montefrío", "Irene Valdés", "llegó a", "Montefrío"),

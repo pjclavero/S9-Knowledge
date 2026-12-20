@@ -272,6 +272,26 @@ def literales_hecho(ex) -> list[str]:
     return [x for x in out if x]
 
 
+def anclar_por_argumentos(texto: str, ex, frases: list[tuple[int, int]], extremos: list[str]
+                          ) -> tuple[EstadoAnclaje, tuple[int, int] | None, tuple[int, int] | None]:
+    """Solo acontecimientos: el disparador no es literal (el texto expresa el nacimiento con
+    un paréntesis, «nació» frente a «nacido»), pero el participante y al menos otro argumento
+    (lugar o tiempo) son literales. Cita = la única frase de Stanza que los contiene a todos.
+    Ninguna aparición o varias frases: ausente. No hay tramo extraído (`ext`), así que la
+    factualidad no puede contrastarse con la sintaxis del predicado (ver engine)."""
+    if ex.extraction_class != "evento":
+        return EstadoAnclaje.ausente, None, None
+    partes = [p.partition("|")[0].strip() for p in atributo_lista(ex, "participantes")]
+    otros = [x for x in (atributo(ex, "lugar"), atributo(ex, "tiempo_texto")) if x]
+    if not [p for p in partes if p] or not otros:
+        return EstadoAnclaje.ausente, None, None
+    todos = [x for x in extremos if x]
+    validas = [(a, b) for a, b in frases if all(x in texto[a:b] for x in todos)]
+    if len(validas) != 1:
+        return EstadoAnclaje.ausente, None, None
+    return EstadoAnclaje.por_argumentos, validas[0], None
+
+
 def anclar_hecho(texto: str, ex, frases: list[tuple[int, int]], pista: int | None
                  ) -> tuple[EstadoAnclaje, tuple[int, int] | None, tuple[int, int] | None]:
     """Ronda 4 (salida mínima): el modelo devuelve el predicado literal, no la frase.
@@ -283,9 +303,14 @@ def anclar_hecho(texto: str, ex, frases: list[tuple[int, int]], pista: int | Non
     Devuelve (estado, cita, tramo extraído). Nunca se reescribe el texto."""
     lit = ex.extraction_text or ""
     pos = apariciones(texto, lit)
-    if not pos:
-        return EstadoAnclaje.ausente, None, None
+    if not pos and lit.strip():
+        # Ronda 6 (comprobación real: «ejerció como» / «Ejerció como», «murió» / «Murió»): el
+        # modelo cambia la mayúscula inicial del tramo. Mismo texto salvo mayúsculas; la
+        # cita y los desplazamientos son los del documento, nunca los del modelo.
+        pos = [m.start() for m in re.finditer(re.escape(lit), texto, re.IGNORECASE)]
     extremos = literales_hecho(ex)
+    if not pos:
+        return anclar_por_argumentos(texto, ex, frases, extremos)
 
     def frase(p: int) -> tuple[int, int]:
         tocadas = [(a, b) for a, b in frases if a < p + len(lit) and p < b]

@@ -302,6 +302,10 @@ def test_regla_sintactica_no_decide_fuera_de_su_alcance(caso):
         # Ronda 5: completiva de un verbo = discurso referido; con atribución «narrador» no
         # se publica ni se verifica (candidato bloqueado).
         assert enviadas == [] and c.decision.reason_code == "atribucion_referida_no_narrador"
+    elif caso == "direccion":
+        # Ronda 6: el sujeto sintáctico (nsubj) del verbo está en el objeto: dirección invertida,
+        # bloqueada antes del verificador (en la comprobación real el verificador la dio por buena).
+        assert enviadas == [] and c.decision.reason_code == "direccion_contraria_a_sintaxis"
     else:
         assert len(enviadas) == 1                                     # va al verificador generativo
         assert c.decision.support.method == SupportMethod.modelo

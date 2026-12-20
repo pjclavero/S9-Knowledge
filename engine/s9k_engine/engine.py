@@ -41,7 +41,7 @@ from .anchoring import AsignadorApariciones, a_documento, cita_verificada, pagin
 from .identity import (EnlaceAlias, Grupo, Veredicto, construir_grupos, decidir, es_nominal, normalizar,
                        tipos_compatibles, variante_grafica)
 from .langextract_adapter import (VERSION_INSTRUCCIONES, CacheRespuestas, MotivoFallo, PuenteProveedor,
-                                  RegistroLlamadas, atributo, ejecutar_pasada)
+                                  RegistroLlamadas, atributo, atributo_lista, ejecutar_pasada)
 from . import factualidad_sintactica as fs
 from .regla_sintactica import sustenta_por_regla
 from .stanza_adapter import (AnalizadorStanza, MentionCandidate, ResultadoStanza, agrupar_ventanas, rss_pico_mib,
@@ -144,6 +144,11 @@ def _por_veredicto(v: str | None, modelo: str | None, bloqueo: str | None = None
 COPULAS = frozenset({"es", "era", "fue", "son", "eran", "fueron", "ser", "sera", "seria", "sido", "ha_sido",
                      "habia_sido", "estar", "esta", "estaba", "estuvo", "estan", "parece", "parecia", "resulta",
                      "is", "was", "are", "were", "be", "est", "etait", "fut", "sont", "etre"})
+#: Cópulas de «ser» (no «estar», «parecer», «resultar»: estado o apariencia, no clasificación).
+#: Con valor literal («fue un caballero templario…») son la clasificación del sujeto: predicado «ser».
+COPULAS_SER = frozenset({"es", "era", "fue", "son", "eran", "fueron", "ser", "sera", "seria", "sido", "ha_sido",
+                         "habia_sido", "is", "was", "are", "were", "be", "est", "etait", "fut", "sont", "etre"})
+PREDICADO_SER = Etiqueta(code="ser", label_es="ser", is_new=True)
 _ALIAS_PRED = re.compile(r"(^|_)(conocid[oa]s?|llamad[oa]s?|apodad[oa]s?|alias|apodo|sobrenombre|"
                          r"denominad[oa]s?|nombrad[oa]s?|apellidad[oa]s?|tambien_dicho)(_|$)")
 _COORD = re.compile(r"\s*[,;]\s*|\s+(?:y|e|o|u|ni|and|or|et|ou)\s+")
@@ -614,7 +619,9 @@ class _Ejecucion:
                 if not suj or len(set(suj.claves)) != 1 or suj.sin_estructura:
                     descartes["alias_sin_sujeto_localizado"] += 1
                     continue
-                self.alias_de(ch, suj.claves[0], atributo(ex, "objeto") or atributo(ex, "valor") or "", "alias",
+                # Todos los nombres de la lista, no solo el primero (ronda 6: se perdía «Rutger Blume»).
+                nombres = atributo_lista(ex, "objeto") or atributo_lista(ex, "valor")
+                self.alias_de(ch, suj.claves[0], "; ".join(nombres), "alias",
                               *cita, registrar, alias_ch, descartes, foco=ext)
                 continue
             b = cl.preparar(ex, ch.chunk_id, ch.text, *cita, lambda i, f: registrar("le_extremo", i, f), referente,
@@ -1106,6 +1113,16 @@ class _Ejecucion:
             if datos:
                 self.contexto_coref(b, datos, entidad_de, ref_ent)
                 borr_claims.append((b, datos))
+        # «X fue capitán de la flota» junto a «X — cargo — capitán de la flota»: la clasificación «ser»
+        # con el mismo valor ya está dicha con un atributo con nombre; no se duplica.
+        con_nombre = {(d["claim"]["subject_id"], d["claim"]["object_value"].original_text)
+                      for _, d in borr_claims if d["pred"] != PREDICADO_SER and d["claim"]["object_value"]}
+        antes = len(borr_claims)
+        borr_claims = [(b, d) for b, d in borr_claims if not (
+            d["pred"] == PREDICADO_SER and d["claim"]["object_value"]
+            and (d["claim"]["subject_id"], d["claim"]["object_value"].original_text) in con_nombre)]
+        if len(borr_claims) != antes:
+            self.descartes["ser_redundante_con_atributo"] += antes - len(borr_claims)
 
         # ---- verificación agrupada por fragmento
         elementos_por_chunk: dict[str, list[Elemento]] = {}
@@ -1261,8 +1278,15 @@ class _Ejecucion:
             self.descartes["predicado_generico"] += 1
             return None
         if pred.code in COPULAS:
-            self.descartes["predicado_copulativo"] += 1      # «fue»: debe ser un atributo con nombre
-            return None
+            if pred.code in COPULAS_SER and objeto is None and b.objeto is None and atributo(ex, "valor"):
+                # Ronda 6: «Roger de Flor fue un caballero templario…»: clasificación con valor literal.
+                # Se publica como «ser» + valor (lo comprueba el verificador); con objeto-entidad
+                # («X es Y») seguiría siendo una identidad, no una relación: se descarta.
+                pred = PREDICADO_SER
+                self.diag["copulativa_con_valor"] = self.diag.get("copulativa_con_valor", 0) + 1
+            else:
+                self.descartes["predicado_copulativo"] += 1      # «fue»: debe ser un atributo con nombre
+                return None
         if objeto is not None and objeto == sujeto:
             self.descartes["sujeto_igual_objeto"] += 1
             return None
@@ -1270,13 +1294,43 @@ class _Ejecucion:
         bloqueo = b.bloqueo
         pal = self.palabras.get(b.chunk_id, [])
         if pal and b.ext_inicio is not None:
-            if pol == Polarity.afirmativa and fs.negacion(pal, b.ext_inicio, b.ext_fin):
+            tramos = [k[1:] for k in (b.sujeto.claves[:1] if len(b.sujeto.claves) == 1 and not b.sujeto.via else [])]
+            if b.objeto is not None and len(b.objeto.claves) == 1 and not b.objeto.via:
+                tramos.append(b.objeto.claves[0][1:])
+            elif b.objeto is None and atributo(ex, "valor"):
+                v_txt = atributo(ex, "valor")
+                p_v = ch.text.find(v_txt, b.inicio, b.fin)
+                if p_v != -1:
+                    tramos.append((p_v, p_v + len(v_txt)))
+            negada = fs.negacion_del_hecho(pal, b.ext_inicio, b.ext_fin, tramos)
+            if pol == Polarity.afirmativa and negada:
                 # La negación está en la sintaxis del predicado literal: el «+» del modelo no se acepta.
                 pol = Polarity.negativa
                 self.diag["polaridad_corregida_por_sintaxis"] += 1
+            elif pol == Polarity.negativa and not negada:
+                # Ronda 6 («Murió Ricardo…» con «-»): el modelo niega lo que la sintaxis no niega.
+                # No se convierte en afirmativa (puede ser una negación léxica): queda pendiente.
+                bloqueo = bloqueo or "negacion_sin_marca_sintactica"
             if atr == AttributionKind.narrador and fs.discurso_referido(pal, b.ext_inicio, b.ext_fin):
                 # Lo dicho o creído por otro no es un hecho del narrador: candidato, no se publica.
                 bloqueo = bloqueo or "atribucion_referida_no_narrador"
+            if b.objeto is not None and len(b.objeto.claves) == 1 and len(b.sujeto.claves) == 1 \
+                    and not b.objeto.via and not b.sujeto.via:
+                suj_s = fs.sujetos_del_predicado(pal, ch.text, b.ext_inicio, b.ext_fin, pred.label_es)
+                ko, ks = b.objeto.claves[0], b.sujeto.claves[0]
+                if suj_s and any(ko[1] <= i and f <= ko[2] for i, f in suj_s) \
+                        and not any(ks[1] <= i and f <= ks[2] for i, f in suj_s):
+                    # Ronda 6 («honor — conferian — los ricoshombres»): el sujeto sintáctico del verbo
+                    # está en el objeto. Dirección invertida: el verificador la dio por buena.
+                    bloqueo = bloqueo or "direccion_contraria_a_sintaxis"
+                v = fs.verbo_del_predicado(pal, ch.text, b.ext_inicio, b.ext_fin, pred.label_es)
+                co = fs.cabeza(pal, ko[1], ko[2])
+                if v is not None and co is not None and (co.deprel or "").startswith("nsubj") \
+                        and co.nucleo != (v.inicio, v.fin):
+                    # Ronda 6 («don Pedro — accedió — el do Monforte», de «accedió don Pedro, fiado
+                    # en el amor que le manifestaba el de Monforte»): el objeto es el sujeto de otro
+                    # verbo, no un argumento del predicado. El verificador la dio por buena.
+                    bloqueo = bloqueo or "objeto_sujeto_de_otra_oracion"
         valor = None
         if objeto is None:
             valor, motivo = cl.valor(ex, b.cita)
@@ -1284,7 +1338,7 @@ class _Ejecucion:
                 self.descartes[motivo] += 1
                 return None
             bloqueo = bloqueo or motivo
-        t, motivo_t = cl.tiempo(ex, b.cita)
+        t, motivo_t = self.tiempo(ex, b.cita)
         bloqueo = bloqueo or motivo_t
         if b.clase == "regla":
             cond = atributo(ex, "condicion")
@@ -1378,9 +1432,29 @@ class _Ejecucion:
     def preparar_evento(self, b: cl.Borrador, ch: SourceChunk, ev: str, extremo) -> dict | None:
         ex = b.ex
         pol, mod, atr, _, verbo = cl.factualidad(ex)
+        bloqueo = b.bloqueo
+        pal = self.palabras.get(b.chunk_id, [])
+        if pal and b.ext_inicio is not None:
+            # Ronda 6: el mismo contraste sintáctico que las afirmaciones («Murió Ricardo…» con «-»).
+            if pol == Polarity.afirmativa and fs.negacion(pal, b.ext_inicio, b.ext_fin):
+                pol = Polarity.negativa
+                self.diag["polaridad_corregida_por_sintaxis"] += 1
+            elif pol == Polarity.negativa and not fs.negacion(pal, b.ext_inicio, b.ext_fin):
+                bloqueo = bloqueo or "negacion_sin_marca_sintactica"
+            if atr == AttributionKind.narrador and fs.discurso_referido(pal, b.ext_inicio, b.ext_fin):
+                bloqueo = bloqueo or "atribucion_referida_no_narrador"
+        elif b.ext_inicio is None and (pol != Polarity.afirmativa or atr != AttributionKind.narrador):
+            # Anclado por argumentos (sin tramo del predicado): una factualidad distinta de la
+            # neutra no se puede contrastar con la sintaxis: pendiente.
+            bloqueo = bloqueo or "factualidad_sin_contraste"
         tipo = cl.etiqueta(atributo(ex, "tipo_es")) or Etiqueta(code="acontecimiento", label_es="acontecimiento")
         di, df = a_documento(ch, b.inicio, b.fin)
-        event_id = derive_id("ent", self.vault, "evento", ch.document_id, str(di), str(df))
+        # Ronda 6: dos acontecimientos pueden compartir la frase («Murió Ricardo en la batalla…»:
+        # muerte y batalla; nacimiento y muerte en el paréntesis de una biografía). Los distingue
+        # el tramo del disparador o, anclado por argumentos (sin tramo), el tipo.
+        extra = [str(x) for x in a_documento(ch, b.ext_inicio, b.ext_fin)] if b.ext_inicio is not None \
+            else [tipo.code]
+        event_id = derive_id("ent", self.vault, "evento", ch.document_id, str(di), str(df), *extra)
         participantes, claims, extremos = [], [], []
         for rol, e in b.participantes:
             pid = extremo(e)
@@ -1402,17 +1476,27 @@ class _Ejecucion:
             lugar = None
         if lugar:
             extremos.append(lugar)
-        t, motivo_t = cl.tiempo(ex, b.cita)
+        t, motivo_t = self.tiempo(ex, b.cita)
+        bloqueo = bloqueo or motivo_t
         texto = (f"Acontecimiento ({tipo.label_es}) descrito en la cita; participantes: "
                  + ", ".join(f"«{e.literal}» como {r}" for r, e in b.participantes)
-                 + (f"; lugar «{b.lugar.literal}»" if b.lugar else "")
+                 + (f"; lugar «{b.lugar.literal}»" if lugar else "")      # ronda 6: solo si se localizó
                  + (f"; tiempo: {t.original_text}" if t and t.original_text else "")
                  + f"; polaridad {pol.value}; modalidad {mod.value}; atribución {atr.value}")
         # Etiqueta corta (no la frase entera, defecto 4): tipo y nombres literales de los participantes.
         nombres = list(dict.fromkeys(e.literal for _, e in b.participantes))[:3]
         etiqueta = f"{tipo.label_es} ({', '.join(nombres) if nombres else (b.texto_ext or tipo.label_es)})"
         return dict(event_id=event_id, tipo=tipo, ev=ev, participantes=participantes, claims=claims, etiqueta=etiqueta,
-                    lugar=lugar, tiempo=t, extremos=extremos, texto=texto, bloqueo=b.bloqueo or motivo_t)
+                    lugar=lugar, tiempo=t, extremos=extremos, texto=texto, bloqueo=bloqueo)
+
+    def tiempo(self, ex, cita: str):
+        """Ronda 6: un tiempo que no es literal de la cita («t»: «exacta» en la batalla) no se
+        publica, pero no invalida el hecho: el hecho sin tiempo es lo que dice la cita."""
+        t, motivo = cl.tiempo(ex, cita)
+        if motivo == "tiempo_no_literal":
+            self.descartes["tiempo_no_literal"] += 1
+            return None, None
+        return t, motivo
 
     def deduplicar(self, claims: list[Claim], protegidas: set[str]) -> list[Claim]:
         """Mismo contenido semántico completo = un hecho con todas sus evidencias."""

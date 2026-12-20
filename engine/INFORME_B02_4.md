@@ -579,3 +579,42 @@ Con P1-P3, unas 2,6-3 h. **Pido a B los JSON crudos de las respuestas de la part
   - Al repetir las anteriores sobrevivían m32 (id duplicado) y m39 (regla en subordinadas): los cambios de esta ronda las enmascaraban.
   - Se reforzó la prueba de la verificación compacta y se añadió el caso `coordinada_no_raiz`; las dos quedan en rojo.
   - m26-m45 y m47-m54: todas en rojo.
+
+## Ronda 6 — por qué no se aceptó ninguna afirmación (diagnóstico y correcciones)
+
+Método: reprocesado *offline* de la comprobación real del 20-12 con las respuestas
+grabadas de Qwen (pasadas E/R y verificaciones), el análisis de Stanza real hecho en
+VM110 y los resultados de búsqueda grabados por B. Con el motor de la comprobación
+(`5bfbcab`) el reprocesado reproduce **exactamente** los lotes reales (entidades,
+afirmaciones, descartes, menciones, operaciones de identidad y número de elementos de
+cada verificación), lo que valida el reproductor. Ningún modelo generativo llamado.
+
+### Causas reales (con la respuesta de Qwen que las mostró)
+
+| # | Causa | Ejemplo real | Categoría §7 | Corrección |
+|---|---|---|---|---|
+| 1 | El verificador renumeró los ids (`c1…` en vez de `e0…`); con el esquema antiguo (`additionalProperties`) no había claves obligatorias | 24 entidades de un fragmento OCR sin veredicto; en otra llamada los veredictos `c8…c13` se asignaron a elementos que Qwen había numerado de otra forma | perdidas en la consolidación / riesgo de aceptación incorrecta | ronda 5: esquema con claves obligatorias (B lo pasa a `format`); ronda 6: una respuesta con ids no pedidos no asigna **ningún** veredicto (`verificacion_ids_ajenos`) |
+| 2 | Tramo con otra mayúscula | «ejerció como» / «Ejerció como»; «murió» / «Murió» | rechazada incorrectamente (anclaje) | anclaje sin distinguir mayúsculas, con desplazamientos del documento |
+| 3 | Disparador no literal | nacimiento y muerte expresados en el paréntesis biográfico; «nacido» frente a «nació» | rechazada incorrectamente (anclaje) | acontecimientos anclados por argumentos: participante + lugar/tiempo literales en una única frase de Stanza (`por_argumentos`); sin tramo, factualidad no neutra = pendiente |
+| 4 | Cópula descartada aunque el valor es literal | «X fue un caballero templario y caudillo mercenario…» | rechazada incorrectamente | cópula de «ser» + valor literal = predicado «ser»; con objeto-entidad sigue descartada; si el mismo valor ya tiene atributo con nombre, no se duplica |
+| 5 | Alias en lista: solo el primero | «conocido como» con `o: [A, B]` | perdida en la resolución | todos los nombres de la lista |
+| 6 | Tiempo no literal bloqueaba el acontecimiento | batalla con `t: "exacta"` | rechazada incorrectamente | el tiempo no literal se descarta; el hecho sin tiempo se verifica |
+| 7 | Dos acontecimientos en la misma frase con el mismo id | muerte y batalla en «Murió … en la batalla …» | lote inválido | id con el tramo del disparador (o el tipo si se ancla por argumentos) |
+| 8 | El verificador aceptó dirección invertida | «honor — conferian — los ricoshombres» (sustenta) | extraída incorrectamente, aceptada por el verificador | `direccion_contraria_a_sintaxis`: el `nsubj` del verbo está en el objeto |
+| 9 | El verificador aceptó un objeto que no es argumento | «don Pedro — accedió — el do Monforte» (sustenta), de «accedió don Pedro, fiado en el amor que le manifestaba el de Monforte» | extraída incorrectamente | `objeto_sujeto_de_otra_oracion` |
+| 10 | Negación del modelo sin marca | «Murió Ricardo…» con `-` | extraída incorrectamente | `negacion_sin_marca_sintactica`: ni negativa publicada ni convertida en afirmativa: pendiente |
+| 11 | La negación de otra parte del tramo invertía el hecho | «pero no así en Aragón, donde las caballerías… constituyen nobleza» pasaba a negativa | (introducido en ronda 5, visible al corregir 4) | la negación debe depender del núcleo común de sujeto y objeto |
+
+No se ha tocado ningún umbral ni el criterio de publicación (`sustentado` + verificación).
+Las causas 8–11 añaden controles: rechazan lo que el verificador habría aceptado mal.
+
+Pérdidas que no corrige el código (son de la extracción y requieren cambiar instrucciones,
+no validables por reprocesado): sujeto/objeto invertidos por el modelo («los nuestros —
+eligieron → General», en lugar de «X fue elegido General»); extremos con sintaxis de
+participante (`"s": "Ricardo de Flor|padre"`, `"Roger de Flor|madre"`: no se puede saber
+si es «X, que es padre» o «la madre de X», así que se descarta); «regla» sin condición;
+reglas de juego atribuidas a «este personaje» (correcto no aceptarlas).
+
+Pendiente de medir con el verificador real: los elementos que ahora llegan a la
+verificación con una proposición nueva no tienen veredicto grabado; el reproductor les da
+el veredicto conservador (`parcial`) y por eso siguen sin aceptarse *offline*.

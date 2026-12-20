@@ -104,9 +104,10 @@ def test_3_alias_explicitos_coordinados_y_copula():
     barr = next(m for m in lote.mentions if m.text == "Barr")
     assert coord.kind == MentionKind.descripcion and coord.entity_id is None and barr.entity_id is None
     assert {m.entity_id for m in lote.mentions if m.text in ("Nikolai Barr", "Niccolò Barra")} == {nb.entity_id}
-    # «conocido como» no es una relación; la cópula «fue» no es un predicado; el atributo con nombre sí.
+    # «conocido como» no es una relación; el atributo con nombre sí. Ronda 6: la cópula «fue» con
+    # valor literal es la clasificación «ser», pero aquí el mismo valor ya lo da «cargo»: no se duplica.
     assert [c.predicate.code for c in lote.claims] == ["cargo"]
-    assert lote.metrics.discarded_by_reason.get("predicado_copulativo") == 1
+    assert lote.metrics.discarded_by_reason.get("ser_redundante_con_atributo") == 1
 
 
 def test_4_cargos_gentilicios_y_descripciones_no_son_entidades():

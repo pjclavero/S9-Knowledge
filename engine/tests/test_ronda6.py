@@ -1,0 +1,179 @@
+"""B02.4, ronda 6: causas reales de «0 afirmaciones aceptadas» en la comprobación real.
+
+Cada caso reproduce, con textos inventados y Stanza sin modelo, la forma de una
+respuesta real de Qwen que se perdía en el embudo (ver INFORME_B02_4.md, ronda 6):
+tramo con otra mayúscula, acontecimiento cuyo disparador no es literal
+(paréntesis biográfico), clasificación con cópula y valor literal, alias en
+lista, tiempo no literal, y los controles que faltaban: negación del modelo sin
+marca sintáctica, alcance de la negación, dirección invertida, objeto que es
+sujeto de otra oración y respuestas del verificador con ids que no se pidieron.
+"""
+from __future__ import annotations
+
+import json
+
+from s9k_contrato.conocimiento import ClaimStatus, Polarity, es_publicable
+
+from fabricas import GeneradorFalso, VerificadorFalso, documento_stanza, ejecutar, fragmento
+from test_ronda5 import _hecho, entidades, sin_violaciones
+
+F = {"f": "+ hecho narrador"}
+
+BIO = ("Irene Valdés (Lugarna, hacia 802-Montefrío; 840) fue una capitana mercenaria al servicio de la Liga "
+       "Austral. Ejerció como una de las jefas de la Compañía Blanca y también fue conocida como Irene von Tal "
+       "y Irina Tal.")
+
+
+def _bio(r, ver=None):
+    ch = fragmento(BIO)
+    doc = documento_stanza(BIO, entidades=[("Irene Valdés", "PER"), ("Lugarna", "LOC"), ("Montefrío", "LOC"),
+                                           ("Liga Austral", "ORG"), ("Compañía Blanca", "ORG"),
+                                           ("Irene von Tal", "PER"), ("Irina Tal", "PER")],
+                           cadenas=[["Irene Valdés", "Ejerció"]], verbos={"Ejerció", "fue"},
+                           upos={"von": "ADP"})
+    e = entidades(("Irene Valdés", "persona"), ("Lugarna", "lugar"), ("Montefrío", "lugar"),
+                  ("Liga Austral", "organización"), ("Compañía Blanca", "organización"))
+    ver = ver or VerificadorFalso()
+    lote = ejecutar([ch], GeneradorFalso(e, r), ver, documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    return lote, ver
+
+
+def _irene(lote):
+    return next(x for x in lote.entities if x.preferred_label == "Irene Valdés")
+
+
+def test_biografia_con_parentesis_copula_mayuscula_y_alias_en_lista():
+    r = [("afirmacion", "fue", {"s": "Irene Valdés", "p": "era",
+                                "v": "capitana mercenaria al servicio de la Liga Austral", **F}),
+         ("evento", "nacida", {"tipo": "nacimiento", "part": ["Irene Valdés|nacida"], "lugar": "Lugarna",
+                               "t": "hacia 802", **F}),
+         ("evento", "muerta", {"tipo": "muerte", "part": ["Irene Valdés|muerta"], "lugar": "Montefrío",
+                               "t": "840", **F}),
+         ("afirmacion", "ejerció como", {"s": "Irene Valdés", "p": "jefa", "o": "Compañía Blanca", **F}),
+         ("afirmacion", "también fue conocida como", {"s": "Irene Valdés", "p": "conocida como",
+                                                      "o": ["Irene von Tal", "Irina Tal"], **F})]
+    lote, _ = _bio(r)
+    irene = _irene(lote)
+    # Alias en lista: todos los nombres, no solo el primero.
+    assert [a.text for a in irene.aliases] == ["Irene von Tal", "Irina Tal"]
+    sobre = {c.predicate.code: c for c in lote.claims if c.subject_id == irene.entity_id}
+    # Cópula con valor literal = clasificación «ser».
+    ser = sobre["ser"]
+    assert ser.object_value.original_text == "capitana mercenaria al servicio de la Liga Austral"
+    # «ejerció como» frente a «Ejerció como»: mismo tramo con otra mayúscula.
+    jefa = sobre["jefa"]
+    assert jefa.object_entity_id == next(x.entity_id for x in lote.entities if x.preferred_label == "Compañía Blanca")
+    evs = {x.evidence_id: x.quote for x in lote.evidences}
+    assert evs[jefa.evidence_ids[0]].startswith("Ejerció como")
+    # Nacimiento y muerte en el paréntesis: anclados por sus argumentos, dos acontecimientos distintos.
+    eventos = {e.entity_type.code: e for e in lote.entities if e.is_event}
+    assert set(eventos) == {"nacimiento", "muerte"}
+    lugares = {ev.place_entity_id for ev in lote.events}
+    assert len(lote.events) == 2 and len(lugares) == 2
+    assert all(evs[e.evidence_ids[0]] == BIO.split(". ")[0] + "." for e in eventos.values())
+    publicadas = [c for c in lote.claims if es_publicable(c.decision)]
+    assert {c.predicate.code for c in publicadas} >= {"ser", "jefa", "participa_como_nacida", "participa_como_muerta"}
+
+
+def test_acontecimiento_sin_argumentos_literales_suficientes_no_se_ancla():
+    r = [("evento", "nacida", {"tipo": "nacimiento", "part": ["Irene Valdés|nacida"], **F}),
+         ("evento", "fallecida", {"tipo": "muerte", "part": ["Irene Valdés|muerta"], "lugar": "Valdeluz", **F})]
+    lote, _ = _bio(r)
+    assert not [e for e in lote.entities if e.is_event]
+    assert lote.metrics.discarded_by_reason.get("anclaje_ausente") == 2
+
+
+def test_acontecimiento_por_argumentos_con_negacion_queda_pendiente():
+    r = [("evento", "nacida", {"tipo": "nacimiento", "part": ["Irene Valdés|nacida"], "lugar": "Lugarna",
+                               "t": "hacia 802", "f": "- hecho narrador"})]
+    lote, _ = _bio(r)
+    [ev] = [e for e in lote.entities if e.is_event]
+    assert ev.decision.reason_code == "factualidad_sin_contraste" and not es_publicable(ev.decision)
+
+
+def test_tiempo_no_literal_se_descarta_sin_bloquear_el_acontecimiento():
+    # «batalla» con «t»: «exacta» en la comprobación real: el tiempo no es de la cita.
+    texto = "Murió Irene Valdés en Montefrío."
+    ch = fragmento(texto)
+    doc = documento_stanza(texto, entidades=[("Irene Valdés", "PER"), ("Montefrío", "LOC")], verbos={"Murió"})
+    r = [("evento", "murió", {"tipo": "muerte", "part": ["Irene Valdés|fallecida"], "lugar": "Montefrío",
+                              "t": "exacta", **F})]
+    lote = ejecutar([ch], GeneradorFalso(entidades(("Irene Valdés", "persona"), ("Montefrío", "lugar")), r),
+                    VerificadorFalso(), documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    [ev] = lote.events
+    assert ev.time is None and es_publicable(ev.decision)
+    assert lote.metrics.discarded_by_reason.get("tiempo_no_literal") == 1
+
+
+def test_copula_con_objeto_entidad_sigue_descartada():
+    r = [("afirmacion", "fue", {"s": "Irene Valdés", "p": "fue", "o": "Liga Austral", **F})]
+    lote, _ = _bio(r)
+    assert lote.claims == [] and lote.metrics.discarded_by_reason.get("predicado_copulativo") == 1
+
+
+def test_negacion_del_modelo_sin_marca_sintactica_queda_pendiente():
+    arbol = {"Irene": ("visitó", "nsubj"), "Lugarna": ("visitó", "obj")}
+    c, ver = _hecho("Irene Valdés visitó Lugarna.", arbol, "- hecho narrador")
+    # Ni se publica la negación ni se convierte en afirmativa: pendiente, sin pasar por el verificador.
+    assert c.polarity == Polarity.negativa and c.decision.reason_code == "negacion_sin_marca_sintactica"
+    assert c.decision.status == ClaimStatus.candidato and not es_publicable(c.decision)
+    # Con la negación en la sintaxis, el «-» se respeta y se verifica.
+    c2, _ = _hecho("Irene Valdés no visitó Lugarna.", {**arbol, "no": ("visitó", "advmod")}, "- hecho narrador",
+                   upos={"no": "ADV"}, feats={"no": "Polarity=Neg"})
+    assert c2.polarity == Polarity.negativa and es_publicable(c2.decision)
+
+
+def _largo(texto, arbol, ext, r_attrs, upos=None, feats=None, verbos=()):
+    ch = fragmento(texto)
+    nombres = [(n, t, tt) for n, t, tt in [("Irene Valdés", "PER", "persona"), ("Lugarna", "LOC", "lugar"),
+                                          ("Tomás Ruiz", "PER", "persona")] if n in texto]
+    doc = documento_stanza(texto, entidades=[(n, t) for n, t, _ in nombres],
+                           arbol=arbol, upos=upos or {}, feats=feats or {}, verbos=verbos)
+    r = [("afirmacion", ext, r_attrs)]
+    lote = ejecutar([ch], GeneradorFalso(entidades(*[(n, tt) for n, _, tt in nombres]), r), VerificadorFalso(),
+                    documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    [c] = lote.claims
+    return c
+
+
+def test_negacion_de_otra_parte_del_tramo_no_niega_el_hecho():
+    # «pero no así en Aragón, donde las caballerías… constituyen nobleza»: el «no» niega «así».
+    texto = "Pero no así en Lugarna, donde Irene Valdés gobernó Lugarna."
+    arbol = {"no": ("así", "advmod"), "en": ("Lugarna", "case"), "Lugarna": ("así", "obl"),
+             "donde": ("gobernó", "advmod"), "gobernó": (("Lugarna", 0), "acl"), "Irene": ("gobernó", "nsubj"),
+             "Valdés": ("Irene", "flat"), ("Lugarna", 1): ("gobernó", "obj")}
+    ext = "no así en Lugarna, donde Irene Valdés gobernó"
+    c = _largo(texto, arbol, ext, {"s": "Irene Valdés", "p": "gobernó", "o": "Lugarna", **F},
+               upos={"no": "ADV", "así": "ADV", "en": "ADP", "donde": "ADV", "Pero": "CCONJ"},
+               feats={"no": "Polarity=Neg"}, verbos=("gobernó",))
+    assert c.polarity == Polarity.afirmativa
+
+
+def test_objeto_que_es_sujeto_de_otra_oracion_no_se_publica():
+    # «accedió don Pedro, fiado en el amor que le manifestaba el de Monforte»
+    texto = "Accedió Irene Valdés, fiada en el amor que le mostraba Tomás Ruiz."
+    arbol = {"Irene": ("Accedió", "nsubj"), "Valdés": ("Irene", "flat"), "fiada": ("Accedió", "advcl"),
+             "amor": ("fiada", "obl"), "mostraba": ("amor", "acl"), "que": ("mostraba", "obj"),
+             "Tomás": ("mostraba", "nsubj"), "Ruiz": ("Tomás", "flat")}
+    c = _largo(texto, arbol, "Accedió Irene Valdés, fiada en el amor que le mostraba Tomás Ruiz",
+               {"s": "Irene Valdés", "p": "accedió", "o": "Tomás Ruiz", **F},
+               upos={"que": "PRON", "le": "PRON", "en": "ADP", "el": "DET"}, verbos=("Accedió", "mostraba", "fiada"))
+    assert c.decision.reason_code == "objeto_sujeto_de_otra_oracion" and not es_publicable(c.decision)
+
+
+def test_verificador_que_renumera_los_ids_no_asigna_ningun_veredicto():
+    class Renumera(VerificadorFalso):
+        def generate(self, req):
+            res = super().generate(req)
+            filas = json.loads(res.text)
+            # Como Qwen en la comprobación real: «c1», «c2»… en lugar de los ids pedidos.
+            return res.model_copy(update={"text": json.dumps({f"c{i + 1}": v for i, v in enumerate(filas.values())})})
+
+    r = [("afirmacion", "ejerció como", {"s": "Irene Valdés", "p": "jefa", "o": "Compañía Blanca", **F})]
+    lote, ver = _bio(r, Renumera())
+    assert [i for i in lote.issues if i.code == "verificacion_ids_ajenos"]
+    assert not [x for x in [*lote.entities, *lote.claims] if x.decision.status == ClaimStatus.sustentado]
+    assert lote.chunk_ids_pending                               # sin veredicto: pendiente, no aceptado

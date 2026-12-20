@@ -207,6 +207,13 @@ def _ronda(elementos, verificador, privacidad, identidad, max_tokens, cache, amb
             cache.guardar(clave, res)
         r.modelo = res.model.model
         pedidos = {e.id_local for e in lote}
+        if set(vistos) - pedidos:
+            # Ronda 6 (comprobación real): Qwen renumeró los elementos («c1»… en vez de «e0»…).
+            # Una respuesta con ids que no se pidieron no se puede asignar: ni siquiera las
+            # claves que coinciden por casualidad (estarían desplazadas). Todo queda ausente.
+            r.incidencias.append(("verificacion_ids_ajenos", True, ""))
+            ausentes |= pedidos
+            continue
         for i_local in pedidos:
             vs = vistos.get(i_local, [])
             if len(vs) == 1 and vs[0] in validos:
