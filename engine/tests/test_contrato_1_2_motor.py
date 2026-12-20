@@ -138,3 +138,12 @@ def test_cuarentena_de_lo_que_violaria_una_regla_nueva():
     from s9k_contrato.conocimiento import KnowledgeBatch
     assert not [v for v in validar_lote(KnowledgeBatch(**limpio, issues=[]), {ch.chunk_id: ch})
                 if v.code == CodigoError.TIEMPO_DE_INGESTA]
+
+
+def test_cache_por_ambito():
+    p2 = AmbitoRef(ambito_id=derive_id("amb", VAULT, "p2"), nivel="partida", cadena=[ambito_raiz(VAULT)])
+    gen = GeneradorFalso(E, R)
+    _, _, motor = _proceso({"ambito": P1}, gen=gen, ambito=P1.model_dump(), visibilidad_documental="partida")
+    n = len(gen.peticiones)
+    _proceso({"ambito": p2}, gen=gen, motor=motor, ambito=p2.model_dump(), visibilidad_documental="partida")
+    assert len(gen.peticiones) > n                                       # partida hermana: nunca reutiliza
