@@ -618,3 +618,29 @@ reglas de juego atribuidas a «este personaje» (correcto no aceptarlas).
 Pendiente de medir con el verificador real: los elementos que ahora llegan a la
 verificación con una proposición nueva no tienen veredicto grabado; el reproductor les da
 el veredicto conservador (`parcial`) y por eso siguen sin aceptarse *offline*.
+
+Añadido: **12.** el modelo normaliza los espacios del OCR («engañáronle siempre , negándole»,
+«Muret acompañado de   ochocientos») → rechazada incorrectamente (anclaje). Un único paso
+de anclaje tolerante: mismas palabras y signos en el mismo orden, sin distinguir
+mayúsculas ni cantidad de espacios (absorbe la causa 2). Una palabra o un signo distinto no
+se ancla (las 4 paráfrasis reales —«tenéis»/«teneis», «cuesta»/«cuestan», «cautiva»/«puede
+cautivar»— siguen rechazadas).
+
+### Embudo por extracción de la pasada R (reprocesado con respuestas grabadas)
+
+| Categoría §7 | A antes | A después | C antes | C después |
+|---|---|---|---|---|
+| extraídas incorrectamente | 10 | 10 | 15 | 18 |
+| rechazadas incorrectamente | 6 | 0 | 8 | 0 |
+| perdidas en la resolución de identidades | 2 | 1 (alias ahora completo) | 12 | 25 |
+| rechazadas por evidencias insuficientes (verificador) | 0 | 0 | 3 | 0 |
+| perdidas en la consolidación | 0 | 0 | 6 | 0 |
+| llegan a la verificación sin veredicto grabado | 0 | 7 | 0 | 1 |
+| correctamente sustentadas y aceptadas | 0 | 0 | 0 | 0 |
+| **total** | 18 | 18 | 44 | 44 |
+
+C «perdidas en la consolidación» antes: 5 afirmaciones `sustentado` no publicables porque sus
+extremos no tenían veredicto (ids renumerados); 2 de ellas eran erróneas (causas 8 y 9) y 3
+eran reglas genéricas de «este personaje». Las 6 anclas recuperadas de C caen después en
+identidad («nuestro padre», «los naturales», «este personaje»): sin correferencia que las una,
+no se inventa la identidad.
