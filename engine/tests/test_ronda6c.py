@@ -186,3 +186,17 @@ def test_nombre_corto_de_otra_persona_no_se_publica_ni_se_fusiona():
     assert por["Ricardo"].decision.reason_code == "posible_duplicado" and not es_publicable(por["Ricardo"].decision)
     assert es_publicable(por["Ricardo Brand"].decision)
     assert lote.metrics.discarded_by_reason.get("posible_duplicado") == 1
+
+
+def test_nombre_corto_unido_por_alias_documentado_si_se_publica():
+    from s9k_contrato.conocimiento import es_publicable
+    texto = "Brand, como llaman a Ricardo Brand, vivía en Lugarna."
+    ch = fragmento(texto)
+    doc = documento_stanza(texto, entidades=[("Brand", "PER"), ("Ricardo Brand", "PER"), ("Lugarna", "LOC")],
+                           verbos={"llaman", "vivía"}, upos={"como": "SCONJ", "a": "ADP", "en": "ADP"})
+    e = entidades(("Ricardo Brand", "persona"), ("Lugarna", "lugar"))
+    r = [("afirmacion", "Brand, como llaman", {"s": "Ricardo Brand", "p": "llamado", "v": "Brand", **F})]
+    lote = ejecutar([ch], GeneradorFalso(e, r), VerificadorFalso(), documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    personas = [x for x in lote.entities if not x.is_event and x.preferred_label != "Lugarna"]
+    assert len(personas) == 1 and es_publicable(personas[0].decision)       # la identidad los une
