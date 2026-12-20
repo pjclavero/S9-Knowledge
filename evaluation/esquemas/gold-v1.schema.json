@@ -532,10 +532,7 @@
           ]
         },
         "atribucion": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "$ref": "#/$defs/atribucion"
         },
         "tiempo": {
           "type": [
@@ -561,6 +558,18 @@
         },
         "original": {
           "type": "object"
+        },
+        "vigencia": {
+          "$ref": "#/$defs/vigencia"
+        },
+        "calificadores": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/calificador"
+          }
+        },
+        "postura": {
+          "$ref": "#/$defs/postura"
         }
       }
     },
@@ -602,6 +611,21 @@
         },
         "pendientes": {
           "$ref": "#/$defs/pendientes"
+        },
+        "vigencia": {
+          "$ref": "#/$defs/vigencia"
+        },
+        "calificadores": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/calificador"
+          }
+        },
+        "postura": {
+          "$ref": "#/$defs/postura"
+        },
+        "atribucion": {
+          "$ref": "#/$defs/atribucion"
         }
       }
     },
@@ -954,6 +978,169 @@
           "type": "object"
         }
       }
+    },
+    "vigencia": {
+      "type": "object",
+      "required": [
+        "precision",
+        "original_text"
+      ],
+      "description": "Contrato 1.2.0: vigencia EXPLÍCITA en la fuente, con la forma de TemporalValue (s9k_contrato.comun) y su expresión original. Opcional; un gold sin vigencia no exige ninguna.",
+      "properties": {
+        "precision": {
+          "type": "string"
+        },
+        "original_text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "calendar": {
+          "type": "string"
+        },
+        "calendar_kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "end": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "open_end": {
+          "type": "boolean"
+        },
+        "granularity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "calificador": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code"
+      ],
+      "description": "Contrato 1.2.0: calificador identitario. Exactamente uno de entity_id (id de entidad del gold) o valor.",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "entity_id": {
+          "type": "string"
+        },
+        "valor": {
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "unidad": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "entity_id"
+          ],
+          "not": {
+            "required": [
+              "valor"
+            ]
+          }
+        },
+        {
+          "required": [
+            "valor"
+          ],
+          "not": {
+            "required": [
+              "entity_id"
+            ]
+          }
+        }
+      ]
+    },
+    "postura": {
+      "enum": [
+        "afirma",
+        "cree",
+        "sospecha",
+        "rumorea",
+        "supone"
+      ],
+      "description": "Contrato 1.2.0: postura de quien afirma. Opcional; ausente = no se comprueba."
+    },
+    "atribucion": {
+      "description": "Texto libre (v1) u objeto estructurado (contrato 1.2.0).",
+      "oneOf": [
+        {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tipo"
+          ],
+          "properties": {
+            "tipo": {
+              "enum": [
+                "narrador",
+                "personaje",
+                "fuente",
+                "documento",
+                "rumor"
+              ]
+            },
+            "hablante": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Id de entidad del gold; nunca en un rumor."
+            }
+          },
+          "if": {
+            "properties": {
+              "tipo": {
+                "const": "rumor"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "hablante"
+              ],
+              "properties": {
+                "hablante": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

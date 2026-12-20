@@ -1,4 +1,4 @@
-# Comparador independiente del Equipo B (versión 1.0.0, B02.4)
+# Comparador independiente del Equipo B (versión 1.1.0; contrato 1.2.0)
 
 Implementa `docs/PLAN_DE_PRUEBAS.md` §5 y `docs/CRITERIOS_DE_ACEPTACION.md` §1-§3 sin cambiar ningún umbral. Código: `s9k_evaluacion/`. Dependencias: solo el contrato (`contracts/`) y las fijadas en `requirements.txt`. No llama a ningún modelo ni servicio.
 
@@ -34,6 +34,53 @@ El gold, los documentos y los informes con citas quedan **fuera** del repositori
 | Alcance | Solo fragmentos `exhaustivo: true` cuentan; lo que cae fuera es «fuera de alcance», sin TP ni FP |
 | `menor` | No cuenta como FN; sí como TP |
 
+## Versiones
+
+| Comparador | Contrato | Semántica |
+|---|---|---|
+| 1.0.0 (B02.4) | 1.0.0-1.1.0 | Reglas de la tabla anterior. Dos predicciones alineadas con el mismo gold: la segunda es FP (`relacion_duplicada` / `atributo_duplicado`). |
+| 1.1.0 | 1.2.0 (también lee 1.0.0-1.1.0) | Lo de 1.0.0 más los campos opcionales de 1.2.0 descritos abajo. **Un lote 1.1.0 sin campos nuevos frente a un gold sin campos nuevos da exactamente el informe de 1.0.0**, salvo `comparador.version` y el bloque nuevo `clave_logica` (prueba `test_c10`, con la referencia de `tests/datos/`). Única diferencia posible en un lote 1.1.0: si publica la misma proposición con dos códigos de predicado, el error se llama `defecto_canonizacion_motor` en vez de `relacion_duplicada`; las cifras (FP, CA-05) no cambian. |
+
+### Gold: campos opcionales 1.2.0 (`esquemas/gold-v1.schema.json`)
+
+En relaciones y atributos, todos opcionales; si faltan, no se comprueban y la clave interna del gold es la de 1.0.0:
+
+- `vigencia`: `TemporalValue` del contrato con `original_text` obligatorio (vigencia explícita en la fuente).
+- `calificadores`: lista de `{code, entity_id}` (id de entidad **del gold**) o `{code, valor[, unidad]}`.
+- `postura`: `afirma`, `cree`, `sospecha`, `rumorea` o `supone`.
+- `atribucion`: sigue admitiendo el texto libre de v1 (no se interpreta) o un objeto `{tipo, hablante}` con `tipo` ∈ `narrador`, `personaje`, `fuente`, `documento`, `rumor` (un rumor no lleva hablante).
+
+Un gold con atribución a `personaje`, `fuente` o `rumor`, o con postura distinta de `afirma`, no es un hecho establecido, sea cual sea su `modalidad`. Dos relaciones del gold que solo difieren en vigencia, calificadores, postura o tipo de atribución son dos hechos distintos.
+
+### Emparejamiento 1.2.0
+
+Se comprueba, por este orden, solo lo que el gold anota; el primer fallo da la marca:
+
+| Campo | Regla | Marca |
+|---|---|---|
+| Postura | Postura efectiva del lote (`atribucion_canonica`: sin atribución o narrador/documento sin postura = `afirma`; personaje, fuente o rumor sin postura = ninguna) igual a la del gold | `postura_incorrecta` |
+| Hecho | `_factual`: modalidad `hecho`, atribución que no sea `personaje`, `fuente` ni `rumor` y postura `afirma` o ausente | `modalidad_incorrecta` |
+| Vigencia | Si el lote o el gold no la tienen, no se exige (gold v1 o subsunción). `periodos_comparables` = `disjuntos`: incorrecta sin consultar a nadie. Iguales en `tiempo_canonico` (o mismos extremos si `solapan`, o misma expresión original si no son disjuntas): correcta. Lo demás va al juez (`vigencia`); sin juez, incorrecta | `vigencia_incorrecta` |
+| Calificadores | Multiconjunto ordenado de `calificador_canonico`; la entidad del calificador predicho se traduce a su pareja del gold. No depende del orden; `label_es` no cuenta | `calificador_incorrecto` |
+
+En atributos se aplican postura, vigencia y calificadores (no la factualidad, como en 1.0.0). Una relación de un rumor o con postura distinta de `afirma` no es factual: **no viola un negativo factual** (`negativo_violado`).
+
+### Clave lógica: dos afirmaciones alineadas con el mismo gold
+
+La clave y su material se calculan **siempre** con el contrato: `clave_logica_afirmacion(claim, lote.ambito.ambito_id)` (raíz de la bóveda si el lote no declara ámbito) y `material_clave_logica`; el comparador no los reimplementa. Cada afirmación que se alinea con un gold ya tomado se clasifica frente a las anteriores (gana la más grave):
+
+| Clasificación | Condición | Efecto |
+|---|---|---|
+| `relacion_duplicada` / `atributo_duplicado` | Misma clave (o cualquier otra diferencia no listada) | FP; CA-05 |
+| `fallo_clave` | Material idéntico, clave distinta | FP; CA-05; defecto del contrato |
+| `defecto_canonizacion_motor` | Material igual salvo `p` (dos códigos para la misma proposición) | FP del motor; CA-05 |
+| `subsuncion_temporal` | Material igual salvo `vig`, y una de las dos sin vigencia | No es duplicado: predicción correcta, sin TP de recobrado adicional |
+| `otro_ambito` | Ámbitos distintos (`a`) | No es duplicado: el mismo hecho en otro ámbito es otro hecho del grafo |
+
+`colision_clave`: afirmaciones alineadas con golds **distintos** que comparten clave. Debe ser 0; no cambia TP/FP (es un defecto de la clave, no del motor) y se marca. El informe lo da en `clave_logica` (por etapa) y en `por_boveda.<b>.clave_logica`, con los recuentos de cada clasificación. La subsunción se limita a `vig` (campo 1.2.0): si dos afirmaciones solo difieren en `valid_time`, siguen siendo duplicado, como en 1.0.0.
+
+CA-05 dentro del lote añade a su clave vigencia, calificadores y postura canónicos solo si la afirmación los usa; sin ellos, la clave es la de 1.0.0.
+
 ## Juez de equivalencia (DP-16)
 
 `juez.py` define la interfaz `JuezEquivalencia.decidir(ConsultaJuez) -> VeredictoJuez`. Se consulta solo cuando la regla no decide (predicado fuera de los equivalentes, tipo fuera de los grupos generales, valor con otra redacción, evento sin participantes comunes). Sin juez, el caso queda **pendiente** y no cuenta como coincidencia. Todo veredicto queda en el informe. Un juez cuyo modelo coincide con un modelo del lote se rechaza (`JuezNoIndependiente`). Solo hay `JuezNulo` y `JuezRegistrado` (decisiones ya tomadas, p. ej. por una persona); **no se implementa con ningún modelo** hasta que se autorice.
@@ -44,7 +91,7 @@ CA-01 etiquetas no castellanas (heurística léxica independiente), CA-02 eviden
 
 ## Calibración
 
-`tests/test_calibracion_comparador.py`, con textos sintéticos neutros (`tests/sintetico.py`): el lote correcto da P = R = 1 en todas las etapas y categorías sin marcas; cada uno de los ocho errores sembrados (hecho falso, faltante, fusión incorrecta, relación invertida, falta de evidencia, etiqueta inglesa, fuga y duplicado) se detecta, más variantes (negación publicada como afirmación, homónimo mal resuelto, cita desplazada con `anchor_verified` falso, cronología invertida, salida vacía, bóveda sin lote, muestra insuficiente, juez registrado e independencia del juez). Seis mutaciones manuales del comparador ponen la suite en rojo (ver la entrega).
+`tests/test_calibracion_comparador.py`, con textos sintéticos neutros (`tests/sintetico.py`): el lote correcto da P = R = 1 en todas las etapas y categorías sin marcas; cada uno de los ocho errores sembrados (hecho falso, faltante, fusión incorrecta, relación invertida, falta de evidencia, etiqueta inglesa, fuga y duplicado) se detecta, más variantes (negación publicada como afirmación, homónimo mal resuelto, cita desplazada con `anchor_verified` falso, cronología invertida, salida vacía, bóveda sin lote, muestra insuficiente, juez registrado e independencia del juez). Seis mutaciones manuales del comparador ponen la suite en rojo (ver la entrega). Las pruebas `test_c1`…`test_c10` calibran el contrato 1.2.0 sobre `TEXTO_C` (`gold_c`, `lote_c`): vigencias disjuntas, vigencia y calificador incorrectos, orden de calificadores, creencia de personaje como hecho, rumor, defecto de canonización, dos ámbitos, subsunción temporal, colisión de clave y regresión del lote 1.1.0 congelado; cada una tiene su mutación de control (ver la entrega).
 
 ## Límites conocidos
 
