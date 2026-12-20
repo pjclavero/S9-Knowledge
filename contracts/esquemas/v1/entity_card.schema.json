@@ -17,6 +17,17 @@
         "kind": {
           "$ref": "#/$defs/AliasKind"
         },
+        "restriccion_propuesta": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RestriccionPropuesta"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "text": {
           "minLength": 1,
           "title": "Text",
@@ -74,6 +85,18 @@
           "default": null,
           "title": "Speaker Entity Id"
         },
+        "stance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Postura"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Postura (1.2.0); entra en la clave lógica."
+        },
         "verb_es": {
           "anyOf": [
             {
@@ -99,7 +122,8 @@
         "narrador",
         "personaje",
         "fuente",
-        "documento"
+        "documento",
+        "rumor"
       ],
       "title": "AttributionKind",
       "type": "string"
@@ -549,12 +573,33 @@
       "title": "NivelVisibilidad",
       "type": "string"
     },
+    "OrigenRestriccion": {
+      "enum": [
+        "heredada_de_fuente",
+        "indicada_en_texto",
+        "modelo"
+      ],
+      "title": "OrigenRestriccion",
+      "type": "string"
+    },
     "Polarity": {
       "enum": [
         "afirmativa",
         "negativa"
       ],
       "title": "Polarity",
+      "type": "string"
+    },
+    "Postura": {
+      "description": "Postura de quien afirma (1.2.0). Entra en la identidad de la afirmación.",
+      "enum": [
+        "afirma",
+        "cree",
+        "sospecha",
+        "rumorea",
+        "supone"
+      ],
+      "title": "Postura",
       "type": "string"
     },
     "PublishedState": {
@@ -576,6 +621,45 @@
       ],
       "title": "RelacionTemporal",
       "type": "string"
+    },
+    "RestriccionPropuesta": {
+      "additionalProperties": false,
+      "description": "Visibilidad que el motor PROPONE para un elemento (1.2.0). Solo restringe:\nnunca menos restrictiva que la fuente más permisiva que lo sustenta ni\nincomparable con ella (`VISIBILIDAD_AMPLIADA`, validacion.py). El motor no\nclasifica como `denegado` ni propone por un modelo sin evidencias\n(`CLASIFICACION_INVALIDA`). Quien clasifica de verdad es el escritor de B.",
+      "properties": {
+        "evidence_ids": {
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "nivel": {
+          "$ref": "#/$defs/NivelVisibilidad"
+        },
+        "origen": {
+          "$ref": "#/$defs/OrigenRestriccion"
+        },
+        "reason_code": {
+          "pattern": "^[a-z][a-z0-9_]{1,63}$",
+          "title": "Reason Code",
+          "type": "string"
+        },
+        "reason_es": {
+          "minLength": 1,
+          "title": "Reason Es",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nivel",
+        "origen",
+        "reason_code",
+        "reason_es"
+      ],
+      "title": "RestriccionPropuesta",
+      "type": "object"
     },
     "TemporalPrecision": {
       "enum": [
