@@ -77,9 +77,9 @@ Conclusiones:
 
 ### 4.1 Medición mínima para CA-09 (diseñada, NO ejecutada)
 
-Orden del propietario del 20-12-2026, §11: solo la medición imprescindible, con los mismos documentos y en condiciones comparables. No se reinstala V3, no se recupera como arquitectura activa y no se repiten las evaluaciones históricas. Para ejecutarla hace falta que el organizador la autorice como ampliación del presupuesto de inferencia.
+Órdenes del propietario del 20-12-2026: §11 (solo la medición imprescindible; no se reinstala V3, no se recupera como arquitectura activa y no se repiten las evaluaciones históricas) y §6 (unidad principal: **caracteres de texto fuente procesados correctamente por hora**, con el **mismo conjunto de documentos** para V3 y para el motor nuevo). Para ejecutarla hace falta que el organizador la autorice como ampliación del presupuesto de inferencia.
 
-**Documentos.** Los mismos que procesará el motor nuevo: los fragmentos de texto del gold congelado `reservado-3`, que suman 72 038 caracteres en los 4 ámbitos. La medición mínima toma **un episodio de V3 por ámbito**: el primero que produce el segmentador de V3, de hasta 6000 caracteres (`DEFAULT_MAX_CHARS` de V3), sobre el primer fragmento de cada ámbito. Son 4 episodios y unos 24 000 caracteres, un tercio del texto.
+**Conjunto de documentos (el mismo para los dos motores).** Los 7 fragmentos de texto del gold `reservado-3` (6 documentos de los 4 ámbitos), cada uno entregado como un documento independiente: **72 038 caracteres** (novela 25 148, rol 22 214, mundo 12 540, historia 12 136). El conjunto se fija por el SHA-256 de cada texto, y `comparar_ca09` declara CA-09 «no evaluable» si los dos motores no se midieron sobre el mismo conjunto. El motor nuevo procesa exactamente estos textos; si la campaña de H1 no los procesa tal cual, se hace una pasada propia sobre ellos con las mismas condiciones. Los documentos OCR no entran en este conjunto: V3 no tenía la misma cadena OCR y su tiempo no mediría lo mismo. Añadirlos lo decidiría el organizador.
 
 **Condiciones.**
 
@@ -89,22 +89,21 @@ Orden del propietario del 20-12-2026, §11: solo la medición imprescindible, co
 **Ejecución.** Solo mide; ni instalación ni servicio.
 
 1. `git archive` de `legacy/v3/data-engine/app`, `legacy/v3/contracts` y `legacy/v3/shared` (unos 17 MB) a un directorio temporal de la máquina única, que se borra al terminar. Comprobado el 20-12-2026: el extractor semántico de V3, su cadena de proveedores y su `pipeline.runner` **importan con el venv del motor**, sin instalar nada y sin hacer ninguna llamada de inferencia.
-2. Un guion de medición (Equipo B, fuera del repositorio) construye los 4 episodios con el segmentador de V3 y llama al extractor semántico de V3 con el cliente de Ollama de V3. No construye escritor ni driver de Neo4j. Por cada llamada guarda la respuesta cruda de Ollama: `load_duration`, `prompt_eval_count`, `prompt_eval_duration`, `eval_count`, `eval_duration` y `total_duration`.
+2. Un guion de medición (Equipo B, fuera del repositorio) segmenta cada documento con el segmentador de V3 (episodios de hasta 6000 caracteres, `DEFAULT_MAX_CHARS`) y llama al extractor semántico de V3 con el cliente de Ollama de V3. No construye escritor ni driver de Neo4j. Por cada llamada guarda la respuesta cruda de Ollama: `load_duration`, `prompt_eval_count`, `prompt_eval_duration`, `eval_count`, `eval_duration` y `total_duration`.
 3. Orden de las llamadas:
    - (a) una llamada en frío, medida aparte;
    - (b) el prompt fijo de R9, tres veces en caliente, como control de que la instalación rinde como entonces;
-   - (c) los 4 episodios en caliente.
-4. Por VM se registran CPU, RAM, disco y swap.
+   - (c) todos los episodios de los 7 documentos en caliente.
+4. Un documento de V3 cuenta como **procesado correctamente** solo si todos sus episodios terminan sin error ni truncado silencioso. Si no, cuenta 0 caracteres.
+5. Por VM se registran CPU, RAM, disco y swap.
 
-**Métricas** (método de PLAN §5 y `rendimiento.py`):
+**Métricas** (`rendimiento.py`: `ca09_documentos` y `comparar_ca09`; el mismo cálculo para los dos motores):
 
-- tokens/s = Σ `eval_count` / Σ `eval_duration`;
-- s/1000 tokens de entrada = tiempo total / Σ `prompt_eval_count` × 1000;
-- fragmentos/h = episodios / (tiempo total − carga en frío).
+- **Principal, la que decide CA-09:** caracteres de los documentos procesados correctamente / (tiempo total − carga en frío) × 3600. Se da también con la carga incluida.
+- Informativas: palabras por hora (mismo criterio), documentos correctos e incompletos o fallidos, tiempo por documento, tokens de entrada y salida, carga en frío, inferencia, tiempo total, tokens/s, s/1000 tokens de entrada y fragmentos (episodios) por hora.
+- Conocimiento correctamente extraído y aceptado: del informe del comparador sobre el gold de esos 7 fragmentos (predicciones correctas y aceptadas en E4). Para V3 se obtiene convirtiendo su salida al `KnowledgeBatch` sin escritura en Neo4j. Si esa conversión no es fiel, se informa «no medido» para V3 y CA-09 se decide igual por la unidad principal (CA-09 es de rendimiento).
 
-El motor nuevo se mide en su campaña de H1. Para comparar se toman sus fragmentos que solapan los mismos 4 tramos de texto.
-
-**Limitación que hay que decidir.** Un episodio de V3 y un fragmento del motor nuevo no tienen el mismo tamaño, así que fragmentos/h no es comparable entre los dos motores tal cual. Se informará además, **solo como diagnóstico**, de los caracteres de texto fuente por hora. Si eso basta o hace falta otra normalización lo decide el organizador. B no cambia el criterio.
+Con esto desaparece la limitación anterior: un episodio de V3 y un fragmento del motor nuevo no tienen el mismo tamaño, pero los caracteres de texto fuente sí son la misma unidad en los dos.
 
 **Coste estimado de inferencia.**
 
@@ -112,10 +111,10 @@ El motor nuevo se mide en su campaña de H1. Para comparar se toman sus fragment
 |---|---|---|
 | Carga en frío | ≈ 1,5 min | R1 y R2: 88 s |
 | Control R9 | ≈ 1,5 min | 3 × ≈ 30 s |
-| 4 episodios | ≈ 9 min (7-16 min) | R3: media de 129 s por episodio, rango 101-242 s, con `num_ctx` 16384 |
-| **Total** | **≈ 12 min (máximo ≈ 19 min)** | |
+| ≈ 17 episodios (7 documentos; 13 como mínimo con 6000 caracteres) | ≈ 37 min (≈ 29-69 min) | R3: media de 129 s por episodio, rango 101-242 s, con `num_ctx` 16384 |
+| **Total V3** | **≈ 40 min (máximo ≈ 72 min)** | |
 
-Si el coeficiente de variación de tokens/s entre los 4 episodios supera el 10 %, se amplía a 2 episodios por ámbito: ≈ 17-32 min en total.
+Es más que el diseño anterior (4 episodios, ≈ 12 min) porque la orden pide el mismo conjunto de documentos y no admite una muestra de un tercio. La pasada del motor nuevo sobre el mismo conjunto, si la campaña de H1 no la cubre, cuesta lo que tarde ese motor en 72 038 caracteres.
 
 ## 5. Comparador y línea base (B02.4)
 

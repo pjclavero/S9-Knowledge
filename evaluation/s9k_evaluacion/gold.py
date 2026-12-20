@@ -116,6 +116,9 @@ class GoldBoveda:
     negativos: list[tuple[str, str, str]]    # (sujeto, predicado normalizado, objeto)
     negativos_sin_estructura: int
     exhaustivo: bool
+    # Orden del propietario 20-12-2026 §5: un gold sin revisión humana que lo confirme es solo
+    # «referencia provisional (no apto para declarar H1)».
+    revisado: bool = False
 
     @property
     def documentos(self) -> set[str]:
@@ -243,7 +246,15 @@ def indexar(gold: dict, sha_gold: str | None = None) -> GoldBoveda:
             if a in evs and b in evs and evs[a].en_alcance and evs[b].en_alcance]
     return GoldBoveda(gold["vault_id"], gold.get("ambito"), gold["particion"], sha_gold, frags, ents,
                       list(rels.values()), list(atrs.values()), evs, cron, negs, neg_libres,
-                      all(f.exhaustivo for f in frags))
+                      all(f.exhaustivo for f in frags), revisado_por_humano(gold))
+
+
+def revisado_por_humano(gold: dict) -> bool:
+    """¿Apto para declarar H1? Solo si alguna revisión registrada lo confirma o corrige y ninguna deja
+    una discrepancia pendiente o lo rechaza (VERIFICACION_Y_ADJUDICACION.md §4.2)."""
+    rev = (gold.get("procedencia") or {}).get("revisiones") or []
+    dec = {r.get("decision") for r in rev}
+    return bool(dec & {"confirmado", "corregido"}) and not dec & {"discrepancia_pendiente", "rechazado"}
 
 
 def cargar(rutas: Iterable[str | Path], validar: bool = True) -> list[GoldBoveda]:

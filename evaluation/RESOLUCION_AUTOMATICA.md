@@ -76,22 +76,85 @@ Ninguna categoría queda bajo el mínimo, así que **no hay ningún caso impresc
 
 Con solo los documentos de texto, la única celda bajo el mínimo es **historia/atributos, con 12**. Si el motor textual se valida antes de incluir el OCR, esa celda se informa como «muestra insuficiente» y no se califica (CRITERIOS §4.1). El resto se califica normalmente. Esto no bloquea la validación.
 
-## 4. Paquete humano v3
+## 4. Paquete humano v3: casos de control que se mantienen
+
+Orden del propietario del 20-12-2026, §5: solo los casos de control que aporten una comprobación independiente imprescindible, presentados juntos y de forma sencilla, sin nuevas rondas de revisión masiva.
 
 | | v1 | v2 | **v3** |
 |---|---:|---:|---:|
 | Casos | 69 | 79 | **12** |
 | Minutos (incluida la declaración de exhaustividad) | ≈ 63 | ≈ 91 | **≈ 15** |
 
-Contenido de la v3:
+Se revisaron los 12 casos de la v3 frente al protocolo (`PLAN_DE_PRUEBAS.md` §4.2.2) y **se mantienen los 12**. Ninguno es redundante:
 
-- **8 coincidencias**, 2 por ámbito, al azar con la semilla 20261220. Es la muestra aleatoria de coincidencias que exige `PLAN_DE_PRUEBAS.md` §4.2.2.
-- **4 controles de la regla «solo anotador 1 se mantiene obligatorio»**, 1 por ámbito. §4.2.2 pide adjudicar las discrepancias; esta regla las sustituye y la muestra comprueba que no introduce errores.
-- **La declaración de exhaustividad en bloque** (§4.1), ≈ 6 minutos.
+| Casos | Qué comprueban | Por qué son imprescindibles |
+|---|---|---|
+| 8 coincidencias, 2 por ámbito, al azar con la semilla 20261220 | Que lo que anotaron igual los dos anotadores es cierto | Es la «revisión humana de una muestra aleatoria de las coincidencias» que exige §4.2.2. Sin ella no hay comprobación humana de ningún hecho del gold |
+| 4 controles «solo anotador 1», 1 por ámbito | Que los hechos que solo vio el anotador 1, y que siguen siendo **obligatorios**, son ciertos | §4.2.2 exige adjudicar las discrepancias; la regla «solo anotador 1 se mantiene obligatorio» las sustituye. Esta población (la de un solo anotador) no aparece en la muestra de coincidencias, así que quitar los controles dejaría sin ninguna comprobación independiente a hechos que cuentan como fallo si el motor no los da |
+
+La presentación es **un solo documento** en el almacén de B: cada caso con su hecho, su cita y su contexto, y una pregunta de sí o no («¿La cita sustenta este hecho tal cual?»), más una única pregunta para la declaración de exhaustividad de los 11 fragmentos (§4.1), ≈ 6 minutos. En total, **12 preguntas de sí o no y 1 declaración, ≈ 15 minutos**. Los casos son los mismos que en la v3 anterior; solo cambia la forma.
 
 Si la muestra encuentra un error en lo resuelto por regla, se revisa la clase entera afectada y se informa con resultados antiguos y nuevos (§4.2.3).
 
-## 5. Congelación
+## 5. Congelación y uso provisional
 
-- **`reservado-3`** (texto): **congelado** el 20-12-2026. Su compromiso está en `manifiestos/reservado-compromiso.sha256` §5. Puede usarse ya para validar el motor textual: la muestra humana mínima no lo bloquea.
+> **`reservado-3` y `reservado-ocr-3` son «referencia provisional (no apto para declarar H1)»** hasta que se cumpla el protocolo de aceptación (`PLAN_DE_PRUEBAS.md` §4.2.2: respuestas al paquete del §4 registradas en `procedencia.revisiones` del gold, que produce un compromiso nuevo sin borrar este).
+
+Orden del propietario del 20-12-2026, §5: el gold congelado automáticamente se usa como referencia provisional para desarrollar y comprobar el motor. No se considera validado ni sirve para declarar H1 superado.
+
+- **`reservado-3`** (texto): congelado el 20-12-2026. Compromiso en `manifiestos/reservado-compromiso.sha256` §5.
 - **`reservado-ocr-3`** (OCR): congelado con el mismo criterio (§6 del compromiso). Antes de comparar se reancla al texto OCR del producto.
+- **El comparador lo hace visible en cada informe.** Cada gold lleva `referencia`: «validada» o «provisional (no apto para declarar H1)». El informe lleva `apto_para_declarar_h1`, que solo es verdadero si **todos** los golds usados tienen una revisión humana que los confirma o corrige y ninguna que deje una discrepancia pendiente o los rechace (`gold.revisado_por_humano`). Hoy es falso para los dos.
+
+## 6. Hechos excluidos del cómputo y cobertura evaluada
+
+Orden del propietario del 20-12-2026, §5: los excluidos se identifican, se justifican y se cuentan, y no se quita ningún hecho difícil para mejorar las métricas. Cifras generadas por programa a partir de los golds congelados y del registro de reglas (almacén de B). Cada hecho excluido queda en el gold con `peso: "menor"` y `pendientes: ["no_adjudicado"]` (en cronología, solo `peso`), y su regla en el registro.
+
+### 6.1 No adjudicados por discrepancia (fuera del cómputo)
+
+| Ámbito | Categoría | Motivo (regla) | Hechos |
+|---|---|---|---:|
+| rol | entidades | discrepancia entre anotadores sin regla objetiva (R6) | 5 |
+| rol | relaciones | discrepancia entre anotadores (R6) | 2 |
+| novela | entidades | discrepancia entre anotadores (R6) | 2 |
+| novela | relaciones | aviso de polaridad sin segunda anotación (R7) | 1 |
+| novela | atributos | discrepancia entre anotadores (R6) | 1 |
+| historia | entidades | discrepancia entre anotadores (R6) | 2 |
+| historia | relaciones | lectura dudosa de la transcripción OCR (R9) | 2 |
+| historia | atributos | discrepancia entre anotadores (R6) | 1 |
+| historia | eventos | lectura dudosa de la transcripción OCR (R9) | 1 |
+| mundo | entidades | discrepancia entre anotadores (R6) | 9 |
+| mundo | entidades | bajo acuerdo en el diagrama (R8) | 1 |
+| mundo | relaciones | bajo acuerdo en el diagrama (R8) | 58 |
+| mundo | atributos | bajo acuerdo en el diagrama (R8) | 13 |
+| **Total** | | | **98** |
+
+Por categoría: 19 entidades, 63 relaciones, 15 atributos, 1 evento y 0 de cronología. Por origen: 14 de texto y 84 de OCR (72 del diagrama).
+
+Un hecho no adjudicado no penaliza: si el motor lo da, cuenta como acierto (`menor`); si no lo da, no es fallo.
+
+### 6.2 Interpretación visual aplazada (no son hechos del gold)
+
+Lo que exigiría interpretar la imagen (qué conectan las flechas, iconos, recuadros) **no se anotó como hecho**: está en `ocr.aplazado_visual` del gold, a la espera de un modelo de visión autorizado (`OCR_GOLD.md` §1). Son **8 elementos**: 2 en la imagen de historia, 3 en el diagrama de mundo y 3 en la imagen de mundo. No entran en ninguna tabla de hechos y **no son exclusiones por discrepancia**. El OCR de esos documentos sí se evalúa: su texto tiene gold obligatorio.
+
+### 6.3 Comprobación de que nada se excluyó por difícil
+
+Comprobado por programa sobre los dos golds congelados:
+
+- **Los 98 no adjudicados tienen su regla** de discrepancia (R6, R7, R8 o R9) en el registro: ninguno sin regla.
+- **Ningún hecho obligatorio de la anotación 1 se rebajó a `menor` sin regla**: 0 casos. La comparación se hace contra `reservado-2` y la anotación 1 del OCR, antes de resolver.
+- Los demás `menor` no son exclusiones:
+  - **402** los marcó `menor` el anotador 1 al anotar (entidades marginales y similares, guía de anotación), antes de toda evaluación y sin ver ningún resultado del motor;
+  - **667** solo los vio el anotador 2 y entraron como `menor` (cuentan como acierto si el motor los da).
+
+### 6.4 Cobertura evaluada frente a no evaluable
+
+| Ámbito | Hechos obligatorios evaluados | No adjudicados | Cobertura evaluada | Pares de identidad evaluados |
+|---|---:|---:|---:|---:|
+| rol | 195 | 7 | 96,5 % | 805 |
+| novela | 215 | 4 | 98,2 % | 936 |
+| historia | 264 | 6 | 97,8 % | 282 |
+| mundo | 302 | 81 | 78,9 % | 1021 |
+| **Total** | **976** | **98** | **90,9 %** | **3044** |
+
+Hechos evaluados: entidades, relaciones, atributos, eventos y cronología (desglose por categoría en §3). Cobertura evaluada = evaluados / (evaluados + no adjudicados). La baja cobertura de mundo es la del diagrama.

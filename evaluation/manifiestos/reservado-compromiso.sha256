@@ -22,8 +22,11 @@ d6b67aafc2cd8c501eafebfe8c474401f7c1ee35f1487340c585454e5528814c  MANIFIESTO-gol
 #    s9k_evaluacion.resolucion 1.0.0 (RESOLUCION_AUTOMATICA.md). Errores objetivos resueltos por regla; discrepancias
 #    interpretativas NO ADJUDICADAS (fuera del cómputo). Pendiente solo la muestra humana mínima del protocolo; si encuentra
 #    errores, la corrección se informa con resultados antiguos y nuevos (PLAN_DE_PRUEBAS §4.2.3). No es revisión humana.
+#    ESTADO (orden del propietario 20-12-2026 §5): referencia provisional (no apto para declarar H1) hasta registrar
+#    la revisión humana mínima (PLAN_DE_PRUEBAS §4.2.2); entonces se añadirá aquí un compromiso nuevo sin borrar este.
 c33fcaadb0efcb0d282a4a9af62db72bbfd208b76557043b1fec6c416830a4d9  MANIFIESTO-gold-reservado-3.sha256
 # 6) Gold OCR «reservado-ocr-3» (20-12-2026): PDF escaneado, 2 imágenes y 1 diagrama (OCR_GOLD.md), con segunda anotación
 #    independiente (modelo) y las mismas reglas; el diagrama, por su bajo acuerdo, solo conserva lo coincidente o lo
 #    confirmado por regla. Se reancla al texto OCR del producto antes de comparar. No es revisión humana.
+#    ESTADO: referencia provisional (no apto para declarar H1), con el mismo criterio que §5.
 db7ec5b740bfd82e09086e2e453196bc3fe939f353ab08927bc03a24dee27c76  MANIFIESTO-gold-reservado-ocr-3.sha256

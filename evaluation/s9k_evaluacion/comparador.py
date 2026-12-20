@@ -719,7 +719,10 @@ def comparar(golds: list[GoldBoveda], lotes: Iterable[KnowledgeBatch], *,
     informe = {
         "comparador": {"version": VERSION_COMPARADOR, "criterios": VERSION_CRITERIOS, "minimo_por_categoria": minimo,
                        "juez": {"id": juez.juez_id, "modelo": juez.modelo}},
-        "gold": {g.vault_id: {"sha256": g.sha_gold, "ambito": g.ambito, "particion": g.particion} for g in golds},
+        "gold": {g.vault_id: {"sha256": g.sha_gold, "ambito": g.ambito, "particion": g.particion,
+                              "referencia": "validada" if g.revisado else "provisional (no apto para declarar H1)"}
+                 for g in golds},
+        "apto_para_declarar_h1": bool(golds) and all(g.revisado for g in golds),
         "lotes_sin_gold": sin_gold,
         "metricas": metricas,
         "por_boveda": por_boveda,

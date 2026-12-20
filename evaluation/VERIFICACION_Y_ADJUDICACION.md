@@ -106,7 +106,7 @@ Resultado: `reservado-ocr-candidato`, fuera del repositorio. Los obligatorios no
 La versión 2 (79 casos, ≈ 91 min) queda **sustituida** por la versión 3: **12 casos más la declaración de exhaustividad, ≈ 15 minutos** (`RESOLUCION_AUTOMATICA.md`).
 
 - Las discrepancias se separan en errores objetivos, resueltos por regla, e interpretativas, que quedan **no adjudicadas**, fuera del cómputo y con su motivo.
-- A la persona solo llegan los casos imprescindibles (hoy, ninguno, porque ninguna categoría queda bajo el mínimo) y la muestra mínima del protocolo.
+- A la persona solo llegan los casos imprescindibles (hoy, ninguno, porque ninguna categoría queda bajo el mínimo) y la muestra mínima del protocolo. Se mantienen los 12 casos, justificados en `RESOLUCION_AUTOMATICA.md` §4; los excluidos del cómputo, con su motivo y recuento, están en su §6.
 - Las versiones 1 y 2 se conservan en el almacén.
 
 ## 5. Cobertura frente al mínimo de H1 (15 por ámbito y categoría)
@@ -143,14 +143,15 @@ Hechos obligatorios en fragmentos exhaustivos (los `menor` no cuentan). Tabla pr
 Criterios:
 
 - **CA-07** es conforme si el tiempo total de cada trabajo, con la carga en frío incluida, es ≤ 7200 s.
-- **CA-09** compara esos totales con la línea base V3, medida con el mismo método sobre la calibración (BASELINE.md §4). Es «no peor» si fragmentos/h y tokens/s no bajan y s/1000 tokens no sube. Sin línea base medida, CA-09 es «no evaluable».
+- **CA-09** (orden del propietario del 20-12-2026, §6) se decide por la **unidad principal: caracteres de texto fuente de los documentos procesados correctamente por hora** (`ca09_documentos` y `comparar_ca09`), con el mismo conjunto de documentos para V3 y para el motor nuevo (BASELINE.md §4.1). Un documento cuenta solo si todos sus fragmentos se procesaron en lotes no fallidos; uno incompleto o fallido cuenta 0 caracteres. Es conforme si esa cifra del motor nuevo no es menor que la de V3. Si los conjuntos de documentos difieren, o falta una de las dos mediciones, CA-09 es «no evaluable».
+- Se registran además, como información: palabras por hora, documentos (correctos e incompletos o fallidos), tiempo por documento, tokens de entrada y salida, carga en frío, inferencia, tiempo total, tokens/s, s/1000 tokens de entrada, fragmentos por hora, y el conocimiento correctamente extraído y el aceptado (predicciones correctas y todas las aceptadas en la etapa E4 del informe del comparador). Fragmentos por hora no decide nada.
 - No hay tolerancia: añadirla sería un umbral nuevo.
 
 En la campaña de H1 falta registrar, por VM: CPU, RAM, disco y swap; lo hace el ejecutor de la campaña.
 
 ## 7. Qué falta exactamente para que H1 sea evaluable (gold y comparador)
 
-1. **Gold congelado:** `reservado-3` (texto) y `reservado-ocr-3` (OCR) se congelaron el 20-12-2026 (`RESOLUCION_AUTOMATICA.md` §5). La validación del motor textual puede empezar ya.
-2. **Muestra mínima:** la persona revisa el paquete v3 (§4.2), con 12 casos y la declaración en bloque, unos 15 minutos. Si aparece un error en lo resuelto por regla, B revisa la clase entera afectada y lo informa con resultados antiguos y nuevos (PLAN §4.2.3).
+1. **Gold congelado:** `reservado-3` (texto) y `reservado-ocr-3` (OCR) se congelaron el 20-12-2026 (`RESOLUCION_AUTOMATICA.md` §5). Son **«referencia provisional (no apto para declarar H1)»**: sirven ya para desarrollar y comprobar el motor (orden del propietario del 20-12-2026, §5), pero no para declarar H1 hasta completar el punto 2. El comparador lo marca en cada informe (`apto_para_declarar_h1`).
+2. **Muestra mínima:** la persona revisa el paquete v3 (§4.2): un solo documento con 12 preguntas de sí o no y la declaración de exhaustividad, unos 15 minutos. Sus respuestas se registran en `procedencia.revisiones` y producen el compromiso definitivo. Si aparece un error en lo resuelto por regla, B revisa la clase entera afectada y lo informa con resultados antiguos y nuevos (PLAN §4.2.3).
 3. Fuera del gold quedan, y no dependen de este trabajo: la línea base de rendimiento V3 medida (CA-09), el contexto efectivo y los datos de VM105 de BASELINE.md, y la ejecución de H1.
 4. Modalidades escaneado, imagen y diagrama: **entran en H1** con su gold (`reservado-ocr-candidato`, que pasa a congelado junto con `reservado-3`). En la campaña, el gold se reancla sobre el texto OCR del producto y el informe de reanclaje acompaña al resultado (`OCR_GOLD.md` §3).
