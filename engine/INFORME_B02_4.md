@@ -414,3 +414,32 @@ Las mutaciones m16-m25 (ronda 3) y m7-m15 (ronda 2) no se han repetido; sus prue
 - Contrato (MINOR): `Usage.prompt_cached_tokens` (o equivalente) para que el proveedor de B informe del prefijo reutilizado (`prompt_eval_count` de Ollama) y se pueda medir el efecto del punto 1.
 - Organización: las dos propuestas de R4.4 (fundir E y R; entidades NER por concordancia) requieren autorización del propietario y medida en H1.
 - Para la validación real: registrar por llamada tokens de entrada evaluados y de salida (B ya lo hace en `Usage`); con eso el contador da el desglose real por etapa.
+
+## Ronda 4 bis: ubicación visual de fragmentos OCR
+
+**Defecto (detectado por el organizador sobre los SourceChunk OCR del Equipo B):** en un lote de fragmento OCR, `Evidence.region_id`/`bbox` y `Mention.region_id` salían a `null` aunque el `offset_map` enlaza cada tramo del texto con su región (línea) y `visual_regions` da su página y su caja.
+
+**Corrección** (`s9k_engine/anchoring.py`: `regiones_de`, `caja_que_engloba`, `ubicacion_visual`; usada en `engine.py` al construir evidencias y menciones):
+
+- Regiones de una cita: las regiones OCR de los tramos del `offset_map` que solapan la cita, en orden de texto. Los separadores sin región y el texto nativo no aportan ninguna; una región de descripción por visión no es texto de la fuente y no se usa.
+- `region_id`: la línea donde empieza la cita (el contrato admite una sola región por evidencia o mención).
+- `bbox`: la caja que engloba todas las líneas de la cita **en la página donde empieza**. Una caja que cruzara páginas no localizaría nada. Es `None` si esas regiones no tienen caja.
+- Sin regiones OCR, ambos campos quedan en `None`: no se inventa ubicación.
+- El anclaje sigue siendo el de texto (`char_start`/`char_end`, `anchor_verified`); la región es información añadida.
+- Sin cambios de contrato ni dependencias.
+
+**Pruebas** (`tests/test_regiones_ocr.py`, 2 casos, sin modelos): fragmento OCR de tres líneas, con separadores sin región y la tercera línea en otra página. Se comprueba:
+- una cita que cruza dos líneas de la misma página recibe la caja que engloba ambas;
+- una cita que cruza de página recibe la región y la caja de la página de inicio;
+- cada mención recibe su línea;
+- un fragmento de texto nativo, o un separador, no recibe ubicación;
+- el lote pasa `validar_lote`.
+
+**Mutaciones** (arnés fuera del repositorio, copia aislada por mutante): 8/8 en rojo (rc=1). Cubren:
+- evidencia sin región o sin caja;
+- mención sin región;
+- caja solo de la primera línea;
+- caja entre páginas;
+- región = última línea;
+- solape calculado solo por el inicio;
+- región tomada sin el `offset_map`.
