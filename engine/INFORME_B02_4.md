@@ -305,3 +305,112 @@ Comprobado con Stanza real sobre una frase inventada que reproduce los patrones 
 3. Si la verificación de identidad falla, se retiran todos los fragmentos de los grupos implicados; con un nombre muy repetido puede ser casi el lote entero.
 4. Gentilicio con mayúscula en aposición: residual (R3.4).
 5. La regla «núcleo de nombre propio contiguo» descarta también un nombre de pila suelto si el apellido va pegado y fuera del tramo; la entidad queda en el tramo completo.
+
+# Ronda 4: rendimiento (orden del propietario del 20-12-2026)
+
+Base: `equipo-a/motor` local `01358fe` (integrado por el organizador como `4647021`). Dentro de la arquitectura aprobada (Stanza + LangExtract + verificación; sin bibliotecas, modelos ni dependencias nuevas; solo `engine/`). **Ninguna llamada a Ollama ni a Qwen**: todo lo que sigue son estimaciones con un contador y un proveedor simulado; la medida real la hará el organizador con B.
+
+## R4.1 Método
+
+- **Contador** (`s9k_engine/coste.py`, `ContadorProveedor`): envuelve el proveedor de generación o de verificación del contrato y anota por llamada la etapa (E, R, verificación de soporte, verificación de identidad), los caracteres de entrada (sistema + prompt), la parte fija de la etapa (instrucciones + ejemplos o sistema), el texto del documento, la salida y el **prefijo común con la llamada anterior** (lo que la caché de prompt de Ollama no vuelve a evaluar si las llamadas son consecutivas en la misma ranura; se simula una sola ranura). Tokens ≈ caracteres / 3 (sobrestima ≈8 % frente a lo medido por B); tiempo = prellenado no reutilizado / 28 tok/s + salida / 5,7 tok/s (velocidades medidas por B).
+- **Carga simulada** (`engine/medicion/medir_coste.py`, fuera del CI): fragmentos de calibración analizados con **Stanza real** (bajo el cerrojo; los análisis quedan fuera del repositorio) en tres tamaños: ~300 caracteres (4 recortes por frase, es/fr), ~2000 (8 fragmentos, es/fr) y ~8000 (2 uniones de fragmentos contiguos, es y fr). El generador simulado responde con la **misma carga en las dos versiones**: entidades = NER de Stanza; hechos = verbos con sujeto y objeto nominales en el análisis de dependencias (3,4 hechos por 1000 caracteres); cada versión en su formato de salida. El verificador simulado responde «sustenta» (soporte) y «misma» (identidad; también se mide el peor caso «insuficiente»). En la versión anterior se supone una `nota` de 90 caracteres por veredicto (su prompt la pedía). No predice lo que extraerá Qwen: sirve para comparar formatos, número de llamadas y reutilización.
+- Reproducible: `medir_coste.py stanza <calibración> <análisis.pkl>` (con `S9K_STANZA_DIR`, bajo el cerrojo) y `medir_coste.py medir <análisis.pkl>` con el motor de cada versión en `PYTHONPATH`.
+
+## R4.2 Diagnóstico de la versión anterior (`e3-r3`), 8 fragmentos de ~2000 caracteres (14 012 car.)
+
+| Etapa | Llamadas | Entrada tok | Prellenado tok | Salida tok | s | % |
+|---|---:|---:|---:|---:|---:|---:|
+| E | 8 | 11 752 | 11 733 | 2 293 | 821 | 15 % |
+| R | 8 | 14 343 | 14 322 | 2 711 | 987 | 18 % |
+| Verificación de identidad | 9 | 15 839 | 14 631 | 5 195 | 1 434 | 26 % |
+| Verificación de soporte | 20 | 19 951 | 16 336 | 9 233 | 2 203 | 40 % |
+| **Total** | 45 | 61 885 | 57 023 | 19 432 | 5 445 (**389 s / 1000 car.**) | |
+
+A dónde iba el coste (el hardware no es la causa principal):
+1. **Verificación = 66 %**. Cada veredicto generaba `{"id","veredicto","nota"}` con una explicación libre (≈65 tokens de salida por elemento a 5,7 tok/s); cada elemento repetía su cita completa.
+2. **Identidad cuadrática**: cada par de grupos con el mismo nombre era un elemento (186 pares en 8 fragmentos); con un nombre repetido n veces sin cadena, n(n−1)/2 verificaciones.
+3. **E regeneraba las entidades que Stanza ya había encontrado** (NER): 2 293 tokens de salida para re-escribir nombres conocidos.
+4. **R copiaba la cita** («el fragmento literal más corto que sostiene el hecho») en cada hecho: ≈59 tokens por hecho.
+5. **Prefijo no reutilizable**: LangExtract coloca el contexto variable (pistas de Stanza) entre las instrucciones y los ejemplos, y E/R se alternaban por fragmento: ninguna llamada compartía con la anterior más que unas líneas.
+
+## R4.3 Cambios aplicados
+
+| # | Cambio | Efecto medido (~2000) | Garantía conservada | Prueba / mutante |
+|---|---|---|---|---|
+| 1 | **Prefijo estable**: el puente inserta el contexto de Stanza tras los ejemplos (justo antes del texto); **pasadas agrupadas**: primero E de todos los fragmentos, después R. Un fragmento sigue contando solo si E y R terminan bien | Prellenado E 11 733→7 754 y R 14 322→7 686 tok (con caché de Ollama) | El contexto no se pierde; atomicidad por fragmento | `test_prefijo_estable_…`; m26, m27, m45 |
+| 2 | **E no repite las entidades NER**: el contexto las lista como «ya detectadas (tipo provisional)» y E solo las repite para precisar el tipo; añade las que faltan y los alias | Salida E 2 293→296 tok (simulado: solo se precisan las «otra entidad») | La entidad NER se conserva y se publica con su tipo (NER o el precisado por E) | `test_entidad_ner_no_repetida_…`; m45 |
+| 3 | **Salida mínima en R** (instrucciones `e4-r4`): `extraction_text` = solo el predicado literal (con su negación); el código ancla la **oración completa de Stanza** como cita (elige la que contiene más extremos literales; empate → pista del alineador; si no, ambiguo y se descarta); extremo repetido en la oración → aparición dentro del tramo o, si no, la más cercana y única; `p` omitible solo en castellano (en otra lengua es obligatorio: CA-01); `f` = «polaridad modalidad atribución» en una clave (exactamente tres partes o se descarta: la omisión nunca se completa); sufijo de atributos `_` | Salida R 2 711→1 648 tok (≈59→36 por hecho); mismas 46 afirmaciones y 42 aceptadas que antes | Anclaje exacto (la cita es texto real verificado); «solo nombres» se comprueba sobre el tramo que señaló el modelo; el verificador ve la oración entera (negación incluida) | `test_salida_minima_…`, `test_extremo_repetido_…`, `test_…otra_lengua…`, `test_cita_de_solo_nombres_…`; m28-m31, m44 |
+| 4 | **Verificación compacta**: salida `{"id":"veredicto"}` sin nota (esquema con `enum`); cada cita una sola vez por petición, referida por número; hasta 24 elementos o 9000 caracteres por petición | Soporte: salida 9 233→1 077 tok; llamadas 20→11 | Veredicto individual por id; ausente, desconocido o **id duplicado (también clave JSON duplicada)** = no comprobado; respuesta rota = no ejecutada (falso completo prohibido, ronda 3) | `test_verificacion_compacta_…`; m32 |
+| 5 | **Identidad por grupos del mismo nombre**: un elemento con una cita de cada grupo (hasta 6, con un ancla común si hay más); «misma» solo si TODAS designan la misma entidad; si no es «misma», se verifican sus pares como antes. Las variantes gráficas siguen por pares | Identidad: 186 pares → 45 grupos + 24 pares; salida 5 195→105 tok | Nada se une sin veredicto «misma» explícito; un «distinta» entre pares sigue bloqueando la unión | `test_identidad_mismo_nombre_…`, `test_identidad_grupo_grande_…`, `test_t03_e` (sin cambios de criterio); m42, m43 |
+| 6 | **Verificación por regla sintáctica** (`regla_sintactica.py`, `SupportMethod.regla`): solo afirmaciones de narrador, afirmativas, de hecho, sin tiempo ni hablante, extremos literales únicos sin correferencia, cita = una oración, y Stanza da: verbo del predicado = raíz, finito, indicativo, no futuro, sin auxiliares ni otros dependientes; un único `nsubj` nominal dentro del sujeto; un único objeto nominal dentro del objeto; preposición del predicado = `case` de ese objeto; sin negación, comillas, rayas, interrogación ni discurso referido en la oración | 2 de 46 afirmaciones (≈4 %): ganancia pequeña en narrativa; se mantiene porque es segura y gratuita | Lo dudoso va siempre al verificador generativo | `test_regla_sintactica_…` (12 casos); m33-m39 |
+| 7 | **Caché de respuestas** en el proceso del motor: clave = bóveda, instantánea de configuración, versión de instrucciones, privacidad, límite y SHA-256 de sistema + prompt + esquema; solo se guarda una respuesta **analizada con éxito** | Un reintento o continuación no repite E/R ni verificaciones ya hechas | Nunca entre bóvedas; una respuesta rota no se reutiliza | `test_cache_…` (2); m40, m41 |
+
+`motor.diagnostico` registra ahora llamadas y respuestas reutilizadas por etapa y las afirmaciones verificadas por regla.
+
+## R4.4 Evaluadas y no aplicadas
+
+| Idea | Cifras | Decisión |
+|---|---|---|
+| (c) Ventanas del LLM mayores que el fragmento | ~8000 car.: 131 s/1000 con caché y 140 sin caché frente a 112 y 144 con ~2000: con el prefijo reutilizado no amortiza nada y la verificación crece; además más salida por llamada (riesgo de corte) y peor recobrado conocido de extracciones largas | No |
+| (f) Preselección de frases con Sentence Transformers | Solo ahorraría prellenado de frases sin hechos (el texto pesa ≈24 s/1000 entre E y R; ≈7 s/1000 si un 30 % no tuviera hechos); riesgo directo de recobrado; A no carga e5 (es de B) | No |
+| (b) Extremos por índice de entidad | ≈4-6 tokens por hecho (≈2 s/1000); pierde el autocontrol de copiar el literal (un índice equivocado ancla otra entidad presente) | No |
+| Omitir `f` cuando es «+ hecho narrador» | ≈6 tokens por hecho; reabre la regla de la ronda 1 «la omisión no se completa con valores por defecto» | No |
+| **Fundir E y R en una llamada** | −≈18 s/1000 (texto y contexto se envían una vez) | **Propuesta**: cambia la decisión de dos pasadas (especificación §4.4); requiere autorización y medida de calidad |
+| **Entidades NER verificadas por concordancia** (tipo NER de Stanza + E, sin verificador generativo) | Las entidades son ≈75 % de los elementos de soporte: −≈20-25 s/1000 | **Propuesta**: no es una prueba determinista del significado; requiere autorización y medida de precisión en H1 |
+
+## R4.5 Antes y después (estimación, misma carga)
+
+| Tamaño | Versión | Llamadas E/R/VS/VI | Entrada tok | Prellenado con caché | Salida tok | s/1000 sin caché | **s/1000 con caché** | s/1000, identidad «insuficiente» |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| ~300 (1 123 car.) | antes | 4/4/5/1 | 10 997 | 10 212 | 2 520 | 743 | **718** | 709 |
+| | después | 4/4/4/1 | 9 495 | 4 480 | 561 | 390 | **230** | 229 |
+| ~2000 (14 012 car.) | antes | 8/8/20/9 | 61 885 | 57 023 | 19 432 | 401 | **389** | 376 |
+| | después | 8/8/11/2 | 41 030 | 28 550 | 3 126 | 144 | **112** | 130 |
+| ~8000 (14 016 car.) | antes | 2/2/19/7 | 55 789 | 51 448 | 20 087 | 394 | **383** | 360 |
+| | después | 2/2/10/3 | 36 992 | 33 344 | 3 682 | 140 | **131** | 146 |
+
+Por etapa con ~2000 (s por 14 012 car., con caché): E 821→329; R 987→564; identidad 1 434→142; soporte 2 203→534. **Factor ≈3,5** (389→112 s por 1000 caracteres, extracción + verificación); sin caché de prompt, ≈2,8 (401→144). Recobrado de la carga simulada intacto: las dos versiones producen las mismas 46 afirmaciones y 42 aceptadas (300: 7/7; 8000: 54/53).
+
+**Muestra de H1** (~55 000 caracteres en fragmentos de ~2000):
+
+| Supuesto | Antes | Después |
+|---|---:|---:|
+| Densidad simulada (3,4 hechos/1000), caché de prompt activa | 21 400 s ≈ 5 h 57 min | **6 200 s ≈ 1 h 43 min** |
+| Ídem, sin caché de prompt | 22 000 s ≈ 6 h 7 min | 7 900 s ≈ 2 h 12 min |
+| Identidad siempre «insuficiente» (peor caso), con caché | 20 700 s | 7 150 s ≈ 1 h 59 min |
+| 8 hechos/1000 (coste marginal ≈25 s por hecho antes y ≈9 s después), con caché | ≈27 800 s ≈ 7 h 43 min | ≈8 500 s ≈ 2 h 21 min |
+
+La ventana mayor de H1 (~18 000 caracteres) estaría en ≈34 min (CA-07 ≤ 2 h por trabajo). **Con la densidad simulada y la caché de prompt cabe en las 2 h; con más hechos por 1000 caracteres o sin caché, no**: lo decide la medida real. Las dos propuestas de R4.4 bajarían ≈40 s/1000 más (≈4 000 s → ≈1 h 6 min en H1).
+
+## R4.6 Pruebas y mutaciones (rc real)
+
+- `PYTHONPATH=contracts python -m pytest engine -q -p no:cacheprovider` → **53 passed, 1 skipped, PYTEST_RC=0** (25 casos nuevos en `tests/test_ronda4.py`; cambiadas dos aserciones de cita de rondas anteriores porque ahora la cita es la oración completa con su punto, y `test_t03_e` acepta elementos de grupo además de pares).
+- Con modelos reales (`-m modelos`, Stanza real, bajo el cerrojo) → **1 passed, 53 deselected, PYTEST_RC=0**.
+- Mutaciones (arnés fuera del repositorio, copia aislada por mutante, árbol de trabajo commiteado antes): **20 de 20 en ROJO (rc=1)**. m37 y m39 sobrevivían en la primera tanda (las protegía otra comprobación a la vez); se añadieron los casos «sujeto_equivocado» y «subordinada_sin_marca» y quedaron en ROJO.
+
+| Mutante | Garantía |
+|---|---|
+| m26 contexto antes de los ejemplos · m27 E/R alternadas · m45 contexto de E sin NER | prefijo estable sin perder contexto |
+| m28 cita = tramo extraído · m29 predicado por defecto en otra lengua · m30 factualidad incompleta completada · m31 «solo nombres» sobre la oración · m44 extremo repetido sin desempate | anclaje, CA-01, polaridad/modalidad/atribución explícitas |
+| m32 id duplicado: gana el último | veredicto individual por id |
+| m33 sin negación · m34 complementos adicionales (atribución «según») · m35 sin comillas · m36 sin modo · m37 sin dirección · m38 sin preposición · m39 subordinadas | regla solo donde la sintaxis prueba la proposición |
+| m40 caché sin bóveda · m41 caché de respuestas rotas | aislamiento por bóveda, reintentos reales |
+| m42 grupo sin «misma» no pasa a pares · m43 subgrupos sin ancla común | identidad sin uniones sin veredicto |
+
+Las mutaciones m16-m25 (ronda 3) y m7-m15 (ronda 2) no se han repetido; sus pruebas siguen en verde sobre el código nuevo.
+
+## R4.7 Riesgos de calidad (para medir en H1)
+
+1. **E sin repetir NER**: si Qwen deja de extraer entidades nuevas creyendo que «ya están», baja el recobrado de entidades; si las sigue repitiendo, no se pierde nada pero tampoco se ahorra (≈25 s/1000 menos de lo estimado).
+2. **Predicado literal como `extraction_text`**: un 7B puede devolver un predicado ambiguo (verbo repetido en frases con los mismos extremos → se descarta como ambiguo) o seguir copiando la frase (se acepta igual). Los hechos que cruzan oraciones sin cadena de correferencia quedan bloqueados por `extremo_omitido_sin_estructura` (antes podía citarlos un tramo de dos oraciones elegido por el modelo).
+3. **Evidencia = oración completa**: más larga que antes (más contexto para el verificador, mejor para la precisión; menos precisa como cita en oraciones muy largas).
+4. **Identidad por grupos**: un «misma» erróneo une todo el grupo; antes había un juicio por par. Mitigado: hasta 6 citas por elemento y, si no es «misma», pares.
+5. **Caché de prompt de Ollama**: el ahorro de prellenado supone que el proveedor de B no altera el prefijo (sin marcas de tiempo ni sistema variable), concurrencia 1 y el modelo cargado entre llamadas. Sin ella, 144 s/1000 en lugar de 112.
+6. **Regla sintáctica**: depende del análisis de Stanza; su alcance es tan estrecho (≈4 % de las afirmaciones) que su efecto en precisión y coste es pequeño. Se puede desactivar (`verificacion_por_regla=False`).
+7. Ninguna cifra es una medida: la densidad de hechos, la longitud real de la salida de Qwen y la caché se miden en la comprobación conjunta.
+
+## R4.8 Propuestas (no aplicadas)
+
+- Contrato (MINOR): `Usage.prompt_cached_tokens` (o equivalente) para que el proveedor de B informe del prefijo reutilizado (`prompt_eval_count` de Ollama) y se pueda medir el efecto del punto 1.
+- Organización: las dos propuestas de R4.4 (fundir E y R; entidades NER por concordancia) requieren autorización del propietario y medida en H1.
+- Para la validación real: registrar por llamada tokens de entrada evaluados y de salida (B ya lo hace en `Usage`); con eso el contador da el desglose real por etapa.
