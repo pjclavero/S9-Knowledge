@@ -177,3 +177,15 @@ def test_verificador_que_renumera_los_ids_no_asigna_ningun_veredicto():
     assert [i for i in lote.issues if i.code == "verificacion_ids_ajenos"]
     assert not [x for x in [*lote.entities, *lote.claims] if x.decision.status == ClaimStatus.sustentado]
     assert lote.chunk_ids_pending                               # sin veredicto: pendiente, no aceptado
+
+
+def test_acontecimiento_por_argumentos_en_dos_frases_es_ambiguo():
+    texto = "Irene Valdés vivió en Lugarna. Irene Valdés volvió a Lugarna."
+    ch = fragmento(texto)
+    doc = documento_stanza(texto, entidades=[("Irene Valdés", "PER"), ("Lugarna", "LOC"),
+                                             ("Irene Valdés", "PER", 1), ("Lugarna", "LOC", 1)])
+    r = [("evento", "nacida", {"tipo": "nacimiento", "part": ["Irene Valdés|nacida"], "lugar": "Lugarna", **F})]
+    lote = ejecutar([ch], GeneradorFalso(entidades(("Irene Valdés", "persona"), ("Lugarna", "lugar")), r),
+                    VerificadorFalso(), documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    assert not lote.events and lote.metrics.discarded_by_reason.get("anclaje_ausente") == 1
