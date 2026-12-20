@@ -644,3 +644,29 @@ extremos no tenían veredicto (ids renumerados); 2 de ellas eran erróneas (caus
 eran reglas genéricas de «este personaje». Las 6 anclas recuperadas de C caen después en
 identidad («nuestro padre», «los naturales», «este personaje»): sin correferencia que las una,
 no se inventa la identidad.
+
+## Ronda 6b — defectos de la verificación real y variante de llamada única
+
+Verificación real (Qwen solo como verificador, ejecutada por el organizador) sobre el
+reprocesado: real-A tuvo por primera vez afirmaciones aceptadas, y mostró tres defectos más.
+
+| Defecto real | Causa | Corrección |
+|---|---|---|
+| «Carlos de Anjou — participa como atacante» aceptada (el texto: «la batalla que Carlos de Anjou tuvo con Coradino») | el verificador no juzga los roles | un rol solo se publica si es una palabra de la cita; si no, «participante» (`rol_no_literal_generico`) |
+| «Alemán» y «Brindiz → Reino de Sicilia» confirmados como «misma» con candidatas solo semánticas | el verificador de identidad acepta nombres incompatibles | con candidata solo semántica, «misma» exige además nombres compatibles por regla: variante gráfica, o las palabras de un nombre contenidas en las del otro (`identidad_semantica_sin_nombre_comun`) |
+| «caballerías… — ser → nobleza» (el texto: «constituyen nobleza», y solo en Aragón) | el «es» del modelo parafraseaba otro verbo | «ser» solo si Stanza analiza el valor como predicado nominal con cópula |
+
+El «sujeto sin entidad» de «padres → nobles» no era una referencia rota: es la entidad
+publicada en el lote anterior, vinculada con una operación de identidad verificada
+(`referenced_entity_ids`). Con el control nuevo de identidad, «Alemán» queda como entidad
+propia y la participación de «Ricardo de Flor» en la muerte ya no apunta a Roger de Flor;
+sigue en candidato (extremo fuera de la frase y negación del modelo sin marca).
+
+Variante de comparación `ConfiguracionMotor.modalidad_extraccion = "ER"`: una sola llamada
+devuelve entidades, alias y hechos; las entidades de Stanza llevan id en el contexto
+(«m1=Roger de Flor») y los extremos pueden escribirse «@m1». Polaridad, modalidad y
+atribución siguen siendo obligatorias (`f`): su omisión ahorraría ~5 tokens por hecho y no se
+puede deducir por regla sin riesgo. Las instrucciones (`e6-r6-er6`) añaden: el sujeto es la
+entidad de la que trata el hecho, nunca «nombre|rol» en `s`/`o`, rol solo si consta y un único
+lugar. La comparación real la hace `medicion/comparar_variantes.py`; después se elige una
+modalidad y se retira la otra.
