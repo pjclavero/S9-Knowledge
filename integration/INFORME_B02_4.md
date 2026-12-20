@@ -10,7 +10,7 @@
 | B0 | [`SOLICITUD_MODELOS.md`](SOLICITUD_MODELOS.md) y, tras la autorización del propietario, [`MANIFIESTO_MODELOS.md`](MANIFIESTO_MODELOS.md) | Descargado. E5 verificado sin red. **Stanza no carga con el lock de A** (torch 2.16 ↔ recursos 1.15.0) y coref necesita un modelo base no autorizado |
 | B1 | `contracts/s9k_contrato/proveedores.py` (MINOR 1.1.0) + `contracts/tests/test_proveedores_en_proceso.py` | Hecho; esquemas no regenerados (organizador) |
 | B2 | `s9k_integracion/embeddings.py`, `busqueda.py` | Hecho; `find_contextual` contra la firma orientativa de §7 |
-| B3 | `documentos.py`, `fragmentacion.py`, `bovedas.py`, `http_seguro.py`, `generacion.py`, `proveedores.py` | Hecho para texto y PDF con capa de texto; OCR y visión: interfaz, sin motor instalado |
+| B3 | `documentos.py`, `fragmentacion.py`, `bovedas.py`, `http_seguro.py`, `generacion.py`, `proveedores.py` | Hecho para texto y PDF con capa de texto; OCR y visión: interfaz, sin motor instalado (**OCR: hecho en la Ronda 3**) |
 | B5 | `comprobacion.py` (`python -m s9k_integracion.comprobacion`) | Hecho; importa el motor real de A, no lo sustituye. Sin ejecución real (motor de A sin punto de entrada todavía; inferencia congelada) |
 
 ## 2. Contrato (B1, MINOR 1.1.0, retrocompatible)
@@ -61,7 +61,7 @@ Qué cubren (sin red externa ni pesos; servidor HTTP simulado en `localhost`, ve
 2. **Coref** necesita `FacebookAI/xlm-roberta-large` (2,1 GiB, MIT): pendiente del propietario.
 3. **Elección del modelo de embeddings** (e5-small frente a qwen3-embedding:0.6b): pendiente del propietario. Recomendación de B: e5-small.
 4. **`EntityProfile` y evidencia de candidatos** (§7): A aún no ha dejado propuesta en `motor.py`. `find_contextual` acepta `PerfilConsulta` o cualquier objeto con `name`, `entity_type`, `aliases`, `description` y `context`. `EntityCandidate` no lleva evidencia (`extra=forbid`); queda para la PR común.
-5. **OCR y visión:** no hay motor OCR instalado (ni Tesseract ni pdftoppm autorizados aquí). Las páginas sin texto se declaran en `paginas_sin_texto`; `ProveedorOcr` es solo interfaz. Tampoco hay detección de escaneos con pie residual (cobertura de imagen de la V3).
+5. **(Superado en la Ronda 3 para el OCR; la visión sigue aplazada.)** **OCR y visión:** no hay motor OCR instalado (ni Tesseract ni pdftoppm autorizados aquí). Las páginas sin texto se declaran en `paginas_sin_texto`; `ProveedorOcr` es solo interfaz. Tampoco hay detección de escaneos con pie residual (cobertura de imagen de la V3).
 6. **Idioma:** `fragmentar` recibe el idioma; no hay detección automática (`und` por defecto).
 7. **Truncado de entrada en Ollama:** la comprobación usa `prompt_eval_count`. Con caché de prompt puede contar menos y no detectarlo (falso negativo, nunca falso positivo). Se medirá con el servidor real.
 8. **Dependencias:** `integration/requirements.txt` usa las versiones de `engine/requirements.txt` de A. `pypdf==6.1.1` no está en el lock común: lo instalé en el venv común con `--no-deps` y versión fija; hay que incorporarlo al lock. Divergencia a resolver por el organizador: el lock de A fija `pydantic==2.14.4` y `contracts/requirements.txt`, `2.13.4`.
@@ -176,3 +176,90 @@ El organizador ejecutó el juego mínimo con `--presupuesto-s 1080` y el motor d
 Prueba nueva: la comprobación completa con un motor doble que **reproduce el comportamiento de A** (verificación que captura el error y cierra el lote como completo), contra un Ollama falso: fase 1 `parcial_continuable` con dos defectos del motor, fase 2 `no_iniciada`, `reintentar` = todos los fragmentos, tareas `pasada_E`/`pasada_R`/`verificacion_soporte`, estimación del rechazo, carga y análisis de Stanza separados, entrada fija por pasada. Mutaciones nuevas: C1 (fase con rechazos tratada como completa) y C2 (rechazo no reintentable).
 
 Verificación de estas correcciones (sin Ollama): `python -m pytest integration -q -p no:cacheprovider` → **38 passed, 1 skipped, PYTEST_RC=0**; calibración → base verde y **16/16 mutaciones detectadas** (`CAL_RC=0`). Ejecución simulada con el motor real de A `bf44507`, Stanza con correferencia y e5 (`sim-minimo-bf44507`, rc=0): Stanza 28,7 s = carga 15,2 s + análisis 13,5 s; tareas registradas `pasada_E`, `pasada_R` y `verificacion_soporte` (2 de cada).
+
+## Ronda 3: OCR
+
+**Orden del propietario (20-12-2026):** el OCR es requisito y está autorizado desde el principio; Tesseract está instalado en la máquina de pruebas. Debe funcionar con PDF con texto, escaneado y mixto, e imágenes con texto. Tiene que conservar la página, la posición y la procedencia, y el texto tiene que llegar al motor. Solo se aplaza la interpretación semántica de imágenes y dibujos con un modelo de visión: **esto lee texto; no describe imágenes**.
+
+**Base:** `equipo-b/integracion@bfe7da3`. Commit en el clon de la máquina de pruebas del Equipo B, sin push. **Motor de A:** `origin/equipo-a/motor@56ec1f0`, el último exportado (el `4647021` de GitHub no lo está; ver pendientes). **Sin Ollama.** Toda ejecución pesada se hizo bajo el cerrojo compartido. **Sin dependencias Python nuevas:** `pypdf` ya estaba en el lock; Tesseract 5.5.0 (spa/fra/eng) y poppler-utils (`pdftoppm`, `pdftotext`) son paquetes del sistema ya instalados y se usan por `subprocess`. Sin Pillow.
+
+### R3.1 Qué se ha hecho
+
+| Pieza | Fichero | Qué hace |
+|---|---|---|
+| Clasificación por página | `s9k_integracion/paginas_pdf.py` | Criterio medible: caracteres no blancos de texto nativo, cobertura de imagen y **cajas** de cada imagen (recorrido del flujo de contenido con CTM, Form XObjects y `/Rotate`). Tipos: **escaneada** (< 16 caracteres nativos; o texto residual ≤ 200 sobre imagen ≥ 0,9 con sello ≤ 30, o ≥ 0,5 con texto solo en pie o cabecera), **mixta** (texto nativo + imagen ≥ 4 % de la página, hasta 8 regiones; una imagen ≥ 85 % bajo más de 200 caracteres nativos es un **fondo** y no se lee) y **texto** |
+| No duplicación | `paginas_pdf.ocr_nuevo` | Una línea OCR se descarta si ≥ 50 % de su caja cae sobre palabras nativas (`pdftotext -bbox`) **o** si es, entera, una línea nativa con erratas (similitud ≥ 0,85; nunca subcadena) |
+| OCR | `s9k_integracion/ocr.py` | `pdftoppm` dibuja **una página** (o solo la región con `-x -y -W -H`) a 300 ppp, con un tope de 4200 px en el lado largo; Tesseract la lee en **TSV** con `--psm 3`, idiomas configurables (`es`→`spa`, `fr`→`fra`, `en`→`eng`) y `OMP_THREAD_LIMIT=1`. Las palabras se agrupan en **líneas con caja (normalizada sobre la página) y confianza**, y los párrafos se separan por línea en blanco. Suelo de confianza por línea: 0,4 (0,7 en las regiones de imagen de páginas mixtas y en la relectura de texto disperso). Una imagen con < 20 palabras fiables se relee con `--psm 11`. Diagnósticos distintos para «sin texto» (`OCR_NO_TEXT_DETECTED`) y para un fallo (`OCR_FALLIDO`, `OCR_TIEMPO_AGOTADO`, `OCR_PAGINA_NO_RASTERIZABLE`, `OCR_FUERA_DE_PLAZO`) |
+| Recursos | `ocr.leer_paginas_pdf`, `ConfigOcr` | Página a página, con 1–4 procesos en paralelo (2 por defecto). Plazo por página (180 s) y plazo total opcional: lo que no se empieza queda `OCR_FUERA_DE_PLAZO`, continuable. **Reanudación por página:** cada página terminada se guarda (escritura atómica) bajo una clave de hash de fuente y configuración. `pypdf` lee el fichero de forma perezosa y nunca se dibuja el PDF entero |
+| Lectura | `documentos.py` | `leer_pdf` (bytes o ruta) e `leer_imagen` (PNG, JPG, TIFF multipágina, BMP, WebP). Por defecto, `ocr="auto"`: Tesseract si está instalado; si no, las páginas que lo necesitan quedan en `paginas_sin_texto`, nunca como procesadas, y una imagen sin motor da `ocr_no_disponible`. Cada línea OCR es un `TramoPagina` con página, caja, confianza y región. `informe_paginas` guarda por página el tipo, el motivo, el diagnóstico, los segundos, la confianza y las líneas descartadas o repetidas |
+| SourceChunk | `fragmentacion.py` | Un fragmento **no mezcla** texto nativo y OCR: se corta en el cambio de modalidad. El fragmento OCR declara `source_kind=ocr` y `ocr` (motor, versión, idiomas y confianza media ponderada por caracteres), y lleva una `VisualRegion(origin=ocr)` por línea con su página, su `bbox` y `extracted_text` igual al texto exacto del fragmento. El `offset_map` enlaza cada línea con su `region_id`, así que cualquier tramo de evidencia se localiza en página y caja. `chunking_version` pasa a `b-parrafos-ocr-v1` solo en documentos con OCR; los demás no cambian (`b-parrafos-v1`, mismos ids) |
+| Comprobación B5 | `comprobacion.py` | `--ocr-idiomas` (por defecto `--idioma`), `--ocr-procesos`, `--ocr-reanudacion` y `--sin-ocr`. El manifiesto registra el motor OCR y, por documento, las modalidades, los tipos de página y las páginas sin texto o fallidas |
+| Herramientas | `herramientas/medir_ocr.py`, `herramientas/verificar_anclaje_ocr.py` | Medición por documento (tiempo, RSS, confianza, CER) y verificación del anclaje de un resultado B5. Solo escriben cifras |
+
+**Reutilizado de la V3** (copiado y adaptado, citado en cada módulo): de `legacy/v3/data-engine/app/knowledge_v3/multimodal/providers/tesseract.py@v3-archivada`, la lectura TSV, las cajas normalizadas, la agrupación en líneas, los diagnósticos y `OMP_THREAD_LIMIT`. De `.../providers/rasterizer.py@v3-archivada`, `pdftoppm -gray -hide-annotations`, el plazo por página y el borrado de la imagen tras leerla. De `.../providers/_proceso.py@v3-archivada`, la ejecución sin shell, con plazo y en el mismo grupo. De `.../adapters/pdf.py@v3-archivada`, la cobertura de imagen, `texto_solo_en_los_bordes`, los umbrales y `linea_repetida`. De `knowledge_v3/ocr_config.py@v3-archivada`, la tabla de idiomas. Diferencias con la V3: no se usa Pillow, se usan cajas de imagen en lugar de solo el área, la página mixta se lee (en la V3, la lámina ilustrada no pasaba por OCR), hay no duplicación geométrica y la paralelización y la reanudación son por página. `ocr_lane.py` y `ingest_v3.py` no se reutilizan porque medían un OCR sobre texto gold renderizado y eran orquestación de la V3. Las medidas de `b1-ocr-vm105.json` eran sobre ese texto renderizado y no son comparables.
+
+### R3.2 Mediciones reales
+
+Medido en la máquina de pruebas (6 vCPU / 8 GB) con `herramientas/medir_ocr.py`, un proceso por documento y bajo el cerrojo. Documentos del corpus propio de B, ninguno del reservado. RSS «hijo» = el mayor proceso de Tesseract o `pdftoppm`, uno por proceso en paralelo.
+
+| Documento | Tipo | Páginas (tipos) | Págs. OCR | Tiempo total | s/pág. OCR media / máx. | RSS hijo / propio | Confianza media (palabras) |
+|---|---|---|---|---|---|---|---|
+| Crónica de Jaime I (Muret), escaneo real 300 ppp | PDF escaneado | 2 (2 esc.) | 2 | 10,8 s con 2 proc.; 20,7 s con 1 | 10,5 / 10,7 | 121 / 50 MiB | 0,929 (867) |
+| JPEG original de la página 1 de ese escaneo (2254×3568) | imagen | 1 | 1 | 3,2 s | 3,2 | 120 / 34 MiB | 0,920 (393) |
+| Mapa de Molins, JPEG (5264×3948) | imagen (mapa) | 1 | 1 | 8,1 s (incluye relectura con psm 11) | 8,1 | 362 / 35 MiB | 0,808 (76; 311 líneas descartadas por confianza) |
+| Mixto **construido** con `pdfunite`: PDF con texto de 2 p. + el escaneo de 2 p. | PDF mixto por páginas | 4 (2 texto, 2 esc.) | 2 | 10,9 s | 10,5 / 10,7 | 121 / 50 MiB | 0,929 (867) |
+| Trudvang, manual del jugador, p. 1-12 (extracto real) | PDF mixto real | 12 (6 mixtas, 4 esc., 2 texto) | 10 | 29,4 s | 5,4 / 11,5 | 125 / 74 MiB | 0,965 (226) |
+| Trudvang completo (254 p.), 4 procesos | PDF mixto real | 254 (72 mixtas, 19 esc., 163 texto) | 91 | 156,6 s | 6,1 / 19,6 | 125 / 99 MiB (≈1,4 GiB usados en la máquina durante la tanda) | 0,932 (2515) |
+
+- **Fragmentos:** escaneado → 4 OCR (75 regiones, todas con página y caja). Mixto construido → 3 `pdf_text` + 4 `ocr`, sin fragmentos mezclados. Trudvang 1-12 → 13 `pdf_text` + 1 `ocr`. Trudvang completo → 571 `pdf_text` + 9 `ocr`.
+- **No duplicación medida:** en Trudvang 1-12 se descartaron 24 líneas OCR que repetían texto nativo (22 en una página con texto impreso sobre una lámina) y 5 de baja confianza. En el libro completo, 514 repetidas y 106 descartadas. Las páginas 2 y 4 (láminas sin texto) se leyeron y dieron `OCR_NO_TEXT_DETECTED`, lo que no cuenta como fallo. Ninguna página falló.
+- **El libro completo se midió antes de añadir el suelo de 0,4 en páginas escaneadas y la relectura dispersa de imágenes** (que solo afecta a imágenes). El resto de las filas es de la versión final. En el escaneo, el suelo de 0,4 no descartó ninguna línea.
+
+**CER aproximado.** Las páginas con texto nativo se rasterizan a 300 ppp, se pasan por OCR y se comparan con su propio texto nativo (normalizado: NFC, espacios y guiones de corte). El CER es sensible al orden de lectura; el recall de palabras no.
+
+| Página | Caracteres de referencia | CER | Recall de palabras | Confianza |
+|---|---|---|---|---|
+| PDF generado de calibración (1 columna), p. 1 y 2 | 3772 + 475 | 0,000 | 1,000 | 0,963 |
+| Trudvang p. 9 (texto real) | 2989 | 0,049 | 0,998 | 0,956 |
+| Trudvang p. 12 (dos columnas) | 3239 | 0,394 | 0,984 | 0,959 |
+| V20 Básica (hoja de personaje: formulario con campos) | 1634 | 0,811 | 0,512 | 0,802 |
+
+Lectura: en texto corrido el OCR es casi exacto. El CER de 0,39 de la p. 12 se debe al orden de lectura, porque el texto nativo y el OCR recorren las columnas de forma distinta, y el recall de palabras es 0,98. **Un formulario o una hoja de personaje no se lee bien** (recall 0,51). No hay CER del escaneo real porque no tengo transcripción de referencia: la confianza media es 0,93, y en la página 1 se ven erratas reales del tipo «CAÍTULO VIL» o «yerificar».
+
+### R3.3 Recorrido hasta el motor (B5 `--simulado`, sin Ollama)
+
+`python -m s9k_integracion.comprobacion --boveda comprobacion-b5 --documento documentos/cronica-de-jaime-i-escaneado.pdf=<escaneo> --idioma es --privacidad publico --simulado --registrar todas`, con el motor de A `56ec1f0` (`S9K_ENGINE_SRC`), Stanza con correferencia (caché local de modelos) y e5 local.
+
+- El PDF escaneado da **4 `SourceChunk` OCR**: páginas 1-2, `ocr.engine=tesseract 5.5.0`, `languages=[spa]`, confianza por fragmento de 0,92 a 0,94 y regiones con `bbox`. El contrato los valida al construirlos.
+- El motor real de A los procesó con Stanza (carga 17,7 s; análisis 149,6 s para 4784 caracteres; el OCR del documento tardó 10,8 s): `outcome=completo_sin_hechos` (el proveedor simulado nunca respalda nada), sin incidencias y `codigo_salida=0`. Pasada E: 4 llamadas; pasada R: 4; verificación de soporte: 11.
+- **Anclaje** (`herramientas/verificar_anclaje_ocr.py`, rc=0): 20/20 evidencias y 195/195 menciones son **literales del texto OCR**. La `page` que pone el motor coincide con el `offset_map` en 20/20, y las 20 evidencias y las 195 menciones se localizan en la caja de su línea. Ejemplo: evidencia de la página 2 que abarca 4 líneas, con la primera caja en `x=0,173 y=0,108 w=0,709 h=0,018`.
+- Una primera ejecución sin la caché de modelos de Hugging Face dio `degradacion_linguistica (correferencia_no_disponible:OSError)` en los 4 fragmentos. Era configuración de la ejecución, no un defecto del OCR. Con la caché: sin incidencias.
+
+### R3.4 Pruebas
+
+`integration/tests/test_ocr.py` tiene 8 pruebas. Seis son de **lógica pura sin Tesseract**: usan un motor OCR doble sobre PDF escritos a mano, con una imagen XObject de verdad que `pypdf` mide.
+
+- clasificación escaneada, texto, mixta, fondo y viñeta;
+- proyección de cajas TSV de una región a la página, con los filtros de alfanuméricos y confianza;
+- no duplicación geométrica y textual;
+- PDF de texto + escaneado: página, caja, `region_id` en el `offset_map`, texto de región igual al del fragmento, y fragmentos sin mezclar;
+- PDF mixto: solo se pide la región de la lámina, con su caja exacta, y no se duplica;
+- sin motor, la página queda pendiente.
+
+Dos se omiten si no hay `tesseract`/`pdftoppm`, como en el CI: un **escaneo real** construido en la prueba (página rasterizada por `pdftoppm` incrustada como imagen gris), leído como PDF y como PNG, con el texto y la caja de la línea comprobados; y la **reanudación** por página con 2 procesos.
+
+Ejecutado en la máquina de pruebas, desde la raíz y con el contrato en `PYTHONPATH`:
+
+- `python -m pytest integration -q -p no:cacheprovider` → **46 passed, 1 skipped, PYTEST_RC=0** (62 s). La omitida es la prueba con pesos e5 (`S9K_E5_DIR`).
+- Sin Tesseract en el `PATH` (como en el CI): `test_ocr.py` → **6 passed, 2 skipped, PYTEST_RC=0**.
+- **Calibración** (`herramientas/calibrar_mutaciones.py`): base verde y **29/29 mutaciones detectadas** (`CAL_RC=0`): las 16 anteriores y 13 nuevas de OCR. O1, escaneada no detectada; O2, mixta no detectada; O3, fondo tratado como lámina; O4, línea sin página; O5, caja sin proyectar a la página; O6, eje y invertido; O7, mixta duplicando lo nativo; O8, sin no duplicación geométrica; O9, sin no duplicación textual; O10, fragmento que mezcla modalidades; O11, `offset_map` sin `region_id`; O12, sin suelo de confianza; O13, reanudación rota. De O1 a O12 las detectan pruebas sin Tesseract. O13 solo la detecta la prueba con Tesseract (en el CI se omitiría).
+
+### R3.5 Pendientes y propuestas
+
+1. **Para A:** el lote del motor deja `Evidence.region_id`/`bbox` y `Mention.region_id` a `null`, aunque el dato está en `chunk.offset_map` y `visual_regions`. B lo localiza con la herramienta, pero el `KnowledgeBatch` debería llevarlo (rellenarlo desde el `offset_map` del tramo de la evidencia).
+2. **Propuesta de contrato (MINOR, no aplicada):** `VisualRegion.confidence: float | None` (0-1). Hoy la confianza por línea solo llega agregada en `OcrInfo.mean_confidence` por fragmento, y la revisión no puede señalar la línea dudosa. Motivo: procedencia y revisión. Alternativa: dejarla solo en el informe de B. Riesgo: ninguno (opcional).
+3. **Motor `4647021`:** no está exportado en la máquina de pruebas. El recorrido se hizo con `56ec1f0` (antecesor directo, sin la ronda 3 de A). Para repetirlo hay que exportar `4647021` y relanzar la misma orden (≈3 min).
+4. **Escaneado del reservado:** no consultado (AGENTS §3). Lo mide quien corresponda en H1 con esta misma ruta (`leer_fuente` con `ocr="auto"`).
+5. **Límites medidos:** los formularios dan recall de 0,51; en los mapas solo se leen rótulos sueltos (76 palabras fiables), y entender el mapa es visión, que está aplazada; en páginas a varias columnas el orden de lectura del OCR puede no ser el del texto nativo. La unión de palabras cortadas con guion (`join_wrapped_lines`, misma longitud) desplaza dos caracteres entre las regiones de dos líneas consecutivas, así que una palabra cortada se localiza en ambas cajas. Las páginas con `/Rotate` están cubiertas en la proyección de cajas, pero no hay un PDF girado real en las pruebas.
+6. **Coste:** unos 10 s por página escaneada a 300 ppp con un proceso y unos 125 MiB por proceso. Con 4 procesos, el libro de 254 páginas tarda 2,6 min. El cuello de botella del recorrido es Stanza (150 s para 4,8 mil caracteres), no el OCR.
+7. CER del escaneo real pendiente de una transcripción de referencia.

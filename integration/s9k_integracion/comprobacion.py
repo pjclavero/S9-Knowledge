@@ -507,6 +507,10 @@ def _argumentos(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--motor", default=MOTOR_POR_DEFECTO)
     ap.add_argument("--hilos", type=int, default=None)
     ap.add_argument("--guardar-salidas", action="store_true", help="guarda la salida cruda del modelo por llamada")
+    ap.add_argument("--ocr-idiomas", default=None, help="idiomas de Tesseract (p. ej. spa, spa+eng); por defecto, --idioma")
+    ap.add_argument("--ocr-procesos", type=int, default=2, help="páginas OCR en paralelo (1-4)")
+    ap.add_argument("--ocr-reanudacion", type=Path, default=None, help="directorio de reanudación del OCR por página")
+    ap.add_argument("--sin-ocr", action="store_true", help="no leer con OCR: las páginas que lo necesitan quedan pendientes")
     return ap.parse_args(argv)
 
 
@@ -567,14 +571,23 @@ def _main(argv: list[str] | None = None) -> int:
     config_publica = {"modo": "simulado" if a.simulado else "real", "num_ctx": NUM_CTX, "keep_alive": a.keep_alive,
                       "modelo": configs[0].model, "max_caracteres": a.max_caracteres, "max_salida_tokens": a.max_salida_tokens,
                       "registrar": a.registrar, "un_lote": a.un_lote, "motor": a.motor, "idioma": a.idioma,
-                      "privacidad": priv.value, "embeddings": "e5-local" if provs.embeddings is not None else None}
+                      "privacidad": priv.value, "embeddings": "e5-local" if provs.embeddings is not None else None,
+                      "ocr": None if a.sin_ocr else {"idiomas": a.ocr_idiomas or a.idioma}}
     snapshot = config_id(json.dumps(config_publica, sort_keys=True))
     run_id = derive_id("run", a.boveda, snapshot, *[h for _, _, h in documentos])
     job_id = derive_id("job", a.boveda, run_id)
 
+    motor_ocr = None
+    if not a.sin_ocr:
+        from .ocr import ConfigOcr, MotorOcr, idiomas_tesseract
+
+        motor_ocr = MotorOcr.si_disponible(ConfigOcr(idiomas=idiomas_tesseract(a.ocr_idiomas or a.idioma),
+                                                     procesos=a.ocr_procesos, dir_reanudacion=a.ocr_reanudacion))
     chunks_por_doc: list[list[SourceChunk]] = []
+    leidos = []
     for rel, datos, h in documentos:
-        doc = leer_fuente(datos, nombre=Path(rel).name)
+        doc = leer_fuente(datos, nombre=Path(rel).name, ocr=motor_ocr)
+        leidos.append(doc)
         chunks_por_doc.append(fragmentar(doc, vault_id=a.boveda, vault_path=rel, source_hash=h, document_revision=1,
                                          run_id=run_id, job_id=job_id, config_snapshot_id=snapshot, language=a.idioma,
                                          privacy=priv, max_caracteres=a.max_caracteres))
@@ -651,8 +664,13 @@ def _main(argv: list[str] | None = None) -> int:
         "fecha": datetime.now(timezone.utc).isoformat(), "config": config_publica, "config_snapshot_id": snapshot,
         "run_id": run_id, "boveda": a.boveda,
         "documentos": [{"ruta_relativa": rel, "source_hash": h, "bytes": len(d),
-                        "fragmentos": len(cs), "caracteres": sum(len(c.text) for c in cs)}
-                       for (rel, d, h), cs in zip(documentos, chunks_por_doc)],
+                        "fragmentos": len(cs), "caracteres": sum(len(c.text) for c in cs),
+                        "fragmentos_por_modalidad": dict(Counter(c.source_kind.value for c in cs)),
+                        "ocr": doc.ocr, "paginas": doc.paginas, "paginas_sin_texto": doc.paginas_sin_texto,
+                        "paginas_ocr_fallidas": doc.paginas_ocr_fallidas,
+                        "tipos_de_pagina": dict(Counter(v.get("tipo") for v in doc.informe_paginas.values()))}
+                       for (rel, d, h), cs, doc in zip(documentos, chunks_por_doc, leidos)],
+        "ocr": motor_ocr.descripcion if motor_ocr is not None else ("desactivado" if a.sin_ocr else "no_instalado"),
         "motor": {"nombre": getattr(motor, "name", None), "version": getattr(motor, "version", None),
                   "commit": os.environ.get("S9K_ENGINE_COMMIT") or (_commit(Path(src)) if src else None),
                   "fabrica": a.motor, "opciones": opciones},

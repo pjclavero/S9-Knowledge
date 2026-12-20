@@ -1,4 +1,4 @@
-"""Lectura de fuentes: texto y PDF con capa de texto. OCR y visión: interfaz preparada.
+"""Lectura de fuentes: texto, PDF con texto, PDF escaneado o mixto e imágenes con texto (OCR).
 
 Copiado y adaptado de `legacy/v3/data-engine/app/knowledge_v3/multimodal/`@v3-archivada:
 
@@ -9,17 +9,24 @@ Copiado y adaptado de `legacy/v3/data-engine/app/knowledge_v3/multimodal/`@v3-ar
   `PASSWORD_REQUIRED`, cifrado no soportado frente a PDF dañado) y la extracción
   página a página en la que una página rota no tumba el documento.
 
-Se copian solo esas funciones. No se trae la detección de escaneos por cobertura
-de imagen ni el OCR: en este entorno **no hay motor OCR instalado** (Tesseract y
-pdftoppm no están autorizados aquí). Una página sin texto nativo queda declarada
-como pendiente de reconocimiento (`paginas_sin_texto`), nunca como procesada.
+Ronda 3 (OCR, orden del propietario del 20-12-2026): cada página se clasifica
+(`paginas_pdf.clasificar_pagina`: texto, escaneada o mixta) y las escaneadas y
+las regiones de imagen de las mixtas se leen con Tesseract (`ocr.py`). El texto
+OCR entra en el MISMO texto normalizado del documento, con un tramo por línea
+que conserva página, caja (bbox) y confianza; en una página mixta el texto
+nativo se conserva y el OCR solo añade lo que no está ya (`ocr_nuevo`). Sin
+Tesseract instalado, las páginas que lo necesitan se declaran pendientes
+(`paginas_sin_texto`), nunca como procesadas. No hay interpretación visual.
 """
 from __future__ import annotations
 
 import io
 import re
+import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from pathlib import Path
+from typing import Any, Iterator
 
 from s9k_contrato.fuente import SourceKind
 
@@ -125,11 +132,20 @@ def join_wrapped_lines(text: str) -> str:
 # ------------------------------------------------------------ documento leído
 @dataclass(frozen=True)
 class TramoPagina:
-    """Tramo `[inicio, fin)` del texto normalizado que procede de una página."""
+    """Tramo `[inicio, fin)` del texto normalizado que procede de una página.
+
+    Un tramo OCR (`ocr=True`) es una línea leída por Tesseract: lleva su caja
+    normalizada sobre la página, su confianza y una clave local de región
+    (`p<página>-l<n>`) con la que el fragmentador deriva el `region_id`.
+    """
 
     inicio: int
     fin: int
     pagina: int | None
+    ocr: bool = False
+    region: str | None = None
+    caja: Any = None            # paginas_pdf.Caja
+    confianza: float | None = None
 
 
 @dataclass
@@ -141,22 +157,20 @@ class DocumentoLeido:
     mime_type: str
     tramos: list[TramoPagina]
     paginas: int | None = None
-    paginas_sin_texto: list[int] = field(default_factory=list)   # pendientes de OCR
+    #: Sin texto: leídas por OCR sin texto (diagnóstico en `informe_paginas`) o pendientes si no hubo OCR.
+    paginas_sin_texto: list[int] = field(default_factory=list)
     paginas_ilegibles: list[int] = field(default_factory=list)
     #: True si el texto normalizado conserva las posiciones del original (solo texto sin CR).
     posiciones_originales: bool = False
+    #: Motor OCR usado (`MotorOcr.descripcion`) o None si no hubo OCR.
+    ocr: dict | None = None
+    #: Por página: tipo (texto/escaneada/mixta), motivo, diagnóstico OCR, segundos, confianza...
+    informe_paginas: dict[int, dict] = field(default_factory=dict)
+    #: Páginas cuyo OCR falló (diagnóstico) o no se llegó a hacer (OCR_FUERA_DE_PLAZO).
+    paginas_ocr_fallidas: dict[int, str] = field(default_factory=dict)
 
 
 SEPARADOR_PAGINAS = "\n\n"
-
-
-class ProveedorOcr(Protocol):
-    """Interfaz preparada para el OCR local (Tesseract en la V3). No hay implementación instalada."""
-
-    nombre: str
-    version: str
-
-    def reconocer(self, imagen_png: bytes, idiomas: list[str]) -> tuple[str, float | None]: ...
 
 
 def leer_texto(data: bytes, *, nombre: str = "fuente") -> DocumentoLeido:
@@ -181,15 +195,95 @@ def _fallo_de_cifrado(exc: BaseException) -> bool:
     return False
 
 
-def _abrir_pdf(data: bytes, nombre: str) -> Any:
+AUTO = "auto"
+
+
+def _motor(ocr: Any) -> Any:
+    """`"auto"`: Tesseract si está instalado (si no, None y las páginas quedan pendientes)."""
+    if ocr == AUTO:
+        from .ocr import MotorOcr
+
+        return MotorOcr.si_disponible()
+    return ocr
+
+
+@contextmanager
+def _como_fichero(fuente: bytes | Path, sufijo: str) -> Iterator[Path]:
+    """Las herramientas locales leen un fichero: si llegan bytes, se escriben UNA vez en un temporal."""
+    if isinstance(fuente, (str, Path)):
+        yield Path(fuente)
+        return
+    with tempfile.TemporaryDirectory(prefix="s9k-doc-") as carpeta:
+        ruta = Path(carpeta) / f"fuente{sufijo}"
+        ruta.write_bytes(fuente)
+        yield ruta
+
+
+def _hash_fichero(ruta: Path) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(ruta, "rb") as f:
+        for bloque in iter(lambda: f.read(1 << 20), b""):
+            h.update(bloque)
+    return h.hexdigest()
+
+
+class _Ensamblador:
+    """Construye el texto normalizado del documento por segmentos, con sus tramos."""
+
+    def __init__(self) -> None:
+        self.partes: list[str] = []
+        self.tramos: list[TramoPagina] = []
+        self.cursor = 0
+
+    def _separar(self) -> None:
+        if self.partes:
+            self.partes.append(SEPARADOR_PAGINAS)
+            self.cursor += len(SEPARADOR_PAGINAS)
+
+    def nativo(self, texto: str, pagina: int | None) -> None:
+        self._separar()
+        self.partes.append(texto)
+        self.tramos.append(TramoPagina(self.cursor, self.cursor + len(texto), pagina))
+        self.cursor += len(texto)
+
+    def ocr(self, lineas: list[Any], pagina: int) -> None:
+        """Líneas OCR de una página: un tramo por línea (con caja y confianza) y los huecos entre líneas."""
+        from .ocr import texto_de_lineas
+
+        if not lineas:
+            return
+        texto, posiciones = texto_de_lineas(lineas)
+        texto = join_wrapped_lines(texto)  # misma longitud: las posiciones siguen valiendo
+        self._separar()
+        base = self.cursor
+        previo = 0
+        for a, b, i in posiciones:
+            if a > previo:
+                self.tramos.append(TramoPagina(base + previo, base + a, pagina, ocr=True))
+            linea = lineas[i]
+            self.tramos.append(TramoPagina(base + a, base + b, pagina, ocr=True, region=f"p{pagina}-l{i}",
+                                           caja=linea.caja, confianza=linea.confianza))
+            previo = b
+        self.partes.append(texto)
+        self.cursor += len(texto)
+
+    @property
+    def texto(self) -> str:
+        return "".join(self.partes)
+
+
+def _abrir_pdf_ruta(ruta: Path, nombre: str) -> Any:
+    with open(ruta, "rb") as f:
+        if f.read(5) != b"%PDF-":
+            raise FuenteIlegible(f"{nombre} no empieza por %PDF-: no es un PDF")
     try:
         from pypdf import PdfReader
     except ImportError as exc:
         raise FuenteIlegible(f"pypdf no disponible: {exc}", codigo="dependencia_ausente") from exc
-    if not data.startswith(b"%PDF-"):
-        raise FuenteIlegible(f"{nombre} no empieza por %PDF-: no es un PDF")
     try:
-        reader = PdfReader(io.BytesIO(data))
+        reader = PdfReader(str(ruta))  # perezoso: las páginas se leen del fichero al pedirlas
         if reader.is_encrypted and int(reader.decrypt("")) == 0:
             raise FuenteIlegible(f"{nombre} pide contraseña de apertura", codigo="contrasena_requerida")
         _ = len(reader.pages)
@@ -205,47 +299,153 @@ def _abrir_pdf(data: bytes, nombre: str) -> Any:
     return reader
 
 
-def leer_pdf(data: bytes, *, nombre: str = "fuente.pdf", min_caracteres: int = 16) -> DocumentoLeido:
-    """PDF con capa de texto, página a página. Páginas unidas por línea en blanco."""
-    reader = _abrir_pdf(data, nombre)
-    partes: list[str] = []
-    tramos: list[TramoPagina] = []
-    sin_texto: list[int] = []
-    ilegibles: list[int] = []
-    cursor = 0
-    paginas = list(reader.pages)
-    for n, page in enumerate(paginas, start=1):
-        try:
-            crudo = page.extract_text() or ""
-        except SERVER_FAILURES:
-            raise
-        except Exception:  # noqa: BLE001 - la página, no el documento
-            ilegibles.append(n)
-            continue
-        texto = join_wrapped_lines(crudo)
-        s, e = strip_span(texto, 0, len(texto))
-        texto = texto[s:e]
-        if sum(1 for c in texto if not c.isspace()) < min_caracteres:
-            sin_texto.append(n)
-            continue
-        if partes:
-            partes.append(SEPARADOR_PAGINAS)
-            cursor += len(SEPARADOR_PAGINAS)
-        partes.append(texto)
-        tramos.append(TramoPagina(cursor, cursor + len(texto), n))
-        cursor += len(texto)
-    if len(ilegibles) == len(paginas):
-        raise FuenteIlegible(f"{nombre}: ninguna de sus {len(paginas)} páginas se puede leer")
-    return DocumentoLeido(texto="".join(partes), source_kind=SourceKind.pdf_text, mime_type="application/pdf",
-                          tramos=tramos, paginas=len(paginas), paginas_sin_texto=sin_texto,
-                          paginas_ilegibles=ilegibles)
+def _tamano_visible(page: Any) -> tuple[float, float]:
+    caja = page.cropbox
+    w, h = abs(float(caja.width)), abs(float(caja.height))
+    return (h, w) if (int(getattr(page, "rotation", 0) or 0) % 180) == 90 else (w, h)
 
 
-def leer_fuente(data: bytes, *, nombre: str) -> DocumentoLeido:
+def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: int = 16,
+             ocr: Any = AUTO) -> DocumentoLeido:
+    """PDF página a página: texto nativo, OCR de las escaneadas y de las regiones de imagen de las mixtas.
+
+    `ocr`: `"auto"` (Tesseract si está instalado), un `MotorOcr` o `None` (sin
+    OCR: lo que lo necesitaría queda en `paginas_sin_texto`). Acepta bytes o la
+    ruta del fichero (no se carga entero en memoria).
+    """
+    from . import paginas_pdf as pp
+
+    motor = _motor(ocr)
+    with _como_fichero(data, ".pdf") as ruta:
+        reader = _abrir_pdf_ruta(ruta, nombre)
+        paginas = len(reader.pages)
+        nativos: dict[int, str] = {}
+        clasif: dict[int, Any] = {}
+        tamanos: dict[int, tuple[float, float]] = {}
+        ilegibles: list[int] = []
+        for n in range(1, paginas + 1):
+            try:
+                page = reader.pages[n - 1]
+                crudo = page.extract_text() or ""
+                tamanos[n] = _tamano_visible(page)
+            except SERVER_FAILURES:
+                raise
+            except Exception:  # noqa: BLE001 - la página, no el documento
+                ilegibles.append(n)
+                continue
+            texto = join_wrapped_lines(crudo)
+            s, e = strip_span(texto, 0, len(texto))
+            nativos[n] = texto[s:e]
+            clasif[n] = pp.clasificar_pagina(pp.medir_pagina(page, n, nativos[n]))
+        leidas: dict[int, Any] = {}
+        if motor is not None:
+            from .ocr import Reanudacion, TrabajoPagina, leer_paginas_pdf
+
+            trabajos = [TrabajoPagina(n, c.regiones, *tamanos[n],
+                                      confianza_minima=motor.config.confianza_minima_linea
+                                      if c.tipo == pp.TipoPagina.escaneada
+                                      else max(motor.config.confianza_minima_linea,
+                                               motor.config.confianza_minima_region))
+                        for n, c in clasif.items() if c.tipo != pp.TipoPagina.texto]
+            rean = (Reanudacion(motor.config.dir_reanudacion, _hash_fichero(ruta), motor.config.clave(motor.version))
+                    if motor.config.dir_reanudacion and trabajos else None)
+            leidas = leer_paginas_pdf(motor, ruta, trabajos, reanudacion=rean)
+        ens = _Ensamblador()
+        sin_texto: list[int] = []
+        fallidas: dict[int, str] = {}
+        informe: dict[int, dict] = {}
+        for n in range(1, paginas + 1):
+            if n in ilegibles:
+                informe[n] = {"tipo": "ilegible"}
+                continue
+            c, nativo = clasif[n], nativos[n]
+            nativo_util = sum(1 for ch in nativo if not ch.isspace())
+            fila: dict[str, Any] = {"tipo": c.tipo.value, "motivo": c.motivo, "caracteres_nativos": nativo_util,
+                                    "regiones_ocr": len(c.regiones), "fondos_ignorados": c.fondos_ignorados}
+            informe[n] = fila
+            if c.tipo == pp.TipoPagina.texto or nativo_util >= (1 if n in leidas else min_caracteres):
+                if nativo:
+                    ens.nativo(nativo, n)
+            if c.tipo == pp.TipoPagina.texto:
+                continue
+            r = leidas.get(n)
+            if r is None:  # sin motor OCR
+                if c.tipo == pp.TipoPagina.escaneada and nativo_util < min_caracteres:
+                    sin_texto.append(n)
+                fila["ocr"] = "pendiente_sin_motor"
+                continue
+            fila.update({"diagnostico": r.diagnostico, "segundos": r.segundos, "dpi": r.dpi,
+                         "confianza_media": r.confianza_media, "palabras": r.palabras,
+                         "lineas_descartadas": r.lineas_descartadas, "reanudada": r.reanudada})
+            if r.diagnostico not in (None, "OCR_NO_TEXT_DETECTED"):
+                fallidas[n] = r.diagnostico
+                if nativo_util < min_caracteres:
+                    sin_texto.append(n)
+                continue
+            lineas = r.lineas
+            if nativo_util:
+                cajas = motor.cajas_nativas(ruta, n)
+                filtrado = pp.ocr_nuevo(lineas, nativo, cajas)
+                lineas = filtrado.conservadas
+                fila["lineas_repetidas_con_nativo"] = filtrado.repetidas
+            fila["lineas_ocr"] = len(lineas)
+            ens.ocr(lineas, n)
+            if not lineas and nativo_util == 0:
+                sin_texto.append(n)
+    if ilegibles and len(ilegibles) == paginas:
+        raise FuenteIlegible(f"{nombre}: ninguna de sus {paginas} páginas se puede leer")
+    hay_ocr = any(t.ocr for t in ens.tramos)
+    hay_nativo = any(not t.ocr for t in ens.tramos)
+    return DocumentoLeido(texto=ens.texto, source_kind=SourceKind.pdf_text if hay_nativo or not hay_ocr else SourceKind.ocr,
+                          mime_type="application/pdf", tramos=ens.tramos, paginas=paginas,
+                          paginas_sin_texto=sorted(set(sin_texto)), paginas_ilegibles=ilegibles,
+                          ocr=motor.descripcion if motor is not None and leidas else None,
+                          informe_paginas=informe, paginas_ocr_fallidas=fallidas)
+
+
+MIME_IMAGEN = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".tif": "image/tiff",
+               ".tiff": "image/tiff", ".bmp": "image/bmp", ".webp": "image/webp", ".pnm": "image/x-portable-anymap"}
+
+
+def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> DocumentoLeido:
+    """Imagen con texto: OCR con cajas por línea. Sin Tesseract: error declarado (no «sin texto»)."""
+    motor = _motor(ocr)
+    sufijo = Path(nombre).suffix.lower()
+    if motor is None:
+        raise FuenteIlegible(f"{nombre}: imagen sin motor OCR instalado", codigo="ocr_no_disponible")
+    with _como_fichero(data, sufijo or ".img") as ruta:
+        leidas = motor.leer_imagen(ruta)
+    ens = _Ensamblador()
+    informe: dict[int, dict] = {}
+    fallidas: dict[int, str] = {}
+    for r in leidas:
+        informe[r.pagina] = {"tipo": "imagen", "diagnostico": r.diagnostico, "segundos": r.segundos,
+                             "confianza_media": r.confianza_media, "palabras": r.palabras,
+                             "lineas_descartadas": r.lineas_descartadas, "ancho_px": r.ancho_px, "alto_px": r.alto_px,
+                             "psm": r.psm}
+        if r.diagnostico not in (None, "OCR_NO_TEXT_DETECTED"):
+            fallidas[r.pagina] = r.diagnostico
+        ens.ocr(r.lineas, r.pagina)
+    if fallidas and len(fallidas) == len(leidas):
+        raise FuenteIlegible(f"{nombre}: el OCR falló ({sorted(set(fallidas.values()))})", codigo="ocr_fallido")
+    return DocumentoLeido(texto=ens.texto, source_kind=SourceKind.ocr, mime_type=MIME_IMAGEN.get(sufijo, "image/unknown"),
+                          tramos=ens.tramos, paginas=len(leidas),
+                          paginas_sin_texto=[r.pagina for r in leidas if not r.lineas and r.pagina not in fallidas],
+                          ocr=motor.descripcion, informe_paginas=informe, paginas_ocr_fallidas=fallidas)
+
+
+def leer_fuente(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> DocumentoLeido:
     """Elige el lector por extensión y firma. Otros formatos: no soportados (se declara)."""
     bajo = nombre.lower()
-    if data.startswith(b"%PDF-") or bajo.endswith(".pdf"):
-        return leer_pdf(data, nombre=nombre)
+    if isinstance(data, Path):
+        with open(data, "rb") as f:
+            cabecera = f.read(8)
+    else:
+        cabecera = data[:8]
+    if cabecera.startswith(b"%PDF-") or bajo.endswith(".pdf"):
+        return leer_pdf(data, nombre=nombre, ocr=ocr)
+    if bajo.endswith(tuple(MIME_IMAGEN)):
+        return leer_imagen(data, nombre=nombre, ocr=ocr)
     if bajo.endswith((".txt", ".text", ".md", ".markdown", ".note")):
-        return leer_texto(data, nombre=nombre)
+        return leer_texto(data if isinstance(data, bytes) else data.read_bytes(), nombre=nombre)
     raise FuenteIlegible(f"{nombre}: formato no soportado todavía", codigo="formato_no_soportado")

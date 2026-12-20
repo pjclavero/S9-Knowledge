@@ -19,6 +19,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 T_PRIV = "tests/test_privacidad_multiproveedor.py"
 T_PRES = "tests/test_presupuesto_comprobacion.py"
 T_ORIG = "tests/test_origenes.py"
+T_OCR = "tests/test_ocr.py"
 
 # La regla «sin caída automática a externos» vive en ProveedorTrazado (P4); el
 # filtro equivalente de construir_proveedores solo anota y evita instanciar: su
@@ -58,6 +59,36 @@ MUTACIONES = [
      "id_documento(vault_id, rel)", "id_documento(vault_id, str(b.carpeta / rel))", T_ORIG),
     ("I2", "desconexión no es borrado", "origenes.py",
      "Cambio(vault, d, r, EstadoDocumento.no_disponible", "Cambio(vault, d, r, EstadoDocumento.borrado", T_ORIG),
+    # Ronda 3 (OCR)
+    ("O1", "página sin texto nativo = escaneada", "paginas_pdf.py",
+     "    if m.caracteres_nativos < MIN_CARACTERES_NATIVOS:\n", "    if False:\n", T_OCR),
+    ("O2", "imagen apreciable en página con texto = mixta", "paginas_pdf.py",
+     "            regiones.append(c)", "            pequenas += 1", T_OCR),
+    ("O3", "fondo a página completa bajo texto abundante no es mixta", "paginas_pdf.py",
+     "        elif c.area >= COBERTURA_DE_FONDO and m.caracteres_nativos > TEXTO_RESIDUAL_MAX:", "        elif False:", T_OCR),
+    ("O4", "la línea OCR conserva su página", "documentos.py",
+     "self.tramos.append(TramoPagina(base + a, base + b, pagina, ocr=True,",
+     "self.tramos.append(TramoPagina(base + a, base + b, None, ocr=True,", T_OCR),
+    ("O5", "caja de la región proyectada sobre la página", "ocr.py",
+     "caja = Caja(region.x + x / ancho * region.w, region.y + y / alto * region.h,",
+     "caja = Caja(x / ancho * region.w, y / alto * region.h,", T_OCR),
+    ("O6", "caja de imagen en coordenadas de pantalla (y hacia abajo)", "paginas_pdf.py",
+     "    return u, 1.0 - v\n", "    return u, v\n", T_OCR),
+    ("O7", "mixta: el OCR solo añade lo que no está en el texto nativo", "documentos.py",
+     "                lineas = filtrado.conservadas\n", "", T_OCR),
+    ("O8", "no duplicación geométrica (línea OCR sobre palabras nativas)", "paginas_pdf.py",
+     "if (cajas and solapada_con_nativo(linea.caja, cajas)) or", "if False or", T_OCR),
+    ("O9", "no duplicación textual (línea entera con erratas)", "paginas_pdf.py",
+     "or (nativas and linea_repetida(linea.texto, nativas)):", "or False:", T_OCR),
+    ("O10", "un fragmento no mezcla texto nativo y OCR", "fragmentacion.py",
+     " and not cruza:", ":", T_OCR),
+    ("O11", "el offset_map enlaza cada línea con su región", "fragmentacion.py",
+     "region_id=(regiones or {}).get(region) if region else None,", "region_id=None,", T_OCR),
+    ("O12", "suelo de confianza por línea", "ocr.py",
+     " or conf < confianza_minima:", ":", T_OCR),
+    ("O13", "reanudación por página", "ocr.py",
+     "        if self.dir is None:\n            return None\n        f = self.dir",
+     "        if True:\n            return None\n        f = self.dir", T_OCR),
 ]
 
 
