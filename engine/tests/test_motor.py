@@ -91,6 +91,10 @@ def test_t02_offsets_menciones_aisladas_y_solapes_e_r():
     no_conocia = next(c for c in lote.claims if c.predicate.code == "conocia")
     assert no_conocia.subject_id == ella.entity_id != irene and no_conocia.polarity == Polarity.negativa
     assert no_conocia.object_entity_id == irene
+    # Ronda 6e: «otra Irene» es parte del nombre de «Irene Valdés»: entidad propia (no se fusiona), no publicable.
+    otra = next(e for e in lote.entities if e.entity_id == ella.entity_id)
+    assert otra.decision.reason_code == "posible_duplicado" and not es_publicable(otra.decision)
+    assert es_publicable(next(e for e in lote.entities if e.entity_id == irene).decision)
 
 
 def test_t02_d_cita_repetida_e_inexistente():

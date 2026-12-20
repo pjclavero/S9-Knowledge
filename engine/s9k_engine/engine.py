@@ -289,6 +289,20 @@ def clasificar_tramos(menciones: list[MentionCandidate], palabras: list, exentas
     return contenedor
 
 
+def nombres_cortos_de_persona(menciones: list[MentionCandidate]) -> set[tuple]:
+    """Ronda 6e («Murió Ricardo» junto a «Ricardo de Flor»): nombre de una palabra que el NER (o
+    LangExtract) da como persona y que es parte del nombre completo de otra persona del mismo
+    fragmento. Puede ser la misma persona o otra («otra Irene»): no se fusiona por regla; si la
+    identidad no lo une al nombre completo, su entidad no se publica (`posible_duplicado`)."""
+    nominal = {"ner", "le_entidad", "le_extremo", "le_alias"}
+    es_persona = lambda n: n.tipo_ner == "PER" or normalizar(n.tipo_le or "") == "persona"    # noqa: E731
+    validas = [m for m in menciones if not m.no_entidad and not m.pronominal and m.origen & nominal]
+    completos = [n for n in validas if len(n.texto.split()) > 1 and es_persona(n)]
+    return {m.clave for m in validas if len(m.texto.split()) == 1 and es_persona(m)
+            and any(n.chunk_id == m.chunk_id and m.texto in n.texto.split()
+                    and not (n.inicio <= m.inicio and m.fin <= n.fin) for n in completos)}
+
+
 def _coordinado_con_nombre_comun(w, palabras) -> bool:
     """Ronda 6d («eligieron por General y suprema cabeza»): un nombre propio de una palabra coordinado
     con un sustantivo común (NOUN) sin determinante es un cargo o una descripción, no un nombre propio. Con
@@ -869,6 +883,7 @@ class _Ejecucion:
         for m in self.menciones.values():
             if m.no_entidad:
                 self.descartes[m.no_entidad] += 1
+        self.nombres_cortos = nombres_cortos_de_persona(list(self.menciones.values()))
         # Ronda 6c («su padre fue Alemán, llamado Ricardo…» como alias «Alemán» de Ricardo): el
         # predicado de una cópula es un atributo, nunca otro nombre de la entidad.
         antes = len(self.alias)
@@ -1148,6 +1163,9 @@ class _Ejecucion:
                     bloqueo = r.motivo or "identidad_no_verificada"
                 elif not busqueda_ok:
                     bloqueo = "busqueda_no_disponible"
+                elif g.nominales and all(m.clave in self.nombres_cortos for m in g.nominales):
+                    bloqueo = "posible_duplicado"
+                    self.descartes["posible_duplicado"] += 1
                 entidades[eid] = dict(nombre=ancla.texto, tipo=tipos[g.clave], ev=[ev], alias=alias,
                                       chunk=ch.chunk_id, bloqueo=bloqueo, menciones=[],
                                       candidatas=r.candidatas, grupo=g)
@@ -1241,6 +1259,8 @@ class _Ejecucion:
             dec = _por_veredicto(por_ref.get(("e", eid)), mv, d["bloqueo"])
             if d["bloqueo"] and d["bloqueo"] != "busqueda_no_disponible":
                 dec = _decision(ClaimStatus.incierto, d["bloqueo"],
+                                "Nombre que es parte del de otra persona del fragmento, sin identidad verificada: "
+                                "no se publica para no duplicar." if d["bloqueo"] == "posible_duplicado" else
                                 "Hay candidatas con el mismo nombre sin identidad verificada: no se publica para no duplicar.",
                                 None, None, False)
             if dec.status == ClaimStatus.sustentado:

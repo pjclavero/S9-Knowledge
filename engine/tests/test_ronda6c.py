@@ -168,3 +168,21 @@ def test_cargo_coordinado_con_nombre_comun_no_es_entidad():
     nombres = sorted(x.preferred_label for x in lote.entities if not x.is_event)
     assert nombres == ["Lugarna", "Pedro", "Tomás Ruiz"], nombres                # «Pedro y los caballeros»: sí
     assert lote.metrics.discarded_by_reason.get("cargo_coordinado_con_nombre_comun") == 1
+
+
+def test_nombre_corto_de_otra_persona_no_se_publica_ni_se_fusiona():
+    # Ronda 6e: «Ricardo» junto a «Ricardo Brand» puede ser la misma persona o otra. Sin identidad que
+    # los una (alias documentado): mención y entidad propias, no publicables; nada se fusiona por regla.
+    from s9k_contrato.conocimiento import es_publicable
+    texto = "Ricardo Brand vivía en Lugarna. Murió Ricardo de viejo."
+    ch = fragmento(texto)
+    ents = [("Ricardo Brand", "PER"), ("Lugarna", "LOC"), ("Ricardo", "PER", 1)]
+    e = entidades(("Ricardo Brand", "persona"), ("Lugarna", "lugar"))
+    doc = documento_stanza(texto, entidades=ents, verbos={"vivía", "Murió"})
+    lote = ejecutar([ch], GeneradorFalso(e, []), VerificadorFalso(), documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    por = {x.preferred_label: x for x in lote.entities if not x.is_event}
+    assert set(por) == {"Ricardo Brand", "Lugarna", "Ricardo"}                 # no se fusiona por regla
+    assert por["Ricardo"].decision.reason_code == "posible_duplicado" and not es_publicable(por["Ricardo"].decision)
+    assert es_publicable(por["Ricardo Brand"].decision)
+    assert lote.metrics.discarded_by_reason.get("posible_duplicado") == 1
