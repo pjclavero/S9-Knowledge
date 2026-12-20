@@ -23,7 +23,7 @@ Desarrollo nuevo (orden del propietario del 20-12, §4). Sustituye el cerrojo ma
   bajo `fcntl.flock`, de modo que el worker, las evaluaciones y las comprobaciones de los
   equipos comparten una sola cola.
 
-Uso desde línea de órdenes (sustituye a ``flock /srv/.../pesado.lock orden…``):
+Uso desde línea de órdenes (sustituye a ``flock <cerrojo de tareas pesadas> orden…``):
 
     python -m s9k_integracion.recursos ejecutar --tipo evaluacion -- python -m s9k_integracion.comprobacion …
     python -m s9k_integracion.recursos estado          # JSON para la web: cola, reservas y límites

@@ -8,7 +8,13 @@ forma distinta. Aquí las dos fuentes se ordenan con el MISMO algoritmo sobre ca
 1. **Cabeceras y pies.** Una línea en la franja superior o inferior de la página
    (`FRANJA`) que se repite en otras páginas (texto normalizado sin cifras) o que es solo
    un número de página es cabecera o pie: sale del flujo del texto (se cuenta). Sin otras
-   páginas que comparar, solo el número de página suelto.
+   páginas que comparar, solo el número de página suelto. Ronda 6: también el **titulillo
+   con folio** («DE D. JAIME. 24»): la línea más alta o más baja de la página, dentro de
+   `FRANJA_TITULILLO`, corta, en mayúsculas y con un número de página al principio o al
+   final (un documento de una sola página no tiene repeticiones con las que compararla).
+   Lo retirado no se pierde: su texto queda en el informe de la página.
+   Los **títulos** interiores (línea corta, centrada, aislada y en mayúsculas, p. ej. un
+   encabezado de capítulo) se quedan en el texto, en su propio párrafo, y se marcan.
 2. **Columnas.** Proyección de x de las líneas «estrechas» (las que no ocupan casi todo el
    ancho del contenido): un hueco interior sin tinta de al menos `HUECO_MINIMO` es un
    separador candidato si a cada lado hay suficientes líneas.
@@ -37,6 +43,9 @@ from .paginas_pdf import Caja
 
 #: Franja superior/inferior donde viven cabeceras y pies (fracción del alto).
 FRANJA = 0.08
+#: Franja ampliada solo para el titulillo con folio (línea extrema, corta, en mayúsculas y con número).
+FRANJA_TITULILLO = 0.12
+_FOLIO = re.compile(r"^\s*\d{1,4}\s+\S.*$|^.*\S\s+\d{1,4}\s*$")
 #: Una cabecera/pie (texto sin cifras) se repite en al menos estas páginas (2 en documentos cortos).
 REPETICION_MINIMA = 3
 #: Hueco mínimo entre columnas (fracción del ancho de la página).
@@ -104,6 +113,8 @@ class PaginaOrdenada(Generic[T]):
     lineas: list[Elemento[T]] = field(default_factory=list)
     parrafos: list[int] = field(default_factory=list)
     cabeceras_pies: list[Elemento[T]] = field(default_factory=list)
+    #: Títulos interiores marcados (siguen en el texto, en su propio párrafo).
+    titulos: list[Elemento[T]] = field(default_factory=list)
     columnas_max: int = 1
     tablas: int = 0
     bandas: int = 1
@@ -132,15 +143,47 @@ def firmas_repetidas(paginas: Sequence[Sequence[Elemento]]) -> frozenset[str]:
     return frozenset(f for f, n in cuenta.items() if n >= minimo)
 
 
+def _mayusculas(texto: str) -> float:
+    letras = [c for c in texto if c.isalpha()]
+    return sum(c.isupper() for c in letras) / len(letras) if len(letras) >= 3 else 0.0
+
+
+def es_titulillo_con_folio(e: Elemento, extremo: bool) -> bool:
+    """Línea más alta o más baja de la página, corta, en mayúsculas y con folio al principio o al final."""
+    t = e.texto.strip()
+    return (extremo and (e.y1 <= FRANJA_TITULILLO or e.y0 >= 1.0 - FRANJA_TITULILLO) and len(t) <= 60
+            and bool(_FOLIO.match(t)) and _mayusculas(_CIFRAS.sub("", t)) >= 0.7)
+
+
 def separar_cabeceras_pies(lineas: Sequence[Elemento[T]], repetidas: frozenset[str]
                            ) -> tuple[list[Elemento[T]], list[Elemento[T]]]:
     cuerpo, fuera = [], []
+    extremos = ({id(min(lineas, key=lambda x: x.y0)), id(max(lineas, key=lambda x: x.y1))} if lineas else set())
     for e in lineas:
-        if en_franja(e) and (es_numero_de_pagina(e.texto) or _firma(e.texto) in repetidas):
+        if (en_franja(e) and (es_numero_de_pagina(e.texto) or _firma(e.texto) in repetidas)) \
+                or es_titulillo_con_folio(e, id(e) in extremos):
             fuera.append(e)
         else:
             cuerpo.append(e)
     return cuerpo, fuera
+
+
+def titulos_interiores(lineas: Sequence[Elemento[T]], h: float) -> list[Elemento[T]]:
+    """Líneas cortas, centradas respecto al contenido, aisladas y en mayúsculas (encabezados)."""
+    if len(lineas) < 3 or h <= 0:
+        return []
+    x0, x1 = min(e.x0 for e in lineas), max(e.x1 for e in lineas)
+    ancho, centro = x1 - x0, (x0 + x1) / 2
+    orden = sorted(lineas, key=lambda e: e.y0)
+    out = []
+    for i, e in enumerate(orden):
+        t = e.texto.strip()
+        arriba = e.y0 - orden[i - 1].y1 if i else 1.0
+        abajo = orden[i + 1].y0 - e.y1 if i + 1 < len(orden) else 1.0
+        if (len(t) <= 60 and e.caja.w <= 0.5 * ancho and abs((e.x0 + e.x1) / 2 - centro) <= 0.08 * ancho
+                and min(arriba, abajo) >= 0.5 * h and _mayusculas(t) >= 0.7):
+            out.append(e)
+    return out
 
 
 # ------------------------------------------------------------------ columnas
@@ -399,11 +442,14 @@ def ordenar_pagina(lineas: Sequence[Elemento[T]], repetidas: frozenset[str] = fr
                          bandas=max(1, est.bandas))
     alturas = [e.caja.h for e in cuerpo if e.caja.h > 0]
     h = median(alturas) if alturas else 0.0
+    res.titulos = titulos_interiores(cuerpo, h)
+    ids_titulos = {id(e) for e in res.titulos}
     parrafo = -1
     for bloque in bloques:
         anterior: Elemento | None = None
         for e in bloque:
-            nuevo = anterior is None or (e.y0 - anterior.y1) > SALTO_DE_PARRAFO * h or e.y0 < anterior.y0 - h * 0.5
+            nuevo = (anterior is None or (e.y0 - anterior.y1) > SALTO_DE_PARRAFO * h or e.y0 < anterior.y0 - h * 0.5
+                     or id(e) in ids_titulos or id(anterior) in ids_titulos)
             if nuevo:
                 parrafo += 1
             res.lineas.append(e)

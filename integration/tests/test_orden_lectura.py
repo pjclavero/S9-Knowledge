@@ -201,10 +201,10 @@ def test_pdf_a_dos_columnas_se_lee_por_columnas_con_pagina_y_caja():
     # Procedencia: el extractor queda registrado en el documento y en cada SourceChunk.
     from s9k_contrato.ids import config_id, derive_id, sha256_de
     from s9k_integracion.fragmentacion import fragmentar
-    assert doc.extractor == "orden-lectura-v1" and antes_doc.extractor is None
+    assert doc.extractor == "orden-lectura-v2" and antes_doc.extractor is None
     kw = dict(vault_id="boveda-orden", vault_path="d.pdf", source_hash=sha256_de(b"x"), document_revision=1,
               run_id=derive_id("run", "boveda-orden", "r"), job_id=derive_id("job", "boveda-orden", "j"), config_snapshot_id=config_id("p"))
-    assert {c.chunking_version for c in fragmentar(doc, **kw)} == {"b-parrafos-v1+orden-lectura-v1"}
+    assert {c.chunking_version for c in fragmentar(doc, **kw)} == {"b-parrafos-v1+orden-lectura-v2"}
     assert {c.chunking_version for c in fragmentar(antes_doc, **kw)} == {"b-parrafos-v1"}
 
 
@@ -226,3 +226,20 @@ def test_ocr_a_dos_columnas_tambien_se_ordena(monkeypatch):
     i = t.index("der 03")
     tramo = next(x for x in doc.tramos if x.inicio <= i < x.fin)
     assert tramo.ocr and tramo.pagina == 1 and tramo.caja.x == 0.55 and tramo.confianza == 0.9
+
+
+def test_titulillo_con_folio_en_pagina_suelta_y_titulo_interior_marcado():
+    """Página suelta escaneada (Crónica): «DE D. JAIME. 24» es titulillo con folio y sale del cuerpo;
+    una línea corriente con un año al pie, o un título en mayúsculas que no es la línea extrema, se quedan."""
+    cab = L("DE D. JAIME. 24", 0.44, 0.86, 0.084, 0.013)
+    sub = L("LIBRO 2", 0.45, 0.55, 0.104, 0.013)                 # no es la línea extrema: se queda
+    cuerpo = [L(f"linea de cuerpo {i} con texto corrido", 0.145, 0.862, 0.13 + i * 0.022, 0.017) for i in range(10)]
+    capitulo = L("CAPITULO VII", 0.43, 0.58, 0.13 + 10 * 0.022 + 0.02, 0.018)
+    resto = [L(f"sigue el cuerpo {i} del capitulo", 0.145, 0.862, 0.40 + i * 0.022, 0.017) for i in range(10)]
+    final = L("murio en el año 1213", 0.145, 0.40, 0.93, 0.017)  # minúsculas: no es titulillo
+    o = ol.ordenar_pagina([cab, sub, *cuerpo, capitulo, *resto, final])
+    assert [e.texto for e in o.cabeceras_pies] == ["DE D. JAIME. 24"]
+    assert "LIBRO 2" in textos(o) and "murio en el año 1213" in textos(o) and "CAPITULO VII" in textos(o)
+    assert [e.texto for e in o.titulos] == ["LIBRO 2", "CAPITULO VII"]
+    i = textos(o).index("CAPITULO VII")
+    assert o.parrafos[i] != o.parrafos[i - 1] and o.parrafos[i] != o.parrafos[i + 1]   # su propio párrafo

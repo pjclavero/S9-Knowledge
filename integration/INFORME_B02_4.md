@@ -418,13 +418,13 @@ Una petición que nunca cabría se rechaza al pedirla (`ReservaImposible`): no e
 | Partida | MiB | Nota |
 |---|---:|---|
 | Sistema y servicios base | 600 | medido: 1424 usados en reposo − Neo4j (~750) − visor (~100) |
-| Neo4j (`mem_limit`) | **1280 propuesto** | hoy 2048 (heap 512m/1g + pagecache 256m), uso medido ~750. Propuesta: heap 512m/640m. **Pendiente de autorización**: es configuración de Neo4j |
+| Neo4j (`mem_limit`) | **1280 aplicado** | antes 2048; aplicado con heap 640m en la máquina de pruebas, con autorización del propietario del 20-12 (no lo aplicó B) |
 | Visor | 128 | uso ~100 |
 | Worker (orquestación, sin modelos) | 384 | |
 | Tareas pesadas (capacidad del coordinador) | 4908 | una reserva de modelos (4800) a la vez; OCR e ingesta esperan a que el proceso de modelos ceda |
 | **Total** | **7300** | quedan 580 hasta 7880 |
 
-Con Neo4j a 2048, la capacidad baja a 4140 y la reserva de modelos no cabe. El coordinador la rechaza al pedirla (lo prueba la prueba de «reserva imposible»). Stanza con correferencia y Neo4j a su límite actual no caben juntos en 7,3 GB: hay que reducir el límite de Neo4j o la ventana, o prescindir de la correferencia (decisión de A). **No se ha tocado nada de producción.**
+*(Escrito antes del cambio de Neo4j; se conserva como registro.)* Con Neo4j a 2048, la capacidad baja a 4140 y la reserva de modelos no cabe. El coordinador la rechaza al pedirla (lo prueba la prueba de «reserva imposible»). Stanza con correferencia y Neo4j a su límite actual no caben juntos en 7,3 GB: hay que reducir el límite de Neo4j o la ventana, o prescindir de la correferencia (decisión de A). **No se ha tocado nada de producción.**
 
 **Límites systemd propuestos para el worker del producto nuevo.** Los de la release V3 instalada no se tocan.
 
@@ -469,3 +469,66 @@ Se ejecutaron A y C completas. El organizador detuvo B1 durante el análisis de 
 **Ritmo:** A, 860 s de inferencia por 1000 caracteres (antes 1266); C, 353 (A estimaba 112).
 
 **Anclaje OCR real:** `region_id` y `bbox` correctos en 21/21 evidencias y en 158/158 menciones.
+
+### R5.5 Fases Stanza / modelo generativo, coordinador con Ollama y OCR (orden del propietario del 20-12, §2, §3 y §7)
+
+Motor de A: `0619b75` (`analizar()` y `process(..., analisis_precalculado=)`).
+
+**1. Coordinador con el estado de Ollama** (`recursos.py`).
+- Recurso externo «modelo generativo cargado», leído de `GET /api/ps` (interfaz oficial; `S9K_OLLAMA_URL` por entorno, nunca en el repositorio).
+- Exclusión en los dos sentidos: una tarea con Stanza (`stanza_coref`, `modelos`, `pruebas_modelos`) no entra con una reserva `fase_llm` viva ni con un modelo del producto cargado, y la fase LLM no entra con Stanza viva.
+- `S9K_MODELOS_PRODUCTO` (por defecto `qwen2.5:7b`) y `S9K_BLOQUEAN_STANZA` (`producto` por defecto; `cualquiera` bloquea con cualquier modelo cargado). Con la regla «producto», los modelos de otros proyectos no se descargan ni bloquean; su memoria la protege el margen.
+- Si no se puede leer `/api/ps`, Stanza **espera** (fallo seguro), con el motivo `estado_de_ollama_desconocido`. La espera y la reanudación son automáticas: la cola del coordinador.
+- `estado()` publica `servidor_de_modelos` (accesible, cargados, reglas, `stanza_admitible`) y `salud_hipervisor: {disponible: false}`.
+- **Límite declarado:** desde la máquina del producto no hay interfaz de salud del hipervisor. No se inventa: se protege con el presupuesto, el margen y el estado de Ollama. Las otras máquinas del hipervisor siguen dependiendo de que la carga total no se dispare. Eso solo lo puede vigilar quien tiene acceso al hipervisor.
+- **Liberación del modelo** (`fases.liberar_si_propio`): `keep_alive` corto y configurable (`--keep-alive`, 5 min por defecto en el orquestador). `keep_alive: 0` (interfaz oficial `POST /api/generate`) solo si a la vez:
+  - el modelo no estaba cargado al empezar la fase;
+  - no hay otra fase LLM viva en el coordinador;
+  - el `expires_at` actual coincide (±15 s) con el fin de la última llamada propia más el `keep_alive`.
+
+  Si no, se espera al vencimiento. Ollama no dice quién cargó un modelo; esta es la única inferencia segura.
+- **Web:** `estado()` y la configuración son JSON y variables de entorno. **No hay panel web en `integration/`**: mostrarlo y editarlo desde la web es trabajo de quien tenga la web; pendiente de asignar.
+
+**2. Orquestador de fases** (`fases.py` y `comprobacion.py --fase`).
+- Fase 1 (`--fase analisis`, reserva `stanza_coref`): lectura, OCR y `motor.analizar()` por grupos, con las mismas ventanas que `process`. Cada análisis se guarda de forma atómica en `almacen/analisis/<clave>.json`. La clave es el SHA-256 de la identidad de cada fragmento (bóveda, id, revisión, hash de la fuente, `chunking_version`, posiciones, idioma, SHA-256 del texto), más la ventana y la correferencia. Después, `liberar_modelos()`, con el RSS medido antes y después.
+- Fase 2 (`--fase llm`, reserva `fase_llm`): el proceso retira `S9K_STANZA_DIR` antes de crear el motor (no puede cargar Stanza) y pasa `analisis_precalculado` por grupo. A rechaza el análisis si no coincide la versión o la configuración, y el fragmento queda pendiente, no inventado.
+- Reanudación por etapa: un grupo cuyo análisis existe no se reanaliza; la fase 2 conserva su `--reanudacion` (respuestas del modelo).
+- Limpieza: con el trabajo completo, `--retener-intermedios-s` 0 borra los intermedios, N los marca (`completado.json` con `borrar_desde`; `fases limpiar` borra solo lo marcado y vencido) y un valor negativo los conserva. Con el trabajo incompleto se conservan siempre para continuar. **No son copias de seguridad.**
+- La escritura y la publicación no cambian.
+
+**3. Prueba real ligera sin Ollama** (máquina de pruebas del Equipo B, bajo el coordinador y el cerrojo de tareas pesadas; `/api/ps` consultado solo para la admisión, ninguna generación). `fases ejecutar` con `minimo-a`, `minimo-b` y la p. 1 escaneada de la Crónica (OCR reanudado de su caché). Fase 2 con `--simulado`.
+
+| | Fase 1 (Stanza real) | Fase 2 (simulada, análisis guardado) |
+|---|---|---|
+| rc / duración | 0 / 47,8 s (grupo 1: 28,3 s, con la carga de Stanza; 2,6 y 9,7 s los otros) | 0 / 25,0 s |
+| RSS del proceso | 4321 → 4560 MiB (pico 4708); **631 MiB tras `liberar_modelos()`** en el mismo proceso | 999 MiB (Sentence Transformers incluido) |
+| Stanza | 3 grupos analizados, ventana 1200, correferencia sí | `diagnostico_motor.cargas = {}`, `ventanas = []`, `reutilizados = 3`, `stanza_s = 0` |
+| Resultado | 3 análisis, 272 KB | 3 grupos `completo`, trabajo `completo` |
+
+Máquina durante la prueba (muestreo cada 2 s): máximo usado 4535 MiB y mínimo disponible 3344 MiB. `MemAvailable` antes y después de la fase 1: 6566 y 6632 MiB. La memoria de Stanza vuelve a la máquina al cerrarse el proceso de la fase 1. `liberar_modelos()` ya devuelve el 86 % dentro del proceso.
+
+**4. OCR.**
+- **«DE D. JAIME. 24»:** es el titulillo con folio de la página. En una página suelta no hay repetición con la que detectarlo. Corregido en `orden-lectura-v2`: la línea más alta o más baja de la página, dentro del 12 % del borde, de hasta 60 caracteres, en mayúsculas y con un número al principio o al final, sale del cuerpo. Su texto queda en el informe de la página (`cabeceras_pies_texto[_ocr]`). Releída la Crónica: retirada esa línea y solo esa.
+- **«CAÍTULO VIL»:** es un encabezado de capítulo, información útil: no se retira. Ahora se marca (`titulos[_ocr]` en el informe de la página) y va en su propio párrafo. El texto sigue siendo el que lee Tesseract: «VIL» tiene 14 % de confianza por palabra y «CAÍTULO» 66 %. Repetido a 400 y 600 ppp sin mejora: la imagen de origen es de 300 ppp. B no lo reescribe, porque sería inventar.
+- **«el do Monforte»:** Tesseract lee «do» con un 96,9 % de confianza (95,8 % y 96,6 % a 400 y 600 ppp). No es un fallo detectable de B ni un fallo de orden. Puede ser una errata del impreso o un límite del OCR. No se interpretan imágenes con modelos de visión, así que no hay forma de decidir sin inventar: **no se corrige**. Lo que queda es que el texto conserva el anclaje (`region_id`/`bbox`) para que la revisión humana lo compare con la imagen.
+- **Muestreo §7** (`herramientas/muestrear_cabeceras.py`, texto nativo, documento entero y 30 páginas al azar con semilla 20):
+
+| Manual | Páginas | Líneas retiradas (documento) | Con aspecto de prosa | Qué se retira |
+|---|---:|---:|---:|---|
+| Trudvang | 254 | 238 | 0 | «N \| capítulo N. <título>» y «capítulo N. <título> \| N» (titulillo con folio); 27/30 páginas de la muestra |
+| V20 | 495 | 988 | 0 | número de página (494), «VAMPIRO LA MASCARADA EDICIÓN 20º ANIVERSARIO» (251) y el titulillo del capítulo; 30/30 páginas |
+
+  En la muestra, ninguna línea retirada lleva información que no esté en el cuerpo o en el índice. Son títulos corrientes de capítulo y folios. Criterio de «prosa»: 6 o más palabras en minúscula.
+
+**Pruebas:** suite de `integration/`: 94 passed y 1 skipped (PYTEST_RC=0). Calibración completa: 83/83 mutaciones detectadas. R7 se reescribió porque cambió la condición del filtro: 82/83 en la pasada completa y R7 detectada al repetirla sola. Mutaciones nuevas, todas detectadas:
+- F1-F13: exclusión Stanza/LLM, Ollama desconocido, modelos ajenos, liberación (no se libera lo ya cargado, lo que otro usó después ni con otra fase viva), la fase 2 sin Stanza, la reutilización del análisis, el uso del análisis en la fase 2 y la limpieza;
+- T1-T5: titulillo, línea extrema, minúsculas, marcado del título y párrafo propio;
+- R14 actualizada a v2.
+
+Doble de prueba: `tests/motor_doble_fases.py`, con la forma de la API de A. Cuenta entre procesos las cargas y los usos del análisis.
+
+**Pendiente:**
+- panel web del coordinador (fuera de `integration/`);
+- comprobación real corta con Qwen cuando el organizador dé la señal;
+- marcado de palabras de baja confianza por palabra (hoy solo hay confianza por línea): propuesta, no hecha;
+- formularios (pares etiqueta-campo, AcroForm).

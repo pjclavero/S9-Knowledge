@@ -168,14 +168,14 @@ class DocumentoLeido:
     informe_paginas: dict[int, dict] = field(default_factory=dict)
     #: Páginas cuyo OCR falló (diagnóstico) o no se llegó a hacer (OCR_FUERA_DE_PLAZO).
     paginas_ocr_fallidas: dict[int, str] = field(default_factory=dict)
-    #: Versión del extractor de orden de lectura (`orden-lectura-v1`) si el texto se ordenó por cajas
+    #: Versión del extractor de orden de lectura (`orden-lectura-v2`: v1 + titulillos con folio y títulos en su párrafo) si el texto se ordenó por cajas
     #: (PDF con `pdftotext`, OCR, imágenes); None si es el orden del fichero (texto) o del flujo de pypdf.
     extractor: str | None = None
 
 
 SEPARADOR_PAGINAS = "\n\n"
 #: Versión del orden de lectura por cajas (`orden_lectura`). Cambia si cambia el texto que produce.
-EXTRACTOR_ORDEN = "orden-lectura-v1"
+EXTRACTOR_ORDEN = "orden-lectura-v2"
 
 
 def leer_texto(data: bytes, *, nombre: str = "fuente") -> DocumentoLeido:
@@ -438,7 +438,9 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
             fila = informe[n]
             if isinstance(nat, list):
                 o = ol.ordenar_pagina(nat, repetidas, quitar_cabeceras_pies)
-                fila.update({"columnas": o.columnas_max, "tablas": o.tablas, "cabeceras_pies": len(o.cabeceras_pies)})
+                fila.update({"columnas": o.columnas_max, "tablas": o.tablas, "cabeceras_pies": len(o.cabeceras_pies),
+                             "cabeceras_pies_texto": [e.texto for e in o.cabeceras_pies][:8],
+                             "titulos": [e.texto for e in o.titulos][:8]})
                 ens.lineas(o, n, ocr=False)
             elif nat:
                 ens.nativo(nat, n)
@@ -446,7 +448,9 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                 if orden_por_columnas:
                     o = ol.ordenar_pagina(oc, repetidas, quitar_cabeceras_pies)
                     fila.update({"columnas_ocr": o.columnas_max, "tablas_ocr": o.tablas,
-                                 "cabeceras_pies_ocr": len(o.cabeceras_pies)})
+                                 "cabeceras_pies_ocr": len(o.cabeceras_pies),
+                                 "cabeceras_pies_texto_ocr": [e.texto for e in o.cabeceras_pies][:8],
+                                 "titulos_ocr": [e.texto for e in o.titulos][:8]})
                 else:
                     o = ol.PaginaOrdenada(lineas=list(oc), parrafos=[x.dato.parrafo for x in oc])
                 ens.lineas(o, n, ocr=True)
