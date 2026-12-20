@@ -129,7 +129,7 @@ def test_t03_d_similitud_semantica_no_fusiona():
                             quote=frase, char_start=0, char_end=len(frase), anchor_verified=True)])
 
     class Semantica(BusquedaFalsa):
-        def find_contextual(self, vault_id, profile, limit=10):
+        def find_contextual(self, vault_id, profile, limit=10, *, alcance=None):
             return [pub]
 
     e = [("entidad", "Marta Brandán", {"tipo_es": "persona"})]
@@ -145,7 +145,7 @@ def test_t03_d_similitud_semantica_no_fusiona():
              for i in range(4)]
 
     class Muchas(BusquedaFalsa):
-        def find_contextual(self, vault_id, profile, limit=10):
+        def find_contextual(self, vault_id, profile, limit=10, *, alcance=None):
             return [*otras, pub]
     ver = VerificadorFalso(identidad=lambda el: "insuficiente")
     acotado = ejecutar([ch], GeneradorFalso(e, []), ver, Muchas())
@@ -162,7 +162,7 @@ def test_t03_d_similitud_semantica_no_fusiona():
     completa = pub.model_copy(update={"preferred_label": "Marta Brandán de Oliva"})
 
     class Compatible(BusquedaFalsa):
-        def find_contextual(self, vault_id, profile, limit=10):
+        def find_contextual(self, vault_id, profile, limit=10, *, alcance=None):
             return [completa]
     une = ejecutar([ch], GeneradorFalso(e, []), VerificadorFalso(identidad=lambda el: "misma"), Compatible())
     sin_violaciones(une, ch)

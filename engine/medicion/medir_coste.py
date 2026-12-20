@@ -291,13 +291,13 @@ class VerificadorSimulado:
 
 
 class BusquedaVacia:
-    def find(self, vault_id, names, limit=10):
+    def find(self, vault_id, names, limit=10, *, alcance=None):
         return []
 
-    def find_contextual(self, vault_id, profile, limit=10):
+    def find_contextual(self, vault_id, profile, limit=10, *, alcance=None):
         return []
 
-    def get(self, vault_id, ids):
+    def get(self, vault_id, ids, *, alcance=None):
         return []
 
 

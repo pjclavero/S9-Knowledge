@@ -13,7 +13,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
-from s9k_contrato.comun import Etiqueta, TemporalPrecision, TemporalValue, TypedValue, ValueKind
+from s9k_contrato.comun import Etiqueta, Granularidad, TemporalPrecision, TemporalValue, TipoCalendario, TypedValue, ValueKind
 from s9k_contrato.conocimiento import (Attribution, AttributionKind, Modality, Polarity,
                                        es_predicado_generico)
 from s9k_contrato.validacion import _etiqueta_no_castellano  # misma regla que aplica validar_lote
@@ -77,7 +77,31 @@ def tiempo(ex, cita: str) -> tuple[TemporalValue | None, str | None]:
         return TemporalValue(precision=TemporalPrecision.desconocida, calendar=cal, original_text=original), motivo
     if prec == TemporalPrecision.intervalo and not (ini or fin):
         return TemporalValue(precision=TemporalPrecision.desconocida, calendar=cal, original_text=original), None
-    return TemporalValue(precision=prec, calendar=cal, start=ini, end=fin, original_text=original), None
+    return TemporalValue(precision=prec, calendar=cal, start=ini, end=fin, original_text=original,
+                         **forma_de_fecha(cal, ini, fin)), None
+
+
+_FORMAS = ((re.compile(r"^-?\d{1,6}$"), Granularidad.anio), (re.compile(r"^-?\d{1,6}-\d{2}$"), Granularidad.mes),
+           (re.compile(r"^-?\d{1,6}-\d{2}-\d{2}$"), Granularidad.dia))
+
+
+def forma_de_fecha(cal: str, ini: str | None, fin: str | None) -> dict:
+    """Contrato 1.2.0 (§3.1), sin inferencias: la granularidad es la forma de lo escrito (año,
+    año-mes o fecha; nunca más fina) y `calendar_kind` solo se declara si el calendario es el
+    gregoriano y las fechas tienen forma ISO. Lo demás queda sin declarar (None)."""
+    out: dict = {}
+    vals = [v.strip() for v in (ini, fin) if v]
+    grans = set()
+    for v in vals:
+        g = next((g for r, g in _FORMAS if r.match(v)), None)
+        if g is None:
+            return out
+        grans.add(g)
+    if len(grans) == 1:
+        out["granularity"] = grans.pop()
+        if (cal or "").strip().casefold() == "gregoriano":
+            out["calendar_kind"] = TipoCalendario.gregoriano
+    return out
 
 
 def valor(ex, cita: str) -> tuple[TypedValue | None, str | None]:

@@ -182,7 +182,7 @@ def _candidata(nombre, tipo, n):
 
 
 class BusquedaSemantica(BusquedaFalsa):
-    def find_contextual(self, vault_id, profile, limit=10):
+    def find_contextual(self, vault_id, profile, limit=10, *, alcance=None):
         self.perfiles.append(profile)
         return list(self.candidatos)
 

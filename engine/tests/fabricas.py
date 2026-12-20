@@ -245,13 +245,13 @@ class BusquedaFalsa:
         self.candidatos = list(candidatos)
         self.perfiles = []
 
-    def find(self, vault_id, names, limit=10):
+    def find(self, vault_id, names, limit=10, *, alcance=None):
         return []
 
-    def get(self, vault_id, entity_ids):
+    def get(self, vault_id, entity_ids, *, alcance=None):
         return [c for c in self.candidatos if c.entity_id in entity_ids]
 
-    def find_contextual(self, vault_id, profile, limit=10):
+    def find_contextual(self, vault_id, profile, limit=10, *, alcance=None):
         self.perfiles.append(profile)
         return [c for c in self.candidatos if c.preferred_label == profile.name
                 or any(a.text == profile.name for a in c.aliases)][:limit]

@@ -149,7 +149,7 @@ def test_6_variante_grafica_propuesta_sin_fusion():
                             quote=frase, char_start=0, char_end=len(frase), anchor_verified=True)])
 
     class Busqueda(BusquedaFalsa):
-        def find_contextual(self, vault_id, profile, limit=10):
+        def find_contextual(self, vault_id, profile, limit=10, *, alcance=None):
             return [pub]
     e = [("entidad", "Ulrico Brand", {"tipo": "persona"}), ("entidad", "Brindiz", {"tipo": "lugar"})]
     lote = ejecutar([ch], GeneradorFalso(e, []), VerificadorFalso(identidad=lambda el: "insuficiente"), Busqueda())

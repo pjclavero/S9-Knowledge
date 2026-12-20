@@ -30,7 +30,8 @@ from s9k_contrato.conocimiento import (
     es_publicable, Modality, AttributionKind)
 from s9k_contrato.fuente import SourceChunk
 from s9k_contrato.ids import derive_id, vault_de
-from s9k_contrato.motor import EngineContext, EntityCandidate, EntityProfile
+from s9k_contrato.errores import CodigoError
+from s9k_contrato.motor import AlcanceConsulta, EngineContext, EntityCandidate, EntityProfile, comprobar_entrada
 from s9k_contrato.publicacion import clave_logica_afirmacion
 from s9k_contrato.validacion import validar_lote
 from s9k_contrato.version import CONTRACT_VERSION
@@ -383,6 +384,8 @@ class MotorIntegrado:
         """`analisis_precalculado` (dict, JSON o `AnalisisPrecalculado` de `analizar`):
         fase 2 sin Stanza. No se carga ningún Pipeline; un fragmento sin análisis
         válido queda pendiente (`stanza_no_disponible`), nunca procesado."""
+        # Contrato 1.2.0 (§5.4): fragmentos de otra bóveda o de otro ámbito se rechazan (sin partición silenciosa).
+        comprobar_entrada(list(chunks), context)
         pre, motivo = None, ""
         if analisis_precalculado is not None:
             try:
@@ -446,8 +449,14 @@ class _Ejecucion:
         self.palabras: dict[str, list] = {}
         self.diag = {"ventanas": [], "reutilizados": 0, "llamadas": Counter(), "respuestas_reutilizadas": Counter(),
                      "verificadas_por_regla": 0, "polaridad_corregida_por_sintaxis": 0}
-        #: Ámbito de la caché de respuestas: nunca entre bóvedas ni configuraciones.
-        self.ambito = (ctx.vault_id, ctx.config_snapshot_id)
+        #: Ámbito de la caché de respuestas: nunca entre bóvedas, configuraciones, ámbitos ni clasificaciones
+        #: (contrato 1.2.0 §5.3).
+        amb = getattr(ctx, "ambito", None)
+        nivel = getattr(ctx, "nivel_lote", None)
+        self.ambito = (ctx.vault_id, ctx.config_snapshot_id, amb.ambito_id if amb is not None else "",
+                       nivel.value if nivel is not None else "")
+        #: Alcance de las consultas a B (1.2.0): sin ámbito, None (B devuelve solo la raíz y `general`).
+        self.alcance = AlcanceConsulta.de_ambito(amb, nivel) if amb is not None else None
         self.t0 = time.monotonic()
         self.reg = RegistroLlamadas()
         self.uso_ver = Usage()
@@ -1026,9 +1035,10 @@ class _Ejecucion:
                 privacy=self.privacidad(chs))
             try:
                 if hasattr(lk, "find_contextual"):
-                    cands = lk.find_contextual(self.vault, perfil, self.m.config.limite_candidatos)
+                    cands = lk.find_contextual(self.vault, perfil, self.m.config.limite_candidatos, alcance=self.alcance)
                 else:
-                    cands = lk.find(self.vault, [g.nombre, *perfil.aliases], self.m.config.limite_candidatos)
+                    cands = lk.find(self.vault, [g.nombre, *perfil.aliases], self.m.config.limite_candidatos,
+                                    alcance=self.alcance)
             except Exception as e:
                 busqueda_ok = False
                 self.incidencia("busqueda_no_disponible", Severidad.error, detalle=type(e).__name__, retryable=True)
@@ -1637,7 +1647,7 @@ class _Ejecucion:
             subject_id=sujeto, predicate=pred, predicate_original=original, object_entity_id=objeto,
             object_value=valor, polarity=pol, modality=mod,
             attribution=Attribution(kind=atr, speaker_entity_id=hablante, verb_es=verbo),
-            valid_time=t, evidence_ids=[ev])
+            **colocar_tiempo(b.clase, t), evidence_ids=[ev])
         obj_txt = f"«{b.objeto.literal}»" if b.objeto else f"valor «{valor.original_text}»"
         texto = (f"{'Regla: ' if b.clase == 'regla' else ''}«{b.sujeto.literal}» — {pred.label_es} — {obj_txt}; "
                  f"polaridad {pol.value}; modalidad {mod.value}; atribución {atr.value}"
@@ -1894,8 +1904,8 @@ class _Ejecucion:
                     continue
                 if a.object_value != b.object_value or a.polarity == b.polarity or a.modality != b.modality:
                     continue
-                ta = a.valid_time.original_text if a.valid_time else None
-                tb = b.valid_time.original_text if b.valid_time else None
+                ta = [x.original_text if x else None for x in (a.valid_time, a.vigencia)]
+                tb = [x.original_text if x else None for x in (b.valid_time, b.vigencia)]
                 if ta != tb:
                     continue
                 misma_fuente = (a.attribution.model_dump(exclude={"verb_es"}) if a.attribution else None) == \
@@ -1951,7 +1961,7 @@ class _Ejecucion:
                                   sin_correferencia=dict(getattr(an, "sin_coref", {})),
                                   rss_pico_mib=rss_pico_mib())
         info = EngineInfo(
-            name=self.m.name, version=self.m.version,
+            name=self.m.name, version=self.m.version, instructions_version=VERSION_INSTRUCCIONES,
             libraries=[LibraryRef(name="stanza", version=_version("stanza"), role_es="análisis lingüístico y correferencia"),
                        LibraryRef(name="langextract", version=_version("langextract"),
                                   role_es=f"extracción anclada (instrucciones {VERSION_INSTRUCCIONES})")],
@@ -1968,12 +1978,16 @@ class _Ejecucion:
             schema_version=CONTRACT_VERSION,
             batch_id=derive_id("bat", self.vault, self.ctx.run_id, self.ctx.job_id, *ids_chunks),
             vault_id=self.vault, run_id=self.ctx.run_id, job_id=self.ctx.job_id,
-            config_snapshot_id=self.ctx.config_snapshot_id, engine=info,
+            config_snapshot_id=self.ctx.config_snapshot_id, engine=info, ambito=getattr(self.ctx, "ambito", None),
             created_at=datetime.now(timezone.utc), chunk_ids_processed=self.procesados,
             chunk_ids_pending=self.pendientes, chunk_ids_failed=self.fallidos,
             referenced_entity_ids=sorted(referenciadas), mentions=menciones, entities=entidades,
             identity_operations=ops, claims=claims, events=eventos, evidences=evidencias,
             contradictions=contradicciones, metrics=metrics, outcome=outcome)
+        # Contrato 1.2.0 (§5.3): lo que violaría una regla nueva no se emite; queda en cuarentena con incidencia.
+        datos, retirados = poner_en_cuarentena(datos, self.por_id, list(self.issues.values()))
+        for code, ident in retirados:
+            self.incidencia("cuarentena_" + code.value.lower(), Severidad.aviso, detalle=ident)
         lote = KnowledgeBatch(**datos, issues=list(self.issues.values()))
         violaciones = validar_lote(lote, self.por_id)
         if violaciones:
@@ -1995,6 +2009,63 @@ class _Ejecucion:
                 raise RuntimeError("lote inválido incluso sin aceptaciones: " +
                                    "; ".join(f"{v.code}@{v.path}: {v.message_es}" for v in restantes))
         return lote
+
+
+def colocar_tiempo(clase: str, t) -> dict:
+    """Regla de colocación A2 (contrato 1.2.0 §3): un evento (y sus participaciones) y una afirmación
+    puntual llevan el momento en `valid_time`; una afirmación con intervalo, inicio o fin lleva su
+    periodo en `vigencia`. Sin inferencias: `open_end` siempre falso en B02.4."""
+    if t is None:
+        return {"valid_time": None}
+    from s9k_contrato.comun import TemporalPrecision
+    if clase != "evento" and t.precision == TemporalPrecision.intervalo:
+        return {"valid_time": None, "vigencia": t}
+    return {"valid_time": t}
+
+
+#: Reglas 1.2.0 cuyo elemento infractor el motor retira antes de emitir (§5.3).
+_CUARENTENA = frozenset({CodigoError.TIEMPO_SIN_EXPRESION_ORIGINAL, CodigoError.TIEMPO_DE_INGESTA,
+                         CodigoError.VISIBILIDAD_AMPLIADA, CodigoError.EQUIVALENCIA_EXPUESTA,
+                         CodigoError.REVELACION_INDEBIDA, CodigoError.CLASIFICACION_INVALIDA})
+_RUTA = re.compile(r"^(claims|events|identity_operations|revelaciones_propuestas|entities)\[(\d+)\]")
+
+
+def poner_en_cuarentena(datos: dict, chunks, issues: list) -> tuple[dict, list[tuple[CodigoError, str]]]:
+    """Retira del lote lo que violaría una regla 1.2.0, para que el lote sea válido:
+    una afirmación sale entera (y con ella sus participaciones y contradicciones); de un evento
+    se retira su tiempo; una operación de identidad o una revelación propuesta salen enteras; una
+    restricción propuesta de una entidad se retira. Devuelve (datos, [(código, id retirado)])."""
+    viol = [v for v in validar_lote(KnowledgeBatch(**datos, issues=issues), chunks) if v.code in _CUARENTENA]
+    if not viol:
+        return datos, []
+    fuera: dict[str, set[int]] = {}
+    retirados: list[tuple[CodigoError, str]] = []
+    for v in viol:
+        m = _RUTA.match(v.path)
+        if not m:
+            continue
+        lista, i = m.group(1), int(m.group(2))
+        if i not in fuera.setdefault(lista, set()):
+            fuera[lista].add(i)
+            el = datos[lista][i]
+            ident = (getattr(el, "claim_id", None) or getattr(el, "event_id", None) or getattr(el, "op_id", None)
+                     or getattr(el, "proposal_id", None) or getattr(el, "entity_id", None))
+            retirados.append((v.code, ident))
+    d = dict(datos)
+    quitar = {d["claims"][i].claim_id for i in fuera.get("claims", ())}
+    d["claims"] = [c.model_copy(update={"contradicts": [x for x in c.contradicts if x not in quitar]})
+                   for c in d["claims"] if c.claim_id not in quitar]
+    d["contradictions"] = [c for c in d.get("contradictions", []) if not set(c.claim_ids) & quitar]
+    d["events"] = [e.model_copy(update={
+        "time": None if i in fuera.get("events", ()) else e.time,
+        "participants": [p for p in e.participants if p.claim_id not in quitar],
+        "claim_ids": [x for x in e.claim_ids if x not in quitar]}) for i, e in enumerate(d["events"])]
+    for lista in ("identity_operations", "revelaciones_propuestas"):
+        if lista in d:
+            d[lista] = [x for i, x in enumerate(d[lista]) if i not in fuera.get(lista, ())]
+    d["entities"] = [e.model_copy(update={"restriccion_propuesta": None}) if i in fuera.get("entities", ()) else e
+                     for i, e in enumerate(d["entities"])]
+    return d, retirados
 
 
 def _rango(d: Decision) -> int:
