@@ -195,8 +195,13 @@ class OllamaGenerativo:
         p_tok = int(datos.get("prompt_eval_count") or 0)
         c_tok = int(datos.get("eval_count") or 0)
         inferencia = prefill + salida if (prefill or salida) else max(0.0, total - carga)
+        # Lo que Ollama devuelve, tal cual (ns y recuentos): con esto se ve si la caché de prompt
+        # funciona (un prefijo reutilizado da un `prompt_eval_count` pequeño).
+        crudo = {k: datos.get(k) for k in ("prompt_eval_count", "eval_count", "prompt_eval_duration",
+                                           "eval_duration", "load_duration", "total_duration")}
         self.ultima_metrica = {"load_s": carga, "prompt_eval_s": prefill, "eval_s": salida, "total_s": total,
-                               "prompt_eval_count": p_tok, "eval_count": c_tok, "inferencia_s": inferencia}
+                               "prompt_eval_count": p_tok, "eval_count": c_tok, "inferencia_s": inferencia,
+                               "ollama": crudo}
         usage = Usage(calls=1, prompt_tokens=p_tok, completion_tokens=c_tok,
                       inference_seconds=inferencia, cold_load_seconds=carga, queue_seconds=espera)
         modelo = datos.get("model") or self.conexion.model

@@ -1,4 +1,4 @@
-"""Calibración de las garantías de la ronda 2 con mutaciones (no forma parte de la suite).
+"""Calibración de las garantías de las rondas 2-4 con mutaciones (no forma parte de la suite).
 
 Copia `integration/` y `contracts/` a un directorio temporal, aplica UNA
 mutación cada vez sobre la copia (el árbol del repositorio no se toca), ejecuta
@@ -20,6 +20,8 @@ T_PRIV = "tests/test_privacidad_multiproveedor.py"
 T_PRES = "tests/test_presupuesto_comprobacion.py"
 T_ORIG = "tests/test_origenes.py"
 T_OCR = "tests/test_ocr.py"
+T_ORD = "tests/test_orden_lectura.py"
+T_PROV = "tests/test_proveedores_evaluacion.py"
 
 # La regla «sin caída automática a externos» vive en ProveedorTrazado (P4); el
 # filtro equivalente de construir_proveedores solo anota y evita instanciar: su
@@ -67,8 +69,8 @@ MUTACIONES = [
     ("O3", "fondo a página completa bajo texto abundante no es mixta", "paginas_pdf.py",
      "        elif c.area >= COBERTURA_DE_FONDO and m.caracteres_nativos > TEXTO_RESIDUAL_MAX:", "        elif False:", T_OCR),
     ("O4", "la línea OCR conserva su página", "documentos.py",
-     "self.tramos.append(TramoPagina(base + a, base + b, pagina, ocr=True,",
-     "self.tramos.append(TramoPagina(base + a, base + b, None, ocr=True,", T_OCR),
+     "self.tramos.append(TramoPagina(base + a, base + b, pagina, ocr=ocr,",
+     "self.tramos.append(TramoPagina(base + a, base + b, None if ocr else pagina, ocr=ocr,", T_OCR),
     ("O5", "caja de la región proyectada sobre la página", "ocr.py",
      "caja = Caja(region.x + x / ancho * region.w, region.y + y / alto * region.h,",
      "caja = Caja(x / ancho * region.w, y / alto * region.h,", T_OCR),
@@ -89,6 +91,50 @@ MUTACIONES = [
     ("O13", "reanudación por página", "ocr.py",
      "        if self.dir is None:\n            return None\n        f = self.dir",
      "        if True:\n            return None\n        f = self.dir", T_OCR),
+    # Ronda 4: orden de lectura por columnas (nativo y OCR) y cabeceras/pies.
+    ("R1", "columnas por huecos de la proyección en x", "orden_lectura.py",
+     "huecos = [h for h in _huecos(lineas, contenido) if _apoyado(lineas, h)]", "huecos = []", T_ORD),
+    ("R2", "pocas líneas que cruzan no anulan el hueco", "orden_lectura.py",
+     "tope = int(CRUCES_MAXIMOS * len(lineas))", "tope = 0", T_ORD),
+    ("R3", "los medianiles se buscan de menos a más cubiertos (viñetas al borde)", "orden_lectura.py",
+     "    for nivel in sorted({c for c in cubierta if c <= tope}):", "    for nivel in [tope]:", T_ORD),
+    ("R4", "un blanco horizontal a todo el ancho separa secciones", "orden_lectura.py",
+     "if len(grupos) > 1:", "if False:", T_ORD),
+    ("R5", "una tabla se lee por filas", "orden_lectura.py",
+     "if parece_tabla(columnas, bordes):", "if False:", T_ORD),
+    ("R6", "texto a columnas con medianil ancho no es tabla", "orden_lectura.py",
+     " and cortas", "", T_ORD),
+    ("R7", "cabeceras y pies fuera del texto", "orden_lectura.py",
+     "if en_franja(e) and (es_numero_de_pagina(e.texto) or _firma(e.texto) in repetidas):", "if False:", T_ORD),
+    ("R10", "los medianiles limpios mandan sobre los cruzados", "orden_lectura.py",
+     "    if limpios:\n        huecos = limpios\n", "    if False:\n        huecos = limpios\n", T_ORD),
+    ("R11", "sin medianil global, se parte por el mayor blanco", "orden_lectura.py",
+     "mitades = _partir_por_el_mayor_blanco(lineas)", "mitades = None", T_ORD),
+    ("R12", "un índice a columnas no es una tabla", "orden_lectura.py",
+     "    if max(len(c) for c in columnas) > FILAS_MAXIMAS_TABLA:\n        return False\n", "", T_ORD),
+    ("R13", "el corte horizontal se mide en pasos de línea, no en altura de caja", "orden_lectura.py",
+     "corta = e.y0 > fondo and e.y0 - techo >= CORTE_HORIZONTAL * paso",
+     "corta = e.y0 - fondo >= 1.5 * median(alturas)", T_ORD),
+    ("R8", "el texto nativo se ordena por cajas", "documentos.py",
+     "con_cajas = lineas_nativas(pdftotext, ruta, paginas) if (orden_por_columnas and pdftotext) else {}",
+     "con_cajas = {}", T_ORD),
+    ("R9", "el OCR se ordena con el mismo algoritmo", "documentos.py",
+     "                if orden_por_columnas:\n", "                if False:\n", T_ORD),
+    # Ronda 4: selección de proveedores (evaluación local, NVIDIA de la V3) y traza de Ollama.
+    ("V1", "modo evaluación: ningún externo recibe nada", "politica.py",
+     "        if self.modo_evaluacion:\n            return \"modo_evaluacion_solo_local\"\n", "", T_PROV),
+    ("V2", "modo evaluación: ni se instancia el externo", "proveedores.py",
+     "if not c.local and politica.modo_evaluacion:", "if False:", T_PROV),
+    ("V3", "la comprobación B5 es una evaluación local", "comprobacion.py",
+     "politica=PoliticaSalida(modo_evaluacion=True)", "politica=PoliticaSalida()", T_PROV),
+    ("V4", "NVIDIA de la V3 se importa deshabilitado", "importacion_v3.py",
+     "local=False, enabled=False,", "local=False, enabled=True,", T_PROV),
+    ("V5", "NVIDIA de la V3 sin datos privados", "importacion_v3.py",
+     "priority=200, allows_private_data=False,", "priority=200, allows_private_data=True,", T_PROV),
+    ("V6", "la clave de la V3 va al almacén cifrado, no a la configuración", "importacion_v3.py",
+     "\"modelos_revision\": modelos,", "\"modelos_revision\": modelos, \"clave\": e.get(\"S9K_NVIDIA_API_KEY\"),", T_PROV),
+    ("V7", "la traza guarda lo que devuelve Ollama", "trazas.py",
+     "ollama=m.get(\"ollama\")", "ollama=None", T_PROV),
 ]
 
 

@@ -96,6 +96,9 @@ class RegistroLlamada:
     estimacion: dict[str, Any] | None = None   # números con los que el presupuesto la rechazó
     sistema_caracteres: int = 0
     salida: str | None = None
+    #: Respuesta de Ollama sin transformar: prompt_eval_count, eval_count, prompt_eval_duration,
+    #: eval_duration, load_duration y total_duration (ns). None si el proveedor no es Ollama.
+    ollama: dict[str, Any] | None = None
 
 
 class Traza:
@@ -295,7 +298,7 @@ class ProveedorTrazado:
                      pared_s=round(pared, 3), finish_reason=res.finish_reason.value,
                      estado="enviada" if res.finish_reason == FinishReason.stop else "error",
                      error=getattr(o.modelo, "ultimo_error", None), intento=intento, reintentos=intento - 1,
-                     cambio_de_proveedor=cambio,
+                     cambio_de_proveedor=cambio, ollama=m.get("ollama"),
                      salida=res.text if self.traza.guardar_salidas else None)
         return res
 

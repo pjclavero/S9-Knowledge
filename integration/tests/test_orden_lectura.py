@@ -1,0 +1,219 @@
+"""Ronda 4: orden de lectura por columnas (texto nativo y OCR por igual), cabeceras y pies.
+
+Las cajas sintéticas reproducen las disposiciones medidas en el corpus no reservado
+(3 columnas con títulos que cruzan y viñetas al borde, secciones apiladas, tablas de
+celdas cortas). La prueba de extremo a extremo escribe un PDF a dos columnas cuyo flujo
+de contenido va FILA A FILA (izquierda, derecha, izquierda…): leído en el orden del flujo
+mezcla las columnas; leído por cajas, no.
+"""
+from __future__ import annotations
+
+import shutil
+
+import pytest
+
+from s9k_integracion import orden_lectura as ol
+from s9k_integracion.documentos import leer_pdf
+from s9k_integracion.ocr import LineaOcr
+from s9k_integracion.paginas_pdf import Caja
+
+H = 0.014  # altura de línea típica (fracción de página)
+
+
+def L(texto: str, x0: float, x1: float, y: float, h: float = H) -> ol.Elemento:
+    return ol.Elemento(Caja(x0, y, x1 - x0, h), texto)
+
+
+def columna(prefijo: str, x0: float, x1: float, y0: float, n: int, paso: float = 0.015) -> list[ol.Elemento]:
+    return [L(f"{prefijo}{i}", x0, x1, y0 + i * paso) for i in range(n)]
+
+
+def textos(o: ol.PaginaOrdenada) -> list[str]:
+    return [e.texto for e in o.lineas]
+
+
+def test_dos_columnas_con_titulo_que_cruza_y_pie_de_pagina():
+    titulo = L("TITULO A TODO EL ANCHO", 0.10, 0.90, 0.10, 0.03)
+    izq, der = columna("a", 0.10, 0.48, 0.15, 12), columna("b", 0.52, 0.90, 0.15, 12)
+    pie = L("17", 0.48, 0.52, 0.95)
+    filas = [x for par in zip(izq, der) for x in par]          # el flujo los da fila a fila
+    o = ol.ordenar_pagina([pie, *reversed(filas), titulo])
+    assert textos(o) == ["TITULO A TODO EL ANCHO", *[e.texto for e in izq], *[e.texto for e in der]]
+    assert [e.texto for e in o.cabeceras_pies] == ["17"] and o.columnas_max == 2 and o.tablas == 0
+
+
+def test_tres_columnas_con_lineas_que_cruzan_el_hueco_y_vinetas_al_borde():
+    # Dos líneas de entrada centradas, más anchas que una columna, tapan los huecos (pocas: no los anulan).
+    entrada = [L("Entrada larga centrada uno", 0.25, 0.75, 0.10), L("Entrada larga centrada dos", 0.24, 0.76, 0.115)]
+    # Columna central: lista sangrada (texto desde 0,383) con viñetas en el borde (0,367-0,374),
+    # como en el corpus: el tramo poco cubierto llega hasta el texto, pero el separador es el blanco.
+    cols = [columna("a", 0.091, 0.348, 0.135, 10), columna("b", 0.383, 0.624, 0.135, 10),
+            columna("c", 0.643, 0.900, 0.135, 10)]
+    vinetas = [L("✦", 0.367, 0.374, 0.135 + i * 0.015 + 0.004, 0.007) for i in (2, 5, 8)]
+    o = ol.ordenar_pagina([*entrada, *[e for c in cols for e in c], *vinetas])
+    t = textos(o)
+    assert t[:2] == ["Entrada larga centrada uno", "Entrada larga centrada dos"]
+    cuerpo = [x for x in t[2:] if x != "✦"]
+    assert cuerpo == [e.texto for c in cols for e in c]           # columna a columna
+    assert all(t.index(f"b{i}") - t.index("✦", t.index(f"b{i - 1}")) == 1 for i in (2, 5, 8))
+    assert o.columnas_max == 3 and o.tablas == 0
+
+
+def test_mismo_orden_con_cajas_de_fuente_y_de_tinta():
+    """`pdftotext` da cajas de la altura de la fuente y Tesseract de la tinta (más bajas): con el
+    mismo paso de línea, el mismo blanco entre párrafos no puede partir una y no la otra."""
+    def pagina(h: float) -> list[ol.Elemento]:
+        ys = [0.10 + i * 0.015 for i in range(6)] + [0.10 + 5 * 0.015 + 0.030 + i * 0.015 for i in range(6)]
+        return [L(f"{lado} renglón {i:02d} de texto corrido", x0, x0 + 0.38, y, h)
+                for lado, x0 in (("izquierda", 0.1), ("derecha", 0.52)) for i, y in enumerate(ys)]
+    fuente, tinta = textos(ol.ordenar_pagina(pagina(0.014))), textos(ol.ordenar_pagina(pagina(0.009)))
+    assert fuente == tinta
+    assert fuente == [f"{lado} renglón {i:02d} de texto corrido" for lado in ("izquierda", "derecha") for i in range(12)]
+
+
+def test_secciones_apiladas_se_leen_de_arriba_abajo():
+    s1 = columna("s1a", 0.1, 0.48, 0.10, 6) + columna("s1b", 0.52, 0.9, 0.10, 6)
+    s2 = columna("s2a", 0.1, 0.48, 0.25, 6) + columna("s2b", 0.52, 0.9, 0.25, 6)   # blanco de ~3 líneas entre ambas
+    o = ol.ordenar_pagina(s2 + s1)
+    esperado = [f"{p}{i}" for p in ("s1a", "s1b", "s2a", "s2b") for i in range(6)]
+    assert textos(o) == esperado
+
+
+def test_columnas_de_texto_con_medianil_ancho_no_son_una_tabla():
+    """Renglones alineados entre columnas y mucho blanco entre ellas, pero renglones largos: texto."""
+    izq = [L(f"izquierda {i:02d} con un renglón largo de texto corrido", 0.08, 0.36, 0.2 + i * 0.015) for i in range(10)]
+    der = [L(f"derecha {i:02d} con un renglón largo de texto corrido", 0.64, 0.92, 0.2 + i * 0.015) for i in range(10)]
+    o = ol.ordenar_pagina([x for par in zip(izq, der) for x in par])
+    assert textos(o) == [e.texto for e in izq + der] and o.tablas == 0
+
+
+def test_tabla_interna_de_una_columna_no_trocea_las_demas():
+    """Columna central con un título y una tabla Coste/Mejora: el hueco interno de la tabla (que
+    el título cruza) no es un medianil de la página; los medianiles limpios mandan."""
+    izq = columna("a", 0.09, 0.348, 0.50, 14)
+    der = columna("c", 0.643, 0.90, 0.10, 40)
+    centro = [L("MEJORAS DEL CONJURO", 0.367, 0.596, 0.50)]
+    for i in range(6):
+        centro += [L(str(i + 1), 0.373, 0.380, 0.52 + i * 0.03), L(f"mejora numero {i} del conjuro", 0.423, 0.62, 0.52 + i * 0.03)]
+    o = ol.ordenar_pagina(der + centro + izq)
+    t = textos(o)
+    assert t[:14] == [e.texto for e in izq] and t[-40:] == [e.texto for e in der]
+    assert t[14] == "MEJORAS DEL CONJURO"
+
+
+def test_columnas_sobre_una_tabla_ancha_que_ocupa_el_medianil():
+    """Dos columnas de texto y, debajo y casi pegada, una tabla a todo el ancho con celdas en el
+    medianil: se parte por el blanco y las columnas se leen enteras."""
+    izq = columna("renglón de la columna izquierda ", 0.1, 0.48, 0.10, 20)
+    der = columna("renglón de la columna derecha ", 0.52, 0.9, 0.10, 20)
+    tabla = [L(c, x, x + 0.03, 0.42 + i * 0.018) for i in range(8) for c, x in ((f"f{i}c1", 0.12), (f"f{i}c2", 0.49), (f"f{i}c3", 0.8))]
+    o = ol.ordenar_pagina(tabla + der + izq)
+    t = textos(o)
+    assert t[:40] == [e.texto for e in izq + der]
+    assert t[40:] == [e.texto for e in tabla]
+
+
+def test_tabla_de_celdas_cortas_se_lee_por_filas():
+    filas = [("Nombre", "Fuerza", "Coste"), ("Espada", "+2", "10"), ("Hacha", "+3", "12"),
+             ("Lanza", "+1", "8"), ("Arco", "+2", "15")]
+    els = [L(c, x, x + 0.06 + 0.01 * len(c) / 3, 0.2 + i * 0.02)
+           for i, f in enumerate(filas) for c, x in zip(f, (0.1, 0.45, 0.8))]
+    o = ol.ordenar_pagina(list(reversed(els)))
+    assert textos(o) == [c for f in filas for c in f]
+    assert o.tablas == 1
+
+
+def test_indice_a_tres_columnas_no_es_una_tabla():
+    """Un índice: entradas cortas, renglones alineados entre columnas, pero listas largas."""
+    cols = [[L(f"{p}entrada {i}, {i + 3}", x, x + 0.12 + 0.01 * (i % 5), 0.1 + i * 0.011, 0.01) for i in range(60)]
+            for p, x in (("a", 0.09), ("b", 0.37), ("c", 0.65))]
+    o = ol.ordenar_pagina([e for fila in zip(*cols) for e in fila])
+    assert textos(o) == [e.texto for c in cols for e in c] and o.tablas == 0
+
+
+def test_cabeceras_y_pies_repetidos_entre_paginas_salen_del_texto():
+    def pagina(n: int, extra: str) -> list[ol.Elemento]:
+        return [L("Capitulo 3. El personaje", 0.1, 0.4, 0.02), L(f"{n}", 0.5, 0.52, 0.96),
+                L(extra, 0.1, 0.9, 0.03 if n == 2 else 0.5), *columna(f"p{n}-", 0.1, 0.9, 0.2, 4)]
+    paginas = [pagina(n, f"linea suelta {n}") for n in (1, 2, 3, 4)]
+    rep = ol.firmas_repetidas(paginas)
+    o = ol.ordenar_pagina(paginas[1], rep)
+    assert "Capitulo 3. El personaje" not in textos(o) and "2" not in textos(o)
+    assert "linea suelta 2" in textos(o)          # en la franja, pero no repetida: se conserva
+    assert len(o.cabeceras_pies) == 2
+
+
+def test_kendall_tau():
+    assert ol.kendall_tau([0, 1, 2, 3], [0, 1, 2, 3]) == 1.0
+    assert ol.kendall_tau([0, 1, 2, 3], [3, 2, 1, 0]) == -1.0
+    assert ol.kendall_tau([0, 1, 2, 3], [1, 0, 2, 3]) == round(4 / 6, 4)
+
+
+# ------------------------------------------------------------------- de extremo a extremo
+def _pdf_dos_columnas(paginas: int = 3) -> bytes:
+    """PDF con flujo FILA A FILA (izquierda y derecha alternas), cabecera repetida y número de página."""
+    objs: list[str | None] = ["<< /Type /Catalog /Pages 2 0 R >>", None,
+                              "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    kids = []
+    for p in range(1, paginas + 1):
+        ops = ["BT /F1 9 Tf 1 0 0 1 72 770 Tm (Manual de prueba de columnas) Tj ET",
+               f"BT /F1 9 Tf 1 0 0 1 300 30 Tm ({p}) Tj ET"]
+        for i in range(14):
+            y = 700 - i * 14
+            ops.append(f"BT /F1 10 Tf 1 0 0 1 72 {y} Tm (izquierda p{p} linea {i:02d} texto de relleno) Tj ET")
+            ops.append(f"BT /F1 10 Tf 1 0 0 1 320 {y} Tm (derecha p{p} linea {i:02d} texto de relleno) Tj ET")
+        flujo = "\n".join(ops)
+        objs.append(f"<< /Length {len(flujo)} >>\nstream\n{flujo}\nendstream")
+        objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> "
+                    f"/Contents {len(objs)} 0 R >>")
+        kids.append(f"{len(objs)} 0 R")
+    objs[1] = f"<< /Type /Pages /Kids [{' '.join(kids)}] /Count {len(kids)} >>"
+    out, offs = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += f"{i} 0 obj\n{o}\nendobj\n".encode("latin-1")
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offs)
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return out
+
+
+@pytest.mark.skipif(not shutil.which("pdftotext"), reason="pdftotext (poppler-utils) no instalado (CI)")
+def test_pdf_a_dos_columnas_se_lee_por_columnas_con_pagina_y_caja():
+    doc = leer_pdf(_pdf_dos_columnas(), nombre="dos-columnas.pdf", ocr=None)
+    t = doc.texto
+    for p in (1, 2, 3):
+        izq = [t.index(f"izquierda p{p} linea {i:02d}") for i in range(14)]
+        der = [t.index(f"derecha p{p} linea {i:02d}") for i in range(14)]
+        assert izq == sorted(izq) and der == sorted(der) and max(izq) < min(der)
+        assert doc.informe_paginas[p]["columnas"] == 2 and doc.informe_paginas[p]["cabeceras_pies"] == 2
+    assert "Manual de prueba de columnas" not in t
+    # Cada línea conserva página y caja: la de la derecha está en la mitad derecha de su página.
+    i = t.index("derecha p2 linea 05")
+    tramo = next(x for x in doc.tramos if x.inicio <= i < x.fin)
+    assert tramo.pagina == 2 and tramo.caja is not None and tramo.caja.x > 0.5 and not tramo.ocr
+    assert t[tramo.inicio:tramo.fin].startswith("derecha p2 linea 05")
+    # Sin orden por columnas (antes): el flujo mezcla las columnas.
+    antes = leer_pdf(_pdf_dos_columnas(), nombre="dos-columnas.pdf", ocr=None, orden_por_columnas=False).texto
+    assert antes.index("derecha p1 linea 00") < antes.index("izquierda p1 linea 01")
+
+
+def test_ocr_a_dos_columnas_tambien_se_ordena(monkeypatch):
+    """Las líneas OCR (en el orden de bloques de Tesseract) pasan por el mismo orden por cajas."""
+    from test_ocr import MotorDoble, _pdf
+
+    filas = []
+    for i in range(10):
+        filas += [LineaOcr(f"izq {i:02d} escaneado", 0.9, Caja(0.1, 0.1 + i * 0.03, 0.35, 0.02), 2, (1, i, 0)),
+                  LineaOcr(f"der {i:02d} escaneado", 0.9, Caja(0.55, 0.1 + i * 0.03, 0.35, 0.02), 2, (1, i, 1))]
+    motor = MotorDoble({1: filas})
+    doc = leer_pdf(_pdf([{"imagen": (0, 0, 612, 792)}]), nombre="escaneado.pdf", ocr=motor)
+    t = doc.texto
+    izq = [t.index(f"izq {i:02d}") for i in range(10)]
+    der = [t.index(f"der {i:02d}") for i in range(10)]
+    assert izq == sorted(izq) and der == sorted(der) and max(izq) < min(der)
+    assert doc.informe_paginas[1]["columnas_ocr"] == 2
+    i = t.index("der 03")
+    tramo = next(x for x in doc.tramos if x.inicio <= i < x.fin)
+    assert tramo.ocr and tramo.pagina == 1 and tramo.caja.x == 0.55 and tramo.confianza == 0.9

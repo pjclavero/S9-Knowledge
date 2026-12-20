@@ -164,6 +164,9 @@ def construir_proveedores(configs: Sequence[ProviderConfig], *, endpoints: Mappi
     def opciones(f: Funcion) -> list[Opcion]:
         out: list[Opcion] = []
         for c in _candidatos(configs, f, seleccion, notas):
+            if not c.local and politica.modo_evaluacion:
+                notas.append(f"{f.value}: {c.provider_id} es externo y es una evaluación local; no se usa")
+                continue
             if not c.local and not politica.externos_permitidos:
                 notas.append(f"{f.value}: {c.provider_id} es externo y el despliegue no habilita externos; no se usa")
                 continue

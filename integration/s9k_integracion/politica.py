@@ -10,7 +10,8 @@ restringir, nunca ampliar:
   de autorizaciones del propietario, fuera del formulario del proveedor);
 - `publico` a un externo solo si el despliegue habilita externos
   (`externos_permitidos`, apagado por defecto) y el proveedor está habilitado;
-- los proveedores locales reciben todo.
+- los proveedores locales reciben todo;
+- en `modo_evaluacion` ningún externo recibe nada (evaluaciones locales con Qwen).
 
 La misma regla se aplica a lo que acompaña al texto (contexto recuperado,
 evidencias y alias de candidatas): `mas_restrictiva` calcula la clase del
@@ -50,6 +51,9 @@ class PoliticaSalida:
 
     externos_permitidos: bool = False
     privado_autorizado: frozenset[str] = field(default_factory=frozenset)
+    #: Evaluación local (B02.4, H1): solo proveedores locales, pase lo que pase con el resto de la
+    #: configuración. Ningún externo recibe nada ni genera coste (orden del propietario, 20-12).
+    modo_evaluacion: bool = False
 
     def motivo_rechazo(self, privacy: PrivacyClass, cfg: ProviderConfig) -> str | None:
         """None si se permite; si no, el motivo (sin datos del documento)."""
@@ -62,6 +66,8 @@ class PoliticaSalida:
             return "privado_sin_autorizacion_del_proveedor"
         if cfg.local:
             return None
+        if self.modo_evaluacion:
+            return "modo_evaluacion_solo_local"
         if not self.externos_permitidos:
             return "externos_no_habilitados_en_el_despliegue"
         if privacy == PrivacyClass.privado and cfg.provider_id not in self.privado_autorizado:

@@ -263,3 +263,101 @@ Ejecutado en la máquina de pruebas, desde la raíz y con el contrato en `PYTHON
 5. **Límites medidos:** los formularios dan recall de 0,51; en los mapas solo se leen rótulos sueltos (76 palabras fiables), y entender el mapa es visión, que está aplazada; en páginas a varias columnas el orden de lectura del OCR puede no ser el del texto nativo. La unión de palabras cortadas con guion (`join_wrapped_lines`, misma longitud) desplaza dos caracteres entre las regiones de dos líneas consecutivas, así que una palabra cortada se localiza en ambas cajas. Las páginas con `/Rotate` están cubiertas en la proyección de cajas, pero no hay un PDF girado real en las pruebas.
 6. **Coste:** unos 10 s por página escaneada a 300 ppp con un proceso y unos 125 MiB por proceso. Con 4 procesos, el libro de 254 páginas tarda 2,6 min. El cuello de botella del recorrido es Stanza (150 s para 4,8 mil caracteres), no el OCR.
 7. CER del escaneo real pendiente de una transcripción de referencia.
+
+## Ronda 4: orden de lectura a varias columnas, proveedores y credenciales
+
+**Orden del propietario (20-12-2026):** el error del 39 % en documentos a dos columnas debía investigarse y corregirse, sobre todo el orden de lectura, porque muchos manuales de rol usan varias columnas. Se reutilizan las herramientas que ya había, sin dependencias nuevas. Además: `cryptography` queda autorizada como dependencia directa; se conserva el sistema multiproveedor de la V3 con NVIDIA configurable desde la web, pero **nunca** en las evaluaciones locales (Qwen local), y el reservado nunca sale; y la traza registra lo que devuelve Ollama.
+
+**Base:** `equipo-b/integracion@97e248dd` (incluye `integrado`/`main 80d4d56`). Commit en el clon de la máquina de pruebas del Equipo B, sin push. **Sin Ollama ni proveedores externos.** Las tandas pesadas se hicieron bajo el cerrojo compartido. **Sin dependencias nuevas:** `pdftotext -bbox-layout` es de poppler-utils, que ya estaba instalado.
+
+### R4.1 Causa del «39 %» (medida)
+
+Era un problema de **orden**, no de reconocimiento: el recall de palabras de esa página era 0,98. Y además la página 12 de Trudvang tiene **tres** columnas, no dos. Había dos órdenes distintos, y ninguno era el de lectura:
+
+- **Texto nativo (`pypdf.extract_text`):** sigue el orden del flujo de contenido del PDF. En los manuales maquetados ese orden mezcla columnas, recuadros y cabeceras. Contra una referencia independiente (`pdftotext` de poppler, con su propio análisis de orden de lectura), la tau de Kendall de pypdf es 0,50 en la p. 12, −0,07 en la p. 152, −0,18 en la p. 110 y −0,27 en la p. 95.
+- **OCR (Tesseract):** con `--psm 3` el orden de bloques es razonable (tau 0,83 en la p. 12), pero no coincide con el de pypdf. **`--psm 1` da exactamente lo mismo que `--psm 3`**, y `--psm 4` y `--psm 6` son peores: suponen una sola columna, juntan renglones de columnas distintas en la misma línea y ya no hay orden que los arregle. En la p. 12, el CER frente a la referencia es 0,61 con psm 4 y 0,60 con psm 6, contra 0,45 con psm 3. Se mantiene `--psm 3`.
+
+Así que el 39 % comparaba dos órdenes malos entre sí.
+
+### R4.2 Qué se ha hecho
+
+| Pieza | Fichero | Qué hace |
+|---|---|---|
+| Líneas nativas con caja | `s9k_integracion/lineas_pdf.py` | `pdftotext -bbox-layout`, por lotes de 16 páginas. Cada línea nativa llega con su caja normalizada, igual que una línea de Tesseract |
+| Orden por columnas | `s9k_integracion/orden_lectura.py` | **Un único algoritmo para el texto nativo y el OCR**, sobre cajas. Corte XY recursivo: (1) un blanco horizontal a todo el ancho de ≥ 2,5 **pasos de línea**, medidos de borde superior a borde superior (no depende de la altura de la caja, que en Tesseract es la de la tinta y en poppler la de la fuente), separa secciones; (2) **medianiles** en la proyección de x, buscados de menos a más cubiertos, con hasta un 15 % de líneas que los crucen; ganan los **limpios**; (3) si no hay ninguno limpio, se parte por el mayor blanco horizontal que destaque; (4) si tampoco, las líneas que cruzan parten la región en bandas. **Tabla:** renglones alineados entre columnas, todas las columnas con celdas cortas (mediana < 25 caracteres), llenado < 0,7 y ≤ 30 filas. Entonces se lee por filas; si no, por columnas, porque leer un texto por filas lo mezcla y es mucho peor que leer una tabla por columnas. **Cabeceras y pies:** línea en la franja del 8 % superior o inferior que es un número de página o que se repite (sin cifras) en ≥ 3 páginas. Salen del texto y se cuentan en el informe |
+| Lectura | `documentos.py` | `leer_pdf` en dos pasadas: recoge las líneas nativas y OCR de cada página; detecta las cabeceras y pies del documento; ordena cada página. La no duplicación usa las cajas nativas ya leídas. `leer_imagen` también ordena. Cada línea es un `TramoPagina` con página y caja (y confianza si es OCR). `informe_paginas` registra `columnas`, `tablas` y `cabeceras_pies` (y sus equivalentes `_ocr`). Sin `pdftotext`, el texto nativo sigue siendo el de pypdf, y `orden_por_columnas=False` reproduce el comportamiento anterior |
+| Medición | `herramientas/medir_orden.py` | Por página, frente a la referencia de poppler: CER, recall, tau de Kendall sobre las palabras únicas y **guiones**, la fracción de palabras cortadas con guion que continúan en la línea siguiente, una medida que no necesita referencia. Mide también la cifra de la ronda 3: el CER del OCR contra el texto nativo del mismo lector |
+
+### R4.3 Resultados (antes → después)
+
+Páginas reales del corpus no reservado; el OCR es de la página dibujada a 300 ppp, como en la ronda 3. Hay dos medidas:
+
+- **«OCR contra nativo»** es la cifra del 39 %: el CER entre las dos lecturas que hace el lector de la misma página.
+- **«contra poppler»** es el CER y la tau frente a una referencia independiente. Esa referencia **no es un gold**: en las páginas con recuadros o láminas, poppler a veces lee el título de una sección y salta a otra columna (comprobado al leer la p. 21). Por eso se da también la medida de guiones, que no depende de ninguna referencia.
+
+| Página (tipo) | OCR contra nativo | Nativo contra poppler: CER / tau | OCR contra poppler: CER / tau | Guiones (nativo después) |
+|---|---|---|---|---|
+| Trudvang p. 9 (3 col.) | 0,047 → **0,029** | 0,022 → 0,003 / 1,00 → 1,00 | 0,032 → 0,028 / 1,00 → 1,00 | 1,00 |
+| **Trudvang p. 12 (3 col., la del 39 %)** | **0,401 → 0,028** | 0,494 → 0,222 / 0,50 → **1,00** | 0,449 → 0,247 / 0,83 → **1,00** | 1,00 |
+| Trudvang p. 21 (3 col.) | 0,717 → **0,001** | 0,379 → 0,279 / 0,28 → 0,73 | 0,492 → 0,279 / 0,54 → 0,73 | 1,00 |
+| Trudvang p. 86 (5 col.) | 0,442 → **0,009** | 0,439 → 0,028 / 0,51 → 0,82 | 0,032 → 0,033 / 0,87 → 0,84 | — |
+| Trudvang p. 110 (3 col., pie) | 0,533 → **0,040** | 0,669 → 0,342 / −0,18 → 0,87 | 0,334 → 0,337 / 0,86 → 0,85 | 1,00 |
+| Trudvang p. 134 (3 col. + tabla) | 0,776 → **0,081** | 0,366 → 0,640 / 0,66 → 0,21 (*) | 0,634 → 0,625 / 0,19 → 0,25 | 1,00 |
+| Trudvang p. 152 (2 col. + tabla ancha) | 0,537 → **0,014** | 0,636 → 0,369 / −0,07 → 0,78 | 0,378 → 0,375 / 0,78 → 0,77 | 1,00 |
+| Trudvang p. 248 (4 col.) | 0,468 → 0,468 (**reconocimiento**: recall 0,83, letra pequeña) | 0,044 → 0,002 / 0,95 → 1,00 | 0,467 → 0,467 | — |
+| Trudvang p. 40 (texto + tablas) | 0,644 → **0,162** | 0,509 → 0,123 / 0,07 → 1,00 | 0,224 → 0,056 / 0,91 → 1,00 | 1,00 |
+| Trudvang p. 95 (3 col. + tabla) | 0,520 → **0,040** | 0,636 → 0,318 / −0,27 → 0,97 | 0,300 → 0,300 / 0,97 → 0,97 | 1,00 |
+| V20 p. 5 (2 col., cabecera y pie) | 0,016 → **0,008** | 0,008 → **0,000** / 1,00 → 1,00 | 0,008 → 0,008 / 1,00 → 1,00 | 1,00 |
+| V20 p. 258 (1-2 col. + tabla) | 0,125 → **0,037** | 0,061 → 0,055 / 0,99 → 0,99 | 0,125 → 0,057 / 0,84 → 0,99 | 1,00 |
+| V20 p. 96 (2 col. + recuadro) | 0,036 → **0,018** | 0,551 → 0,539 / 0,66 → 0,65 (*) | 0,541 → 0,541 / 0,65 → 0,65 | 1,00 |
+| V20 p. 490 (índice a 3 col.) | 0,013 → 0,013 | 0,000 → 0,000 / 1,00 → 1,00 | 0,013 → 0,013 / 1,00 → 1,00 | — |
+| Hoja de juego (formulario) | 0,536 → **0,783 (peor)** | 0,814 → 0,732 / 0,24 → 0,33 | 0,689 → 0,706 / 0,47 → 0,57 | — |
+| V20 Básica (formulario con campos) | 0,804 → 0,760 | 0,727 → 0,707 / 0,23 → 0,48 | 0,744 → 0,734 / 0,60 → 0,60 | — |
+
+(*) En las p. 134 y 96 nuestro orden y el de poppler difieren a propósito. En la p. 134, nosotros leemos el conjuro de las columnas 1 y 2 (texto y tabla de mejoras) y después el de la columna 3; poppler empieza por la columna 3. En los dos casos, todas las palabras cortadas con guion continúan bien (guiones = 1,00), y nativo y OCR coinciden entre sí (0,081 y 0,018).
+
+**Otros tipos de documento**, de extremo a extremo con `leer_pdf`/`leer_imagen` y Tesseract real:
+
+| Documento | Tipo | Resultado |
+|---|---|---|
+| Crónica de Jaime I, escaneo real de 2 p. | PDF escaneado, 1 columna | Texto **idéntico** al de antes (diferencia 0,000), 75 líneas con página y caja, 10,7 s |
+| Mixto construido (2 p. de texto + 2 escaneadas) | PDF mixto | Texto idéntico al de antes, 10,5 s |
+| Trudvang p. 1-12 | PDF mixto real | Columnas detectadas por página (1, 2 o 3), 3 pies retirados, 28,1 s (antes 28,3 s); el texto cambia un 5 % en los primeros 6000 caracteres, por el orden |
+| Trudvang p. 12 dibujada a 300 ppp | imagen PNG | 3 columnas, 91 líneas con caja; CER frente a poppler 0,248 (= el OCR de la página PDF, coherente) |
+
+**Recuento en los manuales** (solo texto nativo, 13 s para 254 + 495 páginas; número máximo de columnas de cada página): en Trudvang, 36 páginas de 1 columna, 35 de 2, 176 de 3 y 7 de 4 o más; 75 páginas con alguna tabla y 238 cabeceras o pies retirados (8 firmas repetidas). En V20, 46, 430 y 19 páginas de 1, 2 y 3 columnas; 41 páginas con tabla y 988 cabeceras o pies retirados (15 firmas).
+
+**Lectura de los resultados.** El orden de lectura entre el texto nativo y el OCR de una misma página **pasa a coincidir**: el CER entre las dos lecturas baja de 0,40-0,78 a 0,001-0,08 en las páginas a varias columnas. Las excepciones son la p. 40, con 0,16 por las tablas, y la p. 248, donde el problema es de reconocimiento. Frente a la referencia independiente, el texto nativo mejora mucho (tau de −0,27 a 0,97 en la p. 95). El OCR ya era razonable con psm 3 y mejora sobre todo en la p. 12 (tau 1,00). En **una columna y en los escaneos de una columna no cambia nada**: la diferencia es 0,000. Los **formularios siguen mal** y el de la hoja de juego empeora en la comparación entre nativo y OCR: un formulario no tiene orden de lectura de párrafos, y lo que le falta es leer campos y etiquetas, no columnas.
+
+### R4.4 Proveedores, credenciales y traza
+
+- **Modo evaluación** (`PoliticaSalida.modo_evaluacion`): con él, ningún externo recibe nada, aunque esté habilitado, autorizado para privados y configurado como preferente (motivo `modo_evaluacion_solo_local`). Además `construir_proveedores` ni siquiera lo instancia. **La comprobación B5 lo usa siempre.** El reservado sigue sin salir nunca (P3) y, sin habilitación en el despliegue, no sale nada (P1).
+- **Configuración de la V3** (`s9k_integracion/importacion_v3.py`, adaptado de `semilla_de_entorno` y `nvidia_config` de la V3): lee `providers.env`/`nvidia.env` (`KEY=VALUE`, `export`, comillas) y genera un `ollama-v3` local y un `nvidia-v3` `openai_compatible`. El de NVIDIA se importa **siempre deshabilitado** (aunque la V3 dijera `S9K_NVIDIA_ENABLED=true`) y **sin datos privados**, porque `S9K_EXTERNAL_AI_ALLOW_PRIVATE_CONTENT` se ignora: lo decide el despliegue. Se habilita desde la web. Conserva el endpoint validado, los modelos de revisión y adjudicador, los plazos, los reintentos y la concurrencia. **La clave** va cifrada (AES-GCM) al `AlmacenCredenciales`; la configuración solo lleva `secret_ref`, y el resumen y el `repr` solo dan nombres de clave.
+- **`credenciales.py` frente a la V3:** ya usaba el mismo esquema (HKDF-SHA256 con la misma sal e `info`, AES-GCM, prefijo `v1.`, clave maestra por `S9K_PROVIDERS_MASTER_KEY`/`_FILE`). Diferencia deliberada: el dato asociado es la referencia del secreto y no el id del proveedor. No se añade la lectura de la credencial desde una variable de entorno en claro de la V3: la importación la lleva al almacén cifrado.
+- **`cryptography`** pasa a ser dependencia directa autorizada en `integration/requirements.txt`, con sus dependencias en versión exacta.
+- **Traza de Ollama:** cada `RegistroLlamada` guarda `ollama` con lo que devuelve Ollama: `prompt_eval_count`, `eval_count`, `prompt_eval_duration`, `eval_duration`, `load_duration` y `total_duration`. Sirve para medir la caché de prompt.
+
+### R4.5 Pruebas
+
+- `tests/test_orden_lectura.py` (13): 2 y 3 columnas con títulos que cruzan y viñetas al borde, el mismo orden con cajas de fuente y de tinta, secciones apiladas, una tabla interna de una columna, columnas sobre una tabla ancha que ocupa el medianil, medianil ancho que no es tabla, tabla por filas, índice que no es tabla, cabeceras y pies repetidos, tau, y de extremo a extremo un PDF cuyo flujo va **fila a fila** (con `pdftotext`; se omite sin él) y un OCR a dos columnas con motor doble.
+- `tests/test_proveedores_evaluacion.py` (7): importación de la V3 sin valores y deshabilitada; por defecto ningún externo recibe nada; el modo evaluación fuerza el local aunque todo lo demás lo permita; el reservado nunca sale aunque el externo sea preferente; un externo sin endpoint ni habilitar no se elige; la comprobación B5 es una evaluación local; y la traza guarda lo que devuelve Ollama (Ollama falso).
+- `python -m pytest integration -q -p no:cacheprovider` → **66 passed, 1 skipped, PYTEST_RC=0**. Sin `tesseract`/`pdftotext` en el `PATH` (como en el CI), las tres suites nuevas o tocadas dan **25 passed, 3 skipped, rc=0**.
+- **Calibración:** **49/49 mutaciones detectadas, CAL_RC=0**: las 29 anteriores, R1-R13 del orden de lectura y V1-V7 de proveedores y traza. Durante la calibración apareció una rama muerta en la búsqueda de medianiles (su mutación no la detectaba nada). Se eliminó y se comprobó que el orden medido no cambia.
+
+### R4.6 Lock común (cryptography)
+
+El lock común de A (`engine/requirements.lock`, en el árbol exportado del motor) **ya contiene** estas líneas y el venv de la máquina de pruebas **ya las tiene instaladas** (comprobado: 51.0.1, 2.1.1, 3.12). No hay que instalar nada; esta rama no tiene `engine/` y no se ha tocado:
+
+```
+cffi==2.1.1
+cryptography==51.0.1
+pycparser==3.12
+```
+
+### R4.7 Pendientes
+
+1. **Formularios** (hojas de personaje): el orden por columnas no los arregla, y en la hoja de juego el acuerdo entre nativo y OCR empeora. Hay que leerlos como pares etiqueta-campo (y los AcroForm, por sus campos). Es otra tarea.
+2. **Cambia el texto extraído de los PDF a varias columnas** y, con él, los ids de sus fragmentos respecto a ingestas anteriores. `chunking_version` no cambia, porque el troceo es el mismo. Si se quiere distinguir, propongo registrar la versión del extractor (`orden-lectura-v1`) en el manifiesto. Queda a decisión del organizador.
+3. La referencia independiente de poppler no es un gold. Una medida de orden con un gold de lectura humana la tendría que hacer quien evalúa (B-evaluación), sin el material reservado.
+4. Trudvang p. 248: el CER del OCR (0,47, recall 0,83) es de reconocimiento de letra pequeña, no de orden. Si importa, pide 400 ppp en esas páginas.
+5. El motor `4647021` de A sigue sin exportar en la máquina de pruebas (igual que en la ronda 3).

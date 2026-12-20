@@ -58,7 +58,7 @@ from .documentos import leer_fuente
 from .embeddings import ConfigEmbeddings
 from .errores import AislamientoBoveda, ConfiguracionInvalida, MotorNoDisponible
 from .fragmentacion import fragmentar
-from .politica import mas_restrictiva
+from .politica import PoliticaSalida, mas_restrictiva
 from .proveedores import construir_proveedores
 from .simulacion import GenerativoSimulado
 from .trazas import RECHAZADA_POR_PRESUPUESTO, Presupuesto, Traza, con_tarea
@@ -545,8 +545,9 @@ def _proveedores(a: argparse.Namespace, traza: Traza, presupuesto: Presupuesto |
         if not url:
             raise ConfiguracionInvalida("modo real sin S9K_OLLAMA_URL (la dirección no se versiona ni va en argumentos)")
         endpoints["ollama-ia"] = url
+    # La comprobación B5 es una evaluación local: solo proveedores locales (orden del propietario, 20-12).
     return construir_proveedores(configs, endpoints=endpoints, embeddings=emb, traza=traza, presupuesto=presupuesto,
-                                 fabricas=fabricas), configs
+                                 fabricas=fabricas, politica=PoliticaSalida(modo_evaluacion=True)), configs
 
 
 def _main(argv: list[str] | None = None) -> int:

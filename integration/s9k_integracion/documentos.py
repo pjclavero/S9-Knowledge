@@ -248,23 +248,38 @@ class _Ensamblador:
         self.tramos.append(TramoPagina(self.cursor, self.cursor + len(texto), pagina))
         self.cursor += len(texto)
 
-    def ocr(self, lineas: list[Any], pagina: int) -> None:
-        """Líneas OCR de una página: un tramo por línea (con caja y confianza) y los huecos entre líneas."""
-        from .ocr import texto_de_lineas
+    def lineas(self, orden: Any, pagina: int, ocr: bool) -> None:
+        """Líneas ya ordenadas (`orden_lectura.PaginaOrdenada`): un tramo por línea con su caja.
 
-        if not lineas:
+        Párrafos por línea en blanco; líneas del mismo párrafo por salto (que
+        `join_wrapped_lines` une sin cambiar la longitud). Una línea OCR lleva además su
+        confianza y una clave de región (`p<página>-l<n>`).
+        """
+        if not orden.lineas:
             return
-        texto, posiciones = texto_de_lineas(lineas)
-        texto = join_wrapped_lines(texto)  # misma longitud: las posiciones siguen valiendo
+        partes: list[str] = []
+        posiciones: list[tuple[int, int, Any]] = []
+        cursor = 0
+        previo_par = None
+        for e, par in zip(orden.lineas, orden.parrafos):
+            if partes:
+                sep = "\n" if par == previo_par else "\n\n"
+                partes.append(sep)
+                cursor += len(sep)
+            posiciones.append((cursor, cursor + len(e.texto), e))
+            partes.append(e.texto)
+            cursor += len(e.texto)
+            previo_par = par
+        texto = join_wrapped_lines("".join(partes))
         self._separar()
         base = self.cursor
         previo = 0
-        for a, b, i in posiciones:
+        for i, (a, b, e) in enumerate(posiciones):
             if a > previo:
-                self.tramos.append(TramoPagina(base + previo, base + a, pagina, ocr=True))
-            linea = lineas[i]
-            self.tramos.append(TramoPagina(base + a, base + b, pagina, ocr=True, region=f"p{pagina}-l{i}",
-                                           caja=linea.caja, confianza=linea.confianza))
+                self.tramos.append(TramoPagina(base + previo, base + a, pagina, ocr=ocr))
+            self.tramos.append(TramoPagina(base + a, base + b, pagina, ocr=ocr,
+                                           region=f"p{pagina}-l{i}" if ocr else None, caja=e.caja,
+                                           confianza=getattr(e.dato, "confianza", None) if ocr else None))
             previo = b
         self.partes.append(texto)
         self.cursor += len(texto)
@@ -306,14 +321,25 @@ def _tamano_visible(page: Any) -> tuple[float, float]:
 
 
 def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: int = 16,
-             ocr: Any = AUTO) -> DocumentoLeido:
+             ocr: Any = AUTO, orden_por_columnas: bool = True,
+             quitar_cabeceras_pies: bool = True) -> DocumentoLeido:
     """PDF página a página: texto nativo, OCR de las escaneadas y de las regiones de imagen de las mixtas.
 
     `ocr`: `"auto"` (Tesseract si está instalado), un `MotorOcr` o `None` (sin
     OCR: lo que lo necesitaría queda en `paginas_sin_texto`). Acepta bytes o la
     ruta del fichero (no se carga entero en memoria).
+
+    Ronda 4 (orden de lectura): con `pdftotext` disponible, el texto nativo se toma por
+    LÍNEAS con caja (`lineas_pdf`) y nativo y OCR se ordenan con el mismo algoritmo por
+    columnas (`orden_lectura`); las cabeceras y pies repetidos y los números de página
+    salen del flujo (se cuentan en `informe_paginas`). Sin `pdftotext`, el texto nativo
+    es el de pypdf (orden del flujo de contenido), como antes.
     """
+    import shutil
+
+    from . import orden_lectura as ol
     from . import paginas_pdf as pp
+    from .lineas_pdf import lineas_nativas
 
     motor = _motor(ocr)
     with _como_fichero(data, ".pdf") as ruta:
@@ -337,6 +363,8 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
             s, e = strip_span(texto, 0, len(texto))
             nativos[n] = texto[s:e]
             clasif[n] = pp.clasificar_pagina(pp.medir_pagina(page, n, nativos[n]))
+        pdftotext = getattr(motor, "pdftotext", None) or shutil.which("pdftotext")
+        con_cajas = lineas_nativas(pdftotext, ruta, paginas) if (orden_por_columnas and pdftotext) else {}
         leidas: dict[int, Any] = {}
         if motor is not None:
             from .ocr import Reanudacion, TrabajoPagina, leer_paginas_pdf
@@ -350,10 +378,11 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
             rean = (Reanudacion(motor.config.dir_reanudacion, _hash_fichero(ruta), motor.config.clave(motor.version))
                     if motor.config.dir_reanudacion and trabajos else None)
             leidas = leer_paginas_pdf(motor, ruta, trabajos, reanudacion=rean)
-        ens = _Ensamblador()
+        # Pasada 1: por página, las líneas nativas (con caja) y las OCR que se conservan.
         sin_texto: list[int] = []
         fallidas: dict[int, str] = {}
         informe: dict[int, dict] = {}
+        plan: dict[int, tuple[Any, list[Any]]] = {}   # página -> (nativo: texto | [Elemento], [Elemento OCR])
         for n in range(1, paginas + 1):
             if n in ilegibles:
                 informe[n] = {"tipo": "ilegible"}
@@ -363,9 +392,13 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
             fila: dict[str, Any] = {"tipo": c.tipo.value, "motivo": c.motivo, "caracteres_nativos": nativo_util,
                                     "regiones_ocr": len(c.regiones), "fondos_ignorados": c.fondos_ignorados}
             informe[n] = fila
+            nat: Any = None
             if c.tipo == pp.TipoPagina.texto or nativo_util >= (1 if n in leidas else min_caracteres):
                 if nativo:
-                    ens.nativo(nativo, n)
+                    cajas_n = con_cajas.get(n)
+                    nat = [ol.Elemento(caja, texto) for texto, caja in cajas_n] if cajas_n else nativo
+            ocr_lineas: list[Any] = []
+            plan[n] = (nat, ocr_lineas)
             if c.tipo == pp.TipoPagina.texto:
                 continue
             r = leidas.get(n)
@@ -384,14 +417,34 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                 continue
             lineas = r.lineas
             if nativo_util:
-                cajas = motor.cajas_nativas(ruta, n)
+                cajas = [e.caja for e in nat] if isinstance(nat, list) else motor.cajas_nativas(ruta, n)
                 filtrado = pp.ocr_nuevo(lineas, nativo, cajas)
                 lineas = filtrado.conservadas
                 fila["lineas_repetidas_con_nativo"] = filtrado.repetidas
             fila["lineas_ocr"] = len(lineas)
-            ens.ocr(lineas, n)
+            ocr_lineas += [ol.Elemento(x.caja, x.texto, x) for x in lineas]
             if not lineas and nativo_util == 0:
                 sin_texto.append(n)
+        # Pasada 2: cabeceras/pies repetidos en el documento y orden de lectura por columnas.
+        por_pagina = [[*(nat if isinstance(nat, list) else []), *oc] for nat, oc in plan.values()]
+        repetidas = ol.firmas_repetidas(por_pagina) if (orden_por_columnas and quitar_cabeceras_pies) else frozenset()
+        ens = _Ensamblador()
+        for n, (nat, oc) in plan.items():
+            fila = informe[n]
+            if isinstance(nat, list):
+                o = ol.ordenar_pagina(nat, repetidas, quitar_cabeceras_pies)
+                fila.update({"columnas": o.columnas_max, "tablas": o.tablas, "cabeceras_pies": len(o.cabeceras_pies)})
+                ens.lineas(o, n, ocr=False)
+            elif nat:
+                ens.nativo(nat, n)
+            if oc:
+                if orden_por_columnas:
+                    o = ol.ordenar_pagina(oc, repetidas, quitar_cabeceras_pies)
+                    fila.update({"columnas_ocr": o.columnas_max, "tablas_ocr": o.tablas,
+                                 "cabeceras_pies_ocr": len(o.cabeceras_pies)})
+                else:
+                    o = ol.PaginaOrdenada(lineas=list(oc), parrafos=[x.dato.parrafo for x in oc])
+                ens.lineas(o, n, ocr=True)
     if ilegibles and len(ilegibles) == paginas:
         raise FuenteIlegible(f"{nombre}: ninguna de sus {paginas} páginas se puede leer")
     hay_ocr = any(t.ocr for t in ens.tramos)
@@ -409,6 +462,8 @@ MIME_IMAGEN = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 
 def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> DocumentoLeido:
     """Imagen con texto: OCR con cajas por línea. Sin Tesseract: error declarado (no «sin texto»)."""
+    from . import orden_lectura as ol
+
     motor = _motor(ocr)
     sufijo = Path(nombre).suffix.lower()
     if motor is None:
@@ -425,7 +480,9 @@ def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
                              "psm": r.psm}
         if r.diagnostico not in (None, "OCR_NO_TEXT_DETECTED"):
             fallidas[r.pagina] = r.diagnostico
-        ens.ocr(r.lineas, r.pagina)
+        o = ol.ordenar_pagina([ol.Elemento(x.caja, x.texto, x) for x in r.lineas], quitar_cabeceras_pies=False)
+        informe[r.pagina].update({"columnas_ocr": o.columnas_max, "tablas_ocr": o.tablas})
+        ens.lineas(o, r.pagina, ocr=True)
     if fallidas and len(fallidas) == len(leidas):
         raise FuenteIlegible(f"{nombre}: el OCR falló ({sorted(set(fallidas.values()))})", codigo="ocr_fallido")
     return DocumentoLeido(texto=ens.texto, source_kind=SourceKind.ocr, mime_type=MIME_IMAGEN.get(sufijo, "image/unknown"),
