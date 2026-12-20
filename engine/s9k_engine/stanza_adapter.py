@@ -160,6 +160,17 @@ class Palabra:
     deprel: str | None = None
     copula: bool = False                     # tiene un dependiente `cop`: es predicado nominal
     nucleo: tuple[int, int] | None = None    # caracteres de su núcleo sintáctico (mismo fragmento)
+    #: Rasgos morfológicos UD tal como los da Stanza («Mood=Ind|Tense=Past…») y lema.
+    #: Los usa la verificación por regla (`regla_sintactica`): negación, modo, tiempo.
+    feats: str | None = None
+    lemma: str | None = None
+
+    def rasgo(self, nombre: str) -> str | None:
+        for par in (self.feats or "").split("|"):
+            k, _, v = par.partition("=")
+            if k == nombre:
+                return v
+        return None
 
 
 def _limites_palabra(word) -> tuple[int | None, int | None, bool]:
@@ -270,7 +281,8 @@ def convertir_ventana(doc, tramos: Sequence[tuple[SourceChunk, int]]) -> dict[st
                 hl = (hloc[1], hloc[2]) if hloc and hloc[0].chunk_id == loc[0].chunk_id else None
             res[loc[0].chunk_id].palabras_pos.append(Palabra(
                 loc[1], loc[2], w.upos, "Poss=Yes" in (getattr(w, "feats", None) or ""),
-                getattr(w, "deprel", None), w.id in con_cop, hl))
+                getattr(w, "deprel", None), w.id in con_cop, hl, getattr(w, "feats", None) or None,
+                getattr(w, "lemma", None) or None))
         if s.tokens and s.tokens[0].start_char is not None:
             for ch, a, b in mapa.recorte(s.tokens[0].start_char, s.tokens[-1].end_char):
                 res[ch.chunk_id].frases.append((a, b))

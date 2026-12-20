@@ -47,7 +47,8 @@ _TOKEN = re.compile(r"\w+|[^\w\s]")
 
 
 def documento_stanza(texto: str, entidades=(), cadenas=(), pronombres=(), mwt: dict[str, tuple[str, str]] | None = None,
-                     verbos=(), arbol: dict | None = None, upos: dict | None = None, posesivos=()):
+                     verbos=(), arbol: dict | None = None, upos: dict | None = None, posesivos=(),
+                     feats: dict | None = None):
     """Document de Stanza a partir de tokens del texto.
 
     - entidades: [(literal, tipo, n-ésima aparición)] -> etiquetas BIOES en los tokens;
@@ -59,6 +60,7 @@ def documento_stanza(texto: str, entidades=(), cadenas=(), pronombres=(), mwt: d
     """
     mwt = mwt or {}
     upos = upos or {}
+    feats = feats or {}
 
     def pos(lit, n=0):
         i = -1
@@ -106,6 +108,8 @@ def documento_stanza(texto: str, entidades=(), cadenas=(), pronombres=(), mwt: d
                                                       else "PROPN" if t[:1].isupper() else "NOUN")})
                 if t in posesivos:
                     filas[-1]["upos"], filas[-1]["feats"] = "DET", "Number=Sing|Poss=Yes"
+                if t in feats:
+                    filas[-1]["feats"] = feats[t]
                 palabras.append((s, e))
                 wid += 1
         oraciones.append(filas)
@@ -171,8 +175,9 @@ class AnalizadorFalso:
 
 # ------------------------------------------------------------------ proveedores simulados
 def respuesta_le(extracciones: list[tuple[str, str, dict]]) -> str:
-    """Salida en el formato que pide LangExtract: {"extractions": [{clase: texto, clase_attributes: {...}}]}."""
-    filas = [{c: t, f"{c}_attributes": a} for c, t, a in extracciones]
+    """Salida en el formato que pide el motor a LangExtract: {"extractions": [{clase: texto, clase_: {...}}]}
+    (sufijo de atributos corto de la ronda 4)."""
+    filas = [{c: t, f"{c}_": a} for c, t, a in extracciones]
     return "```json\n" + json.dumps({"extractions": filas}, ensure_ascii=False) + "\n```"
 
 
@@ -209,12 +214,17 @@ class VerificadorFalso:
     def generate(self, req):
         self.peticiones.append(req)
         es_id = "verificador de identidad" in (req.system or "")
-        filas = []
-        for e in json.loads(req.prompt)["elementos"]:
+        carga = json.loads(req.prompt)
+        citas = carga.get("citas", {})
+        filas = {}
+        for e in carga["elementos"]:
+            # Las citas van por número (compartidas en la petición): se resuelven al texto.
+            e = {**e, "citas": [citas.get(c, c) for c in e["citas"]],
+                 **({"citas_candidata": [citas.get(c, c) for c in e["citas_candidata"]]} if "citas_candidata" in e else {})}
             v = (self.identidad if es_id else self.decidir)(e)
             if v is not None:
-                filas.append({"id": e["id"], "veredicto": v})
-        return GenerationResult(text=json.dumps({"resultados": filas}), finish_reason=FinishReason.stop,
+                filas[e["id"]] = v
+        return GenerationResult(text=json.dumps(filas), finish_reason=FinishReason.stop,
                                 model=ModelRef(provider_id="simulado", capability="verificacion", model="verif-1"),
                                 usage=Usage(calls=1))
 

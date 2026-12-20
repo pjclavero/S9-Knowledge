@@ -27,7 +27,7 @@ from s9k_contrato.conocimiento import (
     ContradictionKind, DecidedBy, Decision, Entity, EngineInfo, Event, Evidence, IdentityOperation,
     IdentityOp, IdentityState, KnowledgeBatch, LibraryRef, Mention, MentionKind, Participant,
     Polarity, ResolutionState, SupportCheck, SupportMethod, SupportVerdict, es_predicado_generico,
-    es_publicable)
+    es_publicable, Modality, AttributionKind)
 from s9k_contrato.fuente import SourceChunk
 from s9k_contrato.ids import derive_id, vault_de
 from s9k_contrato.motor import EngineContext, EntityCandidate, EntityProfile
@@ -39,8 +39,9 @@ from . import claims as cl
 from .anchoring import AsignadorApariciones, a_documento, cita_verificada, pagina_de
 from .identity import (EnlaceAlias, Grupo, Veredicto, construir_grupos, decidir, es_nominal, normalizar,
                        variante_grafica)
-from .langextract_adapter import (VERSION_INSTRUCCIONES, MotivoFallo, PuenteProveedor, RegistroLlamadas,
-                                  atributo, ejecutar_pasada)
+from .langextract_adapter import (VERSION_INSTRUCCIONES, CacheRespuestas, MotivoFallo, PuenteProveedor,
+                                  RegistroLlamadas, atributo, ejecutar_pasada)
+from .regla_sintactica import sustenta_por_regla
 from .stanza_adapter import (AnalizadorStanza, MentionCandidate, ResultadoStanza, agrupar_ventanas, rss_pico_mib,
                              tipo_ner)
 from .verification import Elemento, verificar
@@ -88,6 +89,11 @@ class ConfiguracionMotor:
     max_caracteres_ventana: int = 2000
     max_idiomas_residentes: int = 1          # Pipelines de Stanza cargados a la vez
     max_cache_stanza: int = 256              # análisis reutilizables (fragmentos) entre lotes del mismo proceso
+    #: Respuestas del modelo reutilizables (ronda 4): un reintento o continuación del
+    #: mismo fragmento con la misma configuración no repite llamadas ya hechas. 0 = sin caché.
+    max_cache_respuestas: int = 2048
+    #: Verificación por regla sintáctica (ronda 4) de las afirmaciones más simples.
+    verificacion_por_regla: bool = True
 
 
 def _version(paquete: str) -> str:
@@ -98,14 +104,20 @@ def _version(paquete: str) -> str:
 
 
 def _decision(status: ClaimStatus, motivo: str, texto: str, veredicto: str | None, modelo: str | None,
-              auto: bool) -> Decision:
+              auto: bool, metodo: SupportMethod = SupportMethod.modelo) -> Decision:
     if veredicto in (None, SupportVerdict.no_comprobado.value):
         soporte = SupportCheck(method=SupportMethod.no_comprobado, verdict=SupportVerdict.no_comprobado)
+    elif metodo == SupportMethod.regla:
+        soporte = SupportCheck(method=SupportMethod.regla, verdict=SupportVerdict(veredicto),
+                               note_es="Sujeto, verbo y objeto de la cita en una oración principal declarativa, "
+                                       "sin negación, modalidad, atribución ni tiempo (análisis de Stanza).")
     else:
         soporte = SupportCheck(method=SupportMethod.modelo, verdict=SupportVerdict(veredicto), model=modelo)
     return Decision(status=status, reason_code=motivo, reason_es=texto, auto_accepted=auto, support=soporte)
 
 
+#: Veredicto interno de la verificación por regla sintáctica (nunca lo da un modelo).
+REGLA = "regla:sustenta"
 _ESTADO = {"sustenta": ClaimStatus.sustentado, "parcial": ClaimStatus.incierto,
            "no_sustenta": ClaimStatus.rechazado}
 _TEXTO_ESTADO = {"sustenta": "La evidencia sostiene la proposición completa (verificación focalizada).",
@@ -116,6 +128,10 @@ _TEXTO_ESTADO = {"sustenta": "La evidencia sostiene la proposición completa (ve
 def _por_veredicto(v: str | None, modelo: str | None, bloqueo: str | None = None) -> Decision:
     if bloqueo:
         return _decision(ClaimStatus.candidato, bloqueo, f"No publicable: {bloqueo.replace('_', ' ')}.", None, None, False)
+    if v == REGLA:
+        return _decision(ClaimStatus.sustentado, "verificacion_regla_sintactica",
+                         "La estructura sintáctica de la cita sostiene la proposición completa (regla determinista).",
+                         "sustenta", None, False, SupportMethod.regla)
     if v in _ESTADO:
         return _decision(_ESTADO[v], f"verificacion_{v}", _TEXTO_ESTADO[v], v, modelo, False)
     return _decision(ClaimStatus.candidato, "no_comprobado", "Sin verificación de soporte: queda como candidato.",
@@ -215,6 +231,7 @@ class MotorIntegrado:
         #: reintento tras un fallo de la pasada generativa). La clave incluye
         #: documento, revisión, hash, fragmentación y configuración lingüística.
         self._cache: OrderedDict[tuple, ResultadoStanza] = OrderedDict()
+        self.respuestas = CacheRespuestas(self.config.max_cache_respuestas) if self.config.max_cache_respuestas else None
         self.diagnostico: dict = {}
 
     def clave_cache(self, ch: SourceChunk) -> tuple:
@@ -262,7 +279,10 @@ class _Ejecucion:
         self.no_verificados: set[str] = set()      # fragmentos con verificación necesaria no ejecutada
         self.solo_memoria = False
         self.palabras: dict[str, list] = {}
-        self.diag = {"ventanas": [], "reutilizados": 0}
+        self.diag = {"ventanas": [], "reutilizados": 0, "llamadas": Counter(), "respuestas_reutilizadas": Counter(),
+                     "verificadas_por_regla": 0}
+        #: Ámbito de la caché de respuestas: nunca entre bóvedas ni configuraciones.
+        self.ambito = (ctx.vault_id, ctx.config_snapshot_id)
         self.t0 = time.monotonic()
         self.reg = RegistroLlamadas()
         self.uso_ver = Usage()
@@ -313,15 +333,23 @@ class _Ejecucion:
 
     # ------------------------------------------------------------ fragmentos
     def ejecutar(self) -> KnowledgeBatch:
-        agotado = False
+        # Ronda 4: primero la pasada E de todos los fragmentos y después la R. Llamadas
+        # consecutivas de la misma pasada comparten el prefijo exacto (instrucciones y
+        # ejemplos), que Ollama no vuelve a evaluar; alternar E/R lo invalidaría cada vez.
+        # Un fragmento sigue contando como procesado solo si sus dos pasadas terminan bien.
+        self.agotado = False
+        estados: dict[str, dict] = {}
         for ch in self.orden:
-            if agotado or self.restante() <= self.m.config.margen_plazo_s:
-                if not agotado:
-                    self.incidencia("plazo_agotado", Severidad.aviso, retryable=True)
-                agotado = True
-                self.pendientes.append(ch.chunk_id)
+            if self.sin_plazo(ch):
                 continue
-            self.fragmento(ch)
+            est = self.fragmento_e(ch)
+            if est is not None:
+                estados[ch.chunk_id] = est
+        for ch in self.orden:
+            if ch.chunk_id in estados and not self.sin_plazo(ch):
+                self.fragmento_r(ch, estados[ch.chunk_id])
+        pos = {c.chunk_id: i for i, c in enumerate(self.orden)}
+        self.pendientes.sort(key=lambda c: pos.get(c, -1))
         descartes = Counter(self.descartes)
         lote = self.consolidar()
         if not self.no_verificados:
@@ -336,6 +364,29 @@ class _Ejecucion:
         self.descartes = descartes
         self.solo_memoria = True
         return self.consolidar()
+
+    def sin_plazo(self, ch: SourceChunk) -> bool:
+        if self.agotado or self.restante() <= self.m.config.margen_plazo_s:
+            if not self.agotado:
+                self.incidencia("plazo_agotado", Severidad.aviso, retryable=True)
+            self.agotado = True
+            self.pendientes.append(ch.chunk_id)
+            return True
+        return False
+
+    def puente(self, ch: SourceChunk) -> PuenteProveedor:
+        return PuenteProveedor(self.ctx.providers.generation, ch.privacy,
+                               max_context_tokens=self.ctx.settings.max_context_tokens,
+                               max_output_tokens=self.ctx.settings.max_output_tokens, registro=self.reg,
+                               cache=self.m.respuestas, ambito=self.ambito)
+
+    def pasada(self, etapa: str, ch: SourceChunk, contexto: str | None):
+        antes = self.reg.reutilizadas
+        r = ejecutar_pasada(etapa, ch.text, self.puente(ch), contexto=contexto,
+                            max_char_buffer=self.m.config.max_char_buffer)
+        self.diag["llamadas"][etapa] += r.llamadas
+        self.diag["respuestas_reutilizadas"][etapa] += self.reg.reutilizadas - antes
+        return r
 
     def retirar(self, ids: set[str]) -> None:
         self.procesados = [c for c in self.procesados if c not in ids]
@@ -376,21 +427,22 @@ class _Ejecucion:
         self.fallidos.append(ch.chunk_id)
         self.incidencia(code, Severidad.error, ch, detalle, retryable)
 
-    def fragmento(self, ch: SourceChunk) -> None:
+    def fragmento_e(self, ch: SourceChunk) -> dict | None:
+        """Stanza y pasada E. Devuelve el estado del fragmento para la pasada R, o None si falló."""
         if ch.vault_id != self.vault:
             self.fallar(ch, "fragmento_de_otra_boveda")
-            return
+            return None
         if not ch.text:
             self.fallar(ch, "fragmento_visual_no_soportado")
-            return
+            return None
         if self.m.analizador is None:
             self.fallar(ch, "stanza_no_disponible", retryable=True)
-            return
+            return None
         try:
             st: ResultadoStanza = self.analisis(ch)
         except Exception as e:  # modelo ausente, memoria…: incidencia, nunca éxito fingido
             self.fallar(ch, "stanza_no_disponible", type(e).__name__, retryable=True)
-            return
+            return None
         for d in sorted(set(st.degradaciones)):
             self.incidencia("degradacion_linguistica", Severidad.aviso, ch, d)
         for c in st.cadenas:                       # copia: el análisis puede estar en la caché
@@ -411,19 +463,16 @@ class _Ejecucion:
                     setattr(m, k, v)
             return clave
 
-        puente = PuenteProveedor(self.ctx.providers.generation, ch.privacy,
-                                 max_context_tokens=self.ctx.settings.max_context_tokens,
-                                 max_output_tokens=self.ctx.settings.max_output_tokens, registro=self.reg)
-        pe = ejecutar_pasada("E", ch.text, puente, contexto=self.pistas_e(st, ch),
-                             max_char_buffer=self.m.config.max_char_buffer)
+        pe = self.pasada("E", ch, self.pistas_e(st, ch))
         if not pe.ok:
             self.fallar(ch, pe.fallo.value, "pasada E", pe.fallo in _REINTENTABLES)
-            return
+            return None
         asig_e, alias_ch = AsignadorApariciones(ch.text), []
+        descartes_e = Counter()
         for ex in pe.extracciones:
             a = asig_e.anclar(ex.extraction_text, ex.char_interval.start_pos if ex.char_interval else None)
             if not a.verificado:
-                self.descartes[f"anclaje_{a.estado.value}"] += 1
+                descartes_e[f"anclaje_{a.estado.value}"] += 1
                 continue
             if ex.extraction_class == "entidad":
                 registrar("le_entidad", a.inicio, a.fin, tipo_le=atributo(ex, "tipo_es"))
@@ -431,12 +480,13 @@ class _Ejecucion:
                 nom, ali = atributo(ex, "nombre"), atributo(ex, "alias")
                 an = cl.anclar_dentro(ch.text, nom or "", a.inicio, a.fin) if nom else None
                 if not (an and an.verificado and ali):
-                    self.descartes["alias_no_localizado"] += 1
+                    descartes_e["alias_no_localizado"] += 1
                     continue
                 kn = registrar("le_entidad", an.inicio, an.fin)
-                self.alias_de(ch, kn, ali, atributo(ex, "tipo_alias") or "alias", a.inicio, a.fin, registrar, alias_ch)
+                self.alias_de(ch, kn, ali, atributo(ex, "tipo_alias") or "alias", a.inicio, a.fin, registrar, alias_ch,
+                              descartes_e)
             else:
-                self.descartes["clase_no_esperada_e"] += 1
+                descartes_e["clase_no_esperada_e"] += 1
 
         clasificar_tramos(list(locales.values()), st.palabras_pos)
         # Nombres (NER/LangExtract) que son el núcleo de un sintagma de una cadena: se
@@ -444,36 +494,42 @@ class _Ejecucion:
         for cadena, claves in self.enlazar_nucleos(locales):
             lista = self.cadenas.setdefault(cadena, [])
             lista += [k for k in claves if k not in lista]
+        return dict(st=st, locales=locales, registrar=registrar, alias=alias_ch, descartes=descartes_e)
 
-        pr = ejecutar_pasada("R", ch.text, puente, contexto=self.pistas_r(locales, st, ch),
-                             max_char_buffer=self.m.config.max_char_buffer)
+    def fragmento_r(self, ch: SourceChunk, est: dict) -> None:
+        """Pasada R sobre un fragmento cuya pasada E terminó bien; incorpora el fragmento entero."""
+        st, locales, registrar, alias_ch, descartes = (est["st"], est["locales"], est["registrar"], est["alias"],
+                                                       est["descartes"])
+        pr = self.pasada("R", ch, self.pistas_r(locales, st, ch))
         if not pr.ok:
             self.fallar(ch, pr.fallo.value, "pasada R", pr.fallo in _REINTENTABLES)
             return
         referente = self.referente_de(ch, locales, st)
-        asig_r, borr = AsignadorApariciones(ch.text), []
+        borr = []
         for ex in pr.extracciones:
             if ex.extraction_class not in ("afirmacion", "regla", "evento"):
-                self.descartes["clase_no_esperada_r"] += 1
+                descartes["clase_no_esperada_r"] += 1
                 continue
-            a = asig_r.anclar(ex.extraction_text, ex.char_interval.start_pos if ex.char_interval else None)
-            if not a.verificado:
-                self.descartes[f"anclaje_{a.estado.value}"] += 1
+            estado, cita, ext = cl.anclar_hecho(ch.text, ex, st.frases,
+                                                ex.char_interval.start_pos if ex.char_interval else None)
+            if cita is None:
+                descartes[f"anclaje_{estado.value}"] += 1
                 continue
-            if ex.extraction_class == "afirmacion" and es_predicado_alias(atributo(ex, "predicado_es")):
+            if ex.extraction_class == "afirmacion" and es_predicado_alias(atributo(ex, "predicado_es")
+                                                                         or ex.extraction_text):
                 # «conocido como X y Y», «llamado X»: alias de la entidad con su cita, no una relación.
-                suj = cl.localizar_extremo(ch.text, atributo(ex, "sujeto"), a.inicio, a.fin,
-                                           lambda i, f: registrar("le_extremo", i, f), referente)
+                suj = cl.localizar_extremo(ch.text, atributo(ex, "sujeto"), *cita,
+                                           lambda i, f: registrar("le_extremo", i, f), referente, foco=ext)
                 if not suj or len(set(suj.claves)) != 1 or suj.sin_estructura:
-                    self.descartes["alias_sin_sujeto_localizado"] += 1
+                    descartes["alias_sin_sujeto_localizado"] += 1
                     continue
                 self.alias_de(ch, suj.claves[0], atributo(ex, "objeto") or atributo(ex, "valor") or "", "alias",
-                              a.inicio, a.fin, registrar, alias_ch)
+                              *cita, registrar, alias_ch, descartes, foco=ext)
                 continue
-            b = cl.preparar(ex, ch.chunk_id, ch.text, a.inicio, a.fin,
-                            lambda i, f: registrar("le_extremo", i, f), referente)
+            b = cl.preparar(ex, ch.chunk_id, ch.text, *cita, lambda i, f: registrar("le_extremo", i, f), referente,
+                            ext=ext)
             if b.motivo:
-                self.descartes[b.motivo] += 1
+                descartes[b.motivo] += 1
                 continue
             borr.append(b)
 
@@ -484,22 +540,25 @@ class _Ejecucion:
         self.frases[ch.chunk_id] = st.frases
         self.palabras[ch.chunk_id] = st.palabras_pos
         self.descartes.update(st.descartes)
+        self.descartes.update(descartes)
         self.procesados.append(ch.chunk_id)
 
     def alias_de(self, ch: SourceChunk, nombre: tuple, texto: str, tipo: str, ini: int, fin: int, registrar,
-                 destino: list) -> None:
+                 destino: list, descartes: Counter, foco: tuple[int, int] | None = None) -> None:
         """Alias documentado en la cita [ini, fin): cada nombre coordinado («X y Y») es
         un alias distinto, anclado literalmente; nunca el tramo coordinado entero."""
         partes = partes_coordinadas(texto) if texto else []
         if not partes:
-            self.descartes["alias_no_localizado"] += 1
+            descartes["alias_no_localizado"] += 1
         for parte in partes:
-            aa = cl.anclar_dentro(ch.text, parte, ini, fin)
+            aa = cl.anclar_dentro(ch.text, parte, *foco) if foco else None
+            if aa is None or not aa.verificado:
+                aa = cl.anclar_dentro(ch.text, parte, ini, fin)
             if not aa.verificado or (ch.chunk_id, aa.inicio, aa.fin) == nombre:
-                self.descartes["alias_no_localizado"] += 1
+                descartes["alias_no_localizado"] += 1
                 continue
             if not any(c.isupper() for c in parte):
-                self.descartes["alias_sin_nombre_propio"] += 1     # «señor», «el capitán»: atributo, no alias
+                descartes["alias_sin_nombre_propio"] += 1     # «señor», «el capitán»: atributo, no alias
                 continue
             ka = registrar("le_alias", aa.inicio, aa.fin)
             destino.append(EnlaceAlias(nombre, ka, parte, tipo, (ch.chunk_id, ini, fin)))
@@ -754,7 +813,10 @@ class _Ejecucion:
             self.marcar_no_verificados({e.id_local for e in pendientes}, chunks_de)
             return out
         r = verificar(pendientes, verificador, privacidad, identidad=identidad,
-                      max_tokens=self.ctx.settings.max_output_tokens)
+                      max_tokens=self.ctx.settings.max_output_tokens, cache=self.m.respuestas, ambito=self.ambito)
+        etapa = "verificacion_identidad" if identidad else "verificacion_soporte"
+        self.diag["llamadas"][etapa] += r.uso.calls + r.uso.failures
+        self.diag["respuestas_reutilizadas"][etapa] += r.reutilizadas
         for k, v in r.uso.model_dump().items():
             setattr(self.uso_ver, k, getattr(self.uso_ver, k) + v)
         for code, reintentable, detalle in r.incidencias:
@@ -893,9 +955,14 @@ class _Ejecucion:
                 citas = [self.evidencias[x].quote for x in d["ev"]] + \
                         [self.evidencias[x].quote for a in d["alias"] for x in a.evidence_ids]
                 pedir(d["chunk"], "e", eid, f"«{d['nombre']}» es {d['tipo'].label_es}{alias_txt}", citas)
+        por_regla: set[int] = set()
         for b, d in borr_claims:
-            if not d["bloqueo"]:
-                pedir(b.chunk_id, "c", id(d), d["texto"], d["citas"])
+            if d["bloqueo"]:
+                continue
+            if self.por_regla(b, d):
+                por_regla.add(id(d))
+                continue
+            pedir(b.chunk_id, "c", id(d), d["texto"], d["citas"])
         for b, d in borr_eventos:
             if not d["bloqueo"]:
                 pedir(b.chunk_id, "v", id(d), d["texto"], [b.cita])
@@ -904,6 +971,8 @@ class _Ejecucion:
             veredictos.update(self.verificar(elems, self.por_id[chunk_id].privacy,
                                              chunks_de=lambda i, c=chunk_id: {c}))
         por_ref = {(t, r): veredictos.get(i) for i, (t, r) in clave_elem.items()}
+        por_ref.update({("c", r): REGLA for r in por_regla})
+        self.diag["verificadas_por_regla"] = len(por_regla)
         mv = self.modelo_ver
 
         # ---- entidades
@@ -1010,7 +1079,13 @@ class _Ejecucion:
         if sujeto is False or sujeto is None or objeto is False:
             self.descartes["extremo_no_resuelto"] += 1
             return None
-        pred = cl.etiqueta(atributo(ex, "predicado_es"))
+        p_txt = atributo(ex, "predicado_es")
+        if not p_txt and ch.language.split("-")[0] == "es" and b.ext_inicio is not None \
+                and len(b.texto_ext.split()) <= 6:
+            # Salida mínima (ronda 4): en castellano el predicado literal es el propio tramo
+            # extraído. En otra lengua se exige `p` en castellano (CA-01).
+            p_txt = b.texto_ext
+        pred = cl.etiqueta(p_txt)
         if pred is None:
             self.descartes["predicado_no_castellano_o_invalido"] += 1
             return None
@@ -1042,9 +1117,10 @@ class _Ejecucion:
         if hablante is False:
             hablante = None
         literales = [b.sujeto.literal] + ([b.objeto.literal] if b.objeto else [])
-        if cl.solo_nombres(b.cita, literales):
+        # Lo que el modelo señaló como sustento (el tramo extraído) no puede ser solo nombres.
+        if cl.solo_nombres(b.texto_ext, literales):
             bloqueo = bloqueo or "evidencia_solo_nombres"
-        original = atributo(ex, "predicado_original") or b.cita
+        original = atributo(ex, "predicado_original") or b.texto_ext
         claim = dict(
             claim_id=derive_id("clm", self.vault, b.chunk_id, str(b.inicio), str(b.fin), sujeto, pred.code,
                                objeto or (valor.original_text if valor else ""), pol.value, mod.value, atr.value),
@@ -1059,7 +1135,32 @@ class _Ejecucion:
                  f"{'; condición: ' + atributo(ex, 'condicion') if b.clase == 'regla' and atributo(ex, 'condicion') else ''}"
                  f"{'; tiempo: ' + t.original_text if t and t.original_text else ''}")
         extremos = [x for x in (sujeto, objeto, hablante) if x]
-        return dict(claim=claim, bloqueo=bloqueo, texto=texto, extremos=extremos, citas=[b.cita], coref=set())
+        simple = (b.clase == "afirmacion" and objeto is not None and valor is None and t is None and b.hablante is None
+                  and (pol, mod, atr) == (Polarity.afirmativa, Modality.hecho, AttributionKind.narrador)
+                  and len(b.sujeto.claves) == 1 and len(b.objeto.claves) == 1
+                  and not b.sujeto.via and not b.objeto.via and not b.sujeto.sin_estructura
+                  and not b.objeto.sin_estructura)
+        return dict(claim=claim, bloqueo=bloqueo, texto=texto, extremos=extremos, citas=[b.cita], coref=set(),
+                    simple=simple, pred=pred)
+
+    def por_regla(self, b: cl.Borrador, d: dict) -> bool:
+        """Verificación determinista (ronda 4, §6.2 «reglas que realmente prueban el
+        significado»): solo afirmaciones de narrador, afirmativas, de hecho, sin tiempo
+        ni hablante, con sujeto y objeto literales y únicos en la cita, sin
+        correferencia y cuya cita es una sola oración en la que Stanza analiza
+        sujeto-verbo-objeto en la oración principal declarativa (ver `regla_sintactica`).
+        Todo lo demás va al verificador generativo."""
+        if not (self.m.config.verificacion_por_regla and d.get("simple")) or d["coref"] or len(d["citas"]) != 1:
+            return False
+        if (b.inicio, b.fin) not in self.frases.get(b.chunk_id, []):
+            return False
+        suj, obj = b.sujeto.claves[0], b.objeto.claves[0]
+        for k in (suj, obj):
+            m = self.menciones.get(k)
+            if m is None or m.pronominal or not es_nominal(m):
+                return False
+        return sustenta_por_regla(self.palabras.get(b.chunk_id, []), (b.inicio, b.fin), b.cita, d["pred"].label_es,
+                                  (suj[1], suj[2]), (obj[1], obj[2]))
 
     def contexto_coref(self, b: cl.Borrador, d: dict, entidad_de: dict, ref_ent: dict) -> None:
         """Si un extremo se resolvió a través de una cadena de Stanza (pronombre o
