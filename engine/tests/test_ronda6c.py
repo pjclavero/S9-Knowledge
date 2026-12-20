@@ -27,6 +27,8 @@ def test_elemento_malformado_se_quita_sin_perder_el_fragmento():
     cuerpo = json.loads(limpio.strip().removeprefix("```json").removesuffix("```"))
     assert cuerpo["extractions"] == [{"entidad": "Irene Valdés", "entidad_": {"tipo": "persona"}},
                                      {"entidad": "Lugarna", "entidad_": {"tipo": "lugar"}}]
+    # Atributos que no son un objeto: también se quita el elemento.
+    assert sanear_salida('{"extractions": [{"entidad":"Lugarna","entidad_":["lugar"]}]}')[1] == 1
     bueno = '```json\n{"extractions": [{"entidad":"Lugarna","entidad_":{"tipo":"lugar"}}]}\n```'
     assert sanear_salida(bueno) == (bueno, 0)          # sin cambios: el texto es el mismo
     texto = "Irene Valdés nació en Lugarna."
@@ -44,7 +46,8 @@ def test_dos_acontecimientos_con_el_mismo_disparador_se_fusionan():
     ch = fragmento(texto)
     doc = documento_stanza(texto, entidades=[("Lugarna", "LOC"), ("Irene Valdés", "PER"), ("Tomás Ruiz", "PER")])
     r = [("evento", "murieron", {"tipo": "muerte", "part": ["Irene Valdés"], "lugar": "Lugarna", **F}),
-         ("evento", "murieron", {"tipo": "muerte", "part": ["Tomás Ruiz"], "lugar": "Lugarna", **F})]
+         ("evento", "murieron", {"tipo": "muerte", "part": ["Tomás Ruiz", "Tomás Ruiz|vencedor"], "lugar": "Lugarna",
+                                 **F})]           # rol que el texto no dice = «participante»: repetido
     lote = ejecutar([ch], GeneradorFalso(entidades(("Lugarna", "lugar"), ("Irene Valdés", "persona"),
                                                    ("Tomás Ruiz", "persona")), r),
                     VerificadorFalso(), documentos={ch.chunk_id: doc})
@@ -52,7 +55,9 @@ def test_dos_acontecimientos_con_el_mismo_disparador_se_fusionan():
     [ev] = lote.events
     nombre = {e.entity_id: e.preferred_label for e in lote.entities}
     assert sorted(nombre[p.entity_id] for p in ev.participants) == ["Irene Valdés", "Tomás Ruiz"]
+    assert len(ev.participants) == 2 and len(set(ev.claim_ids)) == len(ev.claim_ids) == 2
     assert lote.metrics.discarded_by_reason.get("acontecimiento_fusionado") == 1
+    assert lote.metrics.discarded_by_reason.get("participante_repetido") == 1
 
 
 GENT = ("Tomás Ruiz nació en Lugarna; su padre fue Alemán, llamado Oto Brand, y su madre Italiana. "
