@@ -35,6 +35,7 @@ from s9k_contrato.publicacion import clave_logica_afirmacion
 from s9k_contrato.validacion import validar_lote
 from s9k_contrato.version import CONTRACT_VERSION
 
+from . import analisis as an_mod
 from . import claims as cl
 from .anchoring import AsignadorApariciones, a_documento, cita_verificada, pagina_de, ubicacion_visual
 from .identity import (EnlaceAlias, Grupo, Veredicto, construir_grupos, decidir, es_nominal, normalizar,
@@ -258,20 +259,63 @@ class MotorIntegrado:
             self.analizador.liberar()
 
     # ------------------------------------------------------------------ API
-    def process(self, chunks: Sequence[SourceChunk], context: EngineContext) -> KnowledgeBatch:
-        return _Ejecucion(self, list(chunks), context).ejecutar()
+    def process(self, chunks: Sequence[SourceChunk], context: EngineContext, *,
+                analisis_precalculado=None) -> KnowledgeBatch:
+        """`analisis_precalculado` (dict, JSON o `AnalisisPrecalculado` de `analizar`):
+        fase 2 sin Stanza. No se carga ningún Pipeline; un fragmento sin análisis
+        válido queda pendiente (`stanza_no_disponible`), nunca procesado."""
+        pre, motivo = None, ""
+        if analisis_precalculado is not None:
+            try:
+                pre = (analisis_precalculado if isinstance(analisis_precalculado, an_mod.AnalisisPrecalculado)
+                       else an_mod.cargar(analisis_precalculado))
+                motivo = pre.compatible(self.config.correferencia, self.config.max_caracteres_ventana) or ""
+                if not motivo and pre.vault_id != context.vault_id:
+                    motivo = "analisis_de_otra_boveda"
+            except an_mod.AnalisisInvalido as e:
+                pre, motivo = an_mod.AnalisisPrecalculado("", {}, {}, {}), f"analisis_invalido:{str(e)[:80]}"
+        return _Ejecucion(self, list(chunks), context, pre, motivo).ejecutar()
+
+    def ventanas(self, chunks: Sequence[SourceChunk], vault_id: str) -> list[list[SourceChunk]]:
+        """Las ventanas lingüísticas que usa `process`: mismo orden y mismo agrupamiento."""
+        orden = sorted(chunks, key=lambda c: (c.language.split("-")[0], c.document_id, c.sequence))
+        validos = [c for c in orden if c.vault_id == vault_id and c.text]
+        return agrupar_ventanas(validos, self.config.max_caracteres_ventana)
+
+    def analizar(self, chunks: Sequence[SourceChunk]) -> dict:
+        """Fase 1: análisis de Stanza de los fragmentos, serializable y versionado
+        (`analisis.py`). Todos los fragmentos deben ser de la misma bóveda."""
+        bovedas = {c.vault_id for c in chunks}
+        if len(bovedas) != 1:
+            raise ValueError("AISLAMIENTO_BOVEDA: analizar() recibe fragmentos de una sola bóveda")
+        if self.analizador is None:
+            raise RuntimeError("stanza_no_disponible: el motor no tiene analizador lingüístico")
+        vault = next(iter(bovedas))
+        pares = []
+        for v in self.ventanas(chunks, vault):
+            if hasattr(self.analizador, "analizar_ventana"):
+                res = self.analizador.analizar_ventana(v)
+            else:
+                res = {c.chunk_id: self.analizador.analizar(c) for c in v}
+            pares.append((v, res))
+        modelos = self.analizador.modelos() if hasattr(self.analizador, "modelos") else []
+        return an_mod.documento(pares, vault_id=vault, correferencia=self.config.correferencia,
+                                max_caracteres_ventana=self.config.max_caracteres_ventana, motor_nombre=self.name,
+                                motor_version=self.version, stanza_version=_version("stanza"), modelos=modelos)
 
 
 class _Ejecucion:
-    def __init__(self, motor: MotorIntegrado, chunks: list[SourceChunk], ctx: EngineContext):
+    def __init__(self, motor: MotorIntegrado, chunks: list[SourceChunk], ctx: EngineContext,
+                 pre: "an_mod.AnalisisPrecalculado | None" = None, motivo_pre: str = ""):
         self.m, self.ctx, self.vault = motor, ctx, ctx.vault_id
+        #: Fase 2 con análisis precalculado: no se usa el analizador ni su caché.
+        self.pre, self.motivo_pre = pre, motivo_pre
         self.chunks = sorted(chunks, key=lambda c: (c.document_id, c.sequence))
         self.por_id = {c.chunk_id: c for c in self.chunks}
         # Orden de trabajo: por idioma, para cargar cada Pipeline una vez y no alternar.
         self.orden = sorted(self.chunks, key=lambda c: (c.language.split("-")[0], c.document_id, c.sequence))
-        validos = [c for c in self.orden if c.vault_id == ctx.vault_id and c.text]
         self.ventana_de: dict[str, list[SourceChunk]] = {}
-        for v in agrupar_ventanas(validos, motor.config.max_caracteres_ventana):
+        for v in motor.ventanas(self.chunks, ctx.vault_id):
             for c in v:
                 self.ventana_de[c.chunk_id] = v
         self.cadenas_descartadas: set[str] = set()
@@ -437,14 +481,23 @@ class _Ejecucion:
         if not ch.text:
             self.fallar(ch, "fragmento_visual_no_soportado")
             return None
-        if self.m.analizador is None:
+        if self.pre is not None:
+            st, motivo = (None, self.motivo_pre) if self.motivo_pre else self.pre.resultado(ch)
+            if st is None:
+                # Fase 2 sin su fase 1: pendiente para la fase lingüística, nunca procesado.
+                self.pendientes.append(ch.chunk_id)
+                self.incidencia("stanza_no_disponible", Severidad.aviso, ch, motivo, retryable=True)
+                return None
+            self.diag["reutilizados"] += 1
+        elif self.m.analizador is None:
             self.fallar(ch, "stanza_no_disponible", retryable=True)
             return None
-        try:
-            st: ResultadoStanza = self.analisis(ch)
-        except Exception as e:  # modelo ausente, memoria…: incidencia, nunca éxito fingido
-            self.fallar(ch, "stanza_no_disponible", type(e).__name__, retryable=True)
-            return None
+        else:
+            try:
+                st = self.analisis(ch)
+            except Exception as e:  # modelo ausente, memoria…: incidencia, nunca éxito fingido
+                self.fallar(ch, "stanza_no_disponible", type(e).__name__, retryable=True)
+                return None
         for d in sorted(set(st.degradaciones)):
             self.incidencia("degradacion_linguistica", Severidad.aviso, ch, d)
         for c in st.cadenas:                       # copia: el análisis puede estar en la caché
@@ -1357,9 +1410,10 @@ class _Ejecucion:
         if self.modelo_ver:
             modelos.setdefault(("verificacion", self.modelo_ver),
                                ModelRef(provider_id="verificacion", capability="verificacion", model=self.modelo_ver))
-        if hasattr(self.m.analizador, "modelos"):
+        fuente_modelos = self.pre if self.pre is not None else self.m.analizador
+        if hasattr(fuente_modelos, "modelos"):
             try:
-                for mr in self.m.analizador.modelos():
+                for mr in fuente_modelos.modelos():
                     modelos.setdefault((mr.provider_id, mr.model), mr)
             except Exception:
                 self.incidencia("manifiesto_incompleto", Severidad.aviso)

@@ -39,6 +39,11 @@ from typing import Any, Sequence
 from s9k_contrato.comun import Etiqueta, ModelRef
 from s9k_contrato.fuente import SourceChunk
 
+#: Versión de la conversión Document -> ResultadoStanza. Un análisis precalculado
+#: (fase 1, `analisis.py`) solo se usa con la misma versión: si cambia la conversión,
+#: se rehace el análisis.
+VERSION_CONVERSION = "conv-1"
+
 #: Procesadores de la especificación §3.1. `mwt` solo donde el idioma lo usa.
 PROCESADORES_BASE = ("tokenize", "pos", "lemma", "depparse", "ner", "coref")
 IDIOMAS_CON_MWT = frozenset({"es", "fr", "en"})  # «mwt» figura en los paquetes por defecto de los tres (resources 1.15.0)
