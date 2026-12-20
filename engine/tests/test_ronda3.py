@@ -97,7 +97,8 @@ def test_3_alias_explicitos_coordinados_y_copula():
     nb = personas[0]
     assert [a.text for a in nb.aliases] == ["Nikolai Barr", "Niccolò Barra"] and es_publicable(nb.decision)
     evs = {x.evidence_id: x.quote for x in lote.evidences}
-    assert all(evs[a.evidence_ids[0]] == cita for a in nb.aliases)
+    # Ronda 4: la cita es la oración completa de Stanza que contiene el tramo extraído.
+    assert all(evs[a.evidence_ids[0]] == cita + "." for a in nb.aliases)
     # El tramo coordinado y el nombre parcial siguen como menciones, sin entidad propia.
     coord = next(m for m in lote.mentions if m.text == "Nikolai Barr y Niccolò Barra")
     barr = next(m for m in lote.mentions if m.text == "Barr")

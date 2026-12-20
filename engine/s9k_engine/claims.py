@@ -18,7 +18,7 @@ from s9k_contrato.conocimiento import (Attribution, AttributionKind, Modality, P
                                        es_predicado_generico)
 from s9k_contrato.validacion import _etiqueta_no_castellano  # misma regla que aplica validar_lote
 
-from .anchoring import EstadoAnclaje, anclar_dentro, apariciones
+from .anchoring import Anclaje, EstadoAnclaje, anclar_dentro, apariciones
 from .langextract_adapter import atributo, atributo_lista
 
 #: Palabras de enlace que no aportan significado propio a una cita (varias lenguas).
@@ -141,10 +141,18 @@ class Borrador:
     lugar: Extremo | None = None
     motivo: str | None = None          # descarte (no se emite)
     bloqueo: str | None = None         # se emite, pero no puede publicarse
+    #: Tramo literal que devolvió el modelo (`extraction_text`, ronda 4: normalmente el
+    #: predicado). La cita (`inicio`-`fin`) es la frase o frases de Stanza que lo contienen.
+    ext_inicio: int | None = None
+    ext_fin: int | None = None
+
+    @property
+    def texto_ext(self) -> str:
+        return self.cita if self.ext_inicio is None else self.cita[self.ext_inicio - self.inicio:self.ext_fin - self.inicio]
 
 
 def localizar_extremo(texto: str, literal: str | None, ini: int, fin: int,
-                      registrar, referente=None) -> Extremo | None:
+                      registrar, referente=None, foco: tuple[int, int] | None = None) -> Extremo | None:
     """Extremo dentro de la cita. Si no está (sujeto omitido, pronombre), se busca
     apoyo estructural con `referente(literal, ini, fin)` —una cadena de Stanza con
     un pronombre o un verbo dentro de la cita y el antecedente con ese texto—. Sin
@@ -154,6 +162,19 @@ def localizar_extremo(texto: str, literal: str | None, ini: int, fin: int,
         return None
     e = Extremo(literal)
     a = anclar_dentro(texto, literal, ini, fin)
+    if a.estado == EstadoAnclaje.ambiguo and foco is not None:
+        # Repetido en la frase (mismo texto): primero, una única aparición dentro del tramo
+        # que devolvió el modelo; si no, la aparición más cercana a ese tramo, solo si es
+        # única. Las apariciones tienen el mismo texto: la proposición verificada no cambia,
+        # solo a qué mención (y grupo de identidad) se ata el extremo.
+        dentro = anclar_dentro(texto, literal, *foco)
+        if dentro.estado == EstadoAnclaje.exacto:
+            a = dentro
+        else:
+            dist = sorted((max(foco[0] - (p + len(literal)), p - foco[1], 0), p)
+                          for p in (ini + q for q in apariciones(texto[ini:fin], literal)))
+            if len(dist) >= 2 and dist[0][0] < dist[1][0]:
+                a = Anclaje(EstadoAnclaje.exacto, dist[0][1], dist[0][1] + len(literal))
     if a.estado == EstadoAnclaje.exacto:
         e.claves.append(registrar(a.inicio, a.fin))
         return e
@@ -189,12 +210,16 @@ def factualidad(ex) -> tuple[Polarity, Modality, AttributionKind, str | None, st
     return pol, mod, atr, hablante, verbo
 
 
-def preparar(ex, chunk_id: str, texto: str, ini: int, fin: int, registrar, referente=None) -> Borrador:
+def preparar(ex, chunk_id: str, texto: str, ini: int, fin: int, registrar, referente=None,
+             ext: tuple[int, int] | None = None) -> Borrador:
+    """`ini`-`fin`: la cita (frase o frases); `ext`: el tramo literal devuelto por el modelo."""
     clase = ex.extraction_class
     b = Borrador(clase, chunk_id, ini, fin, texto[ini:fin], ex)
+    if ext is not None:
+        b.ext_inicio, b.ext_fin = ext
 
     def extremo(literal):
-        return localizar_extremo(texto, literal, ini, fin, registrar, referente)
+        return localizar_extremo(texto, literal, ini, fin, registrar, referente, foco=ext)
 
     if clase == "evento":
         for p in atributo_lista(ex, "participantes"):
@@ -238,3 +263,45 @@ def _bloqueo_estructura(b: Borrador) -> None:
     """Un extremo ausente de la cita sin cadena que lo sostenga no se publica."""
     if any(x.sin_estructura for x in extremos_de(b)):
         b.bloqueo = "extremo_omitido_sin_estructura"
+
+
+def literales_hecho(ex) -> list[str]:
+    """Textos que el modelo dice que están en la cita de un hecho (para elegir la frase)."""
+    out = [atributo(ex, k) for k in ("sujeto", "objeto", "valor", "hablante", "condicion", "lugar", "tiempo_texto")]
+    out += [p.partition("|")[0].strip() for p in atributo_lista(ex, "participantes")]
+    return [x for x in out if x]
+
+
+def anclar_hecho(texto: str, ex, frases: list[tuple[int, int]], pista: int | None
+                 ) -> tuple[EstadoAnclaje, tuple[int, int] | None, tuple[int, int] | None]:
+    """Ronda 4 (salida mínima): el modelo devuelve el predicado literal, no la frase.
+
+    El código localiza sus apariciones; cada una se extiende a la(s) frase(s) de
+    Stanza que la contienen y se elige la frase que contiene más extremos
+    literales del hecho. Si las mejores son frases distintas, decide la pista
+    del alineador si apunta a una de ellas; si no, es ambiguo (no se elige).
+    Devuelve (estado, cita, tramo extraído). Nunca se reescribe el texto."""
+    lit = ex.extraction_text or ""
+    pos = apariciones(texto, lit)
+    if not pos:
+        return EstadoAnclaje.ausente, None, None
+    extremos = literales_hecho(ex)
+
+    def frase(p: int) -> tuple[int, int]:
+        tocadas = [(a, b) for a, b in frases if a < p + len(lit) and p < b]
+        if not tocadas:
+            return p, p + len(lit)
+        return min(a for a, _ in tocadas), max(b for _, b in tocadas)
+
+    puntuadas = [(sum(1 for x in extremos if x in texto[a:b]), p, (a, b)) for p in pos for a, b in [frase(p)]]
+    mejor = max(x[0] for x in puntuadas)
+    cand = [(p, f) for n, p, f in puntuadas if n == mejor]
+    if len({f for _, f in cand}) == 1:
+        p = pista if pista in {q for q, _ in cand} else cand[0][0]
+        estado = EstadoAnclaje.exacto if len(pos) == 1 else EstadoAnclaje.por_orden
+    elif pista in {q for q, _ in cand}:
+        p, estado = pista, EstadoAnclaje.por_pista
+    else:
+        return EstadoAnclaje.ambiguo, None, None
+    f = next(f for q, f in cand if q == p)
+    return estado, f, (p, p + len(lit))

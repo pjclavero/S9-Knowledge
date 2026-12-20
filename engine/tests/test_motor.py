@@ -240,7 +240,7 @@ def test_t03_e_bloqueo_humano_y_sin_transitividad():
     ch2 = fragmento(texto)
 
     def ident(el):
-        ambos = " ".join(el["citas"] + el["citas_candidata"])
+        ambos = " ".join(el["citas"] + el.get("citas_candidata", []))     # par o grupo con el mismo nombre
         return "distinta" if "herrera" in ambos and "panadera" in ambos else "misma"
     e = [("entidad", "Lía", {"tipo_es": "persona"})] * 3
     lote2 = ejecutar([ch2], GeneradorFalso(e, []), VerificadorFalso(identidad=ident))

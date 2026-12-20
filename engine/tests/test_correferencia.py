@@ -72,7 +72,7 @@ def test_t03_c_correferencia_aplicada_sujeto_omitido_y_sin_aceptacion_automatica
     compro = next(c for c in lote.claims if c.predicate.code == "compro")
     assert compro.subject_id == irene and es_publicable(compro.decision)
     citas = {x.evidence_id: x.quote for x in lote.evidences}
-    assert [citas[x] for x in compro.evidence_ids] == ["Compró un mapa", "La capitana Irene Valdés llegó a Montefrío."]
+    assert [citas[x] for x in compro.evidence_ids] == ["Compró un mapa.", "La capitana Irene Valdés llegó a Montefrío."]
     # Sin cadena que lo sostenga, el sujeto omitido no se publica.
     pago = next(c for c in lote.claims if c.predicate.code == "pago_con")
     assert pago.decision.reason_code == "extremo_omitido_sin_estructura" and not es_publicable(pago.decision)
