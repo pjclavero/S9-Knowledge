@@ -1,0 +1,151 @@
+{
+  "$defs": {
+    "Beneficiario": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Id",
+          "type": "string"
+        },
+        "tipo": {
+          "$ref": "#/$defs/TipoBeneficiario"
+        }
+      },
+      "required": [
+        "tipo",
+        "id"
+      ],
+      "title": "Beneficiario",
+      "type": "object"
+    },
+    "ElementoRef": {
+      "additionalProperties": false,
+      "description": "Elemento al que se aplica una clasificación, una revelación o una concesión.",
+      "properties": {
+        "id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Id",
+          "type": "string"
+        },
+        "subclave": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "nombre/alias: subclave_texto(); descripcion: su NivelVisibilidad.",
+          "title": "Subclave"
+        },
+        "tipo": {
+          "$ref": "#/$defs/TipoElemento"
+        }
+      },
+      "required": [
+        "tipo",
+        "id"
+      ],
+      "title": "ElementoRef",
+      "type": "object"
+    },
+    "TipoBeneficiario": {
+      "enum": [
+        "personaje",
+        "usuario"
+      ],
+      "title": "TipoBeneficiario",
+      "type": "string"
+    },
+    "TipoElemento": {
+      "enum": [
+        "entidad",
+        "nombre",
+        "alias",
+        "atributo",
+        "relacion",
+        "evento",
+        "participante",
+        "equivalencia_identidad",
+        "afirmacion",
+        "descripcion",
+        "evidencia",
+        "documento",
+        "fragmento",
+        "imagen",
+        "region"
+      ],
+      "title": "TipoElemento",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Concesión materializada (inmutable, solo se añade). Vale en su ámbito y sus\ndescendientes, nunca en una partida hermana.",
+  "properties": {
+    "ambito_id": {
+      "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Ambito Id",
+      "type": "string"
+    },
+    "beneficiario": {
+      "$ref": "#/$defs/Beneficiario"
+    },
+    "concesion_id": {
+      "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Concesion Id",
+      "type": "string"
+    },
+    "desde_sesion_orden": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "None solo si el ámbito no tiene eje de sesiones.",
+      "title": "Desde Sesion Orden"
+    },
+    "elemento": {
+      "$ref": "#/$defs/ElementoRef"
+    },
+    "registrada_en": {
+      "format": "date-time",
+      "title": "Registrada En",
+      "type": "string"
+    },
+    "revelacion_id": {
+      "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Revelacion Id",
+      "type": "string"
+    },
+    "vault_id": {
+      "description": "Identidad interna y estable de la bóveda; no es el nombre de un juego ni de una obra.",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,62}$",
+      "title": "Vault Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "concesion_id",
+    "vault_id",
+    "ambito_id",
+    "elemento",
+    "beneficiario",
+    "revelacion_id",
+    "registrada_en"
+  ],
+  "title": "Concesion",
+  "type": "object"
+}

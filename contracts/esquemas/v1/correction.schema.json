@@ -7,7 +7,9 @@
         "fusionar",
         "separar",
         "cambiar_visibilidad",
-        "deshacer"
+        "deshacer",
+        "revelar",
+        "revocar_revelacion"
       ],
       "title": "CorrectionOp",
       "type": "string"

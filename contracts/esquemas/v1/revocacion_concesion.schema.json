@@ -1,0 +1,57 @@
+{
+  "$defs": {
+    "CausaRevocacion": {
+      "enum": [
+        "concesion_incorrecta",
+        "revelacion_corregida",
+        "revelacion_revocada"
+      ],
+      "title": "CausaRevocacion",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Anula una concesión incorrecta (inmutable, solo se añade). No es olvido narrativo.",
+  "properties": {
+    "causa": {
+      "$ref": "#/$defs/CausaRevocacion"
+    },
+    "concesion_id": {
+      "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Concesion Id",
+      "type": "string"
+    },
+    "motivo_es": {
+      "minLength": 1,
+      "title": "Motivo Es",
+      "type": "string"
+    },
+    "revocacion_id": {
+      "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Revocacion Id",
+      "type": "string"
+    },
+    "revocada_en": {
+      "format": "date-time",
+      "title": "Revocada En",
+      "type": "string"
+    },
+    "revocada_por": {
+      "minLength": 1,
+      "title": "Revocada Por",
+      "type": "string"
+    }
+  },
+  "required": [
+    "revocacion_id",
+    "concesion_id",
+    "causa",
+    "revocada_por",
+    "revocada_en",
+    "motivo_es"
+  ],
+  "title": "RevocacionConcesion",
+  "type": "object"
+}

@@ -2,6 +2,14 @@
 
 Un mismo contrato para texto, PDF con texto, PDF escaneado, imágenes y dibujos.
 Ningún campo depende de un juego, una obra o una ambientación.
+
+1.2.0 (docs/PROPUESTA_CONTRATO_1_2.md §5.2): ámbito de conocimiento, sesión de
+origen y clasificación documental. `chunk_id` NO incluye el ámbito: identifica
+texto y posiciones, que no cambian al reclasificar; la idempotencia del
+conocimiento la da la clave lógica (que sí lo incluye) y la reclasificación es
+una migración explícita. Para que nunca se reutilice un resultado obtenido con
+otro ámbito o clasificación, **la clave de checkpoint y la de caché de B
+incluyen `ambito.ambito_id` y `visibilidad_documental`** (`clave_reutilizacion`).
 """
 from __future__ import annotations
 
@@ -11,8 +19,23 @@ from typing import Self
 
 from pydantic import Field, field_validator, model_validator
 
-from .comun import ConfigId, Modelo, ObjId, PrivacyClass, SchemaVersion, Sha256, VaultId
-from .ids import vault_de
+from .comun import (
+    AMBITOS_PARTICULARES,
+    AmbitoRef,
+    ConfigId,
+    Modelo,
+    NivelVisibilidad,
+    ObjId,
+    PrivacyClass,
+    SchemaVersion,
+    Sha256,
+    VaultId,
+)
+from .ids import prefijo_de, sesion_id, vault_de
+
+#: Clasificaciones que solo pueden salir de la máquina como privado o reservado
+#: (regla de catálogo: solo restringe el envío a proveedores, nunca lo amplía).
+VISIBILIDAD_SOLO_PRIVADA = frozenset({NivelVisibilidad.secreto, NivelVisibilidad.director, NivelVisibilidad.futuro})
 
 
 class SourceKind(StrEnum):
@@ -71,6 +94,9 @@ class VisualRegion(Modelo):
     description: str | None = Field(default=None, description="Descripción generada; nunca se presenta como texto de la fuente.")
     origin: RegionOrigin
     model: str | None = None
+    visibilidad: NivelVisibilidad | None = Field(
+        default=None, description="1.2.0: puede ser más restrictiva que su fragmento; la efectiva es "
+                                  "combinar_restrictivo(fragmento, región). None = la del fragmento.")
 
     @model_validator(mode="after")
     def _contenido(self) -> Self:
@@ -140,9 +166,19 @@ class SourceChunk(Modelo):
     job_id: ObjId
     config_snapshot_id: ConfigId
     created_at: datetime
+    # 1.2.0 — opcionales; ningún fragmento 1.1.0 se rechaza.
+    ambito: AmbitoRef | None = Field(
+        default=None, description="Ámbito de conocimiento. B lo declara siempre desde 1.2.0 (la raíz si la "
+                                  "bóveda no se organiza); None solo por compatibilidad: el escritor lo trata como cuarentena.")
+    session_id: ObjId | None = Field(default=None, description="Sesión de ORIGEN (solo campaña o partida). "
+                                     "Nunca es tiempo del mundo, vigencia ni momento de revelación.")
+    session_order: int | None = Field(default=None, ge=0)
+    visibilidad_documental: NivelVisibilidad | None = Field(
+        default=None, description="Clasificación del conocimiento del documento. None = pendiente_clasificacion.")
 
     @model_validator(mode="after")
     def _coherente(self) -> Self:
+        self._organizacion()
         if self.char_end - self.char_start != len(self.text):
             raise ValueError("char_end - char_start debe ser igual a la longitud de text")
         if self.chunk_count is not None and self.sequence >= self.chunk_count:
@@ -172,7 +208,33 @@ class SourceChunk(Modelo):
         ids += [s.region_id for s in self.offset_map if s.region_id]
         if self.prior_context:
             ids += self.prior_context.previous_chunk_ids + self.prior_context.known_entity_ids
+        if self.ambito:
+            ids += [self.ambito.ambito_id, *self.ambito.cadena]
+        if self.session_id:
+            ids.append(self.session_id)
         ajenos = [i for i in ids if vault_de(i) != self.vault_id]
         if ajenos:
             raise ValueError(f"AISLAMIENTO_BOVEDA: ids de otra bóveda: {ajenos}")
         return self
+
+    def _organizacion(self) -> None:
+        """Reglas 1.2.0 sobre los campos nuevos (§5.2)."""
+        if (self.session_id is None) != (self.session_order is None):
+            raise ValueError("session_id y session_order van juntos")
+        if self.session_id is not None:
+            if prefijo_de(self.session_id) != "ses":
+                raise ValueError("session_id debe ser una sesión (ses)")
+            if self.ambito is None or self.ambito.nivel not in AMBITOS_PARTICULARES:
+                raise ValueError("la sesión de origen solo existe en un ámbito de campaña o de partida")
+            if vault_de(self.ambito.ambito_id) == self.vault_id and \
+                    self.session_id != sesion_id(self.vault_id, self.ambito.ambito_id, self.session_order):
+                raise ValueError("session_id no corresponde a (bóveda, ámbito, session_order)")
+        if self.visibilidad_documental in VISIBILIDAD_SOLO_PRIVADA and self.privacy == PrivacyClass.publico:
+            raise ValueError(f"un documento {self.visibilidad_documental.value} no puede ser público para los "
+                             "proveedores: privacy debe ser privado o reservado")
+
+    def clave_reutilizacion(self) -> tuple[str, str, str, str]:
+        """Material mínimo de la clave de checkpoint y de caché de B: fragmento, versión del
+        documento, ámbito y clasificación. Un cambio de ámbito o de clasificación invalida lo guardado."""
+        return (self.chunk_id, self.source_hash, self.ambito.ambito_id if self.ambito else "-",
+                (self.visibilidad_documental or NivelVisibilidad.pendiente_clasificacion).value)

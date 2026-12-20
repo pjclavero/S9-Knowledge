@@ -1,0 +1,85 @@
+{
+  "additionalProperties": false,
+  "description": "Pertenencia de un personaje a un grupo en un rango de sesiones [desde, hasta).",
+  "properties": {
+    "ambito_id": {
+      "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Ambito Id",
+      "type": "string"
+    },
+    "desde_sesion_orden": {
+      "minimum": 0,
+      "title": "Desde Sesion Orden",
+      "type": "integer"
+    },
+    "estado": {
+      "default": "vigente",
+      "enum": [
+        "vigente",
+        "anulada"
+      ],
+      "title": "Estado",
+      "type": "string"
+    },
+    "grupo_id": {
+      "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Grupo Id",
+      "type": "string"
+    },
+    "hasta_sesion_orden": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "EXCLUSIVO; None = abierta.",
+      "title": "Hasta Sesion Orden"
+    },
+    "membresia_id": {
+      "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Membresia Id",
+      "type": "string"
+    },
+    "personaje_id": {
+      "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Personaje Id",
+      "type": "string"
+    },
+    "registrada_en": {
+      "format": "date-time",
+      "title": "Registrada En",
+      "type": "string"
+    },
+    "registrada_por": {
+      "minLength": 1,
+      "title": "Registrada Por",
+      "type": "string"
+    },
+    "vault_id": {
+      "description": "Identidad interna y estable de la bóveda; no es el nombre de un juego ni de una obra.",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,62}$",
+      "title": "Vault Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "membresia_id",
+    "vault_id",
+    "ambito_id",
+    "grupo_id",
+    "personaje_id",
+    "desde_sesion_orden",
+    "registrada_por",
+    "registrada_en"
+  ],
+  "title": "Membresia",
+  "type": "object"
+}
