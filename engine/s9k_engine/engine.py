@@ -1635,6 +1635,10 @@ class _Ejecucion:
         # Etiqueta corta (no la frase entera, defecto 4): tipo y nombres literales de los participantes.
         nombres = list(dict.fromkeys(e.literal for _, e in b.participantes))[:3]
         etiqueta = f"{tipo.label_es} ({', '.join(nombres) if nombres else (b.texto_ext or tipo.label_es)})"
+        # Ronda 6g («militar (Roger de Flor)» de «defensa de Mesina en 1302»): el disparador literal de 2 a 6
+        # palabras nombra mejor el acontecimiento que el tipo del modelo. Una sola palabra («murió»): respaldo.
+        if b.ext_inicio is not None and 2 <= len(b.texto_ext.split()) <= 6:
+            etiqueta = " ".join(b.texto_ext.split())
         return dict(event_id=event_id, tipo=tipo, ev=ev, participantes=participantes, claims=claims, etiqueta=etiqueta,
                     lugar=lugar, tiempo=t, extremos=extremos, texto=texto, bloqueo=bloqueo)
 

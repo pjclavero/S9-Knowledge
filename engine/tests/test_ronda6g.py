@@ -87,3 +87,12 @@ def test_apartar_el_nombre_corto_no_basta_si_quedan_dos_personas():
                   ("Compañía Blanca", "ORG")], MANDO)
     assert not [c for c in lote.claims if c.predicate.label_es == "mandó"]
     assert lote.metrics.discarded_by_reason.get("cadena_incompatible") == 1
+
+
+def test_etiqueta_del_acontecimiento_es_el_disparador_literal_si_es_corto():
+    texto = "En 1150 Irene Valdés dirigió la defensa de Lugarna."
+    r = [("evento", "dirigió la defensa de Lugarna", {"tipo": "militar", "part": ["Irene Valdés"], "lugar": "Lugarna",
+                                                      "t": "En 1150", "tp": "exacta", "ti": "1150", **F})]
+    lote = _lote(texto, [], [("Irene Valdés", "PER"), ("Lugarna", "LOC")], r)
+    [ev] = [x for x in lote.entities if x.is_event]
+    assert ev.preferred_label == "dirigió la defensa de Lugarna"         # no «militar (Irene Valdés)»

@@ -37,7 +37,7 @@ from langextract.resolver import ResolverParsingError
 from s9k_contrato.comun import PrivacyClass, Usage
 from s9k_contrato.proveedores import FinishReason, GenerationRequest, GenerationResult, GenerativeModel
 
-VERSION_INSTRUCCIONES = "er8"
+VERSION_INSTRUCCIONES = "er9"
 #: Caracteres por token usados para estimar el contexto antes de llamar. Es
 #: una cota conservadora (no un tokenizador): el consumo real lo da `Usage`.
 CARACTERES_POR_TOKEN = 3.0
@@ -277,12 +277,13 @@ Extrae del texto, en una sola respuesta, las entidades, los alias y TODOS los he
 expresión con su negación), no la frase entera.
 - `entidad`: con nombre propio o identificable; `tipo` en castellano, minúsculas. No lo son cargos, gentilicios, \
 descripciones, pronombres, partículas, partes de un nombre ni sustantivos comunes sueltos. Una por nombre, nunca un tramo \
-coordinado. Las de la lista de contexto no se repiten (salvo para precisar el `tipo`).
+coordinado. Las de la lista de contexto NO se repiten: escribe solo las que falten.
 - `alias`: el texto dice que otro nombre designa a la misma entidad; `nombre`, `alias`, `ta` (alias|apodo|titulo|grafia|traduccion).
-- `afirmacion`: `s` sujeto; `o` objeto (entidad) o `v` valor; `p` predicado en castellano y específico (omítelo si es \
-igual a `extraction_text`). Con ser/estar/parecer: `p` es el atributo (profesión, cargo, nacionalidad…) y `v` su valor. \
+- `afirmacion`: `s` sujeto; `o` objeto (entidad) o `v` valor; `p` predicado, siempre: el verbo o la expresión literal \
+del texto («sirvió a»); con ser/estar/parecer, el atributo (profesión, cargo, nacionalidad…) y `v` su valor. \
 `s` es la entidad de la que trata el hecho («X, a quien eligieron General» → `s` X, `p` elegido, `v` General). \
-`s` y `o` son solo nombres completos o «@m1» de la lista; nunca «nombre|rol».
+`s` y `o` son solo nombres completos; si la entidad está en la lista, su id «@m1»; nunca «nombre|rol».
+- Cada hecho una sola vez. Las fechas y lugares de nacimiento y muerte entre paréntesis son acontecimientos.
 - Siempre `f`: polaridad (+|-), modalidad (hecho|posible|hipotetico|condicional|deseo|pregunta|prediccion), atribución \
 (narrador|personaje|fuente|documento). Lo dicho por otro: personaje o fuente, `h` hablante, `vh` verbo; un rumor o una \
 acusación nunca es del narrador.
@@ -295,6 +296,10 @@ acusación nunca es del narrador.
 _TEXTO_ER = ("Íñigo Sala, llamado el Sabio, cartógrafo nacido en Puerto Ceniza hacia el año 312, sirvió a la Hermandad del Faro. "
              "Según la cronista Lía Brun, nunca visitó Valdeluz. "
              "Si un viajero porta un salvoconducto, puede cruzar la muralla.")
+
+#: Ronda 6g (er9): biografía con paréntesis (nacimiento y muerte con lugar y año) y acontecimiento con año.
+_TEXTO_ER2 = ("Aldo Ferro (Villa Roca, 1120-Puerto Gris, 1175) fue piloto de la Liga Austral. "
+              "En 1150 dirigió la defensa de Torre Alta.")
 
 _N = {"f": "+ hecho narrador"}
 #: Sufijo de la clave de atributos (LangExtract usa «_attributes»: tokens de salida sin información).
@@ -325,6 +330,21 @@ def ejemplos(etapa: str) -> list[lx.data.ExampleData]:
                                                         "f": "- hecho fuente", "h": "@m1", "vh": "según"}),
             X("regla", "puede cruzar", attributes={"s": "viajero", "cond": "un viajero porta un salvoconducto",
                                                    "o": "la muralla", "f": "+ condicional documento"}),
+        ]), lx.data.ExampleData(text=_TEXTO_ER2, extractions=[
+            X("entidad", "Aldo Ferro", attributes={"tipo": "persona"}),
+            X("entidad", "Villa Roca", attributes={"tipo": "lugar"}),
+            X("entidad", "Puerto Gris", attributes={"tipo": "lugar"}),
+            X("entidad", "Liga Austral", attributes={"tipo": "organización"}),
+            X("entidad", "Torre Alta", attributes={"tipo": "lugar"}),
+            X("evento", "Villa Roca, 1120", attributes={"tipo": "nacimiento", "part": ["Aldo Ferro"], "lugar": "Villa Roca",
+                                                        "t": "1120", "tp": "exacta", "ti": "1120", **_N}),
+            X("evento", "Puerto Gris, 1175", attributes={"tipo": "muerte", "part": ["Aldo Ferro"], "lugar": "Puerto Gris",
+                                                         "t": "1175", "tp": "exacta", "ti": "1175", **_N}),
+            X("afirmacion", "piloto", attributes={"s": "Aldo Ferro", "p": "profesión", "v": "piloto", **_N}),
+            X("afirmacion", "de la Liga Austral", attributes={"s": "Aldo Ferro", "p": "miembro de", "o": "Liga Austral", **_N}),
+            X("evento", "dirigió la defensa", attributes={"tipo": "defensa", "part": ["Aldo Ferro|dirigió"],
+                                                          "lugar": "Torre Alta", "t": "En 1150", "tp": "exacta",
+                                                          "ti": "1150", **_N}),
         ])]
     raise ValueError(f"etapa retirada: {etapa} (ronda 6d: solo la llamada única ER)")
 

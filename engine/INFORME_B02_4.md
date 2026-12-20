@@ -722,3 +722,14 @@ La salida no se gastaba en entidades: los hechos se perdían en el motor.
 - **Dos valores distintos del mismo atributo** («caballero templario», «caudillo mercenario
   italiano») se fundían en uno porque la clave lógica del contrato excluye `original_text`. El motor
   ya los separa; el contrato queda como propuesta.
+
+### Instrucciones `er9` y etiqueta del acontecimiento (decisión del organizador)
+
+- Cada hecho una sola vez; las entidades de la lista de contexto no se repiten (sin excepción).
+- `p` siempre: el verbo o la expresión literal; con ser/estar/parecer, el nombre del atributo.
+  Extremo de la lista: su id «@mN».
+- Segundo ejemplo inventado: biografía con paréntesis (nacimiento y muerte con lugar y año) y un
+  acontecimiento con año.
+- La etiqueta del acontecimiento es el disparador literal si tiene de 2 a 6 palabras; si es una
+  sola palabra («murió»), «tipo (participantes)» como antes.
+- Sin medir con Qwen: el efecto en tokens y en hechos extraídos queda pendiente de una corrida real.
