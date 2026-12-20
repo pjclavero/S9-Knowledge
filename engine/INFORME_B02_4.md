@@ -704,3 +704,21 @@ de la grabación reproduce los cinco lotes grabados de forma exacta):
   ejecutor agotado antes de la llamada del segundo fragmento y de la verificación del primero. Ese
   fragmento se registró como fallido y el otro quedó pendiente sin publicar nada, como está
   previsto. La incidencia lleva ahora el detalle del fallo de la pasada.
+
+## Ronda 6g — dónde se perdían los hechos de una biografía real (ER, un fragmento)
+
+La respuesta grabada (1221 tokens, `stop`) traía 18 afirmaciones (3 repetidas), 1 acontecimiento
+fechado, 1 alias y 7 entidades. Las entidades eran el 11 % de la salida; las repeticiones, el 12 %.
+La salida no se gastaba en entidades: los hechos se perdían en el motor.
+
+- **Cadena con nombre corto** («Roger de Flor … Roger … Roger»): se descartaba entera por unir dos
+  nombres distintos sin alias y, con ella, nueve hechos con el sujeto omitido. Ahora el nombre corto
+  se aparta (sigue sin publicarse, `posible_duplicado`) y la cadena sirve para el nombre completo.
+  No se aparta si la cadena contiene un título con nombre propio en aposición («el emperador
+  Federico II», «el rey Federico II de Sicilia»): es otra identidad posible y la cadena se descarta
+  entera, como antes. Tampoco se aparta si quedan dos personas distintas.
+- **Alias con el sujeto omitido** y dos menciones del mismo nombre en la cadena: se ata al
+  antecedente más cercano.
+- **Dos valores distintos del mismo atributo** («caballero templario», «caudillo mercenario
+  italiano») se fundían en uno porque la clave lógica del contrato excluye `original_text`. El motor
+  ya los separa; el contrato queda como propuesta.
