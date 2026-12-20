@@ -24,7 +24,7 @@
     },
     "correction_id": {
       "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
-      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
       "title": "Correction Id",
       "type": "string"
     },
@@ -54,7 +54,7 @@
     "target_ids": {
       "items": {
         "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
-        "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+        "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
         "type": "string"
       },
       "minItems": 1,
@@ -65,7 +65,7 @@
       "anyOf": [
         {
           "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
-          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
           "type": "string"
         },
         {

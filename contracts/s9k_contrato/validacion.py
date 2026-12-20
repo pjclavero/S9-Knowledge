@@ -14,14 +14,16 @@ from typing import Any, Iterable, Mapping
 
 from pydantic import ValidationError
 
-from .comun import TemporalValue
+from .comun import NivelVisibilidad, TemporalValue, TipoElemento, comparar_restriccion
 from .conocimiento import (
     BatchOutcome,
     ClaimStatus,
     DecidedBy,
     Decision,
     Entity,
+    IdentityOp,
     KnowledgeBatch,
+    RestriccionPropuesta,
     SupportMethod,
     SupportVerdict,
     es_publicable,
@@ -56,8 +58,17 @@ def comprobar_version(schema_version: str) -> list[Violacion]:
     return []
 
 
+#: Códigos 1.2.0 que un DTO declara en su mensaje y que la carga conserva (en vez de ESQUEMA_INVALIDO).
+_CODIGOS_DE_DTO = (C.CLASIFICACION_INVALIDA, C.REVELACION_INDEBIDA)
+
+
+def _codigo_de_error(msg: str) -> C:
+    return next((c for c in _CODIGOS_DE_DTO if f"{c.value}:" in msg), C.ESQUEMA_INVALIDO)
+
+
 def cargar_lote(datos: Any) -> KnowledgeBatch:
-    """Valida versión y esquema; lanza ContratoInvalido con VERSION_INCOMPATIBLE o ESQUEMA_INVALIDO."""
+    """Valida versión y esquema; lanza ContratoInvalido con VERSION_INCOMPATIBLE, ESQUEMA_INVALIDO
+    o, para las reglas 1.2.0 que viven en un DTO, CLASIFICACION_INVALIDA o REVELACION_INDEBIDA."""
     if isinstance(datos, dict) and isinstance(datos.get("schema_version"), str):
         v = comprobar_version(datos["schema_version"])
         if v:
@@ -65,16 +76,21 @@ def cargar_lote(datos: Any) -> KnowledgeBatch:
     try:
         return KnowledgeBatch.model_validate(datos)
     except ValidationError as e:
-        raise ContratoInvalido([violacion(C.ESQUEMA_INVALIDO, ".".join(map(str, err["loc"])) or "lote", err["msg"])
-                                for err in e.errors()]) from e
+        raise ContratoInvalido([violacion(_codigo_de_error(err["msg"]), ".".join(map(str, err["loc"])) or "lote",
+                                          err["msg"]) for err in e.errors()]) from e
 
 
 def _tiempos(b: KnowledgeBatch) -> Iterable[tuple[str, TemporalValue]]:
     for i, c in enumerate(b.claims):
         if c.valid_time:
             yield f"claims[{i}].valid_time", c.valid_time
+        if c.vigencia:
+            yield f"claims[{i}].vigencia", c.vigencia
         if c.object_value and c.object_value.temporal:
             yield f"claims[{i}].object_value.temporal", c.object_value.temporal
+        for j, q in enumerate(c.qualifiers):
+            if q.value and q.value.temporal:
+                yield f"claims[{i}].qualifiers[{j}].value.temporal", q.value.temporal
     for i, ev in enumerate(b.events):
         if ev.time:
             yield f"events[{i}].time", ev.time
@@ -89,7 +105,27 @@ def _ids_del_lote(b: KnowledgeBatch) -> list[tuple[str, str]]:
     pares += [(f"identity_operations[{i}]", o.op_id) for i, o in enumerate(b.identity_operations)]
     pares += [(f"contradictions[{i}]", c.contradiction_id) for i, c in enumerate(b.contradictions)]
     pares += [(f"issues[{i}]", c.issue_id) for i, c in enumerate(b.issues)]
+    pares += [(f"revelaciones_propuestas[{i}]", p.proposal_id) for i, p in enumerate(b.revelaciones_propuestas)]
     return pares
+
+
+def _restricciones(b: KnowledgeBatch) -> Iterable[tuple[str, RestriccionPropuesta, list[str]]]:
+    """(ruta, restricción propuesta, evidencias que sustentan el elemento)."""
+    for i, e in enumerate(b.entities):
+        if e.restriccion_propuesta:
+            yield f"entities[{i}]", e.restriccion_propuesta, e.evidence_ids
+        for j, a in enumerate(e.aliases):
+            if a.restriccion_propuesta:
+                yield f"entities[{i}].aliases[{j}]", a.restriccion_propuesta, a.evidence_ids
+    for i, c in enumerate(b.claims):
+        if c.restriccion_propuesta:
+            yield f"claims[{i}]", c.restriccion_propuesta, c.evidence_ids
+    for i, ev in enumerate(b.events):
+        if ev.restriccion_propuesta:
+            yield f"events[{i}]", ev.restriccion_propuesta, ev.evidence_ids
+    for i, o in enumerate(b.identity_operations):
+        if o.restriccion_propuesta:
+            yield f"identity_operations[{i}]", o.restriccion_propuesta, o.evidence_ids
 
 
 def _referencias(b: KnowledgeBatch) -> Iterable[tuple[str, str]]:
@@ -98,17 +134,28 @@ def _referencias(b: KnowledgeBatch) -> Iterable[tuple[str, str]]:
         for x in [m.chunk_id, m.entity_id, m.region_id, *m.candidate_entity_ids]:
             if x:
                 yield f"mentions[{i}]", x
+    if b.ambito is not None:
+        for x in [b.ambito.ambito_id, *b.ambito.cadena]:
+            yield "ambito", x
     for i, e in enumerate(b.entities):
-        for x in e.mention_ids + e.evidence_ids + [y for a in e.aliases for y in a.evidence_ids]:
+        for x in e.mention_ids + e.evidence_ids + e.description_evidence_ids + [y for a in e.aliases for y in a.evidence_ids]:
             yield f"entities[{i}]", x
     for i, o in enumerate(b.identity_operations):
         for x in o.entity_ids + o.result_entity_ids + o.mention_ids + o.evidence_ids:
             yield f"identity_operations[{i}]", x
     for i, c in enumerate(b.claims):
         for x in [c.subject_id, c.object_entity_id, c.attribution.speaker_entity_id if c.attribution else None,
-                  *c.evidence_ids, *c.contradicts]:
+                  *c.evidence_ids, *c.contradicts, *[q.entity_id for q in c.qualifiers]]:
             if x:
                 yield f"claims[{i}]", x
+    for ruta, r, _ in _restricciones(b):
+        for x in r.evidence_ids:
+            yield f"{ruta}.restriccion_propuesta", x
+    for i, p in enumerate(b.revelaciones_propuestas):
+        for x in [*[e.id for e in p.elementos], p.destinatario.entity_id, p.destinatario.grupo_id, p.session_id,
+                  *p.evidence_ids]:
+            if x:
+                yield f"revelaciones_propuestas[{i}]", x
     for i, ev in enumerate(b.events):
         for x in [ev.event_id, ev.place_entity_id, *ev.claim_ids, *ev.evidence_ids,
                   *[p.entity_id for p in ev.participants], *[p.claim_id for p in ev.participants]]:
@@ -126,8 +173,9 @@ def _referencias(b: KnowledgeBatch) -> Iterable[tuple[str, str]]:
             if x:
                 yield f"issues[{i}]", x
     for ruta, t in _tiempos(b):
-        if t.relative_to_id:
-            yield f"{ruta}.relative_to_id", t.relative_to_id
+        for campo in ("relative_to_id", "period_entity_id", "session_id"):
+            if getattr(t, campo):
+                yield f"{ruta}.{campo}", getattr(t, campo)
     for lista in (b.chunk_ids_processed, b.chunk_ids_pending, b.chunk_ids_failed,
                   b.referenced_entity_ids, b.referenced_chunk_ids):
         for x in lista:
@@ -185,6 +233,8 @@ def validar_lote(batch: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None
                                    f"{mid} no está resuelta a esta entidad"))
         for ev in e.evidence_ids + [x for a in e.aliases for x in a.evidence_ids]:
             ref(f"entities[{i}].evidence_ids", ev, evidencias)
+        for ev in e.description_evidence_ids:
+            ref(f"entities[{i}].description_evidence_ids", ev, set(e.evidence_ids))
     for mid, ents in duenos.items():
         if len(ents) > 1:
             v.append(violacion(C.RESOLUCION_INCOHERENTE, "entities.mention_ids", f"{mid} pertenece a varias entidades"))
@@ -204,8 +254,23 @@ def validar_lote(batch: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None
             ref(f"claims[{i}].evidence_ids", ev, evidencias)
         for x in c.contradicts:
             ref(f"claims[{i}].contradicts", x, afirmaciones)
+        for j, q in enumerate(c.qualifiers):
+            ref(f"claims[{i}].qualifiers[{j}].entity_id", q.entity_id, conocidas)
+    for ruta, r, _ in _restricciones(b):
+        for x in r.evidence_ids:
+            ref(f"{ruta}.restriccion_propuesta.evidence_ids", x, evidencias)
+    for i, p in enumerate(b.revelaciones_propuestas):
+        for x in p.evidence_ids:
+            ref(f"revelaciones_propuestas[{i}].evidence_ids", x, evidencias)
+        ref(f"revelaciones_propuestas[{i}].destinatario.entity_id", p.destinatario.entity_id, conocidas)
+        for j, e in enumerate(p.elementos):
+            if e.tipo in (TipoElemento.entidad, TipoElemento.nombre, TipoElemento.alias, TipoElemento.descripcion):
+                ref(f"revelaciones_propuestas[{i}].elementos[{j}]", e.id, conocidas)
+            elif e.tipo == TipoElemento.evidencia:
+                ref(f"revelaciones_propuestas[{i}].elementos[{j}]", e.id, evidencias)
     for ruta, t in _tiempos(b):
         ref(f"{ruta}.relative_to_id", t.relative_to_id, set(afirmaciones) | eventos)
+        ref(f"{ruta}.period_entity_id", t.period_entity_id, conocidas)
     for i, e in enumerate(b.evidences):
         ref(f"evidences[{i}].chunk_id", e.chunk_id, fragmentos_evidencia)
     for i, ev in enumerate(b.events):
@@ -293,6 +358,11 @@ def validar_lote(batch: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None
     for i, o in enumerate(b.identity_operations):
         if o.decision.decided_by == DecidedBy.motor:
             publicable(f"identity_operations[{i}]", o.decision, o.evidence_ids)
+    # 1.2.0: el motor identifica y propone revelaciones; nunca las concede.
+    for i, p in enumerate(b.revelaciones_propuestas):
+        if p.decision.auto_accepted or p.decision.decided_by == DecidedBy.humano:
+            v.append(violacion(C.REVELACION_INDEBIDA, f"revelaciones_propuestas[{i}].decision",
+                               "una propuesta del motor no está aceptada ni decidida por una persona"))
 
     # 6. Integridad de extremos: un hecho publicable solo apunta a entidades publicables o ya publicadas.
     def extremo_ok(eid: str | None) -> bool:
@@ -349,7 +419,112 @@ def validar_lote(batch: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None
         v.append(violacion(C.ESTADO_INCOHERENTE, "metrics", "los contadores no coinciden con las listas de fragmentos"))
     if m.chunks_received != m.chunks_processed + m.chunks_pending + m.chunks_failed:
         v.append(violacion(C.ESTADO_INCOHERENTE, "metrics", "fragmentos recibidos sin contabilizar"))
+
+    # 9-12. Reglas 1.2.0: temporalidad, ámbito, visibilidad propuesta y equivalencias.
+    _temporalidad(b, chunks, v)
+    _equivalencias(b, chunks, evidencias, entidades, v)
+    if chunks is not None:
+        _ambito(b, chunks, v)
+        _visibilidad_propuesta(b, chunks, evidencias, v)
     return v
+
+
+# ----------------------------------------------------------------- 1.2.0
+_ISO = re.compile(r"^-?\d{4}(-\d{2}(-\d{2})?)?$")
+
+
+def _nivel_de(ch: SourceChunk) -> NivelVisibilidad:
+    """Clasificación de un fragmento; sin declarar = pendiente_clasificacion (§5.2)."""
+    n = getattr(ch, "visibilidad_documental", None)   # SourceChunk (fuente.py, B, 1.2.0)
+    return NivelVisibilidad.pendiente_clasificacion if n is None else NivelVisibilidad(n)
+
+
+def _ambito_de(ch: SourceChunk) -> str | None:
+    a = getattr(ch, "ambito", None)
+    return a.ambito_id if a is not None else None
+
+
+def _temporalidad(b: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None, v: list[Violacion]) -> None:
+    """§3.1: expresión original obligatoria y ninguna fecha que sea la de ingesta sin estar en el texto."""
+    ingesta = {b.created_at.date().isoformat()}
+    if chunks is not None:
+        ingesta |= {c.created_at.date().isoformat() for cid, c in chunks.items()
+                    if cid in set(b.chunk_ids_processed) | set(b.chunk_ids_pending) | set(b.chunk_ids_failed)
+                    and getattr(c, "created_at", None) is not None}
+    for ruta, t in _tiempos(b):
+        if t.precision.value != "desconocida" and not t.original_text:
+            v.append(violacion(C.TIEMPO_SIN_EXPRESION_ORIGINAL, ruta))
+        for campo in ("start", "end"):
+            valor = (getattr(t, campo) or "").strip()
+            if not _ISO.match(valor):
+                continue
+            n = len(valor.lstrip("-"))          # granularidad del valor: año, año-mes o fecha
+            if any(f.startswith("-") is valor.startswith("-") and f[:n] == valor.lstrip("-")[:n] for f in ingesta) \
+                    and not any(d in (t.original_text or "") for d in re.findall(r"\d+", valor)):
+                v.append(violacion(C.TIEMPO_DE_INGESTA, f"{ruta}.{campo}", valor))
+
+
+def _ambito(b: KnowledgeBatch, chunks: Mapping[str, SourceChunk], v: list[Violacion]) -> None:
+    """§5.2-§5.3: un lote = un ámbito; el contexto previo, solo de la cadena y nunca más restrictivo."""
+    propio = b.ambito.ambito_id if b.ambito is not None else None
+    cadena = {propio, *(b.ambito.cadena if b.ambito is not None else [])}
+    lote = [chunks[c] for c in [*b.chunk_ids_processed, *b.chunk_ids_pending, *b.chunk_ids_failed] if c in chunks]
+    for ch in lote:
+        if _ambito_de(ch) != propio:
+            v.append(violacion(C.AISLAMIENTO_AMBITO, f"chunks[{ch.chunk_id}]", f"{_ambito_de(ch)} != {propio}"))
+    niveles = [_nivel_de(ch) for ch in lote]
+    for cid in b.referenced_chunk_ids:
+        ch = chunks.get(cid)
+        if ch is None:
+            continue                            # la falta del fragmento ya la señala el anclaje
+        if _ambito_de(ch) not in cadena:
+            v.append(violacion(C.AISLAMIENTO_AMBITO, f"referenced_chunk_ids[{cid}]", str(_ambito_de(ch))))
+        previo = _nivel_de(ch)
+        if any(comparar_restriccion(previo, n) not in ("menor", "igual") for n in niveles):
+            v.append(violacion(C.VISIBILIDAD_AMPLIADA, f"referenced_chunk_ids[{cid}]",
+                               f"contexto {previo.value} más restrictivo o incomparable con el lote"))
+
+
+def _niveles_de(ids: list[str], evidencias: Mapping, chunks: Mapping[str, SourceChunk]) -> list[NivelVisibilidad]:
+    return [_nivel_de(chunks[evidencias[x].chunk_id]) for x in ids
+            if x in evidencias and evidencias[x].chunk_id in chunks]
+
+
+def _visibilidad_propuesta(b: KnowledgeBatch, chunks: Mapping[str, SourceChunk], evidencias: Mapping,
+                           v: list[Violacion]) -> None:
+    """§5.5: una restricción propuesta solo restringe. Basta con que restrinja alguna de las fuentes
+    que sustentan el elemento (su audiencia queda dentro de la de esa fuente); menos restrictiva que
+    todas, o incomparable, es VISIBILIDAD_AMPLIADA."""
+    for ruta, r, evs in _restricciones(b):
+        fuentes = _niveles_de(evs or r.evidence_ids, evidencias, chunks)
+        if fuentes and not any(comparar_restriccion(r.nivel, f) in ("igual", "mayor") for f in fuentes):
+            v.append(violacion(C.VISIBILIDAD_AMPLIADA, f"{ruta}.restriccion_propuesta",
+                               f"{r.nivel.value} frente a {sorted({f.value for f in fuentes})}"))
+
+
+def _equivalencias(b: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None, evidencias: Mapping,
+                   entidades: Mapping[str, Entity], v: list[Violacion]) -> None:
+    """§5.3: una equivalencia no coexiste con la fusión del mismo par, y una fusión sustentada solo por
+    evidencias más restrictivas (o incomparables) que las de alguna entidad fusionada se propone como
+    equivalencia: fusionar revelaría la identidad oculta a quien ve esa entidad."""
+    pares_eq = {frozenset(o.entity_ids) for o in b.identity_operations if o.op == IdentityOp.equivalencia}
+    for i, o in enumerate(b.identity_operations):
+        if o.op != IdentityOp.fusionar:
+            continue
+        ids = set(o.entity_ids)
+        if any(p <= ids for p in pares_eq):
+            v.append(violacion(C.EQUIVALENCIA_EXPUESTA, f"identity_operations[{i}]",
+                               "fusión y equivalencia del mismo par en el lote"))
+        if chunks is None or o.decision.decided_by != DecidedBy.motor:
+            continue
+        apoyo = _niveles_de(o.evidence_ids, evidencias, chunks)
+        for eid in o.entity_ids:
+            e = entidades.get(eid)
+            propios = _niveles_de(e.evidence_ids, evidencias, chunks) if e is not None else []
+            if apoyo and propios and not any(comparar_restriccion(a, p) in ("menor", "igual")
+                                             for a in apoyo for p in propios):
+                v.append(violacion(C.EQUIVALENCIA_EXPUESTA, f"identity_operations[{i}]",
+                                   f"el apoyo de la fusión es más restrictivo que las evidencias de {eid}"))
 
 
 def _verificacion_independiente(b: KnowledgeBatch, evidence_id: str, modelo_vision: str | None,
