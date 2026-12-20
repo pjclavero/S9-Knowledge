@@ -582,6 +582,9 @@ def _main(argv: list[str] | None = None) -> int:
                                                        libro=a.presupuesto_libro)
     provs, configs = _proveedores(a, traza, presupuesto, respuestas)
 
+    ventana_reserva = int(os.environ["S9K_VENTANA_MAX"]) if os.environ.get("S9K_VENTANA_MAX") else None
+    if ventana_reserva and a.max_caracteres > ventana_reserva:
+        a.max_caracteres = ventana_reserva     # ningún fragmento mayor que la ventana medida
     documentos = []
     for spec in a.documento:
         rel, sep, fichero = spec.partition("=")
@@ -591,7 +594,8 @@ def _main(argv: list[str] | None = None) -> int:
         documentos.append((rel, datos, sha256_de(datos)))
     priv = PrivacyClass(a.privacidad)
     config_publica = {"modo": "simulado" if a.simulado else "real", "num_ctx": NUM_CTX, "keep_alive": a.keep_alive,
-                      "modelo": configs[0].model, "max_caracteres": a.max_caracteres, "max_salida_tokens": a.max_salida_tokens,
+                      "modelo": configs[0].model, "max_caracteres": a.max_caracteres, "ventana_reserva": ventana_reserva,
+                      "max_salida_tokens": a.max_salida_tokens,
                       "registrar": a.registrar, "un_lote": a.un_lote, "motor": a.motor, "idioma": a.idioma,
                       "privacidad": priv.value, "embeddings": "e5-local" if provs.embeddings is not None else None,
                       "ocr": None if a.sin_ocr else {"idiomas": a.ocr_idiomas or a.idioma}}
@@ -621,6 +625,8 @@ def _main(argv: list[str] | None = None) -> int:
     obs.traza = traza
     obs.textos = {c.text: c.chunk_id for c in todos}
     opciones = {"hilos": a.hilos} if a.hilos else {}
+    if ventana_reserva:   # la reserva del coordinador fija la ventana lingüística (pico dentro de la reserva)
+        opciones["max_caracteres_ventana"] = ventana_reserva
     motor = cargar_motor(a.motor, **opciones)
     obs.instrumentar(motor)
     lookup = BusquedaCandidatos(provs.embeddings, filtrar_privacidad=provs.externos_activos)

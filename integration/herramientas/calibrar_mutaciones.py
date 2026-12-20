@@ -5,7 +5,9 @@ mutación cada vez sobre la copia (el árbol del repositorio no se toca), ejecut
 solo las pruebas que deben detectarla y exige que se pongan rojas. La línea
 base (sin mutación) debe estar verde. Uso:
 
-    python integration/herramientas/calibrar_mutaciones.py
+    python integration/herramientas/calibrar_mutaciones.py [PREFIJO …]
+
+Con prefijos (p. ej. `K`) solo se aplican las mutaciones cuyo id empieza por ellos.
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ T_OCR = "tests/test_ocr.py"
 T_ORD = "tests/test_orden_lectura.py"
 T_PROV = "tests/test_proveedores_evaluacion.py"
 T_REAN = "tests/test_reanudacion.py"
+T_REC = "tests/test_recursos.py"
 
 # La regla «sin caída automática a externos» vive en ProveedorTrazado (P4); el
 # filtro equivalente de construir_proveedores solo anota y evita instanciar: su
@@ -136,6 +139,30 @@ MUTACIONES = [
      "priority=200, allows_private_data=False,", "priority=200, allows_private_data=True,", T_PROV),
     ("V6", "la clave de la V3 va al almacén cifrado, no a la configuración", "importacion_v3.py",
      "\"modelos_revision\": modelos,", "\"modelos_revision\": modelos, \"clave\": e.get(\"S9K_NVIDIA_API_KEY\"),", T_PROV),
+    # Coordinador de recursos y proceso único de modelos (orden del propietario del 20-12, §4)
+    ("K1", "no se supera la capacidad de las tareas pesadas", "recursos.py",
+     '        if sum(r.mib for r in e["reservas"]) + x.mib > self.capacidad_mib:\n            return False\n', "", T_REC),
+    ("K2", "lo que las reservas vivas aún pueden crecer se descuenta", "recursos.py",
+     "        crecimiento = sum(max(0, r.mib - self.rss([p for p, _ in r.procesos])) for r in e[\"reservas\"])",
+     "        crecimiento = 0", T_REC),
+    ("K3", "la memoria real (MemAvailable) decide la admisión", "recursos.py",
+     "        return self.memoria() - crecimiento - self.margen_mib >= x.mib", "        return True", T_REC),
+    ("K4", "la reserva de un proceso muerto se libera sola", "recursos.py",
+     '        e["reservas"] = [x for x in e["reservas"] if self._viva(x)]\n', "", T_REC),
+    ("K5", "una petición en cola de un proceso muerto no bloquea", "recursos.py",
+     '        e["cola"] = [x for x in e["cola"] if self._viva(x)]\n', "", T_REC),
+    ("K6", "la reserva se libera si el trabajo falla", "recursos.py",
+     "            yield t\n        finally:\n            self.liberar(t)", "            yield t\n        finally:\n            pass", T_REC),
+    ("K7", "sin inanición: pasado el plazo nadie adelanta a la primera", "recursos.py",
+     "            if mia is not cabeza and self.reloj() - cabeza.desde >= self.max_adelanto_s:", "            if False:", T_REC),
+    ("K8", "una reserva que nunca cabe se rechaza al pedirla", "recursos.py",
+     "        if mib > self.capacidad_mib:\n", "        if False:\n", T_REC),
+    ("K9", "el hijo muere con el envoltorio", "recursos.py",
+     '        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGKILL)   # PR_SET_PDEATHSIG', "        pass", T_REC),
+    ("K11", "los modelos se cargan una sola vez", "servicio_modelos.py",
+     "        if self._modelos is None:", "        if True:", T_REC),
+    ("K12", "el proceso de modelos ocioso cede la memoria a quien espera", "servicio_modelos.py",
+     "                    if ocioso >= self.ceder_s and self.coordinador.hay_espera_bloqueada(ticket):", "                    if False:", T_REC),
     ("C3", "la continuación reutiliza las respuestas terminadas", "trazas.py",
      "            if previa is not None:   # continuación: ni llamada ni presupuesto", "            if False:", T_REAN),
     ("C4", "una respuesta cortada no se guarda en el punto de control", "trazas.py",
@@ -159,16 +186,18 @@ def _pytest(dest: Path, prueba: str) -> int:
 
 
 def main() -> int:
+    prefijos = tuple(sys.argv[1:])
+    mutaciones = [m for m in MUTACIONES if not prefijos or m[0].startswith(prefijos)]
     fallos = 0
     with tempfile.TemporaryDirectory(prefix="mut-b-") as tmp:
         base = Path(tmp) / "base"
         for d in ("integration", "contracts"):
             shutil.copytree(RAIZ / d, base / d, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
-        for prueba in sorted({m[5] for m in MUTACIONES}):
+        for prueba in sorted({m[5] for m in mutaciones}):
             rc = _pytest(base, prueba)
             print(f"BASE {prueba}: rc={rc} {'OK' if rc == 0 else 'FALLO (la base debe estar verde)'}")
             fallos += rc != 0
-        for mid, garantia, fichero, orig, mut, prueba in MUTACIONES:
+        for mid, garantia, fichero, orig, mut, prueba in mutaciones:
             dest = Path(tmp) / mid
             shutil.copytree(base, dest)
             f = dest / "integration" / "s9k_integracion" / fichero

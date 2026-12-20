@@ -361,3 +361,94 @@ pycparser==3.12
 3. La referencia independiente de poppler no es un gold. Una medida de orden con un gold de lectura humana la tendría que hacer quien evalúa (B-evaluación), sin el material reservado.
 4. Trudvang p. 248: el CER del OCR (0,47, recall 0,83) es de reconocimiento de letra pequeña, no de orden. Si importa, pide 400 ppp en esas páginas.
 5. El motor `4647021` de A sigue sin exportar en la máquina de pruebas (igual que en la ronda 3).
+
+## Ronda 5: procedencia del extractor, continuación de trabajos y coordinador de recursos
+
+### R5.1 Procedencia del extractor
+
+`DocumentoLeido.extractor = "orden-lectura-v1"` cuando el texto se ordenó por cajas (PDF con `pdftotext -bbox-layout`, OCR o imagen). Cada `SourceChunk` lo declara en `chunking_version`, por ejemplo `b-parrafos-ocr-v1+orden-lectura-v1`. El texto plano sigue como `b-parrafos-v1`, porque conserva el orden del fichero. El manifiesto de la comprobación registra `extractor` y `chunking_version` por documento. No hace falta cambiar el contrato. Mutación R14.
+
+### R5.2 Continuar un trabajo interrumpido
+
+La caché de respuestas de A vive en el proceso del motor; tras un `kill`, se pierde. B añade:
+
+- **Punto de control** (`--reanudacion DIR`, `RespuestasPersistentes`): guarda en disco cada respuesta terminada (`stop`, no vacía). La clave incluye proveedor, modelo, configuración efectiva, privacidad, límite de salida y SHA-256 de sistema, prompt y esquema. Una continuación con la misma petición la reutiliza sin llamar y sin consumir presupuesto. En la traza aparece como `reutilizada_del_punto_de_control`.
+- **Libro del presupuesto** (`--presupuesto-libro`): un único tope compartido por varias ejecuciones. El tope del libro manda y no se reinicia, aunque se pida otro.
+- **Diario de llamadas:** se escribe llamada a llamada, así que sobrevive a un `kill -9`.
+
+Ensayo `--simulado`: se interrumpe con `kill -9` tras la 4.ª pasada E y se repite la misma orden. Resultado: 15 llamadas reutilizadas, 18 nuevas y estado `completo`. Mutaciones C3-C6.
+
+### R5.3 Coordinador de recursos del producto (orden del propietario del 20-12, §4)
+
+`s9k_integracion/recursos.py` sustituye `flock pesado.lock` por una cola con reservas de memoria por tipo de tarea. Se usa en procesos en segundo plano (worker) y desde la línea de órdenes (`python -m s9k_integracion.recursos ejecutar --tipo evaluacion -- <orden>`).
+
+**Admisión.** Hacen falta las dos condiciones:
+
+1. Suma de las reservas vivas más la nueva ≤ capacidad de las tareas pesadas.
+2. `MemAvailable` − lo que las reservas vivas aún pueden crecer (reserva − RSS actual) − margen ≥ reserva nueva.
+
+Una petición que nunca cabría se rechaza al pedirla (`ReservaImposible`): no espera para siempre ni termina en OOM.
+
+**Cola.** Se atiende por orden de llegada. Se puede adelantar a la primera mientras lleve menos de `max_adelanto_s` (300 s) esperando; después no la adelanta nadie, así que no hay inanición.
+
+**Liberación.** Cada reserva pertenece a procesos concretos (pid + instante de arranque). Si mueren (fallo, `kill -9`, OOM), la reserva y las peticiones en cola se retiran en la siguiente consulta. El envoltorio de línea de órdenes mata a su hijo si él muere (`PR_SET_PDEATHSIG`).
+
+**Estado compartido.** Vive en `S9K_RECURSOS_DIR`, fuera del repositorio, protegido con `fcntl.flock`. Ficheros 0660: el directorio debe ser del grupo común del worker y de los equipos, con setgid.
+
+**Proceso único de modelos** (`servicio_modelos.py`):
+
+- pide la reserva `modelos` y carga una sola vez el motor de A (con Stanza y correferencia dentro) y los embeddings de Sentence Transformers;
+- atiende las peticiones de una en una por un socket Unix (subdirectorio 0700);
+- se cierra tras `inactividad_s`, o antes (`ceder_s`) si está ocioso y hay en cola una tarea que no cabe mientras él exista;
+- la fábrica del producto (`fabrica_producto`) fija `max_caracteres_ventana` = ventana de la reserva y rechaza fragmentos mayores;
+- la comprobación B5 respeta `S9K_VENTANA_MAX`, que el envoltorio pone según el tipo.
+
+**Reservas por tipo (MiB).** Las cifras con Stanza son medidas, salvo donde se indica:
+
+| Tipo | Reserva | Ventana | Base |
+|---|---:|---:|---|
+| modelos / stanza_coref / evaluacion / pruebas_modelos | 4800 | 1200 | pico medido de 4640 con 1118 caracteres y de 4878 con 1712 (motor 5bfbcab, máquina de pruebas de B); A midió unos 5,8 GB con unos 1800 y unos 7,2 GB con unos 3500. **El valor de 1200 → 4800 está por confirmar con una medición.** |
+| sentence_transformers | 768 | — | e5-small y torch |
+| ocr | 640 | — | Tesseract con 2 procesos |
+| ingesta | 256 | — | picos de lectura fuera del proceso de modelos |
+| pruebas | 512 | — | suite sin modelos |
+
+**Presupuesto de la máquina (8 GB sin swap; objetivo ≤ 7300 MiB):**
+
+| Partida | MiB | Nota |
+|---|---:|---|
+| Sistema y servicios base | 600 | medido: 1424 usados en reposo − Neo4j (~750) − visor (~100) |
+| Neo4j (`mem_limit`) | **1280 propuesto** | hoy 2048 (heap 512m/1g + pagecache 256m), uso medido ~750. Propuesta: heap 512m/640m. **Pendiente de autorización**: es configuración de Neo4j |
+| Visor | 128 | uso ~100 |
+| Worker (orquestación, sin modelos) | 384 | |
+| Tareas pesadas (capacidad del coordinador) | 4908 | una reserva de modelos (4800) a la vez; OCR e ingesta esperan a que el proceso de modelos ceda |
+| **Total** | **7300** | quedan 580 hasta 7880 |
+
+Con Neo4j a 2048, la capacidad baja a 4140 y la reserva de modelos no cabe. El coordinador la rechaza al pedirla (lo prueba la prueba de «reserva imposible»). Stanza con correferencia y Neo4j a su límite actual no caben juntos en 7,3 GB: hay que reducir el límite de Neo4j o la ventana, o prescindir de la correferencia (decisión de A). **No se ha tocado nada de producción.**
+
+**Límites systemd propuestos para el worker del producto nuevo.** Los de la release V3 instalada no se tocan.
+
+- `s9k-worker.service`: `MemoryHigh=320M`, `MemoryMax=384M` y sin `RLIMIT_AS`. Un límite de espacio de direcciones de 1 GB es incompatible con torch y Stanza, que reservan mucho espacio virtual sin usarlo; el límite real es el del cgroup. Lleva `Environment=S9K_RECURSOS_DIR=/run/s9-knowledge/recursos` (`RuntimeDirectory`, grupo común).
+- `s9k-modelos.service` (lo arranca el worker al encolar; se cierra solo por inactividad): `MemoryHigh=4800M` (la reserva), `MemoryMax=5120M` (si algo se escapa, muere este servicio y no la máquina), `OOMScoreAdjust=500` (antes que Neo4j) y `Restart=on-failure`.
+- Evaluaciones de los equipos: el envoltorio `recursos ejecutar`. Propuesta pendiente: lanzarlas con `systemd-run --user --scope -p MemoryMax=<reserva>` para que la reserva también se haga cumplir.
+
+**Qué ve y configura la web** (`python -m s9k_integracion.recursos estado` devuelve el JSON):
+
+- Ver: memoria disponible, reservado, capacidad y margen; reservas vivas (tipo, MiB, RSS real y antigüedad); cola (tipo, MiB y espera); tabla de reservas por tipo y presupuesto de la máquina.
+- Configurar: margen, `max_adelanto_s`, `inactividad_s` y `ceder_s` del proceso de modelos, y reservas por tipo (con aviso de que exigen medición).
+- Propuesto, no implementado: pausar la cola y cancelar una petición en cola.
+
+**Pruebas** (`tests/test_recursos.py`, 12, sin modelos):
+
+- admisión por capacidad y por memoria real, incluido el crecimiento de las reservas vivas;
+- espera y entrada automática al liberarse;
+- liberación si el bloque falla y espera máxima;
+- liberación al morir el proceso dueño (proceso real con `kill -9`) y petición en cola de un proceso muerto;
+- ausencia de inanición;
+- reserva imposible;
+- coherencia del presupuesto;
+- envoltorio de línea de órdenes matado con `kill -9`: el hijo muere y la reserva queda libre;
+- proceso de modelos: carga única, petición errónea y cesión;
+- fábrica del producto con el doble del motor: dos lotes con un solo motor.
+
+Mutaciones K1-K9, K11 y K12: todas detectadas. La K10 se descartó porque era código redundante (la liberación al caducar ya la hace el `finally` de quien solicita); se eliminó ese código.

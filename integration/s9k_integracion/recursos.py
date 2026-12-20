@@ -1,0 +1,363 @@
+"""Coordinador de recursos del producto: admisión de tareas pesadas por memoria, sin intervención humana.
+
+Desarrollo nuevo (orden del propietario del 20-12, §4). Sustituye el cerrojo manual
+(`flock pesado.lock`) por una cola con reservas de memoria declaradas por tipo de tarea:
+
+- **Reserva por tipo** (`TIPOS`): cada tarea pesada declara cuánta memoria puede llegar a usar
+  (medido, no supuesto) y, si carga Stanza, la ventana lingüística máxima con la que esa cifra
+  se cumple.
+- **Admisión** (dos condiciones, ambas necesarias):
+  1. presupuesto estático: la suma de las reservas vivas más la nueva no supera la
+     `capacidad_mib` asignada a las tareas pesadas (tabla del presupuesto de la máquina en
+     `INFORME_B02_4.md`);
+  2. memoria real: `MemAvailable` (``/proc/meminfo``) menos lo que las reservas vivas aún
+     pueden crecer (reserva − RSS actual de sus procesos) menos un margen cubre la reserva nueva.
+- **Cola sin inanición**: se admite por orden de llegada. Una tarea posterior puede adelantar
+  a la primera de la cola mientras esta lleve esperando menos de `max_adelanto_s`; pasado ese
+  tiempo nadie la adelanta, las reservas vivas terminan y entra.
+- **Liberación automática**: una reserva pertenece a procesos concretos (pid + instante de
+  arranque, para no confundir un pid reutilizado). Si todos han muerto (fallo, `kill -9`, OOM),
+  la reserva se retira en la siguiente consulta; lo mismo con una petición en cola cuyo
+  proceso ya no existe. Nadie tiene que limpiar a mano.
+- **Varios procesos**: el estado vive en un directorio (fuera del repositorio) y se modifica
+  bajo `fcntl.flock`, de modo que el worker, las evaluaciones y las comprobaciones de los
+  equipos comparten una sola cola.
+
+Uso desde línea de órdenes (sustituye a ``flock /srv/.../pesado.lock orden…``):
+
+    python -m s9k_integracion.recursos ejecutar --tipo evaluacion -- python -m s9k_integracion.comprobacion …
+    python -m s9k_integracion.recursos estado          # JSON para la web: cola, reservas y límites
+    python -m s9k_integracion.recursos tipos           # tabla de reservas
+
+Directorio por defecto: ``S9K_RECURSOS_DIR`` (obligatorio fuera de pruebas; nunca dentro del repo).
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import ctypes
+import fcntl
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Iterator, Sequence
+
+
+@dataclass(frozen=True)
+class TipoTarea:
+    reserva_mib: int
+    descripcion_es: str
+    #: Ventana lingüística máxima (caracteres) con la que la reserva se cumple; None si no carga Stanza.
+    ventana_max: int | None = None
+
+
+@dataclass(frozen=True)
+class PresupuestoMaquina:
+    """Presupuesto de memoria de la máquina del producto (8 GB, sin swap), en MiB.
+
+    Lo residente fijo (sistema, Neo4j, visor y worker) se descuenta del objetivo; lo que queda es
+    la capacidad de las tareas pesadas que admite el coordinador. Neo4j figura con su límite
+    (`mem_limit`), no con su uso: puede crecer hasta él. 1280 es la PROPUESTA (hoy 2048, uso
+    medido ~750): pendiente de autorización; con 2048 la capacidad baja a 4140 y una reserva
+    de modelos de 4800 se rechaza al pedirla (`ReservaImposible`), nunca acaba en OOM.
+    """
+
+    total: int = 7880
+    objetivo: int = 7300
+    sistema: int = 600          # medido: 1424 usados en reposo − Neo4j (~750) − visor (~100)
+    neo4j: int = 1280
+    visor: int = 128
+    worker: int = 384           # orquestación, lectura, fragmentación y escritura (sin modelos)
+
+    @property
+    def capacidad(self) -> int:
+        return self.objetivo - self.sistema - self.neo4j - self.visor - self.worker
+
+    def tabla(self) -> list[tuple[str, int]]:
+        return [("sistema y servicios base", self.sistema), ("Neo4j (mem_limit)", self.neo4j), ("visor", self.visor),
+                ("worker (sin modelos)", self.worker), ("tareas pesadas (capacidad del coordinador)", self.capacidad),
+                ("objetivo", self.objetivo), ("sin asignar hasta la memoria total", self.total - self.objetivo)]
+
+
+PRESUPUESTO = PresupuestoMaquina()
+
+#: Reservas declaradas. Con Stanza + correferencia el pico medido (`rss_pico_mib` del motor de A,
+#: máquina de pruebas del Equipo B) fue 4640 MiB con ventanas de 1118 caracteres y 4878 con 1712;
+#: A midió ~5,8 GB con ~1800 y ~7,2 GB con ~3500. 4800 con ventana 1200 es la cifra a confirmar
+#: midiendo (informe); cambiarla exige medir de nuevo.
+TIPOS: dict[str, TipoTarea] = {
+    "modelos": TipoTarea(4800, "Proceso único de modelos: Stanza con correferencia, Sentence Transformers "
+                               "y motor de A, cargados una vez", ventana_max=1200),
+    "stanza_coref": TipoTarea(4800, "Proceso suelto que carga Stanza con correferencia", ventana_max=1200),
+    "evaluacion": TipoTarea(4800, "Evaluación o comprobación que carga el motor completo", ventana_max=1200),
+    "pruebas_modelos": TipoTarea(4800, "Pruebas `-m modelos` (cargan Stanza y embeddings reales)", ventana_max=1200),
+    "sentence_transformers": TipoTarea(768, "Solo embeddings locales (multilingual-e5-small)"),
+    "ocr": TipoTarea(640, "OCR con Tesseract (2 procesos) y orden de lectura"),
+    "ingesta": TipoTarea(256, "Picos de lectura de documentos grandes fuera del proceso de modelos"),
+    "pruebas": TipoTarea(512, "Suite sin modelos"),
+}
+
+
+class ReservaImposible(ValueError):
+    """La reserva pedida no cabe nunca en la capacidad configurada: esperar sería eterno."""
+
+
+class EsperaAgotada(TimeoutError):
+    """Se superó la espera máxima pedida por quien solicitó la reserva."""
+
+
+def inicio_proceso(pid: int) -> int | None:
+    """Instante de arranque (campo 22 de /proc/<pid>/stat) o None si el proceso no existe."""
+    try:
+        datos = Path(f"/proc/{pid}/stat").read_text()
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        return None
+    campos = datos[datos.rindex(")") + 2:].split()
+    if campos[0] == "Z":     # zombi: ya no ocupa memoria
+        return None
+    return int(campos[19])
+
+
+def memoria_disponible_mib() -> int:
+    for linea in Path("/proc/meminfo").read_text().splitlines():
+        if linea.startswith("MemAvailable:"):
+            return int(linea.split()[1]) // 1024
+    raise RuntimeError("sin MemAvailable en /proc/meminfo")
+
+
+def rss_mib(pids: Sequence[int]) -> int:
+    total = 0
+    for pid in pids:
+        try:
+            for linea in Path(f"/proc/{pid}/status").read_text().splitlines():
+                if linea.startswith("VmRSS:"):
+                    total += int(linea.split()[1]) // 1024
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            pass
+    return total
+
+
+@dataclass
+class Entrada:
+    ticket: int
+    tipo: str
+    mib: int
+    procesos: list[list[int]]          # [[pid, inicio], …]
+    desde: float
+    etiqueta: str = ""
+    admitida: float | None = None
+
+
+@dataclass
+class Coordinador:
+    directorio: Path
+    capacidad_mib: int = PRESUPUESTO.capacidad
+    margen_mib: int = 384
+    max_adelanto_s: float = 300.0
+    intervalo_s: float = 2.0
+    memoria: Callable[[], int] = memoria_disponible_mib
+    rss: Callable[[Sequence[int]], int] = rss_mib
+    reloj: Callable[[], float] = time.time
+    vivo: Callable[[int, int], bool] = field(default=lambda pid, inicio: inicio_proceso(pid) == inicio)
+
+    def __post_init__(self) -> None:
+        self.directorio = Path(self.directorio)
+        self.directorio.mkdir(parents=True, exist_ok=True)
+
+    # --- estado compartido -------------------------------------------------------------
+    @contextlib.contextmanager
+    def _estado(self) -> Iterator[dict]:
+        with open(self.directorio / "cerrojo", "a+") as c:
+            with contextlib.suppress(PermissionError):
+                os.chmod(c.name, 0o660)      # cola compartida por grupo (worker y equipos)
+            fcntl.flock(c, fcntl.LOCK_EX)
+            ruta = self.directorio / "estado.json"
+            e = json.loads(ruta.read_text()) if ruta.exists() else {"siguiente": 1, "cola": [], "reservas": []}
+            e["cola"] = [Entrada(**x) for x in e["cola"]]
+            e["reservas"] = [Entrada(**x) for x in e["reservas"]]
+            self._purgar(e)
+            yield e
+            tmp = ruta.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"siguiente": e["siguiente"], "cola": [asdict(x) for x in e["cola"]],
+                                       "reservas": [asdict(x) for x in e["reservas"]]}))
+            os.chmod(tmp, 0o660)
+            tmp.replace(ruta)
+
+    def _viva(self, x: Entrada) -> bool:
+        return any(self.vivo(pid, ini) for pid, ini in x.procesos)
+
+    def _purgar(self, e: dict) -> None:
+        """Retira reservas y peticiones cuyos procesos han muerto (liberación sin intervención)."""
+        e["reservas"] = [x for x in e["reservas"] if self._viva(x)]
+        e["cola"] = [x for x in e["cola"] if self._viva(x)]
+
+    @staticmethod
+    def _proceso(pid: int | None) -> list[int]:
+        pid = pid or os.getpid()
+        ini = inicio_proceso(pid)
+        if ini is None:
+            raise ProcessLookupError(pid)
+        return [pid, ini]
+
+    # --- operaciones ---------------------------------------------------------------------
+    def solicitar(self, tipo: str, mib: int | None = None, *, pid: int | None = None, etiqueta: str = "") -> int:
+        if tipo not in TIPOS:
+            raise ValueError(f"tipo de tarea desconocido: {tipo!r}")
+        mib = int(mib if mib is not None else TIPOS[tipo].reserva_mib)
+        if mib > self.capacidad_mib:
+            raise ReservaImposible(f"{tipo}: {mib} MiB no caben nunca en la capacidad de {self.capacidad_mib} MiB")
+        with self._estado() as e:
+            t = e["siguiente"]
+            e["siguiente"] += 1
+            e["cola"].append(Entrada(t, tipo, mib, [self._proceso(pid)], self.reloj(), etiqueta))
+        return t
+
+    def _cabe(self, e: dict, x: Entrada) -> bool:
+        if sum(r.mib for r in e["reservas"]) + x.mib > self.capacidad_mib:
+            return False
+        crecimiento = sum(max(0, r.mib - self.rss([p for p, _ in r.procesos])) for r in e["reservas"])
+        return self.memoria() - crecimiento - self.margen_mib >= x.mib
+
+    def intentar(self, ticket: int) -> bool:
+        """Admite la petición si le toca y cabe. Devuelve True si queda reservada."""
+        with self._estado() as e:
+            if any(r.ticket == ticket for r in e["reservas"]):
+                return True
+            cola = sorted(e["cola"], key=lambda x: x.ticket)
+            mia = next((x for x in cola if x.ticket == ticket), None)
+            if mia is None:
+                raise KeyError(f"la petición {ticket} no está en la cola (¿su proceso murió?)")
+            cabeza = cola[0]
+            if mia is not cabeza and self.reloj() - cabeza.desde >= self.max_adelanto_s:
+                return False          # la primera lleva demasiado esperando: nadie la adelanta
+            if not self._cabe(e, mia):
+                return False
+            mia.admitida = self.reloj()
+            e["cola"] = [x for x in e["cola"] if x.ticket != ticket]
+            e["reservas"].append(mia)
+            return True
+
+    def anadir_proceso(self, ticket: int, pid: int) -> None:
+        """Un proceso hijo comparte la reserva (la reserva vive mientras viva alguno)."""
+        with self._estado() as e:
+            for x in e["reservas"] + e["cola"]:
+                if x.ticket == ticket:
+                    x.procesos.append(self._proceso(pid))
+
+    def liberar(self, ticket: int) -> None:
+        with self._estado() as e:
+            e["reservas"] = [x for x in e["reservas"] if x.ticket != ticket]
+            e["cola"] = [x for x in e["cola"] if x.ticket != ticket]
+
+    def esperar(self, ticket: int, espera_max_s: float | None = None) -> None:
+        t0 = self.reloj()
+        while not self.intentar(ticket):
+            if espera_max_s is not None and self.reloj() - t0 >= espera_max_s:
+                raise EsperaAgotada   # quien solicitó libera (los llamantes lo hacen en su finally)(f"reserva {ticket} sin admitir tras {espera_max_s} s")
+            time.sleep(self.intervalo_s)
+
+    @contextlib.contextmanager
+    def reservar(self, tipo: str, mib: int | None = None, *, espera_max_s: float | None = None,
+                 etiqueta: str = "") -> Iterator[int]:
+        """Bloque con la reserva tomada; se libera al salir, también si el bloque falla."""
+        t = self.solicitar(tipo, mib, etiqueta=etiqueta)
+        try:
+            self.esperar(t, espera_max_s)
+            yield t
+        finally:
+            self.liberar(t)
+
+    def hay_espera_bloqueada(self, ticket_propio: int) -> bool:
+        """¿Hay alguien en cola que no cabe mientras exista la reserva `ticket_propio`?"""
+        with self._estado() as e:
+            otras = {**e, "reservas": [r for r in e["reservas"] if r.ticket != ticket_propio]}
+            return any(not self._cabe(e, x) and self._cabe(otras, x) for x in e["cola"])
+
+    def estado(self) -> dict[str, Any]:
+        """Lo que la web muestra: límites, reservas vivas y cola (sin rutas ni datos de documentos)."""
+        with self._estado() as e:
+            ahora = self.reloj()
+            vivas = [{"ticket": r.ticket, "tipo": r.tipo, "reserva_mib": r.mib, "etiqueta": r.etiqueta,
+                      "rss_mib": self.rss([p for p, _ in r.procesos]), "desde_s": round(ahora - (r.admitida or r.desde), 1)}
+                     for r in e["reservas"]]
+            cola = [{"ticket": x.ticket, "tipo": x.tipo, "reserva_mib": x.mib, "etiqueta": x.etiqueta,
+                     "esperando_s": round(ahora - x.desde, 1)} for x in sorted(e["cola"], key=lambda x: x.ticket)]
+        return {"limites": {"capacidad_mib": self.capacidad_mib, "margen_mib": self.margen_mib,
+                            "max_adelanto_s": self.max_adelanto_s},
+                "memoria_disponible_mib": self.memoria(), "reservado_mib": sum(r["reserva_mib"] for r in vivas),
+                "reservas": vivas, "cola": cola, "tipos": {k: asdict(v) for k, v in TIPOS.items()}}
+
+
+def desde_entorno(**kw: Any) -> Coordinador:
+    d = os.environ.get("S9K_RECURSOS_DIR")
+    if not d:
+        raise SystemExit("S9K_RECURSOS_DIR no está definido (directorio de la cola, fuera del repositorio)")
+    for clave, var in (("capacidad_mib", "S9K_RECURSOS_CAPACIDAD_MIB"), ("margen_mib", "S9K_RECURSOS_MARGEN_MIB"),
+                       ("max_adelanto_s", "S9K_RECURSOS_MAX_ADELANTO_S")):
+        if os.environ.get(var):
+            kw.setdefault(clave, float(os.environ[var]) if clave.endswith("_s") else int(os.environ[var]))
+    return Coordinador(Path(d), **kw)
+
+
+def _morir_con_el_padre() -> None:
+    """El hijo recibe SIGKILL si el envoltorio muere: la memoria no queda ocupada sin reserva."""
+    try:
+        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGKILL)   # PR_SET_PDEATHSIG
+    except OSError:
+        pass
+
+
+def ejecutar(coord: Coordinador, tipo: str, orden: Sequence[str], *, mib: int | None = None,
+             espera_max_s: float | None = None, etiqueta: str = "") -> int:
+    """Espera la reserva, ejecuta la orden como hijo y la libera al terminar (o al morir)."""
+    t = coord.solicitar(tipo, mib, etiqueta=etiqueta)
+    hijo = None
+    try:
+        coord.esperar(t, espera_max_s)
+        entorno = dict(os.environ, S9K_RESERVA_TICKET=str(t), S9K_RESERVA_TIPO=tipo)
+        if TIPOS[tipo].ventana_max:
+            entorno.setdefault("S9K_VENTANA_MAX", str(TIPOS[tipo].ventana_max))
+        hijo = subprocess.Popen(list(orden), env=entorno, preexec_fn=_morir_con_el_padre)
+        coord.anadir_proceso(t, hijo.pid)
+        for s in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(s, lambda n, _f: hijo.send_signal(n))
+        return hijo.wait()
+    finally:
+        if hijo is not None and hijo.poll() is None:
+            hijo.kill()
+        coord.liberar(t)
+
+
+def _main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Coordinador de recursos de S9-Knowledge")
+    sub = ap.add_subparsers(dest="orden", required=True)
+    ej = sub.add_parser("ejecutar", help="ejecuta una orden con reserva de memoria")
+    ej.add_argument("--tipo", required=True, choices=sorted(TIPOS))
+    ej.add_argument("--mib", type=int, default=None, help="reserva distinta de la del tipo (medida)")
+    ej.add_argument("--espera-max-s", type=float, default=None)
+    ej.add_argument("--etiqueta", default="")
+    ej.add_argument("resto", nargs=argparse.REMAINDER)
+    sub.add_parser("estado", help="cola, reservas y límites en JSON")
+    sub.add_parser("tipos", help="reservas declaradas por tipo y presupuesto de la máquina")
+    a = ap.parse_args(argv)
+    if a.orden == "tipos":
+        print(json.dumps({"tipos": {k: asdict(v) for k, v in TIPOS.items()}, "presupuesto_mib": dict(PRESUPUESTO.tabla())},
+                         ensure_ascii=False, indent=2))
+        return 0
+    coord = desde_entorno()
+    if a.orden == "estado":
+        print(json.dumps(coord.estado(), ensure_ascii=False, indent=2))
+        return 0
+    orden = a.resto[1:] if a.resto[:1] == ["--"] else a.resto
+    if not orden:
+        ap.error("falta la orden tras --")
+    return ejecutar(coord, a.tipo, orden, mib=a.mib, espera_max_s=a.espera_max_s, etiqueta=a.etiqueta)
+
+
+if __name__ == "__main__":
+    sys.exit(_main())
