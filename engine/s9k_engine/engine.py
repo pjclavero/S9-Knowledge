@@ -38,7 +38,8 @@ from s9k_contrato.version import CONTRACT_VERSION
 from . import analisis as an_mod
 from . import claims as cl
 from .anchoring import AsignadorApariciones, a_documento, cita_verificada, pagina_de, ubicacion_visual
-from .identity import (EnlaceAlias, Grupo, Veredicto, construir_grupos, decidir, es_nominal, normalizar,
+from .identity import (EnlaceAlias, Grupo, Veredicto, construir_grupos, decidir, es_nominal, nombres_compatibles,
+                       normalizar,
                        tipos_compatibles, variante_grafica)
 from .langextract_adapter import (VERSION_INSTRUCCIONES, CacheRespuestas, MotivoFallo, PuenteProveedor,
                                   RegistroLlamadas, atributo, atributo_lista, ejecutar_pasada)
@@ -922,6 +923,14 @@ class _Ejecucion:
             if i in mapa_lote:
                 a, b = mapa_lote[i]
                 vlote[(a, b)] = vlote[(b, a)] = v
+        for (gk, eid), v in list(vpub.items()):
+            if v != Veredicto.misma:
+                continue
+            c = next((x for x in candidatos.get(gk, []) if x.entity_id == eid), None)
+            if c is not None and c.retrieved_by and not set(c.retrieved_by) - {"semantica"} \
+                    and not nombres_compatibles(c, por_clave[gk]):
+                vpub[(gk, eid)] = Veredicto.insuficiente
+                self.descartes["identidad_semantica_sin_nombre_comun"] += 1
         res = decidir(nominales, tipos, candidatos, vpub, vlote, pares_lote)
         return grupos, tipos, res, busqueda_ok
 
@@ -1278,7 +1287,8 @@ class _Ejecucion:
             self.descartes["predicado_generico"] += 1
             return None
         if pred.code in COPULAS:
-            if pred.code in COPULAS_SER and objeto is None and b.objeto is None and atributo(ex, "valor"):
+            if pred.code in COPULAS_SER and objeto is None and b.objeto is None and atributo(ex, "valor") \
+                    and self.valor_con_copula(b, atributo(ex, "valor")):
                 # Ronda 6: «Roger de Flor fue un caballero templario…»: clasificación con valor literal.
                 # Se publica como «ser» + valor (lo comprueba el verificador); con objeto-entidad
                 # («X es Y») seguiría siendo una identidad, no una relación: se descarta.
@@ -1461,7 +1471,13 @@ class _Ejecucion:
             if not pid:
                 self.descartes["participante_no_resuelto"] += 1
                 continue
-            etiqueta_rol = cl.etiqueta(rol) or Etiqueta(code="participante", label_es="participante")
+            etiqueta_rol = cl.etiqueta(rol) if self.rol_en_texto(rol, b) else None
+            if etiqueta_rol is None and rol and rol != "participante":
+                # Ronda 6 (verificación real: «Carlos de Anjou — participa como atacante» aceptada de
+                # «la batalla que Carlos de Anjou tuvo con Coradino»): el verificador no juzga bien
+                # los roles. Un rol que el texto no dice se publica como «participante».
+                self.descartes["rol_no_literal_generico"] += 1
+            etiqueta_rol = etiqueta_rol or Etiqueta(code="participante", label_es="participante")
             pred = Etiqueta(code=f"participa_como_{etiqueta_rol.code}"[:64].rstrip("_"),
                             label_es=f"participa como {etiqueta_rol.label_es}", is_new=True)
             cid = derive_id("clm", self.vault, "participa", event_id, pid, etiqueta_rol.code)
@@ -1488,6 +1504,21 @@ class _Ejecucion:
         etiqueta = f"{tipo.label_es} ({', '.join(nombres) if nombres else (b.texto_ext or tipo.label_es)})"
         return dict(event_id=event_id, tipo=tipo, ev=ev, participantes=participantes, claims=claims, etiqueta=etiqueta,
                     lugar=lugar, tiempo=t, extremos=extremos, texto=texto, bloqueo=bloqueo)
+
+    def valor_con_copula(self, b: cl.Borrador, valor: str) -> bool:
+        """Ronda 6 («las caballerías… constituyen nobleza» extraída como «es nobleza»): el «ser» del
+        modelo solo vale si Stanza analiza el valor como predicado nominal con cópula."""
+        ch = self.por_id[b.chunk_id]
+        i = ch.text.find(valor, b.inicio, b.fin)
+        if i == -1:
+            return False
+        h = fs.cabeza(self.palabras.get(b.chunk_id, []), i, i + len(valor))
+        return h is not None and h.copula
+
+    def rol_en_texto(self, rol: str, b: cl.Borrador) -> bool:
+        """Regla léxica: el rol (una palabra) es una palabra de la cita."""
+        r = normalizar(rol or "")
+        return bool(r) and " " not in r and r in {normalizar(w) for w in re.findall(r"\w+", b.cita)}
 
     def tiempo(self, ex, cita: str):
         """Ronda 6: un tiempo que no es literal de la cita («t»: «exacta» en la batalla) no se

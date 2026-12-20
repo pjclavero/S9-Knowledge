@@ -152,10 +152,21 @@ def test_t03_d_similitud_semantica_no_fusiona():
     sin_violaciones(acotado, ch)
     pares = [x for p in ver.peticiones if "identidad" in (p.system or "") for x in __import__("json").loads(p.prompt)["elementos"]]
     assert len(pares) == 3 and acotado.metrics.discarded_by_reason["candidata_semantica_fuera_de_ranking"] == 2
-    # Solo un veredicto «misma» con citas de ambos lados vincula.
+    # Ronda 6: un «misma» sobre una candidata solo semántica sin nombre compatible («Marta Brandán»
+    # / «Marta Oliva») no une (en la comprobación real Qwen confirmó «Alemán» = «Roger de Flor»).
     misma = ejecutar([ch], GeneradorFalso(e, []), VerificadorFalso(identidad=lambda el: "misma"), Semantica())
     sin_violaciones(misma, ch)
-    assert [o.op for o in misma.identity_operations] == [IdentityOp.vincular_mencion]
+    assert misma.identity_operations == []
+    assert misma.metrics.discarded_by_reason["identidad_semantica_sin_nombre_comun"] == 1
+    # Con nombre compatible (sus palabras contenidas en las de la candidata), el «misma» vincula.
+    completa = pub.model_copy(update={"preferred_label": "Marta Brandán de Oliva"})
+
+    class Compatible(BusquedaFalsa):
+        def find_contextual(self, vault_id, profile, limit=10):
+            return [completa]
+    une = ejecutar([ch], GeneradorFalso(e, []), VerificadorFalso(identidad=lambda el: "misma"), Compatible())
+    sin_violaciones(une, ch)
+    assert [o.op for o in une.identity_operations] == [IdentityOp.vincular_mencion]
 
 
 class _AnalizadorContado(AnalizadorStanza):

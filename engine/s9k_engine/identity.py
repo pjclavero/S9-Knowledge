@@ -278,6 +278,33 @@ def variante_grafica(a: str, b: str) -> bool:
     return difflib.SequenceMatcher(None, a, b).ratio() >= 0.8
 
 
+_ENLACES_NOMBRE = frozenset({"de", "del", "la", "las", "los", "el", "y", "e", "da", "do", "dos", "das", "di",
+                             "du", "des", "le", "van", "von", "der", "den", "of", "the"})
+
+
+def _palabras_nombre(n: str) -> frozenset[str]:
+    return frozenset(w for w in n.split() if w not in _ENLACES_NOMBRE)
+
+
+def nombres_compatibles(c: EntityCandidate, g: Grupo) -> bool:
+    """Ronda 6 (comprobación real con Qwen: «Alemán» = «Roger de Flor» y «Brindiz» = «Reino de
+    Sicilia» confirmados como «misma»). Una candidata recuperada solo por similitud se une
+    únicamente si algún nombre del grupo y alguno de la candidata (con alias, sin tratamientos)
+    son variantes gráficas o las palabras de uno están contenidas en las del otro
+    («Federico» / «Emperador Federico»). Es una condición necesaria, no suficiente: el
+    veredicto «misma» sigue siendo obligatorio."""
+    ajenos = {normalizar(x) for t in (c.preferred_label, *(a.text for a in c.aliases))
+              for x in (t, sin_tratamiento(t))}
+    for a in g.nombres():
+        for b in ajenos:
+            if variante_grafica(a, b):
+                return True
+            pa, pb = _palabras_nombre(a), _palabras_nombre(b)
+            if pa and pb and (pa <= pb or pb <= pa):
+                return True
+    return False
+
+
 def _plausible(c: EntityCandidate, g: Grupo) -> bool:
     """Una candidata con nombre o alias exacto común, o una variante gráfica, es
     plausible aunque no se pueda verificar: impide publicar un posible duplicado.

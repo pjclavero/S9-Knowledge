@@ -24,13 +24,21 @@ BIO = ("Irene Valdés (Lugarna, hacia 802-Montefrío; 840) fue una capitana merc
        "y Irina Tal.")
 
 
+# Primera frase: «capitana» es predicado nominal con cópula «fue» (como lo analiza Stanza).
+ARBOL_BIO = {"fue": ("capitana", "cop"), "Irene": ("capitana", "nsubj"), "Valdés": ("Irene", "flat"),
+             "una": ("capitana", "det"), "mercenaria": ("capitana", "amod"), "servicio": ("capitana", "nmod"),
+             "al": ("servicio", "case"), "Liga": ("servicio", "nmod"), ("de", 0): ("Liga", "case"),
+             ("la", 0): ("Liga", "det"), "Austral": ("Liga", "flat")}
+
+
 def _bio(r, ver=None):
     ch = fragmento(BIO)
     doc = documento_stanza(BIO, entidades=[("Irene Valdés", "PER"), ("Lugarna", "LOC"), ("Montefrío", "LOC"),
                                            ("Liga Austral", "ORG"), ("Compañía Blanca", "ORG"),
                                            ("Irene von Tal", "PER"), ("Irina Tal", "PER")],
                            cadenas=[["Irene Valdés", "Ejerció"]], verbos={"Ejerció", "fue"},
-                           upos={"von": "ADP"})
+                           upos={"von": "ADP", "al": "ADP", "de": "ADP", "la": "DET", "una": "DET"},
+                           arbol=ARBOL_BIO)
     e = entidades(("Irene Valdés", "persona"), ("Lugarna", "lugar"), ("Montefrío", "lugar"),
                   ("Liga Austral", "organización"), ("Compañía Blanca", "organización"))
     ver = ver or VerificadorFalso()
@@ -73,7 +81,38 @@ def test_biografia_con_parentesis_copula_mayuscula_y_alias_en_lista():
     assert len(lote.events) == 2 and len(lugares) == 2
     assert all(evs[e.evidence_ids[0]] == BIO.split(". ")[0] + "." for e in eventos.values())
     publicadas = [c for c in lote.claims if es_publicable(c.decision)]
-    assert {c.predicate.code for c in publicadas} >= {"ser", "jefa", "participa_como_nacida", "participa_como_muerta"}
+    # Ronda 6: «nacida» y «muerta» no son palabras del texto: rol genérico, nunca el inventado.
+    assert {c.predicate.code for c in publicadas} == {"ser", "jefa", "participa_como_participante"}
+    assert lote.metrics.discarded_by_reason.get("rol_no_literal_generico") == 2
+
+
+def test_copula_sin_analisis_de_copula_no_es_ser_y_ser_redundante_no_se_duplica():
+    # «…constituyen nobleza» extraído como «es nobleza»: sin cópula en la sintaxis no hay «ser».
+    r = [("afirmacion", "fue", {"s": "Irene Valdés", "p": "era", "v": "mercenaria", **F})]
+    lote, _ = _bio(r)
+    assert lote.claims == [] and lote.metrics.discarded_by_reason.get("predicado_copulativo") == 1
+    r = [("afirmacion", "fue", {"s": "Irene Valdés", "p": "era",
+                                "v": "capitana mercenaria al servicio de la Liga Austral", **F}),
+         ("afirmacion", "fue", {"s": "Irene Valdés", "p": "cargo",
+                                "v": "capitana mercenaria al servicio de la Liga Austral", **F})]
+    lote, _ = _bio(r)
+    assert [c.predicate.code for c in lote.claims] == ["cargo"]
+    assert lote.metrics.discarded_by_reason.get("ser_redundante_con_atributo") == 1
+
+
+def test_rol_de_participante_solo_si_el_texto_lo_dice():
+    texto = "Irene Valdés fue la vencedora de la batalla de Lugarna contra Tomás Ruiz."
+    ch = fragmento(texto)
+    doc = documento_stanza(texto, entidades=[("Irene Valdés", "PER"), ("Lugarna", "LOC"), ("Tomás Ruiz", "PER")])
+    r = [("evento", "batalla", {"tipo": "batalla", "part": ["Irene Valdés|vencedora", "Tomás Ruiz|atacante"],
+                                "lugar": "Lugarna", **F})]
+    lote = ejecutar([ch], GeneradorFalso(entidades(("Irene Valdés", "persona"), ("Lugarna", "lugar"),
+                                                   ("Tomás Ruiz", "persona")), r),
+                    VerificadorFalso(), documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    nombre = {e.entity_id: e.preferred_label for e in lote.entities}
+    roles = sorted((nombre[c.subject_id], c.predicate.code) for c in lote.claims)
+    assert roles == [("Irene Valdés", "participa_como_vencedora"), ("Tomás Ruiz", "participa_como_participante")]
 
 
 def test_acontecimiento_sin_argumentos_literales_suficientes_no_se_ancla():
