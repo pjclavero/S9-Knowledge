@@ -1,0 +1,11 @@
+# Excepciones TEMPORALES y específicas del control pip-audit (grupo 5). Solo para desarrollo.
+# Decisión: SD-06 en docs/DECISIONES_TECNICAS.md. NO autoriza el despliegue definitivo:
+# antes de B08 hay que resolver el riesgo o pedir una decisión expresa del propietario.
+#
+# Formato: ID  paquete  versión-afectada  revisar-antes-de(AAAA-MM-DD)
+# Tras la fecha de revisión el control falla hasta que alguien vuelva a verificar y renovar o retirar.
+# Condición de retirada: exista una versión de orjson corregida y compatible con stanza, o stanza deje de requerirlo.
+PYSEC-2026-4403  orjson  3.13.0  2027-01-31
+PYSEC-2026-4404  orjson  3.13.0  2027-01-31
+PYSEC-2026-4405  orjson  3.13.0  2027-01-31
+PYSEC-2026-4406  orjson  3.13.0  2027-01-31
