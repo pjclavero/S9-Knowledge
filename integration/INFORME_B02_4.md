@@ -452,3 +452,20 @@ Con Neo4j a 2048, la capacidad baja a 4140 y la reserva de modelos no cabe. El c
 - fábrica del producto con el doble del motor: dos lotes con un solo motor.
 
 Mutaciones K1-K9, K11 y K12: todas detectadas. La K10 se descartó porque era código redundante (la liberación al caducar ya la hace el `finally` de quien solicita); se eliminó ese código.
+
+### R5.4 Comprobación conjunta real del 20-12 (motor 5bfbcab), interrumpida
+
+Se ejecutaron A y C completas. El organizador detuvo B1 durante el análisis de Stanza porque la memoria del hipervisor estaba saturada: Stanza en la máquina de pruebas y Qwen en el servidor de IA cargados a la vez. Mi guion lanzó después, automáticamente, la continuación B2. Hizo 1 llamada y la detuve yo.
+
+**Presupuesto:** 2171,8 s de 2700 en el libro, 27 llamadas, sin ninguna `load_duration` > 10 s (máximo 3,4 s). La llamada que B1 tenía en curso cuando se le detuvo no está en el libro.
+
+**Llamadas:**
+- 28005 tokens de prompt según `prompt_eval_count` y 8444 de salida;
+- prellenado 656 s, generación 1516 s (el 70 % de la inferencia);
+- prellenado en frío: unos 29,6 tok/s; generación: 4,1-7,4 tok/s.
+
+**Caché de prompt de Ollama:** `prompt_eval_count` cuenta el prompt entero aunque se reutilice el prefijo. La reutilización se ve en la duración: la segunda llamada E o R de cada grupo va a 89-192 tok/s, unos 550 tokens reutilizados en E y unos 830 en R. Las verificaciones apenas reutilizan (0-170). La continuación B2 prellenó 1211 tokens en 0,2 s, porque reutilizó el prefijo de la llamada que B1 dejó en curso.
+
+**Ritmo:** A, 860 s de inferencia por 1000 caracteres (antes 1266); C, 353 (A estimaba 112).
+
+**Anclaje OCR real:** `region_id` y `bbox` correctos en 21/21 evidencias y en 158/158 menciones.
