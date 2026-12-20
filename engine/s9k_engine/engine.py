@@ -340,6 +340,8 @@ class MotorIntegrado:
 
     def __init__(self, config: ConfiguracionMotor | None = None, analizador=None):
         self.config = config or ConfiguracionMotor()
+        #: Tiempos de pared por etapa de la última llamada a `process` (medición; no van en el lote).
+        self.ultimos_tiempos: dict[str, float] = {}
         if analizador is None and self.config.dir_modelos_stanza:
             analizador = AnalizadorStanza(self.config.dir_modelos_stanza, self.config.hilos,
                                           self.config.correferencia, self.config.max_idiomas_residentes)
@@ -439,6 +441,8 @@ class _Ejecucion:
         self.memo: dict[tuple, str] = {}           # veredictos por contenido del elemento
         self.no_verificados: set[str] = set()      # fragmentos con verificación necesaria no ejecutada
         self.solo_memoria = False
+        #: Tiempos de pared por etapa (s), para la medición: no forman parte del lote.
+        self.tiempos: Counter = Counter()
         self.palabras: dict[str, list] = {}
         self.diag = {"ventanas": [], "reutilizados": 0, "llamadas": Counter(), "respuestas_reutilizadas": Counter(),
                      "verificadas_por_regla": 0, "polaridad_corregida_por_sintaxis": 0}
@@ -500,16 +504,28 @@ class _Ejecucion:
         # Ollama no vuelve a evaluar) y después el anclaje de sus hechos (sin llamadas).
         # Un fragmento sigue contando como procesado solo si sus dos pasadas terminan bien.
         self.agotado = False
+        t0 = time.monotonic()
+        try:
+            return self._ejecutar()
+        finally:
+            self.tiempos["total_s"] = time.monotonic() - t0
+            self.m.ultimos_tiempos = {k: round(v, 2) for k, v in self.tiempos.items()}
+
+    def _ejecutar(self) -> KnowledgeBatch:
         estados: dict[str, dict] = {}
+        t = time.monotonic()
         for ch in self.orden:
             if self.sin_plazo(ch):
                 continue
             est = self.fragmento_e(ch)
             if est is not None:
                 estados[ch.chunk_id] = est
+        self.tiempos["extraccion_s"] += time.monotonic() - t
+        t = time.monotonic()
         for ch in self.orden:
             if ch.chunk_id in estados and not self.sin_plazo(ch):
                 self.fragmento_r(ch, estados[ch.chunk_id])
+        self.tiempos["anclaje_s"] += time.monotonic() - t
         pos = {c.chunk_id: i for i, c in enumerate(self.orden)}
         self.pendientes.sort(key=lambda c: pos.get(c, -1))
         descartes = Counter(self.descartes)
@@ -1210,9 +1226,11 @@ class _Ejecucion:
             self.incidencia("plazo_agotado", Severidad.aviso, detalle="verificación", retryable=True)
             self.marcar_no_verificados({e.id_local for e in pendientes}, chunks_de)
             return out
+        t = time.monotonic()
         r = verificar(pendientes, verificador, privacidad, identidad=identidad,
                       max_tokens=self.ctx.settings.max_output_tokens, cache=self.m.respuestas, ambito=self.ambito)
         etapa = "verificacion_identidad" if identidad else "verificacion_soporte"
+        self.tiempos[etapa + "_s"] += time.monotonic() - t
         self.diag["llamadas"][etapa] += r.uso.calls + r.uso.failures
         self.diag["respuestas_reutilizadas"][etapa] += r.reutilizadas
         for k, v in r.uso.model_dump().items():
@@ -1232,7 +1250,9 @@ class _Ejecucion:
 
     # ------------------------------------------------------------ consolidación
     def consolidar(self) -> KnowledgeBatch:
+        t = time.monotonic()
         grupos, tipos, res, busqueda_ok = self.identidad()
+        self.tiempos["identidad_s"] += time.monotonic() - t
         entidad_de: dict[tuple, str | None] = {}       # mención -> entidad (None = no resuelta/ambigua)
         mencion_dto: dict[tuple, dict] = {}
         entidades: dict[str, dict] = {}                 # entity_id -> datos

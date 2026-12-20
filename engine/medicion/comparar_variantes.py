@@ -7,7 +7,8 @@ Stanza) y graba los contadores de Ollama de cada llamada y sus respuestas.
 
 Entrada (`--conjunto DIR`, fuera del repositorio):
   - fragmentos.jsonl: `SourceChunk` (uno por línea);
-  - analisis.json: {document_id: salida de `MotorIntegrado.analizar` de ese documento}.
+  - analisis.json: {unidad: salida de `MotorIntegrado.analizar`}; la unidad es el document_id o, con
+    `--agrupar boveda`, el vault_id (todos los documentos de la bóveda en una sola llamada a process).
 Ollama: URL en la variable `S9K_OLLAMA_URL` (no se pasa por la línea de órdenes ni se versiona).
 
 Presupuesto (obligatorio, lo fija el organizador): `--max-segundos` (inferencia acumulada,
@@ -121,6 +122,28 @@ class Proveedores:
     reranker: object = None
 
 
+def tiempos_lote(llamadas: list, motor: dict, pared: float) -> dict:
+    """Desglose del tiempo (s). Carga, prellenado y generación son los que da Ollama por llamada (extracción y
+    verificación por separado); identidad y verificación son de pared, medidos por el motor (incluyen sus
+    llamadas al modelo; la identidad incluye la verificación de identidad). En ER no hay embeddings: el
+    motor no llama a ningún proveedor de embeddings (0, medido como ausencia de llamadas)."""
+    def suma(tarea, k):
+        return round(sum(x[k] or 0 for x in llamadas if x["tarea"] == tarea), 2)
+    return {"carga_s": round(sum(x["load_s"] or 0 for x in llamadas), 2),
+            "prellenado_extraccion_s": suma("generacion", "prompt_eval_s"),
+            "generacion_extraccion_s": suma("generacion", "eval_s"),
+            "prellenado_verificacion_s": suma("verificacion", "prompt_eval_s"),
+            "generacion_verificacion_s": suma("verificacion", "eval_s"),
+            "extraccion_pared_s": motor.get("extraccion_s", 0.0),
+            "anclaje_y_verificacion_soporte_pared_s": motor.get("anclaje_s", 0.0),
+            "identidad_pared_s": motor.get("identidad_s", 0.0),
+            "embeddings_s": 0.0,
+            "verificacion_soporte_pared_s": motor.get("verificacion_soporte_s", 0.0),
+            "verificacion_identidad_pared_s": motor.get("verificacion_identidad_s", 0.0),
+            "motor_total_pared_s": motor.get("total_s", 0.0),
+            "total_pared_s": round(pared, 2)}
+
+
 def resumen_lote(lote: dict, llamadas: list) -> dict:
     estados = Counter(c["decision"]["status"] for c in lote["claims"])
     return {"outcome": lote["outcome"], "llamadas": len(llamadas),
@@ -148,6 +171,9 @@ def main(argv=None) -> int:
     ap.add_argument("--max-fragmentos", type=int, default=0,
                     help="solo los N primeros fragmentos de cada documento (0: todos)")
     ap.add_argument("--variantes", default=",".join(VARIANTES), help="modalidad (solo ER)")
+    ap.add_argument("--agrupar", choices=("documento", "boveda"), default="documento",
+                    help="unidad de proceso: cada documento aislado, o todos los documentos de una bóveda en una sola "
+                         "llamada a process (identidades entre documentos). analisis.json se indexa por esa unidad.")
     a = ap.parse_args(argv)
     variantes = [v for v in a.variantes.split(",") if v]
     if not variantes or set(variantes) - set(VARIANTES):
@@ -155,11 +181,13 @@ def main(argv=None) -> int:
     url = os.environ["S9K_OLLAMA_URL"]
     chunks = [SourceChunk.model_validate_json(l) for l in (a.conjunto / "fragmentos.jsonl").read_text().splitlines() if l]
     analisis = json.loads((a.conjunto / "analisis.json").read_text())
-    docs = list(dict.fromkeys(c.document_id for c in chunks))
+    unidad = (lambda c: c.vault_id) if a.agrupar == "boveda" else (lambda c: c.document_id)
+    docs = list(dict.fromkeys(unidad(c) for c in chunks))
     if a.documentos:
         docs = [d for d in docs if d in a.documentos.split(",")]
     a.salida.mkdir(parents=True, exist_ok=True)
     contador = Contador(a.max_segundos, a.max_tokens)
+    t_inicio = time.monotonic()
     filas, agotado = [], False
     for doc in docs:
         par = {}
@@ -169,9 +197,10 @@ def main(argv=None) -> int:
             reg: list = []
             gen = Ollama(url, a.modelo, a.num_ctx, contador, reg, "generacion")
             ver = Ollama(url, a.modelo, a.num_ctx, contador, reg, "verificacion")
-            cs = [c for c in chunks if c.document_id == doc]
+            cs = [c for c in chunks if unidad(c) == doc]
             if a.max_fragmentos:
-                cs = sorted(cs, key=lambda c: c.sequence)[:a.max_fragmentos]
+                cs = [c for d_ in dict.fromkeys(c.document_id for c in cs)
+                      for c in sorted((c for c in cs if c.document_id == d_), key=lambda c: c.sequence)[:a.max_fragmentos]]
             vault = cs[0].vault_id
             ctx = EngineContext(vault_id=vault, run_id=derive_id("run", vault, "comparacion", v, doc),
                                 job_id=derive_id("job", vault, "comparacion", v, doc),
@@ -189,15 +218,17 @@ def main(argv=None) -> int:
                 (d / "llamadas.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in reg))
                 (d / "error.txt").write_text(traceback.format_exc())
                 par[v] = {"outcome": "excepcion", "error": f"{type(e).__name__}: {str(e)[:300]}", "llamadas": len(reg),
-                          "pared_s": round(time.monotonic() - t, 1)}
+                          "pared_s": round(time.monotonic() - t, 1),
+                          "tiempos": tiempos_lote(reg, motor.ultimos_tiempos, time.monotonic() - t)}
                 agotado = contador.s >= a.max_segundos or contador.tokens >= a.max_tokens
                 continue
             (d / "lote.json").write_text(json.dumps(lote, ensure_ascii=False, indent=1))
             (d / "llamadas.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in reg))
-            par[v] = {**resumen_lote(lote, reg), "pared_s": round(time.monotonic() - t, 1)}
+            par[v] = {**resumen_lote(lote, reg), "pared_s": round(time.monotonic() - t, 1),
+                      "tiempos": tiempos_lote(reg, motor.ultimos_tiempos, time.monotonic() - t)}
             agotado = any(i["code"] == "presupuesto_agotado" or "presupuesto" in i["message_es"] for i in lote["issues"]) \
                 or contador.s >= a.max_segundos or contador.tokens >= a.max_tokens
-        n = len([c for c in chunks if c.document_id == doc])
+        n = len([c for c in chunks if unidad(c) == doc])
         filas.append({"documento": doc, "fragmentos": min(n, a.max_fragmentos or n), **par})
         print(json.dumps(filas[-1], ensure_ascii=False), flush=True)
         if agotado:
@@ -206,8 +237,12 @@ def main(argv=None) -> int:
     tot = {v: {k: sum(f[v][k] for f in completos) for k in ("llamadas", "tokens_entrada", "tokens_salida",
                                                             "segundos_inferencia", "aceptadas", "entidades_aceptadas")}
            for v in variantes}
+    claves_t = sorted({k for f in filas for v in variantes if v in f for k in f[v].get("tiempos", {})})
+    tiempos = {v: {k: round(sum(f[v].get("tiempos", {}).get(k, 0.0) for f in filas if v in f), 2) for k in claves_t}
+               for v in variantes}
     (a.salida / "resumen.json").write_text(json.dumps(
         {"documentos": filas, "pares_completos": len(completos), "totales_pares_completos": tot,
+         "tiempos_totales": tiempos, "pared_total_s": round(time.monotonic() - t_inicio, 1),
          "presupuesto": {"max_segundos": a.max_segundos, "max_tokens": a.max_tokens,
                          "usados_s": round(contador.s, 1), "usados_tokens": contador.tokens, "agotado": agotado}},
         ensure_ascii=False, indent=1))
