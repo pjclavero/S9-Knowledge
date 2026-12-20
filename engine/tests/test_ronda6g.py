@@ -295,7 +295,8 @@ def test_clitico_de_un_verbo_cuyo_sujeto_es_de_la_cadena_sostiene_el_sujeto():
     arbol = {("Valdés", 1): ("presentó", "nsubj"), "se": ("presentó", "obj")}
     r = [("afirmacion", "fue expulsada de", {"s": "Irene Valdés", "p": "expulsada de", "o": "Compañía Blanca", **F})]
     ch = fragmento(texto)
-    doc = documento_stanza(texto, entidades=[("Irene Valdés", "PER"), ("Lugarna", "LOC"), ("Compañía Blanca", "ORG")],
+    doc = documento_stanza(texto, entidades=[("Irene Valdés", "PER"), ("Valdés", "PER", 1), ("Lugarna", "LOC"),
+                                             ("Compañía Blanca", "ORG")],
                            cadenas=[["Irene Valdés", ("Valdés", 1), "se"]], pronombres={"se"},
                            verbos={"nació", "presentó", "fue"}, upos=UPOS, arbol=arbol)
     lote = ejecutar([ch], GeneradorFalso(E, r), VerificadorFalso(), documentos={ch.chunk_id: doc})
