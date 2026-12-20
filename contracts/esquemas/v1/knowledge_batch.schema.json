@@ -17,6 +17,17 @@
         "kind": {
           "$ref": "#/$defs/AliasKind"
         },
+        "restriccion_propuesta": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RestriccionPropuesta"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "text": {
           "minLength": 1,
           "title": "Text",
@@ -42,6 +53,38 @@
       ],
       "title": "AliasKind",
       "type": "string"
+    },
+    "AmbitoRef": {
+      "additionalProperties": false,
+      "description": "Ámbito de conocimiento con su cadena de ancestros (sin hermanos).",
+      "properties": {
+        "ambito_id": {
+          "description": "Prefijo `amb`.",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Ambito Id",
+          "type": "string"
+        },
+        "cadena": {
+          "description": "Ancestros desde la raíz, sin el propio.",
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Cadena",
+          "type": "array"
+        },
+        "nivel": {
+          "$ref": "#/$defs/NivelAmbito"
+        }
+      },
+      "required": [
+        "ambito_id",
+        "nivel"
+      ],
+      "title": "AmbitoRef",
+      "type": "object"
     },
     "AnclaRelativa": {
       "description": "Respecto a qué se mide una temporalidad relativa (1.2.0).",
@@ -74,6 +117,18 @@
           "default": null,
           "title": "Speaker Entity Id"
         },
+        "stance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Postura"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Postura (1.2.0); entra en la clave lógica."
+        },
         "verb_es": {
           "anyOf": [
             {
@@ -99,7 +154,8 @@
         "narrador",
         "personaje",
         "fuente",
-        "documento"
+        "documento",
+        "rumor"
       ],
       "title": "AttributionKind",
       "type": "string"
@@ -237,6 +293,55 @@
       "title": "BatchOutcome",
       "type": "string"
     },
+    "Calificador": {
+      "additionalProperties": false,
+      "description": "Calificador identitario de una afirmación (cargo «en» un lugar, «como» una función…).",
+      "properties": {
+        "code": {
+          "description": "Código estable interno, no visible al usuario.",
+          "pattern": "^[a-z][a-z0-9_]{1,63}$",
+          "title": "Code",
+          "type": "string"
+        },
+        "entity_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entity Id"
+        },
+        "label_es": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Label Es",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TypedValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "code",
+        "label_es"
+      ],
+      "title": "Calificador",
+      "type": "object"
+    },
     "Claim": {
       "additionalProperties": false,
       "description": "Afirmación completa: sujeto, predicado, objeto o valor, dirección, polaridad,\nmodalidad, atribución, tiempo, evidencia y estado (v1 §5.3).\n\nUn atributo es una afirmación con `object_value`; una relación entre\nentidades lleva `object_entity_id`.",
@@ -321,6 +426,25 @@
           "title": "Predicate Original",
           "type": "string"
         },
+        "qualifiers": {
+          "description": "Calificadores identitarios (1.2.0).",
+          "items": {
+            "$ref": "#/$defs/Calificador"
+          },
+          "title": "Qualifiers",
+          "type": "array"
+        },
+        "restriccion_propuesta": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RestriccionPropuesta"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "subject_id": {
           "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
           "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
@@ -343,7 +467,19 @@
             }
           ],
           "default": null,
-          "description": "Tiempo del mundo/documento; nunca la fecha de ingesta."
+          "description": "Momento del acontecimiento en el mundo (desde 1.2.0 solo eso); nunca la fecha de ingesta."
+        },
+        "vigencia": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TemporalValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Periodo de validez EXPLÍCITO en la fuente de un estado o relación (1.2.0)."
         }
       },
       "required": [
@@ -366,6 +502,15 @@
         "rechazado"
       ],
       "title": "ClaimStatus",
+      "type": "string"
+    },
+    "Comunicacion": {
+      "enum": [
+        "inequivoca",
+        "ambigua",
+        "no_determinada"
+      ],
+      "title": "Comunicacion",
       "type": "string"
     },
     "Contradiction": {
@@ -463,6 +608,67 @@
       "title": "Decision",
       "type": "object"
     },
+    "DestinatarioPropuesto": {
+      "additionalProperties": false,
+      "properties": {
+        "entity_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Personaje resuelto.",
+          "title": "Entity Id"
+        },
+        "grupo_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Grupo resuelto (grp).",
+          "title": "Grupo Id"
+        },
+        "resolution": {
+          "$ref": "#/$defs/ResolutionState"
+        },
+        "texto": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Expresión literal de la fuente.",
+          "title": "Texto"
+        },
+        "tipo": {
+          "$ref": "#/$defs/TipoDestinatario"
+        }
+      },
+      "required": [
+        "tipo",
+        "resolution"
+      ],
+      "title": "DestinatarioPropuesto",
+      "type": "object"
+    },
     "Duracion": {
       "additionalProperties": false,
       "description": "Duración o desplazamiento tal como lo expresa la fuente (1.2.0).",
@@ -504,9 +710,57 @@
       "title": "Duracion",
       "type": "object"
     },
+    "ElementoRef": {
+      "additionalProperties": false,
+      "description": "Elemento al que se aplica una clasificación, una revelación o una concesión.",
+      "properties": {
+        "id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Id",
+          "type": "string"
+        },
+        "subclave": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "nombre/alias: subclave_texto(); descripcion: su NivelVisibilidad.",
+          "title": "Subclave"
+        },
+        "tipo": {
+          "$ref": "#/$defs/TipoElemento"
+        }
+      },
+      "required": [
+        "tipo",
+        "id"
+      ],
+      "title": "ElementoRef",
+      "type": "object"
+    },
     "EngineInfo": {
       "additionalProperties": false,
       "properties": {
+        "instructions_version": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Versión de las instrucciones del extractor (1.2.0); el escritor la persiste con la clave lógica.",
+          "title": "Instructions Version"
+        },
         "libraries": {
           "description": "Bibliotecas de la ejecución y sus versiones (1.1.0).",
           "items": {
@@ -592,6 +846,16 @@
           "description": "Resumen en castellano, solo con hechos sustentados.",
           "title": "Description Es"
         },
+        "description_evidence_ids": {
+          "description": "Evidencias usadas para description_es (1.2.0); vacío: el escritor la clasifica con lo más restrictivo de todas las evidencias de la entidad.",
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "title": "Description Evidence Ids",
+          "type": "array"
+        },
         "entity_id": {
           "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
           "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
@@ -633,6 +897,17 @@
           "minLength": 1,
           "title": "Preferred Label",
           "type": "string"
+        },
+        "restriccion_propuesta": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RestriccionPropuesta"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -726,6 +1001,17 @@
           ],
           "default": null,
           "title": "Place Entity Id"
+        },
+        "restriccion_propuesta": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RestriccionPropuesta"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "time": {
           "anyOf": [
@@ -883,7 +1169,8 @@
         "vincular_mencion",
         "fusionar",
         "separar",
-        "corregir"
+        "corregir",
+        "equivalencia"
       ],
       "title": "IdentityOp",
       "type": "string"
@@ -937,6 +1224,17 @@
           "minLength": 1,
           "title": "Reason Es",
           "type": "string"
+        },
+        "restriccion_propuesta": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RestriccionPropuesta"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "result_entity_ids": {
           "description": "Entidades resultantes.",
@@ -1261,6 +1559,48 @@
       "title": "ModelRef",
       "type": "object"
     },
+    "NivelAmbito": {
+      "description": "Nivel de un ámbito de conocimiento. Todos opcionales salvo la bóveda.",
+      "enum": [
+        "boveda",
+        "mundo",
+        "sistema",
+        "obra",
+        "ambientacion",
+        "campana",
+        "partida"
+      ],
+      "title": "NivelAmbito",
+      "type": "string"
+    },
+    "NivelVisibilidad": {
+      "description": "Quién puede ver un elemento de conocimiento. Independiente de `PrivacyClass`,\nque solo decide qué puede enviarse a un proveedor de IA.",
+      "enum": [
+        "general",
+        "referencia",
+        "campana",
+        "partida",
+        "grupo",
+        "personaje",
+        "usuario",
+        "director",
+        "secreto",
+        "futuro",
+        "pendiente_clasificacion",
+        "denegado"
+      ],
+      "title": "NivelVisibilidad",
+      "type": "string"
+    },
+    "OrigenRestriccion": {
+      "enum": [
+        "heredada_de_fuente",
+        "indicada_en_texto",
+        "modelo"
+      ],
+      "title": "OrigenRestriccion",
+      "type": "string"
+    },
     "Participant": {
       "additionalProperties": false,
       "properties": {
@@ -1296,6 +1636,18 @@
       "title": "Polarity",
       "type": "string"
     },
+    "Postura": {
+      "description": "Postura de quien afirma (1.2.0). Entra en la identidad de la afirmación.",
+      "enum": [
+        "afirma",
+        "cree",
+        "sospecha",
+        "rumorea",
+        "supone"
+      ],
+      "title": "Postura",
+      "type": "string"
+    },
     "RelacionTemporal": {
       "enum": [
         "antes",
@@ -1314,6 +1666,121 @@
       ],
       "title": "ResolutionState",
       "type": "string"
+    },
+    "RestriccionPropuesta": {
+      "additionalProperties": false,
+      "description": "Visibilidad que el motor PROPONE para un elemento (1.2.0). Solo restringe:\nnunca menos restrictiva que la fuente más permisiva que lo sustenta ni\nincomparable con ella (`VISIBILIDAD_AMPLIADA`, validacion.py). El motor no\nclasifica como `denegado` ni propone por un modelo sin evidencias\n(`CLASIFICACION_INVALIDA`). Quien clasifica de verdad es el escritor de B.",
+      "properties": {
+        "evidence_ids": {
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "nivel": {
+          "$ref": "#/$defs/NivelVisibilidad"
+        },
+        "origen": {
+          "$ref": "#/$defs/OrigenRestriccion"
+        },
+        "reason_code": {
+          "pattern": "^[a-z][a-z0-9_]{1,63}$",
+          "title": "Reason Code",
+          "type": "string"
+        },
+        "reason_es": {
+          "minLength": 1,
+          "title": "Reason Es",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nivel",
+        "origen",
+        "reason_code",
+        "reason_es"
+      ],
+      "title": "RestriccionPropuesta",
+      "type": "object"
+    },
+    "RevelacionPropuesta": {
+      "additionalProperties": false,
+      "description": "Revelación que el motor IDENTIFICA y PROPONE (1.2.0, §5.3.1). Nunca concede:\nla convierte en revelación el escritor de B (regla determinista) o una persona.\n\n`proposal_id` se deriva con `ids.propuesta_revelacion_id` de la sesión, de la\nIDENTIDAD LÓGICA de los elementos (clave lógica v2 de las afirmaciones) y del\ndestinatario normalizado; nunca de un `claim_id` (una reingesta da la misma).",
+      "properties": {
+        "comunicacion": {
+          "$ref": "#/$defs/Comunicacion"
+        },
+        "decision": {
+          "$ref": "#/$defs/Decision"
+        },
+        "destinatario": {
+          "$ref": "#/$defs/DestinatarioPropuesto"
+        },
+        "elementos": {
+          "items": {
+            "$ref": "#/$defs/ElementoRef"
+          },
+          "minItems": 1,
+          "title": "Elementos",
+          "type": "array"
+        },
+        "evidence_ids": {
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "proposal_id": {
+          "description": "Prefijo rvp; ids.propuesta_revelacion_id.",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Proposal Id",
+          "type": "string"
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Id"
+        },
+        "session_order": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Order"
+        }
+      },
+      "required": [
+        "proposal_id",
+        "elementos",
+        "destinatario",
+        "comunicacion",
+        "evidence_ids",
+        "decision"
+      ],
+      "title": "RevelacionPropuesta",
+      "type": "object"
     },
     "Severidad": {
       "enum": [
@@ -1616,6 +2083,37 @@
       "title": "TipoCalendario",
       "type": "string"
     },
+    "TipoDestinatario": {
+      "description": "Destinatario de una revelación PROPUESTA. Nunca `usuario`: una persona real\nno se infiere del texto (`REVELACION_INDEBIDA`).",
+      "enum": [
+        "personaje",
+        "grupo",
+        "participantes_sesion"
+      ],
+      "title": "TipoDestinatario",
+      "type": "string"
+    },
+    "TipoElemento": {
+      "enum": [
+        "entidad",
+        "nombre",
+        "alias",
+        "atributo",
+        "relacion",
+        "evento",
+        "participante",
+        "equivalencia_identidad",
+        "afirmacion",
+        "descripcion",
+        "evidencia",
+        "documento",
+        "fragmento",
+        "imagen",
+        "region"
+      ],
+      "title": "TipoElemento",
+      "type": "string"
+    },
     "TypedValue": {
       "additionalProperties": false,
       "description": "Valor literal tipado de un atributo. Conserva siempre el texto original.",
@@ -1769,6 +2267,18 @@
   "additionalProperties": false,
   "description": "Lote de conocimiento de una ejecución sobre fragmentos de una bóveda.",
   "properties": {
+    "ambito": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AmbitoRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Ámbito de TODOS los fragmentos procesados (1.2.0): un lote = un ámbito."
+    },
     "batch_id": {
       "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
       "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
@@ -1902,6 +2412,14 @@
         "type": "string"
       },
       "title": "Referenced Entity Ids",
+      "type": "array"
+    },
+    "revelaciones_propuestas": {
+      "description": "Revelaciones identificadas en el texto (1.2.0); nunca concedidas.",
+      "items": {
+        "$ref": "#/$defs/RevelacionPropuesta"
+      },
+      "title": "Revelaciones Propuestas",
       "type": "array"
     },
     "run_id": {
