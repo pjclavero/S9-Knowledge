@@ -96,16 +96,17 @@ def test_gentilicio_y_nombre_suelto_nunca_son_entidades():
 
 
 def test_valor_que_describe_al_pariente_del_predicado_queda_candidato():
-    texto = "Tomás Ruiz nació en Lugarna, de padres nobles; su madre Italiana era de Lugarna."
+    texto = "Tomás Ruiz nació en Lugarna, de padres nobles; su madre Italiana era de Lugarna. Tomás Ruiz ejerció de capitán."
     ch = fragmento(texto)
     doc = documento_stanza(texto, entidades=[("Tomás Ruiz", "PER"), ("Lugarna", "LOC")],
                            arbol={"nobles": ("padres", "amod"), "Italiana": ("madre", "amod"),
-                                  "su": ("madre", "det")},
+                                  "su": ("madre", "det"), "capitán": ("ejerció", "obl")},
                            upos={"nobles": "ADJ", "Italiana": "ADJ", "su": "DET", "de": "ADP", "en": "ADP"},
-                           verbos={"nació", "era"})
+                           verbos={"nació", "era", "ejerció"})
     r = [("afirmacion", "padres nobles", {"s": "Tomás Ruiz", "p": "padres", "v": "nobles", **F}),
          ("afirmacion", "madre Italiana", {"s": "Tomás Ruiz", "p": "madre", "v": "Italiana", **F}),
-         ("afirmacion", "nació en", {"s": "Tomás Ruiz", "p": "nacimiento", "o": "Lugarna", **F})]
+         ("afirmacion", "nació en", {"s": "Tomás Ruiz", "p": "nacimiento", "o": "Lugarna", **F}),
+         ("afirmacion", "ejerció de", {"s": "Tomás Ruiz", "p": "ejerció de", "v": "capitán", **F})]
     lote = ejecutar([ch], GeneradorFalso(entidades(("Tomás Ruiz", "persona"), ("Lugarna", "lugar")), r),
                     VerificadorFalso(), documentos={ch.chunk_id: doc})
     sin_violaciones(lote, ch)
@@ -114,3 +115,5 @@ def test_valor_que_describe_al_pariente_del_predicado_queda_candidato():
         assert por[p].decision.status == ClaimStatus.candidato
         assert por[p].decision.reason_code == "valor_modifica_al_predicado"
     assert por["nacimiento"].decision.status == ClaimStatus.sustentado        # el control no bloquea lo demás
+    # El valor depende del predicado pero no lo describe (complemento, no adjetivo): se publica.
+    assert por["ejerció de"].decision.status == ClaimStatus.sustentado
