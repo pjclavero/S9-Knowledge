@@ -29,7 +29,7 @@ Un fallo comprobado de infraestructura durante H1 o H2 se retoma desde el checkp
 
 - **Manifiesto inmutable** por partición: `vault_id`, documento y hash, páginas o fragmentos delimitados, idioma, modalidad, ámbito, volumen y tiempo estimados, versión del gold, del comparador y de los criterios.
 - **Cuatro ámbitos** (v1 §1.4 y §8.1): rol, novela, historia y documentación de mundos reales o ficticios, con casos difíciles repartidos: alias, homónimos, negación, dirección, atributos, cronología, discrepancia entre fuentes y reglas con condiciones (tabla de v1 §8.1).
-- **Modalidades:** texto, PDF con texto, PDF escaneado e imagen o dibujo con hechos comprobables (obligatorias en H2; en H1, si caben).
+- **Modalidades:** texto, PDF con texto, PDF escaneado e imagen o dibujo con hechos comprobables (obligatorias en H2; en H1, si caben). Con el OCR disponible desde el inicio (DO-14), el PDF escaneado, el mixto y las imágenes con texto entran en H1; no se declaran «no aplicables» por falta de preparación del entorno. Solo la interpretación visual que requiera un modelo de visión queda aplazada.
 - Las páginas se fijan **antes** de ejecutar, nunca después de ver resultados. El mismo documento en PDF y en TXT no cuenta dos veces.
 - Solo documentos disponibles legalmente. **Los documentos no se suben al repositorio**: en él van solo manifiestos y hashes (DT-08).
 - La corrección del corpus nunca se hace para favorecer al motor.
