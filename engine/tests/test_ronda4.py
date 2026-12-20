@@ -234,7 +234,8 @@ def test_regla_sintactica_sostiene_la_afirmacion_simple():
 
 
 @pytest.mark.parametrize("caso", ["negacion", "negacion_en_frase", "atribucion", "comillas", "condicional",
-                                  "direccion", "preposicion", "preposicion_omitida", "sin_sintaxis", "subordinada"])
+                                  "direccion", "sujeto_equivocado", "preposicion", "preposicion_omitida",
+                                  "sin_sintaxis", "subordinada", "subordinada_sin_marca"])
 def test_regla_sintactica_no_decide_fuera_de_su_alcance(caso):
     texto, arbol, feats, upos, r, verbos = _BASE, dict(ARBOL), {}, {}, None, ("fundó",)
     if caso == "negacion":          # el modelo se equivoca de polaridad: la frase está negada
@@ -256,6 +257,11 @@ def test_regla_sintactica_no_decide_fuera_de_su_alcance(caso):
         feats = {"fundó": "Mood=Cnd|VerbForm=Fin"}
     elif caso == "direccion":       # la sintaxis dice lo contrario que el modelo
         arbol.update({"Irene": ("fundó", "obj"), "Montefrío": ("fundó", "nsubj")})
+    elif caso == "sujeto_equivocado":   # el sujeto sintáctico es «hermano», no Irene Valdés
+        texto = "El hermano de Irene Valdés fundó Montefrío."
+        arbol.update({"hermano": ("fundó", "nsubj"), "El": ("hermano", "det"), "Irene": ("hermano", "nmod"),
+                      "de": ("Irene", "case")})
+        upos = {"El": "DET", "de": "ADP", "hermano": "NOUN"}
     elif caso == "preposicion":     # «luchó con» no prueba «luchó contra»
         texto = "Irene Valdés luchó con Montefrío."
         arbol = {"Irene": ("luchó", "nsubj"), "Valdés": ("Irene", "flat"), "Montefrío": ("luchó", "obl"),
@@ -274,6 +280,10 @@ def test_regla_sintactica_no_decide_fuera_de_su_alcance(caso):
         texto = "Dicen que Irene Valdés fundó Montefrío."
         arbol.update({"fundó": ("Dicen", "ccomp"), "que": ("fundó", "mark")})
         upos, verbos = {"que": "SCONJ", "Dicen": "VERB"}, ("fundó", "Dicen")
+    elif caso == "subordinada_sin_marca":   # verbo dependiente (ccomp) sin conjunción
+        texto = "Creo Irene Valdés fundó Montefrío."
+        arbol.update({"fundó": ("Creo", "ccomp")})
+        verbos = ("fundó", "Creo")
     c, enviadas = _regla(texto, arbol, feats, upos, r, verbos)
     assert len(enviadas) == 1                                         # va al verificador generativo
     assert c.decision.support.method == SupportMethod.modelo and not es_publicable(c.decision)
