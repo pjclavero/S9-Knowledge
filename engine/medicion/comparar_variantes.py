@@ -144,6 +144,8 @@ def main(argv=None) -> int:
     ap.add_argument("--num-ctx", type=int, default=8192)
     ap.add_argument("--max-salida", type=int, default=2048)
     ap.add_argument("--documentos", default="", help="ids de documento separados por comas (vacío: todos)")
+    ap.add_argument("--max-fragmentos", type=int, default=0,
+                    help="solo los N primeros fragmentos de cada documento (0: todos)")
     ap.add_argument("--variantes", default=",".join(VARIANTES), help="variantes separadas por comas (E+R, ER)")
     a = ap.parse_args(argv)
     variantes = [v for v in a.variantes.split(",") if v]
@@ -167,6 +169,8 @@ def main(argv=None) -> int:
             gen = Ollama(url, a.modelo, a.num_ctx, contador, reg, "generacion")
             ver = Ollama(url, a.modelo, a.num_ctx, contador, reg, "verificacion")
             cs = [c for c in chunks if c.document_id == doc]
+            if a.max_fragmentos:
+                cs = sorted(cs, key=lambda c: c.sequence)[:a.max_fragmentos]
             vault = cs[0].vault_id
             ctx = EngineContext(vault_id=vault, run_id=derive_id("run", vault, "comparacion", v, doc),
                                 job_id=derive_id("job", vault, "comparacion", v, doc),
@@ -192,7 +196,8 @@ def main(argv=None) -> int:
             par[v] = {**resumen_lote(lote, reg), "pared_s": round(time.monotonic() - t, 1)}
             agotado = any(i["code"] == "presupuesto_agotado" or "presupuesto" in i["message_es"] for i in lote["issues"]) \
                 or contador.s >= a.max_segundos or contador.tokens >= a.max_tokens
-        filas.append({"documento": doc, "fragmentos": len([c for c in chunks if c.document_id == doc]), **par})
+        n = len([c for c in chunks if c.document_id == doc])
+        filas.append({"documento": doc, "fragmentos": min(n, a.max_fragmentos or n), **par})
         print(json.dumps(filas[-1], ensure_ascii=False), flush=True)
         if agotado:
             break
