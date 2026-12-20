@@ -203,3 +203,16 @@ def test_candidatas_solo_semanticas_de_tipo_o_nombre_incompatible_no_se_verifica
     irene = [x for x in props if x.startswith("«Irene Valdés»")]
     assert len(irene) == 1 and "Irene Brun" in irene[0]
     assert lote.metrics.discarded_by_reason.get("candidata_semantica_incompatible", 0) >= 2
+
+
+def test_candidata_por_nombre_se_verifica_aunque_el_tipo_difiera():
+    texto = "Irene Valdés llegó a Lugarna."
+    ch = fragmento(texto)
+    doc = documento_stanza(texto, entidades=[("Irene Valdés", "PER"), ("Lugarna", "LOC")])
+    lexica = _candidata("Irene Valdés", "lugar", 3).model_copy(update={"retrieved_by": ["nombre"]})
+    ver = VerificadorFalso(identidad=lambda el: "distinta")
+    ejecutar([ch], GeneradorFalso(entidades(("Irene Valdés", "persona"), ("Lugarna", "lugar")), []), ver,
+             BusquedaSemantica([lexica]), documentos={ch.chunk_id: doc})
+    props = [el["proposicion"] for p in ver.peticiones if "identidad" in (p.system or "")
+             for el in json.loads(p.prompt)["elementos"]]
+    assert any(x.startswith("«Irene Valdés»") for x in props)  # el tipo puede estar mal: se pregunta
