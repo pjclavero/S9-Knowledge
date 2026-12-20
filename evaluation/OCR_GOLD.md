@@ -146,11 +146,18 @@ Casos de transcripción: 7 en total.
   - una llamada de nota, por la secuencia de las notas;
   - dos rótulos partidos en varias líneas.
 - **2 no afectan a ningún hecho.**
-- **2 van a la persona**, porque deciden un hecho:
+- **2 deciden un hecho.** Ya no van a la persona: los resuelve la regla R9, descrita al final de esta sección.
   - un año con un dígito dañado en la impresión: es el tiempo de un evento y de dos relaciones;
   - una letra cursiva ambigua en un rótulo: decide el nombre de una entidad.
 
-El gold OCR lo anotó un modelo. Como exige PLAN §4.2, se hizo una segunda anotación independiente y se adjudicó como el resto del reservado. El acuerdo, las clases de discrepancia y los casos para la persona están en `VERIFICACION_Y_ADJUDICACION.md` §4.1-§4.2.
+El gold OCR lo anotó un modelo. Como exige PLAN §4.2, se hizo una segunda anotación independiente; el acuerdo está en `VERIFICACION_Y_ADJUDICACION.md` §4.1.
+
+Las discrepancias se resolvieron con las reglas de `RESOLUCION_AUTOMATICA.md`. Los dos casos de transcripción que antes iban a la persona se resuelven por regla (R9):
+
+- El nombre dudoso conserva las dos lecturas como alias.
+- El año dudoso deja **no adjudicados** los hechos que dependen de él, porque las lecturas OCR a varias resoluciones no coinciden.
+
+En el diagrama, por su bajo acuerdo, solo cuenta lo coincidente o confirmado por regla. El resultado es `reservado-ocr-3`.
 
 ## 6. Pruebas
 

@@ -450,6 +450,14 @@
         },
         "original": {
           "type": "object"
+        },
+        "tipos_aceptados": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true,
+          "description": "Tipos que se aceptan además de `tipo` cuando dos anotaciones independientes discrepan en el tipo y el texto no lo decide (regla R5 de RESOLUCION_AUTOMATICA.md). No decide la verdad: tolera cualquiera de las dos lecturas."
         }
       }
     },

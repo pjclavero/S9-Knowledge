@@ -75,18 +75,47 @@ Conclusiones:
 - **CA-09 exige una medición nueva**, con el mismo método que la campaña de H1. Hasta tenerla, CA-09 es «no evaluable»; no se sustituye por una cifra histórica.
 - **OCR**: Q13 es comparable en método, pero con n = 1 no sirve de línea base del producto. La línea base de OCR se mide con el gold OCR nuevo (`OCR_GOLD.md`).
 
-### 4.1 Procedimiento de la medición nueva
+### 4.1 Medición mínima para CA-09 (diseñada, NO ejecutada)
 
-Necesita autorización para ejecutar inferencia en el servidor de IA. Solo lee la configuración y no la cambia.
+Orden del propietario del 20-12-2026, §11: solo la medición imprescindible, con los mismos documentos y en condiciones comparables. No se reinstala V3, no se recupera como arquitectura activa y no se repiten las evaluaciones históricas. Para ejecutarla hace falta que el organizador la autorice como ampliación del presupuesto de inferencia.
 
-1. **Condiciones**: las de H1. Servidor de IA con 8 vCPU; Ollama 0.31.1; `qwen2.5:7b` con el digest del §1.1; el mismo `num_ctx` que use el motor nuevo, fijado en cada petición y registrado; sin otras cargas.
-2. **Registro por llamada**: `load_duration`, `prompt_eval_count`, `prompt_eval_duration`, `eval_count`, `eval_duration` y `total_duration`. Por VM: CPU, RAM, disco y swap.
-3. **Mediciones**:
-   - (a) el motor V3 (`v3-archivada`) sobre el corpus de calibración, con el método de PLAN §5, después de una carga en frío medida aparte;
-   - (b) el prompt fijo de R9, tres veces en caliente y una en frío, como control de que la instalación rinde como en julio: si R9 difiere mucho, las cifras históricas de clase B tampoco valen;
-   - (c) el split dev de R3, sin caché, para enlazar con la serie histórica.
-4. **OCR**: con el gold OCR reanclado sobre el texto del producto, se calculan los criterios de calidad de siempre, más el CER y los rótulos leídos como diagnóstico (`OCR_GOLD.md` §4). La imagen sintética de Q13 se repite para enlazar con V3.
-5. **Resultado**: tokens/s = salida / `eval_duration`; fragmentos/h = fragmentos / (total − carga en frío); s/1000 tokens de entrada. Los calcula `rendimiento.py` (`VERIFICACION_Y_ADJUDICACION.md` §6), con la carga en frío aparte y sin tolerancia añadida.
+**Documentos.** Los mismos que procesará el motor nuevo: los fragmentos de texto del gold congelado `reservado-3`, que suman 72 038 caracteres en los 4 ámbitos. La medición mínima toma **un episodio de V3 por ámbito**: el primero que produce el segmentador de V3, de hasta 6000 caracteres (`DEFAULT_MAX_CHARS` de V3), sobre el primer fragmento de cada ámbito. Son 4 episodios y unos 24 000 caracteres, un tercio del texto.
+
+**Condiciones.**
+
+- Las mismas que el motor nuevo: el mismo servidor de Ollama y el mismo modelo `qwen2.5:7b` (digest del §1.1); `num_ctx` 8192 fijado en cada petición; `temperature` 0; sin caché ni otras cargas; fuera de la ventana de copias.
+- V3 subía `num_ctx` a 16384 porque su prompt es largo. Si con 8192 alguna petición llega truncada (`prompt_eval_count` ≥ 8192), ese episodio se recorta con el parámetro `max_chars` del extractor hasta que quepa, y se registra. Así la condición sigue siendo comparable y nada queda truncado en silencio.
+
+**Ejecución.** Solo mide; ni instalación ni servicio.
+
+1. `git archive` de `legacy/v3/data-engine/app`, `legacy/v3/contracts` y `legacy/v3/shared` (unos 17 MB) a un directorio temporal de la máquina única, que se borra al terminar. Comprobado el 20-12-2026: el extractor semántico de V3, su cadena de proveedores y su `pipeline.runner` **importan con el venv del motor**, sin instalar nada y sin hacer ninguna llamada de inferencia.
+2. Un guion de medición (Equipo B, fuera del repositorio) construye los 4 episodios con el segmentador de V3 y llama al extractor semántico de V3 con el cliente de Ollama de V3. No construye escritor ni driver de Neo4j. Por cada llamada guarda la respuesta cruda de Ollama: `load_duration`, `prompt_eval_count`, `prompt_eval_duration`, `eval_count`, `eval_duration` y `total_duration`.
+3. Orden de las llamadas:
+   - (a) una llamada en frío, medida aparte;
+   - (b) el prompt fijo de R9, tres veces en caliente, como control de que la instalación rinde como entonces;
+   - (c) los 4 episodios en caliente.
+4. Por VM se registran CPU, RAM, disco y swap.
+
+**Métricas** (método de PLAN §5 y `rendimiento.py`):
+
+- tokens/s = Σ `eval_count` / Σ `eval_duration`;
+- s/1000 tokens de entrada = tiempo total / Σ `prompt_eval_count` × 1000;
+- fragmentos/h = episodios / (tiempo total − carga en frío).
+
+El motor nuevo se mide en su campaña de H1. Para comparar se toman sus fragmentos que solapan los mismos 4 tramos de texto.
+
+**Limitación que hay que decidir.** Un episodio de V3 y un fragmento del motor nuevo no tienen el mismo tamaño, así que fragmentos/h no es comparable entre los dos motores tal cual. Se informará además, **solo como diagnóstico**, de los caracteres de texto fuente por hora. Si eso basta o hace falta otra normalización lo decide el organizador. B no cambia el criterio.
+
+**Coste estimado de inferencia.**
+
+| Componente | Estimación | Base |
+|---|---|---|
+| Carga en frío | ≈ 1,5 min | R1 y R2: 88 s |
+| Control R9 | ≈ 1,5 min | 3 × ≈ 30 s |
+| 4 episodios | ≈ 9 min (7-16 min) | R3: media de 129 s por episodio, rango 101-242 s, con `num_ctx` 16384 |
+| **Total** | **≈ 12 min (máximo ≈ 19 min)** | |
+
+Si el coeficiente de variación de tokens/s entre los 4 episodios supera el 10 %, se amplía a 2 episodios por ámbito: ≈ 17-32 min en total.
 
 ## 5. Comparador y línea base (B02.4)
 

@@ -12,6 +12,7 @@ Orden del propietario §22: automatizar todo lo verificable y llevar a la person
 | `s9k_evaluacion/acuerdo.py` | Mide el acuerdo entre dos anotaciones **con el comparador**: la segunda se convierte en un `KnowledgeBatch` válido y se compara como un lote del motor. |
 | `s9k_evaluacion/adjudicacion.py` | Clasifica las discrepancias, aplica solo lo resoluble por regla y elige la muestra humana (§4). |
 | `s9k_evaluacion/rendimiento.py` | CA-07 y CA-09 a partir de `BatchMetrics` (§6). |
+| `s9k_evaluacion/resolucion.py` | Separa errores objetivos (resueltos por regla) de discrepancias interpretativas (no adjudicadas) (`RESOLUCION_AUTOMATICA.md`). |
 | `s9k_evaluacion/reanclaje.py`, `calibracion_reanclaje.py` | Reanclaje del gold OCR al texto OCR del producto y su calibración (`OCR_GOLD.md`). |
 
 ## 2. Verificación automática de cada hecho
@@ -100,20 +101,17 @@ Clases de discrepancia:
 
 Resultado: `reservado-ocr-candidato`, fuera del repositorio. Los obligatorios no cambian respecto a la anotación 1, y por eso el §5 vale tal cual.
 
-### 4.2 Paquete de revisión humana (versión 2, 20-12-2026)
+### 4.2 Paquete de revisión humana: versión 3 (vigente)
 
-El paquete está fuera del repositorio, en el almacén de B. La versión 1 (69 casos, ≈ 63 min) se conserva. La versión 2 tiene **79 casos y la declaración de exhaustividad en bloque, ≈ 91 minutos**:
+La versión 2 (79 casos, ≈ 91 min) queda **sustituida** por la versión 3: **12 casos más la declaración de exhaustividad, ≈ 15 minutos** (`RESOLUCION_AUTOMATICA.md`).
 
-- **Se retira la antigua sección H** (18 atributos de historia, ≈ 9 min). El mínimo de historia/atributos lo cubre ya el gold OCR obligatorio (§5), así que confirmar esos atributos deja de ser imprescindible.
-- **Se añaden 2 lecturas dudosas de la transcripción OCR** que deciden un hecho (≈ 3 min): un año con un dígito dañado y una letra cursiva ambigua en un rótulo. Las otras 5 dudas de transcripción se resuelven por regla o no afectan a ningún hecho, y no se preguntan.
-- **Se añaden 26 casos del gold OCR** (≈ 33,5 min): las 19 contradicciones y una muestra de 1 por ámbito y clase. Es más pequeña que la del texto (2 por estrato) porque las reglas de resolución son las mismas que ya se muestrean allí.
-- **La declaración de exhaustividad gana las 4 filas de los fragmentos OCR** (+1 min).
-
-Lo que queda para la persona es el mínimo de PLAN §4.2: las contradicciones, una muestra de lo resuelto automáticamente y las lecturas que solo se deciden mirando la imagen. Ninguna anotación automática se presenta como revisión humana.
+- Las discrepancias se separan en errores objetivos, resueltos por regla, e interpretativas, que quedan **no adjudicadas**, fuera del cómputo y con su motivo.
+- A la persona solo llegan los casos imprescindibles (hoy, ninguno, porque ninguna categoría queda bajo el mínimo) y la muestra mínima del protocolo.
+- Las versiones 1 y 2 se conservan en el almacén.
 
 ## 5. Cobertura frente al mínimo de H1 (15 por ámbito y categoría)
 
-Hechos obligatorios en fragmentos exhaustivos (los `menor` no cuentan). Texto: `reservado-3-candidato`. OCR: el gold OCR de `OCR_GOLD.md` §5, es decir, escaneado, imágenes con texto y diagrama, con la adjudicación del §4.1.
+Hechos obligatorios en fragmentos exhaustivos (los `menor` no cuentan). Tabla previa a la resolución automática. La cobertura de los golds congelados, tras la resolución, está en `RESOLUCION_AUTOMATICA.md` §3: ninguna categoría queda bajo el mínimo de H1.
 
 | Ámbito | Entidades | Relaciones | Pares de identidad | Atributos | Eventos | Cronología |
 |---|---:|---:|---:|---:|---:|---:|
@@ -152,7 +150,7 @@ En la campaña de H1 falta registrar, por VM: CPU, RAM, disco y swap; lo hace el
 
 ## 7. Qué falta exactamente para que H1 sea evaluable (gold y comparador)
 
-1. **La persona revisa el paquete** (versión 2, §4.2): 79 casos y la declaración de exhaustividad en bloque, unos 91 minutos.
-2. **B aplica sus decisiones y congela `reservado-3`**: aplica las decisiones; si en la muestra revisada aparecen errores en lo resuelto automáticamente, revisa la clase entera afectada. Después deposita el compromiso.
+1. **Gold congelado:** `reservado-3` (texto) y `reservado-ocr-3` (OCR) se congelaron el 20-12-2026 (`RESOLUCION_AUTOMATICA.md` §5). La validación del motor textual puede empezar ya.
+2. **Muestra mínima:** la persona revisa el paquete v3 (§4.2), con 12 casos y la declaración en bloque, unos 15 minutos. Si aparece un error en lo resuelto por regla, B revisa la clase entera afectada y lo informa con resultados antiguos y nuevos (PLAN §4.2.3).
 3. Fuera del gold quedan, y no dependen de este trabajo: la línea base de rendimiento V3 medida (CA-09), el contexto efectivo y los datos de VM105 de BASELINE.md, y la ejecución de H1.
 4. Modalidades escaneado, imagen y diagrama: **entran en H1** con su gold (`reservado-ocr-candidato`, que pasa a congelado junto con `reservado-3`). En la campaña, el gold se reancla sobre el texto OCR del producto y el informe de reanclaje acompaña al resultado (`OCR_GOLD.md` §3).

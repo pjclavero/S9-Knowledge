@@ -18,3 +18,12 @@ d6b67aafc2cd8c501eafebfe8c474401f7c1ee35f1487340c585454e5528814c  MANIFIESTO-gol
 #    estratificada y resolución automática (VERIFICACION_Y_ADJUDICACION.md §4). PENDIENTE de la revisión humana
 #    concentrada; el gold final será «reservado-3», que se añadirá aquí sin borrar este.
 473f587ad4310604161947fcaff3884a75e53b6fe32e6d152a1b276000d1affa  MANIFIESTO-gold-reservado-3-candidato.json
+# 5) Gold «reservado-3» (20-12-2026), CONGELADO para validar el motor textual: reservado-3-candidato con las reglas de
+#    s9k_evaluacion.resolucion 1.0.0 (RESOLUCION_AUTOMATICA.md). Errores objetivos resueltos por regla; discrepancias
+#    interpretativas NO ADJUDICADAS (fuera del cómputo). Pendiente solo la muestra humana mínima del protocolo; si encuentra
+#    errores, la corrección se informa con resultados antiguos y nuevos (PLAN_DE_PRUEBAS §4.2.3). No es revisión humana.
+c33fcaadb0efcb0d282a4a9af62db72bbfd208b76557043b1fec6c416830a4d9  MANIFIESTO-gold-reservado-3.sha256
+# 6) Gold OCR «reservado-ocr-3» (20-12-2026): PDF escaneado, 2 imágenes y 1 diagrama (OCR_GOLD.md), con segunda anotación
+#    independiente (modelo) y las mismas reglas; el diagrama, por su bajo acuerdo, solo conserva lo coincidente o lo
+#    confirmado por regla. Se reancla al texto OCR del producto antes de comparar. No es revisión humana.
+db7ec5b740bfd82e09086e2e453196bc3fe939f353ab08927bc03a24dee27c76  MANIFIESTO-gold-reservado-ocr-3.sha256

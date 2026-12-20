@@ -275,7 +275,9 @@ class _Boveda:
                         self._marca("homonimo_ambiguo", entidad=eid, etiqueta=e.preferred_label, gold=sorted(cand))
             if elegido is not None:
                 ge = self.g.entidades[elegido]
-                comp = tipos_compatibles(e.entity_type.label_es, ge.tipo)
+                # Con tipo disputado entre anotadores (R5) vale cualquiera de los aceptados.
+                comps = [tipos_compatibles(e.entity_type.label_es, t) for t in ge.tipos]
+                comp = True if any(c is True for c in comps) else None
                 if comp is None and not self._preguntar("tipo", e.entity_type.label_es, ge.tipo or "", eid, elegido):
                     self._marca("tipo_incompatible", entidad=eid, tipo_predicho=e.entity_type.label_es, gold=elegido,
                                 tipo_gold=ge.tipo)

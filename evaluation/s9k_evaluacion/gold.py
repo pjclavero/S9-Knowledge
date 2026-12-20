@@ -55,6 +55,11 @@ class GEntidad:
     obligatorio: bool
     en_alcance: bool
     homonimos: set[str] = field(default_factory=set)
+    tipos_aceptados: set[str] = field(default_factory=set)   # R5: tipo disputado entre anotadores
+
+    @property
+    def tipos(self) -> list[str | None]:
+        return [self.tipo, *sorted(self.tipos_aceptados - {self.tipo})]
 
 
 @dataclass
@@ -162,7 +167,8 @@ def indexar(gold: dict, sha_gold: str | None = None) -> GoldBoveda:
             nombres |= {norm(m["texto"]) for m in (e.get("menciones") or [])}
             if g is None:
                 ents[e["id"]] = GEntidad(e["id"], e["nombre"], e.get("tipo"), nombres - {""}, mencs,
-                                         e["peso"] == "obligatorio", alc, set(e.get("homonimos_distintos") or []))
+                                         e["peso"] == "obligatorio", alc, set(e.get("homonimos_distintos") or []),
+                                         set(e.get("tipos_aceptados") or []))
             else:
                 g.nombres |= nombres - {""}
                 g.menciones += mencs
@@ -170,6 +176,7 @@ def indexar(gold: dict, sha_gold: str | None = None) -> GoldBoveda:
                 g.en_alcance |= alc
                 g.tipo = g.tipo or e.get("tipo")
                 g.homonimos |= set(e.get("homonimos_distintos") or [])
+                g.tipos_aceptados |= set(e.get("tipos_aceptados") or [])
 
         for r in d["relaciones"]:
             if r.get("objeto") is None or r.get("valor") is not None:
