@@ -289,8 +289,14 @@ def test_regla_sintactica_no_decide_fuera_de_su_alcance(caso):
         arbol.update({"fundó": ("Creo", "ccomp")})
         verbos = ("fundó", "Creo")
     c, enviadas = _regla(texto, arbol, feats, upos, r, verbos)
-    assert len(enviadas) == 1                                         # va al verificador generativo
-    assert c.decision.support.method == SupportMethod.modelo and not es_publicable(c.decision)
+    if caso.startswith("subordinada"):
+        # Ronda 5: completiva de un verbo = discurso referido; con atribución «narrador» no
+        # se publica ni se verifica (candidato bloqueado).
+        assert enviadas == [] and c.decision.reason_code == "atribucion_referida_no_narrador"
+    else:
+        assert len(enviadas) == 1                                     # va al verificador generativo
+        assert c.decision.support.method == SupportMethod.modelo
+    assert not es_publicable(c.decision)
 
 
 # ------------------------------------------------------------------ caché de respuestas

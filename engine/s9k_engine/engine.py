@@ -42,6 +42,7 @@ from .identity import (EnlaceAlias, Grupo, Veredicto, construir_grupos, decidir,
                        variante_grafica)
 from .langextract_adapter import (VERSION_INSTRUCCIONES, CacheRespuestas, MotivoFallo, PuenteProveedor,
                                   RegistroLlamadas, atributo, ejecutar_pasada)
+from . import factualidad_sintactica as fs
 from .regla_sintactica import sustenta_por_regla
 from .stanza_adapter import (AnalizadorStanza, MentionCandidate, ResultadoStanza, agrupar_ventanas, rss_pico_mib,
                              tipo_ner)
@@ -158,15 +159,31 @@ def partes_coordinadas(texto: str) -> list[str]:
     return [p.strip() for p in _COORD.split(texto) if p and p.strip()]
 
 
-def clasificar_tramos(menciones: list[MentionCandidate], palabras: list) -> None:
+#: Categorías UD que no nombran nada por sí solas (preposición, determinante, conjunción,
+#: partícula, auxiliar, pronombre, puntuación): «de», «von», «nuestros» no son entidades.
+_FUNCIONALES = frozenset({"ADP", "DET", "CCONJ", "SCONJ", "PART", "AUX", "PRON", "PUNCT"})
+
+
+def clasificar_tramos(menciones: list[MentionCandidate], palabras: list, exentas=frozenset()) -> dict[tuple, tuple]:
     """Marca los tramos que no pueden anclar una entidad (siguen siendo menciones):
     tramos coordinados de varios nombres; descripciones (coma, verbo, más de 8
     palabras, posesivo sin nombre propio); predicados nominales («Era X»: X tiene
     cópula); adjetivos sueltos y sustantivos comunes con mayúscula (cargos);
     títulos o nombres que son solo una parte de un nombre propio contiguo
     («Príncipe» de «Príncipe Federico») o de otra mención («Blume» de «Rutger Blume»).
-    Solo usa sintaxis y morfología de Stanza: ninguna lista de palabras."""
+    Ronda 5: palabras funcionales sueltas («de», «von», «nuestros»); sustantivos
+    comunes en minúscula sin nombre propio ni NER («rey», «caballero», «honor»);
+    y fragmentos de otra mención nominal que contiene un nombre propio, sea cual
+    sea su origen («Blume» o «von» dentro de «Roger von Blume»).
+    Solo usa sintaxis y morfología de Stanza: ninguna lista de palabras.
+
+    `exentas`: extremos de reglas documentadas, cuyo sujeto es una clase genérica
+    («Si un viajero porta…»): ahí el sustantivo común sí es el sujeto.
+
+    Devuelve, para cada fragmento anidado, la mención que lo contiene: un extremo
+    que el modelo escribe como parte del nombre se resuelve a la entidad entera."""
     nominal = {"ner", "le_entidad", "le_extremo", "le_alias"}
+    contenedor: dict[tuple, tuple] = {}
     for m in menciones:
         m.no_entidad = None
         if m.pronominal or not (m.origen & nominal):
@@ -174,7 +191,10 @@ def clasificar_tramos(menciones: list[MentionCandidate], palabras: list) -> None
         pal = [p for p in palabras if m.inicio <= p.inicio and p.fin <= m.fin]
         upos = [p.upos for p in pal]
         partes = partes_coordinadas(m.texto)
-        if "ner" not in m.origen and len(partes) >= 2 and sum(1 for x in partes if x[:1].isupper()) >= 2:
+        contenido = [p for p in pal if p.upos not in _FUNCIONALES]
+        if pal and not contenido:
+            m.no_entidad = "palabra_funcional"
+        elif "ner" not in m.origen and len(partes) >= 2 and sum(1 for x in partes if x[:1].isupper()) >= 2:
             m.no_entidad = "tramo_coordinado"
         elif "le_alias" in m.origen:
             continue
@@ -190,17 +210,33 @@ def clasificar_tramos(menciones: list[MentionCandidate], palabras: list) -> None
             m.no_entidad = "cargo_o_nombre_comun"
         elif len(pal) == 1 and upos[0] == "PROPN" and _parte_de_nombre(pal[0], palabras):
             m.no_entidad = "nombre_parcial"
+        elif (m.clave not in exentas and "ner" not in m.origen and len(contenido) == 1 and contenido[0].upos != "PROPN"
+              and m.texto[contenido[0].inicio - m.inicio:][:1].islower()):
+            m.no_entidad = "nombre_comun"
     validas = [m for m in menciones if not m.no_entidad and not m.pronominal and m.origen & nominal]
     for m in menciones:
-        if m.no_entidad or m.origen - {"ner", "coref"} or "ner" not in m.origen:
+        if m.pronominal or not (m.origen & (nominal - {"le_alias"})) or "le_alias" in m.origen \
+                or (m.no_entidad and m.no_entidad != "palabra_funcional"):
             continue
-        for n in validas:
+        if any((p.deprel or "") == "appos" for p in palabras if m.inicio <= p.inicio and p.fin <= m.fin):
+            continue           # nombre en aposición a un título («Aimar» en «Conde Aimar»): es el nombre
+        for n in sorted(validas, key=lambda x: x.inicio - x.fin):        # el contenedor más largo
             if n is m or not (n.inicio <= m.inicio and m.fin <= n.fin) or (n.inicio, n.fin) == (m.inicio, m.fin):
                 continue
-            resto = (n.texto[:m.inicio - n.inicio] + " " + n.texto[m.fin - n.inicio:]).split()
-            if resto and all(w[:1].isupper() for w in resto):
+            resto = [p for p in palabras if n.inicio <= p.inicio and p.fin <= n.fin
+                     and not (m.inicio <= p.inicio and p.fin <= m.fin)]
+            if not resto:          # sin palabras de Stanza: el criterio anterior, por texto
+                resto_txt = (n.texto[:m.inicio - n.inicio] + " " + n.texto[m.fin - n.inicio:]).split()
+                ok = bool(resto_txt) and all(w[:1].isupper() for w in resto_txt)
+            else:
+                # El resto del contenedor es nombre propio (mayúscula) o partículas: m es parte del nombre.
+                ok = all(p.upos in _FUNCIONALES or n.texto[p.inicio - n.inicio:][:1].isupper() for p in resto) \
+                    and any(p.upos not in _FUNCIONALES for p in resto)
+            if ok:
                 m.no_entidad = "nombre_parcial_anidado"
+                contenedor[m.clave] = n.clave
                 break
+    return contenedor
 
 
 def _parte_de_nombre(w, palabras) -> bool:
@@ -324,7 +360,7 @@ class _Ejecucion:
         self.solo_memoria = False
         self.palabras: dict[str, list] = {}
         self.diag = {"ventanas": [], "reutilizados": 0, "llamadas": Counter(), "respuestas_reutilizadas": Counter(),
-                     "verificadas_por_regla": 0}
+                     "verificadas_por_regla": 0, "polaridad_corregida_por_sintaxis": 0}
         #: Ámbito de la caché de respuestas: nunca entre bóvedas ni configuraciones.
         self.ambito = (ctx.vault_id, ctx.config_snapshot_id)
         self.t0 = time.monotonic()
@@ -757,8 +793,11 @@ class _Ejecucion:
         return out
 
     def identidad(self):
+        self.contenedor = {}
+        exentas = {k for b in self.borradores if b.clase == "regla" for e in cl.extremos_de(b) for k in e.claves}
         for cid in {k[0] for k in self.menciones}:
-            clasificar_tramos([m for k, m in self.menciones.items() if k[0] == cid], self.palabras.get(cid, []))
+            self.contenedor.update(clasificar_tramos([m for k, m in self.menciones.items() if k[0] == cid],
+                                                     self.palabras.get(cid, []), exentas))
         for m in self.menciones.values():
             if m.no_entidad:
                 self.descartes[m.no_entidad] += 1
@@ -1024,7 +1063,7 @@ class _Ejecucion:
             if e.cadena and e.cadena in self.cadenas_descartadas:
                 self.descartes["extremo_por_cadena_descartada"] += 1
                 return False
-            ids = {entidad_de.get(k) for k in e.claves}
+            ids = {entidad_de.get(self.contenedor.get(k, k)) for k in e.claves}
             if len(ids) != 1 or None in ids:
                 return False
             return next(iter(ids))
@@ -1102,7 +1141,7 @@ class _Ejecucion:
             ok = dec.status == ClaimStatus.sustentado and all(x in publicables for x in d["extremos"])
             dec_auto = dec.model_copy(update={"auto_accepted": ok})
             entidades_dto.append(Entity(
-                entity_id=d["event_id"], preferred_label=b.cita, entity_type=d["tipo"], is_event=True,
+                entity_id=d["event_id"], preferred_label=d["etiqueta"], entity_type=d["tipo"], is_event=True,
                 evidence_ids=[d["ev"]], identity_state=IdentityState.provisional,
                 decision=dec.model_copy(update={"auto_accepted": dec.status == ClaimStatus.sustentado})))
             if dec.status == ClaimStatus.sustentado:
@@ -1205,6 +1244,15 @@ class _Ejecucion:
             return None
         pol, mod, atr, _, verbo = cl.factualidad(ex)
         bloqueo = b.bloqueo
+        pal = self.palabras.get(b.chunk_id, [])
+        if pal and b.ext_inicio is not None:
+            if pol == Polarity.afirmativa and fs.negacion(pal, b.ext_inicio, b.ext_fin):
+                # La negación está en la sintaxis del predicado literal: el «+» del modelo no se acepta.
+                pol = Polarity.negativa
+                self.diag["polaridad_corregida_por_sintaxis"] += 1
+            if atr == AttributionKind.narrador and fs.discurso_referido(pal, b.ext_inicio, b.ext_fin):
+                # Lo dicho o creído por otro no es un hecho del narrador: candidato, no se publica.
+                bloqueo = bloqueo or "atribucion_referida_no_narrador"
         valor = None
         if objeto is None:
             valor, motivo = cl.valor(ex, b.cita)
@@ -1319,7 +1367,7 @@ class _Ejecucion:
             pred = Etiqueta(code=f"participa_como_{etiqueta_rol.code}"[:64].rstrip("_"),
                             label_es=f"participa como {etiqueta_rol.label_es}", is_new=True)
             cid = derive_id("clm", self.vault, "participa", event_id, pid, etiqueta_rol.code)
-            claims.append(Claim(claim_id=cid, subject_id=pid, predicate=pred, predicate_original=b.cita,
+            claims.append(Claim(claim_id=cid, subject_id=pid, predicate=pred, predicate_original=b.texto_ext or b.cita,
                                 object_entity_id=event_id, polarity=pol, modality=mod,
                                 attribution=Attribution(kind=atr, verb_es=verbo), evidence_ids=[ev],
                                 decision=_por_veredicto(None, None)))
@@ -1336,7 +1384,10 @@ class _Ejecucion:
                  + (f"; lugar «{b.lugar.literal}»" if b.lugar else "")
                  + (f"; tiempo: {t.original_text}" if t and t.original_text else "")
                  + f"; polaridad {pol.value}; modalidad {mod.value}; atribución {atr.value}")
-        return dict(event_id=event_id, tipo=tipo, ev=ev, participantes=participantes, claims=claims,
+        # Etiqueta corta (no la frase entera, defecto 4): tipo y nombres literales de los participantes.
+        nombres = list(dict.fromkeys(e.literal for _, e in b.participantes))[:3]
+        etiqueta = f"{tipo.label_es} ({', '.join(nombres) if nombres else (b.texto_ext or tipo.label_es)})"
+        return dict(event_id=event_id, tipo=tipo, ev=ev, participantes=participantes, claims=claims, etiqueta=etiqueta,
                     lugar=lugar, tiempo=t, extremos=extremos, texto=texto, bloqueo=b.bloqueo or motivo_t)
 
     def deduplicar(self, claims: list[Claim], protegidas: set[str]) -> list[Claim]:

@@ -33,6 +33,15 @@ def normalizar(texto: str) -> str:
     return " ".join(t.split())
 
 
+def sin_tratamiento(texto: str) -> str:
+    """Quita las palabras iniciales en minúscula si queda un nombre en mayúscula."""
+    partes = texto.split()
+    i = 0
+    while i < len(partes) - 1 and partes[i][:1].islower():
+        i += 1
+    return " ".join(partes[i:]) if partes[i:] and partes[i][:1].isupper() else texto
+
+
 def es_nominal(m: MentionCandidate) -> bool:
     return not m.pronominal and not m.no_entidad and bool(m.origen & ORIGENES_NOMINALES)
 
@@ -73,7 +82,14 @@ class Grupo:
         return (nombres[0] if nombres else a).texto
 
     def nombres(self) -> set[str]:
-        return {normalizar(m.texto) for m in self.nominales}
+        """Nombres normalizados; también sin las palabras iniciales en minúscula
+        (tratamientos: «don Gomez de Luna» ~ «Gomez de Luna»). Solo propone el par
+        para verificar: nunca une por sí mismo."""
+        out = set()
+        for m in self.nominales:
+            out.add(normalizar(m.texto))
+            out.add(normalizar(sin_tratamiento(m.texto)))
+        return out
 
 
 class _Union:
