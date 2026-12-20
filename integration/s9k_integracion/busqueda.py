@@ -23,6 +23,14 @@ pero sin evidencias el motor no puede confirmar la identidad por esa vía.
 Las vías de recuperación y la puntuación van en `retrieved_by` y `similarity`
 (contrato 1.1.0): ordenan, no prueban identidad.
 
+Ámbito y visibilidad (contrato 1.2.0, `AlcanceConsulta`): toda consulta lleva
+`alcance` (palabra clave). Se devuelven solo candidatas nacidas en el ámbito del
+lote o en su cadena de ancestros (nunca en una partida hermana) y cuyo nivel no es
+más restrictivo que el del lote; el filtro se aplica ANTES de buscar (también en la
+vía semántica: el corpus se acota). Sin alcance, solo la raíz y `general`. Un lote
+sin clasificar (o en cuarentena) solo recibe contexto `general`. Cada candidata
+devuelve `ambito_id`, `nivel_visibilidad` y `privacy`.
+
 Durante H1 esta clase no toca Neo4j: B06 la adaptará al grafo canónico.
 """
 from __future__ import annotations
@@ -31,12 +39,31 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
-from s9k_contrato.comun import Etiqueta, PrivacyClass
-from s9k_contrato.ids import vault_de
-from s9k_contrato.motor import EntityCandidate, RetrievalRoute
+from s9k_contrato.comun import Etiqueta, NivelVisibilidad, PrivacyClass, comparar_restriccion
+from s9k_contrato.ids import ambito_raiz, prefijo_de, vault_de
+from s9k_contrato.motor import AlcanceConsulta, EntityCandidate, RetrievalRoute
 
 from .errores import AislamientoBoveda, ErrorIntegracion
 from .politica import admite
+
+
+_SIN_CLASIFICAR = frozenset({None, NivelVisibilidad.pendiente_clasificacion, NivelVisibilidad.denegado})
+
+
+def en_alcance(c: EntityCandidate, vault_id: str, alcance: AlcanceConsulta | None) -> bool:
+    """¿Puede verse esta candidata desde el alcance? Denegación por defecto."""
+    nivel = c.nivel_visibilidad
+    if nivel in _SIN_CLASIFICAR:
+        return False
+    if alcance is None:                                   # sin alcance: solo la raíz y general, nunca todo
+        return c.ambito_id == ambito_raiz(vault_id) and nivel == NivelVisibilidad.general
+    if alcance.vault_id != vault_id:
+        raise AislamientoBoveda(f"alcance de otra bóveda: {alcance.vault_id}")
+    if c.ambito_id not in {alcance.ambito_id, *alcance.cadena}:
+        return False                                      # partida hermana u otro ámbito fuera de la cadena
+    if alcance.nivel_lote in _SIN_CLASIFICAR:             # lote en cuarentena: solo contexto general
+        return nivel == NivelVisibilidad.general
+    return comparar_restriccion(nivel, alcance.nivel_lote) in ("menor", "igual")
 
 
 def clave_textual(texto: str) -> str:
@@ -143,6 +170,7 @@ class BusquedaCandidatos:
         `privacidad`: clase de cada candidata (`entity_id`) y de cada evidencia
         (`evidence_id`). Lo que no figure se trata como `reservado`."""
         ajenos = [c.entity_id for c in candidatos if vault_de(c.entity_id) != vault_id]
+        ajenos += [c.ambito_id for c in candidatos if c.ambito_id and vault_de(c.ambito_id) != vault_id]
         ajenos += [b for c in candidatos for b in c.blocked_merge_ids if vault_de(b) != vault_id]
         if ajenos:
             raise AislamientoBoveda(f"ids de otra bóveda: {ajenos}")
@@ -150,6 +178,9 @@ class BusquedaCandidatos:
         for k, v in (privacidad or {}).items():
             part.privacidad[k] = PrivacyClass(v)
         for c in candidatos:
+            # 1.2.0: sin ámbito declarado, el de la raíz; la privacidad registrada viaja en la candidata.
+            c = c.model_copy(update={"ambito_id": c.ambito_id or ambito_raiz(vault_id),
+                                     "privacy": self._priv(part, c.entity_id)})
             if c.entity_id not in part.candidatos:
                 part.orden.append(c.entity_id)
             part.candidatos[c.entity_id] = c
@@ -209,7 +240,8 @@ class BusquedaCandidatos:
         return aciertos
 
     def buscar(self, vault_id: str, nombres: Sequence[str], consulta_semantica: str | None,
-               limit: int = 10, privacidad: PrivacyClass | None = None) -> list[Acierto]:
+               limit: int = 10, privacidad: PrivacyClass | None = None, *,
+               alcance: AlcanceConsulta | None = None) -> list[Acierto]:
         """Núcleo común: vía textual y luego semántica, sin duplicados y acotado a la bóveda.
 
         `privacidad`: clase de la consulta (la del perfil); decide qué contenido
@@ -218,6 +250,9 @@ class BusquedaCandidatos:
             return []
         part = self._bovedas.get(vault_id)
         if part is None or not part.orden:
+            return []
+        permitidas = [i for i, eid in enumerate(part.orden) if en_alcance(part.candidatos[eid], vault_id, alcance)]
+        if not permitidas:
             return []
         buscadas = {clave_textual(n) for n in nombres if n and n.strip()}
         out: list[Acierto] = []
@@ -229,18 +264,18 @@ class BusquedaCandidatos:
             out.append(Acierto(c, via, score, filtrado))
             vistos.add(eid)
 
-        for eid in part.orden:
+        for eid in (part.orden[i] for i in permitidas):
             if part.claves[eid] & buscadas:
                 nombre = clave_textual(part.candidatos[eid].preferred_label) in buscadas
                 anadir(eid, "textual", [RetrievalRoute.nombre_exacto if nombre else RetrievalRoute.alias], None)
         if consulta_semantica and self.embeddings is not None and len(out) < limit:
             from sentence_transformers import util
 
-            corpus = self._vectores(part)
+            corpus = self._vectores(part)[permitidas]          # el corpus se acota ANTES de buscar
             q = self._codificar([consulta_semantica], privacidad or PrivacyClass.reservado)
-            hits = util.semantic_search(q, corpus, top_k=min(len(part.orden), limit + len(vistos)))[0]
+            hits = util.semantic_search(q, corpus, top_k=min(len(permitidas), limit + len(vistos)))[0]
             for h in hits:
-                eid = part.orden[int(h["corpus_id"])]
+                eid = part.orden[permitidas[int(h["corpus_id"])]]
                 score = float(h["score"])
                 if eid in vistos or eid in part.sin_vector:
                     continue
@@ -249,26 +284,33 @@ class BusquedaCandidatos:
                 anadir(eid, "semantica", [RetrievalRoute.semantica], score)
         return self._revalidar(vault_id, out[:limit])
 
-    def find(self, vault_id: str, names: Sequence[str], limit: int = 10) -> list[EntityCandidate]:
+    def find(self, vault_id: str, names: Sequence[str], limit: int = 10, *,
+             alcance: AlcanceConsulta | None = None) -> list[EntityCandidate]:
         """Sin perfil no hay clase de la consulta: se filtra como `publico` si hay externos."""
         nombres = [n for n in names if n and n.strip()]
         consulta = "; ".join(f"nombre: {n}" for n in nombres) if nombres else None
-        return [a.candidato for a in self.buscar(vault_id, nombres, consulta, limit, PrivacyClass.publico)]
+        return [a.candidato for a in self.buscar(vault_id, nombres, consulta, limit, PrivacyClass.publico,
+                                                 alcance=alcance)]
 
-    def find_contextual_detallado(self, vault_id: str, profile: Any, limit: int = 10) -> list[Acierto]:
+    def find_contextual_detallado(self, vault_id: str, profile: Any, limit: int = 10, *,
+                                  alcance: AlcanceConsulta | None = None) -> list[Acierto]:
         nombres = [getattr(profile, "name", None) or getattr(profile, "preferred_label", "")]
         nombres += _alias_textos(getattr(profile, "aliases", None) or [])
         priv = getattr(profile, "privacy", None)
         return self.buscar(vault_id, nombres, texto_de_perfil(profile), limit,
-                           PrivacyClass(priv) if priv is not None else PrivacyClass.publico)
+                           PrivacyClass(priv) if priv is not None else PrivacyClass.publico, alcance=alcance)
 
-    def find_contextual(self, vault_id: str, profile: Any, limit: int = 10) -> list[EntityCandidate]:
-        return [a.candidato for a in self.find_contextual_detallado(vault_id, profile, limit)]
+    def find_contextual(self, vault_id: str, profile: Any, limit: int = 10, *,
+                        alcance: AlcanceConsulta | None = None) -> list[EntityCandidate]:
+        return [a.candidato for a in self.find_contextual_detallado(vault_id, profile, limit, alcance=alcance)]
 
-    def get(self, vault_id: str, entity_ids: Sequence[str]) -> list[EntityCandidate]:
-        """Sin clase de consulta: con externos activos se devuelve filtrado como `publico`."""
+    def get(self, vault_id: str, entity_ids: Sequence[str], *,
+            alcance: AlcanceConsulta | None = None) -> list[EntityCandidate]:
+        """Sin clase de consulta: con externos activos se devuelve filtrado como `publico`. Un id fuera
+        del alcance se trata igual que uno inexistente (no se devuelve ni se distingue)."""
         part = self._bovedas.get(vault_id)
         if part is None:
             return []
         return [self._filtrar(part, part.candidatos[i], PrivacyClass.publico)[0]
-                for i in entity_ids if vault_de(i) == vault_id and i in part.candidatos]
+                for i in entity_ids if vault_de(i) == vault_id and i in part.candidatos
+                and en_alcance(part.candidatos[i], vault_id, alcance)]

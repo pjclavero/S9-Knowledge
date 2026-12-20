@@ -93,6 +93,7 @@ class MotorDoble:
             run_id=ctx.run_id, job_id=ctx.job_id, config_snapshot_id=ctx.config_snapshot_id,
             engine=EngineInfo(name=self.name, version=self.version), created_at=datetime.now(timezone.utc),
             chunk_ids_processed=hechos, chunk_ids_failed=fallidos, issues=list(issues.values()),
+            ambito=getattr(ctx, "ambito", None),   # 1.2.0: el motor transporta el ámbito del contexto
             metrics=BatchMetrics(chunks_received=len(chunks), chunks_processed=len(hechos), chunks_pending=0,
                                  chunks_failed=len(fallidos), wall_seconds=0, mentions=0, entities_new=0, entities_linked=0),
             outcome=outcome)

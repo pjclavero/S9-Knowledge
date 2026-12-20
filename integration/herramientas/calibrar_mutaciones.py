@@ -29,6 +29,7 @@ T_REC = "tests/test_recursos.py"
 T_FAS = "tests/test_fases.py"
 T_VIG = "tests/test_vigilancia.py"
 T_NEG = "tests/test_negativos_gold.py"
+T_EMB = "tests/test_embeddings_busqueda.py"
 NEG = "../herramientas/negativos_gold.py"
 
 # La regla «sin caída automática a externos» vive en ProveedorTrazado (P4); el
@@ -242,6 +243,32 @@ MUTACIONES = [
     ("S3", "los fragmentos declaran el ámbito y la clasificación", "fragmentacion.py",
      "            ambito=ambito, session_id=ses, session_order=session_order,\n            visibilidad_documental=visibilidad_documental,\n",
      "", T_FAS),
+    ("Q1", "nunca una partida hermana ni fuera de la cadena", "busqueda.py",
+     "    if c.ambito_id not in {alcance.ambito_id, *alcance.cadena}:", "    if False:", T_EMB),
+    ("Q2", "nada más restrictivo que el lote", "busqueda.py",
+     '    return comparar_restriccion(nivel, alcance.nivel_lote) in ("menor", "igual")', "    return True", T_EMB),
+    ("Q3", "sin alcance solo raíz y general", "busqueda.py",
+     "        return c.ambito_id == ambito_raiz(vault_id) and nivel == NivelVisibilidad.general", "        return True", T_EMB),
+    ("Q4", "lo no clasificado nunca", "busqueda.py",
+     "    if nivel in _SIN_CLASIFICAR:\n        return False\n", "", T_EMB),
+    ("Q5", "lote en cuarentena solo general", "busqueda.py",
+     "        return nivel == NivelVisibilidad.general\n    return comparar", "        return True\n    return comparar", T_EMB),
+    ("Q6", "filtro antes de la vía textual", "busqueda.py",
+     "        for eid in (part.orden[i] for i in permitidas):", "        for eid in part.orden:", T_EMB),
+    ("Q7", "filtro antes de la vía semántica", "busqueda.py",
+     "            corpus = self._vectores(part)[permitidas]", "            corpus = self._vectores(part)", T_EMB),
+    ("Q8", "get respeta el alcance", "busqueda.py",
+     "\n                and en_alcance(part.candidatos[i], vault_id, alcance)]", "]", T_EMB),
+    ("Q9", "la candidata devuelve su privacidad", "busqueda.py",
+     '"privacy": self._priv(part, c.entity_id)})', "})", T_EMB),
+    ("Q10", "alcance de otra bóveda rechazado", "busqueda.py",
+     "    if alcance.vault_id != vault_id:", "    if False:", T_EMB),
+    ("Q11", "el motor recibe el ámbito y el nivel del lote", "comprobacion.py",
+     "                                ambito=ambito, nivel_lote=nivel_lote,\n                                config_snapshot_id=snapshot",
+     "                                config_snapshot_id=snapshot", T_PRES),
+    ("Q12", "nivel de candidata sin clasificar = pendiente", "comprobacion.py",
+     "    if not niveles or any(n is None for n in niveles):", "    if not niveles:", T_FAS),
+    ("Q13", "un lote no mezcla ámbitos", "comprobacion.py", "    if len(ambitos) > 1:", "    if False:", T_FAS),
     ("N1", "un triple negativo afirmado como hecho se marca violado", NEG,
      '                fila["estado"] = "violado" if hits else', '                fila["estado"] = "no_violado" if hits else', T_NEG),
     ("N2", "la relación atribuida o negada no viola un negativo", NEG,

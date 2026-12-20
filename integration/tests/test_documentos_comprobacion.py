@@ -104,6 +104,7 @@ class MotorDoble:
         return KnowledgeBatch(schema_version=CONTRACT_VERSION, batch_id=derive_id("bat", V, "x"), vault_id=V,
                               run_id=RUN, job_id=JOB, config_snapshot_id=CFG, engine=EngineInfo(name="doble", version="0"),
                               created_at=datetime(2026, 12, 19, tzinfo=timezone.utc), chunk_ids_processed=ids,
+                              ambito=context.ambito,
                               metrics=BatchMetrics(chunks_received=len(chunks), chunks_processed=len(ids), chunks_pending=0,
                                                    chunks_failed=0, wall_seconds=0, mentions=0, entities_new=0,
                                                    entities_linked=0),
@@ -113,7 +114,7 @@ class MotorDoble:
 def test_ruta_b5_valida_y_detecta_falso_completo():
     _, chunks = _chunks(TEXTO.encode())
     ctx = EngineContext(vault_id=V, run_id=RUN, job_id=JOB, config_snapshot_id=CFG, deadline_seconds=60,
-                        providers=None, lookup=BusquedaCandidatos())
+                        providers=None, lookup=BusquedaCandidatos(), ambito=chunks[0].ambito)
     ok = ejecutar(MotorDoble(), chunks, ctx)
     assert ok.valido, (ok.violaciones, ok.contabilidad)
     malo = ejecutar(MotorDoble(perder_uno=True), chunks, ctx)

@@ -44,7 +44,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from s9k_contrato.comun import NivelVisibilidad, PrivacyClass
+from s9k_contrato.comun import NivelVisibilidad, PrivacyClass, combinar_restrictivo, comparar_restriccion
 from s9k_contrato.conocimiento import BatchOutcome, KnowledgeBatch, es_publicable
 from s9k_contrato.errores import Violacion
 from s9k_contrato.fuente import SourceChunk
@@ -357,22 +357,24 @@ class _BusquedaObservada:
     def __init__(self, interna: BusquedaCandidatos, obs: Observador) -> None:
         self._interna, self._obs = interna, obs
 
-    def find(self, vault_id, names, limit=10):
+    def find(self, vault_id, names, limit=10, *, alcance=None):
         t0 = time.monotonic()
-        out = self._interna.find(vault_id, names, limit)
-        self._obs.anotar("candidatos", {"consulta": "find", "nombres": list(names), "segundos": round(time.monotonic() - t0, 3),
+        out = self._interna.find(vault_id, names, limit, alcance=alcance)
+        self._obs.anotar("candidatos", {"consulta": "find", "nombres": list(names), "alcance": _plano(alcance),
+                                        "segundos": round(time.monotonic() - t0, 3),
                                         "resultados": [[c.entity_id, c.preferred_label, _plano(c.retrieved_by), c.similarity]
                                                        for c in out]})
         return out
 
-    def get(self, vault_id, entity_ids):
-        return self._interna.get(vault_id, entity_ids)
+    def get(self, vault_id, entity_ids, *, alcance=None):
+        return self._interna.get(vault_id, entity_ids, alcance=alcance)
 
-    def find_contextual(self, vault_id, profile, limit=10):
+    def find_contextual(self, vault_id, profile, limit=10, *, alcance=None):
         t0 = time.monotonic()
-        aciertos = self._interna.find_contextual_detallado(vault_id, profile, limit)
+        aciertos = self._interna.find_contextual_detallado(vault_id, profile, limit, alcance=alcance)
         self._obs.anotar("candidatos", {
-            "consulta": "find_contextual", "perfil": _plano(profile), "segundos": round(time.monotonic() - t0, 3),
+            "consulta": "find_contextual", "perfil": _plano(profile), "alcance": _plano(alcance),
+            "segundos": round(time.monotonic() - t0, 3),
             "resultados": [{"entity_id": a.candidato.entity_id, "nombre": a.candidato.preferred_label, "via": a.via,
                             "puntuacion": a.puntuacion, "evidencias": len(a.candidato.evidences),
                             "filtrado_por_privacidad": a.filtrado} for a in aciertos]})
@@ -410,6 +412,28 @@ def embudo(batch: KnowledgeBatch, obs: Observador, fase: int) -> dict[str, Any]:
     }
 
 
+def nivel_mas_permisivo(niveles: list) -> NivelVisibilidad | None:
+    """El nivel de sus evidencias que no es más restrictivo que ninguna otra; si no lo hay (niveles
+    incomparables), sin evidencias o alguna sin clasificar: None (pendiente_clasificacion)."""
+    if not niveles or any(n is None for n in niveles):
+        return None
+    for n in niveles:
+        if all(comparar_restriccion(n, m) in ("menor", "igual") for m in niveles):
+            return n
+    return None
+
+
+def contexto_de_ambito(chunks: list) -> tuple[Any, NivelVisibilidad | None]:
+    """Ámbito y nivel del lote para `EngineContext` (1.2.0): el ámbito común de los fragmentos y su
+    clasificación combinada (lo más restrictivo; sin clasificar = pendiente)."""
+    ambitos = {c.ambito.ambito_id for c in chunks if c.ambito is not None}
+    if len(ambitos) > 1:
+        raise ConfiguracionInvalida("AISLAMIENTO_AMBITO: un lote no mezcla ámbitos")
+    ambito = next((c.ambito for c in chunks if c.ambito is not None), None)
+    nivel = combinar_restrictivo(*[c.visibilidad_documental for c in chunks]) if chunks else None
+    return ambito, nivel
+
+
 def candidatos_de_lote(batch: KnowledgeBatch, chunks: dict[str, SourceChunk],
                        solo_publicables: bool) -> tuple[list[EntityCandidate], dict[str, PrivacyClass]]:
     """Entidades del lote como candidatas de la búsqueda para la fase siguiente (sin escritor ni Neo4j)."""
@@ -424,9 +448,12 @@ def candidatos_de_lote(batch: KnowledgeBatch, chunks: dict[str, SourceChunk],
         for ev in propias:
             priv[ev.evidence_id] = chunks[ev.chunk_id].privacy if ev.chunk_id in chunks else PrivacyClass.reservado
         priv[e.entity_id] = mas_restrictiva(*[priv[ev.evidence_id] for ev in propias]) if propias else PrivacyClass.reservado
+        niveles = [chunks[ev.chunk_id].visibilidad_documental if ev.chunk_id in chunks else None for ev in propias]
+        ambito = batch.ambito.ambito_id if batch.ambito else ambito_raiz(batch.vault_id)
         out.append(EntityCandidate(entity_id=e.entity_id, preferred_label=e.preferred_label, entity_type=e.entity_type,
-                                   aliases=e.aliases, evidences=propias,
-                                   human_confirmed=False))
+                                   aliases=e.aliases, evidences=propias, human_confirmed=False,
+                                   ambito_id=ambito, nivel_visibilidad=nivel_mas_permisivo(niveles),
+                                   privacy=priv[e.entity_id]))
     return out, priv
 
 
@@ -764,7 +791,9 @@ def _main(argv: list[str] | None = None) -> int:
                                    "outcome": None, **estado_de_fase(None, ids, 0)})
                 continue
             n0 = len(traza.llamadas)
+            ambito, nivel_lote = contexto_de_ambito(chunks)
             ctx = EngineContext(vault_id=a.boveda, run_id=run_id, job_id=derive_id("job", a.boveda, run_id, str(n)),
+                                ambito=ambito, nivel_lote=nivel_lote,
                                 config_snapshot_id=snapshot, deadline_seconds=a.plazo_s, providers=provs,
                                 lookup=_BusquedaObservada(lookup, obs),
                                 settings=EngineSettings(max_context_tokens=NUM_CTX, max_output_tokens=a.max_salida_tokens))

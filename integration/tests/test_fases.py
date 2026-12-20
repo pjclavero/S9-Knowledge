@@ -222,3 +222,30 @@ def test_ambito_y_clasificacion_separan_lo_reutilizable(tmp_path):
     b = RespuestasPersistentes(tmp_path / "r", [(partida.ambito_id, "general")])
     c = RespuestasPersistentes(tmp_path / "r", [(ambito_raiz("boveda-a"), "director")])
     assert len({a.clave(cfg, req), b.clave(cfg, req), c.clave(cfg, req)}) == 3
+
+
+def test_nivel_de_candidata_y_contexto_de_ambito_del_lote(tmp_path):
+    """1.2.0: la candidata toma el nivel más permisivo de sus evidencias solo si es comparable con todas y
+    todas están clasificadas; el lote no mezcla ámbitos y su nivel es el más restrictivo."""
+    from s9k_contrato.ids import derive_id, sha256_de
+    from s9k_integracion.documentos import leer_texto
+    from s9k_integracion.fragmentacion import fragmentar
+    N = comprobacion.nivel_mas_permisivo
+    assert N(["partida", "secreto"]) == "partida" and N(["general"]) == "general"
+    assert N(["partida", None]) is None and N([]) is None and N(["referencia", "usuario"]) is None
+    datos = "Ana vive en Bruma.".encode("utf-8")
+    kw = dict(vault_id="boveda-a", vault_path="a.txt", source_hash=sha256_de(datos), document_revision=1,
+              run_id=derive_id("run", "boveda-a", "r"), job_id=derive_id("job", "boveda-a", "j"),
+              config_snapshot_id="cfg:" + "0" * 32)
+    doc = leer_texto(datos, nombre="a.txt")
+    g = fragmentar(doc, **kw, visibilidad_documental="general")
+    d = fragmentar(doc, **kw, visibilidad_documental="director")
+    amb, nivel = comprobacion.contexto_de_ambito(g + d)
+    assert amb == g[0].ambito and nivel == "director"
+    assert comprobacion.contexto_de_ambito(g + fragmentar(doc, **kw))[1] == "pendiente_clasificacion"
+    from s9k_contrato.comun import AmbitoRef
+    from s9k_contrato.ids import ambito_raiz
+    otro = AmbitoRef(ambito_id=derive_id("amb", "boveda-a", "p"), nivel="partida",
+                     cadena=[ambito_raiz("boveda-a")])
+    with pytest.raises(Exception, match="AISLAMIENTO_AMBITO"):
+        comprobacion.contexto_de_ambito(g + fragmentar(doc, **kw, ambito=otro))

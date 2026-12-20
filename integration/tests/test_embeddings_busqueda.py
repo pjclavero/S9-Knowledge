@@ -25,7 +25,8 @@ PROV = ProviderConfig(provider_id="st-local", kind="local_en_proceso", local=Tru
 def _cand(vault, nombre, tipo=PERSONA, desc=None, alias=()):
     eid = derive_id("ent", vault, nombre, desc or "")
     al = [Alias(text=a, kind="alias", evidence_ids=[derive_id("evd", vault, a)]) for a in alias]
-    return EntityCandidate(entity_id=eid, preferred_label=nombre, entity_type=tipo, description_es=desc, aliases=al)
+    return EntityCandidate(entity_id=eid, preferred_label=nombre, entity_type=tipo, description_es=desc, aliases=al,
+                           nivel_visibilidad="general")
 
 
 def _emb(modelo=None):
@@ -110,3 +111,41 @@ def test_e5_real_local_si_existe():
     r = lk.buscar("boveda-a", ["el sirviente"], "nombre: el sirviente; descripción: sirviente de un comerciante", 2)
     assert e.dimension == 384 and e.max_tokens == 512
     assert r[0].candidato.entity_id == criado.entity_id
+
+
+def test_alcance_filtra_por_ambito_y_nivel_antes_de_buscar():
+    """1.2.0: solo la cadena de ámbitos del lote (nunca una partida hermana) y nada más restrictivo que el
+    lote; sin alcance, solo la raíz y general; lo no clasificado nunca. Se filtra antes de la vía semántica."""
+    from s9k_contrato.ids import ambito_raiz
+    from s9k_contrato.motor import AlcanceConsulta
+    v = "boveda-a"
+    raiz, campana = ambito_raiz(v), derive_id("amb", v, "c")
+    p1, p2 = derive_id("amb", v, "p1"), derive_id("amb", v, "p2")
+    def cand(nombre, ambito, nivel):
+        return EntityCandidate.model_validate({**_cand(v, nombre).model_dump(), "ambito_id": ambito,
+                                               "nivel_visibilidad": nivel})
+    general = cand("Ana", raiz, "general")
+    de_p1 = cand("Ana de la uno", p1, "partida")
+    de_p2 = cand("Ana de la dos", p2, "partida")
+    secreto = cand("Ana secreta", p1, "secreto")
+    sin_clasificar = cand("Ana sin clase", raiz, None)
+    emb, _ = _emb()
+    lk = BusquedaCandidatos(emb)
+    lk.registrar(v, [general, de_p1, de_p2, secreto, sin_clasificar], {general.entity_id: "privado"})
+    a1 = AlcanceConsulta(vault_id=v, ambito_id=p1, cadena=[raiz, campana], nivel_lote="partida")
+    nombres = ["Ana", "Ana de la uno", "Ana de la dos", "Ana secreta", "Ana sin clase"]
+    ids = lambda r: {c.entity_id for c in r}
+    assert ids(lk.find(v, nombres, alcance=a1)) == {general.entity_id, de_p1.entity_id}
+    sem = lk.find_contextual(v, PerfilConsulta(name="alguien llamado Ana"), limit=10, alcance=a1)
+    assert ids(sem) <= {general.entity_id, de_p1.entity_id} and sem
+    director = a1.model_copy(update={"nivel_lote": "secreto"})
+    assert secreto.entity_id in ids(lk.find(v, nombres, alcance=director))
+    assert de_p2.entity_id not in ids(lk.find(v, nombres, alcance=director))
+    assert ids(lk.find(v, nombres)) == {general.entity_id}                   # sin alcance
+    cuarentena = a1.model_copy(update={"nivel_lote": None})
+    assert ids(lk.find(v, nombres, alcance=cuarentena)) == {general.entity_id}
+    assert ids(lk.get(v, [de_p2.entity_id, de_p1.entity_id], alcance=a1)) == {de_p1.entity_id}
+    (r,) = [c for c in lk.find(v, ["Ana"], alcance=a1) if c.entity_id == general.entity_id]
+    assert r.ambito_id == raiz and r.nivel_visibilidad.value == "general" and r.privacy.value == "privado"
+    with pytest.raises(AislamientoBoveda):
+        lk.find(v, nombres, alcance=AlcanceConsulta(vault_id="boveda-b", ambito_id=ambito_raiz("boveda-b")))

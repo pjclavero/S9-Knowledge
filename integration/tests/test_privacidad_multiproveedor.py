@@ -149,7 +149,8 @@ def test_lookup_no_devuelve_contexto_mas_restrictivo_que_la_peticion():
                   anchor_verified=True)
     c = EntityCandidate(entity_id=derive_id("ent", v, "ana"), preferred_label="Ana",
                         entity_type=Etiqueta(code="persona", label_es="persona"), description_es="secreta",
-                        aliases=[Alias(text="la Roja", kind="alias", evidence_ids=[ev.evidence_id])], evidences=[ev])
+                        aliases=[Alias(text="la Roja", kind="alias", evidence_ids=[ev.evidence_id])], evidences=[ev],
+                        nivel_visibilidad="general")
     perfil = EntityProfile(name="Ana", privacy=U)
     filtrado = BusquedaCandidatos(filtrar_privacidad=True)
     filtrado.registrar(v, [c], {c.entity_id: R, ev.evidence_id: R})

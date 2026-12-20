@@ -139,7 +139,7 @@ def fabrica_producto(cargar_proveedores: Callable[[], Any], motor: str = "s9k_en
         from s9k_contrato.motor import EngineContext, EngineSettings
 
         from .busqueda import BusquedaCandidatos
-        from .comprobacion import NUM_CTX, candidatos_de_lote, cargar_motor, ejecutar
+        from .comprobacion import NUM_CTX, candidatos_de_lote, cargar_motor, contexto_de_ambito, ejecutar
 
         if ventana:
             opciones_motor.setdefault("max_caracteres_ventana", ventana)
@@ -151,7 +151,9 @@ def fabrica_producto(cargar_proveedores: Callable[[], Any], motor: str = "s9k_en
             chunks = [SourceChunk.model_validate(c) for c in p["chunks"]]
             if ventana and any(len(c.text) > ventana for c in chunks):
                 raise ValueError(f"fragmento mayor que la ventana de la reserva ({ventana}): fragmentar antes")
+            ambito, nivel_lote = contexto_de_ambito(chunks)
             ctx = EngineContext(vault_id=p["boveda"], run_id=p["run_id"], job_id=p["job_id"],
+                                ambito=ambito, nivel_lote=nivel_lote,
                                 config_snapshot_id=p["config_snapshot_id"], deadline_seconds=p.get("plazo_s", 7200),
                                 providers=modelos["provs"], lookup=modelos["lookup"],
                                 settings=EngineSettings(max_context_tokens=NUM_CTX,
