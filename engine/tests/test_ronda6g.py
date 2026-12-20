@@ -78,3 +78,12 @@ def test_dos_valores_distintos_del_mismo_atributo_no_se_funden():
     valores = sorted(c.object_value.original_text for c in lote.claims if c.predicate.label_es == "profesión")
     assert valores == ["capitana", "cartógrafa"]                    # el repetido sí es el mismo hecho
     assert lote.metrics.discarded_by_reason.get("duplicado_semantico") == 1
+
+
+def test_apartar_el_nombre_corto_no_basta_si_quedan_dos_personas():
+    texto = "Irene Valdés nació en Lugarna con Tomás Ruiz. Irene fue capitana. Luego mandó la Compañía Blanca."
+    lote = _lote(texto, [["Irene Valdés", "Tomás Ruiz", ("Irene", 1), "mandó"]],
+                 [("Irene Valdés", "PER"), ("Lugarna", "LOC"), ("Tomás Ruiz", "PER"), ("Irene", "PER", 1),
+                  ("Compañía Blanca", "ORG")], MANDO)
+    assert not [c for c in lote.claims if c.predicate.label_es == "mandó"]
+    assert lote.metrics.discarded_by_reason.get("cadena_incompatible") == 1
