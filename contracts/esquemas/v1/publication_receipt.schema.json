@@ -60,6 +60,24 @@
       "title": "Claims Written",
       "type": "integer"
     },
+    "clave_logica_version": {
+      "default": 2,
+      "minimum": 1,
+      "title": "Clave Logica Version",
+      "type": "integer"
+    },
+    "concesiones_creadas": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Concesiones Creadas",
+      "type": "integer"
+    },
+    "concesiones_revocadas": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Concesiones Revocadas",
+      "type": "integer"
+    },
     "confirmed_chunk_ids": {
       "description": "Fragmentos cuya escritura queda confirmada (para el checkpoint).",
       "items": {
@@ -97,6 +115,13 @@
       "title": "Objects Pending Review",
       "type": "integer"
     },
+    "objetos_en_cuarentena": {
+      "default": 0,
+      "description": "pendiente_clasificacion o ámbito sin declarar.",
+      "minimum": 0,
+      "title": "Objetos En Cuarentena",
+      "type": "integer"
+    },
     "published_at": {
       "format": "date-time",
       "title": "Published At",
@@ -114,6 +139,19 @@
       },
       "title": "Rejected",
       "type": "array"
+    },
+    "revelaciones_aplicadas": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Revelaciones Aplicadas",
+      "type": "integer"
+    },
+    "revelaciones_pendientes": {
+      "default": 0,
+      "description": "Propuestas que la regla no aplicó (con su motivo).",
+      "minimum": 0,
+      "title": "Revelaciones Pendientes",
+      "type": "integer"
     },
     "schema_version": {
       "pattern": "^1\\.\\d+\\.\\d+$",

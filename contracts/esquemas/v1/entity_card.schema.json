@@ -128,9 +128,72 @@
       "title": "AttributionKind",
       "type": "string"
     },
+    "Calificador": {
+      "additionalProperties": false,
+      "description": "Calificador identitario de una afirmación (cargo «en» un lugar, «como» una función…).",
+      "properties": {
+        "code": {
+          "description": "Código estable interno, no visible al usuario.",
+          "pattern": "^[a-z][a-z0-9_]{1,63}$",
+          "title": "Code",
+          "type": "string"
+        },
+        "entity_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entity Id"
+        },
+        "label_es": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Label Es",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TypedValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "code",
+        "label_es"
+      ],
+      "title": "Calificador",
+      "type": "object"
+    },
     "ClaimView": {
       "additionalProperties": false,
       "properties": {
+        "ambito_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ambito Id"
+        },
         "attribution": {
           "anyOf": [
             {
@@ -162,15 +225,40 @@
           "type": "string"
         },
         "evidences": {
+          "description": "Solo evidencias visibles para el lector; 0 solo si la afirmación se muestra por revelación (fuente_revelacion_es).",
           "items": {
             "$ref": "#/$defs/EvidenceView"
           },
-          "minItems": 1,
           "title": "Evidences",
           "type": "array"
         },
+        "fuente_revelacion_es": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "«Revelado por la dirección en la sesión N» (D3).",
+          "title": "Fuente Revelacion Es"
+        },
         "modality": {
           "$ref": "#/$defs/Modality"
+        },
+        "nivel_visibilidad": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NivelVisibilidad"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Solo para quien dirige ese ámbito."
         },
         "object_entity_id": {
           "anyOf": [
@@ -215,6 +303,53 @@
         "predicate": {
           "$ref": "#/$defs/Etiqueta"
         },
+        "qualifiers": {
+          "items": {
+            "$ref": "#/$defs/Calificador"
+          },
+          "title": "Qualifiers",
+          "type": "array"
+        },
+        "registrado_en": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Tiempo de registro; no es tiempo del mundo.",
+          "title": "Registrado En"
+        },
+        "registro_cerrado_en": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Registro Cerrado En"
+        },
+        "revelada_desde_sesion": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revelada Desde Sesion"
+        },
         "state": {
           "$ref": "#/$defs/PublishedState",
           "default": "vigente"
@@ -239,6 +374,17 @@
             }
           ],
           "default": null
+        },
+        "vigencia": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TemporalValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -248,7 +394,6 @@
         "predicate",
         "polarity",
         "modality",
-        "evidences",
         "decided_by",
         "auto_accepted"
       ],
@@ -849,6 +994,21 @@
       },
       "title": "Aliases",
       "type": "array"
+    },
+    "ambito_id": {
+      "anyOf": [
+        {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "1.2.0: ámbito de nacimiento.",
+      "title": "Ambito Id"
     },
     "attributes": {
       "items": {

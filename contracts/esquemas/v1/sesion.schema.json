@@ -1,0 +1,84 @@
+{
+  "additionalProperties": false,
+  "description": "Sesión de juego de una campaña o partida. `fecha_juego` es la fecha REAL de la\npartida, nunca tiempo del mundo. Cada ámbito con sesiones tiene su propio eje.",
+  "properties": {
+    "ambito_id": {
+      "description": "Campaña o partida.",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Ambito Id",
+      "type": "string"
+    },
+    "compartida": {
+      "default": false,
+      "title": "Compartida",
+      "type": "boolean"
+    },
+    "fecha_juego": {
+      "anyOf": [
+        {
+          "format": "date",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Fecha Juego"
+    },
+    "orden": {
+      "description": "0 es una sesión real, no un valor por defecto.",
+      "minimum": 0,
+      "title": "Orden",
+      "type": "integer"
+    },
+    "participantes_autorizados": {
+      "description": "Personajes (ent).",
+      "items": {
+        "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+        "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+        "type": "string"
+      },
+      "title": "Participantes Autorizados",
+      "type": "array"
+    },
+    "registrada_en": {
+      "format": "date-time",
+      "title": "Registrada En",
+      "type": "string"
+    },
+    "registrada_por": {
+      "minLength": 1,
+      "title": "Registrada Por",
+      "type": "string"
+    },
+    "session_id": {
+      "description": "sesion_id(bóveda, ámbito, orden): único por ámbito.",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Session Id",
+      "type": "string"
+    },
+    "titulo": {
+      "minLength": 1,
+      "title": "Titulo",
+      "type": "string"
+    },
+    "vault_id": {
+      "description": "Identidad interna y estable de la bóveda; no es el nombre de un juego ni de una obra.",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,62}$",
+      "title": "Vault Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "vault_id",
+    "ambito_id",
+    "orden",
+    "titulo",
+    "registrada_por",
+    "registrada_en"
+  ],
+  "title": "Sesion",
+  "type": "object"
+}

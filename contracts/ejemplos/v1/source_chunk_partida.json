@@ -1,0 +1,44 @@
+{
+  "schema_version": "1.2.0",
+  "vault_id": "boveda-ejemplo",
+  "document_id": "doc:boveda-ejemplo:07994f6912f568d2db0d777ebe3c89a7",
+  "source_hash": "sha256:ff5120497831429ad11c4b27ba2697926756853b3aa54ed1a20dc4b23922627d",
+  "document_revision": 1,
+  "source_ref": {
+    "vault_path": "cronicas/clara.txt",
+    "mime_type": "text/plain"
+  },
+  "privacy": "privado",
+  "chunk_id": "chk:boveda-ejemplo:f2d386bf85a687fc040e72ba5a8c17b1",
+  "sequence": 0,
+  "chunk_count": 1,
+  "chunking_version": "parrafos-1",
+  "text": "En 1643, Clara dejó el consejo para instalarse en Bruma. Según Tomás, ella nunca fue consejera.",
+  "language": "es",
+  "char_start": 0,
+  "char_end": 95,
+  "offset_map": [
+    {
+      "chunk_start": 0,
+      "chunk_end": 95,
+      "source_start": 0,
+      "source_end": 95
+    }
+  ],
+  "source_kind": "text",
+  "run_id": "run:boveda-ejemplo:b665f28d51e84109e78b83532d889d6b",
+  "job_id": "job:boveda-ejemplo:1fad3bb2f67eb4341bf3b6afc2386da7",
+  "config_snapshot_id": "cfg:890115e6df05642026d5c394859f600c",
+  "created_at": "2026-12-19T10:00:00Z",
+  "ambito": {
+    "ambito_id": "amb:boveda-ejemplo:9d3641a0509d4e7e3f2b34250edbf799",
+    "nivel": "partida",
+    "cadena": [
+      "amb:boveda-ejemplo:42a76b26da948553a4f77656b5bf3e29",
+      "amb:boveda-ejemplo:1bddeb00ebab7e0837d4f424c6e20e1b"
+    ]
+  },
+  "session_id": "ses:boveda-ejemplo:b56278a71126a8023308b0a1c779f7b2",
+  "session_order": 3,
+  "visibilidad_documental": "partida"
+}

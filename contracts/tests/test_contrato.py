@@ -58,6 +58,7 @@ def test_artefactos_sincronizados(herramienta):
     ("knowledge_batch_basico", "knowledge_batch", KnowledgeBatch),
     ("knowledge_batch_diagrama", "knowledge_batch", KnowledgeBatch),
     ("job_progress_parcial", "job_progress", JobProgress),
+    ("source_chunk_partida", "source_chunk", SourceChunk),
 ])
 def test_ejemplo_valido_en_modelo_y_esquema(ejemplo, esquema, modelo):
     datos = cargar(ejemplo)
@@ -266,15 +267,23 @@ def test_trabajo_completo_con_documentos_sin_completar():
 
 
 def test_clave_logica_simetrica_y_sin_texto_libre():
+    """Clave v2 (1.2.0): simetría por ámbito; la redacción de un tiempo con datos estructurados
+    no cuenta, pero una expresión vaga sin datos estructurados sí (no colisiona)."""
+    from s9k_contrato.ids import ambito_raiz
     b = KnowledgeBatch.model_validate(_lote())
     Claim = type(b.claims[0])
     base = b.claims[2].model_dump()
     sim = Claim.model_validate({**base, "symmetric": True})
     inv = Claim.model_validate({**base, "symmetric": True, "subject_id": base["object_entity_id"],
                                 "object_entity_id": base["subject_id"]})
-    assert clave_logica_afirmacion(sim) == clave_logica_afirmacion(inv)
+    partida = derive_id("amb", "boveda-ejemplo", "partida")
+    assert clave_logica_afirmacion(sim) == clave_logica_afirmacion(inv) == clave_logica_afirmacion(sim, ambito_raiz("boveda-ejemplo"))
+    assert clave_logica_afirmacion(sim, partida) == clave_logica_afirmacion(inv, partida) != clave_logica_afirmacion(sim)
     otra_redaccion = Claim.model_validate({**base, "valid_time": {**base["valid_time"], "original_text": "el año 1643"}})
     assert clave_logica_afirmacion(b.claims[2]) == clave_logica_afirmacion(otra_redaccion)
+    vaga = {"precision": "aproximada", "calendar": "desconocido", "original_text": "hace mucho"}
+    otra_vaga = Claim.model_validate({**base, "valid_time": {**vaga, "original_text": "en otra época"}})
+    assert clave_logica_afirmacion(Claim.model_validate({**base, "valid_time": vaga})) != clave_logica_afirmacion(otra_vaga)
 
 
 def test_publicacion_exige_aceptacion_o_humano():
