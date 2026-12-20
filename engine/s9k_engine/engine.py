@@ -42,7 +42,7 @@ from .identity import (EnlaceAlias, Grupo, Veredicto, construir_grupos, decidir,
                        normalizar,
                        tipos_compatibles, variante_grafica)
 from .langextract_adapter import (VERSION_INSTRUCCIONES, CacheRespuestas, MotivoFallo, PuenteProveedor,
-                                  RegistroLlamadas, atributo, atributo_lista, ejecutar_pasada)
+                                  RegistroLlamadas, ResultadoPasada, atributo, atributo_lista, ejecutar_pasada)
 from . import factualidad_sintactica as fs
 from .regla_sintactica import sustenta_por_regla
 from .stanza_adapter import (AnalizadorStanza, MentionCandidate, ResultadoStanza, agrupar_ventanas, rss_pico_mib,
@@ -97,6 +97,10 @@ class ConfiguracionMotor:
     max_cache_respuestas: int = 2048
     #: Verificación por regla sintáctica (ronda 4) de las afirmaciones más simples.
     verificacion_por_regla: bool = True
+    #: Ronda 6 (orden del propietario §5), SOLO para comparar sobre los mismos fragmentos:
+    #: «E+R» (dos llamadas: entidades y después hechos) o «ER» (una llamada con ids de mención).
+    #: Tras la comparación se elige una y se retira la otra.
+    modalidad_extraccion: str = "E+R"
 
 
 def _version(paquete: str) -> str:
@@ -159,6 +163,27 @@ _VERBALES = frozenset({"VERB", "AUX"})
 def es_predicado_alias(texto: str | None) -> bool:
     e = cl.slug(texto) if texto else None
     return bool(e and _ALIAS_PRED.search(e))
+
+
+_ID_MENCION = re.compile(r"@(m\d+)\b")
+
+
+def sustituir_ids(ex, ids: dict[str, str]):
+    """«@m1» → nombre literal de la lista de contexto, en los extremos de un hecho de la llamada
+    única. Un id desconocido se deja tal cual: no se localizará y el hecho se descarta."""
+    def s(v):
+        if isinstance(v, str):
+            return _ID_MENCION.sub(lambda m: ids.get(m.group(1), m.group(0)), v)
+        if isinstance(v, list):
+            return [s(x) for x in v]
+        return v
+    if ex.attributes:
+        ex.attributes = {k: s(v) if k in _CLAVES_CON_ID else v for k, v in ex.attributes.items()}
+    return ex
+
+
+#: Claves cortas y largas (y su forma con sufijo) de los extremos que admiten «@m1».
+_CLAVES_CON_ID = frozenset({"s", "o", "h", "lugar", "part", "sujeto", "objeto", "hablante", "participantes"})
 
 
 def partes_coordinadas(texto: str) -> list[str]:
@@ -560,10 +585,20 @@ class _Ejecucion:
                     setattr(m, k, v)
             return clave
 
-        pe = self.pasada("E", ch, self.pistas_e(st, ch))
+        unica = self.m.config.modalidad_extraccion == "ER"
+        if unica:
+            contexto, ids = self.pistas_er(st, ch)
+            pe = self.pasada("ER", ch, contexto)
+        else:
+            pe = self.pasada("E", ch, self.pistas_e(st, ch))
         if not pe.ok:
-            self.fallar(ch, pe.fallo.value, "pasada E", pe.fallo in _REINTENTABLES)
+            self.fallar(ch, pe.fallo.value, "pasada ER" if unica else "pasada E", pe.fallo in _REINTENTABLES)
             return None
+        hechos = []
+        if unica:
+            hechos = [sustituir_ids(ex, ids) for ex in pe.extracciones
+                      if ex.extraction_class in ("afirmacion", "regla", "evento")]
+            pe.extracciones = [ex for ex in pe.extracciones if ex.extraction_class not in ("afirmacion", "regla", "evento")]
         asig_e, alias_ch = AsignadorApariciones(ch.text), []
         descartes_e = Counter()
         for ex in pe.extracciones:
@@ -591,13 +626,17 @@ class _Ejecucion:
         for cadena, claves in self.enlazar_nucleos(locales):
             lista = self.cadenas.setdefault(cadena, [])
             lista += [k for k in claves if k not in lista]
-        return dict(st=st, locales=locales, registrar=registrar, alias=alias_ch, descartes=descartes_e)
+        return dict(st=st, locales=locales, registrar=registrar, alias=alias_ch, descartes=descartes_e,
+                    hechos=hechos if unica else None)
 
     def fragmento_r(self, ch: SourceChunk, est: dict) -> None:
         """Pasada R sobre un fragmento cuya pasada E terminó bien; incorpora el fragmento entero."""
         st, locales, registrar, alias_ch, descartes = (est["st"], est["locales"], est["registrar"], est["alias"],
                                                        est["descartes"])
-        pr = self.pasada("R", ch, self.pistas_r(locales, st, ch))
+        if est.get("hechos") is not None:
+            pr = ResultadoPasada("ER", extracciones=est["hechos"])       # ya devueltos por la llamada única
+        else:
+            pr = self.pasada("R", ch, self.pistas_r(locales, st, ch))
         if not pr.ok:
             self.fallar(ch, pr.fallo.value, "pasada R", pr.fallo in _REINTENTABLES)
             return
@@ -722,6 +761,21 @@ class _Ejecucion:
         if cad:
             partes.append("Cadenas de correferencia (hipótesis, no hechos): " + " | ".join(cad))
         return "\n".join(partes) if partes else None
+
+    def pistas_er(self, st: ResultadoStanza, ch: SourceChunk) -> tuple[str | None, dict[str, str]]:
+        """Como `pistas_e`, con un id corto por entidad («m1=Roger de Flor (persona)»): en los
+        hechos el modelo puede escribir «@m1» en lugar del nombre (menos salida)."""
+        ner = sorted({(m.texto, (tipo_ner(m.tipo_ner).label_es if m.tipo_ner and tipo_ner(m.tipo_ner) else ""))
+                      for m in st.menciones if "ner" in m.origen and m.chunk_id == ch.chunk_id})[:60]
+        ids = {f"m{i + 1}": t for i, (t, _) in enumerate(ner)}
+        partes = []
+        if ner:
+            partes.append("Entidades ya detectadas (id=nombre, tipo provisional; pueden faltar otras): "
+                          + "; ".join(f"m{i + 1}={t}" + (f" ({e})" if e else "") for i, (t, e) in enumerate(ner)))
+        cad = self._cadenas_legibles(st, ch)
+        if cad:
+            partes.append("Cadenas de correferencia (hipótesis, no hechos): " + " | ".join(cad))
+        return ("\n".join(partes) if partes else None), ids
 
     def pistas_r(self, locales: dict[tuple, MentionCandidate], st: ResultadoStanza, ch: SourceChunk) -> str | None:
         nombres = sorted({m.texto for m in locales.values() if es_nominal(m)})[:80]

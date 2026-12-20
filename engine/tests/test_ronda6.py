@@ -281,3 +281,31 @@ def test_acontecimiento_negado_en_la_sintaxis_corrige_el_mas_del_modelo():
                     VerificadorFalso(), documentos={ch.chunk_id: doc})
     sin_violaciones(lote, ch)
     assert [c.polarity for c in lote.claims] == [Polarity.negativa]
+
+
+def test_llamada_unica_er_equivale_a_e_mas_r_con_ids_de_mencion():
+    from fabricas import AnalizadorFalso
+    from s9k_engine import ConfiguracionMotor, MotorIntegrado
+    ch = fragmento(BIO)
+    doc = documento_stanza(BIO, entidades=[("Irene Valdés", "PER"), ("Lugarna", "LOC"), ("Montefrío", "LOC"),
+                                           ("Liga Austral", "ORG"), ("Compañía Blanca", "ORG"),
+                                           ("Irene von Tal", "PER"), ("Irina Tal", "PER")],
+                           cadenas=[["Irene Valdés", "Ejerció"]], verbos={"Ejerció", "fue"},
+                           upos={"von": "ADP", "al": "ADP", "de": "ADP", "la": "DET", "una": "DET"}, arbol=ARBOL_BIO)
+    e = entidades(("Irene Valdés", "persona"), ("Lugarna", "lugar"), ("Montefrío", "lugar"),
+                  ("Liga Austral", "organización"), ("Compañía Blanca", "organización"))
+    r = [("afirmacion", "fue", {"s": "Irene Valdés", "p": "era",
+                                "v": "capitana mercenaria al servicio de la Liga Austral", **F}),
+         ("afirmacion", "ejerció como", {"s": "Irene Valdés", "p": "jefa", "o": "Compañía Blanca", **F})]
+    # Ids por orden alfabético de las entidades NER: m1 = Compañía Blanca, m2 = Irene Valdés.
+    r_ids = [r[0], ("afirmacion", "ejerció como", {"s": "@m2", "p": "jefa", "o": "@m1", **F}),
+             ("afirmacion", "fue", {"s": "@m9", "p": "cargo", "v": "capitana", **F})]      # id desconocido
+    dos = ejecutar([ch], GeneradorFalso(e, r), VerificadorFalso(), documentos={ch.chunk_id: doc})
+    gen = GeneradorFalso(r_ids, e + r_ids)        # el prompt ER no es el de E: recibe la respuesta conjunta
+    motor = MotorIntegrado(ConfiguracionMotor(modalidad_extraccion="ER"), analizador=AnalizadorFalso({ch.chunk_id: doc}))
+    una = ejecutar([ch], gen, VerificadorFalso(), motor=motor)
+    sin_violaciones(una, ch)
+    assert len(gen.peticiones) == 1 and "m2=Irene Valdés" in gen.peticiones[0].prompt
+    resumen = lambda lote: sorted((c.predicate.code, c.subject_id, c.object_entity_id) for c in lote.claims)
+    assert resumen(una) == resumen(dos) and len(una.claims) == 2
+    assert sorted(x.preferred_label for x in una.entities) == sorted(x.preferred_label for x in dos.entities)
