@@ -36,8 +36,13 @@ R = [("afirmacion", "mandó la Compañía Blanca de 1302 a 1305",
       {"s": "Irene Valdés", "p": "fundó", "o": "Compañía Blanca", "t": "En 1310", "tp": "exacta", "ti": "1310", **F})]
 
 
-def _proceso(ctx_cambios=None, gen=None, motor=None, busqueda=None):
+P1 = AmbitoRef(ambito_id=derive_id("amb", VAULT, "p1"), nivel="partida", cadena=[ambito_raiz(VAULT)])
+
+
+def _proceso(ctx_cambios=None, gen=None, motor=None, busqueda=None, **fuente):
     ch = fragmento(TEXTO)
+    if fuente:
+        ch = type(ch).model_validate({**ch.model_dump(), "privacy": "privado", **fuente})
     doc = documento_stanza(TEXTO, entidades=[("Irene Valdés", "PER"), ("Compañía Blanca", "ORG"),
                                              ("Irene Valdés", "PER", 1), ("Compañía Blanca", "ORG", 1)],
                            verbos={"mandó", "fundó"})
@@ -66,22 +71,53 @@ def test_entrada_con_ambito_ajeno_se_rechaza():
     assert CodigoError.AISLAMIENTO_AMBITO in {v.code for v in e.value.violaciones}
 
 
-def test_alcance_en_las_busquedas_y_cache_por_clasificacion():
-    class Registro(BusquedaFalsa):
-        def find_contextual(self, vault_id, profile, limit=10, *, alcance):   # obligatorio: el motor lo pasa
-            self.alcances.append(("alcance", alcance))
-            return []
-    b = Registro()
-    b.alcances = []
+class _Registro(BusquedaFalsa):
+    def __init__(self):
+        super().__init__()
+        self.alcances = []
+
+    def find_contextual(self, vault_id, profile, limit=10, *, alcance):   # obligatorio: el motor lo pasa
+        self.alcances.append(alcance)
+        return []
+
+
+def test_alcance_con_ambito_y_clasificacion_del_lote():
+    b = _Registro()
+    _proceso(busqueda=b)
+    assert b.alcances and all(a is None for a in b.alcances)            # sin ámbito: B da raíz y general
+    b = _Registro()
+    _, lote, _ = _proceso({"ambito": P1, "nivel_lote": NivelVisibilidad.partida}, busqueda=b,
+                          ambito=P1.model_dump(), visibilidad_documental="secreto")
+    assert lote.ambito == P1
+    a = b.alcances[0]
+    assert (a.ambito_id, a.cadena) == (P1.ambito_id, P1.cadena)
+    assert a.nivel_lote == NivelVisibilidad.secreto      # la más restrictiva del contexto y del fragmento
+    b = _Registro()
+    _proceso({"ambito": P1}, busqueda=b, ambito=P1.model_dump())         # fragmento sin clasificar
+    assert b.alcances[0].nivel_lote == NivelVisibilidad.pendiente_clasificacion
+
+
+def test_cache_por_clasificacion_del_lote():
     gen = GeneradorFalso(E, R)
-    _, _, motor = _proceso(gen=gen, busqueda=b)
-    assert b.alcances and all(a == ("alcance", None) for a in b.alcances)   # sin ámbito: B da raíz y general
+    _, _, motor = _proceso(gen=gen, visibilidad_documental="general")
     n = len(gen.peticiones)
-    _proceso({"nivel_lote": NivelVisibilidad.general}, gen=gen, motor=motor)  # otra clasificación: no reutiliza
+    _proceso(gen=gen, motor=motor, visibilidad_documental="secreto")    # otra clasificación: no reutiliza
     assert len(gen.peticiones) > n
     m = len(gen.peticiones)
-    _proceso({"nivel_lote": NivelVisibilidad.general}, gen=gen, motor=motor)  # misma: reutiliza
+    _proceso(gen=gen, motor=motor, visibilidad_documental="secreto")    # misma: reutiliza
     assert len(gen.peticiones) == m
+
+
+def test_dos_valores_del_mismo_atributo_siguen_separados_con_la_clave_v2():
+    texto = "Irene Valdés fue capitana y cartógrafa."
+    r = [("afirmacion", "capitana", {"s": "Irene Valdés", "p": "profesión", "v": "capitana", **F}),
+         ("afirmacion", "cartógrafa", {"s": "Irene Valdés", "p": "profesión", "v": "cartógrafa", **F})]
+    ch = fragmento(texto)
+    doc = documento_stanza(texto, entidades=[("Irene Valdés", "PER")], verbos={"fue"})
+    motor = MotorIntegrado(analizador=AnalizadorFalso({ch.chunk_id: doc}))
+    lote = motor.process([ch], contexto(GeneradorFalso(E, r), VerificadorFalso()))
+    sin_violaciones(lote, ch)
+    assert sorted(c.object_value.original_text for c in lote.claims if c.object_value) == ["capitana", "cartógrafa"]
 
 
 def test_cuarentena_de_lo_que_violaria_una_regla_nueva():

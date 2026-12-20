@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from importlib import metadata
 from typing import Sequence
 
-from s9k_contrato.comun import Etiqueta, Issue, ModelRef, PrivacyClass, Severidad, Usage
+from s9k_contrato.comun import combinar_restrictivo, Etiqueta, Issue, ModelRef, PrivacyClass, Severidad, Usage
 from s9k_contrato.conocimiento import (
     Alias, AliasKind, Attribution, BatchMetrics, BatchOutcome, Claim, ClaimStatus, Contradiction,
     ContradictionKind, DecidedBy, Decision, Entity, EngineInfo, Event, Evidence, IdentityOperation,
@@ -451,8 +451,12 @@ class _Ejecucion:
                      "verificadas_por_regla": 0, "polaridad_corregida_por_sintaxis": 0}
         #: Ámbito de la caché de respuestas: nunca entre bóvedas, configuraciones, ámbitos ni clasificaciones
         #: (contrato 1.2.0 §5.3).
-        amb = getattr(ctx, "ambito", None)
-        nivel = getattr(ctx, "nivel_lote", None)
+        amb = ctx.ambito
+        #: Clasificación del lote (1.2.0): la más restrictiva del contexto y de los fragmentos; un fragmento
+        #: sin clasificar cuenta como pendiente_clasificacion (nunca la más permisiva).
+        nivel = combinar_restrictivo(*([ctx.nivel_lote] if ctx.nivel_lote is not None else []),
+                                     *(c.visibilidad_documental for c in chunks)) if chunks else ctx.nivel_lote
+        self.nivel_lote = nivel
         self.ambito = (ctx.vault_id, ctx.config_snapshot_id, amb.ambito_id if amb is not None else "",
                        nivel.value if nivel is not None else "")
         #: Alcance de las consultas a B (1.2.0): sin ámbito, None (B devuelve solo la raíz y `general`).
@@ -1878,12 +1882,9 @@ class _Ejecucion:
             if c.claim_id in protegidas:
                 out[c.claim_id] = c
                 continue
-            k = clave_logica_afirmacion(c)
-            if c.object_value is not None:
-                # Ronda 6g («Roger de Flor — profesión → caballero templario» y «→ caudillo mercenario
-                # italiano» se fundían en una): la clave lógica del contrato excluye `original_text`, que
-                # en un valor de texto es el valor mismo. Dos valores distintos no son el mismo hecho.
-                k += "|" + normalizar(c.object_value.original_text)
+            # Clave lógica v2 del contrato 1.2.0, con el ámbito del lote: dos valores de texto distintos
+            # («caballero templario», «caudillo mercenario italiano») ya no colisionan.
+            k = clave_logica_afirmacion(c, self.ctx.ambito.ambito_id if self.ctx.ambito is not None else None)
             if k in out:
                 prev = out[k]
                 evs = sorted(set(prev.evidence_ids) | set(c.evidence_ids))
@@ -1978,7 +1979,7 @@ class _Ejecucion:
             schema_version=CONTRACT_VERSION,
             batch_id=derive_id("bat", self.vault, self.ctx.run_id, self.ctx.job_id, *ids_chunks),
             vault_id=self.vault, run_id=self.ctx.run_id, job_id=self.ctx.job_id,
-            config_snapshot_id=self.ctx.config_snapshot_id, engine=info, ambito=getattr(self.ctx, "ambito", None),
+            config_snapshot_id=self.ctx.config_snapshot_id, engine=info, ambito=self.ctx.ambito,
             created_at=datetime.now(timezone.utc), chunk_ids_processed=self.procesados,
             chunk_ids_pending=self.pendientes, chunk_ids_failed=self.fallidos,
             referenced_entity_ids=sorted(referenciadas), mentions=menciones, entities=entidades,
