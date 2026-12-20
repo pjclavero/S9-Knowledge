@@ -733,3 +733,15 @@ La salida no se gastaba en entidades: los hechos se perdían en el motor.
 - La etiqueta del acontecimiento es el disparador literal si tiene de 2 a 6 palabras; si es una
   sola palabra («murió»), «tipo (participantes)» como antes.
 - Sin medir con Qwen: el efecto en tokens y en hechos extraídos queda pendiente de una corrida real.
+
+### Verificación con el antecedente como contexto (verificación real acotada: 4 «parcial» por correferencia)
+
+- Causa: con el análisis precalculado (fase 2), la «frase» del antecedente era solo el nombre
+  («Roger de Flor»): el fragmento en curso no estaba en la caché del motor. Ahora se toma de su
+  propio análisis.
+- La frase del antecedente va en la petición como `contexto` (no como cita): solo dice de quién se
+  habla; el veredicto sigue siendo sobre el hecho completo y sus citas. Se prefiere el antecedente
+  anterior a la cita.
+- La misma proposición con las mismas citas se verifica una sola vez.
+- Un valor que es un nombre de entidad, o un sustantivo con ese nombre en aposición («rey X de Y
+  (hijo de Z)»), pasa a ser el objeto (la entidad), si hay exactamente una.
