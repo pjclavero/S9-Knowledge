@@ -96,3 +96,8 @@ def test_etiqueta_del_acontecimiento_es_el_disparador_literal_si_es_corto():
     lote = _lote(texto, [], [("Irene Valdés", "PER"), ("Lugarna", "LOC")], r)
     [ev] = [x for x in lote.entities if x.is_event]
     assert ev.preferred_label == "dirigió la defensa de Lugarna"         # no «militar (Irene Valdés)»
+    largo = "dirigió con gran valor y astucia la defensa de Lugarna"
+    r = [("evento", largo, {"tipo": "militar", "part": ["Irene Valdés"], "lugar": "Lugarna", **F})]
+    lote = _lote(f"Irene Valdés {largo}.", [], [("Irene Valdés", "PER"), ("Lugarna", "LOC")], r)
+    [ev] = [x for x in lote.entities if x.is_event]
+    assert ev.preferred_label == "militar (Irene Valdés)"              # largo: respaldo «tipo (participante)»
