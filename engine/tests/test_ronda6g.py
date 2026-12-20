@@ -13,7 +13,10 @@ from __future__ import annotations
 
 from s9k_contrato.conocimiento import es_publicable
 
-from fabricas import GeneradorFalso, VerificadorFalso, documento_stanza, ejecutar, fragmento
+import json
+
+from fabricas import AnalizadorFalso, GeneradorFalso, VerificadorFalso, contexto, documento_stanza, ejecutar, fragmento
+from s9k_engine import MotorIntegrado
 from test_ronda5 import entidades, sin_violaciones
 
 F = {"f": "+ hecho narrador"}
@@ -101,3 +104,68 @@ def test_etiqueta_del_acontecimiento_es_el_disparador_literal_si_es_corto():
     lote = _lote(f"Irene Valdés {largo}.", [], [("Irene Valdés", "PER"), ("Lugarna", "LOC")], r)
     [ev] = [x for x in lote.entities if x.is_event]
     assert ev.preferred_label == "militar (Irene Valdés)"              # largo: respaldo «tipo (participante)»
+
+
+# ---- verificación con el antecedente como contexto (Qwen real: 4 «parcial» con el sujeto por correferencia)
+def _peticion_de(ver, predicado):
+    for req in ver.peticiones:
+        carga = json.loads(req.prompt)
+        for e in carga["elementos"]:
+            if f"— {predicado} —" in e["proposicion"]:
+                return carga, e
+    return None, None
+
+
+def test_antecedente_va_como_contexto_con_su_frase_tambien_en_la_fase_2():
+    texto = "Irene Valdés nació en Lugarna. Luego mandó la Compañía Blanca."
+    ch = fragmento(texto)
+    doc = documento_stanza(texto, entidades=[("Irene Valdés", "PER"), ("Lugarna", "LOC"), ("Compañía Blanca", "ORG")],
+                           cadenas=[["Irene Valdés", "mandó"]], verbos={"nació", "mandó"}, upos=UPOS)
+    for fase2 in (False, True):
+        ver = VerificadorFalso()
+        if fase2:          # análisis precalculado (sin Stanza): el fragmento no está en la caché del motor
+            datos = MotorIntegrado(analizador=AnalizadorFalso({ch.chunk_id: doc})).analizar([ch])
+            lote = MotorIntegrado(analizador=None).process([ch], contexto(GeneradorFalso(E, MANDO), ver),
+                                                           analisis_precalculado=json.dumps(datos))
+        else:
+            lote = ejecutar([ch], GeneradorFalso(E, MANDO), ver, documentos={ch.chunk_id: doc})
+        sin_violaciones(lote, ch)
+        carga, e = _peticion_de(ver, "mandó")
+        citas = carga["citas"]
+        assert [citas[c] for c in e["citas"]] == ["Luego mandó la Compañía Blanca."]
+        assert [citas[c] for c in e["contexto"]] == ["Irene Valdés nació en Lugarna."]     # la frase, no el nombre
+        assert any("«contexto»" in (r.system or "") for r in ver.peticiones)
+
+
+def test_la_misma_proposicion_se_verifica_una_vez():
+    texto = "Irene Valdés nació en Lugarna. Luego mandó la Compañía Blanca."
+    ch = fragmento(texto)
+    doc = documento_stanza(texto, entidades=[("Irene Valdés", "PER"), ("Lugarna", "LOC"), ("Compañía Blanca", "ORG")],
+                           cadenas=[["Irene Valdés", "mandó"]], verbos={"nació", "mandó"}, upos=UPOS)
+    ver = VerificadorFalso()
+    lote = ejecutar([ch], GeneradorFalso(E, MANDO + MANDO), ver, documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    pedidas = [e["proposicion"] for r in ver.peticiones for e in json.loads(r.prompt)["elementos"]
+               if "— mandó —" in e["proposicion"]]
+    assert len(pedidas) == 1                                       # una vez, no dos
+    assert all(es_publicable(c.decision) for c in lote.claims if c.predicate.label_es == "mandó")
+
+
+def test_valor_con_nombre_de_entidad_en_aposicion_es_el_objeto():
+    texto = "Irene Valdés sirvió al rey Tomás Ruiz de Lugarna."
+    arbol = {"rey": ("sirvió", "obl"), "al": ("rey", "case"), "Tomás": ("rey", "appos"), "Ruiz": ("Tomás", "flat"),
+             ("de", 0): ("Lugarna", "case"), "Lugarna": ("Tomás", "nmod"), ("Irene", 0): ("sirvió", "nsubj"),
+             "Valdés": ("Irene", "flat")}
+    r = [("afirmacion", "sirvió al", {"s": "Irene Valdés", "p": "al servicio de", "v": "rey Tomás Ruiz de Lugarna", **F})]
+    lote = _lote(texto, [], [("Irene Valdés", "PER"), ("Tomás Ruiz", "PER"), ("Lugarna", "LOC")], r, arbol)
+    por = {x.preferred_label: x.entity_id for x in lote.entities if not x.is_event}
+    [c] = [c for c in lote.claims if c.predicate.label_es == "al servicio de"]
+    assert c.object_entity_id == por["Tomás Ruiz"] and c.object_value is None
+    # Sin aposición («el hijo de Tomás Ruiz»): el valor no es la entidad; sigue siendo un valor.
+    texto = "Irene Valdés sirvió al hijo de Tomás Ruiz."
+    arbol = {"hijo": ("sirvió", "obl"), "al": ("hijo", "case"), "Tomás": ("hijo", "nmod"), "Ruiz": ("Tomás", "flat"),
+             ("de", 0): ("Tomás", "case")}
+    r = [("afirmacion", "sirvió al", {"s": "Irene Valdés", "p": "al servicio de", "v": "hijo de Tomás Ruiz", **F})]
+    lote = _lote(texto, [], [("Irene Valdés", "PER"), ("Tomás Ruiz", "PER")], r, arbol)
+    [c] = [c for c in lote.claims if c.predicate.label_es == "al servicio de"]
+    assert c.object_entity_id is None and c.object_value.original_text == "hijo de Tomás Ruiz"

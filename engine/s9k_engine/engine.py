@@ -717,6 +717,8 @@ class _Ejecucion:
             if b.motivo:
                 descartes[b.motivo] += 1
                 continue
+            if b.clase == "afirmacion" and b.objeto is None:
+                self.objeto_en_valor(b, ch, locales, st.palabras_pos)
             borr.append(b)
 
         # Fragmento completo: se incorpora todo de una vez.
@@ -728,6 +730,31 @@ class _Ejecucion:
         self.descartes.update(st.descartes)
         self.descartes.update(descartes)
         self.procesados.append(ch.chunk_id)
+
+    def objeto_en_valor(self, b: cl.Borrador, ch: SourceChunk, locales: dict, palabras: list) -> None:
+        """Ronda 6g («al servicio de → valor "rey Federico II de Sicilia (hijo de Pedro III…)"»): si el valor
+        literal es un nombre propio de entidad, o un sustantivo con ese nombre en aposición, el extremo es esa
+        entidad, no el sintagma con sus aposiciones. Solo si hay exactamente una mención así."""
+        v = atributo(b.ex, "valor")
+        p = ch.text.find(v, b.inicio, b.fin) if v else -1
+        if p == -1 or not palabras:
+            return
+        h = fs.cabeza(palabras, p, p + len(v))
+        if h is None:
+            return
+        cands = []
+        for m in locales.values():
+            if m.pronominal or m.no_entidad or not m.origen & {"ner", "le_entidad"} \
+                    or not (p <= m.inicio and m.fin <= p + len(v)):
+                continue
+            w = fs.cabeza(palabras, m.inicio, m.fin)
+            if w is not None and w.upos == "PROPN" and (w is h or (
+                    w.nucleo == (h.inicio, h.fin) and (w.deprel or "").split(":")[0] in ("appos", "flat"))):
+                cands.append(m)
+        if len(cands) == 1 and cands[0].clave not in b.sujeto.claves:
+            m = cands[0]
+            b.objeto = cl.Extremo(m.texto, claves=[m.clave])
+            self.diag["objeto_en_valor"] = self.diag.get("objeto_en_valor", 0) + 1
 
     def alias_de(self, ch: SourceChunk, nombre: tuple, texto: str, tipo: str, ini: int, fin: int, registrar,
                  destino: list, descartes: Counter, foco: tuple[int, int] | None = None) -> None:
@@ -837,16 +864,18 @@ class _Ejecucion:
                     self.descartes["referente_ambiguo"] += 1
                 return None
             cadena, (via, enlace, miembros) = next(iter(hallados.items()))
-            antecedente = min(miembros, key=lambda k: (k[0] != ch.chunk_id, abs(k[1] - ini)))
-            frase = self.frase_clave(antecedente)
+            # Ronda 6g: el antecedente que precede a la cita (anáfora) antes que una mención posterior.
+            antecedente = min(miembros, key=lambda k: (k[0] != ch.chunk_id, k[1] >= ini, abs(k[1] - ini)))
+            frase = self.frase_clave(antecedente, st.frases if antecedente[0] == ch.chunk_id else None)
             return cl.Extremo(literal, claves=sorted(miembros), cadena=cadena, via=via, enlace=enlace,
                               contexto=[frase])
         return buscar
 
-    def frase_clave(self, clave: tuple) -> tuple[str, int, int]:
+    def frase_clave(self, clave: tuple, frases: list | None = None) -> tuple[str, int, int]:
         """Frase (local a su fragmento) que contiene una mención; los fragmentos aún
-        en curso se buscan en su análisis de Stanza."""
-        frases = self.frases.get(clave[0])
+        en curso se buscan en su análisis de Stanza. Ronda 6g: el fragmento en curso pasa sus frases
+        (con el análisis precalculado no está en la caché y la «frase» era solo el nombre)."""
+        frases = frases if frases is not None else self.frases.get(clave[0])
         if frases is None:
             r = self.m.recuperar(self.por_id[clave[0]]) if clave[0] in self.por_id else None
             frases = r.frases if r else []
@@ -1104,7 +1133,8 @@ class _Ejecucion:
         proveedor: se reutilizan los veredictos ya obtenidos."""
         if not elementos:
             return {}
-        clave = {e.id_local: (identidad, e.proposicion_es, tuple(e.citas), tuple(e.lado_b or ())) for e in elementos}
+        clave = {e.id_local: (identidad, e.proposicion_es, tuple(e.citas), tuple(e.lado_b or ()), tuple(e.contexto or ()))
+                 for e in elementos}
         out = {e.id_local: self.memo[clave[e.id_local]] for e in elementos if clave[e.id_local] in self.memo}
         pendientes = [e for e in elementos if e.id_local not in out]
         if not pendientes or self.solo_memoria:
@@ -1259,10 +1289,21 @@ class _Ejecucion:
         elementos_por_chunk: dict[str, list[Elemento]] = {}
         clave_elem: dict[str, tuple[str, object]] = {}
 
-        def pedir(chunk_id: str, tipo: str, ref, texto: str, citas: list[str]) -> None:
+        mismas: dict[tuple, str] = {}
+        refs_de: dict[str, list[tuple[str, object]]] = {}
+
+        def pedir(chunk_id: str, tipo: str, ref, texto: str, citas: list[str], contexto=None) -> None:
+            # Ronda 6g (c19 y c23): la misma proposición con las mismas citas se verifica una sola vez.
+            k = (chunk_id, tipo, texto, tuple(citas), tuple(contexto or ()))
+            if k in mismas:
+                refs_de[mismas[k]].append((tipo, ref))
+                self.diag["proposicion_repetida"] = self.diag.get("proposicion_repetida", 0) + 1
+                return
             i = f"{tipo}{len(clave_elem)}"
             clave_elem[i] = (tipo, ref)
-            elementos_por_chunk.setdefault(chunk_id, []).append(Elemento(i, texto, citas))
+            mismas[k] = i
+            refs_de[i] = [(tipo, ref)]
+            elementos_por_chunk.setdefault(chunk_id, []).append(Elemento(i, texto, citas, contexto=contexto or None))
 
         for eid, d in entidades.items():
             if not d["bloqueo"]:
@@ -1277,7 +1318,7 @@ class _Ejecucion:
             if self.por_regla(b, d):
                 por_regla.add(id(d))
                 continue
-            pedir(b.chunk_id, "c", id(d), d["texto"], d["citas"])
+            pedir(b.chunk_id, "c", id(d), d["texto"], d["citas"], d["contexto"])
         for b, d in borr_eventos:
             if not d["bloqueo"]:
                 pedir(b.chunk_id, "v", id(d), d["texto"], [b.cita])
@@ -1285,7 +1326,7 @@ class _Ejecucion:
         for chunk_id, elems in elementos_por_chunk.items():
             veredictos.update(self.verificar(elems, self.por_id[chunk_id].privacy,
                                              chunks_de=lambda i, c=chunk_id: {c}))
-        por_ref = {(t, r): veredictos.get(i) for i, (t, r) in clave_elem.items()}
+        por_ref = {tr: veredictos.get(i) for i in clave_elem for tr in refs_de[i]}
         por_ref.update({("c", r): REGLA for r in por_regla})
         self.diag["verificadas_por_regla"] = len(por_regla)
         mv = self.modelo_ver
@@ -1511,7 +1552,7 @@ class _Ejecucion:
                   and len(b.sujeto.claves) == 1 and len(b.objeto.claves) == 1
                   and not b.sujeto.via and not b.objeto.via and not b.sujeto.sin_estructura
                   and not b.objeto.sin_estructura)
-        return dict(claim=claim, bloqueo=bloqueo, texto=texto, extremos=extremos, citas=[b.cita], coref=set(),
+        return dict(claim=claim, bloqueo=bloqueo, texto=texto, extremos=extremos, citas=[b.cita], contexto=[], coref=set(),
                     simple=simple, pred=pred)
 
     def por_regla(self, b: cl.Borrador, d: dict) -> bool:
@@ -1521,7 +1562,8 @@ class _Ejecucion:
         correferencia y cuya cita es una sola oración en la que Stanza analiza
         sujeto-verbo-objeto en la oración principal declarativa (ver `regla_sintactica`).
         Todo lo demás va al verificador generativo."""
-        if not (self.m.config.verificacion_por_regla and d.get("simple")) or d["coref"] or len(d["citas"]) != 1:
+        if not (self.m.config.verificacion_por_regla and d.get("simple")) or d["coref"] or len(d["citas"]) != 1 \
+                or d["contexto"]:
             return False
         if (b.inicio, b.fin) not in self.frases.get(b.chunk_id, []):
             return False
@@ -1566,7 +1608,8 @@ class _Ejecucion:
             return
         evs = [x for x in dict.fromkeys(evs) if x not in d["claim"]["evidence_ids"]]
         d["claim"]["evidence_ids"] = d["claim"]["evidence_ids"] + evs
-        d["citas"] = d["citas"] + [self.evidencias[x].quote for x in evs]
+        # Ronda 6g: la frase del antecedente va marcada como contexto, no como cita que sostenga el hecho.
+        d["contexto"] = d["contexto"] + [self.evidencias[x].quote for x in evs]
         d["texto"] += "; " + "; ".join(notas)
 
     def preparar_evento(self, b: cl.Borrador, ch: SourceChunk, ev: str, extremo) -> dict | None:
