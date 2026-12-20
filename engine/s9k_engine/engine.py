@@ -1468,6 +1468,14 @@ class _Ejecucion:
         pol, mod, atr, _, verbo = cl.factualidad(ex)
         bloqueo = b.bloqueo
         pal = self.palabras.get(b.chunk_id, [])
+        p_ini = ch.text.find(p_txt, b.inicio, b.fin) if pal and p_txt else -1
+        if p_ini != -1:
+            h_p = fs.cabeza(pal, p_ini, p_ini + len(p_txt))
+            if h_p is not None and h_p.copula:
+                # Ronda 6g («Roger de Flor — Hermano sargento → Halcón», de «allí fue Hermano sargento al mando
+                # del navío Halcón»): el predicado es el atributo nominal de una cópula, no una relación. Con
+                # ser/estar el atributo es el valor (`p` cargo, `v` Hermano sargento): candidata.
+                bloqueo = bloqueo or "predicado_atributo_copulativo"
         if pal and b.ext_inicio is not None:
             tramos = [k[1:] for k in (b.sujeto.claves[:1] if len(b.sujeto.claves) == 1 and not b.sujeto.via else [])]
             if b.objeto is not None and len(b.objeto.claves) == 1 and not b.objeto.via:

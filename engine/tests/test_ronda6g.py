@@ -171,6 +171,38 @@ def test_valor_con_nombre_de_entidad_en_aposicion_es_el_objeto():
     assert c.object_entity_id is None and c.object_value.original_text == "hijo de Tomás Ruiz"
 
 
+def test_predicado_que_es_el_atributo_de_una_copula_queda_candidato():
+    from s9k_contrato.conocimiento import ClaimStatus
+    texto = "Irene Valdés fue Gran Maestre al mando de la Compañía Blanca."
+    arbol = {"fue": ("Gran", "cop"), "Maestre": ("Gran", "flat"), "al": ("mando", "case"), "mando": ("Gran", "nmod"),
+             ("de", 0): ("Compañía", "case"), ("la", 0): ("Compañía", "det"), "Compañía": ("mando", "nmod"),
+             "Blanca": ("Compañía", "flat"), "Irene": ("Gran", "nsubj"), "Valdés": ("Irene", "flat")}
+    r = [("afirmacion", "Gran Maestre", {"s": "Irene Valdés", "p": "Gran Maestre", "o": "Compañía Blanca", **F}),
+         ("afirmacion", "al mando de", {"s": "Irene Valdés", "p": "al mando de", "o": "Compañía Blanca", **F})]
+    lote = _lote(texto, [], [("Irene Valdés", "PER"), ("Compañía Blanca", "ORG")], r, arbol)
+    por = {c.predicate.label_es: c for c in lote.claims}
+    assert por["Gran Maestre"].decision.status == ClaimStatus.candidato
+    assert por["Gran Maestre"].decision.reason_code == "predicado_atributo_copulativo"
+    assert es_publicable(por["al mando de"].decision)                    # el complemento sí es una relación
+
+
+def test_memoria_de_verificacion_distingue_el_contexto():
+    # Misma frase y misma proposición en dos fragmentos, con antecedentes distintos: se verifican las dos.
+    a, b = "Irene Valdés nació en Lugarna. Luego mandó la Compañía Blanca. ", "Irene Valdés huyó de Lugarna. Luego mandó la Compañía Blanca."
+    chs = [fragmento(a, seq=0), fragmento(b, seq=1, inicio=len(a))]
+    doc = documento_stanza(a + b, entidades=[("Irene Valdés", "PER"), ("Lugarna", "LOC"), ("Compañía Blanca", "ORG"),
+                                             ("Irene Valdés", "PER", 1), ("Lugarna", "LOC", 1),
+                                             ("Compañía Blanca", "ORG", 1)],
+                           cadenas=[["Irene Valdés", "mandó"], [("Irene Valdés", 1), ("mandó", 1)]],
+                           verbos={"nació", "mandó", "huyó"}, upos=UPOS)
+    ver = VerificadorFalso()
+    lote = ejecutar(chs, GeneradorFalso(E, MANDO), ver, documentos={chs[0].chunk_id: doc})
+    assert lote.chunk_ids_processed == [c.chunk_id for c in chs]
+    contextos = [tuple(json.loads(r.prompt)["citas"][c] for c in e["contexto"])
+                 for r in ver.peticiones for e in json.loads(r.prompt)["elementos"] if "— mandó —" in e["proposicion"]]
+    assert sorted(contextos) == [("Irene Valdés huyó de Lugarna.",), ("Irene Valdés nació en Lugarna.",)]
+
+
 def test_el_antecedente_es_la_mencion_anterior_aunque_haya_una_posterior_mas_cerca():
     texto = "Irene Valdés nació en la vieja ciudad de Lugarna. Luego mandó la Compañía Blanca. Irene Valdés murió."
     ch = fragmento(texto)
