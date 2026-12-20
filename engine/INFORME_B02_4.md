@@ -795,3 +795,28 @@ caché, generación 5,6 tok/s, salida 0,65–1,0 tokens por carácter): 18 690 t
 7 500 a 11 600 de salida, de 48 a 60 min de inferencia (unos 6 min menos si el prefijo se reutiliza
 en caché) y unos 55 s de carga. Hace falta `--max-salida 3072`: con 2048 se cortarían los fragmentos
 de ~1950 caracteres.
+
+## Ronda 6j — objeto por correferencia, sujeto omitido del propio verbo y tiempos por etapa
+
+- **Objeto por correferencia** (`objeto_por_correferencia`): si el modelo da como valor el núcleo de una
+  descripción de una cadena de Stanza («expulsado de» → «orden», de «la orden») y la cadena tiene un único
+  nombre («Orden del Temple»), el objeto es esa entidad, con la frase del nombre como contexto de la
+  verificación. Guardas: el valor debe ser el núcleo de la descripción y no el atributo de una cópula
+  («fue la jefa» no es otra entidad); dos nombres distintos en la cadena → `objeto_correferencia_ambigua`
+  (pendiente); cadena descartada en la identidad → vuelve al valor literal con
+  `objeto_correferencia_no_resuelta` (pendiente, no se pierde).
+- **Sujeto omitido**: de las vías de una misma cadena se prefiere la que no es complemento de otro verbo con
+  sujeto propio. Un pronombre que depende de un verbo cuyo sujeto explícito no es de la cadena («los
+  templarios **le** acusaron…») no sostiene por sí solo el sujeto de otro verbo: si es la única vía, el hecho
+  queda `referente_por_complemento_de_otro_verbo` (pendiente). En Roger f0 el sujeto de «fue expulsado» sale
+  ahora del sujeto omitido de «fue» (en la cadena de Roger), no del «le».
+- Nota lingüística: el sujeto omitido de «fue expulsado» no es el sujeto de la oración principal («los
+  templarios»): es el paciente de la pasiva, correferente con el «le». La regla genérica es la del sujeto
+  omitido del propio verbo.
+- **Tiempos**: el motor mide por etapa (extracción, anclaje con verificación de soporte, identidad con su
+  verificación, verificación de soporte e identidad, total) en `MotorIntegrado.ultimos_tiempos` (no va en el
+  lote). `comparar_variantes` añade a cada documento y a `resumen.json` el desglose: carga, prellenado y
+  generación (de Ollama, extracción y verificación por separado), identidad, embeddings (0: ER no usa
+  ningún proveedor de embeddings), verificación y total de pared. `--agrupar boveda` procesa todos los
+  documentos de una bóveda en una sola llamada (identidades entre documentos).
+- Pruebas: 5 nuevas en `tests/test_ronda6g.py`; mutaciones m148–m154, todas rojas.
