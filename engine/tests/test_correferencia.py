@@ -117,7 +117,9 @@ def test_ventana_contigua_correferencia_entre_fragmentos_y_reutilizacion():
 
 
 def test_t03_d_similitud_semantica_no_fusiona():
-    ch = fragmento("Lucía Brandán dirige el faro de Punta Gris.")
+    # Ronda 5: dos nombres completos sin ninguna palabra común no se llevan a verificar
+    # (test_ronda5); aquí comparten «Marta», así que la candidata semántica sí se verifica.
+    ch = fragmento("Marta Brandán dirige el faro de Punta Gris.")
     frase = "La farera Marta Oliva dirige el faro de Punta Gris."
     pub = EntityCandidate(
         entity_id=derive_id("ent", VAULT, "publicada", "Marta Oliva"), preferred_label="Marta Oliva",
@@ -130,12 +132,12 @@ def test_t03_d_similitud_semantica_no_fusiona():
         def find_contextual(self, vault_id, profile, limit=10):
             return [pub]
 
-    e = [("entidad", "Lucía Brandán", {"tipo_es": "persona"})]
+    e = [("entidad", "Marta Brandán", {"tipo_es": "persona"})]
     lote = ejecutar([ch], GeneradorFalso(e, []), VerificadorFalso(identidad=lambda el: "insuficiente"), Semantica())
     sin_violaciones(lote, ch)
-    lucia = next(m for m in lote.mentions if m.text == "Lucía Brandán")
-    assert lucia.entity_id != pub.entity_id and lote.identity_operations == []
-    nueva = next(x for x in lote.entities if x.entity_id == lucia.entity_id)
+    marta_b = next(m for m in lote.mentions if m.text == "Marta Brandán")
+    assert marta_b.entity_id != pub.entity_id and lote.identity_operations == []
+    nueva = next(x for x in lote.entities if x.entity_id == marta_b.entity_id)
     assert es_publicable(nueva.decision)                              # la similitud no bloquea ni fusiona
     # La similitud solo ordena (sin umbral absoluto): de las candidatas solo semánticas
     # se verifican las mejores por orden relativo; las demás no llegan al verificador.

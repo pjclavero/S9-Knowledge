@@ -39,7 +39,7 @@ from . import analisis as an_mod
 from . import claims as cl
 from .anchoring import AsignadorApariciones, a_documento, cita_verificada, pagina_de, ubicacion_visual
 from .identity import (EnlaceAlias, Grupo, Veredicto, construir_grupos, decidir, es_nominal, normalizar,
-                       variante_grafica)
+                       tipos_compatibles, variante_grafica)
 from .langextract_adapter import (VERSION_INSTRUCCIONES, CacheRespuestas, MotivoFallo, PuenteProveedor,
                                   RegistroLlamadas, atributo, ejecutar_pasada)
 from . import factualidad_sintactica as fs
@@ -826,7 +826,7 @@ class _Ejecucion:
                 busqueda_ok = False
                 self.incidencia("busqueda_no_disponible", Severidad.error, detalle=type(e).__name__, retryable=True)
                 cands = []
-            cands = self.acotar_semanticas(list(cands))
+            cands = self.acotar_semanticas([c for c in cands if not self.semantica_incompatible(g, tipos[g.clave], c)])
             propios = []
             for c in cands:
                 if vault_de(c.entity_id) != self.vault:
@@ -922,6 +922,30 @@ class _Ejecucion:
     MAX_SEMANTICAS = 3
     #: Grupos con el mismo nombre verificados en un solo elemento (ronda 4).
     MAX_GRUPO_IDENTIDAD = 6
+
+    def semantica_incompatible(self, g: Grupo, tipo: Etiqueta, c: EntityCandidate) -> bool:
+        """Ronda 5 (coste de identidad): una candidata recuperada SOLO por similitud no se
+        lleva a verificación si el código ya sabe que no puede ser la misma entidad:
+        - tipos conocidos e incompatibles (persona / lugar);
+        - dos nombres completos (dos o más palabras en mayúscula) sin ninguna palabra
+          en mayúscula común, ni en el nombre ni en los alias de la candidata.
+        Las candidatas por nombre o alias exacto se verifican siempre."""
+        if c.retrieved_by and set(c.retrieved_by) - {"semantica"}:
+            return False
+        motivo = None
+        if tipo != SIN_CLASIFICAR and not tipos_compatibles(tipo, c.entity_type):
+            motivo = "tipo"
+        else:
+            def mayus(t: str) -> list[str]:
+                return [normalizar(w) for w in t.split() if w[:1].isupper()]
+            propios = [mayus(m.texto) for m in g.nominales]
+            ajenos = [mayus(c.preferred_label)] + [mayus(a.text) for a in c.aliases]
+            if any(len(x) >= 2 for x in propios) and len(ajenos[0]) >= 2 and \
+                    not ({w for x in propios for w in x} & {w for x in ajenos for w in x}):
+                motivo = "nombre"
+        if motivo:
+            self.descartes["candidata_semantica_incompatible"] += 1
+        return motivo is not None
 
     def acotar_semanticas(self, cands: list[EntityCandidate]) -> list[EntityCandidate]:
         """La similitud solo ordena: con e5-small casi todo queda en 0,85-0,90 (medido

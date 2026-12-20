@@ -157,9 +157,10 @@ def test_6_variante_grafica_propuesta_sin_fusion():
     assert pub.entity_id in brindiz.candidate_entity_ids and brindiz.entity_id != pub.entity_id
     ent = next(x for x in lote.entities if x.preferred_label == "Brindiz")
     assert not es_publicable(ent.decision) and lote.identity_operations == []     # retenida, no fusionada
-    # Una candidata solo semántica de otro nombre se propone, pero no retiene la publicación.
+    # Ronda 5: una candidata solo semántica de tipo incompatible (lugar para una persona) ni
+    # se verifica ni se propone; la entidad se publica igual.
     ulrico = next(m for m in lote.mentions if m.text == "Ulrico Brand")
-    assert pub.entity_id in ulrico.candidate_entity_ids
+    assert pub.entity_id not in ulrico.candidate_entity_ids
     assert es_publicable(next(x for x in lote.entities if x.preferred_label == "Ulrico Brand").decision)
 
 
