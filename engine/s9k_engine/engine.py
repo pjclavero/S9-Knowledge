@@ -699,6 +699,11 @@ class _Ejecucion:
                 # «conocido como X y Y», «llamado X»: alias de la entidad con su cita, no una relación.
                 suj = cl.localizar_extremo(ch.text, atributo(ex, "sujeto"), *cita,
                                            lambda i, f: registrar("le_extremo", i, f), referente, foco=ext)
+                if suj and suj.cadena and len(set(suj.claves)) > 1:
+                    # Ronda 6g («también fue conocido como Roger von Blume…» con el sujeto omitido): la
+                    # cadena da varias menciones del MISMO texto; el alias se ata al antecedente más
+                    # cercano, como la evidencia contextual del referente.
+                    suj.claves = [min(suj.claves, key=lambda k: (k[0] != ch.chunk_id, abs(k[1] - cita[0])))]
                 if not suj or len(set(suj.claves)) != 1 or suj.sin_estructura:
                     descartes["alias_sin_sujeto_localizado"] += 1
                     continue
@@ -891,7 +896,8 @@ class _Ejecucion:
                       {getattr(self.menciones.get(k), "no_entidad", None) for k in (a.nombre, a.alias)}]
         if len(self.alias) != antes:
             self.descartes["alias_predicado_nominal"] += antes - len(self.alias)
-        grupos, descartadas = construir_grupos(list(self.menciones.values()), self.cadenas, self.alias)
+        grupos, descartadas = construir_grupos(list(self.menciones.values()), self.cadenas, self.alias,
+                                               self.apartables())
         self.cadenas_descartadas = descartadas
         if descartadas:
             self.descartes["cadena_incompatible"] += len(descartadas)
@@ -1020,6 +1026,37 @@ class _Ejecucion:
     MAX_SEMANTICAS = 3
     #: Grupos con el mismo nombre verificados en un solo elemento (ronda 4).
     MAX_GRUPO_IDENTIDAD = 6
+
+    def apartables(self) -> dict[str, set[tuple]]:
+        """Ronda 6g (Roger de Flor, fragmento 0: la cadena «Roger de Flor … Roger … Roger» se descartaba
+        entera y con ella nueve hechos con el sujeto omitido): nombres cortos de persona de una cadena
+        que son una palabra de otro nombre de la MISMA cadena. No se apartan si la cadena contiene una
+        descripción con nombre propio en aposición a su núcleo («el emperador Federico II», «el rey
+        Federico II de Sicilia»): un título con nombre es otra identidad posible y la cadena se descarta
+        entera, como antes."""
+        out: dict[str, set[tuple]] = {}
+        nominal = {"ner", "le_entidad"}
+        for cadena, claves in self.cadenas.items():
+            ms = [self.menciones[k] for k in claves if k in self.menciones]
+            nombres = [m for m in ms if not m.pronominal and m.origen & nominal]
+            cortos = {m.clave for m in nombres if m.clave in self.nombres_cortos
+                      and any(m.texto in n.texto.split() and len(n.texto.split()) > 1 for n in nombres)}
+            if not cortos:
+                continue
+            titulada = False
+            for m in ms:
+                if m.pronominal or m.clave in {n.clave for n in nombres}:
+                    continue
+                pal = self.palabras.get(m.chunk_id, [])
+                h = fs.cabeza(pal, m.inicio, m.fin)
+                if h is None or any(x.upos == "PROPN" and x.nucleo == (h.inicio, h.fin)
+                                    and (x.deprel or "").split(":")[0] in ("appos", "flat")
+                                    and m.inicio <= x.inicio and x.fin <= m.fin for x in pal):
+                    titulada = True        # sin núcleo único tampoco se puede descartar: conservador
+                    break
+            if not titulada:
+                out[cadena] = cortos
+        return out
 
     def semantica_incompatible(self, g: Grupo, tipo: Etiqueta, c: EntityCandidate) -> bool:
         """Ronda 5 (coste de identidad): una candidata recuperada SOLO por similitud no se
@@ -1687,6 +1724,11 @@ class _Ejecucion:
                 out[c.claim_id] = c
                 continue
             k = clave_logica_afirmacion(c)
+            if c.object_value is not None:
+                # Ronda 6g («Roger de Flor — profesión → caballero templario» y «→ caudillo mercenario
+                # italiano» se fundían en una): la clave lógica del contrato excluye `original_text`, que
+                # en un valor de texto es el valor mismo. Dos valores distintos no son el mismo hecho.
+                k += "|" + normalizar(c.object_value.original_text)
             if k in out:
                 prev = out[k]
                 evs = sorted(set(prev.evidence_ids) | set(c.evidence_ids))

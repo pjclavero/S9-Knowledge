@@ -130,9 +130,16 @@ def _texto(a: EnlaceAlias, menciones: list[MentionCandidate]) -> str:
 
 
 def construir_grupos(menciones: list[MentionCandidate], cadenas: dict[str, list[tuple[str, int, int]]],
-                     alias: list[EnlaceAlias]) -> tuple[list[Grupo], set[str]]:
+                     alias: list[EnlaceAlias], apartables: dict[str, set[tuple]] | None = None
+                     ) -> tuple[list[Grupo], set[str]]:
     """Une menciones por cadenas compatibles y alias documentados. Devuelve los
-    grupos y las claves de las cadenas descartadas por incompatibles."""
+    grupos y las claves de las cadenas descartadas por incompatibles.
+
+    `apartables` (ronda 6g): por cadena, menciones de nombre corto («Roger» junto a «Roger de
+    Flor») que pueden apartarse de ella. Si solo ellas la hacen incompatible, la cadena se usa
+    sin ellas (pronombres y sujetos omitidos llegan al nombre completo) y los nombres cortos
+    quedan aparte, unidos solo a los de su mismo texto: no se fusionan por regla con el nombre
+    completo (siguen sin publicarse, `posible_duplicado`)."""
     por_clave = {m.clave: m for m in menciones}
     u = _Union()
     for m in menciones:
@@ -142,8 +149,15 @@ def construir_grupos(menciones: list[MentionCandidate], cadenas: dict[str, list[
         claves = [k for k in claves if k in por_clave]          # menciones de fragmentos fallidos: fuera
         miembros = [por_clave[k] for k in claves]
         if not cadena_compatible(miembros, alias):
-            descartadas.add(clave_cadena)
-            continue
+            aparte = (apartables or {}).get(clave_cadena, set()) & set(claves)
+            resto = [k for k in claves if k not in aparte]
+            if not aparte or not resto or not cadena_compatible([por_clave[k] for k in resto], alias):
+                descartadas.add(clave_cadena)
+                continue
+            por_texto: dict[str, tuple] = {}
+            for k in sorted(aparte):
+                u.union(por_texto.setdefault(normalizar(por_clave[k].texto), k), k)
+            claves = resto
         for k in claves[1:]:
             u.union(claves[0], k)
     for a in alias:
