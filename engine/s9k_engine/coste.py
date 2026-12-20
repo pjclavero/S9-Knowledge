@@ -18,10 +18,13 @@ import os
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-#: Velocidades medidas por B (Qwen 2.5 7B Q4 en CPU vía Ollama, comprobación conjunta).
-PRELLENADO_TOK_S = 28.0
-GENERACION_TOK_S = 5.7
-CARACTERES_POR_TOKEN = 3.0
+#: Velocidades medidas por B (Qwen 2.5 7B Q4 en CPU vía Ollama). Ronda 5: calibradas con la
+#: comprobación real del 20-12 (informe de B, R5.4): prellenado en frío ~29,6 tok/s, generación
+#: ~5,5 tok/s; ~3,1 caracteres por token (prefijo fijo de E, 1794 caracteres = ~550 tokens
+#: reutilizados; de R, 2442 = ~830).
+PRELLENADO_TOK_S = 29.6
+GENERACION_TOK_S = 5.5
+CARACTERES_POR_TOKEN = 3.1
 
 
 @dataclass

@@ -443,3 +443,139 @@ Las mutaciones m16-m25 (ronda 3) y m7-m15 (ronda 2) no se han repetido; sus prue
 - región = última línea;
 - solape calculado solo por el inicio;
 - región tomada sin el `offset_map`.
+
+## Ronda 5: fases separadas, salida generada y defectos de la comprobación real
+
+Base: `5bfbcab` (rama integrada por el organizador). Cifras reales: informe de B (`integration/INFORME_B02_4.md` §R5.1-R5.4 en `equipo-b/integracion` `3e433f9`). No se ha llamado a Ollama. No se ha consultado material de evaluación reservado. No he tenido acceso a los JSON crudos de las respuestas de la parte C, que están en el almacén de B: la calibración por tarea se hace con los agregados publicados (sección R5.4).
+
+### R5.1 Fase lingüística y fase generativa en procesos separados
+
+Petición de B aprobada por el organizador: Stanza con correferencia (~4,9 GB) y Qwen no caben a la vez.
+
+- **(a) `MotorIntegrado.analizar(chunks) -> dict`.** Analiza con Stanza y devuelve un documento JSON serializable. Usa las mismas ventanas que `process` (`MotorIntegrado.ventanas`: mismo orden y mismo `agrupar_ventanas`) y exige una sola bóveda (`AISLAMIENTO_BOVEDA`). El documento registra:
+  - versión del esquema;
+  - motor: nombre, versión, `version_conversion`, SHA-256 de su código y `commit` (variable `S9K_MOTOR_COMMIT`, opcional);
+  - Stanza: versión, manifiesto de modelos y SHA-256 del manifiesto;
+  - configuración lingüística: correferencia y ventana;
+  - ventanas;
+  - por fragmento, su identidad completa (bóveda, documento, revisión, hash, fragmentación, posiciones, idioma y SHA-256 del texto) y su `ResultadoStanza` completo (menciones, cadenas, ceros, frases, palabras con rasgos y lemas, degradaciones).
+- **(b) `process(chunks, ctx, analisis_precalculado=...)`.** Acepta un dict, un JSON o un `AnalisisPrecalculado`. No carga Stanza ni llama al analizador (funciona también con `analizador=None`). Se valida el documento entero antes de usarlo. Un fragmento queda **pendiente** y reintentable, con la incidencia `stanza_no_disponible` y su motivo, nunca procesado, si:
+  - no tiene análisis (`analisis_ausente`);
+  - su identidad no coincide (`analisis_de_otro_fragmento`);
+  - el análisis es de otra bóveda;
+  - la configuración lingüística o la versión de conversión difieren;
+  - el documento no cumple el esquema.
+- **(c) Esquema versionado.** Está en `s9k_engine/esquemas/analisis_linguistico-1.0.0.schema.json` (JSON Schema 2020-12). La carga (`analisis.cargar`) es estricta y no usa dependencias: rechaza claves desconocidas o ausentes, tipos erróneos, otra versión del esquema y un manifiesto de modelos alterado.
+
+Uso desde B:
+
+```python
+datos = motor_con_stanza.analizar(chunks)            # proceso 1, sin Qwen cargado
+...                                                  # guardar json.dumps(datos)
+lote = motor_sin_stanza.process(chunks, ctx, analisis_precalculado=texto_json)   # proceso 2
+```
+
+Los dos procesos deben usar la misma `ConfiguracionMotor` lingüística (`correferencia` y `max_caracteres_ventana`); si no, todo queda pendiente.
+
+### R5.2 Dónde se va el tiempo (calibrado con la parte C real)
+
+Parte C: unos 4200 caracteres y 1486 s. Descomposición por tarea con estos datos:
+
+- velocidades medidas por B: prellenado en frío de 29,6 tok/s y generación de 5,5 tok/s;
+- prefijo reutilizado medido: unos 550 tokens en E y unos 830 en R, lo que da unos 3,1 caracteres por token;
+- prellenado total medido: 656 s; generación total: 1516 s.
+
+La parte no reutilizada de cada E/R son el contexto y el texto. El prellenado restante se reparte entre las 14 verificaciones de A y C: unos 29 s por llamada.
+
+| Tarea | s/1000 total | prellenado | generación | tokens de salida /1000 caracteres |
+|---|---:|---:|---:|---:|
+| E | 85,0 | 18,9 | 66,1 | ~364 |
+| R | 159,5 | 22,1 | 137,4 | ~756 |
+| Identidad | 69,5 | 34,4 | 35,1 | ~193 |
+| Soporte | 39,8 | 34,4 | 5,3 | ~29 |
+| **Total** | **353,8** | 109,8 | 243,9 (69 %) | ~1342 |
+
+Lectura:
+
+- R genera unos 750 tokens por cada 1000 caracteres: a ~45 tokens por hecho, unos 17 hechos por 1000 caracteres. Yo había supuesto 3,4.
+- Los defectos de la sección R5.3 muestran que una parte son hechos condenados de antemano: partículas, nombres comunes, fragmentos de nombre.
+- La identidad cuesta sobre todo prellenado: cada candidata lleva sus citas.
+
+### R5.3 Cambios aplicados para bajar la salida y las llamadas
+
+1. **Identidad: candidatas solo semánticas incompatibles fuera** (`semantica_incompatible`). No se verifican ni se proponen si:
+   - los tipos conocidos son incompatibles (persona / lugar);
+   - o son dos nombres completos (dos o más palabras en mayúscula) sin ninguna palabra en mayúscula común, ni en el nombre ni en los alias.
+
+   Las candidatas por nombre o alias exacto se verifican siempre, aunque el tipo difiera, porque el tipo puede estar mal. Cada descarte cuenta en `candidata_semantica_incompatible`.
+   **Riesgo de recobrado:** un seudónimo sin ninguna palabra común con el nombre publicado ya no se descubre por similitud. Se descubre si el texto documenta el alias (pasada E).
+2. **Menos entidades basura**, y con ellas menos grupos de identidad, menos candidatas y menos elementos de soporte (R5.4). Es determinista, en el código.
+3. **Instrucciones `e5-r5`:**
+   - E: no extraer partículas, partes de un nombre, pronombres, posesivos ni sustantivos comunes sueltos;
+   - R: `s` y `o` son entidades con nombre completo (o, en una regla, la clase a la que se aplica); nada de hechos entre partículas, partes de un nombre, cargos o sustantivos sueltos; el cargo es `p`/`v` de la entidad.
+
+   Objetivo: que Qwen no genere los hechos y entidades que el código descarta después. **El efecto en tokens solo se puede medir con Qwen.** El prefijo crece unos 330 caracteres (≈105 tokens), que la caché reutiliza a partir de la segunda llamada de cada pasada.
+4. **Verificación:** cada id pedido es propiedad obligatoria del esquema de salida (`required`, `additionalProperties: false`); ver el defecto 1.
+
+**Descartado con motivo:**
+
+- **Agrupar más fragmentos por llamada.** La caché de prefijo ya funciona (medido por B). Lo que se prellena en cada llamada es el contexto y el texto, que crecen con el texto, no con el número de llamadas, y la generación no cambia. El ahorro sería menor del 2 %, con riesgo de recobrado en contextos más largos.
+- **Omitir `f` cuando es «+ hecho narrador».** Ahorraría ~7 de ~45 tokens por hecho, ≈ −20 s/1000. Choca con IMPLEMENTACION_MOTOR_INTEGRADO («la modalidad/polaridad por defecto de `Claim` no puede utilizarse para completar datos que el modelo omitió»). **Necesita decisión del propietario.** Ahora hay contraste sintáctico de negación y de discurso referido (R5.4, defectos 8 y 9) que la haría más segura.
+
+### R5.4 Defectos de la comprobación real (todos con prueba en `tests/test_ronda5.py` salvo donde se indica)
+
+| # | Defecto (B) | Corrección | Prueba / mutación |
+|---|---|---|---|
+| 1 | Parte A `completo_sin_hechos` con `verificacion_respuesta_incompleta` | Esquema de salida con cada id obligatorio y sin otros (Ollama lo hace cumplir). Un id ausente se pide una vez más, solo él. Si sigue ausente, es trabajo no ejecutado: el fragmento queda pendiente y reintentable, no un «completo sin hechos» silencioso. | `test_motor::test_t02_f`, `test_ronda4::test_verificacion_compacta…` / m62, m63, m64 |
+| 2 | «von», «de» como entidades; «von —significa→ de»; «Blume» sustentada | Regla `palabra_funcional`: tramo sin palabra de contenido (ADP, DET, CCONJ, SCONJ, PART, AUX, PRON, PUNCT). Regla `nombre_parcial_anidado` ampliada a todo origen: un tramo dentro de otra mención cuyo resto es nombre propio o partículas. Un extremo escrito como parte del nombre («Blume») se resuelve a la entidad entera. Excepción: un nombre en aposición a un título («Aimar» en «Conde Aimar») sigue siendo nombre. | `test_particulas…` / m65, m67, m68 |
+| 3 | «nuestros» como entidad sustentada | Cubierto por `palabra_funcional` (PRON/DET) | `test_pronombres…` / m65 |
+| 4 | Evento con la frase entera como `preferred_label` | Etiqueta «tipo (participantes literales)», p. ej. «muerte (Ricardo)»; `predicate_original` de las participaciones = el tramo literal | `test_evento…` / m74 |
+| 5 | «rey», «ricohombre», «caballero», «raud» como entidades | Regla `nombre_comun`: una sola palabra de contenido, en minúscula, que no es nombre propio ni NER. Exentos los extremos de una `regla` («Si un viajero…»). **«Carisma» con mayúscula no se corrige:** si Stanza la etiqueta como nombre propio, no hay criterio sintáctico. | `test_pronombres…`, `test_t03_i` / m66, m69 |
+| 6 | «don Gomez de Luna» / «Gomez de Luna» duplicados | Los nombres también se comparan sin las palabras iniciales en minúscula (tratamientos). Solo **propone** el par al verificador de identidad (grupo del mismo nombre); con «distinta», no une. | `test_tratamiento…` ×2 / m73 |
+| 7 | «honor —conferian→ rey» sustentada | Sus extremos son nombres comunes (defecto 5): no hay entidad, así que no hay hecho | `test_pronombres…` |
+| 8 | «no irradie» con polaridad afirmativa | `factualidad_sintactica.negacion`: una palabra `Polarity=Neg`/`PronType=Neg` dentro del predicado literal, o `advmod` de su núcleo (o del núcleo del que es cópula o auxiliar), hace negativo el hecho aunque el modelo diga «+». La negación de otra oración no cuenta. | `test_negacion…` ×2 / m70, m71 |
+| 9 | «Se dice que los elfos… son bellos» no captado | `factualidad_sintactica.discurso_referido`: si el núcleo del predicado (subiendo por coordinaciones) es `ccomp`/`csubj` de un verbo y el modelo dice «narrador», el hecho queda candidato (`atribucion_referida_no_narrador`) y no se verifica ni se publica. Si el modelo lo atribuye a fuente o personaje, decide el verificador. | `test_discurso_referido…`, `test_ronda4` subordinadas / m72 |
+
+Nada de esto usa listas de palabras ni vocabulario de una obra: solo categorías UD de Stanza y mayúsculas. Los ejemplos de las instrucciones son inventados («Lía van Dorn»), no los de los documentos de B.
+
+### R5.5 Salida estimada antes y después, por tarea
+
+Base: la tabla de R5.2. Los efectos de las instrucciones y de los filtros dependen de cuánta basura genera Qwen en cada documento, así que **son rangos estimados, no medidas**.
+
+| Tarea | Antes (real C), s/1000 | Salida antes, tok/1000 | Después (estimado), s/1000 | Supuesto |
+|---|---:|---:|---:|---|
+| E | 85,0 | ~364 | 72-78 | −10 a −20 % de salida (sin partículas, pronombres ni nombres comunes) |
+| R | 159,5 | ~756 | 125-145 | −10 a −25 % de salida (sin hechos entre no entidades) |
+| Identidad | 69,5 | ~193 | 28-42 | −40 a −60 % de elementos (semánticas incompatibles y entidades basura) |
+| Soporte | 39,8 | ~29 | 28-32 | −20 a −30 % de elementos (entidades basura) |
+| **Total** | **353,8** | ~1342 | **≈ 253-297** | |
+
+Proyección para la muestra de H1 (55 000 caracteres): **≈ 3,9-4,5 h** (antes, 5,4 h). **No cabe en 2 h.**
+
+Para 2 h hacen falta unos 131 s/1000. Solo la generación real de C ya suma 244 s/1000 a 5,5 tok/s. Ninguna reducción de salida dentro de las reglas aprobadas llega a 131. Palancas que exigen decisión del propietario:
+
+| Palanca | Estimación | Por qué necesita decisión |
+|---|---|---|
+| (P1) Fundir E en R: R ya da los extremos y recibe las entidades NER como contexto; los tipos y alias irían en R | −60 a −70 s/1000 | Reabre la decisión de dos pasadas (§4.4) |
+| (P2) Omitir `f` cuando es el caso normal, con el contraste sintáctico de R5.4 | ≈ −20 s/1000 | Regla de IMPLEMENTACION_MOTOR_INTEGRADO |
+| (P3) Claves de clase cortas («afirmacion» → una letra) | ≈ −5 a −8 % de la salida de E y R | Posible pérdida de comprensión del modelo; hay que medirla |
+| (P4) Ajustar el alcance o el plazo de H1 | — | Decisión del propietario |
+
+Con P1-P3, unas 2,6-3 h. **Pido a B los JSON crudos de las respuestas de la parte C** para sustituir estos rangos por recuentos reales: tokens por hecho, proporción de hechos descartados por motivo, elementos de identidad por tipo de candidata.
+
+`coste.py` queda calibrado con las cifras reales: 29,6 / 5,5 tok/s y 3,1 caracteres por token.
+
+### R5.6 Pruebas y mutaciones
+
+- **Suite sin modelos:** `PYTHONPATH=contracts python -m pytest engine -q -p no:cacheprovider` → **76 passed, 1 skipped, PYTEST_RC=0**.
+- **Pruebas nuevas:** `tests/test_fases.py` (10 casos) y `tests/test_ronda5.py` (10 casos).
+- **Pruebas ajustadas por los cambios de comportamiento, con motivo:**
+  - `test_motor::test_t02_f`, `test_ronda4::test_verificacion_compacta…`: reintento y pendiente;
+  - `test_ronda4::test_regla_sintactica_no_decide…`: subordinadas bloqueadas y caso nuevo `coordinada_no_raiz`;
+  - `test_correferencia::test_t03_d`: los nombres comparten «Marta» para que la candidata semántica se siga verificando;
+  - `test_ronda3::test_6`: la candidata de tipo incompatible ya no se propone.
+- **`-m modelos`:** ampliada con el viaje de ida y vuelta del análisis real y la fase 2 sin Stanza. **No ejecutada en esta ronda:** el organizador informó de que Stanza y Qwen a la vez saturaron el hipervisor, y desde aquí no puedo comprobar si Qwen está cargado. Hay que lanzarla bajo el coordinador de recursos de B o con Qwen descargado.
+- **Mutaciones (arnés fuera del repositorio, copia aislada por mutante):** m55-m76 de esta ronda, **22/22 en rojo**.
+  - Al repetir las anteriores sobrevivían m32 (id duplicado) y m39 (regla en subordinadas): los cambios de esta ronda las enmascaraban.
+  - Se reforzó la prueba de la verificación compacta y se añadió el caso `coordinada_no_raiz`; las dos quedan en rojo.
+  - m26-m45 y m47-m54: todas en rojo.

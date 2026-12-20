@@ -204,3 +204,14 @@ def test_stanza_real_correferencia_con_offsets_exactos():
         assert z.verbo_inicio is None or ch.text[z.verbo_inicio:z.verbo_fin].strip()
     lote = MotorIntegrado(analizador=an).process([ch], contexto(GeneradorFalso(), VerificadorFalso()))
     sin_violaciones(lote, ch)
+    # Ronda 5: el análisis real (rasgos, lemas, cadenas, ceros) sobrevive a la serialización
+    # y la fase 2 sin Stanza procesa el fragmento con el manifiesto de modelos de la fase 1.
+    import json
+    from s9k_engine.analisis import resultado_a_json, resultado_de_json
+    assert resultado_de_json(json.loads(json.dumps(resultado_a_json(r)))) == r
+    datos = MotorIntegrado(analizador=an).analizar([ch])
+    sep = MotorIntegrado(analizador=None).process([ch], contexto(GeneradorFalso(), VerificadorFalso()),
+                                                   analisis_precalculado=json.dumps(datos))
+    sin_violaciones(sep, ch)
+    assert sep.chunk_ids_processed == [ch.chunk_id]
+    assert any(m.provider_id == "stanza-local" for m in sep.engine.models)
