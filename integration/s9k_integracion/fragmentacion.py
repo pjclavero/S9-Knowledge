@@ -144,6 +144,8 @@ def fragmentar(doc: DocumentoLeido, *, vault_id: str, vault_path: str, source_ha
     doc_id = id_documento(vault_id, vault_path)
     grupos = tramos_de_fragmento(doc.texto, max_caracteres, cortes_de_modalidad(doc))
     version = CHUNKING_VERSION_OCR if any(t.ocr for t in doc.tramos) else CHUNKING_VERSION
+    if doc.extractor:   # procedencia: el texto lo ordenó el extractor por cajas (ronda 4)
+        version = f"{version}+{doc.extractor}"
     momento = created_at or datetime.now(timezone.utc)
     out: list[SourceChunk] = []
     for seq, (ini, fin) in enumerate(grupos):

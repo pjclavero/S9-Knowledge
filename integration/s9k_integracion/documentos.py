@@ -168,9 +168,14 @@ class DocumentoLeido:
     informe_paginas: dict[int, dict] = field(default_factory=dict)
     #: Páginas cuyo OCR falló (diagnóstico) o no se llegó a hacer (OCR_FUERA_DE_PLAZO).
     paginas_ocr_fallidas: dict[int, str] = field(default_factory=dict)
+    #: Versión del extractor de orden de lectura (`orden-lectura-v1`) si el texto se ordenó por cajas
+    #: (PDF con `pdftotext`, OCR, imágenes); None si es el orden del fichero (texto) o del flujo de pypdf.
+    extractor: str | None = None
 
 
 SEPARADOR_PAGINAS = "\n\n"
+#: Versión del orden de lectura por cajas (`orden_lectura`). Cambia si cambia el texto que produce.
+EXTRACTOR_ORDEN = "orden-lectura-v1"
 
 
 def leer_texto(data: bytes, *, nombre: str = "fuente") -> DocumentoLeido:
@@ -453,7 +458,8 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                           mime_type="application/pdf", tramos=ens.tramos, paginas=paginas,
                           paginas_sin_texto=sorted(set(sin_texto)), paginas_ilegibles=ilegibles,
                           ocr=motor.descripcion if motor is not None and leidas else None,
-                          informe_paginas=informe, paginas_ocr_fallidas=fallidas)
+                          informe_paginas=informe, paginas_ocr_fallidas=fallidas,
+                          extractor=EXTRACTOR_ORDEN if orden_por_columnas and (con_cajas or hay_ocr) else None)
 
 
 MIME_IMAGEN = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".tif": "image/tiff",
@@ -488,7 +494,8 @@ def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
     return DocumentoLeido(texto=ens.texto, source_kind=SourceKind.ocr, mime_type=MIME_IMAGEN.get(sufijo, "image/unknown"),
                           tramos=ens.tramos, paginas=len(leidas),
                           paginas_sin_texto=[r.pagina for r in leidas if not r.lineas and r.pagina not in fallidas],
-                          ocr=motor.descripcion, informe_paginas=informe, paginas_ocr_fallidas=fallidas)
+                          ocr=motor.descripcion, informe_paginas=informe, paginas_ocr_fallidas=fallidas,
+                          extractor=EXTRACTOR_ORDEN)
 
 
 def leer_fuente(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> DocumentoLeido:

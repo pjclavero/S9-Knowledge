@@ -22,6 +22,7 @@ T_ORIG = "tests/test_origenes.py"
 T_OCR = "tests/test_ocr.py"
 T_ORD = "tests/test_orden_lectura.py"
 T_PROV = "tests/test_proveedores_evaluacion.py"
+T_REAN = "tests/test_reanudacion.py"
 
 # La regla «sin caída automática a externos» vive en ProveedorTrazado (P4); el
 # filtro equivalente de construir_proveedores solo anota y evita instanciar: su
@@ -115,6 +116,8 @@ MUTACIONES = [
     ("R13", "el corte horizontal se mide en pasos de línea, no en altura de caja", "orden_lectura.py",
      "corta = e.y0 > fondo and e.y0 - techo >= CORTE_HORIZONTAL * paso",
      "corta = e.y0 - fondo >= 1.5 * median(alturas)", T_ORD),
+    ("R14", "la procedencia registra el extractor orden-lectura-v1", "documentos.py",
+     "extractor=EXTRACTOR_ORDEN if orden_por_columnas and (con_cajas or hay_ocr) else None)", "extractor=None)", T_ORD),
     ("R8", "el texto nativo se ordena por cajas", "documentos.py",
      "con_cajas = lineas_nativas(pdftotext, ruta, paginas) if (orden_por_columnas and pdftotext) else {}",
      "con_cajas = {}", T_ORD),
@@ -133,6 +136,15 @@ MUTACIONES = [
      "priority=200, allows_private_data=False,", "priority=200, allows_private_data=True,", T_PROV),
     ("V6", "la clave de la V3 va al almacén cifrado, no a la configuración", "importacion_v3.py",
      "\"modelos_revision\": modelos,", "\"modelos_revision\": modelos, \"clave\": e.get(\"S9K_NVIDIA_API_KEY\"),", T_PROV),
+    ("C3", "la continuación reutiliza las respuestas terminadas", "trazas.py",
+     "            if previa is not None:   # continuación: ni llamada ni presupuesto", "            if False:", T_REAN),
+    ("C4", "una respuesta cortada no se guarda en el punto de control", "trazas.py",
+     "        if res.finish_reason != FinishReason.stop or not (res.text or \"\").strip():\n            return\n        tmp",
+     "        tmp", T_REAN),
+    ("C5", "el libro del presupuesto no se reinicia", "trazas.py",
+     "            self.tope_s = float(d[\"tope_s\"])\n", "", T_REAN),
+    ("C6", "el diario escribe cada llamada al momento", "trazas.py",
+     "            if self.diario is not None:\n", "            if False:\n", T_REAN),
     ("V7", "la traza guarda lo que devuelve Ollama", "trazas.py",
      "ollama=m.get(\"ollama\")", "ollama=None", T_PROV),
 ]

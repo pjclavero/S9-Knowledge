@@ -45,6 +45,7 @@ _TRANSPORTE = ("plazo_agotado", "modelo_no_disponible", "proveedor_no_disponible
 
 RECHAZADA_POR_PRESUPUESTO = "rechazada_por_presupuesto"
 RECHAZADA_POR_POLITICA = "rechazada_por_politica"
+REUTILIZADA_DEL_PUNTO_DE_CONTROL = "reutilizada_del_punto_de_control"
 
 #: Tarea de la llamada en curso (pasada E, pasada R, verificación…). El contrato
 #: 1.1.0 tiene un único puerto de generación y `GenerationRequest` no lleva la
@@ -104,15 +105,20 @@ class RegistroLlamada:
 class Traza:
     """Registro en memoria; `volcar` lo escribe como JSONL fuera del repositorio."""
 
-    def __init__(self, *, guardar_salidas: bool = False) -> None:
+    def __init__(self, *, guardar_salidas: bool = False, diario: Path | None = None) -> None:
         self.llamadas: list[RegistroLlamada] = []
         self.guardar_salidas = guardar_salidas
         self._lock = threading.Lock()
+        #: JSONL que se escribe llamada a llamada (sobrevive a un proceso interrumpido).
+        self.diario = diario
 
     def anotar(self, **kw: Any) -> RegistroLlamada:
         with self._lock:
             r = RegistroLlamada(n=len(self.llamadas) + 1, momento=datetime.now(timezone.utc).isoformat(), **kw)
             self.llamadas.append(r)
+            if self.diario is not None:
+                with self.diario.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(asdict(r), ensure_ascii=False) + "\n")
             return r
 
     def resumen(self, clave: str = "funcion") -> dict[str, Any]:
@@ -123,6 +129,9 @@ class Traza:
                 "llamadas": 0, "rechazadas": 0, "rechazadas_por_presupuesto": 0, "errores": 0, "tokens_entrada": 0,
                 "tokens_salida": 0, "tokens_entrada_estimados_rechazadas": 0, "inferencia_s": 0.0, "carga_s": 0.0,
                 "pared_s": 0.0})
+            if r.estado == REUTILIZADA_DEL_PUNTO_DE_CONTROL:
+                d["reutilizadas_del_punto_de_control"] = d.get("reutilizadas_del_punto_de_control", 0) + 1
+                continue
             if r.rechazo:
                 d["rechazadas"] += 1
                 if r.estado == RECHAZADA_POR_PRESUPUESTO:
@@ -157,7 +166,30 @@ class Presupuesto:
     llamadas: int = 0
     rechazadas: int = 0
     agotado: bool = False
+    #: Libro persistente del presupuesto: varias ejecuciones (o una interrumpida y su continuación)
+    #: comparten UN tope. Al empezar se carga lo ya consumido; el tope del libro manda y no se reinicia.
+    libro: Path | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.libro is not None and self.libro.exists():
+            d = json.loads(self.libro.read_text(encoding="utf-8"))
+            self.tope_s = float(d["tope_s"])
+            self.consumido_s = float(d["consumido_s"])
+            self.carga_s = float(d.get("carga_s", 0.0))
+            self.agotado = self.consumido_s >= self.tope_s
+        self._guardar()
+
+    def _guardar(self) -> None:
+        if self.libro is None:
+            return
+        previo = json.loads(self.libro.read_text(encoding="utf-8")) if self.libro.exists() else {}
+        d = {"tope_s": self.tope_s, "consumido_s": round(self.consumido_s, 3), "carga_s": round(self.carga_s, 3),
+             "llamadas_total": int(previo.get("llamadas_total", 0)) + (self.llamadas - getattr(self, "_contadas", 0))}
+        self._contadas = self.llamadas
+        tmp = self.libro.with_suffix(".tmp")
+        tmp.write_text(json.dumps(d), encoding="utf-8")
+        tmp.replace(self.libro)
 
     @property
     def restante_s(self) -> float:
@@ -191,11 +223,55 @@ class Presupuesto:
             self.carga_s += max(0.0, carga_s)
             if self.consumido_s >= self.tope_s:
                 self.agotado = True
+            self._guardar()
 
     def estado(self) -> dict[str, Any]:
         return {"tope_s": self.tope_s, "consumido_s": round(self.consumido_s, 3), "carga_s": round(self.carga_s, 3),
                 "restante_s": round(self.restante_s, 3), "llamadas": self.llamadas, "rechazadas": self.rechazadas,
                 "agotado": self.agotado}
+
+
+class RespuestasPersistentes:
+    """Punto de control de B para continuar un trabajo interrumpido (la caché de A vive en su proceso).
+
+    Guarda en disco cada respuesta terminada (`stop`, texto no vacío) bajo una clave que incluye el
+    proveedor, el modelo, la configuración efectiva, la privacidad, el límite de salida y el SHA-256
+    del sistema, el prompt y el esquema. Una continuación con la misma petición la reutiliza sin
+    llamar ni consumir presupuesto. Solo vale para el mismo trabajo: el directorio es de la ejecución
+    (fuera del repositorio) y nunca se comparte entre bóvedas.
+    """
+
+    def __init__(self, raiz: Path) -> None:
+        self.raiz = raiz
+        raiz.mkdir(parents=True, exist_ok=True)
+        self.aciertos = 0
+        self.guardadas = 0
+
+    @staticmethod
+    def clave(cfg: ProviderConfig, req: GenerationRequest) -> str:
+        h = hashlib.sha256()
+        cabeza = [cfg.provider_id, cfg.model, configuracion_efectiva(cfg), PrivacyClass(req.privacy).value,
+                  req.max_tokens, req.temperature]
+        for parte in (json.dumps(cabeza, sort_keys=True, default=str), req.system or "", req.prompt,
+                      json.dumps(req.json_schema, sort_keys=True) if req.json_schema else ""):
+            h.update(parte.encode("utf-8"))
+            h.update(b"\x00")
+        return h.hexdigest()
+
+    def obtener(self, clave: str) -> GenerationResult | None:
+        f = self.raiz / f"{clave}.json"
+        if not f.exists():
+            return None
+        self.aciertos += 1
+        return GenerationResult.model_validate_json(f.read_text(encoding="utf-8"))
+
+    def guardar(self, clave: str, res: GenerationResult) -> None:
+        if res.finish_reason != FinishReason.stop or not (res.text or "").strip():
+            return
+        tmp = self.raiz / f"{clave}.tmp"
+        tmp.write_text(res.model_dump_json(), encoding="utf-8")
+        tmp.replace(self.raiz / f"{clave}.json")
+        self.guardadas += 1
 
 
 def configuracion_efectiva(cfg: ProviderConfig) -> dict[str, Any]:
@@ -214,7 +290,7 @@ class ProveedorTrazado:
     """`GenerativeModel` del contrato: política, presupuesto, reintentos, relevo local y traza."""
 
     def __init__(self, funcion: str, opciones: Sequence[Opcion], *, politica: PoliticaSalida, traza: Traza,
-                 presupuesto: Presupuesto | None = None) -> None:
+                 presupuesto: Presupuesto | None = None, respuestas: RespuestasPersistentes | None = None) -> None:
         if not opciones:
             raise ValueError("sin proveedores")
         primaria, *resto = opciones
@@ -224,6 +300,7 @@ class ProveedorTrazado:
         self.politica = politica
         self.traza = traza
         self.presupuesto = presupuesto
+        self.respuestas = respuestas
 
     @property
     def proveedor(self) -> ProviderConfig:
@@ -265,6 +342,14 @@ class ProveedorTrazado:
         return ultimo
 
     def _una(self, o: Opcion, req: GenerationRequest, entrada: str, intento: int, cambio: str | None) -> GenerationResult:
+        clave = RespuestasPersistentes.clave(o.cfg, req) if self.respuestas is not None else None
+        if clave is not None:
+            previa = self.respuestas.obtener(clave)
+            if previa is not None:   # continuación: ni llamada ni presupuesto
+                self._anotar(o, req, entrada, tokens_entrada=previa.usage.prompt_tokens,
+                             tokens_salida=previa.usage.completion_tokens, finish_reason=previa.finish_reason.value,
+                             estado=REUTILIZADA_DEL_PUNTO_DE_CONTROL, intento=intento, reintentos=intento - 1)
+                return previa
         if self.presupuesto is not None:
             try:
                 plazo = self.presupuesto.reservar(len(entrada))
@@ -300,6 +385,8 @@ class ProveedorTrazado:
                      error=getattr(o.modelo, "ultimo_error", None), intento=intento, reintentos=intento - 1,
                      cambio_de_proveedor=cambio, ollama=m.get("ollama"),
                      salida=res.text if self.traza.guardar_salidas else None)
+        if clave is not None:
+            self.respuestas.guardar(clave, res)
         return res
 
 

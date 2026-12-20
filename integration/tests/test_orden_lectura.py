@@ -195,8 +195,17 @@ def test_pdf_a_dos_columnas_se_lee_por_columnas_con_pagina_y_caja():
     assert tramo.pagina == 2 and tramo.caja is not None and tramo.caja.x > 0.5 and not tramo.ocr
     assert t[tramo.inicio:tramo.fin].startswith("derecha p2 linea 05")
     # Sin orden por columnas (antes): el flujo mezcla las columnas.
-    antes = leer_pdf(_pdf_dos_columnas(), nombre="dos-columnas.pdf", ocr=None, orden_por_columnas=False).texto
+    antes_doc = leer_pdf(_pdf_dos_columnas(), nombre="dos-columnas.pdf", ocr=None, orden_por_columnas=False)
+    antes = antes_doc.texto
     assert antes.index("derecha p1 linea 00") < antes.index("izquierda p1 linea 01")
+    # Procedencia: el extractor queda registrado en el documento y en cada SourceChunk.
+    from s9k_contrato.ids import config_id, derive_id, sha256_de
+    from s9k_integracion.fragmentacion import fragmentar
+    assert doc.extractor == "orden-lectura-v1" and antes_doc.extractor is None
+    kw = dict(vault_id="boveda-orden", vault_path="d.pdf", source_hash=sha256_de(b"x"), document_revision=1,
+              run_id=derive_id("run", "boveda-orden", "r"), job_id=derive_id("job", "boveda-orden", "j"), config_snapshot_id=config_id("p"))
+    assert {c.chunking_version for c in fragmentar(doc, **kw)} == {"b-parrafos-v1+orden-lectura-v1"}
+    assert {c.chunking_version for c in fragmentar(antes_doc, **kw)} == {"b-parrafos-v1"}
 
 
 def test_ocr_a_dos_columnas_tambien_se_ordena(monkeypatch):

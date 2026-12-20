@@ -44,7 +44,7 @@ from .errores import ConfiguracionInvalida, ProveedorNoDisponible
 from .externos import OpenAICompatibleEmbeddings, OpenAICompatibleGenerativo
 from .generacion import OllamaGenerativo, config_desde_proveedor
 from .politica import PoliticaSalida
-from .trazas import EmbeddingsTrazados, Opcion, Presupuesto, ProveedorTrazado, Traza
+from .trazas import EmbeddingsTrazados, Opcion, Presupuesto, ProveedorTrazado, RespuestasPersistentes, Traza
 
 
 class Funcion(StrEnum):
@@ -122,7 +122,8 @@ def construir_proveedores(configs: Sequence[ProviderConfig], *, endpoints: Mappi
                           seleccion: Mapping[str, Sequence[str]] | None = None,
                           credenciales: ResolutorCredenciales | None = None,
                           traza: Traza | None = None, presupuesto: Presupuesto | None = None,
-                          fabricas: Fabricas | None = None) -> ConjuntoProveedores:
+                          fabricas: Fabricas | None = None,
+                          respuestas: RespuestasPersistentes | None = None) -> ConjuntoProveedores:
     """`endpoints`: provider_id -> URL base, de la configuración del despliegue (nunca del repositorio)."""
     politica = politica or PoliticaSalida()
     traza = traza or Traza()
@@ -183,7 +184,8 @@ def construir_proveedores(configs: Sequence[ProviderConfig], *, endpoints: Mappi
     for f in FUNCIONES_GENERATIVAS + (Funcion.verificacion,):
         ops = opciones(f)
         if ops:
-            por_funcion[f.value] = ProveedorTrazado(f.value, ops, politica=politica, traza=traza, presupuesto=presupuesto)
+            por_funcion[f.value] = ProveedorTrazado(f.value, ops, politica=politica, traza=traza, presupuesto=presupuesto,
+                                                 respuestas=respuestas)
             primarias[f] = [o.cfg.provider_id for o in por_funcion[f.value].opciones]
     gen_listas = {f: primarias.get(f) for f in FUNCIONES_GENERATIVAS}
     if len({tuple(v) if v else None for v in gen_listas.values()}) > 1:

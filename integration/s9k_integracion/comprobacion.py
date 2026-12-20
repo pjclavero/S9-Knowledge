@@ -61,7 +61,7 @@ from .fragmentacion import fragmentar
 from .politica import PoliticaSalida, mas_restrictiva
 from .proveedores import construir_proveedores
 from .simulacion import GenerativoSimulado
-from .trazas import RECHAZADA_POR_PRESUPUESTO, Presupuesto, Traza, con_tarea
+from .trazas import RECHAZADA_POR_PRESUPUESTO, Presupuesto, RespuestasPersistentes, Traza, con_tarea
 
 MOTOR_POR_DEFECTO = "s9k_engine:crear_motor"
 NUM_CTX = 8192
@@ -510,6 +510,11 @@ def _argumentos(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--ocr-idiomas", default=None, help="idiomas de Tesseract (p. ej. spa, spa+eng); por defecto, --idioma")
     ap.add_argument("--ocr-procesos", type=int, default=2, help="páginas OCR en paralelo (1-4)")
     ap.add_argument("--ocr-reanudacion", type=Path, default=None, help="directorio de reanudación del OCR por página")
+    ap.add_argument("--reanudacion", type=Path, default=None,
+                    help="punto de control (fuera del repo): respuestas terminadas y diario de llamadas; "
+                         "repetir la misma orden continúa sin repetir llamadas ya hechas")
+    ap.add_argument("--presupuesto-libro", type=Path, default=None,
+                    help="libro del presupuesto compartido entre ejecuciones (su tope manda y no se reinicia)")
     ap.add_argument("--sin-ocr", action="store_true", help="no leer con OCR: las páginas que lo necesitan quedan pendientes")
     return ap.parse_args(argv)
 
@@ -525,7 +530,8 @@ def _preparar_resultados(ruta: Path) -> Path:
     return r
 
 
-def _proveedores(a: argparse.Namespace, traza: Traza, presupuesto: Presupuesto | None):
+def _proveedores(a: argparse.Namespace, traza: Traza, presupuesto: Presupuesto | None,
+                 respuestas: RespuestasPersistentes | None = None):
     params = {"num_ctx": NUM_CTX, "keep_alive": a.keep_alive, "timeout_s": a.timeout_s, "seed": 0}
     configs = [ProviderConfig(provider_id="simulado" if a.simulado else "ollama-ia", kind="ollama", local=True,
                               capabilities=["generacion", "verificacion"],
@@ -547,7 +553,17 @@ def _proveedores(a: argparse.Namespace, traza: Traza, presupuesto: Presupuesto |
         endpoints["ollama-ia"] = url
     # La comprobación B5 es una evaluación local: solo proveedores locales (orden del propietario, 20-12).
     return construir_proveedores(configs, endpoints=endpoints, embeddings=emb, traza=traza, presupuesto=presupuesto,
-                                 fabricas=fabricas, politica=PoliticaSalida(modo_evaluacion=True)), configs
+                                 fabricas=fabricas, politica=PoliticaSalida(modo_evaluacion=True),
+                                 respuestas=respuestas), configs
+
+
+def _diagnostico_motor(motor: Any) -> Any:
+    """Lo que el motor de A informa de sí mismo (llamadas y respuestas reutilizadas por etapa…)."""
+    d = getattr(motor, "diagnostico", None)
+    try:
+        return json.loads(json.dumps(d() if callable(d) else d, default=str)) if d is not None else None
+    except Exception:  # noqa: BLE001 - diagnóstico opcional; nunca rompe la comprobación
+        return None
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -556,10 +572,15 @@ def _main(argv: list[str] | None = None) -> int:
         raise ConfiguracionInvalida("modo real: --presupuesto-s es obligatorio y positivo")
     salida = _preparar_resultados(a.resultados)
     t_inicio = time.monotonic()
-    traza = Traza(guardar_salidas=a.guardar_salidas)
+    respuestas = RespuestasPersistentes(a.reanudacion / "respuestas") if a.reanudacion else None
+    if a.reanudacion:
+        a.reanudacion.mkdir(parents=True, exist_ok=True)
+    traza = Traza(guardar_salidas=a.guardar_salidas,
+                  diario=(a.reanudacion / f"diario-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}.jsonl") if a.reanudacion else None)
     presupuesto = None if a.simulado else Presupuesto(tope_s=a.presupuesto_s, carga_max_s=a.carga_max_s,
-                                                       tokens_por_s_entrada=a.prellenado_tok_s)
-    provs, configs = _proveedores(a, traza, presupuesto)
+                                                       tokens_por_s_entrada=a.prellenado_tok_s,
+                                                       libro=a.presupuesto_libro)
+    provs, configs = _proveedores(a, traza, presupuesto, respuestas)
 
     documentos = []
     for spec in a.documento:
@@ -668,7 +689,8 @@ def _main(argv: list[str] | None = None) -> int:
                         "fragmentos": len(cs), "caracteres": sum(len(c.text) for c in cs),
                         "fragmentos_por_modalidad": dict(Counter(c.source_kind.value for c in cs)),
                         "ocr": doc.ocr, "paginas": doc.paginas, "paginas_sin_texto": doc.paginas_sin_texto,
-                        "paginas_ocr_fallidas": doc.paginas_ocr_fallidas,
+                        "paginas_ocr_fallidas": doc.paginas_ocr_fallidas, "extractor": doc.extractor,
+                        "chunking_version": cs[0].chunking_version if cs else None,
                         "tipos_de_pagina": dict(Counter(v.get("tipo") for v in doc.informe_paginas.values()))}
                        for (rel, d, h), cs, doc in zip(documentos, chunks_por_doc, leidos)],
         "ocr": motor_ocr.descripcion if motor_ocr is not None else ("desactivado" if a.sin_ocr else "no_instalado"),
@@ -691,7 +713,10 @@ def _main(argv: list[str] | None = None) -> int:
                "llamadas_por_funcion": {k: v["llamadas"] + v["rechazadas"] for k, v in tiempos["por_funcion_ia"].items()},
                "llamadas_por_tarea": {k: {"enviadas": v["llamadas"], "rechazadas": v["rechazadas"]}
                                       for k, v in tiempos["por_tarea_ia"].items()},
-               "entrada_fija_estimada": entrada_fija(obs, traza), "fases": resultados}
+               "entrada_fija_estimada": entrada_fija(obs, traza), "fases": resultados,
+               "punto_de_control": ({"reutilizadas": respuestas.aciertos, "guardadas": respuestas.guardadas}
+                                    if respuestas else None),
+               "diagnostico_motor": _diagnostico_motor(motor)}
     _escribir(salida / "manifiesto.json", manifiesto)
     _escribir(salida / "resumen.json", resumen)
     print(json.dumps({"codigo_salida": codigo, "estado_trabajo": estado_trabajo, "presupuesto": resumen["presupuesto"],
