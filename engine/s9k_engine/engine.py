@@ -1430,6 +1430,12 @@ class _Ejecucion:
                 self.descartes[motivo] += 1
                 return None
             bloqueo = bloqueo or motivo
+            if self.valor_modifica_al_predicado(b, valor.original_text, [pred.label_es, b.texto_ext]):
+                # Ronda 6c («Roger de Flor — madre → Italiana», «— padres → nobles»): el adjetivo describe
+                # al pariente que nombra el predicado, no al sujeto. Publicado se leería como atributo del
+                # sujeto o como nombre del pariente: candidato hasta que exista el nodo del pariente.
+                bloqueo = bloqueo or "valor_modifica_al_predicado"
+                self.diag["valor_modifica_al_predicado"] = self.diag.get("valor_modifica_al_predicado", 0) + 1
         t, motivo_t = self.tiempo(ex, b.cita)
         bloqueo = bloqueo or motivo_t
         if b.clase == "regla":
@@ -1616,6 +1622,20 @@ class _Ejecucion:
             if tipo_p != tipo or cl.factualidad(p.ex)[:3] != cl.factualidad(b.ex)[:3]:
                 p.bloqueo = p.bloqueo or "acontecimiento_fusionado_distinto"
         return out
+
+    def valor_modifica_al_predicado(self, b: cl.Borrador, valor: str, predicado: list[str]) -> bool:
+        """El valor es un adjetivo (amod, según Stanza) de una palabra de la cita que es el propio
+        predicado: «su madre Italiana» con `p` «madre». Solo sintaxis: ninguna lista de palabras."""
+        ch = self.por_id[b.chunk_id]
+        pal = self.palabras.get(b.chunk_id, [])
+        i = ch.text.find(valor, b.inicio, b.fin)
+        if i == -1 or not pal:
+            return False
+        h = fs.cabeza(pal, i, i + len(valor))
+        if h is None or (h.deprel or "").split(":")[0] != "amod" or not h.nucleo:
+            return False
+        nucleo = normalizar(ch.text[h.nucleo[0]:h.nucleo[1]])
+        return any(nucleo in {normalizar(w) for w in re.findall(r"\w+", p or "")} for p in predicado)
 
     def valor_con_copula(self, b: cl.Borrador, valor: str) -> bool:
         """Ronda 6 («las caballerías… constituyen nobleza» extraída como «es nobleza»): el «ser» del

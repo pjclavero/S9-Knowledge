@@ -144,7 +144,11 @@ def main(argv=None) -> int:
     ap.add_argument("--num-ctx", type=int, default=8192)
     ap.add_argument("--max-salida", type=int, default=2048)
     ap.add_argument("--documentos", default="", help="ids de documento separados por comas (vacío: todos)")
+    ap.add_argument("--variantes", default=",".join(VARIANTES), help="variantes separadas por comas (E+R, ER)")
     a = ap.parse_args(argv)
+    variantes = [v for v in a.variantes.split(",") if v]
+    if not variantes or set(variantes) - set(VARIANTES):
+        ap.error(f"variantes válidas: {', '.join(VARIANTES)}")
     url = os.environ["S9K_OLLAMA_URL"]
     chunks = [SourceChunk.model_validate_json(l) for l in (a.conjunto / "fragmentos.jsonl").read_text().splitlines() if l]
     analisis = json.loads((a.conjunto / "analisis.json").read_text())
@@ -156,7 +160,7 @@ def main(argv=None) -> int:
     filas, agotado = [], False
     for doc in docs:
         par = {}
-        for v in VARIANTES:
+        for v in variantes:
             if agotado:
                 break
             reg: list = []
@@ -192,10 +196,10 @@ def main(argv=None) -> int:
         print(json.dumps(filas[-1], ensure_ascii=False), flush=True)
         if agotado:
             break
-    completos = [f for f in filas if all(v in f and "error" not in f[v] for v in VARIANTES)]
+    completos = [f for f in filas if all(v in f and "error" not in f[v] for v in variantes)]
     tot = {v: {k: sum(f[v][k] for f in completos) for k in ("llamadas", "tokens_entrada", "tokens_salida",
                                                             "segundos_inferencia", "aceptadas", "entidades_aceptadas")}
-           for v in VARIANTES}
+           for v in variantes}
     (a.salida / "resumen.json").write_text(json.dumps(
         {"documentos": filas, "pares_completos": len(completos), "totales_pares_completos": tot,
          "presupuesto": {"max_segundos": a.max_segundos, "max_tokens": a.max_tokens,
