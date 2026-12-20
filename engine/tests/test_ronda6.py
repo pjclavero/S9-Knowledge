@@ -209,3 +209,23 @@ def test_tramo_ocr_con_otros_espacios_se_ancla_al_texto_del_documento():
     lote2 = ejecutar([ch], GeneradorFalso(entidades(("Tomás Ruiz", "persona"), ("Irene Valdés", "persona")), r2),
                      VerificadorFalso(), documentos={ch.chunk_id: doc})
     assert not lote2.claims and lote2.metrics.discarded_by_reason.get("anclaje_ausente") == 1
+
+
+def test_espacios_distintos_no_toleran_otros_signos_y_la_cita_cubre_el_tramo_real():
+    texto = "Tomás Ruiz, engañó siempre a Irene Valdés."
+    ch = fragmento(texto)
+    doc = documento_stanza(texto, entidades=[("Tomás Ruiz", "PER"), ("Irene Valdés", "PER")], verbos={"engañó"})
+    e = entidades(("Tomás Ruiz", "persona"), ("Irene Valdés", "persona"))
+    r = [("afirmacion", "Tomás Ruiz engañó siempre", {"s": "Tomás Ruiz", "p": "engañó", "o": "Irene Valdés", **F})]
+    lote = ejecutar([ch], GeneradorFalso(e, r), VerificadorFalso(), documentos={ch.chunk_id: doc})
+    assert not lote.claims                                    # falta la coma: no es solo un espacio
+    # El tramo real (con más espacios) llega a la frase siguiente: la cita incluye las dos frases.
+    texto2 = "Tomás Ruiz engañó                a Irene Valdés. Ella huyó."
+    ch2 = fragmento(texto2)
+    doc2 = documento_stanza(texto2, entidades=[("Tomás Ruiz", "PER"), ("Irene Valdés", "PER")],
+                            verbos={"engañó", "huyó"}, pronombres={"Ella"})
+    r2 = [("afirmacion", "engañó a Irene Valdés. Ella", {"s": "Tomás Ruiz", "p": "engañó", "o": "Irene Valdés", **F})]
+    lote2 = ejecutar([ch2], GeneradorFalso(e, r2), VerificadorFalso(), documentos={ch2.chunk_id: doc2})
+    [c] = lote2.claims
+    evs = {x.evidence_id: x.quote for x in lote2.evidences}
+    assert evs[c.evidence_ids[0]] == texto2
