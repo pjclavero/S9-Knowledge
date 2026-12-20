@@ -670,3 +670,19 @@ puede deducir por regla sin riesgo. Las instrucciones (`e6-r6-er6`) añaden: el 
 entidad de la que trata el hecho, nunca «nombre|rol» en `s`/`o`, rol solo si consta y un único
 lugar. La comparación real la hace `medicion/comparar_variantes.py`; después se elige una
 modalidad y se retira la otra.
+
+## Ronda 6c — defectos de la comparación corta E+R / ER
+
+Causas comprobadas reproduciendo sin Qwen las respuestas grabadas de la comparación (el motor
+de la grabación reproduce los cinco lotes grabados de forma exacta):
+
+| Síntoma | Causa | Corrección |
+|---|---|---|
+| ER «fallido» en un documento | Un elemento con `alias` como lista de objetos dentro de una entidad: LangExtract rechaza la respuesta entera (`json_invalido`) | Se quita solo ese elemento (`extraccion_malformada`) |
+| `ID_DUPLICADO` (excepción, ejecutor abortado) | Dos acontecimientos con el mismo disparador en la misma frase tienen el mismo id | Se fusionan sus participantes; con otro tipo o factualidad, pendiente. Participante repetido: una afirmación |
+| Ejecutor abortado | Sin captura por documento | Se registra `error.txt` y las llamadas grabadas y se sigue |
+| «Alemán» entidad y alias | Venía como alias, y los alias estaban exentos de la comprobación de cópula | El predicado de una cópula nunca es entidad ni alias |
+| «madre Italiana» entidad | La regla de sustantivo común era solo de una palabra | Sintagma sin nombre propio en minúscula: no es entidad |
+| «Blume» entidad | Nombre suelto (uso metalingüístico, MISC) parte del nombre de una persona | No es otra entidad si el NER no lo da como persona |
+
+«de» no era una entidad: era el valor de «Blume — significa → de» (rechazada).
