@@ -12,6 +12,7 @@ Orden del propietario §22: automatizar todo lo verificable y llevar a la person
 | `s9k_evaluacion/acuerdo.py` | Mide el acuerdo entre dos anotaciones **con el comparador**: la segunda se convierte en un `KnowledgeBatch` válido y se compara como un lote del motor. |
 | `s9k_evaluacion/adjudicacion.py` | Clasifica las discrepancias, aplica solo lo resoluble por regla y elige la muestra humana (§4). |
 | `s9k_evaluacion/rendimiento.py` | CA-07 y CA-09 a partir de `BatchMetrics` (§6). |
+| `s9k_evaluacion/reanclaje.py`, `calibracion_reanclaje.py` | Reanclaje del gold OCR al texto OCR del producto y su calibración (`OCR_GOLD.md`). |
 
 ## 2. Verificación automática de cada hecho
 
@@ -34,7 +35,7 @@ Además emite **avisos** heurísticos que nunca corrigen nada: polaridad que no 
 
 Todos los corregibles proceden de **un documento PDF anotado sobre otra extracción** (otra versión de pypdf y otra unión de páginas que las del lector del producto). Sin la corrección, ninguna cita de ese documento casaría con las posiciones del motor. El resultado es `reservado-2` (compromiso en `manifiestos/reservado-compromiso.sha256`).
 
-**Calibración de diciembre** (6 bóvedas, 1348 hechos): 739 verificados, 181 corregibles (128 tipos en inglés, 40 páginas, 14 offsets y 3 espaciados) y 428 que requieren juicio. Estos últimos son sobre todo defectos de formato de aquel gold: 275 hechos sin cita (atributos y negativos de diciembre), 77 citas no localizables (en su mayoría el escaneado, sin OCR) y 54 negativos sin estructura. H1 no se califica sobre la calibración (PLAN §3.2), así que su adjudicación **no está en el camino crítico de H1**.
+**Calibración de diciembre** (6 bóvedas, 1348 hechos): 739 verificados, 181 corregibles (128 tipos en inglés, 40 páginas, 14 offsets y 3 espaciados) y 428 que requieren juicio. Estos últimos son sobre todo defectos de formato de aquel gold: 275 hechos sin cita (atributos y negativos de diciembre), 77 citas no localizables (en su mayoría las del escaneado, anotadas en diciembre sin transcripción de referencia) y 54 negativos sin estructura. H1 no se califica sobre la calibración (PLAN §3.2), así que su adjudicación **no está en el camino crítico de H1**.
 
 ## 3. Segunda anotación independiente del reservado
 
@@ -63,24 +64,72 @@ Lectura honesta: las entidades y la identidad concuerdan mucho. Las relaciones y
 | Hecho solo del anotador 1, sin contradicción | 205 | Se mantiene como obligatorio; muestra a la persona |
 | Coincidencias | 222 | Muestra aleatoria a la persona |
 
-El paquete de revisión humana (fuera del repositorio, en el almacén de B) tiene **69 casos**, cada uno con su cita, su contexto y una pregunta cerrada, y la declaración de exhaustividad por fragmento para confirmar en bloque. Se estima en **≈ 63 minutos**. Contiene: las 16 contradicciones; 1 aviso de polaridad fuera de la muestra; 2 casos por ámbito de cada clase resuelta y de las coincidencias (34); y 18 atributos de historia que solo halló el anotador 2, que cierran el hueco de cobertura del §5.
+El resultado de lo anterior es `reservado-3-candidato` (compromiso depositado). No es el gold final: lo será `reservado-3`, tras aplicar las decisiones humanas.
 
-El resultado es `reservado-3-candidato` (compromiso depositado). No es el gold final: lo será `reservado-3`, tras aplicar las decisiones humanas.
+### 4.1 Gold OCR (escaneado, imágenes con texto y diagrama; DO-14)
+
+El gold OCR (`OCR_GOLD.md`) siguió el mismo método:
+
+- **Segunda anotación:** independiente y a ciegas, por un modelo (Claude, Equipo B) que solo vio las transcripciones de referencia, la guía y el esquema. Se hizo sobre **todo** el fragmento, porque el material OCR es pequeño.
+- **Acuerdo:** medido con el comparador (etapa E1).
+- **Clasificación de las discrepancias:** con `adjudicacion.py`.
+
+Acuerdo (TP / FP / FN; FP = solo en la 2.ª, FN = solo en la 1.ª):
+
+| Ámbito/modalidad | Entidades | Pares de identidad | Relaciones | Atributos | Eventos | Cronología |
+|---|---|---|---|---|---|---|
+| historia/pdf_escaneado | 42 / 7 / 0 | 75 / 1 / 6 | 31 / 28 / 10 | 15 / 1 / 1 | 22 / 6 / 1 | 12 / 11 / 4 |
+| historia/imagen | 20 / 10 / 7 | — | — | — | — | — |
+| mundo/diagrama | 10 / 68 / 57 | 84 / 6 / 1 | 5 / 97 / 58 | 0 / 7 / 13 | — | — |
+| mundo/imagen | 11 / 3 / 3 | 1 / 0 / 0 | 0 / 11 / 9 | 1 / 4 / 1 | 1 / 3 / 0 | 0 / 3 / 0 |
+
+Lectura honesta:
+
+- **Escaneado:** concuerda como el texto.
+- **Diagrama:** el acuerdo en entidades y relaciones es **bajo**. Los dos anotadores segmentan de otra forma los conceptos de un texto divulgativo («agua dulce» como entidad propia o como mención de «agua»; procesos como entidades o como relaciones). Casi no hay contradicciones (13): son diferencias de granularidad. Según la regla común, lo que solo vio el anotador 2 entra como `menor` y lo que solo vio el 1 sigue obligatorio. Por tanto, el recobrado del motor en el diagrama depende de la segmentación del anotador 1. Queda declarado como límite de ese gold y se mira en la muestra humana.
+
+Clases de discrepancia:
+
+| Clase | Casos |
+|---|---:|
+| Contradicción | 19 |
+| Solo del anotador 2 (pasa a `menor`) | 250 |
+| Solo del anotador 1 (sigue obligatorio) | 164 |
+| Equivalencia añadida por evidencia | 6 |
+| Coincidencias de relación | 34 |
+
+Resultado: `reservado-ocr-candidato`, fuera del repositorio. Los obligatorios no cambian respecto a la anotación 1, y por eso el §5 vale tal cual.
+
+### 4.2 Paquete de revisión humana (versión 2, 20-12-2026)
+
+El paquete está fuera del repositorio, en el almacén de B. La versión 1 (69 casos, ≈ 63 min) se conserva. La versión 2 tiene **79 casos y la declaración de exhaustividad en bloque, ≈ 91 minutos**:
+
+- **Se retira la antigua sección H** (18 atributos de historia, ≈ 9 min). El mínimo de historia/atributos lo cubre ya el gold OCR obligatorio (§5), así que confirmar esos atributos deja de ser imprescindible.
+- **Se añaden 2 lecturas dudosas de la transcripción OCR** que deciden un hecho (≈ 3 min): un año con un dígito dañado y una letra cursiva ambigua en un rótulo. Las otras 5 dudas de transcripción se resuelven por regla o no afectan a ningún hecho, y no se preguntan.
+- **Se añaden 26 casos del gold OCR** (≈ 33,5 min): las 19 contradicciones y una muestra de 1 por ámbito y clase. Es más pequeña que la del texto (2 por estrato) porque las reglas de resolución son las mismas que ya se muestrean allí.
+- **La declaración de exhaustividad gana las 4 filas de los fragmentos OCR** (+1 min).
+
+Lo que queda para la persona es el mínimo de PLAN §4.2: las contradicciones, una muestra de lo resuelto automáticamente y las lecturas que solo se deciden mirando la imagen. Ninguna anotación automática se presenta como revisión humana.
 
 ## 5. Cobertura frente al mínimo de H1 (15 por ámbito y categoría)
 
-Hechos obligatorios en fragmentos exhaustivos (`reservado-3-candidato`; los `menor` no cuentan):
+Hechos obligatorios en fragmentos exhaustivos (los `menor` no cuentan). Texto: `reservado-3-candidato`. OCR: el gold OCR de `OCR_GOLD.md` §5, es decir, escaneado, imágenes con texto y diagrama, con la adjudicación del §4.1.
 
 | Ámbito | Entidades | Relaciones | Pares de identidad | Atributos | Eventos | Cronología |
 |---|---:|---:|---:|---:|---:|---:|
 | rol | 41 | 74 | 973 | 41 | 27 | 19 |
 | novela | 48 | 55 | 942 | 28 | 45 | 42 |
-| historia | 26 | 27 | 210 | **12** | 26 | 22 |
-| mundo | 61 | 70 | 942 | 43 | 22 | 16 |
+| historia (texto + OCR) | 26 + 63 = 89 | 27 + 39 = 66 | 210 + 81 = 291 | 12 + 16 = **28** | 26 + 23 = 49 | 22 + 16 = 38 |
+| mundo (texto + OCR) | 61 + 81 = 142 | 70 + 72 = 142 | 942 + 86 = 1028 | 43 + 15 = 58 | 22 + 1 = 23 | 16 |
 
-- **Hueco de H1: historia/atributos, 12 < 15.** Se cierra sin material nuevo: el anotador 2 halló 18 atributos más en el mismo fragmento, que hoy son `menor`. Bastan 3 confirmados por la persona (sección H del paquete). Alternativa, si se rechazan: ampliar el fragmento de historia al capítulo siguiente del mismo documento, ya en el reservado, con las dos anotaciones.
-- **Modalidades sin gold** (obligatorias en H2; en H1 «si caben»): PDF escaneado, dos imágenes y un diagrama del reservado. Exigen OCR o transcripción visual, que hoy no están instalados ni autorizados, y su gold.
-- **H2 (30 por categoría)**: faltan, además, cronología de rol (19), novela/atributos (28), historia en entidades, relaciones, atributos, eventos y cronología, y mundo en eventos y cronología (22, 16). Para H2 hace falta material o fragmentos nuevos.
+- **El hueco de H1 en historia/atributos (12 < 15) queda cerrado con el gold OCR obligatorio**: los atributos del escaneado de historia suman 28. Ya no hace falta pedir a la persona que confirme atributos que solo halló el anotador 2, y la antigua sección H del paquete (18 casos) desaparece. Esos atributos siguen como `menor`, con la misma regla que el resto de lo que solo vio el anotador 2.
+- **Modalidades.** El PDF escaneado, las dos imágenes con texto y el diagrama **tienen gold y entran en H1** (DO-14). Su texto se obtiene con el OCR del producto y el gold se reancla sobre él (`OCR_GOLD.md` §3). Por modalidad, los mapas dan sobre todo entidades (rótulos); las relaciones, eventos y cronología OCR vienen del escaneado y del diagrama. **No hay ninguna modalidad «no aplicable».** Solo se aplaza la interpretación visual que necesita un modelo de visión (`OCR_GOLD.md` §1).
+- **H2 (30 por categoría): faltan**
+  - cronología de rol (19) y atributos de novela (28);
+  - atributos de historia (28);
+  - eventos y cronología de mundo (23, 16).
+
+  Para H2 hace falta material o fragmentos nuevos.
 
 ## 6. Rendimiento (CA-07, CA-09): preparado, sin inferencia
 
@@ -103,7 +152,7 @@ En la campaña de H1 falta registrar, por VM: CPU, RAM, disco y swap; lo hace el
 
 ## 7. Qué falta exactamente para que H1 sea evaluable (gold y comparador)
 
-1. **La persona revisa el paquete**: 69 casos y la declaración de exhaustividad en bloque, unos 63 minutos.
-2. **B aplica sus decisiones y congela `reservado-3`**: aplica las decisiones; promueve a obligatorios los atributos de historia confirmados (al menos 3 para llegar a 15); si en la muestra revisada aparecen errores en lo resuelto automáticamente, revisa la clase entera afectada. Después deposita el compromiso.
+1. **La persona revisa el paquete** (versión 2, §4.2): 79 casos y la declaración de exhaustividad en bloque, unos 91 minutos.
+2. **B aplica sus decisiones y congela `reservado-3`**: aplica las decisiones; si en la muestra revisada aparecen errores en lo resuelto automáticamente, revisa la clase entera afectada. Después deposita el compromiso.
 3. Fuera del gold quedan, y no dependen de este trabajo: la línea base de rendimiento V3 medida (CA-09), el contexto efectivo y los datos de VM105 de BASELINE.md, y la ejecución de H1.
-4. Modalidades escaneado, imagen y diagrama: N/A en H1 con motivo (sin OCR autorizado), obligatorias en H2.
+4. Modalidades escaneado, imagen y diagrama: **entran en H1** con su gold (`reservado-ocr-candidato`, que pasa a congelado junto con `reservado-3`). En la campaña, el gold se reancla sobre el texto OCR del producto y el informe de reanclaje acompaña al resultado (`OCR_GOLD.md` §3).

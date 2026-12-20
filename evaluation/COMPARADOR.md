@@ -56,3 +56,9 @@ CA-01 etiquetas no castellanas (heurística léxica independiente), CA-02 eviden
 ## Verificación del gold, acuerdo entre anotadores y rendimiento (B02.4)
 
 Ver `VERIFICACION_Y_ADJUDICACION.md`: verificador del gold contra el texto de referencia (`verificacion.py`, con `documentos.py`, que usa el lector de fuentes de `integration/`), muestra de la segunda anotación (`muestra.py`), acuerdo medido con este comparador (`acuerdo.py`), resolución automática y muestra humana (`adjudicacion.py`) y CA-07/CA-09 (`rendimiento.py`). `pytest.ini` añade `../integration` al `pythonpath` por ese lector.
+
+## Documentos con OCR (DO-14)
+
+El gold de un escaneado, una imagen con texto o un diagrama se anota sobre una transcripción de referencia. Antes de comparar, `reanclaje.reanclar_gold` traslada sus posiciones al texto OCR del producto: citas, menciones y fragmento, este último en `fragmento.tramos`, que `gold.py` respeta en el alcance. La regla, los umbrales medidos y sus límites están en `OCR_GOLD.md`. Al comparador le llegan, por tanto, golds en coordenadas del producto, como los de texto.
+
+Límite declarado: una mención que el OCR destroza queda con posición −1 y no entra en los pares de identidad. Los hechos no anclados siguen siendo obligatorios.

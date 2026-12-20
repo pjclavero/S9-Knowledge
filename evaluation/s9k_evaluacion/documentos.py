@@ -46,3 +46,17 @@ def desde_texto(texto: str, sha256: str | None = None) -> TextoReferencia:
     """Texto ya normalizado (pruebas sintéticas)."""
     sha = sha256 or hashlib.sha256(texto.encode("utf-8")).hexdigest()
     return TextoReferencia(sha, texto, ((0, len(texto), None),), "texto-directo")
+
+
+def desde_paginas(paginas: list[tuple[int | None, str]], sha256: str, lector: str = "texto-por-paginas") -> TextoReferencia:
+    """Texto por páginas (p. ej. el OCR del producto volcado a ficheros, o las
+    variantes de calibración del reanclaje), unidas con una línea en blanco."""
+    partes, tramos, pos = [], [], 0
+    for i, (n, t) in enumerate(paginas):
+        if i:
+            partes.append("\n\n")
+            pos += 2
+        tramos.append((pos, pos + len(t), n))
+        partes.append(t)
+        pos += len(t)
+    return TextoReferencia(sha256, "".join(partes), tuple(tramos), lector)

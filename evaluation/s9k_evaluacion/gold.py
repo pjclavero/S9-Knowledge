@@ -35,10 +35,13 @@ class Fragmento:
     inicio: int | None
     fin: int | None
     exhaustivo: bool
+    tramos: tuple[tuple[int, int], ...] | None = None   # fragmento no contiguo (reanclaje OCR)
 
     def contiene(self, pos: int | None) -> bool:
         if pos is None:
             return True
+        if self.tramos is not None:
+            return any(a <= pos < b for a, b in self.tramos)
         return (self.inicio is None or pos >= self.inicio) and (self.fin is None or pos < self.fin)
 
 
@@ -147,7 +150,8 @@ def indexar(gold: dict, sha_gold: str | None = None) -> GoldBoveda:
     for d in gold["documentos"]:
         sha = d["sha256"]
         fr = d["fragmento"]
-        frag = Fragmento(sha, fr.get("inicio"), fr.get("fin"), fr.get("exhaustivo") is True)
+        tramos = tuple((int(a), int(b)) for a, b in fr["tramos"]) if fr.get("tramos") is not None else None
+        frag = Fragmento(sha, fr.get("inicio"), fr.get("fin"), fr.get("exhaustivo") is True, tramos)
         frags.append(frag)
         alc = frag.exhaustivo
 
