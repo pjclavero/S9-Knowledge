@@ -106,14 +106,65 @@ def test_valor_que_describe_al_pariente_del_predicado_queda_candidato():
     r = [("afirmacion", "padres nobles", {"s": "Tomás Ruiz", "p": "padres", "v": "nobles", **F}),
          ("afirmacion", "madre Italiana", {"s": "Tomás Ruiz", "p": "madre", "v": "Italiana", **F}),
          ("afirmacion", "nació en", {"s": "Tomás Ruiz", "p": "nacimiento", "o": "Lugarna", **F}),
-         ("afirmacion", "ejerció de", {"s": "Tomás Ruiz", "p": "ejerció de", "v": "capitán", **F})]
+         ("afirmacion", "ejerció de", {"s": "Tomás Ruiz", "p": "ejerció de", "v": "capitán", **F}),
+         # Ronda 6d: el mismo hecho invertido (predicado = el adjetivo, valor = el pariente).
+         ("afirmacion", "padres nobles", {"s": "Tomás Ruiz", "p": "nobleza", "v": "padres", **F})]
     lote = ejecutar([ch], GeneradorFalso(entidades(("Tomás Ruiz", "persona"), ("Lugarna", "lugar")), r),
                     VerificadorFalso(), documentos={ch.chunk_id: doc})
     sin_violaciones(lote, ch)
     por = {c.predicate.label_es: c for c in lote.claims}
-    for p in ("padres", "madre"):
+    for p in ("padres", "madre", "nobleza"):
         assert por[p].decision.status == ClaimStatus.candidato
         assert por[p].decision.reason_code == "valor_modifica_al_predicado"
     assert por["nacimiento"].decision.status == ClaimStatus.sustentado        # el control no bloquea lo demás
     # El valor depende del predicado pero no lo describe (complemento, no adjetivo): se publica.
     assert por["ejerció de"].decision.status == ClaimStatus.sustentado
+
+
+def test_sustantivo_en_aposicion_al_sujeto_con_adjetivo_si_se_publica():
+    texto = "Tomás Ruiz, capitán mercenario, vivía en Lugarna."
+    ch = fragmento(texto)
+    doc = documento_stanza(texto, entidades=[("Tomás Ruiz", "PER"), ("Lugarna", "LOC")],
+                           arbol={"capitán": ("Tomás", "appos"), "mercenario": ("capitán", "amod"),
+                                  "Ruiz": ("Tomás", "flat")},
+                           upos={"mercenario": "ADJ", "en": "ADP"}, verbos={"vivía"})
+    r = [("afirmacion", "capitán mercenario", {"s": "Tomás Ruiz", "p": "cargo", "v": "capitán", **F})]
+    lote = ejecutar([ch], GeneradorFalso(entidades(("Tomás Ruiz", "persona"), ("Lugarna", "lugar")), r),
+                    VerificadorFalso(), documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    [c] = lote.claims
+    assert c.decision.status == ClaimStatus.sustentado
+
+
+def test_verbo_de_denominacion_no_es_parte_del_alias():
+    texto = "Tomás Ruiz, llamado Oto Brand, vivía en Lugarna."
+    ch = fragmento(texto)
+    doc = documento_stanza(texto, entidades=[("Tomás Ruiz", "PER"), ("Lugarna", "LOC")], verbos={"llamado", "vivía"})
+    e = entidades(("Tomás Ruiz", "persona"), ("Lugarna", "lugar")) + [
+        ("alias", "Tomás Ruiz, llamado Oto Brand", {"nombre": "Tomás Ruiz", "alias": "Lugarna, llamado Oto Brand",
+                                                     "ta": "apodo"})]
+    lote = ejecutar([ch], GeneradorFalso(e, []), VerificadorFalso(), documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    tomas = next(x for x in lote.entities if x.preferred_label == "Tomás Ruiz")
+    assert [a.text for a in tomas.aliases] == ["Oto Brand"]
+    assert not [x for x in lote.entities if x.preferred_label.startswith("llamado")]
+
+
+def test_cargo_coordinado_con_nombre_comun_no_es_entidad():
+    texto = "Tomás Ruiz, a quien eligieron por Regente y suprema cabeza, vivía en Lugarna con Pedro y los caballeros."
+    ch = fragmento(texto)
+    doc = documento_stanza(texto, entidades=[("Tomás Ruiz", "PER"), ("Regente", "PER"), ("Lugarna", "LOC"),
+                                             ("Pedro", "PER")],
+                           arbol={"Regente": ("eligieron", "obl"), "cabeza": ("Regente", "conj"),
+                                  "suprema": ("cabeza", "amod"), ("y", 0): ("cabeza", "cc"),
+                                  "caballeros": ("Pedro", "conj"), "los": ("caballeros", "det"),
+                                  ("y", 1): ("caballeros", "cc")},
+                           upos={"suprema": "ADJ", "los": "DET", "y": "CCONJ", "por": "ADP", "en": "ADP", "con": "ADP",
+                                 "a": "ADP", "quien": "PRON"},
+                           verbos={"eligieron", "vivía"})
+    e = entidades(("Tomás Ruiz", "persona"), ("Regente", "cargo"), ("Lugarna", "lugar"), ("Pedro", "persona"))
+    lote = ejecutar([ch], GeneradorFalso(e, []), VerificadorFalso(), documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    nombres = sorted(x.preferred_label for x in lote.entities if not x.is_event)
+    assert nombres == ["Lugarna", "Pedro", "Tomás Ruiz"], nombres                # «Pedro y los caballeros»: sí
+    assert lote.metrics.discarded_by_reason.get("cargo_coordinado_con_nombre_comun") == 1

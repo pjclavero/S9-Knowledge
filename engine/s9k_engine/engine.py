@@ -156,6 +156,8 @@ COPULAS_SER = frozenset({"es", "era", "fue", "son", "eran", "fueron", "ser", "se
 PREDICADO_SER = Etiqueta(code="ser", label_es="ser", is_new=True)
 _ALIAS_PRED = re.compile(r"(^|_)(conocid[oa]s?|llamad[oa]s?|apodad[oa]s?|alias|apodo|sobrenombre|"
                          r"denominad[oa]s?|nombrad[oa]s?|apellidad[oa]s?|tambien_dicho)(_|$)")
+_DENOMINACION = re.compile(r"^(?:(?:conocid|llamad|apodad|denominad|nombrad|apellidad)[oa]s?|alias)\s+(?:como\s+)?",
+                           re.IGNORECASE)
 _COORD = re.compile(r"\s*[,;]\s*|\s+(?:y|e|o|u|ni|and|or|et|ou)\s+")
 _VERBALES = frozenset({"VERB", "AUX"})
 
@@ -243,6 +245,8 @@ def clasificar_tramos(menciones: list[MentionCandidate], palabras: list, exentas
             m.no_entidad = "cargo_o_nombre_comun"
         elif len(pal) == 1 and upos[0] == "PROPN" and _parte_de_nombre(pal[0], palabras):
             m.no_entidad = "nombre_parcial"
+        elif len(pal) == 1 and upos[0] == "PROPN" and _coordinado_con_nombre_comun(pal[0], palabras):
+            m.no_entidad = "cargo_coordinado_con_nombre_comun"
         elif (m.clave not in exentas and "ner" not in m.origen and contenido
               and all(p.upos != "PROPN" for p in contenido)
               and m.texto[contenido[0].inicio - m.inicio:][:1].islower()):
@@ -287,6 +291,23 @@ def clasificar_tramos(menciones: list[MentionCandidate], palabras: list, exentas
         if any(m.texto in n.texto.split() and not (n.inicio <= m.inicio and m.fin <= n.fin) for n in personas):
             m.no_entidad = "nombre_parcial_suelto"
     return contenedor
+
+
+def _coordinado_con_nombre_comun(w, palabras) -> bool:
+    """Ronda 6d («eligieron por General y suprema cabeza»): un nombre propio de una palabra coordinado
+    con un sustantivo común (NOUN) sin determinante es un cargo o una descripción, no un nombre propio. Con
+    determinante («Pedro y los caballeros») es una enumeración de referentes y no se aplica."""
+    for x in palabras:
+        if x.upos != "NOUN" or (x.deprel or "").split(":")[0] != "conj":
+            continue
+        enlazados = x.nucleo == (w.inicio, w.fin) or (
+            (w.deprel or "").split(":")[0] == "conj" and w.nucleo == (x.inicio, x.fin))
+        if not enlazados:
+            continue
+        det = any(p.nucleo == (x.inicio, x.fin) and p.upos == "DET" for p in palabras)
+        if not det:
+            return True
+    return False
 
 
 def _parte_de_nombre(w, palabras) -> bool:
@@ -613,7 +634,8 @@ class _Ejecucion:
         else:
             pe = self.pasada("E", ch, self.pistas_e(st, ch))
         if not pe.ok:
-            self.fallar(ch, pe.fallo.value, "pasada ER" if unica else "pasada E", pe.fallo in _REINTENTABLES)
+            self.fallar(ch, pe.fallo.value, ("pasada ER" if unica else "pasada E") + (f": {pe.detalle}" if pe.detalle else ""),
+                        pe.fallo in _REINTENTABLES)
             return None
         hechos = []
         if unica:
@@ -659,7 +681,7 @@ class _Ejecucion:
         else:
             pr = self.pasada("R", ch, self.pistas_r(locales, st, ch))
         if not pr.ok:
-            self.fallar(ch, pr.fallo.value, "pasada R", pr.fallo in _REINTENTABLES)
+            self.fallar(ch, pr.fallo.value, "pasada R" + (f": {pr.detalle}" if pr.detalle else ""), pr.fallo in _REINTENTABLES)
             return
         referente = self.referente_de(ch, locales, st)
         borr = []
@@ -706,7 +728,10 @@ class _Ejecucion:
                  destino: list, descartes: Counter, foco: tuple[int, int] | None = None) -> None:
         """Alias documentado en la cita [ini, fin): cada nombre coordinado («X y Y») es
         un alias distinto, anclado literalmente; nunca el tramo coordinado entero."""
-        partes = partes_coordinadas(texto) if texto else []
+        # Ronda 6d («Alemán, llamado Ricardo de Flor» → alias «llamado Ricardo de Flor»): el verbo de
+        # denominación no forma parte del nombre.
+        partes = [_DENOMINACION.sub("", p).strip() for p in partes_coordinadas(texto)] if texto else []
+        partes = [p for p in partes if p]
         if not partes:
             descartes["alias_no_localizado"] += 1
         for parte in partes:
@@ -1632,10 +1657,23 @@ class _Ejecucion:
         if i == -1 or not pal:
             return False
         h = fs.cabeza(pal, i, i + len(valor))
-        if h is None or (h.deprel or "").split(":")[0] != "amod" or not h.nucleo:
+        if h is None:
             return False
-        nucleo = normalizar(ch.text[h.nucleo[0]:h.nucleo[1]])
-        return any(nucleo in {normalizar(w) for w in re.findall(r"\w+", p or "")} for p in predicado)
+        rel = lambda p: (p.deprel or "").split(":")[0]          # noqa: E731
+        if rel(h) == "amod" and h.nucleo:
+            nucleo = normalizar(ch.text[h.nucleo[0]:h.nucleo[1]])
+            if any(nucleo in {normalizar(w) for w in re.findall(r"\w+", p or "")} for p in predicado):
+                return True
+        # Ronda 6d, caso invertido («Roger de Flor — nobleza → padres» de «padres nobles»): el valor es el
+        # sustantivo y el adjetivo que lo describe está en el tramo del hecho. Salvo que el sustantivo sea
+        # el propio sujeto en aposición o predicado de una cópula («X, capitán mercenario»).
+        if b.ext_inicio is None or h.copula:
+            return False
+        suj = b.sujeto.claves[0] if b.sujeto and len(set(b.sujeto.claves)) == 1 else None
+        if suj and rel(h) == "appos" and h.nucleo and suj[1] <= h.nucleo[0] and h.nucleo[1] <= suj[2]:
+            return False
+        return any(p.nucleo == (h.inicio, h.fin) and rel(p) == "amod" and b.ext_inicio <= p.inicio
+                   and p.fin <= b.ext_fin and not (i <= p.inicio < i + len(valor)) for p in pal)
 
     def valor_con_copula(self, b: cl.Borrador, valor: str) -> bool:
         """Ronda 6 («las caballerías… constituyen nobleza» extraída como «es nobleza»): el «ser» del
