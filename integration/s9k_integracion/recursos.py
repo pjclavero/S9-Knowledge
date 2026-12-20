@@ -58,6 +58,8 @@ class TipoTarea:
     usa_stanza: bool = False
     #: Usa el modelo generativo de Ollama (fase LLM): excluyente con Stanza.
     usa_llm: bool = False
+    #: Operación pesada: antes de admitirla se consulta la vigilancia (§4). Las ligeras no la esperan.
+    pesada: bool = True
 
 
 @dataclass(frozen=True)
@@ -109,8 +111,8 @@ TIPOS: dict[str, TipoTarea] = {
                                  ventana_max=1200, usa_stanza=True),
     "sentence_transformers": TipoTarea(768, "Solo embeddings locales (multilingual-e5-small)"),
     "ocr": TipoTarea(640, "OCR con Tesseract (2 procesos) y orden de lectura"),
-    "ingesta": TipoTarea(256, "Picos de lectura de documentos grandes fuera del proceso de modelos"),
-    "pruebas": TipoTarea(512, "Suite sin modelos"),
+    "ingesta": TipoTarea(256, "Picos de lectura de documentos grandes fuera del proceso de modelos", pesada=False),
+    "pruebas": TipoTarea(512, "Suite sin modelos", pesada=False),
 }
 
 
@@ -206,6 +208,8 @@ class Coordinador:
     #: con "cualquiera", cualquier modelo residente (más prudente si el servidor de modelos comparte memoria).
     modelos_producto: tuple[str, ...] = ("qwen2.5:7b",)
     bloquean_stanza: str = "producto"
+    #: Vigilancia previa a cada operación pesada (`vigilancia.Vigilancia`); None: sin comprobar (solo pruebas).
+    vigilancia: Any = None
 
     def __post_init__(self) -> None:
         self.directorio = Path(self.directorio)
@@ -222,11 +226,14 @@ class Coordinador:
             e = json.loads(ruta.read_text()) if ruta.exists() else {"siguiente": 1, "cola": [], "reservas": []}
             e["cola"] = [Entrada(**x) for x in e["cola"]]
             e["reservas"] = [Entrada(**x) for x in e["reservas"]]
+            e.setdefault("vigilancia", {})
+            e.setdefault("fin_familia", {})      # {"stanza": instante, "llm": instante}
             self._purgar(e)
             yield e
             tmp = ruta.with_suffix(".tmp")
             tmp.write_text(json.dumps({"siguiente": e["siguiente"], "cola": [asdict(x) for x in e["cola"]],
-                                       "reservas": [asdict(x) for x in e["reservas"]]}))
+                                       "reservas": [asdict(x) for x in e["reservas"]],
+                                       "vigilancia": e["vigilancia"], "fin_familia": e["fin_familia"]}))
             os.chmod(tmp, 0o660)
             tmp.replace(ruta)
 
@@ -235,8 +242,18 @@ class Coordinador:
 
     def _purgar(self, e: dict) -> None:
         """Retira reservas y peticiones cuyos procesos han muerto (liberación sin intervención)."""
-        e["reservas"] = [x for x in e["reservas"] if self._viva(x)]
+        muertas = [x for x in e["reservas"] if not self._viva(x)]
+        e["reservas"] = [x for x in e["reservas"] if x not in muertas]
         e["cola"] = [x for x in e["cola"] if self._viva(x)]
+        for x in muertas:
+            self._anotar_fin(e, x)
+
+    def _anotar_fin(self, e: dict, x: Entrada) -> None:
+        """Instante en que terminó la última reserva de cada familia (para el enfriamiento)."""
+        t = TIPOS[x.tipo]
+        for familia, usa in (("stanza", t.usa_stanza), ("llm", t.usa_llm)):
+            if usa:
+                e["fin_familia"][familia] = self.reloj()
 
     @staticmethod
     def _proceso(pid: int | None) -> list[int]:
@@ -277,10 +294,35 @@ class Coordinador:
             return True
         if t.usa_llm and any(TIPOS[r.tipo].usa_stanza for r in e["reservas"]):
             return True
-        return bool(t.usa_stanza and not t.usa_llm and self.motivo_llm())
+        if t.usa_stanza and not t.usa_llm and self.motivo_llm():
+            # El modelo sigue residente: el enfriamiento hacia Stanza empieza cuando se vea descargado.
+            e["fin_familia"]["llm"] = self.reloj()
+            return True
+        return False
+
+    def bloqueos_vigilancia(self, e: dict, x: Entrada) -> list[str]:
+        """Motivos por los que la vigilancia no admite ahora la operación pesada `x` (vacío = admitible)."""
+        t = TIPOS[x.tipo]
+        if self.vigilancia is None or not t.pesada:
+            return []
+        ahora = self.reloj()
+        bloqueos, resumen = self.vigilancia.evaluar(e["vigilancia"], ahora)
+        e["vigilancia"]["resumen"] = resumen
+        vigilada = resumen["vigilante"].get("fresca", False)
+        if not vigilada and any(TIPOS[r.tipo].pesada for r in e["reservas"]):
+            bloqueos.append("sin_vigilancia: una operación pesada a la vez")
+        enfr = self.vigilancia.enfriamiento_s(vigilada)
+        if t.usa_llm and ahora - e["fin_familia"].get("stanza", float("-inf")) < enfr:
+            bloqueos.append(f"enfriamiento_tras_stanza: {round(enfr - (ahora - e['fin_familia']['stanza']))} s")
+        if t.usa_stanza:
+            if ahora - e["fin_familia"].get("llm", float("-inf")) < enfr:
+                bloqueos.append(f"enfriamiento_tras_llm: {round(enfr - (ahora - e['fin_familia']['llm']))} s")
+        return bloqueos
 
     def _cabe(self, e: dict, x: Entrada) -> bool:
         if self._excluido(e, x):
+            return False
+        if self.bloqueos_vigilancia(e, x):
             return False
         if sum(r.mib for r in e["reservas"]) + x.mib > self.capacidad_mib:
             return False
@@ -315,6 +357,9 @@ class Coordinador:
 
     def liberar(self, ticket: int) -> None:
         with self._estado() as e:
+            for x in e["reservas"]:
+                if x.ticket == ticket:
+                    self._anotar_fin(e, x)
             e["reservas"] = [x for x in e["reservas"] if x.ticket != ticket]
             e["cola"] = [x for x in e["cola"] if x.ticket != ticket]
 
@@ -342,6 +387,14 @@ class Coordinador:
             otras = {**e, "reservas": [r for r in e["reservas"] if r.ticket != ticket_propio]}
             return any(not self._cabe(e, x) and self._cabe(otras, x) for x in e["cola"])
 
+    def _resumen_vigilancia(self) -> dict:
+        if self.vigilancia is None:
+            return {"configurada": False, "nota_es": "sin comprobación previa (solo pruebas)"}
+        with self._estado() as e:
+            _, r = self.vigilancia.evaluar(e["vigilancia"], self.reloj())
+            r["fin_familia"] = dict(e["fin_familia"])
+        return r
+
     def estado(self) -> dict[str, Any]:
         """Lo que la web muestra: límites, reservas vivas y cola (sin rutas ni datos de documentos)."""
         with self._estado() as e:
@@ -363,11 +416,8 @@ class Coordinador:
         return {"limites": {"capacidad_mib": self.capacidad_mib, "margen_mib": self.margen_mib,
                             "max_adelanto_s": self.max_adelanto_s},
                 "servidor_de_modelos": llm,
-                # No hay interfaz de salud del hipervisor desde esta máquina: no se inventa. La protección
-                # es el margen, la exclusión Stanza/LLM y el estado de Ollama (límite registrado).
-                "salud_hipervisor": {"disponible": False,
-                                     "nota_es": "sin interfaz desde la máquina del producto; se usan márgenes y el "
-                                                "estado de Ollama"},
+                # El hipervisor solo se ve a través del vigilante externo (`vigilancia.py`); sin él no se inventa.
+                "vigilancia": self._resumen_vigilancia(),
                 "memoria_disponible_mib": self.memoria(), "reservado_mib": sum(r["reserva_mib"] for r in vivas),
                 "reservas": vivas, "cola": cola, "tipos": {k: asdict(v) for k, v in TIPOS.items()}}
 
@@ -386,6 +436,9 @@ def desde_entorno(**kw: Any) -> Coordinador:
         kw.setdefault("modelos_producto", tuple(x.strip() for x in os.environ["S9K_MODELOS_PRODUCTO"].split(",") if x.strip()))
     if os.environ.get("S9K_BLOQUEAN_STANZA"):
         kw.setdefault("bloquean_stanza", os.environ["S9K_BLOQUEAN_STANZA"])
+    if "vigilancia" not in kw:                  # en producción la vigilancia es obligatoria
+        from . import vigilancia
+        kw["vigilancia"] = vigilancia.desde_entorno()
     return Coordinador(Path(d), **kw)
 
 

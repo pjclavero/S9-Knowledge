@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 from datetime import datetime, timezone
 
 import pytest
@@ -56,7 +58,7 @@ def test_fase_llm_y_stanza_se_excluyen(tmp_path):
     s2 = c.solicitar("stanza_coref")
     assert not c.intentar(s2)                           # y al revés: la fase LLM puede cargar el modelo
     est = c.estado()
-    assert est["servidor_de_modelos"]["stanza_admitible"] is True and est["salud_hipervisor"]["disponible"] is False
+    assert est["servidor_de_modelos"]["stanza_admitible"] is True and est["vigilancia"]["configurada"] is False
 
 
 class OllamaFalso:
@@ -152,3 +154,39 @@ def test_cerrar_almacen_borra_marca_o_conserva(tmp_path):
     assert not (tmp_path / "a").exists() and (tmp_path / "b" / fases.MARCA_COMPLETADO).exists()
     assert fases.limpiar(tmp_path, ahora=159) == [] and fases.limpiar(tmp_path, ahora=160) == ["b"]
     assert (tmp_path / "c").exists()                     # sin marca nunca se borra
+
+
+def test_orquestador_reanuda_solo_tras_una_interrupcion_real_sin_repetir(tmp_path, monkeypatch):
+    """Parte D en pequeño: SIGKILL a mitad de la fase 2; el orquestador la relanza sin intervención, la fase 1
+    no se repite y las respuestas del grupo ya hecho se reutilizan."""
+    from s9k_integracion.recursos import Coordinador
+    raiz = Path(__file__).resolve().parents[2]
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(raiz / "contracts"), str(raiz / "integration"),
+                                                       str(raiz / "integration" / "tests")]))
+    for v in ("S9K_OLLAMA_URL", "S9K_E5_DIR", "S9K_ENGINE_SRC", "S9K_VENTANA_MAX", "S9K_RECURSOS_DIR"):
+        monkeypatch.delenv(v, raising=False)
+    registro = tmp_path / "registro.json"
+    monkeypatch.setenv("S9K_DOBLE_REGISTRO", str(registro))
+    monkeypatch.setenv("S9K_STANZA_DIR", str(tmp_path))
+    monkeypatch.setenv("S9K_DOBLE_INTERRUMPIR_MARCA", str(tmp_path / "interrumpido"))
+    monkeypatch.setenv("S9K_DOBLE_INTERRUMPIR_TRAS", "1")
+    b = tmp_path / "b.txt"
+    b.write_text("Luis viaja a Lisboa con Ana.", encoding="utf-8")
+    opciones = ["--boveda", "boveda-a", *_docs(tmp_path), "--documento", f"docs/b.txt={b}", "--simulado",
+                "--motor", "motor_doble_fases:crear_motor"]
+    coord = Coordinador(tmp_path / "cola", intervalo_s=0.05)
+    sin = fases.orquestar(coord, opciones, almacen=tmp_path / "almacen0", resultados=tmp_path / "res0",
+                          reintentos=0, pausa_reintento_s=0)
+    assert sin["estado"] == "fase2_sin_terminar" and len(sin["intentos"]) == 2   # sin reintentos no se da por bueno
+    (tmp_path / "interrumpido").unlink()
+    registro.unlink()
+    inf = fases.orquestar(coord, opciones, almacen=tmp_path / "almacen", resultados=tmp_path / "res",
+                          reintentos=2, pausa_reintento_s=0)
+    assert inf["estado"] == "completo"
+    assert [(x["fase"], x["intento"]) for x in inf["intentos"]] == [("fase1", 0), ("fase2", 0), ("fase2", 1)]
+    assert inf["intentos"][1]["rc"] != 0 and (tmp_path / "interrumpido").exists()
+    reg = json.loads(registro.read_text())
+    assert reg["motores_con_stanza"] == 1                         # la fase 1 no se repite
+    r2 = inf["fase2"]["resumen"]
+    assert r2["estado_trabajo"] == "completo" and r2["punto_de_control"]["reutilizadas"] > 0
+    assert r2["tiempos"]["documental"]["procesamiento_documental_s"] >= 0 and r2["memoria"]["rss_pico_proceso_mib"] > 0

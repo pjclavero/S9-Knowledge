@@ -447,6 +447,38 @@ def _commit(ruta: Path | None) -> str | None:
         return None
 
 
+def _memoria_proceso() -> dict:
+    """Pico de memoria residente del proceso (getrusage) y RSS actual: registro de memoria por fase."""
+    import resource
+    return {"rss_pico_proceso_mib": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1),
+            "rss_actual": rss_mib()}
+
+
+class _TiempoEmbeddings:
+    """Mide las llamadas al modelo de embeddings sin cambiar su resultado (la primera incluye la carga)."""
+
+    def __init__(self, emb: Any) -> None:
+        self.llamadas, self.textos, self.segundos, self.primera_s = 0, 0, 0.0, None
+        original = emb.embed
+
+        def embed(texts, privacy):
+            t = time.monotonic()
+            try:
+                return original(texts, privacy)
+            finally:
+                d = time.monotonic() - t
+                self.llamadas += 1
+                self.textos += len(texts)
+                self.segundos += d
+                if self.primera_s is None:
+                    self.primera_s = d
+        emb.embed = embed
+
+    def informe(self) -> dict:
+        return {"llamadas": self.llamadas, "textos": self.textos, "segundos": round(self.segundos, 3),
+                "primera_llamada_con_carga_s": None if self.primera_s is None else round(self.primera_s, 3)}
+
+
 def _escribir(ruta: Path, datos: Any) -> None:
     ruta.write_text(json.dumps(datos, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
 
@@ -621,7 +653,8 @@ def _fase_analisis(a: argparse.Namespace, salida: Path, grupos: list[list[Source
         motor.liberar_modelos()
     resumen = {"fase": "analisis", "codigo_salida": codigo, "grupos": filas, "ventana": vent, "correferencia": coref,
                "rss_antes_de_liberar": rss_antes, "rss_tras_liberar_en_proceso": rss_mib(),
-               "diagnostico_motor": _diagnostico_motor(motor), "total_s": round(time.monotonic() - t_inicio, 2)}
+               "diagnostico_motor": _diagnostico_motor(motor), "total_s": round(time.monotonic() - t_inicio, 2),
+               "tiempos_documentales": getattr(a, "tiempos_documentales", None), "memoria": _memoria_proceso()}
     _escribir(salida / "resumen.json", resumen)
     print(json.dumps({k: resumen[k] for k in ("fase", "codigo_salida", "grupos", "rss_tras_liberar_en_proceso")},
                      ensure_ascii=False))
@@ -679,13 +712,22 @@ def _main(argv: list[str] | None = None) -> int:
                                                      procesos=a.ocr_procesos, dir_reanudacion=a.ocr_reanudacion))
     chunks_por_doc: list[list[SourceChunk]] = []
     leidos = []
+    a.tiempos_documentales = {"documentos": []}
     for rel, datos, h in documentos:
+        t_doc = time.monotonic()
         doc = leer_fuente(datos, nombre=Path(rel).name, ocr=motor_ocr)
         leidos.append(doc)
+        ocr_s = sum(float(f.get("segundos") or 0) for f in (getattr(doc, "informe_paginas", None) or {}).values())
+        a.tiempos_documentales["documentos"].append({
+            "ruta": rel, "procesamiento_documental_s": round(time.monotonic() - t_doc, 3), "ocr_s": round(ocr_s, 3),
+            "ocr_reanudado": any((f or {}).get("reanudada") for f in (getattr(doc, "informe_paginas", None) or {}).values())})
         chunks_por_doc.append(fragmentar(doc, vault_id=a.boveda, vault_path=rel, source_hash=h, document_revision=1,
                                          run_id=run_id, job_id=job_id, config_snapshot_id=snapshot, language=a.idioma,
                                          privacy=priv, max_caracteres=a.max_caracteres))
     todos = [c for cs in chunks_por_doc for c in cs]
+    td = a.tiempos_documentales
+    td["procesamiento_documental_s"] = round(sum(d["procesamiento_documental_s"] for d in td["documentos"]), 3)
+    td["ocr_s"] = round(sum(d["ocr_s"] for d in td["documentos"]), 3)
     por_id = {c.chunk_id: c for c in todos}
     _jsonl(salida / "01_fragmentos.jsonl", [c.model_dump(mode="json") for c in todos])
     if a.fase == "analisis":
@@ -693,6 +735,7 @@ def _main(argv: list[str] | None = None) -> int:
     almacen_llm = fases_mod.Almacen(a.almacen) if a.fase == "llm" else None
     llm_al_inicio = fases_mod.modelos_cargados_al_inicio(a) if a.fase == "llm" else None
 
+    tiempo_emb = _TiempoEmbeddings(provs.embeddings) if provs.embeddings is not None else None
     obs = Observador()
     obs.traza = traza
     obs.textos = {c.text: c.chunk_id for c in todos}
@@ -753,6 +796,8 @@ def _main(argv: list[str] | None = None) -> int:
         "identidad_s": round(sum(e["segundos"] for e in obs.etapas.get("identidad", [])), 3),
         "por_funcion_ia": traza.resumen(),
         "por_tarea_ia": traza.resumen("tarea"),
+        "embeddings": tiempo_emb.informe() if tiempo_emb else None,
+        "documental": getattr(a, "tiempos_documentales", None),
     }
     recursos = []
     if provs.embeddings is not None:
@@ -795,7 +840,7 @@ def _main(argv: list[str] | None = None) -> int:
                "entrada_fija_estimada": entrada_fija(obs, traza), "fases": resultados,
                "punto_de_control": ({"reutilizadas": respuestas.aciertos, "guardadas": respuestas.guardadas}
                                     if respuestas else None),
-               "diagnostico_motor": _diagnostico_motor(motor)}
+               "diagnostico_motor": _diagnostico_motor(motor), "memoria": _memoria_proceso()}
     _escribir(salida / "manifiesto.json", manifiesto)
     if a.fase == "llm":
         resumen["cierre_fase_llm"] = fases_mod.tras_fase_llm(a, estado_trabajo, traza, llm_al_inicio)

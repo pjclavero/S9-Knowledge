@@ -193,27 +193,43 @@ def _resumen(directorio: Path) -> dict:
     return json.loads(r.read_text()) if r.exists() else {}
 
 
+def _terminada(rc: int, resumen: dict | None) -> bool:
+    return rc == 0 and bool(resumen) and resumen.get("estado_trabajo", "completo") == "completo"
+
+
 def orquestar(coord: Coordinador, opciones: list[str], *, almacen: Path, resultados: Path, keep_alive: str = "5m",
-              retener_s: float = 0.0, python: str = sys.executable) -> dict:
-    """Fase 1 y fase 2 en procesos distintos, cada una con su reserva; el coordinador decide cuándo."""
+              retener_s: float = 0.0, python: str = sys.executable, reintentos: int = 2,
+              pausa_reintento_s: float = 30.0) -> dict:
+    """Fase 1 y fase 2 en procesos distintos, cada una con su reserva; el coordinador decide cuándo.
+
+    Reanudación automática: si una fase termina interrumpida (señal, error o trabajo parcial continuable), se
+    relanza hasta `reintentos` veces sin intervención. La fase 1 reutiliza los análisis guardados y la fase 2
+    las respuestas del modelo ya obtenidas (`--reanudacion`): nada completado se repite."""
     base = [python, "-m", "s9k_integracion.comprobacion", *opciones, "--almacen", str(almacen)]
-    informe: dict[str, Any] = {}
-    m0 = memoria_disponible_mib()
-    t = time.time()
-    rc1 = ejecutar_reservado(coord, "stanza_coref", [*base, "--fase", "analisis", "--resultados", str(resultados / "fase1")],
-                             etiqueta="fase 1 (Stanza)")
-    time.sleep(1.0)
-    informe["fase1"] = {"rc": rc1, "segundos": round(time.time() - t, 1), "memoria_disponible_antes_mib": m0,
-                        "memoria_disponible_despues_mib": memoria_disponible_mib(),
-                        "resumen": _resumen(resultados / "fase1")}
-    if rc1 != 0:
-        return informe
-    t = time.time()
-    rc2 = ejecutar_reservado(coord, "fase_llm", [*base, "--fase", "llm", "--keep-alive", keep_alive, "--liberar-llm",
-                                                 "--reanudacion", str(almacen / "llm"),
-                                                 "--retener-intermedios-s", str(retener_s),
-                                                 "--resultados", str(resultados / "fase2")], etiqueta="fase 2 (LLM)")
-    informe["fase2"] = {"rc": rc2, "segundos": round(time.time() - t, 1), "resumen": _resumen(resultados / "fase2")}
+    informe: dict[str, Any] = {"intentos": []}
+    for fase, tipo, extra, etiqueta in (
+            ("fase1", "stanza_coref", ["--fase", "analisis"], "fase 1 (Stanza)"),
+            ("fase2", "fase_llm", ["--fase", "llm", "--keep-alive", keep_alive, "--liberar-llm",
+                                   "--reanudacion", str(almacen / "llm"), "--retener-intermedios-s", str(retener_s)],
+             "fase 2 (LLM)")):
+        for intento in range(reintentos + 1):
+            destino = resultados / (fase if intento == 0 else f"{fase}-reanudacion-{intento}")
+            m0, t = memoria_disponible_mib(), time.time()
+            rc = ejecutar_reservado(coord, tipo, [*base, *extra, "--resultados", str(destino)], etiqueta=etiqueta)
+            time.sleep(1.0)
+            fila = {"fase": fase, "intento": intento, "rc": rc, "segundos": round(time.time() - t, 1),
+                    "memoria_disponible_antes_mib": m0, "memoria_disponible_despues_mib": memoria_disponible_mib(),
+                    "resultados": destino.name, "resumen": _resumen(destino)}
+            informe["intentos"].append(fila)
+            informe[fase] = fila
+            if _terminada(rc, fila["resumen"]):
+                break
+            if intento < reintentos:
+                time.sleep(pausa_reintento_s)
+        if not _terminada(informe[fase]["rc"], informe[fase]["resumen"]):
+            informe["estado"] = f"{fase}_sin_terminar"
+            return informe
+    informe["estado"] = "completo"
     return informe
 
 
@@ -225,6 +241,8 @@ def _main(argv: list[str] | None = None) -> int:
     ej.add_argument("--resultados", type=Path, required=True)
     ej.add_argument("--keep-alive", default="5m")
     ej.add_argument("--retener-intermedios-s", type=float, default=0.0)
+    ej.add_argument("--reintentos", type=int, default=2, help="relanzamientos automáticos de una fase interrumpida")
+    ej.add_argument("--pausa-reintento-s", type=float, default=30.0)
     ej.add_argument("resto", nargs=argparse.REMAINDER)
     li = sub.add_parser("limpiar")
     li.add_argument("--raiz", type=Path, required=True)
@@ -235,10 +253,12 @@ def _main(argv: list[str] | None = None) -> int:
     resto = a.resto[1:] if a.resto[:1] == ["--"] else a.resto
     a.resultados.mkdir(parents=True, exist_ok=True)
     inf = orquestar(desde_entorno(), resto, almacen=a.almacen, resultados=a.resultados, keep_alive=a.keep_alive,
-                    retener_s=a.retener_intermedios_s)
+                    retener_s=a.retener_intermedios_s, reintentos=a.reintentos, pausa_reintento_s=a.pausa_reintento_s)
     (a.resultados / "orquestacion.json").write_text(json.dumps(inf, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps({k: {"rc": v["rc"], "segundos": v["segundos"]} for k, v in inf.items()}, ensure_ascii=False))
-    return max(v["rc"] for v in inf.values())
+    print(json.dumps({"estado": inf["estado"],
+                      "intentos": [{k: x[k] for k in ("fase", "intento", "rc", "segundos")} for x in inf["intentos"]]},
+                     ensure_ascii=False))
+    return 0 if inf["estado"] == "completo" else 1
 
 
 if __name__ == "__main__":

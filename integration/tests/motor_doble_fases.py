@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 from pathlib import Path
 
 import motor_doble_b5
@@ -26,6 +27,18 @@ def _anotar(clave: str, n: int = 1) -> None:
     d = json.loads(p.read_text()) if p.exists() else {}
     d[clave] = d.get(clave, 0) + n
     p.write_text(json.dumps(d))
+
+
+def _interrumpir_si_toca() -> None:
+    """Interrupción real (SIGKILL del propio proceso) al empezar el grupo k+1 de la fase 2, una sola vez."""
+    marca = os.environ.get("S9K_DOBLE_INTERRUMPIR_MARCA")
+    if not marca or Path(marca).exists():
+        return
+    hechos = int(os.environ.get("_S9K_DOBLE_GRUPOS", "0"))
+    if hechos >= int(os.environ.get("S9K_DOBLE_INTERRUMPIR_TRAS", "1")):
+        Path(marca).write_text("interrumpido")
+        os.kill(os.getpid(), signal.SIGKILL)
+    os.environ["_S9K_DOBLE_GRUPOS"] = str(hechos + 1)
 
 
 class _Config:
@@ -65,6 +78,7 @@ class MotorFases(MotorDoble):
             if self.analizador is None:      # como A: sin análisis ni Stanza, nada procesado (reintentable)
                 return _todo_fallido(chunks, ctx, self)
             return super().process(chunks, ctx)
+        _interrumpir_si_toca()
         _anotar("usos_precalculado")
         assert all(c.chunk_id in analisis_precalculado["fragmentos"] for c in chunks)
         real, self.analizador = self.analizador, type("SinStanza", (), {

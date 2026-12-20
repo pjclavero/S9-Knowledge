@@ -27,6 +27,9 @@ T_PROV = "tests/test_proveedores_evaluacion.py"
 T_REAN = "tests/test_reanudacion.py"
 T_REC = "tests/test_recursos.py"
 T_FAS = "tests/test_fases.py"
+T_VIG = "tests/test_vigilancia.py"
+T_NEG = "tests/test_negativos_gold.py"
+NEG = "../herramientas/negativos_gold.py"
 
 # La regla «sin caída automática a externos» vive en ProveedorTrazado (P4); el
 # filtro equivalente de construir_proveedores solo anota y evita instanciar: su
@@ -160,7 +163,7 @@ MUTACIONES = [
     ("K3", "la memoria real (MemAvailable) decide la admisión", "recursos.py",
      "        return self.memoria() - crecimiento - self.margen_mib >= x.mib", "        return True", T_REC),
     ("K4", "la reserva de un proceso muerto se libera sola", "recursos.py",
-     '        e["reservas"] = [x for x in e["reservas"] if self._viva(x)]\n', "", T_REC),
+     '        e["reservas"] = [x for x in e["reservas"] if x not in muertas]\n', "", T_REC),
     ("K5", "una petición en cola de un proceso muerto no bloquea", "recursos.py",
      '        e["cola"] = [x for x in e["cola"] if self._viva(x)]\n', "", T_REC),
     ("K6", "la reserva se libera si el trabajo falla", "recursos.py",
@@ -177,7 +180,7 @@ MUTACIONES = [
      "                    if ocioso >= self.ceder_s and self.coordinador.hay_espera_bloqueada(ticket):", "                    if False:", T_REC),
     # Separación Stanza / modelo generativo (orden del propietario del 20-12, §2 y §3)
     ("F1", "Stanza espera mientras el modelo del producto está cargado", "recursos.py",
-     "        return bool(t.usa_stanza and not t.usa_llm and self.motivo_llm())", "        return False", T_FAS),
+     "        if t.usa_stanza and not t.usa_llm and self.motivo_llm():", "        if False:", T_FAS),
     ("F2", "sin saber el estado de Ollama, Stanza espera", "recursos.py",
      '            return f"estado_de_ollama_desconocido: {type(exc).__name__}"', "            return None", T_FAS),
     ("F3", "un modelo ajeno no bloquea con la regla del producto", "recursos.py",
@@ -203,6 +206,45 @@ MUTACIONES = [
      '    out["intermedios"] = (cerrar_almacen(a.almacen, a.retener_intermedios_s) if True', T_FAS),
     ("F13", "solo se borra lo marcado y vencido", "fases.py",
      '        if d.is_dir() and m.exists() and json.loads(m.read_text())["borrar_desde"] <= ahora:', "        if d.is_dir():", T_FAS),
+    # Vigilancia previa a cada operación pesada (orden del propietario del 20-12, §4)
+    ("W1", "sin señal fresca del vigilante no se admite nada pesado", "vigilancia.py",
+     '        if not vig["fresca"] and self.sin_vigilancia != "conservador":', "        if False:", T_VIG),
+    ("W2", "la señal caducada no cuenta como vigilancia", "vigilancia.py",
+     "    if edad > max_edad_s or edad < -30:", "    if False:", T_VIG),
+    ("W3", "PSI de memoria del hipervisor suspende", "vigilancia.py",
+     '            if h.get("psi_memoria_some_avg10", 0) >= g("psi_memoria"):', "            if False:", T_VIG),
+    ("W4", "histéresis: se reanuda solo tras estable_s", "vigilancia.py",
+     '                if ahora - estado["estable_desde"] >= u.estable_s:', "                if True:", T_VIG),
+    ("W5", "producción no sana suspende", "vigilancia.py",
+     '            if prod != "ok":', "            if False:", T_VIG),
+    ("W6", "enfriamiento tras Stanza antes de la fase LLM", "recursos.py",
+     '        if t.usa_llm and ahora - e["fin_familia"].get("stanza", float("-inf")) < enfr:', "        if False:", T_VIG),
+    ("W7", "el enfriamiento hacia Stanza cuenta desde que el modelo se ve descargado", "recursos.py",
+     '            e["fin_familia"]["llm"] = self.reloj()\n            return True', "            return True", T_VIG),
+    ("W8", "sin vigilancia, una operación pesada a la vez", "recursos.py",
+     '        if not vigilada and any(TIPOS[r.tipo].pesada for r in e["reservas"]):', "        if False:", T_VIG),
+    ("W9", "señales locales ilegibles bloquean", "vigilancia.py",
+     '        susp = self._condiciones(loc, vig, "suspender") + ([err] if err else [])', '        susp = self._condiciones(loc, vig, "suspender")', T_VIG),
+    ("W10", "robo de CPU suspende", "vigilancia.py",
+     '        if loc.get("robo_cpu_pct", 0) >= g("robo_cpu"):', "        if False:", T_VIG),
+    ("W11", "en producción la vigilancia es obligatoria", "recursos.py",
+     '        kw["vigilancia"] = vigilancia.desde_entorno()', "        pass", T_VIG),
+    ("X1", "una fase interrumpida se relanza sola", "fases.py",
+     "        for intento in range(reintentos + 1):", "        for intento in range(1):", T_FAS),
+    ("X2", "una fase sin terminar no da el trabajo por completo", "fases.py",
+     '            informe["estado"] = f"{fase}_sin_terminar"\n            return informe', "            pass", T_FAS),
+    ("X3", "la fase 2 se reanuda con las respuestas guardadas", "fases.py",
+     '"--reanudacion", str(almacen / "llm"), ', "", T_FAS),
+    ("N1", "un triple negativo afirmado como hecho se marca violado", NEG,
+     '                fila["estado"] = "violado" if hits else', '                fila["estado"] = "no_violado" if hits else', T_NEG),
+    ("N2", "la relación atribuida o negada no viola un negativo", NEG,
+     'factuales = [c for c in claims if c.polarity.value == "afirmativa" and _factual(c)]', "factuales = claims", T_NEG),
+    ("N3", "dos entidades del gold en una predicha = fusión", NEG,
+     "if a in gs and b in gs]", "if a in gs and b in gs and len(gs) > 2]", T_NEG),
+    ("N4", "una entidad del gold repartida en varias = partición", NEG,
+     '"violado" if len(partes) > 1 else', '"violado" if len(partes) > 2 else', T_NEG),
+    ("N5", "otro predicado sobre el par prohibido queda como sospechoso", NEG,
+     '("sospechoso" if otros else "no_violado")', '"no_violado"', T_NEG),
     ("C3", "la continuación reutiliza las respuestas terminadas", "trazas.py",
      "            if previa is not None:   # continuación: ni llamada ni presupuesto", "            if False:", T_REAN),
     ("C4", "una respuesta cortada no se guarda en el punto de control", "trazas.py",
@@ -231,7 +273,7 @@ def main() -> int:
     fallos = 0
     with tempfile.TemporaryDirectory(prefix="mut-b-") as tmp:
         base = Path(tmp) / "base"
-        for d in ("integration", "contracts"):
+        for d in ("integration", "contracts", "evaluation"):
             shutil.copytree(RAIZ / d, base / d, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
         for prueba in sorted({m[5] for m in mutaciones}):
             rc = _pytest(base, prueba)

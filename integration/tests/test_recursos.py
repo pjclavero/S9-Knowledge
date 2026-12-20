@@ -160,7 +160,7 @@ def test_envoltorio_cli_reserva_y_libera_al_matarlo(tmp_path):
     d = tmp_path / "cola"
     env = dict(os.environ, S9K_RECURSOS_DIR=str(d), PYTHONPATH=os.pathsep.join([str(RAIZ / "contracts"), str(RAIZ / "integration")]))
     marca = tmp_path / "hijo.pid"
-    orden = [sys.executable, "-m", "s9k_integracion.recursos", "ejecutar", "--tipo", "ocr", "--",
+    orden = [sys.executable, "-m", "s9k_integracion.recursos", "ejecutar", "--tipo", "pruebas", "--",
              sys.executable, "-c", f"import os,time; open({str(marca)!r},'w').write(str(os.getpid())); time.sleep(60)"]
     p = subprocess.Popen(orden, env=env)
     try:
@@ -170,7 +170,7 @@ def test_envoltorio_cli_reserva_y_libera_al_matarlo(tmp_path):
             time.sleep(0.05)
         hijo = int(marca.read_text())
         estado = json.loads((d / "estado.json").read_text())
-        assert [r["tipo"] for r in estado["reservas"]] == ["ocr"]
+        assert [r["tipo"] for r in estado["reservas"]] == ["pruebas"]   # ligera: no espera a la vigilancia
         p.send_signal(signal.SIGKILL)                  # el envoltorio muere sin limpiar
         p.wait()
         for _ in range(100):                           # el hijo muere con él (PDEATHSIG)
