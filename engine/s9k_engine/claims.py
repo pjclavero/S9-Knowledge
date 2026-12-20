@@ -163,11 +163,18 @@ def localizar_extremo(texto: str, literal: str | None, ini: int, fin: int,
     e = Extremo(literal)
     a = anclar_dentro(texto, literal, ini, fin)
     if a.estado == EstadoAnclaje.ambiguo and foco is not None:
-        # Repetido en la frase: vale solo si una única aparición está dentro del tramo
-        # que devolvió el modelo (equivale al anclaje anterior a la ronda 4).
-        a = anclar_dentro(texto, literal, *foco)
-        if a.estado == EstadoAnclaje.ausente:
-            a = Anclaje(EstadoAnclaje.ambiguo)
+        # Repetido en la frase (mismo texto): primero, una única aparición dentro del tramo
+        # que devolvió el modelo; si no, la aparición más cercana a ese tramo, solo si es
+        # única. Las apariciones tienen el mismo texto: la proposición verificada no cambia,
+        # solo a qué mención (y grupo de identidad) se ata el extremo.
+        dentro = anclar_dentro(texto, literal, *foco)
+        if dentro.estado == EstadoAnclaje.exacto:
+            a = dentro
+        else:
+            dist = sorted((max(foco[0] - (p + len(literal)), p - foco[1], 0), p)
+                          for p in (ini + q for q in apariciones(texto[ini:fin], literal)))
+            if len(dist) >= 2 and dist[0][0] < dist[1][0]:
+                a = Anclaje(EstadoAnclaje.exacto, dist[0][1], dist[0][1] + len(literal))
     if a.estado == EstadoAnclaje.exacto:
         e.claves.append(registrar(a.inicio, a.fin))
         return e

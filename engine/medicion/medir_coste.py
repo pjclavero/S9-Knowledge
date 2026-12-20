@@ -24,6 +24,7 @@ Uso:
 from __future__ import annotations
 
 import json
+import os
 import pickle
 import sys
 from dataclasses import replace
@@ -96,7 +97,13 @@ def _desplazar(r, off: int, cid: str, cadena_pref: str):
                          z.verbo_fin + off if z.verbo_fin is not None else None, z.origen) for z in r.ceros]
     cad = [CorefCandidate(cadena_pref + c.clave, [(cid, a + off, b + off) for _, a, b in c.menciones], c.representativo,
                           [z for z in ceros if z.cadena == cadena_pref + c.clave]) for c in r.cadenas]
-    pal = [replace(p, inicio=p.inicio + off, fin=p.fin + off, nucleo=sh(p.nucleo)) for p in r.palabras_pos]
+    pal = []
+    for p in r.palabras_pos:
+        q = replace(p, inicio=p.inicio + off, fin=p.fin + off, nucleo=sh(p.nucleo))
+        # La versión anterior de `Palabra` no tiene rasgos: se conservan igualmente para que
+        # el contenido simulado sea idéntico en las dos versiones.
+        object.__setattr__(q, "feats", getattr(p, "feats", None))
+        pal.append(q)
     return ResultadoStanza(menciones=men, cadenas=cad, ceros=ceros, frases=[sh(f) for f in r.frases],
                            palabras_pos=pal, palabras=r.palabras)
 
@@ -168,6 +175,14 @@ class AnalizadorPrecalculado:
         return self.res[ch.chunk_id]
 
 
+def _rasgo(p, nombre):
+    for par in (getattr(p, "feats", None) or "").split("|"):
+        k, _, v = par.partition("=")
+        if k == nombre:
+            return v
+    return None
+
+
 def _contenido(ch, st):
     """Entidades (NER de Stanza) y hechos (verbo con sujeto y objeto nominales en el
     análisis de dependencias) del fragmento: la misma carga para todas las versiones."""
@@ -197,9 +212,9 @@ def _contenido(ch, st):
         if not suj:
             continue
         s = tramo(suj[0])
-        neg = [p for p in deps if p.rasgo("Polarity") == "Neg"]
+        neg = [p for p in deps if _rasgo(p, "Polarity") == "Neg"]
         pol = "-" if neg else "+"
-        mod = "posible" if v.rasgo("Mood") in ("Sub", "Cnd") else "hecho"
+        mod = "posible" if _rasgo(v, "Mood") in ("Sub", "Cnd") else "hecho"
         if v.copula:
             hechos.append(dict(s=s, v=(v.inicio, v.fin), p="condición", ext_viejo=(min(s[0], v.inicio), max(s[1], v.fin)),
                                ext_nuevo=(v.inicio, v.fin), pol=pol, mod=mod))
@@ -207,7 +222,7 @@ def _contenido(ch, st):
         objs = [p for p in deps if (p.deprel or "") in ("obj", "iobj", "obl", "obl:arg") and p.upos in ("NOUN", "PROPN")]
         for o in objs[:2]:
             ot = tramo(o)
-            caso = [p for p in pal if p.nucleo == (o.inicio, o.fin) and p.deprel == "case"]
+            caso = [p for p in pal if p.nucleo == (o.inicio, o.fin) and p.deprel == "case" and p.inicio > v.fin]
             pred = texto[v.inicio:v.fin] + (" " + texto[caso[0].inicio:caso[0].fin] if caso else "")
             lit = texto[v.inicio:caso[0].fin] if caso and texto[v.fin:caso[0].inicio].strip() == "" else texto[v.inicio:v.fin]
             ini_n = neg[0].inicio if neg and neg[0].inicio < v.inicio and texto[neg[0].fin:v.inicio].strip() == "" else v.inicio
@@ -226,12 +241,17 @@ class GeneradorSimulado:
         p = req.prompt
         viejo = "_attributes" in p
         suf = "_attributes" if viejo else "_"
-        ch, st = max(((c, s) for t, (c, s) in self.por_texto.items() if t in p), key=lambda x: len(x[0].text))
+        pn = " ".join(p.split())          # LangExtract normaliza espacios y saltos del texto que envía
+        ch, st = max(((c, s) for t, (c, s) in self.por_texto.items() if " ".join(t.split()) in pn),
+                     key=lambda x: len(x[0].text))
         ents, hechos = _contenido(ch, st)
         t = ch.text
         filas = []
         if "Extrae del texto las entidades" in p:
-            filas = [{"entidad": n, f"entidad{suf}": {"tipo": tp}} for n, tp in ents]
+            # e3: todas las entidades; e4: las de NER no se repiten salvo para precisar el
+            # tipo (se simula que solo se precisan las de tipo genérico «otra entidad»).
+            filas = [{"entidad": n, f"entidad{suf}": {"tipo": tp}} for n, tp in ents
+                     if viejo or tp == "otra entidad"]
         else:
             for h in hechos:
                 a, b = h["ext_viejo"] if viejo else h["ext_nuevo"]
@@ -258,7 +278,9 @@ class VerificadorSimulado:
         from s9k_contrato.comun import ModelRef, Usage
         from s9k_contrato.proveedores import FinishReason, GenerationResult
         ident = "identidad" in (req.system or "")
-        v = "insuficiente" if ident else "sustenta"
+        # Identidad: por defecto «misma» (mismo nombre en el mismo texto suele ser la misma
+        # entidad); con S9K_MEDIR_IDENTIDAD=insuficiente se mide el peor caso.
+        v = os.environ.get("S9K_MEDIR_IDENTIDAD", "misma") if ident else "sustenta"
         ids = [e["id"] for e in json.loads(req.prompt)["elementos"]]
         if '"nota"' in (req.system or ""):
             texto = json.dumps({"resultados": [{"id": i, "veredicto": v, "nota": NOTA} for i in ids]}, ensure_ascii=False)

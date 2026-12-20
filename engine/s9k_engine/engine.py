@@ -615,7 +615,9 @@ class _Ejecucion:
                       for m in st.menciones if "ner" in m.origen and m.chunk_id == ch.chunk_id})[:60]
         partes = []
         if ner:
-            partes.append("Entidades detectadas por el análisis lingüístico (pueden faltar otras): "
+            # Ronda 4: no se piden de nuevo a la pasada E (salida = tiempo); se conservan como
+            # menciones NER con su tipo, y E solo las repite para precisar el tipo.
+            partes.append("Entidades ya detectadas por el análisis lingüístico (tipo provisional; pueden faltar otras): "
                           + "; ".join(f"{t} ({e})" if e else t for t, e in ner))
         cad = self._cadenas_legibles(st, ch)
         if cad:
@@ -751,25 +753,70 @@ class _Ejecucion:
                 elementos.append(Elemento(i, f"«{g.nombre}» (este documento) y «{c.preferred_label}» "
                                              f"({c.entity_type.label_es}, ya publicada)",
                                           self.citas_grupo(g), [e.quote for e in c.evidences[:3]]))
-        pares_lote = []
+        # Pares del lote con nombre común o variante gráfica. Ronda 4: los grupos con el
+        # MISMO nombre se verifican juntos (un elemento con una cita de cada grupo, hasta
+        # `MAX_GRUPO_IDENTIDAD`, y «misma» solo si TODAS designan a la misma entidad) en
+        # vez de en todos sus pares (coste cuadrático). Si el veredicto no es «misma», se
+        # verifican sus pares como antes. Las variantes gráficas siguen por pares.
+        pares_lote, pendientes_par, grupos_nombre = [], [], {}
         for i, a in enumerate(nominales):
             for b in nominales[i + 1:]:
                 if any(variante_grafica(x, y) for x in a.nombres() for y in b.nombres()):
                     pares_lote.append((a.clave, b.clave))
-                    j = f"l{len(elementos)}"
-                    mapa_lote[j] = (a.clave, b.clave)
-                    elementos.append(Elemento(j, f"«{a.nombre}» y «{b.nombre}»", self.citas_grupo(a),
-                                              self.citas_grupo(b)))
+                    comun = sorted(a.nombres() & b.nombres())
+                    if comun:
+                        grupos_nombre.setdefault(comun[0], []).extend(x for x in (a, b)
+                                                                       if x not in grupos_nombre.get(comun[0], []))
+                    else:
+                        pendientes_par.append((a, b))
+        mapa_conj: dict[str, list[str]] = {}
+        for nombre, gs in grupos_nombre.items():
+            gs = sorted(gs, key=lambda g: (g.ancla.chunk_id, g.ancla.inicio))
+            ancla, resto = gs[0], gs[1:]
+            for k in range(0, len(resto), self.MAX_GRUPO_IDENTIDAD - 1):
+                miembros = [ancla, *resto[k:k + self.MAX_GRUPO_IDENTIDAD - 1]]
+                j = f"n{len(elementos)}"
+                mapa_conj[j] = [g.clave for g in miembros]
+                elementos.append(Elemento(j, f"Las {len(miembros)} citas nombran «{ancla.nombre}»: ¿designan todas "
+                                             f"a la misma entidad?", [self.citas_grupo(g, 1)[0] for g in miembros]))
         por_grupo = {g.clave: {m.chunk_id for m in g.menciones} for g in nominales}
+
+        def anadir_par(a: Grupo, b: Grupo) -> None:
+            j = f"l{len(elementos)}"
+            mapa_lote[j] = (a.clave, b.clave)
+            elementos.append(Elemento(j, f"«{a.nombre}» y «{b.nombre}»", self.citas_grupo(a), self.citas_grupo(b)))
+
+        por_clave = {g.clave: g for g in nominales}
+        for a, b in pendientes_par:
+            anadir_par(a, b)
 
         def chunks_de(i):
             if i in mapa_pub:
                 return por_grupo[mapa_pub[i][0]]
+            if i in mapa_conj:
+                return set().union(*(por_grupo[g] for g in mapa_conj[i]))
             a, b = mapa_lote[i]
             return por_grupo[a] | por_grupo[b]
         ver = self.verificar(elementos, self.privacidad(self.procesados), identidad=True, chunks_de=chunks_de)
-        vpub = {mapa_pub[i]: v for i, v in ver.items() if i in mapa_pub}
         vlote = {}
+        for i, v in ver.items():
+            if i in mapa_conj and v == "misma":
+                for x in mapa_conj[i]:
+                    for y in mapa_conj[i]:
+                        if x != y:
+                            vlote[(x, y)] = "misma"
+        # Grupos sin «misma» (o sin respuesta válida): sus pares, uno a uno.
+        n0 = len(elementos)
+        for i, miembros in mapa_conj.items():
+            if i in ver and ver[i] != "misma":
+                for k, x in enumerate(miembros):
+                    for y in miembros[k + 1:]:
+                        if (x, y) not in vlote:
+                            anadir_par(por_clave[x], por_clave[y])
+        if len(elementos) > n0:
+            ver.update(self.verificar(elementos[n0:], self.privacidad(self.procesados), identidad=True,
+                                      chunks_de=chunks_de))
+        vpub = {mapa_pub[i]: v for i, v in ver.items() if i in mapa_pub}
         for i, v in ver.items():
             if i in mapa_lote:
                 a, b = mapa_lote[i]
@@ -779,6 +826,8 @@ class _Ejecucion:
 
     #: Candidatas recuperadas solo por similitud que se llevan a verificación.
     MAX_SEMANTICAS = 3
+    #: Grupos con el mismo nombre verificados en un solo elemento (ronda 4).
+    MAX_GRUPO_IDENTIDAD = 6
 
     def acotar_semanticas(self, cands: list[EntityCandidate]) -> list[EntityCandidate]:
         """La similitud solo ordena: con e5-small casi todo queda en 0,85-0,90 (medido

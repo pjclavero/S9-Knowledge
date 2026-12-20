@@ -65,7 +65,8 @@ class ContadorProveedor:
     def generate(self, req):
         entrada = (req.system or "") + "\x00" + req.prompt
         etapa = etapa_de(req.system, req.prompt)
-        texto = max((len(t) for t in self.textos if t and t in req.prompt), default=0) if etapa in ("E", "R") else 0
+        pn = " ".join(req.prompt.split()) if etapa in ("E", "R") else ""
+        texto = max((len(t) for t in self.textos if t and " ".join(t.split()) in pn), default=0)
         fija = self.fijas.get(etapa, len(req.system or ""))
         res = self.modelo.generate(req)
         self.registro.append(Llamada(etapa, len(entrada), fija, texto, len(res.text or ""),
