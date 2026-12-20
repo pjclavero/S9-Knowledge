@@ -31,6 +31,14 @@ class CodigoError(StrEnum):
     ESTADO_INCOHERENTE = "ESTADO_INCOHERENTE"
     ACEPTACION_INDEBIDA = "ACEPTACION_INDEBIDA"
     EXTREMO_NO_PUBLICABLE = "EXTREMO_NO_PUBLICABLE"
+    # 1.2.0: ámbitos, temporalidad, visibilidad y revelaciones
+    AISLAMIENTO_AMBITO = "AISLAMIENTO_AMBITO"
+    TIEMPO_SIN_EXPRESION_ORIGINAL = "TIEMPO_SIN_EXPRESION_ORIGINAL"
+    TIEMPO_DE_INGESTA = "TIEMPO_DE_INGESTA"
+    VISIBILIDAD_AMPLIADA = "VISIBILIDAD_AMPLIADA"
+    EQUIVALENCIA_EXPUESTA = "EQUIVALENCIA_EXPUESTA"
+    REVELACION_INDEBIDA = "REVELACION_INDEBIDA"
+    CLASIFICACION_INVALIDA = "CLASIFICACION_INVALIDA"
 
 
 MENSAJES_ES: dict[CodigoError, str] = {
@@ -49,6 +57,13 @@ MENSAJES_ES: dict[CodigoError, str] = {
     CodigoError.ESTADO_INCOHERENTE: "El estado declarado no concuerda con lo procesado y lo pendiente.",
     CodigoError.ACEPTACION_INDEBIDA: "Aceptación automática de algo que no está sustentado.",
     CodigoError.EXTREMO_NO_PUBLICABLE: "Un hecho publicable apunta a una entidad que no es publicable ni está ya publicada.",
+    CodigoError.AISLAMIENTO_AMBITO: "El objeto pertenece a un ámbito ajeno a la cadena de ámbitos del lote (p. ej. una partida hermana).",
+    CodigoError.TIEMPO_SIN_EXPRESION_ORIGINAL: "Una temporalidad con precisión conocida no conserva la expresión original de la fuente.",
+    CodigoError.TIEMPO_DE_INGESTA: "La fecha del mundo coincide con la de ingesta y no figura en la expresión original.",
+    CodigoError.VISIBILIDAD_AMPLIADA: "La restricción propuesta es menos restrictiva que su fuente o incomparable con ella.",
+    CodigoError.EQUIVALENCIA_EXPUESTA: "Una fusión sustentada solo por evidencias más restrictivas revelaría una equivalencia oculta; debe proponerse como equivalencia.",
+    CodigoError.REVELACION_INDEBIDA: "El motor no concede revelaciones: una propuesta no puede estar aceptada ni dirigirse a un usuario.",
+    CodigoError.CLASIFICACION_INVALIDA: "Clasificación no admitida: el motor propone «denegado» o una restricción del modelo sin evidencias.",
 }
 
 

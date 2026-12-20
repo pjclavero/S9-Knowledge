@@ -39,7 +39,7 @@
   "properties": {
     "batch_id": {
       "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
-      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
       "title": "Batch Id",
       "type": "string"
     },
@@ -60,11 +60,29 @@
       "title": "Claims Written",
       "type": "integer"
     },
+    "clave_logica_version": {
+      "default": 2,
+      "minimum": 1,
+      "title": "Clave Logica Version",
+      "type": "integer"
+    },
+    "concesiones_creadas": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Concesiones Creadas",
+      "type": "integer"
+    },
+    "concesiones_revocadas": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Concesiones Revocadas",
+      "type": "integer"
+    },
     "confirmed_chunk_ids": {
       "description": "Fragmentos cuya escritura queda confirmada (para el checkpoint).",
       "items": {
         "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
-        "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+        "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
         "type": "string"
       },
       "title": "Confirmed Chunk Ids",
@@ -97,6 +115,13 @@
       "title": "Objects Pending Review",
       "type": "integer"
     },
+    "objetos_en_cuarentena": {
+      "default": 0,
+      "description": "pendiente_clasificacion o ámbito sin declarar.",
+      "minimum": 0,
+      "title": "Objetos En Cuarentena",
+      "type": "integer"
+    },
     "published_at": {
       "format": "date-time",
       "title": "Published At",
@@ -104,7 +129,7 @@
     },
     "receipt_id": {
       "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
-      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
       "title": "Receipt Id",
       "type": "string"
     },
@@ -114,6 +139,19 @@
       },
       "title": "Rejected",
       "type": "array"
+    },
+    "revelaciones_aplicadas": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Revelaciones Aplicadas",
+      "type": "integer"
+    },
+    "revelaciones_pendientes": {
+      "default": 0,
+      "description": "Propuestas que la regla no aplicó (con su motivo).",
+      "minimum": 0,
+      "title": "Revelaciones Pendientes",
+      "type": "integer"
     },
     "schema_version": {
       "pattern": "^1\\.\\d+\\.\\d+$",

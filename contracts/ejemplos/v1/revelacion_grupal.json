@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.2.0",
+  "revelacion_id": "rev:boveda-ejemplo:87a325f43fa5cfb957484257eda3d171",
+  "vault_id": "boveda-ejemplo",
+  "ambito_id": "amb:boveda-ejemplo:9d3641a0509d4e7e3f2b34250edbf799",
+  "elementos": [
+    {
+      "tipo": "afirmacion",
+      "id": "clm:boveda-ejemplo:3efeb0c2d50329ade94e52c96b9633e9",
+      "subclave": null
+    }
+  ],
+  "destinatario": {
+    "tipo": "grupo",
+    "id": "grp:boveda-ejemplo:2fbe42811f178ecbc4dd7539972d1e03"
+  },
+  "session_id": "ses:boveda-ejemplo:b56278a71126a8023308b0a1c779f7b2",
+  "session_order": 3,
+  "concedida_por": "direccion-ejemplo",
+  "fuente": {
+    "evidence_ids": [],
+    "document_id": "doc:boveda-ejemplo:07994f6912f568d2db0d777ebe3c89a7",
+    "nota_es": "La dirección lo cuenta al grupo."
+  },
+  "procedencia": "manual",
+  "registrada_en": "2026-12-19T10:00:00Z",
+  "estado": "vigente",
+  "miembros_materializados": []
+}

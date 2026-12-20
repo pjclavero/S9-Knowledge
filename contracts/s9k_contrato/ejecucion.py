@@ -78,6 +78,7 @@ class JobProgress(Modelo):
     schema_version: SchemaVersion
     job_id: ObjId
     vault_id: VaultId
+    ambito_id: ObjId | None = Field(default=None, description="1.2.0: visible solo a quien administra o dirige ese ámbito.")
     operation: JobOperation
     state: JobState
     stage: Stage

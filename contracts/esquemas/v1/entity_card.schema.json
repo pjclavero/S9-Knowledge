@@ -7,7 +7,7 @@
         "evidence_ids": {
           "items": {
             "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
-            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
             "type": "string"
           },
           "minItems": 1,
@@ -43,6 +43,16 @@
       "title": "AliasKind",
       "type": "string"
     },
+    "AnclaRelativa": {
+      "description": "Respecto a qué se mide una temporalidad relativa (1.2.0).",
+      "enum": [
+        "presente_narrativo",
+        "presente_sesion",
+        "objeto"
+      ],
+      "title": "AnclaRelativa",
+      "type": "string"
+    },
     "Attribution": {
       "additionalProperties": false,
       "description": "Quién afirma. Lo que un personaje dice o cree no es un hecho establecido.",
@@ -54,7 +64,7 @@
           "anyOf": [
             {
               "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
-              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
               "type": "string"
             },
             {
@@ -94,9 +104,72 @@
       "title": "AttributionKind",
       "type": "string"
     },
+    "Calificador": {
+      "additionalProperties": false,
+      "description": "Calificador identitario de una afirmación (cargo «en» un lugar, «como» una función…).",
+      "properties": {
+        "code": {
+          "description": "Código estable interno, no visible al usuario.",
+          "pattern": "^[a-z][a-z0-9_]{1,63}$",
+          "title": "Code",
+          "type": "string"
+        },
+        "entity_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entity Id"
+        },
+        "label_es": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Label Es",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TypedValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "code",
+        "label_es"
+      ],
+      "title": "Calificador",
+      "type": "object"
+    },
     "ClaimView": {
       "additionalProperties": false,
       "properties": {
+        "ambito_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ambito Id"
+        },
         "attribution": {
           "anyOf": [
             {
@@ -114,7 +187,7 @@
         },
         "claim_id": {
           "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
-          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
           "title": "Claim Id",
           "type": "string"
         },
@@ -128,21 +201,46 @@
           "type": "string"
         },
         "evidences": {
+          "description": "Solo evidencias visibles para el lector; 0 solo si la afirmación se muestra por revelación (fuente_revelacion_es).",
           "items": {
             "$ref": "#/$defs/EvidenceView"
           },
-          "minItems": 1,
           "title": "Evidences",
           "type": "array"
         },
+        "fuente_revelacion_es": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "«Revelado por la dirección en la sesión N» (D3).",
+          "title": "Fuente Revelacion Es"
+        },
         "modality": {
           "$ref": "#/$defs/Modality"
+        },
+        "nivel_visibilidad": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NivelVisibilidad"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Solo para quien dirige ese ámbito."
         },
         "object_entity_id": {
           "anyOf": [
             {
               "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
-              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
               "type": "string"
             },
             {
@@ -181,13 +279,60 @@
         "predicate": {
           "$ref": "#/$defs/Etiqueta"
         },
+        "qualifiers": {
+          "items": {
+            "$ref": "#/$defs/Calificador"
+          },
+          "title": "Qualifiers",
+          "type": "array"
+        },
+        "registrado_en": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Tiempo de registro; no es tiempo del mundo.",
+          "title": "Registrado En"
+        },
+        "registro_cerrado_en": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Registro Cerrado En"
+        },
+        "revelada_desde_sesion": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revelada Desde Sesion"
+        },
         "state": {
           "$ref": "#/$defs/PublishedState",
           "default": "vigente"
         },
         "subject_id": {
           "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
-          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
           "title": "Subject Id",
           "type": "string"
         },
@@ -196,6 +341,17 @@
           "type": "string"
         },
         "valid_time": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TemporalValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "vigencia": {
           "anyOf": [
             {
               "$ref": "#/$defs/TemporalValue"
@@ -214,11 +370,51 @@
         "predicate",
         "polarity",
         "modality",
-        "evidences",
         "decided_by",
         "auto_accepted"
       ],
       "title": "ClaimView",
+      "type": "object"
+    },
+    "Duracion": {
+      "additionalProperties": false,
+      "description": "Duración o desplazamiento tal como lo expresa la fuente (1.2.0).",
+      "properties": {
+        "amount": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Amount"
+        },
+        "approximate": {
+          "default": false,
+          "title": "Approximate",
+          "type": "boolean"
+        },
+        "original_text": {
+          "minLength": 1,
+          "title": "Original Text",
+          "type": "string"
+        },
+        "unit": {
+          "description": "Unidad literal de la fuente; no se convierte.",
+          "minLength": 1,
+          "title": "Unit",
+          "type": "string"
+        }
+      },
+      "required": [
+        "unit",
+        "original_text"
+      ],
+      "title": "Duracion",
       "type": "object"
     },
     "Etiqueta": {
@@ -268,7 +464,7 @@
         },
         "evidence_id": {
           "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
-          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
           "title": "Evidence Id",
           "type": "string"
         },
@@ -304,6 +500,23 @@
       "title": "EvidenceView",
       "type": "object"
     },
+    "Granularidad": {
+      "description": "Granularidad de lo escrito (1.2.0). Obligación del motor: nunca más fina que la fuente.",
+      "enum": [
+        "instante",
+        "dia",
+        "mes",
+        "estacion",
+        "anio",
+        "decada",
+        "siglo",
+        "era",
+        "sesion",
+        "desconocida"
+      ],
+      "title": "Granularidad",
+      "type": "string"
+    },
     "Modality": {
       "enum": [
         "hecho",
@@ -315,6 +528,25 @@
         "prediccion"
       ],
       "title": "Modality",
+      "type": "string"
+    },
+    "NivelVisibilidad": {
+      "description": "Quién puede ver un elemento de conocimiento. Independiente de `PrivacyClass`,\nque solo decide qué puede enviarse a un proveedor de IA.",
+      "enum": [
+        "general",
+        "referencia",
+        "campana",
+        "partida",
+        "grupo",
+        "personaje",
+        "usuario",
+        "director",
+        "secreto",
+        "futuro",
+        "pendiente_clasificacion",
+        "denegado"
+      ],
+      "title": "NivelVisibilidad",
       "type": "string"
     },
     "Polarity": {
@@ -351,7 +583,12 @@
         "intervalo",
         "aproximada",
         "relativa",
-        "desconocida"
+        "desconocida",
+        "anio",
+        "periodo",
+        "duracion",
+        "orden_narrativo",
+        "orden_sesion"
       ],
       "title": "TemporalPrecision",
       "type": "string"
@@ -366,6 +603,29 @@
           "title": "Calendar",
           "type": "string"
         },
+        "calendar_kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TipoCalendario"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "None = sin declarar (equivale a desconocido)."
+        },
+        "duration": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duracion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "end": {
           "anyOf": [
             {
@@ -377,6 +637,48 @@
           ],
           "default": null,
           "title": "End"
+        },
+        "granularity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Granularidad"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "narrative_index": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Narrative Index"
+        },
+        "offset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duracion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Desplazamiento de una relativa («cinco años antes»)."
+        },
+        "open_end": {
+          "default": false,
+          "description": "Vigencia que sigue abierta («desde 1302»): start sin end.",
+          "title": "Open End",
+          "type": "boolean"
         },
         "original_text": {
           "anyOf": [
@@ -390,6 +692,21 @@
           "default": null,
           "description": "Expresión temporal literal de la fuente.",
           "title": "Original Text"
+        },
+        "period_entity_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Periodo nombrado como entidad.",
+          "title": "Period Entity Id"
         },
         "precision": {
           "$ref": "#/$defs/TemporalPrecision"
@@ -405,11 +722,23 @@
           ],
           "default": null
         },
+        "relative_anchor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnclaRelativa"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "None = regla 1.1.0 (relative_to_id + relation)."
+        },
         "relative_to_id": {
           "anyOf": [
             {
               "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
-              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
               "type": "string"
             },
             {
@@ -419,6 +748,34 @@
           "default": null,
           "description": "Afirmación o evento de referencia, si es relativa.",
           "title": "Relative To Id"
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Sesión durante la que ocurre el acontecimiento (orden_sesion).",
+          "title": "Session Id"
+        },
+        "session_order": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Order"
         },
         "start": {
           "anyOf": [
@@ -439,6 +796,17 @@
       ],
       "title": "TemporalValue",
       "type": "object"
+    },
+    "TipoCalendario": {
+      "description": "Tipo del calendario de una expresión temporal (1.2.0).",
+      "enum": [
+        "gregoriano",
+        "historico_no_gregoriano",
+        "ficticio",
+        "desconocido"
+      ],
+      "title": "TipoCalendario",
+      "type": "string"
     },
     "TypedValue": {
       "additionalProperties": false,
@@ -543,6 +911,21 @@
       "title": "Aliases",
       "type": "array"
     },
+    "ambito_id": {
+      "anyOf": [
+        {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "1.2.0: ámbito de nacimiento.",
+      "title": "Ambito Id"
+    },
     "attributes": {
       "items": {
         "$ref": "#/$defs/ClaimView"
@@ -564,7 +947,7 @@
     },
     "entity_id": {
       "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
-      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
       "title": "Entity Id",
       "type": "string"
     },
@@ -574,7 +957,7 @@
     "events": {
       "items": {
         "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
-        "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+        "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
         "type": "string"
       },
       "title": "Events",

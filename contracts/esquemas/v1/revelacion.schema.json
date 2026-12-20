@@ -1,0 +1,322 @@
+{
+  "$defs": {
+    "Destinatario": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ent, grp o usr; None solo con participantes_sesion.",
+          "title": "Id"
+        },
+        "tipo": {
+          "$ref": "#/$defs/TipoDestinatario"
+        }
+      },
+      "required": [
+        "tipo"
+      ],
+      "title": "Destinatario",
+      "type": "object"
+    },
+    "ElementoRef": {
+      "additionalProperties": false,
+      "description": "Elemento al que se aplica una clasificación, una revelación o una concesión.",
+      "properties": {
+        "id": {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "title": "Id",
+          "type": "string"
+        },
+        "subclave": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "nombre/alias: subclave_texto(); descripcion: su NivelVisibilidad.",
+          "title": "Subclave"
+        },
+        "tipo": {
+          "$ref": "#/$defs/TipoElemento"
+        }
+      },
+      "required": [
+        "tipo",
+        "id"
+      ],
+      "title": "ElementoRef",
+      "type": "object"
+    },
+    "EstadoRevelacion": {
+      "enum": [
+        "vigente",
+        "corregida",
+        "revocada"
+      ],
+      "title": "EstadoRevelacion",
+      "type": "string"
+    },
+    "FuenteRevelacion": {
+      "additionalProperties": false,
+      "properties": {
+        "document_id": {
+          "anyOf": [
+            {
+              "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+              "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document Id"
+        },
+        "evidence_ids": {
+          "items": {
+            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "nota_es": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Nota Es"
+        }
+      },
+      "title": "FuenteRevelacion",
+      "type": "object"
+    },
+    "ProcedenciaRevelacion": {
+      "enum": [
+        "manual",
+        "propuesta_aceptada",
+        "regla_sesion_compartida",
+        "importada"
+      ],
+      "title": "ProcedenciaRevelacion",
+      "type": "string"
+    },
+    "TipoDestinatario": {
+      "enum": [
+        "personaje",
+        "grupo",
+        "participantes_sesion",
+        "usuario"
+      ],
+      "title": "TipoDestinatario",
+      "type": "string"
+    },
+    "TipoElemento": {
+      "enum": [
+        "entidad",
+        "nombre",
+        "alias",
+        "atributo",
+        "relacion",
+        "evento",
+        "participante",
+        "equivalencia_identidad",
+        "afirmacion",
+        "descripcion",
+        "evidencia",
+        "documento",
+        "fragmento",
+        "imagen",
+        "region"
+      ],
+      "title": "TipoElemento",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Hecho de que un destinatario llega a conocer unos elementos desde una sesión.\n\nLos elementos son explícitos: ninguna expansión automática a alias, equivalencias ni extremos.",
+  "properties": {
+    "ambito_id": {
+      "description": "Campaña o partida (obligatorio).",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Ambito Id",
+      "type": "string"
+    },
+    "concedida_por": {
+      "description": "Usuario de la web o 'regla:sesion_compartida'.",
+      "minLength": 1,
+      "title": "Concedida Por",
+      "type": "string"
+    },
+    "corrige_a": {
+      "anyOf": [
+        {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Corrige A"
+    },
+    "destinatario": {
+      "$ref": "#/$defs/Destinatario"
+    },
+    "elementos": {
+      "items": {
+        "$ref": "#/$defs/ElementoRef"
+      },
+      "minItems": 1,
+      "title": "Elementos",
+      "type": "array"
+    },
+    "estado": {
+      "$ref": "#/$defs/EstadoRevelacion",
+      "default": "vigente"
+    },
+    "fuente": {
+      "$ref": "#/$defs/FuenteRevelacion"
+    },
+    "miembros_materializados": {
+      "description": "Lo rellena el escritor.",
+      "items": {
+        "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+        "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+        "type": "string"
+      },
+      "title": "Miembros Materializados",
+      "type": "array"
+    },
+    "motivo_es": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Motivo Es"
+    },
+    "procedencia": {
+      "$ref": "#/$defs/ProcedenciaRevelacion"
+    },
+    "propuesta_id": {
+      "anyOf": [
+        {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Propuesta Id"
+    },
+    "registrada_en": {
+      "format": "date-time",
+      "title": "Registrada En",
+      "type": "string"
+    },
+    "revelacion_id": {
+      "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+      "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+      "title": "Revelacion Id",
+      "type": "string"
+    },
+    "revoca_a": {
+      "anyOf": [
+        {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Revoca A"
+    },
+    "schema_version": {
+      "pattern": "^1\\.\\d+\\.\\d+$",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "session_id": {
+      "anyOf": [
+        {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Session Id"
+    },
+    "session_order": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Session Order"
+    },
+    "vault_id": {
+      "description": "Identidad interna y estable de la bóveda; no es el nombre de un juego ni de una obra.",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,62}$",
+      "title": "Vault Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "revelacion_id",
+    "vault_id",
+    "ambito_id",
+    "elementos",
+    "destinatario",
+    "concedida_por",
+    "fuente",
+    "procedencia",
+    "registrada_en"
+  ],
+  "title": "Revelacion",
+  "type": "object"
+}

@@ -22,6 +22,15 @@ MODELOS = {
     "correction": publicacion.Correction,
     "entity_card": web.EntityCard,
     "graph_view": web.GraphView,
+    # 1.2.0 (B): catálogo, revelaciones, concesiones y decisión de visibilidad.
+    "sesion": publicacion.Sesion,
+    "grupo": publicacion.Grupo,
+    "membresia": publicacion.Membresia,
+    "revelacion": publicacion.Revelacion,
+    "concesion": publicacion.Concesion,
+    "revocacion_concesion": publicacion.RevocacionConcesion,
+    "estado_elemento": web.EstadoElemento,
+    "contexto_lector": web.ContextoLector,
 }
 DESTINO = RAIZ / "esquemas" / "v1"
 
