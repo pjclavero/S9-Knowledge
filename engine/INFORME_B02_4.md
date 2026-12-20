@@ -686,3 +686,21 @@ de la grabación reproduce los cinco lotes grabados de forma exacta):
 | «Blume» entidad | Nombre suelto (uso metalingüístico, MISC) parte del nombre de una persona | No es otra entidad si el NER no lo da como persona |
 
 «de» no era una entidad: era el valor de «Blume — significa → de» (rechazada).
+
+## Ronda 6d/6e — modalidad elegida (ER) y defectos del paso 1
+
+- **ER es la única modalidad** (decisión del organizador, orden §5): una llamada por fragmento
+  con entidades, alias y hechos. Instrucciones `er8`, con un ejemplo de alias. E+R se retiró del
+  motor; la comparación queda en el historial (`e247856e`).
+- **Valor que describe al pariente** (`valor_modifica_al_predicado`, candidato): el valor es un
+  adjetivo de la palabra del predicado («madre Italiana», `p` «madre») o, invertido, el valor es el
+  sustantivo y su adjetivo está en el tramo del hecho («padres nobles», `p` «nobleza», `v`
+  «padres»). No se aplica si el sustantivo es el propio sujeto en aposición o el predicado de una
+  cópula («X, capitán mercenario»).
+- **«llamado X»**: el verbo de denominación no forma parte del alias.
+- **Cargo coordinado con un nombre común sin determinante** («General y suprema cabeza»): no es
+  entidad (`cargo_coordinado_con_nombre_comun`).
+- **Fallo de la Crónica en el paso 1**: no fue un elemento malformado, sino el presupuesto del
+  ejecutor agotado antes de la llamada del segundo fragmento y de la verificación del primero. Ese
+  fragmento se registró como fallido y el otro quedó pendiente sin publicar nada, como está
+  previsto. La incidencia lleva ahora el detalle del fallo de la pasada.
