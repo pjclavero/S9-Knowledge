@@ -68,7 +68,7 @@ def test_entrada_con_ambito_ajeno_se_rechaza():
 
 def test_alcance_en_las_busquedas_y_cache_por_clasificacion():
     class Registro(BusquedaFalsa):
-        def find_contextual(self, vault_id, profile, limit=10, *, alcance=None):
+        def find_contextual(self, vault_id, profile, limit=10, *, alcance):   # obligatorio: el motor lo pasa
             self.alcances.append(("alcance", alcance))
             return []
     b = Registro()
