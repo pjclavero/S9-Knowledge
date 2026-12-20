@@ -47,7 +47,7 @@ Conforme a v1 (preámbulo), los cambios aprobados por el propietario se incorpor
 | REQ-13 | Estados honestos (`pendiente` … `completo_sin_hechos`); ningún documento incompleto se marca como completo; plazo de 2 h por trabajo con continuación. | v1 §5.6 |
 | REQ-14 | Procesar texto, PDF con texto, PDF escaneado, imágenes y dibujos con el mismo contrato, sin inventar información visual. | v1 §1.1, §5.2 |
 | REQ-15 | Una sola plataforma de conocimiento, un motor activo y una vía de despliegue; Graphiti solo tras demostrar su viabilidad en H1. | v1 §2.2, §3.1 |
-| REQ-16 | Instalación definitiva en VM105 con el instalador oficial; acceso externo autenticado por la URL existente. | v1 §3.4, §3.9, §7 P4 |
+| REQ-16 | Instalación definitiva en VM110 con el instalador oficial (VM105 hasta el 19-12-2026); acceso externo autenticado por la URL existente, a través del proxy de VM104. | v1 §3.4, §3.9, §7 P4; ubicación según DO-13 |
 | REQ-17 | Sin copias de seguridad automáticas del proyecto, sin cron ni timers de backup. | v1 §3.7 |
 | REQ-18 | Sin datos, credenciales ni telemetría enviados fuera por defecto; IA local (Ollama en ia-server). | v1 §3.8 |
 | REQ-19 | Infraestructura: sin VMs nuevas, sin cambiar recursos, sin tocar el router ni servicios ajenos. | v1 §3.3, §3.4 |

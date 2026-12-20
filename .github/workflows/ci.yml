@@ -188,7 +188,18 @@ jobs:
           mapfile -t REQ < <(git ls-files '*requirements*.txt' '*requirements*.lock' | grep -v '^legacy/' || true)  # legacy-inerte-permitido: se excluye, no se ejecuta
           if [ "${#REQ[@]}" -eq 0 ]; then echo "No aplicable: aún no hay dependencias declaradas"; exit 0; fi
           python -m pip install pip-audit
-          for f in "${REQ[@]}"; do echo "== $f"; pip-audit -r "$f" --progress-spinner off; done
+          # Excepciones temporales (SD-06): visibles en cada ejecución y con fecha de revisión obligatoria.
+          IGN=()
+          HOY=$(date -u +%F)
+          while read -r id paquete version revisar; do
+            [[ -z "$id" || "$id" == \#* ]] && continue
+            if [[ "$HOY" > "$revisar" ]]; then
+              echo "::error::Excepción $id ($paquete $version) caducada el $revisar: volver a verificar y renovar o retirar (SD-06)"; exit 1
+            fi
+            echo "::warning::Vulnerabilidad conocida exceptuada temporalmente: $id en $paquete $version (revisar antes de $revisar; SD-06)"
+            IGN+=(--ignore-vuln "$id")
+          done < .github/excepciones-vulnerabilidades.txt
+          for f in "${REQ[@]}"; do echo "== $f"; pip-audit -r "$f" --progress-spinner off "${IGN[@]}"; done
 
   # ------------------------------------------------------------ Único check obligatorio
   requerido:
