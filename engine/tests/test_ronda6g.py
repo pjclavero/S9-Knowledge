@@ -169,3 +169,17 @@ def test_valor_con_nombre_de_entidad_en_aposicion_es_el_objeto():
     lote = _lote(texto, [], [("Irene Valdés", "PER"), ("Tomás Ruiz", "PER")], r, arbol)
     [c] = [c for c in lote.claims if c.predicate.label_es == "al servicio de"]
     assert c.object_entity_id is None and c.object_value.original_text == "hijo de Tomás Ruiz"
+
+
+def test_el_antecedente_es_la_mencion_anterior_aunque_haya_una_posterior_mas_cerca():
+    texto = "Irene Valdés nació en la vieja ciudad de Lugarna. Luego mandó la Compañía Blanca. Irene Valdés murió."
+    ch = fragmento(texto)
+    doc = documento_stanza(texto, entidades=[("Irene Valdés", "PER"), ("Lugarna", "LOC"), ("Compañía Blanca", "ORG"),
+                                             ("Irene Valdés", "PER", 1)],
+                           cadenas=[["Irene Valdés", "mandó", ("Irene Valdés", 1)]], verbos={"nació", "mandó", "murió"},
+                           upos=UPOS)
+    ver = VerificadorFalso()
+    lote = ejecutar([ch], GeneradorFalso(E, MANDO), ver, documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    carga, e = _peticion_de(ver, "mandó")
+    assert [carga["citas"][c] for c in e["contexto"]] == ["Irene Valdés nació en la vieja ciudad de Lugarna."]
