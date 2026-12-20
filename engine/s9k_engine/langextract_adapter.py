@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -25,6 +26,7 @@ from enum import StrEnum
 from typing import Any, Iterator, Sequence
 
 import langextract as lx
+from langextract.core import data as lx_data
 from langextract.core import exceptions as lx_exc
 from langextract.core import format_handler as lx_fh
 from langextract.core.base_model import BaseLanguageModel
@@ -61,6 +63,7 @@ class RegistroLlamadas:
     fallos: int = 0
     segundos: float = 0.0
     reutilizadas: int = 0          # respuestas tomadas de la caché (sin llamada)
+    malformadas: int = 0           # elementos quitados de una respuesta por no tener la forma esperada
 
     def uso(self) -> Usage:
         u = Usage()
@@ -204,7 +207,52 @@ class PuenteProveedor(BaseLanguageModel):
             raise RespuestaNoValida(MotivoFallo.error_proveedor, "finish_reason=error")
         if not res.text.strip():
             raise RespuestaNoValida(MotivoFallo.salida_vacia, "texto vacío con finish_reason=stop")
-        return res.text
+        texto, n = sanear_salida(res.text)
+        self.registro.malformadas += n
+        return texto
+
+
+_VALOR_EXTRACCION = (str, int, float)
+_BLOQUE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.S)
+
+
+def sanear_salida(texto: str) -> tuple[str, int]:
+    """Ronda 6c (comparación real: «alias» como lista de objetos dentro de una entidad): un
+    elemento que no tiene la forma de una extracción (texto que no es cadena o número,
+    atributos que no son un objeto) hacía fallar el análisis de LangExtract y se perdía el
+    fragmento entero. Se quita solo ese elemento (o esa clave) y se cuenta. Si la respuesta
+    no es JSON o no hay nada que quitar, se devuelve tal cual."""
+    m = _BLOQUE.search(texto)
+    try:
+        datos = json.loads(m.group(1) if m else texto)
+    except ValueError:
+        return texto, 0
+    lista = datos.get(lx_data.EXTRACTIONS_KEY) if isinstance(datos, dict) else datos
+    if not isinstance(lista, list):
+        return texto, 0
+    n, limpia = 0, []
+    for item in lista:
+        if not isinstance(item, dict):
+            n += 1
+            continue
+        nuevo = {}
+        for k, v in item.items():
+            if k.endswith(SUFIJO_ATRIBUTOS):
+                continue
+            atr = item.get(k + SUFIJO_ATRIBUTOS)
+            if isinstance(v, bool) or not isinstance(v, _VALOR_EXTRACCION) or not isinstance(atr, (dict, type(None))):
+                n += 1
+                continue
+            nuevo[k] = v
+            if atr is not None:
+                nuevo[k + SUFIJO_ATRIBUTOS] = atr
+        if nuevo:
+            limpia.append(nuevo)
+    if not n:
+        return texto, 0
+    cuerpo = json.dumps({**datos, lx_data.EXTRACTIONS_KEY: limpia} if isinstance(datos, dict) else limpia,
+                        ensure_ascii=False)
+    return (texto[:m.start(1)] + cuerpo + texto[m.end(1):] if m else cuerpo), n
 
 
 # ---------------------------------------------------------------- instrucciones

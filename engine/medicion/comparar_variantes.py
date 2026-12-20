@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 import time
+import traceback
 import urllib.request
 from collections import Counter
 from dataclasses import dataclass
@@ -170,9 +171,18 @@ def main(argv=None) -> int:
                                 settings=EngineSettings(max_output_tokens=a.max_salida, max_context_tokens=a.num_ctx))
             motor = MotorIntegrado(ConfiguracionMotor(modalidad_extraccion=v))
             t = time.monotonic()
-            lote = json.loads(motor.process(cs, ctx, analisis_precalculado=analisis[doc]).model_dump_json())
             d = a.salida / v.replace("+", "mas") / doc.split(":")[-1]
             d.mkdir(parents=True, exist_ok=True)
+            try:
+                lote = json.loads(motor.process(cs, ctx, analisis_precalculado=analisis[doc]).model_dump_json())
+            except Exception as e:  # noqa: BLE001 — un documento que falla se registra y se sigue
+                # Las respuestas grabadas se guardan igual: permiten reproducir el fallo sin Qwen.
+                (d / "llamadas.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in reg))
+                (d / "error.txt").write_text(traceback.format_exc())
+                par[v] = {"outcome": "excepcion", "error": f"{type(e).__name__}: {str(e)[:300]}", "llamadas": len(reg),
+                          "pared_s": round(time.monotonic() - t, 1)}
+                agotado = contador.s >= a.max_segundos or contador.tokens >= a.max_tokens
+                continue
             (d / "lote.json").write_text(json.dumps(lote, ensure_ascii=False, indent=1))
             (d / "llamadas.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in reg))
             par[v] = {**resumen_lote(lote, reg), "pared_s": round(time.monotonic() - t, 1)}
@@ -182,7 +192,7 @@ def main(argv=None) -> int:
         print(json.dumps(filas[-1], ensure_ascii=False), flush=True)
         if agotado:
             break
-    completos = [f for f in filas if all(v in f for v in VARIANTES)]
+    completos = [f for f in filas if all(v in f and "error" not in f[v] for v in VARIANTES)]
     tot = {v: {k: sum(f[v][k] for f in completos) for k in ("llamadas", "tokens_entrada", "tokens_salida",
                                                             "segundos_inferencia", "aceptadas", "entidades_aceptadas")}
            for v in VARIANTES}

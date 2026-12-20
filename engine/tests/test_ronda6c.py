@@ -1,0 +1,85 @@
+"""B02.4, ronda 6c: defectos de la comparación corta E+R / ER con Qwen real.
+
+- Un elemento malformado en la respuesta («alias» como lista de objetos dentro de una
+  entidad) tiraba el fragmento entero (`json_invalido`): se quita solo ese elemento.
+- Dos acontecimientos con el mismo disparador en la misma frase producían el mismo
+  identificador y el lote era inválido (`ID_DUPLICADO`): se fusionan.
+- Un gentilicio («alemán», «Italiana») nunca es entidad persona u organización.
+"""
+from __future__ import annotations
+
+import json
+
+from fabricas import GeneradorFalso, VerificadorFalso, documento_stanza, ejecutar, fragmento, resultado
+from test_ronda5 import entidades, sin_violaciones
+
+F = {"f": "+ hecho narrador"}
+
+
+def test_elemento_malformado_se_quita_sin_perder_el_fragmento():
+    from s9k_engine.langextract_adapter import sanear_salida
+    malo = ('```json\n{"extractions": [\n{"entidad":"Irene Valdés","entidad_":{"tipo":"persona"},'
+            '"alias":[{"nombre":"Irina Tal","ta":"apodo"}]},\n'
+            '{"entidad":"Lugarna","entidad_":{"tipo":"lugar"}}]}\n```')
+    limpio, n = sanear_salida(malo)
+    assert n == 1
+    cuerpo = json.loads(limpio.strip().removeprefix("```json").removesuffix("```"))
+    assert cuerpo["extractions"] == [{"entidad": "Irene Valdés", "entidad_": {"tipo": "persona"}},
+                                     {"entidad": "Lugarna", "entidad_": {"tipo": "lugar"}}]
+    bueno = '```json\n{"extractions": [{"entidad":"Lugarna","entidad_":{"tipo":"lugar"}}]}\n```'
+    assert sanear_salida(bueno) == (bueno, 0)          # sin cambios: el texto es el mismo
+    texto = "Irene Valdés nació en Lugarna."
+    ch = fragmento(texto)
+    doc = documento_stanza(texto, entidades=[("Irene Valdés", "PER"), ("Lugarna", "LOC")])
+    gen = GeneradorFalso(lambda req: resultado(malo), [])
+    lote = ejecutar([ch], gen, VerificadorFalso(), documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    assert lote.chunk_ids_processed == [ch.chunk_id]
+    assert lote.metrics.discarded_by_reason.get("extraccion_malformada") == 1
+
+
+def test_dos_acontecimientos_con_el_mismo_disparador_se_fusionan():
+    texto = "En Lugarna murieron Irene Valdés y Tomás Ruiz."
+    ch = fragmento(texto)
+    doc = documento_stanza(texto, entidades=[("Lugarna", "LOC"), ("Irene Valdés", "PER"), ("Tomás Ruiz", "PER")])
+    r = [("evento", "murieron", {"tipo": "muerte", "part": ["Irene Valdés"], "lugar": "Lugarna", **F}),
+         ("evento", "murieron", {"tipo": "muerte", "part": ["Tomás Ruiz"], "lugar": "Lugarna", **F})]
+    lote = ejecutar([ch], GeneradorFalso(entidades(("Lugarna", "lugar"), ("Irene Valdés", "persona"),
+                                                   ("Tomás Ruiz", "persona")), r),
+                    VerificadorFalso(), documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    [ev] = lote.events
+    nombre = {e.entity_id: e.preferred_label for e in lote.entities}
+    assert sorted(nombre[p.entity_id] for p in ev.participants) == ["Irene Valdés", "Tomás Ruiz"]
+    assert lote.metrics.discarded_by_reason.get("acontecimiento_fusionado") == 1
+
+
+GENT = ("Tomás Ruiz nació en Lugarna; su padre fue Alemán, llamado Oto Brand, y su madre Italiana. "
+        "Murió Oto de viejo.")
+# «fue Alemán»: cópula (Stanza da el nombre propio como predicado); «Italiana» adjetivo de «madre».
+ARBOL_GENT = {"fue": ("Alemán", "cop"), "padre": ("Alemán", "nsubj"), ("su", 0): ("padre", "det"),
+              "Italiana": ("madre", "amod"), ("su", 1): ("madre", "det")}
+
+
+def test_gentilicio_y_nombre_suelto_nunca_son_entidades():
+    ch = fragmento(GENT)
+    doc = documento_stanza(GENT, entidades=[("Tomás Ruiz", "PER"), ("Lugarna", "LOC"), ("Alemán", "PER"),
+                                            ("Oto Brand", "PER"), ("Italiana", "LOC"), ("Oto", "PER")],
+                           arbol=ARBOL_GENT, upos={"Italiana": "ADJ", "su": "DET", "y": "CCONJ", "en": "ADP"},
+                           verbos={"nació", "llamado", "Murió"})
+    e = entidades(("Tomás Ruiz", "persona"), ("Lugarna", "lugar"), ("Alemán", "persona"), ("Oto Brand", "persona"),
+                  ("madre Italiana", "persona")) + [
+        ("alias", "llamado Oto Brand", {"nombre": "Alemán", "alias": "Oto Brand", "ta": "apodo"}),
+        ("alias", "su padre fue Alemán, llamado Oto Brand", {"nombre": "Oto Brand", "alias": "Alemán", "ta": "apodo"})]
+    r = [("afirmacion", "su padre fue Alemán", {"s": "Tomás Ruiz", "p": "padre", "o": "Alemán", **F}),
+         ("afirmacion", "su madre Italiana", {"s": "Tomás Ruiz", "p": "madre", "o": "madre Italiana", **F}),
+         ("afirmacion", "Murió", {"s": "Oto", "p": "causa de muerte", "v": "viejo", **F})]
+    lote = ejecutar([ch], GeneradorFalso(e, r), VerificadorFalso(), documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    nombres = sorted(x.preferred_label for x in lote.entities if not x.is_event)
+    assert nombres == ["Lugarna", "Oto Brand", "Tomás Ruiz"], nombres
+    assert lote.claims == []
+    assert not [a.text for x in lote.entities for a in x.aliases]          # «Alemán» no es otro nombre de Oto
+    d = lote.metrics.discarded_by_reason
+    assert d.get("predicado_nominal") and d.get("nombre_comun") and d.get("nombre_parcial_suelto")
+    assert d.get("alias_predicado_nominal") == 1

@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 import time
 from collections import Counter, OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from importlib import metadata
 from typing import Sequence
@@ -227,7 +227,9 @@ def clasificar_tramos(menciones: list[MentionCandidate], palabras: list, exentas
             m.no_entidad = "palabra_funcional"
         elif "ner" not in m.origen and len(partes) >= 2 and sum(1 for x in partes if x[:1].isupper()) >= 2:
             m.no_entidad = "tramo_coordinado"
-        elif "le_alias" in m.origen:
+        elif "le_alias" in m.origen and not any(p.copula for p in pal):
+            # Ronda 6c: un alias puede ser un adjetivo o una descripción («el Viejo»), pero no el
+            # predicado de una cópula («su padre fue Alemán, llamado…»): eso es un atributo.
             continue
         elif "," in m.texto or ";" in m.texto or len(m.texto.split()) > 8 or any(u in _VERBALES for u in upos):
             m.no_entidad = "descripcion_no_entidad"
@@ -241,8 +243,10 @@ def clasificar_tramos(menciones: list[MentionCandidate], palabras: list, exentas
             m.no_entidad = "cargo_o_nombre_comun"
         elif len(pal) == 1 and upos[0] == "PROPN" and _parte_de_nombre(pal[0], palabras):
             m.no_entidad = "nombre_parcial"
-        elif (m.clave not in exentas and "ner" not in m.origen and len(contenido) == 1 and contenido[0].upos != "PROPN"
+        elif (m.clave not in exentas and "ner" not in m.origen and contenido
+              and all(p.upos != "PROPN" for p in contenido)
               and m.texto[contenido[0].inicio - m.inicio:][:1].islower()):
+            # Ronda 6c: también con varias palabras sin nombre propio («madre Italiana»).
             m.no_entidad = "nombre_comun"
     validas = [m for m in menciones if not m.no_entidad and not m.pronominal and m.origen & nominal]
     for m in menciones:
@@ -267,6 +271,20 @@ def clasificar_tramos(menciones: list[MentionCandidate], palabras: list, exentas
                 m.no_entidad = "nombre_parcial_anidado"
                 contenedor[m.clave] = n.clave
                 break
+    # Ronda 6c («Blume», «Federico», «Ricardo» sueltos junto a «Rutger Blume», «Emperador Federico»,
+    # «Ricardo de Flor»): un nombre propio de una palabra que es parte del nombre completo de una
+    # persona mencionada en el mismo fragmento no es otra entidad. No se resuelve a esa persona
+    # (puede haber dos con el mismo nombre de pila): el extremo queda sin resolver.
+    personas = [n for n in validas if not n.no_entidad and len(n.texto.split()) > 1
+                and (n.tipo_ner == "PER" or normalizar(n.tipo_le or "") == "persona")]
+    for m in menciones:
+        if m.no_entidad or m.pronominal or not (m.origen & nominal) or "le_alias" in m.origen:
+            continue
+        pal = [p for p in palabras if m.inicio <= p.inicio and p.fin <= m.fin and p.upos not in _FUNCIONALES]
+        if len(pal) != 1 or pal[0].upos != "PROPN" or len(m.texto.split()) != 1:
+            continue
+        if any(m.texto in n.texto.split() and not (n.inicio <= m.inicio and m.fin <= n.fin) for n in personas):
+            m.no_entidad = "nombre_parcial_suelto"
     return contenedor
 
 
@@ -494,9 +512,11 @@ class _Ejecucion:
                                cache=self.m.respuestas, ambito=self.ambito)
 
     def pasada(self, etapa: str, ch: SourceChunk, contexto: str | None):
-        antes = self.reg.reutilizadas
+        antes, malformadas = self.reg.reutilizadas, self.reg.malformadas
         r = ejecutar_pasada(etapa, ch.text, self.puente(ch), contexto=contexto,
                             max_char_buffer=self.m.config.max_char_buffer)
+        if self.reg.malformadas > malformadas:
+            self.descartes["extraccion_malformada"] += self.reg.malformadas - malformadas
         self.diag["llamadas"][etapa] += r.llamadas
         self.diag["respuestas_reutilizadas"][etapa] += self.reg.reutilizadas - antes
         return r
@@ -863,6 +883,13 @@ class _Ejecucion:
         for m in self.menciones.values():
             if m.no_entidad:
                 self.descartes[m.no_entidad] += 1
+        # Ronda 6c («su padre fue Alemán, llamado Ricardo…» como alias «Alemán» de Ricardo): el
+        # predicado de una cópula es un atributo, nunca otro nombre de la entidad.
+        antes = len(self.alias)
+        self.alias = [a for a in self.alias if "predicado_nominal" not in
+                      {getattr(self.menciones.get(k), "no_entidad", None) for k in (a.nombre, a.alias)}]
+        if len(self.alias) != antes:
+            self.descartes["alias_predicado_nominal"] += antes - len(self.alias)
         grupos, descartadas = construir_grupos(list(self.menciones.values()), self.cadenas, self.alias)
         self.cadenas_descartadas = descartadas
         if descartadas:
@@ -1164,7 +1191,7 @@ class _Ejecucion:
 
         borr_claims: list[tuple[cl.Borrador, dict]] = []
         borr_eventos: list[tuple[cl.Borrador, dict]] = []
-        for b in self.borradores:
+        for b in self.fusionar_eventos(self.borradores):
             ch = self.por_id[b.chunk_id]
             ev = self.evidencia(ch, b.inicio, b.fin)
             if b.clase == "evento":
@@ -1535,6 +1562,9 @@ class _Ejecucion:
             pred = Etiqueta(code=f"participa_como_{etiqueta_rol.code}"[:64].rstrip("_"),
                             label_es=f"participa como {etiqueta_rol.label_es}", is_new=True)
             cid = derive_id("clm", self.vault, "participa", event_id, pid, etiqueta_rol.code)
+            if any(c.claim_id == cid for c in claims):
+                self.descartes["participante_repetido"] += 1
+                continue
             claims.append(Claim(claim_id=cid, subject_id=pid, predicate=pred, predicate_original=b.texto_ext or b.cita,
                                 object_entity_id=event_id, polarity=pol, modality=mod,
                                 attribution=Attribution(kind=atr, verb_es=verbo), evidence_ids=[ev],
@@ -1558,6 +1588,33 @@ class _Ejecucion:
         etiqueta = f"{tipo.label_es} ({', '.join(nombres) if nombres else (b.texto_ext or tipo.label_es)})"
         return dict(event_id=event_id, tipo=tipo, ev=ev, participantes=participantes, claims=claims, etiqueta=etiqueta,
                     lugar=lugar, tiempo=t, extremos=extremos, texto=texto, bloqueo=bloqueo)
+
+    def fusionar_eventos(self, borradores: list[cl.Borrador]) -> list[cl.Borrador]:
+        """Ronda 6c (comparación real, ID_DUPLICADO): dos acontecimientos con el mismo disparador en
+        la misma frase («murieron X e Y» como dos muertes) tienen el mismo identificador. Son un
+        acontecimiento: se fusionan sus participantes. Si el modelo les dio otro tipo u otra
+        factualidad, el acontecimiento fusionado queda pendiente."""
+        out: list[cl.Borrador] = []
+        por_clave: dict[tuple, cl.Borrador] = {}
+        for b in borradores:
+            if b.clase != "evento":
+                out.append(b)
+                continue
+            tipo = (cl.etiqueta(atributo(b.ex, "tipo_es")) or Etiqueta(code="acontecimiento", label_es="x")).code
+            clave = (b.chunk_id, b.inicio, b.fin) + ((b.ext_inicio, b.ext_fin) if b.ext_inicio is not None else (tipo,))
+            p = por_clave.get(clave)
+            if p is None:
+                por_clave[clave] = p = replace(b, participantes=list(b.participantes))
+                out.append(p)
+                continue
+            self.descartes["acontecimiento_fusionado"] += 1
+            ya = {(r, e.literal) for r, e in p.participantes}
+            p.participantes += [(r, e) for r, e in b.participantes if (r, e.literal) not in ya]
+            p.lugar = p.lugar or b.lugar
+            tipo_p = (cl.etiqueta(atributo(p.ex, "tipo_es")) or Etiqueta(code="acontecimiento", label_es="x")).code
+            if tipo_p != tipo or cl.factualidad(p.ex)[:3] != cl.factualidad(b.ex)[:3]:
+                p.bloqueo = p.bloqueo or "acontecimiento_fusionado_distinto"
+        return out
 
     def valor_con_copula(self, b: cl.Borrador, valor: str) -> bool:
         """Ronda 6 («las caballerías… constituyen nobleza» extraída como «es nobleza»): el «ser» del
@@ -1710,7 +1767,7 @@ class _Ejecucion:
             restantes = validar_lote(lote, self.por_id)
             if restantes:
                 raise RuntimeError("lote inválido incluso sin aceptaciones: " +
-                                   "; ".join(f"{v.code}@{v.path}" for v in restantes))
+                                   "; ".join(f"{v.code}@{v.path}: {v.message_es}" for v in restantes))
         return lote
 
 
