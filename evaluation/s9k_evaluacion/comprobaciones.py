@@ -8,10 +8,12 @@ oculte por haber invalidado el lote. CA-07 (tiempo), CA-08 (web) y CA-09
 """
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter, defaultdict
 from typing import Any, Iterable, Mapping
 
+from s9k_contrato.comun import calificador_canonico, tiempo_canonico
 from s9k_contrato.conocimiento import BatchOutcome, KnowledgeBatch, es_publicable
 from s9k_contrato.ids import ID_PATTERN, vault_de
 
@@ -64,6 +66,16 @@ def _ids(valor: Any) -> Iterable[str]:
     elif isinstance(valor, list):
         for v in valor:
             yield from _ids(v)
+
+
+def _identidad_v12(c) -> str | None:
+    """Campos 1.2.0 que la clave lógica v2 usa y la clave 1.0.0 de CA-05 no tenía (forma canónica del
+    contrato). None si la afirmación no usa ninguno: la clave de CA-05 queda como en 1.0.0."""
+    st = c.attribution.stance if c.attribution is not None else None
+    if c.vigencia is None and not c.qualifiers and st is None:
+        return None
+    return json.dumps({"vig": tiempo_canonico(c.vigencia), "q": sorted(map(calificador_canonico, c.qualifiers)),
+                       "st": None if st is None else st.value}, sort_keys=True, ensure_ascii=False)
 
 
 def _estado(n: int, pendiente: bool = False) -> str:
@@ -150,8 +162,12 @@ def condiciones(golds: Mapping, preds: Mapping, lotes: list[KnowledgeBatch], asi
         for c in b.claims:
             if c.claim_id in ids_pub:
                 obj = c.object_entity_id or norm(c.object_value.original_text)
-                claves[(c.subject_id, c.predicate.code, obj, c.polarity.value, c.modality.value,
-                        c.attribution.kind.value if c.attribution else None)] += 1
+                k = (c.subject_id, c.predicate.code, obj, c.polarity.value, c.modality.value,
+                     c.attribution.kind.value if c.attribution else None)
+                # 1.2.0: vigencia, calificadores y postura distinguen afirmaciones (clave lógica v2).
+                # Sin ellos la clave es la de 1.0.0.
+                v12 = _identidad_v12(c)
+                claves[k + (v12,) if v12 else k] += 1
         for k, n in claves.items():
             if n > 1:
                 ca05.append({"lote": b.batch_id, "tipo": "afirmacion_repetida", "clave": list(map(str, k)), "n": n})
@@ -180,7 +196,8 @@ def condiciones(golds: Mapping, preds: Mapping, lotes: list[KnowledgeBatch], asi
                 if d is not None and es_publicable(d.decision):
                     ca05.append({"boveda": v, "tipo": "misma_entidad_del_gold", "id": err["id"], "gold": err["gold"]})
         for err in cuenta.get("relaciones", {}).get("errores", []) + cuenta.get("atributos", {}).get("errores", []):
-            if err["error"] in ("relacion_duplicada", "atributo_duplicado"):
+            # 1.2.0: un defecto de canonización o un fallo de clave publican el mismo hecho dos veces.
+            if err["error"] in ("relacion_duplicada", "atributo_duplicado", "defecto_canonizacion_motor", "fallo_clave"):
                 d = p.claims.get(err["id"])
                 if d is not None and es_publicable(d.decision):
                     ca05.append({"boveda": v, "tipo": "mismo_hecho_del_gold", "id": err["id"]})

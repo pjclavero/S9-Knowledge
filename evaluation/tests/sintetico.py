@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 from datetime import datetime, timezone
+from pathlib import Path
 
 from s9k_contrato.conocimiento import KnowledgeBatch
 from s9k_contrato.fuente import SourceChunk
-from s9k_contrato.ids import config_id, derive_id
+from s9k_contrato.ids import ambito_raiz, config_id, derive_id
 
 AHORA = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
 
@@ -24,6 +26,16 @@ TEXTO_A = (
     "Tras la fundación, Luis Ruiz se incorporó a la cooperativa."
 )
 TEXTO_B = "Elena Soto dirige el museo de Robledo desde hace años."
+# Contrato 1.2.0: vigencias, calificadores, postura y rumor (texto inventado y neutro).
+TEXTO_C = (
+    "Ana Gil fue alcaldesa de Robles de 1990 a 1995 y de 2001 a 2004. "
+    "Ana Gil es tesorera interina de la cofradía en Robles y tesorera de la cofradía en Sauce. "
+    "Pedro Vela cree que Ana Gil es hermana de Luz Gil, aunque no lo es. "
+    "Se rumorea que Ana Gil es hermana de Luz Gil. "
+    "Ana Gil trabaja en el molino y es socia del molino."
+)
+#: Lotes congelados del contrato 1.1.0 (regresión del comparador).
+DATOS_1_1_0 = Path(__file__).resolve().parents[2] / "contracts" / "tests" / "datos" / "v1_1_0"
 
 
 def sha(texto: str) -> str:
@@ -55,10 +67,18 @@ def _ent(t, id_, nombre, tipo, menciones, alias=(), homonimos=()):
             "peso": "obligatorio", "evidencia": _evid(t, menciones[0][0]), "pendientes": []}
 
 
-def _rel(t, s, p, o, cita, equivalentes=(), polaridad="afirmativa", simetrica=False):
+def _rel(t, s, p, o, cita, equivalentes=(), polaridad="afirmativa", simetrica=False, modalidad="afirmada",
+         atribucion=None, **v12):
+    """`v12`: campos opcionales del gold para el contrato 1.2.0 (vigencia, calificadores, postura)."""
     return {"sujeto": s, "predicado": p, "equivalentes": list(equivalentes), "objeto": o, "valor": None,
-            "polaridad": polaridad, "modalidad": "afirmada", "atribucion": None, "tiempo": None,
-            "simetrica": simetrica, "peso": "obligatorio", "evidencia": _evid(t, cita), "pendientes": []}
+            "polaridad": polaridad, "modalidad": modalidad, "atribucion": atribucion, "tiempo": None,
+            "simetrica": simetrica, "peso": "obligatorio", "evidencia": _evid(t, cita), "pendientes": [], **v12}
+
+
+def vig(ini: str, fin: str) -> dict:
+    """Vigencia explícita gregoriana «de <ini> a <fin>» (TemporalValue del contrato)."""
+    return {"precision": "intervalo", "calendar": "gregoriano", "calendar_kind": "gregoriano",
+            "start": ini, "end": fin, "original_text": f"de {ini} a {fin}"}
 
 
 def gold_a() -> dict:
@@ -134,6 +154,98 @@ def gold_b() -> dict:
     }
 
 
+def gold_c() -> dict:
+    """Gold 1.2.0 sobre TEXTO_C. El orden de las relaciones importa para la colisión de clave (socia antes
+    que trabaja: un código de predicado compartido alinea con ambas)."""
+    t = TEXTO_C
+    cofr = "Ana Gil es tesorera interina de la cofradía en Robles y tesorera de la cofradía en Sauce"
+    return {
+        "formato": "s9k-gold/1", "vault_id": "boveda-prueba", "particion": "calibracion", "ambito": "novela",
+        "idioma": "es", "version_gold": "sintetico-1.2",
+        "procedencia": {"anotador": {"tipo": "humano", "id": "caso-sintetico"}, "revisiones": []},
+        "documentos": [{
+            "documento": "doc-c.txt", "sha256": sha(t), "modalidad": "texto",
+            "fragmento": {"inicio": 0, "fin": len(t), "paginas": None, "exhaustivo": True, "muestreo": None},
+            "entidades": [
+                _ent(t, "ana", "Ana Gil", "Persona", [("Ana Gil", 0), ("Ana Gil", 1)]),
+                _ent(t, "luz", "Luz Gil", "Persona", [("Luz Gil", 0)]),
+                _ent(t, "pedro", "Pedro Vela", "Persona", [("Pedro Vela", 0)]),
+                _ent(t, "robles", "Robles", "Lugar", [("Robles", 0)]),
+                _ent(t, "sauce", "Sauce", "Lugar", [("Sauce", 0)]),
+                _ent(t, "cofradia", "cofradía", "Organización", [("cofradía", 0)]),
+                _ent(t, "molino", "molino", "Lugar", [("molino", 0)]),
+            ],
+            "relaciones": [
+                _rel(t, "ana", "es alcaldesa de", "robles", "Ana Gil fue alcaldesa de Robles", ["fue alcaldesa de"],
+                     vigencia=vig("1990", "1995")),
+                _rel(t, "ana", "es alcaldesa de", "robles", "Ana Gil fue alcaldesa de Robles", ["fue alcaldesa de"],
+                     vigencia=vig("2001", "2004")),
+                _rel(t, "ana", "es tesorera de", "cofradia", cofr,
+                     calificadores=[{"code": "lugar", "entity_id": "robles"}, {"code": "caracter", "valor": "interina"}]),
+                _rel(t, "ana", "es tesorera de", "cofradia", cofr, calificadores=[{"code": "lugar", "entity_id": "sauce"}]),
+                _rel(t, "ana", "es hermana de", "luz", "Pedro Vela cree que Ana Gil es hermana de Luz Gil",
+                     modalidad="atribuida", atribucion={"tipo": "personaje", "hablante": "pedro"}, postura="cree"),
+                _rel(t, "ana", "es hermana de", "luz", "Se rumorea que Ana Gil es hermana de Luz Gil",
+                     modalidad="atribuida", atribucion={"tipo": "rumor"}, postura="rumorea"),
+                _rel(t, "ana", "es socia de", "molino", "es socia del molino"),
+                _rel(t, "ana", "trabaja en", "molino", "Ana Gil trabaja en el molino", ["está empleada en"]),
+            ],
+            "atributos": [], "eventos": [], "cronologia": [],
+            "negativos": [{"tipo": "negacion", "descripcion": "Ana no es hermana de Luz",
+                           "salida_erronea": ["ana", "es hermana de", "luz"], "pendientes": []}],
+        }],
+    }
+
+
+def gold_ejemplo_1_1_0() -> dict:
+    """Gold sintético para el lote congelado `knowledge_batch_basico.json` del contrato 1.1.0."""
+    t = texto_ejemplo_1_1_0()
+    return {
+        "formato": "s9k-gold/1", "vault_id": "boveda-ejemplo", "particion": "calibracion", "ambito": "novela",
+        "idioma": "es", "procedencia": {"anotador": {"tipo": "humano", "id": "caso-sintetico"}, "revisiones": []},
+        "documentos": [{
+            "documento": "ejemplo.txt", "sha256": sha(t), "modalidad": "texto",
+            "fragmento": {"inicio": 0, "fin": len(t), "paginas": None, "exhaustivo": True, "muestreo": None},
+            "entidades": [_ent(t, "clara", "Clara", "Persona", [("Clara", 0)]),
+                          _ent(t, "consejo", "consejo", "Organización", [("consejo", 0)]),
+                          _ent(t, "bruma", "Bruma", "Lugar", [("Bruma", 0)]),
+                          _ent(t, "tomas", "Tomás", "Persona", [("Tomás", 0)])],
+            "relaciones": [
+                _rel(t, "clara", "abandona", "consejo", "Clara dejó el consejo", ["deja"]),
+                _rel(t, "clara", "se traslada a", "bruma", "Clara dejó el consejo para instalarse en Bruma"),
+                _rel(t, "clara", "es miembro de", "consejo", "ella nunca fue consejera.", polaridad="negativa",
+                     modalidad="atribuida"),
+                _rel(t, "tomas", "conoce a", "clara", "Según Tomás, ella"),
+            ],
+            "atributos": [{"sujeto": "clara", "atributo": "cargo", "valor": "consejera", "unidad": None,
+                           "peso": "obligatorio", "evidencia": _evid(t, "consejera"), "pendientes": []}],
+            "eventos": [{"id": "abandono", "descripcion": "abandono del consejo por Clara",
+                         "participantes": ["clara", "consejo"], "lugar": None, "tiempo": "1643",
+                         "tiempo_normalizado": "1643", "peso": "obligatorio",
+                         "evidencia": _evid(t, "En 1643, Clara dejó el consejo"), "pendientes": []}],
+            "cronologia": [],
+            "negativos": [{"tipo": "negacion", "descripcion": "Clara no se traslada al consejo",
+                           "salida_erronea": ["clara", "se traslada a", "consejo"], "pendientes": []}],
+        }],
+    }
+
+
+def _json_1_1_0(nombre: str) -> dict:
+    return json.loads((DATOS_1_1_0 / nombre).read_text(encoding="utf-8"))
+
+
+def texto_ejemplo_1_1_0() -> str:
+    return _json_1_1_0("source_chunk_texto.json")["text"]
+
+
+def lote_ejemplo_1_1_0() -> KnowledgeBatch:
+    return KnowledgeBatch.model_validate(_json_1_1_0("knowledge_batch_basico.json"))
+
+
+def chunk_ejemplo_1_1_0() -> SourceChunk:
+    return SourceChunk.model_validate(_json_1_1_0("source_chunk_texto.json"))
+
+
 # --------------------------------------------------------------------------- lotes
 def _decision(auto=True, status="sustentado"):
     if status == "sustentado":
@@ -185,7 +297,8 @@ class Lote:
         return eid
 
     def afirmacion(self, clave, s, codigo, etiqueta, o=None, cita=None, valor=None, polaridad="afirmativa",
-                   auto=True, status="sustentado", evidencias=None):
+                   auto=True, status="sustentado", evidencias=None, **v12):
+        """`v12`: campos 1.2.0 de la afirmación (vigencia, qualifiers, attribution) tal cual el contrato."""
         cid = self.id("clm", clave)
         ev = evidencias if evidencias is not None else ([self.evidencia(cita)] if cita else [])
         c = {"claim_id": cid, "subject_id": self.id("ent", s),
@@ -195,6 +308,7 @@ class Lote:
             c["object_entity_id"] = self.id("ent", o)
         else:
             c["object_value"] = valor
+        c.update(v12)
         self.d["claims"].append(c)
         return cid
 
@@ -216,9 +330,12 @@ class Lote:
         self.d["events"].append(e)
         return vid
 
-    def datos(self, outcome="completo") -> dict:
+    def datos(self, outcome="completo", schema_version="1.0.0", ambito=None, lote="b") -> dict:
+        """`ambito`: AmbitoRef del contrato 1.2.0 (dict) o None (raíz de la bóveda)."""
         d = copy.deepcopy(self.d)
-        return {"schema_version": "1.0.0", "batch_id": derive_id("bat", self.vault, "b"),
+        if ambito is not None:
+            d["ambito"] = ambito
+        return {"schema_version": schema_version, "batch_id": derive_id("bat", self.vault, lote),
                 "vault_id": self.vault, "run_id": derive_id("run", self.vault, "r"),
                 "job_id": derive_id("job", self.vault, "j"), "config_snapshot_id": config_id("prueba"),
                 "engine": {"name": "motor-sintetico", "version": "0",
@@ -278,3 +395,47 @@ def lote_correcto(omitir: frozenset[str] = frozenset()) -> Lote:
              tiempo={"precision": "relativa", "original_text": "Tras la fundación", "relative_to_id": fund,
                      "relation": "despues"})
     return L
+
+
+def ambito_partida(vault: str = "boveda-prueba") -> dict:
+    """AmbitoRef de una partida colgada de la raíz de la bóveda."""
+    return {"ambito_id": derive_id("amb", vault, "partida-1"), "nivel": "partida", "cadena": [ambito_raiz(vault)]}
+
+
+def lote_c(omitir: frozenset[str] = frozenset()) -> Lote:
+    """Lote que reproduce exactamente gold_c(). `omitir` quita afirmaciones por clave."""
+    t = TEXTO_C
+    L = Lote(texto=t, nombre="doc-c.txt")
+    L.entidad("ana", "Ana Gil", "persona", [("Ana Gil", 0), ("Ana Gil", 1)])
+    for clave, et, tipo in (("luz", "Luz Gil", "persona"), ("pedro", "Pedro Vela", "persona"),
+                            ("robles", "Robles", "lugar"), ("sauce", "Sauce", "lugar"),
+                            ("molino", "molino", "lugar")):
+        L.entidad(clave, et, tipo, [(et, 0)])
+    L.entidad("cofradia", "cofradía", "organizacion", [("cofradía", 0)], tipo_label="organización")
+    cofr = "Ana Gil es tesorera interina de la cofradía en Robles y tesorera de la cofradía en Sauce"
+    afs = {
+        "alc1": ("es_alcaldesa_de", "es alcaldesa de", "robles", "Ana Gil fue alcaldesa de Robles",
+                 {"vigencia": vig("1990", "1995")}),
+        "alc2": ("es_alcaldesa_de", "es alcaldesa de", "robles", "Ana Gil fue alcaldesa de Robles",
+                 {"vigencia": vig("2001", "2004")}),
+        "tes1": ("es_tesorera_de", "es tesorera de", "cofradia", cofr, {"qualifiers": [
+            calificador("lugar", L.id("ent", "robles")), calificador("caracter", valor="interina")]}),
+        "tes2": ("es_tesorera_de", "es tesorera de", "cofradia", cofr,
+                 {"qualifiers": [calificador("lugar", L.id("ent", "sauce"))]}),
+        "cree": ("es_hermana_de", "es hermana de", "luz", "Pedro Vela cree que Ana Gil es hermana de Luz Gil",
+                 {"attribution": {"kind": "personaje", "speaker_entity_id": L.id("ent", "pedro"), "stance": "cree"}}),
+        "rumor": ("es_hermana_de", "es hermana de", "luz", "Se rumorea que Ana Gil es hermana de Luz Gil",
+                  {"attribution": {"kind": "rumor", "stance": "rumorea"}}),
+        "socia": ("es_socia_de", "es socia de", "molino", "es socia del molino", {}),
+        "trabaja": ("trabaja_en", "trabaja en", "molino", "Ana Gil trabaja en el molino", {}),
+    }
+    for clave, (cod, et, o, cita, extra) in afs.items():
+        if clave not in omitir:
+            L.afirmacion(clave, "ana", cod, et, o=o, cita=cita, **extra)
+    return L
+
+
+def calificador(code: str, entity_id: str | None = None, valor: str | None = None) -> dict:
+    if entity_id is not None:
+        return {"code": code, "label_es": code, "entity_id": entity_id}
+    return {"code": code, "label_es": code, "value": {"kind": "texto", "original_text": valor}}

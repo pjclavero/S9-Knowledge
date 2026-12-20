@@ -6,6 +6,12 @@ PLAN_DE_PRUEBAS §4.1 que el índice aplica:
 - Solo cuentan para recobrado los fragmentos con `exhaustivo: true`.
 - Un elemento `menor` no cuenta como FN, pero sí como TP si aparece.
 - Una relación sin objeto-entidad y con `valor` se trata como atributo.
+
+Campos OPCIONALES del contrato 1.2.0 (relaciones y atributos): `vigencia`
+(TemporalValue con `original_text`), `calificadores` (`{code, entity_id|valor}`),
+`postura` y `atribucion` estructurada (`{tipo, hablante}`, con `rumor`). Un gold
+sin ellos se indexa exactamente como antes: mismas claves internas, misma
+factualidad. Ver COMPARADOR.md («Versiones»).
 """
 from __future__ import annotations
 
@@ -14,6 +20,8 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
+
+from s9k_contrato.comun import Calificador, TemporalValue, TypedValue, calificador_canonico, tiempo_canonico
 
 from .normalizacion import INVERSA, norm
 
@@ -76,6 +84,10 @@ class GRelacion:
     obligatorio: bool
     en_alcance: bool
     evidencias: list[tuple[str, int | None, int | None]]
+    # Contrato 1.2.0 (opcionales; None = el gold no lo anota y no se comprueba).
+    vigencia: TemporalValue | None = None
+    calificadores: list[Calificador] | None = None
+    postura: str | None = None
 
 
 @dataclass
@@ -87,6 +99,10 @@ class GAtributo:
     unidad: str | None
     obligatorio: bool
     en_alcance: bool
+    # Contrato 1.2.0 (opcionales; None = el gold no lo anota y no se comprueba).
+    vigencia: TemporalValue | None = None
+    calificadores: list[Calificador] | None = None
+    postura: str | None = None
 
 
 @dataclass
@@ -131,10 +147,64 @@ class GoldBoveda:
         return any(f.sha == sha and f.exhaustivo and f.contiene(pos) for f in self.fragmentos)
 
 
-def _factual(modalidad: str | None) -> bool | None:
+#: Tipos de atribución cuyo contenido no es un hecho establecido (1.2.0 añade `rumor`).
+ATRIBUCION_NO_FACTUAL = frozenset({"personaje", "fuente", "rumor"})
+
+
+def _atribucion_tipo(r: dict) -> str | None:
+    """Tipo de una atribución estructurada (1.2.0); el texto libre de v1 no se interpreta."""
+    a = r.get("atribucion")
+    return a.get("tipo") if isinstance(a, dict) else None
+
+
+def _factual(modalidad: str | None, r: dict | None = None) -> bool | None:
+    """Hecho establecido. Sin campos 1.2.0, la regla v1 (solo `modalidad`). Una atribución a personaje,
+    fuente o rumor, o una postura distinta de `afirma`, nunca es un hecho establecido."""
+    r = r or {}
+    if _atribucion_tipo(r) in ATRIBUCION_NO_FACTUAL or r.get("postura") not in (None, "afirma"):
+        return False
     if modalidad is None:
         return None
     return modalidad == "afirmada"
+
+
+def _vigencia(r: dict) -> TemporalValue | None:
+    v = r.get("vigencia")
+    return None if v is None else TemporalValue.model_validate(v)
+
+
+def _calificadores(r: dict) -> list[Calificador] | None:
+    """Calificadores del gold como `Calificador` del contrato (para `calificador_canonico`).
+
+    `entity_id` es un id de entidad DEL GOLD (no un ObjId del contrato): se construye sin validar,
+    y el comparador traduce el del lote a su pareja del gold antes de canonizar."""
+    qs = r.get("calificadores")
+    if qs is None:
+        return None
+    out = []
+    for q in qs:
+        valor = None
+        if "valor" in q:
+            v = q["valor"]
+            if q.get("unidad"):
+                valor = TypedValue(kind="cantidad", original_text=str(v), number=float(v), unit=q["unidad"])
+            elif isinstance(v, (int, float)) and not isinstance(v, bool):
+                valor = TypedValue(kind="numero", original_text=str(v), number=float(v))
+            else:
+                valor = TypedValue(kind="texto", original_text=str(v))
+        out.append(Calificador.model_construct(code=q["code"], label_es=q["code"],
+                                               entity_id=q.get("entity_id"), value=valor))
+    return out
+
+
+def _sufijo_v12(r: dict) -> str:
+    """Parte 1.2.0 de la clave interna: vacía si el gold no anota ningún campo nuevo (clave v1 intacta)."""
+    if all(r.get(k) is None for k in ("vigencia", "calificadores", "postura")) and _atribucion_tipo(r) is None:
+        return ""
+    material = {"vig": tiempo_canonico(_vigencia(r)),
+                "q": None if r.get("calificadores") is None else sorted(map(calificador_canonico, _calificadores(r))),
+                "st": r.get("postura"), "at": _atribucion_tipo(r)}
+    return "|" + json.dumps(material, sort_keys=True, ensure_ascii=False)
 
 
 def _span(ev: dict | None, sha: str) -> tuple[str, int | None, int | None]:
@@ -184,9 +254,10 @@ def indexar(gold: dict, sha_gold: str | None = None) -> GoldBoveda:
         for r in d["relaciones"]:
             if r.get("objeto") is None or r.get("valor") is not None:
                 # Relación con valor literal: se evalúa como atributo.
-                clave = f"A|{r['sujeto']}|{norm(r['predicado'])}|{norm(str(r.get('valor')))}"
+                clave = f"A|{r['sujeto']}|{norm(r['predicado'])}|{norm(str(r.get('valor')))}" + _sufijo_v12(r)
                 a = atrs.setdefault(clave, GAtributo(clave, r["sujeto"], r["predicado"], r.get("valor"),
-                                                     r.get("unidad"), False, False))
+                                                     r.get("unidad"), False, False, _vigencia(r),
+                                                     _calificadores(r), r.get("postura")))
                 a.obligatorio |= r["peso"] == "obligatorio"
                 a.en_alcance |= alc
                 continue
@@ -195,12 +266,13 @@ def indexar(gold: dict, sha_gold: str | None = None) -> GoldBoveda:
             for q in r.get("equivalentes") or []:
                 (inversos if q.endswith(INVERSA) else directos).add(norm(q.removesuffix(INVERSA)))
             pol = r.get("polaridad")
-            clave = f"R|{r['sujeto']}|{norm(r['predicado'])}|{r['objeto']}|{pol}"
+            clave = f"R|{r['sujeto']}|{norm(r['predicado'])}|{r['objeto']}|{pol}" + _sufijo_v12(r)
             g = rels.get(clave)
             if g is None:
                 rels[clave] = GRelacion(clave, r["sujeto"], r["objeto"], r["predicado"], directos - {""}, inversos - {""},
-                                        pol, _factual(r.get("modalidad")), r.get("simetrica") is True,
-                                        r["peso"] == "obligatorio", alc, [_span(r.get("evidencia"), sha)])
+                                        pol, _factual(r.get("modalidad"), r), r.get("simetrica") is True,
+                                        r["peso"] == "obligatorio", alc, [_span(r.get("evidencia"), sha)],
+                                        _vigencia(r), _calificadores(r), r.get("postura"))
             else:
                 g.predicados |= directos
                 g.inversos |= inversos
@@ -209,9 +281,9 @@ def indexar(gold: dict, sha_gold: str | None = None) -> GoldBoveda:
                 g.evidencias.append(_span(r.get("evidencia"), sha))
 
         for a in d["atributos"]:
-            clave = f"A|{a['sujeto']}|{norm(a['atributo'])}|{norm(str(a['valor']))}"
+            clave = f"A|{a['sujeto']}|{norm(a['atributo'])}|{norm(str(a['valor']))}" + _sufijo_v12(a)
             g = atrs.setdefault(clave, GAtributo(clave, a["sujeto"], a["atributo"], a["valor"], a.get("unidad"),
-                                                 False, False))
+                                                 False, False, _vigencia(a), _calificadores(a), a.get("postura")))
             g.obligatorio |= a["peso"] == "obligatorio"
             g.en_alcance |= alc
 

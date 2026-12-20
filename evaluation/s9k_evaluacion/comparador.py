@@ -16,6 +16,16 @@ Reglas que aplica (todas deterministas salvo el juez, que queda registrado):
 - Solo los fragmentos `exhaustivo: true` cuentan para recobrado; lo que cae
   fuera se informa como «fuera de alcance», sin TP ni FP.
 - E4 en H1 = objetos `es_publicable` de lotes sin violaciones de `validar_lote`.
+
+Contrato 1.2.0 (COMPARADOR.md, «Versiones»): vigencia (`periodos_comparables`),
+calificadores (`calificador_canonico`, sin orden) y postura cuentan cuando el gold
+los anota; un rumor o una postura distinta de `afirma` no son hechos. Dos
+afirmaciones alineadas con el mismo gold se clasifican con la clave lógica del
+contrato (`clave_logica_afirmacion`, nunca reimplementada): duplicado, defecto
+de canonización del motor, fallo de clave, subsunción temporal u otro ámbito.
+Dos afirmaciones alineadas con golds distintos y la misma clave son una
+colisión de clave (debe ser 0). Un lote 1.1.0 sin campos nuevos da las mismas
+cifras que el comparador 1.0.0.
 """
 from __future__ import annotations
 
@@ -25,6 +35,8 @@ from dataclasses import dataclass, field
 from itertools import combinations
 from typing import Any, Iterable, Mapping
 
+from s9k_contrato.comun import Calificador, Postura, atribucion_canonica, calificador_canonico, \
+    periodos_comparables, tiempo_canonico
 from s9k_contrato.conocimiento import (
     AttributionKind,
     ClaimStatus,
@@ -33,13 +45,14 @@ from s9k_contrato.conocimiento import (
     es_publicable,
 )
 from s9k_contrato.fuente import SourceChunk
+from s9k_contrato.publicacion import clave_logica_afirmacion, material_clave_logica
 from s9k_contrato.validacion import validar_lote
 
 from .gold import GoldBoveda
 from .juez import ConsultaJuez, JuezEquivalencia, JuezNulo, RegistroJuez, comprobar_independencia
 from .normalizacion import contiene_secuencia, norm, numero, solapan, tipos_compatibles
 
-VERSION_COMPARADOR = "1.0.0"
+VERSION_COMPARADOR = "1.1.0"
 VERSION_CRITERIOS = "CRITERIOS_DE_ACEPTACION.md ratificados 2026-12-19"
 ETAPAS = ("E1", "E2", "E3", "E4")
 CATEGORIAS = ("entidades", "relaciones", "identidades", "atributos", "eventos", "cronologia")
@@ -111,11 +124,37 @@ def _sha(source_hash: str) -> str:
     return source_hash.removeprefix("sha256:")
 
 
+#: Atribuciones cuyo contenido no es un hecho establecido (1.2.0 añade `rumor`).
+_NO_FACTUALES = (AttributionKind.personaje, AttributionKind.fuente, AttributionKind.rumor)
+
+
 def _factual(c) -> bool:
-    """¿La afirmación se presenta como hecho establecido (no atribuida ni hipotética)?"""
+    """¿La afirmación se presenta como hecho establecido (no atribuida, rumor ni hipotética)?
+
+    Desde 1.2.0, una postura declarada distinta de `afirma` («cree», «sospecha»…) tampoco lo es."""
     if c.modality != Modality.hecho:
         return False
-    return not (c.attribution and c.attribution.kind in (AttributionKind.personaje, AttributionKind.fuente))
+    a = c.attribution
+    if a is None:
+        return True
+    if a.kind in _NO_FACTUALES:
+        return False
+    return a.stance in (None, Postura.afirma)
+
+
+def _postura(c) -> str | None:
+    """Postura efectiva (regla del contrato): sin atribución, la del narrador (`afirma`)."""
+    a = c.attribution
+    if a is None:
+        return Postura.afirma.value
+    return atribucion_canonica(a.kind, a.speaker_entity_id, a.stance)["st"]
+
+
+#: Clasificación de dos afirmaciones alineadas con el MISMO gold (ver `_Boveda._par_mismo_gold`).
+#: Cuentan como FP (segunda predicción del mismo hecho) y como duplicado para CA-05:
+DUPLICADOS_DEL_MOTOR = ("duplicada", "defecto_canonizacion_motor", "fallo_clave")
+#: No son duplicado del motor: la segunda afirmación es correcta y distinta en el grafo.
+NO_DUPLICADOS = ("subsuncion_temporal", "otro_ambito")
 
 
 # --------------------------------------------------------------------------- predicción de una bóveda
@@ -126,6 +165,9 @@ class _Prediccion:
         self.lotes = lotes
         self.entidades, self.menciones, self.claims, self.eventos, self.evidencias = {}, {}, {}, {}, {}
         self.lote_de: dict[str, str] = {}
+        self.ambito_lote: dict[str, str | None] = {
+            b.batch_id: b.ambito.ambito_id if b.ambito is not None else None for b in lotes}
+        self._claves: dict[str, tuple[dict | None, str | None]] = {}
         self.violaciones: dict[str, list] = {}
         self.chunk_sha: dict[str, str] = {cid: _sha(ch.source_hash) for cid, ch in chunks.items()}
         for b in lotes:
@@ -176,6 +218,18 @@ class _Prediccion:
                 out.append((_sha(e.source_hash), e.char_start, e.char_end))
         return out
 
+    def clave(self, cid: str) -> tuple[dict | None, str | None]:
+        """(material, clave lógica) de una afirmación, SIEMPRE con el contrato y el ámbito de su lote.
+
+        (None, None) si el contrato no puede calcularla (p. ej., id sin bóveda reconocible)."""
+        if cid not in self._claves:
+            cl, amb = self.claims[cid], self.ambito_lote.get(self.lote_de.get(cid, ""))
+            try:
+                self._claves[cid] = (material_clave_logica(cl, amb), clave_logica_afirmacion(cl, amb))
+            except ValueError:
+                self._claves[cid] = (None, None)
+        return self._claves[cid]
+
     def tramo_mencion(self, mid: str) -> tuple[str, int, int] | None:
         m = self.menciones.get(mid)
         if m is None or m.char_start is None:
@@ -189,6 +243,10 @@ class _Boveda:
     def __init__(self, gold: GoldBoveda, pred: _Prediccion, juez: RegistroJuez, minimo: int) -> None:
         self.g, self.p, self.juez, self.minimo = gold, pred, juez, minimo
         self.marcas: list[dict] = []   # errores detectados (fusiones, invertidas, homónimos…)
+        # Clave lógica (1.2.0): afirmación -> clave interna del gold con la que se alinea, y pares
+        # de afirmaciones alineadas con el mismo gold clasificados, por etapa.
+        self.alineadas: dict[str, dict[str, str]] = defaultdict(dict)
+        self.pares: dict[str, Counter] = defaultdict(Counter)
         self._alinear_menciones()
         self._alinear_entidades()
         self._alinear_eventos()
@@ -354,6 +412,107 @@ class _Boveda:
             c.errores.append({"error": "pares_no_agrupados", "n": c.fn})
         return c
 
+    # ---- campos 1.2.0 (solo cuentan si el gold los anota)
+    def _vigencia_ok(self, cl, gv, ref_g: str) -> bool:
+        """Vigencia predicha frente a la del gold. Sin vigencia en alguno de los dos no se exige
+        (gold v1 o subsunción temporal). Disjuntas según `periodos_comparables`: incorrecta sin
+        consultar a nadie. Iguales en forma canónica (o en sus extremos si se solapan, o en su
+        expresión original si no son disjuntas): correcta. Lo demás, al juez."""
+        pv = cl.vigencia
+        if gv is None or pv is None:
+            return True
+        comp = periodos_comparables(pv, gv)
+        if comp == "disjuntos":
+            return False
+        tp, tg = tiempo_canonico(pv), tiempo_canonico(gv)
+        if tp == tg or (comp == "solapan" and (tp["s"], tp["e"], tp["oe"]) == (tg["s"], tg["e"], tg["oe"])):
+            return True
+        if pv.original_text and gv.original_text and norm(pv.original_text) == norm(gv.original_text):
+            return True
+        return self._preguntar("vigencia", pv.original_text or "", gv.original_text or "", cl.claim_id, ref_g)
+
+    def _calificadores_ok(self, cl, gq) -> bool:
+        """Multiconjunto de calificadores canónicos (`calificador_canonico`), sin depender del orden.
+        La entidad de un calificador predicho se traduce a su pareja del gold antes de canonizar."""
+        if gq is None:
+            return True
+        pred = sorted(calificador_canonico(Calificador.model_construct(
+            code=q.code, label_es=q.label_es, value=q.value,
+            entity_id=(self.entidad_gold.get(q.entity_id) or f"?{q.entity_id}") if q.entity_id else None))
+            for q in cl.qualifiers)
+        return pred == sorted(calificador_canonico(q) for q in gq)
+
+    def _v12_ok(self, cl, g, marcas: list[str]) -> bool:
+        """Postura, vigencia y calificadores del gold (GRelacion o GAtributo)."""
+        if g.postura is not None and _postura(cl) != g.postura:
+            marcas.append("postura_incorrecta"); return False
+        if not self._vigencia_ok(cl, g.vigencia, g.clave):
+            marcas.append("vigencia_incorrecta"); return False
+        if not self._calificadores_ok(cl, g.calificadores):
+            marcas.append("calificador_incorrecto"); return False
+        return True
+
+    # ---- clave lógica (1.2.0)
+    @staticmethod
+    def _clasificar_par(m1, k1, m2, k2) -> str:
+        """Dos afirmaciones alineadas con el mismo gold. Material y clave, del contrato."""
+        if m1 is None or m2 is None:
+            return "duplicada"
+        if m1["a"] != m2["a"]:
+            return "otro_ambito"             # el mismo hecho en otro ámbito es otro hecho del grafo
+        if k1 == k2:
+            return "duplicada"
+        if m1 == m2:
+            return "fallo_clave"             # mismo material, claves distintas: la clave falla
+        dif = {x for x in m1.keys() | m2.keys() if m1.get(x) != m2.get(x)}
+        if dif == {"p"}:
+            return "defecto_canonizacion_motor"
+        if dif == {"vig"} and (m1["vig"] is None) != (m2["vig"] is None):
+            return "subsuncion_temporal"
+        return "duplicada"
+
+    _PRIORIDAD_PAR = ("duplicada", "fallo_clave", "defecto_canonizacion_motor", "subsuncion_temporal", "otro_ambito")
+
+    def _par_mismo_gold(self, etapa: str, cid: str, previas: list[str]) -> tuple[str, str]:
+        m2, k2 = self.p.clave(cid)
+        tipos = [(self._clasificar_par(*self.p.clave(x), m2, k2), x) for x in previas]
+        tipo, previa = min(tipos, key=lambda t: self._PRIORIDAD_PAR.index(t[0]))
+        self.pares[etapa][tipo] += 1
+        return tipo, previa
+
+    def _segunda(self, c: "Cuenta", etapa: str, cid: str, gclave: str, previas: list[str],
+                 err_dup: str, desc: dict) -> None:
+        """Segunda afirmación alineada con un gold ya tomado."""
+        tipo, previa = self._par_mismo_gold(etapa, cid, previas)
+        if tipo in NO_DUPLICADOS:
+            c.tp_prediccion += 1                 # correcta y distinta en el grafo; no suma recobrado
+            c.errores.append({"error": tipo, **desc, "gold": gclave, "previa": previa})
+            self._marca(tipo, etapa=etapa, afirmacion=cid, previa=previa)
+            return
+        c.fp += 1
+        if tipo == "duplicada":   # mismo registro que el comparador 1.0.0
+            c.errores.append({"error": err_dup, **desc, **({"gold": gclave} if err_dup == "relacion_duplicada" else {})})
+        else:
+            c.errores.append({"error": tipo, **desc, "gold": gclave, "previa": previa})
+            self._marca(tipo, etapa=etapa, afirmacion=cid, previa=previa)
+
+    def analizar_claves(self, etapa: str) -> dict:
+        """Colisión de clave: afirmaciones alineadas con golds DISTINTOS que comparten clave (debe ser 0)."""
+        por_clave: dict[str, set[str]] = defaultdict(set)
+        sin_clave = 0
+        for cid, gclave in self.alineadas[etapa].items():
+            k = self.p.clave(cid)[1]
+            if k is None:
+                sin_clave += 1
+            else:
+                por_clave[k].add(gclave)
+        casos = [{"clave": k, "gold": sorted(gs)} for k, gs in sorted(por_clave.items()) if len(gs) > 1]
+        for caso in casos:
+            self._marca("colision_clave", etapa=etapa, **caso)
+        return {"colision_clave": sum(len(x["gold"]) - 1 for x in casos), "casos_colision": casos,
+                "afirmaciones_sin_clave": sin_clave,
+                "pares_mismo_gold": {t: self.pares[etapa].get(t, 0) for t in self._PRIORIDAD_PAR}}
+
     # ---- relaciones y atributos
     def _nombres_predicado(self, cl) -> set[str]:
         return {norm(cl.predicate.label_es), norm(cl.predicate.code)} - {""}
@@ -371,9 +530,11 @@ class _Boveda:
         def verdad(r) -> bool:
             if r.polaridad is not None and r.polaridad != pol:
                 marcas.append("polaridad_incorrecta"); return False
+            if r.postura is not None and _postura(cl) != r.postura:
+                marcas.append("postura_incorrecta"); return False
             if r.factual is not None and r.factual != fac:
                 marcas.append("modalidad_incorrecta"); return False
-            return True
+            return self._v12_ok(cl, r, marcas)
 
         for usar_juez in (False, True):
             for r in directas:
@@ -398,7 +559,7 @@ class _Boveda:
 
     def contar_relaciones(self, etapa: str) -> Cuenta:
         c = Cuenta()
-        tomadas: dict[str, str] = {}
+        tomadas: dict[str, list[str]] = {}
         for cid in sorted(self.p.claims):
             cl = self.p.claims[cid]
             if cl.object_entity_id is None or cid in self.p.claims_participacion \
@@ -413,22 +574,24 @@ class _Boveda:
             if r is not None and not r.en_alcance:
                 c.fuera_de_alcance += 1
                 continue
-            if r is not None and r.clave not in tomadas:
-                tomadas[r.clave] = cid
-                c.tp_prediccion += 1
+            if r is not None:
+                self.alineadas[etapa][cid] = r.clave
+                if r.clave not in tomadas:
+                    tomadas[r.clave] = [cid]
+                    c.tp_prediccion += 1
+                else:
+                    self._segunda(c, etapa, cid, r.clave, tomadas[r.clave], "relacion_duplicada", desc)
+                    tomadas[r.clave].append(cid)
                 continue
-            if r is None and not self._alcance(self.p.tramos_evidencia(cl.evidence_ids)):
+            if not self._alcance(self.p.tramos_evidencia(cl.evidence_ids)):
                 c.fuera_de_alcance += 1
                 continue
             c.fp += 1
-            if r is not None:
-                c.errores.append({"error": "relacion_duplicada", **desc, "gold": r.clave})
-            else:
-                if self._negativo_violado(cl, s, o):
-                    marcas.append("negativo_violado")
-                c.errores.append({"error": "relacion_sin_pareja", **desc, "marcas": sorted(set(marcas))})
-                for m in sorted(set(marcas) - {"extremo_sin_pareja"}):
-                    self._marca(m, etapa=etapa, afirmacion=cid)
+            if self._negativo_violado(cl, s, o):
+                marcas.append("negativo_violado")
+            c.errores.append({"error": "relacion_sin_pareja", **desc, "marcas": sorted(set(marcas))})
+            for m in sorted(set(marcas) - {"extremo_sin_pareja"}):
+                self._marca(m, etapa=etapa, afirmacion=cid)
         for r in self.g.relaciones:
             if not r.en_alcance:
                 continue
@@ -450,7 +613,7 @@ class _Boveda:
 
     def contar_atributos(self, etapa: str) -> Cuenta:
         c = Cuenta()
-        tomadas: set[str] = set()
+        tomadas: dict[str, list[str]] = {}
         for cid in sorted(self.p.claims):
             cl = self.p.claims[cid]
             if cl.object_value is None or not self.p.en_etapa(etapa, cid, cl.decision, cl.evidence_ids):
@@ -458,6 +621,7 @@ class _Boveda:
             s = self.entidad_gold.get(cl.subject_id)
             cands = [a for a in self.g.atributos if a.sujeto == s] if s else []
             elegido = None
+            marcas: list[str] = []
             if cl.polarity.value == "afirmativa":
                 for usar_juez in (False, True):
                     for a in cands:
@@ -469,23 +633,30 @@ class _Boveda:
                             nombre_ok = nombre_ok or self._preguntar("atributo", cl.predicate.label_es, a.atributo, cid, a.clave)
                             valor_ok = valor_ok or (nombre_ok and self._preguntar(
                                 "valor", cl.object_value.original_text, str(a.valor), cid, a.clave))
-                        if nombre_ok and valor_ok:
+                        if nombre_ok and valor_ok and self._v12_ok(cl, a, marcas):
                             elegido = a; break
                     if elegido:
                         break
+            desc = {"id": cid, "sujeto": s, "atributo": cl.predicate.label_es,
+                    "valor": cl.object_value.original_text}
             if elegido is not None and not elegido.en_alcance:
                 c.fuera_de_alcance += 1
-            elif elegido is not None and elegido.clave not in tomadas:
-                tomadas.add(elegido.clave); c.tp_prediccion += 1
-            elif elegido is None and not self._alcance(self.p.tramos_evidencia(cl.evidence_ids)):
+            elif elegido is not None:
+                self.alineadas[etapa][cid] = elegido.clave
+                if elegido.clave not in tomadas:
+                    tomadas[elegido.clave] = [cid]; c.tp_prediccion += 1
+                else:
+                    self._segunda(c, etapa, cid, elegido.clave, tomadas[elegido.clave], "atributo_duplicado", desc)
+                    tomadas[elegido.clave].append(cid)
+            elif not self._alcance(self.p.tramos_evidencia(cl.evidence_ids)):
                 c.fuera_de_alcance += 1
             else:
                 c.fp += 1
-                err = "atributo_duplicado" if elegido else "atributo_sin_pareja"
-                if elegido is None and self._negativo_violado(cl, s, cl.object_value.original_text):
+                if self._negativo_violado(cl, s, cl.object_value.original_text):
                     self._marca("negativo_violado", etapa=etapa, afirmacion=cid)
-                c.errores.append({"error": err, "id": cid, "sujeto": s, "atributo": cl.predicate.label_es,
-                                  "valor": cl.object_value.original_text})
+                for mc in sorted(set(marcas)):
+                    self._marca(mc, etapa=etapa, afirmacion=cid)
+                c.errores.append({"error": "atributo_sin_pareja", **desc})
         for a in self.g.atributos:
             if not a.en_alcance:
                 continue
@@ -675,6 +846,7 @@ def comparar(golds: list[GoldBoveda], lotes: Iterable[KnowledgeBatch], *,
     detalle_eventos: dict[str, dict] = {}
     marcas: list[dict] = []
     preds: dict[str, _Prediccion] = {}
+    clave_logica: dict[str, dict] = {}
     for vid, g in sorted(golds_d.items()):
         p = _Prediccion(por_vault.get(vid, []), chunks_d)
         preds[vid] = p
@@ -686,6 +858,11 @@ def comparar(golds: list[GoldBoveda], lotes: Iterable[KnowledgeBatch], *,
                        "relaciones": bov.contar_relaciones(etapa), "atributos": bov.contar_atributos(etapa)}
             cuentas["eventos"], det = bov.contar_eventos(etapa)
             cuentas["cronologia"] = bov.contar_cronologia(etapa)
+            claves = bov.analizar_claves(etapa)
+            por_boveda[vid].setdefault("clave_logica", {})[etapa] = claves
+            tot = clave_logica.setdefault(etapa, {"colision_clave": 0, "pares_mismo_gold": Counter()})
+            tot["colision_clave"] += claves["colision_clave"]
+            tot["pares_mismo_gold"].update(claves["pares_mismo_gold"])
             detalle_eventos.setdefault(vid, {})[etapa] = det
             auto = Cuenta()
             for cat in ("entidades", "relaciones", "atributos", "eventos"):
@@ -730,6 +907,9 @@ def comparar(golds: list[GoldBoveda], lotes: Iterable[KnowledgeBatch], *,
         "marcas": marcas,
         "juez": {"veredictos": registro.veredictos, "pendientes": len(registro.pendientes())},
         "fraccion_e4_autoaceptada": _fraccion_auto(preds),
+        "clave_logica": {e: {"colision_clave": d["colision_clave"],
+                             "pares_mismo_gold": {t: d["pares_mismo_gold"].get(t, 0) for t in _Boveda._PRIORIDAD_PAR}}
+                         for e, d in clave_logica.items()},
     }
     informe["condiciones"] = condiciones(golds_d, preds, lotes, asignacion, chunks_d, textos,
                                          documentos_extra or {}, informe)

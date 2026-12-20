@@ -8,12 +8,34 @@ no debe producir ningún falso positivo. Textos sintéticos (tests/sintetico.py)
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 from s9k_contrato.conocimiento import KnowledgeBatch
 
 from s9k_evaluacion import JuezRegistrado, comparar, indexar, validar_esquema
 from s9k_evaluacion.juez import JuezNoIndependiente
-from sintetico import TEXTO_A, TEXTO_B, Lote, gold_a, gold_b, lote_correcto, pos, sha
+from sintetico import (
+    TEXTO_A,
+    TEXTO_B,
+    TEXTO_C,
+    Lote,
+    ambito_partida,
+    calificador,
+    chunk_ejemplo_1_1_0,
+    gold_a,
+    gold_b,
+    gold_c,
+    gold_ejemplo_1_1_0,
+    lote_c,
+    lote_correcto,
+    lote_ejemplo_1_1_0,
+    pos,
+    sha,
+    texto_ejemplo_1_1_0,
+    vig,
+)
 
 CATS = ("entidades", "relaciones", "identidades", "atributos", "eventos", "cronologia")
 
@@ -294,3 +316,162 @@ def test_juez_no_puede_ser_el_modelo_del_motor():
 
     with pytest.raises(JuezNoIndependiente):
         evaluar(lote_correcto(), juez=JuezMotor())
+
+
+# ================================================================ contrato 1.2.0 (comparador 1.1.0)
+# Gold y lote de TEXTO_C (sintetico.gold_c / lote_c). Cada prueba siembra UN caso; su mutación de
+# control está en la entrega del bloque.
+def evaluar_c(*lotes, juez=None, chunks=True, minimo=1):
+    ch = [lote_c().chunk()] if chunks else []
+    return comparar([indexar(gold_c())], [x if isinstance(x, KnowledgeBatch) else x.lote() for x in lotes],
+                    chunks=ch, textos={sha(TEXTO_C): TEXTO_C}, juez=juez, minimo=minimo)
+
+
+def errores(inf, cat="relaciones", etapa="E4"):
+    return [e["error"] for e in m(inf, cat, etapa).get("errores", [])]
+
+
+def test_c1_dos_vigencias_disjuntas_dos_tp():
+    assert validar_esquema(gold_c()) == []
+    inf = evaluar_c(lote_c())
+    for etapa in ("E1", "E4"):
+        r = m(inf, "relaciones", etapa)
+        assert (r["tp"], r["fp"], r["fn"], r["n_gold"]) == (8, 0, 0, 8), r.get("errores")
+    assert [x for x in inf["marcas"] if x["boveda"] == "boveda-prueba"] == []
+    assert inf["condiciones"]["CA-05"]["estado"] == "conforme"   # dos cargos con vigencias distintas: no repetida
+    assert inf["clave_logica"]["E4"]["colision_clave"] == 0
+    # n < 15 por categoría sigue siendo «no evaluable» (CRITERIOS §4.1).
+    d = evaluar_c(lote_c(), minimo=15)["metricas"]["E4"]["relaciones"]["conjunto"]
+    assert d["estado"] == "no evaluable" and "N/A" in d["motivo"]
+
+
+def test_c2_vigencia_distinta_del_gold():
+    L = lote_c(omitir=frozenset({"alc2"}))
+    L.afirmacion("alc2", "ana", "es_alcaldesa_de", "es alcaldesa de", o="robles",
+                 cita="Ana Gil fue alcaldesa de Robles", vigencia=vig("1980", "1985"))
+    inf = evaluar_c(L)
+    r = m(inf, "relaciones")
+    assert (r["fp"], r["fn"]) == (1, 1)
+    assert marcas(inf, "vigencia_incorrecta")
+
+
+def test_c3_calificador_distinto_y_orden_indiferente():
+    L = lote_c(omitir=frozenset({"tes1"}))
+    L.afirmacion("tes1", "ana", "es_tesorera_de", "es tesorera de", o="cofradia", cita="Ana Gil es tesorera interina",
+                 qualifiers=[calificador("lugar", L.id("ent", "molino")), calificador("caracter", valor="interina")])
+    inf = evaluar_c(L)
+    assert (m(inf, "relaciones")["fp"], m(inf, "relaciones")["fn"]) == (1, 1)
+    assert marcas(inf, "calificador_incorrecto")
+    # Los mismos calificadores en los dos órdenes posibles: TP (no depende del orden).
+    for invertir in (False, True):
+        L2 = lote_c()
+        tes1 = next(c for c in L2.d["claims"] if c["claim_id"] == L2.id("clm", "tes1"))
+        if invertir:
+            tes1["qualifiers"].reverse()
+        inf2 = evaluar_c(L2)
+        assert (m(inf2, "relaciones")["tp"], m(inf2, "relaciones")["fp"]) == (8, 0), invertir
+        assert not marcas(inf2, "calificador_incorrecto")
+
+
+def test_c4_creencia_de_personaje_predicha_como_hecho():
+    L = lote_c(omitir=frozenset({"cree", "rumor"}))
+    L.afirmacion("cree", "ana", "es_hermana_de", "es hermana de", o="luz",
+                 cita="Pedro Vela cree que Ana Gil es hermana de Luz Gil")   # sin atribución: narrador
+    inf = evaluar_c(L)
+    r = m(inf, "relaciones")
+    assert r["fp"] == 1 and "relacion_sin_pareja" in errores(inf)
+    assert marcas(inf, "postura_incorrecta") and marcas(inf, "negativo_violado")
+    assert inf["condiciones"]["CA-03"]["estado"] == "no conforme"
+
+
+def test_c5_rumor_no_es_hecho_ni_viola_un_negativo():
+    inf = evaluar_c(lote_c(omitir=frozenset({"cree"})))
+    r = m(inf, "relaciones")
+    assert (r["tp"], r["fp"], r["fn"]) == (7, 0, 1)            # el rumor coincide con su gold; falta la creencia
+    assert not marcas(inf, "negativo_violado")
+    # Rumor sin postura y sin gold propio: FP, pero no invención (CA-03 sin negativos violados).
+    L = lote_c(omitir=frozenset({"cree", "rumor"}))
+    L.afirmacion("rumor", "ana", "es_hermana_de", "es hermana de", o="luz",
+                 cita="Se rumorea que Ana Gil es hermana de Luz Gil", attribution={"kind": "rumor"})
+    inf2 = evaluar_c(L)
+    assert m(inf2, "relaciones")["fp"] == 1
+    assert not marcas(inf2, "negativo_violado")
+    assert inf2["condiciones"]["CA-03"]["estado"] != "no conforme"
+
+
+def test_c6_misma_proposicion_con_dos_predicados_es_defecto_del_motor():
+    L = lote_c()
+    L.afirmacion("trabaja_bis", "ana", "esta_empleada_en", "está empleada en", o="molino",
+                 cita="Ana Gil trabaja en el molino")
+    inf = evaluar_c(L)
+    r = m(inf, "relaciones")
+    assert (r["tp"], r["fp"]) == (8, 1)
+    assert "defecto_canonizacion_motor" in errores(inf) and "fallo_clave" not in errores(inf)
+    assert marcas(inf, "defecto_canonizacion_motor") and not marcas(inf, "fallo_clave")
+    assert inf["clave_logica"]["E4"]["pares_mismo_gold"]["defecto_canonizacion_motor"] == 1
+    assert inf["condiciones"]["CA-05"]["estado"] == "no conforme"
+
+
+def test_c7_mismo_material_en_dos_ambitos_no_es_duplicado():
+    from s9k_contrato.ids import derive_id
+    from s9k_contrato.publicacion import clave_logica_afirmacion
+
+    raiz, partida = lote_c().lote(), lote_c().lote(schema_version="1.2.0", ambito=ambito_partida(), lote="p")
+    # Mismos ids de entidad, afirmaciones propias de la partida.
+    datos = partida.model_dump(mode="json")
+    for c in datos["claims"]:
+        c["claim_id"] = derive_id("clm", "boveda-prueba", "partida:" + c["claim_id"])
+    partida = KnowledgeBatch.model_validate(datos)
+    k_raiz = clave_logica_afirmacion(raiz.claims[0])
+    k_part = clave_logica_afirmacion(partida.claims[0], partida.ambito.ambito_id)
+    assert k_raiz != k_part
+    inf = evaluar_c(raiz, partida, chunks=False)
+    for etapa in ("E1", "E4"):
+        r = m(inf, "relaciones", etapa)
+        assert (r["tp"], r["fp"], r["fn"], r["tp_prediccion"]) == (8, 0, 0, 16), (etapa, r.get("errores"))
+        assert inf["clave_logica"][etapa]["pares_mismo_gold"]["otro_ambito"] == 8
+    assert "relacion_duplicada" not in errores(inf, etapa="E1")
+    assert inf["condiciones"]["CA-05"]["estado"] == "conforme"
+
+
+def test_c8_mismo_hecho_con_y_sin_tiempo_es_subsuncion():
+    L = lote_c()
+    L.afirmacion("alc_sin", "ana", "es_alcaldesa_de", "es alcaldesa de", o="robles",
+                 cita="Ana Gil fue alcaldesa de Robles")
+    inf = evaluar_c(L)
+    r = m(inf, "relaciones")
+    assert (r["tp"], r["fp"], r["fn"]) == (8, 0, 0)
+    assert "subsuncion_temporal" in errores(inf) and "relacion_duplicada" not in errores(inf)
+    assert marcas(inf, "subsuncion_temporal")
+    assert inf["condiciones"]["CA-05"]["estado"] == "conforme"
+
+
+def test_c9_colision_de_clave():
+    # Golds que solo distinguen la vigencia o los calificadores: claves distintas, ninguna colisión.
+    assert {e: d["colision_clave"] for e, d in evaluar_c(lote_c())["clave_logica"].items()} == \
+        {"E1": 0, "E2": 0, "E3": 0, "E4": 0}
+    # Un mismo código para dos predicados distintos del gold: dos golds, una clave.
+    L = lote_c(omitir=frozenset({"socia"}))
+    L.afirmacion("socia", "ana", "trabaja_en", "es socia de", o="molino", cita="es socia del molino")
+    inf = evaluar_c(L)
+    assert m(inf, "relaciones")["tp"] == 8
+    assert inf["clave_logica"]["E4"]["colision_clave"] == 1
+    caso = marcas(inf, "colision_clave")[0]
+    assert len(caso["gold"]) == 2
+
+
+def test_c10_regresion_lote_congelado_1_1_0():
+    """Un lote 1.1.0 sin campos nuevos da EXACTAMENTE el informe del comparador 1.0.0 (salvo la versión
+    y el bloque nuevo `clave_logica`). Referencia generada con el comparador 1.0.0 (ec0b1527)."""
+    t = texto_ejemplo_1_1_0()
+    inf = comparar([indexar(gold_ejemplo_1_1_0())], [lote_ejemplo_1_1_0()], chunks=[chunk_ejemplo_1_1_0()],
+                   textos={sha(t): t}, minimo=1)
+    assert inf["comparador"]["version"] == "1.1.0"
+    d = json.loads(json.dumps(inf, sort_keys=True, default=str))
+    d.pop("comparador"); d.pop("clave_logica")
+    for b in d["por_boveda"].values():
+        b.pop("clave_logica")
+    esperado = json.loads((Path(__file__).parent / "datos" / "regresion_lote_1_1_0_comparador_1_0_0.json")
+                          .read_text(encoding="utf-8"))
+    assert d == esperado
+    assert inf["clave_logica"]["E4"]["colision_clave"] == 0
