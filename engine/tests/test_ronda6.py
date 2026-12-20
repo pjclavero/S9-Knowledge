@@ -229,3 +229,16 @@ def test_espacios_distintos_no_toleran_otros_signos_y_la_cita_cubre_el_tramo_rea
     [c] = lote2.claims
     evs = {x.evidence_id: x.quote for x in lote2.evidences}
     assert evs[c.evidence_ids[0]] == texto2
+
+
+def test_acontecimiento_negado_en_la_sintaxis_corrige_el_mas_del_modelo():
+    texto = "Irene Valdés no murió en Montefrío."
+    ch = fragmento(texto)
+    doc = documento_stanza(texto, entidades=[("Irene Valdés", "PER"), ("Montefrío", "LOC")], verbos={"murió"},
+                           arbol={"Irene": ("murió", "nsubj"), "no": ("murió", "advmod"), "Montefrío": ("murió", "obl")},
+                           upos={"no": "ADV", "en": "ADP"}, feats={"no": "Polarity=Neg"})
+    r = [("evento", "murió", {"tipo": "muerte", "part": ["Irene Valdés|fallecida"], "lugar": "Montefrío", **F})]
+    lote = ejecutar([ch], GeneradorFalso(entidades(("Irene Valdés", "persona"), ("Montefrío", "lugar")), r),
+                    VerificadorFalso(), documentos={ch.chunk_id: doc})
+    sin_violaciones(lote, ch)
+    assert [c.polarity for c in lote.claims] == [Polarity.negativa]
