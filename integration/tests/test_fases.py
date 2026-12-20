@@ -190,3 +190,35 @@ def test_orquestador_reanuda_solo_tras_una_interrupcion_real_sin_repetir(tmp_pat
     r2 = inf["fase2"]["resumen"]
     assert r2["estado_trabajo"] == "completo" and r2["punto_de_control"]["reutilizadas"] > 0
     assert r2["tiempos"]["documental"]["procesamiento_documental_s"] >= 0 and r2["memoria"]["rss_pico_proceso_mib"] > 0
+
+
+def test_ambito_y_clasificacion_separan_lo_reutilizable(tmp_path):
+    """1.2.0: el análisis guardado y el punto de control de respuestas no se reutilizan con otro ámbito
+    u otra clasificación; los fragmentos declaran siempre su ámbito (la raíz por defecto)."""
+    from s9k_contrato.comun import AmbitoRef
+    from s9k_contrato.ids import ambito_raiz, derive_id, sha256_de
+    from s9k_contrato.proveedores import ProviderConfig
+    from s9k_contrato.proveedores import GenerationRequest
+    from s9k_integracion.documentos import leer_texto
+    from s9k_integracion.fragmentacion import fragmentar
+    from s9k_integracion.trazas import RespuestasPersistentes
+    datos = "Ana vive en Bruma.".encode("utf-8")
+    kw = dict(vault_id="boveda-a", vault_path="a.txt", source_hash=sha256_de(datos), document_revision=1,
+              run_id=derive_id("run", "boveda-a", "r"), job_id=derive_id("job", "boveda-a", "j"),
+              config_snapshot_id="cfg:" + "0" * 32)
+    doc = leer_texto(datos, nombre="a.txt")
+    raiz = fragmentar(doc, **kw)
+    assert raiz[0].ambito.ambito_id == ambito_raiz("boveda-a") and raiz[0].visibilidad_documental is None
+    general = fragmentar(doc, **kw, visibilidad_documental="general")
+    partida = AmbitoRef(ambito_id=derive_id("amb", "boveda-a", "p"), nivel="partida",
+                        cadena=[ambito_raiz("boveda-a"), derive_id("amb", "boveda-a", "c")])
+    en_partida = fragmentar(doc, **kw, visibilidad_documental="general", ambito=partida, session_order=2)
+    assert en_partida[0].session_order == 2 and en_partida[0].chunk_id == raiz[0].chunk_id
+    claves = {fases.Almacen.clave(cs, 3, True) for cs in (raiz, general, en_partida)}
+    assert len(claves) == 3
+    cfg = ProviderConfig(provider_id="local", kind="ollama", local=True, capabilities=["generacion"], model="m")
+    req = GenerationRequest(prompt="hola", privacy="privado", max_tokens=10)
+    a = RespuestasPersistentes(tmp_path / "r", [(ambito_raiz("boveda-a"), "general")])
+    b = RespuestasPersistentes(tmp_path / "r", [(partida.ambito_id, "general")])
+    c = RespuestasPersistentes(tmp_path / "r", [(ambito_raiz("boveda-a"), "director")])
+    assert len({a.clave(cfg, req), b.clave(cfg, req), c.clave(cfg, req)}) == 3

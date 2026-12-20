@@ -46,6 +46,12 @@ from .recursos import TIPOS, Coordinador, Ollama, desde_entorno, ejecutar as eje
 MARCA_COMPLETADO = "completado.json"
 
 
+def _reutilizacion(c: Any) -> tuple:
+    """Clave de reutilización del contrato (fragmento, versión, ámbito, clasificación)."""
+    f = getattr(c, "clave_reutilizacion", None)
+    return tuple(f()) if f else (c.chunk_id, c.source_hash, "-", "pendiente_clasificacion")
+
+
 class Almacen:
     """Almacén operativo de un trabajo: `analisis/<clave>.json` (fase 1) y `llm/` (punto de control, fase 2)."""
 
@@ -62,7 +68,9 @@ class Almacen:
         for c in sorted(chunks, key=lambda c: c.chunk_id):
             h.update(json.dumps([c.vault_id, c.chunk_id, c.document_revision, c.source_hash, c.chunking_version,
                                  c.char_start, c.char_end, c.language,
-                                 hashlib.sha256(c.text.encode("utf-8")).hexdigest()]).encode())
+                                 hashlib.sha256(c.text.encode("utf-8")).hexdigest(),
+                                 # 1.2.0: un cambio de ámbito o de clasificación no reutiliza nada guardado.
+                                 *_reutilizacion(c)[2:]]).encode())
         h.update(json.dumps([int(ventana), bool(correferencia)]).encode())
         return h.hexdigest()
 

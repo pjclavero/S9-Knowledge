@@ -241,17 +241,21 @@ class RespuestasPersistentes:
     (fuera del repositorio) y nunca se comparte entre bóvedas.
     """
 
-    def __init__(self, raiz: Path) -> None:
+    def __init__(self, raiz: Path, contexto: Sequence[Any] = ()) -> None:
+        """`contexto`: ámbito(s) y clasificación(es) del trabajo (1.2.0). Entra en la clave: una
+        respuesta obtenida con otro ámbito o clasificación nunca se reutiliza."""
         self.raiz = raiz
+        self.contexto = [list(x) if isinstance(x, (list, tuple)) else x for x in contexto]
         raiz.mkdir(parents=True, exist_ok=True)
         self.aciertos = 0
         self.guardadas = 0
 
-    @staticmethod
-    def clave(cfg: ProviderConfig, req: GenerationRequest) -> str:
+    def clave(self, cfg: ProviderConfig, req: GenerationRequest) -> str:
         h = hashlib.sha256()
         cabeza = [cfg.provider_id, cfg.model, configuracion_efectiva(cfg), PrivacyClass(req.privacy).value,
                   req.max_tokens, req.temperature]
+        if self.contexto:   # sin contexto, la clave es la de antes (puntos de control previos siguen valiendo)
+            cabeza.append(self.contexto)
         for parte in (json.dumps(cabeza, sort_keys=True, default=str), req.system or "", req.prompt,
                       json.dumps(req.json_schema, sort_keys=True) if req.json_schema else ""):
             h.update(parte.encode("utf-8"))
@@ -342,7 +346,7 @@ class ProveedorTrazado:
         return ultimo
 
     def _una(self, o: Opcion, req: GenerationRequest, entrada: str, intento: int, cambio: str | None) -> GenerationResult:
-        clave = RespuestasPersistentes.clave(o.cfg, req) if self.respuestas is not None else None
+        clave = self.respuestas.clave(o.cfg, req) if self.respuestas is not None else None
         if clave is not None:
             previa = self.respuestas.obtener(clave)
             if previa is not None:   # continuación: ni llamada ni presupuesto

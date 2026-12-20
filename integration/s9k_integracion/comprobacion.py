@@ -44,11 +44,11 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from s9k_contrato.comun import PrivacyClass
+from s9k_contrato.comun import NivelVisibilidad, PrivacyClass
 from s9k_contrato.conocimiento import BatchOutcome, KnowledgeBatch, es_publicable
 from s9k_contrato.errores import Violacion
 from s9k_contrato.fuente import SourceChunk
-from s9k_contrato.ids import config_id, derive_id, sha256_de
+from s9k_contrato.ids import ambito_raiz, config_id, derive_id, sha256_de
 from s9k_contrato.motor import EngineContext, EngineSettings, EntityCandidate, KnowledgeEngine
 from s9k_contrato.proveedores import ProviderConfig
 from s9k_contrato.validacion import validar_lote
@@ -524,6 +524,8 @@ def _argumentos(argv: list[str] | None) -> argparse.Namespace:
                     help="documento de la bóveda; el orden es el de procesamiento")
     ap.add_argument("--idioma", default="und")
     ap.add_argument("--privacidad", default="privado", choices=[p.value for p in PrivacyClass])
+    ap.add_argument("--visibilidad-documental", default=None, choices=[n.value for n in NivelVisibilidad],
+                    help="clasificación del conocimiento de los documentos (1.2.0); sin ella, pendiente_clasificacion")
     ap.add_argument("--resultados", required=True, type=Path)
     ap.add_argument("--simulado", action="store_true", help="sin Qwen: proveedor simulado local, nada aceptado")
     ap.add_argument("--presupuesto-s", type=float, default=None, help="tope de inferencia real (obligatorio sin --simulado)")
@@ -673,7 +675,9 @@ def _main(argv: list[str] | None = None) -> int:
         raise ConfiguracionInvalida("modo real: --presupuesto-s es obligatorio y positivo")
     salida = _preparar_resultados(a.resultados)
     t_inicio = time.monotonic()
-    respuestas = RespuestasPersistentes(a.reanudacion / "respuestas") if a.reanudacion else None
+    # 1.2.0: el punto de control se separa por ámbito (aquí, la raíz de la bóveda) y por clasificación.
+    contexto = [(ambito_raiz(a.boveda), a.visibilidad_documental or NivelVisibilidad.pendiente_clasificacion.value)]
+    respuestas = RespuestasPersistentes(a.reanudacion / "respuestas", contexto) if a.reanudacion else None
     if a.reanudacion:
         a.reanudacion.mkdir(parents=True, exist_ok=True)
     traza = Traza(guardar_salidas=a.guardar_salidas,
@@ -723,7 +727,9 @@ def _main(argv: list[str] | None = None) -> int:
             "ocr_reanudado": any((f or {}).get("reanudada") for f in (getattr(doc, "informe_paginas", None) or {}).values())})
         chunks_por_doc.append(fragmentar(doc, vault_id=a.boveda, vault_path=rel, source_hash=h, document_revision=1,
                                          run_id=run_id, job_id=job_id, config_snapshot_id=snapshot, language=a.idioma,
-                                         privacy=priv, max_caracteres=a.max_caracteres))
+                                         privacy=priv, max_caracteres=a.max_caracteres,
+                                         visibilidad_documental=NivelVisibilidad(a.visibilidad_documental)
+                                         if a.visibilidad_documental else None))
     todos = [c for cs in chunks_por_doc for c in cs]
     td = a.tiempos_documentales
     td["procesamiento_documental_s"] = round(sum(d["procesamiento_documental_s"] for d in td["documentos"]), 3)

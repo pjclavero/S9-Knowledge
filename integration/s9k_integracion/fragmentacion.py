@@ -23,9 +23,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from s9k_contrato.comun import PrivacyClass
+from s9k_contrato.comun import AmbitoRef, NivelAmbito, NivelVisibilidad, PrivacyClass
 from s9k_contrato.fuente import BBox, OcrInfo, OffsetSpan, RegionOrigin, SourceChunk, SourceKind, SourceRef, VisualRegion
-from s9k_contrato.ids import derive_id
+from s9k_contrato.ids import ambito_raiz, derive_id, sesion_id
 from s9k_contrato.version import CONTRACT_VERSION
 
 from .documentos import DocumentoLeido, split_bounded, split_paragraphs
@@ -139,8 +139,17 @@ def fragmentar(doc: DocumentoLeido, *, vault_id: str, vault_path: str, source_ha
                document_revision: int, run_id: str, job_id: str, config_snapshot_id: str,
                language: str = "und", privacy: PrivacyClass = PrivacyClass.privado,
                max_caracteres: int = 4000, title: str | None = None,
-               created_at: datetime | None = None) -> list[SourceChunk]:
-    """Produce los `SourceChunk` de un documento. Validados por el propio DTO al construirse."""
+               created_at: datetime | None = None, ambito: AmbitoRef | None = None,
+               visibilidad_documental: NivelVisibilidad | None = None,
+               session_order: int | None = None) -> list[SourceChunk]:
+    """Produce los `SourceChunk` de un documento. Validados por el propio DTO al construirse.
+
+    1.2.0: el ámbito se declara SIEMPRE (la raíz de la bóveda si no se indica otro); la clasificación
+    documental la decide quien encarga el trabajo (None = pendiente_clasificacion, cuarentena). La
+    sesión de origen solo existe en campaña o partida y su id es el determinista del contrato.
+    """
+    ambito = ambito or AmbitoRef(ambito_id=ambito_raiz(vault_id), nivel=NivelAmbito.boveda)
+    ses = sesion_id(vault_id, ambito.ambito_id, session_order) if session_order is not None else None
     doc_id = id_documento(vault_id, vault_path)
     grupos = tramos_de_fragmento(doc.texto, max_caracteres, cortes_de_modalidad(doc))
     version = CHUNKING_VERSION_OCR if any(t.ocr for t in doc.tramos) else CHUNKING_VERSION
@@ -163,5 +172,7 @@ def fragmentar(doc: DocumentoLeido, *, vault_id: str, vault_path: str, source_ha
             offset_map=mapa, source_kind=SourceKind.ocr if es_ocr else doc.source_kind, ocr=info_ocr,
             visual_regions=regiones, run_id=run_id, job_id=job_id,
             config_snapshot_id=config_snapshot_id, created_at=momento,
+            ambito=ambito, session_id=ses, session_order=session_order,
+            visibilidad_documental=visibilidad_documental,
         ))
     return out
