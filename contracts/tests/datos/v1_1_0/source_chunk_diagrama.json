@@ -1,0 +1,39 @@
+{
+  "schema_version": "1.1.0",
+  "vault_id": "boveda-ejemplo",
+  "document_id": "doc:boveda-ejemplo:11279a4c1826933e1f0f6355993d5536",
+  "source_hash": "sha256:ec78479fd3d14c8c7b9d799152c17b50334191b6709bff6636c12fa3d023be49",
+  "document_revision": 1,
+  "source_ref": {
+    "vault_path": "mapas/bruma.png",
+    "mime_type": "image/png"
+  },
+  "privacy": "privado",
+  "chunk_id": "chk:boveda-ejemplo:5e1a382ac8dfc22fc3274d127da05ffc",
+  "sequence": 0,
+  "chunk_count": 1,
+  "chunking_version": "imagen-1",
+  "text": "",
+  "language": "und",
+  "char_start": 0,
+  "char_end": 0,
+  "offset_map": [],
+  "source_kind": "diagram",
+  "visual_regions": [
+    {
+      "region_id": "reg:boveda-ejemplo:d7710e036d5a6c543f8e3cf23408e7f4",
+      "bbox": {
+        "x": 0.1,
+        "y": 0.1,
+        "w": 0.5,
+        "h": 0.2
+      },
+      "extracted_text": "Bruma",
+      "origin": "ocr"
+    }
+  ],
+  "run_id": "run:boveda-ejemplo:b665f28d51e84109e78b83532d889d6b",
+  "job_id": "job:boveda-ejemplo:1fad3bb2f67eb4341bf3b6afc2386da7",
+  "config_snapshot_id": "cfg:890115e6df05642026d5c394859f600c",
+  "created_at": "2026-12-19T10:00:00Z"
+}
