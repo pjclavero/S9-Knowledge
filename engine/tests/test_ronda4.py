@@ -153,7 +153,7 @@ def test_verificacion_compacta_citas_compartidas_y_respuesta_por_id():
             for i, p in ids.items():
                 if "gobernó" in p:
                     partes += [f'"{i}":"sustenta"', f'"{i}":"no_sustenta"']
-                elif "fundó" not in p:
+                elif "fundó" not in p or len(ids) == 1:      # «fundó» solo en el reintento
                     partes.append(f'"{i}":"sustenta"')
             res = resultado("{" + ",".join(partes) + "}")
             return res
@@ -170,9 +170,14 @@ def test_verificacion_compacta_citas_compartidas_y_respuesta_por_id():
     ids = [e["id"] for e in carga["elementos"]]
     assert p.json_schema["required"] == ids and p.json_schema["additionalProperties"] is False
     assert all(p.json_schema["properties"][i]["enum"] == ["no_sustenta", "parcial", "sustenta"] for i in ids)
-    # El omitido («fundó») se vuelve a pedir solo; sigue omitido: el fragmento queda pendiente.
+    # El omitido («fundó») se vuelve a pedir solo y entonces responde; el duplicado
+    # («gobernó», dos veredictos) queda no comprobado (no gana el último).
     assert [len(json.loads(x.prompt)["elementos"]) for x in reintento] == [1]
-    assert lote.chunk_ids_pending == [ch.chunk_id] and not any(es_publicable(c.decision) for c in lote.claims)
+    assert lote.chunk_ids_processed == [ch.chunk_id]
+    fundo = next(c for c in lote.claims if c.predicate.code == "fundo")
+    gobierno = next(c for c in lote.claims if c.predicate.code == "goberno")
+    assert fundo.decision.support.verdict.value == "sustenta"
+    assert gobierno.decision.support.verdict.value == "no_comprobado" and not es_publicable(gobierno.decision)
     assert any(i.code == "verificacion_respuesta_incompleta" for i in lote.issues)
 
 
@@ -239,7 +244,7 @@ def test_regla_sintactica_sostiene_la_afirmacion_simple():
 
 @pytest.mark.parametrize("caso", ["negacion", "negacion_en_frase", "atribucion", "comillas", "condicional",
                                   "direccion", "sujeto_equivocado", "preposicion", "preposicion_omitida",
-                                  "sin_sintaxis", "subordinada", "subordinada_sin_marca"])
+                                  "sin_sintaxis", "subordinada", "subordinada_sin_marca", "coordinada_no_raiz"])
 def test_regla_sintactica_no_decide_fuera_de_su_alcance(caso):
     texto, arbol, feats, upos, r, verbos = _BASE, dict(ARBOL), {}, {}, None, ("fundó",)
     if caso == "negacion":          # el modelo se equivoca de polaridad: la frase está negada
@@ -288,6 +293,10 @@ def test_regla_sintactica_no_decide_fuera_de_su_alcance(caso):
         texto = "Creo Irene Valdés fundó Montefrío."
         arbol.update({"fundó": ("Creo", "ccomp")})
         verbos = ("fundó", "Creo")
+    elif caso == "coordinada_no_raiz":    # el verbo no es la raíz ni es completiva (ronda 5)
+        texto = "Llovió; Irene Valdés fundó Montefrío."
+        arbol.update({"fundó": ("Llovió", "conj"), ";": ("fundó", "punct")})
+        verbos = ("fundó", "Llovió")
     c, enviadas = _regla(texto, arbol, feats, upos, r, verbos)
     if caso.startswith("subordinada"):
         # Ronda 5: completiva de un verbo = discurso referido; con atribución «narrador» no
