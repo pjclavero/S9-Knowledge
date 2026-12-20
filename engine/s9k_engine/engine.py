@@ -36,7 +36,7 @@ from s9k_contrato.validacion import validar_lote
 from s9k_contrato.version import CONTRACT_VERSION
 
 from . import claims as cl
-from .anchoring import AsignadorApariciones, a_documento, cita_verificada, pagina_de
+from .anchoring import AsignadorApariciones, a_documento, cita_verificada, pagina_de, ubicacion_visual
 from .identity import (EnlaceAlias, Grupo, Veredicto, construir_grupos, decidir, es_nominal, normalizar,
                        variante_grafica)
 from .langextract_adapter import (VERSION_INSTRUCCIONES, CacheRespuestas, MotivoFallo, PuenteProveedor,
@@ -319,10 +319,12 @@ class _Ejecucion:
         eid = derive_id("evd", self.vault, chunk.chunk_id, str(di), str(df))
         if eid not in self.evidencias:
             cita = chunk.text[ini:fin]
+            region, caja = ubicacion_visual(chunk, ini, fin)
             self.evidencias[eid] = Evidence(
                 evidence_id=eid, document_id=chunk.document_id, source_hash=chunk.source_hash,
                 chunk_id=chunk.chunk_id, quote=cita, char_start=di, char_end=df,
-                page=pagina_de(chunk, ini), anchor_verified=cita_verificada(chunk, di, df, cita))
+                page=pagina_de(chunk, ini), region_id=region, bbox=caja,
+                anchor_verified=cita_verificada(chunk, di, df, cita))
         return eid
 
     def frase_de(self, m: MentionCandidate) -> tuple[int, int]:
@@ -1119,7 +1121,8 @@ class _Ejecucion:
             kind = MentionKind.nombre
         tipo = cl.etiqueta(m.tipo_le) or (tipo_ner(m.tipo_ner) if m.tipo_ner else None)
         return Mention(mention_id=self.id_mencion(m.clave), chunk_id=m.chunk_id, text=m.texto,
-                       char_start=di, char_end=df, kind=kind, suggested_type=tipo, **res)
+                       char_start=di, char_end=df, region_id=ubicacion_visual(ch, m.inicio, m.fin)[0],
+                       kind=kind, suggested_type=tipo, **res)
 
     # ------------------------------------------------------------ mapeo
     def preparar_claim(self, b: cl.Borrador, ch: SourceChunk, ev: str, extremo) -> dict | None:

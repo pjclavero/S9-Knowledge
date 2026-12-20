@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from s9k_contrato.fuente import SourceChunk
+from s9k_contrato.fuente import BBox, RegionOrigin, SourceChunk, VisualRegion
 
 
 class EstadoAnclaje(StrEnum):
@@ -107,3 +107,46 @@ def pagina_de(chunk: SourceChunk, inicio_local: int) -> int | None:
         if span.chunk_start <= inicio_local < span.chunk_end:
             return span.page
     return None
+
+
+def regiones_de(chunk: SourceChunk, inicio_local: int, fin_local: int) -> list[VisualRegion]:
+    """Regiones OCR cuyo texto contiene alguna parte de [inicio_local, fin_local), en orden de texto.
+
+    El enlace es el del propio fragmento: el `offset_map` asocia cada tramo de
+    `text` con su `region_id` y `visual_regions` da la región (página y caja).
+    Los tramos sin región (separadores, texto nativo) no aportan ninguna; una
+    región de descripción por visión no es texto de la fuente y no se usa.
+    """
+    por_id = {r.region_id: r for r in chunk.visual_regions if r.origin == RegionOrigin.ocr}
+    out: list[VisualRegion] = []
+    for span in chunk.offset_map:
+        if span.chunk_start < fin_local and inicio_local < span.chunk_end and span.region_id:
+            r = por_id.get(span.region_id)
+            if r is not None and r not in out:
+                out.append(r)
+    return out
+
+
+def caja_que_engloba(cajas: list[BBox]) -> BBox | None:
+    if not cajas:
+        return None
+    x0, y0 = min(c.x for c in cajas), min(c.y for c in cajas)
+    x1, y1 = min(1.0, max(c.x + c.w for c in cajas)), min(1.0, max(c.y + c.h for c in cajas))
+    return BBox(x=x0, y=y0, w=x1 - x0, h=y1 - y0)
+
+
+def ubicacion_visual(chunk: SourceChunk, inicio_local: int, fin_local: int) -> tuple[str | None, BBox | None]:
+    """`region_id` y `bbox` de una cita o mención de un fragmento OCR.
+
+    - `region_id`: la región (línea) donde empieza la cita; el contrato admite una sola.
+    - `bbox`: la caja que engloba todas las líneas de la cita en la página donde
+      empieza (una caja que cruzara páginas no localizaría nada); `None` si
+      ninguna de esas regiones tiene caja.
+    Sin regiones OCR (texto nativo), ambos son `None`: no se inventa ubicación.
+    """
+    regs = regiones_de(chunk, inicio_local, fin_local)
+    if not regs:
+        return None, None
+    primera = regs[0]
+    cajas = [r.bbox for r in regs if r.page == primera.page and r.bbox is not None]
+    return primera.region_id, caja_que_engloba(cajas)
