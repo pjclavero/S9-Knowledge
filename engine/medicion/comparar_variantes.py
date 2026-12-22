@@ -26,11 +26,13 @@ SIGTERM incluido, o una denegación de la guarda) reproduce las respuestas graba
 pedirlas, en el mismo orden; solo se piden las que faltan. Las reproducidas cuentan en el presupuesto.
 
 Guarda (`S9K_IA_GUARDA_CMD`, del entorno; nunca versionada): antes de CADA petición nueva a Ollama se
-ejecuta la orden, sin shell (`shlex.split`) y con `--guarda-timeout`. Salida 0 = permitido; cualquier
-otro código, tiempo agotado u orden inexistente = denegado. Denegado = pausa: se reintenta cada
-`--guarda-espera` segundos hasta `--guarda-reintentos` veces; agotados, el ejecutor termina de forma
-ordenada con el código `SALIDA_GUARDA_AGOTADA` (3), conservando lo grabado. La espera no cuenta como
-inferencia: se registra aparte (`resumen.json` → `guarda`). `--exigir-guarda`: sin la variable no empieza.
+ejecuta la orden, sin shell (`shlex.split`) y con `--guarda-timeout` (120 s). Salida 0 = permitido; cualquier
+otro código, tiempo agotado u orden inexistente = denegado. Denegado = pausa; un error de conexión con
+Ollama (o un 5xx) también es pausa, sin marcar el fragmento como fallido. Tras una pausa se espera
+`--guarda-espera` segundos (mínimo 60) y se reintenta, hasta `--guarda-reintentos` pausas seguidas;
+agotadas, el ejecutor termina de forma ordenada con el código `SALIDA_GUARDA_AGOTADA` (3), conservando
+lo grabado. El tiempo de la orden y el de las esperas no cuentan como inferencia: se registran aparte
+(`resumen.json` → `guarda`). `--exigir-guarda`: sin la variable no empieza.
 
 `--keep-alive` (p. ej. `30m`) se envía en todas las peticiones, con el mismo `num_ctx`, para que Ollama
 mantenga una sola carga del modelo.
@@ -51,6 +53,7 @@ import subprocess
 import sys
 import time
 import traceback
+import urllib.error
 import urllib.request
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
@@ -80,46 +83,64 @@ class GuardaDenegada(RuntimeError):
 
 
 class Guarda:
-    """Permiso por petición: ejecuta la orden (sin shell) y exige salida 0 dentro del tiempo máximo."""
+    """Permiso por petición: ejecuta la orden (sin shell) y exige salida 0 dentro del tiempo máximo.
 
-    def __init__(self, orden: str | None, timeout_s: float = 10.0, espera_s: float = 60.0, reintentos: int = 60,
+    También lleva las pausas: una denegación o un error de conexión con Ollama espera `espera_s` y se
+    reintenta; tras `reintentos` pausas seguidas sin éxito, la guarda queda agotada (salida ordenada).
+    El tiempo de la orden y el de las esperas se registran aparte de la inferencia."""
+
+    def __init__(self, orden: str | None, timeout_s: float = 120.0, espera_s: float = 60.0, reintentos: int = 60,
                  dormir=time.sleep):
         self.args = shlex.split(orden) if orden else None
         self.timeout_s, self.espera_entre_s, self.reintentos, self.dormir = timeout_s, espera_s, reintentos, dormir
-        self.consultas = self.denegaciones = 0
-        self.espera_s = 0.0
+        self.consultas = self.seguidas = 0
+        self.pausas: Counter = Counter()
+        self.espera_s = self.orden_s = 0.0
         self.agotada = False
+
+    @property
+    def denegaciones(self) -> int:
+        return self.pausas["denegado"]
 
     def permitido(self) -> bool:
         if self.args is None:
             return True
         self.consultas += 1
+        t = time.monotonic()
         try:
             r = subprocess.run(self.args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, timeout=self.timeout_s, check=False)
         except (subprocess.TimeoutExpired, OSError):  # tiempo agotado u orden inexistente: denegado
             return False
+        finally:
+            self.orden_s += time.monotonic() - t
         return r.returncode == 0
+
+    def pausa(self, motivo: str) -> None:
+        """Una pausa (denegado, error de conexión…): espera y vuelve, o agota la guarda y lanza."""
+        self.pausas[motivo] += 1
+        self.seguidas += 1
+        if self.seguidas > self.reintentos:
+            self.agotada = True
+            raise GuardaDenegada(f"{self.seguidas} pausas seguidas (última: {motivo})")
+        print(f"pausa ({motivo}, {self.seguidas}/{self.reintentos}); espera {self.espera_entre_s:.0f} s",
+              file=sys.stderr, flush=True)
+        t = time.monotonic()
+        self.dormir(self.espera_entre_s)
+        self.espera_s += time.monotonic() - t
 
     def esperar_permiso(self) -> None:
         if self.agotada:
             raise GuardaDenegada("guarda agotada: no se hacen más peticiones")
-        for intento in range(self.reintentos + 1):
-            if self.permitido():
-                return
-            self.denegaciones += 1
-            if intento == self.reintentos:
-                break
-            print(f"guarda: denegado ({self.denegaciones}); espera {self.espera_entre_s:.0f} s", file=sys.stderr, flush=True)
-            t = time.monotonic()
-            self.dormir(self.espera_entre_s)
-            self.espera_s += time.monotonic() - t
-        self.agotada = True
-        raise GuardaDenegada(f"guarda denegada {self.reintentos + 1} veces seguidas")
+        while not self.permitido():
+            self.pausa("denegado")
+
+    def exito(self) -> None:
+        self.seguidas = 0
 
     def resumen(self) -> dict:
-        return {"definida": self.args is not None, "consultas": self.consultas, "denegaciones": self.denegaciones,
-                "espera_s": round(self.espera_s, 1), "agotada": self.agotada}
+        return {"definida": self.args is not None, "consultas": self.consultas, "pausas": dict(self.pausas),
+                "orden_s": round(self.orden_s, 1), "espera_s": round(self.espera_s, 1), "agotada": self.agotada}
 
 
 class Respuestas:
@@ -207,11 +228,21 @@ class Ollama:
         t = time.monotonic()
         if d is None:
             self.contador.comprobar()
-            self.guarda.esperar_permiso()      # la espera no entra en la inferencia: se registra en la guarda
             if self.keep_alive:
                 cuerpo["keep_alive"] = self.keep_alive
-            t = time.monotonic()
-            d = self._pedir(cuerpo)
+            while d is None:
+                self.guarda.esperar_permiso()      # la espera no entra en la inferencia: se registra en la guarda
+                t = time.monotonic()
+                try:
+                    d = self._pedir(cuerpo)
+                except urllib.error.HTTPError as e:
+                    if e.code < 500:
+                        raise
+                    self.guarda.pausa("ollama_error_servidor")
+                except (urllib.error.URLError, ConnectionError, TimeoutError):
+                    # Ollama inalcanzable: pausa conservando el progreso, nunca fragmento fallido.
+                    self.guarda.pausa("ollama_conexion")
+            self.guarda.exito()
             if self.respuestas is not None:
                 self.respuestas.grabar(clave, d)
         pared = time.monotonic() - t
@@ -337,10 +368,12 @@ def main(argv=None) -> int:
                          "llamada a process (identidades entre documentos). analisis.json se indexa por esa unidad.")
     ap.add_argument("--keep-alive", default=None, help="keep_alive enviado a Ollama en todas las peticiones (p. ej. 30m)")
     ap.add_argument("--exigir-guarda", action="store_true", help="no empezar si S9K_IA_GUARDA_CMD no está definida")
-    ap.add_argument("--guarda-timeout", type=float, default=10.0, help="tiempo máximo de la orden de guarda (s)")
-    ap.add_argument("--guarda-espera", type=float, default=60.0, help="espera tras una denegación (s)")
-    ap.add_argument("--guarda-reintentos", type=int, default=60, help="reintentos tras denegación antes de terminar")
+    ap.add_argument("--guarda-timeout", type=float, default=120.0, help="tiempo máximo de la orden de guarda (s)")
+    ap.add_argument("--guarda-espera", type=float, default=60.0, help="espera tras una pausa (s, mínimo 60)")
+    ap.add_argument("--guarda-reintentos", type=int, default=60, help="pausas seguidas antes de terminar")
     a = ap.parse_args(argv)
+    if a.guarda_espera < 60:
+        ap.error("--guarda-espera: mínimo 60 s entre reintentos")
     orden_guarda = os.environ.get("S9K_IA_GUARDA_CMD") or None
     if a.exigir_guarda and not (orden_guarda and shlex.split(orden_guarda)):
         ap.error("--exigir-guarda: S9K_IA_GUARDA_CMD no está definida")

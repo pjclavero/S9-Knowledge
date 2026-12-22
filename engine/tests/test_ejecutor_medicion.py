@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import shlex
 import sys
+import urllib.error
 from types import SimpleNamespace
 
 import pytest
@@ -102,3 +103,24 @@ def test_reanudacion_no_repite_las_respuestas_grabadas(tmp_path):
     assert [x["reproducida"] for x in p2.registro] == [True, True, False]
     assert p2.contador.tokens == 45   # las reproducidas cuentan en el presupuesto
     assert len(Respuestas(ruta).previas[Respuestas.clave(s2.cuerpos[0] | {})]) == 1
+
+
+def test_error_de_conexion_es_pausa_y_luego_continua():
+    servidor, fallos, esperas = _Servidor(), [], []
+
+    def pedir(cuerpo):
+        if len(fallos) < 2:
+            fallos.append(1)
+            raise urllib.error.URLError(ConnectionRefusedError())
+        return servidor(cuerpo)
+
+    guarda = Guarda(None, espera_s=60, reintentos=2, dormir=esperas.append)
+    p = _proveedor(servidor, guarda=guarda)
+    p._pedir = pedir
+    assert p.generate(_REQ).text == "respuesta 1"          # sin excepción: el fragmento no falla
+    assert guarda.pausas["ollama_conexion"] == 2 and esperas == [60, 60] and not guarda.agotada
+    assert p.contador.s == 2.0                              # la espera no es inferencia
+    p._pedir = lambda c: (_ for _ in ()).throw(urllib.error.URLError(ConnectionRefusedError()))
+    with pytest.raises(GuardaDenegada):                     # agotadas las pausas seguidas: salida ordenada
+        p.generate(SimpleNamespace(**{**vars(_REQ), "prompt": "otro"}))
+    assert guarda.agotada and guarda.pausas["ollama_conexion"] == 5

@@ -16,7 +16,7 @@ import pytest
 
 from s9k_contrato.comun import AmbitoRef, Granularidad, NivelVisibilidad, TipoCalendario
 from s9k_contrato.errores import CodigoError, ContratoInvalido
-from s9k_contrato.ids import ambito_raiz, derive_id
+from s9k_contrato.ids import ambito_raiz, derive_id, sha256_de
 from s9k_contrato.validacion import validar_lote
 
 from fabricas import (AnalizadorFalso, BusquedaFalsa, GeneradorFalso, VerificadorFalso, VAULT, contexto,
@@ -147,3 +147,35 @@ def test_cache_por_ambito():
     n = len(gen.peticiones)
     _proceso({"ambito": p2}, gen=gen, motor=motor, ambito=p2.model_dump(), visibilidad_documental="partida")
     assert len(gen.peticiones) > n                                       # partida hermana: nunca reutiliza
+
+
+def _dos_documentos(**fuente):
+    textos = ["Irene Valdés mandó la Compañía Blanca.", "Años después, Irene Valdés fundó la Compañía Blanca."]
+    chunks, docs = [], {}
+    for i, t in enumerate(textos):
+        base = fragmento(t).model_dump()
+        ch = type(fragmento(t)).model_validate({
+            **base, **fuente, "document_id": derive_id("doc", VAULT, f"documento-{i}"),
+            "chunk_id": derive_id("chk", VAULT, f"documento-{i}", "0"), "source_hash": sha256_de(f"documento-{i}".encode())})
+        chunks.append(ch)
+        docs[ch.chunk_id] = documento_stanza(t, entidades=[("Irene Valdés", "PER"), ("Compañía Blanca", "ORG")],
+                                             verbos={"mandó", "fundó"})
+    e = entidades(("Irene Valdés", "persona"), ("Compañía Blanca", "organización"))
+    ver = VerificadorFalso(identidad=lambda el: "misma")
+    lote = MotorIntegrado(analizador=AnalizadorFalso(docs)).process(
+        chunks, contexto(GeneradorFalso(e, []), ver, BusquedaFalsa()))
+    doc_de = {c.chunk_id: c.document_id for c in chunks}
+    por_entidad = {}
+    for m in lote.mentions:
+        if m.entity_id:
+            por_entidad.setdefault(m.entity_id, set()).add(doc_de[m.chunk_id])
+    return lote, por_entidad, ver
+
+
+def test_sin_clasificar_no_impide_unir_entidades_entre_documentos_del_lote():
+    """Fragmentos sin ámbito ni visibilidad (pendiente_clasificacion) de dos documentos de la misma bóveda:
+    las candidatas entre documentos del lote se buscan y verifican igual que con visibilidad declarada."""
+    _, sin, ver_sin = _dos_documentos()
+    _, gen, ver_gen = _dos_documentos(visibilidad_documental="general")
+    assert len(ver_sin.peticiones) == len(ver_gen.peticiones) > 0          # la verificación de identidad se pide
+    assert sorted(map(len, sin.values())) == sorted(map(len, gen.values())) == [2, 2]   # unidas entre documentos
