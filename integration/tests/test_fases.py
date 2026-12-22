@@ -30,6 +30,9 @@ def test_stanza_espera_mientras_el_modelo_del_producto_esta_cargado(tmp_path):
     t = c.solicitar("stanza_coref")
     assert not c.intentar(t)
     assert "modelo_generativo_cargado" in c.motivo_llm()
+    llm = c.solicitar("fase_llm")                       # D2 con Qwen ya cargado: se admite sin esperar
+    assert c.intentar(llm)
+    c.liberar(llm)
     ollama["v"] = ["otro-proyecto:3b"]                  # un modelo ajeno no bloquea con la regla «producto»
     assert c.intentar(t)
     c.liberar(t)
@@ -133,17 +136,16 @@ def test_dos_fases_sin_stanza_en_la_segunda_reanudacion_y_limpieza(tmp_path, mon
     assert fases.limpiar(tmp_path, ahora=10**12) == ["almacen"] and not almacen.exists()
 
 
-def test_fase_llm_sin_analisis_no_procesa_y_conserva_intermedios(tmp_path, monkeypatch):
+def test_fase_llm_sin_analisis_se_niega_sin_procesar(tmp_path, monkeypatch):
     for v in ("S9K_OLLAMA_URL", "S9K_E5_DIR", "S9K_ENGINE_SRC", "S9K_VENTANA_MAX", "S9K_DOBLE_REGISTRO"):
         monkeypatch.delenv(v, raising=False)
     monkeypatch.setenv("S9K_STANZA_DIR", str(tmp_path))
     almacen = tmp_path / "almacen"
     base = ["--boveda", "boveda-a", *_docs(tmp_path), "--simulado", "--motor", "motor_doble_fases:crear_motor",
             "--almacen", str(almacen)]
-    comprobacion._main(base + ["--fase", "llm", "--resultados", str(tmp_path / "f2")])
-    r2 = json.loads((tmp_path / "f2" / "resumen.json").read_text())
-    assert r2["estado_trabajo"] != "completo" and r2["cierre_fase_llm"]["intermedios"] == "conservados_para_continuar"
-    assert almacen.exists()
+    with pytest.raises(comprobacion.AnalisisAusente, match="falta el análisis de la fase 1"):
+        comprobacion._main(base + ["--fase", "llm", "--resultados", str(tmp_path / "f2")])
+    assert not (tmp_path / "f2" / "lote_fase1.json").exists() and not (tmp_path / "f2" / "resumen.json").exists()
 
 
 def test_cerrar_almacen_borra_marca_o_conserva(tmp_path):
@@ -189,7 +191,128 @@ def test_orquestador_reanuda_solo_tras_una_interrupcion_real_sin_repetir(tmp_pat
     assert reg["motores_con_stanza"] == 1                         # la fase 1 no se repite
     r2 = inf["fase2"]["resumen"]
     assert r2["estado_trabajo"] == "completo" and r2["punto_de_control"]["reutilizadas"] > 0
+    assert r2["cierre_fase_llm"]["liberar_llm"] is True
     assert r2["tiempos"]["documental"]["procesamiento_documental_s"] >= 0 and r2["memoria"]["rss_pico_proceso_mib"] > 0
+
+
+def test_d1_y_d2_por_separado_d2_sin_stanza_reanuda_y_sin_analisis_se_niega(tmp_path, monkeypatch):
+    """Parte D en dos pasos: D1 (análisis) antes de cargar el modelo; D2 (LLM) sin Stanza, con SIGKILL y
+    reanudación, sin descargar el modelo al terminar. D2 sin D1 se niega en el acto, sin reintentos."""
+    raiz = Path(__file__).resolve().parents[2]
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(raiz / "contracts"), str(raiz / "integration"),
+                                                       str(raiz / "integration" / "tests")]))
+    for v in ("S9K_OLLAMA_URL", "S9K_E5_DIR", "S9K_ENGINE_SRC", "S9K_VENTANA_MAX", "S9K_RECURSOS_DIR"):
+        monkeypatch.delenv(v, raising=False)
+    registro = tmp_path / "registro.json"
+    monkeypatch.setenv("S9K_DOBLE_REGISTRO", str(registro))
+    monkeypatch.setenv("S9K_STANZA_DIR", str(tmp_path))
+    monkeypatch.setenv("S9K_DOBLE_INTERRUMPIR_MARCA", str(tmp_path / "interrumpido"))
+    monkeypatch.setenv("S9K_DOBLE_INTERRUMPIR_TRAS", "1")
+    b = tmp_path / "b.txt"
+    b.write_text("Luis viaja a Lisboa con Ana.", encoding="utf-8")
+    opciones = ["--boveda", "boveda-a", *_docs(tmp_path), "--documento", f"docs/b.txt={b}", "--simulado",
+                "--motor", "motor_doble_fases:crear_motor"]
+    coord = Coordinador(tmp_path / "cola", intervalo_s=0.05)
+    kw = dict(almacen=tmp_path / "almacen", reintentos=2, pausa_reintento_s=0)
+    sin = fases.orquestar(coord, opciones, resultados=tmp_path / "d2-sin-d1", solo_fase="llm", **kw)
+    assert sin["estado"] == "fase2_sin_analisis_de_fase1"
+    assert [(x["fase"], x["rc"]) for x in sin["intentos"]] == [("fase2", fases.SALIDA_SIN_ANALISIS)]
+    assert not registro.exists() and not (tmp_path / "interrumpido").exists()
+    d1 = fases.orquestar(coord, opciones, resultados=tmp_path / "d1", solo_fase="analisis", **kw)
+    assert d1["estado"] == "completo" and [x["fase"] for x in d1["intentos"]] == ["fase1"]
+    assert json.loads(registro.read_text()) == {"motores_con_stanza": 1, "analisis_stanza": 2, "liberaciones": 1}
+    d2 = fases.orquestar(coord, opciones, resultados=tmp_path / "d2", solo_fase="llm", liberar_llm=False, **kw)
+    assert d2["estado"] == "completo" and [(x["fase"], x["intento"]) for x in d2["intentos"]] == [("fase2", 0), ("fase2", 1)]
+    assert d2["intentos"][0]["rc"] != 0 and (tmp_path / "interrumpido").exists()
+    reg = json.loads(registro.read_text())
+    assert reg["motores_con_stanza"] == 1 and reg["analisis_stanza"] == 2      # D2 no cargó ni usó Stanza
+    r2 = d2["fase2"]["resumen"]
+    assert r2["estado_trabajo"] == "completo" and r2["punto_de_control"]["reutilizadas"] > 0
+    assert r2["cierre_fase_llm"]["liberar_llm"] is False
+
+
+def _esperar_fichero(ruta, plazo_s=60.0):
+    import time
+    fin = time.monotonic() + plazo_s
+    while not ruta.exists():
+        assert time.monotonic() < fin, f"no apareció {ruta.name}"
+        time.sleep(0.05)
+
+
+def test_d1_se_aborta_si_la_guarda_deniega_y_d2_se_pausa_con_sigterm(tmp_path, monkeypatch):
+    """D1: la guarda se consulta durante Stanza; si deniega, el proceso se aborta y lo analizado se conserva.
+    D2: SIGTERM cierra la petición en curso enseguida, conserva lo completado y sale en pausa (sin reintentos)."""
+    import signal
+    import threading
+    import time
+    raiz = Path(__file__).resolve().parents[2]
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(raiz / "contracts"), str(raiz / "integration"),
+                                                       str(raiz / "integration" / "tests")]))
+    for v in ("S9K_OLLAMA_URL", "S9K_E5_DIR", "S9K_ENGINE_SRC", "S9K_VENTANA_MAX", "S9K_RECURSOS_DIR"):
+        monkeypatch.delenv(v, raising=False)
+    registro, permiso, lento = tmp_path / "registro.json", tmp_path / "permiso", tmp_path / "lento"
+    permiso.write_text("")
+    monkeypatch.setenv("S9K_DOBLE_REGISTRO", str(registro))
+    monkeypatch.setenv("S9K_STANZA_DIR", str(tmp_path))
+    monkeypatch.setenv("S9K_IA_GUARDA_CMD", f"test -e {permiso}")
+    monkeypatch.setenv("S9K_DOBLE_ANALISIS_LENTO_MARCA", str(lento))
+    b = tmp_path / "b.txt"
+    b.write_text("Luis viaja a Lisboa con Ana.", encoding="utf-8")
+    opciones = ["--boveda", "boveda-a", *_docs(tmp_path), "--documento", f"docs/b.txt={b}", "--simulado",
+                "--motor", "motor_doble_fases:crear_motor"]
+    coord = Coordinador(tmp_path / "cola", intervalo_s=0.05)
+    kw = dict(almacen=tmp_path / "almacen", reintentos=2, pausa_reintento_s=0, intervalo_guarda_s=0.2)
+
+    def denegar():
+        _esperar_fichero(lento)
+        permiso.unlink()
+    threading.Thread(target=denegar, daemon=True).start()
+    t0 = time.monotonic()
+    d1 = fases.orquestar(coord, opciones, resultados=tmp_path / "d1", solo_fase="analisis", **kw)
+    assert d1["estado"] == "fase1_pausada_por_guarda" and time.monotonic() - t0 < 30
+    assert [x["rc"] for x in d1["intentos"]] == [fases.SALIDA_ABORTADA_POR_VIGIA]       # sin reintentos
+    pid = int(lento.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)                                                                   # Stanza ya no vive
+    permiso.write_text("")
+    d1b = fases.orquestar(coord, opciones, resultados=tmp_path / "d1b", solo_fase="analisis", **kw)
+    assert d1b["estado"] == "completo"
+    assert [g["estado"] for g in d1b["fase1"]["resumen"]["grupos"]] == ["reutilizado", "analizado"]
+
+    monkeypatch.setenv("S9K_DOBLE_INTERRUMPIR_MARCA", str(tmp_path / "en-curso"))
+    monkeypatch.setenv("S9K_DOBLE_INTERRUMPIR_TRAS", "1")
+    monkeypatch.setenv("S9K_DOBLE_INTERRUMPIR_MODO", "colgar")
+    enviado = {}
+
+    def terminar():
+        _esperar_fichero(tmp_path / "en-curso")
+        enviado["t"] = time.monotonic()
+        os.kill(int((tmp_path / "d2" / "fase2.pid").read_text()), signal.SIGTERM)
+    threading.Thread(target=terminar, daemon=True).start()
+    d2 = fases.orquestar(coord, opciones, resultados=tmp_path / "d2", solo_fase="llm", **kw)
+    assert d2["estado"] == "fase2_pausada" and time.monotonic() - enviado["t"] < 10
+    assert [x["rc"] for x in d2["intentos"]] == [fases.SALIDA_PAUSA]
+    assert json.loads((tmp_path / "d2" / "fase2" / "pausa.json").read_text())["senal"] == "SIGTERM"
+    assert not (tmp_path / "d2" / "fase2.pid").exists()
+    d2b = fases.orquestar(coord, opciones, resultados=tmp_path / "d2b", solo_fase="llm", **kw)
+    r = d2b["fase2"]["resumen"]
+    assert d2b["estado"] == "completo" and r["punto_de_control"]["reutilizadas"] > 0
+    assert json.loads(registro.read_text())["motores_con_stanza"] == 2                    # solo los dos D1
+
+
+def test_modo_real_sin_guarda_ni_senal_se_niega_a_empezar(tmp_path, monkeypatch, capsys):
+    for v in ("S9K_IA_GUARDA_CMD", "S9K_VIGILANTE_FICHERO"):
+        monkeypatch.delenv(v, raising=False)
+    for fase in ("analisis", "llm"):
+        rc = fases._main(["ejecutar", "--almacen", str(tmp_path / "a"), "--resultados", str(tmp_path / fase),
+                          "--solo-fase", fase, "--", "--boveda", "boveda-a"])
+        assert rc == 2 and not (tmp_path / fase).exists() and "sin_proteccion" in capsys.readouterr().err
+    assert fases.sin_proteccion(["--simulado"]) is None
+    monkeypatch.setenv("S9K_VIGILANTE_FICHERO", str(tmp_path / "senal.json"))
+    assert fases.sin_proteccion([]) is None
+    monkeypatch.delenv("S9K_VIGILANTE_FICHERO")
+    monkeypatch.setenv("S9K_IA_GUARDA_CMD", "true")
+    assert fases.sin_proteccion([]) is None
 
 
 def test_ambito_y_clasificacion_separan_lo_reutilizable(tmp_path):

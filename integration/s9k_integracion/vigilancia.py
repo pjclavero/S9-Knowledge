@@ -33,6 +33,9 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
+import subprocess
+import sys
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -125,6 +128,97 @@ def leer_vigilante(ruta: str | os.PathLike | None, ahora: float, max_edad_s: flo
     return {"configurado": True, "fresca": True, "edad_s": round(edad, 1), "senal": s}
 
 
+# ------------------------------------------------------------------ guarda externa de IA
+#: Orden externa (variable `S9K_IA_GUARDA_CMD`, solo por entorno) cuya salida 0 significa «se permite cargar
+#: o usar IA ahora»; cualquier otra salida, tiempo agotado u orden inexistente = denegado. La mantiene quien
+#: vigila el hipervisor. Tarda segundos (más bajo presión): plazo por defecto 120 s (`S9K_IA_GUARDA_PLAZO_S`).
+VARIABLE_GUARDA = "S9K_IA_GUARDA_CMD"
+PLAZO_GUARDA_S = 120.0
+#: Vigencia de una respuesta en las consultas de estado (cola del coordinador, `/api/ps`): un permiso vale
+#: 15 s y una denegación 60 s (sin reintentos agresivos). Las peticiones generativas consultan siempre.
+VIGENCIA_PERMITIDO_S = 15.0
+VIGENCIA_DENEGADO_S = 60.0
+#: Pausa entre consultas mientras la guarda deniega o Ollama no responde (al menos 60 s).
+PAUSA_S = 60.0
+_VIGENTES: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+class GuardaDenegada(OSError):
+    """La guarda externa no permite ahora la petición (denegada, sin respuesta a tiempo o inexistente)."""
+
+
+def _orden(orden: str | None) -> str | None:
+    return os.environ.get(VARIABLE_GUARDA) if orden is None else orden
+
+
+def _plazo() -> float:
+    return float(os.environ.get("S9K_IA_GUARDA_PLAZO_S") or PLAZO_GUARDA_S)
+
+
+def consultar_guarda(orden: str | None, plazo_s: float | None = None) -> dict[str, Any]:
+    """`{"configurada", "permitido", "motivo"}`. Sin shell; cualquier cosa distinta de salida 0 es denegado."""
+    if not orden:
+        return {"configurada": False, "permitido": None, "motivo": "guarda_no_configurada"}
+    try:
+        args = shlex.split(orden)
+        if not args:
+            raise ValueError("orden vacía")
+        rc = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            timeout=_plazo() if plazo_s is None else plazo_s, check=False).returncode
+    except subprocess.TimeoutExpired:
+        return {"configurada": True, "permitido": False, "motivo": "guarda_tiempo_agotado"}
+    except (OSError, ValueError) as exc:     # orden inexistente, sin permiso o mal escrita
+        return {"configurada": True, "permitido": False, "motivo": f"guarda_no_ejecutable: {type(exc).__name__}"}
+    if rc != 0:
+        return {"configurada": True, "permitido": False, "motivo": f"guarda_denegada: salida {rc}"}
+    return {"configurada": True, "permitido": True, "motivo": "guarda_permite"}
+
+
+def consultar_guarda_vigente(orden: str | None, reloj: Callable[[], float] = time.monotonic) -> dict[str, Any]:
+    """Como `consultar_guarda`, reutilizando la última respuesta mientras esté vigente (consultas de estado)."""
+    if not orden:
+        return consultar_guarda(orden)
+    previa = _VIGENTES.get(orden)
+    if previa is not None:
+        vigencia = VIGENCIA_PERMITIDO_S if previa[1]["permitido"] else VIGENCIA_DENEGADO_S
+        if reloj() - previa[0] < vigencia:
+            return previa[1]
+    r = consultar_guarda(orden)
+    _VIGENTES[orden] = (reloj(), r)
+    return r
+
+
+def exigir_guarda(orden: str | None = None) -> None:
+    """Antes de una consulta de estado a Ollama: sin guarda no hace nada; denegada lanza `GuardaDenegada`
+    (quien llama lo trata como «estado desconocido»: Stanza espera y no se descarga nada)."""
+    r = consultar_guarda_vigente(_orden(orden))
+    if r["configurada"] and not r["permitido"]:
+        raise GuardaDenegada(r["motivo"])
+
+
+def _avisar(texto: str) -> None:
+    print(texto, file=sys.stderr, flush=True)
+
+
+def esperar_guarda(orden: str | None = None, *, intervalo_s: float | None = None,
+                   dormir: Callable[[float], None] | None = None) -> float:
+    """Antes de una petición generativa o de cargar Stanza: si la guarda deniega, se pausa (el progreso ya
+    guardado se conserva) y se vuelve a consultar cada `intervalo_s` hasta que permita. Devuelve la pausa (s)."""
+    intervalo = PAUSA_S if intervalo_s is None else intervalo_s
+    pausa, aviso = 0.0, None
+    while True:
+        r = consultar_guarda(_orden(orden))
+        if not r["configurada"] or r["permitido"]:
+            if aviso:
+                _avisar(f"guarda: reanudado tras {round(pausa)} s")
+            return pausa
+        if r["motivo"] != aviso:
+            _avisar(f"guarda: pausa ({r['motivo']})")
+            aviso = r["motivo"]
+        (dormir or time.sleep)(intervalo)
+        pausa += intervalo
+
+
 # ------------------------------------------------------------------ decisión
 @dataclass
 class Vigilancia:
@@ -136,6 +230,9 @@ class Vigilancia:
     sin_vigilancia: str = "suspender"
     umbrales: Umbrales = field(default_factory=Umbrales)
     locales: Callable[[], dict[str, Any]] = field(default_factory=lambda: SenalesLocales().leer)
+    #: Guarda externa (`S9K_IA_GUARDA_CMD`): una condición más; denegada suspende como cualquier otra.
+    guarda: str | None = None
+    consultar: Callable[[str | None], dict[str, Any]] = field(default=consultar_guarda_vigente, repr=False)
 
     def _condiciones(self, loc: dict, vig: dict, nivel: str) -> list[str]:
         """Condiciones que superan el umbral de `nivel` ("suspender" o "reanudar")."""
@@ -171,6 +268,9 @@ class Vigilancia:
         else:
             err = None
         vig = leer_vigilante(self.fichero_vigilante, ahora, u.max_edad_s)
+        guarda = self.consultar(self.guarda)
+        if guarda["configurada"] and not guarda["permitido"]:
+            err = ", ".join(x for x in (err, guarda["motivo"]) if x)
         susp = self._condiciones(loc, vig, "suspender") + ([err] if err else [])
         reanudar = self._condiciones(loc, vig, "reanudar") + ([err] if err else [])
         if susp:
@@ -188,10 +288,19 @@ class Vigilancia:
         if estado.get("suspendido_desde") and not susp:
             falta = u.estable_s - (ahora - (estado.get("estable_desde") or ahora))
             bloqueos.append(f"reanudacion_pendiente: {round(max(0.0, falta))} s de estabilidad")
-        if not vig["fresca"] and self.sin_vigilancia != "conservador":
-            bloqueos.append(f"sin_vigilancia: {vig['motivo']}")
+        # Fuentes de vigilancia: la señal (si `S9K_VIGILANTE_FICHERO` está definido, se exige fresca) y la guarda
+        # (si está definida, se exige que permita). Basta una; si hay dos, se exigen las dos; sin ninguna, nada.
+        if vig["configurado"]:
+            vigilada = bool(vig["fresca"]) and (not guarda["configurada"] or bool(guarda["permitido"]))
+            motivo = vig["motivo"] if not vig["fresca"] else guarda["motivo"]
+        else:
+            vigilada = bool(guarda["configurada"] and guarda["permitido"])
+            motivo = guarda["motivo"] if guarda["configurada"] else vig["motivo"]
+        if not vigilada and self.sin_vigilancia != "conservador":
+            bloqueos.append(f"sin_vigilancia: {motivo}")
         resumen = {"politica_sin_vigilancia": self.sin_vigilancia, "umbrales": asdict(u), "locales": loc,
-                   "vigilante": {k: v for k, v in vig.items() if k != "senal"},
+                   "vigilante": {k: v for k, v in vig.items() if k != "senal"}, "guarda": guarda,
+                   "vigilada": vigilada,
                    "hipervisor": (vig.get("senal") or {}).get("hipervisor") if vig.get("fresca") else None,
                    "produccion": (vig.get("senal") or {}).get("produccion") if vig.get("fresca") else None,
                    "free_page_reporting": _seguro(free_page_reporting),
@@ -216,4 +325,5 @@ def desde_entorno() -> Vigilancia:
         if v:
             setattr(u, campo, float(v))
     return Vigilancia(fichero_vigilante=os.environ.get("S9K_VIGILANTE_FICHERO") or None,
-                      sin_vigilancia=os.environ.get("S9K_SIN_VIGILANCIA", "suspender"), umbrales=u)
+                      sin_vigilancia=os.environ.get("S9K_SIN_VIGILANCIA", "suspender"), umbrales=u,
+                      guarda=os.environ.get(VARIABLE_GUARDA) or None)

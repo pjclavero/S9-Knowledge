@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import time
 from pathlib import Path
 
 import motor_doble_b5
@@ -37,6 +38,8 @@ def _interrumpir_si_toca() -> None:
     hechos = int(os.environ.get("_S9K_DOBLE_GRUPOS", "0"))
     if hechos >= int(os.environ.get("S9K_DOBLE_INTERRUMPIR_TRAS", "1")):
         Path(marca).write_text("interrumpido")
+        if os.environ.get("S9K_DOBLE_INTERRUMPIR_MODO") == "colgar":   # petición en curso que no termina sola
+            time.sleep(120)
         os.kill(os.getpid(), signal.SIGKILL)
     os.environ["_S9K_DOBLE_GRUPOS"] = str(hechos + 1)
 
@@ -69,6 +72,12 @@ class MotorFases(MotorDoble):
             self.analizador.liberar()
 
     def analizar(self, chunks):
+        lento = os.environ.get("S9K_DOBLE_ANALISIS_LENTO_MARCA")
+        hechos = int(os.environ.get("_S9K_DOBLE_ANALIZADOS", "0"))
+        if lento and not Path(lento).exists() and hechos >= 1:       # el 2.º grupo se queda analizando
+            Path(lento).write_text(str(os.getpid()))
+            time.sleep(120)
+        os.environ["_S9K_DOBLE_ANALIZADOS"] = str(hechos + 1)
         res = self.analizador.analizar_ventana(chunks)
         return {"vault_id": chunks[0].vault_id, "ventanas": [[c.chunk_id for c in chunks]],
                 "fragmentos": {c.chunk_id: {"texto": c.text} for c in chunks if c.chunk_id in res}}

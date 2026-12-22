@@ -25,8 +25,10 @@ Cambios respecto a la V3:
 """
 from __future__ import annotations
 
+import http.client
 import json
 import socket
+import sys
 import threading
 import time
 import urllib.error
@@ -47,6 +49,11 @@ from s9k_contrato.proveedores import (
 
 from .errores import EntradaDemasiadoLarga, EnvioNoPermitido, ErrorIntegracion, ProveedorNoDisponible
 from .http_seguro import abrir_seguro, leer_acotado
+from .vigilancia import PAUSA_S, esperar_guarda
+
+
+class SinConexion(ProveedorNoDisponible):
+    """Ollama no acepta o corta la conexión: se pausa y se repite la petición (no es un fallo de la llamada)."""
 
 MAX_RESPUESTA_BYTES = 4 * 1024 * 1024
 
@@ -116,6 +123,8 @@ class OllamaGenerativo:
     ultimo_error: str | None = field(default=None, init=False)
     ultima_metrica: dict[str, Any] | None = field(default=None, init=False)
     plazo_maximo_s: float | None = field(default=None, init=False)
+    #: Pausa entre reintentos cuando Ollama no responde (al menos 60 s: sin reintentos agresivos).
+    pausa_sin_conexion_s: float = PAUSA_S
 
     def _ref(self, modelo: str | None = None) -> ModelRef:
         return ModelRef(provider_id=self.proveedor.provider_id, capability=self.capability.value,
@@ -153,11 +162,21 @@ class OllamaGenerativo:
         sem = semaforo_de(self.conexion.base_url, self.conexion.concurrencia)
         t_cola = time.monotonic()
         with sem:
-            espera = time.monotonic() - t_cola
-            try:
-                datos = self._post("/api/chat", cuerpo)
-            except ErrorIntegracion as exc:
-                return self._fallo(f"{exc.codigo}: {exc}", usage=Usage(calls=1, failures=1, queue_seconds=espera))
+            while True:
+                esperar_guarda()      # guarda externa de IA: denegada = pausa antes de pedir (S9K_IA_GUARDA_CMD)
+                espera = time.monotonic() - t_cola
+                try:
+                    datos = self._post("/api/chat", cuerpo)
+                except SinConexion as exc:
+                    # Ollama parado o cortado a mitad (p. ej. por el vigilante del hipervisor): pausa sin perder
+                    # nada; lo ya respondido está guardado y esta petición se repite, nunca cuenta como fallo.
+                    print(f"ollama: sin conexión ({exc}); pausa {self.pausa_sin_conexion_s:.0f} s",
+                          file=sys.stderr, flush=True)
+                    time.sleep(self.pausa_sin_conexion_s)
+                    continue
+                except ErrorIntegracion as exc:
+                    return self._fallo(f"{exc.codigo}: {exc}", usage=Usage(calls=1, failures=1, queue_seconds=espera))
+                break
         return self._interpretar(datos, request, espera)
 
     def _post(self, ruta: str, cuerpo: dict[str, Any]) -> dict[str, Any]:
@@ -177,7 +196,11 @@ class OllamaGenerativo:
         except (socket.timeout, TimeoutError) as exc:
             raise ErrorIntegracion("tiempo agotado contra Ollama", codigo="plazo_agotado") from exc
         except urllib.error.URLError as exc:
+            if isinstance(exc.reason, ConnectionError):
+                raise SinConexion(f"Ollama inalcanzable ({type(exc.reason).__name__})") from exc
             raise ProveedorNoDisponible(f"Ollama inalcanzable ({type(exc.reason).__name__})") from exc
+        except (ConnectionError, http.client.HTTPException) as exc:     # cortado a mitad de la respuesta
+            raise SinConexion(f"conexión con Ollama cortada ({type(exc).__name__})") from exc
         try:
             datos = json.loads(crudo.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:

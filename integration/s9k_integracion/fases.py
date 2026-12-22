@@ -41,7 +41,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Sequence
 
-from .recursos import TIPOS, Coordinador, Ollama, desde_entorno, ejecutar as ejecutar_reservado, memoria_disponible_mib
+from .recursos import (SALIDA_ABORTADA_POR_VIGIA, TIPOS, Coordinador, Ollama, desde_entorno,
+                       ejecutar as ejecutar_reservado, memoria_disponible_mib)
+from .vigilancia import VARIABLE_GUARDA, consultar_guarda
 
 MARCA_COMPLETADO = "completado.json"
 
@@ -178,7 +180,7 @@ def otras_fases_llm_vivas() -> bool:
 def tras_fase_llm(a: argparse.Namespace, estado_trabajo: str, traza: Any, al_inicio: list[str] | None,
                   otras_fases_llm: bool | None = None) -> dict:
     """Cierre de la fase 2: liberar el modelo si procede y limpiar los intermedios si terminó bien."""
-    out: dict[str, Any] = {"estado_trabajo": estado_trabajo}
+    out: dict[str, Any] = {"estado_trabajo": estado_trabajo, "liberar_llm": bool(a.liberar_llm)}
     if otras_fases_llm is None:
         otras_fases_llm = otras_fases_llm_vivas()
     url = os.environ.get("S9K_OLLAMA_URL")
@@ -201,29 +203,59 @@ def _resumen(directorio: Path) -> dict:
     return json.loads(r.read_text()) if r.exists() else {}
 
 
+#: Salida de la fase 2 cuando falta el análisis de la fase 1 de algún grupo: no se reintenta (repetirla no lo
+#: arregla) y nunca se carga Stanza para suplirlo. Igual que `comprobacion.SALIDA_SIN_ANALISIS`.
+SALIDA_SIN_ANALISIS = 4
+#: Salida de la fase 2 al recibir SIGTERM: petición en curso cerrada, lo completado guardado. Igual que
+#: `comprobacion.SALIDA_PAUSA`. No se reintenta: la pausa la ha pedido alguien.
+SALIDA_PAUSA = 5
+FASES = {"analisis": "fase1", "llm": "fase2"}
+
+
+def vigia_guarda() -> str | None:
+    """Vigía de la fase de Stanza: motivo si la guarda externa deniega ahora (consulta fresca), si no None."""
+    r = consultar_guarda(os.environ.get(VARIABLE_GUARDA))
+    return r["motivo"] if r["configurada"] and not r["permitido"] else None
+
+
 def _terminada(rc: int, resumen: dict | None) -> bool:
     return rc == 0 and bool(resumen) and resumen.get("estado_trabajo", "completo") == "completo"
 
 
 def orquestar(coord: Coordinador, opciones: list[str], *, almacen: Path, resultados: Path, keep_alive: str = "5m",
               retener_s: float = 0.0, python: str = sys.executable, reintentos: int = 2,
-              pausa_reintento_s: float = 30.0) -> dict:
+              pausa_reintento_s: float = 30.0, solo_fase: str | None = None, liberar_llm: bool = True,
+              intervalo_guarda_s: float = 10.0) -> dict:
     """Fase 1 y fase 2 en procesos distintos, cada una con su reserva; el coordinador decide cuándo.
 
     Reanudación automática: si una fase termina interrumpida (señal, error o trabajo parcial continuable), se
     relanza hasta `reintentos` veces sin intervención. La fase 1 reutiliza los análisis guardados y la fase 2
-    las respuestas del modelo ya obtenidas (`--reanudacion`): nada completado se repite."""
+    las respuestas del modelo ya obtenidas (`--reanudacion`): nada completado se repite.
+
+    `solo_fase` ("analisis" o "llm") lanza una sola fase: así Stanza puede ir antes de cargar el modelo y la
+    fase LLM después, sin volver a cargar Stanza (si falta el análisis, la fase 2 falla sin reintentos).
+    `liberar_llm=False` deja el modelo residente al terminar (su `keep_alive` decide).
+
+    Durante la fase 1 se consulta la guarda externa cada `intervalo_guarda_s` (tras terminar la consulta
+    anterior): si deniega, se aborta el proceso de Stanza (la memoria se libera al morir) y la fase queda
+    pendiente y reanudable (los grupos ya analizados están guardados). El PID de cada fase se deja en
+    `<resultados>/<fase>.pid` (SIGTERM a la fase 2 = pausa ordenada)."""
     base = [python, "-m", "s9k_integracion.comprobacion", *opciones, "--almacen", str(almacen)]
     informe: dict[str, Any] = {"intentos": []}
     for fase, tipo, extra, etiqueta in (
             ("fase1", "stanza_coref", ["--fase", "analisis"], "fase 1 (Stanza)"),
-            ("fase2", "fase_llm", ["--fase", "llm", "--keep-alive", keep_alive, "--liberar-llm",
+            ("fase2", "fase_llm", ["--fase", "llm", "--keep-alive", keep_alive, *(["--liberar-llm"] if liberar_llm else []),
                                    "--reanudacion", str(almacen / "llm"), "--retener-intermedios-s", str(retener_s)],
              "fase 2 (LLM)")):
+        if solo_fase is not None and FASES[solo_fase] != fase:
+            continue
         for intento in range(reintentos + 1):
             destino = resultados / (fase if intento == 0 else f"{fase}-reanudacion-{intento}")
             m0, t = memoria_disponible_mib(), time.time()
-            rc = ejecutar_reservado(coord, tipo, [*base, *extra, "--resultados", str(destino)], etiqueta=etiqueta)
+            vigia = vigia_guarda if fase == "fase1" and os.environ.get(VARIABLE_GUARDA) else None
+            rc = ejecutar_reservado(coord, tipo, [*base, *extra, "--resultados", str(destino),
+                                                  "--fichero-pid", str(resultados / f"{fase}.pid")],
+                                    etiqueta=etiqueta, vigia=vigia, intervalo_vigia_s=intervalo_guarda_s)
             time.sleep(1.0)
             fila = {"fase": fase, "intento": intento, "rc": rc, "segundos": round(time.time() - t, 1),
                     "memoria_disponible_antes_mib": m0, "memoria_disponible_despues_mib": memoria_disponible_mib(),
@@ -232,6 +264,12 @@ def orquestar(coord: Coordinador, opciones: list[str], *, almacen: Path, resulta
             informe[fase] = fila
             if _terminada(rc, fila["resumen"]):
                 break
+            if rc == SALIDA_SIN_ANALISIS:
+                informe["estado"] = f"{fase}_sin_analisis_de_fase1"
+                return informe
+            if rc in (SALIDA_ABORTADA_POR_VIGIA, SALIDA_PAUSA):
+                informe["estado"] = f"{fase}_pausada" + ("_por_guarda" if rc == SALIDA_ABORTADA_POR_VIGIA else "")
+                return informe
             if intento < reintentos:
                 time.sleep(pausa_reintento_s)
         if not _terminada(informe[fase]["rc"], informe[fase]["resumen"]):
@@ -239,6 +277,17 @@ def orquestar(coord: Coordinador, opciones: list[str], *, almacen: Path, resulta
             return informe
     informe["estado"] = "completo"
     return informe
+
+
+def sin_proteccion(opciones: list[str]) -> str | None:
+    """En modo real (sin `--simulado`) no se empieza sin guarda externa NI señal del vigilante: no se espera, se
+    niega. Con una de las dos se empieza, y la vigilancia sigue suspendiendo mientras falte la señal."""
+    if "--simulado" in opciones:
+        return None
+    if os.environ.get("S9K_IA_GUARDA_CMD") or os.environ.get("S9K_VIGILANTE_FICHERO"):
+        return None
+    return ("sin_proteccion: modo real sin guarda externa (S9K_IA_GUARDA_CMD) ni señal del vigilante "
+            "(S9K_VIGILANTE_FICHERO); no se empieza")
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -251,6 +300,9 @@ def _main(argv: list[str] | None = None) -> int:
     ej.add_argument("--retener-intermedios-s", type=float, default=0.0)
     ej.add_argument("--reintentos", type=int, default=2, help="relanzamientos automáticos de una fase interrumpida")
     ej.add_argument("--pausa-reintento-s", type=float, default=30.0)
+    ej.add_argument("--solo-fase", choices=sorted(FASES), help="lanzar solo la fase de análisis (Stanza) o la LLM")
+    ej.add_argument("--no-liberar-llm", action="store_true",
+                    help="no descargar el modelo al terminar la fase LLM (lo descarga su keep_alive)")
     ej.add_argument("resto", nargs=argparse.REMAINDER)
     li = sub.add_parser("limpiar")
     li.add_argument("--raiz", type=Path, required=True)
@@ -259,9 +311,14 @@ def _main(argv: list[str] | None = None) -> int:
         print(json.dumps({"borrados": limpiar(a.raiz)}, ensure_ascii=False))
         return 0
     resto = a.resto[1:] if a.resto[:1] == ["--"] else a.resto
+    falta = sin_proteccion(resto)
+    if falta:
+        print(falta, file=sys.stderr)
+        return 2
     a.resultados.mkdir(parents=True, exist_ok=True)
     inf = orquestar(desde_entorno(), resto, almacen=a.almacen, resultados=a.resultados, keep_alive=a.keep_alive,
-                    retener_s=a.retener_intermedios_s, reintentos=a.reintentos, pausa_reintento_s=a.pausa_reintento_s)
+                    retener_s=a.retener_intermedios_s, reintentos=a.reintentos, pausa_reintento_s=a.pausa_reintento_s,
+                    solo_fase=a.solo_fase, liberar_llm=not a.no_liberar_llm)
     (a.resultados / "orquestacion.json").write_text(json.dumps(inf, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps({"estado": inf["estado"],
                       "intentos": [{k: x[k] for k in ("fase", "intento", "rc", "segundos")} for x in inf["intentos"]]},

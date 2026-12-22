@@ -27,8 +27,12 @@ class ServidorOllamaSimulado:
                 n = int(self.headers.get("Content-Length", 0))
                 padre.peticiones.append({"ruta": self.path, "cuerpo": json.loads(self.rfile.read(n))})
                 padre.cabeceras.append(dict(self.headers))
-                estado, cuerpo, espera, cabeceras = padre.respuestas.pop(0)
+                estado, cuerpo, espera, cabeceras = (padre.respuestas.pop(0) if padre.respuestas
+                                                     else (500, {"error": "sin respuesta programada"}, 0.0, {}))
                 time.sleep(espera)
+                if cuerpo is None:          # corte: Ollama parado a mitad de la petición, sin respuesta
+                    self.close_connection = True
+                    return
                 datos = cuerpo if isinstance(cuerpo, bytes) else json.dumps(cuerpo).encode()
                 try:
                     self.send_response(estado)
@@ -87,3 +91,11 @@ class SentenceTransformerSimulado:
                 v[int(hashlib.sha256(palabra.encode()).hexdigest(), 16) % self.dim] += 1.0
             filas.append(v / (v.norm() or 1.0))
         return torch.stack(filas)
+
+
+@pytest.fixture(autouse=True)
+def _sin_guarda_heredada(monkeypatch):
+    """La guarda externa de IA de la máquina no se hereda en las pruebas: cada prueba la fija si la necesita."""
+    monkeypatch.delenv("S9K_IA_GUARDA_CMD", raising=False)
+    for v in ("_S9K_DOBLE_GRUPOS", "_S9K_DOBLE_ANALIZADOS"):    # contadores de los dobles que corren en proceso
+        monkeypatch.delenv(v, raising=False)

@@ -126,6 +126,9 @@ class Ollama:
 
     def _pedir(self, ruta: str, cuerpo: dict | None = None) -> dict:
         import urllib.request
+
+        from .vigilancia import exigir_guarda
+        exigir_guarda()          # guarda externa de IA: denegada = excepción; quien llama lo trata como «no se sabe»
         datos = None if cuerpo is None else json.dumps(cuerpo).encode()
         req = urllib.request.Request(self.url + ruta, data=datos, method="GET" if cuerpo is None else "POST",
                                      headers={"Content-Type": "application/json"})
@@ -308,7 +311,7 @@ class Coordinador:
         ahora = self.reloj()
         bloqueos, resumen = self.vigilancia.evaluar(e["vigilancia"], ahora)
         e["vigilancia"]["resumen"] = resumen
-        vigilada = resumen["vigilante"].get("fresca", False)
+        vigilada = resumen.get("vigilada", False)
         if not vigilada and any(TIPOS[r.tipo].pesada for r in e["reservas"]):
             bloqueos.append("sin_vigilancia: una operación pesada a la vez")
         enfr = self.vigilancia.enfriamiento_s(vigilada)
@@ -450,9 +453,36 @@ def _morir_con_el_padre() -> None:
         pass
 
 
+#: Código con el que `ejecutar` informa de que abortó al hijo porque el vigía lo pidió (p. ej. guarda denegada).
+SALIDA_ABORTADA_POR_VIGIA = 6
+
+
+def _esperar_vigilando(hijo: subprocess.Popen, vigia: Callable[[], str | None], intervalo_s: float,
+                       gracia_s: float) -> int:
+    """Espera al hijo; cada `intervalo_s` tras terminar la consulta anterior, pregunta al vigía. Si responde un
+    motivo, termina al hijo (SIGTERM; SIGKILL tras `gracia_s`): su memoria se libera al morir."""
+    while True:
+        try:
+            return hijo.wait(timeout=intervalo_s)
+        except subprocess.TimeoutExpired:
+            pass
+        motivo = vigia()
+        if motivo and hijo.poll() is None:
+            print(f"vigía: se aborta el proceso {hijo.pid} ({motivo})", file=sys.stderr, flush=True)
+            hijo.terminate()
+            try:
+                hijo.wait(timeout=gracia_s)
+            except subprocess.TimeoutExpired:
+                hijo.kill()
+                hijo.wait()
+            return SALIDA_ABORTADA_POR_VIGIA
+
+
 def ejecutar(coord: Coordinador, tipo: str, orden: Sequence[str], *, mib: int | None = None,
-             espera_max_s: float | None = None, etiqueta: str = "") -> int:
-    """Espera la reserva, ejecuta la orden como hijo y la libera al terminar (o al morir)."""
+             espera_max_s: float | None = None, etiqueta: str = "", vigia: Callable[[], str | None] | None = None,
+             intervalo_vigia_s: float = 10.0, gracia_s: float = 10.0) -> int:
+    """Espera la reserva, ejecuta la orden como hijo y la libera al terminar (o al morir). Con `vigia`, el hijo
+    se aborta en cuanto el vigía dé un motivo (`SALIDA_ABORTADA_POR_VIGIA`)."""
     t = coord.solicitar(tipo, mib, etiqueta=etiqueta)
     hijo = None
     try:
@@ -464,6 +494,8 @@ def ejecutar(coord: Coordinador, tipo: str, orden: Sequence[str], *, mib: int | 
         coord.anadir_proceso(t, hijo.pid)
         for s in (signal.SIGTERM, signal.SIGINT):
             signal.signal(s, lambda n, _f: hijo.send_signal(n))
+        if vigia is not None:
+            return _esperar_vigilando(hijo, vigia, intervalo_vigia_s, gracia_s)
         return hijo.wait()
     finally:
         if hijo is not None and hijo.poll() is None:

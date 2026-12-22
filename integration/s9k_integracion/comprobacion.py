@@ -34,6 +34,7 @@ import importlib
 import json
 import os
 import resource
+import signal
 import subprocess
 import sys
 import time
@@ -62,6 +63,7 @@ from .politica import PoliticaSalida, mas_restrictiva
 from .proveedores import construir_proveedores
 from .simulacion import GenerativoSimulado
 from . import fases as fases_mod
+from . import vigilancia as vigilancia_mod
 from .trazas import RECHAZADA_POR_PRESUPUESTO, Presupuesto, RespuestasPersistentes, Traza, con_tarea
 
 MOTOR_POR_DEFECTO = "s9k_engine:crear_motor"
@@ -69,6 +71,40 @@ NUM_CTX = 8192
 KEEP_ALIVE = "2h"
 RAIZ_REPO = Path(__file__).resolve().parents[2]
 SALIDA_PRESUPUESTO_AGOTADO = 3
+#: Fase LLM sin el análisis de la fase 1 de algún grupo: se niega en vez de suplirlo con Stanza.
+SALIDA_SIN_ANALISIS = 4
+
+
+#: SIGTERM en la fase LLM: se cierra la petición en curso, lo completado queda guardado y se sale en pausa.
+SALIDA_PAUSA = 5
+_EN_CURSO: dict[str, Path | None] = {"salida": None, "pid": None}
+
+
+class PausaSolicitada(BaseException):
+    """SIGTERM recibido: BaseException para atravesar cualquier `except Exception` del motor."""
+
+
+def _pausar(signum: int, _frame: Any) -> None:
+    raise PausaSolicitada(signal.Signals(signum).name)
+
+
+def _cerrar_en_pausa(exc: PausaSolicitada) -> None:
+    """Deja constancia de la pausa en los resultados (lo completado ya está en el punto de control)."""
+    if _EN_CURSO["salida"] is not None:
+        _escribir(_EN_CURSO["salida"] / "pausa.json",
+                  {"estado": "pausado", "senal": str(exc), "instante": datetime.now(timezone.utc).isoformat(),
+                   "reanudar": "relanzar la misma fase con el mismo almacén: lo completado no se repite"})
+
+
+def _quitar_pid() -> None:
+    if _EN_CURSO["pid"] is not None:
+        _EN_CURSO["pid"].unlink(missing_ok=True)
+
+
+class AnalisisAusente(ConfiguracionInvalida):
+    """La fase LLM necesita el análisis guardado de la fase 1 para todos sus grupos."""
+
+    codigo = "analisis_ausente"
 CARACTERES_POR_TOKEN = 3.0
 
 
@@ -554,6 +590,7 @@ def _argumentos(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--visibilidad-documental", default=None, choices=[n.value for n in NivelVisibilidad],
                     help="clasificación del conocimiento de los documentos (1.2.0); sin ella, pendiente_clasificacion")
     ap.add_argument("--resultados", required=True, type=Path)
+    ap.add_argument("--fichero-pid", type=Path, default=None, help="dónde dejar el PID de este proceso")
     ap.add_argument("--simulado", action="store_true", help="sin Qwen: proveedor simulado local, nada aceptado")
     ap.add_argument("--presupuesto-s", type=float, default=None, help="tope de inferencia real (obligatorio sin --simulado)")
     ap.add_argument("--carga-max-s", type=float, default=300.0)
@@ -652,6 +689,7 @@ def _fase_analisis(a: argparse.Namespace, salida: Path, grupos: list[list[Source
     opciones: dict[str, Any] = {"hilos": a.hilos} if a.hilos else {}
     if ventana:
         opciones["max_caracteres_ventana"] = ventana
+    vigilancia_mod.esperar_guarda()      # guarda externa de IA justo antes de poder cargar Stanza
     motor = cargar_motor(a.motor, **opciones)
     if not hasattr(motor, "analizar"):
         raise MotorNoDisponible(f"{a.motor} no ofrece analizar(): no hay fase 1 separada")
@@ -696,11 +734,17 @@ def _main(argv: list[str] | None = None) -> int:
         raise ConfiguracionInvalida(f"--fase {a.fase} necesita --almacen")
     if a.fase == "analisis":
         a.simulado = True          # la fase 1 no usa el modelo generativo: ningún proveedor real
+    if a.fichero_pid:
+        a.fichero_pid.parent.mkdir(parents=True, exist_ok=True)
+        a.fichero_pid.write_text(f"{os.getpid()}\n")
+        _EN_CURSO["pid"] = a.fichero_pid
     if a.fase == "llm":
         os.environ.pop("S9K_STANZA_DIR", None)   # la fase 2 no puede cargar Stanza aunque quisiera
+        signal.signal(signal.SIGTERM, _pausar)   # SIGTERM = pausa ordenada (cierra la petición en curso)
     if not a.simulado and (a.presupuesto_s is None or a.presupuesto_s <= 0):
         raise ConfiguracionInvalida("modo real: --presupuesto-s es obligatorio y positivo")
     salida = _preparar_resultados(a.resultados)
+    _EN_CURSO["salida"] = salida
     t_inicio = time.monotonic()
     # 1.2.0: el punto de control se separa por ámbito (aquí, la raíz de la bóveda) y por clasificación.
     contexto = [(ambito_raiz(a.boveda), a.visibilidad_documental or NivelVisibilidad.pendiente_clasificacion.value)]
@@ -779,6 +823,14 @@ def _main(argv: list[str] | None = None) -> int:
     obs.instrumentar(motor)
     lookup = BusquedaCandidatos(provs.embeddings, filtrar_privacidad=provs.externos_activos)
     fases = [todos] if a.un_lote else chunks_por_doc
+    if almacen_llm is not None:
+        sin = [n for n, chunks in enumerate(fases, start=1)
+               if chunks and almacen_llm.analisis(chunks, *_config_linguistica(motor)) is None]
+        if sin:
+            obs.restaurar()
+            raise AnalisisAusente(f"falta el análisis de la fase 1 en {len(sin)} de {len(fases)} grupos "
+                                  f"({sin[:10]}); ejecute antes la fase de análisis con el mismo almacén. "
+                                  "No se carga Stanza en la fase LLM.")
     resultados: list[dict[str, Any]] = []
     codigo = 0
     try:
@@ -892,7 +944,15 @@ def _main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     try:
-        sys.exit(_main())
+        codigo_final = _main()
+    except PausaSolicitada as exc:
+        _cerrar_en_pausa(exc)
+        _quitar_pid()
+        print(f"pausa: {exc}; lo completado queda guardado", file=sys.stderr, flush=True)
+        os._exit(SALIDA_PAUSA)       # sin esperar a hilos con la petición en curso: se cierra la conexión
     except (ConfiguracionInvalida, MotorNoDisponible) as exc:
+        _quitar_pid()
         print(f"{exc.codigo}: {exc}", file=sys.stderr)
-        sys.exit(2)
+        sys.exit(SALIDA_SIN_ANALISIS if isinstance(exc, AnalisisAusente) else 2)
+    _quitar_pid()
+    sys.exit(codigo_final)
