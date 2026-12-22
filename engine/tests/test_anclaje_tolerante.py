@@ -20,6 +20,9 @@ def test_entidad_con_otra_forma_se_ancla_al_texto_original():
     assert b.estado == EstadoAnclaje.tolerante and texto[b.inicio:b.fin] == "Íñigo   Sálaz-Brun"
     c = a.anclar("\"Puerto Gris\"")                               # comillas distintas
     assert c.estado == EstadoAnclaje.tolerante and texto[c.inicio:c.fin] == "Puerto Gris"
+    t2 = "Dijo: espera… y calló."
+    d = AsignadorApariciones(t2).anclar("espera... y calló")      # «...» y «…» son el mismo signo
+    assert d.estado == EstadoAnclaje.tolerante and t2[d.inicio:d.fin] == "espera… y calló"
 
 
 def test_entidad_no_tolera_mayusculas_ni_otros_signos_y_no_adivina():
