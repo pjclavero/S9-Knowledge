@@ -103,6 +103,9 @@ class GAtributo:
     vigencia: TemporalValue | None = None
     calificadores: list[Calificador] | None = None
     postura: str | None = None
+    # Comparador 1.1.0 (corrección): una relación con valor y polaridad negativa es un atributo NEGADO
+    # («no es X»). Los atributos del gold y las relaciones sin polaridad son afirmativos, como en 1.0.0.
+    polaridad: str = "afirmativa"
 
 
 @dataclass
@@ -254,10 +257,12 @@ def indexar(gold: dict, sha_gold: str | None = None) -> GoldBoveda:
         for r in d["relaciones"]:
             if r.get("objeto") is None or r.get("valor") is not None:
                 # Relación con valor literal: se evalúa como atributo.
-                clave = f"A|{r['sujeto']}|{norm(r['predicado'])}|{norm(str(r.get('valor')))}" + _sufijo_v12(r)
+                pol_a = "negativa" if r.get("polaridad") == "negativa" else "afirmativa"
+                clave = f"A|{r['sujeto']}|{norm(r['predicado'])}|{norm(str(r.get('valor')))}" + _sufijo_v12(r) \
+                    + ("|negativa" if pol_a == "negativa" else "")
                 a = atrs.setdefault(clave, GAtributo(clave, r["sujeto"], r["predicado"], r.get("valor"),
                                                      r.get("unidad"), False, False, _vigencia(r),
-                                                     _calificadores(r), r.get("postura")))
+                                                     _calificadores(r), r.get("postura"), pol_a))
                 a.obligatorio |= r["peso"] == "obligatorio"
                 a.en_alcance |= alc
                 continue

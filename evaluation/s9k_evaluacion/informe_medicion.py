@@ -67,16 +67,104 @@ def leer_chunks(rutas: Iterable[Path]) -> list[SourceChunk]:
     return out
 
 
-def leer_resultados(dirs: Iterable[Path], lotes_sueltos: Iterable[Path]) -> tuple[list[KnowledgeBatch], list[SourceChunk]]:
-    lotes, chunks = [], []
-    for d in dirs:
-        d = Path(d)
-        if (d / "01_fragmentos.jsonl").exists():
-            chunks += leer_chunks([d / "01_fragmentos.jsonl"])
-        lotes += [KnowledgeBatch.model_validate_json(f.read_text(encoding="utf-8"))
-                  for f in sorted(d.glob("lote_fase*.json"))]
+def _jsonl(ruta: Path) -> list[dict]:
+    return [json.loads(x) for x in ruta.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+
+def leer_resultados(dirs: Iterable[Path], lotes_sueltos: Iterable[Path], configuracion: str | None = None
+                    ) -> tuple[list[KnowledgeBatch], list[SourceChunk], list[dict]]:
+    """Lee dos formatos de salida del motor:
+
+    - comprobación (`comprobacion.py`): `01_fragmentos.jsonl` y `lote_fase*.json`;
+    - ejecutor por bóveda: `resumen.json` en la raíz y `<CONFIG>/<bóveda>/lote.json` (+ `llamadas.jsonl`).
+      Con varias configuraciones hay que elegir una (`--configuracion`): sus lotes no se mezclan.
+
+    Una bóveda sin `lote.json` (parada a mitad) no aporta lote: sus fragmentos quedan sin procesar (hueco).
+    Devuelve también las fuentes de tiempos (`resumen.json` y `llamadas.jsonl`)."""
+    lotes, chunks, fuentes = [], [], []
+    for d in map(Path, dirs):
+        for f in sorted(d.rglob("01_fragmentos.jsonl")):
+            chunks += leer_chunks([f])
+        lotes += [KnowledgeBatch.model_validate_json(f.read_text(encoding="utf-8")) for f in sorted(d.rglob("lote_fase*.json"))]
+        por_config: dict[str, list[Path]] = defaultdict(list)
+        for f in sorted(d.rglob("lote.json")):
+            por_config["/".join(f.relative_to(d).parts[:-2])].append(f)
+        if len(por_config) > 1 and configuracion is None:
+            raise SystemExit(f"{d}: varias configuraciones {sorted(por_config)}; elija una con --configuracion")
+        elegidas = [configuracion] if configuracion is not None else list(por_config)
+        llamadas = {}
+        for conf in elegidas:
+            for f in por_config.get(conf, []):
+                lotes.append(KnowledgeBatch.model_validate_json(f.read_text(encoding="utf-8")))
+                if (f.parent / "llamadas.jsonl").exists():
+                    llamadas[f.parent.name] = _jsonl(f.parent / "llamadas.jsonl")
+        resumen = json.loads((d / "resumen.json").read_text(encoding="utf-8")) if (d / "resumen.json").exists() else None
+        if resumen is not None or llamadas:
+            fuentes.append({"directorio": d.name, "configuracion": elegidas[0] if len(elegidas) == 1 else None,
+                            "resumen": resumen, "llamadas": llamadas})
     lotes += [KnowledgeBatch.model_validate_json(Path(f).read_text(encoding="utf-8")) for f in lotes_sueltos]
-    return lotes, chunks
+    return lotes, chunks, fuentes
+
+
+def _suma(filas: list[dict], campo: str) -> float:
+    return round(sum(float(x.get(campo) or 0) for x in filas), 3)
+
+
+def _por_hora(n: int, segundos: float | None) -> float | None:
+    return None if not segundos else round(n * 3600 / segundos, 2)
+
+
+def rendimiento(fuentes: list[dict], lotes: list[KnowledgeBatch]) -> dict:
+    """Tiempo, tokens y rendimiento por documento y por hora, de `resumen.json` y `llamadas.jsonl`.
+
+    Separa la inferencia (la que declara el servidor en cada llamada, `total_s`) de la espera de la guarda
+    (`resumen.guarda.espera_s`), y ambas del tiempo de pared. Son tiempos del ejecutor: este informe no los mide."""
+    frag = Counter()
+    for b in lotes:
+        frag[b.vault_id] += len(b.chunk_ids_processed)
+    out = []
+    for f in fuentes:
+        conf, res = f["configuracion"], f["resumen"] or {}
+        docs = []
+        for d in res.get("documentos", []):
+            x = d.get(conf) if conf else None
+            v = d.get("documento")
+            ll = f["llamadas"].get(v, [])
+            fila = {"documento": v, "fragmentos_procesados": frag.get(v, 0), "fragmentos_declarados": d.get("fragmentos")}
+            if x:
+                fila.update({k: x.get(k) for k in ("outcome", "llamadas", "llamadas_extraccion", "tokens_entrada",
+                                                    "tokens_salida", "segundos_inferencia", "segundos_carga", "pared_s",
+                                                    "pendientes", "fallidos")})
+            fila["llamadas_registradas"] = {
+                "n": len(ll), "inferencia_servidor_s": _suma(ll, "total_s"), "prellenado_s": _suma(ll, "prompt_eval_s"),
+                "generacion_s": _suma(ll, "eval_s"), "carga_s": _suma(ll, "load_s"), "pared_s": _suma(ll, "pared_s"),
+                "tokens_entrada": int(_suma(ll, "prompt_eval_count")), "tokens_salida": int(_suma(ll, "eval_count")),
+                "reproducidas": sum(1 for z in ll if z.get("reproducida"))}
+            inf_s = fila.get("segundos_inferencia") or fila["llamadas_registradas"]["inferencia_servidor_s"]
+            fila["tokens_salida_por_s_inferencia"] = None if not inf_s else round((fila.get("tokens_salida") or 0) / inf_s, 2)
+            docs.append(fila)
+        guarda = res.get("guarda") or {}
+        pared = res.get("pared_total_s")
+        espera = float(guarda.get("espera_s") or 0)
+        tot = (res.get("totales_pares_completos") or {}).get(conf, {}) if conf else {}
+        inferencia = tot.get("segundos_inferencia")
+        n_frag = sum(d["fragmentos_procesados"] for d in docs) or sum(frag.values())
+        n_doc = sum(1 for d in docs if d["fragmentos_procesados"])
+        out.append({
+            "directorio": f["directorio"], "configuracion": conf, "por_documento": docs,
+            "total": {"pared_s": pared, "espera_guarda_s": espera,
+                      "pared_sin_espera_guarda_s": None if pared is None else round(pared - espera, 3),
+                      "inferencia_s": inferencia, "tokens_entrada": tot.get("tokens_entrada"),
+                      "tokens_salida": tot.get("tokens_salida"), "llamadas": tot.get("llamadas"),
+                      "guarda": guarda, "presupuesto": res.get("presupuesto"),
+                      "tiempos": (res.get("tiempos_totales") or {}).get(conf) if conf else None},
+            "por_hora": {
+                "base_pared": {"fragmentos": _por_hora(n_frag, pared), "documentos": _por_hora(n_doc, pared)},
+                "base_pared_sin_espera_guarda": {"fragmentos": _por_hora(n_frag, pared and pared - espera),
+                                                 "documentos": _por_hora(n_doc, pared and pared - espera)},
+                "base_inferencia": {"fragmentos": _por_hora(n_frag, inferencia), "documentos": _por_hora(n_doc, inferencia)}},
+        })
+    return {"fuentes": out, "nota": "tiempos declarados por el ejecutor del motor; no son una medida del comparador"}
 
 
 # --------------------------------------------------------------------------- cobertura
@@ -231,7 +319,8 @@ def _etiquetas(lotes: list[KnowledgeBatch]) -> dict:
 
 
 def medir(gold_rutas: list[Path], lotes: list[KnowledgeBatch], chunks: list[SourceChunk],
-          seleccion: list[SourceChunk], asignar: dict[str, list[str]], minimo: int = MINIMO_H1) -> dict:
+          seleccion: list[SourceChunk], asignar: dict[str, list[str]], minimo: int = MINIMO_H1,
+          fuentes_tiempo: list[dict] | None = None) -> dict:
     gold_crudo = {}
     errores_esquema = {}
     for r in gold_rutas:
@@ -261,21 +350,26 @@ def medir(gold_rutas: list[Path], lotes: list[KnowledgeBatch], chunks: list[Sour
                                 "fallidos": len(b.chunk_ids_failed)})
 
     # ---- identificadores frente a la selección prevista
-    ids_motor = {cid for b in lotes for cid in [*b.chunk_ids_processed, *b.chunk_ids_pending, *b.chunk_ids_failed]}
+    procesados_ids = {cid for b in lotes for cid in b.chunk_ids_processed}
+    pendientes_ids = {cid for b in lotes for cid in b.chunk_ids_pending}
+    fallidos_ids = {cid for b in lotes for cid in b.chunk_ids_failed}
+    ids_motor = procesados_ids | pendientes_ids | fallidos_ids
     sel = {c.chunk_id: c for c in seleccion}
-    rango_motor = {(_sha(todos[c].source_hash), todos[c].char_start, todos[c].char_end): c for c in ids_motor if c in todos}
+    rango = lambda c: (_sha(c.source_hash), c.char_start, c.char_end)   # noqa: E731
+    rango_motor = {rango(todos[c]): c for c in ids_motor if c in todos}
+    otro_id = {c: rango_motor[rango(sel[c])] for c in set(sel) - ids_motor if rango(sel[c]) in rango_motor}
     comprobacion_ids = {
-        "seleccion": len(sel), "emitidos_por_el_motor": len(ids_motor),
+        "seleccion": len(sel), "emitidos_por_el_motor": len(ids_motor), "procesados": len(procesados_ids),
         "coinciden": sorted(set(sel) & ids_motor),
-        "seleccion_sin_procesar": sorted(c for c in set(sel) - ids_motor
-                                         if (_sha(sel[c].source_hash), sel[c].char_start, sel[c].char_end) not in rango_motor),
-        "mismo_rango_otro_id": sorted({c: rango_motor[(_sha(sel[c].source_hash), sel[c].char_start, sel[c].char_end)]
-                                       for c in set(sel) - ids_motor
-                                       if (_sha(sel[c].source_hash), sel[c].char_start, sel[c].char_end) in rango_motor}.items()),
+        # Selección que el motor no procesó (parada a mitad, pendiente o fallida): hueco, nunca FN.
+        "seleccion_sin_procesar": [
+            {"chunk_id": c, "estado": "pendiente" if c in pendientes_ids else "fallido" if c in fallidos_ids
+             else "ausente"} for c in sorted(set(sel) - procesados_ids - set(otro_id))],
+        "mismo_rango_otro_id": sorted(otro_id.items()),
         "procesados_fuera_de_la_seleccion": sorted(ids_motor - set(sel)) if sel else [],
     }
-    for c in comprobacion_ids["seleccion_sin_procesar"]:
-        huecos.append({"tipo": "fragmento_de_la_seleccion_sin_procesar", "chunk_id": c})
+    for x in comprobacion_ids["seleccion_sin_procesar"]:
+        huecos.append({"tipo": "fragmento_de_la_seleccion_sin_procesar", **x})
     for c, otro in comprobacion_ids["mismo_rango_otro_id"]:
         huecos.append({"tipo": "identificador_distinto", "seleccion": c, "motor": otro})
 
@@ -410,6 +504,7 @@ def medir(gold_rutas: list[Path], lotes: list[KnowledgeBatch], chunks: list[Sour
         "10_castellano": {"CA-01": inf["condiciones"]["CA-01"], **_etiquetas(lotes_eval)},
         "11_umbrales_criterios": {"E4": umbrales, "condiciones": ca,
                                   "fuente": "docs/CRITERIOS_DE_ACEPTACION.md §1-§3 (umbrales sin cambios)"},
+        "12_tiempo_y_rendimiento": rendimiento(fuentes_tiempo or [], lotes),
         "huecos": huecos,
         "comparador": inf,
     }
@@ -458,7 +553,19 @@ def markdown(r: dict) -> str:
     for cat, u in r["11_umbrales_criterios"]["E4"].items():
         L.append(f"| {cat} | {u['precision_minima']} | {u.get('recobrado_minimo', '—')} | {_p(u['precision'])} | "
                  f"{_p(u.get('recobrado'))} | {u['n']} | {u['estado'] or ''} | {u['referencia']} |")
-    L += ["", f"Condiciones: {r['11_umbrales_criterios']['condiciones']}", "", "## Huecos", ""]
+    L += ["", f"Condiciones: {r['11_umbrales_criterios']['condiciones']}", "", "## 12. Tiempo y rendimiento", ""]
+    for f in r["12_tiempo_y_rendimiento"]["fuentes"]:
+        t = f["total"]
+        L += [f"Configuración {f['configuracion']}: pared {t['pared_s']} s, espera de la guarda {t['espera_guarda_s']} s, "
+              f"pared sin espera {t['pared_sin_espera_guarda_s']} s, inferencia {t['inferencia_s']} s, tokens "
+              f"{t['tokens_entrada']}/{t['tokens_salida']}. Por hora: {f['por_hora']}.", "",
+              "| Documento | Fragmentos | Llamadas | Tokens entrada | Tokens salida | Inferencia s | Pared s | Tokens salida/s |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|"]
+        L += [f"| {d['documento']} | {d['fragmentos_procesados']} | {d.get('llamadas')} | {d.get('tokens_entrada')} | "
+              f"{d.get('tokens_salida')} | {d.get('segundos_inferencia')} | {d.get('pared_s')} | "
+              f"{d['tokens_salida_por_s_inferencia']} |" for d in f["por_documento"]]
+        L.append("")
+    L += [r["12_tiempo_y_rendimiento"]["nota"], "", "## Huecos", ""]
     L += [f"- {h['tipo']}: " + ", ".join(f"{k}={v}" for k, v in h.items() if k != "tipo") for h in r["huecos"]] or ["- ninguno"]
     return "\n".join(L) + "\n"
 
@@ -477,15 +584,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lote", type=Path, nargs="*", default=[])
     ap.add_argument("--fragmentos", type=Path, nargs="*", default=[], help="selección prevista (SourceChunk)")
     ap.add_argument("--asignar", nargs="*", default=[], metavar="BOVEDA_LOTE=GOLD[,GOLD]")
+    ap.add_argument("--configuracion", default=None, help="subdirectorio de configuración del ejecutor (p. ej., ER)")
     ap.add_argument("--minimo", type=int, default=MINIMO_H1)
     ap.add_argument("--salida", type=Path, required=True)
     a = ap.parse_args(argv)
     _fuera_del_repo(a.salida)
-    lotes, chunks = leer_resultados(a.resultados, a.lote)
+    lotes, chunks, fuentes = leer_resultados(a.resultados, a.lote, a.configuracion)
     if not lotes:
         raise SystemExit("no hay lotes: indique --resultados o --lote")
     asignar = {k: v.split(",") for k, v in (x.split("=", 1) for x in a.asignar)}
-    r = medir(sorted(a.gold_dir.glob("*.gold.json")), lotes, chunks, leer_chunks(a.fragmentos), asignar, a.minimo)
+    r = medir(sorted(a.gold_dir.glob("*.gold.json")), lotes, chunks, leer_chunks(a.fragmentos), asignar, a.minimo,
+              fuentes)
     a.salida.mkdir(parents=True, exist_ok=True)
     (a.salida / "informe.json").write_text(json.dumps(r, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     (a.salida / "informe.md").write_text(markdown(r), encoding="utf-8")

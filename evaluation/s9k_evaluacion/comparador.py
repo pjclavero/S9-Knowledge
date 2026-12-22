@@ -622,21 +622,26 @@ class _Boveda:
             cands = [a for a in self.g.atributos if a.sujeto == s] if s else []
             elegido = None
             marcas: list[str] = []
-            if cl.polarity.value == "afirmativa":
-                for usar_juez in (False, True):
-                    for a in cands:
-                        nombre_ok = any(norm(n) == norm(a.atributo) or contiene_secuencia(n, a.atributo)
-                                        or contiene_secuencia(a.atributo, n)
-                                        for n in (cl.predicate.label_es, cl.predicate.code))
-                        valor_ok = self._valor_igual(cl.object_value, a.valor, a.unidad)
-                        if usar_juez:
-                            nombre_ok = nombre_ok or self._preguntar("atributo", cl.predicate.label_es, a.atributo, cid, a.clave)
-                            valor_ok = valor_ok or (nombre_ok and self._preguntar(
-                                "valor", cl.object_value.original_text, str(a.valor), cid, a.clave))
-                        if nombre_ok and valor_ok and self._v12_ok(cl, a, marcas):
-                            elegido = a; break
-                    if elegido:
-                        break
+            # La polaridad del atributo (afirmativa salvo relación negada con valor) debe coincidir. Antes
+            # de 1.1.0 solo se emparejaban afirmaciones afirmativas: un atributo negado no podía coincidir.
+            for usar_juez in (False, True):
+                for a in cands:
+                    nombre_ok = any(norm(n) == norm(a.atributo) or contiene_secuencia(n, a.atributo)
+                                    or contiene_secuencia(a.atributo, n)
+                                    for n in (cl.predicate.label_es, cl.predicate.code))
+                    valor_ok = self._valor_igual(cl.object_value, a.valor, a.unidad)
+                    if a.polaridad != cl.polarity.value:
+                        if nombre_ok and valor_ok and not usar_juez:
+                            marcas.append("polaridad_incorrecta")
+                        continue
+                    if usar_juez:
+                        nombre_ok = nombre_ok or self._preguntar("atributo", cl.predicate.label_es, a.atributo, cid, a.clave)
+                        valor_ok = valor_ok or (nombre_ok and self._preguntar(
+                            "valor", cl.object_value.original_text, str(a.valor), cid, a.clave))
+                    if nombre_ok and valor_ok and self._v12_ok(cl, a, marcas):
+                        elegido = a; break
+                if elegido:
+                    break
             desc = {"id": cid, "sujeto": s, "atributo": cl.predicate.label_es,
                     "valor": cl.object_value.original_text}
             if elegido is not None and not elegido.en_alcance:

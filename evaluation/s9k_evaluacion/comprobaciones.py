@@ -92,7 +92,12 @@ def condiciones(golds: Mapping, preds: Mapping, lotes: list[KnowledgeBatch], asi
         docs_de.setdefault(v, set()).update(shas)
     for c in chunks.values():
         docs_de.setdefault(asignacion.get(c.vault_id, c.vault_id), set()).add(c.source_hash.removeprefix("sha256:"))
-    vault_de_doc = {sha: v for v, shas in docs_de.items() for sha in shas}
+    # Un mismo documento puede pertenecer a varias bóvedas (p. ej., la variante «por obra»): hay fuga solo
+    # si el documento citado no es de la bóveda del lote.
+    bovedas_de_doc: dict[str, set[str]] = defaultdict(set)
+    for v, shas in docs_de.items():
+        for sha in shas:
+            bovedas_de_doc[sha].add(v)
 
     ca01, ca02, ca02_no_verif, ca04, ca05, ca06 = [], [], 0, [], [], []
     violaciones = {}
@@ -109,8 +114,8 @@ def condiciones(golds: Mapping, preds: Mapping, lotes: list[KnowledgeBatch], asi
                 ca04.append({"lote": b.batch_id, "id": i, "motivo": "identificador de otra bóveda"})
         for e in b.evidences:
             sha = e.source_hash.removeprefix("sha256:")
-            duena = vault_de_doc.get(sha)
-            if duena is not None and duena != vg:
+            duenas = bovedas_de_doc.get(sha)
+            if duenas and vg not in duenas:
                 ca04.append({"lote": b.batch_id, "evidencia": e.evidence_id,
                              "motivo": "cita un documento de otra bóveda"})
 
@@ -144,7 +149,7 @@ def condiciones(golds: Mapping, preds: Mapping, lotes: list[KnowledgeBatch], asi
                 if e is None:
                     ca02.append({"id": oid, "evidencia": x, "motivo": "evidencia inexistente"}); continue
                 sha = e.source_hash.removeprefix("sha256:")
-                if sha not in vault_de_doc:
+                if sha not in bovedas_de_doc:
                     ca02.append({"id": oid, "evidencia": x, "motivo": "documento no localizable"})
                 if not e.anchor_verified:
                     ca02.append({"id": oid, "evidencia": x, "motivo": "anclaje no verificado"})

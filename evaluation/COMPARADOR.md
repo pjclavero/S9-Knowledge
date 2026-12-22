@@ -65,6 +65,13 @@ Se comprueba, por este orden, solo lo que el gold anota; el primer fallo da la m
 
 En atributos se aplican postura, vigencia y calificadores (no la factualidad, como en 1.0.0). Una relación de un rumor o con postura distinta de `afirma` no es factual: **no viola un negativo factual** (`negativo_violado`).
 
+### Correcciones declaradas del comparador 1.1.0 (antes de ver resultados de la parte B)
+
+- **Atributos negados.** Una relación del gold con `valor` y `polaridad: negativa` («no es X») se evalúa como atributo NEGADO: coincide con una afirmación negativa del mismo nombre y valor; una afirmativa es FP + FN con la marca `polaridad_incorrecta`. Antes ninguna afirmación podía coincidir con ella (el comparador solo emparejaba atributos afirmativos), y el propio gold contaba como FP frente a sí mismo. Los atributos del gold y las relaciones con valor sin polaridad negativa siguen siendo afirmativos, con la misma clave interna. Prueba `test_c11`.
+- **CA-04 con documentos compartidos.** Un documento puede pertenecer a varias bóvedas (la variante «por obra» repite los documentos de las bóvedas por documento). Solo hay fuga si el documento citado no es de la bóveda del lote; antes ganaba la última bóveda que lo declaraba. Prueba `test_ca04_documento_compartido_por_dos_bovedas_no_es_fuga`.
+
+La regresión del lote 1.1.0 congelado (`test_c10`) no cambia con ninguna de las dos.
+
 ### Clave lógica: dos afirmaciones alineadas con el mismo gold
 
 La clave y su material se calculan **siempre** con el contrato: `clave_logica_afirmacion(claim, lote.ambito.ambito_id)` (raíz de la bóveda si el lote no declara ámbito) y `material_clave_logica`; el comparador no los reimplementa. Cada afirmación que se alinea con un gold ya tomado se clasifica frente a las anteriores (gana la más grave):
@@ -119,4 +126,6 @@ Límite declarado: una mención que el OCR destroza queda con posición −1 y n
 - Cada lote se asigna al gold de su bóveda; con `--asignar BOVEDA_LOTE=GOLD1,GOLD2` se combinan varios golds con ids prefijados.
 - Secciones: documentos y fragmentos; entidades, relaciones, identidades, atributos, eventos y cronología (esperadas, extraídas, correctas, en E1 y E4); P, R y F1 con n por etapa; información inventada (negativos violados y aceptadas sin pareja); información correcta descartada (encontrada en E1 y ausente en E4, por etapa de pérdida); pérdidas por anclaje (contrafactual con las evidencias marcadas como ancladas, solo E2); castellano (CA-01 y etiquetas sospechosas); umbrales de `CRITERIOS_DE_ACEPTACION.md` y condiciones.
 - Cada cifra lleva «provisional (gold de desarrollo sin revisión humana)» o «con referencia validada»; con n < 15, «no evaluable». El informe declara siempre que la selección de desarrollo NO sirve para superar H1.
+- Formatos de salida: el de la comprobación (`01_fragmentos.jsonl`, `lote_fase*.json`) y el del ejecutor por bóveda (`resumen.json` y `<CONFIG>/<bóveda>/lote.json` con `llamadas.jsonl`); con varias configuraciones se elige una con `--configuracion`. Una salida parcial (bóveda sin `lote.json`, fragmentos pendientes o fallidos) deja lo no procesado como hueco, nunca como FN.
+- Sección 12, tiempo y rendimiento: por documento y por hora (fragmentos y documentos), con tokens, inferencia declarada por el servidor (`llamadas.jsonl`, `total_s`) y espera de la guarda (`resumen.guarda.espera_s`) por separado; base pared, pared sin espera e inferencia. Son tiempos del ejecutor, no del comparador.
 - Huecos que detecta además: fragmentos procesados sin gold y referencias del gold a entidades que ningún fragmento evaluado declara (FN inevitable).

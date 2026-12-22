@@ -111,3 +111,58 @@ def test_referencia_del_gold_a_entidad_no_declarada(tmp_path):
     r = medir([tmp_path / "boveda-prueba.gold.json"], [L.lote()], [L.chunk()], [], {})
     sueltas = [h for h in r["huecos"] if h["tipo"] == "gold_referencia_a_entidad_no_declarada_en_lo_evaluado"]
     assert {(h["en"], h["referencia"]) for h in sueltas} == {("relacion", "villaverde"), ("evento", "villaverde")}
+
+
+def _ejecutor(tmp_path: Path, configs=("ER",)) -> tuple[Path, Path]:
+    """Salida con el formato del ejecutor por bóveda: una bóveda completa y otra PARADA a mitad."""
+    res = tmp_path / "res"
+    A, B = lote_correcto(), Lote(vault="boveda-otra", texto=TEXTO_B, nombre="doc-b.txt")
+    parcial = B.datos(outcome="parcial")
+    parcial.update(chunk_ids_processed=[], chunk_ids_pending=[B.chunk_id])
+    parcial["metrics"].update(chunks_processed=0, chunks_pending=1)
+    for conf in configs:
+        (res / conf / "boveda-prueba").mkdir(parents=True)
+        (res / conf / "boveda-otra").mkdir(parents=True)
+        (res / conf / "boveda-prueba" / "lote.json").write_text(A.lote().model_dump_json(), encoding="utf-8")
+        (res / conf / "boveda-otra" / "lote.json").write_text(json.dumps(parcial), encoding="utf-8")
+        (res / conf / "boveda-prueba" / "llamadas.jsonl").write_text(
+            "\n".join(json.dumps({"total_s": t, "prompt_eval_s": t - 1, "eval_s": 1, "load_s": 0, "pared_s": t + 1,
+                                  "prompt_eval_count": 100, "eval_count": 20}) for t in (3.0, 5.0)), encoding="utf-8")
+    (res / "resumen.json").write_text(json.dumps({
+        "documentos": [{"documento": "boveda-prueba", "fragmentos": 1,
+                        "ER": {"llamadas": 2, "tokens_entrada": 200, "tokens_salida": 40, "segundos_inferencia": 8.0,
+                               "segundos_carga": 0.0, "pared_s": 10.0, "outcome": "completo"}},
+                       {"documento": "boveda-otra", "fragmentos": 1}],
+        "totales_pares_completos": {"ER": {"llamadas": 2, "tokens_entrada": 200, "tokens_salida": 40,
+                                           "segundos_inferencia": 8.0}},
+        "pared_total_s": 130.0, "guarda": {"definida": True, "espera_s": 30.0}}), encoding="utf-8")
+    sel = tmp_path / "fragmentos.jsonl"
+    sel.write_text("\n".join(c.model_dump_json() for c in (A.chunk(), B.chunk())), encoding="utf-8")
+    return res, sel
+
+
+def test_formato_del_ejecutor_salida_parcial_y_rendimiento(tmp_path):
+    _gold_dir(tmp_path)
+    res, sel = _ejecutor(tmp_path)
+    assert main(["--gold-dir", str(tmp_path), "--resultados", str(res), "--fragmentos", str(sel),
+                 "--salida", str(tmp_path / "s")]) == 0
+    r = json.loads((tmp_path / "s" / "informe.json").read_text(encoding="utf-8"))
+    assert _rel(r)["n"] == 5 and _rel(r)["fn"] == 0          # lo no procesado es hueco, no FN
+    estados = {(x["gold"], x["estado"]) for x in r["1_documentos_y_fragmentos"]["fragmentos_gold"]}
+    assert estados == {("boveda-prueba", "evaluado"), ("boveda-otra", "no procesado")}
+    assert {h["tipo"] for h in r["huecos"]} >= {"fragmento_de_la_seleccion_sin_procesar", "fragmento_gold_no_procesado"}
+    t = r["12_tiempo_y_rendimiento"]["fuentes"][0]
+    doc = next(d for d in t["por_documento"] if d["documento"] == "boveda-prueba")
+    assert doc["llamadas_registradas"]["inferencia_servidor_s"] == 8.0 and doc["tokens_salida_por_s_inferencia"] == 5.0
+    assert t["total"]["pared_sin_espera_guarda_s"] == 100.0 and t["total"]["espera_guarda_s"] == 30.0
+    assert t["por_hora"]["base_pared_sin_espera_guarda"]["fragmentos"] == 36.0
+    assert t["por_hora"]["base_inferencia"]["documentos"] == 450.0
+
+
+def test_varias_configuraciones_no_se_mezclan(tmp_path):
+    _gold_dir(tmp_path)
+    res, sel = _ejecutor(tmp_path, configs=("ER", "OTRA"))
+    with pytest.raises(SystemExit, match="varias configuraciones"):
+        main(["--gold-dir", str(tmp_path), "--resultados", str(res), "--salida", str(tmp_path / "s")])
+    assert main(["--gold-dir", str(tmp_path), "--resultados", str(res), "--configuracion", "ER",
+                 "--salida", str(tmp_path / "s")]) == 0

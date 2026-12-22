@@ -475,3 +475,48 @@ def test_c10_regresion_lote_congelado_1_1_0():
                           .read_text(encoding="utf-8"))
     assert d == esperado
     assert inf["clave_logica"]["E4"]["colision_clave"] == 0
+
+
+def test_c11_atributo_negado_con_polaridad():
+    """Una relación del gold con valor y polaridad negativa es un atributo NEGADO: la afirmación negativa
+    coincide; la afirmativa es FP + FN con `polaridad_incorrecta` (antes de la corrección, ninguna coincidía)."""
+    g = gold_a()
+    negada = dict(g["documentos"][0]["relaciones"][4])   # «no conoce a Marta Ruiz», polaridad negativa
+    negada.update(objeto=None, valor="Marta Ruiz")
+    g["documentos"][0]["relaciones"].append(negada)
+    assert validar_esquema(g) == []
+
+    def evaluar_con(polaridad):
+        L = lote_correcto()
+        L.afirmacion("a_conoce", "luis_panadero", "conoce_a", "conoce a", cita="no conoce a Marta Ruiz",
+                     valor={"kind": "texto", "original_text": "Marta Ruiz"}, polaridad=polaridad)
+        return comparar([indexar(g)], [L.lote()], chunks=[L.chunk()], textos={sha(TEXTO_A): TEXTO_A}, minimo=1)
+
+    bien = evaluar_con("negativa")
+    a = m(bien, "atributos")
+    assert (a["tp"], a["fp"], a["fn"], a["n_gold"]) == (3, 0, 0, 3)
+    mal = evaluar_con("afirmativa")
+    a = m(mal, "atributos")
+    assert (a["tp"], a["fp"], a["fn"]) == (2, 1, 1)
+    assert marcas(mal, "polaridad_incorrecta")
+
+
+def test_ca04_documento_compartido_por_dos_bovedas_no_es_fuga():
+    """La variante «por obra» repite documentos en otra bóveda: citar el documento propio no es una fuga."""
+    obra = gold_a()
+    obra["vault_id"] = "boveda-obra"
+    L = lote_correcto()
+    inf = comparar([indexar(gold_a()), indexar(obra)], [L.lote()], chunks=[L.chunk()],
+                   textos={sha(TEXTO_A): TEXTO_A}, minimo=1)
+    assert inf["condiciones"]["CA-04"]["estado"] == "conforme", inf["condiciones"]["CA-04"]["casos"][:2]
+
+
+def test_c11b_relacion_afirmativa_con_valor_conserva_su_clave_1_0_0():
+    """La corrección de polaridad no toca los atributos afirmativos: su clave interna (que aparece en los
+    informes, p. ej. en `atributo_faltante`) es la de 1.0.0."""
+    g = gold_a()
+    afirmada = dict(g["documentos"][0]["relaciones"][0])          # «Marta Ruiz fundó la cooperativa Alameda»
+    afirmada.update(objeto=None, valor="cooperativa Alameda")
+    g["documentos"][0]["relaciones"].append(afirmada)
+    claves = {a.clave for a in indexar(g).atributos}
+    assert "A|marta|funda|cooperativa alameda" in claves
