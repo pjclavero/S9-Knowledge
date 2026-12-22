@@ -63,6 +63,7 @@ from .politica import PoliticaSalida, mas_restrictiva
 from .proveedores import construir_proveedores
 from .simulacion import GenerativoSimulado
 from . import fases as fases_mod
+from . import recursos_ia
 from .trazas import RECHAZADA_POR_PRESUPUESTO, Presupuesto, RespuestasPersistentes, Traza, con_tarea
 
 MOTOR_POR_DEFECTO = "s9k_engine:crear_motor"
@@ -701,6 +702,9 @@ def _main(argv: list[str] | None = None) -> int:
         os.environ.pop("S9K_STANZA_DIR", None)   # la fase 2 no puede cargar Stanza aunque quisiera
     if not a.simulado and (a.presupuesto_s is None or a.presupuesto_s <= 0):
         raise ConfiguracionInvalida("modo real: --presupuesto-s es obligatorio y positivo")
+    keep_alive_pedido, decision_recursos = a.keep_alive, "no_aplica"
+    if not a.simulado:          # antes de escribir nada: sin margen en el servidor de IA no se empieza
+        a.keep_alive, decision_recursos = recursos_ia.preparar(a.keep_alive)
     salida = _preparar_resultados(a.resultados)
     t_inicio = time.monotonic()
     # 1.2.0: el punto de control se separa por ámbito (aquí, la raíz de la bóveda) y por clasificación.
@@ -726,13 +730,15 @@ def _main(argv: list[str] | None = None) -> int:
         datos = Path(fichero).read_bytes()
         documentos.append((rel, datos, sha256_de(datos)))
     priv = PrivacyClass(a.privacidad)
-    config_publica = {"modo": "simulado" if a.simulado else "real", "num_ctx": NUM_CTX, "keep_alive": a.keep_alive,
+    config_publica = {"modo": "simulado" if a.simulado else "real", "num_ctx": NUM_CTX, "keep_alive": keep_alive_pedido,
                       "modelo": configs[0].model, "max_caracteres": a.max_caracteres, "ventana_reserva": ventana_reserva,
                       "max_salida_tokens": a.max_salida_tokens,
                       "registrar": a.registrar, "un_lote": a.un_lote, "motor": a.motor, "idioma": a.idioma,
                       "privacidad": priv.value, "embeddings": "e5-local" if provs.embeddings is not None else None,
                       "ocr": None if a.sin_ocr else {"idiomas": a.ocr_idiomas or a.idioma}}
     snapshot = config_id(json.dumps(config_publica, sort_keys=True))
+    if not a.simulado:
+        print(json.dumps({"recursos_ia": decision_recursos, "keep_alive_efectivo": a.keep_alive}))
     run_id = derive_id("run", a.boveda, snapshot, *[h for _, _, h in documentos])
     job_id = derive_id("job", a.boveda, run_id)
 
