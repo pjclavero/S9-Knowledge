@@ -35,6 +35,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import sys
 import time
 from datetime import datetime
@@ -209,7 +210,42 @@ SALIDA_SIN_ANALISIS = 4
 #: Salida de la fase 2 al recibir SIGTERM: petición en curso cerrada, lo completado guardado. Igual que
 #: `comprobacion.SALIDA_PAUSA`. No se reintenta: la pausa la ha pedido alguien.
 SALIDA_PAUSA = 5
+#: Igual que `comprobacion.SALIDA_PARADA`: parada final del modo de carga única.
+SALIDA_PARADA = 7
 FASES = {"analisis": "fase1", "llm": "fase2"}
+
+
+def motivo_no_relanzable(rc: int, fichero_pid: Path, fichero_interrupcion: Path | None, relanzados: int, *,
+                         modelo: str, num_ctx: int, url: str | None = None) -> str | None:
+    """Carga única: la fase 2 solo se relanza (una vez) tras el SIGKILL registrado por el vigía de la parte D
+    con ese mismo PID y con el modelo aún residente. Cualquier otra muerte es parada final. None = relanzable."""
+    from .recursos import motivo_no_residente
+    if relanzados >= 1:
+        return "ya_relanzada_una_vez"
+    if rc != -signal.SIGKILL:
+        return f"muerte_no_prevista: rc={rc}"
+    try:
+        pid = int(fichero_pid.read_text().strip())
+    except (OSError, ValueError):
+        return "sin_pid_del_proceso_interrumpido"
+    try:
+        registro = fichero_interrupcion.read_text() if fichero_interrupcion is not None else ""
+    except OSError:
+        registro = ""
+    if not re.search(rf"\bpid={pid}\b", registro):
+        return f"sigkill_no_registrado_por_el_vigia: pid={pid}"
+    url = url or os.environ.get("S9K_OLLAMA_URL")
+    if not url:
+        return "sin_servidor_de_modelos"
+    try:
+        cargados = Ollama(url).cargados()
+    except Exception as exc:  # noqa: BLE001 - sin saberlo, no se relanza
+        return f"estado_de_ollama_desconocido: {type(exc).__name__}"
+    return motivo_no_residente(cargados, modelo, num_ctx)
+
+
+def _instantanea(directorio: Path) -> list[str]:
+    return sorted(f.name for f in directorio.glob("*.json")) if directorio.exists() else []
 
 
 def vigia_guarda() -> str | None:
@@ -225,7 +261,8 @@ def _terminada(rc: int, resumen: dict | None) -> bool:
 def orquestar(coord: Coordinador, opciones: list[str], *, almacen: Path, resultados: Path, keep_alive: str = "5m",
               retener_s: float = 0.0, python: str = sys.executable, reintentos: int = 2,
               pausa_reintento_s: float = 30.0, solo_fase: str | None = None, liberar_llm: bool = True,
-              intervalo_guarda_s: float = 10.0) -> dict:
+              intervalo_guarda_s: float = 10.0, carga_unica: bool = False,
+              fichero_interrupcion: Path | None = None, modelo: str = "qwen2.5:7b", num_ctx: int = 8192) -> dict:
     """Fase 1 y fase 2 en procesos distintos, cada una con su reserva; el coordinador decide cuándo.
 
     Reanudación automática: si una fase termina interrumpida (señal, error o trabajo parcial continuable), se
@@ -239,7 +276,12 @@ def orquestar(coord: Coordinador, opciones: list[str], *, almacen: Path, resulta
     Durante la fase 1 se consulta la guarda externa cada `intervalo_guarda_s` (tras terminar la consulta
     anterior): si deniega, se aborta el proceso de Stanza (la memoria se libera al morir) y la fase queda
     pendiente y reanudable (los grupos ya analizados están guardados). El PID de cada fase se deja en
-    `<resultados>/<fase>.pid` (SIGTERM a la fase 2 = pausa ordenada)."""
+    `<resultados>/<fase>.pid` (SIGTERM a la fase 2 = pausa ordenada).
+
+    `carga_unica`: la fase 2 no puede provocar ninguna carga del modelo. Antes de cada petición comprueba que
+    está residente; un corte, un 5xx o el modelo ausente son parada final (`parada_emergencia`). Solo se
+    relanza UNA vez, tras el SIGKILL registrado en `fichero_interrupcion` con ese PID y con el modelo aún
+    residente; el informe `reanudacion` demuestra qué se reutilizó y qué se repitió."""
     base = [python, "-m", "s9k_integracion.comprobacion", *opciones, "--almacen", str(almacen)]
     informe: dict[str, Any] = {"intentos": []}
     for fase, tipo, extra, etiqueta in (
@@ -249,11 +291,15 @@ def orquestar(coord: Coordinador, opciones: list[str], *, almacen: Path, resulta
              "fase 2 (LLM)")):
         if solo_fase is not None and FASES[solo_fase] != fase:
             continue
-        for intento in range(reintentos + 1):
+        unica = carga_unica and fase == "fase2"
+        respuestas = almacen / "llm" / "respuestas"
+        previas: list[str] | None = None
+        for intento in range(2 if unica else reintentos + 1):
             destino = resultados / (fase if intento == 0 else f"{fase}-reanudacion-{intento}")
             m0, t = memoria_disponible_mib(), time.time()
             vigia = vigia_guarda if fase == "fase1" and os.environ.get(VARIABLE_GUARDA) else None
-            rc = ejecutar_reservado(coord, tipo, [*base, *extra, "--resultados", str(destino),
+            rc = ejecutar_reservado(coord, tipo, [*base, *extra, *(["--carga-unica"] if unica else []),
+                                                  "--resultados", str(destino),
                                                   "--fichero-pid", str(resultados / f"{fase}.pid")],
                                     etiqueta=etiqueta, vigia=vigia, intervalo_vigia_s=intervalo_guarda_s)
             time.sleep(1.0)
@@ -270,10 +316,32 @@ def orquestar(coord: Coordinador, opciones: list[str], *, almacen: Path, resulta
             if rc in (SALIDA_ABORTADA_POR_VIGIA, SALIDA_PAUSA):
                 informe["estado"] = f"{fase}_pausada" + ("_por_guarda" if rc == SALIDA_ABORTADA_POR_VIGIA else "")
                 return informe
+            if unica:
+                if rc == SALIDA_PARADA:
+                    parada = destino / "parada.json"
+                    motivo = json.loads(parada.read_text())["motivo"] if parada.exists() else "sin_detalle"
+                else:
+                    motivo = motivo_no_relanzable(rc, resultados / f"{fase}.pid", fichero_interrupcion, intento,
+                                                  modelo=modelo, num_ctx=num_ctx)
+                if motivo:
+                    informe.update(estado="parada_emergencia", motivo=motivo)
+                    return informe
+                previas = _instantanea(respuestas)
+                informe["reanudacion"] = {"pid_interrumpido": int((resultados / f"{fase}.pid").read_text().strip()),
+                                          "respuestas_antes_del_corte": len(previas)}
+                time.sleep(pausa_reintento_s)
+                continue
             if intento < reintentos:
                 time.sleep(pausa_reintento_s)
+        if previas is not None:
+            pc = informe[fase]["resumen"].get("punto_de_control") or {}
+            informe["reanudacion"].update(
+                reutilizadas=pc.get("reutilizadas"), repetidas=pc.get("repetidas"), nuevas=pc.get("guardadas"),
+                completo=informe[fase]["resumen"].get("estado_trabajo") == "completo")
         if not _terminada(informe[fase]["rc"], informe[fase]["resumen"]):
-            informe["estado"] = f"{fase}_sin_terminar"
+            informe["estado"] = "parada_emergencia" if unica else f"{fase}_sin_terminar"
+            if unica:
+                informe["motivo"] = f"relanzamiento_sin_terminar: rc={informe[fase]['rc']}"
             return informe
     informe["estado"] = "completo"
     return informe
@@ -301,6 +369,12 @@ def _main(argv: list[str] | None = None) -> int:
     ej.add_argument("--reintentos", type=int, default=2, help="relanzamientos automáticos de una fase interrumpida")
     ej.add_argument("--pausa-reintento-s", type=float, default=30.0)
     ej.add_argument("--solo-fase", choices=sorted(FASES), help="lanzar solo la fase de análisis (Stanza) o la LLM")
+    ej.add_argument("--carga-unica", action="store_true",
+                    help="fase LLM sin provocar ninguna carga del modelo; un solo relanzamiento tras el SIGKILL registrado")
+    ej.add_argument("--fichero-interrupcion", type=Path, default=None,
+                    help="registro del vigía de la parte D (pid=<PID>) que autoriza el único relanzamiento")
+    ej.add_argument("--modelo", default="qwen2.5:7b")
+    ej.add_argument("--num-ctx", type=int, default=8192)
     ej.add_argument("--no-liberar-llm", action="store_true",
                     help="no descargar el modelo al terminar la fase LLM (lo descarga su keep_alive)")
     ej.add_argument("resto", nargs=argparse.REMAINDER)
@@ -318,9 +392,10 @@ def _main(argv: list[str] | None = None) -> int:
     a.resultados.mkdir(parents=True, exist_ok=True)
     inf = orquestar(desde_entorno(), resto, almacen=a.almacen, resultados=a.resultados, keep_alive=a.keep_alive,
                     retener_s=a.retener_intermedios_s, reintentos=a.reintentos, pausa_reintento_s=a.pausa_reintento_s,
-                    solo_fase=a.solo_fase, liberar_llm=not a.no_liberar_llm)
+                    solo_fase=a.solo_fase, liberar_llm=not a.no_liberar_llm, carga_unica=a.carga_unica,
+                    fichero_interrupcion=a.fichero_interrupcion, modelo=a.modelo, num_ctx=a.num_ctx)
     (a.resultados / "orquestacion.json").write_text(json.dumps(inf, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps({"estado": inf["estado"],
+    print(json.dumps({"estado": inf["estado"], "motivo": inf.get("motivo"), "reanudacion": inf.get("reanudacion"),
                       "intentos": [{k: x[k] for k in ("fase", "intento", "rc", "segundos")} for x in inf["intentos"]]},
                      ensure_ascii=False))
     return 0 if inf["estado"] == "completo" else 1

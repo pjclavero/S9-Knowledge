@@ -120,15 +120,18 @@ class Ollama:
     """Estado del servidor de modelos por su interfaz oficial (`GET /api/ps`) y liberación de un modelo
     (`POST /api/generate` con `keep_alive: 0`, sin prompt: no genera). La URL viene del despliegue."""
 
-    def __init__(self, url: str, plazo_s: float = 5.0) -> None:
+    def __init__(self, url: str, plazo_s: float = 5.0, *, con_guarda: bool = True) -> None:
         self.url = url.rstrip("/")
         self.plazo_s = plazo_s
+        #: False solo para la lectura de `/api/ps` que el modo de carga única hace tras consultar él la guarda.
+        self.con_guarda = con_guarda
 
     def _pedir(self, ruta: str, cuerpo: dict | None = None) -> dict:
         import urllib.request
 
         from .vigilancia import exigir_guarda
-        exigir_guarda()          # guarda externa de IA: denegada = excepción; quien llama lo trata como «no se sabe»
+        if self.con_guarda:
+            exigir_guarda()      # guarda externa de IA: denegada = excepción; quien llama lo trata como «no se sabe»
         datos = None if cuerpo is None else json.dumps(cuerpo).encode()
         req = urllib.request.Request(self.url + ruta, data=datos, method="GET" if cuerpo is None else "POST",
                                      headers={"Content-Type": "application/json"})
@@ -142,6 +145,33 @@ class Ollama:
 
     def liberar(self, modelo: str) -> None:
         self._pedir("/api/generate", {"model": modelo, "keep_alive": 0})
+
+
+def instante_iso(iso: str) -> float:
+    """Instante (epoch) de un `expires_at` de Ollama (con nanosegundos y zona)."""
+    import re
+    from datetime import datetime
+    iso = re.sub(r"(\.\d{6})\d+", r"\1", iso)
+    return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+
+
+def motivo_no_residente(cargados: list[dict], modelo: str, num_ctx: int, *, margen_s: float = 60.0,
+                        ahora: float | None = None) -> str | None:
+    """Por qué usar ya `modelo` obligaría (o podría obligar) a cargarlo; None si está residente y sirve."""
+    m = next((x for x in cargados if x.get("name") == modelo), None)
+    if m is None:
+        return f"modelo_no_residente: {modelo}"
+    if m.get("context_length") != num_ctx:
+        return f"contexto_distinto: residente {m.get('context_length')}, pedido {num_ctx}"
+    if not m.get("expires_at"):
+        return "vencimiento_desconocido"
+    try:
+        queda = instante_iso(m["expires_at"]) - (time.time() if ahora is None else ahora)
+    except ValueError:
+        return "vencimiento_ilegible"
+    if queda < margen_s:
+        return f"caduca_en_{max(0, round(queda))}_s"
+    return None
 
 
 class ReservaImposible(ValueError):

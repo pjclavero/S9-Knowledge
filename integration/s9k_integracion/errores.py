@@ -91,3 +91,12 @@ class OrigenNoDisponible(ErrorIntegracion):
     """El origen documental (servidor o montaje) no responde: no equivale a documentos borrados."""
 
     codigo = "origen_no_disponible"
+
+
+class ParadaFinal(BaseException):
+    """Modo de carga única: parada definitiva sin reintentos (lo completado queda guardado).
+
+    BaseException para atravesar cualquier `except Exception` del motor: nada la convierte en un fallo
+    de llamada ni en un reintento."""
+
+    codigo = "parada_emergencia"

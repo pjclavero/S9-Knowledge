@@ -177,6 +177,12 @@ class Presupuesto:
             self.tope_s = float(d["tope_s"])
             self.consumido_s = float(d["consumido_s"])
             self.carga_s = float(d.get("carga_s", 0.0))
+            if d.get("en_curso_desde"):
+                # La ejecución anterior murió con una llamada en curso: se carga su pared hasta ahora
+                # (cota superior; incluye la espera hasta el relanzamiento). El tope cuenta todos los intentos.
+                perdida = max(0.0, time.time() - float(d["en_curso_desde"]))
+                self.consumido_s += perdida
+                self.interrumpida_cargada_s = round(perdida, 3)
             self.agotado = self.consumido_s >= self.tope_s
         self._guardar()
 
@@ -185,7 +191,8 @@ class Presupuesto:
             return
         previo = json.loads(self.libro.read_text(encoding="utf-8")) if self.libro.exists() else {}
         d = {"tope_s": self.tope_s, "consumido_s": round(self.consumido_s, 3), "carga_s": round(self.carga_s, 3),
-             "llamadas_total": int(previo.get("llamadas_total", 0)) + (self.llamadas - getattr(self, "_contadas", 0))}
+             "llamadas_total": int(previo.get("llamadas_total", 0)) + (self.llamadas - getattr(self, "_contadas", 0)),
+             "en_curso_desde": getattr(self, "_en_curso", None)}
         self._contadas = self.llamadas
         tmp = self.libro.with_suffix(".tmp")
         tmp.write_text(json.dumps(d), encoding="utf-8")
@@ -214,11 +221,14 @@ class Presupuesto:
                 raise PresupuestoAgotado(
                     f"presupuesto de inferencia agotado: {self.consumido_s:.1f}/{self.tope_s:.1f} s; "
                     f"la entrada necesitaría ~{estimado:.0f} s de prellenado", estimacion=estimacion)
+            self._en_curso = time.time()     # si el proceso muere ahora, el siguiente intento la cobra
+            self._guardar()
             return self.restante_s + self.carga_max_s
 
     def cargar(self, inferencia_s: float, carga_s: float) -> None:
         with self._lock:
             self.llamadas += 1
+            self._en_curso = None
             self.consumido_s += max(0.0, inferencia_s)
             self.carga_s += max(0.0, carga_s)
             if self.consumido_s >= self.tope_s:
@@ -227,6 +237,7 @@ class Presupuesto:
 
     def estado(self) -> dict[str, Any]:
         return {"tope_s": self.tope_s, "consumido_s": round(self.consumido_s, 3), "carga_s": round(self.carga_s, 3),
+                "interrumpida_cargada_s": getattr(self, "interrumpida_cargada_s", 0.0),
                 "restante_s": round(self.restante_s, 3), "llamadas": self.llamadas, "rechazadas": self.rechazadas,
                 "agotado": self.agotado}
 
@@ -272,9 +283,12 @@ class RespuestasPersistentes:
     def guardar(self, clave: str, res: GenerationResult) -> None:
         if res.finish_reason != FinishReason.stop or not (res.text or "").strip():
             return
+        destino = self.raiz / f"{clave}.json"
+        if destino.exists():
+            self.sobrescritas = getattr(self, "sobrescritas", 0) + 1     # una respuesta ya obtenida, pedida otra vez
         tmp = self.raiz / f"{clave}.tmp"
         tmp.write_text(res.model_dump_json(), encoding="utf-8")
-        tmp.replace(self.raiz / f"{clave}.json")
+        tmp.replace(destino)
         self.guardadas += 1
 
 

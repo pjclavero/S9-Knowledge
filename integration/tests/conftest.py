@@ -16,12 +16,23 @@ class ServidorOllamaSimulado:
     def __init__(self) -> None:
         self.respuestas: list[tuple[int, dict | bytes, float, dict]] = []
         self.peticiones: list[dict] = []
+        #: Respuesta de `GET /api/ps` (modelos residentes) y número de consultas recibidas.
+        self.ps: dict = {"models": []}
+        self.consultas_ps = 0
         self.cabeceras: list[dict] = []
         padre = self
 
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a):  # silencio
                 pass
+
+            def do_GET(self):
+                padre.consultas_ps += 1
+                datos = json.dumps(padre.ps).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(datos)))
+                self.end_headers()
+                self.wfile.write(datos)
 
             def do_POST(self):
                 n = int(self.headers.get("Content-Length", 0))

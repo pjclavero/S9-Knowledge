@@ -57,7 +57,7 @@ from s9k_contrato.validacion import validar_lote
 from .busqueda import BusquedaCandidatos
 from .documentos import leer_fuente
 from .embeddings import ConfigEmbeddings
-from .errores import AislamientoBoveda, ConfiguracionInvalida, MotorNoDisponible
+from .errores import AislamientoBoveda, ConfiguracionInvalida, MotorNoDisponible, ParadaFinal
 from .fragmentacion import fragmentar
 from .politica import PoliticaSalida, mas_restrictiva
 from .proveedores import construir_proveedores
@@ -77,6 +77,8 @@ SALIDA_SIN_ANALISIS = 4
 
 #: SIGTERM en la fase LLM: se cierra la petición en curso, lo completado queda guardado y se sale en pausa.
 SALIDA_PAUSA = 5
+#: Carga única: parada final (`parada_emergencia`); lo completado queda guardado y no se reintenta nada.
+SALIDA_PARADA = 7
 _EN_CURSO: dict[str, Path | None] = {"salida": None, "pid": None}
 
 
@@ -94,6 +96,13 @@ def _cerrar_en_pausa(exc: PausaSolicitada) -> None:
         _escribir(_EN_CURSO["salida"] / "pausa.json",
                   {"estado": "pausado", "senal": str(exc), "instante": datetime.now(timezone.utc).isoformat(),
                    "reanudar": "relanzar la misma fase con el mismo almacén: lo completado no se repite"})
+
+
+def _cerrar_en_parada(exc: ParadaFinal) -> None:
+    if _EN_CURSO["salida"] is not None:
+        _escribir(_EN_CURSO["salida"] / "parada.json",
+                  {"estado": "parada_emergencia", "motivo": str(exc), "instante": datetime.now(timezone.utc).isoformat(),
+                   "reanudar": "no automáticamente: lo completado está guardado; relanzar solo con decisión expresa"})
 
 
 def _quitar_pid() -> None:
@@ -591,6 +600,8 @@ def _argumentos(argv: list[str] | None) -> argparse.Namespace:
                     help="clasificación del conocimiento de los documentos (1.2.0); sin ella, pendiente_clasificacion")
     ap.add_argument("--resultados", required=True, type=Path)
     ap.add_argument("--fichero-pid", type=Path, default=None, help="dónde dejar el PID de este proceso")
+    ap.add_argument("--carga-unica", action="store_true",
+                    help="no provocar ninguna carga del modelo: sin él residente, o ante un corte, parada final")
     ap.add_argument("--simulado", action="store_true", help="sin Qwen: proveedor simulado local, nada aceptado")
     ap.add_argument("--presupuesto-s", type=float, default=None, help="tope de inferencia real (obligatorio sin --simulado)")
     ap.add_argument("--carga-max-s", type=float, default=300.0)
@@ -738,6 +749,8 @@ def _main(argv: list[str] | None = None) -> int:
         a.fichero_pid.parent.mkdir(parents=True, exist_ok=True)
         a.fichero_pid.write_text(f"{os.getpid()}\n")
         _EN_CURSO["pid"] = a.fichero_pid
+    if a.carga_unica:
+        os.environ["S9K_CARGA_UNICA"] = "1"      # cada petición comprueba antes que el modelo ya está residente
     if a.fase == "llm":
         os.environ.pop("S9K_STANZA_DIR", None)   # la fase 2 no puede cargar Stanza aunque quisiera
         signal.signal(signal.SIGTERM, _pausar)   # SIGTERM = pausa ordenada (cierra la petición en curso)
@@ -925,7 +938,8 @@ def _main(argv: list[str] | None = None) -> int:
                "llamadas_por_tarea": {k: {"enviadas": v["llamadas"], "rechazadas": v["rechazadas"]}
                                       for k, v in tiempos["por_tarea_ia"].items()},
                "entrada_fija_estimada": entrada_fija(obs, traza), "fases": resultados,
-               "punto_de_control": ({"reutilizadas": respuestas.aciertos, "guardadas": respuestas.guardadas}
+               "punto_de_control": ({"reutilizadas": respuestas.aciertos, "guardadas": respuestas.guardadas,
+                                     "repetidas": getattr(respuestas, "sobrescritas", 0)}
                                     if respuestas else None),
                "diagnostico_motor": _diagnostico_motor(motor), "memoria": _memoria_proceso()}
     _escribir(salida / "manifiesto.json", manifiesto)
@@ -945,6 +959,11 @@ def _main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     try:
         codigo_final = _main()
+    except ParadaFinal as exc:
+        _cerrar_en_parada(exc)
+        _quitar_pid()
+        print(f"parada_emergencia: {exc}; lo completado queda guardado", file=sys.stderr, flush=True)
+        os._exit(SALIDA_PARADA)
     except PausaSolicitada as exc:
         _cerrar_en_pausa(exc)
         _quitar_pid()

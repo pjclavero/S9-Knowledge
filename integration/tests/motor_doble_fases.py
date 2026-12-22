@@ -37,7 +37,7 @@ def _interrumpir_si_toca() -> None:
         return
     hechos = int(os.environ.get("_S9K_DOBLE_GRUPOS", "0"))
     if hechos >= int(os.environ.get("S9K_DOBLE_INTERRUMPIR_TRAS", "1")):
-        Path(marca).write_text("interrumpido")
+        Path(marca).write_text(f"interrumpido pid={os.getpid()}")   # como el vigía de la parte D
         if os.environ.get("S9K_DOBLE_INTERRUMPIR_MODO") == "colgar":   # petición en curso que no termina sola
             time.sleep(120)
         os.kill(os.getpid(), signal.SIGKILL)

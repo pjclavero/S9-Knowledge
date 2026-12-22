@@ -31,6 +31,7 @@ T_VIG = "tests/test_vigilancia.py"
 T_NEG = "tests/test_negativos_gold.py"
 T_EMB = "tests/test_embeddings_busqueda.py"
 T_GUA = "tests/test_guarda.py"
+T_CU = "tests/test_carga_unica.py"
 NEG = "../herramientas/negativos_gold.py"
 
 # La regla «sin caída automática a externos» vive en ProveedorTrazado (P4); el
@@ -271,8 +272,8 @@ MUTACIONES = [
      "    if not niveles or any(n is None for n in niveles):", "    if not niveles:", T_FAS),
     ("Q13", "un lote no mezcla ámbitos", "comprobacion.py", "    if len(ambitos) > 1:", "    if False:", T_FAS),
     ("G1", "salida distinta de 0 = denegado", "vigilancia.py", "    if rc != 0:", "    if False:", T_GUA),
-    ("G2", "la guarda se ejecuta sin shell", "vigilancia.py", "rc = subprocess.run(args,",
-     "rc = subprocess.run(orden, shell=True,", T_GUA),
+    ("G2", "la guarda se ejecuta sin shell", "vigilancia.py", "proc = subprocess.run(args,",
+     "proc = subprocess.run(orden, shell=True,", T_GUA),
     ("G3", "tiempo agotado = denegado", "vigilancia.py",
      '"permitido": False, "motivo": "guarda_tiempo_agotado"', '"permitido": True, "motivo": "guarda_tiempo_agotado"', T_GUA),
     ("G4", "orden inexistente = denegado", "vigilancia.py",
@@ -284,7 +285,7 @@ MUTACIONES = [
     ("G9", "la vigilancia real lee la guarda del entorno", "vigilancia.py",
      "guarda=os.environ.get(VARIABLE_GUARDA) or None)", "guarda=None)", T_GUA),
     ("G10", "corte de Ollama = pausa y repetición, no fallo", "generacion.py",
-     "                except SinConexion as exc:", "                except ZeroDivisionError as exc:", T_GUA),
+     "                except (SinConexion, ErrorServidor) as exc:", "                except (ZeroDivisionError,) as exc:", T_GUA),
     ("G11", "un corte a mitad de respuesta se reconoce", "generacion.py",
      "        except (ConnectionError, http.client.HTTPException) as exc:",
      "        except (ZeroDivisionError,) as exc:", T_GUA),
@@ -311,6 +312,30 @@ MUTACIONES = [
     ("E5", "el PID queda en la carpeta de resultados", "comprobacion.py",
      '        a.fichero_pid.write_text(f"{os.getpid()}\\n")', "        pass", T_FAS),
     ("E6", "la pausa sale con su código", "comprobacion.py", "        os._exit(SALIDA_PAUSA)", "        os._exit(1)", T_FAS),
+    ("U1", "carga única: sin el modelo residente no se envía", "generacion.py",
+     "        return motivo_no_residente(cargados, self.conexion.model, self.conexion.num_ctx)", "        return None", T_CU),
+    ("U2", "contexto distinto = no residente", "recursos.py", '    if m.get("context_length") != num_ctx:', "    if False:", T_CU),
+    ("U3", "menos de 60 s de vida = no residente", "recursos.py", "    if queda < margen_s:", "    if queda < 0:", T_CU),
+    ("U4", "corte o 5xx = parada final", "generacion.py", "                    if unica:     # conexión",
+     "                    if False:     # conexión", T_CU),
+    ("U5", "un 5xx se reconoce", "generacion.py", "            if exc.code >= 500:", "            if exc.code >= 600:", T_CU),
+    ("U6", "emergencia de la guarda = parada inmediata", "generacion.py", '            if clase == "emergencia":',
+     "            if False:", T_CU),
+    ("U7", "ambigua persistente = parada tras una espera", "generacion.py",
+     '            if clase == "ambigua" and ambigua_previa:', "            if False:", T_CU),
+    ("U8", "pausa por la guarda acotada a 20 min", "generacion.py", "PAUSA_GUARDA_MAX_S = 20 * 60.0",
+     "PAUSA_GUARDA_MAX_S = 30 * 60.0", T_CU),
+    ("U9", "tras cada espera se comprueba la residencia", "generacion.py",
+     "            motivo = self._residencia()       # tras cada espera", "            motivo = None       # tras cada espera", T_CU),
+    ("U10", "el tope cuenta la llamada que murió en curso", "trazas.py", '            if d.get("en_curso_desde"):',
+     "            if False:", T_CU),
+    ("U11", "solo el SIGKILL permite relanzar", "fases.py", "    if rc != -signal.SIGKILL:", "    if rc >= 0:", T_CU),
+    ("U12", "el SIGKILL debe estar registrado con ese PID", "fases.py", "    if not re.search(rf",
+     "    if False and re.search(rf", T_CU),
+    ("U13", "como mucho un relanzamiento", "fases.py", "    if relanzados >= 1:", "    if relanzados >= 2:", T_CU),
+    ("U14", "la parada final no se relanza", "fases.py", "                if motivo:", "                if False:", T_CU),
+    ("U15", "la fase 2 recibe el modo de carga única", "fases.py",
+     '*(["--carga-unica"] if unica else [])', "*([])", T_CU),
     ("D1", "se puede lanzar una sola fase", "fases.py",
      "        if solo_fase is not None and FASES[solo_fase] != fase:", "        if False:", T_FAS),
     ("D2", "D2 puede no descargar el modelo", "fases.py",

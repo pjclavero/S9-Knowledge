@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -133,6 +134,19 @@ def leer_vigilante(ruta: str | os.PathLike | None, ahora: float, max_edad_s: flo
 #: o usar IA ahora»; cualquier otra salida, tiempo agotado u orden inexistente = denegado. La mantiene quien
 #: vigila el hipervisor. Tarda segundos (más bajo presión): plazo por defecto 120 s (`S9K_IA_GUARDA_PLAZO_S`).
 VARIABLE_GUARDA = "S9K_IA_GUARDA_CMD"
+#: Expresiones regulares (configuración, no código) sobre la salida de una denegación:
+#: emergencia = parada final inmediata; ambigua = una sola espera y, si persiste, parada final.
+#: Sin coincidencia: denegación ordinaria (pausa acotada). Un tiempo agotado de la guarda es ambiguo.
+VARIABLE_EMERGENCIA = "S9K_IA_GUARDA_EMERGENCIA"
+VARIABLE_AMBIGUO = "S9K_IA_GUARDA_AMBIGUO"
+
+
+def clasificar_denegacion(salida: str) -> str:
+    for clase, variable in (("emergencia", VARIABLE_EMERGENCIA), ("ambigua", VARIABLE_AMBIGUO)):
+        patron = os.environ.get(variable)
+        if patron and re.search(patron, salida):
+            return clase
+    return "denegada"
 PLAZO_GUARDA_S = 120.0
 #: Vigencia de una respuesta en las consultas de estado (cola del coordinador, `/api/ps`): un permiso vale
 #: 15 s y una denegación 60 s (sin reintentos agresivos). Las peticiones generativas consultan siempre.
@@ -163,14 +177,18 @@ def consultar_guarda(orden: str | None, plazo_s: float | None = None) -> dict[st
         args = shlex.split(orden)
         if not args:
             raise ValueError("orden vacía")
-        rc = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            timeout=_plazo() if plazo_s is None else plazo_s, check=False).returncode
+        proc = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                              timeout=_plazo() if plazo_s is None else plazo_s, check=False)
+        rc = proc.returncode
     except subprocess.TimeoutExpired:
-        return {"configurada": True, "permitido": False, "motivo": "guarda_tiempo_agotado"}
+        return {"configurada": True, "permitido": False, "motivo": "guarda_tiempo_agotado", "clase": "ambigua"}
     except (OSError, ValueError) as exc:     # orden inexistente, sin permiso o mal escrita
-        return {"configurada": True, "permitido": False, "motivo": f"guarda_no_ejecutable: {type(exc).__name__}"}
+        return {"configurada": True, "permitido": False, "motivo": f"guarda_no_ejecutable: {type(exc).__name__}",
+                "clase": "denegada"}
     if rc != 0:
-        return {"configurada": True, "permitido": False, "motivo": f"guarda_denegada: salida {rc}"}
+        # La salida de la guarda no se registra; solo se clasifica con los patrones configurados.
+        return {"configurada": True, "permitido": False, "motivo": f"guarda_denegada: salida {rc}",
+                "clase": clasificar_denegacion((proc.stdout or "") + "\n" + (proc.stderr or ""))}
     return {"configurada": True, "permitido": True, "motivo": "guarda_permite"}
 
 
@@ -186,6 +204,12 @@ def consultar_guarda_vigente(orden: str | None, reloj: Callable[[], float] = tim
     r = consultar_guarda(orden)
     _VIGENTES[orden] = (reloj(), r)
     return r
+
+
+def recordar_guarda(orden: str | None, r: dict[str, Any], reloj: Callable[[], float] = time.monotonic) -> None:
+    """Una consulta fresca también vale para las consultas de estado inmediatas (no se repite la guarda)."""
+    if orden:
+        _VIGENTES[orden] = (reloj(), r)
 
 
 def exigir_guarda(orden: str | None = None) -> None:
