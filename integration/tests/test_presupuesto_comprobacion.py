@@ -93,7 +93,7 @@ def test_comprobacion_real_corta_por_presupuesto_y_deja_trabajo_continuable(olla
     assert est["tokens_entrada_estimados"] > 0 and est["prellenado_estimado_s"] > est["restante_s"] == 0.5
     assert len(ollama.peticiones) == 2
     cuerpo = ollama.peticiones[0]["cuerpo"]
-    assert cuerpo["options"]["num_ctx"] == 8192 and cuerpo["keep_alive"] == "2h"
+    assert cuerpo["options"]["num_ctx"] == 8192 and cuerpo["keep_alive"] == "30m"
     t = resumen["tiempos"]
     assert t["stanza_carga_s"] >= 0.04 and t["stanza_analisis_s"] >= 0.015
     assert t["stanza_s"] == pytest.approx(t["stanza_carga_s"] + t["stanza_analisis_s"], abs=0.002)

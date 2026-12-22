@@ -12,8 +12,9 @@ conocimiento validado, errores, pérdidas entre etapas, tiempos, tokens y RSS.
 La observación envuelve objetos y funciones del motor en tiempo de ejecución
 para mirar sus entradas y salidas; no cambia lo que devuelven.
 
-Inferencia: Ollama local con `num_ctx=8192` y `keep_alive` largo siempre (otro
-contexto obliga a recargar el modelo). Presupuesto (`--presupuesto-s`)
+Inferencia: Ollama local con `num_ctx=8192` (otro contexto obliga a recargar el
+modelo) y `keep_alive` de 30 min, ampliable con `--keep-alive` o `S9K_KEEP_ALIVE`
+cuando el servidor de IA tenga margen de memoria. Presupuesto (`--presupuesto-s`)
 obligatorio en modo real: suma `prompt_eval_duration + eval_duration`, separa
 `load_duration` y, al agotarse, rechaza las llamadas siguientes sin enviarlas;
 el motor recibe el error, cierra el lote (fragmentos fallidos, nada sustentado
@@ -66,7 +67,7 @@ from .trazas import RECHAZADA_POR_PRESUPUESTO, Presupuesto, RespuestasPersistent
 
 MOTOR_POR_DEFECTO = "s9k_engine:crear_motor"
 NUM_CTX = 8192
-KEEP_ALIVE = "2h"
+KEEP_ALIVE = os.environ.get("S9K_KEEP_ALIVE") or "30m"
 RAIZ_REPO = Path(__file__).resolve().parents[2]
 SALIDA_PRESUPUESTO_AGOTADO = 3
 CARACTERES_POR_TOKEN = 3.0
