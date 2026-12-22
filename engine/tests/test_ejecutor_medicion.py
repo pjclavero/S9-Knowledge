@@ -180,11 +180,12 @@ def test_el_corte_no_lo_absorbe_el_motor_ni_una_pausa():
     from fabricas import GeneradorFalso, VerificadorFalso, ejecutar, fragmento
     import medicion.comparar_variantes as cv
 
-    def cortar(req):
-        raise Cortado("SIGTERM")
+    for exc in (Cortado("SIGTERM"), cv.ParadaFinal("ollama_conexion")):
+        def cortar(req, exc=exc):
+            raise exc
 
-    with pytest.raises(Cortado):
-        ejecutar([fragmento("Irene Valdés fundó la Compañía Blanca.")], GeneradorFalso(cortar), VerificadorFalso())
+        with pytest.raises(type(exc)):
+            ejecutar([fragmento("Irene Valdés fundó la Compañía Blanca.")], GeneradorFalso(cortar), VerificadorFalso())
     esperas = []
     guarda = Guarda(None, espera_s=60, reintentos=5, dormir=esperas.append)
     cv._CORTANDO.set()
@@ -194,3 +195,156 @@ def test_el_corte_no_lo_absorbe_el_motor_ni_una_pausa():
     finally:
         cv._CORTANDO.clear()
     assert esperas == []
+
+
+# ------------------------------------------------------------------ carga única (una sola carga de Qwen)
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+from medicion.comparar_variantes import CargaUnica, ParadaFinal, escribir_parada, parada_previa  # noqa: E402
+
+_AHORA = datetime(2026, 12, 23, 3, 50, tzinfo=timezone.utc)
+
+
+def _ps(nombre="modelo", ctx=4096, quedan_s=1500, sin_ctx=False):
+    m = {"name": nombre, "model": nombre,
+         "expires_at": (_AHORA + timedelta(seconds=quedan_s)).isoformat().replace("+00:00", ".123456789+00:00")}
+    if not sin_ctx:
+        m["context_length"] = ctx
+    return {"models": [m]}
+
+
+def _carga(*estados):
+    """CargaUnica cuya /api/ps devuelve los estados dados en orden (el último se repite)."""
+    cola = list(estados)
+    return CargaUnica("http://ollama.invalid", "modelo", 4096, ahora=lambda: _AHORA,
+                      consultar=lambda: cola.pop(0) if len(cola) > 1 else cola[0])
+
+
+@pytest.mark.parametrize("ps,motivo", [
+    ({"models": []}, "modelo_no_residente"),
+    (_ps(nombre="otro"), "modelo_no_residente"),
+    (_ps(ctx=2048), "contexto_distinto"),
+    (_ps(sin_ctx=True), "contexto_no_informado"),
+    (_ps(quedan_s=30), "caduca_pronto"),
+])
+def test_carga_unica_no_envia_nada_si_el_modelo_no_esta_listo(ps, motivo):
+    servidor = _Servidor()
+    p = _proveedor(servidor, carga=_carga(ps))
+    with pytest.raises(ParadaFinal) as e:
+        p.generate(_REQ)
+    assert e.value.motivo == motivo and servidor.cuerpos == []
+
+
+def test_carga_unica_consulta_ps_antes_de_cada_peticion():
+    servidor, carga = _Servidor(), _carga(_ps(), _ps(), {"models": []})
+    p = _proveedor(servidor, carga=carga)
+    p.generate(_REQ)
+    p.generate(SimpleNamespace(**{**vars(_REQ), "prompt": "otro"}))
+    assert carga.comprobaciones == 2 and len(servidor.cuerpos) == 2
+    with pytest.raises(ParadaFinal):                 # el modelo se descargó: la tercera no se envía
+        p.generate(SimpleNamespace(**{**vars(_REQ), "prompt": "tercero"}))
+    assert len(servidor.cuerpos) == 2
+
+
+def _respuesta_cortada_por_socket():
+    """Servidor real que anuncia 500 bytes, manda 20 y cierra."""
+    srv = socket.create_server(("127.0.0.1", 0))
+
+    def servir():
+        c, _ = srv.accept()
+        c.recv(65536)
+        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n"
+                  b'{"message": {"conte')
+        c.close()
+        srv.close()
+    threading.Thread(target=servir, daemon=True).start()
+    return f"http://127.0.0.1:{srv.getsockname()[1]}"
+
+
+@pytest.mark.parametrize("fallo,motivo", [
+    ("conexion", "ollama_conexion"), ("5xx", "ollama_error_servidor"), ("cortada", "respuesta_cortada")])
+def test_carga_unica_un_error_es_parada_final_sin_reintento(tmp_path, fallo, motivo):
+    esperas, intentos = [], []
+    guarda = Guarda(None, espera_s=60, reintentos=5, dormir=esperas.append, max_pausa_total_s=1200)
+    if fallo == "cortada":
+        p = Ollama(_respuesta_cortada_por_socket(), "modelo", 4096, Contador(1e9, 10**9), [], "generacion",
+                   guarda=guarda, carga=_carga(_ps()), respuestas=Respuestas(tmp_path / "r.jsonl"))
+        p.timeout_s = 5
+    else:
+        from medicion.comparar_variantes import _ErrorServidor
+
+        def pedir(cuerpo):
+            intentos.append(1)
+            raise ConnectionRefusedError() if fallo == "conexion" else _ErrorServidor(503)
+        p = _proveedor(_Servidor(), guarda=guarda, carga=_carga(_ps()), respuestas=Respuestas(tmp_path / "r.jsonl"))
+        p._pedir = pedir
+    with pytest.raises(ParadaFinal) as e:
+        p.generate(_REQ)
+    assert e.value.motivo == motivo and esperas == [] and len(intentos) <= 1
+    assert not (tmp_path / "r.jsonl").exists() or (tmp_path / "r.jsonl").read_text() == ""
+
+
+def test_tras_parada_final_no_se_reanuda_sin_autorizacion(tmp_path):
+    escribir_parada(tmp_path, ParadaFinal("ollama_conexion", "ConnectionRefusedError"), 7)
+    previa = parada_previa(tmp_path, reanudar=False)
+    assert previa["motivo"] == "ollama_conexion" and previa["respuestas_grabadas"] == 7 and previa["hora"]
+    assert parada_previa(tmp_path, reanudar=False) is not None          # sigue bloqueada
+    assert parada_previa(tmp_path, reanudar=True) is None                # autorizada: se archiva
+    assert not (tmp_path / "parada.json").exists() and (tmp_path / "parada-1.json").exists()
+    assert parada_previa(tmp_path, reanudar=False) is None
+
+
+_EMERG, _AMBIG = r"motivos=\S*bloqueo_manual", r"motivos=sin_respuesta"
+
+
+def _guarda_estricta(codigo, esperas, carga=None, total=1200, timeout_s=5):
+    return Guarda(_orden(codigo), timeout_s=timeout_s, espera_s=60, reintentos=60, dormir=esperas.append,
+                  max_pausa_total_s=total, emergencia=_EMERG, ambigua=_AMBIG,
+                  tras_espera=carga.comprobar if carga else None)
+
+
+def _dice(texto, rc=1):
+    return f"print({texto!r}); raise SystemExit({rc})"
+
+
+def test_guarda_emergencia_es_parada_final_inmediata():
+    esperas, servidor = [], _Servidor()
+    g = _guarda_estricta(_dice("DENEGADO motivos=prodguard,bloqueo_manual"), esperas)
+    with pytest.raises(ParadaFinal) as e:
+        _proveedor(servidor, guarda=g, carga=_carga(_ps())).generate(_REQ)
+    assert e.value.motivo == "emergencia_guarda" and esperas == [] and servidor.cuerpos == []
+
+
+def test_guarda_ambigua_una_sola_espera_y_tiempo_agotado_igual():
+    esperas, servidor = [], _Servidor()
+    g = _guarda_estricta(_dice("DENEGADO motivos=sin_respuesta"), esperas)
+    with pytest.raises(ParadaFinal) as e:
+        _proveedor(servidor, guarda=g, carga=_carga(_ps())).generate(_REQ)
+    assert e.value.motivo == "guarda_ambigua_persistente" and esperas == [60] and servidor.cuerpos == []
+    esperas2 = []
+    g2 = _guarda_estricta("import time; time.sleep(30)", esperas2, timeout_s=0.3)
+    with pytest.raises(ParadaFinal) as e:
+        _proveedor(servidor, guarda=g2, carga=_carga(_ps())).generate(_REQ)
+    assert e.value.motivo == "guarda_ambigua_persistente" and esperas2 == [60]
+
+
+def test_guarda_denegada_pausa_acotada_y_comprueba_residencia(tmp_path):
+    esperas, servidor = [], _Servidor()
+    g = _guarda_estricta(_dice("DENEGADO motivos=prodguard"), esperas, total=200)
+    with pytest.raises(ParadaFinal) as e:                # 3 esperas de 60 s caben en 200; la cuarta no
+        _proveedor(servidor, guarda=g, carga=_carga(_ps())).generate(_REQ)
+    assert e.value.motivo == "pausa_agotada" and esperas == [60, 60, 60] and servidor.cuerpos == []
+    esperas2 = []
+    carga = _carga({"models": []})                      # tras la primera espera ya no está residente
+    g2 = _guarda_estricta(_dice("DENEGADO motivos=prodguard"), esperas2, carga=carga)
+    with pytest.raises(ParadaFinal) as e:
+        _proveedor(servidor, guarda=g2, carga=carga).generate(_REQ)
+    assert e.value.motivo == "modelo_no_residente" and esperas2 == [60] and servidor.cuerpos == []
+    marca = tmp_path / "permitir"                       # denegado y luego permitido: continúa
+    esperas3 = []
+    codigo = (f"import pathlib,sys; ok=pathlib.Path({str(marca)!r}).exists(); "
+              f"print('PERMITIDO' if ok else 'DENEGADO motivos=prodguard'); sys.exit(0 if ok else 1)")
+    g3 = _guarda_estricta(codigo, esperas3)
+    g3.dormir = lambda s: (esperas3.append(s), marca.write_text(""))
+    assert _proveedor(servidor, guarda=g3, carga=_carga(_ps())).generate(_REQ).text == "respuesta 1"
+    assert esperas3 == [60]

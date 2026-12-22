@@ -25,6 +25,20 @@ Reanudación: cada respuesta de Ollama se graba en `respuestas.jsonl` de la sali
 SIGTERM incluido, o una denegación de la guarda) reproduce las respuestas grabadas sin volver a
 pedirlas, en el mismo orden; solo se piden las que faltan. Las reproducidas cuentan en el presupuesto.
 
+Carga única (`--carga-unica`): el ejecutor NUNCA carga el modelo (la carga la hace el operador antes).
+Antes de cada petición nueva consulta `/api/ps`: si el modelo no está residente, si su contexto no es
+`--num-ctx` (o no se informa, salvo `--contexto-no-informado aceptar`) o si caduca en menos de 60 s,
+para sin enviar nada. En este modo un error de conexión, un 5xx o una respuesta cortada son PARADA
+FINAL (sin reintento): se conserva lo grabado, se escribe `parada.json` (motivo y hora) y se sale con
+`SALIDA_PARADA_FINAL` (5). Relanzar tras una parada final exige `--reanudar-tras-parada` (si no, sale
+con `SALIDA_PARADA_PREVIA`, 6). Guarda en este modo (patrones por opción, nunca fijos en el código):
+  - salida que casa con `--guarda-emergencia` → parada final inmediata;
+  - salida que casa con `--guarda-ambigua`, o tiempo agotado de la guarda → una sola espera; si se
+    repite, parada final;
+  - cualquier otra denegación → pausa acotada por `--pausa-max-total` (1200 s en total, menos que el
+    keep_alive); agotada, parada final.
+Tras cada espera se vuelve a comprobar que el modelo sigue residente.
+
 SIGTERM: cierra enseguida la conexión de la petición en curso (sin esperar su respuesta), conserva lo
 grabado y termina con `SALIDA_PAUSA` (3), reanudable. El PID del ejecutor queda en `ejecutor.pid` de la
 salida mientras se ejecuta (para señalarlo sin buscar por nombre).
@@ -51,6 +65,7 @@ from __future__ import annotations
 import argparse
 import json
 import hashlib
+import re
 import os
 import shlex
 import subprocess
@@ -64,6 +79,7 @@ import threading
 import urllib.parse
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 from s9k_contrato.comun import ModelRef, Usage
@@ -84,6 +100,97 @@ VARIANTES = ("ER",)
 SALIDA_PAUSA = 3
 SALIDA_GUARDA_AGOTADA = SALIDA_PAUSA
 SALIDA_ANALISIS_NO_VALIDO = 4
+#: Parada final (modo carga única): no se reanuda sola.
+SALIDA_PARADA_FINAL = 5
+SALIDA_PARADA_PREVIA = 6
+
+
+class ParadaFinal(BaseException):
+    """Fin sin reintento (modo carga única). `BaseException`: el motor no la absorbe como fallo de fragmento."""
+
+    def __init__(self, motivo: str, detalle: str = ""):
+        super().__init__(f"{motivo}: {detalle}" if detalle else motivo)
+        self.motivo, self.detalle = motivo, detalle
+
+
+def fecha_ollama(texto: str) -> datetime:
+    """`expires_at` de Ollama (RFC 3339 con nanosegundos) como datetime con zona."""
+    m = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)?", texto.strip())
+    if m is None:
+        raise ValueError(f"fecha no reconocida: {texto!r}")
+    base, frac, zona = m.groups()
+    zona = "+00:00" if zona in (None, "Z") else zona
+    return datetime.fromisoformat(base + (frac or "")[:7] + zona)
+
+
+class CargaUnica:
+    """El ejecutor nunca carga el modelo: antes de cada petición, `/api/ps` debe mostrarlo residente,
+    con el mismo contexto y sin caducar en los próximos `margen_s` segundos."""
+
+    def __init__(self, url: str, modelo: str, num_ctx: int, *, margen_s: float = 60.0,
+                 contexto_no_informado: str = "parar", consultar=None, ahora=None):
+        self.url, self.modelo, self.num_ctx, self.margen_s = url.rstrip("/"), modelo, num_ctx, margen_s
+        self.contexto_no_informado = contexto_no_informado
+        self.consultar = consultar or self._consultar_ps
+        self.ahora = ahora or (lambda: datetime.now(timezone.utc))
+        self.comprobaciones = 0
+
+    def _consultar_ps(self) -> dict:
+        u = urllib.parse.urlsplit(self.url)
+        clase = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+        c = clase(u.hostname, u.port, timeout=10)
+        try:
+            c.request("GET", u.path + "/api/ps")
+            r = c.getresponse()
+            datos = r.read()
+        finally:
+            c.close()
+        if r.status != 200:
+            raise ValueError(f"/api/ps respondió {r.status}")
+        return json.loads(datos)
+
+    def comprobar(self) -> None:
+        self.comprobaciones += 1
+        try:
+            ps = self.consultar()
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            raise ParadaFinal("ps_no_disponible", type(e).__name__) from None
+        m = next((x for x in ps.get("models") or [] if self.modelo in (x.get("name"), x.get("model"))), None)
+        if m is None:
+            raise ParadaFinal("modelo_no_residente", self.modelo)
+        ctx = m.get("context_length")
+        if ctx is None:
+            if self.contexto_no_informado != "aceptar":
+                raise ParadaFinal("contexto_no_informado", "/api/ps no da context_length")
+        elif int(ctx) != self.num_ctx:
+            raise ParadaFinal("contexto_distinto", f"residente {ctx}, pedido {self.num_ctx}")
+        try:
+            quedan = (fecha_ollama(m["expires_at"]) - self.ahora()).total_seconds()
+        except (KeyError, ValueError, TypeError, AttributeError):
+            raise ParadaFinal("caducidad_desconocida", str(m.get("expires_at"))) from None
+        if quedan < self.margen_s:
+            raise ParadaFinal("caduca_pronto", f"quedan {quedan:.0f} s")
+
+
+def parada_previa(salida: Path, reanudar: bool) -> dict | None:
+    """La parada final anterior, si la hay y no se autoriza reanudar; si se autoriza, se archiva."""
+    ruta = salida / "parada.json"
+    if not ruta.exists():
+        return None
+    previa = json.loads(ruta.read_text())
+    if not reanudar:
+        return previa
+    n = len(list(salida.glob("parada-*.json")))
+    ruta.rename(salida / f"parada-{n + 1}.json")
+    return None
+
+
+def escribir_parada(salida: Path, e: ParadaFinal, respuestas_grabadas: int) -> dict:
+    d = {"motivo": e.motivo, "detalle": e.detalle, "hora": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+         "respuestas_grabadas": respuestas_grabadas,
+         "reanudar": "relanzar la misma orden con --reanudar-tras-parada"}
+    (salida / "parada.json").write_text(json.dumps(d, ensure_ascii=False, indent=1))
+    return d
 
 
 class Cortado(BaseException):
@@ -124,6 +231,10 @@ class _ErrorServidor(Exception):
     pass
 
 
+class _RespuestaCortada(Exception):
+    """La respuesta empezó (cabeceras recibidas) pero no llegó entera o no es JSON válido."""
+
+
 class GuardaDenegada(RuntimeError):
     codigo = "guarda_denegada"
     retryable = True
@@ -137,8 +248,19 @@ class Guarda:
     El tiempo de la orden y el de las esperas se registran aparte de la inferencia."""
 
     def __init__(self, orden: str | None, timeout_s: float = 120.0, espera_s: float = 60.0, reintentos: int = 60,
-                 dormir=time.sleep):
+                 dormir=time.sleep, *, max_pausa_total_s: float | None = None, emergencia: str | None = None,
+                 ambigua: str | None = None, tras_espera=None):
         self.args = shlex.split(orden) if orden else None
+        #: Modo carga única (estricto): pausa total acotada, patrones de emergencia (parada inmediata) y
+        #: de denegación ambigua (una sola espera; un tiempo agotado de la guarda cuenta igual) y
+        #: comprobación tras cada espera.
+        self.estricto = max_pausa_total_s is not None
+        self.max_pausa_total_s, self.tras_espera = max_pausa_total_s, tras_espera
+        self.emergencia = re.compile(emergencia) if emergencia else None
+        self.ambigua = re.compile(ambigua) if ambigua else None
+        self.orden_denegada_s = self.pausa_s = 0.0
+        self.ultimo = "permitido"
+        self.ambiguas_seguidas = 0
         self.timeout_s, self.espera_entre_s, self.reintentos, self.dormir = timeout_s, espera_s, reintentos, dormir
         self.consultas = self.seguidas = 0
         self.pausas: Counter = Counter()
@@ -155,13 +277,27 @@ class Guarda:
         self.consultas += 1
         t = time.monotonic()
         try:
-            r = subprocess.run(self.args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=self.timeout_s, check=False)
-        except (subprocess.TimeoutExpired, OSError):  # tiempo agotado u orden inexistente: denegado
+            r = subprocess.run(self.args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               timeout=self.timeout_s, check=False)
+        except subprocess.TimeoutExpired:   # tiempo agotado: denegado (ambiguo en modo estricto)
+            self.orden_denegada_s += time.monotonic() - t
+            self.ultimo = "ambiguo" if self.estricto else "denegado"
+            return False
+        except OSError:                     # orden inexistente: denegado
+            self.orden_denegada_s += time.monotonic() - t
+            self.ultimo = "denegado"
             return False
         finally:
             self.orden_s += time.monotonic() - t
-        return r.returncode == 0
+        salida = r.stdout.decode("utf-8", "replace")
+        if self.emergencia is not None and self.emergencia.search(salida):
+            raise ParadaFinal("emergencia_guarda", salida.strip()[:200])
+        if r.returncode == 0:
+            self.ultimo = "permitido"
+            return True
+        self.orden_denegada_s += time.monotonic() - t
+        self.ultimo = "ambiguo" if self.ambigua is not None and self.ambigua.search(salida) else "denegado"
+        return False
 
     def pausa(self, motivo: str) -> None:
         """Una pausa (denegado, error de conexión…): espera y vuelve, o agota la guarda y lanza."""
@@ -169,6 +305,9 @@ class Guarda:
             raise Cortado("SIGTERM")
         self.pausas[motivo] += 1
         self.seguidas += 1
+        if self.max_pausa_total_s is not None and \
+                self.pausa_s + self.orden_denegada_s + self.espera_entre_s > self.max_pausa_total_s:
+            raise ParadaFinal("pausa_agotada", f"{self.pausa_s + self.orden_denegada_s:.0f} s en pausa ({motivo})")
         if self.seguidas > self.reintentos:
             self.agotada = True
             raise GuardaDenegada(f"{self.seguidas} pausas seguidas (última: {motivo})")
@@ -177,19 +316,31 @@ class Guarda:
         t = time.monotonic()
         self.dormir(self.espera_entre_s)
         self.espera_s += time.monotonic() - t
+        self.pausa_s += self.espera_entre_s          # cómputo del tope: espera nominal
+        if self.tras_espera is not None:
+            self.tras_espera()          # p. ej. que el modelo siga residente
 
     def esperar_permiso(self) -> None:
         if self.agotada:
             raise GuardaDenegada("guarda agotada: no se hacen más peticiones")
         while not self.permitido():
-            self.pausa("denegado")
+            if self.ultimo == "ambiguo":
+                if self.ambiguas_seguidas >= 1:
+                    raise ParadaFinal("guarda_ambigua_persistente", "segunda denegación ambigua seguida")
+                self.ambiguas_seguidas += 1
+                self.pausa("ambiguo")
+            else:
+                self.ambiguas_seguidas = 0
+                self.pausa("denegado")
+        self.ambiguas_seguidas = 0
 
     def exito(self) -> None:
         self.seguidas = 0
 
     def resumen(self) -> dict:
         return {"definida": self.args is not None, "consultas": self.consultas, "pausas": dict(self.pausas),
-                "orden_s": round(self.orden_s, 1), "espera_s": round(self.espera_s, 1), "agotada": self.agotada}
+                "orden_s": round(self.orden_s, 1), "orden_denegada_s": round(self.orden_denegada_s, 1),
+                "espera_s": round(self.espera_s, 1), "agotada": self.agotada}
 
 
 class Respuestas:
@@ -261,11 +412,13 @@ class Ollama:
     requires_fence_output = True
 
     def __init__(self, url: str, modelo: str, num_ctx: int, contador: Contador, registro: list, tarea: str,
-                 *, keep_alive: str | None = None, guarda: Guarda | None = None, respuestas: Respuestas | None = None):
+                 *, keep_alive: str | None = None, guarda: Guarda | None = None, respuestas: Respuestas | None = None,
+                 carga: CargaUnica | None = None):
         self.url, self.modelo, self.num_ctx = url.rstrip("/"), modelo, num_ctx
         self.contador, self.registro, self.tarea = contador, registro, tarea
         self.keep_alive, self.guarda, self.respuestas = keep_alive, guarda or Guarda(None), respuestas
         self.timeout_s = 1800.0
+        self.carga = carga
 
     def _pedir(self, cuerpo: dict) -> dict:
         u = urllib.parse.urlsplit(self.url)
@@ -277,7 +430,10 @@ class Ollama:
             conexion.request("POST", u.path + "/api/chat", body=json.dumps(cuerpo).encode(),
                              headers={"Content-Type": "application/json"})
             r = conexion.getresponse()
-            datos = r.read()
+            try:
+                datos = r.read()
+            except (OSError, http.client.HTTPException) as e:
+                raise _RespuestaCortada(type(e).__name__) from None
         finally:
             with _CERROJO:
                 _EN_CURSO.discard(conexion)
@@ -286,7 +442,13 @@ class Ollama:
             raise _ErrorServidor(r.status)
         if r.status >= 400:
             raise RuntimeError(f"Ollama respondió {r.status}: {datos[:200]!r}")
-        return json.loads(datos)
+        try:
+            d = json.loads(datos)
+        except ValueError:
+            raise _RespuestaCortada("JSON incompleto") from None
+        if not isinstance(d, dict) or not isinstance(d.get("message"), dict) or "content" not in d["message"]:
+            raise _RespuestaCortada("respuesta sin message.content")
+        return d
 
     def generate(self, req):
         cuerpo = {"model": self.modelo, "stream": False,
@@ -305,13 +467,24 @@ class Ollama:
                 cuerpo["keep_alive"] = self.keep_alive
             while d is None:
                 self.guarda.esperar_permiso()      # la espera no entra en la inferencia: se registra en la guarda
+                if self.carga is not None:
+                    self.carga.comprobar()         # nunca cargar: residente, mismo contexto, sin caducar
                 t = time.monotonic()
                 try:
                     d = self._pedir(cuerpo)
-                except _ErrorServidor:
+                except _ErrorServidor as e:
+                    if self.carga is not None:
+                        raise ParadaFinal("ollama_error_servidor", str(e)) from None
                     self.guarda.pausa("ollama_error_servidor")
-                except (OSError, http.client.HTTPException):
-                    # Ollama inalcanzable: pausa conservando el progreso, nunca fragmento fallido.
+                except _RespuestaCortada as e:
+                    if self.carga is not None:
+                        raise ParadaFinal("respuesta_cortada", str(e)) from None
+                    self.guarda.pausa("respuesta_cortada")
+                except (OSError, http.client.HTTPException) as e:
+                    # Ollama inalcanzable: con carga única, parada final (un reintento podría recargar el
+                    # modelo); si no, pausa conservando el progreso.
+                    if self.carga is not None:
+                        raise ParadaFinal("ollama_conexion", type(e).__name__) from None
                     self.guarda.pausa("ollama_conexion")
             self.guarda.exito()
             if self.respuestas is not None:
@@ -322,7 +495,8 @@ class Ollama:
                 "prompt_eval_count": d.get("prompt_eval_count"), "eval_count": d.get("eval_count"),
                 "prompt_eval_s": ns("prompt_eval_duration"), "eval_s": ns("eval_duration"),
                 "load_s": ns("load_duration"), "total_s": ns("total_duration"), "pared_s": round(pared, 2),
-                "done_reason": d.get("done_reason"), "reproducida": reproducida, "salida": d["message"]["content"]}
+                "done_reason": d.get("done_reason"), "reproducida": reproducida,
+                "hilo_principal": threading.current_thread() is threading.main_thread(), "salida": d["message"]["content"]}
         self.registro.append(fila)
         self.contador.s += fila["prompt_eval_s"] + fila["eval_s"]
         self.contador.tokens += (d.get("prompt_eval_count") or 0) + (d.get("eval_count") or 0)
@@ -442,6 +616,18 @@ def main(argv=None) -> int:
     ap.add_argument("--guarda-timeout", type=float, default=120.0, help="tiempo máximo de la orden de guarda (s)")
     ap.add_argument("--guarda-espera", type=float, default=60.0, help="espera tras una pausa (s, mínimo 60)")
     ap.add_argument("--guarda-reintentos", type=int, default=60, help="pausas seguidas antes de terminar")
+    ap.add_argument("--carga-unica", action="store_true",
+                    help="nunca cargar el modelo: /api/ps antes de cada petición; errores = parada final")
+    ap.add_argument("--reanudar-tras-parada", action="store_true", help="autoriza continuar tras una parada final")
+    ap.add_argument("--pausa-max-total", type=float, default=1200.0,
+                    help="carga única: segundos totales de pausa por denegación antes de la parada final")
+    ap.add_argument("--guarda-emergencia", default=None,
+                    help="carga única: expresión regular; si la salida de la guarda casa, parada final inmediata")
+    ap.add_argument("--guarda-ambigua", default=None,
+                    help="carga única: expresión regular de denegación ambigua (una sola espera; si se repite, "
+                         "parada final). Un tiempo agotado de la guarda cuenta igual")
+    ap.add_argument("--contexto-no-informado", choices=("parar", "aceptar"), default="parar",
+                    help="carga única: qué hacer si /api/ps no informa del contexto del modelo residente")
     a = ap.parse_args(argv)
     if a.guarda_espera < 60:
         ap.error("--guarda-espera: mínimo 60 s entre reintentos")
@@ -471,6 +657,11 @@ def main(argv=None) -> int:
         return SALIDA_ANALISIS_NO_VALIDO
     prohibir_stanza()
     a.salida.mkdir(parents=True, exist_ok=True)
+    previa = parada_previa(a.salida, a.reanudar_tras_parada)
+    if previa is not None:
+        print(f"parada final previa ({previa.get('motivo')}, {previa.get('hora')}): no se reanuda sin "
+              f"--reanudar-tras-parada", file=sys.stderr)
+        return SALIDA_PARADA_PREVIA
     pid = a.salida / "ejecutor.pid"          # para señalarlo sin buscar por nombre; se borra al salir
     pid.write_text(f"{os.getpid()}\n")
     anterior = instalar_corte()
@@ -482,20 +673,30 @@ def main(argv=None) -> int:
 
 
 def _ejecutar(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, config, url, orden_guarda) -> int:
-    guarda = Guarda(orden_guarda, a.guarda_timeout, a.guarda_espera, a.guarda_reintentos)
+    carga = CargaUnica(url, a.modelo, a.num_ctx, contexto_no_informado=a.contexto_no_informado) \
+        if a.carga_unica else None
+    guarda = Guarda(orden_guarda, a.guarda_timeout, a.guarda_espera, a.guarda_reintentos,
+                    **(dict(max_pausa_total_s=a.pausa_max_total, emergencia=a.guarda_emergencia,
+                            ambigua=a.guarda_ambigua, tras_espera=carga.comprobar) if carga else {}))
     respuestas = Respuestas(a.salida / "respuestas.jsonl")
     contador = Contador(a.max_segundos, a.max_tokens)
     t_inicio = time.monotonic()
-    filas, agotado, cortado = [], False, None
+    filas, agotado, cortado, parada = [], False, None, None
     try:
         _bucle(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, config, url, guarda, respuestas,
-               contador, filas)
+               contador, filas, carga)
+    except ParadaFinal as e:
+        grabadas = sum(1 for _ in open(respuestas.ruta)) if respuestas.ruta.exists() else 0
+        parada = escribir_parada(a.salida, e, grabadas)
+        print(f"PARADA FINAL ({e}): lo grabado se conserva; continuar exige --reanudar-tras-parada",
+              file=sys.stderr, flush=True)
     except Cortado as e:
         cortado = str(e)
         print(f"cortado ({cortado}): lo grabado se conserva; relanzar con la misma salida continúa",
               file=sys.stderr, flush=True)
     agotado = bool(filas) and filas[-1].pop("_agotado", False)
-    completos = [f for f in filas if all(v in f and "error" not in f[v] for v in variantes)]
+    completos = [f for f in filas if all(v in f and "error" not in f[v] and "interrumpido" not in f[v]
+                                         for v in variantes)]
     tot = {v: {k: sum(f[v][k] for f in completos) for k in ("llamadas", "tokens_entrada", "tokens_salida",
                                                             "segundos_inferencia", "aceptadas", "entidades_aceptadas")}
            for v in variantes}
@@ -508,13 +709,16 @@ def _ejecutar(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, confi
          "presupuesto": {"max_segundos": a.max_segundos, "max_tokens": a.max_tokens,
                          "usados_s": round(contador.s, 1), "usados_tokens": contador.tokens, "agotado": agotado},
          "guarda": guarda.resumen(), "keep_alive": a.keep_alive, "num_ctx": a.num_ctx,
-         "respuestas_reproducidas": respuestas.reproducidas, "cortado": cortado},
+         "respuestas_reproducidas": respuestas.reproducidas, "cortado": cortado, "parada": parada,
+         "carga_unica": {"comprobaciones_ps": carga.comprobaciones} if carga else None},
         ensure_ascii=False, indent=1))
+    if parada is not None:
+        return SALIDA_PARADA_FINAL
     return SALIDA_PAUSA if guarda.agotada or cortado else 0
 
 
 def _bucle(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, config, url, guarda, respuestas, contador,
-           filas) -> None:
+           filas, carga=None) -> None:
     agotado = False
     for doc in docs:
         par = {}
@@ -522,7 +726,7 @@ def _bucle(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, config, 
             if agotado:
                 break
             reg: list = []
-            comunes = dict(keep_alive=a.keep_alive, guarda=guarda, respuestas=respuestas)
+            comunes = dict(keep_alive=a.keep_alive, guarda=guarda, respuestas=respuestas, carga=carga)
             gen = Ollama(url, a.modelo, a.num_ctx, contador, reg, "generacion", **comunes)
             ver = Ollama(url, a.modelo, a.num_ctx, contador, reg, "verificacion", **comunes)
             cs = fragmentos_de(doc)
@@ -536,20 +740,36 @@ def _bucle(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, config, 
             t = time.monotonic()
             d = a.salida / v.replace("+", "mas") / doc.split(":")[-1]
             d.mkdir(parents=True, exist_ok=True)
+            g0 = (guarda.espera_s, guarda.orden_s)
+
+            def por_documento(reg=reg, g0=g0):
+                return {"segundos_inferencia": round(sum(x["prompt_eval_s"] + x["eval_s"] for x in reg), 1),
+                        "guarda_espera_s": round(guarda.espera_s - g0[0], 1),
+                        "guarda_orden_s": round(guarda.orden_s - g0[1], 1),
+                        "tokens_entrada": sum(x["prompt_eval_count"] or 0 for x in reg),
+                        "tokens_salida": sum(x["eval_count"] or 0 for x in reg)}
             try:
                 lote = json.loads(motor.process(cs, ctx, analisis_precalculado=analisis[doc]).model_dump_json())
+            except (Cortado, ParadaFinal) as e:
+                (d / "llamadas.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in reg))
+                n = len([c for c in chunks if unidad(c) == doc])
+                filas.append({"documento": doc, "fragmentos": min(n, a.max_fragmentos or n),
+                              v: {"outcome": "interrumpido", "interrumpido": str(e), "llamadas": len(reg),
+                                  **por_documento()}})
+                raise
             except Exception as e:  # noqa: BLE001 — un documento que falla se registra y se sigue
                 # Las respuestas grabadas se guardan igual: permiten reproducir el fallo sin Qwen.
                 (d / "llamadas.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in reg))
                 (d / "error.txt").write_text(traceback.format_exc())
                 par[v] = {"outcome": "excepcion", "error": f"{type(e).__name__}: {str(e)[:300]}", "llamadas": len(reg),
+                          **por_documento(),
                           "pared_s": round(time.monotonic() - t, 1),
                           "tiempos": tiempos_lote(reg, motor.ultimos_tiempos, time.monotonic() - t)}
                 agotado = contador.s >= a.max_segundos or contador.tokens >= a.max_tokens or guarda.agotada
                 continue
             (d / "lote.json").write_text(json.dumps(lote, ensure_ascii=False, indent=1))
             (d / "llamadas.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in reg))
-            par[v] = {**resumen_lote(lote, reg), "pared_s": round(time.monotonic() - t, 1),
+            par[v] = {**resumen_lote(lote, reg), **por_documento(), "pared_s": round(time.monotonic() - t, 1),
                       "tiempos": tiempos_lote(reg, motor.ultimos_tiempos, time.monotonic() - t)}
             agotado = any(i["code"] == "presupuesto_agotado" or "presupuesto" in i["message_es"] for i in lote["issues"]) \
                 or contador.s >= a.max_segundos or contador.tokens >= a.max_tokens or guarda.agotada
