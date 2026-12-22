@@ -173,3 +173,24 @@ def test_sigterm_cierra_la_peticion_en_curso_y_conserva_lo_grabado(tmp_path):
     assert "peticion" in visto and visto["cierre"] - visto["peticion"] < 2.0
     assert visto["cierre"] <= senal + 0.5
     assert len(Respuestas(ruta).previas) == 1         # lo grabado sigue, la cortada no se graba
+
+
+def test_el_corte_no_lo_absorbe_el_motor_ni_una_pausa():
+    """`Cortado` atraviesa el motor (no es un fallo de fragmento) y, cortando, ninguna pausa espera."""
+    from fabricas import GeneradorFalso, VerificadorFalso, ejecutar, fragmento
+    import medicion.comparar_variantes as cv
+
+    def cortar(req):
+        raise Cortado("SIGTERM")
+
+    with pytest.raises(Cortado):
+        ejecutar([fragmento("Irene Valdés fundó la Compañía Blanca.")], GeneradorFalso(cortar), VerificadorFalso())
+    esperas = []
+    guarda = Guarda(None, espera_s=60, reintentos=5, dormir=esperas.append)
+    cv._CORTANDO.set()
+    try:
+        with pytest.raises(Cortado):
+            guarda.pausa("ollama_conexion")
+    finally:
+        cv._CORTANDO.clear()
+    assert esperas == []
