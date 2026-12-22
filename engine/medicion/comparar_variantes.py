@@ -25,6 +25,10 @@ Reanudación: cada respuesta de Ollama se graba en `respuestas.jsonl` de la sali
 SIGTERM incluido, o una denegación de la guarda) reproduce las respuestas grabadas sin volver a
 pedirlas, en el mismo orden; solo se piden las que faltan. Las reproducidas cuentan en el presupuesto.
 
+SIGTERM: cierra enseguida la conexión de la petición en curso (sin esperar su respuesta), conserva lo
+grabado y termina con `SALIDA_PAUSA` (3), reanudable. El PID del ejecutor queda en `ejecutor.pid` de la
+salida mientras se ejecuta (para señalarlo sin buscar por nombre).
+
 Guarda (`S9K_IA_GUARDA_CMD`, del entorno; nunca versionada): antes de CADA petición nueva a Ollama se
 ejecuta la orden, sin shell (`shlex.split`) y con `--guarda-timeout` (120 s). Salida 0 = permitido; cualquier
 otro código, tiempo agotado u orden inexistente = denegado. Denegado = pausa; un error de conexión con
@@ -53,8 +57,11 @@ import subprocess
 import sys
 import time
 import traceback
-import urllib.error
-import urllib.request
+import http.client
+import signal
+import socket
+import threading
+import urllib.parse
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -73,8 +80,48 @@ VARIANTES = ("ER",)
 
 
 #: Códigos de salida propios (2 es el de argparse: argumentos o `--exigir-guarda` sin guarda).
-SALIDA_GUARDA_AGOTADA = 3
+#: Pausa reanudable (guarda agotada o SIGTERM): relanzar con la misma salida continúa.
+SALIDA_PAUSA = 3
+SALIDA_GUARDA_AGOTADA = SALIDA_PAUSA
 SALIDA_ANALISIS_NO_VALIDO = 4
+
+
+class Cortado(BaseException):
+    """SIGTERM: no es un error del fragmento (el motor solo captura `Exception`); sube hasta `main`."""
+
+
+_EN_CURSO: set = set()
+_CERROJO = threading.Lock()
+_CORTANDO = threading.Event()
+
+
+def _cerrar(conexion) -> None:
+    s = conexion.sock
+    if s is not None:
+        try:
+            s.shutdown(socket.SHUT_RDWR)   # inmediato aunque queden referencias al socket
+        except OSError:
+            pass
+    conexion.close()
+
+
+def _al_sigterm(signum, frame):
+    _CORTANDO.set()
+    with _CERROJO:
+        en_curso = list(_EN_CURSO)
+    for c in en_curso:                    # la petición en curso se cierra ya, sin esperar su respuesta
+        _cerrar(c)
+    raise Cortado("SIGTERM")
+
+
+def instalar_corte():
+    """Instala el manejador de SIGTERM; devuelve el anterior."""
+    _CORTANDO.clear()
+    return signal.signal(signal.SIGTERM, _al_sigterm)
+
+
+class _ErrorServidor(Exception):
+    pass
 
 
 class GuardaDenegada(RuntimeError):
@@ -118,6 +165,8 @@ class Guarda:
 
     def pausa(self, motivo: str) -> None:
         """Una pausa (denegado, error de conexión…): espera y vuelve, o agota la guarda y lanza."""
+        if _CORTANDO.is_set():
+            raise Cortado("SIGTERM")
         self.pausas[motivo] += 1
         self.seguidas += 1
         if self.seguidas > self.reintentos:
@@ -177,10 +226,18 @@ class Respuestas:
         return q.popleft()
 
     def grabar(self, clave: str, respuesta: dict) -> None:
-        with self.ruta.open("a") as f:
-            f.write(json.dumps({"clave": clave, "respuesta": respuesta}, ensure_ascii=False) + "\n")
-            f.flush()
-            os.fsync(f.fileno())
+        # SIGTERM se aplaza hasta que la línea está escrita y sincronizada (nunca una respuesta a medias).
+        en_principal = threading.current_thread() is threading.main_thread()
+        if en_principal:
+            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        try:
+            with self.ruta.open("a") as f:
+                f.write(json.dumps({"clave": clave, "respuesta": respuesta}, ensure_ascii=False) + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+        finally:
+            if en_principal:
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
 
 
 class PresupuestoAgotado(RuntimeError):
@@ -208,12 +265,28 @@ class Ollama:
         self.url, self.modelo, self.num_ctx = url.rstrip("/"), modelo, num_ctx
         self.contador, self.registro, self.tarea = contador, registro, tarea
         self.keep_alive, self.guarda, self.respuestas = keep_alive, guarda or Guarda(None), respuestas
+        self.timeout_s = 1800.0
 
     def _pedir(self, cuerpo: dict) -> dict:
-        peticion = urllib.request.Request(self.url + "/api/chat", data=json.dumps(cuerpo).encode(),
-                                          headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(peticion, timeout=1800) as r:
-            return json.load(r)
+        u = urllib.parse.urlsplit(self.url)
+        clase = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+        conexion = clase(u.hostname, u.port, timeout=self.timeout_s)
+        with _CERROJO:
+            _EN_CURSO.add(conexion)
+        try:
+            conexion.request("POST", u.path + "/api/chat", body=json.dumps(cuerpo).encode(),
+                             headers={"Content-Type": "application/json"})
+            r = conexion.getresponse()
+            datos = r.read()
+        finally:
+            with _CERROJO:
+                _EN_CURSO.discard(conexion)
+            _cerrar(conexion)
+        if r.status >= 500:
+            raise _ErrorServidor(r.status)
+        if r.status >= 400:
+            raise RuntimeError(f"Ollama respondió {r.status}: {datos[:200]!r}")
+        return json.loads(datos)
 
     def generate(self, req):
         cuerpo = {"model": self.modelo, "stream": False,
@@ -235,11 +308,9 @@ class Ollama:
                 t = time.monotonic()
                 try:
                     d = self._pedir(cuerpo)
-                except urllib.error.HTTPError as e:
-                    if e.code < 500:
-                        raise
+                except _ErrorServidor:
                     self.guarda.pausa("ollama_error_servidor")
-                except (urllib.error.URLError, ConnectionError, TimeoutError):
+                except (OSError, http.client.HTTPException):
                     # Ollama inalcanzable: pausa conservando el progreso, nunca fragmento fallido.
                     self.guarda.pausa("ollama_conexion")
             self.guarda.exito()
@@ -400,11 +471,51 @@ def main(argv=None) -> int:
         return SALIDA_ANALISIS_NO_VALIDO
     prohibir_stanza()
     a.salida.mkdir(parents=True, exist_ok=True)
+    pid = a.salida / "ejecutor.pid"          # para señalarlo sin buscar por nombre; se borra al salir
+    pid.write_text(f"{os.getpid()}\n")
+    anterior = instalar_corte()
+    try:
+        return _ejecutar(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, config, url, orden_guarda)
+    finally:
+        signal.signal(signal.SIGTERM, anterior)
+        pid.unlink(missing_ok=True)
+
+
+def _ejecutar(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, config, url, orden_guarda) -> int:
     guarda = Guarda(orden_guarda, a.guarda_timeout, a.guarda_espera, a.guarda_reintentos)
     respuestas = Respuestas(a.salida / "respuestas.jsonl")
     contador = Contador(a.max_segundos, a.max_tokens)
     t_inicio = time.monotonic()
-    filas, agotado = [], False
+    filas, agotado, cortado = [], False, None
+    try:
+        _bucle(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, config, url, guarda, respuestas,
+               contador, filas)
+    except Cortado as e:
+        cortado = str(e)
+        print(f"cortado ({cortado}): lo grabado se conserva; relanzar con la misma salida continúa",
+              file=sys.stderr, flush=True)
+    agotado = bool(filas) and filas[-1].pop("_agotado", False)
+    completos = [f for f in filas if all(v in f and "error" not in f[v] for v in variantes)]
+    tot = {v: {k: sum(f[v][k] for f in completos) for k in ("llamadas", "tokens_entrada", "tokens_salida",
+                                                            "segundos_inferencia", "aceptadas", "entidades_aceptadas")}
+           for v in variantes}
+    claves_t = sorted({k for f in filas for v in variantes if v in f for k in f[v].get("tiempos", {})})
+    tiempos = {v: {k: round(sum(f[v].get("tiempos", {}).get(k, 0.0) for f in filas if v in f), 2) for k in claves_t}
+               for v in variantes}
+    (a.salida / "resumen.json").write_text(json.dumps(
+        {"documentos": filas, "pares_completos": len(completos), "totales_pares_completos": tot,
+         "tiempos_totales": tiempos, "pared_total_s": round(time.monotonic() - t_inicio, 1),
+         "presupuesto": {"max_segundos": a.max_segundos, "max_tokens": a.max_tokens,
+                         "usados_s": round(contador.s, 1), "usados_tokens": contador.tokens, "agotado": agotado},
+         "guarda": guarda.resumen(), "keep_alive": a.keep_alive, "num_ctx": a.num_ctx,
+         "respuestas_reproducidas": respuestas.reproducidas, "cortado": cortado},
+        ensure_ascii=False, indent=1))
+    return SALIDA_PAUSA if guarda.agotada or cortado else 0
+
+
+def _bucle(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, config, url, guarda, respuestas, contador,
+           filas) -> None:
+    agotado = False
     for doc in docs:
         par = {}
         for v in variantes:
@@ -448,23 +559,8 @@ def main(argv=None) -> int:
         filas.append({"documento": doc, "fragmentos": min(n, a.max_fragmentos or n), **par})
         print(json.dumps(filas[-1], ensure_ascii=False), flush=True)
         if agotado:
+            filas[-1]["_agotado"] = True
             break
-    completos = [f for f in filas if all(v in f and "error" not in f[v] for v in variantes)]
-    tot = {v: {k: sum(f[v][k] for f in completos) for k in ("llamadas", "tokens_entrada", "tokens_salida",
-                                                            "segundos_inferencia", "aceptadas", "entidades_aceptadas")}
-           for v in variantes}
-    claves_t = sorted({k for f in filas for v in variantes if v in f for k in f[v].get("tiempos", {})})
-    tiempos = {v: {k: round(sum(f[v].get("tiempos", {}).get(k, 0.0) for f in filas if v in f), 2) for k in claves_t}
-               for v in variantes}
-    (a.salida / "resumen.json").write_text(json.dumps(
-        {"documentos": filas, "pares_completos": len(completos), "totales_pares_completos": tot,
-         "tiempos_totales": tiempos, "pared_total_s": round(time.monotonic() - t_inicio, 1),
-         "presupuesto": {"max_segundos": a.max_segundos, "max_tokens": a.max_tokens,
-                         "usados_s": round(contador.s, 1), "usados_tokens": contador.tokens, "agotado": agotado},
-         "guarda": guarda.resumen(), "keep_alive": a.keep_alive, "num_ctx": a.num_ctx,
-         "respuestas_reproducidas": respuestas.reproducidas},
-        ensure_ascii=False, indent=1))
-    return SALIDA_GUARDA_AGOTADA if guarda.agotada else 0
 
 
 if __name__ == "__main__":

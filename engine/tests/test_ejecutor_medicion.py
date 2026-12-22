@@ -5,14 +5,20 @@ Sin Ollama: `_pedir` se sustituye por un doble que cuenta las peticiones. La gua
 """
 from __future__ import annotations
 
+import os
 import shlex
+import signal
+import socket
 import sys
+import threading
+import time
 import urllib.error
 from types import SimpleNamespace
 
 import pytest
 
-from medicion.comparar_variantes import Contador, Guarda, GuardaDenegada, Ollama, Respuestas
+from medicion.comparar_variantes import (Contador, Cortado, Guarda, GuardaDenegada, Ollama, Respuestas,
+                                         instalar_corte)
 
 
 def _orden(codigo: str) -> str:
@@ -124,3 +130,46 @@ def test_error_de_conexion_es_pausa_y_luego_continua():
     with pytest.raises(GuardaDenegada):                     # agotadas las pausas seguidas: salida ordenada
         p.generate(SimpleNamespace(**{**vars(_REQ), "prompt": "otro"}))
     assert guarda.agotada and guarda.pausas["ollama_conexion"] == 5
+
+
+def test_sigterm_cierra_la_peticion_en_curso_y_conserva_lo_grabado(tmp_path):
+    """Un servidor que no responde nunca: SIGTERM corta ya la conexión (el servidor ve el cierre) y lo
+    grabado antes se conserva."""
+    srv = socket.create_server(("127.0.0.1", 0))
+    visto = {}
+
+    def servir():
+        c, _ = srv.accept()
+        c.settimeout(10)
+        c.recv(65536)
+        visto["peticion"] = time.monotonic()
+        try:
+            while c.recv(65536):                     # resto de la petición; vacío = el cliente cerró
+                pass
+            visto["cierre"] = time.monotonic()
+        except OSError as e:                         # cierre abrupto del cliente: también es cierre
+            visto["cierre"], visto["error"] = time.monotonic(), type(e).__name__
+        c.close()
+
+    hilo = threading.Thread(target=servir, daemon=True)
+    hilo.start()
+    ruta = tmp_path / "respuestas.jsonl"
+    s1 = _Servidor()
+    previo = _proveedor(s1, respuestas=Respuestas(ruta))
+    previo.generate(_REQ)                            # una respuesta ya grabada
+    p = Ollama(f"http://127.0.0.1:{srv.getsockname()[1]}", "modelo", 4096, Contador(1e9, 10**9), [], "generacion",
+               respuestas=Respuestas(ruta))
+    p.timeout_s = 8                                  # con una regresión, la prueba falla en vez de colgarse
+    anterior = instalar_corte()
+    try:
+        threading.Timer(0.5, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
+        with pytest.raises(Cortado):
+            p.generate(SimpleNamespace(**{**vars(_REQ), "prompt": "petición lenta"}))
+        senal = time.monotonic()
+    finally:
+        signal.signal(signal.SIGTERM, anterior)
+    hilo.join(5)
+    srv.close()
+    assert "peticion" in visto and visto["cierre"] - visto["peticion"] < 2.0
+    assert visto["cierre"] <= senal + 0.5
+    assert len(Respuestas(ruta).previas) == 1         # lo grabado sigue, la cortada no se graba
