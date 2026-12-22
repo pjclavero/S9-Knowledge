@@ -19,16 +19,40 @@ motor deja el fragmento pendiente y el ejecutor no empieza más documentos.
 Salida (`--salida DIR`): por variante y documento, `lote.json` y `llamadas.jsonl`; y
 `resumen.json` con totales (llamadas, tokens, segundos, afirmaciones por estado,
 aceptadas) de los documentos completados.
+
+Reanudación: cada respuesta de Ollama se graba en `respuestas.jsonl` de la salida en cuanto llega
+(con `fsync`), indexada por la huella de la petición. Relanzar con la misma `--salida` (tras un corte,
+SIGTERM incluido, o una denegación de la guarda) reproduce las respuestas grabadas sin volver a
+pedirlas, en el mismo orden; solo se piden las que faltan. Las reproducidas cuentan en el presupuesto.
+
+Guarda (`S9K_IA_GUARDA_CMD`, del entorno; nunca versionada): antes de CADA petición nueva a Ollama se
+ejecuta la orden, sin shell (`shlex.split`) y con `--guarda-timeout`. Salida 0 = permitido; cualquier
+otro código, tiempo agotado u orden inexistente = denegado. Denegado = pausa: se reintenta cada
+`--guarda-espera` segundos hasta `--guarda-reintentos` veces; agotados, el ejecutor termina de forma
+ordenada con el código `SALIDA_GUARDA_AGOTADA` (3), conservando lo grabado. La espera no cuenta como
+inferencia: se registra aparte (`resumen.json` → `guarda`). `--exigir-guarda`: sin la variable no empieza.
+
+`--keep-alive` (p. ej. `30m`) se envía en todas las peticiones, con el mismo `num_ctx`, para que Ollama
+mantenga una sola carga del modelo.
+
+Antes de la primera petición se comprueba que el análisis guardado es aceptable para todos los
+fragmentos (esquema, `version_conversion`, configuración lingüística, bóveda e identidad de cada
+fragmento); si no, el ejecutor no empieza (`SALIDA_ANALISIS_NO_VALIDO`, 4). Stanza queda prohibida
+en el proceso: cualquier intento de importarla falla (fase 2 sin carga silenciosa).
 """
 from __future__ import annotations
 
 import argparse
 import json
+import hashlib
 import os
+import shlex
+import subprocess
+import sys
 import time
 import traceback
 import urllib.request
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,9 +63,103 @@ from s9k_contrato.motor import EngineContext, EngineSettings
 from s9k_contrato.proveedores import FinishReason, GenerationResult
 
 from s9k_engine import ConfiguracionMotor, MotorIntegrado
+from s9k_engine import analisis as an_mod
 
 #: Ronda 6d: E+R retirada del motor; la comparación queda en el historial (e247856e).
 VARIANTES = ("ER",)
+
+
+#: Códigos de salida propios (2 es el de argparse: argumentos o `--exigir-guarda` sin guarda).
+SALIDA_GUARDA_AGOTADA = 3
+SALIDA_ANALISIS_NO_VALIDO = 4
+
+
+class GuardaDenegada(RuntimeError):
+    codigo = "guarda_denegada"
+    retryable = True
+
+
+class Guarda:
+    """Permiso por petición: ejecuta la orden (sin shell) y exige salida 0 dentro del tiempo máximo."""
+
+    def __init__(self, orden: str | None, timeout_s: float = 10.0, espera_s: float = 60.0, reintentos: int = 60,
+                 dormir=time.sleep):
+        self.args = shlex.split(orden) if orden else None
+        self.timeout_s, self.espera_entre_s, self.reintentos, self.dormir = timeout_s, espera_s, reintentos, dormir
+        self.consultas = self.denegaciones = 0
+        self.espera_s = 0.0
+        self.agotada = False
+
+    def permitido(self) -> bool:
+        if self.args is None:
+            return True
+        self.consultas += 1
+        try:
+            r = subprocess.run(self.args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=self.timeout_s, check=False)
+        except (subprocess.TimeoutExpired, OSError):  # tiempo agotado u orden inexistente: denegado
+            return False
+        return r.returncode == 0
+
+    def esperar_permiso(self) -> None:
+        if self.agotada:
+            raise GuardaDenegada("guarda agotada: no se hacen más peticiones")
+        for intento in range(self.reintentos + 1):
+            if self.permitido():
+                return
+            self.denegaciones += 1
+            if intento == self.reintentos:
+                break
+            print(f"guarda: denegado ({self.denegaciones}); espera {self.espera_entre_s:.0f} s", file=sys.stderr, flush=True)
+            t = time.monotonic()
+            self.dormir(self.espera_entre_s)
+            self.espera_s += time.monotonic() - t
+        self.agotada = True
+        raise GuardaDenegada(f"guarda denegada {self.reintentos + 1} veces seguidas")
+
+    def resumen(self) -> dict:
+        return {"definida": self.args is not None, "consultas": self.consultas, "denegaciones": self.denegaciones,
+                "espera_s": round(self.espera_s, 1), "agotada": self.agotada}
+
+
+class Respuestas:
+    """`respuestas.jsonl`: respuestas de Ollama grabadas en cuanto llegan, para reanudar sin repetirlas.
+
+    La clave es la huella de la petición sin `keep_alive`; peticiones idénticas se reproducen en orden."""
+
+    def __init__(self, ruta: Path):
+        self.ruta = ruta
+        self.previas: dict[str, deque] = defaultdict(deque)
+        self.reproducidas = 0
+        if ruta.exists():
+            texto = ruta.read_text()
+            for linea in texto.splitlines():
+                try:
+                    d = json.loads(linea)
+                except json.JSONDecodeError:  # última línea cortada a mitad de escritura
+                    continue
+                self.previas[d["clave"]].append(d["respuesta"])
+            if texto and not texto.endswith("\n"):
+                with ruta.open("a") as f:
+                    f.write("\n")
+
+    @staticmethod
+    def clave(cuerpo: dict) -> str:
+        sin = {k: v for k, v in cuerpo.items() if k != "keep_alive"}
+        return hashlib.sha256(json.dumps(sin, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+    def tomar(self, clave: str) -> dict | None:
+        q = self.previas.get(clave)
+        if not q:
+            return None
+        self.reproducidas += 1
+        return q.popleft()
+
+    def grabar(self, clave: str, respuesta: dict) -> None:
+        with self.ruta.open("a") as f:
+            f.write(json.dumps({"clave": clave, "respuesta": respuesta}, ensure_ascii=False) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
 
 
 class PresupuestoAgotado(RuntimeError):
@@ -64,30 +182,45 @@ class Ollama:
 
     requires_fence_output = True
 
-    def __init__(self, url: str, modelo: str, num_ctx: int, contador: Contador, registro: list, tarea: str):
+    def __init__(self, url: str, modelo: str, num_ctx: int, contador: Contador, registro: list, tarea: str,
+                 *, keep_alive: str | None = None, guarda: Guarda | None = None, respuestas: Respuestas | None = None):
         self.url, self.modelo, self.num_ctx = url.rstrip("/"), modelo, num_ctx
         self.contador, self.registro, self.tarea = contador, registro, tarea
+        self.keep_alive, self.guarda, self.respuestas = keep_alive, guarda or Guarda(None), respuestas
+
+    def _pedir(self, cuerpo: dict) -> dict:
+        peticion = urllib.request.Request(self.url + "/api/chat", data=json.dumps(cuerpo).encode(),
+                                          headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(peticion, timeout=1800) as r:
+            return json.load(r)
 
     def generate(self, req):
-        self.contador.comprobar()
         cuerpo = {"model": self.modelo, "stream": False,
                   "options": {"temperature": req.temperature, "num_ctx": self.num_ctx, "num_predict": req.max_tokens},
                   "messages": ([{"role": "system", "content": req.system}] if req.system else [])
                   + [{"role": "user", "content": req.prompt}]}
         if req.json_schema is not None:
             cuerpo["format"] = req.json_schema
+        clave = Respuestas.clave(cuerpo)
+        d = self.respuestas.tomar(clave) if self.respuestas is not None else None
+        reproducida = d is not None
         t = time.monotonic()
-        peticion = urllib.request.Request(self.url + "/api/chat", data=json.dumps(cuerpo).encode(),
-                                          headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(peticion, timeout=1800) as r:
-            d = json.load(r)
+        if d is None:
+            self.contador.comprobar()
+            self.guarda.esperar_permiso()      # la espera no entra en la inferencia: se registra en la guarda
+            if self.keep_alive:
+                cuerpo["keep_alive"] = self.keep_alive
+            t = time.monotonic()
+            d = self._pedir(cuerpo)
+            if self.respuestas is not None:
+                self.respuestas.grabar(clave, d)
         pared = time.monotonic() - t
         ns = lambda k: (d.get(k) or 0) / 1e9
         fila = {"tarea": self.tarea, "sistema": (req.system or "")[:40], "entrada_caracteres": len(req.prompt),
                 "prompt_eval_count": d.get("prompt_eval_count"), "eval_count": d.get("eval_count"),
                 "prompt_eval_s": ns("prompt_eval_duration"), "eval_s": ns("eval_duration"),
                 "load_s": ns("load_duration"), "total_s": ns("total_duration"), "pared_s": round(pared, 2),
-                "done_reason": d.get("done_reason"), "salida": d["message"]["content"]}
+                "done_reason": d.get("done_reason"), "reproducida": reproducida, "salida": d["message"]["content"]}
         self.registro.append(fila)
         self.contador.s += fila["prompt_eval_s"] + fila["eval_s"]
         self.contador.tokens += (d.get("prompt_eval_count") or 0) + (d.get("eval_count") or 0)
@@ -158,6 +291,34 @@ def resumen_lote(lote: dict, llamadas: list) -> dict:
             "pendientes": len(lote["chunk_ids_pending"]), "fallidos": len(lote["chunk_ids_failed"])}
 
 
+def comprobar_analisis(analisis: dict, chunks_por_unidad: dict, config: ConfiguracionMotor) -> list[str]:
+    """Problemas que impedirían usar el análisis guardado (vacío = aceptable para todos los fragmentos)."""
+    problemas = []
+    for unidad, cs in chunks_por_unidad.items():
+        if unidad not in analisis:
+            problemas.append(f"{unidad}: sin análisis")
+            continue
+        try:
+            pre = an_mod.cargar(analisis[unidad])
+        except an_mod.AnalisisInvalido as e:
+            problemas.append(f"{unidad}: análisis inválido: {e}")
+            continue
+        motivo = pre.compatible(config.correferencia, config.max_caracteres_ventana)
+        if motivo:
+            problemas.append(f"{unidad}: incompatible ({motivo})")
+        for c in cs:
+            if pre.vault_id != c.vault_id:
+                problemas.append(f"{c.chunk_id}: análisis de otra bóveda")
+            elif pre.resultado(c)[0] is None:
+                problemas.append(f"{c.chunk_id}: {pre.resultado(c)[1]}")
+    return problemas
+
+
+def prohibir_stanza() -> None:
+    """Fase 2: el análisis viene guardado; cualquier intento de importar Stanza falla (ImportError)."""
+    sys.modules["stanza"] = None  # type: ignore[assignment]
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--conjunto", required=True, type=Path)
@@ -174,7 +335,15 @@ def main(argv=None) -> int:
     ap.add_argument("--agrupar", choices=("documento", "boveda"), default="documento",
                     help="unidad de proceso: cada documento aislado, o todos los documentos de una bóveda en una sola "
                          "llamada a process (identidades entre documentos). analisis.json se indexa por esa unidad.")
+    ap.add_argument("--keep-alive", default=None, help="keep_alive enviado a Ollama en todas las peticiones (p. ej. 30m)")
+    ap.add_argument("--exigir-guarda", action="store_true", help="no empezar si S9K_IA_GUARDA_CMD no está definida")
+    ap.add_argument("--guarda-timeout", type=float, default=10.0, help="tiempo máximo de la orden de guarda (s)")
+    ap.add_argument("--guarda-espera", type=float, default=60.0, help="espera tras una denegación (s)")
+    ap.add_argument("--guarda-reintentos", type=int, default=60, help="reintentos tras denegación antes de terminar")
     a = ap.parse_args(argv)
+    orden_guarda = os.environ.get("S9K_IA_GUARDA_CMD") or None
+    if a.exigir_guarda and not (orden_guarda and shlex.split(orden_guarda)):
+        ap.error("--exigir-guarda: S9K_IA_GUARDA_CMD no está definida")
     variantes = [v for v in a.variantes.split(",") if v]
     if not variantes or set(variantes) - set(VARIANTES):
         ap.error(f"variantes válidas: {', '.join(VARIANTES)}")
@@ -185,7 +354,21 @@ def main(argv=None) -> int:
     docs = list(dict.fromkeys(unidad(c) for c in chunks))
     if a.documentos:
         docs = [d for d in docs if d in a.documentos.split(",")]
+    config = ConfiguracionMotor()
+    def fragmentos_de(doc):
+        cs = [c for c in chunks if unidad(c) == doc]
+        if a.max_fragmentos:
+            cs = [c for d_ in dict.fromkeys(c.document_id for c in cs)
+                  for c in sorted((c for c in cs if c.document_id == d_), key=lambda c: c.sequence)[:a.max_fragmentos]]
+        return cs
+    problemas = comprobar_analisis(analisis, {d: fragmentos_de(d) for d in docs}, config)
+    if problemas:
+        print("análisis guardado no aceptable; no se empieza:\n  " + "\n  ".join(problemas), file=sys.stderr)
+        return SALIDA_ANALISIS_NO_VALIDO
+    prohibir_stanza()
     a.salida.mkdir(parents=True, exist_ok=True)
+    guarda = Guarda(orden_guarda, a.guarda_timeout, a.guarda_espera, a.guarda_reintentos)
+    respuestas = Respuestas(a.salida / "respuestas.jsonl")
     contador = Contador(a.max_segundos, a.max_tokens)
     t_inicio = time.monotonic()
     filas, agotado = [], False
@@ -195,19 +378,17 @@ def main(argv=None) -> int:
             if agotado:
                 break
             reg: list = []
-            gen = Ollama(url, a.modelo, a.num_ctx, contador, reg, "generacion")
-            ver = Ollama(url, a.modelo, a.num_ctx, contador, reg, "verificacion")
-            cs = [c for c in chunks if unidad(c) == doc]
-            if a.max_fragmentos:
-                cs = [c for d_ in dict.fromkeys(c.document_id for c in cs)
-                      for c in sorted((c for c in cs if c.document_id == d_), key=lambda c: c.sequence)[:a.max_fragmentos]]
+            comunes = dict(keep_alive=a.keep_alive, guarda=guarda, respuestas=respuestas)
+            gen = Ollama(url, a.modelo, a.num_ctx, contador, reg, "generacion", **comunes)
+            ver = Ollama(url, a.modelo, a.num_ctx, contador, reg, "verificacion", **comunes)
+            cs = fragmentos_de(doc)
             vault = cs[0].vault_id
             ctx = EngineContext(vault_id=vault, run_id=derive_id("run", vault, "comparacion", v, doc),
                                 job_id=derive_id("job", vault, "comparacion", v, doc),
                                 config_snapshot_id=config_id(f"comparacion-{v}"), deadline_seconds=1e6,
                                 providers=Proveedores(gen, ver), lookup=SinPublicadas(),
                                 settings=EngineSettings(max_output_tokens=a.max_salida, max_context_tokens=a.num_ctx))
-            motor = MotorIntegrado(ConfiguracionMotor())
+            motor = MotorIntegrado(config)
             t = time.monotonic()
             d = a.salida / v.replace("+", "mas") / doc.split(":")[-1]
             d.mkdir(parents=True, exist_ok=True)
@@ -220,14 +401,16 @@ def main(argv=None) -> int:
                 par[v] = {"outcome": "excepcion", "error": f"{type(e).__name__}: {str(e)[:300]}", "llamadas": len(reg),
                           "pared_s": round(time.monotonic() - t, 1),
                           "tiempos": tiempos_lote(reg, motor.ultimos_tiempos, time.monotonic() - t)}
-                agotado = contador.s >= a.max_segundos or contador.tokens >= a.max_tokens
+                agotado = contador.s >= a.max_segundos or contador.tokens >= a.max_tokens or guarda.agotada
                 continue
             (d / "lote.json").write_text(json.dumps(lote, ensure_ascii=False, indent=1))
             (d / "llamadas.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in reg))
             par[v] = {**resumen_lote(lote, reg), "pared_s": round(time.monotonic() - t, 1),
                       "tiempos": tiempos_lote(reg, motor.ultimos_tiempos, time.monotonic() - t)}
             agotado = any(i["code"] == "presupuesto_agotado" or "presupuesto" in i["message_es"] for i in lote["issues"]) \
-                or contador.s >= a.max_segundos or contador.tokens >= a.max_tokens
+                or contador.s >= a.max_segundos or contador.tokens >= a.max_tokens or guarda.agotada
+            if guarda.agotada:
+                par[v]["detenido"] = "guarda_denegada"
         n = len([c for c in chunks if unidad(c) == doc])
         filas.append({"documento": doc, "fragmentos": min(n, a.max_fragmentos or n), **par})
         print(json.dumps(filas[-1], ensure_ascii=False), flush=True)
@@ -244,9 +427,11 @@ def main(argv=None) -> int:
         {"documentos": filas, "pares_completos": len(completos), "totales_pares_completos": tot,
          "tiempos_totales": tiempos, "pared_total_s": round(time.monotonic() - t_inicio, 1),
          "presupuesto": {"max_segundos": a.max_segundos, "max_tokens": a.max_tokens,
-                         "usados_s": round(contador.s, 1), "usados_tokens": contador.tokens, "agotado": agotado}},
+                         "usados_s": round(contador.s, 1), "usados_tokens": contador.tokens, "agotado": agotado},
+         "guarda": guarda.resumen(), "keep_alive": a.keep_alive, "num_ctx": a.num_ctx,
+         "respuestas_reproducidas": respuestas.reproducidas},
         ensure_ascii=False, indent=1))
-    return 0
+    return SALIDA_GUARDA_AGOTADA if guarda.agotada else 0
 
 
 if __name__ == "__main__":

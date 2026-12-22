@@ -1,0 +1,104 @@
+"""Ejecutor de medición (`medicion/comparar_variantes.py`): guarda por petición, keep_alive y reanudación.
+
+Sin Ollama: `_pedir` se sustituye por un doble que cuenta las peticiones. La guarda es una orden real
+(el intérprete de Python), ejecutada sin shell.
+"""
+from __future__ import annotations
+
+import shlex
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from medicion.comparar_variantes import Contador, Guarda, GuardaDenegada, Ollama, Respuestas
+
+
+def _orden(codigo: str) -> str:
+    return shlex.join([sys.executable, "-c", codigo])
+
+
+class _Servidor:
+    def __init__(self):
+        self.cuerpos: list[dict] = []
+
+    def __call__(self, cuerpo):
+        self.cuerpos.append(cuerpo)
+        texto = f"respuesta {len(self.cuerpos)}"
+        return {"message": {"content": texto}, "done_reason": "stop", "prompt_eval_count": 10, "eval_count": 5,
+                "prompt_eval_duration": 10**9, "eval_duration": 10**9, "load_duration": 0}
+
+
+def _proveedor(servidor, **kw):
+    p = Ollama("http://ollama.invalid", "modelo", 4096, Contador(1e9, 10**9), [], "generacion", **kw)
+    p._pedir = servidor
+    return p
+
+
+_REQ = SimpleNamespace(system="sistema", prompt="texto del fragmento", temperature=0.0, max_tokens=64, json_schema=None)
+
+
+def test_denegado_no_envia_ninguna_peticion():
+    servidor = _Servidor()
+    guarda = Guarda(_orden("raise SystemExit(1)"), timeout_s=5, espera_s=0, reintentos=2, dormir=lambda s: None)
+    p = _proveedor(servidor, guarda=guarda)
+    with pytest.raises(GuardaDenegada):
+        p.generate(_REQ)
+    with pytest.raises(GuardaDenegada):      # agotada: tampoco la siguiente
+        p.generate(_REQ)
+    assert servidor.cuerpos == []
+    assert guarda.denegaciones == 3 and guarda.agotada
+
+
+def test_orden_inexistente_es_denegada():
+    guarda = Guarda("/orden-que-no-existe-s9k", reintentos=0)
+    assert not guarda.permitido()
+
+
+def test_denegado_y_luego_permitido_continua(tmp_path):
+    marca = tmp_path / "permitir"
+    codigo = f"import pathlib,sys; sys.exit(0 if pathlib.Path({str(marca)!r}).exists() else 1)"
+    esperas = []
+
+    def dormir(s):
+        esperas.append(s)
+        if len(esperas) == 2:
+            marca.write_text("")
+
+    servidor = _Servidor()
+    guarda = Guarda(_orden(codigo), timeout_s=5, espera_s=7, reintentos=5, dormir=dormir)
+    p = _proveedor(servidor, guarda=guarda, keep_alive="30m")
+    r = p.generate(_REQ)
+    assert r.text == "respuesta 1" and len(servidor.cuerpos) == 1
+    assert guarda.denegaciones == 2 and esperas == [7, 7] and not guarda.agotada
+    # la espera no es inferencia: el contador solo suma los segundos que da Ollama
+    assert p.contador.s == 2.0
+    cuerpo = servidor.cuerpos[0]
+    assert cuerpo["keep_alive"] == "30m" and cuerpo["options"]["num_ctx"] == 4096
+
+
+def test_tiempo_agotado_cuenta_como_denegado():
+    guarda = Guarda(_orden("import time; time.sleep(30)"), timeout_s=0.3, espera_s=0, reintentos=0)
+    servidor = _Servidor()
+    with pytest.raises(GuardaDenegada):
+        _proveedor(servidor, guarda=guarda).generate(_REQ)
+    assert servidor.cuerpos == [] and guarda.denegaciones == 1
+
+
+def test_reanudacion_no_repite_las_respuestas_grabadas(tmp_path):
+    ruta = tmp_path / "respuestas.jsonl"
+    otra = SimpleNamespace(**{**vars(_REQ), "prompt": "otro fragmento"})
+    s1 = _Servidor()
+    p1 = _proveedor(s1, respuestas=Respuestas(ruta), keep_alive="30m")
+    assert [p1.generate(_REQ).text, p1.generate(_REQ).text] == ["respuesta 1", "respuesta 2"]
+    # corte a mitad de escritura: la última línea queda truncada y se ignora
+    with ruta.open("a") as f:
+        f.write('{"clave": "abc", "respu')
+    s2 = _Servidor()
+    p2 = _proveedor(s2, respuestas=Respuestas(ruta), keep_alive="5m")   # keep_alive no cambia la huella
+    textos = [p2.generate(_REQ).text, p2.generate(_REQ).text, p2.generate(otra).text]
+    assert textos == ["respuesta 1", "respuesta 2", "respuesta 1"]
+    assert [c["messages"][-1]["content"] for c in s2.cuerpos] == ["otro fragmento"]   # solo la que faltaba
+    assert [x["reproducida"] for x in p2.registro] == [True, True, False]
+    assert p2.contador.tokens == 45   # las reproducidas cuentan en el presupuesto
+    assert len(Respuestas(ruta).previas[Respuestas.clave(s2.cuerpos[0] | {})]) == 1
