@@ -109,3 +109,14 @@ Ver `VERIFICACION_Y_ADJUDICACION.md`: verificador del gold contra el texto de re
 El gold de un escaneado, una imagen con texto o un diagrama se anota sobre una transcripción de referencia. Antes de comparar, `reanclaje.reanclar_gold` traslada sus posiciones al texto OCR del producto: citas, menciones y fragmento, este último en `fragmento.tramos`, que `gold.py` respeta en el alcance. La regla, los umbrales medidos y sus límites están en `OCR_GOLD.md`. Al comparador le llegan, por tanto, golds en coordenadas del producto, como los de texto.
 
 Límite declarado: una mención que el OCR destroza queda con posición −1 y no entra en los pares de identidad. Los hechos no anclados siguen siendo obligatorios.
+
+## Informe de medición de una selección (parte B)
+
+`python -m s9k_evaluacion.informe_medicion` (con `PYTHONPATH=.:../contracts`) produce `informe.json` e `informe.md` a partir de los resultados del motor (`--resultados`: `01_fragmentos.jsonl` y `lote_fase*.json`; o `--lote`), el directorio del gold (`--gold-dir`, solo `*.gold.json`) y la selección prevista (`--fragmentos`). La salida debe quedar fuera del repositorio (lo comprueba: el informe cita documentos).
+
+- El gold se carga con el esquema actual. Solo cuentan los fragmentos gold que los fragmentos procesados del mismo documento cubren entero; los demás («no procesado», «parcial») se listan como huecos y no suman FN.
+- Comprueba que los ids de fragmento del motor coinciden con los de la selección (y avisa si el mismo rango llega con otro id).
+- Cada lote se asigna al gold de su bóveda; con `--asignar BOVEDA_LOTE=GOLD1,GOLD2` se combinan varios golds con ids prefijados.
+- Secciones: documentos y fragmentos; entidades, relaciones, identidades, atributos, eventos y cronología (esperadas, extraídas, correctas, en E1 y E4); P, R y F1 con n por etapa; información inventada (negativos violados y aceptadas sin pareja); información correcta descartada (encontrada en E1 y ausente en E4, por etapa de pérdida); pérdidas por anclaje (contrafactual con las evidencias marcadas como ancladas, solo E2); castellano (CA-01 y etiquetas sospechosas); umbrales de `CRITERIOS_DE_ACEPTACION.md` y condiciones.
+- Cada cifra lleva «provisional (gold de desarrollo sin revisión humana)» o «con referencia validada»; con n < 15, «no evaluable». El informe declara siempre que la selección de desarrollo NO sirve para superar H1.
+- Huecos que detecta además: fragmentos procesados sin gold y referencias del gold a entidades que ningún fragmento evaluado declara (FN inevitable).
