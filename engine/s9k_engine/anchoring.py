@@ -7,9 +7,20 @@ tramo aproximado que no es la cita. Aquí se decide el anclaje sin confiar en
 varias veces, se asigna la aparición por orden de extracción y solo se acepta
 la pista del alineador cuando apunta a una aparición exacta todavía libre.
 Nunca se reescribe el texto ni la cita para que coincidan.
+
+Anclaje tolerante (B02.4): si la cita no aparece literalmente, se admiten solo
+diferencias de FORMA: espacios y saltos, tildes, comillas y guiones (en los hechos,
+también mayúsculas). Las palabras deben ser las mismas y en el mismo orden, y los
+demás signos (comas, puntos, paréntesis…) deben coincidir, como en la ronda 6 («falta
+la coma: no es solo un espacio»): una elipsis, una cita que une dos frases, una
+paráfrasis o una cita inexistente siguen sin anclarse. El tramo es siempre el del texto ORIGINAL; la cita del modelo
+se conserva aparte (diagnóstico). Si la forma normalizada aparece en más de un
+sitio, no se adivina.
 """
 from __future__ import annotations
 
+import re
+import unicodedata
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -25,6 +36,8 @@ class EstadoAnclaje(StrEnum):
     #: Ronda 6: el disparador del hecho no es literal («nacido» en «Roger de Flor (Brindisi…; c. 1267-…)»),
     #: pero todos sus argumentos literales están en una única frase de Stanza, que es la cita.
     por_argumentos = "por_argumentos"
+    #: B02.4: la cita difiere del texto solo en la forma (ver `apariciones_tolerantes`).
+    tolerante = "tolerante"
 
 
 @dataclass(frozen=True)
@@ -49,6 +62,43 @@ def apariciones(texto: str, cita: str) -> list[int]:
     return out
 
 
+#: Comillas y guiones: forma tipográfica, no cuentan. Cualquier otro signo es una ficha que debe coincidir.
+_FORMA = frozenset("\"'«»“”„‘’‚‹›´`-‐‑‒–—―−")
+_FICHA = re.compile(r"\w+|[^\w\s]")
+
+
+def _sin_tildes(t: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn")
+
+
+def _fichas(s: str, distinguir_mayusculas: bool) -> list[tuple[str, int, int]]:
+    """Palabras (sin tildes; sin mayúsculas si no se distinguen) y signos, con su tramo. Los
+    espacios, las comillas y los guiones no cuentan; «...» y «…» son el mismo signo."""
+    out = []
+    for m in _FICHA.finditer(s):
+        t = m.group()
+        if t in _FORMA:
+            continue
+        if t == "…":
+            out += [(".", m.start(), m.end())] * 3
+            continue
+        k = _sin_tildes(t)
+        out.append((k if distinguir_mayusculas else k.casefold(), m.start(), m.end()))
+    return out
+
+
+def apariciones_tolerantes(texto: str, cita: str, *, distinguir_mayusculas: bool = True) -> list[tuple[int, int]]:
+    """Tramos del texto ORIGINAL cuyas palabras y signos coinciden con los de la cita salvo en la
+    forma (espacios, tildes, comillas, guiones y, si no se distinguen, mayúsculas). Una cita sin
+    palabras no se ancla."""
+    c = [k for k, _, _ in _fichas(cita, distinguir_mayusculas)]
+    if not any(k[0].isalnum() or k[0] == "_" for k in c):
+        return []
+    t = _fichas(texto, distinguir_mayusculas)
+    claves, n = [k for k, _, _ in t], len(c)
+    return [(t[i][1], t[i + n - 1][2]) for i in range(len(t) - n + 1) if claves[i:i + n] == c]
+
+
 @dataclass
 class AsignadorApariciones:
     """Asigna apariciones repetidas dentro de un fragmento y una pasada.
@@ -63,7 +113,7 @@ class AsignadorApariciones:
     def anclar(self, cita: str, pista_inicio: int | None = None) -> Anclaje:
         todas = apariciones(self.texto, cita)
         if not todas:
-            return Anclaje(EstadoAnclaje.ausente)
+            return self._anclar_tolerante(cita, pista_inicio)
         usadas = self._usadas.setdefault(cita, set())
         libres = [p for p in todas if p not in usadas]
         if len(todas) == 1:
@@ -75,6 +125,19 @@ class AsignadorApariciones:
             return self._tomar(cita, pista_inicio, EstadoAnclaje.por_pista)
         if len(libres) == 1:
             return self._tomar(cita, libres[0], EstadoAnclaje.por_orden)
+        return Anclaje(EstadoAnclaje.ambiguo)
+
+    def _anclar_tolerante(self, cita: str, pista_inicio: int | None) -> Anclaje:
+        """Solo diferencias de forma; con mayúsculas distintas no (un nombre propio no es un nombre
+        común). Una sola aparición, o la que señala la pista; si no, ambiguo: no se adivina."""
+        tramos = apariciones_tolerantes(self.texto, cita)
+        if not tramos:
+            return Anclaje(EstadoAnclaje.ausente)
+        if len(tramos) == 1:
+            return Anclaje(EstadoAnclaje.tolerante, *tramos[0])
+        elegido = [t for t in tramos if t[0] == pista_inicio]
+        if elegido:
+            return Anclaje(EstadoAnclaje.tolerante, *elegido[0])
         return Anclaje(EstadoAnclaje.ambiguo)
 
     def _tomar(self, cita: str, pos: int, estado: EstadoAnclaje) -> Anclaje:

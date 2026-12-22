@@ -38,7 +38,7 @@ from s9k_contrato.version import CONTRACT_VERSION
 
 from . import analisis as an_mod
 from . import claims as cl
-from .anchoring import AsignadorApariciones, a_documento, cita_verificada, pagina_de, ubicacion_visual
+from .anchoring import AsignadorApariciones, EstadoAnclaje, a_documento, cita_verificada, pagina_de, ubicacion_visual
 from .identity import (EnlaceAlias, Grupo, Veredicto, construir_grupos, decidir, es_nominal, nombres_compatibles,
                        normalizar,
                        tipos_compatibles, variante_grafica)
@@ -684,6 +684,8 @@ class _Ejecucion:
             if not a.verificado:
                 descartes_e[f"anclaje_{a.estado.value}"] += 1
                 continue
+            if a.estado == EstadoAnclaje.tolerante:
+                self.anclaje_tolerante(ch, ex, a.inicio, a.fin)
             if ex.extraction_class == "entidad":
                 registrar("le_entidad", a.inicio, a.fin, tipo_le=atributo(ex, "tipo_es"))
             elif ex.extraction_class == "alias":
@@ -707,6 +709,13 @@ class _Ejecucion:
         return dict(st=st, locales=locales, registrar=registrar, alias=alias_ch, descartes=descartes_e,
                     hechos=hechos)
 
+    def anclaje_tolerante(self, ch: SourceChunk, ex, ini: int, fin: int) -> None:
+        """B02.4: la cita del modelo difería solo en la forma. La evidencia usa el texto original
+        (`ch.text[ini:fin]`); la cita del modelo se conserva aquí, en el diagnóstico."""
+        self.diag.setdefault("anclajes_tolerantes", []).append(
+            {"chunk_id": ch.chunk_id, "clase": ex.extraction_class, "cita_modelo": ex.extraction_text,
+             "texto_original": ch.text[ini:fin], "inicio": ini, "fin": fin})
+
     def fragmento_r(self, ch: SourceChunk, est: dict) -> None:
         """Anclaje de los hechos de la llamada de extracción; incorpora el fragmento entero."""
         st, locales, registrar, alias_ch, descartes = (est["st"], est["locales"], est["registrar"], est["alias"],
@@ -723,6 +732,8 @@ class _Ejecucion:
             if cita is None:
                 descartes[f"anclaje_{estado.value}"] += 1
                 continue
+            if estado == EstadoAnclaje.tolerante:
+                self.anclaje_tolerante(ch, ex, *(ext or cita))
             if ex.extraction_class == "afirmacion" and es_predicado_alias(atributo(ex, "predicado_es")
                                                                          or ex.extraction_text):
                 # «conocido como X y Y», «llamado X»: alias de la entidad con su cita, no una relación.

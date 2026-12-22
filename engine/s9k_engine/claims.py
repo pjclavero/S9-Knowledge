@@ -18,7 +18,7 @@ from s9k_contrato.conocimiento import (Attribution, AttributionKind, Modality, P
                                        es_predicado_generico)
 from s9k_contrato.validacion import _etiqueta_no_castellano  # misma regla que aplica validar_lote
 
-from .anchoring import Anclaje, EstadoAnclaje, anclar_dentro, apariciones
+from .anchoring import Anclaje, EstadoAnclaje, anclar_dentro, apariciones, apariciones_tolerantes
 from .langextract_adapter import atributo, atributo_lista
 
 #: Palabras de enlace que no aportan significado propio a una cita (varias lenguas).
@@ -304,19 +304,6 @@ def literales_hecho(ex) -> list[str]:
     return [x for x in out if x]
 
 
-def _patron_espacios(lit: str) -> str:
-    """Palabras y signos de `lit` en orden; entre dos palabras, uno o más espacios; junto a un
-    signo, cero o más."""
-    toks = re.findall(r"\w+|[^\w\s]", lit)
-    out = ""
-    for i, t in enumerate(toks):
-        if i:
-            out += r"\s+" if (toks[i - 1][-1].isalnum() or toks[i - 1][-1] == "_") and (t[0].isalnum() or t[0] == "_") \
-                else r"\s*"
-        out += re.escape(t)
-    return out
-
-
 def anclar_por_argumentos(texto: str, ex, frases: list[tuple[int, int]], extremos: list[str]
                           ) -> tuple[EstadoAnclaje, tuple[int, int] | None, tuple[int, int] | None]:
     """Solo acontecimientos: el disparador no es literal (el texto expresa el nacimiento con
@@ -349,14 +336,17 @@ def anclar_hecho(texto: str, ex, frases: list[tuple[int, int]], pista: int | Non
     lit = ex.extraction_text or ""
     pos = apariciones(texto, lit)
     largo = {}
+    tolerante = False
     if not pos and lit.strip():
         # Ronda 6. El modelo cambia la mayúscula inicial («ejerció como» / «Ejerció como», «murió» /
-        # «Murió») o normaliza los espacios del OCR («engañáronle siempre , negándole», «Muret
-        # acompañado de   ochocientos»). Mismas palabras y signos en el mismo orden, sin distinguir
-        # mayúsculas; la cita y los desplazamientos son los del documento, nunca los del modelo.
-        for m in re.finditer(_patron_espacios(lit), texto, re.IGNORECASE):
-            pos.append(m.start())
-            largo[m.start()] = m.end() - m.start()
+        # «Murió») o normaliza los espacios del OCR («engañáronle siempre , negándole»). B02.4: también
+        # tildes, comillas, guiones y signos que no cierran frase («partes seguía por ser nieto» /
+        # «partes seguia, por ser nieto»). Mismas palabras en el mismo orden; la cita y los
+        # desplazamientos son los del documento, nunca los del modelo (`apariciones_tolerantes`).
+        for a, b in apariciones_tolerantes(texto, lit, distinguir_mayusculas=False):
+            pos.append(a)
+            largo[a] = b - a
+        tolerante = bool(pos)
     extremos = literales_hecho(ex)
     if not pos:
         return anclar_por_argumentos(texto, ex, frases, extremos)
@@ -373,7 +363,8 @@ def anclar_hecho(texto: str, ex, frases: list[tuple[int, int]], pista: int | Non
     cand = [(p, f) for n, p, f in puntuadas if n == mejor]
     if len({f for _, f in cand}) == 1:
         p = pista if pista in {q for q, _ in cand} else cand[0][0]
-        estado = EstadoAnclaje.exacto if len(pos) == 1 else EstadoAnclaje.por_orden
+        estado = EstadoAnclaje.tolerante if tolerante else \
+            EstadoAnclaje.exacto if len(pos) == 1 else EstadoAnclaje.por_orden
     elif pista in {q for q, _ in cand}:
         p, estado = pista, EstadoAnclaje.por_pista
     else:
