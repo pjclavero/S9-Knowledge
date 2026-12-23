@@ -532,3 +532,17 @@ def test_revision_de_un_modelo_no_valida_el_gold():
     assert validar_esquema(g) == [] and not revisado_por_humano(g)
     g["procedencia"]["revisiones"][0]["revisor"] = {"tipo": "humano", "id": "propietario"}
     assert revisado_por_humano(g)
+
+
+def test_visibilidad_anotada_en_el_gold_se_valida_y_no_cambia_la_medida():
+    """El gold 1.2 puede anotar la visibilidad que indica el texto; el comparador aún no la puntúa."""
+    g = gold_a()
+    base = comparar([indexar(g)], [lote_correcto().lote()], chunks=[lote_correcto().chunk()],
+                    textos={sha(TEXTO_A): TEXTO_A}, minimo=1)
+    g["documentos"][0]["relaciones"][0]["visibilidad"] = {"nivel": "secreto", "origen": "indicada_en_texto"}
+    assert validar_esquema(g) == []
+    con = comparar([indexar(g)], [lote_correcto().lote()], chunks=[lote_correcto().chunk()],
+                   textos={sha(TEXTO_A): TEXTO_A}, minimo=1)
+    assert m(con, "relaciones") == m(base, "relaciones")
+    g["documentos"][0]["relaciones"][0]["visibilidad"]["nivel"] = "denegado"   # el texto nunca indica «denegado»
+    assert validar_esquema(g)

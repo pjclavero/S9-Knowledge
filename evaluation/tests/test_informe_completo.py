@@ -7,7 +7,7 @@ import json
 from s9k_evaluacion import comparacion_pareada as cp
 from s9k_evaluacion.informe_completo import completar, wilson
 from s9k_evaluacion.informe_medicion import medir
-from sintetico import gold_a, lote_correcto
+from sintetico import TEXTO_B, Lote, gold_a, lote_correcto
 
 
 def _medir(tmp_path, L):
@@ -26,6 +26,10 @@ def test_dieciseis_puntos_intervalos_y_reanudacion(tmp_path):
     assert rel["n_gold"] == 5 and rel["ic95_recobrado"] == wilson(5, 5) and not rel["muestra_suficiente"]
     assert wilson(5, 5)[0] < 1 and wilson(0, 0) is None
     re = r["14_reanudacion"]
+    assert re["seleccion_sin_procesar"] == 0
+    otra = Lote(vault="boveda-sin-lote", texto=TEXTO_B, nombre="doc-b.txt").chunk()   # parada sin lote
+    sin = medir([tmp_path / "a.gold.json"], [lote], [L.chunk()], [L.chunk(), otra], {})
+    assert completar(sin, [lote])["14_reanudacion"]["seleccion_sin_procesar"] == 1
     assert re["fragmentos_rehechos"] == 1 and re["afirmaciones_duplicadas_entre_ejecuciones"] == [lote.claims[0].claim_id]
     assert {f["criterio"] for f in r["15_criterios_originales"]["umbrales"]} >= {"relaciones (E4)", "aceptado automáticamente (E3)"}
 

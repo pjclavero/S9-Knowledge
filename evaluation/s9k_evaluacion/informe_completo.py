@@ -75,7 +75,10 @@ def reanudacion(r: dict, lotes: list[KnowledgeBatch], previos: list[KnowledgeBat
     d = {"llamadas_reproducidas": sum(x["llamadas_registradas"]["reproducidas"] for f in fuentes for x in f["por_documento"]),
          "lotes_parciales": sorted(b.batch_id for b in lotes if b.outcome.value != "completo" and b.chunk_ids_pending),
          "fragmentos_pendientes": sum(len(b.chunk_ids_pending) for b in lotes),
-         "fragmentos_fallidos": sum(len(b.chunk_ids_failed) for b in lotes), "con_ejecucion_anterior": previos is not None}
+         "fragmentos_fallidos": sum(len(b.chunk_ids_failed) for b in lotes),
+         # Una bóveda sin lote (parada antes de escribirlo) no declara pendientes: se ve contra la selección.
+         "seleccion_sin_procesar": len(r["1_documentos_y_fragmentos"]["identificadores"]["seleccion_sin_procesar"]),
+         "con_ejecucion_anterior": previos is not None}
     if previos is not None:
         antes = {c for b in previos for c in b.chunk_ids_processed}
         ahora = {c for b in lotes for c in b.chunk_ids_processed}

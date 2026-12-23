@@ -133,3 +133,40 @@ Límite declarado: una mención que el OCR destroza queda con posición −1 y n
 - Formatos de salida: el de la comprobación (`01_fragmentos.jsonl`, `lote_fase*.json`) y el del ejecutor por bóveda (`resumen.json` y `<CONFIG>/<bóveda>/lote.json` con `llamadas.jsonl`); con varias configuraciones se elige una con `--configuracion`. Una salida parcial (bóveda sin `lote.json`, fragmentos pendientes o fallidos) deja lo no procesado como hueco, nunca como FN.
 - Sección 12, tiempo y rendimiento: por documento y por hora (fragmentos y documentos), con tokens, inferencia declarada por el servidor (`llamadas.jsonl`, `total_s`) y espera de la guarda (`resumen.guarda.espera_s`) por separado; base pared, pared sin espera e inferencia. Son tiempos del ejecutor, no del comparador.
 - Huecos que detecta además: fragmentos procesados sin gold y referencias del gold a entidades que ningún fragmento evaluado declara (FN inevitable).
+
+## Informe completo (16 puntos) — versión aparte del informe congelado (2026-12-23)
+
+`s9k_evaluacion/informe_completo.py` usa `informe_medicion.medir` sin cambios (congelado en b55305e5) y añade:
+
+- los intervalos de Wilson al 95 % con su n en cada P y R;
+- el punto 14, reanudación real: llamadas reproducidas, fragmentos pendientes o fallidos, selección sin procesar (una parada antes de escribir el lote) y, con `--reanudacion-de`, fragmentos rehechos o perdidos y afirmaciones duplicadas por clave lógica entre ejecuciones;
+- el punto 15, criterios originales (CRITERIOS §1 y §3) con los históricos de §4.3 solo como contexto;
+- el punto 16, estimación para H1 (fragmentos en 2 h de inferencia, rango por documento y horas para N caracteres).
+
+`--rotulo ENSAYO` rotula el informe entero. Cada cifra conserva su referencia (provisional o validada).
+
+## Comparación pareada de configuraciones (er9 frente a er10): regla fijada antes de ver resultados
+
+`s9k_evaluacion/comparacion_pareada.py`, con la regla en el docstring del módulo:
+
+- **Validez:** mismo gold, mismos fragmentos evaluados y mismo n. Si no, el resultado es «no comparable».
+- **Métrica que decide:** el recobrado de relaciones en E4, pareado por hecho gold, con la prueba exacta de McNemar (α = 0,05).
+- **Salvaguardas obligatorias:**
+  - CA-01..06 no empeoran;
+  - la precisión de relaciones en E4 no baja más de 0,02;
+  - la precisión de lo aceptado automáticamente no cae por debajo de 0,98;
+  - el recobrado de atributos no baja de forma significativa.
+- **Veredicto:** «B mejor», «B no peor» o «B peor». Con n < 15, «no evaluable».
+
+Tamaño de muestra (hechos gold de relaciones, potencia 0,8), según la proporción discordante esperada:
+
+| Discordantes | d = 0,10 | d = 0,15 | d = 0,20 |
+|---|---:|---:|---:|
+| 10 % | 77 | 33 | 18 |
+| 20 % | 155 | 68 | 37 |
+| 30 % | 234 | 103 | 57 |
+
+Las 60 relaciones de desarrollo solo detectan diferencias de unos 16 puntos, con un 20 % de discordantes.
+
+**Límite declarado:** el comparador compara el `code` del calificador literalmente. Si el motor usa otro código para el mismo calificador (vocabulario abierto), cuenta como fallo. Hay que decidir antes de medir er10 si se acepta un código equivalente con el juez.
+

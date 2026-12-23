@@ -200,4 +200,9 @@ Gold de desarrollo sobre material de **calibración** (visible para A): sirve pa
   - El gold solo queda validado si todos sus casos de exhaustividad y obligatorios están decididos y aplicados. Si no, queda una revisión `discrepancia_pendiente` con lo que falta.
   - Informa de qué cifras pasan a tener «referencia validada».
 - **Hoja de candidatos** (`hoja_revision.py --candidatos-de`): reúne los eventos y la cronología obligatorios de otro gold (el de diciembre) que caen dentro de los fragmentos del gold de desarrollo, con el mismo formato de hoja. Avisa si un candidato solapa con un evento que ya está en el gold. No modifica ningún gold: los decide el propietario.
+- **Gold de desarrollo 1.2** (versión aparte; la de la parte B no se toca): añade los casos del contrato 1.2.0 que permiten los textos disponibles:
+  - 5 calificadores (otorgante, petición, efectivos y cargo), en relaciones de historia;
+  - 1 visibilidad indicada en el texto (un disfraz en una novela).
+  
+  Lo anotó un modelo; es provisional y sin revisión humana. Los textos de calibración casi no dan casos de visibilidad: el material de rol (paso C, sin autorizar) daría más. El esquema admite `visibilidad` (nivel, salvo «denegado», y origen). El comparador aún no la puntúa.
 
