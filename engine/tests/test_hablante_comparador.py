@@ -79,6 +79,7 @@ def test_texto_del_hablante_solo_personaje_o_fuente_y_literal():
     ("12", "La flota tenía 12 barcos", None),                # sin marca: sin declarar
     ("12", "más de 120 velas y 12 barcos", None),           # «más de» acota a 120, no a 12
     ("5", "menos de 5 y al menos 5", None),                 # marcas distintas: no se elige
+    ("12", "más de 120 barcos", None),                      # «12» dentro de «120» no es el valor
 ])
 def test_comparador_literal(original, cita, esperado):
     assert comparador(original, cita) == esperado
