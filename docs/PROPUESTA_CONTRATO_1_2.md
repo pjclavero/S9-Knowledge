@@ -527,3 +527,19 @@ Sin decisiones abiertas para el propietario.
 - **Clasificar combinaciones:** sin `niveles_origen` hacen falta todos los permisos de contenido. Con ellos solo se exigen los que dependen de permisos: los de grupo, personaje y usuario se ven por concesión.
 - **Personaje activo:** no se aplica ningún permiso del usuario, tampoco `ver_referencia`.
 - **Volver a revelar:** una `generacion` mayor que 0 cita la revocación previa (`tras_revocacion`), y solo la última generación es efectiva. `concesiones_efectivas` recibe las revelaciones.
+
+### 9.3 Verificación final (23-12-2026): apto
+
+El revisor dio el contrato por apto con dos arreglos previos (F1 y F2). Se han hecho esos dos y los que podían esperar:
+
+- **F1:** `niveles_origen` vacío equivale a no declararlo: cierra.
+- **F2:** un lote 1.1.0 con contexto más restringido y sin nivel declarado produce un pendiente.
+- **F3:** una fusión con una entidad consolidada, o cuyo resultado ya está publicado, también da `EQUIVALENCIA_NO_COMPROBABLE`.
+- **F4:** `pendientes_del_escritor` exige los fragmentos y señala el elemento afectado. `KnowledgeWriter.publish` recibe los fragmentos y no publica elementos con pendientes.
+- **F5:** una revelación no vigente, o con un registro que la revoca, no deja concesiones efectivas.
+
+**Obligaciones de B06 y B07** que el contrato no puede comprobar solo:
+
+- construir la cadena de ámbitos del lector desde el catálogo, nunca desde lo que envíe el cliente;
+- comprobar que la revocación citada en `tras_revocacion` existe y corresponde a esa revelación;
+- resolver cada pendiente antes de publicar el elemento afectado.

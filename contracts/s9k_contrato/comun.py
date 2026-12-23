@@ -526,7 +526,7 @@ _EXTREMOS = "".join(sorted(set(" \t\r\n.,;:!?¡¿\"'«»“”‘’()[]{}…-�
 
 
 #: Signo menos o semirraya que preceden a la primera cifra del texto.
-_SIGNO_MENOS = re.compile(r"^[\u2212\u2013](?=\d)")
+_SIGNO_MENOS = re.compile(r"^([\s\"'«“‘(\[{]*)[\u2212\u2013](?=\d)")
 
 
 def normalizar_texto(texto: str) -> str:
@@ -539,7 +539,7 @@ def normalizar_texto(texto: str) -> str:
     «?» y «...» no son el mismo valor."""
     t = unicodedata.normalize("NFC", texto).casefold()
     t = unicodedata.normalize("NFC", " ".join(t.split()))
-    t = _SIGNO_MENOS.sub("-", t)
+    t = _SIGNO_MENOS.sub(r"\1-", t)
     nucleo = t.strip(_EXTREMOS)
     if not nucleo:
         return t
@@ -553,7 +553,7 @@ def normalizar_texto(texto: str) -> str:
 
 
 #: Símbolos cuya caja se escribe mal a menudo y no se confunde con otra unidad («Km» = «km»).
-_SIMBOLOS_SIN_CAJA = frozenset({"km", "kg", "cm", "ha"})
+_SIMBOLOS_SIN_CAJA = frozenset({"km", "kg", "cm", "ha", "l"})
 
 
 def unidad_canonica(unidad: str) -> str:
@@ -562,7 +562,7 @@ def unidad_canonica(unidad: str) -> str:
     dos letras, o tres con alguna mayúscula después de la primera (MHz)."""
     u = unicodedata.normalize("NFC", " ".join(unidad.split())).strip(_EXTREMOS)
     plana = normalizar_texto(unidad)
-    simbolo = 0 < len(u) <= 2 or (len(u) == 3 and u[1:] != u[1:].lower())
+    simbolo = 0 < len(u) <= 2 or (len(u) == 3 and u[1:] != u[1:].lower() and not u.isupper())
     return u if simbolo and plana not in _SIMBOLOS_SIN_CAJA else plana
 
 

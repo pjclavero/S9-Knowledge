@@ -28,7 +28,7 @@ import hashlib
 import json
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Any, Iterable, Literal, Protocol, Self
+from typing import TYPE_CHECKING, Any, Iterable, Literal, Mapping, Protocol, Self
 
 from pydantic import Field, model_validator
 
@@ -48,6 +48,9 @@ from .comun import (
 from .conocimiento import Claim, ClaimStatus, Decision, KnowledgeBatch, SupportVerdict
 from .ids import ambito_raiz, derive_id, prefijo_de, sesion_id, vault_de
 from .version import VERSION_CLAVE_LOGICA
+
+if TYPE_CHECKING:
+    from .fuente import SourceChunk
 
 #: Etiquetas y tipos de relación que usa Graphiti 1.x en la misma base: el
 #: grafo canónico no puede usarlos (ver docs/DECISIONES_TECNICAS.md, DT-12).
@@ -191,7 +194,12 @@ class Correction(Modelo):
 class KnowledgeWriter(Protocol):
     """Escritor canónico único (B)."""
 
-    def publish(self, batch: KnowledgeBatch) -> PublicationReceipt: ...
+    def publish(self, batch: KnowledgeBatch,
+                chunks: Mapping[str, SourceChunk] | None = None) -> PublicationReceipt:
+        """Publica un lote válido. 1.2.0: recibe además los fragmentos, llama a
+        `validacion.pendientes_del_escritor(batch, chunks)` y no publica ningún elemento
+        con un pendiente sin resolver. Un lote 1.2.0 sin sus fragmentos se rechaza."""
+        ...
 
     def apply_correction(self, correction: Correction) -> PublicationReceipt: ...
 
@@ -602,14 +610,17 @@ def _base_de_generacion(r: Revelacion) -> str:
 def concesiones_efectivas(concesiones: Iterable[Concesion], revocaciones: Iterable[RevocacionConcesion], *,
                           revelaciones: Iterable[Revelacion]) -> list[Concesion]:
     """Concesiones no revocadas de la ÚLTIMA generación de cada revelación (N6): revocar una generación
-    nunca deja efectiva una anterior. Una concesión cuya revelación no se proporciona no es efectiva."""
+    nunca deja efectiva una anterior. Una concesión cuya revelación no se proporciona, no está
+    vigente o tiene un registro que la revoca no es efectiva, aunque falte su revocación en cascada."""
     revocadas = {r.concesion_id for r in revocaciones}
     revs = {r.revelacion_id: r for r in revelaciones}
+    anuladas = {r.revoca_a for r in revs.values() if r.revoca_a is not None}
     ultima: dict[str, int] = {}
     for r in revs.values():
         b = _base_de_generacion(r)
         ultima[b] = max(ultima.get(b, 0), r.generacion)
     return [c for c in concesiones if c.concesion_id not in revocadas and c.revelacion_id in revs
+            and revs[c.revelacion_id].estado == EstadoRevelacion.vigente and c.revelacion_id not in anuladas
             and revs[c.revelacion_id].generacion == ultima[_base_de_generacion(revs[c.revelacion_id])]]
 
 

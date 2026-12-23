@@ -437,7 +437,7 @@ def decidir_visibilidad(estado: EstadoElemento, ctx: ContextoLector) -> Decision
         # pertenencia; los que solo se abren por concesión (grupo, personaje, usuario) no se exigen, para que
         # siempre exista un rol capaz de clasificar.
         origen = estado.niveles_origen
-        if origen is None or any(n in (N.pendiente_clasificacion, N.denegado) for n in origen):
+        if not origen or any(n in (N.pendiente_clasificacion, N.denegado) for n in origen):
             if not PERMISOS_DE_CONTENIDO <= permisos:
                 return _no("clasificar_sin_todos_los_permisos")
         else:
