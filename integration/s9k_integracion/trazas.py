@@ -39,7 +39,8 @@ from .politica import PoliticaSalida
 
 #: Parámetros de configuración que se registran (nunca secretos ni direcciones).
 PARAMS_TRAZABLES = ("num_ctx", "keep_alive", "timeout_s", "temperature", "seed", "concurrency", "max_retries",
-                    "version", "digest", "input_type")
+                    "version", "digest", "input_type", "protocolo", "formato_json", "estricto", "esfuerzo",
+                    "tokens_razonamiento", "version_api")
 #: Fallos de transporte que admiten reintento (no los de contenido: longitud, JSON, vacío).
 _TRANSPORTE = ("plazo_agotado", "modelo_no_disponible", "proveedor_no_disponible")
 

@@ -46,7 +46,7 @@ def test_externo_sin_limite_de_coste_o_sin_habilitar_no_se_usa(ollama):
 
 def test_tope_de_coste_rechaza_antes_de_enviar_y_se_conserva(ollama, tmp_path):
     libro = tmp_path / "coste-nim.json"
-    # Estimación pesimista: 5 caracteres ≈ 2 tokens a 1 EUR/Mtok + 64 de salida a 2 EUR/Mtok = 0,000130 EUR.
+    # Estimación pesimista: 5 bytes = 5 tokens a 1 EUR/Mtok + 64 de salida a 2 EUR/Mtok = 0,000133 EUR.
     coste = LimiteCoste(0.000200, 1.0, 2.0, libro=libro)
     g = OpenAICompatibleGenerativo(_cfg(PRECIOS), base_url=ollama.url, politica=PoliticaSalida(externos_permitidos=True),
                                    timeout_s=5, coste=coste)
@@ -57,7 +57,7 @@ def test_tope_de_coste_rechaza_antes_de_enviar_y_se_conserva(ollama, tmp_path):
     g.generate(_req())
     assert coste.gastado_eur == pytest.approx((11 + 6 + 40 + 60) / 1e6)
     ollama.programar(_chat())
-    with pytest.raises(CosteAgotado, match="tope de coste"):                   # 0,000117 + 0,000130 > 0,000200
+    with pytest.raises(CosteAgotado, match="tope de coste"):                   # 0,000117 + 0,000133 > 0,000200
         g.generate(_req())
     assert len(ollama.peticiones) == 2
     assert LimiteCoste(0.000200, 1.0, 2.0, libro=libro).gastado_eur == pytest.approx(coste.gastado_eur)
@@ -65,7 +65,7 @@ def test_tope_de_coste_rechaza_antes_de_enviar_y_se_conserva(ollama, tmp_path):
 
 def test_errores_en_castellano_y_sin_la_clave(ollama, tmp_path):
     almacen = AlmacenCredenciales(tmp_path / "cred.json", env={ENV_CLAVE_MAESTRA: "m" * 40})
-    almacen.guardar("nvidia-clave", CLAVE)
+    almacen.guardar("nvidia-clave", CLAVE, ollama.url)
     g = OpenAICompatibleGenerativo(_cfg(PRECIOS, secret_ref="nvidia-clave"), base_url=ollama.url, credenciales=almacen,
                                    politica=PoliticaSalida(externos_permitidos=True), timeout_s=5,
                                    coste=LimiteCoste(1.0, 1.0, 2.0))
