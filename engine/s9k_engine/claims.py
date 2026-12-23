@@ -124,6 +124,19 @@ _COMPARADOR_DESPUES = (
 _NUMERO = re.compile(r"-?\d+(?:[.,]\d+)?")
 
 
+def numero_acotado(original: str) -> bool:
+    """B02.4: el valor es SOLO un número con su acotación literal («al menos 40», «más de 300», «12 o
+    más»). Sin `tv` del modelo, es un número con su comparador: se lee del texto, no se infiere. Un
+    número suelto (puede ser un año) o con más palabras (unidad, sustantivo) no se toca."""
+    m = _NUMERO.search(original)
+    if not m:
+        return False
+    antes, despues = original[:m.start()].casefold().strip(), original[m.end():].casefold().strip()
+    a = next((x for r, _ in _COMPARADOR_ANTES for x in [r.search(antes)] if x and x.start() == 0), None)
+    d = next((x for r, _ in _COMPARADOR_DESPUES for x in [r.search(despues)] if x and x.end() == len(despues)), None)
+    return bool(antes or despues) and (not antes or a is not None) and (not despues or d is not None)
+
+
 def comparador(original: str, cita: str) -> ComparadorValor | None:
     """Acotación del número tal como la escribe la fuente («al menos 12», «más de 300», «unos 40»,
     «12 o más»), buscada en el valor que devolvió el modelo y en la cita junto a él. Nada se infiere:
@@ -161,7 +174,7 @@ def valor(ex, cita: str) -> tuple[TypedValue | None, str | None]:
     if original not in cita:
         return None, "valor_no_literal"
     try:
-        kind = ValueKind(atributo(ex, "tipo_valor") or "texto")
+        kind = ValueKind(atributo(ex, "tipo_valor") or ("numero" if numero_acotado(original) else "texto"))
     except ValueError:
         kind = ValueKind.texto
     unidad = atributo(ex, "unidad")

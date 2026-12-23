@@ -37,7 +37,11 @@ from langextract.resolver import ResolverParsingError
 from s9k_contrato.comun import PrivacyClass, Usage
 from s9k_contrato.proveedores import FinishReason, GenerationRequest, GenerationResult, GenerativeModel
 
+#: Instrucciones por defecto y referencia congelada (B02.4: byte a byte, fijada por una prueba).
 VERSION_INSTRUCCIONES = "er9"
+#: Seleccionables por configuración (`ConfiguracionMotor.instrucciones`). «er10» (B02.4) pide además
+#: el tipo y la unidad de los valores con número y su acotación literal («al menos 40»).
+VERSIONES_INSTRUCCIONES = ("er9", "er10")
 #: Caracteres por token usados para estimar el contexto antes de llamar. Es
 #: una cota conservadora (no un tokenizador): el consumo real lo da `Usage`.
 CARACTERES_POR_TOKEN = 3.0
@@ -306,14 +310,34 @@ _N = {"f": "+ hecho narrador"}
 SUFIJO_ATRIBUTOS = "_"
 
 
-def instruccion(etapa: str = "ER") -> str:
+_TIEMPO_ER = "- Tiempo solo si consta: `t` literal, `tp` (exacta|intervalo|aproximada|relativa|desconocida), `ti`/`tf` cifras del texto.\n"
+#: B02.4 (er10): valores con número. La acotación («al menos», «unos», «como máximo») se copia tal cual
+#: en `v`; el comparador lo obtiene el código del texto literal (`claims.comparador`), no el modelo.
+_VALOR_ER10 = ("- Valor con número: `v` literal con su acotación («al menos 40 naves», «unos 300», «12 o más»), "
+               "`tv` (numero|cantidad|fecha|texto), `u` unidad literal si la hay.\n")
+INSTRUCCION_ER10 = INSTRUCCION_ER.replace(_TIEMPO_ER, _TIEMPO_ER + _VALOR_ER10, 1)
+_FRASE_ER10 = " Mandó al menos 40 naves."
+
+
+def _version_valida(version: str) -> str:
+    if version not in VERSIONES_INSTRUCCIONES:
+        raise ValueError(f"instrucciones desconocidas: {version} (hay {', '.join(VERSIONES_INSTRUCCIONES)})")
+    return version
+
+
+def instruccion(etapa: str = "ER", version: str = VERSION_INSTRUCCIONES) -> str:
     if etapa != "ER":
         raise ValueError(f"etapa retirada: {etapa} (ronda 6d: solo la llamada única ER)")
-    return INSTRUCCION_ER
+    return INSTRUCCION_ER10 if _version_valida(version) == "er10" else INSTRUCCION_ER
 
 
-def ejemplos(etapa: str) -> list[lx.data.ExampleData]:
+def ejemplos(etapa: str, version: str = VERSION_INSTRUCCIONES) -> list[lx.data.ExampleData]:
     X = lx.data.Extraction
+    if etapa == "ER" and _version_valida(version) == "er10":
+        e1, e2 = ejemplos(etapa)
+        return [e1, lx.data.ExampleData(text=e2.text + _FRASE_ER10, extractions=[*e2.extractions, X(
+            "afirmacion", "Mandó", attributes={"s": "Aldo Ferro", "p": "mandó", "v": "al menos 40 naves",
+                                              "tv": "cantidad", "u": "naves", **_N})])]
     if etapa == "ER":
         return [lx.data.ExampleData(text=_TEXTO_ER, extractions=[
             X("entidad", "Íñigo Sala", attributes={"tipo": "persona"}),
@@ -381,29 +405,30 @@ def formato(use_fences: bool) -> FormatoCompacto:
     return FormatoCompacto(use_fences=use_fences, attribute_suffix=SUFIJO_ATRIBUTOS)
 
 
-def prefijo_fijo(etapa: str, use_fences: bool = True) -> str:
+def prefijo_fijo(etapa: str, use_fences: bool = True, version: str = VERSION_INSTRUCCIONES) -> str:
     """Instrucciones + ejemplos tal como los presenta LangExtract (prefijo idéntico
     en todas las llamadas de una pasada). Sirve para colocar el contexto variable
     tras él y para el contador de coste."""
     from langextract import prompting
     gen = prompting.QAPromptGenerator(
-        prompting.PromptTemplateStructured(description=instruccion(etapa),
-                                           examples=ejemplos(etapa)), format_handler=formato(use_fences))
+        prompting.PromptTemplateStructured(description=instruccion(etapa, version),
+                                           examples=ejemplos(etapa, version)), format_handler=formato(use_fences))
     return gen.render("")[:-len(f"{gen.question_prefix}\n{gen.answer_prefix}")]
 
 
 def ejecutar_pasada(etapa: str, texto: str, puente: PuenteProveedor, *,
-                    contexto: str | None, max_char_buffer: int | None) -> ResultadoPasada:
+                    contexto: str | None, max_char_buffer: int | None,
+                    version: str = VERSION_INSTRUCCIONES) -> ResultadoPasada:
     """Una invocación especializada de `lx.extract` (E o R). El contexto lo inserta
     el puente tras los ejemplos (prefijo estable para la caché de Ollama)."""
     antes = len(puente.registro.resultados) + puente.registro.fallos
     r = ResultadoPasada(etapa)
-    puente.contexto, puente.ancla, puente.por_confirmar = contexto, prefijo_fijo(etapa, puente.requires_fence_output), []
+    puente.contexto, puente.ancla, puente.por_confirmar = contexto, prefijo_fijo(etapa, puente.requires_fence_output, version), []
     try:
         doc = lx.extract(
             text_or_documents=texto,
-            prompt_description=instruccion(etapa),
-            examples=ejemplos(etapa),
+            prompt_description=instruccion(etapa, version),
+            examples=ejemplos(etapa, version),
             model=puente,
             additional_context=None,
             max_char_buffer=max_char_buffer or max(len(texto), 1),

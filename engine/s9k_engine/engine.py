@@ -42,7 +42,7 @@ from .anchoring import AsignadorApariciones, EstadoAnclaje, a_documento, cita_ve
 from .identity import (EnlaceAlias, Grupo, Veredicto, construir_grupos, decidir, es_nominal, nombres_compatibles,
                        normalizar,
                        tipos_compatibles, variante_grafica)
-from .langextract_adapter import (VERSION_INSTRUCCIONES, CacheRespuestas, MotivoFallo, PuenteProveedor,
+from .langextract_adapter import (VERSION_INSTRUCCIONES, VERSIONES_INSTRUCCIONES, CacheRespuestas, MotivoFallo, PuenteProveedor,
                                   RegistroLlamadas, ResultadoPasada, atributo, atributo_lista, ejecutar_pasada)
 from . import factualidad_sintactica as fs
 from .regla_sintactica import sustenta_por_regla
@@ -100,6 +100,8 @@ class ConfiguracionMotor:
     max_cache_respuestas: int = 2048
     #: Verificación por regla sintáctica (ronda 4) de las afirmaciones más simples.
     verificacion_por_regla: bool = True
+    #: Instrucciones de extracción (B02.4): «er9» por defecto (referencia congelada) o «er10».
+    instrucciones: str = VERSION_INSTRUCCIONES
 
 
 def _version(paquete: str) -> str:
@@ -343,6 +345,8 @@ class MotorIntegrado:
 
     def __init__(self, config: ConfiguracionMotor | None = None, analizador=None):
         self.config = config or ConfiguracionMotor()
+        if self.config.instrucciones not in VERSIONES_INSTRUCCIONES:
+            raise ValueError(f"instrucciones desconocidas: {self.config.instrucciones}")
         #: Tiempos de pared por etapa de la última llamada a `process` (medición; no van en el lote).
         self.ultimos_tiempos: dict[str, float] = {}
         if analizador is None and self.config.dir_modelos_stanza:
@@ -577,7 +581,7 @@ class _Ejecucion:
     def pasada(self, etapa: str, ch: SourceChunk, contexto: str | None):
         antes, malformadas = self.reg.reutilizadas, self.reg.malformadas
         r = ejecutar_pasada(etapa, ch.text, self.puente(ch), contexto=contexto,
-                            max_char_buffer=self.m.config.max_char_buffer)
+                            max_char_buffer=self.m.config.max_char_buffer, version=self.m.config.instrucciones)
         if self.reg.malformadas > malformadas:
             self.descartes["extraccion_malformada"] += self.reg.malformadas - malformadas
         self.diag["llamadas"][etapa] += r.llamadas
@@ -1987,10 +1991,10 @@ class _Ejecucion:
                                   sin_correferencia=dict(getattr(an, "sin_coref", {})),
                                   rss_pico_mib=rss_pico_mib())
         info = EngineInfo(
-            name=self.m.name, version=self.m.version, instructions_version=VERSION_INSTRUCCIONES,
+            name=self.m.name, version=self.m.version, instructions_version=self.m.config.instrucciones,
             libraries=[LibraryRef(name="stanza", version=_version("stanza"), role_es="análisis lingüístico y correferencia"),
                        LibraryRef(name="langextract", version=_version("langextract"),
-                                  role_es=f"extracción anclada (instrucciones {VERSION_INSTRUCCIONES})")],
+                                  role_es=f"extracción anclada (instrucciones {self.m.config.instrucciones})")],
             models=list(modelos.values()))
         por_estado = Counter(c.decision.status for c in claims)
         metrics = BatchMetrics(
