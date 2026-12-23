@@ -578,11 +578,8 @@ class AdministracionProveedores:
             with http_seguro.abrir_local(urllib.request.Request(url + "/api/tags"), timeout=10) as resp:
                 datos = json.loads(http_seguro.leer_acotado(resp, 1024 * 1024, deadline=time.monotonic() + 10))
             exigir_modelo_local(cfg.model, datos)
-            nombres = {m.get("name") for m in datos["models"]}
         except ErrorIntegracion as exc:
             return {"error": f"{exc.codigo}: {exc}"}
         except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
             return {"error": f"el servidor no responde como Ollama ({type(exc).__name__})"}
-        if not nombres & {cfg.model, f"{cfg.model}:latest"}:
-            return {"error": "el servidor responde, pero no tiene ese modelo"}
         return {"ok": True, "salida_completa": True, "modelo": cfg.model}

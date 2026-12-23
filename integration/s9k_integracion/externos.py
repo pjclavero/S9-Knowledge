@@ -210,6 +210,30 @@ def limite_desde_proveedor(cfg: ProviderConfig, libros: Path | None = None) -> L
                        max_llamadas=maximo)
 
 
+_ESCAPE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|(.))", re.DOTALL)
+
+
+def repite_credencial(valor: Any, clave: str) -> bool:
+    """¿Aparece la credencial en alguna cadena (o clave) de lo recibido, también escrita con escapes JSON?
+    El texto del modelo puede ser a su vez JSON: se deshacen los escapes hasta que no quede ninguno."""
+    pendientes = [valor]
+    while pendientes:
+        v = pendientes.pop()
+        if isinstance(v, dict):
+            pendientes += [*v.keys(), *v.values()]
+        elif isinstance(v, list):
+            pendientes += v
+        elif isinstance(v, str):
+            while True:
+                if clave in v:
+                    return True
+                sin = _ESCAPE.sub(lambda m: chr(int(m[1], 16)) if m[1] else m[2], v)
+                if sin == v:
+                    break
+                v = sin
+    return False
+
+
 def _error_http(codigo: int) -> str:
     if codigo in (401, 403):
         return f"autenticacion_rechazada (HTTP {codigo})"
@@ -333,12 +357,12 @@ class _ClienteCompatible:
         except (OSError, http.client.HTTPException) as exc:     # ya enviado: pudo costar
             raise ErrorIntegracion(f"conexión cortada por el proveedor ({type(exc).__name__})",
                                    codigo="conexion_cortada") from None
-        if clave and clave.encode("utf-8") in crudo:     # no debe llegar a trazas, avisos ni documentos
-            raise ErrorIntegracion("la respuesta del proveedor repite la credencial; se descarta", codigo="respuesta_invalida")
         try:
             datos = json.loads(crudo.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
             raise ErrorIntegracion("el proveedor devolvió algo que no es JSON", codigo="respuesta_invalida") from None
+        if clave and repite_credencial(datos, clave):     # no debe llegar a trazas, avisos ni documentos
+            raise ErrorIntegracion("la respuesta del proveedor repite la credencial; se descarta", codigo="respuesta_invalida")
         if not isinstance(datos, dict):
             raise ErrorIntegracion("respuesta del proveedor sin objeto", codigo="respuesta_invalida")
         return datos

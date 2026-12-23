@@ -3,6 +3,7 @@
 Solo un servidor HTTP falso en `localhost`: ninguna llamada real, ningún nombre de modelo ni clave real."""
 from __future__ import annotations
 
+import json
 import socket
 import urllib.error
 import urllib.request
@@ -12,9 +13,9 @@ import pytest
 from s9k_contrato.comun import PrivacyClass
 from s9k_contrato.proveedores import FinishReason, GenerationRequest, ProviderConfig
 
-from s9k_integracion import http_seguro
+from s9k_integracion import generacion, http_seguro
 from s9k_integracion.credenciales import ENV_CLAVE_MAESTRA, AlmacenCredenciales
-from s9k_integracion.errores import (ConfiguracionInvalida, CosteAgotado, DestinoNoPermitido, RedireccionRechazada,
+from s9k_integracion.errores import (ConfiguracionInvalida, CosteAgotado, DestinoNoPermitido, ParadaFinal, RedireccionRechazada,
                                      RespuestaDemasiadoGrande)
 from s9k_integracion.externos import LimiteCoste, OpenAICompatibleGenerativo, limite_desde_proveedor
 from s9k_integracion.generacion import OllamaGenerativo, config_desde_proveedor
@@ -174,6 +175,13 @@ def test_lo_que_escribe_el_servicio_no_trae_la_clave_ni_basura(ollama, tmp_path)
                           "choices": [{"message": {"content": CLAVE if campo == "texto" else "ok"}, "finish_reason": "stop"}]})
         r = g.generate(_req(None))
         assert r.finish_reason == FinishReason.error and CLAVE not in repr(r) + g.ultimo_error
+    # Escrita con escapes: en la respuesta y dentro del JSON que escribe el modelo.
+    una = json.dumps({"n": CLAVE}).replace("-", "\\u002d")
+    for contenido in (json.loads(una)["n"], una):
+        cuerpo = json.dumps({"model": "m", "choices": [{"message": {"content": contenido}, "finish_reason": "stop"}]})
+        ollama.programar(cuerpo.replace("-", "\\u002d").encode())
+        r = g.generate(_req())
+        assert r.finish_reason == FinishReason.error and "repite la credencial" in g.ultimo_error and CLAVE not in repr(r)
     ollama.programar({"model": "<script>x</script>", "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
     assert g.generate(_req(None)).model.model == "modelo-x"
     ollama.programar(b"", estado=302, cabeceras={"Location": f"http://{CLAVE}.example/"})
@@ -192,6 +200,7 @@ def test_ollama_no_reenvia_a_la_nube(ollama):
             gen(nombre)
     # Con otro nombre, lo dice la API. Se pregunta antes de cada envío: el alias puede crearse después.
     bien = {"message": {"content": "ok"}, "done": True, "done_reason": "stop"}
+    ollama.tags = {"models": [{"name": "alias:latest"}]}
     g = gen("alias")
     ollama.programar(bien)
     assert g.generate(req).finish_reason == FinishReason.stop and len(ollama.peticiones) == 1
@@ -201,9 +210,47 @@ def test_ollama_no_reenvia_a_la_nube(ollama):
     ollama.tags = {"error": "?"}                         # sin respuesta reconocible: no se envía
     assert g.generate(req).finish_reason == FinishReason.error
     assert len(ollama.peticiones) == 1
-    ollama.tags = {"models": []}
+    ollama.tags = {"models": [{"name": "alias"}]}
     ollama.programar({**bien, "remote_host": "https://nube.example"})
     assert g.generate(req).finish_reason == FinishReason.error and "destino_no_permitido" in g.ultimo_error
+
+
+def _ollama_m(url, modelo="m", timeout_s=600):
+    cfg = ProviderConfig(provider_id="loc", kind="ollama", local=True, capabilities=["generacion"], model=modelo,
+                         params={"num_ctx": 8192, "timeout_s": timeout_s})
+    return OllamaGenerativo(cfg, config_desde_proveedor(cfg, url))
+
+
+def test_un_modelo_que_no_figura_con_ese_nombre_no_se_usa(ollama):
+    req = GenerationRequest(prompt="x", max_tokens=8, privacy=PrivacyClass.reservado)
+    ollama.tags = {"models": [{"name": "alias:latest", "remote_host": "https://nube.example"}, {"name": "propio:7b"}, {}]}
+    for nombre in ("library/alias", "registry.ollama.ai/library/alias", "ALIAS", "propio", "propio:7B", "otro"):
+        g = _ollama_m(ollama.url, nombre)
+        assert g.generate(req).finish_reason == FinishReason.error and "modelo_no_listado" in g.ultimo_error
+    assert ollama.peticiones == []
+
+
+def test_preguntar_por_los_modelos_se_reintenta_y_el_envio_no(ollama, monkeypatch):
+    monkeypatch.setattr(generacion, "PAUSAS_ETIQUETAS_S", (0, 0))
+    monkeypatch.setattr(OllamaGenerativo, "_residencia", lambda self: None)
+    monkeypatch.setenv("S9K_CARGA_UNICA", "1")
+    req = GenerationRequest(prompt="x", max_tokens=8, privacy=PrivacyClass.reservado)
+    g, plazos = _ollama_m(ollama.url), []
+    abrir = g.abrir
+    g.abrir = lambda r, timeout=None: (plazos.append((r.full_url.rsplit("/", 1)[-1], timeout)), abrir(r, timeout=timeout))[1]
+    ollama.fallos_tags = [None, 503]
+    ollama.programar({"message": {"content": "ok"}, "done": True, "done_reason": "stop"})
+    assert g.generate(req).finish_reason == FinishReason.stop
+    assert plazos == [("tags", 10.0)] * 3 + [("chat", 600.0)]
+    ollama.fallos_tags = [503] * 5                       # no es pasajero: parada, sin insistir ni enviar
+    with pytest.raises(ParadaFinal):
+        g.generate(req)
+    assert ollama.consultas_tags == 6 and len(ollama.peticiones) == 1
+    ollama.fallos_tags = []
+    ollama.programar(None)                               # el envío cortado no se repite
+    with pytest.raises(ParadaFinal):
+        g.generate(req)
+    assert len(ollama.peticiones) == 2
 
 
 def test_direcciones_admitidas(red_estricta):

@@ -20,7 +20,10 @@ class ServidorOllamaSimulado:
         self.ps: dict = {"models": []}
         self.consultas_ps = 0
         #: Respuesta de `GET /api/tags` (modelos que tiene el servidor); no cuenta como consulta de residencia.
-        self.tags: dict = {"models": []}
+        self.tags: dict = {"models": [{"name": n} for n in ("qwen2.5:7b", "m:latest")]}
+        #: Estados HTTP (o None = corte) de las próximas consultas a `/api/tags`, antes de responder bien.
+        self.fallos_tags: list[int | None] = []
+        self.consultas_tags = 0
         self.cabeceras: list[dict] = []
         padre = self
 
@@ -30,6 +33,14 @@ class ServidorOllamaSimulado:
 
             def do_GET(self):
                 if self.path == "/api/tags":
+                    padre.consultas_tags += 1
+                    fallo = padre.fallos_tags.pop(0) if padre.fallos_tags else 200
+                    if fallo is None:
+                        self.close_connection = True
+                        return
+                    if fallo != 200:
+                        self.send_error(fallo)
+                        return
                     datos = json.dumps(padre.tags).encode()
                 else:
                     padre.consultas_ps += 1

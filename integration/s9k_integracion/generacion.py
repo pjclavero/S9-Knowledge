@@ -74,6 +74,9 @@ class SinConexion(ProveedorNoDisponible):
     """Ollama no acepta o corta la conexión: se pausa y se repite la petición (no es un fallo de la llamada)."""
 
 MAX_RESPUESTA_BYTES = 4 * 1024 * 1024
+#: `/api/tags` no ejecuta nada: plazo propio y corto, y unos pocos reintentos (solo de esa consulta).
+PLAZO_ETIQUETAS_S = 10.0
+PAUSAS_ETIQUETAS_S = (1.0, 2.0)
 
 #: Un Ollama propio puede reenviar la petición a ollama.com. Se reconoce por el nombre del modelo (`x:cloud`,
 #: `x:120b-cloud`) y, si se le puso otro nombre, porque la API lo declara: `remote_model` y `remote_host` en
@@ -88,16 +91,21 @@ def exigir_nombre_local(modelo: str) -> None:
 
 
 def exigir_modelo_local(modelo: str, etiquetas: Any) -> None:
-    """`etiquetas`: respuesta de `/api/tags`. Falla cerrado si no tiene la forma esperada."""
+    """`etiquetas`: respuesta de `/api/tags`. Falla cerrado si no tiene la forma esperada o si el modelo no
+    figura en ella con ese mismo nombre. La única equivalencia es la etiqueta implícita (`x` = `x:latest`):
+    Ollama entiende otras formas de escribir un nombre (`library/x`), y por ellas se colaría un alias remoto."""
     def norma(x: Any) -> str:
-        t = str(x or "").casefold()
-        return t if ":" in t.rsplit("/", 1)[-1] else f"{t}:latest"
+        t = x if isinstance(x, str) else ""
+        return t if not t or ":" in t.rsplit("/", 1)[-1] else f"{t}:latest"
     exigir_nombre_local(modelo)
     lista = etiquetas.get("models") if isinstance(etiquetas, dict) else None
     if not isinstance(lista, list) or not all(isinstance(m, dict) for m in lista):
         raise ErrorIntegracion("Ollama no dice qué modelos tiene", codigo="respuesta_invalida")
-    if any(m.get("remote_model") or m.get("remote_host") for m in lista
-           if norma(modelo) in (norma(m.get("name")), norma(m.get("model")))):
+    propias = [m for m in lista if norma(modelo) in (norma(m.get("name")), norma(m.get("model")))]
+    if not propias:
+        raise ErrorIntegracion("el modelo configurado no figura en la lista de modelos de Ollama con ese mismo nombre; "
+                               "no se envía nada", codigo="modelo_no_listado")
+    if any(m.get("remote_model") or m.get("remote_host") for m in propias):
         raise DestinoNoPermitido(_MOTIVO_NUBE)
 
 _SEMAFOROS: dict[str, threading.BoundedSemaphore] = {}
@@ -219,7 +227,7 @@ class OllamaGenerativo:
                 if motivo:
                     raise EnvioNoPermitido(f"{self.proveedor.provider_id}: {motivo}")
                 try:
-                    exigir_modelo_local(self.conexion.model, self._post("/api/tags", None))
+                    exigir_modelo_local(self.conexion.model, self._etiquetas())
                     datos = self._post("/api/chat", cuerpo)
                 except (SinConexion, ErrorServidor) as exc:
                     if unica:     # conexión, 5xx o respuesta cortada: parada final, nunca otra carga
@@ -277,12 +285,24 @@ class OllamaGenerativo:
         if motivo:
             raise ParadaFinal(motivo)
 
-    def _post(self, ruta: str, cuerpo: dict[str, Any] | None) -> dict[str, Any]:
+    def _etiquetas(self) -> dict[str, Any]:
+        """Modelos del servidor. Un corte, un 5xx o un plazo agotado pasajeros se reintentan: preguntar no carga
+        ningún modelo. El `/api/chat` nunca se reintenta aquí."""
+        for pausa in (*PAUSAS_ETIQUETAS_S, None):
+            try:
+                return self._post("/api/tags", None, PLAZO_ETIQUETAS_S)
+            except ErrorIntegracion as exc:
+                if pausa is None or not (isinstance(exc, (SinConexion, ErrorServidor)) or exc.codigo == "plazo_agotado"):
+                    raise
+                time.sleep(pausa)
+        raise AssertionError("inalcanzable")
+
+    def _post(self, ruta: str, cuerpo: dict[str, Any] | None, tope_s: float | None = None) -> dict[str, Any]:
         """POST, o GET si no hay cuerpo."""
         req = urllib.request.Request(self.conexion.base_url + ruta,
                                      data=None if cuerpo is None else json.dumps(cuerpo, ensure_ascii=False).encode("utf-8"),
                                      headers={"Content-Type": "application/json"}, method="GET" if cuerpo is None else "POST")
-        plazo = self.conexion.timeout_s
+        plazo = self.conexion.timeout_s if tope_s is None else min(self.conexion.timeout_s, tope_s)
         if self.plazo_maximo_s is not None:
             plazo = max(1.0, min(plazo, float(self.plazo_maximo_s)))
         limite = time.monotonic() + plazo

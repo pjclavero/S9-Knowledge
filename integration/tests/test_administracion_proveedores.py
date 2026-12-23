@@ -177,7 +177,7 @@ def test_prueba_de_conexion_a_peticion_y_con_coste_declarado(adm, ollama):
     assert len(ollama.peticiones) == 2
     # Ollama: solo se pregunta si el modelo está; no se genera nada.
     _local(adm, ollama.url)
-    assert "no tiene ese modelo" in adm.probar(YO, "loc", coste_aceptado_eur=0)["error"]
+    assert "modelo_no_listado" in adm.probar(YO, "loc", coste_aceptado_eur=0)["error"]
     ollama.tags = {"models": [{"name": "modelo-l:latest"}]}
     assert adm.probar(YO, "loc", coste_aceptado_eur=0)["ok"] and len(ollama.peticiones) == 2
 
@@ -235,7 +235,7 @@ def test_un_local_que_sale_a_la_nube_no_es_local(adm, ollama):
     for kind in ("ollama", "openai_compatible"):
         with pytest.raises(DestinoNoPermitido):
             alta("nube", "x:120b-cloud", kind)
-    remoto = {"models": [{"name": "alias:latest", "remote_host": "https://nube.example"}]}
+    remoto = {"models": [{"name": "alias:latest", "remote_host": "https://nube.example"}, {"name": "propio:latest"}]}
     ollama.tags = remoto
     with pytest.raises(DestinoNoPermitido):              # sin el sufijo, pero la API lo declara
         alta("nube", "alias")
