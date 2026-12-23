@@ -121,11 +121,19 @@
       "title": "Pertenencias",
       "type": "array"
     },
+    "sesion_pedida": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "description": "Sesión que el lector pide ver por eje (selector «ver como en la sesión N»). Se aplica siempre el menor entre lo pedido y el máximo autorizado (M4).",
+      "title": "Sesion Pedida",
+      "type": "object"
+    },
     "topes": {
       "additionalProperties": {
         "$ref": "#/$defs/TopeSesion"
       },
-      "description": "Por eje de sesiones (id de ámbito).",
+      "description": "MÁXIMO AUTORIZADO por eje de sesiones (id de ámbito); lo fija el servidor, nunca el cliente.",
       "title": "Topes",
       "type": "object"
     },

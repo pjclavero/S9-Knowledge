@@ -502,3 +502,12 @@ Sin decisiones abiertas para el propietario.
 | M10 — Nivel de la región visual ignorado | El nivel de una evidencia es el más restrictivo entre fragmento y región |
 | Dos alias de una entidad daban la misma propuesta | La identidad de un elemento incluye tipo y subclave |
 | Hablante sin resolver | `Attribution.speaker_text`, solo en `personaje` o `fuente` |
+| A1 — El tope de sesión se medía en el eje del elemento | Cada concesión se mide con el tope del eje de su propio ámbito; sin tope en ese eje se deniega. Prevalece sobre §5.6 y §5.7 |
+| A3 — «Ver como personaje» conservaba permisos de dirección | Con personaje activo se ignoran todos los permisos de contenido |
+| M4 — Elegir sesión podía ampliar | `ContextoLector.sesion_pedida` se separa de `topes` (máximo autorizado) y se aplica el menor |
+| M5 — Afirmaciones con hablante, calificador o referencia temporal ocultos | `mostrar_afirmacion` exige sus estados; si alguno está oculto, se oculta la afirmación entera |
+| M6 — La ficha web exponía campos del motor | `AliasView` y `AtribucionView`; ningún DTO web usa modelos del motor |
+| M7 — Combinar niveles incomparables abría el elemento a quien clasifica | `EstadoElemento.niveles_origen`: para clasificar hay que poder ver además cada nivel de origen |
+| M8 — Rematerializar, revelar tras revocar y registros de revocación | Se respetan los miembros ya materializados; `generacion` permite conceder de nuevo con otro id; un registro con `revoca_a` nunca concede |
+| M10 — Región más restringida que la privacidad del fragmento | Una región `secreto`, `director` o `futuro` en un fragmento `publico` se rechaza |
+| Regla automática sin mirar el ámbito de la membresía | Solo cuentan las membresías del ámbito de la sesión |

@@ -81,6 +81,11 @@ def conceder(e: ElementoRef, a_quien: str, desde: int | None, ambito=P1, usuario
     return P.materializar_concesiones(rev, s, [], T).concesiones[0]
 
 
+def mostrar(*args):
+    """Afirmación sin hablante, calificadores ni referencias temporales (los referidos van en test_correcciones)."""
+    return mostrar_afirmacion(*args, referidos={})
+
+
 def ve(est, c) -> bool:
     return decidir_visibilidad(est, c).visible
 
@@ -180,9 +185,9 @@ def test_h_atributo_secreto_de_una_entidad_general():
     ev = ApoyoEvidencia(evidence_id=derive_id("evd", V, "e1"), estado=estado("partida", P1, elem("e1", "evidencia")),
                         anclada=True, sustenta=True)
     c = ctx(personaje=ent("x"))
-    assert ve(sujeto, c) and not mostrar_afirmacion(attr, sujeto, None, [ev], c).visible
+    assert ve(sujeto, c) and not mostrar(attr, sujeto, None, [ev], c).visible
     director = ctx(permisos={P1: {"dirigir", "ver_secreto"}})
-    assert mostrar_afirmacion(attr, sujeto, None, [ev], director).evidencias_visibles == [ev.evidence_id]
+    assert mostrar(attr, sujeto, None, [ev], director).evidencias_visibles == [ev.evidence_id]
 
 
 def test_i_la_concesion_del_rumor_no_arrastra_la_verdad():
@@ -265,13 +270,13 @@ def test_d3_revelada_sin_cita_solo_con_concesion():
     suj = estado("general", MUNDO, elem("ana", "entidad"))
     oculta = ApoyoEvidencia(evidence_id=derive_id("evd", V, "nota"),
                             estado=estado("secreto", P1, elem("nota", "evidencia")), anclada=True, sustenta=True)
-    d = mostrar_afirmacion(afirm, suj, None, [oculta], ctx(personaje=ent("x")))
+    d = mostrar(afirm, suj, None, [oculta], ctx(personaje=ent("x")))
     assert d.visible and d.sin_cita and d.revelada_desde_sesion == 4 and d.evidencias_visibles == []
     sin_concesion = estado("partida", P1, elem("otra"))
-    assert not mostrar_afirmacion(sin_concesion, suj, None, [oculta], ctx(personaje=ent("x"))).visible
+    assert not mostrar(sin_concesion, suj, None, [oculta], ctx(personaje=ent("x"))).visible
     no_sustenta = oculta.model_copy(update={"estado": estado("partida", P1, elem("nota", "evidencia")), "sustenta": False})
-    assert not mostrar_afirmacion(sin_concesion, suj, None, [no_sustenta], ctx()).visible
-    assert not mostrar_afirmacion(afirm, estado("secreto", P1, elem("ana", "entidad")), None, [oculta],
+    assert not mostrar(sin_concesion, suj, None, [no_sustenta], ctx()).visible
+    assert not mostrar(afirm, estado("secreto", P1, elem("ana", "entidad")), None, [oculta],
                                   ctx(personaje=ent("x"))).visible          # sujeto oculto
 
 

@@ -1,47 +1,5 @@
 {
   "$defs": {
-    "Alias": {
-      "additionalProperties": false,
-      "description": "Alias documentado. Una referencia o un título no es alias automáticamente: requiere evidencia.",
-      "properties": {
-        "evidence_ids": {
-          "items": {
-            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
-            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
-            "type": "string"
-          },
-          "minItems": 1,
-          "title": "Evidence Ids",
-          "type": "array"
-        },
-        "kind": {
-          "$ref": "#/$defs/AliasKind"
-        },
-        "restriccion_propuesta": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RestriccionPropuesta"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "text": {
-          "minLength": 1,
-          "title": "Text",
-          "type": "string"
-        }
-      },
-      "required": [
-        "text",
-        "kind",
-        "evidence_ids"
-      ],
-      "title": "Alias",
-      "type": "object"
-    },
     "AliasKind": {
       "enum": [
         "nombre",
@@ -54,6 +12,26 @@
       "title": "AliasKind",
       "type": "string"
     },
+    "AliasView": {
+      "additionalProperties": false,
+      "description": "Alias visible: solo texto y tipo. Nunca la restricción propuesta, las evidencias internas\nni ningún otro campo del motor (M6).",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AliasKind"
+        },
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "kind"
+      ],
+      "title": "AliasView",
+      "type": "object"
+    },
     "AnclaRelativa": {
       "description": "Respecto a qué se mide una temporalidad relativa (1.2.0).",
       "enum": [
@@ -64,9 +42,9 @@
       "title": "AnclaRelativa",
       "type": "string"
     },
-    "Attribution": {
+    "AtribucionView": {
       "additionalProperties": false,
-      "description": "Quién afirma. Lo que un personaje dice o cree no es un hecho establecido.",
+      "description": "Atribución tal como la ve el lector (M6: la web no reutiliza modelos del motor).",
       "properties": {
         "kind": {
           "$ref": "#/$defs/AttributionKind"
@@ -83,21 +61,8 @@
             }
           ],
           "default": null,
+          "description": "Solo si el hablante es visible (M5).",
           "title": "Speaker Entity Id"
-        },
-        "speaker_text": {
-          "anyOf": [
-            {
-              "minLength": 1,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Mención literal del hablante tal como la da el texto («un guardia»), sobre todo cuando no está resuelto a una entidad. Solo en `personaje` o `fuente`. Con `speaker_entity_id` puede conservarse, pero entonces no entra en la identidad (atribucion_canonica).",
-          "title": "Speaker Text"
         },
         "stance": {
           "anyOf": [
@@ -108,8 +73,7 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "description": "Postura (1.2.0); entra en la clave lógica."
+          "default": null
         },
         "verb_es": {
           "anyOf": [
@@ -121,14 +85,13 @@
             }
           ],
           "default": null,
-          "description": "«dice», «cree», «según»…",
           "title": "Verb Es"
         }
       },
       "required": [
         "kind"
       ],
-      "title": "Attribution",
+      "title": "AtribucionView",
       "type": "object"
     },
     "AttributionKind": {
@@ -211,7 +174,7 @@
         "attribution": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Attribution"
+              "$ref": "#/$defs/AtribucionView"
             },
             {
               "type": "null"
@@ -600,15 +563,6 @@
       "title": "NivelVisibilidad",
       "type": "string"
     },
-    "OrigenRestriccion": {
-      "enum": [
-        "heredada_de_fuente",
-        "indicada_en_texto",
-        "modelo"
-      ],
-      "title": "OrigenRestriccion",
-      "type": "string"
-    },
     "Polarity": {
       "enum": [
         "afirmativa",
@@ -648,45 +602,6 @@
       ],
       "title": "RelacionTemporal",
       "type": "string"
-    },
-    "RestriccionPropuesta": {
-      "additionalProperties": false,
-      "description": "Visibilidad que el motor PROPONE para un elemento (1.2.0). Solo restringe:\nnunca menos restrictiva que la fuente más permisiva que lo sustenta ni\nincomparable con ella (`VISIBILIDAD_AMPLIADA`, validacion.py). El motor no\nclasifica como `denegado` ni propone por un modelo sin evidencias\n(`CLASIFICACION_INVALIDA`). Quien clasifica de verdad es el escritor de B.",
-      "properties": {
-        "evidence_ids": {
-          "items": {
-            "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
-            "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
-            "type": "string"
-          },
-          "title": "Evidence Ids",
-          "type": "array"
-        },
-        "nivel": {
-          "$ref": "#/$defs/NivelVisibilidad"
-        },
-        "origen": {
-          "$ref": "#/$defs/OrigenRestriccion"
-        },
-        "reason_code": {
-          "pattern": "^[a-z][a-z0-9_]{1,63}$",
-          "title": "Reason Code",
-          "type": "string"
-        },
-        "reason_es": {
-          "minLength": 1,
-          "title": "Reason Es",
-          "type": "string"
-        }
-      },
-      "required": [
-        "nivel",
-        "origen",
-        "reason_code",
-        "reason_es"
-      ],
-      "title": "RestriccionPropuesta",
-      "type": "object"
     },
     "TemporalPrecision": {
       "enum": [
@@ -1028,8 +943,9 @@
   "description": "Ficha de entidad: identidad, alias, tipo, atributos, relaciones, eventos y evidencias.",
   "properties": {
     "aliases": {
+      "description": "Solo alias visibles (M6).",
       "items": {
-        "$ref": "#/$defs/Alias"
+        "$ref": "#/$defs/AliasView"
       },
       "title": "Aliases",
       "type": "array"

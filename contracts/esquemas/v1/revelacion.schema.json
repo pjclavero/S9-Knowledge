@@ -202,8 +202,15 @@
     "fuente": {
       "$ref": "#/$defs/FuenteRevelacion"
     },
+    "generacion": {
+      "default": 0,
+      "description": "Se incrementa al revelar de nuevo lo que se revocó (M8b).",
+      "minimum": 0,
+      "title": "Generacion",
+      "type": "integer"
+    },
     "miembros_materializados": {
-      "description": "Lo rellena el escritor.",
+      "description": "Lo rellena el escritor en la primera materialización; después la fija (M8a).",
       "items": {
         "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
         "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
@@ -264,6 +271,7 @@
         }
       ],
       "default": null,
+      "description": "Registro de revocación: nunca concede (M8c).",
       "title": "Revoca A"
     },
     "schema_version": {
