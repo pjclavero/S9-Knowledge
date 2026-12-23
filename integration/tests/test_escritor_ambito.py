@@ -47,6 +47,7 @@ def estable(esc, l):  # noqa: F811
     for _ in range(2):
         r = esc.publish(*l.lote())
         assert r.state != "rechazado" and r.claims_written == 0, r
+        assert not {x.code for x in r.rejected} & {"AISLAMIENTO_AMBITO", "EXTREMO_NO_PUBLICABLE"}, r
     assert esc.almacen.volcado(V) == antes
 
 

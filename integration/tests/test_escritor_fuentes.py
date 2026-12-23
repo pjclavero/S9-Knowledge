@@ -17,7 +17,7 @@ from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.candidatas import CandidatasPublicadas
 from s9k_integracion.escritor.contexto import NoAplicable, sustituir_ids
 from s9k_integracion.lector_bovedas import LectorBovedas
-from test_escritor import codigos, esc, nodo, publicar  # noqa: F401
+from test_escritor import codigos, esc, nodo, nodos, publicar  # noqa: F401
 from test_escritor_ambito import lectores, traspapelado
 from test_escritor_reingesta import CUERVO, OPERACIONES, lote_cuervo, mundo, reingerir  # noqa: F401
 
@@ -60,16 +60,32 @@ def test_retirar_es_como_no_haberla_ingerido_y_reponerla_lo_deja_como_estaba(mun
 
 
 def test_lo_que_solo_dice_ya_una_fuente_secreta_deja_de_verse(esc):  # noqa: F811
-    publicar(esc, l := traspapelado())
+    l = traspapelado()
+    l.claims[0]["predicate_original"] = "birla"
+    publicar(esc, l)
     publicar(esc, lote_cuervo("oculto", "secreto", "el Ladrón"))
     esc.ana = esc.bruno = ent("El Cuervo")
-    assert "El Cuervo" in str(lectores(esc)["ana P1"])
+    con_ella = lectores(esc)
+    assert "El Cuervo" in str(con_ella["ana P1"])
     esc.retirar_fuente(V, l.doc, **FIRMA)
     v = lectores(esc)
     assert not any(v["ana P1"].values()) and "El Cuervo" in str(v["dirige P1"]) and "la Sombra" not in str(v["dirige P1"])
     assert [e[1:3] for e in v["dirige P1"]["eventos"]] == [("", "")]                 # lugar y fecha los decía la retirada
+    assert not any("birla" in r["contenido"] for r in nodos(esc, M.AFIRMACION, estado="vigente"))
     alcance = AlcanceConsulta.de_ambito(P1, "partida")
     assert CandidatasPublicadas(esc.almacen).get(V, [ent("El Cuervo")], alcance=alcance) == []
+    esc.reponer_fuente(V, l.doc, **FIRMA)
+    assert lectores(esc) == con_ella
+
+
+def test_una_afirmacion_sin_ninguna_fuente_deja_de_ser_vigente(esc):  # noqa: F811
+    publicar(esc, l := traspapelado())
+    estados = lambda: {(r["estado"], r.get("motivo_estado")) for r in nodos(esc, M.AFIRMACION)}  # noqa: E731
+    assert estados() == {("vigente", None)}
+    esc.retirar_fuente(V, l.doc, **FIRMA)
+    assert estados() == {("reemplazada", "fuente_retirada")}
+    esc.reponer_fuente(V, l.doc, **FIRMA)
+    assert estados() == {("vigente", None)}
 
 
 def test_lo_revelado_se_ve_mientras_quede_una_fuente(mundo):  # noqa: F811
