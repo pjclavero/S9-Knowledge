@@ -187,3 +187,34 @@ def test_la_baja_cancela_los_trabajos_del_documento_y_espera_al_que_esta_en_marc
     assert d.confirmar_baja(V, doc, autor="ana", motivo="retirado")["estado"] == "baja"
     assert esc.retiradas and cola.trabajo(pendiente)["estado"] == "cancelado"
     assert cola.progreso(pendiente).issues[-1].code == "cancelado_por_baja"
+
+
+def test_un_documento_que_vuelve_durante_la_baja_se_trata_como_regreso(entorno):
+    """El hueco entre la retirada y la marca de baja está cerrado: mientras se retira, el inventario está
+    bloqueado; si el documento vuelve justo entonces, el lector lo ve después como regreso de una baja
+    (`reponer_fuente`, revisión nueva y trabajo nuevo), nunca como un «reaparecido» retirado y sin procesar."""
+    import threading
+    raiz, cola, lector, doc, guardado = entorno
+    hilos = []
+
+    class Escritor(EscritorDoble):
+        repuestas = []
+
+        def retirar_fuente(self, vault_id, document_id, *, autor, motivo):
+            (raiz / V / "a.md").write_bytes(guardado)
+            os.utime(raiz / V / "a.md", (VIEJO, VIEJO))
+            h = threading.Thread(target=lambda: (lector.pasada(), lector.pasada()))
+            h.start()
+            hilos.append(h)
+            h.join(0.5)                  # sin bloqueo, el lector haría aquí sus dos pasadas
+            return super().retirar_fuente(vault_id, document_id, autor=autor, motivo=motivo)
+
+        def reponer_fuente(self, vault_id, document_id, *, autor, motivo):
+            self.repuestas.append(document_id)
+    esc = lector.escritor = Escritor()
+    assert Decisiones(lector, cola, esc).confirmar_baja(V, doc, autor="ana", motivo="retirado")["estado"] == "baja"
+    hilos[0].join(60)
+    lector.pasada(), lector.pasada()
+    f = lector.documentos(V)["a.md"]
+    assert (f["estado"], f["revision"], Escritor.repuestas) == ("vigente", 2, [doc])
+    assert any(t["document_id"] == doc and t["revision"] == 2 and t["estado"] == "pendiente" for t in cola.trabajos())

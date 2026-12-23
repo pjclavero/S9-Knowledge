@@ -49,7 +49,7 @@ class Mundo(EscritorDoble):
         for c in chunks.values():
             e = self.doc.setdefault((c.vault_id, c.document_id), {"revision": 0})
             if c.document_revision >= e["revision"]:            # una revisión anterior no pisa a una posterior
-                e.update(hash=c.source_hash, revision=c.document_revision, ruta=c.vault_path, retirado=False)
+                e.update(hash=c.source_hash, revision=c.document_revision, ruta=c.source_ref.vault_path, retirado=False)
         if self.morir_proxima == "despues":
             self.morir_proxima = None
             raise Muerte

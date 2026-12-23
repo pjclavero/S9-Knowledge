@@ -122,25 +122,33 @@ class Decisiones:
         if en_disco != "ausente":
             raise ConfiguracionInvalida("no se confirma la baja: " + ("el documento sigue en su ruta"
                                         if en_disco == "presente" else "la bóveda no está disponible"))
-        # Ningún trabajo del documento publica después de la retirada (lo devolvería al grafo): la retirada se
-        # hace con la cola bloqueada y solo si ningún trabajo del documento está en marcha; después, los
-        # pendientes se cancelan en la misma transacción.
+        # Una sola operación, con los dos bloqueos en el mismo orden que el lector (inventario y después cola):
+        # - inventario bloqueado: el lector no puede ver volver el documento entre la retirada y la marca de baja
+        #   (si vuelve, lo verá después como regreso de una baja: `reponer_fuente` y trabajo nuevo);
+        # - cola bloqueada y sin trabajos del documento en marcha: ninguno publica después de la retirada, y los
+        #   pendientes se cancelan junto con ella.
+        # Si algo falla, no queda nada a medias: ni marca de baja ni cancelaciones.
+        def retirar():
+            return self.escritor.retirar_fuente(vault_id, document_id, autor=autor, motivo=motivo)
         try:
-            hecho, recibo = (self.cola.baja_documento(vault_id, document_id, lambda: self.escritor.retirar_fuente(
-                vault_id, document_id, autor=autor, motivo=motivo)) if self.cola is not None else
-                (True, self.escritor.retirar_fuente(vault_id, document_id, autor=autor, motivo=motivo)))
+            with self.lector._con() as c:
+                c.execute("BEGIN IMMEDIATE")
+                if not self._marcar(c, vault_id, document_id, "baja"):
+                    raise ConfiguracionInvalida("no se confirma la baja: el documento ya no está desaparecido")
+                hecho, recibo = (self.cola.baja_documento(vault_id, document_id, retirar) if self.cola is not None
+                                 else (True, retirar()))
+                if not hecho:
+                    raise ConfiguracionInvalida("no se confirma la baja: hay un trabajo del documento en marcha; "
+                                                "repítela cuando termine (no se ha tocado nada)")
+                self._anotar(autor, "confirmar_baja", document_id, motivo, "hecho", c=c, vault_id=vault_id,
+                             ruta=d["ruta"], recibo=str(getattr(recibo, "receipt_id", recibo)))
+        except ConfiguracionInvalida:
+            raise
         except Exception as exc:
             # La baja no se marca: el conocimiento sigue publicado y la decisión sigue pendiente.
             self._anotar(autor, "confirmar_baja", document_id, motivo, "error", vault_id=vault_id,
                          ruta=d["ruta"], error=type(exc).__name__)
             raise
-        if not hecho:
-            raise ConfiguracionInvalida("no se confirma la baja: hay un trabajo del documento en marcha; "
-                                        "repítela cuando termine (no se ha tocado nada)")
-        with self.lector._con() as c:
-            self._marcar(c, vault_id, document_id, "baja")
-            self._anotar(autor, "confirmar_baja", document_id, motivo, "hecho", c=c, vault_id=vault_id,
-                         ruta=d["ruta"], recibo=str(getattr(recibo, "receipt_id", recibo)))
         return {"document_id": document_id, "estado": "baja"}
 
     def conservar(self, vault_id: str, document_id: str, *, autor: str, motivo: str) -> dict[str, Any]:

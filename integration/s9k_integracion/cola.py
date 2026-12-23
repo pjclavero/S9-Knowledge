@@ -563,9 +563,10 @@ class Cola:
             continuation_of=t["continuacion_de"], documents_detected=1, documents_completed=completos,
             documents=docs, chunks_total=total, chunks_processed=n_hechos, chunks_pending=pendientes,
             chunks_failed=n_fall, deadline_seconds=PLAZO_POR_TRABAJO_S, issues=incid,
+            # Sin versión de fragmentación (aún no se leyó: pendiente o cancelado antes de empezar) no hay checkpoint.
             checkpoints=[Checkpoint(document_id=t["document_id"], source_hash=t["source_hash"],
                                     chunking_version=t["chunking_version"], completed_chunk_ids=sorted(hechos))]
-            if t["document_id"] else [],
+            if t["document_id"] and t["chunking_version"] else [],
             wall_seconds=max(0.0, (t["terminado"] or self.reloj()) - (t["iniciado"] or t["creado"])),
             started_at=_iso(t["iniciado"]), updated_at=_iso(t["actualizado"]), finished_at=_iso(t["terminado"]),
             **cont)
