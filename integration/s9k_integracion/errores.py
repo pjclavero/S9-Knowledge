@@ -99,6 +99,12 @@ class CosteAgotado(ErrorIntegracion):
     codigo = "coste_agotado"
 
 
+class RecursosInsuficientes(ConfiguracionInvalida):
+    """La guarda de recursos del servidor de IA no admite ahora empezar: no se escribe nada."""
+
+    codigo = "recursos_insuficientes"
+
+
 class ParadaFinal(BaseException):
     """Modo de carga única: parada definitiva sin reintentos (lo completado queda guardado).
 

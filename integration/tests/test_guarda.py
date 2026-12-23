@@ -5,6 +5,7 @@ la fase de Stanza o la LLM. Se suma a la señal del vigilante: no la sustituye."
 from __future__ import annotations
 
 import json
+import sys
 import time
 from types import SimpleNamespace
 
@@ -172,3 +173,35 @@ def test_un_corte_de_ollama_a_mitad_pausa_y_no_pierde_ni_falla_nada(ollama, tmp_
     assert rc == 0 and resumen["estado_trabajo"] == "completo" and pausas == [60.0]
     assert all(f["outcome"] != "fallido" for f in resumen["fases"])
     assert {x["estado"] for x in llamadas} == {"enviada"} and len(ollama.peticiones) == len(llamadas) + 1
+
+
+# ------------------------------------------------- keep_alive condicionado a la guarda (PR #335)
+_GUARDA_VERDE = f"{sys.executable} -c 'raise SystemExit(0)'"
+_GUARDA_ROJO = f"{sys.executable} -c 'raise SystemExit(1)'"
+
+
+def test_keep_alive_segun_la_guarda(monkeypatch):
+    from s9k_integracion.comprobacion import keep_alive_y_guarda
+    from s9k_integracion.errores import RecursosInsuficientes
+    monkeypatch.delenv("S9K_IA_GUARDA_CMD", raising=False)
+    assert keep_alive_y_guarda("30m") == ("5m", "sin_guarda")          # sin señal: recortado
+    assert keep_alive_y_guarda("2m") == ("2m", "sin_guarda")           # lo corto se respeta
+    monkeypatch.setenv("S9K_IA_GUARDA_CMD", _GUARDA_VERDE)
+    assert keep_alive_y_guarda("30m") == ("30m", "guarda_en_verde")
+    for orden in (_GUARDA_ROJO, "/no/existe/guarda"):
+        monkeypatch.setenv("S9K_IA_GUARDA_CMD", orden)
+        with pytest.raises(RecursosInsuficientes):
+            keep_alive_y_guarda("30m")
+
+
+def test_con_la_guarda_en_rojo_la_comprobacion_real_no_escribe_nada(tmp_path, monkeypatch):
+    from s9k_integracion import comprobacion
+    from s9k_integracion.errores import RecursosInsuficientes
+    monkeypatch.setenv("S9K_IA_GUARDA_CMD", _GUARDA_ROJO)
+    monkeypatch.setenv("S9K_KEEP_ALIVE", "45m")
+    doc = tmp_path / "a.txt"
+    doc.write_text("Ana vive en Bruma.", encoding="utf-8")
+    with pytest.raises(RecursosInsuficientes):
+        comprobacion._main(["--boveda", "boveda-a", "--documento", f"a.txt={doc}", "--presupuesto-s", "10",
+                            "--resultados", str(tmp_path / "r")])
+    assert not (tmp_path / "r").exists()
