@@ -1,4 +1,6 @@
 # Dependencias directas de integration/ (Equipo B, B02.4).
+# Herramientas de sistema (no son de pip): integration/requisitos-sistema.txt. pdftotext (poppler-utils) es
+# obligatorio: sin él la lectura de PDF se niega con un error claro.
 # Las compartidas con el motor usan EXACTAMENTE la versión de engine/requirements.txt (lock de A).
 --extra-index-url https://download.pytorch.org/whl/cpu
 torch==2.15.0+cpu

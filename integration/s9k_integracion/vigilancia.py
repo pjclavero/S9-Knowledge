@@ -220,29 +220,6 @@ def exigir_guarda(orden: str | None = None) -> None:
         raise GuardaDenegada(r["motivo"])
 
 
-def _avisar(texto: str) -> None:
-    print(texto, file=sys.stderr, flush=True)
-
-
-def esperar_guarda(orden: str | None = None, *, intervalo_s: float | None = None,
-                   dormir: Callable[[float], None] | None = None) -> float:
-    """Antes de una petición generativa o de cargar Stanza: si la guarda deniega, se pausa (el progreso ya
-    guardado se conserva) y se vuelve a consultar cada `intervalo_s` hasta que permita. Devuelve la pausa (s)."""
-    intervalo = PAUSA_S if intervalo_s is None else intervalo_s
-    pausa, aviso = 0.0, None
-    while True:
-        r = consultar_guarda(_orden(orden))
-        if not r["configurada"] or r["permitido"]:
-            if aviso:
-                _avisar(f"guarda: reanudado tras {round(pausa)} s")
-            return pausa
-        if r["motivo"] != aviso:
-            _avisar(f"guarda: pausa ({r['motivo']})")
-            aviso = r["motivo"]
-        (dormir or time.sleep)(intervalo)
-        pausa += intervalo
-
-
 # ------------------------------------------------------------------ decisión
 @dataclass
 class Vigilancia:

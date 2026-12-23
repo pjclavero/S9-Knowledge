@@ -43,6 +43,7 @@ from s9k_contrato.comun import Etiqueta, NivelVisibilidad, PrivacyClass, compara
 from s9k_contrato.ids import ambito_raiz, prefijo_de, vault_de
 from s9k_contrato.motor import AlcanceConsulta, EntityCandidate, RetrievalRoute
 
+from .recursos import carga_pesada
 from .errores import AislamientoBoveda, ErrorIntegracion
 from .politica import admite
 
@@ -269,7 +270,8 @@ class BusquedaCandidatos:
                 nombre = clave_textual(part.candidatos[eid].preferred_label) in buscadas
                 anadir(eid, "textual", [RetrievalRoute.nombre_exacto if nombre else RetrievalRoute.alias], None)
         if consulta_semantica and self.embeddings is not None and len(out) < limit:
-            from sentence_transformers import util
+            with carga_pesada("embeddings", "búsqueda semántica", vigente=True):
+                from sentence_transformers import util          # importa torch: carga pesada
 
             corpus = self._vectores(part)[permitidas]          # el corpus se acota ANTES de buscar
             q = self._codificar([consulta_semantica], privacidad or PrivacyClass.reservado)

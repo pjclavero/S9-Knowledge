@@ -17,7 +17,7 @@ import pytest
 from s9k_contrato.comun import PrivacyClass
 from s9k_contrato.proveedores import FinishReason, GenerationRequest, ProviderConfig
 
-from s9k_integracion import fases, generacion
+from s9k_integracion import fases, generacion, recursos
 from s9k_integracion.errores import ParadaFinal
 from s9k_integracion.generacion import ConfigOllama, OllamaGenerativo
 from s9k_integracion.recursos import Coordinador
@@ -51,7 +51,7 @@ def _pedir(url):
 @pytest.fixture
 def unica(monkeypatch):
     monkeypatch.setenv("S9K_CARGA_UNICA", "1")
-    monkeypatch.setitem(generacion._PAUSA_GUARDA, "acumulada_s", 0.0)
+    recursos.reiniciar_proceso()
     pausas = []
     monkeypatch.setattr(generacion, "time", SimpleNamespace(sleep=pausas.append, monotonic=time.monotonic))
     return pausas
@@ -69,6 +69,7 @@ def test_sin_el_modelo_residente_y_util_no_se_envia_nada(ollama, unica, ps, moti
     with pytest.raises(ParadaFinal, match=motivo):
         _pedir(ollama.url)
     assert ollama.peticiones == [] and unica == []
+    recursos.reiniciar_proceso()                                   # la parada es definitiva: otro proceso
     ollama.ps = _ps()                                              # residente, mismo contexto, 30 min de vida
     assert _pedir(ollama.url).finish_reason == FinishReason.stop and len(ollama.peticiones) == 1
 
@@ -99,12 +100,15 @@ def test_guarda_emergencia_ambigua_y_ordinaria(ollama, unica, tmp_path, monkeypa
     with pytest.raises(ParadaFinal, match="guarda_emergencia"):
         _pedir(ollama.url)
     assert unica == [] and ollama.peticiones == []
+    with pytest.raises(ParadaFinal, match="parada_definitiva_previa"):   # la parada es para todo el proceso
+        _pedir(ollama.url)
+    recursos.reiniciar_proceso()                                   # otro proceso, relanzado con decisión expresa
     _guarda(tmp_path, monkeypatch, "DENEGADO motivos=sin_respuesta")
     with pytest.raises(ParadaFinal, match="guarda_ambigua_persistente"):
         _pedir(ollama.url)
     assert unica == [60.0] and ollama.peticiones == []           # una sola espera
     unica.clear()
-    generacion._PAUSA_GUARDA["acumulada_s"] = 0.0                  # el tope de 20 min es por proceso
+    recursos.reiniciar_proceso()                                   # el tope de 20 min es por proceso
     _guarda(tmp_path, monkeypatch, "DENEGADO motivos=prodguard")
     with pytest.raises(ParadaFinal, match="guarda_denegada_mas_de_20_min"):
         _pedir(ollama.url)
