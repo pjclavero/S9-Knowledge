@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Callable, Mapping, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol, TypeVar
 
 from s9k_contrato.comun import AmbitoRef, NivelVisibilidad
 from s9k_contrato.conocimiento import KnowledgeBatch
@@ -37,6 +37,8 @@ from .reclasificacion import NO_RECLASIFICABLE, InformeReclasificacion, guardar_
 from .revelaciones import Efecto, aplicar
 
 if TYPE_CHECKING:
+    from s9k_contrato.motor import CandidateLookup
+
     from ..lector_bovedas import DocumentoPublicado
 
 T = TypeVar("T")
@@ -164,6 +166,12 @@ class EscritorCanonico:
         """`lector_bovedas.LectorPublicado`: permite rehacer el inventario perdido con los mismos ids."""
         from ..lector_bovedas import DocumentoPublicado
         return [DocumentoPublicado(**d) for d in self._almacen.leer_con(vault_id, lambda tx: fuentes.publicados(Borrador(tx)))]
+
+    def crear_lookup(self, proveedores: Any = None) -> CandidateLookup:
+        """La búsqueda del motor sobre lo PUBLICADO, con los proveedores del worker (`ConjuntoProveedores`)."""
+        from .candidatas import CandidatasPublicadas
+        return CandidatasPublicadas(self._almacen, getattr(proveedores, "embeddings", None),
+                                    filtrar_privacidad=bool(getattr(proveedores, "externos_activos", False)))
 
     def cerrar(self) -> None:
         cerrar = getattr(self._almacen, "cerrar", None)

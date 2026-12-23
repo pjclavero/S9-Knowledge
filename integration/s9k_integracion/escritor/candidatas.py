@@ -105,8 +105,9 @@ class CandidatasPublicadas:
 # ----------------------------------------------------------------- del estado publicado a las candidatas
 def _cadena(b: Borrador, alcance: AlcanceConsulta | None) -> list[str]:
     """Ámbitos consultables, del más general al del lote, según el catálogo."""
-    if alcance is None:
-        return [ambito_raiz(b.vault_id)]
+    raiz = ambito_raiz(b.vault_id)
+    if alcance is None or (alcance.ambito_id == raiz and not alcance.cadena):
+        return [raiz]                                        # existe siempre: también antes de la primera publicación
     a = ambito_ref(b, alcance.ambito_id)
     if a is None or list(a.cadena) != list(alcance.cadena):
         raise NoAplicable(C.AISLAMIENTO_AMBITO, "el ámbito del alcance o su cadena no son los del catálogo", alcance.ambito_id)
