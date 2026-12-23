@@ -593,7 +593,10 @@ def resumen_lote(lote: dict, llamadas: list) -> dict:
             "aceptadas": sum(1 for c in lote["claims"] if c["decision"].get("auto_accepted")),
             "entidades_aceptadas": sum(1 for e in lote["entities"] if e["decision"].get("auto_accepted")),
             "procesados": len(lote["chunk_ids_processed"]),
-            "pendientes": len(lote["chunk_ids_pending"]), "fallidos": len(lote["chunk_ids_failed"])}
+            "pendientes": len(lote["chunk_ids_pending"]), "fallidos": len(lote["chunk_ids_failed"]),
+            # M6 (tercera revisión): procesados con la respuesta cortada (puede faltar conocimiento): aparte.
+            "cortados": len({i["chunk_id"] for i in lote["issues"] if i["code"] == "respuesta_cortada"}),
+            "filas_perdidas": sum(1 for i in lote["issues"] if i["code"] == "filas_perdidas")}
 
 
 def comprobar_analisis(analisis: dict, chunks_por_unidad: dict, config: ConfiguracionMotor) -> list[str]:
@@ -729,8 +732,10 @@ def _ejecutar(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, confi
     # N4: un documento al que no le alcanzó el presupuesto (fragmentos sin extraer o sin verificar) no es un par
     # completo; sus fragmentos procesados sí son medibles y se cuentan aparte.
     completos = [f for f in filas if all(v in f and "error" not in f[v] and "interrumpido" not in f[v]
-                                         and not f[v].get("agotado") for v in variantes)]
+                                         and not f[v].get("agotado") and not f[v].get("cortados")
+                                         for v in variantes)]
     medibles = {v: sum(f[v].get("procesados", 0) for f in filas if v in f) for v in variantes}
+    cortados = {v: sum(f[v].get("cortados", 0) for f in filas if v in f) for v in variantes}
     tot = {v: {k: sum(f[v][k] for f in completos) for k in ("llamadas", "tokens_entrada", "tokens_salida",
                                                             "segundos_inferencia", "aceptadas", "entidades_aceptadas")}
            for v in variantes}
@@ -739,7 +744,7 @@ def _ejecutar(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, confi
                for v in variantes}
     (a.salida / "resumen.json").write_text(json.dumps(
         {"documentos": filas, "pares_completos": len(completos), "totales_pares_completos": tot,
-         "fragmentos_procesados": medibles,
+         "fragmentos_procesados": medibles, "fragmentos_cortados": cortados,
          "tiempos_totales": tiempos, "pared_total_s": round(time.monotonic() - t_inicio, 1),
          "presupuesto": {"max_segundos": a.max_segundos, "max_tokens": a.max_tokens,
                          "usados_s": round(contador.s, 1), "usados_tokens": contador.tokens, "agotado": agotado},

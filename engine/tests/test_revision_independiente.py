@@ -240,7 +240,7 @@ def test_m3_homonimos_en_la_misma_frase_se_preguntan_distinguiendo_las_menciones
 
 
 # ------------------------------------------------------------------ M6
-def test_m6_una_fila_json_rota_deja_el_fragmento_pendiente_con_su_numero():
+def test_m6_una_fila_json_rota_se_quita_sola_y_se_cuenta():
     ok = respuesta_le([P(A), P(B), ("afirmacion", "sirvió a", {"s": A, "o": B, "f": F})])
     rota = ok.replace('{"entidad": "Bruno Sala", "entidad_": {"tipo": "persona"}}',
                       '{"entidad": "Bruno "Sala"", "entidad_": {"tipo": "persona"}}')
@@ -248,10 +248,11 @@ def test_m6_una_fila_json_rota_deja_el_fragmento_pendiente_con_su_numero():
     ch = fragmento("Aldo Ferro sirvió a Bruno Sala.")
     lote = ejecutar([ch], GeneradorFalso(lambda q: resultado(rota)), VerificadorFalso())
     sin_violaciones(lote, ch)
-    # Tercera revisión (M6): no es JSON completo: nunca «completo»; pendiente con el número de filas perdidas.
-    assert lote.chunk_ids_pending == [ch.chunk_id] and lote.outcome.value == "parcial"
-    assert any(i.code == "respuesta_incompleta" and i.retryable and "1 fila(s) perdida(s) de 3" in i.message_es
-               for i in lote.issues)
+    assert lote.chunk_ids_processed == [ch.chunk_id]
+    assert lote.metrics.discarded_by_reason.get("extraccion_malformada") == 1
+    assert [c.predicate.label_es for c in lote.claims] == ["sirvió a"]
+    # Tercera revisión (M6, regla definitiva): respuesta terminada: procesado, con la incidencia y su número.
+    assert any(i.code == "filas_perdidas" and "1 fila(s) rota(s)" in i.message_es for i in lote.issues)
 
 
 # ------------------------------------------------------------------ M8

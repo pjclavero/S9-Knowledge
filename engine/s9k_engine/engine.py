@@ -88,7 +88,9 @@ _MENSAJES = {
     "json_invalido": "La respuesta del modelo no es JSON válido; el fragmento no se da por procesado.",
     "contexto_excedido": "La petición no cabe en el contexto configurado; no se trunca: hay que subdividir el fragmento.",
     "plazo_agotado": "Plazo agotado: los fragmentos restantes quedan pendientes para una continuación.",
-    "respuesta_incompleta": "La respuesta de extracción no era JSON completo: el fragmento queda pendiente.",
+    "filas_perdidas": "Filas de la extracción con JSON roto en una respuesta terminada: se publican las demás.",
+    "respuesta_cortada": "Respuesta de extracción cortada (también tras el reintento): se publica lo recuperado y "
+                         "puede faltar conocimiento del fragmento.",
     "presupuesto_agotado": "Presupuesto de inferencia agotado: lo afectado queda pendiente para una continuación.",
     "fragmento_visual_no_soportado": "Fragmento sin texto: el motor textual no interpreta imágenes.",
     "stanza_no_disponible": "El análisis lingüístico (Stanza) no está disponible; el fragmento no se da por procesado.",
@@ -715,7 +717,12 @@ class _Ejecucion:
         return PuenteProveedor(self.ctx.providers.generation, ch.privacy,
                                max_context_tokens=self.ctx.settings.max_context_tokens,
                                max_output_tokens=self.ctx.settings.max_output_tokens, registro=self.reg,
-                               cache=self.m.respuestas, ambito=self.ambito)
+                               cache=self.m.respuestas, ambito=self.ambito, cabe_reintento=self.cabe_reintento)
+
+    def cabe_reintento(self, segundos: float) -> bool:
+        """M6: otro intento de extracción (hasta el doble de salida) cabe si deja el margen y la reserva de
+        verificación del fragmento."""
+        return self.restante() > self.m.config.margen_plazo_s + 2 * segundos + self.m.config.reserva_verificacion_s
 
     def pasada(self, etapa: str, ch: SourceChunk, contexto: str | None):
         antes, malformadas = self.reg.reutilizadas, self.reg.malformadas
@@ -827,13 +834,16 @@ class _Ejecucion:
             self.fallar(ch, pe.fallo.value, "pasada ER" + (f": {pe.detalle}" if pe.detalle else ""),
                         pe.fallo in _REINTENTABLES)
             return None
+        # M6 (tercera revisión, regla definitiva): las filas recuperadas siguen el camino normal (misma verificación).
+        self.diag["reintentos_extraccion"] = self.diag.get("reintentos_extraccion", 0) + pe.reintentos
         if pe.perdidas:
-            # M6 (tercera revisión): la respuesta no era JSON completo y se perdieron filas: nunca «completo». El
-            # fragmento queda pendiente (reintentable) con el número de filas perdidas; la respuesta no se reproduce.
-            self.incidencia("respuesta_incompleta", Severidad.aviso, ch,
-                            f"{pe.perdidas} fila(s) perdida(s) de {pe.perdidas + len(pe.extracciones)}", retryable=True)
-            self.pendientes.append(ch.chunk_id)
-            return None
+            # Respuesta terminada (la lista se cierra) con filas rotas: se publican las buenas, sin reintento.
+            self.incidencia("filas_perdidas", Severidad.aviso, ch, f"{pe.perdidas} fila(s) rota(s)")
+        if pe.cortadas:
+            # Siguió cortada tras el reintento (o no cabía): puede faltar conocimiento del fragmento.
+            self.incidencia("respuesta_cortada", Severidad.aviso, ch,
+                            f"{pe.recuperadas_de_cortadas} fila(s) recuperada(s); puede faltar conocimiento",
+                            retryable=True)
         descartes_e = Counter()
         pe.extracciones = self.normalizar_listas(ch, pe.extracciones, descartes_e)
         hechos = []

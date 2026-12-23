@@ -70,9 +70,14 @@ class RegistroLlamadas:
     segundos: float = 0.0
     reutilizadas: int = 0          # respuestas tomadas de la caché (sin llamada)
     malformadas: int = 0           # elementos quitados de una respuesta por no tener la forma esperada
-    #: Tercera revisión (M6): filas perdidas por una respuesta que no es JSON completo (cortada, con fin=stop o
-    #: length, o con filas rotas). Nunca es «completo»: el fragmento queda pendiente con su número.
+    #: M6 (tercera revisión, regla definitiva): filas rotas en una respuesta terminada (la lista se cierra): las
+    #: buenas se publican y estas se cuentan.
     perdidas: int = 0
+    #: Respuestas que siguieron cortadas tras el reintento y filas recuperadas de ellas.
+    cortadas: int = 0
+    recuperadas_de_cortadas: int = 0
+    #: Reintentos reales de extracción (como mucho uno por petición).
+    reintentos: int = 0
 
     def uso(self) -> Usage:
         u = Usage()
@@ -154,8 +159,12 @@ class PuenteProveedor(BaseLanguageModel):
     def __init__(self, generacion: GenerativeModel, privacidad: PrivacyClass, *,
                  max_context_tokens: int, max_output_tokens: int,
                  registro: RegistroLlamadas | None = None,
-                 cache: CacheRespuestas | None = None, ambito: tuple = ()):
+                 cache: CacheRespuestas | None = None, ambito: tuple = (),
+                 cabe_reintento=None):
         super().__init__()
+        #: M6: `cabe_reintento(segundos_del_intento) -> bool`: si queda plazo y presupuesto para otro intento.
+        #: Sin él, no se reintenta.
+        self.cabe_reintento = cabe_reintento
         self._gen = generacion
         self._privacidad = privacidad
         self._max_ctx = max_context_tokens
@@ -196,6 +205,42 @@ class PuenteProveedor(BaseLanguageModel):
                                     f"~{estimado} tokens de entrada + {self._max_out} de salida > {self._max_ctx}")
         req = GenerationRequest(system=system, prompt=prompt, json_schema=json_schema,
                                 max_tokens=self._max_out, temperature=0, privacy=self._privacidad)
+        res, reutilizada, dur = self._llamar(req)
+        a = self._evaluar(req, res, reutilizada)
+        if a["estado"] in ("cortada", "sin_filas") and self.cabe_reintento is not None and self.cabe_reintento(dur):
+            # M6 (regla definitiva): UN reintento real, si cabe en el plazo. Cortada: con más `num_predict` si hay
+            # margen de contexto (sin tocar el prompt); si no hay margen, no se reintenta. Sin filas: la misma petición.
+            margen = self._max_ctx - estimado
+            nuevo = min(2 * req.max_tokens, margen) if a["estado"] == "cortada" else req.max_tokens
+            if a["estado"] == "sin_filas" or nuevo > req.max_tokens:
+                req2 = req.model_copy(update={"max_tokens": nuevo})
+                try:
+                    res2, reut2, _ = self._llamar(req2)
+                except RespuestaNoValida as e:
+                    if e.codigo == "presupuesto_agotado":
+                        raise                      # pendiente, no fallido (lo decide el motor)
+                    res2 = None
+                if res2 is not None:
+                    self.registro.reintentos += 1
+                    b2 = self._evaluar(req2, res2, reut2)
+                    if b2["estado"] in ("integra", "filas_perdidas") or b2["recuperadas"] >= a["recuperadas"]:
+                        a = b2
+        if a["estado"] == "sin_filas":
+            raise RespuestaNoValida(MotivoFallo.respuesta_truncada if a["cortada"] else MotivoFallo.json_invalido,
+                                    ("finish_reason=length" if a["cortada"] else "JSON incompleto")
+                                    + ", ninguna fila recuperable")
+        if a["estado"] == "vacia":
+            raise RespuestaNoValida(MotivoFallo.salida_vacia, "texto vacío con finish_reason=stop")
+        if a["estado"] == "filas_perdidas":
+            self.registro.perdidas += a["perdidas"]
+            self.registro.malformadas += a["perdidas"]       # también en el recuento de descartes
+        elif a["estado"] == "cortada":
+            self.registro.cortadas += 1
+            self.registro.recuperadas_de_cortadas += a["recuperadas"]
+        self.registro.malformadas += a["malformadas"]
+        return a["texto"]
+
+    def _llamar(self, req: GenerationRequest) -> tuple[GenerationResult, bool, float]:
         t = time.monotonic()
         try:
             res, reutilizada, k = generar_con_cache(self._gen, req, self.cache, self.ambito)
@@ -204,7 +249,8 @@ class PuenteProveedor(BaseLanguageModel):
             raise RespuestaNoValida(MotivoFallo.error_proveedor, type(e).__name__,
                                     getattr(e, "codigo", None) or getattr(e, "code", None)) from e
         finally:
-            self.registro.segundos += time.monotonic() - t
+            dur = time.monotonic() - t
+            self.registro.segundos += dur
         self.ultima = (req, reutilizada)
         if reutilizada:
             self.registro.reutilizadas += 1
@@ -215,25 +261,36 @@ class PuenteProveedor(BaseLanguageModel):
         if res.finish_reason == FinishReason.error:
             self.invalidar(req, reutilizada)
             raise RespuestaNoValida(MotivoFallo.error_proveedor, "finish_reason=error")
+        return res, reutilizada, (res.usage.inference_seconds or dur)
+
+    def _evaluar(self, req: GenerationRequest, res: GenerationResult, reutilizada: bool) -> dict:
+        """Estado de una respuesta (M6, regla definitiva):
+        - «integra»: JSON completo y terminada (fin=stop);
+        - «filas_perdidas»: terminada y la lista se cierra, pero con filas rotas: las buenas valen;
+        - «cortada»: fin=length o final sin cerrar, con alguna fila recuperada;
+        - «sin_filas»: ninguna fila recuperable; «vacia»: texto vacío con fin=stop.
+        Una respuesta cortada o sin filas no entra en la caché ni se reproduce al relanzar."""
         cortada = res.finish_reason == FinishReason.length
         if not res.text.strip():
+            estado = "sin_filas" if cortada else "vacia"
             self.invalidar(req, reutilizada)
-            raise (RespuestaNoValida(MotivoFallo.respuesta_truncada, "finish_reason=length") if cortada else
-                   RespuestaNoValida(MotivoFallo.salida_vacia, "texto vacío con finish_reason=stop"))
-        texto, n, perdidas, recuperadas = analizar_salida(res.text)
-        if cortada:
-            perdidas = max(perdidas, 1)        # cortada por longitud: algo se perdió, aunque cierre el JSON
-        if perdidas:
-            # M6 (tercera revisión): no es JSON completo. Sin ninguna fila recuperada, fallido (reintentable); con
-            # alguna, el fragmento queda pendiente con el número de filas perdidas. Nunca se guarda ni se reproduce.
+            return {"estado": estado, "cortada": cortada, "texto": "", "malformadas": 0, "perdidas": 0,
+                    "recuperadas": 0}
+        texto, n, perdidas, recuperadas, cerrada = analizar_salida(res.text)
+        cortada = cortada or not cerrada
+        if not recuperadas and (perdidas or cortada):
+            estado = "sin_filas"
+        elif cortada:
+            estado = "cortada"
+        elif perdidas:
+            estado = "filas_perdidas"
+        else:
+            estado = "integra"
+        if estado in ("sin_filas", "cortada"):
             self.invalidar(req, reutilizada)
-            if not recuperadas:
-                raise RespuestaNoValida(MotivoFallo.respuesta_truncada if cortada else MotivoFallo.json_invalido,
-                                        ("finish_reason=length" if cortada else "JSON incompleto")
-                                        + ", ninguna fila recuperable")
-            self.registro.perdidas += perdidas
-        self.registro.malformadas += n
-        return texto
+            self.por_confirmar = [(k, r) for k, r in self.por_confirmar if r is not res]
+        return {"estado": estado, "cortada": cortada, "texto": texto, "malformadas": n, "perdidas": perdidas,
+                "recuperadas": recuperadas}
 
     def invalidar(self, req: GenerationRequest, reutilizada: bool) -> None:
         """La respuesta a `req` no es definitiva: ni a la caché ni a la reproducción del ejecutor."""
@@ -247,22 +304,28 @@ _BLOQUE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.S)
 
 
 def sanear_salida(texto: str) -> tuple[str, int]:
-    t, n, perdidas, _ = analizar_salida(texto)
+    t, n, perdidas, _, _ = analizar_salida(texto)
     return t, n + perdidas
 
 
-def analizar_salida(texto: str) -> tuple[str, int, int, int]:
-    """(texto saneado, elementos malformados quitados, filas perdidas por JSON incompleto, filas recuperadas)."""
+#: Final de una respuesta terminada: la lista de extracciones se cierra (con su objeto y su bloque, si los hay).
+_FINAL_CERRADO = re.compile(r"\]\s*\}?\s*(?:```)?\s*$")
+
+
+def analizar_salida(texto: str) -> tuple[str, int, int, int, bool]:
+    """(texto saneado, elementos malformados quitados, filas rotas, filas recuperadas, lista cerrada)."""
     t, n, perdidas = _sanear(texto)
     m = _BLOQUE.search(t)
     try:
         datos = json.loads(m.group(1) if m else t)
         lista = datos.get(lx_data.EXTRACTIONS_KEY) if isinstance(datos, dict) else datos
         recuperadas = len(lista) if isinstance(lista, list) else 0
+        entera = perdidas == 0
     except ValueError:
-        recuperadas = 0
+        recuperadas, entera = 0, False
         perdidas = max(perdidas, 1)
-    return t, n, perdidas, recuperadas
+    cerrada = entera or bool(_FINAL_CERRADO.search(texto))
+    return t, n, perdidas, recuperadas, cerrada
 
 
 def _sanear(texto: str) -> tuple[str, int, int]:
@@ -480,7 +543,12 @@ class ResultadoPasada:
     detalle: str = ""
     llamadas: int = 0
     codigo: str | None = None
-    perdidas: int = 0               # filas perdidas por JSON incompleto (M6, tercera revisión)
+    # M6 (tercera revisión): filas rotas de una respuesta terminada; respuestas que siguieron cortadas, filas
+    # recuperadas de ellas y reintentos reales.
+    perdidas: int = 0
+    cortadas: int = 0
+    recuperadas_de_cortadas: int = 0
+    reintentos: int = 0
 
     @property
     def ok(self) -> bool:
@@ -523,7 +591,8 @@ def ejecutar_pasada(etapa: str, texto: str, puente: PuenteProveedor, *,
     """Una invocación especializada de `lx.extract` (E o R). El contexto lo inserta
     el puente tras los ejemplos (prefijo estable para la caché de Ollama)."""
     antes = len(puente.registro.resultados) + puente.registro.fallos
-    perdidas_antes = puente.registro.perdidas
+    reg = puente.registro
+    antes_m6 = (reg.perdidas, reg.cortadas, reg.recuperadas_de_cortadas, reg.reintentos)
     r = ResultadoPasada(etapa)
     puente.contexto, puente.ancla, puente.por_confirmar = contexto, prefijo_fijo(etapa, puente.requires_fence_output, version), []
     try:
@@ -544,9 +613,7 @@ def ejecutar_pasada(etapa: str, texto: str, puente: PuenteProveedor, *,
             show_progress=False,
         )
         r.extracciones = list(doc.extractions or [])
-        r.perdidas = puente.registro.perdidas - perdidas_antes
-        if not r.perdidas:
-            puente.confirmar()
+        puente.confirmar()
     except RespuestaNoValida as e:
         r.fallo, r.detalle, r.codigo = e.motivo, str(e), e.codigo
     except (ResolverParsingError, lx_exc.FormatError, lx_exc.InferenceOutputError) as e:
@@ -555,6 +622,9 @@ def ejecutar_pasada(etapa: str, texto: str, puente: PuenteProveedor, *,
             puente.invalidar(*puente.ultima)      # M6: no se reproduce al relanzar
     except lx_exc.LangExtractError as e:
         r.fallo, r.detalle = MotivoFallo.error_proveedor, type(e).__name__
+    r.perdidas, r.cortadas, r.recuperadas_de_cortadas, r.reintentos = (
+        reg.perdidas - antes_m6[0], reg.cortadas - antes_m6[1], reg.recuperadas_de_cortadas - antes_m6[2],
+        reg.reintentos - antes_m6[3])
     puente.contexto = puente.ancla = None
     puente.por_confirmar = []
     r.llamadas = len(puente.registro.resultados) + puente.registro.fallos - antes

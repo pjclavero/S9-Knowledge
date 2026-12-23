@@ -360,29 +360,48 @@ def test_denominacion_sin_forma_de_alias_no_publica_un_hecho_autoaceptado():
         assert lote.claims and not any(c.decision.auto_accepted for c in lote.claims), pred
 
 
-# ------------------------------------------------------------------ M6
-def test_m6_respuesta_incompleta_nunca_es_completo_sin_hechos():
-    """Cortada (fin=stop o length) o con filas rotas: sin filas recuperables, fallido reintentable; con alguna,
-    pendiente con el número de filas perdidas. `completo_sin_hechos` solo con una respuesta íntegra y vacía."""
+# ------------------------------------------------------------------ M6 (regla definitiva)
+def test_m6_rota_cortada_o_sin_filas_cada_una_con_su_regla():
+    """Fila rota en respuesta terminada: se publican las buenas, sin reintento. Cortada (length o sin cerrar): UN
+    reintento con más salida; si sigue cortada, procesado con `respuesta_cortada` y lo recuperado, verificado igual.
+    Sin filas: un reintento real y fallido. `completo_sin_hechos` solo con respuesta íntegra y vacía."""
     from s9k_contrato.proveedores import FinishReason
     t = "Aldo Ferro sirvió a Bruno Sala."
     R = respuesta_le([P(A), P("Bruno Sala"), ("afirmacion", "sirvió a", {"s": A, "o": "Bruno Sala", "f": F})])
-    casos = [(R[:-60], FinishReason.stop, "pendiente"), (R[:-60], FinishReason.length, "pendiente"),
-             (R, FinishReason.length, "pendiente"), (R[:25], FinishReason.stop, "fallido"),
-             (R[:25], FinishReason.length, "fallido"), (respuesta_le([]), FinishReason.stop, "vacio")]
-    for texto, fin, esperado in casos:
-        ch = fragmento(t)
-        lote = ejecutar([ch], GeneradorFalso(lambda q, x=texto, f=fin: resultado(x, f)), VerificadorFalso())
+    rota = R.replace('"entidad": "Bruno Sala"', '"entidad": "Bruno "Sala"')
+
+    def lanzar(respuestas):
+        """`respuestas`: lista de (texto, fin) por intento; la última se repite."""
+        ch, pedidas = fragmento(t), []
+
+        def gen(q):
+            pedidas.append(q)
+            x, f = respuestas[min(len(pedidas), len(respuestas)) - 1]
+            return resultado(x, f)
+        lote = ejecutar([ch], GeneradorFalso(gen), VerificadorFalso(identidad=lambda e: "misma"))
         sin_violaciones(lote, ch)
-        caso = (texto[-30:], fin)
-        if esperado == "vacio":
-            assert lote.outcome.value == "completo_sin_hechos" and lote.chunk_ids_processed == [ch.chunk_id], caso
-            continue
-        assert lote.outcome.value == "parcial" and not lote.chunk_ids_processed, caso
-        if esperado == "pendiente":
-            assert lote.chunk_ids_pending == [ch.chunk_id], caso
-            assert any(i.code == "respuesta_incompleta" and i.retryable and "perdida" in i.message_es
-                       for i in lote.issues), caso
-        else:
-            assert lote.chunk_ids_failed == [ch.chunk_id], caso
-            assert any(i.retryable and i.code in ("respuesta_truncada", "json_invalido") for i in lote.issues), caso
+        return ch, lote, pedidas, {i.code: i for i in lote.issues}
+
+    # Fila rota, lista cerrada: procesado, publica lo bueno, un solo intento.
+    ch, lote, pedidas, inc = lanzar([(rota, FinishReason.stop)])
+    assert lote.chunk_ids_processed == [ch.chunk_id] and len(pedidas) == 1 and "filas_perdidas" in inc
+    assert [c.predicate.label_es for c in lote.claims] == ["sirvió a"]
+    assert any(c.decision.auto_accepted for c in lote.claims)        # pasó la misma verificación
+    # Cortada (sin cerrar con fin=stop, o fin=length): un reintento con más salida; sigue cortada → procesado.
+    for texto, fin in ((R[:-60], FinishReason.stop), (R[:-60], FinishReason.length), (R, FinishReason.length)):
+        ch, lote, pedidas, inc = lanzar([(texto, fin)])
+        assert len(pedidas) == 2 and pedidas[1].max_tokens > pedidas[0].max_tokens, (texto[-20:], fin)
+        assert lote.chunk_ids_processed == [ch.chunk_id] and "respuesta_cortada" in inc, (texto[-20:], fin)
+        assert "recuperada" in inc["respuesta_cortada"].message_es and "faltar" in inc["respuesta_cortada"].message_es
+        assert lote.outcome.value != "completo_sin_hechos" or not lote.claims
+    # El reintento llega entero: sin incidencia, publica todo.
+    ch, lote, pedidas, inc = lanzar([(R[:-60], FinishReason.length), (R, FinishReason.stop)])
+    assert len(pedidas) == 2 and "respuesta_cortada" not in inc and lote.outcome.value == "completo"
+    # Sin ninguna fila: un reintento real (dos peticiones, no más) y fallido.
+    for fin in (FinishReason.stop, FinishReason.length):
+        ch, lote, pedidas, inc = lanzar([(R[:25], fin)])
+        assert len(pedidas) == 2 and lote.chunk_ids_failed == [ch.chunk_id], fin
+        assert {"respuesta_truncada", "json_invalido"} & set(inc), fin
+    # Íntegra y vacía: completo_sin_hechos.
+    ch, lote, pedidas, inc = lanzar([(respuesta_le([]), FinishReason.stop)])
+    assert lote.outcome.value == "completo_sin_hechos" and len(pedidas) == 1
