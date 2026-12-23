@@ -181,5 +181,8 @@ class _Vacio:
     def buscar(self, etiqueta, campo, valores):
         return []
 
+    def listar(self, etiqueta):
+        return []
+
 
 __all__ = ["Almacen", "EscritorCanonico", "Transaccion"]

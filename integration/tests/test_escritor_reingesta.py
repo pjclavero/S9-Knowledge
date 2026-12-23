@@ -40,8 +40,9 @@ def lote_cuervo(nombre="cuervo", nivel="partida", alias="el Pájaro", lugar=Fals
     e, f, g = l.frase(f"El Cuervo, {alias}, roba monedas"), l.frase("El Cuervo teme al mar"), l.frase("El Cuervo fue a la boda en Bruma en 1204")
     c = l.entidad("El Cuervo", e, f, g, alias=[(alias, [e])], description_es="Un ladrón", description_evidence_ids=[e])
     boda = l.entidad("la boda", g, is_event=True)
-    l.afirma(c, "roba", "monedas", e, clave=f"{nombre}-roba")
-    l.afirma(c, "teme", "al mar", f, clave=f"{nombre}-teme")
+    roba = l.afirma(c, "roba", "monedas", e, clave=f"{nombre}-roba")
+    teme = l.afirma(c, "teme", "al mar", f, clave=f"{nombre}-teme")
+    l.contras.append({"contradiction_id": derive_id("ctr", V, nombre), "claim_ids": [roba, teme], "kind": "incompatibles", "note_es": "x"})
     va = l.afirma(c, "va_a", boda, g, clave=f"{nombre}-va")
     l.afirma(c, "huye", "lejos", g, clave=f"{nombre}-huye", valid_time={
         "precision": "relativa", "relation": "despues", "relative_to_id": va, "original_text": "tras la boda"})
@@ -181,7 +182,8 @@ def en_palabras(esc, ctx):  # noqa: F811
             "nombres": sorted((nombre(t), x, p, citas(e)) for _, t, x, p, e in v[M.NOMBRE]),
             "descripciones": sorted((x, nombre(t), citas(e)) for _, x, t, e in v[M.DESCRIPCION]),
             "eventos": sorted((nombre(t), nombre(l) if l else "", x or "", citas(e)) for _, t, l, x, e in v[M.EVENTO]),
-            "participa": sorted(nombre(i) or "" for _, i, _ in v[M.PARTICIPACION]),
+            "participa": sorted((nombre(i) or "", citas(e)) for _, i, _, e in v[M.PARTICIPACION]),
+            "contradicciones": sorted((len(a), citas(e)) for _, a, e in v[M.CONTRADICCION]),
             "afirmaciones": sorted((nombre(r["sujeto_id"]) or "", r["predicado_codigo"], r["polaridad"], x, r["nivel"], citas(e))
                                    for i, x, _, e in v[M.AFIRMACION] for r in [b.nodo(M.AFIRMACION, i)]),
             "equivalencias": sorted(sorted(nombre(i) or "" for i in e) for _, e, _ in v[M.EQUIVALENCIA]),
@@ -354,6 +356,47 @@ def test_quien_dirige_otra_partida_no_recibe_avisos_de_esta(esc):  # noqa: F811
     publicar(esc, l)
     assert nodos(esc, M.AVISO)
     assert leer(esc, lambda b: [bool(_vista(b, clasificador(b, a), esc.almacen.volcado(V))["avisos"]) for a in (P1, P2)]) == [True, False]
+
+
+def test_un_participante_se_ve_si_se_ve_la_fuente_que_lo_coloca_en_el_evento(mundo):
+    """El evento y la afirmación son conocidos; que alguien estuvo allí solo lo dice una fuente secreta."""
+    publicar(mundo, _con_testigo("conocido", "partida", participa=False))
+    antes = vistas(mundo)
+    assert antes["bruno"][M.PARTICIPACION] and antes["bruno"][M.CONTRADICCION]
+    publicar(mundo, _con_testigo("delator", "secreto"))
+    despues = vistas(mundo)
+    dora = [p for p in despues["clasifica"][M.PARTICIPACION] if p[1] == DORA]
+    assert len(dora) == 1 and all(despues[q] == antes[q] for q in ("ana", "bruno", "hermana"))
+    publicar(mundo, _con_testigo("testigo", "partida"))                              # y ahora también una que sí ven
+    suya, = [p for p in vistas(mundo)["bruno"][M.PARTICIPACION] if p[1] == DORA]
+    todas, = [p for p in vistas(mundo)["clasifica"][M.PARTICIPACION] if p[1] == DORA]
+    assert (len(suya[3]), len(todas[3])) == (1, 2)
+
+
+def _con_testigo(nombre, nivel, participa=True):
+    l = Lote(nombre, ambito=P1, nivel=nivel, doc=nombre)
+    e = l.frase("Dora vio la boda")
+    d, boda = l.entidad("Dora", e), l.entidad("la boda", e, is_event=True)
+    c = l.afirma(d, "ve", boda, e, clave=nombre)
+    if participa:
+        l.eventos.append({"event_id": boda, "evidence_ids": [e], "claim_ids": [c], "decision": l.claims[0]["decision"],
+                          "participants": [{"entity_id": d, "role": {**ROL, "code": "testigo"}, "claim_id": c}]})
+    return l
+
+
+def test_otra_fuente_de_lo_corregido_no_sostiene_la_version_humana(mundo):
+    OPERACIONES["editar"](mundo, "1")
+    humana, = nodos(mundo, M.AFIRMACION, polaridad="negativa")
+    antes = nodos(mundo, M.APOYO, afirmacion_id=humana["id"])
+    publicar(mundo, lote_cuervo("eco"))
+    assert antes and nodos(mundo, M.APOYO, afirmacion_id=humana["id"]) == antes
+
+
+def test_listar_da_todo_lo_de_una_boveda_en_la_misma_transaccion(mundo):
+    otro = EscritorCanonico(mundo.almacen, Reloj())
+    otro.registrar_ambito(RAIZ.model_copy(update={"vault_id": "otra", "ambito_id": derive_id("amb", "otra", "raiz")}), "x", "d")
+    por_etiqueta, revision = mundo.almacen.leer_con(V, lambda tx: ({e: tx.listar(e) for e in M.ETIQUETAS}, tx.leer(M.BOVEDA, [V])))
+    assert {(e, r["id"]): r for e, rs in por_etiqueta.items() for r in rs} == mundo.almacen.volcado(V) and len(revision) == 1
 
 
 def test_un_id_de_evidencia_repetido_con_otra_cita_es_otra_evidencia(esc):  # noqa: F811

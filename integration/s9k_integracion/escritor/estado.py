@@ -1,6 +1,6 @@
 """Estado publicado que lee la planificación, borrador con los cambios y plan resultante.
 
-La planificación solo depende de `LecturaEstado` (dos lecturas en bloque): con el mismo
+La planificación solo depende de `LecturaEstado` (lecturas en bloque): con el mismo
 estado y las mismas entradas produce el mismo plan. No conoce Neo4j.
 """
 from __future__ import annotations
@@ -21,6 +21,11 @@ class LecturaEstado(Protocol):
     def leer(self, etiqueta: str, ids: Sequence[str]) -> list[Registro]: ...
 
     def buscar(self, etiqueta: str, campo: str, valores: Sequence[str]) -> list[Registro]: ...
+
+    def listar(self, etiqueta: str) -> list[Registro]:
+        """Todos los registros de una etiqueta. Para quien proyecta la bóveda entera (B07) dentro de `leer_con`;
+        la planificación no la usa."""
+        ...
 
 
 @dataclass(frozen=True)

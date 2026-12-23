@@ -16,11 +16,13 @@ from s9k_integracion.escritor.estado import Borrador
 from s9k_integracion.escritor.lectura import (
     avisos_para,
     contexto_lector,
+    contradicciones_para,
     estado_de,
     estado_para,
     eventos_para,
     evidencias_para,
     nombres_para,
+    participantes_para,
     ver_afirmacion,
     visible,
 )
@@ -268,7 +270,7 @@ def _vista(b, ctx, volcado):
     ambitos = ctx.cadena()
     todos = {e: [r for (et, _), r in volcado.items() if et == e and r.get("ambito_id") in ambitos]
              for e in (M.DOCUMENTO, M.FRAGMENTO, M.EVIDENCIA, M.ENTIDAD, M.NOMBRE, M.DESCRIPCION, M.EQUIVALENCIA, M.EVENTO,
-                       M.AFIRMACION, M.PARTICIPACION)}
+                       M.AFIRMACION)}
     v = {M.DOCUMENTO: filas(M.DOCUMENTO, "titulo", "revision"), M.FRAGMENTO: filas(M.FRAGMENTO), M.EVIDENCIA: filas(M.EVIDENCIA, "cita"),
          M.ENTIDAD: filas(M.ENTIDAD, "tipo_codigo"), M.DESCRIPCION: filas(M.DESCRIPCION, "texto", "titular_id"),
          M.EQUIVALENCIA: filas(M.EQUIVALENCIA, "entidades")}
@@ -282,7 +284,10 @@ def _vista(b, ctx, volcado):
     decisiones = {r["id"]: ver_afirmacion(b, r["id"], ctx) for r in todos[M.AFIRMACION]}
     v[M.AFIRMACION] = sorted((i, estado_para(b, i, ctx), b.nodo(M.AFIRMACION, i)["contenido"], tuple(sorted(d.evidencias_visibles)))
                              for i, d in decisiones.items() if d.visible)
-    v[M.PARTICIPACION] = sorted((r["id"], r["entidad_id"], r["afirmacion_id"]) for r in todos[M.PARTICIPACION] if decisiones[r["afirmacion_id"]].visible)
+    v[M.PARTICIPACION] = sorted((p["evento_id"], p["entidad_id"], p["afirmacion_id"], p["evidencias"])
+                                for ev in v[M.EVENTO] for p in participantes_para(b, ev[0], ctx))
+    v[M.CONTRADICCION] = sorted({(r["id"], tuple(r["afirmaciones"]), tuple(r["evidencias"]))
+                                 for i, d in decisiones.items() if d.visible for r in contradicciones_para(b, i, ctx)})
     v["avisos"] = [r["id"] for r in avisos_para(b, ctx)]
     return {**v, "contadores": {k: len(x) for k, x in v.items()}}
 

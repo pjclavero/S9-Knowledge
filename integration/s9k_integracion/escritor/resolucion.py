@@ -15,6 +15,7 @@ Nada se borra: lo que creó una corrección deshecha queda `anulada`, que aquí 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Iterable
 from typing import Any
 
 from s9k_contrato import VERSION_CLAVE_LOGICA
@@ -62,13 +63,29 @@ def evento(b: Borrador, event_id: str, entidad_actual: str) -> Registro | None:
                  if not e.get("detalle_de") and e["estado"] != ANULADA), None)
 
 
-def participacion(b: Borrador, evento_id: str, entidades: tuple[str, str], rol: str, afirmacion_id: str) -> Registro | None:
-    """`entidades`: con la que se ingirió y la actual. La afirmación, la vigente."""
-    de_ingesta, actual = entidades
+def participacion(b: Borrador, evento_id: str, de_ingesta: str, rol: str, afirmacion_id: str) -> Registro | None:
+    """Solo por la entidad con que se ingirió: si la fuente nombra a otra que hoy es la misma, es otro registro (al
+    deshacer la fusión cada uno vuelve a lo suyo) y `participantes_para` los junta. La afirmación, la vigente."""
     iguales = [p for p in b.buscar(M.PARTICIPACION, "evento_id", [evento_id]) if p["rol_codigo"] == rol and
                afirmacion_id in (p["afirmacion_id"], seguir(b, b.nodo(M.AFIRMACION, p["afirmacion_id"]))["id"])]  # type: ignore[arg-type]
-    return next((p for p in iguales if p["entidad_ingesta"] == de_ingesta), None) or \
-        next((p for p in iguales if p["entidad_id"] == actual), None)
+    return next((p for p in iguales if p["entidad_ingesta"] == de_ingesta), None)
+
+
+def contradiccion(b: Borrador, clase: str, afirmaciones: list[str]) -> Registro | None:
+    """La misma contradicción aunque alguna de sus afirmaciones se haya unido después a otra."""
+    def actuales(r: Registro) -> set[str]:
+        return {seguir(b, b.nodo(M.AFIRMACION, i))["id"] for i in r["afirmaciones"]}      # type: ignore[arg-type]
+    return next((r for r in b.buscar(M.CONTRADICCION, "afirmaciones", con_unidas(b, afirmaciones))
+                 if r["clase"] == clase and actuales(r) == set(afirmaciones)), None)
+
+
+def con_unidas(b: Borrador, afirmaciones: Iterable[str]) -> list[str]:
+    """Esas afirmaciones y todas las que se unieron a ellas."""
+    todas = nuevas = set(afirmaciones)
+    while nuevas:
+        nuevas = {r["id"] for r in b.buscar(M.AFIRMACION, "unida_a", nuevas)} - todas
+        todas = todas | nuevas
+    return sorted(todas)
 
 
 # ----------------------------------------------------------------- afirmaciones

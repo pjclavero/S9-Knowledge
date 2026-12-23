@@ -134,6 +134,7 @@ class PlanificadorLote:
         self.contaminados: dict[str, Motivo] = {}         # fragmento con contexto no comprobado
         self.id_evidencia: dict[str, str] = {}            # evidencia del lote -> publicada (misma cita)
         self.id_afirmacion: dict[str, str] = {}
+        self.citas_de: dict[str, list[str]] = {}
         self.id_ingesta: dict[str, str] = {}              # afirmación del lote -> la que se publicó con ese contenido
         self.id_equivalencia: dict[str, str] = {}
         self.nacidas: set[tuple[str, str]] = set()        # elementos creados por este lote
@@ -180,7 +181,7 @@ class PlanificadorLote:
         if (etiqueta, ident) in self.nacidas:
             self.cx.restringir(etiqueta, ident, origenes)
         elif nuevas := [i for i in ids if i in self.citas_nuevas or i not in previas]:
-            self.cx.avisar(etiqueta, ident, nivel, nuevas)
+            self.cx.otra_fuente(etiqueta, ident, nivel, nuevas)
 
     def _abrible(self, etiqueta: str, ident: str, nivel: N, ids: list[str], previas: Iterable[str]) -> None:
         """Una identidad (entidad o nombre) que ahora consta en una fuente MENOS restrictiva: solo aviso.
@@ -724,6 +725,7 @@ class PlanificadorLote:
             enlazar_precision(self.b, ident)
             self.n.afirmaciones_nuevas += 1
         self.id_afirmacion[c.claim_id], self.id_ingesta[c.claim_id] = ident, primera
+        self.citas_de[c.claim_id] = self._evidencias(c.evidence_ids)
         cruda = canonica(c, {**self.id_ingesta, c.claim_id: primera})
         if resolucion.afirmacion(self.b, ingesta) is None:    # llegó por su clave actual: que se la encuentre por esta
             resolucion.recordar(self.b, ingesta, primera, volcar(cruda), self.ambito_id, self.cx.revision + 1)
@@ -816,13 +818,16 @@ class PlanificadorLote:
             if motivo:
                 self.retener(f"{clave}/{p.entity_id}", motivo)
                 continue
-            quien, que = self.cx.resolver(p.entity_id), self.id_afirmacion[p.claim_id]
-            if resolucion.participacion(self.b, ident, (p.entity_id, quien), p.role.code, que) is None:
-                # su visibilidad es la de la afirmación que la sustenta
+            # Se ve si se ve su afirmación Y alguna de las citas de las fuentes que la colocan en el evento.
+            que, suyas = self.id_afirmacion[p.claim_id], self.citas_de[p.claim_id]
+            ya = resolucion.participacion(self.b, ident, p.entity_id, p.role.code, que)
+            if ya is not None:
+                self.b.cambiar(M.PARTICIPACION, ya["id"], evidencias=sorted({*ya["evidencias"], *suyas}))
+            else:
                 pid = M.huella("participacion", ident, p.entity_id, p.role.code, que, str(self.cx.revision + 1))
-                self.b.crear(M.PARTICIPACION, pid, evento_id=ident, entidad_id=quien,
+                self.b.crear(M.PARTICIPACION, pid, evento_id=ident, entidad_id=self.cx.resolver(p.entity_id),
                              entidad_ingesta=p.entity_id, rol_codigo=p.role.code, rol_es=p.role.label_es,
-                             afirmacion_id=que, lote_id=self.lote.batch_id, afirmacion_lote_id=p.claim_id,
+                             afirmacion_id=que, lote_id=self.lote.batch_id, afirmacion_lote_id=p.claim_id, evidencias=suyas,
                              ambito_id=self.ambito_id, revision=self.cx.revision + 1)
         self._contar(M.EVENTO, ident)
 
@@ -868,14 +873,21 @@ class PlanificadorLote:
             self._crear_evento(ident, ev, lugar, tiempo, ids, clasificacion, detalle_de=base["id"])
 
     def _contradicciones(self) -> None:
-        pares = [(sorted({self.id_afirmacion[i] for i in ct.claim_ids if i in self.id_afirmacion}), len(set(ct.claim_ids)),
-                  ct.kind.value, ct.note_es) for ct in self.lote.contradictions]
-        for ids, esperadas, clase, nota in pares:
-            if len(ids) < 2 or len(ids) < esperadas:
+        for ct in self.lote.contradictions:
+            de = {self.id_afirmacion[i]: i for i in sorted(set(ct.claim_ids)) if i in self.id_afirmacion}
+            ids, clase = sorted(de), ct.kind.value
+            if len(ids) < 2 or len(ids) < len(set(ct.claim_ids)):
                 continue                                      # sin todas sus afirmaciones publicadas no hay nada que contraponer
+            suyas = {x for i in de.values() for x in self.citas_de[i]}
+            ya = resolucion.contradiccion(self.b, clase, ids)
+            if ya is not None:
+                self.b.cambiar(M.CONTRADICCION, ya["id"], evidencias=sorted({*ya["evidencias"], *suyas}))
+                continue
             ident = derive_id("ctr", self.cx.vault, clase, *ids)
-            if self.b.nodo(M.CONTRADICCION, ident) is None:
-                self.b.crear(M.CONTRADICCION, ident, clase=clase, nota_es=nota, afirmaciones=ids, ambito_id=self.ambito_id)
+            if self.b.nodo(M.CONTRADICCION, ident) is not None:      # la de antes de una corrección, ya con otras afirmaciones
+                ident = derive_id("ctr", self.cx.vault, clase, *ids, str(self.cx.revision + 1))
+            self.b.crear(M.CONTRADICCION, ident, clase=clase, nota_es=ct.note_es, afirmaciones=ids, ambito_id=self.ambito_id,
+                         lote_id=self.lote.batch_id, afirmaciones_lote=[de[i] for i in ids], evidencias=sorted(suyas))
 
     # ------------------------------------------------------------- versiones documentales
     def _confirmar_fragmentos(self) -> None:

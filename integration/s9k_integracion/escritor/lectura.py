@@ -29,7 +29,7 @@ from s9k_contrato.web import (
 from . import modelo as M
 from .contexto import ETIQUETA_DE, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
-from .resolucion import ANULADA, seguir
+from .resolucion import ANULADA, con_unidas, seguir
 
 
 _RETIRADAS = ("retractada", ANULADA)
@@ -214,6 +214,37 @@ def ver_afirmacion(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> Deci
         referidos[i] = estado_de(b, af) if af is not None and af["estado"] not in _RETIRADAS else entidad(i)
     return mostrar_afirmacion(estado_de(b, r), sujeto, objeto, apoyos_para(b, afirmacion_id, ctx), ctx,
                               referidos=referidos)
+
+
+def afirmacion_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> str | None:
+    """La afirmación con que este lector ve lo publicado como `afirmacion_id`: la que la absorbió o, si no la ve, la
+    suya por concesión."""
+    r = b.nodo(M.AFIRMACION, afirmacion_id)
+    return next((i for i in (seguir(b, r)["id"], afirmacion_id) if ver_afirmacion(b, i, ctx).visible), None) if r else None
+
+
+def participantes_para(b: Borrador, evento_id: str, ctx: ContextoLector) -> list[Registro]:
+    """Participantes de un evento visible: hace falta ver a la entidad, la afirmación y alguna cita de una fuente que la
+    coloque en el evento (sin ella, delataría a una que no ve). Uno por entidad, papel y afirmación."""
+    res: dict[tuple[str, str, str], Registro] = {}
+    for p in b.buscar(M.PARTICIPACION, "evento_id", [evento_id]):
+        citas, que = evidencias_para(b, p, ctx), afirmacion_para(b, p["afirmacion_id"], ctx)
+        if not citas or que is None or not visible(b, M.ENTIDAD, p["entidad_id"], ctx):
+            continue
+        clave = (p["entidad_id"], p["rol_codigo"], que)
+        previas = res[clave]["evidencias"] if clave in res else []
+        res[clave] = {**p, "afirmacion_id": que, "evidencias": sorted({*previas, *citas})}
+    return [res[k] for k in sorted(res)]
+
+
+def contradicciones_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> list[Registro]:
+    """Las de una afirmación visible, solo si se ven TODAS las contrapuestas y alguna cita de su fuente."""
+    res = []
+    for r in b.buscar(M.CONTRADICCION, "afirmaciones", con_unidas(b, [afirmacion_id])):
+        citas, ids = evidencias_para(b, r, ctx), [afirmacion_para(b, i, ctx) for i in r["afirmaciones"]]
+        if citas and None not in ids and len(set(ids)) > 1:
+            res.append({**r, "afirmaciones": sorted(set(ids)), "evidencias": citas})      # type: ignore[type-var]
+    return res
 
 
 def cierre_visible(b: Borrador, elementos: Iterable[ElementoRef], ctx: ContextoLector) -> bool:

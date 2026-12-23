@@ -23,7 +23,6 @@ from s9k_integracion.escritor.neo4j_almacen import (
     comprobar_esquema,
     definiciones_esquema,
     migrar,
-    sentencias_esquema,
 )
 
 from test_escritor import corregir
@@ -78,6 +77,7 @@ def test_todo_el_plan_se_ejecuta_solo_en_su_boveda():
                 desenlazar=[Enlace("S9K_SUJETO", M.AFIRMACION, "a", M.ENTIDAD, "x")])
     puerto.escribir(lambda ejecutar: _Transaccion(ejecutar, V).ejecutar(plan))
     qs = [q for q, _ in puerto.sentencias]
+    puerto.leer(lambda ejecutar: _Transaccion(ejecutar, V).listar(M.ENTIDAD))
     assert ["REMOVE" in qs[0], "SET n +=" in qs[1], "DELETE r" in qs[2], "MERGE (a)" in qs[3], len(qs)] == [True] * 4 + [4]
     for q, p in puerto.sentencias:                                # un filtro por cada nodo que se casa
         assert q.count("vault_id = $boveda") == q.count("MATCH (n:") + q.count("MATCH (a:") + q.count("MATCH (b:") > 0

@@ -158,6 +158,10 @@ class _Lectura:
         q = f"MATCH (n:{etiqueta}) WHERE n.vault_id = $boveda AND {cond} RETURN properties(n) AS p"
         return [r["p"] for r in self._ejecutar(q, {"boveda": self.vault_id, "valores": list(valores)})]
 
+    def listar(self, etiqueta: str) -> list[Registro]:
+        q = f"MATCH (n:{_etiqueta(etiqueta)}) WHERE n.vault_id = $boveda RETURN properties(n) AS p ORDER BY p.id"
+        return [r["p"] for r in self._ejecutar(q, {"boveda": self.vault_id})]
+
 
 class _Transaccion(_Lectura):
     def bloquear(self) -> bool:

@@ -176,6 +176,12 @@ class Contexto:
         self._registrar(r, OrigenClasificacion.fuente, ESCRITOR)
         return r
 
+    def otra_fuente(self, etiqueta: str, ident: str, nivel_fuente: NivelVisibilidad, evidencias: Iterable[str]) -> None:
+        """ÚNICO punto que decide qué le pasa al nivel de un elemento YA publicado cuando lo menciona otra fuente:
+        nada, solo se avisa. Incluye «nació secreto y llega una fuente pública» (en consulta con el propietario):
+        si esa regla cambia, cambia aquí."""
+        self.avisar(etiqueta, ident, nivel_fuente, evidencias)
+
     def avisar(self, etiqueta: str, ident: str, nivel_fuente: NivelVisibilidad, evidencias: Iterable[str] = ()) -> None:
         """Una fuente nueva tiene otro nivel que el elemento ya publicado. El elemento ni se abre ni se cierra
         (que un hecho conocido desapareciera delataría que la fuente lo menciona): queda un aviso para quien

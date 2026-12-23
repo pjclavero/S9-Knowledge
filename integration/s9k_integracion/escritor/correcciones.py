@@ -431,6 +431,10 @@ def _recolocar_apoyos(cx: Contexto, afirmaciones: set[str], previas: set[str], d
             for p in b.buscar(M.PARTICIPACION, "afirmacion_id", [i]):
                 if (p["lote_id"], p["afirmacion_lote_id"]) == (a["lote_id"], a["afirmacion_lote_id"]):
                     b.cambiar(M.PARTICIPACION, p["id"], afirmacion_id=destino)
+            for ct in b.buscar(M.CONTRADICCION, "afirmaciones", [i]):
+                if ct["lote_id"] == a["lote_id"] and a["afirmacion_lote_id"] in ct["afirmaciones_lote"]:
+                    b.cambiar(M.CONTRADICCION, ct["id"], afirmaciones=[
+                        destino if l == a["afirmacion_lote_id"] else x for x, l in zip(ct["afirmaciones"], ct["afirmaciones_lote"])])
             if resolucion.afirmacion(b, ingesta) is None:
                 resolucion.recordar(b, ingesta, destino, volcar(cruda), r["ambito_id"], cx.revision + 1)
         if not b.buscar(M.APOYO, "afirmacion_id", [i]):

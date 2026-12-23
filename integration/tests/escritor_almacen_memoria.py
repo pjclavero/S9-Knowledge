@@ -35,6 +35,10 @@ class _Tx:
         return [copy.deepcopy(r) for r in self._de(etiqueta)
                 if ((set(r.get(campo) or []) & vs) if es_lista else r.get(campo) in vs)]
 
+    def listar(self, etiqueta):
+        assert etiqueta in M.ETIQUETAS
+        return sorted((copy.deepcopy(r) for r in self._de(etiqueta)), key=lambda r: r["id"])
+
     def ejecutar(self, plan):
         for etiqueta, filas in plan.cambiar.items():
             for ident, props in filas:
