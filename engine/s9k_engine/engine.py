@@ -13,6 +13,7 @@ calcula el código, nunca el modelo.
 """
 from __future__ import annotations
 
+import copy
 import re
 import time
 from collections import Counter, OrderedDict
@@ -54,7 +55,16 @@ SIN_CLASIFICAR = Etiqueta(code="sin_clasificar", label_es="sin clasificar")
 _ORDEN_PRIVACIDAD = [PrivacyClass.publico, PrivacyClass.privado, PrivacyClass.reservado]
 _REINTENTABLES = {MotivoFallo.respuesta_truncada, MotivoFallo.error_proveedor, MotivoFallo.contexto_excedido,
                   MotivoFallo.salida_vacia}
+#: B02.4: atributos que pueden ser una lista; en los demás, una lista de varios valores no se recorta al primero.
+_LISTAS_ADMITIDAS = frozenset({"part", "participantes"})
+#: Sujetos u objetos en lista de una afirmación o regla: un hecho por combinación, hasta este tope.
+MAX_COMBINACIONES_LISTA = 12
+
 _MENSAJES = {
+    "elementos_descartados": "Elementos que el motor no emite (motivo y número); no se pierden en silencio",
+    "lista_en_campo_unico": "El modelo devolvió varios valores en un campo de valor único: el campo no se usa",
+    "lista_demasiado_larga": "Demasiadas combinaciones de sujetos y objetos en lista: el hecho no se emite",
+    "alias_no_localizado": "Alias del modelo sin el nombre y el alias juntos en el texto literal: no se une",
     "hecho_sin_cita_localizada": "El modelo propuso un hecho cuya cita no se localiza de forma única en el texto "
                                  "literal del fragmento: no se publica sin evidencia.",
     "respuesta_truncada": "La respuesta del modelo se cortó por longitud; el fragmento no se da por procesado.",
@@ -480,6 +490,8 @@ class _Ejecucion:
         self.pendientes: list[str] = []
         self.fallidos: list[str] = []
         self.issues: dict[str, Issue] = {}
+        #: B02.4: descartes de cada fragmento, para que ninguno quede sin incidencia visible.
+        self.descartes_de: dict[str, Counter] = {}
         self.descartes: Counter = Counter()
         self.evidencias: dict[str, Evidence] = {}
         self.modelos: dict[tuple, ModelRef] = {}
@@ -681,6 +693,7 @@ class _Ejecucion:
             self.fallar(ch, pe.fallo.value, "pasada ER" + (f": {pe.detalle}" if pe.detalle else ""),
                         pe.fallo in _REINTENTABLES)
             return None
+        pe.extracciones = self.normalizar_listas(ch, pe.extracciones)
         hechos = [sustituir_ids(ex, ids) for ex in pe.extracciones
                   if ex.extraction_class in ("afirmacion", "regla", "evento")]
         pe.extracciones = [ex for ex in pe.extracciones if ex.extraction_class not in ("afirmacion", "regla", "evento")]
@@ -700,6 +713,8 @@ class _Ejecucion:
                 an = cl.anclar_dentro(ch.text, nom or "", a.inicio, a.fin) if nom else None
                 if not (an and an.verificado and ali):
                     descartes_e["alias_no_localizado"] += 1
+                    self.incidencia("alias_no_localizado", Severidad.aviso, ch,
+                                    f"«{(ali or ex.extraction_text or '')[:80]}» como alias de «{(nom or '')[:60]}»")
                     continue
                 kn = registrar("le_entidad", an.inicio, an.fin)
                 self.alias_de(ch, kn, ali, atributo(ex, "tipo_alias") or "alias", a.inicio, a.fin, registrar, alias_ch,
@@ -721,7 +736,8 @@ class _Ejecucion:
         """B02.4: la cita del modelo difería solo en la forma (o en la flexión: `por_tramo_literal`).
         La evidencia usa el texto original (`ch.text[ini:fin]`); la cita del modelo se conserva aquí,
         en el diagnóstico."""
-        clave = "anclajes_tolerantes" if estado == EstadoAnclaje.tolerante else "anclajes_por_tramo_literal"
+        clave = {EstadoAnclaje.tolerante: "anclajes_tolerantes", EstadoAnclaje.por_argumentos:
+                 "acontecimientos_disparador_no_literal"}.get(estado, "anclajes_por_tramo_literal")
         self.diag.setdefault(clave, []).append(
             {"chunk_id": ch.chunk_id, "clase": ex.extraction_class, "cita_modelo": ex.extraction_text,
              "texto_original": ch.text[ini:fin], "inicio": ini, "fin": fin})
@@ -745,7 +761,7 @@ class _Ejecucion:
                 self.incidencia("hecho_sin_cita_localizada", Severidad.aviso, ch,
                                 f"{estado.value}: «{(ex.extraction_text or '')[:120]}»")
                 continue
-            if estado in (EstadoAnclaje.tolerante, EstadoAnclaje.por_tramo_literal):
+            if estado in (EstadoAnclaje.tolerante, EstadoAnclaje.por_tramo_literal, EstadoAnclaje.por_argumentos):
                 self.anclaje_tolerante(ch, ex, *(ext or cita), estado=estado)
             if ex.extraction_class == "afirmacion" and es_predicado_alias(atributo(ex, "predicado_es")
                                                                          or ex.extraction_text):
@@ -767,7 +783,7 @@ class _Ejecucion:
                 continue
             b = cl.preparar(ex, ch.chunk_id, ch.text, *cita, lambda i, f: registrar("le_extremo", i, f), referente,
                             ext=ext)
-            b.parafrasis = estado == EstadoAnclaje.por_tramo_literal
+            b.anclaje_no_literal = estado in (EstadoAnclaje.por_tramo_literal, EstadoAnclaje.por_argumentos)
             if b.motivo:
                 descartes[b.motivo] += 1
                 continue
@@ -785,7 +801,41 @@ class _Ejecucion:
         self.palabras[ch.chunk_id] = st.palabras_pos
         self.descartes.update(st.descartes)
         self.descartes.update(descartes)
+        self.descartes_de[ch.chunk_id] = Counter(st.descartes) + descartes
         self.procesados.append(ch.chunk_id)
+
+    def normalizar_listas(self, ch: SourceChunk, exs: list) -> list:
+        """B02.4: ninguna lista se recorta en silencio al primer elemento. En un alias, todos los alias
+        («A; B»); en una afirmación o regla con sujetos u objetos en lista, un hecho por combinación (cada
+        uno se ancla y se verifica por separado); en cualquier otro campo de valor único, incidencia y el
+        campo no se usa (no se adivina cuál de los valores es)."""
+        out = []
+        for ex in exs:
+            a, cls, multi = dict(ex.attributes or {}), ex.extraction_class, {}
+            for k, v in list(a.items()):
+                if not isinstance(v, list) or len(v) < 2 or k in _LISTAS_ADMITIDAS:
+                    continue
+                vals = [str(x).strip() for x in v if str(x).strip()]
+                if cls == "alias" and k == "alias":
+                    a[k] = "; ".join(vals)
+                elif cls in ("afirmacion", "regla") and k in ("s", "sujeto", "o", "objeto"):
+                    multi[k] = vals
+                else:
+                    self.incidencia("lista_en_campo_unico", Severidad.aviso, ch,
+                                    f"{cls}.{k} en «{(ex.extraction_text or '')[:60]}»")
+                    del a[k]
+            combos = [{}]
+            for k, vals in multi.items():
+                combos = [{**c, k: x} for c in combos for x in vals]
+            if len(combos) > MAX_COMBINACIONES_LISTA:
+                self.incidencia("lista_demasiado_larga", Severidad.aviso, ch, f"«{(ex.extraction_text or '')[:60]}»")
+                self.descartes["lista_demasiado_larga"] += 1
+                continue
+            for c in combos:
+                nuevo = copy.copy(ex)
+                nuevo.attributes = {**a, **c}
+                out.append(nuevo)
+        return out
 
     def objeto_en_valor(self, b: cl.Borrador, ch: SourceChunk, locales: dict, palabras: list) -> None:
         """Ronda 6g («al servicio de → valor "rey Federico II de Sicilia (hijo de Pedro III…)"»): si el valor
@@ -1485,13 +1535,13 @@ class _Ejecucion:
         for b, d in borr_eventos:
             dec = _por_veredicto(por_ref.get(("v", id(d))), mv, d["bloqueo"])
             ok = dec.status == ClaimStatus.sustentado and all(x in publicables for x in d["extremos"]) \
-                and not b.parafrasis
+                and not b.anclaje_no_literal
             dec_auto = dec.model_copy(update={"auto_accepted": ok})
             entidades_dto.append(Entity(
                 entity_id=d["event_id"], preferred_label=d["etiqueta"], entity_type=d["tipo"], is_event=True,
                 evidence_ids=[d["ev"]], identity_state=IdentityState.provisional,
                 decision=dec.model_copy(update={"auto_accepted": dec.status == ClaimStatus.sustentado
-                                                and not b.parafrasis})))
+                                                and not b.anclaje_no_literal})))
             if dec.status == ClaimStatus.sustentado:
                 publicables.add(d["event_id"])
             for c in d["claims"]:
@@ -1505,7 +1555,7 @@ class _Ejecucion:
         for b, d in borr_claims:
             dec = _por_veredicto(por_ref.get(("c", id(d))), mv, d["bloqueo"])
             ok = dec.status == ClaimStatus.sustentado and all(x in publicables for x in d["extremos"]) \
-                and not b.parafrasis
+                and not b.anclaje_no_literal
             if dec.status == ClaimStatus.sustentado:
                 confirmadas.update(d["coref"])
             claims_dto.append(Claim(**d["claim"], decision=dec.model_copy(update={"auto_accepted": ok})))
@@ -1716,7 +1766,7 @@ class _Ejecucion:
         sujeto-verbo-objeto en la oración principal declarativa (ver `regla_sintactica`).
         Todo lo demás va al verificador generativo."""
         if not (self.m.config.verificacion_por_regla and d.get("simple")) or d["coref"] or len(d["citas"]) != 1 \
-                or d["contexto"] or b.parafrasis:
+                or d["contexto"] or b.anclaje_no_literal:
             return False
         if (b.inicio, b.fin) not in self.frases.get(b.chunk_id, []):
             return False
@@ -2035,6 +2085,17 @@ class _Ejecucion:
         for pend in pendientes_del_escritor(KnowledgeBatch(**datos, issues=list(self.issues.values())), self.por_id):
             self.incidencia("pendiente_" + pend.code.value.lower(), Severidad.aviso,
                             detalle=f"{pend.elemento}: {pend.motivo_es}")
+        # B02.4: todo lo que entra sale publicado, en cuarentena, incierto o como incidencia: cada motivo de
+        # descarte queda visible, por fragmento cuando se conoce y, el resto, en el lote.
+        total = Counter(datos["metrics"].discarded_by_reason)
+        for cid, cnt in self.descartes_de.items():
+            for motivo, n in sorted(cnt.items()):
+                if n > 0:
+                    self.incidencia("elementos_descartados", Severidad.aviso, self.por_id.get(cid), f"{motivo}: {n}")
+                    total[motivo] -= n
+        for motivo, n in sorted(total.items()):
+            if n > 0:
+                self.incidencia("elementos_descartados", Severidad.aviso, detalle=f"{motivo}: {n}")
         lote = KnowledgeBatch(**datos, issues=list(self.issues.values()))
         violaciones = validar_lote(lote, self.por_id)
         if violaciones:

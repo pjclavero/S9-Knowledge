@@ -239,9 +239,10 @@ class Borrador:
     #: predicado). La cita (`inicio`-`fin`) es la frase o frases de Stanza que lo contienen.
     ext_inicio: int | None = None
     ext_fin: int | None = None
-    #: B02.4: anclado por el tramo literal de una paráfrasis: se verifica contra ese texto literal
+    #: B02.4: anclado sin que la cita del modelo sea literal (tramo literal de una paráfrasis, o
+    #: acontecimiento cuyo disparador no está en el texto): se verifica contra el texto literal
     #: (nunca por regla) y nunca se acepta automáticamente.
-    parafrasis: bool = False
+    anclaje_no_literal: bool = False
 
     @property
     def texto_ext(self) -> str:
@@ -374,17 +375,21 @@ def literales_hecho(ex) -> list[str]:
 def anclar_por_argumentos(texto: str, ex, frases: list[tuple[int, int]], extremos: list[str]
                           ) -> tuple[EstadoAnclaje, tuple[int, int] | None, tuple[int, int] | None]:
     """Solo acontecimientos: el disparador no es literal (el texto expresa el nacimiento con
-    un paréntesis, «nació» frente a «nacido»), pero el participante y al menos otro argumento
-    (lugar o tiempo) son literales. Cita = la única frase de Stanza que los contiene a todos.
+    un paréntesis, «nació» frente a «nacido»), pero al menos un participante es literal. Cita =
+    la única frase de Stanza que contiene todos los argumentos literales. El disparador queda
+    como etiqueta no literal: verificación obligatoria y nunca autoaceptado (engine).
     Ninguna aparición o varias frases: ausente. No hay tramo extraído (`ext`), así que la
     factualidad no puede contrastarse con la sintaxis del predicado (ver engine)."""
     if ex.extraction_class != "evento":
         return EstadoAnclaje.ausente, None, None
-    partes = [p.partition("|")[0].strip() for p in atributo_lista(ex, "participantes")]
-    otros = [x for x in (atributo(ex, "lugar"), atributo(ex, "tiempo_texto")) if x]
-    if not [p for p in partes if p] or not otros:
+    # B02.4 (orden del organizador, 23-12): un argumento que no es literal del fragmento («t»:
+    # «desconocida», lugar «batalla» por «en la batalla» no cuentan) no impide anclar con los que sí lo
+    # son; luego se descarta solo (`tiempo_no_literal`, extremo no localizado). Hace falta al menos un
+    # participante literal y una sola frase que contenga todos los argumentos literales.
+    partes = [p for p in (x.partition("|")[0].strip() for x in atributo_lista(ex, "participantes")) if p and p in texto]
+    if not partes:
         return EstadoAnclaje.ausente, None, None
-    todos = [x for x in extremos if x]
+    todos = [x for x in extremos if x and x in texto]
     validas = [(a, b) for a, b in frases if all(x in texto[a:b] for x in todos)]
     if len(validas) != 1:
         return EstadoAnclaje.ausente, None, None

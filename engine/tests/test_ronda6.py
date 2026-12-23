@@ -82,7 +82,11 @@ def test_biografia_con_parentesis_copula_mayuscula_y_alias_en_lista():
     assert all(evs[e.evidence_ids[0]] == BIO.split(". ")[0] + "." for e in eventos.values())
     publicadas = [c for c in lote.claims if es_publicable(c.decision)]
     # Ronda 6: «nacida» y «muerta» no son palabras del texto: rol genérico, nunca el inventado.
-    assert {c.predicate.code for c in publicadas} == {"ser", "jefa", "participa_como_participante"}
+    # B02.4 (organizador, 23-12): el disparador no es literal, así que las participaciones se emiten pero se
+    # verifican y nunca se autoaceptan.
+    assert {c.predicate.code for c in publicadas} == {"ser", "jefa"}
+    part = [c for c in lote.claims if c.predicate.code == "participa_como_participante"]
+    assert len(part) == 2 and all(c.decision.auto_accepted is False for c in part)
     assert lote.metrics.discarded_by_reason.get("rol_no_literal_generico") == 2
 
 
@@ -116,11 +120,20 @@ def test_rol_de_participante_solo_si_el_texto_lo_dice():
 
 
 def test_acontecimiento_sin_argumentos_literales_suficientes_no_se_ancla():
+    # B02.4 (organizador, 23-12): basta un participante literal en una sola frase; el lugar no literal
+    # («Valdeluz») no impide anclar. La evidencia es la frase literal y nunca se autoacepta.
     r = [("evento", "nacida", {"tipo": "nacimiento", "part": ["Irene Valdés|nacida"], **F}),
          ("evento", "fallecida", {"tipo": "muerte", "part": ["Irene Valdés|muerta"], "lugar": "Valdeluz", **F})]
     lote, _ = _bio(r)
+    eventos = [e for e in lote.entities if e.is_event]
+    assert len(eventos) == 2 and all(e.decision.auto_accepted is False for e in eventos)
+    evs = {x.evidence_id: x.quote for x in lote.evidences}
+    assert all(evs[e.evidence_ids[0]] == BIO.split(". ")[0] + "." for e in eventos)
+    # Sin ningún participante literal sí se pierde, y queda como incidencia visible.
+    r = [("evento", "nacida", {"tipo": "nacimiento", "part": ["Tomás Ruiz|nacido"], "lugar": "Lugarna", **F})]
+    lote, _ = _bio(r)
     assert not [e for e in lote.entities if e.is_event]
-    assert lote.metrics.discarded_by_reason.get("anclaje_ausente") == 2
+    assert [i.code for i in lote.issues if i.code == "hecho_sin_cita_localizada"] == ["hecho_sin_cita_localizada"]
 
 
 def test_acontecimiento_por_argumentos_con_negacion_queda_pendiente():

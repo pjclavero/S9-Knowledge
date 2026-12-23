@@ -73,7 +73,7 @@ def test_hecho_sin_tramo_literal_queda_como_incidencia_visible():
     ch, lote, _ = _lote("Tomás Ruiz engañó siempre a Irene Valdés.", "traicionó a Irene Valdés")
     sin_violaciones(lote, ch)
     assert not lote.claims
-    [i] = lote.issues
+    [i] = [x for x in lote.issues if x.code == "hecho_sin_cita_localizada"]
     assert i.code == "hecho_sin_cita_localizada" and "traicionó a Irene Valdés" in i.message_es
     assert i.chunk_id == ch.chunk_id
 
