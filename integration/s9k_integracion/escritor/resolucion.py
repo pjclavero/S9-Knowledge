@@ -15,23 +15,67 @@ Nada se borra: lo que creó una corrección deshecha queda `anulada`, que aquí 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable
-from typing import Any
+from typing import Any, Iterable
 
 from s9k_contrato import VERSION_CLAVE_LOGICA
 from s9k_contrato.comun import ElementoRef
-from s9k_contrato.conocimiento import Claim
+from s9k_contrato.conocimiento import Claim, KnowledgeBatch
+from s9k_contrato.ids import derive_id, prefijo_de
 from s9k_contrato.web import ids_referidos
 
 from . import modelo as M
 from .estado import Borrador, Registro
 
 ANULADA = "anulada"
+#: Motivo de lo que se retiró de un ámbito porque su documento pasó a otro.
+RECLASIFICADO = "documento_reclasificado"
+
+
+def sustituir_ids(valor: Any, mapa: dict[str, str]) -> Any:
+    """Copia de un JSON con los ids sustituidos (solo cadenas idénticas a un id del mapa)."""
+    if isinstance(valor, dict):
+        return {k: sustituir_ids(v, mapa) for k, v in valor.items()}
+    if isinstance(valor, list):
+        return [sustituir_ids(v, mapa) for v in valor]
+    return mapa.get(valor, valor) if isinstance(valor, str) else valor
 
 
 def publicado(b: Borrador, etiqueta: str, ident: str | None) -> Registro | None:
     r = b.nodo(etiqueta, ident)
     return None if r is None or r.get("estado") == ANULADA else r
+
+
+# ----------------------------------------------------------------- documentos que cambiaron de ámbito
+def id_reclasificado(vault_id: str, ident: str, destino: str) -> str:
+    return derive_id(prefijo_de(ident), vault_id, "reclasificado", destino, ident)
+
+
+def traducir(b: Borrador, lote: KnowledgeBatch, cadena: list[str], *, creando: bool = False) -> tuple[KnowledgeBatch, dict[str, str]]:
+    """El lote con los ids que tiene en SU ámbito lo que se reclasificó. Una entidad que el ámbito no puede ver, o que se
+    retiró con su documento, tiene allí otro id; igual lo que el lote trae con un id ya usado en otro ámbito. Fuera de
+    una reclasificación (`creando`) solo se traducen entidades que ya tienen ese otro id: lo ajeno se sigue rechazando."""
+    destino, mapa = cadena[-1], {}
+    entidades = {*(e.entity_id for e in lote.entities), *lote.referenced_entity_ids}
+    b.precargar(M.ENTIDAD, entidades)
+    for i in sorted(entidades):
+        r = b.nodo(M.ENTIDAD, i)
+        while r is not None and r["estado"] == "fusionada":
+            r = b.nodo(M.ENTIDAD, r["fusionada_en"])
+        if r is None or (r["ambito_id"] in cadena and r["estado"] != ANULADA):
+            continue
+        otro = id_reclasificado(b.vault_id, i, destino)
+        if creando or publicado(b, M.ENTIDAD, otro) is not None:
+            mapa[i] = otro
+    for etiqueta, ids in ((M.AFIRMACION, [c.claim_id for c in lote.claims]),
+                          (M.EQUIVALENCIA, [o.op_id for o in lote.identity_operations])):
+        b.precargar(etiqueta, ids)
+        for i in ids:
+            r = b.nodo(etiqueta, i)
+            if r is not None and (r["ambito_id"] != destino or r.get("motivo_estado") == RECLASIFICADO):
+                mapa[i] = id_reclasificado(b.vault_id, i, destino)
+    if not mapa:
+        return lote, {}
+    return type(lote).model_validate(sustituir_ids(lote.model_dump(mode="json"), mapa)), mapa
 
 
 # ----------------------------------------------------------------- nombres, descripciones y eventos

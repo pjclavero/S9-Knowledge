@@ -60,11 +60,15 @@ def lote_motor():
     l.opera("fusionar", [z, r], f, resultado=z)
     l.afirma(r, "rie", "siempre", f)
     l.opera("equivalencia", [z, l.referir(CUERVO)], f)
+    g = l.frase("Zoe fue al banquete")
+    banquete = l.entidad("el banquete", g, is_event=True)
+    va = l.afirma(z, "va_a", banquete, g)
+    l.eventos.append({"event_id": banquete, "evidence_ids": [g], "claim_ids": [va], "decision": l.claims[0]["decision"],
+                      "participants": [{"entity_id": z, "role": ROL, "claim_id": va}]})
     return l
 
 
-@pytest.fixture
-def mundo(esc):  # noqa: F811
+def poblar(esc):  # noqa: F811
     ana, bruno = base_partida(esc)
     lotes = [lote_dora(), lote_cuervo(), lote_motor(), lote_dora("dora2"), lote_cuervo("oculto", "secreto", "el Ladrón", sesion=3)]
     for l in lotes:
@@ -74,6 +78,11 @@ def mundo(esc):  # noqa: F811
     assert r.state == "publicado", r.rejected
     esc.lotes, esc.robo, esc.ana, esc.bruno = lotes, robo, ana, bruno
     return esc
+
+
+@pytest.fixture
+def mundo(esc):  # noqa: F811
+    return poblar(esc)
 
 
 def clasificador(b, ambito=P1):
@@ -144,15 +153,18 @@ OPERACIONES = {
 }
 
 
+#: Sin combinarla con las demás: ejercita la misma fusión, pero sobre acontecimientos.
+DE_EVENTOS = {"fusionar_eventos": _correccion("fusionar", lambda esc: [BODA], lambda esc: {"superviviente": ent("el banquete")})}
+
 PARES = [p for p in itertools.permutations(OPERACIONES, 2) if p != ("retirar", "editar")]       # lo retirado no se edita
 
 
-@pytest.mark.parametrize("nombres", [*((n,) for n in OPERACIONES), *PARES], ids="+".join)
+@pytest.mark.parametrize("nombres", [*((n,) for n in [*OPERACIONES, *DE_EVENTOS]), *PARES], ids="+".join)
 def test_operar_reingerir_deshacer_reingerir(mundo, nombres):
     pila = [(None, vistas(mundo))]
     reingerir(mundo)
     for n, nombre in enumerate(nombres):
-        deshacer = OPERACIONES[nombre](mundo, f"{nombre}-{n}")
+        deshacer = {**OPERACIONES, **DE_EVENTOS}[nombre](mundo, f"{nombre}-{n}")
         tras = vistas(mundo)
         assert (tras == pila[-1][1]) == (nombre == "migrar_claves")      # la operación hace algo; migrar no se nota
         reingerir(mundo)
@@ -215,9 +227,9 @@ def sin_operacion(mundo):
     return todas_en_palabras(otro)
 
 
-@pytest.mark.parametrize("nombre", [n for n in OPERACIONES if n != "migrar_claves"])
+@pytest.mark.parametrize("nombre", [*(n for n in OPERACIONES if n != "migrar_claves"), *DE_EVENTOS])
 def test_deshacer_devuelve_a_su_sitio_lo_que_llego_despues(mundo, sin_operacion, nombre):
-    deshacer = OPERACIONES[nombre](mundo, nombre)
+    deshacer = {**OPERACIONES, **DE_EVENTOS}[nombre](mundo, nombre)
     for l in posteriores():
         assert mundo.publish(*l.lote()).state != "rechazado"
         mundo.lotes = [*mundo.lotes, l]
@@ -232,7 +244,7 @@ def test_deshacer_devuelve_a_su_sitio_lo_que_llego_despues(mundo, sin_operacion,
 def test_lo_que_llega_a_una_absorbida_secreta_no_delata_la_fusion(mundo):
     OPERACIONES["reclasificar"](mundo, "1")
     OPERACIONES["ocultar_entidad"](mundo, "2")
-    OPERACIONES["fusionar"](mundo, "3")
+    deshacer = OPERACIONES["fusionar"](mundo, "3")
     antes = vistas(mundo)
     publicar(mundo, lote_cuervo("tarde", alias="la Sombra"))
     despues = vistas(mundo)
@@ -240,7 +252,9 @@ def test_lo_que_llega_a_una_absorbida_secreta_no_delata_la_fusion(mundo):
         for que in (M.NOMBRE, M.DESCRIPCION, M.AFIRMACION, M.PARTICIPACION, M.EQUIVALENCIA, "avisos"):
             de_dora = [[x for x in v[quien][que] if DORA in str(x)] for v in (antes, despues)]
             assert de_dora[0] == de_dora[1], (quien, que)
-    assert any(n["texto"] == "la Sombra" for n in nodos(mundo, M.NOMBRE, titular_id=DORA))
+    assert [n["nivel"] for n in nodos(mundo, M.NOMBRE, titular_id=DORA) if n["texto"] == "la Sombra"] == ["secreto"]
+    deshacer()                                               # sin la fusión, su nivel es el de su fuente
+    assert [n["nivel"] for n in nodos(mundo, M.NOMBRE, titular_id=CUERVO) if n["texto"] == "la Sombra"] == ["partida"]
 
 
 def test_deshacer_tras_cambiar_la_formula_de_la_clave(mundo, monkeypatch):
@@ -297,7 +311,7 @@ def test_lugar_y_fecha_de_otra_fuente_con_su_clasificacion_y_lo_contradictorio_a
     aviso, = nodos(mundo, M.AVISO, clase="contradiccion")
     assert (aviso["nivel_publicado"], aviso["nivel_fuente"], "1210" in aviso["propuesto"]) == ("secreto", "partida", True)
     assert not vistas(mundo)["bruno"]["avisos"] and aviso["id"] in vistas(mundo)["clasifica"]["avisos"]
-    assert len(nodos(mundo, M.EVENTO)) == 3
+    assert len(nodos(mundo, M.EVENTO, entidad_id=BODA)) == 3
     antes = mundo.almacen.volcado(V)
     publicar(mundo, otro, "parcial")
     assert mundo.almacen.volcado(V) == antes
@@ -371,12 +385,33 @@ def test_un_participante_se_ve_si_se_ve_la_fuente_que_lo_coloca_en_el_evento(mun
     suya, = [p for p in vistas(mundo)["bruno"][M.PARTICIPACION] if p[1] == DORA]
     todas, = [p for p in vistas(mundo)["clasifica"][M.PARTICIPACION] if p[1] == DORA]
     assert (len(suya[3]), len(todas[3])) == (1, 2)
+    corregir(mundo, "separar", [DORA], {"nombre": "la testigo", "tipo": PERSONA, "afirmaciones": [suya[2]], "nombres": []}, n="t")
+    nueva, = [e["id"] for e in nodos(mundo, M.ENTIDAD, separada_de=DORA)]
+    assert [p[1:3] for p in vistas(mundo)["bruno"][M.PARTICIPACION] if p[2] == suya[2]] == [(nueva, suya[2])]
 
 
-def _con_testigo(nombre, nivel, participa=True):
+def test_dos_participantes_que_eran_la_misma_persona_salen_una_vez_y_su_contradiccion_no_se_duplica(mundo):
+    publicar(mundo, _con_testigo("uno", "partida"))
+    publicar(mundo, _con_testigo("dos", "partida", quien="El Cuervo"))
+    suelta, contra = (Lote(n, ambito=P1, nivel="partida", doc=n) for n in ("suelta", "contra"))
+    for l, quien in ((suelta, "Dora"), (contra, "El Cuervo")):
+        e = l.frase(f"{quien} dice sí y no")
+        x = l.entidad(quien, e)
+        dichos = [l.afirma(x, "dice", v, e, clave=f"{quien}-{v}") for v in ("sí", "no")]
+    contra.contras.append({"contradiction_id": derive_id("ctr", V, "x"), "claim_ids": dichos, "kind": "incompatibles", "note_es": "x"})
+    for l in (suelta, contra):
+        publicar(mundo, l)
+        mundo.lotes.append(l)
+    OPERACIONES["fusionar"](mundo, "1")
+    testigos = [p for p in vistas(mundo)["bruno"][M.PARTICIPACION] if "ve" in nodo(mundo, M.AFIRMACION, p[2])["predicado_codigo"].split("_")]
+    assert [(p[1], len(p[3])) for p in testigos] == [(DORA, 2)]
+    reingerir(mundo)
+
+
+def _con_testigo(nombre, nivel, participa=True, quien="Dora"):
     l = Lote(nombre, ambito=P1, nivel=nivel, doc=nombre)
-    e = l.frase("Dora vio la boda")
-    d, boda = l.entidad("Dora", e), l.entidad("la boda", e, is_event=True)
+    e = l.frase(f"{quien} vio la boda")
+    d, boda = l.entidad(quien, e), l.entidad("la boda", e, is_event=True)
     c = l.afirma(d, "ve", boda, e, clave=nombre)
     if participa:
         l.eventos.append({"event_id": boda, "evidence_ids": [e], "claim_ids": [c], "decision": l.claims[0]["decision"],
@@ -384,17 +419,32 @@ def _con_testigo(nombre, nivel, participa=True):
     return l
 
 
-def test_otra_fuente_de_lo_corregido_no_sostiene_la_version_humana(mundo):
-    OPERACIONES["editar"](mundo, "1")
+@pytest.mark.parametrize("nombres", [("editar",), ("fusionar", "editar"), ("editar", "fusionar")], ids="+".join)
+def test_otra_fuente_de_lo_corregido_no_sostiene_la_version_humana(mundo, nombres):
+    for n in nombres:
+        OPERACIONES[n](mundo, n)
     humana, = nodos(mundo, M.AFIRMACION, polaridad="negativa")
     antes = nodos(mundo, M.APOYO, afirmacion_id=humana["id"])
     publicar(mundo, lote_cuervo("eco"))
+    if "fusionar" in nombres:                                # también dicho ya con el nombre de la superviviente
+        l = Lote("dora-roba", ambito=P1, nivel="partida", doc="dora-roba")
+        l.afirma(l.referir(DORA), "roba", "monedas", l.frase("Dora roba monedas"))
+        assert mundo.publish(*l.lote()).claims_written == 0
     assert antes and nodos(mundo, M.APOYO, afirmacion_id=humana["id"]) == antes
 
 
+def test_un_hecho_nuevo_se_situa_respecto_a_lo_publicado_no_a_los_ids_de_su_lote(mundo):
+    l = lote_cuervo("eco")
+    va = next(c["claim_id"] for c in l.claims if c["predicate"]["code"] == "va_a")
+    l.afirma(CUERVO, "duerme", "mucho", next(iter(l.evs)), valid_time={
+        "precision": "relativa", "relation": "despues", "relative_to_id": va, "original_text": "tras la boda"})
+    publicar(mundo, l)
+    duerme, = nodos(mundo, M.AFIRMACION, predicado_codigo="duerme")
+    boda, = nodos(mundo, M.AFIRMACION, predicado_codigo="va_a", sujeto_id=CUERVO)
+    assert boda["id"] in duerme["referidos"] and va != boda["id"]
+
+
 def test_listar_da_todo_lo_de_una_boveda_en_la_misma_transaccion(mundo):
-    otro = EscritorCanonico(mundo.almacen, Reloj())
-    otro.registrar_ambito(RAIZ.model_copy(update={"vault_id": "otra", "ambito_id": derive_id("amb", "otra", "raiz")}), "x", "d")
     por_etiqueta, revision = mundo.almacen.leer_con(V, lambda tx: ({e: tx.listar(e) for e in M.ETIQUETAS}, tx.leer(M.BOVEDA, [V])))
     assert {(e, r["id"]): r for e, rs in por_etiqueta.items() for r in rs} == mundo.almacen.volcado(V) and len(revision) == 1
 

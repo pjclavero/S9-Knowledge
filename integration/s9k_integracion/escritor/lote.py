@@ -578,7 +578,8 @@ class PlanificadorLote:
         ident = id_elemento("descripcion", ref, self.ambito_id)
         if resolucion.descripcion(self.b, ref, self.ambito_id) is None:
             self.cx.crear_elemento(M.DESCRIPCION, ident, ref, self.ambito_id, nivel, origenes, origen=origen,
-                                   por_fusion=self.cx.absorbidas([e.entity_id]), titular_id=titular, texto=e.description_es, evidencias=self._evidencias(usadas))
+                                   por_fusion=self.cx.absorbidas([e.entity_id]), titular_id=titular, texto=e.description_es, evidencias=self._evidencias(usadas),
+                                   lote_id=self.lote.batch_id)
         self._contar(M.DESCRIPCION, ident)
 
     # ------------------------------------------------------------- fusiones y equivalencias
@@ -598,6 +599,7 @@ class PlanificadorLote:
                         self.bloqueadas.setdefault(e, motivo)
                     break
                 fusionar(self.cx, absorbida, superviviente)
+                self.b.cambiar(M.ENTIDAD, absorbida, fusion_documentos=sorted({self.evs[i].document_id for i in o.evidence_ids}))
                 self.n.entidades_actualizadas.add(superviviente)
 
     def _equivalencias(self) -> None:
@@ -869,7 +871,7 @@ class PlanificadorLote:
                                               "una persona"))
             return
         ident = derive_id("ent", self.cx.vault, "detalle", base["id"], campo, volcar(ingesta), self.ambito_id)
-        if self.b.nodo(M.EVENTO, ident) is None:
+        if resolucion.publicado(self.b, M.EVENTO, ident) is None:
             self._crear_evento(ident, ev, lugar, tiempo, ids, clasificacion, detalle_de=base["id"])
 
     def _contradicciones(self) -> None:

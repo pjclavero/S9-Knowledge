@@ -22,7 +22,7 @@ from s9k_contrato.publicacion import Clasificacion, OrigenClasificacion, clave_l
 
 from . import modelo as M
 from .estado import Borrador, Registro
-from .resolucion import ANULADA
+from .resolucion import ANULADA, sustituir_ids
 
 N = NivelVisibilidad
 ESCRITOR = "escritor"
@@ -41,15 +41,6 @@ def volcar(obj: Any) -> str:
     if hasattr(obj, "model_dump"):
         obj = obj.model_dump(mode="json")
     return json.dumps(obj, sort_keys=True, ensure_ascii=False)
-
-
-def sustituir_ids(valor: Any, mapa: dict[str, str]) -> Any:
-    """Copia de un JSON con los ids sustituidos (solo cadenas idénticas a un id del mapa)."""
-    if isinstance(valor, dict):
-        return {k: sustituir_ids(v, mapa) for k, v in valor.items()}
-    if isinstance(valor, list):
-        return [sustituir_ids(v, mapa) for v in valor]
-    return mapa.get(valor, valor) if isinstance(valor, str) else valor
 
 
 def clave_elemento(e: ElementoRef) -> str:

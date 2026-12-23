@@ -23,8 +23,8 @@ class LecturaEstado(Protocol):
     def buscar(self, etiqueta: str, campo: str, valores: Sequence[str]) -> list[Registro]: ...
 
     def listar(self, etiqueta: str) -> list[Registro]:
-        """Todos los registros de una etiqueta. Para quien proyecta la bóveda entera (B07) dentro de `leer_con`;
-        la planificación no la usa."""
+        """Todos los registros de una etiqueta. Para quien proyecta la bóveda entera (B07) dentro de `leer_con` y
+        para la reclasificación de un documento; publicar un lote no la usa."""
         ...
 
 
@@ -136,6 +136,12 @@ class Borrador:
             raise ValueError(f"{etiqueta} solo se añade: el historial no se modifica")
         self._actual[(etiqueta, ident)] = nuevo
         return nuevo
+
+    def listar(self, etiqueta: str) -> list[Registro]:
+        for r in self._lectura.listar(etiqueta):
+            self._anotar(etiqueta, r)
+        vistos = {i for (e, i), r in [*self._base.items(), *self._actual.items()] if e == etiqueta and r is not None}
+        return [self.nodo(etiqueta, i) for i in sorted(vistos)]        # type: ignore[misc]
 
     # ------------------------------------------------------------- resultado
     def unicidad_violada(self) -> str | None:

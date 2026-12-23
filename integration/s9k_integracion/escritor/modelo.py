@@ -41,15 +41,16 @@ CLAVE_HISTORICA = "S9KClaveHistorica"     # clave con que la ingesta conoce una 
 AVISO = "S9KAviso"                        # una fuente nueva tiene otro nivel que lo publicado: solo para quien clasifica
 MIGRACION = "S9KMigracion"                # quién migró las claves, por qué y con qué resultado: solo se añade
 RECIBO = "S9KRecibo"
+LOTE = "S9KLote"                          # el lote tal como llegó, sin textos: permite reclasificar su documento
 
 ETIQUETAS: tuple[str, ...] = (
     BOVEDA, AMBITO, SESION, GRUPO, MEMBRESIA, DOCUMENTO, FRAGMENTO, EVIDENCIA, ENTIDAD, NOMBRE, DESCRIPCION,
     AFIRMACION, APOYO, EVENTO, PARTICIPACION, EQUIVALENCIA, CONTRADICCION, CLASIFICACION, PROPUESTA, REVELACION,
     CONCESION, REVOCACION, CORRECCION, BLOQUEO_FUSION, CLAVE_HISTORICA, AVISO, MIGRACION,
-    RECIBO)
+    RECIBO, LOTE)
 
 #: Registros que solo se añaden: el borrador rechaza cualquier cambio posterior.
-SOLO_SE_ANADEN = frozenset({CLASIFICACION, CONCESION, REVOCACION, MIGRACION, RECIBO})
+SOLO_SE_ANADEN = frozenset({CLASIFICACION, CONCESION, REVOCACION, MIGRACION, RECIBO, LOTE})
 
 #: propiedad de referencia -> (tipo de relación, etiqueta de destino). La propiedad puede ser una lista.
 REFERENCIAS: dict[str, dict[str, tuple[str, str]]] = {
@@ -87,7 +88,8 @@ BUSQUEDAS: dict[str, dict[str, bool]] = {
     GRUPO: {"ambito_id": False},
     MEMBRESIA: {"grupo_id": False, "ambito_id": False},
     FRAGMENTO: {"document_id": False},
-    EVIDENCIA: {"clave_cita": False},
+    EVIDENCIA: {"clave_cita": False, "document_id": False},
+    LOTE: {"documentos": True},
     NOMBRE: {"titular_id": False, "elemento_clave": False},
     DESCRIPCION: {"titular_id": False, "elemento_clave": False},
     AFIRMACION: {"clave_logica": False, "clave_sin_tiempo": False, "referidos": True, "clave_logica_version": False,

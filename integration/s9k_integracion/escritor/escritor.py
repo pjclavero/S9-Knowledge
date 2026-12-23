@@ -10,7 +10,7 @@ import json
 from datetime import datetime, timezone
 from typing import Callable, Mapping, Protocol, TypeVar
 
-from s9k_contrato.comun import AmbitoRef
+from s9k_contrato.comun import AmbitoRef, NivelVisibilidad
 from s9k_contrato.conocimiento import KnowledgeBatch
 from s9k_contrato.fuente import SourceChunk
 from s9k_contrato.ids import derive_id, vault_de
@@ -25,12 +25,13 @@ from s9k_contrato.publicacion import (
     Sesion,
 )
 
-from . import catalogo, modelo as M
+from . import catalogo, modelo as M, reclasificacion, resolucion
 from .contexto import Contexto, NoAplicable
 from .correcciones import aplicar_correccion
 from .estado import Borrador, LecturaEstado, Plan
 from .lote import PlanificadorLote, motivos_de_rechazo, rechazado, recibo
 from .migracion import NO_VERIFICADA, InformeMigracion, planificar_migracion
+from .reclasificacion import NO_RECLASIFICABLE, InformeReclasificacion, guardar_lote
 from .revelaciones import Efecto, aplicar
 
 T = TypeVar("T")
@@ -65,7 +66,15 @@ class EscritorCanonico:
         rechazos = motivos_de_rechazo(batch, chunks)
         if rechazos:                                         # sin tocar el grafo
             return rechazado(Contexto(Borrador(_Vacio(batch.vault_id)), self._reloj()), batch.batch_id, rechazos)
-        return self._orden(batch.vault_id, batch.batch_id, lambda cx: PlanificadorLote(cx, batch, chunks).ejecutar())
+        return self._orden(batch.vault_id, batch.batch_id, lambda cx: self._lote(cx, batch, chunks))
+
+    @staticmethod
+    def _lote(cx: Contexto, lote: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None) -> PublicationReceipt:
+        traducido = resolucion.traducir(cx.b, lote, [*lote.ambito.cadena, lote.ambito.ambito_id])[0] if lote.ambito else lote
+        r = PlanificadorLote(cx, traducido, chunks).ejecutar()
+        if chunks is not None and r.state != PublicationState.rechazado and not cx.b.plan().vacio:
+            guardar_lote(cx, lote, dict(chunks))              # el original, por si su documento cambia de ámbito
+        return r
 
     def apply_correction(self, correction: Correction) -> PublicationReceipt:
         def planificar(cx: Contexto) -> PublicationReceipt:
@@ -122,6 +131,36 @@ class EscritorCanonico:
                        huella_migracion=inf.huella, version_destino=inf.version_destino, afirmaciones=inf.afirmaciones,
                        separadas=inf.separadas, unidas=inf.unidas, apoyos=inf.apoyos, revision=cx.revision + 1,
                        registrado_en=cx.instante)
+            tx.ejecutar(cx.b.plan())
+            return inf
+        return self._almacen.en_transaccion(vault_id, trabajo)
+
+    def reclasificar_ambito(self, vault_id: str, documento_id: str, destino_id: str, autor: str, motivo: str, *,
+                            nivel: NivelVisibilidad | None = None, simular: bool = True,
+                            huella_simulada: str | None = None) -> InformeReclasificacion:
+        """Pasa un documento a otro ámbito (§4.3.4), también desde la cuarentena. Simula salvo orden expresa; ejecutar
+        exige la huella de la simulación. `nivel` solo puede restringir lo que declaró la fuente."""
+        if not autor.strip() or not motivo.strip():
+            raise NoAplicable(NO_RECLASIFICABLE, "una reclasificación se firma: faltan autor o motivo")
+
+        def planificar(tx: LecturaEstado, simulada: bool) -> tuple[Contexto, InformeReclasificacion]:
+            cx = Contexto(Borrador(tx), self._reloj())
+            return cx, reclasificacion.planificar(cx, documento_id, destino_id, nivel, autor, motivo, simulada=simulada)
+        if simular:
+            return self._almacen.leer_con(vault_id, lambda tx: planificar(tx, True)[1])
+
+        def trabajo(tx: Transaccion) -> InformeReclasificacion:
+            cx, inf = planificar(tx, False)
+            if inf.vacia:
+                return inf
+            if inf.huella != huella_simulada:
+                raise NoAplicable(NO_RECLASIFICABLE, "el resultado no es el de la simulación indicada: simula de nuevo")
+            if (repetida := cx.b.unicidad_violada()):
+                raise NoAplicable(CLAVE_DUPLICADA, "el resultado duplicaría algo ya publicado: no se escribe nada", repetida)
+            cx.b.cambiar(M.BOVEDA, vault_id, revision=cx.revision + 1)
+            cx.b.crear(M.MIGRACION, M.huella("reclasificacion", vault_id, str(cx.revision + 1)), clase="ambito", autor=autor,
+                       motivo_es=motivo, huella_migracion=inf.huella, documento_id=documento_id, origen_id=inf.origen,
+                       destino_id=destino_id, nivel=inf.nivel, revision=cx.revision + 1, registrado_en=cx.instante)
             tx.ejecutar(cx.b.plan())
             return inf
         return self._almacen.en_transaccion(vault_id, trabajo)
