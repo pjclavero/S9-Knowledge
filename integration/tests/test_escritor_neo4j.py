@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from escritor_almacen_neo4j import abrir_puerto, almacen_neo4j, vaciar
+from escritor_almacen_neo4j import abrir_puerto, almacen_neo4j
 from escritor_fabrica import CAMPANA, P1, RAIZ, V, Lote, Reloj, ent
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import ESPACIO_CANONICO, RESERVADOS_GRAPHITI
@@ -21,6 +21,7 @@ from s9k_integracion.escritor.neo4j_almacen import (
     AlmacenNeo4j,
     EscrituraIncoherente,
     EsquemaIncompleto,
+    _presentes,
     _Transaccion,
     comprobar_esquema,
     definiciones_esquema,
@@ -115,6 +116,28 @@ def test_sin_esquema_no_se_escribe_y_un_efecto_parcial_se_rechaza():
         tx.ejecutar(b.plan())
 
 
+def test_en_una_transaccion_cada_cosa_se_pide_una_vez_y_se_ve_lo_planificado():
+    publicado = [{"id": i, "vault_id": V, "titular_id": t} for i, t in (("n1", "a"), ("n2", "b"))]
+    pedidas = []
+
+    def ejecutar(q, p):
+        pedidas.append(p)
+        return [{"p": r} for r in publicado if not p.get("valores") or r["titular_id"] in p["valores"]]
+    b = Borrador(_Transaccion(ejecutar, V))
+
+    def de(*titulares):
+        return [r["id"] for r in b.buscar(M.NOMBRE, "titular_id", titulares)]
+    assert de("a") == ["n1"] and de("a") == ["n1"] and de("a", "b") == ["n1", "n2"]
+    assert [p["valores"] for p in pedidas] == [["a"], ["b"]]                # solo lo que aún no se había pedido
+    b.crear(M.NOMBRE, "n3", titular_id="a")
+    b.cambiar(M.NOMBRE, "n1", titular_id="b")
+    assert de("a") == ["n3"] and de("b") == ["n1", "n2"]
+    assert [r["id"] for r in b.listar(M.NOMBRE)] == ["n1", "n2", "n3"]
+    n = len(pedidas)
+    assert b.nodo(M.NOMBRE, "otro") is None and de("c") == [] and len(b.listar(M.NOMBRE)) == 3
+    assert len(pedidas) == n                                                 # leída entera, no hay nada más que pedir
+
+
 # ----------------------------------------------------------------- Neo4j real
 @pytest.fixture
 def real():
@@ -122,12 +145,9 @@ def real():
 
 
 def test_migracion_repetible_y_detecta_lo_que_falta():
-    driver, puerto = abrir_puerto()
+    puerto, nombre = abrir_puerto(), "s9kafirmacion_clave_logica_unico"
     try:
-        vaciar(puerto)
-        migrar(puerto)
         assert migrar(puerto) == []
-        nombre = "s9kafirmacion_clave_logica_unico"
         puerto.escribir(lambda ej: ej(f"DROP CONSTRAINT {nombre}", {}))
         with pytest.raises(EsquemaIncompleto, match=nombre):
             comprobar_esquema(puerto)
@@ -136,8 +156,10 @@ def test_migracion_repetible_y_detecta_lo_que_falta():
             comprobar_esquema(puerto)
         puerto.escribir(lambda ej: ej(f"DROP CONSTRAINT {nombre}", {}))
         assert migrar(puerto) == [nombre]
-    finally:
-        driver.close()
+    finally:                                                 # el esquema es el de toda la sesión: se deja completo
+        if nombre not in _presentes(puerto):
+            puerto.escribir(lambda ej: ej(f"DROP CONSTRAINT {nombre} IF EXISTS", {}))
+        migrar(puerto)
 
 
 def test_el_servidor_impide_duplicar_una_clave_logica(real):

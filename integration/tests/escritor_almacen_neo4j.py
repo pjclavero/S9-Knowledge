@@ -5,6 +5,8 @@ Nunca toca una base que no sea de pruebas: antes de vaciarla comprueba que todo 
 de la bóveda de pruebas. Se conecta sin credenciales (el servicio del CI no tiene autenticación)."""
 from __future__ import annotations
 
+import atexit
+import functools
 import os
 
 import pytest
@@ -34,10 +36,11 @@ class AlmacenNeo4jPruebas(AlmacenNeo4j):
         return super().en_transaccion(vault_id, envuelto)
 
     def volcado(self, vault_id) -> dict:
-        def leer(ejecutar):
-            return {(e, r["p"]["id"]): dict(sorted(r["p"].items())) for e in M.ETIQUETAS
-                    for r in ejecutar(f"MATCH (n:{e}) WHERE n.vault_id = $v RETURN properties(n) AS p ORDER BY n.id", {"v": vault_id})}
-        return self.puerto.leer(leer)
+        """Todo lo de la bóveda en una sola consulta: se pide después de cada paso."""
+        filas = self.puerto.leer(lambda ejecutar: ejecutar(
+            "MATCH (n) WHERE n.vault_id = $v RETURN labels(n) AS e, properties(n) AS p", {"v": vault_id}))
+        assert all(len(f["e"]) == 1 and f["e"][0] in M.ETIQUETAS for f in filas)
+        return {(f["e"][0], f["p"]["id"]): dict(sorted(f["p"].items())) for f in sorted(filas, key=lambda f: (f["e"], f["p"]["id"]))}
 
     def enlaces(self) -> set:
         q = "MATCH (a)-[r]->(b) RETURN labels(a)[0] AS ea, a.id AS a, type(r) AS t, labels(b)[0] AS eb, b.id AS b"
@@ -50,10 +53,21 @@ def abrir_puerto():
         if os.environ.get("S9K_NEO4J_PRUEBAS_OBLIGATORIAS") == "1":
             pytest.fail("las pruebas con Neo4j real son obligatorias aquí y falta S9K_NEO4J_PRUEBAS_URL")
         pytest.skip("sin servidor de pruebas (S9K_NEO4J_PRUEBAS_URL)")
+    return _puerto(url)
+
+
+@functools.lru_cache(maxsize=1)
+def _puerto(url: str) -> PuertoNeo4j:
+    """Un controlador y una migración del esquema para toda la sesión. Que el esquema esté lo comprueba además el
+    producto antes de escribir, en cada prueba (`AlmacenNeo4j`)."""
     from neo4j import GraphDatabase
 
     driver = GraphDatabase.driver(url, auth=None)
-    return driver, PuertoNeo4j(driver)
+    atexit.register(driver.close)
+    puerto = PuertoNeo4j(driver)
+    vaciar(puerto)                                           # lo que dejara una sesión anterior interrumpida
+    migrar(puerto)
+    return puerto
 
 
 def vaciar(puerto) -> None:
@@ -64,11 +78,8 @@ def vaciar(puerto) -> None:
 
 
 def almacen_neo4j():
-    driver, puerto = abrir_puerto()
+    puerto = abrir_puerto()
     try:
-        vaciar(puerto)
-        migrar(puerto)
         yield AlmacenNeo4jPruebas(puerto)
-        vaciar(puerto)
     finally:
-        driver.close()
+        vaciar(puerto)                                       # la siguiente empieza siempre sin datos

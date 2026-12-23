@@ -5,6 +5,7 @@ estado y las mismas entradas produce el mismo plan. No conoce Neo4j.
 """
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Protocol, Sequence
 
@@ -68,26 +69,33 @@ def _enlaces(etiqueta: str, r: Registro) -> set[Enlace]:
 
 
 class Borrador:
-    """Estado publicado más los cambios aún no ejecutados (se lee lo que ya se ha planificado)."""
+    """Estado publicado más los cambios aún no ejecutados (se lee lo que ya se ha planificado).
+
+    Vale para UNA transacción: lo publicado no cambia mientras dura (al escribir, la bóveda está bloqueada), así que
+    cada cosa se pide al almacén una sola vez. Con Neo4j cada petición es un viaje de red."""
 
     def __init__(self, lectura: LecturaEstado) -> None:
         self._lectura = lectura
         self.vault_id = lectura.vault_id
         self._base: dict[tuple[str, str], Registro | None] = {}
         self._actual: dict[tuple[str, str], Registro] = {}
+        self._ids: dict[str, set[str]] = defaultdict(set)    # etiqueta -> los que existen, publicados o planificados
+        self._pedidos: set[tuple[str, str, str]] = set()     # (etiqueta, campo, valor) ya buscados
+        self._completas: set[str] = set()                    # etiquetas ya leídas enteras
 
     # ------------------------------------------------------------- lectura
     def _anotar(self, etiqueta: str, r: Mapping[str, Any]) -> None:
         r = _limpio(r)
         if r.get("vault_id") != self.vault_id:
             raise ValueError(f"AISLAMIENTO_BOVEDA: el almacén devolvió un registro de otra bóveda: {r.get('id')}")
-        self._base.setdefault((etiqueta, r["id"]), r)
+        if self._base.setdefault((etiqueta, r["id"]), r) is not None:
+            self._ids[etiqueta].add(r["id"])
 
     def precargar(self, etiqueta: str, ids: Iterable[str]) -> None:
         faltan = sorted({i for i in ids if (etiqueta, i) not in self._base})
         if not faltan:
             return
-        for r in self._lectura.leer(etiqueta, faltan):
+        for r in self._lectura.leer(etiqueta, faltan) if etiqueta not in self._completas else ():
             self._anotar(etiqueta, r)
         for i in faltan:
             self._base.setdefault((etiqueta, i), None)
@@ -105,12 +113,14 @@ class Borrador:
         buscados = sorted(set(valores))
         if not buscados:
             return []
-        for r in self._lectura.buscar(etiqueta, campo, buscados):
-            self._anotar(etiqueta, r)
-        vistos = {i for (e, i), r in [*self._base.items(), *self._actual.items()] if e == etiqueta and r is not None}
+        nuevos = [v for v in buscados if (etiqueta, campo, v) not in self._pedidos] if etiqueta not in self._completas else []
+        if nuevos:
+            for r in self._lectura.buscar(etiqueta, campo, nuevos):
+                self._anotar(etiqueta, r)
+            self._pedidos.update((etiqueta, campo, v) for v in nuevos)
         conjunto = set(buscados)
         res = []
-        for i in sorted(vistos):
+        for i in sorted(self._ids[etiqueta]):
             r = self.nodo(etiqueta, i)
             v = r.get(campo)                                           # type: ignore[union-attr]
             if (set(v or []) & conjunto) if es_lista else (v in conjunto):
@@ -123,6 +133,7 @@ class Borrador:
             raise ValueError(f"{etiqueta} {ident} ya existe")
         r = _limpio({"id": ident, "vault_id": self.vault_id, **props})
         self._actual[(etiqueta, ident)] = r
+        self._ids[etiqueta].add(ident)
         return r
 
     def cambiar(self, etiqueta: str, ident: str, **props: Any) -> Registro:
@@ -138,10 +149,11 @@ class Borrador:
         return nuevo
 
     def listar(self, etiqueta: str) -> list[Registro]:
-        for r in self._lectura.listar(etiqueta):
-            self._anotar(etiqueta, r)
-        vistos = {i for (e, i), r in [*self._base.items(), *self._actual.items()] if e == etiqueta and r is not None}
-        return [self.nodo(etiqueta, i) for i in sorted(vistos)]        # type: ignore[misc]
+        if etiqueta not in self._completas:
+            for r in self._lectura.listar(etiqueta):
+                self._anotar(etiqueta, r)
+            self._completas.add(etiqueta)
+        return [self.nodo(etiqueta, i) for i in sorted(self._ids[etiqueta])]        # type: ignore[misc]
 
     # ------------------------------------------------------------- resultado
     def unicidad_violada(self) -> str | None:
