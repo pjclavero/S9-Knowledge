@@ -115,7 +115,7 @@ class Lote:
         k = len(self.frases)
         datos = {"schema_version": self.version, "batch_id": derive_id("bat", V, self.nombre), "vault_id": V, "run_id": run,
                  "job_id": job, "config_snapshot_id": cfg, "ambito": amb,
-                 "engine": {"name": "motor", "version": "1", "instructions_version": "inst-1"},
+                 "engine": {"name": "motor", "version": "1", **({"instructions_version": "inst-1"} if self.version != "1.1.0" else {})},
                  "created_at": T0, "chunk_ids_processed": [f["id"] for f in self.frases], "referenced_entity_ids": self.referidas,
                  "entities": list(self.ents.values()), "identity_operations": self.ops, "claims": self.claims,
                  "events": self.eventos, "evidences": evidencias, "contradictions": self.contras,

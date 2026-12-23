@@ -246,6 +246,16 @@ def test_sin_ambito_o_con_niveles_incomparables_queda_en_cuarentena(esc):
     assert a["nivel"] == "pendiente_clasificacion" and a["niveles_origen"] == ["campana", "usuario"]
 
 
+def test_lote_1_1_0_sin_fragmentos_se_publica_entero_en_cuarentena(esc):
+    l = Lote("viejo", ambito=None, nivel=None, version="1.1.0")
+    e = l.frase("Ana guarda la llave")
+    l.afirma(l.entidad("Ana", e), "guarda", "la llave", e)
+    b, _ = l.lote()
+    assert esc.publish(b).state == "publicado"
+    assert {x["nivel"] for et in (M.ENTIDAD, M.NOMBRE, M.AFIRMACION, M.EVIDENCIA, M.FRAGMENTO, M.DOCUMENTO)
+            for x in nodos(esc, et)} == {"pendiente_clasificacion"}
+
+
 def test_g_alias_y_atributo_secretos_no_se_abren_con_su_entidad(esc):
     l = Lote()
     g, s = l.frase("Akira sirve té"), l.frase("Akira es El Cuervo y roba", nivel="secreto")

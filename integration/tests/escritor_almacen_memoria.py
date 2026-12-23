@@ -12,6 +12,15 @@ class FalloInyectado(RuntimeError):
     pass
 
 
+def _admisible(etiqueta: str, r: dict) -> None:
+    """Lo que Neo4j no guardaría: valores anidados, listas mixtas o textos indexados de más de 8 kB."""
+    for k, v in r.items():
+        tipos = {type(x) for x in v} if isinstance(v, list) else {type(v)}
+        assert tipos <= {str, int, float, bool} and len(tipos) <= 1, f"{etiqueta}.{k}: {v!r}"
+    for k in ["id", *M.BUSQUEDAS.get(etiqueta, {})]:
+        assert not isinstance(r.get(k), str) or len(r[k].encode()) < 8000, f"{etiqueta}.{k}: demasiado largo para el índice"
+
+
 class _Tx:
     def __init__(self, nodos: dict, vault_id: str, fallar: bool) -> None:
         self.nodos, self.vault_id, self.fallar = nodos, vault_id, fallar
@@ -39,6 +48,8 @@ class _Tx:
                 clave = (etiqueta, self.vault_id, r["id"])
                 assert clave not in self.nodos, f"duplicado {clave}"
                 self.nodos[clave] = copy.deepcopy(r)
+        for (etiqueta, _, _), r in self.nodos.items():
+            _admisible(etiqueta, r)
         for etiqueta, grupos in M.UNICAS.items():
             for campos in grupos:
                 vistos = [tuple(r[c] for c in campos) for (e, _, _), r in self.nodos.items()

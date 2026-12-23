@@ -333,29 +333,47 @@ class PlanificadorLote:
     # ------------------------------------------------------------- documentos, fragmentos y evidencias
     def _documentos(self) -> None:
         for cid in self.lote.chunk_ids_processed:
-            ch = self.chunks.get(cid)
-            if ch is None:                                  # lote 1.1.0 sin fragmentos: solo lo que consta en las citas
-                continue
-            nivel = self._nivel_fragmento(cid)
-            d = self.b.nodo(M.DOCUMENTO, ch.document_id)
-            version = dict(source_hash=ch.source_hash, revision=ch.document_revision, fragmentos_total=ch.chunk_count,
-                           ruta=ch.source_ref.vault_path, titulo=ch.source_ref.title, mime=ch.source_ref.mime_type)
-            if d is None:
-                self.cx.crear_elemento(M.DOCUMENTO, ch.document_id, ElementoRef(tipo=T.documento, id=ch.document_id),
-                                       self.ambito_id, nivel, [nivel], **version)
-            else:
+            if cid in self.chunks:                          # un lote 1.1.0 puede llegar sin fragmentos: `_origen`
+                self._fragmento(self.chunks[cid], self.ambito_id)
+
+    def _fragmento(self, ch: SourceChunk, ambito_id: str) -> None:
+        nivel, cid = self._nivel_fragmento(ch.chunk_id), ch.chunk_id
+        d = self.b.nodo(M.DOCUMENTO, ch.document_id)
+        version = dict(source_hash=ch.source_hash, revision=ch.document_revision, fragmentos_total=ch.chunk_count,
+                       ruta=ch.source_ref.vault_path, titulo=ch.source_ref.title, mime=ch.source_ref.mime_type)
+        if d is None:
+            self.cx.crear_elemento(M.DOCUMENTO, ch.document_id, ElementoRef(tipo=T.documento, id=ch.document_id),
+                                   ambito_id, nivel, [nivel], **version)
+        else:
+            if ch.document_revision >= d["revision"]:       # una cita de contexto puede ser de una versión anterior
                 self.b.cambiar(M.DOCUMENTO, ch.document_id, **version)
-                self.cx.restringir(M.DOCUMENTO, ch.document_id, [nivel])
-            contexto = combinar_restrictivo(nivel, *[r.visibilidad for r in ch.visual_regions if r.visibilidad])
-            if self.b.nodo(M.FRAGMENTO, cid) is None:
-                self.cx.crear_elemento(M.FRAGMENTO, cid, ElementoRef(tipo=T.fragmento, id=cid), self.ambito_id, nivel, [nivel],
-                                       nivel_contexto=contexto.value, document_id=ch.document_id, source_hash=ch.source_hash,
-                                       secuencia=ch.sequence, session_id=ch.session_id, session_order=ch.session_order,
-                                       confirmado=False)
-            else:
-                r = self.cx.restringir(M.FRAGMENTO, cid, [nivel])
-                self.b.cambiar(M.FRAGMENTO, cid,
-                               nivel_contexto=combinar_restrictivo(N(r["nivel_contexto"]), contexto).value)
+            self.cx.restringir(M.DOCUMENTO, ch.document_id, [nivel])
+        contexto = combinar_restrictivo(nivel, *[r.visibilidad for r in ch.visual_regions if r.visibilidad])
+        if self.b.nodo(M.FRAGMENTO, cid) is None:
+            self.cx.crear_elemento(M.FRAGMENTO, cid, ElementoRef(tipo=T.fragmento, id=cid), ambito_id, nivel, [nivel],
+                                   nivel_contexto=contexto.value, document_id=ch.document_id, source_hash=ch.source_hash,
+                                   secuencia=ch.sequence, session_id=ch.session_id, session_order=ch.session_order,
+                                   confirmado=False)
+        else:
+            r = self.cx.restringir(M.FRAGMENTO, cid, [nivel])
+            self.b.cambiar(M.FRAGMENTO, cid, nivel_contexto=combinar_restrictivo(N(r["nivel_contexto"]), contexto).value)
+
+    def _origen(self, e: Evidence) -> None:
+        """Toda cita publicada tiene su fragmento y su documento, también la de un fragmento de contexto o
+        la de un lote 1.1.0 sin fragmentos (entonces, sin clasificar y con lo único que consta: la cita)."""
+        if self.b.nodo(M.FRAGMENTO, e.chunk_id) is not None:
+            return
+        ch = self.chunks.get(e.chunk_id)
+        if ch is not None:
+            self._fragmento(ch, ch.ambito.ambito_id if ch.ambito else self.ambito_id)
+            return
+        nivel = N.pendiente_clasificacion
+        if self.b.nodo(M.DOCUMENTO, e.document_id) is None:
+            self.cx.crear_elemento(M.DOCUMENTO, e.document_id, ElementoRef(tipo=T.documento, id=e.document_id), self.ambito_id,
+                                   nivel, [nivel], source_hash=e.source_hash, revision=0)
+        self.cx.crear_elemento(M.FRAGMENTO, e.chunk_id, ElementoRef(tipo=T.fragmento, id=e.chunk_id), self.ambito_id, nivel,
+                               [nivel], nivel_contexto=nivel.value, document_id=e.document_id, source_hash=e.source_hash,
+                               confirmado=False)
 
     @staticmethod
     def _clave_cita(e: Evidence) -> str:
@@ -374,6 +392,7 @@ class PlanificadorLote:
             e = self.evs[i]
             nivel, ident = self._nivel_evidencia(i), self._id_cita(e)
             if self.b.nodo(M.EVIDENCIA, ident) is None:
+                self._origen(e)
                 self.cx.crear_elemento(
                     M.EVIDENCIA, ident, ElementoRef(tipo=T.evidencia, id=ident), self.ambito_id, nivel, [nivel],
                     clave_cita=self._clave_cita(e), document_id=e.document_id, source_hash=e.source_hash, chunk_id=e.chunk_id,
@@ -713,7 +732,7 @@ class PlanificadorLote:
             apoyos = [a for a in self.b.buscar(M.APOYO, "document_id", [doc]) if a["source_hash"] != d["source_hash"]]
             if not apoyos or not d.get("fragmentos_total"):
                 continue
-            confirmados = {f["secuencia"] for f in self.b.buscar(M.FRAGMENTO, "document_id", [doc])
+            confirmados = {f.get("secuencia") for f in self.b.buscar(M.FRAGMENTO, "document_id", [doc])
                            if f["source_hash"] == d["source_hash"] and f["confirmado"]}
             if len(confirmados) < d["fragmentos_total"]:
                 continue

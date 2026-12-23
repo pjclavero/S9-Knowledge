@@ -113,8 +113,14 @@ def _sin_guarda_heredada(monkeypatch):
 
 
 # ----------------------------------------------------------------- escritor canónico (B06)
-@pytest.fixture
-def almacen():
-    from escritor_almacen_memoria import AlmacenMemoria
+@pytest.fixture(params=["memoria", "neo4j"])
+def almacen(request):
+    """Los mismos casos contra la planificación pura y contra Neo4j real (si hay servidor de pruebas)."""
+    if request.param == "memoria":
+        from escritor_almacen_memoria import AlmacenMemoria
 
-    return AlmacenMemoria()
+        yield AlmacenMemoria()
+        return
+    from escritor_almacen_neo4j import almacen_neo4j
+
+    yield from almacen_neo4j()
