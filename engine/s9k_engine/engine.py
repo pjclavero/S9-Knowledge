@@ -1661,7 +1661,8 @@ class _Ejecucion:
                                objeto or (valor.original_text if valor else ""), pol.value, mod.value, atr.value),
             subject_id=sujeto, predicate=pred, predicate_original=original, object_entity_id=objeto,
             object_value=valor, polarity=pol, modality=mod,
-            attribution=Attribution(kind=atr, speaker_entity_id=hablante, verb_es=verbo),
+            attribution=Attribution(kind=atr, speaker_entity_id=hablante, verb_es=verbo,
+                                    speaker_text=cl.texto_del_hablante(atr, b.hablante, b.cita)),
             **colocar_tiempo(b.clase, t), evidence_ids=[ev])
         obj_txt = f"«{b.objeto.literal}»" if b.objeto else f"valor «{valor.original_text}»"
         texto = (f"{'Regla: ' if b.clase == 'regla' else ''}«{b.sujeto.literal}» — {pred.label_es} — {obj_txt}; "

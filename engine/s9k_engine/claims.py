@@ -13,7 +13,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
-from s9k_contrato.comun import Etiqueta, Granularidad, TemporalPrecision, TemporalValue, TipoCalendario, TypedValue, ValueKind
+from s9k_contrato.comun import ComparadorValor, Etiqueta, Granularidad, TemporalPrecision, TemporalValue, TipoCalendario, TypedValue, ValueKind
 from s9k_contrato.conocimiento import (Attribution, AttributionKind, Modality, Polarity,
                                        es_predicado_generico)
 from s9k_contrato.validacion import _etiqueta_no_castellano  # misma regla que aplica validar_lote
@@ -104,6 +104,56 @@ def forma_de_fecha(cal: str, ini: str | None, fin: str | None) -> dict:
     return out
 
 
+#: Acotaciones de un número que el castellano escribe junto a él (lengua general, no de una obra).
+#: Antes del número; el orden importa («no más de» antes que «más de»).
+_COMPARADOR_ANTES = (
+    (re.compile(r"(?:\bno menos de|\bal menos|\bpor lo menos|\bcomo m[ií]nimo)\s*$"), ComparadorValor.al_menos),
+    (re.compile(r"(?:\bno m[aá]s de|\bcomo m[aá]ximo|\ba lo sumo|\bcomo mucho)\s*$"), ComparadorValor.como_maximo),
+    (re.compile(r"\bm[aá]s de\s*$"), ComparadorValor.mas_de),
+    (re.compile(r"\bmenos de\s*$"), ComparadorValor.menos_de),
+    (re.compile(r"(?:\bunos|\bunas|\baproximadamente|\balrededor de|\ben torno a|\bcerca de)\s*$"),
+     ComparadorValor.aproximado),
+    (re.compile(r"\bexactamente\s*$"), ComparadorValor.igual),
+)
+#: Después del número (y de su unidad, si la hay, dentro del valor).
+_COMPARADOR_DESPUES = (
+    (re.compile(r"^\s*(?:o m[aá]s\b|como m[ií]nimo\b|por lo menos\b|al menos\b)"), ComparadorValor.al_menos),
+    (re.compile(r"^\s*(?:o menos\b|como m[aá]ximo\b|a lo sumo\b|como mucho\b)"), ComparadorValor.como_maximo),
+    (re.compile(r"^\s*(?:aproximadamente\b|m[aá]s o menos\b)"), ComparadorValor.aproximado),
+)
+_NUMERO = re.compile(r"-?\d+(?:[.,]\d+)?")
+
+
+def comparador(original: str, cita: str) -> ComparadorValor | None:
+    """Acotación del número tal como la escribe la fuente («al menos 12», «más de 300», «unos 40»,
+    «12 o más»), buscada en el valor que devolvió el modelo y en la cita junto a él. Nada se infiere:
+    sin marca literal, o con marcas distintas en apariciones distintas del valor, None (sin declarar)."""
+    m = _NUMERO.search(original)
+    if not m:
+        return None
+    encontrados = set()
+    posiciones = [i for i in range(len(cita)) if cita.startswith(original, i)
+                  and not (i > 0 and cita[i - 1].isdigit()) and not cita[i + len(original):][:1].isdigit()] or [None]
+    for p in posiciones:
+        antes = ((cita[max(0, p - 40):p] if p is not None else "") + original[:m.start()]).casefold()
+        despues = (original[m.end():] + (cita[p + len(original):p + len(original) + 40] if p is not None else "")).casefold()
+        hallado = next((c for r, c in _COMPARADOR_ANTES if r.search(antes)), None)
+        if hallado is None:
+            hallado = next((c for r, c in _COMPARADOR_DESPUES if r.search(despues)), None)
+        encontrados.add(hallado)
+    return encontrados.pop() if len(encontrados) == 1 else None
+
+
+def texto_del_hablante(atr: AttributionKind, hablante: "Extremo | None", cita: str) -> str | None:
+    """Mención literal del hablante («un guardia») para `Attribution.speaker_text`: solo en una
+    atribución de personaje o de fuente y solo si está en la cita tal cual. Resuelto o no, se
+    conserva; la identidad solo la usa cuando no hay entidad (atribucion_canonica)."""
+    if hablante is None or atr not in (AttributionKind.personaje, AttributionKind.fuente):
+        return None
+    t = (hablante.literal or "").strip()
+    return t if t and t in cita else None
+
+
 def valor(ex, cita: str) -> tuple[TypedValue | None, str | None]:
     original = atributo(ex, "valor")
     if not original:
@@ -123,7 +173,8 @@ def valor(ex, cita: str) -> tuple[TypedValue | None, str | None]:
         if kind == ValueKind.cantidad and not unidad:
             kind = ValueKind.numero
         return TypedValue(kind=kind, original_text=original, number=num,
-                          unit=unidad if kind == ValueKind.cantidad else None), None
+                          unit=unidad if kind == ValueKind.cantidad else None,
+                          comparator=comparador(original, cita)), None
     if kind == ValueKind.fecha:
         t, motivo = tiempo(ex, cita)
         if t is None:
