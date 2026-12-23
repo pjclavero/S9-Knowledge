@@ -251,3 +251,30 @@ def test_tesseract_real_reanudacion_por_pagina(tmp_path):
     assert not any(v["reanudada"] for v in primera.informe_paginas.values())
     assert all(v["reanudada"] for v in segunda.informe_paginas.values())
     assert segunda.texto == primera.texto and [t.caja for t in segunda.tramos] == [t.caja for t in primera.tramos]
+
+
+
+# ------------------------------------------------------------------ revisión de ad2066d9 (tanda 2, menores)
+def test_regiones_por_encima_del_tope_se_cuentan_como_no_leidas():
+    from s9k_integracion.paginas_pdf import MAX_REGIONES_POR_PAGINA
+    rejilla = [Caja(0.25 * x, 0.3 * y, 0.24, 0.25) for y in range(3) for x in range(4)]
+    cajas = tuple(rejilla[:MAX_REGIONES_POR_PAGINA + 3])            # cada una ≥ AREA_MINIMA_REGION, sin solapes
+    c = clasificar_pagina(MedidaPagina(1, 2500, 0.3, cajas, False))
+    assert c.tipo == TipoPagina.mixta and len(c.regiones) == MAX_REGIONES_POR_PAGINA and c.regiones_sin_leer == 3
+
+
+def test_una_imagen_con_demasiados_pixeles_no_llega_al_ocr():
+    import struct
+    import zlib
+
+    from s9k_integracion.documentos import MAX_PIXELES_IMAGEN, dimensiones_imagen
+    from s9k_integracion.errores import FuenteIlegible
+
+    def png(w, h):
+        ihdr = struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0)
+        return b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + ihdr + struct.pack(">I", zlib.crc32(b"IHDR" + ihdr))
+    assert dimensiones_imagen(png(640, 480)) == (640, 480)
+    motor = MotorDoble({})
+    with pytest.raises(FuenteIlegible) as e:
+        leer_imagen(png(20_000, 20_000), nombre="grande.png", ocr=motor)
+    assert e.value.codigo == "imagen_demasiado_grande" and 20_000 * 20_000 > MAX_PIXELES_IMAGEN

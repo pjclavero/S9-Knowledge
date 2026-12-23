@@ -8,9 +8,13 @@ from pathlib import Path
 
 import pytest
 
+from s9k_contrato.ejecucion import JobState
+
 from s9k_integracion.cola import Cola
 from s9k_integracion.fragmentacion import id_documento
-from s9k_integracion.lector_bovedas import DocumentoPublicado, LectorBovedas
+from s9k_integracion.lector_bovedas import DocumentoPublicado, LectorBovedas, vault_id_de
+
+V1 = vault_id_de("Bóveda Uno")
 
 VIEJO = time.time() - 3600
 
@@ -69,10 +73,10 @@ def _pasada_sin_escribir(raiz, lector):
 
 def test_altas_estables_y_exclusiones(arbol):
     raiz, cola, lector = arbol
-    assert _pasada_sin_escribir(raiz, lector)[0] == []                 # primera vista: aún no consta estable
+    assert _pasada_sin_escribir(raiz, lector)[0] == [("omitido", "foto.xyz")]   # primera vista: aún no consta estable
     tipos, s = _pasada_sin_escribir(raiz, lector)
     assert tipos == [("alta", "b.txt"), ("alta", "notas/a.md")]          # ni plantilla, ni ocultos, ni temporales
-    assert {x.vault_id for x in s} == {"b-veda-uno"} and all(cola.trabajo(x.job_id)["estado"] == "pendiente" for x in s)
+    assert {x.vault_id for x in s} == {V1} and all(cola.trabajo(x.job_id)["estado"] == "pendiente" for x in s)
     assert _pasada_sin_escribir(raiz, lector)[0] == []                 # idempotente
 
 
@@ -97,12 +101,12 @@ def test_cambio_renombrado_y_desaparicion_por_hash(arbol):
     assert _pasada_sin_escribir(raiz, lector)[0] == [("desaparecido", "b.txt")]   # c.txt aún no consta estable
     tipos, s = _pasada_sin_escribir(raiz, lector)
     assert tipos == [("renombrado", "c.txt"), ("cambio", "notas/a.md")]
-    assert lector.documentos("b-veda-uno")["c.txt"]["estado"] == "vigente" and "b.txt" not in lector.documentos("b-veda-uno")
+    assert lector.documentos(V1)["c.txt"]["estado"] == "vigente" and "b.txt" not in lector.documentos(V1)
     assert s[0].ruta_anterior == "b.txt" and s[0].job_id is None and s[1].job_id        # mismo contenido: no se reprocesa
     (base / "notas" / "a.md").unlink()
     tipos, s = _pasada_sin_escribir(raiz, lector)
     assert tipos == [("desaparecido", "notas/a.md")]
-    inv = lector.documentos("b-veda-uno")
+    inv = lector.documentos(V1)
     assert inv["notas/a.md"]["estado"] == "desaparecido"                # señalado, no borrado
     assert _pasada_sin_escribir(raiz, lector)[0] == []                 # se señala una vez
 
@@ -130,7 +134,7 @@ def test_el_document_id_es_estable_al_renombrar_y_al_cambiar(arbol):
     _pasada_sin_escribir(raiz, lector)
     alta = {x.ruta: x for x in _pasada_sin_escribir(raiz, lector)[1]}
     id_a = alta["notas/a.md"].document_id
-    assert id_a == id_documento("b-veda-uno", "notas/a.md") and cola.trabajo(alta["notas/a.md"].job_id)["document_id"] == id_a
+    assert id_a == id_documento(V1, "notas/a.md") and cola.trabajo(alta["notas/a.md"].job_id)["document_id"] == id_a
     base = raiz / "Bóveda Uno"
     (base / "otra").mkdir()
     (base / "notas" / "a.md").rename(base / "otra" / "a-movido.md")             # mover dentro de la bóveda
@@ -149,7 +153,7 @@ def test_el_document_id_es_estable_al_renombrar_y_al_cambiar(arbol):
     (raiz / "Otra").mkdir()
     (base / "copia.txt").rename(raiz / "Otra" / "copia.txt")
     tipos = {(x.tipo, x.vault_id, x.ruta) for _ in range(2) for x in _pasada_sin_escribir(raiz, lector)[1]}
-    assert ("desaparecido", "b-veda-uno", "copia.txt") in tipos and ("alta", "otra", "copia.txt") in tipos
+    assert ("desaparecido", V1, "copia.txt") in tipos and ("alta", vault_id_de("Otra"), "copia.txt") in tipos
 
 
 class PublicadoDoble:
@@ -168,18 +172,216 @@ def test_inventario_perdido_se_reconstruye_desde_lo_publicado_sin_duplicados(arb
     (base / "b.txt").rename(base / "b-1.txt")                                   # su id ya no sale de su ruta
     _pasada_sin_escribir(raiz, lector)
     _pasada_sin_escribir(raiz, lector)
-    antes = lector.documentos("b-veda-uno")
-    assert antes["b-1.txt"]["document_id"] == id_documento("b-veda-uno", "b.txt")
-    publicado = PublicadoDoble([("b-veda-uno", DocumentoPublicado(f["document_id"], r, f["source_hash"]))
+    antes = lector.documentos(V1)
+    assert antes["b-1.txt"]["document_id"] == id_documento(V1, "b.txt")
+    publicado = PublicadoDoble([(V1, DocumentoPublicado(f["document_id"], r, f["source_hash"]))
                                 for r, f in antes.items()])
     (base / "b-1.txt").rename(base / "b-nuevo.txt")                               # movido mientras no había inventario
     nuevo = LectorBovedas(raiz, tmp_path / "estado" / "inventario-nuevo.db", cola, estable_s=120)
-    assert nuevo.reconstruir(publicado) == {"b-veda-uno": 2}
+    assert nuevo.reconstruir(publicado) == {V1: 2}
     assert nuevo.reconstruir(publicado) == {}                                   # nunca encima de un inventario
     trabajos = len(cola.trabajos())
     _pasada_sin_escribir(raiz, nuevo)
     tipos = [(x.tipo, x.ruta, x.document_id) for x in _pasada_sin_escribir(raiz, nuevo)[1]]
     assert tipos == [("renombrado", "b-nuevo.txt", antes["b-1.txt"]["document_id"])]   # ni altas ni trabajos nuevos
-    despues = nuevo.documentos("b-veda-uno")
+    despues = nuevo.documentos(V1)
     assert {f["document_id"] for f in despues.values()} == {f["document_id"] for f in antes.values()}
     assert len(cola.trabajos()) == trabajos
+
+
+
+# ------------------------------------------------------------------ revisión de ad2066d9 (tanda 2)
+def _dos_pasadas(raiz, lector):
+    _pasada_sin_escribir(raiz, lector)
+    return _pasada_sin_escribir(raiz, lector)[1]
+
+
+def _mtime(p: Path, t: float) -> None:
+    os.utime(p, (t, t))
+
+
+def test_a_b_a_sube_la_revision_y_cada_version_es_un_trabajo(arbol):
+    """(4) Volver al contenido anterior es una revisión nueva: se encola y se reprocesa."""
+    raiz, cola, lector = arbol
+    alta = {x.ruta: x for x in _dos_pasadas(raiz, lector)}["b.txt"]
+    b = raiz / "Bóveda Uno" / "b.txt"
+    vistos = [(alta.revision, alta.job_id)]
+    for n, texto in enumerate(("El puerto cierra.", "El puerto abre al alba."), 1):
+        _escribir(b, texto, mtime=VIEJO + 100 * n)
+        (x,) = _dos_pasadas(raiz, lector)
+        assert (x.tipo, x.document_id) == ("cambio", alta.document_id)
+        vistos.append((x.revision, x.job_id))
+    assert [r for r, _ in vistos] == [1, 2, 3] and len({j for _, j in vistos}) == 3
+    assert cola.trabajo(vistos[2][1])["revision"] == 3 and cola.trabajo(vistos[2][1])["source_hash"] == alta.source_hash
+
+
+def test_intercambio_y_cadena_de_renombrados_conservan_cada_id(arbol):
+    """(6) Los movimientos se resuelven por hash antes de escribir: a↔b y cap1→cap2→cap3→cap4."""
+    raiz, cola, lector = arbol
+    base = raiz / "Bóveda Uno"
+    for i in (1, 2, 3):
+        _escribir(base / f"cap{i}.md", f"Capítulo {i}: texto propio del capítulo {i}.")
+    ids = {x.ruta: x.document_id for x in _dos_pasadas(raiz, lector)}
+    # Intercambio de contenidos entre b.txt y notas/a.md.
+    a, b = base / "notas" / "a.md", base / "b.txt"
+    ta, tb = a.read_bytes(), b.read_bytes()
+    a.write_bytes(tb), b.write_bytes(ta)
+    _mtime(a, VIEJO + 10), _mtime(b, VIEJO + 10)
+    s = _dos_pasadas(raiz, lector)
+    assert sorted((x.tipo, x.ruta, x.ruta_anterior, x.document_id) for x in s) == [
+        ("renombrado", "b.txt", "notas/a.md", ids["notas/a.md"]),
+        ("renombrado", "notas/a.md", "b.txt", ids["b.txt"])]
+    # Cadena: cada capítulo pasa al número siguiente (cap1 queda libre). cap2 y cap3 se resuelven en la primera
+    # pasada; cap4 es una ruta nueva y no es estable hasta la segunda: entretanto, el documento que vivía en cap3
+    # queda desplazado, y en la segunda pasada sigue siendo origen de su renombrado (no un alta con id nuevo).
+    for i in (3, 2, 1):
+        (base / f"cap{i}.md").rename(base / f"cap{i + 1}.md")
+    s = [x for _ in range(2) for x in _pasada_sin_escribir(raiz, lector)[1]]
+    assert sorted((x.tipo, x.ruta, x.document_id) for x in s if x.tipo != "desaparecido") == sorted(
+        ("renombrado", f"cap{i + 1}.md", ids[f"cap{i}.md"]) for i in (1, 2, 3))
+    assert {x.ruta_anterior for x in s if x.tipo == "renombrado" and x.ruta == "cap4.md"} == {"cap3.md"}
+    assert {d["document_id"] for r, d in lector.documentos(V1).items() if r.startswith("cap")} == {
+        ids[f"cap{i}.md"] for i in (1, 2, 3)} and all(d["estado"] == "vigente" for d in lector.documentos(V1).values()
+                                                    if d["document_id"] in ids.values())
+    inv = lector.documentos(V1)
+    for i in (1, 2, 3):                                   # el hash del inventario es el del fichero en su ruta
+        assert inv[f"cap{i + 1}.md"]["source_hash"] == LectorBovedas._hash(base / f"cap{i + 1}.md")
+    assert len(cola.trabajos()) == len(ids)               # ningún trabajo nuevo: el contenido no cambió
+
+
+def test_un_renombrado_actualiza_la_ruta_del_trabajo_pendiente_y_avisa_al_escritor(arbol):
+    """(5, A2) El trabajo en cola lee la ruta nueva; el escritor recibe `cambiar_ruta`, con reintento."""
+    raiz, cola, lector = arbol
+    alta = {x.ruta: x for x in _dos_pasadas(raiz, lector)}["b.txt"]
+
+    class Escritor:
+        caido, rutas = True, []
+
+        def cambiar_ruta(self, vault_id, document_id, ruta):
+            if self.caido:
+                raise ConnectionError("grafo inaccesible")
+            self.rutas.append((vault_id, document_id, ruta))
+    esc = lector.escritor = Escritor()
+    base = raiz / "Bóveda Uno"
+    (base / "b.txt").rename(base / "b-2.txt")
+    s = _dos_pasadas(raiz, lector)
+    assert [x.tipo for x in s if x.tipo != "aviso"] == ["renombrado"]
+    assert cola.trabajo(alta.job_id)["ruta"] == "b-2.txt"
+    assert [(x.motivo, x.document_id) for x in s if x.tipo == "aviso"] == [
+        ("cambiar_ruta_pendiente_en_escritor", alta.document_id)]
+    esc.caido = False
+    assert _pasada_sin_escribir(raiz, lector)[0] == []                        # reintentado y hecho
+    assert esc.rutas == [(V1, alta.document_id, "b-2.txt")] and lector.pendientes_escritor() == []
+
+
+def test_baja_y_regreso_repone_la_fuente_y_reencola(arbol):
+    """(4, A3) Un documento dado de baja que vuelve: `reponer_fuente`, revisión nueva y trabajo nuevo."""
+    raiz, cola, lector = arbol
+    alta = {x.ruta: x for x in _dos_pasadas(raiz, lector)}["b.txt"]
+    b = raiz / "Bóveda Uno" / "b.txt"
+    contenido = b.read_bytes()
+    b.unlink()
+    _dos_pasadas(raiz, lector)
+    with lector._con() as c:
+        c.execute("UPDATE documentos SET estado='baja' WHERE document_id=?", (alta.document_id,))
+
+    class Escritor:
+        repuestas = []
+
+        def reponer_fuente(self, vault_id, document_id, *, autor, motivo):
+            self.repuestas.append(document_id)
+    lector.escritor = Escritor()
+    b.write_bytes(contenido)
+    _mtime(b, VIEJO)
+    (x,) = _dos_pasadas(raiz, lector)
+    assert (x.tipo, x.document_id, x.revision) == ("alta", alta.document_id, 2) and x.job_id != alta.job_id
+    assert Escritor.repuestas == [alta.document_id] and cola.trabajo(x.job_id)["revision"] == 2
+
+
+def test_boveda_vacia_desaparecida_o_raiz_vacia_es_un_aviso_no_un_borrado(arbol):
+    """(16) Montaje caído: nada se señala como desaparecido."""
+    raiz, _, lector = arbol
+    _dos_pasadas(raiz, lector)
+    base = raiz / "Bóveda Uno"
+    aparte = raiz.parent / "aparte"
+    base.rename(aparte)
+    base.mkdir()
+    s = _pasada_sin_escribir(raiz, lector)[1]
+    assert [(x.tipo, x.motivo) for x in s] == [("aviso", "boveda_vacia_posible_montaje_caido")]
+    base.rmdir()
+    (raiz / "Otra").mkdir()
+    (raiz / "Otra" / "x.txt").write_text("otra bóveda")
+    s = lector.pasada()
+    assert ("aviso", V1, "boveda_desaparecida_posible_montaje_caido") in [(x.tipo, x.vault_id, x.motivo) for x in s]
+    (raiz / "Otra" / "x.txt").unlink()
+    (raiz / "Otra").rmdir()
+    assert [(x.tipo, x.motivo) for x in lector.pasada()] == [("aviso", "raiz_vacia_posible_montaje_caido")]
+    assert {f["estado"] for f in lector.documentos(V1).values()} == {"vigente"}
+    aparte.rename(base)
+    assert [x for x in lector.pasada() if x.tipo == "desaparecido"] == []
+
+
+def test_una_entrada_ilegible_no_aborta_la_boveda_ni_las_demas(arbol):
+    """(14) Carpeta sin permiso y nombre que no es UTF-8: se omiten y se dicen; lo demás sigue."""
+    if os.geteuid() == 0:
+        pytest.skip("root lee cualquier carpeta")
+    raiz, _, lector = arbol
+    base = raiz / "Bóveda Uno"
+    cerrada = base / "cerrada"
+    _escribir(cerrada / "dentro.md", "no se puede leer")
+    _escribir(raiz / "Segunda" / "s.md", "segunda bóveda")
+    malo = os.fsencode(str(base)) + b"/mal\xff.md"
+    with open(malo, "wb") as f:
+        f.write(b"nombre no UTF-8")
+    os.utime(malo, (VIEJO, VIEJO))
+    cerrada.chmod(0)
+    try:
+        s = lector.pasada() + lector.pasada()
+    finally:
+        cerrada.chmod(0o755)
+    tipos = {(x.tipo, x.vault_id, x.ruta, x.motivo) for x in s}
+    assert ("omitido", V1, "cerrada", "carpeta_ilegible") in tipos
+    assert ("omitido", V1, "mal\ufffd.md", "nombre_no_utf8") in tipos
+    assert ("alta", V1, "b.txt", None) in tipos and ("alta", vault_id_de("Segunda"), "s.md", None) in tipos
+
+
+def test_dos_carpetas_que_normalizan_igual_son_dos_bovedas(tmp_path):
+    """(15) «Casa Uno» y «casa-uno» no comparten id; borrar una no da sus documentos a la otra."""
+    raiz = tmp_path / "montaje"
+    _escribir(raiz / "Casa Uno" / "a.md", "en la casa con espacio")
+    _escribir(raiz / "casa-uno" / "a.md", "en la casa con guion")
+    lector = LectorBovedas(raiz, tmp_path / "estado" / "inv.db", estable_s=60)
+    lector.pasada()
+    s = lector.pasada()
+    ids = {x.vault_id for x in s if x.tipo == "alta"}
+    assert len(ids) == 2 and "casa-uno" in ids
+    docs = {x.vault_id: x.document_id for x in s}
+    import shutil
+    shutil.rmtree(raiz / "Casa Uno")
+    lector.pasada()
+    assert lector.documentos("casa-uno")["a.md"]["document_id"] == docs["casa-uno"]
+    assert all(x.document_id != docs[vault_id_de("Casa Uno")] for x in lector.pasada())
+
+
+def test_un_desplazado_que_reaparece_en_otra_ruta_recupera_su_trabajo(arbol):
+    """Otro documento ocupa la ruta de A (A queda desplazado y su trabajo falla con `documento_cambiado`); el
+    contenido de A aparece después en otra ruta: es un renombrado de A y su trabajo vuelve a la cola."""
+    raiz, cola, lector = arbol
+    s = {x.ruta: x for x in _dos_pasadas(raiz, lector)}
+    a, b = s["notas/a.md"], s["b.txt"]
+    base = raiz / "Bóveda Uno"
+    contenido_a = (base / "notas" / "a.md").read_bytes()
+    (base / "b.txt").replace(base / "notas" / "a.md")             # b ocupa la ruta de a
+    _dos_pasadas(raiz, lector)
+    t = cola.reclamar("w")
+    while t["job_id"] != a.job_id:
+        cola.terminar(t["job_id"], t["bloqueado_por"], JobState.completo_sin_hechos)
+        t = cola.reclamar("w")
+    cola.terminar(t["job_id"], t["bloqueado_por"], JobState.fallido,
+                  incidencias=[{"code": "documento_cambiado", "message_es": "documento cambiado"}])
+    (base / "c.md").write_bytes(contenido_a)
+    os.utime(base / "c.md", (VIEJO, VIEJO))
+    r = [x for x in _dos_pasadas(raiz, lector) if x.tipo == "renombrado"]
+    assert [(x.ruta, x.ruta_anterior, x.document_id) for x in r] == [("c.md", "notas/a.md", a.document_id)]
+    j = cola.trabajo(a.job_id)
+    assert (j["estado"], j["ruta"]) == ("pendiente", "c.md") and b.document_id != a.document_id

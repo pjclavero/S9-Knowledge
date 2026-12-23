@@ -129,3 +129,21 @@ class ParadaFinal(BaseException):
     de llamada ni en un reintento."""
 
     codigo = "parada_emergencia"
+
+
+#: Nombres de las excepciones de un servidor caído (p. ej. el controlador de Neo4j) que no se importan aquí.
+_PASAJERAS_POR_NOMBRE = frozenset({"ServiceUnavailable", "SessionExpired", "TransientError"})
+
+
+def es_pasajero(exc: BaseException) -> bool:
+    """¿Fallo de disponibilidad (se reintenta más tarde sin gastar un intento) o fallo del propio documento?
+    Pasajeros: origen o escritor no disponibles, conexión, tiempo agotado o lo que la excepción declare."""
+    if isinstance(exc, (OrigenNoDisponible, ConnectionError, TimeoutError)):
+        return True
+    if getattr(exc, "pasajero", False) or type(exc).__name__ in _PASAJERAS_POR_NOMBRE:
+        return True
+    reintentable = getattr(exc, "is_retryable", None)
+    try:
+        return bool(callable(reintentable) and reintentable())
+    except Exception:  # noqa: BLE001
+        return False

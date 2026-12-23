@@ -15,7 +15,12 @@ Configuración (JSON, por fichero; nunca secretos, que viven en el almacén cifr
 `comprobacion.cargar_motor` (por `recursos.carga_pesada`: lánzala bajo `python -m s9k_integracion.recursos
 ejecutar --tipo … -- …`); `proveedores`, el directorio de la administración de proveedores. El escritor no se
 elige por configuración (un fichero no decide qué código se importa): es el de B06, `s9k_integracion.escritor`
-(`crear_escritor(**escritor_opciones)`), o el que se inyecte al llamar a `main`/`ejecutar_orden`.
+(`crear_escritor(**escritor_opciones)`), o el que se inyecte al llamar a `main`/`ejecutar_orden`. Del escritor salen
+también la búsqueda sobre lo PUBLICADO para el motor (`escritor.crear_lookup(proveedores)`, obligatoria: sin ella el
+motor trabajaría sin ver lo ya publicado), el ámbito y el nivel vigentes de cada documento (`ambito_y_nivel`) y los
+renombrados y regresos (`cambiar_ruta`, `reponer_fuente`). Se cierra SIEMPRE al terminar (`cerrar`), también si
+algo falla. La lectura OCR ya hecha se guarda en `estado/reanudacion-ocr` (una continuación no la repite).
+Ninguna ruta de estado ni de proveedores puede estar dentro de las bóvedas.
 
 Salida: un JSON en la salida estándar con lo hecho (sucesos, trabajos por estado, decisiones pendientes).
 Códigos de salida:
@@ -76,9 +81,12 @@ def leer_config(ruta: Path) -> dict[str, Any]:
         raise ConfiguracionInvalida(f"faltan campos obligatorios: {', '.join(sorted(faltan))}")
     if cfg["evaluacion"] != NO_ES_EVALUACION and cfg["evaluacion"] not in EVALUACIONES:
         raise ConfiguracionInvalida("evaluacion: B02.4, H1, H2 o no-es-evaluacion")
-    estado, raiz = Path(cfg["estado"]).resolve(), Path(cfg["raiz"]).resolve()
-    if estado == raiz or raiz in estado.parents:
-        raise ConfiguracionInvalida("el estado de la ingesta no puede vivir dentro de las bóvedas (solo lectura)")
+    raiz = Path(cfg["raiz"]).resolve()
+    for campo in ("estado", "proveedores"):
+        if cfg.get(campo):
+            r = Path(cfg[campo]).resolve()
+            if r == raiz or raiz in r.parents:
+                raise ConfiguracionInvalida(f"{campo}: no puede vivir dentro de las bóvedas (solo lectura)")
     if not raiz.is_dir():
         raise ConfiguracionInvalida("raiz: no es un directorio montado")
     return cfg
@@ -93,14 +101,30 @@ def _escritor_b06(opciones: dict[str, Any]) -> Any:
 
 
 def construir(cfg: dict[str, Any], escritor: Any = None):
-    """(lector, worker) desde la configuración. El motor se carga en el primer trabajo, no aquí."""
+    """(lector, worker) desde la configuración. El motor se carga en el primer trabajo, no aquí. Si algo falla
+    después de tener el escritor, se cierra antes de propagar el error."""
+    escritor = escritor if escritor is not None else _escritor_b06(cfg.get("escritor_opciones", {}))
+    try:
+        return _construir(cfg, escritor)
+    except BaseException:
+        if callable(getattr(escritor, "cerrar", None)):
+            escritor.cerrar()
+        raise
+
+
+def _construir(cfg: dict[str, Any], escritor: Any):
     from .cola import Cola
     from .lector_bovedas import LectorBovedas
     from .worker import Worker
 
     estado = Path(cfg["estado"])
+    crear_lookup = getattr(escritor, "crear_lookup", None)
+    if crear_lookup is None:
+        raise ConfiguracionInvalida("el escritor no ofrece la búsqueda sobre lo publicado (crear_lookup): "
+                                    "el motor no vería lo ya publicado")
     cola = Cola(estado / "cola.db")
-    lector = LectorBovedas(cfg["raiz"], estado / "inventario.db", cola, estable_s=float(cfg.get("estable_s", 120)))
+    lector = LectorBovedas(cfg["raiz"], estado / "inventario.db", cola, estable_s=float(cfg.get("estable_s", 120)),
+                           escritor=escritor)
     administracion = None
     if cfg.get("proveedores"):
         from .administracion_proveedores import AdministracionProveedores
@@ -112,9 +136,9 @@ def construir(cfg: dict[str, Any], escritor: Any = None):
         fabrica = lambda: cargar_motor(motor)  # noqa: E731 - perezoso: la carga pasa por carga_pesada
     kw = {k: float(cfg[k]) for k in ("plazo_s", "latido_s", "huerfanos_s") if k in cfg}
     kw.update({k: int(cfg[k]) for k in ("max_bytes", "max_caracteres") if k in cfg})
-    worker = Worker(cola=cola, raiz=Path(cfg["raiz"]), escritor=escritor if escritor is not None else _escritor_b06(cfg.get("escritor_opciones", {})),
+    worker = Worker(cola=cola, raiz=Path(cfg["raiz"]), escritor=escritor, crear_lookup=crear_lookup,
                     evaluacion=cfg["evaluacion"], fabrica_motor=fabrica, administracion=administracion,
-                    worker_id=str(cfg.get("worker_id", "worker")), **kw)
+                    worker_id=str(cfg.get("worker_id", "worker")), dir_reanudacion=estado / "reanudacion-ocr", **kw)
     return lector, worker
 
 
@@ -141,7 +165,6 @@ def ciclo(lector, worker, parar: threading.Event) -> dict[str, Any]:
 
 def ejecutar_orden(cfg: dict[str, Any], *, continuo: bool, parar: threading.Event | None = None,
                    ciclos_max: int | None = None, escritor: Any = None) -> tuple[int, dict[str, Any]]:
-    from .decisiones import Decisiones
     from .documentos import exigir_pdftotext
 
     parar = parar or threading.Event()
@@ -152,8 +175,18 @@ def ejecutar_orden(cfg: dict[str, Any], *, continuo: bool, parar: threading.Even
     except DependenciaSistemaAusente as exc:
         return SALIDA_DEPENDENCIA, {**resumen, "error": str(exc)}
     lector, worker = construir(cfg, escritor)
-    rc = SALIDA_OK
-    n = 0
+    try:
+        return _bucle(lector, worker, cfg, continuo, parar, ciclos_max, resumen)
+    finally:
+        cerrar = getattr(worker.escritor, "cerrar", None)      # siempre, también si algo falla
+        if cerrar is not None:
+            cerrar()
+
+
+def _bucle(lector, worker, cfg, continuo, parar, ciclos_max, resumen) -> tuple[int, dict[str, Any]]:
+    from .decisiones import Decisiones
+
+    rc, n = SALIDA_OK, 0
     try:
         while True:
             c = ciclo(lector, worker, parar)

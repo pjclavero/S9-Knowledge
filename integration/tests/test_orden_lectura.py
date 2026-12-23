@@ -37,9 +37,11 @@ def test_dos_columnas_con_titulo_que_cruza_y_pie_de_pagina():
     izq, der = columna("a", 0.10, 0.48, 0.15, 12), columna("b", 0.52, 0.90, 0.15, 12)
     pie = L("17", 0.48, 0.52, 0.95)
     filas = [x for par in zip(izq, der) for x in par]          # el flujo los da fila a fila
-    o = ol.ordenar_pagina([pie, *reversed(filas), titulo])
+    o = ol.ordenar_pagina([pie, *reversed(filas), titulo], pagina=17)
     assert textos(o) == ["TITULO A TODO EL ANCHO", *[e.texto for e in izq], *[e.texto for e in der]]
     assert [e.texto for e in o.cabeceras_pies] == ["17"] and o.columnas_max == 2 and o.tablas == 0
+    # Un número suelto que no es el de su página (un total, una cifra de una tabla) no se retira.
+    assert "17" in textos(ol.ordenar_pagina([pie, *reversed(filas), titulo], pagina=3))
 
 
 def test_tres_columnas_con_lineas_que_cruzan_el_hueco_y_vinetas_al_borde():
@@ -137,7 +139,7 @@ def test_cabeceras_y_pies_repetidos_entre_paginas_salen_del_texto():
                 L(extra, 0.1, 0.9, 0.03 if n == 2 else 0.5), *columna(f"p{n}-", 0.1, 0.9, 0.2, 4)]
     paginas = [pagina(n, f"linea suelta {n}") for n in (1, 2, 3, 4)]
     rep = ol.firmas_repetidas(paginas)
-    o = ol.ordenar_pagina(paginas[1], rep)
+    o = ol.ordenar_pagina(paginas[1], rep, pagina=2)
     assert "Capitulo 3. El personaje" not in textos(o) and "2" not in textos(o)
     assert "linea suelta 2" in textos(o)          # en la franja, pero no repetida: se conserva
     assert len(o.cabeceras_pies) == 2
@@ -201,10 +203,10 @@ def test_pdf_a_dos_columnas_se_lee_por_columnas_con_pagina_y_caja():
     # Procedencia: el extractor queda registrado en el documento y en cada SourceChunk.
     from s9k_contrato.ids import config_id, derive_id, sha256_de
     from s9k_integracion.fragmentacion import fragmentar
-    assert doc.extractor == "orden-lectura-v2" and antes_doc.extractor is None
+    assert doc.extractor == "orden-lectura-v3" and antes_doc.extractor is None
     kw = dict(vault_id="boveda-orden", vault_path="d.pdf", source_hash=sha256_de(b"x"), document_revision=1,
               run_id=derive_id("run", "boveda-orden", "r"), job_id=derive_id("job", "boveda-orden", "j"), config_snapshot_id=config_id("p"))
-    assert {c.chunking_version for c in fragmentar(doc, **kw)} == {"b-parrafos-v1+orden-lectura-v2"}
+    assert {c.chunking_version for c in fragmentar(doc, **kw)} == {"b-parrafos-v1+orden-lectura-v3"}
     assert {c.chunking_version for c in fragmentar(antes_doc, **kw)} == {"b-parrafos-v1"}
 
 
@@ -228,18 +230,88 @@ def test_ocr_a_dos_columnas_tambien_se_ordena(monkeypatch):
     assert tramo.ocr and tramo.pagina == 1 and tramo.caja.x == 0.55 and tramo.confianza == 0.9
 
 
-def test_titulillo_con_folio_en_pagina_suelta_y_titulo_interior_marcado():
-    """Página suelta escaneada (Crónica): «DE D. JAIME. 24» es titulillo con folio y sale del cuerpo;
-    una línea corriente con un año al pie, o un título en mayúsculas que no es la línea extrema, se quedan."""
+def test_titulillo_con_folio_solo_sale_con_repeticion_demostrada_y_titulo_interior_marcado():
+    """Revisión de ad2066d9 (7): «DE D. JAIME. 24» en una página SUELTA se queda (sin repetición no hay prueba
+    de que sea titulillo: «CAPÍTULO 3» o «LA BATALLA DE 1714» tienen la misma forma). En un documento donde se
+    repite con el folio que sigue a la página, sale del cuerpo y queda registrado. Una línea corriente con un
+    año al pie, o un título en mayúsculas que no es la línea extrema, se quedan."""
     cab = L("DE D. JAIME. 24", 0.44, 0.86, 0.084, 0.013)
     sub = L("LIBRO 2", 0.45, 0.55, 0.104, 0.013)                 # no es la línea extrema: se queda
     cuerpo = [L(f"linea de cuerpo {i} con texto corrido", 0.145, 0.862, 0.13 + i * 0.022, 0.017) for i in range(10)]
     capitulo = L("CAPITULO VII", 0.43, 0.58, 0.13 + 10 * 0.022 + 0.02, 0.018)
     resto = [L(f"sigue el cuerpo {i} del capitulo", 0.145, 0.862, 0.40 + i * 0.022, 0.017) for i in range(10)]
     final = L("murio en el año 1213", 0.145, 0.40, 0.93, 0.017)  # minúsculas: no es titulillo
-    o = ol.ordenar_pagina([cab, sub, *cuerpo, capitulo, *resto, final])
+    suelta = ol.ordenar_pagina([cab, sub, *cuerpo, capitulo, *resto, final], pagina=1)
+    assert suelta.cabeceras_pies == [] and "DE D. JAIME. 24" in textos(suelta)
+    paginas = [[L(f"DE D. JAIME. {23 + n}", 0.44, 0.86, 0.084, 0.013), *cuerpo] for n in (0, 2)]
+    rep = ol.firmas_repetidas([paginas[0], [cab, sub, *cuerpo, capitulo, *resto, final], paginas[1]], [0, 1, 2])
+    o = ol.ordenar_pagina([cab, sub, *cuerpo, capitulo, *resto, final], rep, pagina=1)
     assert [e.texto for e in o.cabeceras_pies] == ["DE D. JAIME. 24"]
     assert "LIBRO 2" in textos(o) and "murio en el año 1213" in textos(o) and "CAPITULO VII" in textos(o)
     assert [e.texto for e in o.titulos] == ["LIBRO 2", "CAPITULO VII"]
     i = textos(o).index("CAPITULO VII")
     assert o.parrafos[i] != o.parrafos[i - 1] and o.parrafos[i] != o.parrafos[i + 1]   # su propio párrafo
+
+
+# ------------------------------------------------------------------- revisión de ad2066d9 (7, 8 y 18)
+def test_nada_sale_del_texto_sin_repeticion_demostrada_y_el_folio_es_coherente():
+    """(7) Un título en mayúsculas con un número, un titular con cifras distintas en cada página o un total al
+    pie se quedan; un titulillo que se repite con el folio que sigue a la página sale, y queda registrado."""
+    cuerpo = [L(f"linea {i} del cuerpo con texto corrido", 0.1, 0.9, 0.15 + i * 0.03) for i in range(12)]
+    for titulo in ("CAPÍTULO 3", "ACTA DE LA SESIÓN 12", "ANEXO 2", "LA BATALLA DE 1714"):
+        o = ol.ordenar_pagina([L(titulo, 0.3, 0.7, 0.05, 0.02), *cuerpo], ol.firmas_repetidas([[]]), pagina=1)
+        assert titulo in textos(o) and o.cabeceras_pies == []
+    paginas = [[L(f"Expediente {n}: titular distinto", 0.1, 0.6, 0.04), *cuerpo] for n in (101, 202, 303)]
+    rep = ol.firmas_repetidas(paginas)
+    assert all(f"Expediente {n}: titular distinto" in textos(ol.ordenar_pagina(p, rep, pagina=i))
+               for i, (n, p) in enumerate(zip((101, 202, 303), paginas), 1))
+    total = ol.ordenar_pagina([*cuerpo, L("1450", 0.48, 0.55, 0.95)], ol.firmas_repetidas([[]]), pagina=1)
+    assert "1450" in textos(total)
+    # Repetición demostrada: «HISTORIA DE ARAGÓN 41» en las páginas 1-3 con folio = página + 40, y una
+    # cabecera fija; el número de página suelto, con el mismo desfase, también sale.
+    pags = [[L(f"HISTORIA DE ARAGÓN {40 + n}", 0.3, 0.7, 0.04), L("Crónica de prueba", 0.1, 0.4, 0.02),
+             *cuerpo, L(f"{40 + n}", 0.48, 0.52, 0.96)] for n in (1, 2, 3)]
+    rep = ol.firmas_repetidas(pags)
+    o = ol.ordenar_pagina(pags[1], rep, pagina=2)
+    assert sorted(e.texto for e in o.cabeceras_pies) == ["42", "Crónica de prueba", "HISTORIA DE ARAGÓN 42"]
+    assert textos(o) == [e.texto for e in cuerpo]
+    # Solo la línea EXTREMA puede estar más allá de `FRANJA`: un subtítulo repetido debajo del titulillo se queda.
+    sub = [[L(f"HISTORIA DE ARAGÓN {40 + n}", 0.3, 0.7, 0.04), L("LIBRO PRIMERO", 0.3, 0.7, 0.10), *cuerpo]
+           for n in (1, 2, 3)]
+    assert "LIBRO PRIMERO" in textos(ol.ordenar_pagina(sub[1], ol.firmas_repetidas(sub), pagina=2))
+    # Dos cifras que cambian (expediente y folio): no hay una sola cifra que siga a la página; se queda.
+    exp = [[L(f"EXPEDIENTE {100 * n + 7} HOJA {n}", 0.3, 0.7, 0.04), *cuerpo] for n in (1, 2, 3)]
+    assert "EXPEDIENTE 207 HOJA 2" in textos(ol.ordenar_pagina(exp[1], ol.firmas_repetidas(exp), pagina=2))
+    # Con un folio que NO sigue a la página (una errata, otra sección) se queda.
+    raro = [L("HISTORIA DE ARAGÓN 99", 0.3, 0.7, 0.04), *cuerpo]
+    assert "HISTORIA DE ARAGÓN 99" in textos(ol.ordenar_pagina(raro, rep, pagina=2))
+
+
+def test_lo_retirado_se_conserva_entero_en_el_documento():
+    """(7) Todo lo retirado queda en el documento por página (antes, el informe guardaba solo 8)."""
+    from s9k_integracion.documentos import DocumentoLeido
+    assert "cabeceras_pies" in DocumentoLeido.__dataclass_fields__
+
+
+def test_lineas_con_coordenadas_negativas_se_recortan_y_no_se_pierden():
+    """(8) Una línea que asoma por el borde (x o y negativas en `pdftotext -bbox-layout`) se conserva."""
+    from s9k_integracion.lineas_pdf import lineas_de_bbox_layout
+    x = ('<page width="600" height="800">'
+         '<line xMin="-1.5" yMin="10" xMax="90" yMax="20"><word xMin="-1.5" yMin="10" xMax="90" yMax="20">MARGEN</word></line>'
+         '<line xMin="100" yMin="-3.05" xMax="272" yMax="9.9"><word xMin="100" yMin="-3.05" xMax="272" yMax="9.9">ARRIBA</word></line>'
+         '<line xMin="1" yMin="30" xMax="90" yMax="40"><word xMin="1" yMin="30" xMax="90" yMax="40">queda</word></line></page>')
+    (pagina,) = lineas_de_bbox_layout(x)
+    assert [t for t, _ in pagina] == ["MARGEN", "ARRIBA", "queda"]
+    assert pagina[0][1].x == 0.0 and pagina[1][1].y == 0.0          # recortadas a la página
+
+
+def test_union_de_guiones_en_tiempo_lineal():
+    """(18) Una línea larga sin guion no puede costar tiempo cuadrático (antes: 40 000 caracteres, 17 s)."""
+    import time
+
+    from s9k_integracion.documentos import join_wrapped_lines
+    assert join_wrapped_lines("conti-\nnuaba igual") == "  continuaba igual"
+    assert join_wrapped_lines("Gran-\nBretaña") == "Gran- Bretaña"
+    t0 = time.perf_counter()
+    join_wrapped_lines("a" * 30_000 + "\n" + "b" * 30_000)       # cuadrática: más de 10 s; lineal: milisegundos
+    assert time.perf_counter() - t0 < 1.0

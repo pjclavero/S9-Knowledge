@@ -67,14 +67,28 @@ def _sin_ocr_ni_modelos_reales(request, monkeypatch, _sustitutos_ocr):
             monkeypatch.setitem(sys.modules, m, None)
 
 
+@pytest.fixture(scope="session")
+def _reserva_de_pruebas(tmp_path_factory):
+    """Reserva `evaluacion` REAL en un coordinador temporal, sostenida por el proceso de pytest: la reserva
+    heredada por entorno se comprueba contra el coordinador (un ticket inventado ya no vale)."""
+    from s9k_integracion.recursos import Coordinador
+    d = tmp_path_factory.mktemp("recursos")
+    c = Coordinador(d, capacidad_mib=10**6, memoria=lambda: 10**6, rss=lambda pids: 0)
+    t = c.solicitar("evaluacion", etiqueta="pytest")
+    c.esperar(t, 5)
+    return d, t
+
+
 @pytest.fixture(autouse=True)
-def _proceso_con_reserva_de_pruebas(monkeypatch):
+def _proceso_con_reserva_de_pruebas(monkeypatch, _reserva_de_pruebas):
     """La suite corre como un proceso con la reserva `evaluacion` (cubre todas las familias de carga pesada, sin
     pesos reales). Las pruebas de `carga_pesada` la quitan para ejercitar el coordinador. Cada prueba empieza sin
     parada ni pausas acumuladas."""
     from s9k_integracion import recursos
+    d, t = _reserva_de_pruebas
     monkeypatch.setenv("S9K_RESERVA_TIPO", "evaluacion")
-    monkeypatch.setenv("S9K_RESERVA_TICKET", "0")
+    monkeypatch.setenv("S9K_RESERVA_TICKET", str(t))
+    monkeypatch.setenv("S9K_RECURSOS_DIR", str(d))
     recursos.reiniciar_proceso()
     recursos.usar_coordinador(None)
     yield
