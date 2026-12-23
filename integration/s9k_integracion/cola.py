@@ -287,7 +287,7 @@ class Cola:
             chunks_failed=n_fall, deadline_seconds=PLAZO_POR_TRABAJO_S, issues=incid,
             checkpoints=[Checkpoint(document_id=t["document_id"], source_hash=t["source_hash"],
                                     chunking_version=t["chunking_version"], completed_chunk_ids=sorted(hechos))]
-            if t["document_id"] else [],
+            if t["document_id"] and t["chunking_version"] else [],      # el inventario da el id antes de fragmentar
             wall_seconds=max(0.0, (t["terminado"] or self.reloj()) - (t["iniciado"] or t["creado"])),
             started_at=_iso(t["iniciado"]), updated_at=_iso(t["actualizado"]), finished_at=_iso(t["terminado"]),
             **cont)
