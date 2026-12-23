@@ -14,8 +14,10 @@ from types import SimpleNamespace
 from s9k_engine.anchoring import EstadoAnclaje, tramos_por_flexion
 from s9k_engine.claims import anclar_hecho
 from test_anclaje_tolerante import _lote, sin_violaciones
+from test_ronda4 import ARBOL, F, _regla
 
-TEXTO = "Cuando cayó la casa, su tía le confió a un herrero de la Liga Austral y allí sirvió 3 años."
+TEXTO = ("Cuando cayó la casa, su tía le confió a un herrero de la Liga Austral y allí sirvió 3 años "
+         "con el sello 12345.")
 CITA = "confiado a un herrero de la Liga Austral"
 
 
@@ -40,6 +42,7 @@ def test_numero_nombre_palabra_corta_negacion_o_frase_distinta_no_se_anclan():
                  "no confiado a un herrero de la Liga Austral",   # negación añadida (otra palabra)
                  "confiado a herrero de la Liga Austral",         # falta una palabra
                  "allí sirvió 4 años",                            # número distinto
+                 "con el sello 12346",                            # número distinto con la misma «raíz»
                  "allí sirviendo 3 años",                         # flexión demasiado larga
                  "confiaba a un herrero sabio de la Liga",        # palabra inexistente
                  "confiado a"):                                   # demasiado corta
@@ -73,3 +76,12 @@ def test_hecho_sin_tramo_literal_queda_como_incidencia_visible():
     [i] = lote.issues
     assert i.code == "hecho_sin_cita_localizada" and "traicionó a Irene Valdés" in i.message_es
     assert i.chunk_id == ch.chunk_id
+
+
+def test_hecho_anclado_por_parafrasis_nunca_se_verifica_por_regla():
+    # Con la cita literal, la regla sintáctica lo sostiene sin el verificador (test_ronda4); con la
+    # paráfrasis, el mismo hecho va al verificador generativo con la frase literal.
+    r = [("afirmacion", "Irene Valdés fundaba Montefrío", {"s": "Irene Valdés", "p": "fundó", "o": "Montefrío", **F})]
+    c, enviadas = _regla("Irene Valdés fundó Montefrío.", ARBOL, r=r)
+    assert len(enviadas) == 1                                       # al verificador, no por regla
+    assert c.decision.auto_accepted is False
