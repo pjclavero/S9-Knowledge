@@ -8,9 +8,10 @@ import pytest
 from s9k_contrato.comun import PrivacyClass
 from s9k_contrato.proveedores import FinishReason, GenerationRequest
 
-from s9k_integracion.administracion_proveedores import PERFILES, AdministracionProveedores
+from s9k_integracion.administracion_proveedores import (AVISO_OLLAMA, AVISO_PASARELA, NO_ES_EVALUACION, PERFILES,
+                                                        AdministracionProveedores)
 from s9k_integracion.credenciales import ENV_CLAVE_MAESTRA
-from s9k_integracion.errores import (ConfiguracionInvalida, CosteAgotado, CredencialNoDisponible, EnvioNoPermitido,
+from s9k_integracion.errores import (ConfiguracionInvalida, CosteAgotado, CredencialNoDisponible, DestinoNoPermitido, EnvioNoPermitido,
                                      ErrorIntegracion)
 from s9k_integracion.politica import VARIABLE_EVALUACION
 
@@ -19,6 +20,7 @@ CLAVE = "clave-falsa-de-prueba-wxyz"
 PRECIOS = {"coste_max_eur": 1.0, "precio_entrada_eur_mtok": 1.0, "precio_salida_eur_mtok": 2.0}
 GENERATIVAS = ("entidades", "relaciones", "atributos", "eventos_cronologia")
 YO = "admin@prueba"
+NO = NO_ES_EVALUACION
 
 
 @pytest.fixture
@@ -67,13 +69,13 @@ def test_todo_desactivado_y_cada_paso_es_expreso(adm, ollama):
     adm.activar(YO, "ext", True)
     _local(adm, ollama.url)
     # Activo, con más prioridad y sin seleccionar: no se usa.
-    assert [o.cfg.provider_id for o in adm.construir().generation.opciones] == ["loc"]
+    assert [o.cfg.provider_id for o in adm.construir(evaluacion=NO).generation.opciones] == ["loc"]
     with pytest.raises(ConfiguracionInvalida, match="relevo"):
         adm.seleccionar(YO, {f: ["loc", "ext"] for f in GENERATIVAS})
     with pytest.raises(ConfiguracionInvalida, match="mismos proveedores"):
         adm.seleccionar(YO, {"entidades": ["ext"]})
     adm.seleccionar(YO, {f: ["ext", "loc"] for f in GENERATIVAS})
-    ps = adm.construir()
+    ps = adm.construir(evaluacion=NO)
     assert [o.cfg.provider_id for o in ps.generation.opciones] == ["ext", "loc"]
     assert ps.verification.proveedor.provider_id == "loc"
     ollama.programar(_chat())
@@ -102,41 +104,43 @@ def test_la_credencial_entra_y_no_sale(adm, tmp_path, ollama):
         adm.alta(YO, {"provider_id": "otro", "secret_ref": "proveedor-ext"}, base_url=ollama.url)
 
 
-def test_cambiar_el_destino_anula_lo_concedido(adm, ollama):
+@pytest.mark.parametrize("que", ["base_url", "model"])
+def test_cambiar_el_destino_anula_lo_concedido(adm, ollama, que):
     _listo(adm, ollama.url)
     adm.aceptar_privado(YO, "ext", confirmacion="ext")
     adm.autorizar_en_evaluacion(YO, "ext", "H1", referencia="DP-99")
-    assert adm.editar(YO, "ext", {"model": "modelo-y"})["enabled"]              # otro modelo: mismo destino
-    v = adm.editar(YO, "ext", {}, base_url="https://otro.example/v1")
+    assert adm.editar(YO, "ext", {"priority": 5})["enabled"]                    # lo demás no cambia el destino
+    cambio = {"base_url": "https://otro.example/v1"} if que == "base_url" else {}
+    v = adm.editar(YO, "ext", {} if cambio else {"model": "otra-casa/modelo-y"}, **cambio)
     assert not v["enabled"] and not v["credencial"]["existe"] and v["privado"] is None and v["evaluaciones"] == {}
     assert not adm.credenciales.existe("proveedor-ext")
-    assert not adm.politica().permite(P, adm.configuracion("ext"))
+    assert not adm.politica(NO).permite(P, adm.configuracion("ext"))
 
 
 def test_privado_con_aceptacion_y_reservado_nunca(adm, ollama):
     _listo(adm, ollama.url)
     adm.seleccionar(YO, {f: ["ext"] for f in GENERATIVAS})
     with pytest.raises(EnvioNoPermitido):
-        adm.construir().generation.generate(_req(P))
+        adm.construir(evaluacion=NO).generation.generate(_req(P))
     with pytest.raises(ConfiguracionInvalida):
         adm.aceptar_privado(YO, "ext", confirmacion="sí")
     adm.aceptar_privado(YO, "ext", confirmacion="ext")
     ollama.programar(_chat())
-    adm.construir().generation.generate(_req(P))
+    adm.construir(evaluacion=NO).generation.generate(_req(P))
     with pytest.raises(EnvioNoPermitido):
-        adm.construir().generation.generate(_req(R))
+        adm.construir(evaluacion=NO).generation.generate(_req(R))
     adm.retirar_privado(YO, "ext")
     with pytest.raises(EnvioNoPermitido):
-        adm.construir().generation.generate(_req(P))
+        adm.construir(evaluacion=NO).generation.generate(_req(P))
     assert len(ollama.peticiones) == 1
 
 
 def test_en_evaluacion_solo_con_autorizacion_para_esa(adm, ollama, monkeypatch):
     _listo(adm, ollama.url)
     cfg = adm.configuracion("ext")
-    assert adm.politica().permite(U, cfg) and not adm.politica("H1").permite(U, cfg)
+    assert adm.politica(NO).permite(U, cfg) and not adm.politica("H1").permite(U, cfg)
     monkeypatch.setenv(VARIABLE_EVALUACION, "H2")        # olvidar el argumento no abre la puerta
-    assert not adm.politica().permite(U, cfg)
+    assert not adm.politica(NO).permite(U, cfg)
     with pytest.raises(EnvioNoPermitido):
         adm.probar(YO, "ext", coste_aceptado_eur=1.0)
     with pytest.raises(ConfiguracionInvalida):
@@ -174,8 +178,96 @@ def test_prueba_de_conexion_a_peticion_y_con_coste_declarado(adm, ollama):
     # Ollama: solo se pregunta si el modelo está; no se genera nada.
     _local(adm, ollama.url)
     assert "no tiene ese modelo" in adm.probar(YO, "loc", coste_aceptado_eur=0)["error"]
-    ollama.ps = {"models": [{"name": "modelo-l:latest"}]}
+    ollama.tags = {"models": [{"name": "modelo-l:latest"}]}
     assert adm.probar(YO, "loc", coste_aceptado_eur=0)["ok"] and len(ollama.peticiones) == 2
+
+
+def test_un_conjunto_ya_construido_obedece_lo_que_cambia(adm, ollama):
+    otro = type(ollama)()
+    try:
+        _listo(adm, ollama.url)
+        adm.aceptar_privado(YO, "ext", confirmacion="ext")
+        adm.seleccionar(YO, {f: ["ext"] for f in GENERATIVAS})
+        vivo = adm.construir(evaluacion=NO).generation
+        directo = vivo.opciones[0].modelo                # también por debajo de la traza
+        for _ in range(9):
+            ollama.programar(_chat())
+        vivo.generate(_req(P))
+        assert len(ollama.peticiones) == 1
+
+        def nada(privacy):
+            for g in (vivo, directo):
+                with pytest.raises(EnvioNoPermitido):
+                    g.generate(_req(privacy))
+            assert len(ollama.peticiones) == n
+        n = 1
+        adm.retirar_privado(YO, "ext")
+        nada(P)
+        vivo.generate(_req(U))
+        n = 2
+        adm.permitir_externos(YO, False)
+        nada(U)
+        adm.permitir_externos(YO, True)
+        adm.activar(YO, "ext", False)
+        nada(U)
+        adm.activar(YO, "ext", True)
+        adm.editar(YO, "ext", {"params": {**PRECIOS, "timeout_s": 5, "coste_max_eur": 0.5}})
+        nada(U)                                          # llevaba dentro el tope anterior
+        adm.editar(YO, "ext", {}, base_url=otro.url)
+        adm.guardar_credencial(YO, "ext", "clave-falsa-nueva-0000")
+        adm.activar(YO, "ext", True)
+        adm.aceptar_privado(YO, "ext", confirmacion="ext")
+        nada(U)
+        # Aunque fallara la consulta, la credencial nueva no se descifra para la dirección antigua.
+        with pytest.raises(CredencialNoDisponible):
+            adm.credenciales.obtener("proveedor-ext", directo.base_url)
+        adm.baja(YO, "ext")
+        nada(U)
+        assert otro.peticiones == []
+    finally:
+        otro.cerrar()
+
+
+def test_un_local_que_sale_a_la_nube_no_es_local(adm, ollama):
+    def alta(pid, modelo, kind="ollama", url=ollama.url):
+        return adm.alta(YO, {"provider_id": pid, "kind": kind, "local": True, "capabilities": ["generacion"],
+                             "model": modelo, "params": {"num_ctx": 8192, "timeout_s": 5}}, base_url=url)
+    for kind in ("ollama", "openai_compatible"):
+        with pytest.raises(DestinoNoPermitido):
+            alta("nube", "x:120b-cloud", kind)
+    remoto = {"models": [{"name": "alias:latest", "remote_host": "https://nube.example"}]}
+    ollama.tags = remoto
+    with pytest.raises(DestinoNoPermitido):              # sin el sufijo, pero la API lo declara
+        alta("nube", "alias")
+    assert alta("loc", "propio")["avisos"] == []
+    with pytest.raises(DestinoNoPermitido):
+        adm.editar(YO, "loc", {"model": "alias"})
+    with pytest.raises(DestinoNoPermitido):
+        adm.editar(YO, "loc", {"model": "x:cloud"})
+    adm.activar(YO, "loc", True)
+    ollama.tags = {"models": [{"name": "propio", "remote_model": "x"}]}         # el alias se creó después
+    with pytest.raises(DestinoNoPermitido):
+        adm.construir(evaluacion=NO)
+    ollama.tags = {"error": "?"}
+    assert alta("loc2", "propio")["avisos"] == [AVISO_OLLAMA]
+    assert alta("pasarela", "m", "openai_compatible")["avisos"] == [AVISO_PASARELA]
+    assert ollama.peticiones == []
+
+
+def test_hay_que_decir_si_es_una_evaluacion(adm, ollama, monkeypatch):
+    _listo(adm, ollama.url)
+    adm.seleccionar(YO, {f: ["ext"] for f in GENERATIVAS})
+    with pytest.raises(TypeError):
+        adm.construir()
+    for valor in (None, "", "H9"):
+        with pytest.raises(ConfiguracionInvalida):
+            adm.construir(evaluacion=valor)
+    vivo = adm.construir(evaluacion=NO).generation
+    for valor in ("", " ", "h1", "otra"):                # presente pero vacía o desconocida: bloquea
+        monkeypatch.setenv(VARIABLE_EVALUACION, valor)
+        with pytest.raises(EnvioNoPermitido):
+            vivo.generate(_req())
+    assert ollama.peticiones == []
 
 
 def test_registro_de_quien_cambio_que(adm, ollama, monkeypatch):

@@ -12,6 +12,10 @@ Reglas que impone el código, no la pantalla:
 - la credencial entra y no vuelve a salir: solo se ve si existe y sus últimos caracteres;
 - cambiar a dónde se conecta un proveedor (dirección, tipo, local o protocolo) lo desactiva y anula su
   credencial, su permiso para `privado` y sus autorizaciones: no se heredan hacia otro destino;
+- lo que se retira o cambia vale también para los conjuntos de proveedores ya construidos: antes de cada
+  envío se consulta la configuración vigente, y la credencial va cifrada para su dirección y no otra;
+- un modelo de Ollama que se ejecuta en la nube no es local, aunque el servidor sea propio;
+- quien construye un conjunto dice para qué evaluación es o, expresamente, que no es para ninguna;
 - la prueba de conexión solo se lanza a petición, con un texto fijo propio, y exige haber aceptado un
   importe que cubra el coste máximo declarado;
 - cada cambio queda en el registro (quién, cuándo, qué), sin secretos. Si no se puede anotar, no se hace.
@@ -31,6 +35,7 @@ import re
 import time
 import urllib.request
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
@@ -42,10 +47,11 @@ from s9k_contrato.proveedores import Capability, FinishReason, GenerationRequest
 
 from . import http_seguro
 from .credenciales import AlmacenCredenciales, validar_credencial
-from .errores import ConfiguracionInvalida, CosteAgotado, EnvioNoPermitido, ErrorIntegracion
-from .externos import OpenAICompatibleEmbeddings, limite_desde_proveedor, validar_url_base
+from .errores import ConfiguracionInvalida, CosteAgotado, DestinoNoPermitido, EnvioNoPermitido, ErrorIntegracion
+from .externos import (MODELO_RE, OpenAICompatibleEmbeddings, limite_desde_proveedor, validar_url_base)
+from .generacion import exigir_modelo_local, exigir_nombre_local
 from .nativos import GENERATIVOS, protocolo_de
-from .politica import PoliticaSalida
+from .politica import EVALUACIONES, PoliticaSalida
 from .proveedores import CAPACIDAD, FUNCIONES_GENERATIVAS, ConjuntoProveedores, Funcion, construir_proveedores
 from .seguridad import buscar_secretos
 
@@ -90,13 +96,18 @@ PARAMS_ADMITIDOS = {
     "esfuerzo": _texto(r"[a-z]{1,12}"), "tokens_razonamiento": _numero(0, 200_000, True),
     "version_api": _texto(r"\d{4}-\d{2}-\d{2}"), "espacio_trabajo": _texto(r"[\w-]{1,80}"),
     "coste_max_eur": _numero(0, 1e6), "precio_entrada_eur_mtok": _numero(0, 1e6),
-    "precio_salida_eur_mtok": _numero(0, 1e6),
+    "precio_salida_eur_mtok": _numero(0, 1e6), "max_llamadas": _numero(1, 10**9, True),
 }
-_MODELO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")
-_EVALUACION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,30}")
 _EDITABLES = frozenset({"kind", "local", "capabilities", "model", "priority", "params"})
 #: Cambiar esto es apuntar a otro sitio: lo concedido al destino anterior no vale para el nuevo.
-_DESTINO = ("base_url", "kind", "local", "protocolo", "espacio_trabajo")
+_DESTINO = ("base_url", "kind", "local", "model", "protocolo", "espacio_trabajo")
+
+#: Valor de `evaluacion` para el uso normal. Hay que decirlo: olvidarse no equivale a «no es evaluación».
+NO_ES_EVALUACION = "no-es-evaluacion"
+
+AVISO_PASARELA = ("Un servidor compatible propio puede ser una pasarela que reenvía a un servicio externo; aquí no se puede "
+                  "detectar. Si lo es, no es local: recibiría material privado y reservado. Declárelo como externo.")
+AVISO_OLLAMA = "No se pudo preguntar a Ollama si el modelo se ejecuta en la nube; se comprobará antes de cada envío."
 
 _SISTEMA_PRUEBA = "Comprobación técnica de conexión."
 _TEXTO_PRUEBA = 'Responde exactamente con el objeto JSON {"ok": true}.'
@@ -109,6 +120,18 @@ _MARGEN_ENTRADA_PRUEBA = 1000
 
 def _ref(pid: str) -> str:
     return f"proveedor-{pid}"
+
+
+def _destino(x: Mapping[str, Any]) -> list[Any]:
+    """`x`: la configuración con su `base_url`."""
+    return [x.get(k, x["params"].get(k)) for k in _DESTINO]
+
+
+def _huella(ficha: dict) -> list[Any]:
+    """Lo que un conjunto ya construido lleva dentro y no puede quedarse viejo. De un externo, también los
+    parámetros (límite de coste, precios); a uno local, un ajuste no le corta un trabajo de horas."""
+    c = ficha["config"]
+    return _destino({**c, "base_url": ficha["base_url"]}) + ([] if c["local"] else [c["params"]])
 
 
 def _ahora() -> str:
@@ -196,7 +219,7 @@ class AdministracionProveedores:
                 raise ConfiguracionInvalida("parámetro no admitido (las credenciales se guardan aparte)")
             if not PARAMS_ADMITIDOS[k](v):
                 raise ConfiguracionInvalida(f"valor no válido para {k}")
-        if not _MODELO_RE.fullmatch(str(datos.get("model") or "")) or ".." in datos["model"]:
+        if not MODELO_RE.fullmatch(str(datos.get("model") or "")) or ".." in datos["model"]:
             raise ConfiguracionInvalida("nombre de modelo no válido")
         if buscar_secretos({"datos": datos, "url": base_url}):
             raise ConfiguracionInvalida("la configuración contiene algo con forma de credencial: guárdela aparte")
@@ -209,6 +232,8 @@ class AdministracionProveedores:
             if base_url:
                 raise ConfiguracionInvalida("un proveedor en proceso no tiene dirección")
             return cfg, ""
+        if cfg.local:
+            exigir_nombre_local(cfg.model)
         base_url = validar_url_base(base_url)
         http_seguro.comprobar_destino(base_url, local=cfg.local)
         if cfg.kind == ProviderKind.ollama:
@@ -219,6 +244,21 @@ class AdministracionProveedores:
         elif not cfg.local:
             limite_desde_proveedor(cfg)
         return cfg, base_url
+
+    @staticmethod
+    def _exigir_modelo_propio(cfg: ProviderConfig, url: str) -> bool:
+        """Pregunta a Ollama si el modelo es remoto y lo rechaza. False: no se pudo preguntar."""
+        if cfg.kind != ProviderKind.ollama:
+            return True
+        try:
+            with http_seguro.abrir_local(urllib.request.Request(url + "/api/tags"), timeout=5) as resp:
+                datos = json.loads(http_seguro.leer_acotado(resp, 4 * 1024 * 1024, deadline=time.monotonic() + 5))
+            exigir_modelo_local(cfg.model, datos)
+        except DestinoNoPermitido:
+            raise
+        except (ErrorIntegracion, OSError, http.client.HTTPException, ValueError, RecursionError):
+            return False
+        return True
 
     # ------------------------------------------------------------------ consulta
     def listar(self) -> list[dict[str, Any]]:
@@ -235,8 +275,9 @@ class AdministracionProveedores:
         cfg = self._cfg(f)
         existe = self.credenciales.existe(cfg.secret_ref)
         v = {**cfg.model_dump(mode="json", exclude={"secret_ref"}), "base_url": f["base_url"],
-             "credencial": {"existe": existe, "pista": self.credenciales.pista(cfg.secret_ref) if existe else None},
+             "credencial": {"existe": existe, "pista": self.credenciales.pista(cfg.secret_ref, f["base_url"]) if existe else None},
              "privado": f["privado"], "evaluaciones": f["evaluaciones"], "coste": None,
+             "avisos": [AVISO_PASARELA] if cfg.local and cfg.kind == ProviderKind.openai_compatible else [],
              "funciones": sorted(k for k, ids in d["seleccion"].items() if pid in ids)}
         if not cfg.local:
             try:
@@ -245,8 +286,7 @@ class AdministracionProveedores:
                 return {**v, "coste": {"error": str(exc)}}
             v["coste"] = {"tope_eur": c.tope_eur, "gastado_eur": c.gastado_eur,
                           "restante_eur": max(0.0, c.tope_eur - c.gastado_eur),
-                          # Con precios a cero (p. ej. un servicio de prueba gratuito) el tope no frena nada.
-                          "precio_declarado": c.precio_entrada_eur_mtok > 0 or c.precio_salida_eur_mtok > 0}
+                          "llamadas": c.llamadas, "max_llamadas": c.max_llamadas}
         return v
 
     def configuracion(self, pid: str) -> ProviderConfig:
@@ -265,6 +305,7 @@ class AdministracionProveedores:
         pid = str(datos.get("provider_id") or "")
         cfg, url = self._validar({**datos, "enabled": False, "allows_private_data": False,
                                   "secret_ref": None}, base_url)
+        comprobado = self._exigir_modelo_propio(cfg, url)
         with self._cambio(actor, "alta", pid) as (d, detalle):
             if pid in d["proveedores"]:
                 raise ConfiguracionInvalida("ya existe un proveedor con ese identificador")
@@ -272,7 +313,11 @@ class AdministracionProveedores:
             d["proveedores"][pid] = {"config": cfg.model_dump(mode="json"), "base_url": url, "privado": None,
                                      "evaluaciones": {}}
             detalle.update(config=cfg.model_dump(mode="json", exclude={"secret_ref"}), base_url=url)
-        return self.ver(pid)
+        return self._con_aviso(pid, comprobado)
+
+    def _con_aviso(self, pid: str, comprobado: bool) -> dict[str, Any]:
+        v = self.ver(pid)
+        return v if comprobado else {**v, "avisos": [*v["avisos"], AVISO_OLLAMA]}
 
     def editar(self, actor: str, pid: str, cambios: Mapping[str, Any], *, base_url: str | None = None) -> dict[str, Any]:
         """Cambia los campos dados (`params` se sustituye entero)."""
@@ -283,11 +328,9 @@ class AdministracionProveedores:
             antes = {**f["config"], "base_url": f["base_url"]}
             datos = {**f["config"], **cambios}
             cfg, url = self._validar(datos, f["base_url"] if base_url is None else base_url)
+            comprobado = self._exigir_modelo_propio(cfg, url)
             despues = {**cfg.model_dump(mode="json"), "base_url": url}
-
-            def destino(x: dict) -> list:
-                return [x.get(k, x["params"].get(k)) for k in _DESTINO]
-            if destino(antes) != destino(despues):
+            if _destino(antes) != _destino(despues):
                 self._anular_concesiones(f, pid)
                 despues.update(enabled=False, allows_private_data=False, secret_ref=None)
                 detalle["concesiones_anuladas"] = True
@@ -295,7 +338,7 @@ class AdministracionProveedores:
             f["base_url"] = url
             self._comprobar_seleccion(d)
             detalle["cambios"] = {k: [antes[k], despues[k]] for k in antes if antes[k] != despues[k]}
-        return self.ver(pid)
+        return self._con_aviso(pid, comprobado)
 
     def _anular_concesiones(self, f: dict, pid: str) -> None:
         self._efectos.append(lambda: self.credenciales.borrar(_ref(pid)))
@@ -318,7 +361,10 @@ class AdministracionProveedores:
         with self._cambio(actor, "activacion" if activo else "desactivacion", pid) as (d, _):
             f = self._ficha(d, pid)
             cfg = self._cfg(f)
+            if activo:
+                self._exigir_modelo_propio(cfg, f["base_url"])
             if activo and not cfg.local:
+                limite_desde_proveedor(cfg, self.directorio)
                 if not d["externos_permitidos"]:
                     raise ConfiguracionInvalida("los proveedores externos no están permitidos en esta instalación")
                 if not self.credenciales.existe(cfg.secret_ref):
@@ -334,7 +380,7 @@ class AdministracionProveedores:
                 raise ConfiguracionInvalida("este proveedor no usa credencial")
             validar_credencial(valor)
             f["config"]["secret_ref"] = _ref(pid)
-            self._efectos.append(lambda: self.credenciales.guardar(_ref(pid), valor))
+            self._efectos.append(lambda: self.credenciales.guardar(_ref(pid), valor, f["base_url"]))
         return self.ver(pid)["credencial"]
 
     def borrar_credencial(self, actor: str, pid: str) -> None:
@@ -366,7 +412,7 @@ class AdministracionProveedores:
     def autorizar_en_evaluacion(self, actor: str, pid: str, evaluacion: str, *, referencia: str) -> None:
         """Registra la autorización expresa del propietario para un proveedor y una evaluación concreta.
         `referencia`: dónde consta esa autorización (p. ej. el identificador de la decisión)."""
-        if not _EVALUACION_RE.fullmatch(evaluacion or "") or not (referencia or "").strip() or len(referencia) > 200:
+        if evaluacion not in EVALUACIONES or not (referencia or "").strip() or len(referencia) > 200:
             raise ConfiguracionInvalida("hacen falta el nombre de la evaluación y la referencia de la autorización")
         with self._cambio(actor, "evaluacion_autorizada", pid) as (d, detalle):
             f = self._ficha(d, pid)
@@ -412,28 +458,54 @@ class AdministracionProveedores:
             raise ConfiguracionInvalida("entidades, relaciones, atributos y eventos deben usar los mismos proveedores")
 
     # ------------------------------------------------------------------ uso
-    def politica(self, evaluacion: str | None = None) -> PoliticaSalida:
-        """`evaluacion`: nombre de la evaluación para la que se va a usar (B02.4, H1, H2…)."""
-        d = self._leer()
+    def politica(self, evaluacion: str) -> PoliticaSalida:
+        """La política guardada en este momento, para `evaluacion` (B02.4, H1, H2) o `NO_ES_EVALUACION`."""
+        return self._politica(self._leer(), evaluacion)
+
+    @staticmethod
+    def _politica(d: dict, evaluacion: str) -> PoliticaSalida:
+        if evaluacion != NO_ES_EVALUACION and evaluacion not in EVALUACIONES:
+            raise ConfiguracionInvalida("hay que decir para qué evaluación es (B02.4, H1, H2) o que no es ninguna")
+        es_evaluacion = evaluacion != NO_ES_EVALUACION
         fichas = d["proveedores"]
         return PoliticaSalida(
             externos_permitidos=d["externos_permitidos"] is True,
             privado_autorizado=frozenset(p for p, f in fichas.items() if f["privado"]),
-            modo_evaluacion=evaluacion is not None, evaluacion=evaluacion or "",
+            modo_evaluacion=es_evaluacion, evaluacion=evaluacion if es_evaluacion else "",
             autorizados_en_evaluacion=frozenset(p for p, f in fichas.items() if evaluacion in f["evaluaciones"]))
 
-    def construir(self, *, evaluacion: str | None = None, **opciones: Any) -> ConjuntoProveedores:
-        """El `ProviderSet` de la configuración guardada. `opciones`: las de `construir_proveedores` que son
+    def _revalidador(self, d: dict, evaluacion: str) -> Callable[[PrivacyClass, ProviderConfig], str | None]:
+        """Para cada envío de un conjunto ya construido: ¿sigue siendo el mismo proveedor y está permitido?"""
+        construido = {p: _huella(f) for p, f in d["proveedores"].items()}
+
+        def revalidar(privacy: PrivacyClass, cfg: ProviderConfig) -> str | None:
+            try:
+                actual = self._leer()
+                ficha = actual["proveedores"].get(cfg.provider_id)
+                if ficha is None or _huella(ficha) != construido.get(cfg.provider_id):
+                    return "proveedor_cambiado_hay_que_volver_a_construir"
+                return self._politica(actual, evaluacion).motivo_rechazo(privacy, self._cfg(ficha))
+            except (ConfiguracionInvalida, ValidationError, KeyError, TypeError):
+                return "configuracion_ilegible"
+        return revalidar
+
+    def construir(self, *, evaluacion: str, **opciones: Any) -> ConjuntoProveedores:
+        """El `ProviderSet` de la configuración guardada, para `evaluacion` (B02.4, H1, H2) o
+        `NO_ES_EVALUACION`. `opciones`: las de `construir_proveedores` que son
         de la ejecución (embeddings, traza, presupuesto, respuestas…)."""
         d = self._leer()
+        politica = replace(self._politica(d, evaluacion), revalidar=self._revalidador(d, evaluacion))
         cfgs = [self._cfg(f) for f in d["proveedores"].values()]
+        for c in cfgs:
+            if c.enabled:
+                self._exigir_modelo_propio(c, d["proveedores"][c.provider_id]["base_url"])
         locales = sorted((c for c in cfgs if c.local and c.enabled), key=lambda c: (c.priority, c.provider_id))
         # Selección explícita para todas las funciones: un externo activo pero no elegido nunca entra por prioridad.
         seleccion = {f.value: d["seleccion"].get(f.value) or [c.provider_id for c in locales if CAPACIDAD[f] in c.capabilities]
                      for f in Funcion}
         return construir_proveedores(
             cfgs, endpoints={p: f["base_url"] for p, f in d["proveedores"].items() if f["base_url"]},
-            politica=self.politica(evaluacion), seleccion=seleccion, credenciales=self.credenciales,
+            politica=politica, seleccion=seleccion, credenciales=self.credenciales,
             libros_coste=self.directorio, **opciones)
 
     # ------------------------------------------------------------------ prueba de conexión
@@ -452,7 +524,7 @@ class AdministracionProveedores:
         previsto = self.coste_maximo_prueba(pid)
         if not _numero(0, 1e6)(coste_aceptado_eur) or coste_aceptado_eur < previsto["coste_max_eur"]:
             raise ConfiguracionInvalida("el importe aceptado no cubre el coste máximo de la prueba")
-        politica = self.politica()
+        politica = self.politica(NO_ES_EVALUACION)
         with self._cambio(actor, "prueba_de_conexion", pid) as (d, detalle):
             f = self._ficha(d, pid)
             cfg = self._cfg(f).model_copy(update={"enabled": True})
@@ -505,6 +577,7 @@ class AdministracionProveedores:
         try:
             with http_seguro.abrir_local(urllib.request.Request(url + "/api/tags"), timeout=10) as resp:
                 datos = json.loads(http_seguro.leer_acotado(resp, 1024 * 1024, deadline=time.monotonic() + 10))
+            exigir_modelo_local(cfg.model, datos)
             nombres = {m.get("name") for m in datos["models"]}
         except ErrorIntegracion as exc:
             return {"error": f"{exc.codigo}: {exc}"}
