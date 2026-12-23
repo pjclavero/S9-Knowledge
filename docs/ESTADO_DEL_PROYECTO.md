@@ -76,7 +76,7 @@ Preparación autorizada por el propietario el 19-12-2026. No es la instalación 
 
 | Capacidad | Implementado | Probado con simulación | Probado con el modelo real |
 |---|---|---|---|
-| Contrato 1.2.0 (clave lógica v2, tiempo, ámbitos, visibilidad, revelaciones) | Sí | Sí: 192 pruebas | No aplica |
+| Contrato 1.2.0 (clave lógica v2, tiempo, ámbitos, visibilidad, revelaciones) | Sí; revisión independiente: apto | Sí: 284 pruebas | No aplica |
 | Motor adaptado al contrato | Sí | Sí: 151 pruebas | Instrucciones actuales (`er9`): **no**. Con las anteriores, 3 documentos cortos |
 | Ejecución con una única carga del modelo y parada definitiva ante emergencias | Sí | Sí | No |
 | Interrupción y reanudación | Sí | Sí | No |
@@ -127,7 +127,7 @@ Preparación autorizada por el propietario el 19-12-2026. No es la instalación 
 1. Decisión del propietario sobre cómo reducir el riesgo del anfitrión antes de volver a cargar modelos.
 2. Validación real de B02.4 y, con sus tiempos, estimación de H1.
 3. Revisión humana del gold de desarrollo.
-4. Revisión independiente del contrato 1.2.0 (#334) antes de integrarlo en `main`.
+4. Autorización del propietario para integrar el contrato 1.2.0 (#334) en `main`. La revisión independiente ya está hecha: apto.
 
 Pendiente antes de B08:
 - resolver la excepción temporal de pip-audit para `orjson` (SD-06; revisión el 2027-01-31) o pedir decisión expresa;

@@ -168,7 +168,7 @@ def test_m6_ningun_dto_web_reutiliza_un_modelo_del_motor():
 def test_m7_clasificar_exige_ver_cada_nivel_de_origen():
     mezcla = con_campos(estado(None, P1, elem("mezcla")), niveles_origen=["secreto", "referencia"])
     solo_clasificar = ctx(P1, permisos={P1: {"clasificar"}})
-    assert ve(estado(None, P1, elem("sin-origen")), solo_clasificar)                # sin origen: como antes
+    assert not ve(estado(None, P1, elem("sin-origen")), solo_clasificar)            # M7: sin origen, cierra
     assert not ve(mezcla, solo_clasificar)
     assert not ve(mezcla, ctx(P1, permisos={P1: {"clasificar", "dirigir", "ver_secreto"}}))   # sin referencia
     assert ve(mezcla, ctx(P1, permisos={P1: {"clasificar", "dirigir", "ver_secreto", "ver_referencia"}}))
@@ -197,11 +197,11 @@ def test_m8b_revelar_de_nuevo_tras_revocar_concede_otra_vez():
     antes = P.materializar_concesiones(revelacion(dest), sesion(), [], T).concesiones
     rvc = [P.revocar(c, "concesion_incorrecta", "dir", T, "se concedió por error") for c in antes]
     ses = sesion_id_p1(3)
-    otra = revelacion(dest, generacion=1,
+    otra = revelacion(dest, generacion=1, tras_revocacion=rvc[0].revocacion_id,
                       revelacion_id=P.revelacion_id(V, P1, [elem("secreto-3")], dest, ses, generacion=1))
     despues = P.materializar_concesiones(otra, sesion(), [], T).concesiones
     assert {c.concesion_id for c in despues}.isdisjoint({c.concesion_id for c in antes})
-    assert P.concesiones_efectivas(antes + despues, rvc) == despues
+    assert P.concesiones_efectivas(antes + despues, rvc, revelaciones=[revelacion(dest), otra]) == despues
     assert revelacion(dest).revelacion_id == P.revelacion_id(V, P1, [elem("secreto-3")], dest, ses)  # gen 0 estable
 
 

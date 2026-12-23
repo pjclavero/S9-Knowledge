@@ -306,6 +306,21 @@
       "default": null,
       "title": "Session Order"
     },
+    "tras_revocacion": {
+      "anyOf": [
+        {
+          "description": "<prefijo>:<vault_id>:<hash>; ver ids.py",
+          "pattern": "^(doc|chk|men|ent|clm|evd|idn|ctr|iss|bat|run|job|cor|rcp|reg|amb|ses|grp|mem|usr|rev|con|rvc|rvp):([a-z0-9][a-z0-9_-]{1,62}):([0-9a-f]{32})$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Con generacion > 0, la revocación previa que cita: una RevocacionConcesion (rvc) o un registro con revoca_a (rev) (N6).",
+      "title": "Tras Revocacion"
+    },
     "vault_id": {
       "description": "Identidad interna y estable de la bóveda; no es el nombre de un juego ni de una obra.",
       "pattern": "^[a-z0-9][a-z0-9_-]{1,62}$",

@@ -438,3 +438,23 @@ def test_rev_m1_ancla_implicita_y_exacta_sin_fecha_numerica():
     # una fecha exacta que no es solo un año sigue siendo exacta
     assert _fecha(precision="exacta", calendar="gregoriano", start="1204-04-12")["p"] == "exacta"
     assert _fecha(precision="exacta", start="tercer día de la siega")["p"] == "exacta"
+
+
+def test_rev2_n5_unidades_y_signos():
+    from s9k_contrato.comun import unidad_canonica as u
+
+    for a, b in (("Año", "año"), ("Día", "día"), ("Mes", "mes"), ("m.", "m"), ("mm.", "mm"), ("Ha", "ha"), ("KM", "km")):
+        assert u(a) == u(b), (a, b)
+    for a, b in (("mW", "MW"), ("MHz", "mHz"), ("M", "m")):
+        assert u(a) != u(b), (a, b)
+    n = normalizar_texto
+    assert n("\u22125") == n("\u20135") == n("-5") != n("5")
+    assert n("fin-") == n("fin") and n("B-") != n("B")
+    assert n("\u2014 5 hombres") == n("5 hombres")
+
+
+def test_rev2_presente_de_sesion_exige_la_sesion():
+    datos = dict(precision="relativa", relative_anchor="presente_sesion", relation="antes", original_text="hace cinco años")
+    with pytest.raises(ValidationError, match="presente_sesion"):
+        TemporalValue(**datos)
+    TemporalValue(**datos, session_id="ses:boveda:" + "0" * 32, session_order=3)
