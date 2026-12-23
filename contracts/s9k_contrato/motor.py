@@ -9,13 +9,17 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Protocol, Sequence
 
-from pydantic import Field
+from typing import Self
+
+from pydantic import Field, model_validator
 
 from enum import StrEnum
 
-from .comun import Etiqueta, Modelo, ObjId, PrivacyClass, VaultId
+from .comun import AmbitoRef, Etiqueta, Modelo, NivelVisibilidad, ObjId, PrivacyClass, VaultId
 from .conocimiento import Alias, Evidence, KnowledgeBatch
+from .errores import CodigoError, ContratoInvalido, violacion
 from .fuente import SourceChunk
+from .ids import prefijo_de, vault_de
 from .proveedores import ProviderSet
 
 
@@ -46,6 +50,22 @@ class EntityCandidate(Modelo):
                                       description="Evidencias publicadas de la entidad, acotadas y ya filtradas por privacidad (1.1.0).")
     retrieved_by: list[RetrievalRoute] = Field(default_factory=list, description="Vías de recuperación (1.1.0).")
     similarity: float | None = Field(default=None, description="Puntuación de la búsqueda semántica: solo ordena; no es probabilidad de identidad (1.1.0).")
+    # 1.2.0
+    ambito_id: ObjId | None = Field(default=None, description="Ámbito de nacimiento de la entidad (amb).")
+    nivel_visibilidad: NivelVisibilidad | None = Field(
+        default=None, description="Nivel más permisivo de sus evidencias visibles en el alcance; None = pendiente_clasificacion. "
+                                  "Con él el motor elige entre fusionar y equivalencia.")
+    equivalent_entity_ids: list[ObjId] = Field(default_factory=list, description="Equivalencias visibles en el alcance.")
+    privacy: PrivacyClass = Field(default=PrivacyClass.reservado,
+                                  description="Privacidad de lo que se envía de esta candidata a un proveedor (por defecto, reservado).")
+
+    @model_validator(mode="after")
+    def _coherente(self) -> Self:
+        if self.ambito_id and prefijo_de(self.ambito_id) != "amb":
+            raise ValueError("ambito_id debe ser un ámbito (amb)")
+        if self.entity_id in self.equivalent_entity_ids:
+            raise ValueError("una entidad no es equivalente de sí misma")
+        return self
 
 
 class EntityProfile(Modelo):
@@ -65,6 +85,31 @@ class EntityProfile(Modelo):
     privacy: PrivacyClass
 
 
+class AlcanceConsulta(Modelo):
+    """Alcance de una consulta del motor a B (1.2.0). B devuelve solo lo de la cadena
+    de ámbitos (nunca una partida hermana) visible al nivel del lote: los permisos
+    se aplican antes de recuperar. Sin alcance: solo la raíz y `general`, nunca todo."""
+
+    vault_id: VaultId
+    ambito_id: ObjId
+    cadena: list[ObjId] = Field(default_factory=list, max_length=8)
+    nivel_lote: NivelVisibilidad | None = None
+
+    @model_validator(mode="after")
+    def _coherente(self) -> Self:
+        ids = [self.ambito_id, *self.cadena]
+        if any(prefijo_de(i) != "amb" for i in ids):
+            raise ValueError("el alcance solo contiene ids de ámbito (amb)")
+        if any(vault_de(i) != self.vault_id for i in ids):
+            raise ValueError("AISLAMIENTO_BOVEDA: el alcance mezcla bóvedas")
+        return self
+
+    @classmethod
+    def de_ambito(cls, ambito: AmbitoRef, nivel_lote: NivelVisibilidad | None = None) -> "AlcanceConsulta":
+        return cls(vault_id=ambito.vault_id, ambito_id=ambito.ambito_id, cadena=list(ambito.cadena),
+                   nivel_lote=nivel_lote)
+
+
 class CandidateLookup(Protocol):
     """Consulta de B sobre el grafo canónico, limitada a una bóveda.
 
@@ -73,12 +118,15 @@ class CandidateLookup(Protocol):
     La bóveda y los permisos se aplican antes de recuperar, no filtrando después.
     """
 
-    def find(self, vault_id: VaultId, names: Sequence[str], limit: int = 10) -> list[EntityCandidate]: ...
+    def find(self, vault_id: VaultId, names: Sequence[str], limit: int = 10, *,
+             alcance: AlcanceConsulta | None = None) -> list[EntityCandidate]: ...
 
-    def get(self, vault_id: VaultId, entity_ids: Sequence[ObjId]) -> list[EntityCandidate]: ...
+    def get(self, vault_id: VaultId, entity_ids: Sequence[ObjId], *,
+            alcance: AlcanceConsulta | None = None) -> list[EntityCandidate]: ...
 
-    def find_contextual(self, vault_id: VaultId, profile: EntityProfile, limit: int = 10) -> list[EntityCandidate]:
-        """Candidatos por nombre/alias exacto y por similitud del perfil (1.1.0)."""
+    def find_contextual(self, vault_id: VaultId, profile: EntityProfile, limit: int = 10, *,
+                        alcance: AlcanceConsulta | None = None) -> list[EntityCandidate]:
+        """Candidatos por nombre/alias exacto y por similitud del perfil (1.1.0); `alcance` desde 1.2.0."""
         ...
 
 
@@ -104,6 +152,30 @@ class EngineContext:
     providers: ProviderSet
     lookup: CandidateLookup
     settings: EngineSettings = field(default_factory=EngineSettings)
+    #: 1.2.0: ámbito y clasificación de los fragmentos del lote. Los fija B y coinciden con los fragmentos.
+    ambito: AmbitoRef | None = None
+    nivel_lote: NivelVisibilidad | None = None
+
+
+def comprobar_entrada(chunks: Sequence[SourceChunk], context: EngineContext) -> None:
+    """Rechazo de entrada del motor (1.2.0, §5.4): todos los fragmentos de la bóveda y
+    del ámbito del contexto. Fragmentos de ámbitos distintos entre sí o distintos del
+    contexto se rechazan con `AISLAMIENTO_AMBITO`, igual que `AISLAMIENTO_BOVEDA`:
+    nunca se parten en silencio. Un fragmento sin ámbito (1.1.0) solo es admisible si
+    el contexto tampoco lo declara."""
+    v = []
+    if context.ambito is not None and context.ambito.vault_id != context.vault_id:
+        v.append(violacion(CodigoError.AISLAMIENTO_BOVEDA, "context.ambito", context.ambito.ambito_id))
+    esperado = context.ambito.ambito_id if context.ambito is not None else None
+    for c in chunks:
+        if c.vault_id != context.vault_id:
+            v.append(violacion(CodigoError.AISLAMIENTO_BOVEDA, f"chunks[{c.chunk_id}]", c.vault_id))
+        amb = getattr(c, "ambito", None)       # SourceChunk.ambito (fuente.py, B, 1.2.0)
+        if (amb.ambito_id if amb is not None else None) != esperado:
+            v.append(violacion(CodigoError.AISLAMIENTO_AMBITO, f"chunks[{c.chunk_id}].ambito",
+                               f"{amb.ambito_id if amb is not None else None} != {esperado}"))
+    if v:
+        raise ContratoInvalido(v)
 
 
 class KnowledgeEngine(Protocol):

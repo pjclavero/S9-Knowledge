@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.1.0",
+  "schema_version": "1.2.0",
   "job_id": "job:boveda-ejemplo:1fad3bb2f67eb4341bf3b6afc2386da7",
   "vault_id": "boveda-ejemplo",
   "operation": "procesar",

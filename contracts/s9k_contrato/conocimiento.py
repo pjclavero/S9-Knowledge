@@ -17,20 +17,28 @@ from typing import Self
 from pydantic import Field, model_validator
 
 from .comun import (
+    AmbitoRef,
+    Calificador,
     ConfigId,
+    ElementoRef,
     Etiqueta,
     Issue,
     ModelRef,
     Modelo,
+    NivelVisibilidad,
     ObjId,
+    Postura,
     SchemaVersion,
     Sha256,
     TemporalValue,
+    TipoElemento,
     TypedValue,
     Usage,
     VaultId,
+    normalizar_texto,
 )
 from .fuente import BBox
+from .ids import prefijo_de
 
 
 # ----------------------------------------------------------------- estados
@@ -95,6 +103,35 @@ def es_publicable(decision: Decision) -> bool:
     sustentado queda en revisión pendiente y NO se publica ni cuenta como publicado."""
     return decision.status == ClaimStatus.sustentado and (
         decision.auto_accepted or decision.decided_by == DecidedBy.humano)
+
+
+# ----------------------------------------------------------------- visibilidad propuesta (1.2.0)
+class OrigenRestriccion(StrEnum):
+    heredada_de_fuente = "heredada_de_fuente"   # la clasificación de la fuente que lo sustenta
+    indicada_en_texto = "indicada_en_texto"     # el texto dice que es secreto, privado…
+    modelo = "modelo"                           # propuesta de un modelo: exige evidencias
+
+
+class RestriccionPropuesta(Modelo):
+    """Visibilidad que el motor PROPONE para un elemento (1.2.0). Solo restringe:
+    nunca menos restrictiva que la fuente más permisiva que lo sustenta ni
+    incomparable con ella (`VISIBILIDAD_AMPLIADA`, validacion.py). El motor no
+    clasifica como `denegado` ni propone por un modelo sin evidencias
+    (`CLASIFICACION_INVALIDA`). Quien clasifica de verdad es el escritor de B."""
+
+    nivel: NivelVisibilidad
+    origen: OrigenRestriccion
+    reason_code: str = Field(pattern=r"^[a-z][a-z0-9_]{1,63}$")
+    reason_es: str = Field(min_length=1)
+    evidence_ids: list[ObjId] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _coherente(self) -> Self:
+        if self.nivel == NivelVisibilidad.denegado:
+            raise ValueError("CLASIFICACION_INVALIDA: el motor no propone «denegado»")
+        if self.origen == OrigenRestriccion.modelo and not self.evidence_ids:
+            raise ValueError("CLASIFICACION_INVALIDA: una restricción propuesta por un modelo necesita evidencias")
+        return self
 
 
 # ----------------------------------------------------------------- menciones
@@ -162,6 +199,7 @@ class Alias(Modelo):
     text: str = Field(min_length=1)
     kind: AliasKind
     evidence_ids: list[ObjId] = Field(min_length=1)
+    restriccion_propuesta: RestriccionPropuesta | None = None
 
 
 class IdentityState(StrEnum):
@@ -182,6 +220,11 @@ class Entity(Modelo):
     evidence_ids: list[ObjId] = Field(default_factory=list)
     identity_state: IdentityState
     decision: Decision
+    restriccion_propuesta: RestriccionPropuesta | None = None
+    description_evidence_ids: list[ObjId] = Field(
+        default_factory=list,
+        description="Evidencias usadas para description_es (1.2.0); vacío: el escritor la clasifica con lo más "
+                    "restrictivo de todas las evidencias de la entidad.")
 
 
 class IdentityOp(StrEnum):
@@ -190,6 +233,9 @@ class IdentityOp(StrEnum):
     fusionar = "fusionar"
     separar = "separar"
     corregir = "corregir"
+    #: 1.2.0: dos entidades que son la misma pero SIGUEN SEPARADAS, cada una con su
+    #: visibilidad (identidad secreta). El escritor nunca la convierte en fusión.
+    equivalencia = "equivalencia"
 
 
 class IdentityOperation(Modelo):
@@ -207,17 +253,24 @@ class IdentityOperation(Modelo):
     evidence_ids: list[ObjId] = Field(default_factory=list)
     reason_es: str = Field(min_length=1)
     decision: Decision
+    restriccion_propuesta: RestriccionPropuesta | None = None
 
     @model_validator(mode="after")
     def _coherente(self) -> Self:
+        if self.op == IdentityOp.equivalencia:
+            if len(self.entity_ids) != 2 or len(set(self.entity_ids)) != 2:
+                raise ValueError("equivalencia: exactamente dos entidades distintas")
+            if self.result_entity_ids:
+                raise ValueError("equivalencia: las entidades siguen separadas (sin entidades resultantes)")
         if self.op == IdentityOp.fusionar and (len(self.entity_ids) < 2 or len(self.result_entity_ids) != 1):
             raise ValueError("fusionar: al menos dos entidades de origen y una resultante")
         if self.op == IdentityOp.separar and (len(self.entity_ids) != 1 or len(self.result_entity_ids) < 2):
             raise ValueError("separar: una entidad de origen y al menos dos resultantes")
         if self.op == IdentityOp.vincular_mencion and not self.mention_ids:
             raise ValueError("vincular_mencion necesita mention_ids")
-        if self.op in (IdentityOp.fusionar, IdentityOp.separar) and not self.evidence_ids and self.decision.decided_by == DecidedBy.motor:
-            raise ValueError("una fusión o separación del motor necesita evidencia contextual")
+        if self.op in (IdentityOp.fusionar, IdentityOp.separar, IdentityOp.equivalencia) and not self.evidence_ids \
+                and self.decision.decided_by == DecidedBy.motor:
+            raise ValueError("una fusión, separación o equivalencia del motor necesita evidencia contextual")
         return self
 
 
@@ -242,6 +295,7 @@ class AttributionKind(StrEnum):
     personaje = "personaje"     # lo dice o cree un personaje
     fuente = "fuente"           # lo afirma una fuente citada
     documento = "documento"     # lo afirma el propio documento
+    rumor = "rumor"             # 1.2.0: voz común sin hablante identificable
 
 
 class Attribution(Modelo):
@@ -249,7 +303,24 @@ class Attribution(Modelo):
 
     kind: AttributionKind
     speaker_entity_id: ObjId | None = None
+    speaker_text: str | None = Field(
+        default=None, min_length=1,
+        description="Mención literal del hablante tal como la da el texto («un guardia»), sobre todo cuando no "
+                    "está resuelto a una entidad. Solo en `personaje` o `fuente`. Con `speaker_entity_id` puede "
+                    "conservarse, pero entonces no entra en la identidad (atribucion_canonica).")
     verb_es: str | None = Field(default=None, description="«dice», «cree», «según»…")
+    stance: Postura | None = Field(default=None, description="Postura (1.2.0); entra en la clave lógica.")
+
+    @model_validator(mode="after")
+    def _coherente(self) -> Self:
+        if self.kind == AttributionKind.rumor and self.speaker_entity_id:
+            raise ValueError("un rumor no tiene hablante identificado")
+        if self.speaker_text is not None:
+            if not self.speaker_text.strip():
+                raise ValueError("speaker_text no puede estar en blanco")
+            if self.kind not in (AttributionKind.personaje, AttributionKind.fuente):
+                raise ValueError("speaker_text solo en una atribución de personaje o de fuente")
+        return self
 
 
 #: Predicados que ocultan el significado: prohibidos como código (v1 §5.4).
@@ -284,10 +355,15 @@ class Claim(Modelo):
     polarity: Polarity = Polarity.afirmativa
     modality: Modality = Modality.hecho
     attribution: Attribution | None = None
-    valid_time: TemporalValue | None = Field(default=None, description="Tiempo del mundo/documento; nunca la fecha de ingesta.")
+    valid_time: TemporalValue | None = Field(
+        default=None, description="Momento del acontecimiento en el mundo (desde 1.2.0 solo eso); nunca la fecha de ingesta.")
+    vigencia: TemporalValue | None = Field(
+        default=None, description="Periodo de validez EXPLÍCITO en la fuente de un estado o relación (1.2.0).")
+    qualifiers: list[Calificador] = Field(default_factory=list, description="Calificadores identitarios (1.2.0).")
     evidence_ids: list[ObjId] = Field(default_factory=list)
     contradicts: list[ObjId] = Field(default_factory=list)
     decision: Decision
+    restriccion_propuesta: RestriccionPropuesta | None = None
 
     @model_validator(mode="after")
     def _coherente(self) -> Self:
@@ -321,6 +397,114 @@ class Event(Modelo):
     claim_ids: list[ObjId] = Field(default_factory=list)
     evidence_ids: list[ObjId] = Field(default_factory=list)
     decision: Decision
+    restriccion_propuesta: RestriccionPropuesta | None = None
+
+
+# ----------------------------------------------------------------- revelaciones propuestas (1.2.0)
+class TipoDestinatario(StrEnum):
+    """Destinatario de una revelación PROPUESTA. Nunca `usuario`: una persona real
+    no se infiere del texto (`REVELACION_INDEBIDA`)."""
+
+    personaje = "personaje"
+    grupo = "grupo"
+    participantes_sesion = "participantes_sesion"
+
+
+class Comunicacion(StrEnum):
+    inequivoca = "inequivoca"           # «X comunicó R a D» está sustentada
+    ambigua = "ambigua"
+    no_determinada = "no_determinada"
+
+
+class DestinatarioPropuesto(Modelo):
+    tipo: TipoDestinatario
+    entity_id: ObjId | None = Field(default=None, description="Personaje resuelto.")
+    grupo_id: ObjId | None = Field(default=None, description="Grupo resuelto (grp).")
+    texto: str | None = Field(default=None, min_length=1, description="Expresión literal de la fuente.")
+    resolution: ResolutionState
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_usuario(cls, datos):
+        if isinstance(datos, dict) and datos.get("tipo") == "usuario":
+            raise ValueError("REVELACION_INDEBIDA: el destinatario de una propuesta del motor nunca es un usuario")
+        return datos
+
+    @model_validator(mode="after")
+    def _coherente(self) -> Self:
+        resuelto = self.entity_id or self.grupo_id
+        if self.tipo == TipoDestinatario.personaje and self.grupo_id:
+            raise ValueError("un destinatario personaje no lleva grupo_id")
+        if self.tipo == TipoDestinatario.grupo and self.entity_id:
+            raise ValueError("un destinatario grupo no lleva entity_id")
+        if self.tipo == TipoDestinatario.participantes_sesion and resuelto:
+            raise ValueError("participantes_sesion no lleva entity_id ni grupo_id: los fija la sesión")
+        if self.grupo_id and prefijo_de(self.grupo_id) != "grp":
+            raise ValueError("grupo_id debe ser un grupo (grp)")
+        if self.tipo != TipoDestinatario.participantes_sesion:
+            if (self.resolution == ResolutionState.resuelta) != bool(resuelto):
+                raise ValueError("RESOLUCION_INCOHERENTE: solo un destinatario resuelto lleva su id")
+            if not resuelto and not self.texto:
+                raise ValueError("un destinatario sin resolver conserva su texto literal")
+        return self
+
+    def clave(self) -> str:
+        """Destinatario normalizado para `ids.propuesta_revelacion_id`: el id si está resuelto;
+        si no, el tipo y la forma normalizada de su texto literal."""
+        if self.entity_id:
+            return f"{TipoDestinatario.personaje.value}:{self.entity_id}"
+        if self.grupo_id:
+            return f"{TipoDestinatario.grupo.value}:{self.grupo_id}"
+        if self.tipo == TipoDestinatario.participantes_sesion:
+            return TipoDestinatario.participantes_sesion.value
+        return f"{self.tipo.value}:{normalizar_texto(self.texto or '')}"
+
+
+#: Prefijo de id admitido para cada tipo de elemento de una propuesta (los demás tipos no se restringen aquí).
+PREFIJO_DE_ELEMENTO: dict[TipoElemento, frozenset[str]] = {
+    **{t: frozenset({"clm"}) for t in (TipoElemento.afirmacion, TipoElemento.atributo, TipoElemento.relacion)},
+    **{t: frozenset({"ent"}) for t in (TipoElemento.entidad, TipoElemento.nombre, TipoElemento.alias,
+                                       TipoElemento.descripcion, TipoElemento.evento)},
+    TipoElemento.equivalencia_identidad: frozenset({"idn"}),
+    TipoElemento.evidencia: frozenset({"evd"}),
+    TipoElemento.documento: frozenset({"doc"}),
+    TipoElemento.fragmento: frozenset({"chk"}),
+}
+
+
+class RevelacionPropuesta(Modelo):
+    """Revelación que el motor IDENTIFICA y PROPONE (1.2.0, §5.3.1). Nunca concede:
+    la convierte en revelación el escritor de B (regla determinista) o una persona.
+
+    `proposal_id` se deriva con `ids.propuesta_revelacion_id` de la sesión, de la
+    IDENTIDAD LÓGICA de los elementos (clave lógica v2 de las afirmaciones) y del
+    destinatario normalizado; nunca de un `claim_id` (una reingesta da la misma).
+    """
+
+    proposal_id: ObjId = Field(description="Prefijo rvp; ids.propuesta_revelacion_id.")
+    elementos: list[ElementoRef] = Field(min_length=1)
+    destinatario: DestinatarioPropuesto
+    session_id: ObjId | None = None
+    session_order: int | None = Field(default=None, ge=0)
+    comunicacion: Comunicacion
+    evidence_ids: list[ObjId] = Field(min_length=1)
+    decision: Decision
+
+    @model_validator(mode="after")
+    def _coherente(self) -> Self:
+        if prefijo_de(self.proposal_id) != "rvp":
+            raise ValueError("proposal_id debe ser una revelación propuesta (rvp)")
+        for e in self.elementos:
+            admitidos = PREFIJO_DE_ELEMENTO.get(e.tipo)
+            if admitidos and prefijo_de(e.id) not in admitidos:
+                raise ValueError(f"un elemento {e.tipo.value} no puede tener el id {e.id}")
+        if (self.session_id is None) != (self.session_order is None):
+            raise ValueError("session_id y session_order van juntos")
+        if self.session_id and prefijo_de(self.session_id) != "ses":
+            raise ValueError("session_id debe ser una sesión (ses)")
+        if self.comunicacion == Comunicacion.inequivoca and self.decision.status != ClaimStatus.sustentado:
+            raise ValueError("comunicacion inequivoca solo si la comunicación está sustentada")
+        return self
 
 
 # ----------------------------------------------------------------- evidencias
@@ -396,6 +580,9 @@ class EngineInfo(Modelo):
     library_version: str | None = None
     libraries: list[LibraryRef] = Field(default_factory=list, description="Bibliotecas de la ejecución y sus versiones (1.1.0).")
     models: list[ModelRef] = Field(default_factory=list, description="Modelos y recursos usados: generativo, verificador, paquetes lingüísticos y embeddings.")
+    instructions_version: str | None = Field(
+        default=None, min_length=1,
+        description="Versión de las instrucciones del extractor (1.2.0); el escritor la persiste con la clave lógica.")
 
 
 class BatchMetrics(Modelo):
@@ -423,6 +610,8 @@ class KnowledgeBatch(Modelo):
     run_id: ObjId
     job_id: ObjId
     config_snapshot_id: ConfigId
+    ambito: AmbitoRef | None = Field(
+        default=None, description="Ámbito de TODOS los fragmentos procesados (1.2.0): un lote = un ámbito.")
     engine: EngineInfo
     created_at: datetime = Field(description="Tiempo de observación/ingesta; distinto del tiempo de los hechos.")
     chunk_ids_processed: list[ObjId] = Field(default_factory=list)
@@ -438,5 +627,7 @@ class KnowledgeBatch(Modelo):
     evidences: list[Evidence] = Field(default_factory=list)
     contradictions: list[Contradiction] = Field(default_factory=list)
     issues: list[Issue] = Field(default_factory=list)
+    revelaciones_propuestas: list[RevelacionPropuesta] = Field(
+        default_factory=list, description="Revelaciones identificadas en el texto (1.2.0); nunca concedidas.")
     metrics: BatchMetrics
     outcome: BatchOutcome
