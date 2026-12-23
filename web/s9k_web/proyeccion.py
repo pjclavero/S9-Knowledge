@@ -614,8 +614,15 @@ class Proyeccion:
 
     # ------------------------------------------------------------- ámbitos
     def con_algo_en(self, ambito_id: str) -> bool:
-        return any(x.ambito_id == ambito_id for x in [*self.entidades.values(), *self.eventos.values(),
-                                                      *(a.vista for a in self.afirmaciones.values())])
+        """Mira solo lo que hay en ese ámbito: no hace falta proyectar la bóveda entera."""
+        def de(etiqueta: str) -> list[Registro]:
+            return [r for r in self._b.todos(etiqueta) if r["ambito_id"] == ambito_id]
+        return any(r["id"] in self.entidades for r in de(M.ENTIDAD)) or any(
+            self.canonica(r["id"]) == r["id"] for r in de(M.AFIRMACION)) or any(r["id"] in self.eventos for r in de(M.EVENTO))
+
+    def calcular(self) -> None:
+        """Lo costoso, de una vez: después se puede leer desde varios hilos."""
+        _ = self.afirmaciones, self.eventos
 
     @property
     def nombre_boveda(self) -> str:

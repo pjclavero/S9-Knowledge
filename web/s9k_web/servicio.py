@@ -14,6 +14,7 @@ from .acceso import Auditar, Directorio, Lector, Seleccion, compartidos, resolve
 from .consultas import Consultas, Puntuador
 from .errores import NoEncontrado
 from .instantanea import AlmacenLectura, Instantanea, Instantaneas
+from .cache import Proyecciones
 from .proyeccion import Proyeccion, vista_ambito
 from .vistas import AmbitoView
 
@@ -26,7 +27,7 @@ class ServicioLectura:
     def __init__(self, almacen: AlmacenLectura, directorio: Directorio, auditar: Auditar,
                  puntuador: Puntuador | None = None, reloj: Callable[[], datetime] = _reloj) -> None:
         self._instantaneas, self._directorio, self._auditar = Instantaneas(almacen), directorio, auditar
-        self._puntuador, self._reloj = puntuador, reloj
+        self._puntuador, self._reloj, self._proyecciones = puntuador, reloj, Proyecciones()
 
     def abrir(self, vault_id: str, usuario_id: str | None, seleccion: Seleccion = Seleccion()) -> Consultas:
         """`usuario_id`: la persona, tal como la conoce el directorio."""
@@ -49,7 +50,7 @@ class ServicioLectura:
         ambitos = self._ambitos(b, usuario_id, lector)
         if lector.ctx.ambito_activo_id not in {a.ambito_id for a in ambitos}:
             raise NoEncontrado                        # un ámbito compartido en el que no ve nada
-        return b, lector, Proyeccion(b, lector.ctx), ambitos
+        return b, lector, self._proyecciones.de(b, lector.ctx), ambitos
 
     def _ambitos(self, b: Instantanea, usuario_id: str | None, lector: Lector) -> list[AmbitoView]:
         """Los suyos y, sin personaje, los compartidos (mundo, obra…) en los que ve algo: el nombre de uno en
@@ -60,7 +61,7 @@ class ServicioLectura:
                 if a in ids:
                     continue
                 otro = resolver(b, self._directorio, usuario_id, Seleccion(ambito_id=a), self._reloj())
-                if Proyeccion(b, otro.ctx).con_algo_en(a):
+                if self._proyecciones.con_algo_en(b, otro.ctx, a):
                     ids |= {*otro.ctx.cadena()}
         raiz = ambito_raiz(b.vault_id)
         return sorted((vista_ambito(b, i) for i in ids), key=lambda v: (v.ambito_id != raiz, v.nombre, v.ambito_id))

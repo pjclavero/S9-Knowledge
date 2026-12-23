@@ -14,7 +14,7 @@ from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parents[2]
 P, C, A, I, S = "proyeccion.py", "consultas.py", "acceso.py", "instantanea.py", "servicio.py"
-D, N, B, X, O, J = "directorio.py", "autenticacion.py", "base.py", "primer_administrador.py", "ordenes.py", "trabajos.py"
+D, N, B, X, O, J, K = "directorio.py", "autenticacion.py", "base.py", "primer_administrador.py", "ordenes.py", "trabajos.py", "cache.py"
 #: Las que empiezan por estas letras se comprueban con las pruebas de cuentas y órdenes; el resto, con las de lectura.
 DE_GESTION = ("D", "N", "O", "T")
 # (id, fuga, fichero, original, mutado)
@@ -64,7 +64,7 @@ MUTACIONES = [
     ("A7", "acceso retirado conserva permisos", A, "        cuenta = None\n    activo", "        pass\n    activo"),
     ("A8", "sesión pedida de otro ámbito delatada", A, "if set(sel.sesiones) - set(cadena):", "if False:"),
     ("S1", "«ver como» sin auditar", S, "            self._auditar(lector.ver_como)", "            pass"),
-    ("S2", "nombre de un ámbito en el que no ve nada", S, "if Proyeccion(b, otro.ctx).con_algo_en(a):", "if True:"),
+    ("S2", "nombre de un ámbito en el que no ve nada", S, "if self._proyecciones.con_algo_en(b, otro.ctx, a):", "if True:"),
     ("I1", "una revocación no se nota", I, "if ya is not None and ya.revision == revision:", "if ya is not None:"),
     ("I2", "mezcla de dos revisiones", I, "if self._revision(tx) != revision:", "if False:"),
     ("B24", "grupo a quien no lo dirige", P, """            if not self._dirige(g["ambito_id"]):
@@ -124,6 +124,8 @@ MUTACIONES = [
     ("T4", "retirar también lo que sostienen otros", P, "for e in a.vista.evidences} == {document_id})", "for e in a.vista.evidences})"),
     ("T5", "desaparecido ya resuelto", J, ' and (ruta, d["source_hash"]) not in resueltos:', ":"),
     ("T6", "conservar retira", O, "retirar = [] if conservar or v.document_id is None", "retirar = [] if v.document_id is None"),
+    ("K1", "proyección de otro lector", K, "return b.vault_id, b.revision, ctx.model_dump_json()", "return b.vault_id, b.revision, ctx.usuario_id or ''"),
+    ("K2", "proyección de otra revisión", K, "            if par is None or par[0] is not b:\n                return None", "            if par is None:\n                return None"),
     ("I3", "registros de otra bóveda", I, 'if any(r.get("vault_id") != vault_id for r in rs):', "if False:"),
 ]
 

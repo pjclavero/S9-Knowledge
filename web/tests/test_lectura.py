@@ -267,6 +267,23 @@ def test_la_via_semantica_solo_recibe_textos_visibles(m):
 
 
 # ----------------------------------------------------------------- instantánea y textos
+def test_la_proyeccion_guardada_es_solo_de_ese_lector_y_esa_instantanea(m):
+    """Un mismo servicio atiende a todos, dos veces y en desorden: cada uno recibe siempre lo suyo."""
+    ids, s = ids_de(m.almacen)[:40], servicio(m.almacen)
+    solo = {n: en_bytes(abrir(m, n), ids) for n in LECTORES}
+    for n in [*LECTORES, *reversed(LECTORES)]:
+        usuario, sel, _ = LECTORES[n]
+        assert en_bytes(s.abrir(V, usuario, sel), ids) == solo[n], n
+    otro = Mundo(sin={"p1"} | set(LECTORES["miembro sin partida"][2]))      # restaurada, con el mismo número de revisión
+    boveda = (M.BOVEDA, V, V)
+    otro.almacen.nodos[boveda]["revision"] = m.almacen.nodos[boveda]["revision"]
+    usuario, sel, _ = LECTORES["jugador sin personaje"]
+    s.abrir(V, usuario, sel)
+    s._instantaneas = servicio(otro.almacen)._instantaneas
+    assert en_bytes(s.abrir(V, usuario, sel), ids) == en_bytes(servicio(otro.almacen).abrir(V, usuario, sel), ids) != \
+        solo["jugador sin personaje"]
+
+
 def test_no_se_mezclan_dos_revisiones():
     w = Mundo()
     s = servicio(w.almacen)
