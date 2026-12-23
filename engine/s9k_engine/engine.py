@@ -703,7 +703,7 @@ class _Ejecucion:
                     continue
                 kn = registrar("le_entidad", an.inicio, an.fin)
                 self.alias_de(ch, kn, ali, atributo(ex, "tipo_alias") or "alias", a.inicio, a.fin, registrar, alias_ch,
-                              descartes_e)
+                              descartes_e, palabras=st.palabras_pos)
             else:
                 descartes_e["clase_no_esperada_e"] += 1
 
@@ -763,7 +763,7 @@ class _Ejecucion:
                 # Todos los nombres de la lista, no solo el primero (ronda 6: se perdía «Rutger Blume»).
                 nombres = atributo_lista(ex, "objeto") or atributo_lista(ex, "valor")
                 self.alias_de(ch, suj.claves[0], "; ".join(nombres), "alias",
-                              *cita, registrar, alias_ch, descartes, foco=ext)
+                              *cita, registrar, alias_ch, descartes, foco=ext, palabras=st.palabras_pos)
                 continue
             b = cl.preparar(ex, ch.chunk_id, ch.text, *cita, lambda i, f: registrar("le_extremo", i, f), referente,
                             ext=ext)
@@ -857,7 +857,8 @@ class _Ejecucion:
         self.diag["objeto_por_correferencia"] = self.diag.get("objeto_por_correferencia", 0) + 1
 
     def alias_de(self, ch: SourceChunk, nombre: tuple, texto: str, tipo: str, ini: int, fin: int, registrar,
-                 destino: list, descartes: Counter, foco: tuple[int, int] | None = None) -> None:
+                 destino: list, descartes: Counter, foco: tuple[int, int] | None = None,
+                 palabras: list | None = None) -> None:
         """Alias documentado en la cita [ini, fin): cada nombre coordinado («X y Y») es
         un alias distinto, anclado literalmente; nunca el tramo coordinado entero."""
         # Ronda 6d («Alemán, llamado Ricardo de Flor» → alias «llamado Ricardo de Flor»): el verbo de
@@ -875,6 +876,11 @@ class _Ejecucion:
                 continue
             if not any(c.isupper() for c in parte):
                 descartes["alias_sin_nombre_propio"] += 1     # «señor», «el capitán»: atributo, no alias
+                continue
+            if palabras and nombre[0] == ch.chunk_id and fs.coordinados(palabras, nombre[1:], (aa.inicio, aa.fin)):
+                # B02.4 («los nobles de Aragón don Miguel de Luciá, don Blasco de Alagón…» devuelto como alias
+                # de «don Miguel de Luciá»): dos nombres coordinados son personas distintas, no un alias.
+                descartes["alias_coordinado"] += 1
                 continue
             ka = registrar("le_alias", aa.inicio, aa.fin)
             destino.append(EnlaceAlias(nombre, ka, parte, tipo, (ch.chunk_id, ini, fin)))
@@ -1576,6 +1582,12 @@ class _Ejecucion:
             # Salida mínima (ronda 4): en castellano el predicado literal es el propio tramo
             # extraído. En otra lengua se exige `p` en castellano (CA-01).
             p_txt = b.texto_ext
+        extremos_lit = [x for x in (b.sujeto and b.sujeto.literal, b.objeto and b.objeto.literal, atributo(ex, "valor")) if x]
+        if p_txt and any(p_txt.strip().casefold() == x.strip().casefold() for x in extremos_lit):
+            # B02.4 («Roger — Gran Compañía Catalana → Gran Compañía Catalana»: sin `p`, el tramo devuelto era el
+            # propio objeto): un predicado que es uno de sus extremos no expresa ninguna relación.
+            self.descartes["predicado_es_extremo"] += 1
+            return None
         pred = cl.etiqueta(p_txt)
         if pred is None:
             self.descartes["predicado_no_castellano_o_invalido"] += 1

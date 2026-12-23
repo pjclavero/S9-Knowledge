@@ -77,6 +77,18 @@ def cabeza(palabras: list[Palabra], i: int, f: int) -> Palabra | None:
     return hs[0] if len(hs) == 1 else None
 
 
+def coordinados(palabras: list[Palabra], a: tuple[int, int], b: tuple[int, int]) -> bool:
+    """B02.4: los dos tramos son miembros de una misma coordinación («A, B y C»): la cabeza de uno
+    es `conj` de la del otro, o las dos son `conj` del mismo núcleo. Dos nombres coordinados son
+    referentes distintos; nunca un nombre y su alias."""
+    ha, hb = cabeza(palabras, *a), cabeza(palabras, *b)
+    if ha is None or hb is None:
+        return False
+    conj = lambda h: (h.deprel or "").split(":")[0] == "conj"
+    return (conj(hb) and hb.nucleo == (ha.inicio, ha.fin)) or (conj(ha) and ha.nucleo == (hb.inicio, hb.fin)) \
+        or (conj(ha) and conj(hb) and ha.nucleo is not None and ha.nucleo == hb.nucleo)
+
+
 def nucleo_comun(palabras: list[Palabra], tramos: list[tuple[int, int]]) -> Palabra | None:
     """Primer antecesor común de las cabezas de los tramos (sujeto y objeto o valor)."""
     idx = _indice(palabras)
