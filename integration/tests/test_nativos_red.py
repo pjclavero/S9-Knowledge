@@ -4,6 +4,7 @@ Solo un servidor HTTP falso en `localhost`: ninguna llamada real, ningún nombre
 from __future__ import annotations
 
 import socket
+import urllib.error
 import urllib.request
 
 import pytest
@@ -15,7 +16,8 @@ from s9k_integracion import http_seguro
 from s9k_integracion.credenciales import ENV_CLAVE_MAESTRA, AlmacenCredenciales
 from s9k_integracion.errores import (ConfiguracionInvalida, CosteAgotado, DestinoNoPermitido, RedireccionRechazada,
                                      RespuestaDemasiadoGrande)
-from s9k_integracion.externos import LimiteCoste, OpenAICompatibleGenerativo
+from s9k_integracion.externos import LimiteCoste, OpenAICompatibleGenerativo, limite_desde_proveedor
+from s9k_integracion.generacion import OllamaGenerativo, config_desde_proveedor
 from s9k_integracion.nativos import AnthropicGenerativo, GeminiGenerativo, esquema_cerrado
 from s9k_integracion.politica import PoliticaSalida
 
@@ -29,7 +31,7 @@ def _gen(clase, url, tmp_path=None, params=None, coste=None):
     alm = None
     if tmp_path:
         alm = AlmacenCredenciales(tmp_path / "c.json", env={ENV_CLAVE_MAESTRA: "m" * 40})
-        alm.guardar("ref", CLAVE)
+        alm.guardar("ref", CLAVE, url)
     return clase(cfg, base_url=url, credenciales=alm, politica=PoliticaSalida(externos_permitidos=True), timeout_s=5,
                  coste=coste if coste is not None else LimiteCoste(1.0, 1.0, 1.0))
 
@@ -112,18 +114,96 @@ def test_limite_de_coste_sin_huecos(ollama, tmp_path):
         b.reservar(0, 60)
     with pytest.raises(ConfiguracionInvalida):
         LimiteCoste(float("nan"), 1.0, 1.0)
-    g = _gen(OpenAICompatibleGenerativo, ollama.url, coste=LimiteCoste(1.0, 0.0, 1.0))
-    ollama.programar(None)                               # corte después de enviar: pudo costar
-    assert g.generate(_req(None)).finish_reason == FinishReason.error and "cortada" in g.ultimo_error
-    assert g.coste.gastado_eur == pytest.approx(50e-6)
-    ollama.programar({"error": "no"}, estado=429)        # rechazada: no cuesta
-    g.generate(_req(None))
-    ollama.programar({"choices": [], "usage": {"completion_tokens": -10**9}})      # uso falso: no devuelve saldo
-    g.generate(_req(None))
-    assert g.coste.gastado_eur == pytest.approx(100e-6)
     libro.write_text("roto")
     with pytest.raises(ConfiguracionInvalida):           # libro ilegible: nunca se da por cero
         b.reservar(0, 1)
+
+
+def test_lo_que_no_consta_se_cobra_por_su_maximo(ollama):
+    def caso(cuerpo, estado=200, prompt="x" * 30, abrir=None):
+        g = _gen(OpenAICompatibleGenerativo, ollama.url, coste=LimiteCoste(1.0, 1.0, 1.0))
+        if abrir:
+            g.abrir = abrir
+        else:
+            ollama.programar(cuerpo, estado=estado)
+        g.generate(GenerationRequest(prompt=prompt, max_tokens=50, privacy=PrivacyClass.publico))
+        return round(g.coste.gastado_eur * 1e6, 6), g.coste.llamadas
+
+    def respuesta(**uso):
+        return {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": uso}
+    assert caso(respuesta(prompt_tokens=7, completion_tokens=3)) == (10, 1)
+    assert caso(respuesta(), prompt="漢" * 10) == (30 + 50, 1)          # un token por byte, no por carácter
+    assert caso(respuesta(prompt_tokens=7)) == (7 + 50, 1)              # uso a medias: la otra parte, entera
+    assert caso(respuesta(completion_tokens=3)) == (30 + 3, 1)
+    assert caso(respuesta(prompt_tokens=7, completion_tokens=-10**9)) == (57, 1)
+    assert caso(None) == (80, 1)                                        # corte después de enviar
+    assert caso({"e": 1}, estado=500) == caso({"e": 1}, estado=504) == (80, 1)     # pudo procesarse
+    assert caso({"e": 1}, estado=429) == caso({"e": 1}, estado=400) == (0, 0)      # rechazada
+    cerrado = socket.socket()
+    cerrado.bind(("127.0.0.1", 0))
+    puerto = cerrado.getsockname()[1]
+    cerrado.close()
+
+    def sin_nadie(req, timeout=None):
+        return http_seguro.abrir_externo(urllib.request.Request(f"http://localhost:{puerto}/x", data=b"{}"), timeout=timeout)
+
+    def a_medias(req, timeout=None):
+        raise urllib.error.URLError(TimeoutError())
+    assert caso(None, abrir=sin_nadie) == (0, 0)                        # no hubo conexión
+    assert caso(None, abrir=a_medias) == (80, 1)                        # no se sabe: se cobra
+
+
+def test_servicio_gratuito_con_tope_de_llamadas(tmp_path):
+    base = {"coste_max_eur": 1.0, "precio_entrada_eur_mtok": 0.0, "precio_salida_eur_mtok": 1.0}
+
+    def cfg(**p):
+        return ProviderConfig(provider_id="ext", kind="openai_compatible", local=False, capabilities=["generacion"],
+                              model="m", params={**base, **p})
+    with pytest.raises(ConfiguracionInvalida, match="tope de llamadas"):
+        limite_desde_proveedor(cfg())
+    a, b = (limite_desde_proveedor(cfg(max_llamadas=2), tmp_path) for _ in range(2))
+    a.reservar(1, 1), b.reservar(1, 1)
+    with pytest.raises(CosteAgotado, match="tope de llamadas"):
+        a.reservar(1, 1)
+
+
+def test_lo_que_escribe_el_servicio_no_trae_la_clave_ni_basura(ollama, tmp_path):
+    g = _gen(OpenAICompatibleGenerativo, ollama.url, tmp_path)
+    for campo in ("model", "texto"):
+        ollama.programar({"model": CLAVE if campo == "model" else "m",
+                          "choices": [{"message": {"content": CLAVE if campo == "texto" else "ok"}, "finish_reason": "stop"}]})
+        r = g.generate(_req(None))
+        assert r.finish_reason == FinishReason.error and CLAVE not in repr(r) + g.ultimo_error
+    ollama.programar({"model": "<script>x</script>", "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
+    assert g.generate(_req(None)).model.model == "modelo-x"
+    ollama.programar(b"", estado=302, cabeceras={"Location": f"http://{CLAVE}.example/"})
+    g.generate(_req(None))
+    assert "redireccion_rechazada" in g.ultimo_error and CLAVE not in g.ultimo_error
+
+
+def test_ollama_no_reenvia_a_la_nube(ollama):
+    def gen(modelo):
+        cfg = ProviderConfig(provider_id="loc", kind="ollama", local=True, capabilities=["generacion"], model=modelo,
+                             params={"num_ctx": 8192, "timeout_s": 5})
+        return OllamaGenerativo(cfg, config_desde_proveedor(cfg, ollama.url))
+    req = GenerationRequest(prompt="x", max_tokens=8, privacy=PrivacyClass.reservado)
+    for nombre in ("x:cloud", "x:120b-cloud", "X:Cloud"):
+        with pytest.raises(DestinoNoPermitido):
+            gen(nombre)
+    # Con otro nombre, lo dice la API. Se pregunta antes de cada envío: el alias puede crearse después.
+    bien = {"message": {"content": "ok"}, "done": True, "done_reason": "stop"}
+    g = gen("alias")
+    ollama.programar(bien)
+    assert g.generate(req).finish_reason == FinishReason.stop and len(ollama.peticiones) == 1
+    for remoto in ({"remote_host": "https://nube.example"}, {"remote_model": "x"}):
+        ollama.tags = {"models": [{"name": "otro:latest"}, {"name": "alias:latest", **remoto}]}
+        assert g.generate(req).finish_reason == FinishReason.error and "destino_no_permitido" in g.ultimo_error
+    ollama.tags = {"error": "?"}                         # sin respuesta reconocible: no se envía
+    assert g.generate(req).finish_reason == FinishReason.error
+    assert len(ollama.peticiones) == 1
+    ollama.tags = {"models": []}
+    ollama.programar({**bien, "remote_host": "https://nube.example"})
+    assert g.generate(req).finish_reason == FinishReason.error and "destino_no_permitido" in g.ultimo_error
 
 
 def test_direcciones_admitidas(red_estricta):
@@ -131,7 +211,8 @@ def test_direcciones_admitidas(red_estricta):
     for ip, externo, local in ((publica, True, False), (propia, False, True), ("127.0.0.1", False, True), ("::1", False, True),
                                ("::ffff:127.0.0.1", False, True), ("64:ff9b::7f00:1", False, True),
                                ("2002:7f00:1::", False, True), ("169.254.169.254", False, False), ("fe80::1", False, False),
-                               ("fd00:ec2::254", False, False), ("0.0.0.0", False, False), ("224.0.0.1", False, False)):
+                               ("fd00:ec2::254", False, False), ("64:ff9b:1::808:808", False, False), ("::7f00:1", False, False), ("::808:808", False, False),
+                               ("0.0.0.0", False, False), ("224.0.0.1", False, False)):
         assert (http_seguro.direccion_admitida(ip, local=False), http_seguro.direccion_admitida(ip, local=True)) \
             == (externo, local), ip
     for url in ("http://servicio.example/v1", "https://127.0.0.1/v1", "https://[::1]/v1"):

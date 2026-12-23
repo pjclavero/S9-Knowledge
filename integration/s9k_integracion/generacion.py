@@ -28,6 +28,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -48,8 +49,9 @@ from s9k_contrato.proveedores import (
     puede_enviar,
 )
 
-from .errores import EntradaDemasiadoLarga, EnvioNoPermitido, ErrorIntegracion, ParadaFinal, ProveedorNoDisponible
+from .errores import DestinoNoPermitido, EntradaDemasiadoLarga, EnvioNoPermitido, ErrorIntegracion, ParadaFinal, ProveedorNoDisponible
 from .http_seguro import abrir_local, leer_acotado
+from .politica import PoliticaSalida
 from . import vigilancia as _vig
 from .vigilancia import PAUSA_S, esperar_guarda
 
@@ -72,6 +74,31 @@ class SinConexion(ProveedorNoDisponible):
     """Ollama no acepta o corta la conexión: se pausa y se repite la petición (no es un fallo de la llamada)."""
 
 MAX_RESPUESTA_BYTES = 4 * 1024 * 1024
+
+#: Un Ollama propio puede reenviar la petición a ollama.com. Se reconoce por el nombre del modelo (`x:cloud`,
+#: `x:120b-cloud`) y, si se le puso otro nombre, porque la API lo declara: `remote_model` y `remote_host` en
+#: `/api/tags` (docs.ollama.com/api/tags) y en la respuesta de `/api/chat` (api/types.go del proyecto).
+_NOMBRE_EN_LA_NUBE = re.compile(r"[:/-]cloud$", re.IGNORECASE)
+_MOTIVO_NUBE = "ese modelo se ejecuta en la nube aunque el servidor sea propio: no es un proveedor local"
+
+
+def exigir_nombre_local(modelo: str) -> None:
+    if _NOMBRE_EN_LA_NUBE.search(modelo.strip()):
+        raise DestinoNoPermitido(_MOTIVO_NUBE)
+
+
+def exigir_modelo_local(modelo: str, etiquetas: Any) -> None:
+    """`etiquetas`: respuesta de `/api/tags`. Falla cerrado si no tiene la forma esperada."""
+    def norma(x: Any) -> str:
+        t = str(x or "").casefold()
+        return t if ":" in t.rsplit("/", 1)[-1] else f"{t}:latest"
+    exigir_nombre_local(modelo)
+    lista = etiquetas.get("models") if isinstance(etiquetas, dict) else None
+    if not isinstance(lista, list) or not all(isinstance(m, dict) for m in lista):
+        raise ErrorIntegracion("Ollama no dice qué modelos tiene", codigo="respuesta_invalida")
+    if any(m.get("remote_model") or m.get("remote_host") for m in lista
+           if norma(modelo) in (norma(m.get("name")), norma(m.get("model")))):
+        raise DestinoNoPermitido(_MOTIVO_NUBE)
 
 _SEMAFOROS: dict[str, threading.BoundedSemaphore] = {}
 _SEMAFOROS_LOCK = threading.Lock()
@@ -105,6 +132,7 @@ class ConfigOllama:
             raise ProveedorNoDisponible("Ollama sin endpoint configurado: no hay valor por defecto")
         if not self.base_url.startswith(("http://", "https://")):
             raise ProveedorNoDisponible("el endpoint de Ollama debe ser http(s)")
+        exigir_nombre_local(self.model)
         if int(self.num_ctx) < 512:
             raise ProveedorNoDisponible("num_ctx debe fijarse explícitamente (>= 512)")
 
@@ -136,6 +164,8 @@ class OllamaGenerativo:
     conexion: ConfigOllama
     capability: Capability = Capability.generacion
     abrir: Callable[..., Any] = field(default=abrir_local, repr=False)
+    #: Se consulta antes de cada envío, también tras una pausa larga (ver `PoliticaSalida.revalidar`).
+    politica: PoliticaSalida | None = field(default=None, repr=False)
     ultimo_error: str | None = field(default=None, init=False)
     ultima_metrica: dict[str, Any] | None = field(default=None, init=False)
     plazo_maximo_s: float | None = field(default=None, init=False)
@@ -185,7 +215,11 @@ class OllamaGenerativo:
                 else:
                     esperar_guarda()  # guarda externa de IA: denegada = pausa antes de pedir (S9K_IA_GUARDA_CMD)
                 espera = time.monotonic() - t_cola
+                motivo = self.politica.motivo_rechazo(request.privacy, self.proveedor) if self.politica else None
+                if motivo:
+                    raise EnvioNoPermitido(f"{self.proveedor.provider_id}: {motivo}")
                 try:
+                    exigir_modelo_local(self.conexion.model, self._post("/api/tags", None))
                     datos = self._post("/api/chat", cuerpo)
                 except (SinConexion, ErrorServidor) as exc:
                     if unica:     # conexión, 5xx o respuesta cortada: parada final, nunca otra carga
@@ -243,10 +277,11 @@ class OllamaGenerativo:
         if motivo:
             raise ParadaFinal(motivo)
 
-    def _post(self, ruta: str, cuerpo: dict[str, Any]) -> dict[str, Any]:
+    def _post(self, ruta: str, cuerpo: dict[str, Any] | None) -> dict[str, Any]:
+        """POST, o GET si no hay cuerpo."""
         req = urllib.request.Request(self.conexion.base_url + ruta,
-                                     data=json.dumps(cuerpo, ensure_ascii=False).encode("utf-8"),
-                                     headers={"Content-Type": "application/json"}, method="POST")
+                                     data=None if cuerpo is None else json.dumps(cuerpo, ensure_ascii=False).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"}, method="GET" if cuerpo is None else "POST")
         plazo = self.conexion.timeout_s
         if self.plazo_maximo_s is not None:
             plazo = max(1.0, min(plazo, float(self.plazo_maximo_s)))
@@ -294,6 +329,8 @@ class OllamaGenerativo:
         usage = Usage(calls=1, prompt_tokens=p_tok, completion_tokens=c_tok,
                       inference_seconds=inferencia, cold_load_seconds=carga, queue_seconds=espera)
         modelo = datos.get("model") or self.conexion.model
+        if datos.get("remote_model") or datos.get("remote_host"):     # ya salió: que no pase inadvertido
+            return self._fallo(f"destino_no_permitido: {_MOTIVO_NUBE}", usage=usage)
         if "error" in datos:
             return self._fallo(f"error del servidor: {str(datos['error'])[:200]}", usage=usage, modelo=modelo)
         texto = (datos.get("message") or {}).get("content")

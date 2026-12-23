@@ -43,9 +43,9 @@ def _chat(contenido='{"ok": 1}', motivo="stop"):
 
 
 @pytest.fixture
-def almacen(tmp_path):
+def almacen(tmp_path, ollama):
     a = AlmacenCredenciales(tmp_path / "cred.json", env=ENV)
-    a.guardar("nvidia-clave", CLAVE)
+    a.guardar("nvidia-clave", CLAVE, ollama.url)
     return a
 
 
@@ -128,9 +128,13 @@ def test_seleccion_por_funcion_respeta_el_contrato(ollama):
         construir_proveedores(cfgs, endpoints=eps, seleccion={"entidades": ["loc-a"], "relaciones": ["loc-b"]})
 
 
-def test_credenciales_cifradas_con_dato_asociado(tmp_path, almacen):
+def test_credenciales_cifradas_con_dato_asociado(tmp_path, almacen, ollama):
     ruta = tmp_path / "cred.json"
-    assert CLAVE not in ruta.read_text() and almacen.pista("nvidia-clave").endswith(CLAVE[-4:])
+    assert CLAVE not in ruta.read_text() and almacen.pista("nvidia-clave", ollama.url).endswith(CLAVE[-4:])
+    for destino in (None, "https://otro.example/v1"):        # ligada a su destino: no se descifra para otro
+        with pytest.raises(CredencialNoDisponible):
+            almacen.obtener("nvidia-clave", destino)
+    almacen.guardar("nvidia-clave", CLAVE)
     token = json.loads(ruta.read_text())["nvidia-clave"]
     with pytest.raises(CredencialNoDisponible):              # el cifrado no vale para otra referencia
         descifrar(token, "otra-ref", env=ENV)

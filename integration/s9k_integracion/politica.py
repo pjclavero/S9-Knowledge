@@ -12,7 +12,7 @@ restringir, nunca ampliar:
   (`externos_permitidos`, apagado por defecto) y el proveedor está habilitado;
 - los proveedores locales reciben todo;
 - en una evaluación (`modo_evaluacion`, o la variable `S9K_EVALUACION` del proceso con el nombre de la
-  evaluación: «B02.4», «H1», «H2») ningún externo recibe nada, salvo autorización expresa del
+  evaluación, `EVALUACIONES`; presente pero vacía o desconocida también cuenta) ningún externo recibe nada, salvo autorización expresa del
   propietario para ese proveedor y esa evaluación concreta.
 
 La misma regla se aplica a lo que acompaña al texto (contexto recuperado,
@@ -26,12 +26,14 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from typing import Callable
 
 from s9k_contrato.comun import PrivacyClass
 from s9k_contrato.proveedores import ProviderConfig, puede_enviar
 
 #: Indicador de evaluación de todo el proceso: basta con que quien lanza la evaluación la fije.
 VARIABLE_EVALUACION = "S9K_EVALUACION"
+EVALUACIONES = frozenset({"B02.4", "H1", "H2"})
 
 _ORDEN = {PrivacyClass.publico: 0, PrivacyClass.privado: 1, PrivacyClass.reservado: 2}
 
@@ -63,19 +65,24 @@ class PoliticaSalida:
     #: Nombre de la evaluación en curso y proveedores que el propietario autorizó expresamente para ELLA.
     evaluacion: str = ""
     autorizados_en_evaluacion: frozenset[str] = field(default_factory=frozenset)
+    #: Consulta de la configuración VIGENTE antes de cada envío (motivo de rechazo o None). Un conjunto de
+    #: proveedores vive horas: lo que se retira desde la web debe valer para la petición siguiente.
+    revalidar: Callable[[PrivacyClass, ProviderConfig], str | None] | None = field(default=None, repr=False)
 
     def bloqueado_por_evaluacion(self, cfg: ProviderConfig) -> bool:
         """¿Hay una evaluación en curso (declarada aquí o en el proceso) que excluye a este externo?"""
-        del_proceso = os.environ.get(VARIABLE_EVALUACION, "").strip()
-        if cfg.local or not (self.modo_evaluacion or self.evaluacion or del_proceso):
+        del_proceso = os.environ.get(VARIABLE_EVALUACION)
+        if cfg.local or not (self.modo_evaluacion or self.evaluacion or del_proceso is not None):
             return False
-        if not self.evaluacion or (del_proceso and del_proceso != self.evaluacion):
+        if self.evaluacion not in EVALUACIONES or (del_proceso is not None and del_proceso.strip() != self.evaluacion):
             return True
         return cfg.provider_id not in self.autorizados_en_evaluacion
 
     def motivo_rechazo(self, privacy: PrivacyClass, cfg: ProviderConfig) -> str | None:
         """None si se permite; si no, el motivo (sin datos del documento)."""
         privacy = PrivacyClass(privacy)
+        if self.revalidar is not None and (motivo := self.revalidar(privacy, cfg)):
+            return motivo
         if not puede_enviar(privacy, cfg):
             if not cfg.enabled:
                 return "proveedor_deshabilitado"

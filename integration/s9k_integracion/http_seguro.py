@@ -24,7 +24,7 @@ import socket
 import ssl
 import time
 import urllib.request
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import urlsplit
 
 from .errores import DestinoNoPermitido, PlazoAgotado, RedireccionRechazada, RespuestaDemasiadoGrande
 
@@ -33,13 +33,17 @@ READ_CHUNK_BYTES = 64 * 1024
 
 class _SinRedirecciones(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
-        host = urlparse(newurl).hostname or ""
-        raise RedireccionRechazada(f"redirección HTTP {code} rechazada (destino: {host})")
+        # Sin repetir el destino: lo escribe el servicio y podría llevar dentro la credencial.
+        raise RedireccionRechazada(f"redirección HTTP {code} rechazada")
 
 
 #: Servicio de metadatos por IPv6, que no está en el rango de enlace local.
 _METADATOS = frozenset({ipaddress.ip_address("fd00:ec2::254")})
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
+#: Formas de escribir una IPv4 dentro de una IPv6 que no hacen falta y ocultan a dónde se va: el NAT64
+#: de uso local (RFC 8215; no se sabe dónde lleva la IPv4) y las «compatibles», retiradas (::a.b.c.d).
+_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
+_COMPATIBLES = ipaddress.ip_network("::/96")
 
 
 def _efectivas(ip) -> list:
@@ -55,7 +59,10 @@ def _efectivas(ip) -> list:
 
 def direccion_admitida(direccion: str, *, local: bool) -> bool:
     """¿Se puede conectar a esta IP (ya resuelta) para un proveedor local o externo?"""
-    for ip in _efectivas(ipaddress.ip_address(direccion)):
+    original = ipaddress.ip_address(direccion)
+    if original.version == 6 and (original in _NAT64_LOCAL or (original in _COMPATIBLES and not original.is_loopback)):
+        return False
+    for ip in _efectivas(original):
         if ip in _METADATOS or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
             return False
         if ip.is_global == local:
@@ -104,15 +111,23 @@ def _conector(local: bool):
 def _abridor(local: bool):
     conectar = _conector(local)
 
-    def http_(host, **kw):
-        c = http.client.HTTPConnection(host, **kw)
-        c._create_connection = conectar
-        return c
+    class _Comprobada:
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self._create_connection = conectar
 
-    def https_(host, **kw):
-        c = http.client.HTTPSConnection(host, **kw)      # el certificado se valida contra el nombre, no la IP
-        c._create_connection = conectar
-        return c
+        def connect(self):
+            try:
+                super().connect()
+            except OSError as exc:       # también el saludo TLS: aún no se ha enviado la petición
+                exc.s9k_sin_conexion = True
+                raise
+
+    class http_(_Comprobada, http.client.HTTPConnection):
+        pass
+
+    class https_(_Comprobada, http.client.HTTPSConnection):      # el certificado se valida contra el nombre, no la IP
+        pass
 
     class _HTTP(urllib.request.HTTPHandler):
         def http_open(self, req):

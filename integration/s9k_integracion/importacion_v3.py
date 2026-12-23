@@ -128,7 +128,7 @@ def proveedores_desde_v3(entorno: Mapping[str, str], *, almacen: AlmacenCredenci
                          f"{'true' if estado_v3 else 'false'}); se habilita desde la web; nunca se usa automáticamente")
         clave = e.get("S9K_NVIDIA_API_KEY", "")
         if clave and almacen is not None:
-            almacen.guardar(REF_CLAVE_NVIDIA, clave)
+            almacen.guardar(REF_CLAVE_NVIDIA, clave, imp.endpoints[ID_NVIDIA])
             imp.credencial_guardada = True
         elif clave:
             imp.notas.append(f"{ID_NVIDIA}: hay credencial en el fichero, pero no se dio almacén cifrado: no se importa")

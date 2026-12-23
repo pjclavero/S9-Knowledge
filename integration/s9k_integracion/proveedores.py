@@ -45,7 +45,7 @@ from .credenciales import ResolutorCredenciales
 from .embeddings import ConfigEmbeddings, EmbeddingsLocales
 from .errores import ConfiguracionInvalida, DestinoNoPermitido, ProveedorNoDisponible
 from .externos import OpenAICompatibleEmbeddings, limite_desde_proveedor
-from .generacion import OllamaGenerativo, config_desde_proveedor
+from .generacion import OllamaGenerativo, config_desde_proveedor, exigir_nombre_local
 from .nativos import GENERATIVOS, protocolo_de
 from .politica import PoliticaSalida
 from .trazas import EmbeddingsTrazados, Opcion, Presupuesto, ProveedorTrazado, RespuestasPersistentes, Traza
@@ -156,7 +156,8 @@ def construir_proveedores(configs: Sequence[ProviderConfig], *, endpoints: Mappi
             if not c.local:       # Ollama no lleva credencial ni límite de coste: solo en la red propia
                 notas.append(f"{c.provider_id}: Ollama solo se admite como servicio local; no se usa")
             elif cap in (Capability.generacion, Capability.verificacion):
-                m = OllamaGenerativo(c, config_desde_proveedor(c, endpoints[c.provider_id]), capability=cap)
+                m = OllamaGenerativo(c, config_desde_proveedor(c, endpoints[c.provider_id]), capability=cap,
+                                     politica=politica)
             else:
                 notas.append(f"{c.provider_id}: {cap.value} por Ollama no implementado en B02.4")
         elif c.kind == ProviderKind.openai_compatible:
@@ -171,6 +172,8 @@ def construir_proveedores(configs: Sequence[ProviderConfig], *, endpoints: Mappi
             try:
                 http_seguro.comprobar_destino(endpoints[c.provider_id], local=c.local)
                 protocolo = protocolo_de(c)
+                if c.local:       # un servidor compatible propio puede ser el mismo Ollama
+                    exigir_nombre_local(c.model)
             except (ConfiguracionInvalida, DestinoNoPermitido) as exc:
                 notas.append(f"{c.provider_id}: {exc}; no se usa")
                 instancias[clave] = None

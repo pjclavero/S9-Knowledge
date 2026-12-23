@@ -62,6 +62,12 @@ def esquema_cerrado(esquema: Any) -> Any:
     return out
 
 
+def _suma(uso: dict[str, Any], principal: str, *anadidos: str) -> int | None:
+    """El recuento principal más los añadidos que vengan. Sin el principal, o con uno no válido: sin dato."""
+    partes = [_entero(uso.get(principal))] + [_entero(uso[k]) for k in anadidos if uso.get(k) is not None]
+    return None if None in partes else sum(partes)
+
+
 @dataclass
 class AnthropicGenerativo(OpenAICompatibleGenerativo):
     """`GenerativeModel` sobre `/messages`. URL base con la versión: `https://…/v1`."""
@@ -88,9 +94,9 @@ class AnthropicGenerativo(OpenAICompatibleGenerativo):
             cuerpo["output_config"] = salida
         return "/messages", cuerpo
 
-    def _uso(self, datos: dict[str, Any]) -> tuple[int, int]:
+    def _uso(self, datos: dict[str, Any]) -> tuple[int | None, int | None]:
         u = _dic(datos.get("usage"))
-        entrada = sum(_entero(u.get(k)) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+        entrada = _suma(u, "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
         return entrada, _entero(u.get("output_tokens"))      # la salida ya incluye el razonamiento
 
     def _extraer(self, datos: dict[str, Any]) -> Respuesta:
@@ -125,10 +131,10 @@ class GeminiGenerativo(OpenAICompatibleGenerativo):
         modelo = quote(self.proveedor.model.removeprefix("models/"), safe="")
         return f"/models/{modelo}:generateContent", cuerpo
 
-    def _uso(self, datos: dict[str, Any]) -> tuple[int, int]:
+    def _uso(self, datos: dict[str, Any]) -> tuple[int | None, int | None]:
         u = _dic(datos.get("usageMetadata"))
-        return (_entero(u.get("promptTokenCount")) + _entero(u.get("toolUsePromptTokenCount")),
-                _entero(u.get("candidatesTokenCount")) + _entero(u.get("thoughtsTokenCount")))
+        return (_suma(u, "promptTokenCount", "toolUsePromptTokenCount"),
+                _suma(u, "candidatesTokenCount", "thoughtsTokenCount"))
 
     def _modelo(self, datos: dict[str, Any]) -> Any:
         return datos.get("modelVersion")

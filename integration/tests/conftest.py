@@ -19,6 +19,8 @@ class ServidorOllamaSimulado:
         #: Respuesta de `GET /api/ps` (modelos residentes) y número de consultas recibidas.
         self.ps: dict = {"models": []}
         self.consultas_ps = 0
+        #: Respuesta de `GET /api/tags` (modelos que tiene el servidor); no cuenta como consulta de residencia.
+        self.tags: dict = {"models": []}
         self.cabeceras: list[dict] = []
         padre = self
 
@@ -27,8 +29,11 @@ class ServidorOllamaSimulado:
                 pass
 
             def do_GET(self):
-                padre.consultas_ps += 1
-                datos = json.dumps(padre.ps).encode()
+                if self.path == "/api/tags":
+                    datos = json.dumps(padre.tags).encode()
+                else:
+                    padre.consultas_ps += 1
+                    datos = json.dumps(padre.ps).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(datos)))
                 self.end_headers()

@@ -70,7 +70,7 @@ from .errores import (
 )
 from .http_seguro import leer_acotado
 from .politica import PoliticaSalida
-from .seguridad import asegurar_sin_secretos
+from .seguridad import asegurar_sin_secretos, buscar_secretos
 
 MAX_RESPUESTA_BYTES = 4 * 1024 * 1024
 
@@ -92,20 +92,31 @@ def validar_url_base(crudo: str) -> str:
 PARAMS_COSTE = ("coste_max_eur", "precio_entrada_eur_mtok", "precio_salida_eur_mtok")
 
 
+@dataclass(frozen=True)
+class Reserva:
+    entrada_eur: float
+    salida_eur: float
+
+    @property
+    def total(self) -> float:
+        return self.entrada_eur + self.salida_eur
+
+
 @dataclass
 class LimiteCoste:
-    """Tope de gasto de un proveedor externo. Antes de enviar se anota una estimación pesimista
-    (entrada por caracteres, salida = `max_tokens`); si no cabe en lo que queda, no se envía. Después se
-    sustituye por lo que declara el servicio (`usage`) o, sin ese dato, se deja la estimación. Lo
+    """Tope de gasto de un proveedor externo. Antes de enviar se anota el máximo que puede costar (un token
+    por byte UTF-8 de entrada, salida = `max_tokens`); si no cabe en lo que queda, no se envía. Después se
+    sustituye por lo que declara el servicio (`usage`); la parte que no declare se queda en su máximo. Lo
     reservado cuenta desde antes de enviar: dos llamadas simultáneas no caben por separado en el mismo
-    hueco y una interrupción a mitad queda cobrada. Con `libro`, el gasto se conserva entre ejecuciones
-    y se comparte entre procesos (el tope no se reinicia)."""
+    hueco y una interrupción a mitad queda cobrada. `max_llamadas` limita además el número de peticiones
+    (lo único que frena un servicio gratuito). Con `libro`, gasto y llamadas se conservan entre
+    ejecuciones y se comparten entre procesos (los topes no se reinician)."""
 
     tope_eur: float
     precio_entrada_eur_mtok: float
     precio_salida_eur_mtok: float
     libro: Path | None = None
-    caracteres_por_token: float = 3.0
+    max_llamadas: int | None = None
     gastado_eur: float = 0.0
     llamadas: int = 0
     rechazadas: int = 0
@@ -120,12 +131,13 @@ class LimiteCoste:
     def _releer(self) -> None:
         if self.libro is not None and self.libro.exists():
             try:
-                gastado = float(json.loads(self.libro.read_text(encoding="utf-8"))["gastado_eur"])
-            except (OSError, ValueError, KeyError, TypeError):
-                gastado = math.nan
-            if not (math.isfinite(gastado) and gastado >= 0):   # ilegible: nunca se da por cero
+                d = json.loads(self.libro.read_text(encoding="utf-8"))
+                gastado, llamadas = float(d["gastado_eur"]), int(d.get("llamadas", 0))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+                gastado, llamadas = math.nan, 0
+            if not (math.isfinite(gastado) and gastado >= 0 and llamadas >= 0):   # ilegible: nunca se da por cero
                 raise ConfiguracionInvalida("el libro de coste del proveedor no se puede leer; no se envía nada")
-            self.gastado_eur = gastado
+            self.gastado_eur, self.llamadas = gastado, llamadas
 
     @contextmanager
     def _exclusivo(self):
@@ -139,52 +151,63 @@ class LimiteCoste:
                 self._releer()
                 yield
                 tmp = self.libro.with_suffix(".tmp")
-                tmp.write_text(json.dumps({"tope_eur": self.tope_eur, "gastado_eur": round(self.gastado_eur, 12)}),
-                               encoding="utf-8")
+                tmp.write_text(json.dumps({"tope_eur": self.tope_eur, "gastado_eur": round(self.gastado_eur, 12),
+                                           "llamadas": self.llamadas}), encoding="utf-8")
                 tmp.replace(self.libro)
 
     def coste(self, entrada_tokens: float, salida_tokens: float) -> float:
         return (entrada_tokens * self.precio_entrada_eur_mtok + salida_tokens * self.precio_salida_eur_mtok) / 1e6
 
-    def reservar(self, caracteres: int, max_salida_tokens: int) -> float:
+    def reservar(self, bytes_entrada: int, max_salida_tokens: int) -> Reserva:
         with self._exclusivo():
-            estimado = self.coste(math.ceil(caracteres / self.caracteres_por_token), max_salida_tokens)
-            if self.gastado_eur + estimado > self.tope_eur:
+            if self.max_llamadas is not None and self.llamadas >= self.max_llamadas:
+                self.rechazadas += 1
+                raise CosteAgotado(f"tope de llamadas del proveedor: {self.llamadas} de {self.max_llamadas}")
+            r = Reserva(self.coste(bytes_entrada, 0), self.coste(0, max_salida_tokens))
+            if self.gastado_eur + r.total > self.tope_eur:
                 self.rechazadas += 1
                 raise CosteAgotado(f"tope de coste del proveedor: gastado {self.gastado_eur:.4f} de "
-                                   f"{self.tope_eur:.4f} EUR; la petición podría costar {estimado:.4f} EUR")
-            self.gastado_eur += estimado
-            return estimado
-
-    def cargar(self, entrada_tokens: int, salida_tokens: int, estimado: float) -> float:
-        """Sustituye lo reservado por lo real (sin dato de uso, se queda lo reservado)."""
-        with self._exclusivo():
-            real = self.coste(entrada_tokens, salida_tokens) if (entrada_tokens or salida_tokens) else estimado
-            self.gastado_eur = max(0.0, self.gastado_eur + real - estimado)
+                                   f"{self.tope_eur:.4f} EUR; la petición podría costar {r.total:.4f} EUR")
+            self.gastado_eur += r.total
             self.llamadas += 1
+            return r
+
+    def cargar(self, entrada_tokens: int | None, salida_tokens: int | None, reserva: Reserva) -> float:
+        """Sustituye lo reservado por lo real. `None`: el servicio no lo dijo y se queda lo reservado."""
+        with self._exclusivo():
+            real = ((reserva.entrada_eur if entrada_tokens is None else self.coste(entrada_tokens, 0))
+                    + (reserva.salida_eur if salida_tokens is None else self.coste(0, salida_tokens)))
+            self.gastado_eur = max(0.0, self.gastado_eur + real - reserva.total)
             return real
 
-    def liberar(self, estimado: float) -> None:
-        """La petición no llegó a procesarse (no se envió o el servicio la rechazó): no cuesta."""
+    def liberar(self, reserva: Reserva) -> None:
+        """La petición no se envió o el servicio la rechazó (4xx): no cuesta."""
         with self._exclusivo():
-            self.gastado_eur = max(0.0, self.gastado_eur - estimado)
+            self.gastado_eur = max(0.0, self.gastado_eur - reserva.total)
+            self.llamadas = max(0, self.llamadas - 1)
 
     def estado(self) -> dict[str, Any]:
         return {"tope_eur": self.tope_eur, "gastado_eur": round(self.gastado_eur, 6), "llamadas": self.llamadas,
-                "rechazadas": self.rechazadas}
+                "max_llamadas": self.max_llamadas, "rechazadas": self.rechazadas}
 
 
 def limite_desde_proveedor(cfg: ProviderConfig, libros: Path | None = None) -> LimiteCoste:
-    """El límite de coste declarado en `params`; sin él, un externo no se puede usar (falla cerrado)."""
+    """El límite de coste declarado en `params`; sin él, un externo no se puede usar (falla cerrado).
+    Con algún precio a cero el tope de gasto no frena: se exige un tope explícito de llamadas."""
     faltan = [k for k in PARAMS_COSTE if k not in cfg.params]
     if faltan:
         raise ConfiguracionInvalida(f"{cfg.provider_id}: proveedor externo sin límite de coste declarado "
                                     f"(faltan {', '.join(faltan)})")
+    maximo = cfg.params.get("max_llamadas")
     try:
         valores = [float(cfg.params[k]) for k in PARAMS_COSTE]
-    except (TypeError, ValueError):
+        maximo = None if maximo is None else int(maximo)
+    except (TypeError, ValueError, OverflowError):
         raise ConfiguracionInvalida(f"{cfg.provider_id}: límite de coste no numérico") from None
-    return LimiteCoste(*valores, libro=(libros / f"coste-{cfg.provider_id}.json") if libros is not None else None)
+    if maximo is None and not min(valores[1:]) > 0:
+        raise ConfiguracionInvalida(f"{cfg.provider_id}: con un precio a cero hace falta un tope de llamadas (max_llamadas)")
+    return LimiteCoste(*valores, libro=(libros / f"coste-{cfg.provider_id}.json") if libros is not None else None,
+                       max_llamadas=maximo)
 
 
 def _error_http(codigo: int) -> str:
@@ -199,13 +222,26 @@ def _error_http(codigo: int) -> str:
     return f"proveedor_no_disponible (HTTP {codigo})"
 
 
-def _entero(x: Any) -> int:
-    """Recuento declarado por el servicio: un valor extraño o negativo cuenta como «sin dato»."""
-    return x if isinstance(x, int) and not isinstance(x, bool) and x >= 0 else 0
+def _entero(x: Any) -> int | None:
+    """Recuento declarado por el servicio: ausente, extraño o negativo es «sin dato» (None), no cero."""
+    return x if isinstance(x, int) and not isinstance(x, bool) and x >= 0 else None
+
+
+def _bytes(*textos: str | None) -> int:
+    return sum(len((t or "").encode("utf-8", "replace")) for t in textos)
 
 
 def _dic(x: Any) -> dict[str, Any]:
     return x if isinstance(x, dict) else {}
+
+
+#: Forma de un nombre de modelo, en la configuración y en lo que declara el servicio.
+MODELO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")
+
+
+def modelo_declarado(modelo: Any, configurado: str) -> str:
+    """El modelo que dice haber usado el servicio, si tiene forma de nombre de modelo; si no, el configurado."""
+    return modelo if isinstance(modelo, str) and MODELO_RE.fullmatch(modelo) and not buscar_secretos(modelo) else configurado
 
 
 @dataclass
@@ -245,23 +281,22 @@ class _ClienteCompatible:
         return {"Authorization": f"Bearer {clave}"} if clave else {}
 
     @contextmanager
-    def _con_coste(self, caracteres: int, max_salida: int):
+    def _con_coste(self, bytes_entrada: int, max_salida: int):
         """Reserva antes de enviar y liquida pase lo que pase. El cuerpo del `with` anota el uso con
-        `cuenta(entrada, salida)`; si no lo hace (fallo a mitad), se queda cobrada la estimación."""
+        `cuenta(entrada, salida)`; lo que no anote se queda cobrado por su máximo. Solo se libera lo que no
+        se llegó a enviar o el servicio rechazó con 4xx."""
         if self.coste is None:
             yield lambda entrada, salida: None
             return
-        estimado = self.coste.reservar(caracteres, max_salida)
-        uso = [0, 0]
+        reserva = self.coste.reservar(bytes_entrada, max_salida)
+        uso: list[int | None] = [None, None]
         try:
             yield lambda entrada, salida: uso.__setitem__(slice(None), [entrada, salida])
-        except (CredencialNoDisponible, SecretoEnCarga, DestinoNoPermitido, ProveedorNoDisponible):
-            self.coste.liberar(estimado)
+        except ErrorIntegracion as exc:           # sin `sin_coste` pudo consumir: queda cobrada entera
+            if exc.sin_coste:
+                self.coste.liberar(reserva)
             raise
-        except BaseException:
-            self.coste.cargar(0, 0, estimado)     # pudo consumir (p. ej. tiempo agotado)
-            raise
-        self.coste.cargar(*uso, estimado)
+        self.coste.cargar(*uso, reserva)
 
     def _comprobar(self, privacy: PrivacyClass) -> None:
         motivo = self.politica.motivo_rechazo(privacy, self.proveedor)
@@ -274,27 +309,32 @@ class _ClienteCompatible:
         if self.proveedor.secret_ref:
             if self.credenciales is None:
                 raise CredencialNoDisponible(f"{self.proveedor.provider_id}: sin almacén de credenciales")
-            clave = self.credenciales.obtener(self.proveedor.secret_ref)
+            clave = self.credenciales.obtener(self.proveedor.secret_ref, self.base_url)
         asegurar_sin_secretos(cuerpo, credencial=clave)
         cab = {"Content-Type": "application/json", "Accept": "application/json"}
         cab.update(self._cabeceras(clave))
         req = urllib.request.Request(self.base_url + ruta, data=json.dumps(cuerpo, ensure_ascii=False).encode("utf-8"),
                                      headers=cab, method="POST")
-        del clave
         plazo = self.timeout_s if self.plazo_maximo_s is None else max(1.0, min(self.timeout_s, self.plazo_maximo_s))
         limite = time.monotonic() + plazo
         try:
             with self.abrir(req, timeout=plazo) as resp:
                 crudo = leer_acotado(resp, self.max_respuesta_bytes, deadline=limite, que="respuesta del proveedor")
         except urllib.error.HTTPError as exc:
-            raise ProveedorNoDisponible(_error_http(exc.code)) from None
+            error = ProveedorNoDisponible(_error_http(exc.code))
+            error.sin_coste = 400 <= exc.code < 500     # con 5xx pudo haberse procesado y cobrado
+            raise error from None
         except (socket.timeout, TimeoutError):
             raise ErrorIntegracion("tiempo agotado contra el proveedor", codigo="plazo_agotado") from None
         except urllib.error.URLError as exc:
-            raise ProveedorNoDisponible(f"proveedor inalcanzable ({type(exc.reason).__name__})") from None
+            error = ProveedorNoDisponible(f"proveedor inalcanzable ({type(exc.reason).__name__})")
+            error.sin_coste = getattr(exc.reason, "s9k_sin_conexion", False)
+            raise error from None
         except (OSError, http.client.HTTPException) as exc:     # ya enviado: pudo costar
             raise ErrorIntegracion(f"conexión cortada por el proveedor ({type(exc).__name__})",
                                    codigo="conexion_cortada") from None
+        if clave and clave.encode("utf-8") in crudo:     # no debe llegar a trazas, avisos ni documentos
+            raise ErrorIntegracion("la respuesta del proveedor repite la credencial; se descarta", codigo="respuesta_invalida")
         try:
             datos = json.loads(crudo.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
@@ -346,7 +386,7 @@ class OpenAICompatibleGenerativo(_ClienteCompatible):
             cuerpo["response_format"] = {"type": "json_object"}
         return "/chat/completions", cuerpo
 
-    def _uso(self, datos: dict[str, Any]) -> tuple[int, int]:
+    def _uso(self, datos: dict[str, Any]) -> tuple[int | None, int | None]:
         u = _dic(datos.get("usage"))
         return _entero(u.get("prompt_tokens")), _entero(u.get("completion_tokens"))
 
@@ -364,23 +404,21 @@ class OpenAICompatibleGenerativo(_ClienteCompatible):
         self._comprobar(request.privacy)
         self.ultimo_error = None
         ruta, cuerpo = self._peticion(request)
-        caracteres = len(request.prompt) + len(request.system or "")
-        if request.json_schema is not None:
-            caracteres += len(json.dumps(request.json_schema, ensure_ascii=False))
+        esquema = json.dumps(request.json_schema, ensure_ascii=False) if request.json_schema is not None else ""
         t0 = time.monotonic()
         try:
-            with self._con_coste(caracteres, self._limite_salida(request)) as cuenta:
+            with self._con_coste(_bytes(request.prompt, request.system, esquema), self._limite_salida(request)) as cuenta:
                 datos = self._post(ruta, cuerpo)
                 entrada, salida = self._uso(datos)
-                cuenta(entrada, salida)
+                cuenta(entrada or None, salida)     # una entrada de cero tokens no existe: es «sin dato»
         except (CosteAgotado, CredencialNoDisponible, SecretoEnCarga, DestinoNoPermitido, ConfiguracionInvalida):
             raise   # bloqueo de seguridad: explícito, nunca un resultado más
         except ErrorIntegracion as exc:
             return self._fallo(f"{exc.codigo}: {exc}", usage=Usage(calls=1, failures=1,
                                                                    inference_seconds=time.monotonic() - t0))
-        usage = Usage(calls=1, prompt_tokens=entrada, completion_tokens=salida, inference_seconds=time.monotonic() - t0)
-        modelo = self._modelo(datos)
-        modelo = modelo if isinstance(modelo, str) and modelo else self.proveedor.model
+        usage = Usage(calls=1, prompt_tokens=entrada or 0, completion_tokens=salida or 0,
+                      inference_seconds=time.monotonic() - t0)
+        modelo = modelo_declarado(self._modelo(datos), self.proveedor.model)
         try:
             r = self._extraer(datos)
         except (KeyError, IndexError, TypeError, AttributeError):
@@ -420,10 +458,10 @@ class OpenAICompatibleEmbeddings(_ClienteCompatible):
         if self.proveedor.params.get("input_type"):
             cuerpo["input_type"] = self.proveedor.params["input_type"]
         t0 = time.monotonic()
-        with self._con_coste(sum(len(t) for t in texts), 0) as cuenta:
+        with self._con_coste(_bytes(*texts), 0) as cuenta:
             datos = self._post("/embeddings", cuerpo)
             entrada = _entero(_dic(datos.get("usage")).get("prompt_tokens"))
-            cuenta(entrada, 0)
+            cuenta(entrada or None, 0)
         filas = datos.get("data")
         if not isinstance(filas, list) or len(filas) != len(texts):
             raise ErrorIntegracion("respuesta de embeddings sin un vector por texto", codigo="respuesta_invalida")
@@ -437,6 +475,6 @@ class OpenAICompatibleEmbeddings(_ClienteCompatible):
             raise ErrorIntegracion("vectores de dimensión distinta en una respuesta", codigo="respuesta_invalida")
         return EmbeddingResult(vectors=vectores, dimension=len(vectores[0]),
                                model=ModelRef(provider_id=self.proveedor.provider_id, capability="embeddings",
-                                              model=datos.get("model") or self.proveedor.model),
-                               usage=Usage(calls=1, prompt_tokens=entrada,
+                                              model=modelo_declarado(datos.get("model"), self.proveedor.model)),
+                               usage=Usage(calls=1, prompt_tokens=entrada or 0,
                                            inference_seconds=time.monotonic() - t0))
