@@ -121,3 +121,43 @@ def test_ruta_b5_valida_y_detecta_falso_completo():
     assert not malo.valido and malo.contabilidad
     with pytest.raises(MotorNoDisponible):
         cargar_motor("modulo_que_no_existe_s9k:crear_motor")
+
+
+def _con_contexto(chunk, previos):
+    """El fragmento cita como contexto previo los fragmentos dados (otro lote del mismo documento)."""
+    from s9k_contrato.fuente import SourceChunk
+    return SourceChunk.model_validate({**chunk.model_dump(), "prior_context": {
+        "previous_chunk_ids": [p.chunk_id for p in previos], "text": " ".join(p.text for p in previos)}})
+
+
+def test_documento_partido_y_reanudacion_validan_con_el_contexto_previo():
+    """1.2.0 (A): los fragmentos de prior_context.previous_chunk_ids se pasan a validar_lote. Un documento
+    partido en dos lotes, y la reanudación que solo reprocesa el último fragmento, tienen el contexto en el
+    lote anterior: sin pasarlo, el lote es inválido; con él, válido."""
+    _, chunks = _chunks(TEXTO.encode())
+    primero, resto = chunks[:1], [_con_contexto(c, chunks[:1]) for c in chunks[1:]]
+    por_id = {c.chunk_id: c for c in [*primero, *resto]}
+    ctx = EngineContext(vault_id=V, run_id=RUN, job_id=JOB, config_snapshot_id=CFG, deadline_seconds=60,
+                        providers=None, lookup=BusquedaCandidatos(), ambito=chunks[0].ambito)
+    assert ejecutar(MotorDoble(), primero, ctx).valido
+    sin = ejecutar(MotorDoble(), resto, ctx)
+    assert not sin.valido and {v.code for v in sin.violaciones} == {"AISLAMIENTO_AMBITO"}
+    assert ejecutar(MotorDoble(), resto, ctx, contexto_previo=por_id).valido
+    assert ejecutar(MotorDoble(), resto[-1:], ctx, contexto_previo=por_id).valido          # reanudación
+
+
+def test_un_lote_no_junta_fragmentos_con_cadenas_de_ambito_distintas():
+    from s9k_contrato.comun import AmbitoRef
+    from s9k_contrato.fuente import SourceChunk
+    from s9k_contrato.ids import ambito_raiz
+    from s9k_integracion.comprobacion import contexto_de_ambito
+    from s9k_integracion.errores import ConfiguracionInvalida
+    _, chunks = _chunks(TEXTO.encode())
+    p = derive_id("amb", V, "p")
+    a = AmbitoRef(ambito_id=p, nivel="partida", cadena=[ambito_raiz(V), derive_id("amb", V, "c1")])
+    b = AmbitoRef(ambito_id=p, nivel="partida", cadena=[ambito_raiz(V), derive_id("amb", V, "c2")])
+    con = lambda c, amb: SourceChunk.model_validate({**c.model_dump(), "ambito": amb and amb.model_dump()})
+    assert contexto_de_ambito([con(chunks[0], a), con(chunks[1], a)])[0] == a
+    for otro in (b, None):
+        with pytest.raises(ConfiguracionInvalida, match="cadena"):
+            contexto_de_ambito([con(chunks[0], a), con(chunks[1], otro)])

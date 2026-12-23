@@ -158,7 +158,9 @@ def fabrica_producto(cargar_proveedores: Callable[[], Any], motor: str = "s9k_en
                                 providers=modelos["provs"], lookup=modelos["lookup"],
                                 settings=EngineSettings(max_context_tokens=NUM_CTX,
                                                         max_output_tokens=p.get("max_salida_tokens", 2048)))
-            res = ejecutar(modelos["motor"], chunks, ctx)
+            # Contexto de lotes anteriores (documento partido, reanudación): se valida con él.
+            previos = {c.chunk_id: c for c in (SourceChunk.model_validate(x) for x in p.get("contexto_previo", []))}
+            res = ejecutar(modelos["motor"], chunks, ctx, contexto_previo=previos)
             cands, priv = candidatos_de_lote(res.batch, {c.chunk_id: c for c in chunks}, True)
             modelos["lookup"].registrar(p["boveda"], cands, priv)
             return {"batch": res.batch.model_dump(mode="json"), "contabilidad": res.contabilidad,

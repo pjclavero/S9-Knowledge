@@ -43,7 +43,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from importlib import metadata
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from s9k_contrato.comun import NivelVisibilidad, PrivacyClass, combinar_restrictivo, comparar_restriccion
 from s9k_contrato.conocimiento import BatchOutcome, KnowledgeBatch, es_publicable
@@ -193,8 +193,25 @@ def estado_de_fase(batch: KnowledgeBatch | None, chunk_ids: Sequence[str], recha
             "defectos_del_motor": []}
 
 
+def fragmentos_para_validar(batch: KnowledgeBatch, chunks: Sequence[SourceChunk],
+                            contexto_previo: Mapping[str, SourceChunk] | None = None) -> dict[str, SourceChunk]:
+    """Fragmentos que se pasan a `validar_lote` (1.2.0): los del lote y, de `contexto_previo`, los que el
+    lote usa sin procesarlos (`prior_context.previous_chunk_ids` de sus fragmentos y `referenced_chunk_ids`).
+    Un documento partido en varios lotes, o una reanudación que solo reprocesa lo pendiente, tienen su
+    contexto en lotes anteriores: hay que pasarlo. Lo que no esté en `contexto_previo` no se inventa:
+    `validar_lote` lo señala (AISLAMIENTO_AMBITO o REFERENCIA_ROTA)."""
+    propios = {c.chunk_id: c for c in chunks}
+    usados = set(batch.referenced_chunk_ids)
+    for c in chunks:
+        if c.prior_context is not None:
+            usados.update(c.prior_context.previous_chunk_ids)
+    previos = contexto_previo or {}
+    return {**{i: previos[i] for i in sorted(usados - set(propios)) if i in previos}, **propios}
+
+
 def ejecutar(motor: KnowledgeEngine, chunks: Sequence[SourceChunk], contexto: EngineContext,
-             analisis_precalculado: Any = None) -> ResultadoComprobacion:
+             analisis_precalculado: Any = None,
+             contexto_previo: Mapping[str, SourceChunk] | None = None) -> ResultadoComprobacion:
     bovedas = {c.vault_id for c in chunks}
     if bovedas != {contexto.vault_id}:
         raise AislamientoBoveda(f"fragmentos de bóvedas {sorted(bovedas)} para el contexto {contexto.vault_id}")
@@ -204,7 +221,7 @@ def ejecutar(motor: KnowledgeEngine, chunks: Sequence[SourceChunk], contexto: En
     dur = time.monotonic() - t0
     if not isinstance(batch, KnowledgeBatch):
         batch = KnowledgeBatch.model_validate(batch)
-    viol = validar_lote(batch, {c.chunk_id: c for c in chunks})
+    viol = validar_lote(batch, fragmentos_para_validar(batch, chunks, contexto_previo))
     return ResultadoComprobacion(batch, viol, comprobar_contabilidad(batch, chunks), dur)
 
 
@@ -474,6 +491,12 @@ def contexto_de_ambito(chunks: list) -> tuple[Any, NivelVisibilidad | None]:
     ambitos = {c.ambito.ambito_id for c in chunks if c.ambito is not None}
     if len(ambitos) > 1:
         raise ConfiguracionInvalida("AISLAMIENTO_AMBITO: un lote no mezcla ámbitos")
+    # La cadena del lote es la de TODOS sus fragmentos (validar_lote 1.2.0): mismo ámbito con otra
+    # cadena o nivel, o fragmentos con y sin ámbito, no se juntan en un lote.
+    refs = {(c.ambito.ambito_id, c.ambito.nivel, tuple(c.ambito.cadena)) if c.ambito is not None else None
+            for c in chunks}
+    if len(refs) > 1:
+        raise ConfiguracionInvalida("AISLAMIENTO_AMBITO: los fragmentos del lote no comparten la misma cadena de ámbitos")
     ambito = next((c.ambito for c in chunks if c.ambito is not None), None)
     nivel = combinar_restrictivo(*[c.visibilidad_documental for c in chunks]) if chunks else None
     return ambito, nivel
@@ -863,7 +886,7 @@ def _main(argv: list[str] | None = None) -> int:
                                 lookup=_BusquedaObservada(lookup, obs),
                                 settings=EngineSettings(max_context_tokens=NUM_CTX, max_output_tokens=a.max_salida_tokens))
             pre = almacen_llm.analisis(chunks, *_config_linguistica(motor)) if almacen_llm else None
-            res = ejecutar(motor, chunks, ctx, analisis_precalculado=pre)
+            res = ejecutar(motor, chunks, ctx, analisis_precalculado=pre, contexto_previo=por_id)
             (salida / f"lote_fase{n}.json").write_text(res.batch.model_dump_json(indent=2), encoding="utf-8")
             rech = sum(1 for x in traza.llamadas[n0:] if x.estado == RECHAZADA_POR_PRESUPUESTO)
             resultados.append({"fase": n, "documentos": sorted({c.source_ref.vault_path for c in chunks}),
