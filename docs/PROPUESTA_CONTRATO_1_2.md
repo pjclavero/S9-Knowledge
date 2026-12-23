@@ -522,3 +522,8 @@ Sin decisiones abiertas para el propietario.
 - **Versión declarada:** un lote que usa campos o valores de 1.2.0 recibe sus reglas aunque se declare 1.1.0.
 - **Unidades y signos:** se ignora la caja en las palabras («Año») y se respeta en los símbolos (mW y MW). El signo menos vale en cualquiera de sus grafías.
 - **`presente_sesion`** exige `session_id`.
+- **Cadena del lector:** `ContextoLector.niveles_ambito` declara el nivel de cada ámbito. Se rechaza una cadena con ámbitos hermanos, y un nivel que no coincide con el que conoce el escritor deniega.
+- **Elementos anidados:** `ids_referidos` recorre todos los ids de una afirmación, incluidos los de sus tiempos y calificadores.
+- **Clasificar combinaciones:** sin `niveles_origen` hacen falta todos los permisos de contenido. Con ellos solo se exigen los que dependen de permisos: los de grupo, personaje y usuario se ven por concesión.
+- **Personaje activo:** no se aplica ningún permiso del usuario, tampoco `ver_referencia`.
+- **Volver a revelar:** una `generacion` mayor que 0 cita la revocación previa (`tras_revocacion`), y solo la última generación es efectiva. `concesiones_efectivas` recibe las revelaciones.

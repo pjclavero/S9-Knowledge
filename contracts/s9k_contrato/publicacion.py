@@ -458,6 +458,8 @@ class Revelacion(Modelo):
     corrige_a: ObjId | None = None
     revoca_a: ObjId | None = Field(default=None, description="Registro de revocación: nunca concede (M8c).")
     generacion: int = Field(default=0, ge=0, description="Se incrementa al revelar de nuevo lo que se revocó (M8b).")
+    tras_revocacion: ObjId | None = Field(default=None, description="Con generacion > 0, la revocación previa que "
+                                          "cita: una RevocacionConcesion (rvc) o un registro con revoca_a (rev) (N6).")
     motivo_es: str | None = None
     miembros_materializados: list[ObjId] = Field(default_factory=list, description="Lo rellena el escritor en la "
                                                  "primera materialización; después la fija (M8a).")
@@ -465,7 +467,7 @@ class Revelacion(Modelo):
     @model_validator(mode="after")
     def _coherente(self) -> Self:
         ids = [self.revelacion_id, self.ambito_id, self.session_id, self.propuesta_id, self.corrige_a,
-               self.revoca_a, self.destinatario.id, *[e.id for e in self.elementos],
+               self.revoca_a, self.tras_revocacion, self.destinatario.id, *[e.id for e in self.elementos],
                *self.fuente.evidence_ids, self.fuente.document_id, *self.miembros_materializados]
         _misma_boveda(self.vault_id, ids)
         _prefijo(self.ambito_id, "amb", campo="ambito_id")
@@ -487,6 +489,9 @@ class Revelacion(Modelo):
             raise ValueError("elementos repetidos")
         if self.corrige_a and self.revoca_a:
             raise ValueError("un registro corrige o revoca, no ambas cosas")
+        if (self.generacion > 0) != (self.tras_revocacion is not None):
+            raise ValueError("una generación > 0 cita la revocación previa (tras_revocacion), y solo ella")
+        _prefijo(self.tras_revocacion, "rvc", "rev", campo="tras_revocacion")
         if self.revoca_a and self.miembros_materializados:
             raise ValueError("un registro de revocación no materializa miembros")
         esperado = revelacion_id(self.vault_id, self.ambito_id, self.elementos, self.destinatario,
@@ -589,10 +594,23 @@ def revocar_en_cascada(revelacion: Revelacion, concesiones: Iterable[Concesion],
             if c.revelacion_id == revelacion.revelacion_id and c.concesion_id not in ya]
 
 
-def concesiones_efectivas(concesiones: Iterable[Concesion],
-                          revocaciones: Iterable[RevocacionConcesion]) -> list[Concesion]:
+def _base_de_generacion(r: Revelacion) -> str:
+    """La misma revelación en cualquier generación (su id en la generación 0)."""
+    return revelacion_id(r.vault_id, r.ambito_id, r.elementos, r.destinatario, r.session_id, r.corrige_a, r.revoca_a)
+
+
+def concesiones_efectivas(concesiones: Iterable[Concesion], revocaciones: Iterable[RevocacionConcesion], *,
+                          revelaciones: Iterable[Revelacion]) -> list[Concesion]:
+    """Concesiones no revocadas de la ÚLTIMA generación de cada revelación (N6): revocar una generación
+    nunca deja efectiva una anterior. Una concesión cuya revelación no se proporciona no es efectiva."""
     revocadas = {r.concesion_id for r in revocaciones}
-    return [c for c in concesiones if c.concesion_id not in revocadas]
+    revs = {r.revelacion_id: r for r in revelaciones}
+    ultima: dict[str, int] = {}
+    for r in revs.values():
+        b = _base_de_generacion(r)
+        ultima[b] = max(ultima.get(b, 0), r.generacion)
+    return [c for c in concesiones if c.concesion_id not in revocadas and c.revelacion_id in revs
+            and revs[c.revelacion_id].generacion == ultima[_base_de_generacion(revs[c.revelacion_id])]]
 
 
 # ----------------------------------------------------------------- materialización (§5.6.3)
