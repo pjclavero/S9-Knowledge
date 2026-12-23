@@ -405,3 +405,53 @@ def test_m6_rota_cortada_o_sin_filas_cada_una_con_su_regla():
     # Íntegra y vacía: completo_sin_hechos.
     ch, lote, pedidas, inc = lanzar([(respuesta_le([]), FinishReason.stop)])
     assert lote.outcome.value == "completo_sin_hechos" and len(pedidas) == 1
+
+
+def test_m6_documento_con_fragmentos_cortados_no_es_par_completo_en_la_medicion(tmp_path, monkeypatch):
+    """Ejecutor real con Ollama simulado: un fragmento cuya extracción llega cortada también en el reintento se
+    procesa con lo recuperado, pero el documento no cuenta como par completo y el corte se cuenta aparte."""
+    from medicion import comparar_variantes as CV
+    from s9k_engine.engine import MotorIntegrado
+    chs, ini = [], 0
+    for i in range(3):
+        x = f"Aldo{chr(97 + i) * 3} Ferro atacó Villa{chr(65 + i) * 4} Alta."
+        chs.append(fragmento(x, seq=i, inicio=ini))
+        ini += len(x) + 1
+    conj = tmp_path / "c"
+    conj.mkdir()
+    (conj / "fragmentos.jsonl").write_text("\n".join(c.model_dump_json() for c in chs))
+    (conj / "analisis.json").write_text(json.dumps({chs[0].document_id: MotorIntegrado(analizador=AnalizadorFalso({}))
+                                                    .analizar(chs)}))
+    corta = {"activo": False}
+
+    def pedir(self, cuerpo):
+        p = cuerpo["messages"][-1]["content"]
+        if cuerpo.get("format"):
+            txt = json.dumps({e["id"]: "misma" if "distinta" in str(cuerpo["format"]) else "sustenta"
+                              for e in json.loads(p)["elementos"]})
+        else:
+            c = next(c for c in chs if c.text in p)
+            w = c.text[:-1].split(" atacó ")
+            txt = respuesta_le([P(w[0]), L(w[1]), ("afirmacion", "atacó", {"s": w[0], "o": w[1], "f": F})])
+            if corta["activo"] and c is chs[1]:
+                txt = txt[:-30]                                    # sin cerrar, también en el reintento
+        return {"message": {"content": txt}, "done_reason": "stop", "eval_count": 10, "prompt_eval_count": 100,
+                "eval_duration": 1e9, "prompt_eval_duration": 0, "load_duration": 0}
+    monkeypatch.setattr(CV.Ollama, "_pedir", pedir)
+    monkeypatch.setattr(CV.CargaUnica, "comprobar", lambda s: None)
+    monkeypatch.setenv("S9K_OLLAMA_URL", "http://ollama.invalid")
+    monkeypatch.delenv("S9K_IA_GUARDA_CMD", raising=False)
+    monkeypatch.setitem(sys.modules, "stanza", sys.modules.get("stanza"))
+
+    def lanzar(nombre):
+        sal = tmp_path / nombre
+        CV.main(["--conjunto", str(conj), "--salida", str(sal), "--max-segundos", "9000", "--max-tokens", "9999999",
+                 "--carga-unica"])
+        return json.loads((sal / "resumen.json").read_text())
+    r = lanzar("sano")
+    assert r["pares_completos"] == 1 and r["fragmentos_cortados"]["ER"] == 0
+    corta["activo"] = True
+    r = lanzar("cortado")
+    f = r["documentos"][0]["ER"]
+    assert f["procesados"] == 3 and f["cortados"] == 1
+    assert r["pares_completos"] == 0 and r["fragmentos_cortados"]["ER"] == 1

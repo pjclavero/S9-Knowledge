@@ -324,7 +324,9 @@ def analizar_salida(texto: str) -> tuple[str, int, int, int, bool]:
     except ValueError:
         recuperadas, entera = 0, False
         perdidas = max(perdidas, 1)
-    cerrada = entera or bool(_FINAL_CERRADO.search(texto))
+    # Terminada: JSON entero, la lista se cierra, o el modelo cerró su bloque ``` (acabó de escribir: JSON mal
+    # formado, no cortado).
+    cerrada = entera or bool(_FINAL_CERRADO.search(texto)) or _BLOQUE.search(texto) is not None
     return t, n, perdidas, recuperadas, cerrada
 
 

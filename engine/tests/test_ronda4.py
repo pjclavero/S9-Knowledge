@@ -350,13 +350,16 @@ def test_cache_no_guarda_respuestas_rotas():
 
     def e(req):
         llamadas.append(req)
-        if len(llamadas) == 1:
+        if len(llamadas) <= 2:          # el intento y su único reintento (M6, tercera revisión)
             return resultado('```json\n{"extractions": [ {"entidad": }\n```')
         return resultado(respuesta_le(ent("Irene Valdés")))
     gen = GeneradorFalso(e, [])
     motor = MotorIntegrado(analizador=AnalizadorFalso({}))
     l1 = motor.process([ch], contexto(gen, VerificadorFalso()))
-    assert l1.chunk_ids_failed == [ch.chunk_id]
+    assert l1.chunk_ids_failed == [ch.chunk_id] and len(llamadas) == 2
+    # La rota no quedó en la caché: se vuelve a preguntar; la buena sí queda y no se vuelve a pedir.
     l2 = motor.process([ch], contexto(gen, VerificadorFalso()))
-    assert l2.chunk_ids_processed == [ch.chunk_id] and len(llamadas) == 2
+    assert l2.chunk_ids_processed == [ch.chunk_id] and len(llamadas) == 3
+    l3 = motor.process([ch], contexto(gen, VerificadorFalso()))
+    assert l3.chunk_ids_processed == [ch.chunk_id] and len(llamadas) == 3
     assert resultado("x", FinishReason.length).finish_reason == FinishReason.length
