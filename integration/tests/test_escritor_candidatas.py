@@ -87,6 +87,25 @@ def test_toda_candidata_dice_su_ambito_y_el_nivel_publicado(mundo, nivel_lote):
             assert (x.ambito_id, x.nivel_visibilidad) == publicados[x.entity_id] and x.ambito_id in {*P1.cadena, P1.ambito_id}
 
 
+def test_lo_que_otra_partida_dice_de_una_entidad_comun_no_sale_de_ella(esc):  # noqa: F811
+    """Ana es de toda la bóveda; su alias, su descripción y su equivalencia, solo de P2."""
+    l = Lote("raiz", doc="raiz")
+    ana = l.entidad("Ana", l.frase("Ana sirve té"))
+    publicar(esc, l)
+    l = Lote("p2", ambito=P2, nivel="partida", doc="p2")
+    e = l.frase("Ana es la Traidora y es Celia")
+    l.entidad("Ana", e, alias=[("la Traidora", [e])], description_es="Traiciona a todos", description_evidence_ids=[e])
+    celia = l.entidad("Celia", e)
+    l.opera("equivalencia", [ana, celia], e)
+    publicar(esc, l)
+    c = CandidatasPublicadas(esc.almacen)
+    for a in (P1, P2):
+        for vistas in (c.get(V, [ana, celia], alcance=alcance(a)), c.find(V, ["la Traidora", "Ana", "Celia"], alcance=alcance(a))):
+            dice = [x in str([v.model_dump(mode="json") for v in vistas]) for x in ("Traidora", "Traiciona", celia)]
+            assert dice == [a is P2] * 3, (a.ambito_id, dice)
+            assert ids(vistas) == ({ana, celia} if a is P2 else {ana})
+
+
 def test_la_cadena_es_la_del_catalogo(mundo):
     c = CandidatasPublicadas(mundo.almacen)
     for falso in (AlcanceConsulta(vault_id=V, ambito_id=P1.ambito_id, cadena=[*P1.cadena, P2.ambito_id], nivel_lote="secreto"),
