@@ -257,7 +257,11 @@ def test_espacios_distintos_no_toleran_otros_signos_y_la_cita_cubre_el_tramo_rea
     e = entidades(("Tomás Ruiz", "persona"), ("Irene Valdés", "persona"))
     r = [("afirmacion", "Tomás Ruiz engañó siempre", {"s": "Tomás Ruiz", "p": "engañó", "o": "Irene Valdés", **F})]
     lote = ejecutar([ch], GeneradorFalso(e, r), VerificadorFalso(), documentos={ch.chunk_id: doc})
-    assert not lote.claims                                    # falta la coma: no es solo un espacio
+    # Falta la coma: no es solo un espacio (no es tolerante). Desde la orden del propietario del 23-12
+    # se ancla al tramo LITERAL, que es la evidencia, y nunca se autoacepta (test_tramo_literal.py).
+    [c] = lote.claims
+    assert {x.quote for x in lote.evidences if x.evidence_id in c.evidence_ids} == {texto}
+    assert c.decision.auto_accepted is False
     # El tramo real (con más espacios) llega a la frase siguiente: la cita incluye las dos frases.
     texto2 = "Tomás Ruiz engañó                a Irene Valdés. Ella huyó."
     ch2 = fragmento(texto2)
