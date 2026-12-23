@@ -17,7 +17,13 @@ Garantías:
   mínima (`estable_s`) y que no cambie mientras se calcula su hash; los temporales de subida (`.part`,
   `.ocTransferId…part`) y de editores se ignoran;
 - un documento que desaparece NO borra conocimiento: queda señalado como `desaparecido` en el inventario y
-  en los sucesos, para que una persona decida. Si reaparece con el mismo contenido, vuelve a estar vigente.
+  en los sucesos, para que una persona decida. Si reaparece con el mismo contenido, vuelve a estar vigente;
+- identidad estable (decisión del organizador, DO-16): el `document_id` lo asigna el inventario la primera vez
+  que ve el documento (derivado de la ruta, como en `fragmentacion.id_documento`) y lo conserva al renombrarlo o
+  moverlo dentro de su bóveda y en sus cambios de contenido; la ruta es un dato. Así las evidencias, las
+  clasificaciones y las revelaciones publicadas siguen valiendo y no hay duplicados. Dos documentos con el mismo
+  contenido son dos documentos. Mover a otra bóveda es una desaparición y un alta. Si el inventario se pierde,
+  `reconstruir` lo rehace desde lo publicado (puerto `LectorPublicado`) sin crear duplicados.
 """
 from __future__ import annotations
 
@@ -29,11 +35,13 @@ import sqlite3
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterable, Iterator, Protocol
 
-from s9k_contrato.ids import VAULT_ID_PATTERN
+from s9k_contrato.ids import VAULT_ID_PATTERN, derive_id
 
 from .documentos import MIME_IMAGEN
+from .errores import ConfiguracionInvalida
+from .fragmentacion import id_documento
 
 EXTENSIONES = frozenset({".pdf", ".txt", ".text", ".md", ".markdown", ".note", *MIME_IMAGEN})
 CARPETAS_PLANTILLA = frozenset({"_plantilla", "_plantillas", "plantilla", "plantillas", "_templates", "templates"})
@@ -51,8 +59,10 @@ CREATE TABLE IF NOT EXISTS documentos (
     estado TEXT NOT NULL,
     ruta_anterior TEXT,
     actualizado REAL NOT NULL,
+    document_id TEXT NOT NULL,
     PRIMARY KEY (vault_id, ruta)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS documentos_id ON documentos (vault_id, document_id);
 CREATE TABLE IF NOT EXISTS observados (
     vault_id TEXT NOT NULL,
     ruta TEXT NOT NULL,
@@ -72,6 +82,21 @@ class Suceso:
     ruta_anterior: str | None = None
     motivo: str | None = None
     job_id: str | None = None
+    document_id: str | None = None
+
+
+@dataclass(frozen=True)
+class DocumentoPublicado:
+    document_id: str
+    vault_path: str
+    source_hash: str
+
+
+class LectorPublicado(Protocol):
+    """Lo que el escritor sabe de una bóveda: los documentos con conocimiento publicado (fuente no retirada),
+    con su ruta y su hash vigentes. Lo implementa el escritor (B06); aquí se prueba con un doble."""
+
+    def documentos_publicados(self, vault_id: str) -> Iterable[DocumentoPublicado]: ...
 
 
 def vault_id_de(nombre: str) -> str | None:
@@ -185,12 +210,19 @@ class LectorBovedas:
         idos = {r: p for r, p in previos.items() if p["estado"] == "vigente" and r not in presentes}
         por_hash: dict[str, list[str]] = {}
         for r, p in sorted(previos.items()):
-            if r not in presentes:
+            if r not in presentes and p["estado"] != "baja":
                 por_hash.setdefault(p["source_hash"], []).append(r)
-        for ruta, (h, st) in sorted(estables.items()):
-            p = previos.get(ruta)
+        # También una ruta que sigue ahí pero cambió de contenido: si su contenido anterior aparece en una ruta
+        # nueva, el documento se movió (conserva su id) y en la ruta vieja hay otro documento.
+        for r, (h, _) in sorted(estables.items()):
+            p = previos.get(r)
+            if p is not None and p["estado"] != "baja" and p["source_hash"] != h:
+                por_hash.setdefault(p["source_hash"], []).append(r)
+        for ruta in sorted(estables, key=lambda r: (r in previos, r)):     # rutas nuevas primero
+            h, st = estables[ruta]
+            p = c.execute("SELECT * FROM documentos WHERE vault_id=? AND ruta=?", (vault_id, ruta)).fetchone()
             fila = (h, st.st_size, st.st_mtime_ns, ahora, vault_id, ruta)
-            if p is not None and p["source_hash"] == h:
+            if p is not None and p["source_hash"] == h and p["estado"] != "baja":
                 c.execute("UPDATE documentos SET source_hash=?, tamano=?, mtime_ns=?, actualizado=?, estado='vigente'"
                           " WHERE vault_id=? AND ruta=?", fila)
                 if p["estado"] != "vigente":
@@ -203,21 +235,58 @@ class LectorBovedas:
                           " estado='vigente'"
                           " WHERE vault_id=? AND ruta=?", (ruta, origen, st.st_size, st.st_mtime_ns, ahora,
                                                           vault_id, origen))
-                sucesos.append(Suceso("renombrado", vault_id, ruta, h, ruta_anterior=origen))
+                sucesos.append(Suceso("renombrado", vault_id, ruta, h, ruta_anterior=origen,
+                                      document_id=previos[origen]["document_id"]))
                 continue
-            tipo = "alta" if p is None else "cambio"
-            c.execute("INSERT INTO documentos VALUES (?,?,?,?,?,?,'vigente',NULL,?) ON CONFLICT(vault_id, ruta) DO"
+            # Alta (también la vuelta de uno dado de baja: su conocimiento se retiró) o cambio: mismo id siempre.
+            tipo = "alta" if p is None or p["estado"] == "baja" else "cambio"
+            doc_id = p["document_id"] if p is not None else self._id_nuevo(c, vault_id, ruta, h)
+            c.execute("INSERT INTO documentos VALUES (?,?,?,?,?,?,'vigente',NULL,?,?) ON CONFLICT(vault_id, ruta) DO"
                       " UPDATE SET source_hash=excluded.source_hash, tamano=excluded.tamano,"
                       " mtime_ns=excluded.mtime_ns, estado='vigente', actualizado=excluded.actualizado",
-                      (vault_id, directorio, ruta, h, st.st_size, st.st_mtime_ns, ahora))
-            job = self.cola.encolar(vault_id, directorio, ruta, h) if self.cola is not None else None
-            sucesos.append(Suceso(tipo, vault_id, ruta, h, job_id=job))
+                      (vault_id, directorio, ruta, h, st.st_size, st.st_mtime_ns, ahora, doc_id))
+            job = (self.cola.encolar(vault_id, directorio, ruta, h, document_id=doc_id)
+                   if self.cola is not None else None)
+            sucesos.append(Suceso(tipo, vault_id, ruta, h, job_id=job, document_id=doc_id))
         for ruta, p in sorted(idos.items()):
             # Señalado, nunca borrado: el conocimiento publicado se queda hasta que una persona decida.
             c.execute("UPDATE documentos SET estado='desaparecido', actualizado=? WHERE vault_id=? AND ruta=?",
                       (ahora, vault_id, ruta))
-            sucesos.append(Suceso("desaparecido", vault_id, ruta, p["source_hash"], motivo="ausente_del_origen"))
+            sucesos.append(Suceso("desaparecido", vault_id, ruta, p["source_hash"], motivo="ausente_del_origen",
+                                  document_id=p["document_id"]))
         return sucesos
+
+    @staticmethod
+    def _id_nuevo(c: sqlite3.Connection, vault_id: str, ruta: str, h: str) -> str:
+        """El de siempre (derivado de la ruta) salvo que ya lo tenga otro documento del inventario (p. ej. el que
+        vivía en esta ruta y se renombró): entonces uno propio, determinista, que nunca colisiona."""
+        candidato, n = id_documento(vault_id, ruta), 0
+        while c.execute("SELECT 1 FROM documentos WHERE vault_id=? AND document_id=?", (vault_id, candidato)).fetchone():
+            n += 1
+            candidato = derive_id("doc", vault_id, ruta, h, str(n))
+        return candidato
+
+    def reconstruir(self, publicado: LectorPublicado) -> dict[str, int]:
+        """Rehace el inventario perdido de cada bóveda desde lo publicado: mismos `document_id`, sin encolar nada.
+        Solo para bóvedas sin inventario (nunca mezcla dos fuentes de verdad). La pasada siguiente compara por
+        hash: lo igual no genera sucesos, lo movido es un renombrado con su id y lo ausente queda señalado."""
+        bovedas, _ = self.bovedas()
+        hechos: dict[str, int] = {}
+        ahora = self.reloj()
+        with self._con() as c:
+            for vault_id, directorio in sorted(bovedas.items()):
+                if c.execute("SELECT 1 FROM documentos WHERE vault_id=? LIMIT 1", (vault_id,)).fetchone():
+                    continue
+                n = 0
+                for d in publicado.documentos_publicados(vault_id):
+                    if not d.document_id.startswith(f"doc:{vault_id}:"):
+                        raise ConfiguracionInvalida(f"{vault_id}: lo publicado trae un documento de otra bóveda")
+                    # tamaño y mtime desconocidos (-1): la pasada siguiente vuelve a calcular el hash.
+                    c.execute("INSERT OR IGNORE INTO documentos VALUES (?,?,?,?,-1,-1,'vigente',NULL,?,?)",
+                              (vault_id, directorio, d.vault_path, d.source_hash, ahora, d.document_id))
+                    n += c.execute("SELECT changes()").fetchone()[0]
+                hechos[vault_id] = n
+        return hechos
 
     def documentos(self, vault_id: str) -> dict[str, dict]:
         with self._con() as c:
