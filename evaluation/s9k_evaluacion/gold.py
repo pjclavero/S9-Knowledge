@@ -21,7 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
-from s9k_contrato.comun import Calificador, TemporalValue, TypedValue, calificador_canonico, tiempo_canonico
+from s9k_contrato.comun import Calificador, TemporalValue, TypedValue, calificador_canonico, \
+    combinar_restrictivo, tiempo_canonico
 
 from .normalizacion import INVERSA, norm
 
@@ -64,6 +65,7 @@ class GEntidad:
     en_alcance: bool
     homonimos: set[str] = field(default_factory=set)
     tipos_aceptados: set[str] = field(default_factory=set)   # R5: tipo disputado entre anotadores
+    visibilidad: str | None = None   # nivel anotado en el gold (se puntúa aparte del F1)
 
     @property
     def tipos(self) -> list[str | None]:
@@ -88,6 +90,9 @@ class GRelacion:
     vigencia: TemporalValue | None = None
     calificadores: list[Calificador] | None = None
     postura: str | None = None
+    # Código de calificador del gold -> códigos que el gold declara equivalentes (decisión de método).
+    equivalentes_calificador: dict[str, set[str]] = field(default_factory=dict)
+    visibilidad: str | None = None
 
 
 @dataclass
@@ -103,6 +108,11 @@ class GAtributo:
     vigencia: TemporalValue | None = None
     calificadores: list[Calificador] | None = None
     postura: str | None = None
+    # Comparador 1.1.0 (corrección): una relación con valor y polaridad negativa es un atributo NEGADO
+    # («no es X»). Los atributos del gold y las relaciones sin polaridad son afirmativos, como en 1.0.0.
+    polaridad: str = "afirmativa"
+    equivalentes_calificador: dict[str, set[str]] = field(default_factory=dict)
+    visibilidad: str | None = None
 
 
 @dataclass
@@ -171,6 +181,29 @@ def _factual(modalidad: str | None, r: dict | None = None) -> bool | None:
 def _vigencia(r: dict) -> TemporalValue | None:
     v = r.get("vigencia")
     return None if v is None else TemporalValue.model_validate(v)
+
+
+def _equivalentes_calificador(r: dict) -> dict[str, set[str]]:
+    """Códigos que el gold declara equivalentes a cada código de calificador (solo el código: la
+    entidad, el valor y la unidad siguen comparándose exactos en forma canónica)."""
+    return {q["code"]: {norm(x) for x in q["equivalentes"]} - {""}
+            for q in r.get("calificadores") or [] if q.get("equivalentes")}
+
+
+def _visibilidad(r: dict) -> str | None:
+    v = r.get("visibilidad")
+    return v.get("nivel") if isinstance(v, dict) else None
+
+
+def _anotar(g, r: dict) -> None:
+    """Equivalentes de calificador y visibilidad. Si varias filas del gold dan el mismo hecho con
+    niveles distintos, vale el más restrictivo (`combinar_restrictivo`)."""
+    if hasattr(g, "equivalentes_calificador"):
+        for c, xs in _equivalentes_calificador(r).items():
+            g.equivalentes_calificador.setdefault(c, set()).update(xs)
+    v = _visibilidad(r)
+    if v is not None:
+        g.visibilidad = v if g.visibilidad is None else combinar_restrictivo(g.visibilidad, v).value
 
 
 def _calificadores(r: dict) -> list[Calificador] | None:
@@ -250,16 +283,20 @@ def indexar(gold: dict, sha_gold: str | None = None) -> GoldBoveda:
                 g.tipo = g.tipo or e.get("tipo")
                 g.homonimos |= set(e.get("homonimos_distintos") or [])
                 g.tipos_aceptados |= set(e.get("tipos_aceptados") or [])
+            _anotar(ents[e["id"]], e)
 
         for r in d["relaciones"]:
             if r.get("objeto") is None or r.get("valor") is not None:
                 # Relación con valor literal: se evalúa como atributo.
-                clave = f"A|{r['sujeto']}|{norm(r['predicado'])}|{norm(str(r.get('valor')))}" + _sufijo_v12(r)
+                pol_a = "negativa" if r.get("polaridad") == "negativa" else "afirmativa"
+                clave = f"A|{r['sujeto']}|{norm(r['predicado'])}|{norm(str(r.get('valor')))}" + _sufijo_v12(r) \
+                    + ("|negativa" if pol_a == "negativa" else "")
                 a = atrs.setdefault(clave, GAtributo(clave, r["sujeto"], r["predicado"], r.get("valor"),
                                                      r.get("unidad"), False, False, _vigencia(r),
-                                                     _calificadores(r), r.get("postura")))
+                                                     _calificadores(r), r.get("postura"), pol_a))
                 a.obligatorio |= r["peso"] == "obligatorio"
                 a.en_alcance |= alc
+                _anotar(a, r)
                 continue
             directos = {norm(r["predicado"])}
             inversos: set[str] = set()
@@ -279,6 +316,7 @@ def indexar(gold: dict, sha_gold: str | None = None) -> GoldBoveda:
                 g.obligatorio |= r["peso"] == "obligatorio"
                 g.en_alcance |= alc
                 g.evidencias.append(_span(r.get("evidencia"), sha))
+            _anotar(rels[clave], r)
 
         for a in d["atributos"]:
             clave = f"A|{a['sujeto']}|{norm(a['atributo'])}|{norm(str(a['valor']))}" + _sufijo_v12(a)
@@ -286,6 +324,7 @@ def indexar(gold: dict, sha_gold: str | None = None) -> GoldBoveda:
                                                  False, False, _vigencia(a), _calificadores(a), a.get("postura")))
             g.obligatorio |= a["peso"] == "obligatorio"
             g.en_alcance |= alc
+            _anotar(g, a)
 
         for ev in d["eventos"]:
             g = evs.get(ev["id"])
@@ -326,7 +365,10 @@ def revisado_por_humano(gold: dict) -> bool:
     una discrepancia pendiente o lo rechaza (VERIFICACION_Y_ADJUDICACION.md §4.2)."""
     rev = (gold.get("procedencia") or {}).get("revisiones") or []
     dec = {r.get("decision") for r in rev}
-    return bool(dec & {"confirmado", "corregido"}) and not dec & {"discrepancia_pendiente", "rechazado"}
+    # Corrección declarada (2026-12-23): la confirmación o corrección tiene que venir de una PERSONA
+    # (PLAN_DE_PRUEBAS §4.2.2). Antes bastaba un «corregido» de un modelo para dar el gold por validado.
+    humanas = {r.get("decision") for r in rev if (r.get("revisor") or {}).get("tipo") == "humano"}
+    return bool(humanas & {"confirmado", "corregido"}) and not dec & {"discrepancia_pendiente", "rechazado"}
 
 
 def cargar(rutas: Iterable[str | Path], validar: bool = True) -> list[GoldBoveda]:

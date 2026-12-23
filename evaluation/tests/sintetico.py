@@ -361,9 +361,9 @@ class Lote:
             "config_snapshot_id": config_id("prueba"), "created_at": AHORA.isoformat()})
 
 
-def lote_correcto(omitir: frozenset[str] = frozenset()) -> Lote:
+def lote_correcto(omitir: frozenset[str] = frozenset(), vault: str = "boveda-prueba") -> Lote:
     """Lote que reproduce exactamente gold_a(). `omitir` quita afirmaciones por clave."""
-    L = Lote()
+    L = Lote(vault=vault)
     L.entidad("marta", "Marta Ruiz", "persona", [("Marta Ruiz", 0), ("Marta", 1), ("Marta Ruiz", 1)])
     L.entidad("luis_ruiz", "Luis Ruiz", "persona", [("Luis Ruiz", 0), ("Luis Ruiz", 1)])
     L.entidad("luis_panadero", "Luis", "persona", [("Luis", 1), ("el panadero", 0)])
