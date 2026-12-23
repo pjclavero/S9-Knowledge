@@ -169,18 +169,21 @@ def test_reanudar_admite_fallidos_y_parciales_y_exige_autor_en_la_cola(entorno):
 
 
 def test_la_baja_cancela_los_trabajos_del_documento_y_espera_al_que_esta_en_marcha(entorno):
-    """Ningún trabajo publica el documento después de retirarlo: el pendiente se cancela; con uno en marcha,
-    se le pide cancelar y la baja no se confirma todavía."""
+    """Ningún trabajo publica el documento después de retirarlo. Con uno en marcha, la baja no toca NADA (ni lo
+    pendiente: si el documento volviera igual, se quedaría sin procesar); sin ninguno en marcha, la retirada y la
+    cancelación de lo pendiente van juntas, con la cola bloqueada."""
     _, cola, lector, doc, _ = entorno
     esc = EscritorDoble()
     d = Decisiones(lector, cola, esc)
     (job,) = [t["job_id"] for t in cola.trabajos() if t["document_id"] == doc]
+    pendiente = cola.encolar(V, V, "a.md", "sha256:" + "3" * 64, document_id=doc, revision=7)
     t = cola.reclamar("w")
     assert t["job_id"] == job
     with pytest.raises(ConfiguracionInvalida, match="en marcha"):
         d.confirmar_baja(V, doc, autor="ana", motivo="retirado")
-    assert esc.retiradas == [] and cola.cancelacion_pedida(job)
+    assert esc.retiradas == [] and not cola.cancelacion_pedida(job)
+    assert cola.trabajo(pendiente)["estado"] == "pendiente"
     cola.terminar(job, t["bloqueado_por"], JobState.cancelado)
     assert d.confirmar_baja(V, doc, autor="ana", motivo="retirado")["estado"] == "baja"
-    otro = cola.encolar(V, V, "a.md", "sha256:" + "3" * 64, document_id=doc, revision=7)
-    assert cola.cancelar_documento(V, doc) == 0 and cola.trabajo(otro)["estado"] == "cancelado"
+    assert esc.retiradas and cola.trabajo(pendiente)["estado"] == "cancelado"
+    assert cola.progreso(pendiente).issues[-1].code == "cancelado_por_baja"

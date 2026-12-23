@@ -135,6 +135,16 @@ def _parte_ocr(doc: DocumentoLeido, ini: int, fin: int, vault_id: str, doc_id: s
     return regiones, ids, info, True
 
 
+def _chunk_id(vault_id: str, doc_id: str, source_hash: str, version: str, seq: int, revision: int) -> str:
+    """Id del fragmento. La revisión del documento forma parte de él (A→B→A: el A de la revisión 3 no es el de
+    la 1, y el escritor no debe tomarlo por ya publicado). La revisión 1 conserva el id de siempre (sin la
+    componente), para no cambiar los fragmentos ya medidos y publicados; desde la 2 se añade `r<n>`."""
+    partes = [vault_id, doc_id, source_hash, version, str(seq)]
+    if int(revision) > 1:
+        partes.append(f"r{int(revision)}")
+    return derive_id("chk", *partes)
+
+
 def fragmentar(doc: DocumentoLeido, *, vault_id: str, vault_path: str, source_hash: str,
                document_revision: int, run_id: str, job_id: str, config_snapshot_id: str,
                language: str = "und", privacy: PrivacyClass = PrivacyClass.privado,
@@ -169,7 +179,7 @@ def fragmentar(doc: DocumentoLeido, *, vault_id: str, vault_path: str, source_ha
             source_hash=source_hash, document_revision=document_revision,
             source_ref=SourceRef(vault_path=vault_path, mime_type=doc.mime_type, pages=paginas, title=title),
             privacy=privacy,
-            chunk_id=derive_id("chk", vault_id, doc_id, source_hash, version, str(seq)),
+            chunk_id=_chunk_id(vault_id, doc_id, source_hash, version, seq, document_revision),
             sequence=seq, chunk_count=len(grupos), chunking_version=version,
             text=doc.texto[ini:fin], language=language, char_start=ini, char_end=fin,
             offset_map=mapa, source_kind=SourceKind.ocr if es_ocr else doc.source_kind, ocr=info_ocr,

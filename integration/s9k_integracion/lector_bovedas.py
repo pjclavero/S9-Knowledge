@@ -354,13 +354,15 @@ class LectorBovedas:
             estables[ruta] = (h, st)
 
         # 1) Plan de movimientos por hash, ANTES de escribir. Origen posible: un documento (no dado de baja) cuya
-        # ruta ya no está, o cuya ruta tiene ahora otro contenido. Destino: una ruta estable cuyo contenido no es
-        # el del documento que vivía en ella.
+        # ruta ya no está, cuya ruta tiene ahora otro contenido, o que perdió su ruta en una pasada anterior
+        # (desplazado: su contenido puede aparecer después en otra ruta, p. ej. el final de una cadena de
+        # renombrados que aún no era estable). Destino: una ruta estable cuyo contenido no es el del documento
+        # que vivía en ella.
         cambiadas = {r for r, (h, _) in estables.items()
                      if r in previos and previos[r]["source_hash"] != h}
         origenes: dict[str, list[str]] = {}
         for r, p in sorted(previos.items()):
-            if p["estado"] != "baja" and not r.startswith(DESPLAZADO) and (r not in presentes or r in cambiadas):
+            if p["estado"] != "baja" and (r.startswith(DESPLAZADO) or r not in presentes or r in cambiadas):
                 origenes.setdefault(p["source_hash"], []).append(r)
         destinos = [r for r in estables if r not in previos or previos[r]["estado"] == "baja" or r in cambiadas]
         movimientos: dict[str, str] = {}                                   # destino -> origen
@@ -387,13 +389,14 @@ class LectorBovedas:
         for r, o in sorted(movimientos.items()):
             h, st = estables[r]
             doc = movidos[o]
+            anterior = previos[o]["ruta_anterior"] if o.startswith(DESPLAZADO) else o     # la ruta real
             c.execute("UPDATE documentos SET ruta=?, ruta_anterior=?, tamano=?, mtime_ns=?, inodo=?, actualizado=?,"
                       " estado='vigente' WHERE vault_id=? AND document_id=?",
-                      (r, o, st.st_size, st.st_mtime_ns, st.st_ino, ahora, vault_id, doc))
+                      (r, anterior, st.st_size, st.st_mtime_ns, st.st_ino, ahora, vault_id, doc))
             if self.cola is not None:
-                self.cola.actualizar_ruta(vault_id, doc, r)
+                self.cola.actualizar_ruta(vault_id, doc, r, h, previos[o]["revision"])
             self._al_escritor(c, "cambiar_ruta", vault_id, doc, r)
-            sucesos.append(Suceso("renombrado", vault_id, r, h, ruta_anterior=o, document_id=doc,
+            sucesos.append(Suceso("renombrado", vault_id, r, h, ruta_anterior=anterior, document_id=doc,
                                   revision=previos[o]["revision"]))
         # 3) Lo que no es un movimiento: tocado, reaparecido, cambio, regreso tras una baja o alta.
         for ruta in sorted(r for r in estables if r not in movimientos):

@@ -122,18 +122,21 @@ class Decisiones:
         if en_disco != "ausente":
             raise ConfiguracionInvalida("no se confirma la baja: " + ("el documento sigue en su ruta"
                                         if en_disco == "presente" else "la bóveda no está disponible"))
-        # Ningún trabajo del documento publica después de la retirada (lo devolvería al grafo): se cancelan los
-        # pendientes y, si alguno está en marcha, se le pide parar y la baja espera.
-        if self.cola is not None and self.cola.cancelar_documento(vault_id, document_id):
-            raise ConfiguracionInvalida("no se confirma la baja: hay un trabajo del documento en marcha "
-                                        "(se le ha pedido cancelar); repítela cuando termine")
+        # Ningún trabajo del documento publica después de la retirada (lo devolvería al grafo): la retirada se
+        # hace con la cola bloqueada y solo si ningún trabajo del documento está en marcha; después, los
+        # pendientes se cancelan en la misma transacción.
         try:
-            recibo = self.escritor.retirar_fuente(vault_id, document_id, autor=autor, motivo=motivo)
+            hecho, recibo = (self.cola.baja_documento(vault_id, document_id, lambda: self.escritor.retirar_fuente(
+                vault_id, document_id, autor=autor, motivo=motivo)) if self.cola is not None else
+                (True, self.escritor.retirar_fuente(vault_id, document_id, autor=autor, motivo=motivo)))
         except Exception as exc:
             # La baja no se marca: el conocimiento sigue publicado y la decisión sigue pendiente.
             self._anotar(autor, "confirmar_baja", document_id, motivo, "error", vault_id=vault_id,
                          ruta=d["ruta"], error=type(exc).__name__)
             raise
+        if not hecho:
+            raise ConfiguracionInvalida("no se confirma la baja: hay un trabajo del documento en marcha; "
+                                        "repítela cuando termine (no se ha tocado nada)")
         with self.lector._con() as c:
             self._marcar(c, vault_id, document_id, "baja")
             self._anotar(autor, "confirmar_baja", document_id, motivo, "hecho", c=c, vault_id=vault_id,

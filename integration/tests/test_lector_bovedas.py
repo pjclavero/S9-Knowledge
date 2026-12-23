@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from s9k_contrato.ejecucion import JobState
+
 from s9k_integracion.cola import Cola
 from s9k_integracion.fragmentacion import id_documento
 from s9k_integracion.lector_bovedas import DocumentoPublicado, LectorBovedas, vault_id_de
@@ -229,12 +231,18 @@ def test_intercambio_y_cadena_de_renombrados_conservan_cada_id(arbol):
     assert sorted((x.tipo, x.ruta, x.ruta_anterior, x.document_id) for x in s) == [
         ("renombrado", "b.txt", "notas/a.md", ids["notas/a.md"]),
         ("renombrado", "notas/a.md", "b.txt", ids["b.txt"])]
-    # Cadena: cada capítulo pasa al número siguiente (cap1 queda libre).
+    # Cadena: cada capítulo pasa al número siguiente (cap1 queda libre). cap2 y cap3 se resuelven en la primera
+    # pasada; cap4 es una ruta nueva y no es estable hasta la segunda: entretanto, el documento que vivía en cap3
+    # queda desplazado, y en la segunda pasada sigue siendo origen de su renombrado (no un alta con id nuevo).
     for i in (3, 2, 1):
         (base / f"cap{i}.md").rename(base / f"cap{i + 1}.md")
-    s = _dos_pasadas(raiz, lector)
-    assert sorted((x.tipo, x.ruta, x.document_id) for x in s) == sorted(
+    s = [x for _ in range(2) for x in _pasada_sin_escribir(raiz, lector)[1]]
+    assert sorted((x.tipo, x.ruta, x.document_id) for x in s if x.tipo != "desaparecido") == sorted(
         ("renombrado", f"cap{i + 1}.md", ids[f"cap{i}.md"]) for i in (1, 2, 3))
+    assert {x.ruta_anterior for x in s if x.tipo == "renombrado" and x.ruta == "cap4.md"} == {"cap3.md"}
+    assert {d["document_id"] for r, d in lector.documentos(V1).items() if r.startswith("cap")} == {
+        ids[f"cap{i}.md"] for i in (1, 2, 3)} and all(d["estado"] == "vigente" for d in lector.documentos(V1).values()
+                                                    if d["document_id"] in ids.values())
     inv = lector.documentos(V1)
     for i in (1, 2, 3):                                   # el hash del inventario es el del fichero en su ruta
         assert inv[f"cap{i + 1}.md"]["source_hash"] == LectorBovedas._hash(base / f"cap{i + 1}.md")
@@ -353,3 +361,27 @@ def test_dos_carpetas_que_normalizan_igual_son_dos_bovedas(tmp_path):
     lector.pasada()
     assert lector.documentos("casa-uno")["a.md"]["document_id"] == docs["casa-uno"]
     assert all(x.document_id != docs[vault_id_de("Casa Uno")] for x in lector.pasada())
+
+
+def test_un_desplazado_que_reaparece_en_otra_ruta_recupera_su_trabajo(arbol):
+    """Otro documento ocupa la ruta de A (A queda desplazado y su trabajo falla con `documento_cambiado`); el
+    contenido de A aparece después en otra ruta: es un renombrado de A y su trabajo vuelve a la cola."""
+    raiz, cola, lector = arbol
+    s = {x.ruta: x for x in _dos_pasadas(raiz, lector)}
+    a, b = s["notas/a.md"], s["b.txt"]
+    base = raiz / "Bóveda Uno"
+    contenido_a = (base / "notas" / "a.md").read_bytes()
+    (base / "b.txt").replace(base / "notas" / "a.md")             # b ocupa la ruta de a
+    _dos_pasadas(raiz, lector)
+    t = cola.reclamar("w")
+    while t["job_id"] != a.job_id:
+        cola.terminar(t["job_id"], t["bloqueado_por"], JobState.completo_sin_hechos)
+        t = cola.reclamar("w")
+    cola.terminar(t["job_id"], t["bloqueado_por"], JobState.fallido,
+                  incidencias=[{"code": "documento_cambiado", "message_es": "documento cambiado"}])
+    (base / "c.md").write_bytes(contenido_a)
+    os.utime(base / "c.md", (VIEJO, VIEJO))
+    r = [x for x in _dos_pasadas(raiz, lector) if x.tipo == "renombrado"]
+    assert [(x.ruta, x.ruta_anterior, x.document_id) for x in r] == [("c.md", "notas/a.md", a.document_id)]
+    j = cola.trabajo(a.job_id)
+    assert (j["estado"], j["ruta"]) == ("pendiente", "c.md") and b.document_id != a.document_id

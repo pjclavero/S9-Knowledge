@@ -160,6 +160,7 @@ def test_parada_de_emergencia_deja_el_trabajo_reanudable_y_no_se_relanza_sola(en
     motor_sin_decision = MotorDoble()
     assert _worker(raiz, cola, motor_sin_decision, escritor).ejecutar(espera_s=0) == SALIDA_PARADA
     assert motor_sin_decision.llamadas == [] and cola.trabajo(otro)["estado"] == "pendiente"
+    assert cola.trabajo(otro)["reintentos"] == 0 and cola.trabajo(otro)["iniciado"] is None   # nadie lo tocó
     with pytest.raises(ValueError, match="autor y motivo"):
         cola.levantar_parada(autor="", motivo="x")
     assert cola.levantar_parada(autor="operador", motivo="guarda revisada")["job_id"] == job
@@ -168,7 +169,10 @@ def test_parada_de_emergencia_deja_el_trabajo_reanudable_y_no_se_relanza_sola(en
     _worker(raiz, cola, motor2, escritor).ejecutar(max_vueltas=2, espera_s=0)
     assert cola.progreso(cont).state == JobState.completo_sin_hechos
     assert len(motor2.llamadas) == cola.progreso(cont).chunks_total - 1        # solo lo que faltaba
-    assert cola.trabajo(otro)["estado"] != "pendiente"                          # la cola volvió a funcionar
+    # La cola volvió a funcionar: `otro` se reclamó. Su fichero no existe, así que desde la tanda 2 es un fallo
+    # PASAJERO (origen no disponible) y vuelve a la cola con espera: se comprueba que se reclamó, no su estado.
+    assert cola.trabajo(otro)["iniciado"] is not None and cola.trabajo(otro)["reintentos"] == 1
+    assert cola.progreso(otro).issues[-1].code == "origen_no_disponible"
     assert cola.progreso(cont).continuation_of == job
 
 

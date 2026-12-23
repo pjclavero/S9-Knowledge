@@ -37,7 +37,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from s9k_contrato.comun import Issue, Severidad
 from s9k_contrato.ejecucion import (PLAZO_POR_TRABAJO_S, Checkpoint, DocumentProgress, JobOperation, JobProgress,
@@ -182,36 +182,69 @@ class Cola:
                    document_id, int(revision), previo["contadores_json"] if previo else "{}"))
         return job_id
 
-    def actualizar_ruta(self, vault_id: str, document_id: str, ruta: str) -> int:
+    def actualizar_ruta(self, vault_id: str, document_id: str, ruta: str, source_hash: str | None = None,
+                        revision: int | None = None) -> int:
         """Renombrado: los trabajos aún no terminados del documento, y los que esperan una decisión (su
-        reanudación leerá de ahí), leen la ruta nueva."""
-        with self._con() as c:
-            return c.execute("UPDATE trabajos SET ruta=?, actualizado=? WHERE vault_id=? AND document_id=? AND"
-                             " (estado IN (?,?) OR requiere_decision=1)",
-                             (ruta, self.reloj(), vault_id, document_id,
-                              JobState.pendiente.value, JobState.ejecutando.value)).rowcount
-
-    def cancelar_documento(self, vault_id: str, document_id: str) -> int:
-        """Baja de un documento: en UNA transacción, sus trabajos pendientes quedan cancelados, los que esperaban
-        decisión dejan de esperarla (la baja la resuelve) y a los que están en marcha se les pide cancelar.
-        Devuelve cuántos siguen en marcha (la baja no se confirma mientras haya alguno)."""
+        reanudación leerá de ahí), leen la ruta nueva. Con `source_hash` (el contenido movido), un trabajo de ese
+        mismo contenido y revisión que falló con `documento_cambiado` porque otro documento ocupó su ruta vuelve a la cola:
+        su contenido no cambió, solo se movió."""
         ahora = self.reloj()
         with self._con() as c:
             c.execute("BEGIN IMMEDIATE")
             try:
-                c.execute("UPDATE trabajos SET estado=?, etapa=?, terminado=?, actualizado=? WHERE vault_id=? AND"
-                          " document_id=? AND estado=?", (JobState.cancelado.value, Stage.terminado.value, ahora, ahora,
-                                                          vault_id, document_id, JobState.pendiente.value))
-                c.execute("UPDATE trabajos SET requiere_decision=0, actualizado=? WHERE vault_id=? AND document_id=?"
-                          " AND requiere_decision=1", (ahora, vault_id, document_id))
-                n = c.execute("UPDATE trabajos SET cancelacion_pedida=1, actualizado=? WHERE vault_id=? AND"
-                              " document_id=? AND estado=?", (ahora, vault_id, document_id,
-                                                              JobState.ejecutando.value)).rowcount
+                n = c.execute("UPDATE trabajos SET ruta=?, actualizado=? WHERE vault_id=? AND document_id=? AND"
+                              " (estado IN (?,?) OR requiere_decision=1)",
+                              (ruta, ahora, vault_id, document_id,
+                               JobState.pendiente.value, JobState.ejecutando.value)).rowcount
+                if source_hash is not None and revision is not None:
+                    n += c.execute(
+                        "UPDATE trabajos SET ruta=?, estado=?, etapa=?, terminado=NULL, actualizado=?, no_antes=NULL"
+                        " WHERE vault_id=? AND document_id=? AND source_hash=? AND revision=? AND estado=?"
+                        " AND json_extract(incidencias_json, '$[#-1].code')='documento_cambiado'"
+                        " AND NOT EXISTS (SELECT 1 FROM trabajos o WHERE o.vault_id=trabajos.vault_id AND"
+                        " o.document_id=trabajos.document_id AND o.estado IN (?,?))",
+                        (ruta, JobState.pendiente.value, Stage.en_cola.value, ahora, vault_id, document_id,
+                         source_hash, int(revision), JobState.fallido.value, JobState.pendiente.value,
+                         JobState.ejecutando.value)).rowcount
                 c.execute("COMMIT")
             except BaseException:
-                c.execute("ROLLBACK")
+                if c.in_transaction:
+                    c.execute("ROLLBACK")
                 raise
         return n
+
+    def baja_documento(self, vault_id: str, document_id: str, retirar: Callable[[], Any]) -> tuple[bool, Any]:
+        """Baja de un documento sin carreras con los workers. Con la cola BLOQUEADA para escribir (ningún worker
+        reclama, late ni confirma mientras tanto):
+        - si algún trabajo del documento está en marcha, no se toca NADA y se devuelve (False, n.º en marcha):
+          la baja se repite cuando termine (cancelar lo que hay en marcha o lo pendiente sin haber retirado la
+          fuente dejaría el documento sin procesar si vuelve con el mismo contenido);
+        - si no, se llama a `retirar()` (el escritor); si falla, no se toca nada; si va bien, los trabajos
+          pendientes del documento quedan cancelados y los que esperaban decisión dejan de esperarla, y se
+          devuelve (True, lo que devolvió `retirar`)."""
+        ahora = self.reloj()
+        with self._con() as c:
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                n = c.execute("SELECT COUNT(*) FROM trabajos WHERE vault_id=? AND document_id=? AND estado=?",
+                              (vault_id, document_id, JobState.ejecutando.value)).fetchone()[0]
+                if n:
+                    c.execute("ROLLBACK")
+                    return False, n
+                r = retirar()
+                c.execute("UPDATE trabajos SET estado=?, etapa=?, terminado=?, actualizado=?, incidencias_json="
+                          "json_insert(incidencias_json, '$[#]', json(?)) WHERE vault_id=? AND document_id=? AND estado=?",
+                          (JobState.cancelado.value, Stage.terminado.value, ahora, ahora,
+                           json.dumps({"code": "cancelado_por_baja", "message_es": "documento dado de baja"}),
+                           vault_id, document_id, JobState.pendiente.value))
+                c.execute("UPDATE trabajos SET requiere_decision=0, actualizado=? WHERE vault_id=? AND document_id=?"
+                          " AND requiere_decision=1", (ahora, vault_id, document_id))
+                c.execute("COMMIT")
+            except BaseException:
+                if c.in_transaction:
+                    c.execute("ROLLBACK")
+                raise
+        return True, r
 
     def continuaciones(self, job_id: str) -> int:
         """Cuántas continuaciones lleva la cadena que termina en `job_id`."""

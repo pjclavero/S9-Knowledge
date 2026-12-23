@@ -11,6 +11,7 @@ y confirmaciones de baja. Invariantes:
 """
 from __future__ import annotations
 
+import json
 import os
 import random
 import time
@@ -221,7 +222,10 @@ def test_recorrido_aleatorio_lo_publicado_coincide_con_el_disco(tmp_path, semill
             if clave in sin_comprobar:
                 continue
             assert e is not None and not e.get("retirado"), (b, ruta)
-            assert (e["hash"], e["revision"], e["ruta"]) == (f["source_hash"], f["revision"], ruta), (b, ruta, e, f)
+            assert (e.get("hash"), e.get("revision"), e.get("ruta")) == (f["source_hash"], f["revision"], ruta), \
+                (b, ruta, e, {k: f[k] for k in ("document_id", "estado", "revision", "source_hash")},
+                 [(t["estado"], t["revision"], json.loads(t["incidencias_json"])[-1:]) for t in cola.trabajos()
+                  if t["document_id"] == f["document_id"]])
     recursos.reiniciar_proceso()
 
 
