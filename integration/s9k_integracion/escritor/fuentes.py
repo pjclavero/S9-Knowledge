@@ -3,8 +3,7 @@
 
 Retirar no borra ni deshace nada: el documento, sus fragmentos y sus citas quedan `retirada`, dejan de verse y de
 sostener afirmaciones. Un elemento que también citan otras fuentes se ve solo con una cita visible de ellas. Todo lo
-decidido por personas sigue registrado, así que reponer la fuente (o volver a ingerirla, en otra ejecución) lo deja
-como estaba. Un trabajo que ya había publicado parte cuando se retiró no la despierta: iría contra esa decisión.
+decidido por personas sigue registrado, así que reponer la fuente lo deja como estaba.
 """
 from __future__ import annotations
 
@@ -12,9 +11,12 @@ import json
 from pathlib import PurePosixPath
 from typing import Any, Iterable
 
+from s9k_contrato.comun import AmbitoRef, NivelAmbito, NivelVisibilidad as N, combinar_restrictivo
+from s9k_contrato.ids import ambito_raiz
+
 from . import modelo as M
-from .contexto import Contexto, NoAplicable, volcar
-from .estado import Borrador
+from .contexto import Contexto, NoAplicable, ambito_ref, volcar
+from .estado import Borrador, Registro
 from .identidad import dicha_por, orden_apoyo, proyeccion_evento
 from .lectura import sostenida
 from .resolucion import RETIRADA
@@ -67,14 +69,17 @@ def retirar(cx: Contexto, documento_id: str, autor: str, motivo: str) -> None:
             b.cambiar(M.PROPUESTA, r["id"], estado="descartada")
 
 
-def reponer_por_ingesta(cx: Contexto, documentos: Iterable[str], run_id: str) -> None:
-    for i in sorted(set(documentos)):
+def reponer_por_ingesta(cx: Contexto, revisiones: Iterable[tuple[str, int]]) -> None:
+    """Solo una versión POSTERIOR del documento despierta lo que una persona retiró. La misma o una anterior no, venga en
+    la misma ejecución o en otra (la continuación de un trabajo): se rechaza el lote entero. Si el documento vuelve sin
+    cambios, lo repone una persona (`reponer`)."""
+    for i, revision in sorted(set(revisiones)):
         d = cx.b.nodo(M.DOCUMENTO, i)
         if d is None or d["estado"] != RETIRADA:
             continue
-        if any(json.loads(x["contenido"])["run_id"] == run_id for x in cx.b.buscar(M.LOTE, "documentos", [i])):
-            raise NoAplicable(CODIGO_RETIRADA, "la fuente se retiró mientras se ingería: no se publica lo que faltaba", i)
-        reponer(cx, i, "ingesta", "el documento volvió a su origen y se ha ingerido de nuevo")
+        if revision <= (d.get("ultima_revision") or d["revision"]):
+            raise NoAplicable(CODIGO_RETIRADA, "una persona retiró esta fuente: reponla antes de seguir ingiriéndola", i)
+        reponer(cx, i, "ingesta", "ha llegado una versión nueva del documento")
 
 
 def reponer(cx: Contexto, documento_id: str, autor: str, motivo: str) -> None:
@@ -111,8 +116,22 @@ def cambiar_ruta(cx: Contexto, documento_id: str, ruta: str) -> None:
         cx.b.cambiar(M.DOCUMENTO, documento_id, ruta=p.as_posix())
 
 
+def ambito_y_nivel(b: Borrador, documento_id: str) -> tuple[AmbitoRef, N]:
+    d = b.nodo(M.DOCUMENTO, documento_id)
+    if d is None:
+        raiz = ambito_raiz(b.vault_id)
+        return ambito_ref(b, raiz) or AmbitoRef(ambito_id=raiz, nivel=NivelAmbito.boveda, cadena=[]), N.pendiente_clasificacion
+    return ambito_ref(b, d["ambito_id"]), _nivel_vigente(d)  # type: ignore[return-value]
+
+
+def _nivel_vigente(d: Registro) -> N:
+    """Con una versión más reservada aparte, a la espera de que alguien la clasifique, el de esa versión."""
+    return combinar_restrictivo(N(d["nivel"]), *([N(d["ultimo_nivel"])] if d.get("ultimo_nivel") else []))
+
+
 def publicados(b: Borrador) -> list[dict[str, Any]]:
-    """Documentos con su fuente sin retirar: id, ruta y hash de la última versión ingerida."""
-    ultimas = [(d["id"], json.loads(d["ultima_version"]) if d.get("ultima_version") else d)
+    """Documentos con su fuente sin retirar: id, ruta y hash de la última versión ingerida, y su ámbito y nivel vigentes."""
+    ultimas = [(d, json.loads(d["ultima_version"]) if d.get("ultima_version") else d)
                for d in b.listar(M.DOCUMENTO) if d["estado"] == "vigente"]
-    return [{"document_id": i, "vault_path": u["ruta"], "source_hash": u["source_hash"]} for i, u in ultimas if u.get("ruta")]
+    return [{"document_id": d["id"], "vault_path": u["ruta"], "source_hash": u["source_hash"], "ambito_id": d["ambito_id"],
+             "nivel": _nivel_vigente(d).value} for d, u in ultimas if u.get("ruta")]

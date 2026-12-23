@@ -90,6 +90,9 @@ class DocumentoPublicado:
     document_id: str
     vault_path: str
     source_hash: str
+    #: Ámbito y nivel vigentes: los publicados, no los que tuviera al ingerirse. `ambito_y_nivel` da la cadena completa.
+    ambito_id: str | None = None
+    nivel: str | None = None
 
 
 class LectorPublicado(Protocol):
