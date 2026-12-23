@@ -133,7 +133,8 @@ def _con_contexto(chunk, previos):
 def test_documento_partido_y_reanudacion_validan_con_el_contexto_previo():
     """1.2.0 (A): los fragmentos de prior_context.previous_chunk_ids se pasan a validar_lote. Un documento
     partido en dos lotes, y la reanudación que solo reprocesa el último fragmento, tienen el contexto en el
-    lote anterior: sin pasarlo, el lote es inválido; con él, válido."""
+    lote anterior: sin pasarlo, cada fragmento queda pendiente del escritor (no publicable) y el
+    pendiente viaja con el resultado; con él, no queda ninguno."""
     _, chunks = _chunks(TEXTO.encode())
     primero, resto = chunks[:1], [_con_contexto(c, chunks[:1]) for c in chunks[1:]]
     por_id = {c.chunk_id: c for c in [*primero, *resto]}
@@ -141,9 +142,11 @@ def test_documento_partido_y_reanudacion_validan_con_el_contexto_previo():
                         providers=None, lookup=BusquedaCandidatos(), ambito=chunks[0].ambito)
     assert ejecutar(MotorDoble(), primero, ctx).valido
     sin = ejecutar(MotorDoble(), resto, ctx)
-    assert not sin.valido and {v.code for v in sin.violaciones} == {"AISLAMIENTO_AMBITO"}
-    assert ejecutar(MotorDoble(), resto, ctx, contexto_previo=por_id).valido
-    assert ejecutar(MotorDoble(), resto[-1:], ctx, contexto_previo=por_id).valido          # reanudación
+    assert {x.code for x in sin.pendientes} == {"CONTEXTO_NO_COMPROBABLE"} and len(sin.pendientes) == len(resto)
+    assert sin.pendientes_json()[0]["code"] == "CONTEXTO_NO_COMPROBABLE"
+    for r in (ejecutar(MotorDoble(), resto, ctx, contexto_previo=por_id),
+              ejecutar(MotorDoble(), resto[-1:], ctx, contexto_previo=por_id)):            # y la reanudación
+        assert r.valido and r.pendientes == []
 
 
 def test_un_lote_no_junta_fragmentos_con_cadenas_de_ambito_distintas():

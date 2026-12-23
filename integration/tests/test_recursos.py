@@ -220,6 +220,7 @@ def test_proceso_de_modelos_del_producto_procesa_con_un_solo_motor(tmp_path):
     from s9k_integracion.documentos import leer_fuente
     from s9k_integracion.fragmentacion import fragmentar
     from s9k_integracion.servicio_modelos import fabrica_producto
+    from s9k_contrato.fuente import PriorContext
     from s9k_integracion.trazas import Traza
 
     creados = {"n": 0}
@@ -252,6 +253,21 @@ def test_proceso_de_modelos_del_producto_procesa_con_un_solo_motor(tmp_path):
                   config_snapshot_id=snap, chunks=[ch.model_dump(mode="json") for ch in chunks])
         assert r["ok"], r
         assert r["resultado"]["batch"]["vault_id"] == "boveda-a"
+        assert r["resultado"]["pendientes_escritor"] == []
+    # Un fragmento con contexto previo de otro lote: sin él, el pendiente del escritor vuelve con el
+    # resultado (no se pierde); con contexto_previo, no queda ninguno.
+    otro = "Bruma es una ciudad del norte.".encode("utf-8")
+    previo = fragmentar(leer_fuente(otro, nombre="b.txt"), vault_id="boveda-a", vault_path="b.txt",
+                        source_hash=sha256_de(otro), document_revision=1, run_id=run,
+                        job_id=derive_id("job", "boveda-a", "b"), config_snapshot_id=snap)[0]
+    con_previo = chunks[-1].model_copy(update={"prior_context": PriorContext(previous_chunk_ids=[previo.chunk_id],
+                                                                             text=previo.text)})
+    pet = dict(boveda="boveda-a", run_id=run, job_id=derive_id("job", "boveda-a", "3"), config_snapshot_id=snap,
+               chunks=[con_previo.model_dump(mode="json")])
+    sin = pedir(s.direccion, "procesar", **pet)["resultado"]["pendientes_escritor"]
+    assert [x["code"] for x in sin] == ["CONTEXTO_NO_COMPROBABLE"]
+    con = pedir(s.direccion, "procesar", **pet, contexto_previo=[previo.model_dump(mode="json")])
+    assert con["resultado"]["pendientes_escritor"] == [] and con["resultado"]["violaciones"] == []
     assert creados["n"] == 1 and pedir(s.direccion, "estado")["cargas"] == 1
     h.join(10)
     assert c.estado()["reservas"] == []                     # se cerró por inactividad y liberó

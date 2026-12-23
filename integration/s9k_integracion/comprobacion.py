@@ -52,7 +52,7 @@ from s9k_contrato.fuente import SourceChunk
 from s9k_contrato.ids import ambito_raiz, config_id, derive_id, sha256_de
 from s9k_contrato.motor import EngineContext, EngineSettings, EntityCandidate, KnowledgeEngine
 from s9k_contrato.proveedores import ProviderConfig
-from s9k_contrato.validacion import validar_lote
+from s9k_contrato.validacion import PendienteEscritor, pendientes_del_escritor, validar_lote
 
 from .busqueda import BusquedaCandidatos
 from .documentos import leer_fuente
@@ -143,10 +143,16 @@ class ResultadoComprobacion:
     violaciones: list[Violacion]
     contabilidad: list[str]
     segundos: float
+    #: Lo que no invalida el lote pero impide publicar cada elemento hasta que el escritor (B06) lo
+    #: resuelva (`pendientes_del_escritor`). Viaja con el lote y sale en el informe: nunca se descarta.
+    pendientes: list[PendienteEscritor] = dataclasses.field(default_factory=list)
 
     @property
     def valido(self) -> bool:
         return not self.violaciones and not self.contabilidad
+
+    def pendientes_json(self) -> list[dict[str, Any]]:
+        return [x.model_dump(mode="json") for x in self.pendientes]
 
 
 def comprobar_contabilidad(batch: KnowledgeBatch, chunks: Sequence[SourceChunk]) -> list[str]:
@@ -209,6 +215,13 @@ def fragmentos_para_validar(batch: KnowledgeBatch, chunks: Sequence[SourceChunk]
     return {**{i: previos[i] for i in sorted(usados - set(propios)) if i in previos}, **propios}
 
 
+def _resumen_pendientes(resultados: list[dict[str, Any]]) -> dict[str, Any]:
+    """Recuento visible de los pendientes del escritor de todas las fases (por código y por elemento)."""
+    todos = [x for r in resultados for x in r.get("pendientes_escritor", [])]
+    return {"total": len(todos), "por_codigo": dict(Counter(x["code"] for x in todos)),
+            "elementos": sorted({x["elemento"] for x in todos})}
+
+
 def ejecutar(motor: KnowledgeEngine, chunks: Sequence[SourceChunk], contexto: EngineContext,
              analisis_precalculado: Any = None,
              contexto_previo: Mapping[str, SourceChunk] | None = None) -> ResultadoComprobacion:
@@ -221,8 +234,10 @@ def ejecutar(motor: KnowledgeEngine, chunks: Sequence[SourceChunk], contexto: En
     dur = time.monotonic() - t0
     if not isinstance(batch, KnowledgeBatch):
         batch = KnowledgeBatch.model_validate(batch)
-    viol = validar_lote(batch, fragmentos_para_validar(batch, chunks, contexto_previo))
-    return ResultadoComprobacion(batch, viol, comprobar_contabilidad(batch, chunks), dur)
+    vistos = fragmentos_para_validar(batch, chunks, contexto_previo)
+    viol = validar_lote(batch, vistos)
+    return ResultadoComprobacion(batch, viol, comprobar_contabilidad(batch, chunks), dur,
+                                 pendientes_del_escritor(batch, vistos))
 
 
 # ------------------------------------------------------------- observación
@@ -888,11 +903,14 @@ def _main(argv: list[str] | None = None) -> int:
             pre = almacen_llm.analisis(chunks, *_config_linguistica(motor)) if almacen_llm else None
             res = ejecutar(motor, chunks, ctx, analisis_precalculado=pre, contexto_previo=por_id)
             (salida / f"lote_fase{n}.json").write_text(res.batch.model_dump_json(indent=2), encoding="utf-8")
+            _escribir(salida / f"lote_fase{n}.pendientes_escritor.json",
+                      {"batch_id": res.batch.batch_id, "pendientes": res.pendientes_json()})
             rech = sum(1 for x in traza.llamadas[n0:] if x.estado == RECHAZADA_POR_PRESUPUESTO)
             resultados.append({"fase": n, "documentos": sorted({c.source_ref.vault_path for c in chunks}),
                                "outcome": res.batch.outcome.value, **estado_de_fase(res.batch, ids, rech),
                                "segundos": round(res.segundos, 3),
                                "violaciones": [v.model_dump(mode="json") for v in res.violaciones],
+                               "pendientes_escritor": res.pendientes_json(),
                                "contabilidad": res.contabilidad, "embudo": embudo(res.batch, obs, n)})
             if not res.valido:
                 codigo = 1
@@ -961,6 +979,7 @@ def _main(argv: list[str] | None = None) -> int:
                "llamadas_por_tarea": {k: {"enviadas": v["llamadas"], "rechazadas": v["rechazadas"]}
                                       for k, v in tiempos["por_tarea_ia"].items()},
                "entrada_fija_estimada": entrada_fija(obs, traza), "fases": resultados,
+               "pendientes_escritor": _resumen_pendientes(resultados),
                "punto_de_control": ({"reutilizadas": respuestas.aciertos, "guardadas": respuestas.guardadas,
                                      "repetidas": getattr(respuestas, "sobrescritas", 0)}
                                     if respuestas else None),
@@ -970,6 +989,7 @@ def _main(argv: list[str] | None = None) -> int:
         resumen["cierre_fase_llm"] = fases_mod.tras_fase_llm(a, estado_trabajo, traza, llm_al_inicio)
     _escribir(salida / "resumen.json", resumen)
     print(json.dumps({"codigo_salida": codigo, "estado_trabajo": estado_trabajo, "presupuesto": resumen["presupuesto"],
+                      "pendientes_escritor": resumen["pendientes_escritor"]["total"],
                       "fases": [{k: r.get(k) for k in ("fase", "outcome", "estado_trabajo", "segundos", "contabilidad",
                                                        "defectos_del_motor")}
                                 | {"validado": r["embudo"]["validado"] if "embudo" in r else None} for r in resultados],

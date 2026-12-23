@@ -164,7 +164,8 @@ def fabrica_producto(cargar_proveedores: Callable[[], Any], motor: str = "s9k_en
             cands, priv = candidatos_de_lote(res.batch, {c.chunk_id: c for c in chunks}, True)
             modelos["lookup"].registrar(p["boveda"], cands, priv)
             return {"batch": res.batch.model_dump(mode="json"), "contabilidad": res.contabilidad,
-                    "violaciones": [v.model_dump(mode="json") for v in res.violaciones], "segundos": res.segundos}
+                    "violaciones": [v.model_dump(mode="json") for v in res.violaciones],
+                    "pendientes_escritor": res.pendientes_json(), "segundos": res.segundos}
 
         return m, {"procesar": procesar}
     return fabrica
