@@ -9,6 +9,20 @@
       "title": "AccesoBoveda",
       "type": "string"
     },
+    "NivelAmbito": {
+      "description": "Nivel de un ámbito de conocimiento. Todos opcionales salvo la bóveda.",
+      "enum": [
+        "boveda",
+        "mundo",
+        "sistema",
+        "obra",
+        "ambientacion",
+        "campana",
+        "partida"
+      ],
+      "title": "NivelAmbito",
+      "type": "string"
+    },
     "Permiso": {
       "enum": [
         "ver_referencia",
@@ -85,6 +99,14 @@
       },
       "title": "Cadena Ambitos",
       "type": "array"
+    },
+    "niveles_ambito": {
+      "additionalProperties": {
+        "$ref": "#/$defs/NivelAmbito"
+      },
+      "description": "Nivel de cada ámbito de cadena() (la raíz puede omitirse: es la bóveda). Se contrasta la cadena con ellos y con el nivel que el escritor conoce de cada elemento: una cadena con hermanas se rechaza (M3).",
+      "title": "Niveles Ambito",
+      "type": "object"
     },
     "permisos_por_ambito": {
       "additionalProperties": {

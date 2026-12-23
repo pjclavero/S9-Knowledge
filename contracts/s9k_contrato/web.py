@@ -27,7 +27,7 @@ from .comun import (
 )
 from .conocimiento import AliasKind, AttributionKind, Modality, Polarity
 from .ejecucion import JobProgress, JobState
-from .ids import prefijo_de, vault_de
+from .ids import ambito_raiz, prefijo_de, vault_de
 from .publicacion import Concesion, PublishedState, TipoBeneficiario
 
 
@@ -248,6 +248,10 @@ class ContextoLector(Modelo):
     pertenencias: list[ObjId] = Field(default_factory=list, description="Campañas y partidas a las que pertenece.")
     ambito_activo_id: ObjId | None = None
     cadena_ambitos: list[ObjId] = Field(default_factory=list, description="Ancestros del ámbito activo desde la raíz.")
+    niveles_ambito: dict[str, NivelAmbito] = Field(
+        default_factory=dict, description="Nivel de cada ámbito de cadena() (la raíz puede omitirse: es la "
+                                          "bóveda). Se contrasta la cadena con ellos y con el nivel que el escritor "
+                                          "conoce de cada elemento: una cadena con hermanas se rechaza (M3).")
     personaje_activo_id: ObjId | None = None
     topes: dict[str, TopeSesion] = Field(default_factory=dict, description="MÁXIMO AUTORIZADO por eje de sesiones "
                                          "(id de ámbito); lo fija el servidor, nunca el cliente.")
@@ -269,12 +273,43 @@ class ContextoLector(Modelo):
         if any(prefijo_de(i) != "amb" for i in [*self.cadena_ambitos, *self.pertenencias, *self.topes,
                                                 *self.sesion_pedida, *self.permisos_por_ambito, *([self.ambito_activo_id] if self.ambito_activo_id else [])]):
             raise ValueError("ámbitos, pertenencias, topes y permisos se indexan por id de ámbito (amb)")
+        self._cadena_coherente()
         if any(v < 0 for v in self.sesion_pedida.values()):
             raise ValueError("la sesión pedida es un orden de sesión (>= 0)")
         if self.usuario_id is None and (self.acceso_boveda == AccesoBoveda.miembro or self.pertenencias
                                         or self.personaje_activo_id or any(self.permisos_por_ambito.values())):
             raise ValueError("un lector anónimo no es miembro, no pertenece, no encarna personajes ni tiene permisos")
         return self
+
+    def _cadena_coherente(self) -> None:
+        """M3: la cadena empieza en la raíz de la bóveda, no repite ámbitos y, desde el primer ámbito
+        particular, solo admite una campaña y después una partida: dos partidas (o dos campañas) en la
+        cadena son hermanas o primas, nunca ancestros."""
+        cadena = self.cadena()
+        if not cadena:
+            if self.cadena_ambitos:
+                raise ValueError("cadena_ambitos sin ámbito activo")
+            return
+        if cadena[0] != ambito_raiz(self.vault_id):
+            raise ValueError("la cadena de ámbitos empieza en la raíz de la bóveda")
+        if len(set(cadena)) != len(cadena):
+            raise ValueError("la cadena de ámbitos repite un ámbito")
+        faltan = [a for a in cadena[1:] if a not in self.niveles_ambito]
+        if faltan:
+            raise ValueError(f"falta el nivel de los ámbitos de la cadena: {faltan}")
+        niveles = [self.nivel_de(a) for a in cadena]
+        if niveles[0] != NivelAmbito.boveda or NivelAmbito.boveda in niveles[1:]:
+            raise ValueError("solo la raíz es de nivel bóveda")
+        particulares = [n for n in niveles if n in AMBITOS_PARTICULARES]
+        primero = next((i for i, n in enumerate(niveles) if n in AMBITOS_PARTICULARES), len(niveles))
+        if any(n not in AMBITOS_PARTICULARES for n in niveles[primero:]) or particulares not in (
+                [], [NivelAmbito.campana], [NivelAmbito.partida], [NivelAmbito.campana, NivelAmbito.partida]):
+            raise ValueError("CADENA_CON_HERMANAS: la cadena admite como mucho una campaña y después una partida")
+
+    def nivel_de(self, ambito_id: str) -> NivelAmbito | None:
+        if ambito_id == ambito_raiz(self.vault_id):
+            return self.niveles_ambito.get(ambito_id, NivelAmbito.boveda)
+        return self.niveles_ambito.get(ambito_id)
 
     def cadena(self) -> list[str]:
         """Cadena del lector desde la raíz hasta el ámbito activo (incluido)."""
@@ -350,8 +385,31 @@ def _concesion_valida(c: Concesion, e: EstadoElemento, ctx: ContextoLector, cade
     return tope.estado == "valor" and tope.valor >= c.desde_sesion_orden  # type: ignore[operator]
 
 
+#: Permisos que abren contenido (administrar nunca lo abre; clasificar solo abre la cuarentena).
+PERMISOS_DE_CONTENIDO = frozenset({Permiso.ver_referencia, Permiso.dirigir, Permiso.ver_secreto, Permiso.ver_futuro})
+#: Niveles que solo se ven por concesión: ningún permiso los abre.
+NIVELES_SOLO_POR_CONCESION = frozenset({NivelVisibilidad.grupo, NivelVisibilidad.personaje, NivelVisibilidad.usuario})
+
+
+def _por_nivel(nivel: NivelVisibilidad, permisos: set[Permiso], ctx: ContextoLector, hasta: list[str]) -> bool:
+    N = NivelVisibilidad
+    return {
+        N.general: True,
+        N.referencia: Permiso.ver_referencia in permisos,
+        N.campana: any(a in ctx.pertenencias for a in hasta),
+        N.partida: any(a in ctx.pertenencias for a in hasta),
+        N.director: Permiso.dirigir in permisos,
+        N.secreto: {Permiso.dirigir, Permiso.ver_secreto} <= permisos,
+        N.futuro: {Permiso.dirigir, Permiso.ver_futuro} <= permisos,
+    }.get(nivel, False)                                          # grupo, personaje, usuario: solo por concesión
+
+
 def decidir_visibilidad(estado: EstadoElemento, ctx: ContextoLector) -> DecisionVisibilidad:
-    """Decisión pura y única. Orden: denegado; bóveda; ámbito; cuarentena; nivel; revelación."""
+    """Decisión pura y única. Orden: denegado; bóveda; ámbito; cuarentena; nivel; revelación.
+
+    Con personaje activo NO se aplica ningún permiso del usuario, tampoco `ver_referencia` (N4, decisión
+    del organizador): la proyección es exactamente la del personaje (pertenencias y sus concesiones).
+    """
     N = NivelVisibilidad
     nivel = estado.nivel or N.pendiente_clasificacion
     if nivel == N.denegado:
@@ -361,6 +419,8 @@ def decidir_visibilidad(estado: EstadoElemento, ctx: ContextoLector) -> Decision
     cadena = ctx.cadena()
     if estado.ambito_id not in cadena:
         return _no("ambito_fuera_de_la_cadena")                  # partida hermana u otro ámbito
+    if estado.nivel_ambito is not None and ctx.nivel_de(estado.ambito_id) != estado.nivel_ambito:
+        return _no("nivel_de_ambito_incoherente")                # M3: la cadena del lector no cuadra con el escritor
     hasta = cadena[: cadena.index(estado.ambito_id) + 1]         # el ámbito del elemento y sus ancestros
     permisos: set[Permiso] = set().union(*(ctx.permisos_por_ambito.get(a, set()) for a in hasta))
     if ctx.personaje_activo_id is not None:
@@ -372,24 +432,23 @@ def decidir_visibilidad(estado: EstadoElemento, ctx: ContextoLector) -> Decision
     if nivel == N.pendiente_clasificacion:
         if Permiso.clasificar not in permisos or publico:
             return _no("pendiente_clasificacion")
-        # M7: quien clasifica una mezcla de niveles incomparables debe poder ver cada parte.
-        for n in estado.niveles_origen or ():
-            if not decidir_visibilidad(estado.model_copy(update={"nivel": n, "niveles_origen": None}), ctx).visible:
-                return _no("clasificar_sin_ver_un_nivel_de_origen")
+        # M7: sin niveles de origen conocidos, solo clasifica quien tiene TODOS los permisos de contenido
+        # (olvidarlos cierra, no abre). N3: con ellos, se exige ver cada nivel que depende de permisos o de
+        # pertenencia; los que solo se abren por concesión (grupo, personaje, usuario) no se exigen, para que
+        # siempre exista un rol capaz de clasificar.
+        origen = estado.niveles_origen
+        if origen is None or any(n in (N.pendiente_clasificacion, N.denegado) for n in origen):
+            if not PERMISOS_DE_CONTENIDO <= permisos:
+                return _no("clasificar_sin_todos_los_permisos")
+        else:
+            for n in origen:
+                if n not in NIVELES_SOLO_POR_CONCESION and not _por_nivel(n, permisos, ctx, hasta):
+                    return _no("clasificar_sin_ver_un_nivel_de_origen")
         return DecisionVisibilidad(visible=True, motivo="clasificar")
     if publico:                                                  # anónimo o bóveda pública: nada más
         return DecisionVisibilidad(visible=True, motivo="publico") if nivel in (N.general, N.referencia) \
             else _no("boveda_publica_limitada")
-    por_nivel = {
-        N.general: True,
-        N.referencia: Permiso.ver_referencia in permisos,
-        N.campana: any(a in ctx.pertenencias for a in hasta),
-        N.partida: any(a in ctx.pertenencias for a in hasta),
-        N.director: Permiso.dirigir in permisos,
-        N.secreto: {Permiso.dirigir, Permiso.ver_secreto} <= permisos,
-        N.futuro: {Permiso.dirigir, Permiso.ver_futuro} <= permisos,
-    }.get(nivel, False)                                          # grupo, personaje, usuario: solo por concesión
-    if por_nivel:
+    if _por_nivel(nivel, permisos, ctx, hasta):
         return DecisionVisibilidad(visible=True, motivo=f"nivel_{nivel.value}")
     validas = [c for c in estado.concesiones if _concesion_valida(c, estado, ctx, cadena)]
     if validas:
@@ -407,16 +466,43 @@ class ApoyoEvidencia(Modelo):
     sustenta: bool
 
 
+#: Campos de id que NO son elementos de conocimiento (no tienen EstadoElemento): la sesión de un
+#: `TemporalValue` es catálogo y su visibilidad la rige el tope de sesión. Todo otro campo `*_id` que
+#: aparezca en lo que arrastra una afirmación es un referido.
+CAMPOS_ID_NO_ELEMENTO = frozenset({"session_id"})
+
+
+def _ids_anidados(valor: object) -> set[str]:
+    """Recorre modelos y listas anidados (calificadores, valores tipados, tiempos dentro de tiempos)
+    y recoge todo campo `*_id` / `*_ids`: un campo de id nuevo queda cubierto sin tocar esta función."""
+    if valor is None:
+        return set()
+    if isinstance(valor, (list, tuple, set, frozenset)):
+        return set().union(*(_ids_anidados(v) for v in valor))
+    campos = getattr(type(valor), "model_fields", None)
+    if campos is None:
+        return set()
+    ids: set[str] = set()
+    for nombre in campos:
+        v = getattr(valor, nombre, None)
+        if nombre in CAMPOS_ID_NO_ELEMENTO:
+            continue
+        if nombre.endswith("_id") and isinstance(v, str):
+            ids.add(v)
+        elif nombre.endswith("_ids") and isinstance(v, (list, tuple)):
+            ids |= {x for x in v if isinstance(x, str)}
+        else:
+            ids |= _ids_anidados(v)
+    return ids
+
+
 def ids_referidos(attribution: object | None = None, qualifiers: Iterable[Calificador] = (),
-                  *tiempos: TemporalValue | None) -> list[str]:
-    """Ids que una afirmación arrastra además de sujeto y objeto (M5): hablante, entidades de los
-    calificadores y, en cada tiempo (del mundo, vigencia), `period_entity_id` y `relative_to_id`."""
-    ids = {getattr(attribution, "speaker_entity_id", None)}
-    ids |= {q.entity_id for q in qualifiers}
-    for t in tiempos:
-        if t is not None:
-            ids |= {t.period_entity_id, t.relative_to_id}
-    return sorted(i for i in ids if i is not None)
+                  *tiempos: TemporalValue | None, object_value: TypedValue | None = None) -> list[str]:
+    """Ids que una afirmación arrastra además de sujeto y objeto (M5): hablante, calificadores (entidad
+    y valor, con su tiempo), valor del objeto (con su tiempo) y cada tiempo (del mundo, vigencia), con
+    todo lo anidado: `period_entity_id`, `relative_to_id` y cualquier otro campo de id."""
+    ids = _ids_anidados(attribution) | _ids_anidados(list(qualifiers)) | _ids_anidados(list(tiempos))
+    return sorted(ids | _ids_anidados(object_value))
 
 
 def mostrar_afirmacion(afirmacion: EstadoElemento, sujeto: EstadoElemento, objeto: EstadoElemento | None,
