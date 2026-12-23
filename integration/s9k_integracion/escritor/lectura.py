@@ -156,6 +156,14 @@ def estado_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> str:
 
 
 def visible(b: Borrador, etiqueta: str, ident: str, ctx: ContextoLector) -> bool:
+    """¿Se le devuelve ese registro a este lector? Una entidad, solo si ve además alguno de sus nombres: sin él, el
+    registro solo le diría que otra fuente u otra partida habla de algo que no conoce."""
+    return _alcanza(b, etiqueta, ident, ctx) and (
+        etiqueta != M.ENTIDAD or any(_alcanza(b, M.NOMBRE, n["id"], ctx) for n in b.buscar(M.NOMBRE, "titular_id", [ident])))
+
+
+def _alcanza(b: Borrador, etiqueta: str, ident: str, ctx: ContextoLector) -> bool:
+    """Sin mirar si la entidad tiene nombre: para no quitarle a nadie lo que dicen SUS fuentes de una que ya no lo tiene."""
     r = b.nodo(etiqueta, ident)
     if r is None or r["estado"] not in ("vigente", "reemplazada"):
         return False
@@ -190,7 +198,7 @@ def eventos_para(b: Borrador, entidad_id: str, ctx: ContextoLector) -> list[Regi
     """El evento y los datos (lugar, fecha) que otras fuentes añadieron, cada uno con su clasificación y sin lo que
     remita a algo que este lector no ve."""
     def ve(i: str) -> bool:
-        return ver_afirmacion(b, i, ctx).visible if b.nodo(M.AFIRMACION, i) is not None else visible(b, M.ENTIDAD, i, ctx)
+        return ver_afirmacion(b, i, ctx).visible if b.nodo(M.AFIRMACION, i) is not None else _alcanza(b, M.ENTIDAD, i, ctx)
     return [{**r, "evidencias": evidencias_para(b, r, ctx)} for r in b.buscar(M.EVENTO, "entidad_id", [entidad_id])
             if visible(b, M.EVENTO, r["id"], ctx) and all(ve(i) for i in r["referidos"])]
 
@@ -242,7 +250,7 @@ def participantes_para(b: Borrador, evento_id: str, ctx: ContextoLector) -> list
     res: dict[tuple[str, str, str], Registro] = {}
     for p in b.buscar(M.PARTICIPACION, "evento_id", [evento_id]):
         citas, que = evidencias_para(b, p, ctx), afirmacion_para(b, p["afirmacion_id"], ctx)
-        if not citas or que is None or not visible(b, M.ENTIDAD, p["entidad_id"], ctx):
+        if not citas or que is None or not _alcanza(b, M.ENTIDAD, p["entidad_id"], ctx):
             continue
         clave = (p["entidad_id"], p["rol_codigo"], que)
         previas = res[clave]["evidencias"] if clave in res else []
