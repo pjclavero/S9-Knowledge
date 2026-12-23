@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from importlib import metadata
 from typing import Sequence
 
-from s9k_contrato.comun import combinar_restrictivo, Etiqueta, Issue, ModelRef, PrivacyClass, Severidad, Usage
+from s9k_contrato.comun import combinar_restrictivo, comparar_restriccion, Etiqueta, Issue, ModelRef, PrivacyClass, Severidad, Usage
 from s9k_contrato.conocimiento import (
     Alias, AliasKind, Attribution, BatchMetrics, BatchOutcome, Claim, ClaimStatus, Contradiction,
     ContradictionKind, DecidedBy, Decision, Entity, EngineInfo, Event, Evidence, IdentityOperation,
@@ -30,10 +30,10 @@ from s9k_contrato.conocimiento import (
     es_publicable, Modality, AttributionKind)
 from s9k_contrato.fuente import SourceChunk
 from s9k_contrato.ids import derive_id, vault_de
-from s9k_contrato.errores import CodigoError
+from s9k_contrato.errores import CodigoError, ContratoInvalido, violacion
 from s9k_contrato.motor import AlcanceConsulta, EngineContext, EntityCandidate, EntityProfile, comprobar_entrada
 from s9k_contrato.publicacion import clave_logica_afirmacion
-from s9k_contrato.validacion import validar_lote
+from s9k_contrato.validacion import pendientes_del_escritor, validar_lote
 from s9k_contrato.version import CONTRACT_VERSION
 
 from . import analisis as an_mod
@@ -386,6 +386,7 @@ class MotorIntegrado:
         válido queda pendiente (`stanza_no_disponible`), nunca procesado."""
         # Contrato 1.2.0 (§5.4): fragmentos de otra bóveda o de otro ámbito se rechazan (sin partición silenciosa).
         comprobar_entrada(list(chunks), context)
+        comprobar_contexto_de_entrada(list(chunks), context)
         pre, motivo = None, ""
         if analisis_precalculado is not None:
             try:
@@ -2001,6 +2002,11 @@ class _Ejecucion:
         datos, retirados = poner_en_cuarentena(datos, self.por_id, list(self.issues.values()))
         for code, ident in retirados:
             self.incidencia("cuarentena_" + code.value.lower(), Severidad.aviso, detalle=ident)
+        # Avisos del contrato (pendientes_del_escritor): no invalidan el lote ni lo pierden; viajan con
+        # él como incidencias visibles para que el escritor los resuelva antes de publicar.
+        for pend in pendientes_del_escritor(KnowledgeBatch(**datos, issues=list(self.issues.values())), self.por_id):
+            self.incidencia("pendiente_" + pend.code.value.lower(), Severidad.aviso,
+                            detalle=f"{pend.elemento}: {pend.motivo_es}")
         lote = KnowledgeBatch(**datos, issues=list(self.issues.values()))
         violaciones = validar_lote(lote, self.por_id)
         if violaciones:
@@ -2022,6 +2028,36 @@ class _Ejecucion:
                 raise RuntimeError("lote inválido incluso sin aceptaciones: " +
                                    "; ".join(f"{v.code}@{v.path}: {v.message_es}" for v in restantes))
         return lote
+
+
+def comprobar_contexto_de_entrada(chunks: Sequence[SourceChunk], context: EngineContext) -> None:
+    """Contrato 1.2.0 (§5.2-§5.3): lo que la entrada trae mal y el lote heredaría como violación se
+    rechaza ANTES de procesar (ContratoInvalido), no después perdiendo el trabajo: un fragmento con
+    la cadena de ámbitos distinta de la del contexto, o con un `prior_context` cuyo fragmento previo
+    (presente en la entrada) es más restrictivo que él. El motor no usa el texto del contexto previo;
+    lo que no se puede comprobar aquí (previo de otro lote) no es un error: viaja como pendiente."""
+    from s9k_contrato.validacion import _ambito_de, _nivel_contexto, _nivel_de
+    v = []
+    amb = context.ambito
+    for c in chunks:
+        suyo = getattr(c, "ambito", None)
+        if amb is not None and suyo is not None and (list(suyo.cadena) != list(amb.cadena) or suyo.nivel != amb.nivel):
+            v.append(violacion(CodigoError.AISLAMIENTO_AMBITO, f"chunks[{c.chunk_id}].ambito",
+                               "la cadena del fragmento no es la del contexto"))
+    por_id = {c.chunk_id: c for c in chunks}
+    cadena = {amb.ambito_id, *amb.cadena} if amb is not None else {None}
+    for c in chunks:
+        for pid in (c.prior_context.previous_chunk_ids if c.prior_context else []):
+            prev = por_id.get(pid)
+            if prev is None:
+                continue
+            if _ambito_de(prev) is not None and _ambito_de(prev) not in cadena:
+                v.append(violacion(CodigoError.AISLAMIENTO_AMBITO, f"chunks[{c.chunk_id}].prior_context", pid))
+            if getattr(prev, "visibilidad_documental", None) is not None and \
+                    comparar_restriccion(_nivel_contexto(prev), _nivel_de(c)) not in ("menor", "igual"):
+                v.append(violacion(CodigoError.VISIBILIDAD_AMPLIADA, f"chunks[{c.chunk_id}].prior_context", pid))
+    if v:
+        raise ContratoInvalido(v)
 
 
 def colocar_tiempo(clase: str, t) -> dict:
