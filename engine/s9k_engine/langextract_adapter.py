@@ -489,4 +489,7 @@ def atributo_lista(ex: lx.data.Extraction, clave: str) -> list[str]:
         return []
     if isinstance(v, str):
         v = [x for x in v.split(";")]
-    return [str(x).strip() for x in v if str(x).strip()]
+    elif not isinstance(v, (list, tuple)):
+        v = [v]
+    # A1: un elemento que no es texto (null, número, objeto, lista anidada) no es un nombre.
+    return [x.strip() for x in v if isinstance(x, str) and x.strip()]

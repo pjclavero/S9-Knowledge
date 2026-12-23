@@ -194,9 +194,17 @@ class Resolucion:
     motivo: str = ""
 
 
+#: A3 (revisión independiente): categorías cerradas del reconocimiento de entidades (las de `tipo_ner`). Solo dos
+#: categorías distintas de este conjunto son incompatibles; un tipo abierto del modelo («caballero», «ciudad»)
+#: no veta una identidad confirmada por el verificador.
+CATEGORIAS_NER = frozenset({"persona", "lugar", "instalacion", "organizacion", "colectivo", "objeto", "acontecimiento",
+                            "obra", "norma", "lengua"})
+
+
 def tipos_compatibles(a: Etiqueta | None, b: Etiqueta | None) -> bool:
-    return a is None or b is None or a.code == b.code or "otra_entidad" in (a.code, b.code) \
-        or "sin_clasificar" in (a.code, b.code)
+    if a is None or b is None or a.code == b.code:
+        return True
+    return not (a.code in CATEGORIAS_NER and b.code in CATEGORIAS_NER)
 
 
 def decidir(grupos: list[Grupo], tipos: dict[str, Etiqueta | None],

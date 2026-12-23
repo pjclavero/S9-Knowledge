@@ -59,8 +59,15 @@ _REINTENTABLES = {MotivoFallo.respuesta_truncada, MotivoFallo.error_proveedor, M
 _LISTAS_ADMITIDAS = frozenset({"part", "participantes"})
 #: Sujetos u objetos en lista de una afirmación o regla: un hecho por combinación, hasta este tope.
 MAX_COMBINACIONES_LISTA = 12
+#: B02.4 (revisión independiente, A1): errores de forma de UN elemento de la respuesta del modelo (tipo,
+#: lista, fecha o atribución imposibles que el contrato rechaza). Se aíslan por elemento: el elemento se
+#: descarta con su incidencia y el resto del fragmento y del lote sigue; nunca se pierde un lote entero.
+_ERRORES_DE_ELEMENTO = (ValueError, TypeError, AttributeError, KeyError, IndexError)
 
 _MENSAJES = {
+    "elemento_malformado": "Un elemento de la respuesta del modelo no se pudo interpretar (forma o valores que el "
+                           "contrato rechaza): se descarta solo ese elemento",
+    "elemento_invalido_retirado": "Un objeto del lote violaba el contrato: se retira solo ese objeto",
     "elementos_descartados": "Elementos que el motor no emite (motivo y número); no se pierden en silencio",
     "lista_en_campo_unico": "El modelo devolvió varios valores en un campo de valor único: el campo no se usa",
     "lista_demasiado_larga": "Demasiadas combinaciones de sujetos y objetos en lista: el hecho no se emite",
@@ -144,6 +151,10 @@ _TEXTO_ESTADO = {"sustenta": "La evidencia sostiene la proposición completa (ve
                  "no_sustenta": "La evidencia no sostiene la proposición."}
 
 
+_SIN_DECIDIR = _decision(ClaimStatus.candidato, "no_comprobado", "Sin verificación de soporte: queda como candidato.",
+                         None, None, False)
+
+
 def _por_veredicto(v: str | None, modelo: str | None, bloqueo: str | None = None) -> Decision:
     if bloqueo:
         return _decision(ClaimStatus.candidato, bloqueo, f"No publicable: {bloqueo.replace('_', ' ')}.", None, None, False)
@@ -166,17 +177,30 @@ COPULAS = frozenset({"es", "era", "fue", "son", "eran", "fueron", "ser", "sera",
 COPULAS_SER = frozenset({"es", "era", "fue", "son", "eran", "fueron", "ser", "sera", "seria", "sido", "ha_sido",
                          "habia_sido", "is", "was", "are", "were", "be", "est", "etait", "fut", "sont", "etre"})
 PREDICADO_SER = Etiqueta(code="ser", label_es="ser", is_new=True)
-_ALIAS_PRED = re.compile(r"(^|_)(conocid[oa]s?|llamad[oa]s?|apodad[oa]s?|alias|apodo|sobrenombre|"
-                         r"denominad[oa]s?|nombrad[oa]s?|apellidad[oa]s?|tambien_dicho)(_|$)")
-_DENOMINACION = re.compile(r"^(?:(?:conocid|llamad|apodad|denominad|nombrad|apellidad)[oa]s?|alias)\s+(?:como\s+)?",
+#: A2 (revisión independiente): solo un predicado de denominación COMPLETO es un alias («conocido como»,
+#: «también llamado», «apodado», «alias»). «nombrado» (nombramiento: «fue nombrado capitán de…») no lo es, y
+#: un predicado que solo contiene la palabra («llamado a filas», «nombrado gobernador») tampoco.
+_ALIAS_PRED = re.compile(r"^(?:(?:tambien|fue|era|es|eran|fueron|son|mas|asimismo)_)*"
+                         r"(?:conocid[oa]s?|llamad[oa]s?|apodad[oa]s?|denominad[oa]s?|apellidad[oa]s?|"
+                         r"alias|apodo|sobrenombre|dich[oa]s?)"
+                         r"(?:_(?:como|tambien|asimismo|por_el_nombre_de|con_el_nombre_de))?$")
+_DENOMINACION = re.compile(r"^(?:(?:conocid|llamad|apodad|denominad|apellidad)[oa]s?|alias)\s+(?:como\s+)?",
                            re.IGNORECASE)
 _COORD = re.compile(r"\s*[,;]\s*|\s+(?:y|e|o|u|ni|and|or|et|ou)\s+")
 _VERBALES = frozenset({"VERB", "AUX"})
 
 
-def es_predicado_alias(texto: str | None) -> bool:
-    e = cl.slug(texto) if texto else None
-    return bool(e and _ALIAS_PRED.search(e))
+def es_predicado_alias(texto: str | None, extremos=()) -> bool:
+    """`extremos`: nombres de la afirmación que el tramo devuelto puede contener («conocido como X y Y»):
+    se quitan, con sus conjunciones, antes de exigir el predicado de denominación completo."""
+    if not texto:
+        return False
+    for x in sorted((x for x in extremos if x), key=len, reverse=True):
+        texto = texto.replace(x, " ")
+    e = cl.slug(texto)
+    if e:
+        e = "_".join(w for w in e.split("_") if w not in ("y", "e", "o", "u", "ni"))
+    return bool(e and _ALIAS_PRED.fullmatch(e))
 
 
 _ID_MENCION = re.compile(r"@(m\d+)\b")
@@ -512,6 +536,12 @@ class _Ejecucion:
         self.issues[iid] = Issue(issue_id=iid, code=code, severity=sev, message_es=msg, chunk_id=cid,
                                  document_id=chunk.document_id if chunk else None, retryable=retryable)
 
+    def malformado(self, chunk: SourceChunk | None, clase: str, error: Exception, descartes: Counter | None = None) -> None:
+        """A1: un elemento que no se puede interpretar se descarta solo, con incidencia y en el recuento."""
+        (descartes if descartes is not None else self.descartes)["elemento_malformado"] += 1
+        self.incidencia("elemento_malformado", Severidad.aviso, chunk,
+                        f"{clase}: {type(error).__name__}: {str(error).splitlines()[0][:100] if str(error) else ''}")
+
     def evidencia(self, chunk: SourceChunk, ini: int, fin: int) -> str:
         di, df = a_documento(chunk, ini, fin)
         eid = derive_id("evd", self.vault, chunk.chunk_id, str(di), str(df))
@@ -562,6 +592,7 @@ class _Ejecucion:
         pos = {c.chunk_id: i for i, c in enumerate(self.orden)}
         self.pendientes.sort(key=lambda c: pos.get(c, -1))
         descartes = Counter(self.descartes)
+        descartes_de = {k: Counter(v) for k, v in self.descartes_de.items()}
         lote = self.consolidar()
         if not self.no_verificados:
             return lote
@@ -573,6 +604,7 @@ class _Ejecucion:
             self.incidencia("verificacion_no_ejecutada", Severidad.error, self.por_id[cid], retryable=True)
         self.retirar(set(afectados))
         self.descartes = descartes
+        self.descartes_de = descartes_de
         self.solo_memoria = True
         return self.consolidar()
 
@@ -694,42 +726,22 @@ class _Ejecucion:
             self.fallar(ch, pe.fallo.value, "pasada ER" + (f": {pe.detalle}" if pe.detalle else ""),
                         pe.fallo in _REINTENTABLES)
             return None
-        pe.extracciones = self.normalizar_listas(ch, pe.extracciones)
-        hechos = [sustituir_ids(ex, ids) for ex in pe.extracciones
-                  if ex.extraction_class in ("afirmacion", "regla", "evento")]
+        descartes_e = Counter()
+        pe.extracciones = self.normalizar_listas(ch, pe.extracciones, descartes_e)
+        hechos = []
+        for ex in pe.extracciones:
+            if ex.extraction_class in ("afirmacion", "regla", "evento"):
+                try:
+                    hechos.append(sustituir_ids(ex, ids))
+                except _ERRORES_DE_ELEMENTO as e:
+                    self.malformado(ch, ex.extraction_class, e, descartes_e)
         pe.extracciones = [ex for ex in pe.extracciones if ex.extraction_class not in ("afirmacion", "regla", "evento")]
         asig_e, alias_ch = AsignadorApariciones(ch.text), []
-        descartes_e = Counter()
         for ex in pe.extracciones:
-            a = asig_e.anclar(ex.extraction_text, ex.char_interval.start_pos if ex.char_interval else None)
-            if not a.verificado:
-                descartes_e[f"anclaje_{a.estado.value}"] += 1
-                continue
-            if a.estado == EstadoAnclaje.tolerante:
-                self.anclaje_tolerante(ch, ex, a.inicio, a.fin)
-            if ex.extraction_class == "entidad":
-                registrar("le_entidad", a.inicio, a.fin, tipo_le=atributo(ex, "tipo_es"))
-            elif ex.extraction_class == "alias":
-                nom, ali = atributo(ex, "nombre"), atributo(ex, "alias")
-                an = cl.anclar_dentro(ch.text, nom or "", a.inicio, a.fin) if nom else None
-                if not (an and an.verificado and ali):
-                    descartes_e["alias_no_localizado"] += 1
-                    self.incidencia("alias_no_localizado", Severidad.aviso, ch,
-                                    f"«{(ali or ex.extraction_text or '')[:80]}» como alias de «{(nom or '')[:60]}»")
-                    continue
-                piezas = partes_coordinadas(ex.extraction_text or "")
-                if len(piezas) >= 3 and set(piezas) <= {nom, *partes_coordinadas(ali)}:
-                    # B02.4 («don Miguel de Luciá, don Blasco de Alagón, don Rodrigo Lizana y …» con todos como
-                    # alias del primero): el tramo es solo una enumeración de nombres, sin nada que diga que
-                    # designan a la misma entidad. No se une ninguno; queda como incidencia.
-                    descartes_e["alias_enumeracion"] += 1
-                    self.incidencia("alias_enumeracion", Severidad.aviso, ch, f"«{(ex.extraction_text or '')[:100]}»")
-                    continue
-                kn = registrar("le_entidad", an.inicio, an.fin)
-                self.alias_de(ch, kn, ali, atributo(ex, "tipo_alias") or "alias", a.inicio, a.fin, registrar, alias_ch,
-                              descartes_e, palabras=st.palabras_pos)
-            else:
-                descartes_e["clase_no_esperada_e"] += 1
+            try:
+                self.elemento_e(ch, ex, asig_e, registrar, alias_ch, descartes_e, st)
+            except _ERRORES_DE_ELEMENTO as e:
+                self.malformado(ch, ex.extraction_class, e, descartes_e)
 
         clasificar_tramos(list(locales.values()), st.palabras_pos)
         # Nombres (NER/LangExtract) que son el núcleo de un sintagma de una cadena: se
@@ -739,6 +751,38 @@ class _Ejecucion:
             lista += [k for k in claves if k not in lista]
         return dict(st=st, locales=locales, registrar=registrar, alias=alias_ch, descartes=descartes_e,
                     hechos=hechos)
+
+    def elemento_e(self, ch: SourceChunk, ex, asig_e, registrar, alias_ch, descartes_e: Counter, st) -> None:
+        """Una entidad o un alias de la llamada de extracción (aislado: si falla, solo se pierde él)."""
+        a = asig_e.anclar(ex.extraction_text, ex.char_interval.start_pos if ex.char_interval else None)
+        if not a.verificado:
+            descartes_e[f"anclaje_{a.estado.value}"] += 1
+            return
+        if a.estado == EstadoAnclaje.tolerante:
+            self.anclaje_tolerante(ch, ex, a.inicio, a.fin)
+        if ex.extraction_class == "entidad":
+            registrar("le_entidad", a.inicio, a.fin, tipo_le=atributo(ex, "tipo_es"))
+        elif ex.extraction_class == "alias":
+            nom, ali = atributo(ex, "nombre"), atributo(ex, "alias")
+            an = cl.anclar_dentro(ch.text, nom or "", a.inicio, a.fin) if nom else None
+            if not (an and an.verificado and ali):
+                descartes_e["alias_no_localizado"] += 1
+                self.incidencia("alias_no_localizado", Severidad.aviso, ch,
+                                f"«{(ali or ex.extraction_text or '')[:80]}» como alias de «{(nom or '')[:60]}»")
+                return
+            piezas = partes_coordinadas(ex.extraction_text or "")
+            if len(piezas) >= 3 and set(piezas) <= {nom, *partes_coordinadas(ali)}:
+                # B02.4 («don Miguel de Luciá, don Blasco de Alagón, don Rodrigo Lizana y …» con todos como
+                # alias del primero): el tramo es solo una enumeración de nombres, sin nada que diga que
+                # designan a la misma entidad. No se une ninguno; queda como incidencia.
+                descartes_e["alias_enumeracion"] += 1
+                self.incidencia("alias_enumeracion", Severidad.aviso, ch, f"«{(ex.extraction_text or '')[:100]}»")
+                return
+            kn = registrar("le_entidad", an.inicio, an.fin)
+            self.alias_de(ch, kn, ali, atributo(ex, "tipo_alias") or "alias", a.inicio, a.fin, registrar, alias_ch,
+                          descartes_e, palabras=st.palabras_pos)
+        else:
+            descartes_e["clase_no_esperada_e"] += 1
 
     def anclaje_tolerante(self, ch: SourceChunk, ex, ini: int, fin: int,
                           estado: EstadoAnclaje = EstadoAnclaje.tolerante) -> None:
@@ -759,53 +803,13 @@ class _Ejecucion:
         referente = self.referente_de(ch, locales, st)
         borr = []
         for ex in pr.extracciones:
-            if ex.extraction_class not in ("afirmacion", "regla", "evento"):
-                descartes["clase_no_esperada_r"] += 1
+            try:
+                b = self.hecho_r(ch, ex, st, locales, registrar, referente, alias_ch, descartes)
+            except _ERRORES_DE_ELEMENTO as e:
+                self.malformado(ch, ex.extraction_class, e, descartes)
                 continue
-            estado, cita, ext = cl.anclar_hecho(ch.text, ex, st.frases,
-                                                ex.char_interval.start_pos if ex.char_interval else None)
-            if cita is None:
-                descartes[f"anclaje_{estado.value}"] += 1
-                # B02.4: no desaparece; queda como incidencia con la cita del modelo.
-                self.incidencia("hecho_sin_cita_localizada", Severidad.aviso, ch,
-                                f"{estado.value}: «{(ex.extraction_text or '')[:120]}»")
-                continue
-            if estado in (EstadoAnclaje.tolerante, EstadoAnclaje.por_tramo_literal, EstadoAnclaje.por_argumentos):
-                self.anclaje_tolerante(ch, ex, *(ext or cita), estado=estado)
-            if ex.extraction_class == "afirmacion" and es_predicado_alias(atributo(ex, "predicado_es")
-                                                                         or ex.extraction_text):
-                # «conocido como X y Y», «llamado X»: alias de la entidad con su cita, no una relación.
-                suj = cl.localizar_extremo(ch.text, atributo(ex, "sujeto"), *cita,
-                                           lambda i, f: registrar("le_extremo", i, f), referente, foco=ext)
-                if suj and suj.cadena and len(set(suj.claves)) > 1:
-                    # Ronda 6g («también fue conocido como Roger von Blume…» con el sujeto omitido): la
-                    # cadena da varias menciones del MISMO texto; el alias se ata al antecedente más
-                    # cercano, como la evidencia contextual del referente.
-                    suj.claves = [min(suj.claves, key=lambda k: (k[0] != ch.chunk_id, abs(k[1] - cita[0])))]
-                if not suj or len(set(suj.claves)) != 1 or suj.sin_estructura:
-                    descartes["alias_sin_sujeto_localizado"] += 1
-                    continue
-                # Todos los nombres de la lista, no solo el primero (ronda 6: se perdía «Rutger Blume»).
-                nombres = atributo_lista(ex, "objeto") or atributo_lista(ex, "valor")
-                self.alias_de(ch, suj.claves[0], "; ".join(nombres), "alias",
-                              *cita, registrar, alias_ch, descartes, foco=ext, palabras=st.palabras_pos)
-                continue
-            b = cl.preparar(ex, ch.chunk_id, ch.text, *cita, lambda i, f: registrar("le_extremo", i, f), referente,
-                            ext=ext)
-            # B02.4 (organizador, DO-06): un acontecimiento por argumentos con TODOS los argumentos declarados
-            # literales en su frase sigue la vía de antes (puede autoaceptarse si el verificador lo sostiene);
-            # si alguno no es literal, nunca se autoacepta.
-            b.anclaje_no_literal = estado == EstadoAnclaje.por_tramo_literal or (
-                estado == EstadoAnclaje.por_argumentos
-                and not all(x in ch.text[cita[0]:cita[1]] for x in cl.literales_hecho(ex)))
-            if b.motivo:
-                descartes[b.motivo] += 1
-                continue
-            if b.clase == "afirmacion" and b.objeto is None:
-                self.objeto_en_valor(b, ch, locales, st.palabras_pos)
-            if b.clase == "afirmacion" and b.objeto is None:
-                self.objeto_por_correferencia(b, ch, locales, st)
-            borr.append(b)
+            if b is not None:
+                borr.append(b)
 
         # Fragmento completo: se incorpora todo de una vez.
         self.menciones.update(locales)
@@ -818,38 +822,97 @@ class _Ejecucion:
         self.descartes_de[ch.chunk_id] = Counter(st.descartes) + descartes
         self.procesados.append(ch.chunk_id)
 
-    def normalizar_listas(self, ch: SourceChunk, exs: list) -> list:
+    def hecho_r(self, ch: SourceChunk, ex, st, locales, registrar, referente, alias_ch, descartes: Counter):
+        """Un hecho de la llamada de extracción: su borrador o None (aislado: si falla, solo se pierde él)."""
+        if ex.extraction_class not in ("afirmacion", "regla", "evento"):
+            descartes["clase_no_esperada_r"] += 1
+            return None
+        estado, cita, ext = cl.anclar_hecho(ch.text, ex, st.frases,
+                                            ex.char_interval.start_pos if ex.char_interval else None)
+        if cita is None:
+            descartes[f"anclaje_{estado.value}"] += 1
+            # B02.4: no desaparece; queda como incidencia con la cita del modelo.
+            self.incidencia("hecho_sin_cita_localizada", Severidad.aviso, ch,
+                            f"{estado.value}: «{(ex.extraction_text or '')[:120]}»")
+            return None
+        if estado in (EstadoAnclaje.tolerante, EstadoAnclaje.por_tramo_literal, EstadoAnclaje.por_argumentos):
+            self.anclaje_tolerante(ch, ex, *(ext or cita), estado=estado)
+        if ex.extraction_class == "afirmacion" and es_predicado_alias(
+                atributo(ex, "predicado_es") or ex.extraction_text,
+                [atributo(ex, "sujeto"), *atributo_lista(ex, "objeto"), *atributo_lista(ex, "valor")]):
+            # «conocido como X y Y», «llamado X»: alias de la entidad con su cita, no una relación.
+            suj = cl.localizar_extremo(ch.text, atributo(ex, "sujeto"), *cita,
+                                       lambda i, f: registrar("le_extremo", i, f), referente, foco=ext)
+            if suj and suj.cadena and len(set(suj.claves)) > 1:
+                # Ronda 6g («también fue conocido como Roger von Blume…» con el sujeto omitido): la
+                # cadena da varias menciones del MISMO texto; el alias se ata al antecedente más
+                # cercano, como la evidencia contextual del referente.
+                suj.claves = [min(suj.claves, key=lambda k: (k[0] != ch.chunk_id, abs(k[1] - cita[0])))]
+            if not suj or len(set(suj.claves)) != 1 or suj.sin_estructura:
+                descartes["alias_sin_sujeto_localizado"] += 1
+                return None
+            # Todos los nombres de la lista, no solo el primero (ronda 6: se perdía «Rutger Blume»).
+            nombres = atributo_lista(ex, "objeto") or atributo_lista(ex, "valor")
+            self.alias_de(ch, suj.claves[0], "; ".join(nombres), "alias",
+                          *cita, registrar, alias_ch, descartes, foco=ext, palabras=st.palabras_pos)
+            return None
+        b = cl.preparar(ex, ch.chunk_id, ch.text, *cita, lambda i, f: registrar("le_extremo", i, f), referente,
+                        ext=ext)
+        # B02.4 (organizador, DO-06): un acontecimiento por argumentos con TODOS los argumentos declarados
+        # literales en su frase sigue la vía de antes (puede autoaceptarse si el verificador lo sostiene);
+        # si alguno no es literal, nunca se autoacepta.
+        b.anclaje_no_literal = estado == EstadoAnclaje.por_tramo_literal or (
+            estado == EstadoAnclaje.por_argumentos
+            and not all(x in ch.text[cita[0]:cita[1]] for x in cl.literales_hecho(ex)))
+        if b.motivo:
+            descartes[b.motivo] += 1
+            return None
+        if b.clase == "afirmacion" and b.objeto is None:
+            self.objeto_en_valor(b, ch, locales, st.palabras_pos)
+        if b.clase == "afirmacion" and b.objeto is None:
+            self.objeto_por_correferencia(b, ch, locales, st)
+        return b
+
+    def normalizar_listas(self, ch: SourceChunk, exs: list, descartes: Counter | None = None) -> list:
         """B02.4: ninguna lista se recorta en silencio al primer elemento. En un alias, todos los alias
         («A; B»); en una afirmación o regla con sujetos u objetos en lista, un hecho por combinación (cada
         uno se ancla y se verifica por separado); en cualquier otro campo de valor único, incidencia y el
         campo no se usa (no se adivina cuál de los valores es)."""
         out = []
         for ex in exs:
-            a, cls, multi = dict(ex.attributes or {}), ex.extraction_class, {}
-            for k, v in list(a.items()):
-                if not isinstance(v, list) or len(v) < 2 or k in _LISTAS_ADMITIDAS:
-                    continue
-                vals = [str(x).strip() for x in v if str(x).strip()]
-                if cls == "alias" and k == "alias":
-                    a[k] = "; ".join(vals)
-                elif cls in ("afirmacion", "regla") and k in ("s", "sujeto", "o", "objeto"):
-                    # Un elemento que es a su vez una coordinación («A y B») son dos nombres.
-                    multi[k] = [p for v in vals for p in partes_coordinadas(v)]
-                else:
-                    self.incidencia("lista_en_campo_unico", Severidad.aviso, ch,
-                                    f"{cls}.{k} en «{(ex.extraction_text or '')[:60]}»")
-                    del a[k]
-            combos = [{}]
-            for k, vals in multi.items():
-                combos = [{**c, k: x} for c in combos for x in vals]
-            if len(combos) > MAX_COMBINACIONES_LISTA:
-                self.incidencia("lista_demasiado_larga", Severidad.aviso, ch, f"«{(ex.extraction_text or '')[:60]}»")
-                self.descartes["lista_demasiado_larga"] += 1
+            try:
+                out += self.normalizar_lista(ch, ex)
+            except _ERRORES_DE_ELEMENTO as e:
+                self.malformado(ch, getattr(ex, "extraction_class", "?"), e, descartes)
+        return out
+
+    def normalizar_lista(self, ch: SourceChunk, ex) -> list:
+        out = []
+        a, cls, multi = dict(ex.attributes or {}), ex.extraction_class, {}
+        for k, v in list(a.items()):
+            if not isinstance(v, list) or len(v) < 2 or k in _LISTAS_ADMITIDAS:
                 continue
-            for c in combos:
-                nuevo = copy.copy(ex)
-                nuevo.attributes = {**a, **c}
-                out.append(nuevo)
+            vals = [str(x).strip() for x in v if str(x).strip()]
+            if cls == "alias" and k == "alias":
+                a[k] = "; ".join(vals)
+            elif cls in ("afirmacion", "regla") and k in ("s", "sujeto", "o", "objeto"):
+                # Un elemento que es a su vez una coordinación («A y B») son dos nombres.
+                multi[k] = [p for v in vals for p in partes_coordinadas(v)]
+            else:
+                self.incidencia("lista_en_campo_unico", Severidad.aviso, ch,
+                                f"{cls}.{k} en «{(ex.extraction_text or '')[:60]}»")
+                del a[k]
+        combos = [{}]
+        for k, vals in multi.items():
+            combos = [{**c, k: x} for c in combos for x in vals]
+        if len(combos) > MAX_COMBINACIONES_LISTA:
+            self.incidencia("lista_demasiado_larga", Severidad.aviso, ch, f"«{(ex.extraction_text or '')[:60]}»")
+            self.descartes["lista_demasiado_larga"] += 1
+            return out
+        for c in combos:
+            nuevo = copy.copy(ex)
+            nuevo.attributes = {**a, **c}
+            out.append(nuevo)
         return out
 
     def objeto_en_valor(self, b: cl.Borrador, ch: SourceChunk, locales: dict, palabras: list) -> None:
@@ -1409,7 +1472,7 @@ class _Ejecucion:
             else:
                 da, db = a_documento(ch, ancla.inicio, ancla.fin)
                 eid = derive_id("ent", self.vault, "ancla", ch.document_id, str(da), str(db))
-                alias = []
+                alias, alias_claves = [], []
                 for x in miembros:
                     for al in x.alias:
                         if normalizar(al.texto_alias) == normalizar(ancla.texto):
@@ -1421,6 +1484,7 @@ class _Ejecucion:
                         ce = self.por_id[al.evidencia[0]]
                         alias.append(Alias(text=al.texto_alias, kind=kind,
                                            evidence_ids=[self.evidencia(ce, al.evidencia[1], al.evidencia[2])]))
+                        alias_claves.append(al.alias)
                 bloqueo = None
                 if r.pendiente:
                     bloqueo = r.motivo or "identidad_no_verificada"
@@ -1430,6 +1494,7 @@ class _Ejecucion:
                     bloqueo = "posible_duplicado"
                     self.descartes["posible_duplicado"] += 1
                 entidades[eid] = dict(nombre=ancla.texto, tipo=tipos[g.clave], ev=[ev], alias=alias,
+                                      alias_claves=alias_claves, ancla=ancla.clave,
                                       chunk=ch.chunk_id, bloqueo=bloqueo, menciones=[],
                                       candidatas=r.candidatas, grupo=g)
             ref_ent[eid] = (ancla.texto, ev)
@@ -1460,16 +1525,22 @@ class _Ejecucion:
         borr_eventos: list[tuple[cl.Borrador, dict]] = []
         for b in self.fusionar_eventos(self.borradores):
             ch = self.por_id[b.chunk_id]
-            ev = self.evidencia(ch, b.inicio, b.fin)
-            if b.clase == "evento":
-                datos = self.preparar_evento(b, ch, ev, extremo)
+            try:
+                ev = self.evidencia(ch, b.inicio, b.fin)
+                if b.clase == "evento":
+                    datos = self.preparar_evento(b, ch, ev, extremo)
+                    if datos:
+                        borr_eventos.append((b, datos))
+                    continue
+                datos = self.preparar_claim(b, ch, ev, extremo)
                 if datos:
-                    borr_eventos.append((b, datos))
-                continue
-            datos = self.preparar_claim(b, ch, ev, extremo)
-            if datos:
-                self.contexto_coref(b, datos, entidad_de, ref_ent)
-                borr_claims.append((b, datos))
+                    self.contexto_coref(b, datos, entidad_de, ref_ent)
+                    borr_claims.append((b, datos))
+            except _ERRORES_DE_ELEMENTO as e:
+                # A1: un borrador imposible (rumor con hablante, fecha que el contrato rechaza…) se descarta
+                # solo, con su incidencia; el lote sigue.
+                self.malformado(ch, b.clase, e, self.descartes_de.setdefault(ch.chunk_id, Counter()))
+                self.descartes["elemento_malformado"] += 1
         # «X fue capitán de la flota» junto a «X — cargo — capitán de la flota»: la clasificación «ser»
         # con el mismo valor ya está dicha con un atributo con nombre; no se duplica.
         con_nombre = {(d["claim"]["subject_id"], d["claim"]["object_value"].original_text)
@@ -1503,10 +1574,13 @@ class _Ejecucion:
 
         for eid, d in entidades.items():
             if not d["bloqueo"]:
-                alias_txt = "".join(f"; también llamada «{a.text}»" for a in d["alias"])
-                citas = [self.evidencias[x].quote for x in d["ev"]] + \
-                        [self.evidencias[x].quote for a in d["alias"] for x in a.evidence_ids]
-                pedir(d["chunk"], "e", eid, f"«{d['nombre']}» es {d['tipo'].label_es}{alias_txt}", citas)
+                # A2 (revisión independiente): cada alias se verifica aparte; la entidad no depende de sus alias
+                # ni un alias rechazado queda unido a ella (se retira tras el veredicto, ver «entidades»).
+                citas = [self.evidencias[x].quote for x in d["ev"]]
+                pedir(d["chunk"], "e", eid, f"«{d['nombre']}» es {d['tipo'].label_es}", citas)
+                for k, a in enumerate(d["alias"]):
+                    pedir(d["chunk"], "a", (eid, k), f"«{d['nombre']}» también se llama «{a.text}»",
+                          citas + [self.evidencias[x].quote for x in a.evidence_ids])
         por_regla: set[int] = set()
         for b, d in borr_claims:
             if d["bloqueo"]:
@@ -1530,6 +1604,15 @@ class _Ejecucion:
         # ---- entidades
         entidades_dto: list[Entity] = []
         for eid, d in entidades.items():
+            if not d["bloqueo"]:
+                rechazados = [k for k in range(len(d["alias"])) if por_ref.get(("a", (eid, k))) != "sustenta"]
+                for k in rechazados:
+                    self.descartes["alias_no_sustentado"] += 1
+                    clave = d["alias_claves"][k]
+                    if clave != d["ancla"] and clave in d["menciones"]:
+                        d["menciones"].remove(clave)
+                        mencion_dto[clave] = {"resolution": ResolutionState.no_resuelta, "candidate_entity_ids": [eid]}
+                d["alias"] = [a for k, a in enumerate(d["alias"]) if k not in rechazados]
             dec = _por_veredicto(por_ref.get(("e", eid)), mv, d["bloqueo"])
             if d["bloqueo"] and d["bloqueo"] != "busqueda_no_disponible":
                 dec = _decision(ClaimStatus.incierto, d["bloqueo"],
@@ -1751,13 +1834,19 @@ class _Ejecucion:
             bloqueo = bloqueo or "evidencia_solo_nombres"
         original = atributo(ex, "predicado_original") or b.texto_ext
         claim = dict(
-            claim_id=derive_id("clm", self.vault, b.chunk_id, str(b.inicio), str(b.fin), sujeto, pred.code,
-                               objeto or (valor.original_text if valor else ""), pol.value, mod.value, atr.value),
             subject_id=sujeto, predicate=pred, predicate_original=original, object_entity_id=objeto,
             object_value=valor, polarity=pol, modality=mod,
             attribution=Attribution(kind=atr, speaker_entity_id=hablante, verb_es=verbo,
                                     speaker_text=cl.texto_del_hablante(atr, b.hablante, b.cita)),
             **colocar_tiempo(b.clase, t), evidence_ids=[ev])
+        # A1 (revisión independiente): el id lleva TODO lo que identifica la afirmación (la clave lógica del
+        # contrato: tiempo, vigencia, hablante, calificadores…) además de su cita. Dos afirmaciones distintas de
+        # la misma frase (dos tiempos, dos hablantes) ya no comparten id. Construirla aquí valida el borrador:
+        # si el contrato la rechaza, se descarta solo ella (`_ERRORES_DE_ELEMENTO`).
+        provisional = Claim(claim_id=derive_id("clm", self.vault, "provisional"), **claim, decision=_SIN_DECIDIR)
+        claim["claim_id"] = derive_id("clm", self.vault, b.chunk_id, str(b.inicio), str(b.fin),
+                                      clave_logica_afirmacion(provisional, self.ctx.ambito.ambito_id
+                                                              if self.ctx.ambito is not None else None))
         obj_txt = f"«{b.objeto.literal}»" if b.objeto else f"valor «{valor.original_text}»"
         texto = (f"{'Regla: ' if b.clase == 'regla' else ''}«{b.sujeto.literal}» — {pred.label_es} — {obj_txt}; "
                  f"polaridad {pol.value}; modalidad {mod.value}; atribución {atr.value}"
@@ -2129,6 +2218,15 @@ class _Ejecucion:
             lote = KnowledgeBatch(**datos, issues=list(self.issues.values()))
             restantes = validar_lote(lote, self.por_id)
             if restantes:
+                # A1: lo que sigue violando el contrato sin aceptaciones se retira objeto a objeto (afirmación u
+                # operación de identidad), con su incidencia; el lote se entrega con todo lo demás.
+                datos, retirados = poner_en_cuarentena(datos, self.por_id, list(self.issues.values()),
+                                                       codigos=None)
+                for code, ident in retirados:
+                    self.incidencia("elemento_invalido_retirado", Severidad.error, detalle=f"{code.value}: {ident}")
+                lote = KnowledgeBatch(**datos, issues=list(self.issues.values()))
+                restantes = validar_lote(lote, self.por_id)
+            if restantes:
                 raise RuntimeError("lote inválido incluso sin aceptaciones: " +
                                    "; ".join(f"{v.code}@{v.path}: {v.message_es}" for v in restantes))
         return lote
@@ -2183,12 +2281,14 @@ _CUARENTENA = frozenset({CodigoError.TIEMPO_SIN_EXPRESION_ORIGINAL, CodigoError.
 _RUTA = re.compile(r"^(claims|events|identity_operations|revelaciones_propuestas|entities)\[(\d+)\]")
 
 
-def poner_en_cuarentena(datos: dict, chunks, issues: list) -> tuple[dict, list[tuple[CodigoError, str]]]:
+def poner_en_cuarentena(datos: dict, chunks, issues: list, codigos=_CUARENTENA
+                        ) -> tuple[dict, list[tuple[CodigoError, str]]]:
     """Retira del lote lo que violaría una regla 1.2.0, para que el lote sea válido:
     una afirmación sale entera (y con ella sus participaciones y contradicciones); de un evento
     se retira su tiempo; una operación de identidad o una revelación propuesta salen enteras; una
     restricción propuesta de una entidad se retira. Devuelve (datos, [(código, id retirado)])."""
-    viol = [v for v in validar_lote(KnowledgeBatch(**datos, issues=issues), chunks) if v.code in _CUARENTENA]
+    viol = [v for v in validar_lote(KnowledgeBatch(**datos, issues=issues), chunks)
+            if codigos is None or v.code in codigos]
     if not viol:
         return datos, []
     fuera: dict[str, set[int]] = {}
