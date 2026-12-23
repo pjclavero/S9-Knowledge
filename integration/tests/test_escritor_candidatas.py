@@ -115,3 +115,32 @@ def test_equivalencia_y_privacidad_solo_las_visibles(mundo):
     assert secreta.privacy == PrivacyClass.privado and secreta.evidences == []
     privada = c.find_contextual(V, EntityProfile(name="Ana", privacy=PrivacyClass.privado), alcance=alcance())
     assert next(x for x in privada if x.entity_id == ent("raiz")).evidences
+
+
+def test_el_motor_del_producto_consulta_lo_publicado(mundo, tmp_path):
+    """Por el puerto que ya usa el motor (`EngineContext.lookup`): la fábrica lo recibe y no registra nada aparte."""
+    from s9k_integracion import comprobacion
+    from s9k_integracion.servicio_modelos import fabrica_producto
+    from s9k_integracion.trazas import Traza
+
+    args = comprobacion._argumentos(["--boveda", V, "--documento", "a.txt=/dev/null", "--simulado", "--resultados", str(tmp_path)])
+    recibido = {}
+
+    def crear_lookup(provs):
+        recibido["lookup"] = c = CandidatasPublicadas(mundo.almacen, filtrar_privacidad=provs.externos_activos)
+        original = c.find_contextual
+
+        def espia(vault_id, perfil, *a, **kw):
+            recibido["ids"] = ids(r := original(vault_id, perfil, *a, **kw))
+            return r
+        c.find_contextual = espia
+        return c
+    modelos, operaciones = fabrica_producto(lambda: comprobacion._proveedores(args, Traza(), None)[0],
+                                            motor="motor_doble_b5:crear_motor", crear_lookup=crear_lookup)()
+    l = Lote("nuevo", nivel="general", doc="nuevo")
+    l.frase("Ana vuelve")
+    _, chunks = l.lote()
+    ch = next(iter(chunks.values()))
+    r = operaciones["procesar"](modelos, dict(boveda=V, run_id=ch.run_id, job_id=ch.job_id, config_snapshot_id=ch.config_snapshot_id,
+                                              chunks=[c.model_dump(mode="json") for c in chunks.values()]))
+    assert modelos["lookup"] is recibido["lookup"] and ent("raiz") in recibido["ids"] and r["batch"]["vault_id"] == V

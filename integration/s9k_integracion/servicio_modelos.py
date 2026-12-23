@@ -128,12 +128,14 @@ def pedir(direccion: Path, op: str, plazo_s: float | None = None, **datos: Any) 
 
 
 def fabrica_producto(cargar_proveedores: Callable[[], Any], motor: str = "s9k_engine:crear_motor",
-                     ventana: int | None = None, **opciones_motor: Any) -> Fabrica:
+                     ventana: int | None = None, crear_lookup: Callable[[Any], Any] | None = None, **opciones_motor: Any) -> Fabrica:
     """Fábrica del producto: motor de A (Stanza dentro) + proveedores (embeddings ST) + búsqueda.
 
     `ventana`: `max_caracteres_ventana` del motor, la del tipo de reserva (pico dentro de la reserva).
     La operación `procesar` recibe fragmentos (`SourceChunk` en JSON) de UNA bóveda y devuelve el lote,
     las violaciones de contrato y la contabilidad; registra después los candidatos publicables.
+    `crear_lookup(provs)`: el `CandidateLookup` sobre lo PUBLICADO (`escritor.candidatas.CandidatasPublicadas`).
+    Entonces no se registra nada: lo que el escritor no haya publicado no es un candidato.
     """
     def fabrica():
         from s9k_contrato.fuente import SourceChunk
@@ -146,7 +148,8 @@ def fabrica_producto(cargar_proveedores: Callable[[], Any], motor: str = "s9k_en
             opciones_motor.setdefault("max_caracteres_ventana", ventana)
         provs = cargar_proveedores()
         m = {"motor": cargar_motor(motor, **opciones_motor), "provs": provs,
-             "lookup": BusquedaCandidatos(provs.embeddings, filtrar_privacidad=provs.externos_activos)}
+             "lookup": crear_lookup(provs) if crear_lookup else
+             BusquedaCandidatos(provs.embeddings, filtrar_privacidad=provs.externos_activos)}
 
         def procesar(modelos: dict, p: dict) -> dict:
             chunks = [SourceChunk.model_validate(c) for c in p["chunks"]]
@@ -162,8 +165,9 @@ def fabrica_producto(cargar_proveedores: Callable[[], Any], motor: str = "s9k_en
             # Contexto de lotes anteriores (documento partido, reanudación): se valida con él.
             previos = {c.chunk_id: c for c in (SourceChunk.model_validate(x) for x in p.get("contexto_previo", []))}
             res = ejecutar(modelos["motor"], chunks, ctx, contexto_previo=previos)
-            cands, priv = candidatos_de_lote(res.batch, {c.chunk_id: c for c in chunks}, True)
-            modelos["lookup"].registrar(p["boveda"], cands, priv)
+            if crear_lookup is None:
+                cands, priv = candidatos_de_lote(res.batch, {c.chunk_id: c for c in chunks}, True)
+                modelos["lookup"].registrar(p["boveda"], cands, priv)
             return {"batch": res.batch.model_dump(mode="json"), "contabilidad": res.contabilidad,
                     "violaciones": [v.model_dump(mode="json") for v in res.violaciones],
                     "pendientes_escritor": res.pendientes_json(), "segundos": res.segundos}
