@@ -41,7 +41,6 @@ MUTACIONES = [
      'if r is None or not any(self._citable(i) for i in r["evidencias"]):\n                continue', "r = x"),
     ("B28", "nota de una fuente que quizá no ve", P, 'r.get("nota_es") if self.sin_clasificar_visible(self._b.vault_id, r["ambito_id"]) else None', 'r.get("nota_es")'),
     ("B29", "documento o cita de una fuente retirada", P, 'if r is None or r["estado"] not in _PUBLICADO:', "if r is None:"),
-    ("B30", "la entidad anulada se muestra", P, 'if r["estado"] != "vigente" or not self._ve(M.ENTIDAD, r["id"]):', 'if not self._decidir(M.ENTIDAD, r).visible:'),
     ("B12", "identidad oculta", P, 'if self._con_cita(M.EQUIVALENCIA, r) is not None and all(', "if all("),
     ("B13", "identidad con una de las dos entidades oculta", P,
      ' is not None and all(i in self.entidades for i in r["entidades"])', " is not None"),

@@ -204,22 +204,24 @@ def test_participantes_y_contradicciones_por_sus_citas(m):
         assert papeles(abrir(m, lector)) == firmantes and abrir(m, lector).contradicciones() == []
 
 
-def publica(w, l):
-    w.lote(l)
-    return lambda lector: abrir(w, lector)
-
-
-def test_una_contradiccion_publica_se_ve_y_su_nota_solo_con_todo(m):
-    """La nota la escribió la primera fuente, que puede no ser la que ve el lector."""
+@pytest.mark.parametrize("nivel", ["general", "secreto"])
+def test_una_contradiccion_la_ve_quien_ve_la_fuente_que_la_senala(nivel):
+    """Las dos afirmaciones son públicas. La nota es de la primera fuente, que puede no ser la que ve el lector."""
     w = Mundo()
-    l = Lote("disputa", doc="disputa")
+    antes = abrir(w, "anónimo").contradicciones()
+    l = Lote("disputa", nivel=nivel, doc="disputa")
     a, b = l.frase("Ana vive en Puerto, dice uno"), l.frase("Bruno vive en Puerto, dice otro")
     ids = [l.afirma(l.referir(x), "vive_en", l.referir(PUERTO), e, clave=f"d-{x}") for x, e in ((ANA, a), (BRUNO, b))]
     l.contras.append({"contradiction_id": derive_id("ctr", V, "d"), "claim_ids": ids, "kind": "incompatibles", "note_es": "no pueden ser los dos"})
-    ver = publica(w, l)
-    c, = ver("anónimo").contradicciones()
-    assert set(c.claim_ids) == {clm("ana-puerto"), clm("bruno-puerto")} and c.nota_es is None
-    assert "no pueden ser los dos" in {x.nota_es for x in ver("dirección general").contradicciones()}
+    w.lote(l)
+    q = abrir(w, "anónimo")
+    assert q.afirmacion(clm("ana-puerto")) and q.afirmacion(clm("bruno-puerto"))
+    if nivel == "secreto":
+        assert q.contradicciones() == antes == []
+    else:
+        c, = q.contradicciones()
+        assert set(c.claim_ids) == {clm("ana-puerto"), clm("bruno-puerto")} and c.nota_es is None
+    assert "no pueden ser los dos" in {x.nota_es for x in abrir(w, "dirección general").contradicciones()}
 
 
 def test_el_lugar_de_un_evento_que_aporta_una_fuente_oculta_solo_lo_ve_quien_ve_esa_fuente():
