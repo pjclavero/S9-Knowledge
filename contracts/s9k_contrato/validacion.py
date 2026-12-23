@@ -28,6 +28,7 @@ from .conocimiento import (
     Decision,
     Entity,
     IdentityOp,
+    IdentityState,
     KnowledgeBatch,
     RestriccionPropuesta,
     RevelacionPropuesta,
@@ -456,8 +457,7 @@ class PendienteEscritor(BaseModel):
     motivo_es: str
 
 
-def pendientes_del_escritor(batch: KnowledgeBatch,
-                            chunks: Mapping[str, SourceChunk] | None = None) -> list[PendienteEscritor]:
+def pendientes_del_escritor(batch: KnowledgeBatch, chunks: Mapping[str, SourceChunk]) -> list[PendienteEscritor]:
     """Avisos que NO invalidan el lote (`validar_lote` no los devuelve) y que el escritor de B (B06)
     resuelve antes de publicar: mientras quede uno sin resolver, el elemento afectado no se publica.
 
@@ -465,18 +465,19 @@ def pendientes_del_escritor(batch: KnowledgeBatch,
       (ya publicada) y un apoyo que no ve todo el mundo; el escritor aplica `fusion_revela_equivalencia`
       con el nivel publicado.
     - `CONTEXTO_NO_COMPROBABLE`: contexto previo de un fragmento cuyo fragmento no se ha proporcionado,
-      texto previo sin fragmentos de procedencia, o previo sin ámbito o nivel declarados.
-    Solo en lotes 1.2.0 (o que usan campos 1.2.0).
+      texto previo sin fragmentos de procedencia, o previo sin ámbito o nivel declarados. `elemento`
+      es el fragmento AFECTADO (o el lote, si lo previo se da al lote entero); el previo va en el motivo.
+    `chunks` es obligatorio: sin fragmentos no se puede comprobar nada, y una lista vacía parecería
+    «sin pendientes». En un lote 1.1.0 auténtico solo se avisa de lo que en 1.1.0 invalidaba.
     """
+    if chunks is None:
+        raise ValueError("pendientes_del_escritor necesita los fragmentos del lote")
     b = batch
     p: list[PendienteEscritor] = []
-    if not es_1_2(b):
-        return p
     evidencias = {e.evidence_id: e for e in b.evidences}
     entidades = {e.entity_id: e for e in b.entities}
     _equivalencias(b, chunks, evidencias, entidades, [], p)
-    if chunks is not None:
-        _ambito(b, chunks, [], p)
+    _ambito(b, chunks, [], p)
     return p
 
 
@@ -658,36 +659,35 @@ def _ambito(b: KnowledgeBatch, chunks: Mapping[str, SourceChunk], v: list[Violac
             v.append(violacion(C.AISLAMIENTO_AMBITO, "ambito.cadena",
                                f"la cadena del lote no es la de su fragmento {ch.chunk_id}"))
     nuevo = es_1_2(b)
-    # (ruta, fragmento previo, niveles con los que se compara, es prior_context)
-    contextos: list[tuple[str, str, list[NivelVisibilidad], bool]] = [
-        (f"referenced_chunk_ids[{cid}]", cid, [_nivel_de(ch) for ch in lote], False)
+    # (ruta, fragmento previo, niveles con los que se compara, es prior_context, afectado)
+    contextos: list[tuple[str, str, list[NivelVisibilidad], bool, str]] = [
+        (f"referenced_chunk_ids[{cid}]", cid, [_nivel_de(ch) for ch in lote], False, b.batch_id)
         for cid in b.referenced_chunk_ids]
     for ch in lote:
         pc = ch.prior_context
         if pc is None:
             continue
         ruta = f"chunks[{ch.chunk_id}].prior_context"
-        contextos += [(ruta, cid, [_nivel_de(ch)], True) for cid in pc.previous_chunk_ids]
+        contextos += [(ruta, cid, [_nivel_de(ch)], True, ch.chunk_id) for cid in pc.previous_chunk_ids]
         if nuevo and pc.text and not pc.previous_chunk_ids:
             _pendiente(p, C.CONTEXTO_NO_COMPROBABLE, ruta, ch.chunk_id, "texto previo sin fragmentos de procedencia")
-    for ruta, cid, niveles, de_contexto in contextos:
+    for ruta, cid, niveles, de_contexto, afectado in contextos:
         ch = chunks.get(cid)
         if ch is None:
             # Un fragmento citado que falta ya lo señala el anclaje; un previo que no se cita y no se ha
             # proporcionado (p. ej. procesado en otro lote) no se puede comprobar: lo resuelve el escritor.
             if de_contexto and nuevo:
-                _pendiente(p, C.CONTEXTO_NO_COMPROBABLE, ruta, cid, "el fragmento previo no se ha proporcionado")
+                _pendiente(p, C.CONTEXTO_NO_COMPROBABLE, ruta, afectado, f"el fragmento previo {cid} no se ha proporcionado")
             continue
         if _ambito_de(ch) is None and propio is not None:
             if nuevo:
-                _pendiente(p, C.CONTEXTO_NO_COMPROBABLE, ruta, cid, "el fragmento previo no declara su ámbito")
+                _pendiente(p, C.CONTEXTO_NO_COMPROBABLE, ruta, afectado, f"el fragmento previo {cid} no declara su ámbito")
         elif _ambito_de(ch) not in cadena:
             v.append(violacion(C.AISLAMIENTO_AMBITO, ruta, f"{cid}: {_ambito_de(ch)}"))
         previo = _nivel_contexto(ch)
         if any(comparar_restriccion(previo, n) not in ("menor", "igual") for n in niveles):
             if getattr(ch, "visibilidad_documental", None) is None:
-                if nuevo:
-                    _pendiente(p, C.CONTEXTO_NO_COMPROBABLE, ruta, cid, "el fragmento previo no declara su nivel")
+                _pendiente(p, C.CONTEXTO_NO_COMPROBABLE, ruta, afectado, f"el fragmento previo {cid} no declara su nivel")
             else:
                 v.append(violacion(C.VISIBILIDAD_AMPLIADA, ruta,
                                    f"contexto {cid} {previo.value} más restrictivo o incomparable con el fragmento"))
@@ -735,7 +735,7 @@ def _equivalencias(b: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None, 
     alguna audiencia de una entidad fusionada (comparando con su evidencia MÁS PERMISIVA, aunque la
     cita de la fusión figure también entre las de la entidad) se propone como equivalencia: fusionar
     revelaría la identidad oculta a quien ve esa entidad. Una entidad sin nivel conocido en el lote
-    (solo referenciada) con un apoyo que no ve todo el mundo es EQUIVALENCIA_NO_COMPROBABLE en
+    (solo referenciada, resultado de la fusión o ya consolidada) con un apoyo que no ve todo el mundo es EQUIVALENCIA_NO_COMPROBABLE en
     `pendientes_del_escritor` (no invalida el lote): la comprueba el escritor con el nivel publicado."""
     pares_eq = {frozenset(o.entity_ids) for o in b.identity_operations if o.op == IdentityOp.equivalencia}
     for i, o in enumerate(b.identity_operations):
@@ -750,16 +750,17 @@ def _equivalencias(b: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None, 
         apoyo = _niveles_de(o.evidence_ids, evidencias, chunks)
         if not apoyo:
             continue                            # sin el fragmento del apoyo lo señala el anclaje
-        for eid in o.entity_ids:
+        for eid in dict.fromkeys([*o.entity_ids, *o.result_entity_ids]):
             e = entidades.get(eid)
             propios = _niveles_de(e.evidence_ids, evidencias, chunks) if e is not None else []
-            if not propios:
+            if propios and fusion_revela_equivalencia(apoyo, propios):
+                v.append(violacion(C.EQUIVALENCIA_EXPUESTA, f"identity_operations[{i}]",
+                                   f"el apoyo de la fusión es más restrictivo que alguna evidencia de {eid}"))
+            elif not propios or e.identity_state == IdentityState.consolidada:
+                # Una entidad consolidada ya está publicada: sus evidencias del lote no son su nivel publicado.
                 if es_1_2(b) and not _visible_para_todos(apoyo):
                     _pendiente(p, C.EQUIVALENCIA_NO_COMPROBABLE, f"identity_operations[{i}]", eid,
                                "nivel de la entidad desconocido en el lote; el escritor usa el publicado")
-            elif fusion_revela_equivalencia(apoyo, propios):
-                v.append(violacion(C.EQUIVALENCIA_EXPUESTA, f"identity_operations[{i}]",
-                                   f"el apoyo de la fusión es más restrictivo que alguna evidencia de {eid}"))
 
 
 def _verificacion_independiente(b: KnowledgeBatch, evidence_id: str, modelo_vision: str | None,
