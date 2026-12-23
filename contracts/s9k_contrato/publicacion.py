@@ -28,7 +28,7 @@ import hashlib
 import json
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Any, Iterable, Literal, Protocol, Self
+from typing import TYPE_CHECKING, Any, Iterable, Literal, Mapping, Protocol, Self
 
 from pydantic import Field, model_validator
 
@@ -48,6 +48,9 @@ from .comun import (
 from .conocimiento import Claim, ClaimStatus, Decision, KnowledgeBatch, SupportVerdict
 from .ids import ambito_raiz, derive_id, prefijo_de, sesion_id, vault_de
 from .version import VERSION_CLAVE_LOGICA
+
+if TYPE_CHECKING:
+    from .fuente import SourceChunk
 
 #: Etiquetas y tipos de relación que usa Graphiti 1.x en la misma base: el
 #: grafo canónico no puede usarlos (ver docs/DECISIONES_TECNICAS.md, DT-12).
@@ -94,11 +97,13 @@ def material_clave_logica(claim: Claim, ambito_id: str | None = None) -> dict[st
         "v": VERSION_CLAVE_LOGICA, "b": vault, "a": ambito,
         "s": s, "p": claim.predicate.code, "o": o, "sym": claim.symmetric,
         "pol": claim.polarity.value, "mod": claim.modality.value,
-        "attr": atribucion_canonica(a.kind, a.speaker_entity_id, getattr(a, "stance", None))
-        if a is not None else atribucion_canonica(None, None, None),
+        # La mención del hablante sin resolver (speaker_text, de A) también distingue la atribución.
+        "attr": atribucion_canonica(a.kind, a.speaker_entity_id, getattr(a, "stance", None), getattr(a, "speaker_text", None))
+        if a is not None else atribucion_canonica(None, None, None, None),
         "t": tiempo_canonico(claim.valid_time),
         "vig": tiempo_canonico(getattr(claim, "vigencia", None)),
-        "q": sorted(calificador_canonico(q) for q in (getattr(claim, "qualifiers", None) or [])),
+        # Un calificador repetido no cambia la identidad.
+        "q": sorted(set(calificador_canonico(q) for q in (getattr(claim, "qualifiers", None) or []))),
     }
 
 
@@ -189,7 +194,12 @@ class Correction(Modelo):
 class KnowledgeWriter(Protocol):
     """Escritor canónico único (B)."""
 
-    def publish(self, batch: KnowledgeBatch) -> PublicationReceipt: ...
+    def publish(self, batch: KnowledgeBatch,
+                chunks: Mapping[str, SourceChunk] | None = None) -> PublicationReceipt:
+        """Publica un lote válido. 1.2.0: recibe además los fragmentos, llama a
+        `validacion.pendientes_del_escritor(batch, chunks)` y no publica ningún elemento
+        con un pendiente sin resolver. Un lote 1.2.0 sin sus fragmentos se rechaza."""
+        ...
 
     def apply_correction(self, correction: Correction) -> PublicationReceipt: ...
 
@@ -421,10 +431,16 @@ class EstadoRevelacion(StrEnum):
 
 
 def revelacion_id(vault_id: str, ambito_id: str, elementos: Iterable[ElementoRef], destinatario: Destinatario,
-                  session_id: str | None, corrige_a: str | None = None) -> str:
-    """Id determinista: no depende del instante ni del claim_id (una reingesta no duplica, caso M)."""
+                  session_id: str | None, corrige_a: str | None = None, revoca_a: str | None = None,
+                  generacion: int = 0) -> str:
+    """Id determinista: no depende del instante ni del claim_id (una reingesta no duplica, caso M).
+
+    `revoca_a` y `generacion` solo entran si están (los ids sin ellos no cambian): un registro de
+    revocación nunca comparte id con lo que revoca (M8c) y revelar de nuevo lo revocado es otra
+    generación, con concesiones nuevas (M8b)."""
+    extra = ([f"revoca:{revoca_a}"] if revoca_a else []) + ([f"generacion:{generacion}"] if generacion else [])
     return derive_id("rev", vault_id, ambito_id, session_id or "-", destinatario.canonico(), corrige_a or "-",
-                     *sorted({_elemento_canonico(e) for e in elementos}))
+                     *extra, *sorted({_elemento_canonico(e) for e in elementos}))
 
 
 class Revelacion(Modelo):
@@ -448,14 +464,18 @@ class Revelacion(Modelo):
     registrada_en: datetime
     estado: EstadoRevelacion = EstadoRevelacion.vigente
     corrige_a: ObjId | None = None
-    revoca_a: ObjId | None = None
+    revoca_a: ObjId | None = Field(default=None, description="Registro de revocación: nunca concede (M8c).")
+    generacion: int = Field(default=0, ge=0, description="Se incrementa al revelar de nuevo lo que se revocó (M8b).")
+    tras_revocacion: ObjId | None = Field(default=None, description="Con generacion > 0, la revocación previa que "
+                                          "cita: una RevocacionConcesion (rvc) o un registro con revoca_a (rev) (N6).")
     motivo_es: str | None = None
-    miembros_materializados: list[ObjId] = Field(default_factory=list, description="Lo rellena el escritor.")
+    miembros_materializados: list[ObjId] = Field(default_factory=list, description="Lo rellena el escritor en la "
+                                                 "primera materialización; después la fija (M8a).")
 
     @model_validator(mode="after")
     def _coherente(self) -> Self:
         ids = [self.revelacion_id, self.ambito_id, self.session_id, self.propuesta_id, self.corrige_a,
-               self.revoca_a, self.destinatario.id, *[e.id for e in self.elementos],
+               self.revoca_a, self.tras_revocacion, self.destinatario.id, *[e.id for e in self.elementos],
                *self.fuente.evidence_ids, self.fuente.document_id, *self.miembros_materializados]
         _misma_boveda(self.vault_id, ids)
         _prefijo(self.ambito_id, "amb", campo="ambito_id")
@@ -475,10 +495,18 @@ class Revelacion(Modelo):
             raise ValueError("REVELACION_INDEBIDA: la regla automática nunca revela a un usuario")
         if len({_elemento_canonico(e) for e in self.elementos}) != len(self.elementos):
             raise ValueError("elementos repetidos")
+        if self.corrige_a and self.revoca_a:
+            raise ValueError("un registro corrige o revoca, no ambas cosas")
+        if (self.generacion > 0) != (self.tras_revocacion is not None):
+            raise ValueError("una generación > 0 cita la revocación previa (tras_revocacion), y solo ella")
+        _prefijo(self.tras_revocacion, "rvc", "rev", campo="tras_revocacion")
+        if self.revoca_a and self.miembros_materializados:
+            raise ValueError("un registro de revocación no materializa miembros")
         esperado = revelacion_id(self.vault_id, self.ambito_id, self.elementos, self.destinatario,
-                                 self.session_id, self.corrige_a)
+                                 self.session_id, self.corrige_a, self.revoca_a, self.generacion)
         if self.revelacion_id != esperado:
-            raise ValueError("revelacion_id no es el determinista (ámbito, sesión, destinatario, elementos, corrige_a)")
+            raise ValueError("revelacion_id no es el determinista (ámbito, sesión, destinatario, elementos, "
+                             "corrige_a, revoca_a, generación)")
         return self
 
 
@@ -574,17 +602,33 @@ def revocar_en_cascada(revelacion: Revelacion, concesiones: Iterable[Concesion],
             if c.revelacion_id == revelacion.revelacion_id and c.concesion_id not in ya]
 
 
-def concesiones_efectivas(concesiones: Iterable[Concesion],
-                          revocaciones: Iterable[RevocacionConcesion]) -> list[Concesion]:
+def _base_de_generacion(r: Revelacion) -> str:
+    """La misma revelación en cualquier generación (su id en la generación 0)."""
+    return revelacion_id(r.vault_id, r.ambito_id, r.elementos, r.destinatario, r.session_id, r.corrige_a, r.revoca_a)
+
+
+def concesiones_efectivas(concesiones: Iterable[Concesion], revocaciones: Iterable[RevocacionConcesion], *,
+                          revelaciones: Iterable[Revelacion]) -> list[Concesion]:
+    """Concesiones no revocadas de la ÚLTIMA generación de cada revelación (N6): revocar una generación
+    nunca deja efectiva una anterior. Una concesión cuya revelación no se proporciona, no está
+    vigente o tiene un registro que la revoca no es efectiva, aunque falte su revocación en cascada."""
     revocadas = {r.concesion_id for r in revocaciones}
-    return [c for c in concesiones if c.concesion_id not in revocadas]
+    revs = {r.revelacion_id: r for r in revelaciones}
+    anuladas = {r.revoca_a for r in revs.values() if r.revoca_a is not None}
+    ultima: dict[str, int] = {}
+    for r in revs.values():
+        b = _base_de_generacion(r)
+        ultima[b] = max(ultima.get(b, 0), r.generacion)
+    return [c for c in concesiones if c.concesion_id not in revocadas and c.revelacion_id in revs
+            and revs[c.revelacion_id].estado == EstadoRevelacion.vigente and c.revelacion_id not in anuladas
+            and revs[c.revelacion_id].generacion == ultima[_base_de_generacion(revs[c.revelacion_id])]]
 
 
 # ----------------------------------------------------------------- materialización (§5.6.3)
 class ResultadoMaterializacion(Modelo):
     concesiones: list[Concesion] = Field(default_factory=list)
     beneficiarios: list[ObjId] = Field(default_factory=list, description="Para Revelacion.miembros_materializados.")
-    pendiente: Literal["sin_destinatarios", "revelacion_no_vigente"] | None = None
+    pendiente: Literal["sin_destinatarios", "revelacion_no_vigente", "registro_de_revocacion"] | None = None
 
 
 def materializar_concesiones(revelacion: Revelacion, sesion: Sesion | None, membresias: Iterable[Membresia],
@@ -595,8 +639,13 @@ def materializar_concesiones(revelacion: Revelacion, sesion: Sesion | None, memb
     - grupo: una por miembro con Membresia vigente que cubra session_order (desde <= orden < hasta)
       y por elemento; quien entra después no hereda (caso F);
     - participantes_sesion: los participantes autorizados de la sesión;
-    - sin destinatarios: ninguna concesión y `pendiente = sin_destinatarios`.
+    - sin destinatarios: ninguna concesión y `pendiente = sin_destinatarios`;
+    - si `miembros_materializados` ya está, los beneficiarios son exactamente esos: rematerializar no
+      concede a quien se añadió después a la sesión o al grupo (M8a);
+    - un registro con `revoca_a` nunca concede (M8c).
     """
+    if revelacion.revoca_a is not None:
+        return ResultadoMaterializacion(pendiente="registro_de_revocacion")
     if revelacion.estado != EstadoRevelacion.vigente:
         return ResultadoMaterializacion(pendiente="revelacion_no_vigente")
     if revelacion.session_id is not None:
@@ -620,6 +669,12 @@ def materializar_concesiones(revelacion: Revelacion, sesion: Sesion | None, memb
     else:
         ids = sorted(set(sesion.participantes_autorizados)) if sesion is not None else []
         bens = [Beneficiario(tipo=TipoBeneficiario.personaje, id=i) for i in ids]
+    fijados = revelacion.miembros_materializados
+    if fijados:
+        tipo = TipoBeneficiario.usuario if d.tipo == TipoDestinatario.usuario else TipoBeneficiario.personaje
+        if d.tipo in (TipoDestinatario.personaje, TipoDestinatario.usuario) and fijados != [d.id]:
+            raise ValueError("miembros_materializados no corresponde al destinatario de la revelación")
+        bens = [Beneficiario(tipo=tipo, id=i) for i in sorted(set(fijados))]
     if not bens:
         return ResultadoMaterializacion(pendiente="sin_destinatarios")
     concesiones = [
@@ -697,7 +752,8 @@ def evaluar_regla_sesion_compartida(c: CondicionesRegla, sesion: Sesion | None,
     if d.tipo == TipoDestinatario.personaje and d.id not in participantes:
         return no(M.destinatarios_no_autorizados)
     if d.tipo == TipoDestinatario.grupo:
-        miembros = {m.personaje_id for m in membresias if m.grupo_id == d.id and m.cubre(sesion.orden)}
+        miembros = {m.personaje_id for m in membresias
+                    if m.grupo_id == d.id and m.ambito_id == sesion.ambito_id and m.cubre(sesion.orden)}
         if not miembros:
             return no(M.sin_destinatarios)
         if not miembros <= participantes:

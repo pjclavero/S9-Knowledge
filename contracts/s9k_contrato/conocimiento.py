@@ -31,9 +31,11 @@ from .comun import (
     SchemaVersion,
     Sha256,
     TemporalValue,
+    TipoElemento,
     TypedValue,
     Usage,
     VaultId,
+    normalizar_texto,
 )
 from .fuente import BBox
 from .ids import prefijo_de
@@ -301,6 +303,11 @@ class Attribution(Modelo):
 
     kind: AttributionKind
     speaker_entity_id: ObjId | None = None
+    speaker_text: str | None = Field(
+        default=None, min_length=1,
+        description="Mención literal del hablante tal como la da el texto («un guardia»), sobre todo cuando no "
+                    "está resuelto a una entidad. Solo en `personaje` o `fuente`. Con `speaker_entity_id` puede "
+                    "conservarse, pero entonces no entra en la identidad (atribucion_canonica).")
     verb_es: str | None = Field(default=None, description="«dice», «cree», «según»…")
     stance: Postura | None = Field(default=None, description="Postura (1.2.0); entra en la clave lógica.")
 
@@ -308,6 +315,11 @@ class Attribution(Modelo):
     def _coherente(self) -> Self:
         if self.kind == AttributionKind.rumor and self.speaker_entity_id:
             raise ValueError("un rumor no tiene hablante identificado")
+        if self.speaker_text is not None:
+            if not self.speaker_text.strip():
+                raise ValueError("speaker_text no puede estar en blanco")
+            if self.kind not in (AttributionKind.personaje, AttributionKind.fuente):
+                raise ValueError("speaker_text solo en una atribución de personaje o de fuente")
         return self
 
 
@@ -436,6 +448,29 @@ class DestinatarioPropuesto(Modelo):
                 raise ValueError("un destinatario sin resolver conserva su texto literal")
         return self
 
+    def clave(self) -> str:
+        """Destinatario normalizado para `ids.propuesta_revelacion_id`: el id si está resuelto;
+        si no, el tipo y la forma normalizada de su texto literal."""
+        if self.entity_id:
+            return f"{TipoDestinatario.personaje.value}:{self.entity_id}"
+        if self.grupo_id:
+            return f"{TipoDestinatario.grupo.value}:{self.grupo_id}"
+        if self.tipo == TipoDestinatario.participantes_sesion:
+            return TipoDestinatario.participantes_sesion.value
+        return f"{self.tipo.value}:{normalizar_texto(self.texto or '')}"
+
+
+#: Prefijo de id admitido para cada tipo de elemento de una propuesta (los demás tipos no se restringen aquí).
+PREFIJO_DE_ELEMENTO: dict[TipoElemento, frozenset[str]] = {
+    **{t: frozenset({"clm"}) for t in (TipoElemento.afirmacion, TipoElemento.atributo, TipoElemento.relacion)},
+    **{t: frozenset({"ent"}) for t in (TipoElemento.entidad, TipoElemento.nombre, TipoElemento.alias,
+                                       TipoElemento.descripcion, TipoElemento.evento)},
+    TipoElemento.equivalencia_identidad: frozenset({"idn"}),
+    TipoElemento.evidencia: frozenset({"evd"}),
+    TipoElemento.documento: frozenset({"doc"}),
+    TipoElemento.fragmento: frozenset({"chk"}),
+}
+
 
 class RevelacionPropuesta(Modelo):
     """Revelación que el motor IDENTIFICA y PROPONE (1.2.0, §5.3.1). Nunca concede:
@@ -459,6 +494,10 @@ class RevelacionPropuesta(Modelo):
     def _coherente(self) -> Self:
         if prefijo_de(self.proposal_id) != "rvp":
             raise ValueError("proposal_id debe ser una revelación propuesta (rvp)")
+        for e in self.elementos:
+            admitidos = PREFIJO_DE_ELEMENTO.get(e.tipo)
+            if admitidos and prefijo_de(e.id) not in admitidos:
+                raise ValueError(f"un elemento {e.tipo.value} no puede tener el id {e.id}")
         if (self.session_id is None) != (self.session_order is None):
             raise ValueError("session_id y session_order van juntos")
         if self.session_id and prefijo_de(self.session_id) != "ses":

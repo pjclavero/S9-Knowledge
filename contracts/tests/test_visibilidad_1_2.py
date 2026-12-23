@@ -53,7 +53,8 @@ def ctx(activo=P1, personaje=None, usuario=U1, tope_p=99, permisos=None, pertene
     return ContextoLector(usuario_id=usuario, vault_id=V, acceso_boveda=acceso, pertenencias=pertenencias,
                           ambito_activo_id=activo, cadena_ambitos=CADENA[activo], personaje_activo_id=personaje,
                           topes=topes if topes is not None else ({activo: tope(tope_p)} if tope_p is not None else {}),
-                          permisos_por_ambito=permisos or {})
+                          permisos_por_ambito=permisos or {},
+                          niveles_ambito={x: NIVEL_AMB[x] for x in [*CADENA[activo], activo]})
 
 
 def elem(n="c", tipo="afirmacion"):
@@ -78,7 +79,17 @@ def conceder(e: ElementoRef, a_quien: str, desde: int | None, ambito=P1, usuario
                        revelacion_id=P.revelacion_id(V, ambito, [e], dest, ses))
     s = None if desde is None else P.Sesion(session_id=ses, vault_id=V, ambito_id=ambito, orden=desde, titulo="s",
                                             registrada_por="d", registrada_en=T)
-    return P.materializar_concesiones(rev, s, [], T).concesiones[0]
+    con = P.materializar_concesiones(rev, s, [], T).concesiones[0]
+    REVELACION_DE[con.concesion_id] = rev
+    return con
+
+
+REVELACION_DE: dict = {}
+
+
+def mostrar(*args):
+    """Afirmación sin hablante, calificadores ni referencias temporales (los referidos van en test_correcciones)."""
+    return mostrar_afirmacion(*args, referidos={})
 
 
 def ve(est, c) -> bool:
@@ -180,9 +191,9 @@ def test_h_atributo_secreto_de_una_entidad_general():
     ev = ApoyoEvidencia(evidence_id=derive_id("evd", V, "e1"), estado=estado("partida", P1, elem("e1", "evidencia")),
                         anclada=True, sustenta=True)
     c = ctx(personaje=ent("x"))
-    assert ve(sujeto, c) and not mostrar_afirmacion(attr, sujeto, None, [ev], c).visible
+    assert ve(sujeto, c) and not mostrar(attr, sujeto, None, [ev], c).visible
     director = ctx(permisos={P1: {"dirigir", "ver_secreto"}})
-    assert mostrar_afirmacion(attr, sujeto, None, [ev], director).evidencias_visibles == [ev.evidence_id]
+    assert mostrar(attr, sujeto, None, [ev], director).evidencias_visibles == [ev.evidence_id]
 
 
 def test_i_la_concesion_del_rumor_no_arrastra_la_verdad():
@@ -215,7 +226,8 @@ def test_n_revocada_deja_de_verse():
     rvc = P.revocar(con, "concesion_incorrecta", "dir", T, "no estaba")
     c = ctx(personaje=ent("x"))
     assert ve(estado("personaje", P1, e, [con]), c)
-    assert not ve(estado("personaje", P1, e, P.concesiones_efectivas([con], [rvc])), c)
+    assert not ve(estado("personaje", P1, e, P.concesiones_efectivas([con], [rvc],
+                                                                       revelaciones=[REVELACION_DE[con.concesion_id]])), c)
 
 
 # --------------------------------------------------------------- O: dos personajes de una persona
@@ -242,8 +254,9 @@ def test_concesion_abre_secreto_pero_no_cuarentena_ni_tope():
     assert ve(estado("secreto", P1, e, [conceder(e, ent("x"), 7)]), ctx(personaje=ent("x"), tope_p=7))
     assert not ve(estado("secreto", P1, e, [conceder(e, ent("x"), 7)]), ctx(personaje=ent("x"), tope_p=6))
     assert not ve(estado(None, P1, e, [conceder(e, ent("x"), 1)]), ctx(personaje=ent("x")))
-    assert ve(estado(None, P1, e), ctx(permisos={P1: {"clasificar"}}))
-    assert not ve(estado(None, P1, e), ctx(permisos={P2: {"clasificar"}}))
+    todos = {"clasificar", "dirigir", "ver_secreto", "ver_futuro", "ver_referencia"}
+    assert ve(estado(None, P1, e), ctx(permisos={P1: todos}))
+    assert not ve(estado(None, P1, e), ctx(permisos={P2: todos}))
 
 
 def test_anonimo_y_boveda_publica():
@@ -265,13 +278,13 @@ def test_d3_revelada_sin_cita_solo_con_concesion():
     suj = estado("general", MUNDO, elem("ana", "entidad"))
     oculta = ApoyoEvidencia(evidence_id=derive_id("evd", V, "nota"),
                             estado=estado("secreto", P1, elem("nota", "evidencia")), anclada=True, sustenta=True)
-    d = mostrar_afirmacion(afirm, suj, None, [oculta], ctx(personaje=ent("x")))
+    d = mostrar(afirm, suj, None, [oculta], ctx(personaje=ent("x")))
     assert d.visible and d.sin_cita and d.revelada_desde_sesion == 4 and d.evidencias_visibles == []
     sin_concesion = estado("partida", P1, elem("otra"))
-    assert not mostrar_afirmacion(sin_concesion, suj, None, [oculta], ctx(personaje=ent("x"))).visible
+    assert not mostrar(sin_concesion, suj, None, [oculta], ctx(personaje=ent("x"))).visible
     no_sustenta = oculta.model_copy(update={"estado": estado("partida", P1, elem("nota", "evidencia")), "sustenta": False})
-    assert not mostrar_afirmacion(sin_concesion, suj, None, [no_sustenta], ctx()).visible
-    assert not mostrar_afirmacion(afirm, estado("secreto", P1, elem("ana", "entidad")), None, [oculta],
+    assert not mostrar(sin_concesion, suj, None, [no_sustenta], ctx()).visible
+    assert not mostrar(afirm, estado("secreto", P1, elem("ana", "entidad")), None, [oculta],
                                   ctx(personaje=ent("x"))).visible          # sujeto oculto
 
 
