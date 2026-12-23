@@ -1,7 +1,6 @@
 """Una bóveda publicada con el escritor real, por PARTES: el mismo mundo con o sin cada secreto."""
 from __future__ import annotations
 
-from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from escritor_almacen_memoria import AlmacenMemoria
@@ -24,16 +23,6 @@ TODOS = {Permiso.dirigir, Permiso.ver_secreto, Permiso.ver_futuro, Permiso.ver_r
 
 def usr(n: str) -> str:
     return derive_id("usr", V, n)
-
-
-class AlmacenListable(AlmacenMemoria):
-    """Añade `listar`, la lectura que se ha pedido al escritor."""
-
-    @contextmanager
-    def lectura(self, vault_id):
-        with super().lectura(vault_id) as tx:
-            tx.listar = lambda etiqueta: list(tx._de(etiqueta))
-            yield tx
 
 
 class Lote(fabrica.Lote):
@@ -235,7 +224,7 @@ PARTES = {"versiones": _versiones, "p1": _p1, "personal": _personal,
 
 class Mundo:
     def __init__(self, sin=()) -> None:
-        self.almacen = AlmacenListable()
+        self.almacen = AlmacenMemoria()
         self.esc = EscritorCanonico(self.almacen, lambda: T)
         for a, n in ((RAIZ, "Bóveda de prueba"), (CAMPANA, "Campaña"), (P1, "Partida 1"), (P2, "Partida 2"), (OBRA, "El libro")):
             self.ok(self.esc.registrar_ambito(a, n, "direccion"))

@@ -4,9 +4,10 @@ from __future__ import annotations
 import json
 
 import pytest
+from escritor_fabrica import decision
 
-from mundo import ANA, BRUNO, P1_, P2_, R, SOMBRA, V, Destinatario, Mundo, derive_id, elemento
-from puesto import CLAVE, Puesto
+from mundo import ANA, BRUNO, P1_, P2_, R, SOMBRA, V, Destinatario, Lote, Mundo, derive_id, elemento
+from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.ids import sesion_id
 from s9k_contrato.ejecucion import JobState, Stage
 from s9k_integracion.errores import ErrorIntegracion
@@ -51,7 +52,7 @@ def test_quien_no_tiene_el_permiso_recibe_lo_mismo_exista_o_no_el_objeto(w):
     casos = [(lambda q, a, i: o.clasificar(q, V, a, elemento("afirmacion", i), "general", "m"), clm("conoce-nadie")),
              (lambda q, a, i: o.revelar(q, V, a, [elemento("afirmacion", i)], A_ANA, None, "m"), clm("conoce-nadie")),
              (lambda q, a, i: o.revocar(q, V, a, i, "m"), rev), (lambda q, a, i: o.resolver_aviso(q, V, a, i, "general", "m"), rev),
-             (lambda q, a, i: o.resolver_propuesta(q, V, a, i, True, "m"), rev), (lambda q, a, i: o.reanudar_trabajo(q, V, a, i), rev),
+             (lambda q, a, i: o.resolver_propuesta(q, V, a, i, True, "m"), rev), (lambda q, a, i: o.reanudar_trabajo(q, V, a, i, "m"), rev),
              (lambda q, a, i: o.resolver_desaparecido(q, V, a, i, True, "m"), rev)]
     antes = json.dumps(sorted(map(str, w.mundo.almacen.nodos.items())))
     for f, real in casos:
@@ -94,6 +95,18 @@ def test_resolver_un_aviso_de_clasificacion(w):
     w.ordenes.resolver_aviso(w["general"], V, a.ambito_id, a.aviso_id, a.nivel_publicado.value, "la primera fuente manda")
     assert a.aviso_id not in {x.aviso_id for x in w.abrir("general", ambito_id=P1_).avisos()}
     assert error(w.ordenes.resolver_aviso, w["general"], V, a.ambito_id, a.aviso_id, "general", "m")[0] is NoEncontrado
+
+
+def test_un_dato_contradicho_no_se_da_por_resuelto(w):
+    """Otra fuente sitúa la tregua en otro lugar: el escritor avisa y todavía no tiene orden para decidirlo."""
+    l = Lote("otro lugar", doc="otro lugar")
+    e = l.frase("La tregua se firmó en el Valle")
+    l.eventos.append({"event_id": l.entidad("la tregua", e, is_event=True), "place_entity_id": l.entidad("el Valle", e), "evidence_ids": [e],
+                      "decision": decision()})
+    assert w.mundo.esc.publish(*l.lote()).state == "parcial"
+    a, = [x for x in w.abrir("general").avisos() if x.clase == "contradiccion"]
+    assert a.campo.startswith("lugar") and error(w.ordenes.resolver_aviso, w["general"], V, R, a.aviso_id, "general", "m")[0] is OrdenNoAplicable
+    assert not w.abrir("directora", ambito_id=P1_).avisos()
 
 
 def test_revelar_revocar_y_volver_a_revelar(w):
@@ -192,7 +205,7 @@ def test_reanudar_y_cancelar_un_trabajo(w):
     v, = o.trabajos(g, V, P1_)
     assert v.requiere_decision and v.progreso.state is JobState.parcial
     assert error(o.cancelar_trabajo, g, V, P1_, j)[0] is OrdenNoAplicable
-    o.reanudar_trabajo(g, V, P1_, j)
+    o.reanudar_trabajo(g, V, P1_, j, "sigue")
     vs = {t.progreso.job_id: t for t in o.trabajos(g, V, P1_)}
     nuevo = next(i for i in vs if i != j)
     assert len(vs) == 2 and not vs[j].requiere_decision and vs[nuevo].progreso.continuation_of == j
@@ -203,36 +216,60 @@ def test_reanudar_y_cancelar_un_trabajo(w):
     assert w.cola.trabajo(oculto)["estado"] == "pendiente"
 
 
-def test_un_desaparecido_espera_a_que_alguien_decida(w):
-    o, d, ruta, otro = w.ordenes, w["directora"], ruta_de(w, "diario1"), "borradores/sin publicar.md"
-    (w.origen / "ancla.md").write_text("queda", encoding="utf-8")
-    for r in (ruta, otro):
+def perder(w, *rutas):
+    """Documentos que el lector de bóvedas vio y que ya no están; con el id con que se publicaron."""
+    w.fichero("ancla.md")
+    for r in rutas:
         w.fichero(r, f"texto de {r}")
     w.pasadas()
-    for r in (ruta, otro):
+    for r in rutas:
         (w.origen / r).unlink()
     w.lector.pasada()
+    publicados = {r["ruta"]: r["id"] for (t, _, _), r in w.mundo.almacen.nodos.items() if t == M.DOCUMENTO}
     with w.lector._con() as c:                                # la bóveda del lector se llama como la carpeta
         c.execute("UPDATE documentos SET vault_id=?", (V,))
-    assert [x.ruta for x in o.desaparecidos(d, V, P1_)] == [ruta] and not o.desaparecidos(w["jugador"], V, P1_)
+        for r in rutas:
+            if r in publicados:
+                c.execute("UPDATE documentos SET document_id=? WHERE ruta=?", (publicados[r], r))
+    return {r: f["document_id"] for r, f in w.lector.documentos(V).items()}
+
+
+def test_un_desaparecido_espera_a_que_alguien_decida(w):
+    o, d, ruta, otro = w.ordenes, w["directora"], ruta_de(w, "diario1"), "borradores/sin publicar.md"
+    ids = perder(w, ruta, otro)
+    assert [(x.ruta, x.document_id) for x in o.desaparecidos(d, V, P1_)] == [(ruta, ids[ruta])] and not o.desaparecidos(w["jugador"], V, P1_)
     assert ve(w, "jugador", "eva-puerto", ambito_id=P1_)
-    assert error(o.resolver_desaparecido, d, V, P1_, otro, False, "m") == error(o.resolver_desaparecido, d, V, P1_, "no existe", False, "m")
-    o.resolver_desaparecido(d, V, P1_, ruta, False, "se borró a propósito")
+    assert error(o.resolver_desaparecido, d, V, P1_, ids[otro], False, "m") == \
+        error(o.resolver_desaparecido, d, V, P1_, derive_id("doc", V, "no existe"), False, "m")
+    o.resolver_desaparecido(d, V, P1_, ids[ruta], False, "se borró a propósito")
     assert not o.desaparecidos(d, V, P1_) and not ve(w, "jugador", "eva-puerto", ambito_id=P1_)
     assert ve(w, "jugador", "ana-puerto", ambito_id=P1_)      # lo que sostienen otros documentos sigue
-    assert ve(w, "directora", "conoce-nadie", ambito_id=P1_)  # también lo de esta partida
+    assert w.lector.documentos(V)[otro]["estado"] == "desaparecido"
 
 
 def test_conservar_lo_de_un_desaparecido_no_toca_nada(w):
     ruta = ruta_de(w, "diario1")
-    w.fichero(ruta)
-    w.pasadas()
-    (w.origen / ruta).unlink()
-    w.lector.pasada()
-    with w.lector._con() as c:
-        c.execute("UPDATE documentos SET vault_id=?", (V,))
-    w.ordenes.resolver_desaparecido(w["directora"], V, P1_, ruta, True, "la fuente era buena")
+    ids = perder(w, ruta)
+    w.ordenes.resolver_desaparecido(w["directora"], V, P1_, ids[ruta], True, "la fuente era buena")
     assert not w.ordenes.desaparecidos(w["directora"], V, P1_) and ve(w, "jugador", "eva-puerto", ambito_id=P1_)
+
+
+def test_pasar_un_documento_a_otro_ambito(w):
+    """Exige todos los permisos de contenido en los dos ámbitos, y ejecutar exactamente lo que se simuló."""
+    o, doc = w.ordenes, next(r["id"] for (t, _, _), r in w.mundo.almacen.nodos.items() if t == M.DOCUMENTO and "diario2" in r["ruta"])
+    pasar = lambda q, de, a, **k: o.reclasificar_documento(w[q], V, de, doc, a, "era de otra partida", **k)  # noqa: E731
+    assert error(pasar, "directora2", P2_, P1_)[0] is NoEncontrado           # no alcanza el destino
+    assert error(pasar, "directora", P1_, P1_)[0] is NoEncontrado            # ni la otra el documento
+    assert error(pasar, "jugador", P1_, P1_)[0] is SinPermiso
+    w.accesos.fijar_permisos(w.raiz, V, w["general"], R, sorted({*CASI} - {"ver_secreto"}))
+    assert error(pasar, "general", P2_, R)[0] is SinPermiso   # el informe contaría lo que no ve
+    w.accesos.fijar_permisos(w.raiz, V, w["general"], R, CASI)
+    antes = w.lectura.publicado(V).revision
+    inf = pasar("general", P2_, R)
+    assert inf.simulada and w.lectura.publicado(V).revision == antes
+    assert error(lambda: pasar("general", P2_, R, huella_simulada="otra"))[0] is OrdenNoAplicable
+    pasar("general", P2_, R, huella_simulada=inf.huella)
+    assert w.lectura.publicado(V).nodo(M.DOCUMENTO, doc)["ambito_id"] == R
 
 
 # ------------------------------------------------------------- proveedores

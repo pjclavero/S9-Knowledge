@@ -45,9 +45,6 @@ CREATE TABLE vinculos (
 CREATE TABLE topes (
     vault_id TEXT NOT NULL, sujeto_id TEXT NOT NULL, ambito_id TEXT NOT NULL, orden INTEGER NOT NULL CHECK (orden >= 0),
     PRIMARY KEY (vault_id, sujeto_id, ambito_id));
-CREATE TABLE desaparecidos (
-    vault_id TEXT NOT NULL, ruta TEXT NOT NULL, source_hash TEXT NOT NULL, decision TEXT NOT NULL,
-    PRIMARY KEY (vault_id, ruta, source_hash));
 CREATE TABLE registro (
     n INTEGER PRIMARY KEY AUTOINCREMENT, instante REAL NOT NULL, persona_id TEXT, vault_id TEXT, ambito_id TEXT,
     accion TEXT NOT NULL, objeto TEXT, resultado TEXT NOT NULL, detalle TEXT NOT NULL DEFAULT '{}');

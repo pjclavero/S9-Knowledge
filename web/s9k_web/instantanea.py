@@ -9,33 +9,25 @@ la misma para todos los lectores (lo que ve cada uno se decide después, en `pro
 from __future__ import annotations
 
 import threading
-from contextlib import AbstractContextManager
-from typing import Any, Iterable, Protocol, Sequence
+from typing import Any, Callable, Iterable, Protocol, TypeVar
 
 from s9k_integracion.escritor import modelo as M
+from s9k_integracion.escritor.estado import LecturaEstado
 
 from .errores import NoDisponible
 
 Registro = dict[str, Any]
 
 
-class LecturaBoveda(Protocol):
-    """Lectura del estado publicado de UNA bóveda. `listar` es lo único que `escritor.estado.LecturaEstado`
-    aún no ofrece (pedido al responsable del escritor)."""
-
-    vault_id: str
-
-    def leer(self, etiqueta: str, ids: Sequence[str]) -> list[Registro]: ...
-
-    def listar(self, etiqueta: str) -> list[Registro]: ...
+T = TypeVar("T")
 
 
 class AlmacenLectura(Protocol):
-    def lectura(self, vault_id: str) -> AbstractContextManager[LecturaBoveda]: ...
+    def leer_con(self, vault_id: str, trabajo: Callable[[LecturaEstado], T]) -> T: ...
 
 
-#: Etiquetas que la lectura no necesita.
-_SIN_USO = frozenset({M.RECIBO, M.CLASIFICACION, M.BLOQUEO_FUSION, M.CLAVE_SUSTITUIDA, M.MIGRACION})
+#: Etiquetas que la lectura no necesita. `LOTE` guarda además el lote entero, con lo que no se publicó.
+_SIN_USO = frozenset({M.RECIBO, M.CLASIFICACION, M.BLOQUEO_FUSION, M.CLAVE_HISTORICA, M.MIGRACION, M.LOTE})
 ETIQUETAS = tuple(e for e in M.ETIQUETAS if e not in _SIN_USO)
 
 
@@ -93,26 +85,29 @@ class Instantaneas:
         self._almacen, self._cerrojo, self._ultima = almacen, threading.Lock(), {}
 
     @staticmethod
-    def _revision(tx: LecturaBoveda) -> int | None:
+    def _revision(tx: LecturaEstado) -> int | None:
         r = tx.leer(M.BOVEDA, [tx.vault_id])
         return int(r[0]["revision"]) if r else None
 
     def de(self, vault_id: str) -> Instantanea | None:
         """None si la bóveda no tiene nada publicado."""
-        with self._almacen.lectura(vault_id) as tx:
-            for _ in range(self.INTENTOS):
-                revision = self._revision(tx)
-                if revision is None:
-                    return None
-                with self._cerrojo:
-                    ya = self._ultima.get(vault_id)
-                if ya is not None and ya.revision == revision:
-                    return ya
-                registros = {e: tx.listar(e) for e in ETIQUETAS}
-                if self._revision(tx) != revision:           # se publicó algo mientras se leía: mezcla
-                    continue
-                nueva = Instantanea(vault_id, revision, registros)
-                with self._cerrojo:
-                    self._ultima[vault_id] = nueva
-                return nueva
+        return self._almacen.leer_con(vault_id, lambda tx: self._cargar(tx, vault_id))
+
+    def _cargar(self, tx: LecturaEstado, vault_id: str) -> Instantanea | None:
+        for _ in range(self.INTENTOS):
+            revision = self._revision(tx)
+            if revision is None:
+                return None
+            with self._cerrojo:
+                ya = self._ultima.get(vault_id)
+            if ya is not None and ya.revision == revision:
+                return ya
+            registros = {e: tx.listar(e) for e in ETIQUETAS}
+            # Neo4j aísla por lectura confirmada: una transacción puede ver lo que otra confirma a mitad.
+            if self._revision(tx) != revision:
+                continue
+            nueva = Instantanea(vault_id, revision, registros)
+            with self._cerrojo:
+                self._ultima[vault_id] = nueva
+            return nueva
         raise NoDisponible

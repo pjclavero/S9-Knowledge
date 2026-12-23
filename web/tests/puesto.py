@@ -31,7 +31,7 @@ class Puesto:
         self.cola = Cola(ruta / "cola.db")
         self.lector = LectorBovedas(ruta / "montaje", ruta / "inventario.db", self.cola, estable_s=0)
         self.proveedores = AdministracionProveedores(ruta / "proveedores", env={})
-        self.ordenes = ServicioOrdenes(self.lectura, mundo.esc, self.base, trabajos=Trabajos(self.cola, self.lector, self.base),
+        self.ordenes = ServicioOrdenes(self.lectura, mundo.esc, self.base, trabajos=Trabajos(self.cola, self.lector, mundo.esc),
                                        proveedores=self.proveedores, reloj=lambda: T)
         a = self.accesos
         self.ids = {}

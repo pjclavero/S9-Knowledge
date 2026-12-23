@@ -105,7 +105,7 @@ class TrabajoView(Modelo):
 
 class DesaparecidoView(Modelo):
     ruta: str
-    document_id: ObjId | None = None
+    document_id: ObjId
 
 
 class ParticipanteView(Modelo):
@@ -150,6 +150,8 @@ class AvisoView(Modelo):
     texto_es: str
     nivel_publicado: NivelVisibilidad
     nivel_fuente: NivelVisibilidad
+    clase: str = Field(description="nivel: se resuelve clasificando. contradiccion: la fuente nueva da otro dato, sin publicar.")
+    campo: str | None = None
 
 
 class AristaView(GraphEdge):

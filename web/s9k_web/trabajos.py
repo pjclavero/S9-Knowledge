@@ -6,23 +6,21 @@ SIN CLASIFICAR en ese ámbito, según `decidir_visibilidad`, y además ve el doc
 Los demás ven los documentos publicados y sus fragmentos visibles (`Consultas.documentos`)."""
 from __future__ import annotations
 
-import sqlite3
-
 from s9k_contrato.ejecucion import JobState
 from s9k_contrato.ids import ambito_raiz
 from s9k_integracion.cola import Cola
+from s9k_integracion.decisiones import Decisiones, RetiradaDeFuentes
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.lector_bovedas import LectorBovedas
 
-from .base import Base
 from .instantanea import Instantanea
 from .proyeccion import Proyeccion
 from .vistas import DesaparecidoView, TrabajoView
 
 
 class Trabajos:
-    def __init__(self, cola: Cola, lector: LectorBovedas, base: Base) -> None:
-        self.cola, self.lector, self.base = cola, lector, base
+    def __init__(self, cola: Cola, lector: LectorBovedas, escritor: RetiradaDeFuentes) -> None:
+        self.cola, self.lector, self.decisiones = cola, lector, Decisiones(lector, cola, escritor)
 
     # ------------------------------------------------------------- filtro
     @staticmethod
@@ -37,33 +35,28 @@ class Trabajos:
 
     # ------------------------------------------------------------- vistas
     def trabajos(self, b: Instantanea, p: Proyeccion) -> list[TrabajoView]:
-        with self.cola._con() as c:
-            filas = [dict(f) for f in c.execute("SELECT * FROM trabajos WHERE vault_id=? ORDER BY creado, job_id", (b.vault_id,))]
-        continuados = {f["continuacion_de"] for f in filas}
         res = []
-        for f in filas:
-            ve, doc = self._visible(b, p, f["ruta"], f["document_id"])
+        for f in self.cola.trabajos():
+            ve, doc = self._visible(b, p, f["ruta"], f["document_id"]) if f["vault_id"] == b.vault_id else (False, None)
             if ve:
                 res.append(TrabajoView(ruta=f["ruta"], document_id=doc, progreso=self.cola.progreso(f["job_id"]),
-                                       requiere_decision=bool(f["requiere_decision"]) and f["job_id"] not in continuados))
+                                       requiere_decision=bool(f["requiere_decision"])))
         return res
 
     def desaparecidos(self, b: Instantanea, p: Proyeccion) -> list[DesaparecidoView]:
         """Ausentes del origen sobre los que nadie ha decidido. Su conocimiento sigue publicado."""
-        with self.base.leer() as c:
-            resueltos = {(r["ruta"], r["source_hash"]) for r in c.execute(
-                "SELECT ruta, source_hash FROM desaparecidos WHERE vault_id=?", (b.vault_id,))}
         res = []
         for ruta, d in sorted(self.lector.documentos(b.vault_id).items()):
-            if d["estado"] == "desaparecido" and (ruta, d["source_hash"]) not in resueltos:
-                ve, doc = self._visible(b, p, ruta)
-                if ve:
-                    res.append(DesaparecidoView(ruta=ruta, document_id=doc))
+            if d["estado"] == "desaparecido" and self._visible(b, p, ruta, d["document_id"])[0]:
+                res.append(DesaparecidoView(ruta=ruta, document_id=d["document_id"]))
         return res
 
-    def resolver_desaparecido(self, c: sqlite3.Connection, vault_id: str, ruta: str, decision: str) -> None:
-        d = self.lector.documentos(vault_id)[ruta]
-        c.execute("INSERT OR IGNORE INTO desaparecidos VALUES (?,?,?,?)", (vault_id, ruta, d["source_hash"], decision))
+    # ------------------------------------------------------------- decisiones (ya autorizadas por `ordenes`)
+    def reanudar(self, v: TrabajoView, autor: str, motivo: str) -> None:
+        if v.requiere_decision:
+            self.decisiones.reanudar(v.progreso.job_id, autor=autor, motivo=motivo)
+        else:
+            self.cola.reanudar(v.progreso.job_id)
 
 
 #: Un trabajo se puede reanudar si terminó a medias, y cancelar si no ha terminado.

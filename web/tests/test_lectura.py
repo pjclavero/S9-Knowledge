@@ -3,9 +3,9 @@ protege una regla y se pone roja con su mutación (`herramientas/calibrar_mutaci
 from __future__ import annotations
 
 import copy
-from contextlib import contextmanager
 from enum import StrEnum
 
+import escritor_fabrica as fabrica
 import pytest
 
 from consultar import en_bytes, ids_de
@@ -25,6 +25,9 @@ def m():
 def abrir(m, lector, **kw):
     usuario, sel, _ = LECTORES[lector]
     return servicio(m.almacen, **kw).abrir(V, usuario, sel)
+
+
+DECIDIDO = fabrica.decision()
 
 
 def clm(clave):
@@ -191,21 +194,82 @@ def test_estado_y_avisos_dependen_de_lo_que_ve_cada_uno(m):
     assert b"revision" not in general.exportar()                             # la revisión del grafo no se muestra
 
 
-def test_lo_que_no_guarda_su_fuente_solo_lo_ve_la_direccion(m):
-    """Participaciones y contradicciones: con `evidencias` (pedido al escritor), según sus citas."""
-    general, ana = abrir(m, "dirección general"), abrir(m, "ana")
-    assert {(p.label, p.rol.code) for p in general.evento(TREGUA).participantes} == \
-        {("Ana", "firmante"), ("Bruno", "firmante"), ("Bruno", "traidor")}
-    assert len(general.contradicciones()) == 1 and ana.contradicciones() == [] and ana.evento(TREGUA).participantes == []
+def test_participantes_y_contradicciones_por_sus_citas(m):
+    """Cada papel lo ve quien ve su afirmación y una cita de la fuente que la coloca en el evento."""
+    papeles = lambda q: {(p.label, p.rol.code) for p in q.evento(TREGUA).participantes}  # noqa: E731
+    firmantes = {("Ana", "firmante"), ("Bruno", "firmante")}
+    general = abrir(m, "dirección general")
+    assert papeles(general) == firmantes | {("Bruno", "traidor")} and [c.nota_es for c in general.contradicciones()] == ["Sombra lo desmiente"]
+    for lector in ("ana", "anónimo", "directora de P1"):
+        assert papeles(abrir(m, lector)) == firmantes and abrir(m, lector).contradicciones() == []
+
+
+def publica(w, l):
+    w.lote(l)
+    return lambda lector: abrir(w, lector)
+
+
+def test_una_contradiccion_publica_se_ve_y_su_nota_solo_con_todo(m):
+    """La nota la escribió la primera fuente, que puede no ser la que ve el lector."""
     w = Mundo()
-    citas = {r["secreta"]: r["id"] for r in ({**r, "secreta": "traición" in r["cita"]} for (e, _, _), r in w.almacen.nodos.items()
-                                             if e == M.EVIDENCIA and "firmaron" in r["cita"])}
-    for (e, _, _), r in w.almacen.nodos.items():
-        if e in (M.PARTICIPACION, M.CONTRADICCION):
-            r["evidencias"] = [citas[r.get("rol_codigo") != "firmante"]]
-    q = abrir(w, "ana")
-    assert {(p.label, p.rol.code) for p in q.evento(TREGUA).participantes} == {("Ana", "firmante"), ("Bruno", "firmante")}
-    assert q.contradicciones() == []
+    l = Lote("disputa", doc="disputa")
+    a, b = l.frase("Ana vive en Puerto, dice uno"), l.frase("Bruno vive en Puerto, dice otro")
+    ids = [l.afirma(l.referir(x), "vive_en", l.referir(PUERTO), e, clave=f"d-{x}") for x, e in ((ANA, a), (BRUNO, b))]
+    l.contras.append({"contradiction_id": derive_id("ctr", V, "d"), "claim_ids": ids, "kind": "incompatibles", "note_es": "no pueden ser los dos"})
+    ver = publica(w, l)
+    c, = ver("anónimo").contradicciones()
+    assert set(c.claim_ids) == {clm("ana-puerto"), clm("bruno-puerto")} and c.nota_es is None
+    assert "no pueden ser los dos" in {x.nota_es for x in ver("dirección general").contradicciones()}
+
+
+def test_el_lugar_de_un_evento_que_aporta_una_fuente_oculta_solo_lo_ve_quien_ve_esa_fuente():
+    """La feria no tenía lugar: lo añaden una fuente secreta o una pública, cada una con su registro."""
+    def con(nivel):
+        w = Mundo(sin={"cerrado"})
+        l = Lote("primero", doc="primero")
+        x = l.frase("Hubo una feria")
+        l.eventos.append({"event_id": l.entidad("la feria", x, is_event=True), "evidence_ids": [x], "decision": DECIDIDO})
+        w.lote(l)
+        l = Lote("lugar", nivel=nivel, doc="lugar")
+        x = l.frase("La feria fue en Puerto")
+        l.eventos.append({"event_id": l.entidad("la feria", x, is_event=True), "place_entity_id": l.referir(PUERTO), "evidence_ids": [x],
+                          "decision": DECIDIDO})
+        w.lote(l)
+        return {n: abrir(w, n).evento(derive_id("ent", V, "la feria")) for n in ("anónimo", "dirección general")}
+    publico, secreto = con("general"), con("secreto")
+    assert publico["anónimo"].lugar == secreto["dirección general"].lugar == "Puerto" and len(publico["anónimo"].evidences) == 2
+    assert secreto["anónimo"].lugar is None and len(secreto["anónimo"].evidences) == 1
+
+
+def test_dos_registros_de_la_misma_persona_son_un_participante():
+    """La fuente la nombra de dos maneras; al fundirlas quedan dos registros con la misma entidad."""
+    w = Mundo()
+    l = Lote("doble", doc="doble")
+    e = l.frase("Anita firmó la tregua")
+    c = l.afirma(l.entidad("Anita", e), "firma", l.entidad("la tregua", e, is_event=True), e, clave="anita-tregua")
+    l.eventos.append({"event_id": TREGUA, "evidence_ids": [e], "claim_ids": [c], "decision": DECIDIDO, "participants": [
+        {"entity_id": derive_id("ent", V, "Anita"), "role": {"code": "firmante", "label_es": "firmante"}, "claim_id": c}]})
+    w.lote(l)
+    assert {"Anita", "Ana"} < {p.label for p in abrir(w, "anónimo").evento(TREGUA).participantes}
+    corregir(w, "fusionar", [ANA, derive_id("ent", V, "Anita")], {"superviviente": ANA})
+    ps = [(p.label, p.rol.code, p.claim_id) for p in abrir(w, "anónimo").evento(TREGUA).participantes]
+    assert len(ps) == len(set(ps)) and "Anita" not in {x[0] for x in ps}
+
+
+def test_una_fuente_retirada_y_lo_anulado_no_se_ven():
+    w = Mundo()
+    cronica = derive_id("doc", V, "cronica")
+    w.esc.retirar_fuente(V, cronica, autor="direccion", motivo="era falsa")
+    for lector in ("anónimo", "dirección general"):
+        q = abrir(w, lector)
+        assert cronica not in {d.document_id for d in q.documentos().elementos}
+        assert "Ana y Bruno firmaron la tregua en 1302".encode() not in q.exportar()
+    assert "Ana — firma — la tregua" not in frases(abrir(w, "anónimo"))
+    w = Mundo()
+    nueva = corregir(w, "separar", [ANA], {"tipo": {"code": "persona", "label_es": "persona"}, "nombre": "Ana la Vieja", "afirmaciones": [], "nombres": []})
+    assert "Ana la Vieja".encode() in abrir(w, "dirección general").exportar()
+    corregir(w, "deshacer", [ANA], motivo="no eran dos", undo_of=nueva)
+    assert "Ana la Vieja".encode() not in abrir(w, "dirección general").exportar()
 
 
 def test_correcciones_solo_para_quien_ve_todo_lo_que_tocaron(m):
@@ -287,11 +351,10 @@ def test_la_proyeccion_guardada_es_solo_de_ese_lector_y_esa_instantanea(m):
 def test_no_se_mezclan_dos_revisiones():
     w = Mundo()
     s = servicio(w.almacen)
-    original, veces = w.almacen.lectura, []
+    original, veces = w.almacen.leer_con, []
 
-    @contextmanager
-    def lectura(vault_id):
-        with original(vault_id) as tx:
+    def leer_con(vault_id, trabajo):
+        def dentro(tx):
             listar = tx.listar
 
             def intercalada(etiqueta):
@@ -301,8 +364,9 @@ def test_no_se_mezclan_dos_revisiones():
                     tx.nodos.update(copy.deepcopy(w.almacen.nodos))
                 return listar(etiqueta)
             tx.listar = intercalada
-            yield tx
-    w.almacen.lectura = lectura
+            return trabajo(tx)
+        return original(vault_id, dentro)
+    w.almacen.leer_con = leer_con
     q = s.abrir(V, None)
     assert veces and "Ana — vive en — Puerto" not in frases(q)
     assert s._instantaneas.de(V).nodo(M.CORRECCION, derive_id("cor", V, "retractar", "prueba")) is not None

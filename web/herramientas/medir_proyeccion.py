@@ -18,7 +18,7 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(RAIZ / x) for x in ("web", "web/tests", "contracts", "integration", "integration/tests")]
 
-from mundo import AlmacenListable, ANA, LECTORES, P1, V, Lote, Mundo, PARTES, servicio  # noqa: E402
+from mundo import ANA, LECTORES, P1, V, Lote, Mundo, PARTES, servicio  # noqa: E402
 from s9k_integracion.escritor import modelo as M  # noqa: E402
 
 CATALOGO = (M.BOVEDA, M.AMBITO, M.SESION, M.GRUPO, M.MEMBRESIA)
@@ -31,28 +31,23 @@ def crono(que: str):
     print(f"{que}: {time.perf_counter() - t:.2f} s", flush=True)
 
 
-class SinCopias(AlmacenListable):
+class SinCopias:
     """El almacén de pruebas copia todo en cada lectura; el real, no. Aquí se mide la capa de lectura."""
 
     def __init__(self, nodos) -> None:
-        super().__init__()
-        self.por = {}
+        self.por: dict = {}
         for (e, _, i), r in nodos.items():
             self.por.setdefault(e, {})[i] = r
 
-    @contextmanager
-    def lectura(self, vault_id):
-        almacen = self
+    def leer(self, etiqueta, ids):
+        return [r for i in ids if (r := self.por.get(etiqueta, {}).get(i))]
 
-        class Tx:
-            def leer(self, etiqueta, ids):
-                return [r for i in ids if (r := almacen.por.get(etiqueta, {}).get(i))]
+    def listar(self, etiqueta):
+        return list(self.por.get(etiqueta, {}).values())
 
-            def listar(self, etiqueta):
-                return list(almacen.por.get(etiqueta, {}).values())
-        tx = Tx()
-        tx.vault_id = vault_id
-        yield tx
+    def leer_con(self, vault_id, trabajo):
+        self.vault_id = vault_id
+        return trabajo(self)
 
 
 def bloque(m: Mundo) -> None:

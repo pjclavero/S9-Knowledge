@@ -55,9 +55,14 @@ from s9k_integracion.escritor.contexto import ETIQUETA_DE, ambito_ref, clave_ele
 from s9k_integracion.escritor.identidad import orden_apoyo
 from s9k_integracion.escritor.lectura import (
     avisos_para,
+    con_fuente,
+    contradicciones_para,
     efectivas,
     estado_de,
     estado_para,
+    eventos_para,
+    nombres_para,
+    participantes_para,
     registros_del_elemento,
     revelacion_de,
     ver_afirmacion,
@@ -121,7 +126,7 @@ class _SoloCitables:
 
     def nodo(self, etiqueta: str, ident: str | None) -> Registro | None:
         r = self._b.nodo(etiqueta, ident)
-        return {**r, "estado": "vigente"} if etiqueta == M.AFIRMACION and r is not None else r
+        return {**r, "estado": "vigente"} if etiqueta == M.AFIRMACION and r is not None and r["estado"] != "unida" else r
 
     def precargar(self, etiqueta: str, ids: Iterable[str]) -> None:
         self._b.precargar(etiqueta, ids)
@@ -137,6 +142,7 @@ class Proyeccion:
         self._cadena = ctx.cadena()
         self._decisiones: dict[tuple[str, str], DecisionVisibilidad] = {}
         self._crudas: dict[str, _Afirmacion | None] = {}
+        self._de_entidad: dict[str, list[Registro]] = {}
 
     # ------------------------------------------------------------- decisiones
     def _decidir(self, etiqueta: str, r: Registro) -> DecisionVisibilidad:
@@ -146,8 +152,13 @@ class Proyeccion:
         return self._decisiones[clave]
 
     def _ve(self, etiqueta: str, ident: str | None) -> bool:
+        """Lo mismo que `lectura.visible`, sin repetir decisiones: ni lo anulado ni lo de una fuente retirada."""
         r = self._b.nodo(etiqueta, ident)
-        return r is not None and r["estado"] in _PUBLICADO and self._decidir(etiqueta, r).visible
+        if r is None or r["estado"] not in _PUBLICADO:
+            return False
+        d = self._decidir(etiqueta, r)
+        return d.visible and con_fuente(self._b, r, lambda e: self._ve(M.EVIDENCIA, e["id"]),
+                                        revelado=d.revelada_desde_sesion is not None)
 
     def _dirige(self, ambito_id: str) -> bool:
         """¿Dirige este ámbito, en su propia perspectiva? Con un personaje activo, nunca (A3)."""
@@ -204,15 +215,12 @@ class Proyeccion:
 
     # ------------------------------------------------------------- entidades
     def _nombres(self, entidad_id: str) -> list[Registro]:
-        """Nombres visibles, el preferido primero. Uno que consta en citas exige ver alguna (§5.8.2)."""
-        rs = []
-        for r in self._b.buscar(M.NOMBRE, "titular_id", [entidad_id]):
-            citas = r.get("evidencias") or []
-            if self._ve(M.NOMBRE, r["id"]) and (
-                    not citas or self._por_concesion(M.NOMBRE, r) or any(self._ve(M.EVIDENCIA, i) for i in citas)):
-                rs.append(r)
-        return sorted(rs, key=lambda r: (not r.get("preferido"), -self._cadena.index(r["ambito_id"]),
-                                         ref_de(r).tipo != T.nombre, r["registrado_en"], r["texto"], r["id"]))
+        """Nombres visibles, el preferido entre ellos primero. Uno que consta en citas exige ver alguna (§5.8.2)."""
+        if entidad_id not in self._de_entidad:
+            self._de_entidad[entidad_id] = [
+                r for r in nombres_para(self._b, entidad_id, self._ctx)
+                if r["evidencias"] or not self._b.nodo(M.NOMBRE, r["id"]).get("evidencias") or self._por_concesion(M.NOMBRE, r)]
+        return self._de_entidad[entidad_id]
 
     def _descripcion(self, entidad_id: str) -> str | None:
         """La más concreta de las visibles. Es un texto sintetizado: exige ver TODO lo que resume (§5.8.7)."""
@@ -298,8 +306,6 @@ class Proyeccion:
         return _Afirmacion(d, c, desde, [a["evidencia_id"] for a in apoyos])
 
     def _estado(self, r: Registro, citas: list[str]) -> PublishedState:
-        if r["estado"] == "unida":                    # sus apoyos cuelgan ya de la que la absorbió, que no ve
-            return PublishedState.vigente
         return PublishedState(estado_para(_SoloCitables(self._b, citas), r["id"], self._ctx))
 
     def _afirmacion(self, r: Registro, a: _Afirmacion) -> AfirmacionVisible:
@@ -356,32 +362,38 @@ class Proyeccion:
         citas = [i for i in r.get("evidencias") or [] if self._citable(i)]
         return citas if self._ve(etiqueta, r["id"]) and (citas or self._por_concesion(etiqueta, r)) else None
 
-    def _senalado(self, r: Registro) -> bool:
-        """Participaciones y contradicciones no tienen nivel y el escritor no guarda aún qué cita las sostiene
-        (pedido: `evidencias`). Sin ese dato pueden venir de una fuente oculta: solo las ve quien dirige."""
-        citas = r.get("evidencias")
-        return self._dirige(r["ambito_id"]) if citas is None else any(self._citable(i) for i in citas)
+    def _datos_evento(self) -> dict[str, list[tuple[Registro, list[str], Any]]]:
+        """Por evento, lo que ve de él: el propio registro y el lugar o la fecha que aportaron otras fuentes."""
+        res: dict[str, list[tuple[Registro, list[str], Any]]] = {}
+        for entidad in sorted({r["entidad_id"] for r in self._b.todos(M.EVENTO)} & set(self.entidades)):
+            for r in eventos_para(self._b, entidad, self._ctx):
+                citas = self._con_cita(M.EVENTO, r)
+                tiempo = json.loads(r["tiempo"]) if r.get("tiempo") else None
+                if citas is not None and all(self._referido_visible(i) for i in r["referidos"]) and self._sesiones_en_tope(tiempo):
+                    res.setdefault(r.get("detalle_de") or r["id"], []).append((r, citas, tiempo))
+        return res
 
     @cached_property
     def eventos(self) -> dict[str, EventoView]:
         res = {}
-        for r in self._b.todos(M.EVENTO):
-            citas = self._con_cita(M.EVENTO, r)
-            tiempo = json.loads(r["tiempo"]) if r.get("tiempo") else None
-            if citas is None or not all(self._referido_visible(i) for i in r["referidos"]) or not self._sesiones_en_tope(tiempo):
-                continue
-            quienes = []
-            for p in self._b.buscar(M.PARTICIPACION, "evento_id", [r["id"]]):
+        for ident, datos in self._datos_evento().items():
+            datos.sort(key=lambda d: (d[0]["id"] != ident, d[0]["id"]))
+            quienes = {}
+            for p in participantes_para(self._b, ident, self._ctx):
                 claim = self.canonica(p["afirmacion_id"])
-                if claim is not None and p["entidad_id"] in self.entidades and self._senalado(p):
-                    quienes.append(ParticipanteView(entity_id=p["entidad_id"], label=self.entidades[p["entidad_id"]].label,
-                                                    rol=Etiqueta(code=p["rol_codigo"], label_es=p["rol_es"]), claim_id=claim))
-            lugar = r.get("lugar_id")
-            res[r["id"]] = EventoView(
-                event_id=r["id"], ambito_id=r["ambito_id"], label=self.entidades[r["entidad_id"]].label,
+                if claim is not None and p["entidad_id"] in self.entidades and any(self._citable(i) for i in p["evidencias"]):
+                    quienes[(p["entidad_id"], p["rol_codigo"], claim)] = ParticipanteView(
+                        entity_id=p["entidad_id"], label=self.entidades[p["entidad_id"]].label,
+                        rol=Etiqueta(code=p["rol_codigo"], label_es=p["rol_es"]), claim_id=claim)
+            lugar = next((r["lugar_id"] for r, _, _ in datos if r.get("lugar_id")), None)
+            tiempo = next((t for _, _, t in datos if t), None)
+            primero = datos[0][0]
+            res[ident] = EventoView(
+                event_id=ident, ambito_id=primero["ambito_id"], label=self.entidades[primero["entidad_id"]].label,
                 tiempo=TemporalValue.model_validate(tiempo) if tiempo else None, lugar_id=lugar,
-                lugar=self.entidades[lugar].label if lugar else None, evidences=self._citas(citas),
-                participantes=sorted(quienes, key=lambda p: (p.label, p.rol.code, p.claim_id)))
+                lugar=self.entidades[lugar].label if lugar else None,
+                evidences=self._citas(sorted({i for _, citas, _ in datos for i in citas})),
+                participantes=sorted(quienes.values(), key=lambda p: (p.label, p.rol.code, p.claim_id)))
         return res
 
     @cached_property
@@ -395,15 +407,17 @@ class Proyeccion:
 
     @cached_property
     def contradicciones(self) -> list[ContradiccionView]:
-        """Solo si se ven TODAS sus afirmaciones: una contradicción a medias delata la otra mitad."""
+        """Solo si se ven TODAS sus afirmaciones y alguna cita de su fuente. La nota es de la primera fuente que la
+        señaló, que puede no ser la que ve: solo se muestra a quien ve todo lo que depende de permisos."""
         res = []
-        for r in self._b.todos(M.CONTRADICCION):
-            if not self._senalado(r):
+        for x in self._b.todos(M.CONTRADICCION):
+            r = next((r for r in contradicciones_para(self._b, x["afirmaciones"][0], self._ctx) if r["id"] == x["id"]), None)
+            if r is None or not any(self._citable(i) for i in r["evidencias"]):
                 continue
             ids = [self.canonica(i) for i in r["afirmaciones"]]
             if all(i is not None for i in ids) and len(set(ids)) > 1:
-                res.append(ContradiccionView(contradiccion_id=r["id"], clase=r["clase"], nota_es=r.get("nota_es"),
-                                             claim_ids=sorted(set(ids))))
+                nota = r.get("nota_es") if self.sin_clasificar_visible(self._b.vault_id, r["ambito_id"]) else None
+                res.append(ContradiccionView(contradiccion_id=r["id"], clase=r["clase"], nota_es=nota, claim_ids=sorted(set(ids))))
         return res
 
     # ------------------------------------------------------------- revelaciones
@@ -420,7 +434,9 @@ class Proyeccion:
             i = self.canonica(e.id)
             return self.afirmaciones[i].frase if i else None
         if e.tipo == T.evento:
-            return self.eventos[e.id].label if e.id in self.eventos else None
+            r = self._b.nodo(M.EVENTO, e.id)
+            v = self.eventos.get(r.get("detalle_de") or e.id) if self._ve(M.EVENTO, e.id) else None
+            return v.label if v else None
         if e.tipo == T.equivalencia_identidad:
             q = self.equivalencias.get(e.id)
             return f"{q.nombres[0]} y {q.nombres[1]} son la misma identidad" if q else None
@@ -519,7 +535,8 @@ class Proyeccion:
             t = self._texto_elemento(e)
             if t is not None:
                 res.append(AvisoView(aviso_id=a["id"], ambito_id=a["ambito_id"], elemento=e, texto_es=t,
-                                     nivel_publicado=a["nivel_publicado"], nivel_fuente=a["nivel_fuente"]))
+                                     nivel_publicado=a["nivel_publicado"], nivel_fuente=a["nivel_fuente"],
+                                     clase=a["clase"], campo=a.get("campo")))
         return sorted(res, key=lambda v: (v.texto_es, v.aviso_id))
 
     @cached_property
@@ -566,13 +583,7 @@ class Proyeccion:
         registros en el ámbito (una descripción puede tener varios niveles)."""
         rs = [r for r in registros_del_elemento(self._b, e) if r["ambito_id"] == ambito_id]
         return bool(rs) and self._texto_elemento(e) is not None and all(
-            self._decidir(ETIQUETA_DE[e.tipo], r).visible for r in rs)
-
-    def solo_de(self, document_id: str) -> list[str]:
-        """Afirmaciones de ámbitos que dirige y que, por lo que ve, solo sostiene ese documento."""
-        doc = lambda e: self._b.nodo(M.EVIDENCIA, e.evidence_id)["document_id"]  # noqa: E731
-        return sorted(i for i, a in self.afirmaciones.items()
-                      if self._dirige(a.vista.ambito_id) and a.vista.evidences and {doc(e) for e in a.vista.evidences} == {document_id})
+            self._ve(ETIQUETA_DE[e.tipo], r["id"]) for r in rs)
 
     # ------------------------------------------------------------- auditoría
     def _tocado_visible(self, etiqueta: str, ident: str) -> bool:
@@ -600,7 +611,7 @@ class Proyeccion:
         """El motivo es texto libre: solo lo ve quien dirige y ve TODO lo que la corrección tocó (§5.8.6)."""
         por_prefijo = {"ent": M.ENTIDAD, "clm": M.AFIRMACION, "evd": M.EVIDENCIA, "idn": M.EQUIVALENCIA, "doc": M.DOCUMENTO,
                        "chk": M.FRAGMENTO, "rev": M.REVELACION, "con": M.CONCESION, "rvp": M.PROPUESTA}
-        internas = {M.CLASIFICACION, M.CORRECCION, M.CLAVE_SUSTITUIDA, M.BLOQUEO_FUSION, M.AVISO, M.REVOCACION}
+        internas = {M.CLASIFICACION, M.CORRECCION, M.CLAVE_HISTORICA, M.BLOQUEO_FUSION, M.AVISO, M.REVOCACION}
         visibles = {}
         rs = sorted(self._b.todos(M.CORRECCION), key=lambda r: (r["registrado_en"], r["id"]))
         for r in rs:

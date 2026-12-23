@@ -7,7 +7,7 @@ from __future__ import annotations
 import copy
 import json
 
-from mundo import AlmacenListable, V
+from mundo import AlmacenMemoria, V
 from s9k_contrato.publicacion import TipoBeneficiario
 from s9k_contrato.web import Permiso
 from s9k_integracion.escritor import modelo as M
@@ -17,8 +17,8 @@ from s9k_integracion.escritor.lectura import avisos_para, ver_afirmacion, versio
 ELEMENTOS = (M.ENTIDAD, M.NOMBRE, M.DESCRIPCION, M.AFIRMACION, M.EVENTO, M.EQUIVALENCIA, M.EVIDENCIA, M.DOCUMENTO, M.FRAGMENTO)
 
 
-def podar(almacen, ctx) -> AlmacenListable:
-    a = AlmacenListable()
+def podar(almacen, ctx) -> AlmacenMemoria:
+    a = AlmacenMemoria()
     a.nodos = copy.deepcopy(almacen.nodos)
     dirige = ctx.personaje_activo_id is None and any(Permiso.dirigir in p for p in ctx.permisos_por_ambito.values())
 
@@ -28,15 +28,13 @@ def podar(almacen, ctx) -> AlmacenListable:
     def esta(etiqueta, i):
         return (etiqueta, V, i) in a.nodos
 
-    with a.lectura(V) as tx:
-        b = Borrador(tx)
-        completos = {d["id"] for d in de(M.DOCUMENTO) if version_completa(b, d)}
-        avisos = {x["id"] for x in avisos_para(b, ctx)}
+    def con_borrador(f):
+        return a.leer_con(V, lambda tx: f(Borrador(tx)))
+    completos = con_borrador(lambda b: {d["id"] for d in de(M.DOCUMENTO) if version_completa(b, d)})
+    avisos = con_borrador(lambda b: {x["id"] for x in avisos_para(b, ctx)})
     while True:
-        with a.lectura(V) as tx:
-            b = Borrador(tx)
-            fuera = {(e, r["id"]) for e in ELEMENTOS for r in de(e) if not visible(b, e, r["id"], ctx)}
-            fuera |= {(M.AFIRMACION, r["id"]) for r in de(M.AFIRMACION) if not ver_afirmacion(b, r["id"], ctx).visible}
+        fuera = con_borrador(lambda b: {(e, r["id"]) for e in ELEMENTOS if e != M.AFIRMACION for r in de(e) if not visible(b, e, r["id"], ctx)} | {
+            (M.AFIRMACION, r["id"]) for r in de(M.AFIRMACION) if not ver_afirmacion(b, r["id"], ctx).visible})
         nombradas = {r["titular_id"] for r in de(M.NOMBRE)}
         fuera |= {(M.ENTIDAD, r["id"]) for r in de(M.ENTIDAD) if r["id"] not in nombradas}
         fuera |= {(e, r["id"]) for e in (M.NOMBRE, M.DESCRIPCION) for r in de(e) if not esta(M.ENTIDAD, r["titular_id"])}
@@ -46,10 +44,10 @@ def podar(almacen, ctx) -> AlmacenListable:
         fuera |= {(e, r["id"]) for e in (M.AFIRMACION, M.EVENTO) for r in de(e)
                   if not all(esta(M.ENTIDAD, i) or esta(M.AFIRMACION, i) for i in r["referidos"])}
         fuera |= {(M.EQUIVALENCIA, r["id"]) for r in de(M.EQUIVALENCIA) if not all(esta(M.ENTIDAD, i) for i in r["entidades"])}
-        fuera |= {(M.PARTICIPACION, r["id"]) for r in de(M.PARTICIPACION) if not dirige or not (
-            esta(M.AFIRMACION, r["afirmacion_id"]) and esta(M.ENTIDAD, r["entidad_id"]))}
-        fuera |= {(M.CONTRADICCION, r["id"]) for r in de(M.CONTRADICCION)
-                  if not dirige or not all(esta(M.AFIRMACION, i) for i in r["afirmaciones"])}
+        fuera |= {(M.PARTICIPACION, r["id"]) for r in de(M.PARTICIPACION) if not (
+            esta(M.AFIRMACION, r["afirmacion_id"]) and esta(M.ENTIDAD, r["entidad_id"]) and any(esta(M.EVIDENCIA, i) for i in r["evidencias"]))}
+        fuera |= {(M.CONTRADICCION, r["id"]) for r in de(M.CONTRADICCION) if not (
+            all(esta(M.AFIRMACION, i) for i in r["afirmaciones"]) and any(esta(M.EVIDENCIA, i) for i in r["evidencias"]))}
         fuera |= {(M.AVISO, r["id"]) for r in de(M.AVISO) if r["id"] not in avisos}
         for r in de(M.CONCESION):
             c = json.loads(r["contenido"])
@@ -65,7 +63,7 @@ def podar(almacen, ctx) -> AlmacenListable:
             (t := ctx.tope_efectivo(r["ambito_id"]).valor) is not None and json.loads(r["contenido"])["desde_sesion_orden"] > t)}
         fuera |= {(M.SESION, r["id"]) for r in de(M.SESION) if ctx.tope_efectivo(r["ambito_id"]).valor is not None
                   and r["orden"] > ctx.tope_efectivo(r["ambito_id"]).valor}
-        fuera |= {(M.CLASIFICACION, r["id"]) for r in de(M.CLASIFICACION)}
+        fuera |= {(e, r["id"]) for e in (M.CLASIFICACION, M.LOTE, M.CLAVE_HISTORICA) for r in de(e)}
         fuera = {(e, i) for e, i in fuera if esta(e, i)}
         if not fuera:
             break
