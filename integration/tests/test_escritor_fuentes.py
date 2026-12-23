@@ -5,7 +5,8 @@ import os
 
 import pytest
 
-from escritor_fabrica import P1, V, Lote, elemento, ent, revelacion
+from escritor_fabrica import P1, RAIZ, V, Lote, elemento, ent, revelacion
+from s9k_contrato.comun import NivelVisibilidad as N
 from s9k_contrato.ids import derive_id
 from s9k_contrato.motor import AlcanceConsulta
 from s9k_contrato.publicacion import Destinatario
@@ -18,7 +19,7 @@ from s9k_integracion.escritor.candidatas import CandidatasPublicadas
 from s9k_integracion.escritor.contexto import NoAplicable, sustituir_ids
 from s9k_integracion.lector_bovedas import LectorBovedas
 from test_escritor import codigos, esc, nodo, nodos, publicar  # noqa: F401
-from test_escritor_ambito import lectores, traspapelado
+from test_escritor_ambito import lectores, mover, traspapelado
 from test_escritor_reingesta import CUERVO, OPERACIONES, lote_cuervo, mundo, reingerir  # noqa: F401
 
 FIRMA = dict(autor="dirección", motivo="ya no está en el origen")
@@ -55,8 +56,8 @@ def test_retirar_es_como_no_haberla_ingerido_y_reponerla_lo_deja_como_estaba(mun
     assert lectores(mundo) == con_ella
     mundo.retirar_fuente(V, l.doc, **FIRMA)
     antes = mundo.almacen.volcado(V)
-    assert codigos(mundo.publish(*l.lote())) == {"FUENTE_RETIRADA"} and mundo.almacen.volcado(V) == antes    # lo que seguía a medias
-    assert mundo.publish(*otra_ejecucion(l)).state != "rechazado" and lectores(mundo) == con_ella           # se ingiere de nuevo
+    for lote in (l.lote(), otra_ejecucion(l)):               # ni lo que seguía a medias ni su continuación, que es otra ejecución
+        assert codigos(mundo.publish(*lote)) == {"FUENTE_RETIRADA"} and mundo.almacen.volcado(V) == antes
 
 
 def test_lo_que_solo_dice_ya_una_fuente_secreta_deja_de_verse(esc):  # noqa: F811
@@ -96,6 +97,58 @@ def test_lo_revelado_se_ve_mientras_quede_una_fuente(mundo):  # noqa: F811
     assert "la Sombra" in str(lectores(mundo)["ana P1"])
     mundo.retirar_fuente(V, otra.doc, **FIRMA)
     assert "la Sombra" not in str(lectores(mundo))
+
+
+def test_retirada_no_vuelve_con_una_revision_anterior_ni_citada_por_otra(esc):  # noqa: F811
+    """Tampoco si la que se retiró esperaba aparte por ser más reservada: cuenta la última que llegó."""
+    publicar(esc, lote_cuervo("traspapelado", revision=2))
+    publicar(esc, l := lote_cuervo("traspapelado", "secreto", revision=3))
+    esc.retirar_fuente(V, l.doc, **FIRMA)
+    antes = esc.almacen.volcado(V)
+    for revision in (1, 2, 3):
+        for lote in (lambda k: k.lote(), otra_ejecucion):
+            r = esc.publish(*lote(lote_cuervo("traspapelado", "secreto" if revision == 3 else "partida", revision=revision)))
+            assert codigos(r) == {"FUENTE_RETIRADA"} and esc.almacen.volcado(V) == antes
+    k = Lote("viejo", ambito=None, nivel=None, version="1.1.0", doc="traspapelado", revision=9)
+    k.entidad("El Cuervo", k.frase("El Cuervo grazna"))
+    assert codigos(esc.publish(k.lote()[0])) == {"FUENTE_RETIRADA"} and esc.almacen.volcado(V) == antes   # sin versión que mirar
+    esc.reponer_fuente(V, l.doc, **FIRMA)
+    assert nodo(esc, M.DOCUMENTO, l.doc)["estado"] == "vigente"
+
+
+def test_una_version_nueva_si_vuelve(esc):  # noqa: F811
+    publicar(esc, l := traspapelado())
+    esc.ana = esc.bruno = ent("El Cuervo")
+    esc.retirar_fuente(V, l.doc, **FIRMA)
+    publicar(esc, lote_cuervo("traspapelado", alias="la Niebla", revision=2))
+    assert "la Niebla" in str(lectores(esc)["ana P1"]) and nodo(esc, M.DOCUMENTO, l.doc)["estado"] == "vigente"
+
+
+def test_el_worker_construye_el_lote_con_el_ambito_y_el_nivel_vigentes(esc):  # noqa: F811
+    """Un documento nuevo, a la raíz y sin clasificar; una versión nueva de uno reclasificado, donde esté ahora."""
+    doc = derive_id("doc", V, "suelto")
+    def version(n, frase):
+        ambito, nivel = esc.ambito_y_nivel(V, doc)
+        l = Lote(f"v{n}", ambito=ambito, nivel=nivel.value, doc="suelto", revision=n)
+        e = l.frase(frase)
+        l.afirma(l.entidad("Dora", e), "canta", frase, e)
+        return l
+    publicar(esc, l := version(1, "Dora canta"))
+    assert l.doc == doc and l.ambito.ambito_id == RAIZ.ambito_id and l.nivel == "pendiente_clasificacion"
+    esc.ana = esc.bruno = ent("Dora")
+    assert not any(x for v in lectores(esc).values() for x in v["afirmaciones"])
+    mover(esc, l, P1, nivel=N.partida)
+    assert esc.ambito_y_nivel(V, doc) == (P1, N.partida)
+    publicar(esc, version(2, "Dora canta más"))
+    v = lectores(esc)
+    assert "Dora canta más" in str(v["ana P1"]["afirmaciones"]) and not any(v["ana P2"].values())
+    assert [(d.ambito_id, d.nivel) for d in esc.documentos_publicados(V)] == [(P1.ambito_id, "partida")]
+    k = Lote("v3", ambito=P1, nivel="secreto", doc="suelto", revision=3)
+    k.entidad("Dora", k.frase("Dora calla"))
+    publicar(esc, k)                                         # más reservada: queda aparte, y lo que falte de ella no se abre
+    assert esc.ambito_y_nivel(V, doc) == (P1, N.secreto)
+    with pytest.raises(NoAplicable, match="otra bóveda"):
+        esc.ambito_y_nivel("otra", doc)
 
 
 def test_firma_y_boveda(esc):  # noqa: F811
@@ -172,9 +225,17 @@ def test_baja_confirmada_e_inventario_rehecho_con_los_puertos_de_la_ingesta(esc,
     assert otro.pasada() == [] and otro.documentos(V)["dos.txt"]["document_id"] == inventario["dos.txt"]["document_id"]
 
 
-def test_crear_escritor_solo_se_conecta_por_entorno(monkeypatch):
+def test_crear_escritor_solo_se_conecta_por_entorno(monkeypatch, tmp_path):
     monkeypatch.delenv("S9K_NEO4J_URL", raising=False)
     with pytest.raises(ConfiguracionInvalida, match="S9K_NEO4J_URL"):
         paquete.crear_escritor()
     with pytest.raises(TypeError):
         paquete.crear_escritor(url="x")
+    # El worker sale con «configuración inválida», y el mensaje no repite la dirección.
+    monkeypatch.setenv("S9K_NEO4J_URL", "http://alguien:de-prueba@127.0.0.1:1")
+    with pytest.raises(ConfiguracionInvalida) as e:
+        paquete.crear_escritor()
+    assert "de-prueba" not in str(e.value)
+    monkeypatch.setenv("S9K_NEO4J_CLAVE_FICHERO", str(tmp_path / "no-existe"))
+    with pytest.raises(ConfiguracionInvalida, match="no se puede leer"):
+        paquete.crear_escritor()

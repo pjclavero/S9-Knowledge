@@ -13,6 +13,7 @@ from escritor_fabrica import CAMPANA, P1, P2, R, RAIZ, V, Lote, Reloj, elemento,
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Destinatario
 from s9k_contrato.web import AccesoBoveda, Permiso, TopeSesion
+from s9k_integracion.escritor.contexto import NoAplicable
 from s9k_integracion.escritor import EscritorCanonico, modelo as M
 from s9k_integracion.escritor.estado import Borrador
 from s9k_integracion.escritor.lectura import contexto_lector, nombres_para
@@ -315,6 +316,21 @@ def test_lugar_y_fecha_de_otra_fuente_con_su_clasificacion_y_lo_contradictorio_a
     antes = mundo.almacen.volcado(V)
     publicar(mundo, otro, "parcial")
     assert mundo.almacen.volcado(V) == antes
+    # Una persona lo resuelve, con su firma: deja lo publicado, y la misma fuente no vuelve a avisar.
+    de_nivel = nodos(mundo, M.AVISO, clase="nivel")[0]["id"]
+    for ident, autor, motivo in ((aviso["id"], " ", "m"), (aviso["id"], "d", ""), ("no-existe", "d", "m"), (de_nivel, "d", "m")):
+        with pytest.raises(NoAplicable, match="AVISO_NO_APLICABLE"):
+            mundo.resolver_aviso(V, ident, autor=autor, motivo=motivo)
+    assert mundo.almacen.volcado(V) == antes
+    evento = nodos(mundo, M.EVENTO, entidad_id=BODA)
+    assert mundo.resolver_aviso(V, aviso["id"], autor="dirección", motivo="fue en 1204").state == "publicado"
+    traza, = nodos(mundo, M.MIGRACION, clase="aviso_resuelto")
+    assert (traza["aviso_id"], traza["autor"], traza["motivo_es"]) == (aviso["id"], "dirección", "fue en 1204")
+    assert aviso["id"] not in vistas(mundo)["clasifica"]["avisos"] and nodos(mundo, M.EVENTO, entidad_id=BODA) == evento
+    antes = mundo.almacen.volcado(V)
+    mundo.resolver_aviso(V, aviso["id"], autor="dirección", motivo="otra vez")
+    publicar(mundo, otro, "parcial")
+    assert mundo.almacen.volcado(V) == antes
 
 
 def _version(esc, rev, *hechos, nivel="partida"):  # noqa: F811
@@ -464,3 +480,60 @@ def test_un_id_de_evidencia_repetido_con_otra_cita_es_otra_evidencia(esc):  # no
     citas = {e["id"]: e["cita"] for e in nodos(esc, M.EVIDENCIA)}
     assert {(r["predicado_codigo"], citas[a["evidencia_id"]]) for r in nodos(esc, M.AFIRMACION)
             for a in nodos(esc, M.APOYO, afirmacion_id=r["id"])} == {("guarda", "Ana guarda la llave"), ("teme", "Ana teme al mar")}
+
+
+# ----------------------------------------------------------------- una clave antigua que hoy tiene otra afirmación
+def dos_temen(esc):  # noqa: F811
+    """Dora y El Cuervo temen al mar, cada uno en su documento."""
+    esc.ana, esc.bruno = base_partida(esc)
+    res = []
+    for n, quien in (("dora", "Dora"), ("cuervo", "El Cuervo")):
+        l = Lote(n, ambito=P1, nivel="partida", doc=n)
+        e = l.frase(f"{quien} teme al mar")
+        res += [l, l.afirma(l.entidad(quien, e), "teme", "al mar", e)]
+        publicar(esc, l)
+    esc.lotes = res[::2]
+    return res
+
+
+def citas(esc, afirmacion):  # noqa: F811
+    return sorted(nodo(esc, M.EVIDENCIA, a["evidencia_id"])["cita"] for a in nodos(esc, M.APOYO, afirmacion_id=afirmacion))
+
+
+@pytest.mark.parametrize("op", ["editar", "separar"])
+def test_la_fuente_de_lo_corregido_no_acaba_en_la_afirmacion_que_hereda_su_clave(esc, op):  # noqa: F811
+    _, dora, cuervo, otra = dos_temen(esc)
+    corregir(esc, op, [dora if op == "editar" else DORA], {"cambios": {"polarity": "negativa"}} if op == "editar" else {
+        "nombre": "Nueva", "tipo": PERSONA, "afirmaciones": [dora]})
+    corregir(esc, "fusionar", [CUERVO], {"superviviente": DORA})
+    reingerir(esc)
+    assert (citas(esc, dora), citas(esc, otra)) == (["Dora teme al mar"], ["El Cuervo teme al mar"])
+    esc.retirar_fuente(V, cuervo.doc, autor="d", motivo="m")
+    assert nodo(esc, M.AFIRMACION, otra)["estado"] == "reemplazada"                    # nadie más la decía
+
+
+def test_separar_fusionar_migrar_y_deshacer_deja_cada_cita_en_lo_suyo(esc):  # noqa: F811
+    _, dora, _, otra = dos_temen(esc)
+    corregir(esc, "separar", [CUERVO], {"nombre": "Nueva", "tipo": PERSONA, "afirmaciones": [otra]})
+    corregir(esc, "fusionar", [DORA], {"superviviente": CUERVO})
+    _migrar(esc, "")
+    corregir(esc, "deshacer", [DORA], undo_of=derive_id("cor", V, "fusionar", "1"))
+    reingerir(esc)
+    assert (citas(esc, dora), citas(esc, otra)) == (["Dora teme al mar"], ["El Cuervo teme al mar"])
+
+
+def test_deshacer_una_separacion_no_cuelga_nada_de_una_entidad_fundida_despues(esc):  # noqa: F811
+    _, _, _, otra = dos_temen(esc)
+    corregir(esc, "separar", [CUERVO], {"nombre": "Nueva", "tipo": PERSONA, "afirmaciones": [otra]})
+    corregir(esc, "fusionar", [CUERVO], {"superviviente": DORA})
+    r = corregir(esc, "deshacer", [CUERVO], undo_of=derive_id("cor", V, "separar", "1"), estado="rechazado")
+    assert "deshazla antes" in r.rejected[0].message_es
+
+
+def test_cambiar_el_nivel_de_una_cita_no_duplica_la_descripcion(mundo):  # noqa: F811
+    cita, = nodos(mundo, M.DESCRIPCION, titular_id=CUERVO, nivel="partida")[0]["evidencias"]
+    corregir(mundo, "cambiar_visibilidad", [cita], {"nivel": "secreto"})
+    antes = vistas(mundo)
+    for l in mundo.lotes:
+        mundo.publish(*l.lote())
+    assert vistas(mundo) == antes

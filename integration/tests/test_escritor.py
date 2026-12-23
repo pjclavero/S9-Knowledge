@@ -669,10 +669,20 @@ def test_lo_retirado_no_vuelve_con_otra_fuente_ni_sostiene_nada(esc):
     publicar(esc, l)
     q, = nodos(esc, M.EQUIVALENCIA)
     corregir(esc, "retractar", [c, q["id"]])
-    antes = {e: nodos(esc, e) for e in (M.AFIRMACION, M.APOYO, M.PARTICIPACION, M.EQUIVALENCIA)}
+    def hay():
+        return {e: [{k: v for k, v in x.items() if k != "en_espera"} for x in nodos(esc, e)]
+                for e in (M.AFIRMACION, M.APOYO, M.PARTICIPACION, M.EQUIVALENCIA)}
+    antes = hay()
     r = publicar(esc, lote("l2")[0], "parcial")
-    assert {e: nodos(esc, e) for e in antes} == antes                # ni estado, ni apoyos, ni citas nuevas
+    assert hay() == antes                                            # ni estado, ni apoyos, ni citas nuevas
     assert codigos(r) == {"CORRECCION_HUMANA_PREVALECE"} and len(r.rejected) == 2   # la participación y lo relativo a ella
+    # Al deshacer la retirada, la segunda fuente dice lo que habría dicho: también lo que dependía de ello.
+    corregir(esc, "deshacer", [c], undo_of=derive_id("cor", V, "retractar", "1"))
+    assert [len(x["evidencias"]) for x in (*nodos(esc, M.EQUIVALENCIA), *nodos(esc, M.PARTICIPACION))] == [2, 2]
+    assert len(nodos(esc, M.APOYO, afirmacion_id=c)) == 2 and not any(x.get("en_espera") for x in nodos(esc, M.AFIRMACION))
+    antes = esc.almacen.volcado(V)
+    publicar(esc, lote("l2")[0])
+    assert esc.almacen.volcado(V) == antes
 
 
 def test_reclasificar_no_cambia_la_clave_y_queda_en_el_historial(esc):
