@@ -76,3 +76,14 @@ def test_predicado_que_es_uno_de_sus_extremos_no_se_emite():
         assert lote.metrics.discarded_by_reason.get("predicado_es_extremo") == 1
     [c] = _relacion("sirvió en").claims                          # control: el predicado literal
     assert c.predicate.label_es == "sirvió en"
+
+
+def test_coordinacion_encadenada_tampoco_es_alias():
+    # El análisis puede colgar «Lía Brun» de «Tomás Ruiz» y no del primer miembro: sigue siendo coordinación.
+    texto = "Llegaron Irene Valdés, Tomás Ruiz y Lía Brun."
+    arbol = {"Irene": ("Llegaron", "nsubj"), "Valdés": ("Irene", "flat"), "Tomás": ("Irene", "conj"),
+             "Ruiz": ("Tomás", "flat"), "Lía": ("Tomás", "conj"), "Brun": ("Lía", "flat")}
+    lote = _alias(texto, arbol, ["Irene Valdés", "Tomás Ruiz", "Lía Brun"],
+                  ("alias", "Irene Valdés, Tomás Ruiz y Lía Brun", {"nombre": "Irene Valdés", "alias": "Lía Brun", "ta": "alias"}))
+    assert all(not e.aliases for e in lote.entities)
+    assert lote.metrics.discarded_by_reason.get("alias_coordinado") == 1

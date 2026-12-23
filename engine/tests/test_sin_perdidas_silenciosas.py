@@ -68,3 +68,22 @@ def test_alias_sin_nombre_en_su_tramo_y_todos_los_descartes_son_visibles():
     descartes = Counter({k: v for k, v in lote.metrics.discarded_by_reason.items() if v})
     assert descartes["alias_no_localizado"] == 1 and descartes["predicado_es_extremo"] == 1
     assert descartes_visibles(lote) == descartes
+
+
+def test_enumeracion_de_nombres_no_es_una_lista_de_alias():
+    texto = "Llegaron Irene Valdés, Tomás Ruiz, Lía Brun y Aldo Ferro."
+    alias = ("alias", "Irene Valdés, Tomás Ruiz, Lía Brun y Aldo Ferro",
+             {"nombre": "Irene Valdés", "alias": ["Tomás Ruiz", "Lía Brun", "Aldo Ferro"], "ta": "alias"})
+    lote = _lote(texto, ["Irene Valdés", "Tomás Ruiz", "Lía Brun", "Aldo Ferro"], [alias])   # sin árbol sintáctico
+    assert all(not e.aliases for e in lote.entities)
+    assert len({e.entity_id for e in lote.entities}) == 4
+    assert [i.code for i in lote.issues if i.code == "alias_enumeracion"] == ["alias_enumeracion"]
+
+
+def test_elemento_de_lista_que_es_una_coordinacion_son_dos_nombres():
+    texto = "Irene Valdés venció a Tomás Ruiz, a Lía Brun y a Aldo Ferro."
+    hecho = ("afirmacion", "venció a Tomás Ruiz, a Lía Brun y a Aldo Ferro",
+             {"s": "Irene Valdés", "p": "venció a", "o": ["Tomás Ruiz", "Lía Brun y Aldo Ferro"], **F})
+    lote = _lote(texto, ["Irene Valdés", "Tomás Ruiz", "Lía Brun", "Aldo Ferro"], [hecho])
+    nombre = {e.entity_id: e.preferred_label for e in lote.entities}
+    assert sorted(nombre[c.object_entity_id] for c in lote.claims) == ["Aldo Ferro", "Lía Brun", "Tomás Ruiz"]

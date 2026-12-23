@@ -78,15 +78,23 @@ def cabeza(palabras: list[Palabra], i: int, f: int) -> Palabra | None:
 
 
 def coordinados(palabras: list[Palabra], a: tuple[int, int], b: tuple[int, int]) -> bool:
-    """B02.4: los dos tramos son miembros de una misma coordinación («A, B y C»): la cabeza de uno
-    es `conj` de la del otro, o las dos son `conj` del mismo núcleo. Dos nombres coordinados son
-    referentes distintos; nunca un nombre y su alias."""
+    """B02.4: los dos tramos son miembros de una misma coordinación («A, B y C»): subiendo por los
+    enlaces `conj` desde sus cabezas se llega al mismo primer miembro (el análisis puede encadenar
+    «C» a «B» en vez de a «A»). Dos nombres coordinados son referentes distintos; nunca un nombre y
+    su alias."""
     ha, hb = cabeza(palabras, *a), cabeza(palabras, *b)
-    if ha is None or hb is None:
+    if ha is None or hb is None or ha is hb:
         return False
+    idx = _indice(palabras)
     conj = lambda h: (h.deprel or "").split(":")[0] == "conj"
-    return (conj(hb) and hb.nucleo == (ha.inicio, ha.fin)) or (conj(ha) and ha.nucleo == (hb.inicio, hb.fin)) \
-        or (conj(ha) and conj(hb) and ha.nucleo is not None and ha.nucleo == hb.nucleo)
+
+    def primero(h):
+        vistos = set()
+        while conj(h) and h.nucleo in idx and h.nucleo not in vistos:
+            vistos.add(h.nucleo)
+            h = idx[h.nucleo]
+        return h
+    return (conj(ha) or conj(hb)) and primero(ha) is primero(hb)
 
 
 def nucleo_comun(palabras: list[Palabra], tramos: list[tuple[int, int]]) -> Palabra | None:

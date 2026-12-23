@@ -64,6 +64,7 @@ _MENSAJES = {
     "elementos_descartados": "Elementos que el motor no emite (motivo y número); no se pierden en silencio",
     "lista_en_campo_unico": "El modelo devolvió varios valores en un campo de valor único: el campo no se usa",
     "lista_demasiado_larga": "Demasiadas combinaciones de sujetos y objetos en lista: el hecho no se emite",
+    "alias_enumeracion": "Alias del modelo que es solo una enumeración de nombres distintos: no se une ninguno",
     "alias_no_localizado": "Alias del modelo sin el nombre y el alias juntos en el texto literal: no se une",
     "hecho_sin_cita_localizada": "El modelo propuso un hecho cuya cita no se localiza de forma única en el texto "
                                  "literal del fragmento: no se publica sin evidencia.",
@@ -716,6 +717,14 @@ class _Ejecucion:
                     self.incidencia("alias_no_localizado", Severidad.aviso, ch,
                                     f"«{(ali or ex.extraction_text or '')[:80]}» como alias de «{(nom or '')[:60]}»")
                     continue
+                piezas = partes_coordinadas(ex.extraction_text or "")
+                if len(piezas) >= 3 and set(piezas) <= {nom, *partes_coordinadas(ali)}:
+                    # B02.4 («don Miguel de Luciá, don Blasco de Alagón, don Rodrigo Lizana y …» con todos como
+                    # alias del primero): el tramo es solo una enumeración de nombres, sin nada que diga que
+                    # designan a la misma entidad. No se une ninguno; queda como incidencia.
+                    descartes_e["alias_enumeracion"] += 1
+                    self.incidencia("alias_enumeracion", Severidad.aviso, ch, f"«{(ex.extraction_text or '')[:100]}»")
+                    continue
                 kn = registrar("le_entidad", an.inicio, an.fin)
                 self.alias_de(ch, kn, ali, atributo(ex, "tipo_alias") or "alias", a.inicio, a.fin, registrar, alias_ch,
                               descartes_e, palabras=st.palabras_pos)
@@ -819,7 +828,8 @@ class _Ejecucion:
                 if cls == "alias" and k == "alias":
                     a[k] = "; ".join(vals)
                 elif cls in ("afirmacion", "regla") and k in ("s", "sujeto", "o", "objeto"):
-                    multi[k] = vals
+                    # Un elemento que es a su vez una coordinación («A y B») son dos nombres.
+                    multi[k] = [p for v in vals for p in partes_coordinadas(v)]
                 else:
                     self.incidencia("lista_en_campo_unico", Severidad.aviso, ch,
                                     f"{cls}.{k} en «{(ex.extraction_text or '')[:60]}»")
