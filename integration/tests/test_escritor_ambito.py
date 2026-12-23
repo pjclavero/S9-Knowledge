@@ -13,7 +13,7 @@ from s9k_integracion.escritor import EscritorCanonico, modelo as M
 from s9k_integracion.escritor.contexto import NoAplicable, sustituir_ids
 from test_escritor import corregir, esc, jugador, nodo, nodos, publicar  # noqa: F401
 from test_escritor_reingesta import (  # noqa: F401
-    CUERVO, DORA, OPERACIONES, clasificador, en_palabras, lote_cuervo, lote_dora, mundo, poblar, reingerir, vistas)
+    CUERVO, DORA, OPERACIONES, clasificador, en_palabras, foto, lote_cuervo, lote_dora, mundo, poblar, reingerir, vistas)
 
 
 def _escritor_en_memoria():
@@ -64,6 +64,7 @@ def sin_citas_ajenas(esc):  # noqa: F811
 
 
 def lectores(esc):  # noqa: F811
+    esc = foto(esc)
     return {
         "ana P1": en_palabras(esc, lambda b: jugador(b, P1, esc.ana, 99)), "bruno P1": en_palabras(esc, lambda b: jugador(b, P1, esc.bruno, 99)),
         "dirige P1": en_palabras(esc, clasificador), "ana P2": en_palabras(esc, lambda b: jugador(b, P2, esc.ana, 99)),

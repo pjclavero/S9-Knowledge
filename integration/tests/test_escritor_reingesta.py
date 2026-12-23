@@ -5,6 +5,7 @@ devuelve exactamente la vista anterior: la de cada jugador y la de quien clasifi
 from __future__ import annotations
 
 import itertools
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,7 +16,6 @@ from s9k_contrato.publicacion import Destinatario
 from s9k_contrato.web import AccesoBoveda, Permiso, TopeSesion
 from s9k_integracion.escritor.contexto import NoAplicable
 from s9k_integracion.escritor import EscritorCanonico, modelo as M
-from s9k_integracion.escritor.estado import Borrador
 from s9k_integracion.escritor.lectura import contexto_lector, nombres_para
 from test_escritor import _vista, base_partida, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
 from test_escritor_migracion import envejecer, migrar
@@ -95,11 +95,16 @@ def clasificador(b, ambito=P1):
 
 
 def vistas(esc):  # noqa: F811
-    """De una sola lectura de lo PERSISTIDO (también en Neo4j), no de una consulta por elemento."""
-    v = esc.almacen.volcado(V)
+    f = foto(esc)
+    return leer(f, lambda b: _vistas(f, b, f.almacen.volcado(V)))
+
+
+def foto(esc):  # noqa: F811
+    """Lo PERSISTIDO (también en Neo4j) en una sola lectura, para mirarlo después cuantas veces haga falta sin una
+    consulta por elemento. Las consultas de lectura contra Neo4j las ejercita `test_escritor.py`."""
     copia = AlmacenMemoria()
-    copia.nodos = {(e, V, i): r for (e, i), r in v.items()}
-    return copia.leer_con(V, lambda tx: _vistas(esc, Borrador(tx), v))
+    copia.nodos = {(e, V, i): r for (e, i), r in esc.almacen.volcado(V).items()}
+    return SimpleNamespace(almacen=copia, ana=esc.ana, bruno=esc.bruno)
 
 
 def _vistas(esc, b, v):  # noqa: F811
@@ -205,6 +210,7 @@ def en_palabras(esc, ctx):  # noqa: F811
 
 
 def todas_en_palabras(esc):  # noqa: F811
+    esc = foto(esc)
     return [en_palabras(esc, c) for c in (lambda b: jugador(b, P1, esc.ana, 99), lambda b: jugador(b, P1, esc.bruno, 99), clasificador)]
 
 

@@ -10,7 +10,7 @@ from collections import Counter
 
 import pytest
 
-from escritor_fabrica import P1, P2, V, ent
+from escritor_fabrica import P1, P2, V
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Correction
 from s9k_integracion.escritor import modelo as M
