@@ -1,6 +1,6 @@
 """B02.4: anclaje tolerante SOLO a diferencias de forma (espacios, tildes, comillas, guiones; en los
 hechos, mayúsculas). El tramo es el del texto original y la cita del modelo se conserva en el
-diagnóstico. Paráfrasis, elipsis, unión de frases, otros signos e inexistentes siguen sin anclarse;
+diagnóstico. Paráfrasis, elipsis, unión de frases e inexistentes siguen sin anclarse (los otros signos y la flexión: test_tramo_literal.py);
 si la forma normalizada aparece en más de un sitio, no se adivina. Nombres inventados.
 """
 from __future__ import annotations
@@ -61,7 +61,10 @@ def test_hecho_parafraseado_con_elipsis_o_de_dos_frases_sigue_descartado():
     for cita in ("engañó a Irene Valdés",                      # paráfrasis (falta «siempre»)
                  "engañó siempre … Irene Valdés",              # elipsis
                  "engañó siempre a Irene Valdés Ella huyó",    # dos frases unidas sin el punto
-                 "engañó, siempre a Irene Valdés",             # otro signo
                  "traicionó a Irene Valdés"):                  # inexistente
         _, lote, tol = _lote(texto, cita)
         assert not lote.claims and not tol, cita
+    # Otro signo que no cierra frase: no es tolerante, pero desde la orden del propietario del 23-12
+    # se ancla al tramo LITERAL (`por_tramo_literal`, test_tramo_literal.py) y nunca se autoacepta.
+    _, lote, tol = _lote(texto, "engañó, siempre a Irene Valdés")
+    assert not tol and [c.decision.auto_accepted for c in lote.claims] == [False]

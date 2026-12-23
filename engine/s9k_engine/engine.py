@@ -55,6 +55,8 @@ _ORDEN_PRIVACIDAD = [PrivacyClass.publico, PrivacyClass.privado, PrivacyClass.re
 _REINTENTABLES = {MotivoFallo.respuesta_truncada, MotivoFallo.error_proveedor, MotivoFallo.contexto_excedido,
                   MotivoFallo.salida_vacia}
 _MENSAJES = {
+    "hecho_sin_cita_localizada": "El modelo propuso un hecho cuya cita no se localiza de forma única en el texto "
+                                 "literal del fragmento: no se publica sin evidencia.",
     "respuesta_truncada": "La respuesta del modelo se cortó por longitud; el fragmento no se da por procesado.",
     "error_proveedor": "El proveedor generativo devolvió un error; el fragmento no se da por procesado.",
     "salida_vacia": "El modelo devolvió una salida vacía; el fragmento no se da por procesado.",
@@ -710,10 +712,13 @@ class _Ejecucion:
         return dict(st=st, locales=locales, registrar=registrar, alias=alias_ch, descartes=descartes_e,
                     hechos=hechos)
 
-    def anclaje_tolerante(self, ch: SourceChunk, ex, ini: int, fin: int) -> None:
-        """B02.4: la cita del modelo difería solo en la forma. La evidencia usa el texto original
-        (`ch.text[ini:fin]`); la cita del modelo se conserva aquí, en el diagnóstico."""
-        self.diag.setdefault("anclajes_tolerantes", []).append(
+    def anclaje_tolerante(self, ch: SourceChunk, ex, ini: int, fin: int,
+                          estado: EstadoAnclaje = EstadoAnclaje.tolerante) -> None:
+        """B02.4: la cita del modelo difería solo en la forma (o en la flexión: `por_tramo_literal`).
+        La evidencia usa el texto original (`ch.text[ini:fin]`); la cita del modelo se conserva aquí,
+        en el diagnóstico."""
+        clave = "anclajes_tolerantes" if estado == EstadoAnclaje.tolerante else "anclajes_por_tramo_literal"
+        self.diag.setdefault(clave, []).append(
             {"chunk_id": ch.chunk_id, "clase": ex.extraction_class, "cita_modelo": ex.extraction_text,
              "texto_original": ch.text[ini:fin], "inicio": ini, "fin": fin})
 
@@ -732,9 +737,12 @@ class _Ejecucion:
                                                 ex.char_interval.start_pos if ex.char_interval else None)
             if cita is None:
                 descartes[f"anclaje_{estado.value}"] += 1
+                # B02.4: no desaparece; queda como incidencia con la cita del modelo.
+                self.incidencia("hecho_sin_cita_localizada", Severidad.aviso, ch,
+                                f"{estado.value}: «{(ex.extraction_text or '')[:120]}»")
                 continue
-            if estado == EstadoAnclaje.tolerante:
-                self.anclaje_tolerante(ch, ex, *(ext or cita))
+            if estado in (EstadoAnclaje.tolerante, EstadoAnclaje.por_tramo_literal):
+                self.anclaje_tolerante(ch, ex, *(ext or cita), estado=estado)
             if ex.extraction_class == "afirmacion" and es_predicado_alias(atributo(ex, "predicado_es")
                                                                          or ex.extraction_text):
                 # «conocido como X y Y», «llamado X»: alias de la entidad con su cita, no una relación.
@@ -755,6 +763,7 @@ class _Ejecucion:
                 continue
             b = cl.preparar(ex, ch.chunk_id, ch.text, *cita, lambda i, f: registrar("le_extremo", i, f), referente,
                             ext=ext)
+            b.parafrasis = estado == EstadoAnclaje.por_tramo_literal
             if b.motivo:
                 descartes[b.motivo] += 1
                 continue
@@ -1465,12 +1474,14 @@ class _Ejecucion:
         eventos_dto, claims_dto = [], []
         for b, d in borr_eventos:
             dec = _por_veredicto(por_ref.get(("v", id(d))), mv, d["bloqueo"])
-            ok = dec.status == ClaimStatus.sustentado and all(x in publicables for x in d["extremos"])
+            ok = dec.status == ClaimStatus.sustentado and all(x in publicables for x in d["extremos"]) \
+                and not b.parafrasis
             dec_auto = dec.model_copy(update={"auto_accepted": ok})
             entidades_dto.append(Entity(
                 entity_id=d["event_id"], preferred_label=d["etiqueta"], entity_type=d["tipo"], is_event=True,
                 evidence_ids=[d["ev"]], identity_state=IdentityState.provisional,
-                decision=dec.model_copy(update={"auto_accepted": dec.status == ClaimStatus.sustentado})))
+                decision=dec.model_copy(update={"auto_accepted": dec.status == ClaimStatus.sustentado
+                                                and not b.parafrasis})))
             if dec.status == ClaimStatus.sustentado:
                 publicables.add(d["event_id"])
             for c in d["claims"]:
@@ -1483,7 +1494,8 @@ class _Ejecucion:
         confirmadas: set[tuple] = set()
         for b, d in borr_claims:
             dec = _por_veredicto(por_ref.get(("c", id(d))), mv, d["bloqueo"])
-            ok = dec.status == ClaimStatus.sustentado and all(x in publicables for x in d["extremos"])
+            ok = dec.status == ClaimStatus.sustentado and all(x in publicables for x in d["extremos"]) \
+                and not b.parafrasis
             if dec.status == ClaimStatus.sustentado:
                 confirmadas.update(d["coref"])
             claims_dto.append(Claim(**d["claim"], decision=dec.model_copy(update={"auto_accepted": ok})))
@@ -1688,7 +1700,7 @@ class _Ejecucion:
         sujeto-verbo-objeto en la oración principal declarativa (ver `regla_sintactica`).
         Todo lo demás va al verificador generativo."""
         if not (self.m.config.verificacion_por_regla and d.get("simple")) or d["coref"] or len(d["citas"]) != 1 \
-                or d["contexto"]:
+                or d["contexto"] or b.parafrasis:
             return False
         if (b.inicio, b.fin) not in self.frases.get(b.chunk_id, []):
             return False

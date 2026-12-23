@@ -16,6 +16,15 @@ la coma: no es solo un espacio»): una elipsis, una cita que une dos frases, una
 paráfrasis o una cita inexistente siguen sin anclarse. El tramo es siempre el del texto ORIGINAL; la cita del modelo
 se conserva aparte (diagnóstico). Si la forma normalizada aparece en más de un
 sitio, no se adivina.
+
+Tramo literal de una paráfrasis (B02.4, orden del propietario del 23-12): si un HECHO no se
+ancla ni literal ni tolerantemente, se busca por código el tramo del texto que dice lo mismo
+con las mismas palabras salvo la flexión («confiado a un caballero» / «confió a un caballero»)
+y signos que no cierran frase («partes seguía por ser nieto» / «partes seguia, por ser
+nieto»). La evidencia es ese tramo LITERAL; la paráfrasis solo queda en el diagnóstico. Un
+número, un nombre propio, una palabra corta (negaciones, artículos, preposiciones) o el
+número de palabras no pueden cambiar; si hay más de un tramo posible no se ancla. El hecho
+así anclado se verifica contra el texto literal y nunca se acepta automáticamente.
 """
 from __future__ import annotations
 
@@ -38,6 +47,8 @@ class EstadoAnclaje(StrEnum):
     por_argumentos = "por_argumentos"
     #: B02.4: la cita difiere del texto solo en la forma (ver `apariciones_tolerantes`).
     tolerante = "tolerante"
+    #: B02.4: paráfrasis por flexión; la evidencia es el tramo literal (ver `tramos_por_flexion`).
+    por_tramo_literal = "por_tramo_literal"
 
 
 @dataclass(frozen=True)
@@ -97,6 +108,52 @@ def apariciones_tolerantes(texto: str, cita: str, *, distinguir_mayusculas: bool
     t = _fichas(texto, distinguir_mayusculas)
     claves, n = [k for k, _, _ in t], len(c)
     return [(t[i][1], t[i + n - 1][2]) for i in range(len(t) - n + 1) if claves[i:i + n] == c]
+
+
+_PALABRA = re.compile(r"\w+")
+_CIERRE = re.compile(r"[.!?…]|\n\s*\n")
+#: Paráfrasis por flexión: raíz común mínima, terminación distinta máxima, número mínimo de palabras
+#: de la cita y proporción máxima de palabras flexionadas.
+RAIZ_MINIMA, TERMINACION_MAXIMA, PALABRAS_MINIMAS = 4, 3, 3
+
+
+def _misma_palabra(c: str, t: str) -> int | None:
+    """0 si es la misma palabra (sin tildes ni mayúsculas), 1 si solo cambia la flexión, None si no.
+    Números, nombres propios (cualquier mayúscula) y palabras cortas deben ser la misma palabra."""
+    kc, kt = _sin_tildes(c).casefold(), _sin_tildes(t).casefold()
+    if kc == kt:
+        return 0
+    if any(x.isdigit() or x.isupper() for x in c + t) or not (kc.isalpha() and kt.isalpha()):
+        return None
+    n = 0
+    while n < min(len(kc), len(kt)) and kc[n] == kt[n]:
+        n += 1
+    if n >= RAIZ_MINIMA and len(kc) - n <= TERMINACION_MAXIMA and len(kt) - n <= TERMINACION_MAXIMA:
+        return 1
+    return None
+
+
+def tramos_por_flexion(texto: str, cita: str) -> list[tuple[int, int]]:
+    """Tramos del texto ORIGINAL con las mismas palabras que la cita, en el mismo orden y en el
+    mismo número, que difieren solo en la flexión de alguna (como mucho un tercio) y en signos
+    que no cierran frase. Sin cruzar un punto o un salto de párrafo. Vacío si la cita es corta."""
+    c = _PALABRA.findall(cita)
+    n = len(c)
+    if n < PALABRAS_MINIMAS:
+        return []
+    t = list(_PALABRA.finditer(texto))
+    out = []
+    for i in range(len(t) - n + 1):
+        flex = 0
+        for j in range(n):
+            d = _misma_palabra(c[j], t[i + j].group())
+            if d is None or (j and _CIERRE.search(texto, t[i + j - 1].end(), t[i + j].start())):
+                break
+            flex += d
+        else:
+            if 3 * flex <= n:
+                out.append((t[i].start(), t[i + n - 1].end()))
+    return out
 
 
 @dataclass

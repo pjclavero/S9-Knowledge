@@ -18,7 +18,7 @@ from s9k_contrato.conocimiento import (Attribution, AttributionKind, Modality, P
                                        es_predicado_generico)
 from s9k_contrato.validacion import _etiqueta_no_castellano  # misma regla que aplica validar_lote
 
-from .anchoring import Anclaje, EstadoAnclaje, anclar_dentro, apariciones, apariciones_tolerantes
+from .anchoring import Anclaje, EstadoAnclaje, anclar_dentro, apariciones, apariciones_tolerantes, tramos_por_flexion
 from .langextract_adapter import atributo, atributo_lista
 
 #: Palabras de enlace que no aportan significado propio a una cita (varias lenguas).
@@ -226,6 +226,9 @@ class Borrador:
     #: predicado). La cita (`inicio`-`fin`) es la frase o frases de Stanza que lo contienen.
     ext_inicio: int | None = None
     ext_fin: int | None = None
+    #: B02.4: anclado por el tramo literal de una paráfrasis: se verifica contra ese texto literal
+    #: (nunca por regla) y nunca se acepta automáticamente.
+    parafrasis: bool = False
 
     @property
     def texto_ext(self) -> str:
@@ -391,13 +394,24 @@ def anclar_hecho(texto: str, ex, frases: list[tuple[int, int]], pista: int | Non
     if not pos and lit.strip():
         # Ronda 6. El modelo cambia la mayúscula inicial («ejerció como» / «Ejerció como», «murió» /
         # «Murió») o normaliza los espacios del OCR («engañáronle siempre , negándole»). B02.4: también
-        # tildes, comillas, guiones y signos que no cierran frase («partes seguía por ser nieto» /
-        # «partes seguia, por ser nieto»). Mismas palabras en el mismo orden; la cita y los
+        # tildes, comillas y guiones. Mismas palabras y signos en el mismo orden; la cita y los
         # desplazamientos son los del documento, nunca los del modelo (`apariciones_tolerantes`).
         for a, b in apariciones_tolerantes(texto, lit, distinguir_mayusculas=False):
             pos.append(a)
             largo[a] = b - a
         tolerante = bool(pos)
+    parafrasis = False
+    if not pos and lit.strip():
+        # B02.4 (orden del propietario, 23-12): paráfrasis por flexión o por signos que no cierran
+        # frase («confiado a un caballero» / «confió a un caballero»; «partes seguía por ser nieto» /
+        # «partes seguia, por ser nieto»). La evidencia es el tramo literal; si hay varios, no se ancla.
+        tramos = tramos_por_flexion(texto, lit)
+        if len(tramos) > 1:
+            return EstadoAnclaje.ambiguo, None, None
+        for a, b in tramos:
+            pos.append(a)
+            largo[a] = b - a
+        parafrasis = bool(pos)
     extremos = literales_hecho(ex)
     if not pos:
         return anclar_por_argumentos(texto, ex, frases, extremos)
@@ -414,7 +428,7 @@ def anclar_hecho(texto: str, ex, frases: list[tuple[int, int]], pista: int | Non
     cand = [(p, f) for n, p, f in puntuadas if n == mejor]
     if len({f for _, f in cand}) == 1:
         p = pista if pista in {q for q, _ in cand} else cand[0][0]
-        estado = EstadoAnclaje.tolerante if tolerante else \
+        estado = EstadoAnclaje.por_tramo_literal if parafrasis else EstadoAnclaje.tolerante if tolerante else \
             EstadoAnclaje.exacto if len(pos) == 1 else EstadoAnclaje.por_orden
     elif pista in {q for q, _ in cand}:
         p, estado = pista, EstadoAnclaje.por_pista
