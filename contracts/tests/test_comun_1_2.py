@@ -433,7 +433,7 @@ def test_rev_m1_no_se_funden_precisiones_distintas():
 
 
 def test_rev_m1_ancla_implicita_y_exacta_sin_fecha_numerica():
-    rel = dict(precision="relativa", relative_to_id="evt:b:1", relation="antes")
+    rel = dict(precision="relativa", relative_to_id="clm:boveda:" + "0" * 32, relation="antes")
     assert _fecha(**rel) == _fecha(**rel, relative_anchor="objeto")
     # una fecha exacta que no es solo un año sigue siendo exacta
     assert _fecha(precision="exacta", calendar="gregoriano", start="1204-04-12")["p"] == "exacta"
