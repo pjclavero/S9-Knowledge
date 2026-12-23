@@ -37,8 +37,10 @@ from .vistas import (
     AvisoView,
     ContradiccionView,
     EquivalenciaView,
+    DocumentoView,
     EventoView,
     GrafoView,
+    GrupoView,
     Pagina,
     PropuestaRevelacionView,
     ResultadoBusqueda,
@@ -363,6 +365,12 @@ class Consultas:
     def sesiones(self) -> list[SesionView]:
         return self._p.sesiones
 
+    def grupos(self) -> list[GrupoView]:
+        return self._p.grupos
+
+    def documentos(self, desde: int = 0, limite: int = 50) -> Pagina[DocumentoView]:
+        return paginar(sorted(self._p.fuentes.values(), key=lambda d: (_orden(d.titulo), d.ruta, d.document_id)), desde, limite)
+
     def revelaciones(self) -> list[RevelacionView]:
         return self._p.revelaciones
 
@@ -378,7 +386,8 @@ class Consultas:
             "afirmaciones": [a.vista for a in self._afirmaciones()],
             "eventos": [self._p.eventos[i] for i in sorted(self._p.eventos)], "equivalencias": self.equivalencias(),
             "contradicciones": self.contradicciones(), "sesiones": self.sesiones(), "revelaciones": self.revelaciones(),
-            "propuestas": self.propuestas(), "auditoria": self.auditoria(), "avisos": self.avisos()}
+            "propuestas": self.propuestas(), "grupos": self.grupos(),
+            "documentos": [self._p.fuentes[i] for i in sorted(self._p.fuentes)], "auditoria": self.auditoria(), "avisos": self.avisos()}
         return a_json(partes)
 
 

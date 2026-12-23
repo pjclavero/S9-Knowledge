@@ -35,7 +35,7 @@ class AlmacenLectura(Protocol):
 
 
 #: Etiquetas que la lectura no necesita.
-_SIN_USO = frozenset({M.RECIBO, M.CLASIFICACION, M.BLOQUEO_FUSION, M.CLAVE_SUSTITUIDA, M.MIGRACION, M.MEMBRESIA})
+_SIN_USO = frozenset({M.RECIBO, M.CLASIFICACION, M.BLOQUEO_FUSION, M.CLAVE_SUSTITUIDA, M.MIGRACION})
 ETIQUETAS = tuple(e for e in M.ETIQUETAS if e not in _SIN_USO)
 
 
@@ -47,10 +47,20 @@ class Instantanea:
             if any(r.get("vault_id") != vault_id for r in rs):
                 raise ValueError("AISLAMIENTO_BOVEDA: el almacén devolvió un registro de otra bóveda")
             self._por_id[etiqueta] = {r["id"]: r for r in sorted(rs, key=lambda r: r["id"])}
+        self._rutas: dict[str, list[Registro]] | None = None
         self._indices: dict[tuple[str, str], dict[str, list[str]]] = {}
 
     def todos(self, etiqueta: str) -> list[Registro]:
         return list(self._por_id[etiqueta].values())
+
+    def por_ruta(self, ruta: str) -> list[Registro]:
+        """Documentos publicados con esa ruta."""
+        if self._rutas is None:
+            rutas: dict[str, list[Registro]] = {}
+            for d in self.todos(M.DOCUMENTO):
+                rutas.setdefault(d.get("ruta") or "", []).append(d)
+            self._rutas = rutas
+        return self._rutas.get(ruta, [])
 
     # ------------------------------------------------ lecturas de `Borrador`
     def precargar(self, etiqueta: str, ids: Iterable[str]) -> None:

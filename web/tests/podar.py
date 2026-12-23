@@ -61,6 +61,8 @@ def podar(almacen, ctx) -> AlmacenListable:
             vivas = {r["revelacion_id"] for r in de(M.CONCESION)}
             fuera |= {(M.REVELACION, r["id"]) for r in de(M.REVELACION) if r["id"] not in vivas}
             fuera |= {(e, r["id"]) for e in (M.CORRECCION, M.PROPUESTA, M.GRUPO, M.MEMBRESIA) for r in de(e)}
+        fuera |= {(M.MEMBRESIA, r["id"]) for r in de(M.MEMBRESIA) if not esta(M.ENTIDAD, r["personaje_id"]) or (
+            (t := ctx.tope_efectivo(r["ambito_id"]).valor) is not None and json.loads(r["contenido"])["desde_sesion_orden"] > t)}
         fuera |= {(M.SESION, r["id"]) for r in de(M.SESION) if ctx.tope_efectivo(r["ambito_id"]).valor is not None
                   and r["orden"] > ctx.tope_efectivo(r["ambito_id"]).valor}
         fuera |= {(M.CLASIFICACION, r["id"]) for r in de(M.CLASIFICACION)}

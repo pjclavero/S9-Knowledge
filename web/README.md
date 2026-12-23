@@ -1,11 +1,25 @@
-# web/ — capa de lectura del servidor (B07, parte independiente)
+# web/ — servidor de la web, sin marco web (B07, parte independiente)
 
-Entrada: `s9k_web.ServicioLectura(almacen, directorio, auditar).abrir(vault_id, usuario_id, seleccion)`, que devuelve `Consultas`. Sin marco web, rutas HTTP, autenticación ni escritura: eso llegará con el resto de B07.
+Todavía sin rutas HTTP ni páginas: son servicios que las rutas llamarán.
+
+| Pieza | Qué hace |
+|---|---|
+| `ServicioLectura.abrir(vault, persona, Seleccion)` | Devuelve `Consultas`: solo lo que ese lector ve. No escribe |
+| `Autenticacion` | Iniciar y cerrar sesión, `persona_de(valor)`, cuentas |
+| `DirectorioPersistente`, `AdministracionAccesos` | Accesos, permisos por ámbito, pertenencias, personajes, vínculos y topes; registro |
+| `ServicioOrdenes` | Clasificar, avisos, revelar, revocar, propuestas, cola, desaparecidos y proveedores |
 
 - El contexto del lector se calcula en el servidor; del cliente solo se aceptan selecciones (`acceso.py`).
 - `proyeccion.py` es el único módulo que ve lo oculto y decide con `decidir_visibilidad` y `mostrar_afirmacion` (contrato). `consultas.py` cuenta, ordena, pagina, puntúa y exporta solo lo que la proyección deja pasar.
-- Lo no visible y lo inexistente dan la misma respuesta (`NoEncontrado`).
+- Lo no visible y lo inexistente dan la misma respuesta (`NoEncontrado`). `SinPermiso` depende solo del rol y se decide antes de buscar el objeto.
+- Una orden se anota antes de ejecutarse; si no se puede anotar, no se ejecuta. El registro solo se añade: lo imponen disparadores de la base. No protege de quien pueda escribir el fichero directamente.
 
-Puertos pendientes de implementación real: `LecturaBoveda.listar` (escritor), `Directorio` (administración y autenticación) y el registro de «ver como».
+## Primer administrador
 
-Pruebas, desde la raíz: `python -m pytest web`. Calibración: `python web/herramientas/calibrar_mutaciones.py`.
+`python -m s9k_web.primer_administrador RUTA_DE_LA_BASE NOMBRE` crea la base de cuentas (0600) y pide la contraseña por el terminal, o la lee de la entrada estándar. Es la única forma de crearla y no se puede repetir. El servicio no arranca si la base falta, está dañada o la pueden leer otros. No hay cuentas por defecto ni ajuste que desactive la autenticación.
+
+## Pendiente de otros
+
+`LecturaBoveda.listar` (escritor), y un `listar(vault_id)` en `Cola` (`trabajos.py` lee hoy su tabla directamente).
+
+Pruebas, desde la raíz: `python -m pytest web`. Calibración: `python web/herramientas/calibrar_mutaciones.py`. Rendimiento: `python web/herramientas/medir_proyeccion.py`.

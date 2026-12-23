@@ -1,4 +1,4 @@
-"""Calibración de la capa de lectura: una mutación por fuga posible (no forma parte de la suite).
+"""Calibración de la web: una mutación por garantía (no forma parte de la suite).
 
 Copia `web/`, `integration/` y `contracts/` a un directorio temporal, aplica UNA mutación cada vez sobre la
 copia y exige que la suite se ponga roja. La línea base debe estar verde y el texto original aparecer una
@@ -14,6 +14,9 @@ from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parents[2]
 P, C, A, I, S = "proyeccion.py", "consultas.py", "acceso.py", "instantanea.py", "servicio.py"
+D, N, B, X, O, J = "directorio.py", "autenticacion.py", "base.py", "primer_administrador.py", "ordenes.py", "trabajos.py"
+#: Las que empiezan por estas letras se comprueban con las pruebas de cuentas y órdenes; el resto, con las de lectura.
+DE_GESTION = ("D", "N", "O", "T")
 # (id, fuga, fichero, original, mutado)
 MUTACIONES = [
     ("B1", "entidad oculta", P, 'r["estado"] != "vigente" or not self._ve(M.ENTIDAD, r["id"])', 'r["estado"] != "vigente"'),
@@ -64,12 +67,69 @@ MUTACIONES = [
     ("S2", "nombre de un ámbito en el que no ve nada", S, "if Proyeccion(b, otro.ctx).con_algo_en(a):", "if True:"),
     ("I1", "una revocación no se nota", I, "if ya is not None and ya.revision == revision:", "if ya is not None:"),
     ("I2", "mezcla de dos revisiones", I, "if self._revision(tx) != revision:", "if False:"),
+    ("B24", "grupo a quien no lo dirige", P, """            if not self._dirige(g["ambito_id"]):
+                continue
+            ms""", "            ms"),
+    ("B25", "miembro oculto o posterior al tope", P, 'for m in ms if m.personaje_id in self.entidades and self._en_tope(m.ambito_id, m.desde_sesion_orden)', "for m in ms if m.personaje_id in self.entidades"),
+    ("B26", "documento oculto en la lista", P, '            if self._ve(M.DOCUMENTO, d["id"]):\n                fs', "            if True:\n                fs"),
+    ("B27", "recuento de fragmentos ocultos", P, 'if f["source_hash"] == d["source_hash"] and self._ve(M.FRAGMENTO, f["id"])]', 'if f["source_hash"] == d["source_hash"]]'),
+    # cuentas y sesiones
+    ("N1", "sesión cerrada sigue valiendo", N, "WHERE huella=? AND revocada IS NULL AND caduca > ?", "WHERE huella=? AND caduca > ?"),
+    ("N2", "sesión sin caducidad", N, "revocada IS NULL AND caduca > ? AND vista", "revocada IS NULL AND ? > 0 AND vista"),
+    ("N3", "sesión sin límite de inactividad", N, "ahora - INACTIVIDAD_S)", "0)"),
+    ("N4", "cambiar la contraseña no cierra sesiones", N, "            self._revocar(c, persona_id)\n            self._b.anotar(c, actor, accion, objeto=persona_id)", "            self._b.anotar(c, actor, accion, objeto=persona_id)"),
+    ("N5", "cuenta desactivada conserva la sesión", N, """" persona_id IN (SELECT persona_id FROM personas WHERE activa=1) RETURNING persona_id\"""", """" persona_id IS NOT NULL RETURNING persona_id\""""),
+    ("N6", "sin límite por nombre", N, '("n:" + _huella(nombre), POR_NOMBRE)', '("n:" + _huella(nombre), 10**6)'),
+    ("N7", "sin límite por origen", N, '("o:" + _huella(origen), POR_ORIGEN)', '("o:" + _huella(origen), 10**6)'),
+    ("N8", "cuenta inexistente delatada por el tiempo", N, 'bien = contrasenas.comprobar(contrasena, p["contrasena"] if p else _NADIE)', 'bien = p is not None and contrasenas.comprobar(contrasena, p["contrasena"])'),
+    ("N9", "cualquiera gestiona cuentas", N, ".fetchone():\n            raise SinPermiso\n\n    def exigir_sistema", ".fetchone():\n            pass\n\n    def exigir_sistema"),
+    ("N12", "reactivar una cuenta revive sus sesiones", N, "            self._revocar(c, persona_id)\n            self._b.anotar(c, actor, \"cambiar_cuenta\"", "            self._b.anotar(c, actor, \"cambiar_cuenta\""),
+    ("N10", "instalación sin administradores", N, "                raise OrdenNoAplicable\n            self._revocar", "                pass\n            self._revocar"),
+    ("N11", "la sesión se guarda en claro", N, '    return hashlib.sha256(valor.encode("utf-8")).hexdigest()', "    return valor"),
+    ("D1", "base legible por otros", B, "or st.st_mode & 0o077 or", "or"),
+    ("D2", "base de otra versión aceptada", B, "if version is None or version[0] != ESQUEMA_VERSION or instalada is None:", "if False:"),
+    ("D3", "el registro se puede cambiar", B, "CREATE TRIGGER registro_sin_cambios BEFORE UPDATE ON registro BEGIN SELECT RAISE(ABORT, 'el registro solo se añade'); END;", ""),
+    ("D4", "el registro se puede borrar", B, "CREATE TRIGGER registro_sin_borrados BEFORE DELETE ON registro BEGIN SELECT RAISE(ABORT, 'el registro solo se añade'); END;", ""),
+    ("D5", "el registro se puede reemplazar", B, 'c.execute("PRAGMA recursive_triggers=ON")', 'c.execute("PRAGMA recursive_triggers=OFF")'),
+    ("D6", "primera instalación repetible", X, "os.O_CREAT | os.O_EXCL | os.O_WRONLY", "os.O_CREAT | os.O_TRUNC | os.O_WRONLY"),
+    ("D7", "«ver como» sin anotar", D, 'self._b.anotar(c, persona, "ver_como",', 'str((c, persona, "ver_como")) or dict('),
+    ("D8", "ámbito ajeno gestionable", D, "        if r is None or not (sistema or any(permisos & cuenta.permisos.get(a, frozenset())\n                                            for a in [*(r.get(\"cadena\") or []), ambito_id])):", "        if r is None:"),
+    ("D9", "gestión sin rol", D, "        if not sistema and (cuenta is None or not any(permisos & p for p in cuenta.permisos.values())):\n            raise SinPermiso", "        if cuenta is None and not sistema:\n            raise SinPermiso"),
+    ("D10", "dirigir reparte permisos", D, "self._autorizar(c, actor, vault_id, ambito_id, {Permiso.administrar})\n            self._miembro", "self._autorizar(c, actor, vault_id, ambito_id, GESTION)\n            self._miembro"),
+    ("D11", "personaje que quien registra no ve", D, "if p is None or not isinstance(personaje_id, str) or personaje_id not in p.entidades:", "if False:"),
+    ("D12", "vínculo con un personaje de otra partida", D, "WHERE vault_id=? AND personaje_id=? AND ambito_id=?\",\n                         (vault_id, personaje_id, ambito_id))", "WHERE vault_id=? AND personaje_id=?\",\n                         (vault_id, personaje_id))"),
+    ("D13", "personajes a quien solo administra", D, "if dirige else None})", "})"),
+    ("D14", "objeto del registro a quien administra", D, 'if vault_id is None or r["persona_id"] == actor else None}', "}"),
+    ("D15", "acceso retirado que se recupera entero", D, 'for tabla in ("accesos", "permisos", "pertenencias", "vinculos"):', 'for tabla in ("accesos",):'),
+    ("D16", "persona desactivada sigue leyendo", D, "WHERE vault_id=? AND persona_id=? AND activa=1\",\n                     (vault_id, persona_id))", "WHERE vault_id=? AND persona_id=?\",\n                     (vault_id, persona_id))"),
+    # órdenes
+    ("O1", "orden sin permiso", O, "            raise SinPermiso\n        return _Contexto", "            pass\n        return _Contexto"),
+    ("O2", "permiso de otra rama del árbol", O, "for a in lector.ctx.cadena()):", "for a in lector.ctx.permisos_por_ambito):"),
+    ("O3", "clasificar algo que no ve", O, "            if not cx.p.ve_elemento(elemento, ambito_id):\n                raise NoEncontrado", ""),
+    ("O4", "clasificar desde otro ámbito", P, 'if r["ambito_id"] == ambito_id]\n        return bool(rs)', "]\n        return bool(rs)"),
+    ("O5", "revelar algo que no ve", O, "            if any(p.texto(e) is None for e in elementos):\n                raise NoEncontrado", ""),
+    ("O6", "destinatario que no ve", O, "            if not conocido():\n                raise NoEncontrado", ""),
+    ("O7", "sesión que no ve", O, "            if session_id is not None and sesion is None:\n                raise NoEncontrado", ""),
+    ("O8", "orden sin anotar antes", O, "            cx.solicitar = lambda: self._anotar(persona_id, accion, \"solicitada\", **kw, **detalle)\n", ""),
+    ("O9", "el rechazo repite el texto del escritor", O, "            e = OrdenNoAplicable()\n", "            e = OrdenNoAplicable()\n            e.args = tuple(x.message_es for x in r.rejected)\n"),
+    ("O10", "la denegación apunta el objeto buscado", O, 'self._anotar(persona_id, accion, "denegada")', 'self._anotar(persona_id, accion, "denegada", **kw)'),
+    ("O11", "volver a revelar sin citar la revocación", O, "            n += 1\n        return n, cita", "            n += 1\n        return 0, None"),
+    ("O12", "proveedores sin ser del sistema", O, "        self._cuentas.exigir_sistema(persona_id)\n", ""),
+    ("O13", "métodos internos de proveedores", O, "        if orden not in CAMBIOS_PROVEEDORES:\n            raise PeticionInvalida\n", ""),
+    ("O14", "aviso que no ve o ya resuelto", O, "            if a is None or not cx.p.ve_elemento(a.elemento, ambito_id):\n                raise NoEncontrado\n", "            if a is None:\n                raise PeticionInvalida\n"),
+    # cola y desaparecidos
+    ("T1", "trabajo sin publicar a quien no ve lo pendiente", J, "            return p.sin_clasificar_visible(b.vault_id, ambito_raiz(b.vault_id)), None", "            return True, None"),
+    ("T2", "trabajo de un documento publicado a quien no ve lo pendiente", J, "i in p.fuentes and p.sin_clasificar_visible(b.vault_id, d[\"ambito_id\"])", "i in p.fuentes"),
+    ("T3", "orden sobre un trabajo que no ve", O, "            if v is None:\n                raise NoEncontrado\n            if v.progreso.state", "            if v is None:\n                return hacer(job_id)\n            if v.progreso.state"),
+    ("T4", "retirar también lo que sostienen otros", P, "for e in a.vista.evidences} == {document_id})", "for e in a.vista.evidences})"),
+    ("T5", "desaparecido ya resuelto", J, ' and (ruta, d["source_hash"]) not in resueltos:', ":"),
+    ("T6", "conservar retira", O, "retirar = [] if conservar or v.document_id is None", "retirar = [] if v.document_id is None"),
     ("I3", "registros de otra bóveda", I, 'if any(r.get("vault_id") != vault_id for r in rs):', "if False:"),
 ]
 
 
-def ejecutar(raiz: Path) -> tuple[int, str]:
-    r = subprocess.run([sys.executable, "-m", "pytest", "web/tests/test_no_interferencia.py", "web/tests/test_lectura.py", "-q", "-x", "--tb=line", "-p", "no:cacheprovider"], cwd=raiz,
+def ejecutar(raiz: Path, *pruebas: str) -> tuple[int, str]:
+    r = subprocess.run([sys.executable, "-m", "pytest", *(f"web/tests/test_{p}.py" for p in pruebas), "-q", "-x", "--tb=line", "-p", "no:cacheprovider"], cwd=raiz,
                        capture_output=True, text=True, timeout=600)
     fallo = " ".join(x for x in r.stdout.splitlines() if x.startswith(("FAILED", "ERROR", "E  ")) or "Error" in x[:200])
     return r.returncode, fallo
@@ -86,7 +146,7 @@ def main() -> int:
         raiz = Path(tmp)
         for d in ("web", "integration", "contracts"):
             shutil.copytree(RAIZ / d, raiz / d, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", "*.egg-info"))
-        rc, fallo = ejecutar(raiz)
+        rc, fallo = ejecutar(raiz, "cuentas", "ordenes", "no_interferencia", "lectura")
         print(f"BASE: rc={rc} {fallo}", flush=True)
         if rc:
             return 2
@@ -95,7 +155,7 @@ def main() -> int:
             f = raiz / "web/s9k_web" / fichero
             limpio = f.read_text(encoding="utf-8")
             f.write_text(limpio.replace(original, mutado), encoding="utf-8")
-            rc, fallo = ejecutar(raiz)
+            rc, fallo = ejecutar(raiz, *(("cuentas", "ordenes") if ident.startswith(DE_GESTION) else ("no_interferencia", "lectura")))
             f.write_text(limpio, encoding="utf-8")
             if rc != 1:
                 vivas.append(ident)

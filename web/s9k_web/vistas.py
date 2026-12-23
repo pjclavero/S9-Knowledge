@@ -11,6 +11,7 @@ from pydantic import Field
 
 from s9k_contrato.comun import ElementoRef, Etiqueta, Modelo, NivelAmbito, NivelVisibilidad, ObjId, TemporalValue
 from s9k_contrato.conocimiento import Modality
+from s9k_contrato.ejecucion import JobProgress
 from s9k_contrato.publicacion import EstadoRevelacion, MotivoNoAplicada, PublishedState
 from s9k_contrato.web import AtribucionView, EvidenceView, GraphEdge, GraphView
 
@@ -45,6 +46,13 @@ class SesionView(Modelo):
     participantes: list[str] | None = Field(default=None, description="Solo para quien dirige ese ámbito.")
 
 
+class MiembroView(Modelo):
+    personaje_id: ObjId
+    nombre: str
+    desde_sesion_orden: int = Field(ge=0)
+    hasta_sesion_orden: int | None = None
+
+
 class RevelacionView(Modelo):
     revelacion_id: ObjId
     ambito_id: ObjId
@@ -67,6 +75,37 @@ class PropuestaRevelacionView(Modelo):
     elementos: list[ElementoVisible]
     motivo_no_aplicada: MotivoNoAplicada | None = None
     motivo_es: str | None = None
+
+
+class GrupoView(Modelo):
+    """Solo para quien dirige ese ámbito."""
+
+    grupo_id: ObjId
+    ambito_id: ObjId
+    nombre: str
+    miembros: list[MiembroView] = Field(default_factory=list)
+
+
+class DocumentoView(Modelo):
+    document_id: ObjId
+    ambito_id: ObjId
+    titulo: str
+    ruta: str
+    fragmentos: int = Field(ge=0, description="Los que ve este lector; no se dice si hay más.")
+
+
+class TrabajoView(Modelo):
+    """Solo para quien puede ver todo lo que el documento pueda contener (`trabajos`)."""
+
+    ruta: str
+    document_id: ObjId | None = None
+    progreso: JobProgress
+    requiere_decision: bool = Field(description="Parado: no sigue hasta que alguien lo reanude.")
+
+
+class DesaparecidoView(Modelo):
+    ruta: str
+    document_id: ObjId | None = None
 
 
 class ParticipanteView(Modelo):

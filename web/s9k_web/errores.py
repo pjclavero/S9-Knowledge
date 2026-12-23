@@ -33,3 +33,30 @@ class PeticionInvalida(ErrorLectura):
 class NoDisponible(ErrorLectura):
     estado = 503
     mensaje_es = "La bóveda se está actualizando. Vuelve a intentarlo en unos segundos."
+
+
+class CredencialesInvalidas(ErrorLectura):
+    """La misma para una cuenta inexistente, una desactivada y una contraseña equivocada."""
+
+    estado = 401
+    mensaje_es = "El nombre o la contraseña no son correctos."
+
+
+class SesionNoValida(ErrorLectura):
+    estado = 401
+    mensaje_es = "Tienes que iniciar sesión."
+
+
+class DemasiadosIntentos(ErrorLectura):
+    """También para nombres que no existen: no dice si la cuenta existe."""
+
+    estado = 429
+    mensaje_es = "Demasiados intentos. Espera unos minutos antes de volver a probar."
+
+
+class OrdenNoAplicable(ErrorLectura):
+    """La orden estaba autorizada y no se ha podido aplicar. El motivo queda en el registro: el texto del
+    escritor puede nombrar cosas que quien la da no ve."""
+
+    estado = 409
+    mensaje_es = "No se ha podido aplicar la orden. Comprueba que los datos siguen siendo actuales."

@@ -1,0 +1,260 @@
+"""Cuentas, sesiones, accesos persistentes y registro. Cada prueba protege una garantía (mutaciones D*)."""
+from __future__ import annotations
+
+import io
+import os
+import sqlite3
+import stat
+
+import pytest
+
+from consultar import en_bytes, ids_de
+from mundo import ANA, BRUNO, EVA, LECTORES, P1_, P2_, SOMBRA, V, Mundo, servicio
+from puesto import CASI, CLAVE, Puesto
+from s9k_web import Autenticacion, Base, NoEncontrado, PeticionInvalida, SinPermiso, contrasenas, primer_administrador
+from s9k_web.base import BaseNoUtilizable
+from s9k_web.errores import CredencialesInvalidas, DemasiadosIntentos, OrdenNoAplicable, SesionNoValida
+
+
+@pytest.fixture(scope="module")
+def m():
+    return Mundo()
+
+
+@pytest.fixture
+def w(tmp_path, m):
+    return Puesto(tmp_path, m)
+
+
+# ------------------------------------------------------------- primera instalación y base
+def test_la_base_solo_la_crea_el_procedimiento_y_solo_una_vez(tmp_path, monkeypatch, capsys):
+    ruta = tmp_path / "web.db"
+    with pytest.raises(BaseNoUtilizable):
+        Base(ruta)
+    assert not ruta.exists()
+    monkeypatch.setattr("sys.stdin", io.StringIO(CLAVE + "\n"))
+    assert primer_administrador.main([str(ruta), "Raíz"]) == 0
+    assert stat.S_IMODE(ruta.stat().st_mode) == 0o600
+    assert CLAVE.encode() not in ruta.read_bytes() and CLAVE not in "".join(capsys.readouterr())
+    antes = ruta.read_bytes()
+    monkeypatch.setattr("sys.stdin", io.StringIO("otra clave falsa larga\n"))
+    assert primer_administrador.main([str(ruta), "intrusa"]) == 1
+    assert ruta.read_bytes() == antes
+    with pytest.raises(SystemExit):                          # la contraseña no cabe en la línea de órdenes
+        primer_administrador.main([str(tmp_path / "otra.db"), "Raíz", CLAVE])
+
+
+def test_una_base_vacia_danada_o_legible_por_otros_no_arranca(tmp_path):
+    vacia = tmp_path / "vacia.db"
+    vacia.touch(0o600)
+    with pytest.raises(BaseNoUtilizable):
+        Base(vacia)
+    with pytest.raises(FileExistsError):                     # tampoco vuelve a abrir la primera instalación
+        primer_administrador.crear(vacia, "raíz", CLAVE)
+    ruta = tmp_path / "web.db"
+    primer_administrador.crear(ruta, "raíz", CLAVE)
+    with sqlite3.connect(ruta) as c:
+        c.execute("UPDATE ajustes SET valor='0' WHERE clave='esquema'")
+    with pytest.raises(BaseNoUtilizable):
+        Base(ruta)
+    with sqlite3.connect(ruta) as c:
+        c.execute("UPDATE ajustes SET valor='1' WHERE clave='esquema'")
+    Base(ruta)
+    os.chmod(ruta, 0o644)
+    with pytest.raises(BaseNoUtilizable):
+        Base(ruta)
+
+
+@pytest.mark.coste_real
+def test_contrasenas_con_scrypt():
+    a = contrasenas.cifrar(CLAVE)
+    assert a.startswith("scrypt$15$8$3$") and a != contrasenas.cifrar(CLAVE)
+    assert contrasenas.comprobar(CLAVE, a) and not contrasenas.comprobar(CLAVE + "x", a) and not contrasenas.comprobar("", "")
+    assert contrasenas.problemas("corta", "ana") and contrasenas.problemas("nombre muy largo", "Nombre muy largo")
+
+
+# ------------------------------------------------------------- sesiones
+def test_la_sesion_caduca_se_revoca_y_no_se_guarda(w):
+    a = w.cuentas
+    s = a.iniciar(" JUGADOR ", CLAVE, "x")
+    assert a.persona_de(s) == w["jugador"] and s.encode() not in w.ruta.read_bytes()
+    for mala in (None, "", s + "x"):
+        with pytest.raises(SesionNoValida):
+            a.persona_de(mala)
+    a.cerrar(s)
+    with pytest.raises(SesionNoValida):
+        a.persona_de(s)
+    s = a.iniciar("jugador", CLAVE, "x")
+    w.ahora += 3601                                           # inactiva
+    with pytest.raises(SesionNoValida):
+        a.persona_de(s)
+    s = a.iniciar("jugador", CLAVE, "x")
+    for _ in range(12):                                       # activa, pero con más de 12 horas
+        w.ahora += 3500
+        ultima = w.ahora
+        try:
+            a.persona_de(s)
+        except SesionNoValida:
+            pytest.fail(f"caducó antes de tiempo: {ultima}")
+    w.ahora += 3500
+    with pytest.raises(SesionNoValida):
+        a.persona_de(s)
+
+
+def test_cambiar_la_contrasena_o_desactivar_cierra_las_sesiones(w):
+    a = w.cuentas
+    s = a.iniciar("jugador", CLAVE, "x")
+    with pytest.raises(CredencialesInvalidas):
+        a.cambiar_contrasena(w["jugador"], "no es la actual", "otra clave falsa larga", "x")
+    a.cambiar_contrasena(w["jugador"], CLAVE, "otra clave falsa larga", "x")
+    with pytest.raises(SesionNoValida):
+        a.persona_de(s)
+    s = a.iniciar("jugador", "otra clave falsa larga", "x")
+    a.cambiar_cuenta(w.raiz, w["jugador"], activa=False)
+    with pytest.raises(SesionNoValida):
+        a.persona_de(s)
+    a.cambiar_cuenta(w.raiz, w["jugador"], activa=True)
+    with pytest.raises(SesionNoValida):                       # reactivarla no revive la sesión
+        a.persona_de(s)
+    s = a.iniciar("jugador", "otra clave falsa larga", "x")
+    with w.base.cambiar() as c:                               # desactivada directamente en la base
+        c.execute("UPDATE personas SET activa=0 WHERE persona_id=?", (w["jugador"],))
+    with pytest.raises(SesionNoValida):
+        a.persona_de(s)
+    with pytest.raises(NoEncontrado):                         # y deja de leer aunque alguien conserve su id
+        w.abrir("jugador")
+
+
+def test_el_limite_de_intentos_no_distingue_cuentas_que_no_existen(w):
+    def tanda(nombre):
+        res = []
+        for i in range(6):
+            with pytest.raises((CredencialesInvalidas, DemasiadosIntentos)) as e:
+                w.cuentas.iniciar(nombre, "clave equivocada", f"{nombre}{i}")
+            res.append((type(e.value), str(e.value)))
+        return res
+    assert tanda("jugador") == tanda("no existe") and tanda("jugador")[-1][0] is DemasiadosIntentos
+    with pytest.raises(DemasiadosIntentos):                   # ni con la buena, hasta que pase el plazo
+        w.cuentas.iniciar("jugador", CLAVE, "z")
+    w.ahora += 901
+    assert w.cuentas.iniciar("jugador", CLAVE, "z")
+
+
+def test_el_limite_por_origen_frena_probar_muchos_nombres(w):
+    for i in range(30):
+        with pytest.raises(CredencialesInvalidas):
+            w.cuentas.iniciar(f"nombre{i}", "clave equivocada", "mismo origen")
+    with pytest.raises(DemasiadosIntentos):
+        w.cuentas.iniciar("jugador", CLAVE, "mismo origen")
+    assert w.cuentas.iniciar("jugador", CLAVE, "otro origen")
+
+
+def test_una_cuenta_inexistente_cuesta_lo_mismo(w, monkeypatch):
+    llamadas = []
+    monkeypatch.setattr(contrasenas, "comprobar", lambda c, g: llamadas.append(g) or False)
+    for n in ("jugador", "no existe"):
+        with pytest.raises(CredencialesInvalidas):
+            w.cuentas.iniciar(n, "clave equivocada", "x")
+    assert len(llamadas) == 2 and all(g.startswith("scrypt$") for g in llamadas)
+
+
+def test_las_cuentas_las_gestiona_quien_administra_el_sistema(w):
+    a = w.cuentas
+    for f in (lambda q: a.crear_cuenta(q, "nueva", CLAVE), lambda q: a.cuentas(q), lambda q: a.cambiar_cuenta(q, w["jugador"], sistema=True),
+              lambda q: a.restablecer_contrasena(q, w["jugador"], "otra clave falsa larga"),
+              lambda q: w.accesos.fijar_acceso(q, V, w["ajena"], True), lambda q: w.accesos.publicar_boveda(q, V, True)):
+        for q in ("administradora", "general"):
+            with pytest.raises(SinPermiso):
+                f(w[q])
+    with pytest.raises(OrdenNoAplicable):                     # nunca se queda sin nadie
+        a.cambiar_cuenta(w.raiz, w.raiz, sistema=False)
+    assert len(a.cuentas(w.raiz)) == 7
+
+
+# ------------------------------------------------------------- directorio
+def test_el_directorio_persistente_da_la_misma_lectura_que_el_de_prueba(w, m):
+    """La propiedad de no interferencia se probó con `Accesos`; con la base, las respuestas son las mismas."""
+    w.accesos.publicar_boveda(w.raiz, V, True)
+    ids = ids_de(m.almacen)
+    for papel, quien, sel in (("directora de P1", "directora", dict(ambito_id=P1_)), ("ana", "jugador", dict(personaje_id=ANA)),
+                              ("jugador sin personaje", "jugador", dict(ambito_id=P1_)), ("administradora", "administradora", {}),
+                              ("directora de P2", "directora2", dict(ambito_id=P2_)), ("anónimo", None, {})):
+        usuario, s, _ = LECTORES[papel]
+        assert en_bytes(w.abrir(quien, **sel), ids) == en_bytes(servicio(m.almacen).abrir(V, usuario, s), ids), papel
+
+
+def test_retirar_un_acceso_vale_desde_la_consulta_siguiente(w):
+    assert w.abrir("jugador", personaje_id=ANA)
+    w.accesos.vincular(w["directora"], V, w["jugador"], ANA, P1_, False)
+    with pytest.raises(NoEncontrado):
+        w.abrir("jugador", personaje_id=ANA)
+    w.accesos.fijar_acceso(w.raiz, V, w["directora"], False)
+    w.accesos.fijar_acceso(w.raiz, V, w["directora"], True)   # volver no recupera lo que tenía
+    with pytest.raises(NoEncontrado):
+        w.abrir("directora", ambito_id=P1_)
+
+
+def test_cada_cual_gestiona_su_ambito_y_no_averigua_nada(w):
+    a = w.accesos
+    ajeno = "amb:" + V + ":" + "0" * 32
+    ordenes = (lambda q, x: a.fijar_permisos(q, V, w["jugador"], x, CASI), lambda q, x: a.fijar_pertenencia(q, V, w["jugador"], x, True),
+               lambda q, x: a.fijar_tope(q, V, w["jugador"], x, 9), lambda q, x: a.registrar_personaje(q, V, BRUNO, x),
+               lambda q, x: a.vincular(q, V, w["jugador"], BRUNO, x, True), lambda q, x: a.miembros(q, V, x), lambda q, x: a.registro(q, V, x))
+    antes = w.registro()
+    for f in ordenes:
+        for x in (P1_, ajeno):
+            with pytest.raises(SinPermiso):
+                f(w["jugador"], x)
+            with pytest.raises((NoEncontrado, SinPermiso)) as e:
+                f(w["directora2"], x)
+            if x == P1_:
+                de_verdad = type(e.value)
+        assert type(e.value) is de_verdad                     # ámbito ajeno e inexistente, igual
+    assert w.registro() == antes
+    with pytest.raises(SinPermiso):                           # dirigir no reparte permisos
+        a.fijar_permisos(w["directora"], V, w["directora"], P1_, ["administrar"])
+    with pytest.raises(NoEncontrado):                         # un personaje que quien lo registra no ve
+        a.registrar_personaje(w["directora"], V, SOMBRA, P1_)
+    with pytest.raises(NoEncontrado):                         # ni uno registrado en otra partida
+        a.vincular(w["general"], V, w["jugador"], ANA, P2_, True)
+    with pytest.raises(PeticionInvalida):
+        a.fijar_permisos(w["administradora"], V, w["jugador"], P1_, ["todo"])
+
+
+def test_administrar_ve_personas_pero_no_personajes(w):
+    de = lambda q: {x["nombre"]: x for x in w.accesos.miembros(q, V, P1_)}  # noqa: E731
+    assert de(w["directora"])["jugador"]["personajes"] == [ANA] and de(w["directora"])["jugador"]["tope"] == 4
+    assert de(w["administradora"])["jugador"]["personajes"] is None and de(w.raiz)["jugador"]["personajes"] is None
+
+
+# ------------------------------------------------------------- registro
+def test_ver_como_queda_registrado_o_no_se_abre(w):
+    q = w.abrir("directora", ver_como=BRUNO)
+    ultimo = w.registro()[-1]
+    assert q and (ultimo["accion"], ultimo["persona_id"], ultimo["objeto"], ultimo["ambito_id"]) == ("ver_como", w["directora"], BRUNO, P1_)
+    with sqlite3.connect(w.ruta) as c:
+        c.execute("CREATE TRIGGER llena BEFORE INSERT ON registro BEGIN SELECT RAISE(ABORT, 'sin sitio'); END")
+    with pytest.raises(sqlite3.DatabaseError):
+        w.abrir("directora", ver_como=BRUNO)
+    with pytest.raises(sqlite3.DatabaseError):                # ni se cambia un acceso sin dejar constancia
+        w.accesos.fijar_tope(w["directora"], V, w["jugador"], P1_, 1)
+    assert w.directorio.cuenta(V, w["jugador"]).topes == {P1_: 4}
+
+
+@pytest.mark.parametrize("sql", ["UPDATE registro SET persona_id=NULL", "DELETE FROM registro",
+                                 "INSERT OR REPLACE INTO registro (n, instante, accion, resultado) VALUES (1, 0, 'x', 'x')"])
+def test_el_registro_solo_se_anade(w, sql):
+    antes = w.registro()
+    with pytest.raises(sqlite3.IntegrityError), w.base.cambiar() as c:
+        c.execute(sql)
+    assert w.registro() == antes and Autenticacion(w.base).cuentas(w.raiz)
+
+
+def test_el_registro_no_abre_contenido_a_quien_administra(w):
+    w.abrir("directora", ver_como=BRUNO)
+    del_admin = w.accesos.registro(w["administradora"], V, P1_)
+    assert any(x["accion"] == "ver_como" and x["persona"] == "directora" for x in del_admin)
+    assert all(x["objeto"] is None for x in del_admin if x["persona"] != "administradora")
+    assert BRUNO not in str(del_admin) and EVA not in str(del_admin)
+    with pytest.raises(SinPermiso):
+        w.accesos.registro(w["administradora"])

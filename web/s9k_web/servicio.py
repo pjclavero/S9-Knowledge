@@ -29,6 +29,18 @@ class ServicioLectura:
         self._puntuador, self._reloj = puntuador, reloj
 
     def abrir(self, vault_id: str, usuario_id: str | None, seleccion: Seleccion = Seleccion()) -> Consultas:
+        """`usuario_id`: la persona, tal como la conoce el directorio."""
+        _, lector, p, ambitos = self.perspectiva(vault_id, usuario_id, seleccion)
+        if lector.ver_como is not None:
+            self._auditar(lector.ver_como)
+        return Consultas(vault_id, p, ambitos, lector.ctx.cadena(), self._puntuador)
+
+    def publicado(self, vault_id: str) -> Instantanea | None:
+        """Sin filtrar: solo para que el propio servidor compruebe el catálogo."""
+        return self._instantaneas.de(vault_id)
+
+    def perspectiva(self, vault_id: str, usuario_id: str | None, seleccion: Seleccion) \
+            -> tuple[Instantanea, Lector, Proyeccion, list[AmbitoView]]:
         """`NoEncontrado` tanto si la bóveda, el ámbito o el personaje no existen como si no son suyos."""
         b = self._instantaneas.de(vault_id)
         if b is None or b.nodo(M.AMBITO, ambito_raiz(vault_id)) is None:
@@ -37,9 +49,7 @@ class ServicioLectura:
         ambitos = self._ambitos(b, usuario_id, lector)
         if lector.ctx.ambito_activo_id not in {a.ambito_id for a in ambitos}:
             raise NoEncontrado                        # un ámbito compartido en el que no ve nada
-        if lector.ver_como is not None:
-            self._auditar(lector.ver_como)
-        return Consultas(vault_id, Proyeccion(b, lector.ctx), ambitos, lector.ctx.cadena(), self._puntuador)
+        return b, lector, Proyeccion(b, lector.ctx), ambitos
 
     def _ambitos(self, b: Instantanea, usuario_id: str | None, lector: Lector) -> list[AmbitoView]:
         """Los suyos y, sin personaje, los compartidos (mundo, obra…) en los que ve algo: el nombre de uno en

@@ -28,10 +28,11 @@ from s9k_contrato.comun import (
     TipoElemento as T,
 )
 from s9k_contrato.conocimiento import AliasKind, Claim
-from s9k_contrato.ids import ambito_raiz, prefijo_de
+from s9k_contrato.ids import ambito_raiz, derive_id, prefijo_de
 from s9k_contrato.publicacion import (
     Concesion,
     EstadoRevelacion,
+    Membresia,
     MotivoNoAplicada,
     PublishedState,
     Sesion,
@@ -57,6 +58,7 @@ from s9k_integracion.escritor.lectura import (
     efectivas,
     estado_de,
     estado_para,
+    registros_del_elemento,
     revelacion_de,
     ver_afirmacion,
 )
@@ -69,7 +71,10 @@ from .vistas import (
     ContradiccionView,
     ElementoVisible,
     EquivalenciaView,
+    DocumentoView,
     EventoView,
+    GrupoView,
+    MiembroView,
     ParticipanteView,
     PropuestaRevelacionView,
     RevelacionView,
@@ -516,6 +521,58 @@ class Proyeccion:
                 res.append(AvisoView(aviso_id=a["id"], ambito_id=a["ambito_id"], elemento=e, texto_es=t,
                                      nivel_publicado=a["nivel_publicado"], nivel_fuente=a["nivel_fuente"]))
         return sorted(res, key=lambda v: (v.texto_es, v.aviso_id))
+
+    @cached_property
+    def grupos(self) -> list[GrupoView]:
+        """Solo para quien dirige. De los miembros, los que ve y desde sesiones de su tope."""
+        res = []
+        for g in self._b.todos(M.GRUPO):
+            if not self._dirige(g["ambito_id"]):
+                continue
+            ms = [Membresia.model_validate_json(r["contenido"]) for r in self._b.buscar(M.MEMBRESIA, "grupo_id", [g["id"]])]
+            res.append(GrupoView(grupo_id=g["id"], ambito_id=g["ambito_id"], nombre=g["nombre"], miembros=sorted((
+                MiembroView(personaje_id=m.personaje_id, nombre=self.entidades[m.personaje_id].label,
+                            desde_sesion_orden=m.desde_sesion_orden, hasta_sesion_orden=m.hasta_sesion_orden)
+                for m in ms if m.personaje_id in self.entidades and self._en_tope(m.ambito_id, m.desde_sesion_orden)),
+                key=lambda x: (x.nombre, x.personaje_id, x.desde_sesion_orden))))
+        return sorted(res, key=lambda v: (v.nombre, v.grupo_id))
+
+    # ------------------------------------------------------------- documentos y órdenes
+    @cached_property
+    def fuentes(self) -> dict[str, DocumentoView]:
+        """Documentos que ve, tengan o no citas, con los fragmentos que ve de la versión publicada."""
+        res = {}
+        for d in self._b.todos(M.DOCUMENTO):
+            if self._ve(M.DOCUMENTO, d["id"]):
+                fs = [f for f in self._b.buscar(M.FRAGMENTO, "document_id", [d["id"]])
+                      if f["source_hash"] == d["source_hash"] and self._ve(M.FRAGMENTO, f["id"])]
+                res[d["id"]] = DocumentoView(document_id=d["id"], ambito_id=d["ambito_id"], titulo=self._titulo(d),
+                                             ruta=d.get("ruta") or "", fragmentos=len(fs))
+        return res
+
+    def sin_clasificar_visible(self, vault_id: str, ambito_id: str) -> bool:
+        """¿Vería algo sin clasificar de ese ámbito? Decide la regla única (cuarentena sin niveles conocidos)."""
+        a = ambito_ref(self._b, ambito_id)
+        return a is not None and decidir_visibilidad(EstadoElemento(
+            elemento=ElementoRef(tipo=T.documento, id=derive_id("doc", vault_id, "sin-clasificar")), vault_id=vault_id,
+            ambito_id=ambito_id, nivel_ambito=a.nivel, nivel=None), self._ctx).visible
+
+    def texto(self, e: ElementoRef) -> str | None:
+        """Cómo ve este lector el elemento, o None si no lo ve."""
+        return self._texto_elemento(e)
+
+    def ve_elemento(self, e: ElementoRef, ambito_id: str) -> bool:
+        """¿Puede dar una orden sobre este elemento de este ámbito? Tiene que poder mostrarse, y verse TODOS sus
+        registros en el ámbito (una descripción puede tener varios niveles)."""
+        rs = [r for r in registros_del_elemento(self._b, e) if r["ambito_id"] == ambito_id]
+        return bool(rs) and self._texto_elemento(e) is not None and all(
+            self._decidir(ETIQUETA_DE[e.tipo], r).visible for r in rs)
+
+    def solo_de(self, document_id: str) -> list[str]:
+        """Afirmaciones de ámbitos que dirige y que, por lo que ve, solo sostiene ese documento."""
+        doc = lambda e: self._b.nodo(M.EVIDENCIA, e.evidence_id)["document_id"]  # noqa: E731
+        return sorted(i for i, a in self.afirmaciones.items()
+                      if self._dirige(a.vista.ambito_id) and a.vista.evidences and {doc(e) for e in a.vista.evidences} == {document_id})
 
     # ------------------------------------------------------------- auditoría
     def _tocado_visible(self, etiqueta: str, ident: str) -> bool:

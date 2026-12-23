@@ -5,7 +5,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from escritor_almacen_memoria import AlmacenMemoria
-from escritor_fabrica import (CAMPANA, P1, P2, R, RAIZ, V, Lote, elemento, ent, grupo, membresia, revelacion, sesion)
+import escritor_fabrica as fabrica
+from escritor_fabrica import (CAMPANA, P1, P2, R, RAIZ, V, elemento, ent, grupo, membresia, revelacion, sesion)
 from s9k_contrato.comun import AmbitoRef
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Correction, Destinatario
@@ -33,6 +34,18 @@ class AlmacenListable(AlmacenMemoria):
         with super().lectura(vault_id) as tx:
             tx.listar = lambda etiqueta: list(tx._de(etiqueta))
             yield tx
+
+
+class Lote(fabrica.Lote):
+    """Cada documento con su propia ruta, como en una bóveda real."""
+
+    def __init__(self, nombre="l1", ambito=RAIZ, nivel="general", sesion=None, doc="d1", **kw):
+        super().__init__(nombre, ambito, nivel, sesion, doc, **kw)
+        self.ruta = f"notas/{doc}.txt"
+
+    def lote(self, validar=True):
+        b, chunks = super().lote(validar)
+        return b, {i: c.model_copy(update={"source_ref": c.source_ref.model_copy(update={"vault_path": self.ruta})}) for i, c in chunks.items()}
 
 
 # ----------------------------------------------------------------- partes
@@ -140,15 +153,27 @@ def corregir(e, op, objetivos, payload=None, motivo="prueba", **kw):
 
 
 def _correccion(e):
+    e.ok(e.esc.registrar_membresia(membresia(grupo(P1), SOMBRA, 0)))
     corregir(e, "editar", [derive_id("clm", V, "ana-sombra")], {"cambios": {"polarity": "negativa"}}, "Sombra no es su madre")
+
+
+_APOCRIFO = ("Ana, la Exiliada, busca a Zoe", "Bruno teme a Dora", "Ana y Dora son la misma; Ana y Bruno, también",
+             "La feria fue en Puerto y Ana mintió")
+
+
+def _apocrifo_leido(e):
+    """El mismo documento, que es público y se ve, sin nada extraído de él: lo que queda si falta `cerrado`."""
+    l = Lote("cerrado", doc="apocrifo")
+    for t in _APOCRIFO:
+        l.frase(t, citada=False)
+    e.lote(l)
 
 
 def _cerrado(e):
     """Un documento general del que una persona cierra, DESPUÉS y por separado, cada cosa. Las citas siguen
     siendo públicas: aquí nada se oculta por arrastre."""
     l = Lote("cerrado", doc="apocrifo")
-    a, b = l.frase("Ana, la Exiliada, busca a Zoe"), l.frase("Bruno teme a Dora")
-    c, d = l.frase("Ana y Dora son la misma; Ana y Bruno, también"), l.frase("La feria fue en Puerto y Ana mintió")
+    a, b, c, d = map(l.frase, _APOCRIFO)
     l.entidad("Ana", a, alias=[("la Exiliada", [a])], clave="Ana")
     l.entidad("Bruno", b, description_es="Espía", description_evidence_ids=[b])
     zoe, dora, feria = l.entidad("Zoe", a), l.entidad("Dora", b, c), l.entidad("la feria", d, is_event=True)
@@ -199,6 +224,7 @@ def _futuro(e):
 
 def _sesion9(e):
     e.ok(e.esc.registrar_sesion(sesion(P1, 9, compartida=True)))
+    e.ok(e.esc.registrar_membresia(membresia(grupo(P1), EVA, 9)))
 
 
 #: Orden de publicación. Lo oculto se publica DESPUÉS de lo que podría alterar.
@@ -218,6 +244,8 @@ class Mundo:
         for nombre, parte in PARTES.items():
             if nombre not in sin:
                 parte(self)
+            elif nombre == "cerrado":
+                _apocrifo_leido(self)
 
     def catalogo(self) -> None:
         """Sesiones y un grupo con Ana y Bruno."""
