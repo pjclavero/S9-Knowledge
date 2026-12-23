@@ -10,6 +10,7 @@ from s9k_contrato.comun import (
     ElementoRef,
     NivelAmbito,
     NivelVisibilidad,
+    PrivacyClass,
     TipoElemento,
     combinar_restrictivo,
     comparar_restriccion,
@@ -76,6 +77,12 @@ def mas_permisivo(niveles: Iterable[NivelVisibilidad]) -> NivelVisibilidad:
     ns = list(niveles)
     return next((m for m in ns if all(comparar_restriccion(m, n) in ("menor", "igual") for n in ns)),
                 N.pendiente_clasificacion)
+
+
+def mas_reservada(*clases: str | None) -> PrivacyClass:
+    """Privacidad (envío a proveedores) de un conjunto: la más reservada. Sin dato, `reservado`."""
+    orden = [PrivacyClass.publico, PrivacyClass.privado, PrivacyClass.reservado]
+    return max((PrivacyClass(c or PrivacyClass.reservado) for c in clases), key=orden.index, default=PrivacyClass.reservado)
 
 
 # ----------------------------------------------------------------- lectura del catálogo

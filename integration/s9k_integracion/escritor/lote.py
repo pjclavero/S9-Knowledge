@@ -57,11 +57,11 @@ from .contexto import (
     canonica,
     clave_elemento,
     mas_permisivo,
+    mas_reservada,
     sustituir_ids,
     volcar,
 )
-from .estado import Registro
-from .identidad import clave_par, comprobar_fusion, fusionar, props_afirmacion, referidos_de
+from .identidad import clave_par, comprobar_fusion, enlazar_precision, fusionar, props_afirmacion, referidos_de
 from .lectura import sostenida, version_completa
 from .revelaciones import evaluar_propuesta, hay_concesiones
 
@@ -381,10 +381,10 @@ class PlanificadorLote:
             self.cx.crear_elemento(M.FRAGMENTO, cid, ElementoRef(tipo=T.fragmento, id=cid), ambito_id, nivel, [nivel],
                                    nivel_contexto=contexto.value, document_id=ch.document_id, source_hash=ch.source_hash,
                                    secuencia=ch.sequence, session_id=ch.session_id, session_order=ch.session_order,
-                                   confirmado=False)
+                                   privacidad=ch.privacy.value, confirmado=False)
         else:
             r = self.cx.restringir(M.FRAGMENTO, cid, [nivel])
-            self.b.cambiar(M.FRAGMENTO, cid, nivel_contexto=combinar_restrictivo(N(r["nivel_contexto"]), contexto).value)
+            self.b.cambiar(M.FRAGMENTO, cid, privacidad=mas_reservada(r.get("privacidad"), ch.privacy).value, nivel_contexto=combinar_restrictivo(N(r["nivel_contexto"]), contexto).value)
 
     def _origen(self, e: Evidence) -> None:
         """Toda cita publicada tiene su fragmento y su documento, también la de un fragmento de contexto o
@@ -419,18 +419,22 @@ class PlanificadorLote:
         for i in ids:
             e = self.evs[i]
             nivel, ident = self._nivel_evidencia(i), self._id_cita(e)
+            ch = self.chunks.get(e.chunk_id)
+            privacidad = mas_reservada(ch.privacy if ch else None)
             if self.b.nodo(M.EVIDENCIA, ident) is None:
                 self._origen(e)
                 self.cx.crear_elemento(
                     M.EVIDENCIA, ident, ElementoRef(tipo=T.evidencia, id=ident), self.ambito_id, nivel, [nivel],
                     clave_cita=self._clave_cita(e), document_id=e.document_id, source_hash=e.source_hash, chunk_id=e.chunk_id,
                     cita=e.quote, inicio=e.char_start, fin=e.char_end, pagina=e.page, region_id=e.region_id,
-                    caja=volcar(e.bbox) if e.bbox else None, anclada=e.anchor_verified)
+                    caja=volcar(e.bbox) if e.bbox else None, anclada=e.anchor_verified, privacidad=privacidad.value)
                 self.citas_nuevas.add(ident)
             else:
                 antes = self.b.nodo(M.EVIDENCIA, ident)["nivel"]
                 if self.cx.restringir(M.EVIDENCIA, ident, [nivel])["nivel"] != antes:
                     self.citas_nuevas.add(ident)
+                self.b.cambiar(M.EVIDENCIA, ident, privacidad=mas_reservada(
+                    self.b.nodo(M.EVIDENCIA, ident).get("privacidad"), privacidad).value)
             res.append(ident)
         return sorted(set(res))
 
@@ -661,25 +665,15 @@ class PlanificadorLote:
                                    decidida_por=c.decision.decided_by.value, auto_aceptada=c.decision.auto_accepted,
                                    corregida=False, lote_id=self.lote.batch_id, revision=self.cx.revision + 1)
             self.nacidas.add((M.AFIRMACION, ident))
-            self._precisiones(ident, props)
+            enlazar_precision(self.b, ident)
             self.n.afirmaciones_nuevas += 1
         self.id_afirmacion[c.claim_id] = ident
-        self._apoyos(ident, c)
+        self._apoyos(ident, c, canon)
         self._contar(M.AFIRMACION, ident)
 
-    def _precisiones(self, ident: str, props: Registro) -> None:
-        """Un hecho con tiempo PRECISA al mismo hecho sin tiempo: se ligan, sin fundirse (§4.2)."""
-        if props["clave_sin_tiempo"] != props["clave_logica"]:
-            sin_tiempo = self.b.buscar(M.AFIRMACION, "clave_logica", [props["clave_sin_tiempo"]])
-            if sin_tiempo:
-                self.b.cambiar(M.AFIRMACION, ident, precisa_a=[sin_tiempo[0]["id"]])
-        else:
-            for r in self.b.buscar(M.AFIRMACION, "clave_sin_tiempo", [props["clave_logica"]]):
-                if r["id"] != ident and r["estado"] != "unida":
-                    self.b.cambiar(M.AFIRMACION, r["id"], precisa_a=[ident])
-
-    def _apoyos(self, ident: str, c: Claim) -> None:
-        """Un apoyo por evidencia, con la afirmación del lote completa (§4.3.1): permite migrar claves."""
+    def _apoyos(self, ident: str, c: Claim, canon: Claim) -> None:
+        """Un apoyo por evidencia, con la afirmación del lote completa (§4.3.1) y su contenido identitario ya
+        resuelto (`contenido`, que sigue a fusiones, separaciones y ediciones): permite migrar claves."""
         publicadas = self._evidencias(c.evidence_ids)
         existentes = {a["evidencia_id"] for a in self.b.buscar(M.APOYO, "afirmacion_id", [ident])}
         for i in publicadas:
@@ -690,6 +684,7 @@ class PlanificadorLote:
                          evidencia_id=i, document_id=e["document_id"], source_hash=e["source_hash"],
                          evidencias_conjuntas=publicadas, anclada=e["anclada"],
                          sustenta=c.decision.support.verdict == SupportVerdict.sustenta, afirmacion_lote=volcar(c),
+                         contenido=volcar(canon.model_copy(update={"claim_id": ident})),
                          afirmacion_lote_id=c.claim_id, instrucciones_version=self.lote.engine.instructions_version,
                          lote_id=self.lote.batch_id, revision=self.cx.revision + 1, registrado_en=self.cx.instante)
         r = self.b.nodo(M.AFIRMACION, ident)

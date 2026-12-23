@@ -21,7 +21,7 @@ from s9k_contrato.web import ids_referidos
 
 from . import modelo as M
 from .contexto import Contexto, NoAplicable, canonica, claves_de, sustituir_ids, volcar
-from .estado import Registro
+from .estado import Borrador, Registro
 
 
 def referidos_de(c: Claim) -> list[str]:
@@ -38,21 +38,46 @@ def props_afirmacion(c: Claim, ambito_id: str) -> Registro:
             "polaridad": c.polarity.value, "modalidad": c.modality.value, "referidos": referidos_de(c)}
 
 
+def enlazar_precision(b: Borrador, ident: str) -> None:
+    """Un hecho con tiempo PRECISA al mismo hecho sin tiempo: se ligan, sin fundirse (§4.2)."""
+    a = b.nodo(M.AFIRMACION, ident)
+    if a["clave_sin_tiempo"] != a["clave_logica"]:
+        sin_tiempo = b.buscar(M.AFIRMACION, "clave_logica", [a["clave_sin_tiempo"]])
+        if sin_tiempo:
+            b.cambiar(M.AFIRMACION, ident, precisa_a=[sin_tiempo[0]["id"]])
+        return
+    for r in b.buscar(M.AFIRMACION, "clave_sin_tiempo", [a["clave_logica"]]):
+        if r["id"] != ident and r["estado"] != "unida":
+            b.cambiar(M.AFIRMACION, r["id"], precisa_a=[ident])
+
+
+def _seguir_en_apoyos(cx: Contexto, afirmacion_id: str, mapa: dict[str, str]) -> None:
+    for a in cx.b.buscar(M.APOYO, "afirmacion_id", [afirmacion_id]):
+        try:
+            cx.b.cambiar(M.APOYO, a["id"], contenido=volcar(canonica(Claim.model_validate_json(a["contenido"]), mapa)))
+        except ValidationError:                          # sujeto y objeto pasan a ser la misma entidad
+            continue
+
+
 def clave_par(a: str, b: str, ambito_id: str) -> str:
     return M.huella("par", ambito_id, *sorted([a, b]))
 
 
+def orden_apoyo(a: Registro) -> tuple:
+    """Orden de registro, con desempate por evidencia (§4.3.3)."""
+    return a["revision"], a["registrado_en"], a["evidencia_id"], a["id"]
+
+
 def _primer_apoyo(cx: Contexto, afirmacion_id: str) -> tuple:
     apoyos = cx.b.buscar(M.APOYO, "afirmacion_id", [afirmacion_id])
-    return min(((a["revision"], a["registrado_en"], a["evidencia_id"]) for a in apoyos), default=(1 << 62, "", ""))
+    return min(map(orden_apoyo, apoyos), default=(1 << 62, "", "", ""))
 
 
-def _unir(cx: Contexto, x: str, y: str) -> str:
+def unir(cx: Contexto, x: str, y: str, clave: str) -> str:
     """Dos afirmaciones publicadas con la misma clave: sobrevive la del apoyo registrado antes; la otra
     queda `unida_a` con SUS concesiones, su nivel y (por `afirmacion_origen_id`) sus evidencias."""
     ganadora, perdedora = sorted([x, y], key=lambda i: (*_primer_apoyo(cx, i), i))
     g, p = cx.b.nodo(M.AFIRMACION, ganadora), cx.b.nodo(M.AFIRMACION, perdedora)
-    clave = p.get("clave_logica") or g.get("clave_logica")
     for a in cx.b.buscar(M.APOYO, "afirmacion_id", [perdedora]):
         cx.b.cambiar(M.APOYO, a["id"], afirmacion_id=ganadora)
     estados = {g["estado"], p["estado"]}
@@ -61,6 +86,10 @@ def _unir(cx: Contexto, x: str, y: str) -> str:
                  claves_anteriores=sorted({*(p.get("claves_anteriores") or []), clave}))
     cx.b.cambiar(M.AFIRMACION, ganadora, clave_logica=clave, estado=estado)
     cx.restringir(M.AFIRMACION, ganadora, [N(p["nivel"])], aunque_humano=True)
+    # Lo que se situaba en el tiempo respecto a la perdedora pasa a referirse a la que queda: si no, su
+    # reingesta calcularía otra clave y lo duplicaría.
+    relativas = [r for r in cx.b.buscar(M.AFIRMACION, "referidos", [perdedora]) if r["id"] not in (ganadora, perdedora)]
+    reasignar(cx, relativas, {perdedora: ganadora}, None)
     return ganadora
 
 
@@ -76,6 +105,7 @@ def reasignar(cx: Contexto, afirmaciones: Iterable[Registro], mapa: dict[str, st
                 continue
             cx.b.cambiar(M.AFIRMACION, r["id"], **{**props_afirmacion(nueva, r["ambito_id"]), "clave_logica": None})
             continue
+        _seguir_en_apoyos(cx, r["id"], mapa)
         anteriores = sorted({*(r.get("claves_anteriores") or []), r["clave_logica"]})
         try:
             nueva = canonica(contenido, mapa)
@@ -85,13 +115,14 @@ def reasignar(cx: Contexto, afirmaciones: Iterable[Registro], mapa: dict[str, st
         props = props_afirmacion(nueva, r["ambito_id"])
         otra = next((o for o in cx.b.buscar(M.AFIRMACION, "clave_logica", [props["clave_logica"]])
                      if o["id"] != r["id"]), None)
+        clave = props["clave_logica"]
         if otra is not None:
             props = {**props, "clave_logica": None}
         cx.b.cambiar(M.AFIRMACION, r["id"], **props, claves_anteriores=anteriores)
         if nivel is not None:
             cx.restringir(M.AFIRMACION, r["id"], [nivel], aunque_humano=True)
         if otra is not None:
-            _unir(cx, r["id"], otra["id"])
+            unir(cx, r["id"], otra["id"], clave)
 
 
 def comprobar_fusion(cx: Contexto, absorbida: str, superviviente: str) -> None:

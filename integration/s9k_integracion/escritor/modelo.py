@@ -39,15 +39,17 @@ CORRECCION = "S9KCorreccion"
 BLOQUEO_FUSION = "S9KBloqueoFusion"       # una persona separó este par: el motor no lo vuelve a fundir
 CLAVE_SUSTITUIDA = "S9KClaveSustituida"   # clave de una afirmación editada por una persona
 AVISO = "S9KAviso"                        # una fuente nueva tiene otro nivel que lo publicado: solo para quien clasifica
+MIGRACION = "S9KMigracion"                # quién migró las claves, por qué y con qué resultado: solo se añade
 RECIBO = "S9KRecibo"
 
 ETIQUETAS: tuple[str, ...] = (
     BOVEDA, AMBITO, SESION, GRUPO, MEMBRESIA, DOCUMENTO, FRAGMENTO, EVIDENCIA, ENTIDAD, NOMBRE, DESCRIPCION,
     AFIRMACION, APOYO, EVENTO, PARTICIPACION, EQUIVALENCIA, CONTRADICCION, CLASIFICACION, PROPUESTA, REVELACION,
-    CONCESION, REVOCACION, CORRECCION, BLOQUEO_FUSION, CLAVE_SUSTITUIDA, AVISO, RECIBO)
+    CONCESION, REVOCACION, CORRECCION, BLOQUEO_FUSION, CLAVE_SUSTITUIDA, AVISO, MIGRACION,
+    RECIBO)
 
 #: Registros que solo se añaden: el borrador rechaza cualquier cambio posterior.
-SOLO_SE_ANADEN = frozenset({CLASIFICACION, CONCESION, REVOCACION, RECIBO})
+SOLO_SE_ANADEN = frozenset({CLASIFICACION, CONCESION, REVOCACION, MIGRACION, RECIBO})
 
 #: propiedad de referencia -> (tipo de relación, etiqueta de destino). La propiedad puede ser una lista.
 REFERENCIAS: dict[str, dict[str, tuple[str, str]]] = {
@@ -62,7 +64,7 @@ REFERENCIAS: dict[str, dict[str, tuple[str, str]]] = {
               "evidencias": ("S9K_RESPALDADA_POR", EVIDENCIA)},
     NOMBRE: {"titular_id": ("S9K_NOMBRA", ENTIDAD), "evidencias": ("S9K_RESPALDADA_POR", EVIDENCIA)},
     DESCRIPCION: {"titular_id": ("S9K_DESCRIBE", ENTIDAD), "evidencias": ("S9K_RESPALDADA_POR", EVIDENCIA)},
-    AFIRMACION: {"ambito_id": ("S9K_EN_AMBITO", AMBITO), "sujeto_id": ("S9K_SUJETO", ENTIDAD),
+    AFIRMACION: {"separada_de": ("S9K_SEPARADA_DE", AFIRMACION), "ambito_id": ("S9K_EN_AMBITO", AMBITO), "sujeto_id": ("S9K_SUJETO", ENTIDAD),
                  "objeto_id": ("S9K_OBJETO", ENTIDAD), "precisa_a": ("S9K_PRECISA", AFIRMACION),
                  "unida_a": ("S9K_UNIDA_A", AFIRMACION)},
     APOYO: {"afirmacion_id": ("S9K_APOYA", AFIRMACION), "evidencia_id": ("S9K_USA_EVIDENCIA", EVIDENCIA)},
@@ -87,12 +89,15 @@ BUSQUEDAS: dict[str, dict[str, bool]] = {
     EVIDENCIA: {"clave_cita": False},
     NOMBRE: {"titular_id": False, "elemento_clave": False},
     DESCRIPCION: {"titular_id": False, "elemento_clave": False},
-    AFIRMACION: {"clave_logica": False, "clave_sin_tiempo": False, "referidos": True},
+    AFIRMACION: {"clave_logica": False, "clave_sin_tiempo": False, "referidos": True, "clave_logica_version": False},
     APOYO: {"afirmacion_id": False, "document_id": False, "afirmacion_origen_id": False},
     EVENTO: {"entidad_id": False, "referidos": True},
     PARTICIPACION: {"evento_id": False, "entidad_id": False},
     EQUIVALENCIA: {"clave_par": False, "entidades": True},
     CLASIFICACION: {"elemento_clave": False},
+    ENTIDAD: {"ambito_id": False},
+    BLOQUEO_FUSION: {"entidades": True},
+    CLAVE_SUSTITUIDA: {"clave_logica_version": False},
     PROPUESTA: {"session_id": False},
     REVELACION: {"base_id": False, "revoca_a": False},
     CONCESION: {"elemento_clave": False, "revelacion_id": False},
