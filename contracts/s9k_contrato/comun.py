@@ -221,6 +221,17 @@ class ValueKind(StrEnum):
     enumerado = "enumerado"
 
 
+class ComparadorValor(StrEnum):
+    """Cómo acota la fuente un valor numérico (1.2.0): «al menos 12» no es «12»."""
+
+    igual = "igual"
+    al_menos = "al_menos"
+    como_maximo = "como_maximo"
+    mas_de = "mas_de"
+    menos_de = "menos_de"
+    aproximado = "aproximado"
+
+
 class TypedValue(Modelo):
     """Valor literal tipado de un atributo. Conserva siempre el texto original."""
 
@@ -231,9 +242,13 @@ class TypedValue(Modelo):
     unit: str | None = None
     boolean: bool | None = None
     temporal: TemporalValue | None = None
+    comparator: ComparadorValor | None = Field(
+        default=None, description="Acotación del número en la fuente (1.2.0). None = sin declarar (equivale a igual).")
 
     @model_validator(mode="after")
     def _coherente(self) -> Self:
+        if self.comparator is not None and self.kind not in (ValueKind.numero, ValueKind.cantidad):
+            raise ValueError("comparator solo con valores numéricos")
         if self.kind in (ValueKind.numero, ValueKind.cantidad) and self.number is None:
             raise ValueError("un valor numérico necesita number")
         if self.kind == ValueKind.cantidad and not self.unit:
@@ -511,10 +526,48 @@ _EXTREMOS = "".join(sorted(set(" \t\r\n.,;:!?¡¿\"'«»“”‘’()[]{}…-�
 def normalizar_texto(texto: str) -> str:
     """Forma canónica de un texto: NFC, minúsculas por casefold, espacios
     colapsados y sin comillas ni puntuación en los extremos. Conserva tildes y
-    orden de palabras; no aplica reglas de ningún idioma."""
+    orden de palabras; no aplica reglas de ningún idioma.
+
+    El guion se conserva cuando significa algo: signo de un número («-5») o
+    pegado al final («B-»). Un texto formado solo por signos se conserva entero:
+    «?» y «...» no son el mismo valor."""
     t = unicodedata.normalize("NFC", texto).casefold()
     t = unicodedata.normalize("NFC", " ".join(t.split()))
-    return t.strip(_EXTREMOS)
+    nucleo = t.strip(_EXTREMOS)
+    if not nucleo:
+        return t
+    ini = t.index(nucleo)
+    fin = ini + len(nucleo)
+    if ini and t[ini - 1] == "-" and nucleo[0].isdigit():
+        nucleo = "-" + nucleo
+    if fin < len(t) and t[fin] == "-":
+        nucleo += "-"
+    return nucleo
+
+
+#: Símbolos cuya caja se escribe mal a menudo y no se confunde con otra unidad («Km» = «km»).
+_SIMBOLOS_SIN_CAJA = frozenset({"km", "kg", "cm"})
+
+
+def unidad_canonica(unidad: str) -> str:
+    """Unidad sin convertir. En un símbolo (hasta 3 caracteres) la caja distingue
+    (mW no es MW); en una palabra, no («Leguas» = «leguas»)."""
+    u = unicodedata.normalize("NFC", " ".join(unidad.split()))
+    plana = normalizar_texto(u)
+    return u if len(u) <= 3 and plana not in _SIMBOLOS_SIN_CAJA else plana
+
+
+_FECHA_NUMERICA = re.compile(r"^(-?)(\d+)((?:-\d{2}){0,2})$")
+
+
+def fecha_canonica(texto: str) -> str:
+    """Extremo de una temporalidad: conserva el signo del año y quita sus ceros
+    a la izquierda («0476» = «476», «-0044» = «-44» ≠ «44»)."""
+    t = normalizar_texto(texto)
+    m = _FECHA_NUMERICA.match(t)
+    if not m:
+        return t
+    return f"{m[1]}{int(m[2])}{m[3]}"
 
 
 def numero_canonico(x: float) -> str:
@@ -530,7 +583,7 @@ def numero_canonico(x: float) -> str:
 def duracion_canonica(d: Duracion | None) -> dict[str, Any] | None:
     if d is None:
         return None
-    out: dict[str, Any] = {"u": normalizar_texto(d.unit), "ap": d.approximate}
+    out: dict[str, Any] = {"u": unidad_canonica(d.unit), "ap": d.approximate}
     if d.amount is None:
         out["txt"] = normalizar_texto(d.original_text)
     else:
@@ -544,19 +597,38 @@ def tiempo_canonico(t: TemporalValue | None) -> dict[str, Any] | None:
     if t is None:
         return None
 
-    def txt(v: str | None) -> str | None:
-        return None if v is None else normalizar_texto(v)
+    def fecha(v: str | None) -> str | None:
+        return None if v is None else fecha_canonica(v)
+
+    # Lo que no se declara y su equivalente explícito son la misma identidad.
+    ini = fecha(t.start)
+    calendario = normalizar_texto(t.calendar) or "desconocido"
+    tipo = t.calendar_kind
+    if tipo is None and calendario == "gregoriano":
+        tipo = TipoCalendario.gregoriano
+    elif tipo == TipoCalendario.desconocido:
+        tipo = None
+    escrita = _FECHA_NUMERICA.match(ini) if ini else None
+    implicita = (Granularidad.anio, Granularidad.mes, Granularidad.dia)[len(escrita[3]) // 3] if escrita else None
+    granularidad = None if t.granularity in (implicita, Granularidad.desconocida) else t.granularity
+    precision = t.precision
+    if precision == TemporalPrecision.exacta and implicita == Granularidad.anio and not t.end \
+            and not t.open_end and granularidad is None:
+        precision = TemporalPrecision.anio
+    ancla = t.relative_anchor
+    if ancla is None and precision == TemporalPrecision.relativa:
+        ancla = AnclaRelativa.objeto
 
     out: dict[str, Any] = {
-        "p": t.precision.value,
-        "ck": t.calendar_kind.value if t.calendar_kind else None,
-        "c": normalizar_texto(t.calendar),
-        "s": txt(t.start),
-        "e": txt(t.end),
+        "p": precision.value,
+        "ck": tipo.value if tipo else None,
+        "c": calendario,
+        "s": ini,
+        "e": fecha(t.end),
         "oe": t.open_end,
-        "g": t.granularity.value if t.granularity else None,
+        "g": granularidad.value if granularidad else None,
         "r": t.relation.value if t.relation else None,
-        "ra": t.relative_anchor.value if t.relative_anchor else None,
+        "ra": ancla.value if ancla else None,
         "rid": t.relative_to_id,
         "per": t.period_entity_id,
         "off": duracion_canonica(t.offset),
@@ -570,14 +642,18 @@ def tiempo_canonico(t: TemporalValue | None) -> dict[str, Any] | None:
 
 
 def valor_canonico(v: TypedValue) -> dict[str, Any]:
-    """Identidad de un valor tipado: tipo + valor normalizado (+ unidad, sin convertir)."""
+    """Identidad de un valor tipado: tipo + valor normalizado (+ unidad, sin
+    convertir, y acotación si la fuente la da)."""
     k = v.kind
     if k in (ValueKind.texto, ValueKind.enumerado):
         return {"k": k.value, "v": normalizar_texto(v.original_text)}
-    if k == ValueKind.numero:
-        return {"k": k.value, "v": numero_canonico(v.number)}  # type: ignore[arg-type]
-    if k == ValueKind.cantidad:
-        return {"k": k.value, "v": numero_canonico(v.number), "u": normalizar_texto(v.unit or "")}  # type: ignore[arg-type]
+    if k in (ValueKind.numero, ValueKind.cantidad):
+        out = {"k": k.value, "v": numero_canonico(v.number)}  # type: ignore[arg-type]
+        if v.unit:
+            out["u"] = unidad_canonica(v.unit)
+        if v.comparator not in (None, ComparadorValor.igual):
+            out["cmp"] = v.comparator.value  # type: ignore[union-attr]
+        return out
     if k == ValueKind.booleano:
         return {"k": k.value, "v": "true" if v.boolean else "false"}
     if k == ValueKind.fecha:
@@ -592,12 +668,13 @@ def calificador_canonico(q: Calificador) -> str:
 
 
 def atribucion_canonica(kind: str | None, speaker_entity_id: str | None,
-                        stance: str | None) -> dict[str, Any] | None:
+                        stance: str | None, speaker_text: str | None = None) -> dict[str, Any] | None:
     """Identidad de una atribución, sin `verb_es`.
 
     Recibe valores simples para no depender de `conocimiento.py`. Una postura
     ausente equivale a `afirma` solo para narrador y documento; para personaje,
-    fuente y rumor se queda `None` (no se supone que afirma).
+    fuente y rumor se queda `None` (no se supone que afirma). La mención literal
+    del hablante solo entra si no está resuelto a una entidad.
     """
     if kind is None:
         return None
@@ -605,7 +682,10 @@ def atribucion_canonica(kind: str | None, speaker_entity_id: str | None,
     st = None if stance is None else str(getattr(stance, "value", stance))
     if st is None and kind in ATRIBUCION_AFIRMA_POR_DEFECTO:
         st = Postura.afirma.value
-    return {"k": kind, "e": speaker_entity_id, "st": st}
+    out = {"k": kind, "e": speaker_entity_id, "st": st}
+    if speaker_entity_id is None and speaker_text and speaker_text.strip():
+        out["h"] = normalizar_texto(speaker_text)
+    return out
 
 
 # ----------------------------------------------------------------- periodos

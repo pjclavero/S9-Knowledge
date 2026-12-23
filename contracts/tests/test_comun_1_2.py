@@ -366,3 +366,75 @@ def test_lote_1_1_0_se_carga_y_valida_en_1_2_0():
         d = leer(n)
         assert d["schema_version"] == "1.1.0"
         assert validar_lote(cargar_lote(d), chunks) == []
+
+
+# ------------------------------------------------- correcciones de la revisión independiente (A4, M1)
+def _fecha(**k):
+    from s9k_contrato.comun import tiempo_canonico as tc
+
+    return tc(TemporalValue(**k))
+
+
+def test_rev_a4_el_signo_del_anio_distingue():
+    ac = _fecha(precision="anio", calendar="gregoriano", start="-44")
+    assert ac != _fecha(precision="anio", calendar="gregoriano", start="44")
+    assert ac == _fecha(precision="anio", calendar="gregoriano", start="-0044")
+    fin = dict(precision="intervalo", calendar="gregoriano", start="-60")
+    assert _fecha(**fin, end="-0044") != _fecha(**fin, end="0044")
+
+
+def test_rev_a4_textos_que_el_recorte_fundia():
+    n = normalizar_texto
+    assert n("-5") != n("5") and n("B-") != n("B") and n("?") != n("...")
+    assert n("—Hola, dijo.") == n("hola, dijo") and n("«Alameda».") == n("alameda")
+
+
+def test_rev_a4_unidad_y_acotacion_del_numero():
+    from s9k_contrato.comun import valor_canonico as vc
+
+    def v(kind="numero", **k):
+        return vc(TypedValue(kind=kind, original_text="x", **k))
+
+    assert v(number=5, unit="km") != v(number=5, unit="leguas")
+    assert v("cantidad", number=5, unit="mW") != v("cantidad", number=5, unit="MW")
+    assert v("cantidad", number=5, unit="Leguas") == v("cantidad", number=5, unit="leguas")
+    assert v(number=12, comparator="al_menos") != v(number=12)
+    assert v(number=12, comparator="igual") == v(number=12)
+    with pytest.raises(ValidationError):
+        TypedValue(kind="texto", original_text="x", comparator="al_menos")
+
+
+def test_rev_a4_hablantes_sin_resolver_distintos():
+    from s9k_contrato.comun import atribucion_canonica as ac
+
+    assert ac("personaje", None, None, "un guardia") != ac("personaje", None, None, "un mercader")
+    assert ac("personaje", "ent:b:1", None, "el guardia") == ac("personaje", "ent:b:1", None)
+    assert ac("personaje", None, None) == {"k": "personaje", "e": None, "st": None}
+
+
+@pytest.mark.parametrize("a,b", [
+    (dict(precision="anio", start="1204"), dict(precision="anio", start="1204", calendar_kind="desconocido")),
+    (dict(precision="anio", calendar="gregoriano", start="1204"),
+     dict(precision="anio", calendar="gregoriano", start="1204", calendar_kind="gregoriano")),
+    (dict(precision="anio", start="1204"), dict(precision="anio", start="1204", granularity="anio")),
+    (dict(precision="exacta", start="1204"), dict(precision="anio", start="1204")),
+    (dict(precision="anio", start="0476"), dict(precision="anio", start="476")),
+])
+def test_rev_m1_fechas_equivalentes_misma_identidad(a, b):
+    assert _fecha(**a) == _fecha(**b)
+
+
+def test_rev_m1_no_se_funden_precisiones_distintas():
+    dia = _fecha(precision="exacta", calendar="gregoriano", start="1204-04-12")
+    assert dia != _fecha(precision="exacta", calendar="gregoriano", start="1204-04")
+    assert _fecha(precision="aproximada", start="1204") != _fecha(precision="anio", start="1204")
+    assert _fecha(precision="anio", start="1200", granularity="decada") != _fecha(precision="anio", start="1200")
+    assert _fecha(precision="intervalo", start="1204", open_end=True) != _fecha(precision="intervalo", start="1204")
+
+
+def test_rev_m1_ancla_implicita_y_exacta_sin_fecha_numerica():
+    rel = dict(precision="relativa", relative_to_id="clm:boveda:" + "0" * 32, relation="antes")
+    assert _fecha(**rel) == _fecha(**rel, relative_anchor="objeto")
+    # una fecha exacta que no es solo un año sigue siendo exacta
+    assert _fecha(precision="exacta", calendar="gregoriano", start="1204-04-12")["p"] == "exacta"
+    assert _fecha(precision="exacta", start="tercer día de la siega")["p"] == "exacta"

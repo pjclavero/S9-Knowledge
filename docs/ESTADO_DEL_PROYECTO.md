@@ -1,6 +1,6 @@
 # Estado del proyecto
 
-Solo hechos verificados, con fecha. Lo mantiene el organizador. Última actualización: **2026-12-19**.
+Solo hechos verificados, con fecha. Lo mantiene el organizador. Última actualización: **2026-12-23**.
 
 ## 1. Bloque en curso
 
@@ -9,7 +9,7 @@ Solo hechos verificados, con fecha. Lo mantiene el organizador. Última actualiz
 | B00 — Archivo, documentación y CI | **Aprobado** (DO-07) | #321, merge commit `9cf0e98` | Independiente: 19 hallazgos, corregidos |
 | B01 — Contrato técnico común | **Aprobado** (DO-11) | #323, merge commit `ddc60b6` | Independiente única: 25 hallazgos, corregidos |
 | B02.1-B02.3 — Selección de la arquitectura | **Cerrado** por decisión del propietario (DO-12): Stanza + LangExtract + Sentence Transformers. La propuesta anterior de A (#327) se conserva como antecedente en `SELECCION_MOTOR.md` | #327 (antecedente), #328 (especificación) | Independiente única de #327: conforme con observaciones, 12 hallazgos corregidos |
-| B02.4 — Implementación del motor integrado | **En curso** (A y B en paralelo). Contrato 1.1.0 integrado; SD-05 aprobada | Ramas `equipo-a/motor` y `equipo-b/integracion`; #325 (corpus de B); #330 (contrato 1.1.0) | — |
+| B02.4 — Implementación del motor integrado | **En curso, no superado.** Código adaptado al contrato 1.2.0; falta la validación medida con el modelo real (§5.0) | Borradores: #331 (motor), #325 (integración), #333 (propuesta del contrato) y #334 (contrato 1.2.0) | Pendiente |
 | Preparación de VM110 (DO-13) | **Autorizada y realizada en lo descrito en §4.1**; no adelanta B08 | — | — |
 | B03-B10 | No iniciados | — | — |
 
@@ -64,6 +64,31 @@ Preparación autorizada por el propietario el 19-12-2026. No es la instalación 
 
 ## 5. Bloqueo del servidor de IA
 
+### 5.0 Validación real de B02.4: cancelada (23-12-2026)
+
+- La validación de calidad y la de reanudación **no se han hecho**. No hay precisión, recobrado ni rendimiento medidos, ni una estimación fundamentada para H1.
+- Durante la preparación (análisis con Stanza, sin Qwen), otro servicio del mismo anfitrión quedó sin comunicación unos 40 s como máximo. El vigilante cortó, el análisis se abortó y no se cargó Qwen ni se consumió inferencia. El servicio afectado se recuperó.
+- **Medido:** el disco que contiene la *swap* del anfitrión pasó del 2-4 % al 86-96 % de ocupación, con lecturas de unos 4 KB, mientras había unos 8 GB de memoria disponible.
+- **Deducido, no demostrado:** que esas lecturas recuperaran memoria de la máquina del proyecto.
+- El uso de modelos queda bloqueado hasta que decida el propietario.
+
+**Situación por capacidad:**
+
+| Capacidad | Implementado | Probado con simulación | Probado con el modelo real |
+|---|---|---|---|
+| Contrato 1.2.0 (clave lógica v2, tiempo, ámbitos, visibilidad, revelaciones) | Sí | Sí: 192 pruebas | No aplica |
+| Motor adaptado al contrato | Sí | Sí: 151 pruebas | Instrucciones actuales (`er9`): **no**. Con las anteriores, 3 documentos cortos |
+| Ejecución con una única carga del modelo y parada definitiva ante emergencias | Sí | Sí | No |
+| Interrupción y reanudación | Sí | Sí | No |
+| Búsqueda de candidatas limitada por ámbito y nivel | Sí | Sí | No |
+| Proveedores externos: desactivados por defecto y con límite de coste | Sí | Sí, servidor local | No; ninguna llamada externa |
+| Valores de formularios PDF y calidad de página | Sí | Sí | OCR real sin medir |
+| Persistencia en Neo4j y visibilidad en la web según 1.2.0 | No (B06 y B07) | — | — |
+
+**Corrección:** la pérdida de elementos por anclaje, estimada antes en un 15-22 %, es del 12 % (10 de 81) sobre las respuestas grabadas con las instrucciones anteriores; 8 de las 10 son paráfrasis.
+
+**Referencias de evaluación:** el gold de desarrollo no tiene revisión humana, así que toda cifra que produzca será provisional. Contando cada fragmento una vez hay 6 acontecimientos y 2 casos de cronología; ambos quedan por debajo de los 15 necesarios. No hay material de desarrollo para el ámbito de rol.
+
 ### 5.1 Resuelto (19-12-2026)
 
 **Qwen 2.5 7B cargó por primera vez** tras una precarga controlada:
@@ -99,7 +124,10 @@ Preparación autorizada por el propietario el 19-12-2026. No es la instalación 
 
 ## 6. Próximo paso
 
-B02.4: implementación del motor integrado por A y B según [`IMPLEMENTACION_MOTOR_INTEGRADO.md`](IMPLEMENTACION_MOTOR_INTEGRADO.md) §11, pasos 1-3, con el desarrollo y las pruebas en VM110. Las dos condiciones de la comprobación funcional conjunta con el modelo real ya se cumplen: los modelos están aprobados (SD-05) e instalados, y Qwen carga con precarga controlada (§5.1).
+1. Decisión del propietario sobre cómo reducir el riesgo del anfitrión antes de volver a cargar modelos.
+2. Validación real de B02.4 y, con sus tiempos, estimación de H1.
+3. Revisión humana del gold de desarrollo.
+4. Revisión independiente del contrato 1.2.0 (#334) antes de integrarlo en `main`.
 
 Pendiente antes de B08:
 - resolver la excepción temporal de pip-audit para `orjson` (SD-06; revisión el 2027-01-31) o pedir decisión expresa;
