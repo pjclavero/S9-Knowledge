@@ -85,6 +85,20 @@
           "default": null,
           "title": "Speaker Entity Id"
         },
+        "speaker_text": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Mención literal del hablante tal como la da el texto («un guardia»), sobre todo cuando no está resuelto a una entidad. Solo en `personaje` o `fuente`. Con `speaker_entity_id` puede conservarse, pero entonces no entra en la identidad (atribucion_canonica).",
+          "title": "Speaker Text"
+        },
         "stance": {
           "anyOf": [
             {

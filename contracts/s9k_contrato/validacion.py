@@ -14,7 +14,7 @@ from typing import Any, Iterable, Mapping
 
 from pydantic import ValidationError
 
-from .comun import NivelVisibilidad, TemporalValue, TipoElemento, comparar_restriccion
+from .comun import NivelVisibilidad, TemporalValue, TipoElemento, combinar_restrictivo, comparar_restriccion
 from .conocimiento import (
     BatchOutcome,
     ClaimStatus,
@@ -24,6 +24,7 @@ from .conocimiento import (
     IdentityOp,
     KnowledgeBatch,
     RestriccionPropuesta,
+    RevelacionPropuesta,
     SupportMethod,
     SupportVerdict,
     es_publicable,
@@ -31,7 +32,7 @@ from .conocimiento import (
 from .errores import CodigoError as C
 from .errores import ContratoInvalido, Violacion, violacion
 from .fuente import RegionOrigin, SourceChunk
-from .ids import vault_de
+from .ids import propuesta_revelacion_id, vault_de
 from .version import CONTRACT_MAJOR
 
 #: Etiqueta visible con forma de código o identificador inglés («FOUNDED»,
@@ -268,6 +269,14 @@ def validar_lote(batch: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None
                 ref(f"revelaciones_propuestas[{i}].elementos[{j}]", e.id, conocidas)
             elif e.tipo == TipoElemento.evidencia:
                 ref(f"revelaciones_propuestas[{i}].elementos[{j}]", e.id, evidencias)
+            elif e.tipo in _TIPOS_AFIRMACION:
+                ref(f"revelaciones_propuestas[{i}].elementos[{j}]", e.id, afirmaciones)
+            elif e.tipo == TipoElemento.evento:
+                ref(f"revelaciones_propuestas[{i}].elementos[{j}]", e.id, eventos)
+        esperado = proposal_id_de(b, p)
+        if esperado is not None and p.proposal_id != esperado:
+            v.append(violacion(C.REVELACION_INDEBIDA, f"revelaciones_propuestas[{i}].proposal_id",
+                               "no se deriva de la sesión, la identidad lógica de los elementos y el destinatario"))
     for ruta, t in _tiempos(b):
         ref(f"{ruta}.relative_to_id", t.relative_to_id, set(afirmaciones) | eventos)
         ref(f"{ruta}.period_entity_id", t.period_entity_id, conocidas)
@@ -421,7 +430,8 @@ def validar_lote(batch: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None
         v.append(violacion(C.ESTADO_INCOHERENTE, "metrics", "fragmentos recibidos sin contabilizar"))
 
     # 9-12. Reglas 1.2.0: temporalidad, ámbito, visibilidad propuesta y equivalencias.
-    _temporalidad(b, chunks, v)
+    if es_1_2(b):
+        _temporalidad(b, chunks, v)
     _equivalencias(b, chunks, evidencias, entidades, v)
     if chunks is not None:
         _ambito(b, chunks, v)
@@ -431,12 +441,58 @@ def validar_lote(batch: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None
 
 # ----------------------------------------------------------------- 1.2.0
 _ISO = re.compile(r"^-?\d{4}(-\d{2}(-\d{2})?)?$")
+_TIPOS_AFIRMACION = (TipoElemento.afirmacion, TipoElemento.atributo, TipoElemento.relacion)
+_MESES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", ("septiembre", "setiembre"),
+          "octubre", "noviembre", "diciembre")
+
+
+def es_1_2(b: KnowledgeBatch) -> bool:
+    """Las exigencias nuevas de 1.2.0 solo se aplican a un lote 1.2.0 o posterior: un lote 1.1.0
+    que era válido sigue siéndolo. Las comprobaciones de aislamiento (ámbito y nivel de lo que se
+    le da al motor) se aplican siempre: protegen de una entrada mezclada, no exigen campos nuevos."""
+    try:
+        return tuple(int(x) for x in b.schema_version.split(".")[:3]) >= (1, 2, 0)
+    except ValueError:
+        return True
+
+
+def proposal_id_de(b: KnowledgeBatch, p: RevelacionPropuesta) -> str | None:
+    """`proposal_id` que corresponde a una propuesta del lote (§5.3.1): sesión + identidad lógica de los
+    elementos (clave lógica v2 de una afirmación con el ámbito del lote; el id en los demás tipos) +
+    destinatario normalizado. None si alguna afirmación citada no está en el lote."""
+    from .publicacion import clave_logica_afirmacion   # publicacion importa conocimiento: import diferido
+
+    afirmaciones = {c.claim_id: c for c in b.claims}
+    ambito_id = b.ambito.ambito_id if b.ambito is not None else None
+    identidades = []
+    for e in p.elementos:
+        if e.tipo in _TIPOS_AFIRMACION:
+            if e.id not in afirmaciones:
+                return None
+            identidades.append(clave_logica_afirmacion(afirmaciones[e.id], ambito_id))
+        else:
+            identidades.append(e.id)
+    return propuesta_revelacion_id(b.vault_id, p.session_id, identidades, p.destinatario.clave())
 
 
 def _nivel_de(ch: SourceChunk) -> NivelVisibilidad:
     """Clasificación de un fragmento; sin declarar = pendiente_clasificacion (§5.2)."""
     n = getattr(ch, "visibilidad_documental", None)   # SourceChunk (fuente.py, B, 1.2.0)
     return NivelVisibilidad.pendiente_clasificacion if n is None else NivelVisibilidad(n)
+
+
+def _nivel_region(ch: SourceChunk, region_id: str | None) -> NivelVisibilidad:
+    """Nivel de lo citado en una región: el más restrictivo entre el fragmento y la región (§5.2)."""
+    r = next((r for r in ch.visual_regions if r.region_id == region_id), None) if region_id else None
+    rv = getattr(r, "visibilidad", None) if r is not None else None
+    return _nivel_de(ch) if rv is None else combinar_restrictivo(_nivel_de(ch), rv)
+
+
+def _nivel_contexto(ch: SourceChunk) -> NivelVisibilidad:
+    """Nivel de un fragmento usado como contexto: el más restrictivo entre él y todas sus regiones
+    (el contexto puede incluir lo leído en cualquiera de ellas)."""
+    return combinar_restrictivo(_nivel_de(ch), *[getattr(r, "visibilidad", None) or _nivel_de(ch)
+                                                 for r in ch.visual_regions])
 
 
 def _ambito_de(ch: SourceChunk) -> str | None:
@@ -460,34 +516,86 @@ def _temporalidad(b: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None, v
                 continue
             n = len(valor.lstrip("-"))          # granularidad del valor: año, año-mes o fecha
             if any(f.startswith("-") is valor.startswith("-") and f[:n] == valor.lstrip("-")[:n] for f in ingesta) \
-                    and not any(d in (t.original_text or "") for d in re.findall(r"\d+", valor)):
+                    and not _fecha_en_expresion(valor, t.original_text or ""):
                 v.append(violacion(C.TIEMPO_DE_INGESTA, f"{ruta}.{campo}", valor))
 
 
+def _fecha_en_expresion(valor: str, texto: str) -> bool:
+    """Cada componente de la fecha (año, mes, día) figura en la expresión original como número
+    completo; el mes, también por su nombre. Un número suelto que coincide no basta."""
+    numeros = {int(x) for x in re.findall(r"\d+", texto)}
+    t = texto.casefold()
+    for k, g in enumerate(valor.lstrip("-").split("-")):
+        n = int(g)
+        if n in numeros:
+            continue
+        if k == 1 and 1 <= n <= 12:
+            nombres = _MESES[n - 1]
+            if any(re.search(rf"\b{m}\b", t) for m in ((nombres,) if isinstance(nombres, str) else nombres)):
+                continue
+        return False
+    return True
+
+
 def _ambito(b: KnowledgeBatch, chunks: Mapping[str, SourceChunk], v: list[Violacion]) -> None:
-    """§5.2-§5.3: un lote = un ámbito; el contexto previo, solo de la cadena y nunca más restrictivo."""
-    propio = b.ambito.ambito_id if b.ambito is not None else None
-    cadena = {propio, *(b.ambito.cadena if b.ambito is not None else [])}
+    """§5.2-§5.3: un lote = un ámbito con la MISMA cadena que sus fragmentos; el contexto previo
+    (fragmentos referenciados y `prior_context` de cada fragmento) solo de esa cadena y nunca más
+    restrictivo que el lote."""
+    amb = b.ambito
+    propio = amb.ambito_id if amb is not None else None
+    cadena = {propio, *(amb.cadena if amb is not None else [])}
     lote = [chunks[c] for c in [*b.chunk_ids_processed, *b.chunk_ids_pending, *b.chunk_ids_failed] if c in chunks]
     for ch in lote:
+        suyo = getattr(ch, "ambito", None)
         if _ambito_de(ch) != propio:
             v.append(violacion(C.AISLAMIENTO_AMBITO, f"chunks[{ch.chunk_id}]", f"{_ambito_de(ch)} != {propio}"))
+        elif suyo is not None and (list(suyo.cadena) != list(amb.cadena) or suyo.nivel != amb.nivel):
+            v.append(violacion(C.AISLAMIENTO_AMBITO, "ambito.cadena",
+                               f"la cadena del lote no es la de su fragmento {ch.chunk_id}"))
     niveles = [_nivel_de(ch) for ch in lote]
-    for cid in b.referenced_chunk_ids:
+    contextos: list[tuple[str, str, bool]] = [(f"referenced_chunk_ids[{cid}]", cid, False)
+                                             for cid in b.referenced_chunk_ids]
+    for ch in lote:
+        pc = ch.prior_context
+        if pc is None:
+            continue
+        ruta = f"chunks[{ch.chunk_id}].prior_context"
+        contextos += [(ruta, cid, True) for cid in pc.previous_chunk_ids]
+        if es_1_2(b) and pc.text and not pc.previous_chunk_ids:
+            v.append(violacion(C.AISLAMIENTO_AMBITO, ruta, "texto previo sin fragmentos de procedencia comprobables"))
+    for ruta, cid, de_contexto in contextos:
         ch = chunks.get(cid)
         if ch is None:
-            continue                            # la falta del fragmento ya la señala el anclaje
+            # Un fragmento citado que falta ya lo señala el anclaje; el contexto previo no se cita, así
+            # que sin su fragmento no se puede comprobar ni su ámbito ni su nivel.
+            if de_contexto and es_1_2(b):
+                v.append(violacion(C.AISLAMIENTO_AMBITO, ruta, f"{cid} no se ha proporcionado"))
+            continue
         if _ambito_de(ch) not in cadena:
-            v.append(violacion(C.AISLAMIENTO_AMBITO, f"referenced_chunk_ids[{cid}]", str(_ambito_de(ch))))
-        previo = _nivel_de(ch)
+            v.append(violacion(C.AISLAMIENTO_AMBITO, ruta, f"{cid}: {_ambito_de(ch)}"))
+        previo = _nivel_contexto(ch)
         if any(comparar_restriccion(previo, n) not in ("menor", "igual") for n in niveles):
-            v.append(violacion(C.VISIBILIDAD_AMPLIADA, f"referenced_chunk_ids[{cid}]",
-                               f"contexto {previo.value} más restrictivo o incomparable con el lote"))
+            v.append(violacion(C.VISIBILIDAD_AMPLIADA, ruta,
+                               f"contexto {cid} {previo.value} más restrictivo o incomparable con el lote"))
 
 
 def _niveles_de(ids: list[str], evidencias: Mapping, chunks: Mapping[str, SourceChunk]) -> list[NivelVisibilidad]:
-    return [_nivel_de(chunks[evidencias[x].chunk_id]) for x in ids
+    return [_nivel_region(chunks[evidencias[x].chunk_id], evidencias[x].region_id) for x in ids
             if x in evidencias and evidencias[x].chunk_id in chunks]
+
+
+def fusion_revela_equivalencia(apoyo: Iterable[NivelVisibilidad], niveles_entidad: Iterable[NivelVisibilidad]) -> bool:
+    """True si fusionar revelaría la identidad a alguien: alguna audiencia que ve la entidad (cualquiera
+    de sus niveles; el más permisivo es el que cuenta) no ve ninguna evidencia que sustente la fusión.
+
+    La usa `validar_lote` con los niveles de las evidencias de cada entidad, y el escritor con el nivel
+    publicado de una entidad ya publicada (`niveles_entidad=[nivel_publicado]`), que el lote no conoce
+    (`EQUIVALENCIA_NO_COMPROBABLE`).
+    """
+    apoyo, propios = list(apoyo), list(niveles_entidad)
+    if not apoyo or not propios:
+        raise ValueError("hacen falta los niveles del apoyo y los de la entidad")
+    return any(not any(comparar_restriccion(a, p) in ("menor", "igual") for a in apoyo) for p in propios)
 
 
 def _visibilidad_propuesta(b: KnowledgeBatch, chunks: Mapping[str, SourceChunk], evidencias: Mapping,
@@ -504,9 +612,11 @@ def _visibilidad_propuesta(b: KnowledgeBatch, chunks: Mapping[str, SourceChunk],
 
 def _equivalencias(b: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None, evidencias: Mapping,
                    entidades: Mapping[str, Entity], v: list[Violacion]) -> None:
-    """§5.3: una equivalencia no coexiste con la fusión del mismo par, y una fusión sustentada solo por
-    evidencias más restrictivas (o incomparables) que las de alguna entidad fusionada se propone como
-    equivalencia: fusionar revelaría la identidad oculta a quien ve esa entidad."""
+    """§5.3: una equivalencia no coexiste con la fusión del mismo par, y una fusión cuyo apoyo no ve
+    alguna audiencia de una entidad fusionada (comparando con su evidencia MÁS PERMISIVA, aunque la
+    cita de la fusión figure también entre las de la entidad) se propone como equivalencia: fusionar
+    revelaría la identidad oculta a quien ve esa entidad. Una entidad sin nivel conocido en el lote
+    (solo referenciada) es EQUIVALENCIA_NO_COMPROBABLE: la comprueba el escritor."""
     pares_eq = {frozenset(o.entity_ids) for o in b.identity_operations if o.op == IdentityOp.equivalencia}
     for i, o in enumerate(b.identity_operations):
         if o.op != IdentityOp.fusionar:
@@ -518,13 +628,17 @@ def _equivalencias(b: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None, 
         if chunks is None or o.decision.decided_by != DecidedBy.motor:
             continue
         apoyo = _niveles_de(o.evidence_ids, evidencias, chunks)
+        if not apoyo:
+            continue                            # sin el fragmento del apoyo lo señala el anclaje
         for eid in o.entity_ids:
             e = entidades.get(eid)
             propios = _niveles_de(e.evidence_ids, evidencias, chunks) if e is not None else []
-            if apoyo and propios and not any(comparar_restriccion(a, p) in ("menor", "igual")
-                                             for a in apoyo for p in propios):
+            if not propios:
+                if es_1_2(b):
+                    v.append(violacion(C.EQUIVALENCIA_NO_COMPROBABLE, f"identity_operations[{i}]", eid))
+            elif fusion_revela_equivalencia(apoyo, propios):
                 v.append(violacion(C.EQUIVALENCIA_EXPUESTA, f"identity_operations[{i}]",
-                                   f"el apoyo de la fusión es más restrictivo que las evidencias de {eid}"))
+                                   f"el apoyo de la fusión es más restrictivo que alguna evidencia de {eid}"))
 
 
 def _verificacion_independiente(b: KnowledgeBatch, evidence_id: str, modelo_vision: str | None,
