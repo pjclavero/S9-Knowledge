@@ -120,6 +120,9 @@ TIPOS: dict[str, TipoTarea] = {
 }
 
 
+MAX_RESPUESTA_OLLAMA = 1 << 20
+
+
 class Ollama:
     """Estado del servidor de modelos por su interfaz oficial (`GET /api/ps`) y liberación de un modelo
     (`POST /api/generate` con `keep_alive: 0`, sin prompt: no genera). La URL viene del despliegue."""
@@ -133,14 +136,16 @@ class Ollama:
     def _pedir(self, ruta: str, cuerpo: dict | None = None) -> dict:
         import urllib.request
 
+        from . import http_seguro
         from .vigilancia import exigir_guarda
         if self.con_guarda:
             exigir_guarda()      # guarda externa de IA: denegada = excepción; quien llama lo trata como «no se sabe»
         datos = None if cuerpo is None else json.dumps(cuerpo).encode()
         req = urllib.request.Request(self.url + ruta, data=datos, method="GET" if cuerpo is None else "POST",
                                      headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=self.plazo_s) as r:
-            return json.loads(r.read() or b"{}")
+        # Por la salida segura: solo a direcciones propias (IP real comprobada), sin proxies ni redirecciones.
+        with http_seguro.abrir_local(req, timeout=self.plazo_s) as r:
+            return json.loads(http_seguro.leer_acotado(r, MAX_RESPUESTA_OLLAMA, que="estado de Ollama") or b"{}")
 
     def cargados(self) -> list[dict]:
         """[{name, size, size_vram, context_length, expires_at}] de los modelos residentes."""

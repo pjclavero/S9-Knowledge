@@ -29,8 +29,10 @@ from s9k_contrato.ejecucion import PLAZO_POR_TRABAJO_S, JobOperation, JobState, 
 from s9k_contrato.ids import config_id, derive_id, sha256_de
 from s9k_contrato.motor import EngineContext, EngineSettings
 
+from .administracion_proveedores import NO_ES_EVALUACION
 from .cola import Cola
-from .errores import ParadaFinal
+from .errores import ConfiguracionInvalida, ParadaFinal
+from .politica import EVALUACIONES
 
 SALIDA_PARADA = 7
 CHUNKING_VERSION = "b-fragmentacion-1"
@@ -72,8 +74,12 @@ class Worker:
     cola: Cola
     raiz: Path                                  # montaje de las bóvedas, solo lectura
     escritor: Any                               # KnowledgeWriter
+    #: Para qué evaluación trabaja (B02.4, H1, H2) o `NO_ES_EVALUACION`: viene de su configuración, sin defecto.
+    evaluacion: str = field(kw_only=True)
     fabrica_motor: Callable[[], Any] | None = None
     proveedores: Any = None
+    #: `AdministracionProveedores`: si no se inyecta `proveedores`, el conjunto se construye con `evaluacion`.
+    administracion: Any = None
     lookup: Any = None
     worker_id: str = "worker"
     plazo_s: float = PLAZO_POR_TRABAJO_S
@@ -84,6 +90,15 @@ class Worker:
     max_caracteres: int = 4000
     reloj: Callable[[], float] = time.monotonic
     _motor: Any = field(default=None, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.evaluacion != NO_ES_EVALUACION and self.evaluacion not in EVALUACIONES:
+            raise ConfiguracionInvalida("el worker debe decir para qué evaluación es (B02.4, H1, H2) o que no es ninguna")
+
+    def conjunto(self) -> Any:
+        if self.proveedores is None and self.administracion is not None:
+            self.proveedores = self.administracion.construir(evaluacion=self.evaluacion)
+        return self.proveedores
 
     def motor(self) -> Any:
         if self._motor is None:
@@ -177,7 +192,7 @@ class Worker:
                 ctx = EngineContext(vault_id=vault, run_id=derive_id("run", vault, job), job_id=job,
                                     config_snapshot_id=config_id("worker", CHUNKING_VERSION),
                                     deadline_seconds=max(1.0, self.plazo_s - (self.reloj() - inicio)),
-                                    providers=self.proveedores, lookup=self.lookup, ambito=ambito, nivel_lote=nivel,
+                                    providers=self.conjunto(), lookup=self.lookup, ambito=ambito, nivel_lote=nivel,
                                     settings=EngineSettings(max_context_tokens=NUM_CTX, max_output_tokens=2048))
                 ids = {c.chunk_id for c in lote}
                 previo = {k: v for k, v in todos.items() if k not in ids}

@@ -12,6 +12,8 @@ from s9k_contrato.publicacion import PublicationReceipt, PublicationState
 from s9k_contrato.version import CONTRACT_VERSION
 
 from s9k_integracion import recursos
+from s9k_integracion.administracion_proveedores import NO_ES_EVALUACION
+from s9k_integracion.errores import ConfiguracionInvalida
 from s9k_integracion.cola import Cola
 from s9k_integracion.errores import ParadaFinal
 from s9k_integracion.worker import SALIDA_PARADA, Worker, hash_fichero
@@ -81,6 +83,7 @@ def entorno(tmp_path):
 
 
 def _worker(raiz, cola, motor, escritor, **kw):
+    kw.setdefault("evaluacion", NO_ES_EVALUACION)
     return Worker(cola=cola, raiz=raiz, escritor=escritor, fabrica_motor=lambda: motor, latido_s=3600,
                   max_caracteres=60, **kw)
 
@@ -174,3 +177,21 @@ def test_un_worker_viejo_no_toca_un_trabajo_reasignado(entorno):
     assert cola.reclamar("nuevo")["job_id"] == job
     assert not cola.latido(job, "viejo") and not cola.terminar(job, "viejo", JobState.fallido)
     assert cola.latido(job, "nuevo") and cola.trabajo(job)["bloqueado_por"] == "nuevo"
+
+
+def test_el_worker_declara_la_evaluacion_de_su_configuracion(entorno):
+    raiz, cola, job, _, _ = entorno
+    with pytest.raises(TypeError):
+        Worker(cola=cola, raiz=raiz, escritor=EscritorDoble())             # sin valor por defecto
+    with pytest.raises(ConfiguracionInvalida):
+        _worker(raiz, cola, MotorDoble(), EscritorDoble(), evaluacion="")
+
+    class Administracion:
+        pedidas = []
+
+        def construir(self, *, evaluacion):
+            self.pedidas.append(evaluacion)
+            return object()
+    adm = Administracion()
+    _worker(raiz, cola, MotorDoble(), EscritorDoble(), evaluacion="H1", administracion=adm).ejecutar(espera_s=0)
+    assert adm.pedidas == ["H1"] and cola.progreso(job).state == JobState.completo_sin_hechos
