@@ -213,7 +213,7 @@ MUTACIONES = [
      '        if d.is_dir() and m.exists() and json.loads(m.read_text())["borrar_desde"] <= ahora:', "        if d.is_dir():", T_FAS),
     # Vigilancia previa a cada operación pesada (orden del propietario del 20-12, §4)
     ("W1", "sin señal fresca del vigilante no se admite nada pesado", "vigilancia.py",
-     '        if not vig["fresca"] and self.sin_vigilancia != "conservador":', "        if False:", T_VIG),
+     '        if not vigilada and self.sin_vigilancia != "conservador":', "        if False:", T_VIG),
     ("W2", "la señal caducada no cuenta como vigilancia", "vigilancia.py",
      "    if edad > max_edad_s or edad < -30:", "    if False:", T_VIG),
     ("W3", "PSI de memoria del hipervisor suspende", "vigilancia.py",
@@ -235,9 +235,9 @@ MUTACIONES = [
     ("W11", "en producción la vigilancia es obligatoria", "recursos.py",
      '        kw["vigilancia"] = vigilancia.desde_entorno()', "        pass", T_VIG),
     ("X1", "una fase interrumpida se relanza sola", "fases.py",
-     "        for intento in range(reintentos + 1):", "        for intento in range(1):", T_FAS),
+     "        for intento in range(2 if unica else reintentos + 1):", "        for intento in range(1):", T_FAS),
     ("X2", "una fase sin terminar no da el trabajo por completo", "fases.py",
-     '            informe["estado"] = f"{fase}_sin_terminar"\n            return informe', "            pass", T_FAS),
+     '        if not _terminada(informe[fase]["rc"], informe[fase]["resumen"]):', "        if False:", T_FAS),
     ("X3", "la fase 2 se reanuda con las respuestas guardadas", "fases.py",
      '"--reanudacion", str(almacen / "llm"), ', "", T_FAS),
     ("S1", "el análisis guardado se separa por ámbito y clasificación", "fases.py",
@@ -394,8 +394,8 @@ MUTACIONES = [
     ("C3", "la continuación reutiliza las respuestas terminadas", "trazas.py",
      "            if previa is not None:   # continuación: ni llamada ni presupuesto", "            if False:", T_REAN),
     ("C4", "una respuesta cortada no se guarda en el punto de control", "trazas.py",
-     "        if res.finish_reason != FinishReason.stop or not (res.text or \"\").strip():\n            return\n        tmp",
-     "        tmp", T_REAN),
+     "        if res.finish_reason != FinishReason.stop or not (res.text or \"\").strip():\n            return\n        destino",
+     "        destino", T_REAN),
     ("C5", "el libro del presupuesto no se reinicia", "trazas.py",
      "            self.tope_s = float(d[\"tope_s\"])\n", "", T_REAN),
     ("C6", "el diario escribe cada llamada al momento", "trazas.py",
@@ -416,6 +416,16 @@ def _pytest(dest: Path, prueba: str) -> int:
 def main() -> int:
     prefijos = tuple(sys.argv[1:])
     mutaciones = [m for m in MUTACIONES if not prefijos or m[0].startswith(prefijos)]
+    # Antes de nada: toda mutación debe poder aplicarse (su texto, exactamente una vez). Si no, error inmediato:
+    # una garantía cuyo código cambió y nadie recalibró no cuenta como comprobada.
+    rotas = [(m[0], m[2], (RAIZ / "integration" / "s9k_integracion" / m[2]).read_text(encoding="utf-8").count(m[3]))
+             for m in mutaciones]
+    rotas = [r for r in rotas if r[2] != 1]
+    for mid, fichero, n in rotas:
+        print(f"{mid}: el texto original aparece {n} veces en {fichero} (debe ser 1): mutación no aplicable")
+    if rotas:
+        print(f"RESULTADO: {len(rotas)} mutación(es) no aplicable(s); no se ejecuta ninguna")
+        return 2
     fallos = 0
     with tempfile.TemporaryDirectory(prefix="mut-b-") as tmp:
         base = Path(tmp) / "base"
