@@ -232,6 +232,13 @@ class SourceChunk(Modelo):
         if self.visibilidad_documental in VISIBILIDAD_SOLO_PRIVADA and self.privacy == PrivacyClass.publico:
             raise ValueError(f"un documento {self.visibilidad_documental.value} no puede ser público para los "
                              "proveedores: privacy debe ser privado o reservado")
+        # M10: una región secreta, de dirección o futura arrastra su texto al fragmento; si el fragmento
+        # es público para los proveedores, se rechaza (nunca se rebaja la región ni se eleva en silencio).
+        restringidas = sorted({r.visibilidad.value for r in self.visual_regions
+                               if r.visibilidad in VISIBILIDAD_SOLO_PRIVADA})
+        if restringidas and self.privacy == PrivacyClass.publico:
+            raise ValueError(f"un fragmento con regiones {restringidas} no puede ser público para los proveedores: "
+                             "privacy debe ser privado o reservado")
 
     def clave_reutilizacion(self) -> tuple[str, str, str, str]:
         """Material mínimo de la clave de checkpoint y de caché de B: fragmento, versión del

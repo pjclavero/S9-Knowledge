@@ -212,7 +212,7 @@
         }
       ],
       "default": null,
-      "description": "Ámbito cuyo eje de sesiones aplica; None = sin sesiones.",
+      "description": "Eje de sesiones del ámbito del elemento; None = sin sesiones. Cada concesión se mide en el eje de SU ámbito (A1).",
       "title": "Eje Sesiones"
     },
     "elemento": {
@@ -241,6 +241,22 @@
       ],
       "default": null,
       "description": "None = se trata como particular (exige pertenencia)."
+    },
+    "niveles_origen": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/NivelVisibilidad"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Niveles cuya combinación produjo `pendiente_clasificacion` (M7). Si están, clasificar exige además poder ver cada uno de ellos.",
+      "title": "Niveles Origen"
     },
     "vault_id": {
       "description": "Identidad interna y estable de la bóveda; no es el nombre de un juego ni de una obra.",
