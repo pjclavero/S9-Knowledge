@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import io
 import re
+import shutil
 import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -30,7 +31,7 @@ from typing import Any, Iterator
 
 from s9k_contrato.fuente import SourceKind
 
-from .errores import FuenteIlegible
+from .errores import DependenciaSistemaAusente, FuenteIlegible
 
 # ------------------------------------------------------------- textutil (V3)
 _SENTENCE_END = re.compile(r"[.!?…](?=\s|$)")
@@ -203,6 +204,19 @@ def _fallo_de_cifrado(exc: BaseException) -> bool:
 AUTO = "auto"
 
 
+def exigir_pdftotext(configurado: str | None = None) -> str:
+    """Ruta de `pdftotext` (poppler-utils), dependencia de instalación (`integration/requisitos-sistema.txt`).
+
+    Sin él no se lee ningún PDF: el texto de pypdf cambiaría el orden y los espacios del texto (y con ellos los
+    anclajes), así que no hay respaldo silencioso."""
+    ruta = configurado or shutil.which("pdftotext")
+    if not ruta:
+        raise DependenciaSistemaAusente(
+            "falta pdftotext (paquete poppler-utils; ver integration/requisitos-sistema.txt): instálalo. "
+            "Sin él no se lee ningún PDF; no se sustituye por el texto de pypdf")
+    return ruta
+
+
 def _motor(ocr: Any) -> Any:
     """`"auto"`: Tesseract si está instalado (si no, None y las páginas quedan pendientes)."""
     if ocr == AUTO:
@@ -340,11 +354,10 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
     Ronda 4 (orden de lectura): con `pdftotext` disponible, el texto nativo se toma por
     LÍNEAS con caja (`lineas_pdf`) y nativo y OCR se ordenan con el mismo algoritmo por
     columnas (`orden_lectura`); las cabeceras y pies repetidos y los números de página
-    salen del flujo (se cuentan en `informe_paginas`). Sin `pdftotext`, el texto nativo
-    es el de pypdf (orden del flujo de contenido), como antes.
+    salen del flujo (se cuentan en `informe_paginas`). `pdftotext` es obligatorio
+    (`exigir_pdftotext`): sin él, error claro. Una página que `pdftotext` no pudo leer conserva
+    el texto de pypdf y lo dice en su informe (`texto_nativo`).
     """
-    import shutil
-
     from . import orden_lectura as ol
     from . import paginas_pdf as pp
     from .lineas_pdf import lineas_nativas
@@ -372,8 +385,8 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
             s, e = strip_span(texto, 0, len(texto))
             nativos[n] = texto[s:e]
             clasif[n] = pp.clasificar_pagina(pp.medir_pagina(page, n, nativos[n]))
-        pdftotext = getattr(motor, "pdftotext", None) or shutil.which("pdftotext")
-        con_cajas = lineas_nativas(pdftotext, ruta, paginas) if (orden_por_columnas and pdftotext) else {}
+        pdftotext = exigir_pdftotext(getattr(motor, "pdftotext", None))
+        con_cajas = lineas_nativas(pdftotext, ruta, paginas) if orden_por_columnas else {}
         leidas: dict[int, Any] = {}
         relecturas: dict[int, dict] = {}
         if motor is not None:
@@ -411,6 +424,8 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
             if c.tipo == pp.TipoPagina.texto or nativo_util >= (1 if n in leidas else min_caracteres):
                 if nativo:
                     cajas_n = con_cajas.get(n)
+                    if orden_por_columnas and n not in con_cajas:
+                        fila["texto_nativo"] = "pypdf: pdftotext no pudo leer esta página"
                     nat = [ol.Elemento(caja, texto) for texto, caja in cajas_n] if cajas_n else nativo
             try:      # valores de formulario (AcroForm): no están en el texto de la página
                 campos = lineas_de_formulario(reader.pages[n - 1])

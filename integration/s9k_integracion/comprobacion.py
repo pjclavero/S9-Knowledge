@@ -57,7 +57,7 @@ from s9k_contrato.proveedores import ProviderConfig
 from s9k_contrato.validacion import PendienteEscritor, pendientes_del_escritor, validar_lote
 
 from .busqueda import BusquedaCandidatos
-from .documentos import leer_fuente
+from .documentos import exigir_pdftotext, leer_fuente
 from .embeddings import ConfigEmbeddings
 from .errores import AislamientoBoveda, ConfiguracionInvalida, MotorNoDisponible, ParadaFinal, RecursosInsuficientes
 from .fragmentacion import fragmentar
@@ -805,6 +805,7 @@ def _fase_analisis(a: argparse.Namespace, salida: Path, grupos: list[list[Source
 
 def _main(argv: list[str] | None = None) -> int:
     a = _argumentos(argv)
+    exigir_pdftotext()          # dependencia de instalación: sin pdftotext, error claro antes de empezar
     if a.fase != "completa" and a.almacen is None:
         raise ConfiguracionInvalida(f"--fase {a.fase} necesita --almacen")
     if a.fase == "analisis":

@@ -99,6 +99,12 @@ class CosteAgotado(ErrorIntegracion):
     codigo = "coste_agotado"
 
 
+class DependenciaSistemaAusente(ConfiguracionInvalida):
+    """Falta una herramienta de sistema declarada en `integration/requisitos-sistema.txt` (p. ej. pdftotext)."""
+
+    codigo = "dependencia_sistema_ausente"
+
+
 class RecursosInsuficientes(ConfiguracionInvalida):
     """La guarda de recursos del servidor de IA no admite ahora empezar: no se escribe nada."""
 
