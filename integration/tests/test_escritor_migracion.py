@@ -50,11 +50,11 @@ def test_uno_a_uno_y_segunda_ejecucion_sin_cambios(esc, tres):  # noqa: F811
     _, _, c = tres
     corregir(esc, "editar", [c["a"]], {"cambios": {"polarity": "negativa"}})
     nuevas = {i: nodo(esc, M.AFIRMACION, i)["clave_logica"] for i in c.values()}
-    sustituida, = nodos(esc, M.CLAVE_SUSTITUIDA)
+    sustituida, = nodos(esc, M.CLAVE_HISTORICA)
     envejecer(esc, [*((M.AFIRMACION, i, {"clave_logica": f"v1-{i}", "clave_sin_tiempo": f"v1-{i}", "clave_logica_version": 1})
-                      for i in c.values()), (M.CLAVE_SUSTITUIDA, sustituida["id"], {"clave_logica_version": 1})])
+                      for i in c.values()), (M.CLAVE_HISTORICA, sustituida["id"], {"clave_logica_version": 1})])
     r = migrar(esc)
-    assert (r.reescritas, r.separadas, r.unidas, r.apoyos, r.claves_sustituidas) == (3, 0, 0, 3, 1)
+    assert (r.reescritas, r.separadas, r.unidas, r.apoyos, r.claves_historicas) == (3, 0, 0, 3, 1)
     for i in c.values():
         a = nodo(esc, M.AFIRMACION, i)
         assert (a["clave_logica"], a["clave_logica_version"]) == (nuevas[i], 2) and f"v1-{i}" in a["claves_anteriores"]
@@ -108,12 +108,12 @@ def test_lo_retirado_y_lo_corregido_siguen_sin_volver(esc, tres):  # noqa: F811
     ana, _, c = tres
     corregir(esc, "retractar", [c["b"]])
     corregir(esc, "editar", [c["a"]], {"cambios": {"polarity": "negativa"}})
-    s, = nodos(esc, M.CLAVE_SUSTITUIDA)
+    s, = nodos(esc, M.CLAVE_HISTORICA)
     # Clave sustituida con la fórmula anterior: otro id, el mismo contenido.
     def trabajo(tx):
         b = Borrador(tx)
-        b.crear(M.CLAVE_SUSTITUIDA, "v1-a", **{k: v for k, v in s.items() if k not in ("id", "vault_id")} | {"clave_logica_version": 1})
-        b.cambiar(M.CLAVE_SUSTITUIDA, s["id"], estado="retractada")
+        b.crear(M.CLAVE_HISTORICA, "v1-a", **{k: v for k, v in s.items() if k not in ("id", "vault_id")} | {"clave_logica_version": 1})
+        b.cambiar(M.CLAVE_HISTORICA, s["id"], estado="retractada")
         for n in "ab":
             b.cambiar(M.AFIRMACION, c[n], clave_logica=f"v1-{n}", clave_logica_version=1)
         tx.ejecutar(b.plan())

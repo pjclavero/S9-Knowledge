@@ -15,8 +15,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from contextlib import contextmanager
-from typing import Any, Callable, Iterator, Protocol, Sequence, TypeVar
+from typing import Any, Callable, Protocol, Sequence, TypeVar
 
 from . import modelo as M
 from .estado import Enlace, Plan, Registro
@@ -86,34 +85,51 @@ def _nombre(etiqueta: str, campos: Sequence[str], sufijo: str) -> str:
 
 
 # ----------------------------------------------------------------- esquema
+#: Tipo que informa el servidor -> clase de definición.
+_CLASES = {"UNIQUENESS": "unica", "NODE_PROPERTY_UNIQUENESS": "unica", "RANGE": "indice"}
+
+
+def definiciones_esquema() -> dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]]:
+    """nombre -> (clase, etiquetas, propiedades)."""
+    res: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {}
+    for e in M.ETIQUETAS:
+        for campos in (("vault_id", "id"), *M.UNICAS.get(e, ())):
+            res[_nombre(e, campos, "unico")] = ("unica", (e,), campos)
+        unicas = {c[0] for c in M.UNICAS.get(e, ()) if len(c) == 1}
+        for campo, es_lista in M.BUSQUEDAS.get(e, {}).items():
+            if not es_lista and campo not in unicas:         # una lista no se indexa; una unicidad ya trae índice
+                res[_nombre(e, (campo,), "indice")] = ("indice", (e,), ("vault_id", campo))
+    return res
+
+
 def sentencias_esquema() -> dict[str, str]:
     """nombre -> DDL. Todas con IF NOT EXISTS: repetir la migración no cambia nada."""
     ddl: dict[str, str] = {}
-    for e in M.ETIQUETAS:
-        for campos in (("vault_id", "id"), *M.UNICAS.get(e, ())):
-            n = _nombre(e, campos, "unico")
-            props = ", ".join(f"n.{c}" for c in campos)
-            ddl[n] = f"CREATE CONSTRAINT {n} IF NOT EXISTS FOR (n:{e}) REQUIRE ({props}) IS UNIQUE"
-        unicas = {c[0] for c in M.UNICAS.get(e, ()) if len(c) == 1}
-        for campo, es_lista in M.BUSQUEDAS.get(e, {}).items():
-            if es_lista or campo in unicas:                  # una lista no se indexa; una unicidad ya trae índice
-                continue
-            n = _nombre(e, (campo,), "indice")
-            ddl[n] = f"CREATE INDEX {n} IF NOT EXISTS FOR (n:{e}) ON (n.vault_id, n.{campo})"
+    for n, (clase, (e,), campos) in definiciones_esquema().items():
+        props = ", ".join(f"n.{c}" for c in campos)
+        ddl[n] = f"CREATE CONSTRAINT {n} IF NOT EXISTS FOR (n:{e}) REQUIRE ({props}) IS UNIQUE" if clase == "unica" else \
+            f"CREATE INDEX {n} IF NOT EXISTS FOR (n:{e}) ON ({props})"
     return ddl
 
 
 def _presentes(puerto: PuertoSesion) -> set[str]:
-    def leer(ejecutar: Ejecutar) -> set[str]:
-        return {r["name"] for r in ejecutar("SHOW CONSTRAINTS YIELD name RETURN name", {})} | \
-               {r["name"] for r in ejecutar("SHOW INDEXES YIELD name, state WHERE state = 'ONLINE' RETURN name", {})}
-    return puerto.leer(leer)
+    """Nombres del esquema cuya DEFINICIÓN en el servidor es la esperada: una restricción con el mismo nombre
+    sobre otras propiedades no protege nada."""
+    def leer(ejecutar: Ejecutar) -> list[dict[str, Any]]:
+        return [*ejecutar("SHOW CONSTRAINTS YIELD name, type, labelsOrTypes, properties "
+                          "RETURN name, type, labelsOrTypes, properties", {}),
+                *ejecutar("SHOW INDEXES YIELD name, type, state, labelsOrTypes, properties, owningConstraint "
+                          "WHERE state = 'ONLINE' AND owningConstraint IS NULL RETURN name, type, labelsOrTypes, properties", {})]
+    esperado = definiciones_esquema()
+    return {r["name"] for r in puerto.leer(leer) if esperado.get(r["name"]) in
+            [(clase, tuple(r["labelsOrTypes"] or ()), tuple(r["properties"] or ())) for clase in (_CLASES.get(r["type"]),)]}
 
 
 def comprobar_esquema(puerto: PuertoSesion) -> None:
     faltan = sorted(set(sentencias_esquema()) - _presentes(puerto))
     if faltan:
-        raise EsquemaIncompleto(f"faltan en el servidor: {', '.join(faltan)}. Ejecuta la migración antes de publicar.")
+        raise EsquemaIncompleto(f"faltan en el servidor, o tienen otra definición: {', '.join(faltan)}. "
+                                "Ejecuta la migración antes de publicar.")
 
 
 def migrar(puerto: PuertoSesion) -> list[str]:
@@ -214,11 +230,6 @@ class AlmacenNeo4j:
                 tx.soltar_vacia()
             return r
         return self._puerto.escribir(dentro)
-
-    @contextmanager
-    def lectura(self, vault_id: str) -> Iterator[_Lectura]:
-        """Lecturas sueltas, cada una en su transacción (para una vista coherente larga, `leer_con`)."""
-        yield _Lectura(lambda q, p: self._puerto.leer(lambda ejecutar: ejecutar(q, p)), vault_id)
 
     def leer_con(self, vault_id: str, trabajo: Callable[[_Lectura], T]) -> T:
         """Todas las lecturas de `trabajo` en una sola transacción de lectura."""

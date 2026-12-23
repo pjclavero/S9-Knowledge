@@ -7,7 +7,6 @@ publicaciones de la misma bóveda se suceden. Repetir una orden ya aplicada no e
 from __future__ import annotations
 
 import json
-from contextlib import AbstractContextManager
 from datetime import datetime, timezone
 from typing import Callable, Mapping, Protocol, TypeVar
 
@@ -35,6 +34,7 @@ from .migracion import NO_VERIFICADA, InformeMigracion, planificar_migracion
 from .revelaciones import Efecto, aplicar
 
 T = TypeVar("T")
+CLAVE_DUPLICADA = "CLAVE_DUPLICADA"
 
 
 class Transaccion(LecturaEstado, Protocol):
@@ -47,7 +47,9 @@ class Almacen(Protocol):
         Puede repetir `trabajo` entero ante un fallo transitorio."""
         ...
 
-    def lectura(self, vault_id: str) -> AbstractContextManager[LecturaEstado]: ...
+    def leer_con(self, vault_id: str, trabajo: Callable[[LecturaEstado], T]) -> T:
+        """Todas las lecturas de `trabajo` en UNA transacción: nunca se mezclan dos revisiones."""
+        ...
 
 
 def _reloj() -> datetime:
@@ -102,8 +104,8 @@ class EscritorCanonico:
         """Recalcula las claves persistidas con otra versión (§4.3). Simula salvo orden expresa; ejecutar exige
         la huella de la simulación. Sobre datos publicados requiere autorización del propietario."""
         if simular:
-            with self._almacen.lectura(vault_id) as tx:
-                return planificar_migracion(Contexto(Borrador(tx), self._reloj()), simulada=True)
+            return self._almacen.leer_con(vault_id, lambda tx: planificar_migracion(
+                Contexto(Borrador(tx), self._reloj()), simulada=True))
         if not autor.strip() or not motivo.strip():
             raise NoAplicable(NO_VERIFICADA, "una migración se firma: faltan autor o motivo")
 
@@ -144,6 +146,10 @@ class EscritorCanonico:
                 return rechazado(cx, objeto, [Rejection(object_id=e.objeto or objeto, code=e.codigo, message_es=e.mensaje_es)])
             if r.state == PublicationState.rechazado or b.plan().vacio:
                 return r                                     # nada que escribir: ni recibo ni revisión nuevos
+            repetida = b.unicidad_violada()
+            if repetida:                                     # lo rechazaría el almacén: mejor un motivo que una excepción
+                return rechazado(cx, objeto, [Rejection(object_id=repetida, code=CLAVE_DUPLICADA, message_es=(
+                    "El resultado duplicaría algo publicado después: corrígelo o retíralo antes. No se ha escrito nada."))])
             catalogo.asegurar_boveda(cx)
             r = recibo_final(cx, r)
             b.cambiar(M.BOVEDA, vault_id, revision=r.graph_revision)

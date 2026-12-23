@@ -21,6 +21,7 @@ from s9k_integracion.escritor.neo4j_almacen import (
     EsquemaIncompleto,
     _Transaccion,
     comprobar_esquema,
+    definiciones_esquema,
     migrar,
     sentencias_esquema,
 )
@@ -36,12 +37,13 @@ class PuertoGrabador:
 
     def __init__(self, esquema=True) -> None:
         self.sentencias: list[tuple[str, dict]] = []
-        self.esquema = set(sentencias_esquema()) if esquema else set()
+        self.esquema = [{"name": n, "type": "UNIQUENESS" if clase == "unica" else "RANGE", "labelsOrTypes": list(e), "properties": list(p)}
+                        for n, (clase, e, p) in definiciones_esquema().items()] if esquema else []
 
     def _ejecutar(self, q, p):
         self.sentencias.append((q, p))
         if q.startswith("SHOW"):
-            return [{"name": n} for n in self.esquema]
+            return self.esquema
         return [{"n": len(p["filas"])}] if "filas" in p else []
 
     def escribir(self, trabajo):
@@ -98,6 +100,12 @@ def test_sin_esquema_no_se_escribe_y_un_efecto_parcial_se_rechaza():
     with pytest.raises(EsquemaIncompleto):
         EscritorCanonico(AlmacenNeo4j(puerto), Reloj()).publish(*_lote_con_veneno().lote())
     assert all(q.startswith("SHOW") for q, _ in puerto.sentencias)
+    # El mismo nombre sobre otra propiedad no protege nada: cuenta como que falta.
+    puerto = PuertoGrabador()
+    falsa = next(d for d in puerto.esquema if d["name"] == "s9kafirmacion_clave_logica_unico")
+    falsa["properties"] = ["nivel"]
+    with pytest.raises(EsquemaIncompleto, match="s9kafirmacion_clave_logica_unico"):
+        comprobar_esquema(puerto)
     tx = _Transaccion(lambda q, p: [{"n": 0}] if "filas" in p else [], V)
     b = Borrador(tx)
     b.crear(M.GRUPO, "g", nombre="x")
@@ -121,6 +129,10 @@ def test_migracion_repetible_y_detecta_lo_que_falta():
         puerto.escribir(lambda ej: ej(f"DROP CONSTRAINT {nombre}", {}))
         with pytest.raises(EsquemaIncompleto, match=nombre):
             comprobar_esquema(puerto)
+        puerto.escribir(lambda ej: ej(f"CREATE CONSTRAINT {nombre} FOR (n:S9KAfirmacion) REQUIRE n.otra IS UNIQUE", {}))
+        with pytest.raises(EsquemaIncompleto, match=nombre):      # existe, pero no es la que protege
+            comprobar_esquema(puerto)
+        puerto.escribir(lambda ej: ej(f"DROP CONSTRAINT {nombre}", {}))
         assert migrar(puerto) == [nombre]
     finally:
         driver.close()

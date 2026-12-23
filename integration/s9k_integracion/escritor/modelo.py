@@ -37,7 +37,7 @@ CONCESION = "S9KConcesion"                # solo se añade
 REVOCACION = "S9KRevocacion"              # solo se añade
 CORRECCION = "S9KCorreccion"
 BLOQUEO_FUSION = "S9KBloqueoFusion"       # una persona separó este par: el motor no lo vuelve a fundir
-CLAVE_SUSTITUIDA = "S9KClaveSustituida"   # clave de una afirmación editada por una persona
+CLAVE_HISTORICA = "S9KClaveHistorica"     # clave con que la ingesta conoce una afirmación y que ya no es la suya
 AVISO = "S9KAviso"                        # una fuente nueva tiene otro nivel que lo publicado: solo para quien clasifica
 MIGRACION = "S9KMigracion"                # quién migró las claves, por qué y con qué resultado: solo se añade
 RECIBO = "S9KRecibo"
@@ -45,7 +45,7 @@ RECIBO = "S9KRecibo"
 ETIQUETAS: tuple[str, ...] = (
     BOVEDA, AMBITO, SESION, GRUPO, MEMBRESIA, DOCUMENTO, FRAGMENTO, EVIDENCIA, ENTIDAD, NOMBRE, DESCRIPCION,
     AFIRMACION, APOYO, EVENTO, PARTICIPACION, EQUIVALENCIA, CONTRADICCION, CLASIFICACION, PROPUESTA, REVELACION,
-    CONCESION, REVOCACION, CORRECCION, BLOQUEO_FUSION, CLAVE_SUSTITUIDA, AVISO, MIGRACION,
+    CONCESION, REVOCACION, CORRECCION, BLOQUEO_FUSION, CLAVE_HISTORICA, AVISO, MIGRACION,
     RECIBO)
 
 #: Registros que solo se añaden: el borrador rechaza cualquier cambio posterior.
@@ -92,12 +92,12 @@ BUSQUEDAS: dict[str, dict[str, bool]] = {
     AFIRMACION: {"clave_logica": False, "clave_sin_tiempo": False, "referidos": True, "clave_logica_version": False},
     APOYO: {"afirmacion_id": False, "document_id": False, "afirmacion_origen_id": False},
     EVENTO: {"entidad_id": False, "referidos": True},
-    PARTICIPACION: {"evento_id": False, "entidad_id": False},
+    PARTICIPACION: {"evento_id": False, "entidad_id": False, "afirmacion_id": False},
     EQUIVALENCIA: {"clave_par": False, "entidades": True},
     CLASIFICACION: {"elemento_clave": False},
     ENTIDAD: {"ambito_id": False},
     BLOQUEO_FUSION: {"entidades": True},
-    CLAVE_SUSTITUIDA: {"clave_logica_version": False},
+    CLAVE_HISTORICA: {"clave_logica_version": False, "registro_id": False, "referidos": True},
     PROPUESTA: {"session_id": False},
     REVELACION: {"base_id": False, "revoca_a": False},
     CONCESION: {"elemento_clave": False, "revelacion_id": False},

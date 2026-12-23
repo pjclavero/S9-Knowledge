@@ -13,7 +13,17 @@ from s9k_contrato.web import AccesoBoveda, Permiso, TopeSesion
 from escritor_fabrica import CAMPANA, P1, P2, R, RAIZ, T0, V, Lote, Reloj, elemento, ent, grupo, membresia, revelacion, sesion
 from s9k_integracion.escritor import EscritorCanonico, modelo as M
 from s9k_integracion.escritor.estado import Borrador
-from s9k_integracion.escritor.lectura import avisos_para, contexto_lector, estado_de, estado_para, ver_afirmacion, visible
+from s9k_integracion.escritor.lectura import (
+    avisos_para,
+    contexto_lector,
+    estado_de,
+    estado_para,
+    eventos_para,
+    evidencias_para,
+    nombres_para,
+    ver_afirmacion,
+    visible,
+)
 
 
 # ----------------------------------------------------------------- apoyo
@@ -45,8 +55,7 @@ def codigos(r):
 
 
 def leer(esc, f):
-    with esc.almacen.lectura(V) as tx:
-        return f(Borrador(tx))
+    return esc.almacen.leer_con(V, lambda tx: f(Borrador(tx)))
 
 
 def jugador(b, ambito, personaje, tope):
@@ -261,12 +270,19 @@ def _vista(b, ctx, volcado):
              for e in (M.DOCUMENTO, M.FRAGMENTO, M.EVIDENCIA, M.ENTIDAD, M.NOMBRE, M.DESCRIPCION, M.EQUIVALENCIA, M.EVENTO,
                        M.AFIRMACION, M.PARTICIPACION)}
     v = {M.DOCUMENTO: filas(M.DOCUMENTO, "titulo", "revision"), M.FRAGMENTO: filas(M.FRAGMENTO), M.EVIDENCIA: filas(M.EVIDENCIA, "cita"),
-         M.ENTIDAD: filas(M.ENTIDAD, "tipo_codigo"), M.NOMBRE: filas(M.NOMBRE, "texto", "preferido"),
-         M.DESCRIPCION: filas(M.DESCRIPCION, "texto"), M.EQUIVALENCIA: filas(M.EQUIVALENCIA), M.EVENTO: filas(M.EVENTO, "tiempo")}
+         M.ENTIDAD: filas(M.ENTIDAD, "tipo_codigo"), M.DESCRIPCION: filas(M.DESCRIPCION, "texto", "titular_id"),
+         M.EQUIVALENCIA: filas(M.EQUIVALENCIA, "entidades")}
+    citas = {(e, r["id"]): evidencias_para(b, r, ctx) for e in (M.ENTIDAD, M.DESCRIPCION, M.EQUIVALENCIA) for r in todos[e]}
+    for e in (M.ENTIDAD, M.DESCRIPCION, M.EQUIVALENCIA):
+        v[e] = [[*f, citas[e, f[0]]] for f in v[e]]
+    v[M.NOMBRE] = sorted([n["id"], n["titular_id"], n["texto"], n["preferido"], n["evidencias"]]
+                         for f in v[M.ENTIDAD] for n in nombres_para(b, f[0], ctx))
+    v[M.EVENTO] = sorted([r["id"], r["entidad_id"], r.get("lugar_id"), r.get("tiempo"), r["evidencias"]]
+                         for f in v[M.ENTIDAD] for r in eventos_para(b, f[0], ctx))
     decisiones = {r["id"]: ver_afirmacion(b, r["id"], ctx) for r in todos[M.AFIRMACION]}
-    v[M.AFIRMACION] = sorted((i, estado_para(b, i, ctx), tuple(sorted(d.evidencias_visibles)))
+    v[M.AFIRMACION] = sorted((i, estado_para(b, i, ctx), b.nodo(M.AFIRMACION, i)["contenido"], tuple(sorted(d.evidencias_visibles)))
                              for i, d in decisiones.items() if d.visible)
-    v[M.PARTICIPACION] = sorted(r["id"] for r in todos[M.PARTICIPACION] if decisiones[r["afirmacion_id"]].visible)
+    v[M.PARTICIPACION] = sorted((r["id"], r["entidad_id"], r["afirmacion_id"]) for r in todos[M.PARTICIPACION] if decisiones[r["afirmacion_id"]].visible)
     v["avisos"] = [r["id"] for r in avisos_para(b, ctx)]
     return {**v, "contadores": {k: len(x) for k, x in v.items()}}
 

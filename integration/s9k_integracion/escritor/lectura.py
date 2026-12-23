@@ -29,6 +29,10 @@ from s9k_contrato.web import (
 from . import modelo as M
 from .contexto import ETIQUETA_DE, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
+from .resolucion import ANULADA, seguir
+
+
+_RETIRADAS = ("retractada", ANULADA)
 
 
 def cadena_del_catalogo(b: Borrador, ambito_id: str) -> tuple[list[str], dict[str, NivelAmbito]]:
@@ -103,7 +107,8 @@ def registros_del_elemento(b: Borrador, e: ElementoRef) -> list[Registro]:
 
 def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
     """Avisos de clasificación pendientes. Un aviso revela que existe otra fuente: solo lo ve quien puede
-    clasificar y ver LOS DOS niveles, con la regla de la cuarentena de `decidir_visibilidad`."""
+    clasificar y ver LOS DOS niveles, con la regla de la cuarentena de `decidir_visibilidad`, y además alcanza el
+    ámbito de esa fuente: quien dirige otra partida no se entera."""
     N = NivelVisibilidad
     res = []
     for a in b.buscar(M.AVISO, "ambito_id", ctx.cadena()):
@@ -111,7 +116,7 @@ def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
         estado = EstadoElemento(elemento=ref_de(a), vault_id=b.vault_id, ambito_id=a["ambito_id"],
                                 nivel_ambito=ambito.nivel if ambito else None, nivel=N.pendiente_clasificacion,
                                 niveles_origen=[N(a["nivel_publicado"]), N(a["nivel_fuente"])])
-        if a["estado"] == "pendiente" and decidir_visibilidad(estado, ctx).visible:
+        if a["estado"] == "pendiente" and a["ambito_fuente"] in ctx.cadena() and decidir_visibilidad(estado, ctx).visible:
             res.append(a)
     return res
 
@@ -125,20 +130,26 @@ def version_completa(b: Borrador, documento: Registro) -> bool:
 
 
 def sostenida(b: Borrador, apoyos: Iterable[Registro]) -> bool:
-    """¿Algún apoyo es de la versión publicada de su documento?"""
-    return any((d := b.nodo(M.DOCUMENTO, a["document_id"])) is None or d["source_hash"] == a["source_hash"] for a in apoyos)
+    """¿Algún apoyo es de la versión publicada de su documento, o de la última si es más restrictiva (que cuenta como
+    otra fuente y no retira nada)?"""
+    return any((d := b.nodo(M.DOCUMENTO, a["document_id"])) is None or
+               a["source_hash"] in (d["source_hash"], d.get("ultimo_hash")) for a in apoyos)
 
 
 def estado_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> str:
     """`vigente` o `reemplazada` según las citas que ve ESTE lector: si a lo que conoce solo lo mantiene
-    vigente una fuente que no ve, mostrarlo vigente delataría esa fuente."""
+    vigente una fuente que no ve, mostrarlo vigente delataría esa fuente. Lo mismo con `unida`: quien conserva una
+    afirmación por su concesión no se entera de que otra la absorbió."""
     r = b.nodo(M.AFIRMACION, afirmacion_id)
-    if r["estado"] != "vigente":
-        return r["estado"]
-    suyos = [a for a in b.buscar(M.APOYO, "afirmacion_id", [afirmacion_id]) if visible(b, M.EVIDENCIA, a["evidencia_id"], ctx)]
+    unida = r["estado"] == "unida"
+    if (seguir(b, r) if unida else r)["estado"] != "vigente":
+        return seguir(b, r)["estado"]
+    suyos = [a for a in b.buscar(M.APOYO, "afirmacion_origen_id" if unida else "afirmacion_id", [afirmacion_id])
+             if visible(b, M.EVIDENCIA, a["evidencia_id"], ctx)]
     if not suyos or sostenida(b, suyos):
         return "vigente"
-    completa = any(version_completa(b, b.nodo(M.DOCUMENTO, a["document_id"])) for a in suyos)
+    documentos = [b.nodo(M.DOCUMENTO, a["document_id"]) for a in suyos]
+    completa = any(version_completa(b, d) and afirmacion_id not in (d.get("en_revision") or []) for d in documentos)
     return "reemplazada" if completa else "vigente"
 
 
@@ -146,6 +157,29 @@ def visible(b: Borrador, etiqueta: str, ident: str, ctx: ContextoLector) -> bool
     r = b.nodo(etiqueta, ident)
     return r is not None and r["estado"] in ("vigente", "reemplazada") and \
         decidir_visibilidad(estado_de(b, r), ctx).visible
+
+
+def evidencias_para(b: Borrador, r: Registro, ctx: ContextoLector) -> list[str]:
+    """Citas de un elemento que ve este lector: la lista completa delataría cuántas fuentes no ve."""
+    return [i for i in r.get("evidencias") or [] if visible(b, M.EVIDENCIA, i, ctx)]
+
+
+def nombres_para(b: Borrador, titular_id: str, ctx: ContextoLector) -> list[Registro]:
+    """Nombres visibles, el preferido primero. `preferido` se decide ENTRE LOS VISIBLES: que el único nombre que ve
+    un lector no fuera el preferido delataría que hay otro."""
+    cadena = ctx.cadena()
+    rs = [r for r in b.buscar(M.NOMBRE, "titular_id", [titular_id]) if visible(b, M.NOMBRE, r["id"], ctx)]
+    rs.sort(key=lambda r: (not r.get("preferido"), -cadena.index(r["ambito_id"]), r["clase"] != "nombre", r["texto"], r["id"]))
+    return [{**r, "preferido": n == 0, "evidencias": evidencias_para(b, r, ctx)} for n, r in enumerate(rs)]
+
+
+def eventos_para(b: Borrador, entidad_id: str, ctx: ContextoLector) -> list[Registro]:
+    """El evento y los datos (lugar, fecha) que otras fuentes añadieron, cada uno con su clasificación y sin lo que
+    remita a algo que este lector no ve."""
+    def ve(i: str) -> bool:
+        return ver_afirmacion(b, i, ctx).visible if b.nodo(M.AFIRMACION, i) is not None else visible(b, M.ENTIDAD, i, ctx)
+    return [{**r, "evidencias": evidencias_para(b, r, ctx)} for r in b.buscar(M.EVENTO, "entidad_id", [entidad_id])
+            if visible(b, M.EVENTO, r["id"], ctx) and all(ve(i) for i in r["referidos"])]
 
 
 def apoyos_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> list[ApoyoEvidencia]:
@@ -164,7 +198,7 @@ def apoyos_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> list[Ap
 def ver_afirmacion(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> DecisionVisibilidad:
     """`mostrar_afirmacion` con el estado publicado: la usa B07 para cada afirmación."""
     r = b.nodo(M.AFIRMACION, afirmacion_id)
-    if r is None or r["estado"] == "retractada":
+    if r is None or r["estado"] in _RETIRADAS:
         return DecisionVisibilidad(visible=False, motivo="no_publicada")
 
     def entidad(i: str | None) -> EstadoElemento | None:
@@ -177,7 +211,7 @@ def ver_afirmacion(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> Deci
     referidos: dict[str, EstadoElemento | None] = {}
     for i in set(r["referidos"]) - {r["sujeto_id"], r.get("objeto_id")}:
         af = b.nodo(M.AFIRMACION, i)
-        referidos[i] = estado_de(b, af) if af is not None and af["estado"] != "retractada" else entidad(i)
+        referidos[i] = estado_de(b, af) if af is not None and af["estado"] not in _RETIRADAS else entidad(i)
     return mostrar_afirmacion(estado_de(b, r), sujeto, objeto, apoyos_para(b, afirmacion_id, ctx), ctx,
                               referidos=referidos)
 

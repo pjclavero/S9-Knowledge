@@ -78,15 +78,20 @@ class CandidatasPublicadas:
         if alcance is not None and alcance.vault_id != vault_id:
             raise AislamientoBoveda(f"alcance de otra bóveda: {alcance.vault_id}")
         clave = (vault_id, None if alcance is None else (alcance.ambito_id, tuple(alcance.cadena), alcance.nivel_lote))
-        with self._almacen.lectura(vault_id) as tx:
+        guardado = self._indices.get(clave)
+
+        def consultar(tx: Any) -> tuple | None:               # revisión y contenido, de la misma transacción
             b = Borrador(tx)
             boveda = b.nodo(M.BOVEDA, vault_id)
             revision = int(boveda["revision"]) if boveda else 0
-            guardado = self._indices.get(clave)
             if guardado is not None and guardado[0] == revision:
-                self._indices.move_to_end(clave)
-                return guardado[1]
-            candidatas, privacidad = _candidatas(b, alcance)
+                return None
+            return revision, *_candidatas(b, alcance)
+        nuevo = self._almacen.leer_con(vault_id, consultar)
+        if nuevo is None:
+            self._indices.move_to_end(clave)
+            return guardado[1]                               # type: ignore[index]
+        revision, candidatas, privacidad = nuevo
         indice = BusquedaCandidatos(self._embeddings, **self._opciones)
         indice.registrar(vault_id, candidatas, privacidad)
         self._indices[clave] = (revision, indice)
@@ -123,7 +128,8 @@ def _candidatas(b: Borrador, alcance: AlcanceConsulta | None) -> tuple[list[Enti
                               for i in r.get("evidencias") or [] if (e := b.nodo(M.EVIDENCIA, i)) is not None})
     ofrecidas = {i for i in entidades if nombres.get(i)}
     equivalentes = _pares(r for r in b.buscar(M.EQUIVALENCIA, "entidades", ofrecidas) if ve(r))
-    bloqueadas = _pares(r for r in b.buscar(M.BLOQUEO_FUSION, "entidades", ofrecidas) if r["estado"] == "vigente")
+    # Un bloqueo que el lote no puede ver no se le entrega: el escritor lo aplica igualmente al publicar.
+    bloqueadas = _pares(r for r in b.buscar(M.BLOQUEO_FUSION, "entidades", ofrecidas) if ve(r))
 
     res, privacidad = [], {}
     for i in sorted(ofrecidas):

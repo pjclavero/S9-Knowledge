@@ -90,8 +90,11 @@ def test_sigue_a_lo_publicado(mundo):
     assert c.get(V, [ent("p1")], alcance=alcance()) == []
     corregir(mundo, "deshacer", [ent("p1")], undo_of=derive_id("cor", V, "fusionar", "1"))
     a, = c.get(V, [ent("p1")], alcance=alcance())
-    assert a.blocked_merge_ids == [ent("raiz")] and a.ambito_id == P1.ambito_id
-    r, = c.get(V, [ent("raiz")], alcance=alcance(CAMPANA, "campana"))
+    # Que una persona separó dos entidades no se cuenta a quien no puede saberlo; el escritor lo aplica igual.
+    assert a.blocked_merge_ids == [] and a.ambito_id == P1.ambito_id
+    a, = c.get(V, [ent("p1")], alcance=alcance(nivel="secreto"))
+    assert a.blocked_merge_ids == [ent("raiz")]
+    r, = c.get(V, [ent("raiz")], alcance=alcance(CAMPANA, "secreto"))
     assert r.blocked_merge_ids == []                                            # ese id es de una partida: no sale
     corregir(mundo, "retractar", [ent("Bruma")])
     assert c.get(V, [ent("Bruma")], alcance=alcance()) == []

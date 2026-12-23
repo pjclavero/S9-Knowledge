@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Protocol, Sequence
 
-from .modelo import BUSQUEDAS, REFERENCIAS, SOLO_SE_ANADEN
+from .modelo import BUSQUEDAS, REFERENCIAS, SOLO_SE_ANADEN, UNICAS
 
 Registro = dict[str, Any]
 
@@ -133,6 +133,16 @@ class Borrador:
         return nuevo
 
     # ------------------------------------------------------------- resultado
+    def unicidad_violada(self) -> str | None:
+        """Id de un registro cambiado cuya clave única ya tiene otro, si lo hay."""
+        for (etiqueta, ident), r in list(self._actual.items()):
+            for campos in UNICAS.get(etiqueta, ()):
+                if all(c in r for c in campos) and any(
+                        o["id"] != ident and all(o.get(c) == r[c] for c in campos)
+                        for o in self.buscar(etiqueta, campos[0], [r[campos[0]]])):
+                    return ident
+        return None
+
     def plan(self) -> Plan:
         p = Plan(self.vault_id)
         for (etiqueta, ident), r in self._actual.items():
