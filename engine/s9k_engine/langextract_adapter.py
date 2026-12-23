@@ -70,6 +70,9 @@ class RegistroLlamadas:
     segundos: float = 0.0
     reutilizadas: int = 0          # respuestas tomadas de la caché (sin llamada)
     malformadas: int = 0           # elementos quitados de una respuesta por no tener la forma esperada
+    #: Tercera revisión (M6): filas perdidas por una respuesta que no es JSON completo (cortada, con fin=stop o
+    #: length, o con filas rotas). Nunca es «completo»: el fragmento queda pendiente con su número.
+    perdidas: int = 0
 
     def uso(self) -> Usage:
         u = Usage()
@@ -202,21 +205,41 @@ class PuenteProveedor(BaseLanguageModel):
                                     getattr(e, "codigo", None) or getattr(e, "code", None)) from e
         finally:
             self.registro.segundos += time.monotonic() - t
+        self.ultima = (req, reutilizada)
         if reutilizada:
             self.registro.reutilizadas += 1
         else:
             self.registro.resultados.append(res)
             if k is not None:
                 self.por_confirmar.append((k, res))
-        if res.finish_reason == FinishReason.length:
-            raise RespuestaNoValida(MotivoFallo.respuesta_truncada, "finish_reason=length")
         if res.finish_reason == FinishReason.error:
+            self.invalidar(req, reutilizada)
             raise RespuestaNoValida(MotivoFallo.error_proveedor, "finish_reason=error")
+        cortada = res.finish_reason == FinishReason.length
         if not res.text.strip():
-            raise RespuestaNoValida(MotivoFallo.salida_vacia, "texto vacío con finish_reason=stop")
-        texto, n = sanear_salida(res.text)
+            self.invalidar(req, reutilizada)
+            raise (RespuestaNoValida(MotivoFallo.respuesta_truncada, "finish_reason=length") if cortada else
+                   RespuestaNoValida(MotivoFallo.salida_vacia, "texto vacío con finish_reason=stop"))
+        texto, n, perdidas, recuperadas = analizar_salida(res.text)
+        if cortada:
+            perdidas = max(perdidas, 1)        # cortada por longitud: algo se perdió, aunque cierre el JSON
+        if perdidas:
+            # M6 (tercera revisión): no es JSON completo. Sin ninguna fila recuperada, fallido (reintentable); con
+            # alguna, el fragmento queda pendiente con el número de filas perdidas. Nunca se guarda ni se reproduce.
+            self.invalidar(req, reutilizada)
+            if not recuperadas:
+                raise RespuestaNoValida(MotivoFallo.respuesta_truncada if cortada else MotivoFallo.json_invalido,
+                                        ("finish_reason=length" if cortada else "JSON incompleto")
+                                        + ", ninguna fila recuperable")
+            self.registro.perdidas += perdidas
         self.registro.malformadas += n
         return texto
+
+    def invalidar(self, req: GenerationRequest, reutilizada: bool) -> None:
+        """La respuesta a `req` no es definitiva: ni a la caché ni a la reproducción del ejecutor."""
+        f = getattr(self._gen, "respuesta_invalida", None)
+        if callable(f) and not reutilizada:
+            f(req)
 
 
 _VALOR_EXTRACCION = (str, int, float)
@@ -224,6 +247,25 @@ _BLOQUE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.S)
 
 
 def sanear_salida(texto: str) -> tuple[str, int]:
+    t, n, perdidas, _ = analizar_salida(texto)
+    return t, n + perdidas
+
+
+def analizar_salida(texto: str) -> tuple[str, int, int, int]:
+    """(texto saneado, elementos malformados quitados, filas perdidas por JSON incompleto, filas recuperadas)."""
+    t, n, perdidas = _sanear(texto)
+    m = _BLOQUE.search(t)
+    try:
+        datos = json.loads(m.group(1) if m else t)
+        lista = datos.get(lx_data.EXTRACTIONS_KEY) if isinstance(datos, dict) else datos
+        recuperadas = len(lista) if isinstance(lista, list) else 0
+    except ValueError:
+        recuperadas = 0
+        perdidas = max(perdidas, 1)
+    return t, n, perdidas, recuperadas
+
+
+def _sanear(texto: str) -> tuple[str, int, int]:
     """Ronda 6c (comparación real: «alias» como lista de objetos dentro de una entidad): un
     elemento que no tiene la forma de una extracción (texto que no es cadena o número,
     atributos que no son un objeto) hacía fallar el análisis de LangExtract y se perdía el
@@ -238,11 +280,12 @@ def sanear_salida(texto: str) -> tuple[str, int]:
         # (y se cuenta) si el resto de la lista de extracciones se puede delimitar fila a fila.
         datos, rotas = _filas_validas(m.group(1) if m else texto)
         if datos is None:
-            return texto, 0
+            return texto, 0, 0
+        rotas = max(rotas, 1)              # no era JSON completo: nunca cuenta como íntegra
     lista = datos.get(lx_data.EXTRACTIONS_KEY) if isinstance(datos, dict) else datos
     if not isinstance(lista, list):
-        return texto, 0
-    n, limpia = rotas, []
+        return texto, 0, rotas
+    n, limpia = 0, []
     for item in lista:
         if not isinstance(item, dict):
             n += 1
@@ -260,17 +303,18 @@ def sanear_salida(texto: str) -> tuple[str, int]:
                 nuevo[k + SUFIJO_ATRIBUTOS] = atr
         if nuevo:
             limpia.append(nuevo)
-    if not n:
-        return texto, 0
+    if not n and not rotas:
+        return texto, 0, 0
     if rotas:
         cuerpo = json.dumps({lx_data.EXTRACTIONS_KEY: limpia}, ensure_ascii=False)
-        return (texto[:m.start(1)] + cuerpo + texto[m.end(1):] if m else cuerpo), n
+        return (texto[:m.start(1)] + cuerpo + texto[m.end(1):] if m else cuerpo), n, rotas
     cuerpo = json.dumps({**datos, lx_data.EXTRACTIONS_KEY: limpia} if isinstance(datos, dict) else limpia,
                         ensure_ascii=False)
-    return (texto[:m.start(1)] + cuerpo + texto[m.end(1):] if m else cuerpo), n
+    return (texto[:m.start(1)] + cuerpo + texto[m.end(1):] if m else cuerpo), n, 0
 
 
 _INICIO_FILA = re.compile(r'\{\s*"([^"\\{}]+)"\s*:')
+_CIERRE = re.compile(r"\s*,?\s*\]\s*\}?\s*(?:```)?\s*$")
 
 
 def _filas_validas(cuerpo: str) -> tuple[dict | None, int]:
@@ -285,7 +329,7 @@ def _filas_validas(cuerpo: str) -> tuple[dict | None, int]:
     if i == -1:
         return None, 0
     dec = json.JSONDecoder()
-    filas, rotas, hasta = [], 0, i
+    filas, rotas, hasta, rota_al_final = [], 0, i, False
     for m in _INICIO_FILA.finditer(cuerpo, i + 1):
         if m.start() < hasta:
             continue                                  # dentro de una fila ya leída
@@ -299,11 +343,19 @@ def _filas_validas(cuerpo: str) -> tuple[dict | None, int]:
             if f'"{clave}_"' in cuerpo[m.start():m.start() + 2000]:
                 rotas += 1
                 hasta = m.end()
+                rota_al_final = True
             continue
         if isinstance(obj, dict) and clave + "_" in obj:
             filas.append(obj)
             hasta = fin
-    return ({lx_data.EXTRACTIONS_KEY: filas}, rotas) if rotas else (None, 0)
+            rota_al_final = False
+    if not filas and not rotas:
+        return None, 0
+    # Tercera revisión (M6): tras la última fila leída tiene que cerrarse la lista; si no (respuesta cortada a
+    # mitad de una fila sin atributos, o sin cerrar), al menos una fila se ha perdido.
+    if not rota_al_final and not _CIERRE.match(cuerpo[hasta:]):
+        rotas += 1
+    return {lx_data.EXTRACTIONS_KEY: filas}, rotas
 
 
 # ---------------------------------------------------------------- instrucciones
@@ -428,6 +480,7 @@ class ResultadoPasada:
     detalle: str = ""
     llamadas: int = 0
     codigo: str | None = None
+    perdidas: int = 0               # filas perdidas por JSON incompleto (M6, tercera revisión)
 
     @property
     def ok(self) -> bool:
@@ -470,6 +523,7 @@ def ejecutar_pasada(etapa: str, texto: str, puente: PuenteProveedor, *,
     """Una invocación especializada de `lx.extract` (E o R). El contexto lo inserta
     el puente tras los ejemplos (prefijo estable para la caché de Ollama)."""
     antes = len(puente.registro.resultados) + puente.registro.fallos
+    perdidas_antes = puente.registro.perdidas
     r = ResultadoPasada(etapa)
     puente.contexto, puente.ancla, puente.por_confirmar = contexto, prefijo_fijo(etapa, puente.requires_fence_output, version), []
     try:
@@ -490,11 +544,15 @@ def ejecutar_pasada(etapa: str, texto: str, puente: PuenteProveedor, *,
             show_progress=False,
         )
         r.extracciones = list(doc.extractions or [])
-        puente.confirmar()
+        r.perdidas = puente.registro.perdidas - perdidas_antes
+        if not r.perdidas:
+            puente.confirmar()
     except RespuestaNoValida as e:
         r.fallo, r.detalle, r.codigo = e.motivo, str(e), e.codigo
     except (ResolverParsingError, lx_exc.FormatError, lx_exc.InferenceOutputError) as e:
         r.fallo, r.detalle = MotivoFallo.json_invalido, type(e).__name__
+        if getattr(puente, "ultima", None):
+            puente.invalidar(*puente.ultima)      # M6: no se reproduce al relanzar
     except lx_exc.LangExtractError as e:
         r.fallo, r.detalle = MotivoFallo.error_proveedor, type(e).__name__
     puente.contexto = puente.ancla = None

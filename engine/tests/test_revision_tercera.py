@@ -224,9 +224,13 @@ def test_t2_misma_por_transitividad_sin_preguntar_y_distinta_de_por_medio_es_con
     from s9k_engine.engine import _Ejecucion
     from s9k_contrato.comun import ValueKind  # noqa: F401  (importa el contrato)
     e = _Ejecucion.__new__(_Ejecucion)
+    e.diag, e.menciones = {}, {}
     e.memo_par = {(("c", 0, 1), ("c", 5, 6)): "misma", (("c", 5, 6), ("c", 9, 10)): "misma"}
     f = e.misma_transitiva()
     assert f(("c", 0, 1), ("c", 9, 10)) == "misma"
+    # El diagnóstico dice qué par se dedujo y desde qué pares.
+    assert e.diag["pares_deducidos"] == [{"par": ["«?» c:0-1", "«?» c:9-10"],
+                                          "desde": [["«?» c:0-1", "«?» c:5-6"], ["«?» c:5-6", "«?» c:9-10"]]}]
     e.memo_par[(("c", 0, 1), ("c", 9, 10))] = "distinta"
     f = e.misma_transitiva()
     assert f(("c", 0, 1), ("c", 9, 10)) is None and f(("c", 0, 1), ("c", 5, 6)) is None
@@ -354,3 +358,31 @@ def test_denominacion_sin_forma_de_alias_no_publica_un_hecho_autoaceptado():
                         VerificadorFalso(identidad=lambda e: "misma"),
                         documentos={ch.chunk_id: documento_stanza(t, verbos=("gobernó",), upos=upos)})
         assert lote.claims and not any(c.decision.auto_accepted for c in lote.claims), pred
+
+
+# ------------------------------------------------------------------ M6
+def test_m6_respuesta_incompleta_nunca_es_completo_sin_hechos():
+    """Cortada (fin=stop o length) o con filas rotas: sin filas recuperables, fallido reintentable; con alguna,
+    pendiente con el número de filas perdidas. `completo_sin_hechos` solo con una respuesta íntegra y vacía."""
+    from s9k_contrato.proveedores import FinishReason
+    t = "Aldo Ferro sirvió a Bruno Sala."
+    R = respuesta_le([P(A), P("Bruno Sala"), ("afirmacion", "sirvió a", {"s": A, "o": "Bruno Sala", "f": F})])
+    casos = [(R[:-60], FinishReason.stop, "pendiente"), (R[:-60], FinishReason.length, "pendiente"),
+             (R, FinishReason.length, "pendiente"), (R[:25], FinishReason.stop, "fallido"),
+             (R[:25], FinishReason.length, "fallido"), (respuesta_le([]), FinishReason.stop, "vacio")]
+    for texto, fin, esperado in casos:
+        ch = fragmento(t)
+        lote = ejecutar([ch], GeneradorFalso(lambda q, x=texto, f=fin: resultado(x, f)), VerificadorFalso())
+        sin_violaciones(lote, ch)
+        caso = (texto[-30:], fin)
+        if esperado == "vacio":
+            assert lote.outcome.value == "completo_sin_hechos" and lote.chunk_ids_processed == [ch.chunk_id], caso
+            continue
+        assert lote.outcome.value == "parcial" and not lote.chunk_ids_processed, caso
+        if esperado == "pendiente":
+            assert lote.chunk_ids_pending == [ch.chunk_id], caso
+            assert any(i.code == "respuesta_incompleta" and i.retryable and "perdida" in i.message_es
+                       for i in lote.issues), caso
+        else:
+            assert lote.chunk_ids_failed == [ch.chunk_id], caso
+            assert any(i.retryable and i.code in ("respuesta_truncada", "json_invalido") for i in lote.issues), caso

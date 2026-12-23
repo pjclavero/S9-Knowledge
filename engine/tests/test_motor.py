@@ -129,8 +129,6 @@ def _excepcion():
 
 @pytest.mark.parametrize("respuesta,codigo", [
     (resultado('```json\n{"extractions": [', FinishReason.length), "respuesta_truncada"),
-    # cortada justo en un límite de elemento: JSON válido, pero incompleto
-    (resultado(respuesta_le([("entidad", "Irene", {"tipo_es": "persona"})]), FinishReason.length), "respuesta_truncada"),
     (resultado('```json\n{"extractions": [ {"entidad": }\n```'), "json_invalido"),
     (resultado(""), "salida_vacia"),
     (resultado("x", FinishReason.error), "error_proveedor"),

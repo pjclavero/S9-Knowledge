@@ -176,7 +176,7 @@ def test_a4_un_veredicto_perdido_no_arrastra_ajenos_ni_deja_procesados_sin_publi
 
 
 # ------------------------------------------------------------------ M6
-def test_m6_comilla_impar_o_llave_sin_cerrar_no_pierden_las_filas_sanas():
+def test_m6_comilla_impar_o_llave_sin_cerrar_dejan_pendiente_con_las_filas_perdidas():
     from fabricas import resultado, respuesta_le
     filas = respuesta_le([P(A), P(B), ("afirmacion", "sirvió a", {"s": A, "o": B, "f": F})]).replace("}}, {", "}},\n{")
     for rota in (filas.replace('"entidad": "Aldo Ferro"', '"entidad": "Aldo "Ferro"'),
@@ -186,8 +186,10 @@ def test_m6_comilla_impar_o_llave_sin_cerrar_no_pierden_las_filas_sanas():
         ch = fragmento("Aldo Ferro sirvió a Bruno Sala.")
         lote = ejecutar([ch], GeneradorFalso(lambda q, r=rota: resultado(r)), VerificadorFalso())
         sin_violaciones(lote, ch)
-        assert [c.predicate.label_es for c in lote.claims] == ["sirvió a"]
-        assert lote.metrics.discarded_by_reason.get("extraccion_malformada") == 1
+        # Tercera revisión (M6): se cuentan las filas perdidas y el fragmento queda pendiente, nunca «completo».
+        assert lote.chunk_ids_pending == [ch.chunk_id] and lote.outcome.value == "parcial"
+        assert any(i.code == "respuesta_incompleta" and "1 fila(s) perdida(s) de 3" in i.message_es
+                   for i in lote.issues)
 
 
 # ------------------------------------------------------------------ M8

@@ -55,7 +55,7 @@ from .verification import Elemento, verificar
 SIN_CLASIFICAR = Etiqueta(code="sin_clasificar", label_es="sin clasificar")
 _ORDEN_PRIVACIDAD = [PrivacyClass.publico, PrivacyClass.privado, PrivacyClass.reservado]
 _REINTENTABLES = {MotivoFallo.respuesta_truncada, MotivoFallo.error_proveedor, MotivoFallo.contexto_excedido,
-                  MotivoFallo.salida_vacia}
+                  MotivoFallo.salida_vacia, MotivoFallo.json_invalido}
 #: B02.4: atributos que pueden ser una lista; en los demás, una lista de varios valores no se recorta al primero.
 _LISTAS_ADMITIDAS = frozenset({"part", "participantes"})
 #: Sujetos u objetos en lista de una afirmación o regla: un hecho por combinación, hasta este tope.
@@ -88,6 +88,7 @@ _MENSAJES = {
     "json_invalido": "La respuesta del modelo no es JSON válido; el fragmento no se da por procesado.",
     "contexto_excedido": "La petición no cabe en el contexto configurado; no se trunca: hay que subdividir el fragmento.",
     "plazo_agotado": "Plazo agotado: los fragmentos restantes quedan pendientes para una continuación.",
+    "respuesta_incompleta": "La respuesta de extracción no era JSON completo: el fragmento queda pendiente.",
     "presupuesto_agotado": "Presupuesto de inferencia agotado: lo afectado queda pendiente para una continuación.",
     "fragmento_visual_no_soportado": "Fragmento sin texto: el motor textual no interpreta imágenes.",
     "stanza_no_disponible": "El análisis lingüístico (Stanza) no está disponible; el fragmento no se da por procesado.",
@@ -826,6 +827,13 @@ class _Ejecucion:
             self.fallar(ch, pe.fallo.value, "pasada ER" + (f": {pe.detalle}" if pe.detalle else ""),
                         pe.fallo in _REINTENTABLES)
             return None
+        if pe.perdidas:
+            # M6 (tercera revisión): la respuesta no era JSON completo y se perdieron filas: nunca «completo». El
+            # fragmento queda pendiente (reintentable) con el número de filas perdidas; la respuesta no se reproduce.
+            self.incidencia("respuesta_incompleta", Severidad.aviso, ch,
+                            f"{pe.perdidas} fila(s) perdida(s) de {pe.perdidas + len(pe.extracciones)}", retryable=True)
+            self.pendientes.append(ch.chunk_id)
+            return None
         descartes_e = Counter()
         pe.extracciones = self.normalizar_listas(ch, pe.extracciones, descartes_e)
         hechos = []
@@ -1528,17 +1536,48 @@ class _Ejecucion:
 
     def misma_transitiva(self):
         """T2: componentes de «misma» de los pares ya decididos (por mención ancla). Devuelve f(a, b) -> «misma» si
-        a y b están en el mismo componente y en él no hay ningún «distinta» decidido; si no, None."""
+        a y b están en el mismo componente y en él no hay ningún «distinta» decidido; si no, None. Cada par deducido
+        queda en el diagnóstico (`pares_deducidos`) con la cadena de pares «misma» de la que sale."""
         u = _Union()
+        vecinos: dict[tuple, list[tuple]] = {}
         for (a, b), v in self.memo_par.items():
             if v == Veredicto.misma:
                 u.union(a, b)
+                vecinos.setdefault(a, []).append(b)
+                vecinos.setdefault(b, []).append(a)
         conflicto = {u.find(a) for (a, b), v in self.memo_par.items()
                      if v == Veredicto.distinta and u.find(a) == u.find(b)}
+        registro = self.diag.setdefault("pares_deducidos", [])
+
+        def nombre(k):
+            m = self.menciones.get(k)
+            return f"«{m.texto if m else '?'}» {k[0]}:{k[1]}-{k[2]}"
+
+        def camino(a, b):
+            previo, cola = {a: None}, [a]
+            while cola:
+                x = cola.pop(0)
+                if x == b:
+                    break
+                for y in vecinos.get(x, []):
+                    if y not in previo:
+                        previo[y] = x
+                        cola.append(y)
+            nodos, x = [], b
+            while x is not None:
+                nodos.append(x)
+                x = previo.get(x)
+            return list(reversed(nodos))
 
         def f(a, b):
             ra, rb = u.find(a), u.find(b)
-            return Veredicto.misma if ra == rb and a != b and ra not in conflicto else None
+            if not (ra == rb and a != b and ra not in conflicto):
+                return None
+            clave = [nombre(a), nombre(b)]
+            if not any(d["par"] == clave for d in registro):
+                n = camino(a, b)
+                registro.append({"par": clave, "desde": [[nombre(x), nombre(y)] for x, y in zip(n, n[1:])]})
+            return Veredicto.misma
         return f
 
     def homonimos_en_frase(self, a: Grupo, b: Grupo):
