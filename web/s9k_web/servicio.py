@@ -1,0 +1,56 @@
+"""Entrada de la capa de lectura: un `usuario_id` ya autenticado y una `Seleccion` -> `Consultas`.
+
+Solo lectura: no hay ninguna operación que escriba en el grafo. «Ver como» se audita antes de abrir; si
+el registro falla, no se abre."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Callable
+
+from s9k_contrato.ids import ambito_raiz
+from s9k_integracion.escritor import modelo as M
+
+from .acceso import Auditar, Directorio, Lector, Seleccion, compartidos, resolver
+from .consultas import Consultas, Puntuador
+from .errores import NoEncontrado
+from .instantanea import AlmacenLectura, Instantanea, Instantaneas
+from .proyeccion import Proyeccion, vista_ambito
+from .vistas import AmbitoView
+
+
+def _reloj() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class ServicioLectura:
+    def __init__(self, almacen: AlmacenLectura, directorio: Directorio, auditar: Auditar,
+                 puntuador: Puntuador | None = None, reloj: Callable[[], datetime] = _reloj) -> None:
+        self._instantaneas, self._directorio, self._auditar = Instantaneas(almacen), directorio, auditar
+        self._puntuador, self._reloj = puntuador, reloj
+
+    def abrir(self, vault_id: str, usuario_id: str | None, seleccion: Seleccion = Seleccion()) -> Consultas:
+        """`NoEncontrado` tanto si la bóveda, el ámbito o el personaje no existen como si no son suyos."""
+        b = self._instantaneas.de(vault_id)
+        if b is None or b.nodo(M.AMBITO, ambito_raiz(vault_id)) is None:
+            raise NoEncontrado
+        lector = resolver(b, self._directorio, usuario_id, seleccion, self._reloj())
+        ambitos = self._ambitos(b, usuario_id, lector)
+        if lector.ctx.ambito_activo_id not in {a.ambito_id for a in ambitos}:
+            raise NoEncontrado                        # un ámbito compartido en el que no ve nada
+        if lector.ver_como is not None:
+            self._auditar(lector.ver_como)
+        return Consultas(vault_id, Proyeccion(b, lector.ctx), ambitos, lector.ctx.cadena(), self._puntuador)
+
+    def _ambitos(self, b: Instantanea, usuario_id: str | None, lector: Lector) -> list[AmbitoView]:
+        """Los suyos y, sin personaje, los compartidos (mundo, obra…) en los que ve algo: el nombre de uno en
+        el que no ve nada delataría que existe."""
+        ids = set(lector.propios)
+        if lector.ctx.personaje_activo_id is None:
+            for a in compartidos(b):
+                if a in ids:
+                    continue
+                otro = resolver(b, self._directorio, usuario_id, Seleccion(ambito_id=a), self._reloj())
+                if Proyeccion(b, otro.ctx).con_algo_en(a):
+                    ids |= {*otro.ctx.cadena()}
+        raiz = ambito_raiz(b.vault_id)
+        return sorted((vista_ambito(b, i) for i in ids), key=lambda v: (v.ambito_id != raiz, v.nombre, v.ambito_id))

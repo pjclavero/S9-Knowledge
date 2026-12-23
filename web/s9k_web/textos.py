@@ -1,0 +1,70 @@
+"""Textos visibles en castellano. Los nombres propios, las citas y las etiquetas publicadas no se tocan."""
+from __future__ import annotations
+
+from enum import StrEnum
+
+from s9k_contrato.comun import NivelAmbito, NivelVisibilidad, Postura, TipoElemento
+from s9k_contrato.conocimiento import AliasKind, AttributionKind, Modality, Polarity
+from s9k_contrato.publicacion import CorrectionOp, EstadoRevelacion, MotivoNoAplicada, PublishedState
+from s9k_contrato.web import ClaimView, DimensionTemporal
+
+_TEXTOS: dict[type[StrEnum], dict[str, str]] = {
+    NivelAmbito: {"boveda": "Bóveda", "mundo": "Mundo", "sistema": "Sistema", "obra": "Obra",
+                  "ambientacion": "Ambientación", "campana": "Campaña", "partida": "Partida"},
+    NivelVisibilidad: {"general": "General", "referencia": "Referencia", "campana": "Campaña", "partida": "Partida",
+                       "grupo": "Grupo", "personaje": "Personaje", "usuario": "Usuario", "director": "Dirección",
+                       "secreto": "Secreto", "futuro": "Futuro", "pendiente_clasificacion": "Pendiente de clasificar",
+                       "denegado": "Denegado"},
+    Postura: {"afirma": "afirma", "cree": "cree", "sospecha": "sospecha", "rumorea": "rumorea", "supone": "supone"},
+    TipoElemento: {"entidad": "Entidad", "nombre": "Nombre", "alias": "Alias", "atributo": "Atributo", "relacion": "Relación",
+                   "evento": "Evento", "participante": "Participante", "equivalencia_identidad": "Identidad compartida",
+                   "afirmacion": "Afirmación", "descripcion": "Descripción", "evidencia": "Cita", "documento": "Documento",
+                   "fragmento": "Fragmento", "imagen": "Imagen", "region": "Región"},
+    AliasKind: {"nombre": "Nombre", "alias": "Alias", "titulo": "Título", "apodo": "Apodo", "grafia": "Grafía",
+                "traduccion": "Traducción"},
+    AttributionKind: {"narrador": "Narrador", "personaje": "Personaje", "fuente": "Fuente citada", "documento": "Documento",
+                      "rumor": "Rumor"},
+    Modality: {"hecho": "hecho", "posible": "posible", "hipotetico": "hipotético", "condicional": "condicional",
+               "deseo": "deseo", "pregunta": "pregunta", "prediccion": "predicción"},
+    Polarity: {"afirmativa": "afirmativa", "negativa": "negativa"},
+    PublishedState: {"vigente": "Vigente", "reemplazada": "De una versión anterior del documento", "retractada": "Retirada"},
+    EstadoRevelacion: {"vigente": "Vigente", "corregida": "Corregida", "revocada": "Revocada"},
+    DimensionTemporal: {"mundo": "Tiempo del mundo", "vigencia": "Vigencia", "sesion_origen": "Sesión de origen",
+                        "revelacion": "Sesión en que se reveló", "registro": "Fecha de registro"},
+    CorrectionOp: {"editar": "Edición", "retractar": "Retirada", "fusionar": "Fusión", "separar": "Separación",
+                   "cambiar_visibilidad": "Cambio de visibilidad", "deshacer": "Deshacer", "revelar": "Revelación",
+                   "revocar_revelacion": "Revocación de una revelación"},
+    MotivoNoAplicada: {
+        "regla_no_activada": "La revelación automática no está activada en este ámbito.",
+        "sesion_no_compartida": "La sesión no está marcada como compartida o no tiene participantes.",
+        "destinatarios_no_autorizados": "Algún destinatario no participa en la sesión.",
+        "destinatario_no_resuelto": "No se sabe a quién se refiere el texto.",
+        "comunicacion_ambigua": "El texto no deja claro que se haya comunicado.",
+        "evidencia_insuficiente": "La cita no basta para sostenerlo.",
+        "nivel_no_admisible": "Contiene algo que solo puede revelar una persona.",
+        "cierre_incompleto": "Falta algo que los destinatarios necesitan ver para entenderlo.",
+        "elemento_no_publicado": "Algún elemento no está publicado.",
+        "sin_destinatarios": "No hay nadie a quien revelárselo."},
+}
+
+
+def texto(valor: StrEnum) -> str:
+    return _TEXTOS[type(valor)][valor.value]
+
+
+def revelado(orden: int | None) -> str:
+    return "Revelado por la dirección" + (f" en la sesión {orden}" if orden is not None else "")
+
+
+def frase(c: ClaimView, hablante: str | None) -> str:
+    """La afirmación en una línea, sin presentar como hecho lo que es rumor, creencia o hipótesis."""
+    objeto = c.object_label or ""
+    t = f"{c.subject_label} — {'no ' if c.polarity == Polarity.negativa else ''}{c.predicate.label_es} — {objeto}"
+    if c.modality != Modality.hecho:
+        t += f" ({texto(c.modality)})"
+    a = c.attribution
+    if a is None or (a.kind in (AttributionKind.narrador, AttributionKind.documento) and a.stance in (None, Postura.afirma)):
+        return t
+    quien = hablante or {"rumor": "Rumor", "fuente": "Una fuente citada", "personaje": "Un personaje"}.get(
+        a.kind.value, texto(a.kind))
+    return f"{quien}{f' ({texto(a.stance)})' if a.stance else ''}: {t}"

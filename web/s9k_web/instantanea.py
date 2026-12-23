@@ -1,0 +1,108 @@
+"""Lo publicado de una bóveda en UNA revisión, en memoria y con índices.
+
+Ofrece las mismas lecturas que `escritor.estado.Borrador` (`nodo`, `buscar`, `precargar`), así que las
+funciones de `escritor.lectura` se usan tal cual y no hay una segunda copia de sus reglas.
+
+El escritor cambia `revision` en cada orden que escribe: la revisión identifica la instantánea, que es
+la misma para todos los lectores (lo que ve cada uno se decide después, en `proyeccion`).
+"""
+from __future__ import annotations
+
+import threading
+from contextlib import AbstractContextManager
+from typing import Any, Iterable, Protocol, Sequence
+
+from s9k_integracion.escritor import modelo as M
+
+from .errores import NoDisponible
+
+Registro = dict[str, Any]
+
+
+class LecturaBoveda(Protocol):
+    """Lectura del estado publicado de UNA bóveda. `listar` es lo único que `escritor.estado.LecturaEstado`
+    aún no ofrece (pedido al responsable del escritor)."""
+
+    vault_id: str
+
+    def leer(self, etiqueta: str, ids: Sequence[str]) -> list[Registro]: ...
+
+    def listar(self, etiqueta: str) -> list[Registro]: ...
+
+
+class AlmacenLectura(Protocol):
+    def lectura(self, vault_id: str) -> AbstractContextManager[LecturaBoveda]: ...
+
+
+#: Etiquetas que la lectura no necesita.
+_SIN_USO = frozenset({M.RECIBO, M.CLASIFICACION, M.BLOQUEO_FUSION, M.CLAVE_SUSTITUIDA, M.MIGRACION, M.MEMBRESIA})
+ETIQUETAS = tuple(e for e in M.ETIQUETAS if e not in _SIN_USO)
+
+
+class Instantanea:
+    def __init__(self, vault_id: str, revision: int, registros: dict[str, list[Registro]]) -> None:
+        self.vault_id, self.revision = vault_id, revision
+        self._por_id: dict[str, dict[str, Registro]] = {}
+        for etiqueta, rs in registros.items():
+            if any(r.get("vault_id") != vault_id for r in rs):
+                raise ValueError("AISLAMIENTO_BOVEDA: el almacén devolvió un registro de otra bóveda")
+            self._por_id[etiqueta] = {r["id"]: r for r in sorted(rs, key=lambda r: r["id"])}
+        self._indices: dict[tuple[str, str], dict[str, list[str]]] = {}
+
+    def todos(self, etiqueta: str) -> list[Registro]:
+        return list(self._por_id[etiqueta].values())
+
+    # ------------------------------------------------ lecturas de `Borrador`
+    def precargar(self, etiqueta: str, ids: Iterable[str]) -> None:
+        """Todo está ya cargado."""
+
+    def nodo(self, etiqueta: str, ident: str | None) -> Registro | None:
+        return self._por_id[etiqueta].get(ident) if ident is not None else None
+
+    def buscar(self, etiqueta: str, campo: str, valores: Iterable[str]) -> list[Registro]:
+        es_lista = M.BUSQUEDAS[etiqueta][campo]
+        indice = self._indices.get((etiqueta, campo))
+        if indice is None:
+            indice = {}
+            for i, r in self._por_id[etiqueta].items():
+                v = r.get(campo)
+                for x in ((v or []) if es_lista else [v] if v is not None else []):
+                    indice.setdefault(x, []).append(i)
+            self._indices[(etiqueta, campo)] = indice
+        ids = {i for v in set(valores) for i in indice.get(v, ())}
+        return [self._por_id[etiqueta][i] for i in sorted(ids)]
+
+
+class Instantaneas:
+    """La última instantánea de cada bóveda. Una revisión nueva la sustituye: una concesión revocada deja
+    de abrir nada en la consulta siguiente."""
+
+    INTENTOS = 3
+
+    def __init__(self, almacen: AlmacenLectura) -> None:
+        self._almacen, self._cerrojo, self._ultima = almacen, threading.Lock(), {}
+
+    @staticmethod
+    def _revision(tx: LecturaBoveda) -> int | None:
+        r = tx.leer(M.BOVEDA, [tx.vault_id])
+        return int(r[0]["revision"]) if r else None
+
+    def de(self, vault_id: str) -> Instantanea | None:
+        """None si la bóveda no tiene nada publicado."""
+        with self._almacen.lectura(vault_id) as tx:
+            for _ in range(self.INTENTOS):
+                revision = self._revision(tx)
+                if revision is None:
+                    return None
+                with self._cerrojo:
+                    ya = self._ultima.get(vault_id)
+                if ya is not None and ya.revision == revision:
+                    return ya
+                registros = {e: tx.listar(e) for e in ETIQUETAS}
+                if self._revision(tx) != revision:           # se publicó algo mientras se leía: mezcla
+                    continue
+                nueva = Instantanea(vault_id, revision, registros)
+                with self._cerrojo:
+                    self._ultima[vault_id] = nueva
+                return nueva
+        raise NoDisponible

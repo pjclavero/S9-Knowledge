@@ -1,0 +1,139 @@
+"""Vistas de lectura que el contrato aún no define (`web.py` 1.2.0). Las demás se usan tal cual.
+
+Se proponen para el próximo MINOR: `AmbitoView`, `SesionView`, `RevelacionView` y
+`PropuestaRevelacionView` ya figuran en PROPUESTA §5.7 sin modelo."""
+from __future__ import annotations
+
+from datetime import date
+from typing import Generic, TypeVar
+
+from pydantic import Field
+
+from s9k_contrato.comun import ElementoRef, Etiqueta, Modelo, NivelAmbito, NivelVisibilidad, ObjId, TemporalValue
+from s9k_contrato.conocimiento import Modality
+from s9k_contrato.publicacion import EstadoRevelacion, MotivoNoAplicada, PublishedState
+from s9k_contrato.web import AtribucionView, EvidenceView, GraphEdge, GraphView
+
+T = TypeVar("T")
+
+
+class Pagina(Modelo, Generic[T]):
+    elementos: list[T]
+    total: int = Field(ge=0, description="De lo visible para este lector; nunca se dice que haya más.")
+    desde: int = Field(ge=0)
+    limite: int = Field(ge=1)
+
+
+class AmbitoView(Modelo):
+    ambito_id: ObjId
+    nivel: NivelAmbito
+    nombre: str
+    padre_id: ObjId | None = None
+
+
+class ElementoVisible(Modelo):
+    elemento: ElementoRef
+    texto_es: str
+
+
+class SesionView(Modelo):
+    session_id: ObjId
+    ambito_id: ObjId
+    orden: int = Field(ge=0)
+    titulo: str
+    fecha_juego: date | None = Field(default=None, description="Fecha real de la partida, no tiempo del mundo.")
+    participantes: list[str] | None = Field(default=None, description="Solo para quien dirige ese ámbito.")
+
+
+class RevelacionView(Modelo):
+    revelacion_id: ObjId
+    ambito_id: ObjId
+    sesion_orden: int | None = None
+    texto_es: str
+    elementos: list[ElementoVisible]
+    # Solo para quien dirige ese ámbito:
+    destinatario_es: str | None = None
+    estado: EstadoRevelacion | None = None
+    nota_es: str | None = None
+
+
+class PropuestaRevelacionView(Modelo):
+    """Solo para quien dirige ese ámbito."""
+
+    propuesta_id: ObjId
+    ambito_id: ObjId
+    sesion_orden: int | None = None
+    destinatario_es: str
+    elementos: list[ElementoVisible]
+    motivo_no_aplicada: MotivoNoAplicada | None = None
+    motivo_es: str | None = None
+
+
+class ParticipanteView(Modelo):
+    entity_id: ObjId
+    label: str
+    rol: Etiqueta
+    claim_id: ObjId
+
+
+class EventoView(Modelo):
+    event_id: ObjId
+    ambito_id: ObjId
+    label: str
+    tiempo: TemporalValue | None = None
+    lugar_id: ObjId | None = None
+    lugar: str | None = None
+    participantes: list[ParticipanteView] = Field(default_factory=list)
+    evidences: list[EvidenceView] = Field(default_factory=list)
+
+
+class EquivalenciaView(Modelo):
+    """Dos fichas separadas que este lector sabe que son la misma identidad."""
+
+    equivalencia_id: ObjId
+    entidades: list[ObjId] = Field(min_length=2, max_length=2)
+    nombres: list[str] = Field(min_length=2, max_length=2)
+
+
+class ContradiccionView(Modelo):
+    contradiccion_id: ObjId
+    clase: str
+    nota_es: str | None = None
+    claim_ids: list[ObjId]
+
+
+class AvisoView(Modelo):
+    """Una fuente posterior tiene otro nivel que lo publicado. Solo para quien clasifica y ve los dos niveles."""
+
+    aviso_id: str
+    ambito_id: ObjId
+    elemento: ElementoRef
+    texto_es: str
+    nivel_publicado: NivelVisibilidad
+    nivel_fuente: NivelVisibilidad
+
+
+class AristaView(GraphEdge):
+    """La arista dice si lo que muestra es un hecho o un rumor, una creencia, una hipótesis…"""
+
+    texto_es: str
+    modality: Modality
+    attribution: AtribucionView | None = None
+    state: PublishedState
+
+
+class GrafoView(GraphView):
+    edges: list[AristaView]                           # type: ignore[assignment]
+
+
+class ResultadoBusqueda(Modelo):
+    elemento: ElementoRef
+    titulo_es: str
+    detalle_es: str
+    puntuacion: float
+
+
+class Sugerencia(Modelo):
+    entity_id: ObjId
+    texto: str
+    etiqueta: str = Field(description="Nombre con el que este lector ve la entidad.")
