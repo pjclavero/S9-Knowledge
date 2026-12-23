@@ -38,6 +38,7 @@ class CodigoError(StrEnum):
     VISIBILIDAD_AMPLIADA = "VISIBILIDAD_AMPLIADA"
     EQUIVALENCIA_EXPUESTA = "EQUIVALENCIA_EXPUESTA"
     EQUIVALENCIA_NO_COMPROBABLE = "EQUIVALENCIA_NO_COMPROBABLE"
+    CONTEXTO_NO_COMPROBABLE = "CONTEXTO_NO_COMPROBABLE"
     REVELACION_INDEBIDA = "REVELACION_INDEBIDA"
     CLASIFICACION_INVALIDA = "CLASIFICACION_INVALIDA"
 
@@ -64,6 +65,7 @@ MENSAJES_ES: dict[CodigoError, str] = {
     CodigoError.VISIBILIDAD_AMPLIADA: "La restricción propuesta es menos restrictiva que su fuente o incomparable con ella.",
     CodigoError.EQUIVALENCIA_EXPUESTA: "Una fusión sustentada solo por evidencias más restrictivas revelaría una equivalencia oculta; debe proponerse como equivalencia.",
     CodigoError.EQUIVALENCIA_NO_COMPROBABLE: "Una fusión del motor afecta a una entidad cuyo nivel de visibilidad no consta en el lote (p. ej. ya publicada); el escritor la comprueba con el nivel publicado (fusion_revela_equivalencia).",
+    CodigoError.CONTEXTO_NO_COMPROBABLE: "El contexto previo de un fragmento no tiene ámbito o nivel comprobables (fragmento previo no proporcionado o sin declarar); el escritor lo resuelve antes de publicar.",
     CodigoError.REVELACION_INDEBIDA: "El motor no concede revelaciones: una propuesta no puede estar aceptada ni dirigirse a un usuario.",
     CodigoError.CLASIFICACION_INVALIDA: "Clasificación no admitida: el motor propone «denegado» o una restricción del modelo sin evidencias.",
 }

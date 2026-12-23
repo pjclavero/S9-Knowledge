@@ -511,3 +511,14 @@ Sin decisiones abiertas para el propietario.
 | M8 — Rematerializar, revelar tras revocar y registros de revocación | Se respetan los miembros ya materializados; `generacion` permite conceder de nuevo con otro id; un registro con `revoca_a` nunca concede |
 | M10 — Región más restringida que la privacidad del fragmento | Una región `secreto`, `director` o `futuro` en un fragmento `publico` se rechaza |
 | Regla automática sin mirar el ámbito de la membresía | Solo cuentan las membresías del ámbito de la sesión |
+
+### 9.2 Segunda revisión (23-12-2026)
+
+- **Violaciones y avisos.** `validar_lote` solo devuelve lo que invalida un lote. Lo que el motor no puede comprobar sale en `pendientes_del_escritor(lote, chunks)`, con código, elemento y motivo:
+  - `CONTEXTO_NO_COMPROBABLE`: el contexto previo de un fragmento no consta o no declara ámbito o nivel;
+  - `EQUIVALENCIA_NO_COMPROBABLE`: una fusión sin apoyo visible para todos afecta a una entidad cuyo nivel no consta en el lote.
+  **El escritor (B06) no publica un elemento con pendientes sin resolver.**
+- **Contexto previo:** cada previo se compara con el nivel de su propio fragmento, no con el de todos los del lote.
+- **Versión declarada:** un lote que usa campos o valores de 1.2.0 recibe sus reglas aunque se declare 1.1.0.
+- **Unidades y signos:** se ignora la caja en las palabras («Año») y se respeta en los símbolos (mW y MW). El signo menos vale en cualquiera de sus grafías.
+- **`presente_sesion`** exige `session_id`.
