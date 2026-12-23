@@ -25,7 +25,7 @@ from s9k_contrato.errores import CodigoError as C
 from s9k_contrato.errores import ContratoInvalido
 from s9k_contrato.ids import ambito_raiz, derive_id, propuesta_revelacion_id, sesion_id
 from s9k_contrato.motor import AlcanceConsulta, EngineContext, EntityCandidate, comprobar_entrada
-from s9k_contrato.validacion import cargar_lote
+from s9k_contrato.validacion import cargar_lote, proposal_id_de
 
 RAIZ = Path(__file__).resolve().parents[1]
 V = "boveda-ejemplo"
@@ -172,6 +172,12 @@ def _propuesta(d: dict, **cambios) -> dict:
                       "decided_by": "motor", "auto_accepted": False,
                       "support": {"method": "no_comprobado", "verdict": "no_comprobado"}}}
     p.update(cambios)
+    if "proposal_id" not in cambios:          # id derivado como lo exige validar_lote (§5.3.1)
+        try:
+            esperado = proposal_id_de(KnowledgeBatch.model_validate(d), RevelacionPropuesta.model_validate(p))
+        except ValidationError:
+            esperado = None                    # la propuesta es inválida: la prueba lo comprueba
+        p["proposal_id"] = esperado or p["proposal_id"]
     return p
 
 

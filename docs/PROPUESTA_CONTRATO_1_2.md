@@ -264,7 +264,7 @@ Regla `EQUIVALENCIA_EXPUESTA`: un `fusionar` sustentado solo por evidencias más
 
 | Campo | Tipo | Regla |
 |---|---|---|
-| `proposal_id` | `ObjId` (`rvp`) | Determinista: sesión + **identidad lógica** de los elementos (clave lógica v2 para afirmaciones; id de entidad, de equivalencia o de evento para los demás) + destinatario normalizado. Nunca de `claim_id`: una reingesta da la misma propuesta |
+| `proposal_id` | `ObjId` (`rvp`) | Determinista: sesión + **identidad lógica** de los elementos (clave lógica v2 para afirmaciones; tipo, id y subclave para los demás) + destinatario normalizado. Lo calcula `validacion.proposal_id_de`; si no coincide, `REVELACION_INDEBIDA`. Nunca de `claim_id`: una reingesta da la misma propuesta |
 | `elementos` | `list[ElementoRef]` (mín. 1) | Del lote o referenciados |
 | `destinatario` | `tipo` (`personaje`, `grupo`, `participantes_sesion`; **nunca `usuario`**, que es una persona real y no se infiere del texto), `entity_id` o `grupo_id` (si resuelto), `texto` literal, `resolution` (`resuelta`, `no_resuelta`, `ambigua`) | `participantes_sesion` = todos los participantes autorizados de la sesión |
 | `session_id`, `session_order` | `ObjId`, `int ≥ 0` | Los del fragmento si el texto narra la comunicación en esa sesión; si no, `None` |
@@ -490,3 +490,15 @@ Sin decisiones abiertas para el propietario.
 | B14.1 | Verificabilidad de A-O | Todos verificables con `EstadoElemento` y las funciones puras (§6) |
 | B14.2 | Quién certifica B06/B07 | El evaluador independiente (orden §52) (§6) |
 | B14.3 | Gold de temporalidad | Casos 1-14 requieren gold v2 con vigencia, calificadores y postura (§6.2) |
+
+### 9.1 Revisión independiente (23-12-2026): apto con correcciones
+
+| Hallazgo | Resolución |
+|---|---|
+| A2 — Una cita secreta compartida por las dos entidades anulaba `EQUIVALENCIA_EXPUESTA` | Se compara con el nivel más permisivo de cada entidad (`fusion_revela_equivalencia`). Si ese nivel no consta en el lote, `EQUIVALENCIA_NO_COMPROBABLE`: lo comprueba el escritor con el nivel publicado |
+| A4, M1 — La clave fundía hechos distintos y separaba fechas equivalentes | §4, «Correcciones de la revisión independiente» |
+| M2, M3 — Contexto previo y cadena de ámbitos sin contrastar | `validar_lote` aplica a `prior_context` las reglas de ámbito y nivel, y exige que la cadena del lote y la de sus fragmentos coincidan |
+| M9 — Un lote 1.1.0 válido se rechazaba | Las exigencias nuevas de tiempo y procedencia solo se aplican a lotes 1.2.0 |
+| M10 — Nivel de la región visual ignorado | El nivel de una evidencia es el más restrictivo entre fragmento y región |
+| Dos alias de una entidad daban la misma propuesta | La identidad de un elemento incluye tipo y subclave |
+| Hablante sin resolver | `Attribution.speaker_text`, solo en `personaje` o `fuente` |
