@@ -372,3 +372,29 @@ def test_nivel_de_candidata_y_contexto_de_ambito_del_lote(tmp_path):
                      cadena=[ambito_raiz("boveda-a")])
     with pytest.raises(Exception, match="AISLAMIENTO_AMBITO"):
         comprobacion.contexto_de_ambito(g + fragmentar(doc, **kw, ambito=otro))
+
+
+def test_vigia_de_stanza_consulta_sin_pausa_y_aborta_en_cuanto_deniega(tmp_path):
+    """La consulta siguiente empieza en cuanto termina la anterior: la demora desde el bloqueo hasta el aborto
+    es como mucho la consulta en curso más la siguiente (aquí 0,3 s cada una), no un intervalo fijo."""
+    import inspect
+    import subprocess
+    import sys
+    import time
+    from s9k_integracion import recursos
+    assert inspect.signature(fases.orquestar).parameters["intervalo_guarda_s"].default == 0.0
+    hijo = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    t0 = time.monotonic()
+    bloqueo, consultas = t0 + 1.0, []
+
+    def vigia():
+        consultas.append(time.monotonic())
+        time.sleep(0.3)                                   # lo que tarda la guarda
+        return "guarda_denegada" if time.monotonic() >= bloqueo else None
+    try:
+        rc = recursos._esperar_vigilando(hijo, vigia, intervalo_s=0.0, gracia_s=5.0, espaciado_min_s=0.0)
+    finally:
+        hijo.kill()
+    demora = time.monotonic() - bloqueo
+    assert rc == recursos.SALIDA_ABORTADA_POR_VIGIA and hijo.poll() is not None
+    assert demora < 0.3 + 0.3 + 0.5 and len(consultas) >= 3

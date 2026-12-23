@@ -487,15 +487,21 @@ def _morir_con_el_padre() -> None:
 SALIDA_ABORTADA_POR_VIGIA = 6
 
 
+#: Separación mínima entre el INICIO de dos consultas del vigía: si la guarda responde casi al instante, no se
+#: la llama en bucle cerrado (CPU y carga del vigilante). Con la guarda real (6-60 s) no añade espera.
+ESPACIADO_MINIMO_VIGIA_S = 1.0
+
+
 def _esperar_vigilando(hijo: subprocess.Popen, vigia: Callable[[], str | None], intervalo_s: float,
-                       gracia_s: float) -> int:
-    """Espera al hijo; cada `intervalo_s` tras terminar la consulta anterior, pregunta al vigía. Si responde un
-    motivo, termina al hijo (SIGTERM; SIGKILL tras `gracia_s`): su memoria se libera al morir."""
+                       gracia_s: float, espaciado_min_s: float = ESPACIADO_MINIMO_VIGIA_S) -> int:
+    """Espera al hijo preguntando al vigía. Con `intervalo_s=0` las consultas van seguidas (la siguiente empieza
+    en cuanto termina la anterior, respetando `espaciado_min_s` entre inicios). Si el vigía da un motivo, termina
+    al hijo (SIGTERM; SIGKILL tras `gracia_s`): su memoria se libera al morir."""
     while True:
-        try:
-            return hijo.wait(timeout=intervalo_s)
-        except subprocess.TimeoutExpired:
-            pass
+        t0 = time.monotonic()
+        rc = hijo.poll()
+        if rc is not None:
+            return rc
         motivo = vigia()
         if motivo and hijo.poll() is None:
             print(f"vigía: se aborta el proceso {hijo.pid} ({motivo})", file=sys.stderr, flush=True)
@@ -506,11 +512,17 @@ def _esperar_vigilando(hijo: subprocess.Popen, vigia: Callable[[], str | None], 
                 hijo.kill()
                 hijo.wait()
             return SALIDA_ABORTADA_POR_VIGIA
+        resto = max(intervalo_s, espaciado_min_s - (time.monotonic() - t0))
+        if resto > 0:
+            try:
+                return hijo.wait(timeout=resto)
+            except subprocess.TimeoutExpired:
+                pass
 
 
 def ejecutar(coord: Coordinador, tipo: str, orden: Sequence[str], *, mib: int | None = None,
              espera_max_s: float | None = None, etiqueta: str = "", vigia: Callable[[], str | None] | None = None,
-             intervalo_vigia_s: float = 10.0, gracia_s: float = 10.0) -> int:
+             intervalo_vigia_s: float = 0.0, gracia_s: float = 10.0) -> int:
     """Espera la reserva, ejecuta la orden como hijo y la libera al terminar (o al morir). Con `vigia`, el hijo
     se aborta en cuanto el vigía dé un motivo (`SALIDA_ABORTADA_POR_VIGIA`)."""
     t = coord.solicitar(tipo, mib, etiqueta=etiqueta)

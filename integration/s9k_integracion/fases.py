@@ -261,7 +261,7 @@ def _terminada(rc: int, resumen: dict | None) -> bool:
 def orquestar(coord: Coordinador, opciones: list[str], *, almacen: Path, resultados: Path, keep_alive: str = "5m",
               retener_s: float = 0.0, python: str = sys.executable, reintentos: int = 2,
               pausa_reintento_s: float = 30.0, solo_fase: str | None = None, liberar_llm: bool = True,
-              intervalo_guarda_s: float = 10.0, carga_unica: bool = False,
+              intervalo_guarda_s: float = 0.0, carga_unica: bool = False,
               fichero_interrupcion: Path | None = None, modelo: str = "qwen2.5:7b", num_ctx: int = 8192) -> dict:
     """Fase 1 y fase 2 en procesos distintos, cada una con su reserva; el coordinador decide cuándo.
 
@@ -273,8 +273,8 @@ def orquestar(coord: Coordinador, opciones: list[str], *, almacen: Path, resulta
     fase LLM después, sin volver a cargar Stanza (si falta el análisis, la fase 2 falla sin reintentos).
     `liberar_llm=False` deja el modelo residente al terminar (su `keep_alive` decide).
 
-    Durante la fase 1 se consulta la guarda externa cada `intervalo_guarda_s` (tras terminar la consulta
-    anterior): si deniega, se aborta el proceso de Stanza (la memoria se libera al morir) y la fase queda
+    Durante la fase 1 se consulta la guarda externa sin pausa entre consultas (`intervalo_guarda_s`, 0 por
+    defecto; al menos 1 s entre inicios): si deniega, se aborta el proceso de Stanza (la memoria se libera al morir) y la fase queda
     pendiente y reanudable (los grupos ya analizados están guardados). El PID de cada fase se deja en
     `<resultados>/<fase>.pid` (SIGTERM a la fase 2 = pausa ordenada).
 
