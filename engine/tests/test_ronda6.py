@@ -82,11 +82,8 @@ def test_biografia_con_parentesis_copula_mayuscula_y_alias_en_lista():
     assert all(evs[e.evidence_ids[0]] == BIO.split(". ")[0] + "." for e in eventos.values())
     publicadas = [c for c in lote.claims if es_publicable(c.decision)]
     # Ronda 6: «nacida» y «muerta» no son palabras del texto: rol genérico, nunca el inventado.
-    # B02.4 (organizador, 23-12): el disparador no es literal, así que las participaciones se emiten pero se
-    # verifican y nunca se autoaceptan.
-    assert {c.predicate.code for c in publicadas} == {"ser", "jefa"}
-    part = [c for c in lote.claims if c.predicate.code == "participa_como_participante"]
-    assert len(part) == 2 and all(c.decision.auto_accepted is False for c in part)
+    # B02.4 (DO-06): todos los argumentos declarados son literales y de la misma frase: la vía de antes.
+    assert {c.predicate.code for c in publicadas} == {"ser", "jefa", "participa_como_participante"}
     assert lote.metrics.discarded_by_reason.get("rol_no_literal_generico") == 2
 
 
@@ -125,10 +122,14 @@ def test_acontecimiento_sin_argumentos_literales_suficientes_no_se_ancla():
     r = [("evento", "nacida", {"tipo": "nacimiento", "part": ["Irene Valdés|nacida"], **F}),
          ("evento", "fallecida", {"tipo": "muerte", "part": ["Irene Valdés|muerta"], "lugar": "Valdeluz", **F})]
     lote, _ = _bio(r)
-    eventos = [e for e in lote.entities if e.is_event]
-    assert len(eventos) == 2 and all(e.decision.auto_accepted is False for e in eventos)
+    eventos = {e.entity_type.code: e for e in lote.entities if e.is_event}
+    assert set(eventos) == {"nacimiento", "muerte"}
+    # «nacida»: su único argumento declarado es literal → vía de antes. «fallecida»: «Valdeluz» no es literal →
+    # nunca se autoacepta.
+    assert eventos["nacimiento"].decision.auto_accepted is True
+    assert eventos["muerte"].decision.auto_accepted is False
     evs = {x.evidence_id: x.quote for x in lote.evidences}
-    assert all(evs[e.evidence_ids[0]] == BIO.split(". ")[0] + "." for e in eventos)
+    assert all(evs[e.evidence_ids[0]] == BIO.split(". ")[0] + "." for e in eventos.values())
     # Sin ningún participante literal sí se pierde, y queda como incidencia visible.
     r = [("evento", "nacida", {"tipo": "nacimiento", "part": ["Tomás Ruiz|nacido"], "lugar": "Lugarna", **F})]
     lote, _ = _bio(r)

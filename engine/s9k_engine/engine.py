@@ -792,7 +792,12 @@ class _Ejecucion:
                 continue
             b = cl.preparar(ex, ch.chunk_id, ch.text, *cita, lambda i, f: registrar("le_extremo", i, f), referente,
                             ext=ext)
-            b.anclaje_no_literal = estado in (EstadoAnclaje.por_tramo_literal, EstadoAnclaje.por_argumentos)
+            # B02.4 (organizador, DO-06): un acontecimiento por argumentos con TODOS los argumentos declarados
+            # literales en su frase sigue la vía de antes (puede autoaceptarse si el verificador lo sostiene);
+            # si alguno no es literal, nunca se autoacepta.
+            b.anclaje_no_literal = estado == EstadoAnclaje.por_tramo_literal or (
+                estado == EstadoAnclaje.por_argumentos
+                and not all(x in ch.text[cita[0]:cita[1]] for x in cl.literales_hecho(ex)))
             if b.motivo:
                 descartes[b.motivo] += 1
                 continue
