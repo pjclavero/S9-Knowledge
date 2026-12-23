@@ -267,43 +267,40 @@ def sanear_salida(texto: str) -> tuple[str, int]:
     return (texto[:m.start(1)] + cuerpo + texto[m.end(1):] if m else cuerpo), n
 
 
+_INICIO_FILA = re.compile(r'\{\s*"([^"\\{}]+)"\s*:')
+
+
 def _filas_validas(cuerpo: str) -> tuple[dict | None, int]:
-    """M6: delimita las filas de `{"extractions": [ {...}, {...} ]}` por llaves equilibradas fuera de cadenas
-    y analiza cada una por separado. Devuelve ({"extractions": filas válidas}, filas rotas) o (None, 0) si
-    la lista no se puede delimitar (entonces la respuesta sigue siendo JSON inválido, como antes)."""
+    """M6 (revisiones independientes): recupera las filas sanas de `{"extractions": [ {...}, {...} ]}` cuando el
+    JSON entero no se puede leer. Cada fila empieza por `{"<clase>":` y se lee por separado desde ahí
+    (`raw_decode`), sin seguir cadenas ni llaves del conjunto: una comilla impar o una llave sin cerrar solo
+    pierden SU fila. Una fila es `{clase: texto, clase_: {...}}`; los objetos internos (atributos) no son filas.
+    Devuelve ({"extractions": filas válidas}, filas rotas) o (None, 0) si no hay ninguna rota que contar
+    (entonces la respuesta sigue siendo JSON inválido, como antes)."""
     i = cuerpo.find('"' + lx_data.EXTRACTIONS_KEY + '"')
     i = cuerpo.find("[", i) if i != -1 else cuerpo.find("[")
     if i == -1:
         return None, 0
-    filas, rotas, prof, ini, en_cadena, escape = [], 0, 0, None, False, False
-    for j in range(i + 1, len(cuerpo)):
-        c = cuerpo[j]
-        if en_cadena:
-            if escape:
-                escape = False
-            elif c == "\\":
-                escape = True
-            elif c == '"':
-                en_cadena = False
+    dec = json.JSONDecoder()
+    filas, rotas, hasta = [], 0, i
+    for m in _INICIO_FILA.finditer(cuerpo, i + 1):
+        if m.start() < hasta:
+            continue                                  # dentro de una fila ya leída
+        clave = m.group(1)
+        if clave.endswith("_"):
             continue
-        if c == '"':
-            en_cadena, escape = True, False
-        elif c == "{":
-            if prof == 0:
-                ini = j
-            prof += 1
-        elif c == "}":
-            prof -= 1
-            if prof < 0:
-                return None, 0
-            if prof == 0:
-                try:
-                    filas.append(json.loads(cuerpo[ini:j + 1]))
-                except ValueError:
-                    rotas += 1
-        elif c == "]" and prof == 0:
-            return ({lx_data.EXTRACTIONS_KEY: filas}, rotas) if rotas else (None, 0)
-    return None, 0
+        try:
+            obj, fin = dec.raw_decode(cuerpo, m.start())
+        except ValueError:
+            # Solo cuenta como fila rota si tiene forma de fila (su bloque de atributos `clave_` cerca).
+            if f'"{clave}_"' in cuerpo[m.start():m.start() + 2000]:
+                rotas += 1
+                hasta = m.end()
+            continue
+        if isinstance(obj, dict) and clave + "_" in obj:
+            filas.append(obj)
+            hasta = fin
+    return ({lx_data.EXTRACTIONS_KEY: filas}, rotas) if rotas else (None, 0)
 
 
 # ---------------------------------------------------------------- instrucciones

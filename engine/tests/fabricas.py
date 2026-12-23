@@ -48,7 +48,7 @@ _TOKEN = re.compile(r"\w+|[^\w\s]")
 
 def documento_stanza(texto: str, entidades=(), cadenas=(), pronombres=(), mwt: dict[str, tuple[str, str]] | None = None,
                      verbos=(), arbol: dict | None = None, upos: dict | None = None, posesivos=(),
-                     feats: dict | None = None):
+                     feats: dict | None = None, lemas: dict | None = None):
     """Document de Stanza a partir de tokens del texto.
 
     - entidades: [(literal, tipo, n-ésima aparición)] -> etiquetas BIOES en los tokens;
@@ -110,6 +110,8 @@ def documento_stanza(texto: str, entidades=(), cadenas=(), pronombres=(), mwt: d
                     filas[-1]["upos"], filas[-1]["feats"] = "DET", "Number=Sing|Poss=Yes"
                 if t in feats:
                     filas[-1]["feats"] = feats[t]
+                if lemas and t in lemas:
+                    filas[-1]["lemma"] = lemas[t]
                 palabras.append((s, e))
                 wid += 1
         oraciones.append(filas)

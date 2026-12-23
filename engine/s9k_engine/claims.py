@@ -69,9 +69,14 @@ def tiempo(ex, cita: str) -> tuple[TemporalValue | None, str | None]:
         prec = TemporalPrecision.desconocida
     ini, fin = atributo(ex, "tiempo_inicio"), atributo(ex, "tiempo_fin")
     motivo = None
-    for v in (ini, fin):
-        if v and not fecha_sustentada(v, original):
-            motivo = "fecha_no_sustentada"       # una cifra que no está en la cita = fecha inventada
+    contraste = contraste_fecha([v for v in (ini, fin) if v], original) if (ini or fin) else "sustentada"
+    if contraste == "inventada":
+        motivo = "fecha_no_sustentada"       # una cifra que no está en la cita = fecha inventada
+    elif contraste == "sin_contraste":
+        # N5 (segunda revisión): «50 a. C.», «3/5/1204», «3 mai 1204»: las cifras están, pero su lectura (era,
+        # orden día/mes, mes en otra lengua) no se puede contrastar. Se conserva el texto literal, sin valor
+        # estructurado, y el hecho sigue su curso (no se bloquea por la fecha).
+        return TemporalValue(precision=TemporalPrecision.desconocida, calendar=cal, original_text=original), None
     if motivo or prec in (TemporalPrecision.desconocida, TemporalPrecision.relativa):
         # relativa sin referencia localizada: se conserva el texto, sin fechas ni orden inventado
         return TemporalValue(precision=TemporalPrecision.desconocida, calendar=cal, original_text=original), motivo
@@ -91,6 +96,60 @@ _MESES = {m: i + 1 for i, m in enumerate(("enero", "febrero", "marzo", "abril", 
                                           "septiembre", "octubre", "noviembre", "diciembre"))}
 _MESES["setiembre"] = 9
 _ISO = re.compile(r"^(-?)(\d{1,6})(?:-(\d{1,2}))?(?:-(\d{1,2}))?$")
+
+
+#: Palabras gramaticales de una fecha en castellano general (no de una obra): artículos, preposiciones y los
+#: sustantivos «año» y «día». Cualquier otra palabra («siglo», «a. C.», un mes en otra lengua) deja la fecha
+#: sin contrastar.
+_PALABRAS_DE_FECHA = frozenset({"de", "del", "el", "la", "en", "a", "al", "año", "día", "y", "entre", "desde", "hasta"})
+
+
+def contraste_fecha(valores: list[str], original: str) -> str:
+    """N5 (segunda revisión), sobre todas las fechas del tiempo (inicio y fin) a la vez:
+
+    - «inventada»: algún año o día no es un número completo del texto (ni siquiera unido: «1.204»), o el mes
+      contradice el nombre castellano del mes escrito;
+    - «sustentada»: cada componente se lee sin interpretación (año como número suelto, mes por su nombre
+      castellano, día como «N de <mes>»), solo hay palabras gramaticales de fecha y ninguna cifra sin explicar
+      (un día escrito puede quedar fuera de una fecha menos fina: «1204» de «3 de mayo de 1204»);
+    - «sin_contraste»: lo demás (era «a. C.», número compuesto «3/5/1204», mes en otra lengua, «siglo»…)."""
+    bajo = original.casefold()
+    simples = [int(n) for n in re.findall(r"\d+", bajo)]
+    unidos = {int(re.sub(r"\D", "", x)) for x in re.findall(r"\d+(?:[/.,:-]\d+)+", bajo)}
+    nombres_mes = {n for w, n in _MESES.items() if re.search(rf"\b{w}\b", bajo)}
+    dias_escritos = [int(d) for d in re.findall(r"\b(\d{1,2})\s+de\s+(?:" + "|".join(_MESES) + r")\b", bajo)]
+    resultado = "sustentada"
+    explicados: list[int] = []
+    for v in valores:
+        m = _ISO.match(v.strip())
+        if m is None:
+            if not all(int(n) in simples or int(n) in unidos for n in re.findall(r"\d+", v)):
+                return "inventada"
+            resultado = "sin_contraste"
+            continue
+        anio, mes, dia = int(m.group(2)), m.group(3), m.group(4)
+        for n in [anio] + ([int(dia)] if dia else []):
+            if n not in simples and n not in unidos:
+                return "inventada"
+        if (mes is not None and nombres_mes and int(mes) not in nombres_mes) \
+                or (anio in simples and simples.count(anio) - dias_escritos.count(anio) <= 0):
+            return "inventada"                    # el mes contradice el escrito, o el «año» es el día escrito
+        if m.group(1) or anio not in simples \
+                or (mes is not None and int(mes) not in nombres_mes) or (dia is not None and int(dia) not in dias_escritos):
+            resultado = "sin_contraste"
+        explicados += [anio] + ([int(dia)] if dia else [])
+    if resultado != "sustentada":
+        return resultado
+    if unidos or len(nombres_mes) > 1:
+        return "sin_contraste"
+    palabras = re.findall(r"[^\W\d_]+\.?", bajo)
+    if any(w.endswith(".") or (w not in _PALABRAS_DE_FECHA and w not in _MESES) for w in palabras):
+        return "sin_contraste"
+    sobrantes = list(simples)
+    for n in explicados + dias_escritos:
+        if n in sobrantes:
+            sobrantes.remove(n)
+    return "sin_contraste" if sobrantes else "sustentada"
 
 
 def fecha_sustentada(v: str, original: str) -> bool:
@@ -225,7 +284,40 @@ def texto_del_hablante(atr: AttributionKind, hablante: "Extremo | None", cita: s
     return t if t and t in cita else None
 
 
-def valor(ex, cita: str) -> tuple[TypedValue | None, str | None]:
+#: N2: un número es un TOKEN numérico completo (ni «2d6», ni «1/2», ni la cola de «10-12»).
+_TOKEN_NUM = re.compile(r"(?<![\w/.,-])\d+(?:[.,]\d+)*(?![\w/]|[.,-]\d)")
+_CUALQUIER_CIFRA = re.compile(r"\d")
+
+
+def cantidad_simple(original: str, unidad: str | None, lema=None) -> re.Match | None:
+    """N2 (segunda revisión): el tramo es exactamente [acotación] NÚMERO [unidad] [acotación], con un único
+    número simple. Cualquier otra palabra o cifra (multiplicador «mil», rango «entre 40 y 50», «10-12», fracción
+    «1/2», dado «2d6», «12 000») deja el valor como texto: la gramática es la del tramo, sin listas. La unidad
+    debe ser la palabra que acompaña a ESE número (igual, o con el mismo lema de Stanza: «nave» ~ «naves»)."""
+    nums = list(_TOKEN_NUM.finditer(original))
+    if len(nums) != 1 or len(_CUALQUIER_CIFRA.findall(original)) != len(nums[0].group(0).replace(".", "")
+                                                                         .replace(",", "")):
+        return None
+    m = nums[0]
+    antes, despues = original[:m.start()].casefold().strip(), original[m.end():].casefold().strip()
+    if antes and not any((x := r.search(antes)) and x.start() == 0 for r, _ in _COMPARADOR_ANTES):
+        return None
+    if unidad:
+        u = unidad.casefold().split()
+        pal = despues.split()
+        if len(pal) < len(u):
+            return None
+        lemas = [(lema(w) if lema else None) or w for w in pal[:len(u)]]
+        if pal[:len(u)] != u and lemas != [(lema(w) if lema else None) or w for w in u] and lemas != u:
+            return None
+        despues = " ".join(pal[len(u):])
+    if despues and not any((x := r.search(despues)) and x.start() == 0 and x.end() == len(despues)
+                           for r, _ in _COMPARADOR_DESPUES):
+        return None
+    return m
+
+
+def valor(ex, cita: str, lema=None) -> tuple[TypedValue | None, str | None]:
     original = atributo(ex, "valor")
     if not original:
         return None, "sin_objeto"
@@ -237,13 +329,11 @@ def valor(ex, cita: str) -> tuple[TypedValue | None, str | None]:
         kind = ValueKind.texto
     unidad = atributo(ex, "unidad")
     if kind in (ValueKind.numero, ValueKind.cantidad):
-        m = _NUMERO.search(original)
+        m = cantidad_simple(original, unidad, lema)
         num = leer_numero(m.group(0)) if m else None
         if num is None:
-            # A6: sin número, o con un número ambiguo («más de 12.000»): queda como texto literal.
-            return TypedValue(kind=ValueKind.texto, original_text=original), None
-        if unidad and not re.search(r"(?<!\w)" + re.escape(unidad.casefold()) + r"(?!\w)", cita.casefold()):
-            # A6: la unidad debe ser literal; una unidad que el texto no dice («naves» por «hombres») no se publica.
+            # A6/N2: sin número único y simple, con la unidad junto a él, o con un número ambiguo («más de
+            # 12.000»): queda como texto literal, sin valor estructurado.
             return TypedValue(kind=ValueKind.texto, original_text=original), None
         if kind == ValueKind.cantidad and not unidad:
             kind = ValueKind.numero
@@ -308,6 +398,9 @@ class Borrador:
     #: M8 (revisión independiente): participantes, lugar o hablante que el modelo dio y no se localizan en la
     #: cita ni en el fragmento: el hecho sigue sin ellos, pero cada uno queda como incidencia.
     no_localizados: list[str] = field(default_factory=list)
+    #: M8 (segunda revisión): participantes o lugar repetidos en la cita (mismo texto, más de una aparición): no
+    #: se sabe a cuál se refiere; el hecho sigue sin ellos y cada uno queda como incidencia.
+    ambiguos: list[str] = field(default_factory=list)
 
     @property
     def texto_ext(self) -> str:
@@ -392,9 +485,14 @@ def preparar(ex, chunk_id: str, texto: str, ini: int, fin: int, registrar, refer
                 b.participantes.append((rol.strip() or "participante", e))
             elif nombre.strip() and nombre.strip() not in texto[ini:fin]:
                 b.no_localizados.append(f"participante «{nombre.strip()[:60]}»")
+            elif nombre.strip():
+                b.ambiguos.append(f"participante «{nombre.strip()[:60]}»")
         b.lugar = extremo(atributo(ex, "lugar"))
         if b.lugar is not None and not b.lugar.claves and b.lugar.literal not in texto[ini:fin]:
             b.no_localizados.append(f"lugar «{b.lugar.literal[:60]}»")
+            b.lugar = None
+        elif b.lugar is not None and not b.lugar.claves:
+            b.ambiguos.append(f"lugar «{b.lugar.literal[:60]}»")
             b.lugar = None
         if isinstance(factualidad(ex), str):
             b.motivo = factualidad(ex)

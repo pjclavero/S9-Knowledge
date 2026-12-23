@@ -63,6 +63,7 @@ en el proceso: cualquier intento de importarla falla (fase 2 sin carga silencios
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import hashlib
 import re
@@ -106,6 +107,9 @@ SALIDA_PARADA_PREVIA = 6
 #: Baja (revisión independiente): algún documento terminó en excepción del motor (registrada en su fila y en
 #: `error.txt`): la ejecución no es un éxito aunque los demás documentos terminaran.
 SALIDA_DOCUMENTOS_CON_EXCEPCION = 7
+#: N4 (segunda revisión): el presupuesto se agotó; lo extraído se verificó dentro del tope y lo que no cupo
+#: quedó pendiente. Los documentos afectados no cuentan como pares completos.
+SALIDA_PRESUPUESTO_AGOTADO = 8
 
 
 class ParadaFinal(BaseException):
@@ -567,6 +571,7 @@ def resumen_lote(lote: dict, llamadas: list) -> dict:
             "afirmaciones": dict(estados),
             "aceptadas": sum(1 for c in lote["claims"] if c["decision"].get("auto_accepted")),
             "entidades_aceptadas": sum(1 for e in lote["entities"] if e["decision"].get("auto_accepted")),
+            "procesados": len(lote["chunk_ids_processed"]),
             "pendientes": len(lote["chunk_ids_pending"]), "fallidos": len(lote["chunk_ids_failed"])}
 
 
@@ -606,7 +611,9 @@ def main(argv=None) -> int:
     ap.add_argument("--max-tokens", required=True, type=int)
     ap.add_argument("--modelo", default="qwen2.5:7b")
     ap.add_argument("--num-ctx", type=int, default=8192)
-    ap.add_argument("--max-salida", type=int, default=2048)
+    ap.add_argument("--max-salida", type=int, default=3072)
+    ap.add_argument("--reserva-verificacion", type=float, default=160.0,
+                    help="segundos de inferencia reservados por fragmento extraído para su verificación (caso alto)")
     ap.add_argument("--documentos", default="", help="ids de documento separados por comas (vacío: todos)")
     ap.add_argument("--max-fragmentos", type=int, default=0,
                     help="solo los N primeros fragmentos de cada documento (0: todos)")
@@ -698,8 +705,11 @@ def _ejecutar(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, confi
         print(f"cortado ({cortado}): lo grabado se conserva; relanzar con la misma salida continúa",
               file=sys.stderr, flush=True)
     agotado = bool(filas) and filas[-1].pop("_agotado", False)
+    # N4: un documento al que no le alcanzó el presupuesto (fragmentos sin extraer o sin verificar) no es un par
+    # completo; sus fragmentos procesados sí son medibles y se cuentan aparte.
     completos = [f for f in filas if all(v in f and "error" not in f[v] and "interrumpido" not in f[v]
-                                         for v in variantes)]
+                                         and not f[v].get("agotado") for v in variantes)]
+    medibles = {v: sum(f[v].get("procesados", 0) for f in filas if v in f) for v in variantes}
     tot = {v: {k: sum(f[v][k] for f in completos) for k in ("llamadas", "tokens_entrada", "tokens_salida",
                                                             "segundos_inferencia", "aceptadas", "entidades_aceptadas")}
            for v in variantes}
@@ -708,6 +718,7 @@ def _ejecutar(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, confi
                for v in variantes}
     (a.salida / "resumen.json").write_text(json.dumps(
         {"documentos": filas, "pares_completos": len(completos), "totales_pares_completos": tot,
+         "fragmentos_procesados": medibles,
          "tiempos_totales": tiempos, "pared_total_s": round(time.monotonic() - t_inicio, 1),
          "presupuesto": {"max_segundos": a.max_segundos, "max_tokens": a.max_tokens,
                          "usados_s": round(contador.s, 1), "usados_tokens": contador.tokens, "agotado": agotado},
@@ -715,23 +726,26 @@ def _ejecutar(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, confi
          "respuestas_reproducidas": respuestas.reproducidas, "cortado": cortado, "parada": parada,
          "carga_unica": {"comprobaciones_ps": carga.comprobaciones} if carga else None},
         ensure_ascii=False, indent=1))
-    return codigo_salida(parada, guarda.agotada or bool(cortado), filas, variantes)
+    return codigo_salida(parada, guarda.agotada or bool(cortado), filas, variantes, agotado)
 
 
-def codigo_salida(parada, pausa: bool, filas: list[dict], variantes) -> int:
-    """Parada final > pausa reanudable > algún documento con excepción del motor > éxito."""
+def codigo_salida(parada, pausa: bool, filas: list[dict], variantes, agotado: bool = False) -> int:
+    """Parada final > pausa reanudable > algún documento con excepción del motor > presupuesto agotado > éxito."""
     if parada is not None:
         return SALIDA_PARADA_FINAL
     if pausa:
         return SALIDA_PAUSA
     if any(isinstance(f.get(v), dict) and f[v].get("outcome") == "excepcion" for f in filas for v in variantes):
         return SALIDA_DOCUMENTOS_CON_EXCEPCION
+    if agotado or any(isinstance(f.get(v), dict) and f[v].get("agotado") for f in filas for v in variantes):
+        return SALIDA_PRESUPUESTO_AGOTADO
     return 0
 
 
 def _bucle(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, config, url, guarda, respuestas, contador,
            filas, carga=None) -> None:
     agotado = False
+    mayor_extraccion = 0.0
     for doc in docs:
         par = {}
         for v in variantes:
@@ -743,12 +757,19 @@ def _bucle(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, config, 
             ver = Ollama(url, a.modelo, a.num_ctx, contador, reg, "verificacion", **comunes)
             cs = fragmentos_de(doc)
             vault = cs[0].vault_id
+            # N4: el plazo del motor es lo que queda del presupuesto, medido con el MISMO reloj (segundos de
+            # inferencia del contador): el motor deja de extraer a tiempo y verifica lo extraído dentro del tope.
+            restante = a.max_segundos - contador.s
+            if restante <= config.margen_plazo_s:
+                agotado = True
+                break
             ctx = EngineContext(vault_id=vault, run_id=derive_id("run", vault, "comparacion", v, doc),
                                 job_id=derive_id("job", vault, "comparacion", v, doc),
-                                config_snapshot_id=config_id(f"comparacion-{v}"), deadline_seconds=1e6,
+                                config_snapshot_id=config_id(f"comparacion-{v}"), deadline_seconds=restante,
                                 providers=Proveedores(gen, ver), lookup=SinPublicadas(),
                                 settings=EngineSettings(max_output_tokens=a.max_salida, max_context_tokens=a.num_ctx))
-            motor = MotorIntegrado(config)
+            motor = MotorIntegrado(dataclasses.replace(config, reserva_verificacion_s=a.reserva_verificacion,
+                                                       extraccion_estimada_s=mayor_extraccion))
             t = time.monotonic()
             d = a.salida / v.replace("+", "mas") / doc.split(":")[-1]
             d.mkdir(parents=True, exist_ok=True)
@@ -761,7 +782,8 @@ def _bucle(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, config, 
                         "tokens_entrada": sum(x["prompt_eval_count"] or 0 for x in reg),
                         "tokens_salida": sum(x["eval_count"] or 0 for x in reg)}
             try:
-                lote = json.loads(motor.process(cs, ctx, analisis_precalculado=analisis[doc]).model_dump_json())
+                lote = json.loads(motor.process(cs, ctx, analisis_precalculado=analisis[doc],
+                                                reloj=lambda: contador.s).model_dump_json())
             except (Cortado, ParadaFinal) as e:
                 (d / "llamadas.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in reg))
                 n = len([c for c in chunks if unidad(c) == doc])
@@ -781,14 +803,21 @@ def _bucle(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, config, 
                 continue
             (d / "lote.json").write_text(json.dumps(lote, ensure_ascii=False, indent=1))
             (d / "llamadas.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in reg))
+            mayor_extraccion = max([mayor_extraccion] + [x["prompt_eval_s"] + x["eval_s"] for x in reg
+                                                         if x["tarea"] == "generacion"])
             par[v] = {**resumen_lote(lote, reg), **por_documento(), "pared_s": round(time.monotonic() - t, 1),
                       "tiempos": tiempos_lote(reg, motor.ultimos_tiempos, time.monotonic() - t)}
-            agotado = any(i["code"] == "presupuesto_agotado" or "presupuesto" in i["message_es"] for i in lote["issues"]) \
-                or contador.s >= a.max_segundos or contador.tokens >= a.max_tokens or guarda.agotada
+            sin_presupuesto = any(i["code"] in ("presupuesto_agotado", "plazo_agotado") or "presupuesto" in i["message_es"]
+                                  for i in lote["issues"])
+            if sin_presupuesto:
+                par[v]["agotado"] = True
+            agotado = sin_presupuesto or contador.s >= a.max_segundos or contador.tokens >= a.max_tokens \
+                or guarda.agotada
             if guarda.agotada:
                 par[v]["detenido"] = "guarda_denegada"
         n = len([c for c in chunks if unidad(c) == doc])
-        filas.append({"documento": doc, "fragmentos": min(n, a.max_fragmentos or n), **par})
+        filas.append({"documento": doc, "fragmentos": min(n, a.max_fragmentos or n), **par,
+                      **({} if par else {"no_iniciado": "presupuesto_agotado"})})
         print(json.dumps(filas[-1], ensure_ascii=False), flush=True)
         if agotado:
             filas[-1]["_agotado"] = True

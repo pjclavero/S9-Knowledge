@@ -181,5 +181,7 @@ def test_1_sin_llamadas_nuevas_tras_retirar_fragmentos():
     ver = FallaSoporte("Montefrío", "excepcion")
     lote = ejecutar([bueno, malo], GeneradorFalso(e, []), ver)
     sin_violaciones(lote, bueno, malo)
-    assert lote.chunk_ids_pending == [malo.chunk_id] and lote.outcome == BatchOutcome.parcial
+    # Segunda revisión (A4): «Tomás Ruiz» de `bueno` ya no está retenido y su soporte nunca se preguntó: sin
+    # llamadas nuevas, `bueno` también queda pendiente (reintentable), no procesado con la entidad sin publicar.
+    assert sorted(lote.chunk_ids_pending) == sorted([bueno.chunk_id, malo.chunk_id]) and lote.outcome == BatchOutcome.parcial
     assert not any("«Tomás Ruiz» es" in p.prompt for p in ver.peticiones)

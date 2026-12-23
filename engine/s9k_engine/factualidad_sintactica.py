@@ -153,6 +153,21 @@ def _subir_conj(p: Palabra, idx: dict) -> Palabra:
     return p
 
 
+def matriz_no_verbal(palabras: list[Palabra], ini: int, fin: int) -> Palabra | None:
+    """El núcleo no verbal («falso», «cierto», «posible») del que el predicado es completiva, o None."""
+    idx = _indice(palabras)
+    for p in nucleos(palabras, ini, fin):
+        p = _subir_conj(p, idx)
+        if (p.deprel or "") in _COMPLETIVAS and p.nucleo in idx and idx[p.nucleo].upos not in ("VERB", "AUX"):
+            return idx[p.nucleo]
+    return None
+
+
+def negada(palabras: list[Palabra], h: Palabra) -> bool:
+    """Una palabra negativa depende directamente de `h`."""
+    return any(_negativa(p) and p.nucleo == (h.inicio, h.fin) for p in palabras)
+
+
 def completiva_no_verbal(palabras: list[Palabra], ini: int, fin: int) -> bool:
     """M2 (revisión independiente): el núcleo del predicado es completiva de un núcleo NO verbal
     («Es falso que X sirviera…», «No es cierto que…», «Es posible que…»: `csubj` de un adjetivo o
@@ -177,3 +192,44 @@ def verbo_de_los_argumentos(palabras: list[Palabra], tramos: list[tuple[int, int
     while h is not None and h.upos not in ("VERB", "AUX") and h.nucleo in idx:
         h = idx[h.nucleo]
     return (h.inicio, h.fin) if h is not None and h.upos in ("VERB", "AUX") else None
+
+
+def marco_de_los_argumentos(palabras: list[Palabra], tramos: list[tuple[int, int]]) -> dict | None:
+    """N5/M2 (segunda revisión), acontecimiento anclado por argumentos (sin disparador literal). Con TODOS sus
+    argumentos literales (participantes, lugar, tiempo):
+
+    - `verbo`: el verbo que los rige (núcleo común, o el núcleo de un argumento único), sobre el que se
+      contrasta la negación. Si el núcleo común de dos o más argumentos es un NOMBRE (inciso «Aldo Ferro (Villa
+      Roca, 1120) nunca visitó…»), el acontecimiento está en el inciso y no hereda la negación del verbo de la
+      oración: `verbo` None e `inciso` True;
+    - `referido` / `incrustada`: en TODO el camino hasta la raíz, algún enlace completiva (de un verbo / de un
+      núcleo no verbal) o algún verbo que rige una completiva. Dos señales independientes: el rumor no depende
+      de un solo enlace del árbol.
+    None si algún argumento no tiene cabeza única o no hay núcleo."""
+    idx = _indice(palabras)
+    cabezas = [cabeza(palabras, *t) for t in tramos]
+    if not cabezas or any(c is None for c in cabezas):
+        return None
+    h = nucleo_comun(palabras, tramos) if len(tramos) >= 2 else idx.get(cabezas[0].nucleo) if cabezas[0].nucleo else None
+    if h is None:
+        return None
+    verbal = ("VERB", "AUX")
+    inciso = len(tramos) >= 2 and h.upos not in verbal
+    v = h
+    while v is not None and v.upos not in verbal and v.nucleo in idx:
+        v = idx[v.nucleo]
+    referido = incrustada = False
+    p, vistos = h, set()
+    while p is not None and (p.inicio, p.fin) not in vistos:
+        vistos.add((p.inicio, p.fin))
+        if (p.deprel or "") in _COMPLETIVAS and p.nucleo in idx:
+            if idx[p.nucleo].upos in verbal:
+                referido = True
+            else:
+                incrustada = True
+        if p.upos in verbal and any(q.nucleo == (p.inicio, p.fin) and (q.deprel or "") in _COMPLETIVAS
+                                    for q in palabras):
+            referido = True
+        p = idx.get(p.nucleo) if p.nucleo else None
+    return {"verbo": None if inciso or v is None or v.upos not in verbal else (v.inicio, v.fin),
+            "inciso": inciso, "referido": referido, "incrustada": incrustada}

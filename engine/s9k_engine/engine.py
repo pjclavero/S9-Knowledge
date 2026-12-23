@@ -23,7 +23,7 @@ from importlib import metadata
 from typing import Sequence
 
 from s9k_contrato.comun import (Calificador, combinar_restrictivo, comparar_restriccion, Etiqueta, Issue, ModelRef,
-                                PrivacyClass, Severidad, TypedValue, Usage, ValueKind)
+                                NivelVisibilidad, PrivacyClass, Severidad, TypedValue, Usage, ValueKind)
 from s9k_contrato.conocimiento import (
     Alias, AliasKind, Attribution, BatchMetrics, BatchOutcome, Claim, ClaimStatus, Contradiction,
     ContradictionKind, DecidedBy, Decision, Entity, EngineInfo, Event, Evidence, IdentityOperation,
@@ -31,7 +31,7 @@ from s9k_contrato.conocimiento import (
     Polarity, ResolutionState, SupportCheck, SupportMethod, SupportVerdict, es_predicado_generico,
     es_publicable, Modality, AttributionKind)
 from s9k_contrato.fuente import SourceChunk
-from s9k_contrato.ids import derive_id, vault_de
+from s9k_contrato.ids import ambito_raiz, derive_id, vault_de
 from s9k_contrato.errores import CodigoError, ContratoInvalido, violacion
 from s9k_contrato.motor import AlcanceConsulta, EngineContext, EntityCandidate, EntityProfile, comprobar_entrada
 from s9k_contrato.publicacion import clave_logica_afirmacion
@@ -69,6 +69,10 @@ _MENSAJES = {
     "elemento_malformado": "Un elemento de la respuesta del modelo no se pudo interpretar (forma o valores que el "
                            "contrato rechaza): se descarta solo ese elemento",
     "elemento_invalido_retirado": "Un objeto del lote violaba el contrato: se retira solo ese objeto",
+    "candidata_fuera_de_alcance": "Candidata de B fuera del alcance del lote (otro ámbito, sin ámbito o nivel, o "
+                                  "más restringida): no se vincula ni se envían sus citas",
+    "extremo_ambiguo": "El modelo dio un participante o lugar que aparece más de una vez en la cita, sin saber a "
+                       "cuál se refiere: el hecho sigue sin él",
     "extremo_no_localizado": "El modelo dio un participante, lugar o hablante que no está en el texto: el hecho "
                              "sigue sin él (y, sin hablante, no se publica)",
     "elementos_descartados": "Elementos que el motor no emite (motivo y número); no se pierden en silencio",
@@ -112,6 +116,9 @@ class ConfiguracionMotor:
     #: verificación (identidad y soporte). La extracción no empieza un fragmento más si consumiría esa reserva:
     #: mejor menos fragmentos procesados que todos extraídos y ninguno verificado.
     reserva_verificacion_s: float = 90.0
+    #: N4 (segunda revisión): duración estimada de la próxima extracción antes de observar ninguna en este lote
+    #: (el ejecutor de medición pasa la mayor observada en los lotes anteriores del mismo presupuesto).
+    extraccion_estimada_s: float = 0.0
     hilos: int | None = None
     correferencia: bool = True               # sin el modelo autorizado se degrada y se registra
     #: Ventana lingüística máxima (caracteres) para analizar fragmentos contiguos juntos.
@@ -208,16 +215,19 @@ _COORD = re.compile(r"\s*[,;]\s*|\s+(?:y|e|o|u|ni|and|or|et|ou)\s+")
 _VERBALES = frozenset({"VERB", "AUX"})
 
 
-def es_predicado_alias(texto: str | None, extremos=()) -> bool:
+def es_predicado_alias(texto: str | None, extremos=(), intercalables=frozenset()) -> bool:
     """`extremos`: nombres de la afirmación que el tramo devuelto puede contener («conocido como X y Y»):
-    se quitan, con sus conjunciones, antes de exigir el predicado de denominación completo."""
+    se quitan, con sus conjunciones, antes de exigir el predicado de denominación completo.
+    `intercalables` (N3, segunda revisión): formas que Stanza etiqueta en la cita como adverbio o auxiliar no
+    negativos («también», «mejor», «popularmente», «ha», «sido»): por su categoría sintáctica, no por una lista
+    de frases, no cambian la denominación («conocido también como», «ha sido llamado»)."""
     if not texto:
         return False
     for x in sorted((x for x in extremos if x), key=len, reverse=True):
         texto = texto.replace(x, " ")
     e = cl.slug(texto)
     if e:
-        e = "_".join(w for w in e.split("_") if w not in ("y", "e", "o", "u", "ni"))
+        e = "_".join(w for w in e.split("_") if w not in ("y", "e", "o", "u", "ni") and w not in intercalables)
     return bool(e and _ALIAS_PRED.fullmatch(e))
 
 
@@ -439,10 +449,14 @@ class MotorIntegrado:
 
     # ------------------------------------------------------------------ API
     def process(self, chunks: Sequence[SourceChunk], context: EngineContext, *,
-                analisis_precalculado=None) -> KnowledgeBatch:
+                analisis_precalculado=None, reloj=None) -> KnowledgeBatch:
         """`analisis_precalculado` (dict, JSON o `AnalisisPrecalculado` de `analizar`):
         fase 2 sin Stanza. No se carga ningún Pipeline; un fragmento sin análisis
-        válido queda pendiente (`stanza_no_disponible`), nunca procesado."""
+        válido queda pendiente (`stanza_no_disponible`), nunca procesado.
+
+        `reloj` (N4, segunda revisión): función sin argumentos que da los segundos consumidos; el plazo
+        (`deadline_seconds`) se mide con ella. Por defecto, el reloj de pared; el ejecutor de medición pasa los
+        segundos de inferencia del presupuesto, para que extracción y verificación quepan en el MISMO tope."""
         if not chunks:
             # Baja (revisión independiente): el contrato no tiene estado coherente para un lote sin fragmentos
             # (ni completo ni fallido); se rechaza la entrada con un error claro en vez de un lote inválido.
@@ -460,7 +474,7 @@ class MotorIntegrado:
                     motivo = "analisis_de_otra_boveda"
             except an_mod.AnalisisInvalido as e:
                 pre, motivo = an_mod.AnalisisPrecalculado("", {}, {}, {}), f"analisis_invalido:{str(e)[:80]}"
-        return _Ejecucion(self, list(chunks), context, pre, motivo).ejecutar()
+        return _Ejecucion(self, list(chunks), context, pre, motivo, reloj=reloj).ejecutar()
 
     def ventanas(self, chunks: Sequence[SourceChunk], vault_id: str) -> list[list[SourceChunk]]:
         """Las ventanas lingüísticas que usa `process`: mismo orden y mismo agrupamiento."""
@@ -492,8 +506,9 @@ class MotorIntegrado:
 
 class _Ejecucion:
     def __init__(self, motor: MotorIntegrado, chunks: list[SourceChunk], ctx: EngineContext,
-                 pre: "an_mod.AnalisisPrecalculado | None" = None, motivo_pre: str = ""):
+                 pre: "an_mod.AnalisisPrecalculado | None" = None, motivo_pre: str = "", reloj=None):
         self.m, self.ctx, self.vault = motor, ctx, ctx.vault_id
+        self.reloj = reloj or time.monotonic
         #: Fase 2 con análisis precalculado: no se usa el analizador ni su caché.
         self.pre, self.motivo_pre = pre, motivo_pre
         self.chunks = sorted(chunks, key=lambda c: (c.document_id, c.sequence))
@@ -528,12 +543,16 @@ class _Ejecucion:
                        nivel.value if nivel is not None else "")
         #: Alcance de las consultas a B (1.2.0): sin ámbito, None (B devuelve solo la raíz y `general`).
         self.alcance = AlcanceConsulta.de_ambito(amb, nivel) if amb is not None else None
-        self.t0 = time.monotonic()
+        self.t0 = self.reloj()
         self.reg = RegistroLlamadas()
         self.uso_ver = Usage()
         self.menciones: dict[tuple, MentionCandidate] = {}
         self.cadenas: dict[str, list[tuple]] = {}
         self.alias: list[EnlaceAlias] = []
+        #: N1 (segunda revisión): alias rechazados (o sin veredicto) por el verificador. Se excluyen ANTES de
+        #: agrupar y se reconsolida: un alias no aceptado no deja ningún efecto (ni fusión ni cadena).
+        self.alias_excluidos: set[tuple] = set()
+        self.alias_por_excluir: set[tuple] = set()
         self.borradores: list[cl.Borrador] = []
         self.frases: dict[str, list[tuple[int, int]]] = {}
         self.procesados: list[str] = []
@@ -549,7 +568,7 @@ class _Ejecucion:
 
     # ------------------------------------------------------------ utilidades
     def restante(self) -> float:
-        return self.ctx.deadline_seconds - (time.monotonic() - self.t0)
+        return self.ctx.deadline_seconds - (self.reloj() - self.t0)
 
     def incidencia(self, code: str, sev: Severidad, chunk: SourceChunk | None = None, detalle: str = "",
                    retryable: bool = False) -> None:
@@ -602,10 +621,17 @@ class _Ejecucion:
     def _ejecutar(self) -> KnowledgeBatch:
         estados: dict[str, dict] = {}
         t = time.monotonic()
+        mayor_extraccion = self.m.config.extraccion_estimada_s
         for ch in self.orden:
-            if self.sin_plazo(ch, reserva=len(estados) * self.m.config.reserva_verificacion_s):
+            # N4 (segunda revisión): antes de extraer un fragmento más, tiene que caber su extracción (la mayor
+            # observada) y la verificación estimada de todo lo extraído, ESE incluido. Si no, se para de extraer
+            # y se verifica lo ya extraído dentro del mismo tope.
+            reserva = (len(estados) + 1) * self.m.config.reserva_verificacion_s + mayor_extraccion
+            if self.sin_plazo(ch, reserva=reserva):
                 continue
+            t_e = self.reloj()
             est = self.fragmento_e(ch)
+            mayor_extraccion = max(mayor_extraccion, self.reloj() - t_e)
             if est is not None:
                 estados[ch.chunk_id] = est
         self.tiempos["extraccion_s"] += time.monotonic() - t
@@ -631,13 +657,23 @@ class _Ejecucion:
         while True:
             afectados = sorted(self.no_verificados & set(self.procesados))
             if not afectados:
-                return lote
+                if not self.alias_por_excluir:
+                    return lote
+                # N1: publicar con un alias rechazado = publicar sin ese alias. Se reconsolida sin él (sin
+                # llamadas nuevas si ya estamos en `solo_memoria`); cada vuelta quita al menos un alias.
+                self.alias_excluidos |= self.alias_por_excluir
+                self.alias_por_excluir = set()
+                self.descartes = Counter(descartes)
+                self.descartes_de = {k: Counter(v) for k, v in descartes_de.items()}
+                lote = self.consolidar()
+                continue
             for cid in afectados:
                 self.incidencia("verificacion_no_ejecutada", Severidad.error, self.por_id[cid], retryable=True)
             self.retirar(set(afectados))
             self.descartes = Counter(descartes)
             self.descartes_de = {k: Counter(v) for k, v in descartes_de.items()}
             self.solo_memoria = True
+            self.alias_por_excluir = set()
             lote = self.consolidar()
 
     def sin_plazo(self, ch: SourceChunk, reserva: float = 0.0) -> bool:
@@ -869,9 +905,13 @@ class _Ejecucion:
             return None
         if estado in (EstadoAnclaje.tolerante, EstadoAnclaje.por_tramo_literal, EstadoAnclaje.por_argumentos):
             self.anclaje_tolerante(ch, ex, *(ext or cita), estado=estado)
+        intercalables = frozenset(
+            cl.slug(ch.text[p.inicio:p.fin]) for p in st.palabras_pos
+            if cita[0] <= p.inicio and p.fin <= cita[1] and p.upos in ("ADV", "AUX")
+            and p.rasgo("Polarity") != "Neg" and p.rasgo("PronType") != "Neg")
         if ex.extraction_class == "afirmacion" and es_predicado_alias(
                 atributo(ex, "predicado_es") or ex.extraction_text,
-                [atributo(ex, "sujeto"), *atributo_lista(ex, "objeto"), *atributo_lista(ex, "valor")]):
+                [atributo(ex, "sujeto"), *atributo_lista(ex, "objeto"), *atributo_lista(ex, "valor")], intercalables):
             # «conocido como X y Y», «llamado X»: alias de la entidad con su cita, no una relación.
             suj = cl.localizar_extremo(ch.text, atributo(ex, "sujeto"), *cita,
                                        lambda i, f: registrar("le_extremo", i, f), referente, foco=ext)
@@ -903,6 +943,9 @@ class _Ejecucion:
             descartes["extremo_secundario_no_localizado"] += 1
             self.incidencia("extremo_no_localizado", Severidad.aviso, ch,
                             f"{que} en «{(ex.extraction_text or '')[:60]}»")
+        for que in b.ambiguos:
+            descartes["extremo_secundario_ambiguo"] += 1
+            self.incidencia("extremo_ambiguo", Severidad.aviso, ch, f"{que} en «{(ex.extraction_text or '')[:60]}»")
         if b.clase == "afirmacion" and b.objeto is None:
             self.objeto_en_valor(b, ch, locales, st.palabras_pos)
         if b.clase == "afirmacion" and b.objeto is None:
@@ -1191,6 +1234,28 @@ class _Ejecucion:
         ps = [self.por_id[c].privacy for c in chunk_ids if c in self.por_id] or [PrivacyClass.reservado]
         return max(ps, key=_ORDEN_PRIVACIDAD.index)
 
+    @staticmethod
+    def id_alias(a: EnlaceAlias) -> tuple:
+        return (a.nombre, a.alias, a.evidencia, a.texto_alias)
+
+    def excluir_alias(self) -> None:
+        """N1: quita los alias rechazados y, si una mención solo existía por ellos, la mención misma (sin el
+        alias, el modelo no la habría dado). Lo demás queda exactamente como si el alias no se hubiera extraído."""
+        fuera = [a for a in self.alias if self.id_alias(a) in self.alias_excluidos]
+        if not fuera:
+            return
+        self.alias = [a for a in self.alias if self.id_alias(a) not in self.alias_excluidos]
+        quedan = {a.alias for a in self.alias}
+        for a in fuera:
+            m = self.menciones.get(a.alias)
+            if m is None or a.alias in quedan:
+                continue
+            if m.origen <= {"le_alias"}:
+                del self.menciones[a.alias]
+            else:
+                m.origen.discard("le_alias")
+        self.descartes["alias_no_sustentado"] += len(fuera)
+
     def citas_grupo(self, g: Grupo, n: int = 2) -> list[str]:
         out = []
         for m in g.nominales[:n]:
@@ -1210,6 +1275,8 @@ class _Ejecucion:
         self.nombres_cortos = nombres_cortos_de_persona(list(self.menciones.values()))
         # Ronda 6c («su padre fue Alemán, llamado Ricardo…» como alias «Alemán» de Ricardo): el
         # predicado de una cópula es un atributo, nunca otro nombre de la entidad.
+        if self.alias_excluidos:
+            self.excluir_alias()
         antes = len(self.alias)
         self.alias = [a for a in self.alias if "predicado_nominal" not in
                       {getattr(self.menciones.get(k), "no_entidad", None) for k in (a.nombre, a.alias)}]
@@ -1299,11 +1366,11 @@ class _Ejecucion:
             ancla, resto = gs[0], gs[1:]
             for k in range(0, len(resto), self.MAX_GRUPO_IDENTIDAD - 1):
                 miembros = [ancla, *resto[k:k + self.MAX_GRUPO_IDENTIDAD - 1]]
-                if all(self.memo_par.get(par(x.clave, y.clave)) == "misma" for x in miembros for y in miembros if x is not y):
-                    for x in miembros:              # A4: ya decidido, par a par, en una consolidación anterior
+                if all(par(x.clave, y.clave) in self.memo_par for x in miembros for y in miembros if x is not y):
+                    for x in miembros:              # A4: ya decidido, par a par (misma o distinta), antes
                         for y in miembros:
                             if x is not y:
-                                vlote[(x.clave, y.clave)] = "misma"
+                                vlote[(x.clave, y.clave)] = self.memo_par[par(x.clave, y.clave)]
                     continue
                 j = f"n{len(elementos)}"
                 mapa_conj[j] = [g.clave for g in miembros]
@@ -1430,13 +1497,22 @@ class _Ejecucion:
         restrictivo que el del lote no se usa: ni se vincula ni sus citas se envían al verificador."""
         amb = self.ctx.ambito
         motivo = None
-        if amb is not None and c.ambito_id is not None and c.ambito_id not in {amb.ambito_id, *amb.cadena}:
+        if amb is not None and (c.ambito_id is None or c.nivel_visibilidad is None):
+            # M4 (segunda revisión): con ámbito en el lote, una candidata sin ámbito o sin nivel no se puede
+            # situar: fuera (nunca se supone que es de la raíz ni `general`).
+            motivo = "candidata_sin_ambito_o_nivel"
+        elif amb is not None and c.ambito_id not in {amb.ambito_id, *amb.cadena}:
             motivo = "candidata_de_otro_ambito"
-        elif c.nivel_visibilidad is not None and self.nivel_lote is not None and \
-                comparar_restriccion(c.nivel_visibilidad, self.nivel_lote) not in ("menor", "igual"):
+        elif amb is None and c.ambito_id is not None and c.ambito_id != ambito_raiz(self.vault):
+            # Sin ámbito en el lote, solo la raíz (contrato 1.2.0: B devuelve la raíz y `general`).
+            motivo = "candidata_de_otro_ambito"
+        elif c.nivel_visibilidad is not None and comparar_restriccion(
+                c.nivel_visibilidad, self.nivel_lote if self.nivel_lote is not None else NivelVisibilidad.general
+        ) not in ("menor", "igual"):
             motivo = "candidata_mas_restringida"
         if motivo:
             self.descartes[motivo] += 1
+            self.incidencia("candidata_fuera_de_alcance", Severidad.aviso, detalle=f"{motivo}: {c.entity_id}")
         return motivo is None
 
     def semantica_incompatible(self, g: Grupo, tipo: Etiqueta, c: EntityCandidate) -> bool:
@@ -1492,10 +1568,10 @@ class _Ejecucion:
         if not pendientes:
             return out
         if self.solo_memoria:
-            # A4: una IDENTIDAD sin veredicto en memoria = no verificada (sus fragmentos pasan a pendientes; nunca
-            # procesados con la identidad perdida). Un soporte sin veredicto queda candidato no comprobado.
-            if identidad:
-                self.marcar_no_verificados({e.id_local for e in pendientes}, chunks_de)
+            # A4: un elemento sin veredicto en memoria = no verificado: sus fragmentos pasan a pendientes
+            # (reintentables), nunca procesados con lo suyo sin publicar (segunda revisión: también el soporte;
+            # p. ej. la entidad cuya ancla estaba en el fragmento retirado).
+            self.marcar_no_verificados({e.id_local for e in pendientes}, chunks_de)
             return out
         verificador = self.ctx.providers.verification if self.ctx.settings.verification_enabled else None
         if verificador is not None and self.restante() <= self.m.config.margen_plazo_s:
@@ -1579,7 +1655,7 @@ class _Ejecucion:
             else:
                 da, db = a_documento(ch, ancla.inicio, ancla.fin)
                 eid = derive_id("ent", self.vault, "ancla", ch.document_id, str(da), str(db))
-                alias, alias_claves = [], []
+                alias, alias_claves, alias_enlaces = [], [], []
                 for x in miembros:
                     for al in x.alias:
                         if normalizar(al.texto_alias) == normalizar(ancla.texto):
@@ -1592,6 +1668,7 @@ class _Ejecucion:
                         alias.append(Alias(text=al.texto_alias, kind=kind,
                                            evidence_ids=[self.evidencia(ce, al.evidencia[1], al.evidencia[2])]))
                         alias_claves.append(al.alias)
+                        alias_enlaces.append(self.id_alias(al))
                 bloqueo = None
                 if r.pendiente:
                     bloqueo = r.motivo or "identidad_no_verificada"
@@ -1601,7 +1678,7 @@ class _Ejecucion:
                     bloqueo = "posible_duplicado"
                     self.descartes["posible_duplicado"] += 1
                 entidades[eid] = dict(nombre=ancla.texto, tipo=tipos[g.clave], ev=[ev], alias=alias,
-                                      alias_claves=alias_claves, ancla=ancla.clave,
+                                      alias_claves=alias_claves, alias_enlaces=alias_enlaces, ancla=ancla.clave,
                                       chunk=ch.chunk_id, bloqueo=bloqueo, menciones=[],
                                       candidatas=r.candidatas, grupo=g)
             ref_ent[eid] = (ancla.texto, ev)
@@ -1714,7 +1791,7 @@ class _Ejecucion:
             if not d["bloqueo"]:
                 rechazados = [k for k in range(len(d["alias"])) if por_ref.get(("a", (eid, k))) != "sustenta"]
                 for k in rechazados:
-                    self.descartes["alias_no_sustentado"] += 1
+                    self.alias_por_excluir.add(d["alias_enlaces"][k])
                     clave = d["alias_claves"][k]
                     if clave != d["ancla"] and clave in d["menciones"]:
                         d["menciones"].remove(clave)
@@ -1896,8 +1973,13 @@ class _Ejecucion:
             if atr == AttributionKind.narrador and fs.discurso_referido(pal, b.ext_inicio, b.ext_fin):
                 # Lo dicho o creído por otro no es un hecho del narrador: candidato, no se publica.
                 bloqueo = bloqueo or "atribucion_referida_no_narrador"
-            if fs.completiva_no_verbal(pal, b.ext_inicio, b.ext_fin):
-                # M2: «Es falso que…», «No es cierto que…»: el hecho está incrustado en una valoración.
+            matriz = fs.matriz_no_verbal(pal, b.ext_inicio, b.ext_fin)
+            if matriz is not None and not (
+                    mod != Modality.hecho and not fs.negada(pal, matriz)
+                    and mod.value in {normalizar(x) for x in (matriz.lemma or "", ch.text[matriz.inicio:matriz.fin])}):
+                # M2: «Es falso que…», «No es cierto que…»: el hecho está incrustado en una valoración. N5: si la
+                # valoración ES la modalidad declarada («Es posible que…» con modalidad «posible», sin negar), el
+                # hecho está contrastado y no se bloquea.
                 bloqueo = bloqueo or "factualidad_incrustada"
             if b.objeto is not None and len(b.objeto.claves) == 1 and len(b.sujeto.claves) == 1 \
                     and not b.objeto.via and not b.sujeto.via:
@@ -1918,7 +2000,9 @@ class _Ejecucion:
                     bloqueo = bloqueo or "objeto_sujeto_de_otra_oracion"
         valor = None
         if objeto is None:
-            valor, motivo = cl.valor(ex, b.cita)
+            lemas = {ch.text[p.inicio:p.fin].casefold(): p.lemma.casefold() for p in pal
+                     if p.lemma and b.inicio <= p.inicio and p.fin <= b.fin}
+            valor, motivo = cl.valor(ex, b.cita, lemas.get)
             if valor is None:
                 self.descartes[motivo] += 1
                 return None
@@ -2052,14 +2136,40 @@ class _Ejecucion:
         pal = self.palabras.get(b.chunk_id, [])
         tramo = (b.ext_inicio, b.ext_fin) if b.ext_inicio is not None else None
         if pal and tramo is None:
-            # M2 (revisión independiente): anclado por argumentos, el contraste se hace sobre el verbo del que
-            # dependen los argumentos literales («Aldo Ferro no nació en…», «Se rumorea que Aldo Ferro nació…»).
-            tramo = fs.verbo_de_los_argumentos(pal, [k[1:] for _, e in b.participantes for k in e.claves[:1]
-                                                     if len(e.claves) == 1 and k[0] == b.chunk_id])
-            if tramo is None and fs.negacion(pal, b.inicio, b.fin):
-                # Sin verbo de los argumentos, una negación en la frase no se puede atribuir: pendiente.
+            # M2/N5 (revisiones independientes): anclado por argumentos, el contraste se hace con TODOS los
+            # argumentos literales (participantes, lugar y tiempo): el verbo que los rige da la negación; el
+            # camino entero hasta la raíz, el discurso referido o la valoración; un inciso nominal («Aldo Ferro
+            # (Villa Roca, 1120) nunca visitó…») no hereda la negación del verbo de la oración.
+            args = [k[1:] for e in [x for _, x in b.participantes] + [b.lugar] if e is not None
+                    for k in e.claves[:1] if len(e.claves) == 1 and k[0] == b.chunk_id]
+            t_txt = atributo(ex, "tiempo_texto")
+            p_t = ch.text.find(t_txt, b.inicio, b.fin) if t_txt else -1
+            if p_t != -1:
+                args.append((p_t, p_t + len(t_txt)))
+            # El marco de todos los argumentos y, además, el de los participantes y el de cada argumento: el discurso
+            # referido o la valoración en cualquiera de ellos cuenta (no depende de un solo enlace).
+            parts = [k[1:] for _, e in b.participantes for k in e.claves[:1] if len(e.claves) == 1 and k[0] == b.chunk_id]
+            marcos = [fs.marco_de_los_argumentos(pal, x) for x in [args, parts] + [[a] for a in args] if x]
+            marco = next((m for m in marcos[:2] if m is not None), None)
+            if marco is None:
+                if fs.negacion(pal, b.inicio, b.fin):
+                    # Sin verbo de los argumentos, una negación en la frase no se puede atribuir: pendiente.
+                    bloqueo = bloqueo or "factualidad_sin_contraste"
+            elif marco["verbo"] is not None:
+                negado = fs.negacion(pal, *marco["verbo"])
+                if pol == Polarity.afirmativa and negado:
+                    pol = Polarity.negativa
+                    self.diag["polaridad_corregida_por_sintaxis"] += 1
+                elif pol == Polarity.negativa and not negado:
+                    bloqueo = bloqueo or "negacion_sin_marca_sintactica"
+            if any(m and m["referido"] for m in marcos) and atr == AttributionKind.narrador:
+                bloqueo = bloqueo or "atribucion_referida_no_narrador"
+            if any(m and m["incrustada"] for m in marcos):
+                bloqueo = bloqueo or "factualidad_incrustada"
+            if pol != Polarity.afirmativa or atr != AttributionKind.narrador:
+                # Sin disparador literal, una factualidad distinta de la neutra queda pendiente (como antes).
                 bloqueo = bloqueo or "factualidad_sin_contraste"
-        if pal and tramo is not None:
+        elif pal and tramo is not None:
             # Ronda 6: el mismo contraste sintáctico que las afirmaciones («Murió Ricardo…» con «-»).
             if pol == Polarity.afirmativa and fs.negacion(pal, *tramo):
                 pol = Polarity.negativa
@@ -2070,9 +2180,6 @@ class _Ejecucion:
                 bloqueo = bloqueo or "atribucion_referida_no_narrador"
             if fs.completiva_no_verbal(pal, *tramo):
                 bloqueo = bloqueo or "factualidad_incrustada"
-            if b.ext_inicio is None and (pol != Polarity.afirmativa or atr != AttributionKind.narrador):
-                # Sin disparador literal, una factualidad distinta de la neutra queda pendiente (como antes).
-                bloqueo = bloqueo or "factualidad_sin_contraste"
         elif b.ext_inicio is None and (pol != Polarity.afirmativa or atr != AttributionKind.narrador):
             # Anclado por argumentos (sin tramo del predicado): una factualidad distinta de la
             # neutra no se puede contrastar con la sintaxis: pendiente.
