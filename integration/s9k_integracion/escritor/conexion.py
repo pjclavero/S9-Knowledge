@@ -21,9 +21,13 @@ def _credenciales() -> tuple[str, str] | None:
     if not fichero:
         return None
     ruta = Path(fichero)
-    if ruta.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+    try:
+        abierto, clave = ruta.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO), ruta.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        raise ConfiguracionInvalida("no se puede leer el fichero de S9K_NEO4J_CLAVE_FICHERO") from None
+    if abierto:
         raise ConfiguracionInvalida("el fichero de la clave debe ser legible solo por su dueño (0600)")
-    return os.environ.get("S9K_NEO4J_USUARIO", "neo4j"), ruta.read_text(encoding="utf-8").strip()
+    return os.environ.get("S9K_NEO4J_USUARIO", "neo4j"), clave
 
 
 def argumentos_de_orden(prog: str, descripcion: str) -> argparse.ArgumentParser:
@@ -63,10 +67,16 @@ def crear_escritor(*, base: str | None = None) -> EscritorCanonico:
     if not url:
         raise ConfiguracionInvalida("el escritor (B06) no tiene conexión: falta S9K_NEO4J_URL")
     from neo4j import GraphDatabase
+    from neo4j.exceptions import ConfigurationError
 
     from .neo4j_almacen import AlmacenNeo4j, PuertoNeo4j
 
-    return EscritorCanonico(AlmacenNeo4j(PuertoNeo4j(GraphDatabase.driver(url, auth=_credenciales()), base)))
+    credenciales = _credenciales()
+    try:
+        driver = GraphDatabase.driver(url, auth=credenciales)
+    except (ConfigurationError, ValueError):                                       # sin repetir la dirección: podría llevar algo privado
+        raise ConfiguracionInvalida("S9K_NEO4J_URL no es una dirección válida para el controlador") from None
+    return EscritorCanonico(AlmacenNeo4j(PuertoNeo4j(driver, base)))
 
 
 def con_escritor(trabajo: Callable[[EscritorCanonico], int]) -> int:
