@@ -1061,6 +1061,15 @@
             "string",
             "null"
           ]
+        },
+        "equivalentes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "description": "Códigos que el gold declara equivalentes a code (solo el código; entidad, valor y unidad siguen exactos)."
         }
       },
       "oneOf": [

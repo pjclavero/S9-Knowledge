@@ -204,5 +204,5 @@ Gold de desarrollo sobre material de **calibración** (visible para A): sirve pa
   - 5 calificadores (otorgante, petición, efectivos y cargo), en relaciones de historia;
   - 1 visibilidad indicada en el texto (un disfraz en una novela).
   
-  Lo anotó un modelo; es provisional y sin revisión humana. Los textos de calibración casi no dan casos de visibilidad: el material de rol (paso C, sin autorizar) daría más. El esquema admite `visibilidad` (nivel, salvo «denegado», y origen). El comparador aún no la puntúa.
+  Lo anotó un modelo; es provisional y sin revisión humana. Los textos de calibración casi no dan casos de visibilidad: el material de rol (paso C, sin autorizar) daría más. El esquema admite `visibilidad` (nivel, salvo «denegado», y origen). El comparador 1.2.0 la puntúa aparte del F1 (COMPARADOR.md, «Código de calificador y visibilidad»).
 

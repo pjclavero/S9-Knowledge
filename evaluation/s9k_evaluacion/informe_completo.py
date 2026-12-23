@@ -23,7 +23,7 @@ from s9k_contrato.publicacion import clave_logica_afirmacion
 from .comparador import CATEGORIAS, ETAPAS, MINIMO_H1, PRECISION_AUTOACEPTADO, UMBRALES
 from .informe_medicion import _fuera_del_repo, leer_chunks, leer_resultados, markdown, medir
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 PRESUPUESTO_H1_H = 2.0   # PLAN_DE_PRUEBAS §6: una campaña de 2 h de inferencia como máximo
 REFERENCIAS_HISTORICAS = {"entidades": {"otras_pruebas_f1": 0.846, "ultima_validacion_real_f1": 0.632},
                           "relaciones": {"otras_pruebas_f1": 0.163, "ultima_validacion_real_f1": 0.073}}
@@ -132,6 +132,51 @@ def estimacion_h1(r: dict, caracteres_h1: int | None, caracteres_medidos: int | 
             "nota": "extrapolación lineal del rendimiento medido; la carga en frío se mide aparte (PLAN §6)"}
 
 
+def presupuesto_pareada(r: dict, d: float = 0.10, discordancias: tuple[float, ...] = (0.10, 0.20, 0.30),
+                        configuraciones: int = 2) -> dict:
+    """Presupuesto de la comparación pareada (p. ej. er9 frente a er10) recalculado con los tiempos REALES
+    medidos: relaciones gold que pide `tamano_muestra`, fragmentos con gold que hacen falta a la densidad
+    medida de relaciones por fragmento y horas por configuración. Si solo se midió una configuración, la otra
+    se supone igual de rápida (se declara). Lo que exceda `PRESUPUESTO_H1_H` lo decide el propietario."""
+    from .comparacion_pareada import tamano_muestra
+    cobert = r["1_documentos_y_fragmentos"]["fragmentos_gold"]
+    evaluados = sum(1 for x in cobert if x["estado"] == "evaluado")
+    n_rel = r["6_precision_recobrado_f1"]["E4"]["relaciones"]["n"]
+    medidas = []
+    for f in r["12_tiempo_y_rendimiento"]["fuentes"]:
+        frag = sum(x["fragmentos_procesados"] for x in f["por_documento"])
+        inf, pared = f["total"]["inferencia_s"], f["total"]["pared_sin_espera_guarda_s"]
+        if frag and inf:
+            medidas.append({"configuracion": f["configuracion"], "s_por_fragmento_inferencia": inf / frag,
+                            "s_por_fragmento_pared_sin_guarda": (pared / frag) if pared else None})
+    out = {"d": d, "presupuesto_autorizado_h": PRESUPUESTO_H1_H, "fragmentos_con_gold_evaluados": evaluados,
+           "fragmentos_con_gold_disponibles": len(cobert), "relaciones_gold_E4": n_rel,
+           "relaciones_por_fragmento": round(n_rel / evaluados, 3) if evaluados else None,
+           "configuraciones_medidas": [m["configuracion"] for m in medidas], "escenarios": []}
+    if not (medidas and evaluados and n_rel):
+        out["estado"] = "no calculable: faltan tiempos reales o relaciones gold medidas"
+        return out
+    if len(medidas) < configuraciones:
+        out["supuesto"] = "las configuraciones no medidas se suponen tan rápidas como la medida más lenta"
+    lenta = max(medidas, key=lambda m: m["s_por_fragmento_inferencia"])
+    tiempos = medidas + [lenta] * max(0, configuraciones - len(medidas))
+    for disc in discordancias:
+        n = tamano_muestra(d, disc)
+        frag = math.ceil(n * evaluados / n_rel)
+        h_inf = sum(t["s_por_fragmento_inferencia"] for t in tiempos[:configuraciones]) * frag / 3600
+        paredes = [t["s_por_fragmento_pared_sin_guarda"] for t in tiempos[:configuraciones]]
+        h_pared = None if None in paredes else sum(paredes) * frag / 3600
+        out["escenarios"].append({
+            "discordancia": disc, "relaciones_gold_necesarias": n, "fragmentos_con_gold_necesarios": frag,
+            "faltan_fragmentos_con_gold": max(0, frag - len(cobert)),
+            "horas_inferencia_pareja": round(h_inf, 2),
+            "horas_pared_sin_guarda_pareja": None if h_pared is None else round(h_pared, 2),
+            "excede_presupuesto_autorizado": h_inf > PRESUPUESTO_H1_H,
+            "exceso_h": round(max(0.0, h_inf - PRESUPUESTO_H1_H), 2)})
+    out["estado"] = "calculado con tiempos reales del informe"
+    return out
+
+
 def completar(r: dict, lotes: list[KnowledgeBatch], previos: list[KnowledgeBatch] | None = None,
               caracteres_h1: int | None = None, rotulo: str | None = None, caracteres_medidos: int | None = None) -> dict:
     r = dict(r)
@@ -142,6 +187,17 @@ def completar(r: dict, lotes: list[KnowledgeBatch], previos: list[KnowledgeBatch
     r["14_reanudacion"] = reanudacion(r, lotes, previos)
     r["15_criterios_originales"] = criterios(r, r["intervalos_95"])
     r["16_estimacion_h1"] = estimacion_h1(r, caracteres_h1, caracteres_medidos)
+    r["16_estimacion_h1"]["presupuesto_pareada"] = presupuesto_pareada(r)
+    # Comparador 1.2.0: las dos cifras del código de calificador (decide la de equivalencia) y la
+    # visibilidad, aparte del F1 de conocimiento.
+    comp = r.get("comparador", {})
+    if "calificador_codigo" in comp:
+        cc = comp["calificador_codigo"]
+        r["calificador_codigo"] = {"decide": cc["decide"], "consultas_al_juez": cc["consultas_al_juez"], **{
+            fig: {cat: {k: cc[fig]["E4"][cat].get("conjunto", {}).get(k) for k in ("tp", "fp", "fn", "precision", "recobrado")}
+                  for cat in ("relaciones", "atributos")} for fig in ("literal", "con_equivalencia")}}
+    if "visibilidad" in comp:
+        r["visibilidad"] = comp["visibilidad"]["E4"]
 
     def presente(ruta):
         base, _, sub = ruta.partition(".")
@@ -164,6 +220,15 @@ def markdown_completo(r: dict) -> str:
           f"(mín. {f.get('recobrado_minimo')}), n {f['n']}, {f['estado']}, {f['referencia']}"
           + (f"; histórico no comparable {f['historico_no_comparable']}" if f.get("historico_no_comparable") else "")
           for f in r["15_criterios_originales"]["umbrales"]]
+    if "visibilidad" in r:
+        v = r["visibilidad"]
+        L += ["", "## Visibilidad (aparte del F1)", "",
+              f"> **Más abierta que el gold: {v['ALERTA_mas_abierta_que_el_gold']['n']}** de {v['n']} ({v['estado']})", "",
+              f"- correcta {v['correcta']}, omitida {v['omitida']} (con gold restringido {v['omitida_con_gold_restringido']}), "
+              f"más cerrada {v['mas_cerrada_que_el_gold']}, incomparable {v['incomparable']}"]
+    if "calificador_codigo" in r:
+        L += ["", "## Código de calificador (E4): literal y con equivalencia (decide la segunda)", "",
+              json.dumps(r["calificador_codigo"], ensure_ascii=False)]
     L += ["", "## 16. Estimación para H1", "", json.dumps(r["16_estimacion_h1"], ensure_ascii=False), "",
           "## Los 16 puntos", ""] + [f"- {'✔' if p['presente'] else '✘'} {p['punto']} ({p['clave']})" for p in r["16_puntos"]]
     return "\n".join(L)

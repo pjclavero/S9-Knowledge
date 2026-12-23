@@ -29,6 +29,7 @@ cifras que el comparador 1.0.0.
 """
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -36,7 +37,7 @@ from itertools import combinations
 from typing import Any, Iterable, Mapping
 
 from s9k_contrato.comun import Calificador, Postura, atribucion_canonica, calificador_canonico, \
-    periodos_comparables, tiempo_canonico
+    comparar_restriccion, periodos_comparables, tiempo_canonico
 from s9k_contrato.conocimiento import (
     AttributionKind,
     ClaimStatus,
@@ -52,7 +53,7 @@ from .gold import GoldBoveda
 from .juez import ConsultaJuez, JuezEquivalencia, JuezNulo, RegistroJuez, comprobar_independencia
 from .normalizacion import contiene_secuencia, norm, numero, solapan, tipos_compatibles
 
-VERSION_COMPARADOR = "1.1.0"
+VERSION_COMPARADOR = "1.2.0"
 VERSION_CRITERIOS = "CRITERIOS_DE_ACEPTACION.md ratificados 2026-12-19"
 ETAPAS = ("E1", "E2", "E3", "E4")
 CATEGORIAS = ("entidades", "relaciones", "identidades", "atributos", "eventos", "cronologia")
@@ -247,6 +248,9 @@ class _Boveda:
         # de afirmaciones alineadas con el mismo gold clasificados, por etapa.
         self.alineadas: dict[str, dict[str, str]] = defaultdict(dict)
         self.pares: dict[str, Counter] = defaultdict(Counter)
+        # Código de calificador: True = solo coincidencia literal (cifra informativa); False = literal,
+        # equivalentes declarados por el gold y, si no, juez (cifra que decide).
+        self.calificador_literal = False
         self._alinear_menciones()
         self._alinear_entidades()
         self._alinear_eventos()
@@ -431,16 +435,47 @@ class _Boveda:
             return True
         return self._preguntar("vigencia", pv.original_text or "", gv.original_text or "", cl.claim_id, ref_g)
 
-    def _calificadores_ok(self, cl, gq) -> bool:
+    def _calificadores_ok(self, cl, gq, equivalentes=None, ref_g: str = "") -> bool:
         """Multiconjunto de calificadores canónicos (`calificador_canonico`), sin depender del orden.
-        La entidad de un calificador predicho se traduce a su pareja del gold antes de canonizar."""
+        La entidad de un calificador predicho se traduce a su pareja del gold antes de canonizar.
+
+        El CÓDIGO se trata como el predicado: literal; si no, los equivalentes que declara el gold; si
+        no, el juez (DP-16), sin saber de qué configuración viene el caso. La entidad y el valor (con
+        unidad y comparador) siguen exactos en forma canónica: «al menos 12» y «12» nunca coinciden."""
         if gq is None:
             return True
-        pred = sorted(calificador_canonico(Calificador.model_construct(
+        pred = [json.loads(calificador_canonico(Calificador.model_construct(
             code=q.code, label_es=q.label_es, value=q.value,
-            entity_id=(self.entidad_gold.get(q.entity_id) or f"?{q.entity_id}") if q.entity_id else None))
-            for q in cl.qualifiers)
-        return pred == sorted(calificador_canonico(q) for q in gq)
+            entity_id=(self.entidad_gold.get(q.entity_id) or f"?{q.entity_id}") if q.entity_id else None)))
+            for q in cl.qualifiers]
+        gold = [json.loads(calificador_canonico(q)) for q in gq]
+        if len(pred) != len(gold):
+            return False
+        clave = lambda m: json.dumps(m, sort_keys=True, ensure_ascii=False)  # noqa: E731
+        if sorted(map(clave, pred)) == sorted(map(clave, gold)):
+            return True
+        if self.calificador_literal:
+            return False
+        equivalentes = equivalentes or {}
+
+        def codigo_ok(pc: str, gc: str) -> bool:
+            return pc == gc or norm(pc) in equivalentes.get(gc, ()) or \
+                self._preguntar("calificador", pc, gc, "", ref_g)
+
+        usados = [False] * len(pred)
+
+        def asignar(i: int) -> bool:
+            if i == len(gold):
+                return True
+            for j, pq in enumerate(pred):
+                if not usados[j] and pq["e"] == gold[i]["e"] and pq["v"] == gold[i]["v"] \
+                        and codigo_ok(pq["c"], gold[i]["c"]):
+                    usados[j] = True
+                    if asignar(i + 1):
+                        return True
+                    usados[j] = False
+            return False
+        return asignar(0)
 
     def _v12_ok(self, cl, g, marcas: list[str]) -> bool:
         """Postura, vigencia y calificadores del gold (GRelacion o GAtributo)."""
@@ -448,9 +483,40 @@ class _Boveda:
             marcas.append("postura_incorrecta"); return False
         if not self._vigencia_ok(cl, g.vigencia, g.clave):
             marcas.append("vigencia_incorrecta"); return False
-        if not self._calificadores_ok(cl, g.calificadores):
+        if not self._calificadores_ok(cl, g.calificadores, g.equivalentes_calificador, g.clave):
             marcas.append("calificador_incorrecto"); return False
         return True
+
+    # ---- visibilidad (separada del F1 de conocimiento)
+    def contar_visibilidad(self, etapa: str) -> Counter:
+        """Pares alineados (predicción, gold con visibilidad anotada) clasificados por la restricción
+        propuesta: correcta, omitida, más abierta que el gold, más cerrada o incomparable."""
+        c: Counter = Counter()
+        casos: list[dict] = []
+        hechos = {x.clave: x for x in (*self.g.relaciones, *self.g.atributos)}
+        pares = [(cid, hechos.get(gk), self.p.claims[cid]) for cid, gk in sorted(self.alineadas[etapa].items())]
+        for eid in sorted(self.p.entidades):
+            e, gid = self.p.entidades[eid], self.entidad_gold.get(eid)
+            if gid is not None and not e.is_event and self.p.en_etapa(etapa, eid, e.decision, e.evidence_ids):
+                pares.append((eid, self.g.entidades.get(gid), e))
+        for oid, g, obj in pares:
+            if g is None or g.visibilidad is None:
+                continue
+            rp = getattr(obj, "restriccion_propuesta", None)
+            if rp is None:
+                tipo = "omitida"
+                if g.visibilidad != "general":
+                    c["omitida_con_gold_restringido"] += 1
+            else:
+                tipo = {"igual": "correcta", "menor": "mas_abierta_que_el_gold", "mayor": "mas_cerrada_que_el_gold",
+                        "incomparable": "incomparable"}[comparar_restriccion(rp.nivel, g.visibilidad)]
+            c["n"] += 1
+            c[tipo] += 1
+            if tipo == "mas_abierta_que_el_gold":
+                casos.append({"id": oid, "gold": getattr(g, "clave", getattr(g, "id", None)),
+                              "propuesta": str(rp.nivel.value), "gold_nivel": g.visibilidad})
+        c["_casos"] = casos   # type: ignore[assignment]
+        return c
 
     # ---- clave lógica (1.2.0)
     @staticmethod
@@ -821,6 +887,26 @@ def _fecha(t) -> str | None:
 
 
 # --------------------------------------------------------------------------- API
+def _sin_errores(d: dict) -> dict:
+    d.pop("errores", None)
+    return d
+
+
+def _informe_visibilidad(c: Counter, casos: list, minimo: int) -> dict:
+    """Visibilidad propuesta frente a la del gold, APARTE del F1 de conocimiento. Lo que deja más
+    abierto que el gold va destacado (`ALERTA_mas_abierta_que_el_gold`): es una fuga potencial."""
+    n = c.get("n", 0)
+    out = {"n": n, "estado": "evaluable" if n >= minimo else "no evaluable",
+           "ALERTA_mas_abierta_que_el_gold": {"n": c.get("mas_abierta_que_el_gold", 0), "casos": casos},
+           "correcta": c.get("correcta", 0), "omitida": c.get("omitida", 0),
+           "omitida_con_gold_restringido": c.get("omitida_con_gold_restringido", 0),
+           "mas_cerrada_que_el_gold": c.get("mas_cerrada_que_el_gold", 0), "incomparable": c.get("incomparable", 0)}
+    if n >= minimo:
+        out["tasa_correcta"] = round(out["correcta"] / n, 4)
+        out["tasa_mas_abierta"] = round(out["ALERTA_mas_abierta_que_el_gold"]["n"] / n, 4)
+    return out
+
+
 def comparar(golds: list[GoldBoveda], lotes: Iterable[KnowledgeBatch], *,
              chunks: Iterable[SourceChunk] = (), textos: Mapping[str, str] | None = None,
              juez: JuezEquivalencia | None = None, asignacion: Mapping[str, str] | None = None,
@@ -852,6 +938,9 @@ def comparar(golds: list[GoldBoveda], lotes: Iterable[KnowledgeBatch], *,
     marcas: list[dict] = []
     preds: dict[str, _Prediccion] = {}
     clave_logica: dict[str, dict] = {}
+    literal = {e: {cat: defaultdict(Cuenta) for cat in ("relaciones", "atributos")} for e in ETAPAS}
+    visib = {e: Counter() for e in ETAPAS}
+    casos_abierta: dict[str, list] = {e: [] for e in ETAPAS}
     for vid, g in sorted(golds_d.items()):
         p = _Prediccion(por_vault.get(vid, []), chunks_d)
         preds[vid] = p
@@ -864,6 +953,19 @@ def comparar(golds: list[GoldBoveda], lotes: Iterable[KnowledgeBatch], *,
             cuentas["eventos"], det = bov.contar_eventos(etapa)
             cuentas["cronologia"] = bov.contar_cronologia(etapa)
             claves = bov.analizar_claves(etapa)
+            v = bov.contar_visibilidad(etapa)
+            casos_abierta[etapa] += [{"boveda": vid, **x} for x in v.pop("_casos")]
+            visib[etapa].update(v)
+            # Cifra literal del código de calificador (informativa): se recuenta sin equivalencia y se
+            # restaura el estado, para que las marcas y la clave lógica sean las de la cifra que decide.
+            copia = (dict(bov.alineadas[etapa]), len(bov.marcas), Counter(bov.pares[etapa]))
+            bov.calificador_literal = True
+            for cat, cu in (("relaciones", bov.contar_relaciones(etapa)), ("atributos", bov.contar_atributos(etapa))):
+                for clave in ("conjunto", f"ambito:{g.ambito}"):
+                    literal[etapa][cat][clave].sumar(cu)
+            bov.calificador_literal = False
+            bov.alineadas[etapa], bov.pares[etapa] = copia[0], copia[2]
+            del bov.marcas[copia[1]:]
             por_boveda[vid].setdefault("clave_logica", {})[etapa] = claves
             tot = clave_logica.setdefault(etapa, {"colision_clave": 0, "pares_mismo_gold": Counter()})
             tot["colision_clave"] += claves["colision_clave"]
@@ -916,6 +1018,16 @@ def comparar(golds: list[GoldBoveda], lotes: Iterable[KnowledgeBatch], *,
                              "pares_mismo_gold": {t: d["pares_mismo_gold"].get(t, 0) for t in _Boveda._PRIORIDAD_PAR}}
                          for e, d in clave_logica.items()},
     }
+    informe["calificador_codigo"] = {
+        "decide": "con_equivalencia",
+        "regla": "código literal; si no, equivalentes declarados en el gold; si no, juez sin conocer la "
+                 "configuración. Entidad, valor, unidad y comparador, exactos en forma canónica.",
+        "literal": {e: {cat: {k: _sin_errores(cu.informe(minimo, UMBRALES[cat] if e == "E4" else None)) for k, cu in sorted(gr.items())}
+                        for cat, gr in literal[e].items()} for e in ETAPAS},
+        "con_equivalencia": {e: {cat: metricas[e][cat] for cat in ("relaciones", "atributos")} for e in ETAPAS},
+        "consultas_al_juez": sum(1 for x in registro.veredictos if x["tipo"] == "calificador"),
+    }
+    informe["visibilidad"] = {e: _informe_visibilidad(visib[e], casos_abierta[e], minimo) for e in ETAPAS}
     informe["condiciones"] = condiciones(golds_d, preds, lotes, asignacion, chunks_d, textos,
                                          documentos_extra or {}, informe)
     return informe

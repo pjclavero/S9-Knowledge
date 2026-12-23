@@ -1,4 +1,4 @@
-# Comparador independiente del Equipo B (versión 1.1.0; contrato 1.2.0)
+# Comparador independiente del Equipo B (versión 1.2.0; contrato 1.2.0)
 
 Implementa `docs/PLAN_DE_PRUEBAS.md` §5 y `docs/CRITERIOS_DE_ACEPTACION.md` §1-§3 sin cambiar ningún umbral. Código: `s9k_evaluacion/`. Dependencias: solo el contrato (`contracts/`) y las fijadas en `requirements.txt`. No llama a ningún modelo ni servicio.
 
@@ -40,6 +40,7 @@ El gold, los documentos y los informes con citas quedan **fuera** del repositori
 |---|---|---|
 | 1.0.0 (B02.4) | 1.0.0-1.1.0 | Reglas de la tabla anterior. Dos predicciones alineadas con el mismo gold: la segunda es FP (`relacion_duplicada` / `atributo_duplicado`). |
 | 1.1.0 | 1.2.0 (también lee 1.0.0-1.1.0) | Lo de 1.0.0 más los campos opcionales de 1.2.0 descritos abajo. **Un lote 1.1.0 sin campos nuevos frente a un gold sin campos nuevos da exactamente el informe de 1.0.0**, salvo `comparador.version` y el bloque nuevo `clave_logica` (prueba `test_c10`, con la referencia de `tests/datos/`). Única diferencia posible en un lote 1.1.0: si publica la misma proposición con dos códigos de predicado, el error se llama `defecto_canonizacion_motor` en vez de `relacion_duplicada`; las cifras (FP, CA-05) no cambian. |
+| 1.2.0 | 1.2.0 | Decisión de método del 23-12, antes de cualquier resultado de er10: código de calificador con equivalencia y visibilidad puntuada aparte (sección «Código de calificador y visibilidad»). Sin calificadores ni visibilidad, el informe es el de 1.1.0 más los bloques `calificador_codigo` y `visibilidad` (`test_c10`). |
 
 ### Gold: campos opcionales 1.2.0 (`esquemas/gold-v1.schema.json`)
 
@@ -168,5 +169,32 @@ Tamaño de muestra (hechos gold de relaciones, potencia 0,8), según la proporci
 
 Las 60 relaciones de desarrollo solo detectan diferencias de unos 16 puntos, con un 20 % de discordantes.
 
-**Límite declarado:** el comparador compara el `code` del calificador literalmente. Si el motor usa otro código para el mismo calificador (vocabulario abierto), cuenta como fallo. Hay que decidir antes de medir er10 si se acepta un código equivalente con el juez.
+**Presupuesto de la pareja.** `16_estimacion_h1.presupuesto_pareada` lo recalcula con los tiempos reales del informe, para d = 0,10 y un 10 %, 20 % o 30 % de discordantes. Da:
+
+- las relaciones gold necesarias y los fragmentos con gold que hacen falta, según la densidad medida de relaciones por fragmento;
+- los fragmentos con gold que faltan;
+- las horas de inferencia y de pared, sumando las dos configuraciones;
+- el exceso sobre las 2 h autorizadas.
+
+Si solo se midió una configuración, la otra se supone tan lenta como la más lenta medida (queda declarado). El orden fijado es medir primero er9 en los 13 fragmentos, dentro del presupuesto. La pareja con er10 la decide el propietario con esa cifra.
+
+## Código de calificador y visibilidad (comparador 1.2.0, decisión del 23-12)
+
+**Código de calificador.** Se trata como el predicado:
+
+1. coincidencia literal;
+2. si no, los códigos que el gold declara en `calificadores[].equivalentes`;
+3. si no, el juez (DP-16, tipo `calificador`). El juez recibe solo los dos códigos y la clave del gold, sin la afirmación ni la configuración de la que viene.
+
+La entidad, el valor, la unidad y el comparador siguen exactos en forma canónica. El juez solo decide si dos códigos nombran lo mismo: «al menos 12» y «12» nunca coinciden. Se publican siempre las dos cifras en `calificador_codigo`: `literal` y `con_equivalencia`. Decide la segunda, que es la de `metricas`. Las marcas y la clave lógica son las de la cifra que decide. Vale igual para er9 y er10.
+
+**Visibilidad.** Se puntúa aparte del F1 de conocimiento, en `visibilidad` por etapa. Para cada par alineado (afirmación o entidad) cuyo gold anota la visibilidad, la restricción propuesta puede ser:
+
+- correcta;
+- omitida, contando aparte las omitidas cuyo gold está restringido;
+- más cerrada que el gold;
+- incomparable;
+- **más abierta que el gold**, que va destacada en `ALERTA_mas_abierta_que_el_gold`, con sus casos, porque es una fuga potencial.
+
+Las tasas solo se dan con n ≥ 15; si no, el estado es «no evaluable». El informe completo (versión 1.1.0) muestra las dos cosas en E4.
 

@@ -49,3 +49,24 @@ def test_comparacion_pareada_regla(tmp_path, monkeypatch):
     otro = copy.deepcopy(b)
     otro["1_documentos_y_fragmentos"]["fragmentos_gold"] = []
     assert cp.comparar_informes(a, otro)["veredicto"] == "no comparable"
+
+
+def test_presupuesto_pareada_con_tiempos_reales(tmp_path):
+    """El presupuesto de la pareja (er9 frente a er10) se recalcula con los tiempos medidos: relaciones que
+    pide `tamano_muestra`, fragmentos con gold a la densidad medida y horas de las dos configuraciones."""
+    base = _medir(tmp_path, lote_correcto())
+    sin = completar(base, [lote_correcto().lote()])["16_estimacion_h1"]["presupuesto_pareada"]
+    assert sin["estado"].startswith("no calculable") and sin["escenarios"] == []
+    r = copy.deepcopy(base)
+    r["12_tiempo_y_rendimiento"]["fuentes"] = [{"configuracion": "er9", "por_documento": [
+        {"fragmentos_procesados": 1, "segundos_inferencia": 360, "llamadas_registradas": {"reproducidas": 0}}], "total": {"inferencia_s": 360, "pared_sin_espera_guarda_s": 720}}]
+    p = completar(r, [lote_correcto().lote()])["16_estimacion_h1"]["presupuesto_pareada"]
+    evaluados = p["fragmentos_con_gold_evaluados"]
+    assert p["relaciones_gold_E4"] == 5 and "supuesto" in p
+    e = next(x for x in p["escenarios"] if x["discordancia"] == 0.20)
+    frag = -(-cp.tamano_muestra(0.10, 0.20) * evaluados // 5)
+    assert e["relaciones_gold_necesarias"] == 155 and e["fragmentos_con_gold_necesarios"] == frag
+    assert e["horas_inferencia_pareja"] == round(2 * 360 * frag / 3600, 2)        # dos configuraciones
+    assert e["horas_pared_sin_guarda_pareja"] == round(2 * 720 * frag / 3600, 2)
+    assert e["excede_presupuesto_autorizado"] and e["exceso_h"] == round(2 * 360 * frag / 3600 - 2.0, 2)
+    assert e["faltan_fragmentos_con_gold"] == frag - p["fragmentos_con_gold_disponibles"]
