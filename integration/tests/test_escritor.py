@@ -7,12 +7,13 @@ import pytest
 
 from s9k_contrato.ids import derive_id, sesion_id
 from s9k_contrato.publicacion import Correction, Destinatario
+from s9k_contrato.validacion import pendientes_del_escritor, validar_lote
 from s9k_contrato.web import AccesoBoveda, Permiso, TopeSesion
 
 from escritor_fabrica import CAMPANA, P1, P2, R, RAIZ, T0, V, Lote, Reloj, elemento, ent, grupo, membresia, revelacion, sesion
 from s9k_integracion.escritor import EscritorCanonico, modelo as M
 from s9k_integracion.escritor.estado import Borrador
-from s9k_integracion.escritor.lectura import contexto_lector, estado_de, ver_afirmacion, visible
+from s9k_integracion.escritor.lectura import avisos_para, contexto_lector, estado_de, estado_para, ver_afirmacion, visible
 
 
 # ----------------------------------------------------------------- apoyo
@@ -212,16 +213,110 @@ def test_cambiar_un_documento_de_ambito_es_una_migracion(esc):
 
 # ----------------------------------------------------------------- clasificación
 @pytest.mark.parametrize("orden", [("secreto", "general"), ("general", "secreto")])
-def test_consolidar_no_adopta_la_politica_mas_permisiva(esc, orden):
+def test_una_fuente_nueva_ni_abre_ni_cierra_lo_publicado_y_deja_aviso(esc, orden):
     for n, nivel in zip("ab", orden):
         l = Lote(n, nivel=nivel, doc=n)
         e = l.frase("Ana guarda la llave")
         l.afirma(l.entidad("Ana", e), "guarda", "la llave", e)
         publicar(esc, l)
     a, = nodos(esc, M.AFIRMACION)
-    assert a["nivel"] == "secreto"
-    assert sorted(x["nivel"] for x in nodos(esc, M.EVIDENCIA)) == ["general", "secreto"]   # cada evidencia, la suya
+    assert a["nivel"] == orden[0]
+    clave = f"afirmacion|{a['id']}|"
+    aviso, = nodos(esc, M.AVISO, elemento_clave=clave)
+    assert (aviso["nivel_publicado"], aviso["nivel_fuente"], aviso["estado"]) == (*orden, "pendiente")
+
+    def ven_el_aviso(*permisos):
+        return leer(esc, lambda b: clave in [x["elemento_clave"] for x in avisos_para(b, contexto_lector(
+            b, R, usuario_id=derive_id("usr", V, "d"), acceso_boveda=AccesoBoveda.miembro, permisos_por_ambito={R: set(permisos)}))])
+    assert ven_el_aviso(Permiso.clasificar, Permiso.dirigir, Permiso.ver_secreto)
+    assert not ven_el_aviso() and not ven_el_aviso(Permiso.clasificar)       # sin ver los dos niveles no hay aviso
+    corregir(esc, "cambiar_visibilidad", [a["id"]], {"nivel": "general"})
+    l = Lote("c", nivel="secreto", doc="c")                                    # ni una tercera fuente lo reabre
+    e = l.frase("La llave, la guarda Ana")
+    l.afirma(l.entidad("Ana", e), "guarda", "la llave", e)
+    publicar(esc, l)
+    assert [x["estado"] for x in nodos(esc, M.AVISO, elemento_clave=clave)] == ["resuelto"]
+    assert nodo(esc, M.AFIRMACION, a["id"])["nivel"] == "general"
+    assert {x["nivel"] for x in nodos(esc, M.EVIDENCIA)} == {"general", "secreto"}   # cada evidencia, la suya
     assert nodos(esc, M.ENTIDAD)[0]["nivel"] == orden[0]             # la entidad no se abre ni se oculta por una cita nueva
+
+
+@pytest.mark.parametrize("orden", [("secreto", "general"), ("general", "secreto")])
+def test_dos_fuentes_en_el_mismo_lote_nacen_con_lo_mas_restrictivo(esc, orden):
+    l = Lote()
+    a, b_ = l.frase("Ana guarda la llave", nivel=orden[0]), l.frase("La llave la guarda Ana", nivel=orden[1])
+    ana = l.entidad("Ana", a, b_)
+    l.afirma(ana, "guarda", "la llave", a)
+    l.afirma(ana, "guarda", "la llave", b_)
+    publicar(esc, l)
+    assert [x["nivel"] for x in nodos(esc, M.AFIRMACION)] == ["secreto"] and nodos(esc, M.AVISO) == []
+
+
+def _vista(b, ctx, volcado):
+    """Todo lo que un lector obtiene, ya filtrado, con sus contadores (lo que hará B07)."""
+    def filas(etiqueta, *campos):
+        return sorted([r["id"], *(r.get(c) for c in campos)] for r in todos[etiqueta] if visible(b, etiqueta, r["id"], ctx))
+    ambitos = ctx.cadena()
+    todos = {e: [r for (et, _), r in volcado.items() if et == e and r.get("ambito_id") in ambitos]
+             for e in (M.DOCUMENTO, M.FRAGMENTO, M.EVIDENCIA, M.ENTIDAD, M.NOMBRE, M.DESCRIPCION, M.EQUIVALENCIA, M.EVENTO,
+                       M.AFIRMACION, M.PARTICIPACION)}
+    v = {M.DOCUMENTO: filas(M.DOCUMENTO, "titulo", "revision"), M.FRAGMENTO: filas(M.FRAGMENTO), M.EVIDENCIA: filas(M.EVIDENCIA, "cita"),
+         M.ENTIDAD: filas(M.ENTIDAD, "tipo_codigo"), M.NOMBRE: filas(M.NOMBRE, "texto", "preferido"),
+         M.DESCRIPCION: filas(M.DESCRIPCION, "texto"), M.EQUIVALENCIA: filas(M.EQUIVALENCIA), M.EVENTO: filas(M.EVENTO, "tiempo")}
+    decisiones = {r["id"]: ver_afirmacion(b, r["id"], ctx) for r in todos[M.AFIRMACION]}
+    v[M.AFIRMACION] = sorted((i, estado_para(b, i, ctx), tuple(sorted(d.evidencias_visibles)))
+                             for i, d in decisiones.items() if d.visible)
+    v[M.PARTICIPACION] = sorted(r["id"] for r in todos[M.PARTICIPACION] if decisiones[r["afirmacion_id"]].visible)
+    v["avisos"] = [r["id"] for r in avisos_para(b, ctx)]
+    return {**v, "contadores": {k: len(x) for k, x in v.items()}}
+
+
+def test_un_jugador_ve_lo_mismo_antes_y_despues_de_una_fuente_secreta(esc):
+    ana, bruno = base_partida(esc)
+
+    def lote(nombre, doc, nivel, frases, revision=1):
+        l = Lote(nombre, ambito=P1, nivel=nivel, doc=doc, revision=revision)
+        for texto, valor in frases:
+            e = l.frase(texto)
+            tregua = l.entidad("la tregua", e, is_event=True)
+            c = l.afirma(l.referir(ana), "firma", tregua, e, clave=f"{nombre}-{valor}")
+            l.afirma(ana, "guarda", valor, e)
+            l.eventos.append({"event_id": tregua, "evidence_ids": [e], "claim_ids": [c], "decision": l.claims[0]["decision"],
+                              "participants": [{"entity_id": ana, "role": {"code": "firmante", "label_es": "firmante"}, "claim_id": c}]})
+        return l
+    publicar(esc, lote("p1", "publico", "partida", [("Ana, tras la tregua, guarda la llave", "la llave")]))
+    publicar(esc, lote("p2", "publico", "partida", [("Ana, tras la tregua, guarda el anillo", "el anillo")], revision=2))
+
+    def vista():
+        return leer(esc, lambda b: _vista(b, jugador(b, P1, bruno, 99), esc.almacen.volcado(V)))
+    antes = vista()
+    assert sorted(x[1] for x in antes[M.AFIRMACION]) == ["reemplazada", "vigente", "vigente"] and antes[M.EVENTO]
+    s = lote("s", "secreto", "secreto", [("Tras la tregua Ana guarda la llave", "la llave"), ("Tras la tregua, Ana y el anillo", "el anillo")])
+    e = s.frase("Bruno es El Cuervo")
+    s.opera("equivalencia", [s.referir(bruno), s.entidad("El Cuervo", e)], e)
+    s.entidad("Ana", e, clave="Ana", alias=[("La Dama", [e])], description_es="Guarda secretos", description_evidence_ids=[e])
+    s.referidas.remove(ana)
+    publicar(esc, s)
+    assert len(nodos(esc, M.AVISO)) >= 3 and len(nodos(esc, M.APOYO)) > 4 and nodos(esc, M.EQUIVALENCIA)
+    assert vista() == antes
+    # Tampoco otro fragmento, secreto, del mismo documento y versión.
+    otro = Lote("otro", ambito=P1, nivel="partida", doc="publico", revision=2)
+    otro.frase("Ana, tras la tregua, guarda el anillo", citada=False)
+    otro.afirma(otro.referir(ana), "guarda", "el anillo", otro.frase("El anillo lo guarda Ana", nivel="secreto"))
+    b, chunks = _sin_primero(otro)
+    assert esc.publish(b, chunks).state == "publicado"
+    assert vista() == antes
+
+
+def _sin_primero(l):
+    """El lote solo con el segundo fragmento de su documento (el primero llegó en un lote anterior)."""
+    b, chunks = l.lote(validar=False)
+    primero = l.frases[0]["id"]
+    del chunks[primero]
+    b = b.model_copy(update={"chunk_ids_processed": [i for i in b.chunk_ids_processed if i != primero],
+                             "metrics": b.metrics.model_copy(update={"chunks_received": 1, "chunks_processed": 1})})
+    assert validar_lote(b, chunks) == [], validar_lote(b, chunks)
+    return b, chunks
 
 
 def test_afirmacion_con_citas_de_distinto_nivel_toma_el_mas_restrictivo(esc):
@@ -313,6 +408,22 @@ def test_pendiente_resuelto_con_el_nivel_publicado_se_publica(esc):
     assert nodo(esc, M.ENTIDAD, cuervo)["fusionada_en"] == akira
 
 
+def test_entidad_publicada_que_llega_como_provisional_no_da_aviso_del_contrato(esc):
+    """Observación 5 del contrato: con las citas propias del lote, `pendientes_del_escritor` da por nueva una
+    entidad ya publicada. El escritor lo comprueba siempre contra lo publicado."""
+    akira = _akira_publicado(esc)
+    avisos = {}
+    for estado in ("consolidada", "provisional"):
+        l = Lote("s", nivel="secreto", doc="s")
+        e = l.frase("El Cuervo es Akira")
+        l.entidad("Akira", e, estado=estado)
+        l.opera("fusionar", [akira, l.entidad("El Cuervo", e)], e, resultado=akira)
+        b, chunks = l.lote()
+        avisos[estado] = [p.code.value for p in pendientes_del_escritor(b, chunks)]
+        assert codigos(esc.publish(b, chunks)) == {"EQUIVALENCIA_EXPUESTA"}
+    assert avisos == {"consolidada": ["EQUIVALENCIA_NO_COMPROBABLE"], "provisional": []}
+
+
 def test_contexto_previo_se_resuelve_con_lo_publicado(esc):
     def lote(nombre, previo):
         l = Lote(nombre, doc=nombre)
@@ -400,7 +511,10 @@ def test_revelacion_indebida_se_rechaza(esc):
     }
     antes = esc.almacen.volcado(V)
     for nombre, r in casos.items():
-        assert esc.apply_revelation(r).state == "rechazado", nombre
+        recibo = esc.apply_revelation(r)
+        assert recibo.state == "rechazado", nombre
+        if nombre == "tipo que no abre":                             # y dice con qué tipo sí
+            assert "afirmacion" in recibo.rejected[0].message_es
     assert esc.almacen.volcado(V) == antes
 
 
@@ -516,6 +630,28 @@ def test_13_corregir_prevalece_sobre_la_reingesta_y_se_deshace(esc):
     corregir(esc, "retractar", [c])
     publicar(esc, l)
     assert nodo(esc, M.AFIRMACION, c)["estado"] == "retractada" and len(nodos(esc, M.CORRECCION)) == 3
+
+
+def test_lo_retirado_no_vuelve_con_otra_fuente_ni_sostiene_nada(esc):
+    def lote(nombre):
+        l = Lote(nombre, doc=nombre)
+        e = l.frase("Ana y Eva firmaron la tregua; son la misma")
+        ana, eva, tregua = l.entidad("Ana", e), l.entidad("Eva", e), l.entidad("la tregua", e, is_event=True)
+        c = l.afirma(ana, "firma", tregua, e)
+        l.opera("equivalencia", [ana, eva], e)
+        l.eventos.append({"event_id": tregua, "evidence_ids": [e], "claim_ids": [c], "decision": l.claims[0]["decision"],
+                          "participants": [{"entity_id": ana, "role": {"code": "firmante", "label_es": "firmante"}, "claim_id": c}]})
+        l.afirma(eva, "calla", "siempre", e, valid_time={"precision": "relativa", "relation": "antes", "relative_to_id": c,
+                                                         "original_text": "antes de la firma"})
+        return l, c
+    l, c = lote("l1")
+    publicar(esc, l)
+    q, = nodos(esc, M.EQUIVALENCIA)
+    corregir(esc, "retractar", [c, q["id"]])
+    antes = {e: nodos(esc, e) for e in (M.AFIRMACION, M.APOYO, M.PARTICIPACION, M.EQUIVALENCIA)}
+    r = publicar(esc, lote("l2")[0], "parcial")
+    assert {e: nodos(esc, e) for e in antes} == antes                # ni estado, ni apoyos, ni citas nuevas
+    assert codigos(r) == {"CORRECCION_HUMANA_PREVALECE"} and len(r.rejected) == 2   # la participación y lo relativo a ella
 
 
 def test_reclasificar_no_cambia_la_clave_y_queda_en_el_historial(esc):

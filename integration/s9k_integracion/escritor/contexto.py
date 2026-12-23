@@ -137,8 +137,9 @@ class Contexto:
 
     def restringir(self, etiqueta: str, ident: str, niveles: Iterable[NivelVisibilidad], *,
                    aunque_humano: bool = False) -> Registro:
-        """Añade niveles a un elemento publicado: el resultado nunca es más permisivo que el actual.
-        Una clasificación humana prevalece sobre las fuentes nuevas (no sobre una fusión)."""
+        """Añade niveles a un elemento: el resultado nunca es más permisivo que el actual. Para lo que nace en
+        este lote, para la propia fuente cuando se reclasifica y para las fusiones; una fuente NUEVA no cambia
+        el nivel de lo ya publicado (`avisar`). Una clasificación humana prevalece salvo en una fusión."""
         r = self.b.nodo(etiqueta, ident)
         niveles = list(niveles)
         if not niveles or (r["nivel_humano"] and not aunque_humano):
@@ -154,9 +155,28 @@ class Contexto:
         self._registrar(r, OrigenClasificacion.fuente, ESCRITOR)
         return r
 
+    def avisar(self, etiqueta: str, ident: str, nivel_fuente: NivelVisibilidad, evidencias: Iterable[str] = ()) -> None:
+        """Una fuente nueva tiene otro nivel que el elemento ya publicado. El elemento ni se abre ni se cierra
+        (que un hecho conocido desapareciera delataría que la fuente lo menciona): queda un aviso para quien
+        clasifica. Lo que una persona ya resolvió (los mismos dos niveles) no se vuelve a avisar."""
+        r = self.b.nodo(etiqueta, ident)
+        if nivel_fuente.value == r["nivel"]:
+            return
+        aviso = M.huella("aviso", r["elemento_clave"], r["ambito_id"], *sorted([r["nivel"], nivel_fuente.value]))
+        ya = self.b.nodo(M.AVISO, aviso)
+        if ya is None:
+            self.b.crear(M.AVISO, aviso, elemento_clave=r["elemento_clave"], ambito_id=r["ambito_id"], nivel_publicado=r["nivel"],
+                         nivel_fuente=nivel_fuente.value, evidencias=sorted(set(evidencias)), estado="pendiente",
+                         registrado_en=self.instante)
+        elif ya["estado"] == "pendiente":
+            self.b.cambiar(M.AVISO, aviso, evidencias=sorted({*ya["evidencias"], *evidencias}))
+
     def clasificar_humano(self, etiqueta: str, ident: str, nivel: NivelVisibilidad, por: str) -> None:
         r = self.b.cambiar(etiqueta, ident, nivel=nivel.value, nivel_humano=True)
         self._registrar(r, OrigenClasificacion.humano, por)
+        for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
+            if a["ambito_id"] == r["ambito_id"] and a["estado"] == "pendiente":
+                self.b.cambiar(M.AVISO, a["id"], estado="resuelto")
 
     def anotar_restauracion(self, etiqueta: str, ident: str, por: str) -> None:
         """Deshacer un cambio de nivel también queda en el historial de clasificación."""

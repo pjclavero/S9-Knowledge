@@ -101,6 +101,47 @@ def registros_del_elemento(b: Borrador, e: ElementoRef) -> list[Registro]:
     return [r for r in rs if r["estado"] in ("vigente", "reemplazada")]
 
 
+def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
+    """Avisos de clasificación pendientes. Un aviso revela que existe otra fuente: solo lo ve quien puede
+    clasificar y ver LOS DOS niveles, con la regla de la cuarentena de `decidir_visibilidad`."""
+    N = NivelVisibilidad
+    res = []
+    for a in b.buscar(M.AVISO, "ambito_id", ctx.cadena()):
+        ambito = ambito_ref(b, a["ambito_id"])
+        estado = EstadoElemento(elemento=ref_de(a), vault_id=b.vault_id, ambito_id=a["ambito_id"],
+                                nivel_ambito=ambito.nivel if ambito else None, nivel=N.pendiente_clasificacion,
+                                niveles_origen=[N(a["nivel_publicado"]), N(a["nivel_fuente"])])
+        if a["estado"] == "pendiente" and decidir_visibilidad(estado, ctx).visible:
+            res.append(a)
+    return res
+
+
+def version_completa(b: Borrador, documento: Registro) -> bool:
+    """¿Están confirmados todos los fragmentos de la versión publicada del documento?"""
+    total = documento.get("fragmentos_total")
+    confirmados = {f.get("secuencia") for f in b.buscar(M.FRAGMENTO, "document_id", [documento["id"]])
+                   if f["source_hash"] == documento["source_hash"] and f["confirmado"]}
+    return bool(total) and len(confirmados) >= total
+
+
+def sostenida(b: Borrador, apoyos: Iterable[Registro]) -> bool:
+    """¿Algún apoyo es de la versión publicada de su documento?"""
+    return any((d := b.nodo(M.DOCUMENTO, a["document_id"])) is None or d["source_hash"] == a["source_hash"] for a in apoyos)
+
+
+def estado_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> str:
+    """`vigente` o `reemplazada` según las citas que ve ESTE lector: si a lo que conoce solo lo mantiene
+    vigente una fuente que no ve, mostrarlo vigente delataría esa fuente."""
+    r = b.nodo(M.AFIRMACION, afirmacion_id)
+    if r["estado"] != "vigente":
+        return r["estado"]
+    suyos = [a for a in b.buscar(M.APOYO, "afirmacion_id", [afirmacion_id]) if visible(b, M.EVIDENCIA, a["evidencia_id"], ctx)]
+    if not suyos or sostenida(b, suyos):
+        return "vigente"
+    completa = any(version_completa(b, b.nodo(M.DOCUMENTO, a["document_id"])) for a in suyos)
+    return "reemplazada" if completa else "vigente"
+
+
 def visible(b: Borrador, etiqueta: str, ident: str, ctx: ContextoLector) -> bool:
     r = b.nodo(etiqueta, ident)
     return r is not None and r["estado"] in ("vigente", "reemplazada") and \

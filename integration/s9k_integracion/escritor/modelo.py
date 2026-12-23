@@ -38,12 +38,13 @@ REVOCACION = "S9KRevocacion"              # solo se añade
 CORRECCION = "S9KCorreccion"
 BLOQUEO_FUSION = "S9KBloqueoFusion"       # una persona separó este par: el motor no lo vuelve a fundir
 CLAVE_SUSTITUIDA = "S9KClaveSustituida"   # clave de una afirmación editada por una persona
+AVISO = "S9KAviso"                        # una fuente nueva tiene otro nivel que lo publicado: solo para quien clasifica
 RECIBO = "S9KRecibo"
 
 ETIQUETAS: tuple[str, ...] = (
     BOVEDA, AMBITO, SESION, GRUPO, MEMBRESIA, DOCUMENTO, FRAGMENTO, EVIDENCIA, ENTIDAD, NOMBRE, DESCRIPCION,
     AFIRMACION, APOYO, EVENTO, PARTICIPACION, EQUIVALENCIA, CONTRADICCION, CLASIFICACION, PROPUESTA, REVELACION,
-    CONCESION, REVOCACION, CORRECCION, BLOQUEO_FUSION, CLAVE_SUSTITUIDA, RECIBO)
+    CONCESION, REVOCACION, CORRECCION, BLOQUEO_FUSION, CLAVE_SUSTITUIDA, AVISO, RECIBO)
 
 #: Registros que solo se añaden: el borrador rechaza cualquier cambio posterior.
 SOLO_SE_ANADEN = frozenset({CLASIFICACION, CONCESION, REVOCACION, RECIBO})
@@ -95,6 +96,7 @@ BUSQUEDAS: dict[str, dict[str, bool]] = {
     PROPUESTA: {"session_id": False},
     REVELACION: {"base_id": False, "revoca_a": False},
     CONCESION: {"elemento_clave": False, "revelacion_id": False},
+    AVISO: {"elemento_clave": False, "ambito_id": False},
 }
 
 #: Unicidades además de (vault_id, id). La clave lógica incluye bóveda y ámbito en su material.
