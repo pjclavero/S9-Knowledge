@@ -227,14 +227,19 @@ def sanear_salida(texto: str) -> tuple[str, int]:
     fragmento entero. Se quita solo ese elemento (o esa clave) y se cuenta. Si la respuesta
     no es JSON o no hay nada que quitar, se devuelve tal cual."""
     m = _BLOQUE.search(texto)
+    rotas = 0
     try:
         datos = json.loads(m.group(1) if m else texto)
     except ValueError:
-        return texto, 0
+        # M6 (revisión independiente): una fila con JSON roto no tumba la respuesta: se quita solo esa fila
+        # (y se cuenta) si el resto de la lista de extracciones se puede delimitar fila a fila.
+        datos, rotas = _filas_validas(m.group(1) if m else texto)
+        if datos is None:
+            return texto, 0
     lista = datos.get(lx_data.EXTRACTIONS_KEY) if isinstance(datos, dict) else datos
     if not isinstance(lista, list):
         return texto, 0
-    n, limpia = 0, []
+    n, limpia = rotas, []
     for item in lista:
         if not isinstance(item, dict):
             n += 1
@@ -254,9 +259,51 @@ def sanear_salida(texto: str) -> tuple[str, int]:
             limpia.append(nuevo)
     if not n:
         return texto, 0
+    if rotas:
+        cuerpo = json.dumps({lx_data.EXTRACTIONS_KEY: limpia}, ensure_ascii=False)
+        return (texto[:m.start(1)] + cuerpo + texto[m.end(1):] if m else cuerpo), n
     cuerpo = json.dumps({**datos, lx_data.EXTRACTIONS_KEY: limpia} if isinstance(datos, dict) else limpia,
                         ensure_ascii=False)
     return (texto[:m.start(1)] + cuerpo + texto[m.end(1):] if m else cuerpo), n
+
+
+def _filas_validas(cuerpo: str) -> tuple[dict | None, int]:
+    """M6: delimita las filas de `{"extractions": [ {...}, {...} ]}` por llaves equilibradas fuera de cadenas
+    y analiza cada una por separado. Devuelve ({"extractions": filas válidas}, filas rotas) o (None, 0) si
+    la lista no se puede delimitar (entonces la respuesta sigue siendo JSON inválido, como antes)."""
+    i = cuerpo.find('"' + lx_data.EXTRACTIONS_KEY + '"')
+    i = cuerpo.find("[", i) if i != -1 else cuerpo.find("[")
+    if i == -1:
+        return None, 0
+    filas, rotas, prof, ini, en_cadena, escape = [], 0, 0, None, False, False
+    for j in range(i + 1, len(cuerpo)):
+        c = cuerpo[j]
+        if en_cadena:
+            if escape:
+                escape = False
+            elif c == "\\":
+                escape = True
+            elif c == '"':
+                en_cadena = False
+            continue
+        if c == '"':
+            en_cadena, escape = True, False
+        elif c == "{":
+            if prof == 0:
+                ini = j
+            prof += 1
+        elif c == "}":
+            prof -= 1
+            if prof < 0:
+                return None, 0
+            if prof == 0:
+                try:
+                    filas.append(json.loads(cuerpo[ini:j + 1]))
+                except ValueError:
+                    rotas += 1
+        elif c == "]" and prof == 0:
+            return ({lx_data.EXTRACTIONS_KEY: filas}, rotas) if rotas else (None, 0)
+    return None, 0
 
 
 # ---------------------------------------------------------------- instrucciones

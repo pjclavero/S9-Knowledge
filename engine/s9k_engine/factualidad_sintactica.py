@@ -143,3 +143,37 @@ def discurso_referido(palabras: list[Palabra], ini: int, fin: int) -> bool:
                 and idx[p.nucleo].upos in ("VERB", "AUX"):
             return True
     return False
+
+
+def _subir_conj(p: Palabra, idx: dict) -> Palabra:
+    vistos = set()
+    while (p.deprel or "") == "conj" and p.nucleo in idx and p.nucleo not in vistos:
+        vistos.add(p.nucleo)
+        p = idx[p.nucleo]
+    return p
+
+
+def completiva_no_verbal(palabras: list[Palabra], ini: int, fin: int) -> bool:
+    """M2 (revisión independiente): el núcleo del predicado es completiva de un núcleo NO verbal
+    («Es falso que X sirviera…», «No es cierto que…», «Es posible que…»: `csubj` de un adjetivo o
+    sustantivo con cópula). El hecho está incrustado en una valoración: ni el «+» ni la atribución al
+    narrador se pueden dar por buenos. Solo categorías UD."""
+    idx = _indice(palabras)
+    for p in nucleos(palabras, ini, fin):
+        p = _subir_conj(p, idx)
+        if (p.deprel or "") in _COMPLETIVAS and p.nucleo in idx and idx[p.nucleo].upos not in ("VERB", "AUX"):
+            return True
+    return False
+
+
+def verbo_de_los_argumentos(palabras: list[Palabra], tramos: list[tuple[int, int]]) -> tuple[int, int] | None:
+    """M2: para un acontecimiento anclado por argumentos (sin tramo del disparador), el núcleo verbal del que
+    dependen sus argumentos literales: el núcleo común, o el núcleo de un único argumento. None si no hay uno."""
+    idx = _indice(palabras)
+    h = nucleo_comun(palabras, tramos) if len(tramos) >= 2 else None
+    if h is None and tramos:
+        c = cabeza(palabras, *tramos[0])
+        h = idx.get(c.nucleo) if c is not None and c.nucleo else None
+    while h is not None and h.upos not in ("VERB", "AUX") and h.nucleo in idx:
+        h = idx[h.nucleo]
+    return (h.inicio, h.fin) if h is not None and h.upos in ("VERB", "AUX") else None

@@ -70,15 +70,46 @@ def tiempo(ex, cita: str) -> tuple[TemporalValue | None, str | None]:
     ini, fin = atributo(ex, "tiempo_inicio"), atributo(ex, "tiempo_fin")
     motivo = None
     for v in (ini, fin):
-        if v and any(n not in original for n in re.findall(r"\d+", v)):
+        if v and not fecha_sustentada(v, original):
             motivo = "fecha_no_sustentada"       # una cifra que no está en la cita = fecha inventada
     if motivo or prec in (TemporalPrecision.desconocida, TemporalPrecision.relativa):
         # relativa sin referencia localizada: se conserva el texto, sin fechas ni orden inventado
         return TemporalValue(precision=TemporalPrecision.desconocida, calendar=cal, original_text=original), motivo
     if prec == TemporalPrecision.intervalo and not (ini or fin):
         return TemporalValue(precision=TemporalPrecision.desconocida, calendar=cal, original_text=original), None
-    return TemporalValue(precision=prec, calendar=cal, start=ini, end=fin, original_text=original,
-                         **forma_de_fecha(cal, ini, fin)), None
+    try:
+        return TemporalValue(precision=prec, calendar=cal, start=ini, end=fin, original_text=original,
+                             **forma_de_fecha(cal, ini, fin)), None
+    except ValueError:
+        # A1: una fecha que el contrato rechaza (1204-13-45 gregoriana): se conserva el texto, sin fechas.
+        return TemporalValue(precision=TemporalPrecision.desconocida, calendar=cal, original_text=original), \
+            "fecha_invalida"
+
+
+#: Meses (castellano general) para comprobar el mes de una fecha ISO contra el texto literal.
+_MESES = {m: i + 1 for i, m in enumerate(("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
+                                          "septiembre", "octubre", "noviembre", "diciembre"))}
+_MESES["setiembre"] = 9
+_ISO = re.compile(r"^(-?)(\d{1,6})(?:-(\d{1,2}))?(?:-(\d{1,2}))?$")
+
+
+def fecha_sustentada(v: str, original: str) -> bool:
+    """M1 (revisión independiente): cada cifra de la fecha es un NÚMERO COMPLETO del texto literal (no una
+    subcadena: «120» no está en «1204», «3» no es el año de «3 de mayo de 1204») y el año está presente
+    (no es solo el día del texto). El mes de una fecha ISO puede ser el nombre del mes en el texto."""
+    numeros = [int(n) for n in re.findall(r"\d+", original)]
+    bajo = original.casefold()
+    meses = {n for m, n in _MESES.items() if re.search(rf"\b{m}\b", bajo)}
+    dias = [int(d) for d in re.findall(r"\b(\d{1,2})\s+de\s+(?:" + "|".join(_MESES) + r")\b", bajo)]
+    m = _ISO.match(v.strip())
+    if m is None:
+        return all(int(n) in numeros for n in re.findall(r"\d+", v))
+    anio, mes, dia = int(m.group(2)), m.group(3), m.group(4)
+    if numeros.count(anio) - dias.count(anio) <= 0:
+        return False                              # el año no está (o solo es el día de «3 de mayo»)
+    if mes is not None and int(mes) not in numeros and int(mes) not in meses:
+        return False
+    return dia is None or int(dia) in numeros
 
 
 _FORMAS = ((re.compile(r"^-?\d{1,6}$"), Granularidad.anio), (re.compile(r"^-?\d{1,6}-\d{2}$"), Granularidad.mes),
@@ -121,7 +152,34 @@ _COMPARADOR_DESPUES = (
     (re.compile(r"^\s*(?:o menos\b|como m[aá]ximo\b|a lo sumo\b|como mucho\b)"), ComparadorValor.como_maximo),
     (re.compile(r"^\s*(?:aproximadamente\b|m[aá]s o menos\b)"), ComparadorValor.aproximado),
 )
-_NUMERO = re.compile(r"-?\d+(?:[.,]\d+)?")
+_NUMERO = re.compile(r"-?\d+(?:[.,]\d+)*")
+
+
+def leer_numero(token: str) -> float | None:
+    """A6 (revisión independiente): valor de un número escrito, o None si es ambiguo. «12.000» y «3,000» pueden
+    ser millares o decimales según la convención de la fuente: no se elige (queda como texto). Sin ambigüedad:
+    «1.500.000» (millares), «3,5» y «12.75» (decimales), «1.500,25» (millares y decimales)."""
+    t = token.lstrip("-")
+    signo = -1.0 if token.startswith("-") else 1.0
+    if re.fullmatch(r"\d+", t):
+        return signo * float(t)
+    seps = set(re.findall(r"[.,]", t))
+    if len(seps) == 2:
+        dec = "." if t.rfind(".") > t.rfind(",") else ","
+        mil = "," if dec == "." else "."
+        ent, _, frac = t.rpartition(dec)
+        if mil in frac or not re.fullmatch(r"\d{1,3}(?:" + re.escape(mil) + r"\d{3})+", ent):
+            return None
+        return signo * float(ent.replace(mil, "") + "." + frac)
+    sep = seps.pop()
+    grupos = t.split(sep)
+    if len(grupos) == 2:
+        if len(grupos[1]) == 3 and 1 <= len(grupos[0]) <= 3:
+            return None                           # «12.000», «3,000»: millar o decimal, ambiguo
+        return signo * float(grupos[0] + "." + grupos[1])
+    if 1 <= len(grupos[0]) <= 3 and all(len(g) == 3 for g in grupos[1:]):
+        return signo * float("".join(grupos))     # «1.500.000»: solo puede ser millares
+    return None
 
 
 def numero_acotado(original: str) -> bool:
@@ -179,10 +237,14 @@ def valor(ex, cita: str) -> tuple[TypedValue | None, str | None]:
         kind = ValueKind.texto
     unidad = atributo(ex, "unidad")
     if kind in (ValueKind.numero, ValueKind.cantidad):
-        m = re.search(r"-?\d+(?:[.,]\d+)?", original)
-        if not m:
+        m = _NUMERO.search(original)
+        num = leer_numero(m.group(0)) if m else None
+        if num is None:
+            # A6: sin número, o con un número ambiguo («más de 12.000»): queda como texto literal.
             return TypedValue(kind=ValueKind.texto, original_text=original), None
-        num = float(m.group(0).replace(",", "."))
+        if unidad and not re.search(r"(?<!\w)" + re.escape(unidad.casefold()) + r"(?!\w)", cita.casefold()):
+            # A6: la unidad debe ser literal; una unidad que el texto no dice («naves» por «hombres») no se publica.
+            return TypedValue(kind=ValueKind.texto, original_text=original), None
         if kind == ValueKind.cantidad and not unidad:
             kind = ValueKind.numero
         return TypedValue(kind=kind, original_text=original, number=num,
@@ -243,6 +305,9 @@ class Borrador:
     #: acontecimiento cuyo disparador no está en el texto): se verifica contra el texto literal
     #: (nunca por regla) y nunca se acepta automáticamente.
     anclaje_no_literal: bool = False
+    #: M8 (revisión independiente): participantes, lugar o hablante que el modelo dio y no se localizan en la
+    #: cita ni en el fragmento: el hecho sigue sin ellos, pero cada uno queda como incidencia.
+    no_localizados: list[str] = field(default_factory=list)
 
     @property
     def texto_ext(self) -> str:
@@ -325,7 +390,12 @@ def preparar(ex, chunk_id: str, texto: str, ini: int, fin: int, registrar, refer
             e = extremo(nombre.strip())
             if e and e.claves:
                 b.participantes.append((rol.strip() or "participante", e))
+            elif nombre.strip() and nombre.strip() not in texto[ini:fin]:
+                b.no_localizados.append(f"participante «{nombre.strip()[:60]}»")
         b.lugar = extremo(atributo(ex, "lugar"))
+        if b.lugar is not None and not b.lugar.claves and b.lugar.literal not in texto[ini:fin]:
+            b.no_localizados.append(f"lugar «{b.lugar.literal[:60]}»")
+            b.lugar = None
         if isinstance(factualidad(ex), str):
             b.motivo = factualidad(ex)
         _bloqueo_estructura(b)
@@ -349,6 +419,10 @@ def preparar(ex, chunk_id: str, texto: str, ini: int, fin: int, registrar, refer
         return b
     if f[3]:
         b.hablante = extremo(f[3])
+        if b.hablante is not None and not b.hablante.claves and b.hablante.literal not in texto[ini:fin]:
+            b.no_localizados.append(f"hablante «{b.hablante.literal[:60]}»")
+            b.hablante = None
+            b.bloqueo = "hablante_no_localizado"
     _bloqueo_estructura(b)
     return b
 

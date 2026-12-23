@@ -68,6 +68,8 @@ _MENSAJES = {
     "elemento_malformado": "Un elemento de la respuesta del modelo no se pudo interpretar (forma o valores que el "
                            "contrato rechaza): se descarta solo ese elemento",
     "elemento_invalido_retirado": "Un objeto del lote violaba el contrato: se retira solo ese objeto",
+    "extremo_no_localizado": "El modelo dio un participante, lugar o hablante que no está en el texto: el hecho "
+                             "sigue sin él (y, sin hablante, no se publica)",
     "elementos_descartados": "Elementos que el motor no emite (motivo y número); no se pierden en silencio",
     "lista_en_campo_unico": "El modelo devolvió varios valores en un campo de valor único: el campo no se usa",
     "lista_demasiado_larga": "Demasiadas combinaciones de sujetos y objetos en lista: el hecho no se emite",
@@ -149,6 +151,17 @@ _ESTADO = {"sustenta": ClaimStatus.sustentado, "parcial": ClaimStatus.incierto,
 _TEXTO_ESTADO = {"sustenta": "La evidencia sostiene la proposición completa (verificación focalizada).",
                  "parcial": "La evidencia sostiene solo una parte de la proposición.",
                  "no_sustenta": "La evidencia no sostiene la proposición."}
+
+
+def _lectura(valor) -> str:
+    """A6: el verificador ve también cómo se ha leído un número (cifra, unidad y acotación), no solo el texto."""
+    if valor is None or valor.number is None:
+        return ""
+    n = valor.number
+    cifra = str(int(n)) if n == int(n) else repr(n)
+    extra = "".join([f", unidad «{valor.unit}»" if valor.unit else "",
+                     f", acotación {valor.comparator.value.replace('_', ' ')}" if valor.comparator else ""])
+    return f" (leído como número {cifra}{extra})"
 
 
 _SIN_DECIDIR = _decision(ClaimStatus.candidato, "no_comprobado", "Sin verificación de soporte: queda como candidato.",
@@ -484,6 +497,9 @@ class _Ejecucion:
                 self.ventana_de[c.chunk_id] = v
         self.cadenas_descartadas: set[str] = set()
         self.memo: dict[tuple, str] = {}           # veredictos por contenido del elemento
+        #: A4: veredictos de identidad por par de menciones ancla (no por petición): si un fragmento se retira,
+        #: los grupos que quedan reutilizan lo ya decidido aunque la petición conjunta cambie.
+        self.memo_par: dict[tuple, str] = {}
         self.no_verificados: set[str] = set()      # fragmentos con verificación necesaria no ejecutada
         self.solo_memoria = False
         #: Tiempos de pared por etapa (s), para la medición: no forman parte del lote.
@@ -594,19 +610,22 @@ class _Ejecucion:
         descartes = Counter(self.descartes)
         descartes_de = {k: Counter(v) for k, v in self.descartes_de.items()}
         lote = self.consolidar()
-        if not self.no_verificados:
-            return lote
         # Falso completo prohibido: los fragmentos con alguna verificación necesaria sin
         # ejecutar pasan a pendientes (reintentables) y se retira todo lo que aportaban.
-        # Segunda consolidación solo con los veredictos ya obtenidos: ninguna llamada más.
-        afectados = sorted(self.no_verificados & set(self.procesados))
-        for cid in afectados:
-            self.incidencia("verificacion_no_ejecutada", Severidad.error, self.por_id[cid], retryable=True)
-        self.retirar(set(afectados))
-        self.descartes = descartes
-        self.descartes_de = descartes_de
-        self.solo_memoria = True
-        return self.consolidar()
+        # Nueva consolidación solo con los veredictos ya obtenidos: ninguna llamada más. A4: si en ella
+        # falta algún veredicto (la petición cambió al retirar), también esos fragmentos quedan pendientes;
+        # nunca PROCESADO con una identidad perdida. Cada vuelta retira al menos un fragmento.
+        while True:
+            afectados = sorted(self.no_verificados & set(self.procesados))
+            if not afectados:
+                return lote
+            for cid in afectados:
+                self.incidencia("verificacion_no_ejecutada", Severidad.error, self.por_id[cid], retryable=True)
+            self.retirar(set(afectados))
+            self.descartes = Counter(descartes)
+            self.descartes_de = {k: Counter(v) for k, v in descartes_de.items()}
+            self.solo_memoria = True
+            lote = self.consolidar()
 
     def sin_plazo(self, ch: SourceChunk) -> bool:
         if self.agotado or self.restante() <= self.m.config.margen_plazo_s:
@@ -867,6 +886,10 @@ class _Ejecucion:
         if b.motivo:
             descartes[b.motivo] += 1
             return None
+        for que in b.no_localizados:
+            descartes["extremo_secundario_no_localizado"] += 1
+            self.incidencia("extremo_no_localizado", Severidad.aviso, ch,
+                            f"{que} en «{(ex.extraction_text or '')[:60]}»")
         if b.clase == "afirmacion" and b.objeto is None:
             self.objeto_en_valor(b, ch, locales, st.palabras_pos)
         if b.clase == "afirmacion" and b.objeto is None:
@@ -1233,22 +1256,41 @@ class _Ejecucion:
         # vez de en todos sus pares (coste cuadrático). Si el veredicto no es «misma», se
         # verifican sus pares como antes. Las variantes gráficas siguen por pares.
         pares_lote, pendientes_par, grupos_nombre = [], [], {}
+        homonimos: dict[tuple, tuple] = {}
         for i, a in enumerate(nominales):
             for b in nominales[i + 1:]:
                 if any(variante_grafica(x, y) for x in a.nombres() for y in b.nombres()):
                     pares_lote.append((a.clave, b.clave))
                     comun = sorted(a.nombres() & b.nombres())
-                    if comun:
+                    en_frase = self.homonimos_en_frase(a, b) if comun else None
+                    if en_frase:
+                        # M3 (revisión independiente): el mismo nombre dos veces en una frase, sin cadena de Stanza
+                        # que las una («Aldo Ferro, hijo de Aldo Ferro…»): no entran en la pregunta conjunta del
+                        # nombre; se preguntan como par y la petición dice cuál de las dos apariciones es cada una.
+                        homonimos[(a.clave, b.clave)] = en_frase
+                        pendientes_par.append((a, b))
+                    elif comun:
                         grupos_nombre.setdefault(comun[0], []).extend(x for x in (a, b)
                                                                        if x not in grupos_nombre.get(comun[0], []))
                     else:
                         pendientes_par.append((a, b))
         mapa_conj: dict[str, list[str]] = {}
+        vlote: dict[tuple, str] = {}
+
+        def par(x, y) -> tuple:
+            return tuple(sorted((por_clave[x].ancla.clave, por_clave[y].ancla.clave)))
+        por_clave = {g.clave: g for g in nominales}
         for nombre, gs in grupos_nombre.items():
             gs = sorted(gs, key=lambda g: (g.ancla.chunk_id, g.ancla.inicio))
             ancla, resto = gs[0], gs[1:]
             for k in range(0, len(resto), self.MAX_GRUPO_IDENTIDAD - 1):
                 miembros = [ancla, *resto[k:k + self.MAX_GRUPO_IDENTIDAD - 1]]
+                if all(self.memo_par.get(par(x.clave, y.clave)) == "misma" for x in miembros for y in miembros if x is not y):
+                    for x in miembros:              # A4: ya decidido, par a par, en una consolidación anterior
+                        for y in miembros:
+                            if x is not y:
+                                vlote[(x.clave, y.clave)] = "misma"
+                    continue
                 j = f"n{len(elementos)}"
                 mapa_conj[j] = [g.clave for g in miembros]
                 elementos.append(Elemento(j, f"Las {len(miembros)} citas nombran «{ancla.nombre}»: ¿designan todas "
@@ -1256,11 +1298,22 @@ class _Ejecucion:
         por_grupo = {g.clave: {m.chunk_id for m in g.menciones} for g in nominales}
 
         def anadir_par(a: Grupo, b: Grupo) -> None:
+            v = self.memo_par.get(par(a.clave, b.clave))
+            if v is not None:
+                vlote[(a.clave, b.clave)] = vlote[(b.clave, a.clave)] = v
+                return
             j = f"l{len(elementos)}"
             mapa_lote[j] = (a.clave, b.clave)
+            hf = homonimos.get((a.clave, b.clave)) or homonimos.get((b.clave, a.clave))
+            if hf:
+                (ma, na), (mb, nb) = hf
+                texto = (f"«{ma.texto}» ({na}.ª aparición de ese nombre en la cita) y «{mb.texto}» "
+                         f"({nb}.ª aparición de ese nombre en la misma cita)")
+                cita = self.por_id[ma.chunk_id].text[slice(*self.frase_de(ma))]
+                elementos.append(Elemento(j, texto, [cita], [cita]))
+                return
             elementos.append(Elemento(j, f"«{a.nombre}» y «{b.nombre}»", self.citas_grupo(a), self.citas_grupo(b)))
 
-        por_clave = {g.clave: g for g in nominales}
         for a, b in pendientes_par:
             anadir_par(a, b)
 
@@ -1272,13 +1325,13 @@ class _Ejecucion:
             a, b = mapa_lote[i]
             return por_grupo[a] | por_grupo[b]
         ver = self.verificar(elementos, self.privacidad(self.procesados), identidad=True, chunks_de=chunks_de)
-        vlote = {}
         for i, v in ver.items():
             if i in mapa_conj and v == "misma":
                 for x in mapa_conj[i]:
                     for y in mapa_conj[i]:
                         if x != y:
                             vlote[(x, y)] = "misma"
+                            self.memo_par[par(x, y)] = "misma"
         # Grupos sin «misma» (o sin respuesta válida): sus pares, uno a uno.
         n0 = len(elementos)
         for i, miembros in mapa_conj.items():
@@ -1295,6 +1348,7 @@ class _Ejecucion:
             if i in mapa_lote:
                 a, b = mapa_lote[i]
                 vlote[(a, b)] = vlote[(b, a)] = v
+                self.memo_par[par(a, b)] = v
         for (gk, eid), v in list(vpub.items()):
             if v != Veredicto.misma:
                 continue
@@ -1305,6 +1359,19 @@ class _Ejecucion:
                 self.descartes["identidad_semantica_sin_nombre_comun"] += 1
         res = decidir(nominales, tipos, candidatos, vpub, vlote, pares_lote)
         return grupos, tipos, res, busqueda_ok
+
+    def homonimos_en_frase(self, a: Grupo, b: Grupo):
+        """M3: dos menciones nominales del mismo texto, una de cada grupo, en la misma frase; con el número de
+        aparición de cada una en la frase. None si no las hay."""
+        for x in a.nominales:
+            for y in b.nominales:
+                if x.chunk_id == y.chunk_id and normalizar(x.texto) == normalizar(y.texto) \
+                        and self.frase_de(x) == self.frase_de(y) and (x.inicio, x.fin) != (y.inicio, y.fin):
+                    f0 = self.frase_de(x)[0]
+                    texto = self.por_id[x.chunk_id].text
+                    orden = lambda m: texto[f0:m.inicio].count(m.texto) + 1      # noqa: E731
+                    return (x, orden(x)), (y, orden(y))
+        return None
 
     #: Candidatas recuperadas solo por similitud que se llevan a verificación.
     MAX_SEMANTICAS = 3
@@ -1392,7 +1459,13 @@ class _Ejecucion:
                  for e in elementos}
         out = {e.id_local: self.memo[clave[e.id_local]] for e in elementos if clave[e.id_local] in self.memo}
         pendientes = [e for e in elementos if e.id_local not in out]
-        if not pendientes or self.solo_memoria:
+        if not pendientes:
+            return out
+        if self.solo_memoria:
+            # A4: una IDENTIDAD sin veredicto en memoria = no verificada (sus fragmentos pasan a pendientes; nunca
+            # procesados con la identidad perdida). Un soporte sin veredicto queda candidato no comprobado.
+            if identidad:
+                self.marcar_no_verificados({e.id_local for e in pendientes}, chunks_de)
             return out
         verificador = self.ctx.providers.verification if self.ctx.settings.verification_enabled else None
         if verificador is not None and self.restante() <= self.m.config.margen_plazo_s:
@@ -1789,6 +1862,9 @@ class _Ejecucion:
             if atr == AttributionKind.narrador and fs.discurso_referido(pal, b.ext_inicio, b.ext_fin):
                 # Lo dicho o creído por otro no es un hecho del narrador: candidato, no se publica.
                 bloqueo = bloqueo or "atribucion_referida_no_narrador"
+            if fs.completiva_no_verbal(pal, b.ext_inicio, b.ext_fin):
+                # M2: «Es falso que…», «No es cierto que…»: el hecho está incrustado en una valoración.
+                bloqueo = bloqueo or "factualidad_incrustada"
             if b.objeto is not None and len(b.objeto.claves) == 1 and len(b.sujeto.claves) == 1 \
                     and not b.objeto.via and not b.sujeto.via:
                 suj_s = fs.sujetos_del_predicado(pal, ch.text, b.ext_inicio, b.ext_fin, pred.label_es)
@@ -1828,6 +1904,10 @@ class _Ejecucion:
         hablante = extremo(b.hablante) if b.hablante else None
         if hablante is False:
             hablante = None
+        if atr == AttributionKind.personaje and hablante is None and \
+                cl.texto_del_hablante(atr, b.hablante, b.cita) is None:
+            # M8: lo que dice un personaje sin hablante identificado no se acepta automáticamente.
+            bloqueo = bloqueo or "personaje_sin_hablante"
         literales = [b.sujeto.literal] + ([b.objeto.literal] if b.objeto else [])
         # Lo que el modelo señaló como sustento (el tramo extraído) no puede ser solo nombres.
         if cl.solo_nombres(b.texto_ext, literales):
@@ -1847,8 +1927,14 @@ class _Ejecucion:
         claim["claim_id"] = derive_id("clm", self.vault, b.chunk_id, str(b.inicio), str(b.fin),
                                       clave_logica_afirmacion(provisional, self.ctx.ambito.ambito_id
                                                               if self.ctx.ambito is not None else None))
-        obj_txt = f"«{b.objeto.literal}»" if b.objeto else f"valor «{valor.original_text}»"
-        texto = (f"{'Regla: ' if b.clase == 'regla' else ''}«{b.sujeto.literal}» — {pred.label_es} — {obj_txt}; "
+        obj_txt = f"«{b.objeto.literal}»" if b.objeto else f"valor «{valor.original_text}»{_lectura(valor)}"
+        suj_txt = f"«{b.sujeto.literal}»"
+        if b.objeto and b.objeto.literal == b.sujeto.literal and len(b.sujeto.claves) == 1 == len(b.objeto.claves):
+            # M3: el mismo nombre en sujeto y objeto (dos entidades homónimas): se dice qué aparición es cada una.
+            n = lambda k: b.cita[:k[1] - b.inicio].count(b.sujeto.literal) + 1      # noqa: E731
+            suj_txt += f" ({n(b.sujeto.claves[0])}.ª aparición)"
+            obj_txt += f" ({n(b.objeto.claves[0])}.ª aparición)"
+        texto = (f"{'Regla: ' if b.clase == 'regla' else ''}{suj_txt} — {pred.label_es} — {obj_txt}; "
                  f"polaridad {pol.value}; modalidad {mod.value}; atribución {atr.value}"
                  f"{' (' + b.hablante.literal + ')' if b.hablante else ''}"
                  f"{'; condición: ' + atributo(ex, 'condicion') if b.clase == 'regla' and atributo(ex, 'condicion') else ''}"
@@ -1924,15 +2010,29 @@ class _Ejecucion:
         pol, mod, atr, _, verbo = cl.factualidad(ex)
         bloqueo = b.bloqueo
         pal = self.palabras.get(b.chunk_id, [])
-        if pal and b.ext_inicio is not None:
+        tramo = (b.ext_inicio, b.ext_fin) if b.ext_inicio is not None else None
+        if pal and tramo is None:
+            # M2 (revisión independiente): anclado por argumentos, el contraste se hace sobre el verbo del que
+            # dependen los argumentos literales («Aldo Ferro no nació en…», «Se rumorea que Aldo Ferro nació…»).
+            tramo = fs.verbo_de_los_argumentos(pal, [k[1:] for _, e in b.participantes for k in e.claves[:1]
+                                                     if len(e.claves) == 1 and k[0] == b.chunk_id])
+            if tramo is None and fs.negacion(pal, b.inicio, b.fin):
+                # Sin verbo de los argumentos, una negación en la frase no se puede atribuir: pendiente.
+                bloqueo = bloqueo or "factualidad_sin_contraste"
+        if pal and tramo is not None:
             # Ronda 6: el mismo contraste sintáctico que las afirmaciones («Murió Ricardo…» con «-»).
-            if pol == Polarity.afirmativa and fs.negacion(pal, b.ext_inicio, b.ext_fin):
+            if pol == Polarity.afirmativa and fs.negacion(pal, *tramo):
                 pol = Polarity.negativa
                 self.diag["polaridad_corregida_por_sintaxis"] += 1
-            elif pol == Polarity.negativa and not fs.negacion(pal, b.ext_inicio, b.ext_fin):
+            elif pol == Polarity.negativa and not fs.negacion(pal, *tramo):
                 bloqueo = bloqueo or "negacion_sin_marca_sintactica"
-            if atr == AttributionKind.narrador and fs.discurso_referido(pal, b.ext_inicio, b.ext_fin):
+            if atr == AttributionKind.narrador and fs.discurso_referido(pal, *tramo):
                 bloqueo = bloqueo or "atribucion_referida_no_narrador"
+            if fs.completiva_no_verbal(pal, *tramo):
+                bloqueo = bloqueo or "factualidad_incrustada"
+            if b.ext_inicio is None and (pol != Polarity.afirmativa or atr != AttributionKind.narrador):
+                # Sin disparador literal, una factualidad distinta de la neutra queda pendiente (como antes).
+                bloqueo = bloqueo or "factualidad_sin_contraste"
         elif b.ext_inicio is None and (pol != Polarity.afirmativa or atr != AttributionKind.narrador):
             # Anclado por argumentos (sin tramo del predicado): una factualidad distinta de la
             # neutra no se puede contrastar con la sintaxis: pendiente.

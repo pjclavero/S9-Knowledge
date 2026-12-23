@@ -79,6 +79,12 @@ def sustenta_por_regla(palabras: list[Palabra], frase: tuple[int, int], cita: st
     if len(sujetos) != 1 or len(s) != 1 or len(objetos) != 1 or len(o) != 1:
         return False
     ob = o[0]
+    for x in (s[0], ob):
+        # A5 (revisión independiente): un sujeto u objeto coordinado («A o B mató a C», «C mató a A o B») no
+        # prueba la proposición sobre uno solo de los nombres (una disyunción no afirma ninguno).
+        if (x.deprel or "").startswith("conj") or any(p.nucleo == (x.inicio, x.fin) and (p.deprel or "").startswith("conj")
+                                                      for p in w):
+            return False
     casos = [p for p in w if p.nucleo == (ob.inicio, ob.fin) and p.deprel == "case"]
     if preps:
         # Las preposiciones del predicado son exactamente el `case` de ese objeto.
