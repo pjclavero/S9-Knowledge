@@ -164,6 +164,8 @@ class TemporalValue(Modelo):
                     raise ValueError("una temporalidad relativa necesita relation")
                 if self.relative_to_id:
                     raise ValueError("relative_to_id solo con relative_anchor = objeto")
+                if self.relative_anchor == AnclaRelativa.presente_sesion and not self.session_id:
+                    raise ValueError("presente_sesion necesita session_id: sin sesión, dos expresiones iguales se confundirían")
         elif self.relative_anchor is not None:
             raise ValueError("relative_anchor solo con precisión relativa")
         if self.offset is not None and self.precision != P.relativa:
@@ -523,16 +525,21 @@ class Calificador(Modelo):
 _EXTREMOS = "".join(sorted(set(" \t\r\n.,;:!?¡¿\"'«»“”‘’()[]{}…-–—")))
 
 
+#: Signo menos o semirraya que preceden a la primera cifra del texto.
+_SIGNO_MENOS = re.compile(r"^[\u2212\u2013](?=\d)")
+
+
 def normalizar_texto(texto: str) -> str:
     """Forma canónica de un texto: NFC, minúsculas por casefold, espacios
     colapsados y sin comillas ni puntuación en los extremos. Conserva tildes y
     orden de palabras; no aplica reglas de ningún idioma.
 
-    El guion se conserva cuando significa algo: signo de un número («-5») o
-    pegado al final («B-»). Un texto formado solo por signos se conserva entero:
+    El guion se conserva cuando significa algo: signo de un número («-5», también
+    escrito «−5» o «–5») o parte de una marca de una o dos letras («B-»). Un texto formado solo por signos se conserva entero:
     «?» y «...» no son el mismo valor."""
     t = unicodedata.normalize("NFC", texto).casefold()
     t = unicodedata.normalize("NFC", " ".join(t.split()))
+    t = _SIGNO_MENOS.sub("-", t)
     nucleo = t.strip(_EXTREMOS)
     if not nucleo:
         return t
@@ -540,21 +547,23 @@ def normalizar_texto(texto: str) -> str:
     fin = ini + len(nucleo)
     if ini and t[ini - 1] == "-" and nucleo[0].isdigit():
         nucleo = "-" + nucleo
-    if fin < len(t) and t[fin] == "-":
+    if fin < len(t) and t[fin] == "-" and len(nucleo) <= 2 and nucleo.isalpha():
         nucleo += "-"
     return nucleo
 
 
 #: Símbolos cuya caja se escribe mal a menudo y no se confunde con otra unidad («Km» = «km»).
-_SIMBOLOS_SIN_CAJA = frozenset({"km", "kg", "cm"})
+_SIMBOLOS_SIN_CAJA = frozenset({"km", "kg", "cm", "ha"})
 
 
 def unidad_canonica(unidad: str) -> str:
-    """Unidad sin convertir. En un símbolo (hasta 3 caracteres) la caja distingue
-    (mW no es MW); en una palabra, no («Leguas» = «leguas»)."""
-    u = unicodedata.normalize("NFC", " ".join(unidad.split()))
-    plana = normalizar_texto(u)
-    return u if len(u) <= 3 and plana not in _SIMBOLOS_SIN_CAJA else plana
+    """Unidad sin convertir. En un símbolo la caja distingue (mW no es MW, M no es
+    m); en una palabra, no («Leguas» = «leguas», «Año» = «año»). Símbolo: una o
+    dos letras, o tres con alguna mayúscula después de la primera (MHz)."""
+    u = unicodedata.normalize("NFC", " ".join(unidad.split())).strip(_EXTREMOS)
+    plana = normalizar_texto(unidad)
+    simbolo = 0 < len(u) <= 2 or (len(u) == 3 and u[1:] != u[1:].lower())
+    return u if simbolo and plana not in _SIMBOLOS_SIN_CAJA else plana
 
 
 _FECHA_NUMERICA = re.compile(r"^(-?)(\d+)((?:-\d{2}){0,2})$")
