@@ -63,6 +63,7 @@ from .errores import AislamientoBoveda, ConfiguracionInvalida, MotorNoDisponible
 from .fragmentacion import fragmentar
 from .politica import PoliticaSalida, mas_restrictiva
 from .proveedores import construir_proveedores
+from .recursos import carga_pesada
 from .simulacion import GenerativoSimulado
 from . import fases as fases_mod
 from . import vigilancia as vigilancia_mod
@@ -122,20 +123,24 @@ CARACTERES_POR_TOKEN = 3.0
 
 
 # ------------------------------------------------------------------ motor
-def cargar_motor(especificacion: str = MOTOR_POR_DEFECTO, **opciones: Any) -> KnowledgeEngine:
-    """`modulo:objeto`. Si el objeto es invocable y no es ya un motor, se invoca con `opciones`."""
+def cargar_motor(especificacion: str = MOTOR_POR_DEFECTO, *, familia: str = "stanza", **opciones: Any) -> KnowledgeEngine:
+    """`modulo:objeto`. Si el objeto es invocable y no es ya un motor, se invoca con `opciones`.
+
+    La importación y la construcción del motor (que carga Stanza) pasan por `recursos.carga_pesada`. `familia`:
+    "stanza" salvo en la fase LLM ("llm"), que trabaja con el análisis guardado y nunca carga Stanza."""
     src = os.environ.get("S9K_ENGINE_SRC")
     if src and src not in sys.path:
         sys.path.insert(0, src)
     modulo, _, nombre = especificacion.partition(":")
-    try:
-        mod = importlib.import_module(modulo)
-    except ImportError as exc:
-        raise MotorNoDisponible(f"motor de A no instalado ({modulo}): no hay sustituto") from exc
-    obj = getattr(mod, nombre or "crear_motor", None)
-    if obj is None:
-        raise MotorNoDisponible(f"{modulo} no expone {nombre!r}")
-    motor = obj if hasattr(obj, "process") and not isinstance(obj, type) else obj(**opciones)
+    with carga_pesada(familia, f"motor {especificacion}"):
+        try:
+            mod = importlib.import_module(modulo)
+        except ImportError as exc:
+            raise MotorNoDisponible(f"motor de A no instalado ({modulo}): no hay sustituto") from exc
+        obj = getattr(mod, nombre or "crear_motor", None)
+        if obj is None:
+            raise MotorNoDisponible(f"{modulo} no expone {nombre!r}")
+        motor = obj if hasattr(obj, "process") and not isinstance(obj, type) else obj(**opciones)
     if not hasattr(motor, "process"):
         raise MotorNoDisponible(f"{especificacion} no produce un KnowledgeEngine")
     return motor
@@ -760,8 +765,7 @@ def _fase_analisis(a: argparse.Namespace, salida: Path, grupos: list[list[Source
     opciones: dict[str, Any] = {"hilos": a.hilos} if a.hilos else {}
     if ventana:
         opciones["max_caracteres_ventana"] = ventana
-    vigilancia_mod.esperar_guarda()      # guarda externa de IA justo antes de poder cargar Stanza
-    motor = cargar_motor(a.motor, **opciones)
+    motor = cargar_motor(a.motor, **opciones)     # guarda, reserva y parada: recursos.carga_pesada
     if not hasattr(motor, "analizar"):
         raise MotorNoDisponible(f"{a.motor} no ofrece analizar(): no hay fase 1 separada")
     almacen = fases_mod.Almacen(a.almacen)
@@ -898,7 +902,7 @@ def _main(argv: list[str] | None = None) -> int:
     opciones = {"hilos": a.hilos} if a.hilos else {}
     if ventana_reserva:   # la reserva del coordinador fija la ventana lingüística (pico dentro de la reserva)
         opciones["max_caracteres_ventana"] = ventana_reserva
-    motor = cargar_motor(a.motor, **opciones)
+    motor = cargar_motor(a.motor, familia="llm" if a.fase == "llm" else "stanza", **opciones)
     obs.instrumentar(motor)
     lookup = BusquedaCandidatos(provs.embeddings, filtrar_privacidad=provs.externos_activos)
     fases = [todos] if a.un_lote else chunks_por_doc

@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 from .paginas_pdf import PAGINA_ENTERA, Caja
+from .recursos import carga_pesada
 
 # ------------------------------------------------------------- diagnósticos
 OCR_SIN_TEXTO = "OCR_NO_TEXT_DETECTED"          # se leyó y no hay texto
@@ -288,7 +289,8 @@ class MotorOcr:
                 "--psm", str(psm or self.config.psm)]
         if dpi:
             argv += ["--dpi", str(dpi)]
-        return _ejecutar(argv + ["tsv"], plazo_s=self.config.plazo_pagina_s).stdout.decode("utf-8", "replace")
+        with carga_pesada("ocr", "OCR con Tesseract", vigente=True):
+            return _ejecutar(argv + ["tsv"], plazo_s=self.config.plazo_pagina_s).stdout.decode("utf-8", "replace")
 
     def leer_imagen(self, imagen: Path) -> list[PaginaOcr]:
         """Imagen con texto (PNG/JPG/TIFF; un TIFF multipágina da una página por fotograma)."""
@@ -357,7 +359,8 @@ class MotorOcr:
                     # La caja de lo que se dibuja de verdad (redondeo a píxeles).
                     reg = Caja(x / ancho_px, y / alto_px, w / ancho_px, h / alto_px)
                 try:
-                    _ejecutar(argv + [str(pdf), str(raiz)], plazo_s=self.config.plazo_pagina_s)
+                    with carga_pesada("ocr", "rasterizado con pdftoppm", vigente=True):
+                        _ejecutar(argv + [str(pdf), str(raiz)], plazo_s=self.config.plazo_pagina_s)
                 except subprocess.TimeoutExpired:
                     return _con(resultado, OCR_TIEMPO_AGOTADO, t0)
                 except (subprocess.CalledProcessError, OSError):

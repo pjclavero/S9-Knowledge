@@ -10,6 +10,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _proceso_con_reserva_de_pruebas(monkeypatch):
+    """La suite corre como un proceso con la reserva `evaluacion` (cubre todas las familias de carga pesada, sin
+    pesos reales). Las pruebas de `carga_pesada` la quitan para ejercitar el coordinador. Cada prueba empieza sin
+    parada ni pausas acumuladas."""
+    from s9k_integracion import recursos
+    monkeypatch.setenv("S9K_RESERVA_TIPO", "evaluacion")
+    monkeypatch.setenv("S9K_RESERVA_TICKET", "0")
+    recursos.reiniciar_proceso()
+    recursos.usar_coordinador(None)
+    yield
+    recursos.reiniciar_proceso()
+    recursos.usar_coordinador(None)
+
+
 class ServidorOllamaSimulado:
     """Servidor HTTP local que responde lo que la prueba le programa."""
 
