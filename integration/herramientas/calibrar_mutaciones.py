@@ -32,6 +32,7 @@ T_NEG = "tests/test_negativos_gold.py"
 T_EMB = "tests/test_embeddings_busqueda.py"
 T_GUA = "tests/test_guarda.py"
 T_CU = "tests/test_carga_unica.py"
+T_EXT = "tests/test_externos_coste.py"
 NEG = "../herramientas/negativos_gold.py"
 
 # La regla «sin caída automática a externos» vive en ProveedorTrazado (P4); el
@@ -341,6 +342,15 @@ MUTACIONES = [
      "        resto = max(2.0, espaciado_min_s - (time.monotonic() - t0))", T_FAS),
     ("E8", "por defecto, sin intervalo entre consultas", "fases.py", "intervalo_guarda_s: float = 0.0",
      "intervalo_guarda_s: float = 10.0", T_FAS),
+    ("L1", "el tope de coste rechaza antes de enviar", "externos.py",
+     "            if self.gastado_eur + estimado > self.tope_eur:", "            if False:", T_EXT),
+    ("L2", "se cobra el coste real", "externos.py", "            self.gastado_eur += real", "            self.gastado_eur += 0.0", T_EXT),
+    ("L3", "el gasto se conserva entre ejecuciones", "externos.py",
+     "        if self.libro is not None and self.libro.exists():", "        if False:", T_EXT),
+    ("L4", "un externo sin límite de coste no se usa", "proveedores.py",
+     "            if not c.local:      # un externo sin límite", "            if False:      # un externo sin límite", T_EXT),
+    ("L5", "la generación externa reserva antes de enviar", "externos.py",
+     "        estimado = (self.coste.reservar(", "        estimado = (0.0 if True else self.coste.reservar(", T_EXT),
     ("D1", "se puede lanzar una sola fase", "fases.py",
      "        if solo_fase is not None and FASES[solo_fase] != fase:", "        if False:", T_FAS),
     ("D2", "D2 puede no descargar el modelo", "fases.py",

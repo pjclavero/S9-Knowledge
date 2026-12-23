@@ -26,11 +26,14 @@ Cambios respecto a la V3:
 from __future__ import annotations
 
 import json
+import math
 import socket
+import threading
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
@@ -48,6 +51,7 @@ from s9k_contrato.proveedores import (
 from .credenciales import ResolutorCredenciales
 from .errores import (
     ConfiguracionInvalida,
+    CosteAgotado,
     CredencialNoDisponible,
     EnvioNoPermitido,
     ErrorIntegracion,
@@ -74,6 +78,75 @@ def validar_url_base(crudo: str) -> str:
     return t
 
 
+#: Parámetros de `ProviderConfig.params` que declaran el límite de coste de un externo (obligatorios).
+PARAMS_COSTE = ("coste_max_eur", "precio_entrada_eur_mtok", "precio_salida_eur_mtok")
+
+
+@dataclass
+class LimiteCoste:
+    """Tope de gasto de un proveedor externo. Antes de enviar se reserva una estimación pesimista
+    (entrada por caracteres, salida = `max_tokens`); si no cabe en lo que queda, no se envía. Después se
+    cobra lo que declara el servicio (`usage`) o, sin ese dato, la estimación. Con `libro`, el gasto se
+    conserva entre ejecuciones (el tope no se reinicia)."""
+
+    tope_eur: float
+    precio_entrada_eur_mtok: float
+    precio_salida_eur_mtok: float
+    libro: Path | None = None
+    caracteres_por_token: float = 3.0
+    gastado_eur: float = 0.0
+    llamadas: int = 0
+    rechazadas: int = 0
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def __post_init__(self) -> None:
+        if min(self.tope_eur, self.precio_entrada_eur_mtok, self.precio_salida_eur_mtok) < 0:
+            raise ConfiguracionInvalida("el límite de coste y los precios no pueden ser negativos")
+        if self.libro is not None and self.libro.exists():
+            self.gastado_eur = float(json.loads(self.libro.read_text(encoding="utf-8"))["gastado_eur"])
+
+    def _coste(self, entrada_tokens: float, salida_tokens: float) -> float:
+        return (entrada_tokens * self.precio_entrada_eur_mtok + salida_tokens * self.precio_salida_eur_mtok) / 1e6
+
+    def reservar(self, caracteres: int, max_salida_tokens: int) -> float:
+        with self._lock:
+            estimado = self._coste(math.ceil(caracteres / self.caracteres_por_token), max_salida_tokens)
+            if self.gastado_eur + estimado > self.tope_eur:
+                self.rechazadas += 1
+                raise CosteAgotado(f"tope de coste del proveedor: gastado {self.gastado_eur:.4f} de "
+                                   f"{self.tope_eur:.4f} EUR; la petición podría costar {estimado:.4f} EUR")
+            return estimado
+
+    def cargar(self, entrada_tokens: int, salida_tokens: int, estimado: float) -> float:
+        with self._lock:
+            real = self._coste(entrada_tokens, salida_tokens) if (entrada_tokens or salida_tokens) else estimado
+            self.gastado_eur += real
+            self.llamadas += 1
+            if self.libro is not None:
+                tmp = self.libro.with_suffix(".tmp")
+                tmp.write_text(json.dumps({"tope_eur": self.tope_eur, "gastado_eur": round(self.gastado_eur, 6)}),
+                               encoding="utf-8")
+                tmp.replace(self.libro)
+            return real
+
+    def estado(self) -> dict[str, Any]:
+        return {"tope_eur": self.tope_eur, "gastado_eur": round(self.gastado_eur, 6), "llamadas": self.llamadas,
+                "rechazadas": self.rechazadas}
+
+
+def limite_desde_proveedor(cfg: ProviderConfig, libros: Path | None = None) -> LimiteCoste:
+    """El límite de coste declarado en `params`; sin él, un externo no se puede usar (falla cerrado)."""
+    faltan = [k for k in PARAMS_COSTE if k not in cfg.params]
+    if faltan:
+        raise ConfiguracionInvalida(f"{cfg.provider_id}: proveedor externo sin límite de coste declarado "
+                                    f"(faltan {', '.join(faltan)})")
+    try:
+        valores = [float(cfg.params[k]) for k in PARAMS_COSTE]
+    except (TypeError, ValueError):
+        raise ConfiguracionInvalida(f"{cfg.provider_id}: límite de coste no numérico") from None
+    return LimiteCoste(*valores, libro=(libros / f"coste-{cfg.provider_id}.json") if libros is not None else None)
+
+
 def _error_http(codigo: int) -> str:
     if codigo in (401, 403):
         return f"autenticacion_rechazada (HTTP {codigo})"
@@ -95,6 +168,8 @@ class _ClienteCompatible:
     timeout_s: float = 180.0
     abrir: Callable[..., Any] = field(default=abrir_seguro, repr=False)
     max_respuesta_bytes: int = MAX_RESPUESTA_BYTES
+    #: Tope de gasto (obligatorio para externos al construir el conjunto de proveedores).
+    coste: LimiteCoste | None = None
     ultimo_error: str | None = field(default=None, init=False)
     plazo_maximo_s: float | None = field(default=None, init=False)
 
@@ -169,16 +244,22 @@ class OpenAICompatibleGenerativo(_ClienteCompatible):
                                   "max_tokens": request.max_tokens, "stream": False}
         if request.json_schema is not None:
             cuerpo["response_format"] = {"type": "json_object"}
+        estimado = (self.coste.reservar(len(request.prompt) + len(request.system or ""), request.max_tokens)
+                    if self.coste is not None else 0.0)
         t0 = time.monotonic()
         try:
             datos = self._post("/chat/completions", cuerpo)
         except ErrorIntegracion as exc:
             if isinstance(exc, (CredencialNoDisponible, SecretoEnCarga)):
                 raise   # bloqueo de seguridad: explícito, nunca un resultado más
+            if self.coste is not None and not isinstance(exc, ProveedorNoDisponible):
+                self.coste.cargar(0, 0, estimado)     # pudo consumir (p. ej. tiempo agotado): se cobra lo estimado
             return self._fallo(f"{exc.codigo}: {exc}", usage=Usage(calls=1, failures=1,
                                                                    inference_seconds=time.monotonic() - t0))
         dur = time.monotonic() - t0
         u = datos.get("usage") or {}
+        if self.coste is not None:
+            self.coste.cargar(int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0), estimado)
         usage = Usage(calls=1, prompt_tokens=int(u.get("prompt_tokens") or 0),
                       completion_tokens=int(u.get("completion_tokens") or 0), inference_seconds=dur)
         modelo = datos.get("model") or self.proveedor.model
@@ -217,8 +298,11 @@ class OpenAICompatibleEmbeddings(_ClienteCompatible):
         cuerpo: dict[str, Any] = {"model": self.proveedor.model, "input": list(texts), "encoding_format": "float"}
         if self.proveedor.params.get("input_type"):
             cuerpo["input_type"] = self.proveedor.params["input_type"]
+        estimado = self.coste.reservar(sum(len(t) for t in texts), 0) if self.coste is not None else 0.0
         t0 = time.monotonic()
         datos = self._post("/embeddings", cuerpo)
+        if self.coste is not None:
+            self.coste.cargar(int((datos.get("usage") or {}).get("prompt_tokens") or 0), 0, estimado)
         filas = datos.get("data")
         if not isinstance(filas, list) or len(filas) != len(texts):
             raise ErrorIntegracion("respuesta de embeddings sin un vector por texto", codigo="respuesta_invalida")

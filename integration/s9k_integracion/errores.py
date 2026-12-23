@@ -93,6 +93,12 @@ class OrigenNoDisponible(ErrorIntegracion):
     codigo = "origen_no_disponible"
 
 
+class CosteAgotado(ErrorIntegracion):
+    """La petición superaría el tope de gasto declarado para el proveedor externo: no se envía."""
+
+    codigo = "coste_agotado"
+
+
 class ParadaFinal(BaseException):
     """Modo de carga única: parada definitiva sin reintentos (lo completado queda guardado).
 
