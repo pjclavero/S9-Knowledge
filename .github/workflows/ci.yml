@@ -109,6 +109,8 @@ jobs:
         image: neo4j:5.26.34
         env:
           NEO4J_AUTH: none
+          # Cada prueba llena y vacía la base: con el valor de fábrica (10 s) el servidor da por viejos sus planes y los rehace.
+          NEO4J_dbms_cypher_min__replan__interval: "1h"
         ports:
           - 7687:7687
         options: >-
@@ -148,7 +150,7 @@ jobs:
           for d in integration evaluation; do
             if [ -d "$d" ] && [ -n "$(find "$d" -name '*.py' -print -quit)" ]; then DIRS+=("$d"); fi
           done
-          for d in "${DIRS[@]}"; do python -m pytest "$d" -q -p no:cacheprovider --junitxml="$RUNNER_TEMP/$d.xml"; done
+          for d in "${DIRS[@]}"; do python -m pytest "$d" -q -p no:cacheprovider --durations=25 --junitxml="$RUNNER_TEMP/$d.xml"; done
       - name: Escritor con Neo4j real (ejecutadas y 0 omitidas)
         if: hashFiles('integration/tests/test_escritor*.py') != ''
         run: |
