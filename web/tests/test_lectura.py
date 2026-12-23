@@ -278,7 +278,7 @@ def test_no_se_mezclan_dos_revisiones():
             listar = tx.listar
 
             def intercalada(etiqueta):
-                if etiqueta == M.AFIRMACION and not veces:       # otra publicación termina a mitad de la carga
+                if etiqueta == M.EVENTO and not veces:       # otra publicación termina a mitad de la carga
                     veces.append(1)
                     corregir(w, "retractar", [clm("ana-puerto")])
                     tx.nodos.update(copy.deepcopy(w.almacen.nodos))
