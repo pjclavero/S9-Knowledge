@@ -1,13 +1,85 @@
-"""Dobles de prueba compartidos: sin red externa ni pesos de modelos."""
+"""Dobles de prueba compartidos: sin red externa ni pesos de modelos.
+
+Punto único que desactiva por defecto el OCR real y los modelos reales en `pytest integration`:
+
+- `ocr_real`: Tesseract y pdftoppm de verdad. Solo con `S9K_PRUEBAS_OCR_REAL=1`; si la variable está y faltan
+  las herramientas, la prueba FALLA (no se omite en silencio). Sin la marca, `tesseract` y `pdftoppm` del PATH
+  son sustitutos que fallan al instante, también en los procesos hijos: el OCR real no puede ejecutarse sin
+  querer (p. ej. por `ocr="auto"`).
+- `modelos_reales`: Stanza, E5, el motor de A o el servidor de modelos de verdad. Solo con
+  `S9K_PRUEBAS_MODELOS_REALES=1`. Sin la marca se retiran `S9K_E5_DIR`, `S9K_ENGINE_SRC` y `S9K_OLLAMA_URL` del
+  entorno heredado y no se pueden importar `stanza` ni `s9k_engine`.
+"""
 from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+
+VARIABLE_OCR_REAL = "S9K_PRUEBAS_OCR_REAL"
+VARIABLE_MODELOS_REALES = "S9K_PRUEBAS_MODELOS_REALES"
+_HERRAMIENTAS_OCR = ("tesseract", "pdftoppm")
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", f"ocr_real: usa Tesseract y pdftoppm reales (solo con {VARIABLE_OCR_REAL}=1)")
+    config.addinivalue_line("markers", "modelos_reales: carga Stanza, E5, el motor de A o un modelo "
+                                       f"(solo con {VARIABLE_MODELOS_REALES}=1)")
+
+
+def pytest_collection_modifyitems(config, items):
+    for item in items:
+        for marca, variable in (("ocr_real", VARIABLE_OCR_REAL), ("modelos_reales", VARIABLE_MODELOS_REALES)):
+            if item.get_closest_marker(marca) and os.environ.get(variable) != "1":
+                item.add_marker(pytest.mark.skip(reason=f"{marca} desactivado por defecto: define {variable}=1"))
+
+
+@pytest.fixture(scope="session")
+def _sustitutos_ocr(tmp_path_factory):
+    d = tmp_path_factory.mktemp("sin-ocr-real")
+    for nombre in _HERRAMIENTAS_OCR:
+        f = d / nombre
+        f.write_text(f"#!/bin/sh\necho 'OCR real desactivado en las pruebas: marca ocr_real y {VARIABLE_OCR_REAL}=1' >&2\n"
+                     "exit 97\n")
+        f.chmod(0o755)
+    return d
+
+
+@pytest.fixture(autouse=True)
+def _sin_ocr_ni_modelos_reales(request, monkeypatch, _sustitutos_ocr):
+    if request.node.get_closest_marker("ocr_real"):
+        faltan = [h for h in _HERRAMIENTAS_OCR if not shutil.which(h)]
+        if faltan:
+            pytest.fail(f"{VARIABLE_OCR_REAL}=1 pero faltan {faltan}: instala tesseract-ocr y poppler-utils")
+    else:
+        monkeypatch.setenv("PATH", f"{_sustitutos_ocr}{os.pathsep}{os.environ.get('PATH', '')}")
+    if not request.node.get_closest_marker("modelos_reales"):
+        for v in ("S9K_E5_DIR", "S9K_ENGINE_SRC", "S9K_OLLAMA_URL"):
+            monkeypatch.delenv(v, raising=False)
+        for m in ("stanza", "s9k_engine"):
+            monkeypatch.setitem(sys.modules, m, None)
+
+
+@pytest.fixture(autouse=True)
+def _proceso_con_reserva_de_pruebas(monkeypatch):
+    """La suite corre como un proceso con la reserva `evaluacion` (cubre todas las familias de carga pesada, sin
+    pesos reales). Las pruebas de `carga_pesada` la quitan para ejercitar el coordinador. Cada prueba empieza sin
+    parada ni pausas acumuladas."""
+    from s9k_integracion import recursos
+    monkeypatch.setenv("S9K_RESERVA_TIPO", "evaluacion")
+    monkeypatch.setenv("S9K_RESERVA_TICKET", "0")
+    recursos.reiniciar_proceso()
+    recursos.usar_coordinador(None)
+    yield
+    recursos.reiniciar_proceso()
+    recursos.usar_coordinador(None)
 
 
 class ServidorOllamaSimulado:
@@ -16,12 +88,23 @@ class ServidorOllamaSimulado:
     def __init__(self) -> None:
         self.respuestas: list[tuple[int, dict | bytes, float, dict]] = []
         self.peticiones: list[dict] = []
+        #: Respuesta de `GET /api/ps` (modelos residentes) y número de consultas recibidas.
+        self.ps: dict = {"models": []}
+        self.consultas_ps = 0
         self.cabeceras: list[dict] = []
         padre = self
 
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a):  # silencio
                 pass
+
+            def do_GET(self):
+                padre.consultas_ps += 1
+                datos = json.dumps(padre.ps).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(datos)))
+                self.end_headers()
+                self.wfile.write(datos)
 
             def do_POST(self):
                 n = int(self.headers.get("Content-Length", 0))

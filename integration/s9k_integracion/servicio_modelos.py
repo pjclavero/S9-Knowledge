@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from .recursos import Coordinador
+from .recursos import Coordinador, reserva_del_proceso
 
 #: Fábrica: devuelve los modelos cargados y las operaciones que sabe atender con ellos.
 Fabrica = Callable[[], tuple[Any, dict[str, Callable[[Any, dict], Any]]]]
@@ -72,7 +72,8 @@ class ServicioModelos:
         # cola es compartido (grupo) por el worker y las evaluaciones de los equipos.
         self.direccion.parent.mkdir(mode=0o700, exist_ok=True)
         os.chmod(self.direccion.parent, 0o700)
-        with self.coordinador.reservar(self.tipo, etiqueta="proceso de modelos") as ticket:
+        with self.coordinador.reservar(self.tipo, etiqueta="proceso de modelos") as ticket, \
+                reserva_del_proceso(self.tipo):
             if self.direccion.exists():
                 self.direccion.unlink()
             srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -158,11 +159,14 @@ def fabrica_producto(cargar_proveedores: Callable[[], Any], motor: str = "s9k_en
                                 providers=modelos["provs"], lookup=modelos["lookup"],
                                 settings=EngineSettings(max_context_tokens=NUM_CTX,
                                                         max_output_tokens=p.get("max_salida_tokens", 2048)))
-            res = ejecutar(modelos["motor"], chunks, ctx)
+            # Contexto de lotes anteriores (documento partido, reanudación): se valida con él.
+            previos = {c.chunk_id: c for c in (SourceChunk.model_validate(x) for x in p.get("contexto_previo", []))}
+            res = ejecutar(modelos["motor"], chunks, ctx, contexto_previo=previos)
             cands, priv = candidatos_de_lote(res.batch, {c.chunk_id: c for c in chunks}, True)
             modelos["lookup"].registrar(p["boveda"], cands, priv)
             return {"batch": res.batch.model_dump(mode="json"), "contabilidad": res.contabilidad,
-                    "violaciones": [v.model_dump(mode="json") for v in res.violaciones], "segundos": res.segundos}
+                    "violaciones": [v.model_dump(mode="json") for v in res.violaciones],
+                    "pendientes_escritor": res.pendientes_json(), "segundos": res.segundos}
 
         return m, {"procesar": procesar}
     return fabrica

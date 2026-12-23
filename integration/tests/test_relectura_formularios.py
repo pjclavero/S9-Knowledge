@@ -1,0 +1,116 @@
+"""Formularios escaneados y relectura a mayor resolución, con un motor OCR doble (sin Tesseract) sobre PDF
+pequeños generados (una imagen XObject de 8×8 píxeles a página completa: página escaneada)."""
+from __future__ import annotations
+
+from s9k_integracion.documentos import leer_pdf
+from s9k_integracion.estructura import casillas_y_campos, normalizar_casillas
+from s9k_integracion.ocr import ConfigOcr, LineaOcr, PaginaOcr, TopesRelectura
+from s9k_integracion.paginas_pdf import Caja
+
+from test_ocr import _pdf
+
+ESCANEADA = {"imagen": (0, 0, 612, 792), "pixeles": (8, 8, bytes(range(0, 256, 4)))}
+ARRIBA, ABAJO = Caja(0.1, 0.1, 0.8, 0.05), Caja(0.1, 0.5, 0.8, 0.05)
+
+
+def _l(texto, conf, caja=ARRIBA, region=0):
+    return LineaOcr(texto, conf, caja, len(texto.split()), (region, 1, 1))
+
+
+class MotorRelectura:
+    """Doble: a la resolución normal lee `normal`; con `dpi` pedido (relectura) lee `relectura`. Registra las
+    llamadas (página, regiones, dpi)."""
+
+    version = "doble-relectura"
+
+    def __init__(self, normal, relectura, dpi_normal=300):
+        self.config = ConfigOcr(procesos=1)
+        self.normal, self.relectura, self.dpi_normal = normal, relectura, dpi_normal
+        self.llamadas = []
+        self.descripcion = {"motor": "doble", "version": self.version, "idiomas": ["spa"]}
+
+    def leer_pagina_pdf(self, pdf, pagina, regiones, ancho_pt, alto_pt, *, confianza_minima=0.0, dpi=None,
+                        plazo_s=None):
+        self.llamadas.append((pagina, tuple(regiones), dpi))
+        if dpi is None:
+            return PaginaOcr(pagina, list(self.normal), None, 0.01, 2550, 3300, self.dpi_normal)
+        return PaginaOcr(pagina, list(self.relectura), None, 0.02, 3400, 4400, dpi)
+
+    def cajas_nativas(self, pdf, pagina):
+        return []
+
+
+def test_relee_a_mas_resolucion_y_se_queda_con_la_mejor_lectura_sin_mezclar():
+    motor = MotorRelectura([_l("Rodnigo de Vivar parti0", 0.70), _l("hacia el destierr0", 0.72, ABAJO)],
+                           [_l("Rodrigo de Vivar partió", 0.93), _l("hacia el destierro", 0.91, ABAJO)])
+    doc = leer_pdf(_pdf([ESCANEADA]), nombre="e.pdf", ocr=motor)
+    fila = doc.informe_paginas[1]
+    assert [ll[2] for ll in motor.llamadas] == [None, 400]
+    assert fila["relectura"]["dpi_relectura"] == 400 and fila["relectura"]["zonas"][0]["elegida"] == "relectura"
+    assert "Rodrigo de Vivar partió" in doc.texto and "destierro" in doc.texto
+    assert "Rodnigo" not in doc.texto and "destierr0" not in doc.texto       # nada de la lectura descartada
+    assert fila["dpi"] == 400 and fila["calidad_ocr"]["decision"] == "aceptar"
+    tramos = [t for t in doc.tramos if t.ocr]
+    lineas_ocr = [t for t in tramos if t.region]
+    assert lineas_ocr and {t.pagina for t in lineas_ocr} == {1} and all(t.caja is not None for t in lineas_ocr)
+    # Una relectura que pierde texto no gana, aunque su confianza sea mayor: se conserva la original entera.
+    motor = MotorRelectura([_l("Rodnigo de Vivar parti0", 0.70), _l("hacia el destierr0", 0.72, ABAJO)],
+                           [_l("Rodrigo", 0.99)])
+    doc = leer_pdf(_pdf([ESCANEADA]), nombre="e.pdf", ocr=motor)
+    assert doc.informe_paginas[1]["relectura"]["zonas"][0]["elegida"] == "original"
+    assert "Rodnigo de Vivar parti0" in doc.texto and "destierr0" in doc.texto
+    assert doc.informe_paginas[1]["dpi"] == 300
+
+
+def test_relee_solo_la_zona_mala_de_una_pagina_mixta():
+    from s9k_integracion import ocr
+
+    t = ocr.TrabajoPagina(1, (ARRIBA, ABAJO), 612.0, 792.0)
+    previa = PaginaOcr(1, [_l("lamina buena y legible", 0.95, ARRIBA, 0), _l("lamina mala", 0.70, ABAJO, 1)],
+                       None, 0.1, None, None, 300)
+    motor = MotorRelectura([], [_l("lámina mala releída", 0.94, ABAJO, 0)])
+    paginas, informe = ocr.releer_mayor_resolucion(motor, "x.pdf", [t], {1: previa}, TopesRelectura())
+    assert motor.llamadas == [(1, (ABAJO,), 400)]                            # solo la zona mala
+    assert [(x.texto, x.parrafo[0], x.lectura) for x in paginas[1].lineas] == [
+        ("lamina buena y legible", 0, "ocr@300ppp"), ("lámina mala releída", 1, "relectura@400ppp")]
+    assert informe[1]["zonas_releidas"] == [1] and paginas[1].dpi == 300     # página con dos lecturas por zona
+
+
+def test_topes_de_resolucion_paginas_y_tiempo():
+    from s9k_integracion import ocr
+
+    topes = TopesRelectura()
+    assert topes.dpi_para(612, 792) == 400                                   # carta: 3400×4400 px
+    assert topes.dpi_para(612 * 3, 792 * 3) < 300                            # lado demasiado largo: se recorta
+    assert topes.dpi_para(1440, 1440) == 273                                 # 20×20 pulgadas: manda el tope de píxeles
+    mala = PaginaOcr(1, [_l("poco legible aqui", 0.70)], None, 0.1, None, None, 300)
+    t = ocr.TrabajoPagina(1, (Caja(0, 0, 1, 1),), 612 * 3, 792 * 3)
+    motor = MotorRelectura([], [_l("x", 0.99)])
+    _, inf = ocr.releer_mayor_resolucion(motor, "x.pdf", [t], {1: mala}, topes)
+    assert inf[1]["omitida"] == "tope_de_resolucion" and motor.llamadas == []
+    t1 = ocr.TrabajoPagina(1, (Caja(0, 0, 1, 1),), 612.0, 792.0)
+    t2 = ocr.TrabajoPagina(2, (Caja(0, 0, 1, 1),), 612.0, 792.0)
+    previas = {1: mala, 2: PaginaOcr(2, [_l("poco legible", 0.70)], None, 0.1, None, None, 300)}
+    _, inf = ocr.releer_mayor_resolucion(motor, "x.pdf", [t1, t2], previas, TopesRelectura(paginas_max=1))
+    assert "omitida" not in inf[1] and inf[2]["omitida"] == "tope_de_paginas"
+    motor.llamadas.clear()
+    _, inf = ocr.releer_mayor_resolucion(motor, "x.pdf", [t1], previas, TopesRelectura(plazo_total_s=0))
+    assert inf[1]["omitida"] == "tope_de_tiempo_total" and motor.llamadas == []
+
+
+def test_casillas_y_campos_de_un_formulario_escaneado():
+    assert normalizar_casillas("☒ Casado ☐ Soltero [x] Hijos [ ] Otro") == (
+        "[X] Casado [ ] Soltero [X] Hijos [ ] Otro", [True, False, True, False])
+    motor = MotorRelectura([_l("Nombre: Rodrigo Díaz", 0.95), _l("Fecha: ________", 0.92, ABAJO),
+                            _l("☒ Casado ☐ Soltero", 0.90, Caja(0.1, 0.7, 0.8, 0.05)),
+                            _l("A las 10:30 partió", 0.95, Caja(0.1, 0.8, 0.8, 0.05))], [])
+    doc = leer_pdf(_pdf([ESCANEADA]), nombre="f.pdf", ocr=motor)
+    assert "[X] Casado [ ] Soltero" in doc.texto and "☒" not in doc.texto
+    campos = doc.informe_paginas[1]["campos_ocr"]
+    resumen = [(c["tipo"], c["etiqueta"], c.get("valor"), c.get("marcada")) for c in campos]
+    assert resumen == [("campo", "Nombre", "Rodrigo Díaz", None), ("campo", "Fecha", None, None),
+                       ("casilla", "Casado Soltero", None, True), ("casilla", "Casado Soltero", None, False)]
+    assert all(c["pagina"] == 1 and c["caja"] and c["confianza"] and c["procedencia"] for c in campos)
+    lineas, campos = casillas_y_campos([LineaOcr("☑ Acepto", 0.9, ARRIBA, 2, (0, 1, 1), "relectura@400ppp")], 3)
+    assert lineas[0].texto == "[X] Acepto" and campos[0]["procedencia"] == "relectura@400ppp"
+    assert campos[0]["pagina"] == 3

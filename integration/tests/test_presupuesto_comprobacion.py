@@ -93,7 +93,8 @@ def test_comprobacion_real_corta_por_presupuesto_y_deja_trabajo_continuable(olla
     assert est["tokens_entrada_estimados"] > 0 and est["prellenado_estimado_s"] > est["restante_s"] == 0.5
     assert len(ollama.peticiones) == 2
     cuerpo = ollama.peticiones[0]["cuerpo"]
-    assert cuerpo["options"]["num_ctx"] == 8192 and cuerpo["keep_alive"] == "2h"
+    assert cuerpo["options"]["num_ctx"] == 8192 and cuerpo["keep_alive"] == "5m"     # sin guarda: recortado
+    assert resumen["recursos_ia"] == {"decision": "sin_guarda", "keep_alive_pedido": "30m", "keep_alive_efectivo": "5m"}
     t = resumen["tiempos"]
     assert t["stanza_carga_s"] >= 0.04 and t["stanza_analisis_s"] >= 0.015
     assert t["stanza_s"] == pytest.approx(t["stanza_carga_s"] + t["stanza_analisis_s"], abs=0.002)
@@ -116,3 +117,25 @@ def test_comprobacion_simulada_sin_red_y_resultados_fuera_del_repo(tmp_path, mon
         comprobacion._main(base + ["--resultados", str(comprobacion.RAIZ_REPO / "resultados-b5")])
     with pytest.raises(ConfiguracionInvalida):       # modo real sin presupuesto
         comprobacion._main(["--boveda", "boveda-a", *_docs(tmp_path), "--resultados", str(tmp_path / "r2")])
+
+
+def test_los_pendientes_del_escritor_viajan_con_el_lote_y_salen_en_el_informe(tmp_path, monkeypatch):
+    """Ningún pendiente del escritor se pierde: se guarda junto al lote, en su fase y en el recuento."""
+    from s9k_contrato.validacion import PendienteEscritor
+    monkeypatch.delenv("S9K_OLLAMA_URL", raising=False)
+    monkeypatch.delenv("S9K_E5_DIR", raising=False)
+    falso = PendienteEscritor(code="EQUIVALENCIA_NO_COMPROBABLE", path="entities[0]", elemento="ent:boveda-a:x",
+                              motivo_es="nivel publicado desconocido")
+    monkeypatch.setattr(comprobacion, "pendientes_del_escritor", lambda batch, chunks: [falso])
+    res = tmp_path / "r"
+    assert comprobacion._main(["--boveda", "boveda-a", *_docs(tmp_path), "--simulado", "--motor",
+                               "motor_doble_b5:crear_motor", "--resultados", str(res)]) == 0
+    resumen = json.loads((res / "resumen.json").read_text())
+    n = len(resumen["fases"])
+    assert n >= 1 and resumen["pendientes_escritor"] == {
+        "total": n, "por_codigo": {"EQUIVALENCIA_NO_COMPROBABLE": n}, "elementos": ["ent:boveda-a:x"]}
+    for f in range(1, n + 1):
+        junto = json.loads((res / f"lote_fase{f}.pendientes_escritor.json").read_text())
+        assert junto["pendientes"] == [falso.model_dump(mode="json")]
+        assert junto["batch_id"] == json.loads((res / f"lote_fase{f}.json").read_text())["batch_id"]
+        assert resumen["fases"][f - 1]["pendientes_escritor"] == [falso.model_dump(mode="json")]

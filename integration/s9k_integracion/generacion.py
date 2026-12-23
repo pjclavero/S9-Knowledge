@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import socket
 import sys
 import threading
@@ -47,9 +48,21 @@ from s9k_contrato.proveedores import (
     puede_enviar,
 )
 
-from .errores import EntradaDemasiadoLarga, EnvioNoPermitido, ErrorIntegracion, ProveedorNoDisponible
+from .errores import EntradaDemasiadoLarga, EnvioNoPermitido, ErrorIntegracion, ParadaFinal, ProveedorNoDisponible
 from .http_seguro import abrir_seguro, leer_acotado
-from .vigilancia import PAUSA_S, esperar_guarda
+from .recursos import RecursosInsuficientes, carga_pesada, parada_definitiva
+from .vigilancia import PAUSA_S
+
+#: Modo de carga única (`S9K_CARGA_UNICA=1`): el modelo lo carga otro; este proceso no puede provocar una carga.
+VARIABLE_CARGA_UNICA = "S9K_CARGA_UNICA"
+
+
+class ErrorServidor(ProveedorNoDisponible):
+    """Ollama respondió 5xx."""
+
+
+def carga_unica() -> bool:
+    return os.environ.get(VARIABLE_CARGA_UNICA) == "1"
 
 
 class SinConexion(ProveedorNoDisponible):
@@ -161,23 +174,55 @@ class OllamaGenerativo:
 
         sem = semaforo_de(self.conexion.base_url, self.conexion.concurrencia)
         t_cola = time.monotonic()
+        unica = carga_unica()
         with sem:
             while True:
-                esperar_guarda()      # guarda externa de IA: denegada = pausa antes de pedir (S9K_IA_GUARDA_CMD)
                 espera = time.monotonic() - t_cola
                 try:
-                    datos = self._post("/api/chat", cuerpo)
-                except SinConexion as exc:
+                    # Punto único de carga pesada (`recursos.carga_pesada`): parada definitiva, exclusión con
+                    # Stanza, guarda externa (pausa acotada a 20 min) y reserva. En carga única, además, el modelo
+                    # debe seguir residente antes de cada petición y tras cada pausa.
+                    with carga_pesada("llm", f"petición generativa a {self.conexion.model}",
+                                      intervalo_s=self.pausa_sin_conexion_s, dormir=lambda s: time.sleep(s),
+                                      tras_pausa=self._exigir_residencia if unica else None):
+                        if unica:
+                            self._exigir_residencia()
+                        espera = time.monotonic() - t_cola
+                        datos = self._post("/api/chat", cuerpo)
+                except (SinConexion, ErrorServidor) as exc:
+                    if unica:     # conexión, 5xx o respuesta cortada: parada final, nunca otra carga
+                        raise parada_definitiva(f"{type(exc).__name__}: {exc}") from exc
+                    if isinstance(exc, ErrorServidor):
+                        return self._fallo(f"{exc.codigo}: {exc}",
+                                           usage=Usage(calls=1, failures=1, queue_seconds=espera))
                     # Ollama parado o cortado a mitad (p. ej. por el vigilante del hipervisor): pausa sin perder
                     # nada; lo ya respondido está guardado y esta petición se repite, nunca cuenta como fallo.
                     print(f"ollama: sin conexión ({exc}); pausa {self.pausa_sin_conexion_s:.0f} s",
                           file=sys.stderr, flush=True)
                     time.sleep(self.pausa_sin_conexion_s)
                     continue
+                except RecursosInsuficientes:
+                    raise                 # sin coordinador no se pide nada: no es un fallo de la llamada
                 except ErrorIntegracion as exc:
                     return self._fallo(f"{exc.codigo}: {exc}", usage=Usage(calls=1, failures=1, queue_seconds=espera))
                 break
         return self._interpretar(datos, request, espera)
+
+    def _residencia(self) -> str | None:
+        from .recursos import Ollama, motivo_no_residente
+        try:
+            cargados = Ollama(self.conexion.base_url, con_guarda=False).cargados()
+        except Exception as exc:  # noqa: BLE001 - sin poder comprobarlo no se envía nada
+            return f"estado_de_ollama_desconocido: {type(exc).__name__}"
+        return motivo_no_residente(cargados, self.conexion.model, self.conexion.num_ctx)
+
+    def _exigir_residencia(self) -> None:
+        """Carga única: antes de cada petición y tras cada pausa de la guarda, el modelo debe seguir residente con el
+        mismo contexto y al menos 60 s de vida; si no, parada final sin enviar nada (nunca se provoca una carga).
+        Emergencia, ambigua persistente y denegación de más de 20 min las resuelve `recursos.guarda_acotada`."""
+        motivo = self._residencia()
+        if motivo:
+            raise ParadaFinal(motivo)
 
     def _post(self, ruta: str, cuerpo: dict[str, Any]) -> dict[str, Any]:
         req = urllib.request.Request(self.conexion.base_url + ruta,
@@ -192,6 +237,8 @@ class OllamaGenerativo:
                 crudo = leer_acotado(resp, self.conexion.max_respuesta_bytes, deadline=limite,
                                      que="respuesta de Ollama")
         except urllib.error.HTTPError as exc:
+            if exc.code >= 500:
+                raise ErrorServidor(f"Ollama HTTP {exc.code}") from exc
             raise ProveedorNoDisponible(f"Ollama HTTP {exc.code}") from exc
         except (socket.timeout, TimeoutError) as exc:
             raise ErrorIntegracion("tiempo agotado contra Ollama", codigo="plazo_agotado") from exc

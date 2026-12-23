@@ -12,8 +12,10 @@ conocimiento validado, errores, pérdidas entre etapas, tiempos, tokens y RSS.
 La observación envuelve objetos y funciones del motor en tiempo de ejecución
 para mirar sus entradas y salidas; no cambia lo que devuelven.
 
-Inferencia: Ollama local con `num_ctx=8192` y `keep_alive` largo siempre (otro
-contexto obliga a recargar el modelo). Presupuesto (`--presupuesto-s`)
+Inferencia: Ollama local con `num_ctx=8192` (otro contexto obliga a recargar el modelo) y
+`keep_alive` de 30 min, ampliable con `--keep-alive` o `S9K_KEEP_ALIVE`; sin guarda de recursos
+(`S9K_IA_GUARDA_CMD`) se recorta a 5 min, y con la guarda en rojo no se empieza (PR #335, sin un
+segundo módulo de guarda: se usa `vigilancia.consultar_guarda`). Presupuesto (`--presupuesto-s`)
 obligatorio en modo real: suma `prompt_eval_duration + eval_duration`, separa
 `load_duration` y, al agotarse, rechaza las llamadas siguientes sin enviarlas;
 el motor recibe el error, cierra el lote (fragmentos fallidos, nada sustentado
@@ -43,7 +45,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from importlib import metadata
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from s9k_contrato.comun import NivelVisibilidad, PrivacyClass, combinar_restrictivo, comparar_restriccion
 from s9k_contrato.conocimiento import BatchOutcome, KnowledgeBatch, es_publicable
@@ -52,15 +54,16 @@ from s9k_contrato.fuente import SourceChunk
 from s9k_contrato.ids import ambito_raiz, config_id, derive_id, sha256_de
 from s9k_contrato.motor import EngineContext, EngineSettings, EntityCandidate, KnowledgeEngine
 from s9k_contrato.proveedores import ProviderConfig
-from s9k_contrato.validacion import validar_lote
+from s9k_contrato.validacion import PendienteEscritor, pendientes_del_escritor, validar_lote
 
 from .busqueda import BusquedaCandidatos
-from .documentos import leer_fuente
+from .documentos import exigir_pdftotext, leer_fuente
 from .embeddings import ConfigEmbeddings
-from .errores import AislamientoBoveda, ConfiguracionInvalida, MotorNoDisponible
+from .errores import AislamientoBoveda, ConfiguracionInvalida, MotorNoDisponible, ParadaFinal, RecursosInsuficientes
 from .fragmentacion import fragmentar
 from .politica import PoliticaSalida, mas_restrictiva
 from .proveedores import construir_proveedores
+from .recursos import carga_pesada
 from .simulacion import GenerativoSimulado
 from . import fases as fases_mod
 from . import vigilancia as vigilancia_mod
@@ -68,7 +71,9 @@ from .trazas import RECHAZADA_POR_PRESUPUESTO, Presupuesto, RespuestasPersistent
 
 MOTOR_POR_DEFECTO = "s9k_engine:crear_motor"
 NUM_CTX = 8192
-KEEP_ALIVE = "2h"
+KEEP_ALIVE = "30m"
+#: Sin guarda de recursos no hay señal de margen: el modelo no se queda residente más de esto.
+KEEP_ALIVE_SIN_GUARDA = "5m"
 RAIZ_REPO = Path(__file__).resolve().parents[2]
 SALIDA_PRESUPUESTO_AGOTADO = 3
 #: Fase LLM sin el análisis de la fase 1 de algún grupo: se niega en vez de suplirlo con Stanza.
@@ -77,6 +82,8 @@ SALIDA_SIN_ANALISIS = 4
 
 #: SIGTERM en la fase LLM: se cierra la petición en curso, lo completado queda guardado y se sale en pausa.
 SALIDA_PAUSA = 5
+#: Carga única: parada final (`parada_emergencia`); lo completado queda guardado y no se reintenta nada.
+SALIDA_PARADA = 7
 _EN_CURSO: dict[str, Path | None] = {"salida": None, "pid": None}
 
 
@@ -96,6 +103,13 @@ def _cerrar_en_pausa(exc: PausaSolicitada) -> None:
                    "reanudar": "relanzar la misma fase con el mismo almacén: lo completado no se repite"})
 
 
+def _cerrar_en_parada(exc: ParadaFinal) -> None:
+    if _EN_CURSO["salida"] is not None:
+        _escribir(_EN_CURSO["salida"] / "parada.json",
+                  {"estado": "parada_emergencia", "motivo": str(exc), "instante": datetime.now(timezone.utc).isoformat(),
+                   "reanudar": "no automáticamente: lo completado está guardado; relanzar solo con decisión expresa"})
+
+
 def _quitar_pid() -> None:
     if _EN_CURSO["pid"] is not None:
         _EN_CURSO["pid"].unlink(missing_ok=True)
@@ -109,20 +123,24 @@ CARACTERES_POR_TOKEN = 3.0
 
 
 # ------------------------------------------------------------------ motor
-def cargar_motor(especificacion: str = MOTOR_POR_DEFECTO, **opciones: Any) -> KnowledgeEngine:
-    """`modulo:objeto`. Si el objeto es invocable y no es ya un motor, se invoca con `opciones`."""
+def cargar_motor(especificacion: str = MOTOR_POR_DEFECTO, *, familia: str = "stanza", **opciones: Any) -> KnowledgeEngine:
+    """`modulo:objeto`. Si el objeto es invocable y no es ya un motor, se invoca con `opciones`.
+
+    La importación y la construcción del motor (que carga Stanza) pasan por `recursos.carga_pesada`. `familia`:
+    "stanza" salvo en la fase LLM ("llm"), que trabaja con el análisis guardado y nunca carga Stanza."""
     src = os.environ.get("S9K_ENGINE_SRC")
     if src and src not in sys.path:
         sys.path.insert(0, src)
     modulo, _, nombre = especificacion.partition(":")
-    try:
-        mod = importlib.import_module(modulo)
-    except ImportError as exc:
-        raise MotorNoDisponible(f"motor de A no instalado ({modulo}): no hay sustituto") from exc
-    obj = getattr(mod, nombre or "crear_motor", None)
-    if obj is None:
-        raise MotorNoDisponible(f"{modulo} no expone {nombre!r}")
-    motor = obj if hasattr(obj, "process") and not isinstance(obj, type) else obj(**opciones)
+    with carga_pesada(familia, f"motor {especificacion}"):
+        try:
+            mod = importlib.import_module(modulo)
+        except ImportError as exc:
+            raise MotorNoDisponible(f"motor de A no instalado ({modulo}): no hay sustituto") from exc
+        obj = getattr(mod, nombre or "crear_motor", None)
+        if obj is None:
+            raise MotorNoDisponible(f"{modulo} no expone {nombre!r}")
+        motor = obj if hasattr(obj, "process") and not isinstance(obj, type) else obj(**opciones)
     if not hasattr(motor, "process"):
         raise MotorNoDisponible(f"{especificacion} no produce un KnowledgeEngine")
     return motor
@@ -134,10 +152,16 @@ class ResultadoComprobacion:
     violaciones: list[Violacion]
     contabilidad: list[str]
     segundos: float
+    #: Lo que no invalida el lote pero impide publicar cada elemento hasta que el escritor (B06) lo
+    #: resuelva (`pendientes_del_escritor`). Viaja con el lote y sale en el informe: nunca se descarta.
+    pendientes: list[PendienteEscritor] = dataclasses.field(default_factory=list)
 
     @property
     def valido(self) -> bool:
         return not self.violaciones and not self.contabilidad
+
+    def pendientes_json(self) -> list[dict[str, Any]]:
+        return [x.model_dump(mode="json") for x in self.pendientes]
 
 
 def comprobar_contabilidad(batch: KnowledgeBatch, chunks: Sequence[SourceChunk]) -> list[str]:
@@ -184,8 +208,32 @@ def estado_de_fase(batch: KnowledgeBatch | None, chunk_ids: Sequence[str], recha
             "defectos_del_motor": []}
 
 
+def fragmentos_para_validar(batch: KnowledgeBatch, chunks: Sequence[SourceChunk],
+                            contexto_previo: Mapping[str, SourceChunk] | None = None) -> dict[str, SourceChunk]:
+    """Fragmentos que se pasan a `validar_lote` (1.2.0): los del lote y, de `contexto_previo`, los que el
+    lote usa sin procesarlos (`prior_context.previous_chunk_ids` de sus fragmentos y `referenced_chunk_ids`).
+    Un documento partido en varios lotes, o una reanudación que solo reprocesa lo pendiente, tienen su
+    contexto en lotes anteriores: hay que pasarlo. Lo que no esté en `contexto_previo` no se inventa:
+    `validar_lote` lo señala (AISLAMIENTO_AMBITO o REFERENCIA_ROTA)."""
+    propios = {c.chunk_id: c for c in chunks}
+    usados = set(batch.referenced_chunk_ids)
+    for c in chunks:
+        if c.prior_context is not None:
+            usados.update(c.prior_context.previous_chunk_ids)
+    previos = contexto_previo or {}
+    return {**{i: previos[i] for i in sorted(usados - set(propios)) if i in previos}, **propios}
+
+
+def _resumen_pendientes(resultados: list[dict[str, Any]]) -> dict[str, Any]:
+    """Recuento visible de los pendientes del escritor de todas las fases (por código y por elemento)."""
+    todos = [x for r in resultados for x in r.get("pendientes_escritor", [])]
+    return {"total": len(todos), "por_codigo": dict(Counter(x["code"] for x in todos)),
+            "elementos": sorted({x["elemento"] for x in todos})}
+
+
 def ejecutar(motor: KnowledgeEngine, chunks: Sequence[SourceChunk], contexto: EngineContext,
-             analisis_precalculado: Any = None) -> ResultadoComprobacion:
+             analisis_precalculado: Any = None,
+             contexto_previo: Mapping[str, SourceChunk] | None = None) -> ResultadoComprobacion:
     bovedas = {c.vault_id for c in chunks}
     if bovedas != {contexto.vault_id}:
         raise AislamientoBoveda(f"fragmentos de bóvedas {sorted(bovedas)} para el contexto {contexto.vault_id}")
@@ -195,8 +243,10 @@ def ejecutar(motor: KnowledgeEngine, chunks: Sequence[SourceChunk], contexto: En
     dur = time.monotonic() - t0
     if not isinstance(batch, KnowledgeBatch):
         batch = KnowledgeBatch.model_validate(batch)
-    viol = validar_lote(batch, {c.chunk_id: c for c in chunks})
-    return ResultadoComprobacion(batch, viol, comprobar_contabilidad(batch, chunks), dur)
+    vistos = fragmentos_para_validar(batch, chunks, contexto_previo)
+    viol = validar_lote(batch, vistos)
+    return ResultadoComprobacion(batch, viol, comprobar_contabilidad(batch, chunks), dur,
+                                 pendientes_del_escritor(batch, vistos))
 
 
 # ------------------------------------------------------------- observación
@@ -465,6 +515,12 @@ def contexto_de_ambito(chunks: list) -> tuple[Any, NivelVisibilidad | None]:
     ambitos = {c.ambito.ambito_id for c in chunks if c.ambito is not None}
     if len(ambitos) > 1:
         raise ConfiguracionInvalida("AISLAMIENTO_AMBITO: un lote no mezcla ámbitos")
+    # La cadena del lote es la de TODOS sus fragmentos (validar_lote 1.2.0): mismo ámbito con otra
+    # cadena o nivel, o fragmentos con y sin ámbito, no se juntan en un lote.
+    refs = {(c.ambito.ambito_id, c.ambito.nivel, tuple(c.ambito.cadena)) if c.ambito is not None else None
+            for c in chunks}
+    if len(refs) > 1:
+        raise ConfiguracionInvalida("AISLAMIENTO_AMBITO: los fragmentos del lote no comparten la misma cadena de ámbitos")
     ambito = next((c.ambito for c in chunks if c.ambito is not None), None)
     nivel = combinar_restrictivo(*[c.visibilidad_documental for c in chunks]) if chunks else None
     return ambito, nivel
@@ -591,13 +647,15 @@ def _argumentos(argv: list[str] | None) -> argparse.Namespace:
                     help="clasificación del conocimiento de los documentos (1.2.0); sin ella, pendiente_clasificacion")
     ap.add_argument("--resultados", required=True, type=Path)
     ap.add_argument("--fichero-pid", type=Path, default=None, help="dónde dejar el PID de este proceso")
+    ap.add_argument("--carga-unica", action="store_true",
+                    help="no provocar ninguna carga del modelo: sin él residente, o ante un corte, parada final")
     ap.add_argument("--simulado", action="store_true", help="sin Qwen: proveedor simulado local, nada aceptado")
     ap.add_argument("--presupuesto-s", type=float, default=None, help="tope de inferencia real (obligatorio sin --simulado)")
     ap.add_argument("--carga-max-s", type=float, default=300.0)
     ap.add_argument("--prellenado-tok-s", type=float, default=12.0,
                     help="velocidad de prellenado supuesta para rechazar antes de enviar (medida en real-01: ≈28)")
     ap.add_argument("--modelo", default="qwen2.5:7b")
-    ap.add_argument("--keep-alive", default=KEEP_ALIVE)
+    ap.add_argument("--keep-alive", default=None, help=f"por defecto S9K_KEEP_ALIVE o {KEEP_ALIVE}")
     ap.add_argument("--timeout-s", type=float, default=900.0)
     ap.add_argument("--max-caracteres", type=int, default=2000)
     ap.add_argument("--max-salida-tokens", type=int, default=2048)
@@ -639,6 +697,24 @@ def _preparar_resultados(ruta: Path) -> Path:
     r.mkdir(parents=True, exist_ok=True)
     os.chmod(r, 0o700)
     return r
+
+
+def keep_alive_y_guarda(pedido: str) -> tuple[str, str]:
+    """(keep_alive efectivo, decisión) antes de la primera inferencia, con la guarda de `vigilancia`.
+
+    - Sin guarda configurada: no hay señal de margen; el `keep_alive` se recorta a `KEEP_ALIVE_SIN_GUARDA`.
+    - Guarda en rojo, sin respuesta a tiempo o no ejecutable: `RecursosInsuficientes` (no se empieza).
+    - Guarda en verde: el `keep_alive` pedido; la respuesta vale para las consultas inmediatas.
+    """
+    orden = os.environ.get(vigilancia_mod.VARIABLE_GUARDA)
+    r = vigilancia_mod.consultar_guarda(orden)
+    if not r["configurada"]:
+        corto = fases_mod.segundos_keep_alive(KEEP_ALIVE_SIN_GUARDA) < fases_mod.segundos_keep_alive(pedido)
+        return (KEEP_ALIVE_SIN_GUARDA if corto else pedido), "sin_guarda"
+    if not r["permitido"]:
+        raise RecursosInsuficientes(f"la guarda de recursos no admite empezar ({r['motivo']}); no se ha escrito nada")
+    vigilancia_mod.recordar_guarda(orden, r)
+    return pedido, "guarda_en_verde"
 
 
 def _proveedores(a: argparse.Namespace, traza: Traza, presupuesto: Presupuesto | None,
@@ -689,8 +765,7 @@ def _fase_analisis(a: argparse.Namespace, salida: Path, grupos: list[list[Source
     opciones: dict[str, Any] = {"hilos": a.hilos} if a.hilos else {}
     if ventana:
         opciones["max_caracteres_ventana"] = ventana
-    vigilancia_mod.esperar_guarda()      # guarda externa de IA justo antes de poder cargar Stanza
-    motor = cargar_motor(a.motor, **opciones)
+    motor = cargar_motor(a.motor, **opciones)     # guarda, reserva y parada: recursos.carga_pesada
     if not hasattr(motor, "analizar"):
         raise MotorNoDisponible(f"{a.motor} no ofrece analizar(): no hay fase 1 separada")
     almacen = fases_mod.Almacen(a.almacen)
@@ -730,6 +805,7 @@ def _fase_analisis(a: argparse.Namespace, salida: Path, grupos: list[list[Source
 
 def _main(argv: list[str] | None = None) -> int:
     a = _argumentos(argv)
+    exigir_pdftotext()          # dependencia de instalación: sin pdftotext, error claro antes de empezar
     if a.fase != "completa" and a.almacen is None:
         raise ConfiguracionInvalida(f"--fase {a.fase} necesita --almacen")
     if a.fase == "analisis":
@@ -738,11 +814,19 @@ def _main(argv: list[str] | None = None) -> int:
         a.fichero_pid.parent.mkdir(parents=True, exist_ok=True)
         a.fichero_pid.write_text(f"{os.getpid()}\n")
         _EN_CURSO["pid"] = a.fichero_pid
+    if a.carga_unica:
+        os.environ["S9K_CARGA_UNICA"] = "1"      # cada petición comprueba antes que el modelo ya está residente
     if a.fase == "llm":
         os.environ.pop("S9K_STANZA_DIR", None)   # la fase 2 no puede cargar Stanza aunque quisiera
         signal.signal(signal.SIGTERM, _pausar)   # SIGTERM = pausa ordenada (cierra la petición en curso)
     if not a.simulado and (a.presupuesto_s is None or a.presupuesto_s <= 0):
         raise ConfiguracionInvalida("modo real: --presupuesto-s es obligatorio y positivo")
+    keep_alive_pedido = a.keep_alive or os.environ.get("S9K_KEEP_ALIVE") or KEEP_ALIVE
+    fases_mod.segundos_keep_alive(keep_alive_pedido)          # formato válido o error antes de empezar
+    a.keep_alive, decision_recursos = keep_alive_pedido, "no_aplica"
+    if not a.simulado:          # antes de escribir nada: con la guarda en rojo no se empieza
+        a.keep_alive, decision_recursos = keep_alive_y_guarda(keep_alive_pedido)
+        print(json.dumps({"recursos_ia": decision_recursos, "keep_alive_efectivo": a.keep_alive}), flush=True)
     salida = _preparar_resultados(a.resultados)
     _EN_CURSO["salida"] = salida
     t_inicio = time.monotonic()
@@ -769,7 +853,7 @@ def _main(argv: list[str] | None = None) -> int:
         datos = Path(fichero).read_bytes()
         documentos.append((rel, datos, sha256_de(datos)))
     priv = PrivacyClass(a.privacidad)
-    config_publica = {"modo": "simulado" if a.simulado else "real", "num_ctx": NUM_CTX, "keep_alive": a.keep_alive,
+    config_publica = {"modo": "simulado" if a.simulado else "real", "num_ctx": NUM_CTX, "keep_alive": keep_alive_pedido,
                       "modelo": configs[0].model, "max_caracteres": a.max_caracteres, "ventana_reserva": ventana_reserva,
                       "max_salida_tokens": a.max_salida_tokens,
                       "registrar": a.registrar, "un_lote": a.un_lote, "motor": a.motor, "idioma": a.idioma,
@@ -819,7 +903,7 @@ def _main(argv: list[str] | None = None) -> int:
     opciones = {"hilos": a.hilos} if a.hilos else {}
     if ventana_reserva:   # la reserva del coordinador fija la ventana lingüística (pico dentro de la reserva)
         opciones["max_caracteres_ventana"] = ventana_reserva
-    motor = cargar_motor(a.motor, **opciones)
+    motor = cargar_motor(a.motor, familia="llm" if a.fase == "llm" else "stanza", **opciones)
     obs.instrumentar(motor)
     lookup = BusquedaCandidatos(provs.embeddings, filtrar_privacidad=provs.externos_activos)
     fases = [todos] if a.un_lote else chunks_por_doc
@@ -850,13 +934,16 @@ def _main(argv: list[str] | None = None) -> int:
                                 lookup=_BusquedaObservada(lookup, obs),
                                 settings=EngineSettings(max_context_tokens=NUM_CTX, max_output_tokens=a.max_salida_tokens))
             pre = almacen_llm.analisis(chunks, *_config_linguistica(motor)) if almacen_llm else None
-            res = ejecutar(motor, chunks, ctx, analisis_precalculado=pre)
+            res = ejecutar(motor, chunks, ctx, analisis_precalculado=pre, contexto_previo=por_id)
             (salida / f"lote_fase{n}.json").write_text(res.batch.model_dump_json(indent=2), encoding="utf-8")
+            _escribir(salida / f"lote_fase{n}.pendientes_escritor.json",
+                      {"batch_id": res.batch.batch_id, "pendientes": res.pendientes_json()})
             rech = sum(1 for x in traza.llamadas[n0:] if x.estado == RECHAZADA_POR_PRESUPUESTO)
             resultados.append({"fase": n, "documentos": sorted({c.source_ref.vault_path for c in chunks}),
                                "outcome": res.batch.outcome.value, **estado_de_fase(res.batch, ids, rech),
                                "segundos": round(res.segundos, 3),
                                "violaciones": [v.model_dump(mode="json") for v in res.violaciones],
+                               "pendientes_escritor": res.pendientes_json(),
                                "contabilidad": res.contabilidad, "embudo": embudo(res.batch, obs, n)})
             if not res.valido:
                 codigo = 1
@@ -918,6 +1005,8 @@ def _main(argv: list[str] | None = None) -> int:
                       else "parcial_continuable" if any(e in ("parcial_continuable", "no_iniciada") for e in estados)
                       else "parcial")
     resumen = {"codigo_salida": codigo, "estado_trabajo": estado_trabajo,
+               "recursos_ia": {"decision": decision_recursos, "keep_alive_pedido": keep_alive_pedido,
+                               "keep_alive_efectivo": a.keep_alive},
                "reintentar": [c for r in resultados for c in r["reintentar"]],
                "presupuesto": presupuesto.estado() if presupuesto else None,
                "rss": rss_mib(), "tiempos": tiempos,
@@ -925,7 +1014,9 @@ def _main(argv: list[str] | None = None) -> int:
                "llamadas_por_tarea": {k: {"enviadas": v["llamadas"], "rechazadas": v["rechazadas"]}
                                       for k, v in tiempos["por_tarea_ia"].items()},
                "entrada_fija_estimada": entrada_fija(obs, traza), "fases": resultados,
-               "punto_de_control": ({"reutilizadas": respuestas.aciertos, "guardadas": respuestas.guardadas}
+               "pendientes_escritor": _resumen_pendientes(resultados),
+               "punto_de_control": ({"reutilizadas": respuestas.aciertos, "guardadas": respuestas.guardadas,
+                                     "repetidas": getattr(respuestas, "sobrescritas", 0)}
                                     if respuestas else None),
                "diagnostico_motor": _diagnostico_motor(motor), "memoria": _memoria_proceso()}
     _escribir(salida / "manifiesto.json", manifiesto)
@@ -933,6 +1024,7 @@ def _main(argv: list[str] | None = None) -> int:
         resumen["cierre_fase_llm"] = fases_mod.tras_fase_llm(a, estado_trabajo, traza, llm_al_inicio)
     _escribir(salida / "resumen.json", resumen)
     print(json.dumps({"codigo_salida": codigo, "estado_trabajo": estado_trabajo, "presupuesto": resumen["presupuesto"],
+                      "pendientes_escritor": resumen["pendientes_escritor"]["total"],
                       "fases": [{k: r.get(k) for k in ("fase", "outcome", "estado_trabajo", "segundos", "contabilidad",
                                                        "defectos_del_motor")}
                                 | {"validado": r["embudo"]["validado"] if "embudo" in r else None} for r in resultados],
@@ -945,6 +1037,11 @@ def _main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     try:
         codigo_final = _main()
+    except ParadaFinal as exc:
+        _cerrar_en_parada(exc)
+        _quitar_pid()
+        print(f"parada_emergencia: {exc}; lo completado queda guardado", file=sys.stderr, flush=True)
+        os._exit(SALIDA_PARADA)
     except PausaSolicitada as exc:
         _cerrar_en_pausa(exc)
         _quitar_pid()

@@ -1,4 +1,6 @@
 # Dependencias directas de integration/ (Equipo B, B02.4).
+# Herramientas de sistema (no son de pip): integration/requisitos-sistema.txt. pdftotext (poppler-utils) es
+# obligatorio: sin él la lectura de PDF se niega con un error claro.
 # Las compartidas con el motor usan EXACTAMENTE la versión de engine/requirements.txt (lock de A).
 --extra-index-url https://download.pytorch.org/whl/cpu
 torch==2.15.0+cpu
@@ -8,7 +10,7 @@ huggingface_hub==2.8.0
 pydantic==2.13.4
 pytest==9.0.3
 # Propia de B (lectura de PDF, recuperada de la V3); incluida en el lock común de engine/requirements.lock:
-pypdf==6.21.4
+pypdf==7.2.0
 # El contrato se instala desde el repositorio: pip install -e contracts -e integration
 # Credenciales cifradas (AES-GCM + HKDF, recuperado de la V3): dependencia DIRECTA autorizada por el
 # propietario (20-12-2026). Versiones exactas del lock común (engine/requirements.lock), que ya las fija:

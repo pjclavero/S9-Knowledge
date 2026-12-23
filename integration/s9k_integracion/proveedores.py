@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from s9k_contrato.proveedores import (
@@ -41,7 +42,7 @@ from s9k_contrato.proveedores import (
 from .credenciales import ResolutorCredenciales
 from .embeddings import ConfigEmbeddings, EmbeddingsLocales
 from .errores import ConfiguracionInvalida, ProveedorNoDisponible
-from .externos import OpenAICompatibleEmbeddings, OpenAICompatibleGenerativo
+from .externos import OpenAICompatibleEmbeddings, OpenAICompatibleGenerativo, limite_desde_proveedor
 from .generacion import OllamaGenerativo, config_desde_proveedor
 from .politica import PoliticaSalida
 from .trazas import EmbeddingsTrazados, Opcion, Presupuesto, ProveedorTrazado, RespuestasPersistentes, Traza
@@ -123,13 +124,16 @@ def construir_proveedores(configs: Sequence[ProviderConfig], *, endpoints: Mappi
                           credenciales: ResolutorCredenciales | None = None,
                           traza: Traza | None = None, presupuesto: Presupuesto | None = None,
                           fabricas: Fabricas | None = None,
-                          respuestas: RespuestasPersistentes | None = None) -> ConjuntoProveedores:
-    """`endpoints`: provider_id -> URL base, de la configuración del despliegue (nunca del repositorio)."""
+                          respuestas: RespuestasPersistentes | None = None,
+                          libros_coste: Path | None = None) -> ConjuntoProveedores:
+    """`endpoints`: provider_id -> URL base, de la configuración del despliegue (nunca del repositorio).
+    `libros_coste`: directorio (del despliegue) donde se conserva el gasto de cada externo entre ejecuciones."""
     politica = politica or PoliticaSalida()
     traza = traza or Traza()
     fabricas = fabricas or {}
     notas: list[str] = []
     instancias: dict[tuple[str, str], Any] = {}
+    limites: dict[str, Any] = {}       # un tope por proveedor, compartido por sus capacidades
 
     def instancia(c: ProviderConfig, cap: Capability) -> Any | None:
         clave = (c.provider_id, cap.value)
@@ -151,8 +155,16 @@ def construir_proveedores(configs: Sequence[ProviderConfig], *, endpoints: Mappi
             else:
                 notas.append(f"{c.provider_id}: {cap.value} por Ollama no implementado en B02.4")
         elif c.kind == ProviderKind.openai_compatible:
+            coste = None
+            if not c.local:      # un externo sin límite de coste declarado no se usa (falla cerrado)
+                try:
+                    coste = limites.setdefault(c.provider_id, limite_desde_proveedor(c, libros_coste))
+                except ConfiguracionInvalida as exc:
+                    notas.append(f"{exc}; no se usa")
+                    instancias[clave] = None
+                    return None
             comunes = dict(base_url=endpoints[c.provider_id], credenciales=credenciales, politica=politica,
-                           timeout_s=float(c.params.get("timeout_s", 180)))
+                           timeout_s=float(c.params.get("timeout_s", 180)), coste=coste)
             if cap in (Capability.generacion, Capability.verificacion):
                 m = OpenAICompatibleGenerativo(c, capability=cap, **comunes)
             elif cap == Capability.embeddings:

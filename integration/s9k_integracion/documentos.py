@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import io
 import re
+import shutil
 import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -30,7 +31,7 @@ from typing import Any, Iterator
 
 from s9k_contrato.fuente import SourceKind
 
-from .errores import FuenteIlegible
+from .errores import DependenciaSistemaAusente, FuenteIlegible
 
 # ------------------------------------------------------------- textutil (V3)
 _SENTENCE_END = re.compile(r"[.!?…](?=\s|$)")
@@ -203,6 +204,19 @@ def _fallo_de_cifrado(exc: BaseException) -> bool:
 AUTO = "auto"
 
 
+def exigir_pdftotext(configurado: str | None = None) -> str:
+    """Ruta de `pdftotext` (poppler-utils), dependencia de instalación (`integration/requisitos-sistema.txt`).
+
+    Sin él no se lee ningún PDF: el texto de pypdf cambiaría el orden y los espacios del texto (y con ellos los
+    anclajes), así que no hay respaldo silencioso."""
+    ruta = configurado or shutil.which("pdftotext")
+    if not ruta:
+        raise DependenciaSistemaAusente(
+            "falta pdftotext (paquete poppler-utils; ver integration/requisitos-sistema.txt): instálalo. "
+            "Sin él no se lee ningún PDF; no se sustituye por el texto de pypdf")
+    return ruta
+
+
 def _motor(ocr: Any) -> Any:
     """`"auto"`: Tesseract si está instalado (si no, None y las páginas quedan pendientes)."""
     if ocr == AUTO:
@@ -327,24 +341,27 @@ def _tamano_visible(page: Any) -> tuple[float, float]:
 
 def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: int = 16,
              ocr: Any = AUTO, orden_por_columnas: bool = True,
-             quitar_cabeceras_pies: bool = True) -> DocumentoLeido:
+             quitar_cabeceras_pies: bool = True, relectura: Any = AUTO) -> DocumentoLeido:
     """PDF página a página: texto nativo, OCR de las escaneadas y de las regiones de imagen de las mixtas.
 
     `ocr`: `"auto"` (Tesseract si está instalado), un `MotorOcr` o `None` (sin
     OCR: lo que lo necesitaría queda en `paginas_sin_texto`). Acepta bytes o la
     ruta del fichero (no se carga entero en memoria).
 
+    `relectura`: `"auto"` (topes por defecto de `ocr.TopesRelectura`), unos topes o `None` (sin relectura). Solo
+    se releen las páginas o zonas de mala calidad; el informe de la página dice qué se intentó y qué se eligió.
+
     Ronda 4 (orden de lectura): con `pdftotext` disponible, el texto nativo se toma por
     LÍNEAS con caja (`lineas_pdf`) y nativo y OCR se ordenan con el mismo algoritmo por
     columnas (`orden_lectura`); las cabeceras y pies repetidos y los números de página
-    salen del flujo (se cuentan en `informe_paginas`). Sin `pdftotext`, el texto nativo
-    es el de pypdf (orden del flujo de contenido), como antes.
+    salen del flujo (se cuentan en `informe_paginas`). `pdftotext` es obligatorio
+    (`exigir_pdftotext`): sin él, error claro. Una página que `pdftotext` no pudo leer conserva
+    el texto de pypdf y lo dice en su informe (`texto_nativo`).
     """
-    import shutil
-
     from . import orden_lectura as ol
     from . import paginas_pdf as pp
     from .lineas_pdf import lineas_nativas
+    from .estructura import calidad_ocr, casillas_y_campos, lineas_de_formulario
 
     motor = _motor(ocr)
     with _como_fichero(data, ".pdf") as ruta:
@@ -368,9 +385,10 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
             s, e = strip_span(texto, 0, len(texto))
             nativos[n] = texto[s:e]
             clasif[n] = pp.clasificar_pagina(pp.medir_pagina(page, n, nativos[n]))
-        pdftotext = getattr(motor, "pdftotext", None) or shutil.which("pdftotext")
-        con_cajas = lineas_nativas(pdftotext, ruta, paginas) if (orden_por_columnas and pdftotext) else {}
+        pdftotext = exigir_pdftotext(getattr(motor, "pdftotext", None))
+        con_cajas = lineas_nativas(pdftotext, ruta, paginas) if orden_por_columnas else {}
         leidas: dict[int, Any] = {}
+        relecturas: dict[int, dict] = {}
         if motor is not None:
             from .ocr import Reanudacion, TrabajoPagina, leer_paginas_pdf
 
@@ -383,6 +401,11 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
             rean = (Reanudacion(motor.config.dir_reanudacion, _hash_fichero(ruta), motor.config.clave(motor.version))
                     if motor.config.dir_reanudacion and trabajos else None)
             leidas = leer_paginas_pdf(motor, ruta, trabajos, reanudacion=rean)
+            if relectura is not None and trabajos:
+                from .ocr import TopesRelectura, releer_mayor_resolucion
+
+                leidas, relecturas = releer_mayor_resolucion(
+                    motor, ruta, trabajos, leidas, TopesRelectura() if relectura == AUTO else relectura)
         # Pasada 1: por página, las líneas nativas (con caja) y las OCR que se conservan.
         sin_texto: list[int] = []
         fallidas: dict[int, str] = {}
@@ -401,7 +424,20 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
             if c.tipo == pp.TipoPagina.texto or nativo_util >= (1 if n in leidas else min_caracteres):
                 if nativo:
                     cajas_n = con_cajas.get(n)
+                    if orden_por_columnas and n not in con_cajas:
+                        fila["texto_nativo"] = "pypdf: pdftotext no pudo leer esta página"
                     nat = [ol.Elemento(caja, texto) for texto, caja in cajas_n] if cajas_n else nativo
+            try:      # valores de formulario (AcroForm): no están en el texto de la página
+                campos = lineas_de_formulario(reader.pages[n - 1])
+            except Exception as exc:  # noqa: BLE001 - un formulario mal formado no tumba la página
+                campos, fila["campos_formulario_error"] = [], type(exc).__name__
+            if campos:
+                fila["campos_formulario"] = len(campos)
+                elementos = [ol.Elemento(caja, texto) for texto, caja in campos]
+                if isinstance(nat, list) or not nat:
+                    nat = [*(nat or []), *elementos]
+                else:                 # sin cajas nativas: al final de la página, en el orden del PDF
+                    nat = nat + "\n" + "\n".join(t for t, _ in campos)
             ocr_lineas: list[Any] = []
             plan[n] = (nat, ocr_lineas)
             if c.tipo == pp.TipoPagina.texto:
@@ -415,6 +451,10 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
             fila.update({"diagnostico": r.diagnostico, "segundos": r.segundos, "dpi": r.dpi,
                          "confianza_media": r.confianza_media, "palabras": r.palabras,
                          "lineas_descartadas": r.lineas_descartadas, "reanudada": r.reanudada})
+            if r.diagnostico is None:
+                fila["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
+            if n in relecturas:
+                fila["relectura"] = relecturas[n]
             if r.diagnostico not in (None, "OCR_NO_TEXT_DETECTED"):
                 fallidas[n] = r.diagnostico
                 if nativo_util < min_caracteres:
@@ -426,6 +466,9 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                 filtrado = pp.ocr_nuevo(lineas, nativo, cajas)
                 lineas = filtrado.conservadas
                 fila["lineas_repetidas_con_nativo"] = filtrado.repetidas
+            lineas, campos_ocr = casillas_y_campos(lineas, n)     # formulario escaneado
+            if campos_ocr:
+                fila["campos_ocr"] = campos_ocr
             fila["lineas_ocr"] = len(lineas)
             ocr_lineas += [ol.Elemento(x.caja, x.texto, x) for x in lineas]
             if not lineas and nativo_util == 0:
@@ -483,14 +526,19 @@ def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
     ens = _Ensamblador()
     informe: dict[int, dict] = {}
     fallidas: dict[int, str] = {}
+    from .estructura import casillas_y_campos
+
     for r in leidas:
+        lineas_r, campos_ocr = casillas_y_campos(r.lineas, r.pagina)     # formulario escaneado
         informe[r.pagina] = {"tipo": "imagen", "diagnostico": r.diagnostico, "segundos": r.segundos,
                              "confianza_media": r.confianza_media, "palabras": r.palabras,
                              "lineas_descartadas": r.lineas_descartadas, "ancho_px": r.ancho_px, "alto_px": r.alto_px,
                              "psm": r.psm}
+        if campos_ocr:
+            informe[r.pagina]["campos_ocr"] = campos_ocr
         if r.diagnostico not in (None, "OCR_NO_TEXT_DETECTED"):
             fallidas[r.pagina] = r.diagnostico
-        o = ol.ordenar_pagina([ol.Elemento(x.caja, x.texto, x) for x in r.lineas], quitar_cabeceras_pies=False)
+        o = ol.ordenar_pagina([ol.Elemento(x.caja, x.texto, x) for x in lineas_r], quitar_cabeceras_pies=False)
         informe[r.pagina].update({"columnas_ocr": o.columnas_max, "tablas_ocr": o.tablas})
         ens.lineas(o, r.pagina, ocr=True)
     if fallidas and len(fallidas) == len(leidas):
@@ -502,7 +550,7 @@ def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
                           extractor=EXTRACTOR_ORDEN)
 
 
-def leer_fuente(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> DocumentoLeido:
+def leer_fuente(data: bytes | Path, *, nombre: str, ocr: Any = AUTO, relectura: Any = AUTO) -> DocumentoLeido:
     """Elige el lector por extensión y firma. Otros formatos: no soportados (se declara)."""
     bajo = nombre.lower()
     if isinstance(data, Path):
@@ -511,7 +559,7 @@ def leer_fuente(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
     else:
         cabecera = data[:8]
     if cabecera.startswith(b"%PDF-") or bajo.endswith(".pdf"):
-        return leer_pdf(data, nombre=nombre, ocr=ocr)
+        return leer_pdf(data, nombre=nombre, ocr=ocr, relectura=relectura)
     if bajo.endswith(tuple(MIME_IMAGEN)):
         return leer_imagen(data, nombre=nombre, ocr=ocr)
     if bajo.endswith((".txt", ".text", ".md", ".markdown", ".note")):

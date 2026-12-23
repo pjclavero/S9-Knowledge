@@ -35,11 +35,12 @@ import subprocess
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Iterable, Sequence
 
 from .paginas_pdf import PAGINA_ENTERA, Caja
+from .recursos import carga_pesada
 
 # ------------------------------------------------------------- diagnósticos
 OCR_SIN_TEXTO = "OCR_NO_TEXT_DETECTED"          # se leyó y no hay texto
@@ -92,6 +93,8 @@ class LineaOcr:
     caja: Caja                # normalizada sobre la PÁGINA
     palabras: int
     parrafo: tuple[int, int, int]   # (página tesseract, bloque, párrafo) para agrupar
+    #: Procedencia: qué lectura la dio (`ocr@300ppp`, `relectura@400ppp`); None = la única lectura.
+    lectura: str | None = None
 
 
 @dataclass
@@ -125,8 +128,8 @@ class PaginaOcr:
 
     @classmethod
     def de_json(cls, d: dict) -> "PaginaOcr":
-        lineas = [LineaOcr(x["texto"], x["confianza"], Caja(**x["caja"]), x["palabras"], tuple(x["parrafo"]))
-                  for x in d.pop("lineas", [])]
+        lineas = [LineaOcr(x["texto"], x["confianza"], Caja(**x["caja"]), x["palabras"], tuple(x["parrafo"]),
+                           x.get("lectura")) for x in d.pop("lineas", [])]
         return cls(lineas=lineas, **{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
 
@@ -283,12 +286,14 @@ class MotorOcr:
                 "psm": self.config.psm, "dpi": self.config.dpi}
 
     # ------------------------------------------------------------ primitivas
-    def _tsv(self, imagen: Path, dpi: int | None, psm: int | None = None) -> str:
+    def _tsv(self, imagen: Path, dpi: int | None, psm: int | None = None, plazo_s: float | None = None) -> str:
         argv = [self.tesseract, str(imagen), "stdout", "-l", "+".join(self.config.idiomas),
                 "--psm", str(psm or self.config.psm)]
         if dpi:
             argv += ["--dpi", str(dpi)]
-        return _ejecutar(argv + ["tsv"], plazo_s=self.config.plazo_pagina_s).stdout.decode("utf-8", "replace")
+        with carga_pesada("ocr", "OCR con Tesseract", vigente=True):
+            return _ejecutar(argv + ["tsv"], plazo_s=plazo_s or self.config.plazo_pagina_s).stdout.decode(
+                "utf-8", "replace")
 
     def leer_imagen(self, imagen: Path) -> list[PaginaOcr]:
         """Imagen con texto (PNG/JPG/TIFF; un TIFF multipágina da una página por fotograma)."""
@@ -335,12 +340,16 @@ class MotorOcr:
         return max(72, min(self.config.dpi, int(self.config.lado_maximo_px / lado_pulgadas)))
 
     def leer_pagina_pdf(self, pdf: Path, pagina: int, regiones: Sequence[Caja], ancho_pt: float,
-                        alto_pt: float, *, confianza_minima: float = 0.0) -> PaginaOcr:
-        """Dibuja la página (o cada región) con pdftoppm y la lee con Tesseract. Una página, un fallo."""
+                        alto_pt: float, *, confianza_minima: float = 0.0, dpi: int | None = None,
+                        plazo_s: float | None = None) -> PaginaOcr:
+        """Dibuja la página (o cada región) con pdftoppm y la lee con Tesseract. Una página, un fallo.
+
+        `dpi` y `plazo_s`: los de una relectura (`releer_mayor_resolucion`, que ya aplica sus topes)."""
         if not self.pdftoppm:
             return PaginaOcr(pagina, diagnostico=OCR_PAGINA_NO_RASTERIZABLE)
         t0 = time.monotonic()
-        dpi = self.dpi_para(ancho_pt, alto_pt)
+        dpi = self.dpi_para(ancho_pt, alto_pt) if dpi is None else dpi
+        plazo = plazo_s or self.config.plazo_pagina_s
         ancho_px = max(1, round(ancho_pt / 72.0 * dpi))
         alto_px = max(1, round(alto_pt / 72.0 * dpi))
         resultado = PaginaOcr(pagina, dpi=dpi, ancho_px=ancho_px, alto_px=alto_px, psm=self.config.psm)
@@ -357,7 +366,8 @@ class MotorOcr:
                     # La caja de lo que se dibuja de verdad (redondeo a píxeles).
                     reg = Caja(x / ancho_px, y / alto_px, w / ancho_px, h / alto_px)
                 try:
-                    _ejecutar(argv + [str(pdf), str(raiz)], plazo_s=self.config.plazo_pagina_s)
+                    with carga_pesada("ocr", "rasterizado con pdftoppm", vigente=True):
+                        _ejecutar(argv + [str(pdf), str(raiz)], plazo_s=plazo)
                 except subprocess.TimeoutExpired:
                     return _con(resultado, OCR_TIEMPO_AGOTADO, t0)
                 except (subprocess.CalledProcessError, OSError):
@@ -366,7 +376,7 @@ class MotorOcr:
                 if not png.is_file():
                     return _con(resultado, OCR_PAGINA_NO_RASTERIZABLE, t0)
                 try:
-                    tsv = self._tsv(png, dpi)
+                    tsv = self._tsv(png, dpi, plazo_s=plazo)
                 except subprocess.TimeoutExpired:
                     return _con(resultado, OCR_TIEMPO_AGOTADO, t0)
                 except (subprocess.CalledProcessError, OSError):
@@ -475,3 +485,108 @@ def leer_paginas_pdf(motor: MotorOcr, pdf: Path, trabajos: Iterable[TrabajoPagin
             for p in ex.map(uno, pendientes):
                 out[p.pagina] = p
     return out
+
+
+# ------------------------------------------------------------ relectura a mayor resolución
+@dataclass(frozen=True)
+class TopesRelectura:
+    """Topes de la relectura de páginas o zonas de mala calidad. Provisionales hasta medirlos con OCR real."""
+
+    dpi: int = 400                    # resolución pedida (`estructura.DPI_RELECTURA`)
+    lado_maximo_px: int = 6000        # lado largo dibujado
+    #: ancho × alto dibujado: acota la memoria de pdftoppm y de Tesseract (≈ 30 MB por imagen en gris).
+    pixeles_max: int = 30_000_000
+    plazo_pagina_s: float = 240.0     # por página releída (pdftoppm y Tesseract, cada uno)
+    plazo_total_s: float = 900.0      # para todas las relecturas del documento
+    paginas_max: int = 20             # páginas releídas como máximo por documento
+    #: La relectura sustituye a la original solo si su confianza media gana al menos esto y conserva al menos
+    #: `palabras_minimas` de sus palabras (más confianza perdiendo texto no es mejor lectura).
+    mejora_minima: float = 0.02
+    palabras_minimas: float = 0.8
+
+    def dpi_para(self, ancho_pt: float, alto_pt: float) -> int:
+        """Resolución de la relectura respetando el lado máximo y los píxeles máximos (0 si no se puede)."""
+        w, h = ancho_pt / 72.0, alto_pt / 72.0
+        if w <= 0 or h <= 0:
+            return 0
+        return max(0, min(self.dpi, int(self.lado_maximo_px / max(w, h)), int((self.pixeles_max / (w * h)) ** 0.5)))
+
+
+def _media(lineas: Sequence[LineaOcr]) -> tuple[float | None, int]:
+    n = sum(x.palabras for x in lineas)
+    return (round(sum(x.confianza * x.palabras for x in lineas) / n, 4) if n else None), n
+
+
+def _con_lectura(lineas: Sequence[LineaOcr], lectura: str, region: int | None = None) -> list[LineaOcr]:
+    return [replace(x, lectura=x.lectura or lectura,
+                    parrafo=x.parrafo if region is None else (region, *x.parrafo[1:])) for x in lineas]
+
+
+def releer_mayor_resolucion(motor: "MotorOcr", pdf: Path, trabajos: Iterable[TrabajoPagina],
+                            previas: dict[int, PaginaOcr], topes: TopesRelectura,
+                            reloj=time.monotonic) -> tuple[dict[int, PaginaOcr], dict[int, dict]]:
+    """Relee a más resolución solo las páginas o zonas (regiones) cuya calidad pide `releer_mayor_resolucion`.
+
+    Por zona se queda con UNA lectura completa (la original o la relectura), nunca mezcla líneas de dos. Cada
+    línea conserva su caja sobre la página y su procedencia (`lectura`: `ocr@300ppp`, `relectura@400ppp`).
+    Devuelve las páginas (las no releídas, sin tocar) y un informe por página con lo intentado y lo elegido."""
+    from .estructura import calidad_ocr
+
+    limite = reloj() + topes.plazo_total_s
+    out, informe, releidas = dict(previas), {}, 0
+    for t in trabajos:
+        previa = previas.get(t.pagina)
+        if previa is None or previa.diagnostico is not None:
+            continue
+        zonas = {i: [x for x in previa.lineas if x.parrafo[0] == i] for i in range(len(t.regiones))}
+        un_bloque = len(t.regiones) == 1
+        malas = [i for i, lin in zonas.items()
+                 if calidad_ocr(lin, previa.dpi, previa.lineas_descartadas if un_bloque else 0)["decision"]
+                 == "releer_mayor_resolucion"]
+        if not malas:
+            continue
+        fila: dict = {"zonas_releidas": malas, "dpi_original": previa.dpi,
+                      "calidad_inicial": calidad_ocr(previa.lineas, previa.dpi, previa.lineas_descartadas)}
+        informe[t.pagina] = fila
+        dpi = topes.dpi_para(t.ancho_pt, t.alto_pt)
+        if dpi <= (previa.dpi or 0):
+            fila["omitida"] = "tope_de_resolucion"
+            continue
+        if releidas >= topes.paginas_max:
+            fila["omitida"] = "tope_de_paginas"
+            continue
+        if reloj() >= limite:
+            fila["omitida"] = "tope_de_tiempo_total"
+            continue
+        releidas += 1
+        nueva = motor.leer_pagina_pdf(pdf, t.pagina, [t.regiones[i] for i in malas], t.ancho_pt, t.alto_pt,
+                                      confianza_minima=t.confianza_minima, dpi=dpi,
+                                      plazo_s=min(topes.plazo_pagina_s, max(1.0, limite - reloj())))
+        fila.update({"dpi_relectura": dpi, "pixeles": (nueva.ancho_px or 0) * (nueva.alto_px or 0),
+                     "segundos": nueva.segundos, "diagnostico_relectura": nueva.diagnostico, "zonas": []})
+        original = f"ocr@{previa.dpi}ppp" if previa.dpi else "ocr"
+        lineas: list[LineaOcr] = []
+        cambio = False
+        for i in range(len(t.regiones)):
+            vieja = _con_lectura(zonas[i], original)
+            if i not in malas:
+                lineas += vieja
+                continue
+            j = malas.index(i)
+            otra = [x for x in nueva.lineas if x.parrafo[0] == j] if nueva.diagnostico is None else []
+            (mv, pv), (mo, po) = _media(vieja), _media(otra)
+            gana = (mo is not None and (mv is None or mo >= mv + topes.mejora_minima)
+                    and po >= topes.palabras_minimas * pv)
+            fila["zonas"].append({"region": i, "confianza_original": mv, "palabras_original": pv,
+                                  "confianza_relectura": mo, "palabras_relectura": po,
+                                  "elegida": "relectura" if gana else "original"})
+            lineas += _con_lectura(otra, f"relectura@{dpi}ppp", i) if gana else vieja
+            cambio |= gana
+        if cambio:
+            todo = un_bloque or len(malas) == len(t.regiones)
+            out[t.pagina] = replace(previa, lineas=lineas, dpi=dpi if todo else previa.dpi,
+                                    ancho_px=nueva.ancho_px if todo else previa.ancho_px,
+                                    alto_px=nueva.alto_px if todo else previa.alto_px,
+                                    lineas_descartadas=nueva.lineas_descartadas if todo else previa.lineas_descartadas,
+                                    segundos=round(previa.segundos + (nueva.segundos or 0.0), 3))
+    return out, informe

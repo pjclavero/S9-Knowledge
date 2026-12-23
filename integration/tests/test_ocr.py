@@ -2,8 +2,8 @@
 
 Las pruebas de lógica usan un motor OCR doble (sin Tesseract) sobre PDF reales
 escritos a mano (con texto nativo y con una imagen XObject de verdad, que pypdf
-mide). Las marcadas `requiere_tesseract` usan Tesseract y pdftoppm reales y se
-omiten limpiamente donde no están instalados (CI).
+mide). Las marcadas `requiere_tesseract` (`ocr_real`) usan Tesseract y pdftoppm reales y
+solo corren con `S9K_PRUEBAS_OCR_REAL=1` (el CI la fija e instala las herramientas).
 """
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ V = "boveda-ocr"
 RUN = derive_id("run", V, "r")
 JOB = derive_id("job", V, "j")
 CFG = config_id("prueba-ocr")
-requiere_tesseract = pytest.mark.skipif(not (shutil.which("tesseract") and shutil.which("pdftoppm")),
-                                        reason="Tesseract/pdftoppm no instalados (CI)")
+#: OCR real: solo con S9K_PRUEBAS_OCR_REAL=1 (conftest); con la variable y sin las herramientas, falla.
+requiere_tesseract = pytest.mark.ocr_real
 NATIVO = "Rodrigo de Vivar partio de Burgos con sesenta lanzas hacia el destierro."
 
 

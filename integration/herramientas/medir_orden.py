@@ -43,6 +43,7 @@ from medir_ocr import levenshtein, normalizar, recall_palabras  # noqa: E402
 from s9k_integracion import orden_lectura as ol  # noqa: E402
 from s9k_integracion.lineas_pdf import lineas_nativas  # noqa: E402
 from s9k_integracion.ocr import lineas_de_tsv  # noqa: E402
+from s9k_integracion.recursos import carga_pesada  # noqa: E402
 
 _PALABRA = re.compile(r"\w+")
 
@@ -112,7 +113,8 @@ def main() -> int:
                 "nativo_despues": medidas(ref, [e.texto for e in orden.lineas])}
         if not a.sin_ocr:
             caja = reader.pages[p - 1].mediabox
-            with tempfile.TemporaryDirectory(prefix="s9k-orden-") as d:
+            with carga_pesada("ocr", "medición del orden de lectura (pdftoppm y Tesseract)"), \
+                    tempfile.TemporaryDirectory(prefix="s9k-orden-") as d:
                 png = Path(d) / "p"
                 subprocess.run(["pdftoppm", "-png", "-gray", "-hide-annotations", "-r", str(a.dpi), "-f", str(p),
                                 "-l", str(p), "-singlefile", str(pdf), str(png)], check=True, capture_output=True)

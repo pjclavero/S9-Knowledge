@@ -31,6 +31,9 @@ T_VIG = "tests/test_vigilancia.py"
 T_NEG = "tests/test_negativos_gold.py"
 T_EMB = "tests/test_embeddings_busqueda.py"
 T_GUA = "tests/test_guarda.py"
+T_CU = "tests/test_carga_unica.py"
+T_EXT = "tests/test_externos_coste.py"
+T_EST = "tests/test_estructura.py"
 NEG = "../herramientas/negativos_gold.py"
 
 # La regla «sin caída automática a externos» vive en ProveedorTrazado (P4); el
@@ -210,7 +213,7 @@ MUTACIONES = [
      '        if d.is_dir() and m.exists() and json.loads(m.read_text())["borrar_desde"] <= ahora:', "        if d.is_dir():", T_FAS),
     # Vigilancia previa a cada operación pesada (orden del propietario del 20-12, §4)
     ("W1", "sin señal fresca del vigilante no se admite nada pesado", "vigilancia.py",
-     '        if not vig["fresca"] and self.sin_vigilancia != "conservador":', "        if False:", T_VIG),
+     '        if not vigilada and self.sin_vigilancia != "conservador":', "        if False:", T_VIG),
     ("W2", "la señal caducada no cuenta como vigilancia", "vigilancia.py",
      "    if edad > max_edad_s or edad < -30:", "    if False:", T_VIG),
     ("W3", "PSI de memoria del hipervisor suspende", "vigilancia.py",
@@ -232,9 +235,9 @@ MUTACIONES = [
     ("W11", "en producción la vigilancia es obligatoria", "recursos.py",
      '        kw["vigilancia"] = vigilancia.desde_entorno()', "        pass", T_VIG),
     ("X1", "una fase interrumpida se relanza sola", "fases.py",
-     "        for intento in range(reintentos + 1):", "        for intento in range(1):", T_FAS),
+     "        for intento in range(2 if unica else reintentos + 1):", "        for intento in range(1):", T_FAS),
     ("X2", "una fase sin terminar no da el trabajo por completo", "fases.py",
-     '            informe["estado"] = f"{fase}_sin_terminar"\n            return informe', "            pass", T_FAS),
+     '        if not _terminada(informe[fase]["rc"], informe[fase]["resumen"]):', "        if False:", T_FAS),
     ("X3", "la fase 2 se reanuda con las respuestas guardadas", "fases.py",
      '"--reanudacion", str(almacen / "llm"), ', "", T_FAS),
     ("S1", "el análisis guardado se separa por ámbito y clasificación", "fases.py",
@@ -271,27 +274,28 @@ MUTACIONES = [
      "    if not niveles or any(n is None for n in niveles):", "    if not niveles:", T_FAS),
     ("Q13", "un lote no mezcla ámbitos", "comprobacion.py", "    if len(ambitos) > 1:", "    if False:", T_FAS),
     ("G1", "salida distinta de 0 = denegado", "vigilancia.py", "    if rc != 0:", "    if False:", T_GUA),
-    ("G2", "la guarda se ejecuta sin shell", "vigilancia.py", "rc = subprocess.run(args,",
-     "rc = subprocess.run(orden, shell=True,", T_GUA),
+    ("G2", "la guarda se ejecuta sin shell", "vigilancia.py", "proc = subprocess.run(args,",
+     "proc = subprocess.run(orden, shell=True,", T_GUA),
     ("G3", "tiempo agotado = denegado", "vigilancia.py",
      '"permitido": False, "motivo": "guarda_tiempo_agotado"', '"permitido": True, "motivo": "guarda_tiempo_agotado"', T_GUA),
     ("G4", "orden inexistente = denegado", "vigilancia.py",
      '"permitido": False, "motivo": f"guarda_no_ejecutable', '"permitido": True, "motivo": f"guarda_no_ejecutable', T_GUA),
     ("G5", "la guarda es una condición de la vigilancia", "vigilancia.py",
      '        if guarda["configurada"] and not guarda["permitido"]:', "        if False:", T_GUA),
-    ("G7", "guarda antes de cada petición generativa", "generacion.py", "            esperar_guarda()", "            pass", T_GUA),
+    ("G7", "guarda antes de cada petición generativa", "recursos.py",
+     "        guarda_acotada(que, vigente=vigente,", "        (lambda *a, **k: 0.0)(que, vigente=vigente,", T_GUA),
     ("G8", "guarda antes de consultar o descargar en Ollama", "recursos.py", "        exigir_guarda()", "        pass", T_GUA),
     ("G9", "la vigilancia real lee la guarda del entorno", "vigilancia.py",
      "guarda=os.environ.get(VARIABLE_GUARDA) or None)", "guarda=None)", T_GUA),
     ("G10", "corte de Ollama = pausa y repetición, no fallo", "generacion.py",
-     "                except SinConexion as exc:", "                except ZeroDivisionError as exc:", T_GUA),
+     "                except (SinConexion, ErrorServidor) as exc:", "                except (ZeroDivisionError,) as exc:", T_GUA),
     ("G11", "un corte a mitad de respuesta se reconoce", "generacion.py",
      "        except (ConnectionError, http.client.HTTPException) as exc:",
      "        except (ZeroDivisionError,) as exc:", T_GUA),
     ("G12", "al menos 60 s entre reintentos", "generacion.py",
      "    pausa_sin_conexion_s: float = PAUSA_S", "    pausa_sin_conexion_s: float = 1.0", T_GUA),
     ("G13", "guarda antes de cargar Stanza", "comprobacion.py",
-     "    vigilancia_mod.esperar_guarda()", "    pass", T_GUA),
+     '    with carga_pesada(familia, f"motor {especificacion}"):', "    if True:", T_GUA),
     ("G14", "sin fichero de señal, la guarda basta", "vigilancia.py",
      '            vigilada = bool(guarda["configurada"] and guarda["permitido"])', "            vigilada = False", T_GUA),
     ("G15", "con señal y guarda se exigen las dos", "vigilancia.py",
@@ -311,6 +315,58 @@ MUTACIONES = [
     ("E5", "el PID queda en la carpeta de resultados", "comprobacion.py",
      '        a.fichero_pid.write_text(f"{os.getpid()}\\n")', "        pass", T_FAS),
     ("E6", "la pausa sale con su código", "comprobacion.py", "        os._exit(SALIDA_PAUSA)", "        os._exit(1)", T_FAS),
+    ("U1", "carga única: sin el modelo residente no se envía", "generacion.py",
+     "        return motivo_no_residente(cargados, self.conexion.model, self.conexion.num_ctx)", "        return None", T_CU),
+    ("U2", "contexto distinto = no residente", "recursos.py", '    if m.get("context_length") != num_ctx:', "    if False:", T_CU),
+    ("U3", "menos de 60 s de vida = no residente", "recursos.py", "    if queda < margen_s:", "    if queda < 0:", T_CU),
+    ("U4", "corte o 5xx = parada final", "generacion.py", "                    if unica:     # conexión",
+     "                    if False:     # conexión", T_CU),
+    ("U5", "un 5xx se reconoce", "generacion.py", "            if exc.code >= 500:", "            if exc.code >= 600:", T_CU),
+    ("U6", "emergencia de la guarda = parada inmediata", "recursos.py", '        if clase == "emergencia":',
+     "        if False:", T_CU),
+    ("U7", "ambigua persistente = parada tras una espera", "recursos.py",
+     '        if clase == "ambigua" and ambigua_previa:', "        if False:", T_CU),
+    ("U8", "pausa por la guarda acotada a 20 min", "recursos.py", "PAUSA_GUARDA_MAX_S = 20 * 60.0",
+     "PAUSA_GUARDA_MAX_S = 30 * 60.0", T_CU),
+    ("U9", "tras cada espera se comprueba la residencia", "generacion.py",
+     "tras_pausa=self._exigir_residencia if unica else None", "tras_pausa=None", T_CU),
+    ("U10", "el tope cuenta la llamada que murió en curso", "trazas.py", '            if d.get("en_curso_desde"):',
+     "            if False:", T_CU),
+    ("U11", "solo el SIGKILL permite relanzar", "fases.py", "    if rc != -signal.SIGKILL:", "    if rc >= 0:", T_CU),
+    ("U12", "el SIGKILL debe estar registrado con ese PID", "fases.py", "    if not re.search(rf",
+     "    if False and re.search(rf", T_CU),
+    ("U13", "como mucho un relanzamiento", "fases.py", "    if relanzados >= 1:", "    if relanzados >= 2:", T_CU),
+    ("U14", "la parada final no se relanza", "fases.py", "                if motivo:", "                if False:", T_CU),
+    ("U15", "la fase 2 recibe el modo de carga única", "fases.py",
+     '*(["--carga-unica"] if unica else [])', "*([])", T_CU),
+    ("E7", "el vigía de Stanza consulta sin pausa", "recursos.py",
+     "        resto = max(intervalo_s, espaciado_min_s - (time.monotonic() - t0))",
+     "        resto = max(2.0, espaciado_min_s - (time.monotonic() - t0))", T_FAS),
+    ("E8", "por defecto, sin intervalo entre consultas", "fases.py", "intervalo_guarda_s: float = 0.0",
+     "intervalo_guarda_s: float = 10.0", T_FAS),
+    ("L1", "el tope de coste rechaza antes de enviar", "externos.py",
+     "            if self.gastado_eur + estimado > self.tope_eur:", "            if False:", T_EXT),
+    ("L2", "se cobra el coste real", "externos.py", "            self.gastado_eur += real", "            self.gastado_eur += 0.0", T_EXT),
+    ("L3", "el gasto se conserva entre ejecuciones", "externos.py",
+     "        if self.libro is not None and self.libro.exists():", "        if False:", T_EXT),
+    ("L4", "un externo sin límite de coste no se usa", "proveedores.py",
+     "            if not c.local:      # un externo sin límite", "            if False:      # un externo sin límite", T_EXT),
+    ("L5", "la generación externa reserva antes de enviar", "externos.py",
+     "        estimado = (self.coste.reservar(", "        estimado = (0.0 if True else self.coste.reservar(", T_EXT),
+    ("M1", "casilla marcada o sin marcar según el PDF", "estructura.py",
+     "            texto = SIN_MARCAR if estado is None or str(estado) in _APAGADO else MARCADA",
+     "            texto = MARCADA", T_EST),
+    ("M2", "un widget hereda tipo y valor de su campo", "estructura.py",
+     '        campo = _obj(campo.get("/Parent")) if "/Parent" in campo else None', "        campo = None", T_EST),
+    ("M3", "los campos llegan al texto del documento", "documentos.py",
+     "                campos = lineas_de_formulario(reader.pages[n - 1])", "                campos = []", T_EST),
+    ("M4", "muchas líneas dudosas = revisión humana", "estructura.py",
+     "    if media < REVISION_SI_MEDIA_MENOR or fraccion > FRACCION_DUDOSA_MAX:",
+     "    if media < REVISION_SI_MEDIA_MENOR:", T_EST),
+    ("M5", "confianza media baja = releer a más resolución", "estructura.py",
+     "    elif media < RELEER_SI_MEDIA_MENOR and (dpi or 0) < DPI_RELECTURA:", "    elif False:", T_EST),
+    ("M6", "la caja del campo sale de su /Rect", "estructura.py",
+     "caja_de_ctm([abs(x1 - x0), 0.0, 0.0, abs(y1 - y0),", "caja_de_ctm([abs(y1 - y0), 0.0, 0.0, abs(x1 - x0),", T_EST),
     ("D1", "se puede lanzar una sola fase", "fases.py",
      "        if solo_fase is not None and FASES[solo_fase] != fase:", "        if False:", T_FAS),
     ("D2", "D2 puede no descargar el modelo", "fases.py",
@@ -338,8 +394,8 @@ MUTACIONES = [
     ("C3", "la continuación reutiliza las respuestas terminadas", "trazas.py",
      "            if previa is not None:   # continuación: ni llamada ni presupuesto", "            if False:", T_REAN),
     ("C4", "una respuesta cortada no se guarda en el punto de control", "trazas.py",
-     "        if res.finish_reason != FinishReason.stop or not (res.text or \"\").strip():\n            return\n        tmp",
-     "        tmp", T_REAN),
+     "        if res.finish_reason != FinishReason.stop or not (res.text or \"\").strip():\n            return\n        destino",
+     "        destino", T_REAN),
     ("C5", "el libro del presupuesto no se reinicia", "trazas.py",
      "            self.tope_s = float(d[\"tope_s\"])\n", "", T_REAN),
     ("C6", "el diario escribe cada llamada al momento", "trazas.py",
@@ -360,6 +416,16 @@ def _pytest(dest: Path, prueba: str) -> int:
 def main() -> int:
     prefijos = tuple(sys.argv[1:])
     mutaciones = [m for m in MUTACIONES if not prefijos or m[0].startswith(prefijos)]
+    # Antes de nada: toda mutación debe poder aplicarse (su texto, exactamente una vez). Si no, error inmediato:
+    # una garantía cuyo código cambió y nadie recalibró no cuenta como comprobada.
+    rotas = [(m[0], m[2], (RAIZ / "integration" / "s9k_integracion" / m[2]).read_text(encoding="utf-8").count(m[3]))
+             for m in mutaciones]
+    rotas = [r for r in rotas if r[2] != 1]
+    for mid, fichero, n in rotas:
+        print(f"{mid}: el texto original aparece {n} veces en {fichero} (debe ser 1): mutación no aplicable")
+    if rotas:
+        print(f"RESULTADO: {len(rotas)} mutación(es) no aplicable(s); no se ejecuta ninguna")
+        return 2
     fallos = 0
     with tempfile.TemporaryDirectory(prefix="mut-b-") as tmp:
         base = Path(tmp) / "base"

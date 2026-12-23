@@ -34,6 +34,7 @@ Directorio por defecto: ``S9K_RECURSOS_DIR`` (obligatorio fuera de pruebas; nunc
 from __future__ import annotations
 
 import argparse
+import atexit
 import contextlib
 import ctypes
 import fcntl
@@ -42,10 +43,13 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence
+
+from .errores import ParadaFinal, RecursosInsuficientes
 
 
 @dataclass(frozen=True)
@@ -120,15 +124,18 @@ class Ollama:
     """Estado del servidor de modelos por su interfaz oficial (`GET /api/ps`) y liberación de un modelo
     (`POST /api/generate` con `keep_alive: 0`, sin prompt: no genera). La URL viene del despliegue."""
 
-    def __init__(self, url: str, plazo_s: float = 5.0) -> None:
+    def __init__(self, url: str, plazo_s: float = 5.0, *, con_guarda: bool = True) -> None:
         self.url = url.rstrip("/")
         self.plazo_s = plazo_s
+        #: False solo para la lectura de `/api/ps` que el modo de carga única hace tras consultar él la guarda.
+        self.con_guarda = con_guarda
 
     def _pedir(self, ruta: str, cuerpo: dict | None = None) -> dict:
         import urllib.request
 
         from .vigilancia import exigir_guarda
-        exigir_guarda()          # guarda externa de IA: denegada = excepción; quien llama lo trata como «no se sabe»
+        if self.con_guarda:
+            exigir_guarda()      # guarda externa de IA: denegada = excepción; quien llama lo trata como «no se sabe»
         datos = None if cuerpo is None else json.dumps(cuerpo).encode()
         req = urllib.request.Request(self.url + ruta, data=datos, method="GET" if cuerpo is None else "POST",
                                      headers={"Content-Type": "application/json"})
@@ -142,6 +149,33 @@ class Ollama:
 
     def liberar(self, modelo: str) -> None:
         self._pedir("/api/generate", {"model": modelo, "keep_alive": 0})
+
+
+def instante_iso(iso: str) -> float:
+    """Instante (epoch) de un `expires_at` de Ollama (con nanosegundos y zona)."""
+    import re
+    from datetime import datetime
+    iso = re.sub(r"(\.\d{6})\d+", r"\1", iso)
+    return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+
+
+def motivo_no_residente(cargados: list[dict], modelo: str, num_ctx: int, *, margen_s: float = 60.0,
+                        ahora: float | None = None) -> str | None:
+    """Por qué usar ya `modelo` obligaría (o podría obligar) a cargarlo; None si está residente y sirve."""
+    m = next((x for x in cargados if x.get("name") == modelo), None)
+    if m is None:
+        return f"modelo_no_residente: {modelo}"
+    if m.get("context_length") != num_ctx:
+        return f"contexto_distinto: residente {m.get('context_length')}, pedido {num_ctx}"
+    if not m.get("expires_at"):
+        return "vencimiento_desconocido"
+    try:
+        queda = instante_iso(m["expires_at"]) - (time.time() if ahora is None else ahora)
+    except ValueError:
+        return "vencimiento_ilegible"
+    if queda < margen_s:
+        return f"caduca_en_{max(0, round(queda))}_s"
+    return None
 
 
 class ReservaImposible(ValueError):
@@ -445,6 +479,217 @@ def desde_entorno(**kw: Any) -> Coordinador:
     return Coordinador(Path(d), **kw)
 
 
+# ------------------------------------------------------------------ punto único de carga pesada
+# Toda carga pesada del producto (modelo generativo, Stanza vía el motor, OCR y embeddings) pasa por
+# `carga_pesada`. Ahí se aplican, en este orden: parada definitiva del proceso, exclusión Stanza/LLM dentro del
+# proceso, guarda externa (pausa acotada o parada) y reserva del coordinador. La prueba
+# `tests/test_carga_pesada.py` comprueba por AST que ningún sumidero queda fuera de un `with carga_pesada(...)`.
+
+#: Tipos de reserva que ya cubren cada familia si el proceso los tiene (`S9K_RESERVA_TIPO`, lo pone `ejecutar`).
+CUBREN: dict[str, frozenset[str]] = {
+    "llm": frozenset({"fase_llm", "evaluacion"}),
+    "stanza": frozenset({"stanza_coref", "modelos", "evaluacion", "pruebas_modelos"}),
+    "ocr": frozenset({"ocr", "stanza_coref", "modelos", "evaluacion", "pruebas_modelos"}),
+    "embeddings": frozenset({"sentence_transformers", "fase_llm", "modelos", "evaluacion", "pruebas_modelos"}),
+}
+#: Reserva que se pide al coordinador cuando la del proceso no cubre la familia.
+TIPO_DE_FAMILIA = {"llm": "fase_llm", "stanza": "stanza_coref", "ocr": "ocr", "embeddings": "sentence_transformers"}
+#: Familias que quedan residentes en el proceso una vez cargadas: su reserva dura lo que dura el proceso.
+#: El OCR (Tesseract y pdftoppm, procesos hijos) libera la suya al salir del bloque.
+RESIDENTES = frozenset({"llm", "stanza", "embeddings"})
+#: Pausa total máxima por denegación ordinaria de la guarda, por proceso; después, parada definitiva.
+PAUSA_GUARDA_MAX_S = 20 * 60.0
+
+_CERROJO_CARGA = threading.RLock()
+_PROCESO: dict[str, Any] = {"parada": None, "pausa_s": 0.0, "propias": {}, "usos": {}, "registradas": {}}
+_COORDINADOR: dict[str, Coordinador | None] = {"c": None}
+
+
+def usar_coordinador(coord: Coordinador | None) -> None:
+    """Coordinador que usará `carga_pesada` en este proceso (pruebas); None: el de `desde_entorno()`."""
+    _COORDINADOR["c"] = coord
+
+
+def reiniciar_proceso() -> None:
+    """Olvida la parada, las pausas y las reservas propias del proceso (solo pruebas)."""
+    _PROCESO.update(parada=None, pausa_s=0.0, propias={}, usos={}, registradas={})
+
+
+def _aviso(texto: str) -> None:
+    print(texto, file=sys.stderr, flush=True)
+
+
+def tipos_del_proceso(*, temporales: bool = True) -> set[str]:
+    """Reservas que este proceso ya tiene: la de `ejecutar` (entorno), las registradas y las tomadas aquí.
+    `temporales=False` excluye las que se sueltan al salir de un bloque (OCR): no cubren a otro hilo."""
+    temp = {TIPO_DE_FAMILIA[f] for f in CUBREN if f not in RESIDENTES}
+    tipos = set(_PROCESO["registradas"]) | {t for t in _PROCESO["propias"] if temporales or t not in temp}
+    env = os.environ.get("S9K_RESERVA_TIPO")
+    if env in TIPOS and os.environ.get("S9K_RESERVA_TICKET"):
+        tipos.add(env)
+    return tipos
+
+
+@contextlib.contextmanager
+def reserva_del_proceso(tipo: str) -> Iterator[None]:
+    """Declara que el proceso tiene la reserva `tipo` tomada por otra vía (p. ej. el proceso de modelos)."""
+    if tipo not in TIPOS:
+        raise ValueError(f"tipo de tarea desconocido: {tipo!r}")
+    with _CERROJO_CARGA:
+        _PROCESO["registradas"][tipo] = _PROCESO["registradas"].get(tipo, 0) + 1
+    try:
+        yield
+    finally:
+        with _CERROJO_CARGA:
+            n = _PROCESO["registradas"].get(tipo, 1) - 1
+            if n:
+                _PROCESO["registradas"][tipo] = n
+            else:
+                _PROCESO["registradas"].pop(tipo, None)
+
+
+def _conflicto(familia: str, que: str, propios: set[str]) -> None:
+    """Stanza y el modelo generativo no conviven en un proceso salvo con una reserva que declare los dos."""
+    if familia == "llm":
+        choca = sorted(t for t in propios if TIPOS[t].usa_stanza and not TIPOS[t].usa_llm)
+        if choca:
+            raise ParadaFinal(f"exclusion_stanza_llm: {que} no puede usar el modelo generativo en un proceso con "
+                              f"Stanza ({', '.join(choca)}); la fase LLM va en otro proceso (--fase llm) "
+                              "o con la reserva `evaluacion`")
+    if familia == "stanza":
+        choca = sorted(t for t in propios if TIPOS[t].usa_llm and not TIPOS[t].usa_stanza)
+        if choca:
+            raise ParadaFinal(f"exclusion_stanza_llm: {que} no puede cargar Stanza en un proceso de la fase LLM "
+                              f"({', '.join(choca)}); el análisis va en la fase 1 (--fase analisis)")
+
+
+def guarda_acotada(que: str, *, vigente: bool = False, intervalo_s: float | None = None,
+                   tras_pausa: Callable[[], None] | None = None,
+                   dormir: Callable[[float], None] | None = None) -> float:
+    """Consulta la guarda externa antes de `que`. Devuelve la pausa hecha (s).
+
+    Permite o no está configurada: sigue. Emergencia: parada definitiva inmediata. Ambigua (o tiempo agotado):
+    una sola espera y, si persiste, parada. Cualquier otra denegación (p. ej. presión de memoria o de la swap
+    del hipervisor) es ordinaria: pausa, nueva consulta y, si la pausa acumulada del proceso supera
+    `PAUSA_GUARDA_MAX_S`, parada. `vigente`: vale una respuesta reciente (consultas por página del OCR)."""
+    from . import vigilancia as vig
+    orden = os.environ.get(vig.VARIABLE_GUARDA)
+    ambigua_previa, pausa = False, 0.0
+    while True:
+        r = (vig.consultar_guarda_vigente if vigente else vig.consultar_guarda)(orden)
+        if not r["configurada"] or r["permitido"]:
+            if not vigente:
+                vig.recordar_guarda(orden, r)
+            if pausa:
+                _aviso(f"recursos: {que}: reanudado tras {round(pausa)} s de pausa")
+            return pausa
+        clase = r.get("clase", "denegada")
+        if clase == "emergencia":
+            raise ParadaFinal(f"guarda_emergencia: {r['motivo']} (antes de {que})")
+        if clase == "ambigua" and ambigua_previa:
+            raise ParadaFinal(f"guarda_ambigua_persistente: {r['motivo']} (antes de {que})")
+        ambigua_previa = clase == "ambigua"
+        intervalo = vig.PAUSA_S if intervalo_s is None else intervalo_s
+        if _PROCESO["pausa_s"] + intervalo > PAUSA_GUARDA_MAX_S:
+            raise ParadaFinal(f"guarda_denegada_mas_de_{PAUSA_GUARDA_MAX_S / 60:.0f}_min: {r['motivo']} "
+                              f"(antes de {que})")
+        _aviso(f"recursos: {que}: pausa por la guarda ({r['motivo']}, {clase})")
+        (dormir or time.sleep)(intervalo)
+        _PROCESO["pausa_s"] += intervalo
+        pausa += intervalo
+        if vigente:
+            vig._VIGENTES.pop(orden, None)    # tras la pausa se vuelve a preguntar de verdad
+        if tras_pausa is not None:
+            tras_pausa()
+
+
+def parada_definitiva(motivo: str) -> ParadaFinal:
+    """Registra la parada definitiva del proceso y devuelve la excepción para lanzarla."""
+    _PROCESO["parada"] = _PROCESO["parada"] or motivo
+    return ParadaFinal(motivo)
+
+
+def _coordinador(que: str) -> Coordinador:
+    c = _COORDINADOR["c"]
+    if c is None:
+        if not os.environ.get("S9K_RECURSOS_DIR"):
+            raise RecursosInsuficientes(
+                f"{que}: carga pesada sin coordinador de recursos; lanza el proceso con "
+                "`python -m s9k_integracion.recursos ejecutar --tipo <tipo> -- …` o define S9K_RECURSOS_DIR")
+        c = _COORDINADOR["c"] = desde_entorno()
+    return c
+
+
+def _tomar(familia: str, que: str) -> str | None:
+    """Toma la reserva de la familia. Devuelve el tipo a soltar al salir del bloque (None si es residente)."""
+    tipo = TIPO_DE_FAMILIA[familia]
+    with _CERROJO_CARGA:
+        if familia not in RESIDENTES:
+            _PROCESO["usos"][tipo] = _PROCESO["usos"].get(tipo, 0) + 1
+        if tipo in _PROCESO["propias"]:
+            return None if familia in RESIDENTES else tipo
+        try:
+            c = _coordinador(que)
+            t = c.solicitar(tipo, etiqueta=que)
+            try:
+                c.esperar(t)
+            except BaseException:
+                c.liberar(t)
+                raise
+        except BaseException:
+            if familia not in RESIDENTES:
+                _PROCESO["usos"][tipo] -= 1
+            raise
+        _PROCESO["propias"][tipo] = (c, t)
+        if familia in RESIDENTES:
+            atexit.register(_liberar_al_salir, c, t)
+            return None
+        return tipo
+
+
+def _liberar_al_salir(c: Coordinador, t: int) -> None:
+    """Al terminar el proceso; si no se puede, el coordinador la retira igual al ver muerto el proceso."""
+    with contextlib.suppress(Exception):
+        c.liberar(t)
+
+
+def _soltar(tipo: str) -> None:
+    with _CERROJO_CARGA:
+        _PROCESO["usos"][tipo] -= 1
+        if _PROCESO["usos"][tipo] <= 0 and tipo in _PROCESO["propias"]:
+            c, t = _PROCESO["propias"].pop(tipo)
+            c.liberar(t)
+
+
+@contextlib.contextmanager
+def carga_pesada(familia: str, que: str, *, vigente: bool = False, intervalo_s: float | None = None,
+                 tras_pausa: Callable[[], None] | None = None,
+                 dormir: Callable[[float], None] | None = None) -> Iterator[None]:
+    """Único punto por el que pasa una carga pesada (`familia`: llm, stanza, ocr o embeddings).
+
+    Una `ParadaFinal` (aquí o dentro del bloque) es definitiva para todo el proceso: ninguna carga posterior
+    empieza. Sin reserva que cubra la familia se pide al coordinador; sin coordinador, `RecursosInsuficientes`."""
+    if familia not in CUBREN:
+        raise ValueError(f"familia de carga pesada desconocida: {familia!r}")
+    if _PROCESO["parada"]:
+        raise ParadaFinal(f"parada_definitiva_previa: {_PROCESO['parada']}; no se empieza {que}")
+    soltar = None
+    try:
+        propios = tipos_del_proceso()
+        _conflicto(familia, que, propios)
+        guarda_acotada(que, vigente=vigente, intervalo_s=intervalo_s, tras_pausa=tras_pausa, dormir=dormir)
+        if not tipos_del_proceso(temporales=False) & CUBREN[familia]:
+            soltar = _tomar(familia, que)
+        yield
+    except ParadaFinal as exc:
+        _PROCESO["parada"] = _PROCESO["parada"] or str(exc)
+        _aviso(f"recursos: PARADA DEFINITIVA ({exc}); lo completado está guardado; relanzar solo con decisión expresa")
+        raise
+    finally:
+        if soltar is not None:
+            _soltar(soltar)
+
+
 def _morir_con_el_padre() -> None:
     """El hijo recibe SIGKILL si el envoltorio muere: la memoria no queda ocupada sin reserva."""
     try:
@@ -457,15 +702,21 @@ def _morir_con_el_padre() -> None:
 SALIDA_ABORTADA_POR_VIGIA = 6
 
 
+#: Separación mínima entre el INICIO de dos consultas del vigía: si la guarda responde casi al instante, no se
+#: la llama en bucle cerrado (CPU y carga del vigilante). Con la guarda real (6-60 s) no añade espera.
+ESPACIADO_MINIMO_VIGIA_S = 1.0
+
+
 def _esperar_vigilando(hijo: subprocess.Popen, vigia: Callable[[], str | None], intervalo_s: float,
-                       gracia_s: float) -> int:
-    """Espera al hijo; cada `intervalo_s` tras terminar la consulta anterior, pregunta al vigía. Si responde un
-    motivo, termina al hijo (SIGTERM; SIGKILL tras `gracia_s`): su memoria se libera al morir."""
+                       gracia_s: float, espaciado_min_s: float = ESPACIADO_MINIMO_VIGIA_S) -> int:
+    """Espera al hijo preguntando al vigía. Con `intervalo_s=0` las consultas van seguidas (la siguiente empieza
+    en cuanto termina la anterior, respetando `espaciado_min_s` entre inicios). Si el vigía da un motivo, termina
+    al hijo (SIGTERM; SIGKILL tras `gracia_s`): su memoria se libera al morir."""
     while True:
-        try:
-            return hijo.wait(timeout=intervalo_s)
-        except subprocess.TimeoutExpired:
-            pass
+        t0 = time.monotonic()
+        rc = hijo.poll()
+        if rc is not None:
+            return rc
         motivo = vigia()
         if motivo and hijo.poll() is None:
             print(f"vigía: se aborta el proceso {hijo.pid} ({motivo})", file=sys.stderr, flush=True)
@@ -476,11 +727,17 @@ def _esperar_vigilando(hijo: subprocess.Popen, vigia: Callable[[], str | None], 
                 hijo.kill()
                 hijo.wait()
             return SALIDA_ABORTADA_POR_VIGIA
+        resto = max(intervalo_s, espaciado_min_s - (time.monotonic() - t0))
+        if resto > 0:
+            try:
+                return hijo.wait(timeout=resto)
+            except subprocess.TimeoutExpired:
+                pass
 
 
 def ejecutar(coord: Coordinador, tipo: str, orden: Sequence[str], *, mib: int | None = None,
              espera_max_s: float | None = None, etiqueta: str = "", vigia: Callable[[], str | None] | None = None,
-             intervalo_vigia_s: float = 10.0, gracia_s: float = 10.0) -> int:
+             intervalo_vigia_s: float = 0.0, gracia_s: float = 10.0) -> int:
     """Espera la reserva, ejecuta la orden como hijo y la libera al terminar (o al morir). Con `vigia`, el hijo
     se aborta en cuanto el vigía dé un motivo (`SALIDA_ABORTADA_POR_VIGIA`)."""
     t = coord.solicitar(tipo, mib, etiqueta=etiqueta)
