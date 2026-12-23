@@ -70,7 +70,9 @@ En atributos se aplican postura, vigencia y calificadores (no la factualidad, co
 - **Atributos negados.** Una relación del gold con `valor` y `polaridad: negativa` («no es X») se evalúa como atributo NEGADO: coincide con una afirmación negativa del mismo nombre y valor; una afirmativa es FP + FN con la marca `polaridad_incorrecta`. Antes ninguna afirmación podía coincidir con ella (el comparador solo emparejaba atributos afirmativos), y el propio gold contaba como FP frente a sí mismo. Los atributos del gold y las relaciones con valor sin polaridad negativa siguen siendo afirmativos, con la misma clave interna. Prueba `test_c11`.
 - **CA-04 con documentos compartidos.** Un documento puede pertenecer a varias bóvedas (la variante «por obra» repite los documentos de las bóvedas por documento). Solo hay fuga si el documento citado no es de la bóveda del lote; antes ganaba la última bóveda que lo declaraba. Prueba `test_ca04_documento_compartido_por_dos_bovedas_no_es_fuga`.
 
-La regresión del lote 1.1.0 congelado (`test_c10`) no cambia con ninguna de las dos.
+- **Validación humana del gold** (2026-12-23). `revisado_por_humano` exige que la confirmación o corrección venga de un revisor `humano`; antes valía un «corregido» de un modelo. Ni el gold de desarrollo ni el de diciembre cambian de estado. Prueba `test_revision_de_un_modelo_no_valida_el_gold`.
+
+La regresión del lote 1.1.0 congelado (`test_c10`) no cambia con ninguna de estas correcciones.
 
 ### Clave lógica: dos afirmaciones alineadas con el mismo gold
 

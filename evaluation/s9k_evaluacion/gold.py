@@ -331,7 +331,10 @@ def revisado_por_humano(gold: dict) -> bool:
     una discrepancia pendiente o lo rechaza (VERIFICACION_Y_ADJUDICACION.md §4.2)."""
     rev = (gold.get("procedencia") or {}).get("revisiones") or []
     dec = {r.get("decision") for r in rev}
-    return bool(dec & {"confirmado", "corregido"}) and not dec & {"discrepancia_pendiente", "rechazado"}
+    # Corrección declarada (2026-12-23): la confirmación o corrección tiene que venir de una PERSONA
+    # (PLAN_DE_PRUEBAS §4.2.2). Antes bastaba un «corregido» de un modelo para dar el gold por validado.
+    humanas = {r.get("decision") for r in rev if (r.get("revisor") or {}).get("tipo") == "humano"}
+    return bool(humanas & {"confirmado", "corregido"}) and not dec & {"discrepancia_pendiente", "rechazado"}
 
 
 def cargar(rutas: Iterable[str | Path], validar: bool = True) -> list[GoldBoveda]:

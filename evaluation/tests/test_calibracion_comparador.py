@@ -520,3 +520,15 @@ def test_c11b_relacion_afirmativa_con_valor_conserva_su_clave_1_0_0():
     g["documentos"][0]["relaciones"].append(afirmada)
     claves = {a.clave for a in indexar(g).atributos}
     assert "A|marta|funda|cooperativa alameda" in claves
+
+
+def test_revision_de_un_modelo_no_valida_el_gold():
+    """Solo una persona valida el gold (PLAN_DE_PRUEBAS §4.2.2): un «corregido» de un modelo deja la
+    referencia provisional; el mismo registro hecho por una persona la valida."""
+    from s9k_evaluacion.gold import revisado_por_humano
+    g = gold_a()
+    g["procedencia"]["revisiones"] = [{"revisor": {"tipo": "modelo", "id": "corrector"}, "fecha": "2026-12-23",
+                                       "decision": "corregido"}]
+    assert validar_esquema(g) == [] and not revisado_por_humano(g)
+    g["procedencia"]["revisiones"][0]["revisor"] = {"tipo": "humano", "id": "propietario"}
+    assert revisado_por_humano(g)
