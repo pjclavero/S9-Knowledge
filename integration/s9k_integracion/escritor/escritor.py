@@ -31,6 +31,7 @@ from .contexto import Contexto, NoAplicable
 from .correcciones import aplicar_correccion
 from .estado import Borrador, LecturaEstado, Plan
 from .lote import PlanificadorLote, motivos_de_rechazo, rechazado, recibo
+from .migracion import NO_VERIFICADA, InformeMigracion, planificar_migracion
 from .revelaciones import Efecto, aplicar
 
 T = TypeVar("T")
@@ -94,6 +95,34 @@ class EscritorCanonico:
 
     def activar_regla(self, ambito_id: str, activa: bool, por: str) -> PublicationReceipt:
         return self._catalogo(ambito_id, lambda cx: catalogo.activar_regla(cx, ambito_id, activa, por))
+
+    # ------------------------------------------------------------- mantenimiento
+    def migrar_claves(self, vault_id: str, autor: str, motivo: str, *, simular: bool = True,
+                      huella_simulada: str | None = None) -> InformeMigracion:
+        """Recalcula las claves persistidas con otra versión (§4.3). Simula salvo orden expresa; ejecutar exige
+        la huella de la simulación. Sobre datos publicados requiere autorización del propietario."""
+        if simular:
+            with self._almacen.lectura(vault_id) as tx:
+                return planificar_migracion(Contexto(Borrador(tx), self._reloj()), simulada=True)
+        if not autor.strip() or not motivo.strip():
+            raise NoAplicable(NO_VERIFICADA, "una migración se firma: faltan autor o motivo")
+
+        def trabajo(tx: Transaccion) -> InformeMigracion:
+            cx = Contexto(Borrador(tx), self._reloj())
+            inf = planificar_migracion(cx, simulada=False)
+            if inf.vacia:
+                return inf
+            if inf.huella != huella_simulada:
+                raise NoAplicable(NO_VERIFICADA, "el resultado no es el de la simulación indicada: simula de nuevo")
+            catalogo.asegurar_boveda(cx)
+            cx.b.cambiar(M.BOVEDA, vault_id, revision=cx.revision + 1)
+            cx.b.crear(M.MIGRACION, M.huella("migracion", vault_id, str(cx.revision + 1)), autor=autor, motivo_es=motivo,
+                       huella_migracion=inf.huella, version_destino=inf.version_destino, afirmaciones=inf.afirmaciones,
+                       separadas=inf.separadas, unidas=inf.unidas, apoyos=inf.apoyos, revision=cx.revision + 1,
+                       registrado_en=cx.instante)
+            tx.ejecutar(cx.b.plan())
+            return inf
+        return self._almacen.en_transaccion(vault_id, trabajo)
 
     # ------------------------------------------------------------- común
     @staticmethod

@@ -25,7 +25,7 @@ from s9k_contrato.ids import derive_id, prefijo_de
 from s9k_contrato.publicacion import Correction, CorrectionOp, OrigenClasificacion, ProcedenciaRevelacion, Revelacion
 
 from . import modelo as M
-from .contexto import Contexto, NoAplicable, clave_elemento
+from .contexto import Contexto, NoAplicable, clave_elemento, volcar
 from .estado import Plan
 from .identidad import fusionar, props_afirmacion, reasignar, referidos_de
 from .revelaciones import Efecto, aplicar, registro_de_revocacion, revelacion_de_propuesta, revocar_concesion
@@ -122,6 +122,8 @@ def _editar_afirmacion(cx: Contexto, c: Correction, r: dict[str, Any]) -> None:
         motivo = None if af is not None and af["ambito_id"] in cadena else cx.disponible(i, cadena)
         if motivo:
             raise NoAplicable(*motivo, i)
+    for a in cx.b.buscar(M.APOYO, "afirmacion_id", [r["id"]]):   # una migración de claves conserva la edición
+        cx.b.cambiar(M.APOYO, a["id"], contenido=volcar(nueva))
     props = props_afirmacion(nueva, r["ambito_id"])
     if props["clave_logica"] == r["clave_logica"]:
         cx.b.cambiar(M.AFIRMACION, r["id"], **props, corregida=True)
@@ -131,7 +133,8 @@ def _editar_afirmacion(cx: Contexto, c: Correction, r: dict[str, Any]) -> None:
     # La clave antigua queda registrada: una reingesta no resucita lo que una persona corrigió.
     sustituida = cx.b.nodo(M.CLAVE_SUSTITUIDA, r["clave_logica"])
     if sustituida is None:
-        cx.b.crear(M.CLAVE_SUSTITUIDA, r["clave_logica"], afirmacion_id=r["id"], estado="vigente")
+        cx.b.crear(M.CLAVE_SUSTITUIDA, r["clave_logica"], afirmacion_id=r["id"], estado="vigente", contenido=r["contenido"],
+                   ambito_id=r["ambito_id"], clave_logica_version=r["clave_logica_version"])
     else:
         cx.b.cambiar(M.CLAVE_SUSTITUIDA, r["clave_logica"], afirmacion_id=r["id"], estado="vigente")
     cx.b.cambiar(M.AFIRMACION, r["id"], **props, corregida=True, precisa_a=None,

@@ -660,8 +660,9 @@ def test_reclasificar_no_cambia_la_clave_y_queda_en_el_historial(esc):
     c = l.afirma(l.entidad("Ana", e), "guarda", "la llave", e)
     publicar(esc, l)
     clave = nodo(esc, M.AFIRMACION, c)["clave_logica"]
-    corregir(esc, "cambiar_visibilidad", [c], {"nivel": "general"})
+    corregir(esc, "cambiar_visibilidad", [c, l.doc], {"nivel": "general"})
     publicar(esc, l)                                              # la fuente secreta no deshace la decisión humana
+    assert nodo(esc, M.DOCUMENTO, l.doc)["nivel"] == "general"
     a = nodo(esc, M.AFIRMACION, c)
     assert (a["nivel"], a["clave_logica"]) == ("general", clave)
     historial = sorted(nodos(esc, M.CLASIFICACION, elemento_clave=f"afirmacion|{c}|"), key=lambda x: (x["revision"], x["orden"]))

@@ -78,7 +78,7 @@ def _guardar_revelacion(cx: Contexto, r: Revelacion) -> None:
                generacion=r.generacion, contenido=volcar(r), registrado_en=r.registrada_en.isoformat())
 
 
-def _guardar_concesion(cx: Contexto, c: Concesion) -> None:
+def guardar_concesion(cx: Contexto, c: Concesion) -> None:
     cx.b.crear(M.CONCESION, c.concesion_id, elemento_clave=clave_elemento(c.elemento), revelacion_id=c.revelacion_id,
                beneficiario_id=c.beneficiario.id, ambito_id=c.ambito_id, desde_sesion_orden=c.desde_sesion_orden,
                contenido=volcar(c), registrado_en=c.registrada_en.isoformat())
@@ -233,7 +233,7 @@ def aplicar(cx: Contexto, r: Revelacion, *, interna: bool = False) -> Efecto:
         raise NoAplicable(INDEBIDA, f"no hay a quién revelar ({res.pendiente})", r.revelacion_id)
     _guardar_revelacion(cx, r.model_copy(update={"miembros_materializados": res.beneficiarios}))
     for c in res.concesiones:
-        _guardar_concesion(cx, c)
+        guardar_concesion(cx, c)
     if propuesta is not None:
         cx.b.cambiar(M.PROPUESTA, propuesta["id"], estado="aplicada", motivo_no_aplicada=None, revelacion_id=r.revelacion_id)
     return Efecto(aplicadas=1, concesiones=len(res.concesiones), revocadas=revocadas)
