@@ -11,7 +11,6 @@ from __future__ import annotations
 import copy
 import os
 import random
-import shutil
 import subprocess
 import zlib
 
@@ -233,7 +232,7 @@ def _pdf_con_texto(lineas: list[str]) -> bytes:
     return bytes(out)
 
 
-@pytest.mark.skipif(not (shutil.which("tesseract") and shutil.which("pdftoppm")), reason="sin Tesseract o poppler")
+@pytest.mark.ocr_real   # solo con S9K_PRUEBAS_OCR_REAL=1; si faltan las herramientas, falla (conftest)
 def test_reanclaje_sobre_ocr_real_de_tesseract(tmp_path):
     lineas = ["Marta Ruiz fundo la cooperativa Alameda en", "Villaverde en 1990. Luis Ruiz, hermano de",
               "Marta, trabaja en la cooperativa Alameda."]
@@ -251,3 +250,10 @@ def test_reanclaje_sobre_ocr_real_de_tesseract(tmp_path):
         anc = R.localizar(ref, a, a + len(cita), prod)
         assert anc.estado == "anclado", (cita, prod)
         assert R.normalizar(prod[anc.inicio:anc.fin])[0] == R.normalizar(cita)[0], (cita, prod[anc.inicio:anc.fin])
+
+
+def test_sin_marca_el_ocr_real_no_se_ejecuta():
+    """Sin `ocr_real`, `tesseract` y `pdftoppm` son sustitutos que fallan al instante, también en un hijo."""
+    for orden in (["tesseract", "--version"], ["pdftoppm", "-v"]):
+        hijo = subprocess.run(orden, capture_output=True, text=True, timeout=10)
+        assert hijo.returncode == 97 and "OCR real desactivado" in hijo.stderr
