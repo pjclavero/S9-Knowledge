@@ -96,8 +96,9 @@ def test_textual_no_se_pierde_y_semantica_ordena():
     assert lk.get("boveda-b", [rey.entity_id]) == []
 
 
+@pytest.mark.modelos_reales
 def test_e5_real_local_si_existe():
-    """Comprobación opcional con los pesos aprobados (no corre en CI): define S9K_E5_DIR."""
+    """Comprobación opcional con los pesos aprobados (no corre en CI): S9K_PRUEBAS_MODELOS_REALES=1 y S9K_E5_DIR."""
     import os
 
     ruta = os.environ.get("S9K_E5_DIR")

@@ -5,6 +5,7 @@ la fase de Stanza o la LLM. Se suma a la señal del vigilante: no la sustituye."
 from __future__ import annotations
 
 import json
+import sys
 import time
 from types import SimpleNamespace
 
@@ -13,7 +14,7 @@ import pytest
 from s9k_contrato.comun import PrivacyClass
 from s9k_contrato.proveedores import FinishReason, GenerationRequest, ProviderConfig
 
-from s9k_integracion import comprobacion, generacion, vigilancia
+from s9k_integracion import comprobacion, generacion, recursos, vigilancia
 from s9k_integracion.generacion import ConfigOllama, OllamaGenerativo
 from s9k_integracion.recursos import Coordinador, Ollama
 from s9k_integracion.vigilancia import (GuardaDenegada, Umbrales, Vigilancia, consultar_guarda,
@@ -114,7 +115,7 @@ def test_cada_peticion_a_ollama_consulta_la_guarda(ollama, tmp_path, monkeypatch
         pausas.append(s)
         assert ollama.peticiones == []
         permiso.write_text("")
-    monkeypatch.setattr(vigilancia, "time", SimpleNamespace(sleep=dormir))
+    monkeypatch.setattr(generacion, "time", SimpleNamespace(sleep=dormir, monotonic=time.monotonic))
     ollama.programar({"model": "qwen2.5:7b", "message": {"role": "assistant", "content": '{"a": 1}'},
                       "done": True, "done_reason": "stop", "prompt_eval_count": 10, "eval_count": 3})
     r = _gen(ollama.url).generate(GenerationRequest(prompt="x", max_tokens=64, privacy=PrivacyClass.privado,
@@ -135,7 +136,7 @@ def test_stanza_no_se_carga_hasta_que_la_guarda_permite(tmp_path, monkeypatch):
         pausas.append(s)
         assert not registro.exists()                               # Stanza aún sin cargar
         permiso.write_text("")
-    monkeypatch.setattr(vigilancia, "time", SimpleNamespace(sleep=dormir))
+    monkeypatch.setattr(recursos, "time", SimpleNamespace(sleep=dormir))
     a = tmp_path / "a.txt"
     a.write_text("Ana vive en Roma.", encoding="utf-8")
     assert comprobacion._main(["--boveda", "boveda-a", "--documento", f"docs/a.txt={a}", "--simulado",
@@ -172,3 +173,35 @@ def test_un_corte_de_ollama_a_mitad_pausa_y_no_pierde_ni_falla_nada(ollama, tmp_
     assert rc == 0 and resumen["estado_trabajo"] == "completo" and pausas == [60.0]
     assert all(f["outcome"] != "fallido" for f in resumen["fases"])
     assert {x["estado"] for x in llamadas} == {"enviada"} and len(ollama.peticiones) == len(llamadas) + 1
+
+
+# ------------------------------------------------- keep_alive condicionado a la guarda (PR #335)
+_GUARDA_VERDE = f"{sys.executable} -c 'raise SystemExit(0)'"
+_GUARDA_ROJO = f"{sys.executable} -c 'raise SystemExit(1)'"
+
+
+def test_keep_alive_segun_la_guarda(monkeypatch):
+    from s9k_integracion.comprobacion import keep_alive_y_guarda
+    from s9k_integracion.errores import RecursosInsuficientes
+    monkeypatch.delenv("S9K_IA_GUARDA_CMD", raising=False)
+    assert keep_alive_y_guarda("30m") == ("5m", "sin_guarda")          # sin señal: recortado
+    assert keep_alive_y_guarda("2m") == ("2m", "sin_guarda")           # lo corto se respeta
+    monkeypatch.setenv("S9K_IA_GUARDA_CMD", _GUARDA_VERDE)
+    assert keep_alive_y_guarda("30m") == ("30m", "guarda_en_verde")
+    for orden in (_GUARDA_ROJO, "/no/existe/guarda"):
+        monkeypatch.setenv("S9K_IA_GUARDA_CMD", orden)
+        with pytest.raises(RecursosInsuficientes):
+            keep_alive_y_guarda("30m")
+
+
+def test_con_la_guarda_en_rojo_la_comprobacion_real_no_escribe_nada(tmp_path, monkeypatch):
+    from s9k_integracion import comprobacion
+    from s9k_integracion.errores import RecursosInsuficientes
+    monkeypatch.setenv("S9K_IA_GUARDA_CMD", _GUARDA_ROJO)
+    monkeypatch.setenv("S9K_KEEP_ALIVE", "45m")
+    doc = tmp_path / "a.txt"
+    doc.write_text("Ana vive en Bruma.", encoding="utf-8")
+    with pytest.raises(RecursosInsuficientes):
+        comprobacion._main(["--boveda", "boveda-a", "--documento", f"a.txt={doc}", "--presupuesto-s", "10",
+                            "--resultados", str(tmp_path / "r")])
+    assert not (tmp_path / "r").exists()

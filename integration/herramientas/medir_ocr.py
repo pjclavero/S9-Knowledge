@@ -3,7 +3,11 @@
 Un documento por invocación (el RSS de los hijos es acumulado por proceso):
 
     python integration/herramientas/medir_ocr.py --documento RUTA [--procesos 2] [--idiomas spa]
-        [--paginas 1-12] [--cer] [--salida informe.json]
+        [--cer] [--sin-relectura | --relectura-paginas-max 3 --relectura-plazo-total-s 600] [--salida informe.json]
+
+Carga pesada (Tesseract): se lanza con reserva del coordinador, p. ej.
+`python -m s9k_integracion.recursos ejecutar --tipo ocr -- python integration/herramientas/medir_ocr.py …`.
+Con relectura, el informe añade por página lo intentado (dpi, píxeles, segundos) y la lectura elegida.
 
 Lee el documento con `leer_fuente` (clasificación por página + OCR), lo fragmenta
 y valida los `SourceChunk`, y mide: tiempo total y por página OCR, RSS máximo
@@ -34,7 +38,7 @@ from s9k_contrato.ids import config_id, derive_id  # noqa: E402
 
 from s9k_integracion.documentos import _abrir_pdf_ruta, _tamano_visible, join_wrapped_lines, leer_fuente  # noqa: E402
 from s9k_integracion.fragmentacion import fragmentar  # noqa: E402
-from s9k_integracion.ocr import ConfigOcr, MotorOcr, texto_de_lineas  # noqa: E402
+from s9k_integracion.ocr import ConfigOcr, MotorOcr, TopesRelectura, texto_de_lineas  # noqa: E402
 from s9k_integracion.paginas_pdf import PAGINA_ENTERA  # noqa: E402
 
 
@@ -79,13 +83,19 @@ def main() -> int:
     ap.add_argument("--cer-max-paginas", type=int, default=6)
     ap.add_argument("--reanudacion", type=Path, default=None)
     ap.add_argument("--salida", type=Path, default=None)
+    ap.add_argument("--sin-relectura", action="store_true")
+    ap.add_argument("--relectura-dpi", type=int, default=400)
+    ap.add_argument("--relectura-paginas-max", type=int, default=3)
+    ap.add_argument("--relectura-plazo-total-s", type=float, default=600.0)
     a = ap.parse_args()
+    topes = None if a.sin_relectura else TopesRelectura(dpi=a.relectura_dpi, paginas_max=a.relectura_paginas_max,
+                                                        plazo_total_s=a.relectura_plazo_total_s)
 
     cfg = ConfigOcr(idiomas=tuple(a.idiomas.split("+")), psm=a.psm, dpi=a.dpi, procesos=a.procesos,
                     dir_reanudacion=a.reanudacion)
     motor = MotorOcr(cfg)
     t0 = time.monotonic()
-    doc = leer_fuente(a.documento, nombre=a.documento.name, ocr=motor)
+    doc = leer_fuente(a.documento, nombre=a.documento.name, ocr=motor, relectura=topes)
     total_s = time.monotonic() - t0
     v = "medicion-ocr"
     chunks = fragmentar(doc, vault_id=v, vault_path=a.documento.name, source_hash="sha256:" + "0" * 64,
@@ -111,6 +121,11 @@ def main() -> int:
         "palabras_ocr": palabras,
         "lineas_ocr_descartadas": sum(x.get("lineas_descartadas") or 0 for x in ocr_pags.values()),
         "lineas_ocr_repetidas_con_nativo": sum(x.get("lineas_repetidas_con_nativo") or 0 for x in ocr_pags.values()),
+        "relectura": {"topes": None if topes is None else vars(topes),
+                      "paginas": {k: {c: x["relectura"].get(c) for c in ("dpi_original", "dpi_relectura", "pixeles",
+                                                                         "segundos", "omitida", "zonas")}
+                                  for k, x in doc.informe_paginas.items() if x.get("relectura")}},
+        "campos_ocr": sum(len(x.get("campos_ocr") or []) for x in doc.informe_paginas.values()),
         "fragmentos": len(chunks),
         "fragmentos_por_modalidad": dict(Counter(c.source_kind.value for c in chunks)),
         "regiones_ocr": sum(len(c.visual_regions) for c in chunks),

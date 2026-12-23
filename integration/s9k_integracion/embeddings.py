@@ -28,6 +28,7 @@ from s9k_contrato.proveedores import (
 )
 
 from .errores import EntradaDemasiadoLarga, EnvioNoPermitido, ProveedorNoDisponible
+from .recursos import carga_pesada
 
 
 @dataclass
@@ -72,12 +73,13 @@ class EmbeddingsLocales:
     @property
     def modelo(self) -> Any:
         if self._modelo is None:
-            t0 = time.monotonic()
-            try:
-                self._modelo = self.fabrica(self.config)
-            except OSError as exc:
-                raise ProveedorNoDisponible(f"modelo de embeddings no disponible localmente: {type(exc).__name__}") from exc
-            self.carga_s = time.monotonic() - t0
+            with carga_pesada("embeddings", f"modelo de embeddings {self.config.modelo}"):
+                t0 = time.monotonic()
+                try:
+                    self._modelo = self.fabrica(self.config)
+                except OSError as exc:
+                    raise ProveedorNoDisponible(f"modelo de embeddings no disponible localmente: {type(exc).__name__}") from exc
+                self.carga_s = time.monotonic() - t0
         return self._modelo
 
     @property
@@ -92,11 +94,11 @@ class EmbeddingsLocales:
 
     def recurso(self, library_version: str | None = None) -> ModelResource:
         if library_version is None:
+            # Versión por los metadatos del paquete: importar la biblioteca cargaría torch (carga pesada).
+            from importlib.metadata import PackageNotFoundError, version
             try:
-                import sentence_transformers
-
-                library_version = sentence_transformers.__version__
-            except ImportError:
+                library_version = version("sentence-transformers")
+            except PackageNotFoundError:
                 library_version = "desconocida"
         return ModelResource(provider_id=self.proveedor.provider_id, capability=Capability.embeddings,
                              library="sentence-transformers", library_version=library_version,

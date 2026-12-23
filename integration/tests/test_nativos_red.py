@@ -13,7 +13,7 @@ import pytest
 from s9k_contrato.comun import PrivacyClass
 from s9k_contrato.proveedores import FinishReason, GenerationRequest, ProviderConfig
 
-from s9k_integracion import generacion, http_seguro
+from s9k_integracion import generacion, http_seguro, recursos
 from s9k_integracion.credenciales import ENV_CLAVE_MAESTRA, AlmacenCredenciales
 from s9k_integracion.errores import (ConfiguracionInvalida, CosteAgotado, DestinoNoPermitido, ParadaFinal, RedireccionRechazada,
                                      RespuestaDemasiadoGrande)
@@ -247,6 +247,7 @@ def test_preguntar_por_los_modelos_se_reintenta_y_el_envio_no(ollama, monkeypatc
         g.generate(req)
     assert ollama.consultas_tags == 6 and len(ollama.peticiones) == 1
     ollama.fallos_tags = []
+    recursos.reiniciar_proceso()                         # una parada es definitiva para todo el proceso
     ollama.programar(None)                               # el envío cortado no se repite
     with pytest.raises(ParadaFinal):
         g.generate(req)

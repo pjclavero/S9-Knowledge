@@ -52,14 +52,11 @@ from s9k_contrato.proveedores import (
 from .errores import DestinoNoPermitido, EntradaDemasiadoLarga, EnvioNoPermitido, ErrorIntegracion, ParadaFinal, ProveedorNoDisponible
 from .http_seguro import abrir_local, leer_acotado
 from .politica import PoliticaSalida
-from . import vigilancia as _vig
-from .vigilancia import PAUSA_S, esperar_guarda
+from .recursos import RecursosInsuficientes, carga_pesada, parada_definitiva
+from .vigilancia import PAUSA_S
 
 #: Modo de carga única (`S9K_CARGA_UNICA=1`): el modelo lo carga otro; este proceso no puede provocar una carga.
 VARIABLE_CARGA_UNICA = "S9K_CARGA_UNICA"
-#: Pausa total máxima por denegación de la guarda en carga única; después, parada final.
-PAUSA_GUARDA_MAX_S = 20 * 60.0
-_PAUSA_GUARDA = {"acumulada_s": 0.0}
 
 
 class ErrorServidor(ProveedorNoDisponible):
@@ -218,20 +215,23 @@ class OllamaGenerativo:
         unica = carga_unica()
         with sem:
             while True:
-                if unica:
-                    self._antes_de_pedir_carga_unica()
-                else:
-                    esperar_guarda()  # guarda externa de IA: denegada = pausa antes de pedir (S9K_IA_GUARDA_CMD)
                 espera = time.monotonic() - t_cola
-                motivo = self.politica.motivo_rechazo(request.privacy, self.proveedor) if self.politica else None
-                if motivo:
-                    raise EnvioNoPermitido(f"{self.proveedor.provider_id}: {motivo}")
                 try:
-                    exigir_modelo_local(self.conexion.model, self._etiquetas())
-                    datos = self._post("/api/chat", cuerpo)
+                    # Punto único de carga pesada (`recursos.carga_pesada`): parada definitiva, exclusión con
+                    # Stanza, guarda externa (pausa acotada a 20 min) y reserva. Dentro, tras cualquier pausa: de
+                    # quién es el modelo, en carga única que siga residente y, al final, la política vigente.
+                    with carga_pesada("llm", f"petición generativa a {self.conexion.model}",
+                                      intervalo_s=self.pausa_sin_conexion_s, dormir=lambda s: time.sleep(s),
+                                      tras_pausa=self._exigir_residencia if unica else None):
+                        exigir_modelo_local(self.conexion.model, self._etiquetas())
+                        if unica:
+                            self._exigir_residencia()
+                        self._exigir_politica(request)
+                        espera = time.monotonic() - t_cola
+                        datos = self._post("/api/chat", cuerpo)
                 except (SinConexion, ErrorServidor) as exc:
                     if unica:     # conexión, 5xx o respuesta cortada: parada final, nunca otra carga
-                        raise ParadaFinal(f"{type(exc).__name__}: {exc}") from exc
+                        raise parada_definitiva(f"{type(exc).__name__}: {exc}") from exc
                     if isinstance(exc, ErrorServidor):
                         return self._fallo(f"{exc.codigo}: {exc}",
                                            usage=Usage(calls=1, failures=1, queue_seconds=espera))
@@ -241,6 +241,8 @@ class OllamaGenerativo:
                           file=sys.stderr, flush=True)
                     time.sleep(self.pausa_sin_conexion_s)
                     continue
+                except (RecursosInsuficientes, EnvioNoPermitido):
+                    raise                 # sin coordinador o sin permiso no se pide nada: no es un fallo de la llamada
                 except ErrorIntegracion as exc:
                     return self._fallo(f"{exc.codigo}: {exc}", usage=Usage(calls=1, failures=1, queue_seconds=espera))
                 break
@@ -254,33 +256,15 @@ class OllamaGenerativo:
             return f"estado_de_ollama_desconocido: {type(exc).__name__}"
         return motivo_no_residente(cargados, self.conexion.model, self.conexion.num_ctx)
 
-    def _antes_de_pedir_carga_unica(self) -> None:
-        """Guarda y residencia antes de cada petición en carga única; si no, parada final sin enviar nada.
+    def _exigir_politica(self, request: GenerationRequest) -> None:
+        motivo = self.politica.motivo_rechazo(request.privacy, self.proveedor) if self.politica else None
+        if motivo:
+            raise EnvioNoPermitido(f"{self.proveedor.provider_id}: {motivo}")
 
-        Denegación de emergencia: parada inmediata. Ambigua (o tiempo agotado de la guarda): una sola espera; si
-        persiste, parada. Ordinaria: pausa acotada a 20 min en total. Tras cada espera, el modelo debe seguir
-        residente con el mismo contexto y al menos 60 s de vida."""
-        orden = os.environ.get(_vig.VARIABLE_GUARDA)
-        ambigua_previa = False
-        while True:
-            r = _vig.consultar_guarda(orden)
-            if not r["configurada"] or r["permitido"]:
-                _vig.recordar_guarda(orden, r)
-                break
-            clase = r.get("clase", "denegada")
-            if clase == "emergencia":
-                raise ParadaFinal(f"guarda_emergencia: {r['motivo']}")
-            if clase == "ambigua" and ambigua_previa:
-                raise ParadaFinal(f"guarda_ambigua_persistente: {r['motivo']}")
-            ambigua_previa = clase == "ambigua"
-            if _PAUSA_GUARDA["acumulada_s"] + self.pausa_sin_conexion_s > PAUSA_GUARDA_MAX_S:
-                raise ParadaFinal(f"guarda_denegada_mas_de_{PAUSA_GUARDA_MAX_S / 60:.0f}_min: {r['motivo']}")
-            print(f"guarda: pausa ({r['motivo']}, {clase})", file=sys.stderr, flush=True)
-            time.sleep(self.pausa_sin_conexion_s)
-            _PAUSA_GUARDA["acumulada_s"] += self.pausa_sin_conexion_s
-            motivo = self._residencia()       # tras cada espera, el modelo debe seguir residente
-            if motivo:
-                raise ParadaFinal(motivo)
+    def _exigir_residencia(self) -> None:
+        """Carga única: antes de cada petición y tras cada pausa de la guarda, el modelo debe seguir residente con el
+        mismo contexto y al menos 60 s de vida; si no, parada final sin enviar nada (nunca se provoca una carga).
+        Emergencia, ambigua persistente y denegación de más de 20 min las resuelve `recursos.guarda_acotada`."""
         motivo = self._residencia()
         if motivo:
             raise ParadaFinal(motivo)
