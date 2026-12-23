@@ -366,6 +366,11 @@ class Respuestas:
                     d = json.loads(linea)
                 except json.JSONDecodeError:  # última línea cortada a mitad de escritura
                     continue
+                if d.get("invalida"):
+                    # T2: el motor declaró inválida la última respuesta grabada de esa petición: no se reproduce.
+                    if self.previas.get(d["clave"]):
+                        self.previas[d["clave"]].pop()
+                    continue
                 self.previas[d["clave"]].append(d["respuesta"])
             if texto and not texto.endswith("\n"):
                 with ruta.open("a") as f:
@@ -383,14 +388,21 @@ class Respuestas:
         self.reproducidas += 1
         return q.popleft()
 
+    def invalidar(self, clave: str) -> None:
+        """T2: marca como inválida la última respuesta grabada de `clave` (se conserva en el fichero, no se reproduce)."""
+        self._linea({"clave": clave, "invalida": True})
+
     def grabar(self, clave: str, respuesta: dict) -> None:
+        self._linea({"clave": clave, "respuesta": respuesta})
+
+    def _linea(self, d: dict) -> None:
         # SIGTERM se aplaza hasta que la línea está escrita y sincronizada (nunca una respuesta a medias).
         en_principal = threading.current_thread() is threading.main_thread()
         if en_principal:
             signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
         try:
             with self.ruta.open("a") as f:
-                f.write(json.dumps({"clave": clave, "respuesta": respuesta}, ensure_ascii=False) + "\n")
+                f.write(json.dumps(d, ensure_ascii=False) + "\n")
                 f.flush()
                 os.fsync(f.fileno())
         finally:
@@ -457,13 +469,22 @@ class Ollama:
             raise _RespuestaCortada("respuesta sin message.content")
         return d
 
-    def generate(self, req):
+    def _cuerpo(self, req) -> dict:
         cuerpo = {"model": self.modelo, "stream": False,
                   "options": {"temperature": req.temperature, "num_ctx": self.num_ctx, "num_predict": req.max_tokens},
                   "messages": ([{"role": "system", "content": req.system}] if req.system else [])
                   + [{"role": "user", "content": req.prompt}]}
         if req.json_schema is not None:
             cuerpo["format"] = req.json_schema
+        return cuerpo
+
+    def respuesta_invalida(self, req) -> None:
+        """T2: el motor no pudo usar la respuesta: no se reproducirá al relanzar (se volverá a preguntar)."""
+        if self.respuestas is not None:
+            self.respuestas.invalidar(Respuestas.clave(self._cuerpo(req)))
+
+    def generate(self, req):
+        cuerpo = self._cuerpo(req)
         clave = Respuestas.clave(cuerpo)
         d = self.respuestas.tomar(clave) if self.respuestas is not None else None
         reproducida = d is not None
@@ -807,8 +828,8 @@ def _bucle(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, config, 
                                                          if x["tarea"] == "generacion"])
             par[v] = {**resumen_lote(lote, reg), **por_documento(), "pared_s": round(time.monotonic() - t, 1),
                       "tiempos": tiempos_lote(reg, motor.ultimos_tiempos, time.monotonic() - t)}
-            sin_presupuesto = any(i["code"] in ("presupuesto_agotado", "plazo_agotado") or "presupuesto" in i["message_es"]
-                                  for i in lote["issues"])
+            # T3 (tercera revisión): solo por código; el texto de los mensajes no es una interfaz.
+            sin_presupuesto = any(i["code"] in ("presupuesto_agotado", "plazo_agotado") for i in lote["issues"])
             if sin_presupuesto:
                 par[v]["agotado"] = True
             agotado = sin_presupuesto or contador.s >= a.max_segundos or contador.tokens >= a.max_tokens \

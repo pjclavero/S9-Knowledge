@@ -169,9 +169,10 @@ def test_a4_un_veredicto_perdido_no_arrastra_ajenos_ni_deja_procesados_sin_publi
     # Homónimos que el verificador separa («distinta»): perder el veredicto del tercero solo lo deja pendiente a él.
     proc, pub = lanzar("visitó", "distinta")
     assert proc == pub == {textos[0], textos[1], textos[3]}
-    # Falla el fragmento del ancla de «Aldo Ferro»: los otros de Aldo no quedan procesados sin publicar; el ajeno sigue.
+    # Falla el fragmento del ancla de «Aldo Ferro» (tercera revisión, T2): solo él queda pendiente; lo que falta de
+    # los demás (la entidad con otra ancla) se pregunta, y se publican.
     proc, pub = lanzar("sirvió", "misma")
-    assert proc == pub == {textos[3]}
+    assert proc == pub == {textos[1], textos[2], textos[3]}
 
 
 # ------------------------------------------------------------------ M6

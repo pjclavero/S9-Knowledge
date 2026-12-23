@@ -56,9 +56,11 @@ class MotivoFallo(StrEnum):
 
 
 class RespuestaNoValida(RuntimeError):
-    def __init__(self, motivo: MotivoFallo, detalle: str = ""):
+    def __init__(self, motivo: MotivoFallo, detalle: str = "", codigo: str | None = None):
         super().__init__(f"{motivo}: {detalle}")
         self.motivo = motivo
+        #: Código del error del proveedor si lo declara (p. ej. «presupuesto_agotado»).
+        self.codigo = codigo
 
 
 @dataclass
@@ -196,7 +198,8 @@ class PuenteProveedor(BaseLanguageModel):
             res, reutilizada, k = generar_con_cache(self._gen, req, self.cache, self.ambito)
         except Exception as e:  # timeout, conexión, política: no se reintenta aquí (lo hace el proveedor)
             self.registro.fallos += 1
-            raise RespuestaNoValida(MotivoFallo.error_proveedor, type(e).__name__) from e
+            raise RespuestaNoValida(MotivoFallo.error_proveedor, type(e).__name__,
+                                    getattr(e, "codigo", None) or getattr(e, "code", None)) from e
         finally:
             self.registro.segundos += time.monotonic() - t
         if reutilizada:
@@ -424,6 +427,7 @@ class ResultadoPasada:
     fallo: MotivoFallo | None = None
     detalle: str = ""
     llamadas: int = 0
+    codigo: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -488,7 +492,7 @@ def ejecutar_pasada(etapa: str, texto: str, puente: PuenteProveedor, *,
         r.extracciones = list(doc.extractions or [])
         puente.confirmar()
     except RespuestaNoValida as e:
-        r.fallo, r.detalle = e.motivo, str(e)
+        r.fallo, r.detalle, r.codigo = e.motivo, str(e), e.codigo
     except (ResolverParsingError, lx_exc.FormatError, lx_exc.InferenceOutputError) as e:
         r.fallo, r.detalle = MotivoFallo.json_invalido, type(e).__name__
     except lx_exc.LangExtractError as e:

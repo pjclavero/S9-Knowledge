@@ -40,8 +40,8 @@ from s9k_contrato.version import CONTRACT_VERSION
 
 from . import analisis as an_mod
 from . import claims as cl
-from .anchoring import AsignadorApariciones, EstadoAnclaje, a_documento, cita_verificada, pagina_de, ubicacion_visual
-from .identity import (EnlaceAlias, Grupo, Veredicto, construir_grupos, decidir, es_nominal, nombres_compatibles,
+from .anchoring import AsignadorApariciones, EstadoAnclaje, a_documento, apariciones, cita_verificada, pagina_de, ubicacion_visual
+from .identity import (_Union, EnlaceAlias, Grupo, Veredicto, construir_grupos, decidir, es_nominal, nombres_compatibles,
                        normalizar,
                        tipos_compatibles, variante_grafica)
 from .langextract_adapter import (VERSION_INSTRUCCIONES, VERSIONES_INSTRUCCIONES, CacheRespuestas, MotivoFallo, PuenteProveedor,
@@ -88,6 +88,7 @@ _MENSAJES = {
     "json_invalido": "La respuesta del modelo no es JSON válido; el fragmento no se da por procesado.",
     "contexto_excedido": "La petición no cabe en el contexto configurado; no se trunca: hay que subdividir el fragmento.",
     "plazo_agotado": "Plazo agotado: los fragmentos restantes quedan pendientes para una continuación.",
+    "presupuesto_agotado": "Presupuesto de inferencia agotado: lo afectado queda pendiente para una continuación.",
     "fragmento_visual_no_soportado": "Fragmento sin texto: el motor textual no interpreta imágenes.",
     "stanza_no_disponible": "El análisis lingüístico (Stanza) no está disponible; el fragmento no se da por procesado.",
     "fragmento_de_otra_boveda": "Fragmento de otra bóveda: rechazado.",
@@ -229,6 +230,20 @@ def es_predicado_alias(texto: str | None, extremos=(), intercalables=frozenset()
     if e:
         e = "_".join(w for w in e.split("_") if w not in ("y", "e", "o", "u", "ni") and w not in intercalables)
     return bool(e and _ALIAS_PRED.fullmatch(e))
+
+
+#: Palabras de denominación (castellano general): sustantivos y participios por su forma; verbos por su lema.
+_DENOMINA_FORMA = re.compile(r"^(?:sobrenombres?|apodos?|alias|motes?|apelativos?|conocid[oa]s?|llamad[oa]s?|"
+                             r"apodad[oa]s?|denominad[oa]s?|apellidad[oa]s?|apodaban|llamaban|apodaba|llamaba)$")
+_DENOMINA_LEMA = frozenset({"llamar", "apodar", "denominar", "apellidar", "motejar", "sobrenombre", "apodo", "mote",
+                            "apelativo", "alias"})
+
+
+def es_denominacion(texto: str | None, etiqueta: str | None, lemas=()) -> bool:
+    """Tercera revisión: el predicado contiene una palabra de denominación (forma o lema de Stanza)."""
+    palabras = [w for t in (texto, etiqueta) if t for w in cl.slug(t).split("_") if w]
+    return any(_DENOMINA_FORMA.match(w) for w in palabras) or any(
+        cl.slug(x) in _DENOMINA_LEMA for x in lemas if x)
 
 
 _ID_MENCION = re.compile(r"@(m\d+)\b")
@@ -504,6 +519,23 @@ class MotorIntegrado:
                                 motor_version=self.version, stanza_version=_version("stanza"), modelos=modelos)
 
 
+class _Medido:
+    """Proveedor de verificación con la duración de cada petición medida con el reloj del plazo."""
+
+    def __init__(self, prov, ejec: "_Ejecucion"):
+        self.prov, self.ejec = prov, ejec
+
+    def generate(self, req):
+        t = self.ejec.reloj()
+        try:
+            return self.prov.generate(req)
+        finally:
+            self.ejec.mayor_verificacion = max(self.ejec.mayor_verificacion, self.ejec.reloj() - t)
+
+    def __getattr__(self, nombre):
+        return getattr(self.prov, nombre)
+
+
 class _Ejecucion:
     def __init__(self, motor: MotorIntegrado, chunks: list[SourceChunk], ctx: EngineContext,
                  pre: "an_mod.AnalisisPrecalculado | None" = None, motivo_pre: str = "", reloj=None):
@@ -525,7 +557,10 @@ class _Ejecucion:
         #: los grupos que quedan reutilizan lo ya decidido aunque la petición conjunta cambie.
         self.memo_par: dict[tuple, str] = {}
         self.no_verificados: set[str] = set()      # fragmentos con verificación necesaria no ejecutada
-        self.solo_memoria = False
+        self.presupuesto_agotado = False           # el proveedor declaró agotado el presupuesto
+        #: Tercera revisión: la mayor duración observada de una petición de verificación (reloj del plazo). Antes de
+        #: cada petición tiene que caber otra así: el tope no se rebasa verificando.
+        self.mayor_verificacion = 0.0
         #: Tiempos de pared por etapa (s), para la medición: no forman parte del lote.
         self.tiempos: Counter = Counter()
         self.palabras: dict[str, list] = {}
@@ -549,10 +584,9 @@ class _Ejecucion:
         self.menciones: dict[tuple, MentionCandidate] = {}
         self.cadenas: dict[str, list[tuple]] = {}
         self.alias: list[EnlaceAlias] = []
-        #: N1 (segunda revisión): alias rechazados (o sin veredicto) por el verificador. Se excluyen ANTES de
-        #: agrupar y se reconsolida: un alias no aceptado no deja ningún efecto (ni fusión ni cadena).
+        #: T1 (tercera revisión): cada ENLACE de alias (nombre, alias, cita) se verifica por sí mismo ANTES de
+        #: agrupar; el agrupamiento solo recibe enlaces aceptados. Sin excepción por ancla ni por orden.
         self.alias_excluidos: set[tuple] = set()
-        self.alias_por_excluir: set[tuple] = set()
         self.borradores: list[cl.Borrador] = []
         self.frases: dict[str, list[tuple[int, int]]] = {}
         self.procesados: list[str] = []
@@ -651,29 +685,20 @@ class _Ejecucion:
         lote = self.consolidar()
         # Falso completo prohibido: los fragmentos con alguna verificación necesaria sin
         # ejecutar pasan a pendientes (reintentables) y se retira todo lo que aportaban.
-        # Nueva consolidación solo con los veredictos ya obtenidos: ninguna llamada más. A4: si en ella
-        # falta algún veredicto (la petición cambió al retirar), también esos fragmentos quedan pendientes;
-        # nunca PROCESADO con una identidad perdida. Cada vuelta retira al menos un fragmento.
+        # Nueva consolidación con los veredictos ya obtenidos (por elemento y por par); lo que falte se pregunta si
+        # hay plazo. Si aun así falta, también esos fragmentos quedan pendientes; nunca PROCESADO con algo perdido.
+        # Cada vuelta retira al menos un fragmento.
         while True:
             afectados = sorted(self.no_verificados & set(self.procesados))
             if not afectados:
-                if not self.alias_por_excluir:
-                    return lote
-                # N1: publicar con un alias rechazado = publicar sin ese alias. Se reconsolida sin él (sin
-                # llamadas nuevas si ya estamos en `solo_memoria`); cada vuelta quita al menos un alias.
-                self.alias_excluidos |= self.alias_por_excluir
-                self.alias_por_excluir = set()
-                self.descartes = Counter(descartes)
-                self.descartes_de = {k: Counter(v) for k, v in descartes_de.items()}
-                lote = self.consolidar()
-                continue
+                return lote
             for cid in afectados:
                 self.incidencia("verificacion_no_ejecutada", Severidad.error, self.por_id[cid], retryable=True)
             self.retirar(set(afectados))
             self.descartes = Counter(descartes)
             self.descartes_de = {k: Counter(v) for k, v in descartes_de.items()}
-            self.solo_memoria = True
-            self.alias_por_excluir = set()
+            # T2 (tercera revisión): los veredictos se guardan por elemento y por par; lo que falte tras retirar se
+            # pregunta si queda plazo (`verificar` comprueba el plazo y el presupuesto antes de cada llamada).
             lote = self.consolidar()
 
     def sin_plazo(self, ch: SourceChunk, reserva: float = 0.0) -> bool:
@@ -790,6 +815,13 @@ class _Ejecucion:
         # entidades, alias y hechos; la modalidad de dos pasadas (E+R) se retiró.
         contexto, ids = self.pistas_er(st, ch)
         pe = self.pasada("ER", ch, contexto)
+        if not pe.ok and pe.codigo == "presupuesto_agotado":
+            # Tercera revisión: agotar el presupuesto (p. ej. `--max-tokens`) durante la extracción deja el
+            # fragmento PENDIENTE (reintentable), no fallido, y no se extrae nada más.
+            self.presupuesto_agotado = self.agotado = True
+            self.incidencia("presupuesto_agotado", Severidad.aviso, ch, retryable=True)
+            self.pendientes.append(ch.chunk_id)
+            return None
         if not pe.ok:
             self.fallar(ch, pe.fallo.value, "pasada ER" + (f": {pe.detalle}" if pe.detalle else ""),
                         pe.fallo in _REINTENTABLES)
@@ -822,6 +854,17 @@ class _Ejecucion:
 
     def elemento_e(self, ch: SourceChunk, ex, asig_e, registrar, alias_ch, descartes_e: Counter, st) -> None:
         """Una entidad o un alias de la llamada de extracción (aislado: si falla, solo se pierde él)."""
+        if ex.extraction_class == "entidad" and ex.extraction_text:
+            # Tercera revisión (propiedad «alias rechazado = sin ese alias»): una fila de entidad dice que ESE NOMBRE
+            # es una entidad en el fragmento; se registran todas sus apariciones como palabra completa. La posición
+            # que LangExtract alinea en orden depende de las filas anteriores (un alias rechazado la movería).
+            t, txt = ex.extraction_text, ch.text
+            todas = [i for i in apariciones(txt, t)
+                     if not (i > 0 and txt[i - 1].isalnum()) and not (i + len(t) < len(txt) and txt[i + len(t)].isalnum())]
+            if len(todas) > 1:
+                for i in todas:
+                    registrar("le_entidad", i, i + len(t), tipo_le=atributo(ex, "tipo_es"))
+                return
         a = asig_e.anclar(ex.extraction_text, ex.char_interval.start_pos if ex.char_interval else None)
         if not a.verificado:
             descartes_e[f"anclaje_{a.estado.value}"] += 1
@@ -1238,6 +1281,38 @@ class _Ejecucion:
     def id_alias(a: EnlaceAlias) -> tuple:
         return (a.nombre, a.alias, a.evidencia, a.texto_alias)
 
+    def verificar_alias(self) -> None:
+        """T1 (tercera revisión): cada enlace de alias es un elemento propio («X» también se llama «Y», con la cita
+        que lo documenta y la frase del nombre) y se verifica ANTES de agrupar, agrupado por el fragmento de su
+        cita. Sin veredicto «sustenta» no entra en el agrupamiento (y su fragmento, si faltó el veredicto, queda
+        pendiente). El veredicto se guarda por elemento: no depende del ancla ni del orden de aparición."""
+        elems, de = [], {}
+        for a in self.alias:
+            ia = self.id_alias(a)
+            if ia in self.alias_excluidos:
+                continue
+            nombre = self.menciones.get(a.nombre)
+            cev = self.por_id.get(a.evidencia[0])
+            if nombre is None or cev is None:
+                self.alias_excluidos.add(ia)
+                continue
+            citas = [cev.text[a.evidencia[1]:a.evidencia[2]]]
+            fa, fb = self.frase_de(nombre)
+            frase_nombre = self.por_id[nombre.chunk_id].text[fa:fb]
+            if frase_nombre not in citas[0]:
+                citas.append(frase_nombre)
+            i = f"a{len(elems)}"
+            de[i] = (ia, a.evidencia[0], nombre.chunk_id)
+            elems.append((a.evidencia[0], Elemento(i, f"«{nombre.texto}» también se llama «{a.texto_alias}»", citas)))
+        por_chunk: dict[str, list[Elemento]] = {}
+        for c, e in elems:
+            por_chunk.setdefault(c, []).append(e)
+        for c, es in por_chunk.items():
+            ver = self.verificar(es, self.por_id[c].privacy, chunks_de=lambda i: {de[i][1], de[i][2]})
+            for e in es:
+                if ver.get(e.id_local) != "sustenta":
+                    self.alias_excluidos.add(de[e.id_local][0])
+
     def excluir_alias(self) -> None:
         """N1: quita los alias rechazados y, si una mención solo existía por ellos, la mención misma (sin el
         alias, el modelo no la habría dado). Lo demás queda exactamente como si el alias no se hubiera extraído."""
@@ -1275,13 +1350,14 @@ class _Ejecucion:
         self.nombres_cortos = nombres_cortos_de_persona(list(self.menciones.values()))
         # Ronda 6c («su padre fue Alemán, llamado Ricardo…» como alias «Alemán» de Ricardo): el
         # predicado de una cópula es un atributo, nunca otro nombre de la entidad.
-        if self.alias_excluidos:
-            self.excluir_alias()
         antes = len(self.alias)
         self.alias = [a for a in self.alias if "predicado_nominal" not in
                       {getattr(self.menciones.get(k), "no_entidad", None) for k in (a.nombre, a.alias)}]
         if len(self.alias) != antes:
             self.descartes["alias_predicado_nominal"] += antes - len(self.alias)
+        self.verificar_alias()
+        if self.alias_excluidos:
+            self.excluir_alias()
         grupos, descartadas = construir_grupos(list(self.menciones.values()), self.cadenas, self.alias,
                                                self.apartables())
         self.cadenas_descartadas = descartadas
@@ -1361,16 +1437,23 @@ class _Ejecucion:
         def par(x, y) -> tuple:
             return tuple(sorted((por_clave[x].ancla.clave, por_clave[y].ancla.clave)))
         por_clave = {g.clave: g for g in nominales}
+        transitiva = self.misma_transitiva()
+
+        def deducido(x, y) -> str | None:
+            """T2: veredicto del par ya decidido, o «misma» deducida por transitividad de «misma» (nunca a través de
+            un componente con un «distinta»: eso es conflicto, no unión)."""
+            k = par(x, y)
+            return self.memo_par.get(k) or transitiva(*k)
         for nombre, gs in grupos_nombre.items():
             gs = sorted(gs, key=lambda g: (g.ancla.chunk_id, g.ancla.inicio))
             ancla, resto = gs[0], gs[1:]
             for k in range(0, len(resto), self.MAX_GRUPO_IDENTIDAD - 1):
                 miembros = [ancla, *resto[k:k + self.MAX_GRUPO_IDENTIDAD - 1]]
-                if all(par(x.clave, y.clave) in self.memo_par for x in miembros for y in miembros if x is not y):
-                    for x in miembros:              # A4: ya decidido, par a par (misma o distinta), antes
+                if all(deducido(x.clave, y.clave) for x in miembros for y in miembros if x is not y):
+                    for x in miembros:              # A4/T2: ya decidido, par a par (o por transitividad), antes
                         for y in miembros:
                             if x is not y:
-                                vlote[(x.clave, y.clave)] = self.memo_par[par(x.clave, y.clave)]
+                                vlote[(x.clave, y.clave)] = deducido(x.clave, y.clave)
                     continue
                 j = f"n{len(elementos)}"
                 mapa_conj[j] = [g.clave for g in miembros]
@@ -1379,7 +1462,7 @@ class _Ejecucion:
         por_grupo = {g.clave: {m.chunk_id for m in g.menciones} for g in nominales}
 
         def anadir_par(a: Grupo, b: Grupo) -> None:
-            v = self.memo_par.get(par(a.clave, b.clave))
+            v = deducido(a.clave, b.clave)
             if v is not None:
                 vlote[(a.clave, b.clave)] = vlote[(b.clave, a.clave)] = v
                 return
@@ -1443,6 +1526,21 @@ class _Ejecucion:
         res = decidir(nominales, tipos, candidatos, vpub, vlote, pares_lote)
         return grupos, tipos, res, busqueda_ok
 
+    def misma_transitiva(self):
+        """T2: componentes de «misma» de los pares ya decididos (por mención ancla). Devuelve f(a, b) -> «misma» si
+        a y b están en el mismo componente y en él no hay ningún «distinta» decidido; si no, None."""
+        u = _Union()
+        for (a, b), v in self.memo_par.items():
+            if v == Veredicto.misma:
+                u.union(a, b)
+        conflicto = {u.find(a) for (a, b), v in self.memo_par.items()
+                     if v == Veredicto.distinta and u.find(a) == u.find(b)}
+
+        def f(a, b):
+            ra, rb = u.find(a), u.find(b)
+            return Veredicto.misma if ra == rb and a != b and ra not in conflicto else None
+        return f
+
     def homonimos_en_frase(self, a: Grupo, b: Grupo):
         """M3: dos menciones nominales del mismo texto, una de cada grupo, en la misma frase; con el número de
         aparición de cada una en la frase. None si no las hay."""
@@ -1501,6 +1599,12 @@ class _Ejecucion:
             # M4 (segunda revisión): con ámbito en el lote, una candidata sin ámbito o sin nivel no se puede
             # situar: fuera (nunca se supone que es de la raíz ni `general`).
             motivo = "candidata_sin_ambito_o_nivel"
+        elif amb is None and c.nivel_visibilidad in (None, NivelVisibilidad.pendiente_clasificacion):
+            # Tercera revisión: sin ámbito en el lote tampoco se supone el nivel: sin nivel, o pendiente de
+            # clasificar, fuera.
+            motivo = "candidata_sin_nivel"
+        elif c.nivel_visibilidad == NivelVisibilidad.pendiente_clasificacion:
+            motivo = "candidata_sin_nivel"
         elif amb is not None and c.ambito_id not in {amb.ambito_id, *amb.cadena}:
             motivo = "candidata_de_otro_ambito"
         elif amb is None and c.ambito_id is not None and c.ambito_id != ambito_raiz(self.vault):
@@ -1567,20 +1671,15 @@ class _Ejecucion:
         pendientes = [e for e in elementos if e.id_local not in out]
         if not pendientes:
             return out
-        if self.solo_memoria:
-            # A4: un elemento sin veredicto en memoria = no verificado: sus fragmentos pasan a pendientes
-            # (reintentables), nunca procesados con lo suyo sin publicar (segunda revisión: también el soporte;
-            # p. ej. la entidad cuya ancla estaba en el fragmento retirado).
-            self.marcar_no_verificados({e.id_local for e in pendientes}, chunks_de)
-            return out
         verificador = self.ctx.providers.verification if self.ctx.settings.verification_enabled else None
-        if verificador is not None and self.restante() <= self.m.config.margen_plazo_s:
+        if verificador is not None and self.restante() <= self.m.config.margen_plazo_s + self.mayor_verificacion:
             self.incidencia("plazo_agotado", Severidad.aviso, detalle="verificación", retryable=True)
             self.marcar_no_verificados({e.id_local for e in pendientes}, chunks_de)
             return out
         t = time.monotonic()
-        r = verificar(pendientes, verificador, privacidad, identidad=identidad,
-                      max_tokens=self.ctx.settings.max_output_tokens, cache=self.m.respuestas, ambito=self.ambito)
+        r = verificar(pendientes, _Medido(verificador, self) if verificador is not None else None, privacidad,
+                      identidad=identidad, max_tokens=self.ctx.settings.max_output_tokens, cache=self.m.respuestas,
+                      ambito=self.ambito, antes_de_pedir=self.cabe_verificacion)
         etapa = "verificacion_identidad" if identidad else "verificacion_soporte"
         self.tiempos[etapa + "_s"] += time.monotonic() - t
         self.diag["llamadas"][etapa] += r.uso.calls + r.uso.failures
@@ -1589,12 +1688,21 @@ class _Ejecucion:
             setattr(self.uso_ver, k, getattr(self.uso_ver, k) + v)
         for code, reintentable, detalle in r.incidencias:
             self.incidencia(code, Severidad.aviso, detalle=detalle, retryable=reintentable)
+            if detalle == "presupuesto_agotado":   # T3: el agotamiento se declara por código, no por texto
+                self.incidencia("presupuesto_agotado", Severidad.aviso, detalle="verificación", retryable=True)
+
         if r.modelo:
             self.modelo_ver = r.modelo
         for i, v in r.veredictos.items():
             self.memo[clave[i]] = v
         self.marcar_no_verificados(r.no_ejecutados, chunks_de)
         return {**out, **r.veredictos}
+
+    def cabe_verificacion(self) -> bool:
+        if self.restante() <= self.m.config.margen_plazo_s + self.mayor_verificacion:
+            self.incidencia("plazo_agotado", Severidad.aviso, detalle="verificación", retryable=True)
+            return False
+        return True
 
     def marcar_no_verificados(self, ids: set[str], chunks_de) -> None:
         for i in ids:
@@ -1758,13 +1866,9 @@ class _Ejecucion:
 
         for eid, d in entidades.items():
             if not d["bloqueo"]:
-                # A2 (revisión independiente): cada alias se verifica aparte; la entidad no depende de sus alias
-                # ni un alias rechazado queda unido a ella (se retira tras el veredicto, ver «entidades»).
+                # T1: los alias ya llegan verificados (antes de agrupar); la entidad no depende de ellos.
                 citas = [self.evidencias[x].quote for x in d["ev"]]
                 pedir(d["chunk"], "e", eid, f"«{d['nombre']}» es {d['tipo'].label_es}", citas)
-                for k, a in enumerate(d["alias"]):
-                    pedir(d["chunk"], "a", (eid, k), f"«{d['nombre']}» también se llama «{a.text}»",
-                          citas + [self.evidencias[x].quote for x in a.evidence_ids])
         por_regla: set[int] = set()
         for b, d in borr_claims:
             if d["bloqueo"]:
@@ -1788,15 +1892,6 @@ class _Ejecucion:
         # ---- entidades
         entidades_dto: list[Entity] = []
         for eid, d in entidades.items():
-            if not d["bloqueo"]:
-                rechazados = [k for k in range(len(d["alias"])) if por_ref.get(("a", (eid, k))) != "sustenta"]
-                for k in rechazados:
-                    self.alias_por_excluir.add(d["alias_enlaces"][k])
-                    clave = d["alias_claves"][k]
-                    if clave != d["ancla"] and clave in d["menciones"]:
-                        d["menciones"].remove(clave)
-                        mencion_dto[clave] = {"resolution": ResolutionState.no_resuelta, "candidate_entity_ids": [eid]}
-                d["alias"] = [a for k, a in enumerate(d["alias"]) if k not in rechazados]
             dec = _por_veredicto(por_ref.get(("e", eid)), mv, d["bloqueo"])
             if d["bloqueo"] and d["bloqueo"] != "busqueda_no_disponible":
                 dec = _decision(ClaimStatus.incierto, d["bloqueo"],
@@ -1981,6 +2076,11 @@ class _Ejecucion:
                 # valoración ES la modalidad declarada («Es posible que…» con modalidad «posible», sin negar), el
                 # hecho está contrastado y no se bloquea.
                 bloqueo = bloqueo or "factualidad_incrustada"
+            if b.objeto is not None and es_denominacion(ch.text[b.ext_inicio:b.ext_fin], pred.label_es, [
+                    p.lemma for p in pal if p.lemma and b.ext_inicio <= p.inicio and p.fin <= b.ext_fin]):
+                # Tercera revisión: «recibió el sobrenombre de», «conocido por», «a quien llamaban»: una denominación
+                # que no tiene la forma de alias no es una relación entre dos entidades: nunca se autoacepta.
+                bloqueo = bloqueo or "predicado_de_denominacion"
             if b.objeto is not None and len(b.objeto.claves) == 1 and len(b.sujeto.claves) == 1 \
                     and not b.objeto.via and not b.sujeto.via:
                 suj_s = fs.sujetos_del_predicado(pal, ch.text, b.ext_inicio, b.ext_fin, pred.label_es)
@@ -2002,7 +2102,9 @@ class _Ejecucion:
         if objeto is None:
             lemas = {ch.text[p.inicio:p.fin].casefold(): p.lemma.casefold() for p in pal
                      if p.lemma and b.inicio <= p.inicio and p.fin <= b.fin}
-            valor, motivo = cl.valor(ex, b.cita, lemas.get)
+            cats = {ch.text[p.inicio:p.fin].casefold(): p.upos for p in pal
+                    if getattr(p, "upos", None) and b.inicio <= p.inicio and p.fin <= b.fin}
+            valor, motivo = cl.valor(ex, b.cita, lemas.get, cats.get)
             if valor is None:
                 self.descartes[motivo] += 1
                 return None

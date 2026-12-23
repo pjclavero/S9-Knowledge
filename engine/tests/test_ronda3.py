@@ -70,8 +70,9 @@ def test_1_verificacion_no_ejecutada_no_es_completo(modo):
     # Lo verificado del otro fragmento se conserva y es publicable.
     vive = next(c for c in lote.claims if c.predicate.code == "vive_en")
     assert es_publicable(vive.decision)
-    # La segunda consolidación no vuelve a llamar al verificador.
-    assert len([p for p in ver.peticiones if "Montefrío" in p.prompt]) == 1
+    # Una respuesta cortada se reintenta UNA vez (tercera revisión, T2); un error del proveedor no. La segunda
+    # consolidación no vuelve a pedir lo del fragmento retirado.
+    assert len([p for p in ver.peticiones if "Montefrío" in p.prompt]) == (2 if modo == "cortada" else 1)
 
 
 TEXTO_ALIAS = ("Nicolás Barra fue capitán de la flota. "
@@ -143,7 +144,7 @@ def test_6_variante_grafica_propuesta_sin_fusion():
     frase = "La flota partió de Brindisi."
     pub = EntityCandidate(
         entity_id=derive_id("ent", VAULT, "publicada", "Brindisi"), preferred_label="Brindisi",
-        entity_type=Etiqueta(code="lugar", label_es="lugar"), retrieved_by=["semantica"], similarity=0.88,
+        entity_type=Etiqueta(code="lugar", label_es="lugar"), retrieved_by=["semantica"], similarity=0.88, nivel_visibilidad="general",
         evidences=[Evidence(evidence_id=derive_id("evd", VAULT, frase), document_id=derive_id("doc", VAULT, "otro"),
                             source_hash="sha256:" + "3" * 64, chunk_id=derive_id("chk", VAULT, "otro"),
                             quote=frase, char_start=0, char_end=len(frase), anchor_verified=True)])
@@ -165,9 +166,9 @@ def test_6_variante_grafica_propuesta_sin_fusion():
     assert es_publicable(next(x for x in lote.entities if x.preferred_label == "Ulrico Brand").decision)
 
 
-def test_1_sin_llamadas_nuevas_tras_retirar_fragmentos():
-    """Al retirar un fragmento cambian elementos (aquí, el homónimo sin pareja ya
-    no está retenido): la segunda consolidación no consume más inferencia."""
+def test_1_lo_que_falta_tras_retirar_fragmentos_se_pregunta():
+    """Al retirar un fragmento cambian elementos (aquí, el homónimo sin pareja ya no está retenido): lo que
+    falta se pregunta si queda plazo (tercera revisión, T2), en vez de perder el fragmento sano."""
     bueno = fragmento("Tomás Ruiz vive en Lugarna.", seq=0)
     malo = fragmento("Tomás Ruiz llegó a Montefrío.", seq=1, inicio=100)
     e = [("entidad", n, {"tipo": t}) for n, t in (("Tomás Ruiz", "persona"), ("Lugarna", "ciudad"),
@@ -181,7 +182,7 @@ def test_1_sin_llamadas_nuevas_tras_retirar_fragmentos():
     ver = FallaSoporte("Montefrío", "excepcion")
     lote = ejecutar([bueno, malo], GeneradorFalso(e, []), ver)
     sin_violaciones(lote, bueno, malo)
-    # Segunda revisión (A4): «Tomás Ruiz» de `bueno` ya no está retenido y su soporte nunca se preguntó: sin
-    # llamadas nuevas, `bueno` también queda pendiente (reintentable), no procesado con la entidad sin publicar.
-    assert sorted(lote.chunk_ids_pending) == sorted([bueno.chunk_id, malo.chunk_id]) and lote.outcome == BatchOutcome.parcial
-    assert not any("«Tomás Ruiz» es" in p.prompt for p in ver.peticiones)
+    # Tercera revisión (T2): «Tomás Ruiz» de `bueno` ya no está retenido; su soporte, que faltaba, se pregunta
+    # (queda plazo) y `bueno` se procesa. Solo `malo` queda pendiente.
+    assert lote.chunk_ids_pending == [malo.chunk_id] and lote.outcome == BatchOutcome.parcial
+    assert any("«Tomás Ruiz» es" in p.prompt for p in ver.peticiones)

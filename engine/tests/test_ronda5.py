@@ -178,7 +178,7 @@ def _candidata(nombre, tipo, n):
           "source_hash": "sha256:" + "0" * 64, "chunk_id": derive_id("chk", VAULT, "otro", str(n)), "quote": f"{nombre} vivió allí.",
           "char_start": 0, "char_end": len(f"{nombre} vivió allí."), "anchor_verified": True}
     return EntityCandidate(entity_id=eid, preferred_label=nombre, entity_type=Etiqueta(code=tipo, label_es=tipo),
-                           evidences=[ev], retrieved_by=["semantica"], similarity=0.88)
+                           evidences=[ev], retrieved_by=["semantica"], similarity=0.88, nivel_visibilidad="general")
 
 
 class BusquedaSemantica(BusquedaFalsa):

@@ -123,7 +123,7 @@ def test_t03_d_similitud_semantica_no_fusiona():
     frase = "La farera Marta Oliva dirige el faro de Punta Gris."
     pub = EntityCandidate(
         entity_id=derive_id("ent", VAULT, "publicada", "Marta Oliva"), preferred_label="Marta Oliva",
-        entity_type=Etiqueta(code="persona", label_es="persona"), retrieved_by=["semantica"], similarity=0.97,
+        entity_type=Etiqueta(code="persona", label_es="persona"), retrieved_by=["semantica"], similarity=0.97, nivel_visibilidad="general",
         evidences=[Evidence(evidence_id=derive_id("evd", VAULT, frase), document_id=derive_id("doc", VAULT, "otro"),
                             source_hash="sha256:" + "2" * 64, chunk_id=derive_id("chk", VAULT, "otro"),
                             quote=frase, char_start=0, char_end=len(frase), anchor_verified=True)])

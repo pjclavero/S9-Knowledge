@@ -72,6 +72,9 @@ def tiempo(ex, cita: str) -> tuple[TemporalValue | None, str | None]:
     contraste = contraste_fecha([v for v in (ini, fin) if v], original) if (ini or fin) else "sustentada"
     if contraste == "inventada":
         motivo = "fecha_no_sustentada"       # una cifra que no está en la cita = fecha inventada
+    elif contraste == "aproximada":
+        # Tercera revisión: la fecha está y es la escrita, con su acotación («hacia», «verano de»).
+        prec = TemporalPrecision.aproximada if prec != TemporalPrecision.intervalo else prec
     elif contraste == "sin_contraste":
         # N5 (segunda revisión): «50 a. C.», «3/5/1204», «3 mai 1204»: las cifras están, pero su lectura (era,
         # orden día/mes, mes en otra lengua) no se puede contrastar. Se conserva el texto literal, sin valor
@@ -102,6 +105,14 @@ _ISO = re.compile(r"^(-?)(\d{1,6})(?:-(\d{1,2}))?(?:-(\d{1,2}))?$")
 #: sustantivos «año» y «día». Cualquier otra palabra («siglo», «a. C.», un mes en otra lengua) deja la fecha
 #: sin contrastar.
 _PALABRAS_DE_FECHA = frozenset({"de", "del", "el", "la", "en", "a", "al", "año", "día", "y", "entre", "desde", "hasta"})
+#: Tercera revisión: acotaciones generales del castellano que dicen que la fecha no es exacta o que es una parte del
+#: periodo escrito («hacia 1204», «verano de 1204», «a finales de mayo de 1204»). Lista cerrada y positiva: cualquier
+#: otra palabra («antes», «después», «siglo», «a. C.») sigue dejando la fecha sin contrastar.
+_ACOTACIONES_DE_FECHA = frozenset({"hacia", "circa", "aproximadamente", "alrededor", "torno", "cerca", "durante",
+                                   "primavera", "verano", "otoño", "invierno", "principios", "comienzos", "inicios",
+                                   "mediados", "finales", "fines"})
+#: Intervalo de dos años escrito con guion («1120-1175», «1120–1175»).
+_INTERVALO = re.compile(r"(?<![\d/.,:-])(\d{1,6})\s*[-–]\s*(\d{1,6})(?![\d/.,:-])")
 
 
 def contraste_fecha(valores: list[str], original: str) -> str:
@@ -112,8 +123,18 @@ def contraste_fecha(valores: list[str], original: str) -> str:
     - «sustentada»: cada componente se lee sin interpretación (año como número suelto, mes por su nombre
       castellano, día como «N de <mes>»), solo hay palabras gramaticales de fecha y ninguna cifra sin explicar
       (un día escrito puede quedar fuera de una fecha menos fina: «1204» de «3 de mayo de 1204»);
-    - «sin_contraste»: lo demás (era «a. C.», número compuesto «3/5/1204», mes en otra lengua, «siglo»…)."""
+    - «aproximada» (tercera revisión): sustentada salvo por acotaciones generales («hacia 1204», «verano de 1204»):
+      la fecha se conserva con precisión aproximada;
+    - «sin_contraste»: lo demás (era «a. C.», número compuesto «3/5/1204», mes en otra lengua, «siglo»…).
+
+    Un intervalo escrito con guion («1120-1175») cuenta como dos años sueltos si son el inicio y el fin, en orden."""
     bajo = original.casefold()
+    iv = [(int(x.group(1)), int(x.group(2))) for x in _INTERVALO.finditer(bajo)]
+    if len(iv) == 1 and len(valores) == 2 and all(_ISO.match(v.strip()) and not _ISO.match(v.strip()).group(3)
+                                                  for v in valores) \
+            and (int(_ISO.match(valores[0].strip()).group(2)), int(_ISO.match(valores[1].strip()).group(2))) == iv[0] \
+            and iv[0][0] < iv[0][1] and not any(_ISO.match(v.strip()).group(1) for v in valores):
+        bajo = _INTERVALO.sub(r"\1 a \2", bajo)
     simples = [int(n) for n in re.findall(r"\d+", bajo)]
     unidos = {int(re.sub(r"\D", "", x)) for x in re.findall(r"\d+(?:[/.,:-]\d+)+", bajo)}
     nombres_mes = {n for w, n in _MESES.items() if re.search(rf"\b{w}\b", bajo)}
@@ -143,13 +164,16 @@ def contraste_fecha(valores: list[str], original: str) -> str:
     if unidos or len(nombres_mes) > 1:
         return "sin_contraste"
     palabras = re.findall(r"[^\W\d_]+\.?", bajo)
-    if any(w.endswith(".") or (w not in _PALABRAS_DE_FECHA and w not in _MESES) for w in palabras):
+    if any(w.endswith(".") or (w not in _PALABRAS_DE_FECHA and w not in _MESES and w not in _ACOTACIONES_DE_FECHA)
+           for w in palabras):
         return "sin_contraste"
     sobrantes = list(simples)
     for n in explicados + dias_escritos:
         if n in sobrantes:
             sobrantes.remove(n)
-    return "sin_contraste" if sobrantes else "sustentada"
+    if sobrantes:
+        return "sin_contraste"
+    return "aproximada" if any(w in _ACOTACIONES_DE_FECHA for w in palabras) else "sustentada"
 
 
 def fecha_sustentada(v: str, original: str) -> bool:
@@ -289,35 +313,68 @@ _TOKEN_NUM = re.compile(r"(?<![\w/.,-])\d+(?:[.,]\d+)*(?![\w/]|[.,-]\d)")
 _CUALQUIER_CIFRA = re.compile(r"\d")
 
 
-def cantidad_simple(original: str, unidad: str | None, lema=None) -> re.Match | None:
+#: Artículo determinado delante de una cantidad con unidad («las 12 naves»). Solo con unidad: «a las 12» es una hora.
+_ARTICULO = re.compile(r"^(?:el|la|los|las)$")
+
+
+def _unidad_tras(palabras: list[str], u: list[str], lema, categoria) -> int | None:
+    """Número de palabras de `palabras` que ocupan los adjetivos intercalados (según Stanza: «12 grandes naves») y la
+    unidad `u` (igual o con el mismo lema). None si la unidad no sigue al número."""
+    lm = lambda w: (lema(w) if lema else None) or w
+    for salto in range(0, 3):
+        if salto and (categoria is None or salto > len(palabras) or categoria(palabras[salto - 1]) != "ADJ"):
+            return None
+        pal = palabras[salto:salto + len(u)]
+        if len(pal) == len(u) and (pal == u or [lm(w) for w in pal] in ([lm(w) for w in u], u)):
+            return salto + len(u)
+    return None
+
+
+def cantidad_simple(original: str, unidad: str | None, lema=None, cita: str | None = None,
+                    categoria=None) -> re.Match | None:
     """N2 (segunda revisión): el tramo es exactamente [acotación] NÚMERO [unidad] [acotación], con un único
     número simple. Cualquier otra palabra o cifra (multiplicador «mil», rango «entre 40 y 50», «10-12», fracción
     «1/2», dado «2d6», «12 000») deja el valor como texto: la gramática es la del tramo, sin listas. La unidad
-    debe ser la palabra que acompaña a ESE número (igual, o con el mismo lema de Stanza: «nave» ~ «naves»)."""
+    debe ser la palabra que acompaña a ESE número (igual, o con el mismo lema de Stanza: «nave» ~ «naves»).
+
+    Tercera revisión (recobrado, sin abrir N2): con unidad, se admiten un artículo delante («las 12 naves») y hasta
+    dos adjetivos intercalados según Stanza («12 grandes naves»); si el valor es solo el número y la unidad viene en
+    otro campo, la unidad tiene que seguir a ESE número en la cita (que aparece una sola vez)."""
     nums = list(_TOKEN_NUM.finditer(original))
     if len(nums) != 1 or len(_CUALQUIER_CIFRA.findall(original)) != len(nums[0].group(0).replace(".", "")
                                                                          .replace(",", "")):
         return None
     m = nums[0]
     antes, despues = original[:m.start()].casefold().strip(), original[m.end():].casefold().strip()
+    if unidad:
+        pa = antes.split()
+        if pa and _ARTICULO.match(pa[0]):
+            antes = " ".join(pa[1:])
     if antes and not any((x := r.search(antes)) and x.start() == 0 for r, _ in _COMPARADOR_ANTES):
         return None
     if unidad:
         u = unidad.casefold().split()
         pal = despues.split()
-        if len(pal) < len(u):
+        n = _unidad_tras(pal, u, lema, categoria)
+        if n is None and not despues and cita is not None:
+            # El valor es el número solo y la unidad está en otro campo: tiene que seguirle en la cita.
+            en_cita = [x for x in _TOKEN_NUM.finditer(cita) if x.group(0) == m.group(0)]
+            if len(en_cita) != 1:
+                return None
+            tras = [w.rstrip(".,;:!?)»”\"'") or w for w in cita[en_cita[0].end():].casefold().split()]
+            if _unidad_tras(tras, u, lema, categoria) is None:
+                return None
+            return m
+        if n is None:
             return None
-        lemas = [(lema(w) if lema else None) or w for w in pal[:len(u)]]
-        if pal[:len(u)] != u and lemas != [(lema(w) if lema else None) or w for w in u] and lemas != u:
-            return None
-        despues = " ".join(pal[len(u):])
+        despues = " ".join(pal[n:])
     if despues and not any((x := r.search(despues)) and x.start() == 0 and x.end() == len(despues)
                            for r, _ in _COMPARADOR_DESPUES):
         return None
     return m
 
 
-def valor(ex, cita: str, lema=None) -> tuple[TypedValue | None, str | None]:
+def valor(ex, cita: str, lema=None, categoria=None) -> tuple[TypedValue | None, str | None]:
     original = atributo(ex, "valor")
     if not original:
         return None, "sin_objeto"
@@ -329,7 +386,7 @@ def valor(ex, cita: str, lema=None) -> tuple[TypedValue | None, str | None]:
         kind = ValueKind.texto
     unidad = atributo(ex, "unidad")
     if kind in (ValueKind.numero, ValueKind.cantidad):
-        m = cantidad_simple(original, unidad, lema)
+        m = cantidad_simple(original, unidad, lema, cita, categoria)
         num = leer_numero(m.group(0)) if m else None
         if num is None:
             # A6/N2: sin número único y simple, con la unidad junto a él, o con un número ambiguo («más de

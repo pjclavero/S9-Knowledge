@@ -152,7 +152,9 @@ def _peticiones(elementos: list[Elemento]) -> list[tuple[list[Elemento], str]]:
 
 
 def verificar(elementos: list[Elemento], verificador: GenerativeModel | None, privacidad: PrivacyClass,
-              *, identidad: bool = False, max_tokens: int = 1024, cache=None, ambito: tuple = ()) -> Resultado:
+              *, identidad: bool = False, max_tokens: int = 1024, cache=None, ambito: tuple = (),
+              antes_de_pedir=None) -> Resultado:
+    """`antes_de_pedir()`: False si ya no cabe otra petición (plazo o presupuesto): lo que quede es no ejecutado."""
     from .langextract_adapter import generar_con_cache
     validos = ({"misma", "distinta", "insuficiente"} if identidad
                else {SupportVerdict.sustenta.value, SupportVerdict.parcial.value, SupportVerdict.no_sustenta.value})
@@ -162,22 +164,27 @@ def verificar(elementos: list[Elemento], verificador: GenerativeModel | None, pr
     if verificador is None:
         r.incidencias.append(("verificador_no_disponible", False, ""))
         return r
-    ausentes = _ronda(elementos, verificador, privacidad, identidad, max_tokens, cache, ambito, validos, r)
+    ausentes = _ronda(elementos, verificador, privacidad, identidad, max_tokens, cache, ambito, validos, r,
+                      antes_de_pedir)
     if ausentes:
         # Un id sin respuesta se pide una vez más, solo él. Si sigue sin respuesta, es
         # trabajo no ejecutado (pendiente y reintentable), no un «no comprobado» silencioso.
         r.incidencias.append(("verificacion_respuesta_incompleta", True, ""))
         faltan = _ronda([e for e in elementos if e.id_local in ausentes], verificador, privacidad, identidad,
-                        max_tokens, cache, ambito, validos, r)
+                        max_tokens, cache, ambito, validos, r, antes_de_pedir)
         r.no_ejecutados.update(faltan)
     return r
 
 
-def _ronda(elementos, verificador, privacidad, identidad, max_tokens, cache, ambito, validos, r: Resultado) -> set[str]:
+def _ronda(elementos, verificador, privacidad, identidad, max_tokens, cache, ambito, validos, r: Resultado,
+           antes_de_pedir=None) -> set[str]:
     """Una pasada de peticiones. Devuelve los ids que la respuesta omitió."""
     from .langextract_adapter import generar_con_cache
     ausentes: set[str] = set()
     for lote, prompt in _peticiones(elementos):
+        if antes_de_pedir is not None and not antes_de_pedir():
+            r.no_ejecutados.update(e.id_local for e in lote)
+            continue
         req = GenerationRequest(system=SISTEMA_IDENTIDAD if identidad else SISTEMA_SOPORTE, prompt=prompt,
                                 json_schema=_esquema(validos, [e.id_local for e in lote]), max_tokens=max_tokens,
                                 temperature=0, privacy=privacidad)
@@ -200,14 +207,18 @@ def _ronda(elementos, verificador, privacidad, identidad, max_tokens, cache, amb
             r.uso.completion_tokens += res.usage.completion_tokens
             r.uso.cold_load_seconds += res.usage.cold_load_seconds
             r.uso.queue_seconds += res.usage.queue_seconds
+        # T2 (tercera revisión): una respuesta rota (cortada, no JSON o con ids ajenos) no es definitiva: el
+        # proveedor la descarta (no se reproduce al relanzar) y sus elementos se piden UNA vez más.
         if res.finish_reason != FinishReason.stop:
             r.incidencias.append(("verificacion_incompleta", True, ""))
-            r.no_ejecutados.update(e.id_local for e in lote)
+            _descartar(verificador, req, reutilizada)
+            ausentes |= {e.id_local for e in lote}
             continue
         vistos = _parsear(res.text, res.parsed)
         if vistos is None:
             r.incidencias.append(("verificacion_json_invalido", True, ""))
-            r.no_ejecutados.update(e.id_local for e in lote)
+            _descartar(verificador, req, reutilizada)
+            ausentes |= {e.id_local for e in lote}
             continue
         r.modelo = res.model.model
         pedidos = {e.id_local for e in lote}
@@ -216,6 +227,7 @@ def _ronda(elementos, verificador, privacidad, identidad, max_tokens, cache, amb
             # Una respuesta con ids que no se pidieron no se puede asignar: ni siquiera las
             # claves que coinciden por casualidad (estarían desplazadas). Todo queda ausente.
             r.incidencias.append(("verificacion_ids_ajenos", True, ""))
+            _descartar(verificador, req, reutilizada)
             ausentes |= pedidos
             continue
         # Baja (revisión independiente): solo se guarda en la caché una respuesta con los ids pedidos; una con ids
@@ -228,3 +240,10 @@ def _ronda(elementos, verificador, privacidad, identidad, max_tokens, cache, amb
                 r.veredictos[i_local] = vs[0]
         ausentes |= {i for i in pedidos if i not in vistos}
     return ausentes
+
+
+def _descartar(verificador, req, reutilizada: bool) -> None:
+    """Avisa al proveedor (si sabe) de que la respuesta a `req` es inválida: no debe reproducirse como definitiva."""
+    f = getattr(verificador, "respuesta_invalida", None)
+    if callable(f) and not reutilizada:
+        f(req)

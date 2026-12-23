@@ -207,7 +207,7 @@ def _publicada(nombre, frase, bloqueadas=()):
                   chunk_id=cid, quote=frase, char_start=0, char_end=len(frase), anchor_verified=True)
     return EntityCandidate(entity_id=eid, preferred_label=nombre, entity_type=Etiqueta(code="persona", label_es="persona"),
                            evidences=[ev], blocked_merge_ids=list(bloqueadas), retrieved_by=["nombre_exacto"],
-                           similarity=0.99)
+                           similarity=0.99, nivel_visibilidad="general")
 
 
 def test_t03_a_homonimos_no_se_fusionan_por_nombre_ni_por_score():
