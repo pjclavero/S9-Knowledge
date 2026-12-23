@@ -756,6 +756,9 @@ MUTACIONES = [
     ('DO87', 'la baja se marca después de retirar (hueco) (Mr2)', 'decisiones.py',
      '                c.execute("BEGIN IMMEDIATE")\n                if not self._marcar(c, vault_id, document_id, "baja"):\n                    raise ConfiguracionInvalida("no se confirma la baja: el documento ya no está desaparecido")\n                hecho, recibo = (self.cola.baja_documento(vault_id, document_id, retirar) if self.cola is not None\n                                 else (True, retirar()))\n                if not hecho:\n                    raise ConfiguracionInvalida("no se confirma la baja: hay un trabajo del documento en marcha; "\n                                                "repítela cuando termine (no se ha tocado nada)")\n',
      '                hecho, recibo = (self.cola.baja_documento(vault_id, document_id, retirar) if self.cola is not None\n                                 else (True, retirar()))\n                if not hecho:\n                    raise ConfiguracionInvalida("no se confirma la baja: hay un trabajo del documento en marcha; "\n                                                "repítela cuando termine (no se ha tocado nada)")\n                self._marcar(c, vault_id, document_id, "baja")        # mutación: marca DESPUÉS de retirar\n', 'tests/test_decisiones.py::test_un_documento_que_vuelve_durante_la_baja_se_trata_como_regreso'),
+    ('DO88', 'un error interno se toma por rechazo de contenido (Me)', 'worker.py',
+     '                    if not self.rechazo_declarado(exc):  # un fallo del código, no del contenido',
+     '                    if False:', 'tests/test_cola_worker.py::test_un_error_interno_del_escritor_se_dice_como_tal_y_pide_decision'),
 ]
 
 

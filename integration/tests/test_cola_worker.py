@@ -432,3 +432,35 @@ def test_las_regiones_de_imagen_sin_leer_se_avisan(entorno, monkeypatch):
     p = cola.progreso(job)
     (i,) = [x for x in p.issues if x.code == "regiones_sin_leer"]
     assert p.state == JobState.completo_sin_hechos and i.severity == "aviso" and "página 3" in i.message_es
+
+
+def test_un_error_interno_del_escritor_se_dice_como_tal_y_pide_decision(entorno, caplog):
+    """Un fallo del código (aquí un AttributeError del escritor) no se disfraza de fallo de contenido: código
+    `error_interno`, la clase y el punto (módulo:línea), nunca el mensaje ni texto del documento; el detalle va al
+    registro del operador; y el trabajo queda pendiente de decisión. Un rechazo DECLARADO sigue siendo un lote
+    fallido sin decisión."""
+    raiz, cola, job, _, _ = entorno
+
+    class Roto(EscritorDoble):
+        def publish(self, batch, chunks=None):
+            return getattr(object(), "ATRIBUTO-INEXISTENTE " + next(iter(chunks.values())).text)
+    with caplog.at_level("ERROR", logger="s9k_integracion.worker"):
+        _worker(raiz, cola, MotorDoble(), Roto()).una_vuelta()
+    t = cola.trabajo(job)
+    (inc,) = [x for x in json.loads(t["incidencias_json"]) if x["code"] == "error_interno"]
+    assert (t["estado"], t["requiere_decision"], inc["clase"]) == ("fallido", 1, "AttributeError")
+    assert inc["punto"].startswith("test_cola_worker:") and "/" not in inc["punto"]
+    assert "ATRIBUTO" not in t["incidencias_json"] and "Ana vive" not in t["incidencias_json"]
+    assert "AttributeError" in caplog.text and "ATRIBUTO-INEXISTENTE" in caplog.text     # el detalle, al registro
+
+    class Rechaza(EscritorDoble):
+        def publish(self, batch, chunks=None):
+            e = RuntimeError("rechazado")
+            e.codigo = "fuente_retirada"
+            raise e
+    j2 = cola.encolar("boveda-a", "BovedaA", "notas/a.txt", t["source_hash"], document_id=t["document_id"],
+                      revision=2)
+    _worker(raiz, cola, MotorDoble(), Rechaza()).una_vuelta()
+    t2 = cola.trabajo(j2)
+    assert (t2["estado"], t2["requiere_decision"]) == ("fallido", 0)
+    assert cola.progreso(j2).issues[-1].code == "ningun_fragmento_confirmado"

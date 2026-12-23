@@ -30,7 +30,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import threading
+import traceback
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,10 +45,11 @@ from s9k_contrato.motor import EngineContext, EngineSettings
 
 from .administracion_proveedores import NO_ES_EVALUACION
 from .cola import Cola
-from .errores import ConfiguracionInvalida, OrigenNoDisponible, ParadaFinal, es_pasajero
+from .errores import ConfiguracionInvalida, ErrorIntegracion, OrigenNoDisponible, ParadaFinal, es_pasajero
 from .politica import EVALUACIONES
 
 SALIDA_PARADA = 7
+log = logging.getLogger(__name__)
 CHUNKING_VERSION = "b-fragmentacion-2"
 #: Continuaciones encadenadas como mucho por plazo agotado (después, decisión humana).
 MAX_CONTINUACIONES = 20
@@ -300,7 +303,10 @@ class Worker:
                                     settings=EngineSettings(max_context_tokens=NUM_CTX, max_output_tokens=2048))
                 ids = {c.chunk_id for c in lote}
                 previo = {k: v for k, v in todos.items() if k not in ids}
-                res = ejecutar(self.motor(), lote, ctx, contexto_previo=previo)
+                try:
+                    res = ejecutar(self.motor(), lote, ctx, contexto_previo=previo)
+                except Exception as exc:  # noqa: BLE001 - ParadaFinal no es Exception: sigue su camino
+                    return self._error_interno(t, exc, document_id, version, no_leidas + avisos)
                 if not res.valido:
                     fallidos |= ids                      # un lote inválido no se publica: queda fallido
                     continue
@@ -315,7 +321,9 @@ class Worker:
                 except Exception as exc:  # noqa: BLE001
                     if es_pasajero(exc):                 # lo confirmado se queda; el resto, más tarde
                         return self._aplazar(t, "escritor_no_disponible", "el escritor no está disponible")
-                    fallidos |= ids
+                    if not self.rechazo_declarado(exc):  # un fallo del código, no del contenido
+                        return self._error_interno(t, exc, document_id, version, no_leidas + avisos)
+                    fallidos |= ids                      # rechazo declarado del escritor (con su código)
                     continue
                 cont["entities_extracted"] += len(batch.entities)
                 cont["claims_extracted"] += len(batch.claims)
@@ -340,6 +348,31 @@ class Worker:
             return self._terminar(t, JobState.fallido, "ningun_fragmento_confirmado", extra=no_leidas + avisos)
         return self._terminar(t, JobState.parcial, "fragmentos_fallidos",
                               f"{len(chunks) - len(hechos)} fragmentos sin confirmar", extra=no_leidas + avisos)
+
+    @staticmethod
+    def rechazo_declarado(exc: BaseException) -> bool:
+        """Un rechazo que el escritor DECLARA (lleva su código, p. ej. `NoAplicable`, o es un error de la
+        integración) frente a un fallo del código (AttributeError, TypeError, KeyError...)."""
+        return isinstance(exc, ErrorIntegracion) or isinstance(getattr(exc, "codigo", None), str)
+
+    @staticmethod
+    def punto_del_error(exc: BaseException) -> str:
+        """Módulo y línea donde saltó la excepción (el último marco), sin rutas: `escritor:123`."""
+        marcos = traceback.extract_tb(exc.__traceback__) if exc.__traceback__ else []
+        return f"{Path(marcos[-1].filename).stem}:{marcos[-1].lineno}" if marcos else "desconocido"
+
+    def _error_interno(self, t: dict, exc: Exception, document_id: str, version: str,
+                       extra: list[dict]) -> JobState:
+        """Error interno (del motor, del escritor o de la integración): código propio, la CLASE de la excepción
+        y el punto donde saltó, nunca su mensaje ni texto del documento; el detalle completo va al registro del
+        operador. Pide decisión: no es un fallo de contenido y no se trata como tal."""
+        clase, punto = type(exc).__name__, self.punto_del_error(exc)
+        log.error("error interno en el trabajo %s: %s en %s", t["job_id"], clase, punto, exc_info=exc)
+        hechos = self.cola.hechos(t["vault_id"], document_id, t["source_hash"], version)
+        inc = {"code": "error_interno", "clase": clase, "punto": punto,
+               "message_es": f"error interno ({clase} en {punto}): pendiente de decisión; detalle en el registro"}
+        return self._terminar(t, JobState.parcial if hechos else JobState.fallido, extra=[inc] + list(extra),
+                              requiere_decision=True)
 
     def _continuar(self, t: dict, document_id: str, version: str, n_al_empezar: int) -> JobState:
         """Plazo agotado. Solo se encola la continuación si esta ejecución avanzó, si no se ha llegado al tope de
