@@ -43,13 +43,13 @@ def _foto(raiz: Path) -> dict:
 @pytest.fixture
 def entorno(tmp_path):
     raiz = tmp_path / "montaje"
-    _escribir(raiz / "Boveda" / "a.md", "Ana vive en Roma.")
-    _escribir(raiz / "Boveda" / "b.md", "El puerto abre al alba.")
+    _escribir(raiz / V / "a.md", "Ana vive en Roma.")
+    _escribir(raiz / V / "b.md", "El puerto abre al alba.")
     cola = Cola(tmp_path / "estado" / "cola.db")
     lector = LectorBovedas(raiz, tmp_path / "estado" / "inventario.db", cola, estable_s=60)
     lector.pasada(), lector.pasada()
-    guardado = (raiz / "Boveda" / "a.md").read_bytes()
-    (raiz / "Boveda" / "a.md").unlink()
+    guardado = (raiz / V / "a.md").read_bytes()
+    (raiz / V / "a.md").unlink()
     (s,) = lector.pasada()
     assert s.tipo == "desaparecido"
     return raiz, cola, lector, s.document_id, guardado
@@ -73,10 +73,11 @@ def test_confirmar_baja_retira_por_el_escritor_y_nunca_toca_el_origen(entorno):
     with sqlite3.connect(lector.inventario) as c, pytest.raises(sqlite3.DatabaseError):
         c.execute("UPDATE decisiones SET autor='otro'")                        # registro de solo inserción
     # Si vuelve, su conocimiento se retiró: es un alta que se procesa otra vez, con el mismo id.
-    _escribir(raiz / "Boveda" / "a.md", guardado.decode())
+    _escribir(raiz / V / "a.md", guardado.decode())
     lector.pasada()
     (s,) = lector.pasada()
     assert (s.tipo, s.document_id) == ("alta", doc) and cola.trabajo(s.job_id)["document_id"] == doc
+    assert s.revision == 2 and cola.trabajo(s.job_id)["revision"] == 2        # la baja invalida lo hecho antes
 
 
 def test_un_fallo_del_escritor_no_marca_la_baja(entorno):
@@ -101,8 +102,8 @@ def test_reanudar_un_trabajo_detenido_solo_por_decision(entorno):
     _, cola, lector, _, _ = entorno
     d = Decisiones(lector, cola)
     t = cola.reclamar("w")
-    cola.anotar(t["job_id"], "w", document_id=t["document_id"])
-    cola.terminar(t["job_id"], "w", JobState.parcial, requiere_decision=True,
+    cola.anotar(t["job_id"], t["bloqueado_por"], document_id=t["document_id"])
+    cola.terminar(t["job_id"], t["bloqueado_por"], JobState.parcial, requiere_decision=True,
                   incidencias=[{"code": "parada_emergencia", "message_es": "guarda"}])
     (p,) = d.pendientes()["trabajos"]
     assert (p["job_id"], p["motivo"]) == (t["job_id"], "parada_emergencia")
@@ -115,3 +116,71 @@ def test_reanudar_un_trabajo_detenido_solo_por_decision(entorno):
     with pytest.raises(ConfiguracionInvalida):
         d.reanudar(t["job_id"], autor="ana", motivo="otra vez")
     assert [x["accion"] for x in d.registro()] == ["reanudar"]
+
+
+
+# ------------------------------------------------------------------ revisión de ad2066d9 (tanda 2)
+def test_no_se_confirma_una_baja_con_el_documento_en_disco_o_el_montaje_caido(entorno):
+    """(16) Antes de retirar nada se mira el disco."""
+    raiz, cola, lector, doc, guardado = entorno
+    esc = EscritorDoble()
+    d = Decisiones(lector, cola, esc)
+    (raiz / V / "a.md").write_bytes(guardado)                        # ha vuelto (aún no visto por el lector)
+    with pytest.raises(ConfiguracionInvalida, match="sigue en su ruta"):
+        d.confirmar_baja(V, doc, autor="ana", motivo="retirado")
+    (raiz / V / "a.md").unlink()
+    (raiz / V / "b.md").rename(raiz / "b.md")                        # bóveda vacía: ¿montaje caído?
+    with pytest.raises(ConfiguracionInvalida, match="no está disponible"):
+        d.confirmar_baja(V, doc, autor="ana", motivo="retirado")
+    assert esc.retiradas == [] and lector.documentos(V)["a.md"]["estado"] == "desaparecido"
+
+
+def test_decision_y_registro_son_atomicos(entorno, monkeypatch):
+    """(20) Si el registro falla, la decisión no queda aplicada."""
+    _, cola, lector, doc, _ = entorno
+    d = Decisiones(lector, cola)
+    real = d._anotar
+
+    def falla(*a, c=None, **k):
+        real(*a, c=c, **k)
+        raise sqlite3.OperationalError("disco lleno")
+    monkeypatch.setattr(d, "_anotar", falla)
+    with pytest.raises(sqlite3.OperationalError):
+        d.conservar(V, doc, autor="ana", motivo="se queda")
+    assert lector.documentos(V)["a.md"]["estado"] == "desaparecido" and d.registro() == []
+
+
+def test_reanudar_admite_fallidos_y_parciales_y_exige_autor_en_la_cola(entorno):
+    """(5, 20) Un fallido sin `requiere_decision` también se reanuda; la cola exige autor y motivo."""
+    _, cola, lector, _, _ = entorno
+    d = Decisiones(lector, cola)
+    t = cola.reclamar("w")
+    cola.terminar(t["job_id"], t["bloqueado_por"], JobState.fallido,
+                  incidencias=[{"code": "reintentos_agotados", "message_es": "escritor caído"}])
+    with pytest.raises(ValueError, match="autor y motivo"):
+        cola.reanudar(t["job_id"], autor="", motivo="x")
+    assert all(x["continuacion_de"] != t["job_id"] for x in cola.trabajos())      # nada a medias
+    r = d.reanudar(t["job_id"], autor="ana", motivo="escritor de vuelta")
+    assert cola.trabajo(r["continuacion"])["estado"] == "pendiente"
+    (x,) = cola.registro_decisiones()
+    assert (x["autor"], x["accion"], x["objeto"]) == ("ana", "reanudar", t["job_id"])
+    with pytest.raises(ValueError, match="autor y motivo"):
+        cola.resolver_decision(t["job_id"], autor="ana", motivo=" ")
+
+
+def test_la_baja_cancela_los_trabajos_del_documento_y_espera_al_que_esta_en_marcha(entorno):
+    """Ningún trabajo publica el documento después de retirarlo: el pendiente se cancela; con uno en marcha,
+    se le pide cancelar y la baja no se confirma todavía."""
+    _, cola, lector, doc, _ = entorno
+    esc = EscritorDoble()
+    d = Decisiones(lector, cola, esc)
+    (job,) = [t["job_id"] for t in cola.trabajos() if t["document_id"] == doc]
+    t = cola.reclamar("w")
+    assert t["job_id"] == job
+    with pytest.raises(ConfiguracionInvalida, match="en marcha"):
+        d.confirmar_baja(V, doc, autor="ana", motivo="retirado")
+    assert esc.retiradas == [] and cola.cancelacion_pedida(job)
+    cola.terminar(job, t["bloqueado_por"], JobState.cancelado)
+    assert d.confirmar_baja(V, doc, autor="ana", motivo="retirado")["estado"] == "baja"
+    otro = cola.encolar(V, V, "a.md", "sha256:" + "3" * 64, document_id=doc, revision=7)
+    assert cola.cancelar_documento(V, doc) == 0 and cola.trabajo(otro)["estado"] == "cancelado"

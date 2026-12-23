@@ -112,6 +112,8 @@ class Clasificacion:
     motivo: str = ""
     fondos_ignorados: int = 0
     regiones_pequenas: int = 0
+    #: Regiones de imagen que superan `MAX_REGIONES_POR_PAGINA` y NO se leen (se avisa, no se calla).
+    regiones_sin_leer: int = 0
 
 
 def clasificar_pagina(m: MedidaPagina) -> Clasificacion:
@@ -135,9 +137,11 @@ def clasificar_pagina(m: MedidaPagina) -> Clasificacion:
             fondos += 1
         else:
             regiones.append(c)
-    regiones = _sin_contenidas(sorted(regiones, key=lambda c: -c.area))[:MAX_REGIONES_POR_PAGINA]
+    regiones = _sin_contenidas(sorted(regiones, key=lambda c: -c.area))
+    sin_leer = max(0, len(regiones) - MAX_REGIONES_POR_PAGINA)
+    regiones = regiones[:MAX_REGIONES_POR_PAGINA]
     if regiones:
-        return Clasificacion(TipoPagina.mixta, tuple(regiones), "texto_e_imagen", fondos, pequenas)
+        return Clasificacion(TipoPagina.mixta, tuple(regiones), "texto_e_imagen", fondos, pequenas, sin_leer)
     return Clasificacion(TipoPagina.texto, (), "texto_nativo", fondos, pequenas)
 
 

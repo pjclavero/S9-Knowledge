@@ -423,7 +423,8 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
             c, nativo = clasif[n], nativos[n]
             nativo_util = sum(1 for ch in nativo if not ch.isspace())
             fila: dict[str, Any] = {"tipo": c.tipo.value, "motivo": c.motivo, "caracteres_nativos": nativo_util,
-                                    "regiones_ocr": len(c.regiones), "fondos_ignorados": c.fondos_ignorados}
+                                    "regiones_ocr": len(c.regiones), "fondos_ignorados": c.fondos_ignorados,
+                                    "regiones_sin_leer": c.regiones_sin_leer}
             informe[n] = fila
             nat: Any = None
             if c.tipo == pp.TipoPagina.texto or nativo_util >= (1 if n in leidas else min_caracteres):
@@ -523,6 +524,50 @@ MIME_IMAGEN = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".tiff": "image/tiff", ".bmp": "image/bmp", ".webp": "image/webp", ".pnm": "image/x-portable-anymap"}
 
 
+#: Tope de píxeles de una imagen (lado × lado). Una «bomba» de descompresión no llega al OCR.
+MAX_PIXELES_IMAGEN = 80_000_000
+
+
+def dimensiones_imagen(cab: bytes) -> tuple[int, int] | None:
+    """(ancho, alto) leídos de la cabecera (PNG, JPEG, TIFF, BMP, GIF) sin decodificar la imagen; None si no se sabe."""
+    import struct
+    if cab[:8] == b"\x89PNG\r\n\x1a\n" and len(cab) >= 24:
+        return struct.unpack(">II", cab[16:24])
+    if cab[:6] in (b"GIF87a", b"GIF89a") and len(cab) >= 10:
+        return struct.unpack("<HH", cab[6:10])
+    if cab[:2] == b"BM" and len(cab) >= 26:
+        w, h = struct.unpack("<ii", cab[18:26])
+        return abs(w), abs(h)
+    if cab[:2] == b"\xff\xd8":
+        i = 2
+        while i + 9 < len(cab):
+            if cab[i] != 0xFF:
+                return None
+            marca = cab[i + 1]
+            largo = struct.unpack(">H", cab[i + 2:i + 4])[0]
+            if 0xC0 <= marca <= 0xCF and marca not in (0xC4, 0xC8, 0xCC):
+                h, w = struct.unpack(">HH", cab[i + 5:i + 9])
+                return w, h
+            i += 2 + largo
+        return None
+    if cab[:4] in (b"II*\x00", b"MM\x00*") and len(cab) >= 8:
+        e = "<" if cab[:2] == b"II" else ">"
+        ifd = struct.unpack(e + "I", cab[4:8])[0]
+        if ifd + 2 > len(cab):
+            return None
+        n = struct.unpack(e + "H", cab[ifd:ifd + 2])[0]
+        dims = {}
+        for k in range(n):
+            o = ifd + 2 + 12 * k
+            if o + 12 > len(cab):
+                break
+            tag, tipo = struct.unpack(e + "HH", cab[o:o + 4])
+            if tag in (256, 257):
+                dims[tag] = struct.unpack(e + ("H" if tipo == 3 else "I"), cab[o + 8:o + (10 if tipo == 3 else 12)])[0]
+        return (dims[256], dims[257]) if len(dims) == 2 else None
+    return None
+
+
 def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> DocumentoLeido:
     """Imagen con texto: OCR con cajas por línea. Sin Tesseract: error declarado (no «sin texto»)."""
     from . import orden_lectura as ol
@@ -531,6 +576,15 @@ def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
     sufijo = Path(nombre).suffix.lower()
     if motor is None:
         raise FuenteIlegible(f"{nombre}: imagen sin motor OCR instalado", codigo="ocr_no_disponible")
+    if isinstance(data, (bytes, bytearray)):
+        cab = bytes(data[:1 << 16])
+    else:
+        with Path(data).open("rb") as f:
+            cab = f.read(1 << 16)
+    dims = dimensiones_imagen(cab)
+    if dims is not None and dims[0] * dims[1] > MAX_PIXELES_IMAGEN:
+        raise FuenteIlegible(f"{nombre}: imagen de {dims[0]}×{dims[1]} píxeles, por encima del tope "
+                             f"({MAX_PIXELES_IMAGEN})", codigo="imagen_demasiado_grande")
     with _como_fichero(data, sufijo or ".img") as ruta:
         leidas = motor.leer_imagen(ruta)
     ens = _Ensamblador()

@@ -14,7 +14,17 @@ Lo nuevo respecto a la V3:
   queda DETENIDA (tabla `parada`, persistente): ningún worker reclama nada, tampoco tras relanzarlo, hasta que
   una persona la levante con autor y motivo (`levantar_parada`). Solo `reanudar()` crea la continuación;
 - páginas no leídas (sin texto, OCR fallido, ilegibles): cuentan como fragmentos fallidos del trabajo
-  (`paginas_sin_leer`), que nunca se declara completo con ellas.
+  (`paginas_sin_leer`), que nunca se declara completo con ellas;
+- revisión del documento (la del inventario, que es la `document_revision` del escritor): forma parte de la
+  clave del trabajo y del checkpoint, así que A→B→A o una baja seguida de un regreso se reprocesan;
+- cada reclamación lleva su propio identificador (`bloqueado_por`): un worker viejo con el mismo nombre no
+  puede latir ni cerrar el trabajo que otro reclamó después;
+- fallo PASAJERO (origen o escritor no disponibles): el trabajo vuelve a la cola con una espera creciente
+  (`no_antes`) SIN gastar intentos, con un tope visible (`MAX_REINTENTOS_PASAJEROS`); al agotarlo, `fallido`
+  y pendiente de decisión;
+- un trabajo con la cancelación pedida cuyo worker muere queda `cancelado`, no vuelve a la cola;
+- las decisiones sobre la cola (reanudar, resolver, levantar la parada) se registran con autor y motivo en la
+  MISMA transacción que las aplica (tabla `decisiones_cola`, sin UPDATE ni DELETE).
 
 La base vive fuera del repositorio y fuera de las bóvedas (la ruta la da el despliegue).
 """
@@ -24,6 +34,7 @@ import contextlib
 import json
 import sqlite3
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -57,6 +68,9 @@ CREATE TABLE IF NOT EXISTS trabajos (
     fragmentos_total INTEGER,
     fallidos_json TEXT NOT NULL DEFAULT '[]',
     paginas_sin_leer INTEGER NOT NULL DEFAULT 0,
+    revision INTEGER NOT NULL DEFAULT 1,
+    no_antes REAL,
+    reintentos INTEGER NOT NULL DEFAULT 0,
     incidencias_json TEXT NOT NULL DEFAULT '[]',
     contadores_json TEXT NOT NULL DEFAULT '{}',
     creado REAL NOT NULL,
@@ -89,8 +103,25 @@ CREATE TABLE IF NOT EXISTS historial_paradas (
     autor TEXT NOT NULL,
     motivo_decision TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS decisiones_cola (
+    n INTEGER PRIMARY KEY AUTOINCREMENT,
+    momento REAL NOT NULL,
+    autor TEXT NOT NULL,
+    accion TEXT NOT NULL,
+    objeto TEXT NOT NULL,
+    motivo TEXT NOT NULL,
+    resultado TEXT NOT NULL,
+    detalle TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TRIGGER IF NOT EXISTS decisiones_cola_sin_cambios BEFORE UPDATE ON decisiones_cola
+BEGIN SELECT RAISE(ABORT, 'el registro de decisiones no se modifica'); END;
+CREATE TRIGGER IF NOT EXISTS decisiones_cola_sin_borrado BEFORE DELETE ON decisiones_cola
+BEGIN SELECT RAISE(ABORT, 'el registro de decisiones no se borra'); END;
 """
-COLUMNAS_NUEVAS = {"paginas_sin_leer": "INTEGER NOT NULL DEFAULT 0"}
+COLUMNAS_NUEVAS = {"paginas_sin_leer": "INTEGER NOT NULL DEFAULT 0", "revision": "INTEGER NOT NULL DEFAULT 1",
+                   "no_antes": "REAL", "reintentos": "INTEGER NOT NULL DEFAULT 0"}
+#: Fallos pasajeros: espera creciente (base · 2ⁿ, con techo) y tope de reintentos sin gastar intentos.
+ESPERA_PASAJERO_S, ESPERA_PASAJERO_MAX_S, MAX_REINTENTOS_PASAJEROS = 30.0, 3600.0, 12
 TERMINALES = {JobState.completo, JobState.completo_sin_hechos, JobState.fallido, JobState.cancelado,
               JobState.parcial}
 CONTADORES = ("entities_extracted", "entities_written", "claims_extracted", "claims_written")
@@ -126,20 +157,69 @@ class Cola:
     # ------------------------------------------------------------------ alta
     def encolar(self, vault_id: str, directorio: str, ruta: str, source_hash: str, *,
                 operacion: JobOperation = JobOperation.procesar, continuacion_de: str | None = None,
-                max_intentos: int = 3, document_id: str | None = None) -> str:
-        """Idempotente: la misma versión del mismo documento (o la misma continuación) no se encola dos veces.
-        `document_id`: el que asignó el inventario (estable al renombrar); sin él, el trabajo lo deriva de la ruta."""
-        clave = "|".join([operacion.value, vault_id, directorio, ruta, source_hash, continuacion_de or ""])
+                max_intentos: int = 3, document_id: str | None = None, revision: int = 1) -> str:
+        """Idempotente: la misma revisión del mismo documento (o la misma continuación) no se encola dos veces.
+        `document_id`: el que asignó el inventario (estable al renombrar); sin él, el trabajo lo deriva de la ruta.
+        `revision`: la del inventario; con ella, volver a un contenido anterior es un trabajo nuevo."""
+        with self._con() as c:
+            return self._encolar(c, vault_id, directorio, ruta, source_hash, operacion, continuacion_de,
+                                 max_intentos, document_id, revision)
+
+    def _encolar(self, c, vault_id: str, directorio: str, ruta: str, source_hash: str, operacion: JobOperation,
+                 continuacion_de: str | None, max_intentos: int, document_id: str | None, revision: int) -> str:
+        identidad = document_id or f"{directorio}/{ruta}"
+        clave = "|".join([operacion.value, vault_id, identidad, source_hash, f"r{int(revision)}", continuacion_de or ""])
         job_id = derive_id("job", vault_id, clave)
         ahora = self.reloj()
-        with self._con() as c:
-            c.execute("INSERT OR IGNORE INTO trabajos (job_id, clave, vault_id, directorio, ruta, source_hash, operacion,"
-                      " estado, etapa, continuacion_de, max_intentos, creado, actualizado, document_id)"
-                      " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                      (job_id, clave, vault_id, directorio, ruta, source_hash, operacion.value,
-                       JobState.pendiente.value, Stage.en_cola.value, continuacion_de, max_intentos, ahora, ahora,
-                       document_id))
+        # Una continuación hereda los contadores de lo ya hecho: el cierre se decide sobre el trabajo entero.
+        previo = (c.execute("SELECT contadores_json FROM trabajos WHERE job_id=?", (continuacion_de,)).fetchone()
+                  if continuacion_de else None)
+        c.execute("INSERT OR IGNORE INTO trabajos (job_id, clave, vault_id, directorio, ruta, source_hash, operacion,"
+                  " estado, etapa, continuacion_de, max_intentos, creado, actualizado, document_id, revision,"
+                  " contadores_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (job_id, clave, vault_id, directorio, ruta, source_hash, operacion.value,
+                   JobState.pendiente.value, Stage.en_cola.value, continuacion_de, max_intentos, ahora, ahora,
+                   document_id, int(revision), previo["contadores_json"] if previo else "{}"))
         return job_id
+
+    def actualizar_ruta(self, vault_id: str, document_id: str, ruta: str) -> int:
+        """Renombrado: los trabajos aún no terminados del documento, y los que esperan una decisión (su
+        reanudación leerá de ahí), leen la ruta nueva."""
+        with self._con() as c:
+            return c.execute("UPDATE trabajos SET ruta=?, actualizado=? WHERE vault_id=? AND document_id=? AND"
+                             " (estado IN (?,?) OR requiere_decision=1)",
+                             (ruta, self.reloj(), vault_id, document_id,
+                              JobState.pendiente.value, JobState.ejecutando.value)).rowcount
+
+    def cancelar_documento(self, vault_id: str, document_id: str) -> int:
+        """Baja de un documento: en UNA transacción, sus trabajos pendientes quedan cancelados, los que esperaban
+        decisión dejan de esperarla (la baja la resuelve) y a los que están en marcha se les pide cancelar.
+        Devuelve cuántos siguen en marcha (la baja no se confirma mientras haya alguno)."""
+        ahora = self.reloj()
+        with self._con() as c:
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                c.execute("UPDATE trabajos SET estado=?, etapa=?, terminado=?, actualizado=? WHERE vault_id=? AND"
+                          " document_id=? AND estado=?", (JobState.cancelado.value, Stage.terminado.value, ahora, ahora,
+                                                          vault_id, document_id, JobState.pendiente.value))
+                c.execute("UPDATE trabajos SET requiere_decision=0, actualizado=? WHERE vault_id=? AND document_id=?"
+                          " AND requiere_decision=1", (ahora, vault_id, document_id))
+                n = c.execute("UPDATE trabajos SET cancelacion_pedida=1, actualizado=? WHERE vault_id=? AND"
+                              " document_id=? AND estado=?", (ahora, vault_id, document_id,
+                                                              JobState.ejecutando.value)).rowcount
+                c.execute("COMMIT")
+            except BaseException:
+                c.execute("ROLLBACK")
+                raise
+        return n
+
+    def continuaciones(self, job_id: str) -> int:
+        """Cuántas continuaciones lleva la cadena que termina en `job_id`."""
+        n, actual = 0, self.trabajo(job_id)["continuacion_de"]
+        while actual is not None and n < 10_000:
+            n += 1
+            actual = self.trabajo(actual)["continuacion_de"]
+        return n
 
     def trabajo(self, job_id: str) -> dict[str, Any]:
         with self._con() as c:
@@ -159,7 +239,10 @@ class Cola:
 
     # ------------------------------------------------------------------ reclamación y latido (V3)
     def reclamar(self, worker_id: str) -> dict[str, Any] | None:
+        """Cada reclamación tiene identificador propio (`bloqueado_por` = worker + sufijo aleatorio): las
+        operaciones del dueño se hacen con él, no con el nombre del worker."""
         ahora = self.reloj()
+        reclamacion = f"{worker_id}#{uuid.uuid4().hex[:16]}"
         with self._con() as c:
             c.execute("BEGIN IMMEDIATE")
             try:
@@ -167,14 +250,14 @@ class Cola:
                     c.execute("COMMIT")
                     return None
                 f = c.execute("SELECT job_id FROM trabajos WHERE estado=? AND cancelacion_pedida=0 AND"
-                              " requiere_decision=0 ORDER BY creado, job_id LIMIT 1",
-                              (JobState.pendiente.value,)).fetchone()
+                              " requiere_decision=0 AND (no_antes IS NULL OR no_antes <= ?)"
+                              " ORDER BY creado, job_id LIMIT 1", (JobState.pendiente.value, ahora)).fetchone()
                 if f is None:
                     c.execute("COMMIT")
                     return None
                 c.execute("UPDATE trabajos SET estado=?, etapa=?, bloqueado_por=?, latido=?, actualizado=?,"
                           " iniciado=COALESCE(iniciado, ?) WHERE job_id=? AND estado=?",
-                          (JobState.ejecutando.value, Stage.leyendo.value, worker_id, ahora, ahora, ahora,
+                          (JobState.ejecutando.value, Stage.leyendo.value, reclamacion, ahora, ahora, ahora,
                            f["job_id"], JobState.pendiente.value))
                 c.execute("COMMIT")
             except BaseException:
@@ -204,19 +287,28 @@ class Cola:
         afectados = []
         with self._con() as c:
             c.execute("BEGIN IMMEDIATE")
-            filas = c.execute("SELECT job_id, intentos, max_intentos, incidencias_json FROM trabajos"
-                              " WHERE estado=? AND latido < ?", (JobState.ejecutando.value, ahora - plazo_s)).fetchall()
+            filas = c.execute("SELECT job_id, intentos, max_intentos, incidencias_json, cancelacion_pedida FROM"
+                              " trabajos WHERE estado=? AND latido < ?",
+                              (JobState.ejecutando.value, ahora - plazo_s)).fetchall()
             for f in filas:
                 intentos = f["intentos"] + 1
-                if intentos < f["max_intentos"]:
+                if f["cancelacion_pedida"]:       # pidieron cancelarlo y su worker murió: cancelado, no a la cola
+                    inc = json.loads(f["incidencias_json"]) + [{"code": "cancelado",
+                                                                "message_es": "cancelado a petición (worker sin latido)"}]
+                    c.execute("UPDATE trabajos SET estado=?, etapa=?, bloqueado_por=NULL, actualizado=?, terminado=?,"
+                              " incidencias_json=? WHERE job_id=?",
+                              (JobState.cancelado.value, Stage.terminado.value, ahora, ahora,
+                               json.dumps(inc, ensure_ascii=False), f["job_id"]))
+                elif intentos < f["max_intentos"]:
                     c.execute("UPDATE trabajos SET estado=?, etapa=?, bloqueado_por=NULL, latido=NULL, intentos=?,"
                               " actualizado=? WHERE job_id=?",
                               (JobState.pendiente.value, Stage.en_cola.value, intentos, ahora, f["job_id"]))
                 else:
                     inc = json.loads(f["incidencias_json"]) + [{"code": "worker_sin_latido",
                                                                 "message_es": "worker sin latido y sin intentos"}]
+                    # Sin intentos: fallido y pendiente de decisión (que no se pierda de la lista de una persona).
                     c.execute("UPDATE trabajos SET estado=?, etapa=?, bloqueado_por=NULL, intentos=?, actualizado=?,"
-                              " terminado=?, incidencias_json=? WHERE job_id=?",
+                              " terminado=?, requiere_decision=1, incidencias_json=? WHERE job_id=?",
                               (JobState.fallido.value, Stage.terminado.value, intentos, ahora, ahora,
                                json.dumps(inc), f["job_id"]))
                 afectados.append(f["job_id"])
@@ -272,6 +364,35 @@ class Cola:
                                    (estado.value, Stage.terminado.value, ahora, ahora, int(requiere_decision),
                                     json.dumps(inc, ensure_ascii=False)))
 
+    def aplazar(self, job_id: str, reclamacion: str, codigo: str, mensaje: str) -> JobState:
+        """Fallo PASAJERO: vuelve a la cola tras una espera creciente, sin gastar un intento. Con el tope de
+        reintentos agotado: `fallido`, reintentable y pendiente de decisión (nunca un bucle infinito)."""
+        ahora = self.reloj()
+        t = self.trabajo(job_id)
+        n = int(t["reintentos"]) + 1
+        if n > MAX_REINTENTOS_PASAJEROS:
+            inc = json.loads(t["incidencias_json"]) + [{
+                "code": "reintentos_agotados", "retryable": True,
+                "message_es": f"{mensaje}; {MAX_REINTENTOS_PASAJEROS} reintentos sin éxito: pendiente de decisión"}]
+            with self._con() as c:
+                self._del_dueno(c, job_id, reclamacion,
+                                "UPDATE trabajos SET estado=?, etapa=?, bloqueado_por=NULL, terminado=?, actualizado=?,"
+                                " requiere_decision=1, incidencias_json=?",
+                                (JobState.fallido.value, Stage.terminado.value, ahora, ahora,
+                                 json.dumps(inc, ensure_ascii=False)))
+            return JobState.fallido
+        espera = min(ESPERA_PASAJERO_S * 2 ** (n - 1), ESPERA_PASAJERO_MAX_S)
+        inc = [x for x in json.loads(t["incidencias_json"]) if x.get("code") != codigo] + [{
+            "code": codigo, "retryable": True,
+            "message_es": f"{mensaje}; reintento {n} de {MAX_REINTENTOS_PASAJEROS} en {int(espera)} s"}]
+        with self._con() as c:
+            self._del_dueno(c, job_id, reclamacion,
+                            "UPDATE trabajos SET estado=?, etapa=?, bloqueado_por=NULL, latido=NULL, actualizado=?,"
+                            " no_antes=?, reintentos=?, incidencias_json=?",
+                            (JobState.pendiente.value, Stage.en_cola.value, ahora, ahora + espera, n,
+                             json.dumps(inc, ensure_ascii=False)))
+        return JobState.pendiente
+
     # ------------------------------------------------------------------ parada global
     def detener(self, job_id: str | None, worker_id: str, motivo: str) -> None:
         """Parada de emergencia: en UNA transacción, el trabajo queda parcial y pendiente de decisión (si sigue
@@ -304,7 +425,8 @@ class Cola:
         return dict(f) if f else None
 
     def levantar_parada(self, *, autor: str, motivo: str) -> dict[str, Any] | None:
-        """Decisión humana: la cola vuelve a admitir reclamaciones. Queda en `historial_paradas` con autor y motivo."""
+        """Decisión humana: la cola vuelve a admitir reclamaciones. Queda en `historial_paradas` y en el registro de
+        decisiones, con autor y motivo, en la misma transacción."""
         autor, motivo = (autor or "").strip(), (motivo or "").strip()
         if not autor or not motivo:
             raise ValueError("levantar la parada exige autor y motivo")
@@ -316,6 +438,7 @@ class Cola:
                 if f is not None:
                     c.execute("INSERT INTO historial_paradas (motivo, job_id, momento, levantada, autor, motivo_decision)"
                               " VALUES (?,?,?,?,?,?)", (f["motivo"], f["job_id"], f["momento"], ahora, autor, motivo))
+                    self._registrar(c, autor, "levantar_parada", f["job_id"] or "cola", motivo, parada=f["motivo"])
                     c.execute("DELETE FROM parada")
                 c.execute("COMMIT")
             except BaseException:
@@ -323,19 +446,56 @@ class Cola:
                 raise
         return dict(f) if f else None
 
-    def reanudar(self, job_id: str) -> str:
-        """Decisión expresa (p. ej. tras una parada de emergencia): continuación con lo que falte."""
-        t = self.trabajo(job_id)
-        if t["estado"] not in (JobState.parcial.value, JobState.fallido.value):
-            raise ValueError(f"solo se reanuda un trabajo parcial o fallido (está {t['estado']})")
-        return self.encolar(t["vault_id"], t["directorio"], t["ruta"], t["source_hash"],
-                            operacion=JobOperation.reanudar, continuacion_de=job_id, document_id=t["document_id"])
+    # ------------------------------------------------------------------ decisiones (atómicas, con autor)
+    def _registrar(self, c, autor: str, accion: str, objeto: str, motivo: str, **detalle: Any) -> None:
+        autor, motivo = (autor or "").strip(), (motivo or "").strip()
+        if not autor or not motivo:
+            raise ValueError("una decisión exige autor y motivo")
+        c.execute("INSERT INTO decisiones_cola (momento, autor, accion, objeto, motivo, resultado, detalle)"
+                  " VALUES (?,?,?,?,?,?,?)", (self.reloj(), autor, accion, objeto, motivo, "hecho",
+                                              json.dumps(detalle, ensure_ascii=False)))
 
-    def resolver_decision(self, job_id: str) -> bool:
-        """La persona ya decidió (p. ej. reanudar): el trabajo deja de estar pendiente de decisión."""
+    def reanudar(self, job_id: str, *, autor: str, motivo: str) -> str:
+        """Decisión expresa (tras una parada, un fallo o un parcial): continuación con lo que falte. La
+        continuación, el fin de la espera de decisión y su registro van en UNA transacción."""
         with self._con() as c:
-            return c.execute("UPDATE trabajos SET requiere_decision=0, actualizado=? WHERE job_id=?",
-                             (self.reloj(), job_id)).rowcount > 0
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                f = c.execute("SELECT * FROM trabajos WHERE job_id=?", (job_id,)).fetchone()
+                if f is None:
+                    raise KeyError(job_id)
+                if f["estado"] not in (JobState.parcial.value, JobState.fallido.value):
+                    raise ValueError(f"solo se reanuda un trabajo parcial o fallido (está {f['estado']})")
+                nuevo = self._encolar(c, f["vault_id"], f["directorio"], f["ruta"], f["source_hash"],
+                                      JobOperation.reanudar, job_id, f["max_intentos"], f["document_id"],
+                                      f["revision"])
+                c.execute("UPDATE trabajos SET requiere_decision=0, actualizado=? WHERE job_id=?", (self.reloj(), job_id))
+                self._registrar(c, autor, "reanudar", job_id, motivo, continuacion=nuevo)
+                c.execute("COMMIT")
+            except BaseException:
+                c.execute("ROLLBACK")
+                raise
+        return nuevo
+
+    def resolver_decision(self, job_id: str, *, autor: str, motivo: str) -> bool:
+        """La persona decidió no continuar: el trabajo deja de estar pendiente de decisión (registrado)."""
+        with self._con() as c:
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                n = c.execute("UPDATE trabajos SET requiere_decision=0, actualizado=? WHERE job_id=?",
+                              (self.reloj(), job_id)).rowcount
+                if n:
+                    self._registrar(c, autor, "resolver_decision", job_id, motivo)
+                c.execute("COMMIT")
+            except BaseException:
+                c.execute("ROLLBACK")
+                raise
+        return n > 0
+
+    def registro_decisiones(self) -> list[dict[str, Any]]:
+        with self._con() as c:
+            return [{**dict(f), "detalle": json.loads(f["detalle"])}
+                    for f in c.execute("SELECT * FROM decisiones_cola ORDER BY n")]
 
     def progreso(self, job_id: str) -> JobProgress:
         """Estado observable con las reglas de honestidad del contrato (lo valida `JobProgress`)."""
@@ -359,7 +519,8 @@ class Cola:
             docs.append(DocumentProgress(document_id=t["document_id"], source_hash=t["source_hash"], state=estado,
                                          chunks_total=total, chunks_processed=n_hechos, chunks_failed=n_fall))
         incid = [Issue(issue_id=derive_id("iss", t["vault_id"], job_id, str(i), x["code"]), code=x["code"],
-                       severity=Severidad.error, message_es=x["message_es"], document_id=t["document_id"],
+                       severity=Severidad(x.get("severidad", "error")), message_es=x["message_es"],
+                       document_id=t["document_id"],
                        retryable=x.get("retryable", False))
                  for i, x in enumerate(json.loads(t["incidencias_json"]))]
         completos = int(estado in (JobState.completo, JobState.completo_sin_hechos))
