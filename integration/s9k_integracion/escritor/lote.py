@@ -155,6 +155,8 @@ class PlanificadorLote:
     def _nivel_documento(self, chunk_id: str) -> N:
         """Lo que un fragmento dice del documento entero: si una persona ocultó solo ese fragmento, lo que declara."""
         r = self.b.nodo(M.FRAGMENTO, chunk_id)
+        if r is None and self._ocultado_antes(M.FRAGMENTO, chunk_id):
+            return self._nivel_declarado(chunk_id)
         return self._nivel_declarado(chunk_id) if r is not None and r["nivel_humano"] else self._nivel_fragmento(chunk_id)
 
     def _nivel_fragmento(self, chunk_id: str) -> N:
@@ -162,8 +164,24 @@ class PlanificadorLote:
         declarado = self._nivel_declarado(chunk_id)
         r = self.b.nodo(M.FRAGMENTO, chunk_id)
         if r is None:
-            return declarado
+            return combinar_restrictivo(declarado, *self._ocultado_antes(M.FRAGMENTO, chunk_id))
         return N(r["nivel"]) if r["nivel_humano"] else combinar_restrictivo(N(r["nivel"]), declarado)
+
+    def _ocultado_antes(self, etiqueta: str, chunk_id: str, cita: Evidence | None = None) -> list[N]:
+        """Niveles que una persona puso a ese mismo texto en otra revisión del documento con el MISMO contenido (A→B→A, o
+        baja y regreso). El fragmento y la cita son otros, con otro id, pero lo que se ocultó sigue siendo lo mismo."""
+        ch = self.chunks.get(chunk_id)
+        if ch is None or not any(f["source_hash"] == ch.source_hash and f.get("revision_documento") != ch.document_revision
+                                 for f in self.b.buscar(M.FRAGMENTO, "document_id", [ch.document_id])):
+            return []
+        ini, fin = (ch.char_start, ch.char_end) if cita is None else (cita.char_start, cita.char_end)
+
+        def mismo_texto(r: dict) -> bool:
+            if cita is not None and cita.region_id and r.get("region_id") == cita.region_id:
+                return True
+            return None not in (ini, fin, r.get("inicio"), r.get("fin")) and r["inicio"] < fin and ini < r["fin"]
+        return [N(r["nivel"]) for r in self.b.buscar(etiqueta, "document_id", [ch.document_id])
+                if r["nivel_humano"] and r["source_hash"] == ch.source_hash and mismo_texto(r)]
 
     def _nivel_evidencia(self, evidence_id: str) -> N:
         e = self.evs[evidence_id]
@@ -173,7 +191,7 @@ class PlanificadorLote:
         ch = self.chunks.get(e.chunk_id)
         region = next((x for x in ch.visual_regions if x.region_id == e.region_id), None) if ch and e.region_id else None
         niveles = [self._nivel_fragmento(e.chunk_id), *([region.visibilidad] if region and region.visibilidad else []),
-                   *([N(r["nivel"])] if r is not None else [])]
+                   *([N(r["nivel"])] if r is not None else self._ocultado_antes(M.EVIDENCIA, e.chunk_id, e))]
         return combinar_restrictivo(*niveles)
 
     def _niveles(self, ids: Iterable[str]) -> list[N]:
@@ -400,12 +418,18 @@ class PlanificadorLote:
             self._version(ch, d, version, self._nivel_documento(cid))
         contexto = combinar_restrictivo(nivel, *[r.visibilidad for r in ch.visual_regions if r.visibilidad])
         if self.b.nodo(M.FRAGMENTO, cid) is None:
+            humano = bool(self._ocultado_antes(M.FRAGMENTO, cid))
             self.cx.crear_elemento(M.FRAGMENTO, cid, ElementoRef(tipo=T.fragmento, id=cid), ambito_id, nivel, [nivel],
+                                   revision_documento=ch.document_revision, inicio=ch.char_start, fin=ch.char_end,
                                    nivel_contexto=contexto.value, document_id=ch.document_id, source_hash=ch.source_hash,
                                    secuencia=ch.sequence, session_id=ch.session_id, session_order=ch.session_order,
                                    privacidad=ch.privacy.value, confirmado=False)
+            if humano:
+                self.b.cambiar(M.FRAGMENTO, cid, nivel_humano=True)
         else:
             r = self.cx.restringir(M.FRAGMENTO, cid, [nivel])
+            if ch.document_revision > (r.get("revision_documento") or 0):      # el mismo id en una versión posterior
+                self.b.cambiar(M.FRAGMENTO, cid, revision_documento=ch.document_revision, confirmado=False)
             self.b.cambiar(M.FRAGMENTO, cid, privacidad=mas_reservada(r.get("privacidad"), ch.privacy).value, nivel_contexto=combinar_restrictivo(N(r["nivel_contexto"]), contexto).value)
 
     def _version(self, ch: SourceChunk, d: dict, version: dict, nivel: N) -> None:
@@ -470,12 +494,15 @@ class PlanificadorLote:
             ch = self.chunks.get(e.chunk_id)
             privacidad = mas_reservada(ch.privacy if ch else None)
             if self.b.nodo(M.EVIDENCIA, ident) is None:
+                humano = bool(self._ocultado_antes(M.EVIDENCIA, e.chunk_id, e))
                 self._origen(e)
                 self.cx.crear_elemento(
                     M.EVIDENCIA, ident, ElementoRef(tipo=T.evidencia, id=ident), self.ambito_id, nivel, [nivel],
                     clave_cita=self._clave_cita(e), document_id=e.document_id, source_hash=e.source_hash, chunk_id=e.chunk_id,
                     cita=e.quote, inicio=e.char_start, fin=e.char_end, pagina=e.page, region_id=e.region_id,
                     caja=volcar(e.bbox) if e.bbox else None, anclada=e.anchor_verified, privacidad=privacidad.value)
+                if humano:
+                    self.b.cambiar(M.EVIDENCIA, ident, nivel_humano=True)
                 self.citas_nuevas.add(ident)
             else:
                 antes = self.b.nodo(M.EVIDENCIA, ident)["nivel"]

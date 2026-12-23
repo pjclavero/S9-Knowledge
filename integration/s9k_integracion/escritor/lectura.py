@@ -123,19 +123,33 @@ def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
     return res
 
 
+def de_version(fragmento: Registro, source_hash: str, revision: int | None) -> bool:
+    """Una versión es su contenido Y su revisión: un documento que vuelve a un contenido anterior (A→B→A) es otra
+    versión, y lo leído de la primera no la completa. Sin revisión (cita de un lote 1.1.0 sin fragmentos), el contenido."""
+    return fragmento["source_hash"] == source_hash and fragmento.get("revision_documento") in (None, revision)
+
+
 def version_completa(b: Borrador, documento: Registro) -> bool:
     """¿Están confirmados todos los fragmentos de la versión publicada del documento?"""
     total = documento.get("fragmentos_total")
     confirmados = {f.get("secuencia") for f in b.buscar(M.FRAGMENTO, "document_id", [documento["id"]])
-                   if f["source_hash"] == documento["source_hash"] and f["confirmado"]}
+                   if f["confirmado"] and de_version(f, documento["source_hash"], documento["revision"])}
     return bool(total) and len(confirmados) >= total
 
 
 def sostenida(b: Borrador, apoyos: Iterable[Registro]) -> bool:
     """¿Algún apoyo es de la versión publicada de su documento, o de la última si es más restrictiva (que cuenta como
     otra fuente y no retira nada)?"""
-    return any((d := b.nodo(M.DOCUMENTO, a["document_id"])) is None or (
-        d["estado"] != RETIRADA and a["source_hash"] in (d["source_hash"], d.get("ultimo_hash"))) for a in apoyos)
+    def vale(a: Registro) -> bool:
+        d = b.nodo(M.DOCUMENTO, a["document_id"])
+        if d is None:
+            return True
+        if d["estado"] == RETIRADA or a["source_hash"] not in (d["source_hash"], d.get("ultimo_hash")):
+            return False
+        f = b.nodo(M.FRAGMENTO, b.nodo(M.EVIDENCIA, a["evidencia_id"])["chunk_id"])      # type: ignore[index]
+        return de_version(f, d["source_hash"], d["revision"]) or (                        # type: ignore[arg-type]
+            bool(d.get("ultimo_hash")) and de_version(f, d["ultimo_hash"], d["ultima_revision"]))   # type: ignore[arg-type]
+    return any(vale(a) for a in apoyos)
 
 
 def estado_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> str:

@@ -40,9 +40,10 @@ def decision(auto=True, status="sustentado", por="motor") -> dict:
 
 
 class Lote:
-    def __init__(self, nombre="l1", ambito=RAIZ, nivel="general", sesion=None, doc="d1", revision=1, version="1.2.0"):
+    def __init__(self, nombre="l1", ambito=RAIZ, nivel="general", sesion=None, doc="d1", revision=1, version="1.2.0", contenido=None):
         self.nombre, self.ambito, self.nivel, self.sesion = nombre, ambito, nivel, sesion
         self.doc, self.revision, self.version = derive_id("doc", V, doc), revision, version
+        self.contenido = contenido                                # el mismo en dos revisiones: el documento vuelve a él
         self.frases: list[dict] = []
         self.ents, self.claims, self.evs, self.eventos, self.ops, self.props, self.contras = {}, [], {}, [], [], [], []
         self.referidas: list[str] = []
@@ -95,7 +96,7 @@ class Lote:
     # ------------------------------------------------- resultado
     def lote(self, validar=True) -> tuple[KnowledgeBatch, dict[str, SourceChunk]]:
         run, job, cfg = derive_id("run", V, self.nombre), derive_id("job", V, self.nombre), config_id("prueba")
-        fuente = sha256_de(f"{self.doc}{self.revision}".encode())
+        fuente = sha256_de((self.contenido or f"{self.doc}{self.revision}").encode())
         amb = self.ambito.model_dump(mode="json") if self.ambito else None
         chunks = {}
         for n, f in enumerate(self.frases):

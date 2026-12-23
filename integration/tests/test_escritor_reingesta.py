@@ -543,3 +543,43 @@ def test_cambiar_el_nivel_de_una_cita_no_duplica_la_descripcion(mundo):  # noqa:
     for l in mundo.lotes:
         mundo.publish(*l.lote())
     assert vistas(mundo) == antes
+
+
+# ----------------------------------------------------------------- un documento que vuelve a un contenido anterior (A→B→A)
+def _revision(rev, contenido, *hechos, total=None):
+    """`contenido`: el mismo hash en dos revisiones, con otros `chunk_id` y `claim_id`. `total`: quedan fragmentos por leer."""
+    l = Lote(f"r{rev}-{total}", ambito=P1, nivel="partida", doc="vuelve", revision=rev, contenido=contenido)
+    for cosa in hechos:
+        e = l.frase(f"Ana guarda {cosa}")
+        l.afirma(l.entidad("Ana", e), "guarda", cosa, e)
+    lote, chunks = l.lote()
+    if total:
+        chunks = {i: c.model_copy(update={"chunk_count": total}) for i, c in chunks.items()}
+    return l, lote, chunks
+
+
+def test_volver_a_un_contenido_anterior_es_otra_version_y_no_se_da_por_leida(esc):  # noqa: F811
+    for rev, contenido, hechos in ((1, "A", ("la llave", "el anillo")), (2, "B", ("el mapa",))):
+        assert esc.publish(*_revision(rev, contenido, *hechos)[1:]).state == "publicado"
+    assert estados(esc) == {"la llave": "reemplazada", "el anillo": "reemplazada", "el mapa": "vigente"}
+    r = esc.publish(*_revision(3, "A", "la llave", total=2)[1:])                     # falta un fragmento de la revisión 3
+    assert r.claims_superseded == 0
+    assert estados(esc) == {"la llave": "vigente", "el anillo": "reemplazada", "el mapa": "vigente"}
+    assert esc.publish(*_revision(3, "A", "la llave", "el anillo")[1:]).claims_superseded == 1
+    assert estados(esc) == {"la llave": "vigente", "el anillo": "vigente", "el mapa": "reemplazada"}
+
+
+@pytest.mark.parametrize("pieza", ["fragmento", "cita"])
+def test_lo_que_una_persona_oculto_sigue_oculto_si_el_mismo_texto_vuelve_en_otra_revision(esc, pieza):  # noqa: F811
+    l, *lote = _revision(1, "A", "la llave", "el anillo")
+    assert esc.publish(*lote).state == "publicado"
+    oculto = l.frases[0]["id"] if pieza == "fragmento" else next(iter(l.evs))
+    corregir(esc, "cambiar_visibilidad", [oculto], {"nivel": "secreto"})
+    assert esc.publish(*_revision(2, "B", "el mapa")[1:]).state == "publicado"
+    l, *lote = _revision(3, "A", "la llave", "el anillo")
+    assert esc.publish(*lote).state == "publicado"
+    llave, anillo = l.evs
+    assert [nodo(esc, M.EVIDENCIA, i)["nivel"] for i in (llave, anillo)] == ["secreto", "partida"]
+    assert nodo(esc, M.FRAGMENTO, l.frases[0]["id"])["nivel"] == ("secreto" if pieza == "fragmento" else "partida")
+    d = nodo(esc, M.DOCUMENTO, l.doc)                         # lo demás sigue su curso: el documento no se oculta entero
+    assert (d["nivel"], d["revision"], d.get("ultima_version")) == ("partida", 3, None)
