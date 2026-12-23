@@ -91,6 +91,11 @@ class ServidorOllamaSimulado:
         #: Respuesta de `GET /api/ps` (modelos residentes) y número de consultas recibidas.
         self.ps: dict = {"models": []}
         self.consultas_ps = 0
+        #: Respuesta de `GET /api/tags` (modelos que tiene el servidor); no cuenta como consulta de residencia.
+        self.tags: dict = {"models": [{"name": n} for n in ("qwen2.5:7b", "m:latest")]}
+        #: Estados HTTP (o None = corte) de las próximas consultas a `/api/tags`, antes de responder bien.
+        self.fallos_tags: list[int | None] = []
+        self.consultas_tags = 0
         self.cabeceras: list[dict] = []
         padre = self
 
@@ -99,8 +104,19 @@ class ServidorOllamaSimulado:
                 pass
 
             def do_GET(self):
-                padre.consultas_ps += 1
-                datos = json.dumps(padre.ps).encode()
+                if self.path == "/api/tags":
+                    padre.consultas_tags += 1
+                    fallo = padre.fallos_tags.pop(0) if padre.fallos_tags else 200
+                    if fallo is None:
+                        self.close_connection = True
+                        return
+                    if fallo != 200:
+                        self.send_error(fallo)
+                        return
+                    datos = json.dumps(padre.tags).encode()
+                else:
+                    padre.consultas_ps += 1
+                    datos = json.dumps(padre.ps).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(datos)))
                 self.end_headers()
@@ -182,6 +198,26 @@ def _sin_guarda_heredada(monkeypatch):
     monkeypatch.delenv("S9K_IA_GUARDA_CMD", raising=False)
     for v in ("_S9K_DOBLE_GRUPOS", "_S9K_DOBLE_ANALIZADOS"):    # contadores de los dobles que corren en proceso
         monkeypatch.delenv(v, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _externo_simulado(request, monkeypatch):
+    """El servidor falso de `localhost` hace también de servicio externo: solo en las pruebas y solo él.
+    Las que comprueban la red de verdad piden `red_estricta`."""
+    if "red_estricta" in request.fixturenames:
+        return
+    from s9k_integracion import http_seguro
+
+    comprobar, admitida = http_seguro.comprobar_destino, http_seguro.direccion_admitida
+    monkeypatch.setattr(http_seguro, "comprobar_destino", lambda url, *, local: (
+        None if url.startswith("http://localhost:") else comprobar(url, local=local)))
+    monkeypatch.setattr(http_seguro, "direccion_admitida", lambda ip, *, local: (
+        ip in ("127.0.0.1", "::1") or admitida(ip, local=local)))
+
+
+@pytest.fixture
+def red_estricta():
+    """Las reglas de red del producto, sin la excepción de las pruebas."""
 
 
 # ----------------------------------------------------------------- escritor canónico (B06)

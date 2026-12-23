@@ -155,3 +155,54 @@ En la campaña de H1 falta registrar, por VM: CPU, RAM, disco y swap; lo hace el
 2. **Muestra mínima:** la persona revisa el paquete v3 (§4.2): un solo documento con 12 preguntas de sí o no y la declaración de exhaustividad, unos 15 minutos. Sus respuestas se registran en `procedencia.revisiones` y producen el compromiso definitivo. Si aparece un error en lo resuelto por regla, B revisa la clase entera afectada y lo informa con resultados antiguos y nuevos (PLAN §4.2.3).
 3. Fuera del gold quedan, y no dependen de este trabajo: la línea base de rendimiento V3 medida (CA-09), el contexto efectivo y los datos de VM105 de BASELINE.md, y la ejecución de H1.
 4. Modalidades escaneado, imagen y diagrama: **entran en H1** con su gold (`reservado-ocr-candidato`, que pasa a congelado junto con `reservado-3`). En la campaña, el gold se reancla sobre el texto OCR del producto y el informe de reanclaje acompaña al resultado (`OCR_GOLD.md` §3).
+
+## 8. Gold de desarrollo de la parte B: recuento y hoja de revisión humana (2026-12-23)
+
+Gold de desarrollo sobre material de **calibración** (visible para A): sirve para diagnosticar el motor, nunca para calificar H1, que se califica con el reservado. Lo anotó un modelo y ninguna persona lo ha revisado.
+
+- **Herramienta** `s9k_evaluacion/hoja_revision.py` (sin modelos ni servicios):
+  - recuento por ámbito y categoría con las definiciones del comparador, frente al mínimo de CRITERIOS §4.1. Un fragmento repetido en otra bóveda (variante «por obra») cuenta una vez;
+  - hoja de revisión: una fila por caso, para aceptar, corregir o rechazar. Orden por peso en la medida:
+    1. la exhaustividad de cada fragmento;
+    2. cada hecho obligatorio, por 1/n de su categoría en su ámbito (en una identidad, sus pares entre el total);
+    3. los negativos estructurados;
+    4. lo `menor`.
+  - Cada fila lleva sus minutos acumulados, para que la persona pueda parar en cualquier punto. La hoja tiene citas y solo se escribe fuera del repositorio.
+- **Recuento** (11 fragmentos distintos; cal-obra-3 repite dos con la misma anotación):
+
+| Ámbito | Entidades | Relaciones | Pares de identidad | Atributos | Eventos | Cronología |
+|---|---:|---:|---:|---:|---:|---:|
+| historia | 29 | 28 | 93 | 4 | 6 | 2 |
+| mundo | 32 | 22 | 108 | 4 | 0 | 0 |
+| novela | 20 | 10 | 87 | 9 | 0 | 0 |
+| rol | 0 | 0 | 0 | 0 | 0 | 0 |
+
+  Para llegar a 15 en cada ámbito faltan: atributos 11 + 11 + 6 + 15, eventos 9 + 15 + 15 + 15, cronología 13 + 15 + 15 + 15, relaciones 5 (novela) + 15 (rol), y entidades e identidades 15 en rol. En total faltan 9 eventos y 13 pares de cronología.
+- **Hoja del gold de desarrollo:** 329 casos en total:
+
+| Banda | Casos | Minutos acumulados |
+|---|---:|---:|
+| P0, exhaustividad | 11 | 44 |
+| P1, categoría bajo el mínimo o caso de mucho peso | 49 | 62 |
+| P2, resto de lo obligatorio | 167 | 105 |
+| P3, negativos | 50 | 122 |
+| P4, menor | 52 | 138 |
+
+  Los minutos son estimaciones declaradas, no medidas.
+- **Corrección del gold:** el gold de cal-13 pasa a `desarrollo-provisional-2`. Un evento tenía como lugar un texto libre que no era una entidad declarada. Se conserva la versión anterior y ningún recuento obligatorio cambia.
+- **Corrección declarada** (`gold.revisado_por_humano`): la confirmación o corrección que valida un gold tiene que venir de un revisor `humano`. Antes bastaba un «corregido» de un modelo. Ni el gold de desarrollo ni el de diciembre cambian de estado (ninguno quedaba validado). Del reservado no se ha abierto nada; consta como provisional (§7).
+- El plan para cubrir los huecos, con los fragmentos ya disponibles y el coste en horas, está en el almacén de B, porque nombra fragmentos y cita hechos.
+- **Importador** `s9k_evaluacion/importar_hoja.py`: lleva las decisiones A, C o R de `hoja.csv` a `procedencia.revisiones` de una versión **nueva** del gold, en un directorio nuevo. La versión anterior no se toca.
+  - Acepta hojas a medias. Una fila sin decisión no cuenta como revisada.
+  - Una decisión o corrección ilegible se señala y queda pendiente; no se adivina. Una corrección solo se aplica con la forma `campo=valor; campo=valor`, con campos permitidos, y si el gold resultante pasa el esquema.
+  - Una identidad corregida, o una entidad rechazada que otros hechos referencian, la resuelve B a mano.
+  - Si la exhaustividad se rechaza, el fragmento deja de ser exhaustivo.
+  - El gold solo queda validado si todos sus casos de exhaustividad y obligatorios están decididos y aplicados. Si no, queda una revisión `discrepancia_pendiente` con lo que falta.
+  - Informa de qué cifras pasan a tener «referencia validada».
+- **Hoja de candidatos** (`hoja_revision.py --candidatos-de`): reúne los eventos y la cronología obligatorios de otro gold (el de diciembre) que caen dentro de los fragmentos del gold de desarrollo, con el mismo formato de hoja. Avisa si un candidato solapa con un evento que ya está en el gold. No modifica ningún gold: los decide el propietario.
+- **Gold de desarrollo 1.2** (versión aparte; la de la parte B no se toca): añade los casos del contrato 1.2.0 que permiten los textos disponibles:
+  - 5 calificadores (otorgante, petición, efectivos y cargo), en relaciones de historia;
+  - 1 visibilidad indicada en el texto (un disfraz en una novela).
+  
+  Lo anotó un modelo; es provisional y sin revisión humana. Los textos de calibración casi no dan casos de visibilidad: el material de rol (paso C, sin autorizar) daría más. El esquema admite `visibilidad` (nivel, salvo «denegado», y origen). El comparador 1.2.0 la puntúa aparte del F1 (COMPARADOR.md, «Código de calificador y visibilidad»).
+

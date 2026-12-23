@@ -717,6 +717,10 @@ def keep_alive_y_guarda(pedido: str) -> tuple[str, str]:
     return pedido, "guarda_en_verde"
 
 
+#: La comprobación B5 se declara como la evaluación B02.4 (sin valor por defecto en quien construye).
+EVALUACION = "B02.4"
+
+
 def _proveedores(a: argparse.Namespace, traza: Traza, presupuesto: Presupuesto | None,
                  respuestas: RespuestasPersistentes | None = None):
     params = {"num_ctx": NUM_CTX, "keep_alive": a.keep_alive, "timeout_s": a.timeout_s, "seed": 0}
@@ -740,7 +744,7 @@ def _proveedores(a: argparse.Namespace, traza: Traza, presupuesto: Presupuesto |
         endpoints["ollama-ia"] = url
     # La comprobación B5 es una evaluación local: solo proveedores locales (orden del propietario, 20-12).
     return construir_proveedores(configs, endpoints=endpoints, embeddings=emb, traza=traza, presupuesto=presupuesto,
-                                 fabricas=fabricas, politica=PoliticaSalida(modo_evaluacion=True),
+                                 fabricas=fabricas, politica=PoliticaSalida(modo_evaluacion=True, evaluacion=EVALUACION),
                                  respuestas=respuestas), configs
 
 

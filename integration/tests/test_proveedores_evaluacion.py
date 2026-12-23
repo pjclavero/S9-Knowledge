@@ -73,7 +73,7 @@ def test_importacion_v3_conserva_nvidia_sin_valores_y_deshabilitado(importada):
     assert ol.local and ol.model == "qwen2.5:7b"
     assert "S9K_EXTERNAL_AI_ALLOW_PRIVATE_CONTENT" in imp.claves_ignoradas
     # La clave: cifrada en el almacén, nunca en la configuración, el resumen ni el repr.
-    assert imp.credencial_guardada and almacen.obtener(REF_CLAVE_NVIDIA) == CLAVE
+    assert imp.credencial_guardada and almacen.obtener(REF_CLAVE_NVIDIA, imp.endpoints[ID_NVIDIA]) == CLAVE
     visibles = json.dumps(imp.resumen()) + repr(imp) + json.dumps([c.model_dump(mode="json") for c in imp.configs])
     assert CLAVE not in visibles and "z" * 20 not in visibles
     assert CLAVE not in (tmp / "cred.json").read_text()

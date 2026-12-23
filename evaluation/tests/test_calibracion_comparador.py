@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 import pytest
+from s9k_contrato.comun import NivelVisibilidad
 from s9k_contrato.conocimiento import KnowledgeBatch
 
 from s9k_evaluacion import JuezRegistrado, comparar, indexar, validar_esquema
@@ -462,16 +463,146 @@ def test_c9_colision_de_clave():
 
 def test_c10_regresion_lote_congelado_1_1_0():
     """Un lote 1.1.0 sin campos nuevos da EXACTAMENTE el informe del comparador 1.0.0 (salvo la versión
-    y el bloque nuevo `clave_logica`). Referencia generada con el comparador 1.0.0 (ec0b1527)."""
+    y los bloques nuevos `clave_logica`, `calificador_codigo` y `visibilidad`). Referencia generada con el comparador 1.0.0 (ec0b1527)."""
     t = texto_ejemplo_1_1_0()
     inf = comparar([indexar(gold_ejemplo_1_1_0())], [lote_ejemplo_1_1_0()], chunks=[chunk_ejemplo_1_1_0()],
                    textos={sha(t): t}, minimo=1)
-    assert inf["comparador"]["version"] == "1.1.0"
+    assert inf["comparador"]["version"] == "1.2.0"
     d = json.loads(json.dumps(inf, sort_keys=True, default=str))
     d.pop("comparador"); d.pop("clave_logica")
+    # 1.2.0: bloques nuevos (cifra literal del código de calificador y visibilidad); sin calificadores
+    # la cifra literal es la misma que la que decide.
+    cal = d.pop("calificador_codigo"); d.pop("visibilidad")
+    assert cal["literal"]["E4"]["relaciones"]["conjunto"] == d["metricas"]["E4"]["relaciones"]["conjunto"]
     for b in d["por_boveda"].values():
         b.pop("clave_logica")
     esperado = json.loads((Path(__file__).parent / "datos" / "regresion_lote_1_1_0_comparador_1_0_0.json")
                           .read_text(encoding="utf-8"))
     assert d == esperado
     assert inf["clave_logica"]["E4"]["colision_clave"] == 0
+
+
+def test_c11_atributo_negado_con_polaridad():
+    """Una relación del gold con valor y polaridad negativa es un atributo NEGADO: la afirmación negativa
+    coincide; la afirmativa es FP + FN con `polaridad_incorrecta` (antes de la corrección, ninguna coincidía)."""
+    g = gold_a()
+    negada = dict(g["documentos"][0]["relaciones"][4])   # «no conoce a Marta Ruiz», polaridad negativa
+    negada.update(objeto=None, valor="Marta Ruiz")
+    g["documentos"][0]["relaciones"].append(negada)
+    assert validar_esquema(g) == []
+
+    def evaluar_con(polaridad):
+        L = lote_correcto()
+        L.afirmacion("a_conoce", "luis_panadero", "conoce_a", "conoce a", cita="no conoce a Marta Ruiz",
+                     valor={"kind": "texto", "original_text": "Marta Ruiz"}, polaridad=polaridad)
+        return comparar([indexar(g)], [L.lote()], chunks=[L.chunk()], textos={sha(TEXTO_A): TEXTO_A}, minimo=1)
+
+    bien = evaluar_con("negativa")
+    a = m(bien, "atributos")
+    assert (a["tp"], a["fp"], a["fn"], a["n_gold"]) == (3, 0, 0, 3)
+    mal = evaluar_con("afirmativa")
+    a = m(mal, "atributos")
+    assert (a["tp"], a["fp"], a["fn"]) == (2, 1, 1)
+    assert marcas(mal, "polaridad_incorrecta")
+
+
+def test_ca04_documento_compartido_por_dos_bovedas_no_es_fuga():
+    """La variante «por obra» repite documentos en otra bóveda: citar el documento propio no es una fuga."""
+    obra = gold_a()
+    obra["vault_id"] = "boveda-obra"
+    L = lote_correcto()
+    inf = comparar([indexar(gold_a()), indexar(obra)], [L.lote()], chunks=[L.chunk()],
+                   textos={sha(TEXTO_A): TEXTO_A}, minimo=1)
+    assert inf["condiciones"]["CA-04"]["estado"] == "conforme", inf["condiciones"]["CA-04"]["casos"][:2]
+
+
+def test_c11b_relacion_afirmativa_con_valor_conserva_su_clave_1_0_0():
+    """La corrección de polaridad no toca los atributos afirmativos: su clave interna (que aparece en los
+    informes, p. ej. en `atributo_faltante`) es la de 1.0.0."""
+    g = gold_a()
+    afirmada = dict(g["documentos"][0]["relaciones"][0])          # «Marta Ruiz fundó la cooperativa Alameda»
+    afirmada.update(objeto=None, valor="cooperativa Alameda")
+    g["documentos"][0]["relaciones"].append(afirmada)
+    claves = {a.clave for a in indexar(g).atributos}
+    assert "A|marta|funda|cooperativa alameda" in claves
+
+
+def test_revision_de_un_modelo_no_valida_el_gold():
+    """Solo una persona valida el gold (PLAN_DE_PRUEBAS §4.2.2): un «corregido» de un modelo deja la
+    referencia provisional; el mismo registro hecho por una persona la valida."""
+    from s9k_evaluacion.gold import revisado_por_humano
+    g = gold_a()
+    g["procedencia"]["revisiones"] = [{"revisor": {"tipo": "modelo", "id": "corrector"}, "fecha": "2026-12-23",
+                                       "decision": "corregido"}]
+    assert validar_esquema(g) == [] and not revisado_por_humano(g)
+    g["procedencia"]["revisiones"][0]["revisor"] = {"tipo": "humano", "id": "propietario"}
+    assert revisado_por_humano(g)
+
+
+def test_visibilidad_se_puntua_aparte_y_destaca_la_mas_abierta():
+    """Decisión de método: la visibilidad se puntúa APARTE del F1 (correcta, omitida y, destacada, la que
+    deja más abierto que el gold); con n < mínimo, «no evaluable»."""
+    g = gold_a()
+    rels = g["documentos"][0]["relaciones"]
+    for i, nivel in ((0, "secreto"), (1, "secreto"), (2, "director")):
+        rels[i]["visibilidad"] = {"nivel": nivel, "origen": "indicada_en_texto"}
+    assert validar_esquema(g) == []
+    L = lote_correcto()
+    # Fuente de nivel general: una propuesta igual o más restrictiva es válida para validar_lote (§5.5).
+    ch = L.chunk().model_copy(update={"visibilidad_documental": NivelVisibilidad.general})
+    base = comparar([indexar(gold_a())], [L.lote()], chunks=[ch], textos={sha(TEXTO_A): TEXTO_A}, minimo=1)
+
+    def proponer(clave, nivel):
+        c = next(c for c in L.d["claims"] if c["claim_id"] == L.id("clm", clave))
+        c["restriccion_propuesta"] = {"nivel": nivel, "origen": "indicada_en_texto", "reason_code": "texto",
+                                      "reason_es": "lo dice el texto"}
+    proponer("r_funda", "general")      # más abierta que «secreto»: fuga potencial
+    proponer("r_trabaja", "secreto")    # correcta; r_hermano queda sin propuesta (omitida)
+    inf = comparar([indexar(g)], [L.lote()], chunks=[ch], textos={sha(TEXTO_A): TEXTO_A}, minimo=1)
+    v = inf["visibilidad"]["E4"]
+    assert not any(inf["condiciones"]["violaciones_validar_lote"].values())
+    assert m(inf, "relaciones") == m(base, "relaciones")     # el F1 de conocimiento no cambia
+    assert (v["n"], v["correcta"], v["omitida"], v["omitida_con_gold_restringido"]) == (3, 1, 1, 1)
+    assert v["ALERTA_mas_abierta_que_el_gold"]["n"] == 1
+    assert v["ALERTA_mas_abierta_que_el_gold"]["casos"][0]["id"] == L.id("clm", "r_funda")
+    assert v["estado"] == "evaluable" and v["tasa_mas_abierta"] == round(1 / 3, 4)
+    inf15 = comparar([indexar(g)], [L.lote()], chunks=[ch], textos={sha(TEXTO_A): TEXTO_A}, minimo=15)
+    assert inf15["visibilidad"]["E4"]["estado"] == "no evaluable" and "tasa_correcta" not in inf15["visibilidad"]["E4"]
+    rels[0]["visibilidad"]["nivel"] = "denegado"   # el texto nunca indica «denegado»
+    assert validar_esquema(g)
+
+
+def test_codigo_de_calificador_literal_equivalente_y_juez():
+    """Decisión de método: el código de calificador se trata como el predicado (literal; equivalentes del
+    gold; juez sin saber la configuración) y se publican las dos cifras; decide la de equivalencia. El valor
+    sigue exacto: un código equivalente no salva un valor distinto."""
+    def lote(codigo, valor="interina"):
+        L = lote_c(omitir=frozenset({"tes1"}))
+        L.afirmacion("tes1", "ana", "es_tesorera_de", "es tesorera de", o="cofradia", cita="Ana Gil es tesorera interina",
+                     qualifiers=[calificador(codigo, L.id("ent", "robles")), calificador("caracter", valor=valor)])
+        return L
+
+    def cifras(inf, clave="con_equivalencia"):
+        r = inf["calificador_codigo"][clave]["E4"]["relaciones"]["conjunto"]
+        return r["tp"], r["fp"], r["fn"]
+
+    sin = evaluar_c(lote("sitio"))                                      # sin equivalencia ni juez
+    assert cifras(sin) == cifras(sin, "literal") == (7, 1, 1)
+    consulta = [x for x in sin["juez"]["veredictos"] if x["tipo"] == "calificador"]
+    assert [(x["prediccion"], x["gold"], x["ref_prediccion"])
+            for x in consulta] == [("sitio", "lugar", "")]          # el juez no ve de qué afirmación viene
+    g = gold_c()
+    for r in g["documentos"][0]["relaciones"]:
+        for q in r.get("calificadores") or []:
+            if q["code"] == "lugar":
+                q["equivalentes"] = ["sitio"]
+    assert validar_esquema(g) == []
+    decl = comparar([indexar(g)], [lote("sitio").lote()], chunks=[lote_c().chunk()],
+                    textos={sha(TEXTO_C): TEXTO_C}, minimo=1)
+    assert cifras(decl) == (8, 0, 0) and cifras(decl, "literal") == (7, 1, 1)
+    assert decl["metricas"]["E4"]["relaciones"]["conjunto"]["tp"] == 8     # decide la cifra con equivalencia
+    juez = evaluar_c(lote("sitio"), juez=JuezRegistrado({("calificador", "sitio", "lugar"): True}, "persona-1"))
+    assert cifras(juez) == (8, 0, 0) and cifras(juez, "literal") == (7, 1, 1)
+    valor = comparar([indexar(g)], [lote("sitio", "casi interina").lote()], chunks=[lote_c().chunk()],
+                     textos={sha(TEXTO_C): TEXTO_C}, minimo=1)
+    assert cifras(valor) == (7, 1, 1)

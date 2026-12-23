@@ -7,7 +7,8 @@ y de las asignaciones por función de `legacy/v3/data-engine/app/knowledge_v3/pr
 Reglas:
 - tipos implementados: `ollama` (`OllamaGenerativo`), `openai_compatible`
   (`OpenAICompatibleGenerativo` / `OpenAICompatibleEmbeddings`; NVIDIA y otros
-  servicios con esa interfaz) y `local_en_proceso` (Sentence Transformers);
+  servicios con esa interfaz) y `local_en_proceso` (Sentence Transformers).
+  Anthropic y Gemini usan su adaptador nativo (`params.protocolo`, `nativos.py`);
 - selección por función (`Funcion`): entidades, relaciones, atributos,
   eventos y cronología, verificación, visión, embeddings y reranking. Sin
   selección explícita, cada función toma los proveedores habilitados que
@@ -39,11 +40,13 @@ from s9k_contrato.proveedores import (
     VisionModel,
 )
 
+from . import http_seguro
 from .credenciales import ResolutorCredenciales
 from .embeddings import ConfigEmbeddings, EmbeddingsLocales
-from .errores import ConfiguracionInvalida, ProveedorNoDisponible
-from .externos import OpenAICompatibleEmbeddings, OpenAICompatibleGenerativo, limite_desde_proveedor
-from .generacion import OllamaGenerativo, config_desde_proveedor
+from .errores import ConfiguracionInvalida, DestinoNoPermitido, ProveedorNoDisponible
+from .externos import OpenAICompatibleEmbeddings, limite_desde_proveedor
+from .generacion import OllamaGenerativo, config_desde_proveedor, exigir_nombre_local
+from .nativos import GENERATIVOS, protocolo_de
 from .politica import PoliticaSalida
 from .trazas import EmbeddingsTrazados, Opcion, Presupuesto, ProveedorTrazado, RespuestasPersistentes, Traza
 
@@ -150,8 +153,11 @@ def construir_proveedores(configs: Sequence[ProviderConfig], *, endpoints: Mappi
         elif c.provider_id not in endpoints:
             notas.append(f"{c.provider_id}: sin endpoint en la configuración del despliegue")
         elif c.kind == ProviderKind.ollama:
-            if cap in (Capability.generacion, Capability.verificacion):
-                m = OllamaGenerativo(c, config_desde_proveedor(c, endpoints[c.provider_id]), capability=cap)
+            if not c.local:       # Ollama no lleva credencial ni límite de coste: solo en la red propia
+                notas.append(f"{c.provider_id}: Ollama solo se admite como servicio local; no se usa")
+            elif cap in (Capability.generacion, Capability.verificacion):
+                m = OllamaGenerativo(c, config_desde_proveedor(c, endpoints[c.provider_id]), capability=cap,
+                                     politica=politica)
             else:
                 notas.append(f"{c.provider_id}: {cap.value} por Ollama no implementado en B02.4")
         elif c.kind == ProviderKind.openai_compatible:
@@ -163,11 +169,20 @@ def construir_proveedores(configs: Sequence[ProviderConfig], *, endpoints: Mappi
                     notas.append(f"{exc}; no se usa")
                     instancias[clave] = None
                     return None
+            try:
+                http_seguro.comprobar_destino(endpoints[c.provider_id], local=c.local)
+                protocolo = protocolo_de(c)
+                if c.local:       # un servidor compatible propio puede ser el mismo Ollama
+                    exigir_nombre_local(c.model)
+            except (ConfiguracionInvalida, DestinoNoPermitido) as exc:
+                notas.append(f"{c.provider_id}: {exc}; no se usa")
+                instancias[clave] = None
+                return None
             comunes = dict(base_url=endpoints[c.provider_id], credenciales=credenciales, politica=politica,
                            timeout_s=float(c.params.get("timeout_s", 180)), coste=coste)
             if cap in (Capability.generacion, Capability.verificacion):
-                m = OpenAICompatibleGenerativo(c, capability=cap, **comunes)
-            elif cap == Capability.embeddings:
+                m = GENERATIVOS[protocolo](c, capability=cap, **comunes)
+            elif cap == Capability.embeddings and protocolo == "openai":
                 m = OpenAICompatibleEmbeddings(c, **comunes)
             else:
                 notas.append(f"{c.provider_id}: {cap.value} compatible con OpenAI no implementado")
@@ -177,7 +192,7 @@ def construir_proveedores(configs: Sequence[ProviderConfig], *, endpoints: Mappi
     def opciones(f: Funcion) -> list[Opcion]:
         out: list[Opcion] = []
         for c in _candidatos(configs, f, seleccion, notas):
-            if not c.local and politica.modo_evaluacion:
+            if politica.bloqueado_por_evaluacion(c):
                 notas.append(f"{f.value}: {c.provider_id} es externo y es una evaluación local; no se usa")
                 continue
             if not c.local and not politica.externos_permitidos:
