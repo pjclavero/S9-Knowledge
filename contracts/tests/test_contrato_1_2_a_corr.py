@@ -15,6 +15,11 @@ from s9k_contrato.comun import NivelVisibilidad as N
 from s9k_contrato.conocimiento import Attribution, RevelacionPropuesta
 from s9k_contrato.errores import CodigoError as C
 from s9k_contrato.ids import derive_id
+from s9k_contrato.validacion import pendientes_del_escritor
+
+
+def pendientes(d: dict, chunks) -> list:
+    return [x.code for x in pendientes_del_escritor(KnowledgeBatch.model_validate(d), chunks)]
 
 from test_contrato_1_2_a import (P1, P2, RAIZ_AMB, V, _dos_fragmentos, _fragmento, _op, _propuesta, cargar,
                                  codigos, fragmentos, lote, restriccion)
@@ -42,10 +47,12 @@ def test_a2_entidad_ya_publicada_sin_nivel_conocido_se_senala():
     d["referenced_entity_ids"] = [*d.get("referenced_entity_ids", []), publicada]
     op = d["identity_operations"][0]
     op["entity_ids"] = [op["entity_ids"][0], publicada]
-    assert C.EQUIVALENCIA_NO_COMPROBABLE in codigos(d, chs)
+    # Segunda revisión (N2): no invalida el lote; es un pendiente del escritor.
+    assert C.EQUIVALENCIA_NO_COMPROBABLE not in codigos(d, chs)
+    assert C.EQUIVALENCIA_NO_COMPROBABLE in pendientes(d, chs)
     # Un lote 1.1.0 no recibe exigencias nuevas.
     d["schema_version"] = "1.1.0"
-    assert C.EQUIVALENCIA_NO_COMPROBABLE not in codigos(d, chs)
+    assert C.EQUIVALENCIA_NO_COMPROBABLE not in pendientes(d, chs)
 
 
 def test_a2_funcion_para_el_escritor_con_el_nivel_publicado():
@@ -84,12 +91,13 @@ def test_m2_contexto_previo_de_una_partida_hermana_o_mas_restrictivo():
 
 
 def test_m2_contexto_previo_sin_procedencia_comprobable():
+    # Segunda revisión (N1a): no invalida el lote, pero no se calla (pendiente del escritor).
     d, chs = _lote_p1_con_contexto(None)                           # texto sin fragmentos de origen
-    assert C.AISLAMIENTO_AMBITO in codigos(d, chs)
+    assert codigos(d, chs) == set() and pendientes(d, chs) == [C.CONTEXTO_NO_COMPROBABLE]
     pid = derive_id("chk", V, "previo")
     d, chs = _lote_p1_con_contexto(_fragmento(cargar("source_chunk_texto"), RAIZ_AMB, N.general, chunk_id=pid))
     del chs[pid]                                                   # el fragmento previo no se proporciona
-    assert C.AISLAMIENTO_AMBITO in codigos(d, chs)
+    assert codigos(d, chs) == set() and pendientes(d, chs) == [C.CONTEXTO_NO_COMPROBABLE]
 
 
 # =============================================================== M3: cadena del lote frente a la de sus fragmentos
