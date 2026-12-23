@@ -303,7 +303,7 @@ def test_caso_n_revocacion_en_cascada_y_concesiones_inmutables():
         cons[0].desde_sesion_orden = 0                          # inmutable
     rvc = P.revocar_en_cascada(rev, cons, [], "revelacion_corregida", "dir", T, "era otra sesión")
     assert {r.concesion_id for r in rvc} == {c.concesion_id for c in cons}
-    assert P.concesiones_efectivas(cons, rvc) == [] and len(cons) == 2          # el historial se conserva
+    assert P.concesiones_efectivas(cons, rvc, revelaciones=[rev]) == [] and len(cons) == 2          # el historial se conserva
     assert P.revocar_en_cascada(rev, cons, rvc, "revelacion_corregida", "dir", T, "otra vez") == []
     corregida = revelacion(dest, orden=4, corrige_a=rev.revelacion_id)
     assert corregida.revelacion_id != rev.revelacion_id

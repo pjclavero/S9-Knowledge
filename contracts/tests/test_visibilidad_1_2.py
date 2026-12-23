@@ -53,7 +53,8 @@ def ctx(activo=P1, personaje=None, usuario=U1, tope_p=99, permisos=None, pertene
     return ContextoLector(usuario_id=usuario, vault_id=V, acceso_boveda=acceso, pertenencias=pertenencias,
                           ambito_activo_id=activo, cadena_ambitos=CADENA[activo], personaje_activo_id=personaje,
                           topes=topes if topes is not None else ({activo: tope(tope_p)} if tope_p is not None else {}),
-                          permisos_por_ambito=permisos or {})
+                          permisos_por_ambito=permisos or {},
+                          niveles_ambito={x: NIVEL_AMB[x] for x in [*CADENA[activo], activo]})
 
 
 def elem(n="c", tipo="afirmacion"):
@@ -78,7 +79,12 @@ def conceder(e: ElementoRef, a_quien: str, desde: int | None, ambito=P1, usuario
                        revelacion_id=P.revelacion_id(V, ambito, [e], dest, ses))
     s = None if desde is None else P.Sesion(session_id=ses, vault_id=V, ambito_id=ambito, orden=desde, titulo="s",
                                             registrada_por="d", registrada_en=T)
-    return P.materializar_concesiones(rev, s, [], T).concesiones[0]
+    con = P.materializar_concesiones(rev, s, [], T).concesiones[0]
+    REVELACION_DE[con.concesion_id] = rev
+    return con
+
+
+REVELACION_DE: dict = {}
 
 
 def mostrar(*args):
@@ -220,7 +226,8 @@ def test_n_revocada_deja_de_verse():
     rvc = P.revocar(con, "concesion_incorrecta", "dir", T, "no estaba")
     c = ctx(personaje=ent("x"))
     assert ve(estado("personaje", P1, e, [con]), c)
-    assert not ve(estado("personaje", P1, e, P.concesiones_efectivas([con], [rvc])), c)
+    assert not ve(estado("personaje", P1, e, P.concesiones_efectivas([con], [rvc],
+                                                                       revelaciones=[REVELACION_DE[con.concesion_id]])), c)
 
 
 # --------------------------------------------------------------- O: dos personajes de una persona
@@ -247,8 +254,9 @@ def test_concesion_abre_secreto_pero_no_cuarentena_ni_tope():
     assert ve(estado("secreto", P1, e, [conceder(e, ent("x"), 7)]), ctx(personaje=ent("x"), tope_p=7))
     assert not ve(estado("secreto", P1, e, [conceder(e, ent("x"), 7)]), ctx(personaje=ent("x"), tope_p=6))
     assert not ve(estado(None, P1, e, [conceder(e, ent("x"), 1)]), ctx(personaje=ent("x")))
-    assert ve(estado(None, P1, e), ctx(permisos={P1: {"clasificar"}}))
-    assert not ve(estado(None, P1, e), ctx(permisos={P2: {"clasificar"}}))
+    todos = {"clasificar", "dirigir", "ver_secreto", "ver_futuro", "ver_referencia"}
+    assert ve(estado(None, P1, e), ctx(permisos={P1: todos}))
+    assert not ve(estado(None, P1, e), ctx(permisos={P2: todos}))
 
 
 def test_anonimo_y_boveda_publica():
