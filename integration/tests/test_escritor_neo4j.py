@@ -3,6 +3,8 @@ atomicidad, concurrencia y proyección de relaciones). Los casos funcionales se 
 almacenes desde `test_escritor.py`."""
 from __future__ import annotations
 
+import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -11,7 +13,7 @@ from escritor_almacen_neo4j import abrir_puerto, almacen_neo4j, vaciar
 from escritor_fabrica import CAMPANA, P1, RAIZ, V, Lote, Reloj, ent
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import ESPACIO_CANONICO, RESERVADOS_GRAPHITI
-from s9k_integracion.escritor import EscritorCanonico, modelo as M
+from s9k_integracion.escritor import EscritorCanonico, migrar_claves, modelo as M, reclasificar_ambito
 from s9k_integracion.escritor.estado import Borrador, Enlace, Plan, _enlaces
 from s9k_integracion.escritor.lectura import cadena_del_catalogo
 from s9k_integracion.escritor.neo4j_almacen import (
@@ -196,3 +198,36 @@ def test_catalogo_y_lectura_en_una_sola_transaccion(real):
         assert esc.registrar_ambito(a, "x", "direccion").state == "publicado"
     cadena, _ = real.leer_con(V, lambda tx: cadena_del_catalogo(Borrador(tx), P1.ambito_id))
     assert cadena == P1.cadena
+
+
+@pytest.mark.parametrize("modo", ["simular", "ejecutar"])
+def test_las_ordenes_de_administracion_se_conectan_por_entorno(real, monkeypatch, tmp_path, capsys, modo):
+    """Las dos órdenes, de punta a punta por su `main`, contra el servidor de pruebas."""
+    e = EscritorCanonico(real, Reloj())
+    for a in (RAIZ, CAMPANA, P1):
+        e.registrar_ambito(a, "x", "d")
+    l = Lote(nivel="partida")
+    c = l.frase("Dora canta")
+    l.afirma(l.entidad("Dora", c), "canta", "bien", c)
+    e.publish(*l.lote())
+    monkeypatch.setenv("S9K_NEO4J_URL", os.environ["S9K_NEO4J_PRUEBAS_URL"])
+    monkeypatch.delenv("S9K_NEO4J_CLAVE_FICHERO", raising=False)
+    firma = ["--boveda", V, "--autor", "dirección", "--motivo", "prueba"]
+    ordenes = [(migrar_claves, []), (reclasificar_ambito, ["--documento", l.doc, "--destino", P1.ambito_id])]
+    for orden, propios in ordenes:
+        antes = real.volcado(V)
+        assert orden.main([*firma, *propios]) == 0
+        simulado = json.loads(capsys.readouterr().out)
+        assert simulado["simulada"] and real.volcado(V) == antes
+        if modo == "ejecutar":
+            assert orden.main([*firma, *propios, "--ejecutar", "--huella", simulado["huella"]]) == 0
+            hecho = json.loads(capsys.readouterr().out)
+            assert not hecho["simulada"] and hecho["huella"] == simulado["huella"]
+    movido = real.volcado(V)[(M.DOCUMENTO, l.doc)]["ambito_id"] == P1.ambito_id
+    assert movido == (modo == "ejecutar")
+    abierta = tmp_path / "clave"
+    abierta.write_text("x", encoding="utf-8")
+    abierta.chmod(0o644)
+    monkeypatch.setenv("S9K_NEO4J_CLAVE_FICHERO", str(abierta))
+    with pytest.raises(SystemExit, match="solo por su dueño"):
+        migrar_claves.main(firma)
