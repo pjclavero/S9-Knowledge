@@ -176,6 +176,14 @@ Funciones auxiliares (`comun.py`, organizador; deterministas, sin modelos, sin r
 - `normalizar_texto(t)`: NFC, `casefold`, espacios colapsados, sin comillas ni puntuación en los extremos. **Conserva** tildes y orden de palabras.
 - `valor_canonico(v)`: `{"k": kind, ...}` con `texto`/`enumerado` → `normalizar_texto(original_text)`; `numero` → número canónico (`repr` de `float`, sin `.0`); `cantidad` → número canónico + `normalizar_texto(unit)` (**sin conversión de unidades**); `booleano` → `true`/`false`; `fecha` → `tiempo_canonico(temporal)`. `text_es` nunca entra (lo genera un modelo).
 - `tiempo_canonico(t)`: todos los campos estructurados de §3.1 (`precision`, `calendar_kind`, `calendar` normalizado, `start`, `end`, `open_end`, `granularity`, `relation`, `relative_anchor`, `relative_to_id`, `period_entity_id`, `offset`, `duration`, `narrative_index`, `session_id`) y **además** `normalizar_texto(original_text)` cuando no hay ningún dato estructurado. Así «1204» y «el año 1204» con `start = 1204` coinciden, y dos expresiones vagas distintas no colisionan.
+- **Correcciones de la revisión independiente (prevalecen sobre los tres puntos anteriores):**
+  - `normalizar_texto` conserva el guion que es signo de un número («-5») o va pegado al final («B-»), y no vacía un texto formado solo por signos.
+  - Toda unidad declarada entra en la identidad, también con `numero`. En un símbolo de hasta 3 caracteres la caja distingue (mW ≠ MW).
+  - `TypedValue.comparator` (opcional) distingue «al menos 12» de «12».
+  - `start` y `end` conservan el signo del año y pierden los ceros a la izquierda.
+  - Lo no declarado y su equivalente explícito coinciden: `calendar_kind` ausente o `desconocido`, `gregoriano` deducido de `calendar`, granularidad igual a la que ya muestra la fecha, y una fecha exacta que solo da el año.
+  - La mención literal de un hablante sin resolver (`Attribution.speaker_text`) entra en la atribución.
+  - `VERSION_CLAVE_LOGICA` sigue en 2: ninguna clave v2 se ha persistido.
 
 **Excluidos a propósito:** `claim_id`, evidencias, `decision`, `contradicts`, `predicate.label_es`, `predicate_original`, `text_es`, `verb_es`, y todo lo de visibilidad: clasificación, concesiones, revelaciones, sesión de origen y registro. Dos evidencias de la misma proposición (también en sesiones o reingestas distintas) se consolidan; dos proposiciones distintas no; el mismo cargo en dos vigencias explícitas distintas son dos hechos sucesivos, no una contradicción (§3.1).
 

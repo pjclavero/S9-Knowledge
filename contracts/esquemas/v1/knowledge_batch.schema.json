@@ -504,6 +504,19 @@
       "title": "ClaimStatus",
       "type": "string"
     },
+    "ComparadorValor": {
+      "description": "Cómo acota la fuente un valor numérico (1.2.0): «al menos 12» no es «12».",
+      "enum": [
+        "igual",
+        "al_menos",
+        "como_maximo",
+        "mas_de",
+        "menos_de",
+        "aproximado"
+      ],
+      "title": "ComparadorValor",
+      "type": "string"
+    },
     "Comunicacion": {
       "enum": [
         "inequivoca",
@@ -2129,6 +2142,18 @@
           ],
           "default": null,
           "title": "Boolean"
+        },
+        "comparator": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComparadorValor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Acotación del número en la fuente (1.2.0). None = sin declarar (equivale a igual)."
         },
         "kind": {
           "$ref": "#/$defs/ValueKind"
