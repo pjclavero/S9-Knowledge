@@ -327,12 +327,15 @@ def _tamano_visible(page: Any) -> tuple[float, float]:
 
 def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: int = 16,
              ocr: Any = AUTO, orden_por_columnas: bool = True,
-             quitar_cabeceras_pies: bool = True) -> DocumentoLeido:
+             quitar_cabeceras_pies: bool = True, relectura: Any = AUTO) -> DocumentoLeido:
     """PDF página a página: texto nativo, OCR de las escaneadas y de las regiones de imagen de las mixtas.
 
     `ocr`: `"auto"` (Tesseract si está instalado), un `MotorOcr` o `None` (sin
     OCR: lo que lo necesitaría queda en `paginas_sin_texto`). Acepta bytes o la
     ruta del fichero (no se carga entero en memoria).
+
+    `relectura`: `"auto"` (topes por defecto de `ocr.TopesRelectura`), unos topes o `None` (sin relectura). Solo
+    se releen las páginas o zonas de mala calidad; el informe de la página dice qué se intentó y qué se eligió.
 
     Ronda 4 (orden de lectura): con `pdftotext` disponible, el texto nativo se toma por
     LÍNEAS con caja (`lineas_pdf`) y nativo y OCR se ordenan con el mismo algoritmo por
@@ -345,7 +348,7 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
     from . import orden_lectura as ol
     from . import paginas_pdf as pp
     from .lineas_pdf import lineas_nativas
-    from .estructura import calidad_ocr, lineas_de_formulario
+    from .estructura import calidad_ocr, casillas_y_campos, lineas_de_formulario
 
     motor = _motor(ocr)
     with _como_fichero(data, ".pdf") as ruta:
@@ -372,6 +375,7 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
         pdftotext = getattr(motor, "pdftotext", None) or shutil.which("pdftotext")
         con_cajas = lineas_nativas(pdftotext, ruta, paginas) if (orden_por_columnas and pdftotext) else {}
         leidas: dict[int, Any] = {}
+        relecturas: dict[int, dict] = {}
         if motor is not None:
             from .ocr import Reanudacion, TrabajoPagina, leer_paginas_pdf
 
@@ -384,6 +388,11 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
             rean = (Reanudacion(motor.config.dir_reanudacion, _hash_fichero(ruta), motor.config.clave(motor.version))
                     if motor.config.dir_reanudacion and trabajos else None)
             leidas = leer_paginas_pdf(motor, ruta, trabajos, reanudacion=rean)
+            if relectura is not None and trabajos:
+                from .ocr import TopesRelectura, releer_mayor_resolucion
+
+                leidas, relecturas = releer_mayor_resolucion(
+                    motor, ruta, trabajos, leidas, TopesRelectura() if relectura == AUTO else relectura)
         # Pasada 1: por página, las líneas nativas (con caja) y las OCR que se conservan.
         sin_texto: list[int] = []
         fallidas: dict[int, str] = {}
@@ -429,6 +438,8 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                          "lineas_descartadas": r.lineas_descartadas, "reanudada": r.reanudada})
             if r.diagnostico is None:
                 fila["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
+            if n in relecturas:
+                fila["relectura"] = relecturas[n]
             if r.diagnostico not in (None, "OCR_NO_TEXT_DETECTED"):
                 fallidas[n] = r.diagnostico
                 if nativo_util < min_caracteres:
@@ -440,6 +451,9 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                 filtrado = pp.ocr_nuevo(lineas, nativo, cajas)
                 lineas = filtrado.conservadas
                 fila["lineas_repetidas_con_nativo"] = filtrado.repetidas
+            lineas, campos_ocr = casillas_y_campos(lineas, n)     # formulario escaneado
+            if campos_ocr:
+                fila["campos_ocr"] = campos_ocr
             fila["lineas_ocr"] = len(lineas)
             ocr_lineas += [ol.Elemento(x.caja, x.texto, x) for x in lineas]
             if not lineas and nativo_util == 0:
@@ -497,14 +511,19 @@ def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
     ens = _Ensamblador()
     informe: dict[int, dict] = {}
     fallidas: dict[int, str] = {}
+    from .estructura import casillas_y_campos
+
     for r in leidas:
+        lineas_r, campos_ocr = casillas_y_campos(r.lineas, r.pagina)     # formulario escaneado
         informe[r.pagina] = {"tipo": "imagen", "diagnostico": r.diagnostico, "segundos": r.segundos,
                              "confianza_media": r.confianza_media, "palabras": r.palabras,
                              "lineas_descartadas": r.lineas_descartadas, "ancho_px": r.ancho_px, "alto_px": r.alto_px,
                              "psm": r.psm}
+        if campos_ocr:
+            informe[r.pagina]["campos_ocr"] = campos_ocr
         if r.diagnostico not in (None, "OCR_NO_TEXT_DETECTED"):
             fallidas[r.pagina] = r.diagnostico
-        o = ol.ordenar_pagina([ol.Elemento(x.caja, x.texto, x) for x in r.lineas], quitar_cabeceras_pies=False)
+        o = ol.ordenar_pagina([ol.Elemento(x.caja, x.texto, x) for x in lineas_r], quitar_cabeceras_pies=False)
         informe[r.pagina].update({"columnas_ocr": o.columnas_max, "tablas_ocr": o.tablas})
         ens.lineas(o, r.pagina, ocr=True)
     if fallidas and len(fallidas) == len(leidas):
@@ -516,7 +535,7 @@ def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
                           extractor=EXTRACTOR_ORDEN)
 
 
-def leer_fuente(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> DocumentoLeido:
+def leer_fuente(data: bytes | Path, *, nombre: str, ocr: Any = AUTO, relectura: Any = AUTO) -> DocumentoLeido:
     """Elige el lector por extensión y firma. Otros formatos: no soportados (se declara)."""
     bajo = nombre.lower()
     if isinstance(data, Path):
@@ -525,7 +544,7 @@ def leer_fuente(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
     else:
         cabecera = data[:8]
     if cabecera.startswith(b"%PDF-") or bajo.endswith(".pdf"):
-        return leer_pdf(data, nombre=nombre, ocr=ocr)
+        return leer_pdf(data, nombre=nombre, ocr=ocr, relectura=relectura)
     if bajo.endswith(tuple(MIME_IMAGEN)):
         return leer_imagen(data, nombre=nombre, ocr=ocr)
     if bajo.endswith((".txt", ".text", ".md", ".markdown", ".note")):

@@ -6,12 +6,18 @@ contenido de la página: `extract_text` y `pdftotext` no los ven. Aquí se leen 
 orden de lectura los coloque junto a su etiqueta (que sí es texto de la página). Una casilla se
 escribe `[X]` (marcada) o `[ ]` (sin marcar). Solo se lee lo que el PDF declara; nada se infiere.
 
-Calidad OCR. Con las confianzas por línea que ya da Tesseract se clasifica la página en `aceptar`,
-`releer_mayor_resolucion` o `revision_humana`. La relectura NO se ejecuta aquí: queda indicada en el
-informe de la página. Los umbrales son provisionales hasta medirlos con OCR real (ver `PENDIENTE_DE_MEDIR`).
+Formularios escaneados. En las líneas OCR, las casillas leídas como glifo (☐ ☒ ☑, `[x]`) se escriben como en
+los formularios PDF y se listan casillas y campos `etiqueta: valor` con página, caja, confianza y procedencia.
+
+Calidad OCR. Con las confianzas por línea que ya da Tesseract se clasifica la página (o cada zona) en
+`aceptar`, `releer_mayor_resolucion` o `revision_humana`. La relectura la ejecuta
+`ocr.releer_mayor_resolucion`, con topes de resolución, píxeles y tiempo. Los umbrales son provisionales
+hasta medirlos con OCR real (ver `PENDIENTE_DE_MEDIR`).
 """
 from __future__ import annotations
 
+import dataclasses
+import re
 from typing import Any, Sequence
 
 from .paginas_pdf import Caja, _caja_de_pagina, caja_de_ctm, giro_de
@@ -80,7 +86,9 @@ DPI_RELECTURA = 400
 
 PENDIENTE_DE_MEDIR = (
     "umbrales LINEA_BAJA, RELEER_SI_MEDIA_MENOR, REVISION_SI_MEDIA_MENOR y FRACCION_DUDOSA_MAX contra CER real",
-    "si releer a 400 ppp mejora el CER en páginas de baja calidad y cuánto tiempo y memoria cuesta",
+    "si releer a 400 ppp mejora el CER en páginas de baja calidad y cuánto tiempo y memoria cuesta "
+    "(topes de `ocr.TopesRelectura`: píxeles, tiempo por página y total, páginas por documento)",
+    "criterio de la mejor lectura (mejora mínima de confianza y fracción de palabras conservadas)",
     "formularios escaneados: casillas leídas por Tesseract (glifos ☐/☒, X sueltas) frente a la verdad",
     "formularios: pares etiqueta-valor en la misma fila leídos como tabla por el orden de lectura",
     "varias columnas con OCR: orden (tau de Kendall) en páginas de baja calidad, no solo en limpias",
@@ -105,3 +113,61 @@ def calidad_ocr(lineas: Sequence[Any], dpi: int | None, descartadas: int = 0) ->
         decision, motivo = "aceptar", None
     return {"decision": decision, "motivo": motivo, "confianza_media": round(media, 4),
             "fraccion_dudosa": round(fraccion, 4), "provisional": True}
+
+
+# --------------------------------------------------------------------------- formularios escaneados (OCR)
+#: Glifos de casilla tal como los devuelve el OCR. Solo se normaliza lo que se lee como casilla: un recuadro
+#: dibujado que Tesseract lee como «O» o «D» no se interpreta (nada se infiere). «■» y «✓» sueltos no se
+#: toman como casilla (también son viñetas y marcas de texto).
+_CASILLA_VACIA = "☐□❏❑"
+_CASILLA_MARCADA = "☒☑⊠"
+_CASILLA_ASCII = re.compile(r"\[\s*([xX✓✔])?\s*\]")
+_CAMPO = re.compile(r"^\s*(?P<etiqueta>[^:\[\]]{1,60}?)\s*:\s*(?P<valor>.*?)\s*$")
+_RELLENO = re.compile(r"^[\s_.·…\-]*$")
+CAMPOS_MAX_POR_PAGINA = 200
+
+
+def normalizar_casillas(texto: str) -> tuple[str, list[bool]]:
+    """Casillas del texto OCR escritas como en los formularios PDF (`[X]` / `[ ]`) y su estado, en orden."""
+    estados: list[bool] = []
+
+    def ascii_(m: re.Match) -> str:
+        estados.append(bool(m.group(1)))
+        return MARCADA if m.group(1) else SIN_MARCAR
+    partes = []
+    for trozo in re.split(f"([{_CASILLA_VACIA}{_CASILLA_MARCADA}])", texto):
+        if trozo and trozo in _CASILLA_VACIA:
+            estados.append(False)
+            partes.append(SIN_MARCAR)
+        elif trozo and trozo in _CASILLA_MARCADA:
+            estados.append(True)
+            partes.append(MARCADA)
+        else:
+            partes.append(_CASILLA_ASCII.sub(ascii_, trozo))
+    return "".join(partes), estados
+
+
+def casillas_y_campos(lineas: Sequence[Any], pagina: int) -> tuple[list[Any], list[dict[str, Any]]]:
+    """Formulario escaneado: normaliza las casillas de las líneas OCR y lista casillas y campos `etiqueta: valor`.
+
+    Devuelve las líneas (las que tienen casillas, con el texto normalizado; el resto, iguales) y los campos con
+    página, caja, confianza y procedencia. Un campo sin valor (`Fecha: ____`) sale con `valor` None."""
+    out, campos = [], []
+    for x in lineas:
+        texto, estados = normalizar_casillas(x.texto)
+        if estados:
+            x = dataclasses.replace(x, texto=texto)
+        base = {"pagina": pagina, "caja": dataclasses.asdict(x.caja), "confianza": round(x.confianza, 4),
+                "procedencia": getattr(x, "lectura", None) or "ocr"}
+        if estados:
+            etiqueta = " ".join(texto.replace(MARCADA, " ").replace(SIN_MARCAR, " ").split())
+            campos += [{"tipo": "casilla", "marcada": e, "etiqueta": etiqueta or None, **base} for e in estados]
+        else:
+            m = _CAMPO.match(texto)
+            hora = m and m.group("etiqueta")[-1:].isdigit() and m.group("valor")[:1].isdigit()   # «a las 10:30»
+            if m and not hora and any(c.isalpha() for c in m.group("etiqueta")):
+                valor = m.group("valor")
+                campos.append({"tipo": "campo", "etiqueta": " ".join(m.group("etiqueta").split()),
+                               "valor": None if _RELLENO.match(valor) else valor, **base})
+        out.append(x)
+    return out, campos[:CAMPOS_MAX_POR_PAGINA]
