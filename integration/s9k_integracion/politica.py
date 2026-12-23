@@ -11,7 +11,9 @@ restringir, nunca ampliar:
 - `publico` a un externo solo si el despliegue habilita externos
   (`externos_permitidos`, apagado por defecto) y el proveedor está habilitado;
 - los proveedores locales reciben todo;
-- en `modo_evaluacion` ningún externo recibe nada (evaluaciones locales con Qwen).
+- en una evaluación (`modo_evaluacion`, o la variable `S9K_EVALUACION` del proceso con el nombre de la
+  evaluación: «B02.4», «H1», «H2») ningún externo recibe nada, salvo autorización expresa del
+  propietario para ese proveedor y esa evaluación concreta.
 
 La misma regla se aplica a lo que acompaña al texto (contexto recuperado,
 evidencias y alias de candidatas): `mas_restrictiva` calcula la clase del
@@ -22,10 +24,14 @@ de `legacy/v3/data-engine/app/knowledge_v3/proveedores_ia.py@v3-archivada`
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 
 from s9k_contrato.comun import PrivacyClass
 from s9k_contrato.proveedores import ProviderConfig, puede_enviar
+
+#: Indicador de evaluación de todo el proceso: basta con que quien lanza la evaluación la fije.
+VARIABLE_EVALUACION = "S9K_EVALUACION"
 
 _ORDEN = {PrivacyClass.publico: 0, PrivacyClass.privado: 1, PrivacyClass.reservado: 2}
 
@@ -54,6 +60,18 @@ class PoliticaSalida:
     #: Evaluación local (B02.4, H1): solo proveedores locales, pase lo que pase con el resto de la
     #: configuración. Ningún externo recibe nada ni genera coste (orden del propietario, 20-12).
     modo_evaluacion: bool = False
+    #: Nombre de la evaluación en curso y proveedores que el propietario autorizó expresamente para ELLA.
+    evaluacion: str = ""
+    autorizados_en_evaluacion: frozenset[str] = field(default_factory=frozenset)
+
+    def bloqueado_por_evaluacion(self, cfg: ProviderConfig) -> bool:
+        """¿Hay una evaluación en curso (declarada aquí o en el proceso) que excluye a este externo?"""
+        del_proceso = os.environ.get(VARIABLE_EVALUACION, "").strip()
+        if cfg.local or not (self.modo_evaluacion or self.evaluacion or del_proceso):
+            return False
+        if not self.evaluacion or (del_proceso and del_proceso != self.evaluacion):
+            return True
+        return cfg.provider_id not in self.autorizados_en_evaluacion
 
     def motivo_rechazo(self, privacy: PrivacyClass, cfg: ProviderConfig) -> str | None:
         """None si se permite; si no, el motivo (sin datos del documento)."""
@@ -66,7 +84,7 @@ class PoliticaSalida:
             return "privado_sin_autorizacion_del_proveedor"
         if cfg.local:
             return None
-        if self.modo_evaluacion:
+        if self.bloqueado_por_evaluacion(cfg):
             return "modo_evaluacion_solo_local"
         if not self.externos_permitidos:
             return "externos_no_habilitados_en_el_despliegue"

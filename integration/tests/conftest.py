@@ -110,3 +110,23 @@ def _sin_guarda_heredada(monkeypatch):
     monkeypatch.delenv("S9K_IA_GUARDA_CMD", raising=False)
     for v in ("_S9K_DOBLE_GRUPOS", "_S9K_DOBLE_ANALIZADOS"):    # contadores de los dobles que corren en proceso
         monkeypatch.delenv(v, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _externo_simulado(request, monkeypatch):
+    """El servidor falso de `localhost` hace también de servicio externo: solo en las pruebas y solo él.
+    Las que comprueban la red de verdad piden `red_estricta`."""
+    if "red_estricta" in request.fixturenames:
+        return
+    from s9k_integracion import http_seguro
+
+    comprobar, admitida = http_seguro.comprobar_destino, http_seguro.direccion_admitida
+    monkeypatch.setattr(http_seguro, "comprobar_destino", lambda url, *, local: (
+        None if url.startswith("http://localhost:") else comprobar(url, local=local)))
+    monkeypatch.setattr(http_seguro, "direccion_admitida", lambda ip, *, local: (
+        ip in ("127.0.0.1", "::1") or admitida(ip, local=local)))
+
+
+@pytest.fixture
+def red_estricta():
+    """Las reglas de red del producto, sin la excepción de las pruebas."""

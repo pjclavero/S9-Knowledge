@@ -45,6 +45,12 @@ class RedireccionRechazada(ErrorIntegracion):
     codigo = "redireccion_rechazada"
 
 
+class DestinoNoPermitido(ErrorIntegracion):
+    """La dirección del proveedor no corresponde a lo declarado (local o externo): no se conecta."""
+
+    codigo = "destino_no_permitido"
+
+
 class AislamientoBoveda(ErrorIntegracion):
     codigo = "aislamiento_boveda"
 

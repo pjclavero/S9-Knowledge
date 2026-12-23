@@ -90,6 +90,14 @@ def descifrar(token: str, asociado: str, *, env: Mapping[str, str] | None = None
     return claro.decode("utf-8")
 
 
+def validar_credencial(valor: str) -> None:
+    if not valor or not valor.strip():
+        raise CredencialNoDisponible("credencial vacía")
+    # Va en una cabecera HTTP: con un salto de línea, el error de la biblioteca repetiría el valor.
+    if not re.fullmatch(r"[\x21-\x7e]+", valor.strip()):
+        raise CredencialNoDisponible("la credencial contiene espacios o caracteres no válidos")
+
+
 def enmascarar(credencial: str) -> str:
     """`nvapi-…3f7a`: prefijo declarativo y cuatro últimos, nada más."""
     t = (credencial or "").strip()
@@ -124,10 +132,19 @@ class AlmacenCredenciales:
     def guardar(self, ref: str, valor: str) -> None:
         if not _REF_RE.fullmatch(ref) or buscar_secretos(ref):
             raise CredencialNoDisponible("referencia de credencial no válida")
-        if not valor or not valor.strip():
-            raise CredencialNoDisponible("credencial vacía")
+        validar_credencial(valor)
         datos = self._leer()
         datos[ref] = cifrar(valor.strip(), ref, env=self._env)
+        self._escribir(datos)
+
+    def borrar(self, ref: str) -> bool:
+        datos = self._leer()
+        if datos.pop(ref, None) is None:
+            return False
+        self._escribir(datos)
+        return True
+
+    def _escribir(self, datos: dict[str, str]) -> None:
         tmp = self._ruta.with_name(self._ruta.name + ".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -139,6 +156,9 @@ class AlmacenCredenciales:
         if token is None:
             raise CredencialNoDisponible("no hay credencial guardada para esa referencia")
         return descifrar(token, ref, env=self._env)
+
+    def existe(self, ref: str | None) -> bool:
+        return ref is not None and ref in self._leer()
 
     def pista(self, ref: str) -> str | None:
         try:

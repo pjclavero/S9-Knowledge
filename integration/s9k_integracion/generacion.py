@@ -49,7 +49,7 @@ from s9k_contrato.proveedores import (
 )
 
 from .errores import EntradaDemasiadoLarga, EnvioNoPermitido, ErrorIntegracion, ParadaFinal, ProveedorNoDisponible
-from .http_seguro import abrir_seguro, leer_acotado
+from .http_seguro import abrir_local, leer_acotado
 from . import vigilancia as _vig
 from .vigilancia import PAUSA_S, esperar_guarda
 
@@ -135,7 +135,7 @@ class OllamaGenerativo:
     proveedor: ProviderConfig
     conexion: ConfigOllama
     capability: Capability = Capability.generacion
-    abrir: Callable[..., Any] = field(default=abrir_seguro, repr=False)
+    abrir: Callable[..., Any] = field(default=abrir_local, repr=False)
     ultimo_error: str | None = field(default=None, init=False)
     ultima_metrica: dict[str, Any] | None = field(default=None, init=False)
     plazo_maximo_s: float | None = field(default=None, init=False)
