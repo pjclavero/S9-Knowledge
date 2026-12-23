@@ -1,0 +1,137 @@
+"""Fusión de entidades y reasignación de afirmaciones. Regla única: una fusión NO AMPLÍA nada.
+
+- Cada nombre, descripción, afirmación y evidencia conserva su clasificación, y lo que pasa a
+  colgar de la superviviente se restringe además con el nivel de la absorbida (antes solo lo veía
+  quien veía a esta).
+- Las concesiones siguen ligadas a su elemento de origen: no se trasladan ni se replican.
+- La clave lógica se recalcula con el id superviviente y la anterior queda en `claves_anteriores`.
+- Nunca entre partidas hermanas: la superviviente está en la cadena de ámbitos de la absorbida.
+"""
+from __future__ import annotations
+
+import json
+from typing import Iterable
+
+from pydantic import ValidationError
+
+from s9k_contrato.comun import NivelVisibilidad as N
+from s9k_contrato.conocimiento import Claim
+from s9k_contrato.errores import CodigoError as C
+from s9k_contrato.web import ids_referidos
+
+from . import modelo as M
+from .contexto import Contexto, NoAplicable, canonica, claves_de, sustituir_ids, volcar
+from .estado import Registro
+
+
+def referidos_de(c: Claim) -> list[str]:
+    """Todo id del que depende mostrar una afirmación (regla única del contrato)."""
+    extra = ids_referidos(c.attribution, c.qualifiers, c.valid_time, c.vigencia, object_value=c.object_value)
+    return sorted({c.subject_id, *([c.object_entity_id] if c.object_entity_id else []), *extra})
+
+
+def props_afirmacion(c: Claim, ambito_id: str) -> Registro:
+    """Propiedades derivadas del contenido canónico: se recalculan juntas, nunca por separado."""
+    clave, sin_tiempo = claves_de(c, ambito_id)
+    return {"clave_logica": clave, "clave_sin_tiempo": sin_tiempo, "contenido": volcar(c), "sujeto_id": c.subject_id,
+            "objeto_id": c.object_entity_id, "predicado_codigo": c.predicate.code, "predicado_es": c.predicate.label_es,
+            "polaridad": c.polarity.value, "modalidad": c.modality.value, "referidos": referidos_de(c)}
+
+
+def clave_par(a: str, b: str, ambito_id: str) -> str:
+    return M.huella("par", ambito_id, *sorted([a, b]))
+
+
+def _primer_apoyo(cx: Contexto, afirmacion_id: str) -> tuple:
+    apoyos = cx.b.buscar(M.APOYO, "afirmacion_id", [afirmacion_id])
+    return min(((a["revision"], a["registrado_en"], a["evidencia_id"]) for a in apoyos), default=(1 << 62, "", ""))
+
+
+def _unir(cx: Contexto, x: str, y: str) -> str:
+    """Dos afirmaciones publicadas con la misma clave: sobrevive la del apoyo registrado antes; la otra
+    queda `unida_a` con SUS concesiones, su nivel y (por `afirmacion_origen_id`) sus evidencias."""
+    ganadora, perdedora = sorted([x, y], key=lambda i: (*_primer_apoyo(cx, i), i))
+    g, p = cx.b.nodo(M.AFIRMACION, ganadora), cx.b.nodo(M.AFIRMACION, perdedora)
+    clave = p.get("clave_logica") or g.get("clave_logica")
+    for a in cx.b.buscar(M.APOYO, "afirmacion_id", [perdedora]):
+        cx.b.cambiar(M.APOYO, a["id"], afirmacion_id=ganadora)
+    estados = {g["estado"], p["estado"]}
+    estado = next(e for e in ("retractada", "vigente", "reemplazada") if e in estados)   # lo humano prevalece
+    cx.b.cambiar(M.AFIRMACION, perdedora, estado="unida", unida_a=ganadora, clave_logica=None,
+                 claves_anteriores=sorted({*(p.get("claves_anteriores") or []), clave}))
+    cx.b.cambiar(M.AFIRMACION, ganadora, clave_logica=clave, estado=estado)
+    cx.restringir(M.AFIRMACION, ganadora, [N(p["nivel"])], aunque_humano=True)
+    return ganadora
+
+
+def reasignar(cx: Contexto, afirmaciones: Iterable[Registro], mapa: dict[str, str], nivel: N | None) -> None:
+    """Sustituye entidades en afirmaciones publicadas y recalcula su clave (con unión si coincide con otra)."""
+    for r in list(afirmaciones):
+        r = cx.b.nodo(M.AFIRMACION, r["id"])
+        contenido = Claim.model_validate_json(r["contenido"])
+        if r["estado"] == "unida":                       # ya no tiene clave: solo sigue a sus entidades
+            try:
+                nueva = canonica(contenido, mapa)
+            except ValidationError:
+                continue
+            cx.b.cambiar(M.AFIRMACION, r["id"], **{**props_afirmacion(nueva, r["ambito_id"]), "clave_logica": None})
+            continue
+        anteriores = sorted({*(r.get("claves_anteriores") or []), r["clave_logica"]})
+        try:
+            nueva = canonica(contenido, mapa)
+        except ValidationError:                          # sujeto y objeto pasan a ser la misma entidad
+            cx.b.cambiar(M.AFIRMACION, r["id"], estado="retractada", motivo_estado="autorrelacion_tras_fusion")
+            continue
+        props = props_afirmacion(nueva, r["ambito_id"])
+        otra = next((o for o in cx.b.buscar(M.AFIRMACION, "clave_logica", [props["clave_logica"]])
+                     if o["id"] != r["id"]), None)
+        if otra is not None:
+            props = {**props, "clave_logica": None}
+        cx.b.cambiar(M.AFIRMACION, r["id"], **props, claves_anteriores=anteriores)
+        if nivel is not None:
+            cx.restringir(M.AFIRMACION, r["id"], [nivel], aunque_humano=True)
+        if otra is not None:
+            _unir(cx, r["id"], otra["id"])
+
+
+def comprobar_fusion(cx: Contexto, absorbida: str, superviviente: str) -> None:
+    a, s = cx.b.nodo(M.ENTIDAD, absorbida), cx.b.nodo(M.ENTIDAD, superviviente)
+    if a is None or s is None or a["estado"] != "vigente" or s["estado"] != "vigente":
+        raise NoAplicable(C.EXTREMO_NO_PUBLICABLE, "solo se fusionan entidades publicadas y vigentes", absorbida)
+    if s["ambito_id"] not in cx.cadena(a["ambito_id"]):
+        raise NoAplicable(C.AISLAMIENTO_AMBITO, "la superviviente no pertenece a la cadena de ámbitos de la absorbida",
+                          absorbida)
+
+
+def fusionar(cx: Contexto, absorbida: str, superviviente: str) -> None:
+    comprobar_fusion(cx, absorbida, superviviente)
+    b, mapa = cx.b, {absorbida: superviviente}
+    nivel = N(b.nodo(M.ENTIDAD, absorbida)["nivel"])
+    for etiqueta in (M.NOMBRE, M.DESCRIPCION):
+        for r in b.buscar(etiqueta, "titular_id", [absorbida]):
+            cambios = {"titular_id": superviviente} | ({"preferido": False} if etiqueta == M.NOMBRE else {})
+            b.cambiar(etiqueta, r["id"], **cambios)
+            cx.restringir(etiqueta, r["id"], [nivel], aunque_humano=True)
+    afirmaciones = b.buscar(M.AFIRMACION, "referidos", [absorbida])
+    b.cambiar(M.ENTIDAD, absorbida, estado="fusionada", fusionada_en=superviviente)
+    reasignar(cx, afirmaciones, mapa, nivel)
+    for e in b.buscar(M.EVENTO, "referidos", [absorbida]):
+        b.cambiar(M.EVENTO, e["id"], entidad_id=mapa.get(e["entidad_id"], e["entidad_id"]),
+                  lugar_id=mapa.get(e.get("lugar_id"), e.get("lugar_id")),
+                  tiempo=volcar(sustituir_ids(json.loads(e["tiempo"]), mapa)) if e.get("tiempo") else None,
+                  referidos=sorted({mapa.get(i, i) for i in e["referidos"]}))
+        cx.restringir(M.EVENTO, e["id"], [nivel], aunque_humano=True)
+    for p in b.buscar(M.PARTICIPACION, "entidad_id", [absorbida]):
+        b.cambiar(M.PARTICIPACION, p["id"], entidad_id=superviviente)
+    for q in b.buscar(M.EQUIVALENCIA, "entidades", [absorbida]):
+        par = sorted(mapa.get(i, i) for i in q["entidades"])
+        clave = clave_par(*par, q["ambito_id"])
+        repetida = [o for o in b.buscar(M.EQUIVALENCIA, "clave_par", [clave]) if o["id"] != q["id"]]
+        if par[0] == par[1] or repetida:
+            b.cambiar(M.EQUIVALENCIA, q["id"], estado="retractada", clave_par=None,
+                      motivo_estado="absorbida_por_una_fusion")
+            for o in repetida:
+                cx.restringir(M.EQUIVALENCIA, o["id"], [N(q["nivel"]), nivel], aunque_humano=True)
+            continue
+        b.cambiar(M.EQUIVALENCIA, q["id"], entidades=par, clave_par=clave)
+        cx.restringir(M.EQUIVALENCIA, q["id"], [nivel], aunque_humano=True)

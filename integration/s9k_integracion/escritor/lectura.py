@@ -1,0 +1,188 @@
+"""Del estado publicado a los DTO con los que se decide la visibilidad (para la regla
+automática del escritor y para la lectura de B07).
+
+- `contexto_lector` construye la cadena de ámbitos y sus niveles SIEMPRE desde el catálogo: no
+  admite que se los den.
+- `estado_elemento` lleva solo concesiones efectivas (`publicacion.concesiones_efectivas`).
+- `apoyos_para` calcula qué evidencias sustentan una afirmación para ESE lector: las que el motor
+  verificó juntas solo cuentan si las ve todas.
+"""
+from __future__ import annotations
+
+from typing import Iterable, Mapping
+
+from s9k_contrato.comun import ElementoRef, NivelAmbito, NivelVisibilidad, TipoElemento
+from s9k_contrato.errores import CodigoError as C
+from s9k_contrato.publicacion import Concesion, Revelacion, RevocacionConcesion, concesiones_efectivas
+from s9k_contrato.web import (
+    AccesoBoveda,
+    ApoyoEvidencia,
+    ContextoLector,
+    DecisionVisibilidad,
+    EstadoElemento,
+    Permiso,
+    TopeSesion,
+    decidir_visibilidad,
+    mostrar_afirmacion,
+)
+
+from . import modelo as M
+from .contexto import ETIQUETA_DE, NoAplicable, ambito_ref, clave_elemento, ref_de
+from .estado import Borrador, Registro
+
+
+def cadena_del_catalogo(b: Borrador, ambito_id: str) -> tuple[list[str], dict[str, NivelAmbito]]:
+    """Ancestros del ámbito (sin él) y nivel de cada uno, según el catálogo."""
+    a = ambito_ref(b, ambito_id)
+    if a is None:
+        raise NoAplicable(C.AISLAMIENTO_AMBITO, "el ámbito no está registrado en el catálogo", ambito_id)
+    niveles = {ambito_id: a.nivel}
+    for i in a.cadena:
+        padre = ambito_ref(b, i)
+        if padre is None:
+            raise NoAplicable(C.AISLAMIENTO_AMBITO, "la cadena del catálogo está rota", i)
+        niveles[i] = padre.nivel
+    return list(a.cadena), niveles
+
+
+def contexto_lector(b: Borrador, ambito_activo_id: str, *, usuario_id: str | None, acceso_boveda: AccesoBoveda,
+                    pertenencias: Iterable[str] = (), personaje_activo_id: str | None = None,
+                    topes: Mapping[str, TopeSesion] | None = None, sesion_pedida: Mapping[str, int] | None = None,
+                    permisos_por_ambito: Mapping[str, set[Permiso]] | None = None) -> ContextoLector:
+    cadena, niveles = cadena_del_catalogo(b, ambito_activo_id)
+    return ContextoLector(usuario_id=usuario_id, vault_id=b.vault_id, acceso_boveda=acceso_boveda,
+                          pertenencias=list(pertenencias), ambito_activo_id=ambito_activo_id, cadena_ambitos=cadena,
+                          niveles_ambito=niveles, personaje_activo_id=personaje_activo_id, topes=dict(topes or {}),
+                          sesion_pedida=dict(sesion_pedida or {}), permisos_por_ambito=dict(permisos_por_ambito or {}))
+
+
+def efectivas(b: Borrador, registros: Iterable[Registro]) -> list[Concesion]:
+    """Concesiones efectivas entre las dadas, con toda la historia que las puede anular."""
+    concesiones = [Concesion.model_validate_json(r["contenido"]) for r in registros]
+    if not concesiones:
+        return []
+    ids = sorted({c.revelacion_id for c in concesiones})
+    b.precargar(M.REVELACION, ids)
+    propias = [r for r in (b.nodo(M.REVELACION, i) for i in ids) if r is not None]
+    todas = {r["id"]: r for r in [*propias, *b.buscar(M.REVELACION, "base_id", {r["base_id"] for r in propias}),
+                                  *b.buscar(M.REVELACION, "revoca_a", ids)]}
+    revocaciones = [M.huella("revocacion", c.concesion_id) for c in concesiones]
+    b.precargar(M.REVOCACION, revocaciones)
+    rv = [RevocacionConcesion.model_validate_json(r["contenido"])
+          for r in (b.nodo(M.REVOCACION, i) for i in revocaciones) if r is not None]
+    return concesiones_efectivas(concesiones, rv, revelaciones=[revelacion_de(r) for r in todas.values()])
+
+
+def revelacion_de(r: Registro) -> Revelacion:
+    """El estado vigente/corregida/revocada es del registro; el resto del contenido no cambia nunca."""
+    return Revelacion.model_validate_json(r["contenido"]).model_copy(update={"estado": r["estado"]})
+
+
+def estado_de(b: Borrador, r: Registro) -> EstadoElemento:
+    ambito = ambito_ref(b, r["ambito_id"])
+    return EstadoElemento(
+        elemento=ref_de(r), vault_id=b.vault_id, ambito_id=r["ambito_id"],
+        nivel_ambito=ambito.nivel if ambito else None, nivel=NivelVisibilidad(r["nivel"]),
+        concesiones=efectivas(b, b.buscar(M.CONCESION, "elemento_clave", [r["elemento_clave"]])),
+        eje_sesiones=r["ambito_id"] if b.buscar(M.SESION, "ambito_id", [r["ambito_id"]]) else None,
+        niveles_origen=r.get("niveles_origen"))
+
+
+def registros_del_elemento(b: Borrador, e: ElementoRef) -> list[Registro]:
+    """Registros vigentes de un elemento (un nombre o una descripción puede tener uno por ámbito)."""
+    etiqueta = ETIQUETA_DE.get(e.tipo)
+    if etiqueta is None:
+        return []
+    if etiqueta in (M.NOMBRE, M.DESCRIPCION):
+        rs = b.buscar(etiqueta, "elemento_clave", [clave_elemento(e)])
+    else:
+        r = b.nodo(etiqueta, e.id)
+        rs = [r] if r is not None else []
+    return [r for r in rs if r["estado"] in ("vigente", "reemplazada")]
+
+
+def visible(b: Borrador, etiqueta: str, ident: str, ctx: ContextoLector) -> bool:
+    r = b.nodo(etiqueta, ident)
+    return r is not None and r["estado"] in ("vigente", "reemplazada") and \
+        decidir_visibilidad(estado_de(b, r), ctx).visible
+
+
+def apoyos_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> list[ApoyoEvidencia]:
+    """Apoyos de una afirmación (o, si está `unida_a` otra, los de su origen)."""
+    r = b.nodo(M.AFIRMACION, afirmacion_id)
+    campo = "afirmacion_origen_id" if r is not None and r["estado"] == "unida" else "afirmacion_id"
+    res = []
+    for a in b.buscar(M.APOYO, campo, [afirmacion_id]):
+        juntas = a["evidencias_conjuntas"]
+        res.append(ApoyoEvidencia(evidence_id=a["evidencia_id"], estado=estado_de(b, b.nodo(M.EVIDENCIA, a["evidencia_id"])),
+                                  anclada=a["anclada"],
+                                  sustenta=a["sustenta"] and all(visible(b, M.EVIDENCIA, i, ctx) for i in juntas)))
+    return res
+
+
+def ver_afirmacion(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> DecisionVisibilidad:
+    """`mostrar_afirmacion` con el estado publicado: la usa B07 para cada afirmación."""
+    r = b.nodo(M.AFIRMACION, afirmacion_id)
+    if r is None or r["estado"] == "retractada":
+        return DecisionVisibilidad(visible=False, motivo="no_publicada")
+
+    def entidad(i: str | None) -> EstadoElemento | None:
+        x = b.nodo(M.ENTIDAD, i)
+        return estado_de(b, x) if x is not None and x["estado"] == "vigente" else None
+
+    sujeto, objeto = entidad(r["sujeto_id"]), entidad(r.get("objeto_id"))
+    if sujeto is None or (r.get("objeto_id") and objeto is None):
+        return DecisionVisibilidad(visible=False, motivo="extremo_no_publicado")
+    referidos: dict[str, EstadoElemento | None] = {}
+    for i in set(r["referidos"]) - {r["sujeto_id"], r.get("objeto_id")}:
+        af = b.nodo(M.AFIRMACION, i)
+        referidos[i] = estado_de(b, af) if af is not None and af["estado"] != "retractada" else entidad(i)
+    return mostrar_afirmacion(estado_de(b, r), sujeto, objeto, apoyos_para(b, afirmacion_id, ctx), ctx,
+                              referidos=referidos)
+
+
+def cierre_visible(b: Borrador, elementos: Iterable[ElementoRef], ctx: ContextoLector) -> bool:
+    """§5.6.3, condición 6: todo lo necesario para mostrar los elementos (extremos, un nombre de cada
+    entidad y una evidencia que sustente) YA es visible para este lector o está entre los elementos.
+    Nada se añade a la revelación: si falta algo, no se aplica."""
+    elementos = list(elementos)
+    incluidos = {clave_elemento(e) for e in elementos}
+    T = TipoElemento
+
+    def ve(r: Registro | None) -> bool:
+        return r is not None and r["estado"] in ("vigente", "reemplazada") and (
+            r["elemento_clave"] in incluidos or decidir_visibilidad(estado_de(b, r), ctx).visible)
+
+    def ve_entidad(i: str) -> bool:
+        return ve(b.nodo(M.ENTIDAD, i)) and any(ve(n) for n in b.buscar(M.NOMBRE, "titular_id", [i]))
+
+    def ve_referido(i: str) -> bool:
+        af = b.nodo(M.AFIRMACION, i)
+        return ve(af) if af is not None else ve_entidad(i)
+
+    for e in elementos:
+        if e.tipo == T.afirmacion:
+            r = b.nodo(M.AFIRMACION, e.id)
+            if r is None or not all(ve_referido(i) for i in r["referidos"]):
+                return False
+            apoyos = b.buscar(M.APOYO, "afirmacion_id", [e.id])
+            if not any(a["anclada"] and a["sustenta"] and all(ve(b.nodo(M.EVIDENCIA, i)) for i in a["evidencias_conjuntas"])
+                       for a in apoyos):
+                return False
+        elif e.tipo == T.entidad:
+            if not any(ve(n) for n in b.buscar(M.NOMBRE, "titular_id", [e.id])):
+                return False
+        elif e.tipo in (T.nombre, T.alias, T.descripcion):
+            if not all(ve(b.nodo(M.ENTIDAD, r["titular_id"])) for r in registros_del_elemento(b, e)):
+                return False
+        elif e.tipo == T.evento:
+            r = b.nodo(M.EVENTO, e.id)
+            if r is None or not all(ve_referido(i) for i in r["referidos"]):
+                return False
+        elif e.tipo == T.equivalencia_identidad:
+            r = b.nodo(M.EQUIVALENCIA, e.id)
+            if r is None or not all(ve_entidad(i) for i in r["entidades"]):
+                return False
+        elif e.tipo != T.evidencia:
+            return False
+    return True

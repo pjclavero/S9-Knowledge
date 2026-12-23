@@ -1,0 +1,150 @@
+"""Escritor canónico único (B06): `s9k_contrato.publicacion.KnowledgeWriter`.
+
+Cada orden es UNA transacción del almacén: se lee el estado publicado, se planifica (puro) y se
+ejecuta el plan entero o nada. El almacén bloquea la bóveda durante la transacción, así que dos
+publicaciones de la misma bóveda se suceden. Repetir una orden ya aplicada no escribe nada.
+"""
+from __future__ import annotations
+
+import json
+from contextlib import AbstractContextManager
+from datetime import datetime, timezone
+from typing import Callable, Mapping, Protocol, TypeVar
+
+from s9k_contrato.comun import AmbitoRef
+from s9k_contrato.conocimiento import KnowledgeBatch
+from s9k_contrato.fuente import SourceChunk
+from s9k_contrato.ids import derive_id, vault_de
+from s9k_contrato.publicacion import (
+    Correction,
+    Grupo,
+    Membresia,
+    PublicationReceipt,
+    PublicationState,
+    Rejection,
+    Revelacion,
+    Sesion,
+)
+
+from . import catalogo, modelo as M
+from .contexto import Contexto, NoAplicable
+from .correcciones import aplicar_correccion
+from .estado import Borrador, LecturaEstado, Plan
+from .lote import PlanificadorLote, motivos_de_rechazo, rechazado, recibo
+from .revelaciones import Efecto, aplicar
+
+T = TypeVar("T")
+
+
+class Transaccion(LecturaEstado, Protocol):
+    def ejecutar(self, plan: Plan) -> None: ...
+
+
+class Almacen(Protocol):
+    def en_transaccion(self, vault_id: str, trabajo: Callable[[Transaccion], T]) -> T:
+        """Ejecuta `trabajo` con la bóveda bloqueada. Confirma al terminar; una excepción revierte todo.
+        Puede repetir `trabajo` entero ante un fallo transitorio."""
+        ...
+
+    def lectura(self, vault_id: str) -> AbstractContextManager[LecturaEstado]: ...
+
+
+def _reloj() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class EscritorCanonico:
+    def __init__(self, almacen: Almacen, reloj: Callable[[], datetime] = _reloj) -> None:
+        self._almacen, self._reloj = almacen, reloj
+
+    # ------------------------------------------------------------- KnowledgeWriter
+    def publish(self, batch: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None = None) -> PublicationReceipt:
+        rechazos = motivos_de_rechazo(batch, chunks)
+        if rechazos:                                         # sin tocar el grafo
+            return rechazado(Contexto(Borrador(_Vacio(batch.vault_id)), self._reloj()), batch.batch_id, rechazos)
+        return self._orden(batch.vault_id, batch.batch_id, lambda cx: PlanificadorLote(cx, batch, chunks).ejecutar())
+
+    def apply_correction(self, correction: Correction) -> PublicationReceipt:
+        def planificar(cx: Contexto) -> PublicationReceipt:
+            return self._recibo_efecto(cx, correction.correction_id, aplicar_correccion(cx, correction))
+        return self._orden(correction.vault_id, correction.correction_id, planificar)
+
+    def apply_revelation(self, revelacion: Revelacion) -> PublicationReceipt:
+        def planificar(cx: Contexto) -> PublicationReceipt:
+            return self._recibo_efecto(cx, revelacion.revelacion_id, aplicar(cx, revelacion))
+        return self._orden(revelacion.vault_id, revelacion.revelacion_id, planificar)
+
+    # ------------------------------------------------------------- catálogo
+    def registrar_ambito(self, ambito: AmbitoRef, nombre: str, por: str) -> PublicationReceipt:
+        return self._catalogo(ambito.ambito_id, lambda cx: catalogo.registrar_ambito(cx, ambito, nombre, por))
+
+    def registrar_sesion(self, sesion: Sesion) -> PublicationReceipt:
+        return self._catalogo(sesion.session_id, lambda cx: catalogo.registrar_sesion(cx, sesion))
+
+    def registrar_grupo(self, grupo: Grupo) -> PublicationReceipt:
+        return self._catalogo(grupo.grupo_id, lambda cx: catalogo.registrar_grupo(cx, grupo))
+
+    def registrar_membresia(self, membresia: Membresia) -> PublicationReceipt:
+        return self._catalogo(membresia.membresia_id, lambda cx: catalogo.registrar_membresia(cx, membresia))
+
+    def registrar_precision(self, vault_id: str, objeto: str, precision: float, evaluador: str) -> PublicationReceipt:
+        """`objeto`: id de la ejecución de evaluación que la midió."""
+        return self._orden(vault_id, objeto, lambda cx: self._recibo_efecto(
+            cx, objeto, catalogo.registrar_precision(cx, precision, evaluador)))
+
+    def activar_regla(self, ambito_id: str, activa: bool, por: str) -> PublicationReceipt:
+        return self._catalogo(ambito_id, lambda cx: catalogo.activar_regla(cx, ambito_id, activa, por))
+
+    # ------------------------------------------------------------- común
+    @staticmethod
+    def _recibo_efecto(cx: Contexto, objeto: str, e: Efecto | None) -> PublicationReceipt:
+        e = e or Efecto()
+        return recibo(cx, objeto, PublicationState.publicado, [], revelaciones_aplicadas=e.aplicadas,
+                      concesiones_creadas=e.concesiones, concesiones_revocadas=e.revocadas)
+
+    def _catalogo(self, objeto: str, orden: Callable[[Contexto], Efecto | None]) -> PublicationReceipt:
+        return self._orden(vault_de(objeto) or "", objeto, lambda cx: self._recibo_efecto(cx, objeto, orden(cx)))
+
+    def _orden(self, vault_id: str, objeto: str, planificar: Callable[[Contexto], PublicationReceipt]) -> PublicationReceipt:
+        def trabajo(tx: Transaccion) -> PublicationReceipt:
+            b = Borrador(tx)
+            cx = Contexto(b, self._reloj())
+            try:
+                r = planificar(cx)
+            except NoAplicable as e:
+                return rechazado(cx, objeto, [Rejection(object_id=e.objeto or objeto, code=e.codigo, message_es=e.mensaje_es)])
+            if r.state == PublicationState.rechazado or b.plan().vacio:
+                return r                                     # nada que escribir: ni recibo ni revisión nuevos
+            catalogo.asegurar_boveda(cx)
+            r = recibo_final(cx, r)
+            b.cambiar(M.BOVEDA, vault_id, revision=r.graph_revision)
+            b.crear(M.RECIBO, r.receipt_id, objeto_id=objeto, estado_recibo=r.state.value, revision=r.graph_revision,
+                    contenido=json.dumps(r.model_dump(mode="json"), sort_keys=True, ensure_ascii=False),
+                    registrado_en=cx.instante)
+            tx.ejecutar(b.plan())
+            return r
+
+        return self._almacen.en_transaccion(vault_id, trabajo)
+
+
+def recibo_final(cx: Contexto, r: PublicationReceipt) -> PublicationReceipt:
+    """El recibo de una escritura lleva la revisión que ella misma crea."""
+    revision = cx.revision + 1
+    return r.model_copy(update={"graph_revision": revision,
+                                "receipt_id": derive_id("rcp", cx.vault, r.batch_id, str(revision))})
+
+
+class _Vacio:
+    """Estado sin nada: para el recibo de un lote rechazado antes de abrir ninguna transacción."""
+
+    def __init__(self, vault_id: str) -> None:
+        self.vault_id = vault_id
+
+    def leer(self, etiqueta, ids):
+        return []
+
+    def buscar(self, etiqueta, campo, valores):
+        return []
+
+
+__all__ = ["Almacen", "EscritorCanonico", "Transaccion"]

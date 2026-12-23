@@ -1,0 +1,206 @@
+"""Operaciones comunes de la planificación: ámbitos, clasificación y resolución de entidades."""
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from typing import Any, Iterable
+
+from s9k_contrato.comun import (
+    AmbitoRef,
+    ElementoRef,
+    NivelAmbito,
+    NivelVisibilidad,
+    TipoElemento,
+    combinar_restrictivo,
+    comparar_restriccion,
+)
+from s9k_contrato.conocimiento import Claim
+from s9k_contrato.errores import CodigoError as C
+from s9k_contrato.ids import ambito_raiz
+from s9k_contrato.publicacion import Clasificacion, OrigenClasificacion, clave_logica_afirmacion
+
+from . import modelo as M
+from .estado import Borrador, Registro
+
+N = NivelVisibilidad
+ESCRITOR = "escritor"
+
+
+class NoAplicable(Exception):
+    """Una orden (catálogo, corrección o revelación) que no puede ejecutarse. No escribe nada."""
+
+    def __init__(self, codigo: str, mensaje_es: str, objeto: str | None = None) -> None:
+        super().__init__(f"{codigo}: {mensaje_es}")
+        self.codigo, self.mensaje_es, self.objeto = str(codigo), mensaje_es, objeto
+
+
+# ----------------------------------------------------------------- serialización
+def volcar(obj: Any) -> str:
+    if hasattr(obj, "model_dump"):
+        obj = obj.model_dump(mode="json")
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False)
+
+
+def sustituir_ids(valor: Any, mapa: dict[str, str]) -> Any:
+    """Copia de un JSON con los ids sustituidos (solo cadenas idénticas a un id del mapa)."""
+    if isinstance(valor, dict):
+        return {k: sustituir_ids(v, mapa) for k, v in valor.items()}
+    if isinstance(valor, list):
+        return [sustituir_ids(v, mapa) for v in valor]
+    return mapa.get(valor, valor) if isinstance(valor, str) else valor
+
+
+def clave_elemento(e: ElementoRef) -> str:
+    return f"{e.tipo.value}|{e.id}|{e.subclave or ''}"
+
+
+def ref_de(r: Registro) -> ElementoRef:
+    tipo, ident, sub = r["elemento_clave"].split("|")
+    return ElementoRef(tipo=TipoElemento(tipo), id=ident, subclave=sub or None)
+
+
+#: Etiqueta que guarda cada tipo de elemento clasificable.
+ETIQUETA_DE = {
+    TipoElemento.entidad: M.ENTIDAD, TipoElemento.nombre: M.NOMBRE, TipoElemento.alias: M.NOMBRE,
+    TipoElemento.descripcion: M.DESCRIPCION, TipoElemento.afirmacion: M.AFIRMACION, TipoElemento.evento: M.EVENTO,
+    TipoElemento.equivalencia_identidad: M.EQUIVALENCIA, TipoElemento.evidencia: M.EVIDENCIA,
+    TipoElemento.documento: M.DOCUMENTO, TipoElemento.fragmento: M.FRAGMENTO,
+}
+
+
+# ----------------------------------------------------------------- niveles
+def mas_permisivo(niveles: Iterable[NivelVisibilidad]) -> NivelVisibilidad:
+    """Para una IDENTIDAD (entidad o nombre): la ve quien ve alguna de las citas que la muestran
+    (PROPUESTA §5.8.2). Si ninguna es la menor de todas, hace falta clasificar.
+    Nunca se usa para el contenido (afirmaciones, eventos, descripciones, equivalencias)."""
+    ns = list(niveles)
+    return next((m for m in ns if all(comparar_restriccion(m, n) in ("menor", "igual") for n in ns)),
+                N.pendiente_clasificacion)
+
+
+# ----------------------------------------------------------------- lectura del catálogo
+def ambito_ref(b: Borrador, ambito_id: str) -> AmbitoRef | None:
+    r = b.nodo(M.AMBITO, ambito_id)
+    return None if r is None else AmbitoRef(ambito_id=ambito_id, nivel=NivelAmbito(r["nivel_ambito"]),
+                                            cadena=r.get("cadena") or [])
+
+
+class Contexto:
+    """Borrador + instante + revisión: todo lo que necesita una planificación."""
+
+    def __init__(self, b: Borrador, ahora: datetime, por: str = ESCRITOR) -> None:
+        self.b, self.ahora, self.por = b, ahora, por
+        self.vault = b.vault_id
+        boveda = b.nodo(M.BOVEDA, b.vault_id)
+        self.revision = int(boveda["revision"]) if boveda else 0
+        self._n = 0
+
+    @property
+    def instante(self) -> str:
+        return self.ahora.isoformat()
+
+    # ------------------------------------------------------------- ámbitos
+    def asegurar_raiz(self) -> str:
+        raiz = ambito_raiz(self.vault)
+        if self.b.nodo(M.AMBITO, raiz) is None:
+            self.b.crear(M.AMBITO, raiz, nivel_ambito=NivelAmbito.boveda.value, cadena=[], nombre="Bóveda",
+                         regla_activada=False, registrado_por=ESCRITOR, registrado_en=self.instante)
+        return raiz
+
+    def cadena(self, ambito_id: str) -> list[str]:
+        """Desde la raíz hasta el ámbito incluido, según el CATÁLOGO."""
+        a = ambito_ref(self.b, ambito_id)
+        if a is None:
+            raise NoAplicable(C.AISLAMIENTO_AMBITO, "el ámbito no está registrado en el catálogo", ambito_id)
+        return [*a.cadena, ambito_id]
+
+    # ------------------------------------------------------------- clasificación
+    def _registrar(self, r: Registro, origen: OrigenClasificacion, por: str) -> None:
+        c = Clasificacion(elemento=ref_de(r), nivel=N(r["nivel"]), ambito_id=r["ambito_id"], origen=origen,
+                          decidida_por=por, registrada_en=self.ahora)
+        self._n += 1
+        self.b.crear(M.CLASIFICACION, M.huella("clasificacion", self.vault, str(self.revision), str(self._n),
+                                               r["elemento_clave"], r["ambito_id"]),
+                     elemento_clave=r["elemento_clave"], ambito_id=c.ambito_id, nivel=c.nivel.value,
+                     origen=c.origen.value, decidida_por=c.decidida_por, registrada_en=self.instante,
+                     revision=self.revision + 1, orden=self._n)
+
+    def crear_elemento(self, etiqueta: str, ident: str, ref: ElementoRef, ambito_id: str,
+                       nivel: NivelVisibilidad, origenes: Iterable[NivelVisibilidad], *,
+                       origen: OrigenClasificacion = OrigenClasificacion.fuente, por: str = ESCRITOR,
+                       **props: Any) -> Registro:
+        r = self.b.crear(etiqueta, ident, elemento_clave=clave_elemento(ref), ambito_id=ambito_id,
+                         nivel=nivel.value, niveles_origen=sorted({n.value for n in origenes}), nivel_humano=False,
+                         **{"estado": "vigente", "registrado_en": self.instante, **props})
+        self._registrar(r, origen, por)
+        return r
+
+    def restringir(self, etiqueta: str, ident: str, niveles: Iterable[NivelVisibilidad], *,
+                   aunque_humano: bool = False) -> Registro:
+        """Añade niveles a un elemento publicado: el resultado nunca es más permisivo que el actual.
+        Una clasificación humana prevalece sobre las fuentes nuevas (no sobre una fusión)."""
+        r = self.b.nodo(etiqueta, ident)
+        niveles = list(niveles)
+        if not niveles or (r["nivel_humano"] and not aunque_humano):
+            return r
+        nuevo = combinar_restrictivo(N(r["nivel"]), *niveles)
+        origenes = sorted({*(r.get("niveles_origen") or [r["nivel"]]), *(n.value for n in niveles)})
+        if nuevo.value == r["nivel"]:
+            # sin cambio de nivel no hay nada que recordar, salvo en cuarentena (quién puede clasificar)
+            if nuevo == N.pendiente_clasificacion and origenes != r.get("niveles_origen"):
+                return self.b.cambiar(etiqueta, ident, niveles_origen=origenes)
+            return r
+        r = self.b.cambiar(etiqueta, ident, nivel=nuevo.value, niveles_origen=origenes)
+        self._registrar(r, OrigenClasificacion.fuente, ESCRITOR)
+        return r
+
+    def clasificar_humano(self, etiqueta: str, ident: str, nivel: NivelVisibilidad, por: str) -> None:
+        r = self.b.cambiar(etiqueta, ident, nivel=nivel.value, nivel_humano=True)
+        self._registrar(r, OrigenClasificacion.humano, por)
+
+    def anotar_restauracion(self, etiqueta: str, ident: str, por: str) -> None:
+        """Deshacer un cambio de nivel también queda en el historial de clasificación."""
+        self._registrar(self.b.nodo(etiqueta, ident), OrigenClasificacion.humano, por)
+
+    # ------------------------------------------------------------- entidades
+    def resolver(self, entity_id: str) -> str:
+        """Entidad superviviente tras las fusiones publicadas."""
+        visto = {entity_id}
+        while True:
+            r = self.b.nodo(M.ENTIDAD, entity_id)
+            if r is None or r["estado"] != "fusionada":
+                return entity_id
+            entity_id = r["fusionada_en"]
+            if entity_id in visto:
+                raise ValueError(f"ciclo de fusiones en {entity_id}")
+            visto.add(entity_id)
+
+    def disponible(self, entity_id: str, cadena: Iterable[str]) -> tuple[str, str] | None:
+        """None si la entidad está publicada y pertenece a la cadena de ámbitos; si no, (código, motivo)."""
+        r = self.b.nodo(M.ENTIDAD, self.resolver(entity_id))
+        if r is None:
+            return C.EXTREMO_NO_PUBLICABLE.value, f"la entidad {entity_id} no está publicada"
+        if r["ambito_id"] not in cadena:
+            return C.AISLAMIENTO_AMBITO.value, f"la entidad {entity_id} pertenece a otro ámbito"
+        if r["estado"] != "vigente":
+            return "CORRECCION_HUMANA_PREVALECE", f"la entidad {entity_id} fue retirada por una persona"
+        return None
+
+
+# ----------------------------------------------------------------- afirmaciones
+#: Lo que se guarda de una afirmación en su registro canónico no incluye lo que no es identitario del grafo.
+_NO_CANONICO = {"evidence_ids": [], "contradicts": [], "restriccion_propuesta": None}
+
+
+def canonica(claim: Claim, mapa: dict[str, str], claim_id: str | None = None) -> Claim:
+    """La afirmación con las entidades y afirmaciones publicadas a las que se refiere."""
+    datos = sustituir_ids(claim.model_dump(mode="json"), mapa)
+    return Claim.model_validate({**datos, **_NO_CANONICO, "claim_id": claim_id or claim.claim_id})
+
+
+def claves_de(claim: Claim, ambito_id: str) -> tuple[str, str]:
+    """(clave lógica, clave de la misma afirmación sin tiempo). El ámbito es SIEMPRE explícito."""
+    clave = clave_logica_afirmacion(claim, ambito_id)
+    if claim.valid_time is None and claim.vigencia is None:
+        return clave, clave
+    return clave, clave_logica_afirmacion(claim.model_copy(update={"valid_time": None, "vigencia": None}), ambito_id)

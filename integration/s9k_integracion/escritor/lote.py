@@ -1,0 +1,810 @@
+"""Planificación de la publicación de un lote (pura): lote + fragmentos + estado publicado -> cambios.
+
+Orden: rechazo del lote inválido; comprobación contra el catálogo y los documentos publicados;
+resolución de pendientes; entidades y nombres; fusiones; equivalencias; afirmaciones; eventos;
+contradicciones; versiones documentales; propuestas de revelación; recibo.
+
+Lo que no se puede publicar no se publica y figura en el recibo con su motivo. Todo lo que
+depende de ello (una afirmación sobre una entidad retenida, un evento, una propuesta) también se
+retiene: el resto sigue siendo coherente por construcción.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Iterable, Mapping
+
+from pydantic import ValidationError
+
+from s9k_contrato import CONTRACT_VERSION, VERSION_CLAVE_LOGICA
+from s9k_contrato.comun import (
+    ElementoRef,
+    NivelVisibilidad as N,
+    TipoElemento as T,
+    combinar_restrictivo,
+    comparar_restriccion,
+    normalizar_texto,
+    subclave_texto,
+)
+from s9k_contrato.conocimiento import (
+    Claim,
+    ClaimStatus,
+    DecidedBy,
+    Decision,
+    Entity,
+    Event,
+    Evidence,
+    IdentityOp,
+    IdentityOperation,
+    KnowledgeBatch,
+    RestriccionPropuesta,
+    RevelacionPropuesta,
+    SupportVerdict,
+    TipoDestinatario as DestinoPropuesto,
+    es_publicable,
+)
+from s9k_contrato.errores import CodigoError as C
+from s9k_contrato.fuente import SourceChunk
+from s9k_contrato.ids import derive_id
+from s9k_contrato.publicacion import OrigenClasificacion, PublicationReceipt, PublicationState, Rejection
+from s9k_contrato.validacion import es_1_2, fusion_revela_equivalencia, pendientes_del_escritor, validar_lote
+from s9k_contrato.web import ids_referidos
+
+from . import modelo as M
+from .contexto import (
+    Contexto,
+    NoAplicable,
+    ambito_ref,
+    canonica,
+    clave_elemento,
+    mas_permisivo,
+    sustituir_ids,
+    volcar,
+)
+from .estado import Registro
+from .identidad import clave_par, comprobar_fusion, fusionar, props_afirmacion, referidos_de
+from .revelaciones import evaluar_propuesta, hay_concesiones
+
+FRAGMENTOS_AUSENTES = "FRAGMENTOS_AUSENTES"
+CORRECCION_HUMANA = "CORRECCION_HUMANA_PREVALECE"
+VERSION_ANTERIOR = "VERSION_DOCUMENTAL_ANTERIOR"
+OPERACION_EN_REVISION = "OPERACION_EN_REVISION"
+
+Motivo = tuple[str, str]
+
+
+@dataclass
+class Contadores:
+    entidades_nuevas: int = 0
+    entidades_actualizadas: set[str] = field(default_factory=set)
+    afirmaciones_nuevas: int = 0
+    afirmaciones_iguales: int = 0
+    afirmaciones_reemplazadas: int = 0
+    en_cuarentena: set[tuple[str, str]] = field(default_factory=set)
+    revelaciones: int = 0
+    concesiones: int = 0
+
+
+# ----------------------------------------------------------------- rechazo del lote (sin estado)
+def motivos_de_rechazo(b: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None) -> list[Rejection]:
+    """Un lote inválido, o un lote 1.2.0 sin TODOS sus fragmentos, se rechaza entero."""
+    r: list[Rejection] = []
+    if chunks is None:
+        if es_1_2(b):
+            r.append(Rejection(object_id=b.batch_id, code=FRAGMENTOS_AUSENTES,
+                               message_es="Un lote 1.2.0 se publica con sus fragmentos."))
+    else:
+        for cid in [*b.chunk_ids_processed, *b.chunk_ids_pending, *b.chunk_ids_failed]:
+            if cid not in chunks:
+                # `validar_lote` no puede comprobar el ámbito de lo que no recibe.
+                r.append(Rejection(object_id=cid, code=FRAGMENTOS_AUSENTES,
+                                   message_es="Falta un fragmento del lote: su ámbito y su nivel no se pueden comprobar."))
+        for cid, ch in chunks.items():
+            if ch.chunk_id != cid or ch.vault_id != b.vault_id:
+                r.append(Rejection(object_id=cid, code=C.AISLAMIENTO_BOVEDA.value,
+                                   message_es="El fragmento no corresponde a su clave o es de otra bóveda."))
+    return r + [Rejection(object_id=v.path, code=v.code.value, message_es=v.message_es) for v in validar_lote(b, chunks)]
+
+
+class PlanificadorLote:
+    def __init__(self, cx: Contexto, lote: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None) -> None:
+        self.cx, self.b, self.lote = cx, cx.b, lote
+        self.chunks = dict(chunks or {})
+        self.sin_fragmentos = chunks is None
+        self.n = Contadores()
+        self.retenidos: dict[str, Rejection] = {}
+        self.no_confirmados: set[str] = set()
+        self.evs = {e.evidence_id: e for e in lote.evidences}
+        self.entidades = {e.entity_id: e for e in lote.entities}
+        self.bloqueadas: dict[str, Motivo] = {}           # entidad -> por qué nada del lote puede colgar de ella
+        self.contaminados: dict[str, Motivo] = {}         # fragmento con contexto no comprobado
+        self.id_evidencia: dict[str, str] = {}            # evidencia del lote -> publicada (misma cita)
+        self.id_afirmacion: dict[str, str] = {}
+        self.id_equivalencia: dict[str, str] = {}
+
+    # ------------------------------------------------------------- utilidades
+    def retener(self, objeto: str, motivo: Motivo, evidencias: Iterable[str] = ()) -> None:
+        self.retenidos.setdefault(objeto, Rejection(object_id=objeto, code=str(motivo[0]), message_es=motivo[1]))
+        self.no_confirmados |= {self.evs[i].chunk_id for i in evidencias if i in self.evs}
+
+    def _nivel_fragmento(self, chunk_id: str) -> N:
+        """Nivel declarado, nunca más permisivo que el ya publicado para ese fragmento."""
+        ch = self.chunks.get(chunk_id)
+        declarado = N.pendiente_clasificacion if ch is None or self.cuarentena else \
+            (ch.visibilidad_documental or N.pendiente_clasificacion)
+        r = self.b.nodo(M.FRAGMENTO, chunk_id)
+        if r is None:
+            return declarado
+        return N(r["nivel"]) if r["nivel_humano"] else combinar_restrictivo(N(r["nivel"]), declarado)
+
+    def _nivel_evidencia(self, evidence_id: str) -> N:
+        e = self.evs[evidence_id]
+        r = self.b.nodo(M.EVIDENCIA, self._id_cita(e))
+        if r is not None and r["nivel_humano"]:
+            return N(r["nivel"])
+        ch = self.chunks.get(e.chunk_id)
+        region = next((x for x in ch.visual_regions if x.region_id == e.region_id), None) if ch and e.region_id else None
+        niveles = [self._nivel_fragmento(e.chunk_id), *([region.visibilidad] if region and region.visibilidad else []),
+                   *([N(r["nivel"])] if r is not None else [])]
+        return combinar_restrictivo(*niveles)
+
+    def _niveles(self, ids: Iterable[str]) -> list[N]:
+        return [self._nivel_evidencia(i) for i in ids]
+
+    def _contaminada(self, ids: Iterable[str]) -> Motivo | None:
+        return next((self.contaminados[self.evs[i].chunk_id] for i in ids if self.evs[i].chunk_id in self.contaminados), None)
+
+    def _bloqueo(self, ids: Iterable[str | None]) -> Motivo | None:
+        return next((self.bloqueadas[i] for i in ids if i in self.bloqueadas), None)
+
+    def _contar(self, etiqueta: str, ident: str) -> None:
+        r = self.b.nodo(etiqueta, ident)
+        if r is not None and r.get("nivel") == N.pendiente_clasificacion.value:
+            self.n.en_cuarentena.add((etiqueta, ident))
+
+    @staticmethod
+    def _con_restriccion(base: N, niveles: list[N], r: RestriccionPropuesta | None) -> tuple[N, list[N], OrigenClasificacion]:
+        """Una restricción propuesta solo restringe: se combina, nunca sustituye."""
+        if r is None:
+            return base, niveles, OrigenClasificacion.fuente
+        return combinar_restrictivo(base, r.nivel), [*niveles, r.nivel], OrigenClasificacion.motor
+
+    # ------------------------------------------------------------- secuencia
+    def ejecutar(self) -> PublicationReceipt:
+        raiz = self.cx.asegurar_raiz()
+        ambito = self.lote.ambito
+        self.cuarentena = ambito is None                   # sin ámbito declarado: todo pendiente de clasificar
+        self.ambito_id = ambito.ambito_id if ambito else raiz
+        rechazo = self._contra_catalogo() + self._contra_documentos()
+        if rechazo:
+            return rechazado(self.cx, self.lote.batch_id, rechazo)
+        self.cadena = self.cx.cadena(self.ambito_id)
+        self._precargar()
+        self._resolver_contexto()
+        self._comprobar_fusiones()
+        self._comprobar_entidades()
+        self._documentos()
+        self._entidades()
+        self._fusiones()
+        self._equivalencias()
+        self._afirmaciones()
+        self._eventos()
+        self._contradicciones()
+        self._reemplazar_versiones()
+        self._confirmar_fragmentos()
+        self._propuestas()
+        return self._recibo()
+
+    def _contra_catalogo(self) -> list[Rejection]:
+        a = self.lote.ambito
+        if a is None:
+            return []
+        catalogo = ambito_ref(self.b, a.ambito_id)
+        if catalogo is None:
+            texto = "El ámbito del lote no está registrado en el catálogo."
+        elif catalogo.nivel != a.nivel or list(catalogo.cadena) != list(a.cadena):
+            texto = "El nivel o la cadena de ámbitos del lote no son los del catálogo."
+        else:
+            return []
+        return [Rejection(object_id=a.ambito_id, code=C.AISLAMIENTO_AMBITO.value, message_es=texto)]
+
+    def _contra_documentos(self) -> list[Rejection]:
+        """Un documento pertenece a un solo ámbito a la vez: cambiarlo es una migración explícita (§4.3.4)."""
+        r: dict[str, Rejection] = {}
+        self.b.precargar(M.DOCUMENTO, {e.document_id for e in self.lote.evidences} | {c.document_id for c in self.chunks.values()})
+        for cid in self.lote.chunk_ids_processed:
+            ch = self.chunks.get(cid)
+            d = self.b.nodo(M.DOCUMENTO, ch.document_id) if ch else None
+            if d is None:
+                continue
+            if d["ambito_id"] != self.ambito_id:
+                r[ch.document_id] = Rejection(object_id=ch.document_id, code=C.AISLAMIENTO_AMBITO.value, message_es=(
+                    "El documento está publicado en otro ámbito: reclasificarlo es una migración explícita."))
+            elif ch.document_revision < d["revision"] or (
+                    ch.document_revision == d["revision"] and ch.source_hash != d["source_hash"]):
+                r[ch.document_id] = Rejection(object_id=ch.document_id, code=VERSION_ANTERIOR, message_es=(
+                    "El lote procede de una versión del documento anterior o distinta de la publicada."))
+        return list(r.values())
+
+    def _precargar(self) -> None:
+        lote = self.lote
+        self.b.precargar(M.ENTIDAD, {*self.entidades, *lote.referenced_entity_ids})
+        self.b.precargar(M.FRAGMENTO, {*lote.chunk_ids_processed, *(e.chunk_id for e in lote.evidences)})
+        self.b.precargar(M.AFIRMACION, {c.claim_id for c in lote.claims})
+        self.b.buscar(M.EVIDENCIA, "clave_cita", [self._clave_cita(e) for e in lote.evidences])
+
+    # ------------------------------------------------------------- pendientes del escritor
+    def _resolver_contexto(self) -> None:
+        """CONTEXTO_NO_COMPROBABLE: se resuelve con el ámbito y el nivel publicados del fragmento previo.
+        Si no se puede, nada de lo extraído de ese fragmento se publica."""
+        self.pendientes_fusion: set[tuple[str, str]] = set()
+        if self.sin_fragmentos:
+            return
+        for p in pendientes_del_escritor(self.lote, self.chunks):
+            if p.code == C.EQUIVALENCIA_NO_COMPROBABLE:
+                self.pendientes_fusion.add((p.path, p.elemento))
+                continue
+            motivo = (p.code.value, p.motivo_es)
+            if p.elemento == self.lote.batch_id:            # contexto dado al lote entero
+                afectados = list(self.lote.chunk_ids_processed)
+                previos = {a: list(self.lote.referenced_chunk_ids) for a in afectados}
+            else:
+                contexto = self.chunks[p.elemento].prior_context
+                afectados, previos = [p.elemento], {p.elemento: list(contexto.previous_chunk_ids) if contexto else []}
+            for a in afectados:
+                if a in self.contaminados:
+                    continue
+                if not previos[a] or not all(self._previo_comprobado(i, a) for i in previos[a]):
+                    self.contaminados[a] = motivo
+                    self.retener(a, motivo)
+                    self.no_confirmados.add(a)
+
+    def _previo_comprobado(self, previo: str, afectado: str) -> bool:
+        """El fragmento previo, tal como está PUBLICADO, es de la cadena y no más restrictivo que el afectado.
+        Si se ha proporcionado con su ámbito y su nivel, `validar_lote` ya lo ha comprobado."""
+        ch = self.chunks.get(previo)
+        if ch is not None and ch.ambito is not None and ch.visibilidad_documental is not None:
+            return True
+        r = self.b.nodo(M.FRAGMENTO, previo)
+        return r is not None and r["ambito_id"] in self.cadena and \
+            comparar_restriccion(N(r["nivel_contexto"]), self._nivel_fragmento(afectado)) in ("menor", "igual")
+
+    def _comprobar_fusiones(self) -> None:
+        """Una fusión que no se puede aplicar bloquea sus entidades: colgar del resultado lo que el motor
+        extrajo de la otra revelaría la identidad igual que fusionarlas."""
+        self.fusiones: list[IdentityOperation] = []
+        for i, o in enumerate(self.lote.identity_operations):
+            if o.op != IdentityOp.fusionar:
+                continue
+            ids = list(dict.fromkeys([*o.entity_ids, *o.result_entity_ids]))
+            motivo = self._impedimento_fusion(f"identity_operations[{i}]", o, ids)
+            if motivo:
+                self.retener(o.op_id, motivo, o.evidence_ids)
+                for e in ids:
+                    self.bloqueadas.setdefault(e, motivo)
+            elif es_publicable(o.decision):
+                self.fusiones.append(o)
+
+    def _impedimento_fusion(self, ruta: str, o: IdentityOperation, ids: list[str]) -> Motivo | None:
+        resultado = o.result_entity_ids[0]
+        publicadas = {i: r for i in ids if (r := self.b.nodo(M.ENTIDAD, self.cx.resolver(i))) is not None}
+        for i, r in publicadas.items():
+            if r["ambito_id"] not in self.cadena:
+                return C.AISLAMIENTO_AMBITO.value, f"la entidad {i} pertenece a otro ámbito"
+            if i != resultado and r["id"] != self.cx.resolver(resultado) and r["ambito_id"] != self.ambito_id:
+                return C.AISLAMIENTO_AMBITO.value, f"un lote no fusiona una entidad de un ámbito superior ({i})"
+        for i in ids:
+            par = sorted([self.cx.resolver(i), self.cx.resolver(resultado)])
+            if (self.b.nodo(M.BLOQUEO_FUSION, M.huella("bloqueo", *par)) or {}).get("estado") == "vigente":
+                return CORRECCION_HUMANA, "una persona separó estas entidades: el motor no las vuelve a fusionar"
+        if o.decision.decided_by != DecidedBy.motor:
+            return None
+        contaminada = self._contaminada(o.evidence_ids)
+        if contaminada:
+            return contaminada
+        apoyo = self._niveles(o.evidence_ids)
+        visible_para_todos = any(all(comparar_restriccion(a, n) in ("menor", "igual") for n in N) for a in apoyo)
+        for i in ids:
+            r = publicadas.get(i)
+            if r is None:
+                if (ruta, i) in self.pendientes_fusion:
+                    return C.EQUIVALENCIA_NO_COMPROBABLE.value, f"el nivel de {i} no consta en el lote ni está publicado"
+                continue
+            # También sin aviso del contrato: el nivel que cuenta es el PUBLICADO, no el de las citas del lote.
+            nombres = self.b.buscar(M.NOMBRE, "titular_id", [r["id"]])
+            niveles = [N(x["nivel"]) for x in [r, *nombres]]
+            if visible_para_todos:
+                continue
+            if N.pendiente_clasificacion in niveles or N.denegado in niveles:
+                return C.EQUIVALENCIA_NO_COMPROBABLE.value, f"la entidad {i} está publicada sin clasificar"
+            if fusion_revela_equivalencia(apoyo, niveles):
+                return C.EQUIVALENCIA_EXPUESTA.value, f"quien ya ve {i} no ve el apoyo de la fusión"
+            if hay_concesiones(self.cx, [x["elemento_clave"] for x in [r, *nombres]]):
+                return C.EQUIVALENCIA_EXPUESTA.value, f"{i} se ha revelado a quien no ve el apoyo de la fusión"
+        return None
+
+    def _comprobar_entidades(self) -> None:
+        for i in [*self.entidades, *self.lote.referenced_entity_ids]:
+            if i in self.bloqueadas or (i in self.entidades and self.b.nodo(M.ENTIDAD, i) is None):
+                continue
+            motivo = self.cx.disponible(i, self.cadena)
+            if motivo:
+                self.bloqueadas[i] = motivo
+
+    # ------------------------------------------------------------- documentos, fragmentos y evidencias
+    def _documentos(self) -> None:
+        for cid in self.lote.chunk_ids_processed:
+            ch = self.chunks.get(cid)
+            if ch is None:                                  # lote 1.1.0 sin fragmentos: solo lo que consta en las citas
+                continue
+            nivel = self._nivel_fragmento(cid)
+            d = self.b.nodo(M.DOCUMENTO, ch.document_id)
+            version = dict(source_hash=ch.source_hash, revision=ch.document_revision, fragmentos_total=ch.chunk_count,
+                           ruta=ch.source_ref.vault_path, titulo=ch.source_ref.title, mime=ch.source_ref.mime_type)
+            if d is None:
+                self.cx.crear_elemento(M.DOCUMENTO, ch.document_id, ElementoRef(tipo=T.documento, id=ch.document_id),
+                                       self.ambito_id, nivel, [nivel], **version)
+            else:
+                self.b.cambiar(M.DOCUMENTO, ch.document_id, **version)
+                self.cx.restringir(M.DOCUMENTO, ch.document_id, [nivel])
+            contexto = combinar_restrictivo(nivel, *[r.visibilidad for r in ch.visual_regions if r.visibilidad])
+            if self.b.nodo(M.FRAGMENTO, cid) is None:
+                self.cx.crear_elemento(M.FRAGMENTO, cid, ElementoRef(tipo=T.fragmento, id=cid), self.ambito_id, nivel, [nivel],
+                                       nivel_contexto=contexto.value, document_id=ch.document_id, source_hash=ch.source_hash,
+                                       secuencia=ch.sequence, session_id=ch.session_id, session_order=ch.session_order,
+                                       confirmado=False)
+            else:
+                r = self.cx.restringir(M.FRAGMENTO, cid, [nivel])
+                self.b.cambiar(M.FRAGMENTO, cid,
+                               nivel_contexto=combinar_restrictivo(N(r["nivel_contexto"]), contexto).value)
+
+    @staticmethod
+    def _clave_cita(e: Evidence) -> str:
+        return M.huella("cita", e.chunk_id, str(e.char_start), str(e.char_end), e.region_id, e.quote)
+
+    def _id_cita(self, e: Evidence) -> str:
+        if e.evidence_id not in self.id_evidencia:
+            ya = self.b.buscar(M.EVIDENCIA, "clave_cita", [self._clave_cita(e)])
+            self.id_evidencia[e.evidence_id] = ya[0]["id"] if ya else e.evidence_id
+        return self.id_evidencia[e.evidence_id]
+
+    def _evidencias(self, ids: Iterable[str]) -> list[str]:
+        """Publica las evidencias que se usan y devuelve sus ids publicados."""
+        res = []
+        for i in ids:
+            e = self.evs[i]
+            nivel, ident = self._nivel_evidencia(i), self._id_cita(e)
+            if self.b.nodo(M.EVIDENCIA, ident) is None:
+                self.cx.crear_elemento(
+                    M.EVIDENCIA, ident, ElementoRef(tipo=T.evidencia, id=ident), self.ambito_id, nivel, [nivel],
+                    clave_cita=self._clave_cita(e), document_id=e.document_id, source_hash=e.source_hash, chunk_id=e.chunk_id,
+                    cita=e.quote, inicio=e.char_start, fin=e.char_end, pagina=e.page, region_id=e.region_id,
+                    caja=volcar(e.bbox) if e.bbox else None, anclada=e.anchor_verified)
+            else:
+                self.cx.restringir(M.EVIDENCIA, ident, [nivel])
+            res.append(ident)
+        return sorted(set(res))
+
+    # ------------------------------------------------------------- entidades, nombres y descripciones
+    def _entidades(self) -> None:
+        for e in self.lote.entities:
+            if not es_publicable(e.decision):
+                continue
+            motivo = self._bloqueo([e.entity_id])
+            limpias = [i for i in e.evidence_ids if self.evs[i].chunk_id not in self.contaminados]
+            if motivo is None and len(limpias) < len(e.evidence_ids) and not self._pruebas_del_nombre(e, limpias):
+                motivo = self._contaminada(e.evidence_ids)   # su nombre solo consta en lo no comprobado
+            if motivo:
+                self.bloqueadas.setdefault(e.entity_id, motivo)
+                self.retener(e.entity_id, motivo, e.evidence_ids)
+                continue
+            self._entidad(e, limpias)
+
+    def _pruebas_del_nombre(self, e: Entity, evidencias: list[str]) -> list[str]:
+        """Evidencias cuya cita contiene el nombre preferido."""
+        buscado = normalizar_texto(e.preferred_label)
+        return [i for i in evidencias if buscado and buscado in normalizar_texto(self.evs[i].quote)]
+
+    def _entidad(self, e: Entity, evidencias: list[str]) -> None:
+        niveles = self._niveles(evidencias) or [N.pendiente_clasificacion]
+        ident = self.cx.resolver(e.entity_id)
+        ids = self._evidencias(evidencias)
+        if self.b.nodo(M.ENTIDAD, ident) is None:
+            nivel, origenes, origen = self._con_restriccion(mas_permisivo(niveles), niveles, e.restriccion_propuesta)
+            self.cx.crear_elemento(M.ENTIDAD, ident, ElementoRef(tipo=T.entidad, id=ident), self.ambito_id, nivel, origenes,
+                                   origen=origen, tipo_codigo=e.entity_type.code, tipo_es=e.entity_type.label_es,
+                                   es_evento=e.is_event, evidencias=ids, decision=volcar(e.decision),
+                                   lote_id=self.lote.batch_id)
+            self.n.entidades_nuevas += 1
+        else:
+            # Una entidad ya publicada no cambia de nivel por citas nuevas: ni se abre ni se oculta (caso H).
+            # Un lote de una partida no modifica el registro de una entidad de un ámbito superior.
+            r = self.b.nodo(M.ENTIDAD, ident)
+            nuevas = sorted({*(r.get("evidencias") or []), *ids})
+            if r["ambito_id"] == self.ambito_id and nuevas != (r.get("evidencias") or []):
+                self.b.cambiar(M.ENTIDAD, ident, evidencias=nuevas)
+                self.n.entidades_actualizadas.add(ident)
+        pruebas = self._pruebas_del_nombre(e, evidencias)
+        nivel = mas_permisivo(self._niveles(pruebas)) if pruebas else combinar_restrictivo(*niveles)
+        self._nombre(ident, T.nombre, e.preferred_label, "nombre", nivel, self._niveles(pruebas) or niveles,
+                     self._evidencias(pruebas or evidencias), OrigenClasificacion.fuente)
+        for a in e.aliases:
+            suyas = [i for i in a.evidence_ids if self.evs[i].chunk_id not in self.contaminados]
+            if not suyas:
+                self.retener(f"{e.entity_id}#alias:{subclave_texto(a.text)}", self._contaminada(a.evidence_ids), a.evidence_ids)
+                continue
+            ns = self._niveles(suyas)
+            nivel, origenes, origen = self._con_restriccion(mas_permisivo(ns), ns, a.restriccion_propuesta)
+            self._nombre(ident, T.alias, a.text, a.kind.value, nivel, origenes, self._evidencias(suyas), origen)
+        if e.description_es:
+            self._descripcion(e, ident, evidencias)
+        self._contar(M.ENTIDAD, ident)
+
+    def _nombre(self, titular: str, tipo: T, texto: str, clase: str, nivel: N, origenes: list[N], evidencias: list[str],
+                origen: OrigenClasificacion) -> None:
+        ref = ElementoRef(tipo=tipo, id=titular, subclave=subclave_texto(texto))
+        # Un registro por ámbito: lo que una partida añade a una entidad general no pasa a sus hermanas.
+        ident = M.huella("nombre", clave_elemento(ref), self.ambito_id)
+        r = self.b.nodo(M.NOMBRE, ident)
+        if r is None:
+            preferido = tipo == T.nombre and not any(
+                x.get("preferido") and x["ambito_id"] == self.ambito_id for x in self.b.buscar(M.NOMBRE, "titular_id", [titular]))
+            self.cx.crear_elemento(M.NOMBRE, ident, ref, self.ambito_id, nivel, origenes, origen=origen, titular_id=titular,
+                                   texto=texto, clase=clase, preferido=preferido, evidencias=evidencias)
+            self.n.entidades_actualizadas.add(titular)
+        elif r["estado"] == "vigente":
+            nuevas = sorted({*(r.get("evidencias") or []), *evidencias})
+            if nuevas != (r.get("evidencias") or []):
+                self.b.cambiar(M.NOMBRE, ident, evidencias=nuevas)
+                self.n.entidades_actualizadas.add(titular)
+        self._contar(M.NOMBRE, ident)
+
+    def _descripcion(self, e: Entity, titular: str, evidencias: list[str]) -> None:
+        """Texto sintetizado: lo más restrictivo de todo lo que usa; una por nivel y ámbito. La publicada
+        se conserva (una reingesta no la hace oscilar)."""
+        usadas = e.description_evidence_ids or e.evidence_ids
+        if not usadas or self._contaminada(usadas):
+            self.retener(f"{e.entity_id}#descripcion", self._contaminada(usadas) or (
+                C.EVIDENCIA_INSUFICIENTE.value, "la descripción no tiene evidencias"), usadas)
+            return
+        niveles = self._niveles(usadas)
+        nivel, origenes, origen = self._con_restriccion(combinar_restrictivo(*niveles), niveles, e.restriccion_propuesta)
+        ref = ElementoRef(tipo=T.descripcion, id=titular, subclave=nivel.value)
+        ident = M.huella("descripcion", clave_elemento(ref), self.ambito_id)
+        if self.b.nodo(M.DESCRIPCION, ident) is None:
+            self.cx.crear_elemento(M.DESCRIPCION, ident, ref, self.ambito_id, nivel, origenes, origen=origen,
+                                   titular_id=titular, texto=e.description_es, evidencias=self._evidencias(usadas))
+        self._contar(M.DESCRIPCION, ident)
+
+    # ------------------------------------------------------------- fusiones y equivalencias
+    def _fusiones(self) -> None:
+        for o in self.fusiones:
+            superviviente = self.cx.resolver(o.result_entity_ids[0])
+            for i in o.entity_ids:
+                absorbida = self.cx.resolver(i)
+                if absorbida == superviviente or self.b.nodo(M.ENTIDAD, absorbida) is None:
+                    continue                                 # ya fusionada, o nunca publicada: nada que absorber
+                try:
+                    comprobar_fusion(self.cx, absorbida, superviviente)
+                except NoAplicable as x:
+                    motivo = (x.codigo, x.mensaje_es)
+                    self.retener(o.op_id, motivo, o.evidence_ids)
+                    for e in {*o.entity_ids, *o.result_entity_ids}:
+                        self.bloqueadas.setdefault(e, motivo)
+                    break
+                fusionar(self.cx, absorbida, superviviente)
+                self.n.entidades_actualizadas.add(superviviente)
+
+    def _equivalencias(self) -> None:
+        for o in self.lote.identity_operations:
+            if o.op in (IdentityOp.separar, IdentityOp.corregir) and es_publicable(o.decision):
+                self.retener(o.op_id, (OPERACION_EN_REVISION, "separar o corregir una identidad publicada lo decide una "
+                                       "persona (apply_correction)"))
+            if o.op != IdentityOp.equivalencia or not es_publicable(o.decision):
+                continue
+            motivo = self._bloqueo(o.entity_ids) or self._contaminada(o.evidence_ids) or next(
+                (m for i in o.entity_ids if (m := self.cx.disponible(i, self.cadena))), None)
+            a, b = (self.cx.resolver(i) for i in o.entity_ids)
+            if motivo is None and a == b:
+                motivo = (C.EQUIVALENCIA_EXPUESTA.value, "las dos entidades ya están fusionadas en el grafo")
+            if motivo:
+                self.retener(o.op_id, motivo, o.evidence_ids)
+                continue
+            ns = self._niveles(o.evidence_ids) or [N.pendiente_clasificacion]
+            nivel, origenes, origen = self._con_restriccion(combinar_restrictivo(*ns), ns, o.restriccion_propuesta)
+            ids, clave = self._evidencias(o.evidence_ids), clave_par(a, b, self.ambito_id)
+            ya = self.b.buscar(M.EQUIVALENCIA, "clave_par", [clave])
+            if ya:
+                ident = ya[0]["id"]
+                self.cx.restringir(M.EQUIVALENCIA, ident, origenes)
+                self.b.cambiar(M.EQUIVALENCIA, ident, evidencias=sorted({*(ya[0].get("evidencias") or []), *ids}))
+            else:
+                ident = o.op_id if self.b.nodo(M.EQUIVALENCIA, o.op_id) is None else derive_id("idn", self.cx.vault, clave)
+                self.cx.crear_elemento(M.EQUIVALENCIA, ident, ElementoRef(tipo=T.equivalencia_identidad, id=ident),
+                                       self.ambito_id, nivel, origenes, origen=origen, entidades=sorted([a, b]),
+                                       clave_par=clave, evidencias=ids, motivo_es=o.reason_es, lote_id=self.lote.batch_id)
+            self.id_equivalencia[o.op_id] = ident
+            self._contar(M.EQUIVALENCIA, ident)
+
+    # ------------------------------------------------------------- afirmaciones
+    def _mapa(self) -> dict[str, str]:
+        """Ids del lote -> ids publicados (entidades fusionadas y afirmaciones ya consolidadas)."""
+        ids = {*self.entidades, *self.lote.referenced_entity_ids}
+        return {**{i: r for i in ids if (r := self.cx.resolver(i)) != i}, **self.id_afirmacion}
+
+    def _dependencias(self, c: Claim) -> Motivo | None | str:
+        """None si todo lo que la afirmación cita está publicado; un motivo si algo no puede estarlo;
+        "esperar" si cita una afirmación del lote aún no tratada."""
+        for i in referidos_de(c):
+            if i in self.bloqueadas:
+                return self.bloqueadas[i]
+            if i in self.lote_claims:                         # tiempo relativo a otra afirmación del lote
+                if i in self.retenidos or not es_publicable(self.lote_claims[i].decision):
+                    return C.EXTREMO_NO_PUBLICABLE.value, f"cita la afirmación {i}, que no se publica"
+                if i not in self.id_afirmacion:
+                    return "esperar"
+                continue
+            motivo = self.cx.disponible(i, self.cadena)
+            if motivo:
+                return motivo
+        return None
+
+    def _afirmaciones(self) -> None:
+        self.lote_claims = {c.claim_id: c for c in self.lote.claims}
+        cola = [c for c in self.lote.claims if es_publicable(c.decision)]
+        while cola:
+            espera = []
+            for c in cola:
+                motivo = self._contaminada(c.evidence_ids) or self._dependencias(c)
+                if motivo == "esperar":
+                    espera.append(c)
+                elif motivo:
+                    self.retener(c.claim_id, motivo, c.evidence_ids)
+                else:
+                    self._afirmacion(c)
+            if len(espera) == len(cola):
+                for c in espera:
+                    self.retener(c.claim_id, (C.REFERENCIA_ROTA.value, "referencia temporal circular"), c.evidence_ids)
+                break
+            cola = espera
+
+    def _afirmacion(self, c: Claim) -> None:
+        mapa = self._mapa()
+        try:
+            canon = canonica(c, mapa)
+        except ValidationError:
+            self.retener(c.claim_id, (C.RESOLUCION_INCOHERENTE.value, "tras las fusiones publicadas, sujeto y objeto son la "
+                                      "misma entidad"), c.evidence_ids)
+            return
+        props = props_afirmacion(canon, self.ambito_id)
+        clave = props["clave_logica"]
+        sustituida = self.b.nodo(M.CLAVE_SUSTITUIDA, clave)
+        ya = self.b.buscar(M.AFIRMACION, "clave_logica", [clave])
+        if (sustituida and sustituida["estado"] == "vigente") or (ya and ya[0]["estado"] == "retractada"):
+            self.n.afirmaciones_iguales += 1                  # una persona la editó o retiró: no reaparece
+            return
+        niveles = self._niveles(c.evidence_ids)
+        nivel, origenes, origen = self._con_restriccion(combinar_restrictivo(*niveles), niveles, c.restriccion_propuesta)
+        if ya:
+            ident = ya[0]["id"]
+            self.cx.restringir(M.AFIRMACION, ident, origenes)
+            self.n.afirmaciones_iguales += 1
+        else:
+            # El id canónico es el del primer lote que la publicó; si ese id ya es de otra afirmación
+            # (p. ej. la misma cita procesada en otra partida), uno determinista derivado de la clave.
+            ident = c.claim_id if self.b.nodo(M.AFIRMACION, c.claim_id) is None else derive_id("clm", self.cx.vault, clave)
+            canon = canon.model_copy(update={"claim_id": ident})
+            props = props_afirmacion(canon, self.ambito_id)
+            self.cx.crear_elemento(M.AFIRMACION, ident, ElementoRef(tipo=T.afirmacion, id=ident), self.ambito_id, nivel,
+                                   origenes, origen=origen, **props, clave_logica_version=VERSION_CLAVE_LOGICA,
+                                   instrucciones_version=self.lote.engine.instructions_version, claves_anteriores=[],
+                                   decidida_por=c.decision.decided_by.value, auto_aceptada=c.decision.auto_accepted,
+                                   corregida=False, lote_id=self.lote.batch_id, revision=self.cx.revision + 1)
+            self._precisiones(ident, props)
+            self.n.afirmaciones_nuevas += 1
+        self.id_afirmacion[c.claim_id] = ident
+        self._apoyos(ident, c)
+        self._contar(M.AFIRMACION, ident)
+
+    def _precisiones(self, ident: str, props: Registro) -> None:
+        """Un hecho con tiempo PRECISA al mismo hecho sin tiempo: se ligan, sin fundirse (§4.2)."""
+        if props["clave_sin_tiempo"] != props["clave_logica"]:
+            sin_tiempo = self.b.buscar(M.AFIRMACION, "clave_logica", [props["clave_sin_tiempo"]])
+            if sin_tiempo:
+                self.b.cambiar(M.AFIRMACION, ident, precisa_a=[sin_tiempo[0]["id"]])
+        else:
+            for r in self.b.buscar(M.AFIRMACION, "clave_sin_tiempo", [props["clave_logica"]]):
+                if r["id"] != ident and r["estado"] != "unida":
+                    self.b.cambiar(M.AFIRMACION, r["id"], precisa_a=[ident])
+
+    def _apoyos(self, ident: str, c: Claim) -> None:
+        """Un apoyo por evidencia, con la afirmación del lote completa (§4.3.1): permite migrar claves."""
+        publicadas = self._evidencias(c.evidence_ids)
+        existentes = {a["evidencia_id"] for a in self.b.buscar(M.APOYO, "afirmacion_id", [ident])}
+        for i in publicadas:
+            if i in existentes:
+                continue
+            e = self.b.nodo(M.EVIDENCIA, i)
+            self.b.crear(M.APOYO, M.huella("apoyo", ident, i), afirmacion_id=ident, afirmacion_origen_id=ident,
+                         evidencia_id=i, document_id=e["document_id"], source_hash=e["source_hash"],
+                         evidencias_conjuntas=publicadas, anclada=e["anclada"],
+                         sustenta=c.decision.support.verdict == SupportVerdict.sustenta, afirmacion_lote=volcar(c),
+                         afirmacion_lote_id=c.claim_id, instrucciones_version=self.lote.engine.instructions_version,
+                         lote_id=self.lote.batch_id, revision=self.cx.revision + 1, registrado_en=self.cx.instante)
+        r = self.b.nodo(M.AFIRMACION, ident)
+        if r["estado"] == "reemplazada" and self._sostenida(ident):
+            self.b.cambiar(M.AFIRMACION, ident, estado="vigente")
+
+    # ------------------------------------------------------------- eventos y contradicciones
+    def _eventos(self) -> None:
+        for ev in self.lote.events:
+            if es_publicable(ev.decision):
+                self._evento(ev)
+
+    def _evento(self, ev: Event) -> None:
+        def falta(i: str) -> Motivo | None:
+            if i in self.bloqueadas:
+                return self.bloqueadas[i]
+            if i in self.lote_claims:
+                return None if i in self.id_afirmacion else (C.EXTREMO_NO_PUBLICABLE.value, f"cita {i}, que no se publica")
+            return self.cx.disponible(i, self.cadena)
+
+        necesarios = [ev.event_id, *([ev.place_entity_id] if ev.place_entity_id else []), *ids_referidos(None, (), ev.time)]
+        motivo = self._contaminada(ev.evidence_ids) or next((m for i in necesarios if (m := falta(i))), None)
+        clave = f"{ev.event_id}#evento"
+        if motivo:
+            self.retener(clave, motivo, ev.evidence_ids)
+            return
+        mapa = self._mapa()
+        ident = self.cx.resolver(ev.event_id)
+        ns = self._niveles(ev.evidence_ids) or [N.pendiente_clasificacion]
+        nivel, origenes, origen = self._con_restriccion(combinar_restrictivo(*ns), ns, ev.restriccion_propuesta)
+        ids, r = self._evidencias(ev.evidence_ids), self.b.nodo(M.EVENTO, ident)
+        if r is None:
+            tiempo = sustituir_ids(ev.time.model_dump(mode="json"), mapa) if ev.time else None
+            lugar = mapa.get(ev.place_entity_id, ev.place_entity_id)
+            referidos = sorted({ident, *([lugar] if lugar else []), *(mapa.get(i, i) for i in ids_referidos(None, (), ev.time))})
+            self.cx.crear_elemento(M.EVENTO, ident, ElementoRef(tipo=T.evento, id=ident), self.ambito_id, nivel, origenes,
+                                   origen=origen, entidad_id=ident, lugar_id=lugar, tiempo=volcar(tiempo) if tiempo else None,
+                                   referidos=referidos, evidencias=ids, lote_id=self.lote.batch_id)
+        elif r["ambito_id"] == self.ambito_id and r["estado"] == "vigente":
+            self.cx.restringir(M.EVENTO, ident, origenes)
+            self.b.cambiar(M.EVENTO, ident, evidencias=sorted({*(r.get("evidencias") or []), *ids}))
+        for p in ev.participants:
+            motivo = falta(p.entity_id) or falta(p.claim_id)
+            if motivo:
+                self.retener(f"{clave}/{p.entity_id}", motivo)
+                continue
+            quien, que = self.cx.resolver(p.entity_id), self.id_afirmacion[p.claim_id]
+            pid = M.huella("participacion", ident, quien, p.role.code, que)
+            if self.b.nodo(M.PARTICIPACION, pid) is None:     # su visibilidad es la de la afirmación que la sustenta
+                self.b.crear(M.PARTICIPACION, pid, evento_id=ident, entidad_id=quien, rol_codigo=p.role.code,
+                             rol_es=p.role.label_es, afirmacion_id=que, ambito_id=self.ambito_id)
+        self._contar(M.EVENTO, ident)
+
+    def _contradicciones(self) -> None:
+        pares = [(sorted({self.id_afirmacion[i] for i in ct.claim_ids if i in self.id_afirmacion}), len(set(ct.claim_ids)),
+                  ct.kind.value, ct.note_es) for ct in self.lote.contradictions]
+        for ids, esperadas, clase, nota in pares:
+            if len(ids) < 2 or len(ids) < esperadas:
+                continue                                      # sin todas sus afirmaciones publicadas no hay nada que contraponer
+            ident = derive_id("ctr", self.cx.vault, clase, *ids)
+            if self.b.nodo(M.CONTRADICCION, ident) is None:
+                self.b.crear(M.CONTRADICCION, ident, clase=clase, nota_es=nota, afirmaciones=ids, ambito_id=self.ambito_id)
+
+    # ------------------------------------------------------------- versiones documentales
+    def _confirmar_fragmentos(self) -> None:
+        for cid in self.lote.chunk_ids_processed:
+            if cid not in self.no_confirmados and self.b.nodo(M.FRAGMENTO, cid) is not None:
+                self.b.cambiar(M.FRAGMENTO, cid, confirmado=True)
+
+    def _sostenida(self, afirmacion_id: str) -> bool:
+        """¿Algún apoyo es de la versión publicada de su documento?"""
+        for a in self.b.buscar(M.APOYO, "afirmacion_id", [afirmacion_id]):
+            d = self.b.nodo(M.DOCUMENTO, a["document_id"])
+            if d is None or d["source_hash"] == a["source_hash"]:
+                return True
+        return False
+
+    def _reemplazar_versiones(self) -> None:
+        """Con la versión nueva COMPLETA, lo que solo sostenía la anterior queda `reemplazada` (no se borra)."""
+        self._confirmar_fragmentos()
+        for doc in sorted({self.chunks[c].document_id for c in self.lote.chunk_ids_processed if c in self.chunks}):
+            d = self.b.nodo(M.DOCUMENTO, doc)
+            apoyos = [a for a in self.b.buscar(M.APOYO, "document_id", [doc]) if a["source_hash"] != d["source_hash"]]
+            if not apoyos or not d.get("fragmentos_total"):
+                continue
+            confirmados = {f["secuencia"] for f in self.b.buscar(M.FRAGMENTO, "document_id", [doc])
+                           if f["source_hash"] == d["source_hash"] and f["confirmado"]}
+            if len(confirmados) < d["fragmentos_total"]:
+                continue
+            for i in sorted({a["afirmacion_id"] for a in apoyos}):
+                if self.b.nodo(M.AFIRMACION, i)["estado"] == "vigente" and not self._sostenida(i):
+                    self.b.cambiar(M.AFIRMACION, i, estado="reemplazada")
+                    self.n.afirmaciones_reemplazadas += 1
+
+    # ------------------------------------------------------------- propuestas de revelación
+    def _propuestas(self) -> None:
+        """Una propuesta se registra una vez: una reingesta no la repite, no la reabre ni cambia su sesión."""
+        self.propuestas_pendientes = 0
+        for p in self.lote.revelaciones_propuestas:
+            if self.b.nodo(M.PROPUESTA, p.proposal_id) is None:
+                if self._contaminada(p.evidence_ids):
+                    self.retener(p.proposal_id, self._contaminada(p.evidence_ids), p.evidence_ids)
+                    continue
+                self._registrar_propuesta(p)
+                efecto = evaluar_propuesta(self.cx, p.proposal_id)
+                self.n.revelaciones += efecto.aplicadas
+                self.n.concesiones += efecto.concesiones
+            if self.b.nodo(M.PROPUESTA, p.proposal_id)["estado"] == "pendiente":
+                self.propuestas_pendientes += 1
+
+    def _registrar_propuesta(self, p: RevelacionPropuesta) -> None:
+        elementos, publicados = [], True
+        for e in p.elementos:
+            if e.tipo in (T.afirmacion, T.atributo, T.relacion):
+                publicado = self.id_afirmacion.get(e.id)
+                nuevo = ElementoRef(tipo=T.afirmacion, id=publicado or e.id)
+            elif e.tipo == T.equivalencia_identidad:
+                publicado = self.id_equivalencia.get(e.id)
+                nuevo = ElementoRef(tipo=e.tipo, id=publicado or e.id)
+            elif e.tipo == T.evidencia:
+                publicado = self.id_evidencia.get(e.id)
+                nuevo = ElementoRef(tipo=e.tipo, id=publicado or e.id)
+            elif e.tipo in (T.entidad, T.nombre, T.alias, T.descripcion, T.evento):
+                publicado = None if e.id in self.bloqueadas else self.cx.resolver(e.id)
+                nuevo = ElementoRef(tipo=e.tipo, id=publicado or e.id, subclave=e.subclave)
+            else:
+                publicado, nuevo = None, e
+            publicados = publicados and publicado is not None
+            if nuevo not in elementos:
+                elementos.append(nuevo)
+        d = p.destinatario
+        resuelto = d.tipo == DestinoPropuesto.participantes_sesion or bool(d.entity_id or d.grupo_id)
+        destino = self.cx.resolver(d.entity_id) if d.entity_id else d.grupo_id
+        if d.entity_id in self.bloqueadas:
+            resuelto, destino = False, None
+        en_sesion = any(self.evs[i].anchor_verified and self.evs[i].chunk_id in self.chunks and
+                        self.chunks[self.evs[i].chunk_id].session_id == p.session_id for i in p.evidence_ids)
+        self.b.crear(M.PROPUESTA, p.proposal_id, ambito_id=self.ambito_id, elementos=[volcar(e) for e in elementos],
+                     elementos_publicados=publicados, destinatario_tipo=d.tipo.value, destinatario_id=destino,
+                     destinatario_texto=d.texto, destinatario_resuelto=resuelto, session_id=p.session_id,
+                     session_order=p.session_order, comunicacion=p.comunicacion.value,
+                     evidencias=self._evidencias(p.evidence_ids), decision=volcar(p.decision),
+                     evidencia_anclada_en_sesion=bool(p.session_id) and en_sesion, estado="pendiente",
+                     lote_id=self.lote.batch_id, registrado_en=self.cx.instante)
+
+    # ------------------------------------------------------------- recibo
+    def _recibo(self) -> PublicationReceipt:
+        lote, n = self.lote, self.n
+        decisiones: list[Decision] = [
+            *(x.decision for x in [*lote.entities, *lote.claims, *lote.events]),
+            *(o.decision for o in lote.identity_operations
+              if o.op in (IdentityOp.fusionar, IdentityOp.separar, IdentityOp.equivalencia))]
+        rechazos = [self.retenidos[i] for i in sorted(self.retenidos)]
+        return recibo(
+            self.cx, lote.batch_id, PublicationState.parcial if rechazos else PublicationState.publicado, rechazos,
+            entities_created=n.entidades_nuevas,
+            entities_updated=len({i for i in n.entidades_actualizadas if not self._creada_ahora(i)}),
+            claims_written=n.afirmaciones_nuevas, claims_unchanged=n.afirmaciones_iguales,
+            claims_superseded=n.afirmaciones_reemplazadas,
+            objects_pending_review=sum(d.status == ClaimStatus.sustentado and not es_publicable(d) for d in decisiones),
+            objects_not_published=sum(d.status != ClaimStatus.sustentado for d in decisiones),
+            confirmed_chunk_ids=[c for c in lote.chunk_ids_processed if c not in self.no_confirmados],
+            revelaciones_aplicadas=n.revelaciones, revelaciones_pendientes=self.propuestas_pendientes,
+            concesiones_creadas=n.concesiones, objetos_en_cuarentena=len(n.en_cuarentena))
+
+    def _creada_ahora(self, ident: str) -> bool:
+        r = self.b.nodo(M.ENTIDAD, ident)
+        return r is not None and r.get("lote_id") == self.lote.batch_id and r["registrado_en"] == self.cx.instante
+
+
+def recibo(cx: Contexto, objeto: str, estado: PublicationState, rechazos: list[Rejection], **cuenta) -> PublicationReceipt:
+    base = dict(entities_created=0, entities_updated=0, claims_written=0, claims_unchanged=0, claims_superseded=0,
+                objects_pending_review=0, objects_not_published=0)
+    return PublicationReceipt(schema_version=CONTRACT_VERSION, batch_id=objeto, vault_id=cx.vault, state=estado,
+                              receipt_id=derive_id("rcp", cx.vault, objeto, str(cx.revision)), rejected=rechazos,
+                              graph_revision=cx.revision, published_at=cx.ahora, **{**base, **cuenta})
+
+
+def rechazado(cx: Contexto, objeto: str, rechazos: list[Rejection]) -> PublicationReceipt:
+    return recibo(cx, objeto, PublicationState.rechazado, rechazos)

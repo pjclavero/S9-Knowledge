@@ -110,3 +110,11 @@ def _sin_guarda_heredada(monkeypatch):
     monkeypatch.delenv("S9K_IA_GUARDA_CMD", raising=False)
     for v in ("_S9K_DOBLE_GRUPOS", "_S9K_DOBLE_ANALIZADOS"):    # contadores de los dobles que corren en proceso
         monkeypatch.delenv(v, raising=False)
+
+
+# ----------------------------------------------------------------- escritor canónico (B06)
+@pytest.fixture
+def almacen():
+    from escritor_almacen_memoria import AlmacenMemoria
+
+    return AlmacenMemoria()
