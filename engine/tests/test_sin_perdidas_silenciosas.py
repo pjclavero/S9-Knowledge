@@ -68,6 +68,9 @@ def test_alias_sin_nombre_en_su_tramo_y_todos_los_descartes_son_visibles():
     descartes = Counter({k: v for k, v in lote.metrics.discarded_by_reason.items() if v})
     assert descartes["alias_no_localizado"] == 1 and descartes["predicado_es_extremo"] == 1
     assert descartes_visibles(lote) == descartes
+    # Un descarte de un fragmento se atribuye a ese fragmento, no solo al lote.
+    [cid] = lote.chunk_ids_processed
+    assert {i.chunk_id for i in lote.issues if i.code == "elementos_descartados" and "alias_no_localizado" in i.message_es} == {cid}
 
 
 def test_enumeracion_de_nombres_no_es_una_lista_de_alias():
