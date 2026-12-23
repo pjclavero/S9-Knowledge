@@ -163,12 +163,12 @@ class Worker:
             chunks = fragmentar(doc, vault_id=vault, vault_path=t["ruta"], source_hash=t["source_hash"],
                                 document_revision=1, run_id=derive_id("run", vault, job), job_id=job,
                                 config_snapshot_id=config_id("worker", CHUNKING_VERSION),
-                                max_caracteres=self.max_caracteres)
+                                max_caracteres=self.max_caracteres, document_id=t["document_id"])
         except ParadaFinal:
             raise
         except Exception as exc:  # noqa: BLE001 - documento ilegible: el trabajo falla con su motivo, sin inventar
             return self._terminar(t, JobState.fallido, "documento_ilegible", f"{type(exc).__name__}: {exc}")
-        document_id = chunks[0].document_id if chunks else derive_id("doc", vault, t["ruta"])
+        document_id = chunks[0].document_id if chunks else (t["document_id"] or derive_id("doc", vault, t["ruta"]))
         self.cola.anotar(job, self.worker_id, document_id=document_id, chunking_version=CHUNKING_VERSION,
                          fragmentos_total=len(chunks), etapa=Stage.extrayendo.value)
         hechos = self.cola.hechos(vault, document_id, t["source_hash"], CHUNKING_VERSION)
@@ -184,7 +184,7 @@ class Worker:
                     return self._terminar(t, JobState.cancelado, "cancelado", "cancelado a petición")
                 if self.reloj() - inicio >= self.plazo_s:
                     self.cola.encolar(vault, t["directorio"], t["ruta"], t["source_hash"],
-                                      operacion=JobOperation.reanudar, continuacion_de=job)
+                                      operacion=JobOperation.reanudar, continuacion_de=job, document_id=document_id)
                     return self._terminar(t, JobState.parcial, "plazo_agotado",
                                           "plazo del trabajo agotado: lo pendiente sigue en una continuación")
                 lote = pendientes[i:i + self.lote_fragmentos]

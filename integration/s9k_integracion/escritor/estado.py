@@ -1,6 +1,6 @@
 """Estado publicado que lee la planificación, borrador con los cambios y plan resultante.
 
-La planificación solo depende de `LecturaEstado` (dos lecturas en bloque): con el mismo
+La planificación solo depende de `LecturaEstado` (lecturas en bloque): con el mismo
 estado y las mismas entradas produce el mismo plan. No conoce Neo4j.
 """
 from __future__ import annotations
@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Protocol, Sequence
 
-from .modelo import BUSQUEDAS, REFERENCIAS, SOLO_SE_ANADEN
+from .modelo import BUSQUEDAS, REFERENCIAS, SOLO_SE_ANADEN, UNICAS
 
 Registro = dict[str, Any]
 
@@ -21,6 +21,11 @@ class LecturaEstado(Protocol):
     def leer(self, etiqueta: str, ids: Sequence[str]) -> list[Registro]: ...
 
     def buscar(self, etiqueta: str, campo: str, valores: Sequence[str]) -> list[Registro]: ...
+
+    def listar(self, etiqueta: str) -> list[Registro]:
+        """Todos los registros de una etiqueta. Para quien proyecta la bóveda entera (B07) dentro de `leer_con` y
+        para la reclasificación de un documento; publicar un lote no la usa."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -132,7 +137,23 @@ class Borrador:
         self._actual[(etiqueta, ident)] = nuevo
         return nuevo
 
+    def listar(self, etiqueta: str) -> list[Registro]:
+        for r in self._lectura.listar(etiqueta):
+            self._anotar(etiqueta, r)
+        vistos = {i for (e, i), r in [*self._base.items(), *self._actual.items()] if e == etiqueta and r is not None}
+        return [self.nodo(etiqueta, i) for i in sorted(vistos)]        # type: ignore[misc]
+
     # ------------------------------------------------------------- resultado
+    def unicidad_violada(self) -> str | None:
+        """Id de un registro cambiado cuya clave única ya tiene otro, si lo hay."""
+        for (etiqueta, ident), r in list(self._actual.items()):
+            for campos in UNICAS.get(etiqueta, ()):
+                if all(c in r for c in campos) and any(
+                        o["id"] != ident and all(o.get(c) == r[c] for c in campos)
+                        for o in self.buscar(etiqueta, campos[0], [r[campos[0]]])):
+                    return ident
+        return None
+
     def plan(self) -> Plan:
         p = Plan(self.vault_id)
         for (etiqueta, ident), r in self._actual.items():

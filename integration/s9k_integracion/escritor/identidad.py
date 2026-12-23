@@ -4,7 +4,8 @@
   colgar de la superviviente se restringe además con el nivel de la absorbida (antes solo lo veía
   quien veía a esta).
 - Las concesiones siguen ligadas a su elemento de origen: no se trasladan ni se replican.
-- La clave lógica se recalcula con el id superviviente y la anterior queda en `claves_anteriores`.
+- La clave lógica se recalcula con el id superviviente; la anterior queda en `claves_anteriores` y en el
+  registro histórico (`resolucion`), por el que la reingesta encuentra la afirmación.
 - Nunca entre partidas hermanas: la superviviente está en la cadena de ámbitos de la absorbida.
 """
 from __future__ import annotations
@@ -14,20 +15,16 @@ from typing import Iterable
 
 from pydantic import ValidationError
 
-from s9k_contrato.comun import NivelVisibilidad as N
+from s9k_contrato.comun import NivelVisibilidad as N, TemporalValue
 from s9k_contrato.conocimiento import Claim
 from s9k_contrato.errores import CodigoError as C
 from s9k_contrato.web import ids_referidos
 
-from . import modelo as M
+from . import modelo as M, resolucion
 from .contexto import Contexto, NoAplicable, canonica, claves_de, sustituir_ids, volcar
 from .estado import Borrador, Registro
-
-
-def referidos_de(c: Claim) -> list[str]:
-    """Todo id del que depende mostrar una afirmación (regla única del contrato)."""
-    extra = ids_referidos(c.attribution, c.qualifiers, c.valid_time, c.vigencia, object_value=c.object_value)
-    return sorted({c.subject_id, *([c.object_entity_id] if c.object_entity_id else []), *extra})
+from .lectura import sostenida, version_completa
+from .resolucion import referidos_de
 
 
 def props_afirmacion(c: Claim, ambito_id: str) -> Registro:
@@ -93,6 +90,23 @@ def unir(cx: Contexto, x: str, y: str, clave: str) -> str:
     return ganadora
 
 
+def recordar_clave(cx: Contexto, r: Registro, *, sustituida: bool = False) -> None:
+    """Antes de cambiar la clave de una afirmación."""
+    resolucion.recordar(cx.b, r["clave_logica"], r["id"], r["contenido"], r["ambito_id"], cx.revision + 1, sustituida=sustituida)
+
+
+def _sustituidas_siguen(cx: Contexto, historicas: Iterable[Registro], mapa: dict[str, str]) -> None:
+    """Lo que una persona corrigió tampoco vuelve dicho con los ids nuevos."""
+    for h in historicas:
+        if h["sustituida"] and h["estado"] == "vigente" and set(mapa) & set(h["referidos"]):
+            try:
+                nueva = canonica(Claim.model_validate_json(h["contenido"]), mapa)
+            except ValidationError:
+                continue
+            resolucion.recordar(cx.b, claves_de(nueva, h["ambito_id"])[0], h["registro_id"], volcar(nueva), h["ambito_id"],
+                                cx.revision + 1, sustituida=True)
+
+
 def reasignar(cx: Contexto, afirmaciones: Iterable[Registro], mapa: dict[str, str], nivel: N | None) -> None:
     """Sustituye entidades en afirmaciones publicadas y recalcula su clave (con unión si coincide con otra)."""
     for r in list(afirmaciones):
@@ -106,6 +120,7 @@ def reasignar(cx: Contexto, afirmaciones: Iterable[Registro], mapa: dict[str, st
             cx.b.cambiar(M.AFIRMACION, r["id"], **{**props_afirmacion(nueva, r["ambito_id"]), "clave_logica": None})
             continue
         _seguir_en_apoyos(cx, r["id"], mapa)
+        _sustituidas_siguen(cx, cx.b.buscar(M.CLAVE_HISTORICA, "registro_id", [r["id"]]), mapa)
         anteriores = sorted({*(r.get("claves_anteriores") or []), r["clave_logica"]})
         try:
             nueva = canonica(contenido, mapa)
@@ -116,6 +131,8 @@ def reasignar(cx: Contexto, afirmaciones: Iterable[Registro], mapa: dict[str, st
         otra = next((o for o in cx.b.buscar(M.AFIRMACION, "clave_logica", [props["clave_logica"]])
                      if o["id"] != r["id"]), None)
         clave = props["clave_logica"]
+        if clave != r["clave_logica"]:
+            recordar_clave(cx, r)
         if otra is not None:
             props = {**props, "clave_logica": None}
         cx.b.cambiar(M.AFIRMACION, r["id"], **props, claves_anteriores=anteriores)
@@ -123,6 +140,22 @@ def reasignar(cx: Contexto, afirmaciones: Iterable[Registro], mapa: dict[str, st
             cx.restringir(M.AFIRMACION, r["id"], [nivel], aunque_humano=True)
         if otra is not None:
             unir(cx, r["id"], otra["id"], clave)
+
+
+def ids_de_tiempo(tiempo: dict | None) -> list[str]:
+    return sorted(ids_referidos(None, (), TemporalValue.model_validate(tiempo))) if tiempo else []
+
+
+def proyeccion_evento(cx: Contexto, ingesta: dict) -> Registro:
+    """Lo que un evento muestra hoy, a partir de los ids con que se ingirió."""
+    def hoy(i: str) -> str:
+        af = cx.b.nodo(M.AFIRMACION, i)
+        return resolucion.seguir(cx.b, af)["id"] if af is not None else cx.resolver(i)
+    tiempo, lugar = ingesta["tiempo"], cx.resolver(ingesta["lugar"]) if ingesta["lugar"] else None
+    citados = {i: hoy(i) for i in ids_de_tiempo(tiempo)}
+    entidad = cx.resolver(ingesta["entidad"])
+    return {"entidad_id": entidad, "lugar_id": lugar, "tiempo": volcar(sustituir_ids(tiempo, citados)) if tiempo else None,
+            "referidos": sorted({entidad, *([lugar] if lugar else []), *citados.values()})}
 
 
 def comprobar_fusion(cx: Contexto, absorbida: str, superviviente: str) -> None:
@@ -146,6 +179,7 @@ def fusionar(cx: Contexto, absorbida: str, superviviente: str) -> None:
     afirmaciones = b.buscar(M.AFIRMACION, "referidos", [absorbida])
     b.cambiar(M.ENTIDAD, absorbida, estado="fusionada", fusionada_en=superviviente)
     reasignar(cx, afirmaciones, mapa, nivel)
+    _sustituidas_siguen(cx, b.buscar(M.CLAVE_HISTORICA, "referidos", [absorbida]), mapa)
     for e in b.buscar(M.EVENTO, "referidos", [absorbida]):
         b.cambiar(M.EVENTO, e["id"], entidad_id=mapa.get(e["entidad_id"], e["entidad_id"]),
                   lugar_id=mapa.get(e.get("lugar_id"), e.get("lugar_id")),
@@ -166,3 +200,32 @@ def fusionar(cx: Contexto, absorbida: str, superviviente: str) -> None:
             continue
         b.cambiar(M.EQUIVALENCIA, q["id"], entidades=par, clave_par=clave)
         cx.restringir(M.EQUIVALENCIA, q["id"], [nivel], aunque_humano=True)
+
+
+def dicha_por(cx: Contexto, r: Registro, apoyos: list[Registro]) -> None:
+    """El texto de la afirmación (no su identidad) era el de la primera fuente: pasa a ser el de la primera que queda."""
+    ingesta = Claim.model_validate_json(apoyos[0]["contenido_ingesta"])
+    hoy = {i: cx.resolver(i) if cx.b.nodo(M.ENTIDAD, i) is not None else resolucion.seguir(cx.b, cx.b.nodo(M.AFIRMACION, i))["id"]
+           for i in referidos_de(ingesta)}
+    hoy |= {ingesta.subject_id: r["sujeto_id"], **({ingesta.object_entity_id: r["objeto_id"]} if ingesta.object_entity_id else {})}
+    props = props_afirmacion(canonica(ingesta, hoy, r["id"]), r["ambito_id"])
+    if props["clave_logica"] != r["clave_logica"]:           # no debería: antes que cambiar de hecho, no se toca nada
+        raise NoAplicable(C.RESOLUCION_INCOHERENTE, "no se puede reconstruir una afirmación compartida sin el texto del documento", r["id"])
+    cx.b.cambiar(M.AFIRMACION, r["id"], contenido=props["contenido"], predicado_es=props["predicado_es"], lote_id=apoyos[0]["lote_id"])
+    for a in apoyos:
+        cx.b.cambiar(M.APOYO, a["id"], contenido=props["contenido"])
+
+
+def reemplazar(cx: Contexto, documento_id: str) -> int:
+    """Con la versión publicada COMPLETA, lo que solo sostenía una anterior queda `reemplazada` (no se borra), salvo
+    lo que la versión nueva trae pendiente de revisión: sigue vigente hasta que se acepte (o se descarte)."""
+    b, n = cx.b, 0
+    d = b.nodo(M.DOCUMENTO, documento_id)
+    if not version_completa(b, d):
+        return 0
+    en_revision = {resolucion.seguir(b, b.nodo(M.AFIRMACION, i))["id"] for i in d.get("en_revision") or []}
+    for i in sorted({a["afirmacion_id"] for a in b.buscar(M.APOYO, "document_id", [documento_id])} - en_revision):
+        if b.nodo(M.AFIRMACION, i)["estado"] == "vigente" and not sostenida(b, b.buscar(M.APOYO, "afirmacion_id", [i])):
+            b.cambiar(M.AFIRMACION, i, estado="reemplazada")
+            n += 1
+    return n

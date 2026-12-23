@@ -102,17 +102,19 @@ class Cola:
     # ------------------------------------------------------------------ alta
     def encolar(self, vault_id: str, directorio: str, ruta: str, source_hash: str, *,
                 operacion: JobOperation = JobOperation.procesar, continuacion_de: str | None = None,
-                max_intentos: int = 3) -> str:
-        """Idempotente: la misma versión del mismo documento (o la misma continuación) no se encola dos veces."""
+                max_intentos: int = 3, document_id: str | None = None) -> str:
+        """Idempotente: la misma versión del mismo documento (o la misma continuación) no se encola dos veces.
+        `document_id`: el que asignó el inventario (estable al renombrar); sin él, el trabajo lo deriva de la ruta."""
         clave = "|".join([operacion.value, vault_id, directorio, ruta, source_hash, continuacion_de or ""])
         job_id = derive_id("job", vault_id, clave)
         ahora = self.reloj()
         with self._con() as c:
             c.execute("INSERT OR IGNORE INTO trabajos (job_id, clave, vault_id, directorio, ruta, source_hash, operacion,"
-                      " estado, etapa, continuacion_de, max_intentos, creado, actualizado)"
-                      " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      " estado, etapa, continuacion_de, max_intentos, creado, actualizado, document_id)"
+                      " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       (job_id, clave, vault_id, directorio, ruta, source_hash, operacion.value,
-                       JobState.pendiente.value, Stage.en_cola.value, continuacion_de, max_intentos, ahora, ahora))
+                       JobState.pendiente.value, Stage.en_cola.value, continuacion_de, max_intentos, ahora, ahora,
+                       document_id))
         return job_id
 
     def trabajo(self, job_id: str) -> dict[str, Any]:
@@ -121,6 +123,15 @@ class Cola:
         if f is None:
             raise KeyError(job_id)
         return dict(f)
+
+    def trabajos(self, *, estado: JobState | None = None, requiere_decision: bool | None = None) -> list[dict[str, Any]]:
+        sql, params = "SELECT * FROM trabajos WHERE 1=1", []
+        if estado is not None:
+            sql, params = sql + " AND estado=?", [*params, JobState(estado).value]
+        if requiere_decision is not None:
+            sql, params = sql + " AND requiere_decision=?", [*params, int(requiere_decision)]
+        with self._con() as c:
+            return [dict(f) for f in c.execute(sql + " ORDER BY creado, job_id", params)]
 
     # ------------------------------------------------------------------ reclamación y latido (V3)
     def reclamar(self, worker_id: str) -> dict[str, Any] | None:
@@ -240,7 +251,13 @@ class Cola:
         if t["estado"] not in (JobState.parcial.value, JobState.fallido.value):
             raise ValueError(f"solo se reanuda un trabajo parcial o fallido (está {t['estado']})")
         return self.encolar(t["vault_id"], t["directorio"], t["ruta"], t["source_hash"],
-                            operacion=JobOperation.reanudar, continuacion_de=job_id)
+                            operacion=JobOperation.reanudar, continuacion_de=job_id, document_id=t["document_id"])
+
+    def resolver_decision(self, job_id: str) -> bool:
+        """La persona ya decidió (p. ej. reanudar): el trabajo deja de estar pendiente de decisión."""
+        with self._con() as c:
+            return c.execute("UPDATE trabajos SET requiere_decision=0, actualizado=? WHERE job_id=?",
+                             (self.reloj(), job_id)).rowcount > 0
 
     def progreso(self, job_id: str) -> JobProgress:
         """Estado observable con las reglas de honestidad del contrato (lo valida `JobProgress`)."""

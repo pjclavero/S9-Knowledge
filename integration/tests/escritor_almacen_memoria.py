@@ -3,7 +3,6 @@ mismas unicidades que el esquema de Neo4j y que ningún enlace quede sin extremo
 from __future__ import annotations
 
 import copy
-from contextlib import contextmanager
 
 from s9k_integracion.escritor import modelo as M
 
@@ -35,6 +34,10 @@ class _Tx:
         es_lista, vs = M.BUSQUEDAS[etiqueta][campo], set(valores)
         return [copy.deepcopy(r) for r in self._de(etiqueta)
                 if ((set(r.get(campo) or []) & vs) if es_lista else r.get(campo) in vs)]
+
+    def listar(self, etiqueta):
+        assert etiqueta in M.ETIQUETAS
+        return sorted((copy.deepcopy(r) for r in self._de(etiqueta)), key=lambda r: r["id"])
 
     def ejecutar(self, plan):
         for etiqueta, filas in plan.cambiar.items():
@@ -81,9 +84,8 @@ class AlmacenMemoria:
         self.nodos = copia
         return r
 
-    @contextmanager
-    def lectura(self, vault_id):
-        yield _Tx(copy.deepcopy(self.nodos), vault_id, False)
+    def leer_con(self, vault_id, trabajo):
+        return trabajo(_Tx(copy.deepcopy(self.nodos), vault_id, False))
 
     def volcado(self, vault_id) -> dict:
         return {(e, i): dict(sorted(r.items())) for (e, v, i), r in sorted(self.nodos.items()) if v == vault_id}

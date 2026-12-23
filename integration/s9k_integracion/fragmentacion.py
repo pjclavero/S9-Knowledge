@@ -141,16 +141,19 @@ def fragmentar(doc: DocumentoLeido, *, vault_id: str, vault_path: str, source_ha
                max_caracteres: int = 4000, title: str | None = None,
                created_at: datetime | None = None, ambito: AmbitoRef | None = None,
                visibilidad_documental: NivelVisibilidad | None = None,
-               session_order: int | None = None) -> list[SourceChunk]:
+               session_order: int | None = None, document_id: str | None = None) -> list[SourceChunk]:
     """Produce los `SourceChunk` de un documento. Validados por el propio DTO al construirse.
 
     1.2.0: el ámbito se declara SIEMPRE (la raíz de la bóveda si no se indica otro); la clasificación
     documental la decide quien encarga el trabajo (None = pendiente_clasificacion, cuarentena). La
     sesión de origen solo existe en campaña o partida y su id es el determinista del contrato.
+    `document_id`: el del inventario de bóvedas (estable al renombrar); sin él, se deriva de la ruta.
     """
     ambito = ambito or AmbitoRef(ambito_id=ambito_raiz(vault_id), nivel=NivelAmbito.boveda)
     ses = sesion_id(vault_id, ambito.ambito_id, session_order) if session_order is not None else None
-    doc_id = id_documento(vault_id, vault_path)
+    doc_id = document_id or id_documento(vault_id, vault_path)
+    if not doc_id.startswith(f"doc:{vault_id}:"):
+        raise ValueError("el document_id no es de esta bóveda")
     grupos = tramos_de_fragmento(doc.texto, max_caracteres, cortes_de_modalidad(doc))
     version = CHUNKING_VERSION_OCR if any(t.ocr for t in doc.tramos) else CHUNKING_VERSION
     if doc.extractor:   # procedencia: el texto lo ordenó el extractor por cajas (ronda 4)

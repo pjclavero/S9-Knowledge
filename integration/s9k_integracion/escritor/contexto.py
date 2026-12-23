@@ -22,6 +22,7 @@ from s9k_contrato.publicacion import Clasificacion, OrigenClasificacion, clave_l
 
 from . import modelo as M
 from .estado import Borrador, Registro
+from .resolucion import ANULADA, sustituir_ids
 
 N = NivelVisibilidad
 ESCRITOR = "escritor"
@@ -40,15 +41,6 @@ def volcar(obj: Any) -> str:
     if hasattr(obj, "model_dump"):
         obj = obj.model_dump(mode="json")
     return json.dumps(obj, sort_keys=True, ensure_ascii=False)
-
-
-def sustituir_ids(valor: Any, mapa: dict[str, str]) -> Any:
-    """Copia de un JSON con los ids sustituidos (solo cadenas idénticas a un id del mapa)."""
-    if isinstance(valor, dict):
-        return {k: sustituir_ids(v, mapa) for k, v in valor.items()}
-    if isinstance(valor, list):
-        return [sustituir_ids(v, mapa) for v in valor]
-    return mapa.get(valor, valor) if isinstance(valor, str) else valor
 
 
 def clave_elemento(e: ElementoRef) -> str:
@@ -101,6 +93,8 @@ class Contexto:
         boveda = b.nodo(M.BOVEDA, b.vault_id)
         self.revision = int(boveda["revision"]) if boveda else 0
         self._n = 0
+        #: Ámbito de la fuente que se está publicando: sus avisos solo los ve quien alcanza ese ámbito.
+        self.ambito_fuente: str | None = None
 
     @property
     def instante(self) -> str:
@@ -135,10 +129,21 @@ class Contexto:
     def crear_elemento(self, etiqueta: str, ident: str, ref: ElementoRef, ambito_id: str,
                        nivel: NivelVisibilidad, origenes: Iterable[NivelVisibilidad], *,
                        origen: OrigenClasificacion = OrigenClasificacion.fuente, por: str = ESCRITOR,
-                       **props: Any) -> Registro:
-        r = self.b.crear(etiqueta, ident, elemento_clave=clave_elemento(ref), ambito_id=ambito_id,
-                         nivel=nivel.value, niveles_origen=sorted({n.value for n in origenes}), nivel_humano=False,
-                         **{"estado": "vigente", "registrado_en": self.instante, **props})
+                       por_fusion: Iterable[NivelVisibilidad] = (), **props: Any) -> Registro:
+        """`por_fusion`: niveles de las entidades absorbidas a las que se refería la fuente. Lo que cuelga de la
+        superviviente por una fusión solo lo ve quien veía a la absorbida; `nivel_sin_fusion` permite deshacerlo."""
+        por_fusion, origenes = list(por_fusion), list(origenes)
+        if por_fusion:
+            props["nivel_sin_fusion"] = nivel.value
+            nivel = combinar_restrictivo(nivel, *por_fusion)
+        todas = dict(elemento_clave=clave_elemento(ref), ambito_id=ambito_id, nivel=nivel.value,
+                     niveles_origen=sorted({n.value for n in [*origenes, *por_fusion]}), nivel_humano=False,
+                     **{"estado": "vigente", "registrado_en": self.instante, **props})
+        previo = self.b.nodo(etiqueta, ident)
+        if previo is not None and previo["estado"] == ANULADA:   # lo creó una corrección deshecha: nace de nuevo
+            r = self.b.cambiar(etiqueta, ident, **{k: None for k in previo if k not in ("id", "vault_id")} | todas)
+        else:
+            r = self.b.crear(etiqueta, ident, **todas)
         self._registrar(r, origen, por)
         return r
 
@@ -162,6 +167,12 @@ class Contexto:
         self._registrar(r, OrigenClasificacion.fuente, ESCRITOR)
         return r
 
+    def otra_fuente(self, etiqueta: str, ident: str, nivel_fuente: NivelVisibilidad, evidencias: Iterable[str]) -> None:
+        """ÚNICO punto que decide qué le pasa al nivel de un elemento YA publicado cuando lo menciona otra fuente:
+        nada, solo se avisa. Incluye «nació secreto y llega una fuente pública» (en consulta con el propietario):
+        si esa regla cambia, cambia aquí."""
+        self.avisar(etiqueta, ident, nivel_fuente, evidencias)
+
     def avisar(self, etiqueta: str, ident: str, nivel_fuente: NivelVisibilidad, evidencias: Iterable[str] = ()) -> None:
         """Una fuente nueva tiene otro nivel que el elemento ya publicado. El elemento ni se abre ni se cierra
         (que un hecho conocido desapareciera delataría que la fuente lo menciona): queda un aviso para quien
@@ -169,25 +180,51 @@ class Contexto:
         r = self.b.nodo(etiqueta, ident)
         if nivel_fuente.value == r["nivel"]:
             return
-        aviso = M.huella("aviso", r["elemento_clave"], r["ambito_id"], *sorted([r["nivel"], nivel_fuente.value]))
+        fuente = self.ambito_fuente or r["ambito_id"]
+        aviso = M.huella("aviso", r["elemento_clave"], r["ambito_id"], fuente, *sorted([r["nivel"], nivel_fuente.value]))
         ya = self.b.nodo(M.AVISO, aviso)
         if ya is None:
             self.b.crear(M.AVISO, aviso, elemento_clave=r["elemento_clave"], ambito_id=r["ambito_id"], nivel_publicado=r["nivel"],
                          nivel_fuente=nivel_fuente.value, evidencias=sorted(set(evidencias)), estado="pendiente",
-                         registrado_en=self.instante)
+                         clase="nivel", ambito_fuente=fuente, registrado_en=self.instante)
         elif ya["estado"] == "pendiente":
             self.b.cambiar(M.AVISO, aviso, evidencias=sorted({*ya["evidencias"], *evidencias}))
+
+    def avisar_contradiccion(self, publicado: Registro, campo: str, valor: str, nivel_fuente: NivelVisibilidad,
+                             evidencias: Iterable[str]) -> None:
+        """Una fuente nueva contradice un dato publicado: no se publica y queda para revisión."""
+        fuente = self.ambito_fuente or publicado["ambito_id"]
+        aviso = M.huella("aviso", "contradiccion", publicado["elemento_clave"], fuente, campo, valor)
+        if self.b.nodo(M.AVISO, aviso) is None:
+            self.b.crear(M.AVISO, aviso, elemento_clave=publicado["elemento_clave"], ambito_id=publicado["ambito_id"],
+                         nivel_publicado=publicado["nivel"], nivel_fuente=nivel_fuente.value, evidencias=sorted(set(evidencias)),
+                         estado="pendiente", clase="contradiccion", campo=campo, propuesto=valor, ambito_fuente=fuente,
+                         registrado_en=self.instante)
+
+    def absorbidas(self, ids: Iterable[str | None]) -> list[NivelVisibilidad]:
+        """Niveles de las entidades fusionadas por las que hay que pasar desde los ids de ingesta."""
+        res = []
+        for i in dict.fromkeys(ids):
+            while (r := self.b.nodo(M.ENTIDAD, i)) is not None and r["estado"] == "fusionada":
+                res.append(NivelVisibilidad(r["nivel"]))
+                i = r["fusionada_en"]
+        return res
 
     def clasificar_humano(self, etiqueta: str, ident: str, nivel: NivelVisibilidad, por: str) -> None:
         r = self.b.cambiar(etiqueta, ident, nivel=nivel.value, nivel_humano=True)
         self._registrar(r, OrigenClasificacion.humano, por)
         for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
-            if a["ambito_id"] == r["ambito_id"] and a["estado"] == "pendiente":
+            if a["ambito_id"] == r["ambito_id"] and a["estado"] == "pendiente" and a["clase"] == "nivel":
                 self.b.cambiar(M.AVISO, a["id"], estado="resuelto")
 
     def anotar_restauracion(self, etiqueta: str, ident: str, por: str) -> None:
-        """Deshacer un cambio de nivel también queda en el historial de clasificación."""
-        self._registrar(self.b.nodo(etiqueta, ident), OrigenClasificacion.humano, por)
+        """Deshacer un cambio de nivel también queda en el historial de clasificación. El aviso de una fuente que
+        tiene ya el mismo nivel que el elemento deja de tener objeto."""
+        r = self.b.nodo(etiqueta, ident)
+        self._registrar(r, OrigenClasificacion.humano, por)
+        for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
+            if (a["ambito_id"], a["estado"], a["clase"], a["nivel_fuente"]) == (r["ambito_id"], "pendiente", "nivel", r["nivel"]):
+                self.b.cambiar(M.AVISO, a["id"], estado="resuelto")
 
     # ------------------------------------------------------------- entidades
     def resolver(self, entity_id: str) -> str:

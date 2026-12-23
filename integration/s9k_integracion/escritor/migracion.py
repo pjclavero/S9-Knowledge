@@ -25,8 +25,8 @@ from s9k_contrato.conocimiento import Claim
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Concesion, OrigenClasificacion, concesion_id
 
-from . import modelo as M
-from .contexto import Contexto, NoAplicable
+from . import modelo as M, resolucion
+from .contexto import Contexto, NoAplicable, canonica
 from .estado import Registro
 from .identidad import enlazar_precision, orden_apoyo, props_afirmacion, unir
 from .lectura import efectivas
@@ -47,7 +47,7 @@ class InformeMigracion:
     separadas: int = 0
     unidas: int = 0
     concesiones_replicadas: int = 0
-    claves_sustituidas: int = 0
+    claves_historicas: int = 0
     apoyos: int = 0
     #: apoyo -> clave nueva. Es lo que se compara entre la simulación y la ejecución.
     manifiesto: dict[str, str] = field(default_factory=dict)
@@ -59,7 +59,7 @@ class InformeMigracion:
 
     @property
     def vacia(self) -> bool:
-        return not self.afirmaciones and not self.claves_sustituidas
+        return not self.afirmaciones and not self.claves_historicas
 
 
 def planificar_migracion(cx: Contexto, *, simulada: bool) -> InformeMigracion:
@@ -85,7 +85,7 @@ def planificar_migracion(cx: Contexto, *, simulada: bool) -> InformeMigracion:
     for ident, _ in partes:
         if b.nodo(M.AFIRMACION, ident)["estado"] != "unida":
             enlazar_precision(b, ident)
-    _sustituidas(cx, anteriores, inf)
+    _historicas(cx, anteriores, inf)
     _verificar(cx, antes, inf)
     return inf
 
@@ -100,8 +100,8 @@ def _regrupar(cx: Contexto, r: Registro, inf: InformeMigracion) -> list[tuple[st
         props = props_afirmacion(_contenido(r, r["id"]), r["ambito_id"])
         grupos[props["clave_logica"]] = (props, [])
     primero, *resto = grupos.items()                         # orden de registro: el primero conserva el id
-    claves_antes = sorted({*(r.get("claves_anteriores") or []), r["clave_logica"]})
-    cx.b.cambiar(M.AFIRMACION, r["id"], claves_anteriores=claves_antes)
+    claves = {*(r.get("claves_anteriores") or []), r["clave_logica"]} - {next(iter(grupos))}
+    cx.b.cambiar(M.AFIRMACION, r["id"], claves_anteriores=sorted(claves))
     partes = [(r["id"], primero[1][0])]
     inf.reescritas += not resto
     for clave, (_, apoyos) in resto:
@@ -133,18 +133,26 @@ def _contenido(r: Registro, ident: str) -> Claim:
         raise NoAplicable(NO_VERIFICADA, "un contenido persistido no cumple el contrato actual: no se migra nada", r["id"]) from e
 
 
-def _sustituidas(cx: Contexto, anteriores: list[int], inf: InformeMigracion) -> None:
-    """Las claves que una persona corrigió también se recalculan: si no, la reingesta resucitaría lo corregido."""
-    for s in cx.b.buscar(M.CLAVE_SUSTITUIDA, "clave_logica_version", anteriores):
-        clave = props_afirmacion(_contenido(s, s["afirmacion_id"]), s["ambito_id"])["clave_logica"]
-        ya = cx.b.nodo(M.CLAVE_SUSTITUIDA, clave)
-        if ya is None:
-            cx.b.crear(M.CLAVE_SUSTITUIDA, clave, afirmacion_id=s["afirmacion_id"], estado=s["estado"], contenido=s["contenido"],
-                       ambito_id=s["ambito_id"], clave_logica_version=VERSION_CLAVE_LOGICA, clave_anterior=s["id"])
-        elif s["estado"] == "vigente":
-            cx.b.cambiar(M.CLAVE_SUSTITUIDA, clave, estado="vigente")
-        cx.b.cambiar(M.CLAVE_SUSTITUIDA, s["id"], clave_logica_version=VERSION_CLAVE_LOGICA, estado="migrada")
-        inf.claves_sustituidas += 1
+def _historicas(cx: Contexto, anteriores: list[int], inf: InformeMigracion) -> None:
+    """Las claves por las que la ingesta conoce una afirmación también se recalculan: si no, la reingesta
+    duplicaría lo fusionado o separado y resucitaría lo corregido."""
+    for h in cx.b.buscar(M.CLAVE_HISTORICA, "clave_logica_version", anteriores):
+        contenido, destino = _contenido(h, h["registro_id"]), h["registro_id"]
+        clave = props_afirmacion(contenido, h["ambito_id"])["clave_logica"]
+        if not h["sustituida"]:                              # si la afirmación se separó, su parte es la de ese contenido
+            mapa = {i: r for i in h["referidos"] if (r := cx.resolver(i)) != i}
+            try:
+                parte = resolucion.afirmacion(cx.b, props_afirmacion(canonica(contenido, mapa), h["ambito_id"])["clave_logica"])
+            except ValidationError:                          # extremos ya fusionados entre sí
+                parte = None
+            destino = parte.vigente["id"] if parte and not parte.sustituida else destino
+        if clave == h["id"]:                                 # la fórmula nueva no la cambia: sigue valiendo
+            cx.b.cambiar(M.CLAVE_HISTORICA, h["id"], clave_logica_version=VERSION_CLAVE_LOGICA, registro_id=destino)
+        else:
+            if h["estado"] == "vigente":
+                resolucion.recordar(cx.b, clave, destino, h["contenido"], h["ambito_id"], cx.revision + 1, sustituida=h["sustituida"])
+            cx.b.cambiar(M.CLAVE_HISTORICA, h["id"], clave_logica_version=VERSION_CLAVE_LOGICA, estado="migrada")
+        inf.claves_historicas += 1
 
 
 def _verificar(cx: Contexto, antes: dict[str, Registro], inf: InformeMigracion) -> None:

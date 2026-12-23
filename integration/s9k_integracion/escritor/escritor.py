@@ -7,12 +7,12 @@ publicaciones de la misma bóveda se suceden. Repetir una orden ya aplicada no e
 from __future__ import annotations
 
 import json
-from contextlib import AbstractContextManager
 from datetime import datetime, timezone
-from typing import Callable, Mapping, Protocol, TypeVar
+from typing import TYPE_CHECKING, Callable, Mapping, Protocol, TypeVar
 
-from s9k_contrato.comun import AmbitoRef
+from s9k_contrato.comun import AmbitoRef, NivelVisibilidad
 from s9k_contrato.conocimiento import KnowledgeBatch
+from s9k_contrato.errores import CodigoError
 from s9k_contrato.fuente import SourceChunk
 from s9k_contrato.ids import derive_id, vault_de
 from s9k_contrato.publicacion import (
@@ -26,15 +26,20 @@ from s9k_contrato.publicacion import (
     Sesion,
 )
 
-from . import catalogo, modelo as M
+from . import catalogo, fuentes, modelo as M, reclasificacion, resolucion
 from .contexto import Contexto, NoAplicable
 from .correcciones import aplicar_correccion
 from .estado import Borrador, LecturaEstado, Plan
 from .lote import PlanificadorLote, motivos_de_rechazo, rechazado, recibo
 from .migracion import NO_VERIFICADA, InformeMigracion, planificar_migracion
+from .reclasificacion import NO_RECLASIFICABLE, InformeReclasificacion, guardar_lote
 from .revelaciones import Efecto, aplicar
 
+if TYPE_CHECKING:
+    from ..lector_bovedas import DocumentoPublicado
+
 T = TypeVar("T")
+CLAVE_DUPLICADA = "CLAVE_DUPLICADA"
 
 
 class Transaccion(LecturaEstado, Protocol):
@@ -47,7 +52,9 @@ class Almacen(Protocol):
         Puede repetir `trabajo` entero ante un fallo transitorio."""
         ...
 
-    def lectura(self, vault_id: str) -> AbstractContextManager[LecturaEstado]: ...
+    def leer_con(self, vault_id: str, trabajo: Callable[[LecturaEstado], T]) -> T:
+        """Todas las lecturas de `trabajo` en UNA transacción: nunca se mezclan dos revisiones."""
+        ...
 
 
 def _reloj() -> datetime:
@@ -63,7 +70,16 @@ class EscritorCanonico:
         rechazos = motivos_de_rechazo(batch, chunks)
         if rechazos:                                         # sin tocar el grafo
             return rechazado(Contexto(Borrador(_Vacio(batch.vault_id)), self._reloj()), batch.batch_id, rechazos)
-        return self._orden(batch.vault_id, batch.batch_id, lambda cx: PlanificadorLote(cx, batch, chunks).ejecutar())
+        return self._orden(batch.vault_id, batch.batch_id, lambda cx: self._lote(cx, batch, chunks))
+
+    @staticmethod
+    def _lote(cx: Contexto, lote: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None) -> PublicationReceipt:
+        traducido = resolucion.traducir(cx.b, lote, [*lote.ambito.cadena, lote.ambito.ambito_id])[0] if lote.ambito else lote
+        fuentes.reponer_por_ingesta(cx, (c.document_id for i, c in (chunks or {}).items() if i in lote.chunk_ids_processed), lote.run_id)
+        r = PlanificadorLote(cx, traducido, chunks).ejecutar()
+        if chunks is not None and r.state != PublicationState.rechazado and not cx.b.plan().vacio:
+            guardar_lote(cx, lote, dict(chunks))              # el original, por si su documento cambia de ámbito
+        return r
 
     def apply_correction(self, correction: Correction) -> PublicationReceipt:
         def planificar(cx: Contexto) -> PublicationReceipt:
@@ -96,14 +112,45 @@ class EscritorCanonico:
     def activar_regla(self, ambito_id: str, activa: bool, por: str) -> PublicationReceipt:
         return self._catalogo(ambito_id, lambda cx: catalogo.activar_regla(cx, ambito_id, activa, por))
 
+    # ------------------------------------------------------------- fuentes
+    def retirar_fuente(self, vault_id: str, document_id: str, *, autor: str, motivo: str) -> PublicationReceipt:
+        """La fuente deja de verse y de sostener afirmaciones; nada se borra. Repetirla no escribe nada. Estas órdenes
+        lanzan `NoAplicable` si no se pueden ejecutar: nunca devuelven un recibo rechazado."""
+        return self._fuente(vault_id, document_id, lambda cx: fuentes.retirar(cx, document_id, autor, motivo))
+
+    def reponer_fuente(self, vault_id: str, document_id: str, *, autor: str, motivo: str) -> PublicationReceipt:
+        return self._fuente(vault_id, document_id, lambda cx: fuentes.reponer(cx, document_id, autor, motivo))
+
+    def cambiar_ruta(self, vault_id: str, document_id: str, ruta: str) -> PublicationReceipt:
+        """Renombrado o movido dentro de su bóveda: mismo `document_id`, otra ruta."""
+        return self._fuente(vault_id, document_id, lambda cx: fuentes.cambiar_ruta(cx, document_id, ruta))
+
+    def _fuente(self, vault_id: str, document_id: str, orden: Callable[[Contexto], None]) -> PublicationReceipt:
+        if vault_de(document_id) != vault_id:
+            raise NoAplicable(CodigoError.AISLAMIENTO_BOVEDA, "el documento es de otra bóveda", document_id)
+        r = self._catalogo(document_id, orden)
+        if r.state == PublicationState.rechazado:            # quien confirma una baja solo entiende excepciones
+            raise NoAplicable(r.rejected[0].code, r.rejected[0].message_es, document_id)
+        return r
+
+    def documentos_publicados(self, vault_id: str) -> list[DocumentoPublicado]:
+        """`lector_bovedas.LectorPublicado`: permite rehacer el inventario perdido con los mismos ids."""
+        from ..lector_bovedas import DocumentoPublicado
+        return [DocumentoPublicado(**d) for d in self._almacen.leer_con(vault_id, lambda tx: fuentes.publicados(Borrador(tx)))]
+
+    def cerrar(self) -> None:
+        cerrar = getattr(self._almacen, "cerrar", None)
+        if cerrar is not None:
+            cerrar()
+
     # ------------------------------------------------------------- mantenimiento
     def migrar_claves(self, vault_id: str, autor: str, motivo: str, *, simular: bool = True,
                       huella_simulada: str | None = None) -> InformeMigracion:
         """Recalcula las claves persistidas con otra versión (§4.3). Simula salvo orden expresa; ejecutar exige
         la huella de la simulación. Sobre datos publicados requiere autorización del propietario."""
         if simular:
-            with self._almacen.lectura(vault_id) as tx:
-                return planificar_migracion(Contexto(Borrador(tx), self._reloj()), simulada=True)
+            return self._almacen.leer_con(vault_id, lambda tx: planificar_migracion(
+                Contexto(Borrador(tx), self._reloj()), simulada=True))
         if not autor.strip() or not motivo.strip():
             raise NoAplicable(NO_VERIFICADA, "una migración se firma: faltan autor o motivo")
 
@@ -120,6 +167,36 @@ class EscritorCanonico:
                        huella_migracion=inf.huella, version_destino=inf.version_destino, afirmaciones=inf.afirmaciones,
                        separadas=inf.separadas, unidas=inf.unidas, apoyos=inf.apoyos, revision=cx.revision + 1,
                        registrado_en=cx.instante)
+            tx.ejecutar(cx.b.plan())
+            return inf
+        return self._almacen.en_transaccion(vault_id, trabajo)
+
+    def reclasificar_ambito(self, vault_id: str, documento_id: str, destino_id: str, autor: str, motivo: str, *,
+                            nivel: NivelVisibilidad | None = None, simular: bool = True,
+                            huella_simulada: str | None = None) -> InformeReclasificacion:
+        """Pasa un documento a otro ámbito (§4.3.4), también desde la cuarentena. Simula salvo orden expresa; ejecutar
+        exige la huella de la simulación. `nivel` solo puede restringir lo que declaró la fuente."""
+        if not autor.strip() or not motivo.strip():
+            raise NoAplicable(NO_RECLASIFICABLE, "una reclasificación se firma: faltan autor o motivo")
+
+        def planificar(tx: LecturaEstado, simulada: bool) -> tuple[Contexto, InformeReclasificacion]:
+            cx = Contexto(Borrador(tx), self._reloj())
+            return cx, reclasificacion.planificar(cx, documento_id, destino_id, nivel, autor, motivo, simulada=simulada)
+        if simular:
+            return self._almacen.leer_con(vault_id, lambda tx: planificar(tx, True)[1])
+
+        def trabajo(tx: Transaccion) -> InformeReclasificacion:
+            cx, inf = planificar(tx, False)
+            if inf.vacia:
+                return inf
+            if inf.huella != huella_simulada:
+                raise NoAplicable(NO_RECLASIFICABLE, "el resultado no es el de la simulación indicada: simula de nuevo")
+            if (repetida := cx.b.unicidad_violada()):
+                raise NoAplicable(CLAVE_DUPLICADA, "el resultado duplicaría algo ya publicado: no se escribe nada", repetida)
+            cx.b.cambiar(M.BOVEDA, vault_id, revision=cx.revision + 1)
+            cx.b.crear(M.MIGRACION, M.huella("reclasificacion", vault_id, str(cx.revision + 1)), clase="ambito", autor=autor,
+                       motivo_es=motivo, huella_migracion=inf.huella, documento_id=documento_id, origen_id=inf.origen,
+                       destino_id=destino_id, nivel=inf.nivel, revision=cx.revision + 1, registrado_en=cx.instante)
             tx.ejecutar(cx.b.plan())
             return inf
         return self._almacen.en_transaccion(vault_id, trabajo)
@@ -144,6 +221,10 @@ class EscritorCanonico:
                 return rechazado(cx, objeto, [Rejection(object_id=e.objeto or objeto, code=e.codigo, message_es=e.mensaje_es)])
             if r.state == PublicationState.rechazado or b.plan().vacio:
                 return r                                     # nada que escribir: ni recibo ni revisión nuevos
+            repetida = b.unicidad_violada()
+            if repetida:                                     # lo rechazaría el almacén: mejor un motivo que una excepción
+                return rechazado(cx, objeto, [Rejection(object_id=repetida, code=CLAVE_DUPLICADA, message_es=(
+                    "El resultado duplicaría algo publicado después: corrígelo o retíralo antes. No se ha escrito nada."))])
             catalogo.asegurar_boveda(cx)
             r = recibo_final(cx, r)
             b.cambiar(M.BOVEDA, vault_id, revision=r.graph_revision)
@@ -173,6 +254,9 @@ class _Vacio:
         return []
 
     def buscar(self, etiqueta, campo, valores):
+        return []
+
+    def listar(self, etiqueta):
         return []
 
 
