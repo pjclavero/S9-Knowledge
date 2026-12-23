@@ -10,9 +10,10 @@ from s9k_contrato.motor import AlcanceConsulta, EntityProfile
 from conftest import SentenceTransformerSimulado
 from escritor_fabrica import CAMPANA, P1, P2, RAIZ, V, Lote, ent
 from s9k_integracion.errores import AislamientoBoveda
+from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.candidatas import CandidatasPublicadas
 from s9k_integracion.escritor.contexto import NoAplicable
-from test_escritor import corregir, esc, publicar  # noqa: F401
+from test_escritor import corregir, esc, nodos, publicar  # noqa: F401
 
 
 class Vectores:
@@ -65,6 +66,25 @@ def test_solo_la_cadena_y_el_nivel_del_lote_sin_indicios_de_lo_demas(mundo):
     secreta = next(a for a in c.get(V, [ent("raiz")], alcance=alcance(nivel="secreto")))
     assert [a.text for a in secreta.aliases] == ["El Cuervo"] and len(secreta.evidences) == 2
     assert c.get(V, [ent("p2"), ent("oculta"), derive_id("ent", V, "nada")], alcance=alcance()) == []
+
+
+@pytest.mark.parametrize("nivel_lote", ["general", "partida", "secreto", None])
+def test_toda_candidata_dice_su_ambito_y_el_nivel_publicado(mundo, nivel_lote):
+    """El motor descarta la que no traiga los dos. El nivel es el vigente, no el de la ingesta."""
+    l = Lote("campana", ambito=CAMPANA, nivel="partida", doc="campana")
+    l.entidad("Ana", l.frase("Ana cruza la campaña"), clave="campana")
+    publicar(mundo, l)
+    corregir(mundo, "cambiar_visibilidad", [ent("p1")], {"nivel": "secreto"})
+    publicados = {r["id"]: (r["ambito_id"], r["nivel"]) for r in nodos(mundo, M.ENTIDAD)}
+    c, a = CandidatasPublicadas(mundo.almacen), alcance(nivel=nivel_lote)
+    todas = [ent(x) for x in ("raiz", "campana", "p1", "p2", "oculta")]
+    esperadas = {"general": {ent("raiz")}, "partida": {ent("raiz"), ent("campana")},
+                 "secreto": {ent("raiz"), ent("campana"), ent("p1"), ent("oculta")}}
+    for vistas in (c.find(V, ["Ana"], alcance=a), c.get(V, todas, alcance=a),
+                   c.find_contextual(V, EntityProfile(name="Ana", privacy=PrivacyClass.privado), alcance=a)):
+        assert ids(vistas) == esperadas.get(nivel_lote, {ent("raiz")})
+        for x in vistas:
+            assert (x.ambito_id, x.nivel_visibilidad) == publicados[x.entity_id] and x.ambito_id in {*P1.cadena, P1.ambito_id}
 
 
 def test_la_cadena_es_la_del_catalogo(mundo):
