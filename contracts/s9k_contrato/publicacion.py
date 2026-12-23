@@ -94,8 +94,9 @@ def material_clave_logica(claim: Claim, ambito_id: str | None = None) -> dict[st
         "v": VERSION_CLAVE_LOGICA, "b": vault, "a": ambito,
         "s": s, "p": claim.predicate.code, "o": o, "sym": claim.symmetric,
         "pol": claim.polarity.value, "mod": claim.modality.value,
-        "attr": atribucion_canonica(a.kind, a.speaker_entity_id, getattr(a, "stance", None))
-        if a is not None else atribucion_canonica(None, None, None),
+        # La mención del hablante sin resolver (speaker_text, de A) también distingue la atribución.
+        "attr": atribucion_canonica(a.kind, a.speaker_entity_id, getattr(a, "stance", None), getattr(a, "speaker_text", None))
+        if a is not None else atribucion_canonica(None, None, None, None),
         "t": tiempo_canonico(claim.valid_time),
         "vig": tiempo_canonico(getattr(claim, "vigencia", None)),
         # Un calificador repetido no cambia la identidad.

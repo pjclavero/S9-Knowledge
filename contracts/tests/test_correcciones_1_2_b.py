@@ -291,3 +291,17 @@ def test_clave_un_calificador_repetido_no_cambia_la_identidad():
     from test_publicacion_1_2 import clave, con_campos_1_2
     q = {"code": "en", "label_es": "en", "entity_id": ent("bruma")}
     assert clave(con_campos_1_2(qualifiers=[q, q])) == clave(con_campos_1_2(qualifiers=[q]))
+
+
+def test_clave_pasa_la_mencion_del_hablante_sin_resolver(monkeypatch):
+    from types import SimpleNamespace
+    from test_publicacion_1_2 import afirmacion
+    recibido = []
+    monkeypatch.setattr(P, "atribucion_canonica", lambda *args: recibido.append(args) or list(args))
+    a = afirmacion()
+    sin = a.model_copy(update={"attribution": SimpleNamespace(kind="personaje", speaker_entity_id=None, stance=None)})
+    con = a.model_copy(update={"attribution": SimpleNamespace(kind="personaje", speaker_entity_id=None, stance=None,
+                                                               speaker_text="el viejo del puerto")})
+    assert P.material_clave_logica(sin)["attr"][3] is None
+    assert P.material_clave_logica(con)["attr"][3] == "el viejo del puerto"
+    assert P.material_clave_logica(a)["attr"] == [None, None, None, None]
