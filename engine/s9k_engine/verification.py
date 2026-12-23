@@ -209,8 +209,6 @@ def _ronda(elementos, verificador, privacidad, identidad, max_tokens, cache, amb
             r.incidencias.append(("verificacion_json_invalido", True, ""))
             r.no_ejecutados.update(e.id_local for e in lote)
             continue
-        if cache is not None and clave is not None and not reutilizada:
-            cache.guardar(clave, res)
         r.modelo = res.model.model
         pedidos = {e.id_local for e in lote}
         if set(vistos) - pedidos:
@@ -220,6 +218,10 @@ def _ronda(elementos, verificador, privacidad, identidad, max_tokens, cache, amb
             r.incidencias.append(("verificacion_ids_ajenos", True, ""))
             ausentes |= pedidos
             continue
+        # Baja (revisión independiente): solo se guarda en la caché una respuesta con los ids pedidos; una con ids
+        # ajenos se volvería a leer en el reintento en vez de preguntar de nuevo.
+        if cache is not None and clave is not None and not reutilizada:
+            cache.guardar(clave, res)
         for i_local in pedidos:
             vs = vistos.get(i_local, [])
             if len(vs) == 1 and vs[0] in validos:

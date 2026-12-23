@@ -267,3 +267,108 @@ def test_m8_participante_lugar_o_hablante_no_localizados_dejan_incidencia():
     lote = _uno("Aldo Ferro sirvió a Bruno Sala.", [P(A), P(B)],
                 [("afirmacion", "sirvió a", {"s": A, "o": B, "f": "+ hecho personaje"})])
     assert [c.decision.reason_code for c in lote.claims] == ["personaje_sin_hablante"]
+
+
+# ------------------------------------------------------------------ Tanda 2
+def test_a7_la_extraccion_reserva_plazo_para_verificar(monkeypatch):
+    import s9k_engine.engine as E
+
+    class Reloj:
+        t = 0.0
+    class TM:
+        monotonic = staticmethod(lambda: Reloj.t)
+    monkeypatch.setattr(E, "time", TM)
+
+    class G(GeneradorFalso):
+        def generate(self, q):
+            Reloj.t += 300
+            return super().generate(q)
+
+    class V(VerificadorFalso):
+        def generate(self, q):
+            Reloj.t += 30
+            return super().generate(q)
+    chs, ini = [], 0
+    for i in range(30):
+        x = f"Aldo Ferro sirvió a Bruno Sala {'z' * (i + 1)}."
+        chs.append(fragmento(x, seq=i, inicio=ini))
+        ini += len(x) + 1
+    lote = ejecutar(chs, G([P(A), P(B)], [("afirmacion", "sirvió a", {"s": A, "o": B, "f": F})]),
+                    V(identidad=lambda e: "misma"), plazo=7200.0)
+    sin_violaciones(lote, *chs)
+    assert len(lote.chunk_ids_processed) >= 10 and lote.claims and lote.claims[0].decision.auto_accepted
+
+
+def test_m4_candidata_de_otro_ambito_o_mas_restringida_no_se_usa_ni_se_envia():
+    from s9k_contrato.comun import AmbitoRef, Etiqueta, NivelAmbito, NivelVisibilidad
+    from s9k_contrato.conocimiento import Evidence
+    from s9k_contrato.ids import derive_id, sha256_de
+    from s9k_contrato.motor import EntityCandidate
+    from fabricas import VAULT, DOC, BusquedaFalsa, contexto, AnalizadorFalso
+    from s9k_engine.engine import MotorIntegrado
+    raiz = derive_id("amb", VAULT, "raiz")
+    p1, p2 = (derive_id("amb", VAULT, x) for x in ("p1", "p2"))
+    amb = AmbitoRef(ambito_id=p1, nivel=NivelAmbito.partida, cadena=[raiz])
+    t = "Aldo Ferro dirigió la defensa de Torre Alta."
+    ch = fragmento(t).model_copy(update={"schema_version": "1.2.0", "ambito": amb,
+                                         "visibilidad_documental": NivelVisibilidad.partida})
+    q = "Aldo Ferro vivía en Isla Rota."
+    for ambito_c, nivel_c in ((p2, NivelVisibilidad.partida), (p1, NivelVisibilidad.secreto)):
+        cand = EntityCandidate(entity_id=derive_id("ent", VAULT, "otra"), preferred_label=A,
+                               entity_type=Etiqueta(code="persona", label_es="persona"), ambito_id=ambito_c,
+                               nivel_visibilidad=nivel_c,
+                               evidences=[Evidence(evidence_id=derive_id("evd", VAULT, "x"), document_id=DOC,
+                                                   source_hash=sha256_de(b"z"), chunk_id=derive_id("chk", VAULT, "z"),
+                                                   quote=q, char_start=0, char_end=len(q), anchor_verified=True)])
+        v = VerificadorFalso(identidad=lambda e: "misma")
+        ctx = contexto(GeneradorFalso([P(A), L("Torre Alta")],
+                                      [("afirmacion", "dirigió la defensa de", {"s": A, "o": "Torre Alta", "f": F})]),
+                       v, BusquedaFalsa([cand]))
+        ctx.ambito, ctx.nivel_lote = amb, NivelVisibilidad.partida
+        lote = MotorIntegrado(analizador=AnalizadorFalso({})).process([ch], ctx)
+        assert not lote.identity_operations and all(c.subject_id != cand.entity_id for c in lote.claims)
+        assert not any(q in p.prompt for p in v.peticiones)
+
+
+def test_m5_la_condicion_distingue_reglas():
+    t = ("Si un viajero porta un salvoconducto, puede cruzar la muralla. "
+         "Si un viajero paga el peaje, puede cruzar la muralla.")
+    lote = _uno(t, [], [("regla", "puede cruzar", {"s": "viajero", "cond": c, "o": "la muralla", "f": "+ condicional documento"})
+                        for c in ("un viajero porta un salvoconducto", "un viajero paga el peaje")])
+    conds = sorted(q.value.original_text for c in lote.claims for q in c.qualifiers if q.code == "condicion")
+    assert conds == ["un viajero paga el peaje", "un viajero porta un salvoconducto"]
+
+
+def test_m7_el_id_de_entidad_no_depende_de_que_fragmentos_entran():
+    def id_de(base, n):
+        chs, ini = [], 0
+        for i in range(6):
+            x = f"Roldán Vega vio la torre número {i}."
+            chs.append(fragmento(x, seq=base + i, inicio=ini))
+            ini += len(x) + 1
+        lote = ejecutar(chs[:n], GeneradorFalso(lambda q: resultado(respuesta_le([P("Roldán Vega")]))),
+                        VerificadorFalso(identidad=lambda e: "misma"))
+        return lote.entities[0].entity_id
+    for base in (0, 10, 20, 30):
+        assert len({id_de(base, n) for n in (2, 4, 6)}) == 1, base
+
+
+def test_bajas_cache_de_ids_ajenos_lote_vacio_y_codigo_de_salida():
+    class Ajenos(VerificadorFalso):
+        n = 0
+
+        def generate(self, req):
+            self.n += 1
+            if self.n == 1:
+                return resultado('{"c77":"sustenta"}')
+            return super().generate(req)
+    v = Ajenos()
+    lote = _uno("Aldo Ferro sirvió a Bruno Sala.", [P(A), P(B)], [("afirmacion", "sirvió a", {"s": A, "o": B, "f": F})], v)
+    assert v.n >= 2 and lote.claims and lote.claims[0].decision.auto_accepted
+    import pytest
+    with pytest.raises(ValueError, match="ENTRADA_VACIA"):
+        ejecutar([], GeneradorFalso(), VerificadorFalso())
+    from medicion.comparar_variantes import SALIDA_DOCUMENTOS_CON_EXCEPCION, codigo_salida
+    assert codigo_salida(None, False, [{"documento": "d", "er9": {"outcome": "excepcion"}}], ["er9"]) == \
+        SALIDA_DOCUMENTOS_CON_EXCEPCION
+    assert codigo_salida(None, False, [{"documento": "d", "er9": {"outcome": "completo"}}], ["er9"]) == 0

@@ -22,7 +22,8 @@ from datetime import datetime, timezone
 from importlib import metadata
 from typing import Sequence
 
-from s9k_contrato.comun import combinar_restrictivo, comparar_restriccion, Etiqueta, Issue, ModelRef, PrivacyClass, Severidad, Usage
+from s9k_contrato.comun import (Calificador, combinar_restrictivo, comparar_restriccion, Etiqueta, Issue, ModelRef,
+                                PrivacyClass, Severidad, TypedValue, Usage, ValueKind)
 from s9k_contrato.conocimiento import (
     Alias, AliasKind, Attribution, BatchMetrics, BatchOutcome, Claim, ClaimStatus, Contradiction,
     ContradictionKind, DecidedBy, Decision, Entity, EngineInfo, Event, Evidence, IdentityOperation,
@@ -107,6 +108,10 @@ class ConfiguracionMotor:
     max_char_buffer: int | None = None       # None: el fragmento de B entero, sin subdivisión de LangExtract
     limite_candidatos: int = 10
     margen_plazo_s: float = 5.0
+    #: A7 (revisión independiente): segundos de plazo que se reservan, por fragmento ya extraído, para su
+    #: verificación (identidad y soporte). La extracción no empieza un fragmento más si consumiría esa reserva:
+    #: mejor menos fragmentos procesados que todos extraídos y ninguno verificado.
+    reserva_verificacion_s: float = 90.0
     hilos: int | None = None
     correferencia: bool = True               # sin el modelo autorizado se degrada y se registra
     #: Ventana lingüística máxima (caracteres) para analizar fragmentos contiguos juntos.
@@ -438,6 +443,10 @@ class MotorIntegrado:
         """`analisis_precalculado` (dict, JSON o `AnalisisPrecalculado` de `analizar`):
         fase 2 sin Stanza. No se carga ningún Pipeline; un fragmento sin análisis
         válido queda pendiente (`stanza_no_disponible`), nunca procesado."""
+        if not chunks:
+            # Baja (revisión independiente): el contrato no tiene estado coherente para un lote sin fragmentos
+            # (ni completo ni fallido); se rechaza la entrada con un error claro en vez de un lote inválido.
+            raise ValueError("ENTRADA_VACIA: process() necesita al menos un fragmento")
         # Contrato 1.2.0 (§5.4): fragmentos de otra bóveda o de otro ámbito se rechazan (sin partición silenciosa).
         comprobar_entrada(list(chunks), context)
         comprobar_contexto_de_entrada(list(chunks), context)
@@ -594,12 +603,16 @@ class _Ejecucion:
         estados: dict[str, dict] = {}
         t = time.monotonic()
         for ch in self.orden:
-            if self.sin_plazo(ch):
+            if self.sin_plazo(ch, reserva=len(estados) * self.m.config.reserva_verificacion_s):
                 continue
             est = self.fragmento_e(ch)
             if est is not None:
                 estados[ch.chunk_id] = est
         self.tiempos["extraccion_s"] += time.monotonic() - t
+        if self.restante() > self.m.config.margen_plazo_s:
+            # A7: la extracción paró para dejar la reserva de verificación; lo ya extraído sigue (anclaje y
+            # verificación). Los fragmentos no extraídos ya quedaron pendientes.
+            self.agotado = False
         t = time.monotonic()
         for ch in self.orden:
             if ch.chunk_id in estados and not self.sin_plazo(ch):
@@ -627,8 +640,8 @@ class _Ejecucion:
             self.solo_memoria = True
             lote = self.consolidar()
 
-    def sin_plazo(self, ch: SourceChunk) -> bool:
-        if self.agotado or self.restante() <= self.m.config.margen_plazo_s:
+    def sin_plazo(self, ch: SourceChunk, reserva: float = 0.0) -> bool:
+        if self.agotado or self.restante() <= self.m.config.margen_plazo_s + reserva:
             if not self.agotado:
                 self.incidencia("plazo_agotado", Severidad.aviso, retryable=True)
             self.agotado = True
@@ -1229,6 +1242,7 @@ class _Ejecucion:
                 busqueda_ok = False
                 self.incidencia("busqueda_no_disponible", Severidad.error, detalle=type(e).__name__, retryable=True)
                 cands = []
+            cands = [c for c in cands if self.candidata_en_alcance(c)]
             cands = self.acotar_semanticas([c for c in cands if not self.semantica_incompatible(g, tipos[g.clave], c)])
             propios = []
             for c in cands:
@@ -1324,7 +1338,10 @@ class _Ejecucion:
                 return set().union(*(por_grupo[g] for g in mapa_conj[i]))
             a, b = mapa_lote[i]
             return por_grupo[a] | por_grupo[b]
-        ver = self.verificar(elementos, self.privacidad(self.procesados), identidad=True, chunks_de=chunks_de)
+        # M4: la privacidad de la petición es la más restrictiva entre los fragmentos y las candidatas citadas.
+        priv_id = max([self.privacidad(self.procesados)] + [c.privacy for g in nominales for c in candidatos[g.clave]
+                                                            if c.evidences], key=_ORDEN_PRIVACIDAD.index)
+        ver = self.verificar(elementos, priv_id, identidad=True, chunks_de=chunks_de)
         for i, v in ver.items():
             if i in mapa_conj and v == "misma":
                 for x in mapa_conj[i]:
@@ -1341,8 +1358,7 @@ class _Ejecucion:
                         if (x, y) not in vlote:
                             anadir_par(por_clave[x], por_clave[y])
         if len(elementos) > n0:
-            ver.update(self.verificar(elementos[n0:], self.privacidad(self.procesados), identidad=True,
-                                      chunks_de=chunks_de))
+            ver.update(self.verificar(elementos[n0:], priv_id, identidad=True, chunks_de=chunks_de))
         vpub = {mapa_pub[i]: v for i, v in ver.items() if i in mapa_pub}
         for i, v in ver.items():
             if i in mapa_lote:
@@ -1408,6 +1424,20 @@ class _Ejecucion:
             if not titulada:
                 out[cadena] = cortos
         return out
+
+    def candidata_en_alcance(self, c: EntityCandidate) -> bool:
+        """M4 (revisión independiente): una candidata de otro ámbito (partida hermana) o de un nivel más
+        restrictivo que el del lote no se usa: ni se vincula ni sus citas se envían al verificador."""
+        amb = self.ctx.ambito
+        motivo = None
+        if amb is not None and c.ambito_id is not None and c.ambito_id not in {amb.ambito_id, *amb.cadena}:
+            motivo = "candidata_de_otro_ambito"
+        elif c.nivel_visibilidad is not None and self.nivel_lote is not None and \
+                comparar_restriccion(c.nivel_visibilidad, self.nivel_lote) not in ("menor", "igual"):
+            motivo = "candidata_mas_restringida"
+        if motivo:
+            self.descartes[motivo] += 1
+        return motivo is None
 
     def semantica_incompatible(self, g: Grupo, tipo: Etiqueta, c: EntityCandidate) -> bool:
         """Ronda 5 (coste de identidad): una candidata recuperada SOLO por similitud no se
@@ -1532,7 +1562,11 @@ class _Ejecucion:
                     referenciadas.update(r.candidatas)
                 self.descartes[r.motivo] += 1
                 continue
-            ancla = min((x.ancla for x in miembros), key=lambda m: (m.chunk_id, m.inicio))
+            # M7 (revisión independiente): el ancla (y con ella el id de la entidad) es la primera mención nominal
+            # en el orden del documento (documento, `sequence`, posición), no en el de los hash de fragmento:
+            # el mismo documento procesado en lotes distintos da el mismo id.
+            ancla = min((m for x in miembros for m in x.nominales),
+                        key=lambda m: (self.por_id[m.chunk_id].document_id, self.por_id[m.chunk_id].sequence, m.inicio))
             ch = self.por_id[ancla.chunk_id]
             a, b = self.frase_de(ancla)
             ev = self.evidencia(ch, a, b)
@@ -1897,10 +1931,16 @@ class _Ejecucion:
                 self.diag["valor_modifica_al_predicado"] = self.diag.get("valor_modifica_al_predicado", 0) + 1
         t, motivo_t = self.tiempo(ex, b.cita)
         bloqueo = bloqueo or motivo_t
+        calificadores = []
         if b.clase == "regla":
             cond = atributo(ex, "condicion")
             if not cond or cond not in b.cita:
                 bloqueo = bloqueo or "condicion_no_literal"
+            else:
+                # M5 (revisión independiente): la condición identifica la regla (dos reglas con condiciones
+                # distintas no son la misma): va a `qualifiers`, que entra en la clave lógica.
+                calificadores.append(Calificador(code="condicion", label_es="condición",
+                                                 value=TypedValue(kind=ValueKind.texto, original_text=cond)))
         hablante = extremo(b.hablante) if b.hablante else None
         if hablante is False:
             hablante = None
@@ -1918,7 +1958,7 @@ class _Ejecucion:
             object_value=valor, polarity=pol, modality=mod,
             attribution=Attribution(kind=atr, speaker_entity_id=hablante, verb_es=verbo,
                                     speaker_text=cl.texto_del_hablante(atr, b.hablante, b.cita)),
-            **colocar_tiempo(b.clase, t), evidence_ids=[ev])
+            **colocar_tiempo(b.clase, t), evidence_ids=[ev], qualifiers=calificadores)
         # A1 (revisión independiente): el id lleva TODO lo que identifica la afirmación (la clave lógica del
         # contrato: tiempo, vigencia, hablante, calificadores…) además de su cita. Dos afirmaciones distintas de
         # la misma frase (dos tiempos, dos hablantes) ya no comparten id. Construirla aquí valida el borrador:

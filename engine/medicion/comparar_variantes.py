@@ -103,6 +103,9 @@ SALIDA_ANALISIS_NO_VALIDO = 4
 #: Parada final (modo carga única): no se reanuda sola.
 SALIDA_PARADA_FINAL = 5
 SALIDA_PARADA_PREVIA = 6
+#: Baja (revisión independiente): algún documento terminó en excepción del motor (registrada en su fila y en
+#: `error.txt`): la ejecución no es un éxito aunque los demás documentos terminaran.
+SALIDA_DOCUMENTOS_CON_EXCEPCION = 7
 
 
 class ParadaFinal(BaseException):
@@ -712,9 +715,18 @@ def _ejecutar(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, confi
          "respuestas_reproducidas": respuestas.reproducidas, "cortado": cortado, "parada": parada,
          "carga_unica": {"comprobaciones_ps": carga.comprobaciones} if carga else None},
         ensure_ascii=False, indent=1))
+    return codigo_salida(parada, guarda.agotada or bool(cortado), filas, variantes)
+
+
+def codigo_salida(parada, pausa: bool, filas: list[dict], variantes) -> int:
+    """Parada final > pausa reanudable > algún documento con excepción del motor > éxito."""
     if parada is not None:
         return SALIDA_PARADA_FINAL
-    return SALIDA_PAUSA if guarda.agotada or cortado else 0
+    if pausa:
+        return SALIDA_PAUSA
+    if any(isinstance(f.get(v), dict) and f[v].get("outcome") == "excepcion" for f in filas for v in variantes):
+        return SALIDA_DOCUMENTOS_CON_EXCEPCION
+    return 0
 
 
 def _bucle(a, docs, variantes, chunks, analisis, unidad, fragmentos_de, config, url, guarda, respuestas, contador,
