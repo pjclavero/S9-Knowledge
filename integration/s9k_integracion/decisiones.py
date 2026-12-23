@@ -8,6 +8,7 @@ en un registro de solo inserción (tabla `decisiones` del inventario), también 
 - `conservar`: el conocimiento publicado se queda aunque el documento ya no esté; deja de estar pendiente.
 - `reanudar`: un trabajo detenido (p. ej. por una parada de emergencia) se continúa con lo que falte. Es la
   única vía para relanzarlo: la cola nunca lo reclama sola.
+- `levantar_parada`: tras una parada de emergencia la cola entera queda detenida; solo esto la vuelve a abrir.
 """
 from __future__ import annotations
 
@@ -70,7 +71,8 @@ class Decisiones:
             trabajos.append({"job_id": t["job_id"], "vault_id": t["vault_id"], "ruta": t["ruta"],
                              "document_id": t["document_id"], "estado": t["estado"],
                              "motivo": inc[-1]["code"] if inc else None, "desde": t["terminado"]})
-        return {"desaparecidos": desap, "trabajos": trabajos}
+        return {"desaparecidos": desap, "trabajos": trabajos,
+                "parada": [p] if (p := self.cola.parada()) else []}
 
     def registro(self) -> list[dict[str, Any]]:
         with self.lector._con() as c:
@@ -120,6 +122,15 @@ class Decisiones:
         self._marcar(vault_id, document_id, "conservado")
         self._anotar(autor, "conservar", document_id, motivo, "hecho", vault_id=vault_id, ruta=d["ruta"])
         return {"document_id": document_id, "estado": "conservado"}
+
+    def levantar_parada(self, *, autor: str, motivo: str) -> dict[str, Any]:
+        """La cola detenida por una parada de emergencia vuelve a admitir trabajo (decisión humana)."""
+        autor, motivo = _texto("autor", autor, 200), _texto("motivo", motivo, 1000)
+        p = self.cola.levantar_parada(autor=autor, motivo=motivo)
+        if p is None:
+            raise ConfiguracionInvalida("la cola no está detenida")
+        self._anotar(autor, "levantar_parada", p["job_id"] or "cola", motivo, "hecho", parada=p["motivo"])
+        return {"parada": p["motivo"], "estado": "levantada"}
 
     def reanudar(self, job_id: str, *, autor: str, motivo: str) -> dict[str, Any]:
         autor, motivo = _texto("autor", autor, 200), _texto("motivo", motivo, 1000)

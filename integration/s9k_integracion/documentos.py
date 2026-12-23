@@ -37,7 +37,9 @@ from .errores import DependenciaSistemaAusente, FuenteIlegible
 _SENTENCE_END = re.compile(r"[.!?…](?=\s|$)")
 _PARAGRAPH_SPLIT = re.compile(r"\n[ \t]*\n")
 _BINARY_MARKERS = bytes(range(0, 9)) + bytes(range(14, 32))
-_WORD_BREAK = re.compile(r"(\w+)[-\u00ad]\n(\w+)")
+#: Palabra, guion y salto, y la palabra siguiente. Anclada al INICIO de palabra (`(?<!\w)`): mismo resultado y
+#: tiempo lineal; sin el ancla, una línea larga sin guion se reintentaba desde cada letra (cuadrática).
+_WORD_BREAK = re.compile(r"(?<!\w)(\w+)[-\u00ad]\n(\w+)")
 SERVER_FAILURES = (MemoryError, RecursionError)
 
 
@@ -169,6 +171,8 @@ class DocumentoLeido:
     informe_paginas: dict[int, dict] = field(default_factory=dict)
     #: Páginas cuyo OCR falló (diagnóstico) o no se llegó a hacer (OCR_FUERA_DE_PLAZO).
     paginas_ocr_fallidas: dict[int, str] = field(default_factory=dict)
+    #: Por página, TODO el texto retirado como cabecera o pie (nada se pierde: aquí y en el informe).
+    cabeceras_pies: dict[int, list[str]] = field(default_factory=dict)
     #: Versión del extractor de orden de lectura (`orden-lectura-v2`: v1 + titulillos con folio y títulos en su párrafo) si el texto se ordenó por cajas
     #: (PDF con `pdftotext`, OCR, imágenes); None si es el orden del fichero (texto) o del flujo de pypdf.
     extractor: str | None = None
@@ -176,7 +180,7 @@ class DocumentoLeido:
 
 SEPARADOR_PAGINAS = "\n\n"
 #: Versión del orden de lectura por cajas (`orden_lectura`). Cambia si cambia el texto que produce.
-EXTRACTOR_ORDEN = "orden-lectura-v2"
+EXTRACTOR_ORDEN = "orden-lectura-v3"     # v3: cabeceras solo con repetición demostrada y folio coherente
 
 
 def leer_texto(data: bytes, *, nombre: str = "fuente") -> DocumentoLeido:
@@ -476,24 +480,28 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                 sin_texto.append(n)
         # Pasada 2: cabeceras/pies repetidos en el documento y orden de lectura por columnas.
         por_pagina = [[*(nat if isinstance(nat, list) else []), *oc] for nat, oc in plan.values()]
-        repetidas = ol.firmas_repetidas(por_pagina) if (orden_por_columnas and quitar_cabeceras_pies) else frozenset()
+        repetidas = (ol.firmas_repetidas(por_pagina, list(plan)) if (orden_por_columnas and quitar_cabeceras_pies)
+                     else frozenset())
+        retirado: dict[int, list[str]] = {}
         ens = _Ensamblador()
         for n, (nat, oc) in plan.items():
             fila = informe[n]
             if isinstance(nat, list):
-                o = ol.ordenar_pagina(nat, repetidas, quitar_cabeceras_pies)
+                o = ol.ordenar_pagina(nat, repetidas, quitar_cabeceras_pies, pagina=n)
+                retirado.setdefault(n, []).extend(e.texto for e in o.cabeceras_pies)
                 fila.update({"columnas": o.columnas_max, "tablas": o.tablas, "cabeceras_pies": len(o.cabeceras_pies),
-                             "cabeceras_pies_texto": [e.texto for e in o.cabeceras_pies][:8],
+                             "cabeceras_pies_texto": [e.texto for e in o.cabeceras_pies],
                              "titulos": [e.texto for e in o.titulos][:8]})
                 ens.lineas(o, n, ocr=False)
             elif nat:
                 ens.nativo(nat, n)
             if oc:
                 if orden_por_columnas:
-                    o = ol.ordenar_pagina(oc, repetidas, quitar_cabeceras_pies)
+                    o = ol.ordenar_pagina(oc, repetidas, quitar_cabeceras_pies, pagina=n)
+                    retirado.setdefault(n, []).extend(e.texto for e in o.cabeceras_pies)
                     fila.update({"columnas_ocr": o.columnas_max, "tablas_ocr": o.tablas,
                                  "cabeceras_pies_ocr": len(o.cabeceras_pies),
-                                 "cabeceras_pies_texto_ocr": [e.texto for e in o.cabeceras_pies][:8],
+                                 "cabeceras_pies_texto_ocr": [e.texto for e in o.cabeceras_pies],
                                  "titulos_ocr": [e.texto for e in o.titulos][:8]})
                 else:
                     o = ol.PaginaOrdenada(lineas=list(oc), parrafos=[x.dato.parrafo for x in oc])
@@ -507,6 +515,7 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                           paginas_sin_texto=sorted(set(sin_texto)), paginas_ilegibles=ilegibles,
                           ocr=motor.descripcion if motor is not None and leidas else None,
                           informe_paginas=informe, paginas_ocr_fallidas=fallidas,
+                          cabeceras_pies={k: v for k, v in retirado.items() if v},
                           extractor=EXTRACTOR_ORDEN if orden_por_columnas and (con_cajas or hay_ocr) else None)
 
 

@@ -10,8 +10,11 @@ Lo nuevo respecto a la V3:
 - checkpoint por fragmento (`fragmentos_hechos`): un fragmento cuenta como hecho solo con la escritura
   confirmada en el recibo del escritor. No depende del trabajo: una continuación o un reintento no repite lo
   confirmado;
-- parada de emergencia: el trabajo queda `parcial`, reanudable y marcado `requiere_decision`. Ningún worker
-  lo vuelve a reclamar; solo `reanudar()` (decisión expresa) crea su continuación.
+- parada de emergencia: el trabajo queda `parcial`, reanudable y marcado `requiere_decision`, y la cola entera
+  queda DETENIDA (tabla `parada`, persistente): ningún worker reclama nada, tampoco tras relanzarlo, hasta que
+  una persona la levante con autor y motivo (`levantar_parada`). Solo `reanudar()` crea la continuación;
+- páginas no leídas (sin texto, OCR fallido, ilegibles): cuentan como fragmentos fallidos del trabajo
+  (`paginas_sin_leer`), que nunca se declara completo con ellas.
 
 La base vive fuera del repositorio y fuera de las bóvedas (la ruta la da el despliegue).
 """
@@ -53,6 +56,7 @@ CREATE TABLE IF NOT EXISTS trabajos (
     chunking_version TEXT,
     fragmentos_total INTEGER,
     fallidos_json TEXT NOT NULL DEFAULT '[]',
+    paginas_sin_leer INTEGER NOT NULL DEFAULT 0,
     incidencias_json TEXT NOT NULL DEFAULT '[]',
     contadores_json TEXT NOT NULL DEFAULT '{}',
     creado REAL NOT NULL,
@@ -70,7 +74,23 @@ CREATE TABLE IF NOT EXISTS fragmentos_hechos (
     confirmado REAL NOT NULL,
     PRIMARY KEY (vault_id, document_id, source_hash, chunking_version, chunk_id)
 );
+CREATE TABLE IF NOT EXISTS parada (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    motivo TEXT NOT NULL,
+    job_id TEXT,
+    momento REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS historial_paradas (
+    n INTEGER PRIMARY KEY AUTOINCREMENT,
+    motivo TEXT NOT NULL,
+    job_id TEXT,
+    momento REAL NOT NULL,
+    levantada REAL NOT NULL,
+    autor TEXT NOT NULL,
+    motivo_decision TEXT NOT NULL
+);
 """
+COLUMNAS_NUEVAS = {"paginas_sin_leer": "INTEGER NOT NULL DEFAULT 0"}
 TERMINALES = {JobState.completo, JobState.completo_sin_hechos, JobState.fallido, JobState.cancelado,
               JobState.parcial}
 CONTADORES = ("entities_extracted", "entities_written", "claims_extracted", "claims_written")
@@ -87,6 +107,10 @@ class Cola:
         self.ruta.parent.mkdir(parents=True, exist_ok=True)
         with self._con() as c:
             c.executescript(ESQUEMA)
+            hay = {f[1] for f in c.execute("PRAGMA table_info(trabajos)")}
+            for col, tipo in COLUMNAS_NUEVAS.items():
+                if col not in hay:
+                    c.execute(f"ALTER TABLE trabajos ADD COLUMN {col} {tipo}")
 
     @contextlib.contextmanager
     def _con(self):
@@ -139,6 +163,9 @@ class Cola:
         with self._con() as c:
             c.execute("BEGIN IMMEDIATE")
             try:
+                if c.execute("SELECT 1 FROM parada").fetchone():      # cola detenida: nadie reclama nada
+                    c.execute("COMMIT")
+                    return None
                 f = c.execute("SELECT job_id FROM trabajos WHERE estado=? AND cancelacion_pedida=0 AND"
                               " requiere_decision=0 ORDER BY creado, job_id LIMIT 1",
                               (JobState.pendiente.value,)).fetchone()
@@ -245,6 +272,57 @@ class Cola:
                                    (estado.value, Stage.terminado.value, ahora, ahora, int(requiere_decision),
                                     json.dumps(inc, ensure_ascii=False)))
 
+    # ------------------------------------------------------------------ parada global
+    def detener(self, job_id: str | None, worker_id: str, motivo: str) -> None:
+        """Parada de emergencia: en UNA transacción, el trabajo queda parcial y pendiente de decisión (si sigue
+        siendo de este worker) y la cola queda detenida para todos hasta que una persona la levante."""
+        ahora = self.reloj()
+        with self._con() as c:
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                c.execute("INSERT OR IGNORE INTO parada (id, motivo, job_id, momento) VALUES (1,?,?,?)",
+                          (motivo, job_id, ahora))
+                if job_id is not None:
+                    f = c.execute("SELECT incidencias_json FROM trabajos WHERE job_id=? AND bloqueado_por=? AND estado=?",
+                                  (job_id, worker_id, JobState.ejecutando.value)).fetchone()
+                    if f is not None:
+                        inc = json.loads(f["incidencias_json"]) + [{
+                            "code": "parada_emergencia",
+                            "message_es": f"{motivo}; reanudable solo con decisión expresa"}]
+                        c.execute("UPDATE trabajos SET estado=?, etapa=?, bloqueado_por=NULL, terminado=?, actualizado=?,"
+                                  " requiere_decision=1, incidencias_json=? WHERE job_id=?",
+                                  (JobState.parcial.value, Stage.terminado.value, ahora, ahora,
+                                   json.dumps(inc, ensure_ascii=False), job_id))
+                c.execute("COMMIT")
+            except BaseException:
+                c.execute("ROLLBACK")
+                raise
+
+    def parada(self) -> dict[str, Any] | None:
+        with self._con() as c:
+            f = c.execute("SELECT motivo, job_id, momento FROM parada").fetchone()
+        return dict(f) if f else None
+
+    def levantar_parada(self, *, autor: str, motivo: str) -> dict[str, Any] | None:
+        """Decisión humana: la cola vuelve a admitir reclamaciones. Queda en `historial_paradas` con autor y motivo."""
+        autor, motivo = (autor or "").strip(), (motivo or "").strip()
+        if not autor or not motivo:
+            raise ValueError("levantar la parada exige autor y motivo")
+        ahora = self.reloj()
+        with self._con() as c:
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                f = c.execute("SELECT motivo, job_id, momento FROM parada").fetchone()
+                if f is not None:
+                    c.execute("INSERT INTO historial_paradas (motivo, job_id, momento, levantada, autor, motivo_decision)"
+                              " VALUES (?,?,?,?,?,?)", (f["motivo"], f["job_id"], f["momento"], ahora, autor, motivo))
+                    c.execute("DELETE FROM parada")
+                c.execute("COMMIT")
+            except BaseException:
+                c.execute("ROLLBACK")
+                raise
+        return dict(f) if f else None
+
     def reanudar(self, job_id: str) -> str:
         """Decisión expresa (p. ej. tras una parada de emergencia): continuación con lo que falte."""
         t = self.trabajo(job_id)
@@ -267,8 +345,14 @@ class Cola:
         fallidos = set(json.loads(t["fallidos_json"]))
         hechos = (self.hechos(t["vault_id"], t["document_id"], t["source_hash"], t["chunking_version"])
                   if t["document_id"] else set())
-        n_hechos, n_fall = len(hechos), len(fallidos - hechos)
-        pendientes = max(0, total - n_hechos - n_fall) if total is not None else 0
+        # Cada página no leída cuenta como un fragmento fallido: el texto que no se leyó no puede darse por hecho.
+        sin_leer = int(t["paginas_sin_leer"] or 0)
+        if total is not None:
+            total += sin_leer
+        n_hechos, n_fall = len(hechos), len(fallidos - hechos) + sin_leer
+        # Sin total (parado antes de terminar de leer): el documento entero queda pendiente, no «nada pendiente».
+        pendientes = (max(0, total - n_hechos - n_fall) if total is not None
+                      else int(estado == JobState.parcial))
         cont = {k: json.loads(t["contadores_json"]).get(k, 0) for k in CONTADORES}
         docs = []
         if t["document_id"]:

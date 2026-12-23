@@ -12,8 +12,11 @@ latido en un hilo aparte y recuperación de huérfanos antes de cada reclamació
   por idempotencia (contrato: `claims_unchanged`);
 - límites: plazo por trabajo (lo que no cabe queda pendiente y se encola su continuación), intentos y tamaño
   máximo del documento;
-- parada de emergencia (`ParadaFinal`): el trabajo queda `parcial`, reanudable y con `requiere_decision`; el
-  worker termina (salida 7) sin reclamar nada más y nunca se relanza solo con una carga nueva del modelo.
+- parada de emergencia (`ParadaFinal`, también durante la lectura o el OCR): el trabajo queda `parcial`,
+  reanudable y con `requiere_decision`, y la cola queda DETENIDA para todos los workers (persistente: tampoco
+  tras relanzar el proceso) hasta una decisión humana; el worker termina (salida 7);
+- páginas sin texto, con OCR fallido o ilegibles: una incidencia por página y el trabajo `parcial`
+  (`fallido` si no se leyó nada); nunca `completo` ni `completo_sin_hechos`.
 """
 from __future__ import annotations
 
@@ -111,6 +114,9 @@ class Worker:
 
     # ------------------------------------------------------------------ bucle
     def una_vuelta(self) -> str | None:
+        p = self.cola.parada()
+        if p is not None:
+            raise ParadaFinal(f"cola detenida, pendiente de decisión: {p['motivo']}")
         self.cola.liberar_huerfanos(self.huerfanos_s)
         t = self.cola.reclamar(self.worker_id)
         if t is None:
@@ -139,10 +145,26 @@ class Worker:
 
     # ------------------------------------------------------------------ handler único
     def _terminar(self, t: dict, estado: JobState, codigo: str | None = None, mensaje: str | None = None,
-                  **kw: Any) -> JobState:
-        inc = [{"code": codigo, "message_es": mensaje or codigo}] if codigo else []
+                  extra: list[dict] | None = None, **kw: Any) -> JobState:
+        inc = ([{"code": codigo, "message_es": mensaje or codigo.replace("_", " ")}] if codigo else []) + list(extra or [])
         self.cola.terminar(t["job_id"], self.worker_id, estado, incidencias=inc, **kw)
         return estado
+
+    def _detener(self, t: dict, exc: BaseException) -> None:
+        self.cola.detener(t["job_id"], self.worker_id, str(exc))
+
+    @staticmethod
+    def paginas_no_leidas(doc: Any) -> list[dict]:
+        """Una incidencia por página cuyo texto no se tiene (sin texto, OCR fallido o ilegible)."""
+        inc: dict[int, dict] = {}
+        for p in getattr(doc, "paginas_ilegibles", []) or []:
+            inc[p] = {"code": "pagina_ilegible", "message_es": f"página {p}: ilegible", "pagina": p}
+        for p, diag in (getattr(doc, "paginas_ocr_fallidas", {}) or {}).items():
+            inc.setdefault(p, {"code": "pagina_ocr_fallido", "message_es": f"página {p}: OCR fallido ({diag})",
+                               "pagina": p, "retryable": True})
+        for p in getattr(doc, "paginas_sin_texto", []) or []:
+            inc.setdefault(p, {"code": "pagina_sin_texto", "message_es": f"página {p}: sin texto leído", "pagina": p})
+        return [inc[p] for p in sorted(inc)]
 
     def procesar(self, t: dict, latido: _Latido | None = None) -> JobState:
         from .comprobacion import NUM_CTX, contexto_de_ambito, ejecutar
@@ -164,13 +186,18 @@ class Worker:
                                 document_revision=1, run_id=derive_id("run", vault, job), job_id=job,
                                 config_snapshot_id=config_id("worker", CHUNKING_VERSION),
                                 max_caracteres=self.max_caracteres, document_id=t["document_id"])
-        except ParadaFinal:
+        except ParadaFinal as exc:
+            self._detener(t, exc)          # también durante la lectura o el OCR
             raise
         except Exception as exc:  # noqa: BLE001 - documento ilegible: el trabajo falla con su motivo, sin inventar
             return self._terminar(t, JobState.fallido, "documento_ilegible", f"{type(exc).__name__}: {exc}")
         document_id = chunks[0].document_id if chunks else (t["document_id"] or derive_id("doc", vault, t["ruta"]))
+        no_leidas = self.paginas_no_leidas(doc)
         self.cola.anotar(job, self.worker_id, document_id=document_id, chunking_version=CHUNKING_VERSION,
-                         fragmentos_total=len(chunks), etapa=Stage.extrayendo.value)
+                         fragmentos_total=len(chunks), paginas_sin_leer=len(no_leidas), etapa=Stage.extrayendo.value)
+        if not chunks:
+            return self._terminar(t, JobState.fallido, "sin_texto_legible", "no se leyó texto del documento",
+                                  extra=no_leidas)
         hechos = self.cola.hechos(vault, document_id, t["source_hash"], CHUNKING_VERSION)
         pendientes = [c for c in chunks if c.chunk_id not in hechos]
         todos = {c.chunk_id: c for c in chunks}
@@ -215,14 +242,16 @@ class Worker:
                 self.cola.anotar(job, self.worker_id, fallidos_json=_json.dumps(sorted(fallidos)),
                                  contadores_json=_json.dumps(cont), etapa=Stage.extrayendo.value)
         except ParadaFinal as exc:
-            self._terminar(t, JobState.parcial, "parada_emergencia",
-                           f"{exc}; reanudable solo con decisión expresa (Cola.reanudar)", requiere_decision=True)
+            self._detener(t, exc)
             raise
         hechos = self.cola.hechos(vault, document_id, t["source_hash"], CHUNKING_VERSION)
+        if len(hechos) == len(chunks) and no_leidas:
+            return self._terminar(t, JobState.parcial, "paginas_sin_leer",
+                                  f"{len(no_leidas)} páginas sin leer", extra=no_leidas)
         if len(hechos) == len(chunks):
             sin_hechos = cont["claims_extracted"] == 0 and cont["entities_extracted"] == 0
             return self._terminar(t, JobState.completo_sin_hechos if sin_hechos else JobState.completo)
         if not hechos:
-            return self._terminar(t, JobState.fallido, "ningun_fragmento_confirmado")
+            return self._terminar(t, JobState.fallido, "ningun_fragmento_confirmado", extra=no_leidas)
         return self._terminar(t, JobState.parcial, "fragmentos_fallidos",
-                              f"{len(chunks) - len(hechos)} fragmentos sin confirmar")
+                              f"{len(chunks) - len(hechos)} fragmentos sin confirmar", extra=no_leidas)

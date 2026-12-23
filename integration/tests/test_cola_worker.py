@@ -134,13 +134,22 @@ def test_parada_de_emergencia_deja_el_trabajo_reanudable_y_no_se_relanza_sola(en
     assert p.state == JobState.parcial and t["requiere_decision"] == 1 and p.chunks_processed == 1
     assert [i.code for i in p.issues] == ["parada_emergencia"]
     assert cola.trabajo(otro)["estado"] == "pendiente"         # el worker paró: no reclamó nada más
-    assert cola.reclamar("w9")["job_id"] == otro               # nadie vuelve a reclamar el parado
-    recursos.reiniciar_proceso()                               # relanzado con decisión expresa, otro proceso
+    # Revisión de ad2066d9 (3): la parada es GLOBAL y persistente. Ningún worker reclama nada, ni otro trabajo,
+    # ni tras relanzar el proceso, hasta que una persona la levante con autor y motivo.
+    assert cola.reclamar("w9") is None and cola.parada()["job_id"] == job
+    recursos.reiniciar_proceso()                               # proceso relanzado SIN decisión
+    motor_sin_decision = MotorDoble()
+    assert _worker(raiz, cola, motor_sin_decision, escritor).ejecutar(espera_s=0) == SALIDA_PARADA
+    assert motor_sin_decision.llamadas == [] and cola.trabajo(otro)["estado"] == "pendiente"
+    with pytest.raises(ValueError, match="autor y motivo"):
+        cola.levantar_parada(autor="", motivo="x")
+    assert cola.levantar_parada(autor="operador", motivo="guarda revisada")["job_id"] == job
     cont = cola.reanudar(job)
     motor2 = MotorDoble()
-    _worker(raiz, cola, motor2, escritor).ejecutar(max_vueltas=1, espera_s=0)
+    _worker(raiz, cola, motor2, escritor).ejecutar(max_vueltas=2, espera_s=0)
     assert cola.progreso(cont).state == JobState.completo_sin_hechos
     assert len(motor2.llamadas) == cola.progreso(cont).chunks_total - 1        # solo lo que faltaba
+    assert cola.trabajo(otro)["estado"] != "pendiente"                          # la cola volvió a funcionar
     assert cola.progreso(cont).continuation_of == job
 
 
@@ -195,3 +204,61 @@ def test_el_worker_declara_la_evaluacion_de_su_configuracion(entorno):
     adm = Administracion()
     _worker(raiz, cola, MotorDoble(), EscritorDoble(), evaluacion="H1", administracion=adm).ejecutar(espera_s=0)
     assert adm.pedidas == ["H1"] and cola.progreso(job).state == JobState.completo_sin_hechos
+
+
+def _leer_con_paginas_sin_leer(monkeypatch, sin_texto=(), ocr_fallidas=None, ilegibles=(), vaciar=False,
+                               parada=False):
+    """Sustituye la lectura: el texto del fichero con páginas que no se pudieron leer (sin OCR real)."""
+    from s9k_integracion import documentos
+
+    real = documentos.leer_fuente
+
+    def leer(ruta, *, nombre, **kw):
+        if parada:
+            raise recursos.parada_definitiva("guarda_emergencia: durante el OCR")
+        d = real(ruta, nombre=nombre, **kw)
+        if vaciar:
+            d.texto, d.tramos = "", []
+        d.paginas = 5
+        d.paginas_sin_texto, d.paginas_ilegibles = list(sin_texto), list(ilegibles)
+        d.paginas_ocr_fallidas = dict(ocr_fallidas or {})
+        return d
+    monkeypatch.setattr(documentos, "leer_fuente", leer)
+
+
+def test_paginas_sin_leer_dejan_el_trabajo_parcial_con_una_incidencia_por_pagina(entorno, monkeypatch):
+    """Revisión de ad2066d9 (1): páginas sin texto, con OCR fallido o ilegibles nunca dan un trabajo completo."""
+    raiz, cola, job, _, _ = entorno
+    _leer_con_paginas_sin_leer(monkeypatch, sin_texto=[2, 4], ocr_fallidas={4: "OCR_FUERA_DE_PLAZO"}, ilegibles=[5])
+    motor = MotorDoble()
+    _worker(raiz, cola, motor, EscritorDoble()).una_vuelta()
+    p = cola.progreso(job)
+    assert p.state == JobState.parcial and p.chunks_failed == 3 and p.percent < 100
+    paginas = [i for i in p.issues if i.code.startswith("pagina_")]
+    assert [(i.code, i.message_es) for i in paginas] == [
+        ("pagina_sin_texto", "página 2: sin texto leído"),
+        ("pagina_ocr_fallido", "página 4: OCR fallido (OCR_FUERA_DE_PLAZO)"),
+        ("pagina_ilegible", "página 5: ilegible")]
+    assert motor.llamadas                                     # lo legible sí se procesó
+
+
+def test_sin_ningun_texto_legible_el_trabajo_falla(entorno, monkeypatch):
+    raiz, cola, job, _, _ = entorno
+    _leer_con_paginas_sin_leer(monkeypatch, sin_texto=[1, 2, 3, 4, 5], vaciar=True)
+    motor = MotorDoble()
+    _worker(raiz, cola, motor, EscritorDoble()).una_vuelta()
+    p = cola.progreso(job)
+    assert p.state == JobState.fallido and p.issues[0].code == "sin_texto_legible" and motor.llamadas == []
+    assert len([i for i in p.issues if i.code == "pagina_sin_texto"]) == 5
+
+
+def test_parada_durante_la_lectura_cierra_el_trabajo_y_detiene_la_cola(entorno, monkeypatch):
+    """Revisión de ad2066d9 (2): una ParadaFinal en la lectura o el OCR cierra el trabajo como la del motor."""
+    raiz, cola, job, _, _ = entorno
+    _leer_con_paginas_sin_leer(monkeypatch, parada=True)
+    motor = MotorDoble()
+    assert _worker(raiz, cola, motor, EscritorDoble()).ejecutar(espera_s=0) == SALIDA_PARADA
+    t = cola.trabajo(job)
+    assert t["estado"] == "parcial" and t["requiere_decision"] == 1 and t["bloqueado_por"] is None
+    assert cola.progreso(job).issues[-1].code == "parada_emergencia" and cola.parada() is not None
+    assert motor.llamadas == [] and cola.reclamar("otro") is None

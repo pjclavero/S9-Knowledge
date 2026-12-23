@@ -6,6 +6,9 @@ coordinador y, por AST, que ningún sumidero de carga queda fuera de un `with ca
 from __future__ import annotations
 
 import ast
+import os
+import signal
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -102,7 +105,7 @@ def _reservas(c):
     return sorted(r["tipo"] for r in c.estado()["reservas"])
 
 
-def test_reserva_del_coordinador_y_exclusion_stanza_llm(coordinador, monkeypatch):
+def test_reserva_del_coordinador_y_exclusion_stanza_llm(coordinador, monkeypatch, tmp_path):
     with carga_pesada("ocr", "pagina"):              # el OCR reserva durante el bloque y suelta al salir
         with carga_pesada("ocr", "otra pagina"):     # otro hilo de OCR comparte la reserva
             assert _reservas(coordinador) == ["ocr"]
@@ -117,8 +120,12 @@ def test_reserva_del_coordinador_y_exclusion_stanza_llm(coordinador, monkeypatch
         with carga_pesada("llm", "petición"):
             pytest.fail("no debe empezar")
     recursos.reiniciar_proceso()
+    otro = Coordinador(tmp_path / "otra-cola", capacidad_mib=10**5, memoria=lambda: 10**6, rss=lambda pids: 0)
+    t = otro.solicitar("fase_llm")                     # la reserva heredada es REAL y la sostiene este proceso
+    otro.esperar(t, 5)
+    recursos.usar_coordinador(otro)
     monkeypatch.setenv("S9K_RESERVA_TIPO", "fase_llm")
-    monkeypatch.setenv("S9K_RESERVA_TICKET", "7")
+    monkeypatch.setenv("S9K_RESERVA_TICKET", str(t))
     with carga_pesada("llm", "petición"), carga_pesada("embeddings", "modelo"):
         pass                                         # cubiertos por la reserva del proceso: no se pide otra
     with pytest.raises(ParadaFinal, match="exclusion_stanza_llm"):
@@ -194,3 +201,54 @@ def test_ninguna_carga_pesada_esquiva_el_punto_unico():
     assert sueltos == []
     # El detector no es vacuo: encuentra los cuatro tipos de sumidero conocidos.
     assert {t for t, _, _ in out} >= {"llm", "ocr", "embeddings", "motor (Stanza)"}
+
+
+def test_reserva_heredada_sin_respaldo_es_parada_grave(coordinador, monkeypatch, tmp_path):
+    """Revisión de ad2066d9 (17): el entorno solo NOMBRA una reserva. Un ticket inventado, de otro tipo o de una
+    reserva ya liberada (un nieto que sobrevive al hijo de `ejecutar`) no cubre nada: parada definitiva."""
+    monkeypatch.setenv("S9K_RESERVA_TIPO", "evaluacion")
+    monkeypatch.setenv("S9K_RESERVA_TICKET", "999")
+    with pytest.raises(ParadaFinal, match="reserva_perdida"):
+        with carga_pesada("ocr", "pagina"):
+            pytest.fail("no debe empezar")
+    recursos.reiniciar_proceso()
+    t = coordinador.solicitar("evaluacion")
+    coordinador.esperar(t, 5)
+    monkeypatch.setenv("S9K_RESERVA_TICKET", str(t))
+    with carga_pesada("ocr", "pagina"):              # viva y sostenida por este proceso: vale
+        pass
+    coordinador.liberar(t)                           # el hijo terminó: la reserva ya no existe
+    with pytest.raises(ParadaFinal, match="reserva_perdida"):
+        with carga_pesada("ocr", "otra pagina"):
+            pytest.fail("no debe empezar")
+    # Nieto real: `ejecutar` lanza un hijo que deja un proceso suelto; al terminar el hijo, la reserva se
+    # libera y el nieto, con el entorno heredado, no puede cargar nada.
+    recursos.reiniciar_proceso()
+    nieto = tmp_path / "nieto.py"
+    salida = tmp_path / "salida"
+    nieto.write_text(
+        "import os, sys, time\n"
+        "if os.fork():\n    sys.exit(0)\n"
+        "time.sleep(1.0)\n"
+        "from s9k_integracion import recursos\n"
+        "try:\n"
+        "    with recursos.carga_pesada('ocr', 'nieto'):\n"
+        "        r = 'CARGO'\n"
+        "except recursos.ParadaFinal as e:\n"
+        "    r = 'PARADA ' + str(e)\n"
+        f"open({str(salida)!r}, 'w').write(r)\n")
+    monkeypatch.delenv("S9K_RESERVA_TIPO")
+    monkeypatch.delenv("S9K_RESERVA_TICKET")
+    monkeypatch.setenv("S9K_RECURSOS_DIR", str(coordinador.directorio))
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(sys.path))
+    previas = {x: signal.getsignal(x) for x in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        assert recursos.ejecutar(coordinador, "evaluacion", [sys.executable, str(nieto)]) == 0
+    finally:
+        for x, h in previas.items():
+            signal.signal(x, h)
+    for _ in range(100):
+        if salida.exists():
+            break
+        time.sleep(0.1)
+    assert salida.read_text().startswith("PARADA reserva_perdida")

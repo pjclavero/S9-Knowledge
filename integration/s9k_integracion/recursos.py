@@ -203,6 +203,27 @@ def inicio_proceso(pid: int) -> int | None:
     return int(campos[19])
 
 
+def padre_proceso(pid: int) -> int | None:
+    """PPID (campo 4 de /proc/<pid>/stat) o None si el proceso no existe."""
+    try:
+        datos = Path(f"/proc/{pid}/stat").read_text()
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        return None
+    return int(datos[datos.rindex(")") + 2:].split()[1])
+
+
+def linaje(pid: int, max_niveles: int = 64) -> list[list[int]]:
+    """[[pid, inicio], …] del proceso y sus antecesores (hasta init)."""
+    out: list[list[int]] = []
+    while pid and pid > 1 and len(out) < max_niveles:
+        ini = inicio_proceso(pid)
+        if ini is None:
+            break
+        out.append([pid, ini])
+        pid = padre_proceso(pid) or 0
+    return out
+
+
 def memoria_disponible_mib() -> int:
     for linea in Path("/proc/meminfo").read_text().splitlines():
         if linea.startswith("MemAvailable:"):
@@ -390,6 +411,14 @@ class Coordinador:
             e["reservas"].append(mia)
             return True
 
+    def reserva_vigente(self, ticket: int, tipo: str, pid: int | None = None) -> bool:
+        """La reserva `ticket` existe, está admitida, es del `tipo` y la sostiene el proceso o uno de sus
+        antecesores (pid E instante de arranque: un pid reutilizado no cuenta)."""
+        propios = {tuple(x) for x in linaje(pid or os.getpid())}
+        with self._estado() as e:
+            return any(r.ticket == ticket and r.tipo == tipo and any(tuple(p) in propios for p in r.procesos)
+                       for r in e["reservas"])
+
     def anadir_proceso(self, ticket: int, pid: int) -> None:
         """Un proceso hijo comparte la reserva (la reserva vive mientras viva alguno)."""
         with self._estado() as e:
@@ -531,8 +560,27 @@ def tipos_del_proceso(*, temporales: bool = True) -> set[str]:
     tipos = set(_PROCESO["registradas"]) | {t for t in _PROCESO["propias"] if temporales or t not in temp}
     env = os.environ.get("S9K_RESERVA_TIPO")
     if env in TIPOS and os.environ.get("S9K_RESERVA_TICKET"):
+        _validar_reserva_heredada(env, os.environ["S9K_RESERVA_TICKET"])
         tipos.add(env)
     return tipos
+
+
+def _validar_reserva_heredada(tipo: str, ticket: str) -> None:
+    """El entorno solo dice qué reserva tenía el proceso que lo lanzó. Un nieto que sobrevive al hijo (o un
+    proceso que copió el entorno) no la tiene: se comprueba contra el coordinador que la reserva sigue viva y
+    que la sostiene este proceso o uno de sus antecesores. Si no, PARADA (grave: se cargaría sin reserva)."""
+    try:
+        n = int(ticket)
+    except ValueError:
+        raise ParadaFinal(f"reserva_perdida: el ticket heredado no es un número ({tipo})") from None
+    c = _COORDINADOR["c"]
+    if c is None:
+        d = os.environ.get("S9K_RECURSOS_DIR")
+        if not d:
+            raise ParadaFinal(f"reserva_perdida: reserva heredada {tipo}#{n} sin coordinador con el que comprobarla")
+        c = Coordinador(Path(d))
+    if not c.reserva_vigente(n, tipo):
+        raise ParadaFinal(f"reserva_perdida: la reserva heredada {tipo}#{n} ya no existe o no es de este proceso")
 
 
 @contextlib.contextmanager
@@ -749,7 +797,9 @@ def ejecutar(coord: Coordinador, tipo: str, orden: Sequence[str], *, mib: int | 
     hijo = None
     try:
         coord.esperar(t, espera_max_s)
-        entorno = dict(os.environ, S9K_RESERVA_TICKET=str(t), S9K_RESERVA_TIPO=tipo)
+        # El hijo comprueba su reserva contra ESTE coordinador (`_validar_reserva_heredada`): se le dice dónde está.
+        entorno = dict(os.environ, S9K_RESERVA_TICKET=str(t), S9K_RESERVA_TIPO=tipo,
+                       S9K_RECURSOS_DIR=str(coord.directorio))
         if TIPOS[tipo].ventana_max:
             entorno.setdefault("S9K_VENTANA_MAX", str(TIPOS[tipo].ventana_max))
         hijo = subprocess.Popen(list(orden), env=entorno, preexec_fn=_morir_con_el_padre)

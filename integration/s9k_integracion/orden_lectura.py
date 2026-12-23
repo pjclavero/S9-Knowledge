@@ -5,14 +5,15 @@ reconocimiento (recall de palabras 0,98) sino de ORDEN. Tesseract (`--psm 3`) y 
 nativo de pypdf (`extract_text`, orden del flujo de contenido) recorrían las columnas de
 forma distinta. Aquí las dos fuentes se ordenan con el MISMO algoritmo sobre cajas:
 
-1. **Cabeceras y pies.** Una línea en la franja superior o inferior de la página
-   (`FRANJA`) que se repite en otras páginas (texto normalizado sin cifras) o que es solo
-   un número de página es cabecera o pie: sale del flujo del texto (se cuenta). Sin otras
-   páginas que comparar, solo el número de página suelto. Ronda 6: también el **titulillo
-   con folio** («DE D. JAIME. 24»): la línea más alta o más baja de la página, dentro de
-   `FRANJA_TITULILLO`, corta, en mayúsculas y con un número de página al principio o al
-   final (un documento de una sola página no tiene repeticiones con las que compararla).
-   Lo retirado no se pierde: su texto queda en el informe de la página.
+1. **Cabeceras y pies.** Nada sale del texto sin repetición DEMOSTRADA (revisión de ad2066d9):
+   una línea de la franja superior o inferior (`FRANJA`; la línea extrema, hasta
+   `FRANJA_TITULILLO`) es cabecera o pie si la misma línea aparece en al menos
+   `REPETICION_MINIMA` páginas (2 en documentos cortos) con las MISMAS cifras, o con una cifra
+   que sigue al número de página con un desfase constante (folio: «DE D. JAIME. 24», «Pág. 3»).
+   Un número suelto solo es folio si coincide con su página (o con el desfase demostrado). Un
+   título en mayúsculas con un número («CAPÍTULO 3», «LA BATALLA DE 1714»), un total al pie o
+   un titular con cifras distintas en cada página se quedan. Lo retirado no se pierde: se
+   conserva entero en el documento (`cabeceras_pies`) y en el informe de la página.
    Los **títulos** interiores (línea corta, centrada, aislada y en mayúsculas, p. ej. un
    encabezado de capítulo) se quedan en el texto, en su propio párrafo, y se marcan.
 2. **Columnas.** Proyección de x de las líneas «estrechas» (las que no ocupan casi todo el
@@ -34,7 +35,6 @@ que cruzan columnas; lo genérico (sin vocabulario de ninguna obra).
 from __future__ import annotations
 
 import re
-from collections import Counter
 from dataclasses import dataclass, field
 from statistics import median
 from typing import Generic, Sequence, TypeVar
@@ -45,7 +45,6 @@ from .paginas_pdf import Caja
 FRANJA = 0.08
 #: Franja ampliada solo para el titulillo con folio (línea extrema, corta, en mayúsculas y con número).
 FRANJA_TITULILLO = 0.12
-_FOLIO = re.compile(r"^\s*\d{1,4}\s+\S.*$|^.*\S\s+\d{1,4}\s*$")
 #: Una cabecera/pie (texto sin cifras) se repite en al menos estas páginas (2 en documentos cortos).
 REPETICION_MINIMA = 3
 #: Hueco mínimo entre columnas (fracción del ancho de la página).
@@ -106,6 +105,32 @@ class Elemento(Generic[T]):
         return self.caja.y + self.caja.h / 2
 
 
+@dataclass(frozen=True)
+class Repetidas:
+    """Cabeceras y pies demostrados en el documento: firma -> cifras fijas, o firma -> (posición, desfase)
+    de la cifra que sigue al número de página. `desfases`: los del folio (cifra − página) demostrados."""
+
+    fijas: dict = field(default_factory=dict)
+    folios: dict = field(default_factory=dict)
+    desfases: frozenset = frozenset()
+
+    def __contains__(self, firma: object) -> bool:
+        return firma in self.fijas or firma in self.folios
+
+    def __bool__(self) -> bool:
+        return bool(self.fijas or self.folios)
+
+    def retira(self, texto: str, pagina: int | None) -> bool:
+        f = _firma(texto)
+        cifras = _cifras(texto)
+        if f in self.fijas and self.fijas[f] == cifras:
+            return True
+        if f in self.folios and pagina is not None:
+            pos, desfase = self.folios[f]
+            return len(cifras) > pos and cifras[pos] - pagina == desfase
+        return False
+
+
 @dataclass
 class PaginaOrdenada(Generic[T]):
     """Resultado: líneas en orden de lectura, con el índice de párrafo de cada una."""
@@ -125,8 +150,16 @@ def _firma(texto: str) -> str:
     return " ".join(_CIFRAS.sub("#", texto.lower()).split())
 
 
+def _cifras(texto: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in _CIFRAS.findall(texto))
+
+
 def en_franja(e: Elemento) -> bool:
     return e.y1 <= FRANJA or e.y0 >= 1.0 - FRANJA
+
+
+def en_franja_titulillo(e: Elemento) -> bool:
+    return e.y1 <= FRANJA_TITULILLO or e.y0 >= 1.0 - FRANJA_TITULILLO
 
 
 def es_numero_de_pagina(texto: str) -> bool:
@@ -134,13 +167,45 @@ def es_numero_de_pagina(texto: str) -> bool:
     return bool(t) and (t.isdigit() or bool(re.fullmatch(r"(?i)p[áa]g(\.|ina)?\s*\d+", t))) and len(t) <= 12
 
 
-def firmas_repetidas(paginas: Sequence[Sequence[Elemento]]) -> frozenset[str]:
-    """Firmas de líneas de franja que se repiten en varias páginas del documento."""
-    cuenta: Counter[str] = Counter()
-    for lineas in paginas:
-        cuenta.update({_firma(e.texto) for e in lineas if en_franja(e) and _firma(e.texto)})
+def firmas_repetidas(paginas: Sequence[Sequence[Elemento]], numeros: Sequence[int] | None = None) -> Repetidas:
+    """Cabeceras y pies con repetición demostrada en el documento (`numeros`: el número de cada página;
+    por defecto 1, 2, 3…). Una firma (texto sin cifras) cuenta si aparece en `minimo` páginas y sus cifras
+    son siempre las mismas, o una de ellas sigue al número de página con un desfase constante (folio)."""
+    numeros = list(numeros) if numeros is not None else list(range(1, len(paginas) + 1))
+    vistas: dict[str, dict[int, tuple[int, ...]]] = {}
+    for pagina, lineas in zip(numeros, paginas):
+        for e in lineas:
+            f = _firma(e.texto)
+            if f and en_franja_titulillo(e):
+                vistas.setdefault(f, {}).setdefault(pagina, _cifras(e.texto))
     minimo = REPETICION_MINIMA if len(paginas) >= 2 * REPETICION_MINIMA else 2
-    return frozenset(f for f, n in cuenta.items() if n >= minimo)
+    fijas, folios = {}, {}
+    for f, porp in vistas.items():
+        if len(porp) < minimo:
+            continue
+        valores = set(porp.values())
+        if len(valores) == 1:
+            fijas[f] = next(iter(valores))
+            continue
+        largos = {len(c) for c in valores}
+        if len(largos) != 1:
+            continue
+        n = largos.pop()
+        for pos in range(n):
+            desf = {c[pos] - p for p, c in porp.items()}
+            resto = {c[:pos] + c[pos + 1:] for c in porp.values()}
+            if len(desf) == 1 and len(resto) == 1:
+                folios[f] = (pos, desf.pop())
+                break
+    return Repetidas(fijas, folios, frozenset(d for _, d in folios.values()))
+
+
+def es_folio(texto: str, pagina: int | None, repetidas: "Repetidas | frozenset") -> bool:
+    """Un número de página suelto, coherente con su página (o con el desfase demostrado del documento)."""
+    if pagina is None or not es_numero_de_pagina(texto):
+        return False
+    n = _cifras(texto)[-1]
+    return n - pagina in (getattr(repetidas, "desfases", frozenset()) | {0})
 
 
 def _mayusculas(texto: str) -> float:
@@ -148,20 +213,14 @@ def _mayusculas(texto: str) -> float:
     return sum(c.isupper() for c in letras) / len(letras) if len(letras) >= 3 else 0.0
 
 
-def es_titulillo_con_folio(e: Elemento, extremo: bool) -> bool:
-    """Línea más alta o más baja de la página, corta, en mayúsculas y con folio al principio o al final."""
-    t = e.texto.strip()
-    return (extremo and (e.y1 <= FRANJA_TITULILLO or e.y0 >= 1.0 - FRANJA_TITULILLO) and len(t) <= 60
-            and bool(_FOLIO.match(t)) and _mayusculas(_CIFRAS.sub("", t)) >= 0.7)
-
-
-def separar_cabeceras_pies(lineas: Sequence[Elemento[T]], repetidas: frozenset[str]
-                           ) -> tuple[list[Elemento[T]], list[Elemento[T]]]:
+def separar_cabeceras_pies(lineas: Sequence[Elemento[T]], repetidas: "Repetidas | frozenset",
+                           pagina: int | None = None) -> tuple[list[Elemento[T]], list[Elemento[T]]]:
     cuerpo, fuera = [], []
     extremos = ({id(min(lineas, key=lambda x: x.y0)), id(max(lineas, key=lambda x: x.y1))} if lineas else set())
+    retira = getattr(repetidas, "retira", None)
     for e in lineas:
-        if (en_franja(e) and (es_numero_de_pagina(e.texto) or _firma(e.texto) in repetidas)) \
-                or es_titulillo_con_folio(e, id(e) in extremos):
+        zona = en_franja(e) or (id(e) in extremos and en_franja_titulillo(e))
+        if zona and (es_folio(e.texto, pagina, repetidas) or (retira is not None and retira(e.texto, pagina))):
             fuera.append(e)
         else:
             cuerpo.append(e)
@@ -432,10 +491,12 @@ def _ordenar(lineas: list[Elemento], est: _Estado, prof: int = 0) -> list[list[E
     return out
 
 
-def ordenar_pagina(lineas: Sequence[Elemento[T]], repetidas: frozenset[str] = frozenset(),
-                   quitar_cabeceras_pies: bool = True) -> PaginaOrdenada[T]:
-    """Orden de lectura de una página. `repetidas`: de `firmas_repetidas` sobre el documento."""
-    cuerpo, fuera = (separar_cabeceras_pies(lineas, repetidas) if quitar_cabeceras_pies else (list(lineas), []))
+def ordenar_pagina(lineas: Sequence[Elemento[T]], repetidas: "Repetidas | frozenset" = frozenset(),
+                   quitar_cabeceras_pies: bool = True, pagina: int | None = None) -> PaginaOrdenada[T]:
+    """Orden de lectura de una página. `repetidas`: de `firmas_repetidas` sobre el documento; `pagina`: su
+    número (sin él, ningún número suelto se toma por folio)."""
+    cuerpo, fuera = (separar_cabeceras_pies(lineas, repetidas, pagina) if quitar_cabeceras_pies
+                     else (list(lineas), []))
     est = _Estado()
     bloques = _ordenar(list(cuerpo), est)
     res = PaginaOrdenada(cabeceras_pies=fuera, columnas_max=est.columnas_max, tablas=est.tablas,
