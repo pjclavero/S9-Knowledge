@@ -23,8 +23,8 @@ class MotorRelectura:
 
     version = "doble-relectura"
 
-    def __init__(self, normal, relectura, dpi_normal=300):
-        self.config = ConfigOcr(procesos=1)
+    def __init__(self, normal, relectura, dpi_normal=300, dir_reanudacion=None):
+        self.config = ConfigOcr(procesos=1, dir_reanudacion=dir_reanudacion)
         self.normal, self.relectura, self.dpi_normal = normal, relectura, dpi_normal
         self.llamadas = []
         self.descripcion = {"motor": "doble", "version": self.version, "idiomas": ["spa"]}
@@ -114,3 +114,19 @@ def test_casillas_y_campos_de_un_formulario_escaneado():
     lineas, campos = casillas_y_campos([LineaOcr("☑ Acepto", 0.9, ARRIBA, 2, (0, 1, 1), "relectura@400ppp")], 3)
     assert lineas[0].texto == "[X] Acepto" and campos[0]["procedencia"] == "relectura@400ppp"
     assert campos[0]["pagina"] == 3
+
+
+def test_la_reanudacion_no_repite_la_relectura(tmp_path):
+    def motor():
+        return MotorRelectura([_l("Rodnigo de Vivar parti0", 0.70)], [_l("Rodrigo de Vivar partió", 0.93)],
+                              dir_reanudacion=tmp_path / "rean")
+    pdf = _pdf([ESCANEADA])
+    m1 = motor()
+    primera = leer_pdf(pdf, nombre="e.pdf", ocr=m1)
+    assert [ll[2] for ll in m1.llamadas] == [None, 400]
+    m2 = motor()
+    segunda = leer_pdf(pdf, nombre="e.pdf", ocr=m2)
+    assert m2.llamadas == []                                               # ni la lectura ni la relectura
+    assert segunda.texto == primera.texto and "Rodrigo de Vivar partió" in segunda.texto
+    rel = segunda.informe_paginas[1]["relectura"]
+    assert rel["reanudada"] is True and rel["zonas"][0]["elegida"] == "relectura" and rel["dpi_relectura"] == 400

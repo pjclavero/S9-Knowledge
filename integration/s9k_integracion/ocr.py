@@ -453,6 +453,32 @@ class Reanudacion:
         tmp.write_text(json.dumps(p.a_json(), ensure_ascii=False), "utf-8")
         tmp.replace(self.dir / f"p{p.pagina}.json")
 
+    def _ruta_relectura(self, pagina: int, clave: str) -> Path:
+        return self.dir / f"r{pagina}-{hashlib.sha256(clave.encode()).hexdigest()[:16]}.json"
+
+    def cargar_relectura(self, pagina: int, clave: str) -> tuple[PaginaOcr, dict] | None:
+        """Relectura ya hecha de la página con los mismos topes (`clave`): página resultante e informe."""
+        if self.dir is None:
+            return None
+        f = self._ruta_relectura(pagina, clave)
+        if not f.is_file():
+            return None
+        try:
+            d = json.loads(f.read_text("utf-8"))
+            p = PaginaOcr.de_json(d["pagina"])
+        except (ValueError, KeyError, TypeError):
+            return None
+        p.reanudada = True
+        return p, {**d["informe"], "reanudada": True}
+
+    def guardar_relectura(self, pagina: int, clave: str, p: PaginaOcr, informe: dict) -> None:
+        """Solo una relectura ejecutada (no una omitida por un tope, que se reintenta en la siguiente pasada)."""
+        if self.dir is None:
+            return
+        tmp = self.dir / f".r{pagina}.tmp"
+        tmp.write_text(json.dumps({"pagina": p.a_json(), "informe": informe}, ensure_ascii=False), "utf-8")
+        tmp.replace(self._ruta_relectura(pagina, clave))
+
 
 def leer_paginas_pdf(motor: MotorOcr, pdf: Path, trabajos: Iterable[TrabajoPagina], *,
                      reanudacion: Reanudacion | None = None) -> dict[int, PaginaOcr]:
@@ -524,12 +550,14 @@ def _con_lectura(lineas: Sequence[LineaOcr], lectura: str, region: int | None = 
 
 def releer_mayor_resolucion(motor: "MotorOcr", pdf: Path, trabajos: Iterable[TrabajoPagina],
                             previas: dict[int, PaginaOcr], topes: TopesRelectura,
-                            reloj=time.monotonic) -> tuple[dict[int, PaginaOcr], dict[int, dict]]:
+                            reloj=time.monotonic, reanudacion: "Reanudacion | None" = None
+                            ) -> tuple[dict[int, PaginaOcr], dict[int, dict]]:
     """Relee a más resolución solo las páginas o zonas (regiones) cuya calidad pide `releer_mayor_resolucion`.
 
     Por zona se queda con UNA lectura completa (la original o la relectura), nunca mezcla líneas de dos. Cada
     línea conserva su caja sobre la página y su procedencia (`lectura`: `ocr@300ppp`, `relectura@400ppp`).
-    Devuelve las páginas (las no releídas, sin tocar) y un informe por página con lo intentado y lo elegido."""
+    Devuelve las páginas (las no releídas, sin tocar) y un informe por página con lo intentado y lo elegido.
+    Con `reanudacion`, una relectura ya hecha con los mismos topes no se repite: se recupera con su informe."""
     from .estructura import calidad_ocr
 
     limite = reloj() + topes.plazo_total_s
@@ -537,6 +565,10 @@ def releer_mayor_resolucion(motor: "MotorOcr", pdf: Path, trabajos: Iterable[Tra
     for t in trabajos:
         previa = previas.get(t.pagina)
         if previa is None or previa.diagnostico is not None:
+            continue
+        guardada = reanudacion.cargar_relectura(t.pagina, repr(topes)) if reanudacion else None
+        if guardada is not None:
+            out[t.pagina], informe[t.pagina] = guardada
             continue
         zonas = {i: [x for x in previa.lineas if x.parrafo[0] == i] for i in range(len(t.regiones))}
         un_bloque = len(t.regiones) == 1
@@ -589,4 +621,6 @@ def releer_mayor_resolucion(motor: "MotorOcr", pdf: Path, trabajos: Iterable[Tra
                                     alto_px=nueva.alto_px if todo else previa.alto_px,
                                     lineas_descartadas=nueva.lineas_descartadas if todo else previa.lineas_descartadas,
                                     segundos=round(previa.segundos + (nueva.segundos or 0.0), 3))
+        if reanudacion is not None:
+            reanudacion.guardar_relectura(t.pagina, repr(topes), out[t.pagina], fila)
     return out, informe

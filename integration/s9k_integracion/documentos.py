@@ -405,7 +405,8 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                 from .ocr import TopesRelectura, releer_mayor_resolucion
 
                 leidas, relecturas = releer_mayor_resolucion(
-                    motor, ruta, trabajos, leidas, TopesRelectura() if relectura == AUTO else relectura)
+                    motor, ruta, trabajos, leidas, TopesRelectura() if relectura == AUTO else relectura,
+                    reanudacion=rean)
         # Pasada 1: por página, las líneas nativas (con caja) y las OCR que se conservan.
         sin_texto: list[int] = []
         fallidas: dict[int, str] = {}
