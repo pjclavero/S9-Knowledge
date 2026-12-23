@@ -176,6 +176,14 @@ Funciones auxiliares (`comun.py`, organizador; deterministas, sin modelos, sin r
 - `normalizar_texto(t)`: NFC, `casefold`, espacios colapsados, sin comillas ni puntuación en los extremos. **Conserva** tildes y orden de palabras.
 - `valor_canonico(v)`: `{"k": kind, ...}` con `texto`/`enumerado` → `normalizar_texto(original_text)`; `numero` → número canónico (`repr` de `float`, sin `.0`); `cantidad` → número canónico + `normalizar_texto(unit)` (**sin conversión de unidades**); `booleano` → `true`/`false`; `fecha` → `tiempo_canonico(temporal)`. `text_es` nunca entra (lo genera un modelo).
 - `tiempo_canonico(t)`: todos los campos estructurados de §3.1 (`precision`, `calendar_kind`, `calendar` normalizado, `start`, `end`, `open_end`, `granularity`, `relation`, `relative_anchor`, `relative_to_id`, `period_entity_id`, `offset`, `duration`, `narrative_index`, `session_id`) y **además** `normalizar_texto(original_text)` cuando no hay ningún dato estructurado. Así «1204» y «el año 1204» con `start = 1204` coinciden, y dos expresiones vagas distintas no colisionan.
+- **Correcciones de la revisión independiente (prevalecen sobre los tres puntos anteriores):**
+  - `normalizar_texto` conserva el guion que es signo de un número («-5») o va pegado al final («B-»), y no vacía un texto formado solo por signos.
+  - Toda unidad declarada entra en la identidad, también con `numero`. En un símbolo de hasta 3 caracteres la caja distingue (mW ≠ MW).
+  - `TypedValue.comparator` (opcional) distingue «al menos 12» de «12».
+  - `start` y `end` conservan el signo del año y pierden los ceros a la izquierda.
+  - Lo no declarado y su equivalente explícito coinciden: `calendar_kind` ausente o `desconocido`, `gregoriano` deducido de `calendar`, granularidad igual a la que ya muestra la fecha, y una fecha exacta que solo da el año.
+  - La mención literal de un hablante sin resolver (`Attribution.speaker_text`) entra en la atribución.
+  - `VERSION_CLAVE_LOGICA` sigue en 2: ninguna clave v2 se ha persistido.
 
 **Excluidos a propósito:** `claim_id`, evidencias, `decision`, `contradicts`, `predicate.label_es`, `predicate_original`, `text_es`, `verb_es`, y todo lo de visibilidad: clasificación, concesiones, revelaciones, sesión de origen y registro. Dos evidencias de la misma proposición (también en sesiones o reingestas distintas) se consolidan; dos proposiciones distintas no; el mismo cargo en dos vigencias explícitas distintas son dos hechos sucesivos, no una contradicción (§3.1).
 
@@ -256,7 +264,7 @@ Regla `EQUIVALENCIA_EXPUESTA`: un `fusionar` sustentado solo por evidencias más
 
 | Campo | Tipo | Regla |
 |---|---|---|
-| `proposal_id` | `ObjId` (`rvp`) | Determinista: sesión + **identidad lógica** de los elementos (clave lógica v2 para afirmaciones; id de entidad, de equivalencia o de evento para los demás) + destinatario normalizado. Nunca de `claim_id`: una reingesta da la misma propuesta |
+| `proposal_id` | `ObjId` (`rvp`) | Determinista: sesión + **identidad lógica** de los elementos (clave lógica v2 para afirmaciones; tipo, id y subclave para los demás) + destinatario normalizado. Lo calcula `validacion.proposal_id_de`; si no coincide, `REVELACION_INDEBIDA`. Nunca de `claim_id`: una reingesta da la misma propuesta |
 | `elementos` | `list[ElementoRef]` (mín. 1) | Del lote o referenciados |
 | `destinatario` | `tipo` (`personaje`, `grupo`, `participantes_sesion`; **nunca `usuario`**, que es una persona real y no se infiere del texto), `entity_id` o `grupo_id` (si resuelto), `texto` literal, `resolution` (`resuelta`, `no_resuelta`, `ambigua`) | `participantes_sesion` = todos los participantes autorizados de la sesión |
 | `session_id`, `session_order` | `ObjId`, `int ≥ 0` | Los del fragmento si el texto narra la comunicación en esa sesión; si no, `None` |
@@ -482,3 +490,24 @@ Sin decisiones abiertas para el propietario.
 | B14.1 | Verificabilidad de A-O | Todos verificables con `EstadoElemento` y las funciones puras (§6) |
 | B14.2 | Quién certifica B06/B07 | El evaluador independiente (orden §52) (§6) |
 | B14.3 | Gold de temporalidad | Casos 1-14 requieren gold v2 con vigencia, calificadores y postura (§6.2) |
+
+### 9.1 Revisión independiente (23-12-2026): apto con correcciones
+
+| Hallazgo | Resolución |
+|---|---|
+| A2 — Una cita secreta compartida por las dos entidades anulaba `EQUIVALENCIA_EXPUESTA` | Se compara con el nivel más permisivo de cada entidad (`fusion_revela_equivalencia`). Si ese nivel no consta en el lote, `EQUIVALENCIA_NO_COMPROBABLE`: lo comprueba el escritor con el nivel publicado |
+| A4, M1 — La clave fundía hechos distintos y separaba fechas equivalentes | §4, «Correcciones de la revisión independiente» |
+| M2, M3 — Contexto previo y cadena de ámbitos sin contrastar | `validar_lote` aplica a `prior_context` las reglas de ámbito y nivel, y exige que la cadena del lote y la de sus fragmentos coincidan |
+| M9 — Un lote 1.1.0 válido se rechazaba | Las exigencias nuevas de tiempo y procedencia solo se aplican a lotes 1.2.0 |
+| M10 — Nivel de la región visual ignorado | El nivel de una evidencia es el más restrictivo entre fragmento y región |
+| Dos alias de una entidad daban la misma propuesta | La identidad de un elemento incluye tipo y subclave |
+| Hablante sin resolver | `Attribution.speaker_text`, solo en `personaje` o `fuente` |
+| A1 — El tope de sesión se medía en el eje del elemento | Cada concesión se mide con el tope del eje de su propio ámbito; sin tope en ese eje se deniega. Prevalece sobre §5.6 y §5.7 |
+| A3 — «Ver como personaje» conservaba permisos de dirección | Con personaje activo se ignoran todos los permisos de contenido |
+| M4 — Elegir sesión podía ampliar | `ContextoLector.sesion_pedida` se separa de `topes` (máximo autorizado) y se aplica el menor |
+| M5 — Afirmaciones con hablante, calificador o referencia temporal ocultos | `mostrar_afirmacion` exige sus estados; si alguno está oculto, se oculta la afirmación entera |
+| M6 — La ficha web exponía campos del motor | `AliasView` y `AtribucionView`; ningún DTO web usa modelos del motor |
+| M7 — Combinar niveles incomparables abría el elemento a quien clasifica | `EstadoElemento.niveles_origen`: para clasificar hay que poder ver además cada nivel de origen |
+| M8 — Rematerializar, revelar tras revocar y registros de revocación | Se respetan los miembros ya materializados; `generacion` permite conceder de nuevo con otro id; un registro con `revoca_a` nunca concede |
+| M10 — Región más restringida que la privacidad del fragmento | Una región `secreto`, `director` o `futuro` en un fragmento `publico` se rechaza |
+| Regla automática sin mirar el ámbito de la membresía | Solo cuentan las membresías del ámbito de la sesión |
