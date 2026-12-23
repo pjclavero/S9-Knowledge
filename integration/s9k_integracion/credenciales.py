@@ -33,11 +33,12 @@ ENV_CLAVE_MAESTRA = "S9K_PROVIDERS_MASTER_KEY"
 ENV_FICHERO_CLAVE = "S9K_PROVIDERS_MASTER_KEY_FILE"
 LONGITUD_MINIMA_CLAVE = 32
 _PREFIJO = "v1."
+_LIGADA = "destino:"       # la credencial solo se descifra para la dirección con la que se guardó
 _REF_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{1,60}$")
 
 
 class ResolutorCredenciales(Protocol):
-    def obtener(self, ref: str) -> str: ...
+    def obtener(self, ref: str, destino: str | None = None) -> str: ...
 
 
 def _permisos_privados(ruta: Path) -> None:
@@ -86,8 +87,16 @@ def descifrar(token: str, asociado: str, *, env: Mapping[str, str] | None = None
         crudo = base64.urlsafe_b64decode(token[len(_PREFIJO):].encode("ascii"))
         claro = AESGCM(material_de_clave(env)).decrypt(crudo[:12], crudo[12:], asociado.encode("utf-8"))
     except (InvalidTag, ValueError):
-        raise CredencialNoDisponible("la credencial guardada no se puede descifrar con la clave actual") from None
+        raise CredencialNoDisponible("la credencial guardada no se puede descifrar con la clave actual o para este destino") from None
     return claro.decode("utf-8")
+
+
+def validar_credencial(valor: str) -> None:
+    if not valor or not valor.strip():
+        raise CredencialNoDisponible("credencial vacía")
+    # Va en una cabecera HTTP: con un salto de línea, el error de la biblioteca repetiría el valor.
+    if not re.fullmatch(r"[\x21-\x7e]+", valor.strip()):
+        raise CredencialNoDisponible("la credencial contiene espacios o caracteres no válidos")
 
 
 def enmascarar(credencial: str) -> str:
@@ -121,27 +130,45 @@ class AlmacenCredenciales:
             raise CredencialNoDisponible("el almacén de credenciales no tiene el formato esperado")
         return {str(k): str(v) for k, v in datos.items()}
 
-    def guardar(self, ref: str, valor: str) -> None:
+    @staticmethod
+    def _asociado(ref: str, destino: str | None) -> str:
+        return ref if destino is None else f"{ref}\n{_LIGADA}{destino}"
+
+    def guardar(self, ref: str, valor: str, destino: str | None = None) -> None:
+        """Con `destino` (la URL base del proveedor), la credencial queda ligada a él en el dato asociado
+        del cifrado: quien la pida para otra dirección no puede descifrarla."""
         if not _REF_RE.fullmatch(ref) or buscar_secretos(ref):
             raise CredencialNoDisponible("referencia de credencial no válida")
-        if not valor or not valor.strip():
-            raise CredencialNoDisponible("credencial vacía")
+        validar_credencial(valor)
         datos = self._leer()
-        datos[ref] = cifrar(valor.strip(), ref, env=self._env)
+        datos[ref] = cifrar(valor.strip(), self._asociado(ref, destino), env=self._env)
+        self._escribir(datos)
+
+    def borrar(self, ref: str) -> bool:
+        datos = self._leer()
+        if datos.pop(ref, None) is None:
+            return False
+        self._escribir(datos)
+        return True
+
+    def _escribir(self, datos: dict[str, str]) -> None:
         tmp = self._ruta.with_name(self._ruta.name + ".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(datos, f)
         os.replace(tmp, self._ruta)
 
-    def obtener(self, ref: str) -> str:
+    def obtener(self, ref: str, destino: str | None = None) -> str:
         token = self._leer().get(ref)
         if token is None:
             raise CredencialNoDisponible("no hay credencial guardada para esa referencia")
-        return descifrar(token, ref, env=self._env)
+        return descifrar(token, self._asociado(ref, destino), env=self._env)
 
-    def pista(self, ref: str) -> str | None:
+    def existe(self, ref: str | None) -> bool:
+        return ref is not None and ref in self._leer()
+
+    def pista(self, ref: str, destino: str | None = None) -> str | None:
         try:
-            return enmascarar(self.obtener(ref))
+            return enmascarar(self.obtener(ref, destino))
         except CredencialNoDisponible:
             return None

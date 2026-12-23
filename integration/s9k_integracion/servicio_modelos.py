@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from .recursos import Coordinador
+from .recursos import Coordinador, reserva_del_proceso
 
 #: Fábrica: devuelve los modelos cargados y las operaciones que sabe atender con ellos.
 Fabrica = Callable[[], tuple[Any, dict[str, Callable[[Any, dict], Any]]]]
@@ -72,7 +72,8 @@ class ServicioModelos:
         # cola es compartido (grupo) por el worker y las evaluaciones de los equipos.
         self.direccion.parent.mkdir(mode=0o700, exist_ok=True)
         os.chmod(self.direccion.parent, 0o700)
-        with self.coordinador.reservar(self.tipo, etiqueta="proceso de modelos") as ticket:
+        with self.coordinador.reservar(self.tipo, etiqueta="proceso de modelos") as ticket, \
+                reserva_del_proceso(self.tipo):
             if self.direccion.exists():
                 self.direccion.unlink()
             srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

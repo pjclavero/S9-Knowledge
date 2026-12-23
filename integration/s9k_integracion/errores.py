@@ -6,6 +6,8 @@ class ErrorIntegracion(Exception):
     codigo = "error_integracion"
     #: Si el trabajo puede continuar más tarde con el mismo resultado esperado (p. ej. con presupuesto nuevo).
     retryable = False
+    #: La petición no se envió o el servicio la rechazó (4xx): se libera la reserva de coste.
+    sin_coste = False
 
     def __init__(self, mensaje: str, *, codigo: str | None = None) -> None:
         super().__init__(mensaje)
@@ -45,6 +47,13 @@ class RedireccionRechazada(ErrorIntegracion):
     codigo = "redireccion_rechazada"
 
 
+class DestinoNoPermitido(ErrorIntegracion):
+    """La dirección del proveedor no corresponde a lo declarado (local o externo): no se conecta."""
+
+    codigo = "destino_no_permitido"
+    sin_coste = True
+
+
 class AislamientoBoveda(ErrorIntegracion):
     codigo = "aislamiento_boveda"
 
@@ -63,12 +72,14 @@ class CredencialNoDisponible(ErrorIntegracion):
     """Sin credencial utilizable. El mensaje nunca contiene la credencial."""
 
     codigo = "credencial_no_disponible"
+    sin_coste = True
 
 
 class SecretoEnCarga(ErrorIntegracion):
     """La carga hacia un proveedor contiene algo con forma de credencial: no se envía."""
 
     codigo = "secreto_en_carga"
+    sin_coste = True
 
 
 class PresupuestoAgotado(ErrorIntegracion):
@@ -97,6 +108,18 @@ class CosteAgotado(ErrorIntegracion):
     """La petición superaría el tope de gasto declarado para el proveedor externo: no se envía."""
 
     codigo = "coste_agotado"
+
+
+class DependenciaSistemaAusente(ConfiguracionInvalida):
+    """Falta una herramienta de sistema declarada en `integration/requisitos-sistema.txt` (p. ej. pdftotext)."""
+
+    codigo = "dependencia_sistema_ausente"
+
+
+class RecursosInsuficientes(ConfiguracionInvalida):
+    """La guarda de recursos del servidor de IA no admite ahora empezar: no se escribe nada."""
+
+    codigo = "recursos_insuficientes"
 
 
 class ParadaFinal(BaseException):

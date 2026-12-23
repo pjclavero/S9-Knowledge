@@ -12,8 +12,10 @@ conocimiento validado, errores, pérdidas entre etapas, tiempos, tokens y RSS.
 La observación envuelve objetos y funciones del motor en tiempo de ejecución
 para mirar sus entradas y salidas; no cambia lo que devuelven.
 
-Inferencia: Ollama local con `num_ctx=8192` y `keep_alive` largo siempre (otro
-contexto obliga a recargar el modelo). Presupuesto (`--presupuesto-s`)
+Inferencia: Ollama local con `num_ctx=8192` (otro contexto obliga a recargar el modelo) y
+`keep_alive` de 30 min, ampliable con `--keep-alive` o `S9K_KEEP_ALIVE`; sin guarda de recursos
+(`S9K_IA_GUARDA_CMD`) se recorta a 5 min, y con la guarda en rojo no se empieza (PR #335, sin un
+segundo módulo de guarda: se usa `vigilancia.consultar_guarda`). Presupuesto (`--presupuesto-s`)
 obligatorio en modo real: suma `prompt_eval_duration + eval_duration`, separa
 `load_duration` y, al agotarse, rechaza las llamadas siguientes sin enviarlas;
 el motor recibe el error, cierra el lote (fragmentos fallidos, nada sustentado
@@ -55,12 +57,13 @@ from s9k_contrato.proveedores import ProviderConfig
 from s9k_contrato.validacion import PendienteEscritor, pendientes_del_escritor, validar_lote
 
 from .busqueda import BusquedaCandidatos
-from .documentos import leer_fuente
+from .documentos import exigir_pdftotext, leer_fuente
 from .embeddings import ConfigEmbeddings
-from .errores import AislamientoBoveda, ConfiguracionInvalida, MotorNoDisponible, ParadaFinal
+from .errores import AislamientoBoveda, ConfiguracionInvalida, MotorNoDisponible, ParadaFinal, RecursosInsuficientes
 from .fragmentacion import fragmentar
 from .politica import PoliticaSalida, mas_restrictiva
 from .proveedores import construir_proveedores
+from .recursos import carga_pesada
 from .simulacion import GenerativoSimulado
 from . import fases as fases_mod
 from . import vigilancia as vigilancia_mod
@@ -68,7 +71,9 @@ from .trazas import RECHAZADA_POR_PRESUPUESTO, Presupuesto, RespuestasPersistent
 
 MOTOR_POR_DEFECTO = "s9k_engine:crear_motor"
 NUM_CTX = 8192
-KEEP_ALIVE = "2h"
+KEEP_ALIVE = "30m"
+#: Sin guarda de recursos no hay señal de margen: el modelo no se queda residente más de esto.
+KEEP_ALIVE_SIN_GUARDA = "5m"
 RAIZ_REPO = Path(__file__).resolve().parents[2]
 SALIDA_PRESUPUESTO_AGOTADO = 3
 #: Fase LLM sin el análisis de la fase 1 de algún grupo: se niega en vez de suplirlo con Stanza.
@@ -118,20 +123,24 @@ CARACTERES_POR_TOKEN = 3.0
 
 
 # ------------------------------------------------------------------ motor
-def cargar_motor(especificacion: str = MOTOR_POR_DEFECTO, **opciones: Any) -> KnowledgeEngine:
-    """`modulo:objeto`. Si el objeto es invocable y no es ya un motor, se invoca con `opciones`."""
+def cargar_motor(especificacion: str = MOTOR_POR_DEFECTO, *, familia: str = "stanza", **opciones: Any) -> KnowledgeEngine:
+    """`modulo:objeto`. Si el objeto es invocable y no es ya un motor, se invoca con `opciones`.
+
+    La importación y la construcción del motor (que carga Stanza) pasan por `recursos.carga_pesada`. `familia`:
+    "stanza" salvo en la fase LLM ("llm"), que trabaja con el análisis guardado y nunca carga Stanza."""
     src = os.environ.get("S9K_ENGINE_SRC")
     if src and src not in sys.path:
         sys.path.insert(0, src)
     modulo, _, nombre = especificacion.partition(":")
-    try:
-        mod = importlib.import_module(modulo)
-    except ImportError as exc:
-        raise MotorNoDisponible(f"motor de A no instalado ({modulo}): no hay sustituto") from exc
-    obj = getattr(mod, nombre or "crear_motor", None)
-    if obj is None:
-        raise MotorNoDisponible(f"{modulo} no expone {nombre!r}")
-    motor = obj if hasattr(obj, "process") and not isinstance(obj, type) else obj(**opciones)
+    with carga_pesada(familia, f"motor {especificacion}"):
+        try:
+            mod = importlib.import_module(modulo)
+        except ImportError as exc:
+            raise MotorNoDisponible(f"motor de A no instalado ({modulo}): no hay sustituto") from exc
+        obj = getattr(mod, nombre or "crear_motor", None)
+        if obj is None:
+            raise MotorNoDisponible(f"{modulo} no expone {nombre!r}")
+        motor = obj if hasattr(obj, "process") and not isinstance(obj, type) else obj(**opciones)
     if not hasattr(motor, "process"):
         raise MotorNoDisponible(f"{especificacion} no produce un KnowledgeEngine")
     return motor
@@ -646,7 +655,7 @@ def _argumentos(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--prellenado-tok-s", type=float, default=12.0,
                     help="velocidad de prellenado supuesta para rechazar antes de enviar (medida en real-01: ≈28)")
     ap.add_argument("--modelo", default="qwen2.5:7b")
-    ap.add_argument("--keep-alive", default=KEEP_ALIVE)
+    ap.add_argument("--keep-alive", default=None, help=f"por defecto S9K_KEEP_ALIVE o {KEEP_ALIVE}")
     ap.add_argument("--timeout-s", type=float, default=900.0)
     ap.add_argument("--max-caracteres", type=int, default=2000)
     ap.add_argument("--max-salida-tokens", type=int, default=2048)
@@ -690,6 +699,28 @@ def _preparar_resultados(ruta: Path) -> Path:
     return r
 
 
+def keep_alive_y_guarda(pedido: str) -> tuple[str, str]:
+    """(keep_alive efectivo, decisión) antes de la primera inferencia, con la guarda de `vigilancia`.
+
+    - Sin guarda configurada: no hay señal de margen; el `keep_alive` se recorta a `KEEP_ALIVE_SIN_GUARDA`.
+    - Guarda en rojo, sin respuesta a tiempo o no ejecutable: `RecursosInsuficientes` (no se empieza).
+    - Guarda en verde: el `keep_alive` pedido; la respuesta vale para las consultas inmediatas.
+    """
+    orden = os.environ.get(vigilancia_mod.VARIABLE_GUARDA)
+    r = vigilancia_mod.consultar_guarda(orden)
+    if not r["configurada"]:
+        corto = fases_mod.segundos_keep_alive(KEEP_ALIVE_SIN_GUARDA) < fases_mod.segundos_keep_alive(pedido)
+        return (KEEP_ALIVE_SIN_GUARDA if corto else pedido), "sin_guarda"
+    if not r["permitido"]:
+        raise RecursosInsuficientes(f"la guarda de recursos no admite empezar ({r['motivo']}); no se ha escrito nada")
+    vigilancia_mod.recordar_guarda(orden, r)
+    return pedido, "guarda_en_verde"
+
+
+#: La comprobación B5 se declara como la evaluación B02.4 (sin valor por defecto en quien construye).
+EVALUACION = "B02.4"
+
+
 def _proveedores(a: argparse.Namespace, traza: Traza, presupuesto: Presupuesto | None,
                  respuestas: RespuestasPersistentes | None = None):
     params = {"num_ctx": NUM_CTX, "keep_alive": a.keep_alive, "timeout_s": a.timeout_s, "seed": 0}
@@ -713,7 +744,7 @@ def _proveedores(a: argparse.Namespace, traza: Traza, presupuesto: Presupuesto |
         endpoints["ollama-ia"] = url
     # La comprobación B5 es una evaluación local: solo proveedores locales (orden del propietario, 20-12).
     return construir_proveedores(configs, endpoints=endpoints, embeddings=emb, traza=traza, presupuesto=presupuesto,
-                                 fabricas=fabricas, politica=PoliticaSalida(modo_evaluacion=True),
+                                 fabricas=fabricas, politica=PoliticaSalida(modo_evaluacion=True, evaluacion=EVALUACION),
                                  respuestas=respuestas), configs
 
 
@@ -738,8 +769,7 @@ def _fase_analisis(a: argparse.Namespace, salida: Path, grupos: list[list[Source
     opciones: dict[str, Any] = {"hilos": a.hilos} if a.hilos else {}
     if ventana:
         opciones["max_caracteres_ventana"] = ventana
-    vigilancia_mod.esperar_guarda()      # guarda externa de IA justo antes de poder cargar Stanza
-    motor = cargar_motor(a.motor, **opciones)
+    motor = cargar_motor(a.motor, **opciones)     # guarda, reserva y parada: recursos.carga_pesada
     if not hasattr(motor, "analizar"):
         raise MotorNoDisponible(f"{a.motor} no ofrece analizar(): no hay fase 1 separada")
     almacen = fases_mod.Almacen(a.almacen)
@@ -779,6 +809,7 @@ def _fase_analisis(a: argparse.Namespace, salida: Path, grupos: list[list[Source
 
 def _main(argv: list[str] | None = None) -> int:
     a = _argumentos(argv)
+    exigir_pdftotext()          # dependencia de instalación: sin pdftotext, error claro antes de empezar
     if a.fase != "completa" and a.almacen is None:
         raise ConfiguracionInvalida(f"--fase {a.fase} necesita --almacen")
     if a.fase == "analisis":
@@ -794,6 +825,12 @@ def _main(argv: list[str] | None = None) -> int:
         signal.signal(signal.SIGTERM, _pausar)   # SIGTERM = pausa ordenada (cierra la petición en curso)
     if not a.simulado and (a.presupuesto_s is None or a.presupuesto_s <= 0):
         raise ConfiguracionInvalida("modo real: --presupuesto-s es obligatorio y positivo")
+    keep_alive_pedido = a.keep_alive or os.environ.get("S9K_KEEP_ALIVE") or KEEP_ALIVE
+    fases_mod.segundos_keep_alive(keep_alive_pedido)          # formato válido o error antes de empezar
+    a.keep_alive, decision_recursos = keep_alive_pedido, "no_aplica"
+    if not a.simulado:          # antes de escribir nada: con la guarda en rojo no se empieza
+        a.keep_alive, decision_recursos = keep_alive_y_guarda(keep_alive_pedido)
+        print(json.dumps({"recursos_ia": decision_recursos, "keep_alive_efectivo": a.keep_alive}), flush=True)
     salida = _preparar_resultados(a.resultados)
     _EN_CURSO["salida"] = salida
     t_inicio = time.monotonic()
@@ -820,7 +857,7 @@ def _main(argv: list[str] | None = None) -> int:
         datos = Path(fichero).read_bytes()
         documentos.append((rel, datos, sha256_de(datos)))
     priv = PrivacyClass(a.privacidad)
-    config_publica = {"modo": "simulado" if a.simulado else "real", "num_ctx": NUM_CTX, "keep_alive": a.keep_alive,
+    config_publica = {"modo": "simulado" if a.simulado else "real", "num_ctx": NUM_CTX, "keep_alive": keep_alive_pedido,
                       "modelo": configs[0].model, "max_caracteres": a.max_caracteres, "ventana_reserva": ventana_reserva,
                       "max_salida_tokens": a.max_salida_tokens,
                       "registrar": a.registrar, "un_lote": a.un_lote, "motor": a.motor, "idioma": a.idioma,
@@ -870,7 +907,7 @@ def _main(argv: list[str] | None = None) -> int:
     opciones = {"hilos": a.hilos} if a.hilos else {}
     if ventana_reserva:   # la reserva del coordinador fija la ventana lingüística (pico dentro de la reserva)
         opciones["max_caracteres_ventana"] = ventana_reserva
-    motor = cargar_motor(a.motor, **opciones)
+    motor = cargar_motor(a.motor, familia="llm" if a.fase == "llm" else "stanza", **opciones)
     obs.instrumentar(motor)
     lookup = BusquedaCandidatos(provs.embeddings, filtrar_privacidad=provs.externos_activos)
     fases = [todos] if a.un_lote else chunks_por_doc
@@ -972,6 +1009,8 @@ def _main(argv: list[str] | None = None) -> int:
                       else "parcial_continuable" if any(e in ("parcial_continuable", "no_iniciada") for e in estados)
                       else "parcial")
     resumen = {"codigo_salida": codigo, "estado_trabajo": estado_trabajo,
+               "recursos_ia": {"decision": decision_recursos, "keep_alive_pedido": keep_alive_pedido,
+                               "keep_alive_efectivo": a.keep_alive},
                "reintentar": [c for r in resultados for c in r["reintentar"]],
                "presupuesto": presupuesto.estado() if presupuesto else None,
                "rss": rss_mib(), "tiempos": tiempos,

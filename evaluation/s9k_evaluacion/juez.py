@@ -16,7 +16,7 @@ from typing import Iterable, Literal, Mapping, Protocol, runtime_checkable
 
 from .normalizacion import norm
 
-TipoConsulta = Literal["predicado", "tipo", "atributo", "valor", "entidad", "evento", "soporte", "vigencia"]
+TipoConsulta = Literal["predicado", "tipo", "atributo", "valor", "entidad", "evento", "soporte", "vigencia", "calificador"]
 
 
 @dataclass(frozen=True)

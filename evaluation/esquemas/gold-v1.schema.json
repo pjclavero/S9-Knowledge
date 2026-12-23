@@ -458,6 +458,9 @@
           },
           "uniqueItems": true,
           "description": "Tipos que se aceptan además de `tipo` cuando dos anotaciones independientes discrepan en el tipo y el texto no lo decide (regla R5 de RESOLUCION_AUTOMATICA.md). No decide la verdad: tolera cualquiera de las dos lecturas."
+        },
+        "visibilidad": {
+          "$ref": "#/$defs/visibilidad"
         }
       }
     },
@@ -570,6 +573,9 @@
         },
         "postura": {
           "$ref": "#/$defs/postura"
+        },
+        "visibilidad": {
+          "$ref": "#/$defs/visibilidad"
         }
       }
     },
@@ -626,6 +632,9 @@
         },
         "atribucion": {
           "$ref": "#/$defs/atribucion"
+        },
+        "visibilidad": {
+          "$ref": "#/$defs/visibilidad"
         }
       }
     },
@@ -1052,6 +1061,15 @@
             "string",
             "null"
           ]
+        },
+        "equivalentes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "description": "Códigos que el gold declara equivalentes a code (solo el código; entidad, valor y unidad siguen exactos)."
         }
       },
       "oneOf": [
@@ -1141,6 +1159,44 @@
           }
         }
       ]
+    },
+    "visibilidad": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "nivel",
+        "origen"
+      ],
+      "description": "Contrato 1.2.0: visibilidad que el TEXTO indica para el elemento (RestriccionPropuesta). Se anota; el comparador aún no la puntúa.",
+      "properties": {
+        "nivel": {
+          "enum": [
+            "general",
+            "referencia",
+            "campana",
+            "partida",
+            "grupo",
+            "personaje",
+            "usuario",
+            "director",
+            "secreto",
+            "futuro",
+            "pendiente_clasificacion"
+          ]
+        },
+        "origen": {
+          "enum": [
+            "heredada_de_fuente",
+            "indicada_en_texto"
+          ]
+        },
+        "evidencia": {
+          "$ref": "#/$defs/evidencia"
+        },
+        "nota": {
+          "type": "string"
+        }
+      }
     }
   }
 }

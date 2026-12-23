@@ -28,6 +28,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -48,16 +49,14 @@ from s9k_contrato.proveedores import (
     puede_enviar,
 )
 
-from .errores import EntradaDemasiadoLarga, EnvioNoPermitido, ErrorIntegracion, ParadaFinal, ProveedorNoDisponible
-from .http_seguro import abrir_seguro, leer_acotado
-from . import vigilancia as _vig
-from .vigilancia import PAUSA_S, esperar_guarda
+from .errores import DestinoNoPermitido, EntradaDemasiadoLarga, EnvioNoPermitido, ErrorIntegracion, ParadaFinal, ProveedorNoDisponible
+from .http_seguro import abrir_local, leer_acotado
+from .politica import PoliticaSalida
+from .recursos import RecursosInsuficientes, carga_pesada, parada_definitiva
+from .vigilancia import PAUSA_S
 
 #: Modo de carga única (`S9K_CARGA_UNICA=1`): el modelo lo carga otro; este proceso no puede provocar una carga.
 VARIABLE_CARGA_UNICA = "S9K_CARGA_UNICA"
-#: Pausa total máxima por denegación de la guarda en carga única; después, parada final.
-PAUSA_GUARDA_MAX_S = 20 * 60.0
-_PAUSA_GUARDA = {"acumulada_s": 0.0}
 
 
 class ErrorServidor(ProveedorNoDisponible):
@@ -72,6 +71,39 @@ class SinConexion(ProveedorNoDisponible):
     """Ollama no acepta o corta la conexión: se pausa y se repite la petición (no es un fallo de la llamada)."""
 
 MAX_RESPUESTA_BYTES = 4 * 1024 * 1024
+#: `/api/tags` no ejecuta nada: plazo propio y corto, y unos pocos reintentos (solo de esa consulta).
+PLAZO_ETIQUETAS_S = 10.0
+PAUSAS_ETIQUETAS_S = (1.0, 2.0)
+
+#: Un Ollama propio puede reenviar la petición a ollama.com. Se reconoce por el nombre del modelo (`x:cloud`,
+#: `x:120b-cloud`) y, si se le puso otro nombre, porque la API lo declara: `remote_model` y `remote_host` en
+#: `/api/tags` (docs.ollama.com/api/tags) y en la respuesta de `/api/chat` (api/types.go del proyecto).
+_NOMBRE_EN_LA_NUBE = re.compile(r"[:/-]cloud$", re.IGNORECASE)
+_MOTIVO_NUBE = "ese modelo se ejecuta en la nube aunque el servidor sea propio: no es un proveedor local"
+
+
+def exigir_nombre_local(modelo: str) -> None:
+    if _NOMBRE_EN_LA_NUBE.search(modelo.strip()):
+        raise DestinoNoPermitido(_MOTIVO_NUBE)
+
+
+def exigir_modelo_local(modelo: str, etiquetas: Any) -> None:
+    """`etiquetas`: respuesta de `/api/tags`. Falla cerrado si no tiene la forma esperada o si el modelo no
+    figura en ella con ese mismo nombre. La única equivalencia es la etiqueta implícita (`x` = `x:latest`):
+    Ollama entiende otras formas de escribir un nombre (`library/x`), y por ellas se colaría un alias remoto."""
+    def norma(x: Any) -> str:
+        t = x if isinstance(x, str) else ""
+        return t if not t or ":" in t.rsplit("/", 1)[-1] else f"{t}:latest"
+    exigir_nombre_local(modelo)
+    lista = etiquetas.get("models") if isinstance(etiquetas, dict) else None
+    if not isinstance(lista, list) or not all(isinstance(m, dict) for m in lista):
+        raise ErrorIntegracion("Ollama no dice qué modelos tiene", codigo="respuesta_invalida")
+    propias = [m for m in lista if norma(modelo) in (norma(m.get("name")), norma(m.get("model")))]
+    if not propias:
+        raise ErrorIntegracion("el modelo configurado no figura en la lista de modelos de Ollama con ese mismo nombre; "
+                               "no se envía nada", codigo="modelo_no_listado")
+    if any(m.get("remote_model") or m.get("remote_host") for m in propias):
+        raise DestinoNoPermitido(_MOTIVO_NUBE)
 
 _SEMAFOROS: dict[str, threading.BoundedSemaphore] = {}
 _SEMAFOROS_LOCK = threading.Lock()
@@ -105,6 +137,7 @@ class ConfigOllama:
             raise ProveedorNoDisponible("Ollama sin endpoint configurado: no hay valor por defecto")
         if not self.base_url.startswith(("http://", "https://")):
             raise ProveedorNoDisponible("el endpoint de Ollama debe ser http(s)")
+        exigir_nombre_local(self.model)
         if int(self.num_ctx) < 512:
             raise ProveedorNoDisponible("num_ctx debe fijarse explícitamente (>= 512)")
 
@@ -135,7 +168,9 @@ class OllamaGenerativo:
     proveedor: ProviderConfig
     conexion: ConfigOllama
     capability: Capability = Capability.generacion
-    abrir: Callable[..., Any] = field(default=abrir_seguro, repr=False)
+    abrir: Callable[..., Any] = field(default=abrir_local, repr=False)
+    #: Se consulta antes de cada envío, también tras una pausa larga (ver `PoliticaSalida.revalidar`).
+    politica: PoliticaSalida | None = field(default=None, repr=False)
     ultimo_error: str | None = field(default=None, init=False)
     ultima_metrica: dict[str, Any] | None = field(default=None, init=False)
     plazo_maximo_s: float | None = field(default=None, init=False)
@@ -180,16 +215,23 @@ class OllamaGenerativo:
         unica = carga_unica()
         with sem:
             while True:
-                if unica:
-                    self._antes_de_pedir_carga_unica()
-                else:
-                    esperar_guarda()  # guarda externa de IA: denegada = pausa antes de pedir (S9K_IA_GUARDA_CMD)
                 espera = time.monotonic() - t_cola
                 try:
-                    datos = self._post("/api/chat", cuerpo)
+                    # Punto único de carga pesada (`recursos.carga_pesada`): parada definitiva, exclusión con
+                    # Stanza, guarda externa (pausa acotada a 20 min) y reserva. Dentro, tras cualquier pausa: de
+                    # quién es el modelo, en carga única que siga residente y, al final, la política vigente.
+                    with carga_pesada("llm", f"petición generativa a {self.conexion.model}",
+                                      intervalo_s=self.pausa_sin_conexion_s, dormir=lambda s: time.sleep(s),
+                                      tras_pausa=self._exigir_residencia if unica else None):
+                        exigir_modelo_local(self.conexion.model, self._etiquetas())
+                        if unica:
+                            self._exigir_residencia()
+                        self._exigir_politica(request)
+                        espera = time.monotonic() - t_cola
+                        datos = self._post("/api/chat", cuerpo)
                 except (SinConexion, ErrorServidor) as exc:
                     if unica:     # conexión, 5xx o respuesta cortada: parada final, nunca otra carga
-                        raise ParadaFinal(f"{type(exc).__name__}: {exc}") from exc
+                        raise parada_definitiva(f"{type(exc).__name__}: {exc}") from exc
                     if isinstance(exc, ErrorServidor):
                         return self._fallo(f"{exc.codigo}: {exc}",
                                            usage=Usage(calls=1, failures=1, queue_seconds=espera))
@@ -199,6 +241,8 @@ class OllamaGenerativo:
                           file=sys.stderr, flush=True)
                     time.sleep(self.pausa_sin_conexion_s)
                     continue
+                except (RecursosInsuficientes, EnvioNoPermitido):
+                    raise                 # sin coordinador o sin permiso no se pide nada: no es un fallo de la llamada
                 except ErrorIntegracion as exc:
                     return self._fallo(f"{exc.codigo}: {exc}", usage=Usage(calls=1, failures=1, queue_seconds=espera))
                 break
@@ -212,42 +256,37 @@ class OllamaGenerativo:
             return f"estado_de_ollama_desconocido: {type(exc).__name__}"
         return motivo_no_residente(cargados, self.conexion.model, self.conexion.num_ctx)
 
-    def _antes_de_pedir_carga_unica(self) -> None:
-        """Guarda y residencia antes de cada petición en carga única; si no, parada final sin enviar nada.
+    def _exigir_politica(self, request: GenerationRequest) -> None:
+        motivo = self.politica.motivo_rechazo(request.privacy, self.proveedor) if self.politica else None
+        if motivo:
+            raise EnvioNoPermitido(f"{self.proveedor.provider_id}: {motivo}")
 
-        Denegación de emergencia: parada inmediata. Ambigua (o tiempo agotado de la guarda): una sola espera; si
-        persiste, parada. Ordinaria: pausa acotada a 20 min en total. Tras cada espera, el modelo debe seguir
-        residente con el mismo contexto y al menos 60 s de vida."""
-        orden = os.environ.get(_vig.VARIABLE_GUARDA)
-        ambigua_previa = False
-        while True:
-            r = _vig.consultar_guarda(orden)
-            if not r["configurada"] or r["permitido"]:
-                _vig.recordar_guarda(orden, r)
-                break
-            clase = r.get("clase", "denegada")
-            if clase == "emergencia":
-                raise ParadaFinal(f"guarda_emergencia: {r['motivo']}")
-            if clase == "ambigua" and ambigua_previa:
-                raise ParadaFinal(f"guarda_ambigua_persistente: {r['motivo']}")
-            ambigua_previa = clase == "ambigua"
-            if _PAUSA_GUARDA["acumulada_s"] + self.pausa_sin_conexion_s > PAUSA_GUARDA_MAX_S:
-                raise ParadaFinal(f"guarda_denegada_mas_de_{PAUSA_GUARDA_MAX_S / 60:.0f}_min: {r['motivo']}")
-            print(f"guarda: pausa ({r['motivo']}, {clase})", file=sys.stderr, flush=True)
-            time.sleep(self.pausa_sin_conexion_s)
-            _PAUSA_GUARDA["acumulada_s"] += self.pausa_sin_conexion_s
-            motivo = self._residencia()       # tras cada espera, el modelo debe seguir residente
-            if motivo:
-                raise ParadaFinal(motivo)
+    def _exigir_residencia(self) -> None:
+        """Carga única: antes de cada petición y tras cada pausa de la guarda, el modelo debe seguir residente con el
+        mismo contexto y al menos 60 s de vida; si no, parada final sin enviar nada (nunca se provoca una carga).
+        Emergencia, ambigua persistente y denegación de más de 20 min las resuelve `recursos.guarda_acotada`."""
         motivo = self._residencia()
         if motivo:
             raise ParadaFinal(motivo)
 
-    def _post(self, ruta: str, cuerpo: dict[str, Any]) -> dict[str, Any]:
+    def _etiquetas(self) -> dict[str, Any]:
+        """Modelos del servidor. Un corte, un 5xx o un plazo agotado pasajeros se reintentan: preguntar no carga
+        ningún modelo. El `/api/chat` nunca se reintenta aquí."""
+        for pausa in (*PAUSAS_ETIQUETAS_S, None):
+            try:
+                return self._post("/api/tags", None, PLAZO_ETIQUETAS_S)
+            except ErrorIntegracion as exc:
+                if pausa is None or not (isinstance(exc, (SinConexion, ErrorServidor)) or exc.codigo == "plazo_agotado"):
+                    raise
+                time.sleep(pausa)
+        raise AssertionError("inalcanzable")
+
+    def _post(self, ruta: str, cuerpo: dict[str, Any] | None, tope_s: float | None = None) -> dict[str, Any]:
+        """POST, o GET si no hay cuerpo."""
         req = urllib.request.Request(self.conexion.base_url + ruta,
-                                     data=json.dumps(cuerpo, ensure_ascii=False).encode("utf-8"),
-                                     headers={"Content-Type": "application/json"}, method="POST")
-        plazo = self.conexion.timeout_s
+                                     data=None if cuerpo is None else json.dumps(cuerpo, ensure_ascii=False).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"}, method="GET" if cuerpo is None else "POST")
+        plazo = self.conexion.timeout_s if tope_s is None else min(self.conexion.timeout_s, tope_s)
         if self.plazo_maximo_s is not None:
             plazo = max(1.0, min(plazo, float(self.plazo_maximo_s)))
         limite = time.monotonic() + plazo
@@ -294,6 +333,8 @@ class OllamaGenerativo:
         usage = Usage(calls=1, prompt_tokens=p_tok, completion_tokens=c_tok,
                       inference_seconds=inferencia, cold_load_seconds=carga, queue_seconds=espera)
         modelo = datos.get("model") or self.conexion.model
+        if datos.get("remote_model") or datos.get("remote_host"):     # ya salió: que no pase inadvertido
+            return self._fallo(f"destino_no_permitido: {_MOTIVO_NUBE}", usage=usage)
         if "error" in datos:
             return self._fallo(f"error del servidor: {str(datos['error'])[:200]}", usage=usage, modelo=modelo)
         texto = (datos.get("message") or {}).get("content")

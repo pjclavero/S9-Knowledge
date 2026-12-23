@@ -1,0 +1,7 @@
+# Herramientas de sistema que necesita integration/ (paquetes de Debian/Ubuntu, uno por línea).
+# poppler-utils: pdftotext (OBLIGATORIO para leer PDF; sin él la lectura se niega con un error claro)
+#                y pdftoppm (dibujado de páginas para el OCR).
+# tesseract-ocr y tesseract-ocr-spa: OCR local (páginas escaneadas, regiones de imagen e imágenes).
+poppler-utils
+tesseract-ocr
+tesseract-ocr-spa

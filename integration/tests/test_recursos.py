@@ -271,3 +271,45 @@ def test_proceso_de_modelos_del_producto_procesa_con_un_solo_motor(tmp_path):
     assert creados["n"] == 1 and pedir(s.direccion, "estado")["cargas"] == 1
     h.join(10)
     assert c.estado()["reservas"] == []                     # se cerró por inactividad y liberó
+
+
+def test_ollama_va_por_la_salida_segura_sin_proxies(monkeypatch):
+    """`/api/ps` llega al servidor local aunque el entorno declare un proxy (y uno que no existe)."""
+    import json as _json
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            cuerpo = _json.dumps({"models": [{"name": "m", "size": 1}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(cuerpo)))
+            self.end_headers()
+            self.wfile.write(cuerpo)
+
+        def log_message(self, *a):
+            pass
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        for v in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+            monkeypatch.setenv(v, "http://127.0.0.1:9")
+        for v in ("no_proxy", "NO_PROXY"):
+            monkeypatch.delenv(v, raising=False)
+        from s9k_integracion.recursos import Ollama
+        url = f"http://127.0.0.1:{srv.server_address[1]}"
+        assert [m["name"] for m in Ollama(url, plazo_s=3, con_guarda=False).cargados()] == ["m"]
+        with pytest.raises(Exception, match="red propia"):
+            Ollama("http://8.8.8.8:11434", plazo_s=1, con_guarda=False).cargados()    # no es una dirección propia
+    finally:
+        srv.shutdown()
+
+
+def test_la_comprobacion_b5_se_declara_b02_4():
+    import argparse
+
+    from s9k_integracion import comprobacion
+    from s9k_integracion.trazas import Traza
+    a = argparse.Namespace(simulado=True, modelo="m", keep_alive="5m", timeout_s=5, hilos=1)
+    provs, _ = comprobacion._proveedores(a, Traza(), None)
+    assert provs.politica.evaluacion == "B02.4" and provs.politica.modo_evaluacion
