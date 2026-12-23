@@ -253,6 +253,12 @@ class Cola:
         return self.encolar(t["vault_id"], t["directorio"], t["ruta"], t["source_hash"],
                             operacion=JobOperation.reanudar, continuacion_de=job_id, document_id=t["document_id"])
 
+    def resolver_decision(self, job_id: str) -> bool:
+        """La persona ya decidió (p. ej. reanudar): el trabajo deja de estar pendiente de decisión."""
+        with self._con() as c:
+            return c.execute("UPDATE trabajos SET requiere_decision=0, actualizado=? WHERE job_id=?",
+                             (self.reloj(), job_id)).rowcount > 0
+
     def progreso(self, job_id: str) -> JobProgress:
         """Estado observable con las reglas de honestidad del contrato (lo valida `JobProgress`)."""
         t = self.trabajo(job_id)
