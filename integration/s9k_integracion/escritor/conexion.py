@@ -11,6 +11,7 @@ import stat
 from pathlib import Path
 from typing import Any, Callable
 
+from ..errores import ConfiguracionInvalida
 from .contexto import NoAplicable
 from .escritor import EscritorCanonico
 
@@ -21,7 +22,7 @@ def _credenciales() -> tuple[str, str] | None:
         return None
     ruta = Path(fichero)
     if ruta.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
-        raise SystemExit("el fichero de la clave debe ser legible solo por su dueño (0600)")
+        raise ConfiguracionInvalida("el fichero de la clave debe ser legible solo por su dueño (0600)")
     return os.environ.get("S9K_NEO4J_USUARIO", "neo4j"), ruta.read_text(encoding="utf-8").strip()
 
 
@@ -55,13 +56,25 @@ def informar(orden: Callable[[], Any]) -> int:
     return 0
 
 
-def con_escritor(trabajo: Callable[[EscritorCanonico], int]) -> int:
+def crear_escritor(*, base: str | None = None) -> EscritorCanonico:
+    """El escritor del producto. Quien lo crea lo cierra (`cerrar`). La conexión no es una opción: viene del entorno,
+    para que ninguna configuración versionable o pasada por la orden lleve direcciones ni secretos."""
     url = os.environ.get("S9K_NEO4J_URL")
     if not url:
-        raise SystemExit("falta S9K_NEO4J_URL")
+        raise ConfiguracionInvalida("el escritor (B06) no tiene conexión: falta S9K_NEO4J_URL")
     from neo4j import GraphDatabase
 
     from .neo4j_almacen import AlmacenNeo4j, PuertoNeo4j
 
-    with GraphDatabase.driver(url, auth=_credenciales()) as driver:
-        return trabajo(EscritorCanonico(AlmacenNeo4j(PuertoNeo4j(driver))))
+    return EscritorCanonico(AlmacenNeo4j(PuertoNeo4j(GraphDatabase.driver(url, auth=_credenciales()), base)))
+
+
+def con_escritor(trabajo: Callable[[EscritorCanonico], int]) -> int:
+    try:
+        escritor = crear_escritor()
+    except ConfiguracionInvalida as e:
+        raise SystemExit(str(e)) from None
+    try:
+        return trabajo(escritor)
+    finally:
+        escritor.cerrar()

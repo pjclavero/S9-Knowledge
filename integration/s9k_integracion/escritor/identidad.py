@@ -202,6 +202,20 @@ def fusionar(cx: Contexto, absorbida: str, superviviente: str) -> None:
         cx.restringir(M.EQUIVALENCIA, q["id"], [nivel], aunque_humano=True)
 
 
+def dicha_por(cx: Contexto, r: Registro, apoyos: list[Registro]) -> None:
+    """El texto de la afirmación (no su identidad) era el de la primera fuente: pasa a ser el de la primera que queda."""
+    ingesta = Claim.model_validate_json(apoyos[0]["contenido_ingesta"])
+    hoy = {i: cx.resolver(i) if cx.b.nodo(M.ENTIDAD, i) is not None else resolucion.seguir(cx.b, cx.b.nodo(M.AFIRMACION, i))["id"]
+           for i in referidos_de(ingesta)}
+    hoy |= {ingesta.subject_id: r["sujeto_id"], **({ingesta.object_entity_id: r["objeto_id"]} if ingesta.object_entity_id else {})}
+    props = props_afirmacion(canonica(ingesta, hoy, r["id"]), r["ambito_id"])
+    if props["clave_logica"] != r["clave_logica"]:           # no debería: antes que cambiar de hecho, no se toca nada
+        raise NoAplicable(C.RESOLUCION_INCOHERENTE, "no se puede reconstruir una afirmación compartida sin el texto del documento", r["id"])
+    cx.b.cambiar(M.AFIRMACION, r["id"], contenido=props["contenido"], predicado_es=props["predicado_es"], lote_id=apoyos[0]["lote_id"])
+    for a in apoyos:
+        cx.b.cambiar(M.APOYO, a["id"], contenido=props["contenido"])
+
+
 def reemplazar(cx: Contexto, documento_id: str) -> int:
     """Con la versión publicada COMPLETA, lo que solo sostenía una anterior queda `reemplazada` (no se borra), salvo
     lo que la versión nueva trae pendiente de revisión: sigue vigente hasta que se acepte (o se descarte)."""

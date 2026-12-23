@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import Callable, Mapping, Protocol, TypeVar
+from typing import TYPE_CHECKING, Callable, Mapping, Protocol, TypeVar
 
 from s9k_contrato.comun import AmbitoRef, NivelVisibilidad
 from s9k_contrato.conocimiento import KnowledgeBatch
+from s9k_contrato.errores import CodigoError
 from s9k_contrato.fuente import SourceChunk
 from s9k_contrato.ids import derive_id, vault_de
 from s9k_contrato.publicacion import (
@@ -25,7 +26,7 @@ from s9k_contrato.publicacion import (
     Sesion,
 )
 
-from . import catalogo, modelo as M, reclasificacion, resolucion
+from . import catalogo, fuentes, modelo as M, reclasificacion, resolucion
 from .contexto import Contexto, NoAplicable
 from .correcciones import aplicar_correccion
 from .estado import Borrador, LecturaEstado, Plan
@@ -33,6 +34,9 @@ from .lote import PlanificadorLote, motivos_de_rechazo, rechazado, recibo
 from .migracion import NO_VERIFICADA, InformeMigracion, planificar_migracion
 from .reclasificacion import NO_RECLASIFICABLE, InformeReclasificacion, guardar_lote
 from .revelaciones import Efecto, aplicar
+
+if TYPE_CHECKING:
+    from ..lector_bovedas import DocumentoPublicado
 
 T = TypeVar("T")
 CLAVE_DUPLICADA = "CLAVE_DUPLICADA"
@@ -71,6 +75,7 @@ class EscritorCanonico:
     @staticmethod
     def _lote(cx: Contexto, lote: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None) -> PublicationReceipt:
         traducido = resolucion.traducir(cx.b, lote, [*lote.ambito.cadena, lote.ambito.ambito_id])[0] if lote.ambito else lote
+        fuentes.reponer_por_ingesta(cx, (c.document_id for i, c in (chunks or {}).items() if i in lote.chunk_ids_processed), lote.run_id)
         r = PlanificadorLote(cx, traducido, chunks).ejecutar()
         if chunks is not None and r.state != PublicationState.rechazado and not cx.b.plan().vacio:
             guardar_lote(cx, lote, dict(chunks))              # el original, por si su documento cambia de ámbito
@@ -106,6 +111,37 @@ class EscritorCanonico:
 
     def activar_regla(self, ambito_id: str, activa: bool, por: str) -> PublicationReceipt:
         return self._catalogo(ambito_id, lambda cx: catalogo.activar_regla(cx, ambito_id, activa, por))
+
+    # ------------------------------------------------------------- fuentes
+    def retirar_fuente(self, vault_id: str, document_id: str, *, autor: str, motivo: str) -> PublicationReceipt:
+        """La fuente deja de verse y de sostener afirmaciones; nada se borra. Repetirla no escribe nada. Estas órdenes
+        lanzan `NoAplicable` si no se pueden ejecutar: nunca devuelven un recibo rechazado."""
+        return self._fuente(vault_id, document_id, lambda cx: fuentes.retirar(cx, document_id, autor, motivo))
+
+    def reponer_fuente(self, vault_id: str, document_id: str, *, autor: str, motivo: str) -> PublicationReceipt:
+        return self._fuente(vault_id, document_id, lambda cx: fuentes.reponer(cx, document_id, autor, motivo))
+
+    def cambiar_ruta(self, vault_id: str, document_id: str, ruta: str) -> PublicationReceipt:
+        """Renombrado o movido dentro de su bóveda: mismo `document_id`, otra ruta."""
+        return self._fuente(vault_id, document_id, lambda cx: fuentes.cambiar_ruta(cx, document_id, ruta))
+
+    def _fuente(self, vault_id: str, document_id: str, orden: Callable[[Contexto], None]) -> PublicationReceipt:
+        if vault_de(document_id) != vault_id:
+            raise NoAplicable(CodigoError.AISLAMIENTO_BOVEDA, "el documento es de otra bóveda", document_id)
+        r = self._catalogo(document_id, orden)
+        if r.state == PublicationState.rechazado:            # quien confirma una baja solo entiende excepciones
+            raise NoAplicable(r.rejected[0].code, r.rejected[0].message_es, document_id)
+        return r
+
+    def documentos_publicados(self, vault_id: str) -> list[DocumentoPublicado]:
+        """`lector_bovedas.LectorPublicado`: permite rehacer el inventario perdido con los mismos ids."""
+        from ..lector_bovedas import DocumentoPublicado
+        return [DocumentoPublicado(**d) for d in self._almacen.leer_con(vault_id, lambda tx: fuentes.publicados(Borrador(tx)))]
+
+    def cerrar(self) -> None:
+        cerrar = getattr(self._almacen, "cerrar", None)
+        if cerrar is not None:
+            cerrar()
 
     # ------------------------------------------------------------- mantenimiento
     def migrar_claves(self, vault_id: str, autor: str, motivo: str, *, simular: bool = True,

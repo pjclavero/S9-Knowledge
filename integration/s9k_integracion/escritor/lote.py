@@ -417,7 +417,8 @@ class PlanificadorLote:
         elif ch.document_revision == d["revision"]:
             # El documento se reclasifica con un fragmento ya publicado; otro fragmento de la misma versión, llegado
             # después, no lo oculta. En la versión que trae este lote cuentan todos sus fragmentos.
-            self.b.cambiar(M.DOCUMENTO, doc, **version)
+            # Su ruta solo cambia por la orden de renombrado: un lote atrasado traería la antigua.
+            self.b.cambiar(M.DOCUMENTO, doc, **{**version, "ruta": d.get("ruta") or version["ruta"]})
             if doc in self.nacidos or self.b.nodo(M.FRAGMENTO, ch.chunk_id) is not None:
                 self.cx.restringir(M.DOCUMENTO, doc, [nivel])
             elif doc not in self.versiones_nuevas:

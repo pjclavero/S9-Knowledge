@@ -27,6 +27,8 @@ from . import modelo as M
 from .estado import Borrador, Registro
 
 ANULADA = "anulada"
+#: Estado de un documento, sus fragmentos y sus citas cuando una persona confirma que la fuente se fue (`fuentes`).
+RETIRADA = "retirada"
 #: Motivo de lo que se retiró de un ámbito porque su documento pasó a otro.
 RECLASIFICADO = "documento_reclasificado"
 

@@ -34,6 +34,7 @@ from ..errores import AislamientoBoveda
 from . import modelo as M
 from .contexto import NoAplicable, ambito_ref, mas_reservada
 from .estado import Borrador, Registro
+from .lectura import con_fuente
 
 MAX_EVIDENCIAS = 20                                          # máximo de `EntityCandidate.evidences`
 
@@ -117,7 +118,7 @@ def _candidatas(b: Borrador, alcance: AlcanceConsulta | None) -> tuple[list[Enti
 
     def ve(r: Registro | None) -> bool:
         return r is not None and r["estado"] == "vigente" and \
-            en_alcance(_Clasificado(r["ambito_id"], N(r["nivel"])), b.vault_id, alcance)     # type: ignore[arg-type]
+            en_alcance(_Clasificado(r["ambito_id"], N(r["nivel"])), b.vault_id, alcance) and con_fuente(b, r, ve)  # type: ignore[arg-type]
 
     entidades = {r["id"]: r for r in b.buscar(M.ENTIDAD, "ambito_id", cadena) if ve(r)}
     nombres, descripciones = (_por_titular(r for r in b.buscar(e, "titular_id", entidades) if ve(r))

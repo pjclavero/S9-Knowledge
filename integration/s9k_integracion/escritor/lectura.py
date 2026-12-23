@@ -9,7 +9,7 @@ automática del escritor y para la lectura de B07).
 """
 from __future__ import annotations
 
-from typing import Iterable, Mapping
+from typing import Callable, Iterable, Mapping
 
 from s9k_contrato.comun import ElementoRef, NivelAmbito, NivelVisibilidad, TipoElemento
 from s9k_contrato.errores import CodigoError as C
@@ -29,7 +29,7 @@ from s9k_contrato.web import (
 from . import modelo as M
 from .contexto import ETIQUETA_DE, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
-from .resolucion import ANULADA, con_unidas, seguir
+from .resolucion import ANULADA, RETIRADA, con_unidas, seguir
 
 
 _RETIRADAS = ("retractada", ANULADA)
@@ -112,6 +112,8 @@ def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
     N = NivelVisibilidad
     res = []
     for a in b.buscar(M.AVISO, "ambito_id", ctx.cadena()):
+        if a["evidencias"] and all(b.nodo(M.EVIDENCIA, i)["estado"] == RETIRADA for i in a["evidencias"]):
+            continue
         ambito = ambito_ref(b, a["ambito_id"])
         estado = EstadoElemento(elemento=ref_de(a), vault_id=b.vault_id, ambito_id=a["ambito_id"],
                                 nivel_ambito=ambito.nivel if ambito else None, nivel=N.pendiente_clasificacion,
@@ -132,8 +134,8 @@ def version_completa(b: Borrador, documento: Registro) -> bool:
 def sostenida(b: Borrador, apoyos: Iterable[Registro]) -> bool:
     """¿Algún apoyo es de la versión publicada de su documento, o de la última si es más restrictiva (que cuenta como
     otra fuente y no retira nada)?"""
-    return any((d := b.nodo(M.DOCUMENTO, a["document_id"])) is None or
-               a["source_hash"] in (d["source_hash"], d.get("ultimo_hash")) for a in apoyos)
+    return any((d := b.nodo(M.DOCUMENTO, a["document_id"])) is None or (
+        d["estado"] != RETIRADA and a["source_hash"] in (d["source_hash"], d.get("ultimo_hash"))) for a in apoyos)
 
 
 def estado_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> str:
@@ -155,8 +157,19 @@ def estado_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> str:
 
 def visible(b: Borrador, etiqueta: str, ident: str, ctx: ContextoLector) -> bool:
     r = b.nodo(etiqueta, ident)
-    return r is not None and r["estado"] in ("vigente", "reemplazada") and \
-        decidir_visibilidad(estado_de(b, r), ctx).visible
+    if r is None or r["estado"] not in ("vigente", "reemplazada"):
+        return False
+    decision = decidir_visibilidad(estado_de(b, r), ctx)
+    return decision.visible and con_fuente(b, r, lambda e: visible(b, M.EVIDENCIA, e["id"], ctx),
+                                            revelado=decision.revelada_desde_sesion is not None)
+
+
+def con_fuente(b: Borrador, r: Registro, ve: Callable[[Registro], bool], *, revelado: bool = False) -> bool:
+    """Si alguna de sus citas es de una fuente retirada, hace falta ver otra: que siguiera a la vista sin ninguna
+    delataría que lo dice una fuente que este lector no ve. Lo revelado se ve mientras le quede alguna fuente."""
+    citas = [e for i in r.get("evidencias") or [] if (e := b.nodo(M.EVIDENCIA, i)) is not None]
+    quedan = [e for e in citas if e["estado"] != RETIRADA]
+    return len(quedan) == len(citas) or (bool(quedan) and revelado) or any(ve(e) for e in quedan)
 
 
 def evidencias_para(b: Borrador, r: Registro, ctx: ContextoLector) -> list[str]:
@@ -257,7 +270,8 @@ def cierre_visible(b: Borrador, elementos: Iterable[ElementoRef], ctx: ContextoL
 
     def ve(r: Registro | None) -> bool:
         return r is not None and r["estado"] in ("vigente", "reemplazada") and (
-            r["elemento_clave"] in incluidos or decidir_visibilidad(estado_de(b, r), ctx).visible)
+            r["elemento_clave"] in incluidos or decidir_visibilidad(estado_de(b, r), ctx).visible) and \
+            con_fuente(b, r, lambda e: visible(b, M.EVIDENCIA, e["id"], ctx))
 
     def ve_entidad(i: str) -> bool:
         return ve(b.nodo(M.ENTIDAD, i)) and any(ve(n) for n in b.buscar(M.NOMBRE, "titular_id", [i]))

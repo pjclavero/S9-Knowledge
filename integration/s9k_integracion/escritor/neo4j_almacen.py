@@ -59,6 +59,9 @@ class PuertoNeo4j:
         with self._driver.session(database=self._database) as s:
             return s.execute_write(lambda tx: trabajo(self._ejecutor(tx)))
 
+    def cerrar(self) -> None:
+        self._driver.close()
+
     def leer(self, trabajo: Callable[[Ejecutar], T]) -> T:
         with self._driver.session(database=self._database) as s:
             return s.execute_read(lambda tx: trabajo(self._ejecutor(tx)))
@@ -220,6 +223,9 @@ class AlmacenNeo4j:
 
     def __init__(self, puerto: PuertoSesion) -> None:
         self._puerto, self._comprobado = puerto, False
+
+    def cerrar(self) -> None:
+        self._puerto.cerrar()                                # type: ignore[attr-defined]
 
     def en_transaccion(self, vault_id: str, trabajo: Callable[[_Transaccion], T]) -> T:
         if not self._comprobado:

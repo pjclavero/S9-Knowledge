@@ -29,7 +29,7 @@ from s9k_contrato.publicacion import PublicationState
 from . import modelo as M, resolucion
 from .contexto import Contexto, NoAplicable, ambito_ref, canonica, clave_elemento, mas_permisivo, ref_de, sustituir_ids, volcar
 from .estado import Registro
-from .identidad import orden_apoyo, props_afirmacion
+from .identidad import dicha_por, orden_apoyo, props_afirmacion
 from .lectura import sostenida
 from .lote import PlanificadorLote
 from .resolucion import ANULADA, RECLASIFICADO
@@ -114,6 +114,8 @@ def planificar(cx: Contexto, documento_id: str, destino_id: str, nivel: N | None
     if d["ambito_id"] == destino_id and d["nivel"] != N.pendiente_clasificacion.value:
         return inf                                           # ya está: repetir la orden no hace nada
     lotes = _lotes(cx, documento_id)
+    if d["estado"] != "vigente":
+        raise _no("la fuente está retirada: reponla antes", documento_id)
     citas = {e["id"] for e in b.buscar(M.EVIDENCIA, "document_id", [documento_id])}
     apoyos = b.buscar(M.APOYO, "document_id", [documento_id])
     suyos = {lote.batch_id for lote, _ in lotes}
@@ -130,6 +132,7 @@ def planificar(cx: Contexto, documento_id: str, destino_id: str, nivel: N | None
     for lote, chunks in lotes:
         _reproducir(cx, lote, chunks, destino, niveles, mapa, inf)
     inf.entidades_desdobladas = sum(1 for k in mapa if k.startswith("ent:"))
+    b.cambiar(M.DOCUMENTO, documento_id, ruta=d.get("ruta"))  # la de hoy, no la de cuando se ingirió
     decisiones.aplicar(destino, documento_id, mapa, inf)
     plan = b.plan()
     # Sin instantes: la simulación y la ejecución tienen que dar lo mismo.
@@ -240,24 +243,10 @@ def _retirar_afirmacion(cx: Contexto, r: Registro, documento_id: str, anular: An
         if a["document_id"] == documento_id:
             b.cambiar(M.APOYO, a["id"], afirmacion_id=resto[1], afirmacion_origen_id=resto[1])
     if not r.get("corregida"):
-        _dicha_por(cx, r, quedan)
+        dicha_por(cx, r, quedan)
     if r["estado"] == "vigente" and not sostenida(b, quedan):
         b.cambiar(M.AFIRMACION, i, estado="reemplazada")
     _solo_las_que_quedan(cx, M.AFIRMACION, i, [b.nodo(M.EVIDENCIA, a["evidencia_id"]) for a in quedan], inf)
-
-
-def _dicha_por(cx: Contexto, r: Registro, apoyos: list[Registro]) -> None:
-    """El texto de la afirmación (no su identidad) era el de la primera fuente: pasa a ser el de la primera que queda."""
-    ingesta = Claim.model_validate_json(apoyos[0]["contenido_ingesta"])
-    hoy = {i: cx.resolver(i) if cx.b.nodo(M.ENTIDAD, i) is not None else resolucion.seguir(cx.b, cx.b.nodo(M.AFIRMACION, i))["id"]
-           for i in resolucion.referidos_de(ingesta)}
-    hoy |= {ingesta.subject_id: r["sujeto_id"], **({ingesta.object_entity_id: r["objeto_id"]} if ingesta.object_entity_id else {})}
-    props = props_afirmacion(canonica(ingesta, hoy, r["id"]), r["ambito_id"])
-    if props["clave_logica"] != r["clave_logica"]:           # no debería: antes que cambiar de hecho, no se toca nada
-        raise _no("no se puede reconstruir una afirmación compartida sin el texto de este documento", r["id"])
-    cx.b.cambiar(M.AFIRMACION, r["id"], contenido=props["contenido"], predicado_es=props["predicado_es"], lote_id=apoyos[0]["lote_id"])
-    for a in apoyos:
-        cx.b.cambiar(M.APOYO, a["id"], contenido=props["contenido"])
 
 
 def _solo_las_que_quedan(cx: Contexto, etiqueta: str, ident: str, soportes: list[Registro], inf: InformeReclasificacion) -> None:

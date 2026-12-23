@@ -8,6 +8,7 @@
 Las reglas de identidad, visibilidad y publicación son las de `s9k_contrato`: aquí se aplican, no se
 repiten. De la V3 no se hereda ni la identidad ni la aceptación.
 """
+from .conexion import crear_escritor
 from .escritor import Almacen, EscritorCanonico, Transaccion
 
-__all__ = ["Almacen", "EscritorCanonico", "Transaccion"]
+__all__ = ["Almacen", "EscritorCanonico", "Transaccion", "crear_escritor"]
