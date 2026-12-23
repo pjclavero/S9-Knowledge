@@ -299,21 +299,24 @@ def test_a7_la_extraccion_reserva_plazo_para_verificar(monkeypatch):
     assert len(lote.chunk_ids_processed) >= 10 and lote.claims and lote.claims[0].decision.auto_accepted
 
 
-def test_m4_candidata_de_otro_ambito_o_mas_restringida_no_se_usa_ni_se_envia():
+def test_m4_candidatas_del_antecesor_si_de_hermana_o_mas_restringidas_no():
+    """La cadena de antecesores llega en `EngineContext.ambito.cadena` (raíz y campaña): una partida se vincula
+    con lo publicado en su campaña; una partida hermana o un nivel más restrictivo no se usan ni se envían."""
     from s9k_contrato.comun import AmbitoRef, Etiqueta, NivelAmbito, NivelVisibilidad
     from s9k_contrato.conocimiento import Evidence
     from s9k_contrato.ids import derive_id, sha256_de
     from s9k_contrato.motor import EntityCandidate
     from fabricas import VAULT, DOC, BusquedaFalsa, contexto, AnalizadorFalso
     from s9k_engine.engine import MotorIntegrado
-    raiz = derive_id("amb", VAULT, "raiz")
+    raiz, camp = derive_id("amb", VAULT, "raiz"), derive_id("amb", VAULT, "campana")
     p1, p2 = (derive_id("amb", VAULT, x) for x in ("p1", "p2"))
-    amb = AmbitoRef(ambito_id=p1, nivel=NivelAmbito.partida, cadena=[raiz])
+    amb = AmbitoRef(ambito_id=p1, nivel=NivelAmbito.partida, cadena=[raiz, camp])
     t = "Aldo Ferro dirigió la defensa de Torre Alta."
     ch = fragmento(t).model_copy(update={"schema_version": "1.2.0", "ambito": amb,
                                          "visibilidad_documental": NivelVisibilidad.partida})
     q = "Aldo Ferro vivía en Isla Rota."
-    for ambito_c, nivel_c in ((p2, NivelVisibilidad.partida), (p1, NivelVisibilidad.secreto)):
+    for ambito_c, nivel_c, usada in ((camp, NivelVisibilidad.partida, True), (raiz, NivelVisibilidad.partida, True),
+                                     (p2, NivelVisibilidad.partida, False), (p1, NivelVisibilidad.secreto, False)):
         cand = EntityCandidate(entity_id=derive_id("ent", VAULT, "otra"), preferred_label=A,
                                entity_type=Etiqueta(code="persona", label_es="persona"), ambito_id=ambito_c,
                                nivel_visibilidad=nivel_c,
@@ -326,8 +329,8 @@ def test_m4_candidata_de_otro_ambito_o_mas_restringida_no_se_usa_ni_se_envia():
                        v, BusquedaFalsa([cand]))
         ctx.ambito, ctx.nivel_lote = amb, NivelVisibilidad.partida
         lote = MotorIntegrado(analizador=AnalizadorFalso({})).process([ch], ctx)
-        assert not lote.identity_operations and all(c.subject_id != cand.entity_id for c in lote.claims)
-        assert not any(q in p.prompt for p in v.peticiones)
+        vinculada = bool(lote.identity_operations) and all(c.subject_id == cand.entity_id for c in lote.claims)
+        assert vinculada is usada and any(q in p.prompt for p in v.peticiones) is usada, (ambito_c, nivel_c)
 
 
 def test_m5_la_condicion_distingue_reglas():
