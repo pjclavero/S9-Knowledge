@@ -33,6 +33,7 @@ T_EMB = "tests/test_embeddings_busqueda.py"
 T_GUA = "tests/test_guarda.py"
 T_CU = "tests/test_carga_unica.py"
 T_EXT = "tests/test_externos_coste.py"
+T_EST = "tests/test_estructura.py"
 NEG = "../herramientas/negativos_gold.py"
 
 # La regla «sin caída automática a externos» vive en ProveedorTrazado (P4); el
@@ -351,6 +352,20 @@ MUTACIONES = [
      "            if not c.local:      # un externo sin límite", "            if False:      # un externo sin límite", T_EXT),
     ("L5", "la generación externa reserva antes de enviar", "externos.py",
      "        estimado = (self.coste.reservar(", "        estimado = (0.0 if True else self.coste.reservar(", T_EXT),
+    ("M1", "casilla marcada o sin marcar según el PDF", "estructura.py",
+     "            texto = SIN_MARCAR if estado is None or str(estado) in _APAGADO else MARCADA",
+     "            texto = MARCADA", T_EST),
+    ("M2", "un widget hereda tipo y valor de su campo", "estructura.py",
+     '        campo = _obj(campo.get("/Parent")) if "/Parent" in campo else None', "        campo = None", T_EST),
+    ("M3", "los campos llegan al texto del documento", "documentos.py",
+     "                campos = lineas_de_formulario(reader.pages[n - 1])", "                campos = []", T_EST),
+    ("M4", "muchas líneas dudosas = revisión humana", "estructura.py",
+     "    if media < REVISION_SI_MEDIA_MENOR or fraccion > FRACCION_DUDOSA_MAX:",
+     "    if media < REVISION_SI_MEDIA_MENOR:", T_EST),
+    ("M5", "confianza media baja = releer a más resolución", "estructura.py",
+     "    elif media < RELEER_SI_MEDIA_MENOR and (dpi or 0) < DPI_RELECTURA:", "    elif False:", T_EST),
+    ("M6", "la caja del campo sale de su /Rect", "estructura.py",
+     "caja_de_ctm([abs(x1 - x0), 0.0, 0.0, abs(y1 - y0),", "caja_de_ctm([abs(y1 - y0), 0.0, 0.0, abs(x1 - x0),", T_EST),
     ("D1", "se puede lanzar una sola fase", "fases.py",
      "        if solo_fase is not None and FASES[solo_fase] != fase:", "        if False:", T_FAS),
     ("D2", "D2 puede no descargar el modelo", "fases.py",

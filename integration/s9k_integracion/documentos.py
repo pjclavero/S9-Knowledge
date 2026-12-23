@@ -345,6 +345,7 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
     from . import orden_lectura as ol
     from . import paginas_pdf as pp
     from .lineas_pdf import lineas_nativas
+    from .estructura import calidad_ocr, lineas_de_formulario
 
     motor = _motor(ocr)
     with _como_fichero(data, ".pdf") as ruta:
@@ -402,6 +403,17 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                 if nativo:
                     cajas_n = con_cajas.get(n)
                     nat = [ol.Elemento(caja, texto) for texto, caja in cajas_n] if cajas_n else nativo
+            try:      # valores de formulario (AcroForm): no están en el texto de la página
+                campos = lineas_de_formulario(reader.pages[n - 1])
+            except Exception as exc:  # noqa: BLE001 - un formulario mal formado no tumba la página
+                campos, fila["campos_formulario_error"] = [], type(exc).__name__
+            if campos:
+                fila["campos_formulario"] = len(campos)
+                elementos = [ol.Elemento(caja, texto) for texto, caja in campos]
+                if isinstance(nat, list) or not nat:
+                    nat = [*(nat or []), *elementos]
+                else:                 # sin cajas nativas: al final de la página, en el orden del PDF
+                    nat = nat + "\n" + "\n".join(t for t, _ in campos)
             ocr_lineas: list[Any] = []
             plan[n] = (nat, ocr_lineas)
             if c.tipo == pp.TipoPagina.texto:
@@ -415,6 +427,8 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
             fila.update({"diagnostico": r.diagnostico, "segundos": r.segundos, "dpi": r.dpi,
                          "confianza_media": r.confianza_media, "palabras": r.palabras,
                          "lineas_descartadas": r.lineas_descartadas, "reanudada": r.reanudada})
+            if r.diagnostico is None:
+                fila["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
             if r.diagnostico not in (None, "OCR_NO_TEXT_DETECTED"):
                 fallidas[n] = r.diagnostico
                 if nativo_util < min_caracteres:
