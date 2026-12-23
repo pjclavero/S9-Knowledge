@@ -72,6 +72,8 @@ En atributos se aplican postura, vigencia y calificadores (no la factualidad, co
 
 - **Validación humana del gold** (2026-12-23). `revisado_por_humano` exige que la confirmación o corrección venga de un revisor `humano`; antes valía un «corregido» de un modelo. Ni el gold de desarrollo ni el de diciembre cambian de estado. Prueba `test_revision_de_un_modelo_no_valida_el_gold`.
 
+- **Informe de medición: fragmentos repetidos** (2026-12-23, corregido ANTES de ver ningún resultado). Una bóveda cuyos fragmentos repiten todos los de otra (la variante «por obra», p. ej. cal-obra-3 frente a cal-13 y cal-14) ya no suma en los totales: se informa en su propia sección (13). Una repetición parcial es un error que hay que separar a mano. Con el conjunto de 13 fragmentos de la parte B, el n por categoría (entidades / relaciones / pares de identidad / atributos / eventos / cronología) pasa de **95 / 77 / 396 / 18 / 7 / 2** a **81 / 60 / 288 / 17 / 6 / 2**. Prueba `test_boveda_que_repite_fragmentos_va_aparte_y_no_suma`.
+
 La regresión del lote 1.1.0 congelado (`test_c10`) no cambia con ninguna de estas correcciones.
 
 ### Clave lógica: dos afirmaciones alineadas con el mismo gold

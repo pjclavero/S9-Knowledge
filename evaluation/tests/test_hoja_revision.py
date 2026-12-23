@@ -52,3 +52,22 @@ def test_duplicado_con_otra_anotacion_se_revisa_aparte(tmp_path):
     escribir(tmp_path / "i", [("a", a), ("obra", obra)], {}, minimo=15)
     filas = list(csv.DictReader(open(tmp_path / "i" / "hoja.csv", encoding="utf-8")))
     assert {f["boveda"] for f in filas} == {a["vault_id"]}
+
+
+def test_candidatos_de_otro_gold_solo_dentro_del_fragmento_y_sin_tocar_nada(tmp_path):
+    destino = gold_a()
+    destino["documentos"][0]["eventos"].pop()            # el gold actual no recoge «incorporacion»
+    destino["documentos"][0]["cronologia"] = []
+    destino["documentos"][0]["fragmento"]["fin"] = 300
+    fuente = gold_a()
+    fuera = copy.deepcopy(fuente["documentos"][0]["eventos"][0])
+    fuera.update(id="fuera", evidencia=dict(fuera["evidencia"], inicio=400, fin=420))
+    fuente["documentos"][0]["eventos"].append(fuera)       # cae fuera del fragmento: no es candidato
+    antes = (copy.deepcopy(destino), copy.deepcopy(fuente))
+    from s9k_evaluacion.hoja_revision import escribir_candidatos
+    r = escribir_candidatos(tmp_path / "c", [("d", destino)], [("f", fuente)], {}, minimo=15)
+    filas = list(csv.DictReader(open(tmp_path / "c" / "hoja.csv", encoding="utf-8")))
+    assert (destino, fuente) == antes
+    assert sorted(f["categoria"] for f in filas) == ["cronologia", "evento", "evento"] and r["casos"] == 3
+    solapa = [f for f in filas if f["nota"]]
+    assert len(solapa) == 1 and "fundacion" in solapa[0]["nota"]   # ya está en el gold: se avisa

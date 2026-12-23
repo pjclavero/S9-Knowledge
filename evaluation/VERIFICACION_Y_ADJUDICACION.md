@@ -192,4 +192,12 @@ Gold de desarrollo sobre material de **calibración** (visible para A): sirve pa
 - **Corrección del gold:** el gold de cal-13 pasa a `desarrollo-provisional-2`. Un evento tenía como lugar un texto libre que no era una entidad declarada. Se conserva la versión anterior y ningún recuento obligatorio cambia.
 - **Corrección declarada** (`gold.revisado_por_humano`): la confirmación o corrección que valida un gold tiene que venir de un revisor `humano`. Antes bastaba un «corregido» de un modelo. Ni el gold de desarrollo ni el de diciembre cambian de estado (ninguno quedaba validado). Del reservado no se ha abierto nada; consta como provisional (§7).
 - El plan para cubrir los huecos, con los fragmentos ya disponibles y el coste en horas, está en el almacén de B, porque nombra fragmentos y cita hechos.
+- **Importador** `s9k_evaluacion/importar_hoja.py`: lleva las decisiones A, C o R de `hoja.csv` a `procedencia.revisiones` de una versión **nueva** del gold, en un directorio nuevo. La versión anterior no se toca.
+  - Acepta hojas a medias. Una fila sin decisión no cuenta como revisada.
+  - Una decisión o corrección ilegible se señala y queda pendiente; no se adivina. Una corrección solo se aplica con la forma `campo=valor; campo=valor`, con campos permitidos, y si el gold resultante pasa el esquema.
+  - Una identidad corregida, o una entidad rechazada que otros hechos referencian, la resuelve B a mano.
+  - Si la exhaustividad se rechaza, el fragmento deja de ser exhaustivo.
+  - El gold solo queda validado si todos sus casos de exhaustividad y obligatorios están decididos y aplicados. Si no, queda una revisión `discrepancia_pendiente` con lo que falta.
+  - Informa de qué cifras pasan a tener «referencia validada».
+- **Hoja de candidatos** (`hoja_revision.py --candidatos-de`): reúne los eventos y la cronología obligatorios de otro gold (el de diciembre) que caen dentro de los fragmentos del gold de desarrollo, con el mismo formato de hoja. Avisa si un candidato solapa con un evento que ya está en el gold. No modifica ningún gold: los decide el propietario.
 

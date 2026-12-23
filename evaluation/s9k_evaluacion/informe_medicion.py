@@ -318,6 +318,31 @@ def _etiquetas(lotes: list[KnowledgeBatch]) -> dict:
             "nota": "heurística léxica de CA-01; CA-01 solo juzga lo publicable"}
 
 
+def _clave_fragmento(d: dict) -> tuple:
+    f = d.get("fragmento") or {}
+    return d["sha256"], f.get("inicio"), f.get("fin")
+
+
+def separar_repetidos(gold_crudo: dict[str, dict]) -> tuple[dict[str, dict], dict[str, dict], dict[str, list[str]]]:
+    """Una bóveda cuyos fragmentos repiten TODOS los de otras anteriores (orden de `vault_id`; p. ej., la variante
+    «por obra») se informa aparte: el mismo fragmento no cuenta dos veces en los totales (PLAN_DE_PRUEBAS §3).
+    Una repetición parcial no se resuelve en silencio: es un error que hay que separar a mano."""
+    vistos: dict[tuple, str] = {}
+    principal, aparte, repite = {}, {}, {}
+    for v in sorted(gold_crudo):
+        docs = gold_crudo[v]["documentos"]
+        rep = [vistos[_clave_fragmento(d)] for d in docs if _clave_fragmento(d) in vistos]
+        if rep and len(rep) == len(docs):
+            aparte[v] = gold_crudo[v]; repite[v] = sorted(set(rep))
+            continue
+        if rep:
+            raise ValueError(f"la bóveda {v!r} repite parte de los fragmentos de {sorted(set(rep))}: sepárela")
+        principal[v] = gold_crudo[v]
+        for d in docs:
+            vistos[_clave_fragmento(d)] = v
+    return principal, aparte, repite
+
+
 def medir(gold_rutas: list[Path], lotes: list[KnowledgeBatch], chunks: list[SourceChunk],
           seleccion: list[SourceChunk], asignar: dict[str, list[str]], minimo: int = MINIMO_H1,
           fuentes_tiempo: list[dict] | None = None) -> dict:
@@ -332,7 +357,25 @@ def medir(gold_rutas: list[Path], lotes: list[KnowledgeBatch], chunks: list[Sour
     if errores_esquema:
         raise ValueError(f"gold que no carga con el esquema actual: {errores_esquema}")
     cargar(gold_rutas)   # misma carga que el comparador (esquema + índice)
+    principal, aparte, repite = separar_repetidos(gold_crudo)
+    fuera = set(aparte)
+    r = _medir(principal, [b for b in lotes if b.vault_id not in fuera], chunks,
+               [c for c in seleccion if c.vault_id not in fuera], asignar, minimo, fuentes_tiempo, gold_rutas)
+    r["12_tiempo_y_rendimiento"] = rendimiento(fuentes_tiempo or [], lotes)
+    if aparte:
+        a = _medir(aparte, [b for b in lotes if b.vault_id in fuera], chunks,
+                   [c for c in seleccion if c.vault_id in fuera], asignar, minimo, None, gold_rutas)
+        r["13_bovedas_que_repiten_fragmentos"] = {
+            "nota": "fragmentos ya contados en otra bóveda; se informan aparte y no entran en los totales",
+            "repite_a": repite, "referencia": a["referencia"], "1_documentos_y_fragmentos": a["1_documentos_y_fragmentos"],
+            "2_5_categorias": a["2_5_categorias"], "6_precision_recobrado_f1": a["6_precision_recobrado_f1"],
+            "condiciones": a["11_umbrales_criterios"]["condiciones"], "huecos": a["huecos"]}
+    return r
 
+
+def _medir(gold_crudo: dict[str, dict], lotes: list[KnowledgeBatch], chunks: list[SourceChunk],
+           seleccion: list[SourceChunk], asignar: dict[str, list[str]], minimo: int,
+           fuentes_tiempo: list[dict] | None, gold_rutas: list[Path]) -> dict:
     todos = {c.chunk_id: c for c in [*seleccion, *chunks]}
     huecos: list[dict] = []
     # ---- fragmentos procesados por bóveda del lote
@@ -488,6 +531,7 @@ def medir(gold_rutas: list[Path], lotes: list[KnowledgeBatch], chunks: list[Sour
         "referencia": ref,
         "minimo_por_categoria": minimo,
         "gold": {"ficheros": sorted(Path(r).name for r in gold_rutas), "carga_con_esquema_actual": True,
+                 "bovedas_en_los_totales": sorted(gold_crudo),
                  "evaluados": {g.vault_id: inf["gold"][g.vault_id]["referencia"] for g in golds_eval}},
         "1_documentos_y_fragmentos": {
             "lotes": fragmentos_lote,
@@ -565,7 +609,18 @@ def markdown(r: dict) -> str:
               f"{d.get('tokens_salida')} | {d.get('segundos_inferencia')} | {d.get('pared_s')} | "
               f"{d['tokens_salida_por_s_inferencia']} |" for d in f["por_documento"]]
         L.append("")
-    L += [r["12_tiempo_y_rendimiento"]["nota"], "", "## Huecos", ""]
+    L += [r["12_tiempo_y_rendimiento"]["nota"], ""]
+    ap = r.get("13_bovedas_que_repiten_fragmentos")
+    if ap:
+        L += ["## 13. Bóvedas que repiten fragmentos (aparte; no entran en los totales)", "",
+              f"Repiten: {ap['repite_a']}. Referencia: {ap['referencia']}.", "",
+              "| Categoría | Etapa | n | Correctas | FN | P | R | Estado |", "|---|---|---:|---:|---:|---:|---:|---|"]
+        for cat, et in ap["2_5_categorias"].items():
+            for e, c in et.items():
+                L.append(f"| {cat} | {e} | {c['n']} | {c['correctas']} | {c['fn']} | {_p(c['precision'])} | "
+                         f"{_p(c['recobrado'])} | {c['estado'] or ''} |")
+        L.append("")
+    L += ["## Huecos", ""]
     L += [f"- {h['tipo']}: " + ", ".join(f"{k}={v}" for k, v in h.items() if k != "tipo") for h in r["huecos"]] or ["- ninguno"]
     return "\n".join(L) + "\n"
 

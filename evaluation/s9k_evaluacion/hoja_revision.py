@@ -101,8 +101,10 @@ def _cita(x: dict) -> str:
     return ((x.get("evidencia") or {}).get("cita") or "").replace("\n", " ")
 
 
-def casos(nombre: str, g: dict, n_ambito: dict[str, int], minimo: int = MINIMO_H1) -> list[dict]:
-    """Casos de un gold (ya sin duplicados), con su peso. `n_ambito`: n por categoría del ámbito del gold."""
+def casos(nombre: str, g: dict, n_ambito: dict[str, int], minimo: int = MINIMO_H1,
+          indices: list[int] | None = None) -> list[dict]:
+    """Casos de un gold (ya sin duplicados), con su peso. `n_ambito`: n por categoría del ámbito del gold.
+    `indices`: posición de cada documento en el gold ORIGINAL (los ids de caso la usan, para el importador)."""
     x = indexar(g)
     filas = []
     ents = {e["id"]: e for d in g["documentos"] for e in d["entidades"]}
@@ -115,20 +117,21 @@ def casos(nombre: str, g: dict, n_ambito: dict[str, int], minimo: int = MINIMO_H
                       "segundos": SEGUNDOS[sub]})
 
     for di, d in enumerate(g["documentos"]):
+        ix = indices[di] if indices else di
         ob = lambda z: z.get("peso", "obligatorio") == "obligatorio"   # noqa: E731
-        filas.append({"id": f"{g['vault_id']}#d{di}:exhaustividad", "banda": 0, "peso": 1.0,
+        filas.append({"id": f"{g['vault_id']}#d{ix}:exhaustividad", "banda": 0, "peso": 1.0,
                       "categoria": "exhaustividad", "boveda": g["vault_id"], "ambito": g.get("ambito"),
                       "documento": d["documento"], "fragmento": f"{_clave_doc(d)[1]}-{_clave_doc(d)[2]}",
                       "propuesta": "El gold recoge TODOS los hechos de este fragmento (si falta alguno, escríbalo).",
                       "cita": "", "segundos": SEGUNDOS["exhaustividad"]})
         for i, e in enumerate(d["entidades"]):
             al = f"; alias: {', '.join(e['alias'])}" if e.get("alias") else ""
-            fila("entidades", "entidad", d, f"d{di}:e{i}", f"«{e['nombre']}» es una entidad de tipo {e['tipo']}{al}",
+            fila("entidades", "entidad", d, f"d{ix}:e{i}", f"«{e['nombre']}» es una entidad de tipo {e['tipo']}{al}",
                  _cita(e), ob(e), 1 / max(1, n_ambito.get("entidades", 0)))
             ge = x.entidades.get(e["id"])
             if ge is not None and ob(e) and len({(m.get("inicio"), m.get("fin")) for m in e.get("menciones") or []}) > 1:
                 ms = " | ".join(m.get("texto") or "" for m in e["menciones"])
-                fila("identidades", "identidad", d, f"d{di}:m{i}", f"Todas estas menciones son «{e['nombre']}»: {ms}",
+                fila("identidades", "identidad", d, f"d{ix}:m{i}", f"Todas estas menciones son «{e['nombre']}»: {ms}",
                      "", True, _pares(x, ge) / max(1, n_ambito.get("identidades", 0)))
         for i, r in enumerate(d["relaciones"]):
             literal = r.get("objeto") is None or r.get("valor") is not None
@@ -138,25 +141,25 @@ def casos(nombre: str, g: dict, n_ambito: dict[str, int], minimo: int = MINIMO_H
                                   f"modalidad: {r['modalidad']}" if r.get("modalidad") not in (None, "afirmada") else "",
                                   f"atribución: {json.dumps(r['atribucion'], ensure_ascii=False)}" if r.get("atribucion") else "",
                                   f"tiempo: {r['tiempo']}" if r.get("tiempo") else "") if m]
-            fila(cat, sub, d, f"d{di}:r{i}", f"{_nombre(ents, r['sujeto'])} — {r['predicado']} → {destino}"
+            fila(cat, sub, d, f"d{ix}:r{i}", f"{_nombre(ents, r['sujeto'])} — {r['predicado']} → {destino}"
                  + (f" [{'; '.join(marcas)}]" if marcas else ""), _cita(r), ob(r), 1 / max(1, n_ambito.get(cat, 0)))
         for i, a in enumerate(d["atributos"]):
-            fila("atributos", "atributo", d, f"d{di}:a{i}",
+            fila("atributos", "atributo", d, f"d{ix}:a{i}",
                  f"{_nombre(ents, a['sujeto'])}: {a['atributo']} = {a['valor']}{' ' + a['unidad'] if a.get('unidad') else ''}",
                  _cita(a), ob(a), 1 / max(1, n_ambito.get("atributos", 0)))
         evs = {e["id"]: e for e in d["eventos"]}
         for i, e in enumerate(d["eventos"]):
-            fila("eventos", "evento", d, f"d{di}:v{i}",
+            fila("eventos", "evento", d, f"d{ix}:v{i}",
                  f"Evento: {e['descripcion']}; participantes: {', '.join(_nombre(ents, p) for p in e['participantes'])}"
                  f"; lugar: {_nombre(ents, e['lugar']) if e.get('lugar') else '—'}; tiempo: {e.get('tiempo') or '—'}",
                  _cita(e), ob(e), 1 / max(1, n_ambito.get("eventos", 0)))
         for i, c in enumerate(d["cronologia"]):
             a, b = evs.get(c["antes"], {}), evs.get(c["despues"], {})
-            fila("cronologia", "cronologia", d, f"d{di}:c{i}",
+            fila("cronologia", "cronologia", d, f"d{ix}:c{i}",
                  f"«{a.get('descripcion', c['antes'])}» ocurre ANTES que «{b.get('descripcion', c['despues'])}»",
                  c.get("base") or "", ob(c), 1 / max(1, n_ambito.get("cronologia", 0)))
         for i, n in enumerate(d.get("negativos") or []):
-            filas.append({"id": f"{g['vault_id']}#d{di}:n{i}", "banda": 3, "peso": 0.0, "categoria": "negativo",
+            filas.append({"id": f"{g['vault_id']}#d{ix}:n{i}", "banda": 3, "peso": 0.0, "categoria": "negativo",
                           "boveda": g["vault_id"], "ambito": g.get("ambito"), "documento": d["documento"],
                           "fragmento": f"{_clave_doc(d)[1]}-{_clave_doc(d)[2]}",
                           "propuesta": f"Verdadero negativo ({n['tipo']}): {n['descripcion']}. Sería un error: {n['salida_erronea']}",
@@ -183,8 +186,8 @@ COLUMNAS = ["orden", "id", "banda", "peso", "minutos_acumulados", "ambito", "bov
             "categoria", "propuesta", "cita", "decision", "correccion", "nota"]
 
 
-def escribir(salida: Path, golds: list[tuple[str, dict]], textos: dict[tuple, str], minimo: int = MINIMO_H1) -> dict:
-    _fuera_del_repo(salida)
+def todos_los_casos(golds: list[tuple[str, dict]], minimo: int = MINIMO_H1) -> tuple[list[dict], dict, list[dict]]:
+    """Los casos de la hoja, en su orden; con el recuento y los duplicados. Lo usan la hoja y el importador."""
     rec = recuento(golds, minimo)
     unicos, duplicados = sin_duplicados(golds)
     # Un duplicado con anotación distinta se revisa aparte (no cuenta dos veces, pero su gold es otro).
@@ -193,8 +196,20 @@ def escribir(salida: Path, golds: list[tuple[str, dict]], textos: dict[tuple, st
         docs = [d for d in g["documentos"] if (nombre, d["documento"], *_clave_doc(d)[1:]) in distintos]
         if docs:
             unicos.append((nombre, dict(g, documentos=docs)))
+    originales = dict(golds)
+
+    def indices(nombre, g):
+        docs = originales[nombre]["documentos"]
+        return [next(k for k, o in enumerate(docs) if o is d) for d in g["documentos"]]
     filas = ordenar([f for nombre, g in unicos
-                     for f in casos(nombre, g, rec["por_ambito"].get(g.get("ambito") or "sin ámbito", {}), minimo)])
+                     for f in casos(nombre, g, rec["por_ambito"].get(g.get("ambito") or "sin ámbito", {}), minimo,
+                                    indices(nombre, g))])
+    return filas, rec, duplicados
+
+
+def escribir(salida: Path, golds: list[tuple[str, dict]], textos: dict[tuple, str], minimo: int = MINIMO_H1) -> dict:
+    _fuera_del_repo(salida)
+    filas, rec, duplicados = todos_los_casos(golds, minimo)
     salida.mkdir(parents=True, exist_ok=True)
     with open(salida / "hoja.csv", "w", encoding="utf-8", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=COLUMNAS, extrasaction="ignore")
@@ -231,11 +246,93 @@ def escribir(salida: Path, golds: list[tuple[str, dict]], textos: dict[tuple, st
     return resumen
 
 
+def candidatos(destino: list[tuple[str, dict]], fuente: list[tuple[str, dict]], minimo: int = MINIMO_H1) -> list[dict]:
+    """Eventos y cronología obligatorios de OTRO gold (`fuente`) que caen dentro de los fragmentos del gold
+    `destino`, como casos para que la persona decida si se incorporan. No modifica ningún gold.
+    Un evento se sitúa por el inicio de su evidencia; un par de cronología, si sus dos eventos caen dentro."""
+    rec = recuento(destino, minimo)
+    unicos, _ = sin_duplicados(destino)
+    filas = []
+    for nombre, g in unicos:
+        n_amb = rec["por_ambito"].get(g.get("ambito") or "sin ámbito", {})
+        for ix, d in enumerate(g["documentos"]):
+            sha, ini, fin = _clave_doc(d)
+            dentro = lambda p: p is not None and (ini is None or ini <= p) and (fin is None or p < fin)   # noqa: E731
+            propios = [(e["id"], (e.get("evidencia") or {}).get("inicio"), (e.get("evidencia") or {}).get("fin"))
+                       for e in d["eventos"]]
+            for fnombre, fg in fuente:
+                ents = {e["id"]: e for x in fg["documentos"] for e in x["entidades"]}
+                for fd in fg["documentos"]:
+                    if fd["sha256"] != sha:
+                        continue
+                    pos, desc = {}, {}
+                    for k, e in enumerate(fd["eventos"]):
+                        ev = e.get("evidencia") or {}
+                        pos[e["id"]], desc[e["id"]] = ev.get("inicio"), e["descripcion"]
+                        if e.get("peso", "obligatorio") != "obligatorio" or not dentro(ev.get("inicio")):
+                            continue
+                        solape = [i for i, a, b in propios if a is not None and b is not None and ev.get("fin") is not None
+                                  and a < ev["fin"] and ev["inicio"] < b]
+                        filas.append({"id": f"cand:{g['vault_id']}#d{ix}:{fg['vault_id']}:v{k}", "banda": 1,
+                                      "peso": round(1 / max(1, n_amb.get("eventos", 0)), 4), "categoria": "evento",
+                                      "boveda": g["vault_id"], "ambito": g.get("ambito"), "documento": d["documento"],
+                                      "fragmento": f"{ini}-{fin}", "segundos": SEGUNDOS["evento"],
+                                      "propuesta": f"AÑADIR evento: {e['descripcion']}; participantes: "
+                                                   f"{', '.join(_nombre(ents, p) for p in e.get('participantes') or [])}; "
+                                                   f"lugar: {_nombre(ents, e['lugar']) if e.get('lugar') else '—'}; "
+                                                   f"tiempo: {e.get('tiempo') or '—'}",
+                                      "cita": _cita(e), "nota_previa": f"solapa con {solape}" if solape else ""})
+                    for k, c in enumerate(fd["cronologia"]):
+                        if c.get("peso", "obligatorio") != "obligatorio" or not (dentro(pos.get(c["antes"])) and dentro(pos.get(c["despues"]))):
+                            continue
+                        filas.append({"id": f"cand:{g['vault_id']}#d{ix}:{fg['vault_id']}:c{k}", "banda": 1,
+                                      "peso": round(1 / max(1, n_amb.get("cronologia", 0)), 4), "categoria": "cronologia",
+                                      "boveda": g["vault_id"], "ambito": g.get("ambito"), "documento": d["documento"],
+                                      "fragmento": f"{ini}-{fin}", "segundos": SEGUNDOS["cronologia"],
+                                      "propuesta": f"AÑADIR: «{desc[c['antes']]}» ocurre ANTES que «{desc[c['despues']]}»",
+                                      "cita": c.get("base") or "", "nota_previa": ""})
+    return ordenar(filas)
+
+
+def escribir_candidatos(salida: Path, destino, fuente, textos: dict[tuple, str], minimo: int = MINIMO_H1) -> dict:
+    _fuera_del_repo(salida)
+    filas = candidatos(destino, fuente, minimo)
+    salida.mkdir(parents=True, exist_ok=True)
+    with open(salida / "hoja.csv", "w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=COLUMNAS, extrasaction="ignore")
+        w.writeheader()
+        for f in filas:
+            w.writerow({**f, "banda": BANDAS[f["banda"]], "decision": "", "correccion": "", "nota": f["nota_previa"]})
+    L = [f"# Hoja de candidatos para AÑADIR al gold (versión {VERSION})", "",
+         "Hechos que anotó OTRO gold dentro de estos fragmentos y que el gold actual no recoge o recoge de otra forma. "
+         "**A** añadir · **C** añadir corregido (escriba cómo) · **R** no añadir. Nada se incorpora sin su decisión. "
+         "La columna `nota` avisa si solapa con un evento que ya está en el gold.", "",
+         f"{len(filas)} casos; unos {round(sum(f['segundos'] for f in filas) / 60)} minutos.", ""]
+    por_frag: dict[tuple, list[dict]] = defaultdict(list)
+    for f in filas:
+        por_frag[(f["boveda"], f["documento"], f["fragmento"])].append(f)
+    for (bov, doc, frag), fs in sorted(por_frag.items()):
+        texto = textos.get((bov, doc, frag)) or textos.get((doc, frag)) or "(texto del fragmento no disponible)"
+        L += [f"## {bov} · {doc} · caracteres {frag}", "", "> " + texto.replace("\n", "\n> "), ""]
+        L += [f"- **{f['orden']}** `{f['id']}`: {f['propuesta']}" + (f" — cita: «{f['cita']}»" if f["cita"] else "")
+              + (f" — ({f['nota_previa']})" if f["nota_previa"] else "") for f in sorted(fs, key=lambda f: f["orden"])]
+        L.append("")
+    (salida / "HOJA_CANDIDATOS.md").write_text("\n".join(L), encoding="utf-8")
+    resumen = {"version": VERSION, "casos": len(filas),
+               "por_categoria_y_ambito": {f"{a}/{c}": sum(1 for f in filas if f["ambito"] == a and f["categoria"] == c)
+                                          for a in sorted({f["ambito"] for f in filas}) for c in ("evento", "cronologia")},
+               "minutos": round(sum(f["segundos"] for f in filas) / 60)}
+    (salida / "resumen.json").write_text(json.dumps(resumen, ensure_ascii=False, indent=1), encoding="utf-8")
+    return resumen
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="s9k_evaluacion.hoja_revision")
     ap.add_argument("--gold-dir", type=Path, required=True, help="directorio con *.gold.json (no se recorre en profundidad)")
     ap.add_argument("--fragmentos", type=Path, nargs="*", default=[], help="SourceChunk (json o jsonl) con el texto")
     ap.add_argument("--minimo", type=int, default=MINIMO_H1)
+    ap.add_argument("--candidatos-de", type=Path, default=None,
+                    help="otro directorio de gold: hoja de eventos y cronología candidatos (no modifica ningún gold)")
     ap.add_argument("--salida", type=Path, required=True)
     a = ap.parse_args(argv)
     if "reservado" in str(a.gold_dir.resolve()):
@@ -255,6 +352,13 @@ def main(argv: list[str] | None = None) -> int:
             doc = c["source_ref"]["vault_path"]
             textos[(c["vault_id"], doc, f"{c['char_start']}-{c['char_end']}")] = c["text"]
             textos.setdefault((doc, f"{c['char_start']}-{c['char_end']}"), c["text"])
+    if a.candidatos_de is not None:
+        if "reservado" in str(a.candidatos_de.resolve()):
+            raise SystemExit("el material reservado no se usa con esta herramienta")
+        fuente = [(r.name, json.loads(r.read_text(encoding="utf-8"))) for r in sorted(a.candidatos_de.glob("*.gold.json"))]
+        r = escribir_candidatos(a.salida, golds, fuente, textos, a.minimo)
+        print(f"candidatos: {a.salida / 'hoja.csv'} ({r['casos']} casos; unos {r['minutos']} min)")
+        return 0
     r = escribir(a.salida, golds, textos, a.minimo)
     print(f"hoja: {a.salida / 'hoja.csv'} ({r['casos']} casos; minutos por banda {r['minutos_acumulados_por_banda']})")
     return 0

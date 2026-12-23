@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import copy
 import json
 import pytest
 from s9k_contrato.fuente import SourceChunk
@@ -166,3 +167,29 @@ def test_varias_configuraciones_no_se_mezclan(tmp_path):
         main(["--gold-dir", str(tmp_path), "--resultados", str(res), "--salida", str(tmp_path / "s")])
     assert main(["--gold-dir", str(tmp_path), "--resultados", str(res), "--configuracion", "ER",
                  "--salida", str(tmp_path / "s")]) == 0
+
+
+def test_boveda_que_repite_fragmentos_va_aparte_y_no_suma(tmp_path):
+    """La variante «por obra» repite el fragmento de otra bóveda: los totales cuentan cada fragmento una vez y la
+    variante sale en su propia sección (error declarado del informe f30b71a/66b3951, corregido antes de medir)."""
+    a = gold_a()
+    obra = copy.deepcopy(a)
+    obra["vault_id"] = "z-por-obra"
+    rutas = []
+    for g in (a, obra):
+        rutas.append(tmp_path / f"{g['vault_id']}.gold.json")
+        rutas[-1].write_text(json.dumps(g, ensure_ascii=False), encoding="utf-8")
+    A, O = lote_correcto(), lote_correcto(vault="z-por-obra")
+    solo = medir(rutas[:1], [A.lote()], [A.chunk()], [A.chunk()], {})
+    r = medir(rutas, [A.lote(), O.lote()], [A.chunk(), O.chunk()], [A.chunk(), O.chunk()], {})
+    assert _rel(r)["n"] == _rel(solo)["n"] == 5
+    assert r["gold"]["bovedas_en_los_totales"] == [a["vault_id"]]
+    ap = r["13_bovedas_que_repiten_fragmentos"]
+    assert ap["repite_a"] == {"z-por-obra": [a["vault_id"]]}
+    assert ap["2_5_categorias"]["relaciones"]["E4_publicado"]["n"] == 5
+    assert not [h for h in r["huecos"] if "sin_procesar" in h["tipo"]]
+    parcial = copy.deepcopy(obra)
+    parcial["documentos"].append(copy.deepcopy(gold_b()["documentos"][0]))
+    rutas[1].write_text(json.dumps(parcial, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(ValueError, match="repite parte"):
+        medir(rutas, [A.lote()], [A.chunk()], [A.chunk()], {})
