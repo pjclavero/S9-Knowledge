@@ -364,7 +364,7 @@ class ServicioOrdenes(DesdeUnaVista):
         r = self._ejecutar(cx, lambda: self._escritor.apply_correction(c, lectores=lectores), M.CORRECCION, c.correction_id)
         if op == CorrectionOp.cambiar_visibilidad:
             cx.tras.append(c.correction_id)
-        cx.sustituidas |= set((r.get("decisiones_sustituidas") if isinstance(r, dict) else getattr(r, "decisiones_sustituidas", None)) or ())
+        cx.sustituidas |= {*((r.get("decisiones_sustituidas") or ()) if isinstance(r, dict) else r.decisiones_sustituidas)}      # type: ignore[union-attr]
 
     def _lectores(self, cx: _Contexto) -> list[ContextoLector]:
         """Con qué ojos mira quien ordena. A quien ya se ha autorizado nunca le falta al menos uno: que no haya es un fallo nuestro, no algo que
