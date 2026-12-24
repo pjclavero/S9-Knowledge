@@ -22,6 +22,7 @@ from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.alcance import ElementoAfectado
 from s9k_integracion.escritor.contexto import NoAplicable, ref_de
 from s9k_integracion.escritor.lectura import registros_del_elemento
+from s9k_integracion.escritor.quien import DE_CONTROL
 from s9k_web import AdministracionAccesos, Autenticacion, NoEncontrado, PeticionInvalida, Seleccion, ServicioOrdenes, SinPermiso, textos
 from s9k_web.directorio import usuario_de
 from s9k_web.proyeccion import Proyeccion
@@ -1087,6 +1088,17 @@ def test_revelar_revocar_y_volver_a_revelar(w, monkeypatch):
 A_BRUNO = Destinatario(tipo="personaje", id=BRUNO)
 
 
+def test_un_nombre_se_revela_se_revoca_y_se_vuelve_a_revelar(w):
+    o, d, nombre = w.ordenes, w["directora"], dos_nombres(w.mundo)
+    da = lambda q="directora": revela(w, w[q], P1_, [nombre], A_BRUNO, sesion_id(V, P1_, 2), "m")  # noqa: E731
+    suyas = lambda: [r for r in w.abrir("directora", ambito_id=P1_).revelaciones() if nombre in [e.elemento for e in r.elementos]]  # noqa: E731
+    for n in range(1, 4):                                     # la segunda y la tercera citan la revocación anterior
+        assert not da().ya_revelado and da().ya_revelado and len(suyas()) == n
+        assert error(lambda: da("general"))[0] is RevelacionNoAdmitida                            # también en las siguientes generaciones
+        viva, = (r for r in suyas() if r.estado.value == "vigente")
+        o.revocar(d, V, P1_, viva.revelacion_id, "m")
+
+
 def test_repetir_una_revelacion_que_no_abrio_todo_lo_que_ve_no_se_da_por_hecha(w):
     """El nombre consta en P1 y, secreto, en la raíz. La directora reveló el que ve; quien ve los dos no puede creer que ya están."""
     nombre, o, g, s = dos_nombres(w.mundo), w.ordenes, w["general"], sesion_id(V, P1_, 2)
@@ -1106,6 +1118,22 @@ def test_la_revelacion_de_un_nombre_que_no_ve_no_sale_aunque_vea_otro_igual(w):
     nombre = dos_nombres(w.mundo, lambda n: revela(w, w["general"], P1_, [n], A_BRUNO, sesion_id(V, P1_, 2), "m"))
     suyas = lambda q: [r for r in w.abrir(q, ambito_id=P1_).revelaciones() if nombre in [e.elemento for e in r.elementos]]  # noqa: E731
     assert w.abrir("directora", ambito_id=P1_).etiqueta(nombre.id) == "Nilo" and len(suyas("general")) == 1 and not suyas("directora")
+    da = lambda: revela(w, w["directora"], P1_, [nombre], A_BRUNO, sesion_id(V, P1_, 2), "m")  # noqa: E731
+    assert not da().ya_revelado and da().ya_revelado                                # la suya es otra, y no se le dice que ya había una
+    suya, = suyas("directora")
+    assert len(suyas("general")) == 2
+    w.ordenes.revocar(w["directora"], V, P1_, suya.revelacion_id, "m")
+    assert sorted(r.estado.value for r in suyas("general")) == ["revocada", "vigente"]             # la ajena no se toca
+    assert not da().ya_revelado and sorted(r.estado.value for r in suyas("directora")) == ["revocada", "vigente"]
+
+
+def test_no_se_revoca_lo_que_no_se_ve_entero(w):
+    revela(w, w["general"], P1_, [af("eva-puerto"), af("ana-sombra")], A_ANA, sesion_id(V, P1_, 2), "se lo cuenta todo")
+    r, = (r for r in w.abrir("directora", ambito_id=P1_).revelaciones() if [e.elemento for e in r.elementos] == [af("eva-puerto")])
+    clase, texto, _ = error(w.ordenes.revocar, w["directora"], V, P1_, r.revelacion_id, "m")
+    assert r.nota_es is None and clase is OrdenNoAplicable and "Sombra" not in texto
+    assert json.loads(w.registro()[-1]["detalle"])["codigos"] == ["REVELACION_INDEBIDA"]
+    w.ordenes.revocar(w["general"], V, P1_, r.revelacion_id, "m")
 
 
 # ------------------------------------------------------------- lo que no ve quien ordena
@@ -1118,7 +1146,9 @@ def test_al_escritor_se_le_dice_siempre_que_ve_quien_ordena(w, monkeypatch):
             dichos.append((n, kw["lectores"]))
             return real(*a, **kw)
         return f
-    todas = ("apply_correction", "alcance_de", "alcance_de_deshacer")
+    todas = ("apply_correction", "alcance_de", "alcance_de_deshacer", "registrar_sesion")
+    vio = version_de(w, 1)
+    sesion_1 = lambda **kw: o.registrar_sesion(d, V, P1_, 1, "La posada", "m", participantes=[ANA], version=vio, **kw)  # noqa: E731
     with monkeypatch.context() as x:
         for n in todas:
             x.setattr(esc, n, apunta(n, getattr(esc, n)))
@@ -1128,6 +1158,7 @@ def test_al_escritor_se_le_dice_siempre_que_ve_quien_ordena(w, monkeypatch):
         o.que_cierra(d, V, P1_, derive_id("doc", V, "diario1"), "secreto")
         o.retirar(d, V, P1_, rumor, "m", huella=o.retirar(d, V, P1_, rumor, "m").huella)
         revela(w, d, P1_, [af("conoce-nadie")], A_ANA, sesion_id(V, P1_, 2), "m")
+        sesion_1(huella=sesion_1().huella)
     assert {n for n, _ in dichos} == {*todas}
     for _, suyos in dichos:
         assert sorted(x.ambito_activo_id for x in suyos) == sorted([R, C_, P1_, OBRA.ambito_id])
@@ -1136,6 +1167,10 @@ def test_al_escritor_se_le_dice_siempre_que_ve_quien_ordena(w, monkeypatch):
     with pytest.raises(ValueError):
         o.clasificar(d, V, P1_, elemento("afirmacion", clm("deseo")), "secreto", "m")
     assert ve(w, "jugador", "deseo", ambito_id=P1_) and w.registro()[-1]["resultado"] == "fallida"
+    otra = lambda **kw: o.registrar_sesion(d, V, P1_, 1, "Otra", "m", participantes=[ANA], version=version_de(w, 1), **kw)  # noqa: E731
+    with pytest.raises(ValueError):
+        otra(huella=otra().huella)
+    assert w.registro()[-1]["resultado"] == "fallida" and "Otra" not in [s.titulo for s in w.abrir("directora", ambito_id=P1_).sesiones()]
 
 
 def test_lo_que_una_orden_hace_a_algo_que_no_ve_se_le_dice_a_quien_lo_ve_y_no_a_quien_la_da(w):
@@ -1163,6 +1198,27 @@ def test_lo_que_una_orden_hace_a_algo_que_no_ve_se_le_dice_a_quien_lo_ve_y_no_a_
     assert error(o.resolver_aviso, g, V, P1_, a.aviso_id, "partida", "m")[0] is PeticionInvalida and suyos()
     o.resolver_aviso(g, V, P1_, a.aviso_id, None, "está bien así")
     assert not suyos()
+
+
+def test_lo_que_solo_apunta_el_escritor_de_algo_que_no_ve_no_le_quita_su_orden_de_la_lista(w):
+    """El mismo pasaje, en otra versión, ya estaba cerrado a un nivel que nadie ve: al ocultar este, allí solo cambia de quién lo hereda."""
+    o, d, nodos = w.ordenes, w["directora"], w.mundo.almacen.nodos
+    nuevo = "Nora escondió la llave de plata bajo el altar nuevo de la ermita"
+    cuaderno(w.mundo, 1)
+    ocultar_pasaje(w.mundo, "denegado")
+    cuaderno(w.mundo, 2)
+    cuaderno(w.mundo, 3, frases=[CANTA, nuevo])
+    de = lambda texto: next(r for (e, _, _), r in nodos.items() if e == M.EVIDENCIA and r["cita"] == texto)  # noqa: E731
+    corregir(w.mundo, "cambiar_visibilidad", [de(nuevo)["chunk_id"], de(nuevo)["id"], clm("cuaderno-3-1")], {"nivel": "partida"}, "lo abre")
+    o.clasificar(d, V, P1_, elemento("evidencia", de(nuevo)["id"]), "secreto", "m")
+    suya, = (r for (e, _, _), r in nodos.items() if e == M.CORRECCION and r["autor"] == "directora")
+    apuntes = [set(props) for _, i, props in json.loads(suya["cambios"])["cambios"] if i == de(RETOCADO)["id"]]
+    assert de(RETOCADO)["nivel"] == "denegado" and apuntes and apuntes[0] <= DE_CONTROL                # si no, no se prueba nada
+    assert not [r for (e, _, _), r in nodos.items() if e == M.AVISO and r["clase"] == "sin_verlo"]
+    q = w.abrir("directora", ambito_id=P1_)
+    assert suya["id"] in [x.correction_id for x in q.correcciones()] and RETOCADO.encode() not in q.exportar()
+    o.deshacer(d, V, P1_, suya["id"], "m", huella=o.que_deshace(d, V, P1_, suya["id"]).huella)
+    assert (de(nuevo)["nivel"], de(RETOCADO)["nivel"]) == ("partida", "denegado")
 
 
 def test_lo_que_no_ve_de_una_entidad_no_impide_retirarla_ni_se_le_dice(w):

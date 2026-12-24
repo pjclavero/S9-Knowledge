@@ -79,7 +79,7 @@ from s9k_integracion.escritor.lectura import (
     tipo_visible,
     ver_afirmacion,
 )
-from s9k_integracion.escritor.quien import DE_CONTROL
+from s9k_integracion.escritor.quien import DE_CONTROL, DE_OTRAS
 
 from . import textos
 from .instantanea import ETIQUETAS, Instantanea, Registro
@@ -1283,6 +1283,7 @@ class Proyeccion:
             cambios = json.loads(r["cambios"])
             niveles: dict[Clave, set[str]] = {(_POR_PREFIJO.get(prefijo_de(i) or "", ""), i): set() for i in r["objetivos"]}
             objetivos, propios = set(niveles), set()
+            cuentan = {*objetivos}                           # lo demás solo cambia en la contabilidad del escritor, que no avisa de ello
             for e, i, props in [*((e, i, {}) for e, i in cambios["altas"]), *cambios["cambios"]]:
                 if e in _INTERNAS or e == M.REVELACION:      # de una revelación hablan sus concesiones
                     continue
@@ -1291,8 +1292,9 @@ class Proyeccion:
                     continue
                 propios |= {(e, i)} if e in _ELEMENTOS else set()
                 for x in self._habla_de(e, i):
+                    cuentan |= {x} if not props or {*props} - DE_CONTROL - DE_OTRAS else set()
                     niveles.setdefault(x, set()).update(n for n in props.get("nivel") or () if n)
-            sobran = {x for x in sin_verlas.get(r["id"], ()) if x in niveles and not self._alcanza(x, None, niveles[x], {})}
+            sobran = {x for x, ns in niveles.items() if (x not in cuentan or x in sin_verlas.get(r["id"], ())) and not self._alcanza(x, None, ns, {})}
             niveles = {x: ns for x, ns in niveles.items() if x not in sobran}
             propios = (propios - sobran) or objetivos
             if all(self._alcanza(x, permiso if x in propios else None, ns, {}) for x, ns in niveles.items()):
