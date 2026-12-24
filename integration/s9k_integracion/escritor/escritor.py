@@ -335,7 +335,8 @@ def _subir_revision(cx: Contexto, *, puede_solo_anadir: bool = False) -> None:
     revision, exigible = cx.revision + 1, cx.b.nodo(M.BOVEDA, cx.vault).get("revision_exigible")   # type: ignore[union-attr]
     if exigible is None or not (puede_solo_anadir and cx.b.plan().solo_anade):
         exigible = revision
-    cx.b.cambiar(M.BOVEDA, cx.vault, revision=revision, revision_exigible=exigible)
+    nueva = {"formato": M.FORMATO} if cx.revision == 0 else {}      # a una de antes no se le pone: lo suyo sigue sin constar
+    cx.b.cambiar(M.BOVEDA, cx.vault, revision=revision, revision_exigible=exigible, **nueva)
 
 
 def recibo_final(cx: Contexto, r: PublicationReceipt) -> PublicationReceipt:

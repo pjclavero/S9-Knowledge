@@ -118,6 +118,11 @@ UNICAS: dict[str, tuple[tuple[str, ...], ...]] = {
 }
 
 
+#: Versión de lo que el escritor guarda de cada pieza (`S9KBoveda.formato`, puesta con la primera escritura y nunca después).
+#: Súbela cuando deshacer o reabrir dependan de un dato que lo ya publicado no tenga.
+FORMATO = 1
+
+
 def huella(*partes: str | None) -> str:
     """Id interno determinista de un registro que no tiene id en el contrato."""
     return hashlib.sha256("\x1f".join("" if p is None else p for p in partes).encode("utf-8")).hexdigest()[:40]

@@ -10,6 +10,7 @@ from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Correction
 from s9k_integracion.escritor import modelo as M, ocultacion
 from s9k_integracion.escritor.contexto import ETIQUETA_DE
+from s9k_integracion.escritor.estado import Borrador
 from s9k_integracion.escritor.lectura import estado_para, ver_afirmacion, visible
 from test_escritor import T0, _sin_primero, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
 from test_escritor_ambito import _escritor_en_memoria, mover
@@ -710,6 +711,63 @@ def test_lo_que_se_funde_con_algo_reservado_mientras_esta_cerrado_no_se_abre_al_
     corregir(esc, "fusionar", [eva], {"superviviente": ent("Dora")})
     deshacer(esc, l, "todo", "d")
     assert nodo(esc, M.AFIRMACION, rie)["nivel"] == "director" and a_la_vista(esc)[0] == hechos(CANTA, SECRETO, MAR)
+
+
+def _fundida_con_reservada(esc, *ordenes):  # noqa: F811
+    """Dora y Eva cuentan lo mismo, cada una en su documento, y Eva es reservada. Se dan las `ordenes` y Eva pasa a ser Dora.
+    Devuelve lo de cada una: (documento, hecho, equivalencia con Zoe)."""
+    res = {}
+    for quien, doc in (("Dora", "cuaderno"), ("Eva", "otra")):
+        l = Lote(doc, ambito=P1, nivel="partida", doc=doc)
+        e = l.frase(f"{quien} dice, como Zoe: {CANTA}")
+        x, zoe = l.entidad(quien, e), l.entidad("Zoe", e)
+        hecho = l.afirma(x, "cuenta", CANTA, e)
+        l.opera("equivalencia", [x, zoe], e)
+        publicar(esc, l)
+        igual, = [q["id"] for q in nodos(esc, M.EQUIVALENCIA) if x in q["entidades"]]
+        res |= {f"{quien} documento": l.doc, f"{quien} hecho": hecho, f"{quien} equivalencia": igual}
+    corregir(esc, "cambiar_visibilidad", [ent("Eva")], {"nivel": "director"}, n="eva")
+    for n, (que, nivel) in enumerate(ordenes):
+        corregir(esc, "cambiar_visibilidad", [res[que]], {"nivel": nivel}, n=f"orden{n}")
+    corregir(esc, "fusionar", [ent("Eva")], {"superviviente": ent("Dora")})
+    return res
+
+
+def test_una_fusion_posterior_cierra_tambien_lo_que_alguien_abrio_por_su_nombre(esc):  # noqa: F811
+    ids = _fundida_con_reservada(esc, ("Dora hecho", "secreto"), ("Eva hecho", "partida"), ("Eva documento", "secreto"))
+    corregir(esc, "deshacer", [ids["Eva documento"]], undo_of=derive_id("cor", V, "cambiar_visibilidad", "orden2"))
+    r = nodo(esc, M.AFIRMACION, ids["Eva hecho"])
+    assert (r["estado"], r["nivel_humano"], r["nivel"]) == ("unida", True, "director")
+
+
+@pytest.mark.parametrize("que", ["hecho", "documento", "equivalencia"])
+def test_lo_que_se_le_unio_mientras_estaba_cerrado_no_se_olvida_al_reabrirlo(esc, que):  # noqa: F811
+    ids = _fundida_con_reservada(esc, (f"Dora {que}", "secreto"))
+    corregir(esc, "deshacer", [ids[f"Dora {que}"]], undo_of=derive_id("cor", V, "cambiar_visibilidad", "orden0"))
+    visto = "equivalencia" if que == "equivalencia" else "hecho"
+    assert nodo(esc, M.EQUIVALENCIA if que == "equivalencia" else M.AFIRMACION, ids[f"Dora {visto}"])["nivel"] == "director"
+    assert que == "equivalencia" or hechos(CANTA).isdisjoint(a_la_vista(esc)[0])
+
+
+@pytest.mark.parametrize("formato", [None, M.FORMATO - 1])
+def test_lo_publicado_con_un_escritor_anterior_ni_se_deshace_ni_se_reabre(esc, formato):  # noqa: F811
+    publicar(esc, l := version(1, V1))
+    ocultar(esc, l, "cita")
+    publicar(esc, l := version(2, [[CANTA], [NUEVA], [MAR]]))
+
+    def envejecer(tx):
+        b = Borrador(tx)
+        b.cambiar(M.BOVEDA, V, formato=formato)
+        tx.ejecutar(b.plan())
+    esc.almacen.en_transaccion(V, envejecer)
+    publicar(esc, ajeno())                                                    # publicar de nuevo no la pone al día
+    antes = esc.almacen.volcado(V)
+    for op, payload, kw in (("deshacer", {}, {"undo_of": derive_id("cor", V, "cambiar_visibilidad", "1")}),
+                            ("cambiar_visibilidad", {"nivel": "partida", "por_decidir": True}, {})):
+        r = corregir(esc, op, [l.doc], payload, n="tarde", estado="rechazado", **kw)
+        assert codigos(r) == {"FORMATO_ANTERIOR"} and "bóveda limpia" in r.rejected[0].message_es
+    assert esc.almacen.volcado(V) == antes
+    corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="cierra")      # cerrar, siempre se puede
 
 
 def test_una_version_nueva_no_vuelve_a_trocear_las_citas_publicadas(monkeypatch):

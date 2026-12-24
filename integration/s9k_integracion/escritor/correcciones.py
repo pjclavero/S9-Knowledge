@@ -440,6 +440,7 @@ def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
     previa = cx.b.nodo(M.CORRECCION, c.undo_of)
     if previa is None or previa["estado"] != "vigente":
         raise _no("la corrección que se quiere deshacer no existe o ya está deshecha", c.undo_of)
+    cx.comprobar_formato()
     op = CorrectionOp(previa["op"])
     if op in (CorrectionOp.revelar, CorrectionOp.revocar_revelacion, CorrectionOp.deshacer):
         raise _no("una revelación se anula con revocar_revelacion, y lo revocado se revela de nuevo con otra generación: "
@@ -487,11 +488,18 @@ def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
     for etiqueta, ident, props in huella["cambios"]:
         if "nivel" in props:
             r = cx.b.nodo(etiqueta, ident)
-            if not expreso(r):                               # lo que la restringió mientras estaba cerrada
-                cx.b.cambiar(etiqueta, ident, nivel=cx.reabrir(etiqueta, r, N(r["nivel"]), fusiones_desde=desde).value)
+            nivel = N(r["nivel"])                            # y lo que la restringió mientras estaba cerrada
+            if expreso(r):                                   # lo decidido por su nombre solo cede ante una fusión posterior
+                nivel = combinar_restrictivo(nivel, *cx.por_sus_fusiones(etiqueta, r, desde))
+            else:
+                nivel = cx.reabrir(etiqueta, r, nivel, fusiones_desde=desde, con_unidas=False)
+            cx.b.cambiar(etiqueta, ident, nivel=nivel.value)
             cx.anotar_restauracion(etiqueta, ident, c.author)
     if recalculo is not None:
         recalculo.aplicar()
+    for etiqueta, ident, props in huella["cambios"]:         # al final: lo que se le unió también puede haberse reabierto ahora
+        if "nivel" in props and (unidas := cx.unidas(etiqueta, cx.b.nodo(etiqueta, ident), desde)):
+            cx.restringir(etiqueta, ident, unidas, aunque_humano=True, por=c.author)
     for _, _, p in esperaban:
         for etiqueta, lista in ((M.FRAGMENTO, "elementos"), (M.EVIDENCIA, "evidencias")):
             antes, despues = p.get(lista) or ([], [])
