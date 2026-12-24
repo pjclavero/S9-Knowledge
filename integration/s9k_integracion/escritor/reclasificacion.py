@@ -350,6 +350,7 @@ def _nombrar(cx: Contexto, entidad: str, perdidos: list[Registro], cadena: list[
         niveles = [N(e["nivel"]) for e in suyas]
         cx.crear_elemento(M.NOMBRE, resolucion.id_elemento("nombre", ref, ambito), ref, ambito,
                           combinar_restrictivo(mas_permisivo(niveles), N(n["nivel"])), [*niveles, N(n["nivel"])],
+                          propio=N(n["nivel_propio"]) if n.get("nivel_propio") else None,
                           por_fusion=cx.absorbidas([ref.id]), titular_id=entidad, texto=n["texto"], clase=n["clase"],
                           preferido=not puesto and ref.tipo == TipoElemento.nombre, evidencias=[e["id"] for e in suyas])
         puesto = True
@@ -430,7 +431,8 @@ def _trasladar_fuente(cx: Contexto, d: Registro, destino: AmbitoRef, niveles: di
 
     def nuevo(n: N, *piezas: str) -> dict[str, Any]:
         origen, n = n, combinar_restrictivo(n, *(decididos[i] for i in piezas if i in decididos))
-        return {**comun, "nivel": n.value, "niveles_origen": [origen.value], "nivel_humano": bool(piezas) and piezas[0] in decididos}
+        return {**comun, "nivel": n.value, "niveles_origen": [origen.value], "nivel_humano": bool(piezas) and piezas[0] in decididos,
+                "nivel_propio": decididos[piezas[0]].value if piezas and piezas[0] in decididos else None}
     # Revisión 0: sus lotes vuelven a traer todas las versiones, en su orden.
     cx.b.cambiar(M.DOCUMENTO, d["id"], **nuevo(niveles[primero.chunk_id]), revision=0, source_hash=primero.source_hash,
                  ultima_revision=None, ultimo_hash=None, ultimo_nivel=None, ultima_version=None, en_revision=None)
@@ -573,6 +575,7 @@ class _Decisiones:
         """Sigue siendo una decisión humana en el destino: vuelve a trasladarse si el documento se mueve otra vez."""
         if niveles:
             self.cx.restringir(etiqueta, ident, niveles, aunque_humano=True)
+            self.cx.recordar_propio(etiqueta, ident, combinar_restrictivo(*niveles))
             self.cx.b.cambiar(etiqueta, ident, nivel_humano=True)
 
     def _compartida(self, etiqueta: str, r: Registro, antes: _Humano, citas: list[tuple[str, str]]) -> bool:

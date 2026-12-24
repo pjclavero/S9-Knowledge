@@ -836,6 +836,18 @@ MUTACIONES = [
     ('DO111', 'la consulta no dice que algo quedaría esperando', 'escritor/alcance.py',
      'espera = _espera(cx, clave, despues) if motivo is None else esperaba', 'espera = esperaba',
      'tests/test_escritor_ocultacion.py::test_la_consulta_dice_lo_mismo_que_luego_hace_la_orden'),
+    ('DO112', 'lo que nació cerrado pierde su propia restricción al reabrirse', 'escritor/contexto.py',
+     'combinar_restrictivo(nivel, *propio, *self.abs', 'combinar_restrictivo(nivel, *self.abs',
+     'tests/test_escritor_ocultacion.py::test_lo_que_nace_cerrado_no_pierde_su_propia_restriccion_al_reabrirse'),
+    ('DO113', 'la cita de una región pierde el nivel de su región', 'escritor/lote.py',
+     'propio=region, clave_cita', 'clave_cita',
+     'tests/test_escritor_ocultacion.py::test_lo_que_nace_cerrado_no_pierde_su_propia_restriccion_al_reabrirse'),
+    ('DO114', 'deshacer abre lo que se fundió entretanto con algo reservado', 'escritor/correcciones.py',
+     '            if not expreso(r):  ', '            if False:  ',
+     'tests/test_escritor_ocultacion.py::test_lo_que_se_funde_con_algo_reservado_mientras_esta_cerrado_no_se_abre_al_deshacer'),
+    ('DO115', 'cada versión vuelve a trocear las citas publicadas', 'escritor/ocultacion.py',
+     'return texto if self._literal else', 'return texto if False else',
+     'tests/test_escritor_ocultacion.py::test_una_version_nueva_no_vuelve_a_trocear_las_citas_publicadas'),
 ]
 
 
