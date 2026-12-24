@@ -90,9 +90,13 @@ def a_la_vista(pagina: str) -> str:
     return html.unescape(re.sub("<[^>]*>", " ", pagina))
 
 
-def campos(pagina: str, accion: str) -> dict[str, str]:
-    """Lo que el navegador mandaría con el formulario cuya dirección contiene `accion`, sin tocar nada."""
-    cuerpo = next(c for a, c in re.findall(r'<form method="post" action="([^"]*)"[^>]*>(.*?)</form>', pagina, re.S) if accion in html.unescape(a))
+def campos(pagina: str, accion: str, **fijos: str) -> dict[str, str]:
+    """Lo que el navegador mandaría, sin tocar nada, con el primer formulario cuya dirección contiene `accion` y lleva esos `fijos`."""
+    formularios = (_campos(c) for a, c in re.findall(r'<form method="post" action="([^"]*)"[^>]*>(.*?)</form>', pagina, re.S) if accion in html.unescape(a))
+    return next(x for x in formularios if fijos.items() <= x.items())
+
+
+def _campos(cuerpo: str) -> dict[str, str]:
     res = {}
     for etiqueta in re.findall("<input[^>]*>", cuerpo):
         nombre, valor = (re.search(f' {x}="([^"]*)"', etiqueta) for x in ("name", "value"))

@@ -15,7 +15,7 @@ from s9k_web.errores import SoloLectura
 from s9k_web.http import Ajustes, Servicios
 from s9k_web.http.nucleo import Web
 from test_direccion import GRUPO, P1, grupo, membresia
-from test_http_lectura import HTTP, dentro
+from test_http_lectura import HTTP, NUNCA, dentro
 
 B = f"/bovedas/{V}"
 DE_P1 = f"?ambito={P1_}"
@@ -62,7 +62,8 @@ def test_ver_como_se_anuncia_se_conserva_y_no_da_ordenes(w):
     assert j.ver(f"{B}/ver-como{DE_P1}").estado == 403
     una, otra = (j.ver(f"{B}{DE_P1}&como={x}") for x in (w["general"], "nadie"))
     assert una == otra and una.estado == 403
-    una, otra = (dentro(app, "directora2").ver(f"{B}{DE_P1}&como={x}") for x in (ANA, "nadie"))
+    d2 = dentro(app, "directora2")                             # en una sola sesión: la ficha de los formularios es de cada una
+    una, otra = (d2.ver(f"{B}{DE_P1}&como={x}") for x in (ANA, "nadie"))
     assert una == otra and una.estado == 404
 
 
@@ -91,7 +92,9 @@ def test_los_accesos_no_se_tocan_con_la_vista_de_otro(w):
     p = a.ver(f"{B}{DE_P1}&excepcional=si")
     assert p.estado == 200 and a.ver(f"{B}/personas{DE_P1}&excepcional=si").estado == 403
     cerrar = f"{ruta}/cerrar"
-    assert a.enviar(cerrar, campos(p.texto, cerrar)).estado == 303 and a.ver(f"{B}{DE_P1}&excepcional=si").estado == 403
+    assert a.enviar(cerrar, campos(p.texto, cerrar)).estado == 303
+    cerrado = a.ver(f"{B}{DE_P1}&excepcional=si")              # la partida vuelve a ser como si no existiera
+    assert cerrado == a.ver(f"{B}?ambito={NUNCA['amb']}&excepcional=si") and cerrado.estado == 404
 
 
 def test_cada_uno_mira_con_sus_personajes(w):
@@ -155,7 +158,7 @@ def test_un_personaje_se_registra_se_da_a_quien_lo_juega_y_se_le_quita(w):
     assert pedir("registrar").estado == 303 and "Nadie todavía" in d.ver(B + ruta + DE_P1).texto
     assert j.ver(con_eva).estado == 404 and pedir("vincular", persona_id=w["jugador"]).estado == 303 and j.ver(con_eva).estado == 200
     p = d.ver(B + ruta + DE_P1).texto
-    assert campos(p, ruta)["tope"] == "" and '<select id="tope" name="tope" required>' in p     # un clic descuidado no le quita nada
+    assert campos(p, ruta, que="tope")["tope"] == "" and '<select id="tope" name="tope" required>' in p     # un clic descuidado no le quita nada
     for malo in ("cuatro", ""):
         assert pedir("tope", tope=malo).estado == 400, malo
     assert pedir("tope", tope="4").estado == 303 and tope_de(w, EVA) == 4
@@ -172,7 +175,8 @@ def test_revelar_a_un_personaje_y_anularlo(w):
     assert ruta in d.ver(clm("conoce-nadie") + DE_P1).texto and j.ver(clm("conoce-nadie") + mirando).estado == 404
     segunda = re.search('value="([^"]+)">2: ', d.ver(B + ruta + DE_P1).texto)[1]
     p = d.ver(f"{B}{ruta}{DE_P1}&destinatario={ANA}&en={segunda}").texto
-    assert "Ana : lo juega jugador" in " ".join(a_la_vista(p).split()) and "la verdad" in p and "2: Sesión 2" in p
+    leido = " ".join(a_la_vista(p).split())
+    assert "Ana : lo juega jugador" in leido and "la verdad" in leido and "en la sesión 2: Sesión 2" in leido
     datos = {**campos(p, ruta), "motivo": "se lo cuenta Eva"}
     antes = w.mundo.almacen.escrituras
     for cambio in ({"motivo": ""}, {"destinatario": ""}, {"destinatario": "sesion", "en": ""}, {"destinatario": w["jugador"]}, {"en": "otra"}):
@@ -205,8 +209,9 @@ def test_revelar_a_un_grupo_dice_a_quien_llega_y_no_vale_si_entra_alguien(w):
     assert r.estado == 409 and "Eva , sin nadie" in " ".join(a_la_vista(r.texto).split()) and w.mundo.almacen.escrituras == con_eva > antes
     assert d.enviar(B + ruta + DE_P1, {**campos(r.texto, ruta), "motivo": "lo leen en voz alta"}).estado == 303
     assert "Grupo Compañía" in d.ver(f"{B}/revelaciones{DE_P1}").texto
-    p = a_la_vista(d.ver(f"{B}{ruta}{DE_P1}&destinatario=sesion&en={segunda}").texto)
-    assert "Quienes participan en la sesión" in p and "Ana" in p and "Bruno" not in p
+    leido = " ".join(a_la_vista(d.ver(f"{B}{ruta}{DE_P1}&destinatario=sesion&en={segunda}").texto).split())
+    llega = leido.split("A quién llega")[1]                    # lo de antes es el dato, que habla de Bruno
+    assert "Quienes participan en la sesión" in llega and "Ana : lo juega jugador" in llega and "Bruno" not in llega
 
 
 def test_a_quien_juega_no_se_le_dice_el_numero_de_ninguna_sesion(w):

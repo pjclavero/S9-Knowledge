@@ -16,7 +16,8 @@
 <ul class="afirmaciones">
   {% for v in pagina.elementos %}
   <li class="afirmacion">
-    <p>{{ v.fragmento.texto_es }}</p>
+    <p>{{ v.fragmento.texto_es }}{% if not v.citas %}, del que no hay ninguna cita a tu vista{% endif %}</p>
+    {% for c in v.citas %}<blockquote>{{ c.texto_es }}</blockquote>{% endfor +%}
     <p><span class="marca-nivel">{{ v.fragmento.nivel|es }}</span>{% if v.fragmento.por_decidir %} <span class="marca-matiz">Por decidir</span>{% endif %}{% if v.fragmento.dice_ocultado %} <span class="marca-matiz">Dice algo de lo que alguien ocultó</span>{% endif %}
     <span class="cuenta">{{ v.citas|length }} {{ "cita" if v.citas|length == 1 else "citas" }}, {{ v.afirmaciones|length }} {{ "afirmación" if v.afirmaciones|length == 1 else "afirmaciones" }}</span></p>
     <p><a href="{{ boveda.enlace(ruta ~ "/" ~ v.fragmento.elemento.id) }}">Decidir este fragmento</a></p>

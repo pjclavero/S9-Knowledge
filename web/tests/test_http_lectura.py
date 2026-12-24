@@ -18,6 +18,7 @@ from puesto import CLAVE, Puesto
 from s9k_contrato import comun, conocimiento, ejecucion, publicacion
 from s9k_web.http import etiquetas
 from s9k_web.http.aplicacion import CABECERAS
+from s9k_web.http.rutas_boveda import EN_SU_TIPO
 
 HTTP = Path(etiquetas.__file__).parent
 NUNCA = {p: derive_id(p, V, "nunca existió") for p in ("ent", "clm", "amb", "doc", "chk", "evd", "cor", "rev", "rvp", "job")}
@@ -98,7 +99,7 @@ def con(ruta: str, w, cual: int = 0, **otros: str) -> str:
 
 def lecturas(app, w) -> list[tuple[str, str]]:
     """(quién, dirección) de todas las páginas, con algo que ver en ellas."""
-    return [("raíz" if r.startswith("/administracion") else "general", con(r, w)) for r in rutas(app, "GET")]
+    return [("raíz" if r.startswith("/administracion") else "administradora" if r.endswith("/registro") else "general", con(r, w)) for r in rutas(app, "GET")]
 
 
 def foto(w) -> tuple:
@@ -113,7 +114,7 @@ def foto(w) -> tuple:
 
 # ------------------------------------------------------------- escrituras
 def test_ningun_get_escribe_y_lo_que_escribe_no_admite_get(app, w):
-    quien = {n: dentro(app, n) for n in ("raíz", "general")}
+    quien = {n: dentro(app, n) for n in ("raíz", "general", "administradora")}
     w.fichero("nuevo.txt")
     w.pasadas()
     antes = foto(w)
@@ -258,7 +259,7 @@ def test_todo_lo_visible_esta_en_castellano(app, w):
                 assert isinstance(v, StrEnum) and etiquetas.es(v).strip(), v
     w.fichero("nuevo.txt")
     w.pasadas()
-    quien = {n: dentro(app, n) for n in ("raíz", "general")}
+    quien = {n: dentro(app, n) for n in ("raíz", "general", "administradora")}
     paginas = [(ruta, quien[n].ver(ruta).texto) for n, ruta in lecturas(app, w) if ruta != "/entrar" and not ruta.endswith("/vecindad")]
     paginas += [(e, quien["general"].ver(f"/bovedas/{V}/entidades/{e}?ambito={P1_}").texto) for e in (BRUNO, SOMBRA)]
     paginas += [("/entrar", Navegador(app).ver("/entrar").texto), ("error", quien["general"].ver("/nada").texto)]
@@ -299,7 +300,7 @@ def test_cabeceras_en_toda_respuesta_y_nada_en_linea_ni_de_fuera(app, w, caplog)
 def test_las_listas_largas_van_en_orden_natural_y_se_filtran_por_su_inicial(tmp_path):
     m = Mundo()
     l = Lote("vecindario", doc="vecindario")
-    for i in range(1, 31):
+    for i in range(1, EN_SU_TIPO + 21):
         x = l.frase(f"El Molino linda con Vecina {i}")
         l.afirma(l.entidad("el Molino", x), "linda_con", l.entidad(f"Vecina {i}", x), x, clave=f"linda-{i}")
     m.lote(l)
@@ -309,7 +310,7 @@ def test_las_listas_largas_van_en_orden_natural_y_se_filtran_por_su_inicial(tmp_
     base = f"/bovedas/{V}?tipo={tipo}"
     p = g.ver(f"{base}&letra=V")
     vecinas = re.findall(">(Vecina [0-9]+)<", p.texto)
-    assert vecinas == [f"Vecina {i}" for i in range(1, 26)] and "el Molino" not in p.texto and "letra=V&amp;desde=25" in p.texto
+    assert vecinas == [f"Vecina {i}" for i in range(1, EN_SU_TIPO + 1)] and "el Molino" not in p.texto and f"letra=V&amp;desde={EN_SU_TIPO}" in p.texto
     assert "letra=V" in g.ver(base).texto and "Vecina" not in g.ver(f"{base}&letra=M").texto
 
 

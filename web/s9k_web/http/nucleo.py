@@ -395,13 +395,8 @@ class Boveda:
         """« en la sesión 3» para quien dirige. A los demás, su título si la ven: el número diría cuántas hay que no ven."""
         if self.dirige():
             return f" en la sesión {orden}"
-        suyas = [s for s in self.q.sesiones() if (s.session_id == session_id if session_id else s.orden == orden)]
-        return f" en la sesión «{suyas[0].titulo}»" if len(suyas) == 1 else ""
-
-    def revelado(self, texto: str) -> str:
-        """Lo que dice el servicio de una revelación, que lleva el número de su sesión."""
-        orden = next((s.orden for s in self.q.sesiones() if texto == textos.revelado(s.orden)), None)
-        return texto if self.dirige() else textos.revelado(None) + (self.en_sesion(orden) if orden is not None else "")
+        titulo = next((s.titulo for s in self.q.sesiones() if s.session_id == session_id), None)
+        return f" en la sesión «{titulo}»" if titulo else ""
 
     def nombrar(self, entity_id: str | None) -> str | None:
         """El nombre con el que quien lee ve una entidad, o `None`."""

@@ -80,7 +80,7 @@ def test_el_registro_dice_quien_y_que_pero_no_sobre_que(w):
     app = montar(w)
     raiz, a, j = (dentro(app, n) for n in ("raíz", "administradora", "jugador"))
     p = a_la_vista(raiz.ver("/administracion/registro").texto)
-    assert "Crear cuenta" in p and "Inicio de sesión" in p and "Raíz" in p
+    assert "Crear cuenta" in p and "Inicio de sesión" in p and "raíz" in p
     p = a.ver(f"{B}/registro").texto
     assert "Fijar permisos" in p and w["general"] not in p
     assert j.ver(f"{B}/registro").estado == 403 and a.ver("/administracion/registro").estado == 403

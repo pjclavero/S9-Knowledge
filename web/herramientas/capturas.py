@@ -161,7 +161,7 @@ def lecturas(w: Puesto) -> list[Pagina]:
         Pagina("mirando-como", "directora", entidad, f"{DE_P1}&como={w['jugador']}&sesion=2"),
         Pagina("con-su-personaje", "jugador", entidad, f"{DE_P1}&personaje={ANA}"),
         Pagina("procesamiento", "general", B + "/procesamiento"), Pagina("incidencias", "general", B + "/incidencias"),
-        Pagina("registro-ambito", "general", B + "/registro"), Pagina("registro", "raíz", "/administracion/registro"),
+        Pagina("registro-ambito", "administradora", B + "/registro"), Pagina("registro", "raíz", "/administracion/registro"),
         Pagina("cola", "raíz", "/administracion/cola"), Pagina("consumo", "raíz", "/administracion/uso", "?dias="),
         Pagina("consumo-por-boveda", "raíz", "/administracion/uso", "?dias=&por=vault_id"),
         Pagina("proveedores", "raíz", "/administracion/proveedores"), Pagina("proveedor-propio", "raíz", "/administracion/proveedores/{proveedor_id}"),

@@ -30,7 +30,7 @@
 <h2>{{ "Lo revelado" if boveda.dirige() else "Lo que se te ha revelado" }} <span class="cuenta">({{ pagina.total }})</span></h2>
 {% for x in pagina.elementos %}
 <div class="orden">
-  <p><strong>{{ boveda.revelado(x.texto_es) }}</strong>{% if x.destinatario_es %} a <bdi>{{ x.destinatario_es }}</bdi>{% endif %}{% if x.estado and x.estado != "vigente" %} <span class="marca-estado">{{ x.estado|es }}</span>{% endif %}</p>
+  <p><strong>{{ x.texto_es }}</strong>{% if x.destinatario_es %} a <bdi>{{ x.destinatario_es }}</bdi>{% endif %}{% if x.estado and x.estado != "vigente" %} <span class="marca-estado">{{ x.estado|es }}</span>{% endif %}</p>
   {{ elementos(x.elementos) }}
   {% if x.nota_es %}<p>{{ x.nota_es }}</p>{% endif %}
   {% if x.estado == "vigente" and x.ambito_id == boveda.activo and boveda.dirige() %}
