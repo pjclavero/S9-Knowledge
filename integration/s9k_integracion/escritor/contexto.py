@@ -237,6 +237,10 @@ class Contexto:
         siguiendo a sus citas. `nivel`: el que le darían los demás. Nunca menos que el suyo propio ni, si cuelga de una entidad
         absorbida o se le ha unido otra pieza, que el de ellas (`fusiones_desde`: solo las posteriores a esa revisión)."""
         propio = [NivelVisibilidad(r["nivel_propio"])] if r.get("nivel_propio") else []
+        if etiqueta == M.AFIRMACION:                         # lo que propuso el motor va en cada apoyo (`niveles`)
+            campo = "afirmacion_origen_id" if r["estado"] == "unida" else "afirmacion_id"
+            propio += [NivelVisibilidad(n) for a in self.b.buscar(M.APOYO, campo, [r["id"]]) for x in a.get("aportes") or []
+                       if (n := x.split("|")[1])]
         unidas = self.unidas(etiqueta, r, fusiones_desde) if con_unidas else []
         return combinar_restrictivo(nivel, *propio, *self.que_cierran(nivel, self.por_sus_fusiones(etiqueta, r, fusiones_desde)), *unidas)
 
@@ -278,7 +282,7 @@ class Contexto:
     def unidas(self, etiqueta: str, r: Registro, desde: int = -1) -> list[NivelVisibilidad]:
         """Niveles de lo que se le unió después de la revisión `desde`: si ella ya estaba cerrada, en el suyo no se nota."""
         if etiqueta == M.AFIRMACION:
-            suyas = self.b.buscar(M.AFIRMACION, "unida_a", [r["id"]])
+            suyas = [u for u in self.b.buscar(M.AFIRMACION, "unida_a", [r["id"]]) if not (libre(u) and libre(r))]
         elif etiqueta == M.EQUIVALENCIA:
             # Si el nivel de las dos es el de sus apoyos, los de la otra ya cuentan como suyos (`niveles`): no la cierran.
             suyas = [q for q in self.b.buscar(M.EQUIVALENCIA, "entidades", r["entidades"])

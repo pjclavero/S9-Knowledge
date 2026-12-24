@@ -92,12 +92,14 @@ def unir(cx: Contexto, x: str, y: str, clave: str) -> str:
                  claves_anteriores=sorted({*(p.get("claves_anteriores") or []), clave}))
     espera = {*(g.get("en_espera") or []), *(p.get("en_espera") or [])}
     cx.b.cambiar(M.AFIRMACION, ganadora, clave_logica=clave, estado=estado, **({"en_espera": sorted(espera)} if espera else {}))
-    cx.restringir(M.AFIRMACION, ganadora, [N(p["nivel"])], aunque_humano=True)
-    cx.recordar_propio(M.AFIRMACION, ganadora, p.get("nivel_propio"))
+    if not (libre(g) and libre(p)):                      # si no lo decidió nadie, ninguna cierra lo que sostiene la otra (`niveles`)
+        cx.restringir(M.AFIRMACION, ganadora, [N(p["nivel"])], aunque_humano=True)
+        cx.recordar_propio(M.AFIRMACION, ganadora, p.get("nivel_propio"))
     # Lo que se situaba en el tiempo respecto a la perdedora pasa a referirse a la que queda: si no, su
     # reingesta calcularía otra clave y lo duplicaría.
     relativas = [r for r in cx.b.buscar(M.AFIRMACION, "referidos", [perdedora]) if r["id"] not in (ganadora, perdedora)]
     reasignar(cx, relativas, {perdedora: ganadora}, None)
+    asentar(cx, M.AFIRMACION, ganadora, tambien_cerrar=True)
     return ganadora
 
 
@@ -170,6 +172,7 @@ def reasignar(cx: Contexto, afirmaciones: Iterable[Registro], mapa: dict[str, st
         cx.b.cambiar(M.AFIRMACION, r["id"], **props, claves_anteriores=anteriores)
         if absorbida is not None:
             cx.restringir_por_fusion(M.AFIRMACION, r["id"], absorbida)
+            asentar(cx, M.AFIRMACION, r["id"], tambien_cerrar=True)
         if otra is not None:
             unir(cx, r["id"], otra["id"], clave)
 
@@ -263,18 +266,19 @@ def _se_aparta(cx: Contexto, una: Registro, otra: Registro) -> Registro | None:
     return None if ve_una == ve_otra else otra if ve_una else una
 
 
-def dicha_por(cx: Contexto, r: Registro, apoyos: list[Registro]) -> None:
-    """El texto de la afirmación (no su identidad) era el de la primera fuente: pasa a ser el de la primera que queda."""
-    ingesta = Claim.model_validate_json(apoyos[0]["contenido_ingesta"])
+def con_sus_palabras(cx: Contexto, r: Registro, ingesta: Claim) -> str:
+    """Lo que dice hoy la afirmación, con las palabras con que lo dijo esa fuente. Las de la pieza, si alguien la editó o la fuente ya no dice
+    exactamente eso (alguien separó sus entidades)."""
+    if r.get("corregida"):
+        return r["contenido"]
     hoy = {i: cx.resolver(i) if cx.b.nodo(M.ENTIDAD, i) is not None else resolucion.seguir(cx.b, cx.b.nodo(M.AFIRMACION, i))["id"]
            for i in referidos_de(ingesta)}
     hoy |= {ingesta.subject_id: r["sujeto_id"], **({ingesta.object_entity_id: r["objeto_id"]} if ingesta.object_entity_id else {})}
-    props = props_afirmacion(canonica(ingesta, hoy, r["id"]), r["ambito_id"], r.get("nota_de"))
-    if props["clave_logica"] != r["clave_logica"]:           # no debería: antes que cambiar de hecho, no se toca nada
-        raise NoAplicable(C.RESOLUCION_INCOHERENTE, "no se puede reconstruir una afirmación compartida sin el texto del documento", r["id"])
-    cx.b.cambiar(M.AFIRMACION, r["id"], contenido=props["contenido"], predicado_es=props["predicado_es"], lote_id=apoyos[0]["lote_id"])
-    for a in apoyos:
-        cx.b.cambiar(M.APOYO, a["id"], contenido=props["contenido"])
+    try:
+        props = props_afirmacion(canonica(ingesta, hoy, r["id"]), r["ambito_id"], r.get("nota_de"))
+    except ValidationError:                              # sujeto y objeto son hoy la misma entidad
+        return r["contenido"]
+    return props["contenido"] if props["clave_logica"] == r["clave_logica"] else r["contenido"]
 
 
 def _marcas(cx: Contexto, afirmacion_id: str, documento_id: str) -> list[str] | None:

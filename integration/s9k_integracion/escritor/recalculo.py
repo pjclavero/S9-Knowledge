@@ -22,6 +22,7 @@ from . import modelo as M
 from .apoyos import siguen_a_sus_citas
 from .contexto import Contexto
 from .estado import Registro
+from .niveles import asentar
 from .ocultacion import Herencia, Seguimiento, en_otras_versiones, expreso, heredado, restringe
 from .resolucion import ANULADA
 
@@ -191,6 +192,8 @@ class Recalculo:
         self.b.cambiar(etiqueta, ident, nivel=nivel.value, **props)
         if cambia:
             self.cx.anotar_restauracion(etiqueta, ident, self.por)
+        if etiqueta == M.AFIRMACION:                          # si no lo decidió nadie, el que le dan sus apoyos
+            asentar(self.cx, etiqueta, ident, tambien_cerrar=True)
 
     # ------------------------------------------------------------- aplicar
     def aplicar(self) -> None:

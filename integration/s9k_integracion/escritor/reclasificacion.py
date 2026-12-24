@@ -41,7 +41,7 @@ from .apoyos import sin_notas
 from .contexto import Contexto, NoAplicable, ambito_ref, canonica, clave_elemento, mas_permisivo, ref_de, sustituir_ids, volcar
 from .estado import Registro
 from .fuentes import descartada
-from .identidad import dicha_por, orden_apoyo, props_afirmacion
+from .identidad import orden_apoyo, props_afirmacion
 from .lectura import sostenida
 from .lote import PlanificadorLote
 from .niveles import asentar, partes
@@ -384,10 +384,14 @@ def _retirar_afirmacion(cx: Contexto, r: Registro, documento_id: str, anular: An
         if a["document_id"] == documento_id:
             b.cambiar(M.APOYO, a["id"], afirmacion_id=resto[1], afirmacion_origen_id=resto[1])
     if not r.get("corregida"):
-        dicha_por(cx, r, quedan)
+        b.cambiar(M.AFIRMACION, i, lote_id=quedan[0]["lote_id"])
     if r["estado"] == "vigente" and not sostenida(b, quedan):
         b.cambiar(M.AFIRMACION, i, estado="reemplazada")
-    _solo_las_que_quedan(cx, M.AFIRMACION, i, [b.nodo(M.EVIDENCIA, a["evidencia_id"]) for a in quedan], inf)
+    asentar(cx, M.AFIRMACION, i, tambien_cerrar=True)        # con las palabras, y el nivel, de las que quedan
+    if libre(r):
+        inf.compartidas += 1
+    else:
+        _solo_las_que_quedan(cx, M.AFIRMACION, i, [b.nodo(M.EVIDENCIA, a["evidencia_id"]) for a in quedan], inf)
 
 
 def _solo_las_que_quedan(cx: Contexto, etiqueta: str, ident: str, soportes: list[Registro], inf: InformeReclasificacion) -> None:

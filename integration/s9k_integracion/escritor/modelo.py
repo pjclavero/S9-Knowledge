@@ -129,11 +129,11 @@ UNICAS: dict[str, tuple[tuple[str, ...], ...]] = {
 #: Súbela cuando se dependa de un dato que lo ya publicado no tenga: lo escrito con otra versión solo se puede leer. También si cambia
 #: una clave por la que la ingesta reconoce lo publicado. 3: clave propia de las notas, y qué registro se clasificó o se reveló. 4: los
 #: apoyos de cada equivalencia y de cada descripción (`niveles`), y todas las descripciones. 5: los apoyos que tenía cada pieza antes y
-#: después de cada corrección (`apoyos_calculados_*`).
+#: después de cada corrección (`apoyos_calculados_*`), y lo que cada cita de una afirmación sostiene por sí sola, con sus palabras.
 FORMATO = 5
 
-#: Lo que lleva `aportes`: su nivel es el de sus apoyos (`niveles`).
-CON_APOYOS = (EQUIVALENCIA, DESCRIPCION)
+#: Lo que se sostiene en sus apoyos: su nivel es el de ellos (`niveles`). Las afirmaciones los llevan en sus `APOYO`; las demás, en ellas.
+CON_APOYOS = (EQUIVALENCIA, DESCRIPCION, AFIRMACION)
 
 
 def huella(*partes: str | None) -> str:

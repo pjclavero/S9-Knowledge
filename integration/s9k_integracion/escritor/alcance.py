@@ -213,14 +213,16 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
         espera = _espera(cx, clave, despues) if motivo is None else esperaba
         elementos.append(ElementoAfectado(
             *clave, tuple(sorted(ambitos[clave])), tuple(sorted(niveles[clave])),
-            _cambio(clave[0], antes, despues, de_paso[clave], quienes) if motivo is None else None, espera, espera and not esperaba, antes, despues,
+            _cambio(clave[0], antes, despues, de_paso[clave], quienes) if motivo is None else None, espera, espera and not esperaba,
+            quienes[0].como_se_le_ensena(clave[0], antes), quienes[-1].como_se_le_ensena(clave[0], despues),
             quienes[0].nivel_visto(clave[0], antes), quienes[-1].nivel_visto(clave[0], despues)))
     if motivo is not None:
         return Alcance(c.correction_id, hoy.revision, elementos, motivo.codigo, motivo.mensaje_es, list(motivo.deshacer_antes))
     return Alcance(c.correction_id, hoy.revision, elementos, decisiones_sustituidas=sustituidas(cx), equivalencias=efecto.equivalencias,
                    identidad_revelada=efecto.identidad_revelada, sin_clasificar=quedan_sin_clasificar(cx),
                    copias_cerradas=efecto.copias_cerradas, ya_no_estan=efecto.ya_no_estan,
-                   registros={x: r for x in escritos if x[0] not in _INTERNAS and ve(*x) and (r := cx.b.nodo(*x)) is not None})
+                   registros={x: r for x in escritos if x[0] not in _INTERNAS and ve(*x)
+                              and (r := quienes[-1].como_se_le_ensena(x[0], cx.b.nodo(*x))) is not None})
 
 
 def _registrado(previa: Registro) -> list[tuple[str, str, list[str]]]:
@@ -247,8 +249,11 @@ def _con_otros_apoyos(cx: Contexto, quienes: list[QuienOrdena], escritos: list[C
     if cx.lectores is None or not citas:
         return []
     antes, despues = quienes
-    return [(e, r["id"]) for e in M.CON_APOYOS for r in cx.b.listar(e)
-            if r["estado"] in _PUBLICADO and citas & set(r.get("evidencias") or []) and (e, r["id"]) not in escritos
+    suyas = {i for a in cx.b.buscar(M.APOYO, "document_id", {cx.b.nodo(M.EVIDENCIA, i)["document_id"] for i in citas})      # type: ignore[index]
+             if citas & set(a["evidencias_conjuntas"]) for i in (a["afirmacion_id"], a["afirmacion_origen_id"])}
+    rs = [(e, r) for e in M.CON_APOYOS if e != M.AFIRMACION for r in cx.b.listar(e) if citas & set(r.get("evidencias") or [])]
+    rs += [(M.AFIRMACION, r) for i in sorted(suyas) if (r := cx.b.nodo(M.AFIRMACION, i)) is not None]
+    return [(e, r["id"]) for e, r in rs if r["estado"] in _PUBLICADO and (e, r["id"]) not in escritos
             and antes.nivel_visto(e, antes.registro(e, r["id"])) != despues.nivel_visto(e, r)]
 
 
@@ -303,6 +308,7 @@ def _cambio(etiqueta: str, antes: Registro | None, despues: Registro | None, de_
         """Lo que se le enseña de la pieza: ni la contabilidad, ni las citas que no ve, ni lo que cambia por otra que no ve."""
         if not quienes[0].consta:
             return {k: v for k, v in r.items() if k not in DE_CONTROL}
+        r = quienes[0 if r is antes else -1].como_se_le_ensena(etiqueta, r)                           # type: ignore[assignment]
         citas = [i for i in r.get("evidencias") or [] if any(q.ve(M.EVIDENCIA, i) for q in quienes)]
         return {**{k: v for k, v in r.items() if k not in DE_CONTROL | DE_OTRAS | {"nivel"}}, "evidencias": citas}
     return "cambia" if lee(antes) != lee(despues) else "igual"
