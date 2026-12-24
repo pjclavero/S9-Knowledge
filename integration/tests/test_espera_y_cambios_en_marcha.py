@@ -235,15 +235,17 @@ def test_si_un_local_da_error_y_el_relevo_local_esta_caido_se_espera():
 
         def generate(self, req):
             return GenerationResult(text="", finish_reason=FinishReason.error, usage=Usage(calls=1, failures=1),
-                                    model=ModelRef(provider_id="a", capability="generacion", model="m"))
+                                    model=ModelRef(provider_id="loc-a", capability="generacion", model="m"))
 
     class Caido:
         def generate(self, req):
             raise ServidorLocalCaido("proveedor_no_disponible: tras 3 intento(s)")
-    p = ProveedorTrazado("entidades", [Opcion(cfg("a"), ConError()), Opcion(cfg("b"), Caido())],
+    p = ProveedorTrazado("entidades", [Opcion(cfg("loc-a"), ConError()), Opcion(cfg("loc-b"), Caido())],
                          politica=PoliticaSalida(), traza=Traza())
     with pytest.raises(ServidorLocalCaido):
         p.generate(_publico())
+    # Se preguntó a los dos (el error del primero no basta para dar la petición por fallida) y en ese orden.
+    assert [(r.proveedor_id, r.estado) for r in p.traza.llamadas] == [("loc-a", "error"), ("loc-b", "error")]
 
 
 # ------------------------------------------------------------------ P2: lo pagado no se vuelve a pagar

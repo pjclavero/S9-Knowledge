@@ -9,7 +9,8 @@ from escritor_fabrica import P1, P2, V, Lote, elemento, ent
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Correction
 from s9k_integracion.escritor import modelo as M, ocultacion
-from s9k_integracion.escritor.contexto import ETIQUETA_DE
+from s9k_integracion.escritor.contexto import ETIQUETA_DE, NoAplicable
+from s9k_integracion.escritor.estado import Borrador
 from s9k_integracion.escritor.lectura import estado_para, ver_afirmacion, visible
 from test_escritor import T0, _sin_primero, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
 from test_escritor_ambito import _escritor_en_memoria, mover
@@ -554,8 +555,52 @@ def test_lo_ajeno_y_los_pasos_propios_no_estorban_y_lo_de_otra_persona_si(esc): 
     for mala in ({}, {"revision": revision(esc) + 1}, {"revision": True}, {**visto, "tras": [derive_id("cor", V, "no")]}):
         r = corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "general", "vista": mala}, n="mala", estado="rechazado")
         assert codigos(r) == {"CORRECCION_NO_APLICABLE"}
-    r = corregir(esc, "retractar", [ent("Dora")], {"vista": visto}, n="no-aqui", estado="rechazado")
-    assert codigos(r) == {"CORRECCION_NO_APLICABLE"}
+
+
+def _dice(doc, quien, que, alias=None):
+    l = Lote(doc, ambito=P1, nivel="partida", doc=doc)
+    e = l.frase(f"{quien} dice que {que}")
+    return l, l.afirma(l.entidad(quien, e, alias=[(alias, [e])] if alias else []), "dice", que, e)
+
+
+@pytest.mark.parametrize("caso", ["editar un hecho", "editar una entidad", "retractar", "fusionar", "separar"])
+def test_no_se_corrige_lo_que_ha_cambiado_desde_que_se_miro(esc, caso):  # noqa: F811
+    l, hecho = _dice("una", "Dora", "viene el barco")
+    publicar(esc, l)
+    publicar(esc, _dice("dos", "Eva", "hace frío")[0])
+    op, objetivo, payload, llega = {
+        "editar un hecho": ("editar", hecho, {"cambios": {"polarity": "negativa"}}, ("Dora", "viene el barco")),   # otra fuente lo dice
+        "editar una entidad": ("editar", ent("Dora"), {"nombre": "Dora la Vieja"}, ("Dora", "viene el barco", "la Vecina")),
+        "retractar": ("retractar", ent("Dora"), {}, ("Dora", "llueve")),
+        "separar": ("separar", ent("Dora"), {"nombre": "Dora la menor", "tipo": {"code": "persona", "label_es": "persona"}}, ("Dora", "llueve")),
+        "fusionar": ("fusionar", ent("Eva"), {"superviviente": ent("Dora")}, ("Dora", "llueve"))}[caso]
+    visto = {"revision": revision(esc)}
+    publicar(esc, _dice("tres", *llega)[0])
+    antes = esc.almacen.volcado(V)
+    r = corregir(esc, op, [objetivo], {**payload, "vista": visto}, n="tarde", estado="rechazado")
+    assert codigos(r) == {"VISTA_CAMBIADA"} and esc.almacen.volcado(V) == antes
+    visto = {"revision": revision(esc)}
+    publicar(esc, _dice("ajena", "Zoe", "truena")[0])                         # no va con esta orden
+    corregir(esc, op, [objetivo], {**payload, "vista": visto}, n="vista")
+    if op in ("retractar", "fusionar"):                                       # ya lo ha hecho otra persona: tampoco lo había visto
+        r = corregir(esc, op, [objetivo], {**payload, "vista": visto}, n="repetida", estado="rechazado")
+        assert codigos(r) == {"VISTA_CAMBIADA"}
+    corregir(esc, "deshacer", [objetivo], undo_of=derive_id("cor", V, op, "vista"))
+    assert nodo(esc, M.ENTIDAD, ent("Eva"))["estado"] == nodo(esc, M.ENTIDAD, ent("Dora"))["estado"] == "vigente"
+
+
+def test_deshacer_una_retirada_no_publica_lo_que_dijo_una_fuente_que_no_se_ha_visto(esc):  # noqa: F811
+    """La fuente que lo repite se publica entera: solo consta que espera en lo retirado."""
+    l, hecho = _dice("una", "Dora", "viene el barco")
+    publicar(esc, l)
+    corregir(esc, "retractar", [hecho])
+    retirada, visto = derive_id("cor", V, "retractar", "1"), {"revision": revision(esc)}
+    assert esc.publish(*_dice("otra", "Dora", "viene el barco")[0].lote()).state != "rechazado"
+    assert len(nodos(esc, M.APOYO, afirmacion_id=hecho)) == 1
+    r = corregir(esc, "deshacer", [hecho], {"vista": visto}, n="tarde", estado="rechazado", undo_of=retirada)
+    assert codigos(r) == {"VISTA_CAMBIADA"}
+    corregir(esc, "deshacer", [hecho], {"vista": {"revision": revision(esc)}}, undo_of=retirada)
+    assert len(nodos(esc, M.APOYO, afirmacion_id=hecho)) == 2
 
 
 @pytest.mark.parametrize("caso", ["cierra el documento", "cierra un fragmento", "abre uno a uno", "abre de una vez", "deshace",
@@ -710,6 +755,74 @@ def test_lo_que_se_funde_con_algo_reservado_mientras_esta_cerrado_no_se_abre_al_
     corregir(esc, "fusionar", [eva], {"superviviente": ent("Dora")})
     deshacer(esc, l, "todo", "d")
     assert nodo(esc, M.AFIRMACION, rie)["nivel"] == "director" and a_la_vista(esc)[0] == hechos(CANTA, SECRETO, MAR)
+
+
+def _fundida_con_reservada(esc, *ordenes):  # noqa: F811
+    """Dora y Eva cuentan lo mismo, cada una en su documento, y Eva es reservada. Se dan las `ordenes` y Eva pasa a ser Dora.
+    Devuelve lo de cada una: (documento, hecho, equivalencia con Zoe)."""
+    res = {}
+    for quien, doc in (("Dora", "cuaderno"), ("Eva", "otra")):
+        l = Lote(doc, ambito=P1, nivel="partida", doc=doc)
+        e = l.frase(f"{quien} dice, como Zoe: {CANTA}")
+        x, zoe = l.entidad(quien, e), l.entidad("Zoe", e)
+        hecho = l.afirma(x, "cuenta", CANTA, e)
+        l.opera("equivalencia", [x, zoe], e)
+        publicar(esc, l)
+        igual, = [q["id"] for q in nodos(esc, M.EQUIVALENCIA) if x in q["entidades"]]
+        res |= {f"{quien} documento": l.doc, f"{quien} hecho": hecho, f"{quien} equivalencia": igual}
+    corregir(esc, "cambiar_visibilidad", [ent("Eva")], {"nivel": "director"}, n="eva")
+    for n, (que, nivel) in enumerate(ordenes):
+        corregir(esc, "cambiar_visibilidad", [res[que]], {"nivel": nivel}, n=f"orden{n}")
+    corregir(esc, "fusionar", [ent("Eva")], {"superviviente": ent("Dora")})
+    return res
+
+
+def test_una_fusion_posterior_cierra_tambien_lo_que_alguien_abrio_por_su_nombre(esc):  # noqa: F811
+    ids = _fundida_con_reservada(esc, ("Dora hecho", "secreto"), ("Eva hecho", "partida"), ("Eva documento", "secreto"))
+    corregir(esc, "deshacer", [ids["Eva documento"]], undo_of=derive_id("cor", V, "cambiar_visibilidad", "orden2"))
+    r = nodo(esc, M.AFIRMACION, ids["Eva hecho"])
+    assert (r["estado"], r["nivel_humano"], r["nivel"]) == ("unida", True, "director")
+
+
+@pytest.mark.parametrize("que", ["hecho", "documento", "equivalencia"])
+def test_lo_que_se_le_unio_mientras_estaba_cerrado_no_se_olvida_al_reabrirlo(esc, que):  # noqa: F811
+    ids = _fundida_con_reservada(esc, (f"Dora {que}", "secreto"))
+    corregir(esc, "deshacer", [ids[f"Dora {que}"]], undo_of=derive_id("cor", V, "cambiar_visibilidad", "orden0"))
+    visto = "equivalencia" if que == "equivalencia" else "hecho"
+    assert nodo(esc, M.EQUIVALENCIA if que == "equivalencia" else M.AFIRMACION, ids[f"Dora {visto}"])["nivel"] == "director"
+    assert que == "equivalencia" or hechos(CANTA).isdisjoint(a_la_vista(esc)[0])
+
+
+@pytest.mark.parametrize("formato", [None, M.FORMATO - 1, M.FORMATO + 1])
+def test_lo_publicado_con_otra_version_del_escritor_solo_se_lee(esc, formato):  # noqa: F811
+    publicar(esc, l := version(1, V1))
+    ocultar(esc, l, "cita")
+    publicar(esc, l := version(2, [[CANTA], [NUEVA], [MAR]]))
+    hecho, vista = nodos(esc, M.AFIRMACION, nivel="partida")[0]["id"], a_la_vista(esc)
+
+    def envejecer(tx):
+        b = Borrador(tx)
+        b.cambiar(M.BOVEDA, V, formato=formato)
+        tx.ejecutar(b.plan())
+    esc.almacen.en_transaccion(V, envejecer)
+    antes = esc.almacen.volcado(V)
+    dichos = {r.rejected[0].message_es for r in (
+        esc.publish(*ajeno().lote()),
+        corregir(esc, "deshacer", [l.doc], undo_of=derive_id("cor", V, "cambiar_visibilidad", "1"), n="a", estado="rechazado"),
+        corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "partida", "por_decidir": True}, n="b", estado="rechazado"),
+        corregir(esc, "cambiar_visibilidad", [hecho], {"nivel": "general"}, n="c", estado="rechazado"),
+        corregir(esc, "retractar", [hecho], n="d", estado="rechazado"),
+        esc.registrar_ambito(P2, "Otro nombre", "direccion")) if codigos(r) == {"FORMATO_ANTERIOR"} or pytest.fail(str(r))}
+    for orden in (lambda: esc.retirar_fuente(V, l.doc, autor="d", motivo="m"), lambda: esc.migrar_claves(V, "d", "m"),
+                  lambda: esc.reclasificar_ambito(V, l.doc, P2.ambito_id, "d", "m")):
+        with pytest.raises(NoAplicable) as e:
+            orden()
+        assert e.value.codigo == "FORMATO_ANTERIOR"
+        dichos.add(e.value.mensaje_es)
+    previsto = esc.alcance_de(Correction(schema_version="1.2.0", correction_id=derive_id("cor", V, "previsto"), vault_id=V, op="retractar",
+                                         target_ids=[hecho], reason_es="p", author="d", created_at=T0))
+    assert len(dichos | {previsto.mensaje_es}) == 1 and "bóveda limpia" in previsto.mensaje_es
+    assert esc.almacen.volcado(V) == antes and a_la_vista(esc) == vista
 
 
 def test_una_version_nueva_no_vuelve_a_trocear_las_citas_publicadas(monkeypatch):

@@ -65,3 +65,14 @@ def test_metricas_por_boveda_separan_errores_de_avisos_y_suman_el_uso(tmp_path):
     inc = cola.incidencias(codigo="documento_ilegible")
     assert [(i["job_id"], i["requiere_decision"]) for i in inc] == [(jb, False), (j2, True)]   # la más reciente primero
     assert [i["code"] for i in cola.incidencias(vault_id="boveda-a")] == ["documento_ilegible", "regiones_sin_leer"]
+
+
+def test_el_historial_de_uso_toma_los_valores_por_defecto_de_lo_que_no_llega(tmp_path):
+    """Una fila sin tokens, coste ni duración (p. ej. una rechazada antes de enviar) vale 0 en esos campos."""
+    h = HistorialUso(tmp_path / "uso.db")
+    h.anotar(momento="2026-12-24T00:00:00+00:00", vault_id="boveda-a", funcion="entidades", tarea="entidades",
+             proveedor_id="ext", local=False, modelo="m", privacidad="publico", estado="rechazada_por_politica",
+             codigo="externos_no_habilitados_en_el_despliegue: sin habilitar")
+    (f,) = h.consultar(vault_id="boveda-a")
+    assert (f["tokens_entrada"], f["tokens_salida"], f["coste_eur"], f["pared_s"]) == (0, 0, 0, 0)
+    assert f["codigo"] == "externos_no_habilitados_en_el_despliegue" and f["local"] is False

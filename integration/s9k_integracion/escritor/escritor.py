@@ -238,15 +238,17 @@ class EscritorCanonico:
                       huella_simulada: str | None = None) -> InformeMigracion:
         """Recalcula las claves persistidas con otra versión (§4.3). Simula salvo orden expresa; ejecutar exige
         la huella de la simulación. Sobre datos publicados requiere autorización del propietario."""
+        def planificar(tx: LecturaEstado, simulada: bool) -> tuple[Contexto, InformeMigracion]:
+            cx = Contexto(Borrador(tx), self._reloj())
+            cx.comprobar_formato()
+            return cx, planificar_migracion(cx, simulada=simulada)
         if simular:
-            return self._almacen.leer_con(vault_id, lambda tx: planificar_migracion(
-                Contexto(Borrador(tx), self._reloj()), simulada=True))
+            return self._almacen.leer_con(vault_id, lambda tx: planificar(tx, True)[1])
         if not autor.strip() or not motivo.strip():
             raise NoAplicable(NO_VERIFICADA, "una migración se firma: faltan autor o motivo")
 
         def trabajo(tx: Transaccion) -> InformeMigracion:
-            cx = Contexto(Borrador(tx), self._reloj())
-            inf = planificar_migracion(cx, simulada=False)
+            cx, inf = planificar(tx, False)
             if inf.vacia:
                 return inf
             if inf.huella != huella_simulada:
@@ -271,6 +273,7 @@ class EscritorCanonico:
 
         def planificar(tx: LecturaEstado, simulada: bool) -> tuple[Contexto, InformeReclasificacion]:
             cx = Contexto(Borrador(tx), self._reloj())
+            cx.comprobar_formato()
             return cx, reclasificacion.planificar(cx, documento_id, destino_id, nivel, autor, motivo, simulada=simulada)
         if simular:
             return self._almacen.leer_con(vault_id, lambda tx: planificar(tx, True)[1])
@@ -307,6 +310,7 @@ class EscritorCanonico:
             b = Borrador(tx)
             cx = Contexto(b, self._reloj())
             try:
+                cx.comprobar_formato()
                 r = planificar(cx)
             except NoAplicable as e:
                 r = rechazado(cx, objeto, [Rejection(object_id=e.objeto or objeto, code=e.codigo, message_es=e.mensaje_es)])
@@ -335,7 +339,7 @@ def _subir_revision(cx: Contexto, *, puede_solo_anadir: bool = False) -> None:
     revision, exigible = cx.revision + 1, cx.b.nodo(M.BOVEDA, cx.vault).get("revision_exigible")   # type: ignore[union-attr]
     if exigible is None or not (puede_solo_anadir and cx.b.plan().solo_anade):
         exigible = revision
-    cx.b.cambiar(M.BOVEDA, cx.vault, revision=revision, revision_exigible=exigible)
+    cx.b.cambiar(M.BOVEDA, cx.vault, revision=revision, revision_exigible=exigible, formato=M.FORMATO)
 
 
 def recibo_final(cx: Contexto, r: PublicationReceipt) -> PublicationReceipt:
