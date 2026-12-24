@@ -943,7 +943,7 @@ MUTACIONES = [
     ('OC34', 'se unen partes de mediciones distintas', '../herramientas/formularios_sinteticos.py',
      '    if len(distintos) != 1 or None in [p.get("parametros") for p in partes]:', '    if False:', 'tests/test_formularios_sinteticos.py::test_la_medicion_guarda_tras_cada_caso_reparte_corta_por_plazo_y_no_da_verde_con_errores'),
     ('OC35', 'fila partida en dos renglones como fila nueva', 'orden_lectura.py',
-     '        if any(len(f) < len(bordes) and d < FILA_PEGADA * normal for d, f in zip(pasos, out[1:])):', '        if False:',
+     'and d < FILA_PEGADA * normal for d, f in zip(pasos, out[1:])', 'and False for d, f in zip(pasos, out[1:])',
      'tests/test_orden_lectura.py::test_fila_partida_en_dos_renglones_no_es_una_fila_nueva'),
     ('OC36', 'la relectura elegida con los contadores de la primera lectura', 'ocr.py',
      '            zonas_cont.append((nuevas[j] if j < len(nuevas) else {}) if gana else cont_vieja)', '            zonas_cont.append(cont_vieja)',
@@ -1015,7 +1015,7 @@ MUTACIONES = [
      '                t["rejillas"][k] = t["rejillas"].get(k, 0) + n', '                pass',
      'tests/test_formularios_sinteticos.py::test_generador_verdad_y_puntuacion'),
     ('OC59', 'página leída con el detector anterior recuperada', 'ocr.py',
-     'DETECTOR_FORMULARIOS = "casillas-v4"', 'DETECTOR_FORMULARIOS = "casillas-v3"',
+     'DETECTOR_FORMULARIOS = "', 'DETECTOR_FORMULARIOS = "anterior-',
      'tests/test_ocr.py::test_una_pagina_leida_con_el_detector_anterior_no_se_recupera'),
     # Control del worker para la web (procesar sin duplicar, pausa).
     ('CTL1', 'la pausa no frena al que está en marcha', 'worker.py',
