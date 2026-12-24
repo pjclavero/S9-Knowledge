@@ -187,7 +187,7 @@ jobs:
           PYTHONPATH=integration:contracts python integration/herramientas/medir_escritor.py --citas "${{ matrix.citas }}" --tope 3600 --salida "$RUNNER_TEMP/rendimiento/escritor.json" --tabla "$RUNNER_TEMP/rendimiento/escritor.md"
           cat "$RUNNER_TEMP/rendimiento/escritor.md" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Lectura de la web
-        if: always() && matrix.citas == '100,300,1000'
+        if: always() && matrix.citas == '100,300,1000' && hashFiles('web/herramientas/medir_proyeccion.py') != ''
         run: |
           set -o pipefail
           python web/herramientas/medir_proyeccion.py 100 | tee -a "$GITHUB_STEP_SUMMARY"
