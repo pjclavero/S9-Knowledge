@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 
 import pytest
 from escritor_fabrica import decision
@@ -13,6 +14,8 @@ from s9k_contrato.ids import sesion_id
 from s9k_contrato.ejecucion import JobState, Stage
 from s9k_integracion.errores import ErrorIntegracion, RegresoCambiado as RegresoYaEsOtro
 from s9k_integracion.escritor import modelo as M
+from s9k_integracion.escritor.contexto import ref_de
+from s9k_integracion.escritor.lectura import registros_del_elemento
 from s9k_web import NoEncontrado, PeticionInvalida, SinPermiso, textos
 from s9k_web.errores import (AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer, ClasificacionCambiada,
                              DocumentoMasReservado, ErrorLectura, FaltaDecidir,
@@ -477,13 +480,52 @@ def test_lo_que_espera_se_agrupa_por_documento_y_solo_para_quien_lo_ve(w):
     assert not w.abrir("directora", ambito_id=P1_).esperas()
 
 
-def test_una_cita_de_otra_version_que_podria_decirlo_sale_en_su_documento(w):
+@pytest.mark.parametrize("abre", [True, False])
+def test_una_cita_de_otra_version_que_podria_decirlo_sale_en_su_documento(w, abre):
     cuaderno(w.mundo, 1, frases=[CANTA, "Nora dejó la plata junto al pozo, según Eva"])
     cuaderno(w.mundo, 2)
     corregir(w.mundo, "cambiar_visibilidad", [trozo_de(w, "directora", "cuaderno", RETOCADO).fragmento.elemento.id], {"nivel": "secreto"}, "el pasaje")
     e, = w.abrir("directora", ambito_id=P1_).esperas()
-    assert (e.document_id, e.aviso_id, e.texto_nuevo) == (derive_id("doc", V, "cuaderno"), None, [])
-    assert [x.tipo.value for x in e.dice_ocultado] == ["evidencia"] and e.aviso_es == textos.DICE_OCULTADO
+    assert (e.document_id, e.texto_nuevo) == (derive_id("doc", V, "cuaderno"), []) and e.aviso_es == textos.DICE_OCULTADO
+    cita, = e.dice_ocultado
+    assert cita.tipo.value == "evidencia" and next(v for v in w.ordenes.fragmentos(w["directora"], V, P1_, e.document_id)
+                                                   if cita in [x.elemento for x in v.citas]).citas[0].dice_ocultado
+    de_una_vez = lambda nivel: w.ordenes.resolver_aviso(w["directora"], V, P1_, e.aviso_id, nivel, "m", vistos=[cita.id])  # noqa: E731
+    assert error(de_una_vez, "partida")[0] is AbrirUnoAUno
+    if abre:
+        w.ordenes.clasificar(w["directora"], V, P1_, cita, "partida", "no es eso")
+    else:
+        de_una_vez("secreto")
+    assert not w.abrir("directora", ambito_id=P1_).esperas()
+    assert w.lectura.publicado(V).nodo(M.EVIDENCIA, cita.id)["nivel"] == ("partida" if abre else "secreto")
+
+
+@pytest.mark.parametrize("nivel, alguien", [("secreto", True), ("denegado", False)])
+def test_todo_aviso_pendiente_le_sale_a_alguien_o_lo_sabe_quien_administra(w, nivel, alguien):
+    """Lo que publica el escritor y nadie puede decidir no se pierde: quien administra sabe cuántos hay, y nada más."""
+    cuaderno(w.mundo, 1)
+    ocultar_pasaje(w.mundo, nivel)
+    cuaderno(w.mundo, 2, COMPRA)
+    l = Lote("otro lugar", doc="otro lugar")
+    e = l.frase("La tregua se firmó en el Valle")
+    l.eventos.append({"event_id": l.entidad("la tregua", e, is_event=True), "place_entity_id": l.entidad("el Valle", e), "evidence_ids": [e],
+                      "decision": decision()})
+    assert w.mundo.esc.publish(*l.lote()).state == "parcial"
+    b = w.lectura.publicado(V)
+    pendientes = {a["id"]: a for a in b.todos(M.AVISO) if a["estado"] == "pendiente" and registros_del_elemento(b, ref_de(a))}
+    assert {"por_decidir", "contradiccion", "nivel"} <= {a["clase"] for a in pendientes.values()}
+    salen = {a.aviso_id for q in ("general", "directora", "directora2") for x in w.abrir(q).ambitos()
+             for a in w.abrir(q, ambito_id=x.ambito_id).avisos()}
+    nadie = [a for i, a in pendientes.items() if i not in salen]
+    assert any(a["clase"] == "por_decidir" for a in nadie) is not alguien
+    sin_nadie = lambda q, amb=R: w.accesos.avisos_sin_nadie(w[q], V, amb)  # noqa: E731
+    assert {x.ambito_id: x.avisos for x in sin_nadie("administradora")} == Counter(a["ambito_id"] for a in nadie)
+    assert not any(a["id"] in x.model_dump_json() or a["elemento_clave"] in x.model_dump_json() for x in sin_nadie("administradora") for a in nadie)
+    assert error(sin_nadie, "jugador")[0] is SinPermiso
+    for q, amb in (("general", R), ("directora", P1_)):       # sin quien vea lo secreto, el de P1 no le sale a nadie
+        w.accesos.fijar_permisos(w.raiz, V, w[q], amb, sorted({*CASI} - {"ver_secreto"}), "m")
+    assert {x.ambito_id: x.avisos for x in sin_nadie("administradora")}[P1_] >= 1
+    assert P1_ not in {x.ambito_id for x in w.accesos.avisos_sin_nadie(w.raiz, V, P2_)}
 
 
 def test_cerrar_un_documento_ensena_antes_todo_lo_que_se_cierra(w):

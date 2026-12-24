@@ -15,6 +15,9 @@ from s9k_integracion.escritor import modelo as M
 from .acceso import Cuenta, Perspectiva, RegistroVerComo, Seleccion
 from .base import Base, motivo_valido
 from .errores import NoEncontrado, PeticionInvalida, SinPermiso
+from .proyeccion import avisos_vivos
+from .textos import SIN_NADIE
+from .vistas import SinNadieView
 
 
 def usuario_de(vault_id: str, persona_id: str) -> str:
@@ -235,6 +238,28 @@ class AdministracionAccesos:
                             "permisos": sorted(v.value for v in x.permisos.get(ambito_id, ())), "tope": x.topes.get(ambito_id),
                             "personajes": sorted(x.personajes & aqui) if dirige else None})
             return res
+
+    def avisos_sin_nadie(self, actor: str, vault_id: str, ambito_id: str) -> list[SinNadieView]:
+        """Los pendientes de ese ámbito, y de los que cuelgan de él, que no le salen a nadie: por ámbito, cuántos."""
+        with self._b.leer() as c:
+            self._autorizar(c, actor, vault_id, ambito_id, {Permiso.administrar})
+            personas = [r[0] for r in c.execute("SELECT DISTINCT persona_id FROM permisos WHERE vault_id=? AND permiso=? ORDER BY persona_id",
+                                                (vault_id, Permiso.clasificar.value))]
+        b = self._lectura.publicado(vault_id)
+        cadenas = {r["id"]: {*(r.get("cadena") or []), r["id"]} for r in b.todos(M.AMBITO)}
+        listas: dict[tuple[str, str], set[str]] = {}
+
+        def le_sale(persona: str, ambito: str, aviso: str) -> bool:
+            if (persona, ambito) not in listas:
+                listas[persona, ambito] = self._lectura.avisos_de(b, persona, ambito)
+            return aviso in listas[persona, ambito]
+        cuantos: dict[str, int] = {}
+        for a in avisos_vivos(b):
+            # Desde cualquier ámbito que alcance los dos: el de lo avisado y el de la fuente.
+            desde = sorted((i for i, suya in cadenas.items() if {a["ambito_id"], a["ambito_fuente"]} <= suya), key=lambda i: (len(cadenas[i]), i))
+            if ambito_id in cadenas.get(a["ambito_id"], ()) and not any(le_sale(p, i, a["id"]) for i in desde for p in personas):
+                cuantos[a["ambito_id"]] = cuantos.get(a["ambito_id"], 0) + 1
+        return [SinNadieView(ambito_id=i, avisos=n, aviso_es=SIN_NADIE) for i, n in sorted(cuantos.items())]
 
     # ------------------------------------------------------------- registro
     def registro(self, actor: str, vault_id: str | None = None, ambito_id: str | None = None, limite: int = 100) -> list[dict]:

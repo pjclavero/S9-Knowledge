@@ -73,7 +73,19 @@ class ServicioLectura:
         seleccion.comprobar_forma()
         acceso_de(self._directorio, vault_id, usuario_id)
         b = self._instantaneas.de(vault_id, margen_s, respaldo=respaldo)
-        if b is None or b.nodo(M.AMBITO, ambito_raiz(vault_id)) is None:
+        if b is None:
+            raise NoEncontrado
+        return b, *self._en(b, usuario_id, seleccion)
+
+    def avisos_de(self, b: Instantanea, persona_id: str, ambito_id: str) -> set[str]:
+        """Los que le salen a esa persona en su lista de trabajo de ese ámbito."""
+        try:
+            return {a.aviso_id for a in self._en(b, persona_id, Seleccion(ambito_id=ambito_id))[1].avisos}
+        except NoEncontrado:
+            return set()
+
+    def _en(self, b: Instantanea, usuario_id: str | None, seleccion: Seleccion) -> tuple[Lector, Proyeccion, list[AmbitoView]]:
+        if b.nodo(M.AMBITO, ambito_raiz(b.vault_id)) is None:
             raise NoEncontrado
         elige = seleccion.ambito_id is not None and seleccion.personaje_id is None and seleccion.ver_como is None
         # Lo que puede elegir se calcula sin mirar qué pide: un ámbito ajeno, uno compartido en el que no ve nada y uno que
@@ -84,7 +96,7 @@ class ServicioLectura:
             raise NoEncontrado
         if elige:
             lector = resolver(b, self._directorio, usuario_id, seleccion, self._reloj())
-        return b, lector, self._proyecciones.de(b, lector.ctx), ambitos
+        return lector, self._proyecciones.de(b, lector.ctx), ambitos
 
     def _ambitos(self, b: Instantanea, usuario_id: str | None, lector: Lector) -> list[AmbitoView]:
         """Los suyos y, sin personaje, los compartidos (mundo, obra…) en los que ve algo: el nombre de uno en

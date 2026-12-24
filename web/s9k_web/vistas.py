@@ -256,9 +256,17 @@ class EsperaDocumentoView(Modelo):
     document_id: ObjId
     ambito_id: ObjId
     documento_es: str
-    aviso_id: str | None = Field(default=None, description="Con el que `resolver_aviso` decide `texto_nuevo` de una vez.")
+    aviso_id: str = Field(description="Con el que `resolver_aviso` decide `texto_nuevo` de una vez.")
     texto_nuevo: list[ElementoRef] = Field(default_factory=list, description="Fragmentos.")
     dice_ocultado: list[ElementoRef] = Field(default_factory=list, description="Fragmentos, y citas de otros fragmentos. Se abren uno a uno.")
+    aviso_es: str
+
+
+class SinNadieView(Modelo):
+    """Avisos de un ámbito que hoy nadie puede decidir. Solo cuántos: administrar no abre contenido."""
+
+    ambito_id: ObjId
+    avisos: int
     aviso_es: str
 
 

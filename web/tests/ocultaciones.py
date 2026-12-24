@@ -25,9 +25,9 @@ def cuaderno(w, rev, *mas, frases=None):
     return l
 
 
-def ocultar_pasaje(w):
+def ocultar_pasaje(w, nivel="secreto"):
     cita, = [r for (e, _, _), r in w.almacen.nodos.items() if e == M.EVIDENCIA and r["cita"] == SECRETO]
-    corregir(w, "cambiar_visibilidad", [cita["chunk_id"], cita["id"], derive_id("clm", V, "cuaderno-1-1")], {"nivel": "secreto"}, "el pasaje")
+    corregir(w, "cambiar_visibilidad", [cita["chunk_id"], cita["id"], derive_id("clm", V, "cuaderno-1-1")], {"nivel": nivel}, "el pasaje")
 
 
 def vaiven(w, rev, contenido, objeto):

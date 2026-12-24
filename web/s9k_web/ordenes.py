@@ -41,7 +41,7 @@ from s9k_integracion.cola import ParadasSinVer
 from s9k_integracion.errores import ErrorIntegracion, RegresoCambiado as RegresoYaEsOtro
 from s9k_integracion.escritor import EscritorCanonico, modelo as M
 from s9k_integracion.escritor.catalogo import YA_EXISTE
-from s9k_integracion.escritor.contexto import POR_DECIDIR, Contexto, NoAplicable, clave_elemento, ref_de
+from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, Contexto, NoAplicable, clave_elemento, ref_de
 from s9k_integracion.escritor.correcciones import aplicar_correccion
 from s9k_integracion.escritor.estado import Borrador
 from s9k_integracion.escritor.fuentes import CLASIFICACION_CAMBIADA
@@ -559,7 +559,7 @@ class ServicioOrdenes:
         """De nivel: elige el del elemento avisado (el publicado, el de la fuente nueva u otro). De contradicción: sin
         nivel, se da por visto y se deja lo publicado; cambiar el dato es una corrección. `piezas` y `vista`: como en
         `clasificar`. Por decidir: un nivel para todos los fragmentos que esperan, y en `vistos` los ids de los que se enseñaron, los de
-        `elementos` y los de `uno_a_uno`; estos últimos no se abren así, sino con `decidir_fragmento`."""
+        `elementos` y los de `uno_a_uno`; estos últimos no se abren así, sino uno a uno: un fragmento con `decidir_fragmento`; una cita, con `clasificar`."""
         n, motivo = self._nivel(nivel) if nivel is not None else None, motivo_valido(motivo)
         with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "resolver_aviso", aviso_id, motivo=motivo,
                          nivel=n.value if n else None) as cx:
@@ -580,15 +580,18 @@ class ServicioOrdenes:
                 if comparar_restriccion(n, NivelVisibilidad(cx.b.nodo(M.DOCUMENTO, doc.id)["nivel"])) == "menor":
                     raise DocumentoMasReservado
                 siguen = [e for e in a.uno_a_uno               # de una vez se cierran, pero no se abren
-                          if comparar_restriccion(n, NivelVisibilidad(cx.b.nodo(M.FRAGMENTO, e.id)["nivel"])) not in ("igual", "mayor")]
+                          if comparar_restriccion(n, NivelVisibilidad(cx.b.nodo(ETIQUETA_DE[e.tipo], e.id)["nivel"])) not in ("igual", "mayor")]
                 if len(siguen) == len(esperaban):
                     raise AbrirUnoAUno
 
                 def mirar(c: _Contexto) -> Vista:
-                    esperan = [x.id for y in c.p.avisos if y.clase == POR_DECIDIR and (y.elemento, y.ambito_id) == (doc, ambito_id)
+                    esperan = [x for y in c.p.avisos if y.clase == POR_DECIDIR and (y.elemento, y.ambito_id) == (doc, ambito_id)
                                for x in (*y.elementos, *y.uno_a_uno)]
-                    return self._mirar(c, doc) | {f"espera|{i}": ("", frozenset()) for i in esperan} | self._mirar_fragmentos(
-                        c.p.fragmento(i, ambito_id) for i in esperan)
+                    v = self._mirar(c, doc) | {f"espera|{x.id}": ("", frozenset()) for x in esperan} | self._mirar_fragmentos(
+                        c.p.fragmento(x.id, ambito_id) for x in esperan if x.tipo == T.fragmento)
+                    for x in esperan:
+                        v |= self._mirar(c, x) if x.tipo == T.evidencia else {}
+                    return v
                 self._visibilidad(cx, [([doc.id], [doc.id], {"nivel": n.value, "por_decidir": True})], mirar, motivo)
                 v = self._alcance(cx)
                 return v.model_copy(update={"siguen": siguen, "aviso_es": " ".join(filter(None, [SIGUEN_OCULTOS, v.aviso_es]))}) if siguen else v

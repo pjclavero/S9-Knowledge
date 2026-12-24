@@ -61,6 +61,8 @@ TEXTO_NUEVO_ESPERA = ("Hay texto nuevo en un documento en el que falta algo que 
                       "oculto hasta que lo decidas; puedes hacerlo de una vez.")
 DICE_OCULTADO = "Hay pasajes que dicen algo de lo que alguien ocultó, entero o en parte. Solo se abren uno a uno, después de mirarlos."
 SIGUEN_OCULTOS = "Lo que dice algo de lo que alguien ocultó sigue oculto: ábrelo uno a uno."
+SIN_NADIE = ("Hay avisos pendientes que no le salen a nadie. Hace falta una persona del ámbito que clasifique, dirija y vea lo secreto y lo "
+             "futuro. Si ya la hay, están en un nivel que ningún permiso abre, y solo cambiarán deshaciendo o cambiando lo que se ocultó.")
 LEVANTAR_PARADA = ("La ingesta se detuvo por una emergencia y ningún trabajo avanza. Al levantar la parada, la cola vuelve a "
                    "procesar enseguida los documentos pendientes de TODAS las bóvedas. Hazlo solo si la causa está resuelta. El "
                    "trabajo que se interrumpió no continúa solo: hay que reanudarlo aparte.")
