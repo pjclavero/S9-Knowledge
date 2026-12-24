@@ -382,20 +382,24 @@ class Contexto:
             self.b.cambiar(M.AVISO, self._aviso_por_decidir(self.b.nodo(M.DOCUMENTO, r["document_id"])),
                            **{_LISTA[etiqueta]: esperan[etiqueta]}, **({} if any(esperan.values()) else {"estado": "resuelto"}))
 
-    def avisar_contradiccion(self, publicado: Registro, campo: str, valor: str, nivel_fuente: NivelVisibilidad,
-                             evidencias: Iterable[str]) -> None:
-        """Una fuente nueva contradice un dato publicado: no se publica y queda para revisión."""
-        fuente = self.ambito_fuente or publicado["ambito_id"]
-        aviso = M.huella("aviso", "contradiccion", publicado["elemento_clave"], fuente, campo, valor)
-        if self.b.nodo(M.AVISO, aviso) is None:
-            self.b.crear(M.AVISO, aviso, elemento_clave=publicado["elemento_clave"], ambito_id=publicado["ambito_id"],
-                         nivel_publicado=publicado["nivel"], nivel_fuente=nivel_fuente.value, evidencias=sorted(set(evidencias)),
-                         estado="pendiente", clase="contradiccion", campo=campo, propuesto=valor, ambito_fuente=fuente,
-                         registrado_en=self.instante)
+    def avisar_contradiccion(self, campo: str, uno: tuple[Registro, str], otro: tuple[Registro, str]) -> None:
+        """Dos fuentes dan del mismo acontecimiento dos lugares o dos fechas (`uno`, `otro`: el registro y lo que dice). Se publican los
+        dos, cada uno con su fuente, y se avisa a quien clasifica y ve ambos. Dice lo mismo lleguen en el orden en que lleguen."""
+        (publicado, _), (propuesto, valor) = sorted((uno, otro), key=lambda x: (x[1], x[0]["id"]))
+        abajo, arriba = sorted((publicado["ambito_id"], propuesto["ambito_id"]), key=lambda i: -len(self.cadena(i)))
+        aviso = M.huella("aviso", "contradiccion", *sorted((publicado["id"], propuesto["id"])))
+        datos = dict(elemento_clave=publicado["elemento_clave"], registro_id=publicado["id"], registros=[publicado["id"], propuesto["id"]],
+                     nivel_publicado=publicado["nivel"], nivel_fuente=propuesto["nivel"], evidencias=propuesto["evidencias"], propuesto=valor)
+        ya = self.b.nodo(M.AVISO, aviso)
+        if ya is None:
+            self.b.crear(M.AVISO, aviso, ambito_id=abajo, ambito_fuente=arriba, estado="pendiente", clase="contradiccion", campo=campo,
+                         registrado_en=self.instante, **datos)
+        elif ya["estado"] == "pendiente":
+            self.b.cambiar(M.AVISO, aviso, **datos)
 
     def resolver_contradiccion(self, aviso_id: str, autor: str, motivo: str) -> None:
-        """Una persona mira el aviso y deja lo publicado como está (cambiarlo es una corrección). El mismo dato de la
-        misma fuente no vuelve a avisar. Repetir la orden no hace nada."""
+        """Una persona mira el aviso y deja lo publicado como está (cambiarlo es una corrección): de dos fechas, siguen las dos; para que
+        solo se vea una hay que cerrar la otra. No se vuelve a avisar de lo mismo. Repetir la orden no hace nada."""
         a = self.b.nodo(M.AVISO, aviso_id)
         if not autor.strip() or not motivo.strip():
             raise NoAplicable(AVISO_NO_APLICABLE, "resolver un aviso se firma: faltan autor o motivo")

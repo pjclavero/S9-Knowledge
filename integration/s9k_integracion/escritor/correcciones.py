@@ -867,6 +867,7 @@ def _devolver(cx: Contexto, absorbida: str, superviviente: str, conocidos: set[t
             r = b.cambiar(M.EVENTO, e["id"], **proyeccion_evento(cx, ingesta))
             if r != e:
                 _sin_fusion(cx, M.EVENTO, r, por)
+                asentar(cx, M.EVENTO, e["id"], tambien_cerrar=True)
     for p in b.buscar(M.PARTICIPACION, "entidad_id", [superviviente]):
         if (M.PARTICIPACION, p["id"]) not in conocidos and p["revision"] > desde and suya(p["entidad_ingesta"]):
             b.cambiar(M.PARTICIPACION, p["id"], entidad_id=absorbida)

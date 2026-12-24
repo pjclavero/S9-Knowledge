@@ -20,7 +20,7 @@ from . import modelo as M, visto
 from .contexto import ETIQUETA_DE, POR_DECIDIR, Contexto, NoAplicable
 from .correcciones import NO_APLICABLE, POR_PREFIJO, aplicar_correccion
 from .estado import Borrador, Registro
-from .lectura import la_abre, registros_del_elemento
+from .lectura import abierta_por, la_abre, registros_del_elemento
 from .niveles import abre, apoyos_de, con_el_nivel_de, de_lectura
 from .ocultacion import expreso, libre
 from .reclasificacion import reproyectar
@@ -276,17 +276,24 @@ def _registrado(previa: Registro) -> list[tuple[str, str, list[str]]]:
 
 def _con_otros_apoyos(cx: Contexto, quienes: list[QuienOrdena], escritos: list[Clave]) -> list[Clave]:
     """Lo que para quien ordena cambia de nivel porque lo hacen sus citas, aunque el de la pieza siga igual: que faltara diría que la
-    sostiene, además, algo que no ve."""
+    sostiene, además, algo que no ve. Y el lugar y la fecha de un acontecimiento sobre el que alguien decide."""
     citas = {i for e, i in escritos if e == M.EVIDENCIA}
-    if cx.lectores is None or not citas:
+    bases = [cx.b.nodo(e, i) for e, i in escritos if e == M.EVENTO]
+    if cx.lectores is None or not (citas or bases):
         return []
     antes, despues = quienes
     suyas = {i for a in cx.b.buscar(M.APOYO, "document_id", {cx.b.nodo(M.EVIDENCIA, i)["document_id"] for i in citas})      # type: ignore[index]
              if citas & set(a["evidencias_conjuntas"]) for i in (a["afirmacion_id"], a["afirmacion_origen_id"])}
     rs = [(e, r) for e in M.CON_APOYOS if e != M.AFIRMACION for r in cx.b.listar(e) if citas & set(r.get("evidencias") or [])]
+    rs += [(M.EVENTO, d) for x in bases for d in _detalles(cx.b, x) if not citas & set(d.get("evidencias") or [])]      # type: ignore[arg-type]
     rs += [(M.AFIRMACION, r) for i in sorted(suyas) if (r := cx.b.nodo(M.AFIRMACION, i)) is not None]
     return [(e, r["id"]) for e, r in rs if r["estado"] in _PUBLICADO and (e, r["id"]) not in escritos
             and antes.nivel_visto(e, antes.registro(e, r["id"])) != despues.nivel_visto(e, r)]
+
+
+def _detalles(b: Borrador, base: Registro) -> list[Registro]:
+    """El lugar y la fecha de un acontecimiento."""
+    return [d for d in b.buscar(M.EVENTO, "entidad_id", [base["entidad_id"]]) if d.get("detalle_de") == base["id"] and d["estado"] in _PUBLICADO]
 
 
 def _piezas(aviso: Registro | None) -> set[Clave]:
@@ -316,7 +323,10 @@ def _afectados(b: Borrador, etiqueta: str, ident: str) -> Iterator[tuple[Clave, 
         concesion = r if etiqueta == M.CONCESION else b.nodo(M.CONCESION, r["concesion_id"])
         tipo, suyo, sub = concesion["elemento_clave"].split("|")                                      # type: ignore[index]
         ref = ElementoRef(tipo=TipoElemento(tipo), id=suyo, subclave=sub or None)
-        yield from (((ETIQUETA_DE[ref.tipo], x["id"]), x, []) for x in registros_del_elemento(b, ref) if la_abre(concesion, x))
+        suyos = [x for x in registros_del_elemento(b, ref) if la_abre(concesion, x)]                  # type: ignore[arg-type]
+        if ref.tipo == TipoElemento.evento:                  # con él se abren su lugar y su fecha
+            suyos += [d for x in list(suyos) for d in _detalles(b, x) if abierta_por(b, concesion, d)]     # type: ignore[arg-type]
+        yield from (((ETIQUETA_DE[ref.tipo], x["id"]), x, []) for x in suyos)
         return
     yield from visto.elementos_de(b, etiqueta, ident)
     for campo, otra in _ADEMAS.get(etiqueta, ()):
