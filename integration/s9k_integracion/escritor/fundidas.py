@@ -87,6 +87,13 @@ def _claves(r: Registro) -> list[str]:
     return [r["id"], *(r.get("claves_anteriores") or [] if r.get("estado") == "unida" else [r["clave_logica"]] if r.get("clave_logica") else [])]
 
 
+def _cuenta(b: Borrador, r: Registro, nombrada: str) -> bool:
+    """Un hecho que se fue con su documento se llevó lo que se decidió de él: lo que otra fuente diga desde entonces es otro. A los que ya se
+    les había copiado no se les quita, que sería abrirlos."""
+    return _etiqueta(r) == M.ENTIDAD or nombrada in (r.get("copia_de") or []) or (
+        b.nodo(M.AFIRMACION, nombrada).get("motivo_estado") != RECLASIFICADO)                          # type: ignore[union-attr]
+
+
 def cierres(b: Borrador, r: Registro) -> list[Cierre]:
     """ÚNICO punto que dice qué cerró alguien nombrando a otra cuando eran una, y sigue valiendo para esta. Lo que decide una partida sobre
     lo suyo no cierra lo de la campaña."""
@@ -99,7 +106,7 @@ def cierres(b: Borrador, r: Registro) -> list[Cierre]:
         for suya, nombrada, que in (x.split() for x in c["decidido_de"]):
             if suya in claves and nombrada == r["id"]:
                 propia = c["revision"]
-            elif suya in claves and b.nodo(etiqueta, nombrada).get("motivo_estado") != RECLASIFICADO:      # type: ignore[union-attr]
+            elif suya in claves and _cuenta(b, r, nombrada):
                 ultimas[nombrada, que == RETIRADA] = c, que
     ambito = ambito_ref(b, r["ambito_id"])
     cadena = [*ambito.cadena, ambito.ambito_id]                                                       # type: ignore[union-attr]

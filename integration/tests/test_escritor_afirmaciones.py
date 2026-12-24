@@ -588,6 +588,22 @@ def test_lo_que_alguien_cierra_de_un_hecho_vale_para_los_que_eran_uno_con_el(op,
     assert avisos_de_copia(w) == []
 
 
+def test_lo_que_un_hecho_tiene_cerrado_por_otro_no_se_abre_porque_ese_se_traslade():
+    w = _escritor_en_memoria()
+    bruno, uno = tres(w), fuente(DORA, "uno", "partida", "guarda", nombre="Dora")
+    publicar(w, uno)
+    publicar(w, fuente(EVA, "dos", "partida", "guarda", nombre="Eva"))
+    for n in ("1", "2"):
+        corregir(w, "fusionar", [EVA], {"superviviente": DORA, "revela_identidad": True}, n=n)
+        if n == "1":
+            hecho, = nodos(w, M.AFIRMACION, estado="vigente")
+            corregir(w, "cambiar_visibilidad", [hecho["id"]], {"nivel": "secreto"})
+        corregir(w, "deshacer", [EVA], undo_of=derive_id("cor", V, "fusionar", n), n=f"separa{n}")
+        if n == "1":
+            mover(w, uno, P2)
+    assert [r["nivel"] for r in nodos(w, M.AFIRMACION, sujeto_id=EVA)] == ["secreto"] and lo_que_leen(w, bruno)["juega"] == []
+
+
 def test_lo_cerrado_antes_de_fundir_no_lo_abre_deshacer_lo_que_se_cerro_despues():
     """Lo que Eva dice mientras son una entra en un hecho que ya estaba cerrado: al separarlas sigue así, aunque lo de después se deshaga."""
     w = _escritor_en_memoria()
