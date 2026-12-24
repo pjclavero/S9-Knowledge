@@ -25,7 +25,7 @@
 {% if v %}
 {% set nombres = dict(quienes) %}
 {% set suyo = (g.miembros|selectattr("personaje_id", "equalto", puesto.personaje)|map(attribute="nombre")|list + [none])|first %}
-{% call m.confirmar_registro(accion, csrf, v, [("que", "miembro"), ("grupo", g.grupo_id), ("personaje", puesto.personaje), ("desde", puesto.desde), ("hasta", puesto.hasta)], [], puesto.motivo, "Confirmarlo") %}
+{% call m.confirmar_registro(accion, csrf, v, [("que", "miembro"), ("grupo", g.grupo_id), ("personaje", puesto.personaje), ("desde", puesto.desde), ("hasta", puesto.hasta), ("version", puesto.version or "")], [], puesto.motivo, "Confirmarlo") %}
 <p><strong><bdi>{{ nombres.get(puesto.personaje) or suyo or SIN_NOMBRE }}</bdi></strong>, {% if puesto.desde == "0" %}desde el principio{% else %}desde la sesión {{ puesto.desde }}{% endif %}{% if puesto.hasta == sigue %}, y sigue en él{% else %} hasta antes de la {{ puesto.hasta }}{% endif %}.</p>
 {% endcall %}
 {% endif %}
@@ -34,8 +34,9 @@
 {% for x in g.miembros %}
 <p><strong><bdi>{{ x.nombre }}</bdi></strong>, {% if x.desde_sesion_orden == 0 %}desde el principio{% else %}desde la sesión {{ x.desde_sesion_orden }}{% endif %}{% if x.hasta_sesion_orden is not none %} hasta antes de la {{ x.hasta_sesion_orden }}{% endif %}</p>
 {% set n = loop.index %}
-{% set ahora = sigue if x.hasta_sesion_orden is none else x.hasta_sesion_orden|string %}
-{% call m.orden(accion, csrf, "Cambiar hasta cuándo", [("miembro", "Ver qué cambia")], "motivo-" ~ n, {"grupo": g.grupo_id, "personaje": x.personaje_id, "desde": x.desde_sesion_orden}) %}
+{% set suya = abierto is not none and x == abierto %}
+{% set ahora = puesto.hasta if suya else sigue if x.hasta_sesion_orden is none else x.hasta_sesion_orden|string %}
+{% call m.orden(accion, csrf, "Cambiar hasta cuándo", [("miembro", "Ver qué cambia")], "motivo-" ~ n, {"grupo": g.grupo_id, "personaje": x.personaje_id, "desde": x.desde_sesion_orden, "version": (puesto.version if suya else none) or x.version}, suya, puesto.motivo if suya else "") %}
 <label for="hasta-{{ n }}">Hasta cuándo</label>
 <select id="hasta-{{ n }}" name="hasta" required>
   <option value="{{ sigue }}"{% if ahora == sigue %} selected{% endif %}>Sigue en él</option>
@@ -54,22 +55,23 @@
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="que" value="miembro">
   <input type="hidden" name="grupo" value="{{ g.grupo_id }}">
+  <input type="hidden" name="vistos" value="{{ vistos }}">
   <label for="personaje">Personaje</label>
   <select id="personaje" name="personaje" required>
     <option value="">Elige quién</option>
-    {{ opciones(quienes, puesto.personaje) }}
+    {{ opciones(quienes, escrito.personaje) }}
   </select>
   <label for="desde">Desde cuándo</label>
   <select id="desde" name="desde" required>
     <option value="">Elige desde cuándo</option>
-    {{ opciones(desde, puesto.desde) }}
+    {{ opciones(desde, escrito.desde) }}
   </select>
   <label for="hasta">Hasta cuándo</label>
   <select id="hasta" name="hasta" required>
     <option value="{{ sigue }}">Sigue en él</option>
-    {{ opciones(hasta, puesto.hasta) }}
+    {{ opciones(hasta, escrito.hasta) }}
   </select>
-  {{ m.motivo("motivo", puesto.motivo) }}
+  {{ m.motivo("motivo", escrito.motivo) }}
   <button>Ver qué cambia</button>
 </form>
 {% else %}

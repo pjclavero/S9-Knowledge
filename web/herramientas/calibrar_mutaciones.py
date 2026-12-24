@@ -18,7 +18,7 @@ P, C, A, I, S = "proyeccion.py", "consultas.py", "acceso.py", "instantanea.py", 
 D, N, B, X, O, J, K = "directorio.py", "autenticacion.py", "base.py", "primer_administrador.py", "ordenes.py", "trabajos.py", "cache.py"
 Z, W, V = "contrasenas.py", "perspectivas.py", "vista.py"
 #: Las que empiezan por estas letras se comprueban con las pruebas de cuentas y órdenes; el resto, con las de lectura.
-DE_GESTION = ("D", "N", "O", "T", "A18")
+DE_GESTION = ("D", "N", "O", "T", "A18", "C6")
 # (id, fuga, fichero, original, mutado)
 MUTACIONES = [
     ("B1", "entidad oculta", P, 'r["estado"] != "vigente" or not self._ve(M.ENTIDAD, r["id"])', 'r["estado"] != "vigente"'),
@@ -248,7 +248,13 @@ MUTACIONES = [
     ("O79", "recuentos de una bóveda a quien administra el sistema", O, "        if vault_id is None:\n            return m\n", "        return m\n"),
     ("O80", "llamadas con su bóveda y su trabajo", O, 'if k not in ("vault_id", "job_id")}', "}"),
     ("O81", "llamadas de una bóveda contadas en el resumen", O, "if de_una else r", "if False else r"),
-    ("O106", "sesión registrada sin haber visto lo que abre", O, "            if v.huella != huella:\n                raise VistaCambiada\n            cx.solicitar()", "            cx.solicitar()"),
+    ("O106", "sesión registrada sin haber visto lo que abre", O, "                if v.huella != huella:\n                    raise VistaCambiada\n                cx.solicitar()", "                cx.solicitar()"),
+    ("O119", "dos cambios de sesión a la vez", O, "accion, objeto, motivo=motivo) as cx, self._catalogo:", "accion, objeto, motivo=motivo) as cx:"),
+    ("O120", "sesión registrada sin decir qué revisión se vio", O, "mandar(nuevo, **_vista_de(mandar, cx.b.revision))", "mandar(nuevo)"),
+    ("O121", "corrección propia perdida al retirar", P, 'r["id"] in suyas or all(e is not None', "all(e is not None"),
+    ("O122", "sesión cambiada desde que se abrió el formulario", O, "                _es_la_que_vio(version, ya is not None, suya.version", "                suya and (suya.version"),
+    ("O123", "membresía cambiada desde que se abrió el formulario", O, "                _es_la_que_vio(version, ya is not None, next(", "                (next("),
+    ("O124", "cambio que no se ve, delatado por la versión de la sesión", P, "*sorted(i for _, i in quienes))}))", "*sorted(s.participantes_autorizados))}))"),
     ("O107", "lo que revelaría la regla, sin enseñarlo", O, "            abre = [r for r in p.revelaciones if r.revelacion_id not in habia]", "            abre = []"),
     ("O108", "lo que sale al registrar la sesión, sin enseñarlo", O, "            aparecen = [v for v in p.visibles(citan) if", "            aparecen = [v for v in () if"),
     ("O109", "participante que no ve, quitado sin decirlo", O, "sorted({*participantes} | sin_ver)", "sorted(participantes)"),

@@ -11,7 +11,7 @@
 <p>El texto dice que alguien se enteró, pero falta que lo confirmes. Hasta entonces no se revela nada.</p>
 {% for x in propuestas %}
 <div class="orden">
-  <p>A <strong><bdi>{{ x.destinatario_es }}</bdi></strong>{% if titulos.get((x.ambito_id, x.sesion_orden)) %}, en la sesión «<bdi>{{ titulos[(x.ambito_id, x.sesion_orden)] }}</bdi>»{% endif %}</p>
+  <p>A <strong><bdi>{{ x.destinatario_es }}</bdi></strong>{% if x.sesion_titulo %}, en la sesión «<bdi>{{ x.sesion_titulo }}</bdi>»{% endif %}</p>
   {{ elementos(x.elementos) }}
   {% if x.motivo_es %}<p>{{ x.motivo_es }}</p>{% endif %}
   {% if x.ambito_id == boveda.activo %}

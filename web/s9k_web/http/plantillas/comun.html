@@ -308,14 +308,14 @@
 
 {# --------------------------------------------------------- administración #}
 {# Una orden de un solo paso: se despliega, pide el motivo y se manda. `botones`: (valor de «que», texto). #}
-{% macro orden(accion, csrf, titulo, botones, id, ocultos={}) %}
-<details class="orden">
+{% macro orden(accion, csrf, titulo, botones, id, ocultos={}, abierta=False, motivo_escrito="") %}
+<details class="orden"{% if abierta %} open{% endif %}>
   <summary>{{ titulo }}</summary>
   <form method="post" action="{{ accion }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     {% for k, v in ocultos.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
     {% if caller is defined %}{{ caller() }}{% endif +%}
-    {{ motivo(id) }}
+    {{ motivo(id, motivo_escrito) }}
     {% for k, t in botones %}<button name="que" value="{{ k }}"{% if not loop.first %} class="discreto"{% endif %}>{{ t }}</button> {% endfor %}
   </form>
 </details>

@@ -11,7 +11,7 @@
 {{ m.errores_de(errores) }}
 {% set accion = boveda.enlace("/partida/sesion") %}
 {% if v %}
-{% set campos = [("numero", puesto.numero), ("titulo", puesto.titulo), ("fecha", puesto.fecha), ("compartida", "si" if puesto.compartida else ""), ("cambia", "si" if ya else "")] %}
+{% set campos = [("numero", puesto.numero), ("titulo", puesto.titulo), ("fecha", puesto.fecha), ("compartida", "si" if puesto.compartida else ""), ("cambia", "si" if ya else ""), ("version", puesto.version or "")] %}
 {% call m.confirmar_registro(accion, csrf, v, campos, puesto.participantes, puesto.motivo, "Cambiarla" if ya else "Añadirla") %}
 <dl>
   <dt>Sesión</dt><dd>{{ puesto.numero }}: <bdi>{{ puesto.titulo }}</bdi></dd>
@@ -22,8 +22,22 @@
 {% endcall %}
 <h2>Corregir lo escrito</h2>
 {% endif %}
+{% if ahora %}
+<section aria-labelledby="ahora">
+<h2 id="ahora">Cómo está ahora</h2>
+<dl>
+  <dt>Sesión</dt><dd>{{ ahora.orden }}: <bdi>{{ ahora.titulo }}</bdi></dd>
+  <dt>Se jugó</dt><dd>{{ ahora.fecha_juego or "Sin fecha" }}</dd>
+  <dt>Participan</dt><dd>{% for n in ahora.participantes or () %}<bdi>{{ n }}</bdi>{% if not loop.last %}, {% endif %}{% else %}Nadie{% endfor %}</dd>
+  <dt>Compartida</dt><dd>{{ "Sí" if ahora.compartida else "No" }}</dd>
+</dl>
+{% if ya %}<p>Debajo sigue lo que habías escrito. Si lo confirmas, sustituye a lo de arriba.</p>
+{% else %}<p>Alguien la ha añadido entretanto. <a href="{{ boveda.enlace("/partida/sesion", numero=ahora.orden) }}">Cambiar esa</a>, o elige otro número.</p>{% endif %}
+</section>
+{% endif %}
 <form method="post" action="{{ accion }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% if puesto.version %}<input type="hidden" name="version" value="{{ puesto.version }}">{% endif +%}
   {% if ya %}
   <input type="hidden" name="cambia" value="si">
   <input type="hidden" name="numero" value="{{ ya.orden }}">

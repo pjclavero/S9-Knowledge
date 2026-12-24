@@ -218,10 +218,73 @@ def test_un_grupo_se_crea_vacio_y_se_dice_desde_cuando_y_hasta_cuando_esta_cada_
     assert p.estado == 200 and textos.AL_REGISTRAR_MIEMBRO in p.texto and not estan()
     confirmar = lambda p: d.enviar(ruta, campos(p.texto, "/partida/grupo"))  # noqa: E731
     assert confirmar(p).estado == 303 and estan() == [(ANA, 2, None)]
+    suya = lambda i: {**campos(d.ver(suyo).texto, "/partida/grupo", personaje=i), "que": "miembro", "motivo": "m"}  # noqa: E731
     assert d.enviar(ruta, {**entra, "desde": "4"}).estado == 409 and estan() == [(ANA, 2, None)]                  # estaría dos veces
-    assert confirmar(d.enviar(ruta, {**entra, "hasta": "5"})).estado == 303 and estan() == [(ANA, 2, 5)]
+    assert confirmar(d.enviar(ruta, {**suya(ANA), "hasta": "5"})).estado == 303 and estan() == [(ANA, 2, 5)]
     assert "hasta antes de la 5" in " ".join(a_la_vista(d.ver(suyo).texto).split())
     assert d.ver(f"{ruta}&grupo=grp:no").estado == 404 and j.ver(ruta).estado == 403 and j.enviar(ruta, {**entra, "csrf": j.csrf()}).estado == 403
+
+
+def test_dos_formularios_abiertos_sobre_la_misma_sesion_no_se_pisan(w):
+    app = montar(w)
+    d, g, ruta = dentro(app, "directora"), dentro(app, "general"), f"{B}/partida/sesion{DE_P1}"
+    suya = lambda: next(s for s in w.abrir("directora", ambito_id=P1_).sesiones() if s.orden == 1)  # noqa: E731
+    abre = lambda quien, **que: {**campos(quien.ver(f"{ruta}&numero=1").texto, "/partida/sesion"), "participante": ANA, "motivo": "m", **que}  # noqa: E731
+    de_d, de_g, vio = abre(d, titulo="La posada"), abre(g, compartida="si"), suya().version
+    assert de_d["version"] == de_g["version"] == vio
+    listo = {**campos(d.enviar(ruta, de_d).texto, "/partida/sesion"), "participante": ANA}                 # d ya la ha mirado
+    p = g.enviar(ruta, de_g)
+    assert p.estado == 200 and g.enviar(ruta, {**campos(p.texto, "/partida/sesion"), "participante": ANA}).estado == 303 and suya().compartida
+    antes = w.mundo.almacen.escrituras
+    for enviado in (de_d, listo, {**de_d, "version": ""}):                                                # al mirar, al confirmar y sin decir cuál vio
+        r = d.enviar(ruta, enviado)
+        otra = campos(r.texto, "/partida/sesion")
+        leido = " ".join(a_la_vista(r.texto).split())
+        assert r.estado == 409 and "ha cambiado desde que lo viste" in leido and "Cómo está ahora" in leido and "Compartida Sí" in leido
+        assert (otra["titulo"], otra["motivo"], otra["version"]) == ("La posada", "m", suya().version) and "huella" not in otra
+    assert vio != suya().version and w.mundo.almacen.escrituras == antes and suya().titulo == "Sesión 1"
+    p = d.enviar(ruta, {**otra, "participante": ANA, "compartida": "si"})
+    assert p.estado == 200 and d.enviar(ruta, {**campos(p.texto, "/partida/sesion"), "participante": ANA}).estado == 303
+    assert (suya().titulo, suya().compartida) == ("La posada", True)
+
+
+def test_dos_formularios_abiertos_sobre_el_mismo_miembro_no_se_pisan(w):
+    app = montar(w)
+    d, g = dentro(app, "directora"), dentro(app, "general")
+    grupo_ = w.abrir("directora", ambito_id=P1_).grupos()[0].grupo_id
+    ruta = f"{B}/partida/grupo{DE_P1}"
+    ana = lambda: next(x for x in w.abrir("directora", ambito_id=P1_).grupos()[0].miembros if x.personaje_id == ANA)  # noqa: E731
+    pagina = lambda q: q.ver(f"{ruta}&grupo={grupo_}").texto  # noqa: E731
+    abre = lambda q, hasta: {**campos(pagina(q), "/partida/grupo", personaje=ANA), "que": "miembro", "hasta": hasta, "motivo": "m"}  # noqa: E731
+    confirma = lambda q, p: q.enviar(ruta, campos(p.texto, "/partida/grupo")).estado  # noqa: E731
+    de_d, de_g = abre(d, "3"), abre(g, "5")
+    nuevo = {**campos(pagina(d), "/partida/grupo", que="miembro"), "personaje": ANA, "desde": "0", "hasta": "4", "motivo": "m"}      # desde «Añadir a alguien»
+    assert d.enviar(ruta, nuevo).estado == 200                                                            # la versión que vio, aunque ya esté
+    assert confirma(g, g.enviar(ruta, de_g)) == 303 and ana().hasta_sesion_orden == 5
+    for enviado, hasta in ((de_d, "3"), (nuevo, "4")):
+        r = d.enviar(ruta, enviado)
+        otra = campos(r.texto, "/partida/grupo", personaje=ANA)
+        assert r.estado == 409 and "ha cambiado desde que lo viste" in r.texto and "hasta antes de la 5" in " ".join(a_la_vista(r.texto).split())
+        assert (otra["hasta"], otra["motivo"], otra["version"]) == (hasta, "m", ana().version) and ana().hasta_sesion_orden == 5
+    assert confirma(d, d.enviar(ruta, {**otra, "que": "miembro"})) == 303 and ana().hasta_sesion_orden == 4
+
+
+def test_por_su_origen_no_se_distingue_una_sesion_que_no_se_ve_de_ninguna(tmp_path):
+    def paginas(sesion: int | None) -> list[str]:
+        m = Mundo()
+        l = Lote("suelto", ambito=P1, nivel="partida", sesion=sesion, doc="suelto")
+        l.afirma(l.referir(BRUNO), "pierde", "un remo", l.frase("Bruno pierde un remo"), clave="remo")
+        m.lote(l)
+        (tmp_path / str(sesion)).mkdir()
+        w = Puesto(tmp_path / str(sesion), m)
+        w.accesos.vincular(w["directora"], V, w["jugador"], BRUNO, P1_, True, "prueba")
+        j = dentro(montar(w), "jugador")
+        return [re.sub('name="csrf" value="[0-9a-f]+"', "", j.ver(f"{B}{r}/cronologia{DE_P1}&personaje={BRUNO}&dimension=sesion_origen").texto)
+                for r in ("", f"/entidades/{BRUNO}")]
+    oculta, ninguna = paginas(3), paginas(None)
+    assert oculta == ninguna
+    for p in oculta:
+        assert "un remo" in p.split("<h2>Sin sesión indicada</h2>")[1] and "Revelado por la dirección" not in p
 
 
 def test_revelar_a_un_personaje_y_anularlo(w):
@@ -324,12 +387,12 @@ def test_una_correccion_se_ensena_y_solo_se_confirma_lo_que_se_vio(w):
         assert d.enviar(suyo, {**editar, **malo}).estado == estado, malo
     assert w.mundo.almacen.escrituras == antes and q().afirmacion(rumor).polarity == "afirmativa"
     r = d.enviar(suyo, editar)
-    assert r.estado == 200 and "Cambia su contenido o sus citas" in r.texto and q().afirmacion(rumor).polarity == "negativa"
+    assert r.estado == 200 and "Cambiada. Consta en" in r.texto and "Cambia su contenido o sus citas" in r.texto and q().afirmacion(rumor).polarity == "negativa"
     antes = w.mundo.almacen.escrituras
     r = d.enviar(suyo, retirar)                                            # lo que se vio al ir a retirarla ya no es lo que hay
     assert r.estado == 409 and "ha cambiado desde que lo viste" in r.texto and w.mundo.almacen.escrituras == antes
     r = d.enviar(suyo, {**campos(r.texto, "/corregir/"), "motivo": "era de otra partida"})
-    assert r.estado == 200 and "Deja de estar publicado" in r.texto and d.ver(clm("rumor") + DE_P1).estado == 404
+    assert r.estado == 200 and "Retirada. Consta en" in r.texto and "Deja de estar publicado" in r.texto and d.ver(clm("rumor") + DE_P1).estado == 404
     assert d.ver(f"{B}/correcciones{DE_P1}").texto.count("era de otra partida") == 1
     datos = {**campos(d.ver(f"{eva}&que=nombre&valor=Eva%20la%20Roja").texto, "/corregir/"), "motivo": "m"}
     v = w.ordenes.editar_entidad(w["directora"], V, P1_, EVA, "m", nombre="Eva la Parda")

@@ -107,6 +107,7 @@ class SesionView(Modelo):
     participantes: list[str] | None = Field(default=None, description="Solo para quien dirige ese ámbito.")
     participantes_ids: list[ObjId] | None = Field(default=None, description="Los mismos, en el mismo orden: al cambiarla hay que darlos todos.")
     compartida: bool | None = Field(default=None, description="Solo para quien dirige ese ámbito.")
+    version: str | None = Field(default=None, description="Solo para quien dirige: huella de lo que aquí ve. Se devuelve al cambiarla.")
 
 
 class MiembroView(Modelo):
@@ -114,6 +115,7 @@ class MiembroView(Modelo):
     nombre: str
     desde_sesion_orden: int = Field(ge=0)
     hasta_sesion_orden: int | None = None
+    version: str = Field(description="Huella de esta membresía. Se devuelve al cambiarla.")
 
 
 class RevelacionView(Modelo):
@@ -162,6 +164,7 @@ class PropuestaRevelacionView(Modelo):
     propuesta_id: ObjId
     ambito_id: ObjId
     sesion_orden: int | None = None
+    sesion_titulo: str | None = Field(default=None, description="Si ve esa sesión.")
     destinatario_es: str
     elementos: list[ElementoVisible]
     motivo_no_aplicada: MotivoNoAplicada | None = None

@@ -164,7 +164,6 @@ def registrar(app: FastAPI, web: Web) -> None:
             except OrdenNoAplicable as x:
                 estado, avisos = x.estado, [*avisos, *({x.mensaje_es} - {*avisos})]
         return web.pagina(request, "revelaciones.html", estado, boveda=b, errores=avisos, propuestas=b.q.propuestas(), mirada=mirada, v=v, motivo=motivo,
-                          titulos={(s.ambito_id, s.orden): s.titulo for s in b.q.sesiones()},
                           pagina=paginar(reversed(b.q.revelaciones()), entero(request, "desde"), LIMITE))
 
     @app.get(BASE + "/revelaciones", response_model=None)

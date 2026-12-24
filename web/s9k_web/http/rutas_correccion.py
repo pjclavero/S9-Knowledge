@@ -26,6 +26,10 @@ from .sesion import Formulario
 QUE = {T.entidad: {"nombre": "Cambiar su nombre", "tipo": "Cambiar su tipo", "fusion": "Es la misma que otra", "retirar": "Retirarla"},
        T.afirmacion: {"polaridad": "Se afirma o se niega", "modalidad": "Es un hecho o no", "sentido": "Está del revés", "retirar": "Retirarla"},
        T.equivalencia_identidad: {"retirar": "No son la misma: separarlas"}}
+#: Lo mismo, ya hecho.
+HECHO = {T.entidad: {"nombre": "Nombre cambiado", "tipo": "Tipo cambiado", "retirar": "Retirada"},
+         T.afirmacion: {"polaridad": "Cambiada", "modalidad": "Cambiada", "sentido": "Cambiada de sentido", "retirar": "Retirada"},
+         T.equivalencia_identidad: {"retirar": "Separadas"}}
 SIMULACRO = "Consulta de lo que cambiaría"
 
 
@@ -98,7 +102,7 @@ def registrar(app: FastAPI, web: Web) -> None:
         except OrdenNoAplicable as x:                         # se vuelve a enseñar, con lo que hay ahora
             return corrigiendo(request, Boveda(web, request, vault_id), e, que, valor, x.estado, [x.mensaje_es], motivo)
         b.al_dia()
-        return web.pagina(request, "corregido.html", boveda=b, e=e, texto=texto, volver=volver, v=v, que=QUE[e.tipo][que])
+        return web.pagina(request, "corregido.html", boveda=b, e=e, texto=texto, volver=volver, v=v, que=HECHO[e.tipo][que])
 
     # ------------------------------------------------------------- pasar un documento a otro ámbito
     def moviendo(request: Request, b: Boveda, document_id: str, estado: int = 200, errores: list[str] | None = None, informe: Any = None,
