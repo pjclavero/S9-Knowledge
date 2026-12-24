@@ -37,6 +37,7 @@ from s9k_contrato.publicacion import OrigenClasificacion
 from . import modelo as M
 from .contexto import ESCRITOR, Contexto, volcar
 from .estado import Borrador, Registro
+from .fundidas import cierres
 from .ocultacion import expreso, libre
 from .resolucion import ANULADA, RETIRADA
 
@@ -323,6 +324,24 @@ def su_acontecimiento(b: Borrador, r: Registro) -> Registro | None:
     return base if base is not None and base["ambito_id"] == r["ambito_id"] else None
 
 
+def cerrado_siendo_una(b: Borrador, r: Registro) -> list[tuple[Registro, N]]:
+    """De un acontecimiento, su lugar o su fecha: lo que alguien cerró nombrando a otro con el que era uno (`fundidas`), con la pieza a la que
+    cierra: ella o, de un lugar o una fecha, su acontecimiento."""
+    if "ingesta" not in r:
+        return []
+    return [(x, c.nivel) for x in (r, su_acontecimiento(b, r)) if x is not None for c in cierres(b, x) if c.nivel is not None]
+
+
+def con_lo_cerrado(b: Borrador, r: Registro | None) -> Registro | None:
+    """La pieza con el nivel que le queda al contar eso. Si no se puede comparar con el suyo, el que puso quien la cerró."""
+    niveles = [n for _, n in cerrado_siendo_una(b, r)] if r is not None else []
+    if not niveles:
+        return r
+    juntos = combinar_restrictivo(N(r["nivel"]), *niveles)                                             # type: ignore[index]
+    n = juntos if juntos != N.pendiente_clasificacion else combinar_restrictivo(*niveles)
+    return r if n.value == r["nivel"] else {**r, "nivel": n.value, "niveles_origen": [n.value]}         # type: ignore[index,dict-item]
+
+
 def _con_lo_decidido(base: Registro, a: Apoyo, abierto: bool) -> Apoyo:
     """Ese apoyo de un lugar o de una fecha con el nivel que alguien le puso a su acontecimiento: el que abrió, o si no el más cerrado."""
     n = N(base["nivel"]) if abierto else combinar_restrictivo(N(base["nivel"]), a.nivel)
@@ -349,6 +368,8 @@ def apoyos_vistos(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool],
         return [Apoyo((i,), N.pendiente_clasificacion, (), False) for i in r.get("evidencias") or [] if ve_cita(i)]
     if (not libre(r) and not alcanza(r)) or not all(map(alcanza, _como_la_que_la_absorbio(b, r))):
         return []
+    if not all(alcanza({**x, "nivel": n.value, "niveles_origen": [n.value]}) for x, n in cerrado_siendo_una(b, r)):
+        return []
     base = su_acontecimiento(b, r)
     if base is not None and libre(base):                     # no se ha decidido nada: el lugar o la fecha, por sus fuentes
         base = None
@@ -374,7 +395,7 @@ def los_que_lee(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], v
 def como_la_ve(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], ve_cita: Callable[[str], bool]) -> Registro | None:
     """La pieza con el nivel que tiene para quien mira: el del menos cerrado de los apoyos que ve. El suyo puede venir de uno que no ve.
     None: no ve ninguno (se la revelaron)."""
-    return con_el_nivel_de(r, apoyos_vistos(b, r, alcanza, ve_cita))
+    return con_lo_cerrado(b, con_el_nivel_de(r, apoyos_vistos(b, r, alcanza, ve_cita)))
 
 
 def con_el_nivel_de(r: Registro, vistos: Iterable[Apoyo]) -> Registro | None:

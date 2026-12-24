@@ -75,7 +75,7 @@ from .identidad import (
     repasar_avisos,
     reemplazar,
 )
-from .niveles import apoyos_en_texto, asentar, de_lectura, poner_palabras
+from .niveles import apoyos_en_texto, asentar, de_lectura, nivel_de_sus_fuentes, poner_palabras
 from .ocultacion import en_otras_versiones, expreso, heredado, libre, nombra, restringe
 from .quien import QuienOrdena, avisar_de_lo_que_no_ve, quien_ordena
 from .recalculo import Recalculo, impedimento, tapados
@@ -147,6 +147,7 @@ def aplicar_correccion(cx: Contexto, c: Correction) -> Efecto:
     except (ValidationError, KeyError, TypeError) as e:
         raise _no(f"datos de la corrección incompletos o inválidos ({type(e).__name__})", c.correction_id) from e
     if c.op != CorrectionOp.deshacer:                        # al deshacer, tras volver a leer (`alcance.planificar_correccion`)
+        cx.hermanas = fundidas.hermanas(cx, cx.decidido, cx.vale_para)
         avisar_de_lo_que_no_ve(cx, c)
     plan = cx.b.plan()
     cx.b.crear(M.CORRECCION, c.correction_id, op=c.op.value, objetivos=list(c.target_ids), motivo_es=c.reason_es,
@@ -392,15 +393,16 @@ def _separar(cx: Contexto, c: Correction) -> None:
 def _clasificar(cx: Contexto, etiqueta: str, ident: str, nivel: N, por: str) -> None:
     """Nombrándola. Si con eso la abre, abre lo que ve quien lo decide: no lo que dice de ella una fuente más cerrada."""
     r = cx.b.nodo(etiqueta, ident)
-    if etiqueta == M.ENTIDAD:
-        fundidas.anotar(cx, r, nivel.value if _cierra(r, nivel) else fundidas.NO_CIERRA)               # type: ignore[arg-type]
+    if etiqueta in (M.ENTIDAD, M.EVENTO):
+        fundidas.anotar(cx, r, nivel.value if _cierra(cx, etiqueta, r, nivel) else fundidas.NO_CIERRA)      # type: ignore[arg-type]
     abierto = quien_ordena(cx).nivel_al_abrir(cx.b, etiqueta, r)                                       # type: ignore[arg-type]
     cx.clasificar_humano(etiqueta, ident, nivel, por, abierto=abierto)
 
 
-def _cierra(r: Registro, nivel: N) -> bool:
+def _cierra(cx: Contexto, etiqueta: str, r: Registro, nivel: N) -> bool:
     """¿Es cerrarla ponerle ese nivel? No, si es menos de lo que ya dicen sus fuentes, ni si se le devuelve justo ese tras haberla cerrado."""
-    como = comparar_restriccion(nivel, mas_permisivo(N(n) for n in r.get("niveles_origen") or [r["nivel"]]))
+    fuentes = nivel_de_sus_fuentes(cx.b, r) if etiqueta == M.EVENTO else mas_permisivo(N(n) for n in r.get("niveles_origen") or [r["nivel"]])
+    como = comparar_restriccion(nivel, fuentes) if fuentes is not None else "mayor"
     return como != "menor" and not (como == "igual" and comparar_restriccion(nivel, N(r["nivel"])) == "menor")
 
 

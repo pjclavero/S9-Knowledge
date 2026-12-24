@@ -44,7 +44,7 @@ from .fuentes import descartada
 from .identidad import a_su_manera, orden_apoyo, props_afirmacion
 from .lectura import sostenida
 from .lote import PlanificadorLote
-from .niveles import abre, asentar, partes, poner_palabras
+from .niveles import abre, asentar, cerrado_siendo_una, partes, poner_palabras
 from .ocultacion import SIN_TEXTO, expreso, libre
 from .resolucion import ANULADA, RECLASIFICADO
 from .revelaciones import revocar_concesion
@@ -506,9 +506,9 @@ class _Humano:
                        self.abierta or o.abierta)
 
 
-def _decidido(registro: Registro, piezas: list[Registro]) -> _Humano:
+def _decidido(registro: Registro, piezas: list[Registro], ademas: Iterable[N] = ()) -> _Humano:
     return _Humano(registro, any(bool(p.get("corregida")) for p in piezas), any(p["estado"] == "retractada" for p in piezas),
-                   [N(p["nivel"]) for p in piezas if p["nivel_humano"]], {p["id"] for p in piezas},
+                   [*(N(p["nivel"]) for p in piezas if p["nivel_humano"]), *ademas], {p["id"] for p in piezas},
                    any(p["nivel"] != p.get("nivel_abierto") and abre(p.get("nivel_abierto"), p["nivel"]) for p in piezas if expreso(p)))
 
 
@@ -565,7 +565,8 @@ class _Decisiones:
             if cadena:
                 self.entidades[i] = _decidido(cadena[-1], cadena)
         self.elementos = [(e, h) for e in (M.NOMBRE, M.DESCRIPCION, M.EVENTO, M.EQUIVALENCIA) for r in b.listar(e)
-                          if set(r.get("evidencias") or []) & citas and (h := _decidido(dict(r), [r]))]
+                          if set(r.get("evidencias") or []) & citas and (h := _decidido(dict(r), [r], [
+                              n for x, n in cerrado_siendo_una(b, r) if x is r]))]
         documento = apoyos[0]["document_id"] if apoyos else None
         self.esperan = [(e, i) for e in (M.FRAGMENTO, M.EVIDENCIA) for i in cx.en_espera_de(documento, e)] if documento else []
         self.fuente = [(e, r["id"], N(r["nivel"])) for e, rs in (

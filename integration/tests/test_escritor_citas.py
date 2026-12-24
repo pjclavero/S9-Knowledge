@@ -11,6 +11,7 @@ from s9k_contrato.publicacion import Destinatario
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.contexto import NoAplicable, ref_de
 from s9k_integracion.escritor.lectura import avisos_para, evidencias_para, ver_afirmacion, visible
+from s9k_integracion.escritor.resolucion import id_reclasificado
 from test_escritor import _activar, jugador, leer, nodos, publicar
 from test_escritor_ambito import _escritor_en_memoria, mover
 from test_escritor_ocultacion import MOTOR
@@ -19,9 +20,12 @@ from test_escritor_quien import orden, quien_dirige_sin_secretos
 
 RANGO = {"partida": 0, "grupo": 1, "director": 2, "secreto": 3}           # de menos a más cerrado
 LLEGA = {"juega": 0, "dirige": 2, "secretos": 3}                          # hasta dónde ve cada uno por sí mismo
-CLASES = {"hecho": M.AFIRMACION, "equivalencia": M.EQUIVALENCIA, "descripción": M.DESCRIPCION, "acontecimiento": M.EVENTO, "fecha": M.EVENTO}
-DE_QUIEN = {"fecha": "acontecimiento"}                                    # lo que se decide sobre uno, o se revela de él, vale para la otra
-POR_ELEMENTO = ("descripción", "acontecimiento", "fecha")                 # se clasifican como parte de una entidad, y no se retiran solas
+CLASES = {"hecho": M.AFIRMACION, "equivalencia": M.EQUIVALENCIA, "descripción": M.DESCRIPCION, "acontecimiento": M.EVENTO, "fecha": M.EVENTO,
+          "el otro": M.EVENTO, "fecha del otro": M.EVENTO}
+HERMANA = {"acontecimiento": "el otro", "el otro": "acontecimiento", "fecha": "fecha del otro", "fecha del otro": "fecha"}
+#: Lo que se decide sobre uno, o se revela de él, vale para la otra.
+DE_QUIEN = {"fecha": "acontecimiento", "fecha del otro": "el otro"}
+POR_ELEMENTO = ("descripción", *HERMANA)                 # se clasifican como parte de una entidad, y no se retiran solas
 
 
 class Cuenta:
@@ -33,6 +37,7 @@ class Cuenta:
         self.retirados: set[str] = set()
         self.idos: set[str] = set()                          # a la otra partida
         self.decidido: dict[str, tuple[int, int] | None] = {}      # pieza -> (nivel que le puso alguien, lo más cerrado que abrió)
+        self.siendo_uno: list[tuple[str, int, bool, bool]] = []      # lo decidido, en orden: pieza, nivel, si eran una, y si cierra
         self.conocidas: set[str] = set()                     # las concesiones ya apuntadas
         self.revelado: dict[str, int] = {}                   # pieza -> lo más cerrado que se le reveló a quien juega
 
@@ -44,12 +49,25 @@ class Cuenta:
         return min((self.niveles(f)[1] for (de, _), f in self.fuentes.items() if de == pieza and f["doc"] not in self.retirados | self.idos),
                    default=-1)
 
+    def cerrada_con_otra(self, pieza: str) -> int:
+        """El nivel que le puso, si la cerró, la última decisión sobre la otra tomada cuando eran una; si después nadie decide sobre ella."""
+        res = 0
+        for de, nivel, juntas, cierra in self.siendo_uno:
+            if de == pieza:
+                res = 0
+            elif juntas and de == HERMANA.get(pieza):
+                res = nivel if cierra else 0
+        return res
+
     def puede(self, quien: str, por: str, pieza: str, cita: str) -> bool:
         """En el alcance sale lo que hay publicado, también de una fuente retirada. A la otra partida no va nada de lo que se decidió aquí."""
         f = self.fuentes[pieza, cita]
         nivel, dicho = self.niveles(f)
         if por == "allí":
             return f["doc"] in self.idos and max(nivel, dicho) <= LLEGA[quien]
+        for de in {pieza, DE_QUIEN.get(pieza, pieza)}:
+            if self.cerrada_con_otra(de) > LLEGA[quien] and not (quien == "juega" and de in self.revelado):
+                return False
         abierto = False
         for de in {pieza, DE_QUIEN.get(pieza, pieza)}:
             decidido = self.decidido.get(de)
@@ -75,10 +93,15 @@ class Cuenta:
         return cuantas
 
 
+def clase_de(r):
+    otro = (r.get("detalle_de") or r["id"]) in (VERBENA, id_reclasificado(V, VERBENA, P2.ambito_id))
+    return ("fecha" if r.get("detalle_de") else "acontecimiento") if not otro else "fecha del otro" if r.get("detalle_de") else "el otro"
+
+
 def piezas_de(w, ambito=P1):
     """Lo que hay publicado allí de cada clase."""
     return {p: r for p, e in CLASES.items() for r in nodos(w, e, ambito_id=ambito.ambito_id)
-            if r["estado"] not in ("anulada", "unida", "retractada") and (e != M.EVENTO or bool(r.get("detalle_de")) == (p == "fecha"))}
+            if r["estado"] not in ("anulada", "unida", "retractada") and (e != M.EVENTO or clase_de(r) == p)}
 
 
 def llega(w, cuenta, pieza, n, azar, *fijo):
@@ -96,7 +119,7 @@ def llega(w, cuenta, pieza, n, azar, *fijo):
         r = w.publish(*l.lote())
         assert r.state == "publicado", r.rejected
     elif CLASES[pieza] == M.EVENTO:
-        l = celebran(w, f"doc{n}", nivel, "1204" if pieza == "fecha" else None, motor)
+        l = celebran(w, f"doc{n}", nivel, "1204" if pieza in DE_QUIEN else None, motor, "la verbena" if "otro" in pieza else "la fiesta")
         cita, = l.evs
     else:
         _, l = sostiene(w, pieza, f"doc{n}", nivel, motor)
@@ -141,7 +164,7 @@ def recibidas(w, bruno, piezas):
 
 def test_ningun_lector_recibe_una_cita_que_no_alcanza_ni_se_le_abrio():
     dadas, abiertas, por_la_regla, hechas = set(), 0, 0, set()
-    for semilla in range(24):
+    for semilla in range(32):
         azar, cuenta, historia, ordenes = random.Random(semilla), Cuenta(), [], []
         w = _escritor_en_memoria()
         bruno = tres(w)
@@ -154,12 +177,20 @@ def test_ningun_lector_recibe_una_cita_que_no_alcanza_ni_se_le_abrio():
             llega(w, cuenta, "hecho", "a", azar, "partida", azar.choice([None, "director"]))
             llega(w, cuenta, "hecho", "b", azar, "grupo", None)
         se_ira = llega(w, cuenta, "fecha", "c", azar, "partida", None) if semilla % 5 == 0 else None
+        guion = {}                                           # se funden, alguien cierra uno, y se separan sin deshacer el cierre
+        if semilla % 3 == 0:
+            llega(w, cuenta, "fecha", "d", azar, "partida", None)
+            llega(w, cuenta, "fecha del otro", "e", azar, "partida", None)
+            guion = {2: "funde", 3: "clasifica", 9: "separa"}
         por_la_regla += cuenta.lo_revelado(w, piezas_de(w), True, (semilla, "antes de empezar"))
         for n in range(14):
             piezas = piezas_de(w)
             paso = azar.choice(["llega"] * 6 + ["clasifica"] * 3 + ["revela", "cierra", "retira", "funde", "traslada", "deshace", "deshace"])
             paso = "traslada" if se_ira and n == 13 else paso
             pieza = azar.choice(list(CLASES))
+            if n in guion:
+                paso, pieza = guion[n], azar.choice(list(HERMANA))
+            fundidos = [i for i, o in enumerate(ordenes) if (o[0].op, o[0].target_ids) == ("fusionar", [FIESTA])]
             docs = sorted({f["doc"] for f in cuenta.fuentes.values()} - cuenta.retirados - cuenta.cerrados - cuenta.idos)
             antes, hace = (dict(cuenta.decidido), set(cuenta.cerrados)), None
             if paso == "llega":
@@ -177,11 +208,13 @@ def test_ningun_lector_recibe_una_cita_que_no_alcanza_ni_se_le_abrio():
                 cuenta.idos.add(doc)
                 hechas.add(paso)
             elif paso == "funde":
-                una, otra = azar.choice([(DORA, GIL), (FIESTA, VERBENA)])
+                una, otra = azar.choice([(FIESTA, VERBENA), (DORA, GIL)][:1 if n in guion else 2])
                 hace = orden("fusionar", [una], {"superviviente": otra, "revela_identidad": True}, n=str(n))
             elif paso == "cierra" and docs:
                 doc = azar.choice(docs)
                 hace = orden("cambiar_visibilidad", [doc], {"nivel": "secreto"}, n=str(n))
+            elif paso == "separa" and fundidos:              # lo decidido después sigue valiendo
+                hace = orden("deshacer", [FIESTA], undo_of=ordenes[fundidos[-1]][0].correction_id, n=str(n))
             elif paso == "deshace" and ordenes:
                 hace = orden("deshacer", ordenes[-1][0].target_ids, undo_of=ordenes[-1][0].correction_id, n=str(n))
             elif paso in ("clasifica", "revela") and pieza in piezas:
@@ -190,20 +223,24 @@ def test_ningun_lector_recibe_una_cita_que_no_alcanza_ni_se_le_abrio():
                     rev = revelacion(P1, [ref], Destinatario(tipo="personaje", id=bruno), 3, concedida_por="p")
                     hace = orden("revelar", [ref.id], {"revelacion": rev.model_dump(mode="json")}, n=str(n))
                 else:
-                    nivel = azar.choice(["partida", "partida", "director", "secreto"])
+                    nivel = azar.choice(["director", "secreto"] if n in guion else ["partida", "partida", "director", "secreto"])
                     hace = clasificar(pieza, piezas[pieza], nivel, str(n))
             hasta = cuenta.menos_cerrado(pieza)              # de lo que hay antes de la orden
             if hace is not None and w.apply_correction(hace).state == "publicado":
                 hechas.add(paso)
                 if paso == "deshace":
                     cuenta.decidido, cuenta.cerrados = ordenes.pop()[1]
+                elif paso == "separa":
+                    ordenes.pop(fundidos[-1])
                 else:
                     if paso == "cierra":
                         cuenta.cerrados.add(doc)
                     elif paso == "clasifica":
                         cuenta.decidido[pieza] = RANGO[nivel], hasta
                     if paso != "revela":
-                        ordenes.append((hace, antes))
+                        dice = (pieza, RANGO[nivel], bool(fundidos), RANGO[nivel] > hasta) if paso == "clasifica" else None
+                        ordenes.append((hace, antes, dice))
+                cuenta.siendo_uno = [o[2] for o in ordenes if o[2]]
             historia.append((paso, pieza, hace and hace.payload.get("nivel")))
             piezas = piezas_de(w)
             por_la_regla += cuenta.lo_revelado(w, piezas, paso != "revela", (semilla, historia))
@@ -213,5 +250,5 @@ def test_ningun_lector_recibe_una_cita_que_no_alcanza_ni_se_le_abrio():
                 dadas |= {(quien, por), de}
                 abiertas += cuenta.niveles(f)[1] > LLEGA[quien]
     # Que lo comprobado ocurre: por cada camino se da alguna, y de cada clase; alguna solo porque se abrió; la regla revela; y se funde y traslada.
-    assert hechas >= {"funde", "traslada", "deshace", "clasifica", "revela", "cierra"} and dadas >= {*CLASES, ("juega", "allí")}
+    assert hechas >= {"funde", "separa", "traslada", "deshace", "clasifica", "revela", "cierra"} and dadas >= {*CLASES, ("juega", "allí")}
     assert dadas >= {("juega", "lee"), ("dirige", "lee"), ("dirige", "alcance"), ("dirige", "aviso")} and abiertas and por_la_regla

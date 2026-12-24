@@ -1195,6 +1195,111 @@ def test_deshacer_la_fusion_de_dos_acontecimientos_da_lo_mismo_que_no_haberla_he
     assert res[0] == res[1] and [f for f, _ in res[1][1][0][0]] == ["", "1210"] and not res[1][0][1][1]
 
 
+def decide(esc, fiesta, nivel, n="1"):  # noqa: F811
+    corregir(esc, "cambiar_visibilidad", [fiesta], {"nivel": nivel, "ambito_id": P1.ambito_id, "elementos": [{"tipo": "evento", "id": fiesta}]}, n=n)
+
+
+def saben(esc, bruno=None):  # noqa: F811
+    """De cada una, las fechas que ve quien juega o, sin él, quien lo ve todo."""
+    return [leer(esc, lambda b, i=i: [f for f, _ in fiestas(b, jugador(b, P1, bruno, 99) if bruno else clasificador(b), i)[0]])
+            for i in (FIESTA, VERBENA)]
+
+
+@pytest.mark.parametrize("cuando", range(4))                 # antes de fundirlas, tras fundirlas, tras cerrar, tras deshacer la fusión
+@pytest.mark.parametrize("nombrada", [FIESTA, VERBENA])
+def test_lo_que_se_cierra_siendo_uno_vale_para_los_dos_llegue_cuando_llegue_el_otro(esc, nombrada, cuando):  # noqa: F811
+    _, bruno = base_partida(esc)
+    se_habla_de_ella(esc)
+    una, otra = ("la fiesta", "la verbena") if nombrada == FIESTA else ("la verbena", "la fiesta")
+    celebran(esc, "una", "partida", "1204", de=una)
+    pasos = [lambda: funde(esc, VERBENA, FIESTA), lambda: decide(esc, nombrada, "secreto"), lambda: separa(esc, VERBENA)]
+    pasos.insert(cuando, lambda: celebran(esc, "dos", "partida", "1204", de=otra))
+    for paso in pasos:
+        paso()
+    assert saben(esc, bruno) == [[], []] and saben(esc) == [["", "1204"]] * 2
+    assert copiados(esc) == [ent(otra)] and copiados(esc, quien_dirige_sin_secretos(esc)) == []
+    corregir(esc, "deshacer", [nombrada], undo_of=derive_id("cor", V, "cambiar_visibilidad", "1"), n="abre")
+    assert saben(esc, bruno) == [["", "1204"]] * 2 and copiados(esc) == []
+
+
+def test_abrir_un_acontecimiento_fundido_no_abre_lo_que_dice_otro(esc):  # noqa: F811
+    _, bruno = base_partida(esc)
+    se_habla_de_ella(esc)
+    reservada = {**MOTOR, "nivel": "director"}
+
+    def citas():
+        return [leer(esc, lambda b, i=i: sorted(c[-3:] for _, cs in fiestas(b, jugador(b, P1, bruno, 99), i)[0] for c in cs))
+                for i in (FIESTA, VERBENA)]
+    celebran(esc, "una", "partida", None, reservada)
+    funde(esc, VERBENA, FIESTA)
+    decide(esc, FIESTA, "partida")
+    celebran(esc, "dos", "partida", None, reservada, de="la verbena")
+    assert citas()[0] == ["una"]                             # lo que llega después, por su fuente
+    celebran(esc, "tre", "partida", de="la verbena")
+    assert citas()[0] == ["tre", "una"]
+    decide(esc, FIESTA, "secreto", "2")
+    assert citas()[0] == []
+    decide(esc, FIESTA, "partida", "3")                      # la última decisión sobre las dos ya no cierra
+    assert citas()[0] == ["tre", "una"]
+    decide(esc, FIESTA, "secreto", "4")
+    separa(esc, VERBENA)
+    decide(esc, FIESTA, "partida", "5")                      # ya no son una: solo la que nombra
+    assert citas() == [["una"], []] and copiados(esc) == [VERBENA]
+    decide(esc, VERBENA, "partida", "6")
+    assert citas() == [["una"], ["tre"]] and copiados(esc) == []
+
+
+def test_abrir_algo_un_acontecimiento_secreto_no_cierra_lo_que_otra_fuente_dice_a_la_vista(esc):  # noqa: F811
+    _, bruno = base_partida(esc)
+    se_habla_de_ella(esc)
+    celebran(esc, "una", "partida", None, {**MOTOR, "nivel": "secreto"})
+    celebran(esc, "dos", "partida", de="la verbena")
+    funde(esc, VERBENA, FIESTA)
+    for n, (nivel, sabe) in enumerate([("director", [""]), ("denegado", []), ("secreto", [""])]):     # el último, el de su fuente
+        decide(esc, FIESTA, nivel, str(n))
+        assert saben(esc, bruno)[0] == sabe
+
+
+@pytest.mark.parametrize("nivel", ["partida", "secreto"])
+def test_el_alcance_de_cerrar_uno_dice_lo_que_cierra_del_otro_si_quien_ordena_lo_ve(esc, nivel):  # noqa: F811
+    base_partida(esc)
+    se_habla_de_ella(esc)
+    celebran(esc, "una", "partida")
+    celebran(esc, "dos", nivel, de="la verbena")
+    funde(esc, VERBENA, FIESTA)
+    lectores, ve = quien_dirige_sin_secretos(esc), nivel == "partida"
+    o = orden("cambiar_visibilidad", [FIESTA], {"nivel": "denegado", "ambito_id": P1.ambito_id, "elementos": [{"tipo": "evento", "id": FIESTA}]})
+    alcance = esc.alcance_de(o, lectores=lectores)
+    assert {(e.id, e.cambio) for e in alcance.elementos if e.etiqueta == M.EVENTO} == {(FIESTA, "cierra"), *([(VERBENA, "cierra")] if ve else [])}
+    assert esc.apply_correction(o, lectores=lectores).state == "publicado"
+    assert [a["afectados"] for a in nodos(esc, M.AVISO, clase="sin_verlo")] == ([] if ve else [[f"{M.EVENTO} {VERBENA}"]])
+
+
+def test_lo_que_se_cerro_siendo_uno_sigue_cerrado_si_se_va_a_otra_partida(esc):  # noqa: F811
+    base_partida(esc)
+    se_habla_de_ella(esc)
+    celebran(esc, "una", "partida")
+    dos = celebran(esc, "dos", "partida", de="la verbena")
+    funde(esc, VERBENA, FIESTA)
+    decide(esc, FIESTA, "secreto")
+    separa(esc, VERBENA)
+    mover(esc, dos, P2)
+    assert [r["nivel"] for r in nodos(esc, M.EVENTO, ambito_id=P2.ambito_id) if r["estado"] == "vigente"] == ["secreto"]
+
+
+def test_revelar_un_acontecimiento_no_abre_la_fecha_que_se_cerro_con_la_de_otro(esc):  # noqa: F811
+    _, bruno = base_partida(esc)
+    se_habla_de_ella(esc)
+    celebran(esc, "una", "director", "1204")
+    celebran(esc, "dos", "director", "1204", de="la verbena")
+    funde(esc, VERBENA, FIESTA)
+    fecha, = [r["id"] for r in nodos(esc, M.EVENTO) if r.get("detalle_de") == VERBENA]
+    decide(esc, fecha, "secreto")
+    rev = revelacion(P1, [ElementoRef(tipo="evento", id=FIESTA)], Destinatario(tipo="personaje", id=bruno), 3)
+    corregir(esc, "revelar", [FIESTA], {"revelacion": rev.model_dump(mode="json")})
+    assert saben(esc, bruno)[0] == [""]
+
+
 @pytest.mark.parametrize("nivel", ["partida", "secreto"])
 def test_fundir_dos_acontecimientos_con_fechas_distintas_avisa_a_quien_ve_las_dos(esc, nivel):  # noqa: F811
     base_partida(esc)
