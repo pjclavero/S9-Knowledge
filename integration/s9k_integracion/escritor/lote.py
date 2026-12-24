@@ -10,6 +10,7 @@ retiene: el resto sigue siendo coherente por construcción.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 from dataclasses import dataclass, field
 from typing import Iterable, Mapping
@@ -66,15 +67,17 @@ from .identidad import (
     anotar_quien_la_dice,
     clave_par,
     comprobar_fusion,
+    en_revision,
     enlazar_precision,
     fusionar,
     ids_de_tiempo,
+    precargar_sosten,
     props_afirmacion,
     proyeccion_evento,
-    reemplazar,
 )
 from .lectura import sostenida
-from .ocultacion import Herencia, Seguimiento, expreso, heredado, huella_de, texto_de
+from .ocultacion import Herencia, Seguimiento, SinOcultos, expreso, heredado, huella_de, huella_de_cita, texto_de
+from .repaso import Repaso, marcar_ocultos
 from .resolucion import id_elemento, referidos_de
 from .revelaciones import evaluar_propuesta, hay_concesiones
 
@@ -148,6 +151,9 @@ class PlanificadorLote:
         self.versiones_nuevas: set[str] = set()           # documentos cuya versión trae este lote
         self.nacidos: set[str] = set()                    # documentos que publica por primera vez
         self._personales: dict[str, bool] = {}
+        self._canonicas: dict[tuple[str, str], tuple[Claim, dict]] = {}
+        self._sueltos: dict[str, str] = {}                # afirmación del lote -> su texto, para saber qué ids cita
+        self.decididas: dict[str, set[str]] = {}          # documento -> afirmaciones que dejan de esperar revisión
         self.retiradas: dict[str, Motivo] = {}            # afirmaciones del lote que una persona retiró o editó
 
     # ------------------------------------------------------------- utilidades
@@ -195,7 +201,9 @@ class PlanificadorLote:
         ch = self.chunks.get(chunk_id)
         if ch is None:
             return None
-        clave = ch.document_id, ch.document_revision, ch.source_hash
+        clave, d = (ch.document_id, ch.document_revision, ch.source_hash), self.b.nodo(M.DOCUMENTO, ch.document_id)
+        if clave not in self._seguimientos and (d is None or d.get("con_oculto") is False):
+            self._seguimientos[clave] = SinOcultos(self.b, ch.document_id, ch.document_revision)
         if clave not in self._seguimientos:
             textos = {c.chunk_id: c for c in [*self.version, *self.chunks.values()]
                       if (c.document_id, c.document_revision, c.source_hash) == clave}
@@ -299,7 +307,10 @@ class PlanificadorLote:
         if rechazo:
             return rechazado(self.cx, self.lote.batch_id, rechazo)
         self.cadena = self.cx.cadena(self.ambito_id)
+        marcar_ocultos(self.b)                               # lo que ya lleve hecho la orden de la que forma parte
         self._precargar()
+        self.repaso = Repaso(self.cx, {c.document_id for c in self.chunks.values()},
+                             ((i, c.document_id) for i, c in self.chunks.items()))
         self._resolver_contexto()
         self._comprobar_fusiones()
         self._comprobar_entidades()
@@ -348,11 +359,71 @@ class PlanificadorLote:
         return list(r.values())
 
     def _precargar(self) -> None:
-        lote = self.lote
-        self.b.precargar(M.ENTIDAD, {*self.entidades, *lote.referenced_entity_ids})
-        self.b.precargar(M.FRAGMENTO, {*lote.chunk_ids_processed, *(e.chunk_id for e in lote.evidences)})
-        self.b.precargar(M.AFIRMACION, {c.claim_id for c in lote.claims})
-        self.b.buscar(M.EVIDENCIA, "clave_cita", [self._clave_cita(e) for e in lote.evidences])
+        """Todo lo que el lote va a consultar, de cada clase en una sola petición: sin esto, el resultado sería el mismo con una
+        consulta por elemento."""
+        lote, b = self.lote, self.b
+        citados = {i for c in lote.claims for i in referidos_de(c)} | {
+            i for ev in lote.events for i in (ev.event_id, ev.place_entity_id, *(p.entity_id for p in ev.participants)) if i}
+        entidades = {*self.entidades, *lote.referenced_entity_ids, *citados}
+        while entidades:                                     # y aquellas en las que se fundieron
+            b.precargar(M.ENTIDAD, entidades)
+            entidades = {r["fusionada_en"] for i in entidades if (r := b.nodo(M.ENTIDAD, i)) is not None and r["estado"] == "fusionada"}
+        previos = {i for c in self.chunks.values() if c.prior_context for i in c.prior_context.previous_chunk_ids}
+        b.precargar(M.FRAGMENTO, {*self.chunks, *(e.chunk_id for e in lote.evidences), *previos})
+        nuevos = [c for i, c in self.chunks.items() if b.nodo(M.FRAGMENTO, i) is None]
+        b.precargar(M.TEXTO, [c.chunk_id for c in nuevos])
+        b.buscar(M.EVIDENCIA, "clave_cita", [self._clave_cita(e) for e in lote.evidences])
+        b.precargar(M.EVIDENCIA, self.evs)
+        nuevas = [e for e in lote.evidences if b.nodo(M.EVIDENCIA, self._id_cita(e)) is None]
+        for doc in sorted({x.document_id for x in (*nuevos, *nuevas)} & {c.document_id for c in self.chunks.values()}):
+            s = self._seguimiento(next(i for i, c in self.chunks.items() if c.document_id == doc))
+            if isinstance(s, SinOcultos) and b.nodo(M.DOCUMENTO, doc) is not None:
+                s.precargar([c for c in nuevos if c.document_id == doc], [e for e in nuevas if e.document_id == doc])
+        self._precargar_nombres()
+        self._precargar_afirmaciones(citados)
+        self._precargar_eventos()
+        b.buscar(M.EQUIVALENCIA, "clave_par", [clave_par(*map(self.cx.resolver, o.entity_ids), self.ambito_id)
+                                               for o in lote.identity_operations if o.op == IdentityOp.equivalencia])
+        b.precargar(M.PROPUESTA, [p.proposal_id for p in lote.revelaciones_propuestas])
+        self.id_evidencia.clear()                            # dos citas iguales del lote son la misma en cuanto se publica una
+
+    def _precargar_nombres(self) -> None:
+        refs = [ElementoRef(tipo=t, id=e.entity_id, subclave=subclave_texto(x)) for e in self.lote.entities
+                for t, x in [(T.nombre, e.preferred_label), *((T.alias, a.text) for a in e.aliases)]]
+        self.b.precargar(M.NOMBRE, [id_elemento("nombre", ref, self.ambito_id) for ref in refs])
+        self.b.buscar(M.NOMBRE, "titular_id", {self.cx.resolver(i) for i in self.entidades})
+        if descritas := [e.entity_id for e in self.lote.entities if e.description_es]:
+            self.b.precargar(M.DESCRIPCION, [id_elemento("descripcion", ElementoRef(tipo=T.descripcion, id=i, subclave=n.value), self.ambito_id)
+                                             for i in descritas for n in N])
+            self.b.buscar(M.DESCRIPCION, "titular_id", {self.cx.resolver(i) for i in descritas})
+
+    def _precargar_afirmaciones(self, citados: set[str]) -> None:
+        b, claims = self.b, self.lote.claims
+        claves: set[str] = set()
+        for c in claims:
+            for mapa in ({}, self._mapa()):
+                with contextlib.suppress(ValidationError):   # tras las fusiones, sujeto y objeto son la misma entidad
+                    props = self._canonica(c, mapa)[1]
+                    claves |= {props["clave_logica"], props["clave_sin_tiempo"]}
+        b.precargar(M.CLAVE_HISTORICA, claves)
+        b.buscar(M.AFIRMACION, "clave_logica", claves)
+        b.buscar(M.AFIRMACION, "clave_sin_tiempo", claves)
+        siguen = {c.claim_id for c in claims} | citados | {h["registro_id"] for i in claves if (h := b.nodo(M.CLAVE_HISTORICA, i)) is not None}
+        while siguen:                                        # y aquellas a las que se unieron
+            b.precargar(M.AFIRMACION, siguen)
+            siguen = {r["unida_a"] for i in siguen if (r := b.nodo(M.AFIRMACION, i)) is not None and r["estado"] == "unida"}
+        halladas = {c.claim_id: h.vigente["id"] for c in claims if (h := self._localizar(c)[0]) is not None}
+        suyas = {*(c.claim_id for c in claims), *halladas.values()}
+        ya = {(a["afirmacion_id"], a["evidencia_id"]) for a in b.buscar(M.APOYO, "afirmacion_id", suyas)}
+        nuevos = {(halladas.get(c.claim_id, c.claim_id), self._id_cita(self.evs[i])) for c in claims for i in c.evidence_ids} - ya
+        b.precargar(M.APOYO, [M.huella("apoyo", *x) for x in nuevos])
+        precargar_sosten(b, halladas.values())
+
+    def _precargar_eventos(self) -> None:
+        b, ids = self.b, {ev.event_id for ev in self.lote.events}
+        b.precargar(M.EVENTO, ids)
+        suyos = {r["id"] for r in b.buscar(M.EVENTO, "entidad_id", {self.cx.resolver(i) for i in ids})}
+        b.precargar(M.AFIRMACION, {p["afirmacion_id"] for p in b.buscar(M.PARTICIPACION, "evento_id", {*ids, *suyos})})
 
     # ------------------------------------------------------------- pendientes del escritor
     def _resolver_contexto(self) -> None:
@@ -470,7 +541,8 @@ class PlanificadorLote:
                        ruta=ch.source_ref.vault_path, titulo=ch.source_ref.title, mime=ch.source_ref.mime_type)
         if d is None:
             self.cx.crear_elemento(M.DOCUMENTO, ch.document_id, ElementoRef(tipo=T.documento, id=ch.document_id),
-                                   ambito_id, nivel, [nivel], **version, personal=self._personal(cid) or None)
+                                   ambito_id, nivel, [nivel], **version, con_oculto=False,
+                                   personal=self._personal(cid) or None)
             self.nacidos.add(ch.document_id)
         else:
             self._version(ch, d, version, self._nivel_documento(cid))
@@ -530,7 +602,7 @@ class PlanificadorLote:
         nivel = N.pendiente_clasificacion
         if self.b.nodo(M.DOCUMENTO, e.document_id) is None:
             self.cx.crear_elemento(M.DOCUMENTO, e.document_id, ElementoRef(tipo=T.documento, id=e.document_id), self.ambito_id,
-                                   nivel, [nivel], source_hash=e.source_hash, revision=0)
+                                   nivel, [nivel], source_hash=e.source_hash, revision=0, con_oculto=False)
         self.cx.crear_elemento(M.FRAGMENTO, e.chunk_id, ElementoRef(tipo=T.fragmento, id=e.chunk_id), self.ambito_id, nivel,
                                [nivel], nivel_contexto=nivel.value, document_id=e.document_id, source_hash=e.source_hash,
                                confirmado=False)
@@ -563,7 +635,8 @@ class PlanificadorLote:
                 self.cx.crear_elemento(
                     M.EVIDENCIA, ident, ElementoRef(tipo=T.evidencia, id=ident), self.ambito_id, nivel, self._origenes(e.chunk_id, nivel),
                     clave_cita=self._clave_cita(e), document_id=e.document_id, source_hash=e.source_hash, chunk_id=e.chunk_id,
-                    cita=e.quote, inicio=e.char_start, fin=e.char_end, pagina=e.page, region_id=e.region_id,
+                    cita=e.quote, cita_huella=huella_de_cita(e.document_id, e.quote),
+                    inicio=e.char_start, fin=e.char_end, pagina=e.page, region_id=e.region_id,
                     caja=volcar(e.bbox) if e.bbox else None, anclada=e.anchor_verified, privacidad=privacidad.value)
                 self.b.cambiar(M.EVIDENCIA, ident, **(h.marcas() if h else {"ya_visible": h.ya_visible or None}))
                 self.citas_nuevas.add(ident)
@@ -814,13 +887,23 @@ class PlanificadorLote:
     def _localizar(self, c: Claim) -> tuple[resolucion.Hallazgo | None, str, Claim | None]:
         """(lo ya publicado, la clave de ingesta, el contenido actual). La clave de ingesta no resuelve fusiones: es la
         misma cada vez que llega la misma fuente. `None` como contenido: sus extremos son ya la misma entidad."""
-        cruda = canonica(c, self.id_ingesta)
-        clave = props_afirmacion(cruda, self.ambito_id, self._nota(c))["clave_logica"]
+        clave = self._canonica(c, self.id_ingesta)[1]["clave_logica"]
         try:
-            canon = canonica(c, self._mapa())
+            canon, props = self._canonica(c, self._mapa())
         except ValidationError:
             return resolucion.afirmacion(self.b, clave), clave, None
-        return resolucion.afirmacion(self.b, clave, props_afirmacion(canon, self.ambito_id, self._nota(c))["clave_logica"]), clave, canon
+        return resolucion.afirmacion(self.b, clave, props["clave_logica"]), clave, canon
+
+    def _canonica(self, c: Claim, mapa: dict[str, str]) -> tuple[Claim, dict]:
+        """La afirmación con esos ids y sus propiedades. Se pide varias veces y casi nunca cambia."""
+        if c.claim_id not in self._sueltos:
+            self._sueltos[c.claim_id] = volcar({**c.model_dump(mode="json"), "claim_id": None})
+        suyos = {i: hoy for i, hoy in mapa.items() if i in self._sueltos[c.claim_id]}
+        clave = c.claim_id, volcar(suyos)
+        if clave not in self._canonicas:
+            canon = canonica(c, suyos)
+            self._canonicas[clave] = canon, props_afirmacion(canon, self.ambito_id, self._nota(c))
+        return self._canonicas[clave]
 
     def _afirmacion(self, c: Claim) -> None:
         h, ingesta, canon = self._localizar(c)
@@ -914,6 +997,7 @@ class PlanificadorLote:
             if d is not None:
                 nuevas = ({*(d.get("en_revision") or [])} - set(v)) | {i for i, p in v.items() if p}
                 if nuevas != {*(d.get("en_revision") or [])}:
+                    self.decididas[doc] = en_revision(self.b, d)
                     self.b.cambiar(M.DOCUMENTO, doc, en_revision=sorted(nuevas) or None)
 
     # ------------------------------------------------------------- eventos y contradicciones
@@ -1047,7 +1131,7 @@ class PlanificadorLote:
         self._confirmar_fragmentos()
         self._pendientes_de_revision()
         for doc in sorted({self.chunks[c].document_id for c in self.lote.chunk_ids_processed if c in self.chunks}):
-            self.n.afirmaciones_reemplazadas += reemplazar(self.cx, doc)
+            self.n.afirmaciones_reemplazadas += self.repaso.cerrar(doc, self.decididas.get(doc, ()))
 
     # ------------------------------------------------------------- propuestas de revelación
     def _propuestas(self) -> None:

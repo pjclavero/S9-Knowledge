@@ -255,30 +255,77 @@ def dicha_por(cx: Contexto, r: Registro, apoyos: list[Registro]) -> None:
         cx.b.cambiar(M.APOYO, a["id"], contenido=props["contenido"])
 
 
-def anotar_quien_la_dice(cx: Contexto, afirmacion_id: str, documento_id: str) -> None:
-    """Un documento deja de decirla en su versión nueva, o vuelve a decirla: con qué revisión (`visto`). Ni añade ni quita apoyos,
-    y no dejaría otro rastro."""
+def _marcas(cx: Contexto, afirmacion_id: str, documento_id: str) -> list[str] | None:
+    """Las de `dicha_en`, si el documento ha dejado de decirla o vuelve a decirla. None: nada que anotar."""
     b = cx.b
     r = b.nodo(M.AFIRMACION, afirmacion_id)
     dice = sostenida(b, [a for a in b.buscar(M.APOYO, "afirmacion_id", [afirmacion_id]) if a["document_id"] == documento_id])
     marcas = {x.split()[0]: x for x in r.get("dicha_en") or []}
     decia = marcas[documento_id].endswith(" si") if documento_id in marcas else True
-    if dice != decia:
-        marcas[documento_id] = f"{documento_id} {cx.revision + 1} {'si' if dice else 'no'}"
-        b.cambiar(M.AFIRMACION, afirmacion_id, dicha_en=sorted(marcas.values()))
+    if dice == decia:
+        return None
+    marcas[documento_id] = f"{documento_id} {cx.revision + 1} {'si' if dice else 'no'}"
+    return sorted(marcas.values())
+
+
+def anotar_quien_la_dice(cx: Contexto, afirmacion_id: str, documento_id: str) -> None:
+    """Un documento deja de decirla en su versión nueva, o vuelve a decirla: con qué revisión (`visto`). Ni añade ni quita apoyos,
+    y no dejaría otro rastro."""
+    if (marcas := _marcas(cx, afirmacion_id, documento_id)) is not None:
+        cx.b.cambiar(M.AFIRMACION, afirmacion_id, dicha_en=marcas)
+
+
+def en_revision(b: Borrador, d: Registro) -> set[str]:
+    """Lo que la versión publicada del documento trae pendiente de revisión."""
+    return {resolucion.seguir(b, b.nodo(M.AFIRMACION, i))["id"] for i in d.get("en_revision") or []}
+
+
+def precargar_sosten(b: Borrador, afirmaciones: Iterable[str]) -> list[Registro]:
+    """Lee de una vez lo que hace falta para saber si siguen sostenidas, y devuelve sus apoyos."""
+    ids = sorted(set(afirmaciones))
+    b.precargar(M.AFIRMACION, ids)
+    apoyos = b.buscar(M.APOYO, "afirmacion_id", ids)
+    b.precargar(M.DOCUMENTO, {a["document_id"] for a in apoyos})
+    ultimos: dict[tuple[str, str], Registro] = {}            # `sostenida` empieza por el último, y casi siempre le basta
+    for a in apoyos:
+        clave = a["afirmacion_id"], a["document_id"]
+        if clave not in ultimos or a["revision"] >= ultimos[clave]["revision"]:
+            ultimos[clave] = a
+    b.precargar(M.EVIDENCIA, {a["evidencia_id"] for a in ultimos.values()})
+    b.precargar(M.FRAGMENTO, {b.nodo(M.EVIDENCIA, a["evidencia_id"])["chunk_id"] for a in ultimos.values()})
+    return apoyos
+
+
+def _del_documento(cx: Contexto, documento_id: str, afirmaciones: Iterable[str]) -> list[str]:
+    """De ellas, las que ese documento apoya."""
+    return sorted({a["afirmacion_id"] for a in precargar_sosten(cx.b, afirmaciones) if a["document_id"] == documento_id})
+
+
+def _sin_sosten(cx: Contexto, afirmacion_id: str) -> bool:
+    b = cx.b
+    return b.nodo(M.AFIRMACION, afirmacion_id)["estado"] == "vigente" and not sostenida(b, b.buscar(M.APOYO, "afirmacion_id", [afirmacion_id]))
+
+
+def pide_repaso(cx: Contexto, documento_id: str, afirmaciones: Iterable[str]) -> list[str]:
+    """Las que `repasar` cambiaría."""
+    return [i for i in _del_documento(cx, documento_id, afirmaciones) if _marcas(cx, i, documento_id) is not None or _sin_sosten(cx, i)]
+
+
+def repasar(cx: Contexto, documento_id: str, afirmaciones: Iterable[str]) -> int:
+    """Con la versión publicada completa, lo que solo sostenía una anterior queda `reemplazada` (no se borra), salvo
+    lo que la versión nueva trae pendiente de revisión: sigue vigente hasta que se acepte (o se descarte)."""
+    n = 0
+    for i in _del_documento(cx, documento_id, set(afirmaciones) - en_revision(cx.b, cx.b.nodo(M.DOCUMENTO, documento_id))):
+        anotar_quien_la_dice(cx, i, documento_id)
+        if _sin_sosten(cx, i):
+            cx.b.cambiar(M.AFIRMACION, i, estado="reemplazada")
+            n += 1
+    return n
 
 
 def reemplazar(cx: Contexto, documento_id: str) -> int:
-    """Con la versión publicada COMPLETA, lo que solo sostenía una anterior queda `reemplazada` (no se borra), salvo
-    lo que la versión nueva trae pendiente de revisión: sigue vigente hasta que se acepte (o se descarte)."""
-    b, n = cx.b, 0
-    d = b.nodo(M.DOCUMENTO, documento_id)
-    if not version_completa(b, d):
+    """`repasar` todo lo del documento, si su versión publicada está COMPLETA."""
+    b = cx.b
+    if not version_completa(b, b.nodo(M.DOCUMENTO, documento_id)):
         return 0
-    en_revision = {resolucion.seguir(b, b.nodo(M.AFIRMACION, i))["id"] for i in d.get("en_revision") or []}
-    for i in sorted({a["afirmacion_id"] for a in b.buscar(M.APOYO, "document_id", [documento_id])} - en_revision):
-        anotar_quien_la_dice(cx, i, documento_id)
-        if b.nodo(M.AFIRMACION, i)["estado"] == "vigente" and not sostenida(b, b.buscar(M.APOYO, "afirmacion_id", [i])):
-            b.cambiar(M.AFIRMACION, i, estado="reemplazada")
-            n += 1
-    return n
+    return repasar(cx, documento_id, {a["afirmacion_id"] for a in b.buscar(M.APOYO, "document_id", [documento_id])})

@@ -153,7 +153,8 @@ def sostenida(b: Borrador, apoyos: Iterable[Registro]) -> bool:
         f = b.nodo(M.FRAGMENTO, b.nodo(M.EVIDENCIA, a["evidencia_id"])["chunk_id"])      # type: ignore[index]
         return de_version(f, d["source_hash"], d["revision"]) or (                        # type: ignore[arg-type]
             bool(d.get("ultimo_hash")) and de_version(f, d["ultimo_hash"], d["ultima_revision"]))   # type: ignore[arg-type]
-    return any(vale(a) for a in apoyos)
+    # Los últimos, primero: casi siempre basta con uno, y es el que ya se tiene leído.
+    return any(vale(a) for a in sorted(apoyos, key=lambda a: a.get("revision") or 0, reverse=True))
 
 
 def estado_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> str:

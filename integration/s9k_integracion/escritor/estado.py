@@ -9,7 +9,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Protocol, Sequence
 
-from .modelo import AVISO, BOVEDA, BUSQUEDAS, CORRECCION, MIGRACION, REFERENCIAS, REVOCACION, SOLO_SE_ANADEN, UNICAS
+from .modelo import AVISO, BOVEDA, BUSQUEDAS, CORRECCION, DE_REPASO, DOCUMENTO, MIGRACION, REFERENCIAS, REVOCACION, SIN_MIRAR, SOLO_SE_ANADEN, UNICAS
 
 Registro = dict[str, Any]
 SOLO_POR_ORDEN = frozenset({CORRECCION, MIGRACION, REVOCACION})     # los deja una orden, nunca un lote que solo añade
@@ -61,6 +61,7 @@ class Plan:
         def solo_suma(etiqueta: str, i: str, props: Registro) -> bool:
             antes = self.antes[etiqueta][i]
             return all((k in ("evidencias", "tipo_apoyos") and set(antes.get(k) or []) <= set(v or [])) or (k == "confirmado" and v)
+                       or (etiqueta == DOCUMENTO and k in DE_REPASO)
                        for k, v in props.items())
         return (not self.desenlazar and not SOLO_POR_ORDEN & set(self.crear)
                 and not any(r.get("hereda_de") or r.get("cautela_de") for rs in self.crear.values() for r in rs)
@@ -81,6 +82,11 @@ def _enlaces(etiqueta: str, r: Registro) -> set[Enlace]:
     return res
 
 
+def _valores(r: Mapping[str, Any], campo: str) -> set[str]:
+    v = r.get(campo)
+    return set(v) if isinstance(v, list) else {v} if v is not None else set()
+
+
 class Borrador:
     """Estado publicado más los cambios aún no ejecutados (se lee lo que ya se ha planificado).
 
@@ -95,18 +101,39 @@ class Borrador:
         self._ids: dict[str, set[str]] = defaultdict(set)    # etiqueta -> los que existen, publicados o planificados
         self._pedidos: set[tuple[str, str, str]] = set()     # (etiqueta, campo, valor) ya buscados
         self._completas: set[str] = set()                    # etiquetas ya leídas enteras
+        #: etiqueta -> campo -> valor -> ids que lo tienen AHORA. Se hace con la primera búsqueda y se mantiene con cada cambio.
+        self._indices: dict[str, dict[str, dict[str, set[str]]]] = defaultdict(dict)
+        #: Lo que se ha ido creando y cambiando, en orden: (etiqueta, id, cómo estaba o None si no existía).
+        self.diario: list[tuple[str, str, Registro | None]] = []
+        self.ocultos_hasta = 0                               # hasta dónde lo ha mirado `repaso.marcar_ocultos`
 
     def publicado(self) -> "Borrador":
-        """Lo mismo, sin los cambios de este."""
-        return Borrador(self._lectura)
+        """Lo mismo, sin los cambios de este. Lo que ya se ha leído no se vuelve a pedir."""
+        b = Borrador(self._lectura)
+        b._base, b._pedidos, b._completas = dict(self._base), set(self._pedidos), set(self._completas)
+        for (etiqueta, i), r in b._base.items():
+            if r is not None:
+                b._ids[etiqueta].add(i)
+        return b
 
     # ------------------------------------------------------------- lectura
     def _anotar(self, etiqueta: str, r: Mapping[str, Any]) -> None:
         r = _limpio(r)
         if r.get("vault_id") != self.vault_id:
             raise ValueError(f"AISLAMIENTO_BOVEDA: el almacén devolvió un registro de otra bóveda: {r.get('id')}")
-        if self._base.setdefault((etiqueta, r["id"]), r) is not None:
+        if (etiqueta, r["id"]) not in self._base:
+            self._base[(etiqueta, r["id"])] = r
             self._ids[etiqueta].add(r["id"])
+            self._indexar(etiqueta, r["id"], None, r)
+
+    def _indexar(self, etiqueta: str, ident: str, antes: Registro | None, r: Registro) -> None:
+        for campo, indice in self._indices[etiqueta].items():
+            if antes is not None and antes.get(campo) == r.get(campo):
+                continue
+            for v in _valores(antes or {}, campo):
+                indice[v].discard(ident)
+            for v in _valores(r, campo):
+                indice[v].add(ident)
 
     def precargar(self, etiqueta: str, ids: Iterable[str]) -> None:
         faltan = sorted({i for i in ids if (etiqueta, i) not in self._base})
@@ -126,7 +153,7 @@ class Borrador:
         return self._base[(etiqueta, ident)]
 
     def buscar(self, etiqueta: str, campo: str, valores: Iterable[str]) -> list[Registro]:
-        es_lista = BUSQUEDAS[etiqueta][campo]
+        BUSQUEDAS[etiqueta][campo]                           # KeyError si no se puede buscar por él
         buscados = sorted(set(valores))
         if not buscados:
             return []
@@ -135,22 +162,26 @@ class Borrador:
             for r in self._lectura.buscar(etiqueta, campo, nuevos):
                 self._anotar(etiqueta, r)
             self._pedidos.update((etiqueta, campo, v) for v in nuevos)
-        conjunto = set(buscados)
-        res = []
-        for i in sorted(self._ids[etiqueta]):
-            r = self.nodo(etiqueta, i)
-            v = r.get(campo)                                           # type: ignore[union-attr]
-            if (set(v or []) & conjunto) if es_lista else (v in conjunto):
-                res.append(r)
-        return res                                                     # type: ignore[return-value]
+        indice = self._indices[etiqueta].get(campo)
+        if indice is None:
+            indice = self._indices[etiqueta][campo] = defaultdict(set)
+            for i in self._ids[etiqueta]:
+                for v in _valores(self.nodo(etiqueta, i), campo):      # type: ignore[arg-type]
+                    indice[v].add(i)
+        hallados = set().union(*(indice[v] for v in buscados if v in indice))
+        return [self.nodo(etiqueta, i) for i in sorted(hallados)]      # type: ignore[misc]
 
     # ------------------------------------------------------------- cambios
     def crear(self, etiqueta: str, ident: str, **props: Any) -> Registro:
+        if etiqueta in SIN_MIRAR:
+            self._base.setdefault((etiqueta, ident), None)
         if self.nodo(etiqueta, ident) is not None:
             raise ValueError(f"{etiqueta} {ident} ya existe")
         r = _limpio({"id": ident, "vault_id": self.vault_id, **props})
         self._actual[(etiqueta, ident)] = r
         self._ids[etiqueta].add(ident)
+        self._indexar(etiqueta, ident, None, r)
+        self.diario.append((etiqueta, ident, None))
         return r
 
     def cambiar(self, etiqueta: str, ident: str, **props: Any) -> Registro:
@@ -163,6 +194,8 @@ class Borrador:
         if etiqueta in SOLO_SE_ANADEN:
             raise ValueError(f"{etiqueta} solo se añade: el historial no se modifica")
         self._actual[(etiqueta, ident)] = nuevo
+        self._indexar(etiqueta, ident, previo, nuevo)
+        self.diario.append((etiqueta, ident, previo))
         return nuevo
 
     def listar(self, etiqueta: str) -> list[Registro]:
@@ -175,6 +208,9 @@ class Borrador:
     # ------------------------------------------------------------- resultado
     def unicidad_violada(self) -> str | None:
         """Id de un registro cambiado cuya clave única ya tiene otro, si lo hay."""
+        for etiqueta, unicas in UNICAS.items():              # de una vez, y no una consulta por registro
+            for campos in unicas:
+                self.buscar(etiqueta, campos[0], {r[campos[0]] for (e, _), r in self._actual.items() if e == etiqueta and campos[0] in r})
         for (etiqueta, ident), r in list(self._actual.items()):
             for campos in UNICAS.get(etiqueta, ()):
                 if all(c in r for c in campos) and any(

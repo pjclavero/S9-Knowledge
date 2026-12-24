@@ -73,6 +73,7 @@ from .identidad import (
 from .ocultacion import en_otras_versiones, expreso, heredado, nombra, restringe
 from .quien import QuienOrdena, avisar_de_lo_que_no_ve, quien_ordena
 from .recalculo import Recalculo, impedimento, tapados
+from .repaso import precargar_documentos
 from .resolucion import ANULADA, RETIRADA, id_elemento, referidos_de
 from .revelaciones import Efecto, aplicar, registro_de_revocacion, revelacion_de_propuesta, revocar_concesion
 
@@ -117,6 +118,7 @@ def aplicar_correccion(cx: Contexto, c: Correction) -> Efecto:
         raise NoAplicable(C.AISLAMIENTO_BOVEDA, "la corrección es de otra bóveda", c.correction_id)
     if cx.b.nodo(M.CORRECCION, c.correction_id) is not None:
         return Efecto()
+    _leer_de_una_vez(cx, c)
     try:
         try:
             efecto = _OPERACIONES[c.op](cx, c) or Efecto()
@@ -135,6 +137,20 @@ def aplicar_correccion(cx: Contexto, c: Correction) -> Efecto:
                aplicada_en=cx.instante, decisiones_sustituidas=sorted(cx.sustituidas) or None,
                sin_lectores=True if cx.lectores is None else None, cambios=json.dumps(_huella_de(plan), sort_keys=True, ensure_ascii=False))
     return efecto
+
+
+def _leer_de_una_vez(cx: Contexto, c: Correction) -> None:
+    """Cerrar un documento, o deshacerlo, toca casi todo lo suyo."""
+    documentos = [i for i in c.target_ids if c.op == CorrectionOp.cambiar_visibilidad and prefijo_de(i) == "doc"]
+    if c.op == CorrectionOp.deshacer and (previa := cx.b.nodo(M.CORRECCION, c.undo_of)) is not None:
+        ids: dict[str, set[str]] = {}
+        registrado = json.loads(previa["cambios"])
+        for etiqueta, i, *_ in [*registrado["cambios"], *registrado["altas"]]:
+            ids.setdefault(etiqueta, set()).add(i)
+        for etiqueta, suyos in ids.items():
+            cx.b.precargar(etiqueta, suyos)
+        documentos = sorted(ids.get(M.DOCUMENTO, ()))
+    precargar_documentos(cx.b, documentos)
 
 
 def _huella_de(p: Plan) -> dict[str, Any]:

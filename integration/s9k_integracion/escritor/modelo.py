@@ -50,6 +50,11 @@ ETIQUETAS: tuple[str, ...] = (
     CONCESION, REVOCACION, CORRECCION, BLOQUEO_FUSION, CLAVE_HISTORICA, AVISO, MIGRACION,
     RECIBO, LOTE, TEXTO)
 
+#: Contabilidad del documento para no recorrerlo entero con cada lote (`repaso`): cambiarla no cambia lo que ve nadie.
+DE_REPASO = ("confirmados", "repasado", "por_repasar", "con_oculto")
+#: Su id lleva la revisión que los crea: no pueden existir ya, y si existieran la unicidad del almacén revertiría la orden.
+SIN_MIRAR = frozenset({CLASIFICACION, PARTICIPACION})
+
 #: Registros que solo se añaden: el borrador rechaza cualquier cambio posterior.
 SOLO_SE_ANADEN = frozenset({CLASIFICACION, CONCESION, REVOCACION, MIGRACION, RECIBO, LOTE, TEXTO})
 
@@ -88,8 +93,8 @@ BUSQUEDAS: dict[str, dict[str, bool]] = {
     SESION: {"ambito_id": False},
     GRUPO: {"ambito_id": False},
     MEMBRESIA: {"grupo_id": False, "ambito_id": False},
-    FRAGMENTO: {"document_id": False},
-    EVIDENCIA: {"clave_cita": False, "document_id": False},
+    FRAGMENTO: {"document_id": False, "texto_huella": False},
+    EVIDENCIA: {"clave_cita": False, "document_id": False, "cita_huella": False},
     LOTE: {"documentos": True},
     NOMBRE: {"titular_id": False, "elemento_clave": False, "evidencias": True},
     DESCRIPCION: {"titular_id": False, "elemento_clave": False},

@@ -28,7 +28,7 @@ from s9k_contrato.publicacion import (
 )
 from s9k_contrato.web import ContextoLector
 
-from . import alcance, catalogo, fuentes, modelo as M, reclasificacion, resolucion
+from . import alcance, catalogo, fuentes, modelo as M, reclasificacion, repaso, resolucion
 from .alcance import CLAVE_DUPLICADA
 from .contexto import Contexto, NoAplicable, ambito_ref
 from .correcciones import ReciboCorreccion
@@ -268,6 +268,7 @@ class EscritorCanonico:
                 return inf
             if inf.huella != huella_simulada:
                 raise NoAplicable(NO_VERIFICADA, "el resultado no es el de la simulación indicada: simula de nuevo")
+            repaso.anotar(cx)
             catalogo.asegurar_boveda(cx)
             _subir_revision(cx)
             cx.b.crear(M.MIGRACION, M.huella("migracion", vault_id, str(cx.revision + 1)), autor=autor, motivo_es=motivo,
@@ -301,6 +302,7 @@ class EscritorCanonico:
                 raise NoAplicable(NO_RECLASIFICABLE, "el resultado no es el de la simulación indicada: simula de nuevo")
             if (repetida := cx.b.unicidad_violada()):
                 raise NoAplicable(CLAVE_DUPLICADA, "el resultado duplicaría algo ya publicado: no se escribe nada", repetida)
+            repaso.anotar(cx)
             _subir_revision(cx)
             cx.b.crear(M.MIGRACION, M.huella("reclasificacion", vault_id, str(cx.revision + 1)), clase="ambito", autor=autor,
                        motivo_es=motivo, huella_migracion=inf.huella, documento_id=documento_id, origen_id=inf.origen,
@@ -338,6 +340,7 @@ class EscritorCanonico:
                     "El resultado duplicaría algo publicado después: corrígelo o retíralo antes. No se ha escrito nada."))])
             catalogo.asegurar_boveda(cx)
             r = recibo_final(cx, r)
+            repaso.anotar(cx, lote=lote)
             _subir_revision(cx, puede_solo_anadir=lote)
             b.crear(M.RECIBO, r.receipt_id, objeto_id=objeto, estado_recibo=r.state.value, revision=r.graph_revision,
                     contenido=json.dumps(r.model_dump(mode="json"), sort_keys=True, ensure_ascii=False),

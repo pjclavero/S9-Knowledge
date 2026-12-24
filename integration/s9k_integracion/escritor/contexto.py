@@ -111,6 +111,8 @@ class Contexto:
         self.quienes: dict[int | None, Any] = {}             # `quien_ordena`, por la revisión que se le enseñó
         #: Lo que no se restaura al deshacer porque otra orden, que quien deshace no ve, lo cambió después.
         self.sin_restaurar: set[tuple[str, str]] = set()
+        #: Documentos que ya ha repasado el lote que se publica (`repaso`).
+        self.repasados: set[str] = set()
         #: Lo que dice lo mismo que deja escrito esta orden y se ha quedado aparte porque quien la da no lo ve.
         self.sin_unir: set[tuple[str, str]] = set()
 

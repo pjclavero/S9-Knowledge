@@ -149,7 +149,8 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
         if (repetida := cx.b.unicidad_violada()) is not None:
             raise NoAplicable(CLAVE_DUPLICADA, "el resultado duplicaría algo publicado después", repetida)
         plan = cx.b.plan()
-        escritos = [(e, r["id"]) for e, rs in plan.crear.items() for r in rs] + [(e, i) for e, fs in plan.cambiar.items() for i, _ in fs]
+        escritos = [(e, r["id"]) for e, rs in plan.crear.items() for r in rs] + [
+            (e, i) for e, fs in plan.cambiar.items() for i, props in fs if set(props) - set(M.DE_REPASO)]
     except NoAplicable as e:
         motivo = e
         if c.op != CorrectionOp.deshacer:                    # de lo que nombraba
