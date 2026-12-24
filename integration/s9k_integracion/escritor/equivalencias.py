@@ -141,12 +141,17 @@ def apartada_que_manda(cx: Contexto, r: Registro, ingesta: list[str]) -> Registr
     return min(suyas, key=lambda x: x[:2])[2] if suyas else None
 
 
+def _retiradas(cx: Contexto, desde: int = -1) -> set[str]:
+    """Lo que nombran las órdenes de retirar que siguen valiendo, dadas después de esa revisión."""
+    return {i for c in cx.b.listar(M.CORRECCION) if c["op"] == "retractar" and c["estado"] == "vigente" and c["revision"] > desde
+            for i in c["objetivos"]}
+
+
 def cerradas_mientras(cx: Contexto, cambios: Iterable[tuple[str, str, dict]], desde: int) -> list[tuple[str, Registro]]:
     """Al deshacer una fusión: las equivalencias que vuelven y aquella con la que fueron una, si alguien la cerró o la retiró entretanto.
     Lo decidió sobre las dos, así que vale para las dos."""
     b, res = cx.b, []
-    retiradas = {i for c in b.listar(M.CORRECCION) if c["op"] == "retractar" and c["estado"] == "vigente" and c["revision"] > desde
-                 for i in c["objetivos"]}
+    retiradas = _retiradas(cx, desde)
     for etiqueta, ident, props in cambios:
         una = b.nodo(M.EQUIVALENCIA, props["absorbida_en"][1]) if etiqueta == M.EQUIVALENCIA and "absorbida_en" in props else None
         if una is not None and (una["id"] in retiradas or (una.get("copia_revision") or 0) > desde or any(
@@ -221,7 +226,8 @@ def tras_deshacer(cx: Contexto, previa: Registro, pedidas: list[str], por: str) 
             raise NoAplicable("CORRECCION_NO_APLICABLE", "no es una de las que siguen cerradas o retiradas por esa orden", i)
         if not copias[i].get("clave_par"):
             raise NoAplicable("CORRECCION_NO_APLICABLE", "hoy es parte de otra por una fusión: deshazla antes", i)
-        if any(_decidida(o) for x in copias[i]["copia_de"] if (o := b.nodo(M.EQUIVALENCIA, x)) is not None):
+        if any(_decidida(cx, o) for x in copias[i]["copia_de"]
+               if (o := b.nodo(M.EQUIVALENCIA, x)) is not None):
             continue                                         # la cierra, además, otra decisión
         r = b.cambiar(M.EQUIVALENCIA, i, **json.loads(copias[i]["antes_de_copiar"]))
         if libre(r):
@@ -235,8 +241,9 @@ def tras_deshacer(cx: Contexto, previa: Registro, pedidas: list[str], por: str) 
                   ya_no_estan=sorted(i for i in suyas if _vacia(b.nodo(M.EQUIVALENCIA, i)) and quien.ve(M.EQUIVALENCIA, i)))      # type: ignore[arg-type]
 
 
-def _decidida(r: Registro) -> bool:
-    return _retirada_por_alguien(r) or not libre(r)
+def _decidida(cx: Contexto, r: Registro) -> bool:
+    """¿Sigue alguien cerrándola o retirándola? Si se quedó vacía, en su estado ya no se nota."""
+    return _retirada_por_alguien(r) or not libre(r) or (_vacia(r) and r["id"] in _retiradas(cx))
 
 
 def llevar_apoyos(cx: Contexto, ident: str, aportes: list[str]) -> None:

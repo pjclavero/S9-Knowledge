@@ -259,6 +259,27 @@ def test_no_se_recupera_la_copia_de_lo_que_otra_orden_sigue_cerrando(esc):  # no
         assert len(lo_que_ve(esc, bruno)) == (0 if siguen else 2)
 
 
+@pytest.mark.parametrize("primero", ["cambiar_visibilidad", "retractar"])
+def test_recuperar_copias_de_una_que_se_quedo_vacia_espera_a_las_dos_ordenes(esc, primero):  # noqa: F811
+    """Cerrada y después retirada, sus apoyos se van a dos parejas: en ella ya no se nota que siga retirada."""
+    bruno = tres(esc)
+    l = Lote("fede", ambito=P1, nivel="partida", doc="fede")
+    fede = l.entidad("Fede", l.frase("Fede calla"))
+    publicar(esc, l)
+    corregir(esc, "fusionar", [EVA, fede], {"superviviente": DORA, "revela_identidad": True})
+    dice(esc, "uno", "Eva", "Gil")
+    dice(esc, "dos", "Fede", "Gil")
+    junta, = nodos(esc, M.EQUIVALENCIA)
+    for op, payload in (("cambiar_visibilidad", {"nivel": "secreto"}), ("retractar", {})):
+        corregir(esc, op, [junta["id"]], payload)
+    corregir(esc, "deshacer", [EVA], undo_of=derive_id("cor", V, "fusionar", "1"), n="fusion")
+    copias = sorted(q["id"] for q in nodos(esc, M.EQUIVALENCIA, estado="retractada"))
+    assert len(copias) == 2 and nodo(esc, M.EQUIVALENCIA, junta["id"])["estado"] == "anulada"
+    for op in sorted(("cambiar_visibilidad", "retractar"), key=lambda x: x != primero):
+        r = corregir(esc, "deshacer", [junta["id"]], {"copias": copias}, undo_of=derive_id("cor", V, op, "1"), n=op)
+        assert (r.copias_cerradas, len(lo_que_ve(esc, bruno))) == ((copias, 0) if op == primero else ([], 2))
+
+
 def test_del_aviso_de_una_copia_no_se_entera_quien_no_la_ve(esc):  # noqa: F811
     _, _, copia = cerrada_siendo_una(esc, ("retractar", {}))
     lectores = quien_dirige_sin_secretos(esc)
@@ -392,8 +413,10 @@ def calculados(esc, correccion):  # noqa: F811
     (RAIZ, "general", "referencia", "campana", (Permiso.ver_referencia,), "referencia"),
     (RAIZ, "general", "referencia", "partida", (Permiso.dirigir, Permiso.ver_referencia), "referencia"),
     (RAIZ, "referencia", "denegado", "campana", (Permiso.dirigir, Permiso.ver_referencia), None)])     # la pieza sigue en «campana»
-def test_cambiar_un_documento_no_delata_el_apoyo_que_no_ve(ambito, suyo, pone, oculto, permisos, queda):
-    """La misma orden sobre su documento; solo cambia de quién habla el otro, que no ve."""
+@pytest.mark.parametrize("nombrada", [False, True])
+def test_cambiar_un_documento_no_delata_el_apoyo_que_no_ve(ambito, suyo, pone, oculto, permisos, queda, nombrada):
+    """La misma orden sobre su documento; solo cambia de quién habla el otro, que no ve. `nombrada`: antes de deshacerla, alguien decide el
+    nivel de la pieza."""
     dichos = []
     for de_ella in (True, False):
         w = _escritor_en_memoria()
@@ -417,12 +440,20 @@ def test_cambiar_un_documento_no_delata_el_apoyo_que_no_ve(ambito, suyo, pone, o
         ensayos = [w.alcance_de(da, lectores=lectores)]
         assert w.apply_correction(da, lectores=lectores).state == "publicado"
         assert (nodo(w, M.EQUIVALENCIA, igual)["nivel"] == oculto) == de_ella
+        decidido = "general" if ambito is RAIZ else "partida"
+        if nombrada:
+            corregir(w, "cambiar_visibilidad", [igual], {"nivel": decidido}, n="nombrada")
         ensayos += [w.alcance_de_deshacer(V, da.correction_id, lectores=lectores), w.alcance_de(quita, lectores=lectores)]
         assert w.apply_correction(quita, lectores=lectores).state == "publicado"
-        for c in (da, quita):
+        assert all(a.codigo is None and oculto not in a.niveles for a in ensayos)
+        if nombrada:                                         # lo decidido sigue; y si también se deshace, vuelve el de sus apoyos
+            assert nodo(w, M.EQUIVALENCIA, igual)["nivel"] == decidido
+            corregir(w, "deshacer", [igual], undo_of=derive_id("cor", V, "cambiar_visibilidad", "nombrada"), n="nombrada")
+            assert nodo(w, M.EQUIVALENCIA, igual)["nivel"] == (oculto if de_ella and pone == "denegado" else suyo)
+        for c in () if nombrada else (da, quita):
             suyas = [] if de_ella and pone == "denegado" else [f"{M.EQUIVALENCIA} {igual}"]
             assert calculados(w, c.correction_id) == (suyas, suyas)
-        for a, vistos in zip(ensayos, ((suyo, queda), (queda, suyo), (queda, suyo))):
+        for a, vistos in () if nombrada else zip(ensayos, ((suyo, queda), (queda, suyo), (queda, suyo))):
             suya, = (e for e in a.elementos if e.id == igual)
             assert (suya.nivel_visto_antes, suya.nivel_visto_despues) == vistos and set(suya.niveles) == {*vistos} - {None}
         dichos.append([[(e.etiqueta, e.id, e.ambitos, e.niveles, e.cambio, e.nivel_visto_antes, e.nivel_visto_despues) for e in a.elementos]
