@@ -53,8 +53,11 @@ def volcar(obj: Any) -> str:
 
 def que_cierran(nivel: NivelVisibilidad, de_fusion: Iterable[NivelVisibilidad]) -> list[NivelVisibilidad]:
     """De los niveles de las entidades absorbidas, los que cierran más una pieza de ese nivel. La nota de una persona ya solo la ve
-    ella, que está en la partida: que la entidad fuera de la partida no la cierra, y los dos niveles no se pueden comparar."""
-    return [n for n in de_fusion if nivel != N.usuario or n not in (N.general, N.campana, N.partida)]
+    ella, que está en la partida: que la entidad fuera de la partida no la cierra, y los dos niveles no se pueden comparar. Al revés
+    tampoco: que una entidad se publicara antes por la nota de una persona no cierra lo que las demás fuentes dicen de ella."""
+    if nivel == N.usuario:
+        return [n for n in de_fusion if n not in (N.general, N.campana, N.partida)]
+    return [n for n in de_fusion if n != N.usuario]
 
 
 def clave_elemento(e: ElementoRef) -> str:

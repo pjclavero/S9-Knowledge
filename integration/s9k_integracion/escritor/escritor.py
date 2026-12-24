@@ -142,7 +142,8 @@ class EscritorCanonico:
 
     def apply_revelation(self, revelacion: Revelacion) -> PublicationReceipt:
         def planificar(cx: Contexto) -> PublicationReceipt:
-            return self._recibo_efecto(cx, revelacion.revelacion_id, aplicar(cx, revelacion))
+            efecto = aplicar(cx, revelacion)
+            return self._recibo_efecto(cx, efecto.guardada or revelacion.revelacion_id, efecto)
         return self._orden(revelacion.vault_id, revelacion.revelacion_id, planificar)
 
     # ------------------------------------------------------------- catálogo
