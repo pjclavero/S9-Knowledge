@@ -323,31 +323,88 @@ _ADJ_CUANTITATIVOS = frozenset({"medio", "media", "medios", "medias", "doble", "
                                 "cuarto", "cuartos", "tercio", "tercios", "mil", "miles", "millón", "millones",
                                 "cien", "ciento", "cientos", "centenar", "centenares", "docena", "docenas",
                                 "decena", "decenas", "par", "pares", "veintena", "veintenas"})
-#: V4: palabras que, justo antes del número (y fuera del valor), lo dejan en duda: disyunción, rango, preposición
-#: de rango o de parte, o un modificador que no es un comparador reconocido («casi 12», «de 10 a 12», «10 o 12»).
-_PREVIOS_DUDOSOS = frozenset({"o", "u", "y", "e", "ni", "a", "al", "hasta", "entre", "de", "del", "desde",
-                              "casi", "apenas", "solo", "sólo", "solamente", "sobre", "como", "tan", "cerca",
-                              "prácticamente", "escasos", "escasas", "algo", "poco", "otros", "otras"})
+#: Quinta revisión: lo que rodea a una cifra y la deja en duda. Números escritos con palabras y multiplicadores
+#: («12 mil», «dos mil 300»), fracciones («12 y medio»), uniones de rango o disyunción («10 o 12», «de 10 a 12»,
+#: «entre 10 y 12», «10 hasta 12»). «De», «a» e «y» solos no bastan («una flota de 12 naves», «a 12 leguas»,
+#: «300 infantes y 40 jinetes»): hace falta un número al otro lado.
+_MULTIPLICADORES = frozenset({"mil", "miles", "millón", "millones", "millar", "millares", "cien", "ciento", "cientos",
+                              "centenar", "centenares", "docena", "docenas", "decena", "decenas", "veintena",
+                              "veintenas", "par", "pares"})
+_PALABRAS_NUMERO = _MULTIPLICADORES | frozenset({
+    "cero", "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve", "diez", "once", "doce", "trece",
+    "catorce", "quince", "dieciséis", "diecisiete", "dieciocho", "diecinueve", "veinte", "veintiuno", "veintidós",
+    "veintitrés", "veinticuatro", "veinticinco", "veintiséis", "veintisiete", "veintiocho", "veintinueve", "treinta",
+    "cuarenta", "cincuenta", "sesenta", "setenta", "ochenta", "noventa", "doscientos", "doscientas", "trescientos",
+    "trescientas", "cuatrocientos", "cuatrocientas", "quinientos", "quinientas", "seiscientos", "seiscientas",
+    "setecientos", "setecientas", "ochocientos", "ochocientas", "novecientos", "novecientas"})
+_FRACCIONES = frozenset({"medio", "media", "medios", "medias", "cuarto", "cuartos", "tercio", "tercios"})
+_UNIONES = frozenset({"o", "u", "y", "e", "a", "hasta", "ni"})
+#: Aproximaciones sin comparador del contrato («casi 12», «como 12 naves»): publicar 12 sería precisión inventada.
+_APROXIMACIONES = frozenset({"casi", "prácticamente", "como"})
+#: «a las 12», «hasta las 12»: hora del día, no cantidad.
+_ANTES_DE_HORA = frozenset({"a", "hasta", "desde", "hacia", "sobre"})
+_JUNTO_ANTES = re.compile(r"\d\s*[-–]\s*$|\d[.,/]$")
+_JUNTO_DESPUES = re.compile(r"^\s*[-–/]\s*\d|^[.,]\d|^\s*[½¼¾⅓⅔⅛]")
+_PALABRAS_ANTES = re.compile(r"(?:\w+\s+){0,2}$")
+_PALABRAS_DESPUES = re.compile(r"^\s+(\w+)(?:\s+(\w+))?(?:\s+(\w+))?")
 
 
-def _previo_dudoso(cita: str, original: str) -> bool:
-    """V4: mira lo ANTERIOR al valor en la cita. En duda si el valor no aparece una sola vez, si hay otra cifra en las
-    tres palabras anteriores («1 200», «entre 10 y 12», «10 o 12») o si la palabra anterior es de
-    `_PREVIOS_DUDOSOS`, salvo que lo anterior sea un comparador reconocido («más de 12»)."""
+def _dos_antes(antes: str) -> tuple[str | None, str | None]:
+    """Las dos palabras justo antes (separadas solo por espacios): (penúltima, última)."""
+    w = _PALABRAS_ANTES.search(antes).group(0).split()
+    return (w[-2] if len(w) > 1 else None), (w[-1] if w else None)
+
+
+def _es_numero(w: str | None) -> bool:
+    return bool(w) and (w.isdigit() or w in _PALABRAS_NUMERO)
+
+
+def _aparicion_dudosa(cita: str, ini: int, fin: int) -> bool:
+    """Quinta revisión: la cifra cita[ini:fin] está en duda por lo que la rodea (solo palabras separadas por
+    espacios; una coma o un punto cortan: «en 1204, 12 naves» no duda)."""
+    antes, despues = cita[:ini].casefold(), cita[fin:].casefold()
+    if _JUNTO_ANTES.search(antes) or _JUNTO_DESPUES.search(despues):
+        return True
+    for r, _ in _COMPARADOR_ANTES:
+        x = r.search(antes)
+        if x:
+            antes = antes[:x.start()]               # «más de 12»: lo que cuenta es lo anterior al comparador
+            break
+    else:
+        w2, w1 = _dos_antes(antes)
+        if w1 in _APROXIMACIONES or (w1 in ("la", "las") and w2 in _ANTES_DE_HORA):
+            return True
+    w2, w1 = _dos_antes(antes)
+    if _es_numero(w1) or (w1 in _UNIONES and _es_numero(w2)):
+        return True
+    x = _PALABRAS_DESPUES.search(despues)
+    d1, d2, d3 = x.groups() if x else (None, None, None)
+    if _es_numero(d1) or d1 in _FRACCIONES:
+        return True
+    return d1 in _UNIONES and (_es_numero(d2) or d2 in _FRACCIONES or (d2 in ("la", "las") and _es_numero(d3)))
+
+
+def _previo_dudoso(cita: str, original: str, unidad: str | None = None, lema=None, categoria=None) -> bool:
+    """V4 y quinta revisión: el valor está en duda si alguna de sus apariciones en la cita lo está por lo que
+    la rodea, antes o después (`_aparicion_dudosa`), haya unidad o no. Si el valor aparece varias veces, vale
+    solo si todas son claras y con la misma unidad (con unidad declarada, la unidad sigue a cada una; sin ella,
+    la misma palabra detrás)."""
+    m = _TOKEN_NUM.search(original)
     pos = [i for i in range(len(cita)) if cita.startswith(original, i)
            and not (i > 0 and cita[i - 1].isalnum()) and not cita[i + len(original):i + len(original) + 1].isalnum()]
-    if len(pos) != 1:
+    if m is None or not pos:
         return True
-    previo = cita[:pos[0]].casefold()
-    for r, _ in _COMPARADOR_ANTES:
-        x = r.search(previo)
-        if x:
-            previo = previo[:x.start()]
-            return any(_CUALQUIER_CIFRA.search(w) for w in re.findall(r"\w+", previo)[-3:])
-    palabras = re.findall(r"\w+", previo)
-    if any(_CUALQUIER_CIFRA.search(w) for w in palabras[-3:]):
-        return True
-    return bool(palabras) and palabras[-1] in _PREVIOS_DUDOSOS
+    firmas = set()
+    for p in pos:
+        ini, fin = p + m.start(), p + m.end()
+        if _aparicion_dudosa(cita, ini, fin):
+            return True
+        tras = [w.rstrip(".,;:!?)»”\"'") or w for w in cita[fin:].casefold().split()]
+        if unidad:
+            firmas.add(_unidad_tras(tras, unidad.casefold().split(), lema, categoria) is not None)
+        else:
+            firmas.add(tras[0] if tras else "")
+    return len(pos) > 1 and (len(firmas) > 1 or firmas == {False})
 
 
 def _unidad_tras(palabras: list[str], u: list[str], lema, categoria) -> int | None:
@@ -379,7 +436,7 @@ def cantidad_simple(original: str, unidad: str | None, lema=None, cita: str | No
                                                                          .replace(",", "")):
         return None
     m = nums[0]
-    if cita is not None and _previo_dudoso(cita, original):
+    if cita is not None and _previo_dudoso(cita, original, unidad, lema, categoria):
         return None                                 # V4: ante la duda, texto
     antes, despues = original[:m.start()].casefold().strip(), original[m.end():].casefold().strip()
     if unidad:
@@ -394,12 +451,14 @@ def cantidad_simple(original: str, unidad: str | None, lema=None, cita: str | No
         n = _unidad_tras(pal, u, lema, categoria)
         if n is None and not despues and cita is not None:
             # El valor es el número solo y la unidad está en otro campo: tiene que seguirle en la cita.
+            # Quinta revisión: si aparece varias veces, la unidad sigue a todas (`_previo_dudoso` ya lo exige).
             en_cita = [x for x in _TOKEN_NUM.finditer(cita) if x.group(0) == m.group(0)]
-            if len(en_cita) != 1:
+            if not en_cita:
                 return None
-            tras = [w.rstrip(".,;:!?)»”\"'") or w for w in cita[en_cita[0].end():].casefold().split()]
-            if _unidad_tras(tras, u, lema, categoria) is None:
-                return None
+            for x in en_cita:
+                tras = [w.rstrip(".,;:!?)»”\"'") or w for w in cita[x.end():].casefold().split()]
+                if _unidad_tras(tras, u, lema, categoria) is None:
+                    return None
             return m
         if n is None:
             return None

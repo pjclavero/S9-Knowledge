@@ -843,3 +843,20 @@ lo recuperado). Eso **no** significa que el fragmento se extrajera entero: la in
 Grabaciones del ejecutor: las respuestas cortadas se conservan y se reproducen junto a su reintento (otra petición,
 con más salida): relanzar con todo grabado no hace ninguna llamada y da el mismo resultado. La caché del motor no
 guarda como buena ninguna respuesta cortada o sin filas.
+
+
+## Quinta revisión — cifras y reserva de verificación medida
+
+- **Cifras** (`claims._aparicion_dudosa`, `_previo_dudoso`): un valor numérico queda como texto si lo que rodea a
+  ESA cifra en la cita la cambia, haya unidad o no. Delante: otra cifra o un número en palabras pegado («1 200»,
+  «dos mil 300», «1.200»), o unido por o/u/y/a/hasta/- a un número («10 o 12», «de 10 a 12», «entre 10 y 12»).
+  Detrás: otra cifra, «mil», «millones» y demás multiplicadores, una fracción («y medio», «1/2», «,5») o
+  o/u/y/a/hasta/- seguidos de número. «De», «a» e «y» solos no bastan: «una flota de 12 naves», «a 12 leguas»,
+  «en 1204 mandó 12 naves» y «300 infantes y 40 jinetes» se publican con su número. También quedan como texto la
+  hora del día («a las 12 horas») y las aproximaciones sin comparador del contrato («casi», «prácticamente»,
+  «como»). Un valor repetido en la cita vale si todas sus apariciones son claras y con la misma unidad.
+- **Reserva**: 300 s por fragmento por defecto (motor y `comparar_variantes`). El primer fragmento extraído se
+  verifica nada más extraerlo, en una copia del estado; desde ahí la reserva es `max(reserva, lo medido)` (en segundos y,
+  con `--max-tokens`, en tokens). Sus veredictos quedan guardados y la consolidación final no los vuelve a pedir. Si
+  su verificación no se pudo ejecutar, el fragmento queda pendiente en ese momento. El diagnóstico del motor
+  lleva `sonda_verificacion` (lo medido y la reserva en uso).

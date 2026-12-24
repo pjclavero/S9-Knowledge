@@ -120,7 +120,9 @@ class ConfiguracionMotor:
     #: A7 (revisión independiente): segundos de plazo que se reservan, por fragmento ya extraído, para su
     #: verificación (identidad y soporte). La extracción no empieza un fragmento más si consumiría esa reserva:
     #: mejor menos fragmentos procesados que todos extraídos y ninguno verificado.
-    reserva_verificacion_s: float = 90.0
+    #: Quinta revisión: 300 s por defecto, y desde el primer fragmento extraído se usa el máximo de esta reserva y
+    #: lo que costó de verdad verificarlo (`_Ejecucion.sondear`).
+    reserva_verificacion_s: float = 300.0
     #: N4 (segunda revisión): duración estimada de la próxima extracción antes de observar ninguna en este lote
     #: (el ejecutor de medición pasa la mayor observada en los lotes anteriores del mismo presupuesto).
     extraccion_estimada_s: float = 0.0
@@ -271,6 +273,29 @@ def es_denominacion(texto: str | None, etiqueta: str | None, lemas=()) -> bool:
 
 
 _ID_MENCION = re.compile(r"@(m\d+)\b")
+
+
+def _registrador(ch: SourceChunk, locales: dict, pron: set):
+    """Registro de menciones de un fragmento en `locales` (la misma mención para el mismo tramo)."""
+    def registrar(origen: str, ini: int, fin: int, **kw) -> tuple:
+        clave = (ch.chunk_id, ini, fin)
+        m = locales.get(clave)
+        if m is None:
+            m = MentionCandidate(ch.chunk_id, ini, fin, ch.text[ini:fin], set(), pronominal=(ini, fin) in pron)
+            locales[clave] = m
+        m.origen.add(origen)
+        for k, v in kw.items():
+            if v:
+                setattr(m, k, v)
+        return clave
+    return registrar
+
+
+#: Estado de la ejecución que la sonda de verificación (quinta revisión) usa en copia: lo que la consolidación
+#: modifica. Los veredictos (`memo`, `memo_par`), el registro de llamadas, el uso y los tiempos se comparten.
+_ESTADO_DE_LA_SONDA = ("menciones", "cadenas", "alias", "alias_excluidos", "borradores", "frases", "palabras",
+                       "procesados", "pendientes", "fallidos", "issues", "descartes_de", "descartes", "evidencias",
+                       "modelos", "no_verificados", "cadenas_descartadas", "diag")
 
 
 def sustituir_ids(ex, ids: dict[str, str]):
@@ -601,6 +626,12 @@ class _Ejecucion:
         #: cada petición tiene que caber otra así: el tope no se rebasa verificando.
         self.mayor_verificacion = 0.0
         self.extraidos = 0                         # fragmentos ya extraídos (reserva de verificación del reintento)
+        #: Quinta revisión: reserva de verificación por fragmento en uso (segundos y tokens). Empieza en la de la
+        #: configuración y, verificado el primer fragmento extraído, pasa al máximo de esa y lo medido (`sondear`).
+        self.reserva_s = motor.config.reserva_verificacion_s
+        self.reserva_tok = motor.config.reserva_verificacion_tokens
+        self.sondeado = False
+        self.issues_de_verificacion: set[str] = set()   # incidencias nacidas en `verificar` (la sonda las conserva)
         #: Tiempos de pared por etapa (s), para la medición: no forman parte del lote.
         self.tiempos: Counter = Counter()
         self.palabras: dict[str, list] = {}
@@ -700,7 +731,7 @@ class _Ejecucion:
             # N4 (segunda revisión): antes de extraer un fragmento más, tiene que caber su extracción (la mayor
             # observada) y la verificación estimada de todo lo extraído, ESE incluido. Si no, se para de extraer
             # y se verifica lo ya extraído dentro del mismo tope.
-            reserva = (len(estados) + 1) * self.m.config.reserva_verificacion_s + mayor_extraccion
+            reserva = (len(estados) + 1) * self.reserva_s + mayor_extraccion
             if self.sin_plazo(ch, reserva=reserva):
                 continue
             self.extraidos = len(estados)
@@ -719,6 +750,11 @@ class _Ejecucion:
                                             k_e - self.tokens() - (self.reg.reintentos_tok - rk_e))
             if est is not None:
                 estados[ch.chunk_id] = est
+                if not self.sondeado and len(self.orden) > 1 and self.verificador() is not None:
+                    # Quinta revisión: el primer fragmento extraído se verifica ya, para medir la reserva.
+                    self.sondeado = True
+                    if not self.sondear(ch, est):
+                        del estados[ch.chunk_id]
         self.tiempos["extraccion_s"] += time.monotonic() - t
         if self.restante() > self.m.config.margen_plazo_s:
             # A7: la extracción paró para dejar la reserva de verificación; lo ya extraído sigue (anclaje y
@@ -772,8 +808,52 @@ class _Ejecucion:
         """M6: otro intento de extracción (hasta el doble de salida) cabe si deja el margen y la reserva de
         verificación de TODO lo extraído, este fragmento incluido (V1, cuarta revisión): un fragmento cortado no
         puede costar la verificación de los demás. Con `--max-tokens`, la misma reserva en tokens."""
-        reserva = (self.extraidos + 1) * self.m.config.reserva_verificacion_s
+        reserva = (self.extraidos + 1) * self.reserva_s
         return self.restante() > self.m.config.margen_plazo_s + 2 * segundos + reserva and self.caben_tokens(2)
+
+    def verificador(self):
+        return self.ctx.providers.verification if self.ctx.settings.verification_enabled else None
+
+    def sondear(self, ch: SourceChunk, est: dict) -> bool:
+        """Quinta revisión (reserva medida): el primer fragmento extraído se ancla y se verifica en una COPIA del
+        estado, nada más extraerlo. Lo que cuesta (reloj y tokens del presupuesto) fija desde ahí la reserva por
+        fragmento: `max(reserva configurada, lo medido)`. Los veredictos quedan en `memo`/`memo_par` (compartidos)
+        y la consolidación final no los vuelve a pedir; la copia se descarta, salvo las incidencias que nacieron
+        en la verificación. Si la verificación del fragmento no se pudo ejecutar, queda PENDIENTE ya (False): es
+        lo que haría la consolidación final, sin volver a pedirla."""
+        sonda = copy.copy(self)
+        for k in _ESTADO_DE_LA_SONDA:
+            setattr(sonda, k, copy.deepcopy(getattr(self, k)))
+        sonda.issues_de_verificacion = set()
+        # El lote de la sonda (que se descarta) es un lote parcial válido: lo aún no extraído figura pendiente.
+        vistos = {ch.chunk_id, *sonda.pendientes, *sonda.fallidos}
+        sonda.pendientes += [c.chunk_id for c in self.orden if c.chunk_id not in vistos]
+        est2 = copy.deepcopy({k: v for k, v in est.items() if k != "registrar"}, {id(c): c for c in self.chunks})
+        est2["registrar"] = _registrador(ch, est2["locales"], est2["pron"])
+        t, k = self.reloj(), self.tokens()
+        sonda.fragmento_r(ch, est2)
+        sonda.consolidar()
+        medido, medido_tok = self.reloj() - t, k - self.tokens()
+        for iid in sonda.issues_de_verificacion:
+            if iid not in self.issues:
+                self.issues[iid] = sonda.issues[iid]
+                self.issues_de_verificacion.add(iid)
+        for clave in ("llamadas", "respuestas_reutilizadas"):
+            self.diag[clave] = Counter(sonda.diag[clave])
+        self.mayor_verificacion = max(self.mayor_verificacion, sonda.mayor_verificacion)
+        self.mayor_verificacion_tok = max(self.mayor_verificacion_tok, sonda.mayor_verificacion_tok)
+        self.modelo_ver = sonda.modelo_ver or self.modelo_ver
+        self.reserva_s = max(self.m.config.reserva_verificacion_s, medido)
+        if self.tokens_restantes is not None:
+            self.reserva_tok = max(self.m.config.reserva_verificacion_tokens, int(medido_tok))
+        self.diag["sonda_verificacion"] = {"fragmento": ch.chunk_id, "segundos": round(medido, 2),
+                                           "tokens": medido_tok if self.tokens_restantes is not None else None,
+                                           "reserva_s": round(self.reserva_s, 2), "reserva_tokens": self.reserva_tok}
+        if ch.chunk_id in sonda.no_verificados:
+            self.incidencia("verificacion_no_ejecutada", Severidad.error, ch, retryable=True)
+            self.pendientes.append(ch.chunk_id)
+            return False
+        return True
 
     def tokens(self) -> float:
         return self.tokens_restantes() if self.tokens_restantes is not None else float("inf")
@@ -784,7 +864,7 @@ class _Ejecucion:
         if self.tokens_restantes is None:
             return True
         necesarios = extracciones * self.mayor_extraccion_tok \
-            + (self.extraidos + 1) * self.m.config.reserva_verificacion_tokens
+            + (self.extraidos + 1) * self.reserva_tok
         return self.tokens() > necesarios
 
     def pasada(self, etapa: str, ch: SourceChunk, contexto: str | None):
@@ -869,18 +949,7 @@ class _Ejecucion:
 
         locales: dict[tuple, MentionCandidate] = {m.clave: m for m in st.menciones}
         pron = {(m.inicio, m.fin) for m in st.menciones if m.pronominal}
-
-        def registrar(origen: str, ini: int, fin: int, **kw) -> tuple:
-            clave = (ch.chunk_id, ini, fin)
-            m = locales.get(clave)
-            if m is None:
-                m = MentionCandidate(ch.chunk_id, ini, fin, ch.text[ini:fin], set(), pronominal=(ini, fin) in pron)
-                locales[clave] = m
-            m.origen.add(origen)
-            for k, v in kw.items():
-                if v:
-                    setattr(m, k, v)
-            return clave
+        registrar = _registrador(ch, locales, pron)
 
         # Ronda 6d (decisión del organizador, orden §5): una sola llamada de extracción (ER) con
         # entidades, alias y hechos; la modalidad de dos pasadas (E+R) se retiró.
@@ -931,7 +1000,7 @@ class _Ejecucion:
             lista = self.cadenas.setdefault(cadena, [])
             lista += [k for k in claves if k not in lista]
         return dict(st=st, locales=locales, registrar=registrar, alias=alias_ch, descartes=descartes_e,
-                    hechos=hechos)
+                    hechos=hechos, pron=pron)
 
     def elemento_e(self, ch: SourceChunk, ex, asig_e, registrar, alias_ch, descartes_e: Counter, st) -> None:
         """Una entidad o un alias de la llamada de extracción (aislado: si falla, solo se pierde él)."""
@@ -1767,6 +1836,13 @@ class _Ejecucion:
         return lexicas + semanticas[:self.MAX_SEMANTICAS]
 
     def verificar(self, elementos, privacidad, identidad=False, chunks_de=None) -> dict[str, str]:
+        antes = set(self.issues)
+        try:
+            return self._verificar(elementos, privacidad, identidad, chunks_de)
+        finally:
+            self.issues_de_verificacion.update(set(self.issues) - antes)
+
+    def _verificar(self, elementos, privacidad, identidad=False, chunks_de=None) -> dict[str, str]:
         """Verificación agrupada con memoria por contenido del elemento.
 
         `chunks_de(id_local) -> fragmentos` dice qué fragmentos dependen de cada
