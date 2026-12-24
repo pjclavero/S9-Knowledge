@@ -37,7 +37,7 @@ from s9k_contrato.comun import subclave_texto  # noqa: E402
 from s9k_web.http import Ajustes, Servicios, crear_aplicacion  # noqa: E402
 from s9k_web.http.nucleo import personajes_de  # noqa: E402
 from s9k_web.http.sesion import COOKIE  # noqa: E402
-from test_http_lectura import con, rutas  # noqa: E402
+from test_http_lectura import con, con_lo_del_sistema, rutas  # noqa: E402
 
 B = "/bovedas/{vault_id}"
 DE_P1 = f"?ambito={P1_}"
@@ -67,6 +67,14 @@ def poblar(w: Puesto) -> None:
         l.afirma(l.entidad("el Gremio", x), "trata_con", l.entidad(otra, x), x, clave=f"red-{i}")
     m.lote(l)
     w.lectura.publicado(V)                                    # sin esperar a que caduque lo ya leído
+    con_lo_del_sistema(w)
+    w.ordenes.proveedores(w.raiz, "alta", {"provider_id": "externo", "kind": "openai_compatible", "local": False, "capabilities": ["generacion"], "model": "modelo-externo",
+                                           "params": {"coste_max_eur": 5, "precio_entrada_eur_mtok": 1, "precio_salida_eur_mtok": 3}},
+                          base_url="https://ia.prueba/v1", motivo="prueba")
+    for estado, codigo in (("enviada", None), ("error", "respuesta_truncada")):
+        w.proveedores.historial.anotar(momento=T.isoformat(timespec="seconds"), quien="worker", vault_id=V, funcion="entidades", tarea="extraer", proveedor_id="propio",
+                                       local=True, modelo="modelo-de-prueba", privacidad="privado", estado=estado, codigo=codigo, tokens_entrada=12345,
+                                       tokens_salida=678, coste_eur=0.0, pared_s=95.0)
     w.fichero("carpeta/documento por procesar.txt")
     w.pasadas()
 
@@ -147,6 +155,12 @@ def lecturas(w: Puesto) -> list[Pagina]:
         Pagina("ver-como", "directora", B + "/ver-como", DE_P1),
         Pagina("mirando-como", "directora", entidad, f"{DE_P1}&como={w['jugador']}&sesion=2"),
         Pagina("con-su-personaje", "jugador", entidad, f"{DE_P1}&personaje={ANA}"),
+        Pagina("procesamiento", "general", B + "/procesamiento"), Pagina("incidencias", "general", B + "/incidencias"),
+        Pagina("registro-ambito", "general", B + "/registro"), Pagina("registro", "raíz", "/administracion/registro"),
+        Pagina("cola", "raíz", "/administracion/cola"), Pagina("consumo", "raíz", "/administracion/uso", "?dias="),
+        Pagina("proveedores", "raíz", "/administracion/proveedores"), Pagina("proveedor-propio", "raíz", "/administracion/proveedores/{proveedor_id}"),
+        Pagina("proveedor-externo", "raíz", "/administracion/proveedores/{proveedor_id}", ids={"proveedor_id": "externo"}),
+        Pagina("conexiones", "raíz", "/administracion/conexiones"), Pagina("conexion", "raíz", "/administracion/conexiones/{conexion}"),
         Pagina("administrar-bovedas", "raíz", "/administracion/bovedas"),
         Pagina("publicar-boveda", "raíz", "/administracion/bovedas/{vault_id}/publica"),
         Pagina("cuentas", "raíz", "/administracion/cuentas"), Pagina("cuenta-ajena", "raíz", "/administracion/cuentas/{persona_id}"),

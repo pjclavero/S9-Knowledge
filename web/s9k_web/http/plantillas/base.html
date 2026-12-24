@@ -17,8 +17,7 @@
     <ul>
       <li><a href="/">Bóvedas</a></li>
       {% if administra %}
-      <li><a href="/administracion/cuentas">Cuentas</a></li>
-      <li><a href="/administracion/bovedas">Administrar bóvedas</a></li>
+      <li><a href="/administracion/cuentas">Administración</a></li>
       {% endif %}
     </ul>
   </nav>
@@ -34,6 +33,19 @@
   <div class="persona"><a href="/entrar">Entrar</a></div>
   {% endif %}
 </header>
+{% if administra and en_administracion %}
+<nav class="de-boveda" aria-label="Administración">
+  <ul>
+    <li><a href="/administracion/cuentas">Cuentas</a></li>
+    <li><a href="/administracion/bovedas">Administrar bóvedas</a></li>
+    <li><a href="/administracion/cola">Procesamiento</a></li>
+    <li><a href="/administracion/proveedores">Proveedores de IA</a></li>
+    <li><a href="/administracion/uso">Consumo</a></li>
+    <li><a href="/administracion/conexiones">Nextcloud</a></li>
+    <li><a href="/administracion/registro">Registro</a></li>
+  </ul>
+</nav>
+{% endif %}
 {% if boveda and boveda.q.advertencia_es %}
 {# `with` y no `set`: lo de aquí no tiene que llegar a la página, que puede usar los mismos nombres. #}
 {% with x = boveda.el_excepcional(), v = boveda.mirado() if boveda.como else None %}
@@ -69,6 +81,10 @@
       <li><a href="{{ boveda.enlace("/correcciones") }}">Correcciones</a></li>
       {% if boveda.gestiona() %}
       <li><a href="{{ boveda.enlace("/personas") }}">Personas</a></li>
+      <li><a href="{{ boveda.enlace("/procesamiento") }}">Procesamiento</a></li>
+      {% endif %}
+      {% if boveda.tiene(ADMINISTRAR) %}
+      <li><a href="{{ boveda.enlace("/registro") }}">Registro</a></li>
       {% endif %}
       {% if boveda.puede_clasificar() %}
       <li><a href="{{ boveda.enlace("/avisos") }}">Avisos</a></li>

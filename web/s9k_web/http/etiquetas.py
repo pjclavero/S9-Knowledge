@@ -49,6 +49,47 @@ def es(valor: StrEnum) -> str:
     return propios[valor.value] if propios is not None else textos.texto(valor)
 
 
+#: Los códigos del registro y de las incidencias son palabras en castellano, sin tildes ni espacios.
+_PALABRAS = {k: v for v in ("contraseña", "bóveda", "ámbito", "sesión", "revelación", "afirmación", "corrección", "aplicación", "evaluación", "clasificación",
+                            "publicación", "conexión", "orígenes", "página", "fusión", "excepción", "límite", "extracción", "validación", "resolución",
+                            "código", "versión", "modificación", "inválido", "inválida", "válido", "válida", "vacío", "vacía", "decisión", "petición", "verificación",
+                            "sección", "tamaño", "máximo", "máxima", "reanudación", "cancelación", "generación", "visión", "dirección", "ningún")
+             for k in ("".join(c for c in unicodedata.normalize("NFKD", v) if not unicodedata.combining(c)),)}
+
+
+def legible(codigo: str) -> str:
+    """Un código del registro o de una incidencia, para leerlo."""
+    t = " ".join(_PALABRAS.get(p, p) for p in codigo.split("_"))
+    return t[:1].upper() + t[1:]
+
+
+def cifra(v: int | None) -> str:
+    """Lo que no se sabe no es cero."""
+    return "sin dato" if v is None else f"{v:,}".replace(",", ".")
+
+
+def euros(v: float | None) -> str:
+    return "sin dato" if v is None else f"{v:.4f}".replace(".", ",") + " €" if 0 < v < 0.01 else f"{v:.2f}".replace(".", ",") + " €"
+
+
+def duracion(v: float | None) -> str:
+    if v is None:
+        return "sin dato"
+    if 0 < v < 1:
+        return "menos de 1 s"
+    h, m, s = int(v) // 3600, int(v) % 3600 // 60, int(v) % 60
+    return f"{h} h {m} min" if h else f"{m} min {s} s" if m else f"{s} s"
+
+
+def estado_de_cola(valor: str) -> str:
+    """El de un documento en la cola llega como texto, y puede no tener trabajo."""
+    return "Sin procesar" if valor == "sin_trabajo" else _TEXTOS[JobState][valor]
+
+
+def etapa(valor: str) -> str:
+    return _TEXTOS[Stage][valor]
+
+
 def quien_decide(valor: str) -> str:
     """`ClaimView.decided_by` es texto."""
     return _TEXTOS[DecidedBy].get(valor, valor)

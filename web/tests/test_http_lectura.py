@@ -20,7 +20,7 @@ from s9k_web.http import etiquetas
 from s9k_web.http.aplicacion import CABECERAS
 
 HTTP = Path(etiquetas.__file__).parent
-NUNCA = {p: derive_id(p, V, "nunca existió") for p in ("ent", "clm", "amb", "doc", "chk", "evd", "cor", "rev", "rvp")}
+NUNCA = {p: derive_id(p, V, "nunca existió") for p in ("ent", "clm", "amb", "doc", "chk", "evd", "cor", "rev", "rvp", "job")}
 NUNCA["aviso"] = "0" * 40                                      # el de un aviso no lleva prefijo: es una huella del escritor
 #: Órdenes y gestión. Se responde lo mismo exista o no lo pedido: 403 a quien no tiene el permiso, 404 a quien lo tiene en otro ámbito.
 DE_ORDEN = ("/clasificar/", "/corregir/", "/revelar/", "/personajes/", "}/ambito", "/fragmentos", "/avisos", "/deshacer", "/personas")
@@ -46,6 +46,9 @@ IDS = {
     "ambito_id": (P1_, P2_, NUNCA["amb"]),
     "revelacion_id": (NUNCA["rev"],) * 3,                      # estas dos solo llegan con un formulario
     "propuesta_id": (NUNCA["rvp"],) * 3,
+    "job_id": (NUNCA["job"],) * 3,
+    "proveedor_id": ("propio", None, "no-existe"),             # los dos, de `con_lo_del_sistema`
+    "conexion": ("nube", None, "no-existe"),
 }
 
 
@@ -54,9 +57,17 @@ def m():
     return Mundo()
 
 
+def con_lo_del_sistema(w):
+    """Un proveedor propio y una conexión, sin activar ni conectar con nada."""
+    w.ordenes.proveedores(w.raiz, "alta", {"provider_id": "propio", "kind": "openai_compatible", "local": True, "capabilities": ["generacion", "verificacion"],
+                                           "model": "modelo-de-prueba"}, base_url="http://localhost:9/v1", motivo="prueba")
+    w.ordenes.origenes(w.raiz, "alta", nombre="nube", url_webdav="https://nube.prueba/dav", usuario="lector", motivo="prueba")
+    return w
+
+
 @pytest.fixture
 def w(tmp_path, m):
-    return Puesto(tmp_path, m)
+    return con_lo_del_sistema(Puesto(tmp_path, m))
 
 
 @pytest.fixture
@@ -177,7 +188,7 @@ def test_buscar_y_selector_de_bovedas(app, w):
 def test_el_procesamiento_solo_lo_ve_quien_veria_el_documento(app, w):
     w.fichero("carta reservada.txt")
     w.pasadas()
-    ve, no_ve = (a_la_vista(dentro(app, n).ver(f"/bovedas/{V}/documentos").texto) for n in ("general", "jugador"))
+    ve, no_ve = (a_la_vista(dentro(app, n).ver(f"/bovedas/{V}/procesamiento").texto) for n in ("general", "jugador"))
     assert "carta reservada.txt" in ve and "Pendiente" in ve and "Total sin conocer todavía" in ve
     assert "carta reservada" not in no_ve
 

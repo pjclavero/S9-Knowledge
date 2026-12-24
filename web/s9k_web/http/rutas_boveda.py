@@ -8,7 +8,7 @@ from starlette.responses import Response
 from s9k_contrato.comun import ElementoRef, TipoElemento as T
 
 from ..consultas import paginar
-from ..errores import NoDisponible, NoEncontrado, OrdenNoAplicable, PeticionInvalida
+from ..errores import NoDisponible, NoEncontrado, PeticionInvalida
 from .etiquetas import letra as inicial, natural
 from .nucleo import LIMITE, Boveda, Web, entero
 
@@ -101,10 +101,4 @@ def registrar(app: FastAPI, web: Web) -> None:
     @app.get(BASE + "/documentos", response_model=None)
     def documentos(request: Request, vault_id: str) -> Response:
         b = Boveda(web, request, vault_id)
-        cola: dict = {"disponible": False, "trabajos": [], "desaparecidos": [], "regresos": []}
-        if b.persona is not None and not b.solo_lectura:
-            try:
-                cola = {"disponible": True, **{x: b.ordenar(x) for x in ("trabajos", "desaparecidos", "regresos")}}
-            except OrdenNoAplicable:                          # este servidor no tiene cola: se dice
-                pass
-        return web.pagina(request, "documentos.html", boveda=b, pagina=b.q.documentos(entero(request, "desde"), LIMITE), **cola)
+        return web.pagina(request, "documentos.html", boveda=b, pagina=b.q.documentos(entero(request, "desde"), LIMITE))

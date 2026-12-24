@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
@@ -52,6 +53,27 @@ AVISOS = {
     "revelacion_anulada": "Revelación anulada. Deja de verse por ella; queda en el historial.",
     "propuesta_aceptada": "Propuesta aceptada: ya está revelado.",
     "propuesta_descartada": "Propuesta descartada. No se ha revelado nada.",
+    "cola_encolado": "Está en la cola. Se procesará cuando le toque.",
+    "cola_ya_en_cola": "Ya estaba en la cola.",
+    "cola_ya_procesado": "Ya se había procesado: no hay nada nuevo que leer en él.",
+    "cola_encolado_en_pausa": "Está en la cola, que está en pausa: esperará a que se quite.",
+    "boveda_encolada": "Lo nuevo y lo cambiado está en la cola. Lo que ya se había procesado no se repite.",
+    "pausada": "En pausa. Lo que estaba en marcha para al acabar el fragmento que está leyendo, y conserva lo hecho.",
+    "ya_pausada": "Ya estaba en pausa.",
+    "sin_pausa": "Pausa quitada.",
+    "no_pausada": "Esa pausa no estaba puesta.",
+    "parada_levantada": "Paradas levantadas: la cola vuelve a trabajar.",
+    "trabajo_reanudado": "Sigue desde donde se quedó: lo que falta está en la cola.",
+    "trabajo_descartado": "No se continuará. Lo que ya se publicó sigue publicado.",
+    "trabajo_cancelado": "Cancelación pedida. Lo que estaba en marcha para al acabar el fragmento que está leyendo.",
+    "documento_conservado": "Lo publicado se conserva, aunque el fichero ya no esté.",
+    "documento_de_baja": "Dado de baja: su fuente deja de verse y de sostener lo publicado. No se ha borrado nada.",
+    "documento_readmitido": "Readmitido.",
+    "baja_mantenida": "Sigue de baja.",
+    "proveedor_cambiado": "Hecho. Vale para lo próximo que se procese.",
+    "proveedor_quitado": "Proveedor quitado, con su credencial y sus permisos.",
+    "conexion_cambiada": "Hecho.",
+    "conexion_quitada": "Conexión quitada, con su credencial. En el servidor no se ha tocado nada.",
     "boveda_no_publicada": "La bóveda ya no es pública. Se ha avisado a quienes dirigen algo en ella.",
 }
 
@@ -113,8 +135,10 @@ class Web:
         # `autoescape` siempre: los textos vienen de documentos. Una variable que falte es un fallo, no un hueco en blanco.
         self.entorno = Environment(loader=FileSystemLoader(AQUI / "plantillas"), autoescape=True, undefined=StrictUndefined,
                                    trim_blocks=True, lstrip_blocks=True, auto_reload=False)
-        self.entorno.filters.update(es=etiquetas.es, tiempo=etiquetas.tiempo, instante=etiquetas.instante, fecha=etiquetas.fecha, quien_decide=etiquetas.quien_decide)
-        self.entorno.globals.update(matices=etiquetas.matices, anonima=etiquetas.anonima, niega=etiquetas.niega, gemelas=etiquetas.gemelas, reservado=etiquetas.reservado,
+        self.entorno.filters.update(es=etiquetas.es, tiempo=etiquetas.tiempo, instante=etiquetas.instante, fecha=etiquetas.fecha, legible=etiquetas.legible, cifra=etiquetas.cifra,
+                                     euros=etiquetas.euros, duracion=etiquetas.duracion, estado_de_cola=etiquetas.estado_de_cola, etapa=etiquetas.etapa,
+                                     quien_decide=etiquetas.quien_decide)
+        self.entorno.globals.update(matices=etiquetas.matices, anonima=etiquetas.anonima, niega=etiquetas.niega, gemelas=etiquetas.gemelas, reservado=etiquetas.reservado, PERIODOS=PERIODOS,
                                     SIN_NOMBRE=textos.SIN_NOMBRE,
                                     NIVELES=etiquetas.NIVELES, subclave=subclave_texto,
                                     PERMISOS=tuple(Permiso), ADMINISTRAR=Permiso.administrar, CONCEDER_DIRIGIR=textos.CONCEDER_DIRIGIR, ayuda_nivel=etiquetas.AYUDA_NIVEL)
@@ -163,14 +187,15 @@ class Web:
 
     # ------------------------------------------------------------- respuestas
     def html(self, plantilla: str, estado: int = 200, **datos: Any) -> HTMLResponse:
-        base = {"nombre": None, "administra": False, "csrf": "", "aviso": None, "boveda": None, "avisos_cuenta": []}
+        base = {"nombre": None, "administra": False, "csrf": "", "aviso": None, "boveda": None, "avisos_cuenta": [], "en_administracion": False}
         return HTMLResponse(self.entorno.get_template(plantilla).render({**base, **datos}), estado)
 
     def pagina(self, request: Request, plantilla: str, estado: int = 200, **datos: Any) -> HTMLResponse:
         persona = self.persona(request)
         propios: dict[str, Any] = {"aviso": AVISOS.get(request.query_params.get("aviso", ""))}
         if persona is not None:
-            propios |= {"nombre": self.s.cuentas.nombre_de(persona), "administra": self.administra(persona), "csrf": token(request.cookies[COOKIE]),
+            propios |= {"nombre": self.s.cuentas.nombre_de(persona), "administra": self.administra(persona),
+                        "en_administracion": request.url.path.startswith("/administracion"), "csrf": token(request.cookies[COOKIE]),
                         "avisos_cuenta": self.s.cuentas.avisos_de_cuenta(persona)}
         return self.html(plantilla, estado, **{**propios, **datos})
 
@@ -203,6 +228,18 @@ def entero(request: Request, nombre: str, omision: int = 0) -> int:
     if not re.fullmatch(r"[0-9]{1,9}", v):
         raise PeticionInvalida
     return int(v)
+
+
+#: Desde cuándo se cuenta, en días; vacío, desde siempre.
+PERIODOS = {"1": "Último día", "7": "Última semana", "30": "Últimos 30 días", "": "Desde siempre"}
+
+
+def periodo(request: Request, omision: str = "30") -> tuple[str, float | None]:
+    """(lo elegido, desde qué instante)."""
+    dias = request.query_params.get("dias", omision)
+    if dias not in PERIODOS:
+        raise PeticionInvalida
+    return dias, time.time() - int(dias) * 86400 if dias else None
 
 
 class Boveda:
@@ -240,6 +277,11 @@ class Boveda:
         la vista que tiene abierta. Ninguna ruta llama a `ServicioOrdenes` por su cuenta."""
         quien = self.exigir_ordenes()
         return getattr(self._web.s.ordenes.en(self.q.seleccion), orden)(quien, self.id, ambito or self.activo, *datos, **mas)
+
+    def de_la_cola(self, orden: str, *datos: Any) -> Any:
+        """Las de la cola de la bóveda entera: no son de ningún ámbito."""
+        quien = self.exigir_ordenes()
+        return getattr(self._web.s.ordenes.en(self.q.seleccion), orden)(quien, *datos)
 
     def accesos(self) -> AdministracionAccesos:
         """Los accesos y personajes, desde la vista que tiene abierta."""

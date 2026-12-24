@@ -8,6 +8,7 @@
 | `S9K_WEB_ORIGENES` | Direcciones públicas, `https://nombre`, separadas por comas. Un formulario que llegue desde otra se rechaza |
 | `S9K_WEB_PROXIES` | Direcciones o redes del proxy, separadas por comas. Solo desde ellas se atiende `X-Forwarded-For`, y solo su último valor |
 | `S9K_CONFIG_WORKER` | La configuración del worker (`s9k_integracion.orden_worker`): de ella salen las bóvedas, la cola y los proveedores |
+| `S9K_WEB_CONEXIONES` | Carpeta de las conexiones con Nextcloud que se dan de alta desde la web. Optativa: sin ella, esa pantalla dice que no está disponible |
 | `S9K_WEB_ESCUCHA`, `S9K_WEB_PUERTO` | Por defecto, `127.0.0.1` y `8700` |
 | `S9K_NEO4J_URL` y las demás de Neo4j | Las del escritor (`s9k_integracion.escritor.conexion`) |
 

@@ -16,6 +16,7 @@ from s9k_integracion.errores import ConfiguracionInvalida
 from s9k_integracion.escritor.conexion import crear_escritor
 from s9k_integracion.lector_bovedas import LectorBovedas
 from s9k_integracion.orden_worker import leer_config
+from s9k_integracion.origenes import AdministracionOrigenes
 
 from ..autenticacion import Autenticacion
 from ..base import Base, BaseNoUtilizable
@@ -41,6 +42,7 @@ def construir(env: Mapping[str, str]) -> tuple[FastAPI, Callable[[], None]]:
         ajustes = Ajustes.de_textos(_exigir(env, "S9K_WEB_ORIGENES"), env.get("S9K_WEB_PROXIES", ""))
     except ValueError as e:
         raise ConfiguracionInvalida(f"S9K_WEB_ORIGENES o S9K_WEB_PROXIES: {e}") from None
+    conexiones = env.get("S9K_WEB_CONEXIONES", "").strip()
     cfg = leer_config(Path(_exigir(env, "S9K_CONFIG_WORKER")))
     escritor = crear_escritor(**cfg.get("escritor_opciones", {}))
     try:
@@ -53,7 +55,9 @@ def construir(env: Mapping[str, str]) -> tuple[FastAPI, Callable[[], None]]:
         proveedores = AdministracionProveedores(cfg["proveedores"]) if cfg.get("proveedores") else None
         app = crear_aplicacion(Servicios(
             cuentas=Autenticacion(base), lectura=lectura, accesos=AdministracionAccesos(base, lectura),
-            ordenes=ServicioOrdenes(lectura, escritor, base, trabajos=Trabajos(cola, lector, escritor), proveedores=proveedores),
+            ordenes=ServicioOrdenes(lectura, escritor, base, proveedores=proveedores,
+                                    trabajos=Trabajos(cola, lector, escritor, proveedores.historial if proveedores is not None else None),
+                                    origenes=AdministracionOrigenes(conexiones) if conexiones else None),
             bovedas_de=directorio.bovedas_de, bovedas=lambda: lector.bovedas()[0], personajes_de=personajes_de(directorio)), ajustes)
     except BaseException:
         escritor.cerrar()

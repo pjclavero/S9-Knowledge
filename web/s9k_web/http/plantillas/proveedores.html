@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Proveedores de IA{% endblock %}
+{% block contenido %}
+<h1>Proveedores de IA</h1>
+{{ m.errores_de(errores) }}
+{% if not disponible %}
+<p>Este servidor no tiene configurados los proveedores de IA.</p>
+{% else %}
+<section>
+<h2>Servicios externos</h2>
+{% if ajustes.solo_local %}
+<p><strong>No permitidos:</strong> ningún texto sale de los servidores propios.</p>
+{{ m.orden("/administracion/proveedores", csrf, "Permitir servicios externos", [("externos", "Permitirlos")], "motivo-externos", {"permitir": "si"}) }}
+<p class="ayuda">Permitirlos no envía nada por sí solo: hace falta además activar uno, elegirlo y autorizar cada bóveda.</p>
+{% else %}
+<p class="advertencia"><strong>Permitidos.</strong> Se puede enviar texto a los que estén activos, elegidos y autorizados para cada bóveda.</p>
+{{ m.orden("/administracion/proveedores", csrf, "Dejar de permitirlos", [("externos", "Que no salga nada")], "motivo-externos", {"permitir": "no"}) }}
+{% endif %}
+</section>
+<section>
+<h2>Los que hay</h2>
+{% if xs %}
+<div class="tabla"><table>
+  <thead><tr><th scope="col">Proveedor</th><th scope="col">Modelo</th><th scope="col">Dónde</th><th scope="col">Para qué</th><th scope="col">Estado</th></tr></thead>
+  <tbody>
+  {% for x in xs %}
+  <tr>
+    <th scope="row"><a href="/administracion/proveedores/{{ x.provider_id }}">{{ x.provider_id }}</a></th>
+    <td data-titulo="Modelo">{{ x.model }}</td>
+    <td data-titulo="Dónde">{{ "Propio" if x.local else "Externo" }}</td>
+    <td data-titulo="Para qué">{% for c, t in capacidades.items() if c.value in x.capabilities %}{{ t }}{% if not loop.last %}, {% endif %}{% endfor %}</td>
+    <td data-titulo="Estado">{{ "Activo" if x.enabled else "Desactivado" }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}<p>Ninguno todavía.</p>{% endif %}
+</section>
+{% if xs %}
+<section>
+<h2>Quién hace cada cosa</h2>
+<form method="post" action="/administracion/proveedores">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% for k, (titulo, _, fs) in funciones.items() %}
+  {% set puestos = ajustes.seleccion.get(fs[0].value, []) %}
+  {% if sirven[k] %}
+  <fieldset>
+    <legend>{{ titulo }}</legend>
+    {% for n in range([2, puestos|length]|max) %}
+    <label for="sel-{{ k }}-{{ n }}">{{ "Primero" if n == 0 else "Si falla, uno propio" }}</label>
+    <select id="sel-{{ k }}-{{ n }}" name="sel-{{ k }}">
+      <option value="">{{ "Automático: los propios que estén activos, por orden de preferencia" if n == 0 else "Ninguno" }}</option>
+      {% for x in sirven[k] if n == 0 or x.local %}<option value="{{ x.provider_id }}"{% if n < puestos|length and puestos[n] == x.provider_id %} selected{% endif %}>{{ x.provider_id }} ({{ "propio" if x.local else "externo" }}{{ "" if x.enabled else ", desactivado" }})</option>{% endfor %}
+    </select>
+    {% endfor %}
+  </fieldset>
+  {% endif %}
+  {% endfor %}
+  {{ m.motivo("motivo-seleccion") }}
+  <button name="que" value="seleccion">Guardar</button>
+</form>
+</section>
+{% endif %}
+<section class="estrecho">
+<h2>Añadir uno</h2>
+<form method="post" action="/administracion/proveedores">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label for="servicio">Qué servicio es</label>
+  <select id="servicio" name="servicio" required>
+    <option value="">Elige uno</option>
+    {% for k, x in servicios.items() %}<option value="{{ k }}"{% if puesto.get("servicio") == k %} selected{% endif %}>{{ x[0] }}</option>{% endfor %}
+  </select>
+  <label for="proveedor">Nombre para reconocerlo</label>
+  <input id="proveedor" name="proveedor" maxlength="41" required pattern="[a-z0-9][a-z0-9_\-]+" autocomplete="off" value="{{ puesto.get("proveedor", "") }}" aria-describedby="proveedor-ayuda">
+  <p id="proveedor-ayuda" class="ayuda">Minúsculas, cifras y guiones. No se puede cambiar después.</p>
+  <label for="model">Modelo</label>
+  <input id="model" name="model" maxlength="200" required autocomplete="off" value="{{ puesto.get("model", "") }}">
+  <label for="base_url">Dirección</label>
+  <input id="base_url" name="base_url" maxlength="300" inputmode="url" autocomplete="off" value="{{ puesto.get("base_url", "") }}" aria-describedby="base_url-ayuda">
+  <p id="base_url-ayuda" class="ayuda">En blanco, la habitual del servicio externo elegido. No puede llevar la credencial.</p>
+  {{ m.casillas(capacidades, marcadas or ["generacion", "verificacion"]) }}
+  <label for="priority">Orden de preferencia</label>
+  <input id="priority" name="priority" inputmode="numeric" maxlength="6" value="{{ puesto.get("priority", "") or "100" }}" aria-describedby="priority-ayuda">
+  <p id="priority-ayuda" class="ayuda">Menor, antes.</p>
+  {{ m.ajustes_de(campos, puesto, true) }}
+  <p class="ayuda">El gasto y los precios solo cuentan para los externos, y en ellos son obligatorios.</p>
+  {{ m.motivo("motivo-alta") }}
+  <button name="que" value="alta">Añadirlo, desactivado</button>
+</form>
+</section>
+{% endif %}
+{% endblock %}

@@ -268,3 +268,37 @@
 </dl>
 {% endif %}
 {% endmacro %}
+
+{# --------------------------------------------------------- administración #}
+{# Una orden de un solo paso: se despliega, pide el motivo y se manda. `botones`: (valor de «que», texto). #}
+{% macro orden(accion, csrf, titulo, botones, id, ocultos={}) %}
+<details class="orden">
+  <summary>{{ titulo }}</summary>
+  <form method="post" action="{{ accion }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% for k, v in ocultos.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+    {% if caller is defined %}{{ caller() }}{% endif +%}
+    {{ motivo(id) }}
+    {% for k, t in botones %}<button name="que" value="{{ k }}"{% if not loop.first %} class="discreto"{% endif %}>{{ t }}</button> {% endfor %}
+  </form>
+</details>
+{% endmacro %}
+
+{% macro elegir_periodo(dias) %}
+<label for="dias">Desde cuándo</label>
+<select id="dias" name="dias">{% for k, t in PERIODOS.items() %}<option value="{{ k }}"{% if k == dias %} selected{% endif %}>{{ t }}</option>{% endfor %}</select>
+{% endmacro %}
+
+{% macro casillas(capacidades, marcadas) %}
+<fieldset>
+  <legend>Para qué sirve</legend>
+  {% for c, t in capacidades.items() %}<p class="casilla"><input id="sirve-{{ c.value }}" type="checkbox" name="capabilities" value="{{ c.value }}"{% if c.value in marcadas %} checked{% endif %}> <label for="sirve-{{ c.value }}">{{ t }}</label></p>{% endfor %}
+</fieldset>
+{% endmacro %}
+
+{% macro ajustes_de(campos, valores, externo) %}
+{% for k, (t, entero, de_externo) in campos.items() if externo or not de_externo %}
+<label for="{{ k }}">{{ t }}</label>
+<input id="{{ k }}" name="{{ k }}" inputmode="{{ "numeric" if entero else "decimal" }}" maxlength="20" value="{{ valores.get(k, "") }}">
+{% endfor %}
+{% endmacro %}

@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}{{ v.provider_id }}{% endblock %}
+{% block contenido %}
+{% set aqui = "/administracion/proveedores/" ~ v.provider_id %}
+<p><a href="/administracion/proveedores">Proveedores de IA</a></p>
+<h1>{{ v.provider_id }}</h1>
+<p class="tipo">{{ "Servidor propio" if v.local else "Servicio externo" }} · {{ "Activo" if v.enabled else "Desactivado" }}</p>
+{{ m.errores_de(errores) }}
+{% for x in v.avisos %}<p class="advertencia">{{ x }}</p>{% endfor %}
+{% if prueba %}
+<section class="{{ "aviso" if prueba.ok else "error" }}" role="status">
+<h2>{{ "La prueba ha ido bien" if prueba.ok else "La prueba ha fallado" }}</h2>
+{% if prueba.ok %}<p>Responde el modelo {{ prueba.modelo or v.model }}{% if not v.local %}. Ha costado {{ prueba.coste_eur|euros }}{% endif %}.</p>{% if not prueba.salida_completa %}<p>La respuesta se cortó por el límite de la prueba: la conexión funciona.</p>{% endif %}{% else %}<p>{{ prueba.error|legible if prueba.error else "Sin más datos." }}</p>{% endif %}
+</section>
+{% endif %}
+<dl>
+  <dt>Modelo</dt><dd>{{ v.model }}</dd>
+  {% if v.base_url %}<dt>Dirección</dt><dd class="ruta">{{ v.base_url }}</dd>{% endif %}
+  <dt>Para qué sirve</dt><dd>{% for c, t in capacidades.items() if c.value in v.capabilities %}{{ t }}{% if not loop.last %}, {% endif %}{% endfor %}</dd>
+  {% if v.kind == "openai_compatible" %}<dt>Credencial</dt><dd>{% if v.credencial.existe %}Guardada{% if v.credencial.pista %} ({{ v.credencial.pista }}){% endif %}{% else %}No hay{% endif %}</dd>{% endif %}
+  {% if not v.local %}
+  <dt>Gasto</dt><dd>{% if not v.coste or v.coste.error is defined %}{{ v.coste.error if v.coste else "sin dato" }}{% else %}{{ v.coste.gastado_eur|euros }} de {{ v.coste.tope_eur|euros }}, en {{ v.coste.llamadas|cifra }} llamadas{% if v.coste.max_llamadas %} de {{ v.coste.max_llamadas|cifra }}{% endif %}{% endif %}</dd>
+  <dt>Material privado</dt><dd>{{ "Puede recibirlo" if v.allows_private_data else "No puede recibirlo" }}. Lo reservado no sale nunca.</dd>
+  <dt>Bóvedas que puede recibir</dt><dd>{{ v.bovedas|join(", ") or "Ninguna" }}</dd>
+  {% endif %}
+</dl>
+{% if not v.local %}<p class="pendiente">Autorizar una bóveda para este servicio, o retirarla: todavía no disponible. Se hará desde la propia bóveda.</p>{% endif %}
+<section>
+<h2>Órdenes</h2>
+{% if v.enabled %}{{ m.orden(aqui, csrf, "Desactivarlo", [("desactivar", "Desactivar")], "motivo-activo") }}
+{% else %}{{ m.orden(aqui, csrf, "Activarlo", [("activar", "Activar")], "motivo-activo") }}{% endif %}
+{% if costaria is not none %}
+{% call m.orden(aqui, csrf, "Probar la conexión", [("probar", "Probar")], "motivo-prueba", {"coste": costaria}) %}
+<p>{% if v.local %}No cuesta nada.{% else %}Una sola llamada, con un texto fijo que no es de ningún documento. Como mucho, {{ costaria|euros }}.{% endif %}</p>
+{% endcall %}
+{% endif %}
+{% if v.kind == "openai_compatible" %}
+{% call m.orden(aqui, csrf, "Cambiar la credencial" if v.credencial.existe else "Guardar la credencial", [("credencial", "Guardar")], "motivo-credencial") %}
+<label for="credencial">Credencial</label>
+<input id="credencial" name="credencial" type="password" autocomplete="new-password" maxlength="4096" required aria-describedby="credencial-ayuda">
+<p id="credencial-ayuda" class="ayuda">Se guarda cifrada y no vuelve a enseñarse.</p>
+{% endcall %}
+{% if v.credencial.existe %}{{ m.orden(aqui, csrf, "Borrar la credencial", [("borrar_credencial", "Borrarla")], "motivo-borrar") }}{% endif %}
+{% endif %}
+{% if not v.local %}
+{% if v.allows_private_data %}{{ m.orden(aqui, csrf, "Dejar de enviarle material privado", [("retirar_privado", "Que no lo reciba")], "motivo-privado") }}
+{% else %}
+{% call m.orden(aqui, csrf, "Aceptar que reciba material privado", [("privado", "Aceptarlo")], "motivo-privado") %}
+<p>El texto de los documentos privados saldrá de los servidores propios hacia este servicio.</p>
+<label for="confirma-privado">Para confirmarlo, escribe {{ v.provider_id }}</label>
+<input id="confirma-privado" name="confirmacion" maxlength="41" required autocomplete="off">
+{% endcall %}
+{% endif %}
+{% endif %}
+{% call m.orden(aqui, csrf, "Cambiar sus datos", [("editar", "Guardar")], "motivo-editar") %}
+<p>Si cambias la dirección o el modelo, se desactiva y pierde la credencial y los permisos: valían para el anterior.</p>
+<label for="model">Modelo</label>
+<input id="model" name="model" maxlength="200" required autocomplete="off" value="{{ v.model }}">
+<label for="base_url">Dirección</label>
+<input id="base_url" name="base_url" maxlength="300" inputmode="url" autocomplete="off" value="{{ v.base_url }}">
+{{ m.casillas(capacidades, v.capabilities) }}
+<label for="priority">Orden de preferencia</label>
+<input id="priority" name="priority" inputmode="numeric" maxlength="6" value="{{ v.priority }}">
+{{ m.ajustes_de(campos, v.params, not v.local) }}
+{% endcall %}
+{% call m.orden(aqui, csrf, "Quitarlo", [("baja", "Quitarlo")], "motivo-baja") %}
+<p>Se borran su credencial y sus permisos. Lo que ya se extrajo con él se queda.{% if v.funciones %} Está elegido para algo: dejará de estarlo.{% endif %}</p>
+<label for="confirma-baja">Para confirmarlo, escribe {{ v.provider_id }}</label>
+<input id="confirma-baja" name="confirmacion" maxlength="41" required autocomplete="off">
+{% endcall %}
+</section>
+{% endblock %}
