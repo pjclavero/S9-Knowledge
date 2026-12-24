@@ -1593,8 +1593,94 @@ def test_lo_que_se_decidio_de_alguien_cuando_solo_estaba_en_una_nota_no_le_llega
     corregir(w.mundo, "cambiar_visibilidad", [rita], {"nivel": "director"}, "Rita, solo para la dirección")
     w.lectura.publicado(V)
     q = w.abrir("directora", ambito_id=P1_)
-    assert q._p.ve_registro(M.ENTIDAD, rita) and not {*suyas} & ordenes_que_ve(q)
-    assert "Rita, solo para la dirección" in {x.reason_es for x in q.auditoria()}                           # la que se dio cuando ya la veía, sí
+    # Ve el registro, pero ningún nombre suyo: tampoco la última, aunque se diera cuando la entidad ya estaba abierta.
+    assert q._p.ve_registro(M.ENTIDAD, rita) and q.etiqueta(rita) is None and not {*suyas} & ordenes_que_ve(q)
+    assert b"Rita" not in q.exportar()
+
+
+def test_lo_que_se_confirma_mientras_nadie_lo_ve_no_consta_despues_de_abrirlo(w):
+    """La cita la ve toda la partida: lo único que lo cerraba era su nivel. La segunda orden no lo cambia, y solo lo dicen las demás."""
+    l = Lote("pregón", ambito=P1, nivel="partida", doc="pregón")
+    l.afirma(l.referir(EVA), "canta", "al alba", l.frase("Eva canta al alba"), clave="al alba")
+    w.mundo.lote(l)
+    x, motivos = clm("al alba"), ["que no conste", "que siga sin constar", "ya puede constar", "así se queda"]
+    for nivel, motivo in zip(("denegado", "denegado", "partida", "partida"), motivos):
+        pone(w, x, nivel, motivo)
+        assert w.mundo.almacen.nodos[(M.AFIRMACION, V, x)]["nivel"] == nivel
+    w.lectura.publicado(V)
+    q = w.abrir("directora", ambito_id=P1_)
+    vistos = {y.reason_es for y in q.auditoria()} | {y.motivo_es for y in q.correcciones()}
+    assert q._p.ve_registro(M.AFIRMACION, x) and vistos & {*motivos} == {motivos[-1]}
+
+
+def pasa_a(w, doc, destino):
+    mueve = lambda **k: w.mundo.esc.reclasificar_ambito(V, doc, destino, "dirección", "era de la otra partida", **k)  # noqa: E731
+    mueve(simular=False, huella_simulada=mueve().huella)
+    assert w.lectura.publicado(V).nodo(M.DOCUMENTO, doc)["ambito_id"] == destino
+
+
+def motivos_que_ve(q) -> set[str]:
+    return {x.reason_es for x in q.auditoria()} | {x.motivo_es for x in q.correcciones()}
+
+
+def carta_de_la_primera(w) -> tuple[str, str, set[str]]:
+    """Un documento de la primera partida, con lo que se decidió allí de su cita y de él, que arrastra lo que dice."""
+    l = Lote("carta", ambito=P1, nivel="partida", doc="carta")
+    e = l.frase("Rosa gobierna Puerto")
+    l.afirma(l.entidad("Rosa", e), "gobierna", l.referir(PUERTO), e)
+    w.mundo.lote(l)
+    decidido = [(e, "director", "la cita, en la primera"), (e, "director", "la cita, otra vez en la primera"),
+                (l.doc, "director", "el documento, en la primera")]
+    for x, nivel, motivo in decidido:
+        pone(w, x, nivel, motivo)
+    w.lectura.publicado(V)
+    return l.doc, e, {motivo for *_, motivo in decidido}
+
+
+def quien_dirige_las_dos(w) -> str:
+    x, a = w.crear("doble"), w.accesos
+    a.fijar_acceso(w.raiz, V, x, True, "prueba")
+    for amb in (C_, P1_, P2_):
+        a.fijar_pertenencia(w.raiz, V, x, amb, True, "prueba")
+    for amb in (P1_, P2_):
+        a.fijar_permisos(w.raiz, V, x, amb, CASI, "prueba")
+    return x
+
+
+def test_lo_que_se_decidio_en_una_partida_no_llega_con_su_documento_a_la_otra(w):
+    """El documento y sus citas conservan el id al moverse. Lo que se decidió de ellos solo consta a quien dirige también de donde vienen."""
+    doc, e, primera = carta_de_la_primera(w)
+    doble = quien_dirige_las_dos(w)
+    ve = lambda q, amb: motivos_que_ve(w.abrir(q, ambito_id=amb))  # noqa: E731
+    assert primera <= ve("directora", P1_) and not primera & ve("directora2", P2_)
+    pasa_a(w, doc, P2_)
+    q = w.abrir("directora2", ambito_id=P2_)
+    assert q._p.ve_registro(M.EVIDENCIA, e) and q._p.ve_registro(M.DOCUMENTO, doc)                          # si no, no se prueba nada
+    assert not primera & motivos_que_ve(q) and not any(m in q.exportar().decode() for m in primera)
+    assert not q.historial(elemento("documento", doc)) and not q.historial(elemento("evidencia", e))
+    for quien in ("general", doble):
+        q = w.abrir(quien, ambito_id=P2_)
+        assert primera <= motivos_que_ve(q) and all(m in q.exportar().decode() for m in primera)
+        assert "la cita, en la primera" in {x.motivo_es for x in q.historial(elemento("evidencia", e))}
+    # Vuelve: de cada orden cuenta dónde estaba al darla, no por dónde ha pasado después.
+    pone(w, e, "director", segunda := "la cita, en la segunda")
+    w.lectura.publicado(V)
+    assert segunda in ve("directora2", P2_) and not primera & ve("directora2", P2_)
+    pasa_a(w, doc, P1_)
+    assert primera <= ve("directora", P1_) and segunda not in ve("directora", P1_)
+    assert {*primera, segunda} <= ve("general", P1_) and {*primera, segunda} <= ve(doble, P1_)
+    # Y a la bóveda, donde «partida» no lo ve nadie: el nivel que tuvo se juzga donde lo tuvo.
+    pasa_a(w, doc, R)
+    assert {*primera, segunda} <= ve("general", R) and not {*primera, segunda} & ve("directora", P1_)
+
+
+def test_ver_como_quien_dirige_dos_partidas_no_dice_lo_que_se_decidio_en_la_que_no_dirige_quien_mira(w):
+    doc, e, primera = carta_de_la_primera(w)
+    doble = quien_dirige_las_dos(w)
+    pasa_a(w, doc, P2_)
+    como = lambda q: w.abrir(q, ambito_id=P2_, ver_como=doble)  # noqa: E731
+    assert primera <= motivos_que_ve(como("general")) and como("directora2")._p.ve_registro(M.EVIDENCIA, e)      # si no, no se prueba nada
+    assert not primera & motivos_que_ve(como("directora2"))
 
 
 def test_lo_decidido_sobre_algo_de_lo_que_ya_no_ve_ninguna_cita_deja_de_constar_en_la_auditoria(w):
