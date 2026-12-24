@@ -742,6 +742,9 @@ CIFRA_POR_LETRA = {"O": "0", "o": "0", "D": "0", "Q": "0", "I": "1", "l": "1", "
 RECUADROS_SUSTITUCIONES_MAX = 1 / 3
 #: Separadores que se conservan entre dos tiras de la misma fila (DD/MM/AAAA, HH:MM).
 SEPARADORES_DE_RECUADROS = "/-.:"
+#: Número de palabra (`word_num`) desde el que una palabra del TSV es una lectura aparte de recuadros
+#: (`tsv_con_recuadros`): Tesseract numera las palabras de cada línea desde 1.
+PALABRA_DE_RECUADRO = 900
 LISTA_DE_CIFRAS = "tessedit_char_whitelist=0123456789"
 
 
@@ -934,7 +937,7 @@ def tsv_con_recuadros(tsv: str, lecturas: Sequence[tuple[Caja, str, float]], pag
         valores = {"level": "5", "page_num": campo(clave, "page_num") if clave else str(pagina_tsv or 1),
                    "block_num": campo(clave, "block_num") if clave else str(9000 + k),
                    "par_num": campo(clave, "par_num") if clave else "1",
-                   "line_num": campo(clave, "line_num") if clave else "1", "word_num": str(900 + k),
+                   "line_num": campo(clave, "line_num") if clave else "1", "word_num": str(PALABRA_DE_RECUADRO + k),
                    "left": str(round(caja.x * ancho)), "top": str(round(caja.y * alto)),
                    "width": str(max(1, round(caja.w * ancho))), "height": str(max(1, round(caja.h * alto))),
                    "conf": f"{conf * 100:.2f}", "text": texto}
@@ -1057,7 +1060,7 @@ def unir_etiqueta_valor(lineas: Sequence[LineaOcr]) -> tuple[list[LineaOcr], int
             continue
         mejor, dist = None, UNION_ETIQUETA_VALOR_MAX
         for j, v in enumerate(out):
-            if j == i or v.caja.x < e.caja.x + e.caja.w - 1e-6:
+            if j == i or v.caja.x < e.caja.x + e.caja.w - 1e-6 or v.sin_su_linea or e.sin_su_linea:
                 continue
             arriba, abajo = max(e.caja.y, v.caja.y), min(e.caja.y + e.caja.h, v.caja.y + v.caja.h)
             if abajo - arriba < 0.5 * min(e.caja.h, v.caja.h):
@@ -1198,6 +1201,9 @@ class LineaOcr:
     #: Cada casilla escrita en la línea, en orden: `(etiqueta, x, y, w, h)` (caja de la casilla sobre la página y su
     #: etiqueta por posición, `casillas_por_posicion`). Vacío = sin casillas o sin posiciones (solo texto).
     casillas_pos: tuple = ()
+    #: Solo lecturas aparte de recuadros cuya línea (la de su etiqueta) se descartó por confianza o por no tener
+    #: letras: tramo propio y señalado (`PaginaOcr.recuadros_sin_su_linea`); no se une con ninguna etiqueta.
+    sin_su_linea: bool = False
 
 
 @dataclass
@@ -1243,6 +1249,11 @@ class PaginaOcr:
         return sum(x.palabras for x in self.lineas)
 
     @property
+    def recuadros_sin_su_linea(self) -> int:
+        """Lecturas de recuadros que quedan en el texto sin su etiqueta (su línea no se leyó con confianza)."""
+        return sum(1 for x in self.lineas if x.sin_su_linea)
+
+    @property
     def confianza_media(self) -> float | None:
         n = self.palabras
         return round(sum(x.confianza * x.palabras for x in self.lineas) / n, 4) if n else None
@@ -1255,7 +1266,8 @@ class PaginaOcr:
     @classmethod
     def de_json(cls, d: dict) -> "PaginaOcr":
         lineas = [LineaOcr(x["texto"], x["confianza"], Caja(**x["caja"]), x["palabras"], tuple(x["parrafo"]),
-                           x.get("lectura"), tuple(tuple(c) for c in x.get("casillas_pos") or ()))
+                           x.get("lectura"), tuple(tuple(c) for c in x.get("casillas_pos") or ()),
+                           bool(x.get("sin_su_linea")))
                   for x in d.pop("lineas", [])]
         return cls(lineas=lineas, **{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
@@ -1314,7 +1326,8 @@ def lineas_de_tsv(tsv: str, *, region: Caja = PAGINA_ENTERA, confianza_minima: f
         if clave not in grupos:
             grupos[clave] = []
             orden.append(clave)
-        grupos[clave].append((texto, conf / 100.0, caja, True, "t", None))
+        de_recuadro = (f.get("word_num") or "").isdigit() and int(f["word_num"]) >= PALABRA_DE_RECUADRO
+        grupos[clave].append((texto, conf / 100.0, caja, True, "t", "recuadro" if de_recuadro else None))
     proyectadas = [Caja(region.x + c.caja.x * region.w, region.y + c.caja.y * region.h, c.caja.w * region.w,
                         c.caja.h * region.h) for c in casillas]
     # Un recuadro, una casilla: el glifo o los trozos que Tesseract leyó de un recuadro dibujado («☐», «[X]», «[» y
@@ -1366,15 +1379,28 @@ def lineas_de_tsv(tsv: str, *, region: Caja = PAGINA_ENTERA, confianza_minima: f
         conf = sum(p[1] for p in leidas) / len(leidas) if leidas else 0.0
         if leidas and ((not any(c.isalnum() for c in texto) and clave not in con_casilla) or conf < confianza_minima):
             descartadas += 1
+            # Lo leído aparte en recuadros (aceptado con su propia prueba) no se pierde porque la línea de su
+            # etiqueta sea ilegible: queda como tramo propio, sin la etiqueta ni el resto de la línea, y señalado.
+            propias = [p for p in pal if p[4] == "t" and p[5] == "recuadro"]
+            if any(c.isalnum() for p in propias for c in p[0]):
+                lineas.append(_linea_de_palabras(propias, clave, (), sin_su_linea=True))
             continue
-        x0 = min(p[2].x for p in pal)
-        y0 = min(p[2].y for p in pal)
-        x1 = max(p[2].x + p[2].w for p in pal)
-        y1 = max(p[2].y + p[2].h for p in pal)
-        caja = Caja(x0, y0, max(x1 - x0, 1e-6), max(y1 - y0, 1e-6)).recortada() or Caja(x0, y0, 1e-6, 1e-6)
-        lineas.append(LineaOcr(texto, round(conf, 4), caja, len(leidas), clave[:3],
-                               casillas_pos=pos))
+        lineas.append(_linea_de_palabras(pal, clave, pos))
     return lineas, descartadas, ancho, alto
+
+
+def _linea_de_palabras(pal: Sequence[tuple], clave: tuple, pos: tuple, sin_su_linea: bool = False) -> LineaOcr:
+    """La línea de `lineas_de_tsv` con estas entradas (`(texto, confianza, caja, leída, tipo, …)`), su caja y la
+    confianza media de las leídas."""
+    leidas = [p for p in pal if p[3]]
+    conf = sum(p[1] for p in leidas) / len(leidas) if leidas else 0.0
+    x0 = min(p[2].x for p in pal)
+    y0 = min(p[2].y for p in pal)
+    x1 = max(p[2].x + p[2].w for p in pal)
+    y1 = max(p[2].y + p[2].h for p in pal)
+    caja = Caja(x0, y0, max(x1 - x0, 1e-6), max(y1 - y0, 1e-6)).recortada() or Caja(x0, y0, 1e-6, 1e-6)
+    return LineaOcr(" ".join(p[0] for p in pal), round(conf, 4), caja, len(leidas), clave[:3], casillas_pos=pos,
+                    sin_su_linea=sin_su_linea)
 
 
 def casillas_por_posicion(grupo: Sequence[tuple]) -> tuple:

@@ -297,6 +297,11 @@ def _marcar_dudosas(tramos: list[TramoPagina], informe: dict[int, dict]) -> tupl
                            "message_es": f"página {n}: {f['recuadros_sin_leer']} recuadros con contenido (dígitos, "
                                          "letras o marcas) que el OCR no leyó; ese contenido falta del texto: "
                                          "revisar a mano"})
+        if f.get("recuadros_sin_su_linea"):
+            avisos.append({"code": "recuadros_sin_su_linea", "pagina": n,
+                           "message_es": f"página {n}: {f['recuadros_sin_su_linea']} lecturas de recuadros quedan "
+                                         "sueltas en el texto: la línea de su etiqueta no se leyó con confianza; "
+                                         "revisar a mano a qué etiqueta pertenecen"})
         motivo = f.get("casillas_no_buscadas")
         if motivo and motivo != "resolucion_supuesta":
             avisos.append({"code": "casillas_no_buscadas", "pagina": n,
@@ -616,6 +621,8 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                 fila["segundos_lectura_recuadros"] = getattr(r, "segundos_lectura_recuadros", 0.0)
             if getattr(r, "recuadros_tiras", None):
                 fila["recuadros_tiras"] = list(r.recuadros_tiras)
+            if getattr(r, "recuadros_sin_su_linea", 0):
+                fila["recuadros_sin_su_linea"] = r.recuadros_sin_su_linea
             if r.diagnostico is None:
                 fila["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
             if n in relecturas:
@@ -826,6 +833,8 @@ def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
             informe[r.pagina]["recuadros_sin_leer"] = r.recuadros_sin_leer
         if getattr(r, "recuadros_leidos", None) is not None:
             informe[r.pagina]["recuadros_leidos"] = r.recuadros_leidos
+        if getattr(r, "recuadros_sin_su_linea", 0):
+            informe[r.pagina]["recuadros_sin_su_linea"] = r.recuadros_sin_su_linea
         if r.diagnostico is None:
             informe[r.pagina]["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
         if campos_ocr:

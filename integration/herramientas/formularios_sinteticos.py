@@ -1061,7 +1061,9 @@ def puntuar_documento(caso: Caso, doc) -> dict:
                       "recuadros_leidos": fila.get("recuadros_leidos"),
                       "segundos_lectura_recuadros": fila.get("segundos_lectura_recuadros"),
                       # Cada tira leída aparte: lo leído, su confianza y lo que entró o por qué no.
-                      "recuadros_tiras": fila.get("recuadros_tiras")}}
+                      "recuadros_tiras": fila.get("recuadros_tiras"),
+                      # Lecturas de recuadros que quedaron sin su etiqueta (su línea, ilegible), señaladas.
+                      "recuadros_sin_su_linea": fila.get("recuadros_sin_su_linea", 0)}}
     # Relectura: intentada (y qué se eligió) aunque no ganara, para no confundir «no relee» con «relee y se queda».
     res["pagina"]["relectura_intentada"] = bool(rel.get("dpi_relectura"))
     res["pagina"]["zonas_elegidas"] = [z.get("elegida") for z in rel.get("zonas", [])]
