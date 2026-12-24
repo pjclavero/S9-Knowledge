@@ -259,7 +259,7 @@ def _retirar(cx: Contexto, d: Registro, citas: set[str], apoyos: list[Registro],
         if set(r["evidencias"]) & citas:
             quedan = sorted(set(r["evidencias"]) - citas)
             b.cambiar(M.AVISO, r["id"], evidencias=quedan, **({} if quedan or r["estado"] != "pendiente" else {"estado": "resuelto"}))
-    for r in b.buscar(M.AVISO, "elemento_clave", [d["elemento_clave"]]):
+    for r in b.buscar(M.AVISO, "elemento_clave", [x["elemento_clave"] for x in [d, *b.buscar(M.FRAGMENTO, "document_id", [d["id"]])]]):
         if r["estado"] == "pendiente":
             b.cambiar(M.AVISO, r["id"], estado="resuelto")
     for r in b.listar(M.PROPUESTA):
@@ -528,6 +528,8 @@ class _Decisiones:
         self.documento_id, self.inf, self.aplicadas = documento_id, inf, set()
         for etiqueta, i, nivel in self.fuente:
             self._ocultar(etiqueta, i, [nivel])
+            if etiqueta == M.FRAGMENTO and b.nodo(etiqueta, i).get("cautela_de"):     # sigue esperando a que alguien lo decida
+                self.cx.avisar(etiqueta, i, N(b.nodo(M.DOCUMENTO, documento_id)["nivel"]))
             inf.decisiones_trasladadas += 1
         hoy = {(a["lote_id"], a["afirmacion_lote_id"]): a["afirmacion_id"]
                for a in b.buscar(M.APOYO, "document_id", [documento_id]) if a["revision"] == self.cx.revision + 1}

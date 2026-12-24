@@ -48,6 +48,7 @@ class Lote:
         self.ents, self.claims, self.evs, self.eventos, self.ops, self.props, self.contras = {}, [], {}, [], [], [], []
         self.referidas: list[str] = []
         self.pos = 0
+        self.tramos: dict[str, tuple[int, int]] = {}         # cita -> su parte de la frase, si no es entera
 
     # ------------------------------------------------- fuente
     def frase(self, texto, nivel=None, previo=None, citada=True) -> str:
@@ -58,6 +59,14 @@ class Lote:
         evid = derive_id("evd", V, cid)
         if citada:
             self.evs[evid] = n
+        return evid
+
+    def cita(self, texto) -> str:
+        """Una cita de solo una parte de la última frase."""
+        n = len(self.frases) - 1
+        ini = self.frases[n]["texto"].index(texto)
+        evid = derive_id("evd", V, self.frases[n]["id"], str(ini))
+        self.evs[evid], self.tramos[evid] = n, (ini, ini + len(texto))
         return evid
 
     # ------------------------------------------------- conocimiento
@@ -109,9 +118,10 @@ class Lote:
                 "job_id": job, "config_snapshot_id": cfg, "created_at": T0, "ambito": amb, "visibilidad_documental": f["nivel"],
                 "session_id": sesion_id(V, self.ambito.ambito_id, self.sesion) if self.sesion is not None else None,
                 "session_order": self.sesion, "prior_context": {"previous_chunk_ids": f["previo"]} if f["previo"] else None})
+        tramos = {e: self.tramos.get(e, (0, len(self.frases[n]["texto"]))) for e, n in self.evs.items()}
         evidencias = [{"evidence_id": e, "document_id": self.doc, "source_hash": fuente, "chunk_id": self.frases[n]["id"],
-                       "quote": self.frases[n]["texto"], "char_start": self.frases[n]["ini"],
-                       "char_end": self.frases[n]["ini"] + len(self.frases[n]["texto"]), "anchor_verified": True}
+                       "quote": self.frases[n]["texto"][slice(*tramos[e])], "char_start": self.frases[n]["ini"] + tramos[e][0],
+                       "char_end": self.frases[n]["ini"] + tramos[e][1], "anchor_verified": True}
                       for e, n in self.evs.items()]
         k = len(self.frases)
         datos = {"schema_version": self.version, "batch_id": derive_id("bat", V, self.nombre), "vault_id": V, "run_id": run,

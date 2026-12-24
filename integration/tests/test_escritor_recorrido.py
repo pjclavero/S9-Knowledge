@@ -21,10 +21,11 @@ from s9k_integracion.escritor import EscritorCanonico, modelo as M
 from s9k_integracion.escritor.lectura import estado_para, ver_afirmacion
 from s9k_integracion.lector_bovedas import LectorBovedas
 from s9k_integracion.worker import Worker, hash_fichero
-from test_escritor import jugador, leer
+from test_escritor import corregir, jugador, leer, nodo, nodos
 
 A = ["Ana vive en Roma con su hermano.", "El hermano trabaja en el puerto."]
 B = ["Ana vive en Nápoles y no escribe.", "Su hermano se quedó en Roma."]
+MADRE = "Ana vive en Roma con su madre ahora."
 TIA = ["La tía vive en el norte."]
 MAX_CARACTERES = 45                                          # un párrafo, un fragmento
 
@@ -95,7 +96,8 @@ def test_del_disco_a_lo_que_ve_un_jugador(almacen, tmp_path):
         inventario = {f["document_id"]: (ruta, f["source_hash"], f["revision"])
                       for ruta, f in lector.documentos(V).items() if f["estado"] == "vigente"}
         assert {ruta: h for ruta, h, _ in inventario.values()} == disco, nombre
-        assert {d.document_id: (d.vault_path, d.source_hash, d.revision) for d in esc.documentos_publicados(V)} == inventario, nombre
+        assert {d.document_id: (d.vault_path, d.source_hash, d.revision) for d in esc.documentos_publicados(V)
+                if not d.retirado} == inventario, nombre
         assert lo_que_ve_un_jugador(esc) == sorted(visto), nombre
 
     escribir("uno.md", A, 0)
@@ -127,6 +129,16 @@ def test_del_disco_a_lo_que_ve_un_jugador(almacen, tmp_path):
     os.utime(base / "dos.md", (hace_una_hora, hace_una_hora))
     paso("regreso", A + TIA)
 
+    # Una persona oculta un párrafo. El worker publica cada fragmento por su lado, con el texto de toda la versión.
+    publicado, = [r for r in nodos(esc, M.EVIDENCIA, cita=A[1]) if r["document_id"] == ids["uno.md"] and
+                  nodo(esc, M.FRAGMENTO, r["chunk_id"])["revision_documento"] == 3]
+    corregir(esc, "cambiar_visibilidad", [publicado["chunk_id"]], {"nivel": "secreto"})
+    paso("ocultado", A[:1] + TIA)
+    escribir("capítulo uno.md", [MADRE, A[1]], 30)
+    paso("editado otro párrafo", [MADRE] + TIA)
+    escribir("capítulo uno.md", [MADRE, "El hermano trabaja ya en el puerto."], 40)
+    paso("retocado el que se ocultó", [MADRE] + TIA)
+
     assert {ruta: (f["document_id"], f["revision"]) for ruta, f in lector.documentos(V).items()} == {
-        "capítulo uno.md": (ids["uno.md"], 3), "dos.md": (ids["dos.md"], 2)}
+        "capítulo uno.md": (ids["uno.md"], 5), "dos.md": (ids["dos.md"], 2)}
     assert lector.pendientes_escritor() == []

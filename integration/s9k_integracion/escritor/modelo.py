@@ -90,7 +90,7 @@ BUSQUEDAS: dict[str, dict[str, bool]] = {
     FRAGMENTO: {"document_id": False},
     EVIDENCIA: {"clave_cita": False, "document_id": False},
     LOTE: {"documentos": True},
-    NOMBRE: {"titular_id": False, "elemento_clave": False},
+    NOMBRE: {"titular_id": False, "elemento_clave": False, "evidencias": True},
     DESCRIPCION: {"titular_id": False, "elemento_clave": False},
     AFIRMACION: {"clave_logica": False, "clave_sin_tiempo": False, "referidos": True, "clave_logica_version": False,
                  "unida_a": False},

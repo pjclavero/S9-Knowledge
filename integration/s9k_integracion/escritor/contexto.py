@@ -227,7 +227,11 @@ class Contexto:
         return res
 
     def clasificar_humano(self, etiqueta: str, ident: str, nivel: NivelVisibilidad, por: str) -> None:
-        r = self.b.cambiar(etiqueta, ident, nivel=nivel.value, nivel_humano=True)
+        r = self.b.nodo(etiqueta, ident)
+        # Si lo heredaba del texto de otra versión (`ocultacion`), ya está decidido sobre este.
+        decidido = {d: sorted({*(r.get(d) or []), *r[h]}) for h, d in (("hereda_de", "decidido_de"), ("cautela_de", "decidido_cautela"))
+                    if r.get(h)}
+        r = self.b.cambiar(etiqueta, ident, nivel=nivel.value, nivel_humano=True, **decidido, hereda_de=None, cautela_de=None)
         self._registrar(r, OrigenClasificacion.humano, por)
         for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
             if a["ambito_id"] == r["ambito_id"] and a["estado"] == "pendiente" and a["clase"] == "nivel":

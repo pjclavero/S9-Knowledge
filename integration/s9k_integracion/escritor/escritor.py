@@ -69,19 +69,27 @@ class EscritorCanonico:
         self._almacen, self._reloj = almacen, reloj
 
     # ------------------------------------------------------------- KnowledgeWriter
-    def publish(self, batch: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None = None) -> PublicationReceipt:
+    #: `publish` acepta el texto de toda la versión. Quien publica un documento por partes debe pasarlo.
+    admite_version = True
+
+    def publish(self, batch: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None = None, *,
+                version: Mapping[str, SourceChunk] | None = None) -> PublicationReceipt:
+        """`version`: todos los fragmentos de la versión a la que pertenece el lote. Solo se lee su texto, para saber si lo
+        que una persona ocultó en la versión anterior sigue en la nueva; sin él, lo que no venga en `chunks` cuenta como
+        retocado y lo nuevo queda restringido (`ocultacion`)."""
         rechazos = motivos_de_rechazo(batch, chunks)
         if rechazos:                                         # sin tocar el grafo
             return rechazado(Contexto(Borrador(_Vacio(batch.vault_id)), self._reloj()), batch.batch_id, rechazos)
-        return self._orden(batch.vault_id, batch.batch_id, lambda cx: self._lote(cx, batch, chunks))
+        return self._orden(batch.vault_id, batch.batch_id, lambda cx: self._lote(cx, batch, chunks, version))
 
     @staticmethod
-    def _lote(cx: Contexto, lote: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None) -> PublicationReceipt:
+    def _lote(cx: Contexto, lote: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None,
+              version: Mapping[str, SourceChunk] | None = None) -> PublicationReceipt:
         traducido = resolucion.traducir(cx.b, lote, [*lote.ambito.cadena, lote.ambito.ambito_id])[0] if lote.ambito else lote
         revisiones = [(c.document_id, c.document_revision) for i, c in (chunks or {}).items() if i in lote.chunk_ids_processed]
         citados = {e.document_id for e in lote.evidences} - {i for i, _ in revisiones}      # solo citado: no trae versión nueva
         fuentes.reponer_por_ingesta(cx, [*revisiones, *((i, 0) for i in citados)])
-        r = PlanificadorLote(cx, traducido, chunks).ejecutar()
+        r = PlanificadorLote(cx, traducido, chunks, (version or {}).values()).ejecutar()
         if chunks is not None and r.state != PublicationState.rechazado and not cx.b.plan().vacio:
             guardar_lote(cx, lote, dict(chunks))              # el original, por si su documento cambia de ámbito
         return r

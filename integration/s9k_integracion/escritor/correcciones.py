@@ -49,6 +49,7 @@ from .identidad import (
     recordar_clave,
     reemplazar,
 )
+from .ocultacion import en_otras_versiones
 from .resolucion import ANULADA, id_elemento, referidos_de
 from .revelaciones import Efecto, aplicar, registro_de_revocacion, revelacion_de_propuesta, revocar_concesion
 
@@ -255,6 +256,11 @@ def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
             for e in cx.b.buscar(M.EVIDENCIA, "document_id", [cx.b.nodo(M.FRAGMENTO, i)["document_id"]]):
                 if e["chunk_id"] == i:
                     cx.restringir(M.EVIDENCIA, e["id"], [nivel])
+        if etiqueta in (M.FRAGMENTO, M.EVIDENCIA):           # y el mismo texto en las demás versiones del documento
+            for otra, j in en_otras_versiones(cx.b, etiqueta, cx.b.nodo(etiqueta, i)):
+                antes = cx.b.nodo(otra, j)
+                if cx.restringir(otra, j, [nivel])["nivel"] != antes["nivel"]:
+                    cx.b.cambiar(otra, j, nivel_humano=True, hereda_de=[i])
         if etiqueta == M.DOCUMENTO:
             _adoptar_version(cx, i, nivel)
 

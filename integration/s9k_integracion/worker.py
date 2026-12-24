@@ -317,7 +317,9 @@ class Worker:
                             if not (latido is not None and latido.perdido) else JobState.ejecutando)
                 self.cola.anotar(job, t["bloqueado_por"], etapa=Stage.publicando.value)
                 try:
-                    recibo = self.escritor.publish(batch, {c.chunk_id: c for c in lote})
+                    # Con el texto de toda la versión sabe el escritor si lo que alguien ocultó sigue en ella.
+                    entera = {"version": todos} if getattr(self.escritor, "admite_version", False) else {}
+                    recibo = self.escritor.publish(batch, {c.chunk_id: c for c in lote}, **entera)
                 except Exception as exc:  # noqa: BLE001
                     if es_pasajero(exc):                 # lo confirmado se queda; el resto, más tarde
                         return self._aplazar(t, "escritor_no_disponible", "el escritor no está disponible")
