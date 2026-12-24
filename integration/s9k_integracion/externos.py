@@ -65,11 +65,13 @@ from .errores import (
     DestinoNoPermitido,
     EnvioNoPermitido,
     ErrorIntegracion,
+    PlazoAgotado,
     ProveedorNoDisponible,
     SecretoEnCarga,
 )
 from .http_seguro import leer_acotado
 from .politica import PoliticaSalida
+from .uso import anotar_incidencia
 from .seguridad import asegurar_sin_secretos, buscar_secretos
 
 MAX_RESPUESTA_BYTES = 4 * 1024 * 1024
@@ -292,6 +294,8 @@ class _ClienteCompatible:
     coste: LimiteCoste | None = None
     ultimo_error: str | None = field(default=None, init=False)
     plazo_maximo_s: float | None = field(default=None, init=False)
+    #: Pausa entre intentos con un servidor LOCAL caído (None: la de `generacion.PAUSA_CAIDO_S`).
+    pausa_sin_conexion_s: float | None = None
 
     def __post_init__(self) -> None:
         if self.proveedor.kind != ProviderKind.openai_compatible:
@@ -347,16 +351,22 @@ class _ClienteCompatible:
         except urllib.error.HTTPError as exc:
             error = ProveedorNoDisponible(_error_http(exc.code))
             error.sin_coste = 400 <= exc.code < 500     # con 5xx pudo haberse procesado y cobrado
+            error.caida, error.del_fragmento = exc.code >= 500, exc.code >= 500
             raise error from None
-        except (socket.timeout, TimeoutError):
-            raise ErrorIntegracion("tiempo agotado contra el proveedor", codigo="plazo_agotado") from None
+        except (socket.timeout, TimeoutError, PlazoAgotado):
+            error = ErrorIntegracion("tiempo agotado contra el proveedor", codigo="plazo_agotado")
+            # El plazo recortado por el presupuesto que queda no es una caída del servidor.
+            error.caida = error.del_fragmento = self.plazo_maximo_s is None or self.plazo_maximo_s >= self.timeout_s
+            raise error from None
         except urllib.error.URLError as exc:
             error = ProveedorNoDisponible(f"proveedor inalcanzable ({type(exc.reason).__name__})")
             error.sin_coste = getattr(exc.reason, "s9k_sin_conexion", False)
+            error.caida = True
             raise error from None
         except (OSError, http.client.HTTPException) as exc:     # ya enviado: pudo costar
-            raise ErrorIntegracion(f"conexión cortada por el proveedor ({type(exc).__name__})",
-                                   codigo="conexion_cortada") from None
+            error = ErrorIntegracion(f"conexión cortada por el proveedor ({type(exc).__name__})", codigo="conexion_cortada")
+            error.caida = True
+            raise error from None
         try:
             datos = json.loads(crudo.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
@@ -378,6 +388,35 @@ class OpenAICompatibleGenerativo(_ClienteCompatible):
         return ModelRef(provider_id=self.proveedor.provider_id, capability=self.capability.value,
                         model=modelo or self.proveedor.model, digest=self.proveedor.params.get("version"),
                         context_tokens=self.proveedor.params.get("num_ctx"))
+
+    def _caida_local(self, exc: ErrorIntegracion, intentos: int) -> GenerationResult | None:
+        """Un servidor LOCAL compatible con OpenAI caído, como Ollama (`generacion`): se repite la petición unas
+        pocas veces atendiendo pausa, cancelación y parada; después, si el servidor responde a lo barato y el fallo
+        puede ser de la petición (plazo o 5xx), falla solo el fragmento; si no, sale `ServidorLocalCaido`
+        (pasajera) y el trabajo espera. None = repetir."""
+        from . import generacion
+        motivo = None if intentos >= generacion.MAX_INTENTOS_CAIDO else generacion.esperar_caido(
+            generacion.PAUSA_CAIDO_S if self.pausa_sin_conexion_s is None else self.pausa_sin_conexion_s,
+            f"{self.proveedor.provider_id}: no disponible ({exc.codigo})")
+        if intentos < generacion.MAX_INTENTOS_CAIDO and not motivo:
+            return None
+        if not motivo and getattr(exc, "del_fragmento", False) and self._responde():
+            mensaje = f"el servidor responde, pero esta petición da {exc.codigo} tras {intentos} intentos"
+            anotar_incidencia(generacion.FRAGMENTO_NO_PROCESABLE, mensaje)
+            return self._fallo(f"{generacion.FRAGMENTO_NO_PROCESABLE}: {mensaje}",
+                               usage=Usage(calls=intentos, failures=intentos))
+        raise generacion.ServidorLocalCaido(f"{exc.codigo}: tras {intentos} intento(s)"
+                                            f"{'; ' + motivo if motivo else ''}") from exc
+
+    def _responde(self) -> bool:
+        """¿Responde el servidor local a una consulta barata (`GET /models`, un intento, sin credencial)?"""
+        try:
+            with self.abrir(urllib.request.Request(self.base_url + "/models", method="GET"), timeout=10) as resp:
+                return resp.status < 500
+        except urllib.error.HTTPError as exc:
+            return exc.code < 500
+        except Exception:  # noqa: BLE001 - sin respuesta: caído
+            return False
 
     def _fallo(self, motivo: str, texto: str = "", usage: Usage | None = None, modelo: str | None = None) -> GenerationResult:
         self.ultimo_error = motivo
@@ -430,16 +469,25 @@ class OpenAICompatibleGenerativo(_ClienteCompatible):
         ruta, cuerpo = self._peticion(request)
         esquema = json.dumps(request.json_schema, ensure_ascii=False) if request.json_schema is not None else ""
         t0 = time.monotonic()
-        try:
-            with self._con_coste(_bytes(request.prompt, request.system, esquema), self._limite_salida(request)) as cuenta:
-                datos = self._post(ruta, cuerpo)
-                entrada, salida = self._uso(datos)
-                cuenta(entrada or None, salida)     # una entrada de cero tokens no existe: es «sin dato»
-        except (CosteAgotado, CredencialNoDisponible, SecretoEnCarga, DestinoNoPermitido, ConfiguracionInvalida):
-            raise   # bloqueo de seguridad: explícito, nunca un resultado más
-        except ErrorIntegracion as exc:
-            return self._fallo(f"{exc.codigo}: {exc}", usage=Usage(calls=1, failures=1,
-                                                                   inference_seconds=time.monotonic() - t0))
+        intentos = 0
+        while True:
+            try:
+                with self._con_coste(_bytes(request.prompt, request.system, esquema), self._limite_salida(request)) as cuenta:
+                    datos = self._post(ruta, cuerpo)
+                    entrada, salida = self._uso(datos)
+                    cuenta(entrada or None, salida)     # una entrada de cero tokens no existe: es «sin dato»
+            except (CosteAgotado, CredencialNoDisponible, SecretoEnCarga, DestinoNoPermitido, ConfiguracionInvalida):
+                raise   # bloqueo de seguridad: explícito, nunca un resultado más
+            except ErrorIntegracion as exc:
+                if self.proveedor.local and getattr(exc, "caida", False):
+                    intentos += 1
+                    r = self._caida_local(exc, intentos)
+                    if r is None:
+                        continue
+                    return r
+                return self._fallo(f"{exc.codigo}: {exc}", usage=Usage(calls=1, failures=1,
+                                                                       inference_seconds=time.monotonic() - t0))
+            break
         usage = Usage(calls=1, prompt_tokens=entrada or 0, completion_tokens=salida or 0,
                       inference_seconds=time.monotonic() - t0)
         modelo = modelo_declarado(self._modelo(datos), self.proveedor.model)

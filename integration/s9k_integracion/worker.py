@@ -40,6 +40,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
+import re
 import logging
 import threading
 import traceback
@@ -104,6 +106,9 @@ class _Latido(threading.Thread):
                 self.perdido = True          # liberado, cancelado o sin poder latir: el trabajo ya no es nuestro
                 return
 
+
+#: Forma de un código de incidencia (`CodigoSemantico` del contrato).
+_CODIGO_AVISO = re.compile(r"[a-z][a-z0-9_]{1,63}")
 
 @dataclass
 class Worker:
@@ -229,7 +234,40 @@ class Worker:
                   extra: list[dict] | None = None, **kw: Any) -> JobState:
         inc = ([{"code": codigo, "message_es": mensaje or codigo.replace("_", " ")}] if codigo else []) + list(extra or [])
         self.cola.terminar(t["job_id"], t["bloqueado_por"], estado, incidencias=inc, **kw)
+        if estado in (JobState.completo, JobState.completo_sin_hechos):
+            # Terminado del todo: sus respuestas guardadas ya no sirven a ninguna continuación.
+            d = self._dir_respuestas(t)
+            if d is not None:
+                shutil.rmtree(d, ignore_errors=True)
         return estado
+
+    def _dir_respuestas(self, t: dict) -> Path | None:
+        """Respuestas guardadas de la cadena de continuaciones del trabajo, por bóveda (nunca compartidas entre
+        bóvedas): `<dir_reanudacion>/respuestas/<vault_id>/<primer trabajo de la cadena>`. Sin `dir_reanudacion`, no
+        se guardan."""
+        if self.dir_reanudacion is None:
+            return None
+        raiz, n = t["job_id"], 0
+        while n < 1000:
+            previo = self.cola.trabajo(raiz).get("continuacion_de")
+            if not previo:
+                break
+            raiz, n = previo, n + 1
+        def nombre(x: str) -> str:                      # componente de ruta seguro (sin «/», «..» ni vacío)
+            return x if re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}", x) else hashlib.sha256(x.encode()).hexdigest()
+        return Path(self.dir_reanudacion) / "respuestas" / nombre(str(t["vault_id"])) / nombre(str(raiz))
+
+    def _respuestas(self, t: dict, ambito: Any, nivel: Any) -> Any:
+        """Punto de control de respuestas del trabajo: una reanudación o un aplazamiento no repiten (ni vuelven a
+        pagar) ninguna petición ya respondida. El ámbito y el nivel del lote entran en la clave."""
+        d = self._dir_respuestas(t)
+        if d is None:
+            return None
+        Path(self.dir_reanudacion).mkdir(parents=True, exist_ok=True)
+        for x in (d.parent.parent, d.parent):           # solo quien ejecuta el worker las lee
+            x.mkdir(mode=0o700, exist_ok=True)
+        from .trazas import RespuestasPersistentes
+        return RespuestasPersistentes(d, [(str(getattr(ambito, "ambito_id", ambito)), str(nivel))])
 
     def _detener(self, t: dict, exc: BaseException) -> None:
         self.cola.detener(t["job_id"], t["bloqueado_por"], str(exc))
@@ -246,6 +284,35 @@ class Worker:
         for p in getattr(doc, "paginas_sin_texto", []) or []:
             inc.setdefault(p, {"code": "pagina_sin_texto", "message_es": f"página {p}: sin texto leído", "pagina": p})
         return [inc[p] for p in sorted(inc)]
+
+    @staticmethod
+    def avisos_de_lectura(doc: Any) -> list[dict]:
+        """Avisos por página de la lectura (OCR: `pagina_confianza_baja`, `casillas_no_buscadas`…), con la forma de
+        las incidencias y como avisos. Van en el trabajo del documento: solo los ve quien ve el documento."""
+        out = []
+        for x in getattr(doc, "avisos_paginas", ()) or ():
+            codigo, mensaje = x.get("code"), x.get("message_es")
+            # Lo que el progreso del contrato no admitiría (código no estable, mensaje vacío) no entra.
+            if isinstance(codigo, str) and _CODIGO_AVISO.fullmatch(codigo) and isinstance(mensaje, str) and mensaje.strip():
+                pagina = x.get("pagina") if isinstance(x.get("pagina"), int) else None
+                out.append({"code": codigo, "severidad": "aviso", "pagina": pagina, "message_es": mensaje[:500]})
+        return out
+
+    def _avisos_una_vez(self, t: dict, avisos: list[dict]) -> list[dict]:
+        """Sin repetir un aviso (código y página) que ya conste en este trabajo o en los anteriores de su cadena de
+        continuaciones: reanudar o reintentar vuelve a leer el documento, pero el aviso se da una vez."""
+        vistos: set[tuple] = set()
+        job, n = t["job_id"], 0
+        while job and n < 1000:
+            tr = self.cola.trabajo(job)
+            vistos |= {(x.get("code"), x.get("pagina")) for x in json.loads(tr.get("incidencias_json") or "[]")}
+            job, n = tr.get("continuacion_de"), n + 1
+        out = []
+        for a in avisos:
+            if (a["code"], a.get("pagina")) not in vistos:
+                vistos.add((a["code"], a.get("pagina")))
+                out.append(a)
+        return out
 
     def version_fragmentos(self, revision: int) -> str:
         """Clave del checkpoint: versión de la fragmentación, TAMAÑO de fragmento y revisión del documento. Otro
@@ -330,6 +397,7 @@ class Worker:
                    "message_es": f"página {n}: {f['regiones_sin_leer']} regiones de imagen sin leer (tope por página)"}
                   for n, f in sorted((getattr(doc, "informe_paginas", {}) or {}).items())
                   if f.get("regiones_sin_leer")]
+        avisos = self._avisos_una_vez(t, avisos + self.avisos_de_lectura(doc))
         self.cola.anotar(job, t["bloqueado_por"], document_id=document_id, chunking_version=version,
                          fragmentos_total=len(chunks), paginas_sin_leer=len(no_leidas), etapa=Stage.extrayendo.value)
         if not chunks:
@@ -358,7 +426,7 @@ class Worker:
                     self.cola.ceder(job, t["bloqueado_por"])
                     return JobState.pendiente
                 if i and self.reloj() - inicio >= self.plazo_s:     # al menos un lote por ejecución
-                    return self._continuar(t, document_id, version, n_al_empezar)
+                    return self._continuar(t, document_id, version, n_al_empezar, avisos)
                 ids = {c.chunk_id for c in pendientes[i:i + self.lote_fragmentos]}
                 batch: KnowledgeBatch | None = None
                 recibo = None
@@ -378,14 +446,26 @@ class Worker:
                     except Exception as exc:  # noqa: BLE001
                         return self._fallo_de_codigo(t, exc, document_id, version, no_leidas + avisos)
                     previo = {k: v for k, v in todos.items() if k not in ids}
+                    incid_lote: list[dict] = []
                     try:
                         with con_uso(quien=self.worker_id, vault_id=vault, job_id=job,
-                                     interrumpir=lambda: self._dejar_de_esperar(job, vault, latido)):
+                                     interrumpir=lambda: self._dejar_de_esperar(job, vault, latido),
+                                     respuestas=self._respuestas(t, *vigente),
+                                     incidencias=incid_lote):
                             res = ejecutar(self.motor(), lote, ctx, contexto_previo=previo)
                     except Exception as exc:  # noqa: BLE001 - ParadaFinal no es Exception: sigue su camino
                         if es_pasajero(exc):             # proveedor caído: se espera; lo confirmado se queda
                             return self._tras_proveedor_caido(t, latido)
                         return self._error_interno(t, exc, document_id, version, no_leidas + avisos)
+                    finally:
+                        # Lo que los proveedores dejaron para el trabajo (p. ej. un fragmento que agota el plazo con
+                        # el servidor en pie): consta en sus incidencias, con el número del fragmento y sin su texto.
+                        seq = min((c.sequence for c in lote), default=0)
+                        for x in incid_lote:
+                            entrada = {"code": x["code"], "severidad": "error",
+                                       "message_es": f"fragmento {seq}: {x['message_es']}"}
+                            if entrada not in avisos:
+                                avisos.append(entrada)
                     batch = res.batch if res.valido else None
                     if batch is None:
                         break                            # un lote inválido no se publica: queda fallido
@@ -472,7 +552,8 @@ class Worker:
         return self._terminar(t, JobState.parcial if hechos else JobState.fallido, extra=[inc] + list(extra),
                               requiere_decision=True)
 
-    def _continuar(self, t: dict, document_id: str, version: str, n_al_empezar: int) -> JobState:
+    def _continuar(self, t: dict, document_id: str, version: str, n_al_empezar: int,
+                   avisos: list[dict] | None = None) -> JobState:
         """Plazo agotado. Solo se encola la continuación si esta ejecución avanzó, si no se ha llegado al tope de
         continuaciones y si la relectura OCR se guarda (`dir_reanudacion`); si no, parcial y decisión humana."""
         job = t["job_id"]
@@ -485,9 +566,9 @@ class Worker:
             motivo = ("sin_reanudacion", "plazo agotado sin directorio de reanudación configurado")
         if motivo is not None:
             return self._terminar(t, JobState.parcial, motivo[0], f"{motivo[1]}: pendiente de decisión",
-                                  requiere_decision=True)
+                                  extra=avisos, requiere_decision=True)
         self.cola.encolar(t["vault_id"], t["directorio"], t["ruta"], t["source_hash"],
                           operacion=JobOperation.reanudar, continuacion_de=job, document_id=document_id,
                           revision=int(t.get("revision") or 1))
         return self._terminar(t, JobState.parcial, "plazo_agotado",
-                              "plazo del trabajo agotado: lo pendiente sigue en una continuación")
+                              "plazo del trabajo agotado: lo pendiente sigue en una continuación", extra=avisos)

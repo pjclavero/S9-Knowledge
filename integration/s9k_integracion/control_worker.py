@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 from .cola import Cola
 from .lector_bovedas import DESPLAZADO, LectorBovedas
@@ -49,9 +49,10 @@ class ControlWorker:
         return {d["document_id"]: d for d in self.lector.documentos(vault_id).values()
                 if d["estado"] == "vigente" and not d["ruta"].startswith(DESPLAZADO)}
 
-    def _encolar(self, vault_id: str, d: dict[str, Any]) -> tuple[str, bool]:
+    def _encolar(self, vault_id: str, d: dict[str, Any], reabrir_cancelado: bool = True) -> tuple[str, bool]:
         return self.cola.encolar_documento(vault_id, d["directorio"], d["ruta"], d["source_hash"],
-                                           document_id=d["document_id"], revision=int(d["revision"]))
+                                           document_id=d["document_id"], revision=int(d["revision"]),
+                                           reabrir_cancelado=reabrir_cancelado)
 
     def procesar_documento(self, vault_id: str, document_id: str) -> dict[str, Any]:
         """Encola la revisión vigente del documento si aún no tiene trabajo. `resultado`: `encolado`, `ya_en_cola`,
@@ -69,19 +70,30 @@ class ControlWorker:
         resultado = "encolado" if nuevo else ("ya_en_cola" if estado in EN_COLA else "ya_procesado")
         return {**base, "resultado": resultado, "job_id": job, "estado": estado}
 
-    def procesar_boveda(self, vault_id: str) -> dict[str, Any]:
+    def procesar_boveda(self, vault_id: str, *, incluir_cancelados: bool = False,
+                        puede_ver: Callable[[str], bool] | None = None) -> dict[str, Any]:
         """Encola, de una vez, cada documento vigente de la bóveda cuya revisión aún no tiene trabajo. Devuelve los
-        encolados y cuántos ya estaban en cola o procesados."""
+        encolados y cuántos ya estaban en cola o procesados. Lo que una persona canceló no revive salvo con
+        `incluir_cancelados=True`: se omite y consta en `omitidos_cancelados`, documento a documento y sin
+        recuento. `puede_ver(document_id)`: si se da, `omitidos_cancelados` solo lleva los que quien pide puede ver
+        (de los demás no queda ni el número)."""
         encolados: list[dict[str, str]] = []
+        omitidos: list[dict[str, str]] = []
         ya: Counter = Counter()
         for doc_id, d in sorted(self._vigentes(vault_id).items()):
-            job, nuevo = self._encolar(vault_id, d)
+            job, nuevo = self._encolar(vault_id, d, reabrir_cancelado=incluir_cancelados)
             if nuevo:
                 encolados.append({"document_id": doc_id, "job_id": job})
+                continue
+            estado = self.cola.trabajo(job)["estado"]
+            if estado == "cancelado":
+                if puede_ver is None or puede_ver(doc_id):
+                    omitidos.append({"document_id": doc_id, "job_id": job})
             else:
-                ya["ya_en_cola" if self.cola.trabajo(job)["estado"] in EN_COLA else "ya_procesados"] += 1
+                ya["ya_en_cola" if estado in EN_COLA else "ya_procesados"] += 1
         return {"vault_id": vault_id, "encolados": encolados, "ya_en_cola": ya["ya_en_cola"],
-                "ya_procesados": ya["ya_procesados"], "en_pausa": self.cola.en_pausa(vault_id)}
+                "ya_procesados": ya["ya_procesados"], "omitidos_cancelados": omitidos,
+                "en_pausa": self.cola.en_pausa(vault_id)}
 
     @staticmethod
     def _sin_trabajo(d: dict[str, Any]) -> dict[str, Any]:

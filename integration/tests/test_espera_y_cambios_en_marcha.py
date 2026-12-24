@@ -14,7 +14,8 @@ from s9k_contrato.proveedores import FinishReason, GenerationRequest
 
 from s9k_integracion import generacion
 from s9k_integracion.errores import EnvioNoPermitido, es_pasajero
-from s9k_integracion.generacion import MAX_INTENTOS_CAIDO, ServidorLocalCaido, SinConexion, SinRuta
+from s9k_integracion.generacion import (FRAGMENTO_NO_PROCESABLE, MAX_INTENTOS_CAIDO, ServidorLocalCaido, SinConexion,
+                                        SinRuta)
 from s9k_integracion.uso import boveda_en_curso, con_uso
 from s9k_integracion.worker import hash_fichero
 
@@ -42,9 +43,8 @@ def _publico():
 @pytest.mark.parametrize("caso", ["5xx", "sin_conexion"])
 def test_un_local_caido_se_intenta_unas_pocas_veces_y_se_declara_pasajero(ollama, monkeypatch, caso):
     monkeypatch.setattr(generacion, "PAUSAS_ETIQUETAS_S", (0, 0))
-    if caso == "5xx":
-        for _ in range(MAX_INTENTOS_CAIDO):
-            ollama.programar({"error": "caído"}, estado=503)
+    if caso == "5xx":                                               # el servidor entero da 5xx, también a lo barato
+        ollama.fallos_tags = [503] * 50
         g = _gen(ollama.url)
     else:
         g = _gen(f"http://127.0.0.1:{_puerto_cerrado()}")
@@ -53,7 +53,8 @@ def test_un_local_caido_se_intenta_unas_pocas_veces_y_se_declara_pasajero(ollama
         g.generate(_req())
     assert es_pasajero(e.value) and f"tras {MAX_INTENTOS_CAIDO} intento" in str(e.value)
     if caso == "5xx":
-        assert len(ollama.peticiones) == MAX_INTENTOS_CAIDO          # ni una más: el resto lo decide la cola
+        assert ollama.peticiones == []                               # sin el modelo listo no se envía nada
+        ollama.fallos_tags = []
         ollama.programar(_resp())                                    # vuelve: la siguiente petición sale bien
         assert g.generate(_req()).finish_reason == FinishReason.stop
 
@@ -152,3 +153,96 @@ def test_un_hilo_sin_boveda_declarada_falla_cerrado(adm, ollama):  # noqa: F811
         h.join(30)
     assert vistas == [None] and len(errores) == 1 and ollama.peticiones == []
     assert adm.uso(limite=1)[0]["codigo"] == "sin_boveda_declarada"
+
+
+# ------------------------------------------------------------------ P1: un fragmento que agota el servidor no bloquea
+def test_si_el_servidor_responde_falla_solo_el_fragmento_con_incidencia(ollama):
+    """Tres 5xx (o plazos) seguidos con el servidor en pie (responde a `/api/tags`): es la petición, no el
+    servidor. Falla ese fragmento, con incidencia, y el trabajo sigue; no se aplaza el documento entero."""
+    for _ in range(MAX_INTENTOS_CAIDO):
+        ollama.programar({"error": "lento"}, estado=503)
+    g = _gen(ollama.url)
+    g.pausa_sin_conexion_s = 0
+    incidencias = []
+    with con_uso(quien="w1", vault_id=BOVEDA, incidencias=incidencias):
+        r = g.generate(_req())
+    assert r.finish_reason == FinishReason.error and g.ultimo_error.startswith(FRAGMENTO_NO_PROCESABLE)
+    assert len(ollama.peticiones) == MAX_INTENTOS_CAIDO and [x["code"] for x in incidencias] == [FRAGMENTO_NO_PROCESABLE]
+
+
+# ------------------------------------------------------------------ P3: local compatible con OpenAI, como Ollama
+def _compatible(url):
+    from s9k_contrato.proveedores import ProviderConfig
+    from s9k_integracion.externos import OpenAICompatibleGenerativo
+    cfg = ProviderConfig(provider_id="propio", kind="openai_compatible", local=True, enabled=True,
+                         capabilities=["generacion"], model="m")
+    return OpenAICompatibleGenerativo(cfg, base_url=url.replace("localhost", "127.0.0.1"), pausa_sin_conexion_s=0)
+
+
+def test_un_local_compatible_caido_espera_y_uno_que_responde_falla_solo_el_fragmento(ollama):
+    with pytest.raises(ServidorLocalCaido) as e:                    # nadie escucha: caída pasajera
+        _compatible(f"http://127.0.0.1:{_puerto_cerrado()}/v1").generate(_publico())
+    assert es_pasajero(e.value)
+    for _ in range(MAX_INTENTOS_CAIDO):
+        ollama.programar({"error": "lento"}, estado=503)
+    g = _compatible(ollama.url + "/v1")
+    r = g.generate(_publico())                                       # responde a lo barato: falla el fragmento
+    assert r.finish_reason == FinishReason.error and g.ultimo_error.startswith(FRAGMENTO_NO_PROCESABLE)
+    assert len(ollama.peticiones) == MAX_INTENTOS_CAIDO
+
+
+def test_si_un_local_da_error_y_el_relevo_local_esta_caido_se_espera():
+    from s9k_contrato.comun import ModelRef, Usage
+    from s9k_contrato.proveedores import GenerationResult, ProviderConfig
+    from s9k_integracion.politica import PoliticaSalida
+    from s9k_integracion.trazas import Opcion, ProveedorTrazado, Traza
+
+    def cfg(pid):
+        return ProviderConfig(provider_id=pid, kind="ollama", local=True, enabled=True, capabilities=["generacion"],
+                              model="m", params={"num_ctx": 8192})
+
+    class ConError:
+        ultimo_error = "respuesta_invalida: JSON roto"
+
+        def generate(self, req):
+            return GenerationResult(text="", finish_reason=FinishReason.error, usage=Usage(calls=1, failures=1),
+                                    model=ModelRef(provider_id="a", capability="generacion", model="m"))
+
+    class Caido:
+        def generate(self, req):
+            raise ServidorLocalCaido("proveedor_no_disponible: tras 3 intento(s)")
+    p = ProveedorTrazado("entidades", [Opcion(cfg("a"), ConError()), Opcion(cfg("b"), Caido())],
+                         politica=PoliticaSalida(), traza=Traza())
+    with pytest.raises(ServidorLocalCaido):
+        p.generate(_publico())
+
+
+# ------------------------------------------------------------------ P2: lo pagado no se vuelve a pagar
+def test_una_reanudacion_no_repite_ninguna_peticion_externa_ya_pagada(adm, ollama, entorno, tmp_path):  # noqa: F811
+    """Generación externa y verificación local caída: el trabajo se aplaza, pero la respuesta externa ya pagada queda
+    guardada (por trabajo y bóveda, solo para quien ejecuta el worker) y la reanudación no la pide otra vez."""
+    import stat
+    raiz, cola, job, reloj, _ = entorno
+    _listo(adm, ollama.url)
+    adm.autorizar_boveda(YO, "ext", "boveda-a")
+    adm.seleccionar(YO, {f: ["ext"] for f in GENERATIVAS})
+    ollama.programar(_chat())
+    rean = tmp_path / "reanudacion"
+    w = {}
+
+    def motor_llama(n):
+        if n <= 2:                                                   # el primer fragmento, en las dos ejecuciones
+            assert w["w"].conjunto().generation.generate(_publico()).finish_reason == FinishReason.stop
+        if n == 1:
+            raise SinConexion("verificador local inalcanzable (ConnectionRefusedError)")
+    motor = MotorDoble(motor_llama)
+    w["w"] = _worker(raiz, cola, motor, EscritorDoble(), administracion=adm, dir_reanudacion=rean)
+    assert w["w"].una_vuelta() == "pendiente" and len(ollama.peticiones) == 1
+    (d,) = (rean / "respuestas" / "boveda-a").iterdir()
+    assert stat.S_IMODE(d.stat().st_mode) == 0o700 and stat.S_IMODE((rean / "respuestas").stat().st_mode) == 0o700
+    assert all(stat.S_IMODE(f.stat().st_mode) == 0o600 for f in d.iterdir()) and any(d.iterdir())
+    reloj[0] += 3600
+    w["w"] = _worker(raiz, cola, motor, EscritorDoble(), administracion=adm, dir_reanudacion=rean)
+    w["w"].ejecutar(espera_s=0)
+    assert cola.trabajo(job)["estado"] == "completo_sin_hechos" and len(ollama.peticiones) == 1   # ninguna repetida
+    assert not d.exists()                                            # terminado: ya no hacen falta

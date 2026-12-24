@@ -27,7 +27,7 @@ sin repetir lo ya confirmado.
 | Función | Devuelve |
 | --- | --- |
 | `ControlWorker.procesar_documento(vault_id: str, document_id: str) -> dict` | `resultado` (`encolado`, `ya_en_cola`, `ya_procesado`, `no_vigente`, `desconocido`), `job_id`, `estado`, `en_pausa` |
-| `ControlWorker.procesar_boveda(vault_id: str) -> dict` | `encolados` (`[{document_id, job_id}]`), `ya_en_cola`, `ya_procesados`, `en_pausa` |
+| `ControlWorker.procesar_boveda(vault_id: str, *, incluir_cancelados: bool = False, puede_ver=None) -> dict` | `encolados` (`[{document_id, job_id}]`), `ya_en_cola`, `ya_procesados`, `omitidos_cancelados` (`[{document_id, job_id}]`: lo que una persona canceló no revive salvo con `incluir_cancelados=True`; sin recuento, y con `puede_ver(document_id)` solo los que ve quien pide), `en_pausa` |
 | `ControlWorker.progreso_documento(vault_id: str, document_id: str) -> dict \| None` | de la revisión vigente: `estado` (`sin_trabajo` si no tiene), `etapa`, `revision`, `job_id`, `ruta`, `inventario` (`vigente`, `desaparecido`, `baja`), `requiere_decision`, `ultima_incidencia`, `fragmentos_total`, `fragmentos_confirmados`, `fragmentos_fallidos`, `fragmentos_pendientes`, `en_pausa` |
 | `ControlWorker.progreso_boveda(vault_id: str) -> dict` | `documentos`, `por_estado`, `requieren_decision`, `desaparecidos`, `de_baja`, `documentos_sin_fragmentar`, sumas de fragmentos (`fragmentos_total`, `_confirmados`, `_fallidos`, `_pendientes`), `en_pausa`, `por_documento` |
 | `Cola.pausar(*, autor: str, motivo: str, vault_id: str \| None = None) -> bool` | pausa global (sin `vault_id`) o de una bóveda; `False` si ya lo estaba |
@@ -86,7 +86,21 @@ como mucho 3 veces, con pausa entre intentos durante la cual se atiende la pausa
 el trabajo vuelve a la cola (`proveedor_no_disponible`, espera creciente con tope; agotado el tope, falla pendiente de
 decisión), sin perder lo confirmado. Una pausa o una parada durante la espera lo devuelven a la cola sin gastar
 reintento, y una cancelación lo cancela. En carga única, perder el modelo sigue siendo parada final. Nunca pasa a la
-nube: el relevo es solo hacia locales y, sin selección, cada función usa solo locales.
+nube: el relevo es solo hacia locales y, sin selección, cada función usa solo locales. Lo mismo vale para un servidor
+local compatible con OpenAI. Si tras los 3 intentos (plazo agotado o 5xx) el servidor responde a una consulta barata
+(`/api/tags` en Ollama, `GET /models` en el compatible), es esa petición la que falla: falla solo ese fragmento, con la
+incidencia `fragmento_no_procesable` en el trabajo (número de fragmento, sin texto), y el trabajo sigue. Si un local da
+error y el relevo local está caído, también se espera.
+
+Con `dir_reanudacion`, el worker guarda en disco cada respuesta terminada del trabajo
+(`<dir_reanudacion>/respuestas/<bóveda>/<primer trabajo de la cadena>`, directorios 0700 y ficheros 0600, nunca
+compartidas entre bóvedas; la clave incluye proveedor, modelo, configuración, privacidad, ámbito y nivel). Un
+aplazamiento o una continuación no repiten ni vuelven a pagar ninguna petición ya respondida. Se borran al terminar el
+trabajo completo; si queda parcial, fallido o cancelado, se conservan para su continuación.
+
+Los avisos por página de la lectura (`DocumentoLeido.avisos_paginas`: `pagina_confianza_baja`, `casillas_no_buscadas`,
+…) pasan a las incidencias del trabajo del documento como avisos, una sola vez en toda la cadena de continuaciones; lo
+mal formado no entra.
 
 ## Conexión a Nextcloud (`origenes.AdministracionOrigenes`)
 

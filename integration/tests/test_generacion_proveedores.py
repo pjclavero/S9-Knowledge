@@ -7,7 +7,7 @@ from s9k_contrato.comun import PrivacyClass
 from s9k_contrato.proveedores import FinishReason, GenerationRequest, ProviderConfig
 
 from s9k_integracion import generacion
-from s9k_integracion.errores import EnvioNoPermitido, ProveedorNoDisponible, es_pasajero
+from s9k_integracion.errores import EnvioNoPermitido, ProveedorNoDisponible
 from s9k_integracion.generacion import ConfigOllama, OllamaGenerativo
 from s9k_integracion.proveedores import construir_proveedores
 
@@ -71,14 +71,13 @@ def test_redireccion_no_se_sigue(ollama):
 
 
 def test_plazo_de_pared(ollama):
-    """Un servidor que no responde a tiempo es un servidor no disponible: unos pocos intentos y el trabajo espera."""
+    """Una petición que agota el plazo se repite unas pocas veces; con el servidor en pie, falla solo ella."""
     for _ in range(generacion.MAX_INTENTOS_CAIDO):
         ollama.programar(_resp(), espera=1.5)
     g = _gen(ollama.url, timeout=0.3)
     g.pausa_sin_conexion_s = 0
-    with pytest.raises(generacion.ServidorLocalCaido) as e:
-        g.generate(_req())
-    assert isinstance(e.value.__cause__, generacion.PlazoAgotadoOllama) and es_pasajero(e.value)
+    r = g.generate(_req())             # el servidor responde a lo barato: es esta petición, falla el fragmento
+    assert r.finish_reason == FinishReason.error and g.ultimo_error.startswith(generacion.FRAGMENTO_NO_PROCESABLE)
     assert len(ollama.peticiones) == generacion.MAX_INTENTOS_CAIDO
 
 
