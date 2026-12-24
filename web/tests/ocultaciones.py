@@ -36,8 +36,8 @@ def vaiven(w, rev, contenido, objeto):
     w.lote(l)
 
 
-def sin_nombre(w):
-    """Se cierran SOLO los nombres: las citas, las afirmaciones y el evento siguen siendo públicos."""
+def dama(w):
+    """Una persona y un evento de los que hablan dos citas públicas."""
     l = Lote("dama", doc="dama")
     a, b = l.frase(BUSCA), l.frase(FUE)
     l.afirma(l.referir(ANA), "busca", l.entidad("la Dama Gris", a, b), a, clave="dama")
@@ -45,6 +45,11 @@ def sin_nombre(w):
     l.eventos.append({"event_id": BAILE, "place_entity_id": l.referir(PUERTO), "evidence_ids": [b], "claim_ids": [papel], "decision": decision(),
                       "participants": [{"entity_id": DAMA, "role": {"code": "anfitriona", "label_es": "anfitriona"}, "claim_id": papel}]})
     w.lote(l)
+
+
+def sin_nombre(w):
+    """Se cierran SOLO los nombres: las citas, las afirmaciones y el evento siguen siendo públicos."""
+    dama(w)
     for i, n in ((DAMA, "la Dama Gris"), (BAILE, "el baile")):
         corregir(w, "cambiar_visibilidad", [i], {"nivel": "secreto", "ambito_id": R, "elementos": [elemento("nombre", i, n).model_dump(mode="json")]},
                  f"nombre {n}")

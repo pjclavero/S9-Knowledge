@@ -18,8 +18,8 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 from pydantic import ValidationError
 
 from s9k_contrato import CONTRACT_VERSION
-from s9k_contrato.comun import MENOS_RESTRICTIVO, ElementoRef, NivelAmbito, NivelVisibilidad, TipoElemento as T
-from s9k_contrato.ids import ambito_raiz, derive_id
+from s9k_contrato.comun import MENOS_RESTRICTIVO, ElementoRef, NivelAmbito, NivelVisibilidad, TipoElemento as T, comparar_restriccion
+from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import (
     Correction,
     CorrectionOp,
@@ -43,14 +43,18 @@ from .acceso import Seleccion
 from .autenticacion import Autenticacion
 from .base import Base
 from .directorio import AdministracionAccesos
-from .errores import AmbitoNoDisponible, ErrorLectura, FaltaDecidir, NoEncontrado, OrdenNoAplicable, PeticionInvalida, SinPermiso
+from .errores import (AmbitoNoDisponible, AplicadaEnParte, ErrorLectura, FaltaDecidir, FaltanCitas, NoEncontrado, OrdenNoAplicable, PeticionInvalida,
+                      SinPermiso)
 from .instantanea import Instantanea
 from .proyeccion import Proyeccion, vista_ambito
 from .servicio import ServicioLectura
 from .trabajos import CANCELABLES, REANUDABLES, Trabajos
-from .vistas import AmbitoView, DesaparecidoView, FragmentoView, ParadaView, TrabajoView
+from .textos import ASIGNAR_DIRECCION, NOMBRE_ALCANCE, NOMBRE_EN_CITAS
+from .vistas import (AmbitoCreadoView, AmbitoView, CitaConNombreView, DesaparecidoView, FragmentoView, NombreEnCitasView, ParadaView, PiezaView,
+                     TrabajoView)
 
 _CON_AMBITO = frozenset({T.nombre, T.alias, T.descripcion, T.evento})
+_NOMBRES = frozenset({T.nombre, T.alias})
 _CLASIFICABLES = _CON_AMBITO | {T.entidad, T.afirmacion, T.equivalencia_identidad, T.evidencia, T.documento}       # un fragmento: `decidir_fragmento`
 
 #: Órdenes de `AdministracionProveedores` que se ofrecen. `construir`, `politica` y `configuracion` no: son del motor.
@@ -78,7 +82,7 @@ def _sin_detalles() -> Iterator[None]:
 
 
 class _Contexto:
-    def __init__(self, b: Instantanea, p: Proyeccion | None, vault_id: str, ambito_id: str, persona_id: str, nombre: str) -> None:
+    def __init__(self, b: Instantanea | None, p: Proyeccion | None, vault_id: str | None, ambito_id: str | None, persona_id: str, nombre: str) -> None:
         self.b, self.p, self.vault_id, self.ambito_id, self.persona_id, self.nombre = b, p, vault_id, ambito_id, persona_id, nombre
         self.solicitar: Callable[[], None] = lambda: None
 
@@ -100,32 +104,31 @@ class ServicioOrdenes:
             raise SinPermiso
         return _Contexto(b, p, vault_id, ambito_id, persona_id, self._cuentas.nombre_de(persona_id))
 
-    def _raiz(self, vault_id: str) -> str:
-        """Ámbito raíz; el de una bóveda mal escrita no existe y se deniega como otro cualquiera."""
-        try:
-            return ambito_raiz(vault_id)
-        except (ValueError, TypeError):
-            raise NoEncontrado from None
-
     def _gestionar(self, persona_id: str, vault_id: str, ambito_id: str, permiso: Permiso) -> _Contexto:
         if not isinstance(ambito_id, str) or not isinstance(persona_id, str):
             raise PeticionInvalida
         self._accesos.exigir(persona_id, vault_id, ambito_id, {permiso})
         return _Contexto(self._lectura.publicado(vault_id), None, vault_id, ambito_id, persona_id, self._cuentas.nombre_de(persona_id))
 
+    def _del_sistema(self, persona_id: str) -> _Contexto:
+        self._cuentas.exigir_sistema(persona_id)
+        return _Contexto(None, None, None, None, persona_id, self._cuentas.nombre_de(persona_id))
+
     def _anotar(self, persona_id: str, accion: str, resultado: str, **kw: Any) -> None:
         with self._b.cambiar() as c:
             self._b.anotar(c, persona_id, accion, resultado=resultado, **kw)
 
     @contextlib.contextmanager
-    def _orden(self, persona_id: str, vault_id: str, ambito_id: str, permiso: Permiso, accion: str, objeto: str, *,
+    def _orden(self, persona_id: str, vault_id: str | None, ambito_id: str | None, permiso: Permiso | None, accion: str, objeto: str, *,
                gestion: bool = False, **detalle: Any) -> Iterator[_Contexto]:
         """Autoriza y, al salir, deja constancia del resultado. Dentro: buscar el objeto, `_solicitar` y ejecutar.
-        `gestion`: órdenes que no tocan contenido; basta administrar el ámbito, sin pertenecer a él, y no hay proyección."""
+        `gestion`: órdenes que no tocan contenido; basta administrar el ámbito, sin pertenecer a él, y no hay proyección.
+        Sin `permiso`: las que valen para todas las bóvedas; hay que administrar el sistema."""
         kw = dict(vault_id=vault_id, ambito_id=ambito_id, objeto=objeto)
         try:
-            cx = self._autorizar(persona_id, vault_id, ambito_id, permiso) if not gestion else \
-                self._gestionar(persona_id, vault_id, ambito_id, permiso)
+            cx = self._del_sistema(persona_id) if permiso is None else \
+                self._gestionar(persona_id, vault_id, ambito_id, permiso) if gestion else \
+                self._autorizar(persona_id, vault_id, ambito_id, permiso)
             cx.solicitar = lambda: self._anotar(persona_id, accion, "solicitada", **kw, **detalle)
             yield cx
         except (NoEncontrado, SinPermiso):
@@ -133,7 +136,9 @@ class ServicioOrdenes:
             self._anotar(persona_id, accion, "denegada")
             raise
         except OrdenNoAplicable as e:
-            self._anotar(persona_id, accion, "rechazada", **kw, codigos=getattr(e, "codigos", []))
+            self._anotar(persona_id, accion, "rechazada", **kw, codigos=getattr(e, "codigos", []),
+                         **({"aplicadas": len(e.aplicadas), "pendientes": len(e.pendientes), "sin_confirmar": len(e.sin_confirmar)}
+                            if isinstance(e, AplicadaEnParte) else {}))
             raise
         except ErrorLectura:
             raise
@@ -149,13 +154,50 @@ class ServicioOrdenes:
             e.codigos = sorted({x.code for x in r.rejected})  # type: ignore[attr-defined]
             raise e
 
-    def _corregir(self, cx: _Contexto, op: CorrectionOp, objetivos: Sequence[str], payload: dict[str, Any], motivo: str) -> None:
+    def _corregir(self, cx: _Contexto, op: CorrectionOp, objetivos: Sequence[str], payload: dict[str, Any], motivo: str,
+                  correction_id: str | None = None) -> None:
         motivo = _motivo(motivo)
         cx.solicitar()
         self._exigir(self._escritor.apply_correction(Correction(
-            schema_version=CONTRACT_VERSION, correction_id=derive_id("cor", cx.vault_id, uuid.uuid4().hex), vault_id=cx.vault_id,
+            schema_version=CONTRACT_VERSION, correction_id=correction_id or self._id_nuevo(cx), vault_id=cx.vault_id,
             op=op, target_ids=list(objetivos), payload=payload, reason_es=motivo, author=cx.nombre,
             created_at=self._reloj())))
+
+    @staticmethod
+    def _id_nuevo(cx: _Contexto) -> str:
+        return derive_id("cor", cx.vault_id, uuid.uuid4().hex)
+
+    def _consta(self, vault_id: str, correction_id: str) -> bool | None:
+        """¿Quedó publicada? None si ahora mismo no se puede saber."""
+        try:
+            b = self._lectura.publicado(vault_id)
+        except Exception:  # noqa: BLE001 - se está atendiendo otro fallo
+            return None
+        return None if b is None else b.nodo(M.CORRECCION, correction_id) is not None
+
+    def _aplicar(self, cx: _Contexto, todas: Sequence[str], pasos: Sequence[tuple[list[str], list[str], dict[str, Any]]], motivo: str) -> None:
+        """Varias correcciones seguidas: (piezas, objetivos, cambio). Cada una es atómica; el conjunto, no. Si una falla se mira lo
+        publicado, no la respuesta: pudo aplicarse y perderse la confirmación."""
+        for k, (piezas, objetivos, payload) in enumerate(pasos):
+            i = self._id_nuevo(cx)
+            try:
+                self._corregir(cx, CorrectionOp.cambiar_visibilidad, objetivos, payload, motivo, i)
+            except Exception as e:  # noqa: BLE001 - también una caída de la base
+                consta = self._consta(cx.vault_id, i)
+                if consta:
+                    continue
+                if k == 0 and consta is False:
+                    raise                                    # no se ha aplicado nada
+                dudosas = list(piezas) if consta is None else []
+                pendientes = [x for ps, _, _ in pasos[k:] for x in ps if x not in dudosas]
+                parte = AplicadaEnParte([x for x in todas if x not in {*pendientes, *dudosas}], pendientes, dudosas)
+                parte.codigos = getattr(e, "codigos", [type(e).__name__])  # type: ignore[attr-defined]
+                raise parte from None
+
+    @staticmethod
+    def _reserva(n: NivelVisibilidad) -> tuple[int, str]:
+        """Para ordenar de más a menos reservado."""
+        return -sum((m, n) in MENOS_RESTRICTIVO for m in NivelVisibilidad), n.value
 
     # ------------------------------------------------------------- clasificación
     @staticmethod
@@ -168,22 +210,96 @@ class ServicioOrdenes:
             raise PeticionInvalida                           # clasificar es elegir un nivel
         return n
 
-    def _clasificar(self, cx: _Contexto, e: ElementoRef, n: NivelVisibilidad, motivo: str) -> None:
+    def _clasificar(self, cx: _Contexto, e: ElementoRef, n: NivelVisibilidad, citas: Mapping[str, str] | None, motivo: str) \
+            -> NombreEnCitasView | None:
         payload: dict[str, Any] = {"nivel": n.value}
         if e.tipo in _CON_AMBITO:
             payload |= {"elementos": [e.model_dump(mode="json")], "ambito_id": cx.ambito_id}
+        if e.tipo in _NOMBRES:
+            return self._clasificar_nombre(cx, e, n, citas or {}, payload, motivo)
+        if citas:
+            raise PeticionInvalida
         self._corregir(cx, CorrectionOp.cambiar_visibilidad, [e.id], payload, motivo)
+        return None
 
-    def clasificar(self, persona_id: str, vault_id: str, ambito_id: str, elemento: ElementoRef, nivel: str, motivo: str) -> None:
-        """Clasifica lo que está en cuarentena o cambia el nivel de lo ya clasificado. `ambito_id`: el del elemento."""
+    # ............................................................. un nombre y las citas en las que se lee
+    def _citas_con(self, cx: _Contexto, e: ElementoRef) -> dict[str, tuple[CitaConNombreView, list[dict[str, Any]]]]:
+        """Las que ve quien ordena desde el ámbito del nombre y desde los que cuelgan de él. Cada frase, una vez, con todas sus copias
+        en otras versiones del documento: se deciden juntas."""
+        nombre, grupos, vistas = cx.p.texto(e), {}, set()
+        for a in sorted({cx.ambito_id, *(r["id"] for r in cx.b.todos(M.AMBITO) if cx.ambito_id in (r.get("cadena") or []))}):
+            try:
+                lector, p = self._lectura.alcance(cx.b, cx.persona_id, a)
+            except NoEncontrado:
+                continue
+            for r in p.citas_que_nombran(nombre):
+                if r["id"] in vistas:
+                    continue
+                vistas.add(r["id"])
+                suyo, ref = r["ambito_id"], ElementoRef(tipo=T.evidencia, id=r["id"])
+                cadena = (cx.b.nodo(M.AMBITO, suyo) or {}).get("cadena") or []
+                puede = p.ve_elemento(ref, suyo) and any(Permiso.clasificar in lector.ctx.permisos_por_ambito.get(x, ()) for x in [*cadena, suyo])
+                grupos.setdefault((suyo, r["document_id"], r["cita"], puede), []).append((p, ref, r))
+        res = {}
+        for (suyo, doc, _, puede), copias in grupos.items():
+            p, ref, r = copias[0]
+            abierto = max((NivelVisibilidad(x["nivel"]) for _, _, x in copias), key=self._reserva)
+            res[ref.id] = (CitaConNombreView(
+                cita=PiezaView(elemento=ref, texto_es=p.texto(ref), nivel=abierto,
+                               por_decidir=any(x.get("hereda_de") or x.get("cautela_de") for _, _, x in copias)),
+                ambito_id=suyo, documento_es=p.titulo_de(doc), decidible=puede), [x for _, _, x in copias])
+        return res
+
+    @staticmethod
+    def _abierta(nivel: NivelVisibilidad, nombre: NivelVisibilidad) -> bool:
+        return nivel != NivelVisibilidad.pendiente_clasificacion and comparar_restriccion(nivel, nombre) not in ("igual", "mayor")
+
+    @staticmethod
+    def _nombre_en(e: ElementoRef, citas: list[CitaConNombreView]) -> NombreEnCitasView:
+        return NombreEnCitasView(elemento=e, citas=sorted(citas, key=lambda c: (c.documento_es, c.cita.texto_es, c.cita.elemento.id)),
+                                 aviso_es=f"{NOMBRE_EN_CITAS} {NOMBRE_ALCANCE}" if citas else NOMBRE_ALCANCE)
+
+    def citas_de_nombre(self, persona_id: str, vault_id: str, ambito_id: str, elemento: ElementoRef, nivel: str) -> NombreEnCitasView:
+        """Lo que hay que decidir con el nombre o alias para pasarlo a `nivel`: las citas abiertas en las que se seguiría leyendo."""
         n = self._nivel(nivel)
+        if elemento.tipo not in _NOMBRES:
+            raise PeticionInvalida
+        cx = self._autorizar(persona_id, vault_id, ambito_id, Permiso.clasificar)
+        if not cx.p.ve_elemento(elemento, ambito_id):
+            raise NoEncontrado
+        return self._nombre_en(elemento, [v for v, _ in self._citas_con(cx, elemento).values() if self._abierta(v.cita.nivel, n)])
+
+    def _clasificar_nombre(self, cx: _Contexto, e: ElementoRef, n: NivelVisibilidad, citas: Mapping[str, str], payload: dict[str, Any],
+                           motivo: str) -> NombreEnCitasView:
+        """Primero las citas y al final el nombre: si falla a medias, se sigue viendo el nombre y se puede repetir."""
+        if not isinstance(citas, Mapping):
+            raise PeticionInvalida
+        elegidos, hay = {i: self._nivel(x) for i, x in citas.items()}, self._citas_con(cx, e)
+        if set(elegidos) - set(hay):
+            raise NoEncontrado
+        if any(not hay[i][0].decidible for i in elegidos):
+            raise PeticionInvalida
+        if any(v.decidible and self._abierta(v.cita.nivel, n) and i not in elegidos for i, (v, _) in hay.items()):
+            raise FaltanCitas
+        cambian = [i for i, x in elegidos.items() if hay[i][0].cita.por_decidir or any(r["nivel"] != x for r in hay[i][1])]
+        pasos = [(suyas := [i for i in cambian if elegidos[i] == x], [r["id"] for i in suyas for r in hay[i][1]], {"nivel": x.value})
+                 for x in sorted({elegidos[i] for i in cambian}, key=self._reserva)]
+        self._aplicar(cx, [*elegidos, e.id], [*pasos, ([e.id], [e.id], payload)], motivo)
+        quedan = [v.model_copy(update={"cita": v.cita.model_copy(update={"nivel": elegidos.get(i, v.cita.nivel)})}) for i, (v, _) in hay.items()]
+        return self._nombre_en(e, [v for v in quedan if self._abierta(v.cita.nivel, n)])
+
+    def clasificar(self, persona_id: str, vault_id: str, ambito_id: str, elemento: ElementoRef, nivel: str, motivo: str, *,
+                   citas: Mapping[str, str] | None = None) -> NombreEnCitasView | None:
+        """Clasifica lo que está en cuarentena o cambia el nivel de lo ya clasificado. `ambito_id`: el del elemento.
+        Un nombre o alias se decide con las `citas` (id -> nivel) que enseña `citas_de_nombre`; devuelve las que quedan abiertas."""
+        n, motivo = self._nivel(nivel), _motivo(motivo)
         if elemento.tipo not in _CLASIFICABLES:
             raise PeticionInvalida
         with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "clasificar", elemento.id, nivel=n.value,
                          tipo=elemento.tipo.value) as cx:
             if not cx.p.ve_elemento(elemento, ambito_id):
                 raise NoEncontrado
-            self._clasificar(cx, elemento, n, motivo)
+            return self._clasificar(cx, elemento, n, citas, motivo)
 
     def fragmentos(self, persona_id: str, vault_id: str, ambito_id: str, document_id: str) -> list[FragmentoView]:
         """Cada fragmento con sus citas y afirmaciones, para decidirlas a la vez. Uno que no ve: lista vacía."""
@@ -192,7 +308,8 @@ class ServicioOrdenes:
     def decidir_fragmento(self, persona_id: str, vault_id: str, ambito_id: str, fragmento_id: str, niveles: Mapping[str, str],
                           motivo: str) -> None:
         """Oculta o abre un fragmento con sus citas y afirmaciones. `niveles`: id -> nivel de TODO lo que muestra
-        `fragmentos`; si falta algo no se hace nada. Primero lo más reservado: si algo fallara a medias, quedaría cerrado."""
+        `fragmentos`; si falta algo no se hace nada. Primero lo más reservado; si falla a medias, `AplicadaEnParte` dice qué
+        falta, y repetir la misma orden hace solo eso."""
         if not isinstance(niveles, Mapping) or fragmento_id not in niveles:
             raise PeticionInvalida
         elegidos, motivo = {i: self._nivel(n) for i, n in niveles.items()}, _motivo(motivo)
@@ -205,14 +322,22 @@ class ServicioOrdenes:
             if set(piezas) - set(elegidos):
                 raise FaltaDecidir
             cambian = [i for i, x in piezas.items() if x.por_decidir or x.nivel != elegidos[i]]
-            if fragmento_id in cambian:                      # el escritor arrastra las citas: se fija después cada una
-                cambian = [fragmento_id, *(x.elemento.id for x in v.citas), *(x.elemento.id for x in v.afirmaciones if x.elemento.id in cambian)]
-            for n in sorted({elegidos[i] for i in cambian}, key=lambda n: (-sum((m, n) in MENOS_RESTRICTIVO for m in NivelVisibilidad), n.value)):
-                self._corregir(cx, CorrectionOp.cambiar_visibilidad, [i for i in cambian if elegidos[i] == n], {"nivel": n.value}, motivo)
+            suyo = elegidos[fragmento_id]
+            despues = {x.elemento.id for x in v.citas if comparar_restriccion(elegidos[x.elemento.id], suyo) in ("menor", "incomparable")}
+            if fragmento_id in cambian:                      # el escritor cierra con él sus citas: las más abiertas se fijan después
+                cambian = [i for i in piezas if i in cambian or i in despues]
+            pasos = []
+            for tarde in (False, True):
+                grupo = [i for i in cambian if (i in despues) is tarde]
+                for n in sorted({elegidos[i] for i in grupo}, key=self._reserva):
+                    ids = [i for i in grupo if elegidos[i] == n]
+                    pasos.append((ids, ids, {"nivel": n.value}))
+            self._aplicar(cx, list(piezas), pasos, motivo)
 
-    def resolver_aviso(self, persona_id: str, vault_id: str, ambito_id: str, aviso_id: str, nivel: str | None, motivo: str) -> None:
+    def resolver_aviso(self, persona_id: str, vault_id: str, ambito_id: str, aviso_id: str, nivel: str | None, motivo: str, *,
+                       citas: Mapping[str, str] | None = None) -> NombreEnCitasView | None:
         """De nivel: elige el del elemento avisado (el publicado, el de la fuente nueva u otro). De contradicción: sin
-        nivel, se da por visto y se deja lo publicado; cambiar el dato es una corrección."""
+        nivel, se da por visto y se deja lo publicado; cambiar el dato es una corrección. `citas`: como en `clasificar`."""
         n, motivo = self._nivel(nivel) if nivel is not None else None, _motivo(motivo)
         with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "resolver_aviso", aviso_id,
                          nivel=n.value if n else None) as cx:
@@ -225,10 +350,10 @@ class ServicioOrdenes:
                 cx.solicitar()
                 with _sin_detalles():
                     self._escritor.resolver_aviso(vault_id, aviso_id, autor=cx.nombre, motivo=motivo)
-                return
+                return None
             if a.elemento.tipo == T.fragmento:
                 raise FaltaDecidir
-            self._clasificar(cx, a.elemento, n, motivo)
+            return self._clasificar(cx, a.elemento, n, citas, motivo)
 
     # ------------------------------------------------------------- revelaciones
     def revelar(self, persona_id: str, vault_id: str, ambito_id: str, elementos: Sequence[ElementoRef],
@@ -347,16 +472,16 @@ class ServicioOrdenes:
             self._con_trabajos().descartar(v, cx.nombre, motivo)
         self._de_trabajo(persona_id, vault_id, ambito_id, job_id, "descartar_trabajo", REANUDABLES, hacer)
 
-    def parada(self, persona_id: str, vault_id: str) -> ParadaView | None:
-        """La parada de emergencia, si la hay, con el aviso de lo que supone levantarla."""
-        self._gestionar(persona_id, vault_id, self._raiz(vault_id), Permiso.administrar)
+    def parada(self, persona_id: str) -> ParadaView | None:
+        """La parada de emergencia, si la hay, con el aviso de lo que supone levantarla. Es de todas las bóvedas: solo la ve y la
+        levanta quien administra el sistema."""
+        self._cuentas.exigir_sistema(persona_id)
         return self._con_trabajos().parada()
 
-    def levantar_parada(self, persona_id: str, vault_id: str, desde: float, motivo: str) -> None:
-        """La cola vuelve a trabajar, para todas las bóvedas. `desde`: el de la parada que se le mostró; si entretanto hubo otra, no
-        se levanta. Exige administrar la bóveda entera."""
+    def levantar_parada(self, persona_id: str, desde: float, motivo: str) -> None:
+        """La cola vuelve a trabajar. `desde`: el de la parada que se le mostró; si entretanto hubo otra, no se levanta."""
         motivo, t = _motivo(motivo), self._con_trabajos()
-        with self._orden(persona_id, vault_id, self._raiz(vault_id), Permiso.administrar, "levantar_parada", "cola", gestion=True) as cx:
+        with self._orden(persona_id, None, None, None, "levantar_parada", "cola") as cx:
             p = t.parada()
             if p is None or p.desde != desde:
                 raise OrdenNoAplicable
@@ -381,7 +506,7 @@ class ServicioOrdenes:
                 (t.decisiones.conservar if conservar else t.decisiones.confirmar_baja)(vault_id, document_id, autor=cx.nombre, motivo=motivo)
 
     # ------------------------------------------------------------- campañas, partidas y cambio de ámbito
-    def crear_ambito(self, persona_id: str, vault_id: str, padre_id: str, nivel: str, nombre: str) -> AmbitoView:
+    def crear_ambito(self, persona_id: str, vault_id: str, padre_id: str, nivel: str, nombre: str) -> AmbitoCreadoView:
         """Registra una campaña, una partida, una obra… dentro de `padre_id`, que tiene que administrar. Repetirla no crea
         otra. Nadie entra en ella hasta que se le dé la pertenencia (`AdministracionAccesos`)."""
         try:
@@ -395,7 +520,8 @@ class ServicioOrdenes:
             cx.solicitar()
             with _sin_detalles():
                 a = self._escritor.crear_ambito(vault_id, n, nombre, cx.nombre, padre_id)
-        return AmbitoView(ambito_id=a.ambito_id, nivel=a.nivel, nombre=" ".join(nombre.split()), padre_id=padre_id)
+        return AmbitoCreadoView(ambito_id=a.ambito_id, nivel=a.nivel, nombre=" ".join(nombre.split()), padre_id=padre_id,
+                                siguiente_es=ASIGNAR_DIRECCION)
 
     def _es_destino(self, b: Instantanea, persona_id: str, ambito_id: str) -> bool:
         """Registrado, a su alcance, y clasifica en él viendo todo lo que dependa de permisos."""

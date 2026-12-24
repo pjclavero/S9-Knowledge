@@ -32,6 +32,11 @@ class AmbitoView(Modelo):
     padre_id: ObjId | None = None
 
 
+class AmbitoCreadoView(AmbitoView):
+    siguiente: str = Field(default="asignar_direccion", description="`fijar_pertenencia` y `fijar_permisos`, de `AdministracionAccesos`.")
+    siguiente_es: str
+
+
 class ElementoVisible(Modelo):
     elemento: ElementoRef
     texto_es: str
@@ -127,8 +132,23 @@ class DesaparecidoView(Modelo):
     document_id: ObjId
 
 
+class CitaConNombreView(Modelo):
+    """Una cita abierta en la que se lee un nombre que se quiere ocultar. La misma frase en varias versiones sale una vez."""
+
+    cita: PiezaView
+    ambito_id: ObjId
+    documento_es: str
+    decidible: bool = Field(description="False: la ve, pero no clasifica en su ámbito. Se queda abierta.")
+
+
+class NombreEnCitasView(Modelo):
+    elemento: ElementoRef
+    citas: list[CitaConNombreView] = Field(description="Las que siguen, o seguirían, más abiertas que el nombre.")
+    aviso_es: str
+
+
 class ParadaView(Modelo):
-    """La cola entera está detenida. Solo para quien administra la bóveda."""
+    """La cola entera está detenida. Solo para quien administra el sistema."""
 
     desde: float = Field(description="Se devuelve al levantarla: si entretanto hubo otra parada, no se levanta.")
     motivo: str

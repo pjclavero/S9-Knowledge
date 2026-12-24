@@ -75,3 +75,19 @@ class FaltaDecidir(OrdenNoAplicable):
 
     mensaje_es = ("Un fragmento se decide junto con sus citas y sus afirmaciones: elige el nivel de cada una. Abrir solo el "
                   "fragmento no abre lo demás.")
+
+
+class FaltanCitas(FaltaDecidir):
+    mensaje_es = ("El nombre se lee en citas que seguirían abiertas: decide el nivel de cada una en la misma orden. Puedes dejar "
+                  "alguna abierta, pero en ella se seguirá leyendo.")
+
+
+class AplicadaEnParte(OrdenNoAplicable):
+    """Falló a medias. Solo lleva ids de piezas que quien ordena acaba de decidir. Las tres listas juntas son todas."""
+
+    mensaje_es = ("La orden se ha aplicado solo en parte. Lo pendiente no ha quedado más abierto de lo que estaba. Puedes repetir la "
+                  "misma orden: lo ya aplicado no se repite.")
+
+    def __init__(self, aplicadas: list[str], pendientes: list[str], sin_confirmar: list[str]) -> None:
+        super().__init__()
+        self.aplicadas, self.pendientes, self.sin_confirmar = aplicadas, pendientes, sin_confirmar

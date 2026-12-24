@@ -6,15 +6,15 @@ import json
 import pytest
 from escritor_fabrica import decision
 
-from mundo import ANA, BRUNO, P1_, P2_, R, SOMBRA, TREGUA, V, Destinatario, Lote, Mundo, derive_id, elemento
-from ocultaciones import CANTA, RETOCADO, SECRETO, cuaderno, ocultar_pasaje
+from mundo import ANA, BRUNO, EVA, P1, P1_, P2_, R, SOMBRA, TREGUA, V, Destinatario, Lote, Mundo, derive_id, elemento
+from ocultaciones import BUSCA, CANTA, DAMA, FUE, RETOCADO, SECRETO, cuaderno, dama, ocultar_pasaje
 from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.ids import sesion_id
 from s9k_contrato.ejecucion import JobState, Stage
 from s9k_integracion.errores import ErrorIntegracion
 from s9k_integracion.escritor import modelo as M
 from s9k_web import NoEncontrado, PeticionInvalida, SinPermiso, textos
-from s9k_web.errores import AmbitoNoDisponible, ErrorLectura, FaltaDecidir, OrdenNoAplicable
+from s9k_web.errores import AmbitoNoDisponible, AplicadaEnParte, ErrorLectura, FaltaDecidir, FaltanCitas, OrdenNoAplicable
 
 
 @pytest.fixture
@@ -116,6 +116,98 @@ def test_un_dato_contradicho_se_da_por_visto_sin_cambiar_lo_publicado(w):
     assert error(resolver, "directora", None)[0] is SinPermiso and pendientes()
     resolver("general", None)
     assert not pendientes() and w.abrir("general").evento(TREGUA).lugar == "Puerto"
+
+
+# ------------------------------------------------------------- órdenes de varias piezas
+def fallar(w, monkeypatch, cual, despues=False):
+    """La corrección número `cual` falla, antes o DESPUÉS de publicarse. Devuelve las que se publicaron."""
+    real, vistas, hechas = w.mundo.esc.apply_correction, [], []
+
+    def f(c):
+        vistas.append(c)
+        if len(vistas) == cual and not despues:
+            raise RuntimeError("caída de prueba")
+        r = real(c)
+        hechas.append(c)
+        if len(vistas) == cual:
+            raise RuntimeError("caída de prueba")
+        return r
+    monkeypatch.setattr(w.mundo.esc, "apply_correction", f)
+    return hechas
+
+
+def en_parte(f):
+    with pytest.raises(AplicadaEnParte) as e:
+        f()
+    return set(e.value.aplicadas), set(e.value.pendientes), e.value.sin_confirmar
+
+
+def test_un_fragmento_a_medias_dice_que_falta_y_repetir_no_duplica(w, monkeypatch):
+    o, d = w.ordenes, w["directora"]
+    o.clasificar(d, V, P1_, af("rumor"), "secreto", "m")
+    trozo, hechos = ids_del(trozo_de(w, "directora", "diario1", "robó el grano"))
+    niveles = {**dict.fromkeys(trozo, "secreto"), hechos[0]: "partida"}
+    decidir = lambda: o.decidir_fragmento(d, V, P1_, trozo[0], niveles, "m")  # noqa: E731
+    hechas = fallar(w, monkeypatch, 2)
+    assert en_parte(decidir) == (set(trozo), set(hechos), [])
+    x = w.registro()[-1]
+    assert x["resultado"] == "rechazada" and json.loads(x["detalle"])["pendientes"] == 1
+    decidir()
+    assert [set(c.target_ids) for c in hechas] == [set(trozo), set(hechos)]
+
+
+# ------------------------------------------------------------- un nombre y sus citas
+VIO = "Eva vio a la dama gris en la ermita"
+
+
+@pytest.fixture
+def con_dama(w):
+    dama(w.mundo)
+    l = Lote("vista", ambito=P1, nivel="partida", doc="vista")
+    l.afirma(l.referir(EVA), "vio", "una sombra", l.frase(VIO), clave="vista")
+    w.mundo.lote(l)
+    w.nombre = elemento("nombre", DAMA, "la Dama Gris")
+    w.citas = {c.cita.texto_es.strip("«»"): c for c in w.ordenes.citas_de_nombre(w["general"], V, R, w.nombre, "secreto").citas}
+    return w
+
+
+def test_ocultar_un_nombre_obliga_a_decidir_las_citas_en_las_que_se_lee(con_dama):
+    w, o = con_dama, con_dama.ordenes
+    assert set(w.citas) == {BUSCA, FUE, VIO} and w.citas[VIO].ambito_id == P1_ and all(c.decidible for c in w.citas.values())
+    assert error(o.citas_de_nombre, w["directora"], V, R, w.nombre, "secreto")[0] is SinPermiso
+    ident = {k: c.cita.elemento.id for k, c in w.citas.items()}
+    cerrar = lambda **k: o.clasificar(w["general"], V, R, w.nombre, "secreto", "m", **k)  # noqa: E731
+    visto = lambda: w.abrir("jugador", ambito_id=P1_).exportar().decode()  # noqa: E731
+    antes = visto()
+    assert error(cerrar)[0] is FaltanCitas and error(lambda: cerrar(citas={ident[BUSCA]: "secreto"}))[0] is FaltanCitas
+    assert error(lambda: cerrar(citas={i: "secreto" for i in [*ident.values(), derive_id("evd", V, "no existe")]}))[0] is NoEncontrado
+    assert visto() == antes
+    r = cerrar(citas={ident[BUSCA]: "secreto", ident[VIO]: "secreto", ident[FUE]: "general"})
+    assert [c.cita.elemento.id for c in r.citas] == [ident[FUE]] and textos.NOMBRE_EN_CITAS in r.aviso_es
+    assert BUSCA not in visto() and VIO not in visto() and FUE in visto()
+    r = cerrar(citas={ident[FUE]: "secreto"})
+    assert not r.citas and textos.NOMBRE_EN_CITAS not in r.aviso_es and "dama gris" not in visto().casefold()
+
+
+def test_ocultar_un_nombre_a_medias_se_puede_repetir(con_dama, monkeypatch):
+    w = con_dama
+    citas = {c.cita.elemento.id: "secreto" for c in w.citas.values()}
+    cerrar = lambda: w.ordenes.clasificar(w["general"], V, R, w.nombre, "secreto", "m", citas=citas)  # noqa: E731
+    hechas = fallar(w, monkeypatch, 2)
+    assert en_parte(cerrar) == (set(citas), {DAMA}, [])
+    assert not cerrar().citas and [set(c.target_ids) for c in hechas] == [set(citas), {DAMA}]
+
+
+def test_una_confirmacion_perdida_no_se_da_por_fallo(con_dama, monkeypatch):
+    w = con_dama
+    hechas = fallar(w, monkeypatch, 1, despues=True)
+    citas = {c.cita.elemento.id: "secreto" for c in w.citas.values()}
+    assert not w.ordenes.clasificar(w["general"], V, R, w.nombre, "secreto", "m", citas=citas).citas and len(hechas) == 2
+
+
+def test_un_nombre_se_reconoce_por_palabras_enteras():
+    assert textos.nombra("«ÁNA, dijo", "Ana") and textos.nombra("la  Dama\nGris.", "la Dama Gris")
+    assert not textos.nombra("Mañana en Anatolia", "Ana")
 
 
 # ------------------------------------------------------------- fragmentos
@@ -276,16 +368,16 @@ def test_reanudar_y_cancelar_un_trabajo(w):
     assert w.cola.trabajo(oculto)["estado"] == "pendiente"
 
 
-def test_levantar_una_parada_exige_administrar_y_haber_visto_esa_parada(w):
-    o, a = w.ordenes, w["administradora"]
-    assert o.parada(a, V) is None
+def test_la_parada_solo_la_ve_y_la_levanta_quien_administra_el_sistema(w):
+    o = w.ordenes
+    assert o.parada(w.raiz) is None
     w.cola.detener(None, "w", "guarda_emergencia: prueba")
-    p = o.parada(a, V)
+    p = o.parada(w.raiz)
     assert "TODAS las bóvedas" in p.aviso_es and p.motivo == "guarda_emergencia: prueba"
-    for q, vault, clase in (("general", V, SinPermiso), ("directora", V, SinPermiso), ("ajena", V, SinPermiso), ("administradora", "otra-boveda", SinPermiso)):
-        assert error(o.parada, w[q], vault)[0] is clase and error(o.levantar_parada, w[q], vault, p.desde, "m")[0] is clase
-    assert error(o.levantar_parada, a, V, p.desde - 1, "m")[0] is OrdenNoAplicable and w.cola.parada()
-    o.levantar_parada(a, V, p.desde, "ya hay sitio")
+    for q in ("general", "directora", "ajena", "administradora"):       # administrar una bóveda entera no basta
+        assert error(o.parada, w[q])[0] is SinPermiso and error(o.levantar_parada, w[q], p.desde, "m")[0] is SinPermiso
+    assert error(o.levantar_parada, w.raiz, p.desde - 1, "m")[0] is OrdenNoAplicable and w.cola.parada()
+    o.levantar_parada(w.raiz, p.desde, "ya hay sitio")
     assert w.cola.parada() is None and [x["resultado"] for x in w.registro()[-2:]] == ["solicitada", "hecha"]
 
 
@@ -355,6 +447,7 @@ def test_registrar_una_partida_y_ofrecer_solo_los_ambitos_que_alcanza(w):
     assert error(crear, "administradora", derive_id("amb", V, "no existe"))[0] is NoEncontrado
     a = crear("administradora")
     assert (a.nombre, a.nivel.value, a.padre_id) == ("Las Marismas", "campana", R) and crear("administradora") == a
+    assert a.siguiente == "asignar_direccion" and not w.registro()[-1]["accion"].startswith("fijar")
     partida = crear("administradora", a.ambito_id, "partida", "Primera mesa")
     destinos = lambda q, amb: {x.ambito_id for x in o.destinos(w[q], V, amb)}  # noqa: E731
     assert destinos("directora2", P2_) == set() and {R, P1_} <= destinos("general", P2_)

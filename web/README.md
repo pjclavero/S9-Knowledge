@@ -13,6 +13,9 @@ Todavía sin rutas HTTP ni páginas: son servicios que las rutas llamarán.
 - `proyeccion.py` es el único módulo que ve lo oculto y decide con `decidir_visibilidad` y `mostrar_afirmacion` (contrato). `consultas.py` cuenta, ordena, pagina, puntúa y exporta solo lo que la proyección deja pasar.
 - Lo no visible y lo inexistente dan la misma respuesta (`NoEncontrado`). `SinPermiso` depende solo del rol y se decide antes de buscar el objeto.
 - De una entidad sin ningún nombre a la vista no hay ficha: lo que dicen de ella las fuentes visibles sale con la cita y con un id que solo vale en esa vista.
+- Un nombre o un alias se oculta junto con las citas en las que se lee: la orden las enseña, exige decidirlas y devuelve las que quedan abiertas.
+- Una orden con varias piezas que falla a medias responde `AplicadaEnParte`: qué se aplicó, qué falta y qué no se ha podido confirmar. Repetirla hace solo lo que falta.
+- La parada de emergencia es de toda la cola: solo la ve y la levanta quien administra el sistema.
 - Una orden se anota antes de ejecutarse; si no se puede anotar, no se ejecuta. El registro solo se añade: lo imponen disparadores de la base. No protege de quien pueda escribir el fichero directamente.
 
 ## Primer administrador

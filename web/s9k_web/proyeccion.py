@@ -674,6 +674,15 @@ class Proyeccion:
                              documento_es=self._titulo(self._b.nodo(M.DOCUMENTO, f["document_id"])), citas=list(citas.values()),
                              afirmaciones=afirmaciones)
 
+    def citas_que_nombran(self, nombre: str) -> list[Registro]:
+        """Citas que ve en las que se lee `nombre`, de la versión más reciente a la más antigua."""
+        rs = [e for e in self._b.todos(M.EVIDENCIA) if textos.nombra(e["cita"], nombre) and self._citable(e["id"])]
+        return sorted(rs, key=lambda e: (e["document_id"], -(self._b.nodo(M.FRAGMENTO, e["chunk_id"]).get("revision_documento") or 0), e["inicio"], e["id"]))
+
+    def titulo_de(self, documento_id: str) -> str:
+        """De un documento del que ya se ve una cita."""
+        return self._titulo(self._b.nodo(M.DOCUMENTO, documento_id))
+
     def _dicho(self, evidencia_id: str) -> tuple[str, str]:
         e = self._b.nodo(M.EVIDENCIA, evidencia_id)
         return e["document_id"], e["cita"]

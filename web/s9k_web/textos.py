@@ -1,6 +1,9 @@
 """Textos visibles en castellano. Los nombres propios, las citas y las etiquetas publicadas no se tocan."""
 from __future__ import annotations
 
+import re
+import unicodedata
+
 from enum import StrEnum
 
 from s9k_contrato.comun import NivelAmbito, NivelVisibilidad, Postura, TipoElemento
@@ -56,6 +59,24 @@ OCULTACION_DUDOSA = ("En esta versión se ha retocado o borrado algo que alguien
 LEVANTAR_PARADA = ("La ingesta se detuvo por una emergencia y ningún trabajo avanza. Al levantar la parada, la cola vuelve a "
                    "procesar enseguida los documentos pendientes de TODAS las bóvedas. Hazlo solo si la causa está resuelta. El "
                    "trabajo que se interrumpió no continúa solo: hay que reanudarlo aparte.")
+
+
+NOMBRE_EN_CITAS = "El nombre se sigue leyendo en las citas de esta lista mientras queden abiertas."
+NOMBRE_ALCANCE = ("Se han buscado citas con ese nombre, escrito igual, en los ámbitos que alcanzas. No se han mirado otros ámbitos, otras "
+                  "formas del nombre, las descripciones ni los títulos.")
+ASIGNAR_DIRECCION = ("Registrarlo no hace miembro a nadie, tampoco a ti. El paso siguiente es asignar quién lo "
+                     "dirige: su pertenencia y sus permisos.")
+
+
+def _palabras(t: str) -> str:
+    plano = "".join(c for c in unicodedata.normalize("NFKD", t).casefold() if not unicodedata.combining(c))
+    return f" {' '.join(re.findall(r'[^\W_]+', plano))} "
+
+
+def nombra(texto_literal: str, nombre: str) -> bool:
+    """¿Se lee el nombre, por palabras enteras, sin mirar mayúsculas, tildes ni puntuación?"""
+    n = _palabras(nombre)
+    return n in _palabras(texto_literal) if n.strip() else nombre in texto_literal
 
 
 def cita(texto_literal: str) -> str:
