@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from escritor_fabrica import decision
-from mundo import ANA, BRUNO, EVA, P1, P1_, PUERTO, R, V, Lote, corregir, derive_id, elemento, ent
+from mundo import ANA, BRUNO, EVA, P1, P1_, PUERTO, R, V, Destinatario, Lote, corregir, derive_id, elemento, ent, revelacion
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.contexto import ref_de
 
@@ -159,6 +159,22 @@ def hecho_copiado(m, orden: str, datos: dict, nivel="partida") -> tuple[str, str
     corregir(m, "deshacer", [suyos["Noa"]], motivo="no son la misma", undo_of=fusion)
     copia, = (i for i in hechos().values() if i != junto)
     return copia, cierre
+
+
+def contado(m) -> tuple[str, str, str]:
+    """Un hecho que dicen un pregón, donde el motor propone reservarlo a la dirección, y en secreto un recado; y se le revela a Ana en
+    la sesión 3: solo por eso lo lee. Da el documento del pregón, el hecho y la revelación."""
+    motor = {"nivel": "director", "origen": "indicada_en_texto", "reason_code": "prueba", "reason_es": "lo dice el texto"}
+    docs = []
+    for doc, nivel, palabras, suyo in (("pregón", "partida", "guarda", motor), ("recado", "secreto", "esconde", None)):
+        l = Lote(doc, ambito=P1, nivel=nivel, doc=doc)
+        hecho = l.afirma(l.referir(EVA), "guarda", "el candil", l.frase(f"Eva {palabras} el candil"), clave="candil", predicate_original=palabras,
+                         restriccion_propuesta=suyo)
+        m.lote(l)
+        docs.append(l.doc)
+    r = revelacion(P1, [elemento("afirmacion", hecho)], Destinatario(tipo="personaje", id=ANA), 3)
+    m.ok(m.esc.apply_revelation(r))
+    return docs[0], hecho, r.revelacion_id
 
 
 def confesion(m) -> tuple[str, str, str]:

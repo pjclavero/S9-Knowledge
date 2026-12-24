@@ -58,7 +58,8 @@ def sin_lo_ajeno(b: Instantanea, leida: Instantanea, mira: ContextoLector, otro:
 
     def ajeno(etiqueta: str, r: dict) -> bool:
         if any(la_abre(c, r) for c in concedidas.get(r["elemento_clave"], ())):
-            lo_ve = ver_afirmacion(leida, r["id"], otro).visible if etiqueta == M.AFIRMACION else visible(leida, etiqueta, r["id"], otro)
+            # Un hecho que es parte de otro se lee por `ver_afirmacion`; una nota propia sobre algo retirado, solo por su nivel.
+            lo_ve = visible(leida, etiqueta, r["id"], otro) or (etiqueta == M.AFIRMACION and ver_afirmacion(leida, r["id"], otro).visible)
             return lo_ve and not suya.muestra(etiqueta, b.nodo(etiqueta, r["id"]))
         return ve(otro, r) and not ve(mira, r)
     cambios: dict[str, list[dict]] = {}

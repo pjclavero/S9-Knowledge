@@ -33,8 +33,8 @@ FRAGMENTOS = 20
 #: Avisos que no piden un nivel: se cierran sin cambiar nada.
 SE_DA_POR_VISTO = ("contradiccion", "sin_verlo", "cierre_copiado")
 NOMBRES = (T.nombre, T.alias)
-#: Lo que se lee por sus citas: `que_abre` dice si, abierto, no se vería.
-POR_SUS_CITAS = (T.afirmacion, T.equivalencia_identidad)
+#: Lo que se clasifica solo: `que_abre` dice si, abierto, no se vería, y si, cerrado, alguien lo seguiría leyendo.
+SOLAS = (T.entidad, T.afirmacion, T.evento, T.equivalencia_identidad, T.evidencia)
 #: Lo que se clasifica desde su propia página. Un fragmento, con sus citas.
 AQUI_SE_CLASIFICA = (*NOMBRES, T.descripcion, T.entidad, T.afirmacion, T.evento, T.equivalencia_identidad, T.documento, T.evidencia)
 
@@ -66,6 +66,7 @@ class Propuesta:
     vista: str = ""
     elegido: dict[str, str] = field(default_factory=dict)     # al volver a enseñarla: lo que se había elegido
     avisa: AbiertasSinCita | None = None                      # lo que no se verá con lo elegido
+    tipo: T | None = None                                     # de lo que se puede unir a otro: hay que decir que valdría para los dos
 
     @property
     def decidibles(self) -> list:
@@ -169,13 +170,13 @@ def registrar(app: FastAPI, web: Web) -> None:
         if e.tipo == T.descripcion:
             d = b.ordenar("que_cambia_descripcion", e, nivel.value)
             return Propuesta(nivel, descripcion=d, vista=d.huella)
-        if e.tipo in POR_SUS_CITAS:
+        if e.tipo in SOLAS:
             try:
                 a = b.ordenar("que_abre", e, nivel.value)
             except NoEncontrado:                              # consta en otro ámbito: lo dirá la orden
-                return Propuesta(nivel)
-            return Propuesta(nivel, abre=a, vista=a.huella or "")
-        return Propuesta(nivel)
+                return Propuesta(nivel, tipo=e.tipo)
+            return Propuesta(nivel, abre=a, vista=a.huella or "", tipo=e.tipo)
+        return Propuesta(nivel, tipo=e.tipo)
 
     def argumentos(p: Propuesta, f: Formulario) -> dict[str, Any]:
         """Lo que se ha elegido para lo que se enseñó. Si ya no es lo que hay, no se manda nada."""

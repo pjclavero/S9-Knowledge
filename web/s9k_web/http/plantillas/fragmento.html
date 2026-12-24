@@ -7,7 +7,7 @@
 <h1>Decidir un fragmento</h1>
 <p>Elige quién puede ver cada parte. Abrir solo el fragmento no abre sus citas ni sus afirmaciones.</p>
 {{ m.errores_de(errores) }}
-{% if avisa %}{{ m.sin_cita(boveda, avisa.sin_cita) }}{% endif %}
+{% if avisa %}{{ m.sin_cita(boveda, avisa.sin_cita) }}{{ m.siguen_revelados(boveda, avisa.siguen_revelados) }}{% endif %}
 <form method="post" action="{{ boveda.enlace(ruta ~ "/" ~ v.fragmento.elemento.id) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="vista" value="{{ vista }}">
