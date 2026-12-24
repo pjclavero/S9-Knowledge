@@ -4,7 +4,7 @@
 {% block contenido %}
 <p><a href="{{ boveda.enlace("/correcciones") }}">Correcciones</a></p>
 <h1>Deshacer una corrección</h1>
-{% if suya %}<p>{{ op|es }} de {{ suya.author }}, {{ suya.created_at|instante }}. Motivo: {{ suya.reason_es }}</p>{% endif %}
+{% if suya %}<p>{{ suya.op|es }} de {{ suya.author }}, {{ suya.created_at|instante }}.{% if suya.motivo %} Motivo: {{ suya.motivo }}{% endif %}</p>{% endif %}
 {{ m.errores_de(errores) }}
 {% if antes %}
 <h2>Primero hay que deshacer</h2>

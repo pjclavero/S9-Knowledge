@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol, Sequence, TypeVar
 
 from s9k_contrato.comun import AmbitoRef, NivelAmbito, NivelVisibilidad, subclave_texto
 from s9k_contrato.conocimiento import KnowledgeBatch
@@ -26,9 +26,10 @@ from s9k_contrato.publicacion import (
     Revelacion,
     Sesion,
 )
+from s9k_contrato.web import ContextoLector
 
-from . import alcance, catalogo, fuentes, modelo as M, reclasificacion, resolucion
-from .alcance import CLAVE_DUPLICADA
+from . import alcance, catalogo, fuentes, modelo as M, reclasificacion, repaso, resolucion
+from .alcance import CLAVE_DUPLICADA, puede_nombrarse
 from .contexto import Contexto, NoAplicable, ambito_ref
 from .correcciones import ReciboCorreccion
 from .estado import Borrador, LecturaEstado, Plan
@@ -102,32 +103,47 @@ class EscritorCanonico:
             guardar_lote(cx, lote, dict(chunks))              # el original, por si su documento cambia de ámbito
         return r
 
-    def apply_correction(self, correction: Correction) -> PublicationReceipt:
+    def apply_correction(self, correction: Correction, *, lectores: Sequence[ContextoLector] | None = None) -> PublicationReceipt:
+        """`lectores`: con qué ojos mira quien ordena (`quien`): los contextos con que se le enseñan las cosas, uno por ámbito que
+        alcanza, calculados desde su sesión y nunca recibidos con la petición. La respuesta no dice nada de lo que no ve. Sin
+        ellos, el recibo lleva `sin_lectores`; una lista vacía o de otra bóveda es un error de quien llama."""
+        quien = _lectores(correction.vault_id, lectores)
+
         def planificar(cx: Contexto) -> PublicationReceipt:
+            cx.lectores = quien
             efecto = alcance.planificar_correccion(cx, correction)
             r = self._recibo_efecto(cx, correction.correction_id, efecto)
-            return ReciboCorreccion(**r.model_dump(), decisiones_sustituidas=sorted(cx.sustituidas)) if cx.sustituidas else r
-        return self._orden(correction.vault_id, correction.correction_id, planificar)
+            suyas = alcance.sustituidas(cx)
+            return ReciboCorreccion(**r.model_dump(), decisiones_sustituidas=suyas) if suyas else r
+        r = self._orden(correction.vault_id, correction.correction_id, planificar, correccion=correction)
+        return ReciboCorreccion(**{**r.model_dump(), "sin_lectores": True}) if quien is None else r
 
-    def alcance_de(self, correction: Correction) -> alcance.Alcance:
+    def alcance_de(self, correction: Correction, *, lectores: Sequence[ContextoLector] | None = None) -> alcance.Alcance:
         """Qué haría hoy esa corrección, sin escribir nada: por elemento, cómo está y cómo quedaría (`ElementoAfectado`); y, si no
         se puede dar, por qué. Son los mismos pasos que `apply_correction`. Al deshacer, lanza `NoAplicable` si lo que se quiere
-        deshacer no consta. Puede nombrar cosas que quien pregunta no ve: quien la llama lo comprueba antes de enseñar nada."""
-        return self._alcance(correction.vault_id, lambda _: correction)
+        deshacer no consta. Sin `lectores` puede nombrar cosas que quien pregunta no ve: quien la llama lo comprueba antes de
+        enseñar nada. Con ellos (como en `apply_correction`), solo lo que ve."""
+        return self._alcance(correction.vault_id, lambda _: correction, lectores)
 
-    def alcance_de_deshacer(self, vault_id: str, correction_id: str) -> alcance.Alcance:
+    def alcance_de_deshacer(self, vault_id: str, correction_id: str, *,
+                            lectores: Sequence[ContextoLector] | None = None) -> alcance.Alcance:
         """`alcance_de` la orden de deshacer esa corrección."""
-        return replace(self._alcance(vault_id, lambda hoy: alcance.deshacer_de(hoy, correction_id)), correction_id=correction_id)
+        return replace(self._alcance(vault_id, lambda hoy: alcance.deshacer_de(hoy, correction_id), lectores), correction_id=correction_id)
 
-    def _alcance(self, vault_id: str, orden: Callable[[Contexto], Correction]) -> alcance.Alcance:
+    def _alcance(self, vault_id: str, orden: Callable[[Contexto], Correction],
+                 lectores: Sequence[ContextoLector] | None) -> alcance.Alcance:
+        quien = _lectores(vault_id, lectores)
+
         def mirar(tx: LecturaEstado) -> alcance.Alcance:
-            hoy = Contexto(Borrador(tx), self._reloj())
-            return alcance.alcance_de(Contexto(Borrador(tx), self._reloj()), hoy, orden(hoy))
+            hoy, cx = (Contexto(Borrador(tx), self._reloj()) for _ in range(2))
+            cx.lectores = quien
+            return alcance.alcance_de(cx, hoy, orden(hoy))
         return self._almacen.leer_con(vault_id, mirar)
 
     def apply_revelation(self, revelacion: Revelacion) -> PublicationReceipt:
         def planificar(cx: Contexto) -> PublicationReceipt:
-            return self._recibo_efecto(cx, revelacion.revelacion_id, aplicar(cx, revelacion))
+            efecto = aplicar(cx, revelacion)
+            return self._recibo_efecto(cx, efecto.guardada or revelacion.revelacion_id, efecto)
         return self._orden(revelacion.vault_id, revelacion.revelacion_id, planificar)
 
     # ------------------------------------------------------------- catálogo
@@ -151,14 +167,24 @@ class EscritorCanonico:
                           a.ambito_id)
         return a
 
-    def registrar_sesion(self, sesion: Sesion) -> PublicationReceipt:
-        return self._catalogo(sesion.session_id, lambda cx: catalogo.registrar_sesion(cx, sesion))
+    def registrar_sesion(self, sesion: Sesion, *, vista: Mapping[str, Any] | None = None,
+                         lectores: Sequence[ContextoLector] | None = None) -> PublicationReceipt:
+        """`vista={"revision": n}`: la que tenía delante quien la registra. Si desde entonces han cambiado la sesión o sus propuestas,
+        no se registra (`visto.VISTA_CAMBIADA`). `lectores`, como en `apply_correction`: ni eso ni el recibo cuentan las propuestas que
+        no ve; la regla se aplica igual a todas."""
+        quien = _lectores(sesion.vault_id, lectores)
+
+        def registrar(cx: Contexto) -> Efecto:
+            cx.lectores = quien
+            return catalogo.registrar_sesion(cx, sesion, vista=vista)
+        return self._catalogo(sesion.session_id, registrar)
 
     def registrar_grupo(self, grupo: Grupo) -> PublicationReceipt:
         return self._catalogo(grupo.grupo_id, lambda cx: catalogo.registrar_grupo(cx, grupo))
 
-    def registrar_membresia(self, membresia: Membresia) -> PublicationReceipt:
-        return self._catalogo(membresia.membresia_id, lambda cx: catalogo.registrar_membresia(cx, membresia))
+    def registrar_membresia(self, membresia: Membresia, *, vista: Mapping[str, Any] | None = None) -> PublicationReceipt:
+        """`vista`, como en `registrar_sesion`: aquí cuentan la membresía y su grupo."""
+        return self._catalogo(membresia.membresia_id, lambda cx: catalogo.registrar_membresia(cx, membresia, vista=vista))
 
     def registrar_precision(self, vault_id: str, objeto: str, precision: float, evaluador: str) -> PublicationReceipt:
         """`objeto`: id de la ejecución de evaluación que la midió."""
@@ -253,6 +279,7 @@ class EscritorCanonico:
                 return inf
             if inf.huella != huella_simulada:
                 raise NoAplicable(NO_VERIFICADA, "el resultado no es el de la simulación indicada: simula de nuevo")
+            repaso.anotar(cx)
             catalogo.asegurar_boveda(cx)
             _subir_revision(cx)
             cx.b.crear(M.MIGRACION, M.huella("migracion", vault_id, str(cx.revision + 1)), autor=autor, motivo_es=motivo,
@@ -286,6 +313,7 @@ class EscritorCanonico:
                 raise NoAplicable(NO_RECLASIFICABLE, "el resultado no es el de la simulación indicada: simula de nuevo")
             if (repetida := cx.b.unicidad_violada()):
                 raise NoAplicable(CLAVE_DUPLICADA, "el resultado duplicaría algo ya publicado: no se escribe nada", repetida)
+            repaso.anotar(cx)
             _subir_revision(cx)
             cx.b.crear(M.MIGRACION, M.huella("reclasificacion", vault_id, str(cx.revision + 1)), clase="ambito", autor=autor,
                        motivo_es=motivo, huella_migracion=inf.huella, documento_id=documento_id, origen_id=inf.origen,
@@ -305,7 +333,7 @@ class EscritorCanonico:
         return self._orden(vault_de(objeto) or "", objeto, lambda cx: self._recibo_efecto(cx, objeto, orden(cx)))
 
     def _orden(self, vault_id: str, objeto: str, planificar: Callable[[Contexto], PublicationReceipt], *,
-               lote: bool = False) -> PublicationReceipt:
+               lote: bool = False, correccion: Correction | None = None) -> PublicationReceipt:
         def trabajo(tx: Transaccion) -> PublicationReceipt:
             b = Borrador(tx)
             cx = Contexto(b, self._reloj())
@@ -319,10 +347,13 @@ class EscritorCanonico:
                 return r                                     # nada que escribir: ni recibo ni revisión nuevos
             repetida = b.unicidad_violada()
             if repetida:                                     # lo rechazaría el almacén: mejor un motivo que una excepción
+                if correccion is not None and not puede_nombrarse(cx, correccion, repetida):
+                    repetida = objeto
                 return rechazado(cx, objeto, [Rejection(object_id=repetida, code=CLAVE_DUPLICADA, message_es=(
                     "El resultado duplicaría algo publicado después: corrígelo o retíralo antes. No se ha escrito nada."))])
             catalogo.asegurar_boveda(cx)
             r = recibo_final(cx, r)
+            repaso.anotar(cx, lote=lote)
             _subir_revision(cx, puede_solo_anadir=lote)
             b.crear(M.RECIBO, r.receipt_id, objeto_id=objeto, estado_recibo=r.state.value, revision=r.graph_revision,
                     contenido=json.dumps(r.model_dump(mode="json"), sort_keys=True, ensure_ascii=False),
@@ -339,7 +370,19 @@ def _subir_revision(cx: Contexto, *, puede_solo_anadir: bool = False) -> None:
     revision, exigible = cx.revision + 1, cx.b.nodo(M.BOVEDA, cx.vault).get("revision_exigible")   # type: ignore[union-attr]
     if exigible is None or not (puede_solo_anadir and cx.b.plan().solo_anade):
         exigible = revision
+    plan = cx.b.plan()
+    for etiqueta in M.SELLADAS:
+        for i in [*(r["id"] for r in plan.crear.get(etiqueta, ())), *(i for i, _ in plan.cambiar.get(etiqueta, ()))]:
+            cx.b.cambiar(etiqueta, i, cambio_revision=revision)
     cx.b.cambiar(M.BOVEDA, cx.vault, revision=revision, revision_exigible=exigible, formato=M.FORMATO)
+
+
+def _lectores(vault_id: str, lectores: Sequence[ContextoLector] | None) -> tuple[ContextoLector, ...] | None:
+    if lectores is None:
+        return None
+    if not lectores or any(x.vault_id != vault_id for x in lectores):
+        raise ValueError("«lectores» no puede estar vacío ni ser de otra bóveda: di qué ve quien ordena, o no digas nada")
+    return tuple(lectores)
 
 
 def recibo_final(cx: Contexto, r: PublicationReceipt) -> PublicationReceipt:

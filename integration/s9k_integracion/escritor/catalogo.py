@@ -5,6 +5,8 @@ un grupo o una membresía después de materializar no cambia ninguna concesión 
 """
 from __future__ import annotations
 
+from typing import Any, Mapping
+
 from pydantic import ValidationError
 
 from s9k_contrato.comun import AMBITOS_PARTICULARES, AmbitoRef
@@ -20,7 +22,9 @@ from s9k_contrato.web import ContextoLector
 
 from . import modelo as M
 from .contexto import Contexto, NoAplicable, ambito_ref, volcar
+from .quien import quien_ordena
 from .revelaciones import Efecto, membresias_de, reevaluar_sesion
+from .visto import comprobar_registro
 
 CATALOGO = "CATALOGO_INCOHERENTE"
 YA_EXISTE = "AMBITO_YA_REGISTRADO"
@@ -63,9 +67,13 @@ def registrar_ambito(cx: Contexto, a: AmbitoRef, nombre: str, por: str, *, renom
                nombre=nombre, regla_activada=False, registrado_por=por, registrado_en=cx.instante)
 
 
-def registrar_sesion(cx: Contexto, s: Sesion) -> Efecto:
+def registrar_sesion(cx: Contexto, s: Sesion, *, vista: Mapping[str, Any] | None = None) -> Efecto:
     """Alta o edición. Después se reevalúan las propuestas pendientes de esa sesión (§5.6.3)."""
     _boveda(cx, s.vault_id, s.session_id)
+    comprobar_registro(cx, vista, s.session_id, lambda: [
+        cx.b.nodo(M.SESION, s.session_id),
+        *(p for p in cx.b.buscar(M.PROPUESTA, "session_id", [s.session_id])
+          if quien_ordena(cx, vista["revision"]).ve_propuesta(p))])                                   # type: ignore[index]
     cadena = _particular(cx, s.ambito_id)
     for p in s.participantes_autorizados:
         motivo = cx.disponible(p, cadena)
@@ -89,8 +97,9 @@ def registrar_grupo(cx: Contexto, g: Grupo) -> None:
         cx.b.cambiar(M.GRUPO, g.grupo_id, **props)
 
 
-def registrar_membresia(cx: Contexto, m: Membresia) -> None:
+def registrar_membresia(cx: Contexto, m: Membresia, *, vista: Mapping[str, Any] | None = None) -> None:
     _boveda(cx, m.vault_id, m.membresia_id)
+    comprobar_registro(cx, vista, m.membresia_id, lambda: [cx.b.nodo(M.MEMBRESIA, m.membresia_id), cx.b.nodo(M.GRUPO, m.grupo_id)])
     cadena = _particular(cx, m.ambito_id)
     g = cx.b.nodo(M.GRUPO, m.grupo_id)
     if g is None or g["ambito_id"] != m.ambito_id:

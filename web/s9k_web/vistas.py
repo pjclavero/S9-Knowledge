@@ -401,14 +401,17 @@ class AvisoView(Modelo):
     nivel_fuente: NivelVisibilidad
     document_id: ObjId | None = Field(default=None, description="Si el aviso es de un documento, un fragmento o una cita, el suyo.")
     clase: str = Field(description="nivel: se resuelve clasificando. contradiccion: la fuente nueva da otro dato, sin publicar. "
-                                   "por_decidir: fragmentos que podrían decir lo que alguien ocultó. Los enseña `fragmentos`.")
+                                   "por_decidir: fragmentos que podrían decir lo que alguien ocultó. Los enseña `fragmentos`. "
+                                   "sin_verlo: una orden cambió algo que quien la dio no ve; se da por visto, sin nivel.")
+    afectados: list[ElementoVisible] = Field(default_factory=list, description="En «sin_verlo», todo lo que cambió, publicado o no. "
+                                             "`nivel_publicado` y `nivel_fuente` son los de antes y después.")
     elementos: list[ElementoRef] = Field(default_factory=list, description="Por decidir, texto nuevo: se deciden de una vez, o uno a uno.")
     uno_a_uno: list[ElementoRef] = Field(default_factory=list, description="Por decidir, dicen algo de lo ocultado: de una vez solo se cierran.")
     campo: str | None = None
     propuesto_es: str | None = Field(default=None, description="El dato de la fuente nueva, en una contradicción.")
     evidences: list[EvidenceView] = Field(default_factory=list)
     documentos: dict[str, ObjId] = Field(default_factory=dict, description="De cada cita de `evidences`, el documento.")
-    ocultacion_es: str | None = Field(default=None, description="Si está restringido por algo que se ocultó en otra versión.")
+    ocultacion_es: str | None = Field(default=None, description="Lo que hay que saber para decidirlo: p. ej., que está restringido por algo que se ocultó.")
 
 
 class EsperaDocumentoView(Modelo):

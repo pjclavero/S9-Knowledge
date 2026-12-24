@@ -3,7 +3,7 @@
 {% block titulo %}Avisos · {{ boveda.nombre }}{% endblock %}
 {% block contenido %}
 <h1>Avisos</h1>
-<p>Lo que espera que decidas tú u otra persona con tu mismo permiso. Hasta entonces, nada de esto queda más a la vista.</p>
+<p>Lo que espera que decidas tú u otra persona con tu mismo permiso. De lo que trae una fuente nueva, hasta entonces nada queda más a la vista.</p>
 {% if esperas %}
 <section>
 <h2>Documentos con algo en espera <span class="cuenta">({{ esperas|length }})</span></h2>
@@ -19,7 +19,8 @@
 </ul>
 </section>
 {% endif %}
-{% for clase, titulo in (("nivel", "Fuentes con otro nivel"), ("contradiccion", "Fuentes que dan otro dato")) %}
+{% for clase, titulo in (("nivel", "Fuentes con otro nivel"), ("contradiccion", "Fuentes que dan otro dato"),
+                         ("sin_verlo", "Órdenes que cambiaron algo que quien las dio no ve")) %}
 {% set suyos = avisos|selectattr("clase", "equalto", clase)|list %}
 {% if suyos %}
 <section>
@@ -28,8 +29,8 @@
   {% for a in suyos %}
   <li class="afirmacion">
     <p>{{ a.elemento.tipo|es }}: <bdi>{{ a.texto_es }}</bdi></p>
-    <p class="datos">{% if clase == "nivel" %}Publicado como «{{ a.nivel_publicado|es }}»; la fuente nueva es «{{ a.nivel_fuente|es }}».{% else %}La fuente nueva dice{% if a.campo %} ({{ a.campo }}){% endif %}: {{ a.propuesto_es or "otra cosa" }}.{% endif %}</p>
-    <p><a href="{{ boveda.enlace("/avisos/" ~ a.aviso_id, ambito=a.ambito_id) }}">Decidir</a></p>
+    <p class="datos">{% if clase == "nivel" %}Publicado como «{{ a.nivel_publicado|es }}»; la fuente nueva es «{{ a.nivel_fuente|es }}».{% elif clase == "sin_verlo" %}Cambió {{ a.afectados|length|cuantos("elemento", "elementos") }}. Antes de la orden, «{{ a.nivel_publicado|es }}»; después, «{{ a.nivel_fuente|es }}».{% else %}La fuente nueva dice{% if a.campo %} ({{ a.campo }}){% endif %}: {{ a.propuesto_es or "otra cosa" }}.{% endif %}</p>
+    <p><a href="{{ boveda.enlace("/avisos/" ~ a.aviso_id, ambito=a.ambito_id) }}">{{ "Mirar" if clase == "sin_verlo" else "Decidir" }}</a></p>
   </li>
   {% endfor %}
 </ul>

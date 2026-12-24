@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Callable, Iterable
 
 from fastapi import FastAPI
@@ -29,6 +30,8 @@ from .sesion import Formulario
 #: Con más piezas que estas se elige un nivel para todas: un formulario tiene un máximo de campos.
 UNA_A_UNA = 120
 FRAGMENTOS = 20
+#: Avisos que no piden un nivel: se cierran sin cambiar nada.
+SE_DA_POR_VISTO = ("contradiccion", "sin_verlo")
 NOMBRES = (T.nombre, T.alias)
 #: Lo que se clasifica desde su propia página. Un fragmento, con sus citas.
 AQUI_SE_CLASIFICA = (*NOMBRES, T.descripcion, T.entidad, T.afirmacion, T.evento, T.equivalencia_identidad, T.documento, T.evidencia)
@@ -123,6 +126,27 @@ def como_se_lee(request: Request, b: Boveda, e: ElementoRef) -> tuple[str, Nivel
     if nombre is None:
         raise NoEncontrado
     return nombre, nivel(), f"/entidades/{e.id}"
+
+
+@dataclass(frozen=True)
+class Hecha:
+    """Una corrección como se cuenta aquí. El motivo, solo si lo da `auditoria`: es texto libre, y solo lo lee quien dirige."""
+
+    correction_id: str
+    op: CorrectionOp
+    author: str
+    created_at: datetime
+    undone: bool
+    motivo: str = ""
+
+
+def hechas(b: Boveda) -> list[Hecha]:
+    """De la primera a la última: las de `auditoria`, que exige dirigir, y las demás de `correcciones`, que quien solo clasifica también deshace."""
+    res = [Hecha(x.correction_id, CorrectionOp(x.op), x.author, x.created_at, x.undone, x.reason_es) for x in b.q.auditoria()]
+    ya = {x.correction_id for x in res}
+    res += [Hecha(x.correction_id, CorrectionOp(x.op), x.author, datetime.fromisoformat(x.created_at), x.undone)
+            for x in b.q.correcciones() if x.correction_id not in ya]
+    return sorted(res, key=lambda x: (x.created_at, x.correction_id))
 
 
 def registrar(app: FastAPI, web: Web) -> None:
@@ -268,6 +292,13 @@ def registrar(app: FastAPI, web: Web) -> None:
     def esperados(a: AvisoView) -> list[str]:
         return [x.id for x in (*a.elementos, *a.uno_a_uno)]
 
+    def su_pagina(request: Request, b: Boveda, e: ElementoRef) -> str | None:
+        """Lo que cambió una orden puede no estar ya publicado: entonces no hay página a la que ir."""
+        try:
+            return como_se_lee(request, b, e)[2] if e.tipo in (T.afirmacion, T.entidad, T.evento, T.documento) else None
+        except NoEncontrado:
+            return None
+
     def un_aviso(request: Request, b: Boveda, aviso_id: str, nivel: NivelVisibilidad | None, estado: int = 200, errores: list[str] | None = None,
                  motivo: str = "") -> Response:
         a = el_aviso(b, aviso_id)
@@ -280,7 +311,8 @@ def registrar(app: FastAPI, web: Web) -> None:
                 dice = [c.texto_es for c in v.citas]
                 piezas += [(x, suyo, x.elemento in a.uno_a_uno, dice if x is v.fragmento else []) for x in (v.fragmento, *v.citas) if x.elemento.id in esperan]
         decide_aqui = a.clase == "nivel" and a.elemento.tipo != T.fragmento
-        return web.pagina(request, "aviso.html", estado, boveda=b, a=a, documento_id=documento_id, piezas=piezas, decide_aqui=decide_aqui,
+        paginas = {x.elemento.id: p for x in a.afectados if (p := su_pagina(request, b, x.elemento))}
+        return web.pagina(request, "aviso.html", estado, boveda=b, a=a, documento_id=documento_id, piezas=piezas, decide_aqui=decide_aqui, paginas=paginas,
                           propuesta=proponer(b, a.elemento, nivel) if nivel and decide_aqui else None, vista=huella(esperados(a)),
                           errores=errores or [], motivo=motivo)
 
@@ -293,7 +325,7 @@ def registrar(app: FastAPI, web: Web) -> None:
     def resolver(request: Request, vault_id: str, aviso_id: str) -> Response:
         b, f = Boveda(web, request, vault_id), formulario(request)
         a, motivo = el_aviso(b, aviso_id), f.texto("motivo")
-        nivel = None if a.clase == "contradiccion" else nivel_valido(f.texto("nivel"))
+        nivel = None if a.clase in SE_DA_POR_VISTO else nivel_valido(f.texto("nivel"))
 
         def otra_vez(estado: int, errores: list[str]) -> Response:
             return un_aviso(request, Boveda(web, request, vault_id), aviso_id, nivel, estado, errores, motivo)
@@ -320,8 +352,7 @@ def registrar(app: FastAPI, web: Web) -> None:
     def correcciones(request: Request, vault_id: str) -> Response:
         b = Boveda(web, request, vault_id)
         deshacibles = {x.correction_id for x in b.q.correcciones() if x.deshacible}
-        propias = [(x, CorrectionOp(x.op)) for x in reversed(b.q.auditoria())]
-        return web.pagina(request, "correcciones.html", boveda=b, pagina=paginar(propias, entero(request, "desde"), LIMITE),
+        return web.pagina(request, "correcciones.html", boveda=b, pagina=paginar(hechas(b)[::-1], entero(request, "desde"), LIMITE),
                           deshacibles=deshacibles)
 
     def deshaciendo(request: Request, b: Boveda, correction_id: str, estado: int = 200, errores: list[str] | None = None, motivo: str = "") -> Response:
@@ -330,9 +361,9 @@ def registrar(app: FastAPI, web: Web) -> None:
             v = b.ordenar("que_deshace", correction_id)
         except DeshacerAntesOtra as e:                        # solo la recibe quien ve también esas
             v, estado, antes, errores = None, e.estado, e.antes, [e.mensaje_es]
-        suya = next((x for x in b.q.auditoria() if x.correction_id == correction_id), None)
+        suya = next((x for x in hechas(b) if x.correction_id == correction_id), None)
         return web.pagina(request, "deshacer.html", estado, boveda=b, v=v, antes=antes, correction_id=correction_id, errores=errores or [], motivo=motivo,
-                          suya=suya, op=CorrectionOp(suya.op) if suya else None)
+                          suya=suya)
 
     @app.get(BASE + "/correcciones/{correction_id}/deshacer", response_model=None)
     def que_deshace(request: Request, vault_id: str, correction_id: str) -> Response:

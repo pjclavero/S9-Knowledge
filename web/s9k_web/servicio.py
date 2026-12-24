@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Callable, TypeVar
 
 from s9k_contrato.ids import ambito_raiz
-from s9k_contrato.web import Permiso
+from s9k_contrato.web import ContextoLector, Permiso
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.estado import Borrador
 
@@ -85,6 +85,18 @@ class ServicioLectura:
         """Perspectiva de un ámbito sin proyectarlo, para comprobar permisos. No mira si hay algo en él."""
         lector = resolver(b, self._directorio, persona_id, Seleccion(ambito_id=ambito_id), self._reloj())
         return lector, Proyeccion(b, lector.ctx)
+
+    def lectores(self, b: Instantanea, persona_id: str) -> list[ContextoLector]:
+        """Con qué ojos mira esa persona: un contexto por ámbito que alcanza, sin personaje, que es como se dan las órdenes. Es lo que el
+        escritor necesita para no decirle nada de lo que no ve. Salen de su cuenta: no hay forma de pedirlos."""
+        ahora, res = self._reloj(), []
+        propios = resolver(b, self._directorio, persona_id, Seleccion(), ahora).propios
+        for a in sorted({*propios, *compartidos(b)}):
+            try:
+                res.append(resolver(b, self._directorio, persona_id, Seleccion(ambito_id=a), ahora).ctx)
+            except NoEncontrado:
+                continue
+        return res
 
     def perspectiva(self, vault_id: str, usuario_id: str | None, seleccion: Seleccion, *, margen_s: float = 0.0,
                     respaldo: bool = True) \

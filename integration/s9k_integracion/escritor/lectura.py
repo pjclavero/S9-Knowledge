@@ -27,7 +27,7 @@ from s9k_contrato.web import (
 )
 
 from . import modelo as M
-from .contexto import ETIQUETA_DE, NoAplicable, ambito_ref, clave_elemento, ref_de
+from .contexto import ETIQUETA_DE, SIN_VERLO, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
 from .resolucion import ANULADA, RETIRADA, con_unidas, seguir
 
@@ -74,12 +74,28 @@ def efectivas(b: Borrador, registros: Iterable[Registro]) -> list[Concesion]:
     b.precargar(M.REVOCACION, revocaciones)
     rv = [RevocacionConcesion.model_validate_json(r["contenido"])
           for r in (b.nodo(M.REVOCACION, i) for i in revocaciones) if r is not None]
-    return concesiones_efectivas(concesiones, rv, revelaciones=[revelacion_de(r) for r in todas.values()])
+    # Dos series aparte (`revelaciones._identidad`) pueden decir lo mismo con otros registros: sus generaciones no se mezclan.
+    serie_de = {i: r["base_id"] if r.get("aparte") else None for i, r in todas.items()}
+    series: dict[str | None, list[Revelacion]] = {}
+    for r in todas.values():                                 # lo que revoca a una va con ella
+        series.setdefault(serie_de.get(r.get("revoca_a") or r["id"]), []).append(revelacion_de(r))
+    suyas: dict[str | None, list[Concesion]] = {}
+    for c in concesiones:
+        suyas.setdefault(serie_de.get(c.revelacion_id), []).append(c)
+    revocadas = {x.concesion_id: x for x in rv}
+    vivas = {c.concesion_id for serie, cs in suyas.items() for c in concesiones_efectivas(
+        cs, [revocadas[c.concesion_id] for c in cs if c.concesion_id in revocadas], revelaciones=series.get(serie, []))}
+    return [c for c in concesiones if c.concesion_id in vivas]
 
 
 def revelacion_de(r: Registro) -> Revelacion:
-    """El estado vigente/corregida/revocada es del registro; el resto del contenido no cambia nunca."""
-    return Revelacion.model_validate_json(r["contenido"]).model_copy(update={"estado": r["estado"]})
+    """El estado vigente/corregida/revocada es del registro, y también el id (`revelaciones._identidad`); el resto no cambia nunca."""
+    return Revelacion.model_validate_json(r["contenido"]).model_copy(update={"estado": r["estado"], "revelacion_id": r["id"]})
+
+
+def la_abre(concesion: Registro, r: Registro) -> bool:
+    """¿Es de ese registro la concesión del elemento? Dos registros pueden decir el mismo nombre, y quien lo reveló quizá solo veía uno."""
+    return concesion.get("registros") is None or r["id"] in concesion["registros"]
 
 
 def estado_de(b: Borrador, r: Registro) -> EstadoElemento:
@@ -87,7 +103,7 @@ def estado_de(b: Borrador, r: Registro) -> EstadoElemento:
     return EstadoElemento(
         elemento=ref_de(r), vault_id=b.vault_id, ambito_id=r["ambito_id"],
         nivel_ambito=ambito.nivel if ambito else None, nivel=NivelVisibilidad(r["nivel"]),
-        concesiones=efectivas(b, b.buscar(M.CONCESION, "elemento_clave", [r["elemento_clave"]])),
+        concesiones=efectivas(b, [c for c in b.buscar(M.CONCESION, "elemento_clave", [r["elemento_clave"]]) if la_abre(c, r)]),
         eje_sesiones=r["ambito_id"] if b.buscar(M.SESION, "ambito_id", [r["ambito_id"]]) else None,
         niveles_origen=r.get("niveles_origen"))
 
@@ -114,6 +130,9 @@ def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
     for a in b.buscar(M.AVISO, "ambito_id", ctx.cadena()):
         de_que = [b.nodo(e, i)["estado"] for e, ids in ((M.EVIDENCIA, a["evidencias"]), (M.FRAGMENTO, a.get("elementos"))) for i in ids or []]
         if de_que and all(estado == RETIRADA for estado in de_que):
+            continue
+        if a["clase"] == SIN_VERLO and not all(             # habla de piezas concretas: además, hay que verlas
+                (r := b.nodo(*x.split())) is not None and decidir_visibilidad(estado_de(b, r), ctx).visible for x in a["afectados"]):
             continue
         ambito = ambito_ref(b, a["ambito_id"])
         estado = EstadoElemento(elemento=ref_de(a), vault_id=b.vault_id, ambito_id=a["ambito_id"],
@@ -150,7 +169,8 @@ def sostenida(b: Borrador, apoyos: Iterable[Registro]) -> bool:
         f = b.nodo(M.FRAGMENTO, b.nodo(M.EVIDENCIA, a["evidencia_id"])["chunk_id"])      # type: ignore[index]
         return de_version(f, d["source_hash"], d["revision"]) or (                        # type: ignore[arg-type]
             bool(d.get("ultimo_hash")) and de_version(f, d["ultimo_hash"], d["ultima_revision"]))   # type: ignore[arg-type]
-    return any(vale(a) for a in apoyos)
+    # Los últimos, primero: casi siempre basta con uno, y es el que ya se tiene leído.
+    return any(vale(a) for a in sorted(apoyos, key=lambda a: a.get("revision") or 0, reverse=True))
 
 
 def estado_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> str:

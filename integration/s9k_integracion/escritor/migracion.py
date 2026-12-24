@@ -98,10 +98,10 @@ def _regrupar(cx: Contexto, r: Registro, inf: InformeMigracion) -> list[tuple[st
     """(id, propiedades con la clave nueva) de cada parte en que queda la afirmación."""
     grupos: dict[str, tuple[Registro, list[Registro]]] = {}
     for a in sorted(cx.b.buscar(M.APOYO, "afirmacion_id", [r["id"]]), key=orden_apoyo):
-        props = props_afirmacion(_contenido(a, r["id"]), r["ambito_id"])
+        props = props_afirmacion(_contenido(a, r["id"]), r["ambito_id"], r.get("nota_de"))
         grupos.setdefault(props["clave_logica"], (props, []))[1].append(a)
     if not grupos:                                           # sin apoyos (no debería): se conserva su contenido
-        props = props_afirmacion(_contenido(r, r["id"]), r["ambito_id"])
+        props = props_afirmacion(_contenido(r, r["id"]), r["ambito_id"], r.get("nota_de"))
         grupos[props["clave_logica"]] = (props, [])
     primero, *resto = grupos.items()                         # orden de registro: el primero conserva el id
     claves = {*(r.get("claves_anteriores") or []), r["clave_logica"]} - {next(iter(grupos))}
@@ -110,7 +110,7 @@ def _regrupar(cx: Contexto, r: Registro, inf: InformeMigracion) -> list[tuple[st
     inf.reescritas += not resto
     for clave, (_, apoyos) in resto:
         nueva = derive_id("clm", cx.vault, "separada", r["id"], clave)
-        props = props_afirmacion(_contenido(apoyos[0], nueva), r["ambito_id"])
+        props = props_afirmacion(_contenido(apoyos[0], nueva), r["ambito_id"], r.get("nota_de"))
         ref = ElementoRef(tipo=T.afirmacion, id=nueva)
         cx.crear_elemento(M.AFIRMACION, nueva, ref, r["ambito_id"], N(r["nivel"]), [N(x) for x in r["niveles_origen"]],
                           origen=OrigenClasificacion.humano if r["nivel_humano"] else OrigenClasificacion.fuente,
@@ -147,15 +147,16 @@ def _historicas(cx: Contexto, anteriores: list[int], inf: InformeMigracion, migr
         original = r["separada_de"] if r.get("separada_de") in migradas and r["revision"] == cx.revision + 1 else i
         for a in cx.b.buscar(M.APOYO, "afirmacion_origen_id", [i]):
             c = _contenido({"id": a["id"], "contenido": a["contenido_ingesta"]}, i)
-            de_ingesta.setdefault((original, props_afirmacion(c, r["ambito_id"])["clave_logica"]), i)
+            de_ingesta.setdefault((original, props_afirmacion(c, r["ambito_id"], r.get("nota_de"))["clave_logica"]), i)
     for h in cx.b.buscar(M.CLAVE_HISTORICA, "clave_logica_version", anteriores):
-        clave = props_afirmacion(_contenido(h, h["registro_id"]), h["ambito_id"])["clave_logica"]
+        clave = props_afirmacion(_contenido(h, h["registro_id"]), h["ambito_id"], h.get("nota_de"))["clave_logica"]
         destino = h["registro_id"] if h["sustituida"] else de_ingesta.get((h["registro_id"], clave), h["registro_id"])
         if clave == h["id"]:                                 # la fórmula nueva no la cambia: sigue valiendo
             cx.b.cambiar(M.CLAVE_HISTORICA, h["id"], clave_logica_version=VERSION_CLAVE_LOGICA, registro_id=destino)
         else:
             if h["estado"] == "vigente":
-                resolucion.recordar(cx.b, clave, destino, h["contenido"], h["ambito_id"], cx.revision + 1, sustituida=h["sustituida"])
+                resolucion.recordar(cx.b, clave, destino, h["contenido"], h["ambito_id"], cx.revision + 1, sustituida=h["sustituida"],
+                                    nota=h.get("nota_de"))
             cx.b.cambiar(M.CLAVE_HISTORICA, h["id"], clave_logica_version=VERSION_CLAVE_LOGICA, estado="migrada")
         inf.claves_historicas += 1
 
@@ -166,7 +167,7 @@ def _verificar(cx: Contexto, antes: dict[str, Registro], inf: InformeMigracion) 
     for i, previo in sorted(antes.items()):
         a = cx.b.nodo(M.APOYO, i)
         f = cx.b.nodo(M.AFIRMACION, a["afirmacion_id"])
-        clave = props_afirmacion(_contenido(a, a["afirmacion_id"]), f["ambito_id"])["clave_logica"]
+        clave = props_afirmacion(_contenido(a, a["afirmacion_id"]), f["ambito_id"], f.get("nota_de"))["clave_logica"]
         if a["evidencia_id"] != previo["evidencia_id"] or f["estado"] == "unida" or f.get("clave_logica") != clave:
             raise NoAplicable(NO_VERIFICADA, "un apoyo no queda en la afirmación de su clave: no se migra nada", i)
         inf.manifiesto[i] = clave

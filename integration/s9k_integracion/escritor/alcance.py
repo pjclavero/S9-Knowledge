@@ -20,11 +20,13 @@ from . import modelo as M, visto
 from .contexto import ETIQUETA_DE, POR_DECIDIR, Contexto, NoAplicable
 from .correcciones import NO_APLICABLE, POR_PREFIJO, aplicar_correccion
 from .estado import Borrador, Registro
-from .lectura import registros_del_elemento
+from .lectura import la_abre, registros_del_elemento
 from .reclasificacion import reproyectar
+from .quien import DE_CONTROL, DE_OTRAS, QuienOrdena, avisar_de_lo_que_no_ve, puede_nombrarse, quien_ordena
 from .revelaciones import Efecto
 
 CLAVE_DUPLICADA = "CLAVE_DUPLICADA"
+_DE_CONTROL = DE_CONTROL                                    # la web aún lo importa con este nombre: pasará a `quien.DE_CONTROL`
 Clave = tuple[str, str]                                      # (etiqueta, id)
 _PUBLICADO = ("vigente", "reemplazada")
 #: Historial y contabilidad del escritor: no se lee nada de ahí. De una revelación hablan sus concesiones.
@@ -33,10 +35,6 @@ _INTERNAS = frozenset({M.BOVEDA, M.CLASIFICACION, M.CORRECCION, M.MIGRACION, M.R
 _ADEMAS = {M.APOYO: (("evidencia_id", M.EVIDENCIA),), M.PARTICIPACION: (("afirmacion_id", M.AFIRMACION), ("entidad_id", M.ENTIDAD))}
 #: Al cambiar estos, los elementos de los que hablan dicen otra cosa; los demás solo son contabilidad de esos elementos.
 _SE_LEEN = frozenset({M.APOYO, M.PARTICIPACION, M.CONTRADICCION})
-#: Propiedades que no se leen: cambiar solo estas no es un cambio para nadie.
-_DE_CONTROL = frozenset({"hereda_de", "cautela_de", "decidido_de", "decidido_cautela", "nivel_humano", "en_bloque", "ya_visible",
-                         "en_espera", "niveles_origen", "nivel_sin_fusion", "nivel_propio", "fusion_revision", "union_revision",
-                         "absorbida_en", "motivo_estado"})
 _ESPERAN = {M.FRAGMENTO: "elementos", M.EVIDENCIA: "evidencias"}
 
 
@@ -84,7 +82,8 @@ class Alcance:
     codigo: str | None = None
     mensaje_es: str | None = None
     deshacer_antes: list[str] = field(default_factory=list)
-    #: Lo que otra persona (o la misma) había decidido y la orden cambia, como en `ReciboCorreccion`.
+    #: Lo que otra persona (o la misma) había decidido y la orden cambia, como en `ReciboCorreccion`. Con `lectores`, todo lo de
+    #: aquí es solo lo que ve quien ordena; `antes`, `despues` y `registros` son los registros enteros, no para enseñarlos.
     decisiones_sustituidas: list[str] = field(default_factory=list)
     #: Cómo quedaría cada registro que se escribe, sea o no un elemento (apoyos, participaciones, avisos…).
     registros: dict[Clave, Registro] = field(default_factory=dict, compare=False, repr=False)
@@ -106,13 +105,22 @@ def planificar_correccion(cx: Contexto, c: Correction) -> Efecto:
         efecto = aplicar_correccion(cx, c)
         if deshace:
             reproyectar(cx, c.undo_of)                       # type: ignore[arg-type]
+            avisar_de_lo_que_no_ve(cx, c)
     except NoAplicable as e:
+        if not puede_nombrarse(cx, c, e.objeto):
+            e.objeto = None
         if deshace and c.vault_id == cx.vault and "vista" in c.payload:
             visto.comprobar_deshacer(cx, c, e)
         raise
     if deshace and "vista" in c.payload:
         visto.comprobar_deshacer(cx, c)
     return efecto
+
+
+def sustituidas(cx: Contexto) -> list[str]:
+    """Lo que alguien había decidido y la orden cambia, si quien la da lo ve."""
+    quien = quien_ordena(cx)
+    return sorted(i for i, e in cx.sustituidas.items() if quien.ve(e, i))
 
 
 def deshacer_de(cx: Contexto, correccion_id: str) -> Correction:
@@ -142,7 +150,8 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
         if (repetida := cx.b.unicidad_violada()) is not None:
             raise NoAplicable(CLAVE_DUPLICADA, "el resultado duplicaría algo publicado después", repetida)
         plan = cx.b.plan()
-        escritos = [(e, r["id"]) for e, rs in plan.crear.items() for r in rs] + [(e, i) for e, fs in plan.cambiar.items() for i, _ in fs]
+        escritos = [(e, r["id"]) for e, rs in plan.crear.items() for r in rs] + [
+            (e, i) for e, fs in plan.cambiar.items() for i, props in fs if set(props) - set(M.DE_REPASO)]
     except NoAplicable as e:
         motivo = e
         if c.op != CorrectionOp.deshacer:                    # de lo que nombraba
@@ -151,6 +160,11 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
     for e, i in escritos:                                    # y lo que empieza o deja de esperar, aunque no cambie él mismo
         if e == M.AVISO:
             tocado += [(*x, []) for x in sorted(_piezas(hoy.b.nodo(e, i)) ^ _piezas(cx.b.nodo(e, i)))]
+    quienes = [QuienOrdena(b, cx.lectores) for b in ([hoy.b] if motivo is not None else [hoy.b, cx.b])]
+
+    def ve(etiqueta: str, ident: str) -> bool:
+        return any(q.ve(etiqueta, ident) for q in quienes)
+    tocado = [x for x in tocado if x[0] in (M.CONCESION, M.REVOCACION) or ve(x[0], x[1])]
     estados = [hoy.b] if motivo is not None else [hoy.b, cx.b]
     ambitos: dict[Clave, set[str]] = {}
     niveles: dict[Clave, set[str]] = {}
@@ -161,6 +175,8 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
         por = _de_paso(etiqueta, hoy.b.nodo(etiqueta, ident), cx.b.nodo(etiqueta, ident)) if motivo is None else None
         for b in estados:
             for clave, r, mas in _afectados(b, etiqueta, ident):
+                if not ve(*clave):
+                    continue
                 ambitos.setdefault(clave, set()).update(x for x in (r.get("ambito_id"), r.get("ambito_fuente")) if x)
                 niveles.setdefault(clave, set()).update(
                     x for x in (*mas, *suyos, r.get("nivel"), r.get("nivel_publicado"), r.get("nivel_fuente")) if x)
@@ -172,11 +188,11 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
         espera = _espera(cx, clave, despues) if motivo is None else esperaba
         elementos.append(ElementoAfectado(
             *clave, tuple(sorted(ambitos[clave])), tuple(sorted(niveles[clave])),
-            _cambio(clave[0], antes, despues, de_paso[clave]) if motivo is None else None, espera, espera and not esperaba, antes, despues))
+            _cambio(clave[0], antes, despues, de_paso[clave], quienes) if motivo is None else None, espera, espera and not esperaba, antes, despues))
     if motivo is not None:
         return Alcance(c.correction_id, hoy.revision, elementos, motivo.codigo, motivo.mensaje_es, list(motivo.deshacer_antes))
-    return Alcance(c.correction_id, hoy.revision, elementos, decisiones_sustituidas=sorted(cx.sustituidas),
-                   registros={x: r for x in escritos if x[0] not in _INTERNAS and (r := cx.b.nodo(*x)) is not None})
+    return Alcance(c.correction_id, hoy.revision, elementos, decisiones_sustituidas=sustituidas(cx),
+                   registros={x: r for x in escritos if x[0] not in _INTERNAS and ve(*x) and (r := cx.b.nodo(*x)) is not None})
 
 
 def _piezas(aviso: Registro | None) -> set[Clave]:
@@ -206,7 +222,7 @@ def _afectados(b: Borrador, etiqueta: str, ident: str) -> Iterator[tuple[Clave, 
         concesion = r if etiqueta == M.CONCESION else b.nodo(M.CONCESION, r["concesion_id"])
         tipo, suyo, sub = concesion["elemento_clave"].split("|")                                      # type: ignore[index]
         ref = ElementoRef(tipo=TipoElemento(tipo), id=suyo, subclave=sub or None)
-        yield from (((ETIQUETA_DE[ref.tipo], x["id"]), x, []) for x in registros_del_elemento(b, ref))
+        yield from (((ETIQUETA_DE[ref.tipo], x["id"]), x, []) for x in registros_del_elemento(b, ref) if la_abre(concesion, x))
         return
     yield from visto.elementos_de(b, etiqueta, ident)
     for campo, otra in _ADEMAS.get(etiqueta, ()):
@@ -214,7 +230,7 @@ def _afectados(b: Borrador, etiqueta: str, ident: str) -> Iterator[tuple[Clave, 
             yield (otra, x["id"]), x, []
 
 
-def _cambio(etiqueta: str, antes: Registro | None, despues: Registro | None, de_paso: set[str]) -> str:
+def _cambio(etiqueta: str, antes: Registro | None, despues: Registro | None, de_paso: set[str], quienes: list[QuienOrdena]) -> str:
     publicado = (*_PUBLICADO, "pendiente") if etiqueta == M.AVISO else _PUBLICADO
     estaba, estara = (r is not None and r.get("estado") in publicado for r in (antes, despues))
     if estaba != estara:
@@ -225,7 +241,13 @@ def _cambio(etiqueta: str, antes: Registro | None, despues: Registro | None, de_
         return "cierra" if _mas_reservado(despues["nivel"], antes["nivel"]) else "abre"
     if de_paso:
         return next(x for x in ("abre", "cierra", "cambia") if x in de_paso)
-    return "cambia" if any(antes.get(k) != despues.get(k) for k in {*antes, *despues} - _DE_CONTROL) else "igual"
+    def lee(r: Registro) -> Registro:
+        """Lo que se le enseña de la pieza: ni la contabilidad, ni las citas que no ve, ni lo que cambia por otra que no ve."""
+        if not quienes[0].consta:
+            return {k: v for k, v in r.items() if k not in DE_CONTROL}
+        citas = [i for i in r.get("evidencias") or [] if any(q.ve(M.EVIDENCIA, i) for q in quienes)]
+        return {**{k: v for k, v in r.items() if k not in DE_CONTROL | DE_OTRAS}, "evidencias": citas}
+    return "cambia" if lee(antes) != lee(despues) else "igual"
 
 
 def _mas_reservado(nuevo: str, viejo: str) -> bool:

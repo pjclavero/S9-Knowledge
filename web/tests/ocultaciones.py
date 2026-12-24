@@ -66,3 +66,20 @@ def sin_nombre(w):
     for i, n in ((DAMA, "la Dama Gris"), (BAILE, "el baile")):
         corregir(w, "cambiar_visibilidad", [i], {"nivel": "secreto", "ambito_id": R, "elementos": [elemento("nombre", i, n).model_dump(mode="json")]},
                  f"nombre {n}")
+
+
+def dos_nombres(w, entretanto=lambda nombre: None, nivel="partida"):
+    """El mismo nombre, «Nilo», secreto en la raíz y publicado después en P1. `entretanto`: lo que pasa entre una cosa y otra."""
+    l = Lote("rio", doc="rio")
+    a = l.frase("Nilo pesca en el río")
+    nilo = l.entidad("Nilo", a)
+    l.afirma(nilo, "pesca_en", "el río", a, clave="rio")
+    w.lote(l)
+    nombre = elemento("nombre", nilo, "Nilo")
+    corregir(w, "cambiar_visibilidad", [nilo], {"nivel": "secreto", "ambito_id": R, "elementos": [nombre.model_dump(mode="json")]}, "en la raíz")
+    entretanto(nombre)
+    l = Lote("taberna", ambito=P1, nivel=nivel, doc="taberna")
+    a = l.frase("Nilo entra en la taberna")
+    l.afirma(l.entidad("Nilo", a), "entra_en", "la taberna", a, clave="taberna")
+    w.lote(l)
+    return nombre

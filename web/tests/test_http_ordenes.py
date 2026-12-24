@@ -8,10 +8,11 @@ from urllib.parse import quote
 import pytest
 
 from http_cliente import a_la_vista, campos, montar
-from mundo import ANA, P1_, R, V, Lote, Mundo, derive_id, ent
+from mundo import ANA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
 from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, cuaderno, dama, ocultar_pasaje
 from puesto import Puesto
 from s9k_contrato.comun import subclave_texto
+from s9k_integracion.escritor import modelo as M
 from test_http_lectura import dentro
 
 B = f"/bovedas/{V}"
@@ -119,3 +120,49 @@ def test_un_aviso_de_nivel_se_resuelve_en_su_ambito(w):
     datos = campos(g.ver(f"{B}{ruta}?nivel=general").texto, ruta)
     assert g.enviar(B + ruta, {**datos, "motivo": "la primera fuente manda"}).estado == 200
     assert ruta not in g.ver(f"{B}/avisos").texto and g.ver(B + ruta).estado == 404
+
+
+def orden_a_ciegas(w) -> str:
+    """La posta, con una cita más reservada dentro. La directora se queda solo con «clasificar»: puede cerrar el documento, y esa cita no la ve."""
+    l = Lote("posta", ambito=P1, nivel="general", doc="posta")
+    a, b = l.frase("Nilo lleva cartas a la posta"), l.frase("Nilo espía para el gremio", nivel="referencia")
+    nilo = l.entidad("Nilo", a)
+    l.afirma(nilo, "lleva", "cartas", a, clave="cartas")
+    l.afirma(nilo, "espia_para", "el gremio", b, clave="espia")
+    w.mundo.lote(l)
+    corregir(w.mundo, "cambiar_visibilidad", [l.doc], {"nivel": "general"}, "lo abre otra persona")
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, ["clasificar"], "prueba")
+    w.lectura.publicado(V)                                     # sin esperar a que caduque lo ya leído
+    return l.doc
+
+
+def test_lo_que_una_orden_cambio_sin_verlo_se_da_por_visto_y_no_se_le_dice_a_quien_la_dio(w):
+    doc, app = orden_a_ciegas(w), montar(w)
+    d, g, j, ruta = dentro(app, "directora"), dentro(app, "general"), dentro(app, "jugador"), f"/clasificar/documento/{doc}"
+    de_quien_juega = a_la_vista(j.ver(f"{B}/correcciones{DE_P1}").texto)
+    p = d.ver(f"{B}{ruta}{DE_P1}&nivel=partida").texto
+    hecho = d.enviar(f"{B}{ruta}{DE_P1}", {**campos(p, ruta), "motivo": "es de la partida"})
+    suyas = d.ver(f"{B}/correcciones{DE_P1}").texto
+    # Su orden le consta, aunque cambiara algo que no ve. El motivo, texto libre, solo lo lee quien dirige: tampoco ella, que ya no dirige.
+    assert hecho.estado == 200 and "es de la partida" not in suyas
+    suya, = (x for x in w.abrir("directora", ambito_id=P1_).correcciones() if x.author == "directora")
+    deshacer = f"/correcciones/{suya.correction_id}/deshacer"
+    assert (suya.op, suya.motivo_es) == ("cambiar_visibilidad", None) and suyas.count(deshacer) == 1
+    assert a_la_vista(j.ver(f"{B}/correcciones{DE_P1}").texto) == de_quien_juega and "/deshacer" not in j.ver(f"{B}/correcciones{DE_P1}").texto
+    for x in (p, hecho.texto, suyas, d.ver(f"{B}/avisos{DE_P1}").texto):
+        assert not any(y in x for y in ("gremio", "quien la dio", "que no ves"))
+    a = next(a for a in w.abrir("general", ambito_id=P1_).avisos() if a.clase == "sin_verlo")
+    aviso = f"/avisos/{a.aviso_id}"
+    assert d.ver(f"{B}{aviso}{DE_P1}").estado == 404
+    lista, p = g.ver(f"{B}/avisos{DE_P1}").texto, g.ver(f"{B}{aviso}{DE_P1}").texto
+    assert aviso in lista and "Antes de la orden, «Referencia»; después, «Pendiente de clasificar»" in lista
+    assert "el gremio" in p and a.ocultacion_es in p and "fuente nueva" not in p and 'name="nivel"' not in p
+    antes, datos = w.mundo.almacen.escrituras, {**campos(p, aviso), "motivo": "está bien así"}
+    assert g.enviar(f"{B}{aviso}{DE_P1}", {**datos, "motivo": " "}).estado == 400 and w.mundo.almacen.escrituras == antes
+    assert g.enviar(f"{B}{aviso}{DE_P1}", datos).estado == 303 and g.ver(f"{B}{aviso}{DE_P1}").estado == 404
+    p = d.ver(f"{B}{deshacer}{DE_P1}").texto
+    assert "de directora," in p and "es de la partida" not in p and "gremio" not in p
+    nivel = lambda: w.mundo.almacen.nodos[(M.DOCUMENTO, V, doc)]["nivel"]  # noqa: E731
+    assert nivel() == "partida"
+    assert d.enviar(f"{B}{deshacer}{DE_P1}", {**campos(p, deshacer), "motivo": "me equivoqué"}).estado == 303 and nivel() == "general"
+    assert deshacer not in d.ver(f"{B}/correcciones{DE_P1}").texto

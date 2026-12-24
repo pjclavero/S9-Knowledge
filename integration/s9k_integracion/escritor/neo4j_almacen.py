@@ -157,6 +157,13 @@ class _Lectura:
 
     def buscar(self, etiqueta: str, campo: str, valores: Sequence[str]) -> list[Registro]:
         es_lista = M.BUSQUEDAS[_etiqueta(etiqueta)][campo]   # KeyError si el campo no es del modelo
+        if es_lista and campo in M.REFERENCIAS.get(etiqueta, {}):
+            # Una lista no se indexa, pero esta también está en el grafo como relaciones, y siempre es lo mismo (`Borrador.plan`).
+            tipo, destino = M.REFERENCIAS[etiqueta][campo]
+            q = (f"MATCH (a:{_etiqueta(destino)}) WHERE a.vault_id = $boveda AND a.id IN $valores "
+                 f"MATCH (a)<-[:{_relacion(tipo)}]-(n:{etiqueta}) WHERE n.vault_id = $boveda "
+                 "WITH DISTINCT n RETURN properties(n) AS p")
+            return [r["p"] for r in self._ejecutar(q, {"boveda": self.vault_id, "valores": list(valores)})]
         cond = f"any(x IN n.{campo} WHERE x IN $valores)" if es_lista else f"n.{campo} IN $valores"
         q = f"MATCH (n:{etiqueta}) WHERE n.vault_id = $boveda AND {cond} RETURN properties(n) AS p"
         return [r["p"] for r in self._ejecutar(q, {"boveda": self.vault_id, "valores": list(valores)})]
