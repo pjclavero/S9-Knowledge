@@ -1,18 +1,19 @@
 """Lo publicado, tal como hay que leerlo al adoptar la perspectiva de otro («ver como»).
 
-No decide qué se ve: solo cambia CONCESIONES y participantes de la copia que se lee, y la regla única decide después. Lo que se quita
+No decide qué se ve: solo cambia concesiones, participantes y niveles (a «denegado») de la copia que se lee, y la regla única decide después. Lo que se quita
 no deja rastro, porque la proyección no llega a saber que estaba."""
 from __future__ import annotations
 
 import json
-from typing import Iterable, Sequence
+from typing import Collection, Iterable, Sequence
 
 from s9k_contrato.comun import NivelVisibilidad
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Beneficiario, Concesion, TipoBeneficiario, concesion_id
+from s9k_contrato.web import ContextoLector, decidir_visibilidad
 from s9k_integracion.escritor import modelo as M
-from s9k_integracion.escritor.contexto import clave_elemento, ref_de
-from s9k_integracion.escritor.lectura import efectivas, registros_del_elemento
+from s9k_integracion.escritor.contexto import ETIQUETA_DE, clave_elemento, ref_de
+from s9k_integracion.escritor.lectura import efectivas, estado_de, registros_del_elemento, visible
 
 from .instantanea import Instantanea
 
@@ -25,6 +26,43 @@ def sin_notas(b: Instantanea, usuario_id: str) -> Instantanea:
     todas = b.todos(M.CONCESION)
     quedan = [r for r in todas if not nota(r)]
     return b if len(quedan) == len(todas) else b.con({M.CONCESION: quedan})
+
+
+def sin_lo_ajeno(b: Instantanea, leida: Instantanea, mira: ContextoLector, otro: ContextoLector, dirigidos: Collection[str]) -> Instantanea:
+    """`leida`, con «denegado» en lo que vería `otro` y no ve quien mira (en `b`, lo publicado): para la proyección es como si no estuviera.
+    `dirigidos`: ámbitos que dirige quien mira; en los demás no se le dice en qué sesiones no compartidas estuvo. La misma si no hay nada."""
+    concedidas = {r["elemento_clave"] for r in leida.todos(M.CONCESION)}
+    por_nivel: dict[tuple, bool] = {}
+
+    def ve(ctx: ContextoLector, r: dict) -> bool:
+        """Sin concesiones, depende solo del ámbito y del nivel."""
+        origen = r.get("niveles_origen")
+        k = (ctx is mira, r["ambito_id"], r["nivel"], None if origen is None else tuple(origen))
+        if k not in por_nivel:
+            por_nivel[k] = decidir_visibilidad(estado_de(b, r).model_copy(update={"concesiones": []}), ctx).visible
+        return por_nivel[k]
+
+    def ajeno(etiqueta: str, r: dict) -> bool:
+        if r["elemento_clave"] in concedidas:
+            return visible(leida, etiqueta, r["id"], otro) and not visible(b, etiqueta, r["id"], mira)
+        return ve(otro, r) and not ve(mira, r)
+    cambios: dict[str, list[dict]] = {}
+    for etiqueta in set(ETIQUETA_DE.values()):
+        todos = leida.todos(etiqueta)
+        fuera = {r["id"] for r in todos if ajeno(etiqueta, r)}
+        if fuera:
+            cambios[etiqueta] = [{**r, "nivel": NivelVisibilidad.denegado.value} if r["id"] in fuera else r for r in todos]
+    sesiones = [_sin_participante(r, otro.personaje_activo_id) if r["ambito_id"] not in dirigidos else r for r in leida.todos(M.SESION)]
+    if sesiones != leida.todos(M.SESION):
+        cambios[M.SESION] = sesiones
+    return leida.con(cambios) if cambios else leida
+
+
+def _sin_participante(r: dict, personaje_id: str | None) -> dict:
+    s = json.loads(r["contenido"])
+    van = s.get("participantes_autorizados") or []
+    return {**r, "contenido": json.dumps({**s, "participantes_autorizados": [i for i in van if i != personaje_id]}, ensure_ascii=False)} \
+        if personaje_id in van else r
 
 
 def _orden(c: Concesion) -> int:

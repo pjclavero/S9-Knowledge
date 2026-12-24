@@ -52,6 +52,7 @@ class AvisoCuentaView(Modelo):
     instante: float
     accion: str
     texto_es: str
+    vault_id: str | None = Field(default=None, description="Si es de una bóveda que dirige, cuál.")
     por: str | None = Field(default=None, description="Quien lo hizo, si no consta la propia persona.")
 
 

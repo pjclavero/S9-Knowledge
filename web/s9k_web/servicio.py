@@ -149,7 +149,7 @@ class ServicioLectura:
                     continue
                 try:
                     otro = resolver(b, self._directorio, usuario_id, Seleccion(ambito_id=a, ver_como=sel.ver_como), self._reloj())
-                except NoEncontrado:                          # al ver como alguien que allí ve más que quien mira
+                except NoEncontrado:                          # al ver como alguien con quien no se comparte nada
                     continue
                 if self._proyecciones.con_algo_en(b, otro.ctx, a, otro.leida, otro.variante):
                     ids |= {*otro.ctx.cadena()}
