@@ -370,6 +370,8 @@ class AlcanceView(Modelo):
     siguen: list[ElementoRef] = Field(default_factory=list, description="Al decidir de una vez: lo que hay que abrir uno a uno.")
     iguales: list[IgualView] | None = Field(default=None, description="De una identidad, los otros enlaces que dicen lo mismo. None: no es una, "
                                            "o no se ha mirado.")
+    tambien: list[ElementoVisible] = Field(default_factory=list, description="De un acontecimiento, su lugar o su fecha: lo que se cierra con él "
+                                           "porque hoy son uno, y seguirá cerrado aunque se separen.")
     sin_cita: list[PiezaSinCitaView] = Field(default_factory=list, description="Se abre, y no se verá.")
     siguen_revelados: list[SigueReveladoView] = Field(default_factory=list, description="Se cierra, y alguien lo seguirá leyendo.")
     aviso_es: str | None = None
@@ -427,17 +429,37 @@ class ParticipanteView(Modelo):
     claim_id: ObjId
 
 
+class PiezaEventoView(Modelo):
+    """Un lugar o una fecha tal como está publicado, para clasificarlo aparte de su evento."""
+
+    elemento: ElementoRef
+    ambito_id: ObjId
+
+
+class LugarEventoView(Modelo):
+    lugar_id: ObjId | None = Field(default=None, description="None si no ve ningún nombre suyo.")
+    lugar: str
+    evidences: list[EvidenceView] = Field(default_factory=list, description="Solo las que dicen este.")
+    piezas: list[PiezaEventoView] = Field(default_factory=list, description="Las que puede clasificar quien mira. Puede constar en varios ámbitos.")
+
+
+class FechaEventoView(Modelo):
+    tiempo: TemporalValue
+    evidences: list[EvidenceView] = Field(default_factory=list, description="Solo las que dicen esta.")
+    piezas: list[PiezaEventoView] = Field(default_factory=list, description="Como en `LugarEventoView`.")
+
+
 class EventoView(Modelo):
-    """Si no ve ningún nombre del evento, `label` es la cita y `event_id` uno propio de esta vista."""
+    """Si no ve ningún nombre del evento, `label` es la cita y `event_id` uno propio de esta vista. Si las fuentes que ve no coinciden, tiene
+    varios lugares o varias fechas; de lo que dicen las que no ve, nada."""
 
     event_id: ObjId
     ambito_id: ObjId
     label: str
-    tiempo: TemporalValue | None = None
-    lugar_id: ObjId | None = None
-    lugar: str | None = None
+    lugares: list[LugarEventoView] = Field(default_factory=list)
+    fechas: list[FechaEventoView] = Field(default_factory=list)
     participantes: list[ParticipanteView] = Field(default_factory=list)
-    evidences: list[EvidenceView] = Field(default_factory=list)
+    evidences: list[EvidenceView] = Field(default_factory=list, description="Todas, también las de cada lugar y cada fecha.")
 
 
 class EquivalenciaView(Modelo):
@@ -474,22 +496,22 @@ class AvisoView(Modelo):
     nivel_publicado: NivelVisibilidad
     nivel_fuente: NivelVisibilidad
     document_id: ObjId | None = Field(default=None, description="Si el aviso es de un documento, un fragmento o una cita, el suyo.")
-    clase: str = Field(description="nivel: se resuelve clasificando. contradiccion: la fuente nueva da otro dato, sin publicar. "
+    clase: str = Field(description="nivel: se resuelve clasificando. contradiccion: dos fuentes no coinciden y están publicados los dos datos. "
                                    "por_decidir: fragmentos que podrían decir lo que alguien ocultó. Los enseña `fragmentos`. "
                                    "sin_verlo: una orden cambió algo que quien la dio no ve; se da por visto, sin nivel. "
                                    "cierre_copiado: algo sigue cerrado o retirado por lo que se decidió de otra cosa cuando eran una; igual.")
     afectados: list[ElementoVisible] = Field(default_factory=list, description="En «sin_verlo» y «cierre_copiado», de qué habla, publicado o no. "
                                              "`nivel_publicado` y `nivel_fuente` son los de antes y después.")
-    copiado_es: str | None = Field(default=None, description="En «cierre_copiado», qué es: identidad, entidad o hecho.")
+    copiado_es: str | None = Field(default=None, description="En «cierre_copiado», qué es: identidad, entidad, acontecimiento, lugar, fecha o hecho.")
     retirada: bool = Field(default=False, description="En «cierre_copiado»: no quedó cerrado, sino retirado.")
     denegada: bool = Field(default=False, description="En «cierre_copiado»: quedó «denegado», y no se dice qué es.")
     aparte: bool = Field(default=False, description="En «sin_verlo»: no cambió. La orden cerró o retiró otro igual, y este se sigue leyendo.")
-    correccion_id: ObjId | None = Field(default=None, description="En «cierre_copiado», la orden que lo cerró o lo retiró, si consta y podría "
-                                                                  "deshacerla quien mira. Hay un aviso por orden.")
+    ordenes: list[ObjId] = Field(default_factory=list, description="En «cierre_copiado», salvo de una identidad: la orden por la que sigue así, "
+                                 "si podría deshacerla quien lee. Al deshacerla se quita de todas las que eran una. Hay un aviso por orden.")
     elementos: list[ElementoRef] = Field(default_factory=list, description="Por decidir, texto nuevo: se deciden de una vez, o uno a uno.")
     uno_a_uno: list[ElementoRef] = Field(default_factory=list, description="Por decidir, dicen algo de lo ocultado: de una vez solo se cierran.")
-    campo: str | None = None
-    propuesto_es: str | None = Field(default=None, description="El dato de la fuente nueva, en una contradicción.")
+    lugares: list[LugarEventoView] = Field(default_factory=list, description="En una contradicción de lugar, los dos.")
+    fechas: list[FechaEventoView] = Field(default_factory=list, description="En una de fecha, las dos.")
     evidences: list[EvidenceView] = Field(default_factory=list)
     documentos: dict[str, ObjId] = Field(default_factory=dict, description="De cada cita de `evidences`, el documento.")
     ocultacion_es: str | None = Field(default=None, description="Lo que hay que saber para decidirlo: p. ej., que está restringido por algo que se ocultó.")

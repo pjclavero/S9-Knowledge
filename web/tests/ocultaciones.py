@@ -128,6 +128,35 @@ def identidad_copiada(m, orden: str, datos: dict) -> tuple[str, str]:
     return next(r["id"] for r in suyas() if r["id"] != junta), gala
 
 
+def siendo_uno(m, evento: bool) -> tuple[str, str, str]:
+    """Dos acontecimientos con su fecha, o dos entidades, de P1 y cada uno en su documento, que se funden. (el que queda, el otro, la fusión)"""
+    ids, nombres = [], ("la fiesta", "la verbena") if evento else ("Olga", "Olaya")
+    for n in nombres:
+        l = Lote(n, ambito=P1, nivel="partida", doc=n)
+        x = l.frase(f"En 1204 se habló de {n}")
+        ids.append(l.entidad(n, x, is_event=evento))
+        if evento:
+            l.eventos.append({"event_id": ids[-1], "evidence_ids": [x], "decision": decision(),
+                              "time": {"precision": "exacta", "calendar": "de Puerto", "start": "1204", "original_text": "1204"}})
+        m.lote(l)
+    return *ids, corregir(m, "fusionar", [ids[1]], {"superviviente": ids[0], "revela_identidad": True}, f"{nombres[1]} es {nombres[0]}")
+
+
+def fecha_de(m, evento: str) -> str:
+    return next(r["id"] for (e, _, _), r in m.almacen.nodos.items() if e == M.EVENTO and r.get("detalle_de") == evento)
+
+
+def cerrado_siendo_uno(m, que: str) -> tuple[str, str, str]:
+    """`que`: evento, fecha, entidad o retirada. Se decide nombrando a uno y se separan. (lo que nadie nombró, lo nombrado, la orden)"""
+    una, otra, fusion = siendo_uno(m, que in ("evento", "fecha"))
+    nombrada, copia = (fecha_de(m, una), fecha_de(m, otra)) if que == "fecha" else (una, otra)
+    donde = {"ambito_id": P1_, "elementos": [{"tipo": "evento", "id": nombrada}]} if que in ("evento", "fecha") else {}
+    op, datos = ("retractar", {}) if que == "retirada" else ("cambiar_visibilidad", {"nivel": "secreto", **donde})
+    orden = corregir(m, op, [nombrada], datos, f"cosa de dos: {que}")
+    corregir(m, "deshacer", [otra], motivo=f"no eran lo mismo: {que}", undo_of=fusion)
+    return copia, nombrada, orden
+
+
 def enlaces_iguales(m) -> tuple[str, str]:
     """El mismo par, dicho por un documento de todos y por otro de la partida: son dos enlaces, cada uno con su nivel. (el de todos, el de P1)"""
     l = Lote("faro", doc="faro")

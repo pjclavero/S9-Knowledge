@@ -73,7 +73,7 @@ from .errores import (AbiertasSinCita, AbiertoEnOtroAmbito, AbrirUnoAUno, Ambito
                       RegresoCambiado, RevelacionNoAdmitida, SiguenRevelados, SinConfirmar, SinDestinatarios, SinPermiso, SoloVistaPrevia,
                       VistaCambiada)
 from .instantanea import ETIQUETAS, Instantanea, Registro
-from .proyeccion import DE_LO_QUE_PASO, Proyeccion, es_deshacible, vista_ambito
+from .proyeccion import DE_LO_QUE_PASO, NO_COINCIDEN, Proyeccion, es_deshacible, vista_ambito
 from .servicio import ServicioLectura
 from .trabajos import CANCELABLES, REANUDABLES, Trabajos
 from .textos import (AL_REGISTRAR_MIEMBRO, AL_REGISTRAR_SESION, AL_REVELAR, ASIGNAR_DIRECCION,
@@ -546,7 +546,7 @@ class ServicioOrdenes(DesdeUnaVista):
             return v
         self._visibilidad(cx, pasos, mirar, motivo)
         return self._alcance(cx, cierre, deja=deja or ([], [])).model_copy(
-            update={"iguales": suya.iguales if suya is not None else None})
+            update={"iguales": suya.iguales, "tambien": suya.tambien} if suya is not None else {})
 
     # ............................................................. lo que cambia además del elemento
     @staticmethod
@@ -606,21 +606,28 @@ class ServicioOrdenes(DesdeUnaVista):
     @de_una_boveda
     def que_abre(self, persona_id: str, vault_id: str, ambito_id: str, elemento: ElementoRef, nivel: str) -> AlcanceView:
         """De lo que se clasifica solo: si con ese nivel quedaría abierto y sin verse (`sin_cita`), o cerrado y alguien lo seguiría leyendo porque
-        se le reveló (`siguen_revelados`; de una cita, lo que se dice con ella); y, de una identidad, los otros enlaces que dicen lo mismo
-        (`iguales`): cuáles cambiarían con ella y cuáles seguirían como están. Solo lo que ve; que haya más no se nota. Su `huella`, si la hay, es
-        de todo ello y se devuelve en `clasificar`."""
+        se le reveló (`siguen_revelados`; de una cita, lo que se dice con ella); de una identidad, los otros enlaces que dicen lo mismo
+        (`iguales`): cuáles cambiarían con ella y cuáles seguirían como están; y de un evento, su lugar o su fecha, lo que se cerraría de otros que
+        hoy son uno con él (`tambien`). Solo lo que ve; que haya más no se nota. Su `huella`, si la hay, es de todo ello y se devuelve en
+        `clasificar`."""
         n = self._nivel(nivel)
         if not isinstance(elemento, ElementoRef) or elemento.tipo not in _SOLAS:
             raise PeticionInvalida
-        cx = self._autorizar(persona_id, vault_id, ambito_id, Permiso.clasificar)
-        if not cx.p.ve_elemento(elemento, ambito_id):
-            raise NoEncontrado
-        return self._al_abrir(cx, elemento, n)
+        for _ in range(REENVIOS):
+            cx = self._autorizar(persona_id, vault_id, ambito_id, Permiso.clasificar)
+            if cx.p.ve_elemento(elemento, ambito_id) is False:
+                raise NoEncontrado
+            with contextlib.suppress(VistaCambiada):         # se ha publicado algo entretanto
+                return self._al_abrir(cx, elemento, n)
+        raise NoDisponible
 
     def _al_abrir(self, cx: _Contexto, e: ElementoRef, n: NivelVisibilidad) -> AlcanceView:
         abre, siguen = self._deja(cx, [([e.id], [e.id], self._con_nivel(cx, e, n))])
         if e.tipo != T.equivalencia_identidad:
-            return AlcanceView(huella=_huella_sin_cita(abre, siguen) or None, sin_cita=abre, siguen_revelados=siguen)
+            tambien, huella = self._tambien(cx, e, n) if e.tipo == T.evento else [], _huella_sin_cita(abre, siguen)
+            if tambien:
+                huella = M.huella("también", *(x.model_dump_json() for x in tambien), "sin cita", huella)
+            return AlcanceView(huella=huella or None, tambien=tambien, sin_cita=abre, siguen_revelados=siguen)
         with _sin_detalles():
             a = self._alcance_de(cx, CorrectionOp.cambiar_visibilidad, [e.id], {"nivel": n.value})
         if a.codigo is not None:
@@ -629,6 +636,18 @@ class ServicioOrdenes(DesdeUnaVista):
         return AlcanceView(huella=M.huella("identidad", e.id, n.value, hoy or "", *(x.model_dump_json() for x in iguales), "sin cita",
                                            _huella_sin_cita(abre, siguen)),
                            sin_cita=abre, siguen_revelados=siguen, iguales=iguales)
+
+    def _tambien(self, cx: _Contexto, e: ElementoRef, n: NivelVisibilidad) -> list[ElementoVisible]:
+        """Si no se puede dar, nada: lo dirá la orden."""
+        try:
+            a = self._alcance_de(cx, CorrectionOp.cambiar_visibilidad, [e.id], self._con_nivel(cx, e, n))
+        except (NoAplicable, ErrorIntegracion, ValueError):
+            return []
+        if a.codigo is not None:
+            return []
+        if a.revision != cx.b.revision:
+            raise VistaCambiada                              # nombra piezas de otra revisión: puede haber alguna que en esta no está
+        return cx.p.tambien(a, e.id)
 
     def _alcance(self, cx: _Contexto, cierre: AlcanceView | None = None, salvo: Collection[str] = (),
                  deja: _Deja = ([], [])) -> AlcanceView:
@@ -894,7 +913,7 @@ class ServicioOrdenes(DesdeUnaVista):
         with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "resolver_aviso", aviso_id, motivo=motivo,
                          nivel=n.value if n else None) as cx:
             a = next((x for x in cx.p.avisos if x.aviso_id == aviso_id and x.ambito_id == ambito_id), None)
-            if a is None or (a.clase not in DE_LO_QUE_PASO and not cx.p.ve_elemento(a.elemento, ambito_id)):
+            if a is None or (a.clase not in (*DE_LO_QUE_PASO, NO_COINCIDEN) and not cx.p.ve_elemento(a.elemento, ambito_id)):
                 raise NoEncontrado
             if (a.clase in ("nivel", POR_DECIDIR)) != (n is not None):
                 raise PeticionInvalida

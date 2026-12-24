@@ -19,7 +19,7 @@
 </ul>
 </section>
 {% endif %}
-{% for clase, titulo in (("nivel", "Fuentes con otro nivel"), ("contradiccion", "Fuentes que dan otro dato"),
+{% for clase, titulo in (("nivel", "Fuentes con otro nivel"), ("contradiccion", "Fuentes que no coinciden"),
                          ("sin_verlo", "Órdenes que cambiaron algo que quien las dio no ve"),
                          ("cierre_copiado", "Cerrado o retirado con una orden que no lo nombraba")) %}
 {% set suyos = avisos|selectattr("clase", "equalto", clase)|list %}

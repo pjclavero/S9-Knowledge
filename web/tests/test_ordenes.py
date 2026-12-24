@@ -14,7 +14,7 @@ from escritor_fabrica import decision, grupo, membresia
 from mundo import (ANA, BRUNO, CAMPANA, EVA, OBRA, P1, P1_, P2, P2_, PUERTO, R, SOMBRA, T, TREGUA, V, Destinatario, Lote, Mundo, corregir, derive_id, elemento,
                    revelacion)
 from ocultaciones import BUSCA, CANTA, COMPRA, DAMA, FUE, RETOCADO, SECRETO, abierta_de_una_nota, confesion, contado, cuaderno, dama, dos_nombres
-from ocultaciones import enlaces_iguales, hecho_copiado, identidad_copiada, ocultar_pasaje
+from ocultaciones import cerrado_siendo_uno, enlaces_iguales, fecha_de, hecho_copiado, identidad_copiada, ocultar_pasaje, siendo_uno
 from puesto import C_, CASI, CLAVE, Puesto
 from s9k_contrato.comun import ElementoRef
 from s9k_contrato.ids import sesion_id
@@ -128,22 +128,87 @@ def test_resolver_un_aviso_de_clasificacion(w):
     assert error(w.ordenes.resolver_aviso, w["general"], V, a.ambito_id, a.aviso_id, "general", "m")[0] is NoEncontrado
 
 
+def lugares(w, quien, **sel) -> list[str]:
+    return [x.lugar for x in w.abrir(quien, **sel).evento(TREGUA).lugares]
+
+
 def test_un_dato_contradicho_se_da_por_visto_sin_cambiar_lo_publicado(w):
-    """Otra fuente sitúa la tregua en otro lugar."""
+    """Otra fuente sitúa la tregua en otro lugar. Se publican los dos, y el aviso los da con su cita a quien ve ambos; para que se vea uno solo
+    se cierra el otro, y esa orden consta en el evento y se deshace."""
     l = Lote("otro lugar", doc="otro lugar")
     e = l.frase("La tregua se firmó en el Valle")
     l.eventos.append({"event_id": l.entidad("la tregua", e, is_event=True), "place_entity_id": l.entidad("el Valle", e), "evidence_ids": [e],
                       "decision": decision()})
-    assert w.mundo.esc.publish(*l.lote()).state == "parcial"
+    assert w.mundo.esc.publish(*l.lote()).state == "publicado"
     pendientes = lambda: [x for x in w.abrir("general").avisos() if x.clase == "contradiccion"]  # noqa: E731
     a, = pendientes()
-    assert (a.campo, a.propuesto_es, [c.quote for c in a.evidences]) == ("lugar", "el Valle", ["La tregua se firmó en el Valle"])
+    assert [(x.lugar, [c.quote for c in x.evidences]) for x in a.lugares] == [
+        ("el Valle", ["La tregua se firmó en el Valle"]), ("Puerto", ["Ana y Bruno firmaron la tregua en 1302"])]
+    assert (a.texto_es, a.fechas) == ("la tregua", [])
     assert not w.abrir("directora", ambito_id=P1_).avisos()
     resolver = lambda q, n: w.ordenes.resolver_aviso(w[q], V, R, a.aviso_id, n, "ya lo decía la crónica")  # noqa: E731
     assert error(resolver, "general", "general")[0] is PeticionInvalida and pendientes()
     assert error(resolver, "directora", None)[0] is SinPermiso and pendientes()
     resolver("general", None)
-    assert not pendientes() and w.abrir("general").evento(TREGUA).lugar == "Puerto"
+    w.lectura.publicado(V)
+    assert not pendientes() and lugares(w, "general") == lugares(w, "jugador") == ["el Valle", "Puerto"]
+    suyo, = a.lugares[0].piezas
+    assert w.abrir("general").elemento(suyo.elemento)[0].texto_es == "la tregua, lugar: el Valle"
+    w.ordenes.clasificar(w["general"], V, R, suyo.elemento, "secreto", "no se sabe si fue allí")
+    w.lectura.publicado(V)
+    assert lugares(w, "jugador") == ["Puerto"] and lugares(w, "general") == ["el Valle", "Puerto"]
+    x, = [x for x in w.abrir("general").historial(elemento("evento", TREGUA)) if x.motivo_es == "no se sabe si fue allí"]
+    assert x.deshacible and x.correction_id not in {y.correction_id for y in w.abrir("jugador").historial(elemento("evento", TREGUA))}
+    w.ordenes.deshacer(w["general"], V, R, x.correction_id, "sí fue", huella=w.ordenes.que_deshace(w["general"], V, R, x.correction_id).huella)
+    w.lectura.publicado(V)
+    assert lugares(w, "jugador") == ["el Valle", "Puerto"]
+
+
+@pytest.mark.parametrize("cerrado", [None, "cronica", "otro lugar"])
+def test_el_aviso_de_dos_datos_no_sale_si_no_se_puede_leer_la_cita_de_uno_de_los_dos(w, cerrado):
+    """La cita sigue abierta y su documento no: no se lee. Sale al que clasifica sin ver lo secreto, y solo si lee las dos."""
+    l = Lote("otro lugar", doc="otro lugar")
+    e = l.frase("La tregua se firmó en el Valle")
+    l.eventos.append({"event_id": l.entidad("la tregua", e, is_event=True), "place_entity_id": l.entidad("el Valle", e), "evidence_ids": [e],
+                      "decision": decision()})
+    w.mundo.lote(l)
+    if cerrado:
+        w.mundo.almacen.nodos[(M.DOCUMENTO, V, derive_id("doc", V, cerrado))]["nivel"] = "secreto"
+    w.accesos.fijar_permisos(w.raiz, V, w["general"], R, sorted({*CASI} - {"dirigir", "ver_secreto"}), "m")   # dirigir ya da lo secreto
+    w.lectura.publicado(V)
+    assert len([x for x in w.abrir("general").avisos() if x.clase == "contradiccion"]) == (0 if cerrado else 1)
+
+
+def test_un_dato_de_la_partida_que_no_coincide_con_el_de_la_boveda_se_da_por_visto_en_la_partida(w):
+    """El aviso lleva como elemento el de arriba, que en la partida no tiene ningún registro."""
+    otro = next(n for n in ("el Valle", "el Cerro", "la Ermita", "el Soto", "la Vega", "el Pinar") if derive_id("ent", V, n) > PUERTO)
+    l = Lote("diario otro", ambito=P1, nivel="partida", doc="diario otro")
+    e = l.frase(f"La tregua se firmó en {otro}")
+    l.eventos.append({"event_id": l.entidad("la tregua", e, is_event=True), "place_entity_id": l.entidad(otro, e), "evidence_ids": [e], "decision": decision()})
+    w.mundo.lote(l)
+    w.lectura.publicado(V)
+    pendientes = lambda: [x for x in w.abrir("directora", ambito_id=P1_).avisos() if x.clase == "contradiccion"]  # noqa: E731
+    a, = pendientes()
+    assert a.ambito_id == P1_ and w.mundo.almacen.nodos[(M.EVENTO, V, a.elemento.id)]["ambito_id"] == R            # si no, no se prueba nada
+    assert {x.lugar for x in a.lugares} == {"Puerto", otro} == {*lugares(w, "jugador", ambito_id=P1_)} and lugares(w, "general") == ["Puerto"]
+    w.ordenes.resolver_aviso(w["directora"], V, P1_, a.aviso_id, None, "en la partida es así")
+    w.lectura.publicado(V)
+    assert not pendientes()
+
+
+def test_antes_de_abrir_un_evento_se_dice_que_no_se_vera_mientras_su_cita_siga_cerrada(w):
+    l = Lote("fiesta", ambito=P1, nivel="secreto", doc="fiesta")
+    cita = l.frase("Habrá una fiesta en el molino")
+    fiesta = elemento("evento", l.entidad("la fiesta", cita, is_event=True))
+    l.eventos.append({"event_id": fiesta.id, "evidence_ids": [cita], "decision": decision()})
+    w.mundo.lote(l)
+    w.lectura.publicado(V)
+    o, d = w.ordenes, w["directora"]
+    v = o.que_abre(d, V, P1_, fiesta, "partida")
+    x, = v.sin_cita
+    assert (x.elemento, [c.evidence_id for c in x.citas]) == (fiesta, [cita]) and o.que_abre(d, V, P1_, fiesta, "secreto").huella is None
+    assert error(lambda: o.clasificar(d, V, P1_, fiesta, "partida", "m", vista=""))[0] is VistaCambiada
+    assert o.clasificar(d, V, P1_, fiesta, "partida", "m", vista=v.huella).sin_cita == v.sin_cita
 
 
 # ------------------------------------------------------------- órdenes de varias piezas
@@ -596,7 +661,7 @@ def test_todo_aviso_pendiente_le_sale_a_alguien_o_lo_sabe_quien_administra(w, ni
     e = l.frase("La tregua se firmó en el Valle")
     l.eventos.append({"event_id": l.entidad("la tregua", e, is_event=True), "place_entity_id": l.entidad("el Valle", e), "evidence_ids": [e],
                       "decision": decision()})
-    assert w.mundo.esc.publish(*l.lote()).state == "parcial"
+    assert w.mundo.esc.publish(*l.lote()).state == "publicado"
     b = w.lectura.publicado(V)
     pendientes = {a["id"]: a for a in b.todos(M.AVISO) if a["estado"] == "pendiente" and registros_del_elemento(b, ref_de(a))}
     assert {"por_decidir", "contradiccion", "nivel"} <= {a["clase"] for a in pendientes.values()}
@@ -783,6 +848,16 @@ def test_quien_no_dirige_sabe_que_sigue_revelado_pero_no_con_que_ni_a_quien(w):
     assert dicen() == {hecho: [("Ana", [rev]), ("Una persona", [otra.revelacion_id])]}
     w.accesos.fijar_permisos(w.raiz, V, d, P1_, sorted({*CASI} - {"dirigir"}), "m")
     assert dicen() == {hecho: [(textos.A_ALGUIEN, []), (textos.DE_FORMA_DIRECTA, [])]}
+
+
+def test_al_cerrar_un_acontecimiento_o_su_fecha_se_dice_a_quien_se_le_revelo_el_acontecimiento(w):
+    """Con él se revelaron su lugar y su fecha: para quitárselos hay que anular la misma revelación."""
+    una, _, _ = siendo_uno(w.mundo, True)
+    rev = revelacion(P1, [elemento("evento", una)], Destinatario(tipo="personaje", id=ANA), 3)
+    w.mundo.ok(w.mundo.esc.apply_revelation(rev))
+    w.lectura.publicado(V)
+    dicen = siguen(w.ordenes.que_abre(w["directora"], V, P1_, elemento("evento", una), "secreto"))
+    assert una in dicen and all(x == [("Ana", [rev.revelacion_id])] for x in dicen.values())
 
 
 def test_si_se_revela_a_alguien_mas_mientras_se_mira_hay_que_volver_a_mirar(w):
@@ -1175,6 +1250,112 @@ def test_una_identidad_que_sigue_igual_por_lo_que_se_decidio_de_otra_le_sale_en_
     assert [x.elemento.id for x in a.afectados] == [copia] and not suyos("jugador")
 
 
+def copiados(w, quien) -> list:
+    w.lectura.publicado(V)
+    return [a for a in w.abrir(quien, ambito_id=P1_).avisos() if a.clase == "cierre_copiado"]
+
+
+def le_consta(w, quien, tipo, ident) -> bool:
+    w.lectura.publicado(V)
+    try:
+        return bool(w.abrir(quien, ambito_id=P1_).elemento(elemento(tipo, ident)))
+    except NoEncontrado:
+        return False
+
+
+TIPO = {"evento": "evento", "fecha": "evento", "entidad": "entidad", "retirada": "entidad"}
+
+
+@pytest.mark.parametrize("que", [*TIPO])
+def test_lo_que_se_cerro_siendo_uno_se_avisa_con_su_nombre_y_su_orden_y_se_quita_de_los_dos_al_deshacerla(w, que):
+    copia, nombrada, orden = cerrado_siendo_uno(w.mundo, que)
+    a, = copiados(w, "directora")
+    assert (a.elemento.id, a.retirada, a.ordenes) == (copia, que == "retirada", [orden]) and not copiados(w, "jugador")
+    assert (a.copiado_es, a.texto_es) == {"evento": ("acontecimiento", "la verbena"), "fecha": ("fecha", "la verbena, fecha: 1204")}.get(que, ("entidad", "Olaya"))
+    assert not le_consta(w, "jugador", TIPO[que], copia) and not le_consta(w, "jugador", TIPO[que], nombrada)
+    o, d = w.ordenes, w["directora"]
+    o.deshacer(d, V, P1_, orden, "m", huella=o.que_deshace(d, V, P1_, orden).huella)
+    assert not copiados(w, "directora") and le_consta(w, "jugador", TIPO[que], copia) and le_consta(w, "jugador", TIPO[que], nombrada)
+
+
+@pytest.mark.parametrize("que", ["evento", "fecha", "entidad"])
+def test_abrir_despues_de_separarlos_vale_solo_para_el_que_se_nombra(w, que):
+    copia, nombrada, _ = cerrado_siendo_uno(w.mundo, que)
+    w.lectura.publicado(V)
+    w.ordenes.clasificar(w["directora"], V, P1_, elemento(TIPO[que], copia), "partida", "este sí")
+    assert not copiados(w, "directora") and le_consta(w, "jugador", TIPO[que], copia) and not le_consta(w, "jugador", TIPO[que], nombrada)
+
+
+def test_la_orden_por_la_que_algo_sigue_retirado_no_se_ofrece_a_quien_no_puede_deshacerla(w):
+    cerrado_siendo_uno(w.mundo, "retirada")
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, sorted({*CASI} - {"dirigir"}), "m")
+    a, = copiados(w, "directora")
+    assert (a.texto_es, a.ordenes) == ("Olaya", [])
+
+
+def test_lo_que_se_cerro_siendo_uno_no_se_avisa_a_quien_no_lee_ninguna_cita_suya(w):
+    cerrado_siendo_uno(w.mundo, "evento")
+    w.mundo.almacen.nodos[(M.DOCUMENTO, V, derive_id("doc", V, "la verbena"))]["nivel"] = "denegado"      # y su cita, abierta
+    assert not copiados(w, "directora")
+
+
+@pytest.mark.parametrize("que", ["evento", "entidad"])
+def test_si_vuelven_a_ser_uno_no_queda_un_aviso_que_no_le_sale_a_nadie(w, que):
+    cuantos = lambda: sum(x.avisos for x in w.accesos.avisos_sin_nadie(w["administradora"], V, R) if x.ambito_id == P1_)  # noqa: E731
+    antes = cuantos()
+    copia, nombrada, _ = cerrado_siendo_uno(w.mundo, que)
+    assert copiados(w, "directora")
+    corregir(w.mundo, "fusionar", [copia], {"superviviente": nombrada, "revela_identidad": True}, "pues sí lo eran")
+    assert not copiados(w, "directora") and cuantos() == antes
+
+
+@pytest.mark.parametrize("que", ["evento", "fecha"])
+def test_antes_de_cerrar_un_acontecimiento_unido_a_otro_se_dice_que_se_cierra_tambien_el_otro(w, que):
+    una, otra, _ = siendo_uno(w.mundo, True)
+    suya, la_otra = (una, otra) if que == "evento" else (fecha_de(w.mundo, una), fecha_de(w.mundo, otra))
+    w.lectura.publicado(V)
+    o, d, suyo = w.ordenes, w["directora"], elemento("evento", suya)
+    v = o.que_abre(d, V, P1_, suyo, "secreto")
+    x, = v.tambien
+    assert x.elemento.id == la_otra and "En 1204 se habló de la verbena" in x.texto_es
+    assert not o.que_abre(d, V, P1_, suyo, "partida").tambien                                         # sin cerrar nada, nada
+    assert error(lambda: o.clasificar(d, V, P1_, suyo, "secreto", "m", vista=""))[0] is VistaCambiada and le_consta(w, "jugador", "evento", la_otra)
+    assert o.clasificar(d, V, P1_, suyo, "secreto", "m", vista=v.huella).tambien == v.tambien
+    assert not le_consta(w, "jugador", "evento", suya) and not le_consta(w, "jugador", "evento", la_otra)
+
+
+def test_del_acontecimiento_unido_que_no_ve_quien_ordena_no_se_dice_nada(w):
+    """El de la verbena está reservado a la dirección: cerrar el otro a secreto cierra los dos, y solo se le dice a quien lo ve."""
+    una, otra, _ = siendo_uno(w.mundo, True)
+    pone(w, derive_id("doc", V, "la verbena"), "director", "no lo sabe la mesa")
+    w.lectura.publicado(V)
+    mira = lambda: w.ordenes.que_abre(w["directora"], V, P1_, elemento("evento", una), "secreto")  # noqa: E731
+    assert [x.elemento.id for x in mira().tambien] == [otra]                                          # si no, no se prueba nada
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, sorted({*CASI} - {"dirigir", "ver_secreto"}), "m")
+    v = mira()
+    assert v.tambien == [] and v.huella is None and otra not in v.model_dump_json()
+
+
+def test_si_se_publica_algo_mientras_se_mira_un_acontecimiento_se_vuelve_a_mirar_o_se_dice_que_ha_cambiado(w, monkeypatch):
+    """Lo que nombra el escritor puede no estar en lo que ha leído la web."""
+    una, _, _ = siendo_uno(w.mundo, True)
+    w.lectura.publicado(V)
+    o, d, suyo, real, veces = w.ordenes, w["directora"], elemento("evento", una), w.mundo.esc.alcance_de, []
+    vio = o.que_abre(d, V, P1_, suyo, "secreto")
+
+    def despues(*a, **kw):
+        veces.append(1)
+        v = real(*a, **kw)
+        return replace(v, revision=v.revision + 1) if len(veces) <= tarde else v
+    monkeypatch.setattr(w.mundo.esc, "alcance_de", despues)
+    tarde = 1
+    assert o.que_abre(d, V, P1_, suyo, "secreto") == vio and len(veces) == 2
+    tarde = 99
+    assert error(lambda: o.que_abre(d, V, P1_, suyo, "secreto"))[0] is NoDisponible
+    assert error(lambda: o.clasificar(d, V, P1_, suyo, "secreto", "m", vista=vio.huella))[0] is VistaCambiada
+    assert le_consta(w, "jugador", "evento", una)
+
+
 def del_copiado(w, orden, datos):
     """(la copia, la orden que cerró o retiró la otra, lo que ve de ellas quien juega)"""
     copia, gala = identidad_copiada(w.mundo, orden, datos)
@@ -1296,16 +1477,13 @@ def test_un_hecho_que_sigue_igual_por_lo_que_se_decidio_de_otro_le_sale_en_un_av
     """Con la orden de la que le viene, si podría deshacerla. A quien clasifica y no lo ve no le sale; si lo ve y no dirige, no se le dice qué
     orden lo retiró. Deshacerla cierra el aviso."""
     copia, cierre = hecho_copiado(w.mundo, orden, datos, nivel)
-    ident = lambda a: (a.elemento.id, a.copiado_es, a.retirada, a.correccion_id)  # noqa: E731
-
-    def suyos(quien):
-        w.lectura.publicado(V)
-        return [a for a in w.abrir(quien, ambito_id=P1_).avisos() if a.clase == "cierre_copiado"]
+    ident = lambda a: (a.elemento.id, a.copiado_es, a.retirada, a.ordenes)  # noqa: E731
+    suyos = lambda quien: copiados(w, quien)  # noqa: E731
     a, = suyos("directora")
-    assert ident(a) == (copia, "hecho", orden == "retractar", cierre) and "la llave del patio" in a.texto_es and not suyos("jugador")
+    assert ident(a) == (copia, "hecho", orden == "retractar", [cierre]) and "la llave del patio" in a.texto_es and not suyos("jugador")
     w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, sorted({*CASI} - {"dirigir", "ver_secreto"}), "m")
     lo_ve = nivel == "partida" and orden == "retractar"
-    assert [ident(x) for x in suyos("directora")] == ([(copia, "hecho", True, None)] if lo_ve else [])
+    assert [ident(x) for x in suyos("directora")] == ([(copia, "hecho", True, [])] if lo_ve else [])
     w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, CASI, "m")
     corregir(w.mundo, "deshacer", w.mundo.almacen.nodos[(M.CORRECCION, V, cierre)]["objetivos"], motivo="sí que consta", undo_of=cierre)
     assert suyos("directora") == [] and copia in w.abrir("directora", ambito_id=P1_)._p.afirmaciones

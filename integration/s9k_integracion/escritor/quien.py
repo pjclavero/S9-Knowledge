@@ -30,8 +30,10 @@ from .niveles import (
     Apoyo,
     apoyos_de,
     apoyos_vistos,
+    cerrado_siendo_una,
     como_la_ve,
     con_el_nivel_de,
+    con_lo_cerrado,
     de_lectura,
     el_menos_cerrado,
     es_dicho,
@@ -119,8 +121,6 @@ class QuienOrdena:
             return any(self._alcanza(n) for n in _nombres(self._b, r))
         if etiqueta == M.NOMBRE:
             return self.ve(M.ENTIDAD, r["titular_id"])
-        if etiqueta == M.EVENTO:
-            return self._referidos(r["referidos"]) and self._alguna(r)
         return True
 
     def apoyos(self, r: Registro) -> list[Apoyo]:
@@ -168,7 +168,7 @@ class QuienOrdena:
         """El nivel con que se le puede enseñar. El de lo que se sostiene en sus apoyos puede venir de uno que no ve: para quien ordena
         es el del menos cerrado de los que ve; None, si no ve ninguno (se lo revelaron)."""
         if r is None or not self.consta or etiqueta not in M.CON_APOYOS or not libre(r):
-            return (r or {}).get("nivel")
+            return (con_lo_cerrado(self._b, r) or {}).get("nivel")
         return (como_la_ve(self._b, r, self._alcanza, lambda i: self.ve(M.EVIDENCIA, i)) or {}).get("nivel")
 
     def le_cambia_el_nivel(self, etiqueta: str, r: Registro, ajenas: set[int]) -> bool:
@@ -198,7 +198,7 @@ class QuienOrdena:
             return self._alcanza({**e, "nivel": sin[i].value}) if i in sin else self.ve(M.EVIDENCIA, i)       # type: ignore[dict-item]
         antes = con_el_nivel_de(r, [a for a in apoyos_vistos(b, r, self._alcanza, veia, sin)
                                     if a.registro not in nuevos and nuevas.isdisjoint(a.citas)])
-        return (antes or {}).get("nivel") != hoy
+        return (con_lo_cerrado(b, antes) or {}).get("nivel") != hoy
 
     def se_nota(self, etiqueta: str, ident: str, props: Mapping[str, list], calculada: bool) -> bool:
         """De lo que otra orden le cambió a una pieza (`props`: antes y después), ¿hay algo que vea? `calculada`: el nivel era y es el de sus
@@ -325,6 +325,7 @@ def _reserva(b: Borrador, etiqueta: str, r: Registro) -> N:
         citas = [a["evidencia_id"] for a in b.buscar(M.APOYO, "afirmacion_id", [r["id"]])]
     if etiqueta == M.ENTIDAD:
         entidades, citas = [r["id"]], []
+    niveles += [n for _, n in cerrado_siendo_una(b, r)]
     niveles += [N(x["nivel"]) for i in citas if (x := b.nodo(M.EVIDENCIA, i)) is not None]
     for i in entidades:
         entidad = b.nodo(M.ENTIDAD, i)
@@ -346,12 +347,15 @@ def avisar_de_lo_que_no_ve(cx: Contexto, c: Correction) -> None:
         if e == M.ENTIDAD and c.op in (CorrectionOp.retractar, CorrectionOp.deshacer) and "estado" in dict(plan.cambiar[e])[i]:
             tocadas |= {(x, r["id"]) for x, campo in ((M.NOMBRE, "titular_id"), *DE_ELLA) for r in cx.b.buscar(x, campo, [i])}
     grupos: dict[tuple[str, str, str, str], list[tuple[str, str]]] = {}
-    for e, i in sorted(tocadas | cx.sin_unir | {x for x in cx.sin_restaurar if x[0] in _ELEMENTOS}):
+    for e, i in sorted(tocadas | cx.sin_unir | set(cx.hermanas) | {x for x in cx.sin_restaurar if x[0] in _ELEMENTOS}):
         r = antes.nodo(e, i)
         if r is not None and not quien.ve(e, i):
             hoy = cx.b.nodo(e, i)
-            clase = r["ambito_id"], _reserva(antes, e, r).value, _reserva(cx.b, e, hoy).value, cx.junto_a.get(i, "")      # type: ignore[arg-type]
-            grupos.setdefault(clase, []).append((e, i))
+            # La orden aún no consta: lo que cierra a las que eran una con la nombrada se cuenta aquí.
+            era = _reserva(antes, e, r).value
+            queda = combinar_restrictivo(_reserva(cx.b, e, hoy), *cx.hermanas.get((e, i), ())).value   # type: ignore[arg-type]
+            if era != queda or (e, i) in tocadas or (e, i) not in cx.hermanas:
+                grupos.setdefault((r["ambito_id"], era, queda, cx.junto_a.get(i, "")), []).append((e, i))
     for (ambito, nivel, queda, junto), piezas in sorted(grupos.items()):
         cx.b.crear(M.AVISO, M.huella("aviso", SIN_VERLO, c.correction_id, ambito, nivel, queda, *([junto] if junto else [])), clase=SIN_VERLO,
                    estado="pendiente", **({"junto_a": junto} if junto else {}),

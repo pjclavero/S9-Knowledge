@@ -1,7 +1,7 @@
-"""Lo que una persona decide mientras dos entidades, o dos hechos, son uno.
+"""Lo que una persona decide mientras dos entidades, dos hechos o dos acontecimientos son uno.
 
-Nombra a una, pero lo decide sobre las dos: si la CIERRA o la retira, vale también para la otra, y sigue valiendo si se deshace la fusión.
-Si la abre, no se extiende: a la otra le toca lo que digan sus fuentes y lo suyo.
+Nombra a una, pero lo decide sobre las dos: si la CIERRA, vale también para la otra y para lo que se diga después de cualquiera de ellas,
+y sigue valiendo si se deshace la fusión. Si la abre, no se extiende: a la otra le toca lo que digan sus fuentes y lo suyo.
 
 Consta en la propia corrección, con aquellas para las que vale (`vale_para`, `decidido_de`), y deja de valer en cuanto se deshace. Un hecho,
 por su id y por la clave que tendría dicho de cada una de las entidades que hoy son una: así da igual cuándo llegue cada fuente. De cada
@@ -9,8 +9,9 @@ pieza nombrada manda la última decisión que valía para las dos, también si c
 después nombrando a la otra, ninguna. Que cierre menos solo rebaja lo que la otra tenía ya decidido si al darla rebajaba (`REBAJA`): si lo
 que había era aún menos cerrado, la orden cerraba, y no puede acabar abriendo nada. Lo denegado no se rebaja así: se avisa.
 
-Lo que es parte de otra no se lee por sí mismo: solo hace falta al volver, o al publicarse después. Se le copia entonces (`poner`), y se le
-quita si se deshace la orden. A quien la ve se le avisa (`CIERRE_COPIADO`), para que decida si sigue así.
+Un acontecimiento lo mira al leerse (`niveles.cerrado_siendo_una`). Lo que es parte de otra no se lee por sí mismo: solo hace falta al
+volver, o al publicarse después. Se le copia entonces (`poner`), y se le quita si se deshace la orden. A quien la ve se le avisa
+(`CIERRE_COPIADO`), para que decida si sigue así.
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ import json
 from dataclasses import dataclass
 from itertools import product
 from math import prod
-from typing import Callable, Iterable
+from typing import Any, Callable, Iterable
 
 from pydantic import ValidationError
 
@@ -53,17 +54,33 @@ class Cierre:
     rebaja: bool = False
 
 
+def _entidad(r: Registro) -> str:
+    """Aquella de la que es, también si hoy es parte de otra: el acontecimiento tiene el id de la suya."""
+    return r.get("detalle_de") or r["id"]
+
+
+def _clave(r: Registro, de: str | None = None) -> str:
+    """Qué es, sea de la entidad que sea: con `de`, la que sería lo mismo en esa. Un lugar o una fecha, por lo que dijo su fuente."""
+    de = de or _entidad(r)
+    if "ingesta" not in r:
+        return f"entidad|{de}"
+    if not r.get("detalle_de"):
+        return f"evento|{de}"
+    dicho = json.loads(r["ingesta"])
+    return f"dato|{M.huella(de, dicho['lugar'], volcar(dicho['tiempo']))}"
+
+
 def _etiqueta(r: Registro) -> str:
-    return M.AFIRMACION if "sujeto_id" in r else M.ENTIDAD
+    return M.EVENTO if "ingesta" in r else M.AFIRMACION if "sujeto_id" in r else M.ENTIDAD
 
 
 def anotar(cx: Contexto, r: Registro, que: str, ve: Callable[[str, str], bool]) -> None:
-    """Alguien decide sobre esa pieza nombrándola: vale para ella y para todas las que hoy son una con ella. `ve`: si quien lo decide ve una
-    pieza; lo que se quedó aparte porque no se veía sigue como estaba, salvo que quien decide ahora sí lo vea."""
+    """Alguien decide sobre esa pieza nombrándola: vale para ella y para la misma de todas las que hoy son una con la suya. `ve`: si
+    quien lo decide ve una pieza; lo que se quedó aparte porque no se veía sigue como estaba, salvo que quien decide ahora sí lo vea."""
     if que not in (NO_CIERRA, RETIRADA) and comparar_restriccion(N(r["nivel"]), N(que)) == "mayor":
         que = f"{que} {REBAJA}"
-    if _etiqueta(r) == M.ENTIDAD:
-        suyas = {i: "entidad" for i in cx.con_las_fundidas(r["id"])}
+    if _etiqueta(r) != M.AFIRMACION:
+        suyas = {(i, _clave(r, i)) for i in cx.con_las_fundidas(_entidad(r))}
     else:
         unidos = con_los_unidos(cx.b, r, ve)
         for u in cx.b.buscar(M.AFIRMACION, "unida_a", unidos) if que != NO_CIERRA else ():
@@ -72,10 +89,14 @@ def anotar(cx: Contexto, r: Registro, que: str, ve: Callable[[str, str], bool]) 
                 cx.junto_a[u["id"]] = f"{r['id']} {r['nivel']}"
         if que == RETIRADA or que.split()[0] == N.denegado.value:      # estos no se escriben, pero tampoco se leerán
             cx.apartes |= unidos - con_los_unidos(cx.b, r)
-        suyas = {i: "afirmacion" for i in unidos | _dicho_de_las_fundidas(cx, r, unidos)}
-    for i, clase in sorted(suyas.items()):
-        cx.decidido.append(f"{clase}|{i} {r['id']} {que}")
+        suyas = {(i, f"afirmacion|{i}") for i in unidos | _dicho_de_las_fundidas(cx, r, unidos)}
+    for i, clave in sorted(suyas):
+        cx.decidido.append(f"{clave} {r['id']} {que}")
         cx.vale_para.add(i)
+
+
+def _de_otra(b: Borrador, r: Registro, nombrada: str) -> bool:
+    return _entidad(b.nodo(M.EVENTO, nombrada)) != _entidad(r)                                        # type: ignore[arg-type]
 
 
 def con_los_unidos(b: Borrador, r: Registro, ve: Callable[[str, str], bool] = lambda *_: False) -> set[str]:
@@ -111,8 +132,9 @@ def _de_quien(sujeto: str, predicado: str) -> str:
 
 
 def _claves(r: Registro) -> list[str]:
-    if _etiqueta(r) == M.ENTIDAD:
-        return [r["id"]]
+    """Por dónde se la busca en `vale_para`."""
+    if _etiqueta(r) != M.AFIRMACION:
+        return [_entidad(r)]
     # La que es parte de otra no tiene clave: valen las que tuvo.
     suyas = r.get("claves_anteriores") or [] if r.get("estado") == "unida" else [r["clave_logica"]] if r.get("clave_logica") else []
     return [r["id"], *suyas, _de_quien(r["sujeto_id"], r["predicado_codigo"])]
@@ -126,6 +148,8 @@ def por_mirar(cx: Contexto, claims: Iterable[Claim]) -> set[str]:
 def _cuenta(b: Borrador, r: Registro, nombrada: str) -> bool:
     """Un hecho que se fue con su documento se llevó lo que se decidió de él: lo que otra fuente diga desde entonces es otro. A los que ya se
     les había copiado no se les quita, que sería abrirlos."""
+    if _etiqueta(r) == M.EVENTO:
+        return _de_otra(b, r, nombrada)
     return _etiqueta(r) == M.ENTIDAD or nombrada in (r.get("copia_de") or []) or (
         b.nodo(M.AFIRMACION, nombrada).get("motivo_estado") != RECLASIFICADO)                          # type: ignore[union-attr]
 
@@ -137,7 +161,7 @@ def cierres(b: Borrador, r: Registro) -> list[Cierre]:
     if not suyas:
         return []
     etiqueta, propia, ultimas = _etiqueta(r), -1, {}
-    claves = {f"{'entidad' if etiqueta == M.ENTIDAD else 'afirmacion'}|{x}" for x in _claves(r)}
+    claves = {f"afirmacion|{x}" for x in _claves(r)} if etiqueta == M.AFIRMACION else {_clave(r)}
     for c in sorted(suyas.values(), key=lambda c: c["revision"]):
         for suya, nombrada, que, *rebaja in (x.split() for x in c["decidido_de"]):
             if suya in claves and nombrada == r["id"]:
@@ -157,6 +181,19 @@ def cierres(b: Borrador, r: Registro) -> list[Cierre]:
             if que != NO_CIERRA and c["revision"] > propia and b.nodo(etiqueta, nombrada)["ambito_id"] in cadena]      # type: ignore[index]
 
 
+def hermanas(cx: Contexto, decidido: Iterable[str], vale_para: Iterable[str]) -> dict[tuple[str, str], list[N]]:
+    """Los acontecimientos publicados, y sus lugares y fechas, para los que vale esa decisión sin nombrarlos, y con qué niveles los cierra."""
+    de: dict[str, dict[str, str]] = {}
+    for clave, nombrada, que, *_ in (x.split() for x in decidido):
+        de.setdefault(clave, {})[nombrada] = que
+    res = {}
+    for r in cx.b.buscar(M.EVENTO, "entidad_id", {cx.resolver(i) for i in vale_para if cx.b.nodo(M.ENTIDAD, i) is not None}):
+        otras = [que for i, que in de.get(_clave(r), {}).items() if i != r["id"] and _de_otra(cx.b, r, i)]
+        if otras and r["estado"] != ANULADA:
+            res[(M.EVENTO, r["id"])] = [N(que) for que in otras if que != NO_CIERRA]
+    return res
+
+
 def lo_de_antes(b: Borrador, r: Registro, otro: Registro) -> N | None:
     """El nivel que alguien había decidido ya para ese hecho antes de la primera orden que vale también para `otro`: es de cuando no eran uno,
     y deshacer esa orden no lo quita. None: ninguno."""
@@ -173,16 +210,23 @@ def _cierra_mas(nivel: N, que: str) -> bool:
 
 
 # ----------------------------------------------------------------- lo que se copia, y su aviso
+def _aviso(cx: Contexto, etiqueta: str, r: Registro, ident: str, nivel: str, **mas: Any) -> None:
+    ya = cx.b.nodo(M.AVISO, ident)
+    if ya is None:
+        cx.b.crear(M.AVISO, ident, clase=CIERRE_COPIADO, estado="pendiente", elemento_clave=r["elemento_clave"], registro_id=r["id"],
+                   ambito_id=r["ambito_id"], ambito_fuente=r["ambito_id"], nivel_publicado=nivel, nivel_fuente=nivel,
+                   evidencias=[], afectados=[f"{etiqueta} {r['id']}"], registrado_en=cx.instante, **mas)
+    elif ya["estado"] == ANULADA:
+        cx.b.cambiar(M.AVISO, ident, estado="pendiente")
+
+
 def anotar_copia(cx: Contexto, etiqueta: str, r: Registro, de: Iterable[str], nivel: str, orden: str | None = None) -> None:
     """Ninguna orden nombró esta pieza: queda dicho de cuál le viene y cómo estaba, para poder recuperarla, y un aviso para quien la ve, con
     la orden que la cerró o la retiró."""
     cx.b.cambiar(etiqueta, r["id"], copia_de=sorted({*(r.get("copia_de") or []), *de}), copia_revision=cx.revision + 1,
                  antes_de_copiar=r.get("antes_de_copiar") or volcar({k: r.get(k) for k in _DE_COPIA}))
-    aviso = M.huella("aviso", CIERRE_COPIADO, r["id"], str(cx.revision + 1), *([orden] if orden else []))
-    if cx.b.nodo(M.AVISO, aviso) is None:
-        cx.b.crear(M.AVISO, aviso, clase=CIERRE_COPIADO, estado="pendiente", elemento_clave=r["elemento_clave"], registro_id=r["id"],
-                   ambito_id=r["ambito_id"], ambito_fuente=r["ambito_id"], nivel_publicado=nivel, nivel_fuente=nivel,
-                   evidencias=[], afectados=[f"{etiqueta} {r['id']}"], registrado_en=cx.instante, **({"correccion_id": orden} if orden else {}))
+    _aviso(cx, etiqueta, r, M.huella("aviso", CIERRE_COPIADO, r["id"], str(cx.revision + 1), *([orden] if orden else [])), nivel,
+           **({"correccion_id": orden} if orden else {}))
 
 
 def cerrar_igual(cx: Contexto, etiqueta: str, ident: str, nivel: N, propio: N | str | None) -> None:
@@ -200,7 +244,7 @@ def _sustituye(r: Registro, c: Cierre) -> bool:
 
 def _le_toca(r: Registro, c: Cierre) -> bool:
     """O lo decidió alguien nombrándolo a él, o lo trae del hecho del que se ha separado (`_parte`)."""
-    if _etiqueta(r) == M.ENTIDAD or c.nivel is None or not c.rebaja:
+    if _etiqueta(r) != M.AFIRMACION or c.nivel is None or not c.rebaja:
         return False
     return c.directa if expreso(r) else libre(r) and bool(r.get("nivel_propio")) and r.get("separada_de") == c.nombrada
 
@@ -291,9 +335,22 @@ def _con_sus_documentos(cx: Contexto, r: Registro) -> N:
     return nivel
 
 
-def tras_deshacer(cx: Contexto, previa: Registro, vuelven: Iterable[tuple[str, str]], conocidas: Iterable[tuple[str, str]], por: str) -> None:
+def avisar(cx: Contexto, eventos: Iterable[Registro]) -> None:
+    """De los que siguen cerrados por lo que se decidió sobre otro que hoy ya no es el mismo."""
+    for r in eventos:
+        for c in cierres(cx.b, r) if r["estado"] == "vigente" else ():
+            if sigue_aparte(cx.b, r, c) and _cierra_mas(c.nivel, r["nivel"]):                        # type: ignore[arg-type]
+                _aviso(cx, M.EVENTO, r, M.huella("aviso", CIERRE_COPIADO, r["id"], c.orden), c.nivel.value, correccion_id=c.orden)      # type: ignore[union-attr]
+
+
+def sigue_aparte(b: Borrador, r: Registro, c: Cierre) -> bool:
+    return b.nodo(M.EVENTO, c.nombrada)["entidad_id"] != r["entidad_id"]                              # type: ignore[index]
+
+
+def tras_deshacer(cx: Contexto, previa: Registro, vuelven: Iterable[tuple[str, str]], conocidas: Iterable[tuple[str, str]], por: str,
+                  separadas: Iterable[str] = ()) -> None:
     """Con la orden ya deshecha. Si unía (`vuelven`: lo que deja de ser parte de otra), lo cerrado mientras valía se queda en las dos, con
-    aviso. Si fue ella la que cerró, se quita de todas."""
+    aviso. Si fue ella la que cerró, se quita de todas. `separadas`: las entidades que dejan de ser una."""
     b, de = cx.b, {"entidad": set(), "afirmacion": set()}                                             # type: ignore[var-annotated]
     for x in previa.get("decidido_de") or []:
         clase, i = x.split()[0].split("|")
@@ -311,7 +368,12 @@ def tras_deshacer(cx: Contexto, previa: Registro, vuelven: Iterable[tuple[str, s
     b.buscar(M.CORRECCION, "vale_para", {x for e, i in tocadas if (r := b.nodo(e, i)) is not None for x in _claves(r)})      # de una vez
     for e, i in sorted(tocadas):
         poner(cx, e, i, por)
+    cx.hermanas = {x: [] for x in hermanas(cx, previa.get("decidido_de") or [], previa.get("vale_para") or [])}
+    for a in b.buscar(M.AVISO, "elemento_clave", [b.nodo(*x)["elemento_clave"] for x in cx.hermanas]):      # type: ignore[index]
+        if (a["clase"], a["estado"], a.get("correccion_id")) == (CIERRE_COPIADO, "pendiente", previa["id"]):
+            b.cambiar(M.AVISO, a["id"], estado=ANULADA)
+    avisar(cx, b.buscar(M.EVENTO, "entidad_id", set(separadas)))
 
 
-__all__ = ["Cierre", "NO_CIERRA", "RETIRADA", "anotar", "anotar_copia", "cerrar_igual", "cierres", "con_los_unidos", "lo_de_antes", "poner",
-           "por_mirar", "tras_deshacer"]
+__all__ = ["Cierre", "NO_CIERRA", "RETIRADA", "anotar", "anotar_copia", "avisar", "cerrar_igual", "cierres", "con_los_unidos", "hermanas",
+           "lo_de_antes", "poner", "por_mirar", "sigue_aparte", "tras_deshacer"]

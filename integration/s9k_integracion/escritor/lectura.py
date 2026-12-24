@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from s9k_contrato.comun import ElementoRef, Etiqueta, NivelAmbito, NivelVisibilidad, TipoElemento
 from s9k_contrato.errores import CodigoError as C
-from s9k_contrato.publicacion import Concesion, Revelacion, RevocacionConcesion, concesiones_efectivas
+from s9k_contrato.publicacion import Concesion, Revelacion, RevocacionConcesion, concesion_id, concesiones_efectivas
 from s9k_contrato.web import (
     AccesoBoveda,
     ApoyoEvidencia,
@@ -32,7 +32,7 @@ from s9k_contrato.web import (
 from . import modelo as M
 from .contexto import CIERRE_COPIADO, ETIQUETA_DE, SIN_VERLO, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
-from .fundidas import cierres
+from .fundidas import cierres, sigue_aparte
 from .niveles import (
     DE_UN_APOYO,
     Apoyo,
@@ -52,6 +52,7 @@ from .niveles import (
     rango,
     se_apoya,
     sostenida_para,
+    su_acontecimiento,
     sus_apoyos,
 )
 from .ocultacion import libre
@@ -127,12 +128,25 @@ def la_abre(concesion: Registro, r: Registro) -> bool:
     return DE_UN_APOYO not in r or abre(dict(x.split() for x in concesion.get("niveles") or ()).get(r["id"]), r[DE_UN_APOYO])
 
 
+def abierta_por(b: Borrador, concesion: Registro, r: Registro) -> bool:
+    """La suya o, de un lugar o una fecha, la de su acontecimiento: abre con él lo que no sea más cerrado que lo que se reveló, salvo que
+    alguien haya decidido sobre ese lugar o esa fecha en concreto, o sobre los mismos de otro con el que era uno."""
+    if concesion["elemento_clave"] == r["elemento_clave"]:
+        return la_abre(concesion, r)
+    base = su_acontecimiento(b, r) if libre(r) and not cierres(b, r) else None
+    return base is not None and concesion["elemento_clave"] == base["elemento_clave"] and la_abre(
+        concesion, {**base, DE_UN_APOYO: r.get(DE_UN_APOYO, r["nivel"])})
+
+
 def estado_de(b: Borrador, r: Registro) -> EstadoElemento:
-    ambito = ambito_ref(b, r["ambito_id"])
+    ambito, ref, base = ambito_ref(b, r["ambito_id"]), ref_de(r), su_acontecimiento(b, r)
+    claves = [r["elemento_clave"], *([base["elemento_clave"]] if base is not None else [])]
+    concesiones = efectivas(b, [c for c in b.buscar(M.CONCESION, "elemento_clave", claves) if abierta_por(b, c, r)])
     return EstadoElemento(
-        elemento=ref_de(r), vault_id=b.vault_id, ambito_id=r["ambito_id"],
+        elemento=ref, vault_id=b.vault_id, ambito_id=r["ambito_id"],
         nivel_ambito=ambito.nivel if ambito else None, nivel=NivelVisibilidad(r["nivel"]),
-        concesiones=efectivas(b, [c for c in b.buscar(M.CONCESION, "elemento_clave", [r["elemento_clave"]]) if la_abre(c, r)]),
+        concesiones=[c if c.elemento == ref else c.model_copy(update={      # la de su acontecimiento, como si fuera suya
+            "elemento": ref, "concesion_id": concesion_id(c.revelacion_id, ref, c.beneficiario)}) for c in concesiones],
         eje_sesiones=r["ambito_id"] if b.buscar(M.SESION, "ambito_id", [r["ambito_id"]]) else None,
         niveles_origen=r.get("niveles_origen"))
 
@@ -170,6 +184,9 @@ def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
         if a["clase"] == SIN_VERLO and not all(             # habla de piezas concretas: además, hay que verlas
                 (r := b.nodo(*x.split())) is not None and decidir_visibilidad(estado_de(b, r), ctx).visible for x in a["afectados"]):
             continue
+        # Dice los dos lugares, o las dos fechas: hay que ver los dos, con el nivel que tengan hoy.
+        if a["clase"] == "contradiccion" and not all(_ve_evento(b, b.nodo(M.EVENTO, i), ctx) for i in a["registros"]):      # type: ignore[arg-type]
+            continue
         if a.get("junto_a") and not _veia_el_otro(b, a["junto_a"], ctx):
             continue
         if a["clase"] == CIERRE_COPIADO and not _ve_lo_copiado(b, a, ctx):
@@ -194,11 +211,12 @@ def _veia_el_otro(b: Borrador, junto_a: str, ctx: ContextoLector) -> bool:
 
 
 def _citas_del_aviso(b: Borrador, a: Registro, ctx: ContextoLector) -> list[str]:
-    """Si dice de dónde sale lo que se sabe de una pieza, las que ve de ella; las de un dato que no se publicó, si las ve."""
+    """Si dice de dónde sale lo que se sabe de una pieza, las que ve de ella; si dos datos se contradicen, las del que propone."""
     if a["clase"] not in ("nivel", "contradiccion"):
         return a["evidencias"]
     etiqueta = ETIQUETA_DE[TipoElemento(a["elemento_clave"].split("|")[0])]
-    r = b.nodo(etiqueta, a.get("registro_id")) if a["clase"] == "nivel" and etiqueta in M.CON_APOYOS else None
+    r = b.nodo(M.EVENTO, a["registros"][1]) if a["clase"] == "contradiccion" else (
+        b.nodo(etiqueta, a.get("registro_id")) if etiqueta in M.CON_APOYOS else None)
     suyas = None if r is None else set(evidencias_para(b, r, ctx))
     return [i for i in a["evidencias"] if (visible(b, M.EVIDENCIA, i, ctx) if suyas is None else i in suyas)]
 
@@ -305,13 +323,16 @@ def _alcanza_una_fuente(b: Borrador, r: Registro, ctx: ContextoLector) -> bool:
 
 def _ve_lo_copiado(b: Borrador, a: Registro, ctx: ContextoLector) -> bool:
     """La pieza que quedó cerrada o retirada por lo que se decidió sobre otra: la vería, aunque se retirara o se denegara. Denegada, con el
-    nivel que dice el aviso: el que tenía, o el que se le puso a la otra siendo una."""
+    nivel que dice el aviso: el que tenía, o el que se le puso a la otra siendo una. Y sigue siendo así."""
     etiqueta = ETIQUETA_DE[TipoElemento(a["elemento_clave"].split("|")[0])]
     r = b.nodo(etiqueta, a["registro_id"])
-    if r["nivel"] == NivelVisibilidad.denegado.value:                                                 # type: ignore[index]
+    if etiqueta != M.EVENTO and r["nivel"] == NivelVisibilidad.denegado.value:                        # type: ignore[index]
         r = {**r, "nivel": a["nivel_publicado"], "niveles_origen": [a["nivel_publicado"]]}            # type: ignore[dict-item]
     if etiqueta in (M.EQUIVALENCIA, M.AFIRMACION):
         return _veria(b, r, ctx)                                                                      # type: ignore[arg-type]
+    if etiqueta == M.EVENTO:
+        return _ve_evento(b, r, ctx) and any(                                                         # type: ignore[arg-type]
+            c.orden == a["correccion_id"] and sigue_aparte(b, r, c) for c in cierres(b, r))           # type: ignore[arg-type]
     return r["estado"] in ("vigente", "retractada") and decidir_visibilidad(estado_de(b, r), ctx).visible and any(      # type: ignore[index,arg-type]
         _alcanza(b, M.NOMBRE, n["id"], ctx) for n in b.buscar(M.NOMBRE, "titular_id", [r["id"]]))      # type: ignore[index]
 
@@ -368,12 +389,16 @@ def nombres_para(b: Borrador, titular_id: str, ctx: ContextoLector) -> list[Regi
 
 
 def eventos_para(b: Borrador, entidad_id: str, ctx: ContextoLector) -> list[Registro]:
-    """El evento y los datos (lugar, fecha) que otras fuentes añadieron, cada uno con su clasificación y sin lo que
-    remita a algo que este lector no ve."""
+    """El evento y, aparte, su lugar y su fecha, cada uno por las fuentes que lo dicen y sin lo que remita a algo que este lector no
+    ve. Si dos fuentes no coinciden, los dos."""
+    return [{**r, "evidencias": evidencias_para(b, r, ctx)} for r in b.buscar(M.EVENTO, "entidad_id", [entidad_id])
+            if _ve_evento(b, r, ctx)]
+
+
+def _ve_evento(b: Borrador, r: Registro, ctx: ContextoLector) -> bool:
     def ve(i: str) -> bool:
         return ver_afirmacion(b, i, ctx).visible if b.nodo(M.AFIRMACION, i) is not None else _alcanza(b, M.ENTIDAD, i, ctx)
-    return [{**r, "evidencias": evidencias_para(b, r, ctx)} for r in b.buscar(M.EVENTO, "entidad_id", [entidad_id])
-            if visible(b, M.EVENTO, r["id"], ctx) and all(ve(i) for i in r["referidos"])]
+    return visible(b, M.EVENTO, r["id"], ctx) and all(ve(i) for i in r["referidos"])
 
 
 def _vistos(b: Borrador, r: Registro, ctx: ContextoLector) -> list[Apoyo]:

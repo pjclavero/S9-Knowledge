@@ -7,11 +7,12 @@ import re
 from urllib.parse import quote, unquote
 
 import pytest
+from escritor_fabrica import decision
 
 from http_cliente import a_la_vista, campos, montar
 from mundo import ANA, EVA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
 from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, confesion, cuaderno, dama, enlaces_iguales, hecho_copiado, identidad_copiada
-from ocultaciones import contado, ocultar_pasaje
+from ocultaciones import cerrado_siendo_uno, contado, ocultar_pasaje, siendo_uno
 from puesto import CASI, Puesto
 from s9k_contrato.comun import subclave_texto
 from s9k_integracion.escritor import modelo as M
@@ -151,6 +152,27 @@ def test_un_aviso_de_nivel_se_resuelve_en_su_ambito(w):
     assert ruta not in g.ver(f"{B}/avisos").texto and g.ver(B + ruta).estado == 404
 
 
+def test_dos_fuentes_que_no_coinciden_se_ensenan_cada_una_con_su_cita_y_se_da_por_visto(w):
+    l, VALLE, CRONICA = Lote("otro lugar", doc="otro lugar"), "La tregua se firmó en el Valle", "Ana y Bruno firmaron la tregua en 1302"
+    e = l.frase(VALLE)
+    tregua = l.entidad("la tregua", e, is_event=True)
+    l.eventos.append({"event_id": tregua, "place_entity_id": l.entidad("el Valle", e), "evidence_ids": [e], "decision": decision()})
+    w.mundo.lote(l)
+    w.lectura.publicado(V)
+    g, j = dentro(montar(w), "general"), dentro(montar(w), "jugador")
+    a = next(a for a in w.abrir("general").avisos() if a.clase == "contradiccion")
+    ruta, suyo = f"/avisos/{a.aviso_id}", f"/clasificar/evento/{a.lugares[0].piezas[0].elemento.id}"
+    p, evento = g.ver(B + ruta).texto, g.ver(f"{B}/eventos/{tregua}").texto
+    assert "Una fuente lo sitúa en" in g.ver(f"{B}/avisos").texto and "Los dos datos siguen como están" in p
+    for x in (p, evento):
+        assert x.count(VALLE) == x.count(CRONICA) == 1 and "las fuentes no coinciden" in x and suyo in x
+        assert x.index("el Valle</a>") < x.index(VALLE) < x.index("Puerto</a>") < x.index(CRONICA)           # cada uno, con la suya
+    assert "la tregua, lugar: el Valle" in g.ver(f"{B}{suyo}").texto
+    de_quien_juega = j.ver(f"{B}/eventos/{tregua}").texto
+    assert VALLE in de_quien_juega and suyo not in de_quien_juega
+    assert g.enviar(B + ruta, {**campos(p, ruta), "motivo": "no se sabe cuál"}).estado == 303 and g.ver(B + ruta).estado == 404
+
+
 def orden_a_ciegas(w) -> str:
     """La posta, con una cita más reservada dentro. La directora se queda solo con «clasificar»: puede cerrar el documento, y esa cita no la ve."""
     l = Lote("posta", ambito=P1, nivel="general", doc="posta")
@@ -224,6 +246,47 @@ def test_una_identidad_que_sigue_igual_por_lo_que_se_decidio_de_otra_se_avisa_y_
     antes = suyas()
     assert d.enviar(f"{B}{aviso}{DE_P1}", {**campos(p, aviso), "motivo": "está bien así"}).estado == 303
     assert not avisos() and suyas() == antes and d.ver(f"{B}{aviso}{DE_P1}").estado == 404
+
+
+@pytest.mark.parametrize("que, titulo", [("evento", "Un acontecimiento quedó cerrado con una orden que no lo nombraba"),
+                                         ("fecha", "Una fecha quedó cerrada con una orden que no la nombraba"),
+                                         ("entidad", "Una entidad quedó cerrada con una orden que no la nombraba"),
+                                         ("retirada", "Una entidad quedó retirada con una orden que no la nombraba")])
+def test_el_aviso_de_lo_que_se_cerro_siendo_uno_dice_que_es_y_lleva_a_su_orden_y_a_lo_suyo(w, que, titulo):
+    copia, _, orden = cerrado_siendo_uno(w.mundo, que)
+    w.lectura.publicado(V)
+    d = dentro(montar(w), "directora")
+    a, = (a for a in w.abrir("directora", ambito_id=P1_).avisos() if a.clase == "cierre_copiado")
+    aviso, deshacer = f"/avisos/{a.aviso_id}", f"/correcciones/{orden}/deshacer"
+    clasificar = f"/clasificar/{'evento' if que in ('evento', 'fecha') else 'entidad'}/{copia}"
+    assert a.texto_es in d.ver(f"{B}/avisos{DE_P1}").texto
+    p = d.ver(f"{B}{aviso}{DE_P1}").texto
+    leido, enlaces = " ".join(a_la_vista(p).split()), unquote(html.unescape(p))
+    assert titulo in leido and a.texto_es in leido and deshacer in enlaces and "copia=" not in enlaces
+    assert (clasificar in enlaces) == (que != "retirada")       # retirada no se puede: no se ofrece
+    assert d.ver(f"{B}{deshacer}{DE_P1}").estado == 200 and (que == "retirada" or d.ver(f"{B}{clasificar}{DE_P1}").estado == 200)
+    assert d.enviar(f"{B}{aviso}{DE_P1}", {**campos(p, aviso), "motivo": "está bien así"}).estado == 303
+    assert d.ver(f"{B}{aviso}{DE_P1}").estado == 404
+
+
+def test_antes_de_cerrar_o_retirar_lo_que_puede_estar_unido_se_dice_que_vale_para_los_dos(w):
+    fiesta, _, _ = siendo_uno(w.mundo, True)
+    w.lectura.publicado(V)
+    d, solo, los_dos = dentro(montar(w), "directora"), "Cambia solo este elemento", "lo que decidas vale para los dos"
+    leer = lambda r: " ".join(a_la_vista(r.texto).split())  # noqa: E731
+    clasificar = f"/clasificar/evento/{fiesta}"
+    r = d.ver(f"{B}{clasificar}{DE_P1}&nivel=secreto")
+    assert "vale también para su lugar y su fecha" in leer(r)
+    assert los_dos in leer(r) and solo not in leer(r) and "También se cerraría" in leer(r) and "En 1204 se habló de la verbena" in leer(r)
+    hecho = leer(d.enviar(f"{B}{clasificar}{DE_P1}", {**campos(r.texto, clasificar), "motivo": "m"}))
+    assert "También se ha cerrado" in hecho and "En 1204 se habló de la verbena" in hecho
+    una = leer(d.ver(f"{B}/clasificar/entidad/{EVA}{DE_P1}&nivel=secreto"))      # sin otra a la que esté unida se dice igual: no se nota
+    assert los_dos in una and solo not in una and "También se cerraría" not in una
+    rumor = derive_id("clm", V, "rumor")                     # un hecho también puede estar unido a otro
+    for x in (f"entidad/{EVA}", f"afirmacion/{rumor}"):
+        assert "retirarlo vale para los dos" in leer(d.ver(f"{B}/corregir/{x}{DE_P1}&que=retirar"))
+    otro = leer(d.ver(f"{B}/clasificar/afirmacion/{rumor}{DE_P1}&nivel=secreto"))
+    assert los_dos in otro and solo not in otro and "su lugar y su fecha" not in otro
 
 
 @pytest.mark.parametrize("orden, datos", [("retractar", {}), ("cambiar_visibilidad", {"nivel": "secreto"})])

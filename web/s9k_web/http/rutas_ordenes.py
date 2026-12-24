@@ -21,7 +21,7 @@ from .. import textos
 from ..consultas import paginar
 from ..errores import (AbiertasSinCita, AplicadaEnParte, DeshacerAntesOtra, DeshacerSinVer, HayMasPorDecidir, NoEncontrado, NoSePuedeDeshacer,
                        OrdenNoAplicable, PeticionInvalida, VistaCambiada)
-from ..vistas import AlcanceView, AvisoView, CierreDescripcionView, FragmentoView, NombreLegibleView
+from ..vistas import AlcanceView, AvisoView, CierreDescripcionView, ElementoPublicadoView, FragmentoView, NombreLegibleView
 from . import etiquetas
 from .nucleo import LIMITE, Boveda, Web, entero, falta_motivo, formulario, ir
 from .rutas_boveda import BASE
@@ -95,11 +95,14 @@ def como_se_lee(request: Request, b: Boveda, e: ElementoRef) -> tuple[str, Nivel
     """(texto, nivel si se conoce, página a la que volver). `NoEncontrado` si no lo ve."""
     q = b.q
 
-    def nivel() -> NivelVisibilidad | None:
+    def suyo() -> ElementoPublicadoView | None:
         try:
-            return next((v.nivel for v in q.elemento(e) if v.ambito_id == b.activo), None)
+            return next((v for v in q.elemento(e) if v.ambito_id == b.activo), None)
         except NoEncontrado:
             return None
+
+    def nivel() -> NivelVisibilidad | None:
+        return v.nivel if (v := suyo()) is not None else None
     if e.tipo == T.afirmacion:
         c = q.afirmacion(e.id)
         quien = b.nombrar(c.attribution.speaker_entity_id) if c.attribution else None
@@ -108,7 +111,8 @@ def como_se_lee(request: Request, b: Boveda, e: ElementoRef) -> tuple[str, Nivel
     if e.tipo == T.documento:
         return b.q.documento(e.id).documento.titulo, nivel(), f"/documentos/{e.id}"
     if e.tipo == T.evento:
-        return q.evento(e.id).label, nivel(), f"/eventos/{e.id}"
+        ev, x = q.evento(e.id), suyo()                       # de su lugar o su fecha, el texto dice además cuál es
+        return x.texto_es if x is not None else ev.label, nivel(), f"/eventos/{ev.event_id}"
     if e.tipo == T.equivalencia_identidad:
         i = next((x for x in q.equivalencias() if x.equivalencia_id == e.id), None)
         if i is None:
@@ -341,8 +345,8 @@ def registrar(app: FastAPI, web: Web) -> None:
                 piezas += [(x, suyo, x.elemento in a.uno_a_uno, dice if x is v.fragmento else []) for x in (v.fragmento, *v.citas) if x.elemento.id in esperan]
         decide_aqui = a.clase == "nivel" and a.elemento.tipo != T.fragmento
         paginas = {x.elemento.id: p for x in a.afectados if (p := su_pagina(request, b, x.elemento))}
-        # Las órdenes por las que sigue así, si puede deshacerlas o ya lo están: con ellas se recupera.
-        por = [x for x in b.q.correcciones() if a.elemento.id in x.copias] if a.clase == "cierre_copiado" else []
+        # Las órdenes por las que sigue así, si puede deshacerlas o, de una identidad, ya lo están: con ellas se recupera.
+        por = [x for x in b.q.correcciones() if a.elemento.id in x.copias or x.correction_id in a.ordenes] if a.clase == "cierre_copiado" else []
         return web.pagina(request, "aviso.html", estado, boveda=b, a=a, documento_id=documento_id, piezas=piezas, decide_aqui=decide_aqui, paginas=paginas, por=por,
                           propuesta=con_lo_elegido(proponer(b, a.elemento, nivel), f, avisa) if nivel and decide_aqui else None, vista=huella(esperados(a)),
                           errores=errores or [], motivo=motivo)

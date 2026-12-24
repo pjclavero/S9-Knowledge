@@ -70,6 +70,7 @@ from .identidad import (
     proyeccion_evento,
     reasignar,
     recordar_clave,
+    repasar_avisos,
     reemplazar,
 )
 from .niveles import (
@@ -78,6 +79,7 @@ from .niveles import (
     apoyos_en_texto,
     asentar,
     de_lectura,
+    nivel_de_sus_fuentes,
     nivel_por,
     partes,
     poner_palabras,
@@ -158,6 +160,7 @@ def aplicar_correccion(cx: Contexto, c: Correction) -> Efecto:
     except (ValidationError, KeyError, TypeError) as e:
         raise _no(f"datos de la corrección incompletos o inválidos ({type(e).__name__})", c.correction_id) from e
     if c.op != CorrectionOp.deshacer:                        # al deshacer, tras volver a leer (`alcance.planificar_correccion`)
+        cx.hermanas = fundidas.hermanas(cx, cx.decidido, cx.vale_para)
         avisar_de_lo_que_no_ve(cx, c)
     plan = cx.b.plan()
     cx.b.crear(M.CORRECCION, c.correction_id, op=c.op.value, objetivos=list(c.target_ids), motivo_es=c.reason_es,
@@ -405,15 +408,16 @@ def _separar(cx: Contexto, c: Correction) -> None:
 def _clasificar(cx: Contexto, etiqueta: str, ident: str, nivel: N, por: str) -> None:
     """Nombrándola. Si con eso la abre, abre lo que ve quien lo decide: no lo que dice de ella una fuente más cerrada."""
     r = cx.b.nodo(etiqueta, ident)
-    if etiqueta in (M.ENTIDAD, M.AFIRMACION):
-        fundidas.anotar(cx, r, nivel.value if _cierra(r, nivel) else fundidas.NO_CIERRA, quien_ordena(cx).ve)      # type: ignore[arg-type]
+    if etiqueta in (M.ENTIDAD, M.AFIRMACION, M.EVENTO):
+        fundidas.anotar(cx, r, nivel.value if _cierra(cx, etiqueta, r, nivel) else fundidas.NO_CIERRA, quien_ordena(cx).ve)      # type: ignore[arg-type]
     abierto = quien_ordena(cx).nivel_al_abrir(cx.b, etiqueta, r)                                       # type: ignore[arg-type]
     cx.clasificar_humano(etiqueta, ident, nivel, por, abierto=abierto)
 
 
-def _cierra(r: Registro, nivel: N) -> bool:
+def _cierra(cx: Contexto, etiqueta: str, r: Registro, nivel: N) -> bool:
     """¿Es cerrarla ponerle ese nivel? No, si es menos de lo que ya dicen sus fuentes, ni si se le devuelve justo ese tras haberla cerrado."""
-    como = comparar_restriccion(nivel, mas_permisivo(N(n) for n in r.get("niveles_origen") or [r["nivel"]]))
+    fuentes = nivel_de_sus_fuentes(cx.b, r) if etiqueta == M.EVENTO else mas_permisivo(N(n) for n in r.get("niveles_origen") or [r["nivel"]])
+    como = comparar_restriccion(nivel, fuentes) if fuentes is not None else "mayor"
     return como != "menor" and not (como == "igual" and comparar_restriccion(nivel, N(r["nivel"])) == "menor")
 
 
@@ -648,6 +652,9 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
     esperaban = [x for x in huella["cambios"] if _de_espera(cx, x[0], x[1])]
     huella["altas"] = [x for x in huella["altas"] if not _de_espera(cx, *x)]
     huella["cambios"] = [x for x in huella["cambios"] if x not in esperaban]
+    # Los de dos fechas, o dos lugares, se calculan de nuevo (`repasar_avisos`): que alguien resolviera alguno no impide deshacer.
+    huella["altas"] = [x for x in huella["altas"] if not _de_dos_datos(cx, *x)]
+    huella["cambios"] = [x for x in huella["cambios"] if not _de_dos_datos(cx, x[0], x[1])]
     huella["cambios"], por_sus_apoyos = _sin_lo_de_sus_apoyos(
         cx, equivalencias.sin_lo_de_las_vacias(cx, huella["cambios"]), previa)
     decididas = {i for e, i, _ in huella["cambios"] if e in M.CON_APOYOS and not libre(cx.b.nodo(e, i))}      # y quizá dejen de estarlo
@@ -757,6 +764,7 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
         equivalencias.vuelven(cx, absorbidas)
     for e, i in sorted(x for x in conocidos if x[0] in M.CON_APOYOS and x[0] != M.AFIRMACION and x not in cx.sin_restaurar):
         asentar(cx, e, i, tambien_cerrar=i in por_sus_apoyos or i in decididas)
+    repasar_avisos(cx, [r for i in (*absorbidas, *absorbidas.values()) for r in cx.b.buscar(M.EVENTO, "referidos", [cx.resolver(i)])])
     afectadas = {i for e, i in conocidos if e == M.AFIRMACION}
     suyas = afectadas | {r["id"] for s in absorbidas.values() for r in cx.b.buscar(M.AFIRMACION, "referidos", [cx.resolver(s)])}
     suyas |= _recolocar_apoyos(cx, suyas, afectadas, desde, quien)
@@ -771,7 +779,11 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
             asentar(cx, M.AFIRMACION, i, tambien_cerrar=True)
     cx.b.cambiar(M.CORRECCION, c.undo_of, estado="deshecha")
     vuelven = {(M.ENTIDAD, i) for i in absorbidas} | {(M.AFIRMACION, i) for i in suyas | afectadas}      # también lo que se dijo después
-    fundidas.tras_deshacer(cx, previa, vuelven, conocidos, c.author)
+    fundidas.tras_deshacer(cx, previa, vuelven, conocidos, c.author, [cx.resolver(i) for par in absorbidas.items() for i in par])
+
+
+def _de_dos_datos(cx: Contexto, etiqueta: str, ident: str) -> bool:
+    return etiqueta == M.AVISO and cx.b.nodo(M.AVISO, ident)["clase"] == "contradiccion"     # type: ignore[index]
 
 
 def _de_espera(cx: Contexto, etiqueta: str, ident: str) -> bool:
@@ -899,6 +911,7 @@ def _devolver(cx: Contexto, absorbida: str, superviviente: str, conocidos: set[t
             r = b.cambiar(M.EVENTO, e["id"], **proyeccion_evento(cx, ingesta))
             if r != e:
                 _sin_fusion(cx, M.EVENTO, r, por)
+                asentar(cx, M.EVENTO, e["id"], tambien_cerrar=True)
     for p in b.buscar(M.PARTICIPACION, "entidad_id", [superviviente]):
         if (M.PARTICIPACION, p["id"]) not in conocidos and p["revision"] > desde and suya(p["entidad_ingesta"]):
             b.cambiar(M.PARTICIPACION, p["id"], entidad_id=absorbida)

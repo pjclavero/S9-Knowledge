@@ -143,3 +143,14 @@ en segundos desde 1970 (UTC).
 | `Cola.metricas(*, vault_id=None, desde=None, hasta=None) -> dict` | lo mismo, sin `uso` |
 | `Cola.incidencias(*, vault_id=None, codigo=None, desde=None, hasta=None, limite=100) -> list[dict]` | una fila por incidencia, la más reciente primero: `job_id`, `vault_id`, `document_id`, `ruta`, `estado`, `requiere_decision`, `code`, `severidad` (`error` o `aviso`), `message_es`, `actualizado` |
 | `AdministracionProveedores.resumen_uso(...)` / `uso(...)` | uso de proveedores con más detalle (ver arriba) |
+
+## Acontecimientos publicados (`escritor`)
+
+Un acontecimiento, su lugar y su fecha son registros aparte, cada uno con las fuentes que lo dicen. Si dos fuentes no
+coinciden se publican los dos datos, y recibe un aviso quien clasifica y ve ambos. Límites conocidos:
+
+- Hay un aviso por cada pareja de datos distintos: un acontecimiento con muchas fechas o lugares distintos da muchos.
+- Un acontecimiento de la campaña que publicó primero una partida no lo ve otra partida, aunque hable también de él.
+- Lo que se cierra mientras dos son uno vale para los dos. Pero lo que cierra una partida no cierra el registro de la
+  campaña; la misma fecha dicha con otras palabras es otro dato, y no se cierra con ella; y si un acontecimiento se
+  traslada y su entidad no va con él, lo que se decida después de uno ya no vale para el otro.

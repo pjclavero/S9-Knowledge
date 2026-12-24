@@ -13,8 +13,9 @@ from s9k_contrato.publicacion import Beneficiario, Concesion, TipoBeneficiario, 
 from s9k_contrato.web import ContextoLector, decidir_visibilidad
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.contexto import ETIQUETA_DE, clave_elemento, ref_de
-from s9k_integracion.escritor.lectura import efectivas, estado_de, la_abre, palabras_reveladas, registros_del_elemento, texto_para, ver_afirmacion, visible
-from s9k_integracion.escritor.niveles import abre, con_su_id
+from s9k_integracion.escritor.lectura import (
+    abierta_por, efectivas, estado_de, la_abre, palabras_reveladas, registros_del_elemento, texto_para, ver_afirmacion, visible)
+from s9k_integracion.escritor.niveles import abre, con_su_id, su_acontecimiento
 
 from .instantanea import Instantanea
 from .proyeccion import CALLADAS, Proyeccion
@@ -57,7 +58,8 @@ def sin_lo_ajeno(b: Instantanea, leida: Instantanea, mira: ContextoLector, otro:
         return por_nivel[k]
 
     def ajeno(etiqueta: str, r: dict) -> bool:
-        if any(la_abre(c, r) for c in concedidas.get(r["elemento_clave"], ())):
+        claves = [x["elemento_clave"] for x in (r, su_acontecimiento(leida, r)) if x is not None]     # con un evento se abren su lugar y su fecha
+        if any(abierta_por(leida, c, r) for k in claves for c in concedidas.get(k, ())):
             # Un hecho que es parte de otro se lee por `ver_afirmacion`; una nota propia sobre algo retirado, solo por su nivel.
             lo_ve = visible(leida, etiqueta, r["id"], otro) or (etiqueta == M.AFIRMACION and ver_afirmacion(leida, r["id"], otro).visible)
             return lo_ve and not suya.muestra(etiqueta, b.nodo(etiqueta, r["id"]))

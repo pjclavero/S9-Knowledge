@@ -43,7 +43,7 @@
 {% if eventos %}
 <section>
 <h2>Acontecimientos <span class="cuenta">({{ eventos|length }})</span></h2>
-<ul>{% for v in eventos %}<li><a href="{{ boveda.enlace("/eventos/" ~ v.event_id) }}">{{ v.label }}</a>{% if v.tiempo %}, {{ v.tiempo|tiempo(boveda) }}{% endif %}</li>{% endfor %}</ul>
+<ul>{% for v in eventos %}<li><a href="{{ boveda.enlace("/eventos/" ~ v.event_id) }}">{{ v.label }}</a>{% for x in v.fechas %}{{ ", " if loop.first else " o " }}{{ x.tiempo|tiempo(boveda) }}{% endfor %}</li>{% endfor %}</ul>
 </section>
 {% endif %}
 {% if not (f.attributes or f.outgoing or f.incoming or eventos or evento) %}<p>No hay afirmaciones suyas a tu vista.</p>{% endif %}
