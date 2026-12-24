@@ -263,12 +263,15 @@ def _alcanza(b: Borrador, etiqueta: str, ident: str, ctx: ContextoLector) -> boo
             return False
         if not revelado:                                     # la ve quien ve alguno de sus apoyos, con sus citas
             return sostenida_para(b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible, lambda i: visible(b, M.EVIDENCIA, i, ctx))
-    return decision.visible and con_fuente(b, r, lambda e: visible(b, M.EVIDENCIA, e["id"], ctx), revelado=revelado)
+    # De un nombre no basta ver la cita que queda: tiene que ver lo que dice con ella.
+    return decision.visible and con_fuente(b, r, lambda e: e["id"] in evidencias_para(b, r, ctx) if r.get("aportes") else visible(
+        b, M.EVIDENCIA, e["id"], ctx), revelado=revelado)
 
 
 def _veria(b: Borrador, r: Registro, ctx: ContextoLector) -> bool:
-    """¿La vería, si no la hubieran retirado?"""
-    return r["estado"] != ANULADA and all(_alcanza(b, M.ENTIDAD, i, ctx) for i in r["entidades"]) and (concedida(b, r, ctx) or sostenida_para(
+    """¿Vería esa equivalencia o ese hecho, si no lo hubieran retirado?"""
+    de = r["entidades"] if "entidades" in r else [i for i in r["referidos"] if b.nodo(M.ENTIDAD, i) is not None]
+    return r["estado"] not in (ANULADA, "unida") and all(_alcanza(b, M.ENTIDAD, i, ctx) for i in de) and (concedida(b, r, ctx) or sostenida_para(
         b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible, lambda i: visible(b, M.EVIDENCIA, i, ctx)))
 
 
@@ -276,7 +279,7 @@ def _ve_lo_copiado(b: Borrador, a: Registro, ctx: ContextoLector) -> bool:
     """La pieza que quedó cerrada o retirada por lo que se decidió sobre otra: la vería, aunque se retirara."""
     etiqueta = ETIQUETA_DE[TipoElemento(a["elemento_clave"].split("|")[0])]
     r = b.nodo(etiqueta, a["registro_id"])
-    if etiqueta == M.EQUIVALENCIA:
+    if etiqueta in (M.EQUIVALENCIA, M.AFIRMACION):
         return _veria(b, r, ctx)                                                                      # type: ignore[arg-type]
     return r["estado"] in ("vigente", "retractada") and decidir_visibilidad(estado_de(b, r), ctx).visible and any(      # type: ignore[index,arg-type]
         _alcanza(b, M.NOMBRE, n["id"], ctx) for n in b.buscar(M.NOMBRE, "titular_id", [r["id"]]))      # type: ignore[index]

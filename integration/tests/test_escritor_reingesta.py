@@ -247,6 +247,23 @@ def test_deshacer_devuelve_a_su_sitio_lo_que_llego_despues(mundo, sin_operacion,
     reingerir(mundo)
 
 
+@pytest.mark.parametrize("op, payload", [("cambiar_visibilidad", {"nivel": "secreto"}), ("retractar", {})])
+def test_lo_cerrado_siendo_uno_vale_para_todo_lo_que_era_parte_de_otra_pieza(mundo, op, payload):
+    """Sea de la clase que sea: si al fundir aparece otra que pasa a ser parte de otra, tiene que estar en `SE_UNEN`, y cumplirlo."""
+    l = Lote("otra", ambito=P1, nivel="partida", doc="otra")
+    l.opera("equivalencia", [l.referir(ent("Zoe")), l.referir(DORA)], l.frase("Zoe es Dora"))
+    publicar(mundo, l)
+    antes = mundo.almacen.volcado(V)
+    corregir(mundo, "fusionar", [CUERVO], {"superviviente": DORA, "revela_identidad": True})
+    unidas = {x: r for x, r in mundo.almacen.volcado(V).items() if antes.get(x, {}).get("estado") == "vigente" != r["estado"]}
+    assert {e for e, _ in unidas} == set(M.SE_UNEN)
+    corregir(mundo, op, sorted({r[M.SE_UNEN[e]] for (e, _), r in unidas.items()}), payload)
+    corregir(mundo, "deshacer", [CUERVO], undo_of=derive_id("cor", V, "fusionar", "1"))
+    quedan = mundo.almacen.volcado(V)
+    assert {(e, quedan[e, i]["estado" if op == "retractar" else "nivel"]) for e, i in unidas} == {
+        (e, "retractada" if op == "retractar" else "secreto") for e in M.SE_UNEN}
+
+
 @pytest.mark.parametrize("nombre", [*(n for n in OPERACIONES if n != "migrar_claves"), *DE_EVENTOS])
 def test_el_alcance_de_deshacer_dice_todo_lo_que_cambia_y_no_escribe(mundo, nombre):
     deshacer = {**OPERACIONES, **DE_EVENTOS}[nombre](mundo, nombre)
