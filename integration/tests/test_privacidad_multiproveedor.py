@@ -64,6 +64,10 @@ def test_matriz_de_la_politica():
     abierta = PoliticaSalida(externos_permitidos=True, bovedas_autorizadas=AUT, privado_autorizado=frozenset({"ext"}))
     assert all(cerrada.permite(p, loc) and abierta.permite(p, loc) for p in (R, P, U))
     assert not any(cerrada.permite(p, ext) for p in (R, P, U))            # sin habilitar externos: nada sale
+    # Aunque todo lo demás lo permita (bóveda en curso autorizada, privado autorizado), sin habilitar los externos en el
+    # despliegue no sale nada, y por ese motivo (no porque otra comprobación lo tape).
+    sin_habilitar = PoliticaSalida(bovedas_autorizadas=AUT, privado_autorizado=frozenset({"ext"}))
+    assert [sin_habilitar.motivo_rechazo(p, ext) for p in (P, U)] == ["externos_no_habilitados_en_el_despliegue"] * 2
     assert not abierta.permite(R, ext)                                    # reservado nunca
     assert abierta.permite(P, ext) and not abierta.permite(P, ext_sin)    # privado: proveedor Y autorización expresa
     assert not PoliticaSalida(externos_permitidos=True, bovedas_autorizadas=AUT).permite(P, ext)   # sin autorización expresa

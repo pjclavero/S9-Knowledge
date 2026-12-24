@@ -8,6 +8,7 @@ alcance puede ver:
 - entidades, nombres, alias, descripciones, evidencias y equivalencias pasan la misma regla
   (`en_alcance`) por SU ámbito y SU nivel publicados. Lo que no la pasa no se carga: no entra en el
   índice ni en los vectores, así que no puede influir en el orden;
+- una equivalencia con citas solo se da si este alcance ve alguna: que dos entidades sean la misma ya es un dato;
 - una entidad sin ningún nombre visible en el alcance no se ofrece;
 - lo fusionado o retirado no se ofrece ni se redirige: redirigir revelaría la fusión.
 
@@ -130,16 +131,18 @@ def _candidatas(b: Borrador, alcance: AlcanceConsulta | None) -> tuple[list[Enti
     b.precargar(M.FRAGMENTO, {e["chunk_id"] for r in [*entidades.values(), *(n for ns in nombres.values() for n in ns)]
                               for i in r.get("evidencias") or [] if (e := b.nodo(M.EVIDENCIA, i)) is not None})
     ofrecidas = {i for i in entidades if nombres.get(i)}
-    equivalentes = _pares(r for r in b.buscar(M.EQUIVALENCIA, "entidades", ofrecidas) if ve(r))
+
+    def ve_cita(x: str) -> bool:
+        return ve(e := b.nodo(M.EVIDENCIA, x)) and ve(b.nodo(M.FRAGMENTO, e["chunk_id"]))       # type: ignore[index]
+    pares = [r for r in b.buscar(M.EQUIVALENCIA, "entidades", ofrecidas) if ve(r)]
+    b.precargar(M.EVIDENCIA, {x for r in pares for x in r.get("evidencias") or []})
+    equivalentes = _pares(r for r in pares if not r.get("evidencias") or any(map(ve_cita, r["evidencias"])))
     # Un bloqueo que el lote no puede ver no se le entrega: el escritor lo aplica igualmente al publicar.
     bloqueadas = _pares(r for r in b.buscar(M.BLOQUEO_FUSION, "entidades", ofrecidas) if ve(r))
 
     res, privacidad = [], {}
     for i in sorted(ofrecidas):
         r = entidades[i]
-
-        def ve_cita(x: str) -> bool:
-            return ve(e := b.nodo(M.EVIDENCIA, x)) and ve(b.nodo(M.FRAGMENTO, e["chunk_id"]))   # type: ignore[index]
 
         def citas(rs: Iterable[Registro]) -> list[Registro]:
             return [b.nodo(M.EVIDENCIA, x) for x in dict.fromkeys(x for y in rs for x in y.get("evidencias") or []) if ve_cita(x)]   # type: ignore[misc]

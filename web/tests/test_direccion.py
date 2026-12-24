@@ -248,7 +248,7 @@ def test_ver_como_no_pasa_de_las_sesiones_de_quien_mira():
     a.cuentas[usr("jugador")] = Cuenta(j.usuario_id, pertenencias=j.pertenencias, topes={**j.topes, c: 2}, personajes=j.personajes)
     a.perspectivas[ANA] = Perspectiva(ANA, P1_, {P1_: 4, c: 2})
     s = servicio(w.almacen, a)
-    van = lambda quien, **sel: [x.orden for x in s.abrir(V, usr(quien), Seleccion(ambito_id=c, **sel)).sesiones()]  # noqa: E731
+    van = lambda quien, **sel: [int(x.titulo.split()[-1]) for x in s.abrir(V, usr(quien), Seleccion(ambito_id=c, **sel)).sesiones()]  # noqa: E731
     assert van("jugador") == van("general", ver_como=usr("jugador")) == [1] and van("jugador", personaje_id=ANA) == van("general", ver_como=ANA) == [1, 2]
     assert van("director", ver_como=usr("jugador")) == van("director", ver_como=ANA) == []
     d = a.cuentas[usr("director")]

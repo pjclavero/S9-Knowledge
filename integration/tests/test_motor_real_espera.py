@@ -24,6 +24,7 @@ def _fabricas():
     try:
         espec = importlib.util.spec_from_file_location("fabricas_motor_a", FABRICAS)
         modulo = importlib.util.module_from_spec(espec)
+        sys.modules[espec.name] = modulo           # antes de ejecutarlo: `dataclasses` busca su módulo ahí
         espec.loader.exec_module(modulo)
     finally:
         sys.path.remove(str(FABRICAS.parent))

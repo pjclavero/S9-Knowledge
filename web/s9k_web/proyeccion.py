@@ -32,7 +32,7 @@ from s9k_contrato.comun import (
     normalizar_texto,
 )
 from s9k_contrato.conocimiento import AliasKind, Claim
-from s9k_contrato.ids import ambito_raiz, derive_id, prefijo_de
+from s9k_contrato.ids import ambito_raiz, derive_id, prefijo_de, sesion_id
 from s9k_contrato.publicacion import (
     Concesion,
     CorrectionOp,
@@ -318,6 +318,18 @@ class Proyeccion:
         return self._en_tope(s.ambito_id, s.orden) and (
             self._dirige(s.ambito_id) or s.compartida or self._ctx.personaje_activo_id in s.participantes_autorizados)
 
+    def _de_sesion(self, ambito_id: str, orden: int | None) -> tuple[int | None, str | None]:
+        """(número, título) de una sesión, para decir cuándo fue algo. El número, solo a quien la dirige: por los que faltan sabría cualquiera
+        cuántas no ve. El título, a quien ve la sesión."""
+        r = self._b.nodo(M.SESION, sesion_id(self._b.vault_id, ambito_id, orden)) if orden is not None else None
+        return orden if self._dirige(ambito_id) else None, r["titulo"] if r is not None and self._ve_sesion(r) else None
+
+    def _revelada_en(self, r: Registro, orden: int | None) -> tuple[int | None, str | None]:
+        """La sesión desde la que se le concedió lo que ve: su número se cuenta en el ámbito de la concesión, no en el del elemento."""
+        suyos = {c.ambito_id for c in estado_de(self._b, r).concesiones if c.desde_sesion_orden == orden and c.ambito_id in self._cadena and self._vale(c)}
+        cuando = [self._de_sesion(a, orden) for a in sorted(suyos, key=self._cadena.index)]
+        return next((x for x in cuando if x != (None, None)), (None, None))
+
     def _sesiones_en_tope(self, contenido: Any) -> bool:
         """Toda sesión citada dentro de un tiempo está registrada y no es posterior al tope."""
         if isinstance(contenido, dict):
@@ -332,13 +344,16 @@ class Proyeccion:
     @cached_property
     def sesiones(self) -> list[SesionView]:
         res = []
-        for r in self._b.todos(M.SESION):
+        for r in sorted(self._b.todos(M.SESION), key=lambda r: r["orden"]):
             if self._ve_sesion(r):
                 s = Sesion.model_validate_json(r["contenido"])
-                quienes = sorted(self.entidades[i].label for i in s.participantes_autorizados if i in self.entidades)
-                res.append(SesionView(session_id=s.session_id, ambito_id=s.ambito_id, orden=s.orden, titulo=s.titulo,
-                                      fecha_juego=s.fecha_juego, participantes=quienes if self._dirige(s.ambito_id) else None))
-        return sorted(res, key=lambda s: (self._cadena.index(s.ambito_id), s.orden))
+                quienes = sorted((self.entidades[i].label, i) for i in s.participantes_autorizados if i in self.entidades)
+                dirige = self._dirige(s.ambito_id)
+                res.append(SesionView(session_id=s.session_id, ambito_id=s.ambito_id, orden=s.orden if dirige else None, titulo=s.titulo,
+                                      fecha_juego=s.fecha_juego, compartida=s.compartida if dirige else None,
+                                      participantes=[n for n, _ in quienes] if dirige else None,
+                                      participantes_ids=[i for _, i in quienes] if dirige else None))
+        return sorted(res, key=lambda s: self._cadena.index(s.ambito_id))
 
     # ------------------------------------------------------------- entidades
     def _nombres(self, entidad_id: str) -> list[Registro]:
@@ -482,6 +497,7 @@ class Proyeccion:
     def _afirmacion(self, r: Registro, a: _Afirmacion) -> AfirmacionVisible:
         c = a.contenido
         concedida = self._concesion(M.AFIRMACION, r)
+        numero, titulo = self._revelada_en(r, concedida.revelada_desde_sesion) if concedida else (None, None)
         nombre = {i: self.entidades[i].label for i in r["referidos"] if i in self.entidades}
         valor = c.object_value
         at = c.attribution
@@ -495,8 +511,7 @@ class Proyeccion:
             valid_time=c.valid_time, vigencia=c.vigencia, qualifiers=c.qualifiers, evidences=self._citas(a.citas),
             decided_by=r["decidida_por"], auto_accepted=r["auto_aceptada"], corrected=bool(r.get("corregida")),
             state=self._estado(r, a.citas), ambito_id=r["ambito_id"], registrado_en=a.registrado_en,
-            revelada_desde_sesion=concedida.revelada_desde_sesion if concedida else None,
-            fuente_revelacion_es=textos.revelado(concedida.revelada_desde_sesion) if concedida else None,
+            revelada_desde_sesion=numero, fuente_revelacion_es=textos.revelado(numero, titulo) if concedida else None,
             nivel_visibilidad=NivelVisibilidad(r["nivel"]) if self._dirige(r["ambito_id"]) else None)
         anonima = any(i not in nombre for i in (c.subject_id, c.object_entity_id) if i)
         frase = textos.cita(vista.evidences[0].quote) if anonima else textos.frase(vista, nombre.get(at.speaker_entity_id) if at else None)
@@ -709,9 +724,15 @@ class Proyeccion:
             return f"Grupo {g['nombre']}" if g is not None and self._dirige(g["ambito_id"]) else None
         return self.entidades[ident].label if ident in self.entidades else None
 
-    @cached_property
+    @property
     def revelaciones(self) -> list[RevelacionView]:
-        """Quien dirige ve el historial de su ámbito; los demás, lo que se les ha revelado a ellos, sin saber a
+        return [v for _, v in self.reveladas]
+
+    @cached_property
+    def reveladas(self) -> list[tuple[int | None, RevelacionView]]:
+        """En orden, cada una con el número de su sesión, que solo sirve para ordenar.
+
+        Quien dirige ve el historial de su ámbito; los demás, lo que se les ha revelado a ellos, sin saber a
         quién más. De una revelación con elementos que el lector no ve, solo se muestran los que ve."""
         concedidos: dict[str, list[ElementoRef]] = {}
         for c in efectivas(self._b, self._b.todos(M.CONCESION)):
@@ -735,10 +756,11 @@ class Proyeccion:
                 extra = dict(destinatario_es=quien, estado=EstadoRevelacion(r["estado"]),
                              nota_es=v.fuente.nota_es if completa else None)
             if elementos:
-                res.append(RevelacionView(revelacion_id=r["id"], ambito_id=v.ambito_id, sesion_orden=v.session_order,
-                                          texto_es=textos.revelado(v.session_order), elementos=elementos, **extra))
-        return sorted(res, key=lambda v: (self._cadena.index(v.ambito_id), -1 if v.sesion_orden is None else v.sesion_orden,
-                                          v.elementos[0].texto_es, v.revelacion_id))
+                numero, titulo = self._de_sesion(v.ambito_id, v.session_order)
+                res.append((v.session_order, RevelacionView(revelacion_id=r["id"], ambito_id=v.ambito_id, sesion_orden=numero, sesion_titulo=titulo,
+                                                            texto_es=textos.revelado(numero, titulo), elementos=elementos, **extra)))
+        return sorted(res, key=lambda x: (self._cadena.index(x[1].ambito_id), -1 if x[0] is None else x[0],
+                                          x[1].elementos[0].texto_es, x[1].revelacion_id))
 
     @cached_property
     def propuestas(self) -> list[PropuestaRevelacionView]:

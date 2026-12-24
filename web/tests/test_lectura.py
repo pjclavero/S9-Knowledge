@@ -3,6 +3,7 @@ protege una regla y se pone roja con su mutación (`herramientas/calibrar_mutaci
 from __future__ import annotations
 
 import copy
+import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from enum import StrEnum
@@ -82,7 +83,7 @@ def test_la_sesion_pedida_solo_baja_el_tope_y_sin_tope_no_se_abre_nada(m):
     s = servicio(m.almacen)
     de = lambda n: s.abrir(V, usr("jugador"), Seleccion(personaje_id=ANA, sesiones={P1_: n}))  # noqa: E731
     assert [len(revelado(de(n))) for n in (1, 2, 3, 4, 99)] == [0, 1, 2, 2, 2]
-    assert [x.orden for x in de(99).sesiones()] == [1, 2, 3, 4]      # el tope de Ana es 4
+    assert [x.titulo for x in de(99).sesiones()] == [f"Sesión {n}" for n in (1, 2, 3, 4)]      # el tope de Ana es 4
     a = Accesos()
     a.perspectivas[ANA] = type(a.perspectivas[ANA])(ANA, P1_, {})
     q = servicio(m.almacen, a).abrir(V, usr("jugador"), Seleccion(personaje_id=ANA))
@@ -145,11 +146,11 @@ def test_c_d_o_cada_personaje_conserva_lo_suyo(m):
     ana, bruno = abrir(m, "ana"), abrir(m, "bruno")
     c = ana.afirmacion(clm("conoce-ana"))
     assert (c.evidences, c.revelada_desde_sesion, c.fuente_revelacion_es, c.nivel_visibilidad) == \
-        ([], 3, "Revelado por la dirección en la sesión 3", None)
+        ([], None, "Revelado por la dirección en la sesión «Sesión 3»", None)
     for q, i in ((bruno, "conoce-ana"), (ana, "conoce-bruno"), (ana, "conoce-nadie")):
         with pytest.raises(NoEncontrado):
             q.afirmacion(clm(i))
-    assert bruno.afirmacion(clm("conoce-bruno")).revelada_desde_sesion == 5
+    assert bruno.afirmacion(clm("conoce-bruno")).fuente_revelacion_es == "Revelado por la dirección"   # en la 5, que no se le enseña
     assert {r.destinatario_es for r in ana.revelaciones()} == {None}          # no se dice a quién más
     assert {r.destinatario_es for r in abrir(m, "directora de P1").revelaciones()} == {"Ana", "Bruno", "Grupo Compañía"}
 
@@ -407,6 +408,21 @@ def test_el_tiempo_no_mezcla_dimensiones(m):
                                                                           (3, "Bruno — conoce — la contraseña")]
     assert {i.session_order for i in por["sesion_origen"]} == {1} and len(por["sesion_origen"]) == 3   # sin las reveladas sin cita
     assert len(por["registro"]) == q.resumen().claims and por["vigencia"] == []
+
+
+def test_el_numero_de_una_sesion_solo_lo_recibe_quien_la_dirige(m):
+    """A Bruno solo se le enseñan las compartidas: con sus números sabría cuántas hubo sin él."""
+    def numeros(x):
+        if isinstance(x, dict):
+            return [v for k, v in x.items() if k in ("orden", "sesion_orden", "revelada_desde_sesion", "desde_sesion_orden") and v is not None] + \
+                [n for v in x.values() for n in numeros(v)]
+        return [n for v in x for n in numeros(v)] if isinstance(x, list) else []
+    lee = lambda quien: json.loads(abrir(m, quien).exportar())  # noqa: E731
+    assert numeros(lee("directora de P1")) and not numeros(lee("ana")) and not numeros(lee("bruno"))
+    q = abrir(m, "bruno")
+    assert [s.titulo for s in q.sesiones()] == ["Sesión 2", "Sesión 4", "Sesión 6"]
+    assert [(r.sesion_titulo, r.texto_es) for r in q.revelaciones()] == [
+        ("Sesión 2", "Revelado por la dirección en la sesión «Sesión 2»"), (None, "Revelado por la dirección")]
 
 
 def test_grafo_y_paginas(m):

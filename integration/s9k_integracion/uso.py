@@ -164,12 +164,16 @@ class HistorialUso:
         ajenos = set(campos) - set(COLUMNAS)
         if ajenos:
             raise ValueError(f"campos no admitidos en el historial: {sorted(ajenos)}")
-        fila = {k: campos.get(k) for k in COLUMNAS}
-        fila["local"] = int(bool(fila["local"]))
-        fila["codigo"] = _codigo(fila["codigo"])
+        # Solo los campos recibidos: lo que no llega toma el DEFAULT de la tabla (p. ej. 0 tokens), nunca NULL.
+        fila = {k: campos[k] for k in COLUMNAS if k in campos}
+        if "local" in fila:
+            fila["local"] = int(bool(fila["local"]))
+        if "codigo" in fila:
+            fila["codigo"] = _codigo(fila["codigo"])
+        cols = list(fila)
         with self._con() as c:
-            c.execute(f"INSERT INTO uso ({', '.join(COLUMNAS)}) VALUES ({', '.join('?' * len(COLUMNAS))})",
-                      [fila[k] for k in COLUMNAS])
+            c.execute(f"INSERT INTO uso ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                      [fila[k] for k in cols])
 
     @staticmethod
     def _filtro(vault_id, proveedor_id, quien, desde, hasta) -> tuple[str, list[Any]]:

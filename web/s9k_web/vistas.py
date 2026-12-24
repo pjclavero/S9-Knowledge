@@ -100,10 +100,13 @@ class ElementoPublicadoView(ElementoVisible):
 class SesionView(Modelo):
     session_id: ObjId
     ambito_id: ObjId
-    orden: int = Field(ge=0)
+    orden: int | None = Field(default=None, ge=0, description="Solo para quien dirige ese ámbito: los que faltan delatarían sesiones ocultas. "
+                              "La lista ya va en orden.")
     titulo: str
     fecha_juego: date | None = Field(default=None, description="Fecha real de la partida, no tiempo del mundo.")
     participantes: list[str] | None = Field(default=None, description="Solo para quien dirige ese ámbito.")
+    participantes_ids: list[ObjId] | None = Field(default=None, description="Los mismos, en el mismo orden: al cambiarla hay que darlos todos.")
+    compartida: bool | None = Field(default=None, description="Solo para quien dirige ese ámbito.")
 
 
 class MiembroView(Modelo):
@@ -116,13 +119,23 @@ class MiembroView(Modelo):
 class RevelacionView(Modelo):
     revelacion_id: ObjId
     ambito_id: ObjId
-    sesion_orden: int | None = None
+    sesion_titulo: str | None = Field(default=None, description="Si ve esa sesión.")
     texto_es: str
     elementos: list[ElementoVisible]
     # Solo para quien dirige ese ámbito:
+    sesion_orden: int | None = None
     destinatario_es: str | None = None
     estado: EstadoRevelacion | None = None
     nota_es: str | None = None
+
+
+class RegistrarView(Modelo):
+    """Qué abre registrar o cambiar una sesión o la pertenencia a un grupo. Solo lo que ve quien lo ordena."""
+
+    huella: str = Field(description="Se devuelve con la orden.")
+    abre: list[RevelacionView] = Field(default_factory=list, description="Lo que la regla automática revelaría, y a quién.")
+    aparecen: list[ElementoVisible] = Field(default_factory=list, description="Lo que cita esa sesión: hasta que se registra no lo ve nadie.")
+    aviso_es: str
 
 
 class PropuestaRevelacionView(Modelo):

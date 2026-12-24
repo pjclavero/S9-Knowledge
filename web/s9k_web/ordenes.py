@@ -15,7 +15,7 @@ import json
 import re
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, NamedTuple, Sequence
 
 from pydantic import ValidationError
@@ -23,29 +23,35 @@ from pydantic import ValidationError
 from s9k_contrato import CONTRACT_VERSION
 from s9k_contrato.comun import MENOS_RESTRICTIVO, ElementoRef, Etiqueta, NivelAmbito, NivelVisibilidad, TipoElemento as T, comparar_restriccion
 from s9k_contrato.conocimiento import Claim
-from s9k_contrato.ids import ambito_raiz, derive_id, prefijo_de
+from s9k_contrato.ids import ambito_raiz, derive_id, prefijo_de, sesion_id
 from s9k_contrato.publicacion import (
     Correction,
     CorrectionOp,
     Destinatario,
     EstadoRevelacion,
     FuenteRevelacion,
+    Grupo,
+    Membresia,
     ProcedenciaRevelacion,
     PublicationReceipt,
     PublicationState,
     Revelacion,
+    Sesion,
     TipoDestinatario,
+    grupo_id,
+    membresia_id,
     revelacion_id,
 )
 from s9k_contrato.web import Permiso
 from s9k_integracion.administracion_proveedores import AdministracionProveedores
 from s9k_integracion.cola import ParadasSinVer
 from s9k_integracion.errores import ErrorIntegracion, RegresoCambiado as RegresoYaEsOtro
-from s9k_integracion.escritor import EscritorCanonico, modelo as M
+from s9k_integracion.escritor import EscritorCanonico, catalogo, modelo as M
 from s9k_integracion.escritor.alcance import Alcance
 from s9k_integracion.escritor.catalogo import YA_EXISTE
-from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, NoAplicable, clave_elemento, ref_de
+from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, Contexto, NoAplicable, clave_elemento, ref_de, volcar
 from s9k_integracion.escritor.correcciones import ANTES_LA_POSTERIOR, EDITABLES, EN_OTRO_AMBITO
+from s9k_integracion.escritor.estado import Borrador
 from s9k_integracion.escritor.fuentes import CLASIFICACION_CAMBIADA
 from s9k_integracion.escritor.lectura import registros_del_elemento
 from s9k_integracion.escritor.reclasificacion import InformeReclasificacion
@@ -61,14 +67,17 @@ from .errores import (AbiertoEnOtroAmbito, AbrirUnoAUno, AmbitoNoDisponible, Amb
                       ClasificacionCambiada, DeshacerAntesOtra, DeshacerSinVer, DocumentoMasReservado, ErrorLectura, FaltaDecidir, NoSePuedeDeshacer,
                       FaltanPiezas, HayMasPorDecidir, NoDisponible, NoEncontrado, NoSePuedeCorregir, OrdenNoAplicable, OtraParada, PeticionInvalida,
                       RegresoCambiado, SinConfirmar, SinPermiso, SoloVistaPrevia, VistaCambiada)
-from .instantanea import Instantanea, Registro
+from .instantanea import ETIQUETAS, Instantanea, Registro
 from .proyeccion import Proyeccion, es_deshacible, vista_ambito
 from .servicio import ServicioLectura
 from .trabajos import CANCELABLES, REANUDABLES, Trabajos
-from .textos import (ASIGNAR_DIRECCION, CIERRE_DOCUMENTO, NOMBRE_EN_TITULOS, NOMBRE_LIMITES, NOMBRE_SE_LEE, NOMBRE_SIN_COMPROBAR, NOTAS_AJENAS, REVELADO_SIGUE,
+from .textos import (AL_REGISTRAR_MIEMBRO, AL_REGISTRAR_SESION, ASIGNAR_DIRECCION,
+                     CIERRE_DOCUMENTO, NOMBRE_EN_TITULOS, NOMBRE_LIMITES, NOMBRE_SE_LEE, NOMBRE_SIN_COMPROBAR, NOTAS_AJENAS,
+                     PRIMERA_SESION, REVELADO_SIGUE,
                      SIGUEN_OCULTOS, SUSTITUYE_DECISIONES)
 from .vista import DesdeUnaVista, de_una_boveda, del_sistema, todas_declaradas
-from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, CambiosView, DesaparecidoView, DeshacerView, ElementoVisible, FragmentoView, IncidenciaView,
+from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, CambiosView, DesaparecidoView, DeshacerView, ElementoVisible, FragmentoView, GrupoView,
+                     IncidenciaView, RegistrarView,
                      NombreLegibleView, ParadasView, PausaView, PiezaCerradaView, PiezaConNombreView, PiezaView, ProcesarView, ProgresoBovedaView,
                      ProgresoDocumentoView, RegresoView, TrabajoView)
 
@@ -126,6 +135,24 @@ def _ids_en(v: Any) -> Iterator[str]:
             yield from _ids_en(x)
     elif isinstance(v, str) and prefijo_de(v) is not None:
         yield v
+
+
+def _textos(*xs: Any) -> bool:
+    return all(isinstance(x, str) and x for x in xs)
+
+
+def _ident(f: Callable[..., str], *partes: Any) -> str:
+    """Con un ámbito o una bóveda que no lo son, lo mismo que si no existieran."""
+    try:
+        return f(*partes)
+    except ValueError:
+        raise NoEncontrado from None
+
+
+def _nombre_valido(x: Any) -> str:
+    if not isinstance(x, str) or not 0 < len(x.strip()) <= 200:
+        raise PeticionInvalida
+    return " ".join(x.split())
 
 
 def _dia(x: Any) -> float | None:
@@ -187,6 +214,10 @@ class _Contexto:
 #: Los objetivos de una corrección, sus datos y lo que deja de mostrarse además de lo que cambia.
 _Preparada = tuple[list[str], dict[str, Any], list[ElementoVisible]]
 
+
+#: Con lo publicado hoy, lo que hay que registrar y lo que cuenta de ello para saber si algo ha cambiado.
+_PorRegistrar = Callable[[_Contexto, Contexto], tuple[Any, tuple[Any, ...]]]
+_ORDEN_MAXIMO = 1_000_000
 
 #: Hasta que el escritor trate la fusión sobre citas que no ven todos.
 _SOLO_VISTA_PREVIA = frozenset({CorrectionOp.fusionar})
@@ -311,14 +342,17 @@ class ServicioOrdenes(DesdeUnaVista):
             schema_version=CONTRACT_VERSION, correction_id=self._id_nuevo(cx), vault_id=cx.vault_id, op=op, target_ids=list(objetivos),
             payload=payload, reason_es=motivo_valido(motivo), author=cx.nombre, undo_of=deshace, created_at=self._reloj())
 
-    def _ejecutar(self, cx: _Contexto, mandar: Callable[[], PublicationReceipt], etiqueta: str, ident: str) -> PublicationReceipt | Registro:
+    def _ejecutar(self, cx: _Contexto, mandar: Callable[[], PublicationReceipt], etiqueta: str, ident: str,
+                  contenido: str | None = None) -> PublicationReceipt | Registro:
         """Si falla, se mira lo publicado y no la respuesta: pudo aplicarse y perderse la confirmación. Devuelve el recibo o, si se
-        perdió, lo que quedó publicado."""
+        perdió, lo que quedó publicado. `contenido`: el que tiene que tener, si ya podía existir con otro."""
         cx.consta = None
         try:
             r = mandar()
         except Exception:
             cx.consta, publicado = self._consta(cx.vault_id, etiqueta, ident)
+            if contenido is not None and cx.consta:
+                cx.consta = publicado.get("contenido") == contenido
             if cx.consta:
                 return publicado
             raise
@@ -1245,6 +1279,139 @@ class ServicioOrdenes(DesdeUnaVista):
             cx.objeto = a.ambito_id                          # el nombre puede contar algo: al registro va solo el id
         return AmbitoCreadoView(ambito_id=a.ambito_id, nivel=a.nivel, nombre=" ".join(nombre.split()), padre_id=padre_id,
                                 siguiente_es=ASIGNAR_DIRECCION)
+
+    # ............................................................. sesiones y grupos
+    def _registra(self, persona_id: str, vault_id: str, ambito_id: str, accion: str, objeto: str, etiqueta: str, preparar: _PorRegistrar,
+                  registrar: Callable[[Contexto, Any], Any], mandar: Callable[[Any], PublicationReceipt], motivo: str, huella: str | None,
+                  aviso: Callable[[_Contexto], str]) -> RegistrarView:
+        """Sin `huella`, solo dice qué se abriría y a quién; para registrarlo se repite con la suya."""
+        motivo = motivo_valido(motivo)
+        if huella is None:
+            return self._al_registrar(self._autorizar(persona_id, vault_id, ambito_id, Permiso.dirigir), preparar, registrar, aviso)[1]
+        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, accion, objeto, motivo=motivo) as cx:
+            nuevo, v = self._al_registrar(cx, preparar, registrar, aviso)
+            if v.huella != huella:
+                raise VistaCambiada
+            cx.solicitar()
+            with _sin_detalles():
+                self._ejecutar(cx, lambda: mandar(nuevo), etiqueta, objeto, volcar(nuevo))
+            return v
+
+    def _al_registrar(self, cx: _Contexto, preparar: _PorRegistrar, registrar: Callable[[Contexto, Any], Any],
+                      aviso: Callable[[_Contexto], str]) -> tuple[Any, RegistrarView]:
+        """Lo que se registraría y lo que quien ordena vería de más. Lo calcula el escritor sobre un borrador que nunca se escribe."""
+        def ensayo(b: Borrador) -> tuple[Any, tuple[Any, ...], dict[str, list[Registro]]] | None:
+            hoy = Contexto(b, self._reloj())
+            if hoy.revision != cx.b.revision:                # se ha publicado algo entretanto
+                return None
+            nuevo, pedido = preparar(cx, hoy)
+            registrar(hoy, nuevo)
+            plan, tocados = b.plan(), {}
+            for e in {*plan.crear, *plan.cambiar} & {*ETIQUETAS}:
+                ids = [*(r["id"] for r in plan.crear.get(e, ())), *(i for i, _ in plan.cambiar.get(e, ()))]
+                tocados[e] = [r for i in ids if (r := b.nodo(e, i)) is not None]
+            return nuevo, pedido, tocados
+        for _ in range(REENVIOS):
+            with _sin_detalles():
+                x = self._lectura.ensayar(cx.vault_id, ensayo)
+            if x is None:
+                ahora = self._autorizar(cx.persona_id, cx.vault_id, cx.ambito_id, Permiso.dirigir)
+                cx.b, cx.p = ahora.b, ahora.p
+                continue
+            nuevo, pedido, tocados = x
+            despues = cx.b.con({e: [*{r["id"]: r for r in (*cx.b.todos(e), *rs)}.values()] for e, rs in tocados.items()})
+            p = self._lectura.alcance(despues, cx.persona_id, cx.ambito_id)[1]
+            habia = {r.revelacion_id for r in cx.p.revelaciones}
+            abre = [r for r in p.revelaciones if r.revelacion_id not in habia]
+            citan = []
+            if isinstance(nuevo, Sesion) and cx.b.nodo(M.SESION, nuevo.session_id) is None:
+                citan = [ref_de(r) for e in (M.AFIRMACION, M.EVENTO) for r in cx.b.todos(e)
+                         if any(isinstance(v, str) and nuevo.session_id in v for v in r.values())]
+            salian = {clave_elemento(v.elemento) for v in cx.p.visibles(citan)}
+            aparecen = [v for v in p.visibles(citan) if clave_elemento(v.elemento) not in salian]
+            dice = aviso(cx)
+            huella = M.huella("registrar", json.dumps(pedido, ensure_ascii=False), *(r.model_dump_json() for r in abre), "aparecen",
+                              *(v.model_dump_json() for v in aparecen), dice)
+            return nuevo, RegistrarView(huella=huella, abre=abre, aparecen=aparecen, aviso_es=dice)
+        raise NoDisponible
+
+    def _personajes(self, cx: _Contexto) -> frozenset[str]:
+        """Los que se juegan en su ámbito, o en uno que cuelga de él, y ve quien ordena. Los demás son como si no existieran."""
+        suyos = {r["id"] for r in cx.b.todos(M.AMBITO) if cx.ambito_id in (r["id"], *(r.get("cadena") or ()))}
+        return frozenset(i for i in self._accesos.personajes_de(cx.vault_id, suyos) if i in cx.p.entidades)
+
+    @de_una_boveda
+    def registrar_sesion(self, persona_id: str, vault_id: str, ambito_id: str, orden: int, titulo: str, motivo: str, *,
+                         fecha_juego: date | None = None, participantes: Sequence[str] = (), compartida: bool = False,
+                         huella: str | None = None) -> RegistrarView:
+        """Registra la sesión número `orden` o la cambia: queda con lo que se da aquí. Si en ella participa alguien que quien ordena no ve,
+        sigue en ella sin que se le diga."""
+        titulo = _nombre_valido(titulo)
+        if type(orden) is not int or not 0 <= orden <= _ORDEN_MAXIMO or type(compartida) is not bool or not _textos(vault_id, ambito_id) or \
+                isinstance(participantes, str) or not _textos(*participantes) or len({*participantes}) != len(participantes) or \
+                not (fecha_juego is None or type(fecha_juego) is date):
+            raise PeticionInvalida
+        ident = _ident(sesion_id, vault_id, ambito_id, orden)
+
+        def preparar(cx: _Contexto, hoy: Contexto) -> tuple[Sesion, tuple[Any, ...]]:
+            r = hoy.b.nodo(M.SESION, ident)
+            ya = Sesion.model_validate_json(r["contenido"]) if r is not None else None
+            estaban = {hoy.resolver(i) for i in ya.participantes_autorizados} if ya is not None else set()
+            if not {*participantes} <= (estaban & {*cx.p.entidades}) | self._personajes(cx):
+                raise NoEncontrado
+            cadena = hoy.cadena(ambito_id)
+            sin_ver = {i for i in estaban if i not in cx.p.entidades and hoy.disponible(i, cadena) is None}
+            datos = dict(session_id=ident, vault_id=vault_id, ambito_id=ambito_id, orden=orden, titulo=titulo, fecha_juego=fecha_juego,
+                         compartida=compartida, participantes_autorizados=sorted({*participantes} | sin_ver))
+            igual = ya is not None and all(getattr(ya, k) == v for k, v in datos.items())
+            vista = next((s.model_dump_json() for s in cx.p.sesiones if s.session_id == ident), None)
+            return ya if igual else Sesion(**datos, registrada_por=cx.nombre, registrada_en=self._reloj()), (
+                vista, orden, titulo, str(fecha_juego), compartida, sorted(participantes))
+
+        def aviso(cx: _Contexto) -> str:
+            return AL_REGISTRAR_SESION if cx.b.buscar(M.SESION, "ambito_id", [ambito_id]) else f"{PRIMERA_SESION} {AL_REGISTRAR_SESION}"
+        return self._registra(persona_id, vault_id, ambito_id, "registrar_sesion", ident, M.SESION, preparar, catalogo.registrar_sesion,
+                              self._escritor.registrar_sesion, motivo, huella, aviso)
+
+    @de_una_boveda
+    def registrar_grupo(self, persona_id: str, vault_id: str, ambito_id: str, nombre: str, motivo: str) -> GrupoView:
+        """Un grupo sin nadie: no abre nada. Repetirlo no crea otro, ni cambia cómo está escrito el que hay."""
+        nombre, motivo = _nombre_valido(nombre), motivo_valido(motivo)
+        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, "registrar_grupo", None, motivo=motivo) as cx:
+            cx.objeto = ident = grupo_id(vault_id, ambito_id, nombre)       # el nombre puede contar algo: al registro va solo el id
+            if (ya := next((g for g in cx.p.grupos if g.grupo_id == ident), None)) is not None:
+                return ya
+            g = Grupo(grupo_id=ident, vault_id=vault_id, ambito_id=ambito_id, nombre=nombre, registrado_por=cx.nombre, registrado_en=self._reloj())
+            cx.solicitar()
+            with _sin_detalles():
+                self._ejecutar(cx, lambda: self._escritor.registrar_grupo(g), M.GRUPO, ident, volcar(g))
+        return GrupoView(grupo_id=ident, ambito_id=ambito_id, nombre=nombre)
+
+    @de_una_boveda
+    def registrar_membresia(self, persona_id: str, vault_id: str, ambito_id: str, grupo: str, personaje_id: str, desde: int, hasta: int | None,
+                            motivo: str, *, huella: str | None = None) -> RegistrarView:
+        """Un personaje es del grupo desde la sesión `desde` hasta antes de `hasta`; sin `hasta`, sigue. Repetirla con otro `hasta` la cierra
+        o la reabre. No puede solaparse con otra suya."""
+        if not _textos(vault_id, ambito_id, grupo, personaje_id) or type(desde) is not int or not 0 <= desde <= _ORDEN_MAXIMO or \
+                (hasta is not None and (type(hasta) is not int or not desde < hasta <= _ORDEN_MAXIMO)):
+            raise PeticionInvalida
+        ident = _ident(membresia_id, vault_id, grupo, personaje_id, desde)
+
+        def preparar(cx: _Contexto, hoy: Contexto) -> tuple[Membresia, tuple[Any, ...]]:
+            g = next((g for g in cx.p.grupos if g.grupo_id == grupo and g.ambito_id == ambito_id), None)
+            if g is None:
+                raise NoEncontrado
+            suyas = [m.model_dump() for m in g.miembros if m.personaje_id == personaje_id]
+            if personaje_id not in self._personajes(cx) and not suyas:
+                raise NoEncontrado
+            r = hoy.b.nodo(M.MEMBRESIA, ident)
+            ya = Membresia.model_validate_json(r["contenido"]) if r is not None else None
+            if ya is None or ya.estado != "vigente" or ya.hasta_sesion_orden != hasta:
+                ya = Membresia(membresia_id=ident, vault_id=vault_id, ambito_id=ambito_id, grupo_id=grupo, personaje_id=personaje_id,
+                               desde_sesion_orden=desde, hasta_sesion_orden=hasta, registrada_por=cx.nombre, registrada_en=self._reloj())
+            return ya, (g.nombre, suyas, ident, hasta)
+        return self._registra(persona_id, vault_id, ambito_id, "registrar_membresia", ident, M.MEMBRESIA, preparar, catalogo.registrar_membresia,
+                              self._escritor.registrar_membresia, motivo, huella, lambda cx: AL_REGISTRAR_MIEMBRO)
 
     def _es_destino(self, b: Instantanea, persona_id: str, ambito_id: str) -> bool:
         """Registrado, a su alcance, y clasifica en él viendo todo lo que dependa de permisos."""

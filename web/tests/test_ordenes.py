@@ -15,7 +15,7 @@ from ocultaciones import BUSCA, CANTA, COMPRA, DAMA, FUE, RETOCADO, SECRETO, cua
 from puesto import C_, CASI, CLAVE, Puesto
 from s9k_contrato.ids import sesion_id
 from s9k_contrato.ejecucion import JobState, Stage
-from s9k_contrato.publicacion import PublicationState, Rejection
+from s9k_contrato.publicacion import PublicationState, Rejection, Sesion
 from s9k_integracion.errores import ErrorIntegracion, RegresoCambiado as RegresoYaEsOtro
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.alcance import ElementoAfectado
@@ -723,7 +723,7 @@ def test_fusionar_y_renombrar_en_la_propia_partida(w, monkeypatch):
 def test_ninguna_orden_de_una_boveda_se_da_sin_decir_desde_donde_ni_desde_una_vista_de_solo_lectura(w):
     """Recorre todas: una nueva tiene que declarar de cuáles es, y las que no son de una bóveda son estas y ninguna más."""
     otras = {ServicioOrdenes: dict.fromkeys(("metricas", "paradas", "levantar_parada", "proveedores", "origenes"), "sistema"),
-             AdministracionAccesos: {"exigir": "interna", **dict.fromkeys(("excepcionales", "revocar_excepcional"), "excepcional")},
+             AdministracionAccesos: {"exigir": "interna", "personajes_de": "interna", **dict.fromkeys(("excepcionales", "revocar_excepcional"), "excepcional")},
              Autenticacion: declaradas(Autenticacion)}
     for servicio in (w.ordenes, w.accesos):
         cls = type(servicio)
@@ -1451,6 +1451,85 @@ def test_las_conexiones_con_el_origen_son_de_quien_administra_el_sistema(w):
     for orden in ("credenciales", "_leer", "_cliente"):
         with pytest.raises(PeticionInvalida):
             o.origenes(w.raiz, orden)
+
+
+def test_registrar_una_sesion_ensena_antes_lo_que_abre_y_a_quien(w):
+    """Al registrarla compartida, la regla automática revela lo que estaba propuesto para sus participantes, y sale lo que la cita."""
+    esc, o, d, siete = w.mundo.esc, w.ordenes, w["directora"], sesion_id(V, P1_, 7)
+    w.mundo.ok(esc.registrar_precision(V, derive_id("run", V, "eval"), 0.99, "evaluador"))
+    w.mundo.ok(esc.activar_regla(P1_, True, "direccion"))
+    l = Lote("siete", ambito=P1, nivel="partida", sesion=7, doc="siete")
+    e, dicho = l.frase("Ana guarda la llave de plata"), l.frase("Todos lo oyen")
+    l.afirma(l.referir(ANA), "guarda", "la llave de plata", e, clave="llave")
+    l.afirma(ANA, "tropieza", "dos veces", dicho, clave="tropieza", valid_time={
+        "precision": "orden_sesion", "session_id": siete, "session_order": 7, "original_text": "esa noche"})
+    l.propone([af("llave").model_dump(mode="json")], {"tipo": "participantes_sesion", "resolution": "resuelta"}, dicho)
+    w.mundo.lote(l)
+    antes = str(w.mundo.almacen.nodos)
+    pide = lambda **kw: o.registrar_sesion(  # noqa: E731
+        d, V, P1_, 7, " La  feria ", "m", **{"participantes": [ANA, BRUNO], "compartida": True, **kw})
+    v, sola = pide(), pide(compartida=False)
+    assert [x.elemento.id for r in v.abre for x in r.elementos] == [clm("llave")] and [x.elemento.id for x in v.aparecen] == [clm("tropieza")]
+    assert not sola.abre and sola.aparecen == v.aparecen and str(w.mundo.almacen.nodos) == antes
+    assert error(lambda: pide(huella=sola.huella))[0] is VistaCambiada and str(w.mundo.almacen.nodos) == antes
+    assert pide(huella=v.huella) == v
+    q = w.abrir("directora", ambito_id=P1_)
+    s = next(s for s in q.sesiones() if s.orden == 7)
+    assert (s.titulo, s.compartida, s.participantes, s.participantes_ids) == ("La feria", True, ["Ana", "Bruno"], [ANA, BRUNO])
+    assert {r.revelacion_id for r in v.abre} <= {r.revelacion_id for r in q.revelaciones()} and ve(w, "directora", "tropieza", ambito_id=P1_)
+    assert "La feria" not in str(w.registro())
+    revision = w.mundo.almacen.nodos[(M.BOVEDA, V, V)]["revision"]
+    pide(huella=pide().huella)                                                              # igual que está: no se escribe nada
+    assert w.mundo.almacen.nodos[(M.BOVEDA, V, V)]["revision"] == revision
+
+
+def test_quien_participa_sin_que_lo_vea_quien_cambia_la_sesion_sigue_en_ella(w):
+    o, d, clave = w.ordenes, w["directora"], (M.SESION, V, sesion_id(V, P1_, 1))
+    pide = lambda **kw: o.registrar_sesion(d, V, P1_, 1, "La posada", "m", participantes=[BRUNO], **kw)  # noqa: E731
+    leida = lambda: Sesion.model_validate_json(w.mundo.almacen.nodos[clave]["contenido"])  # noqa: E731
+    sin_nadie = pide()
+    w.mundo.ok(w.mundo.esc.registrar_sesion(leida().model_copy(update={"participantes_autorizados": [ANA, SOMBRA]})))
+    v = pide()
+    assert v == sin_nadie                                                                    # Sombra está en ella y no la ve: no se nota
+    pide(huella=v.huella)
+    assert {*leida().participantes_autorizados} == {BRUNO, SOMBRA}
+    assert next(s for s in w.abrir("directora", ambito_id=P1_).sesiones() if s.orden == 1).participantes_ids == [BRUNO]
+
+
+def test_grupos_y_miembros_los_registra_quien_dirige_con_los_personajes_de_su_ambito(w):
+    o, d = w.ordenes, w["directora"]
+    g = o.registrar_grupo(d, V, P1_, "Los  Faroles", "m")
+    assert g.nombre == "Los Faroles" and o.registrar_grupo(d, V, P1_, "los faroles", "m") == g and "aroles" not in str(w.registro())
+    entra = lambda quien=ANA, desde=0, hasta=None, grupo=g.grupo_id, **kw: o.registrar_membresia(  # noqa: E731
+        d, V, P1_, grupo, quien, desde, hasta, "m", **kw)
+    suyos = lambda: [(m.personaje_id, m.desde_sesion_orden, m.hasta_sesion_orden)  # noqa: E731
+                     for x in w.abrir("directora", ambito_id=P1_).grupos() if x.grupo_id == g.grupo_id for m in x.miembros]
+    v = entra()
+    assert not v.abre and v.aviso_es == textos.AL_REGISTRAR_MIEMBRO and suyos() == []
+    entra(huella=v.huella)
+    assert suyos() == [(ANA, 0, None)] and error(lambda: entra(desde=2))[0] is OrdenNoAplicable       # se solaparían
+    entra(hasta=3, huella=entra(hasta=3).huella)
+    assert suyos() == [(ANA, 0, 3)] and error(lambda: entra(hasta=0))[0] is PeticionInvalida
+    de_p2 = o.registrar_grupo(w["directora2"], V, P2_, "Otros", "m").grupo_id
+    nadie = derive_id("ent", V, "no existe")
+    sesion_con = lambda i: o.registrar_sesion(d, V, P1_, 8, "Ocho", "m", participantes=[i])  # noqa: E731
+    no = error(lambda: entra(nadie))
+    assert no[0] is error(lambda: o.registrar_sesion(d, V, "amb:otra:1", 8, "Ocho", "m"))[0] is NoEncontrado
+    for f in (lambda: entra(PUERTO), lambda: entra(SOMBRA), lambda: entra(grupo=de_p2), lambda: entra(grupo=derive_id("grp", V, "no existe")),
+              lambda: sesion_con(nadie), lambda: sesion_con(PUERTO), lambda: sesion_con(SOMBRA)):
+        assert error(f) == no
+    for q, clase in (("jugador", SinPermiso), ("directora2", NoEncontrado)):
+        for f in (lambda: o.registrar_sesion(w[q], V, P1_, 8, "Ocho", "m"), lambda: o.registrar_grupo(w[q], V, P1_, "Más", "m"),
+                  lambda: o.registrar_membresia(w[q], V, P1_, g.grupo_id, BRUNO, 0, None, "m")):
+            assert error(f)[0] is clase
+
+
+def test_los_personajes_de_una_partida_solo_los_ve_quien_la_dirige(w):
+    assert w.accesos.personajes(w["directora"], V, P1_) == sorted((
+        {"personaje_id": ANA, "tope": 4, "personas": [w["jugador"]]}, {"personaje_id": BRUNO, "tope": 6, "personas": []}), key=lambda x: x["personaje_id"])
+    for q in (w["administradora"], w.raiz, w["jugador"]):
+        assert error(lambda: w.accesos.personajes(q, V, P1_))[0] is SinPermiso
+    assert error(lambda: w.accesos.personajes(w["directora2"], V, P1_))[0] is NoEncontrado
 
 
 def test_el_grupo_solo_lo_ve_quien_dirige(w):

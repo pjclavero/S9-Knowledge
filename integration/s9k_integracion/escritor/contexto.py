@@ -29,6 +29,7 @@ from .resolucion import ANULADA, referidos_de, sustituir_ids
 N = NivelVisibilidad
 ESCRITOR = "escritor"
 AVISO_NO_APLICABLE = "AVISO_NO_APLICABLE"
+FORMATO_ANTERIOR = "FORMATO_ANTERIOR"
 POR_DECIDIR = "por_decidir"                                  # clase de aviso: textos que podrían ser lo que se ocultó
 _LISTA = {M.FRAGMENTO: "elementos", M.EVIDENCIA: "evidencias"}         # dónde los apunta
 
@@ -98,6 +99,7 @@ class Contexto:
         self.vault = b.vault_id
         boveda = b.nodo(M.BOVEDA, b.vault_id)
         self.revision = int(boveda["revision"]) if boveda else 0
+        self._formato = int((boveda or {}).get("formato") or 0)
         self._n = 0
         #: Ámbito de la fuente que se está publicando: sus avisos solo los ve quien alcanza ese ámbito.
         self.ambito_fuente: str | None = None
@@ -208,12 +210,40 @@ class Contexto:
             niveles = [NivelVisibilidad(n) for n in (r.get("nivel_propio"), nivel) if n]
             self.b.cambiar(etiqueta, ident, nivel_propio=combinar_restrictivo(*niveles).value)
 
-    def reabrir(self, etiqueta: str, r: Registro, nivel: NivelVisibilidad, *, fusiones_desde: int = -1) -> NivelVisibilidad:
+    def comprobar_formato(self) -> None:
+        """Antes de cualquier orden: en lo que publicó otra versión del escritor no consta qué restringe a cada pieza, y tocarlo
+        podría enseñar de más. Se puede leer."""
+        if self.revision and self._formato != M.FORMATO:
+            raise NoAplicable(FORMATO_ANTERIOR, "esta bóveda se publicó con otra versión del escritor: solo se puede leer. Para "
+                              "publicar o corregir, republica sus documentos en una bóveda limpia")
+
+    def reabrir(self, etiqueta: str, r: Registro, nivel: NivelVisibilidad, *, fusiones_desde: int = -1,
+                con_unidas: bool = True) -> NivelVisibilidad:
         """ÚNICO punto por el que pasa toda pieza que vuelve a abrirse sin que nadie la nombre: al deshacer, al decidir de una vez o
         siguiendo a sus citas. `nivel`: el que le darían los demás. Nunca menos que el suyo propio ni, si cuelga de una entidad
-        absorbida, que el de ella (`fusiones_desde`: solo las posteriores a esa revisión)."""
+        absorbida o se le ha unido otra pieza, que el de ellas (`fusiones_desde`: solo las posteriores a esa revisión)."""
         propio = [NivelVisibilidad(r["nivel_propio"])] if r.get("nivel_propio") else []
-        return combinar_restrictivo(nivel, *propio, *self.absorbidas(self._de_ingesta(etiqueta, r), fusiones_desde))
+        unidas = self.unidas(etiqueta, r, fusiones_desde) if con_unidas else []
+        return combinar_restrictivo(nivel, *propio, *self.por_sus_fusiones(etiqueta, r, fusiones_desde), *unidas)
+
+    def por_sus_fusiones(self, etiqueta: str, r: Registro, desde: int = -1) -> list[NivelVisibilidad]:
+        """Niveles de las entidades absorbidas de las que hablaba su fuente. También cierran lo que alguien decidió por su nombre."""
+        return self.absorbidas(self._de_ingesta(etiqueta, r), desde)
+
+    def unidas(self, etiqueta: str, r: Registro, desde: int = -1) -> list[NivelVisibilidad]:
+        """Niveles de lo que se le unió después de la revisión `desde`: si ella ya estaba cerrada, en el suyo no se nota."""
+        if etiqueta == M.AFIRMACION:
+            suyas = self.b.buscar(M.AFIRMACION, "unida_a", [r["id"]])
+        elif etiqueta == M.EQUIVALENCIA:
+            suyas = [q for q in self.b.buscar(M.EQUIVALENCIA, "entidades", r["entidades"]) if q.get("absorbida_en") == r["id"]]
+        else:
+            return []
+        res = []
+        for u in suyas:
+            if (u.get("union_revision") or 0) > desde:
+                res += [N(n) for n in (u["nivel"], u.get("nivel_propio")) if n]
+                res += [*self.por_sus_fusiones(etiqueta, u), *self.unidas(etiqueta, u)]
+        return res
 
     def _de_ingesta(self, etiqueta: str, r: Registro) -> list[str | None]:
         """Las entidades de las que hablaba su fuente, antes de cualquier fusión."""

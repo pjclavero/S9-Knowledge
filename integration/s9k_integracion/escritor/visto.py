@@ -1,4 +1,4 @@
-"""¿Sigue todo como lo vio quien da la orden? `payload["vista"]` de `cambiar_visibilidad` y `deshacer` (opcional):
+"""¿Sigue todo como lo vio quien da la orden? `payload["vista"]`, opcional en todas las correcciones:
 
     {"revision": R, "tras": [correction_id, …]}
 
@@ -9,7 +9,10 @@ de lo que trata la orden, no se aplica nada. Se compara dentro de la transacció
 Trata de lo que la orden cambia (al resolver «por_decidir», también lo que nació de ahí); al abrir un documento o un
 fragmento, de todo lo que contiene y se apoya en él; al ocultar un nombre, de las citas, afirmaciones y descripciones más
 abiertas en las que se sigue leyendo. Al deshacer, de lo que tocó aquella corrección y de todo lo que cambia al deshacerla
-(`alcance`), también lo que se vuelve a leer de una fuente que llegó mientras valía.
+(`alcance`), también lo que se vuelve a leer de una fuente que llegó mientras valía. Al editar, retractar, fusionar o separar, del objeto
+y de lo que cambia con él: de una afirmación, también las fuentes que la dicen; de una entidad, sus nombres y, salvo al editarla,
+todo lo que se dice de ella (y de la que queda). Al revelar, de los elementos y de quién los recibe: la sesión, el grupo y sus
+miembros. Al revocar, de la revelación y sus concesiones.
 """
 from __future__ import annotations
 
@@ -17,8 +20,8 @@ import json
 from typing import Any, Callable, Iterable, Iterator
 
 from s9k_contrato.comun import ElementoRef, NivelVisibilidad as N, TipoElemento as T, comparar_restriccion
-from s9k_contrato.ids import prefijo_de
-from s9k_contrato.publicacion import Correction
+from s9k_contrato.ids import derive_id, prefijo_de
+from s9k_contrato.publicacion import Correction, CorrectionOp, Revelacion
 
 from . import modelo as M
 from .contexto import ETIQUETA_DE, Contexto, NoAplicable, clave_elemento
@@ -31,6 +34,9 @@ VISTA_CAMBIADA = "VISTA_CAMBIADA"
 DE_QUIEN = {M.APOYO: ("afirmacion_id", M.AFIRMACION), M.PARTICIPACION: ("evento_id", M.EVENTO),
             M.CLAVE_HISTORICA: ("registro_id", M.AFIRMACION), M.BLOQUEO_FUSION: ("entidades", M.ENTIDAD),
             M.CONTRADICCION: ("afirmaciones", M.AFIRMACION)}
+#: Lo que se dice de una entidad, además de sus nombres.
+_DE_ELLA = ((M.DESCRIPCION, "titular_id"), (M.AFIRMACION, "referidos"), (M.EVENTO, "referidos"), (M.EQUIVALENCIA, "entidades"))
+_OBJETO = {"ent": M.ENTIDAD, "clm": M.AFIRMACION, "idn": M.EQUIVALENCIA}
 #: De qué trata la orden: etiqueta, registro y, si lo dice otra cita, esa cita.
 Pieza = tuple[str, Registro, Registro | None]
 
@@ -42,6 +48,94 @@ def comprobar(cx: Contexto, c: Correction, apoyado_en: Callable[..., list[tuple[
         return
     if _han_cambiado(cx, ajenas, list(_de_que_trata(cx, c, apoyado_en))):
         raise _cambiada(c)
+
+
+def comprobar_corregido(cx: Contexto, c: Correction) -> None:
+    """Las demás operaciones, con la orden ya planificada, o cuando no se ha podido: quizá sea por lo que cambió sin que lo viera."""
+    ajenas = _ajenas(cx, c)
+    if not ajenas:
+        return
+    b, plan = cx.b, cx.b.plan()
+    escritos = {(e, r["id"]) for e, rs in plan.crear.items() for r in rs} | {(e, i) for e, fs in plan.cambiar.items() for i, _ in fs}
+    suyas = {x for x in escritos if x[0] in DE_QUIEN or x[0] in ETIQUETA_DE.values()}
+    piezas = {clave: r for x in sorted(suyas) for clave, r, _ in elementos_de(b, *x)}
+    otros: set[str] = set()                                  # de lo que también trata y no es un elemento
+    if c.op == CorrectionOp.revelar:
+        elementos, otros = _que_se_revela(cx, c)
+        piezas |= elementos
+    elif c.op == CorrectionOp.revocar_revelacion:
+        otros = _que_se_revoca(cx, c)
+    else:
+        piezas |= _que_se_corrige(cx, c)
+
+    def ids(etiqueta: str) -> list[str]:
+        return [i for e, i in piezas if e == etiqueta]
+    citas = {x for (e, _), r in piezas.items() if e == M.EQUIVALENCIA for x in r.get("evidencias") or []}
+    piezas |= {(M.EVIDENCIA, x): r for x in sorted(citas) if (r := b.nodo(M.EVIDENCIA, x)) is not None}
+    llegados = [*b.buscar(M.APOYO, "afirmacion_id", ids(M.AFIRMACION)), *b.buscar(M.PARTICIPACION, "evento_id", ids(M.EVENTO))]
+    if any(x["revision"] in ajenas for x in llegados) or _con_recibo(cx, ajenas, otros) or _han_cambiado(
+            cx, ajenas, [(e, r, None) for (e, _), r in piezas.items()], {i for _, i in suyas} | otros):
+        raise _cambiada(c)
+
+
+def _que_se_corrige(cx: Contexto, c: Correction) -> dict[tuple[str, str], Registro]:
+    """Al editar, retractar, fusionar o separar: los objetos que nombra y lo que cambia con ellos."""
+    b, res = cx.b, {}
+    objetos = list(c.target_ids)
+    if c.op == CorrectionOp.fusionar:
+        objetos.append(c.payload["superviviente"])
+    for i in objetos:
+        etiqueta = _OBJETO.get(prefijo_de(i) or "")
+        if etiqueta is None or (r := b.nodo(etiqueta, i)) is None:
+            continue
+        res[(etiqueta, i)] = r
+        if etiqueta == M.ENTIDAD:
+            res |= {(M.NOMBRE, x["id"]): x for x in b.buscar(M.NOMBRE, "titular_id", [i])}
+            if c.op != CorrectionOp.editar:
+                res |= {(e, x["id"]): x for e, campo in _DE_ELLA for x in b.buscar(e, campo, [i])}
+    return res
+
+
+def _que_se_revela(cx: Contexto, c: Correction) -> tuple[dict[tuple[str, str], Registro], set[str]]:
+    """Los elementos y a quién: la propuesta, la sesión, el grupo con sus miembros. Descartar una propuesta no enseña nada."""
+    b, propuesta = cx.b, c.payload.get("propuesta_id")
+    if propuesta is not None:
+        p = b.nodo(M.PROPUESTA, propuesta)
+        if p is None or c.payload.get("descartar"):
+            return {}, {propuesta}
+        elementos, sesion, quien = [ElementoRef.model_validate_json(e) for e in p["elementos"]], p.get("session_id"), p.get("destinatario_id")
+        otros = {propuesta}
+    else:
+        r = Revelacion.model_validate(c.payload["revelacion"])
+        elementos, sesion, quien = r.elementos, r.session_id, r.destinatario.id
+        otros = {x for x in (r.revelacion_id, r.corrige_a, r.propuesta_id) if x}
+    piezas: dict[tuple[str, str], Registro] = {}
+    for e in elementos:                                      # también los que ya no están vigentes: alguien los ha retirado
+        etiqueta = ETIQUETA_DE.get(e.tipo)
+        if etiqueta in (M.NOMBRE, M.DESCRIPCION):
+            piezas |= {(etiqueta, x["id"]): x for x in b.buscar(etiqueta, "elemento_clave", [clave_elemento(e)])}
+        elif etiqueta is not None and (x := b.nodo(etiqueta, e.id)) is not None:
+            piezas[(etiqueta, e.id)] = x
+    if quien and (x := b.nodo(M.ENTIDAD, quien)) is not None:
+        piezas[(M.ENTIDAD, quien)] = x
+    miembros = {m["id"] for m in b.buscar(M.MEMBRESIA, "grupo_id", [quien])} if quien else set()
+    return piezas, otros | miembros | {x for x in (sesion, quien) if x}
+
+
+def _que_se_revoca(cx: Contexto, c: Correction) -> set[str]:
+    """La revelación entera, con lo que otra persona ya haya revocado de ella."""
+    b = cx.b
+    revelaciones = {(b.nodo(M.CONCESION, i) or {}).get("revelacion_id", i) for i in c.target_ids}
+    concesiones = {x["id"] for x in b.buscar(M.CONCESION, "revelacion_id", revelaciones)}
+    registros = {x["id"] for x in b.buscar(M.REVELACION, "revoca_a", revelaciones)}
+    return revelaciones | concesiones | registros | {M.huella("revocacion", i) for i in concesiones}
+
+
+def _con_recibo(cx: Contexto, ajenas: set[int], objetos: set[str]) -> bool:
+    """¿Hubo en esas revisiones una orden sobre alguno? El catálogo y las revelaciones no dejan otro rastro de cuándo."""
+    recibos = [derive_id("rcp", cx.vault, i, str(rev)) for i in sorted(objetos) if prefijo_de(i) for rev in sorted(ajenas)]
+    cx.b.precargar(M.RECIBO, recibos)
+    return any(cx.b.nodo(M.RECIBO, x) is not None for x in recibos)
 
 
 def comprobar_deshacer(cx: Contexto, c: Correction, motivo: NoAplicable | None = None) -> None:
@@ -197,4 +291,4 @@ def _dice(contenido: str, nombre: str) -> bool:
     return any(nombra(t, nombre) for t in textos(json.loads(contenido)))
 
 
-__all__ = ["DE_QUIEN", "VISTA_CAMBIADA", "comprobar", "comprobar_deshacer", "elementos_de"]
+__all__ = ["DE_QUIEN", "VISTA_CAMBIADA", "comprobar", "comprobar_corregido", "comprobar_deshacer", "elementos_de"]
