@@ -387,7 +387,8 @@ def _concesion_valida(c: Concesion, e: EstadoElemento, ctx: ContextoLector, cade
 
 #: Permisos que abren contenido (administrar nunca lo abre; clasificar solo abre la cuarentena).
 PERMISOS_DE_CONTENIDO = frozenset({Permiso.ver_referencia, Permiso.dirigir, Permiso.ver_secreto, Permiso.ver_futuro})
-#: Niveles que solo se ven por concesión: ningún permiso los abre.
+#: Niveles de un destinatario concreto. Un lector sin `dirigir` solo los ve por concesión; quien dirige ve los de grupo
+#: y personaje de su ámbito, y nunca los de usuario. La cuarentena no exige verlos (N3).
 NIVELES_SOLO_POR_CONCESION = frozenset({NivelVisibilidad.grupo, NivelVisibilidad.personaje, NivelVisibilidad.usuario})
 
 
@@ -401,7 +402,10 @@ def _por_nivel(nivel: NivelVisibilidad, permisos: set[Permiso], ctx: ContextoLec
         N.director: Permiso.dirigir in permisos,
         N.secreto: {Permiso.dirigir, Permiso.ver_secreto} <= permisos,
         N.futuro: {Permiso.dirigir, Permiso.ver_futuro} <= permisos,
-    }.get(nivel, False)                                          # grupo, personaje, usuario: solo por concesión
+        # DO-17 (1.2.1): quien dirige ve lo de los grupos y personajes de su ámbito, se haya revelado o no.
+        N.grupo: Permiso.dirigir in permisos,
+        N.personaje: Permiso.dirigir in permisos,
+    }.get(nivel, False)                                          # usuario (notas privadas): solo por concesión
 
 
 def decidir_visibilidad(estado: EstadoElemento, ctx: ContextoLector) -> DecisionVisibilidad:
