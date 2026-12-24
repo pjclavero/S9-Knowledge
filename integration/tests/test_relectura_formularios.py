@@ -168,3 +168,39 @@ def test_la_lectura_elegida_trae_sus_contadores_y_lo_que_depende_del_reloj_lleva
     ocr.contadores_de_zonas(p, [{}, {"casillas_no_buscadas": "demasiado_trabajo"}])
     r.guardar(p)
     assert r.cargar(3) is not None
+
+
+def test_al_continuar_las_relecturas_recuperadas_cuentan_para_el_tope_y_el_plazo_completo_se_guarda(tmp_path):
+    """Dos pasadas con reanudación y `paginas_max=1` dan el mismo texto (la relectura recuperada cuenta para el
+    tope). Una relectura que agotó su plazo completo de página se guarda (se agotaría siempre); la recortada por el
+    tope total, no. Una primera lectura cortada por el reloj lleva huella."""
+    from s9k_integracion import ocr
+    from s9k_integracion.documentos import _versiones_texto
+
+    entera = Caja(0, 0, 1, 1)
+    t1, t2 = ocr.TrabajoPagina(1, (entera,), 612.0, 792.0), ocr.TrabajoPagina(2, (entera,), 612.0, 792.0)
+    previas = {1: PaginaOcr(1, [_l("poco legible aqui", 0.70)], None, 0.1, None, None, 300),
+               2: PaginaOcr(2, [_l("poco legible alli", 0.70)], None, 0.1, None, None, 300)}
+    motor = MotorRelectura([], [_l("bien legible ahora", 0.95)])
+    textos = []
+    for _ in range(2):
+        r = ocr.Reanudacion(tmp_path / "a", "h" * 64, "spa|150")
+        pags, _ = ocr.releer_mayor_resolucion(motor, "x.pdf", [t1, t2], previas, TopesRelectura(paginas_max=1),
+                                              reanudacion=r)
+        textos.append([[x.texto for x in pags[n].lineas] for n in (1, 2)])
+    assert textos[0] == textos[1] == [["bien legible ahora"], ["poco legible alli"]]
+
+    class Agotada(MotorRelectura):
+        def leer_pagina_pdf(self, pdf, pagina, regiones, *a, dpi=None, **k):
+            if dpi is None:
+                return super().leer_pagina_pdf(pdf, pagina, regiones, *a, dpi=dpi, **k)
+            return PaginaOcr(pagina, [], ocr.OCR_TIEMPO_AGOTADO, 1.0, None, None, dpi)
+    for topes, guardada in ((TopesRelectura(), True), (TopesRelectura(plazo_total_s=100), False)):
+        r = ocr.Reanudacion(tmp_path / "b", "h" * 64, "spa|150")
+        _, inf = ocr.releer_mayor_resolucion(Agotada([], []), "x.pdf", [t1], previas, topes, reloj=lambda: 0.0,
+                                             reanudacion=r)
+        assert inf[1]["diagnostico_relectura"] == ocr.OCR_TIEMPO_AGOTADO
+        assert inf[1]["plazo_recortado"] is not guardada
+        assert (r.cargar_relectura(1, repr(topes)) is not None) is guardada
+    assert [v[:7] for v in _versiones_texto({1: {"diagnostico": "OCR_FUERA_DE_PLAZO"}}, "x")] == ["huella-"]
+    assert _versiones_texto({1: {"diagnostico": None}}, "x") == []

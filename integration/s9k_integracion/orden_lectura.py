@@ -458,11 +458,14 @@ def rejilla(lineas: Sequence[Elemento], bordes: Sequence[tuple[float, float]]) -
         normal = median(completas)
         if any(len(f) < len(bordes) and d < FILA_PEGADA * normal for d, f in zip(pasos, out[1:])):
             return None
+    if any(f[0][0] != 0 for f in out[1:]):         # fila sin primera celda: continuación probable de la anterior
+        return None
     return out
 
 
-#: Una fila con huecos a menos de esta fracción del paso normal de la tabla es la continuación de la anterior.
-FILA_PEGADA = 0.6
+#: Una fila con huecos a menos de esta fracción del paso normal de la tabla es la continuación de la anterior
+#: (una tabla corriente con 1 mm de relleno deja ≈0,70).
+FILA_PEGADA = 0.85
 
 
 #: Separador de celdas de una fila de tabla en el texto (una celda vacía deja dos separadores seguidos).
