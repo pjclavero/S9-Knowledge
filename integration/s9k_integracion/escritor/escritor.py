@@ -29,7 +29,7 @@ from s9k_contrato.publicacion import (
 from s9k_contrato.web import ContextoLector
 
 from . import alcance, catalogo, fuentes, modelo as M, reclasificacion, repaso, resolucion
-from .alcance import CLAVE_DUPLICADA
+from .alcance import CLAVE_DUPLICADA, puede_nombrarse
 from .contexto import Contexto, NoAplicable, ambito_ref
 from .correcciones import ReciboCorreccion
 from .estado import Borrador, LecturaEstado, Plan
@@ -115,7 +115,7 @@ class EscritorCanonico:
             r = self._recibo_efecto(cx, correction.correction_id, efecto)
             suyas = alcance.sustituidas(cx)
             return ReciboCorreccion(**r.model_dump(), decisiones_sustituidas=suyas) if suyas else r
-        r = self._orden(correction.vault_id, correction.correction_id, planificar)
+        r = self._orden(correction.vault_id, correction.correction_id, planificar, correccion=correction)
         return ReciboCorreccion(**{**r.model_dump(), "sin_lectores": True}) if quien is None else r
 
     def alcance_de(self, correction: Correction, *, lectores: Sequence[ContextoLector] | None = None) -> alcance.Alcance:
@@ -325,7 +325,7 @@ class EscritorCanonico:
         return self._orden(vault_de(objeto) or "", objeto, lambda cx: self._recibo_efecto(cx, objeto, orden(cx)))
 
     def _orden(self, vault_id: str, objeto: str, planificar: Callable[[Contexto], PublicationReceipt], *,
-               lote: bool = False) -> PublicationReceipt:
+               lote: bool = False, correccion: Correction | None = None) -> PublicationReceipt:
         def trabajo(tx: Transaccion) -> PublicationReceipt:
             b = Borrador(tx)
             cx = Contexto(b, self._reloj())
@@ -339,6 +339,8 @@ class EscritorCanonico:
                 return r                                     # nada que escribir: ni recibo ni revisión nuevos
             repetida = b.unicidad_violada()
             if repetida:                                     # lo rechazaría el almacén: mejor un motivo que una excepción
+                if correccion is not None and not puede_nombrarse(cx, correccion, repetida):
+                    repetida = objeto
                 return rechazado(cx, objeto, [Rejection(object_id=repetida, code=CLAVE_DUPLICADA, message_es=(
                     "El resultado duplicaría algo publicado después: corrígelo o retíralo antes. No se ha escrito nada."))])
             catalogo.asegurar_boveda(cx)

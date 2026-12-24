@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import pytest
 
-from escritor_fabrica import CAMPANA, P1, T0, V, Lote, ent
+from escritor_fabrica import CAMPANA, P1, T0, V, Lote, elemento, ent, revelacion
 from s9k_contrato.ids import derive_id
-from s9k_contrato.publicacion import Correction
-from s9k_contrato.web import AccesoBoveda, Permiso, TopeSesion
+from s9k_contrato.publicacion import Correction, Destinatario
+from s9k_contrato.web import AccesoBoveda, Permiso, TopeSesion, decidir_visibilidad
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.contexto import ETIQUETA_DE, SIN_VERLO
-from s9k_integracion.escritor.lectura import avisos_para, contexto_lector, estado_para, evidencias_para, ver_afirmacion, visible
-from test_escritor import codigos, corregir, esc, leer, nodo, publicar  # noqa: F401
+from s9k_integracion.escritor.estado import Borrador
+from s9k_integracion.escritor.lectura import avisos_para, contexto_lector, estado_de, estado_para, evidencias_para, ver_afirmacion, visible
+from test_escritor import base_partida, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
 from test_escritor_ambito import _escritor_en_memoria
 from test_escritor_ocultacion import MAR, NUEVA, OTRA, V1, CANTA, avisados, cita_de, revision, version
 from test_escritor_reingesta import clasificador
@@ -76,16 +77,32 @@ def avisos(esc, ctx=None):  # noqa: F811
     return leer(esc, lambda b: [a for a in avisos_para(b, ctx or clasificador(b)) if a["clase"] == SIN_VERLO])
 
 
+def iguala(esc, doc, nivel, quien):  # noqa: F811
+    l = Lote(doc, ambito=P1, nivel=nivel, doc=doc)
+    e = l.frase(f"{quien} y Gil son la misma persona")
+    res = l.opera("equivalencia", [l.entidad(quien, e), l.entidad("Gil", e)], e)
+    publicar(esc, l)
+    return res
+
+
+#: Quien ordena sabe quién es Gil de una de las dos que se funden, y un documento que no ve lo dice de la otra: (la suya, la otra).
+DE_GIL = {"fusionar, y sabe quién es Gil por la que queda": ("Dora", 1), "fusionar, y sabe quién es Gil por la que se va": ("Eva", 0)}
+
+
 @pytest.mark.parametrize("caso", ["renombrar", "editar un hecho", "editarlo hasta decir lo mismo", "retractar", "fusionar", "separar",
-                                  "ocultar el documento"])
+                                  "ocultar el documento", *DE_GIL])
 def test_la_respuesta_es_la_misma_con_y_sin_lo_que_no_ve(caso):
     """La misma orden sobre lo mismo; solo cambia de quién habla un documento secreto publicado después de que mirase."""
     res = []
     for quienes in (("Dora", "Eva"), ("Zoe", "Luis")):
         w = _escritor_en_memoria()
         doc, canta = poblar(w)
+        if caso in DE_GIL:
+            iguala(w, "pares", "partida", DE_GIL[caso][0])
         lectores, visto = quien_dirige_sin_secretos(w), {"revision": revision(w)}
         reservado(w, *quienes)
+        if caso in DE_GIL:
+            iguala(w, "pares aparte", "secreto", quienes[DE_GIL[caso][1]])
         op, objetivo, payload = {
             "renombrar": ("editar", ent("Dora"), {"nombre": "Dora la Vieja"}),
             "editar un hecho": ("editar", canta, {"cambios": {"polarity": "negativa"}}),
@@ -94,7 +111,7 @@ def test_la_respuesta_es_la_misma_con_y_sin_lo_que_no_ve(caso):
             "retractar": ("retractar", ent("Dora"), {}),
             "fusionar": ("fusionar", ent("Eva"), {"superviviente": ent("Dora")}),
             "separar": ("separar", ent("Dora"), {"nombre": "Dora la menor", "tipo": PERSONA, "afirmaciones": [canta]}),
-            "ocultar el documento": ("cambiar_visibilidad", doc, {"nivel": "director"})}[caso]
+            "ocultar el documento": ("cambiar_visibilidad", doc, {"nivel": "director"})}[caso.split(",")[0]]
         o, antes, hay = orden(op, [objetivo], {**payload, "vista": visto}), secretos(w), quienes[0] == "Dora"
         if hay and op != "cambiar_visibilidad":              # sin saber qué ve, cuenta todo, y lo dice
             a, copia = w.alcance_de(o), w.almacen.volcado(V)
@@ -105,7 +122,7 @@ def test_la_respuesta_es_la_misma_con_y_sin_lo_que_no_ve(caso):
         assert pasos[2]["state"] == "publicado" and not pasos[2].get("sin_lectores"), pasos[2]
         pasos.append(lo_que_ve(w, lectores))
         assert set(antes) <= set(secretos(w)) and not avisos(w, lectores[0])
-        afecta = hay and caso in ("editarlo hasta decir lo mismo", "retractar", "fusionar")
+        afecta = hay and caso.split(",")[0] in ("editarlo hasta decir lo mismo", "retractar", "fusionar")
         assert bool(avisos(w)) == afecta
         d = orden("deshacer", [objetivo], {"vista": {"revision": revision(w)}}, undo_of=o.correction_id)
         pasos += [w.alcance_de_deshacer(V, o.correction_id, lectores=lectores), w.alcance_de(d, lectores=lectores),
@@ -288,3 +305,85 @@ def test_una_nota_personal_nunca_se_une_con_lo_que_dice_la_partida(esc, notas_an
         assert [(r["nivel"], r["estado"], r["sujeto_id"]) for r in suyas] == [("usuario", "vigente", dora)] * 2
         for n in notas:
             assert publicar(esc, n).claims_written == 0
+
+
+@pytest.mark.parametrize("de_la_nota", ["Eva", "Dora"])
+def test_fusionar_no_cierra_una_equivalencia_por_lo_que_dice_una_nota_personal(esc, de_la_nota):  # noqa: F811
+    poblar(esc)
+    publica = iguala(esc, "pares", "partida", "Dora" if de_la_nota == "Eva" else "Eva")
+    nota = iguala(esc, "nota", "usuario", de_la_nota)
+    corregir(esc, "fusionar", [ent("Eva")], {"superviviente": ent("Dora")})
+    r = nodo(esc, M.EQUIVALENCIA, publica)
+    assert (r["nivel"], r["estado"], r["entidades"]) == ("partida", "vigente", sorted([ent("Dora"), ent("Gil")]))
+    corregir(esc, "deshacer", [ent("Eva")], undo_of=derive_id("cor", V, "fusionar", "1"))
+    assert [(nodo(esc, M.EQUIVALENCIA, i)["nivel"], nodo(esc, M.EQUIVALENCIA, i)["estado"]) for i in (publica, nota)] == [
+        ("partida", "vigente"), ("usuario", "vigente")]
+
+
+@pytest.mark.parametrize("vuelta_a_cerrar", [False, True])
+@pytest.mark.parametrize("op, payload", [("retractar", {}), ("editar", {"cambios": {"polarity": "negativa"}})])
+def test_lo_que_se_retiro_de_una_nota_no_vuelve_porque_alguien_la_abra(esc, op, payload, vuelta_a_cerrar):  # noqa: F811
+    def nota(rev, nivel, *que):
+        l = Lote(f"nota {rev}", ambito=P1, nivel=nivel, doc="nota", revision=rev)
+        for x in que:
+            e = l.frase(f"Dora canta {x}")
+            l.afirma(l.entidad("Dora", e), "canta", x, e)
+        assert esc.publish(*l.lote()).state != "rechazado"
+        return l
+    una = nota(1, "usuario", "de noche")
+    corregir(esc, "cambiar_visibilidad", [una.doc], {"nivel": "partida"}, n="abre")
+    corregir(esc, op, [una.claims[0]["claim_id"]], payload)
+    nota(2, "partida", "de noche", "de día")
+    if vuelta_a_cerrar:
+        corregir(esc, "cambiar_visibilidad", [una.doc], {"nivel": "usuario"}, n="cierra")
+        nota(3, "usuario", "de noche", "de día", "al alba")
+    hoy = [r for r in nodos(esc, M.AFIRMACION, estado="vigente") if r["polaridad"] == "afirmativa"]
+    assert sorted(o for r in hoy for o in ("de noche", "de día", "al alba") if f'"{o}"' in r["contenido"]) == (
+        ["al alba", "de día"] if vuelta_a_cerrar else ["de día"])
+    assert all(r["clave_logica"].startswith("nota:") for r in hoy)
+
+
+@pytest.mark.parametrize("cambia", [False, True])
+def test_revelar_un_nombre_no_revela_el_mismo_que_no_ve_ni_se_nota_que_esta(esc, cambia):  # noqa: F811
+    """El mismo nombre consta dos veces: el que puso quien dirige y, desde antes, el de un documento secreto."""
+    _, bruno = base_partida(esc)
+    l = Lote("una", ambito=P1, nivel="director", doc="una")
+    dora = l.entidad("Dora", l.frase("Dora canta de noche"))
+    publicar(esc, l)
+    s = Lote("aparte", ambito=P1, nivel="secreto", doc="aparte")
+    s.entidad("el Zorro", s.frase("Dora es el Zorro"), clave="Dora")
+    publicar(esc, s)
+    oculto, = nodos(esc, M.NOMBRE, texto="el Zorro")
+    lectores = quien_dirige_sin_secretos(esc)
+    assert esc.apply_correction(orden("editar", [dora], {"nombre": "el Zorro"}), lectores=lectores).state == "publicado"
+    suyo, = (n for n in nodos(esc, M.NOMBRE, texto="el Zorro") if n["id"] != oculto["id"])
+    assert (suyo["elemento_clave"], suyo["nivel"]) == (oculto["elemento_clave"], "director")
+    visto = {"revision": revision(esc)}
+    if cambia:                                               # y a lo que no ve le pasa algo mientras
+        corregir(esc, "cambiar_visibilidad", [s.doc], {"nivel": "denegado"})
+        assert nodo(esc, M.NOMBRE, oculto["id"])["nivel"] == "denegado"
+    rev = revelacion(P1, [elemento("nombre", dora, "el Zorro")], Destinatario(tipo="personaje", id=bruno), 3)
+    datos = {"revelacion": rev.model_dump(mode="json")}
+
+    def abiertos():
+        return leer(esc, lambda b: {i for i in (suyo["id"], oculto["id"]) if decidir_visibilidad(
+            estado_de(b, b.nodo(M.NOMBRE, i)), jugador(b, P1, bruno, 99)).visible})
+    assert not abiertos()
+    r = esc.apply_correction(orden("revelar", [dora], {**datos, "vista": visto}), lectores=lectores)
+    assert (r.state, r.concesiones_creadas) == ("publicado", 1), r.rejected
+    assert abiertos() == {suyo["id"]}
+    r = esc.apply_correction(orden("revelar", [dora], datos, n="otra vez"), lectores=lectores)
+    assert (r.state, r.concesiones_creadas) == ("publicado", 0)
+    r = corregir(esc, "revelar", [dora], datos, n="quien lo ve todo", estado="rechazado")      # no se le dice que sí sin haberlo hecho
+    assert codigos(r) == {"REVELACION_INDEBIDA"} and abiertos() == {suyo["id"]}
+
+
+def test_un_rechazo_por_duplicado_no_nombra_lo_que_no_ve(esc, monkeypatch):  # noqa: F811
+    _, canta = poblar(esc)
+    silba, _ = reservado(esc, "Dora", "Eva")
+    lectores = quien_dirige_sin_secretos(esc)
+    o = orden("editar", [ent("Eva")], {"nombre": "Eva la Vieja"})
+    for repetida, dicho in ((silba, o.correction_id), (canta, canta)):
+        monkeypatch.setattr(Borrador, "unicidad_violada", lambda self, i=repetida: i)
+        r = esc.apply_correction(o, lectores=lectores)
+        assert [(x.code, x.object_id) for x in r.rejected] == [("CLAVE_DUPLICADA", dicho)]

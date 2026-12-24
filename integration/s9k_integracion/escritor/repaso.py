@@ -7,6 +7,8 @@ depende de sus apoyos, de su estado, de la versión de sus documentos y de la de
 
 - un lote solo puede cambiarlo en las afirmaciones que toca, y esas las mira (`Repaso`);
 - si cambia la versión del documento, o un fragmento deja de ser de ella, se vuelve a contar y se repasa entero al completarse;
+- una versión nueva de un documento puede dejar sin sostén, sin tocarlas, afirmaciones que también apoyan otros: se miran como si las
+  tocara (`_compartidas`);
 - toda orden termina en `anotar`, que mira lo que ella ha tocado y deja en `por_repasar` lo que el próximo lote del documento
   cambiaría: así el resultado, y el momento en que ocurre, son los de recorrerlo entero.
 
@@ -59,6 +61,35 @@ def _tocadas(b: Borrador, desde: int) -> dict[str, set[str]]:
     return res
 
 
+def _vale(f: Registro | None, d: Registro | None) -> bool:
+    """¿Sostiene algo lo que cita ese fragmento? Como en `lectura.sostenida`."""
+    return bool(f and d) and (de_version(f, d["source_hash"], d["revision"]) or (                 # type: ignore[arg-type,index]
+        bool(d.get("ultimo_hash")) and de_version(f, d["ultimo_hash"], d["ultima_revision"])))    # type: ignore[arg-type,index,union-attr]
+
+
+def _dejan_de_sostener(b: Borrador, primero: dict[tuple[str, str], Registro | None]) -> set[str]:
+    """Los documentos que han podido dejar de sostener lo que decían: ha cambiado su versión, o un fragmento suyo ya no es de ella.
+    Publicar uno, o añadirle fragmentos, no le quita sostén a nada."""
+    res = {i for (e, i), previo in primero.items()
+           if e == M.DOCUMENTO and previo is not None and _de(previo, _VERSION) != _de(b.nodo(e, i), _VERSION)}
+    for (etiqueta, i), previo in primero.items():
+        if etiqueta == M.FRAGMENTO and previo is not None and previo["document_id"] not in res:
+            d = b.nodo(M.DOCUMENTO, previo["document_id"])
+            if _vale(previo, d) and not _vale(b.nodo(etiqueta, i), d):
+                res.add(previo["document_id"])
+    return res
+
+
+def _compartidas(b: Borrador, documentos: Iterable[str]) -> dict[str, set[str]]:
+    """documento -> afirmaciones suyas que también apoya alguno de los dados."""
+    res: dict[str, set[str]] = defaultdict(set)
+    if documentos := set(documentos):
+        suyas = {a["afirmacion_id"] for a in b.buscar(M.APOYO, "document_id", documentos)}
+        for a in b.buscar(M.APOYO, "afirmacion_id", suyas):
+            res[a["document_id"]].add(a["afirmacion_id"])
+    return res
+
+
 class Repaso:
     """El de un lote. Se crea antes de que el lote cambie nada de sus documentos."""
 
@@ -88,7 +119,9 @@ class Repaso:
         res = 0
         if d.get("fragmentos_total") and n >= d["fragmentos_total"]:
             if repasado:
-                res = repasar(self.cx, documento_id, _tocadas(b, self.desde)[documento_id] | pendientes | set(decididas))
+                otros = {i for i, antes in self._antes.items() if i != documento_id and any(antes) and antes != _de(b.nodo(M.DOCUMENTO, i), _VERSION)}
+                res = repasar(self.cx, documento_id, _tocadas(b, self.desde)[documento_id] | pendientes | set(decididas)
+                              | _compartidas(b, otros)[documento_id])
             elif version_completa(b, d):
                 res, repasado = reemplazar(self.cx, documento_id), True
         b.cambiar(M.DOCUMENTO, documento_id, confirmados=n, repasado=repasado or None, por_repasar=None)
@@ -110,6 +143,8 @@ def anotar(cx: Contexto, *, lote: bool = False) -> None:
         elif etiqueta == M.FRAGMENTO and _de(previo, _DE_FRAGMENTO) != _de(r, _DE_FRAGMENTO) and (previo or r["confirmado"]):   # type: ignore[index]
             enteros.add(r["document_id"])                    # type: ignore[index]
     tocadas = _tocadas(b, 0)
+    for i, suyas in _compartidas(b, _dejan_de_sostener(b, primero)).items():
+        tocadas.setdefault(i, set()).update(suyas)
     b.precargar(M.DOCUMENTO, {*enteros, *tocadas})
     for i in sorted(enteros - propios):
         d = b.nodo(M.DOCUMENTO, i)

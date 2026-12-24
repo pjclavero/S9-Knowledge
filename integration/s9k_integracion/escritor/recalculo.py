@@ -54,11 +54,11 @@ def tapados(cx: Contexto, cambios: Cambios, desde: int) -> dict[str, list[str]]:
     for etiqueta, ident, props in cambios:
         if "nivel" in props and (r := b.nodo(etiqueta, ident)) is not None and r.get("elemento_clave"):
             encima = [b.nodo(M.DOCUMENTO, r.get("document_id")), b.nodo(M.FRAGMENTO, r.get("chunk_id"))]
-            vuelve[ident] = props["nivel"][0], {x["elemento_clave"] for x in (r, *encima) if x is not None}
+            vuelve[ident] = props["nivel"][0], {x["id"]: x["elemento_clave"] for x in (r, *encima) if x is not None}
     ordenes: dict[str, list[tuple[str, int]]] = {}
-    for c in b.buscar(M.CLASIFICACION, "elemento_clave", {k for _, claves in vuelve.values() for k in claves}):
+    for c in b.buscar(M.CLASIFICACION, "elemento_clave", {k for _, claves in vuelve.values() for k in claves.values()}):
         if c["revision"] in posteriores:
-            ordenes.setdefault(c["elemento_clave"], []).append((c["nivel"], c["revision"]))
+            ordenes.setdefault(c["registro_id"], []).append((c["nivel"], c["revision"]))
     return {i: [posteriores[rev] for rev in sorted(revs)] for i, (nivel, claves) in sorted(vuelve.items())
             if (revs := {rev for k in claves for n, rev in ordenes.get(k, ()) if _mas(n, nivel)})}
 
@@ -359,7 +359,7 @@ class Recalculo:
     def _cerrado_con_otra(self, etiqueta: str, r: Registro) -> bool:
         """¿Dio alguien, después de publicarse, otra orden sobre su documento o su fragmento? Pudo cerrarlo sin dejar rastro."""
         encima = [self.b.nodo(M.DOCUMENTO, r.get("document_id")), self.b.nodo(M.FRAGMENTO, r.get("chunk_id"))]
-        suyas = self.b.buscar(M.CLASIFICACION, "elemento_clave", [r["elemento_clave"]])
+        suyas = [c for c in self.b.buscar(M.CLASIFICACION, "elemento_clave", [r["elemento_clave"]]) if c["registro_id"] == r["id"]]
         nacio = min((c["revision"] for c in suyas), default=0)
         return any(nacio < c["revision"] <= self.cx.revision and c["origen"] == "humano" for c in self.b.buscar(
             M.CLASIFICACION, "elemento_clave", [x["elemento_clave"] for x in encima if x is not None]))

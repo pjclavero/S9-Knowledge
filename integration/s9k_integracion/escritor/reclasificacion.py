@@ -283,7 +283,10 @@ def _retirar(cx: Contexto, d: Registro, citas: set[str], apoyos: list[Registro],
         b.cambiar(M.CLAVE_HISTORICA, r["id"], estado=ANULADA)
     fuente = [d, *b.buscar(M.FRAGMENTO, "document_id", [d["id"]]), *(b.nodo(M.EVIDENCIA, i) for i in sorted(citas))]
     claves = [r["elemento_clave"] for r in [*(r for _, r in quitados), *fuente] if r.get("elemento_clave")]
+    ids = {r["id"] for r in [*(r for _, r in quitados), *fuente]}
     for c in b.buscar(M.CONCESION, "elemento_clave", claves):
+        if set(c.get("registros") or ()) - ids:              # también abre el mismo nombre dicho en otro registro, que se queda
+            continue
         inf.concesiones_revocadas += revocar_concesion(cx, c["id"], por, motivo)
     inf.retiradas = len(quitados)
     return quitados, sin_datos

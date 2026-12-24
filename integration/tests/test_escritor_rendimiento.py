@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import importlib.util
+import random
 from pathlib import Path
 
 from escritor_almacen_memoria import AlmacenMemoria
 from escritor_fabrica import CAMPANA, P1, RAIZ, V, Lote, Reloj
 from s9k_contrato.ids import derive_id
 from s9k_integracion.escritor import EscritorCanonico, modelo as M
-from test_escritor import corregir, esc, nodo, publicar  # noqa: F401
+from s9k_integracion.escritor.repaso import Repaso
+from test_escritor import corregir, esc, nodo, nodos, publicar  # noqa: F401
+from test_escritor_ambito import _escritor_en_memoria
 from test_escritor_quien import poblar
 
 _GUION = Path(__file__).resolve().parents[1] / "herramientas" / "medir_escritor.py"
@@ -87,3 +90,58 @@ def test_lo_que_una_orden_deja_sin_sosten_lo_ve_el_siguiente_lote(esc):  # noqa:
     antes = esc.almacen.volcado(V)
     publicar(esc, l)
     assert esc.almacen.volcado(V) == antes
+
+
+# ----------------------------------------------------------------- dos documentos que dicen lo mismo, y versiones que llegan por partes
+def parte(doc, rev, cosas, hasta):
+    """Los primeros `hasta` fragmentos de una versión: con menos de los que tiene, queda incompleta."""
+    l = Lote(f"{doc}-{rev}-{hasta}", ambito=P1, nivel="partida", doc=doc, revision=rev)
+    for cosa in cosas[:hasta]:
+        e = l.frase(f"Ana guarda {cosa}")
+        l.afirma(l.entidad("Ana", e), "guarda", cosa, e, clave=f"{doc}-{rev}-{cosa}")
+    lote, chunks = l.lote()
+    return lote, {i: c.model_copy(update={"chunk_count": len(cosas)}) for i, c in chunks.items()}
+
+
+def como_estan(esc):  # noqa: F811
+    """Cada hecho, y quién lo dice o ha dejado de decirlo. Sin las revisiones: recorrerlo todo también escribe."""
+    return {r["id"]: (r["estado"], sorted((x.split()[0], x.split()[2]) for x in r.get("dicha_en") or [])) for r in nodos(esc, M.AFIRMACION)}
+
+
+def test_lo_que_otro_documento_deja_de_sostener_no_queda_vigente(esc):  # noqa: F811
+    for que in (("uno", 1, ["la llave"], 1), ("otro", 1, ["la llave"], 1), ("uno", 2, ["el mapa"], 1)):
+        esc.publish(*parte(*que))
+    llave, = (r["id"] for r in nodos(esc, M.AFIRMACION) if "la llave" in r["contenido"])
+    assert nodo(esc, M.AFIRMACION, llave)["estado"] == "vigente"
+    esc.publish(*parte("otro", 2, ["el anillo", "la daga"], 1))                      # incompleta, y quizá no se complete nunca
+    assert nodo(esc, M.DOCUMENTO, derive_id("doc", V, "uno"))["por_repasar"] == [llave]
+    assert esc.publish(*parte("uno", 2, ["el mapa"], 1)).claims_superseded == 1
+    assert nodo(esc, M.AFIRMACION, llave)["estado"] == "reemplazada"
+
+
+def test_repasar_solo_lo_que_hace_falta_deja_lo_mismo_que_repasarlo_todo(monkeypatch):
+    cerrar = Repaso.cerrar
+
+    def entero(self, documento_id, decididas):
+        if self.b.nodo(M.DOCUMENTO, documento_id) is not None:
+            self.b.cambiar(M.DOCUMENTO, documento_id, repasado=None)
+        return cerrar(self, documento_id, decididas)
+    for semilla in range(40):
+        azar, normal, completo = random.Random(semilla), _escritor_en_memoria(), _escritor_en_memoria()
+        hoy, historia = {}, []
+        for _ in range(14):
+            doc = azar.choice(["uno", "otro", "tercero"])
+            rev, cosas, hasta = hoy.get(doc, (0, [], 0))
+            if not rev or azar.random() < .5:
+                cosas = azar.sample(["la llave", "el mapa", "el anillo", "la daga"], azar.randint(1, 3))
+                rev, hasta = rev + 1, azar.randint(1, len(cosas))
+            elif azar.random() < .6:
+                hasta = len(cosas)
+            hoy[doc] = rev, cosas, hasta
+            historia.append((doc, rev, cosas, hasta))
+            r = normal.publish(*parte(doc, rev, cosas, hasta))
+            with monkeypatch.context() as m:
+                m.setattr(Repaso, "cerrar", entero)
+                todo = completo.publish(*parte(doc, rev, cosas, hasta))
+            assert r.state == todo.state != "rechazado", (semilla, historia, r.rejected)
+            assert r.claims_superseded == todo.claims_superseded and como_estan(normal) == como_estan(completo), (semilla, historia)

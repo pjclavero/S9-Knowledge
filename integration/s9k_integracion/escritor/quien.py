@@ -104,7 +104,7 @@ class QuienOrdena:
         if self._vio is None:
             return None
         suyas = [c for c in self._b.buscar(M.CLASIFICACION, "elemento_clave", [r["elemento_clave"]])
-                 if c["ambito_id"] == r["ambito_id"] and c["revision"] <= self._vio]
+                 if c["registro_id"] == r["id"] and c["revision"] <= self._vio]      # no las de otro nombre con el mismo texto
         return max(suyas, key=lambda c: (c["revision"], c["orden"]))["nivel"] if suyas else None
 
 

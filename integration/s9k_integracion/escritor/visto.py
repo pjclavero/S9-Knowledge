@@ -210,7 +210,12 @@ def _han_cambiado(cx: Contexto, ajenas: set[int], piezas: list[Pieza], quien: Qu
     piezas = [(e, r, cita) for e, r, cita in piezas if quien.ve(e, r["id"]) and (cita is None or quien.ve(M.EVIDENCIA, cita["id"]))]
     ids, documentos, todo = _tocado(cx, ajenas, quien)
     claves = {(x["elemento_clave"], x["ambito_id"]) for _, r, cita in piezas for x in (r, cita) if x is not None}
-    nuevas = any(x["revision"] in ajenas and (x["elemento_clave"], x["ambito_id"]) in claves
+    suyos = {x["id"] for _, r, cita in piezas for x in (r, cita) if x is not None}
+
+    def cuenta(x: Registro) -> bool:
+        """El mismo nombre puede estar en dos registros: de uno que no ve no se le dice que ha cambiado."""
+        return x["registro_id"] in suyos or quien.ve(ETIQUETA_DE[T(x["elemento_clave"].split("|")[0])], x["registro_id"])
+    nuevas = any(x["revision"] in ajenas and (x["elemento_clave"], x["ambito_id"]) in claves and cuenta(x)
                  for x in b.buscar(M.CLASIFICACION, "elemento_clave", {k for k, _ in claves}))
     return (nuevas or bool(piezas and todo) or not ids.isdisjoint(suyas)
             or any(r["id"] in ids or documentos & _documentos(cx, e, r, quien) or _la_dice_otro(r, ajenas, _documentos(cx, e, r, quien))

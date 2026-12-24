@@ -126,8 +126,9 @@ UNICAS: dict[str, tuple[tuple[str, ...], ...]] = {
 
 
 #: Versión de lo que el escritor guarda de cada pieza (`S9KBoveda.formato`, puesta con la primera escritura y nunca después).
-#: Súbela cuando se dependa de un dato que lo ya publicado no tenga: lo escrito con otra versión solo se puede leer.
-FORMATO = 2
+#: Súbela cuando se dependa de un dato que lo ya publicado no tenga: lo escrito con otra versión solo se puede leer. También si cambia
+#: una clave por la que la ingesta reconoce lo publicado. 3: clave propia de las notas, y qué registro se clasificó o se reveló.
+FORMATO = 3
 
 
 def huella(*partes: str | None) -> str:

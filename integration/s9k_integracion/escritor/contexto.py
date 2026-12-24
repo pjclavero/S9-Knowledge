@@ -142,7 +142,7 @@ class Contexto:
         self._n += 1
         self.b.crear(M.CLASIFICACION, M.huella("clasificacion", self.vault, str(self.revision), str(self._n),
                                                r["elemento_clave"], r["ambito_id"]),
-                     elemento_clave=r["elemento_clave"], ambito_id=c.ambito_id, nivel=c.nivel.value,
+                     elemento_clave=r["elemento_clave"], registro_id=r["id"], ambito_id=c.ambito_id, nivel=c.nivel.value,
                      origen=c.origen.value, decidida_por=c.decidida_por, registrada_en=self.instante,
                      revision=self.revision + 1, orden=self._n)
 
@@ -305,11 +305,11 @@ class Contexto:
         if nivel_fuente.value == r["nivel"]:
             return
         fuente = self.ambito_fuente or r["ambito_id"]
-        aviso = M.huella("aviso", r["elemento_clave"], r["ambito_id"], fuente, *sorted([r["nivel"], nivel_fuente.value]))
+        aviso = M.huella("aviso", r["elemento_clave"], r["id"], r["ambito_id"], fuente, *sorted([r["nivel"], nivel_fuente.value]))
         ya = self.b.nodo(M.AVISO, aviso)
         if ya is None:
-            self.b.crear(M.AVISO, aviso, elemento_clave=r["elemento_clave"], ambito_id=r["ambito_id"], nivel_publicado=r["nivel"],
-                         nivel_fuente=nivel_fuente.value, evidencias=sorted(set(evidencias)), estado="pendiente",
+            self.b.crear(M.AVISO, aviso, elemento_clave=r["elemento_clave"], registro_id=r["id"], ambito_id=r["ambito_id"],
+                         nivel_publicado=r["nivel"], nivel_fuente=nivel_fuente.value, evidencias=sorted(set(evidencias)), estado="pendiente",
                          clase="nivel", ambito_fuente=fuente, registrado_en=self.instante)
         elif ya["estado"] == "pendiente":
             self.b.cambiar(M.AVISO, aviso, evidencias=sorted({*ya["evidencias"], *evidencias}))
@@ -395,7 +395,7 @@ class Contexto:
                            en_bloque=en_bloque or None, **({} if en_bloque else {"nivel_propio": nivel.value}))
         self._registrar(r, OrigenClasificacion.humano, por)
         for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
-            if a["ambito_id"] == r["ambito_id"] and a["estado"] == "pendiente" and a["clase"] == "nivel":
+            if a.get("registro_id") == r["id"] and a["estado"] == "pendiente" and a["clase"] == "nivel":
                 self.b.cambiar(M.AVISO, a["id"], estado="resuelto")
         if etiqueta in _LISTA:
             self.ya_no_espera(etiqueta, r)
@@ -406,7 +406,7 @@ class Contexto:
         r = self.b.nodo(etiqueta, ident)
         self._registrar(r, OrigenClasificacion.humano, por)
         for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
-            if (a["ambito_id"], a["estado"], a["clase"], a["nivel_fuente"]) == (r["ambito_id"], "pendiente", "nivel", r["nivel"]):
+            if (a.get("registro_id"), a["estado"], a["clase"], a["nivel_fuente"]) == (r["id"], "pendiente", "nivel", r["nivel"]):
                 self.b.cambiar(M.AVISO, a["id"], estado="resuelto")
 
     # ------------------------------------------------------------- entidades

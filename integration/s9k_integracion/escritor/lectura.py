@@ -82,12 +82,17 @@ def revelacion_de(r: Registro) -> Revelacion:
     return Revelacion.model_validate_json(r["contenido"]).model_copy(update={"estado": r["estado"]})
 
 
+def la_abre(concesion: Registro, r: Registro) -> bool:
+    """¿Es de ese registro la concesión del elemento? Dos registros pueden decir el mismo nombre, y quien lo reveló quizá solo veía uno."""
+    return concesion.get("registros") is None or r["id"] in concesion["registros"]
+
+
 def estado_de(b: Borrador, r: Registro) -> EstadoElemento:
     ambito = ambito_ref(b, r["ambito_id"])
     return EstadoElemento(
         elemento=ref_de(r), vault_id=b.vault_id, ambito_id=r["ambito_id"],
         nivel_ambito=ambito.nivel if ambito else None, nivel=NivelVisibilidad(r["nivel"]),
-        concesiones=efectivas(b, b.buscar(M.CONCESION, "elemento_clave", [r["elemento_clave"]])),
+        concesiones=efectivas(b, [c for c in b.buscar(M.CONCESION, "elemento_clave", [r["elemento_clave"]]) if la_abre(c, r)]),
         eje_sesiones=r["ambito_id"] if b.buscar(M.SESION, "ambito_id", [r["ambito_id"]]) else None,
         niveles_origen=r.get("niveles_origen"))
 

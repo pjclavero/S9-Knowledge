@@ -171,7 +171,9 @@ class PlanificadorLote:
             r, ch = self.b.nodo(M.FRAGMENTO, chunk_id), self.chunks.get(chunk_id)
             d = self.b.nodo(M.DOCUMENTO, ch.document_id) if ch is not None else None
             de_todos = d is not None and d["nivel_humano"] and not d.get("personal") and d["nivel"] == N.usuario.value
-            self._personales[chunk_id] = bool(r.get("personal")) if r is not None else (
+            # Lo nuevo de una nota también lo es, aunque alguien la haya abierto: si no, no se reconocería lo que se retiró de ella.
+            de_nota = d is not None and bool(d.get("personal"))
+            self._personales[chunk_id] = bool(r.get("personal")) if r is not None else de_nota or (
                 self._nivel_declarado(chunk_id) == N.usuario and not de_todos)
         return self._personales[chunk_id]
 

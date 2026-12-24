@@ -20,12 +20,13 @@ from . import modelo as M, visto
 from .contexto import ETIQUETA_DE, POR_DECIDIR, Contexto, NoAplicable
 from .correcciones import NO_APLICABLE, POR_PREFIJO, aplicar_correccion
 from .estado import Borrador, Registro
-from .lectura import registros_del_elemento
+from .lectura import la_abre, registros_del_elemento
 from .reclasificacion import reproyectar
 from .quien import DE_CONTROL, DE_OTRAS, QuienOrdena, avisar_de_lo_que_no_ve, puede_nombrarse, quien_ordena
 from .revelaciones import Efecto
 
 CLAVE_DUPLICADA = "CLAVE_DUPLICADA"
+_DE_CONTROL = DE_CONTROL                                    # la web aún lo importa con este nombre: pasará a `quien.DE_CONTROL`
 Clave = tuple[str, str]                                      # (etiqueta, id)
 _PUBLICADO = ("vigente", "reemplazada")
 #: Historial y contabilidad del escritor: no se lee nada de ahí. De una revelación hablan sus concesiones.
@@ -221,7 +222,7 @@ def _afectados(b: Borrador, etiqueta: str, ident: str) -> Iterator[tuple[Clave, 
         concesion = r if etiqueta == M.CONCESION else b.nodo(M.CONCESION, r["concesion_id"])
         tipo, suyo, sub = concesion["elemento_clave"].split("|")                                      # type: ignore[index]
         ref = ElementoRef(tipo=TipoElemento(tipo), id=suyo, subclave=sub or None)
-        yield from (((ETIQUETA_DE[ref.tipo], x["id"]), x, []) for x in registros_del_elemento(b, ref))
+        yield from (((ETIQUETA_DE[ref.tipo], x["id"]), x, []) for x in registros_del_elemento(b, ref) if la_abre(concesion, x))
         return
     yield from visto.elementos_de(b, etiqueta, ident)
     for campo, otra in _ADEMAS.get(etiqueta, ()):

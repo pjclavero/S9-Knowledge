@@ -228,17 +228,30 @@ def llevar(cx: Contexto, absorbida: str, superviviente: str) -> None:
     for q in b.buscar(M.EQUIVALENCIA, "entidades", [absorbida]):
         par = sorted(mapa.get(i, i) for i in q["entidades"])
         clave = clave_par(*par, q["ambito_id"])
-        repetida = [o for o in b.buscar(M.EQUIVALENCIA, "clave_par", [clave]) if o["id"] != q["id"]]
-        if par[0] == par[1] or repetida:
-            b.cambiar(M.EQUIVALENCIA, q["id"], estado="retractada", clave_par=None,
-                      motivo_estado="absorbida_por_una_fusion", absorbida_en=repetida[0]["id"] if repetida else None,
-                      union_revision=cx.revision + 1)
-            for o in repetida:
-                cx.restringir(M.EQUIVALENCIA, o["id"], [N(q["nivel"])], aunque_humano=True)
-                cx.restringir_por_fusion(M.EQUIVALENCIA, o["id"], absorbida)
-            continue
+        otra = next((o for o in b.buscar(M.EQUIVALENCIA, "clave_par", [clave]) if o["id"] != q["id"]), None)
+        if par[0] == par[1] or otra is not None:
+            aparte = _se_aparta(cx, q, otra) if otra is not None else None
+            se_va, queda = (otra, q) if otra is not None and aparte is otra else (q, otra)
+            b.cambiar(M.EQUIVALENCIA, se_va["id"], estado="retractada", clave_par=None,
+                      motivo_estado="absorbida_por_una_fusion", absorbida_en=queda["id"] if queda is not None else None,
+                      union_revision=cx.revision + 1, union_aparte=True if aparte is not None else None)
+            if queda is not None and aparte is None:
+                cx.restringir(M.EQUIVALENCIA, queda["id"], [N(q["nivel"])], aunque_humano=True)
+                cx.restringir_por_fusion(M.EQUIVALENCIA, queda["id"], absorbida)
+            if queda is not q:
+                continue
         b.cambiar(M.EQUIVALENCIA, q["id"], entidades=par, clave_par=clave)
         cx.restringir_por_fusion(M.EQUIVALENCIA, q["id"], absorbida)
+
+
+def _se_aparta(cx: Contexto, una: Registro, otra: Registro) -> Registro | None:
+    """De dos equivalencias que pasan a decir lo mismo, la que no puede cerrar ni retirar a la otra: la que no ve quien ordena o, si ve
+    las dos, la que solo es la nota de una persona."""
+    quien = quien_ordena(cx)
+    for cuenta in (lambda q: quien.ve(M.EQUIVALENCIA, q["id"]), lambda q: q["nivel"] != N.usuario.value):
+        if cuenta(una) != cuenta(otra):
+            return otra if cuenta(una) else una
+    return None
 
 
 def dicha_por(cx: Contexto, r: Registro, apoyos: list[Registro]) -> None:
