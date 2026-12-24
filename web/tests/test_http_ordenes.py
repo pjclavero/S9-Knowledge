@@ -10,7 +10,7 @@ import pytest
 
 from http_cliente import a_la_vista, campos, montar
 from mundo import ANA, EVA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
-from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, cuaderno, dama, ocultar_pasaje
+from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, cuaderno, dama, identidad_copiada, ocultar_pasaje
 from puesto import Puesto
 from s9k_contrato.comun import subclave_texto
 from s9k_integracion.escritor import modelo as M
@@ -176,24 +176,6 @@ def test_por_que_se_abrio_lo_de_una_nota_personal_no_sale_en_correcciones(w):
     assert "lo abre otra persona" in p and "Pelusa" not in p
 
 
-def identidad_copiada(m, orden: str, datos: dict) -> tuple[str, str]:
-    """Dos entidades se funden, alguien retira o cierra lo que se dice de las dos y se deshace la fusión: la que recibe lo mismo no la nombró
-    nadie. Da esa y la tercera entidad."""
-    l = Lote("casa", ambito=P1, nivel="partida", doc="casa")
-    nadia, noa, gala = (l.entidad(n, l.frase(f"{n} vive en la casa")) for n in ("Nadia", "Noa", "Gala"))
-    m.lote(l)
-    for quien, nombre in ((nadia, "Nadia"), (noa, "Noa")):
-        l = Lote(f"dicho-{nombre}", ambito=P1, nivel="partida", doc=f"dicho-{nombre}")
-        l.opera("equivalencia", [l.referir(quien), l.referir(gala)], l.frase(f"{nombre} es Gala"))
-        m.lote(l)
-    fusion = corregir(m, "fusionar", [noa], {"superviviente": nadia, "revela_identidad": True}, "son la misma")
-    suyas = lambda: [r for (e, _, _), r in m.almacen.nodos.items() if e == M.EQUIVALENCIA and gala in r["entidades"]]  # noqa: E731
-    junta, = (r["id"] for r in suyas() if r["estado"] == "vigente")
-    corregir(m, orden, [junta], datos, "no lo son")
-    corregir(m, "deshacer", [noa], motivo="ni ellas", undo_of=fusion)
-    return next(r["id"] for r in suyas() if r["id"] != junta), gala
-
-
 @pytest.mark.parametrize("orden, datos", [("retractar", {}), ("cambiar_visibilidad", {"nivel": "secreto"})])
 def test_una_identidad_que_sigue_igual_por_lo_que_se_decidio_de_otra_se_avisa_y_se_da_por_vista(w, orden, datos):
     copia, gala = identidad_copiada(w.mundo, orden, datos)
@@ -246,8 +228,8 @@ def test_antes_de_cerrar_una_descripcion_se_ensenan_las_que_van_con_ella(w):
     otra, = {*las_dos} - {suya.texto_es}
     ve = lambda: [x for x in las_dos if x in j.ver(f"{B}/entidades/{ANA}").texto]  # noqa: E731
     igual, p = (g.ver(f"{B}{ruta}?sub=general&nivel={n}").texto for n in ("general", "referencia"))
-    assert "También se cierra" not in igual and otra not in igual and "solo este elemento" not in igual      # ni que las haya ni que no
-    assert "También se cierra esta otra descripción" in p and otra in p and "solo este elemento" not in p
+    assert "También cambia" not in igual and otra not in igual and "solo este elemento" not in igual      # ni que las haya ni que no
+    assert "También cambia esta otra descripción" in p and otra in p and "solo este elemento" not in p
     datos = {**campos(p, ruta), "motivo": "m"}
     for vista in ("", campos(igual, ruta)["vista"]):
         assert g.enviar(f"{B}{ruta}?sub=general", {**datos, "vista": vista}).estado == 409 and ve()

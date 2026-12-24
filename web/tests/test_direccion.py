@@ -8,6 +8,7 @@ from mundo import (ANA, BRUNO, CAMPANA, EVA, LECTORES, P1, P1_, P2_, PASAJE_CORT
                    Perspectiva, Seleccion, corregir, derive_id, elemento, grupo, membresia, revelacion, servicio, sesion, usr)
 from ocultaciones import dos_nombres
 from s9k_contrato.web import Permiso
+from s9k_integracion.escritor import modelo as M
 from s9k_web import Cuenta, NoEncontrado, SinPermiso, acceso, textos
 
 GRUPO = grupo(P1).grupo_id
@@ -241,6 +242,18 @@ def test_ver_como_no_ensena_sin_cita_lo_que_a_quien_mira_no_se_le_muestra():
     assert x not in como("director") and x in como("general")
     w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("afirmacion", x)], Destinatario(tipo="usuario", id=usr("director")), 3)))
     assert x in como("director")                               # se ha revelado también a quien mira
+
+
+def test_ver_como_no_ensena_un_evento_cerrado_aunque_quien_mira_vea_su_cita():
+    """Un evento secreto de la bóveda, con la cita pública, revelado a Ana en la partida: quien la dirige no lo ve, y mirar como ella no se lo da."""
+    w, feria = Mundo(), derive_id("ent", V, "la feria")
+    w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("evento", feria)], Destinatario(tipo="personaje", id=ANA), 3)))
+    s = servicio(w.almacen)
+    ve = lambda quien, **sel: feria in s.abrir(V, usr(quien), Seleccion(**sel))._p.eventos  # noqa: E731
+    cita, = w.almacen.nodos[(M.EVENTO, V, feria)]["evidencias"]
+    assert s.abrir(V, usr("director"), Seleccion(ambito_id=P1_))._p.ve_registro(M.EVIDENCIA, cita)          # si no, no se prueba nada
+    assert ve("jugador", personaje_id=ANA) and not ve("director", ambito_id=P1_)
+    assert not ve("director", ver_como=ANA, ambito_id=P1_) and ve("general", ver_como=ANA, ambito_id=P1_)
 
 
 def test_lo_que_falta_al_ver_como_se_calcula_una_vez_y_otra_si_algo_cambia(monkeypatch):

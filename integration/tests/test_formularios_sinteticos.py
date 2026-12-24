@@ -171,6 +171,82 @@ def test_dos_recuadros_con_digitos_no_son_casillas_y_la_palabra_que_toca_la_deja
     assert [c.marcada for c in conciliar_casillas(tsv, cs)] == [False, None]
 
 
+def test_un_recuadro_da_una_casilla_con_su_etiqueta_por_posicion():
+    """ocr7: «Soltero Casado Viudo» (3 recuadros) salía con 8 casillas y «Correo Teléfono» (2) con 5: contornos del
+    mismo recuadro desplazados unos píxeles y el glifo que lee Tesseract (entero o en trozos), cada uno su casilla.
+    Un recuadro físico da UNA casilla, juntando por solape de cajas; un glifo que contradice la tinta la deja
+    dudosa (nunca [X]); y cada casilla lleva SU etiqueta por posición, también en la medición: un error no desplaza
+    a las demás."""
+    from s9k_integracion.estructura import casillas_y_campos
+    from s9k_integracion.ocr import CasillaDibujada
+
+    def caja(x, y, lado=LADO):
+        return Caja(x / 1400, y / 500, lado / 1400, lado / 500)
+
+    def recuadro(x, y, marcada, desplazamientos):        # el mismo recuadro visto con varios contornos
+        return [CasillaDibujada(caja(x, y + d, LADO - (d > 0)), marcada, 0.45 if marcada else 0.0, 0,
+                                "tinta_marcada" if marcada else "sin_tinta") for d in desplazamientos]
+
+    # En píxeles: el detector junta dos contornos desplazados 4 px del mismo recuadro.
+    img = np.full((400, 600), 255, np.uint8)
+    _recuadro(img, 100, 100)
+    _recuadro(img, 100, 104, lado=LADO - 1)
+    assert [c.marcada for c in casillas_dibujadas(img, DPI)] == [False]
+    estado = recuadro(300, 200, False, (0, 5)) + recuadro(500, 200, True, (0, 5)) + recuadro(700, 200, False, (0, 5))
+    avisos = recuadro(300, 300, True, (0, 5)) + recuadro(500, 300, True, (0, 4, 9))
+    palabras = [(1, 100, 205, 80, 32, 95, "Estado"), (1, 185, 205, 70, 32, 95, "civil:"),
+                (1, 360, 205, 110, 32, 95, "Soltero"), (1, 505, 205, 32, 32, 60, "[X]"),
+                (1, 560, 205, 100, 32, 95, "Casado"), (1, 705, 205, 32, 32, 60, "☐"),
+                (1, 760, 205, 90, 32, 95, "Viudo"),
+                (2, 100, 305, 110, 32, 95, "Avisos:"), (2, 360, 305, 100, 32, 95, "Correo"),
+                (2, 503, 305, 8, 32, 50, "["), (2, 515, 305, 20, 32, 50, "X]"),
+                (2, 560, 305, 130, 32, 95, "Teléfono")]
+    cc = conciliar_casillas(_tsv(palabras), estado + avisos)
+    assert [c.marcada for c in cc] == [False, True, False, True, True]          # 3 + 2, no 8 + 5
+    lineas, *_ = lineas_de_tsv(_tsv(palabras), casillas=cc)
+    assert [x.texto for x in lineas] == ["Estado civil: [ ] Soltero [X] Casado [ ] Viudo",
+                                         "Avisos: [X] Correo [X] Teléfono"]
+    _, campos = casillas_y_campos(lineas, 1)
+    assert [(c["etiqueta"], c["marcada"], c["grupo"]) for c in campos] == [
+        ("Soltero", False, "Estado civil"), ("Casado", True, "Estado civil"), ("Viudo", False, "Estado civil"),
+        ("Correo", True, "Avisos"), ("Teléfono", True, "Avisos")]
+    verdad = [{"etiqueta": e, "marcada": m, "x": (x + LADO / 2) / 1400, "y": (y + LADO / 2) / 500}
+              for e, m, x, y in (("Soltero", False, 300, 200), ("Casado", True, 500, 200), ("Viudo", False, 700, 200),
+                                 ("Correo", True, 300, 300), ("Teléfono", True, 500, 300))]
+    k = fs.puntuar_casillas(verdad, campos)["cuenta"]
+    assert (k["acierto"], k["invencion"], k["estado_erroneo"], k["omision"]) == (5, 0, 0, 0)
+    # Un ☒ leído en el recuadro vacío de «Viudo» contradice la tinta: dudosa, sin [X], y «Viudo» no pasa a otra.
+    contra = [p if p[6] != "☐" else (*p[:6], "☒") for p in palabras]
+    cc = conciliar_casillas(_tsv(contra), estado)
+    assert [(c.marcada, c.regla) for c in cc] == [(False, "sin_tinta"), (True, "tinta_marcada"),
+                                                  (None, "glifo_contradice")]
+    lineas, *_ = lineas_de_tsv(_tsv(contra), casillas=cc)
+    assert lineas[0].texto == "Estado civil: [ ] Soltero [X] Casado Viudo"
+    _, campos = casillas_y_campos(lineas[:1], 1)
+    assert [(c["etiqueta"], c["marcada"]) for c in campos] == [("Soltero", False), ("Casado", True)]
+    k = fs.puntuar_casillas(verdad[:3], campos)["cuenta"]
+    assert (k["acierto"], k["omision"], k["invencion"], k["estado_erroneo"]) == (2, 1, 0, 0)
+    # Etiqueta delante de su casilla («Avisos: Sí [X] No [ ]»): el título no es etiqueta y «No» va a la casilla más
+    # cercana (la de su derecha), no a la de su izquierda.
+    from s9k_integracion.ocr import casillas_por_posicion
+
+    def t(texto, x, w):
+        return (texto, 0.9, Caja(x / 1400, 400 / 500, w / 1400, 32 / 500), True, "t")
+    grupo = [t("Avisos:", 100, 100), t("Sí", 260, 40), ("[X]", 0.0, caja(306, 395), False, "c"), t("No", 400, 40),
+             ("[ ]", 0.0, caja(446, 395), False, "c")]
+    assert [e[0] for e in casillas_por_posicion(grupo)] == ["Sí", "No"]
+    # Contornos del mismo recuadro que dicen estados distintos: dudosa, nunca [X].
+    cc = conciliar_casillas(_tsv([]), recuadro(300, 200, True, (0,)) + recuadro(300, 200, False, (5,)))
+    assert [(c.marcada, c.regla) for c in cc] == [(None, "contornos_contradicen")]
+    # La medición por posición: una casilla leída de más entre dos no desplaza a la siguiente.
+    linea = {"x": 0.05, "y": 0.4, "w": 0.6, "h": 0.084}
+    leidas = [{"tipo": "casilla", "marcada": m, "etiqueta": None, "caja": linea,
+               "caja_casilla": {"x": x / 1400, "y": 0.4, "w": LADO / 1400, "h": LADO / 500}}
+              for x, m in ((300, False), (400, True), (500, True), (700, False))]
+    k = fs.puntuar_casillas(verdad[:3], leidas)["cuenta"]
+    assert (k["acierto"], k["invencion_marcada"], k["estado_erroneo"], k["omision"]) == (3, 1, 0, 0)
+
+
 def _l(texto, x, y, w=0.15, h=0.02, conf=0.9):
     return LineaOcr(texto, conf, Caja(x, y, w, h), len(texto.split()), (1, 1, 1))
 
@@ -261,14 +337,19 @@ def test_generador_verdad_y_puntuacion():
     todos = fs.casos(7)
     ajuste = [c for c in todos if c.conjunto == "ajuste"]
     comprobacion = [c for c in todos if c.conjunto == "comprobacion"]
-    assert len(ajuste) == len(fs.DISPOSICIONES) * len(fs.DEGRADACIONES) + 2 + 2 + 4
+    assert len(ajuste) == len(fs.DISPOSICIONES) * len(fs.DEGRADACIONES) + 2 + 2 + 2 + 4
     assert len(comprobacion) == len(fs.DEGRADACIONES) + 4 + 2 * len(fs.NEGATIVOS) == len(todos) - len(ajuste)
     # Comprobación independiente: otra plantilla (otra tabla) y negativos sin casillas ni campos que acertar.
-    assert {c.disposicion for c in ajuste} <= set(fs.DISPOSICIONES)
+    # Solo disposiciones declaradas: la rejilla y las sueltas de ajuste (cada una con su contraste en comprobación).
+    assert {c.disposicion for c in ajuste} <= set(fs.DISPOSICIONES) | set(fs.DISPOSICIONES_SUELTAS)
+    assert {c.disposicion for c in ajuste} - set(fs.DISPOSICIONES) == set(fs.DISPOSICIONES_SUELTAS)
     assert {c.disposicion for c in comprobacion} == {"plantilla_b", "negativo"}
     assert {c.degradacion.nombre for c in comprobacion if c.disposicion == "plantilla_b"} \
         == {d.nombre for d in fs.DEGRADACIONES}
-    assert {tuple(c.verdad["tabla"][0]) for c in ajuste} == {("Concepto", "Cantidad", "Importe")}
+    # La tabla de la plantilla A, en los casos de la rejilla y los que la reutilizan; un caso suelto no lleva tabla.
+    assert {tuple(c.verdad["tabla"][0]) for c in ajuste if c.disposicion in fs.DISPOSICIONES} \
+        == {("Concepto", "Cantidad", "Importe")}
+    assert all(not c.verdad["tabla"] for c in ajuste if c.disposicion in fs.DISPOSICIONES_SUELTAS)
     assert {tuple(c.verdad["tabla"][0]) for c in comprobacion if c.disposicion == "plantilla_b"} \
         == {("Fecha", "Actividad", "Horas", "Precio")}
     negativos = [c for c in comprobacion if c.disposicion == "negativo"]
@@ -335,13 +416,16 @@ def test_generador_verdad_y_puntuacion():
     assert r == {"acierto": 1, "aproximado": 0, "valor_erroneo": 2, "sin_valor": 0, "omision": 1, "invencion": 1,
                  "n": 4}
 
-    cas_v = [{"x": 0.2, "y": 0.5, "marcada": False}, {"x": 0.4, "y": 0.5, "marcada": True},
-             {"x": 0.2, "y": 0.7, "marcada": True}]
+    cas_v = [{"etiqueta": "Sí", "x": 0.2, "y": 0.5, "marcada": False},
+             {"etiqueta": "No", "x": 0.4, "y": 0.5, "marcada": True},
+             {"etiqueta": "Otra", "x": 0.2, "y": 0.7, "marcada": True}]
     linea = {"x": 0.1, "y": 0.49, "w": 0.5, "h": 0.02}
-    cas_l = [{"tipo": "casilla", "marcada": False, "caja": linea}, {"tipo": "casilla", "marcada": False, "caja": linea},
-             {"tipo": "casilla", "marcada": True, "caja": {"x": 0.1, "y": 0.9, "w": 0.1, "h": 0.02}}]
-    assert fs.puntuar_casillas(cas_v, cas_l)["cuenta"] == {"acierto": 1, "estado_erroneo": 1, "omision": 1,
-                                                           "invencion": 1, "n": 3}
+    cas_l = [{"tipo": "casilla", "marcada": False, "etiqueta": "Sí", "caja": linea},
+             {"tipo": "casilla", "marcada": False, "etiqueta": "No", "caja": linea},
+             {"tipo": "casilla", "marcada": True, "etiqueta": "Otra", "caja": {"x": 0.1, "y": 0.9, "w": 0.1, "h": 0.02}}]
+    k = fs.puntuar_casillas(cas_v, cas_l)["cuenta"]
+    assert {x: k[x] for x in ("acierto", "estado_erroneo", "omision", "invencion", "n")} == {
+        "acierto": 1, "estado_erroneo": 1, "omision": 1, "invencion": 1, "n": 3}
     t = fs.puntuar_tabla([["Concepto", "Cantidad"], ["Seguro", "3"]], "Concepto\nCantidad\nSeguro\n\n4 3")
     assert t == {"filas": 2, "filas_en_orden": 1, "celdas": 4, "celdas_leidas": 4}
     # Por celdas: cada valor con su columna y la celda vacía vacía; con rejilla dudosa, ningún separador fingido.
@@ -426,7 +510,7 @@ def test_la_medicion_guarda_tras_cada_caso_reparte_corta_por_plazo_y_no_da_verde
         if len(medidos) == 2:
             raise RuntimeError("falla")
         if len(medidos) == 3:                        # lo anterior ya está en disco
-            parcial = json.loads((tmp_path / "p" / "formularios_sinteticos.parte-1-de-13.json").read_text())
+            parcial = json.loads((tmp_path / "p" / "formularios_sinteticos.parte-1-de-4.json").read_text())
             assert [r["caso"] for r in parcial["casos"]] == medidos[:2] and parcial["completo"] is False
         if len(medidos) == 4:
             time.sleep(5)                            # se corta por plazo
@@ -435,29 +519,180 @@ def test_la_medicion_guarda_tras_cada_caso_reparte_corta_por_plazo_y_no_da_verde
     monkeypatch.setattr(fs, "medir_caso", medir)
     monkeypatch.setattr(fs, "crear_motor", lambda *a: None)
     monkeypatch.setattr(fs, "version_tesseract", lambda: None)
+    monkeypatch.setattr(fs, "admision_previa", lambda: None)
     todos = fs.casos(7)
-    partes = [fs.reparto(todos, (i, 13)) for i in range(1, 14)]
+    partes = [fs.reparto(todos, (i, 4)) for i in range(1, 5)]
     assert sorted(c.nombre for p in partes for c in p) == sorted(c.nombre for c in todos)
-    assert fs.main(["--salida", str(tmp_path / "p"), "--parte", "1/13", "--plazo-caso", "0.5"]) == 1
-    informe = json.loads((tmp_path / "p" / "formularios_sinteticos.parte-1-de-13.json").read_text())
+    assert fs.main(["--salida", str(tmp_path / "p"), "--parte", "1/4", "--plazo-caso", "0.5"]) == 1
+    informe = json.loads((tmp_path / "p" / "formularios_sinteticos.parte-1-de-4.json").read_text())
     assert [r["caso"] for r in informe["casos"]] == [c.nombre for c in partes[0]] and informe["completo"]
     errores = [r["error"] for r in informe["casos"] if "error" in r]
     assert len(errores) == 2 and errores[0].startswith("RuntimeError") and errores[1].startswith("PlazoDelCaso")
     assert informe["totales"]["todas"]["errores"] == 2
-    md = (tmp_path / "p" / "formularios_sinteticos.parte-1-de-13.md").read_text()
+    md = (tmp_path / "p" / "formularios_sinteticos.parte-1-de-4.md").read_text()
     assert "2 con error" in md and "Valor ✗" in md and "Estado ✗" in md
     # Sin errores: verde. Juntar partes: completo solo con todas.
     medidos.clear()
     medidos.extend(["x", "y", "z", "w"])            # que ningún caso más falle ni se duerma
-    assert fs.main(["--salida", str(tmp_path / "q"), "--parte", "2/13"]) == 0
-    sola = tmp_path / "q" / "formularios_sinteticos.parte-2-de-13.json"
+    assert fs.main(["--salida", str(tmp_path / "q"), "--parte", "2/4"]) == 0
+    sola = tmp_path / "q" / "formularios_sinteticos.parte-2-de-4.json"
     assert fs.main(["--salida", str(tmp_path / "u"), "--unir", str(sola)]) == 1             # faltan partes
     unido = json.loads((tmp_path / "u" / "formularios_sinteticos.json").read_text())
     assert unido["completo"] is False and len(unido["casos"]) == len(partes[1])
+    assert sorted(unido["casos_faltantes"]) == sorted(c.nombre for i, p in enumerate(partes) if i != 1 for c in p)
     # No se unen partes de mediciones distintas; un --solo que no existe no da verde con 0 casos.
-    assert fs.main(["--salida", str(tmp_path / "r"), "--parte", "1/13", "--semilla", "8"]) == 0
-    otra = tmp_path / "r" / "formularios_sinteticos.parte-1-de-13.json"
+    assert fs.main(["--salida", str(tmp_path / "r"), "--parte", "1/4", "--semilla", "8"]) == 0
+    otra = tmp_path / "r" / "formularios_sinteticos.parte-1-de-4.json"
     assert fs.main(["--salida", str(tmp_path / "v"), "--unir", str(sola), str(otra)]) == 1
     assert not (tmp_path / "v" / "formularios_sinteticos.json").exists()
     assert fs.main(["--salida", str(tmp_path / "w"), "--solo", "no_existe", "neg_prosa-limpio"]) == 1
     assert fs.main(["--salida", str(tmp_path / "w"), "--solo", "neg_prosa-limpio", "--parte", "2/2"]) == 1
+
+
+def test_reparto_por_coste_determinista_para_cualquier_n_y_carpeta_de_reanudacion_por_caso(monkeypatch, tmp_path):
+    """El reparto cubre todos los casos una vez, no depende del orden de entrada y equilibra el coste estimado (el
+    caso más caro empieza la parte 1; ninguna parte supera a otra en más que el caso más caro). Al medir, la lectura
+    con relectura usa la carpeta de reanudación de su caso y su configuración; la de sin formularios, ninguna; y el
+    tiempo de «con relectura» incluye la primera lectura completa."""
+    todos = fs.casos(7)
+    for n in (1, 3, 8):
+        partes = [fs.reparto(todos, (i, n)) for i in range(1, n + 1)]
+        assert sorted(c.nombre for p in partes for c in p) == sorted(c.nombre for c in todos)
+        assert [c.nombre for c in fs.reparto(list(reversed(todos)), (1, n))] == \
+            [c.nombre for c in reversed(partes[0])]
+        cargas = [sum(fs.coste_estimado(c) for c in p) for p in partes]
+        assert max(cargas) - min(cargas) <= max(fs.coste_estimado(c) for c in todos)
+    caro = min(todos, key=lambda c: (-fs.coste_estimado(c), c.nombre))
+    assert caro in fs.reparto(todos, (1, 8)) and fs.coste_estimado(caro) > min(fs.coste_estimado(c) for c in todos)
+
+    from s9k_integracion.ocr import ConfigOcr
+    usadas, revisiones = [], []
+
+    class Doc:
+        texto = ""
+        informe_paginas: dict = {}
+
+    def leer_pdf(datos, *, nombre, ocr, relectura):
+        usadas.append((nombre, ocr.config.formularios, ocr.config.dir_reanudacion, relectura is None))
+        revisiones.append(getattr(relectura, "releer_revision", None))
+        return Doc()
+    reloj = iter(range(0, 1000, 10))
+    monkeypatch.setattr(fs, "dibujar", lambda *a: None)
+    monkeypatch.setattr(fs, "recortar_region", lambda img, caso: img)
+    monkeypatch.setattr(fs, "degradar", lambda img, *a: img)
+    monkeypatch.setattr(fs, "escanear", lambda caso, img: b"%PDF")
+    monkeypatch.setattr(fs.time, "monotonic", lambda: next(reloj))
+    import s9k_integracion.documentos as documentos
+    monkeypatch.setattr(documentos, "leer_pdf", leer_pdf)
+
+    class Motor:
+        def __init__(self, formularios):
+            self.config = ConfigOcr(formularios=formularios)
+    pdfs = [c for c in todos if c.formato == "pdf"][:2]
+    filas = [fs.medir_caso(c, Motor(True), 7, Motor(False)) for c in pdfs]
+    (a1, a2, a_rev, a3), b1 = usadas[:4], usadas[4]
+    assert a1[2] is not None and a1[2] == a2[2] == a_rev[2] and a1[1] and not a1[2] == b1[2]   # propia del caso
+    assert (a1[3], a2[3], a_rev[3]) == (True, False, False)                     # sin, con y con revisión
+    assert (a3[1], a3[2], a3[3]) == (False, None, True)                          # sin formularios: sin carpeta
+    seg = filas[0]["segundos"]
+    assert (seg["sin_relectura"], seg["con_relectura"], seg["con_relectura_revision"], seg["sin_formularios"]) == \
+        (10, 20, 20, 10)
+    assert "ganancia_revision" in filas[0] and "con_relectura_revision" in filas[0]
+    assert revisiones[:4] == [None, False, True, None]                           # solo la tercera relee revisión
+    assert "sin_formularios" in filas[0]
+    comp = fs.comparacion_sin_formularios([{"caso": c.nombre, "degradacion": "limpio", **f}
+                                          for c, f in zip(pdfs, filas)])
+    assert comp["casos"] == 2 and comp["sin_formularios"]["paginas"] == 2
+
+
+def test_la_medicion_no_gasta_su_tiempo_esperando_recursos(tmp_path, monkeypatch):
+    """El plazo del caso distingue «esperando recursos» de un OCR lento; si la carga de OCR no se admite antes del
+    primer caso, no se mide y se dice por qué; si los primeros casos fallan todos por lo mismo, se para; y un informe
+    sin un solo caso medido no saca tablas de ceros."""
+    import contextlib
+    import json
+    import time
+
+    import pytest
+
+    from s9k_integracion import recursos
+    from s9k_integracion.recursos import Coordinador
+
+    c = Coordinador(tmp_path / "cola", capacidad_mib=10 ** 5, memoria=lambda: 0, intervalo_s=0.02)
+    t = c.solicitar("ocr")
+    with pytest.raises(fs.PlazoDelCaso, match="esperando recursos"):
+        with fs.plazo_caso(0.2):
+            c.esperar(t)
+    c.liberar(t)
+    with pytest.raises(fs.PlazoDelCaso, match="plazo del caso agotado"):
+        with fs.plazo_caso(0.2):
+            time.sleep(2)
+
+    @contextlib.contextmanager
+    def sin_admitir(*a, **k):
+        time.sleep(5)
+        yield
+    monkeypatch.setattr(recursos, "carga_pesada", sin_admitir)
+    monkeypatch.setattr(fs, "bloqueos_actuales", lambda: ["sin_vigilancia: suspendida"])
+    assert "sin_vigilancia: suspendida" in fs.admision_previa(0.2)
+    monkeypatch.setattr(recursos, "carga_pesada", lambda *a, **k: contextlib.nullcontext())
+    assert fs.admision_previa(0.2) is None
+
+    medidos = []
+
+    def medir(caso, motor, semilla):
+        medidos.append(caso.nombre)
+        raise RuntimeError(f"Tesseract murió en {len(medidos)} s")
+    monkeypatch.setattr(fs, "medir_caso", medir)
+    monkeypatch.setattr(fs, "crear_motor", lambda *a: None)
+    monkeypatch.setattr(fs, "version_tesseract", lambda: None)
+    monkeypatch.setattr(fs, "admision_previa", lambda: "la carga de OCR no se admite en 180 s: suspendida")
+    assert fs.main(["--salida", str(tmp_path / "a")]) == 1 and medidos == []
+    inf = json.loads((tmp_path / "a" / "formularios_sinteticos.json").read_text())
+    assert "suspendida" in inf["parada"] and inf["casos"] == []
+    md = (tmp_path / "a" / "formularios_sinteticos.md").read_text()
+    assert "SIN RESULTADOS" in md and "## Por página" not in md and "| Grupo |" not in md
+    monkeypatch.setattr(fs, "admision_previa", lambda: None)
+    assert fs.main(["--salida", str(tmp_path / "b")]) == 1 and len(medidos) == fs.PARAR_TRAS_FALLOS_IGUALES
+    inf = json.loads((tmp_path / "b" / "formularios_sinteticos.json").read_text())
+    assert "primeros casos fallaron por lo mismo" in inf["parada"] and len(inf["casos"]) == 3
+    assert "SIN RESULTADOS" in (tmp_path / "b" / "formularios_sinteticos.md").read_text()
+
+
+def test_la_medicion_dice_que_casilla_se_invento_en_que_sentido_fallo_y_si_se_intento_releer():
+    """Diagnóstico de la medición: [X] inventadas aparte de [ ] inventadas; estado erróneo por sentido; cada casilla
+    leída con su resultado y cada línea con su secuencia (una casilla contada dos veces se ve); el producto da la
+    regla que decidió cada casilla dibujada, con su caja en la página; y la relectura intentada que no ganó se dice."""
+    from s9k_integracion.ocr import casillas_contadas
+
+    verdad = [{"etiqueta": "Sí", "marcada": True, "x": 0.1, "y": 0.5}, {"etiqueta": "No", "marcada": False, "x": 0.3,
+                                                                       "y": 0.5}]
+    linea = {"x": 0.05, "y": 0.49, "w": 0.5, "h": 0.02}
+    otra = {"x": 0.05, "y": 0.8, "w": 0.5, "h": 0.02}
+    ext = ([{"tipo": "casilla", "marcada": m, "etiqueta": e, "caja": linea}
+            for e, m in (("Sí", True), ("Sí", True), ("No", True), ("No", False))]
+           + [{"tipo": "casilla", "marcada": True, "etiqueta": "Otra", "caja": otra}])
+    r = fs.puntuar_casillas(verdad, ext)
+    k = r["cuenta"]
+    assert (k["acierto"], k["estado_erroneo"], k["vacia_leida_marcada"], k["marcada_leida_vacia"]) == (1, 1, 1, 0)
+    assert (k["invencion"], k["invencion_marcada"], k["invencion_vacia"]) == (3, 2, 1)
+    assert [x["estados"] for x in r["lineas"]] == ["[X] [X] [X] [ ]", "[X]"]
+    assert [x["resultado"] for x in r["detalle"]].count("invencion") == 3
+    assert fs._estado_erroneo(k) == "1 (0 / 1)" and fs._invencion(k) == "2 / 1"
+    # La regla que decidió cada casilla dibujada, con su caja proyectada sobre la página.
+    cs = casillas_dibujadas(_formulario(), DPI)
+    cc = conciliar_casillas(_tsv([(1, 432, 205, 200, 32, 90, "Casado")]), cs)
+    det = casillas_contadas(cc, Caja(0.5, 0.0, 0.5, 1.0))["casillas_detalle"]
+    assert [d["regla"] for d in det] == ["sin_tinta", "palabra_toca"] and [d["marcada"] for d in det] == [False, None]
+    assert abs(det[0]["caja"][0] - (0.5 + cs[0].caja.x * 0.5)) < 1e-3
+    # Relectura intentada que se quedó con la original: se dice, no sale «no relee».
+    caso = fs.casos(7)[0]
+
+    class Leido:
+        texto = ""
+        informe_paginas = {1: {"calidad_ocr": {"decision": "releer_mayor_resolucion"},
+                               "relectura": {"dpi_relectura": 400, "zonas": [{"elegida": "original"}]}}}
+    pag = fs.puntuar_documento(caso, Leido())["pagina"]
+    assert pag["relectura_intentada"] and pag["zonas_elegidas"] == ["original"]
+    assert fs._relectura(pag) == "intentada, original"
+    assert fs._relectura({"calidad_ocr": "releer_mayor_resolucion"}) == "pedida, sin hacer"

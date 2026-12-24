@@ -1,0 +1,437 @@
+{
+ "T1_alias_sin_verificar_antes_de_agrupar": [
+  "engine/s9k_engine/engine.py",
+  "        self.verificar_alias()\n",
+  "        pass\n"
+ ],
+ "T1_agrupa_con_alias_rechazados": [
+  "engine/s9k_engine/engine.py",
+  "        self.verificar_alias()\n        if self.alias_excluidos:\n            self.excluir_alias()\n",
+  "        self.verificar_alias()\n"
+ ],
+ "T1_entidad_solo_una_aparicion": [
+  "engine/s9k_engine/engine.py",
+  "            if len(todas) > 1:\n                for i in todas:",
+  "            if False:\n                for i in todas:"
+ ],
+ "T2_transitividad_sin_conflicto": [
+  "engine/s9k_engine/engine.py",
+  "            if not (ra == rb and a != b and ra not in conflicto):",
+  "            if not (ra == rb and a != b):"
+ ],
+ "T2_rota_se_reproduce_al_relanzar": [
+  "engine/s9k_engine/verification.py",
+  "    if callable(f) and not reutilizada:\n        f(req)",
+  "    pass"
+ ],
+ "T2_rota_sin_reintento": [
+  "engine/s9k_engine/verification.py",
+  "            _descartar(verificador, req, reutilizada)\n            ausentes |= {e.id_local for e in lote}\n            continue\n        r.modelo",
+  "            _descartar(verificador, req, reutilizada)\n            r.no_ejecutados.update(e.id_local for e in lote)\n            continue\n        r.modelo"
+ ],
+ "T3_agotado_por_texto": [
+  "engine/medicion/comparar_variantes.py",
+  "sin_presupuesto = any(i[\"code\"] in (\"presupuesto_agotado\", \"plazo_agotado\") for i in lote[\"issues\"])",
+  "sin_presupuesto = any(\"presupuesto\" in i[\"message_es\"] for i in lote[\"issues\"])"
+ ],
+ "TOK_extraccion_agotada_es_fallo": [
+  "engine/s9k_engine/engine.py",
+  "        if not pe.ok and pe.codigo == \"presupuesto_agotado\":",
+  "        if False:"
+ ],
+ "AMB_sin_nivel_dentro": [
+  "engine/s9k_engine/engine.py",
+  "        elif amb is None and c.nivel_visibilidad in (None, NivelVisibilidad.pendiente_clasificacion):",
+  "        elif False:"
+ ],
+ "CIF_adjetivo_sin_categoria": [
+  "engine/s9k_engine/claims.py",
+  "        if salto and (categoria is None or salto > len(palabras) or categoria(palabras[salto - 1]) != \"ADJ\"\n",
+  "        if salto and (salto > len(palabras)\n"
+ ],
+ "FEC_intervalo_en_cualquier_orden": [
+  "engine/s9k_engine/claims.py",
+  "            and iv[0][0] < iv[0][1] and not any(",
+  "            and not any("
+ ],
+ "FEC_acotacion_sin_aproximada": [
+  "engine/s9k_engine/claims.py",
+  "    return \"aproximada\" if any(w in _ACOTACIONES_DE_FECHA for w in palabras) else \"sustentada\"",
+  "    return \"sustentada\""
+ ],
+ "DEN_denominacion_autoaceptada": [
+  "engine/s9k_engine/engine.py",
+  "                bloqueo = bloqueo or \"predicado_de_denominacion\"",
+  "                pass"
+ ],
+ "T2_deducidos_sin_diagnostico": [
+  "engine/s9k_engine/engine.py",
+  "                registro.append({\"par\": clave, \"desde\": [[nombre(x), nombre(y)] for x, y in zip(n, n[1:])]})",
+  "                pass"
+ ],
+ "M6_sin_reintento": [
+  "engine/s9k_engine/langextract_adapter.py",
+  "        if a[\"estado\"] in (\"cortada\", \"sin_filas\") and self.cabe_reintento is not None and self.cabe_reintento(dur):",
+  "        if False:"
+ ],
+ "M6_cortada_pasa_por_integra": [
+  "engine/s9k_engine/langextract_adapter.py",
+  "        elif cortada:\n            estado = \"cortada\"",
+  "        elif False:\n            estado = \"cortada\""
+ ],
+ "M6_rotas_sin_incidencia": [
+  "engine/s9k_engine/engine.py",
+  "            self.incidencia(\"filas_perdidas\", Severidad.aviso, ch, f\"{pe.perdidas} fila(s) rota(s)\")",
+  "            pass"
+ ],
+ "M6_cortada_sin_mas_salida": [
+  "engine/s9k_engine/langextract_adapter.py",
+  "            nuevo = min(2 * req.max_tokens, margen) if a[\"estado\"] == \"cortada\" else req.max_tokens",
+  "            nuevo = req.max_tokens"
+ ],
+ "M6_bloque_cerrado_cuenta_como_cortado": [
+  "engine/s9k_engine/langextract_adapter.py",
+  "    cerrada = entera or bool(_FINAL_CERRADO.search(texto)) or _BLOQUE.search(texto) is not None",
+  "    cerrada = entera or bool(_FINAL_CERRADO.search(texto))"
+ ],
+ "M6_cortados_cuentan_como_par_completo": [
+  "engine/medicion/comparar_variantes.py",
+  " and not r.get(\"agotado\") and not r.get(\"cortados\")",
+  " and not r.get(\"agotado\")"
+ ],
+ "V1_reintento_reserva_un_fragmento": [
+  "engine/s9k_engine/engine.py",
+  "        reserva = (self.extraidos + 1 - self.verificados_ya) * self.reserva_s\n",
+  "        reserva = self.reserva_s\n"
+ ],
+ "V1_estimacion_con_reintento": [
+  "engine/s9k_engine/engine.py",
+  "            mayor_extraccion = max(mayor_extraccion, self.reloj() - t_e - (self.reg.reintentos_s - r_e))",
+  "            mayor_extraccion = max(mayor_extraccion, self.reloj() - t_e)"
+ ],
+ "V2_pendientes_cuentan_como_completo": [
+  "engine/medicion/comparar_variantes.py",
+  "            and not r.get(\"pendientes\") and not r.get(\"fallidos\"))",
+  "            )"
+ ],
+ "V3_cortada_no_se_reproduce": [
+  "engine/s9k_engine/langextract_adapter.py",
+  "        if estado in (\"sin_filas\", \"cortada\"):\n            self.por_confirmar",
+  "        if estado in (\"sin_filas\", \"cortada\"):\n            self.invalidar(req, reutilizada)\n            self.por_confirmar"
+ ],
+ "V4_sin_mirar_lo_anterior": [
+  "engine/s9k_engine/claims.py",
+  "    if cita is not None and _previo_dudoso(cita, original, unidad, lema, categoria):",
+  "    if False:"
+ ],
+ "V4_adjetivo_cuantitativo_se_salta": [
+  "engine/s9k_engine/claims.py",
+  "\n                      or palabras[salto - 1] in _ADJ_CUANTITATIVOS):",
+  "):"
+ ],
+ "TOK_sin_reserva_en_tokens": [
+  "engine/s9k_engine/engine.py",
+  "        if self.tokens_restantes is None:\n            return True",
+  "        if True:\n            return True"
+ ],
+ "DEN_llamado_por_es_denominacion": [
+  "engine/s9k_engine/engine.py",
+  "                if sig not in (\"por\", \"a\"):",
+  "                if True:"
+ ],
+ "CIF5_exceso_sin_mirar_detras": [
+  "engine/s9k_engine/claims.py",
+  "    if _es_numero(d1) or d1 in _FRACCIONES:\n        return True\n    return d1 in _UNIONES",
+  "    return False\n    return d1 in _UNIONES"
+ ],
+ "CIF5_union_sola_basta": [
+  "engine/s9k_engine/claims.py",
+  "    w = w[:-1]\n    if w and w[-1] in _ARTICULOS:\n        w = w[:-1]\n    return bool(w) and _es_numero(w[-1])",
+  "    return True"
+ ],
+ "CIF5_repetido_sin_misma_unidad": [
+  "engine/s9k_engine/claims.py",
+  "    return len(pos) > 1 and (len(firmas) > 1 or firmas == {False})",
+  "    return len(pos) > 1"
+ ],
+ "CIF5_hora_como_cantidad": [
+  "engine/s9k_engine/claims.py",
+  "        if w1 in _APROXIMACIONES or (w1 in (\"la\", \"las\") and w2 in _ANTES_DE_HORA):",
+  "        if w1 in _APROXIMACIONES:"
+ ],
+ "CIF5_aproximacion_como_exacta": [
+  "engine/s9k_engine/claims.py",
+  "_APROXIMACIONES = frozenset({\"casi\", \"prácticamente\", \"como\"})",
+  "_APROXIMACIONES = frozenset()"
+ ],
+ "RES_sin_sonda": [
+  "engine/s9k_engine/engine.py",
+  "                if not self.sondeado and len(self.orden) > 1 and self.verificador() is not None:",
+  "                if False:"
+ ],
+ "RES_sonda_con_memo_propia": [
+  "engine/s9k_engine/engine.py",
+  "        sonda.issues_de_verificacion = set()\n",
+  "        sonda.issues_de_verificacion = set()\n        sonda.memo, sonda.memo_par = dict(self.memo), dict(self.memo_par)\n"
+ ],
+ "RES_fallo_en_la_sonda_sigue_adelante": [
+  "engine/s9k_engine/engine.py",
+  "            self.incidencia(\"verificacion_no_ejecutada\", Severidad.error, ch, retryable=True)\n            self.pendientes.append(ch.chunk_id)\n            return False\n",
+  "            return True\n"
+ ],
+ "RES_sin_medida_sigue_la_fija": [
+  "engine/s9k_engine/engine.py",
+  "        self.reserva_s = max(c.reserva_verificacion_minima_s, c.margen_reserva_medida * self.medida_s)\n",
+  "        self.reserva_s = c.reserva_verificacion_s\n"
+ ],
+ "RES_sin_margen": [
+  "engine/s9k_engine/engine.py",
+  "c.margen_reserva_medida * self.medida_s)",
+  "self.medida_s)"
+ ],
+ "RES_reserva_tambien_para_lo_ya_verificado": [
+  "engine/s9k_engine/engine.py",
+  "        self.verificados_ya += 1\n",
+  ""
+ ],
+ "CIF6_articulo_no_se_salta": [
+  "engine/s9k_engine/claims.py",
+  "    if w and w[-1] in _ARTICULOS:\n        w = w[:-1]\n    if not w:",
+  "    if not w:"
+ ],
+ "CIF6_o_con_tilde_no_une": [
+  "engine/s9k_engine/claims.py",
+  "_UNIONES = frozenset({\"o\", \"ó\",",
+  "_UNIONES = frozenset({\"o\","
+ ],
+ "RES_sonda_sin_peticiones_vale": [
+  "engine/s9k_engine/engine.py",
+  "        valida = ch.chunk_id not in sonda.no_verificados and reales > 0 and reutilizadas == 0",
+  "        valida = ch.chunk_id not in sonda.no_verificados"
+ ],
+ "RES_sonda_de_la_cache_vale": [
+  "engine/s9k_engine/engine.py",
+  "and reales > 0 and reutilizadas == 0",
+  "and (reales > 0 or reutilizadas > 0)"
+ ],
+ "RES_suelo_de_30_s": [
+  "engine/s9k_engine/engine.py",
+  "    reserva_verificacion_minima_s: float = 150.0",
+  "    reserva_verificacion_minima_s: float = 30.0"
+ ],
+ "VER_ids_de_la_consolidacion": [
+  "engine/s9k_engine/verification.py",
+  "    return f\"{e.id_local.rstrip('0123456789') or 'e'}{k}\"",
+  "    return e.id_local"
+ ],
+ "RST_consolidar_pierde_el_apoyo_posterior": [
+  "engine/s9k_engine/engine.py",
+  "evs = sorted(set(prev.evidence_ids) | set(c.evidence_ids))",
+  "evs = sorted(set(prev.evidence_ids))"
+ ],
+ "RST_entidad_solo_con_el_apoyo_del_ancla": [
+  "engine/s9k_engine/engine.py",
+  "                if k not in fuentes:\n                    fuentes.add(k)\n                    evs.append(self.evidencia(cm, fa, fb))",
+  "                if k not in fuentes:\n                    fuentes.add(k)\n                    pass"
+ ],
+ "P2_6j_ambigua_sin_bloqueo": [
+  "engine/s9k_engine/engine.py",
+  "b.bloqueo = b.bloqueo or \"objeto_correferencia_ambigua\"",
+  "pass"
+ ],
+ "P2_R472_omitido_sin_bloqueo": [
+  "engine/s9k_engine/claims.py",
+  "b.bloqueo = \"extremo_omitido_sin_estructura\"",
+  "pass"
+ ],
+ "P2_R374_aposicion_es_entidad": [
+  "engine/s9k_engine/engine.py",
+  "and _aposicion_de_nombre_propio(pal[0], palabras):",
+  "and False:"
+ ],
+ "P2_R375_parcial_sin_contenedor": [
+  "engine/s9k_engine/engine.py",
+  "(m.no_entidad and m.no_entidad not in (\"palabra_funcional\", \"nombre_parcial\"))",
+  "(m.no_entidad and m.no_entidad != \"palabra_funcional\")"
+ ],
+ "P2_CRON_sin_marca_vale": [
+  "engine/s9k_engine/claims.py",
+  "marca = bool((abre and ini) or (cierra and fin))",
+  "marca = True"
+ ],
+ "PAS_extraccion_envuelve_la_caida": [
+  "engine/s9k_engine/langextract_adapter.py",
+  "            if es_pasajera(e):\n                raise                              # proveedor no disponible: sin envolver (lo espera el worker)\n            self.registro.fallos",
+  "            self.registro.fallos"
+ ],
+ "PAS_verificacion_envuelve_la_caida": [
+  "engine/s9k_engine/verification.py",
+  "            if es_pasajera(e):\n                raise                              # proveedor no disponible: sin envolver (lo espera el worker)\n            r.uso.failures",
+  "            r.uso.failures"
+ ],
+ "AUD1_publicadas_fuera_de_la_particion": [
+  "engine/s9k_engine/identity.py",
+  "            if r.publicada and not r.ambigua:\n                u.union(g, PUB + r.publicada)\n            elif",
+  "            if False:\n                u.union(g, PUB + r.publicada)\n            elif"
+ ],
+ "AUD2_todo_o_nada": [
+  "engine/s9k_engine/identity.py",
+  "            viejos = {r for r in rs if bloques[r] & vistos}",
+  "            continue\n            viejos = {r for r in rs if bloques[r] & vistos}"
+ ],
+ "AUD3_pregunta_con_grupos_de_otra_audiencia": [
+  "engine/s9k_engine/engine.py",
+  "                    vis = sorted((g.clave for g in gs if g.clave in V), key=orden_anc.__getitem__)",
+  "                    vis = sorted((g.clave for g in gs), key=orden_anc.__getitem__)"
+ ],
+ "AUD4_sin_audiencia_comun": [
+  "engine/s9k_engine/identity.py",
+  "        if not com:\n            return False",
+  "        if False:\n            return False"
+ ],
+ "AUD5_misma_conjunta_solo_con_sus_dos_citas": [
+  "engine/s9k_engine/engine.py",
+  "            return [self.frases_pieza(por_clave[z], 1)[0] for z in t], {aud[z] for z in t}",
+  "            return [self.frases_pieza(por_clave[z], 1)[0] for z in (x, y)], {aud[z] for z in (x, y)}"
+ ],
+ "AUD6_pendiente_de_la_vista_mayor": [
+  "engine/s9k_engine/identity.py",
+  "        return decisiones[propia[x]][x]\n\n    def estado(x)",
+  "        return decisiones[orden[-1]].get(x, decisiones[propia[x]][x])\n\n    def estado(x)"
+ ],
+ "AUD7_ancla_de_cualquier_audiencia": [
+  "engine/s9k_engine/engine.py",
+  "            de_todos = [x for x in miembros if comunes is None or x.clave in comunes] or miembros",
+  "            de_todos = miembros"
+ ],
+ "AUD8_grupo_sin_partir": [
+  "engine/s9k_engine/identity.py",
+  "        if len(auds_g) <= 1:\n            piezas.append(g)",
+  "        if True:\n            piezas.append(g)"
+ ],
+ "AUDR1_estado_de_otra_audiencia": [
+  "engine/s9k_engine/identity.py",
+  "        if len({estado(x) for x in M if not x.startswith(PUB)}) > 1:\n            return False\n",
+  "        pass\n"
+ ],
+ "AUDR4_equivalencia_siempre_aceptada": [
+  "engine/s9k_engine/identity.py",
+  "aceptada=publicable(V, e.a) and publicable(V, e.b))",
+  "aceptada=True)"
+ ],
+ "AUDC_pregunta_tambien_lo_heredado": [
+  "engine/s9k_engine/engine.py",
+  "                        if not nuevos:\n                            continue                               # todo heredado\n",
+  ""
+ ],
+ "RND_pares_de_grupos_todos_contra_todos": [
+  "engine/s9k_engine/engine.py",
+  "        return [(i, j) for i, j in sorted(pares) if any(vg[(x, y)] for x in nombres[i] for y in nombres[j])]",
+  "        return [(i, j) for i in range(len(nombres)) for j in range(i + 1, len(nombres))\n                if any(variante_grafica(x, y) for x in nombres[i] for y in nombres[j])]"
+ ],
+ "LNK1_enlace_de_otro_lector_visible_para_todos": [
+  "engine/s9k_engine/engine.py",
+  "            return None if zs is None else {z for z in zs if z in V}",
+  "            return None"
+ ],
+ "LNK2_equivalencia_sin_el_nivel_del_enlace": [
+  "engine/s9k_engine/engine.py",
+  "restringe=frozenset(aud[z].nivel for z in zs)",
+  "restringe=frozenset()"
+ ],
+ "LNK3_sin_consulta_de_otros_lectores": [
+  "engine/s9k_engine/engine.py",
+  "        if busqueda_ok and self.ctx.ambito is not None:\n            for g in nominales:",
+  "        if False:\n            for g in nominales:"
+ ],
+ "UNO_un_solo_lector_por_el_camino_de_varios": [
+  "engine/s9k_engine/engine.py",
+  "        if len(set(aud_atomos.values())) > 1 and not self.decide_uno_solo(aud_atomos, amb_pub):",
+  "        if len(set(aud_atomos.values())) > 1:"
+ ],
+ "DED_pregunta_lo_deducido_de_lo_heredado": [
+  "engine/s9k_engine/engine.py",
+  "                    return not any(x in M and y in M for M in mad[V]) and not deducido(x, y)",
+  "                    return not any(x in M and y in M for M in mad[V])"
+ ],
+ "LNK4_enlace_de_diario_sin_documento": [
+  "engine/s9k_engine/engine.py",
+  "                docs = sorted({e.document_id for e in pers.evidences if e.evidence_id not in vis_p})",
+  "                docs = []"
+ ],
+ "UNO2_lector_unico_con_varias_publicadas": [
+  "engine/s9k_engine/engine.py",
+  "        if sum(x.startswith(PUB) for x in aud) > 1:\n            return False",
+  "        if False:\n            return False"
+ ],
+ "LNK5_enlace_de_diario_con_citas_de_otro_diario": [
+  "engine/s9k_engine/engine.py",
+  "                    evs = [e for e in pers.evidences if e.evidence_id in vis_p or e.document_id == d]",
+  "                    evs = list(pers.evidences)"
+ ],
+ "LNK6_enlace_con_la_version_de_otro_nivel": [
+  "engine/s9k_engine/engine.py",
+  "                enlaces.append((str(n), cache[n][eid]))",
+  "                enlaces.append((str(n), cache[min(ns, key=str)][eid]))"
+ ],
+ "LNK7_enlace_sin_que_coincida_el_nombre": [
+  "engine/s9k_engine/engine.py",
+  "            enlaces = [(z, v) for z, v in enlaces if coincide(v, z)]",
+  "            enlaces = [(z, v) for z, v in enlaces if v.evidences]"
+ ],
+ "PRIV_lo_de_partida_con_otra_privacidad": [
+  "engine/s9k_engine/engine.py",
+  "                    x = next((c for c in buscar(NivelVisibilidad.partida, p2) if c.entity_id == eid), None)",
+  "                    x = next((c for c in lk.get(self.vault, [eid], alcance=AlcanceConsulta.de_ambito(amb, NivelVisibilidad.partida))), None)"
+ ],
+ "VER1_peticion_con_preguntas_de_vistas_distintas": [
+  "engine/s9k_engine/engine.py",
+  "                quien = frozenset(k for k, V in enumerate(vistas) if atomos_de(e.id_local) <= V)",
+  "                quien = frozenset()"
+ ],
+ "CMP_restringida_sin_ver_el_documento": [
+  "engine/tests/test_audiencias.py",
+  "                 and all(chunk_ev.get(x) in visibles for x in o.evidence_ids) and docs_de(o) & ve_docs for o in ops):",
+  "                 and all(chunk_ev.get(x) in visibles for x in o.evidence_ids) for o in ops):"
+ ],
+ "PAR_par_valido_con_una_de_sus_equivalencias": [
+  "engine/tests/test_audiencias.py",
+  "        if all(eq_visible(o, chunk_ev, visibles) for o in ops):",
+  "        if any(eq_visible(o, chunk_ev, visibles) for o in ops):"
+ ],
+ "NOM_enlace_de_diario_con_el_nombre_de_otro_diario": [
+  "engine/s9k_engine/engine.py",
+  "        if normalizar(nombre) not in ofrece and not respalda(nombre):",
+  "        if False:"
+ ],
+ "SEM_enlace_de_diario_solo_semantico_sin_nombre": [
+  "engine/s9k_engine/engine.py",
+  "                return not z.startswith(\"personaje|\") or nombres_compatibles(v, g)",
+  "                return True"
+ ],
+ "VAC_consulta_con_el_nombre_de_una_candidata_vaciada": [
+  "engine/s9k_engine/engine.py",
+  "                    if not pers.evidences:\n",
+  "                    if False:\n"
+ ],
+ "NOM2_nombre_respaldado_por_una_cita_general": [
+  "engine/s9k_engine/engine.py",
+  "        propias = [e for e in evs if e.document_id == d and e.evidence_id not in vis_p]",
+  "        propias = list(evs)"
+ ],
+ "NOM3_nombre_por_subcadena": [
+  "engine/s9k_engine/engine.py",
+  "            return any(patron.search(normalizar(e.quote)) for e in propias)",
+  "            return any(normalizar(t) in normalizar(e.quote) for e in propias)"
+ ],
+ "ALI_alias_respaldado_por_una_cita_general": [
+  "engine/s9k_engine/engine.py",
+  "        alias = [a for a in pers.aliases if normalizar(a.text) in ofrece or set(a.evidence_ids) & ids_p]",
+  "        alias = [a for a in pers.aliases if normalizar(a.text) in ofrece or set(a.evidence_ids) & {e.evidence_id for e in evs}]"
+ ],
+ "VAC2_partida_vaciada_ofrece_su_nombre": [
+  "engine/s9k_engine/engine.py",
+  "        if cp is not None and not cp.evidences:\n            cp = None\n",
+  "        if False:\n            cp = None\n"
+ ]
+}

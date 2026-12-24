@@ -7,7 +7,9 @@ ni sustituye a documentos reales.
         [--dpi-ocr 300] [--solo NOMBRE ...] [--comparar-sin-formularios] [--parte I/N] [--plazo-caso S]
     python integration/herramientas/formularios_sinteticos.py --salida DIR --unir PARTE.json ...
 
-`--parte I/N` mide solo los casos I, I+N, I+2N… (para medir en paralelo); `--unir` junta las partes en un informe.
+`--parte I/N` (cualquier N) mide la parte I de un reparto determinista por coste estimado (fórmula fija: formato,
+degradación, páginas; desempate por nombre); `--unir` junta las partes en un informe y dice qué casos faltan.
+`--comparar-sin-formularios` lee además cada caso sin formularios y sin relectura sobre la misma imagen.
 Cada caso tiene plazo (`--plazo-caso`, 600 s por defecto) y el informe se reescribe tras cada caso: si la medición se
 corta, lo medido queda. Sale con código 1 si algún caso falló o si la parte no se completó.
 
@@ -25,7 +27,7 @@ descartarlo ni darlo por bueno), tabla con una celda en dos renglones (rejilla d
 celdas) y el formulario como imagen suelta PNG y JPEG (dibujada con `pdftoppm -png/-jpeg`, leída con
 `leer_imagen`). Las tablas pueden llevar una celda vacía, que debe seguir vacía.
 
-Conjuntos (1.5.0): AJUSTE es la plantilla A (la de siempre, con sus variantes). COMPROBACIÓN es independiente: otra
+Conjuntos (1.6.0): AJUSTE es la plantilla A (la de siempre, con sus variantes). COMPROBACIÓN es independiente: otra
 plantilla (B: otros títulos, etiquetas, dos campos por fila con el valor en su recuadro, casillas DESPUÉS de la
 opción, tabla de cuatro columnas) y casos negativos que no tienen ni casillas ni campos: prosa a dos columnas con
 una línea acabada en «:» junto a la otra columna, dígitos en recuadros, viñetas «■» e iconos. Los umbrales solo
@@ -56,7 +58,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(RAIZ / "integration"), str(RAIZ / "contracts")]
 
 ANCHO_PT, ALTO_PT = 612.0, 792.0
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 AVISO = "Medición sintética (formularios inventados y degradados por código): no es calidad de H1."
 
 # ------------------------------------------------------------------ contenido inventado (genérico)
@@ -157,6 +159,9 @@ def pdf_de_paginas(paginas: list[dict]) -> bytes:
 
 # ------------------------------------------------------------------ formularios
 DISPOSICIONES = ("pegado", "separado", "doble_columna")
+#: Disposiciones de AJUSTE fuera de la rejilla disposición × degradación (casos sueltos, con su contraste en la
+#: comprobación: `dos_pares` frente a los pares en la misma fila de la plantilla B).
+DISPOSICIONES_SUELTAS = ("dos_pares",)
 CASILLA_PT = 10.0
 
 
@@ -594,6 +599,34 @@ def _degradacion(nombre: str) -> Degradacion:
     return next(d for d in DEGRADACIONES if d.nombre == nombre)
 
 
+def dibujar_dos_pares(rng: random.Random, y0: float = 60.0) -> tuple[Lienzo, dict]:
+    """AJUSTE: dos pares «Etiqueta: valor» por renglón en una tabla con rayas verticales (el OCR suele leerlas como
+    «|»), valor justo tras la etiqueta y sin recuadro. Algunas celdas con hora o ruta (dos puntos que no abren
+    campo)."""
+    lz = Lienzo()
+    verdad: dict = {"campos": [], "casillas": [], "tabla": []}
+    lz.texto(60, y0, "REGISTRO DE SOCIOS", 13)
+    pares = [("Localidad", rng.choice(["Robledo", "Valdeolmos", "Peñalba", "Torrecilla"])),
+             ("Provincia", rng.choice(["Soria", "Teruel", "Ávila", "Cuenca"])),
+             ("Ocupación", rng.choice(["carpintera", "maestro", "enfermera", "pastor"])),
+             ("Teléfono", " ".join(str(rng.randint(100, 999)) for _ in range(3))),
+             ("Hora de alta", f"{rng.randint(8, 19):02d}:{rng.choice(['00', '15', '30', '45'])}"),
+             ("Carpeta", f"C:/socios/{rng.randint(10, 99)}"),
+             ("Matrícula", f"{rng.randint(1000, 9999)}-{rng.choice('BCDFGH')}"),
+             ("Cuota", f"{rng.randint(10, 60)} euros")]
+    y = y0 + 40
+    lz.linea(55, y - 16, 545, y - 16, 0.8)
+    for k in range(0, len(pares), 2):
+        for (etq, val), x in zip(pares[k:k + 2], (60.0, 310.0)):
+            lz.texto(x, y, f"{etq}: {val}", 10)
+            verdad["campos"].append({"etiqueta": etq, "valor": val, "y": (y - 8) / ALTO_PT})
+        for xv in (55.0, 300.0, 545.0):                 # rayas verticales de la tabla
+            lz.linea(xv, y - 16, xv, y + 8, 0.8)
+        lz.linea(55, y + 8, 545, y + 8, 0.8)
+        y += 24
+    return lz, verdad
+
+
 def casos(semilla: int = 7) -> list[Caso]:
     """Todos los casos, deterministas. AJUSTE: plantilla A. COMPROBACIÓN: plantilla B y negativos, con semillas y
     contenido propios (independiente de lo que se ajusta)."""
@@ -616,6 +649,11 @@ def casos(semilla: int = 7) -> list[Caso]:
         rng = random.Random(semilla * 1000 + 950 + j)
         lz, verdad = dibujar_formulario("separado", rng, celda_partida=True)
         out.append(Caso(f"tabla_dudosa-{nombre}", "separado", _degradacion(nombre), False,
+                        pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="ajuste"))
+    # Dos pares por renglón con raya vertical entre ellos (cada etiqueta abre su campo).
+    for j, nombre in enumerate(("limpio", "ruido")):
+        lz, verdad = dibujar_dos_pares(random.Random(semilla * 1000 + 960 + j))
+        out.append(Caso(f"dos_pares-{nombre}", DISPOSICIONES_SUELTAS[0], _degradacion(nombre), False,
                         pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="ajuste"))
     # Imagen suelta (PNG y JPEG): casillas buscadas sin bibliotecas nuevas.
     for j, (formato, nombre) in enumerate((("png", "limpio"), ("png", "giro"), ("jpg", "ruido"), ("jpg", "limpio"))):
@@ -650,14 +688,38 @@ def casos(semilla: int = 7) -> list[Caso]:
     return out
 
 
+def coste_estimado(caso) -> float:
+    """Coste relativo fijo de medir un caso (sin fichero de costes): un PDF se lee dos veces (sin y con relectura, la
+    primera recuperada de disco) y relee si la degradación lo hace probable; una imagen suelta, una vez. Por página
+    (hoy todas de una) y por píxeles dibujados."""
+    deg = getattr(caso, "degradacion", None)
+    if deg is None:
+        return 1.0
+    if getattr(caso, "formato", "pdf") == "pdf":
+        base = 2.0 + (2.0 if deg.dudosa or deg.ilegible or deg.dpi < 300 or deg.ruido or deg.desenfoque else 0.0)
+    else:
+        base = 1.0
+    if getattr(caso, "mixto", False):
+        base += 0.5
+    return base * getattr(caso, "paginas", 1) * max(0.25, (deg.dpi / 300) ** 2)
+
+
 def reparto(todos: list, parte: tuple[int, int] | None) -> list:
-    """`parte` = (i, n), 1 ≤ i ≤ n: los casos i, i+n, i+2n… (en paralelo, cada parte mide los suyos)."""
+    """`parte` = (i, n), 1 ≤ i ≤ n, cualquier n: reparto determinista por coste estimado. De más caro a más barato
+    (desempate por nombre), cada caso va a la parte con menos carga acumulada (desempate por número de parte). Cada
+    parte mide los suyos en el orden de la lista."""
     if parte is None:
         return list(todos)
     i, n = parte
     if not 1 <= i <= n:
         raise ValueError(f"parte {i}/{n} fuera de rango")
-    return [c for k, c in enumerate(todos) if k % n == i - 1]
+    cargas = [0.0] * n
+    destino: dict[int, int] = {}
+    for k in sorted(range(len(todos)), key=lambda k: (-coste_estimado(todos[k]), getattr(todos[k], "nombre", str(k)))):
+        j = min(range(n), key=lambda j: (cargas[j], j))
+        destino[k] = j
+        cargas[j] += coste_estimado(todos[k])
+    return [c for k, c in enumerate(todos) if destino[k] == i - 1]
 
 
 def verdad_en_pagina(caso: Caso) -> dict:
@@ -742,10 +804,13 @@ def puntuar_campos(verdad: list[dict], extraidos: list[dict], umbral_etiqueta: f
                                                                 for e in libres]}
 
 
-def puntuar_casillas(verdad: list[dict], extraidos: list[dict], tolerancia_fila: float = 0.012) -> dict:
-    """Casillas: se agrupan por fila (las de la verdad por su centro; las extraídas por la caja de su línea) y se
-    comparan en orden de izquierda a derecha. Estado igual = acierto; distinto = estado_erroneo; de más en la
-    lectura = invención; de menos = omisión."""
+def puntuar_casillas(verdad: list[dict], extraidos: list[dict], tolerancia_fila: float = 0.012,
+                     umbral_etiqueta: float = 0.85) -> dict:
+    """Casillas: se agrupan por fila (las de la verdad por su centro; las extraídas por la caja de su línea) y cada
+    casilla de la verdad se empareja por POSICIÓN, no por orden en la línea: con la leída cuya caja propia
+    (`caja_casilla`) contiene su centro (con un ancho de holgura) y, si la leída no trae caja, con la de etiqueta
+    parecida (≥ `umbral_etiqueta`). Una casilla de más o de menos no desplaza a las demás. Estado igual = acierto;
+    distinto = estado_erroneo; leída sin pareja = invención; verdad sin pareja = omisión."""
     ext = [e for e in extraidos if e.get("tipo") == "casilla"]
     lineas: dict[tuple, list[dict]] = {}
     for e in ext:
@@ -757,24 +822,74 @@ def puntuar_casillas(verdad: list[dict], extraidos: list[dict], tolerancia_fila:
             filas_v[-1].append(c)
         else:
             filas_v.append([c])
-    cuenta = {"acierto": 0, "estado_erroneo": 0, "omision": 0, "invencion": 0, "n": len(verdad)}
+    cuenta = {"acierto": 0, "estado_erroneo": 0, "omision": 0, "invencion": 0, "n": len(verdad),
+              # La grave es la [X] inventada; y el estado erróneo, separado por sentido.
+              "invencion_marcada": 0, "invencion_vacia": 0, "marcada_leida_vacia": 0, "vacia_leida_marcada": 0}
+    detalle: list[dict] = []
+
+    def apunta(e: dict, resultado: str, verdad_c: dict | None = None) -> None:
+        detalle.append({"etiqueta": e.get("etiqueta"), "marcada": e.get("marcada"), "caja_linea": e.get("caja"),
+                        "resultado": resultado, "verdad": verdad_c and {"etiqueta": verdad_c.get("etiqueta"),
+                                                                       "marcada": verdad_c.get("marcada")}})
+
+    def inventada(e: dict) -> None:
+        cuenta["invencion"] += 1
+        cuenta["invencion_marcada" if e.get("marcada") else "invencion_vacia"] += 1
+        apunta(e, "invencion")
+
+    def en_su_sitio(e: dict, c: dict) -> float | None:   # distancia si la caja de la leída cae sobre la verdad
+        k = e.get("caja_casilla")
+        if not k or "x" not in c:
+            return None
+        cx, cy = k["x"] + k["w"] / 2, k["y"] + k["h"] / 2
+        d = abs(cx - c["x"])
+        return d if d <= k["w"] and abs(cy - c["y"]) <= max(k["h"], tolerancia_fila) else None
     usadas: set = set()
     for fila in filas_v:
         yc = sum(c["y"] for c in fila) / len(fila)
         cand = [k for k in lineas if k not in usadas and k[0] - tolerancia_fila <= yc <= k[0] + k[1] + tolerancia_fila]
         leidas = [e for k in sorted(cand, key=lambda k: k[2]) for e in lineas[k]]
         usadas.update(cand)
+        libres = list(range(len(leidas)))
+        pareja: dict[int, int] = {}                # verdad (índice en la fila) -> leída
         fila = sorted(fila, key=lambda c: c["x"])
+        for i, c in enumerate(fila):               # por la caja de cada casilla leída
+            ds = [(d, j) for j in libres if (d := en_su_sitio(leidas[j], c)) is not None]
+            if ds:
+                pareja[i] = min(ds)[1]
+                libres.remove(pareja[i])
+        for i, c in enumerate(fila):               # sin caja, por su etiqueta (cada una una vez)
+            if i in pareja:
+                continue
+            ps = [(_parecido(leidas[j].get("etiqueta") or "", c.get("etiqueta") or ""), -j) for j in libres
+                  if not leidas[j].get("caja_casilla")]
+            if ps and max(ps)[0] >= umbral_etiqueta:
+                pareja[i] = -max(ps)[1]
+                libres.remove(pareja[i])
         for i, c in enumerate(fila):
-            if i >= len(leidas):
+            if i not in pareja:
                 cuenta["omision"] += 1
-            elif bool(leidas[i]["marcada"]) == c["marcada"]:
+                continue
+            e = leidas[pareja[i]]
+            if bool(e["marcada"]) == c["marcada"]:
                 cuenta["acierto"] += 1
+                apunta(e, "acierto", c)
             else:
                 cuenta["estado_erroneo"] += 1
-        cuenta["invencion"] += max(0, len(leidas) - len(fila))
-    cuenta["invencion"] += sum(len(v) for k, v in lineas.items() if k not in usadas)
-    return {"cuenta": cuenta}
+                cuenta["marcada_leida_vacia" if c["marcada"] else "vacia_leida_marcada"] += 1
+                apunta(e, "estado_erroneo", c)
+        for j in libres:
+            inventada(leidas[j])
+    for k, v in lineas.items():
+        if k not in usadas:
+            for e in v:
+                inventada(e)
+    # Cada línea leída con casillas y su secuencia de estados (una casilla contada dos veces se ve aquí).
+    por_linea = [{"etiqueta": " ".join(x for x in [v[0].get("grupo") and f"{v[0]['grupo']}:",
+                                                   *(e.get("etiqueta") or "?" for e in v)] if x),
+                  "estados": " ".join("[X]" if e.get("marcada") else "[ ]" for e in v),
+                  "caja_linea": v[0].get("caja")} for _, v in sorted(lineas.items(), key=lambda kv: (kv[0][0], kv[0][2]))]
+    return {"cuenta": cuenta, "detalle": detalle, "lineas": por_linea}
 
 
 def puntuar_tabla(filas: list[list[str]], texto: str, por_celdas: bool | None = None) -> dict:
@@ -816,6 +931,12 @@ def puntuar_documento(caso: Caso, doc) -> dict:
                       "sin_texto": 1 in (getattr(doc, "paginas_sin_texto", None) or []),
                       "releida": any(z.get("elegida") == "relectura" for z in rel.get("zonas", [])),
                       "relectura_omitida": rel.get("omitida")}}
+    # Relectura: intentada (y qué se eligió) aunque no ganara, para no confundir «no relee» con «relee y se queda».
+    res["pagina"]["relectura_intentada"] = bool(rel.get("dpi_relectura"))
+    res["pagina"]["zonas_elegidas"] = [z.get("elegida") for z in rel.get("zonas", [])]
+    # Casillas dibujadas vistas por el producto (regla que decidió cada una), para cruzarlas con lo puntuado.
+    if fila.get("casillas_detalle"):
+        res["casillas"]["dibujadas"] = fila["casillas_detalle"]
     res["pagina"]["senalada"] = calidad == "revision_humana" or res["pagina"]["sin_texto"] or dudosa
     # Tablas detectadas por el orden de lectura: cuántas van por celdas y cuántas quedan dudosas (por filas).
     paginas = (doc.informe_paginas or {}).values()
@@ -847,6 +968,12 @@ def ganancia(sin: dict, con: dict) -> dict:
             "filas_en_orden": con["tabla"]["filas_en_orden"] - sin["tabla"]["filas_en_orden"]}
 
 
+def empeora(g: dict) -> bool:
+    """La relectura de revisión empeoró la página: perdió aciertos, filas o texto obligatorio, o inventó campos."""
+    return (g.get("campos_acierto", 0) < 0 or g.get("casillas_acierto", 0) < 0 or g.get("filas_en_orden", 0) < 0
+            or g.get("campos_invencion", 0) > 0 or g.get("obligatorios_perdidos", 0) > 0)
+
+
 def resumen(resultados: list[dict]) -> dict:
     """Totales por tipo de campo y por degradación (con relectura, que es la lectura del producto)."""
     tot: dict = {}
@@ -854,7 +981,9 @@ def resumen(resultados: list[dict]) -> dict:
         for clave in ("todas", f"conjunto:{r.get('conjunto', 'ajuste')}", r["degradacion"]):
             t = tot.setdefault(clave, {"paginas": 0, "errores": 0, "campos": {}, "casillas": {}, "tabla": {},
                                        "ganancia_relectura": {}, "paginas_senaladas": 0, "paginas_releidas": 0,
-                                       "paginas_texto_dudoso": 0, "negativo": {}, "rejillas": {}})
+                                       "paginas_texto_dudoso": 0, "negativo": {}, "rejillas": {},
+                                       "revision": {"paginas": 0, "releidas": 0, "empeoran": 0, "ganancia": {},
+                                                    "segundos": 0.0, "segundos_normal": 0.0}})
             if "error" in r:              # un caso con error cuenta como error, no desaparece de los totales
                 t["errores"] += 1
                 continue
@@ -874,7 +1003,34 @@ def resumen(resultados: list[dict]) -> dict:
                 t["negativo"][k] = t["negativo"].get(k, 0) + n
             for k, n in (con.get("rejillas") or {}).items():
                 t["rejillas"][k] = t["rejillas"].get(k, 0) + n
+            if "ganancia_revision" in r:
+                rv, g = t["revision"], r["ganancia_revision"]
+                rv["paginas"] += 1
+                rv["releidas"] += r["con_relectura_revision"]["pagina"].get("releida", False)
+                rv["empeoran"] += empeora(g)
+                for k, n in g.items():
+                    rv["ganancia"][k] = round(rv["ganancia"].get(k, 0) + n, 4)
+                rv["segundos"] = round(rv["segundos"] + r["segundos"].get("con_relectura_revision", 0), 2)
+                rv["segundos_normal"] = round(rv["segundos_normal"] + r["segundos"].get("con_relectura", 0), 2)
     return tot
+
+
+def _estado_erroneo(k: dict) -> str:
+    return f"{k.get('estado_erroneo', 0)} ({k.get('marcada_leida_vacia', 0)} / {k.get('vacia_leida_marcada', 0)})"
+
+
+def _invencion(k: dict) -> str:
+    return f"{k.get('invencion_marcada', 0)} / {k.get('invencion_vacia', 0)}"
+
+
+def _relectura(p: dict) -> str:
+    if p.get("releida"):
+        return "releída"
+    if p.get("relectura_intentada"):
+        return "intentada, original"
+    if p.get("relectura_omitida"):
+        return f"omitida: {p['relectura_omitida']}"
+    return "pedida, sin hacer" if p.get("calidad_ocr") == "releer_mayor_resolucion" else "no"
 
 
 def _rejillas(r: dict | None) -> str:
@@ -890,10 +1046,20 @@ def markdown(informe: dict) -> str:
          f"Semilla {informe['semilla']}, Tesseract {informe.get('tesseract')}, idiomas {informe['idiomas']}, "
          f"{informe['dpi_ocr']} ppp de primera lectura. Parte {informe.get('parte') or 'única'}: "
          f"{len(informe['casos'])} de {informe.get('casos_previstos', len(informe['casos']))} casos medidos, "
-         f"**{errores} con error**{'' if informe.get('completo', True) else ', MEDICIÓN INCOMPLETA'}.", "",
-         "## Por página (con relectura; Δ = ganancia de la relectura)", "",
-         "| Caso (conjunto) | Campos ✓ | ≈ | Valor ✗ | Sin valor | Omisión | Invención | Casillas ✓ | Estado ✗ | Omisión | "
-         "Invención | Filas tabla | Señalada | Releída | Δ campos | Δ casillas |",
+         f"**{errores} con error**{'' if informe.get('completo', True) else ', MEDICIÓN INCOMPLETA'}.", ""]
+    if informe.get("parada"):
+        L += [f"**MEDICIÓN PARADA:** {informe['parada']}", ""]
+    if not any("error" not in r for r in informe["casos"]):
+        # Sin un solo caso medido no hay resultado: ni tablas de ceros ni totales que parezcan cifras.
+        errores_vistos = sorted({r["error"] for r in informe["casos"] if "error" in r})
+        L += ["## SIN RESULTADOS: 0 casos medidos", "",
+              "Este informe no contiene ninguna cifra de calidad." +
+              (" Errores: " + "; ".join(f"`{x}`" for x in errores_vistos[:5]) if errores_vistos else ""), ""]
+        return "\n".join(L) + "\n"
+    L += ["## Por página (con relectura; Δ = ganancia de la relectura)", "",
+         "| Caso (conjunto) | Campos ✓ | ≈ | Valor ✗ | Sin valor | Omisión | Invención | Casillas ✓ | "
+         "Estado ✗ (X→vacía / vacía→X) | Omisión | Invención [X] / [ ] | Filas tabla | Señalada | Relectura | Δ campos | "
+         "Δ casillas |",
          "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|"]
     for r in informe["casos"]:
         if "error" in r:
@@ -902,9 +1068,9 @@ def markdown(informe: dict) -> str:
         c, k, t, p, g = (r["con_relectura"]["campos"]["cuenta"], r["con_relectura"]["casillas"]["cuenta"],
                          r["con_relectura"]["tabla"], r["con_relectura"]["pagina"], r["ganancia_relectura"])
         L.append(f"| {r['caso']} ({r.get('conjunto')}) | {c['acierto']}/{c['n']} | {c['aproximado']} | {c['valor_erroneo']} | {c['sin_valor']} | "
-                 f"{c['omision']} | {c['invencion']} | {k['acierto']}/{k['n']} | {k['estado_erroneo']} | {k['omision']} | "
-                 f"{k['invencion']} | {t['filas_en_orden']}/{t['filas']} | {'sí' if p['senalada'] else 'no'} | "
-                 f"{'sí' if p['releida'] else 'no'} | {g['campos_acierto']:+d} | {g['casillas_acierto']:+d} |")
+                 f"{c['omision']} | {c['invencion']} | {k['acierto']}/{k['n']} | {_estado_erroneo(k)} | {k['omision']} | "
+                 f"{_invencion(k)} | {t['filas_en_orden']}/{t['filas']} | {'sí' if p['senalada'] else 'no'} | "
+                 f"{_relectura(p)} | {g['campos_acierto']:+d} | {g['casillas_acierto']:+d} |")
     L += ["", "## Señales y tablas por página", "",
           "| Caso | Esperada | Texto dudoso | Tramos dudosos | Avisos | Casillas no buscadas | Filas por celdas | "
           "Separador en rejilla dudosa | Tablas: por celdas / dudosas |", "|---|---|---|---:|---|---|---:|---:|---:|"]
@@ -921,7 +1087,7 @@ def markdown(informe: dict) -> str:
     L += ["", "## Totales por conjunto y por degradación (con relectura)", "",
           "Los umbrales se miran SOLO con `conjunto:ajuste`; `conjunto:comprobacion` dice si generalizan.", "",
           "| Grupo | Páginas | Errores | Campos ✓ | ≈ | Valor ✗ | Sin valor | Omisión | Invención | Casillas ✓ | "
-          "Estado ✗ | Omisión | Invención | Filas tabla | Señaladas | Texto dudoso | Releídas | Δ campos | Δ casillas | "
+          "Estado ✗ (X→vacía / vacía→X) | Omisión | Invención [X] / [ ] | Filas tabla | Señaladas | Texto dudoso | Releídas | Δ campos | Δ casillas | "
           "Tablas: por celdas / dudosas |",
           "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for nombre, t in informe["totales"].items():
@@ -929,10 +1095,24 @@ def markdown(informe: dict) -> str:
         L.append(f"| {nombre} | {t['paginas']} | {t.get('errores', 0)} | {c.get('acierto', 0)}/{c.get('n', 0)} | "
                  f"{c.get('aproximado', 0)} | {c.get('valor_erroneo', 0)} | {c.get('sin_valor', 0)} | "
                  f"{c.get('omision', 0)} | {c.get('invencion', 0)} | {k.get('acierto', 0)}/{k.get('n', 0)} | "
-                 f"{k.get('estado_erroneo', 0)} | {k.get('omision', 0)} | {k.get('invencion', 0)} | "
+                 f"{_estado_erroneo(k)} | {k.get('omision', 0)} | {_invencion(k)} | "
                  f"{t['tabla'].get('filas_en_orden', 0)}/{t['tabla'].get('filas', 0)} | {t['paginas_senaladas']} | "
                  f"{t['paginas_texto_dudoso']} | {t['paginas_releidas']} | {g.get('campos_acierto', 0):+d} | "
                  f"{g.get('casillas_acierto', 0):+d} | {_rejillas(t.get('rejillas'))} |")
+    L += ["", "## Releer también las páginas de revisión humana (opción apagada en el producto)", "",
+          "Frente a la relectura normal; la página sigue marcada para revisión aunque gane.", "",
+          "| Grupo | Páginas | Releídas | Empeoran | Δ campos | Δ invención campos | Δ casillas | Δ filas | "
+          "Δ confianza media | Texto obligatorio perdido | s/página normal | s/página con revisión |",
+          "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for nombre, t in informe["totales"].items():
+        rv = t.get("revision") or {}
+        if not rv.get("paginas"):
+            continue
+        g, n = rv["ganancia"], rv["paginas"]
+        L.append(f"| {nombre} | {n} | {rv['releidas']} | {rv['empeoran']} | {g.get('campos_acierto', 0):+d} | "
+                 f"{g.get('campos_invencion', 0):+d} | {g.get('casillas_acierto', 0):+d} | {g.get('filas_en_orden', 0):+d} | "
+                 f"{g.get('confianza_media', 0):+.3f} | {g.get('obligatorios_perdidos', 0):+d} | "
+                 f"{rv['segundos_normal'] / n:.2f} | {rv['segundos'] / n:.2f} |")
     negativos = [r for r in informe["casos"] if "error" not in r and r["con_relectura"].get("negativo")]
     if negativos:
         L += ["", "## Casos negativos (comprobación): nada debe inventarse ni borrarse", "",
@@ -982,10 +1162,33 @@ class PlazoDelCaso(BaseException):
     para que ningún `except Exception` del producto la trague y siga trabajando fuera de plazo."""
 
 
+class PlazoDeAdmision(BaseException):
+    """La carga de OCR no se admitió dentro del plazo de la comprobación previa."""
+
+
+class MedicionDetenida(Exception):
+    """Los primeros casos fallaron todos por lo mismo: seguir solo gastaría el tiempo de la medición."""
+
+    def __init__(self, motivo: str, resultados: list[dict]):
+        super().__init__(motivo)
+        self.resultados = resultados
+
+
+def esperando_recursos(frame) -> bool:
+    """¿Está el proceso esperando la admisión del coordinador o la guarda (no haciendo OCR)?"""
+    while frame is not None:
+        if frame.f_code.co_name in ("esperar", "guarda_acotada", "_tomar") and \
+                frame.f_code.co_filename.endswith("recursos.py"):
+            return True
+        frame = frame.f_back
+    return False
+
+
 @contextmanager
-def plazo_caso(segundos: float | None):
+def plazo_caso(segundos: float | None, excepcion: type[BaseException] = PlazoDelCaso):
     """Plazo de un caso con SIGALRM (hilo principal; el OCR con un proceso corre en él). Al vencer salta
-    `PlazoDelCaso` dentro del caso: subprocess.run mata a su hijo al recibir la excepción."""
+    `PlazoDelCaso` dentro del caso: subprocess.run mata a su hijo al recibir la excepción. El mensaje distingue
+    «esperando recursos» (admisión del coordinador o guarda) de un OCR lento."""
     import signal
 
     if not segundos or not hasattr(signal, "SIGALRM"):
@@ -993,7 +1196,9 @@ def plazo_caso(segundos: float | None):
         return
 
     def vencido(signum, frame):
-        raise PlazoDelCaso(f"plazo del caso agotado ({segundos:g} s)")
+        if esperando_recursos(frame):
+            raise excepcion(f"esperando recursos: la carga de OCR no se admitió en {segundos:g} s")
+        raise excepcion(f"plazo del caso agotado ({segundos:g} s)")
     anterior = signal.signal(signal.SIGALRM, vencido)
     signal.setitimer(signal.ITIMER_REAL, segundos)
     try:
@@ -1001,6 +1206,54 @@ def plazo_caso(segundos: float | None):
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, anterior)
+
+
+#: Plazo de la comprobación previa de admisión (la reanudación del coordinador pide unos 120 s de estabilidad).
+ADMISION_PLAZO_S = 180.0
+
+
+def bloqueos_actuales() -> list[str]:
+    """Lo que el coordinador dice que impide ahora una carga de OCR (sin tocar su configuración)."""
+    from s9k_integracion import recursos
+
+    try:
+        c = recursos._coordinador("diagnóstico de la admisión de OCR")
+        with c._estado() as e:
+            x = recursos.Entrada(0, "ocr", recursos.TIPOS["ocr"].reserva_mib, [], c.reloj(), "diagnóstico")
+            motivos = list(c.bloqueos_vigilancia(e, x))
+            if not motivos and not c._cabe(e, x):
+                vivas = ", ".join(f"{r.tipo}#{r.ticket}" for r in e["reservas"])
+                motivos.append(f"no cabe en memoria o en la cola (reservas vivas: {vivas or 'ninguna'})")
+        return motivos
+    except Exception as exc:  # noqa: BLE001 - es un diagnóstico: que diga por qué no pudo
+        return [f"sin diagnóstico del coordinador ({type(exc).__name__}: {exc})"]
+
+
+def admision_previa(plazo_s: float = ADMISION_PLAZO_S) -> str | None:
+    """Antes del primer caso: ¿se admite una carga de OCR en `plazo_s`? None si sí; si no, el motivo (los bloqueos
+    del coordinador), para no gastar el plazo de cada caso esperando recursos que no llegan."""
+    from s9k_integracion import recursos
+    from s9k_integracion.errores import ParadaFinal, RecursosInsuficientes
+
+    try:
+        with plazo_caso(plazo_s, PlazoDeAdmision):
+            with recursos.carga_pesada("ocr", "comprobación previa de la medición de formularios"):
+                pass
+    except PlazoDeAdmision:
+        motivos = bloqueos_actuales()
+        return (f"la carga de OCR no se admite en {plazo_s:g} s; el coordinador dice: "
+                f"{'; '.join(motivos) or 'ningún bloqueo propio (¿guarda externa?)'}")
+    except (ParadaFinal, RecursosInsuficientes) as exc:
+        return f"la carga de OCR no se admite: {exc}"
+    return None
+
+
+#: Si los primeros casos fallan todos por lo mismo, la medición se para.
+PARAR_TRAS_FALLOS_IGUALES = 3
+
+
+def _clase_de_error(texto: str) -> str:
+    return re.sub(r"\d+(\.\d+)?", "#", texto)
 
 
 def crear_motor(idiomas: tuple[str, ...], dpi_ocr: int, formularios: bool):
@@ -1016,8 +1269,22 @@ def version_tesseract() -> str | None:
     return m.version if m else None
 
 
-def medir_caso(caso: Caso, motor, semilla: int) -> dict:
-    """Dibuja, degrada y lee un caso con el producto (sin y con relectura) y lo puntúa."""
+def con_carpeta(motor, carpeta: Path):
+    """El mismo motor con su propia carpeta de reanudación (la del caso y la configuración; nunca compartida)."""
+    import copy
+    from dataclasses import replace
+
+    m = copy.copy(motor)
+    m.config = replace(motor.config, dir_reanudacion=carpeta)
+    return m
+
+
+def medir_caso(caso: Caso, motor, semilla: int, motor_sin=None) -> dict:
+    """Dibuja, degrada y lee un caso con el producto (sin y con relectura) y lo puntúa. La lectura con relectura
+    recupera de disco la primera lectura (carpeta propia del caso y de esta configuración) y solo hace las
+    relecturas; el tiempo publicado de «con relectura» es el real: primera lectura completa más relecturas. Con
+    `motor_sin` (formularios desactivados), la misma imagen ya dibujada se lee también sin relectura y sin
+    formularios: lo que activar formularios cambia del texto normal."""
     from s9k_integracion.documentos import leer_imagen, leer_pdf
     from s9k_integracion.ocr import TopesRelectura
 
@@ -1028,27 +1295,66 @@ def medir_caso(caso: Caso, motor, semilla: int) -> dict:
         pdf = escanear(caso, img)
         t0 = time.monotonic()
         if caso.formato == "pdf":
-            sin = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=motor, relectura=None)
+            m = con_carpeta(motor, Path(d) / "reanudacion-formularios")
+            sin = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=m, relectura=None)
             t1 = time.monotonic()
-            con = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=motor, relectura=TopesRelectura())
+            con = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=m, relectura=TopesRelectura())
+            t2 = time.monotonic()
+            # Opción apagada en el producto: releer también las páginas de revisión humana (para decidir con cifras).
+            rev = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=m, relectura=TopesRelectura(releer_revision=True))
+            t2b = time.monotonic()
+            t_rev = t2b - t2
+            otro = (leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=con_carpeta(motor_sin, None), relectura=None)
+                    if motor_sin is not None else None)
+            t2 = t2b
         else:           # imagen suelta: sin relectura (no la hay para imágenes)
             datos = imagen_suelta(pdf, caso.formato, caso.degradacion.dpi, Path(d))
             sin = con = leer_imagen(datos, nombre=f"{caso.nombre}.{caso.formato}", ocr=motor)
-            t1 = time.monotonic()
-        t2 = time.monotonic()
+            rev, t_rev = None, 0.0
+            t1 = t2 = time.monotonic()
+            otro = (leer_imagen(datos, nombre=f"{caso.nombre}.{caso.formato}", ocr=motor_sin)
+                    if motor_sin is not None else None)
+        t3 = time.monotonic()
     fila["sin_relectura"] = puntuar_documento(caso, sin)
     fila["con_relectura"] = puntuar_documento(caso, con)
     fila["ganancia_relectura"] = ganancia(fila["sin_relectura"], fila["con_relectura"])
-    fila["segundos"] = {"sin_relectura": round(t1 - t0, 2), "con_relectura": round(t2 - t1, 2)}
+    fila["segundos"] = {"sin_relectura": round(t1 - t0, 2), "con_relectura": round(t2 - t0 - t_rev, 2)}
+    if rev is not None:
+        p_rev = puntuar_documento(caso, rev)
+        fila["con_relectura_revision"] = p_rev
+        con_p = fila["con_relectura"]
+        fila["ganancia_revision"] = {
+            **ganancia(con_p, p_rev),
+            "confianza_media": round((p_rev["pagina"]["confianza_media"] or 0) - (con_p["pagina"]["confianza_media"] or 0), 4),
+            "obligatorios_perdidos": ((p_rev.get("negativo") or {}).get("obligatorios_ausentes", 0)
+                                      - (con_p.get("negativo") or {}).get("obligatorios_ausentes", 0))}
+        # Primera lectura completa más sus relecturas (la primera se recupera de disco: su tiempo es el medido).
+        fila["segundos"]["con_relectura_revision"] = round(t1 - t0 + t_rev, 2)
+    if otro is not None:
+        fila["sin_formularios"] = puntuar_documento(caso, otro)
+        fila["segundos"]["sin_formularios"] = round(t3 - t2, 2)
     return fila
+
+
+def comparacion_sin_formularios(resultados: list[dict]) -> dict | None:
+    """Totales de la lectura sin formularios frente a la misma con formularios, ambas sin relectura y sobre la misma
+    imagen, en todo el conjunto (que activar formularios no estropee el texto normal)."""
+    pares = [r for r in resultados if "error" not in r and "sin_formularios" in r]
+    if not pares:
+        return None
+    sin = [{**r, "con_relectura": r["sin_formularios"]} for r in pares]
+    con = [{**r, "con_relectura": r["sin_relectura"]} for r in pares]
+    return {"casos": len(pares), "sin_formularios": resumen(sin).get("todas"),
+            "con_formularios": resumen(con).get("todas")}
 
 
 def ejecutar(semilla: int, idiomas: tuple[str, ...], dpi_ocr: int, solo: list[str] | None,
              formularios: bool = True, parte: tuple[int, int] | None = None, plazo_s: float | None = 600.0,
-             al_terminar_caso=None) -> list[dict]:
+             al_terminar_caso=None, comparar: bool = False) -> list[dict]:
     """Mide los casos (los de `solo`, de la `parte`), cada uno con su plazo. Tras cada caso llama a
     `al_terminar_caso(resultados)` (para guardar el informe: si la medición se corta, lo medido queda)."""
     motor = crear_motor(idiomas, dpi_ocr, formularios)
+    motor_sin = crear_motor(idiomas, dpi_ocr, False) if comparar else None
     out: list[dict] = []
     for caso in reparto([c for c in casos(semilla) if not solo or c.nombre in solo], parte):
         fila: dict = {"caso": caso.nombre, "disposicion": caso.disposicion, "degradacion": caso.degradacion.nombre,
@@ -1056,13 +1362,19 @@ def ejecutar(semilla: int, idiomas: tuple[str, ...], dpi_ocr: int, solo: list[st
         t0 = time.monotonic()
         try:
             with plazo_caso(plazo_s):
-                fila.update(medir_caso(caso, motor, semilla))
+                fila.update(medir_caso(caso, motor, semilla, motor_sin) if motor_sin is not None
+                            else medir_caso(caso, motor, semilla))
         except (Exception, PlazoDelCaso) as exc:  # noqa: BLE001 - un caso que falla se informa y no tumba la medición
             fila["error"] = f"{type(exc).__name__}: {exc}"[:300]
         fila["segundos_caso"] = round(time.monotonic() - t0, 2)
         out.append(fila)
         if al_terminar_caso is not None:
             al_terminar_caso(out)
+        primeros = out[:PARAR_TRAS_FALLOS_IGUALES]
+        if len(out) == PARAR_TRAS_FALLOS_IGUALES and all("error" in r for r in primeros) and \
+                len({_clase_de_error(r["error"]) for r in primeros}) == 1:
+            raise MedicionDetenida(f"los {len(primeros)} primeros casos fallaron por lo mismo: {primeros[0]['error']}",
+                                   out)
     return out
 
 
@@ -1101,14 +1413,23 @@ def unir(ficheros: list[Path], salida: Path) -> int:
     ns = {e.split("/")[1] for e in etiquetas if e}
     todas = len(ns) == 1 and len(partes) == len(etiquetas) and \
         etiquetas == {f"{i}/{next(iter(ns))}" for i in range(1, int(next(iter(ns))) + 1)}
-    completo = bool(partes) and todas and all(p.get("completo") for p in partes) and len(resultados) == previstos
+    par = partes[0].get("parametros") or {} if partes else {}
+    esperados = [c.nombre for c in casos(partes[0]["semilla"]) if not par.get("solo") or c.nombre in par["solo"]] \
+        if partes else []
+    medidos = {r["caso"] for r in resultados}
+    faltan = [x for x in esperados if x not in medidos]
+    completo = bool(partes) and todas and all(p.get("completo") for p in partes) and len(resultados) == previstos \
+        and not faltan
     informe = {**{k: partes[0][k] for k in ("aviso", "version", "semilla", "idiomas", "dpi_ocr", "tesseract",
                                             "parametros")},
                "parte": None, "partes": [p.get("parte") for p in partes], "casos_previstos": previstos,
-               "completo": completo, "casos": resultados, "totales": resumen(resultados)}
+               "completo": completo, "casos_faltantes": faltan, "casos": resultados, "totales": resumen(resultados),
+               "sin_formularios": comparacion_sin_formularios(resultados)}
     escribir_informe(salida, informe)
     errores = sum(1 for r in resultados if "error" in r)
     print(f"{len(resultados)} casos de {len(partes)} partes, {errores} con error, completo={completo}")
+    if faltan:
+        print(f"faltan {len(faltan)} casos (los totales NO son de la medición completa): {', '.join(faltan)}")
     return 0 if completo and not errores else 1
 
 
@@ -1119,11 +1440,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--idiomas", default="spa")
     ap.add_argument("--dpi-ocr", type=int, default=300)
     ap.add_argument("--solo", nargs="*")
-    ap.add_argument("--parte", type=_parte, help="I/N: mide solo los casos I, I+N, I+2N… (medición en paralelo)")
+    ap.add_argument("--parte", type=_parte, help="I/N, cualquier N: la parte I del reparto por coste estimado")
     ap.add_argument("--plazo-caso", type=float, default=600.0, help="segundos por caso (0 = sin plazo)")
     ap.add_argument("--unir", nargs="+", type=Path, help="junta los JSON de las partes en un informe")
     ap.add_argument("--comparar-sin-formularios", action="store_true",
-                    help="repite la medición con el análisis de formularios desactivado (su ganancia)")
+                    help="lee también cada caso sin formularios y sin relectura, sobre la misma imagen (todo el "
+                         "conjunto): lo que activar formularios cambia del texto normal")
     a = ap.parse_args(argv)
     if a.unir:
         return unir(a.unir, a.salida)
@@ -1144,22 +1466,32 @@ def main(argv: list[str] | None = None) -> int:
                 # Lo que tiene que coincidir para unir partes.
                 "parametros": {"version": VERSION, "semilla": a.semilla, "idiomas": a.idiomas, "dpi_ocr": a.dpi_ocr,
                                "solo": sorted(a.solo or []), "plazo_caso": a.plazo_caso,
+                               "comparar_sin_formularios": a.comparar_sin_formularios, "reparto": "coste-v1",
                                "n_partes": a.parte[1] if a.parte else None}}
 
     def guardar(resultados: list[dict], completo: bool = False) -> None:
+        # Caso a caso: un corte por tiempo no pierde lo medido.
         escribir_informe(a.salida, {**cabecera, "completo": completo, "casos": resultados,
-                                    "totales": resumen(resultados)}, sufijo)
+                                    "totales": resumen(resultados),
+                                    "sin_formularios": comparacion_sin_formularios(resultados)}, sufijo)
 
+    motivo = admision_previa()
+    if motivo:
+        escribir_informe(a.salida, {**cabecera, "completo": False, "casos": [], "totales": {}, "parada": motivo},
+                         sufijo)
+        print(f"no se mide: {motivo}")
+        return 1
     guardar([])
-    resultados = ejecutar(a.semilla, idiomas, a.dpi_ocr, a.solo, parte=a.parte, plazo_s=a.plazo_caso or None,
-                          al_terminar_caso=guardar)
-    informe_extra = {}
-    if a.comparar_sin_formularios:
-        informe_extra["sin_formularios"] = resumen(ejecutar(a.semilla, idiomas, a.dpi_ocr, a.solo, formularios=False,
-                                                            parte=a.parte, plazo_s=a.plazo_caso or None)).get("todas")
+    try:
+        resultados = ejecutar(a.semilla, idiomas, a.dpi_ocr, a.solo, parte=a.parte, plazo_s=a.plazo_caso or None,
+                              al_terminar_caso=guardar, comparar=a.comparar_sin_formularios)
+    except MedicionDetenida as exc:
+        escribir_informe(a.salida, {**cabecera, "completo": False, "casos": exc.resultados,
+                                    "totales": resumen(exc.resultados), "parada": str(exc)}, sufijo)
+        print(f"medición parada: {exc}")
+        return 1
     completo = len(resultados) == previstos
-    escribir_informe(a.salida, {**cabecera, "completo": completo, "casos": resultados,
-                                "totales": resumen(resultados), **informe_extra}, sufijo)
+    guardar(resultados, completo)
     errores = sum(1 for r in resultados if "error" in r)
     print(f"{len(resultados)} de {previstos} casos, {errores} con error; informe en {a.salida}")
     return 1 if errores or not completo else 0

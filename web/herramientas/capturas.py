@@ -32,7 +32,7 @@ import uvicorn  # noqa: E402
 from escritor_fabrica import decision  # noqa: E402
 from http_cliente import ORIGEN, Navegador  # noqa: E402
 from mundo import ANA, BRUNO, EVA, P1_, P2_, R, T, V, Lote, Mundo, derive_id, ent  # noqa: E402
-from ocultaciones import COMPRA, DAMA, cuaderno, dama, ocultar_pasaje  # noqa: E402
+from ocultaciones import COMPRA, DAMA, cuaderno, dama, identidad_copiada, ocultar_pasaje  # noqa: E402
 from puesto import CASI, CLAVE, Puesto  # noqa: E402
 from s9k_contrato.comun import ElementoRef, subclave_texto  # noqa: E402
 from s9k_web.http import Ajustes, Servicios, crear_aplicacion  # noqa: E402
@@ -42,7 +42,7 @@ from test_direccion import P1  # noqa: E402
 from test_http_administracion import con_la_cola_en_marcha  # noqa: E402
 from test_http_direccion import con_una_propuesta, dos_que_son_una  # noqa: E402
 from test_http_lectura import con, con_lo_del_sistema, rutas  # noqa: E402
-from test_http_ordenes import identidad_copiada, orden_a_ciegas, otra_descripcion  # noqa: E402
+from test_http_ordenes import orden_a_ciegas, otra_descripcion  # noqa: E402
 
 B = "/bovedas/{vault_id}"
 DE_P1 = f"?ambito={P1_}"

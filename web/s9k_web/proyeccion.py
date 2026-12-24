@@ -23,6 +23,7 @@ from types import MappingProxyType, SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping, NamedTuple
 
 from s9k_contrato.comun import (
+    AMBITOS_PARTICULARES,
     ElementoRef,
     Etiqueta,
     NivelVisibilidad,
@@ -61,6 +62,7 @@ from s9k_integracion.escritor.contexto import CIERRE_COPIADO, ETIQUETA_DE, POR_D
 from s9k_integracion.escritor.identidad import orden_apoyo
 from s9k_integracion.escritor.lectura import (
     avisos_para,
+    cadena_del_catalogo,
     concedida,
     con_fuente,
     contradicciones_para,
@@ -80,9 +82,11 @@ from s9k_integracion.escritor.lectura import (
     ver_afirmacion,
     visible as sostenido,
 )
-from s9k_integracion.escritor.niveles import Apoyo, apoyos_vistos, con_el_nivel_de, con_su_id, la_que_se_ensena, palabras, partes, sostenida_para
+from s9k_integracion.escritor.niveles import (
+    Apoyo, apoyos_de, apoyos_vistos, con_el_nivel_de, con_su_id, de_lectura, la_que_se_ensena, palabras, partes, se_apoya, sostenida_para)
 from s9k_integracion.escritor.ocultacion import libre
 from s9k_integracion.escritor.quien import DE_CONTROL, DE_OTRAS
+from s9k_integracion.escritor.resolucion import RETIRADA
 
 from . import textos
 from .instantanea import ETIQUETAS, Instantanea, Registro
@@ -279,6 +283,7 @@ class Proyeccion:
         self._de_entidad: dict[str, list[Registro]] = {}
         self._miden: dict[str, bool] = {}
         self._id_evento: dict[str, str] = {}            # evento publicado -> id con que se muestra
+        self._ojos: dict[str, ContextoLector] = {}
 
     # ------------------------------------------------------------- decisiones
     def _decidir(self, etiqueta: str, r: Registro) -> DecisionVisibilidad:
@@ -300,13 +305,9 @@ class Proyeccion:
         return d.visible and con_fuente(self._b, r, lambda e: self._ve(M.EVIDENCIA, e["id"]),
                                         revelado=d.revelada_desde_sesion is not None)
 
-    def _llega_a(self, r: Registro) -> bool:
-        """Por su nivel, sin mirar en qué se apoya."""
-        return decidir_visibilidad(estado_de(self._b, r), self._ctx).visible
-
     def _apoyos_vistos(self, r: Registro) -> list[Apoyo]:
         """De una pieza que se sostiene en sus fuentes, las que ve."""
-        return apoyos_vistos(self._b, r, self._llega_a, lambda i: self._ve(M.EVIDENCIA, i))
+        return apoyos_vistos(self._b, r, self._llega, lambda i: self._ve(M.EVIDENCIA, i))
 
     def _sus_apoyos_vistos(self, r: Registro) -> list[Registro]:
         """De una afirmación, los registros de los que ve."""
@@ -971,7 +972,7 @@ class Proyeccion:
             return True
         if not (r.get("hereda_de") or r.get("cautela_de")):
             return False
-        ids = [r["id"]] if etiqueta == M.EVIDENCIA else [a["evidencia_id"] for a in self._apoyos(r)] if etiqueta == M.AFIRMACION else \
+        ids = [r["id"]] if etiqueta == M.EVIDENCIA else [a["evidencia_id"] for a in self._sus_apoyos_vistos(r)] if etiqueta == M.AFIRMACION else \
             evidencias_para(self._b, r, self._ctx)
         return any(self._citable(i) and (i in piezas or self._b.nodo(M.EVIDENCIA, i)["chunk_id"] in piezas) for i in ids)
 
@@ -1138,12 +1139,12 @@ class Proyeccion:
 
     # ------------------------------------------------------------- auditoría
     def _tocado_visible(self, etiqueta: str, ident: str) -> bool:
-        """Para la auditoría cuenta el nivel, aunque el objeto esté retirado o fusionado."""
+        """Para la auditoría cuenta el nivel, aunque el objeto esté retirado o fusionado, o dado de baja el documento que lo sostenía."""
         r = self._b.nodo(etiqueta, ident)
         if r is None:
             return False
         if etiqueta in ETIQUETA_DE.values():
-            llega = self._por_sus_apoyos(r) if etiqueta in M.CON_APOYOS else self._decidir(etiqueta, r).visible
+            llega = self._por_sus_apoyos(r, b=self._con_retiradas) if etiqueta in M.CON_APOYOS else self._decidir(etiqueta, r).visible
             return self._dirige(r["ambito_id"]) and llega and all(
                 self._tocado_visible(M.AFIRMACION if prefijo_de(i) == "clm" else M.ENTIDAD, i) for i in r.get("referidos") or []
                 if i != ident)
@@ -1158,13 +1159,23 @@ class Proyeccion:
                 self._texto_elemento(ElementoRef.model_validate(json.loads(x) if isinstance(x, str) else x)) is not None for x in e)
         return False
 
+    @cached_property
+    def _con_retiradas(self) -> Instantanea:
+        """Lo publicado, con las citas de los documentos dados de baja como si siguieran: lo que se decidió entonces se apoyaba en ellas."""
+        def con() -> Instantanea:
+            citas = self._b.todos(M.EVIDENCIA)
+            if not any(e["estado"] == RETIRADA for e in citas):
+                return self._b
+            return self._b.con({M.EVIDENCIA: [{**e, "estado": "vigente"} if e["estado"] == RETIRADA else e for e in citas]})
+        return self._b.recordar("con_retiradas", con)
+
     def _a_ciegas(self, r: Registro) -> bool:
         """¿Cambió el nivel de algo que antes o después no veía quien mira? Como en `_correcciones`: el motivo le hablaría de ello."""
         for e, i, props in json.loads(r["cambios"])["cambios"]:
             hoy = self._b.nodo(e, i) if e in _ELEMENTOS else None
             for n, lado in zip(props.get("nivel") or (), ("antes", "despues")):
                 if hoy is not None and n and (e, i) not in self._calculadas(r, lado) \
-                        and not decidir_visibilidad(estado_de(self._b, {**hoy, "nivel": n}), self._ctx).visible:
+                        and not self._llega({**hoy, "nivel": n}, self._donde_estaba((e, i), r)):
                     return True
         return bool(self._no_llegaba.get(r["id"]))
 
@@ -1255,33 +1266,101 @@ class Proyeccion:
             res.append(NotaSueltaView(claim_id=r["id"], ambito_id=r["ambito_id"], texto_es=texto, aviso_es=textos.NOTA_SUELTA))
         return sorted(res, key=lambda n: (n.texto_es, n.claim_id))
 
-    def _alcanza(self, x: Clave, permiso: Permiso | None, niveles: Iterable[str], nuevos: Mapping[Clave, Registro]) -> bool:
+    # ------------------------------------------------------------- documentos que han pasado de un ámbito a otro
+    @cached_property
+    def _traslados(self) -> dict[str, list[tuple[int, str]]]:
+        """De cada documento, en orden: la revisión en que se movió y el ámbito que dejó."""
+        res: dict[str, list[tuple[int, str]]] = {}
+        for r in sorted((r for r in self._b.todos(M.MIGRACION) if r.get("clase") == "ambito"), key=lambda r: r["revision"]):
+            res.setdefault(r["documento_id"], []).append((r["revision"], r["origen_id"]))
+        return res
+
+    def _donde_estaba(self, x: Clave, orden: Registro) -> str | None:
+        """El ámbito en el que estaba esa pieza al darse la orden, si no es el de hoy. Solo se mueven el documento, sus fragmentos y sus
+        citas, que conservan su id; lo demás se publica de nuevo con otro."""
+        etiqueta, ident = x
+        if etiqueta not in (M.DOCUMENTO, M.FRAGMENTO, M.EVIDENCIA) or (hoy := self._b.nodo(etiqueta, ident)) is None:
+            return None
+        suyos = self._traslados.get(ident if etiqueta == M.DOCUMENTO else hoy["document_id"], ())
+        de = next((origen for revision, origen in suyos if revision > orden["revision"]), None)
+        return de if de != hoy["ambito_id"] else None
+
+    def _dirige_en(self, ambito_id: str) -> bool:
+        """Como `_dirige`, también fuera de la cadena del ámbito activo."""
+        if self._ctx.personaje_activo_id is not None:
+            return False
+        suyo = self._b.nodo(M.AMBITO, ambito_id) or {}
+        return any(Permiso.dirigir in self._ctx.permisos_por_ambito.get(a, ()) for a in [*(suyo.get("cadena") or ()), ambito_id])
+
+    def _ojos_en(self, ambito_id: str) -> ContextoLector:
+        """Con los que mira desde ese ámbito, si lo dirige: lo que se decidió allí se juzga como allí. Si no, los de siempre."""
+        if ambito_id in self._cadena or not self._dirige_en(ambito_id):
+            return self._ctx
+        if ambito_id not in self._ojos:
+            cadena, niveles = cadena_del_catalogo(self._b, ambito_id)
+            self._ojos[ambito_id] = self._ctx.model_copy(update={
+                "ambito_activo_id": ambito_id, "cadena_ambitos": cadena, "niveles_ambito": niveles,
+                "pertenencias": sorted({*self._ctx.pertenencias, *(a for a, n in niveles.items() if n in AMBITOS_PARTICULARES)})})
+        return self._ojos[ambito_id]
+
+    def _llega(self, r: Registro, de: str | None = None) -> bool:
+        """¿Lo ve con ese nivel? `de`: mirado desde ese ámbito, como si siguiera en él."""
+        return decidir_visibilidad(estado_de(self._b, r if de is None else {**r, "ambito_id": de}),
+                                   self._ctx if de is None else self._ojos_en(de)).visible
+
+    def _movidas(self, orden: Registro) -> dict[Clave, str]:
+        """De lo que tocó o nombró esa orden, lo que ha pasado después a otro ámbito, y en cuál estaba. Su motivo es cosa de aquel: hay
+        que dirigirlo también."""
+        if not self._traslados:
+            return {}
+        cambios = json.loads(orden["cambios"])
+        suyas = {(_POR_PREFIJO.get(prefijo_de(i) or "", ""), i) for i in orden["objetivos"]} | self._nombraba(orden) | {
+            (e, i) for e, i, *_ in [*cambios["altas"], *cambios["cambios"]]}
+        return {x: de for e, i in suyas if e in ETIQUETAS and e not in _INTERNAS for x in self._habla_de(e, i)
+                if (de := self._donde_estaba(x, orden)) is not None}
+
+    def _alcanza(self, x: Clave, permiso: Permiso | None, niveles: Iterable[str], nuevos: Mapping[Clave, Registro],
+                 movida: Registro | None = None) -> bool:
         """Lo ve con esos niveles y con los suyos, hoy y después, y todo lo que nombra; y, si se pide, tiene ese permiso en su ámbito. Lo
         retirado o fusionado, por su nivel; el que le dan a una pieza sus apoyos puede ser de uno que no ve, así que no cuenta: tiene que ver
-        alguno. Lo que no se conoce, no."""
+        alguno. Lo que no se conoce, no. `movida`: la orden que le dio esos niveles, si algo suyo ha pasado después a otro ámbito; cada
+        pieza se mira entonces desde el suyo, si lo dirige, porque lo que se decía por el documento se quedó en el antiguo."""
         etiqueta, ident = x
         hoy = self._b.nodo(etiqueta, ident) if etiqueta in ETIQUETAS else None
         rs = [r for r in (hoy, nuevos.get(x)) if r is not None]
-        if not rs or not all(r.get("elemento_clave") and (permiso is None or self._tiene(permiso, r["ambito_id"])) for r in rs):
+        puede = self._tiene if movida is None else lambda _, ambito: self._dirige_en(ambito)
+        if not rs or not all(r.get("elemento_clave") and (permiso is None or puede(permiso, r["ambito_id"])) for r in rs):
             return False
-        if hoy is not None and etiqueta in _ELEMENTOS and hoy["estado"] in _PUBLICADO and not self._ve(etiqueta, ident):
+        if hoy is not None and etiqueta in _ELEMENTOS and hoy["estado"] in _PUBLICADO and not self._ve(etiqueta, ident) and (
+                movida is None or hoy["ambito_id"] in self._cadena):
             return False
         apoyadas = [r for r in rs if etiqueta in M.CON_APOYOS and libre(r)]
-        todos = {*niveles, *(r.get("nivel") for r in rs if r not in apoyadas)} - {None}
+        dichos, suyos = {*niveles} - {None}, {r.get("nivel") for r in rs if r not in apoyadas} - {None}
         nombra = {i for r in rs for i in r.get("referidos") or []} - {ident}
-        return bool(todos or apoyadas) and all(self._por_sus_apoyos(r, nuevos) for r in apoyadas) \
-            and all(decidir_visibilidad(estado_de(self._b, {**r, "nivel": n}), self._ctx).visible for r in rs for n in todos) \
-            and all(self._alcanza((M.AFIRMACION if prefijo_de(i) == "clm" else M.ENTIDAD, i), None, (), nuevos) for i in nombra)
+        return bool(dichos or suyos or apoyadas) and all(self._por_sus_apoyos(r, nuevos, movida=movida) for r in apoyadas) \
+            and all(self._llega({**r, "nivel": n}, movida and r["ambito_id"]) for r in rs for n in suyos) \
+            and all(self._llega({**r, "nivel": n}, movida and (self._donde_estaba(x, movida) or r["ambito_id"])) for r in rs for n in dichos) \
+            and all(self._alcanza((M.AFIRMACION if prefijo_de(i) == "clm" else M.ENTIDAD, i), None, (), nuevos, movida) for i in nombra)
 
-    def _por_sus_apoyos(self, r: Registro, nuevos: Mapping[Clave, Registro] = MappingProxyType({})) -> bool:
-        """Ve alguno de los que la sostienen, o se lo revelaron. Esté o no publicada; los de una afirmación que aún no lo está son nuevos."""
+    def _por_sus_apoyos(self, r: Registro, nuevos: Mapping[Clave, Registro] = MappingProxyType({}), *, b: Instantanea | None = None,
+                        movida: Registro | None = None) -> bool:
+        """Ve alguno de los que la sostienen, o se lo revelaron. Esté o no publicada; los de una afirmación que aún no lo está son nuevos.
+        `b`: dónde se miran sus citas, si no es en lo de hoy. `movida`: como en `_alcanza`."""
+        b = self._b if b is None else b
+
+        def llega(x: Registro) -> bool:
+            return self._llega(x, movida and x["ambito_id"])
+
+        def ve_cita(i: str) -> bool:
+            e = b.nodo(M.EVIDENCIA, i)
+            return e is not None and e["estado"] in _PUBLICADO and (self._decidir(M.EVIDENCIA, e).visible if movida is None else llega(e))
         if concedida(self._b, r, self._ctx):
             return True
         if prefijo_de(r["id"]) == "clm" and self._b.nodo(M.AFIRMACION, r["id"]) is None:
             dichos = [partes(x) for (e, _), a in nuevos.items() if e == M.APOYO and a["afirmacion_id"] == r["id"] for x in a.get("aportes") or ()]
-            return any(all(self._alcanza((M.EVIDENCIA, i), None, (), nuevos) for i in citas)
-                       and (propio is None or self._llega_a({**r, "nivel": propio.value})) for citas, propio, _ in dichos)
-        return sostenida_para(self._b, r, self._llega_a, lambda i: self._ve(M.EVIDENCIA, i))
+            return any(all(self._alcanza((M.EVIDENCIA, i), None, (), nuevos, movida) for i in citas)
+                       and (propio is None or llega({**r, "nivel": propio.value})) for citas, propio, _ in dichos)
+        return sostenida_para(b, r, llega, ve_cita)
 
     @cached_property
     def _correcciones(self) -> dict[str, _Correccion]:
@@ -1320,16 +1399,18 @@ class Proyeccion:
                     niveles.setdefault(x, set()).update(
                         n for n, sin_decidir in zip(props.get("nivel") or (), de_apoyos) if n and (e, i) not in sin_decidir)
             suyas, ocultas = self._nombraba(r), self._no_llegaba.get(r["id"], set())
+            movida = r if self._movidas(r) else None
             cuentan |= suyas
             niveles = {**{x: set() for x in suyas}, **niveles}
             sobran = {x for x, ns in niveles.items() if (x not in cuentan or x in sin_verlas.get(r["id"], ()))
-                      and (x in ocultas or not self._alcanza(x, None, ns, {}))}
+                      and (x in ocultas or not self._alcanza(x, None, ns, {}, movida))}
             niveles = {x: ns for x, ns in niveles.items() if x not in sobran}
             propios = (propios - sobran) or objetivos
             if ocultas & niveles.keys():
                 continue
-            if all(self._alcanza(x, permiso if x in propios else None, ns, {}) for x, ns in niveles.items()):
-                res[r["id"]] = _Correccion(r, frozenset(niveles), permiso, all(self._dirige(self._b.nodo(*x)["ambito_id"]) for x in propios))
+            if all(self._alcanza(x, permiso if x in propios else None, ns, {}, movida) for x, ns in niveles.items()):
+                dirige = self._dirige if movida is None else self._dirige_en
+                res[r["id"]] = _Correccion(r, frozenset(niveles), permiso, all(dirige(self._b.nodo(*x)["ambito_id"]) for x in propios))
         return res
 
     def _sin_verlo_quien_edito(self, r: Registro, apoyo: str, props: Mapping[str, Any]) -> bool:
@@ -1353,20 +1434,71 @@ class Proyeccion:
 
     @cached_property
     def _no_llegaba(self) -> dict[str, set[Clave]]:
-        """De cada corrección, las piezas que antes o después de ella tenían el nivel de sus apoyos, sin que quien mira llegue a ninguno de los
-        de entonces: que se la enseñen hoy no quita que esa orden le diría que estaba oculta."""
+        """De cada corrección, las piezas a las que quien mira no llegaba antes o después de ella, aunque hoy se le enseñen: esa orden le diría
+        que estaban ocultas, y su motivo, quizá por qué. Son las que tenían el nivel de sus apoyos y las que nombra, cambiaran o no. Se va
+        hacia atrás, devolviendo a cada cita y a cada pieza el nivel que tenían: lo que llega nuevo no abre lo ya publicado, así que lo
+        dicen las propias órdenes. Lo que se sostiene en sus apoyos no lo necesita: se mira en cada uno. Y lo que ha llegado después de un
+        ámbito que no dirige (`_movidas`)."""
         res: dict[str, set[Clave]] = {}
-        for r in self._b.todos(M.CORRECCION):
-            niveles = [{(e, i): props["nivel"][n] for e, i, props in json.loads(r["cambios"])["cambios"] if props.get("nivel")} for n in (0, 1)]
-            res[r["id"]] = {x for lado, suyos in zip(("antes", "despues"), niveles) for x, apoyos in self._calculadas(r, lado).items()
-                            if (n := suyos.get(x)) and not self._llegaba(x, apoyos or [(n, [n])])}      # sin ninguno en pie: el que tenía
+        citas: dict[str, Registro] = {}                      # las que han cambiado desde entonces, como estaban
+        estaban: dict[Clave, str] = {}                       # el nivel que tenían antes de lo que se ordenó después
+        for r in sorted(self._b.todos(M.CORRECCION), key=lambda r: (r["revision"], r["id"]), reverse=True):
+            cambios = json.loads(r["cambios"])["cambios"]
+            niveles = {(e, i): props["nivel"] for e, i, props in cambios if e in _ELEMENTOS and props.get("nivel")}
+            tocadas, nombradas = {(e, i) for e, i, _ in cambios}, {x for x in self._nombraba(r) if x[0] in _ELEMENTOS}
+            for lado, cual in ((1, "despues"), (0, "antes")):
+                if lado == 0:
+                    for e, i, props in cambios:
+                        if e == M.EVIDENCIA and (hoy := citas.get(i) or self._b.nodo(e, i)) is not None:
+                            citas[i] = {**hoy, **{k: v[0] for k, v in props.items()}}
+                calculadas = self._calculadas(r, cual)
+                for x in {*niveles, *nombradas}:
+                    hoy = self._b.nodo(*x)
+                    n = niveles[x][lado] if x in niveles else estaban.get(x, (hoy or {}).get("nivel"))
+                    de_apoyos = x in calculadas if x in tocadas else x[0] in M.CON_APOYOS and hoy is not None and libre(hoy)
+                    if n and (de_apoyos or x in nombradas) and not self._llegaba(
+                            x[0], hoy, n, citas, r, de_apoyos, (calculadas[x] or [(n, [n])]) if x in calculadas else None):
+                        res.setdefault(r["id"], set()).add(x)
+            if ajenas := {x for x, de in self._movidas(r).items() if not self._dirige_en(de)}:
+                res.setdefault(r["id"], set()).update(ajenas)
+            estaban.update({x: antes for x, (antes, _) in niveles.items() if antes})
         return res
 
-    def _llegaba(self, x: Clave, apoyos: list[tuple[str, list[str]]]) -> bool:
-        """¿Llega a alguno de esos apoyos, o se la revelaron?"""
-        r = self._b.nodo(*x)
-        return r is not None and (concedida(self._b, r, self._ctx) or any(
-            self._llega_a({**r, "nivel": n, "niveles_origen": o}) for n, o in apoyos))
+    def _llegaba(self, etiqueta: str, r: Registro | None, nivel: str, citas: Mapping[str, Registro], orden: Registro, de_apoyos: bool,
+                 entonces: list[tuple[str, list[str]]] | None) -> bool:
+        """Al darse `orden`, ¿llegaba a `r` con ese nivel y sus citas así, o se la revelaron? Con el de sus apoyos (`de_apoyos`), hace falta
+        llegar a alguno; si lo decidió alguien, a la pieza y a todas las citas de alguno. Un hecho, un nombre o una entidad, que no salga
+        solo de notas de otra persona. Lo que se citó después no cuenta. `entonces`: el nivel de cada apoyo, si la orden lo dejó anotado, y de
+        cuáles sale; sin ninguno en pie, el que tenía la pieza."""
+        cuando = orden["aplicada_en"]
+
+        def llega(x: Registro, e: str = etiqueta) -> bool:
+            return self._llega(x, self._donde_estaba((e, x["id"]), orden) or x["ambito_id"])
+
+        def como_estaba(i: str) -> Registro | None:
+            return citas.get(i) or self._b.nodo(M.EVIDENCIA, i)
+
+        def llegaba(i: str) -> bool:
+            e = como_estaba(i)
+            return e is not None and e["registrado_en"] <= cuando and llega(e, M.EVIDENCIA)
+
+        def ajena(i: str) -> bool:
+            e = como_estaba(i)
+            origen = e.get("niveles_origen") or () if e["nivel"] == NivelVisibilidad.pendiente_clasificacion.value else ()      # type: ignore
+            return _USUARIO in {e["nivel"], *origen} and not llega(e, M.EVIDENCIA)                                             # type: ignore
+        if r is None or concedida(self._b, r, self._ctx):
+            return r is not None
+        if entonces is not None:
+            return any(llega({**r, "nivel": n, "niveles_origen": o}) for n, o in entonces)
+        if se_apoya(self._b, r):
+            return (de_apoyos or llega({**r, "nivel": nivel})) and any(
+                all(map(llegaba, a.citas)) and (not de_apoyos or llega({**r, "nivel": a.nivel.value, "niveles_origen": list(a.origenes)}))
+                for a in apoyos_de(de_lectura(self._con_retiradas), r, {i: NivelVisibilidad(e["nivel"]) for i, e in citas.items()}))
+        if not llega({**r, "nivel": nivel}):
+            return False
+        dicen = [i for i in r.get("evidencias") or () if (e := como_estaba(i)) is not None and e["registrado_en"] <= cuando] \
+            if etiqueta in (M.ENTIDAD, M.NOMBRE, M.EVENTO) else []
+        return not dicen or not all(map(ajena, dicen))
 
     @staticmethod
     def _sin_nombrar(r: Registro) -> bool:

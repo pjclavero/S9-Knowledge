@@ -229,31 +229,78 @@ MOTIVO_DESCARTE = {"rellena": "estar relleno entero (viñeta o icono)",
                    "peine": "ser recuadros de dígitos o letras pegados",
                    "tope": "superar el tope de casillas por imagen (quedan más sin mirar)",
                    "no_confirmada": "no confirmarse a la resolución real (puede ser una casilla de trazo fino)"}
+#: Por qué una casilla dibujada quedó sin decidir (regla de `casillas_detalle`, aviso visible).
+MOTIVO_DUDOSA = {"glifo_contradice": "un glifo leído en el recuadro que contradice su tinta",
+                 "contornos_contradicen": "contornos del mismo recuadro con estados distintos",
+                 "palabra_toca": "una palabra que toca el recuadro",
+                 "lectura_ambigua": "una lectura que puede ser un dígito",
+                 "tinta_intermedia": "tinta a medias"}
 
 
 def _marcar_dudosas(tramos: list[TramoPagina], informe: dict[int, dict]) -> tuple[list[TramoPagina], list[int], list[dict]]:
     """Páginas con texto OCR cuya calidad pide revisión humana: sus tramos OCR quedan `dudoso` y cada página da un
     aviso visible. El texto no se descarta ni se da por bueno en silencio. También avisa de las casillas que no se
     pudieron buscar en una imagen suelta."""
-    dudosas = sorted(n for n, f in informe.items()
-                     if (f.get("calidad_ocr") or {}).get("decision") == "revision_humana" and f.get("lineas_ocr", 1))
+    def decision(f: dict) -> str | None:
+        return (f.get("calidad_ocr") or {}).get("decision")
+
+    def revision_inicial(f: dict) -> bool:
+        # Una página que pedía revisión humana la sigue pidiendo aunque su relectura gane: releer no la da por buena.
+        return ((f.get("relectura") or {}).get("calidad_inicial") or {}).get("decision") == "revision_humana"
+    from .estructura import RELEER_SI_MEDIA_MENOR
+
+    def baja(f: dict) -> bool:
+        # La lectura ELEGIDA sigue por debajo del umbral de releer, a cualquier resolución (a 400 ppp ya no se pide
+        # «releer», pero tampoco se da por buena).
+        media = (f.get("calidad_ocr") or {}).get("confianza_media")
+        return media is not None and media < RELEER_SI_MEDIA_MENOR
     con_texto = {t.pagina for t in tramos if t.ocr}
-    dudosas = [n for n in dudosas if n in con_texto]
+    revision = sorted(n for n, f in informe.items() if (decision(f) == "revision_humana" or revision_inicial(f))
+                      and f.get("lineas_ocr", 1) and n in con_texto)
+    # «Releer» que se queda en «releer» (la relectura no mejora, se omite o no se hace) o una lectura elegida que sigue
+    # por debajo del umbral: tampoco se da por buena.
+    releer = sorted(n for n, f in informe.items() if (decision(f) == "releer_mayor_resolucion" or baja(f))
+                    and f.get("lineas_ocr", 1) and n in con_texto and n not in revision)
+    dudosas = sorted(revision + releer)
     avisos = []
-    for n in dudosas:
-        c = informe[n]["calidad_ocr"]
-        informe[n]["texto_dudoso"] = True
+    for n in revision:
+        f = informe[n]
+        c = f["calidad_ocr"]
+        ini = (f.get("relectura") or {}).get("calidad_inicial") or {}
+        # Si la pedía la primera lectura y la relectura ganó, el motivo es el de la primera (la final no tiene).
+        motivo = c.get("motivo") if c.get("decision") == "revision_humana" else \
+            f"{ini.get('motivo')} en la primera lectura (media {ini.get('confianza_media')}); releída"
+        f["texto_dudoso"] = True
         avisos.append({"code": "pagina_confianza_baja", "pagina": n,
                        "message_es": f"página {n}: texto OCR dudoso (confianza media {c.get('confianza_media')}, "
-                                     f"{c.get('motivo')}); se conserva para revisión humana"})
+                                     f"{motivo}); se conserva para revisión humana"})
+    for n in releer:
+        f = informe[n]
+        rel = f.get("relectura") or {}
+        gano = any(z.get("elegida") == "relectura" for z in rel.get("zonas") or [])
+        por_que = (f"relectura omitida ({rel['omitida']})" if rel.get("omitida")
+                   else f"relectura fallida ({rel['diagnostico_relectura']})" if rel.get("diagnostico_relectura")
+                   else f"la relectura a {rel['dpi_relectura']} ppp mejoró pero no llega a {RELEER_SI_MEDIA_MENOR}"
+                   if gano and rel.get("dpi_relectura")
+                   else "la relectura no mejoró" if rel.get("dpi_relectura")
+                   else f"leída a {f.get('dpi')} ppp sin relectura" if f.get("dpi") else "sin relectura")
+        f["texto_dudoso"] = True
+        avisos.append({"code": "pagina_releer_sin_mejora", "pagina": n,
+                       "message_es": f"página {n}: confianza baja (media {f['calidad_ocr'].get('confianza_media')}) "
+                                     f"y {por_que}; se conserva para revisión humana"})
     for n, f in sorted(informe.items()):
         motivo = f.get("casillas_no_buscadas")
         if motivo and motivo != "resolucion_supuesta":
             avisos.append({"code": "casillas_no_buscadas", "pagina": n,
                            "message_es": f"página {n}: no se pudieron buscar casillas dibujadas ({motivo})"})
         if f.get("casillas_dudosas"):
-            motivos = "".join(f", {v} por {MOTIVO_DESCARTE.get(k, k)}"
-                              for k, v in sorted((f.get("casillas_descartadas") or {}).items()))
+            reglas: dict[str, int] = {}
+            for d in f.get("casillas_detalle") or []:
+                if d.get("marcada") is None:
+                    reglas[d.get("regla") or "?"] = reglas.get(d.get("regla") or "?", 0) + 1
+            motivos = "".join(f", {v} por {MOTIVO_DUDOSA.get(k, k)}" for k, v in sorted(reglas.items()))
+            motivos += "".join(f", {v} por {MOTIVO_DESCARTE.get(k, k)}"
+                               for k, v in sorted((f.get("casillas_descartadas") or {}).items()))
             avisos.append({"code": "casillas_dudosas", "pagina": n,
                            "message_es": f"página {n}: {f['casillas_dudosas']} casillas dibujadas sin decidir si están "
                                          f"marcadas (no se escriben{motivos}); revisar a mano"})
@@ -551,6 +598,8 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                 fila["casillas_no_buscadas"] = r.casillas_no_buscadas
             if getattr(r, "casillas_descartadas", None):
                 fila["casillas_descartadas"] = dict(r.casillas_descartadas)
+            if getattr(r, "casillas_detalle", None):
+                fila["casillas_detalle"] = list(r.casillas_detalle)
             if r.diagnostico is None:
                 fila["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
             if n in relecturas:
@@ -755,6 +804,8 @@ def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
             informe[r.pagina]["casillas_no_buscadas"] = r.casillas_no_buscadas
         if getattr(r, "casillas_descartadas", None):
             informe[r.pagina]["casillas_descartadas"] = dict(r.casillas_descartadas)
+        if getattr(r, "casillas_detalle", None):
+            informe[r.pagina]["casillas_detalle"] = list(r.casillas_detalle)
         if r.diagnostico is None:
             informe[r.pagina]["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
         if campos_ocr:
