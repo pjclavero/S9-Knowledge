@@ -223,5 +223,10 @@
   "engine/s9k_engine/verification.py",
   "    return f\"{e.id_local.rstrip('0123456789') or 'e'}{k}\"",
   "    return e.id_local"
+ ],
+ "RST_consolidar_pierde_el_apoyo_posterior": [
+  "engine/s9k_engine/engine.py",
+  "evs = sorted(set(prev.evidence_ids) | set(c.evidence_ids))",
+  "evs = sorted(set(prev.evidence_ids))"
  ]
 }
