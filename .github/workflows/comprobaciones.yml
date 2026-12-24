@@ -162,8 +162,14 @@ jobs:
           python -m pip install ./contracts -r integration/requirements.txt pytest
       - run: |
           set -o pipefail
+          # El OCR exige el coordinador de recursos del proyecto: aquí, uno propio del ejecutor.
+          mkdir -p "$RUNNER_TEMP/recursos"
+          export S9K_RECURSOS_DIR="$RUNNER_TEMP/recursos"
           PYTHONPATH=contracts:integration python integration/herramientas/formularios_sinteticos.py --salida "$RUNNER_TEMP/ocr" --comparar-sin-formularios
+          # Un informe hecho solo de errores no es una medición.
+          python -c 'import json,sys; c=json.load(open(sys.argv[1]))["casos"]; e=[x["caso"] for x in c if x.get("error")]; print(len(c),"casos,",len(e),"con error"); sys.exit(bool(e) or not c)' "$RUNNER_TEMP/ocr/formularios_sinteticos.json" || estado=1
           cat "$RUNNER_TEMP"/ocr/*.md | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${estado:-0}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
