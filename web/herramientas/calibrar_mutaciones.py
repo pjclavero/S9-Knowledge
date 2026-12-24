@@ -309,6 +309,8 @@ MUTACIONES = [
     ("O172", "una orden que abrió algo que no veía de ningún apoyo", P, "if ocultas & niveles.keys():", "if False:"),
     ("O161", "una orden que no dice de qué hablaba, en las correcciones", P, "\n                    or self._sin_nombrar(r):", "\n                    or False:"),
     ("O162", "una orden que no dice de qué hablaba, en la auditoría", P, "or not self._sin_nombrar(r) and all(", "or all("),
+    ("O178", "una orden sobre un hecho que solo sale de una nota personal, por su nivel de hoy", P, "        if etiqueta in M.CON_APOYOS:  ",
+     "        if etiqueta in M.CON_APOYOS and etiqueta != M.AFIRMACION:  "),
     ("O175", "en la auditoría, por qué se abrió algo que no veía", P, " and not self._a_ciegas(r)", ""),
     ("O176", "en la auditoría, algo abierto que solo sale de una nota personal", P,
      "self._por_sus_apoyos(r) if etiqueta in M.CON_APOYOS else self._decidir(etiqueta, r).visible", "self._decidir(etiqueta, r).visible"),

@@ -1527,6 +1527,19 @@ def test_el_motivo_de_abrir_lo_que_solo_sale_de_una_nota_personal_no_le_llega_a_
     assert not {*suyas} & {x.correction_id for x in (*q.auditoria(), *q.correcciones())} and b"Pelusa" not in q.exportar()
 
 
+def test_confirmar_un_hecho_que_solo_sale_de_una_nota_personal_no_le_consta_a_quien_dirige(w):
+    """Ya dice «partida» y la orden no cambia ningún nivel: que no salga depende solo de que no ve ninguna de sus fuentes."""
+    _, confirma = abierta_de_una_nota(w.mundo, "hecho")
+    r = w.mundo.almacen.nodos[(M.CORRECCION, V, confirma)]
+    hecho, = r["objetivos"]
+    assert "Pelusa" in r["motivo_es"] and not any(props.get("nivel") for *_, props in json.loads(r["cambios"])["cambios"])      # si no, no se prueba nada
+    q = w.abrir("directora", ambito_id=P1_)
+    assert error(q.afirmacion, hecho)[0] is NoEncontrado
+    for suyas in (q.correcciones(), q.historial(elemento("afirmacion", hecho)), q.auditoria()):
+        assert confirma not in [x.correction_id for x in suyas]
+    assert b"Pelusa" not in q.exportar() and confirma.encode() not in q.exportar()
+
+
 def test_el_motivo_de_abrir_una_nota_no_le_llega_a_quien_dirige_aunque_despues_lo_cuente_otra_fuente(w, monkeypatch):
     suya, = abierta_de_una_nota(w.mundo, "identidad", 1)
     monkeypatch.setattr(w.mundo.esc, "_reloj", lambda: T + timedelta(minutes=1))
