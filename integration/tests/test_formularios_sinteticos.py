@@ -748,6 +748,9 @@ _NO_VISTOS = {
     "1 con pie": (((0.22, 0.55, 0.78, 0.55), (0.34, 0.38, 0.22, 0.55), (0.78, 0.38, 0.78, 0.72)), 0.12),
     "dos manchas": (((0.26, 0.62, 0.38, 0.74), (0.62, 0.26, 0.74, 0.38)), 0.15),
     "mancha descentrada": (((0.55, 0.55, 0.7, 0.7),), 0.2),
+    # Un trazo de visto con tinta suelta arriba a la izquierda (lo que ocupa un dígito o una letra, nunca un visto):
+    # pasa por trazo continuo (la pieza mayor con casi toda la tinta) y solo lo para el cuadrante vacío.
+    "visto con tinta arriba a la izquierda": ((*_VISTO, (0.3, 0.27, 0.3, 0.33)), 0.117),
     # Cuatro manchas donde iría un visto (no es un trazo continuo).
     "manchas en visto": (tuple((y, x - 0.06, y, x + 0.06) for y, x in ((0.55, 0.25), (0.72, 0.42), (0.47, 0.6),
                                                                       (0.3, 0.74))), 0.14),

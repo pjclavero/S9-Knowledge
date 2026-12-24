@@ -1158,7 +1158,7 @@ MUTACIONES = [
     ('OC106', 'un icono con aspa y marco tomado por marca', 'ocr.py',
      ' and en_banda >= MARCA_EN_DIAGONALES_MIN\n', '\n',
      'tests/test_formularios_sinteticos.py::test_sin_forma_de_marca_no_hay_x_y_un_marco_con_casillas_dentro_no_es_una_casilla'),
-    ('OC107', 'un «1» con forma de visto', 'ocr.py',
+    ('OC107', 'tinta arriba a la izquierda (un dígito, una letra) con forma de visto', 'ocr.py',
      '    if (float(interior[:mh, :mw].mean()) <= VISTO_VACIO_MAX', '    if (True',
      'tests/test_formularios_sinteticos.py::test_sin_forma_de_marca_no_hay_x_y_un_marco_con_casillas_dentro_no_es_una_casilla'),
     ('OC108', 'la marca leída dentro no marca la casilla sin forma', 'ocr.py',
