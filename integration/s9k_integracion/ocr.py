@@ -189,7 +189,8 @@ def _tramos(fila_bool) -> list[tuple[int, int]]:
     return list(zip(np.flatnonzero(d == 1).tolist(), np.flatnonzero(d == -1).tolist()))
 
 
-def casillas_dibujadas(img, dpi: int | None, plazo_s: float | None = CASILLAS_PLAZO_S) -> ResultadoCasillas:
+def casillas_dibujadas(img, dpi: int | None, plazo_s: float | None = CASILLAS_PLAZO_S, *,
+                       _reducir: bool = True) -> ResultadoCasillas:
     """Casillas cuadradas de un formulario dibujadas en la imagen (gris), sin bibliotecas de visión.
 
     Un lado horizontal es un tramo de tinta de longitud de casilla (`CASILLA_LADO_MM`) que no sigue más allá (una
@@ -199,14 +200,17 @@ def casillas_dibujadas(img, dpi: int | None, plazo_s: float | None = CASILLAS_PL
     ella, vacía; en medio, dudosa (no se interpreta). Una letra «O» o «D» no tiene lados rectos y no pasa.
 
     Con plazo (`plazo_s`) y tope de candidatos: si se agota o hay demasiado ruido, ninguna casilla y el motivo
-    (`ResultadoCasillas.motivo`). Por encima de `CASILLAS_DPI_MAX` la imagen se reduce antes de buscar."""
+    (`ResultadoCasillas.motivo`). Por encima de `CASILLAS_DPI_MAX` la imagen se reduce antes de buscar, y cada
+    casilla hallada se comprueba en la imagen original (el mínimo por bloques engorda la tinta: un anillo o los
+    bordes gruesos de un recuadro dan cuadrados que no existen a la resolución real)."""
     import numpy as np
 
     if img is None or not dpi or img.size == 0:
         return ResultadoCasillas()
     limite = time.monotonic() + plazo_s if plazo_s else None
     alto0, ancho0 = img.shape
-    k = max(1, int(dpi // CASILLAS_DPI_MAX))
+    img0, dpi0 = img, dpi
+    k = max(1, int(dpi // CASILLAS_DPI_MAX)) if _reducir else 1
     if k > 1:                                     # mínimo por bloques k×k: un píxel de tinta basta
         img = img[:alto0 - alto0 % k, :ancho0 - ancho0 % k]
         img = img.reshape(img.shape[0] // k, k, img.shape[1] // k, k).min(axis=(1, 3))
@@ -285,7 +289,38 @@ def casillas_dibujadas(img, dpi: int | None, plazo_s: float | None = CASILLAS_PL
         marcada = True if f >= CASILLA_MARCADA_MIN else False if f <= CASILLA_VACIA_MAX else None
         out.append(CasillaDibujada(Caja(x0 / ancho_n, y0 / alto_n, (x1 - x0) / ancho_n, (y1 - y0) / alto_n),
                                    marcada, round(f, 4), parejas.get((x0, y0, x1, y1), 0)))
-    return out
+    return _en_original(out, img0, dpi0, k) if k > 1 else out
+
+
+def _en_original(cs: ResultadoCasillas, img0, dpi0: float, k: int) -> ResultadoCasillas:
+    """Cada casilla hallada en la imagen reducida se busca otra vez, sin reducir, en su recorte de la original: si
+    no está, era un artefacto de la reducción y no se escribe; si está, valen su caja y su tinta reales. Dos que
+    caen en el mismo recuadro original quedan en una."""
+    alto0, ancho0 = img0.shape
+    res = ResultadoCasillas()
+    res.motivo = cs.motivo
+    res.descartadas = dict(cs.descartadas or {}) or None
+    margen = 2 * k + 2
+    vistas: list[Caja] = []
+    for c in cs:
+        x0 = max(0, int(c.caja.x * ancho0) - margen)
+        y0 = max(0, int(c.caja.y * alto0) - margen)
+        x1 = min(ancho0, int((c.caja.x + c.caja.w) * ancho0) + margen + 1)
+        y1 = min(alto0, int((c.caja.y + c.caja.h) * alto0) + margen + 1)
+        dentro = casillas_dibujadas(img0[y0:y1, x0:x1], dpi0, plazo_s=None, _reducir=False)
+        for motivo, n in (dentro.descartadas or {}).items():
+            res.descartar(motivo, n)
+        if not dentro:
+            continue
+        d = max(dentro, key=lambda x: x.caja.w * x.caja.h)
+        w, h = x1 - x0, y1 - y0
+        caja = Caja((x0 + d.caja.x * w) / ancho0, (y0 + d.caja.y * h) / alto0, d.caja.w * w / ancho0,
+                    d.caja.h * h / alto0)
+        if any(_solape(caja, v) >= 0.5 for v in vistas):
+            continue
+        vistas.append(caja)
+        res.append(CasillaDibujada(caja, d.marcada, d.tinta, c.pareja))
+    return res
 
 
 def _sin_peines(cajas: list[tuple[int, int, int, int]]

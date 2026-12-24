@@ -661,15 +661,15 @@ def dimensiones_imagen(cab: bytes) -> tuple[int, int] | None:
                 return w, h
             i += 2 + largo
         return None
-    if cab[:4] == b"RIFF" and cab[8:12] == b"WEBP" and len(cab) >= 30:
-        trozo = cab[12:16]
-        if trozo == b"VP8 ":
+    if cab[:4] == b"RIFF" and cab[8:12] == b"WEBP" and len(cab) >= 16:
+        trozo = cab[12:16]                         # cada variante, con su propia longitud mínima
+        if trozo == b"VP8 " and len(cab) >= 30:
             w, h = struct.unpack("<HH", cab[26:30])
             return w & 0x3FFF, h & 0x3FFF
-        if trozo == b"VP8L" and cab[20] == 0x2F:
+        if trozo == b"VP8L" and len(cab) >= 25 and cab[20] == 0x2F:
             bits = struct.unpack("<I", cab[21:25])[0]
             return 1 + (bits & 0x3FFF), 1 + ((bits >> 14) & 0x3FFF)
-        if trozo == b"VP8X":
+        if trozo == b"VP8X" and len(cab) >= 30:
             return 1 + int.from_bytes(cab[24:27], "little"), 1 + int.from_bytes(cab[27:30], "little")
         return None
     if len(cab) >= 2 and cab[:1] == b"P" and cab[1:2] in b"123456":

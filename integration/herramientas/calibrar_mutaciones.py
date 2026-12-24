@@ -933,7 +933,7 @@ MUTACIONES = [
      'formato = [] if self.config.formularios else ["-png"]', 'formato = []',
      'tests/test_ocr.py::test_formularios_apagados_por_defecto_leen_como_siempre'),
     ('OC31', 'WebP sin tamaño', 'documentos.py',
-     '    if cab[:4] == b"RIFF" and cab[8:12] == b"WEBP" and len(cab) >= 30:', '    if False:',
+     '    if cab[:4] == b"RIFF" and cab[8:12] == b"WEBP" and len(cab) >= 16:', '    if False:',
      'tests/test_ocr.py::test_tamano_de_webp_pnm_y_jpeg_con_relleno'),
     ('OC32', 'JPEG con relleno sin tamaño', 'documentos.py',
      '            if marca == 0xFF:                      # bytes de relleno 0xFF entre segmentos', '            if False:',
@@ -978,6 +978,9 @@ MUTACIONES = [
     ('OC46', 'aviso de casillas dudosas sin su motivo', 'documentos.py',
      'f"marcadas (no se escriben{motivos}); revisar a mano"', '"marcadas (no se escriben); revisar a mano"',
      'tests/test_relectura_formularios.py::test_la_lectura_elegida_trae_sus_contadores_y_lo_que_depende_del_reloj_lleva_huella'),
+    ('OC47', 'casillas de la imagen reducida sin comprobar en la original', 'ocr.py',
+     '    return _en_original(out, img0, dpi0, k) if k > 1 else out', '    return out',
+     'tests/test_formularios_sinteticos.py::test_la_busqueda_de_casillas_tiene_plazo_tope_y_reduce_sin_perder_posiciones'),
     # Control del worker para la web (procesar sin duplicar, pausa).
     ('CTL1', 'la pausa no frena al que está en marcha', 'worker.py',
      'if self.cola.en_pausa(vault):           # una persona',
