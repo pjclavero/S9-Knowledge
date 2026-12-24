@@ -9,6 +9,7 @@ la misma para todos los lectores (lo que ve cada uno se decide después, en `pro
 from __future__ import annotations
 
 import threading
+import time
 from typing import Any, Callable, Iterable, Protocol, TypeVar
 
 from s9k_contrato.conocimiento import Claim
@@ -86,37 +87,77 @@ class Instantanea:
 
 
 class Instantaneas:
-    """La última instantánea de cada bóveda. Una revisión nueva la sustituye: una concesión revocada deja
-    de abrir nada en la consulta siguiente."""
+    """La última instantánea de cada bóveda. Una revisión nueva la sustituye: una concesión revocada deja de abrir nada en la
+    consulta siguiente.
+
+    Mientras se ingiere, cada lote cambia la revisión. Para no recargar con cada uno, una lectura puede servirse de la última
+    completa durante un rato, pero nunca de una anterior a `revision_exigible`: la última escritura que pudo quitar algo de la
+    vista de alguien o que ordenó una persona. La anota el ESCRITOR en `S9KBoveda`, en la misma transacción; si no consta, toda
+    revisión es exigible y siempre se sirve lo último."""
 
     INTENTOS = 3
+    MARGEN_S = 30.0                                           # una lectura no recarga antes
+    LIMITE_S = 300.0                                          # si no se consigue cargar, hasta cuándo vale la anterior
 
-    def __init__(self, almacen: AlmacenLectura) -> None:
+    def __init__(self, almacen: AlmacenLectura, cronometro: Callable[[], float] = time.monotonic) -> None:
         self._almacen, self._cerrojo, self._ultima = almacen, threading.Lock(), {}
         self._turnos: dict[str, threading.Lock] = {}
+        self._cronometro, self._al_dia = cronometro, {}       # cuándo se supo por última vez que era la última
 
     @staticmethod
     def _revision(tx: LecturaEstado) -> int | None:
         r = tx.leer(M.BOVEDA, [tx.vault_id])
         return int(r[0]["revision"]) if r else None
 
-    def de(self, vault_id: str) -> Instantanea | None:
-        """None si la bóveda no tiene nada publicado. Tras publicar, carga uno y los demás esperan a esa carga."""
-        revision = self._almacen.leer_con(vault_id, self._revision)
-        if revision is None:
+    @staticmethod
+    def _marcas(tx: LecturaEstado) -> tuple[int, int] | None:
+        """(la última revisión, la más antigua que aún se puede servir)."""
+        r = tx.leer(M.BOVEDA, [tx.vault_id])
+        if not r:
             return None
-        if (ya := self._de_revision(vault_id, revision)) is not None:
+        ultima, exigible = int(r[0]["revision"]), r[0].get("revision_exigible")
+        return ultima, exigible if type(exigible) is int and 0 <= exigible <= ultima else ultima
+
+    def de(self, vault_id: str, margen_s: float = 0.0, *, respaldo: bool = False) -> Instantanea | None:
+        """None si la bóveda no tiene nada publicado. Tras publicar, carga uno y los demás esperan a esa carga. `margen_s`: vale la
+        última completa si no tiene más antigüedad. `respaldo`: vale, hasta `LIMITE_S`, si no se consigue cargar la nueva."""
+        marcas = self._almacen.leer_con(vault_id, self._marcas)
+        if marcas is None:
+            return None
+        if (ya := self._servible(vault_id, marcas, margen_s)) is not None:
             return ya
         with self._cerrojo:
             turno = self._turnos.setdefault(vault_id, threading.Lock())
         with turno:
-            return self._almacen.leer_con(vault_id, lambda tx: self._cargar(tx, vault_id))
+            if margen_s and (ya := self._servible(vault_id, self._almacen.leer_con(vault_id, self._marcas), margen_s)) is not None:
+                return ya                                     # la acaba de cargar otro
+            try:
+                return self._almacen.leer_con(vault_id, lambda tx: self._cargar(tx, vault_id))
+            except NoDisponible:
+                # Se vuelve a preguntar: mientras se cargaba pudo cerrarse algo.
+                ya = self._servible(vault_id, self._almacen.leer_con(vault_id, self._marcas), self.LIMITE_S) if respaldo else None
+                if ya is None:
+                    raise
+                return ya
+
+    def _servible(self, vault_id: str, marcas: tuple[int, int] | None, antiguedad_s: float) -> Instantanea | None:
+        if marcas is None:
+            return None
+        ultima, exigible = marcas
+        if (ya := self._de_revision(vault_id, ultima)) is not None:
+            return ya
+        with self._cerrojo:
+            ya, al_dia = self._ultima.get(vault_id), self._al_dia.get(vault_id, 0.0)
+        if ya is None or not exigible <= ya.revision < ultima:
+            return None
+        return ya if 0 < antiguedad_s and self._cronometro() - al_dia <= antiguedad_s else None
 
     def _de_revision(self, vault_id: str, revision: int) -> Instantanea | None:
         with self._cerrojo:
             ya = self._ultima.get(vault_id)
-        if ya is not None and ya.revision == revision:
-            return ya
+            if ya is not None and ya.revision == revision:
+                self._al_dia[vault_id] = self._cronometro()
+                return ya
         return None
 
     def _cargar(self, tx: LecturaEstado, vault_id: str) -> Instantanea | None:
@@ -132,6 +173,6 @@ class Instantaneas:
                 continue
             nueva = Instantanea(vault_id, revision, registros)
             with self._cerrojo:
-                self._ultima[vault_id] = nueva
+                self._ultima[vault_id], self._al_dia[vault_id] = nueva, self._cronometro()
             return nueva
         raise NoDisponible

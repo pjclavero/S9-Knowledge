@@ -36,14 +36,15 @@ class ServicioLectura:
 
     def abrir(self, vault_id: str, usuario_id: str | None, seleccion: Seleccion = Seleccion()) -> Consultas:
         """`usuario_id`: la persona, tal como la conoce el directorio."""
-        _, lector, p, ambitos = self.perspectiva(vault_id, usuario_id, seleccion)
+        _, lector, p, ambitos = self.perspectiva(vault_id, usuario_id, seleccion, margen_s=Instantaneas.MARGEN_S)
         if lector.ver_como is not None:
             self._auditar(lector.ver_como)
         return Consultas(vault_id, p, ambitos, lector.ctx.cadena(), self._puntuador)
 
-    def publicado(self, vault_id: str) -> Instantanea | None:
-        """Sin filtrar: solo para que el propio servidor compruebe el catálogo."""
-        return self._instantaneas.de(vault_id)
+    def publicado(self, vault_id: str, *, respaldo: bool = False) -> Instantanea | None:
+        """Sin filtrar: solo para que el propio servidor compruebe el catálogo. Sin `respaldo`, lo último o `NoDisponible`: para
+        saber si una orden quedó aplicada."""
+        return self._instantaneas.de(vault_id, respaldo=respaldo)
 
     def ensayar(self, vault_id: str, trabajo: Callable[[Borrador], T]) -> T:
         """Sin filtrar: `trabajo` planifica sobre un borrador de lo publicado, que nunca se escribe."""
@@ -54,12 +55,13 @@ class ServicioLectura:
         lector = resolver(b, self._directorio, persona_id, Seleccion(ambito_id=ambito_id), self._reloj())
         return lector, Proyeccion(b, lector.ctx)
 
-    def perspectiva(self, vault_id: str, usuario_id: str | None, seleccion: Seleccion) \
+    def perspectiva(self, vault_id: str, usuario_id: str | None, seleccion: Seleccion, *, margen_s: float = 0.0) \
             -> tuple[Instantanea, Lector, Proyeccion, list[AmbitoView]]:
-        """`NoEncontrado` tanto si la bóveda, el ámbito o el personaje no existen como si no son suyos."""
+        """`NoEncontrado` tanto si la bóveda, el ámbito o el personaje no existen como si no son suyos. `margen_s`: solo al leer; una
+        orden parte de lo último y, si no se consigue cargar, el escritor comprueba si lo que se miró ha cambiado."""
         seleccion.comprobar_forma()
         acceso_de(self._directorio, vault_id, usuario_id)
-        b = self._instantaneas.de(vault_id)
+        b = self._instantaneas.de(vault_id, margen_s, respaldo=True)
         if b is None or b.nodo(M.AMBITO, ambito_raiz(vault_id)) is None:
             raise NoEncontrado
         elige = seleccion.ambito_id is not None and seleccion.personaje_id is None and seleccion.ver_como is None

@@ -789,6 +789,10 @@ class Proyeccion:
         """De esos elementos, los que ve."""
         return self._elementos({clave_elemento(e): e for e in refs}.values())
 
+    def ve_registro(self, etiqueta: str, ident: str) -> bool:
+        """Ese registro concreto: el mismo nombre puede constar en varios ámbitos, cada uno con su nivel."""
+        return self._ve(etiqueta, ident)
+
     def ve_elemento(self, e: ElementoRef, ambito_id: str) -> bool:
         """¿Puede dar una orden sobre este elemento de este ámbito? Tiene que poder mostrarse, y verse TODOS sus
         registros en el ámbito (una descripción puede tener varios niveles)."""

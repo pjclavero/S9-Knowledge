@@ -15,7 +15,8 @@ from s9k_integracion.errores import ErrorIntegracion
 from s9k_integracion.escritor import modelo as M
 from s9k_web import NoEncontrado, PeticionInvalida, SinPermiso, textos
 from s9k_web.errores import (AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer, ClasificacionCambiada, ErrorLectura, FaltaDecidir,
-                             FaltanPiezas, HayMasPorDecidir, NoDisponible, OrdenNoAplicable, OtraParada, SinConfirmar, VistaCambiada)
+                             FaltanPiezas, HayMasPorDecidir, NoDisponible, OrdenNoAplicable, OtraParada, RegresoCambiado, SinConfirmar,
+                             VistaCambiada)
 
 
 @pytest.fixture
@@ -490,6 +491,28 @@ def test_cerrar_un_documento_ensena_antes_todo_lo_que_se_cierra(w):
     assert b"posadera" not in w.abrir("jugador", ambito_id=P1_).exportar()
 
 
+def test_lo_que_cierra_un_documento_no_cuenta_un_registro_que_no_ve(w):
+    """El nombre es público en la raíz y, en P1, alguien lo hizo secreto: quien no ve secretos no se entera de ese otro."""
+    l = Lote("rio", doc="rio")
+    a = l.frase("Nilo pesca en el río")
+    l.afirma(l.entidad("Nilo", a), "pesca_en", "el río", a, clave="rio")
+    w.mundo.lote(l)
+    l = Lote("taberna", ambito=P1, nivel="partida", doc="taberna")
+    a = l.frase("Nilo entra en la taberna")
+    nilo = l.entidad("Nilo", a)
+    l.afirma(nilo, "entra_en", "la taberna", a, clave="taberna")
+    w.mundo.lote(l)
+    nombre = elemento("nombre", nilo, "Nilo")
+    corregir(w.mundo, "cambiar_visibilidad", [nilo], {"nivel": "secreto", "ambito_id": P1_, "elementos": [nombre.model_dump(mode="json")]}, "en P1")
+    que = lambda: w.ordenes.que_cierra(w["directora"], V, P1_, l.doc, "denegado")  # noqa: E731
+    todo = que()
+    assert ("nombre", "secreto") in {(x.elemento.tipo.value, x.nivel_actual.value) for x in todo.cerradas} and todo.sustituidas
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, sorted({*CASI} - {"ver_secreto"}), "m")
+    r = que()
+    assert {x.elemento.tipo.value for x in r.cerradas} == {"evidencia", "afirmacion"} and not r.sustituidas
+    assert "secreto" not in r.model_dump_json() and w.abrir("directora", ambito_id=P1_).ficha(nilo).preferred_label == "Nilo"
+
+
 def test_una_confirmacion_perdida_tambien_dice_lo_que_sustituye(w, monkeypatch):
     o, d = w.ordenes, w["directora"]
     trozo, hechos = ids_del(trozo_de(w, "directora", "diario1", "robó el grano"))
@@ -700,7 +723,7 @@ def test_un_documento_dado_de_baja_que_vuelve_espera_a_que_alguien_decida(w, mis
     resolver = lambda q, huella, si, doc=ids[ruta], a=P1_: o.resolver_regreso(w[q], V, a, doc, huella, si, "m")  # noqa: E731
     assert error(resolver, "jugador", r.huella, True)[0] is SinPermiso
     assert error(lambda: resolver("general", r.huella, True, a=R)) == error(lambda: resolver("general", r.huella, True, derive_id("doc", V, "no"), R))
-    assert error(resolver, "directora", "otra", True)[0] is OrdenNoAplicable and not ve(w, "jugador", "eva-puerto", ambito_id=P1_)
+    assert error(resolver, "directora", "otra", True)[0] is RegresoCambiado and not ve(w, "jugador", "eva-puerto", ambito_id=P1_)
     resolver("directora", r.huella, True)
     assert not o.regresos(d, V, P1_) and ve(w, "jugador", "eva-puerto", ambito_id=P1_) is mismo      # con otro contenido, lo de antes no vuelve
     assert ruta in {t.ruta for t in o.trabajos(d, V, P1_)}                                           # y se ve su trabajo aunque siga retirado
@@ -715,6 +738,23 @@ def test_mantener_la_baja_de_un_documento_que_vuelve(w):
     r, = o.regresos(d, V, P1_)
     o.resolver_regreso(d, V, P1_, r.document_id, r.huella, False, "sigue sin valer")
     assert not o.regresos(d, V, P1_) and w.lector.documentos(V)[ruta]["estado"] == "baja" and not ve(w, "jugador", "eva-puerto", ambito_id=P1_)
+
+
+@pytest.mark.parametrize("readmitir", [True, False])
+def test_el_regreso_se_compara_tambien_al_decidirlo(w, monkeypatch, readmitir):
+    o, d, ruta = w.ordenes, w["directora"], ruta_de(w, "diario1")
+    ids, recibidas = perder(w, ruta), []
+    o.resolver_desaparecido(d, V, P1_, ids[ruta], False, "m")
+    w.fichero(ruta, "otra cosa")
+    w.pasadas()
+    r, = o.regresos(d, V, P1_)
+
+    def decide(vault_id, document_id, *, autor, motivo, huella):                  # la firma que se pide a la integración
+        recibidas.append((vault_id, document_id, huella))
+        raise ErrorIntegracion("notas/diario1.txt ha cambiado", codigo="regreso_cambiado")
+    monkeypatch.setattr(o._trabajos.decisiones, "readmitir" if readmitir else "mantener_baja", decide)
+    clase, texto, _ = error(lambda: o.resolver_regreso(d, V, P1_, r.document_id, r.huella, readmitir, "m"))
+    assert clase is RegresoCambiado and "diario1" not in texto and recibidas == [(V, r.document_id, r.huella)]
 
 
 def test_pasar_un_documento_a_otro_ambito(w):

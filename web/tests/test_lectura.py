@@ -18,6 +18,8 @@ from s9k_contrato.web import DimensionTemporal
 from s9k_integracion.escritor import modelo as M
 from s9k_web import NoEncontrado, PeticionInvalida, SinPermiso, textos
 from s9k_web.acceso import resolver
+from s9k_web.errores import NoDisponible
+from s9k_web.instantanea import Instantaneas
 
 
 @pytest.fixture(scope="module")
@@ -473,6 +475,83 @@ def test_no_se_mezclan_dos_revisiones():
     q = s.abrir(V, None)
     assert veces and "Ana — vive en — Puerto" not in frases(q)
     assert s._instantaneas.de(V).nodo(M.CORRECCION, derive_id("cor", V, "retractar", "prueba")) is not None
+
+
+@pytest.fixture
+def ingiriendo():
+    """Una bóveda abierta en la que entra un lote que solo añade: el escritor no toca `revision_exigible`."""
+    w = Mundo()
+    s = servicio(w.almacen)
+    w.ahora, w.s, w.boveda = 0.0, s, w.almacen.nodos[(M.BOVEDA, V, V)]
+    s._instantaneas._cronometro = lambda: w.ahora
+    w.boveda["revision_exigible"] = w.boveda["revision"]
+    w.sale = lambda: "Ana — toca — el laúd" in frases(s.abrir(V, None))
+    assert not w.sale()
+    l = Lote("laud", doc="laud")
+    l.afirma(l.referir(ANA), "toca", "el laúd", l.frase("Ana toca el laúd"), clave="laud")
+    w.lote(l)
+    w.boveda = w.almacen.nodos[(M.BOVEDA, V, V)]
+    w.boveda["revision_exigible"] = w.boveda["revision"] - 1
+    return w
+
+
+def sin_poder_cargar(w, monkeypatch, entretanto=lambda: None):
+    """Cada vez que se lee la bóveda entera, otra publicación termina a mitad."""
+    original = w.almacen.leer_con
+
+    def leer_con(vault_id, trabajo):
+        def dentro(tx):
+            listar = tx.listar
+
+            def intercalada(etiqueta):
+                if etiqueta == M.EVENTO:
+                    tx.nodos[(M.BOVEDA, V, V)] = {**tx.nodos[(M.BOVEDA, V, V)], "revision": tx.nodos[(M.BOVEDA, V, V)]["revision"] + 1}
+                    entretanto()
+                return listar(etiqueta)
+            tx.listar = intercalada
+            return trabajo(tx)
+        return original(vault_id, dentro)
+    monkeypatch.setattr(w.almacen, "leer_con", leer_con)
+
+
+def test_mientras_se_ingiere_no_se_recarga_con_cada_lote(ingiriendo):
+    w = ingiriendo
+    w.ahora = Instantaneas.MARGEN_S
+    assert not w.sale()
+    w.ahora += 1
+    assert w.sale()
+    assert w.s.publicado(V).revision == w.boveda["revision"]
+
+
+@pytest.mark.parametrize("marca", ["la nueva", "ninguna", "imposible"])
+def test_un_cierre_se_ve_al_momento_aunque_se_este_ingiriendo(ingiriendo, marca):
+    """Y si el escritor no lo dice, o dice algo imposible, se sirve siempre lo último."""
+    w = ingiriendo
+    w.boveda["revision_exigible"] = {"la nueva": w.boveda["revision"], "ninguna": None, "imposible": w.boveda["revision"] + 1}[marca]
+    assert w.sale()
+
+
+def test_si_no_se_consigue_cargar_vale_la_anterior_un_rato(ingiriendo, monkeypatch):
+    w = ingiriendo
+    sin_poder_cargar(w, monkeypatch)
+    w.ahora = Instantaneas.LIMITE_S
+    assert not w.sale()
+    with pytest.raises(NoDisponible):                        # para saber si una orden se aplicó, no vale
+        w.s.publicado(V)
+    w.ahora += 1
+    with pytest.raises(NoDisponible):
+        w.sale()
+
+
+def test_si_no_se_consigue_cargar_tampoco_vale_una_anterior_a_un_cierre(ingiriendo, monkeypatch):
+    w = ingiriendo
+
+    def cierre():
+        w.boveda["revision_exigible"] = w.boveda["revision"]
+    sin_poder_cargar(w, monkeypatch, cierre)
+    w.ahora = Instantaneas.LIMITE_S
+    with pytest.raises(NoDisponible):
+        w.sale()
 
 
 def test_un_registro_de_otra_boveda_no_se_sirve():

@@ -7,6 +7,7 @@ paralelo no lo esquiva), vale igual para nombres que no existen y nunca va solo 
 nombre de otra persona se frena a sí mismo, no a ella."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import ipaddress
 import secrets
@@ -16,7 +17,8 @@ import uuid
 
 from . import contrasenas
 from .base import Base, motivo_valido
-from .errores import CredencialesInvalidas, DemasiadosIntentos, NoEncontrado, OrdenNoAplicable, PeticionInvalida, SesionNoValida, SinPermiso
+from .errores import (CredencialesInvalidas, DemasiadosALaVez, DemasiadosIntentos, NoEncontrado, OrdenNoAplicable, PeticionInvalida, SesionNoValida,
+                      SinPermiso)
 
 DURACION_S, INACTIVIDAD_S = 12 * 3600, 3600
 REFRESCO_S = 60                                               # cada cuánto se anota que una sesión sigue en uso
@@ -100,7 +102,12 @@ class Autenticacion:
         intento, par = self._contar_intento(nombre, origen)
         with self._b.leer() as c:
             p = c.execute("SELECT * FROM personas WHERE nombre=?", (nombre,)).fetchone()
-        bien = contrasenas.comprobar(contrasena, p["contrasena"] if p else _NADIE)
+        try:
+            bien = contrasenas.comprobar(contrasena, p["contrasena"] if p else _NADIE)
+        except DemasiadosALaVez:                              # no se ha probado nada: no cuenta como fallo
+            with self._b.cambiar() as c:
+                c.execute("DELETE FROM intentos WHERE intento=?", (intento,))
+            raise
         with self._b.cambiar() as c:
             if not bien or p is None or not p["activa"]:
                 self._b.anotar(c, p["persona_id"] if p else None, "inicio_de_sesion", resultado="denegada")
@@ -111,9 +118,13 @@ class Autenticacion:
         return p
 
     def iniciar(self, nombre: str, contrasena: str, origen: str) -> str:
-        """Valor de sesión, que solo se entrega aquí. `origen`: dirección de la que llega, según el servidor."""
+        """Valor de sesión, que solo se entrega aquí. `origen`: la dirección real del cliente, según el servidor.
+        Detrás de un proxy no es la de la conexión, que sería la misma para todos (véase el README)."""
         p = self._verificar(normalizar_nombre(nombre), contrasena, origen)
-        nueva = contrasenas.cifrar(contrasena) if contrasenas.desfasada(p["contrasena"]) else p["contrasena"]
+        nueva = p["contrasena"]
+        if contrasenas.desfasada(nueva):
+            with contextlib.suppress(DemasiadosALaVez):       # ya se renovará la próxima vez
+                nueva = contrasenas.cifrar(contrasena)
         valor, ahora = secrets.token_urlsafe(32), self._b.reloj()
         with self._b.cambiar() as c:
             # Si entretanto cambió la contraseña o se desactivó la cuenta, no hay sesión.

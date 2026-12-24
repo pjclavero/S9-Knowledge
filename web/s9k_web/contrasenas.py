@@ -12,36 +12,49 @@ import hmac
 import os
 import threading
 
+from .errores import DemasiadosALaVez
+
 MINIMO, MAXIMO = 12, 1024
 #: (log2 de N, r, p): 32 MiB por cálculo y unas décimas de segundo.
 COSTE = (15, 8, 3)
+#: Cálculos a la vez, cuántos más pueden esperar y cuánto, como mucho.
+A_LA_VEZ, COLA, PLAZO_S = 2, 10, 5.0
 
 
 class _Turnos:
-    """Cálculos a la vez: acota la memoria que puede consumir quien envía muchos inicios de sesión. Pasa antes el ÚLTIMO en
-    llegar: con una avalancha en cola, quien entra ahora no la espera entera."""
+    """Cálculos a la vez: acota la memoria que puede consumir quien envía muchos inicios de sesión. Se atiende por orden de
+    llegada; con la cola llena o pasado el plazo, `DemasiadosALaVez`: nadie se queda esperando sin saber."""
 
-    def __init__(self, libres: int) -> None:
-        self._libres, self._cerrojo, self._espera = libres, threading.Lock(), []
+    def __init__(self, libres: int, cola: int, plazo_s: float) -> None:
+        self._libres, self._cola, self._plazo = libres, cola, plazo_s
+        self._cerrojo, self._espera = threading.Lock(), []
 
     def __enter__(self) -> None:
         with self._cerrojo:
             if self._libres:
                 self._libres -= 1
                 return
+            if len(self._espera) >= self._cola:
+                raise DemasiadosALaVez
             yo = threading.Event()
             self._espera.append(yo)
-        yo.wait()
+        if yo.wait(self._plazo):
+            return
+        with self._cerrojo:
+            if yo.is_set():                                   # se lo cedieron justo al vencer el plazo
+                return
+            self._espera.remove(yo)
+        raise DemasiadosALaVez
 
     def __exit__(self, *_: object) -> None:
         with self._cerrojo:
             if self._espera:
-                self._espera.pop().set()                      # le cede su turno
+                self._espera.pop(0).set()                     # le cede su turno
             else:
                 self._libres += 1
 
 
-_TURNOS = _Turnos(2)
+_TURNOS = _Turnos(A_LA_VEZ, COLA, PLAZO_S)
 
 
 def _calcular(contrasena: str, sal: bytes, coste: tuple[int, int, int]) -> bytes:

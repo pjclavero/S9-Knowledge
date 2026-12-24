@@ -54,8 +54,8 @@ from .autenticacion import Autenticacion
 from .base import Base, motivo_valido
 from .directorio import AdministracionAccesos
 from .errores import (AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer, ClasificacionCambiada, ErrorLectura, FaltaDecidir,
-                      FaltanPiezas, HayMasPorDecidir, NoDisponible, NoEncontrado, OrdenNoAplicable, OtraParada, PeticionInvalida, SinConfirmar,
-                      SinPermiso, VistaCambiada)
+                      FaltanPiezas, HayMasPorDecidir, NoDisponible, NoEncontrado, OrdenNoAplicable, OtraParada, PeticionInvalida, RegresoCambiado,
+                      SinConfirmar, SinPermiso, VistaCambiada)
 from .instantanea import Instantanea, Registro
 from .proyeccion import Proyeccion, vista_ambito
 from .servicio import ServicioLectura
@@ -79,7 +79,8 @@ CAMBIOS_PROVEEDORES = frozenset({
 #: Lo que tiene nivel propio y se enseña al cerrar un documento. Los fragmentos se enseñan por sus citas.
 _CON_NIVEL = (M.EVIDENCIA, M.AFIRMACION, M.EVENTO, M.EQUIVALENCIA, M.DESCRIPCION, M.NOMBRE, M.ENTIDAD)
 _RECHAZOS: dict[str, type[OrdenNoAplicable]] = {
-    CLASIFICACION_CAMBIADA: ClasificacionCambiada, YA_EXISTE: AmbitoYaRegistrado, VISTA_CAMBIADA: VistaCambiada}
+    CLASIFICACION_CAMBIADA: ClasificacionCambiada, YA_EXISTE: AmbitoYaRegistrado, VISTA_CAMBIADA: VistaCambiada,
+    "regreso_cambiado": RegresoCambiado}
 #: Veces que se reenvía una orden de visibilidad porque lo publicado cambió sin que cambiase lo que ve quien la da.
 REENVIOS = 3
 #: (piezas, objetivos, cambio): una corrección de una orden de visibilidad.
@@ -138,7 +139,7 @@ class ServicioOrdenes:
         if not isinstance(ambito_id, str) or not isinstance(persona_id, str):
             raise PeticionInvalida
         self._accesos.exigir(persona_id, vault_id, ambito_id, {permiso})
-        return _Contexto(self._lectura.publicado(vault_id), None, vault_id, ambito_id, persona_id, self._cuentas.nombre_de(persona_id))
+        return _Contexto(self._lectura.publicado(vault_id, respaldo=True), None, vault_id, ambito_id, persona_id, self._cuentas.nombre_de(persona_id))
 
     def _del_sistema(self, persona_id: str) -> _Contexto:
         self._cuentas.exigir_sistema(persona_id)
@@ -353,7 +354,8 @@ class ServicioOrdenes:
     @staticmethod
     def _sustituidas(cx: _Contexto, ids: Iterable[str], salvo: Collection[str] = ()) -> list[ElementoVisible]:
         """Las que ve, tal como las veía antes de la orden. `salvo`: lo que la propia orden decide."""
-        rs = [r for i in sorted(set(ids) - set(salvo)) for e in (*_CON_NIVEL, M.FRAGMENTO) if (r := cx.b.nodo(e, i)) is not None]
+        rs = [r for i in sorted(set(ids) - set(salvo)) for e in (*_CON_NIVEL, M.FRAGMENTO)
+              if (r := cx.b.nodo(e, i)) is not None and cx.p.ve_registro(e, i)]
         return cx.p.visibles(ref_de(r) for r in rs)
 
     def _alcance(self, cx: _Contexto, cierre: AlcanceView | None = None, salvo: Collection[str] = ()) -> AlcanceView:
@@ -367,16 +369,18 @@ class ServicioOrdenes:
             return None
         c = self._correccion(cx, CorrectionOp.cambiar_visibilidad, [document_id], {"nivel": n.value}, "ensayo")
 
-        def ensayo(b: Borrador) -> tuple[list[tuple[Registro, str]], set[str]]:
+        def ensayo(b: Borrador) -> tuple[list[tuple[str, Registro, str]], set[str]]:
             borrador = Contexto(b, self._reloj())
             aplicar_correccion(borrador, c)
             cambios = b.plan().cambiar
-            return [(r, nuevo["nivel"]) for e in _CON_NIVEL for i, nuevo in cambios.get(e, ())
+            return [(e, r, nuevo["nivel"]) for e in _CON_NIVEL for i, nuevo in cambios.get(e, ())
                     if nuevo.get("nivel") and (r := cx.b.nodo(e, i)) is not None], borrador.sustituidas
         with _sin_detalles():
             cambian, decididas = self._lectura.ensayar(cx.vault_id, ensayo)
         cerradas, refs = [], set()
-        for r, nivel in cambian:
+        for etiqueta, r, nivel in cambian:
+            if not cx.p.ve_registro(etiqueta, r["id"]):      # aunque vea lo mismo en otro ámbito: ni su nivel ni que existe
+                continue
             e = ref_de(r)
             refs.add(clave_elemento(e))
             for v in cx.p.visibles([e]):
@@ -749,10 +753,10 @@ class ServicioOrdenes:
             if v is None:
                 raise NoEncontrado
             if v.huella != huella:
-                raise OrdenNoAplicable
+                raise RegresoCambiado
             cx.solicitar()
             with _sin_detalles():
-                (t.decisiones.readmitir if readmitir else t.decisiones.mantener_baja)(vault_id, document_id, autor=cx.nombre, motivo=motivo)
+                t.resolver_regreso(vault_id, v, readmitir, cx.nombre, motivo)
 
     # ------------------------------------------------------------- campañas, partidas y cambio de ámbito
     def crear_ambito(self, persona_id: str, vault_id: str, padre_id: str, nivel: str, nombre: str, motivo: str) -> AmbitoCreadoView:

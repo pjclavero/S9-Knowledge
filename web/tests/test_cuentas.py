@@ -6,6 +6,8 @@ import json
 import os
 import sqlite3
 import stat
+import threading
+import time
 
 import pytest
 
@@ -14,7 +16,7 @@ from mundo import ANA, BRUNO, EVA, LECTORES, P1_, P2_, SOMBRA, V, Mundo, servici
 from puesto import CASI, CLAVE, Puesto
 from s9k_web import Autenticacion, Base, NoEncontrado, PeticionInvalida, SinPermiso, contrasenas, primer_administrador
 from s9k_web.base import BaseNoUtilizable
-from s9k_web.errores import CredencialesInvalidas, DemasiadosIntentos, OrdenNoAplicable, SesionNoValida
+from s9k_web.errores import CredencialesInvalidas, DemasiadosALaVez, DemasiadosIntentos, OrdenNoAplicable, SesionNoValida
 
 
 @pytest.fixture(scope="module")
@@ -214,6 +216,55 @@ def test_una_cuenta_inexistente_cuesta_lo_mismo(w, monkeypatch):
         with pytest.raises(CredencialesInvalidas):
             w.cuentas.iniciar(n, "clave equivocada", "x")
     assert len(llamadas) == 2 and all(g.startswith("scrypt$") for g in llamadas)
+
+
+def esperar_cola(t, n):
+    fin = time.monotonic() + 5
+    while len(t._espera) != n and time.monotonic() < fin:
+        time.sleep(0.001)
+    assert len(t._espera) == n
+
+
+def test_los_calculos_se_atienden_por_orden_y_la_cola_es_corta():
+    t, orden = contrasenas._Turnos(1, 2, 5.0), []
+
+    def uno(i):
+        with t:
+            orden.append(i)
+    hilos = [threading.Thread(target=uno, args=(i,), daemon=True) for i in range(2)]
+    with t:
+        for n, h in enumerate(hilos):
+            h.start()
+            esperar_cola(t, n + 1)
+        antes = time.monotonic()
+        with pytest.raises(DemasiadosALaVez):                 # no cabe: se dice ya
+            uno(2)
+        assert time.monotonic() - antes < 2
+    for h in hilos:
+        h.join(5)
+    assert orden == [0, 1]
+
+
+def test_nadie_espera_mas_que_el_plazo_ni_se_pierde_su_turno():
+    t = contrasenas._Turnos(1, 2, 0.05)
+    with t:
+        antes = time.monotonic()
+        with pytest.raises(DemasiadosALaVez):
+            t.__enter__()
+        assert time.monotonic() - antes < 1.5 and not t._espera
+    with t:
+        assert t._libres == 0
+    assert t._libres == 1
+
+
+def test_no_haber_podido_comprobarla_no_cuenta_como_fallo(w, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(contrasenas, "_TURNOS", contrasenas._Turnos(0, 0, 0.0))
+        for _ in range(20):
+            for nombre in ("jugador", "no existe"):           # la misma respuesta
+                with pytest.raises(DemasiadosALaVez):
+                    w.cuentas.iniciar(nombre, CLAVE, "x")
+    assert w.cuentas.iniciar("jugador", CLAVE, "x")
 
 
 def test_las_cuentas_las_gestiona_quien_administra_el_sistema(w):

@@ -15,6 +15,7 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parents[2]
 P, C, A, I, S = "proyeccion.py", "consultas.py", "acceso.py", "instantanea.py", "servicio.py"
 D, N, B, X, O, J, K = "directorio.py", "autenticacion.py", "base.py", "primer_administrador.py", "ordenes.py", "trabajos.py", "cache.py"
+Z = "contrasenas.py"
 #: Las que empiezan por estas letras se comprueban con las pruebas de cuentas y órdenes; el resto, con las de lectura.
 DE_GESTION = ("D", "N", "O", "T")
 # (id, fuga, fichero, original, mutado)
@@ -149,7 +150,19 @@ MUTACIONES = [
     ("O31", "otra parada contada como un fallo cualquiera", O, "OtraParada() if isinstance(e.__cause__, ParadasSinVer) else _rechazo", "_rechazo"),
     ("O32", "documento cerrado sin enseñar lo que cierra", O, "if cierre is not None and cierre.cerradas and vista != cierre.huella:", "if False:"),
     ("O33", "decisiones sustituidas sin decirlo", O, "        cx.sustituidas |= ", "        _ = "),
-    ("O35", "regreso decidido con otro contenido", O, "            if v.huella != huella:\n                raise OrdenNoAplicable\n", ""),
+    ("O35", "regreso decidido con otro contenido", O, "            if v.huella != huella:\n                raise RegresoCambiado\n", ""),
+    ("T10", "regreso decidido sin decir qué contenido se vio", J, 'visto = {"huella": v.huella} if', "visto = {} if"),
+    ("O44", "cierre que cuenta un registro que no ve", O, "if not cx.p.ve_registro(etiqueta, r[\"id\"]):", "if False:"),
+    ("O45", "decisión sustituida en un registro que no ve", O, " and cx.p.ve_registro(e, i)]", "]"),
+    ("N19", "cola de cálculos sin límite", Z, "if len(self._espera) >= self._cola:", "if False:"),
+    ("N20", "espera sin plazo", Z, "yo.wait(self._plazo)", "yo.wait(self._plazo * 40)"),
+    ("N21", "pasa antes el último en llegar", Z, "self._espera.pop(0)", "self._espera.pop()"),
+    ("N22", "saturación contada como contraseña equivocada", N, 'c.execute("DELETE FROM intentos WHERE intento=?", (intento,))', "pass"),
+    ("I5", "instantánea anterior a un cierre", I, "not exigible <= ya.revision < ultima", "not ya.revision < ultima"),
+    ("I6", "instantánea sin límite de antigüedad", I, "self._cronometro() - al_dia <= antiguedad_s", "True"),
+    ("I7", "una ingesta deja sin lectura", S, "margen_s, respaldo=True)", "margen_s)"),
+    ("I8", "respaldo sin volver a mirar si algo se cerró", I, "ya = self._servible(vault_id, self._almacen.leer_con(vault_id, self._marcas), self.LIMITE_S)", "ya = self._servible(vault_id, marcas, self.LIMITE_S)"),
+    ("I9", "orden comprobada sobre una instantánea vieja", S, "self._instantaneas.de(vault_id, respaldo=respaldo)", "self._instantaneas.de(vault_id, respaldo=True)"),
     ("T9", "regreso a quien no ve lo pendiente", J, 'r["vault_id"] == b.vault_id and self._visible(b, p, r["ruta"], r["document_id"])[0]', 'r["vault_id"] == b.vault_id'),
     ("B36", "tipo que solo dice una fuente oculta", P, "tipo_visible(r, self._citable),", "tipo_visible(r, lambda i: True),"),
     ("O36", "orden de visibilidad sin decir qué se vio", O, '{**cambio, "vista": vista}', "cambio"),

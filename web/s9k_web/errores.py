@@ -54,6 +54,13 @@ class DemasiadosIntentos(ErrorLectura):
     mensaje_es = "Demasiados intentos. Espera unos minutos antes de volver a probar."
 
 
+class DemasiadosALaVez(ErrorLectura):
+    """No se ha llegado a comprobar nada: no cuenta como intento y no dice si la cuenta existe."""
+
+    estado = 503
+    mensaje_es = "Ahora mismo hay demasiadas personas entrando a la vez. Inténtalo de nuevo en unos segundos."
+
+
 class AmbitoNoDisponible(NoEncontrado):
     """La misma para un ámbito sin registrar y para uno que la persona no alcanza."""
 
@@ -95,6 +102,10 @@ class VistaCambiada(OrdenNoAplicable):
     """Solo si ha cambiado algo de lo que quien ordena ve."""
 
     mensaje_es = "Lo que ibas a decidir ha cambiado desde que lo viste. No se ha aplicado nada: revísalo y repite la orden."
+
+
+class RegresoCambiado(OrdenNoAplicable):
+    mensaje_es = "El documento ha vuelto a cambiar desde que lo viste. No se ha aplicado nada: revísalo y decide de nuevo."
 
 
 class HayMasPorDecidir(OrdenNoAplicable):
