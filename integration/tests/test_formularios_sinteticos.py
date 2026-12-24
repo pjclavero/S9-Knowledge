@@ -146,6 +146,17 @@ def test_dos_recuadros_con_digitos_no_son_casillas_y_la_palabra_que_toca_la_deja
     assert cc.descartadas == {"peine": 2} and casillas_contadas(cc)["casillas_dudosas"] == 2
     lineas, *_ = lineas_de_tsv(tsv, casillas=cc)
     assert "0" in lineas[0].texto and "7" in lineas[0].texto and lineas[0].texto.count("[X]") == 1
+    # «0» y «1» leídos como «O» y «|» no son marcas de pareja: peine, no «[X] [X]». Y una pareja con las dos
+    # marcadas tampoco se escribe, aunque se lea una X en cada una.
+    for a, b in (("O", "|"), ("X", "X")):
+        tsv2 = _tsv([(1, 112, 108, 16, 26, 80, a), (1, 162, 108, 16, 26, 80, b), (1, 603, 103, 36, 36, 50, "X")],
+                    ancho=1400, alto=400)
+        cc2 = conciliar_casillas(tsv2, cs)
+        assert [round(c.caja.x * 1400) for c in cc2] == [600, 650] and cc2.descartadas == {"peine": 2}, (a, b)
+    # El aspa de la «Sí/No» leída como «O»: no es marca de pareja, tampoco se escribe.
+    tsv2 = _tsv([(1, 603, 103, 36, 36, 50, "O")], ancho=1400, alto=400)
+    cc2 = conciliar_casillas(tsv2, cs)
+    assert list(cc2) == [] and cc2.descartadas == {"peine": 4}
     # Sin nada leído dentro, la tinta basta para no tomar la pareja (también la «Sí/No»: se pierde con aviso).
     assert conciliar_casillas(_tsv([], ancho=1400, alto=400), cs).descartadas == {"peine": 4}
     # Una palabra larga que empieza dentro del recuadro marcado: cubre el 20 % del recuadro, no la mitad de ella.
@@ -194,6 +205,18 @@ def test_la_busqueda_de_casillas_tiene_plazo_tope_y_reduce_sin_perder_posiciones
     cs = casillas_dibujadas(doble, 2 * DPI)
     assert cs.motivo is None and [c.marcada for c in cs] == [False, True]
     assert abs(cs[0].caja.x * 1400 - 100) < 6 and abs(cs[1].caja.x * 1400 - 400) < 6
+    # Lo que la reducción inventó y la original no confirma (el anillo de la «O») se avisa, no se calla.
+    assert (cs.descartadas or {}).get("no_confirmada", 0) >= 1
+    # Una casilla de trazo fino girada 2° a 400 ppp: se encuentra o se avisa; nunca desaparece sin más.
+    img = np.full((600, 600), 255, np.uint8)
+    lado, cx, cy, giro = 56, 300, 300, np.radians(2)
+    for t in np.linspace(-lado / 2, lado / 2, 400):
+        for u, v in ((t, -lado / 2), (t, lado / 2), (-lado / 2, t), (lado / 2, t)):
+            x = cx + u * np.cos(giro) - v * np.sin(giro)
+            y = cy + u * np.sin(giro) + v * np.cos(giro)
+            img[int(round(y)), int(round(x))] = 0
+    fina = casillas_dibujadas(img, 400)
+    assert len(fina) == 1 or (fina.descartadas or {}).get("no_confirmada"), fina
     # Casillas dudosas y búsqueda cortada: aviso visible con la página.
     _, _, avisos = _marcar_dudosas([], {3: {"casillas_dudosas": 2, "casillas_no_buscadas": "plazo_agotado"}})
     assert sorted((a["code"], a["pagina"]) for a in avisos) == [("casillas_dudosas", 3), ("casillas_no_buscadas", 3)]
