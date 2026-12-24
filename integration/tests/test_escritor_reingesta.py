@@ -16,7 +16,7 @@ from s9k_contrato.publicacion import Destinatario
 from s9k_contrato.web import AccesoBoveda, Permiso, TopeSesion
 from s9k_integracion.escritor.contexto import ETIQUETA_DE, NoAplicable
 from s9k_integracion.escritor import EscritorCanonico, modelo as M
-from s9k_integracion.escritor.lectura import contexto_lector, nombres_para
+from s9k_integracion.escritor.lectura import avisos_para, contexto_lector, nombres_para
 from test_escritor import _vista, base_partida, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
 from test_escritor_migracion import envejecer, migrar
 
@@ -262,6 +262,17 @@ def test_lo_cerrado_siendo_uno_vale_para_todo_lo_que_era_parte_de_otra_pieza(mun
     quedan = mundo.almacen.volcado(V)
     assert {(e, quedan[e, i]["estado" if op == "retractar" else "nivel"]) for e, i in unidas} == {
         (e, "retractada" if op == "retractar" else "secreto") for e in M.SE_UNEN}
+
+
+def test_lo_que_llega_de_una_fundida_no_avisa_otra_vez_de_lo_mismo(mundo):
+    """Que «oculto» dice en secreto que El Cuervo teme al mar ya consta en el hecho de El Cuervo, hoy unido al de Dora."""
+    corregir(mundo, "fusionar", [CUERVO], {"superviviente": DORA, "revela_identidad": True})
+
+    def suyos():
+        return sorted(leer(mundo, lambda b: [a["id"] for a in avisos_para(b, clasificador(b)) if a["clase"] == "nivel"]))
+    antes = suyos()
+    publicar(mundo, lote_cuervo("tarde"))
+    assert antes and suyos() == antes
 
 
 @pytest.mark.parametrize("nombre", [*(n for n in OPERACIONES if n != "migrar_claves"), *DE_EVENTOS])
