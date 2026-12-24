@@ -40,6 +40,7 @@ jobs:
         image: neo4j:5.26.34
         env:
           NEO4J_AUTH: none
+          NEO4J_dbms_usage__report_enabled: "false"   # sin telemetría a terceros
           NEO4J_dbms_cypher_min__replan__interval: "1h"
         ports:
           - 7687:7687
@@ -163,6 +164,7 @@ jobs:
         image: neo4j:5.26.34
         env:
           NEO4J_AUTH: none
+          NEO4J_dbms_usage__report_enabled: "false"   # sin telemetría a terceros
           NEO4J_dbms_cypher_min__replan__interval: "1h"
         ports:
           - 7687:7687
@@ -278,6 +280,7 @@ jobs:
         image: neo4j:5.26.34
         env:
           NEO4J_AUTH: none
+          NEO4J_dbms_usage__report_enabled: "false"   # sin telemetría a terceros
           NEO4J_dbms_cypher_min__replan__interval: "1h"
         ports:
           - 7687:7687
