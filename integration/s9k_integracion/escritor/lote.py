@@ -52,6 +52,7 @@ from s9k_contrato.web import ids_referidos
 
 from . import equivalencias, fundidas, modelo as M, resolucion
 from .contexto import (
+    ESCRITOR,
     Contexto,
     NoAplicable,
     ambito_ref,
@@ -424,6 +425,7 @@ class PlanificadorLote:
         b.precargar(M.CLAVE_HISTORICA, claves)
         b.buscar(M.AFIRMACION, "clave_logica", claves)
         b.buscar(M.AFIRMACION, "clave_sin_tiempo", claves)
+        b.buscar(M.CORRECCION, "vale_para", claves | {c.claim_id for c in claims})      # lo que alguien cerró siendo uno con otro (`fundidas`)
         siguen = {c.claim_id for c in claims} | citados | {h["registro_id"] for i in claves if (h := b.nodo(M.CLAVE_HISTORICA, i)) is not None}
         while siguen:                                        # y aquellas a las que se unieron
             b.precargar(M.AFIRMACION, siguen)
@@ -992,6 +994,10 @@ class PlanificadorLote:
             for i in dict.fromkeys((ident, primera)):         # y la que esa fuente decía, si hoy es parte de otra
                 asentar(self.cx, M.AFIRMACION, i, tambien_cerrar=True)
             self._avisar_de_sus_apoyos(primera)
+        if h is None:                                        # alguien lo cerró o lo retiró cuando se decía de otra que era la misma
+            fundidas.poner(self.cx, M.AFIRMACION, ident, ESCRITOR)
+            if self.b.nodo(M.AFIRMACION, ident)["estado"] == "retractada":                            # type: ignore[index]
+                self.retiradas[c.claim_id] = (CORRECCION_HUMANA, f"una persona retiró o editó la afirmación {c.claim_id}")
         self._contar(M.AFIRMACION, ident)
 
     def _avisar_de_sus_apoyos(self, ident: str) -> None:

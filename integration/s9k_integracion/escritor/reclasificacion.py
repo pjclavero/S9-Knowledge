@@ -44,7 +44,7 @@ from .fuentes import descartada
 from .identidad import orden_apoyo, props_afirmacion
 from .lectura import sostenida
 from .lote import PlanificadorLote
-from .niveles import a_su_manera, abre, aporte, asentar, cerrado_siendo_una, citas_de_lo_dicho, partes, poner_palabras, sumar
+from .niveles import a_su_manera, abre, aporte, asentar, cerrado_siendo_una, citas_de_lo_dicho, nivel_por, partes, poner_palabras, sumar
 from .ocultacion import SIN_TEXTO, expreso, libre
 from .resolucion import ANULADA, RECLASIFICADO
 from .revelaciones import revocar_concesion
@@ -123,7 +123,8 @@ def reproyectar(cx: Contexto, correccion_id: str, recuperadas: Iterable[str] = (
     documentos: set[str] = set()
     previa = b.nodo(M.CORRECCION, correccion_id)
     tocadas = [(etiqueta, i) for etiqueta, i, _ in json.loads(previa["cambios"])["cambios"]]             # type: ignore[index]
-    tocadas += [(M.ENTIDAD, i) for i in previa.get("vale_para") or [] if (M.ENTIDAD, i) not in tocadas]      # type: ignore[union-attr]
+    tocadas += [(e, i) for i in previa.get("vale_para") or [] for e in (M.ENTIDAD, M.AFIRMACION)             # type: ignore[union-attr]
+                if (e, i) not in tocadas and b.nodo(e, i) is not None]
     for etiqueta, i in [*tocadas, *((M.EQUIVALENCIA, i) for i in recuperadas)]:
         espera = (b.nodo(etiqueta, i) or {}).get("en_espera")
         if espera:
@@ -415,7 +416,8 @@ def _retirar_afirmacion(cx: Contexto, r: Registro, documento_id: str, anular: An
 def _solo_las_que_quedan(cx: Contexto, etiqueta: str, ident: str, soportes: list[Registro], inf: InformeReclasificacion) -> None:
     """Como si el documento no hubiera existido: el elemento no es más visible que la más abierta de sus otras fuentes."""
     soportes = sin_notas(cx.b, cx.b.nodo(etiqueta, ident), soportes) or soportes                         # type: ignore[arg-type]
-    cx.restringir(etiqueta, ident, [mas_permisivo(N(r["nivel"]) for r in soportes)], aunque_humano=True)
+    pieza = cx.b.nodo(etiqueta, ident)                      # con los apoyos que le quedan: lo que dice de ella cada cita, no la cita
+    cx.restringir(etiqueta, ident, [mas_permisivo(nivel_por(cx.b, pieza, r) for r in soportes)], aunque_humano=True)      # type: ignore[arg-type]
     inf.compartidas += 1
 
 

@@ -42,7 +42,7 @@ from s9k_contrato.conocimiento import Claim
 from s9k_contrato.publicacion import OrigenClasificacion
 
 from . import modelo as M
-from .contexto import ESCRITOR, Contexto, claves_de, volcar
+from .contexto import ESCRITOR, Contexto, claves_de, mas_permisivo, volcar
 from .estado import Borrador, Registro
 from .fundidas import cierres
 from .ocultacion import expreso, libre
@@ -127,6 +127,16 @@ def _por_el_camino(cx: Contexto, camino: tuple[Registro, ...]) -> list[N]:
 
 def _nivel_cita(e: Registro) -> N:
     return combinar_restrictivo(N(e["nivel"]), *map(N, e.get("niveles_origen") or [])) if expreso(e) else N(e["nivel"])
+
+
+def nivel_por(b: Borrador, r: Registro, e: Registro, citas: Mapping[str, N] | None = None) -> N:
+    """El que le da esa cita a una pieza que lleva sus apoyos: el de lo que dice de ella, que puede ser más cerrado que la cita (lo propuso el
+    motor, o lo dice junto con otra). `citas`: el de algunas, si no es el de hoy. Si no consta para qué se citó, el suyo."""
+    def suyo(i: str) -> N:
+        return (citas or {}).get(i) or N(b.nodo(M.EVIDENCIA, i)["nivel"])                             # type: ignore[index]
+    dicen = [combinar_restrictivo(*map(suyo, ids), *([propio] if propio else []))
+             for ids, propio, _ in map(partes, r.get("aportes") or []) if e["id"] in ids]
+    return mas_permisivo(dicen) if dicen else (citas or {}).get(e["id"]) or N(e["nivel"])
 
 
 def es_afirmacion(r: Registro) -> bool:

@@ -16,6 +16,7 @@ from s9k_contrato.publicacion import Destinatario
 from s9k_contrato.web import AccesoBoveda, Permiso, TopeSesion
 from s9k_integracion.escritor.contexto import ETIQUETA_DE, NoAplicable
 from s9k_integracion.escritor import EscritorCanonico, modelo as M
+from s9k_integracion.escritor.correcciones import POR_PREFIJO
 from s9k_integracion.escritor.lectura import contexto_lector, nombres_para
 from test_escritor import _vista, base_partida, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
 from test_escritor_migracion import envejecer, migrar
@@ -245,6 +246,29 @@ def test_deshacer_devuelve_a_su_sitio_lo_que_llego_despues(mundo, sin_operacion,
         assert mundo.publish(*l.lote()).state != "rechazado"
     assert todas_en_palabras(mundo) == sin_operacion
     reingerir(mundo)
+
+
+@pytest.mark.parametrize("op, payload", [("cambiar_visibilidad", {"nivel": "secreto"}), ("retractar", {})])
+def test_lo_cerrado_siendo_uno_vale_para_todo_lo_que_era_parte_de_otra_pieza(mundo, op, payload):
+    """Sea de la clase que sea: si al fundir aparece otra que pasa a ser parte de otra, tiene que estar en `SE_UNEN`, y cumplirlo."""
+    l = Lote("otra", ambito=P1, nivel="partida", doc="otra")
+    l.opera("equivalencia", [l.referir(ent("Zoe")), l.referir(DORA)], l.frase("Zoe es Dora"))
+    publicar(mundo, l)
+    antes = mundo.almacen.volcado(V)
+    corregir(mundo, "fusionar", [CUERVO], {"superviviente": DORA, "revela_identidad": True})
+    unidas = {x: r for x, r in mundo.almacen.volcado(V).items() if antes.get(x, {}).get("estado") == "vigente" != r["estado"]}
+    assert {e for e, _ in unidas} == set(M.SE_UNEN)
+    corregir(mundo, op, sorted({r[M.SE_UNEN[e]] for (e, _), r in unidas.items()}), payload)
+    corregir(mundo, "deshacer", [CUERVO], undo_of=derive_id("cor", V, "fusionar", "1"))
+    quedan = mundo.almacen.volcado(V)
+    assert {(e, quedan[e, i]["estado" if op == "retractar" else "nivel"]) for e, i in unidas} == {
+        (e, "retractada" if op == "retractar" else "secreto") for e in M.SE_UNEN}
+
+
+def test_de_cada_clase_que_alguien_puede_cerrar_consta_si_pasa_a_ser_parte_de_otra():
+    """Una clase nueva tiene que decir en cuál de las tres está: si se une, lo que se cierra siendo una vale para la otra."""
+    dicho = [*M.SE_UNEN, *M.SE_LEEN_JUNTAS, *M.NUNCA_SE_UNEN]
+    assert sorted(dicho) == sorted({*POR_PREFIJO.values(), *ETIQUETA_DE.values()})
 
 
 @pytest.mark.parametrize("nombre", [*(n for n in OPERACIONES if n != "migrar_claves"), *DE_EVENTOS])
