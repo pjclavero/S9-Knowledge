@@ -20,7 +20,7 @@ import re
 from dataclasses import dataclass, field
 from functools import cached_property
 from types import MappingProxyType, SimpleNamespace
-from typing import Any, Callable, Collection, Iterable, Mapping, NamedTuple
+from typing import Any, Callable, Collection, Iterable, Mapping, NamedTuple, Sequence
 
 from s9k_contrato.comun import (
     AMBITOS_PARTICULARES,
@@ -57,9 +57,9 @@ from s9k_contrato.web import (
     decidir_visibilidad,
 )
 from s9k_integracion.escritor import modelo as M
-from s9k_integracion.escritor.alcance import Alcance, ElementoAfectado
+from s9k_integracion.escritor.alcance import DE_FORMA_DIRECTA, Alcance, ElementoAfectado
 from s9k_integracion.escritor.contexto import CIERRE_COPIADO, ETIQUETA_DE, POR_DECIDIR, SIN_VERLO, ambito_ref, clave_elemento, ref_de
-from s9k_integracion.escritor.fundidas import cierres, sigue_aparte
+from s9k_integracion.escritor.fundidas import cierres, con_los_unidos, sigue_aparte
 from s9k_integracion.escritor.identidad import orden_apoyo
 from s9k_integracion.escritor.lectura import (
     avisos_para,
@@ -118,8 +118,11 @@ from .vistas import (
     PiezaSinCitaView,
     PiezaView,
     PropuestaRevelacionView,
+    ReveladaView,
+    ReveladoAView,
     RevelacionView,
     SesionView,
+    SigueReveladoView,
 )
 
 _PUBLICADO = ("vigente", "reemplazada")
@@ -202,9 +205,24 @@ def sin_permiso_que_los_abra(b: Instantanea, a: Registro) -> tuple[bool, bool]:
     f, c = _en_espera(b, a)
     piezas = [*(b.nodo(M.FRAGMENTO, i) for i in f), *(b.nodo(M.EVIDENCIA, i) for i in c)]
     rs = [*registros_del_elemento(b, ref_de(a)), *_los_dos(b, a), *_registros_afectados(b, a), *piezas, *(b.nodo(M.DOCUMENTO, x["document_id"]) for x in piezas)]
+    if a["clase"] == CIERRE_COPIADO:                         # lo que quedó «denegado» se avisa igual: a quien lo vería con el nivel del aviso
+        rs = [r for r in rs if not _denegada(r)]
     niveles = {NivelVisibilidad(n) for n in (a.get("nivel_publicado"), a.get("nivel_fuente"), *(r["nivel"] for r in rs)) if n}
     origen = {n for r in rs if r["nivel"] == NivelVisibilidad.pendiente_clasificacion.value for n in r.get("niveles_origen") or ()}
     return NivelVisibilidad.denegado in niveles, NivelVisibilidad.usuario in niveles or NivelVisibilidad.usuario.value in origen
+
+
+_FECHA = re.compile(r"^(-?\d{1,6})(?:-(\d{2}))?(?:-(\d{2}))?")
+
+
+def clave_tiempo(t: TemporalValue) -> tuple:
+    """Orden dentro de un calendario. Entre calendarios no se compara: cada uno va seguido. Lo que no tiene
+    fecha numérica va al final de su calendario, por orden narrativo y luego por texto."""
+    calendario = normalizar_texto(t.calendar) or "desconocido"
+    m = _FECHA.match((t.start or t.end or "").strip())
+    if m:
+        return calendario, 0, int(m[1]), int(m[2] or 0), int(m[3] or 0), 0, ""
+    return calendario, 1, 0, 0, 0, t.narrative_index if t.narrative_index is not None else 1 << 30, t.original_text or ""
 
 
 def _afectadas(a: Registro) -> list[Clave]:
@@ -220,6 +238,10 @@ def _los_dos(b: Instantanea, a: Registro) -> list[Registro]:
 def _registros_afectados(b: Instantanea, a: Registro) -> list[Registro]:
     """Publicados o no."""
     return [r for x in _afectadas(a) if (r := b.nodo(*x)) is not None]
+
+
+def _denegada(r: Registro | None) -> bool:
+    return r is not None and r["nivel"] == NivelVisibilidad.denegado.value
 
 
 def es_deshacible(correccion: Registro) -> bool:
@@ -705,11 +727,12 @@ class Proyeccion:
         return sorted(res, key=lambda x: (normalizar_texto(x.lugar), x.lugar))
 
     def _fechas(self, datos: Iterable[_DatoEvento], nombrado: bool, cambio: Callable[[str], str]) -> list[FechaEventoView]:
-        """Lo mismo con las fechas. Una misma dicha con otras palabras es la misma."""
+        """Lo mismo con las fechas. Una misma dicha con otras palabras es la misma. En el orden de la cronología."""
         def valor(d: _DatoEvento) -> str | None:
             return json.dumps({k: v for k, v in d[2].items() if k != "original_text"}, sort_keys=True) if d[2] else None
-        return [FechaEventoView(tiempo=TemporalValue.model_validate(_cambiar_ids(min(ds, key=lambda d: d[0]["id"])[2], cambio)),
-                                **self._de_donde(ds, nombrado)) for ds in self._por_valor(datos, valor)]
+        res = [FechaEventoView(tiempo=TemporalValue.model_validate(_cambiar_ids(min(ds, key=lambda d: d[0]["id"])[2], cambio)),
+                               **self._de_donde(ds, nombrado)) for ds in self._por_valor(datos, valor)]
+        return sorted(res, key=lambda x: clave_tiempo(x.tiempo))
 
     @cached_property
     def eventos(self) -> dict[str, EventoView]:
@@ -954,9 +977,11 @@ class Proyeccion:
         if a["id"] not in self._avisados:
             return False
         if a["clase"] in DE_LO_QUE_PASO:                     # pueden no estar ya publicadas: basta con que las vea
-            return all(self._alcanza(x, None, (), {}) for x in _afectadas(a)) and (a["clase"] == SIN_VERLO or all(
+            # Lo que quedó «denegado» no lo ve nadie: que le conste lo ha dicho ya el escritor, y se enseña sin decir qué es.
+            suyas = [x for x in _afectadas(a) if not (a["clase"] == CIERRE_COPIADO and _denegada(self._b.nodo(*x)))]
+            return all(self._alcanza(x, None, (), {}) for x in suyas) and (a["clase"] == SIN_VERLO or all(
                 self._dato(i) is not None if e == M.EVENTO else e != M.AFIRMACION or self._texto_hecho(self._b.nodo(e, i)) is not None
-                for e, i in _afectadas(a)))                  # de un acontecimiento, con alguna cita que lea; de un hecho, con sus palabras
+                for e, i in suyas))                          # de un acontecimiento, con alguna cita que lea; de un hecho, con sus palabras
         esperan, dudosas = _en_espera(self._b, a)
         if a["clase"] == POR_DECIDIR and not esperan and not dudosas:
             return False
@@ -1011,8 +1036,12 @@ class Proyeccion:
         """Qué cambió una orden de alguien que no lo ve, o qué sigue cerrado por lo que se decidió de otra cosa. Solo para quien lo ve. Cuál
         fue la orden de la que le viene, solo a quien podría darla: habla de otra pieza, que quizá no vea."""
         rs = [(x, self._b.nodo(*x)) for x in _afectadas(a)]
-        suyas = {clave_elemento(ref_de(r)): ElementoVisible(elemento=ref_de(r), texto_es=self._con_sus_nombres(x, r)) for x, r in rs}
-        e, copiado = ref_de(a), self._copiado(a, rs[0][1]) if a["clase"] == CIERRE_COPIADO else {"ocultacion_es": textos.ORDEN_SIN_VERLO}
+        copia = a["clase"] == CIERRE_COPIADO
+        suyas = {clave_elemento(ref_de(r)): ElementoVisible(elemento=ref_de(r), texto_es=textos.DENEGADO if copia and _denegada(r) else
+                                                            self._con_sus_nombres(x, r)) for x, r in rs}
+        aparte = bool(a.get("junto_a"))
+        e, copiado = ref_de(a), self._copiado(a, rs[0][1]) if copia else {
+            "ocultacion_es": textos.SIGUE_APARTE if aparte else textos.ORDEN_SIN_VERLO, "aparte": aparte}
         return AvisoView(aviso_id=a["id"], ambito_id=a["ambito_id"], elemento=e, texto_es=suyas[clave_elemento(e)].texto_es,
                          document_id=self._documento_del_aviso(e), nivel_publicado=a["nivel_publicado"], nivel_fuente=a["nivel_fuente"],
                          clase=a["clase"], afectados=[suyas[k] for k in sorted(suyas)], **copiado)
@@ -1021,11 +1050,11 @@ class Proyeccion:
         """Qué es lo que sigue cerrado o retirado, y por qué orden. De una identidad las dice `copias_de`: deshacerlas no basta."""
         tipo, retirada, suya = ref_de(r).tipo, r["estado"] not in _PUBLICADO, a.get("correccion_id")
         if tipo == T.equivalencia_identidad:
-            return {"copiado_es": "identidad", "retirada": retirada, "ocultacion_es": textos.SIGUE_COPIADO}
+            return {"copiado_es": "identidad", "retirada": retirada, "denegada": not retirada and _denegada(r), "ocultacion_es": textos.SIGUE_COPIADO}
         que = {T.afirmacion: "hecho", T.entidad: "entidad"}.get(
             tipo, "acontecimiento" if not r.get("detalle_de") else "lugar" if r.get("lugar_id") else "fecha")
         si_retirada = textos.SIGUE_RETIRADO_SIENDO_UNO if tipo == T.afirmacion else textos.SIGUE_RETIRADA_SIENDO_UNA
-        return {"copiado_es": que, "retirada": retirada, "ordenes": [suya] if suya in self._correcciones else [],
+        return {"copiado_es": que, "retirada": retirada, "denegada": not retirada and _denegada(r), "ordenes": [suya] if suya in self._correcciones else [],
                 "ocultacion_es": si_retirada if retirada else textos.SIGUE_SIENDO_UNO}
 
     def tambien(self, a: Alcance, ident: str) -> list[ElementoVisible]:
@@ -1780,7 +1809,8 @@ class Proyeccion:
                           retirada=r["estado"] not in _PUBLICADO, recuperable=bool(r.get("clave_par")), pedida=r["id"] in pedidas,
                           sigue=r["id"] in a.copias_cerradas) for r, v in self._nombradas([*a.copias_cerradas, *pedidas])]
 
-    def al_deshacer(self, a: Alcance, sustituidas: list[ElementoVisible], pedidas: Collection[str] = (), ya_deshecha: bool = False) -> DeshacerView:
+    def al_deshacer(self, a: Alcance, sustituidas: list[ElementoVisible], pedidas: Collection[str] = (), ya_deshecha: bool = False,
+                    siguen: Sequence[SigueReveladoView] = ()) -> DeshacerView:
         """Cómo se enseña. Solo después de `ve_afectados`."""
         listas: dict[str, list[CambioView]] = {k: [] for k in (*_LISTA_DE.values(), "esperan")}
         for x in a.elementos:
@@ -1799,8 +1829,9 @@ class Proyeccion:
         copias, vacias = self._tras_deshacer(a, pedidas), [v for _, v in self._nombradas(a.ya_no_estan)]
         return DeshacerView(huella=M.huella("deshacer", *(f"{k}|{c.model_dump_json()}" for k, v in listas.items() for c in v), "sustituidas",
                                             *(s.model_dump_json() for s in sustituidas), "copias", *(c.model_dump_json() for c in copias),
-                                            "ya no están", *(v.model_dump_json() for v in vacias), str(ya_deshecha), *(s.model_dump_json() for s in sin_cita)),
-                            sustituidas=sustituidas, sin_cita=sin_cita, copias=copias, ya_no_estan=vacias, ya_deshecha=ya_deshecha,
+                                            "ya no están", *(v.model_dump_json() for v in vacias), str(ya_deshecha), *(s.model_dump_json() for s in sin_cita),
+                                            "siguen revelados", *(s.model_dump_json() for s in siguen)),
+                            sustituidas=sustituidas, sin_cita=sin_cita, siguen_revelados=list(siguen), copias=copias, ya_no_estan=vacias, ya_deshecha=ya_deshecha,
                             aviso_es=" ".join(avisos) or None, **listas)
 
     def sin_cita(self, abiertas: Mapping[str, Iterable[str]], afectados: Collection[str] = ()) -> list[PiezaSinCitaView]:
@@ -1817,6 +1848,30 @@ class Proyeccion:
                 decidible=self._tiene(Permiso.clasificar, c["ambito_id"]) and any(
                     y.elemento.id == c["id"] for v in self.fragmentos(c["document_id"], c["ambito_id"]) for y in v.citas)) for c in suyas]))
         return sorted(res, key=lambda v: (v.elemento.tipo.value, v.texto_es, clave_elemento(v.elemento)))
+
+    def pieza(self, ident: str) -> ElementoVisible | None:
+        """Una pieza publicada, por su id, si se le muestra."""
+        etiqueta, r = next(((e, r) for e in dict.fromkeys(ETIQUETA_DE.values()) if (r := self._b.nodo(e, ident)) is not None), (None, None))
+        if r is None or not self.muestra(etiqueta, r):
+            return None
+        return ElementoVisible(elemento=ref_de(r), texto_es=self._texto_tocado((etiqueta, ident), r, {}))
+
+    def revelado_a(self, ident: str, beneficiario_id: str) -> ReveladoAView | None:
+        """A quién se le reveló esa pieza, o un hecho que es parte de ella, y con qué revelaciones de las que podría anular: las ve quien dirige
+        donde se hicieron. None: no sabe quién es."""
+        if beneficiario_id == DE_FORMA_DIRECTA:
+            return ReveladoAView(quien_es=textos.DE_FORMA_DIRECTA, revelaciones=[])
+        quien = self._destinatario(TipoDestinatario.usuario.value if prefijo_de(beneficiario_id) == "usr" else TipoDestinatario.personaje.value,
+                                   beneficiario_id)
+        etiqueta, r = next(((e, r) for e in dict.fromkeys(ETIQUETA_DE.values()) if (r := self._b.nodo(e, ident)) is not None), (None, None))
+        if quien is None or r is None:
+            return None
+        rs = [self._b.nodo(etiqueta, i) for i in con_los_unidos(self._b, r)] if etiqueta == M.AFIRMACION else [r]
+        suyas = {c["revelacion_id"] for x in rs for c in self._b.buscar(M.CONCESION, "elemento_clave", [x["elemento_clave"]])
+                 if c["beneficiario_id"] == beneficiario_id and la_abre(c, x)}
+        return ReveladoAView(quien_es=quien, revelaciones=[
+            ReveladaView(revelacion_id=x.revelacion_id, ambito_id=x.ambito_id, texto_es=x.texto_es) for x in self.revelaciones
+            if x.revelacion_id in suyas and x.estado == EstadoRevelacion.vigente])
 
     def quedan_sin_clasificar(self, a: Alcance) -> list[ElementoVisible]:
         """Lo que dejaría de verse hasta que alguien lo clasifique. Solo después de `ve_afectados`."""

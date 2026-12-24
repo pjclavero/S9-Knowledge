@@ -32,7 +32,7 @@ from s9k_contrato.web import (
 
 from .acceso import Seleccion
 from .errores import NoEncontrado, PeticionInvalida
-from .proyeccion import AfirmacionVisible, EntidadVisible, Proyeccion
+from .proyeccion import AfirmacionVisible, EntidadVisible, Proyeccion, clave_tiempo
 from .vistas import (
     CitaView,
     CorreccionView,
@@ -82,20 +82,6 @@ def paginar(elementos: Iterable[T], desde: int, limite: int) -> Pagina[T]:
 
 def _orden(texto: str) -> tuple[str, str]:
     return normalizar_texto(texto), texto
-
-
-# ----------------------------------------------------------------- tiempo
-_FECHA = re.compile(r"^(-?\d{1,6})(?:-(\d{2}))?(?:-(\d{2}))?")
-
-
-def _clave_tiempo(t: TemporalValue) -> tuple:
-    """Orden dentro de un calendario. Entre calendarios no se compara: cada uno va seguido. Lo que no tiene
-    fecha numérica va al final de su calendario, por orden narrativo y luego por texto."""
-    calendario = normalizar_texto(t.calendar) or "desconocido"
-    m = _FECHA.match((t.start or t.end or "").strip())
-    if m:
-        return calendario, 0, int(m[1]), int(m[2] or 0), int(m[3] or 0), 0, ""
-    return calendario, 1, 0, 0, 0, t.narrative_index if t.narrative_index is not None else 1 << 30, t.original_text or ""
 
 
 class _PorNodo(dict):
@@ -337,7 +323,7 @@ class Consultas:
             if d in (DimensionTemporal.mundo, DimensionTemporal.vigencia):
                 t = c.valid_time if d == DimensionTemporal.mundo else c.vigencia
                 if t is not None:
-                    poner(a, t, _clave_tiempo(t))
+                    poner(a, t, clave_tiempo(t))
             elif d == DimensionTemporal.sesion_origen:
                 for ambito, orden in a.sesiones_origen:
                     poner(a, self._tiempo_sesion(ambito, orden), (self._cadena.index(ambito), orden), orden)
@@ -348,7 +334,7 @@ class Consultas:
         if d == DimensionTemporal.mundo:
             for v in self._p.eventos.values():
                 suyo = entity_id is None or entity_id in (v.event_id, *(x.lugar_id for x in v.lugares), *(q.entity_id for q in v.participantes))
-                filas += [((*_clave_tiempo(x.tiempo), _orden(v.label), v.event_id), TimelineItem(time=x.tiempo, event_id=v.event_id, label_es=v.label))
+                filas += [((*clave_tiempo(x.tiempo), _orden(v.label), v.event_id), TimelineItem(time=x.tiempo, event_id=v.event_id, label_es=v.label))
                           for x in v.fechas if suyo]         # si las fuentes no coinciden, en cada una de sus fechas
         if d == DimensionTemporal.revelacion:
             filas += self._reveladas(entity_id)

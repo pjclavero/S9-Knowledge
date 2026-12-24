@@ -63,16 +63,22 @@ DICE_OCULTADO = "Hay pasajes que dicen algo de lo que alguien ocultó, entero o 
 SIGUEN_OCULTOS = "Lo que dice algo de lo que alguien ocultó sigue oculto: ábrelo uno a uno."
 ORDEN_SIN_VERLO = ("Una orden ha cambiado también esto, que quien la dio no ve, y no se le ha dicho. Míralo: si está bien así, da el aviso por "
                    "visto; si no, corrígelo o deshaz la orden.")
-SIGUE_COPIADO = ("Alguien cerró o retiró una identidad cuando dos entidades estaban fundidas. Al separarlas, esta, que venía de la misma, se ha "
-                 "quedado igual, y así sigue aunque se deshaga aquella orden, salvo que se pida también para esta. Si está bien, da el aviso por visto.")
-SIGUE_SIENDO_UNO = ("Alguien lo cerró cuando dos entidades estaban unidas y esto era lo mismo que otra cosa: valía para las dos. Se han separado, "
-                    "y sigue valiendo para esta, que ninguna orden nombró. Deshacer aquella orden lo quita de las dos; cambiar quién puede ver "
-                    "esta, solo de esta. Si está bien, da el aviso por visto.")
-SIGUE_RETIRADA_SIENDO_UNA = ("Alguien retiró una entidad cuando esta estaba unida a ella: valía para las dos. Se han separado, y esta, que ninguna "
-                             "orden nombró, sigue retirada. Deshacer aquella orden recupera las dos. Si está bien, da el aviso por visto.")
-SIGUE_RETIRADO_SIENDO_UNO = ("Alguien retiró un hecho cuando dos entidades estaban unidas y este era el mismo: valía para los dos. Se han separado, y "
-                             "este, que ninguna orden nombró, sigue retirado. Deshacer aquella orden recupera los dos. Si está bien, da el aviso "
-                             "por visto.")
+SIGUE_APARTE = ("Una orden ha cerrado o retirado un hecho, y hay otro igual que quedó aparte: ese no ha cambiado y se sigue leyendo. Quien la dio "
+                "no lo ve, y no se le ha dicho. Míralo: si está bien así, da el aviso por visto; si no, decide también sobre él.")
+#: En lugar de lo que dice algo que nadie puede ver.
+DENEGADO = "está «denegado», y aquí no se dice qué es"
+#: A quién, si no toca decir de quién se trata.
+DE_FORMA_DIRECTA = "alguna persona, de forma directa"
+#: Los cuatro hablan solo de esto: que hubiera otra cosa que era lo mismo, quien lo lee puede no saberlo.
+SIGUE_COPIADO = ("Está así por una orden que no la nombraba: valía también para ella cuando se dio. Sigue así aunque se deshaga aquella orden, "
+                 "salvo que se pida también para esta. Si está bien, da el aviso por visto.")
+SIGUE_SIENDO_UNO = ("Quién puede verlo se decidió en una orden que no lo nombraba: valía también para esto cuando se dio, y así sigue, aunque dejara "
+                    "verlo a más gente que alguna orden anterior. Deshacer aquella orden lo devuelve a como estaba; cambiar ahora quién puede verlo "
+                    "vale solo para esto. Si está bien, da el aviso por visto.")
+SIGUE_RETIRADA_SIENDO_UNA = ("Se retiró con una orden que no la nombraba: valía también para ella cuando se dio, y sigue retirada. Deshacer aquella "
+                             "orden la recupera. Si está bien, da el aviso por visto.")
+SIGUE_RETIRADO_SIENDO_UNO = ("Se retiró con una orden que no lo nombraba: valía también para él cuando se dio, y sigue retirado. Deshacer aquella "
+                             "orden lo recupera. Si está bien, da el aviso por visto.")
 COPIA_NO_RECUPERABLE = "Lo que habías marcado ya no se puede recuperar así. Mira otra vez lo que hay."
 SIN_NADIE = ("Hay avisos pendientes que no le salen a nadie. Para verlos hace falta una persona del ámbito que clasifique, dirija y vea lo "
              "secreto y lo futuro: concede el permiso que falte a la persona adecuada (queda en el registro) y que decida ella.")

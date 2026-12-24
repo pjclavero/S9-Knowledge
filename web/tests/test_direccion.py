@@ -10,6 +10,7 @@ from ocultaciones import dos_nombres
 from s9k_contrato.web import Permiso
 from s9k_integracion.escritor import modelo as M
 from s9k_web import Cuenta, NoEncontrado, SinPermiso, acceso, textos
+from s9k_web.perspectivas import sin_lo_ajeno
 
 GRUPO = grupo(P1).grupo_id
 NOTA = "Bruno me recuerda a mi primo de Burgos"
@@ -296,6 +297,51 @@ def test_ver_como_no_ensena_las_palabras_de_una_fuente_que_quien_mira_no_ve():
 
 
 @pytest.mark.parametrize("de_la_carta, del_manual", [(ANA, BRUNO), (BRUNO, ANA)])
+def recortado(s, w, otro, ident):
+    """El hecho, en lo que se le da a la proyección de quien dirige P1 al mirar como ese `otro`: antes de cualquier otra comprobación."""
+    b, mira = s.publicado(V), s.abrir(V, usr("director"), Seleccion(ambito_id=P1_))
+    return sin_lo_ajeno(b, b, mira._p._ctx, otro._p._ctx, [P1_]).nodo(M.AFIRMACION, ident)["nivel"]
+
+
+@pytest.mark.parametrize("retirado", [False, True])
+def test_ver_como_no_ensena_un_hecho_revelado_que_es_parte_de_otro_si_quien_mira_no_lo_ve(retirado):
+    """Dos hechos secretos de la bóveda, y a Bruno se le reveló uno. Al fundir a las dos personas es parte del otro, que no ve; y si ese se
+    retira, no lo lee nadie."""
+    w = Mundo()
+    l = Lote("patio", nivel="general", doc="patio")
+    nadia, noa = (l.entidad(n, l.frase(f"{n} cruza el patio")) for n in ("Nadia", "Noa"))
+    w.lote(l)
+    ids = []
+    for n, quien in (("Nadia", nadia), ("Noa", noa)):
+        l = Lote(f"llave-{n}", nivel="secreto", doc=f"llave-{n}")
+        ids.append(l.afirma(l.referir(quien), "guarda", "la llave del patio", l.frase(f"{n} guarda la llave del patio")))
+        w.lote(l)
+    w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("afirmacion", ids[1])], Destinatario(tipo="personaje", id=BRUNO), 3)))
+    corregir(w, "fusionar", [noa], {"superviviente": nadia, "revela_identidad": True}, "son la misma")
+    assert w.almacen.nodos[(M.AFIRMACION, V, ids[1])]["estado"] == "unida"                                  # si no, no se prueba nada
+    if retirado:
+        corregir(w, "retractar", [ids[0]], motivo="que no conste")
+    s = servicio(w.almacen)
+    suyo = s.abrir(V, usr("jugador"), Seleccion(personaje_id=BRUNO))
+    lee = lambda q: "la llave del patio" in q.exportar().decode()  # noqa: E731
+    como = lambda quien: s.abrir(V, usr(quien), Seleccion(ver_como=BRUNO, ambito_id=P1_))  # noqa: E731
+    assert lee(suyo) is lee(como("general")) is not retirado and not lee(como("director"))
+    assert retirado or recortado(s, w, suyo, ids[1]) == "denegado"
+
+
+def test_ver_como_no_ensena_la_nota_personal_sobre_alguien_que_se_ha_retirado():
+    """Dos barreras: al mirar como su dueño se quitan sus notas, y aunque no se quitaran cuentan como algo que quien mira no ve."""
+    w = con_nota()
+    corregir(w, "retractar", [BRUNO], motivo="se retira")
+    s = servicio(w.almacen)
+    suyo = s.abrir(V, usr("jugador"), Seleccion(ambito_id=P1_))
+    assert [x.claim_id for x in suyo.notas_sueltas()] == [clm("nota")]                                      # si no, no se prueba nada
+    for quien in ("director", "general"):
+        q = s.abrir(V, usr(quien), Seleccion(ver_como=usr("jugador"), ambito_id=P1_))
+        assert q.notas_sueltas() == [] and NOTA not in q.exportar().decode()
+    assert recortado(s, w, suyo, clm("nota")) == "denegado"
+
+
 def test_un_grupo_no_lee_lo_que_solo_se_le_abrio_a_uno(de_la_carta, del_manual):
     """A cada uno se le reveló el mismo hecho cuando lo decía una fuente distinta, y ninguna de las dos la conocen ambos."""
     w = Mundo(sin={"correccion", "sesion9"})

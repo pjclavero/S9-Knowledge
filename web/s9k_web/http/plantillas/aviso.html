@@ -42,14 +42,14 @@
 </form>
 </section>
 {% elif a.clase == "sin_verlo" %}
-<h1>Una orden cambió algo que quien la dio no ve</h1>
+<h1>{{ "Se cerró un hecho, y otro igual se sigue leyendo" if a.aparte else "Una orden cambió algo que quien la dio no ve" }}</h1>
 {% if boveda.nombre_ambito(a.ambito_id) %}<p class="tipo">{{ boveda.nombre_ambito(a.ambito_id) }}</p>{% endif +%}
 <p>{{ a.ocultacion_es }}</p>
 <dl>
-  <dt>Nivel antes de la orden</dt><dd>{{ a.nivel_publicado|es }}</dd>
-  <dt>Nivel después</dt><dd>{{ a.nivel_fuente|es }}</dd>
+  {% if a.aparte %}<dt>Nivel del que se sigue leyendo</dt><dd>{{ a.nivel_fuente|es }}</dd>{% else %}<dt>Nivel antes de la orden</dt><dd>{{ a.nivel_publicado|es }}</dd>
+  <dt>Nivel después</dt><dd>{{ a.nivel_fuente|es }}</dd>{% endif +%}
 </dl>
-<h2>Lo que cambió <span class="cuenta">({{ a.afectados|length }})</span></h2>
+<h2>{{ "Lo que se sigue leyendo" if a.aparte else "Lo que cambió" }} <span class="cuenta">({{ a.afectados|length }})</span></h2>
 <ul class="afirmaciones">
   {% for x in a.afectados %}
   <li class="afirmacion">
@@ -62,22 +62,22 @@
 {{ m.errores_de(errores) }}
 {{ por_visto("Todo se queda como está ahora y el aviso se cierra.") }}
 {% elif a.clase == "cierre_copiado" %}
-{% set publicada = not a.retirada %}
+{% set publicada = not a.retirada and not a.denegada %}
 {% set ella = a.copiado_es not in ("acontecimiento", "lugar", "hecho") %}
 {% set como = ("retirad" if a.retirada else "cerrad") ~ ("a" if ella else "o") %}
-<h1>{{ "Una" if ella else "Un" }} {{ a.copiado_es }} quedó {{ como }} por lo que se decidió de {{ "otra" if ella else "otro" }}</h1>
+<h1>{{ "Una" if ella else "Un" }} {{ a.copiado_es }} quedó {{ como }} con una orden que no {{ "la" if ella else "lo" }} nombraba</h1>
 {% if boveda.nombre_ambito(a.ambito_id) %}<p class="tipo">{{ boveda.nombre_ambito(a.ambito_id) }}</p>{% endif +%}
 <p class="dicho"><bdi>{{ a.texto_es }}</bdi></p>
-<p>{% if publicada %}Sigue en las fichas de quien pueda ver lo que está «{{ a.nivel_fuente|es }}».{% else %}Ahora no está {{ "publicada" if ella else "publicado" }}: en las fichas no se dice.{% endif %}</p>
+<p>{% if a.denegada %}Ahora no {{ "la" if ella else "lo" }} lee nadie.{% elif publicada %}Sigue en las fichas de quien pueda ver lo que está «{{ a.nivel_fuente|es }}».{% else %}Ahora no está {{ "publicada" if ella else "publicado" }}: en las fichas no se dice.{% endif %}</p>
 <h2>Por qué</h2>
 <p>{{ a.ocultacion_es }}</p>
 <h2>Si no debería estar {{ como }}</h2>
 {% if por or publicada %}<ul>
 {% for x in por %}
-  <li>{% if a.copiado_es == "identidad" %}<a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer", copia=a.elemento.id) }}">{{ "Recuperarla" if x.undone else "Deshacer la orden y recuperarla" }}</a>{% else %}<a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer") }}">Deshacer la orden, para las dos cosas a la vez</a>{% endif %}: {{ x.op_es }}, {{ x.author }}, {{ x.created_at|fecha }}{% if x.undone %}, ya deshecha{% endif %}.</li>
+  <li>{% if a.copiado_es == "identidad" %}<a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer", copia=a.elemento.id) }}">{{ "Recuperarla" if x.undone else "Deshacer la orden y recuperarla" }}</a>{% else %}<a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer") }}">Deshacer aquella orden</a>{% endif %}: {{ x.op_es }}, {{ x.author }}, {{ x.created_at|fecha }}{% if x.undone %}, ya deshecha{% endif %}.</li>
 {% endfor %}
 {% if publicada %}  <li><a href="{{ boveda.enlace("/clasificar/" ~ a.elemento.tipo.value ~ "/" ~ a.elemento.id) }}">Cambiar quién puede {{ "verla" if ella else "verlo" }}</a></li>{% endif +%}
-</ul>{% else %}<p>{{ "La" if ella else "Lo" }} recupera quien pueda deshacer la orden por la que se quedó así.</p>{% endif +%}
+</ul>{% else %}<p>{% if a.denegada %}Lo que está «denegado» no se puede cambiar desde aquí.{% else %}{{ "La" if ella else "Lo" }} recupera quien pueda deshacer la orden por la que se quedó así.{% endif %}</p>{% endif +%}
 {{ m.errores_de(errores) }}
 {{ por_visto("Se queda como está ahora y el aviso se cierra.") }}
 {% elif a.clase == "contradiccion" %}

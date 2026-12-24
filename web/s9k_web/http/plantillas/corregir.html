@@ -50,7 +50,7 @@
 </form>
 {% endif %}
 {% endif %}
-{% if que == "retirar" and e.tipo == "entidad" %}<p class="ayuda">Si alguien la unió a otra, se retiran las dos: aunque después se separen, las dos siguen retiradas, y sale un aviso. Deshacer esta orden recupera las dos.</p>{% endif +%}
+{% if que == "retirar" and e.tipo in ("entidad", "afirmacion") %}{{ m.si_son_uno(retira=True) }}{% endif %}
 {% if v %}
 <section>
 <h2>Lo que cambiaría</h2>

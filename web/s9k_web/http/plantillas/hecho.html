@@ -7,6 +7,7 @@
 {% if r %}
 {% if r.aviso_es %}<p>{{ r.aviso_es }}</p>{% endif %}
 {{ m.sin_cita(boveda, r.sin_cita, True) }}
+{{ m.siguen_revelados(boveda, r.siguen_revelados, True) }}
 {% if r.piezas is defined %}
   {% if r.piezas %}
   <h2>El nombre se sigue leyendo en</h2>

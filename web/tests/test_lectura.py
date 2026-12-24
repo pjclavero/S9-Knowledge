@@ -282,6 +282,18 @@ def test_el_lugar_de_un_evento_que_aporta_una_fuente_oculta_solo_lo_ve_quien_ve_
     assert lugares(secreto["anónimo"]) == [] and len(secreto["anónimo"].evidences) == 1
 
 
+def test_las_fechas_de_un_acontecimiento_salen_en_el_orden_de_la_cronologia():
+    """El 998 es anterior al 1302, aunque escrito vaya detrás."""
+    w, l = Mundo(), Lote("otra", doc="otra")
+    x = l.frase("La tregua se firmó en 998")
+    l.eventos.append({"event_id": l.entidad("la tregua", x, is_event=True), "evidence_ids": [x], "decision": DECIDIDO,
+                      "time": {"precision": "exacta", "calendar": "de Puerto", "start": "998", "original_text": "998"}})
+    w.lote(l)
+    q = abrir(w, "anónimo")
+    en_la_linea = [i.time.start for i in q.linea_temporal(DimensionTemporal.mundo).elementos if i.event_id == TREGUA]
+    assert [f.tiempo.start for f in q.evento(TREGUA).fechas] == en_la_linea == ["998", "1302"]
+
+
 @pytest.mark.parametrize("nivel", ["general", "secreto"])
 def test_dos_fuentes_que_no_coinciden_dan_cada_una_su_lugar_y_su_fecha_a_quien_ve_las_dos(nivel):
     """Quien solo ve una recibe lo mismo que si la otra no existiera. Una misma fecha con otras palabras no son dos."""
