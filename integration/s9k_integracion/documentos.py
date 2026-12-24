@@ -220,6 +220,8 @@ def _versiones_texto(informe: dict[int, dict], texto: str) -> list[str]:
 #: Sufijo del extractor cuando alguna tabla se escribió por celdas (cambia el texto: otra versión de fragmentos
 #: solo para esos documentos).
 EXTRACTOR_TABLAS = "+tablas-v1"
+# Se queda en v1 aunque la rejilla haya cambiado (fila partida, paso normal, primera celda): nada se ha ingerido
+# aún con esta versión. Desde la primera ingesta, todo cambio del texto por celdas la sube.
 
 
 #: Por qué se vio un recuadro y no se escribió como casilla (aviso visible).

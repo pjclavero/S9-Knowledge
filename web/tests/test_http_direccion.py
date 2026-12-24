@@ -3,16 +3,19 @@ aquí, que las pantallas la anuncian, la conservan y no dejan dar órdenes con e
 from __future__ import annotations
 
 import re
+from urllib.parse import quote
 
 import pytest
 
 from escritor_fabrica import elemento, revelacion
 from http_cliente import Navegador, a_la_vista, campos, montar
-from mundo import ANA, BRUNO, EVA, P1_, P2_, R, V, Destinatario, Lote, Mundo, derive_id
+from mundo import ANA, BRUNO, EVA, P1_, P2_, R, V, Destinatario, Lote, Mundo, corregir, derive_id
+from ocultaciones import dos_nombres
 from puesto import CLAVE, Puesto
+from s9k_contrato.ids import sesion_id
 from s9k_web import textos
 from s9k_web.acceso import Seleccion
-from s9k_web.errores import SoloLectura
+from s9k_web.errores import RevelacionNoAdmitida, SoloLectura
 from s9k_web.http import Ajustes, Servicios
 from s9k_web.http.nucleo import Web
 from test_direccion import GRUPO, P1, grupo, membresia
@@ -403,6 +406,39 @@ def test_una_correccion_se_ensena_y_solo_se_confirma_lo_que_se_vio(w):
     r = d.enviar(eva, datos)
     assert r.estado == 409 and "Eva la Parda" in r.texto and q().ficha(EVA).preferred_label == "Eva la Parda"
     assert d.enviar(eva, {**campos(r.texto, "/corregir/"), "motivo": "m"}).estado == 200 and q().ficha(EVA).preferred_label == "Eva la Roja"
+
+
+def test_repetir_una_revelacion_que_no_lo_abrio_todo_dice_solo_lo_del_nucleo(w):
+    """Al mirar y al confirmar: el texto tal cual, una vez, y sin a quién llega. A quien no ve el otro registro no se le dice nada."""
+    nombre = dos_nombres(w.mundo)
+    w.lectura.publicado(V)                                     # sin esperar a que caduque lo ya leído
+    app = montar(w)
+    d, g, s = dentro(app, "directora"), dentro(app, "general"), sesion_id(V, P1_, 2)
+    ruta = f"/revelar/nombre/{nombre.id}"
+    orden, mirar = f"{B}{ruta}{DE_P1}&sub={quote(nombre.subclave)}", f"&destinatario={BRUNO}&en={s}"
+    p = d.ver(orden + mirar).texto
+    assert d.enviar(orden, {**campos(p, ruta), "motivo": "se lo presentan"}).estado == 303
+    antes = w.mundo.almacen.escrituras
+    for r in (g.ver(orden + mirar), g.enviar(orden, {"csrf": g.csrf(), "destinatario": BRUNO, "en": s, "motivo": "m", "huella": "h"})):
+        error = re.search(r'<div class="error" role="alert">(.*?)</div>', r.texto, re.S)[1]
+        assert r.estado == 409 and " ".join(a_la_vista(error).split()) == RevelacionNoAdmitida.mensaje_es and "A quién llega" not in r.texto
+    otra = d.ver(orden + mirar)
+    assert otra.estado == 200 and RevelacionNoAdmitida.mensaje_es not in otra.texto and w.mundo.almacen.escrituras == antes
+
+
+def test_a_quien_retira_no_se_le_menciona_lo_que_no_ve(w):
+    l = Lote("nota", ambito=P1, nivel="usuario", sesion=1, doc="nota")
+    l.afirma(l.referir(EVA), "teme", "a los gatos", l.frase("Eva teme a los gatos"), clave="nota")
+    w.mundo.lote(l)
+    corregir(w.mundo, "cambiar_visibilidad", [derive_id("clm", V, "deseo")], {"nivel": "denegado"}, "que no lo lea nadie")
+    w.lectura.publicado(V)
+    d, ruta = dentro(montar(w), "directora"), f"{B}/corregir/entidad/{EVA}{DE_P1}"
+    p = d.ver(f"{ruta}&que=retirar").texto
+    r = d.enviar(ruta, {**campos(p, "/corregir/"), "motivo": "era de otra partida"})
+    suyas = d.ver(f"{B}/correcciones{DE_P1}").texto
+    assert r.estado == 200 and "Retirada. Consta en" in r.texto and suyas.count("era de otra partida") == 1
+    for x in (p, r.texto, suyas, d.ver(f"{B}/avisos{DE_P1}").texto):
+        assert not any(y in x for y in ("a los gatos", "querría", "desea a", "quien la dio", "que no ves"))
 
 
 def test_unir_dos_entidades_solo_se_puede_mirar(w):

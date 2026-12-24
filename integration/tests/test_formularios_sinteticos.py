@@ -153,6 +153,12 @@ def test_dos_recuadros_con_digitos_no_son_casillas_y_la_palabra_que_toca_la_deja
                     ancho=1400, alto=400)
         cc2 = conciliar_casillas(tsv2, cs)
         assert [round(c.caja.x * 1400) for c in cc2] == [600, 650] and cc2.descartadas == {"peine": 2}, (a, b)
+    # Casilla suelta con tinta y solo «O» o «|» leído dentro (un 0 o un 1 en «N.º de hijos [0]»): dudosa, con
+    # aviso; con una X leída, marcada.
+    suelta = casillas_dibujadas(_formulario(), DPI)
+    for leido, marcada in (("O", None), ("|", None), ("X", True)):
+        tsv3 = _tsv([(1, 410, 205, 22, 30, 70, leido)])
+        assert [c.marcada for c in conciliar_casillas(tsv3, suelta)] == [False, marcada], leido
     # El aspa de la «Sí/No» leída como «O»: no es marca de pareja, tampoco se escribe.
     tsv2 = _tsv([(1, 603, 103, 36, 36, 50, "O")], ancho=1400, alto=400)
     cc2 = conciliar_casillas(tsv2, cs)
@@ -273,6 +279,8 @@ def test_generador_verdad_y_puntuacion():
     ficha = next(c for c in negativos if c.nombre == "neg_ficha_prosa-limpio")
     assert len(ficha.verdad["prohibidos"]) == 2
     assert all(x.split(": ", 1)[1] in ficha.verdad["obligatorios"] for x in ficha.verdad["prohibidos"])
+    separados = next(c for c in negativos if c.nombre == "neg_recuadros_separados-limpio")
+    assert not any(x.isdigit() for x in separados.verdad["obligatorios"])
     fecha = next(c for c in negativos if c.nombre == "neg_fecha-limpio")
     assert sorted(len(x) for x in fecha.verdad["obligatorios"]) == [2, 2, 2, 2, 4, 4]
     prosa = next(c for c in negativos if c.nombre == "neg_prosa-limpio")
@@ -288,6 +296,15 @@ def test_generador_verdad_y_puntuacion():
     assert fs.puntuar_documento(prosa, Leido())["negativo"]["prohibidos_presentes"] == 1
     Leido.texto = izq
     assert fs.puntuar_documento(prosa, Leido())["negativo"]["obligatorios_ausentes"] == 1
+    # Tablas por celdas y dudosas: por caso y en los totales (el precio de exigir rejilla fiable).
+    Leido.informe_paginas = {1: {"tablas_ocr": 2, "tablas_por_celdas_ocr": 1}, 2: {"tablas": 1, "tablas_por_celdas": 1}}
+    p = fs.puntuar_documento(prosa, Leido())
+    assert p["rejillas"] == {"tablas": 3, "por_celdas": 2, "dudosas": 1} and fs._rejillas(p["rejillas"]) == "2 / 1"
+    fila = {"degradacion": "limpio", "conjunto": "comprobacion", "con_relectura": p,
+            "ganancia_relectura": fs.ganancia(p, p)}
+    assert fs.resumen([fila, fila])["conjunto:comprobacion"]["rejillas"] == {"tablas": 6, "por_celdas": 4,
+                                                                            "dudosas": 2}
+    Leido.informe_paginas = {}
     dudosa = next(c for c in todos if c.nombre.startswith("tabla_dudosa"))
     assert dudosa.verdad["tabla_por_celdas"] is False and todos[0].verdad["tabla_por_celdas"] is True
     assert [c.nombre for c in todos] == [c.nombre for c in fs.casos(7)]              # determinista

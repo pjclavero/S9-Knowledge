@@ -170,8 +170,9 @@ def test_fila_partida_en_dos_renglones_no_es_una_fila_nueva():
 
 
 
-def _tabla_paso(paso: float, extra: list[ol.Elemento] = (), filas=FILAS_TABLA) -> ol.PaginaOrdenada:
-    els = [L(c, x, x + 0.06 + 0.01 * len(c) / 3, 0.2 + i * paso)
+def _tabla_paso(paso: float, extra: list[ol.Elemento] = (), filas=FILAS_TABLA, ys=None) -> ol.PaginaOrdenada:
+    ys = ys or [0.2 + i * paso for i in range(len(filas))]
+    els = [L(c, x, x + 0.06 + 0.01 * len(c) / 3, ys[i])
            for i, f in enumerate(filas) for c, x in zip(f, (0.1, 0.45, 0.8)) if c]
     return ol.ordenar_pagina(list(reversed(els + list(extra))))
 
@@ -180,7 +181,17 @@ def test_fila_partida_al_70_por_ciento_del_paso_o_sin_primera_celda_es_dudosa():
     """Una tabla corriente (1 mm de relleno) deja la continuación a ≈0,70 del paso: dudosa. Una fila sin primera
     celda también. Las filas reales a paso 1, con su celda vacía, siguen fiables."""
     assert _tabla_paso(0.03).tablas_por_celdas == 1
-    o = _tabla_paso(0.03, [L("larga", 0.1, 0.16, 0.23 + 0.021), L("templado", 0.8, 0.87, 0.23 + 0.021)])
+    # Continuación al 0,70 tras «Perno» (fila completa) y «Clavo», completo, a un paso de ella: solo el 0,85 la ve.
+    ys = [0.2, 0.23, 0.26, 0.29, 0.29 + 0.021 + 0.03]
+    assert _tabla_paso(0.03, ys=ys).tablas_por_celdas == 1
+    o = _tabla_paso(0.03, [L("larga", 0.1, 0.16, 0.29 + 0.021), L("templado", 0.8, 0.87, 0.29 + 0.021)], ys=ys)
+    assert o.tablas == 1 and o.tablas_por_celdas == 0
+    # Ninguna fila completa bajo la cabecera: el paso normal es la mediana de todos.
+    huecos = [FILAS_TABLA[0], ("Tuerca", None, "10"), ("Arandela", "2", None), ("Perno", None, "8"),
+              ("Clavo", "1", None)]
+    assert _tabla_paso(0.03, filas=huecos).tablas_por_celdas == 1
+    o = _tabla_paso(0.03, [L("larga", 0.1, 0.16, 0.26 + 0.021), L("templado", 0.8, 0.87, 0.26 + 0.021)],
+                    filas=huecos)
     assert o.tablas == 1 and o.tablas_por_celdas == 0
     sin_primera = [*FILAS_TABLA[:3], (None, "7", "9"), *FILAS_TABLA[3:]]
     o = _tabla_paso(0.03, filas=sin_primera)
