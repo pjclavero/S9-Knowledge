@@ -98,14 +98,14 @@ def nombre(b: Borrador, ref: ElementoRef, titular: str, ambito_id: str) -> Regis
 
 
 def descripcion(b: Borrador, ref: ElementoRef, titular: str, ambito_id: str, texto: str, citas: Iterable[str]) -> Registro | None:
-    """La misma frase con el mismo nivel, o con las mismas citas aunque una persona les haya cambiado después el suyo."""
+    """La misma frase con las mismas citas, aunque una persona les haya cambiado después el nivel; si no la hay, con el mismo nivel."""
     r = publicado(b, M.DESCRIPCION, id_elemento("descripcion", ref, ambito_id, texto))
-    if r is not None:
+    if r is not None and set(citas) <= set(r.get("evidencias") or []):
         return r
     de_ella = f"{ref.tipo.value}|{ref.id}|"
     return next((x for x in sorted(b.buscar(M.DESCRIPCION, "titular_id", [titular]), key=lambda x: x["id"])
                  if x["elemento_clave"].startswith(de_ella) and (x["ambito_id"], x["texto"]) == (ambito_id, texto)
-                 and set(citas) <= set(x.get("evidencias") or []) and x["estado"] != ANULADA), None)
+                 and set(citas) <= set(x.get("evidencias") or []) and x["estado"] != ANULADA), r)
 
 
 def evento(b: Borrador, event_id: str, entidad_actual: str) -> Registro | None:

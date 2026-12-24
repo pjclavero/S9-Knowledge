@@ -165,8 +165,9 @@ def _calculados(b: Borrador, plan: Plan) -> dict[str, list[str]]:
     puede venir de una fuente que no ve quien ordena: con esto se sabe que no lo decidió nadie y no hay que contarlo. Cada lado por
     separado, porque la orden puede ser justo la que lo decide, o la que deshace esa decisión. Van siempre, aunque estén vacías: sin
     ellas, no consta."""
+    antes = b.publicado()                                    # el registro entero: `plan.antes` solo lleva lo que cambia
     suyas = [(e, i) for e in M.CON_APOYOS for i, _ in plan.cambiar.get(e, ())]
-    return {"niveles_calculados_antes": sorted(f"{e} {i}" for e, i in suyas if libre(plan.antes[e][i])),
+    return {"niveles_calculados_antes": sorted(f"{e} {i}" for e, i in suyas if libre(antes.nodo(e, i))),      # type: ignore[arg-type]
             "niveles_calculados_despues": sorted(f"{e} {i}" for e, i in suyas if libre(b.nodo(e, i)))}      # type: ignore[arg-type]
 
 

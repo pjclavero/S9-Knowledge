@@ -467,6 +467,19 @@ def calculados(esc, correccion):  # noqa: F811
     return r["niveles_calculados_antes"], r["niveles_calculados_despues"]
 
 
+@pytest.mark.parametrize("decidido", [False, True])
+def test_el_nivel_que_decidio_alguien_no_consta_como_calculado_aunque_la_orden_cambie_otra_cosa(esc, decidido):  # noqa: F811
+    tres(esc)
+    dice(esc, "uno", "Dora", "Eva")
+    igual, = nodos(esc, M.EQUIVALENCIA)
+    if decidido:
+        corregir(esc, "cambiar_visibilidad", [igual["id"]], {"nivel": "secreto"})
+    corregir(esc, "fusionar", [DORA], {"superviviente": GIL, "revela_identidad": True})
+    assert nodo(esc, M.EQUIVALENCIA, igual["id"])["entidades"] == sorted([EVA, GIL])
+    suya = [] if decidido else [f"{M.EQUIVALENCIA} {igual['id']}"]
+    assert calculados(esc, derive_id("cor", V, "fusionar", "1")) == (suya, suya)
+
+
 @pytest.mark.parametrize("ambito, suyo, pone, oculto, permisos, queda", [
     (P1, "partida", "referencia", "secreto", (Permiso.clasificar, Permiso.ver_referencia), None),
     (RAIZ, "general", "referencia", "campana", (Permiso.ver_referencia,), "referencia"),
