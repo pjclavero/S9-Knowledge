@@ -425,6 +425,24 @@ def test_el_numero_de_una_sesion_solo_lo_recibe_quien_la_dirige(m):
         ("Sesión 2", "Revelado por la dirección en la sesión «Sesión 2»"), (None, "Revelado por la dirección")]
 
 
+def test_las_revelaciones_no_dicen_entre_que_sesiones_cae_una_que_no_se_ve():
+    """Bruno ve la 2 y la 4. Lo que se le reveló en las que no ve sale igual si es todo de la 5 que de la 3 y la 5."""
+    def las_de(orden: int) -> list[list[dict]]:
+        w = Mundo()
+        for clave, n in (("ana", 4), ("nadie", orden)):                       # otra, ya en `Mundo`, en la 5
+            w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("afirmacion", derive_id("clm", V, f"conoce-{clave}"))],
+                                                   Destinatario(tipo="personaje", id=BRUNO), n)))
+        q = servicio(w.almacen).abrir(V, usr("jugador"), Seleccion(personaje_id=BRUNO))
+        dirige = [r.sesion_orden for r in servicio(w.almacen).abrir(V, usr("director"), Seleccion(ambito_id=P1_)).revelaciones()]
+        assert len(dirige) == 5 and dirige == sorted(dirige)                  # quien dirige, en su orden
+        return [[{k: v for k, v in r.items() if k != "revelacion_id"} for r in rs]
+                for rs in ([r.model_dump(mode="json") for r in q.revelaciones()], json.loads(q.exportar())["revelaciones"])]
+    juntas, separadas = las_de(5), las_de(3)
+    assert juntas == separadas
+    for rs in juntas:
+        assert [r["sesion_titulo"] for r in rs] == ["Sesión 2", "Sesión 4", None, None]
+
+
 def test_grafo_y_paginas(m):
     q = abrir(m, "ana")
     assert sorted([n.label for n in g.nodes] for g in q.rutas(ANA, BRUNO)) == \

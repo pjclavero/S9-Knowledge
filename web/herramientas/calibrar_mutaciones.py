@@ -99,6 +99,7 @@ MUTACIONES = [
                 continue
             ms""", "            ms"),
     ("B47", "número de sesión a quien no la dirige", P, "return orden if self._dirige(ambito_id) else None, r[", "return orden, r["),
+    ("B49", "entre qué sesiones cae una revelación de otra que no ve", P, "sin_ver = v.sesion_orden is None and v.sesion_titulo is None", "sin_ver = orden is None"),
     ("B48", "título de una sesión que no ve", P, "if r is not None and self._ve_sesion(r) else None", "if r is not None else None"),
     ("B25", "miembro oculto o posterior al tope", P, 'for m in ms if m.personaje_id in self.entidades and self._en_tope(m.ambito_id, m.desde_sesion_orden)', "for m in ms if m.personaje_id in self.entidades"),
     ("B26", "documento oculto en la lista", P, '            if self._ve(M.DOCUMENTO, d["id"]):\n                fs', "            if True:\n                fs"),
@@ -252,6 +253,8 @@ MUTACIONES = [
     ("O119", "dos cambios de sesión a la vez", O, "accion, objeto, motivo=motivo) as cx, self._catalogo:", "accion, objeto, motivo=motivo) as cx:"),
     ("O120", "sesión registrada sin decir qué revisión se vio", O, "mandar(nuevo, **_vista_de(mandar, cx.b.revision))", "mandar(nuevo)"),
     ("O121", "corrección propia perdida al retirar", P, 'r["id"] in suyas or all(e is not None', "all(e is not None"),
+    ("O126", "auditoría: motivo a quien solo clasifica", P, "self._correcciones.items() if c.dirige}", "self._correcciones.items()}"),
+    ("O125", "corrección de algo retirado, sin mirar su nivel", P, 'estado_de(self._b, {**r, "nivel": n})', 'estado_de(self._b, {**r, "nivel": "general"})'),
     ("O122", "sesión cambiada desde que se abrió el formulario", O, "                _es_la_que_vio(version, ya is not None, suya.version", "                suya and (suya.version"),
     ("O123", "membresía cambiada desde que se abrió el formulario", O, "                _es_la_que_vio(version, ya is not None, next(", "                (next("),
     ("O124", "cambio que no se ve, delatado por la versión de la sesión", P, "*sorted(i for _, i in quienes))}))", "*sorted(s.participantes_autorizados))}))"),

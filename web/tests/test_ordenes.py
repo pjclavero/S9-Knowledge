@@ -715,14 +715,28 @@ def test_quien_retira_algo_lo_sigue_encontrando_en_correcciones(w, nota):
     assert ve(w, "directora", "rumor", ambito_id=P1_) and ("retractar", "era de otra partida", True) in ve_de("directora")
 
 
-def test_la_correccion_de_algo_reservado_deja_de_verse_al_perder_el_permiso(w):
+def test_la_correccion_de_algo_reservado_deja_de_verse_al_perder_el_acceso(w):
+    """Retirarlo no le baja el nivel. Quien dirige la partida ve lo secreto de ella aunque se le quite ese permiso suelto: lo da dirigir."""
     o, d, rumor = w.ordenes, w["directora"], clm("rumor")
     pone(w, rumor, "secreto", "lo cierra")
     o.retirar(d, V, P1_, rumor, "sobra", huella=o.retirar(d, V, P1_, rumor, "sobra").huella)
-    esta = lambda: "sobra" in str(w.abrir("directora", ambito_id=P1_).auditoria())  # noqa: E731
-    assert esta()
-    w.accesos.fijar_permisos(w.raiz, V, d, P1_, sorted({*CASI} - {"ver_secreto"}), "m")
-    assert not esta()
+    r = w.mundo.almacen.nodos[(M.AFIRMACION, V, rumor)]
+    assert (r["estado"], r["nivel"]) == ("retractada", "secreto")
+    q = lambda quien="directora": w.abrir(quien, ambito_id=P1_)  # noqa: E731
+    motivos = lambda quien="directora": {x.reason_es for x in q(quien).auditoria()}  # noqa: E731
+    permisos = lambda *sin: w.accesos.fijar_permisos(w.raiz, V, d, P1_, sorted({*CASI} - {*sin}), "m")  # noqa: E731
+    assert {"lo cierra", "sobra"} <= motivos()
+    x = next(x.correction_id for x in q().correcciones() if x.motivo_es == "sobra")
+    permisos("ver_secreto")
+    assert {"lo cierra", "sobra"} <= motivos()
+    permisos("dirigir")                                                     # solo clasifica: que se cambió el nivel, y sin el motivo
+    assert [(c.op, c.motivo_es) for c in q().correcciones()] == [("cambiar_visibilidad", None)] and not motivos()
+    permisos("dirigir", "ver_secreto")
+    assert not q().correcciones() and not motivos()
+    permisos()
+    pone(w, BRUNO, "secreto", "Bruno se cierra")                            # de la bóveda: lo que se retiró hablaba de él
+    assert not motivos() and not q().correcciones() and {"lo cierra", "sobra"} <= motivos("general")
+    assert error(lambda: o.que_deshace(d, V, P1_, x))[0] is error(lambda: o.que_deshace(d, V, P1_, derive_id("cor", V, "no existe")))[0]
 
 
 def test_no_se_corrige_lo_que_afecta_a_algo_que_no_se_ve_o_no_se_dirige(w):
