@@ -161,7 +161,7 @@ def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
         if a["clase"] == SIN_VERLO and not all(             # habla de piezas concretas: además, hay que verlas
                 (r := b.nodo(*x.split())) is not None and decidir_visibilidad(estado_de(b, r), ctx).visible for x in a["afectados"]):
             continue
-        if a["clase"] == CIERRE_COPIADO and not _veria(b, b.nodo(M.EQUIVALENCIA, a["registro_id"]), ctx):       # type: ignore[arg-type]
+        if a["clase"] == CIERRE_COPIADO and not _ve_lo_copiado(b, a, ctx):
             continue
         ambito = ambito_ref(b, a["ambito_id"])
         estado = EstadoElemento(elemento=ref_de(a), vault_id=b.vault_id, ambito_id=a["ambito_id"],
@@ -264,6 +264,16 @@ def _veria(b: Borrador, r: Registro, ctx: ContextoLector) -> bool:
     """¿La vería, si no la hubieran retirado?"""
     return r["estado"] != ANULADA and all(_alcanza(b, M.ENTIDAD, i, ctx) for i in r["entidades"]) and (concedida(b, r, ctx) or sostenida_para(
         b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible, lambda i: visible(b, M.EVIDENCIA, i, ctx)))
+
+
+def _ve_lo_copiado(b: Borrador, a: Registro, ctx: ContextoLector) -> bool:
+    """La pieza que quedó cerrada o retirada por lo que se decidió sobre otra: la vería, aunque se retirara."""
+    etiqueta = ETIQUETA_DE[TipoElemento(a["elemento_clave"].split("|")[0])]
+    r = b.nodo(etiqueta, a["registro_id"])
+    if etiqueta == M.EQUIVALENCIA:
+        return _veria(b, r, ctx)                                                                      # type: ignore[arg-type]
+    return r["estado"] in ("vigente", "retractada") and decidir_visibilidad(estado_de(b, r), ctx).visible and any(      # type: ignore[index,arg-type]
+        _alcanza(b, M.NOMBRE, n["id"], ctx) for n in b.buscar(M.NOMBRE, "titular_id", [r["id"]]))      # type: ignore[index]
 
 
 def con_fuente(b: Borrador, r: Registro, ve: Callable[[Registro], bool], *, revelado: bool = False) -> bool:

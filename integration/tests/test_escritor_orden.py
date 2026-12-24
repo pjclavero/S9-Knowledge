@@ -432,6 +432,38 @@ def test_del_aviso_de_una_copia_no_se_entera_quien_no_la_ve(esc):  # noqa: F811
     assert copiados(esc, quien_dirige_sin_secretos(esc)) == [] and copiados(esc) == [copia]
 
 
+def funde(esc, una, otra):  # noqa: F811
+    corregir(esc, "fusionar", [una], {"superviviente": otra, "revela_identidad": True})
+
+
+def separa(esc, una):  # noqa: F811
+    corregir(esc, "deshacer", [una], undo_of=derive_id("cor", V, "fusionar", "1"), n="separa")
+
+
+@pytest.mark.parametrize("op, payload", [("cambiar_visibilidad", {"nivel": "secreto"}), ("retractar", {})])
+def test_lo_que_se_cierra_de_dos_entidades_fundidas_vale_para_las_dos(esc, op, payload):  # noqa: F811
+    bruno = tres(esc)
+
+    def ve():
+        return [leer(esc, lambda b, i=i: visible(b, M.ENTIDAD, i, jugador(b, P1, bruno, 99))) for i in (DORA, EVA)]
+    funde(esc, EVA, DORA)
+    corregir(esc, op, [DORA], payload)
+    separa(esc, EVA)
+    assert ve() == [False, False] and copiados(esc) == [EVA]
+    assert copiados(esc, quien_dirige_sin_secretos(esc)) == ([EVA] if op == "retractar" else [])
+    corregir(esc, "deshacer", [DORA], undo_of=derive_id("cor", V, op, "1"), n="abre")
+    assert ve() == [True, True] and copiados(esc) == []
+
+
+def test_la_entidad_que_se_vuelve_a_abrir_antes_de_separarlas_no_cierra_a_la_otra(esc):  # noqa: F811
+    bruno = tres(esc)
+    funde(esc, EVA, DORA)
+    for n, nivel in (("1", "secreto"), ("2", "partida")):
+        corregir(esc, "cambiar_visibilidad", [DORA], {"nivel": nivel}, n=n)
+    separa(esc, EVA)
+    assert leer(esc, lambda b: visible(b, M.ENTIDAD, EVA, jugador(b, P1, bruno, 99))) and copiados(esc) == []
+
+
 def test_si_lo_que_sostenia_la_cerrada_se_fue_a_otra_deshacer_el_cierre_lo_dice(esc):  # noqa: F811
     bruno = tres(esc)
     dice(esc, "uno", "Dora", "Eva", nivel="secreto")

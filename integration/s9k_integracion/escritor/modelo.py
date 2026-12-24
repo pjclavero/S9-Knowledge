@@ -108,7 +108,8 @@ BUSQUEDAS: dict[str, dict[str, bool]] = {
     EQUIVALENCIA: {"clave_par": False, "entidades": True, "entidades_ingesta": True},
     CONTRADICCION: {"afirmaciones": True},
     CLASIFICACION: {"elemento_clave": False},
-    ENTIDAD: {"ambito_id": False},
+    ENTIDAD: {"ambito_id": False, "fusionada_en": False},
+    CORRECCION: {"vale_para": True},
     BLOQUEO_FUSION: {"entidades": True},
     CLAVE_HISTORICA: {"clave_logica_version": False, "registro_id": False, "referidos": True},
     PROPUESTA: {"session_id": False},
@@ -131,7 +132,8 @@ UNICAS: dict[str, tuple[tuple[str, ...], ...]] = {
 #: apoyos de cada equivalencia y de cada descripción (`niveles`), y todas las descripciones. 5: los apoyos que tenía cada pieza antes y
 #: después de cada corrección (`apoyos_calculados_*`), y lo que cada cita de una afirmación sostiene por sí sola, con sus palabras.
 #: 6: qué abrió quien decidió el nivel de una pieza o la reveló (`nivel_abierto`, `CONCESION.niveles`); sin ello, ninguno de sus apoyos.
-FORMATO = 6
+#: 7: para qué entidades, de las que entonces eran una, vale lo que alguien decide nombrando a otra (`CORRECCION.vale_para`, `fundidas`).
+FORMATO = 7
 
 #: Lo que se sostiene en sus apoyos: su nivel es el de ellos (`niveles`). Las afirmaciones los llevan en sus `APOYO`; las demás, en ellas.
 CON_APOYOS = (EQUIVALENCIA, DESCRIPCION, AFIRMACION)
