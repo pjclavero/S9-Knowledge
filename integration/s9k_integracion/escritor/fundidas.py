@@ -6,7 +6,8 @@ Si la abre, no se extiende: a la otra le toca lo que digan sus fuentes y lo suyo
 Consta en la propia corrección, con aquellas para las que vale (`vale_para`, `decidido_de`), y deja de valer en cuanto se deshace. Un hecho,
 por su id y por la clave que tendría dicho de cada una de las entidades que hoy son una: así da igual cuándo llegue cada fuente. De cada
 pieza nombrada manda la última decisión que valía para las dos, también si cierra menos que otra de antes; y sobre lo que alguien decida
-después nombrando a la otra, ninguna.
+después nombrando a la otra, ninguna. Que cierre menos solo rebaja lo que la otra tenía ya decidido si al darla rebajaba (`REBAJA`): si lo
+que había era aún menos cerrado, la orden cerraba, y no puede acabar abriendo nada. Lo denegado no se rebaja así: se avisa.
 
 Lo que es parte de otra no se lee por sí mismo: solo hace falta al volver, o al publicarse después. Se le copia entonces (`poner`), y se le
 quita si se deshace la orden. A quien la ve se le avisa (`CIERRE_COPIADO`), para que decida si sigue así.
@@ -33,8 +34,10 @@ from .resolucion import ANULADA, RECLASIFICADO, referidos_de, seguir
 
 #: Lo que se apunta en lugar del nivel cuando la decisión no cierra, o cuando la entidad se retira.
 NO_CIERRA, RETIRADA = "-", "retirada"
+#: Lo que se le añade si estaba más cerrado que como lo deja.
+REBAJA = "rebaja"
 #: De cuántas maneras se apunta un hecho dicho de las entidades que hoy son una con las suyas. Si son más, por de quién habla y qué dice de
-#: ella (`_de_quien`): cierra también otros hechos, que quedan con su aviso, pero ninguno se abre.
+#: ella (`_de_quien`): cierra también otros hechos, que quedan con su aviso, pero ninguno se abre; ni se retira, que quizá es otro: se deniega.
 TOPE = 1024
 #: Lo que cambia en una pieza al copiarle lo que se decidió sobre otra.
 _DE_COPIA = ("estado", "motivo_estado", "nivel", "niveles_origen", "nivel_humano", "en_bloque", "nivel_propio", "nivel_abierto", "hereda_de",
@@ -47,6 +50,7 @@ class Cierre:
     nivel: N | None                                          # None: la retiró
     orden: str
     directa: bool = False                                    # quien lo ordenó sabía que valía para esta: consta por su id
+    rebaja: bool = False
 
 
 def _etiqueta(r: Registro) -> str:
@@ -56,22 +60,39 @@ def _etiqueta(r: Registro) -> str:
 def anotar(cx: Contexto, r: Registro, que: str, ve: Callable[[str, str], bool]) -> None:
     """Alguien decide sobre esa pieza nombrándola: vale para ella y para todas las que hoy son una con ella. `ve`: si quien lo decide ve una
     pieza; lo que se quedó aparte porque no se veía sigue como estaba, salvo que quien decide ahora sí lo vea."""
+    if que not in (NO_CIERRA, RETIRADA) and comparar_restriccion(N(r["nivel"]), N(que)) == "mayor":
+        que = f"{que} {REBAJA}"
     if _etiqueta(r) == M.ENTIDAD:
         suyas = {i: "entidad" for i in cx.con_las_fundidas(r["id"])}
     else:
-        unidos = _con_los_unidos(cx.b, r, ve)
+        unidos = con_los_unidos(cx.b, r, ve)
+        for u in cx.b.buscar(M.AFIRMACION, "unida_a", unidos) if que != NO_CIERRA else ():
+            if u["estado"] == "unida" and u["id"] not in unidos:       # sigue leyéndose: que lo sepa quien ve los dos
+                cx.sin_unir.add((M.AFIRMACION, u["id"]))
+                cx.junto_a[u["id"]] = f"{r['id']} {r['nivel']}"
+        if que == RETIRADA or que.split()[0] == N.denegado.value:      # estos no se escriben, pero tampoco se leerán
+            cx.apartes |= unidos - con_los_unidos(cx.b, r)
         suyas = {i: "afirmacion" for i in unidos | _dicho_de_las_fundidas(cx, r, unidos)}
     for i, clase in sorted(suyas.items()):
         cx.decidido.append(f"{clase}|{i} {r['id']} {que}")
         cx.vale_para.add(i)
 
 
-def _con_los_unidos(b: Borrador, r: Registro, ve: Callable[[str, str], bool]) -> set[str]:
+def con_los_unidos(b: Borrador, r: Registro, ve: Callable[[str, str], bool] = lambda *_: False) -> set[str]:
+    """Él y los que son parte de él. Uno que se quedó aparte, solo si `ve` lo dice."""
     res = {r["id"]}
     for u in b.buscar(M.AFIRMACION, "unida_a", [r["id"]]):
         if u["estado"] == "unida" and (not u.get("union_aparte") or ve(M.AFIRMACION, u["id"])):
-            res |= _con_los_unidos(b, u, ve)
+            res |= con_los_unidos(b, u, ve)
     return res
+
+
+def _se_lee_aparte(b: Borrador, ident: str) -> bool:
+    """¿Es parte de otro, y se quedó aparte él o alguno de aquellos por los que lo es?"""
+    r = b.nodo(M.AFIRMACION, ident)
+    while r is not None and r["estado"] == "unida" and not r.get("union_aparte"):
+        r = b.nodo(M.AFIRMACION, r["unida_a"])
+    return r is not None and r["estado"] == "unida"
 
 
 def _dicho_de_las_fundidas(cx: Contexto, r: Registro, unidos: Iterable[str]) -> set[str]:
@@ -126,16 +147,21 @@ def cierres(b: Borrador, r: Registro) -> list[Cierre]:
     etiqueta, propia, ultimas = _etiqueta(r), -1, {}
     claves = {f"{'entidad' if etiqueta == M.ENTIDAD else 'afirmacion'}|{x}" for x in _claves(r)}
     for c in sorted(suyas.values(), key=lambda c: c["revision"]):
-        for suya, nombrada, que in (x.split() for x in c["decidido_de"]):
+        for suya, nombrada, que, *rebaja in (x.split() for x in c["decidido_de"]):
             if suya in claves and nombrada == r["id"]:
                 propia = c["revision"]
             elif suya in claves and _cuenta(b, r, nombrada):
-                igual = (ya := ultimas.get((nombrada, que == RETIRADA))) is not None and ya[0] is c and ya[2]
-                ultimas[nombrada, que == RETIRADA] = c, que, igual or suya.split("|")[1] == r["id"]
+                ya = ultimas.get((nombrada, que == RETIRADA))
+                igual = ya is not None and ya[0] is c
+                ultimas[nombrada, que == RETIRADA] = (
+                    c, que, (igual and ya[2]) or suya.split("|")[1] == r["id"],                      # type: ignore[index]
+                    (igual and ya[3]) or "@" not in suya,                                            # type: ignore[index]
+                    bool(rebaja) or (ya is not None and ya[1] == que and ya[4]                       # repetirla no deja de rebajar...
+                                      and ya[0]["revision"] > propia))                                # ...lo que se decidió antes de este
     ambito = ambito_ref(b, r["ambito_id"])
     cadena = [*ambito.cadena, ambito.ambito_id]                                                       # type: ignore[union-attr]
-    return [Cierre(nombrada, None if que == RETIRADA else N(que), c["id"], directa)
-            for (nombrada, _), (c, que, directa) in sorted(ultimas.items(), key=lambda x: x[0])
+    return [Cierre(nombrada, N(que) if que != RETIRADA else None if seguro else N.denegado, c["id"], directa, rebaja)
+            for (nombrada, _), (c, que, directa, seguro, rebaja) in sorted(ultimas.items(), key=lambda x: x[0])
             if que != NO_CIERRA and c["revision"] > propia and b.nodo(etiqueta, nombrada)["ambito_id"] in cadena]      # type: ignore[index]
 
 
@@ -175,9 +201,14 @@ def cerrar_igual(cx: Contexto, etiqueta: str, ident: str, nivel: N, propio: N | 
 
 
 def _sustituye(r: Registro, c: Cierre) -> bool:
-    """¿Es esa orden posterior a lo que alguien decidió de este hecho, y valía ya para los dos? Entonces manda ella, aunque cierre menos: no se
-    abre nada que no se leyera así siendo uno. O lo decidió nombrándolo a él, o lo trae del hecho del que se ha separado (`_parte`)."""
-    if _etiqueta(r) == M.ENTIDAD or c.nivel is None:
+    """¿Rebajó esa orden, y es posterior a lo que alguien decidió de este hecho y valía ya para los dos? Entonces manda ella: no se abre nada que
+    no se leyera así siendo uno. Salvo si está denegado: eso lo levanta quien lo nombre."""
+    return r["nivel"] != N.denegado.value and _le_toca(r, c)
+
+
+def _le_toca(r: Registro, c: Cierre) -> bool:
+    """O lo decidió alguien nombrándolo a él, o lo trae del hecho del que se ha separado (`_parte`)."""
+    if _etiqueta(r) == M.ENTIDAD or c.nivel is None or not c.rebaja:
         return False
     return c.directa if expreso(r) else libre(r) and bool(r.get("nivel_propio")) and r.get("separada_de") == c.nombrada
 
@@ -217,14 +248,18 @@ def poner(cx: Contexto, etiqueta: str, ident: str, por: str) -> None:
         anotar_copia(cx, etiqueta, r, [manda.nombrada], manda.nivel.value, manda.orden)              # type: ignore[arg-type,union-attr]
         sin = _por_sus_fuentes(b, r)                                                                 # type: ignore[arg-type]
         b.cambiar(etiqueta, ident, **{k: sin[k] for k in ("nivel", "niveles_origen", "nivel_humano", "en_bloque", "nivel_propio", "nivel_abierto")})
+    denegado = b.nodo(etiqueta, ident)["nivel"] == N.denegado.value                                  # type: ignore[index]
     for c in tocan:
         r = b.nodo(etiqueta, ident)                                                                  # type: ignore[assignment]
         if c.nivel is None:
             anotar_copia(cx, etiqueta, r, [c.nombrada], r["nivel"], c.orden)                         # type: ignore[index,arg-type]
             b.cambiar(etiqueta, ident, estado="retractada", motivo_estado="correccion_humana")
+        elif denegado and _le_toca(r, c):                                                            # type: ignore[arg-type]
+            anotar_copia(cx, etiqueta, r, [c.nombrada], c.nivel.value, c.orden)                      # type: ignore[arg-type]
         # Un hecho que hoy ya es tan cerrado por su fuente, también: que mañana lo diga otra, o se abra su cita, no lo abre.
         elif _cierra_mas(c.nivel, r["nivel"]) or (etiqueta == M.AFIRMACION and libre(r)):            # type: ignore[index,arg-type]
-            anotar_copia(cx, etiqueta, r, [c.nombrada], c.nivel.value, c.orden)                      # type: ignore[arg-type]
+            visto = r["nivel"] if c.nivel == N.denegado else c.nivel.value       # type: ignore[index]  # denegado no lo ve nadie: a quien lo veía
+            anotar_copia(cx, etiqueta, r, [c.nombrada], visto, c.orden)                              # type: ignore[arg-type]
             cerrar_igual(cx, etiqueta, ident, c.nivel, c.nivel)
     if b.nodo(etiqueta, ident)["nivel"] != antes:                                                    # type: ignore[index]
         cx.anotar_restauracion(etiqueta, ident, por)
@@ -270,6 +305,8 @@ def tras_deshacer(cx: Contexto, previa: Registro, vuelven: Iterable[tuple[str, s
     b, de = cx.b, {"entidad": set(), "afirmacion": set()}                                             # type: ignore[var-annotated]
     for x in previa.get("decidido_de") or []:
         clase, i = x.split()[0].split("|")
+        if _se_lee_aparte(b, i):
+            cx.apartes.add(i)
         if clase in de:
             de[clase].add(i)
     suyas = {(M.ENTIDAD, i) for i in de["entidad"]} | {(M.AFIRMACION, i) for i in de["afirmacion"] if b.nodo(M.AFIRMACION, i) is not None}
@@ -284,5 +321,5 @@ def tras_deshacer(cx: Contexto, previa: Registro, vuelven: Iterable[tuple[str, s
         poner(cx, e, i, por)
 
 
-__all__ = ["Cierre", "NO_CIERRA", "RETIRADA", "anotar", "anotar_copia", "cerrar_igual", "cierres", "lo_de_antes", "poner", "por_mirar",
-           "tras_deshacer"]
+__all__ = ["Cierre", "NO_CIERRA", "RETIRADA", "anotar", "anotar_copia", "cerrar_igual", "cierres", "con_los_unidos", "lo_de_antes", "poner",
+           "por_mirar", "tras_deshacer"]

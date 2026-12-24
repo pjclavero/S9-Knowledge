@@ -47,7 +47,7 @@ class NoAplicable(Exception):
 
 
 # ----------------------------------------------------------------- serialización
-def _sin_los_de_dentro(niveles: Iterable[str]) -> list[str]:
+def sin_los_de_dentro(niveles: Iterable[str]) -> list[str]:
     """Los que no quedan dentro de otro más cerrado: quien ve ese ya ve estos. Los que había antes de que dos no se pudieran comparar
     constan o no según en qué orden llegaron, y releer lo mismo los cambiaría."""
     todos = {NivelVisibilidad(n) for n in niveles}
@@ -124,6 +124,10 @@ class Contexto:
         self.repasados: set[str] = set()
         #: Lo que dice lo mismo que deja escrito esta orden y se ha quedado aparte porque quien la da no lo ve.
         self.sin_unir: set[tuple[str, str]] = set()
+        #: De los hechos que siguen leyéndose aparte de uno que la orden cierra o retira: con cuál se unieron y qué nivel tenía («id nivel»).
+        self.junto_a: dict[str, str] = {}
+        #: Los hechos unidos aparte que ve quien la da, y que por ella se dejan de leer o, si la deshace, quizá se vuelvan a leer.
+        self.apartes: set[str] = set()
         #: Los registros que nombra la orden sin que se sepa cuáles por sus objetivos (un nombre, una descripción): solo los que ve quien la da.
         self.nombradas: set[tuple[str, str]] = set()
         #: Lo que la orden decide sobre entidades, y para cuáles vale por ser hoy una (`fundidas`).
@@ -176,7 +180,7 @@ class Contexto:
                      niveles_origen=sorted({n.value for n in [*origenes, *cierran]}), nivel_humano=False,
                      **{"estado": "vigente", "registrado_en": self.instante, **props})
         if nivel == N.pendiente_clasificacion:
-            todas["niveles_origen"] = _sin_los_de_dentro(todas["niveles_origen"])
+            todas["niveles_origen"] = sin_los_de_dentro(todas["niveles_origen"])
         if propio is not None:
             todas["nivel_propio"] = propio.value
         previo = self.b.nodo(etiqueta, ident)
@@ -200,7 +204,7 @@ class Contexto:
         nuevo = combinar_restrictivo(N(r["nivel"]), *niveles)
         origenes = sorted({*(r.get("niveles_origen") or [r["nivel"]]), *(n.value for n in niveles)})
         if nuevo == N.pendiente_clasificacion:
-            origenes = _sin_los_de_dentro(origenes)
+            origenes = sin_los_de_dentro(origenes)
         if nuevo.value == r["nivel"]:
             # sin cambio de nivel no hay nada que recordar, salvo en cuarentena (quién puede clasificar)
             if nuevo == N.pendiente_clasificacion and origenes != r.get("niveles_origen"):
