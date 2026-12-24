@@ -187,7 +187,7 @@ def verificar(elementos: list[Elemento], verificador: GenerativeModel | None, pr
 def _ronda(elementos, verificador, privacidad, identidad, max_tokens, cache, ambito, validos, r: Resultado,
            antes_de_pedir=None) -> set[str]:
     """Una pasada de peticiones. Devuelve los ids que la respuesta omitió."""
-    from .langextract_adapter import generar_con_cache
+    from .langextract_adapter import es_pasajera, generar_con_cache
     ausentes: set[str] = set()
     for lote, prompt in _peticiones(elementos):
         if antes_de_pedir is not None and not antes_de_pedir():
@@ -201,6 +201,8 @@ def _ronda(elementos, verificador, privacidad, identidad, max_tokens, cache, amb
         try:
             res, reutilizada, clave = generar_con_cache(verificador, req, cache, ambito)
         except Exception as e:
+            if es_pasajera(e):
+                raise                              # proveedor no disponible: sin envolver (lo espera el worker)
             r.uso.failures += 1
             codigo = getattr(e, "codigo", None) or getattr(e, "code", None) or type(e).__name__
             r.incidencias.append(("verificacion_error_proveedor", bool(getattr(e, "retryable", True)), str(codigo)))

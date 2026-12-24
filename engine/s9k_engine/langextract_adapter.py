@@ -55,6 +55,14 @@ class MotivoFallo(StrEnum):
     contexto_excedido = "contexto_excedido"
 
 
+def es_pasajera(e: BaseException) -> bool:
+    """Interfaz con B (24-12-2026): una excepción del proveedor que se declara pasajera (`pasajero = True`, como
+    `SinConexion` de la integración: el proveedor no está disponible, no ha contestado mal) no se envuelve ni se
+    convierte en fallo del fragmento: sale del motor tal cual y el worker espera y relanza. Lo ya extraído queda en
+    la caché de respuestas del motor. `presupuesto_agotado` sigue su regla (pendiente dentro del lote)."""
+    return getattr(e, "pasajero", False) is True and getattr(e, "codigo", None) != "presupuesto_agotado"
+
+
 class RespuestaNoValida(RuntimeError):
     def __init__(self, motivo: MotivoFallo, detalle: str = "", codigo: str | None = None):
         super().__init__(f"{motivo}: {detalle}")
@@ -251,6 +259,8 @@ class PuenteProveedor(BaseLanguageModel):
         try:
             res, reutilizada, k = generar_con_cache(self._gen, req, self.cache, self.ambito)
         except Exception as e:  # timeout, conexión, política: no se reintenta aquí (lo hace el proveedor)
+            if es_pasajera(e):
+                raise                              # proveedor no disponible: sin envolver (lo espera el worker)
             self.registro.fallos += 1
             raise RespuestaNoValida(MotivoFallo.error_proveedor, type(e).__name__,
                                     getattr(e, "codigo", None) or getattr(e, "code", None)) from e

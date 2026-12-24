@@ -258,5 +258,15 @@
   "engine/s9k_engine/claims.py",
   "marca = bool((abre and ini) or (cierra and fin))",
   "marca = True"
+ ],
+ "PAS_extraccion_envuelve_la_caida": [
+  "engine/s9k_engine/langextract_adapter.py",
+  "            if es_pasajera(e):\n                raise                              # proveedor no disponible: sin envolver (lo espera el worker)\n            self.registro.fallos",
+  "            self.registro.fallos"
+ ],
+ "PAS_verificacion_envuelve_la_caida": [
+  "engine/s9k_engine/verification.py",
+  "            if es_pasajera(e):\n                raise                              # proveedor no disponible: sin envolver (lo espera el worker)\n            r.uso.failures",
+  "            r.uso.failures"
  ]
 }
