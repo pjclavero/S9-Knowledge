@@ -668,7 +668,7 @@ def test_mirando_como_otro_o_con_acceso_excepcional_no_se_da_ninguna_orden(w):
     como = w.abrir("directora", ambito_id=P1_, ver_como=ANA)
     assert not como.permisos() and not w.abrir(w.raiz, ambito_id=P1_, excepcional=True).permisos()
     x, = w.accesos.excepcionales(d, V, P1_)
-    assert (x.persona_id, x.persona) == (w.raiz, "Raíz")
+    assert (x.persona_id, x.persona) == (w.raiz, "raíz")
 
 
 def test_los_permisos_y_el_nivel_de_cada_elemento_son_los_de_quien_mira(w):
@@ -1139,7 +1139,7 @@ def test_de_una_boveda_quien_administra_el_sistema_sabe_lo_que_consume_y_no_cuan
     for i in range(2):
         w.proveedores.historial.anotar(momento="2026-12-20T12:00:00+00:00", quien="w1", vault_id=V, job_id=f"trabajo-{i}", funcion="f", tarea="t",
                                        proveedor_id="local", local=True, modelo="m", privacidad="p", estado="enviada", tokens_entrada=50,
-                                       tokens_salida=5, pared_s=2.0)
+                                       tokens_salida=5, coste_eur=0.0, pared_s=2.0)
     suyo = {"tokens_entrada": 100, "tokens_salida": 10, "coste_eur": 0, "pared_s": 4.0}
     assert o.metricas(w.raiz, V) == {"vault_id": V, "consumo": suyo, "por_proveedor": {"local": suyo}}
     assert o.metricas(w.raiz)["uso"]["totales"]["enviadas"] == o.proveedores(w.raiz, "resumen_uso")["local"]["enviadas"] == 2
@@ -1294,7 +1294,7 @@ def test_los_proveedores_son_de_quien_administra_el_sistema(w):
     assert o.proveedores(w.raiz, "ajustes")["externos_permitidos"] is True
     for orden in ("construir", "configuracion", "_leer", "credenciales"):
         with pytest.raises(PeticionInvalida):
-            o.proveedores(w.raiz, orden)
+            o.proveedores(w.raiz, orden, motivo="m")
     with pytest.raises(ErrorIntegracion):
         o.proveedores(w.raiz, "guardar_credencial", "no-existe", "valor-falso-de-prueba", motivo="m")
     ultimas = w.registro()[-2:]

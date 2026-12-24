@@ -537,9 +537,9 @@ def test_el_acceso_excepcional_lee_su_ambito_y_nada_mas(w):
 
 
 def test_el_acceso_excepcional_a_una_partida_no_da_nada_de_su_campana(tmp_path):
-    w, texto = Puesto(tmp_path, Mundo()), "Eva escribe a la corte"
+    w, texto = Puesto(tmp_path, Mundo()), "Ana escribe a la corte"
     l = Lote("campana", ambito=CAMPANA, nivel="campana", doc="campana")
-    l.afirma(l.referir(EVA), "escribe", "a la corte", l.frase(texto), clave="de-campana")
+    l.afirma(l.referir(ANA), "escribe", "a la corte", l.frase(texto), clave="de-campana")
     w.mundo.lote(l)
     w.accesos.abrir_excepcional(w.raiz, V, P1_, "m", 60, CLAVE, "x")
     assert texto in w.abrir("jugador", ambito_id=P1_).exportar().decode()

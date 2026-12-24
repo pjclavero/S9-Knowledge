@@ -11,12 +11,12 @@ import escritor_fabrica as fabrica
 import pytest
 
 from consultar import en_bytes, ids_de
-from mundo import (ANA, BRUNO, CUERVO, EVA, LECTORES, P1, P1_, P2_, PASAJE, PUERTO, R, SOMBRA, T, TREGUA, V, Accesos, Lote, Mundo, Seleccion,
-                   corregir, derive_id, elemento, revelacion, servicio, usr, Destinatario)
-from ocultaciones import BAILE, BUSCA, DAMA, FUE, sin_nombre, vaiven
+from mundo import (ANA, BRUNO, CAMPANA, CUERVO, EVA, LECTORES, OBRA, P1, P1_, P2_, PASAJE, PUERTO, R, SOMBRA, T, TODOS, TREGUA, V, Accesos, Lote,
+                   Mundo, Seleccion, corregir, grupo, derive_id, elemento, revelacion, servicio, usr, Destinatario)
+from ocultaciones import BAILE, BUSCA, COMPRA, DAMA, FUE, cuaderno, ocultar_pasaje, sin_nombre, vaiven
 from s9k_contrato.web import DimensionTemporal
 from s9k_integracion.escritor import modelo as M
-from s9k_web import NoEncontrado, PeticionInvalida, SinPermiso, textos
+from s9k_web import Cuenta, NoEncontrado, PeticionInvalida, SinPermiso, textos
 from s9k_web.acceso import resolver
 from s9k_web.errores import NoDisponible
 from s9k_web.instantanea import Instantaneas
@@ -610,3 +610,80 @@ def test_todo_valor_visible_tiene_texto_en_castellano():
         assert issubclass(clase, StrEnum) and set(tabla) == {x.value for x in clase}, clase
         assert all(t and not ("_" in t) for t in tabla.values())
 
+
+# ----------------------------------------------------------------- una pieza visible que depende de otra que no lo es
+def test_una_descripcion_exige_ver_todas_las_citas_que_resume():
+    """Se cierra una cita y nada más: la descripción sigue siendo general, y lo que resume ya no se ve entero."""
+    w = Mundo(sin={"secreto", "correccion"})
+    cita, = [r["id"] for (e, _, _), r in w.almacen.nodos.items() if e == M.EVIDENCIA and r["cita"] == "Ana vive en Puerto"]
+    lee = lambda quien: b"Vecina de Puerto" in abrir(w, quien).exportar()  # noqa: E731
+    assert lee("anónimo")
+    corregir(w, "cambiar_visibilidad", [cita], {"nivel": "secreto"}, "solo la cita")
+    assert ANA in abrir(w, "anónimo")._p.entidades and not lee("anónimo") and lee("dirección general")
+
+
+def test_una_afirmacion_que_se_situa_por_otra_sale_solo_si_la_otra_se_muestra():
+    """La otra sigue siendo general, pero sin ninguna cita a la vista no se muestra: ni ella ni su id."""
+    w, l = Mundo(), Lote("fragua", doc="fragua")
+    a, b = l.frase("Ana abre la fragua"), l.frase("Antes de eso, Ana cierra el molino")
+    otra = l.afirma(l.referir(ANA), "abre", "la fragua", a, clave="fragua")
+    l.afirma(ANA, "cierra", "el molino", b, clave="molino", valid_time={"precision": "relativa", "relation": "antes", "relative_to_id": otra,
+                                                                         "original_text": "antes de eso"})
+    w.lote(l)
+    suyas = lambda quien: {otra, clm("molino")} & set(abrir(w, quien)._p.afirmaciones)  # noqa: E731
+    assert suyas("anónimo") == {otra, clm("molino")}
+    corregir(w, "cambiar_visibilidad", [a], {"nivel": "secreto"}, "solo la cita")
+    assert suyas("dirección general") == {otra, clm("molino")} and not suyas("anónimo")
+    assert otra.encode() not in abrir(w, "anónimo").exportar()
+
+
+def test_un_aviso_que_espera_tambien_una_cita_que_no_se_ve_no_sale():
+    w = Mundo()
+    cuaderno(w, 1)
+    ocultar_pasaje(w)
+    l = cuaderno(w, 2, COMPRA)
+    nodos = w.almacen.nodos
+    aviso, = [k for k, r in nodos.items() if k[0] == M.AVISO and r["clase"] == "por_decidir" and r["estado"] == "pendiente"]
+    cita = (M.EVIDENCIA, V, next(i for i, n in l.evs.items() if n == 0))
+    nodos[aviso] = {**nodos[aviso], "evidencias": [cita[2]]}
+    esperan = lambda: [e.id for a in abrir(w, "directora de P1").avisos() if a.clase == "por_decidir" for e in a.uno_a_uno]  # noqa: E731
+    assert cita[2] in esperan()
+    nodos[cita] = {**nodos[cita], "nivel": "denegado"}
+    assert not [a for a in abrir(w, "directora de P1").avisos() if a.clase == "por_decidir"]
+
+
+def test_en_una_sesion_anterior_no_constan_los_que_entraron_despues(m):
+    miembros = lambda **sel: {x.personaje_id for g in servicio(m.almacen).abrir(  # noqa: E731
+        V, usr("director"), Seleccion(ambito_id=P1_, **sel)).grupos() for x in g.miembros}
+    assert {ANA, BRUNO, EVA} <= miembros() and {ANA, BRUNO} <= miembros(sesiones={P1_: 2}) and EVA not in miembros(sesiones={P1_: 2})
+
+
+def test_pertenecer_a_una_partida_no_deja_ver_como_su_grupo_a_quien_dirige_otra(m):
+    a = Accesos()
+    a.cuentas[usr("director2")] = Cuenta(usr("director2"), pertenencias=frozenset({CAMPANA.ambito_id, P1_, P2_}), topes={P1_: 6, P2_: 6},
+                                         permisos={P2_: frozenset(TODOS)})
+    s = servicio(m.almacen, a)
+    assert s.abrir(V, usr("director2"), Seleccion(ambito_id=P1_)).resumen()
+    for como in (grupo(P1).grupo_id, ANA):
+        with pytest.raises(NoEncontrado):
+            s.abrir(V, usr("director2"), Seleccion(ver_como=como))
+    assert s.abrir(V, usr("director"), Seleccion(ver_como=grupo(P1).grupo_id)).advertencia_es
+
+
+def test_un_ambito_compartido_sin_nada_a_la_vista_es_como_si_no_existiera(m):
+    """Que exista «El libro» ya cuenta algo a quien no puede leer nada en él."""
+    pide = lambda w, amb: servicio(w.almacen).abrir(V, usr("miembro"), Seleccion(ambito_id=amb))  # noqa: E731
+    assert pide(m, OBRA.ambito_id).resumen()
+    vacia = Mundo(sin={"obra"})
+    for amb in (OBRA.ambito_id, AJENO):
+        with pytest.raises(NoEncontrado):
+            pide(vacia, amb)
+
+
+def test_la_partida_ajena_no_da_lector_ni_a_quien_pregunta_sin_pasar_por_la_lista_de_ambitos(m):
+    """`ServicioLectura.alcance` (destinos de un documento, avisos sin nadie) resuelve el lector sin mirar qué ámbitos puede elegir."""
+    b = Instantaneas(m.almacen).de(V)
+    assert resolver(b, Accesos(), usr("jugador"), Seleccion(ambito_id=P1_), T)
+    for amb in (P2_, AJENO):
+        with pytest.raises(NoEncontrado):
+            resolver(b, Accesos(), usr("jugador"), Seleccion(ambito_id=amb), T)
