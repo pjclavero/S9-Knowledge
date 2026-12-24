@@ -27,7 +27,7 @@ from s9k_contrato.publicacion import (
     Sesion,
 )
 
-from . import alcance, catalogo, fuentes, modelo as M, reclasificacion, resolucion
+from . import alcance, catalogo, fuentes, modelo as M, reclasificacion, resolucion, visto
 from .contexto import Contexto, NoAplicable, ambito_ref
 from .correcciones import ReciboCorreccion, aplicar_correccion
 from .estado import Borrador, LecturaEstado, Plan
@@ -105,9 +105,17 @@ class EscritorCanonico:
     def apply_correction(self, correction: Correction) -> PublicationReceipt:
         def planificar(cx: Contexto) -> PublicationReceipt:
             nueva = cx.b.nodo(M.CORRECCION, correction.correction_id) is None
-            efecto = aplicar_correccion(cx, correction)
-            if nueva and correction.op == CorrectionOp.deshacer:
-                reproyectar(cx, correction.undo_of)
+            deshace = nueva and correction.op == CorrectionOp.deshacer
+            try:
+                efecto = aplicar_correccion(cx, correction)
+                if deshace:
+                    reproyectar(cx, correction.undo_of)
+            except NoAplicable as e:
+                if deshace and correction.vault_id == cx.vault and "vista" in correction.payload:
+                    visto.comprobar_deshacer(cx, correction, e)
+                raise
+            if deshace and "vista" in correction.payload:
+                visto.comprobar_deshacer(cx, correction)
             r = self._recibo_efecto(cx, correction.correction_id, efecto)
             return ReciboCorreccion(**r.model_dump(), decisiones_sustituidas=sorted(cx.sustituidas)) if cx.sustituidas else r
         return self._orden(correction.vault_id, correction.correction_id, planificar)

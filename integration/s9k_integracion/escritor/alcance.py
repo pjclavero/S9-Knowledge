@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Iterator
 
 from s9k_contrato import CONTRACT_VERSION
 from s9k_contrato.ids import derive_id
@@ -17,14 +16,11 @@ from s9k_contrato.publicacion import Correction, CorrectionOp
 from . import modelo as M
 from .contexto import Contexto, NoAplicable
 from .correcciones import NO_APLICABLE, aplicar_correccion
-from .estado import Borrador, Registro
+from .estado import Borrador
 from .reclasificacion import reproyectar
+from .visto import elementos_de
 
 CLAVE_DUPLICADA = "CLAVE_DUPLICADA"
-#: Lo que no es un elemento, pero cambia lo que se lee de los elementos a los que se refiere.
-_DE_QUIEN = {M.APOYO: ("afirmacion_id", M.AFIRMACION), M.PARTICIPACION: ("evento_id", M.EVENTO),
-             M.CLAVE_HISTORICA: ("registro_id", M.AFIRMACION), M.BLOQUEO_FUSION: ("entidades", M.ENTIDAD),
-             M.CONTRADICCION: ("afirmaciones", M.AFIRMACION)}
 #: Historial y contabilidad del escritor: no se lee nada de ahí.
 _INTERNAS = frozenset({M.BOVEDA, M.CLASIFICACION, M.CORRECCION, M.MIGRACION, M.RECIBO, M.LOTE, M.TEXTO})
 
@@ -82,28 +78,13 @@ def alcance_de_deshacer(cx: Contexto, hoy: Borrador, correccion_id: str) -> Alca
     niveles: dict[tuple[str, str], set[str]] = {}
     for etiqueta, ident, suyos in tocado:
         for b in estados if etiqueta not in _INTERNAS else ():
-            for clave, r, mas in _elementos(b, etiqueta, ident):
+            for clave, r, mas in elementos_de(b, etiqueta, ident):
                 ambitos.setdefault(clave, set()).update(x for x in (r.get("ambito_id"), r.get("ambito_fuente")) if x)
                 niveles.setdefault(clave, set()).update(
                     x for x in (*mas, *suyos, r.get("nivel"), r.get("nivel_publicado"), r.get("nivel_fuente")) if x)
     return AlcanceDeshacer(
         correccion_id, cx.revision, [ElementoAfectado(*k, tuple(sorted(ambitos[k])), tuple(sorted(niveles[k]))) for k in sorted(ambitos)],
         *((motivo.codigo, motivo.mensaje_es, list(motivo.deshacer_antes)) if motivo is not None else ()))
-
-
-def _elementos(b: Borrador, etiqueta: str, ident: str) -> Iterator[tuple[tuple[str, str], Registro, list[str]]]:
-    """El elemento, o aquellos a los que se refiere con el nivel de lo que se refiere a ellos."""
-    r = b.nodo(etiqueta, ident)
-    if r is None:                                            # aún no existe en este estado
-        return
-    campo, suya = _DE_QUIEN.get(etiqueta, (None, None))
-    if campo is None or suya is None:
-        yield (etiqueta, ident), r, []
-        return
-    ids = r.get(campo) or []
-    for i in ids if isinstance(ids, list) else [ids]:
-        if (x := b.nodo(suya, i)) is not None:
-            yield (suya, i), x, [r["nivel"]] if r.get("nivel") else []
 
 
 __all__ = ["AlcanceDeshacer", "ElementoAfectado", "alcance_de_deshacer"]

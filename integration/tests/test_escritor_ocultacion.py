@@ -556,6 +556,31 @@ def test_lo_ajeno_y_los_pasos_propios_no_estorban_y_lo_de_otra_persona_si(esc): 
     assert codigos(r) == {"CORRECCION_NO_APLICABLE"}
 
 
+@pytest.mark.parametrize("caso", ["ajena", "version", "posterior"])
+def test_no_se_deshace_sobre_lo_que_ha_cambiado_desde_que_se_miro(esc, caso):  # noqa: F811
+    publicar(esc, l := version(1, V1))
+    ocultar(esc, l, "cita")
+    primera = derive_id("cor", V, "cambiar_visibilidad", "1")
+    visto = {"revision": esc.alcance_de_deshacer(V, primera).revision}
+    for mala in ({}, {"revision": revision(esc) + 1}):
+        r = corregir(esc, "deshacer", [l.doc], {"vista": mala}, n="mala", estado="rechazado", undo_of=primera)
+        assert codigos(r) == {"CORRECCION_NO_APLICABLE"}
+    if caso == "ajena":                                                       # otro documento y otra cita del mismo
+        publicar(esc, ajeno())
+        corregir(esc, "cambiar_visibilidad", [cita_de(esc, 1, MAR)["id"]], {"nivel": "secreto"}, n="otra")
+    elif caso == "version":                                                   # deshacer abriría también lo que lo heredó
+        publicar(esc, version(2, [[CANTA], [RETOCADO], [MAR]]))
+    else:                                                                     # la impide una orden que quien pide no ha visto
+        corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="todo")
+    if caso != "ajena":
+        antes = esc.almacen.volcado(V)
+        r = corregir(esc, "deshacer", [l.doc], {"vista": visto}, n="tarde", estado="rechazado", undo_of=primera)
+        assert codigos(r) == {"VISTA_CAMBIADA"} and not getattr(r, "deshacer_antes", None) and esc.almacen.volcado(V) == antes
+        visto = {"revision": esc.alcance_de_deshacer(V, primera).revision}
+    r = corregir(esc, "deshacer", [l.doc], {"vista": visto}, n="d", undo_of=primera, estado="rechazado" if caso == "posterior" else "publicado")
+    assert codigos(r) == ({"DESHACER_ANTES_LA_POSTERIOR"} if caso == "posterior" else set())
+
+
 @pytest.mark.parametrize("caso", ["cita", "reponer", "reservada", "ajena"])
 def test_no_se_oculta_un_nombre_que_ha_pasado_a_leerse_en_otro_sitio(esc, caso):  # noqa: F811
     publicar(esc, version(1, V1))
