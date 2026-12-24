@@ -116,7 +116,8 @@ def recibidas(w, bruno, piezas):
         for pieza, r in piezas.items():
             consulta = orden("retractar", [r["id"]], n="consulta") if pieza not in POR_ELEMENTO else clasificar(pieza, r, "secreto", "consulta")
             alcance = w.alcance_de(consulta, lectores=lectores)
-            res |= {(quien, "alcance", pieza, i) for e in alcance.elementos if e.id == r["id"]
+            res |= {(quien, "alcance", pieza, i) for e in alcance.elementos
+                    if (e.etiqueta, e.id) == (CLASES[pieza], r["id"])      # la entidad de un acontecimiento tiene su mismo id
                     for x in (e.antes, e.despues) for i in (x or {}).get("evidencias") or []}
     return res
 

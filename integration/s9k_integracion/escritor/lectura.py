@@ -13,7 +13,7 @@ from typing import Callable, Iterable, Mapping
 
 from s9k_contrato.comun import ElementoRef, Etiqueta, NivelAmbito, NivelVisibilidad, TipoElemento
 from s9k_contrato.errores import CodigoError as C
-from s9k_contrato.publicacion import Concesion, Revelacion, RevocacionConcesion, concesiones_efectivas
+from s9k_contrato.publicacion import Concesion, Revelacion, RevocacionConcesion, concesion_id, concesiones_efectivas
 from s9k_contrato.web import (
     AccesoBoveda,
     ApoyoEvidencia,
@@ -137,7 +137,8 @@ def estado_de(b: Borrador, r: Registro) -> EstadoElemento:
     return EstadoElemento(
         elemento=ref, vault_id=b.vault_id, ambito_id=r["ambito_id"],
         nivel_ambito=ambito.nivel if ambito else None, nivel=NivelVisibilidad(r["nivel"]),
-        concesiones=[c if c.elemento == ref else c.model_copy(update={"elemento": ref}) for c in concesiones],
+        concesiones=[c if c.elemento == ref else c.model_copy(update={      # la de su acontecimiento, como si fuera suya
+            "elemento": ref, "concesion_id": concesion_id(c.revelacion_id, ref, c.beneficiario)}) for c in concesiones],
         eje_sesiones=r["ambito_id"] if b.buscar(M.SESION, "ambito_id", [r["ambito_id"]]) else None,
         niveles_origen=r.get("niveles_origen"))
 
