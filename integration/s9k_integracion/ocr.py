@@ -92,8 +92,10 @@ def _ejecutar(argv: Sequence[str], *, plazo_s: float) -> subprocess.CompletedPro
 #: guardadas con otro detector (p. ej. con [X] que el actual ya no escribe).
 #: v5: un recuadro, una casilla (contornos y glifos juntados); etiqueta por posición. v6: [X] solo con forma de
 #: marca; [ ] con palabra dentro solo con borde leído. v7: la forma, en el interior centrado; una letra leída aparte
-#: en una marcada la deja dudosa.
-DETECTOR_FORMULARIOS = "casillas-v7"
+#: en una marcada la deja dudosa. v8: un visto es un trazo continuo con el vértice abajo; una letra sin confianza o
+#: una marca sin comprobar dejan dudosa la casilla (salvo aspa clara); la marca leída en la página exige confianza y
+#: pasa por la misma lectura aparte.
+DETECTOR_FORMULARIOS = "casillas-v8"
 #: Lado de una casilla de formulario, en mm. Más pequeña se confunde con letras; más grande es un recuadro.
 CASILLA_LADO_MM = (2.8, 8.0)
 #: Tinta del interior de la casilla (sin el borde): marcada por encima, vacía por debajo; en medio, dudosa.
@@ -190,6 +192,8 @@ class CasillaDibujada:
     regla: str = ""
     #: Palabras leídas que tocan el recuadro (diagnóstico de `palabra_toca`).
     toca: str = ""
+    #: Aspa clara (`aspa_clara`): una letra leída dentro sin confianza no la deja dudosa.
+    clara: bool = False
 
 
 def leer_pgm(ruta: Path):
@@ -358,11 +362,12 @@ def casillas_dibujadas(img, dpi: int | None, plazo_s: float | None = CASILLAS_PL
             continue
         marcada = True if f >= CASILLA_MARCADA_MIN else False if f <= CASILLA_VACIA_MAX else None
         regla = "tinta_marcada" if marcada else "sin_tinta" if marcada is False else "tinta_intermedia"
-        if marcada and _forma_de_marca(interior_para_la_forma(x0, y0, x1, y1)) is None:
+        medidas: dict = {}
+        if marcada and _forma_de_marca(interior_para_la_forma(x0, y0, x1, y1), medidas) is None:
             # Tinta sin forma de marca (un dígito, una letra, un dibujo): no se escribe [X] solo por la tinta.
             marcada, regla = None, "tinta_sin_forma"
         out.append(CasillaDibujada(caja_n(x0, y0, x1, y1), marcada, round(f, 4), parejas.get((x0, y0, x1, y1), 0),
-                                   regla))
+                                   regla, clara=bool(marcada) and aspa_clara(medidas)))
     return _en_original(out, img0, dpi0, k) if k > 1 else out
 
 
@@ -396,7 +401,7 @@ def _en_original(cs: ResultadoCasillas, img0, dpi0: float, k: int) -> ResultadoC
         if any(_solape(caja, v) >= 0.5 for v in vistas):
             continue
         vistas.append(caja)
-        res.append(CasillaDibujada(caja, d.marcada, d.tinta, c.pareja, d.regla))
+        res.append(CasillaDibujada(caja, d.marcada, d.tinta, c.pareja, d.regla, clara=d.clara))
     return res
 
 
@@ -420,7 +425,18 @@ MARCA_EJES_MAX = 1
 MARCA_RELLENO_CELDA_MIN = 0.3
 
 
-def _forma_de_marca(interior) -> str | None:
+#: Un aspa clara: las dos diagonales casi enteras, casi toda la tinta sobre ellas y ningún eje con tinta.
+ASPA_CLARA_DIAGONAL_MIN = 0.85
+ASPA_CLARA_EN_DIAGONALES_MIN = 0.9
+
+
+def aspa_clara(medidas: dict) -> bool:
+    """Con las medidas de `_forma_de_marca` (de un aspa): `ASPA_CLARA_*` y ningún eje con tinta."""
+    return (medidas.get("forma") == "aspa" and min(medidas["baja"], medidas["sube"]) >= ASPA_CLARA_DIAGONAL_MIN
+            and medidas["en_banda"] >= ASPA_CLARA_EN_DIAGONALES_MIN and medidas["en_ejes"] == 0)
+
+
+def _forma_de_marca(interior, medidas: dict | None = None) -> str | None:
     """«aspa», «visto», «relleno» o None si la tinta del interior no tiene forma de marca (un dígito, una letra, una
     mancha centrada). Sin bibliotecas: muestreo de las diagonales con una holgura de un 8 % del lado."""
     import numpy as np
@@ -452,14 +468,86 @@ def _forma_de_marca(interior) -> str | None:
     ejes = [(cy - MARCA_EJE_DISTANCIA * th, cx), (cy + MARCA_EJE_DISTANCIA * th, cx),
             (cy, cx - MARCA_EJE_DISTANCIA * tw), (cy, cx + MARCA_EJE_DISTANCIA * tw)]
     en_ejes = sum(1 for y, x in ejes if cubierta([int(round(float(y)))], [int(round(float(x)))])[0])
+    if medidas is not None:
+        medidas.update(baja=float(baja.mean()), sube=float(sube.mean()), en_banda=en_banda, en_ejes=en_ejes)
     if (baja.mean() >= MARCA_DIAGONAL_MIN and sube.mean() >= MARCA_DIAGONAL_MIN and en_banda >= MARCA_EN_DIAGONALES_MIN
             and en_ejes <= MARCA_EJES_MAX):
+        if medidas is not None:
+            medidas["forma"] = "aspa"
         return "aspa"
     mh, mw = h // 2, w // 2
     if (float(interior[:mh, :mw].mean()) <= VISTO_VACIO_MAX and float(interior[:mh, mw:].mean()) >= VISTO_TINTA_MIN
-            and float(interior[mh:, :mw].mean()) >= VISTO_TINTA_MIN):
+            and float(interior[mh:, :mw].mean()) >= VISTO_TINTA_MIN and _trazo_de_visto(interior)):
         return "visto"
     return None
+
+
+#: Un visto es un trazo continuo (la pieza mayor con casi toda la tinta) con el vértice abajo: en su franja de
+#: abajo (`VISTO_FRANJA` del alto de su tinta) la tinta es estrecha y no está en un lado; a su izquierda sube un
+#: brazo corto; a su derecha, otro hasta arriba, en diagonal (a media altura, entre el vértice y lo alto). Así no
+#: son vistos una «/», una «J», un «1» con pie ni manchas sueltas. Fracciones de la caja de su tinta.
+VISTO_CONTINUO_MIN = 0.9
+VISTO_FRANJA = 0.12
+#: En la franja de abajo, la tinta no ocupa más de esta fracción del ancho de la marca (el pie de un «1» o la curva
+#: de una «J» lo ocupan casi entero; el vértice de un visto de trazo grueso recortado por el interior, la mitad).
+VISTO_VERTICE_ANCHO_MAX = 0.6
+VISTO_VERTICE_X = (0.15, 0.7)
+VISTO_BRAZO_CORTO_ALTO = 0.75
+VISTO_BRAZO_LARGO_MIN = 0.25
+VISTO_DIAGONAL_MIN = 0.1
+
+
+def _pieza_mayor(tinta) -> int:
+    """Píxeles de la mayor pieza de tinta (vecindad de 8)."""
+    import numpy as np
+
+    vistos = np.zeros(tinta.shape, bool)
+    h, w = tinta.shape
+    mayor = 0
+    for y0, x0 in zip(*np.nonzero(tinta)):
+        if vistos[y0, x0]:
+            continue
+        vistos[y0, x0] = True
+        pila, n = [(int(y0), int(x0))], 0
+        while pila:
+            y, x = pila.pop()
+            n += 1
+            for yy in range(max(0, y - 1), min(h, y + 2)):
+                for xx in range(max(0, x - 1), min(w, x + 2)):
+                    if tinta[yy, xx] and not vistos[yy, xx]:
+                        vistos[yy, xx] = True
+                        pila.append((yy, xx))
+        mayor = max(mayor, n)
+    return mayor
+
+
+def _trazo_de_visto(interior) -> bool:
+    import numpy as np
+
+    total = int(interior.sum())
+    if total == 0 or _pieza_mayor(interior) < VISTO_CONTINUO_MIN * total:
+        return False
+    ys, xs = np.nonzero(interior)
+    y0, y1, x0, x1 = ys.min(), ys.max(), xs.min(), xs.max()
+    if y1 == y0 or x1 == x0:
+        return False
+    u, v = (xs - x0) / (x1 - x0), (ys - y0) / (y1 - y0)       # v = 1 abajo
+    abajo, arriba = v >= 1 - VISTO_FRANJA, v <= VISTO_FRANJA
+    if np.ptp(u[abajo]) > VISTO_VERTICE_ANCHO_MAX:
+        return False
+    uv = float(u[abajo].mean())
+    if not VISTO_VERTICE_X[0] <= uv <= VISTO_VERTICE_X[1]:
+        return False
+    if not ((u < uv - VISTO_DIAGONAL_MIN) & (v <= VISTO_BRAZO_CORTO_ALTO)).any():
+        return False
+    ua = float(u[arriba].mean())
+    if ua < uv + VISTO_BRAZO_LARGO_MIN:
+        return False
+    medio = (v >= 0.4) & (v <= 0.6) & (u > uv)
+    if not medio.any():
+        return False
+    um = float(u[medio].mean())
+    return uv + VISTO_DIAGONAL_MIN <= um <= ua - VISTO_DIAGONAL_MIN
 
 
 def _solape_px(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
@@ -583,6 +671,7 @@ def conciliar_casillas(tsv: str, casillas: Sequence[CasillaDibujada], pagina_tsv
     palabras: list[tuple[Caja, bool]] = []          # (caja, es glifo de casilla)
     textos: list[str] = []
     marcas: list[tuple[Caja, bool]] = []            # (caja, es una marca leída: X, ✓…)
+    seguras: list[Caja] = []                        # marcas leídas con confianza (`RECUADROS_CONFIANZA_MIN`)
     ambiguas: list[tuple[Caja, bool]] = []          # (caja, es una lectura que puede ser un dígito: O, |…)
     piezas: list[tuple[Caja, str]] = []             # (caja, texto) de lo que es solo trozos de un recuadro
     for f in filas:
@@ -599,6 +688,8 @@ def conciliar_casillas(tsv: str, casillas: Sequence[CasillaDibujada], pagina_tsv
             palabras.append((caja, texto in GLIFOS_DE_CASILLA or not _sin_glifos(texto)))
             textos.append(texto)
             marcas.append((caja, texto in MARCAS_DE_PAREJA))
+            if texto in MARCAS_DE_PAREJA and conf >= 100 * RECUADROS_CONFIANZA_MIN:
+                seguras.append(caja)
             ambiguas.append((caja, texto in LECTURAS_AMBIGUAS))
             if not _sin_glifos(texto):
                 piezas.append((caja, texto))
@@ -614,9 +705,11 @@ def conciliar_casillas(tsv: str, casillas: Sequence[CasillaDibujada], pagina_tsv
         vacio = any(ch in _PIEZAS_DE_VACIO for ch in t) or ("[" in t and "]" in t and not marca)
         return {v for v, si in ((True, marca), (False, vacio)) if si}
 
-    # Tinta sin forma de marca pero una marca leída dentro (X, ✓, ☒): marcada por lo leído, no solo por la tinta.
+    # Tinta sin forma de marca pero una marca leída dentro con confianza (X, ✓, ☒): marcada por lo leído, no solo
+    # por la tinta. Después pasa por la lectura aparte (`MotorOcr._comprobar_marcas_leidas`), como las demás.
     lista = [replace(c, marcada=True, regla="marca_leida")
-             if c.marcada is None and c.regla == "tinta_sin_forma" and not tinta_sin_marca(c) else c for c in lista]
+             if c.marcada is None and c.regla == "tinta_sin_forma" and c.tinta > CASILLA_VACIA_MAX
+             and any(_solape(p, c.caja) >= 0.5 for p in seguras) else c for c in lista]
     peines = {c.pareja for c in lista if c.pareja and tinta_sin_marca(c)}
     por_pareja: dict[int, list[CasillaDibujada]] = {}
     for c in lista:
@@ -760,6 +853,12 @@ RECUADROS_SUSTITUCIONES_MAX = 1 / 3
 SEPARADORES_DE_RECUADROS = "/-.:"
 #: Lo que se lee en un aspa: con esto (o nada) leído aparte en una casilla marcada, sigue marcada.
 MARCAS_LEIDAS = "xX×"
+#: Versión de la lectura aparte de recuadros (tiras escritas en el texto y comprobación de marcas): entra en la
+#: clave de reanudación cuando está encendida (`ConfigOcr.lee_recuadros`).
+LECTURA_RECUADROS = "recuadros-v1"
+#: Tiempo COMÚN de una página para leer tiras de recuadros y comprobar marcas (s), dentro del plazo de la página:
+#: agotado, se para, se avisa y la página es provisional (no se reanuda como definitiva).
+RECUADROS_PLAZO_S = 60.0
 #: Número de palabra (`word_num`) desde el que una palabra del TSV es una lectura aparte de recuadros
 #: (`tsv_con_recuadros`): Tesseract numera las palabras de cada línea desde 1.
 PALABRA_DE_RECUADRO = 900
@@ -782,6 +881,27 @@ def filas_de_recuadros(cajas: Sequence[CasillaDibujada]) -> list[list[CasillaDib
         else:
             filas.append([c])
     return sorted(filas, key=lambda f: (f[0].caja.y, f[0].caja.x))
+
+
+def _caja_de(fila: Sequence[CasillaDibujada]) -> Caja:
+    x0, y0 = min(c.caja.x for c in fila), min(c.caja.y for c in fila)
+    return Caja(x0, y0, max(c.caja.x + c.caja.w for c in fila) - x0, max(c.caja.y + c.caja.h for c in fila) - y0)
+
+
+def _filas_incompletas(cajas: Sequence[Caja], buenas: Sequence[bool], vacias: Sequence[Caja] = ()) -> list[bool]:
+    """Para cada tira (`cajas`, en orden de lectura), si está en una fila de trozos (tiras a la misma altura:
+    centros a menos de media altura) donde otra tira no se aceptó (`buenas`) o hay una tira vacía (`vacias`) entre
+    la primera y la última: esa fila no entra entera. Una tira sola, o vacías solo a los lados, no cuentan."""
+    def misma(a: Caja, b: Caja) -> bool:
+        return abs((a.y + a.h / 2) - (b.y + b.h / 2)) < min(a.h, b.h) / 2
+    out = []
+    for i, a in enumerate(cajas):
+        fila = [j for j, b in enumerate(cajas) if misma(a, b)]
+        izq = min(cajas[j].x for j in fila)
+        der = max(cajas[j].x + cajas[j].w for j in fila)
+        out.append(len(fila) > 1 and not all(buenas[j] for j in fila)
+                   or any(misma(a, v) and izq < v.x + v.w / 2 < der for v in vacias))
+    return out
 
 
 def tira_de_recuadros(img, fila: Sequence[CasillaDibujada]):
@@ -836,6 +956,30 @@ def _palabras_de_tira(tsv: str | None) -> list[tuple[str, float]]:
     return palabras
 
 
+class PresupuestoRecuadros:
+    """El tiempo común de una página para las lecturas aparte (`RECUADROS_PLAZO_S` desde su primer uso), sin pasar
+    del límite de la página. `pedir()`: segundos para la próxima lectura, o None si ya no queda (y queda agotado)."""
+
+    def __init__(self, limite_pagina: float | None = None, plazo_s: float = RECUADROS_PLAZO_S) -> None:
+        self.limite_pagina, self.plazo_s = limite_pagina, plazo_s
+        self.inicio: float | None = None
+        self.agotado = False
+
+    def pedir(self) -> float | None:
+        if self.agotado:
+            return None
+        ahora = time.monotonic()
+        if self.inicio is None:
+            self.inicio = ahora
+        fin = self.inicio + self.plazo_s
+        if self.limite_pagina is not None:
+            fin = min(fin, self.limite_pagina)
+        if fin - ahora <= 0.5:
+            self.agotado = True
+            return None
+        return fin - ahora
+
+
 def letra_en_marca(texto: str | None, confianza: float) -> bool:
     """Lo leído aparte dentro de una casilla dada por marcada es una letra o una cifra (no `MARCAS_LEIDAS`) y con
     confianza (`RECUADROS_CONFIANZA_MIN`): un recuadro con una letra dentro («A», «K», «N»), no un aspa."""
@@ -885,6 +1029,48 @@ def _escribir_pgm(ruta: Path, img) -> None:
     ruta.write_bytes(b"P5\n%d %d\n255\n" % (ancho, alto) + img.astype("uint8").tobytes())
 
 
+#: Lo que sobresale de las tiras en una palabra que las toca, para conservarse (fracción del ancho de la palabra).
+RECUADROS_PARTE_FUERA_MIN = 0.2
+#: Lo que Tesseract lee como el borde de un recuadro.
+GLIFOS_DE_RECUADRO = "|[]{}()_"
+
+
+def _contiene_en_orden(texto: str, trozos: Sequence[str]) -> bool:
+    """Los trozos, uno tras otro y en su orden, dentro de los caracteres alfanuméricos del texto."""
+    resto = "".join(ch for ch in texto if ch.isalnum())
+    for t in trozos:
+        k = resto.find(t)
+        if not t or k < 0:
+            return False
+        resto = resto[k + len(t):]
+    return True
+
+
+def _parte_de_fuera(texto: str, leidas: Sequence[str], izq: float, der: float) -> str:
+    """De una palabra que toca las tiras leídas (`leidas`, de izquierda a derecha), lo que queda fuera: nada si
+    sobresale menos de `RECUADROS_PARTE_FUERA_MIN` por cada lado; si sobresale por un lado, la palabra sin los
+    bordes leídos (`GLIFOS_DE_RECUADRO`) ni lo leído en las tiras por el otro (o, si no lo dice, la parte
+    proporcional a lo que sobresale)."""
+    fuera_izq, fuera_der = izq >= RECUADROS_PARTE_FUERA_MIN, der >= RECUADROS_PARTE_FUERA_MIN
+    if not fuera_izq and not fuera_der:
+        return ""
+    g = GLIFOS_DE_RECUADRO
+    if fuera_izq and not fuera_der:
+        base = texto.rstrip(g)
+        for t in reversed(leidas):
+            if base.endswith(t):
+                base = base[:-len(t)].rstrip(g)
+        return base if base != texto.rstrip(g) else texto[:round(len(texto) * izq)].rstrip(g)
+    if fuera_der and not fuera_izq:
+        base = texto.lstrip(g)
+        for t in leidas:
+            if base.startswith(t):
+                base = base[len(t):].lstrip(g)
+        return base if base != texto.lstrip(g) else texto[len(texto) - round(len(texto) * der):].lstrip(g)
+    return " ".join(x for x in (texto[:round(len(texto) * izq)].rstrip(g),
+                                texto[len(texto) - round(len(texto) * der):].lstrip(g)) if x)
+
+
 def tsv_con_recuadros(tsv: str, lecturas: Sequence[tuple[Caja, str, float]], pagina_tsv: int | None = None
                       ) -> tuple[str, list[str]]:
     """El TSV de la página con lo leído en las tiras (`lecturas`: caja de la tira normalizada sobre la imagen, texto,
@@ -924,10 +1110,43 @@ def tsv_con_recuadros(tsv: str, lecturas: Sequence[tuple[Caja, str, float]], pag
                                int(campo(f, "width")) / ancho, int(campo(f, "height")) / alto)
         except ValueError:
             continue
-    # Sale la palabra que cae al menos la mitad sobre las tiras (una lectura de Tesseract puede tapar varias).
-    quitar = {i for i, p in palabras.items() if sum(_solape(p, c) for c, _, _ in lecturas) >= 0.5}
-    encima = [" ".join(campo(filas[i], "text").strip() for i in sorted(quitar, key=lambda i: palabras[i].x)
-                       if _solape(palabras[i], caja) > 0) for caja, _, _ in lecturas]
+    # Cada palabra que toca las tiras: si ya dice con confianza lo leído en ellas, se queda y la lectura no entra
+    # («28013» no se vuelve «28 13»); si casi toda cae sobre ellas, sale; si sobresale (una etiqueta pegada, «Nº|7|»,
+    # «Planta:0»), se queda solo la parte de fuera, sin lo leído en las tiras (no se duplica).
+    quitar: set[int] = set()
+    recortes: dict[int, tuple[str, Caja]] = {}
+    ya_en_pagina: set[int] = set()
+    for i, p in palabras.items():
+        toca = sorted((k for k, (c, _, _) in enumerate(lecturas) if _solape(p, c) > 0), key=lambda k: lecturas[k][0].x)
+        if not toca or p.w <= 0:
+            continue
+        texto = campo(filas[i], "text").strip()
+        try:
+            conf_p = float(campo(filas[i], "conf") or 0) / 100.0
+        except ValueError:
+            conf_p = 0.0
+        izq = max(0.0, min(lecturas[k][0].x for k in toca) - p.x) / p.w
+        der = max(0.0, p.x + p.w - max(lecturas[k][0].x + lecturas[k][0].w for k in toca)) / p.w
+        if (conf_p >= RECUADROS_CONFIANZA_MIN and max(izq, der) < RECUADROS_PARTE_FUERA_MIN
+                and _contiene_en_orden(texto, [lecturas[k][1] for k in toca])):
+            ya_en_pagina.update(toca)
+            continue
+        resto = _parte_de_fuera(texto, [lecturas[k][1] for k in toca], izq, der)
+        if not resto:
+            quitar.add(i)
+        elif resto != texto:
+            recortes[i] = (resto, Caja(p.x, p.y, p.w * izq, p.h) if izq >= RECUADROS_PARTE_FUERA_MIN
+                           else Caja(p.x + p.w * (1 - der), p.y, p.w * der, p.h))
+    tocadas = sorted({*quitar, *recortes}, key=lambda i: palabras[i].x)
+    encima = [" ".join(campo(filas[i], "text").strip() for i in tocadas if _solape(palabras[i], caja) > 0)
+              for caja, _, _ in lecturas]
+    for i, (resto, c) in recortes.items():
+        f = list(filas[i])
+        f[col["text"]], f[col["left"]] = resto, str(round(c.x * ancho))
+        f[col["width"]] = str(max(1, round(c.w * ancho)))
+        filas[i] = f
+        palabras[i] = c
+    lecturas = [x for k, x in enumerate(lecturas) if k not in ya_en_pagina]
     nuevas = list(lecturas)
     orden = sorted(range(len(lecturas)), key=lambda k: lecturas[k][0].x)
     for a, b in zip(orden, orden[1:]):             # separador leído encima, entre dos tiras de la misma fila
@@ -1268,6 +1487,11 @@ class PaginaOcr:
     #: Diagnóstico de cada tira leída aparte: caja, recuadros, lo leído (libre y con cifras), confianza, lo que entró
     #: o el motivo por el que no, y lo que Tesseract había leído encima.
     recuadros_tiras: list = field(default_factory=list)
+    #: El tiempo común de las lecturas aparte se agotó (`PresupuestoRecuadros`): la página es provisional.
+    recuadros_sin_tiempo: bool = False
+    #: Sin formularios: por qué no se buscaron los recuadros con contenido (`plazo_agotado`, `demasiado_ruido`…);
+    #: None = se buscaron. (Con formularios lo dice `casillas_no_buscadas`.)
+    recuadros_no_buscados: str | None = None
 
     @property
     def palabras(self) -> int:
@@ -1554,6 +1778,10 @@ class ConfigOcr:
     #: Análisis de formularios escaneados (casillas dibujadas, unión etiqueta-valor). Apagado por defecto: el texto, la
     #: versión y los ids son los de siempre; se activa por configuración.
     formularios: bool = False
+    #: Lectura aparte de los recuadros con contenido (dígitos de un código o una fecha) escrita en el texto, y
+    #: comprobación de las marcas. Apagada de serie (el texto, la versión y los ids de siempre, sin una llamada más
+    #: a Tesseract); los formularios la encienden (`lee_recuadros`).
+    leer_recuadros: bool = False
     dir_reanudacion: Path | None = None
     tesseract: str | None = None
     pdftoppm: str | None = None
@@ -1563,12 +1791,18 @@ class ConfigOcr:
         if not 1 <= self.procesos <= 4:
             raise ValueError("procesos debe estar entre 1 y 4")
 
+    @property
+    def lee_recuadros(self) -> bool:
+        return self.formularios or self.leer_recuadros
+
     def clave(self, version: str) -> str:
         """Lo que cambia el resultado del OCR (para no reanudar con otra configuración)."""
         base = [version, "+".join(self.idiomas), str(self.psm), str(self.dpi), str(self.lado_maximo_px),
                 str(self.confianza_minima_region), str(self.confianza_minima_linea)]
-        # Sin formularios, la clave de siempre (se reanuda lo ya leído); con ellos, el detector entra en la clave.
-        return "|".join(base + [DETECTOR_FORMULARIOS] if self.formularios else base)
+        # Sin formularios ni lectura de recuadros, la clave de siempre (se reanuda lo ya leído); con ellos, el
+        # detector y la versión de la lectura de recuadros entran en la clave.
+        return "|".join(base + ([DETECTOR_FORMULARIOS] if self.formularios else [])
+                        + ([LECTURA_RECUADROS] if self.lee_recuadros else []))
 
 
 class MotorOcr:
@@ -1659,15 +1893,21 @@ class MotorOcr:
         sin_leer = leidos = 0
         tiras: list[dict] = []
         s_lec = s_letras = 0.0
+        presupuesto = PresupuestoRecuadros(t0 + self.config.plazo_pagina_s)
         if self.config.formularios and casillas:          # una letra leída dentro de una «marcada»: dudosa
-            casillas, s_letras = self._letras_en_marcadas(gris, dpi_gris, casillas)
+            casillas, s_letras = self._letras_en_marcadas(gris, dpi_gris, casillas, presupuesto=presupuesto)
         if casillas or getattr(casillas, "descartadas", None) or getattr(casillas, "quitadas", None):
             for n in paginas_tsv:                    # una sola página (las multipágina no buscan casillas)
                 fuente = tsv2 if psm_usado[n] != self.config.psm else tsv
                 suelo_n = suelo if psm_usado[n] == self.config.psm else max(suelo, self.config.confianza_minima_region)
                 halladas = casillas
                 casillas, leidas[n] = casillas_en_lineas(fuente, halladas, pagina_tsv=n, confianza_minima=suelo_n)
-                fuente, leidos, tiras, s_lec = self._leer_recuadros(gris, dpi_gris, fuente, casillas, pagina_tsv=n)
+                halladas, otra, s = self._comprobar_marcas_leidas(gris, dpi_gris, casillas, halladas, presupuesto)
+                s_letras += s
+                if otra:
+                    casillas, leidas[n] = casillas_en_lineas(fuente, halladas, pagina_tsv=n, confianza_minima=suelo_n)
+                fuente, leidos, tiras, s_lec = self._leer_recuadros(gris, dpi_gris, fuente, casillas, pagina_tsv=n,
+                                                                    presupuesto=presupuesto)
                 s_lec += s_letras
                 if leidos:
                     casillas, leidas[n] = casillas_en_lineas(fuente, halladas, pagina_tsv=n, confianza_minima=suelo_n)
@@ -1684,6 +1924,7 @@ class MotorOcr:
             if self.config.formularios:
                 p.recuadros_sin_leer = sin_leer
                 p.recuadros_leidos, p.segundos_lectura_recuadros, p.recuadros_tiras = leidos, round(s_lec, 3), tiras
+                p.recuadros_sin_tiempo = presupuesto.agotado
                 contadores_de_zonas(p, [{**casillas_contadas(casillas), "uniones_etiqueta_valor": unidas,
                                          **({"casillas_no_buscadas": no_buscadas} if no_buscadas else {})}])
             out.append(p)
@@ -1745,14 +1986,18 @@ class MotorOcr:
             return leer_pgm(pgm) if pgm.is_file() else None
 
     def _letras_en_marcadas(self, img, dpi: int | None, casillas: Sequence[CasillaDibujada], *,
-                            plazo_s: float | None = None) -> tuple[Sequence[CasillaDibujada], float]:
-        """Cada casilla dada por marcada se lee aparte (su interior sin borde, un carácter): si es con confianza una
-        letra o una cifra (`letra_en_marca`), no es [X] sino dudosa (`letra_leida`): una letra con trazos en
-        diagonal (A, K, N, V…) puede tener forma de aspa. Devuelve las casillas y los segundos."""
+                            plazo_s: float | None = None, presupuesto: "PresupuestoRecuadros | None" = None
+                            ) -> tuple[Sequence[CasillaDibujada], float]:
+        """Cada casilla dada por marcada se lee aparte (su interior sin borde, un carácter). Una letra o una cifra
+        (no `MARCAS_LEIDAS`) leída con confianza (`letra_en_marca`) la deja dudosa (`letra_leida`): una letra con
+        trazos en diagonal (A, K, N, V…) puede tener forma de aspa. Leída sin confianza, también, salvo un aspa
+        clara (`letra_dudosa`). Sin comprobar (error de Tesseract o sin tiempo en `presupuesto`), dudosa
+        (`letra_sin_comprobar`): ante la duda, no [X]. Devuelve las casillas y los segundos."""
         t0 = time.monotonic()
         marcadas = [k for k, c in enumerate(casillas) if c.marcada]
         if img is None or not marcadas:
             return casillas, time.monotonic() - t0
+        presupuesto = presupuesto or PresupuestoRecuadros(None if plazo_s is None else t0 + plazo_s)
         nuevas = list(casillas)
         with tempfile.TemporaryDirectory(prefix="s9k-marca-") as carpeta:
             for k in marcadas:
@@ -1761,37 +2006,83 @@ class MotorOcr:
                     continue
                 ruta = Path(carpeta) / f"m{k}.pgm"
                 _escribir_pgm(ruta, tira)
-                try:
-                    texto, conf = _lectura_de_tira(self._tsv(ruta, dpi, 10, plazo_s=plazo_s))
-                except (subprocess.SubprocessError, OSError):
-                    continue
-                if letra_en_marca(texto, conf):
-                    nuevas[k] = replace(casillas[k], marcada=None, regla="letra_leida")
+                plazo = presupuesto.pedir()
+                regla = None
+                if plazo is None:
+                    regla = "letra_sin_comprobar"
+                else:
+                    try:
+                        texto, conf = _lectura_de_tira(self._tsv(ruta, dpi, 10, plazo_s=plazo))
+                    except subprocess.TimeoutExpired:
+                        presupuesto.agotado = True
+                        regla = "letra_sin_comprobar"
+                    except (subprocess.SubprocessError, OSError):
+                        regla = "letra_sin_comprobar"
+                    else:
+                        if letra_en_marca(texto, conf):
+                            regla = "letra_leida"
+                        elif letra_en_marca(texto, 1.0) and not casillas[k].clara:
+                            regla = "letra_dudosa"
+                if regla:
+                    nuevas[k] = replace(casillas[k], marcada=None, regla=regla)
         return _con_estados(casillas, nuevas), time.monotonic() - t0
 
+    def _comprobar_marcas_leidas(self, img, dpi: int | None, casillas: Sequence[CasillaDibujada],
+                                 halladas: Sequence[CasillaDibujada], presupuesto: "PresupuestoRecuadros"
+                                 ) -> tuple[Sequence[CasillaDibujada], bool, float]:
+        """Las casillas marcadas por una marca leída en la página (`marca_leida`, sin forma de marca) pasan por la
+        misma lectura aparte que las demás (`_letras_en_marcadas`, nunca como aspa clara). Las que no la pasan se
+        señalan en `halladas` (su regla, que `conciliar_casillas` ya no promueve): `(halladas, cambió, segundos)`."""
+        leidas = [replace(c, clara=False) for c in casillas if c.regla == "marca_leida" and c.marcada]
+        if not leidas:
+            return halladas, False, 0.0
+        revisadas, s = self._letras_en_marcadas(img, dpi, leidas, presupuesto=presupuesto)
+        vetadas = [r for r in revisadas if r.marcada is None]
+        if not vetadas:
+            return halladas, False, s
+        nuevas = [next((replace(h, regla=v.regla) for v in vetadas if _solape(h.caja, v.caja) >= 0.5), h)
+                  for h in halladas]
+        return _con_estados(halladas, nuevas), True, s
+
     def _leer_recuadros(self, img, dpi: int | None, tsv: str, casillas: Sequence[CasillaDibujada], *,
-                        region: Caja = PAGINA_ENTERA, pagina_tsv: int | None = None, plazo_s: float | None = None
-                        ) -> tuple[str, int, list[dict], float]:
+                        region: Caja = PAGINA_ENTERA, pagina_tsv: int | None = None, plazo_s: float | None = None,
+                        presupuesto: "PresupuestoRecuadros | None" = None) -> tuple[str, int, list[dict], float]:
         """Lee aparte, tira a tira (`filas_de_recuadros`), los recuadros con tinta que no son casillas escritas (los
         quitados por peine y los dudosos): el interior de cada uno sin su borde (`tira_de_recuadros`), con Tesseract
         (una línea; un carácter si es un recuadro solo) dos veces, libre y con solo cifras. Lo seguro
         (`aceptar_lectura_recuadros`) sustituye en el TSV a lo que Tesseract leyó encima (`tsv_con_recuadros`); lo
         demás no entra y, si no se leyó nada, queda el aviso. Devuelve el TSV, los recuadros leídos, el diagnóstico
         de cada tira (caja sobre la página, lo leído en la página, libre y con cifras, confianza, lo que entró o el
-        motivo) y los segundos."""
+        motivo) y los segundos. Con el tiempo común de la página (`presupuesto`): agotado, la tira se queda sin leer
+        (`tiempo_agotado`) y no se lee ninguna más."""
         t0 = time.monotonic()
         cand = [*(getattr(casillas, "quitadas", None) or []), *(c for c in casillas if c.marcada is None)]
         if img is None or not cand:
             return tsv, 0, [], time.monotonic() - t0
+        presupuesto = presupuesto or PresupuestoRecuadros(None if plazo_s is None else t0 + plazo_s)
         lecturas: list[tuple[Caja, str, float]] = []
         tiras: list[dict] = []
-        leidos = 0
+        cajas: list[Caja] = []                       # la caja (en la imagen) de cada tira de `tiras`
+        vacias: list[Caja] = []                      # tiras sin tinta: un hueco entre dos trozos de una fila
         with tempfile.TemporaryDirectory(prefix="s9k-tira-") as carpeta:
             for k, fila in enumerate(filas_de_recuadros(cand)):
-                con_tinta = [c for c in fila if CASILLA_VACIA_MAX < c.tinta < CASILLA_RELLENA_MIN]
+                tinta = [CASILLA_VACIA_MAX < c.tinta < CASILLA_RELLENA_MIN for c in fila]
+                con_tinta = [c for c, t in zip(fila, tinta) if t]
                 if not con_tinta:
+                    vacias.append(_caja_de(fila))
                     continue
-                tira, n = tira_de_recuadros(img, fila)
+                # Un recuadro vacío entre dos con tinta («2 8 _ 0»): la tira no se lee junta (no es «280»).
+                hueco = False in tinta[tinta.index(True):len(tinta) - tinta[::-1].index(True)]
+                tira, n = (None, 0) if hueco else tira_de_recuadros(img, fila)
+                if hueco:
+                    x0, y0 = min(c.caja.x for c in con_tinta), min(c.caja.y for c in con_tinta)
+                    x1 = max(c.caja.x + c.caja.w for c in con_tinta)
+                    y1 = max(c.caja.y + c.caja.h for c in con_tinta)
+                    tiras.append({"caja": [round(v, 4) for v in (region.x + x0 * region.w, region.y + y0 * region.h,
+                                                                 (x1 - x0) * region.w, (y1 - y0) * region.h)],
+                                  "recuadros": len(fila), "con_tinta": len(con_tinta), "motivo": "hueco"})
+                    cajas.append(Caja(x0, y0, x1 - x0, y1 - y0))
+                    continue
                 if tira is None:
                     continue
                 x0, y0 = min(c.caja.x for c in con_tinta), min(c.caja.y for c in con_tinta)
@@ -1802,24 +2093,46 @@ class MotorOcr:
                                                              (x1 - x0) * region.w, (y1 - y0) * region.h)],
                               "recuadros": len(fila), "con_tinta": n}
                 tiras.append(diag)
+                cajas.append(caja)
                 ruta = Path(carpeta) / f"t{k}.pgm"
                 _escribir_pgm(ruta, tira)
                 psm = 7 if n > 1 else 10
                 try:
-                    libre = self._tsv(ruta, dpi, psm, plazo_s=plazo_s)
-                    cifras = self._tsv(ruta, dpi, psm, plazo_s=plazo_s, config=LISTA_DE_CIFRAS)
+                    plazo = presupuesto.pedir()
+                    libre = self._tsv(ruta, dpi, psm, plazo_s=plazo) if plazo else None
+                    plazo = presupuesto.pedir() if plazo else None
+                    cifras = self._tsv(ruta, dpi, psm, plazo_s=plazo, config=LISTA_DE_CIFRAS) if plazo else None
+                except subprocess.TimeoutExpired:
+                    presupuesto.agotado = True
+                    libre = cifras = None
                 except (subprocess.SubprocessError, OSError):
                     diag["motivo"] = "error"
                     continue
+                if cifras is None:                   # sin tiempo: se para aquí (se avisa en la página)
+                    diag["motivo"] = "tiempo_agotado"
+                    break
                 texto, conf, motivo = aceptar_lectura_recuadros(libre, cifras, n)
                 diag.update(libre=_lectura_de_tira(libre)[0], cifras=_lectura_de_tira(cifras)[0], confianza=conf,
                             entra=texto, motivo=motivo,
                             # Cada trozo con su confianza: si la mínima viene de un trozo suelto o de toda la tira.
                             palabras={k: [[t, round(c, 4)] for t, c in _palabras_de_tira(v)]
                                       for k, v in (("libre", libre), ("cifras", cifras))})
-                if texto is not None:
-                    lecturas.append((caja, texto, conf))
-                    leidos += n
+                diag["_conf"] = conf
+        # Trozos de una misma fila: si entre dos hay uno sin leer (rechazado, con hueco, con error o sin tiempo) o
+        # una tira vacía, no entra ninguno (un código a trozos no se escribe incompleto como si fuera entero).
+        incompletas = _filas_incompletas(cajas, [d.get("entra") is not None for d in tiras], vacias)
+        leidos = 0
+        for d, caja, mala in zip(tiras, cajas, incompletas):
+            conf = d.pop("_conf", 0.0)
+            if d.get("entra") is None:
+                continue
+            if mala:
+                d.update(entra=None, motivo="fila_incompleta")
+                continue
+            lecturas.append((caja, d["entra"], conf))
+            leidos += d["con_tinta"]
+        for d in tiras:
+            d.pop("_conf", None)
         nuevo, encima = tsv_con_recuadros(tsv, lecturas, pagina_tsv)
         for d, en in zip((d for d in tiras if d.get("entra") is not None), encima):
             d["en_pagina"] = en
@@ -1849,6 +2162,8 @@ class MotorOcr:
         sin_leer, no_mirados, s_rec = 0, False, 0.0
         n_leidos, s_lec = 0, 0.0
         todas_tiras: list[dict] = []
+        no_buscados: str | None = None
+        presupuesto = PresupuestoRecuadros(t0 + plazo)    # común a tiras y marcas de toda la página
         with tempfile.TemporaryDirectory(prefix="s9k-ocr-") as carpeta:
             for i, reg in enumerate(regiones):
                 raiz = Path(carpeta) / f"r{i}"
@@ -1896,29 +2211,40 @@ class MotorOcr:
                 finally:
                     png.unlink(missing_ok=True)
                 if self.config.formularios:              # una letra leída dentro de una «marcada»: dudosa
-                    casillas, s = self._letras_en_marcadas(img, dpi, casillas, plazo_s=plazo)
+                    casillas, s = self._letras_en_marcadas(img, dpi, casillas, presupuesto=presupuesto)
                     s_lec += s
                 halladas = casillas
                 casillas, (lineas, desc, _, _) = casillas_en_lineas(tsv, halladas, region=reg, dpi=dpi,
                                                                     confianza_minima=confianza_minima)
+                if self.config.formularios:              # una marca leída en la página, también comprobada
+                    halladas, otra, s = self._comprobar_marcas_leidas(img, dpi, casillas, halladas, presupuesto)
+                    s_lec += s
+                    if otra:
+                        casillas, (lineas, desc, _, _) = casillas_en_lineas(tsv, halladas, region=reg, dpi=dpi,
+                                                                            confianza_minima=confianza_minima)
                 # Los recuadros con tinta que no son casillas escritas se leen aparte; lo seguro sustituye en el TSV a
                 # lo leído encima y se vuelve a agrupar; lo demás no entra y se avisa. Sin formularios, la región en
                 # gris a la resolución de lectura, solo si hay alguno.
                 leidos = 0
+                tiras = []
                 if self.config.formularios:
-                    tsv, leidos, tiras, s = self._leer_recuadros(img, dpi, tsv, casillas, region=reg, plazo_s=plazo)
+                    tsv, leidos, tiras, s = self._leer_recuadros(img, dpi, tsv, casillas, region=reg,
+                                                                 presupuesto=presupuesto)
                     s_lec += s
-                elif getattr(recuadros, "motivo", None):
+                elif getattr(recuadros, "motivo", None):          # búsqueda cortada: se guarda por qué y se avisa
                     no_mirados = True
-                    tiras = []
-                else:
-                    tiras = []
+                    if recuadros.motivo in BUSQUEDA_CORTADA:
+                        no_buscados = no_buscados or recuadros.motivo
+                    # Encendida, lo que no se buscó por reloj tampoco se leyó: la página es provisional.
+                    if self.config.leer_recuadros and recuadros.motivo == CASILLAS_PLAZO_AGOTADO:
+                        presupuesto.agotado = True
+                elif self.config.leer_recuadros:        # apagada (de serie): el texto de siempre, ni una lectura más
                     if any(c.marcada is None and CASILLA_VACIA_MAX < c.tinta < CASILLA_RELLENA_MIN
                            for c in [*(getattr(recuadros, "quitadas", None) or []), *recuadros]):
                         t_lec = time.monotonic()
                         gris = self._gris(pdf, pagina, reg, ancho_pt, alto_pt, dpi, plazo)
                         tsv, leidos, tiras, _ = self._leer_recuadros(gris, dpi, tsv, recuadros, region=reg,
-                                                                     plazo_s=plazo)
+                                                                     presupuesto=presupuesto)
                         s_lec += time.monotonic() - t_lec
                 if leidos:
                     casillas, (lineas, desc, _, _) = casillas_en_lineas(tsv, halladas, region=reg, dpi=dpi,
@@ -1943,6 +2269,8 @@ class MotorOcr:
         resultado.recuadros_leidos = None if no_mirados else n_leidos
         resultado.segundos_lectura_recuadros = round(s_lec, 3)
         resultado.recuadros_tiras = todas_tiras
+        resultado.recuadros_sin_tiempo = presupuesto.agotado
+        resultado.recuadros_no_buscados = no_buscados
         resultado.diagnostico = None if resultado.lineas else OCR_SIN_TEXTO
         resultado.segundos = round(time.monotonic() - t0, 3)
         return resultado
@@ -1980,11 +2308,13 @@ def contadores_de_zonas(p: PaginaOcr, zonas: Sequence[dict]) -> None:
 
 #: Búsqueda de casillas cortada por el reloj: lo leído depende de la carga de la máquina.
 CASILLAS_PLAZO_AGOTADO = "plazo_agotado"
+#: Búsqueda de recuadros cortada (por reloj, por trabajo o por ruido): se guarda por qué y se avisa.
+BUSQUEDA_CORTADA = (CASILLAS_PLAZO_AGOTADO, "demasiado_trabajo", "demasiado_ruido")
 
 
 def lectura_provisional(p: PaginaOcr) -> bool:
     """La lectura dependió del reloj (búsqueda de casillas cortada por plazo): no se guarda como definitiva."""
-    return p.casillas_no_buscadas == CASILLAS_PLAZO_AGOTADO or any(
+    return p.casillas_no_buscadas == CASILLAS_PLAZO_AGOTADO or p.recuadros_sin_tiempo or any(
         z.get("casillas_no_buscadas") == CASILLAS_PLAZO_AGOTADO for z in p.contadores_zona)
 
 
@@ -2162,6 +2492,20 @@ def _con_lectura(lineas: Sequence[LineaOcr], lectura: str, region: int | None = 
                     parrafo=x.parrafo if region is None else (region, *x.parrafo[1:])) for x in lineas]
 
 
+def _recuadros_de_la_eleccion(previa: PaginaOcr, nueva: PaginaOcr, ganadoras: Sequence[Caja]) -> dict:
+    """Tras la relectura, las tiras de recuadros (y los recuadros leídos) de la lectura elegida en cada zona: las de
+    la relectura dentro de una zona que ganó, las de la original fuera de ellas (el centro de la tira decide)."""
+    def en(t: dict) -> bool:
+        x, y, w, h = t["caja"]
+        cx, cy = x + w / 2, y + h / 2
+        return any(z.x <= cx <= z.x + z.w and z.y <= cy <= z.y + z.h for z in ganadoras)
+    tiras = [t for t in previa.recuadros_tiras if not en(t)] + [t for t in nueva.recuadros_tiras if en(t)]
+    leidos = sum(t.get("con_tinta", 0) for t in tiras if t.get("entra") is not None)
+    return {"recuadros_tiras": tiras,
+            "recuadros_leidos": None if previa.recuadros_leidos is None and nueva.recuadros_leidos is None else leidos,
+            "recuadros_sin_tiempo": previa.recuadros_sin_tiempo or nueva.recuadros_sin_tiempo}
+
+
 def releer_mayor_resolucion(motor: "MotorOcr", pdf: Path, trabajos: Iterable[TrabajoPagina],
                             previas: dict[int, PaginaOcr], topes: TopesRelectura,
                             reloj=time.monotonic, reanudacion: "Reanudacion | None" = None
@@ -2216,6 +2560,7 @@ def releer_mayor_resolucion(motor: "MotorOcr", pdf: Path, trabajos: Iterable[Tra
         zonas_cont: list[dict] = []
         con_zonas = len(previa.contadores_zona) == len(t.regiones)
         cambio = False
+        ganadoras: list[int] = []
         for i in range(len(t.regiones)):
             vieja = _con_lectura(zonas[i], original)
             cont_vieja = previa.contadores_zona[i] if con_zonas else {}
@@ -2236,6 +2581,8 @@ def releer_mayor_resolucion(motor: "MotorOcr", pdf: Path, trabajos: Iterable[Tra
             nuevas = nueva.contadores_zona
             zonas_cont.append((nuevas[j] if j < len(nuevas) else {}) if gana else cont_vieja)
             cambio |= gana
+            if gana:
+                ganadoras.append(i)
         if cambio:
             todo = un_bloque or len(malas) == len(t.regiones)
             out[t.pagina] = replace(previa, lineas=lineas, dpi=dpi if todo else previa.dpi,
@@ -2244,7 +2591,8 @@ def releer_mayor_resolucion(motor: "MotorOcr", pdf: Path, trabajos: Iterable[Tra
                                     lineas_descartadas=nueva.lineas_descartadas if todo else previa.lineas_descartadas,
                                     recuadros_sin_leer=(nueva.recuadros_sin_leer if todo
                                                         else previa.recuadros_sin_leer),
-                                    segundos=round(previa.segundos + (nueva.segundos or 0.0), 3))
+                                    segundos=round(previa.segundos + (nueva.segundos or 0.0), 3),
+                                    **_recuadros_de_la_eleccion(previa, nueva, [t.regiones[i] for i in ganadoras]))
             if con_zonas:
                 contadores_de_zonas(out[t.pagina], zonas_cont)
         if reanudacion is not None:

@@ -58,7 +58,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(RAIZ / "integration"), str(RAIZ / "contracts")]
 
 ANCHO_PT, ALTO_PT = 612.0, 792.0
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 AVISO = "Medición sintética (formularios inventados y degradados por código): no es calidad de H1."
 
 # ------------------------------------------------------------------ contenido inventado (genérico)
@@ -161,7 +161,7 @@ def pdf_de_paginas(paginas: list[dict]) -> bytes:
 DISPOSICIONES = ("pegado", "separado", "doble_columna")
 #: Disposiciones de AJUSTE fuera de la rejilla disposición × degradación (casos sueltos, con su contraste en la
 #: comprobación: `dos_pares` frente a los pares en la misma fila de la plantilla B).
-DISPOSICIONES_SUELTAS = ("dos_pares", "negativo")
+DISPOSICIONES_SUELTAS = ("dos_pares", "negativo", "marcas_a_mano")
 CASILLA_PT = 10.0
 
 
@@ -317,13 +317,25 @@ def dibujar_formulario_b(rng: random.Random, y0: float = 50.0, celda_partida: bo
     return lz, verdad
 
 
-def _verdad_negativa(prohibidos: list[str], obligatorios: list[str], recuadros: list[list[str]] | None = None
-                     ) -> dict:
+def _caja_de_tramo(rects: list[tuple[float, float, float, float]]) -> list[float]:
+    """Los recuadros de un tramo (x, y, w, h en puntos, origen arriba-izquierda) -> [centro x, centro y, ancho,
+    alto] de su unión, normalizados sobre la página (como las casillas de la verdad)."""
+    x0, y0 = min(r[0] for r in rects), min(r[1] for r in rects)
+    x1, y1 = max(r[0] + r[2] for r in rects), max(r[1] + r[3] for r in rects)
+    return [(x0 + x1) / 2 / ANCHO_PT, (y0 + y1) / 2 / ALTO_PT, (x1 - x0) / ANCHO_PT, (y1 - y0) / ALTO_PT]
+
+
+def _verdad_negativa(prohibidos: list[str], obligatorios: list[str], recuadros: list[list[str]] | None = None,
+                     posiciones: list[list[list[float]]] | None = None) -> dict:
     """Caso negativo: ni casillas ni campos; `prohibidos` no deben aparecer (uniones falsas) y `obligatorios` sí
     (lo que se leyó no se borra). `recuadros`: lo escrito dentro de los recuadros, por renglón y por tramo de
-    recuadros seguidos (`puntuar_recuadros`); sin él, ningún recuadro de la página lleva nada escrito."""
+    recuadros seguidos (`puntuar_recuadros`); sin él, ningún recuadro de la página lleva nada escrito.
+    `posiciones`: la caja de cada tramo (`_caja_de_tramo`), en el mismo orden: las tiras se emparejan por posición."""
+    recuadros = recuadros or []
+    posiciones = posiciones or []
+    assert [len(r) for r in recuadros] == [len(r) for r in posiciones], "cada tramo escrito, con su posición"
     return {"campos": [], "casillas": [], "tabla": [], "prohibidos": prohibidos, "obligatorios": obligatorios,
-            "recuadros": recuadros or []}
+            "recuadros": recuadros, "recuadros_pos": posiciones}
 
 
 def dibujar_prosa_dos_columnas(rng: random.Random, y0: float = 70.0) -> tuple[Lienzo, dict]:
@@ -341,19 +353,22 @@ def dibujar_prosa_dos_columnas(rng: random.Random, y0: float = 70.0) -> tuple[Li
 def dibujar_digitos_en_recuadros(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo, dict]:
     """Dígitos, uno en cada recuadro casi pegado al siguiente (código postal, número de socio): no son casillas."""
     lz = Lienzo()
-    obligatorios = []
+    obligatorios, pos = [], []
     y = y0
     for etiqueta, n in (("Código postal", 5), ("Número de socio", 6), ("Clave de oficina", 4)):
         digitos = "".join(str(rng.randint(0, 9)) for _ in range(n))
         lz.texto(60, y, etiqueta, 11)
         x = 200.0
+        rects = []
         for d in digitos:
             lz.recuadro(x, y - 12, 15, 15, 1.0)
+            rects.append((x, y - 12, 15, 15))
             lz.texto(x + 4.5, y, d, 11)
             x += 18
         obligatorios.append(digitos)
+        pos.append([_caja_de_tramo(rects)])
         y += 40
-    return lz, _verdad_negativa([], obligatorios, [[x] for x in obligatorios])
+    return lz, _verdad_negativa([], obligatorios, [[x] for x in obligatorios], pos)
 
 
 def dibujar_vinetas(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo, dict]:
@@ -392,22 +407,27 @@ def dibujar_iconos(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo, dict]:
 def dibujar_fecha_en_recuadros(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo, dict]:
     """Fechas DD/MM/AAAA con un dígito por recuadro: grupos de solo 2 recuadros (día, mes) separados por «/»."""
     lz = Lienzo()
-    obligatorios = []
+    obligatorios, pos = [], []
     for k, etiqueta in enumerate(("Fecha de nacimiento", "Fecha de la solicitud")):
         y = y0 + 45 * k
         dia, mes, anio = f"{rng.randint(1, 28):02d}", f"{rng.randint(1, 12):02d}", str(rng.randint(1950, 2026))
         lz.texto(60, y, etiqueta, 11)
         x = 210.0
+        pos.append([])
         for g, grupo in enumerate((dia, mes, anio)):
+            rects = []
             for d in grupo:
                 lz.recuadro(x, y - 12, 15, 15, 1.0)
+                rects.append((x, y - 12, 15, 15))
                 lz.texto(x + 4.5, y, d, 11)
                 x += 18
+            pos[-1].append(_caja_de_tramo(rects))
             if g < 2:
                 lz.texto(x + 1, y, "/", 12)
                 x += 12
         obligatorios += [dia, mes, anio]
-    return lz, _verdad_negativa([], obligatorios, [obligatorios[i:i + 3] for i in range(0, len(obligatorios), 3)])
+    return lz, _verdad_negativa([], obligatorios, [obligatorios[i:i + 3] for i in range(0, len(obligatorios), 3)],
+                                pos)
 
 
 def dibujar_ficha_junto_a_prosa(rng: random.Random, y0: float = 70.0) -> tuple[Lienzo, dict]:
@@ -444,7 +464,7 @@ def dibujar_titulo_que_cruza(rng: random.Random, y0: float = 70.0) -> tuple[Lien
 def dibujar_recuadro_suelto(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo, dict]:
     """Un dígito en un recuadro suelto («N.º de hijos [0]»): Tesseract puede leer el 0 como «O» y el 1 como «|»."""
     lz = Lienzo()
-    obligatorios, escritos = [], []
+    obligatorios, escritos, pos = [], [], []
     for k, etiqueta in enumerate(("N.º de hijos", "Planta", "Escalera")):
         y = y0 + 40 * k
         d = rng.choice("01")
@@ -453,7 +473,8 @@ def dibujar_recuadro_suelto(rng: random.Random, y0: float = 80.0) -> tuple[Lienz
         lz.texto(204.5, y, d, 11)
         obligatorios.append(etiqueta)        # el dígito lo vigilan las casillas inventadas y `recuadros`
         escritos.append([d])
-    return lz, _verdad_negativa([], obligatorios, escritos)
+        pos.append([_caja_de_tramo([(200, y - 12, 15, 15)])])
+    return lz, _verdad_negativa([], obligatorios, escritos, pos)
 
 
 def dibujar_recuadros_separados(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo, dict]:
@@ -461,13 +482,15 @@ def dibujar_recuadros_separados(rng: random.Random, y0: float = 80.0) -> tuple[L
     sin etiqueta en medio, separados 0,6 y 1 lado (9 y 15 pt), justo por encima de `PEINE_HUECO_MAX`. Obligatorias
     las etiquetas (un «0» suelto daría por buenos todos los dígitos)."""
     lz = Lienzo()
-    obligatorios, escritos = [], []
+    obligatorios, escritos, pos = [], [], []
     y = y0
     for k in range(2):                             # sueltos, con etiqueta entre recuadros
         x = 60.0
+        pos.append([])
         for etiqueta, d in zip(("Bloque", "Portal", "Puerta"), ("01" * 2)[k:k + 3]):
             lz.texto(x, y, etiqueta, 11)
             lz.recuadro(x + 50, y - 12, 15, 15, 1.0)
+            pos[-1].append(_caja_de_tramo([(x + 50, y - 12, 15, 15)]))
             lz.texto(x + 54.5, y, d, 11)
             x += 130
         escritos.append(list(("01" * 2)[k:k + 3]))
@@ -478,14 +501,16 @@ def dibujar_recuadros_separados(rng: random.Random, y0: float = 80.0) -> tuple[L
     for etiqueta, digitos, hueco in filas:         # seguidos, sin etiqueta en medio
         lz.texto(60, y, etiqueta, 11)
         x = 200.0
+        pos.append([])
         for d in digitos:
             lz.recuadro(x, y - 12, 15, 15, 1.0)
+            pos[-1].append(_caja_de_tramo([(x, y - 12, 15, 15)]))
             lz.texto(x + 4.5, y, d, 11)
             x += 15 + hueco
         obligatorios.append(etiqueta)
         escritos.append(list(digitos))             # recuadros separados: un tramo cada uno
         y += 40
-    return lz, _verdad_negativa([], obligatorios, escritos)
+    return lz, _verdad_negativa([], obligatorios, escritos, pos)
 
 
 def dibujar_letras_en_recuadros(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo, dict]:
@@ -495,7 +520,7 @@ def dibujar_letras_en_recuadros(rng: random.Random, y0: float = 80.0) -> tuple[L
     etiquetas = rng.sample(["Categoría", "Tipo de vía", "Turno de reparto", "Zona asignada", "Clase de envío",
                             "Sección del almacén"], 4)
     letras = rng.sample("AKMNRVWYZ", 4)
-    obligatorios, escritos = [], []
+    obligatorios, escritos, pos = [], [], []
     for i, (etiqueta, letra) in enumerate(zip(etiquetas, letras)):
         y = y0 + 34 * i
         lz.texto(60, y, etiqueta, 11)
@@ -503,7 +528,8 @@ def dibujar_letras_en_recuadros(rng: random.Random, y0: float = 80.0) -> tuple[L
         lz.texto(192.5, y, letra, 10)
         obligatorios.append(etiqueta)
         escritos.append([letra])
-    return lz, _verdad_negativa([], obligatorios, escritos)
+        pos.append([_caja_de_tramo([(190, y - 11, 13, 13)])])
+    return lz, _verdad_negativa([], obligatorios, escritos, pos)
 
 
 def dibujar_matricula_en_recuadros(rng: random.Random, y0: float = 90.0) -> tuple[Lienzo, dict]:
@@ -511,29 +537,32 @@ def dibujar_matricula_en_recuadros(rng: random.Random, y0: float = 90.0) -> tupl
     son casillas y no deben perderse."""
     lz = Lienzo()
     letras = "BCDFGHJKLMNPRSTVWXYZ"
-    obligatorios = []
+    obligatorios, pos = [], []
     for k, (etiqueta, n_cifras, n_letras) in enumerate((("Matrícula del vehículo", 4, 3), ("Documento", 8, 1))):
         y = y0 + 50 * k
         valor = "".join(str(rng.randint(0, 9)) for _ in range(n_cifras)) + "".join(rng.choice(letras)
                                                                                    for _ in range(n_letras))
         lz.texto(60, y, etiqueta, 11)
         x = 230.0
+        rects = []
         for ch in valor:
             lz.recuadro(x, y - 15, 18, 20, 1.2)
+            rects.append((x, y - 15, 18, 20))
             lz.texto(x + 5, y, ch, 13)
             x += 21
         obligatorios.append(valor)
-    return lz, _verdad_negativa([], obligatorios, [[x] for x in obligatorios])
+        pos.append([_caja_de_tramo(rects)])
+    return lz, _verdad_negativa([], obligatorios, [[x] for x in obligatorios], pos)
 
 
 def dibujar_leyenda_con_letras(rng: random.Random, y0: float = 90.0) -> tuple[Lienzo, dict]:
-    """COMPROBACIÓN: una leyenda con una letra dentro de cada recuadro y su significado detrás («[A] Aprobado»):
-    el recuadro con letra no es una casilla marcada."""
+    """AJUSTE (ya se ha usado para ajustar): una leyenda con una letra dentro de cada recuadro y su significado
+    detrás («[A] Aprobado»): el recuadro con letra no es una casilla marcada."""
     lz = Lienzo()
     claves = rng.sample([("A", "Aprobado"), ("P", "Pendiente"), ("R", "Rechazado"), ("E", "En estudio"),
                          ("N", "No procede")], 4)
     lz.texto(60, y0, "Leyenda de estados:", 12)
-    obligatorios, escritos = [], []
+    obligatorios, escritos, pos = [], [], []
     for i, (letra, significado) in enumerate(claves):
         y = y0 + 28 + 22 * i
         lz.recuadro(80, y - 11, 13, 13, 0.9)
@@ -541,28 +570,34 @@ def dibujar_leyenda_con_letras(rng: random.Random, y0: float = 90.0) -> tuple[Li
         lz.texto(100, y, significado, 11)
         obligatorios.append(significado)
         escritos.append([letra])
-    return lz, _verdad_negativa([], obligatorios, escritos)
+        pos.append([_caja_de_tramo([(80, y - 11, 13, 13)])])
+    return lz, _verdad_negativa([], obligatorios, escritos, pos)
 
 
 def dibujar_hora_en_recuadros(rng: random.Random, y0: float = 90.0) -> tuple[Lienzo, dict]:
     """COMPROBACIÓN: horas HH:MM con una cifra por recuadro, en grupos de dos separados por «:»."""
     lz = Lienzo()
-    obligatorios = []
+    obligatorios, pos = [], []
     for k, etiqueta in enumerate(("Hora de entrada", "Hora de salida", "Descanso")):
         y = y0 + 42 * k
         hh, mm = f"{rng.randint(6, 22):02d}", rng.choice(["00", "15", "30", "45"])
         lz.texto(60, y, etiqueta, 11)
         x = 190.0
+        pos.append([])
         for g, grupo in enumerate((hh, mm)):
+            rects = []
             for d in grupo:
                 lz.recuadro(x, y - 13, 16, 17, 0.9)
+                rects.append((x, y - 13, 16, 17))
                 lz.texto(x + 4.5, y, d, 12)
                 x += 19
+            pos[-1].append(_caja_de_tramo(rects))
             if g == 0:
                 lz.texto(x + 1, y, ":", 13)
                 x += 10
         obligatorios += [hh, mm]
-    return lz, _verdad_negativa([], obligatorios, [obligatorios[i:i + 2] for i in range(0, len(obligatorios), 2)])
+    return lz, _verdad_negativa([], obligatorios, [obligatorios[i:i + 2] for i in range(0, len(obligatorios), 2)],
+                                pos)
 
 
 def dibujar_indice_numerado(rng: random.Random, y0: float = 90.0) -> tuple[Lienzo, dict]:
@@ -571,23 +606,110 @@ def dibujar_indice_numerado(rng: random.Random, y0: float = 90.0) -> tuple[Lienz
     lz = Lienzo()
     titulos = rng.sample(["Presentación", "Antecedentes", "Objetivos", "Presupuesto", "Calendario", "Anexos"], 5)
     lz.texto(60, y0, "Contenido del informe", 13)
+    pos = []
     for i, t in enumerate(titulos):
         y = y0 + 30 + 22 * i
         lz.recuadro(62, y - 11, 13, 13, 0.9)
         lz.texto(65.5, y, str(i + 1), 10)
         lz.texto(84, y, t, 11)
-    return lz, _verdad_negativa([], titulos, [[str(i + 1)] for i in range(len(titulos))])
+        pos.append([_caja_de_tramo([(62, y - 11, 13, 13)])])
+    return lz, _verdad_negativa([], titulos, [[str(i + 1)] for i in range(len(titulos))], pos)
 
 
-#: COMPROBACIÓN: negativos con forma propia, que no se miran para ajustar.
+def dibujar_crucigrama(rng: random.Random, y0: float = 90.0) -> tuple[Lienzo, dict]:
+    """COMPROBACIÓN (otra clase de recuadros): la rejilla de un pasatiempo, celdas pegadas con el borde común, unas
+    con una letra, otras vacías y otras negras: ni casillas ni un peine de dígitos. Lo escrito, por tramos de
+    letras seguidas de cada renglón (una celda vacía o negra corta el tramo)."""
+    lz = Lienzo()
+    titulo, pie = "Pasatiempo de la semana", "Las definiciones van en la hoja siguiente."
+    lz.texto(60, y0, titulo, 13)
+    lado, x0, arriba, n_filas, n_cols = 16.0, 200.0, y0 + 20, 5, 7
+    escritos, pos = [], []
+    for i in range(n_filas):
+        y = arriba + i * lado
+        negras = set(rng.sample(range(n_cols), rng.randint(1, 2)))
+        escritos.append([])
+        pos.append([])
+        tramo, rects = "", []
+        for j in range(n_cols):
+            x = x0 + j * lado
+            letra = None
+            if j in negras:
+                lz.relleno(x, y, lado, lado)
+            else:
+                lz.recuadro(x, y, lado, lado, 0.8)
+                if rng.random() < 0.7:
+                    letra = rng.choice("ABCDEFGHIJLMNOPRSTUV")
+                    lz.texto(x + 4.5, y + 12, letra, 11)
+            if letra:
+                tramo += letra
+                rects.append((x, y, lado, lado))
+            if tramo and (letra is None or j == n_cols - 1):
+                escritos[-1].append(tramo)
+                pos[-1].append(_caja_de_tramo(rects))
+                tramo, rects = "", []
+    lz.texto(60, arriba + n_filas * lado + 24, pie, 10)
+    return lz, _verdad_negativa([], [titulo, pie], escritos, pos)
+
+
+def _marca_a_mano(lz: Lienzo, rng: random.Random, bx: float, by: float, lado: float) -> None:
+    """Un aspa o un visto a mano: trazos quebrados, de grosor desigual, que se salen del recuadro."""
+    def j() -> float:
+        return rng.uniform(-1.0, 1.0)
+
+    def quebrada(puntos: list[tuple[float, float]], grosor: float) -> None:
+        for (xa, ya), (xb, yb) in zip(puntos, puntos[1:]):
+            lz.linea(xa, ya, xb, yb, grosor)
+    fuera = rng.uniform(1.5, 4.0)
+    if rng.random() < 0.5:                                # aspa
+        quebrada([(bx - fuera + j(), by - fuera + j()), (bx + lado / 2 + j(), by + lado / 2 + j()),
+                  (bx + lado + fuera + j(), by + lado + fuera + j())], rng.uniform(1.0, 1.8))
+        quebrada([(bx - fuera / 2 + j(), by + lado + fuera / 2 + j()), (bx + lado / 2 + j(), by + lado / 2 + j()),
+                  (bx + lado + fuera + j(), by - fuera + j())], rng.uniform(1.0, 1.8))
+    else:                                                 # visto
+        vx, vy = bx + 0.4 * lado + j(), by + lado + fuera / 2 + j()
+        quebrada([(bx + 1 + j(), by + 0.45 * lado + j()), (vx, vy)], rng.uniform(1.0, 1.8))
+        quebrada([(vx, vy), (bx + 0.75 * lado + j(), by + 0.3 * lado + j()),
+                  (bx + lado + fuera + j(), by - fuera + j())], rng.uniform(1.0, 1.8))
+
+
+def dibujar_marcas_a_mano(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo, dict]:
+    """AJUSTE: una encuesta con una casilla marcada a mano por pregunta (aspas y vistos irregulares que se salen del
+    recuadro) y las demás vacías. Misma forma de la verdad que las casillas de los formularios."""
+    lz = Lienzo()
+    verdad: dict = {"campos": [], "casillas": [], "tabla": []}
+    lz.texto(60, y0, "Encuesta de satisfacción", 13)
+    preguntas = [("Volvería a participar", ["Sí", "No"]), ("Horario adecuado", ["Sí", "No", "No sabe"]),
+                 ("Medio de transporte", ["A pie", "Autobús", "Coche"]), ("Recomendaría la actividad", ["Sí", "No"])]
+    lado, y = 12.0, y0 + 34
+    for titulo, opciones in preguntas:
+        lz.texto(60, y, f"{titulo}:", 10)
+        x = 230.0
+        elegida = rng.randrange(len(opciones))
+        for k, op in enumerate(opciones):
+            lz.texto(x, y, op, 10)
+            bx, by = x + 5.4 * len(op) + 6, y - lado + 1
+            lz.recuadro(bx, by, lado, lado, 1.0)
+            if k == elegida:
+                _marca_a_mano(lz, rng, bx, by, lado)
+            verdad["casillas"].append({"etiqueta": op, "marcada": k == elegida, "grupo": titulo,
+                                       "x": (bx + lado / 2) / ANCHO_PT, "y": (by + lado / 2) / ALTO_PT})
+            x = bx + lado + 22
+        y += 32
+    return lz, verdad
+
+
+#: COMPROBACIÓN: negativos con forma propia, que no se miran para ajustar. El crucigrama ocupa el sitio (y las
+#: semillas) de la leyenda con letras, que pasó a ajuste.
 NEGATIVOS = (("prosa", dibujar_prosa_dos_columnas), ("vinetas", dibujar_vinetas),
              ("ficha_prosa", dibujar_ficha_junto_a_prosa), ("titulo", dibujar_titulo_que_cruza),
-             ("matricula", dibujar_matricula_en_recuadros), ("leyenda_letras", dibujar_leyenda_con_letras),
+             ("matricula", dibujar_matricula_en_recuadros), ("crucigrama", dibujar_crucigrama),
              ("hora", dibujar_hora_en_recuadros), ("indice_numerado", dibujar_indice_numerado))
 #: AJUSTE: negativos cuyos resultados ya se han visto (ya no sirven de contraste): se ajusta con ellos.
 NEGATIVOS_AJUSTE = (("digitos", dibujar_digitos_en_recuadros), ("iconos", dibujar_iconos),
                     ("fecha", dibujar_fecha_en_recuadros), ("recuadro_suelto", dibujar_recuadro_suelto),
-                    ("recuadros_separados", dibujar_recuadros_separados), ("letras", dibujar_letras_en_recuadros))
+                    ("recuadros_separados", dibujar_recuadros_separados), ("letras", dibujar_letras_en_recuadros),
+                    ("leyenda_letras", dibujar_leyenda_con_letras))
 
 
 # ------------------------------------------------------------------ degradaciones (numpy, sin Pillow)
@@ -763,6 +885,11 @@ def casos(semilla: int = 7) -> list[Caso]:
             lz, verdad = dibujo(random.Random(semilla * 1000 + 400 + 10 * j + d))
             out.append(Caso(f"neg_{nombre}-{deg}", DISPOSICIONES_SUELTAS[1], _degradacion(deg), False,
                             pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="ajuste"))
+    # Casillas marcadas a mano, irregulares y saliéndose del recuadro.
+    for j, nombre in enumerate(("limpio", "combinada")):
+        lz, verdad = dibujar_marcas_a_mano(random.Random(semilla * 1000 + 980 + j))
+        out.append(Caso(f"marcas_a_mano-{nombre}", DISPOSICIONES_SUELTAS[2], _degradacion(nombre), False,
+                        pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="ajuste"))
     # Imagen suelta (PNG y JPEG): casillas buscadas sin bibliotecas nuevas.
     for j, (formato, nombre) in enumerate((("png", "limpio"), ("png", "giro"), ("jpg", "ruido"), ("jpg", "limpio"))):
         rng = random.Random(semilla * 1000 + 970 + j)
@@ -843,6 +970,10 @@ def verdad_en_pagina(caso: Caso) -> dict:
         c["x"], c["y"] = rx + u * rw, ry + w * rh
     for c in v["campos"]:
         c["y"] = ry + c["y"]
+    for renglon in v.get("recuadros_pos") or []:
+        for t in renglon:
+            u, w = punto_girado(t[0], t[1] / rh, d.giro, ancho_px, alto_img)
+            t[0], t[1], t[2], t[3] = rx + u * rw, ry + w * rh, t[2] * rw, t[3] * rh
     return v
 
 
@@ -1019,37 +1150,63 @@ def puntuar_tabla(filas: list[list[str]], texto: str, por_celdas: bool | None = 
     return out
 
 
-def puntuar_recuadros(renglones: list[list[str]], tiras: list[dict] | None, texto: str) -> dict:
+def puntuar_recuadros(renglones: list[list[str]], tiras: list[dict] | None, texto: str,
+                      posiciones: list[list[list[float]]] | None = None) -> dict:
     """Cada tira de recuadros leída aparte que ENTRÓ en el texto (`entra`), contra lo escrito en los recuadros
-    (`renglones`: por renglón, el contenido de cada tramo de recuadros seguidos, en orden). Correcta: igual a uno o
-    a varios tramos seguidos del mismo renglón aún no leídos (cada tramo cuenta una vez). Parcial: un trozo de un
-    tramo. Falsa: lo demás (una cifra que no estaba, un tramo leído dos veces, dos renglones juntos). `sin_tira`:
-    tramos que ninguna tira correcta cubrió (su contenido puede estar en el texto por la lectura normal).
-    `fuera_del_texto`: correctas que luego no están en el texto de la página (entraron en el TSV y se perdieron
-    después)."""
+    BAJO ELLA (`renglones`: por renglón, el contenido de cada tramo de recuadros seguidos; `posiciones`: la caja de
+    cada tramo, [centro x, centro y, ancho, alto] sobre la página). Bajo la tira: los tramos a su altura que solapan
+    con ella al menos la mitad del más estrecho de los dos. Correcta: lo leído es lo escrito en los tramos bajo ella
+    (seguidos, del mismo renglón, sin leer aún). Parcial: un trozo de lo escrito bajo ella. Falsa: lo demás (sin
+    nada escrito debajo, otro texto, un tramo leído dos veces, dos renglones juntos). Las parciales son error
+    (`errores` = parciales + falsas). `de_una_cifra` y `correctas_de_una_cifra`: las que entran con un solo carácter
+    (las más fáciles de inventar). `sin_tira`: tramos que ninguna tira correcta cubrió. `fuera_del_texto`: correctas
+    que luego no están en el texto de la página."""
     def compacto(x: str) -> str:
         return "".join(normalizar(x).split())
     libres = [[compacto(x) for x in r] for r in renglones]
-    tramos = [x for r in libres for x in r]
+    cajas = posiciones or [[None] * len(r) for r in renglones]
     t = compacto(texto)
     out = {"tramos": sum(len(r) for r in libres), "tiras": 0, "correctas": 0, "parciales": 0, "falsas": 0,
-           "sin_tira": 0, "fuera_del_texto": 0}
+           "errores": 0, "de_una_cifra": 0, "correctas_de_una_cifra": 0, "sin_tira": 0, "fuera_del_texto": 0}
+
+    def bajo(tira: dict) -> list[tuple[int, int]]:
+        if not tira.get("caja"):
+            return []
+        x, y, w, h = tira["caja"]
+        out_ = []
+        for r, fila in enumerate(cajas):
+            for i, c in enumerate(fila):
+                if c is None:
+                    continue
+                cx, cy, cw, ch = c
+                solape = min(x + w, cx + cw / 2) - max(x, cx - cw / 2)
+                if y - h / 2 <= cy <= y + 1.5 * h and solape >= 0.5 * min(w, cw):
+                    out_.append((r, i))
+        return sorted(out_)
     for tira in tiras or []:
         if tira.get("entra") is None:
             continue
         out["tiras"] += 1
         e = compacto(tira["entra"])
-        hallado = next(((r, i, j) for r in libres for i in range(len(r)) for j in range(i + 1, len(r) + 1)
-                        if None not in r[i:j] and "".join(r[i:j]) == e), None) if e else None
-        if hallado:
-            r, i, j = hallado
-            r[i:j] = [None] * (j - i)
+        una = len(e) == 1
+        out["de_una_cifra"] += una
+        debajo = bajo(tira)
+        renglon = {r for r, _ in debajo}
+        indices = [i for _, i in debajo]
+        seguidos = len(renglon) == 1 and indices == list(range(indices[0], indices[0] + len(indices)))
+        escrito = "".join(libres[r][i] or "" for r, i in debajo) if seguidos else ""
+        libres_aun = seguidos and all(libres[r][i] is not None for r, i in debajo)
+        if e and libres_aun and e == escrito:
+            for r, i in debajo:
+                libres[r][i] = None
             out["correctas"] += 1
+            out["correctas_de_una_cifra"] += una
             out["fuera_del_texto"] += e not in t
-        elif e and any(e in x and e != x for x in tramos):
+        elif e and libres_aun and e in escrito:
             out["parciales"] += 1
         else:
             out["falsas"] += 1
+    out["errores"] = out["parciales"] + out["falsas"]
     out["sin_tira"] = sum(1 for r in libres for x in r if x is not None)
     return out
 
@@ -1095,7 +1252,8 @@ def puntuar_documento(caso: Caso, doc) -> dict:
     por_celdas = sum(f.get("tablas_por_celdas", 0) + f.get("tablas_por_celdas_ocr", 0) for f in paginas)
     res["rejillas"] = {"tablas": detectadas, "por_celdas": por_celdas, "dudosas": detectadas - por_celdas}
     # Lo leído aparte en los recuadros, contra lo escrito en ellos (sin «recuadros» en la verdad: nada escrito).
-    res["recuadros"] = puntuar_recuadros(v.get("recuadros") or [], fila.get("recuadros_tiras"), doc.texto or "")
+    res["recuadros"] = puntuar_recuadros(v.get("recuadros") or [], fila.get("recuadros_tiras"), doc.texto or "",
+                                         v.get("recuadros_pos"))
     if "prohibidos" in v or "obligatorios" in v:
         t = normalizar(doc.texto)
         compacto = "".join(t.split())
@@ -1286,17 +1444,19 @@ def markdown(informe: dict) -> str:
             L.append(f"| {r['caso']} | {n['prohibidos_presentes']}/{n['prohibidos']} | "
                      f"{n['obligatorios_ausentes']}/{n['obligatorios']} | {n['casillas_inventadas']} | "
                      f"{n['campos_inventados']} |")
-    L += ["", "## Recuadros leídos aparte, contra lo escrito en ellos (con relectura)", "",
-          "Por tira que entra en el texto. Falsa: una lectura que no estaba escrita. Sin tira: tramos escritos que "
-          "ninguna tira correcta cubrió. Fuera del texto: correctas que no llegan al texto de la página.", "",
-          "| Grupo | Tiras que entran | Correctas | Parciales | Falsas | Sin tira (de tramos) | Fuera del texto |",
-          "|---|---:|---:|---:|---:|---:|---:|"]
-    for nombre, t in informe["totales"].items():
-        q = t.get("recuadros") or {}
-        if nombre == "todas" or nombre.startswith("conjunto:"):
-            L.append(f"| {nombre} | {q.get('tiras', 0)} | {q.get('correctas', 0)} | {q.get('parciales', 0)} | "
-                     f"{q.get('falsas', 0)} | {q.get('sin_tira', 0)}/{q.get('tramos', 0)} | "
-                     f"{q.get('fuera_del_texto', 0)} |")
+    L += ["", "## Recuadros leídos aparte, contra lo escrito bajo cada tira (con relectura)", "",
+          "Por tira que entra en el texto, emparejada por POSICIÓN con lo escrito debajo. Errores = parciales (un "
+          "trozo de lo escrito) + falsas (lo que no estaba escrito ahí). De una cifra: las que entran con un solo "
+          "carácter (correctas / todas). Sin tira: tramos escritos que ninguna tira correcta cubrió. Fuera del texto: "
+          "correctas que no llegan al texto de la página. Ajuste y comprobación, siempre por separado (no se suman).",
+          "", "| Conjunto | Tiras que entran | Correctas | Parciales | Falsas | Errores | De una cifra | "
+          "Sin tira (de tramos) | Fuera del texto |", "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for conjunto in CONJUNTOS:
+        q = (informe["totales"].get(f"conjunto:{conjunto}") or {}).get("recuadros") or {}
+        L.append(f"| {conjunto} | {q.get('tiras', 0)} | {q.get('correctas', 0)} | {q.get('parciales', 0)} | "
+                 f"{q.get('falsas', 0)} | {q.get('errores', 0)} | "
+                 f"{q.get('correctas_de_una_cifra', 0)}/{q.get('de_una_cifra', 0)} | "
+                 f"{q.get('sin_tira', 0)}/{q.get('tramos', 0)} | {q.get('fuera_del_texto', 0)} |")
     if informe.get("sin_formularios"):
         L += ["", "## Sin el análisis de formularios (casillas dibujadas y unión etiqueta-valor desactivados)", "",
               json.dumps(informe["sin_formularios"], ensure_ascii=False)]
@@ -1539,7 +1699,7 @@ def _recuadros_leidos(pares: list[dict], clave: str, seg: str) -> dict:
     pags = [(r[clave].get("pagina") or {}) for r in pares]
     lectura = sum((r.get("segundos") or {}).get(seg) or 0.0 for r in pares)
     coste = sum(p.get("segundos_lectura_recuadros") or 0.0 for p in pags)
-    contra: dict = {}
+    contra: dict = {c: {} for c in CONJUNTOS}     # siempre los dos conjuntos, por separado
     for r in pares:                               # contra lo escrito, por conjunto (`puntuar_recuadros`)
         c = contra.setdefault(r.get("conjunto", "ajuste"), {})
         for k, n in (r[clave].get("recuadros") or {}).items():

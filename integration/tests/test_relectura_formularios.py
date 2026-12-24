@@ -144,6 +144,12 @@ def test_la_lectura_elegida_trae_sus_contadores_y_lo_que_depende_del_reloj_lleva
             p = super().leer_pagina_pdf(*a, dpi=dpi, **k)
             ocr.contadores_de_zonas(p, [{"casillas": 1, "casillas_dudosas": 2, "uniones_etiqueta_valor": 0,
                                          "casillas_descartadas": {"peine": 2}} if dpi else {}])
+            # Recuadros: la original leyó una tira de 3; la relectura, una de 2 y otra sin tiempo.
+            tira = {"caja": [0.1, 0.1, 0.2, 0.05], "con_tinta": 3, "entra": "280", "motivo": None}
+            p.recuadros_tiras = ([{**tira, "con_tinta": 2, "entra": "28"},
+                                  {**tira, "caja": [0.1, 0.3, 0.2, 0.05], "entra": None, "motivo": "error"}]
+                                 if dpi else [tira])
+            p.recuadros_leidos = 2 if dpi else 3
             return p
     malas = [_l("Rodnigo de Vivar parti0", 0.70)]
     motor = ConFormularios(malas, [_l("[X] Rodrigo de Vivar partió", 0.93)])
@@ -151,8 +157,11 @@ def test_la_lectura_elegida_trae_sus_contadores_y_lo_que_depende_del_reloj_lleva
     fila = doc.informe_paginas[1]
     assert fila["relectura"]["zonas"][0]["elegida"] == "relectura"
     assert (fila["casillas"], fila["casillas_dudosas"], fila["casillas_descartadas"]) == (1, 2, {"peine": 2})
-    assert doc.versiones_texto[0] == "formularios-v1" and doc.versiones_texto[1].startswith("huella-")
+    assert doc.versiones_texto[0] == "formularios-v1" and doc.versiones_texto[-1].startswith("huella-")
     assert any(a["code"] == "casillas_dudosas" and "pegados" in a["message_es"] for a in doc.avisos_paginas)
+    # Y los recuadros leídos y las tiras, los de la relectura (con su tira fallida, que da versión propia).
+    assert (fila["recuadros_leidos"], fila["recuadros_tiras_fallidas"]) == (2, 1)
+    assert "recuadros-v1" in doc.versiones_texto
     # Sin formularios: relectura terminada, ids de siempre; cortada por el tope total, huella del texto.
     motor = MotorRelectura(malas, [_l("Rodrigo de Vivar partió", 0.93)])
     assert leer_pdf(_pdf([ESCANEADA]), nombre="e.pdf", ocr=motor).versiones_texto == []
@@ -168,6 +177,14 @@ def test_la_lectura_elegida_trae_sus_contadores_y_lo_que_depende_del_reloj_lleva
     ocr.contadores_de_zonas(p, [{}, {"casillas_no_buscadas": "demasiado_trabajo"}])
     r.guardar(p)
     assert r.cargar(3) is not None
+    # Lectura de recuadros cortada por su tiempo común: provisional, no se reanuda, versión propia y huella.
+    from s9k_integracion.documentos import _versiones_texto
+    p4 = PaginaOcr(4, [_l("texto", 0.9)], None, 0.1, None, None, 300)
+    p4.recuadros_sin_tiempo = True
+    r.guardar(p4)
+    assert r.cargar(4) is None and ocr.lectura_provisional(p4)
+    v = _versiones_texto({1: {"recuadros_sin_tiempo": True, "recuadros_tiras_fallidas": 1}}, "x")
+    assert v[0] == "recuadros-v1" and v[1].startswith("huella-")
 
 
 def test_al_continuar_las_relecturas_recuperadas_cuentan_para_el_tope_y_el_plazo_completo_se_guarda(tmp_path):

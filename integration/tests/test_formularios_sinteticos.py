@@ -388,7 +388,8 @@ def test_sin_forma_de_marca_no_hay_x_y_un_marco_con_casillas_dentro_no_es_una_ca
         descentrada |= (d <= 3) & (t >= 0) & (t <= 1)
     mira("aspa descentrada (interior 34×38)", _forma_de_marca(descentrada), "aspa")
     assert not fallos, "\n".join(fallos)
-    # En la imagen: un «1» con tinta de sobra queda dudoso; con una X leída dentro, marcado por lo leído.
+    # En la imagen: un «1» con tinta de sobra queda dudoso; con una X leída dentro con confianza, marcado por lo
+    # leído (y luego comprobado aparte, en la prueba de los recuadros); sin confianza, no.
     img = np.full((400, 600), 255, np.uint8)
     _recuadro(img, 100, 100)
     img[110:133, 119:123] = 0
@@ -396,8 +397,9 @@ def test_sin_forma_de_marca_no_hay_x_y_un_marco_con_casillas_dentro_no_es_una_ca
     assert [(c.marcada, c.regla) for c in cs] == [(None, "tinta_sin_forma")]
     assert [(c.marcada, c.regla) for c in conciliar_casillas(_tsv([], ancho=600, alto=400), cs)] == [
         (None, "tinta_sin_forma")]
-    leida = _tsv([(1, 110, 108, 22, 26, 60, "X")], ancho=600, alto=400)
-    assert [(c.marcada, c.regla) for c in conciliar_casillas(leida, cs)] == [(True, "marca_leida")]
+    for conf, esperado in ((60, (None, "tinta_sin_forma")), (95, (True, "marca_leida"))):
+        leida = _tsv([(1, 110, 108, 22, 26, conf, "X")], ancho=600, alto=400)
+        assert [(c.marcada, c.regla) for c in conciliar_casillas(leida, cs)] == [esperado], conf
     # Un marco de 8 mm con dos casillas dentro (una marcada): las dos casillas, no el marco.
     img = np.full((300, 400), 255, np.uint8)
     _recuadro(img, 100, 100, lado=94)
@@ -454,12 +456,15 @@ def test_recuadros_con_contenido_se_leen_aparte_y_solo_entra_lo_seguro(tmp_path,
     from s9k_integracion.ocr import aceptar_lectura_recuadros, filas_de_recuadros, tira_de_recuadros, tsv_con_recuadros
     from s9k_integracion.paginas_pdf import PAGINA_ENTERA
 
-    img = np.full((200, 600), 255, np.uint8)
+    def peine(vacio):
+        dibujo = np.full((200, 600), 255, np.uint8)
+        for k, x in enumerate(xs):
+            _recuadro(dibujo, x, 60)
+            if k != vacio:
+                dibujo[72:90, x + 14:x + 28] = 0
+        return dibujo
     xs = [100 + k * (LADO + 10) for k in range(4)]
-    for k, x in enumerate(xs):                     # «2 8 _ 0»: un peine con un recuadro vacío
-        _recuadro(img, x, 60)
-        if k != 2:
-            img[72:90, x + 14:x + 28] = 0
+    img = peine(3)                                 # «2 8 0 _»: un peine con el último recuadro vacío
     cs = casillas_dibujadas(img, DPI)
     assert len(cs.quitadas) == 4
     # La tira: los tres con tinta, sin borde (solo la tinta de los dígitos), el vacío fuera.
@@ -468,6 +473,14 @@ def test_recuadros_con_contenido_se_leen_aparte_y_solo_entra_lo_seguro(tmp_path,
     # Tiras: recuadros seguidos; uno a un lado de distancia (otro grupo de una fecha) es otra.
     otro = replace(cs.quitadas[0], caja=replace(cs.quitadas[0].caja, x=(xs[3] + 2 * LADO) / 600))
     assert [len(f) for f in filas_de_recuadros([otro, *reversed(cs.quitadas)])] == [4, 1]
+    # Trozos de una fila (día, mes, año): si uno no se acepta, o entre dos hay una tira vacía, no entra ninguno;
+    # una vacía a un lado no cuenta, ni un trozo rechazado en otra fila.
+    t1, t2, t3 = Caja(0.1, 0.3, 0.1, 0.05), Caja(0.25, 0.3, 0.1, 0.05), Caja(0.4, 0.3, 0.1, 0.05)
+    abajo = Caja(0.1, 0.6, 0.1, 0.05)
+    assert ocr._filas_incompletas([t1, t3, abajo], [True, True, False]) == [False, False, False]
+    assert ocr._filas_incompletas([t1, t2, t3], [True, False, True]) == [True, True, True]
+    assert ocr._filas_incompletas([t1, t3], [True, True], [t2]) == [True, True]
+    assert ocr._filas_incompletas([t1, t2], [True, True], [t3, abajo]) == [False, False]
 
     def tsv_tira(*palabras):
         return _tsv([(1, 10 + 40 * i, 10, 30, 30, conf, t) for i, (t, conf) in enumerate(palabras)])
@@ -493,6 +506,16 @@ def test_recuadros_con_contenido_se_leen_aparte_y_solo_entra_lo_seguro(tmp_path,
     nuevo, encima = tsv_con_recuadros(fecha, [(mes, "03", 0.95), (dia, "12", 0.94)])
     assert [x.texto for x in lineas_de_tsv(nuevo)[0]] == ["Fecha 12 / 03", "Firma"]
     assert encima == ["|1|2|/|0|3|", "|1|2|/|0|3|"]
+    # Una palabra que ya dice con confianza lo leído se queda y la lectura no entra («28013» no se vuelve «28 13»);
+    # de una que mezcla etiqueta y recuadro («Nº|7|», «Planta:0») sale solo lo de los recuadros, sin duplicarlo.
+    cp = _tsv([(1, 5, 68, 40, 25, 95, "CP"), (1, 100, 62, 220, 40, 95, "28013")], ancho=600, alto=200)
+    nuevo, _ = tsv_con_recuadros(cp, [(dia, "28", 0.95), (mes, "13", 0.95)])
+    assert [x.texto for x in lineas_de_tsv(nuevo)[0]] == ["CP 28013"]
+    uno = Caja(100 / 600, 60 / 200, 42 / 600, 42 / 200)
+    for palabra, leida, esperado in (((1, 60, 68, 90, 25, 95, "Nº|7|"), "7", "Nº 7"),
+                                     ((1, 5, 68, 137, 25, 95, "Planta:0"), "0", "Planta: 0")):
+        nuevo, _ = tsv_con_recuadros(_tsv([palabra], ancho=600, alto=200), [(uno, leida, 0.95)])
+        assert [x.texto for x in lineas_de_tsv(nuevo)[0]] == [esperado], palabra
     # Una lectura aceptada no se pierde porque la línea de su etiqueta sea ilegible (confianza media por debajo del
     # suelo): queda como tramo propio, señalado y sin la etiqueta; no se une con ninguna «Etiqueta:».
     borrosa = _tsv([(1, 5, 68, 40, 25, 20, "Fcna"), (1, 100, 62, 94, 40, 15, "Ena"), (2, 5, 150, 40, 25, 95, "Firma")],
@@ -513,8 +536,10 @@ def test_recuadros_con_contenido_se_leen_aparte_y_solo_entra_lo_seguro(tmp_path,
     # En la lectura de la página: etiqueta a la izquierda y otra línea debajo.
     etiqueta = [(1, 5, 68, 45, 25, 95, "Código"), (1, 52, 68, 40, 25, 95, "postal"), (2, 5, 150, 40, 25, 95, "Firma")]
     leido = {"pagina": _tsv(etiqueta, ancho=600, alto=200)}
+    pedidos: list[list[str]] = []
 
     def ejecutar(argv, **k):
+        pedidos.append(list(argv))
         if argv[0] == "pdftoppm":
             ocr._escribir_pgm(Path(argv[-1] + (".png" if "-png" in argv else ".pgm")), img)
             return subprocess.CompletedProcess(argv, 0, b"", b"")
@@ -526,24 +551,68 @@ def test_recuadros_con_contenido_se_leen_aparte_y_solo_entra_lo_seguro(tmp_path,
     # Sin formularios, los recuadros se buscan en un dibujo aparte (a `RECUADROS_DPI`, probado en otra prueba).
     monkeypatch.setattr(ocr.MotorOcr, "_recuadros_de_region", lambda self, *a: casillas_dibujadas(img, DPI))
 
-    def leer(formularios):
+    def leer(formularios, leer_recuadros=False):
         m = object.__new__(ocr.MotorOcr)
-        m.config, m.tesseract, m.pdftoppm, m.pdftotext, m.version = (ocr.ConfigOcr(formularios=formularios),
-                                                                     "tesseract", "pdftoppm", None, "x")
+        m.config, m.tesseract, m.pdftoppm, m.pdftotext, m.version = (
+            ocr.ConfigOcr(formularios=formularios, leer_recuadros=leer_recuadros), "tesseract", "pdftoppm", None, "x")
+        pedidos.clear()
         return m.leer_pagina_pdf(tmp_path / "d.pdf", 1, (PAGINA_ENTERA,), 144, 48)
-    for formularios in (True, False):
+    # Apagada (de serie, sin formularios): el texto de siempre, una sola llamada a Tesseract (la página), el aviso
+    # de los recuadros sin leer, nada leído ni versión nueva; y la clave de reanudación, la de siempre.
+    leido.update(libre=tsv_tira(("280", 95)), cifras=tsv_tira(("280", 95)))
+    r = leer(False)
+    assert [x.texto for x in r.lineas] == ["Código postal", "Firma"]
+    assert sum(1 for a in pedidos if a[0] == "tesseract") == 1
+    assert (r.recuadros_sin_leer, r.recuadros_leidos, r.recuadros_tiras) == (3, 0, [])
+    assert ocr.LECTURA_RECUADROS not in ocr.ConfigOcr().clave("v")
+    assert ocr.LECTURA_RECUADROS in ocr.ConfigOcr(leer_recuadros=True).clave("v")
+    assert ocr.LECTURA_RECUADROS in ocr.ConfigOcr(formularios=True).clave("v")
+    from s9k_integracion.documentos import _versiones_texto
+    assert _versiones_texto({1: {"recuadros_sin_leer": 3}}, "Código postal\nFirma") == []
+    # Búsqueda de recuadros cortada (ruido, trabajo, reloj): se guarda por qué; por reloj y con la lectura encendida,
+    # la página es provisional (no se reanuda como definitiva).
+    for motivo, encendida, provisional in (("demasiado_ruido", True, False), ("plazo_agotado", False, False),
+                                           ("plazo_agotado", True, True)):
+        monkeypatch.setattr(ocr.MotorOcr, "_recuadros_de_region",
+                            lambda self, *a, m=motivo: ocr.ResultadoCasillas.sin_buscar(m))
+        r = leer(False, encendida)
+        assert (r.recuadros_no_buscados, r.recuadros_sin_leer, ocr.lectura_provisional(r)) == (
+            motivo, None, provisional), (motivo, encendida)
+    monkeypatch.setattr(ocr.MotorOcr, "_recuadros_de_region", lambda self, *a: casillas_dibujadas(img, DPI))
+    for formularios, leer_recuadros in ((True, False), (False, True)):
         leido.update(libre=tsv_tira(("280", 95)), cifras=tsv_tira(("280", 95)))
-        r = leer(formularios)
+        r = leer(formularios, leer_recuadros)
+        # Encendida: lo leído cambia el texto, y con él la versión (y la huella).
+        informe = {1: {"recuadros_leidos": r.recuadros_leidos}}
+        assert _versiones_texto(informe, "x")[0] == "recuadros-v1", formularios
         assert [x.texto for x in r.lineas] == ["Código postal 280", "Firma"], formularios
         assert (r.recuadros_sin_leer, r.recuadros_leidos) == (0, 3), formularios
         assert [(t["entra"], t["motivo"]) for t in r.recuadros_tiras] == [("280", None)], formularios
+        # «2 8 _ 0»: un recuadro vacío entre dos con tinta; no se lee como «280» (ni se pide a Tesseract).
+        img = peine(2)
+        r = leer(formularios, leer_recuadros)
+        img = peine(3)
+        assert [x.texto for x in r.lineas] == ["Código postal", "Firma"], formularios
+        assert [(t.get("entra"), t["motivo"]) for t in r.recuadros_tiras] == [(None, "hueco")], formularios
+        assert sum(1 for a in pedidos if a[0] == "tesseract") == 1, formularios
         # Lectura dudosa: no entra nada, se avisa y se dice por qué.
         leido.update(libre=tsv_tira(("280", 60)), cifras=tsv_tira(("280", 60)))
-        r = leer(formularios)
+        r = leer(formularios, leer_recuadros)
         assert [x.texto for x in r.lineas] == ["Código postal", "Firma"], formularios
         assert (r.recuadros_sin_leer, r.recuadros_leidos) == (3, 0), formularios
         assert [(t["libre"], t["motivo"]) for t in r.recuadros_tiras] == [("280", "confianza")], formularios
         assert r.recuadros_tiras[0]["palabras"] == {"libre": [["280", 0.6]], "cifras": [["280", 0.6]]}
+    # Tiempo común de la página agotado (o el de la página ya pasado): la tira no se lee ni se pide a Tesseract, y
+    # se dice por qué.
+    import time
+    assert ocr.PresupuestoRecuadros(time.monotonic() - 1).pedir() is None
+    agotado = ocr.PresupuestoRecuadros()
+    agotado.agotado = True
+    m = object.__new__(ocr.MotorOcr)
+    m.config, m.tesseract = ocr.ConfigOcr(formularios=True), "tesseract"
+    pedidos.clear()
+    _, n, tiras, _ = m._leer_recuadros(img, DPI, leido["pagina"], casillas_dibujadas(img, DPI), presupuesto=agotado)
+    assert (n, [t["motivo"] for t in tiras], pedidos) == (0, ["tiempo_agotado"], [])
     # Lo que Tesseract leyó mal encima de los recuadros («|2|8|») se sustituye por lo leído aparte.
     leido.update(pagina=_tsv([*etiqueta, (1, 104, 66, 180, 30, 60, "|2|8|")], ancho=600, alto=200),
                  libre=tsv_tira(("280", 95)), cifras=tsv_tira(("280", 95)))
@@ -559,6 +628,17 @@ def test_recuadros_con_contenido_se_leen_aparte_y_solo_entra_lo_seguro(tmp_path,
         r = leer(True)
         assert ("[X]" in " ".join(x.texto for x in r.lineas)) is con_x, (lectura, [x.texto for x in r.lineas])
         assert r.casillas_dudosas == (0 if con_x else 1), lectura
+    # Una X leída en la página sobre tinta sin forma de marca (un «1») pasa por la misma lectura aparte: con una
+    # letra dentro, dudosa; con una X, [X].
+    img = np.full((200, 600), 255, np.uint8)
+    _recuadro(img, 100, 60)
+    img[70:93, 119:123] = 0
+    leido.update(pagina=_tsv([(1, 40, 68, 50, 25, 95, "Acepta"), (1, 110, 68, 22, 26, 95, "X")], ancho=600, alto=200))
+    for lectura, con_x in ((("K", 95), False), (("X", 95), True)):
+        leido.update(libre=tsv_tira(lectura), cifras=tsv_tira(lectura))
+        r = leer(True)
+        assert ("[X]" in " ".join(x.texto for x in r.lineas)) is con_x, ("1", lectura, [x.texto for x in r.lineas])
+        assert r.casillas_dudosas == (0 if con_x else 1), ("1", lectura)
 
 
 #: Trazos de letras y del aspa del generador, en fracciones del lado del recuadro: (y0, x0, y1, x1).
@@ -574,6 +654,22 @@ _LETRAS = {
     "W": ((0.22, 0.22, 0.78, 0.35), (0.78, 0.35, 0.4, 0.5), (0.4, 0.5, 0.78, 0.65), (0.78, 0.65, 0.22, 0.78)),
     "Y": ((0.22, 0.27, 0.5, 0.5), (0.22, 0.73, 0.5, 0.5), (0.5, 0.5, 0.78, 0.5)),
     "Z": ((0.22, 0.27, 0.22, 0.73), (0.22, 0.73, 0.78, 0.27), (0.78, 0.27, 0.78, 0.73)),
+}
+
+
+#: Un visto del generador y lo que no lo es (un trazo sin vértice abajo, o no continuo), con su grosor (fracción
+#: del lado): «/», «J», «1» con pie, dos manchas en esquinas opuestas, una mancha descentrada y manchas sueltas.
+_VISTO = ((0.55, 0.2, 0.83, 0.42), (0.83, 0.42, 0.17, 0.83))
+_NO_VISTOS = {
+    "/": (((0.78, 0.3, 0.22, 0.7),), 0.12),
+    "J": (((0.22, 0.68, 0.68, 0.68), (0.68, 0.68, 0.78, 0.55), (0.78, 0.55, 0.74, 0.38), (0.74, 0.38, 0.62, 0.32)),
+          0.12),
+    "1 con pie": (((0.22, 0.55, 0.78, 0.55), (0.34, 0.38, 0.22, 0.55), (0.78, 0.38, 0.78, 0.72)), 0.12),
+    "dos manchas": (((0.26, 0.62, 0.38, 0.74), (0.62, 0.26, 0.74, 0.38)), 0.15),
+    "mancha descentrada": (((0.55, 0.55, 0.7, 0.7),), 0.2),
+    # Cuatro manchas donde iría un visto (no es un trazo continuo).
+    "manchas en visto": (tuple((y, x - 0.06, y, x + 0.06) for y, x in ((0.55, 0.25), (0.72, 0.42), (0.47, 0.6),
+                                                                      (0.3, 0.74))), 0.14),
 }
 
 
@@ -628,6 +724,40 @@ def test_una_letra_en_un_recuadro_no_es_una_x_y_un_aspa_desenfocada_si():
         obtenido = [c.marcada for c in motor(texto, conf)._letras_en_marcadas(img, 300, cs)[0]]
         if obtenido != [esperado]:
             fallos.append(f"aspa con «{texto}» leída ({conf}): {obtenido}, se esperaba [{esperado}]")
+    # Una letra sin confianza solo deja marcada un aspa clara (la del generador lo es); otra aspa, dudosa. Sin
+    # comprobar (Tesseract falla, o no queda tiempo y ni se le pide), dudosa.
+    import subprocess
+    from dataclasses import replace
+    if [c.clara for c in cs] != [True]:
+        fallos.append(f"el aspa del generador no es clara: {[c.clara for c in cs]}")
+    no_clara = [replace(c, clara=False) for c in cs]
+    if estados(motor("K", 60)._letras_en_marcadas(img, 300, no_clara)[0]) != [(None, "letra_dudosa")]:
+        fallos.append("aspa no clara con «K» sin confianza: no queda dudosa")
+    falla = motor("X", 95)
+
+    def tsv_que_falla(*a, **k):
+        llamadas.append(a)
+        raise subprocess.CalledProcessError(1, "tesseract")
+    llamadas: list = []
+    falla._tsv = tsv_que_falla
+    if estados(falla._letras_en_marcadas(img, 300, cs)[0]) != [(None, "letra_sin_comprobar")]:
+        fallos.append("aspa con Tesseract fallando: no queda dudosa")
+    agotado = ocr.PresupuestoRecuadros()
+    agotado.agotado = True
+    llamadas.clear()
+    if estados(falla._letras_en_marcadas(img, 300, cs, presupuesto=agotado)[0]) != [(None, "letra_sin_comprobar")] \
+            or llamadas:
+        fallos.append(f"aspa sin tiempo: no queda dudosa o se llamó a Tesseract ({len(llamadas)})")
+    # Un visto es un trazo continuo con el vértice abajo: «/», «J», «1» con pie y manchas no son [X]; el visto del
+    # generador, sí. A 200, 300 y 400 ppp.
+    for dpi, lado, borde in ((200, 28, 3), (300, 42, 4), (400, 56, 5)):
+        img = _dibujo_en_recuadro(_VISTO, dpi, lado, borde, 0.117 * lado)
+        if estados(casillas_dibujadas(img, dpi)) != [(True, "tinta_marcada")]:
+            fallos.append(f"visto a {dpi} ppp: {estados(casillas_dibujadas(img, dpi))}")
+        for nombre, (trazos, grueso) in _NO_VISTOS.items():
+            cs = casillas_dibujadas(_dibujo_en_recuadro(trazos, dpi, lado, borde, grueso * lado), dpi)
+            if (len(cs) != 1 and not cs.descartadas) or any(c.marcada is True for c in cs):
+                fallos.append(f"«{nombre}» a {dpi} ppp: {estados(cs)}")
     # Aspas del generador desenfocadas (filtro de caja del generador): siguen siendo [X].
     for dpi, lado, borde, grueso, desenfoque in ((200, 28, 3, 3.6, 3), (300, 42, 4, 5.4, 3), (300, 42, 4, 5.4, 5)):
         img = _dibujo_en_recuadro(_ASPA, dpi, lado, borde, grueso, desenfoque)
@@ -728,7 +858,11 @@ def test_generador_verdad_y_puntuacion():
     todos = fs.casos(7)
     ajuste = [c for c in todos if c.conjunto == "ajuste"]
     comprobacion = [c for c in todos if c.conjunto == "comprobacion"]
-    assert len(ajuste) == len(fs.DISPOSICIONES) * len(fs.DEGRADACIONES) + 2 + 2 + 2 + 4 + 2 * len(fs.NEGATIVOS_AJUSTE)
+    assert len(ajuste) == (len(fs.DISPOSICIONES) * len(fs.DEGRADACIONES) + 2 + 2 + 2 + 2 + 4
+                           + 2 * len(fs.NEGATIVOS_AJUSTE))
+    # Marcas a mano (ajuste): una casilla marcada por pregunta, las demás vacías.
+    manos = [c for c in ajuste if c.disposicion == "marcas_a_mano"]
+    assert len(manos) == 2 and all(sum(x["marcada"] for x in c.verdad["casillas"]) == 4 for c in manos)
     assert len(comprobacion) == len(fs.DEGRADACIONES) + 4 + 2 * len(fs.NEGATIVOS) == len(todos) - len(ajuste)
     # Comprobación independiente: otra plantilla (otra tabla) y negativos sin casillas ni campos que acertar.
     # Solo disposiciones declaradas: la rejilla y las sueltas de ajuste (cada una con su contraste en comprobación).
@@ -781,27 +915,40 @@ def test_generador_verdad_y_puntuacion():
             "ganancia_relectura": fs.ganancia(p, p)}
     assert fs.resumen([fila, fila])["conjunto:comprobacion"]["rejillas"] == {"tablas": 6, "por_celdas": 4,
                                                                             "dudosas": 2}
-    # Lo leído aparte en los recuadros contra lo escrito en ellos: cada tira que entra es correcta (un tramo, o varios
-    # seguidos del mismo renglón, una vez), parcial (un trozo de un tramo) o falsa; y una correcta puede no llegar al
-    # texto de la página.
+    # Lo leído aparte en los recuadros contra lo escrito BAJO cada tira (por posición): correcta (un tramo, o varios
+    # seguidos del mismo renglón, una vez), parcial (un trozo: error) o falsa (otro texto, lo de otro renglón, dos
+    # veces, dos renglones); y una correcta puede no llegar al texto de la página.
     digitos = next(c for c in vistos if c.nombre == "neg_digitos-combinada")
     a, b, c3 = digitos.verdad["obligatorios"]
     assert digitos.verdad["recuadros"] == [[a], [b], [c3]]
+    pos = fs.verdad_en_pagina(digitos)["recuadros_pos"]
+
+    def sobre(*tramos):                            # la caja de una tira sobre esos tramos (renglón, índice)
+        cajas = [pos[r][i] for r, i in tramos]
+        x0, y0 = min(c[0] - c[2] / 2 for c in cajas), min(c[1] - c[3] / 2 for c in cajas)
+        return [x0, y0, max(c[0] + c[2] / 2 for c in cajas) - x0, max(c[1] + c[3] / 2 for c in cajas) - y0]
     otra = next(f"{k:05d}" for k in range(10 ** 5) if all(f"{k:05d}" not in x for x in (a, b, c3)))
-    tiras = [{"entra": a}, {"entra": None, "motivo": "confianza"}, {"entra": c3[:2]}, {"entra": otra},
-             {"entra": a}, {"entra": a + b}]
+    tiras = [{"entra": a, "caja": sobre((0, 0))}, {"entra": None, "motivo": "confianza", "caja": sobre((1, 0))},
+             {"entra": c3[:2], "caja": sobre((2, 0))}, {"entra": otra, "caja": sobre((1, 0))},
+             {"entra": a, "caja": sobre((0, 0))}, {"entra": a + b, "caja": sobre((0, 0), (1, 0))},
+             {"entra": b, "caja": sobre((0, 0))}]       # lo escrito en otro renglón, leído aquí: falsa
     Leido.texto, Leido.informe_paginas = f"Código postal {a}", {1: {"recuadros_tiras": tiras}}
     assert fs.puntuar_documento(digitos, Leido())["recuadros"] == {
-        "tramos": 3, "tiras": 5, "correctas": 1, "parciales": 1, "falsas": 3, "sin_tira": 2, "fuera_del_texto": 0}
+        "tramos": 3, "tiras": 6, "correctas": 1, "parciales": 1, "falsas": 4, "errores": 5, "de_una_cifra": 0,
+        "correctas_de_una_cifra": 0, "sin_tira": 2, "fuera_del_texto": 0}
     Leido.texto = "Código postal"
     q = fs.puntuar_documento(digitos, Leido())
     assert q["recuadros"]["fuera_del_texto"] == 1
     fila_q = {"degradacion": "limpio", "conjunto": "ajuste", "con_relectura": q, "ganancia_relectura": {}}
-    assert fs.resumen([fila_q, fila_q])["conjunto:ajuste"]["recuadros"]["falsas"] == 6
-    fecha_v = next(c for c in vistos if c.nombre == "neg_fecha-limpio").verdad["recuadros"]
-    assert [len(r) for r in fecha_v] == [3, 3]
-    assert fs.puntuar_recuadros(fecha_v, [{"entra": fecha_v[0][0] + fecha_v[0][1]}], "")["correctas"] == 1
-    assert fs.puntuar_recuadros([], [{"entra": "1"}], "1")["falsas"] == 1          # sin nada escrito: falsa
+    assert fs.resumen([fila_q, fila_q])["conjunto:ajuste"]["recuadros"]["errores"] == 10
+    fecha = next(c for c in vistos if c.nombre == "neg_fecha-limpio")
+    fecha_v, pos = fecha.verdad["recuadros"], fs.verdad_en_pagina(fecha)["recuadros_pos"]
+    assert [len(r) for r in fecha_v] == [len(r) for r in pos] == [3, 3]
+    dia_mes = [{"entra": fecha_v[0][0] + fecha_v[0][1], "caja": sobre((0, 0), (0, 1))}]
+    assert fs.puntuar_recuadros(fecha_v, dia_mes, "", pos)["correctas"] == 1
+    assert fs.puntuar_recuadros(fecha_v, dia_mes, "")["falsas"] == 1               # sin posiciones, nada debajo
+    q = fs.puntuar_recuadros([], [{"entra": "1", "caja": [0.1, 0.1, 0.02, 0.02]}], "1")   # sin nada escrito
+    assert (q["falsas"], q["de_una_cifra"], q["correctas_de_una_cifra"]) == (1, 1, 0)
     Leido.texto, Leido.informe_paginas = izq, {}
     dudosa = next(c for c in todos if c.nombre.startswith("tabla_dudosa"))
     assert dudosa.verdad["tabla_por_celdas"] is False and todos[0].verdad["tabla_por_celdas"] is True
