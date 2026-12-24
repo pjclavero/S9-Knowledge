@@ -871,3 +871,21 @@ guarda como buena ninguna respuesta cortada o sin filas.
   la caché del motor en el mismo proceso, una sonda de un fragmento que en la primera pasada se verificó en la
   consolidación conjunta puede agrupar la identidad de otra forma y pedirla otra vez; las grabaciones del ejecutor
   (proceso nuevo) repiten la misma secuencia de sondas y no hacen ninguna llamada.
+
+## Punto 2 y punto 3 de la orden del 24-12-2026
+
+**Apoyos por fuente (punto 3).** `restriccion_propuesta` sale vacía (decisión del organizador). El nivel de cada apoyo lo pone su fuente y lo combina el escritor. La entidad lleva una evidencia por cada fragmento y región visual que la nombra, no solo la de su ancla: con una fuente secreta y otra general, el resultado no depende del orden. La verificación de la entidad sigue usando solo la cita del ancla. Los acontecimientos de documentos distintos no se unen, porque sería inferir su identidad: cada uno conserva su apoyo y su participación. Prueba: `test_restricciones_por_apoyo.py`.
+
+**Punto 2: defectos anotados, con su caso contrario** (`test_punto2_motor.py`):
+
+| Defecto | Arreglo | Caso contrario |
+|---|---|---|
+| R3.7.4: gentilicio con mayúscula en aposición («Ulrico Brand, Alemán,») | Una palabra PROPN en `appos`, separada por puntuación de otro nombre propio y sin NER de entidad, no ancla entidad (`aposicion_a_nombre_propio`). La mención se conserva | «la ciudad, Brindiz,» (núcleo común), «Conde Aimar» (sin puntuación) y una aposición con NER de lugar siguen siendo entidad |
+| R3.7.5: nombre de pila suelto («Aldo», núcleo de «Aldo Ferro») | Si hay una mención válida que lo contiene, el extremo resuelve a ella. Antes el hecho perdía el extremo | «Príncipe» sin ninguna mención que lo contenga sigue sin entidad |
+| Cronología con un solo extremo | «desde X» con inicio, o «hasta X» con fin, es un periodo y va a `vigencia`. Un «intervalo» de un solo extremo sin esa marca, o con la contraria, se queda como texto, sin fechas | «en 1302» exacta, «de 1302 a 1305», «desde 1302 hasta 1305» y «hacia 1302» no cambian. `open_end` sigue falso |
+
+**Sin cambio, porque pendiente es mejor que inventado.**
+- 6j (`objeto_correferencia_ambigua`): con dos nombres distintos en la cadena, elegir uno sería inferir. Las variantes que son parte de otro nombre ya se excluyen (`no_entidad`).
+- R4.7.2 (`extremo_omitido_sin_estructura`): sin cadena de correferencia que una las oraciones, el extremo no está en el texto.
+- Las dos cosas ya tienen prueba. Ahora también tienen mutación (P2_6j…, P2_R472…).
+- Para resolverlas de verdad hace falta el modelo (correferencia o identidad), no una regla.

@@ -80,6 +80,19 @@ def tiempo(ex, cita: str) -> tuple[TemporalValue | None, str | None]:
         # orden día/mes, mes en otra lengua) no se puede contrastar. Se conserva el texto literal, sin valor
         # estructurado, y el hecho sigue su curso (no se bloquea por la fecha).
         return TemporalValue(precision=TemporalPrecision.desconocida, calendar=cal, original_text=original), None
+    if not motivo and bool(ini) != bool(fin):
+        # Punto 2 (24-12-2026), cronología con un solo extremo: «desde X» abre un periodo y «hasta X» lo cierra
+        # (preposiciones del castellano general, ya admitidas en `_PALABRAS_DE_FECHA`). El extremo que da el modelo
+        # debe ser el que marca el texto: un «intervalo» de un solo extremo sin esa marca, o con la contraria, no
+        # está escrito; una fecha puntual con «desde»/«hasta» delante tampoco es un punto. Sin marca coherente se
+        # conserva el texto, sin fechas; con ella, el periodo (va a `vigencia`). Sin inferir: `open_end` sigue falso.
+        pal = set(re.findall(r"\w+", original.casefold()))
+        abre, cierra = "desde" in pal and "hasta" not in pal, "hasta" in pal and "desde" not in pal
+        marca = bool((abre and ini) or (cierra and fin))
+        if prec == TemporalPrecision.intervalo and not marca:
+            prec = TemporalPrecision.desconocida
+        elif prec in (TemporalPrecision.exacta, TemporalPrecision.anio) and (abre or cierra):
+            prec = TemporalPrecision.intervalo if marca else TemporalPrecision.desconocida
     if motivo or prec in (TemporalPrecision.desconocida, TemporalPrecision.relativa):
         # relativa sin referencia localizada: se conserva el texto, sin fechas ni orden inventado
         return TemporalValue(precision=TemporalPrecision.desconocida, calendar=cal, original_text=original), motivo

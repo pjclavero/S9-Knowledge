@@ -233,5 +233,30 @@
   "engine/s9k_engine/engine.py",
   "                if k not in fuentes:\n                    fuentes.add(k)\n                    evs.append(self.evidencia(cm, fa, fb))",
   "                if k not in fuentes:\n                    fuentes.add(k)\n                    pass"
+ ],
+ "P2_6j_ambigua_sin_bloqueo": [
+  "engine/s9k_engine/engine.py",
+  "b.bloqueo = b.bloqueo or \"objeto_correferencia_ambigua\"",
+  "pass"
+ ],
+ "P2_R472_omitido_sin_bloqueo": [
+  "engine/s9k_engine/claims.py",
+  "b.bloqueo = \"extremo_omitido_sin_estructura\"",
+  "pass"
+ ],
+ "P2_R374_aposicion_es_entidad": [
+  "engine/s9k_engine/engine.py",
+  "and _aposicion_de_nombre_propio(pal[0], palabras):",
+  "and False:"
+ ],
+ "P2_R375_parcial_sin_contenedor": [
+  "engine/s9k_engine/engine.py",
+  "(m.no_entidad and m.no_entidad not in (\"palabra_funcional\", \"nombre_parcial\"))",
+  "(m.no_entidad and m.no_entidad != \"palabra_funcional\")"
+ ],
+ "P2_CRON_sin_marca_vale": [
+  "engine/s9k_engine/claims.py",
+  "marca = bool((abre and ini) or (cierra and fin))",
+  "marca = True"
  ]
 }

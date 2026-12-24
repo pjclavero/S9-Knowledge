@@ -376,6 +376,12 @@ def clasificar_tramos(menciones: list[MentionCandidate], palabras: list, exentas
             m.no_entidad = "gentilicio_o_adjetivo"
         elif len(pal) == 1 and upos[0] == "NOUN" and m.texto[:1].isupper():
             m.no_entidad = "cargo_o_nombre_comun"
+        elif len(pal) == 1 and upos[0] == "PROPN" and ("ner" not in m.origen or m.tipo_ner == "MISC") \
+                and _aposicion_de_nombre_propio(pal[0], palabras):
+            # R3.7.4: «Ulrico Brand, Alemán,»: Stanza da PROPN/appos al gentilicio con mayúscula, igual que a un
+            # nombre en aposición a un nombre común («la ciudad, Brindiz,»). Lo distingue la sintaxis: aposición
+            # entre puntuación a OTRO nombre propio y sin NER de entidad. Pendiente mejor que una entidad inventada.
+            m.no_entidad = "aposicion_a_nombre_propio"
         elif len(pal) == 1 and upos[0] == "PROPN" and _parte_de_nombre(pal[0], palabras):
             m.no_entidad = "nombre_parcial"
         elif len(pal) == 1 and upos[0] == "PROPN" and _coordinado_con_nombre_comun(pal[0], palabras):
@@ -388,7 +394,7 @@ def clasificar_tramos(menciones: list[MentionCandidate], palabras: list, exentas
     validas = [m for m in menciones if not m.no_entidad and not m.pronominal and m.origen & nominal]
     for m in menciones:
         if m.pronominal or not (m.origen & (nominal - {"le_alias"})) or "le_alias" in m.origen \
-                or (m.no_entidad and m.no_entidad != "palabra_funcional"):
+                or (m.no_entidad and m.no_entidad not in ("palabra_funcional", "nombre_parcial")):
             continue
         if any((p.deprel or "") == "appos" for p in palabras if m.inicio <= p.inicio and p.fin <= m.fin):
             continue           # nombre en aposición a un título («Aimar» en «Conde Aimar»): es el nombre
@@ -405,7 +411,10 @@ def clasificar_tramos(menciones: list[MentionCandidate], palabras: list, exentas
                 ok = all(p.upos in _FUNCIONALES or n.texto[p.inicio - n.inicio:][:1].isupper() for p in resto) \
                     and any(p.upos not in _FUNCIONALES for p in resto)
             if ok:
-                m.no_entidad = "nombre_parcial_anidado"
+                # R3.7.5: un nombre parcial («Aldo», núcleo de «Aldo Ferro») dentro de una mención válida resuelve
+                # a ella como extremo; antes quedaba sin entidad y el hecho perdía su extremo.
+                if m.no_entidad != "nombre_parcial":
+                    m.no_entidad = "nombre_parcial_anidado"
                 contenedor[m.clave] = n.clave
                 break
     # Ronda 6c («Blume» suelto, que el NER no da como persona, junto a «Rutger Blume»): un nombre
@@ -455,6 +464,18 @@ def _coordinado_con_nombre_comun(w, palabras) -> bool:
         if not det:
             return True
     return False
+
+
+def _aposicion_de_nombre_propio(w, palabras) -> bool:
+    """R3.7.4: `w` está en aposición (`appos`) a un nombre propio y separado de él por puntuación
+    («Ulrico Brand, Alemán,»). Sin puntuación («Conde Aimar») o con núcleo común («la ciudad, Brindiz») no."""
+    if (w.deprel or "").split(":")[0] != "appos" or w.nucleo is None:
+        return False
+    n = next((x for x in palabras if (x.inicio, x.fin) == w.nucleo), None)
+    if n is None or n.upos != "PROPN":
+        return False
+    a, b = (n.fin, w.inicio) if n.fin <= w.inicio else (w.fin, n.inicio)
+    return any(p.upos == "PUNCT" and a <= p.inicio and p.fin <= b for p in palabras)
 
 
 def _parte_de_nombre(w, palabras) -> bool:
