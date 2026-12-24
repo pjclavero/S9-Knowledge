@@ -275,7 +275,7 @@ def _retirar(cx: Contexto, d: Registro, citas: set[str], apoyos: list[Registro],
     for i in sorted(entidades):
         _retirar_entidad(cx, i, anular, inf)
     for r in b.listar(M.AVISO):
-        if set(r["evidencias"]) & citas:
+        if r["clase"] != "contradiccion" and set(r["evidencias"]) & citas:
             quedan = sorted(set(r["evidencias"]) - citas)
             b.cambiar(M.AVISO, r["id"], evidencias=quedan, **({} if quedan or r["estado"] != "pendiente" else {"estado": "resuelto"}))
     for r in b.buscar(M.AVISO, "elemento_clave", [x["elemento_clave"] for x in [d, *b.buscar(M.FRAGMENTO, "document_id", [d["id"]])]]):
@@ -309,7 +309,9 @@ def _avisos_de_lo_que_se_va(cx: Contexto, idos: set[str]) -> None:
         if a["clase"] == SIN_VERLO and (quedan := [x for x in a["afectados"] if x.split()[1] not in idos]) != a["afectados"]:
             cx.b.cambiar(M.AVISO, a["id"], afectados=quedan, **({} if quedan else {"estado": "resuelto"}))
         elif a["clase"] == "contradiccion" and set(a["registros"]) & idos:
-            cx.b.cambiar(M.AVISO, a["id"], estado="resuelto")
+            cx.b.cambiar(M.AVISO, a["id"], estado=ANULADA)   # si vuelve, vuelve a haber dos
+        elif a["clase"] == "contradiccion" and set(a["evidencias"]) & idos:      # lo sigue diciendo otra
+            cx.b.cambiar(M.AVISO, a["id"], evidencias=cx.b.nodo(M.EVENTO, a["registros"][1])["evidencias"])      # type: ignore[index]
 
 
 def _sin_su_dato(cx: Contexto, ambito_id: str, quitados: list[tuple[str, Registro]]) -> set[str]:

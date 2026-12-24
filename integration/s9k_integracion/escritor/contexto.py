@@ -387,15 +387,19 @@ class Contexto:
         dos, cada uno con su fuente, y se avisa a quien clasifica y ve ambos. Dice lo mismo lleguen en el orden en que lleguen."""
         (publicado, _), (propuesto, valor) = sorted((uno, otro), key=lambda x: (x[1], x[0]["id"]))
         abajo, arriba = sorted((publicado["ambito_id"], propuesto["ambito_id"]), key=lambda i: -len(self.cadena(i)))
-        aviso = M.huella("aviso", "contradiccion", *sorted((publicado["id"], propuesto["id"])))
+        aviso = self.aviso_de_dos(publicado["id"], propuesto["id"])
         datos = dict(elemento_clave=publicado["elemento_clave"], registro_id=publicado["id"], registros=[publicado["id"], propuesto["id"]],
                      nivel_publicado=publicado["nivel"], nivel_fuente=propuesto["nivel"], evidencias=propuesto["evidencias"], propuesto=valor)
         ya = self.b.nodo(M.AVISO, aviso)
         if ya is None:
             self.b.crear(M.AVISO, aviso, ambito_id=abajo, ambito_fuente=arriba, estado="pendiente", clase="contradiccion", campo=campo,
                          registrado_en=self.instante, **datos)
-        elif ya["estado"] == "pendiente":
-            self.b.cambiar(M.AVISO, aviso, **datos)
+        elif ya["estado"] in ("pendiente", ANULADA):         # anulado: dejó de tener objeto, y lo vuelve a tener
+            self.b.cambiar(M.AVISO, aviso, estado="pendiente", **datos)
+
+    @staticmethod
+    def aviso_de_dos(uno: str, otro: str) -> str:
+        return M.huella("aviso", "contradiccion", *sorted((uno, otro)))
 
     def resolver_contradiccion(self, aviso_id: str, autor: str, motivo: str) -> None:
         """Una persona mira el aviso y deja lo publicado como está (cambiarlo es una corrección): de dos fechas, siguen las dos; para que

@@ -5,7 +5,7 @@ from __future__ import annotations
 import random
 from types import SimpleNamespace
 
-from escritor_fabrica import P1, P2, V, Lote, elemento, ent, revelacion
+from escritor_fabrica import P1, P2, V, Lote, elemento, revelacion
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Destinatario
 from s9k_integracion.escritor import modelo as M
@@ -14,7 +14,7 @@ from s9k_integracion.escritor.lectura import avisos_para, evidencias_para, ver_a
 from test_escritor import _activar, jugador, leer, nodos, publicar
 from test_escritor_ambito import _escritor_en_memoria, mover
 from test_escritor_ocultacion import MOTOR
-from test_escritor_orden import DORA, EVA, FIESTA, GIL, LECTORES, celebran, sostiene, tres
+from test_escritor_orden import DORA, EVA, FIESTA, GIL, LECTORES, VERBENA, celebran, sostiene, tres
 from test_escritor_quien import orden, quien_dirige_sin_secretos
 
 RANGO = {"partida": 0, "grupo": 1, "director": 2, "secreto": 3}           # de menos a más cerrado
@@ -22,7 +22,6 @@ LLEGA = {"juega": 0, "dirige": 2, "secretos": 3}                          # hast
 CLASES = {"hecho": M.AFIRMACION, "equivalencia": M.EQUIVALENCIA, "descripción": M.DESCRIPCION, "acontecimiento": M.EVENTO, "fecha": M.EVENTO}
 DE_QUIEN = {"fecha": "acontecimiento"}                                    # lo que se decide sobre uno, o se revela de él, vale para la otra
 POR_ELEMENTO = ("descripción", "acontecimiento", "fecha")                 # se clasifican como parte de una entidad, y no se retiran solas
-VERBENA = ent("la verbena")
 
 
 class Cuenta:

@@ -11,7 +11,6 @@ retiene: el resto sigue siendo coherente por construcción.
 from __future__ import annotations
 
 import contextlib
-import json
 from dataclasses import dataclass, field
 from typing import Iterable, Mapping
 
@@ -65,6 +64,7 @@ from .contexto import (
 )
 from .identidad import (
     anotar_quien_la_dice,
+    avisar_de_las_otras,
     clave_par,
     comprobar_fusion,
     con_sus_palabras,
@@ -1077,10 +1077,9 @@ class PlanificadorLote:
         if motivo:
             self.retener(clave, motivo, ev.evidence_ids)
             return
-        entidad = self.cx.resolver(ev.event_id)
         ns = self._niveles(ev.evidence_ids) or [N.pendiente_clasificacion]
         nivel, origenes, origen = self._con_restriccion(combinar_restrictivo(*ns), ns, ev.restriccion_propuesta)
-        ids, r = self._evidencias(ev.evidence_ids), resolucion.evento(self.b, ev.event_id, entidad)
+        ids, r = self._evidencias(ev.evidence_ids), resolucion.evento(self.b, ev.event_id)
         ident = r["id"] if r is not None else ev.event_id
         lugar, tiempo = ev.place_entity_id, ev.time.model_dump(mode="json") if ev.time else None
         if tiempo:
@@ -1138,18 +1137,11 @@ class PlanificadorLote:
                         clasificacion: dict) -> None:
         """El lugar o la fecha de un acontecimiento: siempre un registro aparte, con las fuentes que lo dicen y con sus palabras. Que
         otra diga otra cosa no impide publicarlo, porque a quien no la ve se le notaría: se avisa a quien ve las dos."""
-        def valor(r: dict) -> str | None:
-            if campo == "lugar":
-                return r.get("lugar_id")
-            t = json.loads(r["tiempo"]) if r.get("tiempo") else None
-            return volcar({k: v for k, v in t.items() if k != "original_text"}) if t else None
-
         ingesta = {"entidad": ev.event_id, "lugar": lugar, "tiempo": tiempo}
         hoy, suyo = proyeccion_evento(self.cx, ingesta), aporte(
             ids, clasificacion["propio"], [ev.event_id, *([lugar] if lugar else ids_de_tiempo(tiempo))])
-        todos = [e for e in self.b.buscar(M.EVENTO, "entidad_id", [base["entidad_id"]])
-                 if e.get("detalle_de") and e["estado"] != resolucion.ANULADA and valor(e) is not None]
-        aqui = [e for e in todos if (e["detalle_de"], e["ambito_id"]) == (base["id"], self.ambito_id)]
+        aqui = [e for e in self.b.buscar(M.EVENTO, "entidad_id", [base["entidad_id"]])
+                if (e.get("detalle_de"), e["ambito_id"]) == (base["id"], self.ambito_id) and e["estado"] != resolucion.ANULADA]
         ya = next((e for e in aqui if e["ingesta"] == volcar(ingesta)), None) or next(
             (e for e in aqui if set(ids) <= set(e["evidencias"]) and all(e.get(k) == hoy[k] for k in ("lugar_id", "tiempo"))), None)
         if ya is None:
@@ -1157,11 +1149,7 @@ class PlanificadorLote:
             ya = self._crear_evento(ident, ev, lugar, tiempo, ids, clasificacion, suyo, detalle_de=base["id"])
         elif ya["estado"] != "vigente" or not self._sostener_evento(ya, suyo, ids, clasificacion):
             return
-        ya = self.b.nodo(M.EVENTO, ya["id"])
-        for e in todos:
-            if e["estado"] == "vigente" and valor(e) != valor(ya) and (                                # type: ignore[arg-type]
-                    e["ambito_id"] in self.cadena or self.ambito_id in self.cx.cadena(e["ambito_id"])):
-                self.cx.avisar_contradiccion(campo, (e, valor(e)), (ya, valor(ya)))                    # type: ignore[arg-type]
+        avisar_de_las_otras(self.cx, self.b.nodo(M.EVENTO, ya["id"]))                                   # type: ignore[arg-type]
 
     def _contradicciones(self) -> None:
         for ct in self.lote.contradictions:
@@ -1233,7 +1221,7 @@ class PlanificadorLote:
                     r = self.b.nodo(M.DESCRIPCION, self.id_descripcion.get(e.id))
                     registros = [*(registros or []), *([r["id"]] if r is not None else [])]
                 elif publicado and e.tipo == T.evento:
-                    r = resolucion.evento(self.b, e.id, publicado)
+                    r = resolucion.evento(self.b, e.id)
                 nuevo = ref_de(r) if r is not None else nuevo
             else:
                 publicado, nuevo = None, e
