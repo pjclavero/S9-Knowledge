@@ -73,7 +73,7 @@ from .identidad import (
     reemplazar,
 )
 from .lectura import sostenida
-from .ocultacion import Herencia, Seguimiento, heredado, huellas
+from .ocultacion import Herencia, Seguimiento, heredado, huella_de, texto_de
 from .resolucion import id_elemento, referidos_de
 from .revelaciones import evaluar_propuesta, hay_concesiones
 
@@ -450,7 +450,9 @@ class PlanificadorLote:
                                    revision_documento=ch.document_revision, inicio=ch.char_start, fin=ch.char_end,
                                    nivel_contexto=contexto.value, document_id=ch.document_id, source_hash=ch.source_hash,
                                    secuencia=ch.sequence, session_id=ch.session_id, session_order=ch.session_order,
-                                   privacidad=ch.privacy.value, confirmado=False, **huellas(ch))
+                                   privacidad=ch.privacy.value, confirmado=False, texto_huella=huella_de(ch))
+            if (texto := texto_de(ch)) is not None:
+                self.b.crear(M.TEXTO, cid, document_id=ch.document_id, **texto)
             if h:
                 self.b.cambiar(M.FRAGMENTO, cid, **h.marcas())
             if h.con_aviso:

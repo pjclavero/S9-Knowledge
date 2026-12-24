@@ -257,10 +257,12 @@ def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
                 if e["chunk_id"] == i:
                     cx.restringir(M.EVIDENCIA, e["id"], [nivel])
         if etiqueta in (M.FRAGMENTO, M.EVIDENCIA):           # y el mismo texto en las demás versiones del documento
-            for otra, j in en_otras_versiones(cx.b, etiqueta, cx.b.nodo(etiqueta, i)):
+            for otra, j, seguro in en_otras_versiones(cx.b, etiqueta, cx.b.nodo(etiqueta, i)):
                 antes = cx.b.nodo(otra, j)
                 if cx.restringir(otra, j, [nivel])["nivel"] != antes["nivel"]:
                     cx.b.cambiar(otra, j, nivel_humano=True, hereda_de=[i])
+                    if not seguro:                           # puede que no lo diga: que alguien lo mire
+                        cx.avisar(otra, j, N(antes["nivel"]), [j])
         if etiqueta == M.DOCUMENTO:
             _adoptar_version(cx, i, nivel)
 

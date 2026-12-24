@@ -1,7 +1,7 @@
 """Lo que una persona ocultó sigue a su TEXTO de una versión del documento a las siguientes.
 
 Cada versión trae fragmentos y citas con otros ids, y quizá con otros límites. Lo ocultado se reconoce por sus palabras
-(sin contar espacios, mayúsculas ni puntuación), partidas en trozos de `TROZO` palabras que se buscan en el texto nuevo:
+(sin contar espacios, mayúsculas ni puntuación), en trozos de `TROZO` palabras que se buscan en el texto nuevo:
 
 - lo que contiene un trozo de lo ocultado hereda la ocultación (`hereda_de`);
 - si algo de lo ocultado ya no aparece (lo han retocado o borrado: no se distingue), todo lo que no estuviera idéntico y a
@@ -9,7 +9,7 @@ Cada versión trae fragmentos y citas con otros ids, y quizá con otros límites
 - lo que ya estaba idéntico y a la vista sigue a la vista.
 
 Solo una persona vuelve a abrir (`Contexto.clasificar_humano` pasa esas listas a `decidido_de` y `decidido_cautela`). Del
-fragmento publicado no se guarda el texto, solo las huellas de sus trozos. Sin el texto de TODA la versión, lo que no
+fragmento publicado no se guarda el texto, solo las huellas de sus trozos (`S9KTexto`). Sin el texto de TODA la versión, lo que no
 aparece en lo recibido cuenta como desaparecido: ante la duda, cerrado.
 """
 from __future__ import annotations
@@ -51,11 +51,15 @@ def _trozo(ps: Sequence[str]) -> str:
 
 
 def trozos(ps: Sequence[str]) -> list[str]:
-    """Trozos seguidos que cubren todas las palabras (el último se solapa con el anterior)."""
-    if len(ps) <= TROZO:
-        return [_trozo(ps)] if ps else []
-    inicios = [*range(0, len(ps) - TROZO, TROZO), len(ps) - TROZO]
-    return [_trozo(ps[i:i + TROZO]) for i in inicios]
+    """Todos los tramos de `TROZO` palabras seguidas, uno por palabra en que empiezan (si no llega, el texto entero)."""
+    n = min(len(ps), TROZO)
+    return [_trozo(ps[i:i + n]) for i in range(len(ps) - n + 1)] if n else []
+
+
+def _bordes(ps: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Las primeras y las últimas 1, 2… palabras: con ellas se ve si dos textos se solapan por menos de un trozo."""
+    tamanos = range(1, min(len(ps), TROZO - 1) + 1)
+    return [_trozo(ps[:n]) for n in tamanos], [_trozo(ps[-n:]) for n in tamanos]
 
 
 def _contiene(ps: Sequence[str], buscados: set[str]) -> bool:
@@ -68,11 +72,19 @@ def _partes(ch: SourceChunk) -> list[tuple[str | None, str]]:
     return [(None, ch.text), *((i, t) for i, t in regiones if t)]
 
 
-def huellas(ch: SourceChunk) -> dict[str, object]:
-    """Propiedades con que un fragmento publicado se podrá comparar con el texto de otra versión."""
+def huella_de(ch: SourceChunk) -> str | None:
+    """La del texto entero: sirve para saber si dos fragmentos dicen lo mismo."""
+    todas = [p for _, t in _partes(ch) for p in palabras(t)]
+    return M.huella(*todas) if todas else None
+
+
+def texto_de(ch: SourceChunk) -> dict[str, list[str]] | None:
+    """Contenido del registro `S9KTexto` de un fragmento: con qué comparar su texto, sin guardarlo. Va aparte porque ocupa
+    y solo hace falta cuando hay algo oculto."""
     partes = [palabras(t) for _, t in _partes(ch)]
     todas = [p for ps in partes for p in ps]
-    return {"texto_huella": M.huella(*todas), "texto_trozos": sorted({t for ps in partes for t in trozos(ps)})} if todas else {}
+    principio, fin = _bordes(todas)
+    return {"trozos": sorted({t for ps in partes for t in trozos(ps)}), "principio": principio, "fin": fin} if todas else None
 
 
 # ----------------------------------------------------------------- lo ocultado
@@ -117,19 +129,65 @@ def restringe(nivel: N, declarado: N) -> bool:
     return nivel != declarado and comparar_restriccion(nivel, referencia) not in ("menor", "igual")
 
 
-def en_otras_versiones(b: Borrador, etiqueta: str, r: Registro) -> list[tuple[str, str]]:
-    """Fragmentos y citas de otras versiones del documento con el texto de este fragmento o de esta cita: ocultarlo solo en
-    una lo dejaría a la vista en las demás."""
-    revision = {f["id"]: f.get("revision_documento") for f in b.buscar(M.FRAGMENTO, "document_id", [r["document_id"]])}
-    citas = b.buscar(M.EVIDENCIA, "document_id", [r["document_id"]])
+def _se_solapan(a: Sequence[str], b: Sequence[str]) -> bool:
+    """Dos textos conocidos: uno dentro de otro, tres palabras seguidas en común o el final de uno al principio del otro."""
+    def ternas(ps: Sequence[str]) -> set[tuple[str, ...]]:
+        return {tuple(ps[i:i + 3]) for i in range(len(ps) - 2)}
+
+    def dentro(x: Sequence[str], y: Sequence[str]) -> bool:
+        return any(tuple(y[i:i + len(x)]) == tuple(x) for i in range(len(y) - len(x) + 1))
+    return bool(ternas(a) & ternas(b)) or dentro(a, b) or dentro(b, a) or any(
+        tuple(x[-n:]) == tuple(y[:n]) for x, y in ((a, b), (b, a)) for n in range(1, min(len(x), len(y), 3)))
+
+
+def _dice(ps: Sequence[str], oculto: Registro | None, suyo: Registro | None) -> bool | None:
+    """¿Dice esa cita algo del fragmento oculto, del que solo hay huellas? `suyo`: las del fragmento de la cita. `None`:
+    no se puede descartar."""
+    if oculto is None or suyo is None:                       # publicado sin ellas
+        return None
+    ocultos, suyos = set(oculto["trozos"]), set(suyo["trozos"])
+    principio, fin = _bordes(ps)
+    if _contiene(ps, ocultos) or set(principio) & set(oculto["fin"]) or set(fin) & set(oculto["principio"]):
+        return True
+    corto = max(int(t.split(":")[0]) for t in ocultos)       # menos de `TROZO` si el fragmento oculto no llega
+    if corto < TROZO:
+        return False if len(ps) >= corto else None
+    en_comun = ocultos & suyos
+    if not en_comun and not any(t.startswith(f"{n}:") for t in suyos for n in range(1, TROZO)) and not (
+            set(suyo["principio"]) & set(oculto["fin"]) or set(suyo["fin"]) & set(oculto["principio"])):
+        return False                                         # su fragmento no lo contiene ni se solapa con él
+    # Entero en su fragmento, una cita larga que no comparte ningún trozo ni borde está fuera de él.
+    return False if en_comun == ocultos and len(ps) >= TROZO else None
+
+
+def en_otras_versiones(b: Borrador, etiqueta: str, r: Registro) -> list[tuple[str, str, bool]]:
+    """(etiqueta, id, si es seguro) de los fragmentos y citas de otras versiones del documento que dicen lo de este fragmento
+    o esta cita, o de los que no se puede descartar: ocultarlo solo en una lo dejaría a la vista en las demás. Lo que en
+    ESTA versión sigue a la vista con las mismas palabras no es lo que se ha ocultado."""
+    fragmentos = {f["id"]: f for f in b.buscar(M.FRAGMENTO, "document_id", [r["document_id"]])}
     suyo = r["id"] if etiqueta == M.FRAGMENTO else r["chunk_id"]
-    textos = {tuple(palabras(e["cita"])) for e in ([r] if etiqueta == M.EVIDENCIA else [e for e in citas if e["chunk_id"] == suyo])}
-    buscados = {*(r.get("texto_trozos") or []), *(t for ps in textos for t in trozos(ps))}
-    iguales = {f["id"] for f in b.buscar(M.FRAGMENTO, "document_id", [r["document_id"]]) if etiqueta == M.FRAGMENTO and
-               r.get("texto_huella") and f.get("texto_huella") == r["texto_huella"] and f["id"] != suyo}
-    return [*((M.FRAGMENTO, i) for i in sorted(iguales)), *(
-        (M.EVIDENCIA, e["id"]) for e in citas if revision.get(e["chunk_id"]) != revision.get(suyo) and (
-            e["chunk_id"] in iguales or tuple(ps := palabras(e["cita"])) in textos or _contiene(ps, buscados)))]
+    aqui = fragmentos[suyo].get("revision_documento")
+
+    def ajena(e: Registro) -> bool:
+        return fragmentos[e["chunk_id"]].get("revision_documento") != aqui
+    citas = {e["id"]: (e, palabras(e["cita"])) for e in b.buscar(M.EVIDENCIA, "document_id", [r["document_id"]])}
+    ocultas = {r["id"]} if etiqueta == M.EVIDENCIA else {i for i, (e, _) in citas.items() if e["chunk_id"] == suyo}
+    textos = {tuple(citas[i][1]) for i in ocultas}
+    a_la_vista = {tuple(ps) for i, (e, ps) in citas.items() if i not in ocultas and not ajena(e) and
+                  restringe(N(r["nivel"]), N(e["nivel"]))} - textos
+    iguales = {i for i, f in fragmentos.items() if etiqueta == M.FRAGMENTO and i != suyo and
+               f.get("texto_huella") and f["texto_huella"] == r.get("texto_huella")}
+    res = [(M.FRAGMENTO, i, True) for i in sorted(iguales)]
+    for i, (e, ps) in citas.items():
+        if not ajena(e):
+            continue
+        if e["chunk_id"] in iguales or any(_se_solapan(ps, t) for t in textos if tuple(ps) not in a_la_vista):
+            res.append((M.EVIDENCIA, i, True))
+        elif etiqueta == M.FRAGMENTO and tuple(ps) not in a_la_vista:
+            dice = _dice(ps, b.nodo(M.TEXTO, suyo), b.nodo(M.TEXTO, e["chunk_id"]))
+            if dice is not False:
+                res.append((M.EVIDENCIA, i, bool(dice)))
+    return res
 
 
 class Seguimiento:
@@ -169,7 +227,7 @@ class Seguimiento:
             return _Oculto(ident, etiqueta, N(r["nivel"]), revision, tuple(trozos(ps)), tuple(ps))
         res = []
         for f in filter(humano, self.fragmentos):
-            suyos = f.get("texto_trozos") or [t for e in self.citas if e["chunk_id"] == f["id"]
+            suyos = (b.nodo(M.TEXTO, f["id"]) or {}).get("trozos") or [t for e in self.citas if e["chunk_id"] == f["id"]
                                               for t in trozos(palabras(e["cita"]))]
             res.append(_Oculto(f["id"], M.FRAGMENTO, N(f["nivel"]), self._revision(f), tuple(suyos)))
         res += [de_texto(e["id"], M.EVIDENCIA, e, self._revision(e), e["cita"]) for e in filter(humano, self.citas)]
@@ -271,7 +329,7 @@ class Seguimiento:
     def fragmento(self, ch: SourceChunk, declarado: N) -> Herencia:
         if not self.fragmentos:
             return Herencia()
-        huella = huellas(ch).get("texto_huella")
+        huella = huella_de(ch)
         h, desde = self._anterior([f for f in self.fragmentos if huella and f.get("texto_huella") == huella], declarado)
         regiones = [(ch.chunk_id, r.region_id) for r in ch.visual_regions]
         self._heredar(h, desde, declarado, lambda o: self._toca(o, None, ch.char_start, ch.char_end) or any(

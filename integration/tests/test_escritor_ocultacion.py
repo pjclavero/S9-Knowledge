@@ -132,6 +132,20 @@ def test_ocultar_un_pasaje_lo_oculta_en_todas_las_versiones_publicadas(esc):  # 
     assert SECRETO in a_la_vista(esc)[1]
 
 
+def test_lo_que_no_se_puede_descartar_en_otra_version_se_oculta_y_se_avisa(esc):  # noqa: F811
+    """Del pasaje oculto no hay ninguna cita, solo las huellas de su fragmento, y en la otra versión tiene otros límites."""
+    v1 = version(1, [[CANTA, SECRETO, NUEVA, MAR]], citadas=[CANTA, NUEVA, MAR])
+    corta = v1.cita("llave de plata")
+    v1.afirma(ent("Dora"), "tiene", "llave de plata", corta)
+    publicar(esc, v1)
+    publicar(esc, v2 := version(2, [[CANTA], [SECRETO], [MAR]], citadas=[CANTA, MAR]))
+    assert "llave de plata" in a_la_vista(esc)[1]
+    corregir(esc, "cambiar_visibilidad", [v2.frases[1]["id"]], {"nivel": "secreto"})
+    assert a_la_vista(esc) == (hechos(CANTA, MAR), {CANTA, MAR, NUEVA})      # la que seguro que no lo dice, a la vista
+    aviso, = nodos(esc, M.AVISO, clase="nivel", estado="pendiente")
+    assert aviso["elemento_clave"].startswith("evidencia|") and aviso["evidencias"] == [corta]
+
+
 def test_un_nombre_oculto_no_se_ve_en_las_frases_nuevas_que_lo_dicen(esc):  # noqa: F811
     apodo, frase = "Sombra de Invierno", "Sombra de Invierno paga la cena de todos"
     presenta = f"Dora, llamada {apodo}, canta"
