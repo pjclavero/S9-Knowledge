@@ -98,6 +98,8 @@ LEVANTAR_PARADA = ("La ingesta se detuvo por una emergencia y ningún trabajo av
 CIERRE_DOCUMENTO = ("Al hacer más reservado un documento se cierran también sus fragmentos, sus citas y lo que solo se apoya en él. Lo que tiene "
                     "además otra fuente se queda con el nivel de esa. La lista enseña lo que ves tú: puede haber más.")
 REVELADO_SIGUE = "Lo ya revelado sigue concedido a quien se le reveló hasta que se revoque."
+NOTAS_AJENAS = "Las notas personales de otras personas no se ven aquí: puede haberlas. No se pierden; cada una sigue viendo las suyas."
+NOTA_SUELTA = "Lo que anotaste se conserva, aunque ya no está publicado aquello de lo que habla."
 SUSTITUYE_DECISIONES = "Cambia también lo que alguien había decidido antes sobre lo que se indica."
 REGRESO_IGUAL = "Ha vuelto con el mismo contenido. Si lo readmites, lo que se publicó de él vuelve a verse enseguida, y se procesa otra vez."
 REGRESO_DISTINTO = ("Ha vuelto con otro contenido. Si lo readmites, se procesa y solo se verá lo de la versión nueva: lo anterior sigue "

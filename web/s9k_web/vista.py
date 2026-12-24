@@ -1,6 +1,6 @@
-"""Desde qué vista se da una orden. Mirando como otro, o con un acceso excepcional, solo se lee: tampoco vale lo que quien mira puede por sí
-mismo. No depende de que quien llama se acuerde: cada método público de una clase que da órdenes DECLARA de cuáles es, y sin declararlo el módulo
-no se importa.
+"""Desde qué vista se da una orden. Mirando como otro, con un personaje o con un acceso excepcional, solo se lee: tampoco vale lo que
+quien mira puede por sí mismo. No depende de que quien llama se acuerde: cada método público de una clase que da órdenes DECLARA de cuáles
+es, y sin declararlo el módulo no se importa.
 
 - `de_una_boveda`: exige `en(seleccion)`, y que esa vista admita órdenes;
 - `de_lo_excepcional`: igual, pero también desde dentro de un acceso excepcional, y ahí solo sobre los propios (lo impone el método);
@@ -42,6 +42,8 @@ def _exige_vista(f: F, clase: str, *, desde_lo_excepcional: bool) -> F:
         if self._vista is None:
             raise SinSeleccion
         if self._vista.ver_como is not None:
+            raise SoloLectura
+        if self._vista.personaje_id is not None:
             raise SoloLectura
         if self._vista.excepcional is not False and not desde_lo_excepcional:
             raise SoloLectura

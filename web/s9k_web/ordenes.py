@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import sqlite3
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, NamedTuple, Sequence
 
 from pydantic import ValidationError
 
@@ -59,12 +60,12 @@ from .directorio import GESTION, AdministracionAccesos
 from .errores import (AbiertoEnOtroAmbito, AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer,
                       ClasificacionCambiada, DeshacerAntesOtra, DeshacerSinVer, DocumentoMasReservado, ErrorLectura, FaltaDecidir, NoSePuedeDeshacer,
                       FaltanPiezas, HayMasPorDecidir, NoDisponible, NoEncontrado, NoSePuedeCorregir, OrdenNoAplicable, OtraParada, PeticionInvalida,
-                      RegresoCambiado, SinConfirmar, SinPermiso, VistaCambiada)
+                      RegresoCambiado, SinConfirmar, SinPermiso, SoloVistaPrevia, VistaCambiada)
 from .instantanea import Instantanea, Registro
 from .proyeccion import Proyeccion, es_deshacible, vista_ambito
 from .servicio import ServicioLectura
 from .trabajos import CANCELABLES, REANUDABLES, Trabajos
-from .textos import (ASIGNAR_DIRECCION, CIERRE_DOCUMENTO, NOMBRE_EN_TITULOS, NOMBRE_LIMITES, NOMBRE_SE_LEE, NOMBRE_SIN_COMPROBAR, REVELADO_SIGUE,
+from .textos import (ASIGNAR_DIRECCION, CIERRE_DOCUMENTO, NOMBRE_EN_TITULOS, NOMBRE_LIMITES, NOMBRE_SE_LEE, NOMBRE_SIN_COMPROBAR, NOTAS_AJENAS, REVELADO_SIGUE,
                      SIGUEN_OCULTOS, SUSTITUYE_DECISIONES)
 from .vista import DesdeUnaVista, de_una_boveda, del_sistema, todas_declaradas
 from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, CambiosView, DesaparecidoView, DeshacerView, ElementoVisible, FragmentoView, IncidenciaView,
@@ -82,11 +83,13 @@ _DE_ENTIDAD = ((M.AFIRMACION, "referidos"), (M.EVENTO, "referidos"), (M.EQUIVALE
 #: Del uso de UNA bóveda, todo lo que se da: con una cuenta de llamadas se sabría cuántos trabajos ha habido.
 _CONSUMO = ("tokens_entrada", "tokens_salida", "coste_eur", "pared_s")
 
+_DIA = 86400
+
 #: Órdenes de `AdministracionProveedores` que se ofrecen. `construir`, `politica` y `configuracion` no: son del motor.
 CONSULTAS_PROVEEDORES = frozenset({"listar", "ver", "ajustes", "auditoria", "coste_maximo_prueba", "uso", "resumen_uso"})
 CAMBIOS_PROVEEDORES = frozenset({
     "alta", "editar", "baja", "permitir_externos", "activar", "guardar_credencial", "borrar_credencial", "aceptar_privado",
-    "retirar_privado", "autorizar_en_evaluacion", "retirar_de_evaluacion", "autorizar_boveda", "retirar_boveda", "seleccionar", "probar"})
+    "retirar_privado", "autorizar_en_evaluacion", "retirar_de_evaluacion", "seleccionar", "probar"})
 #: Las de `AdministracionOrigenes` (Nextcloud, solo lectura). `probar` y `listar_bovedas` se conectan.
 CONSULTAS_ORIGENES = frozenset({"listar", "ver", "auditoria", "listar_bovedas"})
 CAMBIOS_ORIGENES = frozenset({"alta", "guardar_credencial", "borrar_credencial", "baja", "probar"})
@@ -123,6 +126,22 @@ def _ids_en(v: Any) -> Iterator[str]:
             yield from _ids_en(x)
     elif isinstance(v, str) and prefijo_de(v) is not None:
         yield v
+
+
+def _dia(x: Any) -> float | None:
+    """Un día, o su medianoche UTC, en ISO 8601. Con otra hora o zona, no."""
+    if x is None:
+        return None
+    if not isinstance(x, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(T00:00(:00)?(Z|[+]00:00))?", x):
+        raise PeticionInvalida
+    try:
+        return datetime.fromisoformat(x[:10]).replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        raise PeticionInvalida from None
+
+
+def _iso(t: float | None) -> str | None:
+    return None if t is None else datetime.fromtimestamp(t, timezone.utc).isoformat(timespec="seconds")
 
 
 def _periodo(*instantes: Any) -> None:
@@ -167,6 +186,18 @@ class _Contexto:
 
 #: Los objetivos de una corrección, sus datos y lo que deja de mostrarse además de lo que cambia.
 _Preparada = tuple[list[str], dict[str, Any], list[ElementoVisible]]
+
+
+#: Hasta que el escritor trate la fusión sobre citas que no ven todos.
+_SOLO_VISTA_PREVIA = frozenset({CorrectionOp.fusionar})
+
+
+class _PorCorregir(NamedTuple):
+    objetivos: list[str]
+    payload: dict[str, Any]
+    vista: CambiosView
+    revision: int
+    une_nota: bool
 
 
 def _consumo(r: Mapping[str, Any]) -> dict[str, Any]:
@@ -681,6 +712,10 @@ class ServicioOrdenes(DesdeUnaVista):
             if a.revision != cx.b.revision:                  # se ha publicado algo entretanto
                 cx = self._autorizar(cx.persona_id, cx.vault_id, cx.ambito_id, _DE_CORREGIR)
                 continue
+            if permiso == Permiso.dirigir:
+                a, une = cx.p.sin_notas_ajenas(a)
+                if une:
+                    raise NoSePuedeDeshacer
             if not cx.p.ve_afectados(a, permiso):
                 raise NoSePuedeDeshacer                      # antes de esto no se dice nada, tampoco qué lo impide
             if a.codigo is not None:
@@ -743,17 +778,37 @@ class ServicioOrdenes(DesdeUnaVista):
         todo lo afectado: si no, `NoSePuedeCorregir`, sin decir qué falta."""
         motivo = motivo_valido(motivo)
         if huella is None:
-            return self._al_corregir(self._autorizar(persona_id, vault_id, ambito_id, Permiso.dirigir), op, preparar)[2]
+            return self._al_corregir(self._autorizar(persona_id, vault_id, ambito_id, Permiso.dirigir), op, preparar).vista
         with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, accion, objeto, motivo=motivo) as cx:
-            objetivos, payload, v = self._al_corregir(cx, op, preparar)
-            if v.huella != huella:
+            x = self._al_corregir(cx, op, preparar)
+            if x.vista.huella != huella:
                 raise VistaCambiada
-            try:
-                with _sin_detalles():
-                    self._corregir(cx, op, objetivos, payload, motivo)
-            except OrdenNoAplicable as e:
-                raise self._no_se_puede(getattr(e, "codigos", [])) from None
-            return v
+            for _ in range(REENVIOS + 1):
+                if x.une_nota:
+                    raise self._no_se_puede([])
+                payload = {**x.payload, "vista": {"revision": x.revision}}
+                if op in _SOLO_VISTA_PREVIA or not self._admite_vista(cx, op, x.objetivos, payload):
+                    raise SoloVistaPrevia
+                try:
+                    with _sin_detalles():
+                        self._corregir(cx, op, x.objetivos, payload, motivo)
+                    return x.vista
+                except VistaCambiada:                        # si quien ordena vería lo mismo, se reenvía sin decírselo
+                    x = self._al_corregir(self._autorizar(persona_id, vault_id, ambito_id, Permiso.dirigir), op, preparar)
+                    if x.vista.huella != huella:
+                        raise
+                except OrdenNoAplicable as e:
+                    raise self._no_se_puede(getattr(e, "codigos", [])) from None
+            raise NoDisponible
+
+    def _admite_vista(self, cx: _Contexto, op: CorrectionOp, objetivos: list[str], payload: dict[str, Any]) -> bool:
+        """¿Comprueba ya el escritor, en esta operación, que nada ha cambiado desde la revisión que se enseñó? Se le pregunta sin escribir nada:
+        cuando lo admita, confirmar funciona sin tocar esto."""
+        try:
+            a = self._escritor.alcance_de(self._correccion(cx, op, objetivos, payload, "consulta"))
+        except (NoAplicable, ErrorIntegracion, ValueError):
+            return False
+        return a.codigo in (None, VISTA_CAMBIADA)
 
     @staticmethod
     def _no_se_puede(codigos: list[str]) -> NoSePuedeCorregir:
@@ -762,7 +817,7 @@ class ServicioOrdenes(DesdeUnaVista):
         return e
 
     def _al_corregir(self, cx: _Contexto, op: CorrectionOp, preparar: Callable[[_Contexto], _Preparada]) \
-            -> tuple[list[str], dict[str, Any], CambiosView]:
+            -> _PorCorregir:
         for _ in range(REENVIOS):
             objetivos, payload, arrastra = preparar(cx)
             try:
@@ -773,6 +828,7 @@ class ServicioOrdenes(DesdeUnaVista):
                 ahora = self._autorizar(cx.persona_id, cx.vault_id, cx.ambito_id, Permiso.dirigir)
                 cx.b, cx.p = ahora.b, ahora.p
                 continue
+            a, une = cx.p.sin_notas_ajenas(a)
             if not cx.p.ve_afectados(a, Permiso.dirigir) or a.codigo is not None:
                 raise self._no_se_puede([a.codigo] if a.codigo is not None else [])
             v = cx.p.al_deshacer(a, self._sustituidas(cx, a.decisiones_sustituidas))
@@ -780,8 +836,8 @@ class ServicioOrdenes(DesdeUnaVista):
                 "huella": M.huella("corregir", op.value, *objetivos, json.dumps(payload, sort_keys=True, ensure_ascii=False), v.huella,
                                  *(x.model_dump_json() for x in arrastra)),
                 "arrastra": arrastra,
-                "aviso_es": SUSTITUYE_DECISIONES if v.sustituidas else None}
-            return objetivos, payload, CambiosView(**datos)
+                "aviso_es": " ".join([*([SUSTITUYE_DECISIONES] if v.sustituidas else []), NOTAS_AJENAS])}
+            return _PorCorregir(objetivos, payload, CambiosView(**datos), a.revision, une)
         raise NoDisponible
 
     @de_una_boveda
@@ -837,7 +893,7 @@ class ServicioOrdenes(DesdeUnaVista):
             if cx.p.texto(ElementoRef(tipo=tipo, id=ident)) is None or (tipo == T.afirmacion and cx.p.canonica(ident) != ident):
                 raise NoEncontrado
             suyos = [(e, r) for e, campo in (_DE_ENTIDAD if tipo == T.entidad else ()) for r in cx.b.buscar(e, campo, [ident])
-                     if r["estado"] in ("vigente", "reemplazada")]
+                     if r["estado"] in ("vigente", "reemplazada") and not cx.p.nota_ajena(e, r)]
             if not all(cx.p.ve_registro(e, r["id"]) for e, r in suyos):
                 raise self._no_se_puede([])                  # también dejaría de verse algo que quien ordena no ve
             return [ident], {}, cx.p.visibles(ref_de(r) for _, r in suyos)
@@ -1027,15 +1083,28 @@ class ServicioOrdenes(DesdeUnaVista):
     @del_sistema
     def metricas(self, persona_id: str, vault_id: str | None = None, *, desde: float | None = None, hasta: float | None = None) -> dict[str, Any]:
         """Solo para quien administra el sistema. De todas: los agregados de la cola y del uso de proveedores (`ControlWorker.metricas`). De
-        una: solo su consumo, porque cuántos trabajos o documentos tiene contaría los que no ve."""
+        una: solo su consumo y por días completos, porque cuántos trabajos o documentos tiene contaría los que no ve. `hasta`: hasta dónde llega."""
         self._cuentas.exigir_sistema(persona_id)
         _periodo(desde, hasta)
+        if vault_id is not None:
+            desde, hasta = self._dias_completos(desde, hasta)
         m = self._con_trabajos().control.metricas(vault_id, desde=desde, hasta=hasta)
         if vault_id is None:
             return m
         por = (m["uso"] or {}).get("por_proveedor", {})
-        return {"vault_id": vault_id, "consumo": {k: sum(x[k] or 0 for x in por.values()) for k in _CONSUMO},
+        return {"vault_id": vault_id, "hasta": hasta, "consumo": {k: sum(x[k] or 0 for x in por.values()) for k in _CONSUMO},
                 "por_proveedor": {i: _consumo(x) for i, x in por.items()}}
+
+    def _dias_completos(self, desde: float | None, hasta: float | None) -> tuple[float | None, float]:
+        """Con ventanas cortas, o preguntando cada poco por el día en curso, el consumo de una bóveda diría cuántas llamadas hubo y cuándo. Solo
+        días UTC enteros y ya terminados; sin `hasta`, hasta el último."""
+        hoy = int(self._reloj().timestamp()) // _DIA * _DIA
+        if any(x is not None and (x < 0 or x % _DIA) for x in (desde, hasta)) or (hasta is not None and hasta > hoy):
+            raise PeticionInvalida
+        hasta = hoy if hasta is None else hasta
+        if desde is not None and desde >= hasta:
+            raise PeticionInvalida
+        return desde, hasta
 
     # Lo que es de la cola de una bóveda entera: administrar o dirigir su raíz, o administrar el sistema. No abre contenido, así
     # que no devuelve ni una cuenta: puede haber documentos que quien lo ordena no ve.
@@ -1219,12 +1288,20 @@ class ServicioOrdenes(DesdeUnaVista):
     @del_sistema
     def proveedores(self, persona_id: str, orden: str, *args: Any, motivo: str | None = None, **kw: Any) -> Any:
         """Solo para quien administra el sistema: no son de ninguna bóveda. `AdministracionProveedores` impone sus propias reglas;
-        aquí se autoriza y se anota. Un cambio exige `motivo`. Qué bóveda puede salir a un externo consta también en ella."""
+        aquí se autoriza y se anota. Un cambio exige `motivo`. Qué bóveda puede salir a un externo: `autorizar_externo`."""
         if orden in ("uso", "resumen_uso"):
             return self._uso(persona_id, orden, args, kw)
-        vault_id = kw.get("vault_id", args[1] if len(args) > 1 else None) if orden in ("autorizar_boveda", "retirar_boveda") else None
-        return self._delegar(persona_id, self._proveedores, "proveedores", CONSULTAS_PROVEEDORES, CAMBIOS_PROVEEDORES, orden, args, kw, motivo,
-                             **({"vault_id": vault_id, "ambito_id": ambito_raiz(vault_id)} if isinstance(vault_id, str) else {}))
+        return self._delegar(persona_id, self._proveedores, "proveedores", CONSULTAS_PROVEEDORES, CAMBIOS_PROVEEDORES, orden, args, kw, motivo)
+
+    @de_una_boveda
+    def autorizar_externo(self, persona_id: str, vault_id: str, proveedor_id: str, autorizado: bool, motivo: str) -> None:
+        """Que un proveedor externo pueda recibir material de esa bóveda, o deje de poder. Lo decide quien administra el sistema y consta en el
+        registro de la bóveda."""
+        if type(autorizado) is not bool or not isinstance(vault_id, str) or not isinstance(proveedor_id, str):
+            raise PeticionInvalida
+        orden = "autorizar_boveda" if autorizado else "retirar_boveda"
+        self._delegar(persona_id, self._proveedores, "proveedores", frozenset(), frozenset({orden}), orden, (proveedor_id, vault_id), {}, motivo,
+                      vault_id=vault_id, ambito_id=ambito_raiz(vault_id))
 
     def _uso(self, persona_id: str, orden: str, args: tuple[Any, ...], kw: dict[str, Any]) -> Any:
         """El historial dice cuántas llamadas hubo. De una bóveda, eso es cuántos trabajos: solo se da lo que consumió. Las llamadas, una a
@@ -1234,10 +1311,13 @@ class ServicioOrdenes(DesdeUnaVista):
             raise OrdenNoAplicable
         if args or (orden == "uso" and kw.get("vault_id") is not None):
             raise PeticionInvalida
+        de_una = orden == "resumen_uso" and (kw.get("vault_id") is not None or kw.get("por") == "vault_id")
+        if de_una:                                           # mismos días que `metricas`
+            desde, hasta = self._dias_completos(_dia(kw.get("desde")), _dia(kw.get("hasta")))
+            kw = {**kw, "desde": _iso(desde), "hasta": _iso(hasta)}
         r = getattr(self._proveedores, orden)(**kw)
         if orden == "uso":
             return [{k: v for k, v in x.items() if k not in ("vault_id", "job_id")} for x in r]
-        de_una = kw.get("vault_id") is not None or kw.get("por") == "vault_id"
         return {i: _consumo(x) for i, x in r.items()} if de_una else r
 
     @del_sistema
