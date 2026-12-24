@@ -1639,13 +1639,13 @@ class _Ejecucion:
                 if otras is None:
                     busqueda_ok = False
                     break
-                for c, niveles in otras:
+                for c, niveles, aud_c in otras:
                     candidatos[g.clave].append(c)
-                    aud_pub.setdefault(c.entity_id, audiencia(c.nivel_visibilidad, ""))
+                    aud_pub.setdefault(c.entity_id, aud_c)
                     amb_pub.setdefault(c.entity_id, c.ambito_id)
                     for n in sorted(niveles):
                         z = f"{LNK}{g.clave}|{c.entity_id}|{n}"
-                        aud_lnk[z] = audiencia(n, "")
+                        aud_lnk[z] = audiencia(*n.split("|", 1)) if "|" in n else audiencia(n, "")
                         self.enlace_pub.setdefault((g.clave, c.entity_id), set()).add(z)
 
         # Pares a verificar: publicados con evidencia, y del lote con nombre o alias común.
@@ -2095,6 +2095,11 @@ class _Ejecucion:
         return res
 
     def decide_uno_solo(self, aud: dict, amb_pub: dict) -> bool:
+        """Con dos o más publicadas no: quien no ve las piezas las ve separadas, y si el lector único confirmara
+        varias, `combinar_vistas` deja la pieza aparte con equivalencias, no ambigua (CI de b8249f18:
+        `publicada_confirmada_que_otra_ve_separada`)."""
+        if sum(x.startswith(PUB) for x in aud) > 1:
+            return False
         todos = frozenset(aud)
         lect = [V for V in self.vistas_de(aud, amb_pub) if V & set(self.aud_pieza)]
         return bool(lect) and all(V == todos for V in lect)
@@ -2213,15 +2218,23 @@ class _Ejecucion:
     #: Niveles con que consulta a B algún lector real (`lectores.py`): los máximos de lo que ven. El jugador (partida,
     #: con o sin referencia) y quien dirige (director con secreto o futuro) quedan cubiertos por estos tres más los
     #: intermedios, que solo se consultan para situar lo que aparece (de más a menos restrictivo).
-    NIVELES_MAXIMOS = (NivelVisibilidad.referencia, NivelVisibilidad.secreto, NivelVisibilidad.futuro)
+    #: `personaje` es la consulta legítima de quien dirige (DO-17: ve lo de todos los grupos y personajes de su
+    #: ámbito); `en_alcance` le da personaje, grupo y lo menos restringido (CI de b8249f18, semilla 5).
+    NIVELES_MAXIMOS = (NivelVisibilidad.referencia, NivelVisibilidad.secreto, NivelVisibilidad.futuro,
+                       NivelVisibilidad.personaje)
     NIVELES_INTERMEDIOS = (NivelVisibilidad.director, NivelVisibilidad.partida)
 
     def candidatas_de_otros_lectores(self, g: Grupo, perfil: EntityProfile, nivel_q, vistos: set, tipo
-                                     ) -> list[tuple[EntityCandidate, frozenset]] | None:
+                                     ) -> list[tuple[EntityCandidate, frozenset, Audiencia]] | None:
         """Candidatas de la pieza que solo devuelve la consulta de otro lector (un alcance que la de la pieza no
         cubre), con los niveles mínimos en que aparecen. Cota por pieza: una consulta por cada nivel máximo que su
-        alcance no cubre (como mucho tres) y, solo si aparece algo nuevo, una por nivel intermedio. Lo que ya devolvió
-        la consulta propia no se repite. None si la búsqueda falla (con su incidencia)."""
+        alcance no cubre (como mucho cuatro) y, solo si aparece algo nuevo, una por nivel intermedio. Lo que ya devolvió
+        la consulta propia no se repite. None si la búsqueda falla (con su incidencia).
+
+        Lo que solo aparece con `personaje` se enlaza POR DOCUMENTO: los documentos de sus evidencias que no ve
+        `partida` (una consulta `get` con ese alcance); cada uno es un enlace `personaje` de ese documento, que ven
+        quien dirige y el lector de ese documento. Sin documento atribuible, un enlace `director` (solo quien dirige).
+        Devuelve (candidata, niveles de sus enlaces, audiencia de la publicada)."""
         lk, amb = self.ctx.lookup, self.ctx.ambito
         cache: dict = {}
 
@@ -2280,10 +2293,30 @@ class _Ejecucion:
             c = cache[min(ns, key=str)][eid]
             if self.semantica_incompatible(g, tipo, c, contar=False):
                 continue
-            out.append((c, frozenset(ns)))
+            marcas = {str(n) for n in ns if n != NivelVisibilidad.personaje}
+            docs: list[str] = []
+            if NivelVisibilidad.personaje in ns:
+                pers = cache[NivelVisibilidad.personaje][eid]
+                try:
+                    vistas_p = {e.evidence_id for x in lk.get(self.vault, [eid], alcance=AlcanceConsulta.de_ambito(
+                        amb, NivelVisibilidad.partida)) for e in x.evidences}
+                except Exception as e:
+                    self.incidencia("busqueda_no_disponible", Severidad.error, detalle=type(e).__name__,
+                                    retryable=True)
+                    return None
+                docs = sorted({e.document_id for e in pers.evidences if e.evidence_id not in vistas_p})
+                marcas |= {f"personaje|{d}" for d in docs} or {"director"}
+            n_pub = str(getattr(c.nivel_visibilidad, "value", c.nivel_visibilidad) or "")
+            if n_pub in ("personaje", "grupo", "usuario"):
+                # Una publicada de documento restringido la ve el lector de ese documento; de varios o de ninguno
+                # atribuible, solo quien dirige (un átomo no puede ser de dos documentos).
+                aud_c = audiencia(n_pub, docs[0]) if len(docs) == 1 else audiencia(NivelVisibilidad.director, "")
+            else:
+                aud_c = audiencia(c.nivel_visibilidad, "")
+            out.append((c, frozenset(marcas), aud_c))
         # Sin rastro en el lote: ni descartes ni avisos de lo que solo ve otro lector.
-        keep = {c.entity_id for c in self.acotar_semanticas([c for c, _ in out], contar=False)}
-        return [(c, ns) for c, ns in out if c.entity_id in keep]
+        keep = {c.entity_id for c in self.acotar_semanticas([c for c, _, _ in out], contar=False)}
+        return [x for x in out if x[0].entity_id in keep]
 
     def candidata_en_alcance(self, c: EntityCandidate, nivel: NivelVisibilidad | None = None, avisar: bool = True
                              ) -> bool:

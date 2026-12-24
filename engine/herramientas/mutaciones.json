@@ -353,5 +353,15 @@
   "engine/s9k_engine/engine.py",
   "                    return not any(x in M and y in M for M in mad[V]) and not deducido(x, y)",
   "                    return not any(x in M and y in M for M in mad[V])"
+ ],
+ "LNK4_enlace_de_diario_sin_documento": [
+  "engine/s9k_engine/engine.py",
+  "                marcas |= {f\"personaje|{d}\" for d in docs} or {\"director\"}",
+  "                marcas |= {\"director\"}"
+ ],
+ "UNO2_lector_unico_con_varias_publicadas": [
+  "engine/s9k_engine/engine.py",
+  "        if sum(x.startswith(PUB) for x in aud) > 1:\n            return False",
+  "        if False:\n            return False"
  ]
 }

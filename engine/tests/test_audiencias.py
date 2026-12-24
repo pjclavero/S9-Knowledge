@@ -94,12 +94,24 @@ class Busqueda:
         return []
 
     def get(self, vault_id, entity_ids, *, alcance=None):
-        return [c for c in self.candidatas if c.entity_id in entity_ids]
+        """Como B: lo fuera del alcance no se devuelve, y de lo demás solo las citas y alias que el alcance ve."""
+        return [x for x in (self._filtrar(c, alcance) for c in self.candidatas if c.entity_id in entity_ids) if x]
 
     def find_contextual(self, vault_id, profile, limit=10, *, alcance=None):
         nivel = None if alcance is None else alcance.nivel_lote
         self.consultas.append((profile.name, tuple(profile.context), tuple(profile.aliases),
                                None if nivel is None else str(nivel)))
+        buscadas = {_sin_articulo(n) for n in [profile.name, *profile.aliases]}
+        out = []
+        for c in self.candidatas:
+            c = self._filtrar(c, alcance)
+            if c is not None and ({_sin_articulo(c.preferred_label)} | {_sin_articulo(a.text) for a in c.aliases}) \
+                    & buscadas:
+                out.append(c)
+        return out[:limit]
+
+    def _filtrar(self, c, alcance):
+        nivel = None if alcance is None else alcance.nivel_lote
 
         def cabe(c):
             """Exactamente `busqueda.en_alcance` de B (equipo-b/integracion, `s9k_integracion/busqueda.py`)."""
@@ -118,20 +130,14 @@ class Busqueda:
             if nivel is None or str(nivel) == "pendiente_clasificacion":
                 return n == "general"
             return n != "pendiente_clasificacion" and comparar_restriccion(n, nivel) in ("menor", "igual")
-        buscadas = {_sin_articulo(n) for n in [profile.name, *profile.aliases]}
-        out = []
-        for c in self.candidatas:
-            if not cabe(c):
-                continue
-            # Como B (`_filtrar`): solo las citas y los alias cuya prueba ve el alcance.
-            evs = [e for e in c.evidences if ve_cita(e.evidence_id)]
-            alias = [a for a in c.aliases if a.evidence_ids and all(ve_cita(x) for x in a.evidence_ids)]
-            if not evs:
-                continue
-            c = c.model_copy(update={"evidences": evs, "aliases": alias})
-            if ({_sin_articulo(c.preferred_label)} | {_sin_articulo(a.text) for a in c.aliases}) & buscadas:
-                out.append(c)
-        return out[:limit]
+        if not cabe(c):
+            return None
+        # Como B (`_filtrar`): solo las citas y los alias cuya prueba ve el alcance.
+        evs = [e for e in c.evidences if ve_cita(e.evidence_id)]
+        alias = [a for a in c.aliases if a.evidence_ids and all(ve_cita(x) for x in a.evidence_ids)]
+        if not evs:
+            return None
+        return c.model_copy(update={"evidences": evs, "aliases": alias})
 
 
 def _sin_articulo(texto: str) -> str:
@@ -203,7 +209,9 @@ def lectores(chunks, niveles=()) -> list[frozenset]:
     from s9k_engine.lectores import vistas_de_lectores
     atomos = {c.chunk_id: (nivel_ch(c), c.document_id if nivel_ch(c) in _CON_DOC else "", P1.ambito_id)
               for c in chunks}
-    atomos.update({NIVEL + n: (n, "", P1.ambito_id) for n in niveles})
+    # Una restricción de personaje o grupo no dice de qué documento: la ve quien tenga una concesión sobre ella (ningún
+    # lector sintético) y quien dirige (DO-17); se modela como lo que ve quien dirige.
+    atomos.update({NIVEL + n: ("director" if n in _CON_DOC else n, "", P1.ambito_id) for n in niveles})
     return vistas_de_lectores(VAULT, P1, atomos)
 
 
@@ -400,6 +408,24 @@ def comparar(lotes, ref, visibles, menores, nivel_de, cuenta: Counter, fallos: l
         for op in lo.identity_operations:
             if op.op == IdentityOp.equivalencia and op.decision.auto_accepted and eq_visible(op, chunk_ev, visibles):
                 padre[raiz(op.entity_ids[0])] = raiz(op.entity_ids[1])
+    # Equivalencias restringidas a un documento de personaje o grupo cuya prueba este lector ve: el contrato no deja al
+    # motor decir de qué documento son (`RestriccionPropuesta` no tiene destinatario), así que solo las ve quien dirige
+    # o quien tenga una concesión. Para el lector de ese documento se cuentan aparte, con su motivo (límite declarado).
+    padre_doc: dict = {}
+
+    def raiz_doc(x):
+        padre_doc.setdefault(x, x)
+        while padre_doc[x] != x:
+            x = padre_doc[x]
+        return x
+    for lo in lotes:
+        for op in lo.identity_operations:
+            r_ = op.restriccion_propuesta
+            if op.op == IdentityOp.equivalencia and op.decision.auto_accepted and (
+                    eq_visible(op, chunk_ev, visibles) or (
+                        r_ is not None and r_.nivel.value in _CON_DOC
+                        and all(chunk_ev.get(x) in visibles for x in op.evidence_ids))):
+                padre_doc[raiz_doc(op.entity_ids[0])] = raiz_doc(op.entity_ids[1])
 
     def chunks_de(eid):
         return {m.chunk_id for m in menciones_o if m.entity_id == eid}
@@ -444,6 +470,8 @@ def comparar(lotes, ref, visibles, menores, nivel_de, cuenta: Counter, fallos: l
             cuenta["mas_separado"] += 1
         elif not sr and all(not _sust(ent_o.get(x)) or por_menor(x) for x in partes):
             cuenta["por_lector_menor"] += 1
+        elif len({raiz_doc(x) for x in partes}) == 1:
+            cuenta["restringida_a_documento_sin_concesion"] += 1
         else:
             fallos.append((etiqueta, "más separado sin equivalencia aceptada y visible", er, sorted(map(str, partes)),
                            diagnostico(lotes, partes, ks, r, vis, nivel_de, lote_de, chunk_ev, visibles, rehacer)))
@@ -521,7 +549,8 @@ def test_propiedad_no_pasa_separandolo_todo(capsys):
         total.update(resultado(s)[0])
     linea = (f"Propiedad por lectores: {total['igual']} iguales, {total['mas_separado']} más separadas con "
              f"equivalencia, {total['pendiente']} pendientes (fragmentos), {total['por_lector_menor']} publicadas por "
-             f"un lector que ve menos")
+             f"un lector que ve menos, {total['restringida_a_documento_sin_concesion']} con equivalencia restringida a "
+             f"un documento que solo ve quien dirige (límite del contrato: la restricción no tiene destinatario)")
     with capsys.disabled():
         print("\n" + linea)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -674,8 +703,8 @@ def test_lo_que_se_deduce_de_lo_heredado_no_se_pregunta():
 
 def test_consulta_de_otros_lectores_acotada():
     """Cota: cada pieza consulta una vez con su alcance y una con cada nivel máximo de lector que su alcance no
-    cubre (referencia, secreto, futuro); solo si aparece algo nuevo, los intermedios (director; partida solo si
-    aparece en director). Lo de la consulta propia no se repite."""
+    cubre (referencia, secreto, futuro y personaje, la de quien dirige); solo si aparece algo nuevo, los intermedios
+    (director; partida solo si aparece en director). Lo de la consulta propia no se repite."""
     chunks, docs, verdad, primer, _ = dirigido("primer_lote_mezclado_alias_secreto")
     lote1 = correr([chunks[i] for i in primer], docs, juez(verdad))[0]
     cands, niveles_ev = publicadas_de(lote1, {c.chunk_id: c for c in chunks})
@@ -685,15 +714,15 @@ def test_consulta_de_otros_lectores_acotada():
         por_nombre.setdefault(nombre, []).append(nivel)
     zorro = next(v for k, v in por_nombre.items() if "Zorro" in k)
     otros = [v for k, v in por_nombre.items() if "Zorro" not in k]
-    assert zorro == ["general", "referencia", "secreto", "futuro", "director"], por_nombre
-    assert otros and all(v == ["general", "referencia", "secreto", "futuro"] for v in otros), por_nombre
+    assert zorro == ["general", "referencia", "secreto", "futuro", "personaje", "director"], por_nombre
+    assert otros and all(v == ["general", "referencia", "secreto", "futuro", "personaje"] for v in otros), por_nombre
 
 
-@pytest.mark.xfail(strict=True, reason="defecto conocido (decisión B): sin documento en AlcanceConsulta, un diario de "
-                                       "personaje no encuentra lo publicado de su propio documento")
 def test_diario_de_personaje_un_fragmento_por_lote_encuentra_lo_suyo():
-    """El trabajador manda un fragmento por lote. El segundo fragmento de un diario de personaje debe vincularse a la
-    entidad que publicó el primero (mismo documento): hoy consulta con `partida` y no la encuentra."""
+    """El trabajador manda un fragmento por lote. El segundo fragmento de un diario de personaje se vincula a la
+    entidad que publicó el primero (mismo documento). Su propia consulta (`partida`) no la encuentra; la encuentra la
+    de quien dirige (`personaje`, DO-17), con un enlace de ese documento que solo ven quien dirige y su lector (CI de
+    b8249f18: sin campo nuevo en el contrato)."""
     diario = derive_id("doc", VAULT, "diario-de-prueba")
     textos = [ALDO, ALDO2]
     # Dos fragmentos del mismo documento, uno detrás de otro (sin esto, los dos «Aldo Ferro» estarían en la posición
@@ -710,6 +739,22 @@ def test_diario_de_personaje_un_fragmento_por_lote_encuentra_lo_suyo():
     m2 = next(m for m in lote2.mentions if "Aldo" in m.text)
     assert m2.entity_id == e1 or any(o.op == IdentityOp.vincular_mencion and e1 in o.entity_ids
                                      for o in lote2.identity_operations)
+
+
+def test_diario_ajeno_no_llega_a_otro_diario():
+    """El contrario: el primer fragmento es del diario de OTRO personaje. Quien escribe el segundo diario no lo ve:
+    su mención no lleva esa entidad ni como candidata, y no se vincula (la vería solo quien dirige, aparte)."""
+    textos = [ALDO, ALDO2]
+    chunks = [fuente(t[0], "personaje") for t in textos]           # cada uno su documento
+    docs = {c.chunk_id: documento_stanza(t[0], entidades=t[1], verbos=t[2]) for c, t in zip(chunks, textos)}
+    verdad = {t[0]: "T1" for t in textos}
+    lote1 = correr(chunks[:1], docs, juez(verdad))[0]
+    cands, niveles_ev = publicadas_de(lote1, {c.chunk_id: c for c in chunks})
+    lote2 = correr(chunks[1:], docs, juez(verdad), cands, niveles_ev=niveles_ev)[0]
+    e1 = next(m.entity_id for m in lote1.mentions if "Aldo" in m.text)
+    m2 = next(m for m in lote2.mentions if "Aldo" in m.text)
+    assert m2.entity_id != e1 and e1 not in m2.candidate_entity_ids, m2
+    assert not any(o.op == IdentityOp.vincular_mencion and e1 in o.entity_ids for o in lote2.identity_operations)
 
 
 # ---------------------------------------------------------------- un caso por hallazgo
