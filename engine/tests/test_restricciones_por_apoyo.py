@@ -81,7 +81,9 @@ def test_cada_apoyo_conserva_su_fuente_en_los_dos_ordenes():
     tipos = {x[0] for x in a}
     assert {"entidad", "alias", "afirmacion", "evento"} <= tipos, tipos
     # Ningún apoyo se pierde: cada elemento conserva los apoyos de las dos fuentes, o queda uno por fuente.
-    for clase in ("afirmacion", "evento", "alias"):
+    for clase in ("entidad", "afirmacion", "evento", "alias"):
         niveles = [x[-2] for x in a if x[0] == clase]
         assert sorted(n for t in niveles for n in t).count("general") == \
                sorted(n for t in niveles for n in t).count("secreto") >= 1, (clase, niveles)
+    # La entidad nombrada en las dos fuentes lleva los apoyos de las dos (no solo el de la primera que llega).
+    assert all(x[2] == ("general", "secreto") for x in a if x[0] == "entidad"), [x for x in a if x[0] == "entidad"]

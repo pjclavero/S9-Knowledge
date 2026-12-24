@@ -1974,6 +1974,19 @@ class _Ejecucion:
             ch = self.por_id[ancla.chunk_id]
             a, b = self.frase_de(ancla)
             ev = self.evidencia(ch, a, b)
+            # Punto 3 (24-12-2026): la entidad conserva un apoyo por cada fuente que la nombra (fragmento y región
+            # visual), no solo el de su ancla: el escritor calcula la visibilidad a partir de cada apoyo y el orden
+            # de ingesta no puede cambiarla. La verificación sigue pidiéndose con la cita del ancla (`ev_ver`).
+            evs, fuentes = [ev], {(ch.chunk_id, ubicacion_visual(ch, a, b)[0])}
+            for m in sorted((m for x in miembros for m in x.nominales),
+                            key=lambda m: (self.por_id[m.chunk_id].document_id, self.por_id[m.chunk_id].sequence,
+                                           m.inicio)):
+                cm = self.por_id[m.chunk_id]
+                fa, fb = self.frase_de(m)
+                k = (cm.chunk_id, ubicacion_visual(cm, fa, fb)[0])
+                if k not in fuentes:
+                    fuentes.add(k)
+                    evs.append(self.evidencia(cm, fa, fb))
             if r.publicada:
                 eid = r.publicada
                 referenciadas.add(eid)
@@ -2005,7 +2018,7 @@ class _Ejecucion:
                 elif g.nominales and all(m.clave in self.nombres_cortos for m in g.nominales):
                     bloqueo = "posible_duplicado"
                     self.descartes["posible_duplicado"] += 1
-                entidades[eid] = dict(nombre=ancla.texto, tipo=tipos[g.clave], ev=[ev], alias=alias,
+                entidades[eid] = dict(nombre=ancla.texto, tipo=tipos[g.clave], ev=evs, ev_ver=[ev], alias=alias,
                                       alias_claves=alias_claves, alias_enlaces=alias_enlaces, ancla=ancla.clave,
                                       chunk=ch.chunk_id, bloqueo=bloqueo, menciones=[],
                                       candidatas=r.candidatas, grupo=g)
@@ -2087,7 +2100,7 @@ class _Ejecucion:
         for eid, d in entidades.items():
             if not d["bloqueo"]:
                 # T1: los alias ya llegan verificados (antes de agrupar); la entidad no depende de ellos.
-                citas = [self.evidencias[x].quote for x in d["ev"]]
+                citas = [self.evidencias[x].quote for x in d["ev_ver"]]
                 pedir(d["chunk"], "e", eid, f"«{d['nombre']}» es {d['tipo'].label_es}", citas)
         por_regla: set[int] = set()
         for b, d in borr_claims:

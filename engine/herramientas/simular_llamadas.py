@@ -15,6 +15,7 @@ Uso (desde la raíz del repositorio):
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -126,8 +127,9 @@ def _simular(a, CV, chs, cnt, resultados, MotorIntegrado, AnalizadorFalso) -> No
         for max_s in a.max_segundos:
             cnt.update(gen=0, ver=0)
             sal = Path(tmp) / f"s{max_s}"
-            rc = CV.main(["--conjunto", str(conj), "--salida", str(sal), "--max-segundos", str(max_s),
-                          "--max-tokens", "120000", "--carga-unica", *(["--agrupar", "boveda"] if a.agrupar else [])])
+            with contextlib.redirect_stdout(sys.stderr):     # el ejecutor imprime su resumen por documento
+                rc = CV.main(["--conjunto", str(conj), "--salida", str(sal), "--max-segundos", str(max_s), "--max-tokens",
+                              "120000", "--carga-unica", *(["--agrupar", "boveda"] if a.agrupar else [])])
             r = json.loads((sal / "resumen.json").read_text())
             docs = r["documentos"]
             resultados.append({"max_segundos": max_s, "rc": rc, "pares_completos": r["pares_completos"],

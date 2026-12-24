@@ -228,5 +228,10 @@
   "engine/s9k_engine/engine.py",
   "evs = sorted(set(prev.evidence_ids) | set(c.evidence_ids))",
   "evs = sorted(set(prev.evidence_ids))"
+ ],
+ "RST_entidad_solo_con_el_apoyo_del_ancla": [
+  "engine/s9k_engine/engine.py",
+  "                if k not in fuentes:\n                    fuentes.add(k)\n                    evs.append(self.evidencia(cm, fa, fb))",
+  "                if k not in fuentes:\n                    fuentes.add(k)\n                    pass"
  ]
 }
