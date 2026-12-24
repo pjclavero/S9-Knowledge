@@ -43,11 +43,11 @@ from .niveles import (
     como_la_ve,
     con_el_nivel_de,
     con_su_id,
+    hasta_donde_abre,
     la_que_se_ensena,
     lo_dicho,
     los_que_abre,
     los_que_lee,
-    nivel_de_sus_fuentes,
     palabras,
     rango,
     se_apoya,
@@ -124,7 +124,7 @@ def la_abre(concesion: Registro, r: Registro) -> bool:
     pregunta por uno de sus apoyos, ¿no es más cerrado que lo que sostenía la pieza al revelarla?"""
     if concesion.get("registros") is not None and r["id"] not in concesion["registros"]:
         return False
-    return DE_UN_APOYO not in r or abre(dict(x.split() for x in concesion.get("niveles") or ()).get(r["id"]), r[DE_UN_APOYO])
+    return DE_UN_APOYO not in r or abre(dict(x.split() for x in concesion.get("niveles") or ()).get(r["id"]), r[DE_UN_APOYO].split())
 
 
 def estado_de(b: Borrador, r: Registro) -> EstadoElemento:
@@ -526,7 +526,7 @@ def cierre_visible(b: Borrador, elementos: Iterable[ElementoRef], ctx: ContextoL
             if r is None or not all(ve_referido(i) for i in r["referidos"]):
                 return False
             # La cita tiene que ser de lo que se va a abrir: la de una fuente más cerrada que el hecho no se revela con él.
-            suyos = {a.registro for a in los_que_abre(b, r, nivel_de_sus_fuentes(b, r))}
+            suyos = {a.registro for a in los_que_abre(b, r, hasta_donde_abre(b, r))}
             apoyos = [a for a in b.buscar(M.APOYO, "afirmacion_id", [e.id]) if a["id"] in suyos]
             if not any(a["anclada"] and a["sustenta"] and all(ve(b.nodo(M.EVIDENCIA, i)) for i in a["evidencias_conjuntas"])
                        for a in apoyos):

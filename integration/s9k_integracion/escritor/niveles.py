@@ -20,7 +20,8 @@ editó, lo que cambió va en cada apoyo: las palabras que puso, solo en los que 
 
 Abrir una pieza a propósito, decidiendo su nivel o revelándola, abre lo que sostenía entonces su nivel, y nada más cerrado que eso: ni lo que
 ya decía de ella una fuente más reservada, ni lo que queda si la otra se retira. Por eso se guarda el nivel que le daban sus fuentes en ese
-momento: en la pieza (`nivel_abierto`) y en la concesión (`niveles`).
+momento: en la pieza (`nivel_abierto`) y en la concesión (`niveles`). Si eran dos que no se comparan (`grupo` y `director`), los dos: decir que
+abre hasta «sin clasificar» lo abriría todo.
 
 Qué apoyos ve cada lector, y con ellos qué citas, qué palabras y qué documentos, lo dice SOLO `apoyos_vistos`: lo usan las lecturas, la
 regla, quien da órdenes, el alcance y los avisos. De lo que aún no lleva `aportes` (eventos) cuenta cada cita por sí sola; en cuanto los
@@ -42,7 +43,7 @@ from s9k_contrato.conocimiento import Claim
 from s9k_contrato.publicacion import OrigenClasificacion
 
 from . import modelo as M
-from .contexto import ESCRITOR, Contexto, claves_de, mas_permisivo, volcar
+from .contexto import ESCRITOR, Contexto, claves_de, mas_permisivo, sin_los_de_dentro, volcar
 from .estado import Borrador, Registro
 from .ocultacion import expreso, libre
 from .resolucion import ANULADA, RETIRADA
@@ -50,8 +51,8 @@ from .resolucion import ANULADA, RETIRADA
 #: De menos a más cerrado, también entre los que el contrato no compara: para elegir siempre el mismo.
 _ORDEN = (N.general, N.campana, N.partida, N.referencia, N.grupo, N.personaje, N.director, N.secreto, N.futuro, N.usuario,
           N.pendiente_clasificacion, N.denegado)
-#: En la copia de un registro con que se pregunta si alguien alcanza uno de sus apoyos: el nivel de ese apoyo, para que una concesión solo
-#: lo abra si no es más cerrado que lo que abrió (`abre`). Vacío: ninguna lo abre.
+#: En la copia de un registro con que se pregunta si alguien alcanza uno de sus apoyos: los niveles de los que sale el de ese apoyo, para que
+#: una concesión solo lo abra si no es más cerrado que lo que abrió (`abre`). Vacío: ninguna lo abre.
 DE_UN_APOYO = "nivel_del_apoyo"
 _EPOCA = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
@@ -254,9 +255,13 @@ def _de_menos_a_mas(a: Apoyo) -> tuple:
 
 
 # ----------------------------------------------------------------- lo que se abre a propósito
-def abre(hasta: str | None, nivel: str | None) -> bool:
-    """¿Abre lo de ese nivel quien abrió la pieza cuando sus fuentes le daban el de `hasta`? Si no consta, no."""
-    return bool(hasta and nivel) and comparar_restriccion(N(nivel), N(hasta)) in ("menor", "igual")
+def abre(hasta: str | None, origenes: Iterable[str]) -> bool:
+    """¿Abre lo que cierran todos esos niveles quien abrió la pieza cuando sus fuentes le daban los de `hasta` (con comas)? Cada uno tiene que
+    ser igual o menos cerrado que alguno. Si no consta, no; y «sin clasificar» o denegado no dicen hasta dónde: por encima no hay nada."""
+    topes, origenes = [N(x) for x in hasta.split(",")] if hasta else [], [N(x) for x in origenes]
+    if not topes or not origenes or {N.pendiente_clasificacion, N.denegado} & set(topes):
+        return False
+    return all(any(comparar_restriccion(n, tope) in ("menor", "igual") for tope in topes) for n in origenes)
 
 
 def _sin_lo_decidido(r: Registro) -> Registro:
@@ -264,18 +269,27 @@ def _sin_lo_decidido(r: Registro) -> Registro:
     return r if libre(r) else {**r, "nivel_propio": None}
 
 
-def nivel_de_sus_fuentes(b: Borrador, r: Registro, vistas: Container[tuple[str | None, tuple[str, ...]]] | None = None) -> N | None:
-    """El que le dan, decida lo que decida alguien: el del menos cerrado de sus apoyos. `vistas`: solo cuentan esos (registro y citas), los
-    que ve quien da la orden. None: no ve ninguno, o no queda ninguno en pie, y no se abre nada."""
+def nivel_de_sus_fuentes(b: Borrador, r: Registro) -> N | None:
+    """El que le dan, decida lo que decida alguien: el del menos cerrado de sus apoyos. None: no queda ninguno en pie."""
     if not se_apoya(b, r):
         return N(r["nivel"])
-    suyos = [a for a in apoyos_de(de_lectura(b), _sin_lo_decidido(r)) if not a.aparte]
-    menos = min((a for a in suyos if vistas is None or (a.registro, a.citas) in vistas), key=_de_menos_a_mas, default=None)
+    menos = el_menos_cerrado(de_lectura(b), _sin_lo_decidido(r))
     return menos.nivel if menos is not None else None
 
 
+def hasta_donde_abre(b: Borrador, r: Registro, vistas: Container[tuple[str | None, tuple[str, ...]]] | None = None) -> str | None:
+    """El `hasta` de quien abre hoy la pieza (`abre`): los niveles que cierran al menos cerrado de sus apoyos. `vistas`: solo cuentan esos
+    (registro y citas), los que ve quien da la orden. None: no ve ninguno, o no queda ninguno en pie, y no se abre nada."""
+    if not se_apoya(b, r):
+        return r["nivel"]
+    cx = de_lectura(b)
+    suyos = apoyos_de(cx, _sin_lo_decidido(r))
+    menos = el_menos_cerrado(cx, r, de=[a for a in suyos if vistas is None or (a.registro, a.citas) in vistas])
+    return ",".join(sin_los_de_dentro(menos.origenes)) if menos is not None else None
+
+
 def los_que_abre(b: Borrador, r: Registro, hasta: str | None) -> list[Apoyo]:
-    return [a for a in apoyos_de(de_lectura(b), _sin_lo_decidido(r)) if not a.aparte and abre(hasta, a.nivel.value)]
+    return [a for a in apoyos_de(de_lectura(b), _sin_lo_decidido(r)) if not a.aparte and abre(hasta, a.origenes)]
 
 
 def con_su_id(contenido: str, ident: str) -> str:
@@ -395,8 +409,8 @@ def apoyos_vistos(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool],
         return []
 
     def llega(a: Apoyo) -> bool:
-        return (expreso(r) and not a.aparte and abre(r.get("nivel_abierto"), a.nivel.value)) or alcanza({
-            **r, "nivel": a.nivel.value, "niveles_origen": list(a.origenes), DE_UN_APOYO: "" if a.aparte else a.nivel.value})
+        return (expreso(r) and not a.aparte and abre(r.get("nivel_abierto"), a.origenes)) or alcanza({
+            **r, "nivel": a.nivel.value, "niveles_origen": list(a.origenes), DE_UN_APOYO: "" if a.aparte else " ".join(a.origenes)})
     return [a for a in apoyos_de(de_lectura(b), _sin_lo_decidido(r), citas, caidos=caidos) if all(map(ve_cita, a.citas)) and llega(a)]
 
 
@@ -408,8 +422,8 @@ def los_que_lee(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], v
 
 
 def rango(nivel: str) -> int:
-    """De menos a más cerrado, también entre los que el contrato no compara."""
-    return _ORDEN.index(N(nivel))
+    """De menos a más cerrado, también entre los que el contrato no compara. De varios (con comas), el del más cerrado."""
+    return max(_ORDEN.index(N(n)) for n in nivel.split(","))
 
 
 def es_dicho(r: Registro) -> bool:

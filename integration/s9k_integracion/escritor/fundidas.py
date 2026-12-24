@@ -87,6 +87,14 @@ def con_los_unidos(b: Borrador, r: Registro, ve: Callable[[str, str], bool] = la
     return res
 
 
+def _se_lee_aparte(b: Borrador, ident: str) -> bool:
+    """¿Es parte de otro, y se quedó aparte él o alguno de aquellos por los que lo es?"""
+    r = b.nodo(M.AFIRMACION, ident)
+    while r is not None and r["estado"] == "unida" and not r.get("union_aparte"):
+        r = b.nodo(M.AFIRMACION, r["unida_a"])
+    return r is not None and r["estado"] == "unida"
+
+
 def _dicho_de_las_fundidas(cx: Contexto, r: Registro, unidos: Iterable[str]) -> set[str]:
     """La clave de ese hecho, y las que tendría dicho de cada una de las entidades que hoy son una con las suyas. También como se decía antes
     de que alguien lo editara: otra fuente puede seguir diciéndolo así."""
@@ -297,7 +305,7 @@ def tras_deshacer(cx: Contexto, previa: Registro, vuelven: Iterable[tuple[str, s
     b, de = cx.b, {"entidad": set(), "afirmacion": set()}                                             # type: ignore[var-annotated]
     for x in previa.get("decidido_de") or []:
         clase, i = x.split()[0].split("|")
-        if (b.nodo(M.AFIRMACION, i) or {}).get("union_aparte"):
+        if _se_lee_aparte(b, i):
             cx.apartes.add(i)
         if clase in de:
             de[clase].add(i)

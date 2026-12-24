@@ -35,10 +35,10 @@ from .niveles import (
     de_lectura,
     el_menos_cerrado,
     es_dicho,
+    hasta_donde_abre,
     la_que_se_ensena,
     lo_dicho,
     los_que_lee,
-    nivel_de_sus_fuentes,
     palabras,
     se_apoya,
     sostenida_para,
@@ -97,6 +97,10 @@ class QuienOrdena:
             r = self._b.nodo(etiqueta, ident)
             self._sabido[clave] = r is not None and self._ve(etiqueta, r)
         return self._sabido[clave]
+
+    def veria(self, etiqueta: str, r: Registro) -> bool:
+        """La pieza como estaba en otro momento: `r`, con los demás como están hoy."""
+        return self._lectores is None or self._ve(etiqueta, r)
 
     def _ve(self, etiqueta: str, r: Registro) -> bool:
         if etiqueta == M.CLAVE_HISTORICA:                    # estas dos no se le enseñan a nadie, pero hablan de algo que sí
@@ -157,12 +161,11 @@ class QuienOrdena:
         return self._de_hecho[afirmacion_id]
 
     def nivel_al_abrir(self, b: Borrador, etiqueta: str, r: Registro) -> str | None:
-        """Lo más cerrado que abre si decide su nivel o la revela: el que le dan hoy las fuentes que ve. None: no ve ninguna, y no las abre.
-        O está denegado por otra cosa (una de ellas, o uno que ya es parte de él): por encima de eso ya no hay nada, y lo abriría todo."""
+        """Lo más cerrado que abre si decide su nivel o la revela (`niveles.abre`): lo que le dan hoy las fuentes que ve. None: no ve ninguna,
+        y no las abre."""
         if etiqueta not in M.SE_ABREN:
             return r["nivel"]
-        n = nivel_de_sus_fuentes(b, r, {(a.registro, a.citas) for a in self.apoyos(r)} if self.consta else None)
-        return n.value if n not in (None, N.denegado) else None                                        # type: ignore[union-attr]
+        return hasta_donde_abre(b, r, {(a.registro, a.citas) for a in self.apoyos(r)} if self.consta else None)
 
     def nivel_visto(self, etiqueta: str, r: Registro | None) -> str | None:
         """El nivel con que se le puede enseñar. El de lo que se sostiene en sus apoyos puede venir de uno que no ve: para quien ordena
