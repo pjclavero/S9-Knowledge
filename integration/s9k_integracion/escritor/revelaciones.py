@@ -43,7 +43,7 @@ from . import modelo as M
 from .contexto import ETIQUETA_DE, Contexto, NoAplicable, ambito_ref, clave_elemento, volcar
 from .estado import Borrador, Registro
 from .lectura import cierre_visible, contexto_lector, efectivas, registros_del_elemento, registros_propuestos, revelacion_de
-from .niveles import los_que_abre, palabras
+from .niveles import cerrado_siendo_una, los_que_abre, palabras
 from .quien import QuienOrdena, quien_ordena
 
 INDEBIDA = C.REVELACION_INDEBIDA
@@ -427,7 +427,8 @@ def evaluar_propuesta(cx: Contexto, propuesta_id: str) -> Efecto:
         destinatario=destinatario or Destinatario(tipo=TipoDestinatario.participantes_sesion),
         destinatario_resuelto=destinatario is not None, comunicacion=p["comunicacion"],
         decision=Decision.model_validate_json(p["decision"]), evidencia_anclada_en_sesion=p["evidencia_anclada_en_sesion"],
-        niveles_elementos=[NivelVisibilidad(r["nivel"]) for rs in registros for r in rs] or [None],
+        niveles_elementos=[n for rs in registros for r in rs for n in (
+            NivelVisibilidad(r["nivel"]), *(x for _, x in cerrado_siendo_una(cx.b, r)))] or [None],
         elementos_publicados=bool(publicados), cierre_visible_para_todos=cierre), sesion, membresias)
     if not resultado.aplicar:
         motivo = resultado.motivo_no_aplicada

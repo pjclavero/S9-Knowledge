@@ -38,13 +38,25 @@ from s9k_contrato.publicacion import PublicationState
 
 from . import modelo as M, resolucion
 from .apoyos import sin_notas
-from .contexto import Contexto, NoAplicable, ambito_ref, canonica, clave_elemento, mas_permisivo, ref_de, sustituir_ids, volcar
+from .contexto import SIN_VERLO, Contexto, NoAplicable, ambito_ref, canonica, clave_elemento, mas_permisivo, ref_de, sustituir_ids, volcar
 from .estado import Registro
 from .fuentes import descartada
 from .identidad import orden_apoyo, props_afirmacion
 from .lectura import sostenida
 from .lote import PlanificadorLote
-from .niveles import a_su_manera, abre, aporte, asentar, citas_de_lo_dicho, nivel_por, partes, poner_palabras, se_dice_con, sumar
+from .niveles import (
+    a_su_manera,
+    abre,
+    aporte,
+    asentar,
+    cerrado_siendo_una,
+    citas_de_lo_dicho,
+    nivel_por,
+    partes,
+    poner_palabras,
+    se_dice_con,
+    sumar,
+)
 from .ocultacion import SIN_TEXTO, expreso, libre
 from .resolucion import ANULADA, RECLASIFICADO
 from .revelaciones import revocar_concesion
@@ -198,8 +210,8 @@ def planificar(cx: Contexto, documento_id: str, destino_id: str, nivel: N | None
     inf.lotes, inf.nivel = len(lotes), combinar_restrictivo(*niveles.values()).value
 
     decisiones = _Decisiones(cx, d["ambito_id"], citas, apoyos, [lote for lote, _ in lotes])
-    quitados, sin_datos = _retirar(cx, d, citas, apoyos, suyos, por, motivo, inf)
-    _conservar(cx, quitados, sin_datos, destino_id, inf)
+    quitados = _retirar(cx, d, citas, apoyos, por, motivo, inf)
+    _conservar(cx, quitados, destino_id, inf)
     _trasladar_fuente(cx, d, destino, niveles, lotes, {i: n for _, i, n in decisiones.fuente})
     mapa: dict[str, str] = {}
     for lote, chunks in lotes:
@@ -235,11 +247,10 @@ def _niveles(d: Registro, lotes: list[tuple[KnowledgeBatch, list[SourceChunk]]],
 
 
 # ----------------------------------------------------------------- 1. retirar del ámbito antiguo
-def _retirar(cx: Contexto, d: Registro, citas: set[str], apoyos: list[Registro], lotes: set[str], por: str, motivo: str,
-             inf: InformeReclasificacion) -> tuple[list[tuple[str, Registro]], list[str]]:
-    """Lo anulado (como estaba) y los eventos que se quedan sin su lugar o su fecha."""
+def _retirar(cx: Contexto, d: Registro, citas: set[str], apoyos: list[Registro], por: str, motivo: str,
+             inf: InformeReclasificacion) -> list[tuple[str, Registro]]:
+    """Lo anulado, como estaba."""
     b = cx.b
-    sin_datos: list[str] = []
     quitados: list[tuple[str, Registro]] = []                # (etiqueta, registro antes de anularlo)
 
     def anular(etiqueta: str, r: Registro, **props: Any) -> None:
@@ -269,16 +280,10 @@ def _retirar(cx: Contexto, d: Registro, citas: set[str], apoyos: list[Registro],
                 entidades.add(r["id"])                       # se decide al final, con todo lo que cuelga de ella
             elif etiqueta not in (M.PARTICIPACION, M.CONTRADICCION):
                 entidades |= {x for x in (r.get("titular_id"), r.get("entidad_id"), r.get("lugar_id"), *(r.get("entidades") or [])) if x}
-                de_este = r.get("lote_id") in lotes
                 if not (apoyos_ if etiqueta in M.CON_APOYOS else quedan):
                     # Deja su sitio: si otra fuente dice después, aquí, que esas dos son la misma, es otra equivalencia.
                     anular(etiqueta, r, **({"clave_par": None} if etiqueta == M.EQUIVALENCIA else {}))
                     continue
-                if etiqueta == M.EVENTO and de_este and not r.get("detalle_de") and (r.get("tiempo") or r.get("lugar_id")):
-                    ingesta = {**json.loads(r["ingesta"]), "lugar": None, "tiempo": None}
-                    b.cambiar(etiqueta, r["id"], ingesta=volcar(ingesta), lugar_id=None, tiempo=None, referidos=[r["entidad_id"]])
-                    inf.eventos_sin_lugar_ni_fecha += 1
-                    sin_datos.append(r["id"])
                 if etiqueta in M.CON_APOYOS and libre(r):
                     asentar(cx, etiqueta, r["id"], tambien_cerrar=True)
                     inf.compartidas += 1
@@ -288,7 +293,7 @@ def _retirar(cx: Contexto, d: Registro, citas: set[str], apoyos: list[Registro],
     for i in sorted(entidades):
         _retirar_entidad(cx, i, anular, inf)
     for r in b.listar(M.AVISO):
-        if set(r["evidencias"]) & citas:
+        if r["clase"] != "contradiccion" and set(r["evidencias"]) & citas:
             quedan = sorted(set(r["evidencias"]) - citas)
             b.cambiar(M.AVISO, r["id"], evidencias=quedan, **({} if quedan or r["estado"] != "pendiente" else {"estado": "resuelto"}))
     for r in b.buscar(M.AVISO, "elemento_clave", [x["elemento_clave"] for x in [d, *b.buscar(M.FRAGMENTO, "document_id", [d["id"]])]]):
@@ -308,12 +313,35 @@ def _retirar(cx: Contexto, d: Registro, citas: set[str], apoyos: list[Registro],
         if set(c.get("registros") or ()) - ids:              # también abre el mismo nombre dicho en otro registro, que se queda
             continue
         inf.concesiones_revocadas += revocar_concesion(cx, c["id"], por, motivo)
+    _avisos_de_lo_que_se_va(cx, ids)
+    inf.eventos_sin_lugar_ni_fecha = len(_sin_su_dato(cx, d["ambito_id"], quitados))
     inf.retiradas = len(quitados)
-    return quitados, sin_datos
+    return quitados
 
 
-def _conservar(cx: Contexto, quitados: list[tuple[str, Registro]], sin_datos: list[str], destino_id: str,
-               inf: InformeReclasificacion) -> None:
+def _avisos_de_lo_que_se_va(cx: Contexto, idos: set[str]) -> None:
+    """Los que nombran piezas concretas: sin ninguna que se quede aquí no hay nada que mirar, y no se le enseñarían a nadie."""
+    for a in cx.b.listar(M.AVISO):
+        if a["estado"] != "pendiente":
+            continue
+        if a["clase"] == SIN_VERLO and (quedan := [x for x in a["afectados"] if x.split()[1] not in idos]) != a["afectados"]:
+            cx.b.cambiar(M.AVISO, a["id"], afectados=quedan, **({} if quedan else {"estado": "resuelto"}))
+        elif a["clase"] == "contradiccion" and set(a["registros"]) & idos:
+            cx.b.cambiar(M.AVISO, a["id"], estado=ANULADA)   # si vuelve, vuelve a haber dos
+        elif a["clase"] == "contradiccion" and set(a["evidencias"]) & idos:      # lo sigue diciendo otra
+            cx.b.cambiar(M.AVISO, a["id"], evidencias=cx.b.nodo(M.EVENTO, a["registros"][1])["evidencias"])      # type: ignore[index]
+
+
+def _sin_su_dato(cx: Contexto, ambito_id: str, quitados: list[tuple[str, Registro]]) -> set[str]:
+    """Los acontecimientos que siguen aquí y se quedan sin ningún lugar, o sin ninguna fecha."""
+    def dato(r: Registro) -> tuple[str, bool]:
+        return r["detalle_de"], bool(r.get("lugar_id"))
+    quedan = {dato(r) for r in cx.b.listar(M.EVENTO) if r.get("detalle_de") and r["estado"] != ANULADA and r["ambito_id"] == ambito_id}
+    return {i for i, campo in {dato(r) for e, r in quitados if e == M.EVENTO and r.get("detalle_de")} - quedan
+            if cx.b.nodo(M.EVENTO, i)["estado"] != ANULADA}
+
+
+def _conservar(cx: Contexto, quitados: list[tuple[str, Registro]], destino_id: str, inf: InformeReclasificacion) -> None:
     """Lo que otras fuentes también decían, o decían apoyándose en este documento, sigue siendo suyo. Lo que no se puede
     conservar se enumera en `afectadas`, ya en la simulación."""
     b = cx.b
@@ -321,12 +349,7 @@ def _conservar(cx: Contexto, quitados: list[tuple[str, Registro]], sin_datos: li
     def vivos(etiqueta: str, campo: str, valor: str) -> list[Registro]:
         return [r for r in b.buscar(etiqueta, campo, [valor]) if r["estado"] not in (ANULADA, "unida")]
 
-    # 1. Un lugar o una fecha se publican una sola vez, con la primera fuente que los da: si era esta, se vuelve a leer a las
-    #    demás que hablan de lo mismo.
-    citas = [b.nodo(M.EVIDENCIA, i) for e in sin_datos for i in b.nodo(M.EVENTO, e).get("evidencias") or []]
-    _releer(cx, {e["document_id"] for e in citas if b.nodo(M.DOCUMENTO, e["document_id"])["estado"] == "vigente"})
-
-    # 2. Una entidad que siguen citando otras conserva el nombre que conste en las citas de ELLAS, en su ámbito.
+    # Una entidad que siguen citando otras conserva el nombre que conste en las citas de ELLAS, en su ámbito.
     perdidos: dict[str, list[Registro]] = {}
     for e, r in quitados:
         if e == M.NOMBRE and r["estado"] == "vigente":
@@ -504,10 +527,15 @@ class _Humano:
                        self.abierta or o.abierta)
 
 
-def _decidido(registro: Registro, piezas: list[Registro]) -> _Humano:
+def _decidido(registro: Registro, piezas: list[Registro], ademas: Iterable[N] = ()) -> _Humano:
     return _Humano(registro, any(bool(p.get("corregida")) for p in piezas), any(p["estado"] == "retractada" for p in piezas),
-                   [N(p["nivel"]) for p in piezas if p["nivel_humano"]], {p["id"] for p in piezas},
+                   [*(N(p["nivel"]) for p in piezas if p["nivel_humano"]), *ademas], {p["id"] for p in piezas},
                    any(p["nivel"] != p.get("nivel_abierto") and abre(p.get("nivel_abierto"), p["nivel"]) for p in piezas if expreso(p)))
+
+
+def _que_dato(r: Registro) -> tuple[bool, bool]:
+    """El acontecimiento, su lugar o su fecha: lo que se decidió sobre uno no se aplica a otro."""
+    return bool(r.get("detalle_de")), bool(r.get("lugar_id"))
 
 
 class _Decisiones:
@@ -558,7 +586,8 @@ class _Decisiones:
             if cadena:
                 self.entidades[i] = _decidido(cadena[-1], cadena)
         self.elementos = [(e, h) for e in (M.NOMBRE, M.DESCRIPCION, M.EVENTO, M.EQUIVALENCIA) for r in b.listar(e)
-                          if set(r.get("evidencias") or []) & citas and (h := _decidido(dict(r), [r]))]
+                          if set(r.get("evidencias") or []) & citas and (h := _decidido(dict(r), [r], [
+                              n for x, n in cerrado_siendo_una(b, r) if x is r]))]
         documento = apoyos[0]["document_id"] if apoyos else None
         self.esperan = [(e, i) for e in (M.FRAGMENTO, M.EVIDENCIA) for i in cx.en_espera_de(documento, e)] if documento else []
         self.fuente = [(e, r["id"], N(r["nivel"])) for e, rs in (
@@ -671,7 +700,8 @@ class _Decisiones:
         citas = set(antes["evidencias"]) & self.citas
         return aqui(iguales) or [r for r in aqui(b.listar(etiqueta)) if citas & set(r.get("evidencias") or []) and
                                  (etiqueta != M.NOMBRE or ref_de(r).subclave == ref.subclave) and
-                                 (etiqueta != M.DESCRIPCION or r["texto"] == antes["texto"])]
+                                 (etiqueta != M.DESCRIPCION or r["texto"] == antes["texto"]) and
+                                 (etiqueta != M.EVENTO or _que_dato(r) == _que_dato(antes))]
 
     def sin_trasladar(self, quitados: set[str], mapa: dict[str, str], cadena: list[str]) -> list[str]:
         """Correcciones que en el destino hay que decidir de nuevo: ediciones que no se pudieron llevar y toda fusión,

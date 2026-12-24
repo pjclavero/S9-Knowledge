@@ -108,12 +108,10 @@ def descripcion(b: Borrador, ref: ElementoRef, titular: str, ambito_id: str, tex
                  and set(citas) <= set(x.get("evidencias") or []) and x["estado"] != ANULADA), r)
 
 
-def evento(b: Borrador, event_id: str, entidad_actual: str) -> Registro | None:
-    r = publicado(b, M.EVENTO, event_id)
-    if r is not None:
-        return r
-    return next((e for e in b.buscar(M.EVENTO, "entidad_id", [entidad_actual])
-                 if not e.get("detalle_de") and e["estado"] != ANULADA), None)
+def evento(b: Borrador, event_id: str) -> Registro | None:
+    """El de la entidad que nombra la fuente, aunque hoy sea parte de otra que también tiene el suyo: así queda igual que si la fuente
+    hubiera llegado antes de fundirlas, y al deshacerlo cada una vuelve con lo que se dijo de ella."""
+    return publicado(b, M.EVENTO, event_id)
 
 
 def participacion(b: Borrador, evento_id: str, de_ingesta: str, rol: str, afirmacion_id: str) -> Registro | None:

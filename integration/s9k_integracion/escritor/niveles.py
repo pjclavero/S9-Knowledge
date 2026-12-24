@@ -9,8 +9,8 @@ dos fuentes que no se pueden comparar (la de la dirección y el diario de un per
 Lo que alguien decidió nombrando la pieza, o hereda de algo que alguien ocultó, manda sobre los apoyos mientras siga vigente (`libre`).
 Una cita que alguien abrió no abre lo que se dice con ella: para eso hay que abrir la pieza.
 
-Llevan `aportes` las equivalencias, las descripciones y cada `APOYO` de una afirmación (`modelo.CON_APOYOS`): así, si pasa a otra al fundir o
-al deshacer, van con él.
+Llevan `aportes` las equivalencias, las descripciones, los acontecimientos y cada `APOYO` de una afirmación (`modelo.CON_APOYOS`):
+así, si pasa a otra al fundir o al deshacer, van con él.
 
 Una afirmación tiene además las palabras de cada fuente (`APOYO.contenido`; dicen lo mismo, pero no igual). A cada lector se le dan las de
 un apoyo que ve (`lectura.texto_para`); si se la revelaron y no ve ninguno con sus citas, las que se guardaron al revelarla
@@ -30,7 +30,7 @@ afirmaciones (`lo_dicho`), y que vea sus citas no basta.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import json
 from typing import Any, Callable, Container, Iterable, Iterator, Mapping, Sequence
@@ -44,6 +44,7 @@ from s9k_contrato.publicacion import OrigenClasificacion
 from . import modelo as M
 from .contexto import ESCRITOR, Contexto, claves_de, mas_permisivo, volcar
 from .estado import Borrador, Registro
+from .fundidas import cierres
 from .ocultacion import expreso, libre
 from .resolucion import ANULADA, RETIRADA
 
@@ -373,6 +374,37 @@ def elegir_descripcion(registros: Iterable[Registro], cadena: Sequence[str] = ()
     return min(registros, key=orden, default=None)
 
 
+def su_acontecimiento(b: Borrador, r: Registro) -> Registro | None:
+    """De un lugar o una fecha (`detalle_de`), el acontecimiento, si es del mismo ámbito: lo que alguien decida sobre él, o le revele a
+    alguien, vale también para ellos (`apoyos_vistos`, `lectura.abierta_por`). Lo que decide otra partida sobre el suyo, no."""
+    base = b.nodo(M.EVENTO, r["detalle_de"]) if r.get("detalle_de") else None
+    return base if base is not None and base["ambito_id"] == r["ambito_id"] else None
+
+
+def cerrado_siendo_una(b: Borrador, r: Registro) -> list[tuple[Registro, N]]:
+    """De un acontecimiento, su lugar o su fecha: lo que alguien cerró nombrando a otro con el que era uno (`fundidas`), con la pieza a la que
+    cierra: ella o, de un lugar o una fecha, su acontecimiento."""
+    if "ingesta" not in r:
+        return []
+    return [(x, c.nivel) for x in (r, su_acontecimiento(b, r)) if x is not None for c in cierres(b, x) if c.nivel is not None]
+
+
+def con_lo_cerrado(b: Borrador, r: Registro | None) -> Registro | None:
+    """La pieza con el nivel que le queda al contar eso. Si no se puede comparar con el suyo, el que puso quien la cerró."""
+    niveles = [n for _, n in cerrado_siendo_una(b, r)] if r is not None else []
+    if not niveles:
+        return r
+    juntos = combinar_restrictivo(N(r["nivel"]), *niveles)                                             # type: ignore[index]
+    n = juntos if juntos != N.pendiente_clasificacion else combinar_restrictivo(*niveles)
+    return r if n.value == r["nivel"] else {**r, "nivel": n.value, "niveles_origen": [n.value]}         # type: ignore[index,dict-item]
+
+
+def _con_lo_decidido(base: Registro, a: Apoyo, abierto: bool) -> Apoyo:
+    """Ese apoyo de un lugar o de una fecha con el nivel que alguien le puso a su acontecimiento: el que abrió, o si no el más cerrado."""
+    n = N(base["nivel"]) if abierto else combinar_restrictivo(N(base["nivel"]), a.nivel)
+    return a if n in (a.nivel, N.pendiente_clasificacion) else replace(a, nivel=n, origenes=(n.value,))
+
+
 def _como_la_que_la_absorbio(b: Borrador, r: Registro) -> list[Registro]:
     """De una afirmación unida, ella con cada nivel que alguien le puso a aquella de la que hoy es parte: dicen lo mismo, y lo que cierra a una
     cierra a la otra. Si se quedó aparte, no: quien lo decidió no sabía que estaba."""
@@ -393,11 +425,22 @@ def apoyos_vistos(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool],
         return [Apoyo((i,), N.pendiente_clasificacion, (), False) for i in r.get("evidencias") or [] if ve_cita(i)]
     if (not libre(r) and not alcanza(r)) or not all(map(alcanza, _como_la_que_la_absorbio(b, r))):
         return []
+    if not all(alcanza({**x, "nivel": n.value, "niveles_origen": [n.value]}) for x, n in cerrado_siendo_una(b, r)):
+        return []
+    base = su_acontecimiento(b, r)
+    if base is not None and libre(base):                     # no se ha decidido nada: el lugar o la fecha, por sus fuentes
+        base = None
+    if base is not None and not alcanza(base):
+        return []
+
+    def lo_abre(a: Apoyo) -> bool:
+        return base is not None and libre(r) and expreso(base) and not a.aparte and abre(base.get("nivel_abierto"), a.nivel.value)
 
     def llega(a: Apoyo) -> bool:
-        return (expreso(r) and not a.aparte and abre(r.get("nivel_abierto"), a.nivel.value)) or alcanza({
+        return lo_abre(a) or (expreso(r) and not a.aparte and abre(r.get("nivel_abierto"), a.nivel.value)) or alcanza({
             **r, "nivel": a.nivel.value, "niveles_origen": list(a.origenes), DE_UN_APOYO: "" if a.aparte else a.nivel.value})
-    return [a for a in apoyos_de(de_lectura(b), _sin_lo_decidido(r), citas, caidos=caidos) if all(map(ve_cita, a.citas)) and llega(a)]
+    vistos = [a for a in apoyos_de(de_lectura(b), _sin_lo_decidido(r), citas, caidos=caidos) if all(map(ve_cita, a.citas)) and llega(a)]
+    return vistos if base is None or not libre(r) else [_con_lo_decidido(base, a, lo_abre(a)) for a in vistos]
 
 
 def los_que_lee(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], ve_cita: Callable[[str], bool]) -> list[Apoyo]:
@@ -444,7 +487,7 @@ def lo_dicho(r: Registro, vistos: Sequence[Iterable[Apoyo]]) -> tuple[list[str],
 def como_la_ve(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], ve_cita: Callable[[str], bool]) -> Registro | None:
     """La pieza con el nivel que tiene para quien mira: el del menos cerrado de los apoyos que ve. El suyo puede venir de uno que no ve.
     None: no ve ninguno (se la revelaron)."""
-    return con_el_nivel_de(r, apoyos_vistos(b, r, alcanza, ve_cita))
+    return con_lo_cerrado(b, con_el_nivel_de(r, apoyos_vistos(b, r, alcanza, ve_cita)))
 
 
 def con_el_nivel_de(r: Registro, vistos: Iterable[Apoyo]) -> Registro | None:

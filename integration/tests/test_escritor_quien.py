@@ -15,6 +15,7 @@ from s9k_integracion.escritor.revelaciones import generacion_libre
 from s9k_integracion.escritor.lectura import avisos_para, contexto_lector, estado_de, estado_para, evidencias_para, ver_afirmacion, visible
 from test_escritor import _activar, _lote_revelado, base_partida, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar, ve  # noqa: F401
 from test_escritor_ambito import _escritor_en_memoria, mover
+from test_escritor_migracion import envejecer
 from test_escritor_ocultacion import MAR, NUEVA, OTRA, SECRETO, V1, CANTA, avisados, cita_de, deshacer, revision, version
 from test_escritor_reingesta import clasificador
 
@@ -349,6 +350,21 @@ def test_llevarse_un_documento_a_otra_partida_no_cierra_lo_que_queda_por_una_not
     mover(esc, docs[0], P2)
     assert nodo(esc, M.ENTIDAD, ent("Eva"))["nivel"] == "partida"
     assert {r["nivel"] for r in nodos(esc, M.NOMBRE, titular_id=ent("Eva"), ambito_id=P1.ambito_id)} == {"partida"}
+
+
+@pytest.mark.parametrize("solo_una_cita", [False, True])
+def test_al_irse_su_documento_no_queda_pendiente_el_aviso_de_lo_que_no_se_veia(esc, solo_una_cita):  # noqa: F811
+    poblar(esc)
+    reservado(esc, "Dora", "Eva")
+    o = orden("fusionar", [ent("Eva")], {"superviviente": ent("Dora"), "revela_identidad": True})
+    assert esc.apply_correction(o, lectores=quien_dirige_sin_secretos(esc)).state == "publicado"
+    aparte = Lote("aparte", ambito=P1, doc="aparte")
+    aviso, *_ = avisos(esc)
+    if solo_una_cita:
+        cita = nodos(esc, M.EVIDENCIA, document_id=aparte.doc)[0]["id"]
+        envejecer(esc, [(M.AVISO, aviso["id"], {"afectados": [f"{M.EVIDENCIA} {cita}"]})])
+    mover(esc, aparte, P2)
+    assert nodo(esc, M.AVISO, aviso["id"])["estado"] == "resuelto" and not avisos(esc)
 
 
 @pytest.mark.parametrize("notas_antes", [True, False])

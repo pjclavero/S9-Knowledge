@@ -26,6 +26,7 @@ from s9k_contrato.publicacion import Correction, CorrectionOp, OrigenClasificaci
 from . import modelo as M
 from .contexto import ETIQUETA_DE, Contexto, NoAplicable, clave_elemento
 from .estado import Borrador, Registro
+from .fundidas import hermanas
 from .ocultacion import libre, nombra
 from .quien import DE_ELLA, QuienOrdena, quien_ordena
 from .resolucion import ANULADA
@@ -270,6 +271,8 @@ def _tocado(cx: Contexto, ajenas: set[int], quien: QuienOrdena) -> tuple[set[str
         if r.get("revision") in ajenas:
             cambios = json.loads(r["cambios"])
             ids |= {i for _, i in cambios["altas"]}
+            de = cx.b.nodo(M.CORRECCION, r["deshace"]) if r.get("deshace") else r
+            ids |= {i for _, i in hermanas(cx, (de or {}).get("decidido_de") or [], (de or {}).get("vale_para") or [])}
             # A quien no lo ve todo no se le cuenta lo que en una pieza suya solo cambió por otra.
             suyas = calculadas[r["revision"]] = {*(r.get("niveles_calculados_antes") or [])} & {*(r.get("niveles_calculados_despues") or [])}
             if _edita(cx, r):                                # las palabras de una de sus fuentes, si la ve

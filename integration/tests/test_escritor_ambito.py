@@ -15,7 +15,7 @@ from s9k_integracion.escritor import EscritorCanonico, modelo as M, registrar_am
 from s9k_integracion.escritor.contexto import NoAplicable, sustituir_ids
 from test_escritor import corregir, esc, jugador, nodo, nodos, publicar  # noqa: F401
 from test_escritor_reingesta import (  # noqa: F401
-    CUERVO, DORA, OPERACIONES, clasificador, en_palabras, foto, lote_cuervo, lote_dora, mundo, poblar, reingerir, vistas)
+    CUERVO, DORA, EN_1204, OPERACIONES, clasificador, en_palabras, foto, lote_cuervo, lote_dora, mundo, poblar, reingerir, vistas)
 
 
 def _escritor_en_memoria():
@@ -177,6 +177,28 @@ def test_las_concesiones_se_revocan_y_no_pasan_a_la_otra_partida(mundo):  # noqa
     v = lectores(mundo)
     assert inf.concesiones_revocadas == len(nodos(mundo, M.REVOCACION)) == 1 and not any("la Sombra" in str(v[q]) for q in ("ana P1", "bruno P1", "dirige P1", "ana P2"))
     assert "la Sombra" in str(v["dirige P2"])
+
+
+def test_una_nota_personal_se_traslada_sin_abrirse_ni_avisar_a_nadie(mundo):  # noqa: F811
+    """Sigue siendo solo de quien la escribió, en un ámbito y en el otro, y a los demás no les cambia nada."""
+    n = Lote("nota", ambito=P1, nivel="usuario", doc="nota")
+    e = n.frase("El Cuervo, el Miedoso, me asustó en la boda en 1204")
+    c = n.entidad("El Cuervo", e, alias=[("el Miedoso", [e])], description_es="Me da miedo", description_evidence_ids=[e])
+    boda = n.entidad("la boda", e, is_event=True)
+    asusta = n.afirma(c, "asusta", "a cualquiera", e)
+    n.eventos.append({"event_id": boda, "evidence_ids": [e], "claim_ids": [asusta], "decision": n.claims[0]["decision"], "time": EN_1204})
+    antes = lectores(mundo)
+    publicar(mundo, n)
+    assert lectores(mundo) == antes
+    citas = {r["id"] for r in nodos(mundo, M.EVIDENCIA, document_id=n.doc)}
+    for destino in (P2, P1):
+        mover(mundo, n, destino)
+        assert lectores(mundo) == antes and sin_citas_ajenas(mundo)
+        suyas = [r for etiqueta in (M.NOMBRE, M.DESCRIPCION, M.EVENTO, M.ENTIDAD) for r in nodos(mundo, etiqueta, estado="vigente")
+                 if r.get("evidencias") and set(r["evidencias"]) <= citas]
+        suyas += [nodo(mundo, M.AFIRMACION, a["afirmacion_id"]) for a in nodos(mundo, M.APOYO, document_id=n.doc)]
+        suyas = [r for r in suyas if r["estado"] == "vigente"]
+        assert len(suyas) >= 4 and {(r["nivel"], r["ambito_id"]) for r in suyas} == {("usuario", destino.ambito_id)}
 
 
 def test_sale_de_cuarentena_con_nivel_firmado(esc):  # noqa: F811
