@@ -10,9 +10,10 @@
 {{ m.errores_de(errores) }}
 <h2>Lo que espera <span class="cuenta">({{ a.elementos|length + a.uno_a_uno|length }})</span></h2>
 <ul class="afirmaciones">
-  {% for x, fragmento_id, suelto in piezas %}
+  {% for x, fragmento_id, suelto, dice in piezas %}
   <li class="afirmacion">
-    <p>{{ x.elemento.tipo|es }}, ahora «{{ x.nivel|es }}»{% if suelto %} <span class="marca-matiz">Dice algo de lo que alguien ocultó</span>{% endif %}<br>{{ x.texto_es }}</p>
+    <p>{{ x.elemento.tipo|es }}, ahora «{{ x.nivel|es }}»{% if suelto %} <span class="marca-matiz">Dice algo de lo que alguien ocultó</span>{% endif %}<br>{{ x.texto_es }}{% if x.elemento.tipo == "fragmento" and not dice %}, del que no hay ninguna cita a tu vista{% endif %}</p>
+    {% for t in dice %}<blockquote>{{ t }}</blockquote>{% endfor +%}
     <p>{% if x.elemento.tipo == "evidencia" %}<a href="{{ boveda.enlace("/clasificar/evidencia/" ~ x.elemento.id, documento=documento_id) }}">Decidir solo esta cita</a>{% else %}<a href="{{ boveda.enlace("/documentos/" ~ documento_id ~ "/fragmentos/" ~ fragmento_id) }}">Decidir solo este fragmento</a>{% endif %}</p>
   </li>
   {% endfor %}

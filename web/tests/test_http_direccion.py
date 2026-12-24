@@ -10,6 +10,10 @@ from http_cliente import Navegador, a_la_vista, campos, montar
 from mundo import ANA, BRUNO, P1_, V, Mundo, derive_id
 from puesto import CLAVE, Puesto
 from s9k_web import textos
+from s9k_web.acceso import Seleccion
+from s9k_web.errores import SoloLectura
+from s9k_web.http import Ajustes, Servicios
+from s9k_web.http.nucleo import Web
 from test_direccion import GRUPO
 from test_http_lectura import HTTP, dentro
 
@@ -72,6 +76,22 @@ def test_toda_orden_lleva_la_vista_desde_la_que_se_da(w):
     rumor = f"/clasificar/afirmacion/{derive_id('clm', V, 'rumor')}"
     datos = {**campos(d.ver(f"{B}{rumor}{DE_P1}&nivel=secreto").texto, rumor), "motivo": "m"}
     assert d.enviar(B + rumor + DE_P1, datos).estado == 200
+
+
+def test_los_accesos_no_se_tocan_con_la_vista_de_otro(w):
+    """Con cada mirada que no es la propia. El acceso excepcional propio sí se puede cerrar: va por el panel, sin mirada."""
+    web = Web(Servicios(cuentas=w.cuentas, lectura=w.lectura, ordenes=w.ordenes, accesos=w.accesos, bovedas_de=w.directorio.bovedas_de,
+                        bovedas=list, personajes_de=lambda *_: []), Ajustes.de_textos("https://web.prueba"))
+    assert web.accesos().miembros(w["directora"], V, P1_)
+    for x in ({"ver_como": ANA}, {"personaje_id": ANA}, {"excepcional": True}):
+        with pytest.raises(SoloLectura):
+            web.accesos(Seleccion(ambito_id=P1_, **x))
+    a, ruta = dentro(montar(w), "administradora"), f"/administracion/excepcional/{V}/{P1_}"
+    assert a.enviar(ruta, {**campos(a.ver(ruta).texto, ruta), "motivo": "m", "clave": CLAVE}).estado == 303
+    p = a.ver(f"{B}{DE_P1}&excepcional=si")
+    assert p.estado == 200 and a.ver(f"{B}/personas{DE_P1}&excepcional=si").estado == 403
+    cerrar = f"{ruta}/cerrar"
+    assert a.enviar(cerrar, campos(p.texto, cerrar)).estado == 303 and a.ver(f"{B}{DE_P1}&excepcional=si").estado == 403
 
 
 def test_cada_uno_mira_con_sus_personajes(w):

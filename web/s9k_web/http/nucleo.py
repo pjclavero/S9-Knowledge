@@ -109,7 +109,7 @@ class Web:
         self.entorno = Environment(loader=FileSystemLoader(AQUI / "plantillas"), autoescape=True, undefined=StrictUndefined,
                                    trim_blocks=True, lstrip_blocks=True, auto_reload=False)
         self.entorno.filters.update(es=etiquetas.es, tiempo=etiquetas.tiempo, instante=etiquetas.instante, fecha=etiquetas.fecha, quien_decide=etiquetas.quien_decide)
-        self.entorno.globals.update(matices=etiquetas.matices, anonima=etiquetas.anonima, niega=etiquetas.niega, gemelas=etiquetas.gemelas,
+        self.entorno.globals.update(matices=etiquetas.matices, anonima=etiquetas.anonima, niega=etiquetas.niega, gemelas=etiquetas.gemelas, reservado=etiquetas.reservado,
                                     SIN_NOMBRE=textos.SIN_NOMBRE,
                                     NIVELES=etiquetas.NIVELES, subclave=subclave_texto,
                                     PERMISOS=tuple(Permiso), CONCEDER_DIRIGIR=textos.CONCEDER_DIRIGIR, ayuda_nivel=etiquetas.AYUDA_NIVEL)
@@ -139,8 +139,11 @@ class Web:
         return True
 
     def accesos(self, seleccion: Seleccion = Seleccion()) -> AdministracionAccesos:
-        """El ÚNICO paso a los accesos y personajes: sin `seleccion`, desde el panel; desde una bóveda, con la de su vista. Va por `en` en
-        cuanto el servicio lo ofrezca, igual que las órdenes."""
+        """El ÚNICO paso a los accesos y personajes: sin `seleccion`, desde el panel; desde una bóveda, con la de su vista. Al mirar como
+        otro, con un personaje o con un acceso excepcional se niega AQUÍ, lo compruebe o no el servicio. El excepcional propio se cierra
+        desde el panel."""
+        if seleccion.ver_como is not None or seleccion.personaje_id is not None or seleccion.excepcional is not False:
+            raise SoloLectura
         a = self.s.accesos
         return a.en(seleccion) if hasattr(a, "en") else a
 

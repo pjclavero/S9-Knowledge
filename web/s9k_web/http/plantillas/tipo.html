@@ -4,10 +4,17 @@
 {% block contenido %}
 <p><a href="{{ boveda.enlace() }}">Árbol de conocimiento</a></p>
 <h1>{{ nodo.label_es }} <span class="cuenta">({{ nodo.count }})</span></h1>
+{% if letras %}
+<nav class="letras" aria-label="Por su inicial">
+  {% if letra %}<a href="{{ boveda.enlace(tipo=nodo.key) }}">Todas</a>{% else %}<strong aria-current="true">Todas</strong>{% endif %}
+  {% for x in letras %}{% if x == letra %}<strong aria-current="true">{{ x }}</strong>{% else %}<a href="{{ boveda.enlace(tipo=nodo.key, letra=x) }}">{{ x }}</a>{% endif +%}
+  {% endfor %}
+</nav>
+{% endif %}
 <ul>
-  {% for e in nodo.children[desde:desde + limite] %}
+  {% for e in pagina.elementos %}
   <li><a href="{{ boveda.enlace("/entidades/" ~ e.entity_id) }}">{{ e.label_es }}</a> <span class="cuenta">{{ e.count }} {{ "afirmación" if e.count == 1 else "afirmaciones" }}</span></li>
   {% endfor %}
 </ul>
-{{ m.paginas(nodo.count, desde, limite, boveda.enlace(tipo=nodo.key, desde=[desde - limite, 0]|max), boveda.enlace(tipo=nodo.key, desde=desde + limite)) }}
+{{ m.paginas(pagina.total, pagina.desde, pagina.limite, boveda.enlace(tipo=nodo.key, letra=letra, desde=[pagina.desde - pagina.limite, 0]|max), boveda.enlace(tipo=nodo.key, letra=letra, desde=pagina.desde + pagina.limite)) }}
 {% endblock %}

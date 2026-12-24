@@ -7,12 +7,14 @@ from starlette.responses import Response
 
 from s9k_contrato.comun import ElementoRef, TipoElemento as T
 
+from ..consultas import paginar
 from ..errores import NoDisponible, NoEncontrado, OrdenNoAplicable, PeticionInvalida
+from .etiquetas import letra as inicial, natural
 from .nucleo import LIMITE, Boveda, Web, entero
 
 BASE = "/bovedas/{vault_id}"
 #: Entidades que se enseñan de cada tipo en el árbol, y afirmaciones de cada clase en la ficha, antes de «ver todas».
-EN_EL_ARBOL, EN_LA_FICHA = 100, 25
+EN_EL_ARBOL, EN_SU_TIPO, EN_LA_FICHA = 30, 100, 25
 
 
 def registrar(app: FastAPI, web: Web) -> None:
@@ -37,7 +39,11 @@ def registrar(app: FastAPI, web: Web) -> None:
             nodo = next((n for n in nodos if n.key == tipo), None)
             if nodo is None:
                 raise NoEncontrado
-            return web.pagina(request, "tipo.html", boveda=b, nodo=nodo, desde=desde, limite=EN_EL_ARBOL)
+            hijos, letra = sorted(nodo.children, key=lambda e: natural(e.label_es)), request.query_params.get("letra") or None
+            letras = sorted({inicial(e.label_es) for e in hijos}) if len(hijos) > EN_SU_TIPO else []
+            return web.pagina(request, "tipo.html", boveda=b, nodo=nodo, letras=letras, letra=letra,
+                              pagina=paginar([e for e in hijos if letra in (None, inicial(e.label_es))], desde, EN_SU_TIPO))
+        nodos = [n.model_copy(update={"children": sorted(n.children, key=lambda e: natural(e.label_es))}) for n in nodos]
         return web.pagina(request, "arbol.html", boveda=b, nodos=nodos, limite=EN_EL_ARBOL)
 
     @app.get(BASE + "/entidades/{entity_id}", response_model=None)
@@ -48,6 +54,8 @@ def registrar(app: FastAPI, web: Web) -> None:
             propio = b.q.evento(entity_id) if f.is_event else None
         except NoEncontrado:
             propio = None
+        por_nombre = lambda cs: sorted(cs, key=lambda c: (natural(c.predicate.label_es), natural(c.object_label or ""), natural(c.subject_label)))  # noqa: E731
+        f = f.model_copy(update={k: por_nombre(getattr(f, k)) for k in ("attributes", "outgoing", "incoming")})
         return web.pagina(request, "ficha.html", boveda=b, f=f, evento=propio, eventos=[b.q.evento(i) for i in f.events],
                           iguales=b.q.equivalencias(entity_id), limite=EN_LA_FICHA,
                           historial=b.q.historial(ElementoRef(tipo=T.entidad, id=entity_id)))

@@ -108,7 +108,8 @@ def lecturas(w: Puesto) -> list[Pagina]:
     return [
         Pagina("entrar", None, "/entrar"), Pagina("poner-contrasena", None, "/codigo"), Pagina("no-existe", "jugador", "/nada", estado=404),
         Pagina("bovedas", "jugador", "/"), Pagina("cuenta", "jugador", "/cuenta"),
-        Pagina("arbol", "jugador", B), Pagina("ficha", "general", entidad), Pagina("ficha-partida", "jugador", entidad, DE_P1, {"entity_id": BRUNO}),
+        Pagina("arbol", "jugador", B), Pagina("arbol-letras", "jugador", B, f"?tipo={next(n.key for n in w.abrir('jugador').arbol() if n.count > 40)}"),
+        Pagina("ficha", "general", entidad), Pagina("ficha-partida", "jugador", entidad, DE_P1, {"entity_id": BRUNO}),
         Pagina("ficha-muchas", "jugador", entidad, ids={"entity_id": GREMIO}), Pagina("afirmaciones", "general", entidad + "/afirmaciones"),
         Pagina("afirmacion", "directora", B + "/afirmaciones/{claim_id}", DE_P1, {"claim_id": clm("rumor")}),
         Pagina("evento", "jugador", B + "/eventos/{event_id}"), Pagina("buscar", "jugador", B + "/buscar", "?q=ana"),
@@ -292,6 +293,17 @@ PEGADO = """[...document.querySelectorAll('main a, main [class^=marca-]')].filte
 #: En el dibujo, una relación negada lleva su marca; y ninguna otra.
 NEGADAS = "[...document.querySelectorAll('#grafo .arista')].filter((e) => e.classList.contains('negada') !== !!e.querySelector('.aspa')).length"
 
+#: En el dibujo no se enseña ninguna letra que no se pueda leer ni una etiqueta encima de otra; la de lo elegido se ve siempre.
+ILEGIBLE = """(() => { const res = [], vistos = [...document.querySelectorAll('#grafo svg text')].filter((t) => getComputedStyle(t).visibility === 'visible');
+  if (document.querySelector('#grafo svg') && !vistos.some((t) => t.closest('.nodo.elegido'))) res.push('no se ve el nombre de lo elegido');
+  const cajas = vistos.map((t) => [t.textContent, t.getBoundingClientRect()]);
+  for (const t of vistos) { const px = parseFloat(getComputedStyle(t).fontSize) * t.getScreenCTM().a; if (px < 12) res.push(`${t.textContent}: ${px.toFixed(1)} px`); }
+  cajas.forEach(([a, p], i) => { for (const [b, q] of cajas.slice(i + 1))
+    if (p.left < q.right - 1 && q.left < p.right - 1 && p.top < q.bottom - 1 && q.top < p.bottom - 1) res.push(`${a} sobre ${b}`); });
+  return res.slice(0, 5); })()"""
+#: Las horas, en la de quien mira.
+EN_UTC = "[...document.querySelectorAll('time')].filter((t) => t.dataset.local !== 'si').map((t) => t.textContent).slice(0, 5)"
+
 
 def retratar(chrome: Chrome, direccion: str, p: Pagina, ruta: str, modo: str, oscuro: bool, destino: Path) -> list[str]:
     """Los fallos de una página. Guarda su imagen aunque los tenga."""
@@ -318,6 +330,7 @@ def retratar(chrome: Chrome, direccion: str, p: Pagina, ruta: str, modo: str, os
             chrome.orden(f"{x}.enable", s)
         chrome.orden("Emulation.setDeviceMetricsOverride", s, width=ancho, height=alto, deviceScaleFactor=1, mobile=movil)
         chrome.orden("Emulation.setEmulatedMedia", s, features=[{"name": "prefers-color-scheme", "value": "dark" if oscuro else "light"}])
+        chrome.orden("Emulation.setTimezoneOverride", s, timezoneId="Europe/Madrid")
         desde = len(chrome.sucesos)
         chrome.orden("Page.navigate", s, url=direccion + ruta)
         chrome.esperar("Page.loadEventFired", desde)
@@ -333,7 +346,7 @@ def retratar(chrome: Chrome, direccion: str, p: Pagina, ruta: str, modo: str, os
         real, culpables = evaluar(f"{CULPABLES}({ancho})")
         if real > ancho:
             fallos.append(f"mide {real} de ancho y caben {ancho}: {', '.join(culpables) or 'sin localizar'}")
-        for dice, js in (("hay que desplazarlo para verlo entero", RECORTADO), ("sin separación", PEGADO)):
+        for dice, js in (("hay que desplazarlo para verlo entero", RECORTADO), ("sin separación", PEGADO), ("etiquetas del dibujo", ILEGIBLE), ("horas sin convertir", EN_UTC)):
             if hay := evaluar(js):
                 fallos.append(f"{dice}: {'; '.join(hay)}")
         if evaluar(NEGADAS) or (p.nombre == "grafo" and not evaluar("document.querySelectorAll('#grafo .negada .aspa').length")):

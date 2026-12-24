@@ -90,6 +90,8 @@ summary { cursor: pointer; padding: .35rem 0; }
 .datos { margin: .2rem 0; color: var(--tenue); font-size: .92rem; }
 .marca-matiz, .marca-estado, .marca-nivel { display: inline-block; font-size: .85rem; padding: .05rem .5rem; border-radius: 1rem; border: 1px solid var(--linea); }
 .marca-matiz { background: var(--matiz-fondo); color: var(--matiz); border-color: currentColor; }
+.marca-nivel.reservado { background: var(--texto); color: var(--fondo); border: 2px solid var(--texto); border-radius: .2rem; font-weight: 700; }
+.letras a, .letras strong { display: inline-block; min-width: 1.6rem; padding: .2rem .3rem; text-align: center; }
 .cita { margin: .7rem 0; }
 .cita blockquote { margin: 0; padding: .2rem 0 .2rem .9rem; border-left: 3px solid var(--acento); white-space: pre-line; unicode-bidi: isolate; }
 .cita figcaption { color: var(--tenue); font-size: .92rem; padding-left: 1.1rem; }
@@ -114,11 +116,12 @@ legend { font-weight: 600; padding: 0 .3rem; }
 
 .mandos { display: flex; flex-wrap: wrap; gap: .5rem; }
 .lienzo svg { display: block; width: 100%; height: 60vh; min-height: 18rem; background: var(--papel); border: 1px solid var(--linea); border-radius: .4rem; touch-action: none; cursor: grab; }
-.lienzo text { font-size: 13px; fill: var(--texto); text-anchor: middle; paint-order: stroke; stroke: var(--papel); stroke-width: 4px; stroke-linejoin: round; user-select: none; }
+.lienzo text { fill: var(--texto); text-anchor: middle; paint-order: stroke; stroke: var(--papel); stroke-width: .28em; stroke-linejoin: round; user-select: none; }
+.arista path, .nodo circle { vector-effect: non-scaling-stroke; }
 .arista path { fill: none; stroke: var(--tenue); stroke-width: 1.5px; }
 .arista polygon { fill: var(--tenue); }
-.arista text { font-size: 11px; fill: var(--tenue); visibility: hidden; }
-.arista.con-texto text, .arista.cercana text { visibility: visible; }
+.arista text { fill: var(--tenue); visibility: hidden; }
+.nodo.callado text { visibility: hidden; }
 .arista.matizada path { stroke-dasharray: 5 4; }
 .arista.cercana path { stroke: var(--acento); stroke-width: 2.5px; }
 .arista.cercana polygon { fill: var(--acento); }
@@ -128,7 +131,7 @@ legend { font-weight: 600; padding: 0 .3rem; }
 .arista path.aspa, .leyenda path.aspa { stroke: var(--error); stroke-width: 3px; stroke-dasharray: none; }
 .arista.negada text { fill: var(--error); font-weight: 700; }
 .arista rect { fill: var(--papel); visibility: hidden; }
-.arista.con-texto rect, .arista.cercana rect { visibility: visible; }
+.arista.rotulada text, .arista.rotulada rect { visibility: visible; }
 .leyenda { display: flex; flex-wrap: wrap; gap: .2rem 1.4rem; list-style: none; padding: 0; margin: .5rem 0 0; font-size: .92rem; }
 .leyenda svg { width: 44px; height: 14px; vertical-align: middle; margin-right: .4rem; }
 .leyenda .matizada path { stroke-dasharray: 5 4; }

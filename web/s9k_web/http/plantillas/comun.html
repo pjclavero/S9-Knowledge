@@ -1,4 +1,8 @@
 {# Piezas comunes. Todo texto pasa por el escape automático. #}
+{% macro nivel(n) %}
+<span class="marca-nivel{% if reservado(n) %} reservado{% endif %}">{{ "Reservado" if reservado(n) else "Visibilidad" }}: {{ n|es }}</span>
+{%- endmacro %}
+
 {% macro errores_de(errores) %}
 {% if errores %}
 <div class="error" role="alert">
@@ -68,7 +72,7 @@
 {% if c.state != "vigente" %}<span class="marca-estado">{{ c.state|es }}</span> {% endif %}
 {% if c.corrected %}<span class="marca-estado">Corregida por una persona</span> {% endif %}
 {% if c.fuente_revelacion_es %}<span class="marca-estado">{{ c.fuente_revelacion_es }}</span> {% endif %}
-{% if c.nivel_visibilidad %}<span class="marca-nivel">Visibilidad: {{ c.nivel_visibilidad|es }}</span> {% endif %}
+{% if c.nivel_visibilidad %}{{ nivel(c.nivel_visibilidad) }} {% endif %}
 {% endmacro %}
 
 {% macro calificadores(boveda, c) %}
@@ -153,7 +157,7 @@
 <h3>También se cierra <span class="cuenta">({{ a.cerradas|length }})</span></h3>
 <div class="tabla"><table>
   <thead><tr><th scope="col">Qué</th><th scope="col">Texto</th><th scope="col">Ahora</th><th scope="col">Después</th></tr></thead>
-  <tbody>{% for x in a.cerradas %}<tr><td data-titulo="Qué">{{ x.elemento.tipo|es }}</td><td data-titulo="Texto">{{ x.texto_es }}</td><td data-titulo="Ahora">{{ x.nivel_actual|es }}</td><td data-titulo="Después">{{ x.nivel_nuevo|es }}</td></tr>{% endfor %}</tbody>
+  <tbody>{% for x in a.cerradas %}<tr><td data-titulo="Qué">{{ x.elemento.tipo|es }}</td><td data-titulo="Texto">{{ x.texto_es }}</td><td data-titulo="Ahora">{{ nivel(x.nivel_actual) }}</td><td data-titulo="Después">{{ nivel(x.nivel_nuevo) }}</td></tr>{% endfor %}</tbody>
 </table></div>
 {% endif %}
 {{ sustituidas(a.sustituidas) }}

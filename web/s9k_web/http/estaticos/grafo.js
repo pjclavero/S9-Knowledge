@@ -6,10 +6,11 @@
   if (!raiz || !window.fetch) return;
   const SVG = "http://www.w3.org/2000/svg";
   const TOPE = Number(raiz.dataset.tope), PASO = Number(raiz.dataset.paso);
-  const RADIO = 11, LARGO = 130, CON_TEXTO = 24;
+  const RADIO = 11, LARGO = 130, CON_TEXTO = 24, LETRA = 14;
   const estado = raiz.querySelector(".estado"), lienzo = raiz.querySelector(".lienzo"), panel = raiz.querySelector(".panel");
   const tabla = document.querySelector("#relaciones tbody"), recorte = document.getElementById("recorte");
   const nodos = new Map(), aristas = new Map();
+  let lineas = [];                                  // lo que se dibuja: las que dicen lo mismo de las mismas dos van en una
   const vista = { x: 0, y: 0, escala: 1 };
   let centro = null, elegido = null, activo = null, ocupado = false, arrastre = null;
 
@@ -36,9 +37,12 @@
     a.href = direccion;
     return a;
   };
+  const orden = new Intl.Collator("es", { numeric: true });     // «Vecina 2» antes que «Vecina 10»
   const cuantas = (n, una, varias) => `${n} ${n === 1 ? una : varias}`;
   const suyas = (id) => [...aristas.values()].filter((a) => a.de === id || a.a === id);
   const relacion = (a) => (a.niega ? "no " : "") + a.relacion;
+  /* En pantalla, la letra y los círculos no bajan de su tamaño por mucho que se aleje. */
+  const letra = () => LETRA / vista.escala, radio = () => RADIO / Math.min(1, vista.escala);
   const corto = (t) => (t.length > 26 ? `${t.slice(0, 25)}…` : t);
 
   function decir(extra) {
@@ -68,6 +72,8 @@
         x: primero ? 0 : (origen ? origen.x : 0) + Math.cos(giro) * lejos,
         y: primero ? 0 : (origen ? origen.y : 0) + Math.sin(giro) * lejos });
     });
+    const nombre = (i) => nodos.get(i)?.nombre || "";
+    datos.aristas.sort((p, q) => orden.compare(nombre(p.de) + p.relacion + nombre(p.a), nombre(q.de) + q.relacion + nombre(q.a)));
     for (const a of datos.aristas) if (nodos.has(a.de) && nodos.has(a.a)) aristas.set(a.id, a);
     const n = nodos.get(datos.centro);
     n.limite = datos.limite;
@@ -143,18 +149,18 @@
 
   /* ---------------------------------------------------------------- dibujo */
   function trazar(a) {
-    const p = nodos.get(a.de), q = nodos.get(a.a), { camino, texto, punta, aspa, fondo } = a.piezas;
+    const p = nodos.get(a.de), q = nodos.get(a.a), { camino, texto, punta, aspa, fondo } = a.piezas, R = radio(), u = R / RADIO;
     /* El texto va sobre un fondo: si no, la línea asoma entre las palabras. */
     const tapar = () => {
       const c = texto.getBBox();
-      for (const [k, v] of Object.entries({ x: c.x - 3, y: c.y - 1, width: c.width + 6, height: c.height + 2 })) fondo.setAttribute(k, v);
+      for (const [k, v] of Object.entries({ x: c.x - 3 * u, y: c.y - u, width: c.width + 6 * u, height: c.height + 2 * u })) fondo.setAttribute(k, v);
     };
-    const tachar = (x, y) => { if (aspa) aspa.setAttribute("d", `M ${x - 6} ${y - 6} L ${x + 6} ${y + 6} M ${x - 6} ${y + 6} L ${x + 6} ${y - 6}`); };
+    const tachar = (x, y) => { if (aspa) aspa.setAttribute("d", `M ${x - 6 * u} ${y - 6 * u} L ${x + 6 * u} ${y + 6 * u} M ${x - 6 * u} ${y + 6 * u} L ${x + 6 * u} ${y - 6 * u}`); };
     if (p === q) {
-      camino.setAttribute("d", `M ${p.x - 6} ${p.y - RADIO} C ${p.x - 40} ${p.y - 60}, ${p.x + 40} ${p.y - 60}, ${p.x + 6} ${p.y - RADIO}`);
+      camino.setAttribute("d", `M ${p.x - 6 * u} ${p.y - R} C ${p.x - 40 * u} ${p.y - 60 * u}, ${p.x + 40 * u} ${p.y - 60 * u}, ${p.x + 6 * u} ${p.y - R}`);
       texto.setAttribute("x", p.x);
-      texto.setAttribute("y", p.y - 52);
-      tachar(p.x + 23, p.y - 40);
+      texto.setAttribute("y", p.y - 52 * u);
+      tachar(p.x + 23 * u, p.y - 40 * u);
       tapar();
       return;
     }
@@ -165,16 +171,16 @@
       const ex = cx - n.x, ey = cy - n.y, l = Math.hypot(ex, ey) || 1;
       return [n.x + (ex / l) * r, n.y + (ey / l) * r, ex / l, ey / l];
     };
-    const [ax, ay] = hacia(p, RADIO + 1), [bx, by, ux, uy] = hacia(q, RADIO + (a.dirigida ? 3 : 1));
+    const [ax, ay] = hacia(p, R + u), [bx, by, ux, uy] = hacia(q, R + (a.dirigida ? 3 : 1) * u);
     camino.setAttribute("d", `M ${ax} ${ay} Q ${cx} ${cy} ${bx} ${by}`);
     texto.setAttribute("x", (ax + 2 * cx + bx) / 4);
-    texto.setAttribute("y", (ay + 2 * cy + by) / 4 + 4);
+    texto.setAttribute("y", (ay + 2 * cy + by) / 4 + letra() * 0.3);
     tapar();
     const t = 0.78, enCurva = (desde, medio, fin) => (1 - t) * (1 - t) * desde + 2 * t * (1 - t) * medio + t * t * fin;
     tachar(enCurva(ax, cx, bx), enCurva(ay, cy, by));             // cerca del destino, lejos del texto
     if (punta) {                                    // de la base, a 10 del borde, a la entidad de destino
-      const x = bx + ux * 10, y = by + uy * 10;
-      punta.setAttribute("points", `${bx},${by} ${x - uy * 5},${y + ux * 5} ${x + uy * 5},${y - ux * 5}`);
+      const x = bx + ux * 10 * u, y = by + uy * 10 * u;
+      punta.setAttribute("points", `${bx},${by} ${x - uy * 5 * u},${y + ux * 5 * u} ${x + uy * 5 * u},${y - ux * 5 * u}`);
     }
   }
 
@@ -185,30 +191,33 @@
   function pintar() {
     capaAristas.replaceChildren();
     capaNodos.replaceChildren();
-    const pares = new Map();
+    const iguales = new Map(), pares = new Map();
     for (const a of aristas.values()) {
+      const extremos = a.dirigida ? [a.de, a.a] : [a.de, a.a].sort(), clave = JSON.stringify([extremos, a.dirigida, relacion(a), a.matices]);
+      if (iguales.has(clave)) iguales.get(clave).suyas.push(a);
+      else iguales.set(clave, { ...a, suyas: [a] });
+    }
+    lineas = [...iguales.values()];
+    for (const a of lineas) {
       const par = [a.de, a.a].sort().join(" ");
       pares.set(par, [...(pares.get(par) || []), a]);
     }
     for (const varias of pares.values()) varias.forEach((a, i) => { a.curva = (i - (varias.length - 1) / 2) * 44; });
-    for (const a of aristas.values()) {
-      const g = enSvg("g", `arista${a.matices.length ? " matizada" : ""}${a.niega ? " negada" : ""}${aristas.size <= CON_TEXTO ? " con-texto" : ""}`);
+    for (const a of lineas) {
+      const g = enSvg("g", `arista${a.matices.length ? " matizada" : ""}${a.niega ? " negada" : ""}`);
       const camino = enSvg("path"), texto = enSvg("text"), punta = a.dirigida && a.de !== a.a ? enSvg("polygon") : null;
       const aspa = a.niega ? enSvg("path", "aspa") : null, fondo = enSvg("rect");
-      texto.textContent = corto(relacion(a)) + (a.matices.length ? ` (${a.matices.join(", ")})` : "");
+      texto.textContent = corto(relacion(a)) + (a.matices.length ? ` (${a.matices.join(", ")})` : "") + (a.suyas.length > 1 ? ` × ${a.suyas.length}` : "");
       g.setAttribute("aria-hidden", "true");
       g.append(camino, ...(punta ? [punta] : []), ...(aspa ? [aspa] : []), fondo, texto);
       a.piezas = { camino, texto, punta, aspa, fondo };
       a.grupo = g;
       capaAristas.append(g);
-      trazar(a);
     }
     if (!nodos.has(activo)) activo = centro;
     for (const n of nodos.values()) {
       const g = enSvg("g", `nodo${n.id === centro ? " centro" : ""}`), punto = enSvg("circle"), foco = enSvg("circle", "foco"), texto = enSvg("text");
-      punto.setAttribute("r", RADIO);
-      foco.setAttribute("r", RADIO + 6);
-      texto.setAttribute("y", RADIO + 16);
+      n.piezas = { punto, foco, texto };
       texto.textContent = corto(n.nombre);
       g.setAttribute("role", "button");
       g.setAttribute("tabindex", n.id === activo ? "0" : "-1");
@@ -242,18 +251,65 @@
     }));
   }
 
+  /* ------------------------------------------------------------- etiquetas */
+  /* Primero las de lo elegido; después, las que quepan sin pisar otra ni un círculo. Las demás salen al acercar o al elegir. */
+  function rotular() {
+    const puestas = [], R = radio(), margen = 2 / vista.escala;
+    const caja = (t, x, y) => {
+      const c = t.getBBox();
+      return [c.x + x - margen, c.y + y - margen, c.x + x + c.width + margen, c.y + y + c.height + margen];
+    };
+    const pisa = (p, q) => p[0] < q[2] && q[0] < p[2] && p[1] < q[3] && q[1] < p[3];
+    const cabe = (c, propio) => {
+      if (puestas.some((p) => pisa(c, p)) || [...nodos.values()].some((n) => n !== propio && pisa(c, [n.x - R, n.y - R, n.x + R, n.y + R]))) return false;
+      puestas.push(c);
+      return true;
+    };
+    const vecinas = new Set(suyas(elegido).flatMap((a) => [a.de, a.a]));
+    const peso = (n) => (n.id === elegido ? 1e6 : 0) + (n.id === centro ? 1e5 : 0) + (vecinas.has(n.id) ? 1e4 : 0) + suyas(n.id).length;
+    for (const n of [...nodos.values()].sort((p, q) => peso(q) - peso(p))) {
+      const c = caja(n.piezas.texto, n.x, n.y), forzada = n.id === elegido;
+      if (forzada) puestas.push(c);
+      n.grupo.classList.toggle("callado", !forzada && !cabe(c, n));
+    }
+    const cerca = (a) => a.de === elegido || a.a === elegido;
+    for (const a of [...lineas].sort((p, q) => (q.niega - p.niega) || (cerca(q) - cerca(p)))) {
+      const toca = lineas.length <= CON_TEXTO || cerca(a);
+      a.grupo.classList.toggle("rotulada", toca && cabe(caja(a.piezas.texto, 0, 0), null));
+    }
+  }
+
+  function medir() {
+    const R = radio(), t = letra();
+    svg.setAttribute("font-size", t);
+    capaAristas.setAttribute("font-size", t * 0.93);
+    for (const n of nodos.values()) {
+      n.piezas.punto.setAttribute("r", R);
+      n.piezas.foco.setAttribute("r", R * 1.55);
+      n.piezas.texto.setAttribute("y", R + t * 1.05);
+    }
+    lineas.forEach(trazar);
+    rotular();
+  }
+
   /* ---------------------------------------------------------------- vista */
+  let medida = 0;
   function mirar() {
     const w = lienzo.clientWidth || 600, h = svg.clientHeight || 400;
     svg.setAttribute("viewBox", `${vista.x - w / vista.escala / 2} ${vista.y - h / vista.escala / 2} ${w / vista.escala} ${h / vista.escala}`);
+    if (medida !== vista.escala) {
+      medida = vista.escala;
+      medir();
+    }
   }
 
   function encajar() {
     const xs = [...nodos.values()].map((n) => n.x), ys = [...nodos.values()].map((n) => n.y);
-    const x0 = Math.min(...xs) - 80, x1 = Math.max(...xs) + 80, y0 = Math.min(...ys) - 60, y1 = Math.max(...ys) + 50;
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
     vista.x = (x0 + x1) / 2;
     vista.y = (y0 + y1) / 2;
-    vista.escala = Math.max(0.15, Math.min(1.3, (lienzo.clientWidth || 600) / (x1 - x0), (svg.clientHeight || 400) / (y1 - y0)));
+    vista.escala = Math.max(0.15, Math.min(1.3, ((lienzo.clientWidth || 600) - 110) / (x1 - x0 || 1), ((svg.clientHeight || 400) - 90) / (y1 - y0 || 1)));
+    medida = 0;                                     // aunque la escala no cambie, lo dibujado sí
     mirar();
   }
 
@@ -270,13 +326,14 @@
       n.grupo.setAttribute("aria-pressed", String(n.id === id));
       n.grupo.setAttribute("tabindex", n.id === id ? "0" : "-1");
     }
-    for (const a of aristas.values()) a.grupo.classList.toggle("cercana", a.de === id || a.a === id);
+    for (const a of lineas) a.grupo.classList.toggle("cercana", a.de === id || a.a === id);
+    if (medida) rotular();
     const n = nodos.get(id), lista = de("ul"), acciones = de("p", undefined, "acciones"), botones = de("p");
-    for (const a of suyas(id)) {
+    for (const a of lineas.filter((x) => x.de === id || x.a === id)) {
       const li = de("li");
       li.append(`${nodos.get(a.de).nombre} — ${relacion(a)} — ${nodos.get(a.a).nombre} `);
       for (const x of a.matices) li.append(de("span", x, "marca-matiz"), " ");
-      li.append(enlace("Ver su cita", a.afirmacion));
+      a.suyas.forEach((x, i) => li.append(i ? " " : "", enlace(a.suyas.length > 1 ? `Ver la cita ${i + 1}` : "Ver su cita", x.afirmacion)));
       lista.append(li);
     }
     acciones.append(enlace("Ver su ficha", n.ficha));
@@ -338,7 +395,7 @@
       arrastre.n.x += dx;
       arrastre.n.y += dy;
       mover(arrastre.n);
-      suyas(arrastre.n.id).forEach(trazar);
+      lineas.filter((a) => a.de === arrastre.n.id || a.a === arrastre.n.id).forEach(trazar);
     } else {
       vista.x -= dx;
       vista.y -= dy;
@@ -350,13 +407,14 @@
     const { n, movido } = arrastre;
     arrastre = null;
     if (n && !movido) elegir(n.id);
+    else if (n) rotular();
   });
   svg.addEventListener("pointercancel", () => { arrastre = null; });
   raiz.querySelector(".mandos").addEventListener("click", (ev) => {
-    const orden = ev.target.dataset.orden;
-    if (orden === "acercar") acercar(1.3);
-    if (orden === "alejar") acercar(1 / 1.3);
-    if (orden === "encajar") encajar();
+    const mando = ev.target.dataset.orden;
+    if (mando === "acercar") acercar(1.3);
+    if (mando === "alejar") acercar(1 / 1.3);
+    if (mando === "encajar") encajar();
   });
   window.addEventListener("resize", () => { if (nodos.size) mirar(); });
 

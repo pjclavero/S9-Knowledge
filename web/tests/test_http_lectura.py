@@ -145,7 +145,8 @@ def test_lo_oculto_y_lo_inexistente_dan_la_misma_respuesta_en_todas_las_rutas(ap
         if "{ambito_id}" in ruta:                              # quien dirige otra partida
             una, otra = directora.ver(con(ruta, w, 1)), directora.ver(con(ruta, w, 2, vault_id=V))
             assert una == otra and una.estado == 404, ruta
-    una, otra = (dentro(app, "administradora").ver(f"/administracion/accesos/{i}") for i in (w["ajena"], "no-existe"))
+    administradora = dentro(app, "administradora")             # en una sola sesión: la ficha de los formularios es de cada una
+    una, otra = (administradora.ver(f"/administracion/accesos/{i}") for i in (w["ajena"], "no-existe"))
     assert una == otra and una.estado == 404
 
 
@@ -280,3 +281,31 @@ def test_cabeceras_en_toda_respuesta_y_nada_en_linea_ni_de_fuera(app, w, caplog)
     for p in [*(HTTP / "plantillas").iterdir(), *(HTTP / "estaticos").iterdir()]:
         t = p.read_text(encoding="utf-8")
         assert not re.search(r"\|\s*safe|autoescape|style=|<style|\son[a-z]+=|javascript:|@import|url\(|(?:src|href)=\"(?:https?:)?//", t), p.name
+
+
+def test_las_listas_largas_van_en_orden_natural_y_se_filtran_por_su_inicial(tmp_path):
+    m = Mundo()
+    l = Lote("vecindario", doc="vecindario")
+    for i in range(1, 31):
+        x = l.frase(f"El Molino linda con Vecina {i}")
+        l.afirma(l.entidad("el Molino", x), "linda_con", l.entidad(f"Vecina {i}", x), x, clave=f"linda-{i}")
+    m.lote(l)
+    w = Puesto(tmp_path, m)
+    g = dentro(montar(w), "general")
+    tipo = next(n.key for n in w.abrir("general").arbol() if any(e.label_es == "Vecina 2" for e in n.children))
+    base = f"/bovedas/{V}?tipo={tipo}"
+    p = g.ver(f"{base}&letra=V")
+    vecinas = re.findall(">(Vecina [0-9]+)<", p.texto)
+    assert vecinas == [f"Vecina {i}" for i in range(1, 26)] and "el Molino" not in p.texto and "letra=V&amp;desde=25" in p.texto
+    assert "letra=V" in g.ver(base).texto and "Vecina" not in g.ver(f"{base}&letra=M").texto
+
+
+def test_las_horas_se_dan_en_utc_y_dicho_para_que_el_navegador_las_pase_a_la_suya():
+    assert etiquetas.instante(0) == '<time datetime="1970-01-01T00:00:00Z">01-01-1970 00:00 (UTC)</time>'
+    assert etiquetas.fecha("<b>") == "<b>" and not hasattr(etiquetas.fecha("<b>"), "__html__")      # lo que no es una fecha se escapa después
+
+
+def test_un_nivel_reservado_se_distingue_sin_depender_del_color(w, app):
+    p = dentro(app, "directora").ver(f"/bovedas/{V}/afirmaciones/{derive_id('clm', V, 'rumor')}?ambito={P1_}").texto
+    nivel = w.abrir("directora", ambito_id=P1_).afirmacion(derive_id("clm", V, "rumor")).nivel_visibilidad
+    assert ("Reservado:" in p) == etiquetas.reservado(nivel) and etiquetas.es(nivel) in p

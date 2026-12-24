@@ -3,9 +3,13 @@
 Un valor sin texto es un fallo del programa (`KeyError`), nunca un código en pantalla."""
 from __future__ import annotations
 
+import re
+import unicodedata
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from enum import StrEnum
+
+from markupsafe import Markup
 
 from s9k_contrato.comun import NivelVisibilidad, Postura, Severidad, TemporalPrecision, TemporalValue
 from s9k_contrato.conocimiento import AttributionKind, DecidedBy, Modality, Polarity
@@ -70,10 +74,10 @@ def tiempo(t: TemporalValue) -> str:
     return dicho if calendario in ("", "desconocido", "gregoriano") else f"{dicho} (calendario {calendario})"
 
 
-def instante(d: datetime | float) -> str:
-    """Con su huso, el del servidor."""
-    d = datetime.fromtimestamp(d, timezone.utc) if isinstance(d, (int, float)) else d
-    return d.astimezone().strftime("%d-%m-%Y %H:%M (%Z)")
+def instante(d: datetime | float) -> Markup:
+    """En UTC, y dicho; `hora.js` lo pasa a la hora de quien mira. Solo lleva números: nada de aquí viene de un documento."""
+    d = datetime.fromtimestamp(d, timezone.utc) if isinstance(d, (int, float)) else d.astimezone(timezone.utc)
+    return Markup('<time datetime="{}">{} (UTC)</time>').format(d.strftime("%Y-%m-%dT%H:%M:%SZ"), d.strftime("%d-%m-%Y %H:%M"))
 
 
 def fecha(iso: str) -> str:
@@ -82,6 +86,26 @@ def fecha(iso: str) -> str:
         return instante(datetime.fromisoformat(iso))
     except ValueError:
         return iso
+
+
+def natural(texto: str) -> list[tuple[int, int, str]]:
+    """Para ordenar como lo haría una persona: «Vecina 2» antes que «Vecina 10», sin mirar mayúsculas ni tildes."""
+    return [(0, int(x), "") if x.isdigit() else (1, 0, x) for x in re.findall("[0-9]+|[^0-9]+", _plano(texto))]
+
+
+def _plano(texto: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", texto).casefold() if not unicodedata.combining(c))
+
+
+def letra(texto: str) -> str:
+    """La inicial por la que se busca en una lista larga; lo que no empieza por una letra va junto."""
+    c = _plano(texto)[:1].upper()
+    return c if c.isalpha() else "#"
+
+
+def reservado(n: NivelVisibilidad) -> bool:
+    """No lo ve cualquiera que pertenezca al ámbito."""
+    return n not in (NivelVisibilidad.general, NivelVisibilidad.referencia, NivelVisibilidad.campana, NivelVisibilidad.partida)
 
 
 def matices(c: ClaimView | AristaView, hablante: str | None) -> list[str]:

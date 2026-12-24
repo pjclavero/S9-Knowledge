@@ -263,7 +263,9 @@ def registrar(app: FastAPI, web: Web) -> None:
             esperan = {x.id: x for x in (*a.elementos, *a.uno_a_uno)}
             for v in b.ordenar("fragmentos", documento_id):
                 suyo = v.fragmento.elemento.id
-                piezas += [(x, suyo, x.elemento in a.uno_a_uno) for x in (v.fragmento, *v.citas) if x.elemento.id in esperan]
+                # De un fragmento, lo que dice son sus citas: sin ellas se decidiría a ciegas.
+                dice = [c.texto_es for c in v.citas]
+                piezas += [(x, suyo, x.elemento in a.uno_a_uno, dice if x is v.fragmento else []) for x in (v.fragmento, *v.citas) if x.elemento.id in esperan]
         decide_aqui = a.clase == "nivel" and a.elemento.tipo != T.fragmento
         return web.pagina(request, "aviso.html", estado, boveda=b, a=a, documento_id=documento_id, piezas=piezas, decide_aqui=decide_aqui,
                           propuesta=proponer(b, a.elemento, nivel) if nivel and decide_aqui else None, vista=huella(esperados(a)),
