@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Pasar a otro ámbito · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<p><a href="{{ boveda.enlace("/documentos/" ~ d.document_id) }}">El documento</a></p>
+<h1>Pasar a otro ámbito</h1>
+<p class="dicho"><bdi>{{ d.titulo }}</bdi></p>
+{{ m.errores_de(errores) }}
+{% set accion = boveda.enlace("/documentos/" ~ d.document_id ~ "/ambito") %}
+{% if not aqui %}
+<p>Es de {{ boveda.nombre_ambito(d.ambito_id) or "otro ámbito" }}. <a href="{{ boveda.enlace("/documentos/" ~ d.document_id ~ "/ambito", ambito=d.ambito_id) }}">Pasarlo desde allí</a></p>
+{% elif not destinos %}
+<p>No hay ningún otro ámbito al que puedas pasarlo: hace falta poder clasificar en él.</p>
+{% else %}
+{% if not inf %}
+<p>Todo lo que sale de él deja este ámbito y pasa al otro, como si se hubiera leído allí. Primero se ensaya: no cambia nada, y consta en el registro.</p>
+<form method="post" action="{{ accion }}" class="estrecho">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label for="destino">A qué ámbito</label>
+  <select id="destino" name="destino" required>
+    <option value="">Elige uno</option>
+    {% for a in destinos %}<option value="{{ a.ambito_id }}"{% if a.ambito_id == puesto.destino %} selected{% endif %}>{{ a.nombre }} ({{ a.nivel|es }})</option>{% endfor %}
+  </select>
+  <label for="nivel">Quién podrá verlo allí</label>
+  {{ m.niveles("nivel", "nivel", puesto.nivel, "Lo que declaró su fuente") }}
+  <p class="ayuda">Solo puede ser más reservado que lo que declaró su fuente.</p>
+  {{ m.motivo("motivo", puesto.motivo) }}
+  <button>Ensayarlo</button>
+</form>
+{% else %}
+<section>
+<h2>Lo que pasaría</h2>
+<dl>
+  <dt>Pasaría a</dt><dd>{{ boveda.nombre_ambito(puesto.destino) or "otro ámbito" }}</dd>
+  <dt>Quién podría verlo allí</dt><dd>{% for n in NIVELES if n.value == puesto.nivel %}{{ n|es }}{% else %}Lo que declaró su fuente{% endfor %}</dd>
+  <dt>Motivo</dt><dd>{{ puesto.motivo }}</dd>
+</dl>
+{{ m.informe_de_paso(boveda, inf) }}
+{% if not inf.vacia %}
+<form method="post" action="{{ accion }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% for k in ("destino", "nivel", "motivo") %}<input type="hidden" name="{{ k }}" value="{{ puesto[k] }}">{% endfor %}
+  <input type="hidden" name="huella" value="{{ inf.huella }}">
+  <button>Pasarlo de verdad</button>
+</form>
+{% endif %}
+<p><a href="{{ accion }}">Ensayar otra cosa</a></p>
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}

@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Aviso · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+{% set ruta = "/avisos/" ~ a.aviso_id %}
+<p><a href="{{ boveda.enlace("/avisos") }}">Avisos</a></p>
+{% if a.clase == "por_decidir" %}
+<h1>Decidir lo que espera en <bdi>{{ a.texto_es }}</bdi></h1>
+<p>{{ a.ocultacion_es }}</p>
+{{ m.errores_de(errores) }}
+<h2>Lo que espera <span class="cuenta">({{ a.elementos|length + a.uno_a_uno|length }})</span></h2>
+<ul class="afirmaciones">
+  {% for x, fragmento_id, suelto, dice in piezas %}
+  <li class="afirmacion">
+    <p>{{ x.elemento.tipo|es }}, ahora «{{ x.nivel|es }}»{% if suelto %} <span class="marca-matiz">Dice algo de lo que alguien ocultó</span>{% endif %}<br>{{ x.texto_es }}{% if x.elemento.tipo == "fragmento" and not dice %}, del que no hay ninguna cita a tu vista{% endif %}</p>
+    {% for t in dice %}<blockquote>{{ t }}</blockquote>{% endfor +%}
+    <p>{% if x.elemento.tipo == "evidencia" %}<a href="{{ boveda.enlace("/clasificar/evidencia/" ~ x.elemento.id, documento=documento_id) }}">Decidir solo esta cita</a>{% else %}<a href="{{ boveda.enlace("/documentos/" ~ documento_id ~ "/fragmentos/" ~ fragmento_id) }}">Decidir solo este fragmento</a>{% endif %}</p>
+  </li>
+  {% endfor %}
+</ul>
+<section>
+<h2>Decidirlo de una vez</h2>
+<p>El mismo nivel para todo lo de la lista.{% if a.uno_a_uno %} Lo que dice algo de lo ocultado solo se cierra así: para abrirlo, míralo y decídelo aparte.{% endif %}</p>
+<form method="post" action="{{ boveda.enlace(ruta) }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="vista" value="{{ vista }}">
+  <label for="nivel">Quién podrá verlo</label>
+  {{ m.niveles("nivel", "nivel") }}
+  {{ m.motivo("motivo", motivo) }}
+  <button>Confirmar para todo lo de la lista</button>
+</form>
+</section>
+{% else %}
+<h1>{{ "Una fuente con otro nivel" if a.clase == "nivel" else "Una fuente que da otro dato" }}</h1>
+<p class="tipo">{{ a.elemento.tipo|es }}{% if boveda.nombre_ambito(a.ambito_id) %} · {{ boveda.nombre_ambito(a.ambito_id) }}{% endif %}</p>
+<p class="dicho"><bdi>{{ a.texto_es }}</bdi></p>
+{% if a.ocultacion_es %}<p>{{ a.ocultacion_es }}</p>{% endif %}
+<dl>
+{% if a.clase == "nivel" %}
+  <dt>Nivel publicado</dt><dd>{{ a.nivel_publicado|es }}</dd>
+  <dt>Nivel de la fuente nueva</dt><dd>{{ a.nivel_fuente|es }}</dd>
+{% else %}
+  <dt>La fuente nueva dice{% if a.campo %} ({{ a.campo }}){% endif %}</dt><dd>{{ a.propuesto_es or "Otra cosa: míralo en su cita" }}</dd>
+{% endif %}
+</dl>
+{% if a.evidences %}<h2>Lo que dice la fuente nueva</h2>{{ m.citas(a.evidences) }}{% endif %}
+{{ m.errores_de(errores) }}
+{% if a.clase == "contradiccion" %}
+<section>
+<h2>Darlo por visto</h2>
+<p>Lo publicado se queda como está y el aviso se cierra. Para cambiar el dato publicado, ábrelo y elige «Corregir o retirar».</p>
+<form method="post" action="{{ boveda.enlace(ruta) }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {{ m.motivo("motivo", motivo) }}
+  <button>Dar por visto</button>
+</form>
+</section>
+{% elif decide_aqui %}
+{{ m.que_cambiaria(boveda, ruta, {}, propuesta.nivel.value if propuesta else "") }}
+{% if propuesta %}{{ m.confirmar(boveda, boveda.enlace(ruta), csrf, propuesta, motivo) }}{% endif %}
+{% else %}
+<p>Un fragmento se decide con sus citas y sus afirmaciones, en su documento.
+{% if documento_id %}<a href="{{ boveda.enlace("/documentos/" ~ documento_id ~ "/fragmentos/" ~ a.elemento.id) }}">Decidir el fragmento</a>{% else %}<a href="{{ boveda.enlace("/documentos") }}">Ir a los documentos</a>{% endif %}</p>
+{% endif %}
+{% endif %}
+{% endblock %}

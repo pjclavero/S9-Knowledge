@@ -11,9 +11,11 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json
 import re
 import sqlite3
+import threading
 import uuid
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, NamedTuple, Sequence
@@ -39,6 +41,7 @@ from s9k_contrato.publicacion import (
     Sesion,
     TipoDestinatario,
     grupo_id,
+    materializar_concesiones,
     membresia_id,
     revelacion_id,
 )
@@ -56,6 +59,7 @@ from s9k_integracion.escritor.fuentes import CLASIFICACION_CAMBIADA
 from s9k_integracion.escritor.lectura import registros_del_elemento
 from s9k_integracion.escritor.reclasificacion import InformeReclasificacion
 from s9k_integracion.escritor.resolucion import RECLASIFICADO
+from s9k_integracion.escritor.revelaciones import destinatario_de
 from s9k_integracion.escritor.visto import VISTA_CAMBIADA
 from s9k_integracion.origenes import AdministracionOrigenes
 
@@ -66,18 +70,18 @@ from .directorio import GESTION, AdministracionAccesos
 from .errores import (AbiertoEnOtroAmbito, AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer,
                       ClasificacionCambiada, DeshacerAntesOtra, DeshacerSinVer, DocumentoMasReservado, ErrorLectura, FaltaDecidir, NoSePuedeDeshacer,
                       FaltanPiezas, HayMasPorDecidir, NoDisponible, NoEncontrado, NoSePuedeCorregir, OrdenNoAplicable, OtraParada, PeticionInvalida,
-                      RegresoCambiado, SinConfirmar, SinPermiso, SoloVistaPrevia, VistaCambiada)
+                      RegresoCambiado, SinConfirmar, SinDestinatarios, SinPermiso, SoloVistaPrevia, VistaCambiada)
 from .instantanea import ETIQUETAS, Instantanea, Registro
 from .proyeccion import Proyeccion, es_deshacible, vista_ambito
 from .servicio import ServicioLectura
 from .trabajos import CANCELABLES, REANUDABLES, Trabajos
-from .textos import (AL_REGISTRAR_MIEMBRO, AL_REGISTRAR_SESION, ASIGNAR_DIRECCION,
+from .textos import (AL_REGISTRAR_MIEMBRO, AL_REGISTRAR_SESION, AL_REVELAR, ASIGNAR_DIRECCION,
                      CIERRE_DOCUMENTO, NOMBRE_EN_TITULOS, NOMBRE_LIMITES, NOMBRE_SE_LEE, NOMBRE_SIN_COMPROBAR, NOTAS_AJENAS,
                      PRIMERA_SESION, REVELADO_SIGUE,
                      SIGUEN_OCULTOS, SUSTITUYE_DECISIONES)
 from .vista import DesdeUnaVista, de_una_boveda, del_sistema, todas_declaradas
 from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, CambiosView, DesaparecidoView, DeshacerView, ElementoVisible, FragmentoView, GrupoView,
-                     IncidenciaView, RegistrarView,
+                     IncidenciaView, LlegaView, RegistrarView, RevelarView, SesionView,
                      NombreLegibleView, ParadasView, PausaView, PiezaCerradaView, PiezaConNombreView, PiezaView, ProcesarView, ProgresoBovedaView,
                      ProgresoDocumentoView, RegresoView, TrabajoView)
 
@@ -90,7 +94,9 @@ _RETIRABLES = {"ent": T.entidad, "clm": T.afirmacion, "idn": T.equivalencia_iden
 #: Lo que nombra una entidad y no se muestra sin ella.
 _DE_ENTIDAD = ((M.AFIRMACION, "referidos"), (M.EVENTO, "referidos"), (M.EQUIVALENCIA, "entidades"))
 #: Del uso de UNA bóveda, todo lo que se da: con una cuenta de llamadas se sabría cuántos trabajos ha habido.
-_CONSUMO = ("tokens_entrada", "tokens_salida", "coste_eur", "pared_s")
+#: Y sin afinar: con la cifra exacta se sabría, sumando, qué llamadas son suyas. De cada una, (partes, paso): partes en que se cuenta su
+#: unidad y de cuántas en cuántas se redondea. Tokens al millar, coste al céntimo y tiempo al minuto.
+_CONSUMO = {"tokens_entrada": (1, 1000), "tokens_salida": (1, 1000), "coste_eur": (100, 1), "pared_s": (1, 60)}
 
 _DIA = 86400
 
@@ -215,6 +221,16 @@ class _Contexto:
 _Preparada = tuple[list[str], dict[str, Any], list[ElementoVisible]]
 
 
+class _PorMandar(NamedTuple):
+    """Sin `objetivos`, no hay nada que hacer. `huella`: de lo que ve quien ordena."""
+
+    objetivos: list[str]
+    payload: dict[str, Any]
+    vista: Any
+    revision: int
+    huella: str
+
+
 #: Con lo publicado hoy, lo que hay que registrar y lo que cuenta de ello para saber si algo ha cambiado.
 _PorRegistrar = Callable[[_Contexto, Contexto], tuple[Any, tuple[Any, ...]]]
 _ORDEN_MAXIMO = 1_000_000
@@ -231,8 +247,28 @@ class _PorCorregir(NamedTuple):
     une_nota: bool
 
 
-def _consumo(r: Mapping[str, Any]) -> dict[str, Any]:
-    return {k: r.get(k) or 0 for k in _CONSUMO}
+def _vista_de(orden: Callable[..., Any], revision: int) -> dict[str, Any]:
+    """La revisión que se vio, si esa orden del escritor ya sabe comprobarla."""
+    return {"vista": {"revision": revision}} if "vista" in inspect.signature(orden).parameters else {}
+
+
+def _es_la_que_vio(version: str | None, hay: bool, ahora: str | None) -> None:
+    """Antes de cambiar una sesión o una membresía: `version`, la que tenía al abrir el formulario; `None`, que no existía."""
+    if hay and (version is None or version != ahora) or not hay and version is not None:
+        raise VistaCambiada
+
+
+def _consumo(*rs: Mapping[str, Any]) -> dict[str, Any]:
+    """La suma, redondeada. En `menos_de`, las cantidades que no llegan a la unidad: se dan como la unidad entera, nunca como cero."""
+    res: dict[str, Any] = {"menos_de": []}
+    for k, (partes, paso) in _CONSUMO.items():
+        n = sum(r.get(k) or 0 for r in rs) * partes / paso
+        if 0 < n < 1:
+            res["menos_de"].append(k)
+            n = 1
+        n = int(n + 0.5) * paso
+        res[k] = n / partes if partes > 1 else n
+    return res
 
 
 @todas_declaradas
@@ -245,6 +281,7 @@ class ServicioOrdenes(DesdeUnaVista):
         self._lectura, self._escritor, self._b, self._reloj = lectura, escritor, base, reloj
         self._trabajos, self._proveedores, self._origenes, self._cuentas = trabajos, proveedores, origenes, Autenticacion(base)
         self._accesos = AdministracionAccesos(base, lectura)
+        self._catalogo = threading.Lock()                     # sesiones y membresías, de una en una: entre mirar y escribir no entra otra
 
     # ------------------------------------------------------------- camino común
     def _autorizar(self, persona_id: str, vault_id: str, ambito_id: str, permiso: Permiso | frozenset[Permiso]) -> _Contexto:
@@ -951,43 +988,113 @@ class ServicioOrdenes(DesdeUnaVista):
                              motivo, huella)
 
     # ------------------------------------------------------------- revelaciones
-    @de_una_boveda
-    def revelar(self, persona_id: str, vault_id: str, ambito_id: str, elementos: Sequence[ElementoRef],
-                destinatario: Destinatario, session_id: str | None, motivo: str) -> None:
-        """Repetir una revelación vigente no hace nada; si se había revocado, es otra generación y lo cita."""
-        if not elementos or len({(e.tipo, e.id, e.subclave) for e in elementos}) != len(elementos) or \
-                any(e.tipo in (T.atributo, T.relacion) for e in elementos):
-            raise PeticionInvalida
-        motivo = motivo_valido(motivo)
-        objeto = ",".join(sorted(e.id for e in elementos))
-        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, "revelar", objeto, motivo=motivo, sesion=session_id,
-                         destinatario=destinatario.canonico()) as cx:
-            p = cx.p
-            if any(p.texto(e) is None for e in elementos):
-                raise NoEncontrado
-            sesion = next((s for s in p.sesiones if s.session_id == session_id and s.ambito_id == ambito_id), None)
-            if session_id is not None and sesion is None:
-                raise NoEncontrado
-            d = destinatario
-            conocido = {TipoDestinatario.personaje: lambda: d.id in p.entidades,
-                        TipoDestinatario.grupo: lambda: any(g.grupo_id == d.id and g.ambito_id == ambito_id for g in p.grupos),
-                        TipoDestinatario.participantes_sesion: lambda: True}.get(d.tipo, lambda: False)
-            if not conocido():
-                raise NoEncontrado
-            generacion, cita = self._generacion(cx, elementos, d, session_id)
-            if generacion is None:
-                return                                       # ya está revelado
+    def _manda(self, cx: _Contexto, op: CorrectionOp, mirar: Callable[[_Contexto], _PorMandar], motivo: str, huella: str | None = None,
+               *, con_huella: bool = True) -> Any:
+        """Manda la orden diciendo qué revisión se vio. Si el escritor avisa de que algo ha cambiado, se vuelve a mirar: si quien ordena vería
+        lo mismo, se reenvía sin decírselo; si no, `VistaCambiada`. `con_huella`: exige la de lo que se le enseñó."""
+        x = mirar(cx)
+        if con_huella and x.huella != huella:
+            raise VistaCambiada
+        vista = x.huella
+        for _ in range(REENVIOS + 1):
+            if not x.objetivos:
+                return x.vista                               # ya está hecho
+            try:
+                with _sin_detalles():
+                    self._corregir(cx, op, x.objetivos, {**x.payload, "vista": {"revision": x.revision}}, motivo)
+                return x.vista
+            except VistaCambiada:
+                x = mirar(self._autorizar(cx.persona_id, cx.vault_id, cx.ambito_id, Permiso.dirigir))
+                if x.huella != vista:
+                    raise
+        raise NoDisponible
+
+    def _revelado(self, cx: _Contexto, elementos: Sequence[ElementoRef], d: Destinatario, sesion: SesionView | None, motivo: str,
+                  generacion: int | None, cita: str | None = None) -> tuple[Revelacion | None, RevelarView]:
+        """La revelación y a quién llega, con la misma regla con la que el escritor la concede. Sin `generacion`, ya está hecha."""
+        r, llega, quien = None, [], cx.p.destinatario(d)
+        if quien is None:
+            raise NoEncontrado
+        if generacion is not None:
+            session_id = sesion.session_id if sesion else None
             try:
                 r = Revelacion(
-                    schema_version=CONTRACT_VERSION, vault_id=vault_id, ambito_id=ambito_id, elementos=list(elementos), destinatario=d,
-                    revelacion_id=revelacion_id(vault_id, ambito_id, elementos, d, session_id, generacion=generacion),
+                    schema_version=CONTRACT_VERSION, vault_id=cx.vault_id, ambito_id=cx.ambito_id, elementos=list(elementos), destinatario=d,
+                    revelacion_id=revelacion_id(cx.vault_id, cx.ambito_id, elementos, d, session_id, generacion=generacion),
                     session_id=session_id, session_order=sesion.orden if sesion else None, concedida_por=cx.nombre,
                     fuente=FuenteRevelacion(nota_es=motivo), procedencia=ProcedenciaRevelacion.manual, generacion=generacion,
                     tras_revocacion=cita, registrada_en=self._reloj(), motivo_es=motivo)
             except ValidationError:
                 raise PeticionInvalida from None
-            cx.solicitar()
-            self._ejecutar(cx, lambda: self._escritor.apply_revelation(r), M.REVELACION, r.revelacion_id)
+            s = cx.b.nodo(M.SESION, session_id)
+            miembros = [Membresia.model_validate_json(m["contenido"]) for m in cx.b.buscar(M.MEMBRESIA, "ambito_id", [cx.ambito_id])
+                        if (g := cx.b.nodo(M.GRUPO, m["grupo_id"])) is not None and g["estado"] == "vigente"]
+            with _sin_detalles():
+                ids = materializar_concesiones(r, Sesion.model_validate_json(s["contenido"]) if s is not None else None, miembros,
+                                               self._reloj()).beneficiarios
+            juegan = self._accesos.quien_juega(cx.vault_id)
+            llega = sorted((LlegaView(personaje_id=i, nombre=cx.p.entidades[i].label, personas=[n for _, n in juegan.get(i, [])])
+                            for i in ids if i in cx.p.entidades), key=lambda x: (x.nombre, x.personaje_id))
+            if not llega:                                    # haya o no alguien que no ve
+                raise SinDestinatarios
+        vistos = cx.p.visibles(elementos)
+        huella = M.huella("revelar", d.canonico(), str(generacion), sesion.model_dump_json() if sesion else "",
+                          *(x.model_dump_json() for x in vistos), "llega", *(x.model_dump_json() for x in llega))
+        return r, RevelarView(huella=huella, elementos=vistos, destinatario_es=quien, sesion=sesion, llega=llega, ya_revelado=r is None,
+                              aviso_es=AL_REVELAR)
+
+    def _exige_que_se_pueda(self, cx: _Contexto, objetivos: list[str], payload: dict[str, Any]) -> None:
+        """Lo que el escritor no admitiría, dicho ya al mirar."""
+        with _sin_detalles():
+            a = self._escritor.alcance_de(self._correccion(cx, CorrectionOp.revelar, objetivos, payload, "consulta"))
+        if a.codigo is not None:
+            raise _rechazo([a.codigo])
+
+    def _por_revelar(self, elementos: Sequence[ElementoRef], destinatario: Destinatario, session_id: str | None, motivo: str) \
+            -> Callable[[_Contexto], _PorMandar]:
+        if not elementos or len({(e.tipo, e.id, e.subclave) for e in elementos}) != len(elementos) or \
+                any(e.tipo in (T.atributo, T.relacion) for e in elementos):
+            raise PeticionInvalida
+
+        def mirar(cx: _Contexto) -> _PorMandar:
+            p, d = cx.p, destinatario
+            if any(p.texto(e) is None for e in elementos):
+                raise NoEncontrado
+            sesion = next((s for s in p.sesiones if s.session_id == session_id and s.ambito_id == cx.ambito_id), None)
+            if session_id is not None and sesion is None:
+                raise NoEncontrado
+            conocido = {TipoDestinatario.personaje: lambda: d.id in p.entidades,
+                        TipoDestinatario.grupo: lambda: any(g.grupo_id == d.id and g.ambito_id == cx.ambito_id for g in p.grupos),
+                        TipoDestinatario.participantes_sesion: lambda: True}.get(d.tipo, lambda: False)
+            if not conocido():
+                raise NoEncontrado
+            generacion, cita = self._generacion(cx, elementos, d, session_id)
+            r, v = self._revelado(cx, elementos, d, sesion, motivo, generacion, cita)
+            objetivos, payload = sorted({e.id for e in elementos}) if r is not None else [], {}
+            if r is not None:
+                payload = {"revelacion": r.model_dump(mode="json")}
+                self._exige_que_se_pueda(cx, objetivos, payload)
+            return _PorMandar(objetivos, payload, v, cx.b.revision, v.huella)
+        return mirar
+
+    @de_una_boveda
+    def que_revela(self, persona_id: str, vault_id: str, ambito_id: str, elementos: Sequence[ElementoRef], destinatario: Destinatario,
+                   session_id: str | None) -> RevelarView:
+        """Qué se revelaría, a qué personajes llega y quién juega cada uno. No cambia nada."""
+        mirar = self._por_revelar(elementos, destinatario, session_id, "consulta")
+        return mirar(self._autorizar(persona_id, vault_id, ambito_id, Permiso.dirigir)).vista
+
+    @de_una_boveda
+    def revelar(self, persona_id: str, vault_id: str, ambito_id: str, elementos: Sequence[ElementoRef],
+                destinatario: Destinatario, session_id: str | None, motivo: str, *, huella: str | None = None) -> RevelarView:
+        """Con la huella de `que_revela`: si ha cambiado a quién llega, no se revela nada. Repetir una revelación vigente no hace nada; si se
+        había revocado, es otra generación y lo cita."""
+        motivo = motivo_valido(motivo)
+        mirar = self._por_revelar(elementos, destinatario, session_id, motivo)
+        objeto = ",".join(sorted(e.id for e in elementos))
+        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, "revelar", objeto, motivo=motivo, sesion=session_id,
+                         destinatario=destinatario.canonico()) as cx:
+            return self._manda(cx, CorrectionOp.revelar, mirar, motivo, huella)
 
     @staticmethod
     def _generacion(cx: _Contexto, elementos: Sequence[ElementoRef], d: Destinatario, session_id: str | None) \
@@ -1010,21 +1117,50 @@ class ServicioOrdenes(DesdeUnaVista):
     def revocar(self, persona_id: str, vault_id: str, ambito_id: str, revelacion: str, motivo: str) -> None:
         """Revoca una revelación entera. El historial se conserva."""
         motivo = motivo_valido(motivo)
-        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, "revocar", revelacion, motivo=motivo) as cx:
-            if not any(r.revelacion_id == revelacion and r.ambito_id == ambito_id for r in cx.p.revelaciones):
+
+        def mirar(cx: _Contexto) -> _PorMandar:
+            r = next((r for r in cx.p.revelaciones if r.revelacion_id == revelacion and r.ambito_id == ambito_id), None)
+            if r is None:
                 raise NoEncontrado
-            self._corregir(cx, CorrectionOp.revocar_revelacion, [revelacion], {}, motivo)
+            return _PorMandar([revelacion], {}, None, cx.b.revision, r.model_dump_json())
+
+        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, "revocar", revelacion, motivo=motivo) as cx:
+            self._manda(cx, CorrectionOp.revocar_revelacion, mirar, motivo, con_huella=False)
+
+    def _por_resolver(self, propuesta_id: str, aceptar: bool) -> Callable[[_Contexto], _PorMandar]:
+        def mirar(cx: _Contexto) -> _PorMandar:
+            x = next((x for x in cx.p.propuestas if x.propuesta_id == propuesta_id and x.ambito_id == cx.ambito_id), None)
+            if x is None:
+                raise NoEncontrado
+            payload = {"propuesta_id": propuesta_id, **({} if aceptar else {"descartar": True})}
+            if not aceptar:
+                return _PorMandar([propuesta_id], payload, None, cx.b.revision, x.model_dump_json())
+            r = cx.b.nodo(M.PROPUESTA, propuesta_id)
+            d, elementos = destinatario_de(r), [e.elemento for e in x.elementos]
+            if d is None:
+                raise SinDestinatarios
+            sesion = next((s for s in cx.p.sesiones if s.session_id == r.get("session_id")), None)
+            if sesion is None and r.get("session_id") is not None:
+                raise NoEncontrado
+            _, v = self._revelado(cx, elementos, d, sesion, "consulta", 0)
+            self._exige_que_se_pueda(cx, [propuesta_id], payload)
+            return _PorMandar([propuesta_id], payload, v, cx.b.revision, v.huella)
+        return mirar
 
     @de_una_boveda
-    def resolver_propuesta(self, persona_id: str, vault_id: str, ambito_id: str, propuesta_id: str, aceptar: bool, motivo: str) -> None:
+    def que_revela_propuesta(self, persona_id: str, vault_id: str, ambito_id: str, propuesta_id: str) -> RevelarView:
+        """Lo mismo que `que_revela`, de una propuesta: su huella se devuelve al aceptarla."""
+        return self._por_resolver(propuesta_id, True)(self._autorizar(persona_id, vault_id, ambito_id, Permiso.dirigir)).vista
+
+    @de_una_boveda
+    def resolver_propuesta(self, persona_id: str, vault_id: str, ambito_id: str, propuesta_id: str, aceptar: bool, motivo: str, *,
+                           huella: str | None = None) -> None:
+        """Para aceptarla, con la huella de `que_revela_propuesta`; descartarla no enseña nada a nadie."""
         if type(aceptar) is not bool:
             raise PeticionInvalida
         motivo = motivo_valido(motivo)
         with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, "resolver_propuesta", propuesta_id, motivo=motivo, aceptar=aceptar) as cx:
-            if not any(x.propuesta_id == propuesta_id and x.ambito_id == ambito_id for x in cx.p.propuestas):
-                raise NoEncontrado
-            self._corregir(cx, CorrectionOp.revelar, [propuesta_id],
-                           {"propuesta_id": propuesta_id, **({} if aceptar else {"descartar": True})}, motivo)
+            self._manda(cx, CorrectionOp.revelar, self._por_resolver(propuesta_id, aceptar), motivo, huella, con_huella=aceptar)
 
     # ------------------------------------------------------------- cola y desaparecidos
     def _con_trabajos(self) -> Trabajos:
@@ -1117,7 +1253,8 @@ class ServicioOrdenes(DesdeUnaVista):
     @del_sistema
     def metricas(self, persona_id: str, vault_id: str | None = None, *, desde: float | None = None, hasta: float | None = None) -> dict[str, Any]:
         """Solo para quien administra el sistema. De todas: los agregados de la cola y del uso de proveedores (`ControlWorker.metricas`). De
-        una: solo su consumo y por días completos, porque cuántos trabajos o documentos tiene contaría los que no ve. `hasta`: hasta dónde llega."""
+        una: solo su consumo y por días completos, porque cuántos trabajos o documentos tiene contaría los que no ve. `hasta`: hasta dónde llega.
+        Redondeado (`_consumo`)."""
         self._cuentas.exigir_sistema(persona_id)
         _periodo(desde, hasta)
         if vault_id is not None:
@@ -1126,7 +1263,7 @@ class ServicioOrdenes(DesdeUnaVista):
         if vault_id is None:
             return m
         por = (m["uso"] or {}).get("por_proveedor", {})
-        return {"vault_id": vault_id, "hasta": hasta, "consumo": {k: sum(x[k] or 0 for x in por.values()) for k in _CONSUMO},
+        return {"vault_id": vault_id, "hasta": hasta, "consumo": _consumo(*por.values()),
                 "por_proveedor": {i: _consumo(x) for i, x in por.items()}}
 
     def _dias_completos(self, desde: float | None, hasta: float | None) -> tuple[float | None, float]:
@@ -1284,18 +1421,25 @@ class ServicioOrdenes(DesdeUnaVista):
     def _registra(self, persona_id: str, vault_id: str, ambito_id: str, accion: str, objeto: str, etiqueta: str, preparar: _PorRegistrar,
                   registrar: Callable[[Contexto, Any], Any], mandar: Callable[[Any], PublicationReceipt], motivo: str, huella: str | None,
                   aviso: Callable[[_Contexto], str]) -> RegistrarView:
-        """Sin `huella`, solo dice qué se abriría y a quién; para registrarlo se repite con la suya."""
+        """Sin `huella`, solo dice qué se abriría y a quién; para registrarlo se repite con la suya. Si entretanto otra persona cambió lo que se
+        vio (participantes, «compartida», la membresía), no se registra."""
         motivo = motivo_valido(motivo)
         if huella is None:
             return self._al_registrar(self._autorizar(persona_id, vault_id, ambito_id, Permiso.dirigir), preparar, registrar, aviso)[1]
-        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, accion, objeto, motivo=motivo) as cx:
-            nuevo, v = self._al_registrar(cx, preparar, registrar, aviso)
-            if v.huella != huella:
-                raise VistaCambiada
-            cx.solicitar()
-            with _sin_detalles():
-                self._ejecutar(cx, lambda: mandar(nuevo), etiqueta, objeto, volcar(nuevo))
-            return v
+        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, accion, objeto, motivo=motivo) as cx, self._catalogo:
+            for _ in range(REENVIOS + 1):
+                nuevo, v = self._al_registrar(cx, preparar, registrar, aviso)
+                if v.huella != huella:
+                    raise VistaCambiada
+                cx.solicitar()
+                try:
+                    with _sin_detalles():
+                        self._ejecutar(cx, lambda: mandar(nuevo, **_vista_de(mandar, cx.b.revision)), etiqueta, objeto, volcar(nuevo))
+                    return v
+                except VistaCambiada:                        # se vuelve a mirar: solo se reenvía si quien ordena vería lo mismo
+                    ahora = self._autorizar(persona_id, vault_id, ambito_id, Permiso.dirigir)
+                    cx.b, cx.p = ahora.b, ahora.p
+            raise NoDisponible
 
     def _al_registrar(self, cx: _Contexto, preparar: _PorRegistrar, registrar: Callable[[Contexto, Any], Any],
                       aviso: Callable[[_Contexto], str]) -> tuple[Any, RegistrarView]:
@@ -1343,13 +1487,14 @@ class ServicioOrdenes(DesdeUnaVista):
     @de_una_boveda
     def registrar_sesion(self, persona_id: str, vault_id: str, ambito_id: str, orden: int, titulo: str, motivo: str, *,
                          fecha_juego: date | None = None, participantes: Sequence[str] = (), compartida: bool = False,
-                         huella: str | None = None) -> RegistrarView:
-        """Registra la sesión número `orden` o la cambia: queda con lo que se da aquí. Si en ella participa alguien que quien ordena no ve,
+                         version: str | None = None, huella: str | None = None) -> RegistrarView:
+        """Registra la sesión número `orden` o la cambia: queda con lo que se da aquí. Para cambiarla, `version`, la de `SesionView` al abrir
+        el formulario: si ya no es esa, o si se creía nueva y no lo es, `VistaCambiada`, también al mirar. Si en ella participa alguien que quien ordena no ve,
         sigue en ella sin que se le diga."""
         titulo = _nombre_valido(titulo)
         if type(orden) is not int or not 0 <= orden <= _ORDEN_MAXIMO or type(compartida) is not bool or not _textos(vault_id, ambito_id) or \
                 isinstance(participantes, str) or not _textos(*participantes) or len({*participantes}) != len(participantes) or \
-                not (fecha_juego is None or type(fecha_juego) is date):
+                not (fecha_juego is None or type(fecha_juego) is date) or not isinstance(version, str | None):
             raise PeticionInvalida
         ident = _ident(sesion_id, vault_id, ambito_id, orden)
 
@@ -1364,7 +1509,10 @@ class ServicioOrdenes(DesdeUnaVista):
             datos = dict(session_id=ident, vault_id=vault_id, ambito_id=ambito_id, orden=orden, titulo=titulo, fecha_juego=fecha_juego,
                          compartida=compartida, participantes_autorizados=sorted({*participantes} | sin_ver))
             igual = ya is not None and all(getattr(ya, k) == v for k, v in datos.items())
-            vista = next((s.model_dump_json() for s in cx.p.sesiones if s.session_id == ident), None)
+            suya = next((s for s in cx.p.sesiones if s.session_id == ident), None)
+            if not igual:
+                _es_la_que_vio(version, ya is not None, suya.version if suya is not None else None)
+            vista = suya.model_dump_json() if suya is not None else None
             return ya if igual else Sesion(**datos, registrada_por=cx.nombre, registrada_en=self._reloj()), (
                 vista, orden, titulo, str(fecha_juego), compartida, sorted(participantes))
 
@@ -1389,10 +1537,12 @@ class ServicioOrdenes(DesdeUnaVista):
 
     @de_una_boveda
     def registrar_membresia(self, persona_id: str, vault_id: str, ambito_id: str, grupo: str, personaje_id: str, desde: int, hasta: int | None,
-                            motivo: str, *, huella: str | None = None) -> RegistrarView:
+                            motivo: str, *, version: str | None = None, huella: str | None = None) -> RegistrarView:
         """Un personaje es del grupo desde la sesión `desde` hasta antes de `hasta`; sin `hasta`, sigue. Repetirla con otro `hasta` la cierra
-        o la reabre. No puede solaparse con otra suya."""
-        if not _textos(vault_id, ambito_id, grupo, personaje_id) or type(desde) is not int or not 0 <= desde <= _ORDEN_MAXIMO or \
+        o la reabre, con la `version` de su `MiembroView` al abrir el formulario, como en `registrar_sesion`. No puede
+        solaparse con otra suya."""
+        if not _textos(vault_id, ambito_id, grupo, personaje_id) or not isinstance(version, str | None) or \
+                type(desde) is not int or not 0 <= desde <= _ORDEN_MAXIMO or \
                 (hasta is not None and (type(hasta) is not int or not desde < hasta <= _ORDEN_MAXIMO)):
             raise PeticionInvalida
         ident = _ident(membresia_id, vault_id, grupo, personaje_id, desde)
@@ -1407,6 +1557,7 @@ class ServicioOrdenes(DesdeUnaVista):
             r = hoy.b.nodo(M.MEMBRESIA, ident)
             ya = Membresia.model_validate_json(r["contenido"]) if r is not None else None
             if ya is None or ya.estado != "vigente" or ya.hasta_sesion_orden != hasta:
+                _es_la_que_vio(version, ya is not None, next((m["version"] for m in suyas if m["desde_sesion_orden"] == desde), None))
                 ya = Membresia(membresia_id=ident, vault_id=vault_id, ambito_id=ambito_id, grupo_id=grupo, personaje_id=personaje_id,
                                desde_sesion_orden=desde, hasta_sesion_orden=hasta, registrada_por=cx.nombre, registrada_en=self._reloj())
             return ya, (g.nombre, suyas, ident, hasta)

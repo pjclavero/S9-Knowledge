@@ -152,6 +152,10 @@ def test_ver_como_una_persona_no_ensena_sus_notas_ni_que_las_tiene():
     s.abrir(V, usr("director"), sel)
     assert clm("nota") in sabe(s.abrir(V, usr("jugador"), Seleccion(ambito_id=P1_)))
     assert clm("nota") not in sabe(s.abrir(V, usr("director"), sel))
+    # Tampoco si se le reveló también a quien mira: la lee como suya, y no se le dice que la tenga el otro.
+    con.ok(con.esc.apply_revelation(revelacion(P1, [elemento("afirmacion", clm("nota"))], Destinatario(tipo="usuario", id=usr("director")), 1)))
+    s = servicio(con.almacen)
+    assert clm("nota") in sabe(s.abrir(V, usr("director"), Seleccion(ambito_id=P1_))) and clm("nota") not in sabe(s.abrir(V, usr("director"), sel))
 
 
 def test_ver_como_no_da_lo_que_no_tiene_quien_mira(m):
@@ -172,6 +176,11 @@ def test_ver_como_no_da_lo_que_no_tiene_quien_mira(m):
     assert not fuga, fuga
     del_general, mia = abre("director", usr("general")), s.abrir(V, usr("director"), Seleccion(ambito_id=P1_))
     assert SOMBRA not in del_general._p.entidades and sabe(del_general) <= sabe(mia) and clm("ana-sombra") not in sabe(del_general)
+    # Quien dirige la bóveda la dirige; quien le mira, solo su partida: ni niveles ni motivos de la bóveda.
+    de_la_boveda = lambda q: {x.nivel for x in q.nombres_y_descripciones(ANA) if x.ambito_id == R}  # noqa: E731
+    suyo = s.abrir(V, usr("general"), Seleccion(ambito_id=P1_))
+    assert de_la_boveda(del_general) == de_la_boveda(mia) == {None} and "general" in de_la_boveda(suyo)
+    assert del_general.auditoria() == mia.auditoria() == [] and suyo.auditoria()
     de = lambda quien: {x.ambito_id for x in abre(quien, usr("doble")).ambitos()}  # noqa: E731
     assert P2_ not in de("director") and P2_ in de("general")
     for quien in ("jugador", "admin", "miembro"):

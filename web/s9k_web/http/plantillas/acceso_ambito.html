@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}{{ x.nombre }} en {{ donde }}{% endblock %}
+{% macro oculto(que) %}
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="que" value="{{ que }}">
+{% endmacro %}
+{% block contenido %}
+{% set accion = "/administracion/accesos/" ~ x.persona_id ~ "/" ~ vault_id ~ "/" ~ ambito_id %}
+<div class="estrecho">
+{% if administra_ambito %}<p><a href="/administracion/accesos/{{ x.persona_id }}">Accesos de {{ x.nombre }}</a></p>{% else %}<p><a href="/bovedas/{{ vault_id }}/personas?ambito={{ ambito_id }}">Personas de este ámbito</a></p>{% endif %}
+<h1>{{ x.nombre }} en {{ donde }}</h1>
+{{ m.errores_de(errores) }}
+{% if administra_ambito %}
+<section>
+<h2>Permisos</h2>
+<p>Valen también en los ámbitos que cuelgan de este.</p>
+<form method="post" action="{{ accion }}">
+  {{ oculto("permisos") }}
+  <fieldset>
+    <legend>Qué puede hacer</legend>
+    {% for p in PERMISOS %}
+    <p class="casilla"><input id="permiso-{{ loop.index }}" type="checkbox" name="permiso" value="{{ p.value }}"{% if p.value in x.permisos %} checked{% endif %}{% if p.value == "dirigir" %} aria-describedby="que-es-dirigir"{% endif %}> <label for="permiso-{{ loop.index }}">{{ p|es }}</label></p>
+    {% if p.value == "dirigir" %}<p id="que-es-dirigir" class="advertencia">{{ CONCEDER_DIRIGIR }}</p>{% endif %}
+    {% if p.value == "administrar" %}<p class="ayuda">Gestiona accesos y permisos. No abre lo que se cuenta en la bóveda.</p>{% endif %}
+    {% endfor %}
+  </fieldset>
+  {{ m.motivo("motivo-permisos") }}
+  <button>Guardar los permisos</button>
+</form>
+</section>
+{% endif %}
+<section>
+<h2>Pertenencia</h2>
+<p>{{ "Pertenece a este ámbito." if x.pertenece else "No pertenece a este ámbito." }}</p>
+<form method="post" action="{{ accion }}">
+  {{ oculto("pertenencia") }}
+  <input type="hidden" name="pertenece" value="{{ "no" if x.pertenece else "si" }}">
+  {{ m.motivo("motivo-pertenencia") }}
+  <button>{{ "Quitarle la pertenencia" if x.pertenece else "Hacer que pertenezca" }}</button>
+</form>
+</section>
+<section>
+<h2>Última sesión que ve</h2>
+<p>{% if x.tope is none %}Ninguna: no ve nada de lo que depende de una sesión.{% else %}Hasta la sesión {{ x.tope }}, incluida.{% endif %} Quien dirige las ve todas.</p>
+<form method="post" action="{{ accion }}">
+  {{ oculto("tope") }}
+  <label for="tope">Número de sesión</label>
+  <input id="tope" name="tope" inputmode="numeric" maxlength="6" value="{{ x.tope if x.tope is not none else "" }}" aria-describedby="tope-ayuda">
+  <p id="tope-ayuda" class="ayuda">Vacío: ninguna.</p>
+  {{ m.motivo("motivo-tope") }}
+  <button>Guardar la última sesión</button>
+</form>
+</section>
+</div>
+{% endblock %}

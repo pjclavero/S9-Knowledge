@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Hecho · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<h1>Hecho</h1>
+<p class="aviso" role="status"><bdi>{{ d.titulo }}</bdi> ha pasado a {{ boveda.nombre_ambito(destino) or "otro ámbito" }}.</p>
+{{ m.informe_de_paso(boveda, inf) }}
+<p class="acciones"><a href="{{ boveda.enlace("/documentos/" ~ d.document_id, ambito=destino) }}">Verlo allí</a> <a href="{{ boveda.enlace("/documentos") }}">Documentos</a></p>
+{% endblock %}

@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}{{ d.titulo }} · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<p><a href="{{ boveda.enlace("/documentos") }}">Documentos</a></p>
+<h1><bdi>{{ d.titulo }}</bdi></h1>
+<p class="tipo"><span class="ruta">{{ d.ruta }}</span>{% if boveda.nombre_ambito(d.ambito_id) %} · {{ boveda.nombre_ambito(d.ambito_id) }}{% endif %}</p>
+<p>{{ d.fragmentos }} {{ "fragmento" if d.fragmentos == 1 else "fragmentos" }} a tu vista.</p>
+{% if boveda.puede_clasificar(d.ambito_id) %}
+<ul>
+  <li><a href="{{ boveda.enlace("/clasificar/documento/" ~ d.document_id, ambito=d.ambito_id) }}">Cambiar quién puede ver el documento</a></li>
+  <li><a href="{{ boveda.enlace("/documentos/" ~ d.document_id ~ "/fragmentos", ambito=d.ambito_id) }}">Decidir la visibilidad de sus fragmentos</a></li>
+  <li><a href="{{ boveda.enlace("/documentos/" ~ d.document_id ~ "/ambito", ambito=d.ambito_id) }}">Pasarlo a otro ámbito</a></li>
+</ul>
+{% endif %}
+<section>
+<h2>Citas de lo que ves <span class="cuenta">({{ citas.total }})</span></h2>
+<p class="ayuda">En el orden del documento. Es lo que respalda lo que puedes ver, no el texto completo.</p>
+{{ m.citas(citas.elementos, boveda) }}
+{{ m.paginas(citas.total, citas.desde, citas.limite, boveda.enlace("/documentos/" ~ d.document_id, desde=[citas.desde - citas.limite, 0]|max), boveda.enlace("/documentos/" ~ d.document_id, desde=citas.desde + citas.limite)) }}
+</section>
+{{ m.dirigir(boveda, "documento", d.document_id, None) }}
+{{ m.historial(boveda, historial) }}
+{% endblock %}

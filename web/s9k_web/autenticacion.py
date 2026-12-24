@@ -145,8 +145,9 @@ class Autenticacion:
         return valor
 
     @de_la_cuenta
-    def persona_de(self, valor: str | None) -> str:
-        """La persona de una sesión vigente, o `SesionNoValida`."""
+    def persona_de(self, valor: str | None, *, pasiva: bool = False) -> str:
+        """La persona de una sesión vigente, o `SesionNoValida`. `pasiva`: la página se pone al día sola; se comprueba lo mismo, pero no cuenta
+        como uso, así que no alarga la sesión. Solo para lecturas, y lo decide la ruta: nunca un dato de la petición."""
         if not isinstance(valor, str):
             raise SesionNoValida
         ahora, huella = self._b.reloj(), _huella(valor)
@@ -155,7 +156,7 @@ class Autenticacion:
                           " persona_id IN (SELECT persona_id FROM personas WHERE activa=1)", (huella, ahora, ahora - INACTIVIDAD_S)).fetchone()
         if r is None:
             raise SesionNoValida
-        if ahora - r["vista"] >= REFRESCO_S:                  # no en cada petición: escribir bloquea la base
+        if pasiva is not True and ahora - r["vista"] >= REFRESCO_S:                  # no en cada petición: escribir bloquea la base
             with self._b.cambiar() as c:
                 c.execute("UPDATE sesiones SET vista=? WHERE huella=? AND revocada IS NULL AND vista < ?", (ahora, huella, ahora))
         return r["persona_id"]

@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Incidencias · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<p><a href="{{ boveda.enlace("/procesamiento") }}">Procesamiento</a></p>
+<h1>Incidencias</h1>
+<form method="get" action="{{ boveda.ruta }}/incidencias" class="en-linea">
+  {% for k, x in boveda.eleccion.items() %}<input type="hidden" name="{{ k }}" value="{{ x }}">{% endfor %}
+  {% if codigo %}<input type="hidden" name="codigo" value="{{ codigo }}">{% endif +%}
+  {{ m.elegir_periodo(dias) }}
+  <button>Ver</button>
+</form>
+{% if codigo %}<p>Solo «{{ codigo|legible }}». <a href="{{ boveda.enlace("/incidencias", dias=dias) }}">Ver todas</a></p>{% endif %}
+{% if xs is none %}
+<p>Este servidor no tiene acceso a la cola de procesamiento.</p>
+{% elif xs %}
+<div class="tabla"><table>
+  <caption>{{ "Las 100 más recientes" if xs|length == 100 else xs|length ~ " en total" }}, de lo que puedes ver</caption>
+  <thead><tr><th scope="col">Fichero</th><th scope="col">Qué pasó</th><th scope="col">Trabajo</th><th scope="col">Cuándo</th></tr></thead>
+  <tbody>
+  {% for x in xs %}
+  <tr>
+    <th scope="row" class="ruta">{{ x.ruta }}</th>
+    <td data-titulo="Qué pasó"><a href="{{ boveda.enlace("/incidencias", dias=dias, codigo=x.codigo) }}">{{ x.codigo|legible }}</a> <span class="marca-estado">{{ x.severidad|legible }}</span>{% if x.mensaje_es %}<br>{{ x.mensaje_es }}{% endif %}</td>
+    <td data-titulo="Trabajo">{{ x.estado|estado_de_cola }}{% if x.requiere_decision %}, espera una decisión{% endif %}</td>
+    <td data-titulo="Cuándo">{{ x.instante|instante }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p>Ninguna en ese tiempo, de lo que puedes ver.</p>
+{% endif %}
+{% endblock %}

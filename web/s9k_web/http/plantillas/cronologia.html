@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Cronología{% if f %} de {{ f.preferred_label }}{% endif %} · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+{% if f %}<p><a href="{{ boveda.enlace("/entidades/" ~ f.entity_id) }}">Ficha de <bdi>{{ f.preferred_label }}</bdi></a></p>{% endif %}
+<h1>Cronología{% if f %} de <bdi>{{ f.preferred_label }}</bdi>{% endif %}</h1>
+<nav class="pestanas" aria-label="Qué tiempo">
+  <ul>{% for x in dimensiones %}<li><a href="{{ boveda.enlace(ruta, dimension=x.value) }}"{% if x == d %} aria-current="page"{% endif %}>{{ x|es }}</a></li>{% endfor %}</ul>
+</nav>
+<p class="ayuda">{{ {"mundo": "Cuándo ocurrió, según las fuentes. Cada calendario va aparte: no se comparan entre sí.", "vigencia": "Desde cuándo y hasta cuándo se cumple lo que se dice.",
+ "sesion_origen": "En qué sesión salió cada cosa.", "revelacion": "En qué sesión se reveló cada cosa.", "registro": "Cuándo entró en la bóveda. No es una fecha del mundo."}[d.value] }}</p>
+{% for t in tramos %}
+<section>
+<h2>{% if d.value == "registro" %}Por fecha de registro{% else %}{{ t.titulo }}{% endif %}</h2>
+<ol class="cronologia">
+  {% for i, c in t.filas %}
+  <li>
+    {% if d.value not in ("sesion_origen", "revelacion") %}<p class="cuando">{{ i.time|tiempo(boveda) }}</p>{% endif %}
+    {% if c %}<p>{{ m.dicho(boveda, c) }} {{ m.marcas(boveda, c) }} <a href="{{ boveda.enlace("/afirmaciones/" ~ c.claim_id) }}">Ver su cita</a></p>
+    {% elif i.event_id %}<p><a href="{{ boveda.enlace("/eventos/" ~ i.event_id) }}"><bdi>{{ i.label_es }}</bdi></a> <span class="cuenta">Acontecimiento</span></p>
+    {% else %}<p>{{ i.label_es }}</p>{% endif %}
+  </li>
+  {% endfor %}
+</ol>
+</section>
+{% else %}
+<p>No hay nada fechado así a tu vista{% if not boveda.ambito %} en este ámbito{% endif %}.</p>
+{% endfor %}
+{{ m.paginas(pagina.total, pagina.desde, pagina.limite, boveda.enlace(ruta, dimension=d.value, desde=[pagina.desde - pagina.limite, 0]|max), boveda.enlace(ruta, dimension=d.value, desde=pagina.desde + pagina.limite)) }}
+{% endblock %}

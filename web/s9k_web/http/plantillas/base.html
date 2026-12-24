@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block titulo %}{% endblock %} · S9-Knowledge</title>
+<link rel="stylesheet" href="/estaticos/estilo.css">
+<script src="/estaticos/hora.js" defer></script>
+{% block guiones %}{% endblock %}
+<link rel="icon" href="/estaticos/icono.svg" type="image/svg+xml">
+</head>
+<body>
+<a class="salto" href="#contenido">Saltar al contenido</a>
+<header class="cabecera">
+  <a class="marca" href="/">S9-Knowledge</a>
+  <nav aria-label="Principal">
+    <ul>
+      <li><a href="/">Bóvedas</a></li>
+      {% if administra %}
+      <li><a href="/administracion/cuentas">Administración</a></li>
+      {% endif %}
+    </ul>
+  </nav>
+  {% if nombre %}
+  <div class="persona">
+    <a href="/cuenta">{{ nombre }}{% if avisos_cuenta %} <span class="cuenta">({{ avisos_cuenta|length }} {{ "aviso" if avisos_cuenta|length == 1 else "avisos" }})</span>{% endif %}</a>
+    <form method="post" action="/salir">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="discreto">Cerrar sesión</button>
+    </form>
+  </div>
+  {% else %}
+  <div class="persona"><a href="/entrar">Entrar</a></div>
+  {% endif %}
+</header>
+{% if administra and en_administracion %}
+<nav class="de-boveda" aria-label="Administración">
+  <ul>
+    <li><a href="/administracion/cuentas">Cuentas</a></li>
+    <li><a href="/administracion/bovedas">Administrar bóvedas</a></li>
+    <li><a href="/administracion/cola">Procesamiento</a></li>
+    <li><a href="/administracion/proveedores">Proveedores de IA</a></li>
+    <li><a href="/administracion/uso">Consumo</a></li>
+    <li><a href="/administracion/conexiones">Nextcloud</a></li>
+    <li><a href="/administracion/registro">Registro</a></li>
+  </ul>
+</nav>
+{% endif %}
+{% if boveda and boveda.q.advertencia_es %}
+{# `with` y no `set`: lo de aquí no tiene que llegar a la página, que puede usar los mismos nombres. #}
+{% with x = boveda.el_excepcional(), v = boveda.mirado() if boveda.como else None %}
+<div class="banda" role="note">
+  {% if boveda.como %}
+  <p>Miras como <strong><bdi>{{ v.nombre if v else "otra persona" }}</bdi></strong>{% if v %} ({{ v.clase }}){% endif %} en {{ boveda.nombre_ambito(boveda.activo) or "este ámbito" }}{% if boveda.sesion is not none %}, en la sesión {{ boveda.sesion }}{% endif %}, sin dar órdenes. {{ boveda.q.advertencia_es }}</p>
+  <p class="acciones"><a href="{{ boveda.propia() }}">Volver a mi vista</a> <a href="{{ boveda.propia("/ver-como") }}">Elegir a otro</a></p>
+  {% else %}
+  <p><strong>{{ boveda.q.advertencia_es }}</strong>{% if x %} Vale hasta el {{ x.caduca|instante }}.{% endif %}</p>
+  {% if x %}
+  <form method="post" action="/administracion/excepcional/{{ boveda.id }}/{{ boveda.activo }}/cerrar">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="excepcional_id" value="{{ x.excepcional_id }}">
+    <input type="hidden" name="motivo" value="Cerrado desde la banda por quien lo abrió">
+    <button class="discreto">Cerrar el acceso</button>
+  </form>
+  {% endif %}
+  {% endif %}
+</div>
+{% endwith %}
+{% endif %}
+{% if boveda %}
+<div class="de-boveda">
+  <p class="nombre-boveda"><a href="{{ boveda.enlace() }}">{{ boveda.nombre }}</a></p>
+  <nav aria-label="Bóveda">
+    <ul>
+      <li><a href="{{ boveda.enlace() }}">Árbol</a></li>
+      <li><a href="{{ boveda.enlace("/buscar") }}">Buscar</a></li>
+      <li><a href="{{ boveda.enlace("/grafo") }}">Grafo</a></li>
+      <li><a href="{{ boveda.enlace("/cronologia") }}">Cronología</a></li>
+      <li><a href="{{ boveda.enlace("/documentos") }}">Documentos</a></li>
+      {% if boveda.persona %}
+      <li><a href="{{ boveda.enlace("/correcciones") }}">Correcciones</a></li>
+      {% if boveda.gestiona() %}
+      <li><a href="{{ boveda.enlace("/personas") }}">Personas</a></li>
+      <li><a href="{{ boveda.enlace("/procesamiento") }}">Procesamiento</a></li>
+      {% endif %}
+      {% if boveda.tiene(ADMINISTRAR) %}
+      <li><a href="{{ boveda.enlace("/registro") }}">Registro</a></li>
+      {% endif %}
+      {% if boveda.puede_clasificar() %}
+      <li><a href="{{ boveda.enlace("/avisos") }}">Avisos</a></li>
+      {% endif %}
+      {% if boveda.en_partida() %}
+      <li><a href="{{ boveda.enlace("/partida") }}">{{ "Campaña" if boveda.es_campana() else "Partida" }}</a></li>
+      {% endif %}
+      {% if (boveda.dirige() and boveda.en_partida()) or boveda.q.revelaciones() %}
+      <li><a href="{{ boveda.enlace("/revelaciones") }}">Revelaciones</a></li>
+      {% endif %}
+      {% if boveda.dirige() %}
+      <li><a href="{{ boveda.enlace("/ver-como") }}">Ver como</a></li>
+      {% endif %}
+      {% endif %}
+    </ul>
+  </nav>
+  {% if boveda.ambitos|length > 1 %}
+  <form method="get" action="/bovedas/{{ boveda.id }}" class="en-linea">
+    {% for k in ("como", "personaje") if k in boveda.eleccion %}<input type="hidden" name="{{ k }}" value="{{ boveda.eleccion[k] }}">{% endfor %}
+    <label for="ambito">Ámbito</label>
+    <select id="ambito" name="ambito">
+      {% for a in boveda.ambitos %}
+      <option value="{{ a.ambito_id }}"{% if a.ambito_id == boveda.activo %} selected{% endif %}>{{ a.nombre }} ({{ a.nivel|es }})</option>
+      {% endfor %}
+    </select>
+    <button class="discreto">Cambiar</button>
+  </form>
+  {% endif %}
+  {% for i, donde, suyo in boveda.mis_personajes() %}
+  {% if i == boveda.personaje %}
+  <p class="con-quien">Miras con <strong><bdi>{{ suyo or "tu personaje" }}</bdi></strong>, sin dar órdenes. <a href="{{ boveda.propia() }}">Volver a mi vista</a></p>
+  {% elif not boveda.personaje %}
+  <p class="con-quien"><a href="{{ boveda.ruta }}?ambito={{ donde }}&amp;personaje={{ i }}">Mirar con <bdi>{{ suyo or "tu personaje" }}</bdi></a></p>
+  {% endif %}
+  {% endfor %}
+</div>
+{% endif %}
+<main id="contenido" tabindex="-1">
+{% if aviso %}
+<p class="aviso" role="status">{{ aviso }}</p>
+{% endif %}
+{% block contenido %}{% endblock %}
+</main>
+</body>
+</html>

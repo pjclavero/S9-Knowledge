@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block titulo %}Grafo · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<h1>Grafo</h1>
+<p>Se dibuja alrededor de una entidad y se amplía paso a paso. ¿Por cuál empiezas?</p>
+<form method="get" action="{{ boveda.ruta }}/grafo" class="en-linea" role="search">
+  {% for k, v in boveda.eleccion.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+  <label for="q">Principio del nombre</label>
+  <input id="q" name="q" type="search" maxlength="100" required value="{{ escrito }}">
+  <button>Buscar</button>
+</form>
+{% if hay %}
+<ul>{% for s in hay %}<li><a href="{{ boveda.enlace("/entidades/" ~ s.entity_id ~ "/grafo") }}"><bdi>{{ s.texto }}</bdi></a>{% if s.texto != s.etiqueta %} <span class="cuenta">{{ s.etiqueta }}</span>{% endif %}</li>{% endfor %}</ul>
+{% elif hay is not none %}
+<p>No hay ninguna entidad a tu vista cuyo nombre empiece así.</p>
+{% endif %}
+<p>También puedes elegirla en el <a href="{{ boveda.enlace() }}">árbol</a>: cada ficha enlaza con su grafo.</p>
+{% endblock %}

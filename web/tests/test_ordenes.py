@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import copy
 import json
+import threading
+import time
 from collections import Counter
 from dataclasses import replace
 
 import pytest
-from escritor_fabrica import decision
+from escritor_fabrica import decision, grupo, membresia
 
 from mundo import (ANA, BRUNO, EVA, P1, P1_, P2, P2_, PUERTO, R, SOMBRA, T, TREGUA, V, Destinatario, Lote, Mundo, corregir, derive_id, elemento,
                    revelacion)
@@ -21,7 +23,6 @@ from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.alcance import ElementoAfectado
 from s9k_integracion.escritor.contexto import NoAplicable, ref_de
 from s9k_integracion.escritor.lectura import registros_del_elemento
-from s9k_integracion.escritor.visto import VISTA_CAMBIADA
 from s9k_web import AdministracionAccesos, Autenticacion, NoEncontrado, PeticionInvalida, Seleccion, ServicioOrdenes, SinPermiso, textos
 from s9k_web.directorio import usuario_de
 from s9k_web.proyeccion import Proyeccion
@@ -281,6 +282,11 @@ def entremedias(w, monkeypatch, hacer, cuando=lambda n: n == 1):
     return mandadas
 
 
+def revela(w, quien, ambito, elementos, a, sesion, motivo):
+    v = w.ordenes.que_revela(quien, V, ambito, elementos, a, sesion)
+    return w.ordenes.revelar(quien, V, ambito, elementos, a, sesion, motivo, huella=v.huella)
+
+
 def pone(w, ident, nivel, motivo):
     corregir(w.mundo, "cambiar_visibilidad", [ident], {"nivel": nivel}, motivo)
 
@@ -388,15 +394,16 @@ def test_lo_ya_cerrado_que_otra_persona_reabre_a_medias_no_se_pasa_por_alto(con_
 # ------------------------------------------------------------- registro
 def test_toda_orden_solicitada_se_cierra_y_dice_por_que(w, monkeypatch):
     o, d = w.ordenes, w["directora"]
-    real, crear = w.mundo.esc.apply_revelation, w.mundo.esc.crear_ambito
+    real, crear = w.mundo.esc.apply_correction, w.mundo.esc.crear_ambito
 
     def perdida(f):
         def g(*a, **k):
             w.mundo.ok(f(*a, **k))                                                # se publicó de verdad
             raise RuntimeError("confirmación perdida")
         return g
-    monkeypatch.setattr(w.mundo.esc, "apply_revelation", perdida(real))
-    o.revelar(d, V, P1_, [af("conoce-nadie")], A_ANA, sesion_id(V, P1_, 2), "se lo cuenta Eva")      # consta publicada: se da por hecha
+    with monkeypatch.context() as x:
+        x.setattr(w.mundo.esc, "apply_correction", perdida(real))
+        revela(w, d, P1_, [af("conoce-nadie")], A_ANA, sesion_id(V, P1_, 2), "se lo cuenta Eva")    # consta publicada: se da por hecha
     monkeypatch.setattr(w.mundo.esc, "crear_ambito", perdida(crear))
     assert error(o.crear_ambito, w["administradora"], V, R, "campana", "Otra", "m")[0] is SinConfirmar
     fallar(w, monkeypatch, 1)
@@ -570,36 +577,27 @@ def test_deshacer_ensena_antes_lo_que_cambia_y_queda_en_el_historial(w):
 _CON_HUELLA = ("editar", "retractar", "fusionar")
 
 
-def con_vista(w, monkeypatch, admite=True):
-    """El escritor, con la comprobación de `vista` en editar, retirar y fusionar; o sin ella."""
-    esc, calcular, aplicar = w.mundo.esc, w.mundo.esc.alcance_de, w.mundo.esc.apply_correction
+def sin_vista(w, monkeypatch):
+    """Un escritor que aún no comprueba `vista` en editar, retirar ni fusionar."""
+    calcular, aplicar = w.mundo.esc.alcance_de, w.mundo.esc.apply_correction
 
     def suya(c):
         return c.op.value in _CON_HUELLA and "vista" in c.payload
 
-    def sin(c):
-        return c.model_copy(update={"payload": {k: v for k, v in c.payload.items() if k != "vista"}})
-
     def alcance_de(c):
-        if suya(c) and not admite:
+        if suya(c):
             raise NoAplicable("CORRECCION_NO_APLICABLE", "«vista» no se comprueba aquí")
-        return calcular(sin(c) if suya(c) else c)
+        return calcular(c)
 
     def apply_correction(c):
-        assert admite or not suya(c)
-        if not suya(c):
-            return aplicar(c)
-        if c.payload["vista"]["revision"] == w.mundo.almacen.nodos[(M.BOVEDA, V, V)]["revision"]:
-            return aplicar(sin(c))
-        r = aplicar(sin(c).model_copy(update={"target_ids": [clm("no existe")]}))
-        return r.model_copy(update={"state": PublicationState.rechazado, "rejected": [
-            Rejection(object_id=c.target_ids[0], code=VISTA_CAMBIADA, message_es="ha cambiado")]})
-    monkeypatch.setattr(esc, "alcance_de", alcance_de)
-    monkeypatch.setattr(esc, "apply_correction", apply_correction)
+        assert not suya(c)
+        return aplicar(c)
+    monkeypatch.setattr(w.mundo.esc, "alcance_de", alcance_de)
+    monkeypatch.setattr(w.mundo.esc, "apply_correction", apply_correction)
 
 
 def test_sin_comprobar_lo_que_cambia_entretanto_solo_hay_vista_previa(w, monkeypatch):
-    con_vista(w, monkeypatch, admite=False)
+    sin_vista(w, monkeypatch)
     o, d, rumor = w.ordenes, w["directora"], clm("rumor")
     antes = str(w.mundo.almacen.nodos)
     for f in (lambda **kw: o.editar_afirmacion(d, V, P1_, rumor, {"polarity": "negativa"}, "m", **kw), lambda **kw: o.retirar(d, V, P1_, rumor, "m", **kw),
@@ -610,11 +608,16 @@ def test_sin_comprobar_lo_que_cambia_entretanto_solo_hay_vista_previa(w, monkeyp
 
 
 def test_al_confirmar_se_dice_que_revision_se_vio_y_se_reenvia_solo_si_se_ve_lo_mismo(w, monkeypatch):
-    con_vista(w, monkeypatch)
     o, d, rumor = w.ordenes, w["directora"], clm("rumor")
+
+    def tambien_lo_dice(_):                                                                       # una nota de otra persona, que no ve
+        l = Lote("nota", ambito=P1, nivel="usuario", sesion=1, doc="nota")
+        l.afirma(l.referir(BRUNO), "roba", "el grano", l.frase("Bruno robó el grano, creo"), modality="hecho",
+                 attribution={"kind": "rumor", "stance": "rumorea"})
+        w.mundo.lote(l)
     v = o.editar_afirmacion(d, V, P1_, rumor, {"polarity": "negativa"}, "m")
     with monkeypatch.context() as x:
-        mandadas = entremedias(w, x, lambda n: suena(w, ambito=P1, nivel="usuario"))              # no lo ve: no se entera
+        mandadas = entremedias(w, x, tambien_lo_dice)
         assert o.editar_afirmacion(d, V, P1_, rumor, {"polarity": "negativa"}, "m", huella=v.huella) == v
     una, otra = (c.payload["vista"]["revision"] for c in mandadas)
     assert una < otra and w.abrir("directora", ambito_id=P1_).afirmacion(rumor).polarity == "negativa"
@@ -663,8 +666,7 @@ def test_la_nota_sobre_algo_retirado_no_se_pierde(w):
     assert ve(w, "jugador", "nota", ambito_id=P1_) and not lee("jugador").notas_sueltas()
 
 
-def test_editar_y_retirar_ensenan_antes_lo_que_cambia_y_se_deshacen(w, monkeypatch):
-    con_vista(w, monkeypatch)
+def test_editar_y_retirar_ensenan_antes_lo_que_cambia_y_se_deshacen(w):
     o, d, rumor = w.ordenes, w["directora"], clm("rumor")
     edita = lambda quien=d, i=rumor, cambios=None, **kw: o.editar_afirmacion(  # noqa: E731
         quien, V, P1_, i, {"polarity": "negativa"} if cambios is None else cambios, "m", **kw)
@@ -689,6 +691,62 @@ def test_editar_y_retirar_ensenan_antes_lo_que_cambia_y_se_deshacen(w, monkeypat
     assert ve(w, "jugador", "rumor", ambito_id=P1_)
 
 
+@pytest.mark.parametrize("nota", [False, True])
+def test_quien_retira_algo_lo_sigue_encontrando_en_correcciones(w, nota):
+    """El rumor habla de Bruno, que es de la bóveda: la directora de P1 lo lee y no lo dirige."""
+    o, d, rumor = w.ordenes, w["directora"], clm("rumor")
+    if nota:                                                                                     # otra persona dice lo mismo en una nota suya
+        l = Lote("nota", ambito=P1, nivel="usuario", sesion=1, doc="nota")
+        l.afirma(l.referir(BRUNO), "roba", "el grano", l.frase("Bruno robó el grano, creo"), modality="hecho",
+                 attribution={"kind": "rumor", "stance": "rumorea"})
+        w.mundo.lote(l)
+    ve_de = lambda q, amb=P1_: [(x.op, x.reason_es, x.undone) for x in w.abrir(q, ambito_id=amb).auditoria() if x.author == "directora"]  # noqa: E731
+    for f in (lambda **kw: o.editar_afirmacion(d, V, P1_, rumor, {"polarity": "negativa"}, "se leyó mal", **kw),
+              lambda **kw: o.retirar(d, V, P1_, rumor, "era de otra partida", **kw)):
+        f(huella=f().huella)
+    assert sorted(ve_de("directora")) == [("editar", "se leyó mal", False), ("retractar", "era de otra partida", False)]
+    assert not ve(w, "directora", "rumor", ambito_id=P1_) and "creo" not in w.abrir("directora", ambito_id=P1_).exportar().decode()
+    assert ve_de("jugador") == [] and ve_de("directora2", P2_) == []
+    x = next(x.correction_id for x in w.abrir("directora", ambito_id=P1_).auditoria() if x.op == "retractar")
+    w.accesos.fijar_permisos(w.raiz, V, d, P1_, sorted({*CASI} - {"dirigir"}), "m")                # ser quien la dio no basta
+    assert ve_de("directora") == [] and error(lambda: o.que_deshace(d, V, P1_, x))[0] in (NoEncontrado, SinPermiso)
+    w.accesos.fijar_permisos(w.raiz, V, d, P1_, CASI, "m")
+    o.deshacer(d, V, P1_, x, "sí era de esta", huella=o.que_deshace(d, V, P1_, x).huella)
+    assert ve(w, "directora", "rumor", ambito_id=P1_) and ("retractar", "era de otra partida", True) in ve_de("directora")
+
+
+def test_la_correccion_de_algo_reservado_deja_de_verse_al_perder_el_acceso(w):
+    """Retirarlo no le baja el nivel. Quien dirige la partida ve lo secreto de ella aunque se le quite ese permiso suelto: lo da dirigir."""
+    o, d, rumor = w.ordenes, w["directora"], clm("rumor")
+    pone(w, rumor, "secreto", "lo cierra")
+    o.retirar(d, V, P1_, rumor, "sobra", huella=o.retirar(d, V, P1_, rumor, "sobra").huella)
+    r = w.mundo.almacen.nodos[(M.AFIRMACION, V, rumor)]
+    assert (r["estado"], r["nivel"]) == ("retractada", "secreto")
+    q = lambda quien="directora": w.abrir(quien, ambito_id=P1_)  # noqa: E731
+    motivos = lambda quien="directora": {x.reason_es for x in q(quien).auditoria()}  # noqa: E731
+    permisos = lambda *sin: w.accesos.fijar_permisos(w.raiz, V, d, P1_, sorted({*CASI} - {*sin}), "m")  # noqa: E731
+    assert {"lo cierra", "sobra"} <= motivos()
+    x = next(x.correction_id for x in q().correcciones() if x.motivo_es == "sobra")
+    permisos("ver_secreto")
+    assert {"lo cierra", "sobra"} <= motivos()
+    permisos("dirigir")                                                     # lo secreto exige dirigir: ni que se cambió su nivel
+    assert not q().correcciones() and not motivos()
+    permisos()
+    pone(w, BRUNO, "secreto", "Bruno se cierra")                            # de la bóveda: lo que se retiró hablaba de él
+    assert not motivos() and not q().correcciones() and {"lo cierra", "sobra"} <= motivos("general")
+    assert error(lambda: o.que_deshace(d, V, P1_, x))[0] is NoEncontrado
+
+
+def test_quien_solo_clasifica_ve_el_cambio_de_nivel_de_lo_que_ve_y_no_su_motivo(w):
+    pone(w, clm("rumor"), "general", "lo abre")
+    q = lambda quien="directora": w.abrir(quien, ambito_id=P1_)  # noqa: E731
+    suyas = lambda: [(c.op, c.motivo_es) for c in q().correcciones()]  # noqa: E731
+    assert suyas() == [("cambiar_visibilidad", "lo abre")] and [x.reason_es for x in q().auditoria()] == ["lo abre"]
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, sorted({*CASI} - {"dirigir"}), "m")
+    assert suyas() == [("cambiar_visibilidad", None)] and not q().auditoria()
+    assert not q("jugador").correcciones() and not q("jugador").auditoria()
+
+
 def test_no_se_corrige_lo_que_afecta_a_algo_que_no_se_ve_o_no_se_dirige(w):
     """La directora de P1 lee lo de la bóveda y no lo dirige; quien dirige la bóveda no ve desde ella lo que las partidas dicen de Bruno."""
     o, d = w.ordenes, w["directora"]
@@ -702,8 +760,7 @@ def test_no_se_corrige_lo_que_afecta_a_algo_que_no_se_ve_o_no_se_dirige(w):
     assert error(lambda: o.fusionar(d, V, P1_, EVA, [EVA], "m"))[0] is PeticionInvalida
 
 
-def test_fusionar_y_renombrar_en_la_propia_partida(w, monkeypatch):
-    con_vista(w, monkeypatch)
+def test_fusionar_y_renombrar_en_la_propia_partida(w):
     l = Lote("evita", ambito=P1, nivel="partida", sesion=1, doc="evita")
     e = l.frase("Evita lleva un farol")
     otra = l.entidad("Evita", e)
@@ -723,7 +780,8 @@ def test_fusionar_y_renombrar_en_la_propia_partida(w, monkeypatch):
 def test_ninguna_orden_de_una_boveda_se_da_sin_decir_desde_donde_ni_desde_una_vista_de_solo_lectura(w):
     """Recorre todas: una nueva tiene que declarar de cuáles es, y las que no son de una bóveda son estas y ninguna más."""
     otras = {ServicioOrdenes: dict.fromkeys(("metricas", "paradas", "levantar_parada", "proveedores", "origenes"), "sistema"),
-             AdministracionAccesos: {"exigir": "interna", "personajes_de": "interna", **dict.fromkeys(("excepcionales", "revocar_excepcional"), "excepcional")},
+             AdministracionAccesos: {"exigir": "interna", "personajes_de": "interna", "quien_juega": "interna",
+                                     **dict.fromkeys(("excepcionales", "revocar_excepcional"), "excepcional")},
              Autenticacion: declaradas(Autenticacion)}
     for servicio in (w.ordenes, w.accesos):
         cls = type(servicio)
@@ -950,7 +1008,7 @@ def test_cerrar_un_documento_ensena_antes_todo_lo_que_se_cierra(w):
     doc, cita = elemento("documento", l.doc), elemento("evidencia", mapa)
     for n in ("secreto", "general"):                                                     # una persona ya decidió sobre esta cita
         o.clasificar(g, V, R, cita, n, "m")
-    o.revelar(g, V, P1_, [af("posada-mapa")], A_ANA, sesion_id(V, P1_, 2), "se lo contaron")
+    revela(w, g, P1_, [af("posada-mapa")], A_ANA, sesion_id(V, P1_, 2), "se lo contaron")
     antes = w.lectura.publicado(V).revision
     r = o.que_cierra(g, V, R, l.doc, "secreto")
     assert {x.texto_es for x in r.cerradas} == {"«Ana esconde un mapa en la posada»", "«Ana vive en Puerto, según la posadera»", "Ana — esconde — un mapa"}
@@ -1003,7 +1061,7 @@ def test_una_confirmacion_perdida_tambien_dice_lo_que_sustituye(w, monkeypatch):
 
 def test_revelar_revocar_y_volver_a_revelar(w):
     o, d, s = w.ordenes, w["directora"], sesion_id(V, P1_, 2)
-    dar = lambda: o.revelar(d, V, P1_, [af("conoce-nadie")], A_ANA, s, "lo oyó")  # noqa: E731
+    dar = lambda: revela(w, d, P1_, [af("conoce-nadie")], A_ANA, s, "lo oyó")  # noqa: E731
     ana = lambda: ve(w, "jugador", "conoce-nadie", personaje_id=ANA)  # noqa: E731
     assert not ana()
     for _ in range(2):                                        # tres generaciones: cada una cita la revocación previa
@@ -1016,6 +1074,50 @@ def test_revelar_revocar_y_volver_a_revelar(w):
         assert not ana()
     dar()
     assert ana() and not ve(w, "directora", "conoce-nadie", ver_como=BRUNO)
+
+
+def test_si_cambia_a_quien_llega_no_se_revela_nada(w, monkeypatch):
+    o, d, s, esc = w.ordenes, w["directora"], sesion_id(V, P1_, 2), w.mundo.esc
+    g = w.abrir("directora", ambito_id=P1_).grupos()[0].grupo_id
+    que = dict(elementos=[af("conoce-nadie")], destinatario=Destinatario(tipo="grupo", id=g), session_id=s)
+    mira = lambda: o.que_revela(d, V, P1_, **que)  # noqa: E731
+    da = lambda huella: o.revelar(d, V, P1_, **que, motivo="m", huella=huella)  # noqa: E731
+    entra = lambda quien, desde, hasta: w.mundo.ok(esc.registrar_membresia(membresia(grupo(P1), quien, desde, hasta)))  # noqa: E731
+    ana = lambda: ve(w, "jugador", "conoce-nadie", personaje_id=ANA)  # noqa: E731
+    v = mira()
+    assert [(x.nombre, x.personas) for x in v.llega] == [("Ana", ["jugador"]), ("Bruno", [])] and v.elementos[0].elemento == af("conoce-nadie")
+    assert v.sesion.session_id == s and v.aviso_es == textos.AL_REVELAR and not ana()
+    assert error(lambda: da(None))[0] is error(lambda: da("otra"))[0] is VistaCambiada
+    w.accesos.vincular(d, V, w["jugador"], BRUNO, P1_, True, "m")                              # lo juega otra persona
+    assert error(lambda: da(v.huella))[0] is VistaCambiada
+    v, habia = mira(), str(w.abrir("directora", ambito_id=P1_).revelaciones())
+    with monkeypatch.context() as x:
+        mandadas = entremedias(w, x, lambda n: entra(EVA, 1, 9))                               # Eva entra justo antes de que llegue
+        assert error(lambda: da(v.huella))[0] is VistaCambiada
+    assert len(mandadas) == 1 and str(w.abrir("directora", ambito_id=P1_).revelaciones()) == habia and not ana()
+    v = mira()
+    assert [x.nombre for x in v.llega] == ["Ana", "Bruno", "Eva"]
+    with monkeypatch.context() as x:
+        mandadas = entremedias(w, x, lambda n: entra(SOMBRA, 0, 5))                            # Sombra ya era del grupo y no la ve: no se entera
+        assert da(v.huella) == v
+    assert len(mandadas) == 2 and ana() and mira().ya_revelado and da(mira().huella).ya_revelado
+
+
+def test_aceptar_una_propuesta_exige_haber_visto_a_quien_llega(w):
+    l = Lote("dos", ambito=P1, nivel="partida", sesion=2, doc="dos")
+    e, dicho = l.frase("Bruno esconde el mapa roto", nivel="secreto"), l.frase("Todos lo oyen")
+    l.afirma(l.referir(BRUNO), "esconde", "el mapa roto", e, clave="roto")
+    l.propone([af("roto").model_dump(mode="json")], {"tipo": "participantes_sesion", "resolution": "resuelta"}, dicho)
+    w.mundo.lote(l)
+    o, d = w.ordenes, w["directora"]
+    x, = w.abrir("directora", ambito_id=P1_).propuestas()
+    assert (x.sesion_orden, x.sesion_titulo) == (2, "Sesión 2")
+    v = o.que_revela_propuesta(d, V, P1_, x.propuesta_id)
+    assert [y.nombre for y in v.llega] == ["Ana"] and [y.elemento for y in v.elementos] == [af("roto")]
+    assert error(lambda: o.resolver_propuesta(d, V, P1_, x.propuesta_id, True, "m"))[0] is VistaCambiada
+    assert not ve(w, "jugador", "roto", personaje_id=ANA)
+    o.resolver_propuesta(d, V, P1_, x.propuesta_id, True, "m", huella=v.huella)
+    assert ve(w, "jugador", "roto", personaje_id=ANA) and not w.abrir("directora", ambito_id=P1_).propuestas()
 
 
 def test_resolver_una_propuesta(w):
@@ -1244,7 +1346,7 @@ def test_de_una_boveda_quien_administra_el_sistema_sabe_lo_que_consume_y_no_cuan
         w.proveedores.historial.anotar(momento="2026-12-19T12:00:00+00:00", quien="w1", vault_id=V, job_id=f"trabajo-{i}", funcion="f", tarea="t",
                                        proveedor_id="local", local=True, modelo="m", privacidad="p", estado="enviada", tokens_entrada=50,
                                        tokens_salida=5, coste_eur=0.0, pared_s=2.0)
-    suyo = {"tokens_entrada": 100, "tokens_salida": 10, "coste_eur": 0, "pared_s": 4.0}
+    suyo = {"tokens_entrada": 1000, "tokens_salida": 1000, "coste_eur": 0, "pared_s": 60, "menos_de": ["tokens_entrada", "tokens_salida", "pared_s"]}
     hoy = int(T.timestamp()) // 86400 * 86400
     assert o.metricas(w.raiz, V) == {"vault_id": V, "hasta": hoy, "consumo": suyo, "por_proveedor": {"local": suyo}}
     assert o.metricas(w.raiz)["uso"]["totales"]["enviadas"] == o.proveedores(w.raiz, "resumen_uso")["local"]["enviadas"] == 2
@@ -1255,20 +1357,36 @@ def test_de_una_boveda_quien_administra_el_sistema_sabe_lo_que_consume_y_no_cuan
     assert error(lambda: o.proveedores(w["general"], "uso"))[0] is SinPermiso
 
 
+def test_el_consumo_de_una_boveda_se_da_redondeado(w):
+    """Con la cifra exacta se sabría, sumando, qué llamadas de la lista son suyas."""
+    o = w.ordenes
+    for proveedor, entrada, salida, coste, pared in (("uno", 1400, 400, 0.004, 80.0), ("otro", 1300, 0, 0.012, 20.0)):
+        w.proveedores.historial.anotar(momento="2026-12-19T12:00:00+00:00", quien="w1", vault_id=V, job_id="x", funcion="f", tarea="t",
+                                       proveedor_id=proveedor, local=True, modelo="m", privacidad="p", estado="enviada", tokens_entrada=entrada,
+                                       tokens_salida=salida, coste_eur=coste, pared_s=pared)
+    uno = {"tokens_entrada": 1000, "tokens_salida": 1000, "coste_eur": 0.01, "pared_s": 60, "menos_de": ["tokens_salida", "coste_eur"]}
+    otro = {"tokens_entrada": 1000, "tokens_salida": 0, "coste_eur": 0.01, "pared_s": 60, "menos_de": ["pared_s"]}
+    todo = {"tokens_entrada": 3000, "tokens_salida": 1000, "coste_eur": 0.02, "pared_s": 120, "menos_de": ["tokens_salida"]}
+    m = o.metricas(w.raiz, V)
+    assert m["consumo"] == todo and m["por_proveedor"] == o.proveedores(w.raiz, "resumen_uso", vault_id=V) == {"uno": uno, "otro": otro}
+    assert o.proveedores(w.raiz, "resumen_uso", por="vault_id") == {V: todo}
+    assert o.proveedores(w.raiz, "resumen_uso")["uno"]["tokens_entrada"] == 1400                  # el del sistema entero, exacto
+
+
 def test_el_consumo_de_una_boveda_se_da_por_dias_completos(w):
     """Con ventanas de una hora, o preguntando cada minuto por hoy, se contarían sus llamadas una a una."""
     o, hoy = w.ordenes, int(T.timestamp()) // 86400 * 86400
     for momento in ("2026-12-18T09:00:00+00:00", "2026-12-19T09:00:00+00:00", "2026-12-20T09:00:00+00:00"):
         w.proveedores.historial.anotar(momento=momento, quien="w1", vault_id=V, job_id="x", funcion="f", tarea="t", proveedor_id="local", local=True,
-                                       modelo="m", privacidad="p", estado="enviada", tokens_entrada=1, tokens_salida=0, coste_eur=0.0, pared_s=0.0)
+                                       modelo="m", privacidad="p", estado="enviada", tokens_entrada=1000, tokens_salida=0, coste_eur=0.0, pared_s=0.0)
     gasta = lambda **kw: o.metricas(w.raiz, V, **kw)["consumo"]["tokens_entrada"]  # noqa: E731
-    assert (gasta(), gasta(desde=hoy - 86400), gasta(desde=hoy - 2 * 86400, hasta=hoy - 86400)) == (2, 1, 1)           # lo de hoy, aún no
+    assert (gasta(), gasta(desde=hoy - 86400), gasta(desde=hoy - 2 * 86400, hasta=hoy - 86400)) == (2000, 1000, 1000)           # lo de hoy, aún no
     for kw in (dict(desde=hoy - 3600), dict(desde=hoy), dict(hasta=hoy + 86400), dict(desde=hoy - 86400, hasta=hoy - 82800), dict(desde=float("nan")),
                dict(desde=hoy - 86400, hasta=hoy - 86400)):
         assert error(lambda: o.metricas(w.raiz, V, **kw))[0] is PeticionInvalida, kw
     assert o.metricas(w.raiz, desde=hoy - 3600)["uso"]["totales"]["enviadas"] == 1                                     # las de todas, sí
     resume = lambda **kw: o.proveedores(w.raiz, "resumen_uso", **kw)  # noqa: E731
-    assert resume(vault_id=V)["local"]["tokens_entrada"] == resume(por="vault_id", hasta="2026-12-20")[V]["tokens_entrada"] == 2
+    assert resume(vault_id=V)["local"]["tokens_entrada"] == resume(por="vault_id", hasta="2026-12-20")[V]["tokens_entrada"] == 2000
     for kw in (dict(vault_id=V), dict(por="vault_id")):
         for mal in (dict(desde="2026-12-19T08:00:00+00:00"), dict(hasta="2026-12-21"), dict(desde="2026-12-19T00:00:00+05:00"), dict(desde="2026-19-40")):
             assert error(lambda: resume(**kw, **mal))[0] is PeticionInvalida, mal
@@ -1483,9 +1601,14 @@ def test_registrar_una_sesion_ensena_antes_lo_que_abre_y_a_quien(w):
     assert w.mundo.almacen.nodos[(M.BOVEDA, V, V)]["revision"] == revision
 
 
+def version_de(w, orden, quien="directora"):
+    return next(s.version for s in w.abrir(quien, ambito_id=P1_).sesiones() if s.orden == orden)
+
+
 def test_quien_participa_sin_que_lo_vea_quien_cambia_la_sesion_sigue_en_ella(w):
     o, d, clave = w.ordenes, w["directora"], (M.SESION, V, sesion_id(V, P1_, 1))
-    pide = lambda **kw: o.registrar_sesion(d, V, P1_, 1, "La posada", "m", participantes=[BRUNO], **kw)  # noqa: E731
+    pide = lambda **kw: o.registrar_sesion(d, V, P1_, 1, "La posada", "m", participantes=[BRUNO], version=vio, **kw)  # noqa: E731
+    vio = version_de(w, 1)
     leida = lambda: Sesion.model_validate_json(w.mundo.almacen.nodos[clave]["contenido"])  # noqa: E731
     sin_nadie = pide()
     w.mundo.ok(w.mundo.esc.registrar_sesion(leida().model_copy(update={"participantes_autorizados": [ANA, SOMBRA]})))
@@ -1494,6 +1617,97 @@ def test_quien_participa_sin_que_lo_vea_quien_cambia_la_sesion_sigue_en_ella(w):
     pide(huella=v.huella)
     assert {*leida().participantes_autorizados} == {BRUNO, SOMBRA}
     assert next(s for s in w.abrir("directora", ambito_id=P1_).sesiones() if s.orden == 1).participantes_ids == [BRUNO]
+
+
+def test_lo_que_cambio_desde_que_se_abrio_el_formulario_se_dice_ya_al_mirar(w):
+    o, d, g = w.ordenes, w["directora"], w["general"]
+    leida = lambda: next(s for s in w.abrir("directora", ambito_id=P1_).sesiones() if s.orden == 1)  # noqa: E731
+    cambia = lambda q, version, orden=1, **que: lambda **kw: o.registrar_sesion(  # noqa: E731
+        q, V, P1_, orden, f"Sesión {orden}", "m", **{"participantes": [ANA], **que}, version=version, **kw)
+    vio = version_de(w, 1)
+    assert vio == version_de(w, 1, "general") and all(s.version is None for s in w.abrir("jugador", ambito_id=P1_).sesiones())
+    una = cambia(d, vio, participantes=[ANA, BRUNO])
+    vista = una()
+    suena(w)                                                                                     # nada de esto es de la sesión 1
+    for f in (cambia(g, version_de(w, 3, "general"), 3, compartida=True), cambia(g, None, 8)):
+        f(huella=f().huella)
+    assert una() == vista
+    otra = cambia(g, vio, compartida=True)
+    otra(huella=otra().huella)
+    assert error(una)[0] is error(lambda: una(huella=vista.huella))[0] is VistaCambiada          # quitaría «compartida» sin saberlo
+    assert (leida().compartida, leida().participantes_ids) == (True, [ANA])
+    assert error(cambia(d, None, compartida=True, participantes=[]))[0] is VistaCambiada          # la creía nueva
+    assert error(cambia(d, vio, 9 + 1))[0] is VistaCambiada and error(cambia(d, 3))[0] is PeticionInvalida
+    grupo_ = o.registrar_grupo(d, V, P1_, "Faroles", "m").grupo_id
+    entra = lambda q, version, hasta, quien=ANA: lambda **kw: o.registrar_membresia(  # noqa: E731
+        q, V, P1_, grupo_, quien, 0, hasta, "m", version=version, **kw)
+    f = entra(d, None, None)
+    f(huella=f().huella)
+    vio = next(m.version for x in w.abrir("directora", ambito_id=P1_).grupos() if x.grupo_id == grupo_ for m in x.miembros)
+    una, otra, bruno = entra(d, vio, 3), entra(g, vio, 5), entra(g, None, None, BRUNO)
+    vista = una()
+    bruno(huella=bruno().huella)
+    assert una() == vista                                                                        # otro miembro no cuenta
+    otra(huella=otra().huella)
+    assert error(una)[0] is error(lambda: una(huella=vista.huella))[0] is VistaCambiada
+
+
+def test_dos_cambios_de_la_misma_sesion_a_la_vez_no_se_pisan(w, monkeypatch):
+    """El segundo llega mientras el primero se está escribiendo."""
+    o, real, dentro, res, vio = w.ordenes, w.mundo.esc.registrar_sesion, threading.Event(), {}, version_de(w, 1)
+
+    def lenta(s):
+        dentro.set()
+        time.sleep(0.3)
+        return real(s)
+    monkeypatch.setattr(w.mundo.esc, "registrar_sesion", lenta)
+
+    def cambia(q, **que):
+        return lambda **kw: o.registrar_sesion(w[q], V, P1_, 1, "Sesión 1", "m", **{"participantes": [ANA], **que}, version=vio, **kw)
+
+    def confirma(n, f, huella):
+        try:
+            res[n] = f(huella=huella)
+        except Exception as e:
+            res[n] = type(e)
+    una, otra = cambia("directora", participantes=[ANA, BRUNO]), cambia("general", compartida=True)
+    hilos = [threading.Thread(target=confirma, args=(n, f, f().huella)) for n, f in ((1, una), (2, otra))]
+    hilos[0].start()
+    assert dentro.wait(10)
+    hilos[1].start()
+    for h in hilos:
+        h.join(30)
+    s = next(s for s in w.abrir("directora", ambito_id=P1_).sesiones() if s.orden == 1)
+    assert res[2] is VistaCambiada and res[1].huella and (s.compartida, s.participantes_ids) == (False, [ANA, BRUNO])
+
+
+def test_si_el_escritor_comprueba_la_revision_se_le_manda_y_se_vuelve_a_mirar(w, monkeypatch):
+    real, d, mandadas, entretanto = w.mundo.esc.registrar_sesion, w["directora"], [], []
+
+    def comprueba(s, *, vista):
+        if entretanto:
+            w.mundo.ok(real(entretanto.pop()))
+        mandadas.append(vista["revision"])
+        if vista["revision"] == w.mundo.almacen.nodos[(M.BOVEDA, V, V)]["revision"]:
+            return real(s)
+        r = w.mundo.esc.apply_revelation(revelacion(P1, [af("no existe")], A_ANA, 1))
+        assert r.state == PublicationState.rechazado
+        return r.model_copy(update={"rejected": [Rejection(object_id=s.session_id, code="VISTA_CAMBIADA", message_es="ha cambiado")]})
+    monkeypatch.setattr(w.mundo.esc, "registrar_sesion", comprueba)
+    clave = (M.SESION, V, sesion_id(V, P1_, 1))
+    leida = lambda: Sesion.model_validate_json(w.mundo.almacen.nodos[clave]["contenido"])  # noqa: E731
+    pide = lambda **kw: w.ordenes.registrar_sesion(  # noqa: E731
+        d, V, P1_, 1, "La posada", "m", participantes=[ANA], version=vio, **kw)
+    vio = version_de(w, 1)
+    v = pide()
+    entretanto.append(leida().model_copy(update={"compartida": True}))
+    assert error(lambda: pide(huella=v.huella))[0] is VistaCambiada and leida().compartida and leida().titulo == "Sesión 1"
+    vio = version_de(w, 1)
+    v = pide()
+    entretanto.append(leida().model_copy(update={"participantes_autorizados": sorted([ANA, SOMBRA])}))        # a Sombra no la ve
+    del mandadas[:]
+    pide(huella=v.huella)
+    assert len(mandadas) == 2 and mandadas[0] < mandadas[1] and {*leida().participantes_autorizados} == {ANA, SOMBRA}
 
 
 def test_grupos_y_miembros_los_registra_quien_dirige_con_los_personajes_de_su_ambito(w):
@@ -1508,7 +1722,9 @@ def test_grupos_y_miembros_los_registra_quien_dirige_con_los_personajes_de_su_am
     assert not v.abre and v.aviso_es == textos.AL_REGISTRAR_MIEMBRO and suyos() == []
     entra(huella=v.huella)
     assert suyos() == [(ANA, 0, None)] and error(lambda: entra(desde=2))[0] is OrdenNoAplicable       # se solaparían
-    entra(hasta=3, huella=entra(hasta=3).huella)
+    assert error(lambda: entra(hasta=3))[0] is VistaCambiada                                   # ya existe, y no se ha dicho cuál se vio
+    vio = next(m.version for x in w.abrir("directora", ambito_id=P1_).grupos() if x.grupo_id == g.grupo_id for m in x.miembros)
+    entra(hasta=3, version=vio, huella=entra(hasta=3, version=vio).huella)
     assert suyos() == [(ANA, 0, 3)] and error(lambda: entra(hasta=0))[0] is PeticionInvalida
     de_p2 = o.registrar_grupo(w["directora2"], V, P2_, "Otros", "m").grupo_id
     nadie = derive_id("ent", V, "no existe")

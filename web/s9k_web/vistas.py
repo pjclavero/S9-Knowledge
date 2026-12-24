@@ -107,6 +107,7 @@ class SesionView(Modelo):
     participantes: list[str] | None = Field(default=None, description="Solo para quien dirige ese ámbito.")
     participantes_ids: list[ObjId] | None = Field(default=None, description="Los mismos, en el mismo orden: al cambiarla hay que darlos todos.")
     compartida: bool | None = Field(default=None, description="Solo para quien dirige ese ámbito.")
+    version: str | None = Field(default=None, description="Solo para quien dirige: huella de lo que aquí ve. Se devuelve al cambiarla.")
 
 
 class MiembroView(Modelo):
@@ -114,6 +115,7 @@ class MiembroView(Modelo):
     nombre: str
     desde_sesion_orden: int = Field(ge=0)
     hasta_sesion_orden: int | None = None
+    version: str = Field(description="Huella de esta membresía. Se devuelve al cambiarla.")
 
 
 class RevelacionView(Modelo):
@@ -127,6 +129,24 @@ class RevelacionView(Modelo):
     destinatario_es: str | None = None
     estado: EstadoRevelacion | None = None
     nota_es: str | None = None
+
+
+class LlegaView(Modelo):
+    personaje_id: ObjId
+    nombre: str
+    personas: list[str] = Field(default_factory=list, description="Nombres de quienes lo juegan.")
+
+
+class RevelarView(Modelo):
+    """Qué se revelaría y a quién, antes de confirmarlo. Solo lo que ve quien lo ordena."""
+
+    huella: str = Field(description="Se devuelve con la orden.")
+    elementos: list[ElementoVisible]
+    destinatario_es: str
+    sesion: SesionView | None = None
+    llega: list[LlegaView] = Field(default_factory=list, description="Vacío si ya está revelado.")
+    ya_revelado: bool = Field(default=False, description="Confirmarlo no hace nada.")
+    aviso_es: str
 
 
 class RegistrarView(Modelo):
@@ -144,6 +164,7 @@ class PropuestaRevelacionView(Modelo):
     propuesta_id: ObjId
     ambito_id: ObjId
     sesion_orden: int | None = None
+    sesion_titulo: str | None = Field(default=None, description="Si ve esa sesión.")
     destinatario_es: str
     elementos: list[ElementoVisible]
     motivo_no_aplicada: MotivoNoAplicada | None = None
