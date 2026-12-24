@@ -190,12 +190,13 @@ def hecho_copiado(m, orden: str, datos: dict, nivel="partida") -> tuple[str, str
     return copia, cierre
 
 
-def contado(m) -> tuple[str, str, str]:
+def contado(m, reservado: bool = True) -> tuple[str, str, str]:
     """Un hecho que dicen un pregón, donde el motor propone reservarlo a la dirección, y en secreto un recado; y se le revela a Ana en
-    la sesión 3: solo por eso lo lee. Da el documento del pregón, el hecho y la revelación."""
+    la sesión 3: solo por eso lo lee. Sin `reservado` lo lee la partida, también quien clasifica en ella sin dirigirla. Da el documento
+    del pregón, el hecho y la revelación."""
     motor = {"nivel": "director", "origen": "indicada_en_texto", "reason_code": "prueba", "reason_es": "lo dice el texto"}
     docs = []
-    for doc, nivel, palabras, suyo in (("pregón", "partida", "guarda", motor), ("recado", "secreto", "esconde", None)):
+    for doc, nivel, palabras, suyo in (("pregón", "partida", "guarda", motor if reservado else None), ("recado", "secreto", "esconde", None)):
         l = Lote(doc, ambito=P1, nivel=nivel, doc=doc)
         hecho = l.afirma(l.referir(EVA), "guarda", "el candil", l.frase(f"Eva {palabras} el candil"), clave="candil", predicate_original=palabras,
                          restriccion_propuesta=suyo)
@@ -204,6 +205,22 @@ def contado(m) -> tuple[str, str, str]:
     r = revelacion(P1, [elemento("afirmacion", hecho)], Destinatario(tipo="personaje", id=ANA), 3)
     m.ok(m.esc.apply_revelation(r))
     return docs[0], hecho, r.revelacion_id
+
+
+def contado_que_espera(m) -> tuple[str, str]:
+    """Lo dice una cita de la primera versión del cuaderno, que espera porque podría decir lo que se reservó a la dirección en la segunda, y un
+    apunte de la dirección; y se le revela a Ana. Da el hecho y la revelación."""
+    dice = "Nora dejó la plata junto al pozo, según Eva"
+    cuaderno(m, 1, frases=[CANTA, dice])
+    l = Lote("apunte", ambito=P1, nivel="director", doc="apunte")
+    hecho = l.afirma(l.referir(ent("Nora")), "cuenta", dice, l.frase(dice), clave="cuaderno-1-1")
+    m.lote(l)
+    cuaderno(m, 2)
+    trozo, = [r["chunk_id"] for (e, _, _), r in m.almacen.nodos.items() if e == M.EVIDENCIA and r["cita"] == RETOCADO]
+    corregir(m, "cambiar_visibilidad", [trozo], {"nivel": "director"}, "el pasaje")
+    r = revelacion(P1, [elemento("afirmacion", hecho)], Destinatario(tipo="personaje", id=ANA), 3)
+    m.ok(m.esc.apply_revelation(r))
+    return hecho, r.revelacion_id
 
 
 def confesion(m) -> tuple[str, str, str]:

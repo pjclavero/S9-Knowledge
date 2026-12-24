@@ -12,7 +12,7 @@ from escritor_fabrica import decision
 from http_cliente import a_la_vista, campos, montar
 from mundo import ANA, EVA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
 from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, confesion, cuaderno, dama, enlaces_iguales, hecho_copiado, identidad_copiada
-from ocultaciones import cerrado_siendo_uno, contado, ocultar_pasaje, siendo_uno
+from ocultaciones import cerrado_siendo_uno, contado, contado_que_espera, ocultar_pasaje, siendo_uno
 from puesto import CASI, Puesto
 from s9k_contrato.comun import subclave_texto
 from s9k_integracion.escritor import modelo as M
@@ -427,7 +427,7 @@ def test_si_entretanto_se_ofrece_otra_descripcion_se_vuelve_a_ensenar(w):
 
 
 def test_a_quien_sigue_revelado_se_ensena_antes_de_cerrar_y_despues_con_el_enlace_para_anularlo(w):
-    _, hecho, rev = contado(w.mundo)
+    _, hecho, rev = contado(w.mundo, reservado=False)
     w.lectura.publicado(V)
     d, ruta = dentro(montar(w), "directora"), f"/clasificar/afirmacion/{hecho}"
     w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, sorted({*CASI} - {"dirigir"}), "m")
@@ -447,6 +447,21 @@ def test_a_quien_sigue_revelado_se_ensena_antes_de_cerrar_y_despues_con_el_enlac
     # Una que no existe, como una que no ve: la lista entera, sin decir que falta.
     otra = lambda x: d.ver(f"{B}/revelaciones{DE_P1}&una={x}").texto  # noqa: E731
     assert "Verlas todas" in una and "Verlas todas" not in otra(derive_id("rev", V, "no existe")) and otra("x").count("Anularla") > 1
+
+
+def test_cerrar_de_una_vez_lo_que_espera_se_para_a_ensenar_a_quien_sigue_revelado(w):
+    contado_que_espera(w.mundo)
+    w.lectura.publicado(V)
+    d = dentro(montar(w), "directora")
+    espera, = w.abrir("directora", ambito_id=P1_).esperas()
+    aviso = f"/avisos/{espera.aviso_id}"
+    orden = f"{B}{aviso}{DE_P1}"
+    r = d.enviar(orden, {**campos(d.ver(orden).texto, aviso), "nivel": "secreto", "motivo": "que no conste"})
+    datos = campos(r.texto, aviso)
+    assert r.estado == 409 and "Seguiría revelado a Ana" in " ".join(a_la_vista(r.texto).split()) and datos["nivel"] == "secreto"
+    r = d.enviar(orden, {**datos, "motivo": "que no conste"})
+    assert r.estado == 200 and "Sigue revelado a Ana" in " ".join(a_la_vista(r.texto).split())
+    assert aviso not in d.ver(f"{B}/avisos{DE_P1}").texto
 
 
 def test_dar_de_baja_un_documento_se_para_a_ensenar_a_quien_sigue_revelado(w):

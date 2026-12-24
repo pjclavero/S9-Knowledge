@@ -349,7 +349,7 @@ def registrar(app: FastAPI, web: Web) -> None:
         por = [x for x in b.q.correcciones() if a.elemento.id in x.copias or x.correction_id in a.ordenes] if a.clase == "cierre_copiado" else []
         return web.pagina(request, "aviso.html", estado, boveda=b, a=a, documento_id=documento_id, piezas=piezas, decide_aqui=decide_aqui, paginas=paginas, por=por,
                           propuesta=con_lo_elegido(proponer(b, a.elemento, nivel), f, avisa) if nivel and decide_aqui else None, vista=huella(esperados(a)),
-                          errores=errores or [], motivo=motivo)
+                          avisa=avisa, elegido=nivel.value if nivel else "", errores=errores or [], motivo=motivo)
 
     @app.get(BASE + "/avisos/{aviso_id}", response_model=None)
     def ver_aviso(request: Request, vault_id: str, aviso_id: str) -> Response:
@@ -375,7 +375,7 @@ def registrar(app: FastAPI, web: Web) -> None:
             if a.clase == "por_decidir":
                 if f.texto("vista") != huella(esperados(a)):
                     raise HayMasPorDecidir
-                mas: dict[str, Any] = {"vistos": esperados(a)}
+                mas: dict[str, Any] = {"vistos": esperados(a), "vista": f.texto("sin_cita")}
             else:
                 mas = argumentos(proponer(b, a.elemento, nivel), f)
             r = b.ordenar("resolver_aviso", aviso_id, nivel.value, motivo, **mas)

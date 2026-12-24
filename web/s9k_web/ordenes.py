@@ -49,7 +49,7 @@ from s9k_integracion.administracion_proveedores import AdministracionProveedores
 from s9k_integracion.cola import ParadasSinVer
 from s9k_integracion.errores import ErrorIntegracion, RegresoCambiado as RegresoYaEsOtro
 from s9k_integracion.escritor import EscritorCanonico, catalogo, fuentes, modelo as M
-from s9k_integracion.escritor.alcance import Alcance, abiertas_sin_cita, planificar_correccion, siguen_revelados
+from s9k_integracion.escritor.alcance import A_ALGUIEN, DE_FORMA_DIRECTA, Alcance, abiertas_sin_cita, planificar_correccion, siguen_revelados
 from s9k_integracion.escritor.catalogo import YA_EXISTE
 from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, Contexto, NoAplicable, clave_elemento, ref_de, volcar
 from s9k_integracion.escritor.correcciones import ANTES_LA_POSTERIOR, EDITABLES, EN_OTRO_AMBITO
@@ -63,6 +63,7 @@ from s9k_integracion.escritor.revelaciones import INDEBIDA, destinatario_de, gen
 from s9k_integracion.escritor.visto import VISTA_CAMBIADA
 from s9k_integracion.origenes import AdministracionOrigenes
 
+from . import textos
 from .acceso import Seleccion
 from .autenticacion import Autenticacion
 from .base import Base, motivo_valido
@@ -580,15 +581,18 @@ class ServicioOrdenes(DesdeUnaVista):
 
     def _siguen(self, cx: _Contexto, de: Mapping[str, Sequence[str]]) -> list[SigueReveladoView]:
         """Lo que dice el escritor que alguien sigue leyendo solo porque se le reveló (`Alcance.siguen_revelados`: pieza -> a quiénes), con las
-        revelaciones que podría anular quien ordena. Se mira también en las partidas que cuelgan del ámbito: de allí son quienes juegan."""
+        revelaciones que podría anular quien ordena. Se mira también en las partidas que cuelgan del ámbito: de allí son quienes juegan, y allí
+        se sabe cómo se llaman. A quien no dirige se le dice una sola vez, y no si se le reveló a un personaje o a una cuenta."""
+        dirige = cx.p.dirige(cx.ambito_id)
         ps, res = [cx.p, *(p for _, p in self._alcances(cx))] if de else [], []
         for i, quienes in de.items():
             suyos = []
-            for quien in quienes:
+            for quien in sorted({A_ALGUIEN if x == DE_FORMA_DIRECTA and not dirige else x for x in quienes}):
                 vs = [v for p in ps if (v := p.revelado_a(i, quien)) is not None]
                 if vs:
                     por = {x.revelacion_id: x for v in vs for x in v.revelaciones}
-                    suyos.append(ReveladoAView(quien_es=vs[0].quien_es, revelaciones=[por[k] for k in sorted(por)]))
+                    suyos.append(ReveladoAView(quien_es=next((v.quien_es for v in vs if v.quien_es != textos.A_ALGUIEN), textos.A_ALGUIEN),
+                                               revelaciones=[por[k] for k in sorted(por)]))
             pieza = next((v for p in ps if (v := p.pieza(i)) is not None), None)
             if pieza is not None and suyos:
                 res.append(SigueReveladoView(elemento=pieza.elemento, texto_es=pieza.texto_es, quienes=sorted(
@@ -597,10 +601,10 @@ class ServicioOrdenes(DesdeUnaVista):
 
     def _ya_visto(self, cx: _Contexto, pasos: Sequence[Paso], vista: str | None) -> _Deja:
         """En una orden de varias piezas, los niveles se eligen al darla: lo que no se verá, y lo que alguien seguirá leyendo, se enseña entonces y se
-        repite con su huella."""
+        repite con su huella. Si al repetirla se han elegido otros y ya no hay nada que enseñar, se da."""
         res = self._deja(cx, pasos) if vista is not None else ([], [])
-        if vista is not None and vista != _huella_sin_cita(*res):
-            raise AbiertasSinCita(res[0], _huella_sin_cita(*res), res[1])
+        if (huella := _huella_sin_cita(*res)) and vista != huella:
+            raise AbiertasSinCita(res[0], huella, res[1])
         return res
 
     @de_una_boveda
@@ -908,7 +912,8 @@ class ServicioOrdenes(DesdeUnaVista):
         """De nivel: elige el del elemento avisado (el publicado, el de la fuente nueva u otro). De contradicción: sin
         nivel, se da por visto y se deja lo publicado; cambiar el dato es una corrección. Las de `DE_LO_QUE_PASO`: igual, sin nivel. `piezas` y `vista`: como en
         `clasificar`. Por decidir: un nivel para todos los fragmentos que esperan, y en `vistos` los ids de los que se enseñaron, los de
-        `elementos` y los de `uno_a_uno`; estos últimos no se abren así, sino uno a uno: un fragmento con `decidir_fragmento`; una cita, con `clasificar`."""
+        `elementos` y los de `uno_a_uno`; estos últimos no se abren así, sino uno a uno: un fragmento con `decidir_fragmento`; una cita, con `clasificar`.
+        Su `vista`, como la de `decidir_fragmento`."""
         n, motivo = self._nivel(nivel) if nivel is not None else None, motivo_valido(motivo)
         with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "resolver_aviso", aviso_id, motivo=motivo,
                          nivel=n.value if n else None) as cx:
@@ -932,6 +937,8 @@ class ServicioOrdenes(DesdeUnaVista):
                           if comparar_restriccion(n, NivelVisibilidad(cx.b.nodo(ETIQUETA_DE[e.tipo], e.id)["nivel"])) not in ("igual", "mayor")]
                 if len(siguen) == len(esperaban):
                     raise AbrirUnoAUno
+                pasos: list[Paso] = [([doc.id], [doc.id], {"nivel": n.value, "por_decidir": True})]
+                deja = self._ya_visto(cx, pasos, vista)
 
                 def mirar(c: _Contexto) -> Vista:
                     esperan = [x for y in c.p.avisos if y.clase == POR_DECIDIR and (y.elemento, y.ambito_id) == (doc, ambito_id)
@@ -940,9 +947,11 @@ class ServicioOrdenes(DesdeUnaVista):
                         c.p.fragmento(x.id, ambito_id) for x in esperan if x.tipo == T.fragmento)
                     for x in esperan:
                         v |= self._mirar(c, x) if x.tipo == T.evidencia else {}
+                    if vista is not None:
+                        v["sin cita"] = (_huella_sin_cita(*(deja if c is cx else self._deja(c, pasos))), frozenset())
                     return v
-                self._visibilidad(cx, [([doc.id], [doc.id], {"nivel": n.value, "por_decidir": True})], mirar, motivo)
-                v = self._alcance(cx)
+                self._visibilidad(cx, pasos, mirar, motivo)
+                v = self._alcance(cx, deja=deja)
                 return v.model_copy(update={"siguen": siguen, "aviso_es": " ".join(filter(None, [SIGUEN_OCULTOS, v.aviso_es]))}) if siguen else v
             if a.elemento.tipo == T.fragmento:
                 raise FaltaDecidir
