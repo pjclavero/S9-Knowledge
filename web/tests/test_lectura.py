@@ -785,6 +785,19 @@ def test_un_hecho_revelado_no_pasa_a_decirse_con_las_palabras_de_una_fuente_mas_
     assert q._p.contenido(hecho)["predicate_original"] == "custodia" and b"escamotea" not in q.exportar()
 
 
+def test_un_hecho_revelado_del_que_no_alcanza_ninguna_fuente_no_se_dice():
+    """Se le reveló lo de la dirección y después alguien cerró más la cita. Las palabras de la pieza podrían ser ya de cualquiera."""
+    w, hecho, l = Mundo(), clm("ganzúa"), Lote("bodega", ambito=P1, nivel="director", doc="bodega")
+    cita = l.frase("Ana escamotea la ganzúa")
+    l.afirma(l.referir(ANA), "guarda", "la ganzúa", cita, clave="ganzúa", predicate_original="escamotea")
+    w.lote(l)
+    w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("afirmacion", hecho)], Destinatario(tipo="personaje", id=BRUNO), 3)))
+    assert hecho in abrir(w, "bruno")._p.afirmaciones          # si no, no se prueba nada
+    corregir(w, "cambiar_visibilidad", [cita], {"nivel": "secreto"}, "que no lo lea nadie")
+    q = abrir(w, "bruno")
+    assert hecho not in q._p.afirmaciones and b"escamotea" not in q.exportar()
+
+
 def test_un_aviso_que_espera_tambien_una_cita_que_no_se_ve_no_sale():
     w = Mundo()
     cuaderno(w, 1)

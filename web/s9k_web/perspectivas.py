@@ -1,7 +1,7 @@
 """Lo publicado, tal como hay que leerlo al adoptar la perspectiva de otro («ver como»).
 
-No decide qué se ve: solo cambia concesiones, participantes y niveles (a «denegado») de la copia que se lee, y la regla única decide después. Lo que se quita
-no deja rastro, porque la proyección no llega a saber que estaba."""
+No decide qué se ve: solo cambia concesiones, participantes, apoyos y niveles (a «denegado») de la copia que se lee, y la regla única decide después. Lo que
+se quita no deja rastro, porque la proyección no llega a saber que estaba."""
 from __future__ import annotations
 
 import json
@@ -14,6 +14,7 @@ from s9k_contrato.web import ContextoLector, decidir_visibilidad
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.contexto import ETIQUETA_DE, clave_elemento, ref_de
 from s9k_integracion.escritor.lectura import efectivas, estado_de, la_abre, registros_del_elemento, visible
+from s9k_integracion.escritor.niveles import abre
 
 from .instantanea import Instantanea
 from .proyeccion import Proyeccion
@@ -37,7 +38,8 @@ def clave_lector(ctx: ContextoLector) -> str:
 
 def sin_lo_ajeno(b: Instantanea, leida: Instantanea, mira: ContextoLector, otro: ContextoLector, dirigidos: Collection[str]) -> Instantanea:
     """`leida`, con «denegado» en lo que vería `otro` y a quien mira no se le muestra (en `b`, lo publicado): para la proyección es como si
-    no estuviera. A lo concedido no le hace falta una cita a la vista: por eso se pregunta si se le muestra, no si lo alcanza.
+    no estuviera. De un hecho que ven los dos, tampoco los apoyos con cuyas palabras no se le dice a quien mira: `otro` puede leer las de una
+    fuente que solo se le abrió a él. A lo concedido no le hace falta una cita a la vista: por eso se pregunta si se le muestra, no si lo alcanza.
     `dirigidos`: ámbitos que dirige quien mira; en los demás no se le dice en qué sesiones no compartidas estuvo. La misma si no hay nada."""
     concedidas: dict[str, list[dict]] = {}
     for c in leida.todos(M.CONCESION):
@@ -63,10 +65,20 @@ def sin_lo_ajeno(b: Instantanea, leida: Instantanea, mira: ContextoLector, otro:
         fuera = {r["id"] for r in todos if ajeno(etiqueta, r)}
         if fuera:
             cambios[etiqueta] = [{**r, "nivel": NivelVisibilidad.denegado.value} if r["id"] in fuera else r for r in todos]
+    leidos = {i for r in b.todos(M.AFIRMACION) for i in suya.con_que_lee(r["id"])}
+    apoyos = leida.todos(M.APOYO)
+    quedan = [a for a in apoyos if a["id"] in leidos or not _se_lee(leida.nodo(M.AFIRMACION, a["afirmacion_id"]))]
+    if len(quedan) < len(apoyos):
+        cambios[M.APOYO] = quedan
     sesiones = [_sin_participante(r, otro.personaje_activo_id) if r["ambito_id"] not in dirigidos else r for r in leida.todos(M.SESION)]
     if sesiones != leida.todos(M.SESION):
         cambios[M.SESION] = sesiones
     return leida.con(cambios) if cambios else leida
+
+
+def _se_lee(r: dict | None) -> bool:
+    """¿Está publicado ese hecho? De uno retirado no se leen las palabras."""
+    return r is not None and r["estado"] in ("vigente", "reemplazada", "unida")
 
 
 def _sin_participante(r: dict, personaje_id: str | None) -> dict:
@@ -90,6 +102,20 @@ def _de_todos(suyas: dict[str, list[Concesion]], quienes: set[str]) -> list[tupl
     return [(i, a_la_vez[i]) for i in de_todos or sorted(a_la_vez)[:1]]
 
 
+def _lo_comun(suyas: dict[str, list[Concesion]], suyos: dict[str, dict], hasta: int) -> list[str] | None:
+    """Hasta qué nivel abren TODOS cada registro (`CONCESION.niveles`), con lo que se les concedió hasta esa sesión: a uno se le pudo abrir
+    una fuente más cerrada que a otro. Si lo común son varios niveles que no se comparan, el que más abre de ellos."""
+    abren = {q: [(c, dict(x.split() for x in suyos[c.concesion_id].get("niveles") or ())) for c in cs if _orden(c) <= hasta]
+             for q, cs in suyas.items()}
+    res = []
+    for i in sorted({i for cs in abren.values() for _, niveles in cs for i in niveles}):
+        de_cada = [[ns[i] for c, ns in cs if i in ns and la_abre(suyos[c.concesion_id], {"id": i})] for cs in abren.values()]
+        comunes = [n.value for n in NivelVisibilidad if all(any(abre(h, n.value) for h in hs) for hs in de_cada)]
+        if comunes:
+            res.append(f"{i} {max(comunes, key=lambda n: sum(abre(n, x) for x in comunes))}")
+    return res or None
+
+
 def de_grupo(b: Instantanea, grupo_id: str, miembros: Iterable[str]) -> tuple[Instantanea, str]:
     """Un grupo no sabe nada por sí mismo: lo que sabe es lo que saben TODOS esos miembros, desde que lo supo el último. Devuelve
     también el id del lector con el que se mira, que no es ninguno de ellos: lo propio de uno solo no sale."""
@@ -110,7 +136,8 @@ def de_grupo(b: Instantanea, grupo_id: str, miembros: Iterable[str]) -> tuple[In
                 abre[i] = c, None if uno is None or ya is None else ya | {uno}
         for i, (c, registros) in abre.items():
             nueva = c.model_copy(update={"beneficiario": beneficiario, "concesion_id": concesion_id(i, c.elemento, beneficiario)})
-            comunes.append({**suyos[c.concesion_id], "id": nueva.concesion_id, "beneficiario_id": sujeto, "contenido": nueva.model_dump_json(),
+            comunes.append({**suyos[c.concesion_id], "niveles": _lo_comun(suyas, suyos, _orden(c)),
+                            "id": nueva.concesion_id, "beneficiario_id": sujeto, "contenido": nueva.model_dump_json(),
                             "registros": None if registros is None else sorted(registros)})
     return b.con({M.CONCESION: comunes, M.SESION: [_con_participante(r, quienes, sujeto) for r in b.todos(M.SESION)]}), sujeto
 

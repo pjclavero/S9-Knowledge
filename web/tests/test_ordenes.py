@@ -1793,6 +1793,32 @@ def test_quien_edita_un_hecho_que_tambien_dice_una_fuente_que_no_ve_ni_la_lee_ni
     assert lee() == ("afirmativa", "custodia", False, [("editar", "se leyó mal"), ("deshacer", "estaba bien")])
 
 
+def test_que_un_hecho_se_corrigio_solo_lo_sabe_quien_lee_lo_corregido_o_ve_la_orden(w):
+    """Quien dirige lo edita viendo solo una de sus dos fuentes. Después se abre la otra y se cierra el documento de la que vio: a quien juega
+    le llega el hecho cambiado, con las palabras de la que nadie tocó."""
+    o, d, hecho, citas, docs = w.ordenes, w["directora"], clm("ganzúa"), [], []
+    for doc in ("bodega", "posada"):
+        l = Lote(doc, ambito=P1, nivel="partida", doc=doc)
+        citas.append(l.frase(f"Ana guarda la ganzúa en la {doc}"))
+        docs.append(l.doc)
+        l.afirma(l.referir(ANA), "guarda", "la ganzúa", citas[-1], clave="ganzúa")
+        w.mundo.lote(l)
+    pone(w, citas[0], "denegado", "que no lo lea nadie")
+    w.lectura.publicado(V)
+    edita = lambda **kw: o.editar_afirmacion(d, V, P1_, hecho, {"polarity": "negativa"}, "se leyó mal", **kw)  # noqa: E731
+    edita(huella=edita().huella)
+
+    def lee(quien):
+        w.lectura.publicado(V)
+        a = w.abrir(quien, ambito_id=P1_).afirmacion(hecho)
+        return a.polarity, {e.evidence_id for e in a.evidences}, a.corrected
+    pone(w, citas[0], "partida", "ya se puede leer")
+    assert lee("directora") == lee("jugador") == ("negativa", {*citas}, True)
+    pone(w, docs[1], "denegado", "que no lo lea nadie tampoco")
+    pone(w, citas[1], "partida", "la frase, sí")
+    assert (lee("directora"), lee("jugador")) == (("negativa", {citas[0]}, True), ("negativa", {citas[0]}, False))
+
+
 def test_a_quien_edita_un_hecho_le_consta_aunque_otra_persona_editara_antes_la_fuente_que_no_ve(w):
     """La que no ve ya estaba editada: lo que cambió en ella sin que lo viera lo anota la propia orden."""
     o, d, hecho, citas = w.ordenes, w["directora"], clm("ganzúa"), []
