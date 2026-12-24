@@ -118,7 +118,7 @@ class ReciboCorreccion(PublicationReceipt):
     #: la pieza. Vacío: quien ordena no ve ninguna cita suya.
     abiertas_sin_cita: dict[str, list[str]] = Field(default_factory=dict)
     #: De lo que se cierra, se corrige o pierde una fuente que lo decía, lo que alguien sigue leyendo porque se le reveló: pieza -> a quiénes
-    #: (ids o, si no toca decir de qué persona se trata, `alcance.DE_FORMA_DIRECTA`). Un hecho, como se le contó. Para que deje de leerlo hay que
+    #: (ids o, si no toca decirlo, `alcance.DE_FORMA_DIRECTA` o `A_ALGUIEN`). Un hecho, como se le contó. Para que deje de leerlo hay que
     #: revocárselo. También al retirar una fuente.
     siguen_revelados: dict[str, list[str]] = Field(default_factory=dict)
     #: Al deshacer un cierre o una retirada: las equivalencias que recibieron lo mismo al deshacer una fusión, y siguen así hasta que
