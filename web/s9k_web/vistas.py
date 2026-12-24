@@ -479,8 +479,8 @@ class AvisoView(Modelo):
                                              "`nivel_publicado` y `nivel_fuente` son los de antes y después.")
     copiado_es: str | None = Field(default=None, description="En «cierre_copiado», qué es: identidad, entidad, acontecimiento, lugar, fecha o hecho.")
     retirada: bool = Field(default=False, description="En «cierre_copiado»: no quedó cerrado, sino retirado.")
-    ordenes: list[ObjId] = Field(default_factory=list, description="En «cierre_copiado», salvo de una identidad: las órdenes por las que sigue así, "
-                                 "de las que podría deshacer quien lee. Al deshacerlas se quita de todas las que eran una.")
+    ordenes: list[ObjId] = Field(default_factory=list, description="En «cierre_copiado», salvo de una identidad: la orden por la que sigue así, "
+                                 "si podría deshacerla quien lee. Al deshacerla se quita de todas las que eran una. Hay un aviso por orden.")
     elementos: list[ElementoRef] = Field(default_factory=list, description="Por decidir, texto nuevo: se deciden de una vez, o uno a uno.")
     uno_a_uno: list[ElementoRef] = Field(default_factory=list, description="Por decidir, dicen algo de lo ocultado: de una vez solo se cierran.")
     lugares: list[LugarEventoView] = Field(default_factory=list, description="En una contradicción de lugar, los dos.")

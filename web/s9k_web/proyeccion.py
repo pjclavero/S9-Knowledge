@@ -337,8 +337,9 @@ class Proyeccion:
                 self._sostenidos[(etiqueta, r["id"])] = sostenido(self._b, etiqueta, r["id"], self._ctx)
             return self._sostenidos[(etiqueta, r["id"])]
         d = self._decidir(etiqueta, r)
-        return d.visible and con_fuente(self._b, r, lambda e: self._ve(M.EVIDENCIA, e["id"]),
-                                        revelado=d.revelada_desde_sesion is not None)
+        # De un nombre no basta ver la cita que le queda: tiene que ver lo que dice con ella.
+        return d.visible and con_fuente(self._b, r, lambda e: e["id"] in evidencias_para(self._b, r, self._ctx) if r.get("aportes") else self._ve(
+            M.EVIDENCIA, e["id"]), revelado=d.revelada_desde_sesion is not None)
 
     def _apoyos_vistos(self, r: Registro) -> list[Apoyo]:
         """De lo que sostiene una pieza, lo que ve. Lo dice el escritor, también de lo que solo lleva citas."""
@@ -1007,7 +1008,8 @@ class Proyeccion:
         return self._texto_elemento(ref_de(r)) if r["estado"] != "retractada" else self._sin_publicar(r)
 
     def _aviso_de_lo_que_paso(self, a: Registro) -> AvisoView:
-        """Qué cambió una orden de alguien que no lo ve, o qué sigue cerrado por lo que se decidió de otra cosa. Solo para quien lo ve."""
+        """Qué cambió una orden de alguien que no lo ve, o qué sigue cerrado por lo que se decidió de otra cosa. Solo para quien lo ve. Cuál
+        fue la orden de la que le viene, solo a quien podría darla: habla de otra pieza, que quizá no vea."""
         rs = [(x, self._b.nodo(*x)) for x in _afectadas(a)]
         suyas = {clave_elemento(ref_de(r)): ElementoVisible(elemento=ref_de(r), texto_es=self._con_sus_nombres(x, r)) for x, r in rs}
         e, copiado = ref_de(a), self._copiado(a, rs[0][1]) if a["clase"] == CIERRE_COPIADO else {"ocultacion_es": textos.ORDEN_SIN_VERLO}
@@ -1016,18 +1018,15 @@ class Proyeccion:
                          clase=a["clase"], afectados=[suyas[k] for k in sorted(suyas)], **copiado)
 
     def _copiado(self, a: Registro, r: Registro) -> dict[str, Any]:
-        """Qué es lo que sigue cerrado o retirado, y por qué órdenes. De una identidad las dice `copias_de`: deshacerlas no basta."""
-        tipo, retirada = ref_de(r).tipo, r["estado"] not in _PUBLICADO
+        """Qué es lo que sigue cerrado o retirado, y por qué orden. De una identidad las dice `copias_de`: deshacerlas no basta."""
+        tipo, retirada, suya = ref_de(r).tipo, r["estado"] not in _PUBLICADO, a.get("correccion_id")
         if tipo == T.equivalencia_identidad:
             return {"copiado_es": "identidad", "retirada": retirada, "ocultacion_es": textos.SIGUE_COPIADO}
-        if tipo == T.afirmacion:
-            suya = a.get("correccion_id")
-            return {"copiado_es": "hecho", "retirada": retirada, "ordenes": [suya] if suya in self._correcciones else [],
-                    "ocultacion_es": textos.SIGUE_RETIRADO_SIENDO_UNO if retirada else textos.SIGUE_SIENDO_UNO}
-        que = "entidad" if tipo == T.entidad else "acontecimiento" if not r.get("detalle_de") else "lugar" if r.get("lugar_id") else "fecha"
-        ordenes = [a["correccion_id"]] if tipo == T.evento else [c.orden for c in cierres(self._b, r)]
-        return {"copiado_es": que, "retirada": retirada, "ordenes": sorted({i for i in ordenes if i in self._correcciones}),
-                "ocultacion_es": textos.SIGUE_RETIRADA_SIENDO_UNA if retirada else textos.SIGUE_SIENDO_UNO}
+        que = {T.afirmacion: "hecho", T.entidad: "entidad"}.get(
+            tipo, "acontecimiento" if not r.get("detalle_de") else "lugar" if r.get("lugar_id") else "fecha")
+        si_retirada = textos.SIGUE_RETIRADO_SIENDO_UNO if tipo == T.afirmacion else textos.SIGUE_RETIRADA_SIENDO_UNA
+        return {"copiado_es": que, "retirada": retirada, "ordenes": [suya] if suya in self._correcciones else [],
+                "ocultacion_es": si_retirada if retirada else textos.SIGUE_SIENDO_UNO}
 
     def tambien(self, a: Alcance, ident: str) -> list[ElementoVisible]:
         """Lo que esa orden sobre `ident` cierra de otros acontecimientos porque hoy son uno con el suyo. Cuáles, y solo los que ve quien

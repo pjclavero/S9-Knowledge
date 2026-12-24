@@ -11,7 +11,8 @@ from escritor_fabrica import decision
 
 from http_cliente import a_la_vista, campos, montar
 from mundo import ANA, EVA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
-from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, confesion, cuaderno, dama, enlaces_iguales, identidad_copiada, ocultar_pasaje
+from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, confesion, cuaderno, dama, enlaces_iguales, hecho_copiado, identidad_copiada
+from ocultaciones import ocultar_pasaje
 from ocultaciones import cerrado_siendo_uno, siendo_uno
 from puesto import Puesto
 from s9k_contrato.comun import subclave_texto
@@ -334,6 +335,19 @@ def test_antes_y_despues_de_retirar_un_enlace_se_llega_a_los_que_dicen_lo_mismo(
     r = d.enviar(f"{B}{retirar}{DE_P1}", {**campos(antes, retirar), "motivo": "no son la misma"})
     assert r.estado == 200
     dice(r.texto, "siguen como están")
+
+
+def test_un_hecho_que_sigue_cerrado_por_lo_que_se_decidio_de_otro_se_avisa_con_la_orden_de_la_que_le_viene(w):
+    copia, cierre = hecho_copiado(w.mundo, "cambiar_visibilidad", {"nivel": "secreto"})
+    w.lectura.publicado(V)
+    d = dentro(montar(w), "directora")
+    a, = (x for x in w.abrir("directora", ambito_id=P1_).avisos() if x.clase == "cierre_copiado")
+    aviso, deshacer = f"/avisos/{a.aviso_id}", f"/correcciones/{cierre}/deshacer"
+    p = d.ver(f"{B}{aviso}{DE_P1}").texto
+    assert "Un hecho quedó cerrado por lo que se decidió de otro" in p and a.texto_es in p and f"/clasificar/afirmacion/{copia}" in p
+    assert deshacer in p and d.ver(f"{B}{deshacer}{DE_P1}").estado == 200
+    assert d.enviar(f"{B}{aviso}{DE_P1}", {**campos(p, aviso), "motivo": "está bien así"}).estado == 303
+    assert d.ver(f"{B}{aviso}{DE_P1}").estado == 404
 
 
 def test_de_varias_descripciones_iguales_la_ficha_ofrece_la_que_cambiaria(w):
