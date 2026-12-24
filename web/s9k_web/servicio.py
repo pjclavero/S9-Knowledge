@@ -5,10 +5,11 @@ el registro falla, no se abre."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Callable
+from typing import Callable, TypeVar
 
 from s9k_contrato.ids import ambito_raiz
 from s9k_integracion.escritor import modelo as M
+from s9k_integracion.escritor.estado import Borrador
 
 from .acceso import Auditar, Directorio, Lector, Seleccion, acceso_de, compartidos, resolver
 from .consultas import Consultas, Puntuador
@@ -19,6 +20,9 @@ from .proyeccion import Proyeccion, vista_ambito
 from .vistas import AmbitoView
 
 
+T = TypeVar("T")
+
+
 def _reloj() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -27,6 +31,7 @@ class ServicioLectura:
     def __init__(self, almacen: AlmacenLectura, directorio: Directorio, auditar: Auditar,
                  puntuador: Puntuador | None = None, reloj: Callable[[], datetime] = _reloj, *, cache_bytes: int = CACHE_BYTES) -> None:
         self._instantaneas, self._directorio, self._auditar = Instantaneas(almacen), directorio, auditar
+        self._almacen = almacen
         self._puntuador, self._reloj, self._proyecciones = puntuador, reloj, Proyecciones(cache_bytes)
 
     def abrir(self, vault_id: str, usuario_id: str | None, seleccion: Seleccion = Seleccion()) -> Consultas:
@@ -39,6 +44,10 @@ class ServicioLectura:
     def publicado(self, vault_id: str) -> Instantanea | None:
         """Sin filtrar: solo para que el propio servidor compruebe el catálogo."""
         return self._instantaneas.de(vault_id)
+
+    def ensayar(self, vault_id: str, trabajo: Callable[[Borrador], T]) -> T:
+        """Sin filtrar: `trabajo` planifica sobre un borrador de lo publicado, que nunca se escribe."""
+        return self._almacen.leer_con(vault_id, lambda tx: trabajo(Borrador(tx)))
 
     def alcance(self, b: Instantanea, persona_id: str, ambito_id: str) -> tuple[Lector, Proyeccion]:
         """Perspectiva de un ámbito sin proyectarlo, para comprobar permisos. No mira si hay algo en él."""

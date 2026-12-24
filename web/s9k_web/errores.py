@@ -70,6 +70,31 @@ class OrdenNoAplicable(ErrorLectura):
     mensaje_es = "No se ha podido aplicar la orden. Comprueba que los datos siguen siendo actuales."
 
 
+class OtraParada(OrdenNoAplicable):
+    mensaje_es = "Ha habido otra parada. Revísala: no se ha levantado ninguna."
+
+
+class ClasificacionCambiada(OrdenNoAplicable):
+    mensaje_es = "El ámbito o el nivel del documento han cambiado mientras tanto. No se ha escrito nada: vuelve a cargarlo y repite la orden."
+
+
+class AmbitoYaRegistrado(OrdenNoAplicable):
+    """No dice cómo está escrito: quien registra ámbitos puede no ver el que ya hay."""
+
+    mensaje_es = ("Ya hay uno registrado ahí con ese nombre, escrito de otra forma (mayúsculas, tildes o signos). No se ha creado otro ni se "
+                  "ha cambiado su nombre.")
+
+
+class CierreSinVer(OrdenNoAplicable):
+    """La orden lleva la huella de lo que se enseñó antes; falta, o ya no es eso."""
+
+    mensaje_es = "Hacer más reservado este documento cierra también otras cosas. Revisa la lista antes de confirmarlo."
+
+
+class HayMasPorDecidir(OrdenNoAplicable):
+    mensaje_es = "Lo que está por decidir en este documento no es lo que habías visto. Revísalo antes de decidirlo todo a la vez."
+
+
 class FaltaDecidir(OrdenNoAplicable):
     """Faltan piezas que quien ordena sí ve: no revela nada."""
 

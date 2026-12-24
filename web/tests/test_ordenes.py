@@ -6,7 +6,7 @@ import json
 import pytest
 from escritor_fabrica import decision
 
-from mundo import ANA, BRUNO, EVA, P1, P1_, P2_, R, SOMBRA, TREGUA, V, Destinatario, Lote, Mundo, derive_id, elemento
+from mundo import ANA, BRUNO, EVA, P1, P1_, P2_, PUERTO, R, SOMBRA, TREGUA, V, Destinatario, Lote, Mundo, derive_id, elemento
 from ocultaciones import BUSCA, CANTA, DAMA, FUE, RETOCADO, SECRETO, cuaderno, dama, ocultar_pasaje
 from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.ids import sesion_id
@@ -14,7 +14,8 @@ from s9k_contrato.ejecucion import JobState, Stage
 from s9k_integracion.errores import ErrorIntegracion
 from s9k_integracion.escritor import modelo as M
 from s9k_web import NoEncontrado, PeticionInvalida, SinPermiso, textos
-from s9k_web.errores import AmbitoNoDisponible, AplicadaEnParte, ErrorLectura, FaltaDecidir, FaltanPiezas, OrdenNoAplicable, SinConfirmar
+from s9k_web.errores import (AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer, ClasificacionCambiada, ErrorLectura, FaltaDecidir,
+                             FaltanPiezas, HayMasPorDecidir, OrdenNoAplicable, OtraParada, SinConfirmar)
 
 
 @pytest.fixture
@@ -56,7 +57,8 @@ def test_quien_no_tiene_el_permiso_recibe_lo_mismo_exista_o_no_el_objeto(w):
              (lambda q, a, i: o.revocar(q, V, a, i, "m"), rev), (lambda q, a, i: o.resolver_aviso(q, V, a, i, "general", "m"), rev),
              (lambda q, a, i: o.resolver_propuesta(q, V, a, i, True, "m"), rev), (lambda q, a, i: o.reanudar_trabajo(q, V, a, i, "m"), rev),
              (lambda q, a, i: o.resolver_desaparecido(q, V, a, i, True, "m"), rev), (lambda q, a, i: o.descartar_trabajo(q, V, a, i, "m"), rev),
-             (lambda q, a, i: o.decidir_fragmento(q, V, a, i, {i: "general"}, "m"), trozo)]
+             (lambda q, a, i: o.decidir_fragmento(q, V, a, i, {i: "general"}, "m"), trozo),
+             (lambda q, a, i: o.que_cierra(q, V, a, i, "secreto"), rev), (lambda q, a, i: o.resolver_regreso(q, V, a, i, "h", True, "m"), rev)]
     antes = json.dumps(sorted(map(str, w.mundo.almacen.nodos.items())))
     for f, real in casos:
         for quien, ambito, clase in (("jugador", P1_, SinPermiso), ("administradora", R, SinPermiso), ("directora2", P1_, NoEncontrado),
@@ -301,14 +303,69 @@ def test_un_pasaje_ocultado_que_se_edita_espera_a_que_alguien_lo_decida(w):
     visto = lambda: w.abrir("jugador", ambito_id=P1_).exportar()  # noqa: E731
     assert CANTA.encode() in visto() and RETOCADO.encode() not in visto() and SECRETO.encode() not in visto()
     v = trozo_de(w, "directora", "cuaderno", RETOCADO)
-    a = next(a for a in w.abrir("directora", ambito_id=P1_).avisos() if a.elemento == v.fragmento.elemento)
+    a = next(a for a in w.abrir("directora", ambito_id=P1_).avisos() if a.clase == "por_decidir")
+    assert a.elemento == elemento("documento", v.document_id) and a.elementos == [v.fragmento.elemento]
     assert v.fragmento.por_decidir and a.ocultacion_es == textos.OCULTACION_DUDOSA and not w.abrir("jugador", ambito_id=P1_).avisos()
-    assert error(o.resolver_aviso, d, V, P1_, a.aviso_id, "partida", "m")[0] is FaltaDecidir
+    assert error(o.resolver_aviso, d, V, P1_, a.aviso_id, None, "m")[0] is PeticionInvalida
     trozo, hechos = ids_del(v)
     o.decidir_fragmento(d, V, P1_, trozo[0], dict.fromkeys([*trozo, *hechos], "partida"), "ya no dice lo mismo")
     assert RETOCADO.encode() in visto() and SECRETO.encode() not in visto()
     assert a.aviso_id not in {x.aviso_id for x in w.abrir("directora", ambito_id=P1_).avisos()}
     assert not trozo_de(w, "directora", "cuaderno", RETOCADO).fragmento.por_decidir
+
+
+def test_lo_que_espera_en_un_documento_se_decide_de_una_vez(w):
+    o, d = w.ordenes, w["directora"]
+    cuaderno(w.mundo, 1)
+    ocultar_pasaje(w.mundo)
+    cuaderno(w.mundo, 2)
+    a = next(a for a in w.abrir("directora", ambito_id=P1_).avisos() if a.clase == "por_decidir")
+    visto = lambda: w.abrir("jugador", ambito_id=P1_).exportar()  # noqa: E731
+    for vistos in ((), [e.id for e in a.elementos] + [derive_id("chk", V, "otro")]):      # no se abre lo que no se ha enseñado
+        assert error(lambda: o.resolver_aviso(d, V, P1_, a.aviso_id, "partida", "m", vistos=vistos))[0] is HayMasPorDecidir
+    assert RETOCADO.encode() not in visto()
+    o.resolver_aviso(d, V, P1_, a.aviso_id, "partida", "ya no dice lo mismo", vistos=[e.id for e in a.elementos])
+    assert RETOCADO.encode() in visto() and SECRETO.encode() not in visto()
+    assert not [a for a in w.abrir("directora", ambito_id=P1_).avisos() if a.clase == "por_decidir"]
+
+
+def test_cerrar_un_documento_ensena_antes_todo_lo_que_se_cierra(w):
+    o, g = w.ordenes, w["general"]
+    l = Lote("posada", doc="posada")
+    mapa, vive = l.frase("Ana esconde un mapa en la posada"), l.frase("Ana vive en Puerto, según la posadera")
+    l.afirma(l.referir(ANA), "esconde", "un mapa", mapa, clave="posada-mapa")
+    l.afirma(ANA, "vive_en", l.referir(PUERTO), vive, clave="posada-puerto")               # también lo dice la crónica
+    w.mundo.lote(l)
+    doc, cita = elemento("documento", l.doc), elemento("evidencia", mapa)
+    for n in ("secreto", "general"):                                                     # una persona ya decidió sobre esta cita
+        o.clasificar(g, V, R, cita, n, "m")
+    o.revelar(g, V, P1_, [af("posada-mapa")], A_ANA, sesion_id(V, P1_, 2), "se lo contaron")
+    antes = w.lectura.publicado(V).revision
+    r = o.que_cierra(g, V, R, l.doc, "secreto")
+    assert {x.texto_es for x in r.cerradas} == {"«Ana esconde un mapa en la posada»", "«Ana vive en Puerto, según la posadera»", "Ana — esconde — un mapa"}
+    assert [x.elemento for x in r.sustituidas] == [cita] and [x.elementos[0].elemento.id for x in r.revelaciones] == [clm("posada-mapa")]
+    assert all(t in r.aviso_es for t in (textos.CIERRE_DOCUMENTO, textos.REVELADO_SIGUE, textos.SUSTITUYE_DECISIONES))
+    assert w.lectura.publicado(V).revision == antes and not o.que_cierra(g, V, R, l.doc, "general").cerradas
+    for vista in (None, "otra"):
+        assert error(lambda: o.clasificar(g, V, R, doc, "secreto", "m", vista=vista))[0] is CierreSinVer
+    assert ve(w, "jugador", "posada-mapa", ambito_id=P1_)
+    hecho = o.clasificar(g, V, R, doc, "secreto", "m", vista=r.huella)
+    assert hecho.cerradas == r.cerradas and hecho.sustituidas == r.sustituidas and textos.REVELADO_SIGUE in hecho.aviso_es
+    assert not ve(w, "jugador", "posada-mapa", ambito_id=P1_) and ve(w, "jugador", "ana-puerto", ambito_id=P1_)
+    assert ve(w, "jugador", "posada-mapa", personaje_id=ANA)                             # lo revelado sigue concedido
+    assert b"posadera" not in w.abrir("jugador", ambito_id=P1_).exportar()
+
+
+def test_una_confirmacion_perdida_tambien_dice_lo_que_sustituye(w, monkeypatch):
+    o, d = w.ordenes, w["directora"]
+    trozo, hechos = ids_del(trozo_de(w, "directora", "diario1", "robó el grano"))
+    o.clasificar(d, V, P1_, elemento("evidencia", trozo[1]), "secreto", "m")
+    o.clasificar(d, V, P1_, elemento("evidencia", trozo[1]), "partida", "m")
+    doc = derive_id("doc", V, "diario1")
+    vista = o.que_cierra(d, V, P1_, doc, "secreto")
+    fallar(w, monkeypatch, 1, despues=True)
+    r = o.clasificar(d, V, P1_, elemento("documento", doc), "secreto", "m", vista=vista.huella)
+    assert trozo[1] in {x.elemento.id for x in r.sustituidas} and w.registro()[-1]["resultado"] == "hecha"
 
 
 def test_revelar_revocar_y_volver_a_revelar(w):
@@ -358,6 +415,19 @@ def test_un_rechazo_del_escritor_no_cuenta_por_que(w, monkeypatch):
     assert ultimo["resultado"] == "rechazada" and set(detalle) == {"codigos", "orden"} and detalle["codigos"] == ["CORRECCION_NO_APLICABLE"]
     assert detalle["orden"] == json.loads(w.registro()[-2]["detalle"])["orden"]
     assert "Sombra" not in str(w.registro()[-2:]) and SOMBRA not in str(w.registro()[-2:])
+
+
+def test_una_clasificacion_que_cambia_entretanto_se_explica(w, monkeypatch):
+    from s9k_contrato.publicacion import PublicationState, Rejection
+    real = w.mundo.esc.apply_correction
+
+    def rechaza(c):
+        r = real(c.model_copy(update={"target_ids": [clm("no existe")]}))
+        return r.model_copy(update={"state": PublicationState.rechazado, "rejected": [
+            Rejection(object_id=SOMBRA, code="CLASIFICACION_CAMBIADA", message_es="Sombra ha cambiado")]})
+    monkeypatch.setattr(w.mundo.esc, "apply_correction", rechaza)
+    clase, texto, args = error(w.ordenes.clasificar, w["directora"], V, P1_, af("rumor"), "secreto", "m")
+    assert clase is ClasificacionCambiada and "Sombra" not in texto + str(args)
 
 
 def test_sin_registro_no_hay_orden(w, monkeypatch):
@@ -425,16 +495,22 @@ def test_reanudar_y_cancelar_un_trabajo(w):
     assert w.cola.trabajo(oculto)["estado"] == "pendiente"
 
 
-def test_la_parada_solo_la_ve_y_la_levanta_quien_administra_el_sistema(w):
+def test_las_paradas_solo_las_ve_y_las_levanta_quien_administra_el_sistema(w):
     o = w.ordenes
-    assert o.parada(w.raiz) is None
+    assert o.paradas(w.raiz) is None and error(o.levantar_parada, w.raiz, [1], "m")[0] is OrdenNoAplicable
     w.cola.detener(None, "w", "guarda_emergencia: prueba")
-    p = o.parada(w.raiz)
-    assert "TODAS las bóvedas" in p.aviso_es and p.motivo == "guarda_emergencia: prueba"
+    p = o.paradas(w.raiz)
+    vistas = [x.n for x in p.paradas]
+    assert "TODAS las bóvedas" in p.aviso_es and [x.motivo for x in p.paradas] == ["guarda_emergencia: prueba"]
     for q in ("general", "directora", "ajena", "administradora"):       # administrar una bóveda entera no basta
-        assert error(o.parada, w[q])[0] is SinPermiso and error(o.levantar_parada, w[q], p.desde, "m")[0] is SinPermiso
-    assert error(o.levantar_parada, w.raiz, p.desde - 1, "m")[0] is OrdenNoAplicable and w.cola.parada()
-    o.levantar_parada(w.raiz, p.desde, "ya hay sitio")
+        assert error(o.paradas, w[q])[0] is SinPermiso and error(o.levantar_parada, w[q], vistas, "m")[0] is SinPermiso
+    for malo in ([], None, "1", ["1"], [True]):
+        assert error(o.levantar_parada, w.raiz, malo, "m")[0] is PeticionInvalida
+    w.cola.detener(None, "w2", "disco lleno")                           # otra, con la primera en pie: no se levanta ninguna
+    assert error(o.levantar_parada, w.raiz, vistas, "m")[0] is OtraParada
+    p = o.paradas(w.raiz)
+    assert [x.motivo for x in p.paradas] == ["guarda_emergencia: prueba", "disco lleno"]
+    o.levantar_parada(w.raiz, [x.n for x in p.paradas], "ya hay sitio")
     assert w.cola.parada() is None and [x["resultado"] for x in w.registro()[-2:]] == ["solicitada", "hecha"]
 
 
@@ -475,6 +551,38 @@ def test_conservar_lo_de_un_desaparecido_no_toca_nada(w):
     assert not w.ordenes.desaparecidos(w["directora"], V, P1_) and ve(w, "jugador", "eva-puerto", ambito_id=P1_)
 
 
+@pytest.mark.parametrize("mismo", [True, False])
+def test_un_documento_dado_de_baja_que_vuelve_espera_a_que_alguien_decida(w, mismo):
+    o, d, ruta = w.ordenes, w["directora"], ruta_de(w, "diario1")
+    ids = perder(w, ruta)
+    o.resolver_desaparecido(d, V, P1_, ids[ruta], False, "se borró a propósito")
+    assert not o.regresos(d, V, P1_)
+    w.fichero(ruta, f"texto de {ruta}" if mismo else "otra cosa")
+    w.pasadas()
+    r, = o.regresos(d, V, P1_)
+    assert (r.document_id, r.ruta, r.ambito_id, r.mismo_contenido) == (ids[ruta], ruta, P1_, mismo)
+    assert r.aviso_es == (textos.REGRESO_IGUAL if mismo else textos.REGRESO_DISTINTO)
+    assert not o.regresos(w["jugador"], V, P1_) and not o.regresos(w["directora2"], V, P2_)
+    resolver = lambda q, huella, si, doc=ids[ruta], a=P1_: o.resolver_regreso(w[q], V, a, doc, huella, si, "m")  # noqa: E731
+    assert error(resolver, "jugador", r.huella, True)[0] is SinPermiso
+    assert error(lambda: resolver("general", r.huella, True, a=R)) == error(lambda: resolver("general", r.huella, True, derive_id("doc", V, "no"), R))
+    assert error(resolver, "directora", "otra", True)[0] is OrdenNoAplicable and not ve(w, "jugador", "eva-puerto", ambito_id=P1_)
+    resolver("directora", r.huella, True)
+    assert not o.regresos(d, V, P1_) and ve(w, "jugador", "eva-puerto", ambito_id=P1_) is mismo      # con otro contenido, lo de antes no vuelve
+    assert ruta in {t.ruta for t in o.trabajos(d, V, P1_)}                                           # y se ve su trabajo aunque siga retirado
+
+
+def test_mantener_la_baja_de_un_documento_que_vuelve(w):
+    o, d, ruta = w.ordenes, w["directora"], ruta_de(w, "diario1")
+    ids = perder(w, ruta)
+    o.resolver_desaparecido(d, V, P1_, ids[ruta], False, "m")
+    w.fichero(ruta, f"texto de {ruta}")
+    w.pasadas()
+    r, = o.regresos(d, V, P1_)
+    o.resolver_regreso(d, V, P1_, r.document_id, r.huella, False, "sigue sin valer")
+    assert not o.regresos(d, V, P1_) and w.lector.documentos(V)[ruta]["estado"] == "baja" and not ve(w, "jugador", "eva-puerto", ambito_id=P1_)
+
+
 def test_pasar_un_documento_a_otro_ambito(w):
     """Exige todos los permisos de contenido en los dos ámbitos, y ejecutar exactamente lo que se simuló."""
     o, doc = w.ordenes, next(r["id"] for (t, _, _), r in w.mundo.almacen.nodos.items() if t == M.DOCUMENTO and "diario2" in r["ruta"])
@@ -507,6 +615,8 @@ def test_registrar_una_partida_y_ofrecer_solo_los_ambitos_que_alcanza(w):
     assert a.siguiente == "asignar_direccion" and not w.registro()[-1]["accion"].startswith("fijar")
     x = w.registro()[-1]
     assert x["objeto"] == a.ambito_id and "Marismas" not in str(w.registro())
+    clase, texto, args = error(lambda: crear("administradora", nombre="LAS MARISMAS"))
+    assert clase is AmbitoYaRegistrado and "marismas" not in (texto + str(args)).lower()
     partida = crear("administradora", a.ambito_id, "partida", "Primera mesa")
     destinos = lambda q, amb: {x.ambito_id for x in o.destinos(w[q], V, amb)}  # noqa: E731
     assert destinos("directora2", P2_) == set() and {R, P1_} <= destinos("general", P2_)

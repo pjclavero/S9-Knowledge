@@ -188,8 +188,9 @@ def _cerrado(e):
     l.opera("equivalencia", [ANA, BRUNO], c)
     l.eventos.append({"event_id": feria, "place_entity_id": l.referir(PUERTO), "evidence_ids": [d], "decision": l.claims[0]["decision"]})
     e.lote(l)
-    k = Lote("copia", doc="copia")                # otra fuente de la llave: se cierra el documento, no la cita
-    k.afirma(k.referir(ANA), "guarda", "la llave", k.frase("Ana guarda la llave, dicen"), clave="copia-llave")
+    k = Lote("copia", doc="copia")                # otra fuente de la llave: se cierra el documento y se vuelve a abrir solo la cita
+    copia = k.frase("Ana guarda la llave, dicen")
+    k.afirma(k.referir(ANA), "guarda", "la llave", copia, clave="copia-llave")
     e.lote(k)
 
     def cierra(motivo, objetivo, *elementos):
@@ -203,6 +204,7 @@ def _cerrado(e):
     cierra("afirmación", miente)
     cierra("evento", feria, elemento("evento", feria))
     cierra("documento", k.doc)
+    corregir(e, "cambiar_visibilidad", [copia], {"nivel": "general"}, "la cita de la copia")
     par = {frozenset(r["entidades"]): r["id"] for (t, _, _), r in e.almacen.nodos.items() if t == M.EQUIVALENCIA}
     cierra("identidad", par[frozenset({ANA, BRUNO})])
 

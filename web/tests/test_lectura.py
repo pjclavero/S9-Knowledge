@@ -312,6 +312,22 @@ def test_la_posicion_de_una_cita_solo_la_ve_quien_clasifica(m):
     assert (e.char_start, e.char_end) == (0, len(e.quote)) and cita("dirección general").char_start == len(PASAJE) + 1
 
 
+def test_un_tipo_que_solo_dice_una_cita_oculta_no_se_ve():
+    """Ni en la ficha, ni en el árbol o el grafo, ni buscándolo: contesta como si no lo dijera nadie."""
+    w = Mundo()
+    l = Lote("doble", doc="doble")
+    a, b = l.frase("Nicolás vive en el molino"), l.frase("Nicolás es el asesino", nivel="secreto")
+    quien = l.entidad("Nicolás", a, b, entity_type={"code": "asesino", "label_es": "asesino"})
+    l.afirma(quien, "vive_en", "el molino", a, clave="doble")
+    w.lote(l)
+    corregir(w, "cambiar_visibilidad", [l.doc], {"nivel": "general"}, "se abre el documento")
+    q, todo = abrir(w, "anónimo"), abrir(w, "dirección general")
+    assert (q.ficha(quien).entity_type.code, todo.ficha(quien).entity_type.code) == ("entidad", "asesino")
+    assert b"asesino" not in q.exportar() + en_bytes(q, []) and q.buscar("asesino").total == 0 and todo.buscar("asesino").total
+    assert "asesino" not in {n.key for n in q.arbol()} and "asesino" in {n.key for n in todo.arbol()}
+    assert q.ficha(ANA).entity_type.code == "persona"
+
+
 # ----------------------------------------------------------------- coste
 class Contado:
     """Un almacén que cuenta las cargas enteras y tarda en darlas."""

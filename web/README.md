@@ -18,7 +18,11 @@ Todavía sin rutas HTTP ni páginas: son servicios que las rutas llamarán.
 - Toda orden exige motivo, también las de accesos y las de cuentas de quien administra; no lo que cada persona hace con su propia cuenta. En el registro, «solicitada» y su cierre llevan el mismo número de orden; si no se sabe si se aplicó, consta «sin_confirmar», nunca «fallida».
 - El freno de los inicios de sesión va por nombre y origen, con espera creciente. Quien falla con el nombre de otra persona no la deja fuera. El servidor tiene que pasar como `origen` la dirección real del cliente.
 - `char_start` y `char_end` de una cita son del documento solo para quien clasifica en su ámbito; para los demás, de la propia cita (el contrato no admite omitirlos).
-- La parada de emergencia es de toda la cola: solo la ve y la levanta quien administra el sistema.
+- Las paradas de emergencia son de toda la cola: solo las ve y las levanta quien administra el sistema, y solo si ha visto todas las que siguen en pie (`OtraParada`).
+- El tipo de una entidad se da solo a quien ve las citas que lo sostienen; a los demás, «entidad», también al buscar, contar y exportar.
+- Hacer más reservado un documento cierra lo que solo se apoya en él: `que_cierra` lo enseña y la orden exige su huella (`CierreSinVer`). Lo revelado sigue concedido hasta que se revoque. La respuesta dice qué decisiones anteriores cambia.
+- Lo que espera en un documento por parecerse a algo ocultado se decide de una vez (`resolver_aviso` con `vistos`) o fragmento a fragmento.
+- Un documento dado de baja que vuelve no se ve ni se procesa hasta que quien clasifica en su ámbito lo readmita o mantenga la baja (`regresos`).
 - Una orden se anota antes de ejecutarse; si no se puede anotar, no se ejecuta. El registro solo se añade: lo imponen disparadores de la base. No protege de quien pueda escribir el fichero directamente.
 
 ## Primer administrador

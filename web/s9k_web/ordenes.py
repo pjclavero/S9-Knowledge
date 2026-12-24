@@ -14,7 +14,7 @@ import contextlib
 import sqlite3
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 
 from pydantic import ValidationError
 
@@ -25,6 +25,7 @@ from s9k_contrato.publicacion import (
     Correction,
     CorrectionOp,
     Destinatario,
+    EstadoRevelacion,
     FuenteRevelacion,
     ProcedenciaRevelacion,
     PublicationReceipt,
@@ -35,24 +36,30 @@ from s9k_contrato.publicacion import (
 )
 from s9k_contrato.web import Permiso
 from s9k_integracion.administracion_proveedores import AdministracionProveedores
+from s9k_integracion.cola import ParadasSinVer
 from s9k_integracion.errores import ErrorIntegracion
 from s9k_integracion.escritor import EscritorCanonico, modelo as M
-from s9k_integracion.escritor.contexto import NoAplicable, clave_elemento
+from s9k_integracion.escritor.catalogo import YA_EXISTE
+from s9k_integracion.escritor.contexto import POR_DECIDIR, Contexto, NoAplicable, clave_elemento, ref_de
+from s9k_integracion.escritor.correcciones import aplicar_correccion
+from s9k_integracion.escritor.estado import Borrador
+from s9k_integracion.escritor.fuentes import CLASIFICACION_CAMBIADA
 from s9k_integracion.escritor.reclasificacion import InformeReclasificacion
 
 from .acceso import Seleccion
 from .autenticacion import Autenticacion
 from .base import Base, motivo_valido
 from .directorio import AdministracionAccesos
-from .errores import (AmbitoNoDisponible, AplicadaEnParte, ErrorLectura, FaltaDecidir, FaltanPiezas, NoEncontrado, OrdenNoAplicable, PeticionInvalida,
-                      SinConfirmar, SinPermiso)
-from .instantanea import Instantanea
+from .errores import (AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer, ClasificacionCambiada, ErrorLectura, FaltaDecidir,
+                      FaltanPiezas, HayMasPorDecidir, NoEncontrado, OrdenNoAplicable, OtraParada, PeticionInvalida, SinConfirmar, SinPermiso)
+from .instantanea import Instantanea, Registro
 from .proyeccion import Proyeccion, vista_ambito
 from .servicio import ServicioLectura
 from .trabajos import CANCELABLES, REANUDABLES, Trabajos
-from .textos import ASIGNAR_DIRECCION, NOMBRE_EN_TITULOS, NOMBRE_LIMITES, NOMBRE_SE_LEE, NOMBRE_SIN_COMPROBAR
-from .vistas import (AmbitoCreadoView, AmbitoView, DesaparecidoView, FragmentoView, NombreLegibleView, ParadaView, PiezaConNombreView, PiezaView,
-                     TrabajoView)
+from .textos import (ASIGNAR_DIRECCION, CIERRE_DOCUMENTO, NOMBRE_EN_TITULOS, NOMBRE_LIMITES, NOMBRE_SE_LEE, NOMBRE_SIN_COMPROBAR, REVELADO_SIGUE,
+                     SUSTITUYE_DECISIONES)
+from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, DesaparecidoView, ElementoVisible, FragmentoView, NombreLegibleView, ParadasView,
+                     PiezaCerradaView, PiezaConNombreView, PiezaView, RegresoView, TrabajoView)
 
 _CON_AMBITO = frozenset({T.nombre, T.alias, T.descripcion, T.evento})
 _NOMBRES = frozenset({T.nombre, T.alias})
@@ -65,14 +72,25 @@ CAMBIOS_PROVEEDORES = frozenset({
     "retirar_privado", "autorizar_en_evaluacion", "retirar_de_evaluacion", "seleccionar", "probar"})
 
 
+#: Lo que tiene nivel propio y se enseña al cerrar un documento. Los fragmentos se enseñan por sus citas.
+_CON_NIVEL = (M.EVIDENCIA, M.AFIRMACION, M.EVENTO, M.EQUIVALENCIA, M.DESCRIPCION, M.NOMBRE, M.ENTIDAD)
+_RECHAZOS: dict[str, type[OrdenNoAplicable]] = {CLASIFICACION_CAMBIADA: ClasificacionCambiada, YA_EXISTE: AmbitoYaRegistrado}
+
+
+def _rechazo(codigos: list[str]) -> OrdenNoAplicable:
+    """El error de ese rechazo: uno propio si se puede explicar sin nombrar nada; si no, el general. Los códigos, al registro."""
+    e = next((_RECHAZOS[c] for c in codigos if c in _RECHAZOS), OrdenNoAplicable)()
+    e.codigos = codigos                                       # type: ignore[attr-defined]
+    return e
+
+
 @contextlib.contextmanager
 def _sin_detalles() -> Iterator[None]:
     """Un rechazo del escritor o de la ingesta: al registro va su código; a quien ordena, que no se pudo."""
     try:
         yield
     except (NoAplicable, ErrorIntegracion, ValueError) as e:
-        orden = OrdenNoAplicable()
-        orden.codigos = [str(getattr(e, "codigo", type(e).__name__))]  # type: ignore[attr-defined]
+        orden = OtraParada() if isinstance(e.__cause__, ParadasSinVer) else _rechazo([str(getattr(e, "codigo", type(e).__name__))])
         raise orden from None
 
 
@@ -83,6 +101,7 @@ class _Contexto:
         self.solicitada = False
         self.consta: bool | None = None                      # si lo último que se mandó al escritor está publicado; None: no se sabe
         self.objeto: str | None = None                       # id que se conoce al ejecutar
+        self.sustituidas: set[str] = set()                   # con una decisión anterior que esta orden ha cambiado
 
 
 class ServicioOrdenes:
@@ -168,42 +187,48 @@ class ServicioOrdenes:
     @staticmethod
     def _exigir(r: PublicationReceipt) -> None:
         if r.state != PublicationState.publicado:
-            e = OrdenNoAplicable()
-            e.codigos = sorted({x.code for x in r.rejected})  # type: ignore[attr-defined]
+            e = _rechazo(sorted({str(x.code) for x in r.rejected}))
             raise e
 
     def _corregir(self, cx: _Contexto, op: CorrectionOp, objetivos: Sequence[str], payload: dict[str, Any], motivo: str) -> None:
         cx.consta = False
-        c = Correction(
+        c = self._correccion(cx, op, objetivos, payload, motivo)
+        cx.solicitar()
+        r = self._ejecutar(cx, lambda: self._escritor.apply_correction(c), M.CORRECCION, c.correction_id)
+        cx.sustituidas |= set((r.get("decisiones_sustituidas") if isinstance(r, dict) else getattr(r, "decisiones_sustituidas", None)) or ())
+
+    def _correccion(self, cx: _Contexto, op: CorrectionOp, objetivos: Sequence[str], payload: dict[str, Any], motivo: str) -> Correction:
+        return Correction(
             schema_version=CONTRACT_VERSION, correction_id=self._id_nuevo(cx), vault_id=cx.vault_id, op=op, target_ids=list(objetivos),
             payload=payload, reason_es=motivo_valido(motivo), author=cx.nombre, created_at=self._reloj())
-        cx.solicitar()
-        self._ejecutar(cx, lambda: self._escritor.apply_correction(c), M.CORRECCION, c.correction_id)
 
-    def _ejecutar(self, cx: _Contexto, mandar: Callable[[], PublicationReceipt], etiqueta: str, ident: str) -> None:
-        """Si falla, se mira lo publicado y no la respuesta: pudo aplicarse y perderse la confirmación."""
+    def _ejecutar(self, cx: _Contexto, mandar: Callable[[], PublicationReceipt], etiqueta: str, ident: str) -> PublicationReceipt | Registro:
+        """Si falla, se mira lo publicado y no la respuesta: pudo aplicarse y perderse la confirmación. Devuelve el recibo o, si se
+        perdió, lo que quedó publicado."""
         cx.consta = None
         try:
             r = mandar()
         except Exception:
-            cx.consta = self._consta(cx.vault_id, etiqueta, ident)
+            cx.consta, publicado = self._consta(cx.vault_id, etiqueta, ident)
             if cx.consta:
-                return
+                return publicado
             raise
         cx.consta = r.state == PublicationState.publicado
         self._exigir(r)
+        return r
 
     @staticmethod
     def _id_nuevo(cx: _Contexto) -> str:
         return derive_id("cor", cx.vault_id, uuid.uuid4().hex)
 
-    def _consta(self, vault_id: str, etiqueta: str, ident: str) -> bool | None:
-        """¿Quedó publicada? None si ahora mismo no se puede saber."""
+    def _consta(self, vault_id: str, etiqueta: str, ident: str) -> tuple[bool | None, Registro]:
+        """¿Quedó publicada? None si ahora mismo no se puede saber. Y con qué."""
         try:
             b = self._lectura.publicado(vault_id)
         except Exception:  # noqa: BLE001 - se está atendiendo otro fallo
-            return None
-        return None if b is None else b.nodo(etiqueta, ident) is not None
+            return None, {}
+        r = b.nodo(etiqueta, ident) if b is not None else None
+        return None if b is None else r is not None, r or {}
 
     def _aplicar(self, cx: _Contexto, todas: Sequence[str], pasos: Sequence[tuple[list[str], list[str], dict[str, Any]]], motivo: str) -> None:
         """Varias correcciones seguidas: (piezas, objetivos, cambio). Cada una es atómica; el conjunto, no."""
@@ -236,8 +261,8 @@ class ServicioOrdenes:
             raise PeticionInvalida                           # clasificar es elegir un nivel
         return n
 
-    def _clasificar(self, cx: _Contexto, e: ElementoRef, n: NivelVisibilidad, piezas: Mapping[str, str] | None, motivo: str) \
-            -> NombreLegibleView | None:
+    def _clasificar(self, cx: _Contexto, e: ElementoRef, n: NivelVisibilidad, piezas: Mapping[str, str] | None, motivo: str,
+                    vista: str | None = None) -> NombreLegibleView | AlcanceView:
         payload: dict[str, Any] = {"nivel": n.value}
         if e.tipo in _CON_AMBITO:
             payload |= {"elementos": [e.model_dump(mode="json")], "ambito_id": cx.ambito_id}
@@ -245,8 +270,60 @@ class ServicioOrdenes:
             return self._clasificar_nombre(cx, e, n, piezas or {}, payload, motivo)
         if piezas:
             raise PeticionInvalida
+        cierre = self._al_cerrar(cx, e.id, n) if e.tipo == T.documento else None
+        if cierre is not None and cierre.cerradas and vista != cierre.huella:
+            raise CierreSinVer
         self._corregir(cx, CorrectionOp.cambiar_visibilidad, [e.id], payload, motivo)
-        return None
+        return self._alcance(cx, cierre)
+
+    # ............................................................. lo que cambia además del elemento
+    @staticmethod
+    def _sustituidas(cx: _Contexto, ids: Iterable[str], salvo: Collection[str] = ()) -> list[ElementoVisible]:
+        """Las que ve, tal como las veía antes de la orden. `salvo`: lo que la propia orden decide."""
+        rs = [r for i in sorted(set(ids) - set(salvo)) for e in (*_CON_NIVEL, M.FRAGMENTO) if (r := cx.b.nodo(e, i)) is not None]
+        return cx.p.visibles(ref_de(r) for r in rs)
+
+    def _alcance(self, cx: _Contexto, cierre: AlcanceView | None = None, salvo: Collection[str] = ()) -> AlcanceView:
+        suyas = self._sustituidas(cx, cx.sustituidas, salvo)
+        avisos = [*([CIERRE_DOCUMENTO, REVELADO_SIGUE] if cierre is not None else []), *([SUSTITUYE_DECISIONES] if suyas else [])]
+        return (cierre or AlcanceView()).model_copy(update={"sustituidas": suyas, "aviso_es": " ".join(avisos) or None})
+
+    def _al_cerrar(self, cx: _Contexto, document_id: str, n: NivelVisibilidad) -> AlcanceView | None:
+        """Qué cerraría dejar el documento en `n`, según el propio escritor y sin escribir nada. None si no es más reservado."""
+        if comparar_restriccion(n, NivelVisibilidad(cx.b.nodo(M.DOCUMENTO, document_id)["nivel"])) in ("menor", "igual"):
+            return None
+        c = self._correccion(cx, CorrectionOp.cambiar_visibilidad, [document_id], {"nivel": n.value}, "ensayo")
+
+        def ensayo(b: Borrador) -> tuple[list[tuple[Registro, str]], set[str]]:
+            borrador = Contexto(b, self._reloj())
+            aplicar_correccion(borrador, c)
+            cambios = b.plan().cambiar
+            return [(r, nuevo["nivel"]) for e in _CON_NIVEL for i, nuevo in cambios.get(e, ())
+                    if nuevo.get("nivel") and (r := cx.b.nodo(e, i)) is not None], borrador.sustituidas
+        with _sin_detalles():
+            cambian, decididas = self._lectura.ensayar(cx.vault_id, ensayo)
+        cerradas, refs = [], set()
+        for r, nivel in cambian:
+            e = ref_de(r)
+            refs.add(clave_elemento(e))
+            for v in cx.p.visibles([e]):
+                cerradas.append(PiezaCerradaView(elemento=e, texto_es=v.texto_es, ambito_id=r["ambito_id"], nivel_actual=r["nivel"],
+                                                 nivel_nuevo=nivel))
+        cerradas.sort(key=lambda x: (x.elemento.tipo.value, x.texto_es, x.model_dump_json()))
+        suyas = self._sustituidas(cx, decididas)
+        siguen = {r.revelacion_id: r for _, p in self._alcances(cx) for r in p.revelaciones      # también en las partidas que cuelgan de él
+                  if r.estado in (None, EstadoRevelacion.vigente) and any(clave_elemento(x.elemento) in refs for x in r.elementos)}
+        huella = M.huella("cierre", document_id, n.value, *(x.model_dump_json() for x in cerradas), "sustituidas", *(x.model_dump_json() for x in suyas))
+        return AlcanceView(huella=huella, cerradas=cerradas, sustituidas=suyas, revelaciones=list(siguen.values()),
+                           aviso_es=" ".join([CIERRE_DOCUMENTO, REVELADO_SIGUE, *([SUSTITUYE_DECISIONES] if suyas else [])]))
+
+    def que_cierra(self, persona_id: str, vault_id: str, ambito_id: str, document_id: str, nivel: str) -> AlcanceView:
+        """Lo que se cerraría con el documento al pasarlo a `nivel`. Su `huella` se devuelve en `clasificar` o `resolver_aviso`."""
+        n = self._nivel(nivel)
+        cx = self._autorizar(persona_id, vault_id, ambito_id, Permiso.clasificar)
+        if not isinstance(document_id, str) or not cx.p.ve_elemento(ElementoRef(tipo=T.documento, id=document_id), ambito_id):
+            raise NoEncontrado
+        return self._al_cerrar(cx, document_id, n) or AlcanceView()
 
     # ............................................................. un nombre y todo aquello en lo que se lee
     def _alcances(self, cx: _Contexto) -> Iterator[tuple[Any, Proyeccion]]:
@@ -335,19 +412,21 @@ class ServicioOrdenes:
                               {"nivel": x.value, "ambito_id": a, "elementos": [r.model_dump(mode="json") for r in refs]}))
         suyo = clave_elemento(e)
         self._aplicar(cx, [*elegidos, suyo], [*pasos, ([suyo], [e.id], payload)], motivo)
+        suyas = self._sustituidas(cx, cx.sustituidas, {r["id"] for i in elegidos for r in hay[i][1]})
         try:                                                 # lo publicado mientras se ejecutaba no estaba en la lista
             ahora = _Contexto(self._lectura.publicado(cx.vault_id), None, cx.vault_id, cx.ambito_id, cx.persona_id, cx.nombre)
-            return self._legible(ahora, e, nombre, n, [v for v, _ in self._con_nombre(ahora, nombre).values()])
+            v = self._legible(ahora, e, nombre, n, [v for v, _ in self._con_nombre(ahora, nombre).values()])
         except Exception:  # noqa: BLE001 - la orden ya está aplicada: se dice lo que se sabe
             v = self._legible(cx, e, nombre, n, [
                 x.model_copy(update={"pieza": x.pieza.model_copy(update={"nivel": elegidos.get(i, x.pieza.nivel)})}) for i, (x, _) in hay.items()])
-            return v.model_copy(update={"aviso_es": f"{NOMBRE_SIN_COMPROBAR} {v.aviso_es}"})
+            v = v.model_copy(update={"aviso_es": f"{NOMBRE_SIN_COMPROBAR} {v.aviso_es}"})
+        return v.model_copy(update={"sustituidas": suyas, "aviso_es": f"{SUSTITUYE_DECISIONES} {v.aviso_es}"}) if suyas else v
 
     def clasificar(self, persona_id: str, vault_id: str, ambito_id: str, elemento: ElementoRef, nivel: str, motivo: str, *,
-                   piezas: Mapping[str, str] | None = None) -> NombreLegibleView | None:
+                   piezas: Mapping[str, str] | None = None, vista: str | None = None) -> NombreLegibleView | AlcanceView:
         """Clasifica lo que está en cuarentena o cambia el nivel de lo ya clasificado. `ambito_id`: el del elemento.
         Un nombre o alias se decide con las `piezas` (clave -> nivel) que enseña `donde_se_lee`; devuelve
-        las que quedan abiertas."""
+        las que quedan abiertas. Un documento más reservado cierra otras cosas: exige en `vista` la huella de `que_cierra`."""
         n, motivo = self._nivel(nivel), motivo_valido(motivo)
         if elemento.tipo not in _CLASIFICABLES:
             raise PeticionInvalida
@@ -355,14 +434,14 @@ class ServicioOrdenes:
                          tipo=elemento.tipo.value) as cx:
             if not cx.p.ve_elemento(elemento, ambito_id):
                 raise NoEncontrado
-            return self._clasificar(cx, elemento, n, piezas, motivo)
+            return self._clasificar(cx, elemento, n, piezas, motivo, vista)
 
     def fragmentos(self, persona_id: str, vault_id: str, ambito_id: str, document_id: str) -> list[FragmentoView]:
         """Cada fragmento con sus citas y afirmaciones, para decidirlas a la vez. Uno que no ve: lista vacía."""
         return self._autorizar(persona_id, vault_id, ambito_id, Permiso.clasificar).p.fragmentos(document_id, ambito_id)
 
     def decidir_fragmento(self, persona_id: str, vault_id: str, ambito_id: str, fragmento_id: str, niveles: Mapping[str, str],
-                          motivo: str) -> None:
+                          motivo: str) -> AlcanceView:
         """Oculta o abre un fragmento con sus citas y afirmaciones. `niveles`: id -> nivel de TODO lo que muestra
         `fragmentos`; si falta algo no se hace nada. Primero lo más reservado; si falla a medias, `AplicadaEnParte` dice qué
         falta, y repetir la misma orden hace solo eso."""
@@ -389,27 +468,36 @@ class ServicioOrdenes:
                     ids = [i for i in grupo if elegidos[i] == n]
                     pasos.append((ids, ids, {"nivel": n.value}))
             self._aplicar(cx, list(piezas), pasos, motivo)
+            return self._alcance(cx, salvo=elegidos)
 
     def resolver_aviso(self, persona_id: str, vault_id: str, ambito_id: str, aviso_id: str, nivel: str | None, motivo: str, *,
-                       piezas: Mapping[str, str] | None = None) -> NombreLegibleView | None:
+                       piezas: Mapping[str, str] | None = None, vista: str | None = None,
+                       vistos: Collection[str] = ()) -> NombreLegibleView | AlcanceView | None:
         """De nivel: elige el del elemento avisado (el publicado, el de la fuente nueva u otro). De contradicción: sin
-        nivel, se da por visto y se deja lo publicado; cambiar el dato es una corrección. `piezas`: como en `clasificar`."""
+        nivel, se da por visto y se deja lo publicado; cambiar el dato es una corrección. `piezas` y `vista`: como en
+        `clasificar`. Por decidir: un nivel para todos los fragmentos que esperan, y en `vistos` los ids de los que se enseñaron; lo
+        que repite literalmente lo ocultado sigue oculto."""
         n, motivo = self._nivel(nivel) if nivel is not None else None, motivo_valido(motivo)
         with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "resolver_aviso", aviso_id, motivo=motivo,
                          nivel=n.value if n else None) as cx:
             a = next((x for x in cx.p.avisos if x.aviso_id == aviso_id and x.ambito_id == ambito_id), None)
             if a is None or not cx.p.ve_elemento(a.elemento, ambito_id):
                 raise NoEncontrado
-            if (a.clase == "nivel") != (n is not None):
+            if (a.clase in ("nivel", POR_DECIDIR)) != (n is not None):
                 raise PeticionInvalida
             if n is None:
                 cx.solicitar()
                 with _sin_detalles():
                     self._escritor.resolver_aviso(vault_id, aviso_id, autor=cx.nombre, motivo=motivo)
                 return None
+            if a.clase == POR_DECIDIR:
+                if {e.id for e in a.elementos} != set(vistos):
+                    raise HayMasPorDecidir
+                self._corregir(cx, CorrectionOp.cambiar_visibilidad, [a.elemento.id], {"nivel": n.value, "por_decidir": True}, motivo)
+                return self._alcance(cx)
             if a.elemento.tipo == T.fragmento:
                 raise FaltaDecidir
-            return self._clasificar(cx, a.elemento, n, piezas, motivo)
+            return self._clasificar(cx, a.elemento, n, piezas, motivo, vista)
 
     # ------------------------------------------------------------- revelaciones
     def revelar(self, persona_id: str, vault_id: str, ambito_id: str, elementos: Sequence[ElementoRef],
@@ -530,22 +618,21 @@ class ServicioOrdenes:
             self._con_trabajos().descartar(v, cx.nombre, motivo)
         self._de_trabajo(persona_id, vault_id, ambito_id, job_id, "descartar_trabajo", motivo, REANUDABLES, hacer)
 
-    def parada(self, persona_id: str) -> ParadaView | None:
-        """La parada de emergencia, si la hay, con el aviso de lo que supone levantarla. Es de todas las bóvedas: solo la ve y la
-        levanta quien administra el sistema."""
+    def paradas(self, persona_id: str) -> ParadasView | None:
+        """Las paradas de emergencia en pie, todas, con el aviso de lo que supone levantarlas. Son de todas las bóvedas: solo las ve y
+        las levanta quien administra el sistema."""
         self._cuentas.exigir_sistema(persona_id)
-        return self._con_trabajos().parada()
+        return self._con_trabajos().paradas()
 
-    def levantar_parada(self, persona_id: str, desde: float, motivo: str) -> None:
-        """La cola vuelve a trabajar. `desde`: el de la parada que se le mostró; si entretanto hubo otra, no se levanta."""
+    def levantar_parada(self, persona_id: str, vistas: Collection[int], motivo: str) -> None:
+        """La cola vuelve a trabajar. `vistas`: el `n` de todas las que se le mostraron; si hay otra en pie, `OtraParada`."""
+        if not isinstance(vistas, (list, tuple, set, frozenset)) or not vistas or any(type(n) is not int for n in vistas):
+            raise PeticionInvalida
         motivo, t = motivo_valido(motivo), self._con_trabajos()
-        with self._orden(persona_id, None, None, None, "levantar_parada", "cola", motivo=motivo) as cx:
-            p = t.parada()
-            if p is None or p.desde != desde:
-                raise OrdenNoAplicable
+        with self._orden(persona_id, None, None, None, "levantar_parada", "cola", motivo=motivo, paradas=sorted(vistas)) as cx:
             cx.solicitar()
             with _sin_detalles():
-                t.levantar(desde, cx.nombre, motivo)
+                t.levantar(vistas, cx.nombre, motivo)
 
     def cancelar_trabajo(self, persona_id: str, vault_id: str, ambito_id: str, job_id: str, motivo: str) -> None:
         self._de_trabajo(persona_id, vault_id, ambito_id, job_id, "cancelar_trabajo", motivo, CANCELABLES,
@@ -563,6 +650,25 @@ class ServicioOrdenes:
             cx.solicitar()
             with _sin_detalles():
                 (t.decisiones.conservar if conservar else t.decisiones.confirmar_baja)(vault_id, document_id, autor=cx.nombre, motivo=motivo)
+
+    def regresos(self, persona_id: str, vault_id: str, ambito_id: str) -> list[RegresoView]:
+        return self._con_trabajos().regresos(*self._perspectiva(persona_id, vault_id, ambito_id))
+
+    def resolver_regreso(self, persona_id: str, vault_id: str, ambito_id: str, document_id: str, huella: str, readmitir: bool, motivo: str) -> None:
+        """Un documento dado de baja ha vuelto: readmitirlo, o mantener la baja. `ambito_id` y `huella`: los que enseña `regresos`."""
+        if type(readmitir) is not bool:
+            raise PeticionInvalida
+        motivo, t = motivo_valido(motivo), self._con_trabajos()
+        with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "resolver_regreso", document_id, motivo=motivo,
+                         readmitir=readmitir) as cx:
+            v = next((x for x in t.regresos(cx.b, cx.p) if x.document_id == document_id and x.ambito_id == ambito_id), None)
+            if v is None:
+                raise NoEncontrado
+            if v.huella != huella:
+                raise OrdenNoAplicable
+            cx.solicitar()
+            with _sin_detalles():
+                (t.decisiones.readmitir if readmitir else t.decisiones.mantener_baja)(vault_id, document_id, autor=cx.nombre, motivo=motivo)
 
     # ------------------------------------------------------------- campañas, partidas y cambio de ámbito
     def crear_ambito(self, persona_id: str, vault_id: str, padre_id: str, nivel: str, nombre: str, motivo: str) -> AmbitoCreadoView:

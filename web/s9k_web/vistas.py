@@ -132,6 +132,35 @@ class DesaparecidoView(Modelo):
     document_id: ObjId
 
 
+class RegresoView(Modelo):
+    """Un documento dado de baja que ha vuelto a su bóveda. Hasta que alguien decida, ni se ve ni se procesa."""
+
+    ruta: str
+    document_id: ObjId
+    ambito_id: ObjId = Field(description="Donde se decide: el suyo o, si nunca se publicó, la raíz.")
+    huella: str = Field(description="Se devuelve al decidir: si ha vuelto a cambiar, no se aplica.")
+    mismo_contenido: bool
+    aviso_es: str
+
+
+class PiezaCerradaView(Modelo):
+    elemento: ElementoRef
+    texto_es: str
+    ambito_id: ObjId
+    nivel_actual: NivelVisibilidad
+    nivel_nuevo: NivelVisibilidad
+
+
+class AlcanceView(Modelo):
+    """Lo que una clasificación cambia además del elemento. Solo lo que ve quien ordena."""
+
+    huella: str | None = Field(default=None, description="Al hacer más reservado un documento: se devuelve con la orden.")
+    cerradas: list[PiezaCerradaView] = Field(default_factory=list)
+    sustituidas: list[ElementoVisible] = Field(default_factory=list, description="Con una decisión anterior de una persona que esta cambia.")
+    revelaciones: list[RevelacionView] = Field(default_factory=list, description="Vigentes sobre lo que se cierra: siguen valiendo.")
+    aviso_es: str | None = None
+
+
 class PiezaConNombreView(Modelo):
     """Una cita, una afirmación o una descripción abierta en la que se lee un nombre que se quiere ocultar. La misma cita en varias
     versiones del documento sale una vez."""
@@ -148,13 +177,20 @@ class NombreLegibleView(Modelo):
     piezas: list[PiezaConNombreView] = Field(description="Las que siguen, o seguirían, más abiertas que el nombre.")
     titulos: list[str] = Field(description="Documentos más abiertos que el nombre cuyo título o ruta lo contiene. Solo es un aviso.")
     aviso_es: str
+    sustituidas: list[ElementoVisible] = Field(default_factory=list, description="Como en `AlcanceView`.")
 
 
 class ParadaView(Modelo):
-    """La cola entera está detenida. Solo para quien administra el sistema."""
-
-    desde: float = Field(description="Se devuelve al levantarla: si entretanto hubo otra parada, no se levanta.")
+    n: int = Field(description="Se devuelven los de todas al levantarlas: si hay otra, no se levanta ninguna.")
     motivo: str
+    job_id: ObjId | None = None
+    desde: float
+
+
+class ParadasView(Modelo):
+    """La cola entera está detenida: todas las paradas en pie, de la más antigua a la más reciente. Solo para quien administra el sistema."""
+
+    paradas: list[ParadaView]
     aviso_es: str
 
 
@@ -202,7 +238,9 @@ class AvisoView(Modelo):
     texto_es: str
     nivel_publicado: NivelVisibilidad
     nivel_fuente: NivelVisibilidad
-    clase: str = Field(description="nivel: se resuelve clasificando. contradiccion: la fuente nueva da otro dato, sin publicar.")
+    clase: str = Field(description="nivel: se resuelve clasificando. contradiccion: la fuente nueva da otro dato, sin publicar. "
+                                   "por_decidir: `elementos` podrían decir lo que alguien ocultó; se deciden de una vez, o uno a uno.")
+    elementos: list[ElementoRef] = Field(default_factory=list, description="Los fragmentos que esperan. Los enseña `fragmentos`.")
     campo: str | None = None
     propuesto_es: str | None = Field(default=None, description="El dato de la fuente nueva, en una contradicción.")
     evidences: list[EvidenceView] = Field(default_factory=list)

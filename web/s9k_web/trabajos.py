@@ -6,6 +6,8 @@ SIN CLASIFICAR en ese ámbito, según `decidir_visibilidad`, y además ve el doc
 Los demás ven los documentos publicados y sus fragmentos visibles (`Consultas.documentos`)."""
 from __future__ import annotations
 
+from typing import Collection
+
 from s9k_contrato.ejecucion import JobState
 from s9k_contrato.ids import ambito_raiz
 from s9k_integracion.cola import Cola
@@ -13,11 +15,10 @@ from s9k_integracion.decisiones import Decisiones, RetiradaDeFuentes
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.lector_bovedas import DESPLAZADO, LectorBovedas
 
-from .errores import OrdenNoAplicable
 from .instantanea import Instantanea
 from .proyeccion import Proyeccion
-from .textos import LEVANTAR_PARADA
-from .vistas import DesaparecidoView, ParadaView, TrabajoView
+from .textos import LEVANTAR_PARADA, REGRESO_DISTINTO, REGRESO_IGUAL
+from .vistas import DesaparecidoView, ParadasView, ParadaView, RegresoView, TrabajoView
 
 
 class Trabajos:
@@ -32,7 +33,7 @@ class Trabajos:
         docs = {d["id"]: d for d in [b.nodo(M.DOCUMENTO, document_id), *b.por_ruta(ruta)] if d is not None}
         if not docs:
             return p.sin_clasificar_visible(b.vault_id, ambito_raiz(b.vault_id)), None
-        ve = all(i in p.fuentes and p.sin_clasificar_visible(b.vault_id, d["ambito_id"]) for i, d in docs.items())
+        ve = all(p.veria_documento(i) and p.sin_clasificar_visible(b.vault_id, d["ambito_id"]) for i, d in docs.items())
         return ve, document_id if document_id in docs else min(docs)
 
     # ------------------------------------------------------------- vistas
@@ -54,18 +55,25 @@ class Trabajos:
                 res.append(DesaparecidoView(ruta=ruta, document_id=d["document_id"]))
         return sorted(res, key=lambda v: (v.ruta, v.document_id))
 
-    def parada(self) -> ParadaView | None:
-        p = self.cola.parada()
-        return ParadaView(desde=p["momento"], motivo=p["motivo"], aviso_es=LEVANTAR_PARADA) if p else None
+    def regresos(self, b: Instantanea, p: Proyeccion) -> list[RegresoView]:
+        """Dados de baja que han vuelto. Lo que traen aún no lo ha clasificado nadie: el mismo filtro que la cola."""
+        res = []
+        for r in self.decisiones.pendientes()["regresos"]:
+            if r["vault_id"] == b.vault_id and self._visible(b, p, r["ruta"], r["document_id"])[0]:
+                d = b.nodo(M.DOCUMENTO, r["document_id"])
+                res.append(RegresoView(ruta=r["ruta"], document_id=r["document_id"], huella=r["source_hash"], mismo_contenido=r["mismo_contenido"],
+                                       ambito_id=d["ambito_id"] if d is not None else ambito_raiz(b.vault_id),
+                                       aviso_es=REGRESO_IGUAL if r["mismo_contenido"] else REGRESO_DISTINTO))
+        return res
 
-    def levantar(self, desde: float, autor: str, motivo: str) -> None:
-        """Solo la parada que empezó en `desde`."""
-        # PENDIENTE de `cola.py`: comparar `desde` en la transacción que la levanta. Hasta entonces, entre esta comprobación y
-        # el borrado podría entrar otra parada. Al llegar la función nueva, se le pasa `desde` y se quita la comprobación.
-        p = self.cola.parada()
-        if p is None or p["momento"] != desde:
-            raise OrdenNoAplicable
-        self.decisiones.levantar_parada(autor=autor, motivo=motivo)
+    def paradas(self) -> ParadasView | None:
+        ps = self.decisiones.pendientes()["parada"]
+        return ParadasView(paradas=[ParadaView(n=x["n"], motivo=x["motivo"], job_id=x["job_id"], desde=x["momento"]) for x in ps],
+                           aviso_es=LEVANTAR_PARADA) if ps else None
+
+    def levantar(self, vistas: Collection[int], autor: str, motivo: str) -> None:
+        """La cola comprueba, en la transacción que las levanta, que `vistas` son todas las que siguen en pie."""
+        self.decisiones.levantar_parada(autor=autor, motivo=motivo, vistas=vistas)
 
     # ------------------------------------------------------------- decisiones (ya autorizadas por `ordenes`)
     def reanudar(self, v: TrabajoView, autor: str, motivo: str) -> None:

@@ -54,7 +54,7 @@ from s9k_contrato.web import (
     decidir_visibilidad,
 )
 from s9k_integracion.escritor import modelo as M
-from s9k_integracion.escritor.contexto import ETIQUETA_DE, ambito_ref, clave_elemento, ref_de
+from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, ambito_ref, clave_elemento, ref_de
 from s9k_integracion.escritor.identidad import orden_apoyo
 from s9k_integracion.escritor.lectura import (
     avisos_para,
@@ -69,6 +69,7 @@ from s9k_integracion.escritor.lectura import (
     participantes_para,
     registros_del_elemento,
     revelacion_de,
+    tipo_visible,
     ver_afirmacion,
 )
 
@@ -298,7 +299,7 @@ class Proyeccion:
                     vistos.add(n["texto"])
                     aliases.append(AliasView(text=n["texto"], kind=AliasKind(n["clase"])))
             res[r["id"]] = EntidadVisible(
-                r["id"], r["ambito_id"], nombres[0]["texto"], Etiqueta(code=r["tipo_codigo"], label_es=r["tipo_es"]),
+                r["id"], r["ambito_id"], nombres[0]["texto"], tipo_visible(r, self._citable),
                 bool(r.get("es_evento")), tuple(sorted(aliases, key=lambda a: (a.text, a.kind.value))),
                 self._descripcion(r["id"]))
         return res
@@ -635,12 +636,15 @@ class Proyeccion:
         for a in avisos_para(self._b, self._ctx):
             e = ref_de(a)
             t = self._texto_elemento(e)
-            if t is not None:
+            esperan = [i for i in a.get("elementos") or [] if (f := self._b.nodo(M.FRAGMENTO, i)) is not None and f["estado"] in _PUBLICADO]
+            if t is not None and all(self._ve(M.FRAGMENTO, i) for i in esperan):       # se decide sobre todos: hay que verlos todos
                 res.append(AvisoView(aviso_id=a["id"], ambito_id=a["ambito_id"], elemento=e, texto_es=t,
                                      nivel_publicado=a["nivel_publicado"], nivel_fuente=a["nivel_fuente"],
                                      clase=a["clase"], campo=a.get("campo"), propuesto_es=self._propuesto(a),
                                      evidences=self._citas(i for i in a["evidencias"] if self._citable(i)),
-                                     ocultacion_es=self._ocultacion(e, a["ambito_id"]) if a["clase"] == "nivel" else None))
+                                     elementos=[ElementoRef(tipo=T.fragmento, id=i) for i in esperan],
+                                     ocultacion_es=self._ocultacion(e, a["ambito_id"]) if a["clase"] == "nivel" else
+                                     textos.OCULTACION_DUDOSA if a["clase"] == POR_DECIDIR else None))
         return sorted(res, key=lambda v: (v.texto_es, v.aviso_id))
 
     def _propuesto(self, a: Registro) -> str | None:
@@ -689,6 +693,11 @@ class Proyeccion:
                 res[d["id"]] = DocumentoView(document_id=d["id"], ambito_id=d["ambito_id"], titulo=self._titulo(d),
                                              ruta=d.get("ruta") or "", fragmentos=len(fs))
         return res
+
+    def veria_documento(self, ident: str) -> bool:
+        """Lo vería aunque ahora esté retirado: para decidir sobre él cuando vuelve."""
+        r = self._b.nodo(M.DOCUMENTO, ident)
+        return r is not None and self._decidir(M.DOCUMENTO, r).visible
 
     def _pieza(self, etiqueta: str, r: Registro, ambito_id: str, otras: bool = False) -> PiezaView | None:
         e = ref_de(r)
@@ -775,6 +784,10 @@ class Proyeccion:
     def texto(self, e: ElementoRef) -> str | None:
         """Cómo ve este lector el elemento, o None si no lo ve."""
         return self._texto_elemento(e)
+
+    def visibles(self, refs: Iterable[ElementoRef]) -> list[ElementoVisible]:
+        """De esos elementos, los que ve."""
+        return self._elementos({clave_elemento(e): e for e in refs}.values())
 
     def ve_elemento(self, e: ElementoRef, ambito_id: str) -> bool:
         """¿Puede dar una orden sobre este elemento de este ámbito? Tiene que poder mostrarse, y verse TODOS sus
