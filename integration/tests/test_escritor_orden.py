@@ -812,6 +812,60 @@ def test_la_descripcion_que_se_cambia_no_depende_de_una_fuente_que_no_ve(textos)
     assert dichos[0] == dichos[1]
 
 
+def sostiene(w, clase, doc, nivel, restriccion):
+    """Un documento dice que Dora es Eva, o que canta. Devuelve la etiqueta de la pieza y el lote."""
+    l = Lote(doc, ambito=P1, nivel=nivel, doc=doc)
+    e = l.frase(f"Dora es Eva, y canta, según {doc}")
+    if clase == "equivalencia":
+        l.opera("equivalencia", [l.referir(DORA), l.referir(EVA)], e)
+        l.ops[-1]["restriccion_propuesta"] = restriccion
+    else:
+        l.entidad("Dora", e, description_es="Canta", description_evidence_ids=[e], restriccion_propuesta=restriccion)
+    publicar(w, l)
+    return M.EQUIVALENCIA if clase == "equivalencia" else M.DESCRIPCION, l
+
+
+@pytest.mark.parametrize("hace", ["revela", "clasifica"])
+@pytest.mark.parametrize("nivel", ["director", "partida"])   # la cita que la abre: cerrada, o a la vista con lo que dice restringido
+@pytest.mark.parametrize("clase", ["equivalencia", "descripción"])
+def test_abrir_una_pieza_a_proposito_no_dice_que_la_sostiene_una_fuente_mas_cerrada(clase, nivel, hace):
+    """La cita de la otra la ve cualquiera; que diga eso, según el motor, es secreto. Lo abierto se ve, aunque sea sin cita; y si se retira lo
+    que se abrió, solo queda lo que se reveló."""
+    w = _escritor_en_memoria()
+    bruno = tres(w)
+    etiqueta, una = sostiene(w, clase, "una", nivel, MOTOR if nivel == "partida" else None)
+    _, dos = sostiene(w, clase, "dos", "partida", {**MOTOR, "nivel": "secreto"})
+    r, = nodos(w, etiqueta)
+    assert r["nivel"] == "director" and len(r["aportes"]) == 2
+
+    def mirar(b):
+        ctx = jugador(b, P1, bruno, 99)
+        citas = [b.nodo(M.EVIDENCIA, i)["cita"] for i in evidencias_para(b, b.nodo(etiqueta, r["id"]), ctx)]
+        return visible(b, etiqueta, r["id"], ctx), citas, visible(b, M.EVIDENCIA, next(iter(dos.evs)), ctx)
+    assert leer(w, mirar) == (False, [], True)
+    ref = ref_de(r)
+    if hace == "revela":
+        rev = revelacion(P1, [ref], Destinatario(tipo="personaje", id=bruno), 3)
+        corregir(w, "revelar", [ref.id], {"revelacion": rev.model_dump(mode="json")})
+    else:
+        corregir(w, "cambiar_visibilidad", [ref.id], {"nivel": "partida", **({} if clase == "equivalencia" else {
+            "ambito_id": P1.ambito_id, "elementos": [ref.model_dump(mode="json")]})})
+    assert leer(w, mirar) == (True, ["Dora es Eva, y canta, según una"] if nivel == "partida" else [], True)
+    w.retirar_fuente(V, una.doc, autor="d", motivo="m")
+    assert leer(w, mirar) == (hace == "revela", [], True)
+
+
+def test_el_alcance_no_da_la_cita_a_la_vista_de_lo_que_dice_en_secreto(esc):  # noqa: F811
+    tres(esc)
+    for doc, restriccion in (("una", None), ("dos", {**MOTOR, "nivel": "secreto"})):
+        sostiene(esc, "equivalencia", doc, "partida", restriccion)
+    r, = nodos(esc, M.EQUIVALENCIA)
+    alcance = esc.alcance_de(orden("retractar", [r["id"]]), lectores=quien_dirige_sin_secretos(esc))
+    suya, = (e for e in alcance.elementos if e.id == r["id"])
+    assert [[nodo(esc, M.EVIDENCIA, i)["cita"] for i in x["evidencias"]] for x in (suya.antes, suya.despues)] == [
+        ["Dora es Eva, y canta, según una"]] * 2
+
+
 def se_lee(esc, de, bruno):  # noqa: F811
     return leer(esc, lambda b: [r["texto"] for r in descripciones_para(b, de, jugador(b, P1, bruno, 99))])
 

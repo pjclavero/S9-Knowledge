@@ -146,7 +146,10 @@ def quedan_sin_clasificar(cx: Contexto) -> list[str]:
         """Con lo que sostienen las citas que ve: si además la sostiene algo que no ve, el nivel de la pieza puede ser otro."""
         if etiqueta not in M.CON_APOYOS or not quien.consta or not libre(r):
             return r["nivel"]
-        suyos = [a for a in apoyos_de(de_lectura(cx.b), r) if all(quien.ve(M.EVIDENCIA, i) for i in a.citas)]
+        tenia = antes.nodo(etiqueta, r["id"])                # los que ya ve; de una fuente más cerrada, ni eso
+        ocultas = {a.citas for a in apoyos_de(de_lectura(antes), tenia)} - {a.citas for a in quien.apoyos(tenia)}      # type: ignore[arg-type]
+        suyos = [a for a in apoyos_de(de_lectura(cx.b), r) if (
+            quien.ve(M.APOYO, a.registro) if a.registro else a.citas not in ocultas and all(quien.ve(M.EVIDENCIA, i) for i in a.citas))]
         return (con_el_nivel_de(r, suyos) or {}).get("nivel")
     return sorted(i for e, filas in cx.b.plan().cambiar.items() if e in _DE_LEER for i, _ in filas
                   if (r := cx.b.nodo(e, i))["estado"] in _PUBLICADO and quien.ve(e, i)                  # type: ignore[index]
@@ -319,14 +322,17 @@ def _lee(etiqueta: str, r: Registro, quien: QuienOrdena, quienes: list[QuienOrde
     """Lo que se le enseña de la pieza: ni la contabilidad, ni las citas que no ve, ni lo que cambia por otra que no ve."""
     if not quien.consta:
         return {k: v for k, v in r.items() if k not in DE_CONTROL}
-    r = quien.como_se_le_ensena(etiqueta, r)                                                          # type: ignore[assignment]
-    return {**{k: v for k, v in r.items() if k not in DE_CONTROL | DE_OTRAS | {"nivel"}}, **_citas_que_ve(r, quienes)}
+    suyo = quien.como_se_le_ensena(etiqueta, r)
+    return {**{k: v for k, v in suyo.items() if k not in DE_CONTROL | DE_OTRAS | {"nivel"}},           # type: ignore[union-attr]
+            **_citas_que_ve(r, quienes)}
 
 
 def _citas_que_ve(r: Registro, quienes: list[QuienOrdena]) -> dict[str, list[str]]:
     def ve(citas: Iterable[str]) -> bool:
         return all(any(q.ve(M.EVIDENCIA, i) for q in quienes) for i in citas)
-    return {"evidencias": [i for i in r.get("evidencias") or [] if ve([i])], "tipo_apoyos": [a for a in r.get("tipo_apoyos") or [] if ve(a.split())]}
+    suyas = set().union(*(q.sus_citas(r) for q in quienes))
+    return {"evidencias": [i for i in r.get("evidencias") or [] if i in suyas],
+            "tipo_apoyos": [a for a in r.get("tipo_apoyos") or [] if ve(a.split())]}
 
 
 def _solo_lo_que_no_ve(etiqueta: str, antes: Registro | None, despues: Registro | None, quienes: list[QuienOrdena]) -> bool:

@@ -29,7 +29,8 @@ from .revelaciones import Efecto, hay_concesiones
 #: Lo que alguien sabe sin que conste en ninguna fuente.
 SIN_DOCUMENTAR = N.director
 #: Lo que cambia en una pieza al copiarle lo que se decidió sobre otra.
-_DE_COPIA = ("estado", "motivo_estado", "nivel", "niveles_origen", "nivel_humano", "en_bloque", "nivel_propio", "hereda_de", "cautela_de")
+_DE_COPIA = ("estado", "motivo_estado", "nivel", "niveles_origen", "nivel_humano", "en_bloque", "nivel_propio", "nivel_abierto", "hereda_de",
+             "cautela_de")
 
 
 def expone(cx: Contexto, apoyo: list[N], piezas: Iterable[Registro]) -> bool:
@@ -225,7 +226,7 @@ def con_lo_decidido(cx: Contexto, ident: str, de: Registro) -> None:
         return
     cx.restringir(M.EQUIVALENCIA, ident, [N(de["nivel"])], aunque_humano=True)
     cx.recordar_propio(M.EQUIVALENCIA, ident, de.get("nivel_propio"))
-    b.cambiar(M.EQUIVALENCIA, ident, nivel_humano=True, en_bloque=None, **{
+    b.cambiar(M.EQUIVALENCIA, ident, nivel_humano=True, en_bloque=None, nivel_abierto=None, **{      # es un cierre: no abre nada
         k: sorted({*(r.get(k) or []), *(de.get(k) or [])}) or None for k in ("hereda_de", "cautela_de")})    # type: ignore[union-attr]
 
 

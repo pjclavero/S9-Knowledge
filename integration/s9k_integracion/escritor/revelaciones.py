@@ -89,9 +89,11 @@ def _guardar_revelacion(cx: Contexto, r: Revelacion, ident: str | None = None, s
                registrado_en=r.registrada_en.isoformat())
 
 
-def guardar_concesion(cx: Contexto, c: Concesion, registros: list[str] | None = None) -> None:
-    """`registros`: los que abre, si puede haber varios con esa clave (`lectura.la_abre`)."""
-    cx.b.crear(M.CONCESION, c.concesion_id, elemento_clave=clave_elemento(c.elemento), registros=registros, revelacion_id=c.revelacion_id,
+def guardar_concesion(cx: Contexto, c: Concesion, registros: list[str] | None = None, *, niveles: list[str]) -> None:
+    """`registros`: los que abre, si puede haber varios con esa clave (`lectura.la_abre`). `niveles`: «id nivel» de cada uno, el que le daban
+    entonces las fuentes que veía quien lo revela: lo más cerrado que abre de él."""
+    cx.b.crear(M.CONCESION, c.concesion_id, elemento_clave=clave_elemento(c.elemento), registros=registros, niveles=niveles or None,
+               revelacion_id=c.revelacion_id,
                beneficiario_id=c.beneficiario.id, ambito_id=c.ambito_id, desde_sesion_orden=c.desde_sesion_orden,
                contenido=volcar(c), registrado_en=c.registrada_en.isoformat())
 
@@ -323,11 +325,15 @@ def aplicar(cx: Contexto, r: Revelacion, *, interna: bool = False) -> Efecto:
     if res.pendiente:
         raise NoAplicable(INDEBIDA, f"no hay a quién revelar ({res.pendiente})", r.revelacion_id)
     _guardar_revelacion(cx, r.model_copy(update={"miembros_materializados": res.beneficiarios}), ident, serie)
+    abre: dict[str, list[str]] = {}
+    for e in r.elementos:
+        suyos = [x for i in registros.get(clave_elemento(e)) or [e.id] if (x := cx.b.nodo(ETIQUETA_DE[e.tipo], i)) is not None]
+        abre[clave_elemento(e)] = [f"{x['id']} {n}" for x in suyos if (n := quien.nivel_al_abrir(cx.b, ETIQUETA_DE[e.tipo], x))]
     for c in res.concesiones:
         if serie is not None:
             c = Concesion.model_validate({**c.model_dump(), "revelacion_id": ident,
                                           "concesion_id": concesion_id(ident, c.elemento, c.beneficiario)})
-        guardar_concesion(cx, c, registros.get(clave_elemento(c.elemento)))
+        guardar_concesion(cx, c, registros.get(clave_elemento(c.elemento)), niveles=abre[clave_elemento(c.elemento)])
     if propuesta is not None:
         cx.b.cambiar(M.PROPUESTA, propuesta["id"], estado="aplicada", motivo_no_aplicada=None, revelacion_id=ident)
     return Efecto(aplicadas=1, concesiones=len(res.concesiones), revocadas=revocadas, guardada=ident)

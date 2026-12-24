@@ -513,7 +513,8 @@ class _Decisiones:
             r = _decidido(vigente, [b.nodo(M.AFIRMACION, i) for i in resolucion.con_unidas(b, [vigente["id"]])])   # type: ignore[misc]
             r.corregida |= corregida
             return r
-        #: (lote, afirmación del lote, cita) -> lo que una persona cambió de lo que dice esa fuente.
+        #: (lote, afirmación del lote, cita) -> lo que dice esa fuente con lo que cambió una persona. Con los ids que tenía aquí: en el
+        #: destino, y otra vez si después se vuelve a trasladar, la afirmación puede tener otro (`aplicar`).
         self.editados = {(a["lote_id"], a["afirmacion_lote_id"], a["evidencia_id"]): a["contenido"] for a in apoyos if a.get("editado")}
         #: (lote, afirmación del lote) -> lo decidido sobre ella en el ámbito antiguo.
         self.afirmaciones: dict[tuple[str, str], _Humano] = {
@@ -551,6 +552,7 @@ class _Decisiones:
         mapa.update({hoy: mapa.get(i, i) for hoy, i in self.del_lote.items()})
         b, ambito = self.cx.b, destino.ambito_id
         self.documento_id, self.inf, self.aplicadas = documento_id, inf, set()
+        self.editados = {(lote, mapa.get(i, i), cita): x for (lote, i, cita), x in self.editados.items()}
         for etiqueta, i, nivel in self.fuente:
             self._ocultar(etiqueta, i, [nivel])
             inf.decisiones_trasladadas += 1
@@ -592,7 +594,7 @@ class _Decisiones:
         if niveles:
             self.cx.restringir(etiqueta, ident, niveles, aunque_humano=True)
             self.cx.recordar_propio(etiqueta, ident, combinar_restrictivo(*niveles))
-            self.cx.b.cambiar(etiqueta, ident, nivel_humano=True)
+            self.cx.b.cambiar(etiqueta, ident, nivel_humano=True, **({"nivel_abierto": None} if etiqueta in M.CON_APOYOS else {}))
 
     def _compartida(self, etiqueta: str, r: Registro, antes: _Humano, citas: list[tuple[str, str]]) -> bool:
         if all(d == self.documento_id for d, _ in citas):
@@ -615,17 +617,19 @@ class _Decisiones:
         except ValidationError:
             return False
         if any(b.nodo(M.AFIRMACION, i) is None and self.cx.disponible(i, cadena) for i in props["referidos"]) or \
-                b.buscar(M.AFIRMACION, "clave_logica", [props["clave_logica"]]):
+                any(x["id"] != r["id"] for x in b.buscar(M.AFIRMACION, "clave_logica", [props["clave_logica"]])):
             return False
-        for h in b.buscar(M.CLAVE_HISTORICA, "registro_id", [r["id"]]):
+        otro = props["clave_logica"] != r["clave_logica"]    # si solo cambiaron las palabras, es el mismo hecho
+        for h in b.buscar(M.CLAVE_HISTORICA, "registro_id", [r["id"]]) if otro else ():
             b.cambiar(M.CLAVE_HISTORICA, h["id"], sustituida=True)
-        resolucion.recordar(b, r["clave_logica"], r["id"], r["contenido"], r["ambito_id"], self.cx.revision + 1, sustituida=True,
-                            nota=r.get("nota_de"))
+        if otro:
+            resolucion.recordar(b, r["clave_logica"], r["id"], r["contenido"], r["ambito_id"], self.cx.revision + 1, sustituida=True,
+                                nota=r.get("nota_de"))
         for a in b.buscar(M.APOYO, "afirmacion_id", [r["id"]]):
             editado = self.editados.get((a["lote_id"], a["afirmacion_lote_id"], a["evidencia_id"]))
             suyo = volcar(sustituir_ids(json.loads(editado), mapa)) if editado else a["contenido"]
             b.cambiar(M.APOYO, a["id"], contenido=a_su_manera(suyo, contenido, r["ambito_id"], r.get("nota_de")), editado=bool(editado) or None)
-        b.cambiar(M.AFIRMACION, r["id"], **props, corregida=True, precisa_a=None, claves_anteriores=[r["clave_logica"]])
+        b.cambiar(M.AFIRMACION, r["id"], **props, corregida=True, **({"precisa_a": None, "claves_anteriores": [r["clave_logica"]]} if otro else {}))
         poner_palabras(self.cx, r["id"])
         return True
 

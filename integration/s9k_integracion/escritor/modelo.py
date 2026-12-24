@@ -130,7 +130,8 @@ UNICAS: dict[str, tuple[tuple[str, ...], ...]] = {
 #: una clave por la que la ingesta reconoce lo publicado. 3: clave propia de las notas, y qué registro se clasificó o se reveló. 4: los
 #: apoyos de cada equivalencia y de cada descripción (`niveles`), y todas las descripciones. 5: los apoyos que tenía cada pieza antes y
 #: después de cada corrección (`apoyos_calculados_*`), y lo que cada cita de una afirmación sostiene por sí sola, con sus palabras.
-FORMATO = 5
+#: 6: qué abrió quien decidió el nivel de una pieza o la reveló (`nivel_abierto`, `CONCESION.niveles`); sin ello, ninguno de sus apoyos.
+FORMATO = 6
 
 #: Lo que se sostiene en sus apoyos: su nivel es el de ellos (`niveles`). Las afirmaciones los llevan en sus `APOYO`; las demás, en ellas.
 CON_APOYOS = (EQUIVALENCIA, DESCRIPCION, AFIRMACION)

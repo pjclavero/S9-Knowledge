@@ -418,8 +418,10 @@ class Contexto:
                 i = r["fusionada_en"]
         return res
 
-    def clasificar_humano(self, etiqueta: str, ident: str, nivel: NivelVisibilidad, por: str, *, en_bloque: bool = False) -> None:
-        """`en_bloque`: con una orden que no nombraba esta pieza. Si la nombra, manda sobre lo que la restringiera."""
+    def clasificar_humano(self, etiqueta: str, ident: str, nivel: NivelVisibilidad, por: str, *, en_bloque: bool = False,
+                          abierto: str | None = None) -> None:
+        """`en_bloque`: con una orden que no nombraba esta pieza. Si la nombra, manda sobre lo que la restringiera; `abierto`: de lo que se
+        sostiene en sus apoyos, el nivel que le daban las fuentes que ve quien lo decide (`niveles`)."""
         r = self.b.nodo(etiqueta, ident)
         if en_bloque:
             nivel = self.reabrir(etiqueta, r, nivel)
@@ -427,7 +429,8 @@ class Contexto:
         decidido = {d: sorted({*(r.get(d) or []), *r[h]}) for h, d in (("hereda_de", "decidido_de"), ("cautela_de", "decidido_cautela"))
                     if r.get(h)}
         r = self.b.cambiar(etiqueta, ident, nivel=nivel.value, nivel_humano=True, **decidido, hereda_de=None, cautela_de=None,
-                           en_bloque=en_bloque or None, **({} if en_bloque else {"nivel_propio": nivel.value}))
+                           en_bloque=en_bloque or None, **({} if en_bloque else {"nivel_propio": nivel.value}),
+                           **({"nivel_abierto": None if en_bloque else abierto} if etiqueta in M.CON_APOYOS else {}))
         self.registrar_nivel(r, OrigenClasificacion.humano, por)
         for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
             if a.get("registro_id") == r["id"] and a["estado"] == "pendiente" and a["clase"] == "nivel":

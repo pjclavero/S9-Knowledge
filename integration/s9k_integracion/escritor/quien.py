@@ -25,12 +25,27 @@ from .apoyos import sin_notas
 from .contexto import ETIQUETA_DE, SIN_VERLO, Contexto, clave_elemento, mas_permisivo
 from .estado import Borrador, Registro
 from .lectura import concedida, estado_de
-from .niveles import apoyos_de, apoyos_vistos, como_la_ve, con_el_nivel_de, de_lectura, el_menos_cerrado, la_que_se_ensena, palabras, sostenida_para
+from .niveles import (
+    DE_UN_APOYO,
+    Apoyo,
+    apoyos_de,
+    apoyos_vistos,
+    como_la_ve,
+    con_el_nivel_de,
+    de_lectura,
+    el_menos_cerrado,
+    la_que_se_ensena,
+    los_que_lee,
+    nivel_de_sus_fuentes,
+    palabras,
+    se_apoya,
+    sostenida_para,
+)
 from .ocultacion import libre
 
 #: Propiedades que no se leen: cambiar solo estas no es un cambio para nadie.
 DE_CONTROL = frozenset({"hereda_de", "cautela_de", "decidido_de", "decidido_cautela", "nivel_humano", "en_bloque", "ya_visible",
-                        "en_espera", "niveles_origen", "nivel_sin_fusion", "nivel_propio", "fusion_revision", "union_revision",
+                        "en_espera", "niveles_origen", "nivel_sin_fusion", "nivel_propio", "nivel_abierto", "fusion_revision", "union_revision",
                         "union_aparte", "absorbida_en", "motivo_estado", "fundida_con", "dicha_en", "nota_de", "personal", "aportes", "union_retirada",
                         "copia_de", "copia_revision", "antes_de_copiar", "dicha_siendo_una",
                         *M.DE_REPASO})
@@ -47,6 +62,7 @@ class QuienOrdena:
     def __init__(self, b: Borrador, lectores: Sequence[ContextoLector] | None, vio: int | None = None) -> None:
         self._b, self._lectores, self._vio = b, lectores, vio
         self._sabido: dict[tuple[str, str], bool] = {}
+        self._de_hecho: dict[str, set[str | None]] = {}      # afirmación -> los `APOYO` que ve
 
     @property
     def consta(self) -> bool:
@@ -72,7 +88,7 @@ class QuienOrdena:
         if etiqueta == M.BLOQUEO_FUSION:
             return all(self.ve(M.ENTIDAD, i) for i in r["entidades"])
         if etiqueta == M.APOYO:
-            return self.ve(M.AFIRMACION, r["afirmacion_id"]) and self._todas(r["evidencias_conjuntas"])
+            return self.ve(M.AFIRMACION, i := r["afirmacion_id"]) and r["id"] in self._suyos(i)
         if etiqueta == M.PARTICIPACION:
             return self.ve(M.EVENTO, r["evento_id"]) and self.ve(M.ENTIDAD, r["entidad_id"]) and self._alguna(r)
         if etiqueta == M.CONTRADICCION:
@@ -90,6 +106,34 @@ class QuienOrdena:
         if etiqueta == M.EVENTO:
             return self._referidos(r["referidos"]) and self._alguna(r)
         return True
+
+    def apoyos(self, r: Registro) -> list[Apoyo]:
+        """Los que ve de esa pieza (`niveles.apoyos_vistos`), también los que han perdido alguna cita: que se retire una se nota. Y los que
+        veía cuando miró: que desde entonces se haya cerrado alguna de sus citas, también."""
+        res = apoyos_vistos(self._b, r, self._por_si, lambda i: self.ve(M.EVIDENCIA, i), caidos=True)
+        if self._vio is None or not se_apoya(self._b, r):
+            return res
+        citas = {i for a in apoyos_de(de_lectura(self._b), r, caidos=True) for i in a.citas}
+        entonces = {i: N(n) for i in citas if (n := self._nivel_que_vio(self._b.nodo(M.EVIDENCIA, i)))}      # type: ignore[arg-type]
+        ya = {(a.registro, a.citas) for a in res}
+        return res + [a for a in apoyos_vistos(self._b, r, self._por_si, lambda i: self.ve(M.EVIDENCIA, i), entonces, caidos=True)
+                      if (a.registro, a.citas) not in ya]
+
+    def sus_citas(self, r: Registro) -> set[str]:
+        """Las que sabe que la sostienen. Que una cita esté a su vista no basta: lo que dice de la pieza puede ser secreto."""
+        return {i for a in self.apoyos(r) for i in a.citas}
+
+    def _suyos(self, afirmacion_id: str) -> set[str | None]:
+        if afirmacion_id not in self._de_hecho:
+            self._de_hecho[afirmacion_id] = {a.registro for a in self.apoyos(self._b.nodo(M.AFIRMACION, afirmacion_id))}      # type: ignore[arg-type]
+        return self._de_hecho[afirmacion_id]
+
+    def nivel_al_abrir(self, b: Borrador, etiqueta: str, r: Registro) -> str | None:
+        """Lo más cerrado que abre si decide su nivel o la revela: el que le dan hoy las fuentes que ve. None: no ve ninguna, y no las abre."""
+        if etiqueta not in M.CON_APOYOS:
+            return r["nivel"]
+        n = nivel_de_sus_fuentes(b, r, {(a.registro, a.citas) for a in self.apoyos(r)} if self.consta else None)
+        return n.value if n is not None else None
 
     def nivel_visto(self, etiqueta: str, r: Registro | None) -> str | None:
         """El nivel con que se le puede enseñar. El de lo que se sostiene en sus apoyos puede venir de uno que no ve: para quien ordena
@@ -134,27 +178,36 @@ class QuienOrdena:
         # Las que cambia una persona constan en los apoyos (`visto._tocado`).
         if etiqueta == M.AFIRMACION and quedan <= {"contenido", "predicado_es"}:
             return False
-        for campo in {"evidencias", "tipo_apoyos"} & quedan:
-            antes, despues = (set(x or []) for x in props[campo])
+        if "tipo_apoyos" in quedan:
+            antes, despues = (set(x or []) for x in props["tipo_apoyos"])
             if not any(self._todas(x.split()) for x in antes ^ despues):
-                quedan.discard(campo)
+                quedan.discard("tipo_apoyos")
+        if "evidencias" in quedan:                           # las que ve que la sostienen, antes y después
+            r = self.registro(etiqueta, ident) or {}
+            antes, despues = (self.sus_citas({**r, **{k: props[k][n] for k in ("evidencias", "aportes") if k in props}}) for n in (0, 1))
+            quedan -= {"evidencias"} if antes == despues else set()
         return bool(quedan)
 
     def como_se_le_ensena(self, etiqueta: str, r: Registro | None) -> Registro | None:
-        """Una afirmación, con las palabras de una fuente que ve: las de la pieza pueden ser de otra."""
-        if r is None or etiqueta != M.AFIRMACION or not self.consta:
+        """Una afirmación, con las palabras de una fuente que ve: las de la pieza pueden ser de otra. Lo demás, con las citas que ve."""
+        if r is None or etiqueta not in M.CON_APOYOS or not self.consta:
             return r
-        contenido = palabras(self._b, r, apoyos_vistos(self._b, r, self._alcanza, lambda i: self.ve(M.EVIDENCIA, i)))
+        if etiqueta != M.AFIRMACION:
+            suyas = self.sus_citas(r)
+            return {**r, "evidencias": [i for i in r.get("evidencias") or [] if i in suyas]}
+        contenido = palabras(self._b, r, los_que_lee(self._b, r, self._por_si, lambda i: self.ve(M.EVIDENCIA, i)))
         return {**r, "contenido": contenido, "predicado_es": json.loads(contenido)["predicate"]["label_es"]}
 
     def apoyos_que_ve(self, r: Registro) -> set[str] | None:
-        """De una afirmación, los `APOYO` cuyas palabras puede haber leído. Si solo se la revelaron, sin ninguna cita, el menos cerrado: son
-        las que se le dan. None: no consta qué ve, y cuentan todos."""
+        """De una afirmación, los `APOYO` cuyas palabras puede haber leído. Si solo se la revelaron, sin ninguna cita, uno de los que se
+        abrieron con ella: son las que se le dan. None: no consta qué ve, y cuentan todos."""
         if not self.consta:
             return None
-        vistos = {a.registro for a in apoyos_vistos(self._b, r, self._alcanza, lambda i: self.ve(M.EVIDENCIA, i)) if a.registro}
-        menos = el_menos_cerrado(de_lectura(self._b), r) if not vistos else None
-        return vistos or ({menos.registro} if menos is not None and menos.registro else set())
+        ve_cita = lambda i: self.ve(M.EVIDENCIA, i)                                                    # noqa: E731
+        if vistos := {a.registro for a in apoyos_vistos(self._b, r, self._por_si, ve_cita) if a.registro}:
+            return vistos
+        menos = el_menos_cerrado(de_lectura(self._b), r, de=los_que_lee(self._b, r, self._por_si, ve_cita) or None)
+        return {menos.registro} if menos is not None and menos.registro else set()
 
     def descripcion(self, rs: Iterable[Registro], cadena: Sequence[str] = ()) -> Registro | None:
         """De esas, que ve, la que se le enseña."""
@@ -181,8 +234,7 @@ class QuienOrdena:
         return all(self.ve(M.EVIDENCIA, i) for i in citas)
 
     def _alguna(self, r: Registro) -> bool:
-        citas = r.get("evidencias") or []
-        return not citas or any(self.ve(M.EVIDENCIA, i) for i in citas)
+        return not r.get("evidencias") or bool(self.apoyos(r))
 
     def _referidos(self, ids: Iterable[str]) -> bool:
         return all(self.ve(M.AFIRMACION if self._b.nodo(M.AFIRMACION, i) is not None else M.ENTIDAD, i) for i in ids)
@@ -191,6 +243,13 @@ class QuienOrdena:
         niveles = {r["nivel"], *([n] if (n := self._nivel_que_vio(r)) else [])}
         return any(decidir_visibilidad(estado, x).visible for n in sorted(niveles)
                    for estado in [estado_de(self._b, {**r, "nivel": n})] for x in self._lectores or ())
+
+    def _por_si(self, r: Registro) -> bool:
+        """Como `_alcanza`; pero si lo que se pregunta es por uno de sus apoyos, que viera la pieza no dice que viera ese."""
+        if self._lectores is None or DE_UN_APOYO not in r:
+            return self._lectores is None or self._alcanza(r)
+        estado = estado_de(self._b, r)
+        return any(decidir_visibilidad(estado, x).visible for x in self._lectores)
 
     def _nivel_que_vio(self, r: Registro) -> str | None:
         """El que tenía en la revisión que se le enseñó, si ya estaba: que desde entonces se haya cerrado también es un cambio."""

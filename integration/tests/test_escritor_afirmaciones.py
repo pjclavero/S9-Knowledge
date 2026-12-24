@@ -7,8 +7,9 @@ from itertools import permutations
 
 import pytest
 
-from escritor_fabrica import P1, P2, V, Lote, elemento
+from escritor_fabrica import P1, P2, V, Lote, elemento, revelacion
 from s9k_contrato.ids import derive_id
+from s9k_contrato.publicacion import Destinatario
 from s9k_contrato.web import Permiso
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.lectura import texto_para, ver_afirmacion
@@ -164,6 +165,63 @@ def test_revelar_un_hecho_no_abre_lo_que_dice_de_el_una_fuente_mas_cerrada():
     assert lo_que_leen(w, bruno)["juega"] == [("la llave", "guarda", [])]
 
 
+SECRETO = {**MOTOR, "nivel": "secreto"}
+
+
+def test_abrir_un_hecho_a_proposito_no_ensena_que_lo_dice_una_fuente_mas_cerrada():
+    """Las dos citas están a la vista; lo que dicen del hecho lo restringe el motor. Quien lo abre abre lo que le daba su nivel, con su cita; lo
+    que solo sostenía la otra sigue cerrado, también cuando se retira la primera."""
+    w = _escritor_en_memoria()
+    ana, bruno = base_partida(w)
+    publicar(w, abre := fuente(ana, "dicho", "partida", "guarda", MOTOR))
+    publicar(w, fuente(ana, "aparte", "partida", "esconde del rey", SECRETO))
+    hecho, = nodos(w, M.AFIRMACION)
+    antes = lo_que_leen(w, bruno)
+    assert antes["juega"] == []
+    corregir(w, "cambiar_visibilidad", [hecho["id"]], {"nivel": "partida"})
+    leen = lo_que_leen(w, bruno)
+    assert leen["juega"] == leen["dirige"] == [("la llave", "guarda", ["Ana guarda la llave, dice dicho"])]
+    assert [len(citas) for *_, citas in leen["secretos"]] == [2]
+    corregir(w, "deshacer", [hecho["id"]], undo_of=derive_id("cor", V, "cambiar_visibilidad", "1"))
+    assert lo_que_leen(w, bruno) == antes
+    corregir(w, "cambiar_visibilidad", [hecho["id"]], {"nivel": "partida"}, n="2")
+    w.retirar_fuente(V, abre.doc, autor="d", motivo="m")
+    assert lo_que_leen(w, bruno)["juega"] == []
+
+
+def test_lo_que_se_revelo_de_un_hecho_no_cambia_con_las_fuentes_que_llegan_o_se_retiran():
+    """Vale el nivel que tenía al revelarlo: ni lo cierra otra más abierta ni, si se retira la que lo sostenía, abre la más cerrada."""
+    w = _escritor_en_memoria()
+    ana, bruno = base_partida(w)
+    publicar(w, dicho := fuente(ana, "dicho", "partida", "guarda", MOTOR))
+    publicar(w, fuente(ana, "aparte", "partida", "esconde del rey", SECRETO))
+    hecho, = nodos(w, M.AFIRMACION)
+    rev = revelacion(P1, [elemento("afirmacion", hecho["id"])], Destinatario(tipo="personaje", id=bruno), 3)
+    corregir(w, "revelar", [hecho["id"]], {"revelacion": rev.model_dump(mode="json")})
+    assert lo_que_leen(w, bruno)["juega"] == [("la llave", "guarda", ["Ana guarda la llave, dice dicho"])]
+    publicar(w, tarde := fuente(ana, "tarde", "partida", "custodia"))
+    assert lo_que_leen(w, bruno)["juega"] == [("la llave", "custodia", ["Ana custodia la llave, dice tarde", "Ana guarda la llave, dice dicho"])]
+    for l in (dicho, tarde):
+        w.retirar_fuente(V, l.doc, autor="d", motivo="m")
+    (_, palabras, citas), = lo_que_leen(w, bruno)["juega"]
+    assert citas == [] and "esconde" not in palabras
+
+
+def test_no_se_nota_que_dice_un_hecho_una_fuente_mas_cerrada_aunque_su_cita_este_a_la_vista():
+    dichos = []
+    for de_el in (True, False):                              # habla de ese hecho, o de otro
+        w = _escritor_en_memoria()
+        ana, _ = base_partida(w)
+        publicar(w, fuente(ana, "cuento", "partida", "guarda"))
+        hecho, = nodos(w, M.AFIRMACION)
+        vista = {"vista": {"revision": revision(w)}}
+        publicar(w, fuente(ana, "aparte", "partida", "esconde", SECRETO, valor="la llave" if de_el else "el anillo"))
+        lectores = quien_dirige_sin_secretos(w)
+        dichos.append([w.alcance_de(orden(op, [hecho["id"]], {**payload, **vista}), lectores=lectores).codigo
+                       for op, payload in (("cambiar_visibilidad", {"nivel": "director"}), ("retractar", {}))])
+    assert dichos == [[None, None]] * 2
+
+
 # ----------------------------------------------------------------- lo que hace una persona, y deshacerlo
 def palabras_de(esc, bruno):
     return {quien: [p for _, p, _ in hechos] for quien, hechos in lo_que_leen(esc, bruno).items() if quien in ("secretos", "futuro")}
@@ -195,6 +253,12 @@ def test_editar_un_hecho_deja_a_cada_fuente_sus_palabras(edita):
             ordenes.append(orden("editar", [hecho["id"]], {"cambios": cambios}, n=str(len(ordenes))))
             da(ordenes[-1])
             assert nodo(w, M.AFIRMACION, hecho["id"])["polaridad"] == "negativa"
+            # La que no ve también se niega. Consta en la corrección, y en ningún otro sitio.
+            oculta = {"futuro": "esconde del rey", "secretos": "guardará"}.get(edita)
+            sin_ver = [a["id"] for a in nodos(w, M.APOYO, afirmacion_id=hecho["id"])
+                       if "polarity" in cambios and json.loads(a["contenido"])["predicate_original"] == oculta]
+            assert len(sin_ver) == (de_ella and edita != "los dos" and "polarity" in cambios)
+            assert (nodo(w, M.CORRECCION, ordenes[-1].correction_id).get("apoyos_sin_ver") or []) == sin_ver
             if de_ella:
                 assert palabras_de(w, bruno) == {quien: [p] for quien, p in leen.items()}
         for n, o in enumerate(ordenes[::-1]):
