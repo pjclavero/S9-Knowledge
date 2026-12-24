@@ -43,6 +43,7 @@ from .fuentes import descartada
 from .identidad import dicha_por, orden_apoyo, props_afirmacion
 from .lectura import sostenida
 from .lote import PlanificadorLote
+from .ocultacion import SIN_TEXTO
 from .resolucion import ANULADA, RECLASIFICADO
 from .revelaciones import revocar_concesion
 
@@ -99,7 +100,8 @@ def _no(mensaje: str, objeto: str | None = None) -> NoAplicable:
 def guardar_lote(cx: Contexto, lote: KnowledgeBatch, chunks: dict[str, SourceChunk]) -> None:
     """El lote tal como llegó, sin el texto de los fragmentos (las citas ya van en sus evidencias)."""
     sin_texto = [c.model_copy(update={
-        "text": "·" * len(c.text), "visual_regions": [r.model_copy(update={"extracted_text": None, "description": None}) for r in c.visual_regions],
+        "text": SIN_TEXTO * len(c.text),
+        "visual_regions": [r.model_copy(update={"extracted_text": None, "description": None}) for r in c.visual_regions],
         "prior_context": c.prior_context.model_copy(update={"text": None}) if c.prior_context else None})
         for _, c in sorted(chunks.items())]
     contenido, fragmentos = volcar(lote), json.dumps([c.model_dump(mode="json") for c in sin_texto], sort_keys=True, ensure_ascii=False)
@@ -144,7 +146,11 @@ def _releer(cx: Contexto, documentos: set[str]) -> None:
 
 
 def _guardado(r: Registro) -> tuple[KnowledgeBatch, list[SourceChunk]]:
-    return KnowledgeBatch.model_validate_json(r["contenido"]), [SourceChunk.model_validate(c) for c in json.loads(r["fragmentos"])]
+    """Se guardó sin textos y el contrato exige que toda región visual tenga uno: se le pone el que dice que no está."""
+    fragmentos = json.loads(r["fragmentos"])
+    for region in (x for c in fragmentos for x in c["visual_regions"]):
+        region["extracted_text"] = region["extracted_text"] or SIN_TEXTO
+    return KnowledgeBatch.model_validate_json(r["contenido"]), [SourceChunk.model_validate(c) for c in fragmentos]
 
 
 def _lotes(cx: Contexto, documento_id: str) -> list[tuple[KnowledgeBatch, list[SourceChunk]]]:
@@ -350,6 +356,7 @@ def _nombrar(cx: Contexto, entidad: str, perdidos: list[Registro], cadena: list[
         niveles = [N(e["nivel"]) for e in suyas]
         cx.crear_elemento(M.NOMBRE, resolucion.id_elemento("nombre", ref, ambito), ref, ambito,
                           combinar_restrictivo(mas_permisivo(niveles), N(n["nivel"])), [*niveles, N(n["nivel"])],
+                          propio=N(n["nivel_propio"]) if n.get("nivel_propio") else None,
                           por_fusion=cx.absorbidas([ref.id]), titular_id=entidad, texto=n["texto"], clase=n["clase"],
                           preferido=not puesto and ref.tipo == TipoElemento.nombre, evidencias=[e["id"] for e in suyas])
         puesto = True
@@ -430,7 +437,8 @@ def _trasladar_fuente(cx: Contexto, d: Registro, destino: AmbitoRef, niveles: di
 
     def nuevo(n: N, *piezas: str) -> dict[str, Any]:
         origen, n = n, combinar_restrictivo(n, *(decididos[i] for i in piezas if i in decididos))
-        return {**comun, "nivel": n.value, "niveles_origen": [origen.value], "nivel_humano": bool(piezas) and piezas[0] in decididos}
+        return {**comun, "nivel": n.value, "niveles_origen": [origen.value], "nivel_humano": bool(piezas) and piezas[0] in decididos,
+                "nivel_propio": decididos[piezas[0]].value if piezas and piezas[0] in decididos else None}
     # Revisión 0: sus lotes vuelven a traer todas las versiones, en su orden.
     cx.b.cambiar(M.DOCUMENTO, d["id"], **nuevo(niveles[primero.chunk_id]), revision=0, source_hash=primero.source_hash,
                  ultima_revision=None, ultimo_hash=None, ultimo_nivel=None, ultima_version=None, en_revision=None)
@@ -573,6 +581,7 @@ class _Decisiones:
         """Sigue siendo una decisión humana en el destino: vuelve a trasladarse si el documento se mueve otra vez."""
         if niveles:
             self.cx.restringir(etiqueta, ident, niveles, aunque_humano=True)
+            self.cx.recordar_propio(etiqueta, ident, combinar_restrictivo(*niveles))
             self.cx.b.cambiar(etiqueta, ident, nivel_humano=True)
 
     def _compartida(self, etiqueta: str, r: Registro, antes: _Humano, citas: list[tuple[str, str]]) -> bool:
