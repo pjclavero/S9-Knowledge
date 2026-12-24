@@ -126,3 +126,12 @@ def identidad_copiada(m, orden: str, datos: dict) -> tuple[str, str]:
     corregir(m, orden, [junta], datos, "no lo son")
     corregir(m, "deshacer", [noa], motivo="ni ellas", undo_of=fusion)
     return next(r["id"] for r in suyas() if r["id"] != junta), gala
+
+
+def confesion(m) -> tuple[str, str, str]:
+    """Un hecho de la partida que solo dice una carta secreta. Da su documento, su cita y él."""
+    l = Lote("confesión", ambito=P1, nivel="secreto", doc="confesión")
+    cita = l.frase("Eva confiesa que apagó el faro")
+    hecho = l.afirma(l.referir(EVA), "apaga", "el faro", cita, clave="faro")
+    m.lote(l)
+    return l.doc, cita, hecho

@@ -311,6 +311,24 @@ class PiezaCerradaView(Modelo):
     nivel_nuevo: NivelVisibilidad
 
 
+class CitaCerradaView(Modelo):
+    """Una cita que habría que abrir también para que se vea lo que se abre. Solo si la ve quien ordena."""
+
+    evidence_id: ObjId
+    document_id: ObjId
+    ambito_id: ObjId
+    texto_es: str
+    decidible: bool = Field(description="Puede cambiar su nivel desde aquí.")
+
+
+class PiezaSinCitaView(Modelo):
+    """Algo que se abre y aun así no se verá: ninguna de sus citas se ve con ese nivel, y sin citas solo se le enseña a quien se le reveló."""
+
+    elemento: ElementoRef
+    texto_es: str
+    citas: list[CitaCerradaView] = Field(description="Vacía: no ve cuáles. No se le dice que las hay.")
+
+
 class AlcanceView(Modelo):
     """Lo que una clasificación cambia además del elemento. Solo lo que ve quien ordena."""
 
@@ -319,6 +337,7 @@ class AlcanceView(Modelo):
     sustituidas: list[ElementoVisible] = Field(default_factory=list, description="Con una decisión anterior de una persona que esta cambia.")
     revelaciones: list[RevelacionView] = Field(default_factory=list, description="Vigentes sobre lo que se cierra: siguen valiendo.")
     siguen: list[ElementoRef] = Field(default_factory=list, description="Al decidir de una vez: lo que hay que abrir uno a uno.")
+    sin_cita: list[PiezaSinCitaView] = Field(default_factory=list, description="Se abre, y no se verá.")
     aviso_es: str | None = None
 
 
@@ -328,6 +347,7 @@ class CierreDescripcionView(Modelo):
     huella: str = Field(description="Se devuelve con la orden: si ya no fuera esa, o no fueran esas, no se hace.")
     texto_es: str
     otras: list[ElementoVisible]
+    sin_cita: list[PiezaSinCitaView] = Field(default_factory=list, description="Como en `AlcanceView`.")
 
 
 class PiezaConNombreView(Modelo):
@@ -347,6 +367,7 @@ class NombreLegibleView(Modelo):
     titulos: list[str] = Field(description="Documentos más abiertos que el nombre cuyo título o ruta lo contiene. Solo es un aviso.")
     aviso_es: str
     sustituidas: list[ElementoVisible] = Field(default_factory=list, description="Como en `AlcanceView`.")
+    sin_cita: list[PiezaSinCitaView] = Field(default_factory=list, description="Como en `AlcanceView`.")
 
 
 class ParadaView(Modelo):
@@ -495,6 +516,7 @@ class DeshacerView(Modelo):
     cambian: list[CambioView] = Field(default_factory=list, description="Con el mismo nivel, otro contenido u otras citas.")
     esperan: list[CambioView] = Field(default_factory=list, description="Quedaría por decidir.")
     sustituidas: list[ElementoVisible] = Field(default_factory=list, description="Lo que alguien había decidido antes y esto cambia.")
+    sin_cita: list[PiezaSinCitaView] = Field(default_factory=list, description="Como en `AlcanceView`.")
     aviso_es: str | None = None
 
 

@@ -20,7 +20,7 @@ import re
 from dataclasses import dataclass, field
 from functools import cached_property
 from types import MappingProxyType, SimpleNamespace
-from typing import Any, Callable, Iterable, Mapping, NamedTuple
+from typing import Any, Callable, Collection, Iterable, Mapping, NamedTuple
 
 from s9k_contrato.comun import (
     AMBITOS_PARTICULARES,
@@ -92,6 +92,7 @@ from . import textos
 from .instantanea import ETIQUETAS, Instantanea, Registro
 from .vistas import (
     CambioView,
+    CitaCerradaView,
     CorreccionView,
     DeshacerView,
     AmbitoView,
@@ -108,6 +109,7 @@ from .vistas import (
     MiembroView,
     ParejaView,
     ParticipanteView,
+    PiezaSinCitaView,
     PiezaView,
     PropuestaRevelacionView,
     RevelacionView,
@@ -1606,13 +1608,29 @@ class Proyeccion:
                 listas[lista].append(CambioView(elemento=ref_de(r), texto_es=self._texto_tocado((x.etiqueta, x.id), r, a.registros),
                                                 ambito_id=r["ambito_id"], nivel_actual=x.nivel_visto_antes,
                                                 nivel_nuevo=x.nivel_visto_despues))
+        sin_cita = self.sin_cita(a.abiertas_sin_cita, {x.id for x in a.elementos})
         for v in listas.values():
             v.sort(key=lambda c: (c.elemento.tipo.value, c.texto_es, c.model_dump_json()))
         avisos = [t for t, hay in ((textos.DESHACE_ABRE, listas["abre"]), (textos.DESHACE_CIERRA, listas["cierra"]),
                                    (textos.DESHACE_ESPERA, listas["esperan"]), (textos.SUSTITUYE_DECISIONES, sustituidas)) if hay]
         return DeshacerView(huella=M.huella("deshacer", *(f"{k}|{c.model_dump_json()}" for k, v in listas.items() for c in v), "sustituidas",
-                                            *(s.model_dump_json() for s in sustituidas)),
-                            sustituidas=sustituidas, aviso_es=" ".join(avisos) or None, **listas)
+                                            *(s.model_dump_json() for s in sustituidas), *(s.model_dump_json() for s in sin_cita)),
+                            sustituidas=sustituidas, sin_cita=sin_cita, aviso_es=" ".join(avisos) or None, **listas)
+
+    def sin_cita(self, abiertas: Mapping[str, Iterable[str]], afectados: Collection[str] = ()) -> list[PiezaSinCitaView]:
+        """Lo que dice el escritor que se abre y no se verá (`Alcance.abiertas_sin_cita`), de lo que ve quien ordena; de sus citas, también solo
+        las que ve. `afectados`: lo que ya ha pasado por `ve_afectados`, esté o no publicado."""
+        res = []
+        for i, citas in abiertas.items():
+            x = next(((e, i) for e in M.CON_APOYOS if self._b.nodo(e, i) is not None), None)
+            if x is None or not (i in afectados or self._ve(*x)):
+                continue
+            r, suyas = self._b.nodo(*x), [self._b.nodo(M.EVIDENCIA, c) for c in citas if self._ve(M.EVIDENCIA, c)]
+            res.append(PiezaSinCitaView(elemento=ref_de(r), texto_es=self._texto_tocado(x, r, {}), citas=[CitaCerradaView(
+                evidence_id=c["id"], document_id=c["document_id"], ambito_id=c["ambito_id"], texto_es=textos.cita(c["cita"]),
+                decidible=self._tiene(Permiso.clasificar, c["ambito_id"]) and any(
+                    y.elemento.id == c["id"] for v in self.fragmentos(c["document_id"], c["ambito_id"]) for y in v.citas)) for c in suyas]))
+        return sorted(res, key=lambda v: (v.elemento.tipo.value, v.texto_es, clave_elemento(v.elemento)))
 
     def quedan_sin_clasificar(self, a: Alcance) -> list[ElementoVisible]:
         """Lo que dejaría de verse hasta que alguien lo clasifique. Solo después de `ve_afectados`."""

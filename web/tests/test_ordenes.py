@@ -13,7 +13,8 @@ from escritor_fabrica import decision, grupo, membresia
 
 from mundo import (ANA, BRUNO, CAMPANA, EVA, OBRA, P1, P1_, P2, P2_, PUERTO, R, SOMBRA, T, TREGUA, V, Destinatario, Lote, Mundo, corregir, derive_id, elemento,
                    revelacion)
-from ocultaciones import BUSCA, CANTA, COMPRA, DAMA, FUE, RETOCADO, SECRETO, abierta_de_una_nota, cuaderno, dama, dos_nombres, identidad_copiada, ocultar_pasaje
+from ocultaciones import BUSCA, CANTA, COMPRA, DAMA, FUE, RETOCADO, SECRETO, abierta_de_una_nota, confesion, cuaderno, dama, dos_nombres
+from ocultaciones import identidad_copiada, ocultar_pasaje
 from puesto import C_, CASI, CLAVE, Puesto
 from s9k_contrato.comun import ElementoRef
 from s9k_contrato.ids import sesion_id
@@ -30,7 +31,7 @@ from s9k_web import AdministracionAccesos, Autenticacion, NoEncontrado, Peticion
 from s9k_web.directorio import usuario_de
 from s9k_web.proyeccion import Proyeccion
 from s9k_web.vista import declaradas, todas_declaradas
-from s9k_web.errores import (AbiertoEnOtroAmbito, AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer,
+from s9k_web.errores import (AbiertasSinCita, AbiertoEnOtroAmbito, AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer,
                              ClasificacionCambiada, DeshacerAntesOtra, DeshacerSinVer, DocumentoMasReservado, ErrorLectura, FaltaDecidir,
                              NoSePuedeCorregir, NoSePuedeDeshacer, SoloLectura,
                              FaltanPiezas, HayMasPorDecidir, NoDisponible, OrdenNoAplicable, OtraParada, RegresoCambiado, SinConfirmar, SinSeleccion,
@@ -451,6 +452,60 @@ def test_un_fragmento_se_decide_con_sus_citas_y_afirmaciones(w):
     assert not rumor() and "robó el grano".encode() not in w.abrir("jugador", ambito_id=P1_).exportar()
     decidir(niveles=todo("partida"))
     assert rumor()
+
+
+def test_antes_de_abrir_algo_se_dice_que_no_se_vera_mientras_su_cita_siga_cerrada(w):
+    """Y qué cita es, si la ve: abierta también, se ve. Al deshacer un cierre que lo devuelve a ese estado, lo mismo."""
+    o, d, (_, cita, hecho) = w.ordenes, w["directora"], confesion(w.mundo)
+    w.lectura.publicado(V)
+    que = lambda e=af("faro"), n="partida": o.que_abre(d, V, P1_, e, n)  # noqa: E731
+    v = que()
+    x, = v.sin_cita
+    assert (x.elemento.id, [(c.evidence_id, c.decidible) for c in x.citas]) == (hecho, [(cita, True)]) and v.huella
+    assert que(n="secreto").sin_cita == que(af("rumor"), "secreto").sin_cita == [] and que(n="secreto").huella is None
+    assert error(que, elemento("entidad", ANA))[0] is PeticionInvalida
+    assert error(o.que_abre, w["jugador"], V, P1_, af("rumor"), "partida")[0] is SinPermiso
+    antes = w.lectura.publicado(V).revision
+    for vista in ("", "otra"):
+        assert error(lambda: o.clasificar(d, V, P1_, af("faro"), "partida", "m", vista=vista))[0] is VistaCambiada
+    assert w.lectura.publicado(V).revision == antes
+    assert o.clasificar(d, V, P1_, af("faro"), "partida", "m", vista=v.huella).sin_cita == v.sin_cita
+    assert not ve(w, "jugador", "faro", ambito_id=P1_) and ve(w, "directora", "faro", ambito_id=P1_)
+    cierre = corregir(w.mundo, "cambiar_visibilidad", [hecho], {"nivel": "secreto"}, "mejor no")
+    w.lectura.publicado(V)
+    assert [y.elemento.id for y in o.que_deshace(d, V, P1_, cierre).sin_cita] == [hecho]
+    pone(w, cita, "partida", "que se sepa")
+    w.lectura.publicado(V)
+    assert que().sin_cita == o.que_deshace(d, V, P1_, cierre).sin_cita == []
+    o.clasificar(d, V, P1_, af("faro"), "partida", "m", vista="")
+    assert ve(w, "jugador", "faro", ambito_id=P1_)
+
+
+def test_al_decidir_un_fragmento_cuenta_lo_que_se_elige_para_sus_citas(w):
+    """Cada nivel es una orden aparte: lo que no se verá sale de todas juntas, no de cada una por su lado."""
+    o, d, (_, cita, hecho) = w.ordenes, w["directora"], confesion(w.mundo)
+    w.lectura.publicado(V)
+    trozo = trozo_de(w, "directora", "confesión", "apagó el faro").fragmento.elemento.id
+    decide = lambda de_la_cita, vista="": o.decidir_fragmento(  # noqa: E731
+        d, V, P1_, trozo, {trozo: "secreto", cita: de_la_cita, hecho: "partida"}, "m", vista=vista)
+    antes = w.lectura.publicado(V).revision
+    with pytest.raises(AbiertasSinCita) as x:
+        decide("secreto")
+    assert [(y.elemento.id, [c.evidence_id for c in y.citas]) for y in x.value.sin_cita] == [(hecho, [cita])]
+    assert w.lectura.publicado(V).revision == antes
+    assert decide("secreto", x.value.huella).sin_cita == x.value.sin_cita and not ve(w, "jugador", "faro", ambito_id=P1_)
+    pone(w, hecho, "secreto", "otra vez")
+    w.lectura.publicado(V)
+    assert decide("general").sin_cita == [] and ve(w, "jugador", "faro", ambito_id=P1_)
+
+
+def test_de_lo_que_no_se_vera_no_se_nombra_ninguna_cita_que_no_vea_quien_ordena(w):
+    _, cita, hecho = confesion(w.mundo)
+    w.lectura.publicado(V)
+    dice = lambda quien, i: w.abrir(quien, ambito_id=P1_)._p.sin_cita({i: [cita]})  # noqa: E731
+    x, = dice("jugador", clm("rumor"))
+    assert x.elemento.id == clm("rumor") and x.citas == [] and "faro" not in x.model_dump_json()
+    assert dice("jugador", hecho) == [] and [c.evidence_id for c in dice("directora", hecho)[0].citas] == [cita]
 
 
 def test_un_pasaje_ocultado_que_se_edita_espera_a_que_alguien_lo_decida(w):
@@ -1520,6 +1575,20 @@ def test_confirmar_el_nivel_de_un_nombre_que_no_ve_no_sale_en_su_ficha(w):
         cambios = json.loads(w.mundo.almacen.nodos[(M.CORRECCION, V, cor)]["cambios"])["cambios"]
         assert len(cambios) == cambian and all(set(props) <= DE_CONTROL for *_, props in cambios)      # si no, no se prueba nada
         assert que("directora") == antes and cor in [x.correction_id for x in que("general")]
+
+
+def test_confirmar_el_nivel_de_un_nombre_deja_de_constar_al_cerrarlo_despues(w):
+    """La segunda vez no cambia nada, y su objetivo es la entidad, que se sigue viendo: que hablaba del alias solo lo dice la propia orden."""
+    pide = lambda nivel, motivo: corregir(w.mundo, "cambiar_visibilidad", [ANA], {"nivel": nivel, "ambito_id": R, "elementos": [  # noqa: E731
+        elemento("alias", ANA, "la Heredera").model_dump(mode="json")]}, motivo)
+    primera, segunda = (pide("secreto", f"la Heredera, {n}") for n in ("una vez", "otra vez"))
+    assert not json.loads(w.mundo.almacen.nodos[(M.CORRECCION, V, segunda)]["cambios"])["cambios"]              # si no, no se prueba nada
+    w.lectura.publicado(V)
+    ids = lambda: {x.correction_id for x in w.abrir("general").auditoria()}  # noqa: E731
+    assert {primera, segunda} <= ids()
+    pide("denegado", "que no lo lea nadie")
+    w.lectura.publicado(V)
+    assert not {primera, segunda} & ids()
 
 
 def test_una_orden_guardada_sin_decir_de_que_hablaba_no_sale(w):

@@ -10,7 +10,7 @@ import pytest
 
 from http_cliente import a_la_vista, campos, montar
 from mundo import ANA, EVA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
-from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, cuaderno, dama, identidad_copiada, ocultar_pasaje
+from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, confesion, cuaderno, dama, identidad_copiada, ocultar_pasaje
 from puesto import Puesto
 from s9k_contrato.comun import subclave_texto
 from s9k_integracion.escritor import modelo as M
@@ -111,6 +111,30 @@ def test_lo_que_espera_se_decide_por_documento_o_por_fragmento(w):
     assert d.enviar(f"{B}{uno}{DE_P1}", {**datos, "pieza-0": "pendiente_clasificacion"}).estado == 400 and RETOCADO not in visto()
     assert d.enviar(f"{B}{uno}{DE_P1}", datos).estado == 200 and RETOCADO in visto() and SECRETO not in visto()
     assert "No hay nada que decidir" in d.ver(f"{B}/avisos{DE_P1}").texto
+
+
+def test_lo_que_se_abre_y_no_se_vera_se_ensena_antes_de_confirmar(w):
+    doc, cita, hecho = confesion(w.mundo)
+    w.lectura.publicado(V)
+    d, ruta, suya = dentro(montar(w), "directora"), f"/clasificar/afirmacion/{hecho}", f"/clasificar/evidencia/{cita}"
+    antes, no_se_ve = publicado(w), "Quedaría abierto, pero no se vería"
+    p = d.ver(f"{B}{ruta}{DE_P1}&nivel=partida").texto
+    enlace = html.unescape(re.search(rf'href="([^"]*{suya}[^"]*)"', p)[1])
+    assert no_se_ve in p and "Eva confiesa que apagó el faro" in d.ver(enlace).texto
+    assert no_se_ve not in d.ver(f"{B}{ruta}{DE_P1}&nivel=secreto").texto
+    datos = {**campos(p, ruta), "motivo": "m"}
+    assert d.enviar(f"{B}{ruta}{DE_P1}", {**datos, "vista": ""}).estado == 409 and publicado(w) == antes
+    assert "Queda abierto, pero no se ve" in d.enviar(f"{B}{ruta}{DE_P1}", datos).texto and publicado(w) > antes
+    corregir(w.mundo, "cambiar_visibilidad", [hecho], {"nivel": "secreto"}, "otra vez")
+    w.lectura.publicado(V)
+    trozo = next(v for v in w.ordenes.fragmentos(w["directora"], V, P1_, doc)).fragmento.elemento.id
+    uno, antes = f"/documentos/{doc}/fragmentos/{trozo}", publicado(w)
+    datos = campos(d.ver(f"{B}{uno}{DE_P1}").texto, uno) | {"pieza-2": "partida", "motivo": "m"}       # el hecho sí; su cita, no
+    r = d.enviar(f"{B}{uno}{DE_P1}", datos)
+    assert r.estado == 409 and no_se_ve in r.texto and publicado(w) == antes
+    otra = campos(r.texto, uno)
+    assert otra["pieza-2"] == "partida" and otra["sin_cita"]
+    assert d.enviar(f"{B}{uno}{DE_P1}", otra).estado == 200 and publicado(w) > antes
 
 
 def test_un_aviso_de_nivel_se_resuelve_en_su_ambito(w):
