@@ -793,6 +793,14 @@ def tira_de_recuadros(img, fila: Sequence[CasillaDibujada]):
 
 def _lectura_de_tira(tsv: str | None) -> tuple[str | None, float]:
     """Lo leído en una tira, sin espacios, y la confianza mínima de sus palabras; `(None, 0.0)` si nada."""
+    palabras = _palabras_de_tira(tsv)
+    if not palabras:
+        return None, 0.0
+    return "".join(t for t, _ in palabras), round(min(c for _, c in palabras), 4)
+
+
+def _palabras_de_tira(tsv: str | None) -> list[tuple[str, float]]:
+    """Las palabras no vacías leídas en una tira, con su confianza (0–1), en orden."""
     palabras: list[tuple[str, float]] = []
     for f in csv.DictReader(io.StringIO(tsv or ""), delimiter="\t", quoting=csv.QUOTE_NONE):
         if f.get("level") != "5":
@@ -804,9 +812,7 @@ def _lectura_de_tira(tsv: str | None) -> tuple[str | None, float]:
             continue
         if texto and conf >= 0:
             palabras.append((texto, conf / 100.0))
-    if not palabras:
-        return None, 0.0
-    return "".join(t for t, _ in palabras), round(min(c for _, c in palabras), 4)
+    return palabras
 
 
 def aceptar_lectura_recuadros(libre: str, cifras: str | None, n: int) -> tuple[str | None, float, str | None]:
@@ -1728,7 +1734,10 @@ class MotorOcr:
                     continue
                 texto, conf, motivo = aceptar_lectura_recuadros(libre, cifras, n)
                 diag.update(libre=_lectura_de_tira(libre)[0], cifras=_lectura_de_tira(cifras)[0], confianza=conf,
-                            entra=texto, motivo=motivo)
+                            entra=texto, motivo=motivo,
+                            # Cada trozo con su confianza: si la mínima viene de un trozo suelto o de toda la tira.
+                            palabras={k: [[t, round(c, 4)] for t, c in _palabras_de_tira(v)]
+                                      for k, v in (("libre", libre), ("cifras", cifras))})
                 if texto is not None:
                     lecturas.append((caja, texto, conf))
                     leidos += n

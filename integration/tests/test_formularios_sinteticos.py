@@ -352,6 +352,17 @@ def test_sin_forma_de_marca_no_hay_x_y_un_marco_con_casillas_dentro_no_es_una_ca
             t = ((yy2 - y0) * (y1 - y0) + (xx2 - x0) * (x1 - x0)) / ((y1 - y0) ** 2 + (x1 - x0) ** 2)
             img[60:60 + lado, 100:100 + lado][(d <= trazo / 2) & (t >= 0) & (t <= 1)] = 0
         assert [c.marcada for c in casillas_dibujadas(img, dpi)] == [True], (dpi, trazo)
+    # La regresión de ocr11: el recuadro detectado más ancho que alto (46×42 con borde de 4: interior 34×38) y el
+    # aspa del generador (trazo de 6 px) pegada a un lado. Medidos sobre el interior (a 0,35 de su alto y su ancho
+    # desde su centro, la regla de 5237baa1), el eje de arriba y el de abajo caen en sus brazos; sobre la caja de su
+    # tinta, ninguno: es un aspa.
+    descentrada = np.zeros((34, 38), bool)
+    yy3, xx3 = np.mgrid[0:34, 0:38]
+    for (y0, x0, y1, x1) in ((3, 8, 30, 35), (30, 8, 3, 35)):
+        d = np.abs((y1 - y0) * (xx3 - x0) - (x1 - x0) * (yy3 - y0)) / np.hypot(y1 - y0, x1 - x0)
+        t = ((yy3 - y0) * (y1 - y0) + (xx3 - x0) * (x1 - x0)) / ((y1 - y0) ** 2 + (x1 - x0) ** 2)
+        descentrada |= (d <= 3) & (t >= 0) & (t <= 1)
+    assert _forma_de_marca(descentrada) == "aspa"
     # En la imagen: un «1» con tinta de sobra queda dudoso; con una X leída dentro, marcado por lo leído.
     img = np.full((400, 600), 255, np.uint8)
     _recuadro(img, 100, 100)
@@ -491,6 +502,7 @@ def test_recuadros_con_contenido_se_leen_aparte_y_solo_entra_lo_seguro(tmp_path,
         assert [x.texto for x in r.lineas] == ["Código postal", "Firma"], formularios
         assert (r.recuadros_sin_leer, r.recuadros_leidos) == (3, 0), formularios
         assert [(t["libre"], t["motivo"]) for t in r.recuadros_tiras] == [("280", "confianza")], formularios
+        assert r.recuadros_tiras[0]["palabras"] == {"libre": [["280", 0.6]], "cifras": [["280", 0.6]]}
     # Lo que Tesseract leyó mal encima de los recuadros («|2|8|») se sustituye por lo leído aparte.
     leido.update(pagina=_tsv([*etiqueta, (1, 104, 66, 180, 30, 60, "|2|8|")], ancho=600, alto=200),
                  libre=tsv_tira(("280", 95)), cifras=tsv_tira(("280", 95)))
@@ -642,7 +654,28 @@ def test_generador_verdad_y_puntuacion():
             "ganancia_relectura": fs.ganancia(p, p)}
     assert fs.resumen([fila, fila])["conjunto:comprobacion"]["rejillas"] == {"tablas": 6, "por_celdas": 4,
                                                                             "dudosas": 2}
-    Leido.informe_paginas = {}
+    # Lo leído aparte en los recuadros contra lo escrito en ellos: cada tira que entra es correcta (un tramo, o varios
+    # seguidos del mismo renglón, una vez), parcial (un trozo de un tramo) o falsa; y una correcta puede no llegar al
+    # texto de la página.
+    digitos = next(c for c in vistos if c.nombre == "neg_digitos-combinada")
+    a, b, c3 = digitos.verdad["obligatorios"]
+    assert digitos.verdad["recuadros"] == [[a], [b], [c3]]
+    otra = next(f"{k:05d}" for k in range(10 ** 5) if all(f"{k:05d}" not in x for x in (a, b, c3)))
+    tiras = [{"entra": a}, {"entra": None, "motivo": "confianza"}, {"entra": c3[:2]}, {"entra": otra},
+             {"entra": a}, {"entra": a + b}]
+    Leido.texto, Leido.informe_paginas = f"Código postal {a}", {1: {"recuadros_tiras": tiras}}
+    assert fs.puntuar_documento(digitos, Leido())["recuadros"] == {
+        "tramos": 3, "tiras": 5, "correctas": 1, "parciales": 1, "falsas": 3, "sin_tira": 2, "fuera_del_texto": 0}
+    Leido.texto = "Código postal"
+    q = fs.puntuar_documento(digitos, Leido())
+    assert q["recuadros"]["fuera_del_texto"] == 1
+    fila_q = {"degradacion": "limpio", "conjunto": "ajuste", "con_relectura": q, "ganancia_relectura": {}}
+    assert fs.resumen([fila_q, fila_q])["conjunto:ajuste"]["recuadros"]["falsas"] == 6
+    fecha_v = next(c for c in vistos if c.nombre == "neg_fecha-limpio").verdad["recuadros"]
+    assert [len(r) for r in fecha_v] == [3, 3]
+    assert fs.puntuar_recuadros(fecha_v, [{"entra": fecha_v[0][0] + fecha_v[0][1]}], "")["correctas"] == 1
+    assert fs.puntuar_recuadros([], [{"entra": "1"}], "1")["falsas"] == 1          # sin nada escrito: falsa
+    Leido.texto, Leido.informe_paginas = izq, {}
     dudosa = next(c for c in todos if c.nombre.startswith("tabla_dudosa"))
     assert dudosa.verdad["tabla_por_celdas"] is False and todos[0].verdad["tabla_por_celdas"] is True
     assert [c.nombre for c in todos] == [c.nombre for c in fs.casos(7)]              # determinista
