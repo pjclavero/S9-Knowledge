@@ -281,13 +281,13 @@
  ],
  "AUD3_pregunta_con_grupos_de_otra_audiencia": [
   "engine/s9k_engine/engine.py",
-  "                sub = sorted((g for g in gs if visible(V, g.clave)), key=lambda g: (g.ancla.chunk_id, g.ancla.inicio))",
-  "                sub = sorted(gs, key=lambda g: (g.ancla.chunk_id, g.ancla.inicio))"
+  "                    vis = sorted((g.clave for g in gs if g.clave in V), key=orden_anc.__getitem__)",
+  "                    vis = sorted((g.clave for g in gs), key=orden_anc.__getitem__)"
  ],
  "AUD4_sin_audiencia_comun": [
   "engine/s9k_engine/identity.py",
-  "        if minima(aud[x] for x in M) is None:\n            return False\n",
-  "        pass\n"
+  "        if not com:\n            return False",
+  "        if False:\n            return False"
  ],
  "AUD5_misma_conjunta_solo_con_sus_dos_citas": [
   "engine/s9k_engine/engine.py",
@@ -296,12 +296,12 @@
  ],
  "AUD6_pendiente_de_la_vista_mayor": [
   "engine/s9k_engine/identity.py",
-  "        return decisiones[propia[aud[x]]][x]",
-  "        return decisiones[orden[-1]][x]"
+  "        return decisiones[propia[x]][x]\n\n    def estado(x)",
+  "        return decisiones[orden[-1]].get(x, decisiones[propia[x]][x])\n\n    def estado(x)"
  ],
  "AUD7_ancla_de_cualquier_audiencia": [
   "engine/s9k_engine/engine.py",
-  "            de_todos = [x for x in miembros if self.aud_pieza[x.clave] == amin] or miembros",
+  "            de_todos = [x for x in miembros if comunes is None or x.clave in comunes] or miembros",
   "            de_todos = miembros"
  ],
  "AUD8_grupo_sin_partir": [
@@ -318,5 +318,15 @@
   "engine/s9k_engine/identity.py",
   "aceptada=publicable(V, e.a) and publicable(V, e.b))",
   "aceptada=True)"
+ ],
+ "AUDC_pregunta_tambien_lo_heredado": [
+  "engine/s9k_engine/engine.py",
+  "                        if not nuevos:\n                            continue                               # todo heredado\n",
+  ""
+ ],
+ "RND_pares_de_grupos_todos_contra_todos": [
+  "engine/s9k_engine/engine.py",
+  "        return [(i, j) for i, j in sorted(pares) if any(vg[(x, y)] for x in nombres[i] for y in nombres[j])]",
+  "        return [(i, j) for i in range(len(nombres)) for j in range(i + 1, len(nombres))\n                if any(variante_grafica(x, y) for x in nombres[i] for y in nombres[j])]"
  ]
 }

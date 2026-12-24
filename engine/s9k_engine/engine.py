@@ -42,9 +42,10 @@ from . import analisis as an_mod
 from . import claims as cl
 from .anchoring import AsignadorApariciones, EstadoAnclaje, a_documento, apariciones, cita_verificada, pagina_de, ubicacion_visual
 from .identity import (PUB, _Union, Arista, Audiencia, EnlaceAlias, Grupo, Veredicto, audiencia, combinar_vistas,
-                       construir_grupos, decidir, es_nominal, minima, nombres_compatibles, normalizar,
+                       comunes_de, construir_grupos, decidir, es_nominal, nombres_compatibles, normalizar,
                        partir_por_audiencia, ve_vista,
                        tipos_compatibles, variante_grafica)
+from .lectores import madres, nivel_de, vistas_de_lectores
 from .langextract_adapter import (VERSION_INSTRUCCIONES, VERSIONES_INSTRUCCIONES, CacheRespuestas, MotivoFallo, PuenteProveedor,
                                   RegistroLlamadas, ResultadoPasada, atributo, atributo_lista, ejecutar_pasada)
 from . import factualidad_sintactica as fs
@@ -1579,9 +1580,11 @@ class _Ejecucion:
         self.aud_pieza = {g.clave: aud_m[g.ancla.clave] for g in nominales}
         self.equivalencias = []
         self.multi_audiencia = False
+        self.vistas_lectores: list[frozenset] = []
         tipos = {g.clave: self.tipo_grupo(g) for g in nominales}
         candidatos: dict[str, list[EntityCandidate]] = {}
         aud_pub: dict[str, Audiencia] = {}
+        amb_pub: dict[str, str | None] = {}
         busqueda_ok = True
         lk = self.ctx.lookup
         for g in nominales:
@@ -1618,6 +1621,7 @@ class _Ejecucion:
                 c = c.model_copy(update={"evidences": [e for e in c.evidences if vault_de(e.evidence_id) == self.vault]})
                 propios.append(c)
                 aud_pub[c.entity_id] = audiencia(c.nivel_visibilidad, "")
+                amb_pub[c.entity_id] = c.ambito_id
             candidatos[g.clave] = propios
 
         # Pares a verificar: publicados con evidencia, y del lote con nombre o alias común.
@@ -1639,25 +1643,29 @@ class _Ejecucion:
         internos = {frozenset((e.a, e.b)) for e in internas}
         pares_lote, pendientes_par, grupos_nombre = [], [], {}
         homonimos: dict[tuple, tuple] = {}
-        for i, a in enumerate(nominales):
-            for b in nominales[i + 1:]:
-                if frozenset((a.clave, b.clave)) in internos:
-                    continue          # dos piezas del mismo grupo: las une su propio enlace, con sus audiencias
-                if any(variante_grafica(x, y) for x in a.nombres() for y in b.nombres()):
-                    pares_lote.append((a.clave, b.clave))
-                    comun = sorted(a.nombres() & b.nombres())
-                    en_frase = self.homonimos_en_frase(a, b) if comun else None
-                    if en_frase:
-                        # M3 (revisión independiente): el mismo nombre dos veces en una frase, sin cadena de Stanza
-                        # que las una («Aldo Ferro, hijo de Aldo Ferro…»): no entran en la pregunta conjunta del
-                        # nombre; se preguntan como par y la petición dice cuál de las dos apariciones es cada una.
-                        homonimos[(a.clave, b.clave)] = en_frase
-                        pendientes_par.append((a, b))
-                    elif comun:
-                        grupos_nombre.setdefault(comun[0], []).extend(x for x in (a, b)
-                                                                       if x not in grupos_nombre.get(comun[0], []))
-                    else:
-                        pendientes_par.append((a, b))
+        nombres_g = [g.nombres() for g in nominales]
+        en_nombre: dict[str, set[str]] = {}            # claves ya puestas en cada `grupos_nombre` (sin recorrer la lista)
+        for i, j in self.pares_por_nombre(nominales):   # ya con un nombre en común o variante gráfica
+            a, b = nominales[i], nominales[j]
+            if frozenset((a.clave, b.clave)) in internos:
+                continue          # dos piezas del mismo grupo: las une su propio enlace, con sus audiencias
+            pares_lote.append((a.clave, b.clave))
+            comun = sorted(nombres_g[i] & nombres_g[j])
+            en_frase = self.homonimos_en_frase(a, b) if comun else None
+            if en_frase:
+                # M3 (revisión independiente): el mismo nombre dos veces en una frase, sin cadena de Stanza
+                # que las una («Aldo Ferro, hijo de Aldo Ferro…»): no entran en la pregunta conjunta del
+                # nombre; se preguntan como par y la petición dice cuál de las dos apariciones es cada una.
+                homonimos[(a.clave, b.clave)] = en_frase
+                pendientes_par.append((a, b))
+            elif comun:
+                ya = en_nombre.setdefault(comun[0], set())
+                for x in (a, b):
+                    if x.clave not in ya:
+                        ya.add(x.clave)
+                        grupos_nombre.setdefault(comun[0], []).append(x)
+            else:
+                pendientes_par.append((a, b))
         por_clave = {g.clave: g for g in nominales}
         # M4: la privacidad de la petición es la más restrictiva entre los fragmentos y las candidatas citadas.
         priv_id = max([self.privacidad(self.procesados)] + [c.privacy for g in nominales for c in candidatos[g.clave]
@@ -1667,7 +1675,7 @@ class _Ejecucion:
             self.multi_audiencia = True
             res = self.identidad_por_audiencias(nominales, tipos, candidatos, elementos, mapa_pub, mapa_lote,
                                                 pares_lote, pendientes_par, grupos_nombre, homonimos, internas,
-                                                aud_atomos, priv_id)
+                                                aud_atomos, priv_id, amb_pub)
             return grupos, tipos, res, busqueda_ok
         unica = frozenset(aud_atomos.values())
         mapa_conj: dict[str, list[str]] = {}
@@ -1746,6 +1754,31 @@ class _Ejecucion:
         return grupos, tipos, res, busqueda_ok
 
     # ------------------------------------------------------------ audiencias (24-12-2026)
+    @staticmethod
+    def pares_por_nombre(nominales) -> list[tuple[int, int]]:
+        """Pares (i, j), i < j, de grupos con algún nombre en común o variante gráfica, en el orden del recorrido
+        de siempre (todos los pares). Medida de 500 fragmentos (organizador): el recorrido de todos los pares de
+        grupos con `variante_grafica` era cuadrático. Ahora se compara cada par de nombres distintos una vez y solo
+        se recorren los pares de grupos que comparten un nombre o una variante: el mismo resultado y el mismo orden."""
+        nombres = [g.nombres() for g in nominales]
+        por_nombre: dict[str, list[int]] = {}
+        for i, ns in enumerate(nombres):
+            for n in ns:
+                por_nombre.setdefault(n, []).append(i)
+        unicos = sorted(por_nombre)
+        vg: dict[tuple, bool] = {}
+        pares: set[tuple[int, int]] = set()
+        for p, x in enumerate(unicos):
+            for y in unicos[p:]:
+                vg[(x, y)], vg[(y, x)] = variante_grafica(x, y), variante_grafica(y, x)
+                if vg[(x, y)] or vg[(y, x)]:
+                    for i in por_nombre[x]:
+                        for j in por_nombre[y]:
+                            if i != j:
+                                pares.add((min(i, j), max(i, j)))
+        # La condición exacta de siempre (nombre de a, nombre de b, en ese orden), con lo ya calculado.
+        return [(i, j) for i, j in sorted(pares) if any(vg[(x, y)] for x in nombres[i] for y in nombres[j])]
+
     def audiencia_tramo(self, t) -> Audiencia:
         """Audiencia de lo citado en (fragmento, inicio, fin): el nivel de su región (§5.2) y, en personaje, grupo
         o usuario, el documento (E1: cada documento de esos niveles es su propia audiencia)."""
@@ -1813,112 +1846,59 @@ class _Ejecucion:
         return tuple((m.chunk_id, *self.frase_de(m)) for m in g.nominales[:n])
 
     def identidad_por_audiencias(self, nominales, tipos, candidatos, elementos, mapa_pub, mapa_lote, pares_lote,
-                                 pendientes_par, grupos_nombre, homonimos, internas, aud, priv_id):
-        """Lote con varias audiencias (piezas o candidatas de niveles distintos). Cada vista (cada audiencia presente
-        y la que las ve todas) decide con SU evidencia, como si el lote fuera solo suyo:
+                                 pendientes_par, grupos_nombre, homonimos, internas, aud, priv_id, amb_pub):
+        """Lote con varias audiencias. Las vistas son los lectores reales (`lectores.vistas_de_lectores`, con la
+        decisión de visibilidad del contrato): cada una decide con SU evidencia, como si el lote fuera solo suyo.
 
-        - la vista que lo ve todo (`principal`) pregunta y decide exactamente como siempre (las mismas peticiones, la
-          misma memoria por par y la misma deducción por transitividad);
-        - E4: las demás preguntan, por nombre, con los grupos que ven (su anclaje y sus tandas); son las preguntas por
-          audiencia, contadas aparte (`identidad_por_audiencia`), sin memoria por par (la de contenido evita repetir
-          llamadas). Sin presupuesto, sin veredicto: pendiente;
-        - cada veredicto vale para quien ve todas sus citas; `identity.combinar_vistas` une por capas y deja como
-          equivalencia lo que no puede unir."""
+        - Herencia: una vista hereda los veredictos de sus madres (las vistas contenidas en ella) y solo pregunta por
+          lo que toca a una pieza que ninguna madre veía. Si dos madres discrepan en un par, la hija no lo une (queda
+          separado, y la madre que lo unía lo propone como equivalencia).
+        - Preguntas: por nombre, las tandas de siempre sobre lo que la vista ve (ancla y grupos de cinco), con el
+          ancla en lo ya visto; solo se pregunta la tanda con alguna pieza nueva (y, si no es «misma», sus pares con
+          algo nuevo). Cota por vista y nombre: min(nuevas, ⌈visibles/5⌉) conjuntas más esos pares; cada pieza es
+          nueva solo en las vistas mínimas que la contienen (normalmente una), no K·G. E4: lo que preguntan las vistas
+          con madre se cuenta aparte (`identidad_por_audiencia`). Sin presupuesto, sin veredicto: pendiente.
+        - `identity.combinar_vistas` une por capas y deja como equivalencia lo que no puede unir."""
         por_clave = {g.clave: g for g in nominales}
-        todas = frozenset(aud.values())
-        vistas, conjuntos = [], set()
-        for V in sorted([frozenset({a}) for a in todas] + [todas], key=lambda V: (len(V), sorted(V))):
-            vis = frozenset(x for x in aud if ve_vista(V, aud[x]))
-            if vis not in conjuntos:
-                conjuntos.add(vis)
-                vistas.append(V)
-        n_vis = {V: sum(ve_vista(V, a) for a in aud.values()) for V in vistas}
-        principal = max(vistas, key=lambda V: (n_vis[V], -len(V)))
-        otras = [V for V in vistas if V != principal]
+        amb = self.ctx.ambito
+        amb_lote = amb.ambito_id if amb is not None else None
+        atomos = {x: (nivel_de(a.nivel), a.destinatario,
+                      amb_pub.get(x[len(PUB):]) if x.startswith(PUB) else amb_lote) for x, a in aud.items()}
+        vistas = vistas_de_lectores(self.vault, amb, atomos)
+        cubiertos = frozenset().union(*vistas) if vistas else frozenset()
+        # Lo que no ve ningún lector (p. ej. denegado) se decide aparte, solo.
+        vistas = sorted({*vistas, *(frozenset({x}) for x in aud if x not in cubiertos)},
+                        key=lambda V: (len(V), sorted(V)))
+        self.vistas_lectores = vistas
+        mad = madres(vistas)
+        prof: dict = {}
+        for V in vistas:                                   # de menos a más átomos: las madres van antes
+            prof[V] = 1 + max((prof[M] for M in mad[V]), default=-1)
+        vieja = {V: frozenset().union(*mad[V]) if mad[V] else frozenset() for V in vistas}
+        orden_anc = {g.clave: (g.ancla.chunk_id, g.ancla.inicio) for g in nominales}
+        auds_de = {V: {aud[z] for z in V} for V in vistas}
+        vl: dict = {V: {} for V in vistas}                # veredicto de cada par para cada vista
+        fuente: dict = {V: {} for V in vistas}            # y la arista que lo sostiene (citas y audiencias)
 
-        def visible(V, x) -> bool:
-            return ve_vista(V, aud[x])
+        def poner(V, x, y, v, auds, citas):
+            vl[V][(x, y)] = vl[V][(y, x)] = v
+            fuente[V].setdefault(frozenset((x, y)), Arista(x, y, v, frozenset(auds), tuple(citas)))
 
-        def la_ve(V, auds) -> bool:
-            return all(ve_vista(V, a) for a in auds)
+        def citas_conj(t, x, y) -> tuple:
+            """La «misma» conjunta que une x e y se apoya en TODAS las citas de la pregunta (no solo en las de x e y)
+            y vale para quien las ve todas (hallazgo 5)."""
+            return [self.frases_pieza(por_clave[z], 1)[0] for z in t], {aud[z] for z in t}
 
-        def par(x, y) -> tuple:
-            return tuple(sorted((por_clave[x].ancla.clave, por_clave[y].ancla.clave)))
-        transitiva = self.misma_transitiva(lambda k: self.memo_visible(principal, k))
-
-        def deducido(x, y) -> str | None:
-            k = par(x, y)
-            return (self.memo_par.get(k) if self.memo_visible(principal, k) else None) or transitiva(*k)
-
-        def citas_deducidas(x, y) -> tuple:
-            """Lo que sostiene un veredicto recordado: las citas y las audiencias de las preguntas de las que sale."""
-            k = par(x, y)
-            if k in self.memo_par and self.memo_visible(principal, k):
-                return self.memo_citas.get(k, ()), self.memo_aud.get(k)
-            nodos = transitiva.camino(*k)
-            ks = [tuple(sorted((a, b))) for a, b in zip(nodos, nodos[1:])]
-            return (tuple(dict.fromkeys(c for kk in ks for c in self.memo_citas.get(kk, ()))),
-                    frozenset({aud[x], aud[y]}).union(*(self.memo_aud.get(kk, frozenset()) for kk in ks)))
-        vl_p: dict[tuple, str] = {}                   # la principal: como `vlote` de siempre
-        fuente_p: dict[frozenset, Arista] = {}
-
-        def poner_p(x, y, v, citas, auds=None):
-            vl_p[(x, y)] = vl_p[(y, x)] = v
-            fuente_p[frozenset((x, y))] = Arista(x, y, v, frozenset(auds or {aud[x], aud[y]}), tuple(citas))
+        def citas_par(x, y) -> tuple:
+            return self.frases_pieza(por_clave[x]) + self.frases_pieza(por_clave[y]), {aud[x], aud[y]}
+        por_grupo = {g.clave: {m.chunk_id for m in g.menciones} for g in nominales}
         mapa_conj: dict[str, list[str]] = {}
         conj: dict[tuple, str] = {}
-        propias: dict = {V: [] for V in vistas}
-        extras: list[Elemento] = []
-        for V in [principal, *otras]:
-            for nombre, gs in grupos_nombre.items():
-                sub = sorted((g for g in gs if visible(V, g.clave)), key=lambda g: (g.ancla.chunk_id, g.ancla.inicio))
-                if len(sub) < 2:
-                    continue
-                ancla, resto = sub[0], sub[1:]
-                for k in range(0, len(resto), self.MAX_GRUPO_IDENTIDAD - 1):
-                    miembros = tuple(g.clave for g in [ancla, *resto[k:k + self.MAX_GRUPO_IDENTIDAD - 1]])
-                    propias[V].append(miembros)
-                    if V == principal and all(deducido(x, y) for x in miembros for y in miembros if x != y):
-                        for x in miembros:          # A4/T2: ya decidido, como siempre
-                            for y in miembros:
-                                if x < y:
-                                    poner_p(x, y, deducido(x, y), *citas_deducidas(x, y))
-                        continue
-                    if miembros in conj:
-                        continue
-                    j = f"n{len(elementos) + len(extras)}"
-                    conj[miembros] = j
-                    mapa_conj[j] = list(miembros)
-                    (elementos if V == principal else extras).append(Elemento(
-                        j, f"Las {len(miembros)} citas nombran «{ancla.nombre}»: ¿designan todas a la misma entidad?",
-                        [self.citas_grupo(por_clave[x], 1)[0] for x in miembros]))
-        por_grupo = {g.clave: {m.chunk_id for m in g.menciones} for g in nominales}
         pedidos: dict[frozenset, str] = {}
-        de_la_principal: set[str] = set()
-        mas: list[Elemento] = []
-        mas_extra: list[Elemento] = []
-
-        def anadir_par(a: Grupo, b: Grupo, destino: list, *, de_principal: bool, unico: bool = True) -> None:
-            clave = frozenset((a.clave, b.clave))
-            if de_principal:
-                v = deducido(a.clave, b.clave)
-                if v is not None:
-                    poner_p(a.clave, b.clave, v, *citas_deducidas(a.clave, b.clave))
-                    return
-            if unico and clave in pedidos:
-                if de_principal:
-                    de_la_principal.add(pedidos[clave])
-                return
-            j = f"l{len(elementos) + len(extras) + len(mas) + len(mas_extra)}"
-            if unico:
-                pedidos[clave] = j
-            if de_principal:
-                de_la_principal.add(j)
-            mapa_lote[j] = (a.clave, b.clave)
-            destino.append(self.elemento_par(j, a, b, homonimos))
-
-        for a, b in pendientes_par:
-            anadir_par(a, b, elementos, de_principal=True, unico=False)
+        contador = [len(elementos)]
+        ver: dict = {}
+        uso_extra = {k: 0 for k in ("calls", "prompt_tokens", "completion_tokens")}
+        n_extra = 0
 
         def chunks_de(i):
             if i in mapa_pub:
@@ -1927,108 +1907,138 @@ class _Ejecucion:
                 return set().union(*(por_grupo[g] for g in mapa_conj[i]))
             a, b = mapa_lote[i]
             return por_grupo[a] | por_grupo[b]
-        n_extra = len(extras)
-        ver = self.verificar(elementos, priv_id, identidad=True, chunks_de=chunks_de)
-        uso1 = self.uso_ver.model_copy()
-        ver.update(self.verificar(extras, priv_id, identidad=True, chunks_de=chunks_de))
-        uso_extra = {k: getattr(self.uso_ver, k) - getattr(uso1, k) for k in ("calls", "prompt_tokens",
-                                                                              "completion_tokens")}
 
-        def citas_conj(t, x, y) -> tuple:
-            """La «misma» conjunta que une x e y se apoya en TODAS las citas de la pregunta (no solo en las de x e y)
-            y vale para quien las ve todas (hallazgo 5)."""
-            return [self.frases_pieza(por_clave[z], 1)[0] for z in t], {aud[z] for z in t}
-        for t in propias[principal]:
-            if t in conj and ver.get(conj[t]) == Veredicto.misma:
-                for x in t:
-                    for y in t:
-                        if x < y:
-                            citas, auds = citas_conj(t, x, y)
-                            poner_p(x, y, Veredicto.misma, citas, auds)
-                            self.recordar_par(par(x, y), Veredicto.misma, auds, citas)
-        # Grupos sin «misma» (o sin respuesta válida): sus pares, uno a uno. Los de la principal, como siempre.
-        for t in propias[principal]:
-            if t in conj and conj[t] in ver and ver[conj[t]] != Veredicto.misma:
-                for k, x in enumerate(t):
-                    for y in t[k + 1:]:
-                        if (x, y) not in vl_p:
-                            anadir_par(por_clave[x], por_clave[y], mas, de_principal=True)
-        for V in otras:
-            for t in propias[V]:
-                if t in conj and conj[t] in ver and ver[conj[t]] != Veredicto.misma:
+        def verificar(lista: list, extra: bool) -> None:
+            nonlocal n_extra
+            if not lista:
+                return
+            antes = self.uso_ver.model_copy()
+            ver.update(self.verificar(lista, priv_id, identidad=True, chunks_de=chunks_de))
+            if extra:
+                n_extra += len(lista)
+                for k in uso_extra:
+                    uso_extra[k] += getattr(self.uso_ver, k) - getattr(antes, k)
+
+        def pedir_par(a: str, b: str, destino: list, unico: bool = True) -> None:
+            clave = frozenset((a, b))
+            if unico and clave in pedidos:
+                return
+            j = f"l{contador[0]}"
+            contador[0] += 1
+            if unico:
+                pedidos[clave] = j
+            mapa_lote[j] = (a, b)
+            destino.append(self.elemento_par(j, por_clave[a], por_clave[b], homonimos))
+        vpar: dict[frozenset, str] = {}
+        tandas: dict = {V: [] for V in vistas}
+        primera = True
+        for p in sorted(set(prof.values())):
+            capa = [V for V in vistas if prof[V] == p]
+            conjuntas: list[Elemento] = []
+            # 1) Herencia y tandas de cada vista de esta capa.
+            for V in capa:
+                for M in mad[V]:
+                    for (x, y), v in vl[M].items():
+                        if x in V and y in V and x < y:
+                            otras = {vl[W].get((x, y)) for W in mad[V] if x in W and y in W}
+                            if len(otras) == 1:                    # todas las madres que lo ven, de acuerdo
+                                vl[V][(x, y)] = vl[V][(y, x)] = v
+                                fuente[V].setdefault(frozenset((x, y)), fuente[M][frozenset((x, y))])
+                def par_nuevo(x, y, V=V) -> bool:
+                    """Un par que ninguna madre ve entero (una pieza nueva, o dos que solo V ve juntas)."""
+                    return not any(x in M and y in M for M in mad[V])
+                for nombre, gs in grupos_nombre.items():
+                    vis = sorted((g.clave for g in gs if g.clave in V), key=orden_anc.__getitem__)
+                    if len(vis) < 2:
+                        continue
+                    # Las tandas de siempre sobre lo que V ve (ancla y grupos de cinco), con el ancla en lo ya visto
+                    # si lo hay: solo se pregunta la tanda que tiene algo nuevo; las demás se heredan.
+                    ancla = next((x for x in vis if x in vieja[V]), vis[0])
+                    resto = [x for x in vis if x != ancla]
+                    for i in range(0, len(resto), self.MAX_GRUPO_IDENTIDAD - 1):
+                        t = (ancla, *resto[i:i + self.MAX_GRUPO_IDENTIDAD - 1])
+                        nuevos = frozenset(frozenset((x, y)) for k, x in enumerate(t) for y in t[k + 1:]
+                                           if par_nuevo(x, y))
+                        if not nuevos:
+                            continue                               # todo heredado
+                        tandas[V].append(("conjunta", t, nuevos))
+                        if t not in conj:
+                            j = f"n{contador[0]}"
+                            contador[0] += 1
+                            conj[t] = j
+                            mapa_conj[j] = list(t)
+                            conjuntas.append(Elemento(
+                                j, f"Las {len(t)} citas nombran «{por_clave[t[0]].nombre}»: ¿designan todas a la "
+                                   f"misma entidad?", [self.citas_grupo(por_clave[x], 1)[0] for x in t]))
+            base = [*elementos, *conjuntas] if primera else conjuntas
+            for V in capa:                                         # variantes y homónimos que tocan algo nuevo
+                for a, b in pendientes_par:
+                    if a.clave in V and b.clave in V and not any(a.clave in M and b.clave in M for M in mad[V]):
+                        pedir_par(a.clave, b.clave, base)
+            verificar(base, extra=not primera)
+            primera = False
+            # 2) Pares de las tandas sin «misma» y de las variantes que tocan algo nuevo.
+            pares: list[Elemento] = []
+            for V in capa:
+                for clase, t, nuevos in tandas[V]:
+                    v = ver.get(conj[t])
+                    if v is None or v == Veredicto.misma:
+                        continue
                     for k, x in enumerate(t):
                         for y in t[k + 1:]:
-                            anadir_par(por_clave[x], por_clave[y], mas_extra, de_principal=False)
-            for a, b in pendientes_par:                   # lo que la principal dedujo, las demás lo preguntan
-                if visible(V, a.clave) and visible(V, b.clave) \
-                        and not any(mapa_lote.get(j) in ((a.clave, b.clave), (b.clave, a.clave)) for j in mapa_lote):
-                    anadir_par(a, b, mas_extra, de_principal=False)
-        elementos.extend(mas)
-        extras.extend(mas_extra)
-        ver.update(self.verificar(mas, priv_id, identidad=True, chunks_de=chunks_de))
-        uso2 = self.uso_ver.model_copy()
-        ver.update(self.verificar(mas_extra, priv_id, identidad=True, chunks_de=chunks_de))
-        for k in uso_extra:
-            uso_extra[k] += getattr(self.uso_ver, k) - getattr(uso2, k)
-        n_extra += len(mas_extra)
+                            if frozenset((x, y)) in nuevos:
+                                pedir_par(x, y, pares)
+            verificar(pares, extra=p > 0)
+            for i, v in ver.items():
+                if i in mapa_lote:
+                    vpar[frozenset(mapa_lote[i])] = v
+            # 3) Lo que cada vista de la capa sabe ahora.
+            for V in capa:
+                for clase, t, nuevos in tandas[V]:
+                    v = ver.get(conj[t])
+                    for x in t:
+                        for y in t:
+                            if x >= y:
+                                continue
+                            if frozenset((x, y)) not in nuevos:
+                                # Lo ya visto se hereda; una «misma» conjunta solo completa lo que la madre no
+                                # decidió (con todas las citas de la pregunta: hallazgo 5).
+                                if v == Veredicto.misma and vl[V].get((x, y)) not in (Veredicto.misma,
+                                                                                     Veredicto.distinta):
+                                    vl[V].pop((x, y), None)
+                                    fuente[V].pop(frozenset((x, y)), None)
+                                    poner(V, x, y, v, *citas_conj(t, x, y)[::-1])
+                                continue
+                            if v == Veredicto.misma:
+                                poner(V, x, y, v, *citas_conj(t, x, y)[::-1])
+                            elif (pv := vpar.get(frozenset((x, y)))) is not None:
+                                poner(V, x, y, pv, *citas_par(x, y)[::-1])
+                for a, b in pendientes_par:
+                    if a.clave in V and b.clave in V and (pv := vpar.get(frozenset((a.clave, b.clave)))) is not None:
+                        poner(V, a.clave, b.clave, pv, *citas_par(a.clave, b.clave)[::-1])
         vpub = self.veredictos_publicadas(ver, mapa_pub, candidatos, por_clave)
-        vpar: dict[frozenset, str] = {}
-        for i, v in ver.items():
-            if i in mapa_lote:
-                a, b = mapa_lote[i]
-                vpar[frozenset((a, b))] = v
-                if i in de_la_principal:
-                    poner_p(a, b, v, self.frases_pieza(por_clave[a]) + self.frases_pieza(por_clave[b]))
-                    self.recordar_par(par(a, b), v, {aud[a], aud[b]},
-                                      self.frases_pieza(por_clave[a]) + self.frases_pieza(por_clave[b]))
-
         decisiones, aristas = {}, {}
         for V in vistas:
-            gs_v = [g for g in nominales if visible(V, g.clave)]
+            gs_v = [g for g in nominales if g.clave in V]
             claves_v = {g.clave for g in gs_v}
-            if V == principal:
-                vl, fuente = dict(vl_p), dict(fuente_p)
-            else:
-                vl, fuente = {}, {}
-
-            def poner(x, y, v, auds, citas):
-                vl[(x, y)] = vl[(y, x)] = v
-                fuente.setdefault(frozenset((x, y)), Arista(x, y, v, frozenset(auds), tuple(citas)))
-            if V != principal:
-                for t in propias[V]:
-                    v = ver.get(conj[t]) if t in conj else None
-                    if v == Veredicto.misma:
-                        for x in t:
-                            for y in t:
-                                if x < y:
-                                    poner(x, y, v, *citas_conj(t, x, y)[::-1])
-                    elif v is not None:
-                        for x in t:
-                            for y in t:
-                                if x < y and (pv := vpar.get(frozenset((x, y)))) is not None:
-                                    poner(x, y, pv, {aud[x], aud[y]},
-                                          self.frases_pieza(por_clave[x]) + self.frases_pieza(por_clave[y]))
-                for a, b in pendientes_par:
-                    if a.clave in claves_v and b.clave in claves_v:
-                        pv = vpar.get(frozenset((a.clave, b.clave)))
-                        if pv is not None:
-                            poner(a.clave, b.clave, pv, {aud[a.clave], aud[b.clave]},
-                                  self.frases_pieza(a) + self.frases_pieza(b))
+            vl_v = dict(vl[V])
             pares_v = [(a, b) for a, b in pares_lote if a in claves_v and b in claves_v]
+            ar = dict(fuente[V])
             for e in internas:
-                if e.a in claves_v and e.b in claves_v and la_ve(V, e.auds):
-                    vl[(e.a, e.b)] = vl[(e.b, e.a)] = Veredicto.misma
-                    fuente[frozenset((e.a, e.b))] = e
+                if e.a in claves_v and e.b in claves_v and e.auds <= auds_de[V]:
+                    vl_v[(e.a, e.b)] = vl_v[(e.b, e.a)] = Veredicto.misma
+                    ar[frozenset((e.a, e.b))] = e
                     pares_v.append((e.a, e.b))
-            vpub_v = {k: v for k, v in vpub.items() if k[0] in claves_v}
-            decisiones[V] = decidir(gs_v, tipos, {g: candidatos[g] for g in claves_v}, vpub_v, vl, pares_v)
-            ar = list(fuente.values())
+            cands_v = {g: [c for c in candidatos[g] if PUB + c.entity_id in V] for g in claves_v}
+            vpub_v = {k: v for k, v in vpub.items() if k[0] in claves_v and PUB + k[1] in V}
+            decisiones[V] = decidir(gs_v, tipos, cands_v, vpub_v, vl_v, pares_v)
+            ar = list(ar.values())
             for (gk, eid), v in sorted(vpub_v.items()):
-                if v == Veredicto.misma and visible(V, PUB + eid):
+                if v == Veredicto.misma:
                     ar.append(Arista(gk, PUB + eid, v, frozenset({aud[gk], aud[PUB + eid]}),
                                      self.frases_pieza(por_clave[gk])))
             aristas[V] = ar
-        res, self.equivalencias = combinar_vistas(vistas, aud, decisiones, aristas)
+        res, self.equivalencias = combinar_vistas(vistas, list(aud), decisiones, aristas)
         self.diag["identidad_por_audiencia"] = {
             "vistas": len(vistas), "preguntas": n_extra, **uso_extra,
             "equivalencias": len(self.equivalencias)}
@@ -2049,6 +2059,7 @@ class _Ejecucion:
         conflicto = {u.find(a) for (a, b), v in memo.items()
                      if v == Veredicto.distinta and u.find(a) == u.find(b)}
         registro = self.diag.setdefault("pares_deducidos", [])
+        ya = {tuple(d["par"]) for d in registro}          # sin recorrer el registro en cada par (era cuadrático)
 
         def nombre(k):
             m = self.menciones.get(k)
@@ -2075,7 +2086,8 @@ class _Ejecucion:
             if not (ra == rb and a != b and ra not in conflicto):
                 return None
             clave = [nombre(a), nombre(b)]
-            if not any(d["par"] == clave for d in registro):
+            if tuple(clave) not in ya:
+                ya.add(tuple(clave))
                 n = camino(a, b)
                 registro.append({"par": clave, "desde": [[nombre(x), nombre(y)] for x, y in zip(n, n[1:])]})
             return Veredicto.misma
@@ -2285,7 +2297,8 @@ class _Ejecucion:
                 continue
             if g.clave in vistos:
                 continue
-            miembros = [g, *[x.grupo for k, x in res.items() if k in r.union_con]]
+            union_con = set(r.union_con)
+            miembros = [g, *[x.grupo for k, x in res.items() if k in union_con]]
             vistos.update(x.clave for x in miembros)
             menciones = sorted((m for x in miembros for m in x.menciones), key=lambda m: (m.chunk_id, m.inicio))
             # Revisión de 070490f4 (1): con varias audiencias, cada mención lleva las candidatas de SU pieza (nunca
@@ -2305,8 +2318,8 @@ class _Ejecucion:
             # el mismo documento procesado en lotes distintos da el mismo id.
             # Hallazgo 7 (24-12-2026): el nombre, el id y el tipo salen de las piezas de la audiencia que ven todos
             # los que ven la entidad (la mínima), sin depender del orden. En un lote de un nivel, todas.
-            amin = minima(self.aud_pieza[x.clave] for x in miembros)
-            de_todos = [x for x in miembros if self.aud_pieza[x.clave] == amin] or miembros
+            comunes = comunes_de(self.vistas_lectores, {x.clave for x in miembros}) if self.multi_audiencia else None
+            de_todos = [x for x in miembros if comunes is None or x.clave in comunes] or miembros
             ancla = min((m for x in de_todos for m in x.nominales),
                         key=lambda m: (self.por_id[m.chunk_id].document_id, self.por_id[m.chunk_id].sequence, m.inicio))
             g_ancla = next(x for x in de_todos if any(m is ancla for m in x.menciones)) if len(de_todos) < len(miembros) else g

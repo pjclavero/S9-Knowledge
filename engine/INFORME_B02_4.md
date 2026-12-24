@@ -917,6 +917,38 @@ Revisión de 070490f4 (altas 1 y media 4, corregidas; las demás, pendientes de 
 - Cada pieza conserva su estado, motivo y candidatas. No se unen piezas que sus audiencias deciden distinto (pendiente o ambigua para una, publicable para otra). La mención lleva las candidatas de su pieza. Prueba: `test_r1_…` (dos órdenes). Mutación: `AUDR1_estado_de_otra_audiencia`.
 - La equivalencia se acepta sola (`auto_accepted`) si la vista que la propone habría publicado la unión. Si no, `incierto` con `identidad_pendiente`. Prueba: `test_r1_…` (no aceptada) y `test_h4` (aceptada). Mutación: `AUDR4_equivalencia_siempre_aceptada`.
 
+**Lectores reales y herencia** (decisiones A, C y D del organizador sobre 111db309):
+- *Vistas = lectores reales* (`s9k_engine/lectores.py`). Se llama a `decidir_visibilidad` del contrato (`web.py`) con contextos sintéticos; no hay tabla propia en el motor. Los contextos:
+  - miembro sin pertenencia (sin y con referencia) y bóveda pública;
+  - jugador (sin y con referencia);
+  - personaje activo, uno por documento de personaje o grupo, con una concesión sobre lo de su documento, sin permisos;
+  - usuario: el jugador más su documento;
+  - quien dirige, con las 8 combinaciones de referencia, secreto y futuro y concesiones sobre todo lo de grupo y personaje, nunca usuario;
+  - quien clasifica.
+- Cada átomo es (nivel, documento, ámbito). Las vistas son los conjuntos distintos y no vacíos que resultan. Como mucho hay 14 + P + 2·U lectores (P documentos de personaje o grupo, U de usuario); con pocos niveles quedan dos o tres vistas.
+- *Herencia.* Cada vista hereda los veredictos de sus madres (las vistas contenidas en ella). Si dos madres discrepan, no se hereda: queda separado, y la madre que lo unía lo propone como equivalencia.
+- *Preguntas.* Por nombre se hacen las tandas de siempre sobre lo que ve la vista, con el ancla en lo ya visto, y solo se pregunta la tanda que tiene una pieza nueva.
+- *Cota.* Por vista y nombre se pregunta como mucho min(nuevas, ⌈visibles/5⌉) conjuntas, más los pares de las tandas sin «misma». Cada pieza es nueva solo en las vistas mínimas que la contienen. Lo que preguntan las vistas con madre se cuenta en `identidad_por_audiencia`.
+- *Coste de CPU.* `decidir` se ejecuta una vez por vista: K·G con K vistas. `medir_lote.py --restringidos N` lo mide con muchos documentos de personaje.
+- *Unión y nombre.* Admisible exige un átomo común a todos los lectores que ven alguno: sustituye a «audiencia mínima» y cubre los niveles incomparables y los dos personajes. El nombre y el id salen de esos átomos comunes.
+- *Prueba.* El comparador recorre todos los lectores. Compara el lote filtrado con la ejecución de su evidencia sola por el camino de un nivel (los fragmentos se marcan como `general`). Antes la referencia también iba por el camino de varias audiencias y separaba igual, por eso no aparecían «más separado» ni «pendiente». En lo igual compara nombre, tipo, alias y motivo, y ninguna mención puede llevar una candidata que el lector no ve. Diferencias admitidas, contadas aparte:
+  - más separado con equivalencia aceptada y visible;
+  - fragmentos pendientes por presupuesto;
+  - lo que publica un lector que ve menos y lo ve entero;
+  - separado entre lotes (límite de E2).
+- El primer lote de las semillas impares mezcla niveles. La búsqueda simulada filtra citas y alias por nivel, como B.
+- Seis escenarios dirigidos, con su resultado y lo que ve cada lector escritos a mano.
+- Defecto conocido (decisión B): `test_diario_de_personaje_un_fragmento_por_lote_encuentra_lo_suyo`, marcado como xfail estricto.
+- Mutación `AUDC_pregunta_tambien_lo_heredado`.
+
+**Rendimiento (medida del organizador: 500 fragmentos, exponente ≈1,9).** El recorrido de todos los pares de grupos con `variante_grafica` (SequenceMatcher) era cuadrático. Ya estaba antes de las audiencias. Además, `grupos_nombre` comprobaba si un grupo ya estaba con `in` sobre una lista de dataclases, y el registro de pares deducidos se recorría entero en cada par. Ahora:
+- se compara cada par de nombres distintos una vez (`pares_por_nombre`, mismo resultado y orden);
+- se usan conjuntos de claves en `grupos_nombre` y en el registro.
+
+Prueba: `test_identidad_compara_cada_par_de_nombres_una_vez` (cuenta llamadas, no segundos). Mutación: `RND_pares_de_grupos_todos_contra_todos`. Los pares del mismo nombre siguen siendo O(pares) porque `decidir` los necesita.
+
+**Huella.** `huella_lote.py` da una huella por campo de primer nivel del lote. Con `--contra ÁRBOL`, cada árbol corre en su propio proceso y se listan las rutas distintas.
+
 Límites:
 - Entre lotes, una entidad publicada más restringida no se ofrece a la pieza menos restringida (E2). La unión que solo vería la audiencia restringida espera a un lote con evidencia suya o a una persona.
 - Las vistas de varias audiencias que no son ni una sola ni todas no tienen pregunta propia. La propiedad se comprueba en ellas con un verificador coherente.

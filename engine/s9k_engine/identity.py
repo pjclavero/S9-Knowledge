@@ -423,29 +423,30 @@ def partir_por_audiencia(grupos: list[Grupo], aud_mencion: dict, aud_tramo, aris
     return piezas, internas
 
 
-def combinar_vistas(vistas: list[frozenset], aud: dict[str, Audiencia], decisiones: dict, aristas: dict
+def combinar_vistas(vistas: list[frozenset], atomos: list[str], decisiones: dict, aristas: dict
                     ) -> tuple[dict[str, Resolucion], list[Arista]]:
-    """Une por capas lo que cada audiencia decide con su propia evidencia.
+    """Une por capas lo que cada lector real decide con su propia evidencia.
 
-    - `vistas`: conjuntos de audiencias (cada audiencia presente y la que las ve todas);
-    - `aud[x]`: audiencia de cada átomo (pieza, o `PUB + entity_id` con el nivel de la candidata);
+    - `vistas`: los conjuntos de átomos que ve algún lector (`lectores.vistas_de_lectores`), de menos a más;
+    - `atomos`: piezas y `PUB + entity_id` (entidades publicadas);
     - `decisiones[V]`: `decidir` sobre las piezas, candidatas y veredictos que V ve (lo que saldría con su evidencia);
     - `aristas[V]`: las aristas que V ve, con sus citas.
 
-    Se recorre de la vista más amplia (menos átomos) a la más restringida. Una clase de V se une entera si ninguna
-    vista ve separado algo de lo unido y la unión tiene una audiencia mínima (el nombre sale de lo que todos ven).
-    Si no, lo nuevo para V (piezas que ninguna vista anterior ve) se une a sus vecinos solo si no puentea bloques
-    que alguna audiencia ve separados; si no, queda aparte. Toda arista de V que acaba entre bloques distintos es
-    una equivalencia (V la ve, con las citas que la sostienen). Con una sola vista, la decisión es la de siempre.
-    Devuelve las resoluciones de las piezas y las equivalencias."""
+    Se recorre de la vista con menos átomos a la que más. Una clase de V se une entera si es admisible: ninguna vista
+    ve separado algo de lo unido; algún átomo lo ven todos los lectores que ven alguno (de ahí salen el nombre y el
+    id: lo común); una publicada solo recibe lo que ve todo quien la ve a ella; y la propia vista de cada pieza
+    decide lo mismo de todas (pendiente o ambigua, o publicable). Si no, lo nuevo para V se une a sus vecinos solo si
+    no puentea bloques que otra vista ve separados; si no, queda aparte. Toda arista de V que acaba entre bloques
+    distintos es una equivalencia (V la ve, con las citas que la sostienen). Con una sola vista, la decisión es la de
+    siempre. Devuelve las resoluciones de las piezas y las equivalencias."""
     if len(vistas) == 1:
         return decisiones[vistas[0]], []
-    atomos = sorted(aud)
-
-    def visible(V, x):
-        return ve_vista(V, aud[x])
+    atomos = sorted(atomos)
+    orden = sorted(vistas, key=lambda V: (len(V), sorted(V)))
+    #: Vista propia de cada átomo: la del lector con menos evidencia que lo ve (la primera que lo contiene).
+    propia = {x: next(V for V in orden if x in V) for x in atomos if any(x in V for V in orden)}
     parte: dict = {}
-    for V in vistas:
+    for V in orden:
         u = _Union()
         for g, r in decisiones[V].items():
             u.find(g)
@@ -454,34 +455,38 @@ def combinar_vistas(vistas: list[frozenset], aud: dict[str, Audiencia], decision
             if r.publicada and not r.ambigua:
                 u.union(g, PUB + r.publicada)
             elif r.ambigua and r.motivo == "varias_identidades_confirmadas":
-                # Hallazgo 1: varias publicadas confirmadas son la misma para V; si otra audiencia las ve separadas,
+                # Hallazgo 1: varias publicadas confirmadas son la misma para V; si otra vista las ve separadas,
                 # la pieza queda aparte con una equivalencia a cada una (nunca une las publicadas).
                 for c in r.candidatas:
                     u.union(g, PUB + c)
-        parte[V] = {x: u.find(x) for x in atomos if x in u.p and visible(V, x)}
-
-    propia = {next(iter(V)): V for V in vistas if len(V) == 1}
+        parte[V] = {x: u.find(x) for x in atomos if x in u.p and x in V}
 
     def suya(x) -> Resolucion:
-        return decisiones[propia[aud[x]]][x]
+        return decisiones[propia[x]][x]
 
     def estado(x) -> tuple:
-        """Lo que la propia audiencia de la pieza decide de ella: pendiente y ambigua (por sus candidatas)."""
+        """Lo que la vista propia de la pieza decide de ella: pendiente y ambigua (por sus candidatas)."""
         r = suya(x)
         return bool(r.pendiente), bool(r.ambigua and r.motivo != "varias_identidades_confirmadas")
 
+    def comunes(M) -> set:
+        """Átomos de M que ve todo lector que ve alguno de M."""
+        lect = [V for V in orden if V & M]
+        return {x for x in M if all(x in V for V in lect)}
+
     def admisible(M) -> bool:
-        if minima(aud[x] for x in M) is None:
+        M = set(M)
+        com = comunes(M)
+        if not com:
+            return False                  # hallazgo 4: ningún lector común (niveles incomparables, dos personajes)
+        # Una entidad publicada solo recibe lo que ve todo quien la ve a ella (su nombre es el suyo).
+        if any(x.startswith(PUB) and x not in com for x in M):
             return False
-        # Revisión de 070490f4 (1): cada pieza conserva su estado; no se une lo que cada audiencia decide distinto
-        # (pendiente o ambigua para una, publicable para otra): el estado de una no se copia a la otra.
+        # Revisión de 070490f4 (1): no se une lo que cada vista propia decide distinto.
         if len({estado(x) for x in M if not x.startswith(PUB)}) > 1:
             return False
-        # Una entidad publicada solo recibe lo que ve todo quien la ve a ella (su nombre es el suyo).
-        if any(x.startswith(PUB) and not all(ve(aud[y], aud[x]) for y in M) for x in M):
-            return False
-        for V in vistas:
-            vis = [x for x in M if visible(V, x)]
+        for V in orden:
+            vis = [x for x in M if x in V]
             if len(vis) > 1 and len({parte[V].get(x, (x,)) for x in vis}) > 1:
                 return False
         return True
@@ -502,7 +507,6 @@ def combinar_vistas(vistas: list[frozenset], aud: dict[str, Audiencia], decision
 
     def cubre(rs) -> set:
         return set().union(*(bloques[r] for r in rs)) if rs else set()
-    orden = sorted(vistas, key=lambda V: (sum(visible(V, x) for x in atomos), sorted(V)))
     vistos: set = set()
     for V in orden:
         E = de_v(V)
@@ -553,7 +557,7 @@ def combinar_vistas(vistas: list[frozenset], aud: dict[str, Audiencia], decision
             for cs, vecinos in propuestas:
                 if len(cs | vecinos) > 1:
                     fusionar(cs | vecinos)
-        vistos |= {x for x in atomos if visible(V, x)}
+        vistos |= V
 
     def publicable(V, x) -> bool:
         r = decisiones[V].get(x)
@@ -570,10 +574,10 @@ def combinar_vistas(vistas: list[frozenset], aud: dict[str, Audiencia], decision
     for B in bloques.values():
         piezas = sorted(x for x in B if not x.startswith(PUB))
         pubs = sorted(x[len(PUB):] for x in B if x.startswith(PUB))
-        if not piezas:
-            continue
-        # Revisión (1): cada pieza, su propio estado, motivo y candidatas (las de su propia audiencia).
+        # Revisión (1): cada pieza, su propio estado, motivo y candidatas (las de su vista propia).
         for g in piezas:
+            if g not in propia:
+                continue                                    # ningún lector la ve: la decide el motor aparte
             s = suya(g)
             r = Resolucion(s.grupo, union_con=[x for x in piezas if x != g],
                            candidatas=sorted(set(s.candidatas) - set(pubs)))
@@ -587,6 +591,14 @@ def combinar_vistas(vistas: list[frozenset], aud: dict[str, Audiencia], decision
                 r.pendiente, r.motivo = True, s.motivo
             res[g] = r
     return res, equivalencias
+
+
+def comunes_de(vistas: list[frozenset], M) -> set:
+    """Átomos de M que ve todo lector que ve alguno de M (el nombre y el id de una entidad salen de ahí)."""
+    M = set(M)
+    lect = [V for V in vistas if V & M]
+    return {x for x in M if all(x in V for V in lect)}
+
 
 
 def variante_grafica(a: str, b: str) -> bool:

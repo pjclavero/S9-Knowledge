@@ -7,7 +7,7 @@ en JSON, las evidencias por entidad, el tiempo y el pico de memoria (tracemalloc
 entre el tamaño menor y el mayor (> 1,5 = más que lineal).
 
 Uso (desde la raíz del repositorio):
-    python engine/herramientas/medir_lote.py [--fragmentos 10 100 500] [--frases 3]
+    python engine/herramientas/medir_lote.py [--fragmentos 10 100 500] [--frases 3] [--restringidos 4]
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ VERBOS = ["atacó", "defendió", "visitó", "abandonó"]
 NAR = {"pol": "+", "mod": "hecho", "atr": "narrador"}
 
 
-def _fragmentos(n: int, frases: int):
+def _fragmentos(n: int, frases: int, restringidos: int = 0):
     """Fragmento i: `frases` oraciones «Persona verbo Lugar.» sin repetir nombre dentro del fragmento."""
     from fabricas import VAULT, documento_stanza, fragmento
     from s9k_contrato.ids import derive_id, sha256_de
@@ -40,7 +40,7 @@ def _fragmentos(n: int, frases: int):
         texto = " ".join(f"{p} {v} {l}." for p, v, l in filas)
         base = fragmento(texto).model_dump()
         ch = type(fragmento(texto)).model_validate({
-            **base, "visibilidad_documental": "general", "document_id": derive_id("doc", VAULT, f"medida-{i}"),
+            **base, "visibilidad_documental": "personaje" if restringidos and i % restringidos == 0 else "general", "document_id": derive_id("doc", VAULT, f"medida-{i}"),
             "chunk_id": derive_id("chk", VAULT, f"medida-{i}", "0"), "source_hash": sha256_de(f"medida-{i}".encode())})
         chunks.append(ch)
         docs[ch.chunk_id] = documento_stanza(texto, entidades=[(x, t) for p, _, l in filas for x, t in
@@ -49,10 +49,10 @@ def _fragmentos(n: int, frases: int):
     return chunks, docs, hechos
 
 
-def medir(n: int, frases: int) -> dict:
+def medir(n: int, frases: int, restringidos: int = 0) -> dict:
     from fabricas import AnalizadorFalso, GeneradorFalso, VerificadorFalso, contexto, respuesta_le, resultado
     from s9k_engine import MotorIntegrado
-    chunks, docs, hechos = _fragmentos(n, frases)
+    chunks, docs, hechos = _fragmentos(n, frases, restringidos)
 
     def generar(req):
         filas = next(f for t, f in hechos.items() if t in req.prompt)
@@ -64,7 +64,8 @@ def medir(n: int, frases: int) -> dict:
 
     tracemalloc.start()
     t0 = time.perf_counter()
-    lote = MotorIntegrado(analizador=AnalizadorFalso(docs)).process(
+    motor = MotorIntegrado(analizador=AnalizadorFalso(docs))
+    lote = motor.process(
         chunks, contexto(GeneradorFalso(generar), VerificadorFalso(identidad=lambda e: "misma"), plazo=1e9))
     segundos = time.perf_counter() - t0
     _, pico = tracemalloc.get_traced_memory()
@@ -77,17 +78,22 @@ def medir(n: int, frases: int) -> dict:
             "bytes": len(js.encode()), "bytes_por_fragmento": round(len(js.encode()) / n, 1),
             "evidencias_por_entidad": {"media": round(statistics.mean(por_entidad), 2), "max": max(por_entidad)},
             "segundos": round(segundos, 3), "segundos_por_fragmento": round(segundos / n, 4),
-            "memoria_pico_mib": round(pico / 2 ** 20, 1)}
+            "memoria_pico_mib": round(pico / 2 ** 20, 1),
+            # Con documentos restringidos (de personaje): vistas de lectores y preguntas por audiencia (cota: del
+            # orden de las piezas nuevas de cada vista entre cinco, no K·G).
+            "identidad_por_audiencia": motor.diagnostico.get("identidad_por_audiencia")}
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--fragmentos", type=int, nargs="+", default=[10, 100, 500])
     ap.add_argument("--frases", type=int, default=3, help="oraciones por fragmento (máximo 6)")
+    ap.add_argument("--restringidos", type=int, default=0,
+                    help="uno de cada N fragmentos es de personaje (su propio documento); 0 = ninguno")
     a = ap.parse_args(argv)
     if not 1 <= a.frases <= len(LUGARES):
         ap.error("--frases entre 1 y 6")
-    filas = [medir(n, a.frases) for n in sorted(a.fragmentos)]
+    filas = [medir(n, a.frases, a.restringidos) for n in sorted(a.fragmentos)]
     out = {"medidas": filas}
     if len(filas) >= 2 and filas[0]["fragmentos"] < filas[-1]["fragmentos"]:
         out["crecimiento_por_fragmento"] = {
