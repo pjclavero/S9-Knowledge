@@ -21,7 +21,7 @@ import pytest
 from s9k_integracion import recursos
 from s9k_integracion.cola import Cola
 from s9k_integracion.decisiones import Decisiones
-from s9k_integracion.errores import ConfiguracionInvalida, ParadaFinal
+from s9k_integracion.errores import ConfiguracionInvalida, ParadaFinal, RegresoCambiado
 from s9k_integracion.lector_bovedas import DESPLAZADO, LectorBovedas, vault_id_de
 from s9k_integracion.worker import hash_fichero
 
@@ -58,6 +58,9 @@ class Mundo(EscritorDoble):
     def retirar_fuente(self, vault_id, document_id, *, autor, motivo):
         self.doc.setdefault((vault_id, document_id), {"revision": 0})["retirado"] = True
         return "rcp"
+
+    def hash_publicado(self, vault_id, document_id):
+        return self.doc.get((vault_id, document_id), {}).get("hash")
 
     def reponer_fuente(self, vault_id, document_id, *, autor, motivo):
         if (vault_id, document_id) in self.doc:
@@ -243,8 +246,8 @@ def _a_decidir(cola, excluidos=frozenset()):
 def _readmitir(decisiones):
     for x in decisiones.pendientes()["regresos"]:
         try:
-            decisiones.readmitir(x["vault_id"], x["document_id"], autor="operador", motivo="ha vuelto")
-        except ConfiguracionInvalida:                      # ha vuelto a cambiar o a irse: a la siguiente pasada
+            decisiones.readmitir(x["vault_id"], x["document_id"], autor="operador", motivo="ha vuelto", huella=x["source_hash"])
+        except (ConfiguracionInvalida, RegresoCambiado):                    # ha vuelto a cambiar o a irse: a la siguiente pasada
             pass
 
 

@@ -11,7 +11,8 @@ los documentos y `decisiones_cola` de la cola para los trabajos. Un intento fall
   con lo que falte. Es la única vía para relanzarlo: la cola nunca lo reclama sola.
 - `confirmar_baja` mira antes el disco: con el documento en su ruta o la bóveda sin montar, no hay baja.
 - `readmitir` / `mantener_baja`: un documento dado de baja ha vuelto a su bóveda; hasta que alguien decida, ni se ve ni
-  se procesa.
+  se procesa. Se decide sobre la `huella` que se enseñó (`source_hash` de `pendientes()["regresos"]`); si ya es otra,
+  `RegresoCambiado`. «El mismo contenido» es el PUBLICADO, no el último que vio el inventario: ese pudo no publicarse.
 - `levantar_parada`: tras una parada de emergencia la cola entera queda detenida; solo esto la vuelve a abrir, y solo
   si quien lo decide ha visto todas las que siguen en pie.
 """
@@ -24,7 +25,7 @@ from typing import Any, Collection, Protocol
 from s9k_contrato.ejecucion import JobState
 
 from .cola import Cola, ParadasSinVer
-from .errores import ConfiguracionInvalida
+from .errores import ConfiguracionInvalida, RegresoCambiado, es_pasajero
 from .lector_bovedas import DESPLAZADO, LectorBovedas
 
 ESQUEMA = """
@@ -50,6 +51,10 @@ class RetiradaDeFuentes(Protocol):
     evidencias dejan de sostener afirmaciones) sin tocar el documento de origen. Idempotente."""
 
     def retirar_fuente(self, vault_id: str, document_id: str, *, autor: str, motivo: str) -> Any: ...
+
+    def hash_publicado(self, vault_id: str, document_id: str) -> str | None:
+        """El del contenido que volvería a verse con `reponer_fuente`; `None` si no consta."""
+        ...
 
     def reponer_fuente(self, vault_id: str, document_id: str, *, autor: str, motivo: str) -> Any:
         """Vuelve con el mismo contenido: todo queda como antes de la baja. Idempotente."""
@@ -83,9 +88,11 @@ class Decisiones:
                                         " ORDER BY vault_id, ruta")]
             for d in desap:
                 d.pop("ruta_anterior")
-            regresos = [{**dict(f), "mismo_contenido": bool(f["mismo_contenido"])} for f in c.execute(
-                "SELECT vault_id, document_id, ruta, regreso_hash AS source_hash, regreso_hash=source_hash AS mismo_contenido,"
+            regresos = [dict(f) for f in c.execute(
+                "SELECT vault_id, document_id, ruta, regreso_hash AS source_hash,"
                 " actualizado AS desde FROM documentos WHERE estado='baja' AND regreso_pendiente=1 ORDER BY vault_id, ruta")]
+        for r in regresos:
+            r["mismo_contenido"] = self._es_lo_publicado(r["vault_id"], r["document_id"], r["source_hash"])
         trabajos = []
         for t in self.cola.trabajos(requiere_decision=True):
             inc = json.loads(t["incidencias_json"])
@@ -180,47 +187,60 @@ class Decisiones:
             raise ConfiguracionInvalida("solo se decide sobre un documento dado de baja que ha vuelto a su bóveda")
         return dict(f)
 
-    def readmitir(self, vault_id: str, document_id: str, *, autor: str, motivo: str) -> dict[str, Any]:
+    def _es_lo_publicado(self, vault_id: str, document_id: str, huella: str) -> bool:
+        """Para enseñarlo. Si no se puede saber, no se dice que sea lo mismo."""
+        try:
+            return self.escritor is not None and self.escritor.hash_publicado(vault_id, document_id) == huella
+        except Exception as exc:  # noqa: BLE001
+            if es_pasajero(exc):
+                return False
+            raise
+
+    def readmitir(self, vault_id: str, document_id: str, *, autor: str, motivo: str, huella: str) -> dict[str, Any]:
         """El documento dado de baja que ha vuelto se procesa otra vez, con una revisión nueva. Con el mismo contenido, lo
         publicado antes vuelve a verse ya; con otro, solo se verá lo de la versión nueva."""
         autor, motivo = _texto("autor", autor, 200), _texto("motivo", motivo, 1000)
         d = self._regreso(vault_id, document_id)
         if self.escritor is None:
             raise ConfiguracionInvalida("readmitir un documento necesita el escritor")
-        if self.lector.hash_en_disco(vault_id, d["ruta"]) != d["regreso_hash"]:
+        if d["regreso_hash"] != huella:
+            raise RegresoCambiado("el documento ha cambiado desde que se miró: no se ha hecho nada; vuelve a mirarlo")
+        if self.lector.hash_en_disco(vault_id, d["ruta"]) != huella:
             raise ConfiguracionInvalida("no se readmite: el documento ya no está en su ruta o ha cambiado otra vez; "
                                         "repítelo tras la siguiente pasada")
-        revision, mismo = int(d["revision"]) + 1, d["regreso_hash"] == d["source_hash"]
+        revision = int(d["revision"]) + 1
         try:
             with self.lector._con() as c:                    # como la baja: el inventario, el escritor y la cola, o nada
                 c.execute("BEGIN IMMEDIATE")
                 if not c.execute("UPDATE documentos SET estado='vigente', source_hash=regreso_hash, revision=?, actualizado=?,"
                                  " regreso_hash=NULL, regreso_pendiente=0 WHERE vault_id=? AND document_id=? AND estado='baja'"
                                  " AND regreso_hash=? AND revision=?",
-                                 (revision, self.reloj(), vault_id, document_id, d["regreso_hash"], d["revision"])).rowcount:
-                    raise ConfiguracionInvalida("no se readmite: el documento ha cambiado entre medias")
+                                 (revision, self.reloj(), vault_id, document_id, huella, d["revision"])).rowcount:
+                    raise RegresoCambiado("el documento ha cambiado mientras se decidía: no se ha hecho nada; vuelve a mirarlo")
+                mismo = self.escritor.hash_publicado(vault_id, document_id) == huella    # retirado, nada lo cambia entre medias
                 if mismo:
                     self.escritor.reponer_fuente(vault_id, document_id, autor=autor, motivo=motivo)
                 else:
                     self.escritor.admitir_version(vault_id, document_id, revision, autor=autor, motivo=motivo)
-                job = (self.cola.encolar(vault_id, d["directorio"], d["ruta"], d["regreso_hash"], document_id=document_id,
+                job = (self.cola.encolar(vault_id, d["directorio"], d["ruta"], huella, document_id=document_id,
                                          revision=revision) if self.cola is not None else None)
                 self._anotar(autor, "readmitir", document_id, motivo, "hecho", c=c, vault_id=vault_id, ruta=d["ruta"],
                              mismo_contenido=mismo, revision=revision)
-        except ConfiguracionInvalida:
+        except (ConfiguracionInvalida, RegresoCambiado):
             raise
         except Exception as exc:
             self._anotar(autor, "readmitir", document_id, motivo, "error", vault_id=vault_id, ruta=d["ruta"], error=type(exc).__name__)
             raise
         return {"document_id": document_id, "estado": "vigente", "mismo_contenido": mismo, "job_id": job}
 
-    def mantener_baja(self, vault_id: str, document_id: str, *, autor: str, motivo: str) -> dict[str, Any]:
+    def mantener_baja(self, vault_id: str, document_id: str, *, autor: str, motivo: str, huella: str) -> dict[str, Any]:
         """Ha vuelto, pero sigue de baja. No se pregunta otra vez mientras no cambie su contenido o se vaya y vuelva."""
         autor, motivo = _texto("autor", autor, 200), _texto("motivo", motivo, 1000)
         d = self._regreso(vault_id, document_id)
         with self.lector._con() as c:
-            c.execute("UPDATE documentos SET regreso_pendiente=0, actualizado=? WHERE vault_id=? AND document_id=? AND estado='baja'"
-                      " AND regreso_hash=?", (self.reloj(), vault_id, document_id, d["regreso_hash"]))
+            if not c.execute("UPDATE documentos SET regreso_pendiente=0, actualizado=? WHERE vault_id=? AND document_id=?"
+                             " AND estado='baja' AND regreso_hash=?", (self.reloj(), vault_id, document_id, huella)).rowcount:
+                raise RegresoCambiado("el documento ha cambiado desde que se miró: no se ha hecho nada; vuelve a mirarlo")
             self._anotar(autor, "mantener_baja", document_id, motivo, "hecho", c=c, vault_id=vault_id, ruta=d["ruta"])
         return {"document_id": document_id, "estado": "baja"}
 

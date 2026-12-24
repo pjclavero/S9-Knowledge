@@ -9,9 +9,11 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Protocol, Sequence
 
-from .modelo import BUSQUEDAS, REFERENCIAS, SOLO_SE_ANADEN, UNICAS
+from .modelo import AVISO, BOVEDA, BUSQUEDAS, CORRECCION, MIGRACION, REFERENCIAS, REVOCACION, SOLO_SE_ANADEN, UNICAS
 
 Registro = dict[str, Any]
+SOLO_POR_ORDEN = frozenset({CORRECCION, MIGRACION, REVOCACION})     # los deja una orden, nunca un lote que solo añade
+NO_SE_PUBLICAN = frozenset({AVISO, BOVEDA})                  # cambiarlos no cambia lo que ve nadie que juegue
 
 
 class LecturaEstado(Protocol):
@@ -52,6 +54,17 @@ class Plan:
     @property
     def vacio(self) -> bool:
         return not self.crear and not self.cambiar
+
+    @property
+    def solo_anade(self) -> bool:
+        """¿Todo lo que ya se veía sigue igual? Lo contrario ante la duda: solo vale nacer, ganar respaldo o avisar."""
+        def solo_suma(etiqueta: str, i: str, props: Registro) -> bool:
+            antes = self.antes[etiqueta][i]
+            return all((k in ("evidencias", "tipo_apoyos") and set(antes.get(k) or []) <= set(v or [])) or (k == "confirmado" and v)
+                       for k, v in props.items())
+        return (not self.desenlazar and not SOLO_POR_ORDEN & set(self.crear)
+                and not any(r.get("hereda_de") or r.get("cautela_de") for rs in self.crear.values() for r in rs)
+                and all(solo_suma(e, i, p) for e, rs in self.cambiar.items() if e not in NO_SE_PUBLICAN for i, p in rs))
 
 
 def _limpio(props: Mapping[str, Any]) -> Registro:

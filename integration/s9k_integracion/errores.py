@@ -110,6 +110,12 @@ class CosteAgotado(ErrorIntegracion):
     codigo = "coste_agotado"
 
 
+class RegresoCambiado(ErrorIntegracion):
+    """El documento que ha vuelto ya no es el que se enseñó a quien decide: no se hace nada."""
+
+    codigo = "regreso_cambiado"
+
+
 class DependenciaSistemaAusente(ConfiguracionInvalida):
     """Falta una herramienta de sistema declarada en `integration/requisitos-sistema.txt` (p. ej. pdftotext)."""
 

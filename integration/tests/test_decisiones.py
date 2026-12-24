@@ -11,7 +11,7 @@ import pytest
 from s9k_contrato.ejecucion import JobState
 from s9k_integracion.cola import Cola
 from s9k_integracion.decisiones import Decisiones
-from s9k_integracion.errores import ConfiguracionInvalida
+from s9k_integracion.errores import ConfiguracionInvalida, RegresoCambiado
 from s9k_integracion.lector_bovedas import LectorBovedas
 
 VIEJO = time.time() - 3600
@@ -19,8 +19,13 @@ V = "boveda"
 
 
 class EscritorDoble:
-    def __init__(self, falla=False):
-        self.retiradas, self.vueltas, self.falla = [], [], falla
+    def __init__(self, falla=False, publicado=None):
+        self.retiradas, self.vueltas, self.falla, self.publicado = [], [], falla, publicado
+
+    def hash_publicado(self, vault_id, document_id):
+        if self.falla:
+            raise ConnectionError("grafo inaccesible")
+        return self.publicado
 
     def retirar_fuente(self, vault_id, document_id, *, autor, motivo):
         if self.falla:
@@ -85,11 +90,11 @@ def test_confirmar_baja_retira_por_el_escritor_y_nunca_toca_el_origen(entorno):
 @pytest.mark.parametrize("mismo", [True, False])
 def test_readmitir_o_mantener_la_baja_lo_decide_una_persona(entorno, mismo):
     raiz, cola, lector, doc, guardado = entorno
-    esc = EscritorDoble()
+    esc = EscritorDoble(publicado=lector.documentos(V)["a.md"]["source_hash"])
     d = Decisiones(lector, cola, esc)
     d.confirmar_baja(V, doc, autor="ana", motivo="retirado")
     with pytest.raises(ConfiguracionInvalida, match="ha vuelto"):
-        d.readmitir(V, doc, autor="ana", motivo="no está")
+        d.readmitir(V, doc, autor="ana", motivo="no está", huella=esc.publicado)
     _escribir(raiz / V / "a.md", guardado.decode() if mismo else "Otra cosa.")
     trabajos = len(cola.trabajos())
     lector.pasada()
@@ -98,25 +103,44 @@ def test_readmitir_o_mantener_la_baja_lo_decide_una_persona(entorno, mismo):
     (r,) = d.pendientes()["regresos"]
     assert (r["document_id"], r["ruta"], r["mismo_contenido"]) == (doc, "a.md", mismo)
     assert lector.documentos(V)["a.md"]["estado"] == "baja" and len(cola.trabajos()) == trabajos and esc.vueltas == []
-    assert d.mantener_baja(V, doc, autor="ana", motivo="sigue sin valer")["estado"] == "baja"
+    for decidir in (d.readmitir, d.mantener_baja):                               # lo que miró ya no es lo que hay
+        with pytest.raises(RegresoCambiado) as e:
+            decidir(V, doc, autor="ana", motivo="x", huella="sha256:" + "0" * 64)
+        assert e.value.codigo == "regreso_cambiado"
+    huella = r["source_hash"]
+    assert d.mantener_baja(V, doc, autor="ana", motivo="sigue sin valer", huella=huella)["estado"] == "baja"
     assert d.pendientes()["regresos"] == [] and lector.pasada() == []            # no se pregunta dos veces
     d.escritor = EscritorDoble(falla=True)
     if mismo:                                                                    # si el escritor falla, nada a medias
         with pytest.raises(ConnectionError):
-            d.readmitir(V, doc, autor="ana", motivo="sí vale")
+            d.readmitir(V, doc, autor="ana", motivo="sí vale", huella=huella)
         assert lector.documentos(V)["a.md"]["estado"] == "baja" and len(cola.trabajos()) == trabajos
     d.escritor = esc
     leido = (raiz / V / "a.md").read_bytes()
     (raiz / V / "a.md").write_text("Cambiado otra vez.", encoding="utf-8")
     with pytest.raises(ConfiguracionInvalida, match="ha cambiado"):              # no es lo que se decidió
-        d.readmitir(V, doc, autor="ana", motivo="sí vale")
+        d.readmitir(V, doc, autor="ana", motivo="sí vale", huella=huella)
     (raiz / V / "a.md").write_bytes(leido)
-    hecho = d.readmitir(V, doc, autor="ana", motivo="sí vale")
+    hecho = d.readmitir(V, doc, autor="ana", motivo="sí vale", huella=huella)
     f, t = lector.documentos(V)["a.md"], cola.trabajo(hecho["job_id"])
     assert (f["estado"], f["revision"], f["source_hash"]) == ("vigente", 2, r["source_hash"])
     assert (t["document_id"], t["revision"], t["source_hash"], t["estado"]) == (doc, 2, r["source_hash"], "pendiente")
     assert esc.vueltas == [("igual" if mismo else 2, doc)]                       # con otro contenido, lo viejo no se repone
     assert [x["accion"] for x in d.registro() if x["resultado"] == "hecho"] == ["confirmar_baja", "mantener_baja", "readmitir"]
+
+
+def test_el_mismo_contenido_es_el_publicado_no_el_ultimo_que_vio_el_inventario(entorno):
+    """El inventario llegó a ver «Ana vive en Roma.», pero lo publicado era de una versión anterior: reponerlo la enseñaría."""
+    raiz, cola, lector, doc, guardado = entorno
+    esc = EscritorDoble(publicado="sha256:" + "1" * 64)
+    d = Decisiones(lector, cola, esc)
+    d.confirmar_baja(V, doc, autor="ana", motivo="retirado")
+    _escribir(raiz / V / "a.md", guardado.decode())
+    lector.pasada(), lector.pasada()
+    (r,) = d.pendientes()["regresos"]
+    assert not r["mismo_contenido"]
+    assert not d.readmitir(V, doc, autor="ana", motivo="sí vale", huella=r["source_hash"])["mismo_contenido"]
+    assert esc.vueltas == [(2, doc)]
 
 
 def test_un_fallo_del_escritor_no_marca_la_baja(entorno):
@@ -245,7 +269,7 @@ def test_un_documento_que_vuelve_durante_la_baja_se_trata_como_regreso(entorno):
             hilos.append(h)
             h.join(0.5)                  # sin bloqueo, el lector haría aquí sus dos pasadas
             return super().retirar_fuente(vault_id, document_id, autor=autor, motivo=motivo)
-    esc = lector.escritor = Escritor()
+    esc = lector.escritor = Escritor(publicado=lector.documentos(V)["a.md"]["source_hash"])
     d = Decisiones(lector, cola, esc)
     assert d.confirmar_baja(V, doc, autor="ana", motivo="retirado")["estado"] == "baja"
     hilos[0].join(60)

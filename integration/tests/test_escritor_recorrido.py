@@ -130,8 +130,9 @@ def test_del_disco_a_lo_que_ve_un_jugador(almacen, tmp_path):
     os.utime(base / "dos.md", (hace_una_hora, hace_una_hora))
     lector.pasada(), lector.pasada()
     decisiones = Decisiones(lector, cola, esc)
-    assert [x["mismo_contenido"] for x in decisiones.pendientes()["regresos"]] == [True] and lo_que_ve_un_jugador(esc, P1) == sorted(A)
-    decisiones.readmitir(V, ids["dos.md"], autor="dirección", motivo="ha vuelto")
+    (r,) = decisiones.pendientes()["regresos"]
+    assert r["mismo_contenido"] and lo_que_ve_un_jugador(esc, P1) == sorted(A)
+    decisiones.readmitir(V, ids["dos.md"], autor="dirección", motivo="ha vuelto", huella=r["source_hash"])
     paso("regreso", A + TIA)
 
     (base / "dos.md").unlink()
@@ -139,7 +140,8 @@ def test_del_disco_a_lo_que_ve_un_jugador(almacen, tmp_path):
     decisiones.confirmar_baja(V, ids["dos.md"], autor="dirección", motivo="se rehace")
     escribir("dos.md", OTRA_TIA, 5)
     lector.pasada(), lector.pasada()
-    decisiones.readmitir(V, ids["dos.md"], autor="dirección", motivo="ha vuelto cambiado")
+    (r,) = decisiones.pendientes()["regresos"]
+    decisiones.readmitir(V, ids["dos.md"], autor="dirección", motivo="ha vuelto cambiado", huella=r["source_hash"])
     assert lo_que_ve_un_jugador(esc, P1) == sorted(A)        # lo viejo no se enseña mientras llega lo nuevo
     paso("regreso con otro contenido", A + OTRA_TIA)
 
