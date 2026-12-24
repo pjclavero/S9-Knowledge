@@ -1153,7 +1153,7 @@ MUTACIONES = [
      '    return "recuadros_sin_leer" not in d or "recuadros_leidos" not in d', '    return False',
      'tests/test_ocr.py::test_reanudacion_devuelve_la_pagina_guardada_y_solo_la_definitiva'),
     ('OC105', '[X] solo por la tinta', 'ocr.py',
-     '        if marcada and _forma_de_marca(interior_de(x0, y0, x1, y1)) is None:', '        if False:',
+     '        if marcada and _forma_de_marca(interior_para_la_forma(x0, y0, x1, y1)) is None:', '        if False:',
      'tests/test_formularios_sinteticos.py::test_sin_forma_de_marca_no_hay_x_y_un_marco_con_casillas_dentro_no_es_una_casilla'),
     ('OC106', 'un icono con aspa y marco tomado por marca', 'ocr.py',
      ' and en_banda >= MARCA_EN_DIAGONALES_MIN\n', '\n',
@@ -1261,6 +1261,9 @@ MUTACIONES = [
      'tests/test_formularios_sinteticos.py::test_recuadros_con_contenido_se_leen_aparte_y_solo_entra_lo_seguro'),
     ('OC143', 'las palabras leídas aparte en recuadros no se distinguen en el TSV', 'ocr.py',
      '"recuadro" if de_recuadro else None))', 'None))', 'tests/test_formularios_sinteticos.py::test_recuadros_con_contenido_se_leen_aparte_y_solo_entra_lo_seguro'),
+    ('OC144', 'la forma se juzga en el interior desplazado (lado de arriba adelantado, el de abajo por su primera fila)',
+     'ocr.py', '_forma_de_marca(interior_para_la_forma(x0, y0, x1, y1))', '_forma_de_marca(interior_de(x0, y0, x1, y1))',
+     'tests/test_formularios_sinteticos.py::test_sin_forma_de_marca_no_hay_x_y_un_marco_con_casillas_dentro_no_es_una_casilla'),
     # Control del worker para la web (procesar sin duplicar, pausa).
     ('CTL1', 'la pausa no frena al que está en marcha', 'worker.py',
      'if self.cola.en_pausa(vault):           # una persona',

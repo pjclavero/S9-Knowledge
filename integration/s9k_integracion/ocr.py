@@ -327,6 +327,20 @@ def casillas_dibujadas(img, dpi: int | None, plazo_s: float | None = CASILLAS_PL
         m = max(2, (x1 - x0) // 5)
         return tinta[y0 + m:y1 - m + 1, x0 + m:x1 - m + 1]
 
+    def interior_para_la_forma(x0: int, y0: int, x1: int, y1: int):
+        # La forma se juzga en el interior del recuadro con sus lados reales: el de arriba se halla una fila antes
+        # (filas engrosadas) y el de abajo por su primera fila; así el interior queda centrado sobre la marca (en un
+        # recuadro pequeño, a 200 ppp, el otro dejaba fuera el pie de un aspa buena). `x1` es exclusivo.
+        def lleno(y: int, capa) -> bool:
+            return 0 <= y < alto and float(capa[y, x0:x1].mean()) >= 0.5
+        arriba = y0 if lleno(y0, tinta) else y0 + 1
+        abajo = y1
+        while lleno(abajo + 1, gruesa):
+            abajo += 1
+        if not lleno(abajo, tinta):
+            abajo -= 1
+        return interior_de(x0, arriba, x1 - 1, abajo)
+
     def tinta_interior(x0: int, y0: int, x1: int, y1: int) -> float:
         interior = interior_de(x0, y0, x1, y1)
         return float(interior.mean()) if interior.size else 0.0
@@ -342,7 +356,7 @@ def casillas_dibujadas(img, dpi: int | None, plazo_s: float | None = CASILLAS_PL
             continue
         marcada = True if f >= CASILLA_MARCADA_MIN else False if f <= CASILLA_VACIA_MAX else None
         regla = "tinta_marcada" if marcada else "sin_tinta" if marcada is False else "tinta_intermedia"
-        if marcada and _forma_de_marca(interior_de(x0, y0, x1, y1)) is None:
+        if marcada and _forma_de_marca(interior_para_la_forma(x0, y0, x1, y1)) is None:
             # Tinta sin forma de marca (un dígito, una letra, un dibujo): no se escribe [X] solo por la tinta.
             marcada, regla = None, "tinta_sin_forma"
         out.append(CasillaDibujada(caja_n(x0, y0, x1, y1), marcada, round(f, 4), parejas.get((x0, y0, x1, y1), 0),

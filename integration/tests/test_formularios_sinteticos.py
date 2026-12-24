@@ -290,6 +290,13 @@ def test_sin_forma_de_marca_no_hay_x_y_un_marco_con_casillas_dentro_no_es_una_ca
     basta (dudosa). Un marco que encierra dos o más recuadros menores no es una casilla: mandan los de dentro."""
     from s9k_integracion.ocr import _forma_de_marca
 
+    # Cada caso dice cuál es y qué devuelve; los fallos se reúnen y se enseñan todos a la vez.
+    fallos: list[str] = []
+
+    def mira(caso, obtenido, esperado):
+        if obtenido != esperado:
+            fallos.append(f"{caso}: da {obtenido!r}, se esperaba {esperado!r}")
+
     aspa = np.zeros((26, 26), bool)
     for k in range(26):
         aspa[k, max(0, k - 1):k + 2] = True
@@ -304,8 +311,10 @@ def test_sin_forma_de_marca_no_hay_x_y_un_marco_con_casillas_dentro_no_es_una_ca
     for k in range(20):
         x = int(9 + k * 15 / 19)
         visto[21 - k, x:x + 3] = True
-    assert [_forma_de_marca(m) for m in (aspa, visto, np.ones((26, 26), bool), uno, cero)] == [
-        "aspa", "visto", "relleno", None, None]
+    for caso, m, esperado in (("aspa fina", aspa, "aspa"), ("visto", visto, "visto"),
+                              ("relleno", np.ones((26, 26), bool), "relleno"), ("uno fino", uno, None),
+                              ("cero fino", cero, None)):
+        mira(caso, _forma_de_marca(m), esperado)
     # Un asterisco (aspa con una cruz encima, un icono): cubre las diagonales, pero mucha tinta fuera de ellas.
     asterisco = np.zeros((40, 40), bool)
     for k in range(40):
@@ -313,25 +322,36 @@ def test_sin_forma_de_marca_no_hay_x_y_un_marco_con_casillas_dentro_no_es_una_ca
         asterisco[k, max(0, 38 - k):41 - k] = True
     asterisco[18:22, :] = True
     asterisco[:, 18:22] = True
-    assert _forma_de_marca(asterisco) is None
-    # Dígitos de trazo grueso y manchas: cubren las diagonales, pero también los ejes entre ellas; un «1» en negrita
-    # con casi la mitad de tinta deja vacíos los lados (no es un relleno).
-    def trazo(y0, x0, y1, x1, g=5):
-        d = np.abs((y1 - y0) * (xx - x0) - (x1 - x0) * (yy - y0)) / np.hypot(y1 - y0, x1 - x0)
-        t = ((yy - y0) * (y1 - y0) + (xx - x0) * (x1 - x0)) / ((y1 - y0) ** 2 + (x1 - x0) ** 2)
-        return (d <= g / 2) & (t >= 0) & (t <= 1)
+    mira("asterisco", _forma_de_marca(asterisco), None)
 
-    def anillo(cy, cx, ry, rx, g=0.35):
-        return np.abs(np.hypot((yy - cy) / ry, (xx - cx) / rx) - 1) < g
-    gruesos = {"0": anillo(13, 13, 10, 7), "1": trazo(2, 13, 24, 13) | trazo(2, 13, 7, 8),
+    # Dígitos de trazo grueso y manchas: cubren las diagonales, pero también los ejes entre ellas; un «1» en negrita
+    # con casi la mitad de tinta deja vacíos los lados (no es un relleno). En el interior de un recuadro a 300 ppp
+    # (26 px) y a 200 ppp (18 px, todo a escala 18/26).
+    def gruesos(lado):
+        e = lado / 26
+        yy_, xx_ = np.mgrid[0:lado, 0:lado]
+
+        def trazo(y0, x0, y1, x1, g=5):
+            y0, x0, y1, x1, g = y0 * e, x0 * e, y1 * e, x1 * e, g * e
+            d = np.abs((y1 - y0) * (xx_ - x0) - (x1 - x0) * (yy_ - y0)) / np.hypot(y1 - y0, x1 - x0)
+            t = ((yy_ - y0) * (y1 - y0) + (xx_ - x0) * (x1 - x0)) / ((y1 - y0) ** 2 + (x1 - x0) ** 2)
+            return (d <= g / 2) & (t >= 0) & (t <= 1)
+
+        def anillo(cy, cx, ry, rx, g=0.35):
+            return np.abs(np.hypot((yy_ - cy * e) / (ry * e), (xx_ - cx * e) / (rx * e)) - 1) < g
+        out = {"0": anillo(13, 13, 10, 7), "1": trazo(2, 13, 24, 13) | trazo(2, 13, 7, 8),
                "4": trazo(2, 16, 24, 16) | trazo(17, 3, 17, 22) | trazo(2, 16, 17, 3),
                "7": trazo(3, 4, 3, 22) | trazo(3, 22, 24, 9),
                "8": anillo(7, 13, 5, 5, 0.4) | anillo(19, 13, 6, 6, 0.4)}
-    gruesos["mancha"] = np.zeros((27, 27), bool)
-    gruesos["mancha"][4:22, 4:20] = True           # la de la prueba de la fecha (tinta 0,44)
-    gruesos["barra"] = np.zeros((27, 27), bool)
-    gruesos["barra"][:, 7:20] = True               # un «1» en negrita: tinta 0,48, lados vacíos
-    assert {k: _forma_de_marca(m) for k, m in gruesos.items()} == dict.fromkeys(gruesos)
+        q = lado + 1                                # las manchas, sobre un interior de 27 (18+1 a 200 ppp)
+        out["mancha"] = np.zeros((q, q), bool)
+        out["mancha"][round(4 * e):round(22 * e), round(4 * e):round(20 * e)] = True   # la de la fecha (tinta 0,44)
+        out["barra"] = np.zeros((q, q), bool)
+        out["barra"][:, round(7 * e):round(20 * e)] = True                            # un «1» en negrita
+        return out
+    for lado in (26, 18):
+        for k, m in gruesos(lado).items():
+            mira(f"«{k}» grueso en {lado} px (tinta {m.mean():.2f})", _forma_de_marca(m), None)
     # Un aspa con un marco dentro del recuadro (un icono): ejes vacíos, pero mucha tinta fuera de las diagonales.
     icono = np.zeros((40, 40), bool)
     for k in range(40):
@@ -339,10 +359,12 @@ def test_sin_forma_de_marca_no_hay_x_y_un_marco_con_casillas_dentro_no_es_una_ca
         icono[k, max(0, 38 - k):41 - k] = True
     for a_, b_ in ((10, 16), (25, 30)):            # trozos de marco lejos de las diagonales y de los ejes
         icono[0:3, a_:b_] = icono[37:40, a_:b_] = icono[a_:b_, 0:3] = icono[a_:b_, 37:40] = True
-    assert _forma_de_marca(icono) is None
+    mira("icono con marco", _forma_de_marca(icono), None)
     # Aspas impresas como las del generador (trazo de 1,3 pt en un recuadro de 10 pt, de esquina a esquina a 2 pt del
-    # borde), a 300 ppp, con trazo más grueso y a 200 ppp (más pequeña en píxeles): marcadas (ocr11 las perdió).
-    for dpi, lado, trazo, borde in ((300, 42, 5.4, 4), (300, 42, 6.0, 4), (200, 28, 3.6, 3)):
+    # borde), a 300 ppp, con trazo más grueso y a 200 ppp (más pequeña en píxeles): marcadas (ocr11 las perdió). El
+    # detector halla el lado de abajo por su primera fila y el de arriba una fila antes (filas engrosadas): la forma
+    # se juzga en el interior del recuadro con sus lados reales (a 200 ppp, el otro dejaba fuera el pie del aspa).
+    for dpi, lado, trazo_, borde in ((300, 42, 5.4, 4), (300, 42, 6.0, 4), (200, 28, 3.6, 3)):
         img = np.full((200, 300), 255, np.uint8)
         _recuadro(img, 100, 60, lado=lado, grosor=borde)
         m = 2 / 10 * lado
@@ -350,8 +372,10 @@ def test_sin_forma_de_marca_no_hay_x_y_un_marco_con_casillas_dentro_no_es_una_ca
         for (y0, x0, y1, x1) in ((m, m, lado - m, lado - m), (lado - m, m, m, lado - m)):
             d = np.abs((y1 - y0) * (xx2 - x0) - (x1 - x0) * (yy2 - y0)) / np.hypot(y1 - y0, x1 - x0)
             t = ((yy2 - y0) * (y1 - y0) + (xx2 - x0) * (x1 - x0)) / ((y1 - y0) ** 2 + (x1 - x0) ** 2)
-            img[60:60 + lado, 100:100 + lado][(d <= trazo / 2) & (t >= 0) & (t <= 1)] = 0
-        assert [c.marcada for c in casillas_dibujadas(img, dpi)] == [True], (dpi, trazo)
+            img[60:60 + lado, 100:100 + lado][(d <= trazo_ / 2) & (t >= 0) & (t <= 1)] = 0
+        cs = casillas_dibujadas(img, dpi)
+        mira(f"aspa del generador a {dpi} ppp, trazo {trazo_}", [(c.marcada, c.regla) for c in cs],
+             [(True, "tinta_marcada")])
     # La regresión de ocr11: el recuadro detectado más ancho que alto (46×42 con borde de 4: interior 34×38) y el
     # aspa del generador (trazo de 6 px) pegada a un lado. Medidos sobre el interior (a 0,35 de su alto y su ancho
     # desde su centro, la regla de 5237baa1), el eje de arriba y el de abajo caen en sus brazos; sobre la caja de su
@@ -362,7 +386,8 @@ def test_sin_forma_de_marca_no_hay_x_y_un_marco_con_casillas_dentro_no_es_una_ca
         d = np.abs((y1 - y0) * (xx3 - x0) - (x1 - x0) * (yy3 - y0)) / np.hypot(y1 - y0, x1 - x0)
         t = ((yy3 - y0) * (y1 - y0) + (xx3 - x0) * (x1 - x0)) / ((y1 - y0) ** 2 + (x1 - x0) ** 2)
         descentrada |= (d <= 3) & (t >= 0) & (t <= 1)
-    assert _forma_de_marca(descentrada) == "aspa"
+    mira("aspa descentrada (interior 34×38)", _forma_de_marca(descentrada), "aspa")
+    assert not fallos, "\n".join(fallos)
     # En la imagen: un «1» con tinta de sobra queda dudoso; con una X leída dentro, marcado por lo leído.
     img = np.full((400, 600), 255, np.uint8)
     _recuadro(img, 100, 100)
