@@ -433,6 +433,31 @@ def test_lo_que_se_responde_al_fundir_no_dice_que_haya_una_concesion_que_no_ve()
     assert dichos[True, True] == ("publicado", True, False)
 
 
+@pytest.mark.parametrize("antes", [False, True])             # se cierra la que se une a otra, o la que ya las tiene a las dos dentro
+def test_lo_que_estaba_dentro_de_la_que_alguien_cerro_sigue_cerrado_si_otro_funde_sin_verla(esc, antes):  # noqa: F811
+    bruno = tres(esc)
+    dice(esc, "uno", "Dora", "Gil")
+    dice(esc, "dos", "Eva", "Gil")
+    if antes:
+        suya, = nodos(esc, M.EQUIVALENCIA, entidades=sorted([DORA, GIL]))
+        corregir(esc, "cambiar_visibilidad", [suya["id"]], {"nivel": "secreto"})
+    corregir(esc, "fusionar", [DORA], {"superviviente": EVA, "revela_identidad": True})
+    if not antes:
+        junta, = nodos(esc, M.EQUIVALENCIA, estado="vigente")
+        corregir(esc, "cambiar_visibilidad", [junta["id"]], {"nivel": "secreto"})
+    assert lo_que_ve(esc, bruno) == set()
+    r = esc.apply_correction(orden("fusionar", [EVA], {"superviviente": GIL}, n="2"), lectores=quien_dirige_sin_secretos(esc))
+    assert r.state == "publicado" and len(r.equivalencias) == 1 and lo_que_ve(esc, bruno) == set()
+
+
+def test_el_recibo_de_una_correccion_lleva_siempre_los_mismos_campos(esc):  # noqa: F811
+    tres(esc)
+    lectores, da = quien_dirige_sin_secretos(esc), orden("fusionar", [EVA], {"superviviente": DORA, "revela_identidad": True})
+    recibos = [esc.apply_correction(c, lectores=lectores) for c in (da, da, orden("fusionar", [EVA], {"superviviente": GIL}, n="2"))]
+    assert [r.state for r in recibos] == ["publicado", "publicado", "rechazado"]
+    assert {frozenset(r.model_dump()) for r in recibos} == {frozenset(type(recibos[0]).model_fields)} and recibos[2].equivalencias == []
+
+
 @pytest.mark.parametrize("semilla", range(48))
 def test_al_azar_nada_abre_la_equivalencia_que_alguien_cerro(semilla):
     """Ingerir, cerrar, retirar, y fundir (también en cadena) y deshacer viéndolo todo o sin ver lo secreto, en cualquier orden."""
@@ -457,11 +482,12 @@ def test_al_azar_nada_abre_la_equivalencia_que_alguien_cerro(semilla):
             x, y = azar.sample(vivas, 2)
             lectores = azar.choice([None, quien_dirige_sin_secretos(w)])
             o = orden("fusionar", [x], {"superviviente": y, "revela_identidad": azar.random() < .5}, n=str(n))
+            fuera = {q["id"] for q in nodos(w, M.EQUIVALENCIA, estado="retractada")}
             r = w.apply_correction(o, lectores=lectores)
             hecho = r.state == "publicado" and (x[-4:], y[-4:], lectores is None)
             fusiones += [str(n)] if hecho else []
-            for i in r.equivalencias if hecho else ():       # lo retirado que ve, si ahora dice que sí, vuelve
-                cerradas -= {a.split("|")[2] for a in nodo(w, M.EQUIVALENCIA, i)["aportes"]}
+            for i in fuera & {*r.equivalencias} if hecho else ():      # lo retirado que ve, si ahora dice que sí, vuelve con lo de dentro
+                cerradas -= {a.split("|")[2] for q in [nodo(w, M.EQUIVALENCIA, i), *nodos(w, M.EQUIVALENCIA, absorbida_en=i)] for a in q["aportes"]}
         elif paso == "deshace" and fusiones:
             cual = azar.choice(fusiones)
             lectores = azar.choice([None, quien_dirige_sin_secretos(w)])
