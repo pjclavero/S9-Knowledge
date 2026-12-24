@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Crear un ámbito{% endblock %}
+{% block contenido %}
+<div class="estrecho">
+<h1>Crear un ámbito dentro de {{ donde }}</h1>
+<p class="tipo">Bóveda <span class="ruta">{{ vault_id }}</span></p>
+{{ m.errores_de(errores) }}
+{% if sin_publicar %}
+<p>Todavía no se ha publicado nada en esta bóveda. En cuanto se publique el primer documento se podrán crear campañas, partidas y otros ámbitos.</p>
+{% else %}
+{% if creado %}
+<p class="aviso" role="status">Creado: <bdi>{{ creado.nombre }}</bdi> ({{ creado.nivel|es }}).</p>
+<p>{{ creado.siguiente_es }}</p>
+<h2>Dar acceso en ella</h2>
+{% if personas %}<ul>{% for x in personas %}<li><a href="/administracion/accesos/{{ x.persona_id }}/{{ vault_id }}/{{ creado.ambito_id }}">{{ x.nombre }}</a></li>{% endfor %}</ul>{% else %}<p>Nadie tiene acceso a la bóveda todavía: se da desde la cuenta de cada persona.</p>{% endif %}
+<h2>Crear otro</h2>
+{% endif %}
+<p>Una campaña o una partida separan lo que pasa en ellas de lo demás. No hacen falta si la bóveda es solo de consulta.</p>
+<form method="post" action="/administracion/ambitos/{{ vault_id }}/{{ padre_id }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label for="nivel">Qué es</label>
+  <select id="nivel" name="nivel">{% for n in niveles %}<option value="{{ n.value }}"{% if (puesto.nivel or "campana") == n.value %} selected{% endif %}>{{ n|es }}</option>{% endfor %}</select>
+  <label for="nombre">Nombre</label>
+  <input id="nombre" name="nombre" maxlength="200" required value="{{ puesto.nombre }}">
+  {{ m.motivo("motivo", puesto.motivo) }}
+  <button>Crearlo</button>
+</form>
+{% endif %}
+</div>
+{% endblock %}

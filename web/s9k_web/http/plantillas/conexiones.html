@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Nextcloud{% endblock %}
+{% block contenido %}
+<h1>Conexiones con Nextcloud</h1>
+<p>Siempre de solo lectura. Sirven para comprobar que se llega al servidor y qué bóvedas hay en él. La carpeta de la que se leen los documentos se fija al instalar: una conexión no la cambia.</p>
+{{ m.errores_de(errores) }}
+{% if xs is none %}
+<p>Este servidor no tiene configurada la carpeta de las conexiones.</p>
+{% else %}
+{% if xs %}
+<div class="tabla"><table>
+  <thead><tr><th scope="col">Conexión</th><th scope="col">Dirección</th><th scope="col">Credencial</th><th scope="col">Última prueba</th></tr></thead>
+  <tbody>
+  {% for x in xs %}
+  <tr>
+    <th scope="row"><a href="/administracion/conexiones/{{ x.nombre }}">{{ x.nombre }}</a></th>
+    <td data-titulo="Dirección" class="ruta">{{ x.url_webdav }}</td>
+    <td data-titulo="Credencial">{{ "Guardada" if x.credencial.existe else "Falta" }}</td>
+    <td data-titulo="Última prueba">{% if x.ultima_prueba %}{{ "Bien" if x.ultima_prueba.ok else "Falló" }}, {{ x.ultima_prueba.momento|fecha }}{% else %}Sin probar{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}<p>Ninguna todavía.</p>{% endif %}
+<section class="estrecho">
+<h2>Añadir una</h2>
+<form method="post" action="/administracion/conexiones">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label for="nombre">Nombre para reconocerla</label>
+  <input id="nombre" name="nombre" maxlength="41" required autocomplete="off" value="{{ puesto.get("nombre", "") }}" aria-describedby="nombre-ayuda">
+  <p id="nombre-ayuda" class="ayuda">Minúsculas, cifras y guiones.</p>
+  <label for="url_webdav">Dirección WebDAV</label>
+  <input id="url_webdav" name="url_webdav" maxlength="300" inputmode="url" required autocomplete="off" value="{{ puesto.get("url_webdav", "") }}">
+  <label for="usuario">Usuario en el servidor</label>
+  <input id="usuario" name="usuario" maxlength="120" required autocomplete="off" value="{{ puesto.get("usuario", "") }}">
+  <label for="raiz">Carpeta en la que están las bóvedas</label>
+  <input id="raiz" name="raiz" maxlength="300" autocomplete="off" value="{{ puesto.get("raiz", "") }}" aria-describedby="raiz-ayuda">
+  <p id="raiz-ayuda" class="ayuda">En blanco, la principal.</p>
+  <label for="confirmar_publica">Si el servidor está en Internet, repite el nombre</label>
+  <input id="confirmar_publica" name="confirmar_publica" maxlength="41" autocomplete="off" aria-describedby="publica-ayuda">
+  <p id="publica-ayuda" class="ayuda">En blanco, solo se admite uno de la red propia. En Internet se exige https.</p>
+  {{ m.motivo("motivo", "") }}
+  <button>Añadirla</button>
+</form>
+</section>
+{% endif %}
+{% endblock %}

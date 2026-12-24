@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% set titulo = "Dejar de publicar la bóveda" if publica else "Hacer pública la bóveda" %}
+{% block titulo %}{{ titulo }}{% endblock %}
+{% block contenido %}
+<div class="estrecho">
+<p><a href="/administracion/bovedas">Administrar bóvedas</a></p>
+<h1>{{ titulo }} <span class="ruta">{{ vault_id }}</span></h1>
+{% if publica %}
+<p>Ahora la lee cualquiera. Después, solo quien tenga acceso a ella. Queda en el registro y se avisa a quienes dirigen algo en ella.</p>
+{% else %}
+<p class="advertencia">{{ que_significa }}</p>
+{% endif %}
+{{ m.errores_de(errores) }}
+<form method="post" action="/administracion/bovedas/{{ vault_id }}/publica">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="publica" value="{{ "no" if publica else "si" }}">
+  {{ m.motivo("motivo", motivo) }}
+  {% if not publica %}
+  <label for="clave">Tu contraseña</label>
+  <input id="clave" name="clave" type="password" autocomplete="current-password" maxlength="1024" required>
+  {% endif %}
+  <button>{{ "Dejar de publicarla" if publica else "Hacerla pública" }}</button>
+</form>
+</div>
+{% endblock %}

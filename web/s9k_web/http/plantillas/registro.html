@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Registro{% endblock %}
+{% block contenido %}
+<h1>Registro{% if boveda %} de {{ boveda.nombre_ambito(boveda.activo) or "este ámbito" }}{% endif %}</h1>
+<p>Quién hizo qué y cuándo. No se puede cambiar ni borrar.{% if boveda %} No dice sobre qué, salvo en lo que has hecho tú: administrar no abre lo que no ves.{% endif %}</p>
+{% if xs %}
+<div class="tabla"><table>
+  <caption>{{ "Lo más reciente: " ~ n ~ " entradas" if xs|length == n else xs|length ~ " en total" }}</caption>
+  <thead><tr><th scope="col">Cuándo</th><th scope="col">Quién</th><th scope="col">Qué</th><th scope="col">Cómo acabó</th><th scope="col">Sobre qué</th></tr></thead>
+  <tbody>
+  {% for x in xs %}
+  <tr>
+    <th scope="row">{{ x.instante|instante }}</th>
+    <td data-titulo="Quién">{{ x.persona or "Sin identificar" }}</td>
+    <td data-titulo="Qué">{{ x.accion|legible }}</td>
+    <td data-titulo="Cómo acabó">{{ x.resultado|legible }}</td>
+    <td data-titulo="Sobre qué">{% if x.objeto or (x.vault_id and not boveda) %}<span class="ruta">{{ nombres.get(x.objeto, x.objeto) or "" }}{% if x.vault_id and not boveda %} {{ x.vault_id }}{% endif %}</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% if xs|length == n and n < mas %}<p><a href="{{ ruta }}">Ver las {{ mas }} más recientes</a></p>{% endif %}
+{% else %}
+<p>Nada todavía.</p>
+{% endif %}
+{% endblock %}

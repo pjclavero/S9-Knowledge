@@ -43,6 +43,7 @@ from s9k_contrato.publicacion import (
     MotivoNoAplicada,
     PublishedState,
     Sesion,
+    Destinatario,
     TipoDestinatario,
 )
 from s9k_contrato.web import (
@@ -351,10 +352,13 @@ class Proyeccion:
                 s = Sesion.model_validate_json(r["contenido"])
                 quienes = sorted((self.entidades[i].label, i) for i in s.participantes_autorizados if i in self.entidades)
                 dirige = self._dirige(s.ambito_id)
-                res.append(SesionView(session_id=s.session_id, ambito_id=s.ambito_id, orden=s.orden if dirige else None, titulo=s.titulo,
-                                      fecha_juego=s.fecha_juego, compartida=s.compartida if dirige else None,
-                                      participantes=[n for n, _ in quienes] if dirige else None,
-                                      participantes_ids=[i for _, i in quienes] if dirige else None))
+                v = SesionView(session_id=s.session_id, ambito_id=s.ambito_id, orden=s.orden if dirige else None, titulo=s.titulo,
+                               fecha_juego=s.fecha_juego, compartida=s.compartida if dirige else None,
+                               participantes=[n for n, _ in quienes] if dirige else None,
+                               participantes_ids=[i for _, i in quienes] if dirige else None)
+                # De lo que ve, sin nombres (cambian sin que cambie la sesión). Si participa alguien que no ve, no se nota.
+                res.append(v if not dirige else v.model_copy(update={"version": M.huella(
+                    "sesion", s.session_id, s.titulo, str(s.fecha_juego), str(s.compartida), *sorted(i for _, i in quienes))}))
         return sorted(res, key=lambda s: self._cadena.index(s.ambito_id))
 
     # ------------------------------------------------------------- entidades
@@ -732,7 +736,8 @@ class Proyeccion:
 
     @cached_property
     def reveladas(self) -> list[tuple[int | None, RevelacionView]]:
-        """En orden, cada una con el número de su sesión, que solo sirve para ordenar.
+        """En orden, cada una con el número de su sesión, que solo sirve para ordenar. Las de una sesión que no ve van al final y por su
+        texto: en su sitio dirían entre cuáles cae.
 
         Quien dirige ve el historial de su ámbito; los demás, lo que se les ha revelado a ellos, sin saber a
         quién más. De una revelación con elementos que el lector no ve, solo se muestran los que ve."""
@@ -761,8 +766,12 @@ class Proyeccion:
                 numero, titulo = self._de_sesion(v.ambito_id, v.session_order)
                 res.append((v.session_order, RevelacionView(revelacion_id=r["id"], ambito_id=v.ambito_id, sesion_orden=numero, sesion_titulo=titulo,
                                                             texto_es=textos.revelado(numero, titulo), elementos=elementos, **extra)))
-        return sorted(res, key=lambda x: (self._cadena.index(x[1].ambito_id), -1 if x[0] is None else x[0],
-                                          x[1].elementos[0].texto_es, x[1].revelacion_id))
+
+        def sitio(x: tuple[int | None, RevelacionView]) -> tuple[Any, ...]:
+            orden, v = x
+            sin_ver = v.sesion_orden is None and v.sesion_titulo is None
+            return self._cadena.index(v.ambito_id), sin_ver, 0 if sin_ver else orden, [e.texto_es for e in v.elementos], v.revelacion_id
+        return sorted(res, key=sitio)
 
     @cached_property
     def propuestas(self) -> list[PropuestaRevelacionView]:
@@ -780,6 +789,7 @@ class Proyeccion:
                 continue
             m = MotivoNoAplicada(r["motivo_no_aplicada"]) if r.get("motivo_no_aplicada") else None
             res.append(PropuestaRevelacionView(propuesta_id=r["id"], ambito_id=r["ambito_id"], sesion_orden=orden,
+                                               sesion_titulo=self._de_sesion(r["ambito_id"], orden)[1],
                                                destinatario_es=quien, elementos=elementos, motivo_no_aplicada=m,
                                                motivo_es=textos.texto(m) if m else None))
         return res
@@ -858,7 +868,8 @@ class Proyeccion:
             ms = [Membresia.model_validate_json(r["contenido"]) for r in self._b.buscar(M.MEMBRESIA, "grupo_id", [g["id"]])]
             res.append(GrupoView(grupo_id=g["id"], ambito_id=g["ambito_id"], nombre=g["nombre"], miembros=sorted((
                 MiembroView(personaje_id=m.personaje_id, nombre=self.entidades[m.personaje_id].label,
-                            desde_sesion_orden=m.desde_sesion_orden, hasta_sesion_orden=m.hasta_sesion_orden)
+                            desde_sesion_orden=m.desde_sesion_orden, hasta_sesion_orden=m.hasta_sesion_orden,
+                            version=M.huella("miembro", m.membresia_id, m.estado, str(m.hasta_sesion_orden)))
                 for m in ms if m.personaje_id in self.entidades and self._en_tope(m.ambito_id, m.desde_sesion_orden)),
                 key=lambda x: (x.nombre, x.personaje_id, x.desde_sesion_orden))))
         return sorted(res, key=lambda v: (v.nombre, v.grupo_id))
@@ -1021,6 +1032,10 @@ class Proyeccion:
         """Cómo ve este lector el elemento, o None si no lo ve."""
         return self._texto_elemento(e)
 
+    def destinatario(self, d: Destinatario) -> str | None:
+        """Su nombre, si lo ve."""
+        return self._destinatario(d.tipo.value, d.id)
+
     def visibles(self, refs: Iterable[ElementoRef]) -> list[ElementoVisible]:
         """De esos elementos, los que ve."""
         return self._elementos({clave_elemento(e): e for e in refs}.values())
@@ -1059,14 +1074,17 @@ class Proyeccion:
 
     @cached_property
     def auditoria(self) -> list[AuditEntry]:
-        """El motivo es texto libre: solo lo ve quien dirige y ve TODO lo que la corrección tocó (§5.8.6)."""
+        """El motivo es texto libre: solo lo ve quien dirige y ve TODO lo que la corrección tocó (§5.8.6). Las que podría haber dado
+        (`_correcciones`), con dirigir donde está lo que cambiaron: también si hablan de algo de un ámbito superior que solo lee, y si ya no
+        está publicado."""
+        suyas = {i for i, c in self._correcciones.items() if c.dirige}
         visibles = {}
         rs = sorted(self._b.todos(M.CORRECCION), key=lambda r: (r["registrado_en"], r["id"]))
         for r in rs:
             cambios = json.loads(r["cambios"])
             tocados = {(_POR_PREFIJO.get(prefijo_de(i) or ""), i) for i in r["objetivos"]}
             tocados |= {(e, i) for e, i, *_ in [*cambios["altas"], *cambios["cambios"]] if e not in _INTERNAS}
-            visibles[r["id"]] = all(e is not None and self._tocado_visible(e, i) for e, i in tocados)
+            visibles[r["id"]] = r["id"] in suyas or all(e is not None and self._tocado_visible(e, i) for e, i in tocados)
         return [AuditEntry(correction_id=r["id"], op=r["op"], author=r["autor"], reason_es=r["motivo_es"],
                            created_at=r["registrado_en"], undone=r["estado"] == "deshecha")
                 for r in rs if visibles[r["id"]] and (not r.get("deshace") or visibles.get(r["deshace"], False))]

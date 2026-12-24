@@ -105,6 +105,7 @@ AL_REGISTRAR_SESION = "Su título lo ven los personajes que participan y, si es 
 PRIMERA_SESION = "Es la primera de este ámbito: desde ahora cada persona ve solo hasta la sesión que tenga fijada, y nada si no tiene ninguna; " \
     "lo que se reveló sin sesión deja de verse."
 AL_REGISTRAR_MIEMBRO = "Lo que ya se reveló al grupo no se le abre ni se le quita. Desde ahora recibe lo que se revele al grupo en esas sesiones."
+AL_REVELAR = "Puede llegar además a personajes que aquí no ves. Quien aún no haya llegado a la sesión en que se revela no lo verá todavía."
 SUSTITUYE_DECISIONES = "Cambia también lo que alguien había decidido antes sobre lo que se indica."
 REGRESO_IGUAL = "Ha vuelto con el mismo contenido. Si lo readmites, lo que se publicó de él vuelve a verse enseguida, y se procesa otra vez."
 REGRESO_DISTINTO = ("Ha vuelto con otro contenido. Si lo readmites, se procesa y solo se verá lo de la versión nueva: lo anterior sigue "

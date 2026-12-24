@@ -18,7 +18,7 @@ P, C, A, I, S = "proyeccion.py", "consultas.py", "acceso.py", "instantanea.py", 
 D, N, B, X, O, J, K = "directorio.py", "autenticacion.py", "base.py", "primer_administrador.py", "ordenes.py", "trabajos.py", "cache.py"
 Z, W, V = "contrasenas.py", "perspectivas.py", "vista.py"
 #: Las que empiezan por estas letras se comprueban con las pruebas de cuentas y órdenes; el resto, con las de lectura.
-DE_GESTION = ("D", "N", "O", "T", "A18")
+DE_GESTION = ("D", "N", "O", "T", "A18", "C6")
 # (id, fuga, fichero, original, mutado)
 MUTACIONES = [
     ("B1", "entidad oculta", P, 'r["estado"] != "vigente" or not self._ve(M.ENTIDAD, r["id"])', 'r["estado"] != "vigente"'),
@@ -99,6 +99,7 @@ MUTACIONES = [
                 continue
             ms""", "            ms"),
     ("B47", "número de sesión a quien no la dirige", P, "return orden if self._dirige(ambito_id) else None, r[", "return orden, r["),
+    ("B49", "entre qué sesiones cae una revelación de otra que no ve", P, "sin_ver = v.sesion_orden is None and v.sesion_titulo is None", "sin_ver = orden is None"),
     ("B48", "título de una sesión que no ve", P, "if r is not None and self._ve_sesion(r) else None", "if r is not None else None"),
     ("B25", "miembro oculto o posterior al tope", P, 'for m in ms if m.personaje_id in self.entidades and self._en_tope(m.ambito_id, m.desde_sesion_orden)', "for m in ms if m.personaje_id in self.entidades"),
     ("B26", "documento oculto en la lista", P, '            if self._ve(M.DOCUMENTO, d["id"]):\n                fs', "            if True:\n                fs"),
@@ -122,7 +123,8 @@ MUTACIONES = [
      'contrasena=? AND activa=1",\n                             (cifrada, persona_id, p["contrasena"])', '? IS NOT NULL AND activa=1",\n                             (cifrada, persona_id, p["contrasena"])'),
     ("N15", "intento frenado sin anotar", N, 'self._b.anotar(c, p["persona_id"] if p else None, "inicio_de_sesion", resultado="frenada")', "pass"),
     ("N16", "sin tope global", N, "if n_red and fallos(todos, ahora - VENTANA_S)[0] >= TOPE_GLOBAL:", "if False:"),
-    ("N17", "cada petición escribe en la base", N, 'if ahora - r["vista"] >= REFRESCO_S:', "if True:"),
+    ("N17", "cada petición escribe en la base", N, 'ahora - r["vista"] >= REFRESCO_S:', "True:"),
+    ("N31", "una página que se actualiza sola alarga la sesión", N, "if pasiva is not True and ahora", "if ahora"),
     ("N8", "cuenta inexistente delatada por el tiempo", N,
      'bien = contrasenas.comprobar(contrasena, p["contrasena"] if p and p["contrasena"] else _NADIE)', 'bien = p is not None and contrasenas.comprobar(contrasena, p["contrasena"])'),
     ("N9", "cualquiera gestiona cuentas", N, ".fetchone():\n            raise SinPermiso\n\n    @interna\n    def exigir_sistema", ".fetchone():\n            pass\n\n    @interna\n    def exigir_sistema"),
@@ -178,6 +180,10 @@ MUTACIONES = [
     ("O8", "orden sin anotar antes", O, "            cx.solicitar = solicitar\n", ""),
     ("O9", "el rechazo repite el texto del escritor", O, "            e = _rechazo(sorted({str(x.code) for x in r.rejected}))\n", "            e = _rechazo(sorted({str(x.code) for x in r.rejected}))\n            e.args = tuple(x.message_es for x in r.rejected)\n"),
     ("O10", "la denegación apunta el objeto buscado", O, 'self._anotar(persona_id, accion, "denegada", orden=numero)', 'cerrar("denegada")'),
+    ("O113", "revelar sin haber visto a quién llega", O, "        if con_huella and x.huella != huella:\n            raise VistaCambiada\n", ""),
+    ("O114", "revelar sin decir qué revisión se vio", O, '{**x.payload, "vista": {"revision": x.revision}}, motivo)\n                return', "x.payload, motivo)\n                return"),
+    ("O115", "revelación reenviada a quien no se enseñó", O, "                if x.huella != vista:\n                    raise\n", ""),
+    ("O116", "propuesta aceptada sin haber visto a quién llega", O, "motivo, huella, con_huella=aceptar)", "motivo, huella, con_huella=False)"),
     ("O11", "volver a revelar sin citar la revocación", O, "            n += 1\n        return n, cita", "            n += 1\n        return 0, None"),
     ("O12", "proveedores sin ser del sistema", O, "        self._cuentas.exigir_sistema(persona_id)\n        if servicio", "        if servicio"),
     ("O13", "métodos internos de proveedores", O, "        if orden not in cambios:\n            raise PeticionInvalida\n", ""),
@@ -243,13 +249,23 @@ MUTACIONES = [
     ("O79", "recuentos de una bóveda a quien administra el sistema", O, "        if vault_id is None:\n            return m\n", "        return m\n"),
     ("O80", "llamadas con su bóveda y su trabajo", O, 'if k not in ("vault_id", "job_id")}', "}"),
     ("O81", "llamadas de una bóveda contadas en el resumen", O, "if de_una else r", "if False else r"),
-    ("O106", "sesión registrada sin haber visto lo que abre", O, "            if v.huella != huella:\n                raise VistaCambiada\n            cx.solicitar()", "            cx.solicitar()"),
+    ("O106", "sesión registrada sin haber visto lo que abre", O, "                if v.huella != huella:\n                    raise VistaCambiada\n                cx.solicitar()", "                cx.solicitar()"),
+    ("O119", "dos cambios de sesión a la vez", O, "accion, objeto, motivo=motivo) as cx, self._catalogo:", "accion, objeto, motivo=motivo) as cx:"),
+    ("O120", "sesión registrada sin decir qué revisión se vio", O, "mandar(nuevo, **_vista_de(mandar, cx.b.revision))", "mandar(nuevo)"),
+    ("O121", "corrección propia perdida al retirar", P, 'r["id"] in suyas or all(e is not None', "all(e is not None"),
+    ("O126", "auditoría: motivo a quien solo clasifica", P, "self._correcciones.items() if c.dirige}", "self._correcciones.items()}"),
+    ("O125", "corrección de algo retirado, sin mirar su nivel", P, 'estado_de(self._b, {**r, "nivel": n})', 'estado_de(self._b, {**r, "nivel": "general"})'),
+    ("O122", "sesión cambiada desde que se abrió el formulario", O, "                _es_la_que_vio(version, ya is not None, suya.version", "                suya and (suya.version"),
+    ("O123", "membresía cambiada desde que se abrió el formulario", O, "                _es_la_que_vio(version, ya is not None, next(", "                (next("),
+    ("O124", "cambio que no se ve, delatado por la versión de la sesión", P, "*sorted(i for _, i in quienes))}))", "*sorted(s.participantes_autorizados))}))"),
     ("O107", "lo que revelaría la regla, sin enseñarlo", O, "            abre = [r for r in p.revelaciones if r.revelacion_id not in habia]", "            abre = []"),
     ("O108", "lo que sale al registrar la sesión, sin enseñarlo", O, "            aparecen = [v for v in p.visibles(citan) if", "            aparecen = [v for v in () if"),
     ("O109", "participante que no ve, quitado sin decirlo", O, "sorted({*participantes} | sin_ver)", "sorted(participantes)"),
     ("O110", "alguien que no es personaje de ese ámbito en una sesión", O, "            if not {*participantes} <= (estaban & {*cx.p.entidades}) | self._personajes(cx):", "            if False:"),
     ("O111", "alguien que no es personaje de ese ámbito en un grupo", O, "            if personaje_id not in self._personajes(cx) and not suyas:", "            if False:"),
     ("O112", "un grupo que ya hay, cambiado de nombre", O, "            if (ya := next((g for g in cx.p.grupos if g.grupo_id == ident), None)) is not None:", "            if (ya := None) is not None:"),
+    ("O117", "consumo exacto de una bóveda", O, "n = int(n + 0.5) * paso", "n = n * paso"),
+    ("O118", "consumo pequeño de una bóveda dado como cero", O, "        if 0 < n < 1:\n", "        if False:\n"),
     ("O102", "consumo de una bóveda por horas", O, "(x < 0 or x % _DIA)", "x < 0"),
     ("O103", "consumo de una bóveda en el día en curso", O, "hasta = hoy if hasta is None else hasta", "hasta = hoy + _DIA if hasta is None else hasta"),
     ("O104", "resumen de una bóveda por horas", O, "        if de_una:                                           # mismos", "        if False:                                           # mismos"),

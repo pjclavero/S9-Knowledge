@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}{{ v.nombre }}{% endblock %}
+{% block contenido %}
+{% set aqui = "/administracion/conexiones/" ~ v.nombre %}
+<p><a href="/administracion/conexiones">Conexiones con Nextcloud</a></p>
+<h1>{{ v.nombre }}</h1>
+<p class="tipo">Solo lectura · {{ "En Internet" if v.publica else "En la red propia" }}</p>
+{{ m.errores_de(errores) }}
+{% for x in v.avisos %}<p class="advertencia">{{ x }}</p>{% endfor %}
+{% if prueba %}
+<p class="{{ "aviso" if prueba.ok else "error" }}" role="status">{% if prueba.ok %}Se llega al servidor. Hay {{ prueba.carpetas|cifra }} {{ "carpeta" if prueba.carpetas == 1 else "carpetas" }}.{% else %}La prueba ha fallado. {{ prueba.error|legible if prueba.error else "" }}{% endif %}</p>
+{% endif %}
+<dl>
+  <dt>Dirección</dt><dd class="ruta">{{ v.url_webdav }}</dd>
+  <dt>Usuario</dt><dd>{{ v.usuario }}</dd>
+  <dt>Carpeta</dt><dd>{{ v.raiz or "La principal" }}</dd>
+  <dt>Credencial</dt><dd>{% if v.credencial.existe %}Guardada{% if v.credencial.pista %} ({{ v.credencial.pista }}){% endif %}{% else %}No hay{% endif %}</dd>
+  <dt>Última prueba</dt><dd>{% if v.ultima_prueba %}{{ "Bien" if v.ultima_prueba.ok else "Falló" }}, {{ v.ultima_prueba.momento|fecha }}{% else %}Sin probar{% endif %}</dd>
+</dl>
+{% if hay %}
+<section>
+<h2>Bóvedas que hay allí <span class="cuenta">({{ hay.bovedas|length }})</span></h2>
+{% if hay.bovedas %}<ul>{% for x in hay.bovedas %}<li><bdi>{{ x.carpeta }}</bdi> <span class="ruta">{{ x.vault_id }}</span></li>{% endfor %}</ul>{% else %}<p>Ninguna carpeta que sirva como bóveda.</p>{% endif %}
+{% if hay.descartadas %}
+<h3>No se pueden usar</h3>
+<ul>{% for x in hay.descartadas %}<li><bdi>{{ x.carpeta }}</bdi>: {{ x.motivo|legible }}</li>{% endfor %}</ul>
+{% endif %}
+</section>
+{% endif %}
+<section>
+<h2>Órdenes</h2>
+{% if v.credencial.existe %}
+<form method="post" action="{{ aqui }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <button name="que" value="bovedas">Ver qué bóvedas hay</button>
+</form>
+{{ m.orden(aqui, csrf, "Probar la conexión", [("probar", "Probar")], "motivo-prueba") }}
+{% endif %}
+{% call m.orden(aqui, csrf, "Cambiar la credencial" if v.credencial.existe else "Guardar la credencial", [("credencial", "Guardar")], "motivo-credencial") %}
+<label for="credencial">Contraseña de aplicación</label>
+<input id="credencial" name="credencial" type="password" autocomplete="new-password" maxlength="4096" required aria-describedby="credencial-ayuda">
+<p id="credencial-ayuda" class="ayuda">Mejor una propia de esta aplicación, creada en Nextcloud, y no la de la cuenta. Se guarda cifrada y no vuelve a enseñarse.</p>
+{% endcall %}
+{% if v.credencial.existe %}{{ m.orden(aqui, csrf, "Borrar la credencial", [("borrar_credencial", "Borrarla")], "motivo-borrar") }}{% endif %}
+{% call m.orden(aqui, csrf, "Quitar la conexión", [("baja", "Quitarla")], "motivo-baja") %}
+<p>Se borra también su credencial. En el servidor y en lo ya publicado no cambia nada.</p>
+<label for="confirma-baja">Para confirmarlo, escribe {{ v.nombre }}</label>
+<input id="confirma-baja" name="confirmacion" maxlength="41" required autocomplete="off">
+{% endcall %}
+</section>
+{% endblock %}
