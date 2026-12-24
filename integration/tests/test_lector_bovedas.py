@@ -274,8 +274,33 @@ def test_un_renombrado_actualiza_la_ruta_del_trabajo_pendiente_y_avisa_al_escrit
     assert esc.rutas == [(V1, alta.document_id, "b-2.txt")] and lector.pendientes_escritor() == []
 
 
-def test_baja_y_regreso_repone_la_fuente_y_reencola(arbol):
-    """(4, A3) Un documento dado de baja que vuelve: `reponer_fuente`, revisión nueva y trabajo nuevo."""
+def test_un_renombrado_que_el_escritor_rechaza_se_dice(arbol):
+    """(H7) Rechazado con su código: suceso, y no se reintenta. Un fallo del código no es un rechazo: queda pendiente."""
+    raiz, _, lector = arbol
+    alta = {x.ruta: x for x in _dos_pasadas(raiz, lector)}["b.txt"]
+    base = raiz / "Bóveda Uno"
+
+    class Escritor:
+        error = TypeError("programación")
+
+        def cambiar_ruta(self, vault_id, document_id, ruta):
+            raise self.error
+    esc = lector.escritor = Escritor()
+    (base / "b.txt").rename(base / "b-2.txt")
+    assert [x.motivo for x in _dos_pasadas(raiz, lector) if x.tipo == "aviso"] == ["cambiar_ruta_pendiente_en_escritor"]
+    assert [x["document_id"] for x in lector.pendientes_escritor()] == [alta.document_id]
+    esc.error = RuntimeError("no")
+    esc.error.codigo = "RUTA_NO_VALIDA"
+    assert [(x.tipo, x.motivo, x.document_id) for x in lector.pasada()] == [
+        ("aviso", "cambiar_ruta_rechazado_por_el_escritor", alta.document_id)]
+    assert lector.pendientes_escritor() == [] and lector.pasada() == []
+    esc.error.codigo = "FUENTE_NO_PUBLICADA"                 # aún sin publicar: no hay ruta que cambiar, ni nada que decir
+    (base / "b-2.txt").rename(base / "b-3.txt")
+    assert [x.tipo for x in _dos_pasadas(raiz, lector)] == ["renombrado"] and lector.pendientes_escritor() == []
+
+
+def test_lo_dado_de_baja_que_vuelve_espera_a_una_persona(arbol):
+    """(4, A3, H7) Ni se repone ni se encola solo. Si se vuelve a ir, no hay nada que decidir; si vuelve, se pregunta otra vez."""
     raiz, cola, lector = arbol
     alta = {x.ruta: x for x in _dos_pasadas(raiz, lector)}["b.txt"]
     b = raiz / "Bóveda Uno" / "b.txt"
@@ -285,17 +310,17 @@ def test_baja_y_regreso_repone_la_fuente_y_reencola(arbol):
     with lector._con() as c:
         c.execute("UPDATE documentos SET estado='baja' WHERE document_id=?", (alta.document_id,))
 
-    class Escritor:
-        repuestas = []
-
-        def reponer_fuente(self, vault_id, document_id, *, autor, motivo):
-            self.repuestas.append(document_id)
-    lector.escritor = Escritor()
-    b.write_bytes(contenido)
-    _mtime(b, VIEJO)
-    (x,) = _dos_pasadas(raiz, lector)
-    assert (x.tipo, x.document_id, x.revision) == ("alta", alta.document_id, 2) and x.job_id != alta.job_id
-    assert Escritor.repuestas == [alta.document_id] and cola.trabajo(x.job_id)["revision"] == 2
+    lector.escritor, trabajos = object(), len(cola.trabajos())              # no sabe hacer nada: no se le llama
+    for _ in range(2):
+        b.write_bytes(contenido)
+        _mtime(b, VIEJO)
+        (x,) = _dos_pasadas(raiz, lector)
+        assert (x.tipo, x.document_id, x.motivo, x.job_id) == ("regreso", alta.document_id, "mismo_contenido", None)
+        f = lector.documentos(V1)["b.txt"]
+        assert (f["estado"], f["revision"], f["regreso_pendiente"], len(cola.trabajos())) == ("baja", 1, 1, trabajos)
+        assert lector.pasada() == []
+        b.unlink()
+        assert lector.pasada() == [] and lector.documentos(V1)["b.txt"]["regreso_pendiente"] == 0
 
 
 def test_boveda_vacia_desaparecida_o_raiz_vacia_es_un_aviso_no_un_borrado(arbol):

@@ -22,8 +22,12 @@ latido en un hilo aparte y recuperación de huérfanos antes de cada reclamació
 - fallos pasajeros (origen o escritor no disponibles) → `Cola.aplazar` (espera creciente, sin gastar intentos);
 - continuaciones solo con progreso, con tope (`MAX_CONTINUACIONES`) y con `dir_reanudacion`;
 - todas las operaciones del dueño usan el identificador de SU reclamación; un fallo del latido es pérdida;
-- ámbito y nivel vigentes: los publicados (`escritor.ambito_y_nivel`); un documento nuevo va a la raíz y queda
-  pendiente de clasificación;
+- ámbito y nivel vigentes: los publicados (`escritor.ambito_y_nivel`), leídos antes de cada lote; el escritor los
+  comprueba al publicarlo y, si una persona los cambió entre medias, el lote se rehace. Un documento nuevo va a la
+  raíz y queda pendiente de clasificación;
+- otra parada de emergencia, de cualquier worker, se mira entre fragmentos: el trabajo vuelve a la cola como estaba;
+- un fallo del código (al consultar el escritor, trocear o preparar la búsqueda) es un `error_interno`, nunca un
+  documento ilegible, y no deja el trabajo a medias en la cola;
 - contadores acumulados entre ejecuciones y continuaciones: el cierre no depende de lo hecho en la última.
 """
 from __future__ import annotations
@@ -49,6 +53,10 @@ from .errores import ConfiguracionInvalida, ErrorIntegracion, OrigenNoDisponible
 from .politica import EVALUACIONES
 
 SALIDA_PARADA = 7
+#: Código con el que el escritor rechaza un lote construido con un ámbito o un nivel que ya no son los del documento.
+CLASIFICACION_CAMBIADA = "CLASIFICACION_CAMBIADA"
+#: Veces que se intenta el mismo lote si alguien reclasifica el documento cada vez que está en el motor.
+MAX_CAMBIOS_DE_CLASIFICACION = 3
 log = logging.getLogger(__name__)
 CHUNKING_VERSION = "b-fragmentacion-2"
 #: Continuaciones encadenadas como mucho por plazo agotado (después, decisión humana).
@@ -247,13 +255,6 @@ class Worker:
                 # La versión encolada ya no existe: el lector de bóvedas encolará la nueva.
                 return self._terminar(t, JobState.fallido, "documento_cambiado")
             doc = leer_fuente(ruta, nombre=ruta.name, **self._opciones_lectura())
-            ambito, nivel = self._ambito(vault, t["document_id"])
-            self.cola.anotar(job, t["bloqueado_por"], etapa=Stage.fragmentando.value)
-            chunks = fragmentar(doc, vault_id=vault, vault_path=t["ruta"], source_hash=t["source_hash"],
-                                document_revision=revision, run_id=derive_id("run", vault, job), job_id=job,
-                                config_snapshot_id=config_id("worker", version),
-                                max_caracteres=self.max_caracteres, document_id=t["document_id"],
-                                ambito=ambito, visibilidad_documental=nivel)
         except ParadaFinal as exc:
             self._detener(t, exc)          # también durante la lectura o el OCR
             raise
@@ -264,7 +265,21 @@ class Worker:
             if isinstance(exc, FileNotFoundError):
                 return self._aplazar(t, "origen_no_disponible", "el documento no está en su ruta")
             return self._terminar(t, JobState.fallido, "documento_ilegible", self._mensaje_seguro(exc))
-        document_id = chunks[0].document_id if chunks else (t["document_id"] or derive_id("doc", vault, t["ruta"]))
+
+        def trocear(ambito: Any, nivel: Any) -> list[Any]:
+            return fragmentar(doc, vault_id=vault, vault_path=t["ruta"], source_hash=t["source_hash"],
+                              document_revision=revision, run_id=derive_id("run", vault, job), job_id=job,
+                              config_snapshot_id=config_id("worker", version),
+                              max_caracteres=self.max_caracteres, document_id=t["document_id"],
+                              ambito=ambito, visibilidad_documental=nivel)
+        document_id = t["document_id"] or derive_id("doc", vault, t["ruta"])
+        try:                                                 # el documento ya se leyó: lo que falle aquí no es culpa suya
+            self.cola.anotar(job, t["bloqueado_por"], etapa=Stage.fragmentando.value)
+            vigente = self._ambito(vault, t["document_id"])
+            chunks = trocear(*vigente)
+        except Exception as exc:  # noqa: BLE001
+            return self._fallo_de_codigo(t, exc, document_id, version, [])
+        document_id = chunks[0].document_id if chunks else document_id
         no_leidas = self.paginas_no_leidas(doc)
         avisos = [{"code": "regiones_sin_leer", "severidad": "aviso", "pagina": n,
                    "message_es": f"página {n}: {f['regiones_sin_leer']} regiones de imagen sin leer (tope por página)"}
@@ -291,41 +306,64 @@ class Worker:
                     return JobState.ejecutando          # ya no es nuestro: quien lo tenga lo cerrará
                 if self.cola.cancelacion_pedida(job):
                     return self._terminar(t, JobState.cancelado, "cancelado", "cancelado a petición")
+                if self.cola.parada() is not None:      # otro worker ha parado la cola: no se manda nada más al motor
+                    self.cola.ceder(job, t["bloqueado_por"])
+                    return JobState.pendiente
                 if i and self.reloj() - inicio >= self.plazo_s:     # al menos un lote por ejecución
                     return self._continuar(t, document_id, version, n_al_empezar)
-                lote = pendientes[i:i + self.lote_fragmentos]
-                ambito_lote, nivel_lote = contexto_de_ambito(lote)
-                ctx = EngineContext(vault_id=vault, run_id=derive_id("run", vault, job), job_id=job,
-                                    config_snapshot_id=config_id("worker", version),
-                                    deadline_seconds=max(1.0, self.plazo_s - (self.reloj() - inicio)),
-                                    providers=self.conjunto(), lookup=self.busqueda(), ambito=ambito_lote,
-                                    nivel_lote=nivel_lote,
-                                    settings=EngineSettings(max_context_tokens=NUM_CTX, max_output_tokens=2048))
-                ids = {c.chunk_id for c in lote}
-                previo = {k: v for k, v in todos.items() if k not in ids}
-                try:
-                    res = ejecutar(self.motor(), lote, ctx, contexto_previo=previo)
-                except Exception as exc:  # noqa: BLE001 - ParadaFinal no es Exception: sigue su camino
-                    return self._error_interno(t, exc, document_id, version, no_leidas + avisos)
-                if not res.valido:
-                    fallidos |= ids                      # un lote inválido no se publica: queda fallido
-                    continue
-                batch: KnowledgeBatch = res.batch
-                if self.cola.cancelacion_pedida(job) or (latido is not None and latido.perdido):
-                    # Cancelado (p. ej. baja confirmada) o perdido mientras trabajaba el motor: no se publica.
-                    return (self._terminar(t, JobState.cancelado, "cancelado", "cancelado a petición")
-                            if not (latido is not None and latido.perdido) else JobState.ejecutando)
-                self.cola.anotar(job, t["bloqueado_por"], etapa=Stage.publicando.value)
-                try:
-                    # Con el texto de toda la versión sabe el escritor si lo que alguien ocultó sigue en ella.
-                    entera = {"version": todos} if getattr(self.escritor, "admite_version", False) else {}
-                    recibo = self.escritor.publish(batch, {c.chunk_id: c for c in lote}, **entera)
-                except Exception as exc:  # noqa: BLE001
-                    if es_pasajero(exc):                 # lo confirmado se queda; el resto, más tarde
-                        return self._aplazar(t, "escritor_no_disponible", "el escritor no está disponible")
-                    if not self.rechazo_declarado(exc):  # un fallo del código, no del contenido
+                ids = {c.chunk_id for c in pendientes[i:i + self.lote_fragmentos]}
+                batch: KnowledgeBatch | None = None
+                recibo = None
+                for _ in range(MAX_CAMBIOS_DE_CLASIFICACION):
+                    try:
+                        hoy = self._ambito(vault, document_id)
+                        if hoy != vigente:               # una persona lo ha reclasificado: los mismos fragmentos, donde estén hoy
+                            todos, vigente = {c.chunk_id: c for c in trocear(*hoy)}, hoy
+                        lote = [c for c in todos.values() if c.chunk_id in ids]
+                        ambito_lote, nivel_lote = contexto_de_ambito(lote)
+                        ctx = EngineContext(vault_id=vault, run_id=derive_id("run", vault, job), job_id=job,
+                                            config_snapshot_id=config_id("worker", version),
+                                            deadline_seconds=max(1.0, self.plazo_s - (self.reloj() - inicio)),
+                                            providers=self.conjunto(), lookup=self.busqueda(), ambito=ambito_lote,
+                                            nivel_lote=nivel_lote,
+                                            settings=EngineSettings(max_context_tokens=NUM_CTX, max_output_tokens=2048))
+                    except Exception as exc:  # noqa: BLE001
+                        return self._fallo_de_codigo(t, exc, document_id, version, no_leidas + avisos)
+                    previo = {k: v for k, v in todos.items() if k not in ids}
+                    try:
+                        res = ejecutar(self.motor(), lote, ctx, contexto_previo=previo)
+                    except Exception as exc:  # noqa: BLE001 - ParadaFinal no es Exception: sigue su camino
                         return self._error_interno(t, exc, document_id, version, no_leidas + avisos)
-                    fallidos |= ids                      # rechazo declarado del escritor (con su código)
+                    batch = res.batch if res.valido else None
+                    if batch is None:
+                        break                            # un lote inválido no se publica: queda fallido
+                    if self.cola.cancelacion_pedida(job) or (latido is not None and latido.perdido):
+                        # Cancelado (p. ej. baja confirmada) o perdido mientras trabajaba el motor: no se publica.
+                        return (self._terminar(t, JobState.cancelado, "cancelado", "cancelado a petición")
+                                if not (latido is not None and latido.perdido) else JobState.ejecutando)
+                    self.cola.anotar(job, t["bloqueado_por"], etapa=Stage.publicando.value)
+                    try:
+                        # Con el texto de toda la versión sabe el escritor si lo que alguien ocultó sigue en ella.
+                        extra = {"version": todos} if getattr(self.escritor, "admite_version", False) else {}
+                        if getattr(self.escritor, "admite_vigente", False) and None not in vigente:
+                            extra["vigente"] = vigente
+                        recibo = self.escritor.publish(batch, {c.chunk_id: c for c in lote}, **extra)
+                    except Exception as exc:  # noqa: BLE001
+                        if es_pasajero(exc):             # lo confirmado se queda; el resto, más tarde
+                            return self._aplazar(t, "escritor_no_disponible", "el escritor no está disponible")
+                        if not self.rechazo_declarado(exc):  # un fallo del código, no del contenido
+                            return self._error_interno(t, exc, document_id, version, no_leidas + avisos)
+                        break                            # rechazo declarado del escritor (con su código)
+                    if CLASIFICACION_CAMBIADA not in {str(x.code) for x in recibo.rejected}:
+                        break
+                    recibo = None                        # se ha reclasificado mientras trabajaba el motor: otra vez, con lo de hoy
+                else:
+                    hechos = self.cola.hechos(vault, document_id, t["source_hash"], version)
+                    return self._terminar(t, JobState.parcial if hechos else JobState.fallido, "clasificacion_cambiada",
+                                          "el documento cambia de ámbito o de nivel mientras se procesa: pendiente de decisión",
+                                          extra=no_leidas + avisos, requiere_decision=True)
+                if batch is None or recibo is None:
+                    fallidos |= ids
                     continue
                 cont["entities_extracted"] += len(batch.entities)
                 cont["claims_extracted"] += len(batch.claims)
@@ -362,6 +400,12 @@ class Worker:
         """Módulo y línea donde saltó la excepción (el último marco), sin rutas: `escritor:123`."""
         marcos = traceback.extract_tb(exc.__traceback__) if exc.__traceback__ else []
         return f"{Path(marcos[-1].filename).stem}:{marcos[-1].lineno}" if marcos else "desconocido"
+
+    def _fallo_de_codigo(self, t: dict, exc: Exception, document_id: str, version: str, extra: list[dict]) -> JobState:
+        """Al preparar el trabajo o un lote: si el escritor (o su base) no responde, más tarde; si no, error interno."""
+        if es_pasajero(exc):
+            return self._aplazar(t, "escritor_no_disponible", "el escritor no está disponible")
+        return self._error_interno(t, exc, document_id, version, extra)
 
     def _error_interno(self, t: dict, exc: Exception, document_id: str, version: str,
                        extra: list[dict]) -> JobState:

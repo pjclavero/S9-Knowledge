@@ -18,7 +18,7 @@ elige por configuración (un fichero no decide qué código se importa): es el d
 (`crear_escritor(**escritor_opciones)`), o el que se inyecte al llamar a `main`/`ejecutar_orden`. Del escritor salen
 también la búsqueda sobre lo PUBLICADO para el motor (`escritor.crear_lookup(proveedores)`, obligatoria: sin ella el
 motor trabajaría sin ver lo ya publicado), el ámbito y el nivel vigentes de cada documento (`ambito_y_nivel`) y los
-renombrados y regresos (`cambiar_ruta`, `reponer_fuente`). Se cierra SIEMPRE al terminar (`cerrar`), también si
+renombrados (`cambiar_ruta`). Se cierra SIEMPRE al terminar (`cerrar`), también si
 algo falla. La lectura OCR ya hecha se guarda en `estado/reanudacion-ocr` (una continuación no la repite).
 Ninguna ruta de estado ni de proveedores puede estar dentro de las bóvedas.
 
