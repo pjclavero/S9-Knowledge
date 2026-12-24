@@ -308,6 +308,45 @@ def test_una_nota_personal_nunca_se_une_con_lo_que_dice_la_partida(esc, notas_an
             assert publicar(esc, n).claims_written == 0
 
 
+def test_fundir_la_entidad_que_nacio_en_una_nota_no_cierra_lo_que_dicen_los_demas():
+    """Lo que la partida decía de ella y lo que diga después se ve igual se publicara antes la nota o el documento."""
+    res = []
+    for nota_antes in (True, False):
+        w = _escritor_en_memoria()
+
+        def dice(doc, nivel, frase, verbo, alias=None):
+            l = Lote(doc, ambito=P1, nivel=nivel, doc=doc)
+            e = l.frase(frase)
+            de_ella = dict(alias=[(alias, [e])], description_es=f"La del {doc}", description_evidence_ids=[e]) if alias else {}
+            l.afirma(l.entidad("Eva", e, **de_ella), verbo, "de noche", e, clave=doc)
+            publicar(w, l)
+        una = Lote("una", ambito=P1, nivel="partida", doc="una")
+        dora = una.entidad("Dora", una.frase("Dora calla"))
+        publicar(w, una)
+        pasos = [("nota", "usuario", "Eva canta de noche", "canta"), ("cuento", "partida", "Eva, la Garza, rie de noche", "rie", "la Garza")]
+        for p in pasos if nota_antes else pasos[::-1]:
+            dice(*p)
+        assert nodo(w, M.ENTIDAD, ent("Eva"))["nivel"] == ("usuario" if nota_antes else "partida")
+        corregir(w, "fusionar", [ent("Eva")], {"superviviente": dora})
+        dice("relato", "partida", "Eva, la Grulla, baila de noche", "baila", "la Grulla")
+        res.append(sorted((r["nivel"], r["estado"], r.get("texto") or r["predicado_codigo"], r.get("titular_id") or r["sujeto_id"])
+                          for e in (M.AFIRMACION, M.NOMBRE, M.DESCRIPCION) for r in nodos(w, e) if r.get("texto") not in ("Dora", "Eva")))
+    assert res[0] == sorted([("usuario", "vigente", "canta", dora)] + [("partida", "vigente", x, dora) for x in (
+        "rie", "baila", "la Garza", "la Grulla", "La del cuento", "La del relato")])
+    assert res[1] == res[0]
+
+
+def test_el_recibo_de_una_revelacion_dice_el_id_con_el_que_se_revoca(esc):  # noqa: F811
+    _, bruno = base_partida(esc)
+    l = Lote("una", ambito=P1, nivel="director", doc="una")
+    dora = l.entidad("Dora", l.frase("Dora canta de noche"))
+    publicar(esc, l)
+    rev = revelacion(P1, [elemento("nombre", dora, "Dora")], Destinatario(tipo="personaje", id=bruno), 3)
+    ids = [esc.apply_revelation(rev).batch_id for _ in range(2)]                       # también al repetirla
+    assert ids == [nodos(esc, M.REVELACION)[0]["id"]] * 2 and ids[0] != rev.revelacion_id
+    assert corregir(esc, "revocar_revelacion", ids[:1]).concesiones_revocadas == 1
+
+
 @pytest.mark.parametrize("de_la_nota", ["Eva", "Dora"])
 def test_fusionar_no_cierra_una_equivalencia_por_lo_que_dice_una_nota_personal(esc, de_la_nota):  # noqa: F811
     poblar(esc)

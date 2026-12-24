@@ -52,6 +52,7 @@ class Efecto:
     aplicadas: int = 0
     concesiones: int = 0
     revocadas: int = 0
+    guardada: str | None = None                              # id con el que consta la revelación: el que pide revocarla
 
 
 # ----------------------------------------------------------------- piezas
@@ -272,7 +273,7 @@ def aplicar(cx: Contexto, r: Revelacion, *, interna: bool = False) -> Efecto:
             raise NoAplicable(INDEBIDA, "esta revelación fue corregida o revocada: revelar de nuevo exige otra "
                               "generación que cite la revocación", r.revelacion_id)
         _ya_revelada(cx, r, vigentes, quien)
-        return Efecto()
+        return Efecto(guardada=vigentes[0]["id"])
     if r.estado != EstadoRevelacion.vigente:
         raise NoAplicable(INDEBIDA, "una revelación nueva se registra vigente", r.revelacion_id)
     if (r.procedencia == ProcedenciaRevelacion.regla_sesion_compartida) and not interna:
@@ -314,7 +315,7 @@ def aplicar(cx: Contexto, r: Revelacion, *, interna: bool = False) -> Efecto:
         guardar_concesion(cx, c, registros.get(clave_elemento(c.elemento)))
     if propuesta is not None:
         cx.b.cambiar(M.PROPUESTA, propuesta["id"], estado="aplicada", motivo_no_aplicada=None, revelacion_id=ident)
-    return Efecto(aplicadas=1, concesiones=len(res.concesiones), revocadas=revocadas)
+    return Efecto(aplicadas=1, concesiones=len(res.concesiones), revocadas=revocadas, guardada=ident)
 
 
 def registro_de_revocacion(cx: Contexto, ident: str, por: str, motivo: str) -> Revelacion:
