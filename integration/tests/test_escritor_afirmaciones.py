@@ -11,8 +11,15 @@ from escritor_fabrica import P1, P2, V, Lote, elemento, revelacion
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Destinatario
 from s9k_contrato.web import Permiso
-from s9k_integracion.escritor import modelo as M
-from s9k_integracion.escritor.lectura import avisos_para, texto_para, ver_afirmacion
+from s9k_integracion.escritor import modelo as M, revelaciones
+from s9k_integracion.escritor.lectura import (
+    avisos_para,
+    contradicciones_para,
+    nombres_para,
+    participantes_para,
+    texto_para,
+    ver_afirmacion,
+)
 from test_escritor import _activar, base_partida, corregir, jugador, leer, nodo, nodos, publicar
 from test_escritor_ambito import _escritor_en_memoria, mover
 from test_escritor_ocultacion import MOTOR
@@ -37,7 +44,10 @@ def lo_que_leen(esc, bruno):
         res = []
         for r in b.listar(M.AFIRMACION):
             if (d := ver_afirmacion(b, r["id"], ctx)).visible:
-                c = json.loads(texto_para(b, r["id"], ctx))
+                if (texto := texto_para(b, r["id"], ctx)) is None:         # no consta con qué palabras se puede decir
+                    res.append((r["predicado_codigo"], None, []))
+                    continue
+                c = json.loads(texto)
                 citas = sorted(b.nodo(M.EVIDENCIA, i)["cita"] for i in d.evidencias_visibles)
                 res.append((c["object_value"]["original_text"], c["predicate_original"], citas))
         return sorted(res)
@@ -452,3 +462,166 @@ def test_no_se_dice_que_ha_cambiado_por_una_fuente_que_no_ve_y_por_una_que_ve_si
         dice("cuento", "partida")
         dichos.append(codigos())
     assert dichos == [[None, None], ["VISTA_CAMBIADA"] * 2] * 2
+
+
+# ----------------------------------------------------------------- con qué palabras se dice lo revelado
+def revela(w, hecho, bruno):
+    rev = revelacion(P1, [elemento("afirmacion", hecho)], Destinatario(tipo="personaje", id=bruno), 3, concedida_por="p")
+    r = w.apply_correction(orden("revelar", [hecho], {"revelacion": rev.model_dump(mode="json")}))
+    assert r.state == "publicado", r.rejected
+
+
+def lee(w, hecho, bruno):
+    """(¿lo ve?, con qué palabras) quien juega."""
+    def mirar(b):
+        ctx = jugador(b, P1, bruno, 99)
+        texto = texto_para(b, hecho, ctx)
+        return ver_afirmacion(b, hecho, ctx).visible, json.loads(texto)["predicate_original"] if texto else None
+    return leer(w, mirar)
+
+
+def dicho_por_dos(w):
+    """«uno» y «dos» dicen lo mismo de Ana; cada cual, según el motor, más o menos en secreto. Y se le revela a Bruno."""
+    ana, bruno = base_partida(w)
+    uno = fuente(ana, "uno", "partida", "guarda", MOTOR)
+    publicar(w, uno)
+    publicar(w, fuente(ana, "dos", "partida", "esconde del rey", SECRETO))
+    hecho, = nodos(w, M.AFIRMACION)
+    revela(w, hecho["id"], bruno)
+    assert lee(w, hecho["id"], bruno) == (True, "guarda")
+    return uno, hecho["id"], bruno
+
+
+@pytest.mark.parametrize("despues", ["mover", "denegado", "secreto"])
+def test_lo_revelado_se_sigue_diciendo_con_las_palabras_con_que_se_revelo(despues):
+    """Se reveló lo que decía «uno». Que «uno» se vaya o se cierre (también hasta donde está «dos») no hace que se lea «dos»."""
+    w = _escritor_en_memoria()
+    uno, hecho, bruno = dicho_por_dos(w)
+    if despues == "mover":
+        mover(w, uno, P2)
+    else:
+        corregir(w, "cambiar_visibilidad", [uno.doc], {"nivel": despues})
+    assert lee(w, hecho, bruno) == (True, "guarda")
+    # Lo que alguien cambia del hecho vale también para lo revelado; sus palabras siguen siendo las que se contaron.
+    corregir(w, "editar", [hecho], {"cambios": {"polarity": "negativa"}})
+    dice = json.loads(leer(w, lambda b: texto_para(b, hecho, jugador(b, P1, bruno, 99))))
+    assert (dice["polarity"], dice["predicate_original"]) == ("negativa", "guarda")
+
+
+def test_lo_revelado_siendo_una_no_se_dice_al_separarlas_con_las_palabras_de_la_otra():
+    w = _escritor_en_memoria()
+    bruno = tres(w)
+    publicar(w, fuente(DORA, "dos", "partida", "esconde del rey", SECRETO, nombre="Dora"))
+    publicar(w, fuente(EVA, "uno", "partida", "guarda", MOTOR, nombre="Eva"))
+    corregir(w, "fusionar", [EVA], {"superviviente": DORA, "revela_identidad": True})
+    hecho, = nodos(w, M.AFIRMACION, estado="vigente")
+    revela(w, hecho["id"], bruno)
+    assert lee(w, hecho["id"], bruno) == (True, "guarda")
+    corregir(w, "deshacer", [EVA], undo_of=derive_id("cor", V, "fusionar", "1"))
+    assert "esconde" in nodo(w, M.AFIRMACION, hecho["id"])["contenido"] and lee(w, hecho["id"], bruno) == (True, "guarda")
+
+
+def test_si_no_consta_con_que_palabras_se_revelo_no_se_dice_ninguna(monkeypatch):
+    """Mientras alcance la fuente que se le abrió, las de ella; después, ninguna: hay que volver a revelarlo."""
+    monkeypatch.setattr(revelaciones, "al_revelar", lambda *_: None)
+    w = _escritor_en_memoria()
+    uno, hecho, bruno = dicho_por_dos(w)
+    corregir(w, "cambiar_visibilidad", [uno.doc], {"nivel": "denegado"})
+    assert lee(w, hecho, bruno) == (True, None)
+
+
+def test_a_quien_se_le_revelo_sin_ver_la_cita_no_nota_que_alguien_cambia_las_palabras_de_esa_fuente():
+    w = _escritor_en_memoria()
+    ana, bruno = base_partida(w)
+    publicar(w, fuente(ana, "uno", "director", "guarda"))
+    hecho, = nodos(w, M.AFIRMACION)
+    revela(w, hecho["id"], bruno)
+    corregir(w, "editar", [hecho["id"]], {"cambios": {"predicate_original": "vigila"}})
+    dirige, = quien_dirige_sin_secretos(w)
+    assert json.loads(leer(w, lambda b: texto_para(b, hecho["id"], dirige)))["predicate_original"] == "vigila"
+    assert lee(w, hecho["id"], bruno) == (True, "guarda")
+    corregir(w, "cambiar_visibilidad", [hecho["id"]], {"nivel": "denegado"})
+    assert not lee(w, hecho["id"], bruno)[0]                 # cerrar el hecho manda sobre lo revelado
+
+
+def test_quien_ya_no_ve_ninguna_fuente_de_un_hecho_no_lo_edita():
+    """Se le sigue diciendo con las palabras con que se le reveló, pero no hay fuente que vea a la que atribuirle un cambio."""
+    w = _escritor_en_memoria()
+    uno, hecho, bruno = dicho_por_dos(w)
+    corregir(w, "cambiar_visibilidad", [uno.doc], {"nivel": "denegado"})
+    juega = leer(w, lambda b: [jugador(b, P1, bruno, 99)])
+    r = w.apply_correction(orden("editar", [hecho], {"cambios": {"polarity": "negativa"}}), lectores=juega)
+    assert r.state == "rechazado" and "esconde" not in str(r.rejected) and nodo(w, M.AFIRMACION, hecho)["polaridad"] == "afirmativa"
+    e, = [e for e in w.alcance_de(orden("retractar", [hecho]), lectores=juega).elementos if e.id == hecho]
+    assert {json.loads(x["contenido"])["predicate_original"] for x in (e.antes, e.despues)} == {"guarda"}
+
+
+# ----------------------------------------------------------------- papeles y contradicciones: lo que una fuente dice al afirmar otra cosa
+def en_la_fiesta(doc, papel=None, va_a=None, no_baila=None):
+    """Según `doc`, Dora va a la fiesta y no baila: con ese papel o, si no da ninguno, diciendo que se contradice. `va_a` y `no_baila`: lo
+    que propone el motor que se restrinja cada cosa. Todo, con la misma cita, que está a la vista."""
+    l = Lote(doc, ambito=P1, nivel="partida", doc=doc)
+    d, e = l.referir(DORA), l.frase(f"Dora va a la fiesta y no baila, dice {doc}")
+    fiesta = l.entidad("la fiesta", e, is_event=True)
+    va = l.afirma(d, "va_a", fiesta, e, restriccion_propuesta=va_a)
+    no = l.afirma(d, "no_va_a", fiesta, e, restriccion_propuesta=no_baila)
+    l.eventos.append({"event_id": fiesta, "evidence_ids": [e], "claim_ids": [va], "decision": l.claims[0]["decision"], "participants": [
+        {"entity_id": d, "role": {"code": papel, "label_es": f"{papel}, según {doc}"}, "claim_id": va}] if papel else []})
+    if papel is None:
+        l.contras.append({"contradiction_id": derive_id("ctr", V, doc), "claim_ids": [va, no], "kind": "incompatibles", "note_es": f"según {doc}"})
+    return l
+
+
+def papeles_y_contradicciones(w, bruno):
+    def mirar(b, ctx):
+        def de(citas):
+            return sorted(b.nodo(M.EVIDENCIA, i)["cita"].rsplit(" ", 1)[1] for i in citas)
+        va, = [r["id"] for r in b.listar(M.AFIRMACION) if r["predicado_codigo"] == "va_a"]
+        fiesta, = [r["id"] for r in b.listar(M.EVENTO)]
+        return (sorted((p["rol_es"], de(p["evidencias"])) for p in participantes_para(b, fiesta, ctx)),
+                sorted((c["nota_es"], de(c["evidencias"])) for c in contradicciones_para(b, va, ctx)))
+    dirigen = {quien: quien_dirige_sin_secretos(w, *LECTORES[quien])[0] for quien in ("dirige", "secretos")}
+    return {"juega": leer(w, lambda b: mirar(b, jugador(b, P1, bruno, 99))), **{q: leer(w, lambda b, c=c: mirar(b, c)) for q, c in dirigen.items()}}
+
+
+def test_un_papel_que_dice_una_fuente_en_secreto_no_se_lee_aunque_su_cita_este_a_la_vista():
+    for llegan in permutations([("uno", "invitada", None), ("dos", "asesina", SECRETO)]):
+        w = _escritor_en_memoria()
+        bruno = tres(w)
+        for f in llegan:
+            publicar(w, en_la_fiesta(*f))
+        ven = {quien: papeles for quien, (papeles, _) in papeles_y_contradicciones(w, bruno).items()}
+        invitada, asesina = ("invitada, según uno", ["uno"]), ("asesina, según dos", ["dos"])
+        assert ven == {"juega": [invitada], "dirige": [invitada], "secretos": [asesina, invitada]}
+
+
+def test_una_contradiccion_se_lee_por_una_fuente_que_dice_a_la_vista_las_dos_cosas():
+    """«dos» dice en secreto una de las dos, que ya se sabía por «tres»: que las contraponga, también lo es. Después lo dice «uno», a la
+    vista, y se lee con sus palabras."""
+    w = _escritor_en_memoria()
+    bruno = tres(w)
+    publicar(w, en_la_fiesta("tres", "invitada"))
+    publicar(w, en_la_fiesta("dos", no_baila=SECRETO))
+    ven = {quien: contras for quien, (_, contras) in papeles_y_contradicciones(w, bruno).items()}
+    assert ven == {"juega": [], "dirige": [], "secretos": [("según dos", ["dos"])]}
+    publicar(w, en_la_fiesta("uno"))
+    ven = {quien: contras for quien, (_, contras) in papeles_y_contradicciones(w, bruno).items()}
+    assert ven == {"juega": [("según uno", ["uno"])], "dirige": [("según uno", ["uno"])], "secretos": [("según dos", ["dos", "uno"])]}
+
+
+def test_un_nombre_no_ensena_la_cita_que_lo_dice_en_secreto():
+    w = _escritor_en_memoria()
+    bruno = tres(w)
+    for doc, restriccion in (("uno", None), ("dos", SECRETO)):
+        l = Lote(doc, ambito=P1, nivel="partida", doc=doc)
+        e = l.frase(f"A Dora la llaman la Dama, dice {doc}")
+        l.entidad("Dora", e)
+        l.ents[DORA]["aliases"] = [{"text": "la Dama", "kind": "alias", "evidence_ids": [e], "restriccion_propuesta": restriccion}]
+        publicar(w, l)
+
+    def citas(b, ctx):
+        dama, = [n for n in nombres_para(b, DORA, ctx) if n["texto"] == "la Dama"]
+        return sorted(b.nodo(M.EVIDENCIA, i)["cita"].rsplit(" ", 1)[1] for i in dama["evidencias"])
+    secretos, = quien_dirige_sin_secretos(w, *LECTORES["secretos"])
+    assert leer(w, lambda b: citas(b, jugador(b, P1, bruno, 99))) == ["uno"]
+    assert leer(w, lambda b: citas(b, secretos)) == ["dos", "uno"]

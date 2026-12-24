@@ -359,11 +359,21 @@ class Recalculo:
             if etiqueta in _FUENTE:
                 self._espera(etiqueta, r["id"])
             return False
-        self._poner(etiqueta, r["id"], nivel, hereda_de=None, cautela_de=None, nivel_humano=False,
-                    **({"niveles_origen": [r["nivel_declarado"]], "nivel_declarado": None} if r.get("nivel_declarado") else {}))
+        self._poner(etiqueta, r["id"], nivel, hereda_de=None, cautela_de=None, nivel_humano=False, **self._origenes(etiqueta, r, nivel))
         if etiqueta in _FUENTE:
             self.cx.ya_no_espera(etiqueta, self.b.nodo(etiqueta, r["id"]))                            # type: ignore[arg-type]
         return True
+
+    @staticmethod
+    def _origenes(etiqueta: str, r: Registro, nivel: N) -> dict[str, Any]:
+        """Con qué orígenes queda lo que ya no hereda nada: los de su fuente. Pero si por sí mismo sigue sin clasificar (su región y su
+        documento tienen niveles que no se comparan), en ellos consta que lo está: si no, lo leería quien solo ve uno de los dos."""
+        sin = N.pendiente_clasificacion
+        if nivel != sin:
+            return {"niveles_origen": [r["nivel_declarado"]], "nivel_declarado": None} if r.get("nivel_declarado") else {}
+        suyos = r.get("niveles_origen") or [r["nivel"]]
+        return {} if etiqueta not in _FUENTE or sin.value in suyos else {
+            "niveles_origen": sorted({*suyos, sin.value}), "nivel_declarado": suyos[0] if len(suyos) == 1 else None}
 
     def _cerrado_con_otra(self, etiqueta: str, r: Registro) -> bool:
         """¿Dio alguien, después de publicarse, otra orden sobre su documento o su fragmento? Pudo cerrarlo sin dejar rastro."""

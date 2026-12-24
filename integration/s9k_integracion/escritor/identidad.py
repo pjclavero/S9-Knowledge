@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Iterable, Mapping
+from typing import Iterable
 
 from pydantic import ValidationError
 
@@ -24,15 +24,10 @@ from . import modelo as M, resolucion
 from .contexto import Contexto, NoAplicable, canonica, claves_de, sustituir_ids, volcar
 from .estado import Borrador, Registro
 from .lectura import sostenida, version_completa
-from .niveles import asentar
+from .niveles import a_su_manera, asentar
 from .ocultacion import libre
 from .quien import quien_ordena
 from .resolucion import referidos_de
-
-
-#: De una afirmación, lo que puede cambiar una persona.
-EDITABLES = frozenset({"subject_id", "predicate", "predicate_original", "object_entity_id", "object_value", "symmetric",
-                       "polarity", "modality", "attribution", "valid_time", "vigencia", "qualifiers"})
 
 
 def props_afirmacion(c: Claim, ambito_id: str, nota: list[str] | None = None) -> Registro:
@@ -309,25 +304,6 @@ def _se_aparta(cx: Contexto, una: Registro, otra: Registro) -> Registro | None:
     quien = quien_ordena(cx)
     ve_una, ve_otra = (quien.ve(M.EQUIVALENCIA, q["id"]) for q in (una, otra))
     return None if ve_una == ve_otra else otra if ve_una else una
-
-
-def a_su_manera(suyo: str, hecho: Mapping[str, Any], ambito_id: str, nota: list[str] | None) -> str:
-    """Lo que dice `hecho` (los campos de una afirmación, o los que cambian), con las palabras de una fuente (`suyo`): solo toma de él lo que
-    hace que sea ese hecho y no otro. Que la expresión original pasara a ser la de otra fuente, o la de quien la edita sin haber visto esta,
-    sería atribuirle lo que no dijo."""
-    propio = json.loads(suyo)
-
-    def clave(campos: Mapping[str, Any]) -> str:
-        return claves_de(Claim.model_validate({**propio, **campos}), ambito_id, nota)[0]
-    cambia = {k: v for k, v in hecho.items() if k in EDITABLES and v != propio.get(k)}
-    es = clave(cambia)
-    for k in sorted(cambia):
-        sin = {x: v for x, v in cambia.items() if x != k}
-        try:
-            cambia = sin if clave(sin) == es else cambia
-        except ValidationError:                          # sin ese campo no diría nada: el objeto y el valor cambian a la vez
-            continue
-    return volcar(Claim.model_validate({**propio, **cambia}))
 
 
 def con_sus_palabras(cx: Contexto, r: Registro, ingesta: Claim) -> str:

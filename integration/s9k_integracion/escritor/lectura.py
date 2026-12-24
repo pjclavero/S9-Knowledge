@@ -9,7 +9,10 @@ automática del escritor y para la lectura de B07).
 """
 from __future__ import annotations
 
+import json
 from typing import Callable, Iterable, Mapping
+
+from pydantic import ValidationError
 
 from s9k_contrato.comun import ElementoRef, Etiqueta, NivelAmbito, NivelVisibilidad, TipoElemento
 from s9k_contrato.errores import CodigoError as C
@@ -33,16 +36,19 @@ from .fundidas import cierres, sigue_aparte
 from .niveles import (
     DE_UN_APOYO,
     Apoyo,
+    a_su_manera,
     abre,
     apoyos_vistos,
     como_la_ve,
     con_el_nivel_de,
     con_su_id,
     la_que_se_ensena,
+    lo_dicho,
     los_que_abre,
     los_que_lee,
     nivel_de_sus_fuentes,
     palabras,
+    rango,
     se_apoya,
     sostenida_para,
     su_acontecimiento,
@@ -367,13 +373,35 @@ def _vistos(b: Borrador, r: Registro, ctx: ContextoLector) -> list[Apoyo]:
     return apoyos_vistos(b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible, lambda i: visible(b, M.EVIDENCIA, i, ctx))
 
 
-def texto_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> str:
-    """El contenido (`Claim`) de una afirmación que ve este lector, con las palabras de una fuente que ve; primero, las que puso una persona
-    en alguna de esas. La que solo se le reveló, sin ver ninguna de sus citas, con las de lo que se abrió."""
+def palabras_reveladas(b: Borrador, r: Registro, lectores: Iterable[ContextoLector]) -> str | None:
+    """Con qué palabras se le reveló a alguno de ellos ese hecho, según lo que hoy dice el hecho (alguien puede haberlo editado o fundido sus
+    entidades). Si se le reveló varias veces, las de la fuente menos cerrada de las que se abrieron. None: no se le reveló, o no consta con
+    cuáles."""
+    estado, dichas, lectores = estado_de(b, r), [], list(lectores)
+    for c in estado.concesiones:
+        n = b.nodo(M.CONCESION, c.concesion_id) or {}
+        sola = estado.model_copy(update={"nivel": NivelVisibilidad.usuario, "concesiones": [c]})       # ese nivel solo lo abre ella
+        if n.get("palabras") and any(decidir_visibilidad(sola, x).visible for x in lectores):
+            abierto = dict(x.split() for x in n.get("niveles") or ()).get(r["id"])
+            dichas.append((rango(abierto or NivelVisibilidad.denegado.value), n["palabras"]))
+    if not dichas:
+        return None
+    try:
+        return con_su_id(a_su_manera(min(dichas)[1], json.loads(r["contenido"]), r["ambito_id"], r.get("nota_de")), r["id"])
+    except ValidationError:                                  # hoy ya no se puede decir así: como si no constaran
+        return None
+
+
+def texto_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> str | None:
+    """ÚNICA función que dice con qué palabras se le enseña un hecho a este lector: su contenido (`Claim`), dicho por una fuente que ve;
+    primero, las palabras que puso una persona en alguna de esas. Si se le reveló y no ve ninguna de sus citas, las que se guardaron entonces.
+    None: no consta ninguna que pueda leer (se reveló con una versión anterior del escritor), y no se le enseña texto: hay que volver a
+    revelarlo. Las de la pieza (`contenido`, `predicado_es`) nunca: pueden ser de una fuente que no ve."""
     r = b.nodo(M.AFIRMACION, afirmacion_id)
     suyos = los_que_lee(b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible,           # type: ignore[arg-type]
                         lambda i: visible(b, M.EVIDENCIA, i, ctx))
-    return con_su_id(palabras(b, r, suyos), afirmacion_id)                                           # type: ignore[arg-type]
+    contenido = palabras(b, r, suyos) or palabras_reveladas(b, r, [ctx])                             # type: ignore[arg-type]
+    return con_su_id(contenido, afirmacion_id) if contenido is not None else None
 
 
 def apoyos_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector, vistos: Iterable[Apoyo] | None = None) -> list[ApoyoEvidencia]:
@@ -421,26 +449,35 @@ def afirmacion_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> str
 
 
 def participantes_para(b: Borrador, evento_id: str, ctx: ContextoLector) -> list[Registro]:
-    """Participantes de un evento visible: hace falta ver a la entidad, la afirmación y alguna cita de una fuente que la
-    coloque en el evento (sin ella, delataría a una que no ve). Uno por entidad, papel y afirmación."""
+    """Participantes de un evento visible: hace falta ver a la entidad, la afirmación y, de alguna fuente que la coloque en el evento, el
+    apoyo con el que lo dice (`niveles.lo_dicho`): que se vea su cita no basta. Con las palabras de esas. Uno por entidad, papel y
+    afirmación."""
     res: dict[tuple[str, str, str], Registro] = {}
     for p in b.buscar(M.PARTICIPACION, "evento_id", [evento_id]):
-        citas, que = evidencias_para(b, p, ctx), afirmacion_para(b, p["afirmacion_id"], ctx)
-        if not citas or que is None or not _alcanza(b, M.ENTIDAD, p["entidad_id"], ctx):
+        que = afirmacion_para(b, p["afirmacion_id"], ctx)
+        if que is None or not _alcanza(b, M.ENTIDAD, p["entidad_id"], ctx):
+            continue
+        citas, rol = lo_dicho(p, [_vistos(b, b.nodo(M.AFIRMACION, que), ctx)])                         # type: ignore[arg-type]
+        if not citas:
             continue
         clave = (p["entidad_id"], p["rol_codigo"], que)
-        previas = res[clave]["evidencias"] if clave in res else []
-        res[clave] = {**p, "afirmacion_id": que, "evidencias": sorted({*previas, *citas})}
+        previas, roles = (res[clave]["evidencias"], [res[clave]["rol_es"]]) if clave in res else ([], [])
+        res[clave] = {**p, "afirmacion_id": que, "evidencias": sorted({*previas, *citas}), "rol_es": min([*roles, rol or p["rol_codigo"]]),
+                      "dicho_por": None}
     return [res[k] for k in sorted(res)]
 
 
 def contradicciones_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> list[Registro]:
-    """Las de una afirmación visible, solo si se ven TODAS las contrapuestas y alguna cita de su fuente."""
+    """Las de una afirmación visible, solo si se ven TODAS las contrapuestas y, de alguna fuente que las contraponga, los apoyos con los que
+    dice cada una. Con las palabras de esa."""
     res = []
     for r in b.buscar(M.CONTRADICCION, "afirmaciones", con_unidas(b, [afirmacion_id])):
-        citas, ids = evidencias_para(b, r, ctx), [afirmacion_para(b, i, ctx) for i in r["afirmaciones"]]
-        if citas and None not in ids and len(set(ids)) > 1:
-            res.append({**r, "afirmaciones": sorted(set(ids)), "evidencias": citas})      # type: ignore[type-var]
+        ids = [i for x in r["afirmaciones"] if (i := afirmacion_para(b, x, ctx)) is not None]
+        if len(ids) < len(r["afirmaciones"]) or len(set(ids)) < 2:
+            continue
+        citas, nota = lo_dicho(r, [_vistos(b, b.nodo(M.AFIRMACION, i), ctx) for i in ids])             # type: ignore[arg-type]
+        if citas:
+            res.append({**r, "afirmaciones": sorted(set(ids)), "evidencias": citas, "nota_es": nota, "dicho_por": None})
     return res
 
 
