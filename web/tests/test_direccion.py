@@ -296,7 +296,6 @@ def test_ver_como_no_ensena_las_palabras_de_una_fuente_que_quien_mira_no_ve():
     assert como_lo_lee(como("mira")) == "atesora"
 
 
-@pytest.mark.parametrize("de_la_carta, del_manual", [(ANA, BRUNO), (BRUNO, ANA)])
 def recortado(s, w, otro, ident):
     """El hecho, en lo que se le da a la proyección de quien dirige P1 al mirar como ese `otro`: antes de cualquier otra comprobación."""
     b, mira = s.publicado(V), s.abrir(V, usr("director"), Seleccion(ambito_id=P1_))
@@ -342,6 +341,7 @@ def test_ver_como_no_ensena_la_nota_personal_sobre_alguien_que_se_ha_retirado():
     assert recortado(s, w, suyo, clm("nota")) == "denegado"
 
 
+@pytest.mark.parametrize("de_la_carta, del_manual", [(ANA, BRUNO), (BRUNO, ANA)])
 def test_un_grupo_no_lee_lo_que_solo_se_le_abrio_a_uno(de_la_carta, del_manual):
     """A cada uno se le reveló el mismo hecho cuando lo decía una fuente distinta, y ninguna de las dos la conocen ambos."""
     w = Mundo(sin={"correccion", "sesion9"})

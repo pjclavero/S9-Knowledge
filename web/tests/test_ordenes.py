@@ -14,7 +14,7 @@ from escritor_fabrica import decision, grupo, membresia
 from mundo import (ANA, BRUNO, CAMPANA, EVA, OBRA, P1, P1_, P2, P2_, PUERTO, R, SOMBRA, T, TREGUA, V, Destinatario, Lote, Mundo, corregir, derive_id, elemento,
                    revelacion)
 from ocultaciones import BUSCA, CANTA, COMPRA, DAMA, FUE, RETOCADO, SECRETO, abierta_de_una_nota, confesion, contado, cuaderno, dama, dos_nombres
-from ocultaciones import enlaces_iguales, hecho_copiado, identidad_copiada, ocultar_pasaje
+from ocultaciones import contado_que_espera, enlaces_iguales, hecho_copiado, identidad_copiada, ocultar_pasaje
 from puesto import C_, CASI, CLAVE, Puesto
 from s9k_contrato.comun import ElementoRef
 from s9k_contrato.ids import sesion_id
@@ -773,16 +773,42 @@ def test_antes_de_confirmar_se_dice_a_quien_sigue_revelado_lo_que_se_cierra_o_se
 
 
 def test_quien_no_dirige_sabe_que_sigue_revelado_pero_no_con_que_ni_a_quien(w):
-    """Lo dice el escritor, de lo que ve quien ordena. Anularlo es de quien dirige: a los demás no se les ofrece."""
+    """Lo dice el escritor, de lo que ve quien ordena. Anularlo es de quien dirige: a los demás no se les ofrece. Tampoco se les dice que son
+    dos, ni si es un personaje o una cuenta."""
     d = w["directora"]
-    _, hecho, rev = contado(w.mundo)
+    _, hecho, rev = contado(w.mundo, reservado=False)            # lo reservado a la dirección no lo vería sin dirigir
     otra = revelacion(P1, [af("candil")], Destinatario(tipo="usuario", id=usuario_de(V, w["jugador"])), 3)
     w.mundo.ok(w.mundo.esc.apply_revelation(otra))
     w.lectura.publicado(V)
     dicen = lambda: siguen(w.ordenes.que_abre(d, V, P1_, af("candil"), "secreto"))  # noqa: E731
     assert dicen() == {hecho: [("Ana", [rev]), ("Una persona", [otra.revelacion_id])]}
     w.accesos.fijar_permisos(w.raiz, V, d, P1_, sorted({*CASI} - {"dirigir"}), "m")
-    assert dicen() == {hecho: [(textos.A_ALGUIEN, []), (textos.DE_FORMA_DIRECTA, [])]}
+    assert dicen() == {hecho: [(textos.A_ALGUIEN, [])]}
+
+
+def test_desde_el_ambito_general_se_dice_a_que_personaje_de_una_partida_sigue_revelado(w):
+    """A Eva solo la conoce la partida, y quien ordena la dirige también."""
+    g, l = w["general"], Lote("farol", doc="farol")
+    hecho = l.afirma(l.referir(ANA), "enciende", "el farol", l.frase("Ana enciende el farol"), clave="farol")
+    w.mundo.lote(l)
+    r = revelacion(P1, [af("farol")], Destinatario(tipo="personaje", id=EVA), 3)
+    w.mundo.ok(w.mundo.esc.apply_revelation(r))
+    w.lectura.publicado(V)
+    assert siguen(w.ordenes.que_abre(g, V, R, af("farol"), "secreto")) == {hecho: [("Eva", [r.revelacion_id])]}
+
+
+def test_al_cerrar_de_una_vez_lo_que_espera_se_dice_antes_a_quien_sigue_revelado(w):
+    o, d, (hecho, rev) = w.ordenes, w["directora"], contado_que_espera(w.mundo)
+    w.lectura.publicado(V)
+    e, = w.abrir("directora", ambito_id=P1_).esperas()
+    cierra = lambda vista: o.resolver_aviso(d, V, P1_, e.aviso_id, "secreto", "m", vistos=[x.id for x in e.dice_ocultado], vista=vista)  # noqa: E731
+    antes = w.lectura.publicado(V).revision
+    for vista in ("", "otra"):
+        with pytest.raises(AbiertasSinCita) as x:
+            cierra(vista)
+        assert siguen(x.value) == {hecho: [("Ana", [rev])]} and x.value.mensaje_es == SiguenRevelados.mensaje_es
+    assert w.lectura.publicado(V).revision == antes and w.abrir("directora", ambito_id=P1_).esperas()
+    assert siguen(cierra(x.value.huella)) == siguen(x.value) and not w.abrir("directora", ambito_id=P1_).esperas()
 
 
 def test_si_se_revela_a_alguien_mas_mientras_se_mira_hay_que_volver_a_mirar(w):
