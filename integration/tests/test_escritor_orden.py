@@ -7,15 +7,17 @@ from itertools import combinations, permutations
 
 import pytest
 
-from escritor_fabrica import P1, RAIZ, V, Lote, elemento, ent, revelacion
+from escritor_fabrica import CAMPANA, P1, RAIZ, V, Lote, elemento, ent, revelacion
 from s9k_contrato.comun import ElementoRef
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Destinatario
-from s9k_contrato.web import Permiso, TopeSesion
+from s9k_contrato.web import AccesoBoveda, Permiso, TopeSesion
 from s9k_integracion.escritor import modelo as M
-from s9k_integracion.escritor.lectura import descripciones_para, evidencias_para, visible
+from s9k_integracion.escritor.contexto import CIERRE_COPIADO
+from s9k_integracion.escritor.lectura import avisos_para, contexto_lector, descripciones_para, evidencias_para, visible
 from test_escritor import base_partida, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
 from test_escritor_ambito import _escritor_en_memoria
+from test_escritor_reingesta import clasificador
 from test_escritor_quien import iguala, orden, quien_dirige_sin_secretos
 
 ALDO, ZORRO, DORA, EVA, GIL = map(ent, ("Aldo", "el Zorro", "Dora", "Eva", "Gil"))
@@ -194,6 +196,94 @@ def test_fundir_sin_ver_lo_que_alguien_cerro_no_lo_abre_a_la_siguiente_fuente(es
     assert lo_que_ve(esc, bruno) == set()
 
 
+@pytest.mark.parametrize("op, payload", [("cambiar_visibilidad", {"nivel": "secreto"}), ("retractar", {})])
+def test_lo_que_alguien_cerro_sigue_cerrado_aunque_acabe_dentro_de_otra_que_acabo_dentro_de_otra(esc, op, payload):  # noqa: F811
+    bruno = tres(esc)
+    dice(esc, "uno", "Dora", "Eva", nivel="secreto")
+    vieja, = nodos(esc, M.EQUIVALENCIA)
+    corregir(esc, op, [vieja["id"]], payload)
+    r = esc.apply_correction(orden("fusionar", [EVA], {"superviviente": DORA}), lectores=quien_dirige_sin_secretos(esc))
+    suya, = r.equivalencias
+    dice(esc, "dos", "Eva", "Gil", nivel="secreto")
+    corregir(esc, "fusionar", [DORA], {"superviviente": GIL, "revela_identidad": True}, n="2")
+    queda = nodo(esc, M.EQUIVALENCIA, suya)["absorbida_en"]
+    assert nodo(esc, M.EQUIVALENCIA, vieja["id"])["absorbida_en"] == suya and nodo(esc, M.EQUIVALENCIA, queda)["estado"] == "vigente"
+    dice(esc, "tres", "Dora", "Eva")
+    assert lo_que_ve(esc, bruno) == set()
+
+
+# ----------------------------------------------------------------- lo que se cerró siendo una, y se copia al separarlas
+def copiados(esc, lectores=None):  # noqa: F811
+    """Los avisos de esas copias: a quien clasifica y lo ve todo o, con `lectores`, a esa persona."""
+    return leer(esc, lambda b: [a["registro_id"] for a in avisos_para(b, lectores[0] if lectores else clasificador(b))
+                                if a["clase"] == CIERRE_COPIADO])
+
+
+def cerrada_siendo_una(esc, *ordenes):  # noqa: F811
+    """Dora y Eva se funden, alguien cierra o retira lo que se dice de las dos, y se deshace la fusión: la suya y la que recibe lo mismo."""
+    bruno = tres(esc)
+    dice(esc, "uno", "Dora", "Gil")
+    dice(esc, "dos", "Eva", "Gil")
+    corregir(esc, "fusionar", [EVA], {"superviviente": DORA, "revela_identidad": True})
+    junta, = nodos(esc, M.EQUIVALENCIA, estado="vigente")
+    for n, (op, payload) in enumerate(ordenes, 1):
+        corregir(esc, op, [junta["id"]], payload, n=str(n))
+    corregir(esc, "deshacer", [EVA], undo_of=derive_id("cor", V, "fusionar", "1"), n="fusion")
+    copia, = (q["id"] for q in nodos(esc, M.EQUIVALENCIA) if q["id"] != junta["id"])
+    return bruno, junta["id"], copia
+
+
+@pytest.mark.parametrize("a_la_vez", [True, False])
+@pytest.mark.parametrize("op, payload", [("cambiar_visibilidad", {"nivel": "secreto"}), ("retractar", {})])
+def test_al_deshacer_un_cierre_se_dice_que_otra_sigue_cerrada_y_se_puede_recuperar(esc, op, payload, a_la_vez):  # noqa: F811
+    bruno, junta, copia = cerrada_siendo_una(esc, (op, payload))
+    assert copiados(esc) == [copia] and lo_que_ve(esc, bruno) == set()
+    cierre, sin_secretos = derive_id("cor", V, op, "1"), quien_dirige_sin_secretos(esc)
+    assert esc.alcance_de_deshacer(V, cierre).copias_cerradas == [copia]
+    ve = op == "retractar"                                   # la retirada conserva su nivel; la cerrada ya no la ve
+    assert esc.alcance_de_deshacer(V, cierre, lectores=sin_secretos).copias_cerradas == copiados(esc, sin_secretos) == ([copia] if ve else [])
+    if not a_la_vez:
+        assert corregir(esc, "deshacer", [junta], undo_of=cierre, n="a").copias_cerradas == [copia]
+        assert lo_que_ve(esc, bruno) == {"Dora es Gil, según uno"} and copiados(esc) == [copia]
+    corregir(esc, "deshacer", [junta], {"copias": [DORA]}, undo_of=cierre, n="b", estado="rechazado")
+    r = corregir(esc, "deshacer", [junta], {"copias": [copia]}, undo_of=cierre, n="c")
+    assert not getattr(r, "copias_cerradas", []) and copiados(esc) == []
+    assert lo_que_ve(esc, bruno) == {"Dora es Gil, según uno", "Eva es Gil, según dos"}
+
+
+def test_no_se_recupera_la_copia_de_lo_que_otra_orden_sigue_cerrando(esc):  # noqa: F811
+    bruno, junta, copia = cerrada_siendo_una(esc, ("cambiar_visibilidad", {"nivel": "secreto"}), ("cambiar_visibilidad", {"nivel": "denegado"}))
+    for n, siguen in (("2", [copia]), ("1", [])):
+        r = corregir(esc, "deshacer", [junta], {"copias": [copia]}, undo_of=derive_id("cor", V, "cambiar_visibilidad", n), n=n)
+        assert getattr(r, "copias_cerradas", []) == siguen
+        assert len(lo_que_ve(esc, bruno)) == (0 if siguen else 2)
+
+
+def test_del_aviso_de_una_copia_no_se_entera_quien_no_la_ve(esc):  # noqa: F811
+    _, _, copia = cerrada_siendo_una(esc, ("retractar", {}))
+    lectores = quien_dirige_sin_secretos(esc)
+    assert copiados(esc, lectores) == [copia]
+    corregir(esc, "cambiar_visibilidad", [GIL], {"nivel": "secreto"})
+    assert copiados(esc, quien_dirige_sin_secretos(esc)) == [] and copiados(esc) == [copia]
+
+
+def test_si_lo_que_sostenia_la_cerrada_se_fue_a_otra_deshacer_el_cierre_lo_dice(esc):  # noqa: F811
+    bruno = tres(esc)
+    dice(esc, "uno", "Dora", "Eva", nivel="secreto")
+    vieja, = nodos(esc, M.EQUIVALENCIA)
+    r = esc.apply_correction(orden("fusionar", [EVA], {"superviviente": DORA}), lectores=quien_dirige_sin_secretos(esc))
+    suya, = r.equivalencias
+    dice(esc, "dos", "Dora", "Eva")
+    corregir(esc, "cambiar_visibilidad", [suya], {"nivel": "secreto"})
+    corregir(esc, "deshacer", [EVA], undo_of=derive_id("cor", V, "fusionar", "1"), n="fusion")
+    assert nodo(esc, M.EQUIVALENCIA, suya)["estado"] == "anulada" and lo_que_ve(esc, bruno) == set()
+    cierre = derive_id("cor", V, "cambiar_visibilidad", "1")
+    r = corregir(esc, "deshacer", [suya], undo_of=cierre)
+    assert (r.ya_no_estan, r.copias_cerradas) == ([suya], [vieja["id"]]) and lo_que_ve(esc, bruno) == set()
+    corregir(esc, "deshacer", [suya], {"copias": r.copias_cerradas}, undo_of=cierre, n="2")
+    assert lo_que_ve(esc, bruno) == {"Dora es Eva, según dos"}
+
+
 def test_dos_fusiones_seguidas_no_pierden_lo_que_sostenia_cada_fuente(esc):  # noqa: F811
     bruno = tres(esc)
     l = Lote("hugo", ambito=P1, nivel="partida", doc="hugo")
@@ -288,6 +378,80 @@ def test_quien_funde_sabe_lo_que_quedara_sin_clasificar_y_solo_lo_que_ve(esc):  
     assert r.state == "publicado", r.rejected
     assert {nodo(esc, M.AFIRMACION, hechos[x])["nivel"] for x in ("rie", "trama")} == {"pendiente_clasificacion"}
     assert r.sin_clasificar == previsto and hechos["rie"] in previsto and hechos["trama"] not in previsto
+
+
+# ----------------------------------------------------------------- el nivel que sale de los apoyos
+def calculados(esc, correccion):  # noqa: F811
+    """De lo que cambió esa orden, lo que tenía el nivel de sus apoyos antes y lo que lo tiene después."""
+    r = nodo(esc, M.CORRECCION, correccion)
+    return r["niveles_calculados_antes"], r["niveles_calculados_despues"]
+
+
+@pytest.mark.parametrize("ambito, suyo, pone, oculto, permisos, queda", [
+    (P1, "partida", "referencia", "secreto", (Permiso.clasificar, Permiso.ver_referencia), None),
+    (RAIZ, "general", "referencia", "campana", (Permiso.ver_referencia,), "referencia"),
+    (RAIZ, "general", "referencia", "partida", (Permiso.dirigir, Permiso.ver_referencia), "referencia"),
+    (RAIZ, "referencia", "denegado", "campana", (Permiso.dirigir, Permiso.ver_referencia), None)])     # la pieza sigue en «campana»
+def test_cambiar_un_documento_no_delata_el_apoyo_que_no_ve(ambito, suyo, pone, oculto, permisos, queda):
+    """La misma orden sobre su documento; solo cambia de quién habla el otro, que no ve."""
+    dichos = []
+    for de_ella in (True, False):
+        w = _escritor_en_memoria()
+        l = Lote("raiz", ambito=ambito, nivel="general" if ambito is RAIZ else "partida", doc="raiz")
+        for quien in ("Dora", "Eva", "Gil"):
+            l.entidad(quien, l.frase(f"{quien} calla"))
+        publicar(w, l)
+        docs, dicen_que = {}, {}
+        for doc, nivel, otra in (("propio", suyo, EVA), ("oculto", oculto, EVA if de_ella else GIL)):
+            l = Lote(doc, ambito=ambito, nivel=nivel, doc=doc)
+            dicen_que[doc] = l.opera("equivalencia", [l.referir(DORA), l.referir(otra)], l.frase(f"Son la misma, dice {doc}"))
+            docs[doc] = l.doc
+            publicar(w, l)
+        igual = dicen_que["propio"]
+        lectores = leer(w, lambda b: [contexto_lector(
+            b, ambito.ambito_id, usuario_id=derive_id("usr", V, "p"), acceso_boveda=AccesoBoveda.miembro,
+            permisos_por_ambito={ambito.ambito_id: set(permisos)}, pertenencias=[] if ambito is RAIZ else [CAMPANA.ambito_id, P1.ambito_id],
+            topes={} if ambito is RAIZ else {P1.ambito_id: TopeSesion(estado="valor", valor=99)})])
+        da = orden("cambiar_visibilidad", [docs["propio"]], {"nivel": pone})
+        quita = orden("deshacer", [docs["propio"]], undo_of=da.correction_id)
+        ensayos = [w.alcance_de(da, lectores=lectores)]
+        assert w.apply_correction(da, lectores=lectores).state == "publicado"
+        assert (nodo(w, M.EQUIVALENCIA, igual)["nivel"] == oculto) == de_ella
+        ensayos += [w.alcance_de_deshacer(V, da.correction_id, lectores=lectores), w.alcance_de(quita, lectores=lectores)]
+        assert w.apply_correction(quita, lectores=lectores).state == "publicado"
+        for c in (da, quita):
+            suyas = [] if de_ella and pone == "denegado" else [f"{M.EQUIVALENCIA} {igual}"]
+            assert calculados(w, c.correction_id) == (suyas, suyas)
+        for a, vistos in zip(ensayos, ((suyo, queda), (queda, suyo), (queda, suyo))):
+            suya, = (e for e in a.elementos if e.id == igual)
+            assert (suya.nivel_visto_antes, suya.nivel_visto_despues) == vistos and set(suya.niveles) == {*vistos} - {None}
+        dichos.append([[(e.etiqueta, e.id, e.ambitos, e.niveles, e.cambio, e.nivel_visto_antes, e.nivel_visto_despues) for e in a.elementos]
+                       for a in ensayos])
+    assert dichos[0] == dichos[1]
+
+
+def test_consta_de_que_lado_el_nivel_lo_decidio_alguien(esc):  # noqa: F811
+    """Quien clasifica decide el de una pieza que, sin que lo vea, sostiene además otra fuente; y lo deshace."""
+    l = Lote("raiz", ambito=RAIZ, nivel="general", doc="raiz")
+    for quien in ("Dora", "Eva"):
+        l.entidad(quien, l.frase(f"{quien} calla"))
+    publicar(esc, l)
+    for nivel in ("referencia", "campana"):
+        l = Lote(nivel, ambito=RAIZ, nivel=nivel, doc=nivel)
+        l.opera("equivalencia", [l.referir(DORA), l.referir(EVA)], l.frase(f"Son la misma, dice {nivel}"))
+        publicar(esc, l)
+    igual, = nodos(esc, M.EQUIVALENCIA)
+    assert igual["nivel"] == "campana"
+    lectores = leer(esc, lambda b: [contexto_lector(b, RAIZ.ambito_id, usuario_id=derive_id("usr", V, "p"), acceso_boveda=AccesoBoveda.miembro,
+                                                    permisos_por_ambito={RAIZ.ambito_id: {Permiso.clasificar, Permiso.ver_referencia}})])
+    decide, suya = orden("cambiar_visibilidad", [igual["id"]], {"nivel": "general"}), [f"{M.EQUIVALENCIA} {igual['id']}"]
+    quita = orden("deshacer", [igual["id"]], undo_of=decide.correction_id)
+    for c, vistos, constan in ((decide, ("referencia", "general"), (suya, [])), (quita, ("general", "referencia"), ([], suya))):
+        pieza, = (e for e in esc.alcance_de(c, lectores=lectores).elementos if e.id == igual["id"])
+        assert (pieza.nivel_visto_antes, pieza.nivel_visto_despues) == vistos and set(pieza.niveles) == {*vistos}
+        assert esc.apply_correction(c, lectores=lectores).state == "publicado"
+        assert calculados(esc, c.correction_id) == constan
+    assert nodo(esc, M.EQUIVALENCIA, igual["id"])["nivel"] == "campana"
 
 
 # ----------------------------------------------------------------- lo que nombra una orden

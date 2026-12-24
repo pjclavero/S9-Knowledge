@@ -42,7 +42,7 @@ from test_direccion import P1  # noqa: E402
 from test_http_administracion import con_la_cola_en_marcha  # noqa: E402
 from test_http_direccion import con_una_propuesta, dos_que_son_una  # noqa: E402
 from test_http_lectura import con, con_lo_del_sistema, rutas  # noqa: E402
-from test_http_ordenes import orden_a_ciegas, otra_descripcion  # noqa: E402
+from test_http_ordenes import identidad_copiada, orden_a_ciegas, otra_descripcion  # noqa: E402
 
 B = "/bovedas/{vault_id}"
 DE_P1 = f"?ambito={P1_}"
@@ -84,6 +84,7 @@ def poblar(w: Puesto) -> None:
     con_una_propuesta(m)
     dos_que_son_una(m)
     otra_descripcion(m)
+    identidad_copiada(m, "cambiar_visibilidad", {"nivel": "secreto"})
     doc, d = orden_a_ciegas(w), w["directora"]
     vista = w.ordenes.que_cierra(d, V, P1_, doc, "partida").huella
     w.ordenes.clasificar(d, V, P1_, ElementoRef(tipo="documento", id=doc), "partida", "es de la partida", vista=vista)
@@ -164,6 +165,7 @@ def lecturas(w: Puesto) -> list[Pagina]:
         Pagina("aviso-otro-dato", "general", B + "/avisos/{aviso_id}", ids=aviso("general", "contradiccion", R)),
         Pagina("aviso-espera", "directora", B + "/avisos/{aviso_id}", DE_P1, aviso("directora", "por_decidir", P1_)),
         Pagina("aviso-sin-verlo", "general", B + "/avisos/{aviso_id}", DE_P1, aviso("general", "sin_verlo", P1_)),
+        Pagina("aviso-identidad", "directora", B + "/avisos/{aviso_id}", DE_P1, aviso("directora", "cierre_copiado", P1_)),
         Pagina("personas", "directora", B + "/personas", DE_P1),
         Pagina("partida", "directora", B + "/partida", DE_P1), Pagina("partida-jugador", "jugador", B + "/partida", DE_P1),
         Pagina("sesion-nueva", "directora", B + "/partida/sesion", DE_P1), Pagina("sesion-cambiar", "directora", B + "/partida/sesion", DE_P1 + "&numero=2"),

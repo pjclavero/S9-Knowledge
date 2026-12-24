@@ -19,7 +19,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Iterable
 
 from pydantic import ValidationError
 
@@ -113,11 +113,13 @@ def guardar_lote(cx: Contexto, lote: KnowledgeBatch, chunks: dict[str, SourceChu
                                      | {e.document_id for e in lote.evidences}))
 
 
-def reproyectar(cx: Contexto, correccion_id: str) -> None:
-    """Tras deshacer una corrección, vuelve a leer las fuentes que llegaron mientras valía y no pudieron decir lo suyo."""
+def reproyectar(cx: Contexto, correccion_id: str, recuperadas: Iterable[str] = ()) -> None:
+    """Tras deshacer una corrección, vuelve a leer las fuentes que llegaron mientras valía y no pudieron decir lo suyo. También de las
+    equivalencias que se recuperan con ella."""
     b = cx.b
     documentos: set[str] = set()
-    for etiqueta, i, _ in json.loads(b.nodo(M.CORRECCION, correccion_id)["cambios"])["cambios"]:
+    tocadas = [(etiqueta, i) for etiqueta, i, _ in json.loads(b.nodo(M.CORRECCION, correccion_id)["cambios"])["cambios"]]
+    for etiqueta, i in [*tocadas, *((M.EQUIVALENCIA, i) for i in recuperadas)]:
         espera = (b.nodo(etiqueta, i) or {}).get("en_espera")
         if espera:
             listas = [d for d in espera if b.nodo(M.DOCUMENTO, d)["estado"] == "vigente"]

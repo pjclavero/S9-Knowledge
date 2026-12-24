@@ -27,7 +27,7 @@ from s9k_contrato.web import (
 )
 
 from . import modelo as M
-from .contexto import ETIQUETA_DE, SIN_VERLO, NoAplicable, ambito_ref, clave_elemento, ref_de
+from .contexto import CIERRE_COPIADO, ETIQUETA_DE, SIN_VERLO, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
 from .niveles import apoyos_vistos, elegir_descripcion, sostenida_para
 from .resolucion import ANULADA, RETIRADA, con_unidas, seguir
@@ -141,6 +141,8 @@ def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
         if a["clase"] == SIN_VERLO and not all(             # habla de piezas concretas: además, hay que verlas
                 (r := b.nodo(*x.split())) is not None and decidir_visibilidad(estado_de(b, r), ctx).visible for x in a["afectados"]):
             continue
+        if a["clase"] == CIERRE_COPIADO and not _veria(b, b.nodo(M.EQUIVALENCIA, a["registro_id"]), ctx):       # type: ignore[arg-type]
+            continue
         ambito = ambito_ref(b, a["ambito_id"])
         estado = EstadoElemento(elemento=ref_de(a), vault_id=b.vault_id, ambito_id=a["ambito_id"],
                                 nivel_ambito=ambito.nivel if ambito else None, nivel=N.pendiente_clasificacion,
@@ -224,6 +226,12 @@ def _alcanza(b: Borrador, etiqueta: str, ident: str, ctx: ContextoLector) -> boo
         if not revelado:                                     # la ve quien ve alguno de sus apoyos, con sus citas
             return sostenida_para(b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible, lambda i: visible(b, M.EVIDENCIA, i, ctx))
     return decision.visible and con_fuente(b, r, lambda e: visible(b, M.EVIDENCIA, e["id"], ctx), revelado=revelado)
+
+
+def _veria(b: Borrador, r: Registro, ctx: ContextoLector) -> bool:
+    """¿La vería, si no la hubieran retirado?"""
+    return r["estado"] != ANULADA and all(_alcanza(b, M.ENTIDAD, i, ctx) for i in r["entidades"]) and (concedida(b, r, ctx) or sostenida_para(
+        b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible, lambda i: visible(b, M.EVIDENCIA, i, ctx)))
 
 
 def con_fuente(b: Borrador, r: Registro, ve: Callable[[Registro], bool], *, revelado: bool = False) -> bool:

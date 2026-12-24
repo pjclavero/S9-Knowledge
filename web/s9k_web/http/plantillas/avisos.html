@@ -20,7 +20,8 @@
 </section>
 {% endif %}
 {% for clase, titulo in (("nivel", "Fuentes con otro nivel"), ("contradiccion", "Fuentes que dan otro dato"),
-                         ("sin_verlo", "Órdenes que cambiaron algo que quien las dio no ve")) %}
+                         ("sin_verlo", "Órdenes que cambiaron algo que quien las dio no ve"),
+                         ("cierre_copiado", "Identidades cerradas o retiradas por lo que se decidió de otra")) %}
 {% set suyos = avisos|selectattr("clase", "equalto", clase)|list %}
 {% if suyos %}
 <section>
@@ -29,8 +30,8 @@
   {% for a in suyos %}
   <li class="afirmacion">
     <p>{{ a.elemento.tipo|es }}: <bdi>{{ a.texto_es }}</bdi></p>
-    <p class="datos">{% if clase == "nivel" %}Publicado como «{{ a.nivel_publicado|es }}»; la fuente nueva es «{{ a.nivel_fuente|es }}».{% elif clase == "sin_verlo" %}Cambió {{ a.afectados|length|cuantos("elemento", "elementos") }}. Antes de la orden, «{{ a.nivel_publicado|es }}»; después, «{{ a.nivel_fuente|es }}».{% else %}La fuente nueva dice{% if a.campo %} ({{ a.campo }}){% endif %}: {{ a.propuesto_es or "otra cosa" }}.{% endif %}</p>
-    <p><a href="{{ boveda.enlace("/avisos/" ~ a.aviso_id, ambito=a.ambito_id) }}">{{ "Mirar" if clase == "sin_verlo" else "Decidir" }}</a></p>
+    <p class="datos">{% if clase == "nivel" %}Publicado como «{{ a.nivel_publicado|es }}»; la fuente nueva es «{{ a.nivel_fuente|es }}».{% elif clase == "sin_verlo" %}Cambió {{ a.afectados|length|cuantos("elemento", "elementos") }}. Antes de la orden, «{{ a.nivel_publicado|es }}»; después, «{{ a.nivel_fuente|es }}».{% elif clase == "cierre_copiado" %}Nadie lo decidió de ella: le viene de otra, de cuando dos entidades estaban unidas.{% else %}La fuente nueva dice{% if a.campo %} ({{ a.campo }}){% endif %}: {{ a.propuesto_es or "otra cosa" }}.{% endif %}</p>
+    <p><a href="{{ boveda.enlace("/avisos/" ~ a.aviso_id, ambito=a.ambito_id) }}">{{ "Mirar" if clase in ("sin_verlo", "cierre_copiado") else "Decidir" }}</a></p>
   </li>
   {% endfor %}
 </ul>

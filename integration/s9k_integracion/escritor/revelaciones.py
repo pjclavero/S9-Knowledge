@@ -55,6 +55,9 @@ class Efecto:
     revocadas: int = 0
     guardada: str | None = None                              # id con el que consta la revelación: el que pide revocarla
     equivalencias: list[str] = field(default_factory=list)   # las que quedan en lugar de una fusión que revelaría la identidad
+    copias_cerradas: list[str] = field(default_factory=list)      # al deshacer un cierre o una retirada (`equivalencias.tras_deshacer`)
+    ya_no_estan: list[str] = field(default_factory=list)
+    recuperadas: list[str] = field(default_factory=list)
     identidad_revelada: bool = False                         # la fusión la revela, y quien la ordena lo ha confirmado
 
 

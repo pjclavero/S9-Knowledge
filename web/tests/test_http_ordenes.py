@@ -169,6 +169,46 @@ def test_lo_que_una_orden_cambio_sin_verlo_se_da_por_visto_y_no_se_le_dice_a_qui
     assert deshacer not in d.ver(f"{B}/correcciones{DE_P1}").texto
 
 
+def identidad_copiada(m, orden: str, datos: dict) -> tuple[str, str]:
+    """Dos entidades se funden, alguien retira o cierra lo que se dice de las dos y se deshace la fusión: la que recibe lo mismo no la nombró
+    nadie. Da esa y la tercera entidad."""
+    l = Lote("casa", ambito=P1, nivel="partida", doc="casa")
+    nadia, noa, gala = (l.entidad(n, l.frase(f"{n} vive en la casa")) for n in ("Nadia", "Noa", "Gala"))
+    m.lote(l)
+    for quien, nombre in ((nadia, "Nadia"), (noa, "Noa")):
+        l = Lote(f"dicho-{nombre}", ambito=P1, nivel="partida", doc=f"dicho-{nombre}")
+        l.opera("equivalencia", [l.referir(quien), l.referir(gala)], l.frase(f"{nombre} es Gala"))
+        m.lote(l)
+    fusion = corregir(m, "fusionar", [noa], {"superviviente": nadia, "revela_identidad": True}, "son la misma")
+    suyas = lambda: [r for (e, _, _), r in m.almacen.nodos.items() if e == M.EQUIVALENCIA and gala in r["entidades"]]  # noqa: E731
+    junta, = (r["id"] for r in suyas() if r["estado"] == "vigente")
+    corregir(m, orden, [junta], datos, "no lo son")
+    corregir(m, "deshacer", [noa], motivo="ni ellas", undo_of=fusion)
+    return next(r["id"] for r in suyas() if r["id"] != junta), gala
+
+
+@pytest.mark.parametrize("orden, datos", [("retractar", {}), ("cambiar_visibilidad", {"nivel": "secreto"})])
+def test_una_identidad_que_sigue_igual_por_lo_que_se_decidio_de_otra_se_avisa_y_se_da_por_vista(w, orden, datos):
+    copia, gala = identidad_copiada(w.mundo, orden, datos)
+    suyas = lambda: [r for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.EQUIVALENCIA and gala in r["entidades"]]  # noqa: E731
+    w.lectura.publicado(V)
+    app = montar(w)
+    d, j = dentro(app, "directora"), dentro(app, "jugador")
+    avisos = lambda: [a for a in w.abrir("directora", ambito_id=P1_).avisos() if a.clase == "cierre_copiado"]  # noqa: E731
+    a, = avisos()
+    assert [x.elemento.id for x in a.afectados] == [copia] and "Gala" in a.texto_es and "son la misma identidad" in a.texto_es
+    aviso, lista = f"/avisos/{a.aviso_id}", d.ver(f"{B}/avisos{DE_P1}").texto
+    p = d.ver(f"{B}{aviso}{DE_P1}").texto
+    assert aviso in lista and "Identidades cerradas o retiradas" in lista and a.texto_es in lista and j.ver(f"{B}{aviso}{DE_P1}").estado != 200
+    assert a.texto_es in p and a.ocultacion_es in p and "fuente nueva" not in p and 'name="nivel"' not in p
+    abrir = f"/clasificar/equivalencia_identidad/{copia}"                      # retirada no se puede: no se ofrece
+    assert (abrir in p, "quedó retirada" in p) == ((False, True) if orden == "retractar" else (True, False))
+    assert orden == "retractar" or d.ver(f"{B}{abrir}{DE_P1}").estado == 200
+    antes = suyas()
+    assert d.enviar(f"{B}{aviso}{DE_P1}", {**campos(p, aviso), "motivo": "está bien así"}).estado == 303
+    assert not avisos() and suyas() == antes and d.ver(f"{B}{aviso}{DE_P1}").estado == 404
+
+
 def test_de_varias_descripciones_iguales_la_ficha_ofrece_la_que_cambiaria(w):
     """Dos secretas de Ana en el mismo ámbito se llaman igual: sale una, y su página enseña esa misma."""
     l = Lote("cripta", nivel="secreto", doc="cripta")
@@ -176,16 +216,17 @@ def test_de_varias_descripciones_iguales_la_ficha_ofrece_la_que_cambiaria(w):
     w.mundo.lote(l)
     w.lectura.publicado(V)                                     # sin esperar a que caduque lo ya leído
     g = dentro(montar(w), "general")
-    suya, = (v for v in w.abrir("general").nombres_y_descripciones(ANA) if v.elemento.tipo == "descripcion" and v.ambito_id == R)
+    suya, = (v for v in w.abrir("general").nombres_y_descripciones(ANA)
+             if v.elemento.tipo == "descripcion" and v.elemento.subclave == "secreto" and v.ambito_id == R)      # la pública es otra cosa
     ofrece = [html.unescape(x) for x in re.findall(r'href="([^"]*/clasificar/descripcion/[^"]*)"', g.ver(f"{B}/entidades/{ANA}").texto)]
-    de_la_raiz = [x for x in ofrece if f"ambito={R}" in unquote(x) or "ambito=" not in x]
+    de_la_raiz = [x for x in ofrece if "sub=secreto" in x and (f"ambito={R}" in unquote(x) or "ambito=" not in x)]
     assert len(de_la_raiz) == 1 and suya.texto_es in g.ver(de_la_raiz[0]).texto
 
 
-def otra_descripcion(m) -> None:
+def otra_descripcion(m, texto: str = "Barquera de Puerto") -> None:
     """Otra de Ana, pública como «Vecina de Puerto»: en el contrato se llaman igual."""
-    l = Lote("barca", doc="barca")
-    l.entidad("Ana", x := l.frase("Ana lleva la barca de Puerto"), description_es="Barquera de Puerto", description_evidence_ids=[x])
+    l = Lote(texto, doc=texto)
+    l.entidad("Ana", x := l.frase(f"De Ana se cuenta: {texto}"), description_es=texto, description_evidence_ids=[x])
     m.lote(l)
 
 
@@ -226,3 +267,16 @@ def test_la_ficha_ensena_las_citas_de_una_identidad_y_sin_ellas_no_deja_hueco(w)
     assert "1 cita<" in dicho and "Eva es la Dama" in dicho and "capa de la Dama" not in dicho and "capa de la Dama" in identidad(d)[1]
     cita = html.unescape(re.search(r'href="([^"]*/cita/[^"]*)"', dicho)[1])
     assert "Eva es la Dama" in j.ver(cita).texto
+
+
+def test_si_entretanto_se_ofrece_otra_descripcion_se_vuelve_a_ensenar(w):
+    """Con ese nivel no se cierra ninguna más, ni antes ni después: lo único que cambia es cuál se clasifica."""
+    g, orden = dentro(montar(w), "general"), f"{B}/clasificar/descripcion/{ANA}?sub=general"
+    p = g.ver(f"{orden}&nivel=general").texto
+    otra_descripcion(w.mundo, "Alfarera de Puerto")
+    w.lectura.publicado(V)
+    antes, datos = w.mundo.almacen.escrituras, {**campos(p, "/clasificar/"), "motivo": "m"}
+    r = g.enviar(orden, datos)
+    assert "Cambia la descripción «<bdi>Vecina de Puerto</bdi>»" in p and "Cambia la descripción «<bdi>Alfarera de Puerto</bdi>»" in r.texto
+    assert r.estado == 409 and w.mundo.almacen.escrituras == antes
+    assert g.enviar(orden, {**campos(r.texto, "/clasificar/"), "motivo": "m"}).estado == 200

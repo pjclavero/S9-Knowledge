@@ -88,7 +88,9 @@ def _ejecutar(argv: Sequence[str], *, plazo_s: float) -> subprocess.CompletedPro
 
 # ------------------------------------------------------- casillas dibujadas (formularios)
 #: Versión del análisis de la imagen que acompaña al OCR (entra en la clave de reanudación).
-DETECTOR_FORMULARIOS = "casillas-v3"   # v3: parejas con dígitos, roce, descartes con motivo, tope de trabajo
+#: Entra en la clave de reanudación: cada cambio de lo que escriben las casillas la sube, para no recuperar páginas
+#: guardadas con otro detector (p. ej. con [X] que el actual ya no escribe).
+DETECTOR_FORMULARIOS = "casillas-v4"   # v4: comprobación en la original, parejas con marca, suelta ambigua
 #: Lado de una casilla de formulario, en mm. Más pequeña se confunde con letras; más grande es un recuadro.
 CASILLA_LADO_MM = (2.8, 8.0)
 #: Tinta del interior de la casilla (sin el borde): marcada por encima, vacía por debajo; en medio, dudosa.
@@ -138,6 +140,9 @@ class ResultadoCasillas(list):
         return r
 #: Lo único que cuenta como marca dentro de una pareja de recuadros pegados (lo demás puede ser un dígito).
 MARCAS_DE_PAREJA = frozenset({"X", "x", "×", "☑", "☒", "✓", "✔", "[X]", "[x]"})
+#: Lo que Tesseract lee igual en un recuadro vacío que en uno con un dígito (0 → «O», 1 → «|»): con tinta dentro y
+#: solo esto leído, la casilla suelta queda dudosa (no se escribe [X]; se avisa).
+LECTURAS_AMBIGUAS = frozenset({"O", "o", "D", "Q", "|", "(", ")", "[", "]"})
 #: Lo que Tesseract suele «leer» en un recuadro vacío o marcado. Otra palabra dentro de la casilla (un dígito, una
 #: letra) la deja dudosa: no se decide si está marcada y no se escribe.
 GLIFOS_DE_CASILLA = frozenset({"D", "O", "o", "Q", "X", "x", "×", "□", "☐", "☑", "☒", "✓", "✔", "[]", "[", "]",
@@ -383,6 +388,7 @@ def conciliar_casillas(tsv: str, casillas: Sequence[CasillaDibujada], pagina_tsv
         return out
     palabras: list[tuple[Caja, bool]] = []          # (caja, es glifo de casilla)
     marcas: list[tuple[Caja, bool]] = []            # (caja, es una marca leída: X, ✓…)
+    ambiguas: list[tuple[Caja, bool]] = []          # (caja, es una lectura que puede ser un dígito: O, |…)
     for f in filas:
         if f.get("level") != "5" or (pagina_tsv is not None and f.get("page_num") != str(pagina_tsv)):
             continue
@@ -395,6 +401,7 @@ def conciliar_casillas(tsv: str, casillas: Sequence[CasillaDibujada], pagina_tsv
         if texto and conf >= 0:
             palabras.append((Caja(x / ancho, y / alto, w / ancho, h / alto), texto in GLIFOS_DE_CASILLA))
             marcas.append((palabras[-1][0], texto in MARCAS_DE_PAREJA))
+            ambiguas.append((palabras[-1][0], texto in LECTURAS_AMBIGUAS))
 
     def toca(p: Caja, c: Caja) -> bool:
         return _solape(p, c) >= CASILLA_TOQUE_MIN or _solape(c, p) >= CASILLA_TOQUE_MIN
@@ -417,6 +424,10 @@ def conciliar_casillas(tsv: str, casillas: Sequence[CasillaDibujada], pagina_tsv
             continue
         if c.marcada is not None and any(not g and toca(p, c.caja) for p, g in palabras):
             c = replace(c, marcada=None)
+        elif c.marcada:                            # suelta con tinta: «O» o «|» dentro puede ser un 0 o un 1
+            leido = [a for p, a in ambiguas if _solape(p, c.caja) >= 0.5]
+            if leido and all(leido):
+                c = replace(c, marcada=None)
         quedan.append(c)
     out[:] = quedan
     return out
