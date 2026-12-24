@@ -25,7 +25,7 @@ descartarlo ni darlo por bueno), tabla con una celda en dos renglones (rejilla d
 celdas) y el formulario como imagen suelta PNG y JPEG (dibujada con `pdftoppm -png/-jpeg`, leída con
 `leer_imagen`). Las tablas pueden llevar una celda vacía, que debe seguir vacía.
 
-Conjuntos (1.4.0): AJUSTE es la plantilla A (la de siempre, con sus variantes). COMPROBACIÓN es independiente: otra
+Conjuntos (1.5.0): AJUSTE es la plantilla A (la de siempre, con sus variantes). COMPROBACIÓN es independiente: otra
 plantilla (B: otros títulos, etiquetas, dos campos por fila con el valor en su recuadro, casillas DESPUÉS de la
 opción, tabla de cuatro columnas) y casos negativos que no tienen ni casillas ni campos: prosa a dos columnas con
 una línea acabada en «:» junto a la otra columna, dígitos en recuadros, viñetas «■» e iconos. Los umbrales solo
@@ -56,7 +56,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(RAIZ / "integration"), str(RAIZ / "contracts")]
 
 ANCHO_PT, ALTO_PT = 612.0, 792.0
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 AVISO = "Medición sintética (formularios inventados y degradados por código): no es calidad de H1."
 
 # ------------------------------------------------------------------ contenido inventado (genérico)
@@ -448,19 +448,32 @@ def dibujar_recuadro_suelto(rng: random.Random, y0: float = 80.0) -> tuple[Lienz
 
 
 def dibujar_recuadros_separados(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo, dict]:
-    """Recuadros separados (no un peine ni una pareja pegada) con 0 y 1 dentro, en la misma fila."""
+    """Recuadros con 0 y 1 dentro que no son un peine: sueltos con su etiqueta, y filas de 3 o 4 recuadros seguidos,
+    sin etiqueta en medio, separados 0,6 y 1 lado (9 y 15 pt), justo por encima de `PEINE_HUECO_MAX`. Obligatorias
+    las etiquetas (un «0» suelto daría por buenos todos los dígitos)."""
     lz = Lienzo()
     obligatorios = []
-    for k in range(3):
-        y = y0 + 40 * k
+    y = y0
+    for k in range(2):                             # sueltos, con etiqueta entre recuadros
         x = 60.0
-        digitos = [rng.choice("01") for _ in range(3)]
-        for etiqueta, d in zip(("Bloque", "Portal", "Puerta"), digitos):
+        for etiqueta, d in zip(("Bloque", "Portal", "Puerta"), ("01" * 2)[k:k + 3]):
             lz.texto(x, y, etiqueta, 11)
             lz.recuadro(x + 50, y - 12, 15, 15, 1.0)
             lz.texto(x + 54.5, y, d, 11)
             x += 130
-        obligatorios += digitos
+        y += 40
+    obligatorios += ["Bloque", "Portal", "Puerta"]
+    filas = (("Clave de acceso", "0110", 9.0), ("Turno asignado", "101", 15.0), ("Código de mesa", "1001", 15.0),
+             ("Grupo", "010", 9.0))
+    for etiqueta, digitos, hueco in filas:         # seguidos, sin etiqueta en medio
+        lz.texto(60, y, etiqueta, 11)
+        x = 200.0
+        for d in digitos:
+            lz.recuadro(x, y - 12, 15, 15, 1.0)
+            lz.texto(x + 4.5, y, d, 11)
+            x += 15 + hueco
+        obligatorios.append(etiqueta)
+        y += 40
     return lz, _verdad_negativa([], obligatorios)
 
 

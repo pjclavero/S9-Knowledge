@@ -1014,6 +1014,9 @@ MUTACIONES = [
     ('OC58', 'la medición no suma las tablas por celdas y dudosas', '../herramientas/formularios_sinteticos.py',
      '                t["rejillas"][k] = t["rejillas"].get(k, 0) + n', '                pass',
      'tests/test_formularios_sinteticos.py::test_generador_verdad_y_puntuacion'),
+    ('OC59', 'página leída con el detector anterior recuperada', 'ocr.py',
+     'DETECTOR_FORMULARIOS = "casillas-v4"', 'DETECTOR_FORMULARIOS = "casillas-v3"',
+     'tests/test_ocr.py::test_una_pagina_leida_con_el_detector_anterior_no_se_recupera'),
     # Control del worker para la web (procesar sin duplicar, pausa).
     ('CTL1', 'la pausa no frena al que está en marcha', 'worker.py',
      'if self.cola.en_pausa(vault):           # una persona',

@@ -279,6 +279,8 @@ def test_generador_verdad_y_puntuacion():
     ficha = next(c for c in negativos if c.nombre == "neg_ficha_prosa-limpio")
     assert len(ficha.verdad["prohibidos"]) == 2
     assert all(x.split(": ", 1)[1] in ficha.verdad["obligatorios"] for x in ficha.verdad["prohibidos"])
+    separados = next(c for c in negativos if c.nombre == "neg_recuadros_separados-limpio")
+    assert not any(x.isdigit() for x in separados.verdad["obligatorios"])
     fecha = next(c for c in negativos if c.nombre == "neg_fecha-limpio")
     assert sorted(len(x) for x in fecha.verdad["obligatorios"]) == [2, 2, 2, 2, 4, 4]
     prosa = next(c for c in negativos if c.nombre == "neg_prosa-limpio")

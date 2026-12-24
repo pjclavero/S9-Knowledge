@@ -88,7 +88,9 @@ def _ejecutar(argv: Sequence[str], *, plazo_s: float) -> subprocess.CompletedPro
 
 # ------------------------------------------------------- casillas dibujadas (formularios)
 #: Versión del análisis de la imagen que acompaña al OCR (entra en la clave de reanudación).
-DETECTOR_FORMULARIOS = "casillas-v3"   # v3: parejas con dígitos, roce, descartes con motivo, tope de trabajo
+#: Entra en la clave de reanudación: cada cambio de lo que escriben las casillas la sube, para no recuperar páginas
+#: guardadas con otro detector (p. ej. con [X] que el actual ya no escribe).
+DETECTOR_FORMULARIOS = "casillas-v4"   # v4: comprobación en la original, parejas con marca, suelta ambigua
 #: Lado de una casilla de formulario, en mm. Más pequeña se confunde con letras; más grande es un recuadro.
 CASILLA_LADO_MM = (2.8, 8.0)
 #: Tinta del interior de la casilla (sin el borde): marcada por encima, vacía por debajo; en medio, dudosa.
