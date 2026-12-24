@@ -211,6 +211,10 @@ def test_decision_y_registro_son_atomicos(entorno, monkeypatch):
     with pytest.raises(sqlite3.OperationalError):
         d.conservar(V, doc, autor="ana", motivo="se queda")
     assert lector.documentos(V)["a.md"]["estado"] == "desaparecido" and d.registro() == []
+    monkeypatch.undo()                                  # y sin fallo, decisión y registro van juntos y se aplican
+    d.conservar(V, doc, autor="ana", motivo="se queda")
+    assert lector.documentos(V)["a.md"]["estado"] == "conservado"
+    assert [(x["autor"], x["accion"]) for x in d.registro()] == [("ana", "conservar")]
 
 
 def test_reanudar_admite_fallidos_y_parciales_y_exige_autor_en_la_cola(entorno):

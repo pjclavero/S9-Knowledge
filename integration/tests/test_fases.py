@@ -156,6 +156,16 @@ def test_cerrar_almacen_borra_marca_o_conserva(tmp_path):
     assert not (tmp_path / "a").exists() and (tmp_path / "b" / fases.MARCA_COMPLETADO).exists()
     assert fases.limpiar(tmp_path, ahora=159) == [] and fases.limpiar(tmp_path, ahora=160) == ["b"]
     assert (tmp_path / "c").exists()                     # sin marca nunca se borra
+    # Un trabajo que no terminó bien conserva sus intermedios (la continuación los necesita), sea cual sea la retención.
+    import argparse
+    for estado in ("parcial_continuable", "parcial", "fallido", "no_iniciada"):
+        d = tmp_path / estado
+        d.mkdir()
+        (d / "analisis.json").write_text("{}")
+        a = argparse.Namespace(liberar_llm=False, simulado=True, almacen=d, retener_intermedios_s=0, modelo="m",
+                               keep_alive="0")
+        assert fases.tras_fase_llm(a, estado, None, None, otras_fases_llm=False)["intermedios"] == "conservados_para_continuar"
+        assert (d / "analisis.json").exists() and not (d / fases.MARCA_COMPLETADO).exists()
 
 
 def test_orquestador_reanuda_solo_tras_una_interrupcion_real_sin_repetir(tmp_path, monkeypatch):
@@ -372,6 +382,11 @@ def test_nivel_de_candidata_y_contexto_de_ambito_del_lote(tmp_path):
                      cadena=[ambito_raiz("boveda-a")])
     with pytest.raises(Exception, match="AISLAMIENTO_AMBITO"):
         comprobacion.contexto_de_ambito(g + fragmentar(doc, **kw, ambito=otro))
+    # El mismo ámbito con otra cadena tampoco se junta en un lote.
+    en_otro = fragmentar(doc, **kw, ambito=otro)
+    otra_cadena = otro.model_copy(update={"cadena": [*otro.cadena, otro.ambito_id]})
+    with pytest.raises(Exception, match="AISLAMIENTO_AMBITO"):
+        comprobacion.contexto_de_ambito(en_otro + [c.model_copy(update={"ambito": otra_cadena}) for c in en_otro])
 
 
 def test_vigia_de_stanza_consulta_sin_pausa_y_aborta_en_cuanto_deniega(tmp_path):

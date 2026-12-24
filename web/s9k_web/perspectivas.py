@@ -16,6 +16,7 @@ from s9k_integracion.escritor.contexto import ETIQUETA_DE, clave_elemento, ref_d
 from s9k_integracion.escritor.lectura import efectivas, estado_de, registros_del_elemento, visible
 
 from .instantanea import Instantanea
+from .proyeccion import Proyeccion
 
 
 def sin_notas(b: Instantanea, usuario_id: str) -> Instantanea:
@@ -28,11 +29,19 @@ def sin_notas(b: Instantanea, usuario_id: str) -> Instantanea:
     return b if len(quedan) == len(todas) else b.con({M.CONCESION: quedan})
 
 
+def clave_lector(ctx: ContextoLector) -> str:
+    """Todo lo que decide lo que ve un lector, siempre en el mismo orden."""
+    permisos = sorted((a, sorted(p.value for p in ps)) for a, ps in ctx.permisos_por_ambito.items())
+    return f"{ctx.model_dump_json(exclude={'permisos_por_ambito'})}{permisos}"
+
+
 def sin_lo_ajeno(b: Instantanea, leida: Instantanea, mira: ContextoLector, otro: ContextoLector, dirigidos: Collection[str]) -> Instantanea:
-    """`leida`, con «denegado» en lo que vería `otro` y no ve quien mira (en `b`, lo publicado): para la proyección es como si no estuviera.
+    """`leida`, con «denegado» en lo que vería `otro` y a quien mira no se le muestra (en `b`, lo publicado): para la proyección es como si
+    no estuviera. A lo concedido no le hace falta una cita a la vista: por eso se pregunta si se le muestra, no si lo alcanza.
     `dirigidos`: ámbitos que dirige quien mira; en los demás no se le dice en qué sesiones no compartidas estuvo. La misma si no hay nada."""
     concedidas = {r["elemento_clave"] for r in leida.todos(M.CONCESION)}
     por_nivel: dict[tuple, bool] = {}
+    suya = Proyeccion(b, mira)                                # solo calcula lo que se le pregunta
 
     def ve(ctx: ContextoLector, r: dict) -> bool:
         """Sin concesiones, depende solo del ámbito y del nivel."""
@@ -44,7 +53,7 @@ def sin_lo_ajeno(b: Instantanea, leida: Instantanea, mira: ContextoLector, otro:
 
     def ajeno(etiqueta: str, r: dict) -> bool:
         if r["elemento_clave"] in concedidas:
-            return visible(leida, etiqueta, r["id"], otro) and not visible(b, etiqueta, r["id"], mira)
+            return visible(leida, etiqueta, r["id"], otro) and not suya.muestra(etiqueta, b.nodo(etiqueta, r["id"]))
         return ve(otro, r) and not ve(mira, r)
     cambios: dict[str, list[dict]] = {}
     for etiqueta in set(ETIQUETA_DE.values()):

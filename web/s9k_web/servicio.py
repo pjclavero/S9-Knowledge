@@ -51,7 +51,7 @@ class ServicioLectura:
             return self.perspectiva(vault_id, usuario_id, seleccion, respaldo=False)[2]
         r = lector.ver_como
         return Consultas(vault_id, p, ambitos, lector.ctx.cadena(), self._puntuador, al_dia if _decide(lector) else None,
-                         None if r is None else textos.EXCEPCIONAL if r.clase == "excepcional" else textos.VER_COMO)
+                         None if r is None else textos.EXCEPCIONAL if r.clase == "excepcional" else textos.VER_COMO, seleccion)
 
     def perspectivas(self, vault_id: str, usuario_id: str, ambito_id: str) -> list[PerspectivaView]:
         """Para elegir en «ver como»: los personajes, grupos y personas de un ámbito que quien pregunta dirige."""
@@ -62,7 +62,8 @@ class ServicioLectura:
 
         def cabe(persona: str) -> bool:
             try:
-                return bool(resolver(b, self._directorio, usuario_id, Seleccion(ambito_id=ambito_id, ver_como=persona), self._reloj()))
+                return bool(resolver(b, self._directorio, usuario_id, Seleccion(ambito_id=ambito_id, ver_como=persona), self._reloj(),
+                                     recortar=False))
             except NoEncontrado:
                 return False
         personajes = sorted((p.entidades[i].label, i) for i in s.personajes if i in p.entidades)

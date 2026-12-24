@@ -24,11 +24,13 @@ from s9k_contrato.web import (
     DimensionTemporal,
     EntityCard,
     GraphNode,
+    Permiso,
     TimelineItem,
     TreeNode,
     VaultSummary,
 )
 
+from .acceso import Seleccion
 from .errores import NoEncontrado, PeticionInvalida
 from .proyeccion import AfirmacionVisible, EntidadVisible, Proyeccion
 from .vistas import (
@@ -39,6 +41,7 @@ from .vistas import (
     AristaView,
     AvisoView,
     ContradiccionView,
+    ElementoPublicadoView,
     EquivalenciaView, EsperaDocumentoView,
     DocumentoView,
     EventoView,
@@ -118,12 +121,17 @@ class _PorNodo(dict):
 class Consultas:
     def __init__(self, vault_id: str, proyeccion: Proyeccion, ambitos: list[AmbitoView], cadena: list[str],
                  puntuador: Puntuador | None = None, al_dia: Callable[[], Proyeccion] | None = None,
-                 advertencia_es: str | None = None) -> None:
+                 advertencia_es: str | None = None, seleccion: Seleccion = Seleccion()) -> None:
         """`al_dia`: la proyección de lo último publicado, para la lista de trabajo de quien decide. Lo demás admite retraso.
-        `advertencia_es`: lo que la pantalla tiene que decir siempre a quien mira como otro o con un acceso excepcional."""
-        self.advertencia_es = advertencia_es
+        `advertencia_es`: lo que la pantalla tiene que decir siempre a quien mira como otro o con un acceso excepcional.
+        `seleccion`: la que se abrió, para `ServicioOrdenes.en`."""
+        self.advertencia_es, self.seleccion = advertencia_es, seleccion
         self._al_dia = al_dia or (lambda: proyeccion)
         self.vault_id, self._p, self._ambitos, self._cadena, self._puntuador = vault_id, proyeccion, ambitos, cadena, puntuador
+
+    def permisos(self) -> frozenset[Permiso]:
+        """Con los que puede dar órdenes en el ámbito activo. Al ver como otro o con un acceso excepcional, ninguno: no se dan."""
+        return self._p.permisos if self.advertencia_es is None else frozenset()
 
     # ------------------------------------------------------------- común
     def _entidad(self, entity_id: str) -> EntidadVisible:
@@ -206,7 +214,33 @@ class Consultas:
         oculto se puede leer, pero que conste como cita delata que de ahí se sacó algo, y su id se deduce del texto."""
         if not isinstance(elemento, ElementoRef):
             raise PeticionInvalida
-        return self._p.historial(elemento)
+        return self._correcciones(elemento)
+
+    def correcciones(self) -> list[CorreccionView]:
+        """Todas las que podría haber dado y de las que ve todo lo que tocaron, de la primera a la última. `auditoria` tiene además las que ve
+        sin poder deshacerlas."""
+        return self._correcciones()
+
+    def _correcciones(self, elemento: ElementoRef | None = None) -> list[CorreccionView]:
+        vs = self._p.historial(elemento)
+        return vs if self.advertencia_es is None else [v.model_copy(update={"deshacible": False}) for v in vs]
+
+    def elemento(self, elemento: ElementoRef) -> list[ElementoPublicadoView]:
+        """Uno por cada ámbito en el que lo ve publicado, con su texto y, si clasifica o dirige allí, su nivel."""
+        if not isinstance(elemento, ElementoRef):
+            raise PeticionInvalida
+        if not (vs := self._p.publicado_en(elemento)):
+            raise NoEncontrado
+        return vs
+
+    def nombres_y_descripciones(self, entity_id: str) -> list[ElementoPublicadoView]:
+        """Los de una entidad, para clasificarlos: la ficha no dice de qué registro sale cada uno."""
+        return self._p.nombres_y_descripciones(self._entidad(entity_id).entity_id)
+
+    def documentos_de(self, evidence_ids: Iterable[str]) -> dict[str, str]:
+        """De cada una de esas citas, su documento. Solo de citas de algo que ve; las demás no salen."""
+        citadas = self._p.citadas
+        return {i: citadas[i][0] for i in evidence_ids if isinstance(i, str) and i in citadas and citadas[i][0] in self._p.fuentes}
 
     def avisos(self) -> list[AvisoView]:
         return self._al_dia().avisos

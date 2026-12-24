@@ -31,7 +31,7 @@ from s9k_integracion.escritor.lectura import cadena_del_catalogo, contexto_lecto
 
 from .errores import NoEncontrado, PeticionInvalida, SinPermiso
 from .instantanea import Instantanea
-from .perspectivas import de_grupo, sin_lo_ajeno, sin_notas
+from .perspectivas import clave_lector, de_grupo, sin_lo_ajeno, sin_notas
 
 #: El tope de quien dirige, en su ámbito: también las sesiones que aún no se han jugado.
 SIN_TOPE = (1 << 31) - 1
@@ -140,15 +140,18 @@ def acceso_de(directorio: Directorio, vault_id: str, usuario_id: str | None, sel
     return cuenta, acceso
 
 
-def resolver(b: Instantanea, directorio: Directorio, usuario_id: str | None, sel: Seleccion, ahora: datetime) -> Lector:
-    """El lector, o `NoEncontrado` sin decir qué parte de la selección falla."""
+def resolver(b: Instantanea, directorio: Directorio, usuario_id: str | None, sel: Seleccion, ahora: datetime, *,
+             recortar: bool = True) -> Lector:
+    """El lector, o `NoEncontrado` sin decir qué parte de la selección falla. Sin `recortar`, solo sirve para saber si se puede: nunca se lee
+    con él."""
     sel.comprobar_forma()
     cuenta, acceso = acceso_de(directorio, b.vault_id, usuario_id, sel)
     try:
         if sel.excepcional:
             return _excepcional(b, cuenta, sel, ahora)
         if sel.ver_como is not None:
-            return _ver_como(b, directorio, cuenta if acceso == AccesoBoveda.miembro else None, sel, ahora)
+            l = _ver_como(b, directorio, cuenta if acceso == AccesoBoveda.miembro else None, sel, ahora)
+            return _recortar(b, cuenta, l) if recortar else l
         if sel.personaje_id is not None:
             if acceso != AccesoBoveda.miembro or sel.personaje_id not in cuenta.personajes:
                 raise NoEncontrado
@@ -226,7 +229,7 @@ def _ver_como(b: Instantanea, directorio: Directorio, cuenta: Cuenta | None, sel
     p = directorio.perspectiva(b.vault_id, sel.ver_como)
     if p is None or not _dirige(cuenta, _cadena(b, p.ambito_id)):
         raise NoEncontrado
-    return _recortar(b, cuenta, _de_personaje(b, directorio, cuenta.usuario_id, sel.ver_como, sel, registro(p.ambito_id)))
+    return _de_personaje(b, directorio, cuenta.usuario_id, sel.ver_como, sel, registro(p.ambito_id))
 
 
 def _recortar(b: Instantanea, cuenta: Cuenta, l: Lector) -> Lector:
@@ -245,10 +248,15 @@ def _recortar(b: Instantanea, cuenta: Cuenta, l: Lector) -> Lector:
     ctx = l.ctx.model_copy(update={
         **cambios, "pertenencias": [a for a in l.ctx.pertenencias if a not in cadena or a in mira.pertenencias],
         "topes": {a: menor(t, mira.topes.get(a, TopeSesion(estado="ausente"))) for a, t in l.ctx.topes.items()}})
-    leida = sin_lo_ajeno(b, l.leida or b, mira, ctx, [a for a, m in zip(cadena, mios) if Permiso.dirigir in m])
-    if leida is (l.leida or b):
-        return replace(l, ctx=ctx)
-    return replace(l, ctx=ctx, leida=leida, variante=f"{l.variante} para {mira.model_dump_json()}")
+    suya, quien_mira = l.leida or b, clave_lector(mira)
+
+    def recorte() -> Instantanea | None:
+        leida = sin_lo_ajeno(b, suya, mira, ctx, [a for a, m in zip(cadena, mios) if Permiso.dirigir in m])
+        return leida if leida is not suya else None
+    # Recorre la bóveda: se guarda por revisión y por los dos lectores enteros. Cambiar un permiso, un tope, una revelación o lo publicado
+    # da otra clave u otra instantánea.
+    leida = b.recordar(("recorte", l.variante, quien_mira, clave_lector(ctx)), recorte)
+    return replace(l, ctx=ctx) if leida is None else replace(l, ctx=ctx, leida=leida, variante=f"{l.variante} para {quien_mira}")
 
 
 def _como_grupo(b: Instantanea, directorio: Directorio, cuenta: Cuenta, sel: Seleccion,
@@ -271,12 +279,12 @@ def _como_grupo(b: Instantanea, directorio: Directorio, cuenta: Cuenta, sel: Sel
                        and visible(b, M.ENTIDAD, m.personaje_id, quien_mira)})
     ps = [p for i in miembros if (p := directorio.perspectiva(b.vault_id, i)) is not None and p.ambito_id == suyo]
     topes = {a: min(p.topes[a] for p in ps) for a in completa if ps and all(a in p.topes for p in ps)}
-    leida, sujeto = de_grupo(b, g["id"], miembros)
+    leida, sujeto = b.recordar(("grupo", g["id"], *miembros), lambda: de_grupo(b, g["id"], miembros))
     ctx = contexto_lector(
         b, activo, usuario_id=cuenta.usuario_id, acceso_boveda=AccesoBoveda.miembro, personaje_activo_id=sujeto,
         pertenencias=[a for a in completa if niveles[a] in AMBITOS_PARTICULARES], topes=_topes(b, completa, topes),
         sesion_pedida=_pedidas(sel, completa))
-    return _recortar(b, cuenta, Lector(ctx, frozenset(completa), registro(suyo), leida, "grupo:" + ",".join(miembros)))
+    return Lector(ctx, frozenset(completa), registro(suyo), leida, "grupo:" + ",".join(miembros))
 
 
 def _como_persona(b: Instantanea, directorio: Directorio, cuenta: Cuenta, sel: Seleccion,
@@ -291,9 +299,13 @@ def _como_persona(b: Instantanea, directorio: Directorio, cuenta: Cuenta, sel: S
     activo = suyo.ctx.ambito_activo_id
     if not comunes or (suyo.ctx.nivel_de(activo) in AMBITOS_PARTICULARES and activo not in alcanza):
         raise NoEncontrado
-    leida = sin_notas(b, otra.usuario_id)
+
+    def notas() -> Instantanea | None:
+        leida = sin_notas(b, otra.usuario_id)
+        return leida if leida is not b else None
+    leida = b.recordar(("notas", otra.usuario_id), notas)
     ambito = activo if activo in comunes else sorted(comunes)[0]
-    return _recortar(b, cuenta, Lector(suyo.ctx, suyo.propios & alcanza, registro(ambito), *((leida, "sin notas") if leida is not b else ())))
+    return Lector(suyo.ctx, suyo.propios & alcanza, registro(ambito), *((leida, "sin notas") if leida is not None else ()))
 
 
 def _de_persona(b: Instantanea, cuenta: Cuenta | None, acceso: AccesoBoveda, sel: Seleccion) -> Lector:

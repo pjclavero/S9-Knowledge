@@ -8,6 +8,7 @@ from mundo import ANA, BRUNO, CAMPANA, P1_, P2_, R, T, V, Mundo, TODOS
 from s9k_integracion.administracion_proveedores import AdministracionProveedores
 from s9k_integracion.cola import Cola
 from s9k_integracion.lector_bovedas import LectorBovedas
+from s9k_integracion.origenes import AdministracionOrigenes
 from s9k_web import (AdministracionAccesos, Autenticacion, Base, DirectorioPersistente, Seleccion, ServicioLectura, ServicioOrdenes,
                      Trabajos)
 from s9k_web.primer_administrador import crear
@@ -30,8 +31,9 @@ class Puesto:
         self.cola = Cola(ruta / "cola.db")
         self.lector = LectorBovedas(ruta / "montaje", ruta / "inventario.db", self.cola, estable_s=0)
         self.proveedores = AdministracionProveedores(ruta / "proveedores", env={})
-        self.ordenes = ServicioOrdenes(self.lectura, mundo.esc, self.base, trabajos=Trabajos(self.cola, self.lector, mundo.esc),
-                                       proveedores=self.proveedores, reloj=lambda: T)
+        self.ordenes = ServicioOrdenes(self.lectura, mundo.esc, self.base, proveedores=self.proveedores,
+                                       trabajos=Trabajos(self.cola, self.lector, mundo.esc, self.proveedores.historial),
+                                       origenes=AdministracionOrigenes(ruta / "origenes", env={}), reloj=lambda: T).en(Seleccion())
         a = self.accesos
         self.ids = {}
         for n in ("general", "directora", "directora2", "jugador", "administradora", "ajena"):

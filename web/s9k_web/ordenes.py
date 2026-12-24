@@ -11,17 +11,20 @@
 from __future__ import annotations
 
 import contextlib
+import copy
+import functools
 import json
 import sqlite3
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Sequence, TypeVar
 
 from pydantic import ValidationError
 
 from s9k_contrato import CONTRACT_VERSION
-from s9k_contrato.comun import MENOS_RESTRICTIVO, ElementoRef, NivelAmbito, NivelVisibilidad, TipoElemento as T, comparar_restriccion
-from s9k_contrato.ids import derive_id
+from s9k_contrato.comun import MENOS_RESTRICTIVO, ElementoRef, Etiqueta, NivelAmbito, NivelVisibilidad, TipoElemento as T, comparar_restriccion
+from s9k_contrato.conocimiento import Claim
+from s9k_contrato.ids import ambito_raiz, derive_id, prefijo_de
 from s9k_contrato.publicacion import (
     Correction,
     CorrectionOp,
@@ -43,39 +46,51 @@ from s9k_integracion.escritor import EscritorCanonico, modelo as M
 from s9k_integracion.escritor.alcance import Alcance
 from s9k_integracion.escritor.catalogo import YA_EXISTE
 from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, NoAplicable, clave_elemento, ref_de
-from s9k_integracion.escritor.correcciones import ANTES_LA_POSTERIOR, EN_OTRO_AMBITO
+from s9k_integracion.escritor.correcciones import ANTES_LA_POSTERIOR, EDITABLES, EN_OTRO_AMBITO
 from s9k_integracion.escritor.fuentes import CLASIFICACION_CAMBIADA
 from s9k_integracion.escritor.lectura import registros_del_elemento
 from s9k_integracion.escritor.reclasificacion import InformeReclasificacion
 from s9k_integracion.escritor.resolucion import RECLASIFICADO
 from s9k_integracion.escritor.visto import VISTA_CAMBIADA
+from s9k_integracion.origenes import AdministracionOrigenes
 
 from .acceso import Seleccion
 from .autenticacion import Autenticacion
 from .base import Base, motivo_valido
-from .directorio import AdministracionAccesos
+from .directorio import GESTION, AdministracionAccesos
 from .errores import (AbiertoEnOtroAmbito, AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer,
                       ClasificacionCambiada, DeshacerAntesOtra, DeshacerSinVer, DocumentoMasReservado, ErrorLectura, FaltaDecidir, NoSePuedeDeshacer,
-                      FaltanPiezas, HayMasPorDecidir, NoDisponible, NoEncontrado, OrdenNoAplicable, OtraParada, PeticionInvalida, RegresoCambiado,
-                      SinConfirmar, SinPermiso, VistaCambiada)
+                      FaltanPiezas, HayMasPorDecidir, NoDisponible, NoEncontrado, NoSePuedeCorregir, OrdenNoAplicable, OtraParada, PeticionInvalida,
+                      RegresoCambiado, SinConfirmar, SinPermiso, SinSeleccion, SoloLectura, VistaCambiada)
 from .instantanea import Instantanea, Registro
 from .proyeccion import Proyeccion, es_deshacible, vista_ambito
 from .servicio import ServicioLectura
 from .trabajos import CANCELABLES, REANUDABLES, Trabajos
 from .textos import (ASIGNAR_DIRECCION, CIERRE_DOCUMENTO, NOMBRE_EN_TITULOS, NOMBRE_LIMITES, NOMBRE_SE_LEE, NOMBRE_SIN_COMPROBAR, REVELADO_SIGUE,
                      SIGUEN_OCULTOS, SUSTITUYE_DECISIONES)
-from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, DesaparecidoView, DeshacerView, ElementoVisible, FragmentoView, NombreLegibleView,
-                     ParadasView, PiezaCerradaView, PiezaConNombreView, PiezaView, RegresoView, TrabajoView)
+from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, CambiosView, DesaparecidoView, DeshacerView, ElementoVisible, FragmentoView, IncidenciaView,
+                     NombreLegibleView, ParadasView, PausaView, PiezaCerradaView, PiezaConNombreView, PiezaView, ProcesarView, ProgresoBovedaView,
+                     ProgresoDocumentoView, RegresoView, TrabajoView)
 
 _CON_AMBITO = frozenset({T.nombre, T.alias, T.descripcion, T.evento})
 _NOMBRES = frozenset({T.nombre, T.alias})
 _CLASIFICABLES = _CON_AMBITO | {T.entidad, T.afirmacion, T.equivalencia_identidad, T.evidencia, T.documento}       # un fragmento: `decidir_fragmento`
 
+#: Lo que se puede retirar: su tipo, por el prefijo del id.
+_RETIRABLES = {"ent": T.entidad, "clm": T.afirmacion, "idn": T.equivalencia_identidad}
+#: Lo que nombra una entidad y no se muestra sin ella.
+_DE_ENTIDAD = ((M.AFIRMACION, "referidos"), (M.EVENTO, "referidos"), (M.EQUIVALENCIA, "entidades"))
+#: Del uso de UNA bóveda, todo lo que se da: con una cuenta de llamadas se sabría cuántos trabajos ha habido.
+_CONSUMO = ("tokens_entrada", "tokens_salida", "coste_eur", "pared_s")
+
 #: Órdenes de `AdministracionProveedores` que se ofrecen. `construir`, `politica` y `configuracion` no: son del motor.
-CONSULTAS_PROVEEDORES = frozenset({"listar", "ver", "ajustes", "auditoria", "coste_maximo_prueba"})
+CONSULTAS_PROVEEDORES = frozenset({"listar", "ver", "ajustes", "auditoria", "coste_maximo_prueba", "uso", "resumen_uso"})
 CAMBIOS_PROVEEDORES = frozenset({
     "alta", "editar", "baja", "permitir_externos", "activar", "guardar_credencial", "borrar_credencial", "aceptar_privado",
-    "retirar_privado", "autorizar_en_evaluacion", "retirar_de_evaluacion", "seleccionar", "probar"})
+    "retirar_privado", "autorizar_en_evaluacion", "retirar_de_evaluacion", "autorizar_boveda", "retirar_boveda", "seleccionar", "probar"})
+#: Las de `AdministracionOrigenes` (Nextcloud, solo lectura). `probar` y `listar_bovedas` se conectan.
+CONSULTAS_ORIGENES = frozenset({"listar", "ver", "auditoria", "listar_bovedas"})
+CAMBIOS_ORIGENES = frozenset({"alta", "guardar_credencial", "borrar_credencial", "baja", "probar"})
 
 
 #: Lo que tiene nivel propio y se enseña al cerrar un documento. Los fragmentos se enseñan por sus citas.
@@ -98,6 +113,22 @@ def _rechazo(codigos: list[str]) -> OrdenNoAplicable:
     e = next((_RECHAZOS[c] for c in codigos if c in _RECHAZOS), OrdenNoAplicable)()
     e.codigos = codigos                                       # type: ignore[attr-defined]
     return e
+
+
+def _ids_en(v: Any) -> Iterator[str]:
+    """Los identificadores que hay en un valor, a cualquier profundidad."""
+    if isinstance(v, dict):
+        v = list(v.values())
+    if isinstance(v, list):
+        for x in v:
+            yield from _ids_en(x)
+    elif isinstance(v, str) and prefijo_de(v) is not None:
+        yield v
+
+
+def _periodo(*instantes: Any) -> None:
+    if any(x is not None and type(x) not in (int, float) for x in instantes):
+        raise PeticionInvalida
 
 
 @contextlib.contextmanager
@@ -135,13 +166,65 @@ class _Contexto:
         self.pasos: list[Paso] = []                          # las que le quedan; la primera es la que se está mandando
 
 
+F = TypeVar("F", bound=Callable[..., Any])
+
+
+def de_una_boveda(f: F) -> F:
+    """Solo se da desde una vista de la bóveda que admita órdenes. Lo decide la selección, antes de mirar nada: ni al ver como otro ni con
+    un acceso excepcional, tampoco con los permisos que quien mira tiene por sí mismo."""
+    @functools.wraps(f)
+    def orden(self: ServicioOrdenes, *args: Any, **kw: Any) -> Any:
+        if self._vista is None:
+            raise SinSeleccion
+        if self._vista.ver_como is not None or self._vista.excepcional is not False:
+            raise SoloLectura
+        return f(self, *args, **kw)
+    orden.vista = "boveda"                                    # type: ignore[attr-defined]
+    return orden                                              # type: ignore[return-value]
+
+
+def del_sistema(f: F) -> F:
+    """No es de ninguna bóveda, la da quien administra el sistema y no depende de qué se esté mirando."""
+    f.vista = "sistema"                                       # type: ignore[attr-defined]
+    return f
+
+
+def _todas_declaradas(cls: type) -> type:
+    """Una orden nueva sin declarar no llega a importarse."""
+    if faltan := [n for n, f in vars(cls).items() if not n.startswith("_") and n != "en" and not hasattr(f, "vista")]:
+        raise TypeError(f"sin declarar si son de una bóveda o del sistema: {faltan}")
+    return cls
+
+
+#: Los objetivos de una corrección, sus datos y lo que deja de mostrarse además de lo que cambia.
+_Preparada = tuple[list[str], dict[str, Any], list[ElementoVisible]]
+
+
+def _consumo(r: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: r.get(k) or 0 for k in _CONSUMO}
+
+
+@_todas_declaradas
 class ServicioOrdenes:
+    """Las órdenes de una bóveda se piden con `en(seleccion)`; las del sistema, directamente. Cada una declara de cuáles es."""
+
     def __init__(self, lectura: ServicioLectura, escritor: EscritorCanonico, base: Base, *, trabajos: Trabajos | None = None,
-                 proveedores: AdministracionProveedores | None = None,
+                 proveedores: AdministracionProveedores | None = None, origenes: AdministracionOrigenes | None = None,
                  reloj: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self._lectura, self._escritor, self._b, self._reloj = lectura, escritor, base, reloj
-        self._trabajos, self._proveedores, self._cuentas = trabajos, proveedores, Autenticacion(base)
+        self._trabajos, self._proveedores, self._origenes, self._cuentas = trabajos, proveedores, origenes, Autenticacion(base)
         self._accesos = AdministracionAccesos(base, lectura)
+        self._vista: Seleccion | None = None
+
+    def en(self, seleccion: Seleccion) -> ServicioOrdenes:
+        """Las mismas órdenes, dadas desde esa vista. `seleccion`: la que se abrió (`Consultas.seleccion`), nunca otra: es lo único que dice si
+        quien ordena está mirando como otro."""
+        if not isinstance(seleccion, Seleccion):
+            raise PeticionInvalida
+        seleccion.comprobar_forma()
+        otra = copy.copy(self)
+        otra._vista = seleccion
+        return otra
 
     # ------------------------------------------------------------- camino común
     def _autorizar(self, persona_id: str, vault_id: str, ambito_id: str, permiso: Permiso | frozenset[Permiso]) -> _Contexto:
@@ -154,10 +237,10 @@ class ServicioOrdenes:
             raise SinPermiso
         return _Contexto(b, p, vault_id, ambito_id, persona_id, self._cuentas.nombre_de(persona_id))
 
-    def _gestionar(self, persona_id: str, vault_id: str, ambito_id: str, permiso: Permiso) -> _Contexto:
+    def _gestionar(self, persona_id: str, vault_id: str, ambito_id: str, permiso: Permiso | frozenset[Permiso]) -> _Contexto:
         if not isinstance(ambito_id, str) or not isinstance(persona_id, str):
             raise PeticionInvalida
-        self._accesos.exigir(persona_id, vault_id, ambito_id, {permiso})
+        self._accesos.exigir(persona_id, vault_id, ambito_id, {permiso} if isinstance(permiso, Permiso) else permiso)
         return _Contexto(self._lectura.publicado(vault_id, respaldo=True), None, vault_id, ambito_id, persona_id, self._cuentas.nombre_de(persona_id))
 
     def _del_sistema(self, persona_id: str) -> _Contexto:
@@ -413,6 +496,7 @@ class ServicioOrdenes:
         return AlcanceView(huella=huella, cerradas=cerradas, sustituidas=suyas, revelaciones=list(siguen.values()),
                            aviso_es=" ".join([CIERRE_DOCUMENTO, REVELADO_SIGUE, *([SUSTITUYE_DECISIONES] if suyas else [])]))
 
+    @de_una_boveda
     def que_cierra(self, persona_id: str, vault_id: str, ambito_id: str, document_id: str, nivel: str) -> AlcanceView:
         """Lo que se cerraría con el documento al pasarlo a `nivel`. Su `huella` se devuelve en `clasificar` o `resolver_aviso`."""
         n = self._nivel(nivel)
@@ -470,6 +554,7 @@ class ServicioOrdenes:
         avisos = [*([NOMBRE_SE_LEE] if quedan else []), *([NOMBRE_EN_TITULOS] if titulos else []), NOMBRE_LIMITES]
         return NombreLegibleView(elemento=e, piezas=quedan, titulos=sorted(titulos.values()), aviso_es=" ".join(avisos))
 
+    @de_una_boveda
     def donde_se_lee(self, persona_id: str, vault_id: str, ambito_id: str, elemento: ElementoRef, nivel: str) -> NombreLegibleView:
         """Lo que hay que decidir con el nombre o alias para pasarlo a `nivel`: las citas, afirmaciones y descripciones abiertas en las
         que se seguiría leyendo."""
@@ -525,6 +610,7 @@ class ServicioOrdenes:
             v = v.model_copy(update={"aviso_es": f"{NOMBRE_SIN_COMPROBAR} {v.aviso_es}"})
         return v.model_copy(update={"sustituidas": suyas, "aviso_es": f"{SUSTITUYE_DECISIONES} {v.aviso_es}"}) if suyas else v
 
+    @de_una_boveda
     def clasificar(self, persona_id: str, vault_id: str, ambito_id: str, elemento: ElementoRef, nivel: str, motivo: str, *,
                    piezas: Mapping[str, str] | None = None, vista: str | None = None) -> NombreLegibleView | AlcanceView:
         """Clasifica lo que está en cuarentena o cambia el nivel de lo ya clasificado. `ambito_id`: el del elemento.
@@ -539,10 +625,12 @@ class ServicioOrdenes:
                 raise NoEncontrado
             return self._clasificar(cx, elemento, n, piezas, motivo, vista)
 
+    @de_una_boveda
     def fragmentos(self, persona_id: str, vault_id: str, ambito_id: str, document_id: str) -> list[FragmentoView]:
         """Cada fragmento con sus citas y afirmaciones, para decidirlas a la vez. Uno que no ve: lista vacía."""
         return self._autorizar(persona_id, vault_id, ambito_id, Permiso.clasificar).p.fragmentos(document_id, ambito_id)
 
+    @de_una_boveda
     def decidir_fragmento(self, persona_id: str, vault_id: str, ambito_id: str, fragmento_id: str, niveles: Mapping[str, str],
                           motivo: str) -> AlcanceView:
         """Oculta o abre un fragmento con sus citas y afirmaciones. `niveles`: id -> nivel de TODO lo que muestra
@@ -573,6 +661,7 @@ class ServicioOrdenes:
             self._aplicar(cx, list(piezas), pasos, lambda c: self._mirar_fragmentos([c.p.fragmento(fragmento_id, ambito_id)]), motivo)
             return self._alcance(cx, salvo=elegidos)
 
+    @de_una_boveda
     def resolver_aviso(self, persona_id: str, vault_id: str, ambito_id: str, aviso_id: str, nivel: str | None, motivo: str, *,
                        piezas: Mapping[str, str] | None = None, vista: str | None = None,
                        vistos: Collection[str] = ()) -> NombreLegibleView | AlcanceView | None:
@@ -664,10 +753,12 @@ class ServicioOrdenes:
         docs = [cx.p.documentos_de(x.id) if x.etiqueta == M.AFIRMACION else set() for x in idos]
         return bool(docs) and all(ds and all(ve(i) for i in ds) for ds in docs)
 
+    @de_una_boveda
     def que_deshace(self, persona_id: str, vault_id: str, ambito_id: str, correction_id: str) -> DeshacerView:
         """Lo que se abriría, se cerraría o cambiaría. Su `huella` se devuelve en `deshacer`. Las correcciones: `Consultas.historial`."""
         return self._al_deshacer(self._autorizar(persona_id, vault_id, ambito_id, _DE_CORREGIR), correction_id)[1]
 
+    @de_una_boveda
     def deshacer(self, persona_id: str, vault_id: str, ambito_id: str, correction_id: str, motivo: str, *, huella: str | None = None) -> DeshacerView:
         """Con el permiso de la orden original, y solo quien ve todo lo que tocó y todo lo que cambiaría. Devuelve lo que ha cambiado.
         Si algo se mueve justo entonces, se vuelve a comprobar todo, y se reenvía solo si quien ordena vería lo mismo."""
@@ -687,7 +778,132 @@ class ServicioOrdenes:
                         raise
             raise NoDisponible
 
+    # ------------------------------------------------------------- editar, retirar y fusionar
+    def _corrige(self, persona_id: str, vault_id: str, ambito_id: str, op: CorrectionOp, accion: str, objeto: str,
+                 preparar: Callable[[_Contexto], _Preparada], motivo: str, huella: str | None) -> CambiosView:
+        """Sin `huella`, solo dice qué cambiaría; para ordenarlo se repite con la suya. Exige dirigir donde está todo lo que cambia y ver
+        todo lo afectado: si no, `NoSePuedeCorregir`, sin decir qué falta."""
+        motivo = motivo_valido(motivo)
+        if huella is None:
+            return self._al_corregir(self._autorizar(persona_id, vault_id, ambito_id, Permiso.dirigir), op, preparar)[2]
+        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, accion, objeto, motivo=motivo) as cx:
+            objetivos, payload, v = self._al_corregir(cx, op, preparar)
+            if v.huella != huella:
+                raise VistaCambiada
+            try:
+                with _sin_detalles():
+                    self._corregir(cx, op, objetivos, payload, motivo)
+            except OrdenNoAplicable as e:
+                raise self._no_se_puede(getattr(e, "codigos", [])) from None
+            return v
+
+    @staticmethod
+    def _no_se_puede(codigos: list[str]) -> NoSePuedeCorregir:
+        e = NoSePuedeCorregir()
+        e.codigos = codigos                                   # type: ignore[attr-defined]
+        return e
+
+    def _al_corregir(self, cx: _Contexto, op: CorrectionOp, preparar: Callable[[_Contexto], _Preparada]) \
+            -> tuple[list[str], dict[str, Any], CambiosView]:
+        for _ in range(REENVIOS):
+            objetivos, payload, arrastra = preparar(cx)
+            try:
+                a = self._escritor.alcance_de(self._correccion(cx, op, objetivos, payload, "consulta"))
+            except (NoAplicable, ErrorIntegracion, ValueError) as e:
+                raise self._no_se_puede([str(getattr(e, "codigo", type(e).__name__))]) from None
+            if a.revision != cx.b.revision:                  # se ha publicado algo entretanto
+                ahora = self._autorizar(cx.persona_id, cx.vault_id, cx.ambito_id, Permiso.dirigir)
+                cx.b, cx.p = ahora.b, ahora.p
+                continue
+            if not cx.p.ve_afectados(a, Permiso.dirigir) or a.codigo is not None:
+                raise self._no_se_puede([a.codigo] if a.codigo is not None else [])
+            v = cx.p.al_deshacer(a, self._sustituidas(cx, a.decisiones_sustituidas))
+            datos = {k: getattr(v, k) for k in type(v).model_fields} | {
+                "huella": M.huella("corregir", op.value, *objetivos, json.dumps(payload, sort_keys=True, ensure_ascii=False), v.huella,
+                                 *(x.model_dump_json() for x in arrastra)),
+                "arrastra": arrastra,
+                "aviso_es": SUSTITUYE_DECISIONES if v.sustituidas else None}
+            return objetivos, payload, CambiosView(**datos)
+        raise NoDisponible
+
+    @de_una_boveda
+    def editar_afirmacion(self, persona_id: str, vault_id: str, ambito_id: str, claim_id: str, cambios: Mapping[str, Any], motivo: str, *,
+                          huella: str | None = None) -> CambiosView:
+        """`cambios`: campos de `Claim` de los que admite el escritor (`EDITABLES`), en JSON. Lo que no se nombra se queda como está."""
+        if not isinstance(claim_id, str) or not isinstance(cambios, Mapping) or not cambios or not set(cambios) <= EDITABLES:
+            raise PeticionInvalida
+        try:
+            suyos = json.loads(json.dumps(dict(cambios), allow_nan=False))
+        except (TypeError, ValueError):
+            raise PeticionInvalida from None
+
+        def preparar(cx: _Contexto) -> _Preparada:
+            if cx.p.canonica(claim_id) != claim_id or not all(self._conoce(cx.p, i) for i in _ids_en(suyos)):
+                raise NoEncontrado
+            try:
+                Claim.model_validate({**json.loads(cx.b.nodo(M.AFIRMACION, claim_id)["contenido"]), **suyos})
+            except ValidationError:
+                raise PeticionInvalida from None
+            return [claim_id], {"cambios": suyos}, []
+        return self._corrige(persona_id, vault_id, ambito_id, CorrectionOp.editar, "editar_afirmacion", claim_id, preparar, motivo, huella)
+
+    @staticmethod
+    def _conoce(p: Proyeccion, i: str) -> bool:
+        """¿Es una entidad, una afirmación o una sesión que ve? Lo de otra clase, no."""
+        return i in p.entidades or (prefijo_de(i) == "clm" and p.canonica(i) is not None) or any(s.session_id == i for s in p.sesiones)
+
+    @de_una_boveda
+    def editar_entidad(self, persona_id: str, vault_id: str, ambito_id: str, entity_id: str, motivo: str, *, nombre: str | None = None,
+                       tipo: Etiqueta | None = None, huella: str | None = None) -> CambiosView:
+        """Su nombre preferido, su tipo o los dos. El nombre anterior sigue constando, y el nuevo nace con su mismo nivel."""
+        if not isinstance(entity_id, str) or (nombre is None and tipo is None) or not isinstance(tipo, Etiqueta | None) or (
+                nombre is not None and (not isinstance(nombre, str) or not 0 < len(nombre.strip()) <= 200)):
+            raise PeticionInvalida
+        payload = {**({"nombre": " ".join(nombre.split())} if nombre is not None else {}), **({"tipo": tipo.model_dump(mode="json")} if tipo else {})}
+
+        def preparar(cx: _Contexto) -> _Preparada:
+            if entity_id not in cx.p.entidades:
+                raise NoEncontrado
+            return [entity_id], payload, []
+        return self._corrige(persona_id, vault_id, ambito_id, CorrectionOp.editar, "editar_entidad", entity_id, preparar, motivo, huella)
+
+    @de_una_boveda
+    def retirar(self, persona_id: str, vault_id: str, ambito_id: str, ident: str, motivo: str, *, huella: str | None = None) -> CambiosView:
+        """Una entidad, una afirmación o una identidad deja de estar publicada. No borra nada: se puede deshacer. Con una
+        entidad deja de mostrarse también lo que se dice de ella (`arrastra`)."""
+        tipo = _RETIRABLES.get(prefijo_de(ident) or "") if isinstance(ident, str) else None
+        if tipo is None:
+            raise PeticionInvalida
+
+        def preparar(cx: _Contexto) -> _Preparada:
+            if cx.p.texto(ElementoRef(tipo=tipo, id=ident)) is None or (tipo == T.afirmacion and cx.p.canonica(ident) != ident):
+                raise NoEncontrado
+            suyos = [(e, r) for e, campo in (_DE_ENTIDAD if tipo == T.entidad else ()) for r in cx.b.buscar(e, campo, [ident])
+                     if r["estado"] in ("vigente", "reemplazada")]
+            if not all(cx.p.ve_registro(e, r["id"]) for e, r in suyos):
+                raise self._no_se_puede([])                  # también dejaría de verse algo que quien ordena no ve
+            return [ident], {}, cx.p.visibles(ref_de(r) for _, r in suyos)
+        return self._corrige(persona_id, vault_id, ambito_id, CorrectionOp.retractar, "retirar", ident, preparar, motivo, huella)
+
+    @de_una_boveda
+    def fusionar(self, persona_id: str, vault_id: str, ambito_id: str, superviviente_id: str, absorbidas: Collection[str], motivo: str, *,
+                 huella: str | None = None) -> CambiosView:
+        """Varias entidades son la misma: queda la primera, con los nombres y las afirmaciones de todas. Se puede deshacer."""
+        if not isinstance(absorbidas, (list, tuple, set, frozenset)) or not all(isinstance(i, str) for i in (superviviente_id, *absorbidas)):
+            raise PeticionInvalida
+        otras = sorted(set(absorbidas) - {superviviente_id})
+        if not otras:
+            raise PeticionInvalida
+
+        def preparar(cx: _Contexto) -> _Preparada:
+            if not {superviviente_id, *otras} <= cx.p.entidades.keys():
+                raise NoEncontrado
+            return [superviviente_id, *otras], {"superviviente": superviviente_id}, []
+        return self._corrige(persona_id, vault_id, ambito_id, CorrectionOp.fusionar, "fusionar", ",".join([superviviente_id, *otras]), preparar,
+                             motivo, huella)
+
     # ------------------------------------------------------------- revelaciones
+    @de_una_boveda
     def revelar(self, persona_id: str, vault_id: str, ambito_id: str, elementos: Sequence[ElementoRef],
                 destinatario: Destinatario, session_id: str | None, motivo: str) -> None:
         """Repetir una revelación vigente no hace nada; si se había revocado, es otra generación y lo cita."""
@@ -742,6 +958,7 @@ class ServicioOrdenes:
             n += 1
         return n, cita
 
+    @de_una_boveda
     def revocar(self, persona_id: str, vault_id: str, ambito_id: str, revelacion: str, motivo: str) -> None:
         """Revoca una revelación entera. El historial se conserva."""
         motivo = motivo_valido(motivo)
@@ -750,6 +967,7 @@ class ServicioOrdenes:
                 raise NoEncontrado
             self._corregir(cx, CorrectionOp.revocar_revelacion, [revelacion], {}, motivo)
 
+    @de_una_boveda
     def resolver_propuesta(self, persona_id: str, vault_id: str, ambito_id: str, propuesta_id: str, aceptar: bool, motivo: str) -> None:
         if type(aceptar) is not bool:
             raise PeticionInvalida
@@ -770,10 +988,12 @@ class ServicioOrdenes:
         b, _, p, _ = self._lectura.perspectiva(vault_id, persona_id, Seleccion(ambito_id=ambito_id))
         return b, p
 
+    @de_una_boveda
     def trabajos(self, persona_id: str, vault_id: str, ambito_id: str) -> list[TrabajoView]:
         """La cola que puede ver; para quien no puede ver nada, una lista vacía."""
         return self._con_trabajos().trabajos(*self._perspectiva(persona_id, vault_id, ambito_id))
 
+    @de_una_boveda
     def desaparecidos(self, persona_id: str, vault_id: str, ambito_id: str) -> list[DesaparecidoView]:
         return self._con_trabajos().desaparecidos(*self._perspectiva(persona_id, vault_id, ambito_id))
 
@@ -790,12 +1010,14 @@ class ServicioOrdenes:
             with _sin_detalles():                            # p. ej., cambió de estado entretanto
                 hacer(cx, v)
 
+    @de_una_boveda
     def reanudar_trabajo(self, persona_id: str, vault_id: str, ambito_id: str, job_id: str, motivo: str) -> None:
         """Decisión expresa sobre un trabajo parcial, fallido o parado por emergencia: encola lo que falta."""
         motivo = motivo_valido(motivo)
         self._de_trabajo(persona_id, vault_id, ambito_id, job_id, "reanudar_trabajo", motivo, REANUDABLES,
                          lambda cx, v: self._con_trabajos().reanudar(v, cx.nombre, motivo))
 
+    @de_una_boveda
     def descartar_trabajo(self, persona_id: str, vault_id: str, ambito_id: str, job_id: str, motivo: str) -> None:
         """Decisión de NO continuar un trabajo parado: deja de estar pendiente."""
         motivo = motivo_valido(motivo)
@@ -806,12 +1028,126 @@ class ServicioOrdenes:
             self._con_trabajos().descartar(v, cx.nombre, motivo)
         self._de_trabajo(persona_id, vault_id, ambito_id, job_id, "descartar_trabajo", motivo, REANUDABLES, hacer)
 
+    @de_una_boveda
+    def procesar_documento(self, persona_id: str, vault_id: str, ambito_id: str, document_id: str, motivo: str) -> ProcesarView:
+        """Encola su revisión vigente si aún no tiene trabajo, o si el último se canceló: repetirlo no duplica nada."""
+        motivo, t = motivo_valido(motivo), self._con_trabajos()
+        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, "procesar_documento", document_id, motivo=motivo) as cx:
+            d = t.progreso_documento(cx.b, cx.p, document_id)
+            if d is None:
+                raise NoEncontrado
+            if not d.vigente:
+                raise OrdenNoAplicable
+            cx.solicitar()
+            with _sin_detalles():
+                r = t.control.procesar_documento(vault_id, document_id)
+            if r["job_id"] is None:                            # dejó de estar entretanto
+                raise OrdenNoAplicable
+        return ProcesarView(resultado=r["resultado"], job_id=r["job_id"], en_pausa=r["en_pausa"])
+
+    @de_una_boveda
+    def progreso_documento(self, persona_id: str, vault_id: str, ambito_id: str, document_id: str) -> ProgresoDocumentoView:
+        v = self._con_trabajos().progreso_documento(*self._perspectiva(persona_id, vault_id, ambito_id), document_id)
+        if v is None:
+            raise NoEncontrado
+        return v
+
+    @de_una_boveda
+    def progreso_boveda(self, persona_id: str, vault_id: str, ambito_id: str) -> ProgresoBovedaView:
+        """De los documentos que puede ver en la cola; para quien no puede ver ninguno, cero."""
+        return self._con_trabajos().progreso_boveda(*self._perspectiva(persona_id, vault_id, ambito_id))
+
+    @de_una_boveda
+    def incidencias(self, persona_id: str, vault_id: str, ambito_id: str, *, codigo: str | None = None, desde: float | None = None,
+                    hasta: float | None = None, limite: int = 100) -> list[IncidenciaView]:
+        """Las de los trabajos que puede ver, la más reciente primero. `desde` y `hasta`: segundos desde 1970 (UTC)."""
+        _periodo(desde, hasta)
+        if type(limite) is not int or not 1 <= limite <= 500 or not isinstance(codigo, str | None):
+            raise PeticionInvalida
+        return self._con_trabajos().incidencias(*self._perspectiva(persona_id, vault_id, ambito_id), codigo, desde, hasta, limite)
+
+    @del_sistema
+    def metricas(self, persona_id: str, vault_id: str | None = None, *, desde: float | None = None, hasta: float | None = None) -> dict[str, Any]:
+        """Solo para quien administra el sistema. De todas: los agregados de la cola y del uso de proveedores (`ControlWorker.metricas`). De
+        una: solo su consumo, porque cuántos trabajos o documentos tiene contaría los que no ve."""
+        self._cuentas.exigir_sistema(persona_id)
+        _periodo(desde, hasta)
+        m = self._con_trabajos().control.metricas(vault_id, desde=desde, hasta=hasta)
+        if vault_id is None:
+            return m
+        por = (m["uso"] or {}).get("por_proveedor", {})
+        return {"vault_id": vault_id, "consumo": {k: sum(x[k] or 0 for x in por.values()) for k in _CONSUMO},
+                "por_proveedor": {i: _consumo(x) for i, x in por.items()}}
+
+    # Lo que es de la cola de una bóveda entera: administrar o dirigir su raíz, o administrar el sistema. No abre contenido, así
+    # que no devuelve ni una cuenta: puede haber documentos que quien lo ordena no ve.
+    def _es_del_sistema(self, persona_id: str) -> bool:
+        try:
+            self._cuentas.exigir_sistema(persona_id)
+        except SinPermiso:
+            return False
+        return True
+
+    def _de_la_cola(self, persona_id: str, vault_id: str | None, accion: str, motivo: str) -> contextlib.AbstractContextManager[_Contexto]:
+        """Quien administra el sistema puede también con una bóveda de la que aún no se ha publicado nada."""
+        t = self._con_trabajos()
+        if vault_id is None:
+            return self._orden(persona_id, None, None, None, accion, "cola", motivo=motivo)
+        if not isinstance(vault_id, str):
+            raise PeticionInvalida
+        raiz = ambito_raiz(vault_id)
+        if not self._es_del_sistema(persona_id):
+            return self._orden(persona_id, vault_id, raiz, GESTION, accion, "cola", motivo=motivo, gestion=True)
+        if not t.lector.documentos(vault_id):
+            raise NoEncontrado
+        return self._orden(persona_id, vault_id, raiz, None, accion, "cola", motivo=motivo)
+
+    @de_una_boveda
+    def procesar_boveda(self, persona_id: str, vault_id: str, motivo: str) -> None:
+        """Encola todo lo nuevo o cambiado. Lo que pasa después, en `progreso_boveda`: solo de lo que cada uno ve."""
+        if vault_id is None:
+            raise PeticionInvalida
+        motivo = motivo_valido(motivo)
+        with self._de_la_cola(persona_id, vault_id, "procesar_boveda", motivo) as cx:
+            cx.solicitar()
+            with _sin_detalles():
+                self._con_trabajos().control.procesar_boveda(vault_id)
+
+    @de_una_boveda
+    def pausar(self, persona_id: str, motivo: str, vault_id: str | None = None) -> bool:
+        """La de una bóveda o, sin ella, la de toda la cola (solo quien administra el sistema). Lo que está en marcha cede entre
+        fragmentos y conserva lo hecho. `False` si ya estaba. No es la parada de emergencia."""
+        return self._pausa(persona_id, motivo, vault_id, "pausar")
+
+    @de_una_boveda
+    def quitar_pausa(self, persona_id: str, motivo: str, vault_id: str | None = None) -> bool:
+        """Quita esa pausa y ninguna otra: con la de toda la cola puesta, la bóveda sigue parada. `False` si no estaba."""
+        return self._pausa(persona_id, motivo, vault_id, "quitar_pausa")
+
+    def _pausa(self, persona_id: str, motivo: str, vault_id: str | None, accion: str) -> bool:
+        motivo = motivo_valido(motivo)
+        with self._de_la_cola(persona_id, vault_id, accion, motivo) as cx:
+            cx.solicitar()
+            with _sin_detalles():
+                return getattr(self._con_trabajos().cola, accion)(autor=cx.nombre, motivo=motivo, vault_id=vault_id)
+
+    @de_una_boveda
+    def pausas(self, persona_id: str, vault_id: str | None = None) -> list[PausaView]:
+        """Las que hay, para quien puede ponerlas."""
+        if not self._es_del_sistema(persona_id):
+            if not isinstance(vault_id, str):
+                raise SinPermiso
+            self._accesos.exigir(persona_id, vault_id, ambito_raiz(vault_id), GESTION)
+        return self._con_trabajos().pausas(vault_id)
+
+    @del_sistema
     def paradas(self, persona_id: str) -> ParadasView | None:
         """Las paradas de emergencia en pie, todas, con el aviso de lo que supone levantarlas. Son de todas las bóvedas: solo las ve y
         las levanta quien administra el sistema."""
         self._cuentas.exigir_sistema(persona_id)
         return self._con_trabajos().paradas()
 
+    @del_sistema
     def levantar_parada(self, persona_id: str, vistas: Collection[int], motivo: str) -> None:
         """La cola vuelve a trabajar. `vistas`: el `n` de todas las que se le mostraron; si hay otra en pie, `OtraParada`."""
         if not isinstance(vistas, (list, tuple, set, frozenset)) or not vistas or any(type(n) is not int for n in vistas):
@@ -822,10 +1158,12 @@ class ServicioOrdenes:
             with _sin_detalles():
                 t.levantar(vistas, cx.nombre, motivo)
 
+    @de_una_boveda
     def cancelar_trabajo(self, persona_id: str, vault_id: str, ambito_id: str, job_id: str, motivo: str) -> None:
         self._de_trabajo(persona_id, vault_id, ambito_id, job_id, "cancelar_trabajo", motivo, CANCELABLES,
                          lambda cx, v: self._con_trabajos().cola.pedir_cancelacion(job_id))
 
+    @de_una_boveda
     def resolver_desaparecido(self, persona_id: str, vault_id: str, ambito_id: str, document_id: str, conservar: bool, motivo: str) -> None:
         """Conservar lo publicado, o confirmar la baja: su fuente deja de verse y de sostener afirmaciones. Nunca borra."""
         if type(conservar) is not bool:
@@ -839,9 +1177,11 @@ class ServicioOrdenes:
             with _sin_detalles():
                 (t.decisiones.conservar if conservar else t.decisiones.confirmar_baja)(vault_id, document_id, autor=cx.nombre, motivo=motivo)
 
+    @de_una_boveda
     def regresos(self, persona_id: str, vault_id: str, ambito_id: str) -> list[RegresoView]:
         return self._con_trabajos().regresos(*self._perspectiva(persona_id, vault_id, ambito_id))
 
+    @de_una_boveda
     def resolver_regreso(self, persona_id: str, vault_id: str, ambito_id: str, document_id: str, huella: str, readmitir: bool, motivo: str) -> None:
         """Un documento dado de baja ha vuelto: readmitirlo, o mantener la baja. `ambito_id` y `huella`: los que enseña `regresos`."""
         if type(readmitir) is not bool:
@@ -859,6 +1199,7 @@ class ServicioOrdenes:
                 t.resolver_regreso(vault_id, v, readmitir, cx.nombre, motivo)
 
     # ------------------------------------------------------------- campañas, partidas y cambio de ámbito
+    @de_una_boveda
     def crear_ambito(self, persona_id: str, vault_id: str, padre_id: str, nivel: str, nombre: str, motivo: str) -> AmbitoCreadoView:
         """Registra una campaña, una partida, una obra… dentro de `padre_id`, que tiene que administrar. Repetirla no crea
         otra. Nadie entra en ella hasta que se le dé la pertenencia (`AdministracionAccesos`)."""
@@ -889,12 +1230,14 @@ class ServicioOrdenes:
         return any(Permiso.clasificar in lector.ctx.permisos_por_ambito.get(a, ()) for a in lector.ctx.cadena()) and \
             p.sin_clasificar_visible(b.vault_id, ambito_id)
 
+    @de_una_boveda
     def destinos(self, persona_id: str, vault_id: str, ambito_id: str) -> list[AmbitoView]:
         """Ámbitos a los que puede pasar un documento de `ambito_id`."""
         b = self._autorizar(persona_id, vault_id, ambito_id, Permiso.clasificar).b
         res = [vista_ambito(b, r["id"]) for r in b.todos(M.AMBITO) if r["id"] != ambito_id and self._es_destino(b, persona_id, r["id"])]
         return sorted(res, key=lambda v: (v.nombre, v.ambito_id))
 
+    @de_una_boveda
     def reclasificar_documento(self, persona_id: str, vault_id: str, ambito_id: str, document_id: str, destino_id: str, motivo: str, *,
                                nivel: str | None = None, huella_simulada: str | None = None) -> InformeReclasificacion:
         """Pasa un documento de ámbito. Sin `huella_simulada` solo simula; para ejecutar se repite con la del informe.
@@ -914,24 +1257,52 @@ class ServicioOrdenes:
                 return self._escritor.reclasificar_ambito(vault_id, document_id, destino_id, cx.nombre, motivo, nivel=n,
                                                           simular=huella_simulada is None, huella_simulada=huella_simulada)
 
-    # ------------------------------------------------------------- proveedores de IA
+    # ------------------------------------------------------------- proveedores de IA y conexiones con el origen
+    @del_sistema
     def proveedores(self, persona_id: str, orden: str, *args: Any, motivo: str | None = None, **kw: Any) -> Any:
-        """Solo para quien administra el sistema: no son de ninguna bóveda. `AdministracionProveedores` impone sus
-        propias reglas; aquí se autoriza y se anota, sin los argumentos (uno puede ser una credencial). Un cambio exige
-        `motivo`."""
+        """Solo para quien administra el sistema: no son de ninguna bóveda. `AdministracionProveedores` impone sus propias reglas;
+        aquí se autoriza y se anota. Un cambio exige `motivo`. Qué bóveda puede salir a un externo consta también en ella."""
+        if orden in ("uso", "resumen_uso"):
+            return self._uso(persona_id, orden, args, kw)
+        vault_id = kw.get("vault_id", args[1] if len(args) > 1 else None) if orden in ("autorizar_boveda", "retirar_boveda") else None
+        return self._delegar(persona_id, self._proveedores, "proveedores", CONSULTAS_PROVEEDORES, CAMBIOS_PROVEEDORES, orden, args, kw, motivo,
+                             **({"vault_id": vault_id, "ambito_id": ambito_raiz(vault_id)} if isinstance(vault_id, str) else {}))
+
+    def _uso(self, persona_id: str, orden: str, args: tuple[Any, ...], kw: dict[str, Any]) -> Any:
+        """El historial dice cuántas llamadas hubo. De una bóveda, eso es cuántos trabajos: solo se da lo que consumió. Las llamadas, una a
+        una, van sin bóveda ni trabajo."""
         self._cuentas.exigir_sistema(persona_id)
         if self._proveedores is None:
             raise OrdenNoAplicable
-        if orden in CONSULTAS_PROVEEDORES:
-            return getattr(self._proveedores, orden)(*args, **kw)
-        if orden not in CAMBIOS_PROVEEDORES:
+        if args or (orden == "uso" and kw.get("vault_id") is not None):
             raise PeticionInvalida
-        motivo, accion, numero = motivo_valido(motivo), f"proveedores_{orden}", uuid.uuid4().hex
-        self._anotar(persona_id, accion, "solicitada", orden=numero, motivo=motivo)
+        r = getattr(self._proveedores, orden)(**kw)
+        if orden == "uso":
+            return [{k: v for k, v in x.items() if k not in ("vault_id", "job_id")} for x in r]
+        de_una = kw.get("vault_id") is not None or kw.get("por") == "vault_id"
+        return {i: _consumo(x) for i, x in r.items()} if de_una else r
+
+    @del_sistema
+    def origenes(self, persona_id: str, orden: str, *args: Any, motivo: str | None = None, **kw: Any) -> Any:
+        """Las conexiones con Nextcloud, con las mismas reglas que `proveedores`."""
+        return self._delegar(persona_id, self._origenes, "origenes", CONSULTAS_ORIGENES, CAMBIOS_ORIGENES, orden, args, kw, motivo)
+
+    def _delegar(self, persona_id: str, servicio: Any, nombre: str, consultas: frozenset[str], cambios: frozenset[str], orden: str,
+                 args: tuple[Any, ...], kw: dict[str, Any], motivo: str | None, **donde: str) -> Any:
+        """Se anota sin los argumentos: uno puede ser una credencial."""
+        self._cuentas.exigir_sistema(persona_id)
+        if servicio is None:
+            raise OrdenNoAplicable
+        if orden in consultas:
+            return getattr(servicio, orden)(*args, **kw)
+        if orden not in cambios:
+            raise PeticionInvalida
+        motivo, accion, numero = motivo_valido(motivo), f"{nombre}_{orden}", uuid.uuid4().hex
+        self._anotar(persona_id, accion, "solicitada", orden=numero, motivo=motivo, **donde)
         try:
-            r = getattr(self._proveedores, orden)(persona_id, *args, **kw)
+            r = getattr(servicio, orden)(persona_id, *args, **kw)
         except BaseException as e:
-            self._anotar(persona_id, accion, "rechazada" if isinstance(e, ErrorIntegracion) else "sin_confirmar", orden=numero, error=type(e).__name__)
+            self._anotar(persona_id, accion, "rechazada" if isinstance(e, ErrorIntegracion) else "sin_confirmar", orden=numero, error=type(e).__name__, **donde)
             raise
-        self._anotar(persona_id, accion, "hecha", orden=numero)
+        self._anotar(persona_id, accion, "hecha", orden=numero, **donde)
         return r

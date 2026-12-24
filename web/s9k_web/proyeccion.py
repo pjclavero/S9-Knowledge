@@ -84,6 +84,7 @@ from .vistas import (
     AmbitoView,
     AvisoView,
     ContradiccionView,
+    ElementoPublicadoView,
     ElementoVisible,
     EquivalenciaView, EsperaDocumentoView,
     DocumentoView,
@@ -530,6 +531,20 @@ class Proyeccion:
         citas = [i for i in r.get("evidencias") or [] if self._citable(i)]
         return citas if self._ve(etiqueta, r["id"]) and (citas or self._por_concesion(etiqueta, r)) else None
 
+    def muestra(self, etiqueta: str, r: Registro) -> bool:
+        """¿Sale en lo que lee? No basta alcanzarlo por su nivel: sin ninguna cita a la vista, solo sale lo que se le concedió."""
+        if etiqueta == M.AFIRMACION:
+            return self._cruda(r["id"]) is not None
+        if etiqueta in (M.EVENTO, M.EQUIVALENCIA):
+            return self._con_cita(etiqueta, r) is not None
+        if etiqueta == M.NOMBRE:
+            return any(n["id"] == r["id"] for n in self._nombres(r["titular_id"]))
+        if etiqueta == M.DESCRIPCION:
+            return self._legible(r)
+        if etiqueta == M.EVIDENCIA:
+            return self._citable(r["id"])
+        return self._ve(etiqueta, r["id"])
+
     def _datos_evento(self, de: Iterable[str] | None = None) -> dict[str, list[tuple[Registro, list[str], Any]]]:
         """Por evento, lo que ve de él: el propio registro y el lugar o la fecha que aportaron otras fuentes. `de`: solo de esas entidades."""
         res: dict[str, list[tuple[Registro, list[str], Any]]] = {}
@@ -764,10 +779,12 @@ class Proyeccion:
             if self.le_sale(a) and (t := self._texto_elemento(e)) is not None:
                 dicen = [i for i in esperan if self._b.nodo(M.FRAGMENTO, i).get("hereda_de")]
                 nuevos = [i for i in esperan if i not in dicen]
-                res.append(AvisoView(aviso_id=a["id"], ambito_id=a["ambito_id"], elemento=e, texto_es=t,
+                citas = self._citas(i for i in a["evidencias"] if self._citable(i))
+                res.append(AvisoView(aviso_id=a["id"], ambito_id=a["ambito_id"], elemento=e, texto_es=t, document_id=self._documento_del_aviso(e),
                                      nivel_publicado=a["nivel_publicado"], nivel_fuente=a["nivel_fuente"],
                                      clase=a["clase"], campo=a.get("campo"), propuesto_es=self._propuesto(a),
-                                     evidences=self._citas(i for i in a["evidencias"] if self._citable(i)),
+                                     evidences=citas,
+                                     documentos={c.evidence_id: d for c in citas if (d := self.documento_de(c.evidence_id)) is not None},
                                      elementos=[ElementoRef(tipo=T.fragmento, id=i) for i in nuevos],
                                      uno_a_uno=[*(ElementoRef(tipo=T.fragmento, id=i) for i in dicen),
                                                 *(ElementoRef(tipo=T.evidencia, id=i) for i in dudosas)],
@@ -945,6 +962,32 @@ class Proyeccion:
             elemento=ElementoRef(tipo=T.documento, id=derive_id("doc", vault_id, "sin-clasificar")), vault_id=vault_id,
             ambito_id=ambito_id, nivel_ambito=a.nivel, nivel=None), self._ctx).visible
 
+    def publicado_en(self, e: ElementoRef) -> list[ElementoPublicadoView]:
+        """Cada registro suyo que se le muestra. El mismo nombre puede constar en varios ámbitos, cada uno con su nivel."""
+        texto, etiqueta = self._texto_elemento(e), ETIQUETA_DE.get(e.tipo)
+        if texto is None or etiqueta is None:
+            return []
+        rs = [r for r in registros_del_elemento(self._b, e) if r["ambito_id"] in self._cadena and self.muestra(etiqueta, r)]
+        res = [ElementoPublicadoView(elemento=e, texto_es=r["texto"] if etiqueta in (M.NOMBRE, M.DESCRIPCION) else texto, ambito_id=r["ambito_id"],
+                                     nivel=r["nivel"] if any(self._tiene(p, r["ambito_id"]) for p in (Permiso.clasificar, Permiso.dirigir)) else None)
+               for r in rs]
+        return sorted(res, key=lambda v: (self._cadena.index(v.ambito_id), v.model_dump_json()))
+
+    def nombres_y_descripciones(self, entity_id: str) -> list[ElementoPublicadoView]:
+        refs = {clave_elemento(e): e for etiqueta in (M.NOMBRE, M.DESCRIPCION) for r in self._b.buscar(etiqueta, "titular_id", [entity_id])
+                for e in [ref_de(r)]}
+        return [v for _, e in sorted(refs.items()) for v in self.publicado_en(e)]
+
+    def documento_de(self, evidence_id: str) -> str | None:
+        """El documento de una cita que puede leer, si también ve el documento."""
+        r = self._b.nodo(M.EVIDENCIA, evidence_id) if self._ve(M.EVIDENCIA, evidence_id) else None
+        return r["document_id"] if r is not None and self._ve(M.DOCUMENTO, r["document_id"]) else None
+
+    def _documento_del_aviso(self, e: ElementoRef) -> str | None:
+        r = self._b.nodo(ETIQUETA_DE[e.tipo], e.id) if e.tipo in (T.documento, T.fragmento, T.evidencia) else None
+        i = None if r is None else r["id"] if e.tipo == T.documento else r["document_id"]
+        return i if i is not None and self._ve(M.DOCUMENTO, i) else None
+
     def texto(self, e: ElementoRef) -> str | None:
         """Cómo ve este lector el elemento, o None si no lo ve."""
         return self._texto_elemento(e)
@@ -1005,6 +1048,11 @@ class Proyeccion:
             return False
         return any(permiso in self._ctx.permisos_por_ambito.get(a, set()) for a in self._cadena[: self._cadena.index(ambito_id) + 1])
 
+    @property
+    def permisos(self) -> frozenset[Permiso]:
+        """Los que tiene en el ámbito activo, por ese o por uno que lo contenga. Con un personaje, ninguno."""
+        return frozenset(p for p in Permiso if self._tiene(p, self._ctx.ambito_activo_id))
+
     def _habla_de(self, etiqueta: str, ident: str) -> list[Clave]:
         """El elemento o, si el registro no es uno (un apoyo, un papel, una concesión…), aquellos de los que habla."""
         r = self._b.nodo(etiqueta, ident)
@@ -1061,12 +1109,15 @@ class Proyeccion:
         x = self._correcciones.get(ident) if isinstance(ident, str) else None
         return (x.registro, x.permiso) if x is not None else None
 
-    def historial(self, e: ElementoRef) -> list[CorreccionView]:
-        """Las que tocaron ese elemento; en una entidad, también sus nombres y descripciones."""
+    def historial(self, e: ElementoRef | None = None) -> list[CorreccionView]:
+        """Todas, o las que tocaron ese elemento; en una entidad, también sus nombres y descripciones."""
         def suyo(x: Clave) -> bool:
+            if e is None:
+                return True
             r = self._b.nodo(*x)
             return r["elemento_clave"] == clave_elemento(e) or (e.tipo == T.entidad and ref_de(r).id == e.id)
-        return [CorreccionView(correction_id=i, op=r["op"], op_es=textos.texto(CorrectionOp(r["op"])), author=r["autor"], created_at=r["registrado_en"],
+        return [CorreccionView(correction_id=i, op=r["op"], op_es=textos.texto(CorrectionOp(r["op"])), permiso=c.permiso.value,
+                               author=r["autor"], created_at=r["registrado_en"],
                                motivo_es=r["motivo_es"] if c.dirige else None,
                                undone=r["estado"] == "deshecha", deshacible=es_deshacible(r))
                 for i, c in self._correcciones.items() for r in [c.registro] if any(suyo(x) for x in c.tocados)]

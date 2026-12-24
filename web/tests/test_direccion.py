@@ -4,10 +4,10 @@ from __future__ import annotations
 import pytest
 
 from consultar import diferencias
-from mundo import (ANA, BRUNO, CAMPANA, EVA, LECTORES, P1, P1_, P2_, PASAJE_CORTO, R, RAIZ, SOMBRA, V, Accesos, Destinatario, Lote, Mundo,
-                   Perspectiva, Seleccion, derive_id, elemento, grupo, membresia, revelacion, servicio, sesion, usr)
+from mundo import (ANA, BRUNO, CAMPANA, EVA, LECTORES, P1, P1_, P2_, PASAJE_CORTO, R, RAIZ, SOMBRA, TODOS, V, Accesos, Destinatario, Lote, Mundo,
+                   Perspectiva, Seleccion, corregir, derive_id, elemento, grupo, membresia, revelacion, servicio, sesion, usr)
 from s9k_contrato.web import Permiso
-from s9k_web import Cuenta, NoEncontrado, SinPermiso, textos
+from s9k_web import Cuenta, NoEncontrado, SinPermiso, acceso, textos
 
 GRUPO = grupo(P1).grupo_id
 NOTA = "Bruno me recuerda a mi primo de Burgos"
@@ -203,6 +203,41 @@ def test_ver_como_omite_lo_que_quien_mira_no_alcanza_y_no_lo_dice(como, suya):
     assert not fuga and mira.advertencia_es == textos.VER_COMO, fuga
     fuga = diferencias(s.abrir(V, usr("general"), sel), s.abrir(V, usr("jugador"), suya), con.almacen)         # quien los ve, los recibe
     assert not fuga, fuga
+
+
+def test_ver_como_no_ensena_sin_cita_lo_que_a_quien_mira_no_se_le_muestra():
+    """La afirmación se abrió a la campaña y su cita sigue secreta: quien dirige la partida alcanza la afirmación, pero no se le muestra."""
+    w, x = con_secretos_de_arriba(), clm("de-campana")
+    corregir(w, "cambiar_visibilidad", [x], {"nivel": "campana"}, "se abre sin su cita")
+    s = servicio(w.almacen)
+    mia = s.abrir(V, usr("director"), Seleccion(ambito_id=P1_))
+    assert mia._p.ve_registro("S9KAfirmacion", x) and x not in sabe(mia)
+    assert s.abrir(V, usr("jugador"), Seleccion(personaje_id=ANA)).afirmacion(x).evidences == []
+    como = lambda quien: sabe(s.abrir(V, usr(quien), Seleccion(ver_como=ANA, ambito_id=P1_)))  # noqa: E731
+    assert x not in como("director") and x in como("general")
+    w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("afirmacion", x)], Destinatario(tipo="usuario", id=usr("director")), 3)))
+    assert x in como("director")                               # se ha revelado también a quien mira
+
+
+def test_lo_que_falta_al_ver_como_se_calcula_una_vez_y_otra_si_algo_cambia(monkeypatch):
+    w, a, real, veces = con_secretos_de_arriba(), Accesos(), acceso.sin_lo_ajeno, []
+    monkeypatch.setattr(acceso, "sin_lo_ajeno", lambda *x: veces.append(1) or real(*x))
+    s, arriba, d = servicio(w.almacen, a), {clm("de-campana"), clm("de-raiz")}, a.cuentas[usr("director")]
+
+    def abre():
+        antes = len(veces)
+        return sabe(s.abrir(V, usr("director"), Seleccion(ver_como=ANA, ambito_id=P1_))), len(veces) - antes
+    assert s.perspectivas(V, usr("director"), P1_) and not veces        # ofrecer a quién mirar no lo calcula para cada uno
+    sabia, n = abre()
+    assert n == 1 and not arriba & sabia and abre() == (sabia, 0)
+    a.cuentas[usr("director")] = Cuenta(d.usuario_id, pertenencias=d.pertenencias, permisos={R: frozenset(TODOS)})       # ahora los ve
+    ahora, n = abre()
+    assert n == 1 and arriba <= ahora
+    a.cuentas[usr("director")] = d
+    assert abre()[0] == sabia
+    w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("afirmacion", clm("conoce-nadie"))], Destinatario(tipo="personaje", id=ANA), 3)))
+    ahora, n = abre()
+    assert n == 1 and ahora == sabia | {clm("conoce-nadie")}
 
 
 def test_ver_como_no_pasa_de_las_sesiones_de_quien_mira():
