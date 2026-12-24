@@ -21,8 +21,8 @@ from .contexto import ETIQUETA_DE, POR_DECIDIR, Contexto, NoAplicable
 from .correcciones import NO_APLICABLE, POR_PREFIJO, aplicar_correccion
 from .estado import Borrador, Registro
 from .lectura import la_abre, registros_del_elemento
-from .niveles import apoyos_de, con_el_nivel_de, de_lectura
-from .ocultacion import libre
+from .niveles import abre, apoyos_de, con_el_nivel_de, de_lectura
+from .ocultacion import expreso, libre
 from .reclasificacion import reproyectar
 from .quien import DE_CONTROL, DE_OTRAS, QuienOrdena, avisar_de_lo_que_no_ve, puede_nombrarse, quien_ordena
 from .revelaciones import Efecto
@@ -97,6 +97,8 @@ class Alcance:
     identidad_revelada: bool = False
     #: De lo que ve quien ordena, lo que nadie vería hasta que alguien lo clasifique o deshaga la orden.
     sin_clasificar: list[str] = field(default_factory=list)
+    #: Como en `ReciboCorreccion`: lo que se abre y, aun así, no se verá.
+    abiertas_sin_cita: dict[str, list[str]] = field(default_factory=dict)
     #: Como en `ReciboCorreccion`, al deshacer.
     copias_cerradas: list[str] = field(default_factory=list)
     ya_no_estan: list[str] = field(default_factory=list)
@@ -154,6 +156,24 @@ def quedan_sin_clasificar(cx: Contexto) -> list[str]:
     return sorted(i for e, filas in cx.b.plan().cambiar.items() if e in _DE_LEER for i, _ in filas
                   if (r := cx.b.nodo(e, i))["estado"] in _PUBLICADO and quien.ve(e, i)                  # type: ignore[index]
                   and queda(e, r) == sin and quien.nivel_visto(e, antes.nodo(e, i)) != sin)             # type: ignore[arg-type]
+
+
+def abiertas_sin_cita(cx: Contexto) -> dict[str, list[str]]:
+    """Las piezas que alguien clasifica nombrándolas y que no se enseñarán con ese nivel, porque ninguna de sus citas se ve con él; y las que
+    habría que abrir también (si no, revelarla). Solo por las que ve quien ordena: vacío, si no ve ninguna, y no dice si las hay."""
+    quien, res = quien_ordena(cx), {}
+    for etiqueta, i, props in ((e, i, props) for e in M.CON_APOYOS for i, props in cx.b.plan().cambiar.get(e, ())):
+        r, antes = cx.b.nodo(etiqueta, i), quien.registro(etiqueta, i)
+        if antes is None or r is None or r["estado"] not in _PUBLICADO or not quien.ve(etiqueta, i):
+            continue
+        if expreso(r) and {"nivel", "nivel_humano"} & set(props) and r["nivel"] not in (N.usuario.value, N.denegado.value):
+            suyos = [(a.nivel.value, [cx.b.nodo(M.EVIDENCIA, x) for x in a.citas]) for a in quien.apoyos(antes) if not a.aparte]
+            abiertos = [es for n, es in suyos if (abre(r.get("nivel_abierto"), n) or abre(r["nivel"], n))
+                        and all(x["estado"] == "vigente" for x in es)]                                 # type: ignore[index]
+            cerradas = [[x["id"] for x in es if not abre(r["nivel"], x["nivel"])] for es in abiertos]  # type: ignore[index]
+            if all(cerradas):
+                res[i] = sorted({x for xs in cerradas for x in xs})
+    return res
 
 
 def deshacer_de(cx: Contexto, correccion_id: str, copias: Iterable[str] = ()) -> Correction:
@@ -231,6 +251,7 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
         return Alcance(c.correction_id, hoy.revision, elementos, motivo.codigo, motivo.mensaje_es, list(motivo.deshacer_antes))
     return Alcance(c.correction_id, hoy.revision, elementos, decisiones_sustituidas=sustituidas(cx), equivalencias=efecto.equivalencias,
                    identidad_revelada=efecto.identidad_revelada, sin_clasificar=quedan_sin_clasificar(cx),
+                   abiertas_sin_cita=abiertas_sin_cita(cx),
                    copias_cerradas=efecto.copias_cerradas, ya_no_estan=efecto.ya_no_estan,
                    registros={x: r for x in escritos if x[0] not in _INTERNAS and ve(*x)
                               and (r := quienes[-1].como_se_le_ensena(x[0], cx.b.nodo(*x))) is not None})

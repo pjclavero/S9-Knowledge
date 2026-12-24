@@ -44,8 +44,8 @@ from .fuentes import descartada
 from .identidad import a_su_manera, orden_apoyo, props_afirmacion
 from .lectura import sostenida
 from .lote import PlanificadorLote
-from .niveles import asentar, partes, poner_palabras
-from .ocultacion import SIN_TEXTO, libre
+from .niveles import abre, asentar, partes, poner_palabras
+from .ocultacion import SIN_TEXTO, expreso, libre
 from .resolucion import ANULADA, RECLASIFICADO
 from .revelaciones import revocar_concesion
 
@@ -79,6 +79,8 @@ class InformeReclasificacion:
     decisiones_en_aviso: list[str] = field(default_factory=list)
     #: Fusiones, separaciones, nombres, tipos y ediciones que en el destino hay que decidir de nuevo.
     correcciones_sin_trasladar: list[str] = field(default_factory=list)
+    #: Lo que una persona había abierto por encima de sus fuentes: en el destino llega con el nivel que le dan ellas (ids de allí).
+    aperturas_sin_trasladar: list[str] = field(default_factory=list)
     #: Lo que el lote no pudo publicar en el ámbito nuevo: [objeto, código].
     retenidos: list[list[str]] = field(default_factory=list)
     #: Resumen de todo lo que se escribe. Es lo que se compara entre la simulación y la ejecución.
@@ -479,18 +481,21 @@ class _Humano:
     retractada: bool = False
     niveles: list[N] = field(default_factory=list)
     origenes: set[str] = field(default_factory=set)          # ids del ámbito antiguo
+    abierta: bool = False                                    # con un nivel menos cerrado que el que le dan sus fuentes
 
     def __bool__(self) -> bool:
         return self.corregida or self.retractada or bool(self.niveles)
 
     def con(self, o: _Humano) -> _Humano:
         return _Humano(self.registro if self.corregida or not o.corregida else o.registro, self.corregida or o.corregida,
-                       self.retractada or o.retractada, [*self.niveles, *o.niveles], self.origenes | o.origenes)
+                       self.retractada or o.retractada, [*self.niveles, *o.niveles], self.origenes | o.origenes,
+                       self.abierta or o.abierta)
 
 
 def _decidido(registro: Registro, piezas: list[Registro]) -> _Humano:
     return _Humano(registro, any(bool(p.get("corregida")) for p in piezas), any(p["estado"] == "retractada" for p in piezas),
-                   [N(p["nivel"]) for p in piezas if p["nivel_humano"]], {p["id"] for p in piezas})
+                   [N(p["nivel"]) for p in piezas if p["nivel_humano"]], {p["id"] for p in piezas},
+                   any(p["nivel"] != p.get("nivel_abierto") and abre(p.get("nivel_abierto"), p["nivel"]) for p in piezas if expreso(p)))
 
 
 class _Decisiones:
@@ -567,6 +572,7 @@ class _Decisiones:
                 juntas[i] = juntas[i].con(antes) if i in juntas else antes
         for i, antes in sorted(juntas.items()):
             r = b.nodo(M.AFIRMACION, i)
+            inf.aperturas_sin_trasladar += [i] if antes.abierta else []
             apoyos = b.buscar(M.APOYO, "afirmacion_id", [i])
             if r["ambito_id"] != ambito or self._compartida(M.AFIRMACION, r, antes, [(a["document_id"], a["evidencia_id"]) for a in apoyos]):
                 continue
@@ -581,6 +587,7 @@ class _Decisiones:
                                    *((e, h, r) for e, h in self.elementos for r in self._en_destino(e, h.registro, mapa, ambito))]:
             if r is None or r["ambito_id"] != ambito or r["estado"] not in ("vigente", "reemplazada"):
                 continue
+            inf.aperturas_sin_trasladar += [r["id"]] if antes.abierta else []
             citas = [(b.nodo(M.EVIDENCIA, i)["document_id"], i) for i in r.get("evidencias") or []]
             if self._compartida(etiqueta, r, antes, citas):
                 continue

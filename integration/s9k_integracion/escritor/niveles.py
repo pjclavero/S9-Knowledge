@@ -363,10 +363,9 @@ def con_el_nivel_de(r: Registro, vistos: Iterable[Apoyo]) -> Registro | None:
 
 
 def sostenida_para(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], ve_cita: Callable[[str], bool]) -> bool:
-    """¿Ve alguno? O, sin ver sus citas, ¿la abrió alguien a propósito, y sigue ahí lo que abrió? Un hecho sin cita solo se enseña si se lo
-    revelaron: es regla del contrato (`mostrar_afirmacion`)."""
+    """¿Ve alguno? Que alguien la abriera no basta: sin ninguna cita a la vista solo se le enseña a quien se la revelaron, sea la pieza que sea
+    (la regla del contrato para los hechos, `mostrar_afirmacion`). Quien la abre lo sabe antes (`alcance.abiertas_sin_cita`)."""
     if not se_apoya(b, r):
         citas = r.get("evidencias") or []
         return alcanza(r) and (not citas or any(map(ve_cita, citas)))
-    return bool(apoyos_vistos(b, r, alcanza, ve_cita)) or (
-        not es_afirmacion(r) and expreso(r) and alcanza(r) and bool(los_que_abre(b, r, r.get("nivel_abierto"))))
+    return bool(apoyos_vistos(b, r, alcanza, ve_cita))

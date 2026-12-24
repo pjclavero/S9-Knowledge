@@ -7,7 +7,7 @@ from itertools import combinations, permutations
 
 import pytest
 
-from escritor_fabrica import CAMPANA, P1, RAIZ, V, Lote, elemento, ent, revelacion
+from escritor_fabrica import CAMPANA, P1, P2, RAIZ, V, Lote, elemento, ent, revelacion
 from s9k_contrato.comun import ElementoRef
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Destinatario
@@ -16,7 +16,7 @@ from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.contexto import CIERRE_COPIADO, ref_de
 from s9k_integracion.escritor.lectura import avisos_para, contexto_lector, descripciones_para, evidencias_para, visible
 from test_escritor import base_partida, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
-from test_escritor_ambito import _escritor_en_memoria
+from test_escritor_ambito import _escritor_en_memoria, mover
 from test_escritor_ocultacion import MOTOR
 from test_escritor_reingesta import clasificador
 from test_escritor_quien import iguala, orden, quien_dirige_sin_secretos
@@ -829,8 +829,8 @@ def sostiene(w, clase, doc, nivel, restriccion):
 @pytest.mark.parametrize("nivel", ["director", "partida"])   # la cita que la abre: cerrada, o a la vista con lo que dice restringido
 @pytest.mark.parametrize("clase", ["equivalencia", "descripción"])
 def test_abrir_una_pieza_a_proposito_no_dice_que_la_sostiene_una_fuente_mas_cerrada(clase, nivel, hace):
-    """La cita de la otra la ve cualquiera; que diga eso, según el motor, es secreto. Lo abierto se ve, aunque sea sin cita; y si se retira lo
-    que se abrió, solo queda lo que se reveló."""
+    """La cita de la otra la ve cualquiera; que diga eso, según el motor, es secreto. Sin ninguna cita a la vista solo se
+    enseña a quien se le reveló; quien la abre lo sabe antes, y qué más tiene que abrir."""
     w = _escritor_en_memoria()
     bruno = tres(w)
     etiqueta, una = sostiene(w, clase, "una", nivel, MOTOR if nivel == "partida" else None)
@@ -848,11 +848,25 @@ def test_abrir_una_pieza_a_proposito_no_dice_que_la_sostiene_una_fuente_mas_cerr
         rev = revelacion(P1, [ref], Destinatario(tipo="personaje", id=bruno), 3)
         corregir(w, "revelar", [ref.id], {"revelacion": rev.model_dump(mode="json")})
     else:
-        corregir(w, "cambiar_visibilidad", [ref.id], {"nivel": "partida", **({} if clase == "equivalencia" else {
-            "ambito_id": P1.ambito_id, "elementos": [ref.model_dump(mode="json")]})})
-    assert leer(w, mirar) == (True, ["Dora es Eva, y canta, según una"] if nivel == "partida" else [], True)
+        payload = {"nivel": "partida", **({} if clase == "equivalencia" else {
+            "ambito_id": P1.ambito_id, "elementos": [ref.model_dump(mode="json")]})}
+        alcance = w.alcance_de(orden("cambiar_visibilidad", [ref.id], payload), lectores=quien_dirige_sin_secretos(w))
+        assert alcance.abiertas_sin_cita == ({} if nivel == "partida" else {r["id"]: list(una.evs)})
+        assert corregir(w, "cambiar_visibilidad", [ref.id], payload).abiertas_sin_cita == alcance.abiertas_sin_cita
+    se_ve = hace == "revela" or nivel == "partida"
+    assert leer(w, mirar) == (se_ve, ["Dora es Eva, y canta, según una"] if nivel == "partida" else [], True)
     w.retirar_fuente(V, una.doc, autor="d", motivo="m")
     assert leer(w, mirar) == (hace == "revela", [], True)
+
+
+def test_al_trasladar_se_dice_que_se_queda_lo_que_alguien_habia_abierto(esc):  # noqa: F811
+    tres(esc)
+    _, l = sostiene(esc, "descripción", "una", "partida", MOTOR)
+    ref = ref_de(nodos(esc, M.DESCRIPCION)[0])
+    corregir(esc, "cambiar_visibilidad", [ref.id], {"nivel": "partida", "ambito_id": P1.ambito_id, "elementos": [ref.model_dump(mode="json")]})
+    inf = mover(esc, l, P2)
+    alli, = nodos(esc, M.DESCRIPCION, estado="vigente")
+    assert inf.aperturas_sin_trasladar == [alli["id"]] and alli["nivel"] == "director"
 
 
 def test_el_alcance_no_da_la_cita_a_la_vista_de_lo_que_dice_en_secreto(esc):  # noqa: F811
