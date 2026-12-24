@@ -1750,6 +1750,21 @@ def test_el_motivo_de_abrir_lo_que_solo_sale_de_una_nota_personal_no_le_llega_a_
     assert not {*suyas} & {x.correction_id for x in (*q.auditoria(), *q.correcciones())} and b"Pelusa" not in q.exportar()
 
 
+def test_lo_que_se_ordeno_de_algo_que_despues_se_cerro_y_se_retiro_deja_de_constar(w):
+    """Al darse la orden llegaba a verlo, y ella no dice ningún nivel: que hoy no llegue solo lo dice el que tenía al retirarse."""
+    hecho = clm("rumor")
+    edita = corregir(w.mundo, "editar", [hecho], {"cambios": {"polarity": "negativa"}}, "se leyó mal")
+
+    def consta():
+        w.lectura.publicado(V)
+        return w.abrir("directora", ambito_id=P1_)._p.correccion(edita) is not None
+    assert consta()
+    pone(w, hecho, "denegado", "que no lo lea nadie")
+    corregir(w.mundo, "retractar", [hecho], None, "era mentira")
+    r = w.mundo.almacen.nodos[(M.AFIRMACION, V, hecho)]
+    assert (r["estado"], r["nivel"]) == ("retractada", "denegado") and not consta()
+
+
 def test_quien_edita_un_hecho_que_tambien_dice_una_fuente_que_no_ve_ni_la_lee_ni_nota_que_esta(w):
     """Una de sus dos citas está «denegado»: ni quien dirige la ve. Su orden le consta, se deshace y no reparte las palabras de esa."""
     o, d, hecho, citas = w.ordenes, w["directora"], clm("ganzúa"), []
