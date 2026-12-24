@@ -7,8 +7,8 @@ import pytest
 
 from consultar import diferencias, en_bytes, ids_de
 from escritor_fabrica import decision
-from mundo import (ANA, LECTORES, OBRA, P1_, PARTES, PASAJE, PASAJE_CORTO, R, T, V, Accesos, Lote, Mundo, Seleccion, derive_id, elemento,
-                   servicio)
+from mundo import (ANA, LECTORES, OBRA, P1_, PARTES, PASAJE, PASAJE_CORTO, R, T, V, Accesos, Lote, Mundo, Seleccion, corregir, derive_id,
+                   elemento, servicio)
 from ocultaciones import COMPRA, cuaderno, espera_a_medias, ocultar_pasaje, sin_nombre, vaiven
 from podar import podar
 from puesto import Puesto
@@ -101,17 +101,20 @@ def cuenta(doc, nivel, palabras, cuando, por="motor"):
     return l
 
 
-@pytest.mark.parametrize("oculta_primero", [True, False])
+@pytest.mark.parametrize("oculta_primero, corrige", [(True, False), (True, True), (False, False)])
 @pytest.mark.parametrize("oculta, suya", [("secreto", "general"), ("campana", "referencia")])
-def test_de_una_fuente_que_no_ve_no_sale_ni_una_palabra_aunque_otra_diga_lo_mismo(tmp_path, oculta, suya, oculta_primero):
+def test_de_una_fuente_que_no_ve_no_sale_ni_una_palabra_aunque_otra_diga_lo_mismo(tmp_path, oculta, suya, oculta_primero, corrige):
     """En ningún sitio, llegue antes o después: contesta lo mismo que si nunca se hubiera publicado. En la raíz «campana» no la ve nadie, y
-    es menos cerrado que «referencia»: la pieza se dice con sus palabras y lleva su nivel."""
+    es menos cerrado que «referencia»: la pieza se dice con sus palabras y lleva su nivel. `corrige`: alguien cambió además cómo lo dice."""
     w, sin = Puesto(tmp_path, Mundo()), Mundo()
     w.accesos.fijar_permisos(w.raiz, V, w["directora"], R, ["clasificar", "ver_referencia"], "m")
     una, otra = cuenta("crónica", suya, "custodia", "desde la vendimia de 1302"), cuenta("legajo", oculta, "escamotea", "desde la riada de 1302", "humano")
     sin.lote(una)
     for l in (otra, una) if oculta_primero else (una, otra):
         w.mundo.lote(l)
+        if corrige and l is otra:
+            corregir(w.mundo, "editar", [derive_id("clm", V, "ganzúa")], {"cambios": {"predicate_original": "escamotea a ratos"}}, "así se lee")
+    assert bool(w.mundo.almacen.nodos[(M.AFIRMACION, V, derive_id("clm", V, "ganzúa"))]["corregida"]) is corrige
     lo_dicen = [r for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.APOYO and r["afirmacion_id"] == derive_id("clm", V, "ganzúa")]
     assert len(lo_dicen) == 2                                                                             # si no, no se prueba nada
 
