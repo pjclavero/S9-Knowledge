@@ -2,6 +2,7 @@
 que ve. Aquí, equivalencias y descripciones; y fundir dos entidades cuando lo que las une no lo ve todo el mundo."""
 from __future__ import annotations
 
+import json
 import random
 from itertools import combinations, permutations
 
@@ -14,11 +15,11 @@ from s9k_contrato.publicacion import Destinatario
 from s9k_contrato.web import AccesoBoveda, Permiso, TopeSesion
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.contexto import CIERRE_COPIADO, ref_de
-from s9k_integracion.escritor.lectura import avisos_para, contexto_lector, descripciones_para, evidencias_para, visible
+from s9k_integracion.escritor.lectura import avisos_para, contexto_lector, descripciones_para, eventos_para, evidencias_para, visible
 from test_escritor import base_partida, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
 from test_escritor_ambito import _escritor_en_memoria, mover
 from test_escritor_ocultacion import MOTOR
-from test_escritor_reingesta import clasificador
+from test_escritor_reingesta import EN_1204, clasificador
 from test_escritor_quien import iguala, orden, quien_dirige_sin_secretos
 
 ALDO, ZORRO, DORA, EVA, GIL = map(ent, ("Aldo", "el Zorro", "Dora", "Eva", "Gil"))
@@ -1020,3 +1021,145 @@ def test_revelar_la_descripcion_abre_solo_la_que_se_ensena(esc):  # noqa: F811
     for n in ("1", "otra vez"):
         corregir(esc, "revelar", [DORA], {"revelacion": rev.model_dump(mode="json")}, n=n)
         assert se_lee(esc, DORA, bruno) == ["Baila"]
+
+
+# ----------------------------------------------------------------- acontecimientos
+FIESTA, VERBENA = ent("la fiesta"), ent("la verbena")
+
+
+def se_habla_de_ella(esc):  # noqa: F811
+    l = Lote("raiz", ambito=P1, nivel="partida", doc="raiz")
+    for fiesta in ("la fiesta", "la verbena"):
+        l.entidad(fiesta, l.frase(f"Se habla de {fiesta}"), is_event=True)
+    publicar(esc, l)
+
+
+def celebran(esc, doc, nivel, cuando=None, restriccion=None, de="la fiesta"):  # noqa: F811
+    """Un documento que habla de la fiesta y, quizá, de cuándo fue."""
+    l = Lote(doc, ambito=P1, nivel=nivel, doc=doc)
+    e = l.frase(f"Hubo fiesta en {cuando}, según {doc}" if cuando else f"Hubo fiesta, según {doc}")
+    fiesta = l.entidad(de, e, is_event=True)
+    l.eventos.append({"event_id": fiesta, "evidence_ids": [e], "claim_ids": [], "decision": l.ents[fiesta]["decision"],
+                      "restriccion_propuesta": restriccion,
+                      **({"time": {**EN_1204, "start": cuando, "original_text": f"en {cuando}"}} if cuando else {})})
+    publicar(esc, l)
+    return l
+
+
+def fiestas(b, ctx, fiesta=FIESTA):
+    """Lo que sabe de ella: (fecha, citas), y de qué se le avisa."""
+    return (sorted((json.loads(r["tiempo"])["start"] if r.get("tiempo") else "", [b.nodo(M.EVIDENCIA, i)["cita"] for i in r["evidencias"]])
+                   for r in eventos_para(b, fiesta, ctx)),
+            sorted((a["clase"], a["propuesto"], [b.nodo(M.EVIDENCIA, i)["cita"] for i in a["evidencias"]])
+                   for a in avisos_para(b, ctx) if a["clase"] == "contradiccion"))
+
+
+def test_cada_lector_sabe_de_un_acontecimiento_lo_que_dicen_las_fuentes_que_ve_y_en_cualquier_orden():
+    fuentes = [("una", "secreto", "1204"), ("dos", "partida", None), ("tres", "partida", "1210")]
+    vistas = []
+    for orden_ in permutations(fuentes):
+        w = _escritor_en_memoria()
+        _, bruno = base_partida(w)
+        se_habla_de_ella(w)
+        for doc, nivel, cuando in orden_:
+            celebran(w, doc, nivel, cuando)
+        vistas.append([leer(w, lambda b: fiestas(b, jugador(b, P1, bruno, 99))), leer(w, lambda b: fiestas(b, clasificador(b)))])
+        assert vistas[-1] == vistas[0], orden_
+    (sabe, avisos), (todo, avisa) = vistas[0]
+    dos, tres_, una = "Hubo fiesta, según dos", "Hubo fiesta en 1210, según tres", "Hubo fiesta en 1204, según una"
+    assert [(f, sorted(citas)) for f, citas in sabe] == [("", sorted([dos, tres_])), ("1210", [tres_])] and not avisos
+    assert [(f, sorted(citas)) for f, citas in todo] == [("", sorted([una, dos, tres_])), ("1204", [una]), ("1210", [tres_])]
+    assert len(avisa) == 1 and avisa[0][2] == [tres_]
+
+
+def test_un_aviso_de_dos_fechas_no_lo_recibe_quien_ha_dejado_de_ver_una(esc):  # noqa: F811
+    una = celebran(esc, "una", "partida", "1204")
+    celebran(esc, "dos", "partida", "1210")
+
+    def avisado():
+        return bool(leer(esc, lambda b, c=quien_dirige_sin_secretos(esc)[0]: fiestas(b, c)[1]))
+    assert avisado()
+    corregir(esc, "cambiar_visibilidad", [una.doc], {"nivel": "secreto"})
+    assert not avisado() and leer(esc, lambda b: fiestas(b, clasificador(b)))[1]
+    corregir(esc, "deshacer", [una.doc], undo_of=derive_id("cor", V, "cambiar_visibilidad", "1"))
+    assert avisado()
+    mover(esc, una, P2)
+    assert not avisado()
+    mover(esc, una, P1)
+    assert avisado()
+
+
+def test_lo_que_se_decide_sobre_un_acontecimiento_vale_para_su_fecha(esc):  # noqa: F811
+    _, bruno = base_partida(esc)
+    celebran(esc, "una", "partida", "1204")
+
+    def fechas():
+        return [f for f, _ in leer(esc, lambda b: fiestas(b, jugador(b, P1, bruno, 99)))[0]]
+    assert fechas() == ["", "1204"]
+    payload = {"nivel": "director", "ambito_id": P1.ambito_id, "elementos": [{"tipo": "evento", "id": FIESTA}]}
+    fecha, = [r["id"] for r in nodos(esc, M.EVENTO) if r.get("detalle_de")]
+    lectores = quien_dirige_sin_secretos(esc)
+    alcance = esc.alcance_de(orden("cambiar_visibilidad", [FIESTA], payload), lectores=lectores)
+    assert {(e.id, e.cambio) for e in alcance.elementos if e.etiqueta == M.EVENTO} == {(FIESTA, "cierra"), (fecha, "cierra")}
+    corregir(esc, "cambiar_visibilidad", [FIESTA], payload)
+    assert fechas() == []
+    corregir(esc, "deshacer", [FIESTA], undo_of=derive_id("cor", V, "cambiar_visibilidad", "1"))
+    assert fechas() == ["", "1204"]
+
+
+def test_revelar_un_acontecimiento_abre_su_fecha_y_no_la_que_es_mas_secreta(esc):  # noqa: F811
+    _, bruno = base_partida(esc)
+    se_habla_de_ella(esc)
+    celebran(esc, "una", "director", "1204")
+    celebran(esc, "dos", "director", "1210", {**MOTOR, "nivel": "secreto"})
+
+    def fechas():
+        return [f for f, _ in leer(esc, lambda b: fiestas(b, jugador(b, P1, bruno, 99)))[0]]
+    assert fechas() == []
+    rev = revelacion(P1, [ElementoRef(tipo="evento", id=FIESTA)], Destinatario(tipo="personaje", id=bruno), 3)
+    corregir(esc, "revelar", [FIESTA], {"revelacion": rev.model_dump(mode="json")})
+    assert fechas() == ["", "1204"]
+    celebran(esc, "tres", "secreto", "1212")                 # ni la que llega después
+    assert fechas() == ["", "1204"]
+
+
+def test_deshacer_la_fusion_de_dos_acontecimientos_da_lo_mismo_que_no_haberla_hecho():
+    """Lo que se dijo mientras eran uno vuelve a aquel del que hablaba su fuente, y el aviso de las dos fechas sobra."""
+    res = []
+    for funde in (False, True):
+        w = _escritor_en_memoria()
+        _, bruno = base_partida(w)
+        se_habla_de_ella(w)
+        celebran(w, "una", "partida", "1204")
+        if funde:
+            corregir(w, "fusionar", [VERBENA], {"superviviente": FIESTA, "revela_identidad": True})
+        celebran(w, "dos", "partida", "1210", de="la verbena")
+        if funde:
+            sabe, avisa = leer(w, lambda b: fiestas(b, clasificador(b)))
+            assert {f for f, _ in sabe} == {"", "1204", "1210"} and len(avisa) == 1
+            corregir(w, "deshacer", [VERBENA], undo_of=derive_id("cor", V, "fusionar", "1"))
+        res.append([*(leer(w, lambda b, i=i: [fiestas(b, c, i) for c in (jugador(b, P1, bruno, 99), clasificador(b))]) for i in (FIESTA, VERBENA)),
+                    [[r.get(k) for k in ("id", "entidad_id", "detalle_de", "nivel", "estado", "evidencias", "aportes")] for r in nodos(w, M.EVENTO)]])
+    assert res[0] == res[1] and [f for f, _ in res[1][1][0][0]] == ["", "1210"] and not res[1][0][1][1]
+
+
+@pytest.mark.parametrize("nivel", ["partida", "secreto"])
+def test_fundir_dos_acontecimientos_con_fechas_distintas_avisa_a_quien_ve_las_dos(esc, nivel):  # noqa: F811
+    base_partida(esc)
+    se_habla_de_ella(esc)
+    celebran(esc, "una", nivel, "1204")
+    celebran(esc, "dos", "partida", "1210", de="la verbena")
+
+    def avisados():
+        ve_todo, dirige = (leer(esc, lambda b, c=c: len(fiestas(b, c or clasificador(b))[1])) for c in (None, *quien_dirige_sin_secretos(esc)))
+        return ve_todo, dirige
+    esperado = (1, int(nivel == "partida"))
+    assert avisados() == (0, 0)
+    for n in "12":
+        corregir(esc, "fusionar", [VERBENA], {"superviviente": FIESTA, "revela_identidad": True}, n=n)
+        assert avisados() == esperado
+        if n == "2":                                         # que alguien lo resuelva no impide deshacer
+            aviso, = nodos(esc, M.AVISO, clase="contradiccion")
+            assert esc.resolver_aviso(V, aviso["id"], autor="d", motivo="m").state == "publicado"
+        corregir(esc, "deshacer", [VERBENA], undo_of=derive_id("cor", V, "fusionar", n), n=n)
+        assert avisados() == (0, 0)

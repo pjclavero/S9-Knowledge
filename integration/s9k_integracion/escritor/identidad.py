@@ -198,6 +198,43 @@ def proyeccion_evento(cx: Contexto, ingesta: dict) -> Registro:
             "referidos": sorted({entidad, *([lugar] if lugar else []), *citados.values()})}
 
 
+def _dato_de(r: Registro) -> tuple[str, str] | None:
+    """El lugar o la fecha que dice, sin las palabras con que lo dice."""
+    if r.get("lugar_id"):
+        return "lugar", r["lugar_id"]
+    t = json.loads(r["tiempo"]) if r.get("tiempo") else None
+    return ("tiempo", volcar({k: v for k, v in t.items() if k != "original_text"})) if t else None
+
+
+def _se_contradicen(cx: Contexto, una: Registro, otra: Registro) -> bool:
+    """¿Dan dos lugares, o dos fechas, del que hoy es el mismo acontecimiento, y en partidas que se ven?"""
+    d, e = _dato_de(una), _dato_de(otra)
+    return d is not None and e is not None and d[0] == e[0] and d[1] != e[1] and una["entidad_id"] == otra["entidad_id"] and (
+        una["estado"], otra["estado"]) == ("vigente", "vigente") and (
+        una["ambito_id"] in cx.cadena(otra["ambito_id"]) or otra["ambito_id"] in cx.cadena(una["ambito_id"]))
+
+
+def avisar_de_las_otras(cx: Contexto, r: Registro) -> None:
+    """De un lugar o una fecha: avisa de cada uno que diga otra cosa."""
+    for e in cx.b.buscar(M.EVENTO, "entidad_id", [r["entidad_id"]]):
+        if e.get("detalle_de") and e["id"] != r["id"] and _se_contradicen(cx, e, r):
+            cx.avisar_contradiccion(_dato_de(r)[0], (e, _dato_de(e)[1]), (r, _dato_de(r)[1]))          # type: ignore[index]
+
+
+def repasar_avisos(cx: Contexto, eventos: Iterable[Registro]) -> None:
+    """Tras fundir o deshacer: los avisos son los que habría si las fuentes hubieran llegado ahora. Lo que alguien resolvió, resuelto."""
+    ids = {r["id"] for r in eventos if r.get("detalle_de")}
+    suyos: list[Registro] = [cx.b.nodo(M.EVENTO, i) for i in sorted(ids)]                             # type: ignore[misc]
+    otros = ids | {e["id"] for e in cx.b.buscar(M.EVENTO, "entidad_id", {r["entidad_id"] for r in suyos}) if e.get("detalle_de")}
+    pares = {cx.aviso_de_dos(i, j) for i in ids for j in otros if i != j}
+    cx.b.precargar(M.AVISO, pares)
+    for a in filter(None, (cx.b.nodo(M.AVISO, i) for i in sorted(pares))):
+        if a["estado"] == "pendiente" and not _se_contradicen(cx, *(cx.b.nodo(M.EVENTO, i) for i in a["registros"])):      # type: ignore[arg-type]
+            cx.b.cambiar(M.AVISO, a["id"], estado=resolucion.ANULADA)
+    for r in suyos:
+        avisar_de_las_otras(cx, r)
+
+
 def comprobar_fusion(cx: Contexto, absorbida: str, superviviente: str) -> None:
     a, s = cx.b.nodo(M.ENTIDAD, absorbida), cx.b.nodo(M.ENTIDAD, superviviente)
     if a is None or s is None or a["estado"] != "vigente" or s["estado"] != "vigente":
@@ -228,12 +265,14 @@ def llevar(cx: Contexto, absorbida: str, superviviente: str) -> None:
     afirmaciones = b.buscar(M.AFIRMACION, "referidos", [absorbida])
     reasignar(cx, afirmaciones, mapa, absorbida)
     _sustituidas_siguen(cx, b.buscar(M.CLAVE_HISTORICA, "referidos", [absorbida]), mapa)
-    for e in b.buscar(M.EVENTO, "referidos", [absorbida]):
+    eventos = b.buscar(M.EVENTO, "referidos", [absorbida])
+    for e in eventos:
         b.cambiar(M.EVENTO, e["id"], entidad_id=mapa.get(e["entidad_id"], e["entidad_id"]),
                   lugar_id=mapa.get(e.get("lugar_id"), e.get("lugar_id")),
                   tiempo=volcar(sustituir_ids(json.loads(e["tiempo"]), mapa)) if e.get("tiempo") else None,
                   referidos=sorted({mapa.get(i, i) for i in e["referidos"]}))
         cx.restringir_por_fusion(M.EVENTO, e["id"], absorbida)
+    repasar_avisos(cx, eventos)
     for p in b.buscar(M.PARTICIPACION, "entidad_id", [absorbida]):
         b.cambiar(M.PARTICIPACION, p["id"], entidad_id=superviviente)
     for q in b.buscar(M.EQUIVALENCIA, "entidades", [absorbida]):

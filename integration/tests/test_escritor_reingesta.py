@@ -324,7 +324,7 @@ def test_deshacer_que_choca_con_algo_posterior_se_rechaza_sin_escribir(mundo):
 
 
 # ----------------------------------------------------------------- eventos, versiones y avisos
-def test_lugar_y_fecha_de_otra_fuente_con_su_clasificacion_y_lo_contradictorio_a_revision(mundo):
+def test_lugar_y_fecha_de_otra_fuente_con_su_clasificacion_y_aviso_de_lo_contradictorio(mundo):
     antes = vistas(mundo)
     publicar(mundo, lote_cuervo("lugar", "secreto", "el Tuerto", lugar=True))
     evento, = nodos(mundo, M.EVENTO, id=BODA)
@@ -335,14 +335,15 @@ def test_lugar_y_fecha_de_otra_fuente_con_su_clasificacion_y_lo_contradictorio_a
     assert {q: vistas(mundo)[q] for q in ("ana", "bruno")} == {q: antes[q] for q in ("ana", "bruno")}
     otro = lote_cuervo("otro", alias="el Cojo", lugar=True)
     otro.eventos[0]["time"] = {**EN_1204, "start": "1210", "original_text": "en 1210"}
-    r = publicar(mundo, otro, "parcial")
-    assert [(x.object_id, x.code) for x in r.rejected] == [(f"{BODA}#evento/tiempo", "DATO_CONTRADICTORIO_EN_REVISION")]
+    # La fecha pública se publica: no hacerlo delataría la secreta. Quien ve las dos recibe el aviso.
+    publicar(mundo, otro)
     aviso, = nodos(mundo, M.AVISO, clase="contradiccion")
     assert (aviso["nivel_publicado"], aviso["nivel_fuente"], "1210" in aviso["propuesto"]) == ("secreto", "partida", True)
+    assert ["1210" in e[3] for e in vistas(mundo)["bruno"][M.EVENTO] if e[3]] == [True]
     assert not vistas(mundo)["bruno"]["avisos"] and aviso["id"] in vistas(mundo)["clasifica"]["avisos"]
-    assert len(nodos(mundo, M.EVENTO, entidad_id=BODA)) == 3
+    assert len(nodos(mundo, M.EVENTO, entidad_id=BODA)) == 4                        # el lugar es el mismo; las fechas, dos
     antes = mundo.almacen.volcado(V)
-    publicar(mundo, otro, "parcial")
+    publicar(mundo, otro)
     assert mundo.almacen.volcado(V) == antes
     # Una persona lo resuelve, con su firma: deja lo publicado, y la misma fuente no vuelve a avisar.
     de_nivel = nodos(mundo, M.AVISO, clase="nivel")[0]["id"]
@@ -357,7 +358,7 @@ def test_lugar_y_fecha_de_otra_fuente_con_su_clasificacion_y_lo_contradictorio_a
     assert aviso["id"] not in vistas(mundo)["clasifica"]["avisos"] and nodos(mundo, M.EVENTO, entidad_id=BODA) == evento
     antes = mundo.almacen.volcado(V)
     mundo.resolver_aviso(V, aviso["id"], autor="dirección", motivo="otra vez")
-    publicar(mundo, otro, "parcial")
+    publicar(mundo, otro)
     assert mundo.almacen.volcado(V) == antes
 
 

@@ -104,8 +104,6 @@ class QuienOrdena:
             return any(self._alcanza(n) for n in _nombres(self._b, r))
         if etiqueta == M.NOMBRE:
             return self.ve(M.ENTIDAD, r["titular_id"])
-        if etiqueta == M.EVENTO:
-            return self._referidos(r["referidos"]) and self._alguna(r)
         return True
 
     def apoyos(self, r: Registro) -> list[Apoyo]:

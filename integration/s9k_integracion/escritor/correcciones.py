@@ -72,6 +72,7 @@ from .identidad import (
     proyeccion_evento,
     reasignar,
     recordar_clave,
+    repasar_avisos,
     reemplazar,
 )
 from .niveles import apoyos_en_texto, asentar, de_lectura, poner_palabras
@@ -618,6 +619,9 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
     esperaban = [x for x in huella["cambios"] if _de_espera(cx, x[0], x[1])]
     huella["altas"] = [x for x in huella["altas"] if not _de_espera(cx, *x)]
     huella["cambios"] = [x for x in huella["cambios"] if x not in esperaban]
+    # Los de dos fechas, o dos lugares, se calculan de nuevo (`repasar_avisos`): que alguien resolviera alguno no impide deshacer.
+    huella["altas"] = [x for x in huella["altas"] if not _de_dos_datos(cx, *x)]
+    huella["cambios"] = [x for x in huella["cambios"] if not _de_dos_datos(cx, x[0], x[1])]
     huella["cambios"], por_sus_apoyos = _sin_lo_de_sus_apoyos(
         cx, equivalencias.sin_lo_de_las_vacias(cx, huella["cambios"]), previa)
     decididas = {i for e, i, _ in huella["cambios"] if e in M.CON_APOYOS and not libre(cx.b.nodo(e, i))}      # y quizá dejen de estarlo
@@ -727,6 +731,7 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
         equivalencias.vuelven(cx, absorbidas)
     for e, i in sorted(x for x in conocidos if x[0] in M.CON_APOYOS and x[0] != M.AFIRMACION and x not in cx.sin_restaurar):
         asentar(cx, e, i, tambien_cerrar=i in por_sus_apoyos or i in decididas)
+    repasar_avisos(cx, [r for i in (*absorbidas, *absorbidas.values()) for r in cx.b.buscar(M.EVENTO, "referidos", [cx.resolver(i)])])
     afectadas = {i for e, i in conocidos if e == M.AFIRMACION}
     suyas = afectadas | {r["id"] for s in absorbidas.values() for r in cx.b.buscar(M.AFIRMACION, "referidos", [cx.resolver(s)])}
     suyas |= _recolocar_apoyos(cx, suyas, afectadas, desde, quien)
@@ -740,6 +745,10 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
         if (M.AFIRMACION, i) not in cx.sin_restaurar:
             asentar(cx, M.AFIRMACION, i, tambien_cerrar=True)
     cx.b.cambiar(M.CORRECCION, c.undo_of, estado="deshecha")
+
+
+def _de_dos_datos(cx: Contexto, etiqueta: str, ident: str) -> bool:
+    return etiqueta == M.AVISO and cx.b.nodo(M.AVISO, ident)["clase"] == "contradiccion"     # type: ignore[index]
 
 
 def _de_espera(cx: Contexto, etiqueta: str, ident: str) -> bool:
@@ -867,6 +876,7 @@ def _devolver(cx: Contexto, absorbida: str, superviviente: str, conocidos: set[t
             r = b.cambiar(M.EVENTO, e["id"], **proyeccion_evento(cx, ingesta))
             if r != e:
                 _sin_fusion(cx, M.EVENTO, r, por)
+                asentar(cx, M.EVENTO, e["id"], tambien_cerrar=True)
     for p in b.buscar(M.PARTICIPACION, "entidad_id", [superviviente]):
         if (M.PARTICIPACION, p["id"]) not in conocidos and p["revision"] > desde and suya(p["entidad_ingesta"]):
             b.cambiar(M.PARTICIPACION, p["id"], entidad_id=absorbida)
