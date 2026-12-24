@@ -251,6 +251,8 @@ def test_1_2_1_quien_dirige_ve_lo_de_grupos_y_personajes_de_su_partida_y_nada_ma
                                                             "ver_referencia"}}))
         assert not ve(estado(nivel, P1), ctx(personaje=ent("x"), permisos={P1: {"dirigir"}}))   # «Ver como»
     assert not ve(estado("usuario", P1), dirige) and not ve(estado("denegado", P1), dirige)
+    arriba = {C: {"dirigir"}}                                                       # dirigir la campaña no basta
+    assert ve(estado("grupo", P1), ctx(permisos=arriba)) and not ve(estado("grupo", P1), ctx(permisos=arriba, pertenencias=[C]))
 
 
 # --------------------------------------------------------------- denegado, cuarentena, anónimo, bóveda pública

@@ -524,7 +524,7 @@ Sin decisiones abiertas para el propietario.
 - **`presente_sesion`** exige `session_id`.
 - **Cadena del lector:** `ContextoLector.niveles_ambito` declara el nivel de cada ámbito. Se rechaza una cadena con ámbitos hermanos, y un nivel que no coincide con el que conoce el escritor deniega.
 - **Elementos anidados:** `ids_referidos` recorre todos los ids de una afirmación, incluidos los de sus tiempos y calificadores.
-- **Clasificar combinaciones:** sin `niveles_origen` hacen falta todos los permisos de contenido. Con ellos solo se exigen los que dependen de permisos: los de grupo, personaje y usuario se ven por concesión.
+- **Clasificar combinaciones:** sin `niveles_origen` hacen falta todos los permisos de contenido. Con ellos solo se exigen los que dependen de permisos: los de grupo, personaje y usuario se ven por concesión. *(Desde 1.2.1, DO-17: también se exigen los de grupo y personaje, que ve quien dirige; una nota privada de nivel `usuario` no la ve nadie para clasificarla.)*
 - **Personaje activo:** no se aplica ningún permiso del usuario, tampoco `ver_referencia`.
 - **Volver a revelar:** una `generacion` mayor que 0 cita la revocación previa (`tras_revocacion`), y solo la última generación es efectiva. `concesiones_efectivas` recibe las revelaciones.
 
