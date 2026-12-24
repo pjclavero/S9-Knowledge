@@ -77,7 +77,7 @@ from .identidad import (
     proyeccion_evento,
 )
 from .lectura import sostenida
-from .niveles import apoyos_de, aporte, asentar, sumar, sumar_a
+from .niveles import apoyos_de, aporte, asentar, dicho, sumar, sumar_a
 from .ocultacion import Herencia, Seguimiento, SinOcultos, expreso, heredado, libre, huella_de, huella_de_cita, texto_de
 from .repaso import Repaso, marcar_ocultos
 from .resolucion import id_elemento, referidos_de
@@ -146,6 +146,7 @@ class PlanificadorLote:
         self.id_evidencia: dict[str, str] = {}            # evidencia del lote -> publicada (misma cita)
         self.id_afirmacion: dict[str, str] = {}
         self.citas_de: dict[str, list[str]] = {}
+        self.aporte_de: dict[str, str] = {}
         self.id_ingesta: dict[str, str] = {}              # afirmación del lote -> la que se publicó con ese contenido
         self.id_equivalencia: dict[str, str] = {}
         self.id_descripcion: dict[str, str] = {}             # entidad del lote -> su descripción
@@ -740,7 +741,7 @@ class PlanificadorLote:
         pruebas = self._pruebas_del_nombre(e, evidencias)
         nivel = mas_permisivo(self._niveles(pruebas)) if pruebas else combinar_restrictivo(*niveles)
         self._nombre(e.entity_id, T.nombre, e.preferred_label, "nombre", nivel, self._niveles(pruebas) or niveles,
-                     self._evidencias(pruebas or evidencias), OrigenClasificacion.fuente)
+                     self._evidencias(pruebas or evidencias), OrigenClasificacion.fuente, juntas=not pruebas)
         for a in e.aliases:
             suyas = [i for i in a.evidence_ids if self.evs[i].chunk_id not in self.contaminados]
             if not suyas:
@@ -755,9 +756,10 @@ class PlanificadorLote:
         self._contar(M.ENTIDAD, ident)
 
     def _nombre(self, entity_id: str, tipo: T, texto: str, clase: str, nivel: N, origenes: list[N], evidencias: list[str],
-                origen: OrigenClasificacion, propio: N | None = None) -> None:
+                origen: OrigenClasificacion, propio: N | None = None, *, juntas: bool = False) -> None:
         """Un registro por entidad DE INGESTA y ámbito: lo que una partida añade a una entidad general no pasa a sus
-        hermanas, y lo que aportó una entidad absorbida sigue siendo suyo."""
+        hermanas, y lo que aportó una entidad absorbida sigue siendo suyo. `juntas`: ninguna de las citas lo contiene por sí sola."""
+        suyos = [aporte(xs, propio, [entity_id]) for xs in ([evidencias] if juntas else [[i] for i in evidencias]) if xs]
         titular = self.cx.resolver(entity_id)
         ref = ElementoRef(tipo=tipo, id=entity_id, subclave=subclave_texto(texto))
         r = resolucion.nombre(self.b, ref, titular, self.ambito_id)
@@ -767,14 +769,14 @@ class PlanificadorLote:
                 x.get("preferido") and x["ambito_id"] == self.ambito_id for x in self.b.buscar(M.NOMBRE, "titular_id", [titular]))
             self.cx.crear_elemento(M.NOMBRE, ident, ref, self.ambito_id, nivel, origenes, origen=origen, propio=propio, titular_id=titular,
                                    por_fusion=self.cx.absorbidas([entity_id]), texto=texto, clase=clase, preferido=preferido,
-                                   evidencias=evidencias)
+                                   evidencias=evidencias, aportes=sumar((), suyos))
             self.nacidas.add((M.NOMBRE, ident))
             self.n.entidades_actualizadas.add(titular)
         elif r["estado"] == "vigente":
             self._abrible(M.NOMBRE, ident, nivel, evidencias, r.get("evidencias") or [])
-            nuevas = sorted({*(r.get("evidencias") or []), *evidencias})
-            if nuevas != (r.get("evidencias") or []):
-                self.b.cambiar(M.NOMBRE, ident, evidencias=nuevas)
+            nuevas, aportes = sorted({*(r.get("evidencias") or []), *evidencias}), sumar(r.get("aportes"), suyos)
+            if (nuevas, aportes) != (r.get("evidencias") or [], r.get("aportes") or []):
+                self.b.cambiar(M.NOMBRE, ident, evidencias=nuevas, aportes=aportes)
                 self.n.entidades_actualizadas.add(titular)
         self._contar(M.NOMBRE, ident)
 
@@ -982,6 +984,7 @@ class PlanificadorLote:
         self.id_afirmacion[c.claim_id], self.id_ingesta[c.claim_id] = ident, primera
         self.citas_de[c.claim_id] = self._evidencias(c.evidence_ids)
         cruda = canonica(c, {**self.id_ingesta, c.claim_id: primera})
+        self.aporte_de[c.claim_id] = aporte(self.citas_de[c.claim_id], self._propio(c.restriccion_propuesta), referidos_de(cruda))
         if resolucion.afirmacion(self.b, ingesta) is None:    # llegó por su clave actual: que se la encuentre por esta
             resolucion.recordar(self.b, ingesta, primera, volcar(cruda), self.ambito_id, self.cx.revision + 1,
                                 nota=self._nota(c))
@@ -1009,7 +1012,7 @@ class PlanificadorLote:
         (`contenido_ingesta`: permite deshacer una fusión), el identitario actual con las palabras de su fuente (`contenido`, que
         sigue a fusiones, separaciones y ediciones: permite migrar claves) y lo que sostiene (`aportes`). ¿Cambia alguno?"""
         publicadas, r = self._evidencias(c.evidence_ids), self.b.nodo(M.AFIRMACION, ident)
-        suyo = aporte(publicadas, self._propio(c.restriccion_propuesta), referidos_de(cruda))
+        suyo = self.aporte_de[c.claim_id]
         existentes, cambia, contenido = self.b.buscar(M.APOYO, "afirmacion_id", [ident]), False, None
         for i in publicadas:
             if ya := [a for a in existentes if a["evidencia_id"] == i]:
@@ -1102,16 +1105,18 @@ class PlanificadorLote:
             if motivo:
                 self.retener(f"{clave}/{p.entity_id}", motivo)
                 continue
-            # Se ve si se ve su afirmación Y alguna de las citas de las fuentes que la colocan en el evento.
+            # Se ve si se ve su afirmación tal como la dice alguna de las fuentes que la colocan en el evento (`niveles.lo_dicho`).
             que, suyas = self.id_afirmacion[p.claim_id], self.citas_de[p.claim_id]
+            suyo = dicho([self.aporte_de[p.claim_id]], p.role.label_es)
             ya = resolucion.participacion(self.b, ident, p.entity_id, p.role.code, que)
             if ya is not None:
-                self.b.cambiar(M.PARTICIPACION, ya["id"], evidencias=sorted({*ya["evidencias"], *suyas}))
+                self.b.cambiar(M.PARTICIPACION, ya["id"], evidencias=sorted({*ya["evidencias"], *suyas}),
+                               dicho_por=sorted({*(ya.get("dicho_por") or []), suyo}))
             else:
                 pid = M.huella("participacion", ident, p.entity_id, p.role.code, que, str(self.cx.revision + 1))
                 self.b.crear(M.PARTICIPACION, pid, evento_id=ident, entidad_id=self.cx.resolver(p.entity_id),
                              entidad_ingesta=p.entity_id, rol_codigo=p.role.code, rol_es=p.role.label_es,
-                             afirmacion_id=que, lote_id=self.lote.batch_id, afirmacion_lote_id=p.claim_id, evidencias=suyas,
+                             afirmacion_id=que, lote_id=self.lote.batch_id, afirmacion_lote_id=p.claim_id, evidencias=suyas, dicho_por=[suyo],
                              ambito_id=self.ambito_id, revision=self.cx.revision + 1)
         self._contar(M.EVENTO, ident)
 
@@ -1165,14 +1170,18 @@ class PlanificadorLote:
                 continue                                      # sin todas sus afirmaciones publicadas no hay nada que contraponer
             suyas = {x for i in de.values() for x in self.citas_de[i]}
             ya = resolucion.contradiccion(self.b, clase, ids)
-            if ya is not None:
-                self.b.cambiar(M.CONTRADICCION, ya["id"], evidencias=sorted({*ya["evidencias"], *suyas}))
+            if ya is not None:                               # en el orden de las suyas, que hoy pueden ser parte de otras
+                hoy = [resolucion.seguir(self.b, self.b.nodo(M.AFIRMACION, i))["id"] for i in ya["afirmaciones"]]      # type: ignore[arg-type]
+                suyo = dicho((self.aporte_de[de[i]] for i in hoy), ct.note_es)
+                self.b.cambiar(M.CONTRADICCION, ya["id"], evidencias=sorted({*ya["evidencias"], *suyas}),
+                               dicho_por=sorted({*(ya.get("dicho_por") or []), suyo}))
                 continue
             ident = derive_id("ctr", self.cx.vault, clase, *ids)
             if self.b.nodo(M.CONTRADICCION, ident) is not None:      # la de antes de una corrección, ya con otras afirmaciones
                 ident = derive_id("ctr", self.cx.vault, clase, *ids, str(self.cx.revision + 1))
             self.b.crear(M.CONTRADICCION, ident, clase=clase, nota_es=ct.note_es, afirmaciones=ids, ambito_id=self.ambito_id,
-                         lote_id=self.lote.batch_id, afirmaciones_lote=[de[i] for i in ids], evidencias=sorted(suyas))
+                         lote_id=self.lote.batch_id, afirmaciones_lote=[de[i] for i in ids], evidencias=sorted(suyas),
+                         dicho_por=[dicho((self.aporte_de[de[i]] for i in ids), ct.note_es)])
 
     # ------------------------------------------------------------- versiones documentales
     def _confirmar_fragmentos(self) -> None:

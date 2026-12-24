@@ -857,6 +857,22 @@ def sostiene(w, clase, doc, nivel, restriccion):
     return M.EQUIVALENCIA if clase == "equivalencia" else M.DESCRIPCION, l
 
 
+@pytest.mark.parametrize("nivel", ["director", "secreto", "futuro"])
+@pytest.mark.parametrize("suyo", ["grupo", "personaje"])
+def test_no_se_avisa_de_una_cita_de_un_personaje_a_quien_clasifica_para_la_direccion(suyo, nivel):
+    """No se comparan, pero quien dirige ve las dos cosas. De la dirección a un personaje, sí se avisa."""
+    w = _escritor_en_memoria()
+    tres(w)
+    etiqueta, una = sostiene(w, "equivalencia", "una", suyo, None)
+    etiqueta, dos = sostiene(w, "descripción", "dos", nivel, None)
+    r, = nodos(w, M.EQUIVALENCIA)
+    assert w.alcance_de(orden("cambiar_visibilidad", [r["id"]], {"nivel": nivel})).abiertas_sin_cita == {}
+    d, = [x for x in nodos(w, etiqueta) if x["evidencias"] == list(dos.evs)]
+    ref = ref_de(d)
+    payload = {"nivel": suyo, "ambito_id": P1.ambito_id, "elementos": [ref.model_dump(mode="json")]}
+    assert w.alcance_de(orden("cambiar_visibilidad", [ref.id], payload)).abiertas_sin_cita == {d["id"]: list(dos.evs)}
+
+
 @pytest.mark.parametrize("hace", ["revela", "clasifica"])
 @pytest.mark.parametrize("nivel", ["director", "partida"])   # la cita que la abre: cerrada, o a la vista con lo que dice restringido
 @pytest.mark.parametrize("clase", ["equivalencia", "descripción"])

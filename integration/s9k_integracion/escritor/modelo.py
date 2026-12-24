@@ -133,10 +133,14 @@ UNICAS: dict[str, tuple[tuple[str, ...], ...]] = {
 #: después de cada corrección (`apoyos_calculados_*`), y lo que cada cita de una afirmación sostiene por sí sola, con sus palabras.
 #: 6: qué abrió quien decidió el nivel de una pieza o la reveló (`nivel_abierto`, `CONCESION.niveles`); sin ello, ninguno de sus apoyos.
 #: 7: para qué entidades, de las que entonces eran una, vale lo que alguien decide nombrando a otra (`CORRECCION.vale_para`, `fundidas`).
-FORMATO = 7
+#: 8: las palabras con que se reveló un hecho (`CONCESION.palabras`; sin ellas, a quien ya no alcance ninguna de sus fuentes no se le dice
+#: nada), qué fuentes dicen cada papel y cada contradicción (`dicho_por`) y los apoyos de cada nombre.
+FORMATO = 8
 
 #: Lo que se sostiene en sus apoyos: su nivel es el de ellos (`niveles`). Las afirmaciones los llevan en sus `APOYO`; las demás, en ellas.
 CON_APOYOS = (EQUIVALENCIA, DESCRIPCION, AFIRMACION)
+#: Llevan apoyos, y por tanto qué abrió quien decidió su nivel (`nivel_abierto`). El de un nombre no sale aún de ellos: dicen qué citas ve cada uno.
+SE_ABREN = (*CON_APOYOS, NOMBRE)
 
 
 def huella(*partes: str | None) -> str:

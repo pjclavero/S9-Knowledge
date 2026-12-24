@@ -41,10 +41,10 @@ from .apoyos import sin_notas
 from .contexto import Contexto, NoAplicable, ambito_ref, canonica, clave_elemento, mas_permisivo, ref_de, sustituir_ids, volcar
 from .estado import Registro
 from .fuentes import descartada
-from .identidad import a_su_manera, orden_apoyo, props_afirmacion
+from .identidad import orden_apoyo, props_afirmacion
 from .lectura import sostenida
 from .lote import PlanificadorLote
-from .niveles import abre, asentar, partes, poner_palabras
+from .niveles import a_su_manera, abre, aporte, asentar, citas_de_lo_dicho, partes, poner_palabras, sumar
 from .ocultacion import SIN_TEXTO, expreso, libre
 from .resolucion import ANULADA, RECLASIFICADO
 from .revelaciones import revocar_concesion
@@ -257,10 +257,12 @@ def _retirar(cx: Contexto, d: Registro, citas: set[str], apoyos: list[Registro],
             if not set(r.get("evidencias") or []) & citas or r.get("estado") == ANULADA:
                 continue
             quedan = sorted(set(r["evidencias"]) - citas)
-            if etiqueta in M.CON_APOYOS:                     # un apoyo vale con todas sus citas
+            if etiqueta in M.CON_APOYOS or r.get("aportes"):    # un apoyo vale con todas sus citas
                 apoyos_ = [a for a in r.get("aportes") or [] if not set(partes(a)[0]) & citas]
                 quedan = sorted({i for a in apoyos_ for i in partes(a)[0]})
                 b.cambiar(etiqueta, r["id"], aportes=apoyos_)
+            if r.get("dicho_por"):
+                b.cambiar(etiqueta, r["id"], dicho_por=[x for x in r["dicho_por"] if not citas_de_lo_dicho(x) & citas])
             b.cambiar(etiqueta, r["id"], evidencias=quedan)
             if etiqueta == M.ENTIDAD:
                 entidades.add(r["id"])                       # se decide al final, con todo lo que cuelga de ella
@@ -363,7 +365,8 @@ def _nombrar(cx: Contexto, entidad: str, perdidos: list[Registro], cadena: list[
                           combinar_restrictivo(mas_permisivo(niveles), N(n["nivel"])), [*niveles, N(n["nivel"])],
                           propio=N(n["nivel_propio"]) if n.get("nivel_propio") else None,
                           por_fusion=cx.absorbidas([ref.id]), titular_id=entidad, texto=n["texto"], clase=n["clase"],
-                          preferido=not puesto and ref.tipo == TipoElemento.nombre, evidencias=[e["id"] for e in suyas])
+                          preferido=not puesto and ref.tipo == TipoElemento.nombre, evidencias=[e["id"] for e in suyas],
+                          aportes=sumar((), (aporte([e["id"]], N(n["nivel"]), [ref.id]) for e in suyas)))
         puesto = True
     return puesto
 
@@ -604,7 +607,7 @@ class _Decisiones:
         if niveles:
             self.cx.restringir(etiqueta, ident, niveles, aunque_humano=True)
             self.cx.recordar_propio(etiqueta, ident, combinar_restrictivo(*niveles))
-            self.cx.b.cambiar(etiqueta, ident, nivel_humano=True, **({"nivel_abierto": None} if etiqueta in M.CON_APOYOS else {}))
+            self.cx.b.cambiar(etiqueta, ident, nivel_humano=True, **({"nivel_abierto": None} if etiqueta in M.SE_ABREN else {}))
 
     def _compartida(self, etiqueta: str, r: Registro, antes: _Humano, citas: list[tuple[str, str]]) -> bool:
         if all(d == self.documento_id for d, _ in citas):
