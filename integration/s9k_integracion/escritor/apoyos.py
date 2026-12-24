@@ -8,7 +8,8 @@ from s9k_contrato.comun import NivelVisibilidad as N, combinar_restrictivo
 from . import modelo as M
 from .contexto import Contexto, mas_permisivo
 from .estado import Registro
-from .ocultacion import expreso
+from .niveles import el_menos_cerrado
+from .ocultacion import expreso, libre
 from .resolucion import ANULADA
 
 
@@ -49,10 +50,18 @@ def siguen_a_sus_citas(cx: Contexto, documento_id: str, antes: dict[str, N]) -> 
             apoyos = b.buscar(M.APOYO, "afirmacion_origen_id" if r["estado"] == "unida" else "afirmacion_id", [r["id"]])
             primera = min(a["revision"] for a in apoyos)
             suyas = [b.nodo(M.EVIDENCIA, a["evidencia_id"]) for a in apoyos if a["revision"] == primera]  # type: ignore[misc]
+        if etiqueta in M.CON_APOYOS and libre(r):            # la sostienen sus apoyos, cada uno por su lado
+            tenia = el_menos_cerrado(cx, r, antes)
+            if tenia is not None and tenia.nivel.value == r["nivel"]:
+                siguen.append((etiqueta, r, suyas, None))
+            continue
         juntar = mas_permisivo if etiqueta in (M.ENTIDAD, M.NOMBRE) else (lambda ns: combinar_restrictivo(*ns))
         if not ajeno(r) and cx.reabrir(etiqueta, r, juntar([antes.get(e["id"], N(e["nivel"])) for e in suyas])).value == r["nivel"]:
             siguen.append((etiqueta, r, suyas, juntar))
     for etiqueta, r, suyas, juntar in sorted(siguen, key=lambda x: _TURNO.get(x[1]["estado"], len(_TURNO))):
-        nuevo = cx.reabrir(etiqueta, r, juntar([N(e["nivel"]) for e in suyas]))
+        if juntar is None:
+            nuevo = a.nivel if (a := el_menos_cerrado(cx, r)) is not None else N(r["nivel"])
+        else:
+            nuevo = cx.reabrir(etiqueta, r, juntar([N(e["nivel"]) for e in suyas]))
         if nuevo.value != r["nivel"]:
             yield etiqueta, r, nuevo

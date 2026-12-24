@@ -6,7 +6,7 @@ revelación solo cambia su `estado` (vigente -> corregida o revocada).
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Iterable, Mapping, Sequence
 
 from s9k_contrato import CONTRACT_VERSION
@@ -41,7 +41,8 @@ from s9k_contrato.web import AccesoBoveda, ContextoLector, TopeSesion
 from . import modelo as M
 from .contexto import ETIQUETA_DE, Contexto, NoAplicable, ambito_ref, clave_elemento, volcar
 from .estado import Borrador, Registro
-from .lectura import cierre_visible, contexto_lector, efectivas, registros_del_elemento, revelacion_de
+from .lectura import cierre_visible, contexto_lector, efectivas, registros_del_elemento, registros_propuestos, revelacion_de
+from .niveles import elegir_descripcion
 from .quien import QuienOrdena, quien_ordena
 
 INDEBIDA = C.REVELACION_INDEBIDA
@@ -53,6 +54,8 @@ class Efecto:
     concesiones: int = 0
     revocadas: int = 0
     guardada: str | None = None                              # id con el que consta la revelación: el que pide revocarla
+    equivalencias: list[str] = field(default_factory=list)   # las que quedan en lugar de una fusión que revelaría la identidad
+    identidad_revelada: bool = False                         # la fusión la revela, y quien la ordena lo ha confirmado
 
 
 # ----------------------------------------------------------------- piezas
@@ -192,12 +195,19 @@ def _comprobar_elementos(cx: Contexto, r: Revelacion, cadena: list[str], quien: 
         propios = [x for x in registros if x["ambito_id"] in cadena]
         if not propios:
             raise NoAplicable(C.AISLAMIENTO_AMBITO, "el elemento pertenece a otro ámbito", e.id)
+        if etiqueta == M.DESCRIPCION:                        # la que propone su fuente o, si no, la que se le enseña a quien ordena
+            de_la_propuesta = {x["id"] for x in registros_propuestos(cx.b, cx.b.nodo(M.PROPUESTA, r.propuesta_id) or {}, e)}
+            propios = [x for x in propios if x["id"] in de_la_propuesta] if r.propuesta_id else [
+                elegir_descripcion(propios, cadena)]                                                  # type: ignore[list-item]
+            if not propios:
+                raise NoAplicable(INDEBIDA, "el elemento no está publicado", e.id)
         if any(x["nivel"] in (NivelVisibilidad.pendiente_clasificacion.value, NivelVisibilidad.denegado.value)
                for x in propios):
             raise NoAplicable(INDEBIDA, "un elemento sin clasificar o denegado no se revela: antes hay que clasificarlo", e.id)
         cx.sin_unir |= {(etiqueta, x["id"]) for x in todos if x not in registros and x["ambito_id"] in cadena}      # type: ignore[misc]
         if etiqueta in (M.NOMBRE, M.DESCRIPCION):
             suyos[clave_elemento(e)] = sorted(x["id"] for x in propios)
+        cx.nombradas |= {(etiqueta, x["id"]) for x in propios}                                        # type: ignore[misc]
     return suyos
 
 
@@ -207,10 +217,13 @@ def _ya_revelada(cx: Contexto, r: Revelacion, vigentes: list[Registro], quien: Q
     for c in cx.b.buscar(M.CONCESION, "revelacion_id", [n["id"] for n in vigentes]):
         if c.get("registros"):
             concedidos.setdefault(c["elemento_clave"], set()).update(c["registros"])
-    elementos = [e for e in r.elementos if clave_elemento(e) in concedidos]
     cadena = cx.cadena(r.ambito_id)
-    if any(x["id"] not in concedidos[clave_elemento(e)] and x["ambito_id"] in cadena and quien.ve(ETIQUETA_DE[e.tipo], x["id"])
-           for e in elementos for x in registros_del_elemento(cx.b, e)):
+
+    def pide(e: ElementoRef) -> list[Registro]:
+        etiqueta = ETIQUETA_DE[e.tipo]
+        rs = [x for x in registros_del_elemento(cx.b, e) if x["ambito_id"] in cadena and quien.ve(etiqueta, x["id"])]
+        return [x for x in [elegir_descripcion(rs, cadena)] if x is not None] if etiqueta == M.DESCRIPCION and not r.propuesta_id else rs
+    if any(x["id"] not in concedidos[clave_elemento(e)] for e in r.elementos if clave_elemento(e) in concedidos for x in pide(e)):
         raise NoAplicable(INDEBIDA, "ya se reveló, pero no todo lo que ves con ese mismo nombre: revócala y vuelve a revelarlo", r.revelacion_id)
 
 
@@ -371,7 +384,7 @@ def evaluar_propuesta(cx: Contexto, propuesta_id: str) -> Efecto:
         sesion = None
     membresias = membresias_de(cx, p["ambito_id"])
     elementos = [ElementoRef.model_validate_json(e) for e in p["elementos"]]
-    registros = [[r for r in registros_del_elemento(cx.b, e) if r["ambito_id"] in cx.cadena(p["ambito_id"])]
+    registros = [[r for r in registros_propuestos(cx.b, p, e) if r["ambito_id"] in cx.cadena(p["ambito_id"])]
                  for e in elementos]
     publicados = p["elementos_publicados"] and all(registros)
     destinatario = destinatario_de(p)

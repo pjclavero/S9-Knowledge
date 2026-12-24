@@ -395,7 +395,7 @@ class Historia:
             orden("cambiar_visibilidad", otro, payload={"nivel": ABIERTO})
         tapan = [orden("cambiar_visibilidad", i, payload={"nivel": "secreto"}) for i in a.sample([hecho["id"], l.doc], 2)]
         for i in reservadas:
-            orden("fusionar", i, payload={"superviviente": dora})
+            orden("fusionar", i, payload={"superviviente": dora, "revela_identidad": True})
         self.llega(any(r["id"] == mismo and r.get("unida_a") == hecho["id"] for r in nodos(self.esc, M.AFIRMACION)), "no se han unido")
         for i in tapan[::-1]:
             orden("deshacer", self.doc, payload={}, undo_of=i)

@@ -157,6 +157,11 @@ def expreso(r: Registro) -> bool:
     return bool(r["nivel_humano"]) and not heredado(r) and not r.get("en_bloque")
 
 
+def libre(r: Registro) -> bool:
+    """¿Le toca el nivel de aquello en lo que se apoya? No, si alguien decidió el suyo o lo hereda de lo que alguien ocultó."""
+    return not expreso(r) and not heredado(r)
+
+
 def restringe(nivel: N, declarado: N) -> bool:
     """¿Es más de lo que ya restringe la fuente? Sin clasificar, lo que se oculta a parte de quien juega la partida."""
     referencia = N.partida if declarado == N.pendiente_clasificacion else declarado

@@ -20,7 +20,6 @@ from test_escritor_reingesta import (  # noqa: F401
 
 def _escritor_en_memoria():
     e = EscritorCanonico(AlmacenMemoria(), Reloj())
-    e.almacen = e._almacen
     for a in (RAIZ, CAMPANA, P1, P2):
         assert e.registrar_ambito(a, "x", "d").state == "publicado"
     return e
@@ -255,7 +254,7 @@ def _ocultar(objetivos, **payload):
 
 
 def _fundir(x, y):
-    return lambda esc, ids: corregir(esc, "fusionar", [ids[x]], {"superviviente": ids[y]})
+    return lambda esc, ids: corregir(esc, "fusionar", [ids[x]], {"superviviente": ids[y], "revela_identidad": True})
 
 
 ALIAS = _ocultar(["wanda"], elementos=lambda ids: [elemento("alias", ids["wanda"], "la Bruja").model_dump(mode="json")], ambito_id=lambda ids: P1.ambito_id)
