@@ -39,6 +39,7 @@ from s9k_contrato.publicacion import PublicationState
 from . import modelo as M, resolucion
 from .contexto import Contexto, NoAplicable, ambito_ref, canonica, clave_elemento, mas_permisivo, ref_de, sustituir_ids, volcar
 from .estado import Registro
+from .fuentes import descartada
 from .identidad import dicha_por, orden_apoyo, props_afirmacion
 from .lectura import sostenida
 from .lote import PlanificadorLote
@@ -128,6 +129,8 @@ def _releer(cx: Contexto, documentos: set[str]) -> None:
     for r in sorted(b.buscar(M.LOTE, "documentos", documentos), key=lambda r: (r["revision"], r["id"])):
         lote, chunks = _guardado(r)
         d = b.nodo(M.DOCUMENTO, r["documentos"][0])
+        if any(descartada(b.nodo(M.DOCUMENTO, c.document_id) or {}, c.document_revision) for c in chunks):
+            continue
         declarado = lote.ambito.ambito_id if lote.ambito else ambito_raiz(cx.vault)
         if len(r["documentos"]) == 1 and d is not None and (
                 declarado != d["ambito_id"] or (lote.ambito is None and d["nivel"] != N.pendiente_clasificacion.value)):
@@ -150,7 +153,8 @@ def _lotes(cx: Contexto, documento_id: str) -> list[tuple[KnowledgeBatch, list[S
         lote, chunks = _guardado(r)
         if r["documentos"] != [documento_id]:
             raise _no("un lote de este documento cita también otros: no se puede separar lo que aportó cada uno", lote.batch_id)
-        res.append((lote, chunks))
+        if not any(descartada(cx.b.nodo(M.DOCUMENTO, documento_id), c.document_revision) for c in chunks):
+            res.append((lote, chunks))
     return res
 
 
@@ -171,7 +175,7 @@ def planificar(cx: Contexto, documento_id: str, destino_id: str, nivel: N | None
         raise _no("la fuente está retirada: reponla antes", documento_id)
     citas = {e["id"] for e in b.buscar(M.EVIDENCIA, "document_id", [documento_id])}
     apoyos = b.buscar(M.APOYO, "document_id", [documento_id])
-    suyos = {lote.batch_id for lote, _ in lotes}
+    suyos = {r["lote_id"] for r in b.buscar(M.LOTE, "documentos", [documento_id])}      # también los de antes de una baja
     ajeno = next((a for a in apoyos if a["lote_id"] not in suyos), None)
     if not lotes or ajeno:
         raise _no("no consta todo lo que se publicó con este documento, o lo cita el lote de otro: reingiérelo", documento_id)
@@ -531,7 +535,7 @@ class _Decisiones:
         for etiqueta, i, nivel in self.fuente:
             self._ocultar(etiqueta, i, [nivel])
             if etiqueta == M.FRAGMENTO and b.nodo(etiqueta, i).get("cautela_de"):     # sigue esperando a que alguien lo decida
-                self.cx.avisar(etiqueta, i, N(b.nodo(M.DOCUMENTO, documento_id)["nivel"]))
+                self.cx.por_decidir(i)
             inf.decisiones_trasladadas += 1
         hoy = {(a["lote_id"], a["afirmacion_lote_id"]): a["afirmacion_id"]
                for a in b.buscar(M.APOYO, "document_id", [documento_id]) if a["revision"] == self.cx.revision + 1}

@@ -6,10 +6,15 @@ con autor y se deshacen restaurando exactamente lo que cambiaron, si nada poster
 - retractar: {};
 - fusionar: {"superviviente": id} (los demás `target_ids` se absorben);
 - separar: {"nombre": str, "tipo": {code, label_es}, "afirmaciones": [clm], "nombres": [ElementoRef]};
-- cambiar_visibilidad: {"nivel": str, "elementos": [ElementoRef] (nombres, alias, descripciones), "ambito_id": amb};
+- cambiar_visibilidad: {"nivel": str, "elementos": [ElementoRef] (nombres, alias, descripciones), "ambito_id": amb}; con
+  {"nivel": str, "por_decidir": true} sobre un documento, resuelve de una vez todo lo suyo que espera decisión (aviso
+  `por_decidir`); no cambia el nivel del documento;
 - revelar: {"revelacion": Revelacion} o {"propuesta_id": rvp, "descartar": bool};
 - revocar_revelacion: `target_ids` son revelaciones (cascada) o concesiones sueltas;
 - deshacer: {} con `undo_of`; al deshacer una fusión o al separar, {"nivel_bloqueo": str} (por defecto, secreto).
+
+Ocultar un fragmento cierra sus citas; un documento más reservado, además, lo que solo se apoya en él. Manda la decisión
+más reciente, también sobre lo que alguien había abierto antes: `ReciboCorreccion` lo enumera. Abrir no abre en cascada.
 
 Lo que se publicó DESPUÉS de una corrección se vuelve a proyectar al deshacerla: queda donde habría quedado sin
 ella. Si algo posterior lo impide, la orden se rechaza con su motivo y no cambia nada.
@@ -17,9 +22,9 @@ ella. Si algo posterior lo impide, la orden se rechaza con su motivo y no cambia
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Iterable
 
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 
 from s9k_contrato.comun import (
     ElementoRef,
@@ -33,11 +38,18 @@ from s9k_contrato.comun import (
 from s9k_contrato.conocimiento import Claim
 from s9k_contrato.errores import CodigoError as C
 from s9k_contrato.ids import derive_id, prefijo_de
-from s9k_contrato.publicacion import Correction, CorrectionOp, OrigenClasificacion, ProcedenciaRevelacion, Revelacion
+from s9k_contrato.publicacion import (
+    Correction,
+    CorrectionOp,
+    OrigenClasificacion,
+    ProcedenciaRevelacion,
+    PublicationReceipt,
+    Revelacion,
+)
 
 from . import modelo as M, resolucion
-from .contexto import Contexto, NoAplicable, canonica, clave_elemento, ref_de, volcar
-from .estado import Plan
+from .contexto import Contexto, NoAplicable, canonica, clave_elemento, mas_permisivo, ref_de, volcar
+from .estado import Plan, Registro
 from .identidad import (
     clave_par,
     enlazar_precision,
@@ -49,8 +61,8 @@ from .identidad import (
     recordar_clave,
     reemplazar,
 )
-from .ocultacion import en_otras_versiones
-from .resolucion import ANULADA, id_elemento, referidos_de
+from .ocultacion import en_otras_versiones, heredado, nombra
+from .resolucion import ANULADA, RETIRADA, id_elemento, referidos_de
 from .revelaciones import Efecto, aplicar, registro_de_revocacion, revelacion_de_propuesta, revocar_concesion
 
 NO_APLICABLE = "CORRECCION_NO_APLICABLE"
@@ -60,6 +72,12 @@ EDITABLES = frozenset({"subject_id", "predicate", "predicate_original", "object_
                        "polarity", "modality", "attribution", "valid_time", "vigencia", "qualifiers"})
 _POR_PREFIJO = {"ent": M.ENTIDAD, "clm": M.AFIRMACION, "evd": M.EVIDENCIA, "idn": M.EQUIVALENCIA, "doc": M.DOCUMENTO,
                 "chk": M.FRAGMENTO}
+
+
+class ReciboCorreccion(PublicationReceipt):
+    """El recibo del contrato y, además, lo que otra persona (o la misma) había decidido antes y esta corrección cambia."""
+
+    decisiones_sustituidas: list[str] = Field(default_factory=list)
 
 
 def _no(mensaje: str, objeto: str | None = None) -> NoAplicable:
@@ -87,7 +105,7 @@ def aplicar_correccion(cx: Contexto, c: Correction) -> Efecto:
     plan = cx.b.plan()
     cx.b.crear(M.CORRECCION, c.correction_id, op=c.op.value, objetivos=list(c.target_ids), motivo_es=c.reason_es,
                autor=c.author, deshace=c.undo_of, estado="vigente", revision=cx.revision + 1, registrado_en=c.created_at.isoformat(),
-               aplicada_en=cx.instante, cambios=json.dumps(_huella_de(plan), sort_keys=True, ensure_ascii=False))
+               aplicada_en=cx.instante, decisiones_sustituidas=sorted(cx.sustituidas) or None, cambios=json.dumps(_huella_de(plan), sort_keys=True, ensure_ascii=False))
     return efecto
 
 
@@ -110,7 +128,7 @@ def _editar(cx: Contexto, c: Correction) -> None:
         raise _no("no hay nada que editar", ident)
     if "tipo" in c.payload:
         tipo = Etiqueta.model_validate(c.payload["tipo"])
-        cx.b.cambiar(M.ENTIDAD, ident, tipo_codigo=tipo.code, tipo_es=tipo.label_es, corregida=True)
+        cx.b.cambiar(M.ENTIDAD, ident, tipo_codigo=tipo.code, tipo_es=tipo.label_es, tipo_humano=True, corregida=True)
     if "nombre" in c.payload:
         _nombre_preferido(cx, ident, c.payload["nombre"], r["ambito_id"], c.author)
     return None
@@ -204,7 +222,7 @@ def _separar(cx: Contexto, c: Correction) -> None:
     nueva = derive_id("ent", cx.vault, "separada", c.correction_id)
     cx.crear_elemento(M.ENTIDAD, nueva, ElementoRef(tipo=T.entidad, id=nueva), r["ambito_id"], N(r["nivel"]),
                       [N(x) for x in r["niveles_origen"]], origen=OrigenClasificacion.humano, por=c.author,
-                      tipo_codigo=tipo.code, tipo_es=tipo.label_es, es_evento=False, evidencias=[], separada_de=origen)
+                      tipo_codigo=tipo.code, tipo_es=tipo.label_es, tipo_humano=True, es_evento=False, evidencias=[], separada_de=origen)
     _nombre_preferido(cx, nueva, c.payload["nombre"], r["ambito_id"], c.author)
     for e in c.payload.get("nombres") or []:
         clave = clave_elemento(ElementoRef.model_validate(e))
@@ -231,6 +249,11 @@ def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
     nivel = N(c.payload["nivel"])
     if nivel == N.pendiente_clasificacion:
         raise _no("clasificar es elegir un nivel")
+    if c.payload.get("por_decidir"):
+        for i in c.target_ids:
+            _vigente(cx, i, M.DOCUMENTO)
+            _decidir_lo_pendiente(cx, i, nivel, c.author)
+        return
     if c.payload.get("elementos"):
         ambito = c.payload["ambito_id"]
         for e in c.payload["elementos"]:
@@ -250,21 +273,105 @@ def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
                 cx.clasificar_humano(etiqueta, r["id"], nivel, c.author)
         return
     for i in c.target_ids:
-        etiqueta, _ = _vigente(cx, i)
+        etiqueta, previo = _vigente(cx, i)
         cx.clasificar_humano(etiqueta, i, nivel, c.author)
         if etiqueta == M.FRAGMENTO:                          # una cita es parte de él: no puede quedar más a la vista
             for e in cx.b.buscar(M.EVIDENCIA, "document_id", [cx.b.nodo(M.FRAGMENTO, i)["document_id"]]):
                 if e["chunk_id"] == i:
-                    cx.restringir(M.EVIDENCIA, e["id"], [nivel])
+                    cx.cerrar(M.EVIDENCIA, e["id"], nivel, c.author)
         if etiqueta in (M.FRAGMENTO, M.EVIDENCIA):           # y el mismo texto en las demás versiones del documento
             for otra, j, seguro in en_otras_versiones(cx.b, etiqueta, cx.b.nodo(etiqueta, i)):
-                antes = cx.b.nodo(otra, j)
-                if cx.restringir(otra, j, [nivel])["nivel"] != antes["nivel"]:
-                    cx.b.cambiar(otra, j, nivel_humano=True, hereda_de=[i])
-                    if not seguro:                           # puede que no lo diga: que alguien lo mire
-                        cx.avisar(otra, j, N(antes["nivel"]), [j])
+                antes = N(cx.b.nodo(otra, j)["nivel"])
+                if cx.cerrar(otra, j, nivel, c.author, hereda_de=i) and not seguro:
+                    cx.avisar(otra, j, antes, [j])           # puede que no lo diga: que alguien lo mire
         if etiqueta == M.DOCUMENTO:
             _adoptar_version(cx, i, nivel)
+            if comparar_restriccion(nivel, N(previo["nivel"])) not in ("menor", "igual"):
+                _cerrar_con_su_documento(cx, i, nivel, c.author)
+
+
+def _apoyado_en(cx: Contexto, documento_id: str, citas: set[str]) -> list[tuple[str, Registro, list[Registro]]]:
+    """Todo lo publicado que se apoya en alguna de esas citas del documento, con todas las citas que tiene. Las entidades,
+    al final: dependen de lo demás."""
+    b = cx.b
+    res = []
+    afirmaciones = {i for a in b.buscar(M.APOYO, "document_id", [documento_id]) if a["evidencia_id"] in citas
+                    for i in (a["afirmacion_id"], a["afirmacion_origen_id"])}
+    for i in sorted(afirmaciones):
+        r = b.nodo(M.AFIRMACION, i)
+        campo = "afirmacion_origen_id" if r["estado"] == "unida" else "afirmacion_id"
+        res.append((M.AFIRMACION, r, [a["evidencia_id"] for a in b.buscar(M.APOYO, campo, [i])]))
+    for etiqueta in (M.EVENTO, M.EQUIVALENCIA, M.DESCRIPCION, M.NOMBRE, M.ENTIDAD):
+        res += [(etiqueta, r, r["evidencias"]) for r in b.listar(etiqueta) if citas & set(r.get("evidencias") or [])]
+    return [(e, r, [b.nodo(M.EVIDENCIA, i) for i in suyas]) for e, r, suyas in res if r["estado"] != ANULADA]   # type: ignore[misc]
+
+
+def _cerrar_con_su_documento(cx: Contexto, documento_id: str, nivel: N, por: str) -> None:
+    """El documento es ahora más reservado: también lo ya publicado que solo se apoya en él. Lo que además tiene otra fuente
+    se queda con el nivel de esa."""
+    b = cx.b
+    citas = b.buscar(M.EVIDENCIA, "document_id", [documento_id])
+    for etiqueta, rs in ((M.FRAGMENTO, b.buscar(M.FRAGMENTO, "document_id", [documento_id])), (M.EVIDENCIA, citas)):
+        for r in rs:
+            if r["estado"] != ANULADA:
+                cx.cerrar(etiqueta, r["id"], nivel, por)
+
+    def otras(rs: Iterable[Registro]) -> list[N]:
+        return [N(e["nivel"]) for e in rs if e["document_id"] != documento_id and e["estado"] not in (RETIRADA, ANULADA)]
+
+    def usos(entidad: str) -> list[Registro]:
+        return [r for e, campo in ((M.AFIRMACION, "referidos"), (M.EVENTO, "referidos"), (M.EQUIVALENCIA, "entidades"))
+                for r in b.buscar(e, campo, [entidad]) if r["estado"] in ("vigente", "reemplazada")]
+
+    def la_nombran(n: Registro) -> list[Registro]:
+        """Las citas de lo que se dice de ella que contienen ese nombre, aunque la ingesta no lo apuntara."""
+        suyos = [r for r in usos(n["titular_id"]) if r["ambito_id"] == n["ambito_id"]]
+        ids = {i for r in suyos for i in r.get("evidencias") or []} | {
+            a["evidencia_id"] for a in b.buscar(M.APOYO, "afirmacion_id", [r["id"] for r in suyos])}
+        return [e for i in sorted(ids) if (e := b.nodo(M.EVIDENCIA, i)) is not None and nombra(e["cita"], n["texto"])]
+    for etiqueta, r, suyas in _apoyado_en(cx, documento_id, {e["id"] for e in citas}):
+        niveles = otras([*suyas, *(la_nombran(r) if etiqueta == M.NOMBRE else [])])
+        if etiqueta == M.ENTIDAD:
+            de_ella = usos(r["id"])
+            if any(x["ambito_id"] != r["ambito_id"] for x in de_ella):
+                continue                                     # la usa otra partida: con el nivel de esta dejaría de alcanzarla
+            niveles += [N(x["nivel"]) for x in de_ella]
+        if cx.cerrar(etiqueta, r["id"], mas_permisivo(niveles) if niveles else nivel, por) and etiqueta == M.ENTIDAD:
+            for n in b.buscar(M.NOMBRE, "titular_id", [r["id"]]):
+                if not n.get("evidencias") and n["estado"] != ANULADA:             # se lo puso una persona
+                    cx.cerrar(M.NOMBRE, n["id"], N(b.nodo(M.ENTIDAD, r["id"])["nivel"]), por)
+
+
+def _decidir_lo_pendiente(cx: Contexto, documento_id: str, nivel: N, por: str) -> None:
+    """Una sola decisión para todo lo que quedó restringido por si era lo que alguien ocultó: los fragmentos, sus citas y lo
+    que nació solo de ellas. Lo que dice literalmente lo ocultado sigue oculto: eso se abre expresamente."""
+    b = cx.b
+    espera = cx.en_espera_de(documento_id)
+    if not espera:
+        raise _no("el documento no tiene nada por decidir", documento_id)
+
+    def ajeno(r: Registro) -> bool:                          # dice lo ocultado, o alguien decidió ya sobre ello en concreto
+        return bool(r.get("hereda_de")) or (r["nivel_humano"] and not heredado(r))
+    abiertos = set()
+    for i in espera:
+        f = b.nodo(M.FRAGMENTO, i)
+        if any((o := b.nodo(M.FRAGMENTO, h)) is not None and o["nivel_humano"] and not heredado(o) for h in f.get("hereda_de") or []):
+            cx.clasificar_humano(M.FRAGMENTO, i, combinar_restrictivo(nivel, N(f["nivel"])), por)
+        else:
+            cx.clasificar_humano(M.FRAGMENTO, i, nivel, por)
+            abiertos.add(i)
+    antes = {e["id"]: N(e["nivel"]) for e in b.buscar(M.EVIDENCIA, "document_id", [documento_id])
+             if e["chunk_id"] in abiertos and e["estado"] != ANULADA}
+    for i in antes:
+        if not ajeno(e := b.nodo(M.EVIDENCIA, i)) and not e.get("ya_visible"):
+            cx.clasificar_humano(M.EVIDENCIA, i, nivel, por)
+    for etiqueta, r, suyas in _apoyado_en(cx, documento_id, set(antes)):
+        juntar = (lambda ns: mas_permisivo(ns)) if etiqueta in (M.ENTIDAD, M.NOMBRE) else (lambda ns: combinar_restrictivo(*ns))
+        if ajeno(r) or any(e["id"] not in antes for e in suyas) or juntar([antes[e["id"]] for e in suyas]).value != r["nivel"]:
+            continue                                         # tiene otra fuente, u otro motivo para estar restringido
+        nuevo = juntar([N(e["nivel"]) for e in suyas])
+        if nuevo.value != r["nivel"]:
+            cx.clasificar_humano(etiqueta, r["id"], nuevo, por)
 
 
 def _adoptar_version(cx: Contexto, documento_id: str, nivel: N) -> None:
@@ -321,6 +428,9 @@ def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
     huella = json.loads(previa["cambios"])
     # Lo que después se fue a otro ámbito con su documento ya no está aquí: ni impide deshacer ni se restaura.
     huella["cambios"] = [x for x in huella["cambios"] if not _se_fue(cx, x[0], x[1])]
+    # El aviso de lo que espera decisión es de todo el documento: otra decisión posterior sobre otro fragmento no estorba.
+    esperaban = [x for x in huella["cambios"] if x[0] == M.AVISO and "elementos" in x[2]]
+    huella["cambios"] = [x for x in huella["cambios"] if x not in esperaban]
     for etiqueta, ident, props in huella["cambios"]:
         r = cx.b.nodo(etiqueta, ident)
         # Las claves se derivan del contenido: una migración de claves posterior no impide deshacer.
@@ -346,6 +456,9 @@ def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
                 cx.b.cambiar(M.CLAVE_HISTORICA, h["id"], estado=ANULADA)      # vuelve a ser su clave actual
         if "nivel" in props:
             cx.anotar_restauracion(etiqueta, ident, c.author)
+    for i in sorted({i for _, _, p in esperaban for i in set(p["elementos"][0] or []) - set(p["elementos"][1] or [])}):
+        if heredado(cx.b.nodo(M.FRAGMENTO, i)):
+            cx.por_decidir(i)
     for etiqueta, ident, props in huella["cambios"]:
         _sin_entidad_fundida(cx, etiqueta, ident, props)
     absorbidas = {i: props["fusionada_en"][1] for e, i, props in huella["cambios"] if e == M.ENTIDAD and "fusionada_en" in props}

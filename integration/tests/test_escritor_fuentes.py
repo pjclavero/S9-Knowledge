@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from escritor_fabrica import P1, RAIZ, V, Lote, elemento, ent, revelacion
+from escritor_fabrica import P1, P2, RAIZ, V, Lote, elemento, ent, revelacion
 from s9k_contrato.comun import NivelVisibilidad as N
 from s9k_contrato.ids import derive_id
 from s9k_contrato.motor import AlcanceConsulta
@@ -116,12 +116,32 @@ def test_retirada_no_vuelve_con_una_revision_anterior_ni_citada_por_otra(esc):  
     assert nodo(esc, M.DOCUMENTO, l.doc)["estado"] == "vigente"
 
 
-def test_una_version_nueva_si_vuelve(esc):  # noqa: F811
+def test_una_version_nueva_solo_vuelve_si_alguien_la_admite_y_sin_lo_viejo(esc):  # noqa: F811
     publicar(esc, l := traspapelado())
     esc.ana = esc.bruno = ent("El Cuervo")
     esc.retirar_fuente(V, l.doc, **FIRMA)
-    publicar(esc, lote_cuervo("traspapelado", alias="la Niebla", revision=2))
-    assert "la Niebla" in str(lectores(esc)["ana P1"]) and nodo(esc, M.DOCUMENTO, l.doc)["estado"] == "vigente"
+    nueva = lote_cuervo("traspapelado", alias="la Niebla", revision=3)
+    nueva.nombre = "otra-ejecucion"
+    antes = esc.almacen.volcado(V)
+    assert codigos(esc.publish(*nueva.lote())) == {"FUENTE_RETIRADA"} and esc.almacen.volcado(V) == antes
+    with pytest.raises(NoAplicable, match="antes de la baja"):
+        esc.admitir_version(V, l.doc, 1, **FIRMA)
+    esc.admitir_version(V, l.doc, 3, **FIRMA)
+    antes = esc.almacen.volcado(V)
+    esc.admitir_version(V, l.doc, 3, **FIRMA)
+    assert codigos(esc.publish(*lote_cuervo("traspapelado", revision=2).lote())) == {"FUENTE_RETIRADA"}      # ni una anterior a la admitida
+    assert esc.almacen.volcado(V) == antes and "Cuervo" not in str(lectores(esc))     # y aún no se ve nada
+    publicar(esc, nueva)
+    v = str(lectores(esc))
+    assert "la Niebla" in v and "la Sombra" not in v and nodo(esc, M.DOCUMENTO, l.doc)["estado"] == "vigente"
+    assert codigos(esc.publish(*otra_ejecucion(l))) == {"FUENTE_RETIRADA"}                   # lo que quedara a medias de la vieja
+    esc.retirar_fuente(V, l.doc, **FIRMA)
+    esc.reponer_fuente(V, l.doc, **FIRMA)                    # reponer la nueva tampoco trae la vieja, ni cambiarla de partida
+    v = str(lectores(esc))
+    assert "la Niebla" in v and "la Sombra" not in v
+    mover(esc, nueva, P2)
+    v = str(lectores(esc))
+    assert "la Niebla" in v and "la Sombra" not in v
 
 
 def test_el_worker_construye_el_lote_con_el_ambito_y_el_nivel_vigentes(esc):  # noqa: F811
@@ -225,12 +245,14 @@ def test_baja_confirmada_e_inventario_rehecho_con_los_puertos_de_la_ingesta(esc,
     assert otro.reconstruir(esc) == {V: 2} and otro.documentos(V)["uno.txt"]["estado"] == "baja"
     otro.pasada()
     assert otro.pasada() == [] and otro.documentos(V)["dos.txt"]["document_id"] == inventario["dos.txt"]["document_id"]
-    # El que se dio de baja vuelve: es el mismo documento, con la revisión siguiente.
+    # El que se dio de baja vuelve: es el mismo documento, y sigue de baja hasta que alguien lo readmita.
     (boveda / "uno.txt").write_text("El Cuervo", encoding="utf-8")
     ahora[0] = os.stat(boveda / "uno.txt").st_mtime + 1000
     otro.pasada()
-    (alta,) = otro.pasada()
-    assert (alta.tipo, alta.document_id, alta.revision) == ("alta", uno, inventario["uno.txt"]["revision"] + 1)
+    (s,) = otro.pasada()
+    assert (s.tipo, s.document_id, s.motivo) == ("regreso", uno, "mismo_contenido") and nodo(esc, M.DOCUMENTO, uno)["estado"] == "retirada"
+    assert Decisiones(otro, cola, esc).readmitir(V, uno, **FIRMA)["estado"] == "vigente"
+    assert nodo(esc, M.DOCUMENTO, uno)["estado"] == "vigente" and otro.documentos(V)["uno.txt"]["revision"] == 2
 
 
 def test_el_inventario_rehecho_no_pierde_un_documento_por_un_retirado_con_su_misma_ruta(tmp_path):

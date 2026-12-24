@@ -456,7 +456,7 @@ class PlanificadorLote:
             if h:
                 self.b.cambiar(M.FRAGMENTO, cid, **h.marcas())
             if h.con_aviso:
-                self.cx.avisar(M.FRAGMENTO, cid, self._nivel_declarado(cid))
+                self.cx.por_decidir(cid)
         else:
             r = self.cx.restringir(M.FRAGMENTO, cid, [nivel])
             if ch.document_revision > (r.get("revision_documento") or 0):      # el mismo id en una versión posterior
@@ -587,7 +587,7 @@ class PlanificadorLote:
             nivel, origenes, origen = self._con_restriccion(mas_permisivo(niveles), niveles, e.restriccion_propuesta)
             self.cx.crear_elemento(M.ENTIDAD, ident, ElementoRef(tipo=T.entidad, id=ident), self.ambito_id, nivel, origenes,
                                    origen=origen, tipo_codigo=e.entity_type.code, tipo_es=e.entity_type.label_es,
-                                   es_evento=e.is_event, evidencias=ids, decision=volcar(e.decision),
+                                   tipo_apoyos=[" ".join(ids)], es_evento=e.is_event, evidencias=ids, decision=volcar(e.decision),
                                    lote_id=self.lote.batch_id)
             self.nacidas.add((M.ENTIDAD, ident))
             self.n.entidades_nuevas += 1
@@ -600,6 +600,10 @@ class PlanificadorLote:
             if r["ambito_id"] == self.ambito_id and nuevas != (r.get("evidencias") or []):
                 self.b.cambiar(M.ENTIDAD, ident, evidencias=nuevas)
                 self.n.entidades_actualizadas.add(ident)
+            if r["ambito_id"] == self.ambito_id and r["tipo_codigo"] == e.entity_type.code and ids and not r.get("tipo_humano"):
+                apoyos = r.get("tipo_apoyos") or []          # otra fuente dice lo mismo: basta con ver una de las dos
+                if not any(set(a.split()) <= set(ids) for a in apoyos):
+                    self.b.cambiar(M.ENTIDAD, ident, tipo_apoyos=sorted({*apoyos, " ".join(ids)}))
         pruebas = self._pruebas_del_nombre(e, evidencias)
         nivel = mas_permisivo(self._niveles(pruebas)) if pruebas else combinar_restrictivo(*niveles)
         self._nombre(e.entity_id, T.nombre, e.preferred_label, "nombre", nivel, self._niveles(pruebas) or niveles,
@@ -846,7 +850,7 @@ class PlanificadorLote:
                          lote_id=self.lote.batch_id, revision=self.cx.revision + 1, registrado_en=self.cx.instante)
         r = self.b.nodo(M.AFIRMACION, ident)
         if r["estado"] == "reemplazada" and self._sostenida(ident):
-            self.b.cambiar(M.AFIRMACION, ident, estado="vigente")
+            self.b.cambiar(M.AFIRMACION, ident, estado="vigente", motivo_estado=None)
 
     def _pendientes_de_revision(self) -> None:
         """Lo publicado que esta versión del documento trae pendiente de revisión: hasta que se decida, la versión
