@@ -582,8 +582,8 @@ _DERIVADAS = frozenset({"clave_logica", "clave_sin_tiempo", "claves_anteriores",
 #: Lo que solo tiene sentido junto: si otra orden cambió después una parte, todo se queda como está.
 _JUNTAS = (frozenset({"contenido", "sujeto_id", "objeto_id", "predicado_codigo", "predicado_es", "polaridad", "modalidad", "referidos",
                       "corregida", "entidad_id", "lugar_id", "tiempo", "entidades"}) | _DERIVADAS,
-           frozenset({"nivel", "niveles_origen", "nivel_humano", "nivel_propio", "nivel_abierto", "en_bloque", "fundida_con", "ya_visible",
-                      "hereda_de", "cautela_de", "decidido_de", "decidido_cautela"}))
+           frozenset({"nivel", "niveles_origen", "nivel_declarado", "nivel_humano", "nivel_propio", "nivel_abierto", "en_bloque",
+                      "fundida_con", "ya_visible", "hereda_de", "cautela_de", "decidido_de", "decidido_cautela"}))
 #: Ha pasado a ser parte de otra: no se le devuelve nada.
 _EN_OTRA = ("unida", "fusionada", ANULADA)
 

@@ -188,6 +188,12 @@ class PlanificadorLote:
         """Lo que dice la fuente de lo que nace, no lo que hereda de una persona: así se sabe después qué puso cada una."""
         return [self._nivel_declarado(chunk_id), *([nivel] if nivel == N.pendiente_clasificacion else [])]
 
+    def _declarado_aparte(self, chunk_id: str, nivel: N) -> str | None:
+        """Lo que dice la fuente, si no va a constar en los orígenes: lo que hereda de dos niveles que no se comparan nace sin clasificar, y
+        entonces los orígenes dicen quién puede hacerlo. Al deshacer lo que lo cerraba vuelve a este (`recalculo`)."""
+        declarado = self._nivel_declarado(chunk_id)
+        return declarado.value if nivel == N.pendiente_clasificacion != declarado else None
+
     def _nivel_documento(self, chunk_id: str) -> N:
         """Lo que un fragmento dice del documento entero: lo que declara, aunque una persona haya ocultado ese texto."""
         r = self.b.nodo(M.FRAGMENTO, chunk_id)
@@ -569,7 +575,7 @@ class PlanificadorLote:
                                    nivel_contexto=contexto.value, document_id=ch.document_id, source_hash=ch.source_hash,
                                    secuencia=ch.sequence, session_id=ch.session_id, session_order=ch.session_order,
                                    privacidad=ch.privacy.value, confirmado=False, texto_huella=huella_de(ch),
-                                   personal=personal or None)
+                                   personal=personal or None, nivel_declarado=self._declarado_aparte(cid, nivel))
             if (texto := texto_de(ch)) is not None:
                 self.b.crear(M.TEXTO, cid, document_id=ch.document_id, **texto)
             if h:
@@ -652,7 +658,8 @@ class PlanificadorLote:
                     clave_cita=self._clave_cita(e), document_id=e.document_id, source_hash=e.source_hash, chunk_id=e.chunk_id,
                     cita=e.quote, cita_huella=huella_de_cita(e.document_id, e.quote),
                     inicio=e.char_start, fin=e.char_end, pagina=e.page, region_id=e.region_id,
-                    caja=volcar(e.bbox) if e.bbox else None, anclada=e.anchor_verified, privacidad=privacidad.value)
+                    caja=volcar(e.bbox) if e.bbox else None, anclada=e.anchor_verified, privacidad=privacidad.value,
+                    nivel_declarado=self._declarado_aparte(e.chunk_id, nivel))
                 self.b.cambiar(M.EVIDENCIA, ident, **(h.marcas() if h else {"ya_visible": h.ya_visible or None}))
                 self.citas_nuevas.add(ident)
             antes = self.b.nodo(M.EVIDENCIA, ident)["nivel"]

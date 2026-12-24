@@ -446,7 +446,8 @@ def _trasladar_fuente(cx: Contexto, d: Registro, destino: AmbitoRef, niveles: di
 
     def nuevo(n: N, *piezas: str) -> dict[str, Any]:
         origen, n = n, combinar_restrictivo(n, *(decididos[i] for i in piezas if i in decididos))
-        return {**comun, "nivel": n.value, "niveles_origen": [origen.value], "nivel_humano": bool(piezas) and piezas[0] in decididos,
+        return {**comun, "nivel": n.value, "niveles_origen": [origen.value], "nivel_declarado": None,
+                "nivel_humano": bool(piezas) and piezas[0] in decididos,
                 "nivel_propio": decididos[piezas[0]].value if piezas and piezas[0] in decididos else None}
     # Revisión 0: sus lotes vuelven a traer todas las versiones, en su orden.
     cx.b.cambiar(M.DOCUMENTO, d["id"], **nuevo(niveles[primero.chunk_id]), revision=0, source_hash=primero.source_hash,
