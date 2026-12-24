@@ -913,6 +913,10 @@ Pruebas en `test_audiencias.py`:
 
 Mutaciones: `AUD1`…`AUD8`, una por hallazgo; se quitan las `EQX_*`. `herramientas/huella_lote.py` imprime la huella de peticiones y lote de cinco escenarios de un nivel; corrida sobre la versión anterior y esta, dice si las grabaciones siguen sirviendo.
 
+Revisión de 070490f4 (altas 1 y media 4, corregidas; las demás, pendientes de decisión sobre el contrato):
+- Cada pieza conserva su estado, motivo y candidatas. No se unen piezas que sus audiencias deciden distinto (pendiente o ambigua para una, publicable para otra). La mención lleva las candidatas de su pieza. Prueba: `test_r1_…` (dos órdenes). Mutación: `AUDR1_estado_de_otra_audiencia`.
+- La equivalencia se acepta sola (`auto_accepted`) si la vista que la propone habría publicado la unión. Si no, `incierto` con `identidad_pendiente`. Prueba: `test_r1_…` (no aceptada) y `test_h4` (aceptada). Mutación: `AUDR4_equivalencia_siempre_aceptada`.
+
 Límites:
 - Entre lotes, una entidad publicada más restringida no se ofrece a la pieza menos restringida (E2). La unión que solo vería la audiencia restringida espera a un lote con evidencia suya o a una persona.
 - Las vistas de varias audiencias que no son ni una sola ni todas no tienen pregunta propia. La propiedad se comprueba en ellas con un verificador coherente.

@@ -15,6 +15,7 @@ Transformers) mediante `CandidateLookup`; aquí solo se decide. Reglas:
 """
 from __future__ import annotations
 
+import dataclasses
 import difflib
 import unicodedata
 from dataclasses import dataclass, field
@@ -353,6 +354,8 @@ class Arista:
     veredicto: str
     auds: frozenset
     citas: tuple = ()
+    #: Equivalencia: la vista que la propone habría publicado la unión (ni pendiente ni ambigua).
+    aceptada: bool = True
 
 
 def partir_por_audiencia(grupos: list[Grupo], aud_mencion: dict, aud_tramo, aristas: list) -> tuple[list[Grupo], list[Arista]]:
@@ -457,8 +460,22 @@ def combinar_vistas(vistas: list[frozenset], aud: dict[str, Audiencia], decision
                     u.union(g, PUB + c)
         parte[V] = {x: u.find(x) for x in atomos if x in u.p and visible(V, x)}
 
+    propia = {next(iter(V)): V for V in vistas if len(V) == 1}
+
+    def suya(x) -> Resolucion:
+        return decisiones[propia[aud[x]]][x]
+
+    def estado(x) -> tuple:
+        """Lo que la propia audiencia de la pieza decide de ella: pendiente y ambigua (por sus candidatas)."""
+        r = suya(x)
+        return bool(r.pendiente), bool(r.ambigua and r.motivo != "varias_identidades_confirmadas")
+
     def admisible(M) -> bool:
         if minima(aud[x] for x in M) is None:
+            return False
+        # Revisión de 070490f4 (1): cada pieza conserva su estado; no se une lo que cada audiencia decide distinto
+        # (pendiente o ambigua para una, publicable para otra): el estado de una no se copia a la otra.
+        if len({estado(x) for x in M if not x.startswith(PUB)}) > 1:
             return False
         # Una entidad publicada solo recibe lo que ve todo quien la ve a ella (su nombre es el suyo).
         if any(x.startswith(PUB) and not all(ve(aud[y], aud[x]) for y in M) for x in M):
@@ -538,38 +555,36 @@ def combinar_vistas(vistas: list[frozenset], aud: dict[str, Audiencia], decision
                     fusionar(cs | vecinos)
         vistos |= {x for x in atomos if visible(V, x)}
 
+    def publicable(V, x) -> bool:
+        r = decisiones[V].get(x)
+        return r is None or not (r.pendiente or (r.ambigua and r.motivo != "varias_identidades_confirmadas"))
     equivalencias: list[Arista] = []
     vistas_ya: set = set()
     for V in orden:
         for e in de_v(V):
             if raiz[e.a] != raiz[e.b] and (e.a, e.b, e.auds, e.citas) not in vistas_ya:
                 vistas_ya.add((e.a, e.b, e.auds, e.citas))
-                equivalencias.append(e)
-
-    propia = {next(iter(V)): V for V in vistas if len(V) == 1}
-
-    def suya(x) -> Resolucion:
-        return decisiones[propia[aud[x]]][x]
+                # Revisión (4): aceptada con el criterio con que V habría unido la pareja (su unión, publicable).
+                equivalencias.append(dataclasses.replace(e, aceptada=publicable(V, e.a) and publicable(V, e.b)))
     res: dict[str, Resolucion] = {}
     for B in bloques.values():
         piezas = sorted(x for x in B if not x.startswith(PUB))
         pubs = sorted(x[len(PUB):] for x in B if x.startswith(PUB))
         if not piezas:
             continue
-        propios = [suya(x) for x in piezas]
-        pendiente = next((r for r in propios if r.pendiente), None)
-        ambigua = next((r for r in propios if r.ambigua and r.motivo != "varias_identidades_confirmadas"), None)
-        candidatas = sorted({c for r in propios for c in r.candidatas} - set(pubs))
+        # Revisión (1): cada pieza, su propio estado, motivo y candidatas (las de su propia audiencia).
         for g in piezas:
-            r = Resolucion(suya(g).grupo, union_con=[x for x in piezas if x != g], candidatas=list(candidatas))
+            s = suya(g)
+            r = Resolucion(s.grupo, union_con=[x for x in piezas if x != g],
+                           candidatas=sorted(set(s.candidatas) - set(pubs)))
             if len(pubs) > 1:
                 r.ambigua, r.candidatas, r.motivo = True, pubs, "varias_identidades_confirmadas"
             elif pubs:
                 r.publicada, r.motivo = pubs[0], "vinculada_con_evidencia"
-            elif ambigua is not None:
-                r.ambigua, r.candidatas, r.motivo = True, list(ambigua.candidatas), ambigua.motivo
-            if pendiente is not None and not r.ambigua:
-                r.pendiente, r.motivo = True, pendiente.motivo
+            elif s.ambigua and s.motivo != "varias_identidades_confirmadas":
+                r.ambigua, r.candidatas, r.motivo = True, list(s.candidatas), s.motivo
+            if s.pendiente and not r.ambigua:
+                r.pendiente, r.motivo = True, s.motivo
             res[g] = r
     return res, equivalencias
 

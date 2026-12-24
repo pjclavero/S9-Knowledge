@@ -308,5 +308,15 @@
   "engine/s9k_engine/identity.py",
   "        if len(auds_g) <= 1:\n            piezas.append(g)",
   "        if True:\n            piezas.append(g)"
+ ],
+ "AUDR1_estado_de_otra_audiencia": [
+  "engine/s9k_engine/identity.py",
+  "        if len({estado(x) for x in M if not x.startswith(PUB)}) > 1:\n            return False\n",
+  "        pass\n"
+ ],
+ "AUDR4_equivalencia_siempre_aceptada": [
+  "engine/s9k_engine/identity.py",
+  "aceptada=publicable(V, e.a) and publicable(V, e.b))",
+  "aceptada=True)"
  ]
 }

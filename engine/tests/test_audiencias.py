@@ -486,6 +486,7 @@ def test_h4_niveles_incomparables_y_destinatarios_quedan_separados_con_equivalen
     assert a != b
     eq = [o for o in lote.identity_operations if o.op == IdentityOp.equivalencia]
     assert [frozenset(o.entity_ids) for o in eq] == [frozenset((a, b))]
+    assert eq[0].decision.auto_accepted, eq[0].decision        # revisión (4): se habría unido, se acepta sola
     assert {chunks[e.chunk_id].text for e in lote.evidences if e.evidence_id in eq[0].evidence_ids} == {ALDO[0], ALDO2[0]}
 
 
@@ -576,6 +577,28 @@ def test_h8_una_region_secreta_no_vuelve_secreto_lo_general_del_grupo():
     for nombre, contexto_, alias, _ in busqueda.consultas:
         assert not (any(l1 in c for c in contexto_) and (any("Zorro" in a for a in alias) or
                                                          any(l2 in c for c in contexto_))), busqueda.consultas
+
+
+@pytest.mark.parametrize("orden", [1, -1])
+def test_r1_cada_pieza_conserva_su_estado_y_sus_candidatas(orden):
+    """Revisión de 070490f4 (1 y 4): una «Aldo Ferro» publicada en secreto deja pendiente lo secreto (no se puede
+    verificar). La mención general no lleva esa candidata ni su estado, y se publica como en su propia ejecución;
+    la secreta, como en la suya. La equivalencia que propone lo secreto no se acepta sola: allí la unión quedaría
+    pendiente."""
+    pub = publicada("Aldo Ferro", "Aldo Ferro conspiró en Isla Plata.", nivel="secreto")
+    ver = lambda: VerificadorFalso(identidad=lambda el: "insuficiente" if el.get("citas_candidata") else "misma")
+    filas = [(*ALDO[:1], "general", *ALDO[1:]), (*ALDO2[:1], "secreto", *ALDO2[1:])][::orden]
+    lote, chunks, _, _, _ = _lote(filas, [pub], ver=ver())
+    por_id = {e.entity_id: e for e in lote.entities}
+    g = next(m for m in lote.mentions if chunks[m.chunk_id].text == ALDO[0] and "Aldo" in m.text)
+    s_ = next(m for m in lote.mentions if chunks[m.chunk_id].text == ALDO2[0] and "Aldo" in m.text)
+    assert pub.entity_id not in g.candidate_entity_ids and g.entity_id != pub.entity_id, g
+    assert por_id[g.entity_id].decision.status.value == "sustentado", por_id[g.entity_id].decision
+    # Lo secreto, como en su propia ejecución: quien ve lo secreto no puede verificar la candidata, y lo deja pendiente.
+    assert por_id[s_.entity_id].decision.status.value != "sustentado", por_id[s_.entity_id].decision
+    assert s_.entity_id != g.entity_id
+    eq = [o for o in lote.identity_operations if o.op == IdentityOp.equivalencia]
+    assert eq and not any(o.decision.auto_accepted for o in eq), [o.decision for o in eq]
 
 
 # ---------------------------------------------------------------- E2, E4 y la regresión de un solo nivel

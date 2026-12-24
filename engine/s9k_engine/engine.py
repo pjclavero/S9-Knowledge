@@ -1578,6 +1578,7 @@ class _Ejecucion:
         nominales = [g for g in grupos if g.ancla is not None]
         self.aud_pieza = {g.clave: aud_m[g.ancla.clave] for g in nominales}
         self.equivalencias = []
+        self.multi_audiencia = False
         tipos = {g.clave: self.tipo_grupo(g) for g in nominales}
         candidatos: dict[str, list[EntityCandidate]] = {}
         aud_pub: dict[str, Audiencia] = {}
@@ -1663,6 +1664,7 @@ class _Ejecucion:
                                                             if c.evidences], key=_ORDEN_PRIVACIDAD.index)
         aud_atomos = {**self.aud_pieza, **{PUB + e: a for e, a in aud_pub.items()}}
         if len(set(aud_atomos.values())) > 1:
+            self.multi_audiencia = True
             res = self.identidad_por_audiencias(nominales, tipos, candidatos, elementos, mapa_pub, mapa_lote,
                                                 pares_lote, pendientes_par, grupos_nombre, homonimos, internas,
                                                 aud_atomos, priv_id)
@@ -2286,12 +2288,16 @@ class _Ejecucion:
             miembros = [g, *[x.grupo for k, x in res.items() if k in r.union_con]]
             vistos.update(x.clave for x in miembros)
             menciones = sorted((m for x in miembros for m in x.menciones), key=lambda m: (m.chunk_id, m.inicio))
+            # Revisión de 070490f4 (1): con varias audiencias, cada mención lleva las candidatas de SU pieza (nunca
+            # las que solo ve otra audiencia). En un lote de un nivel, las del grupo, como siempre.
+            def de_pieza(m):
+                return res.get(self.pieza_de.get(m.clave), r) if self.multi_audiencia else r
             if r.ambigua and len(r.candidatas) >= 2:
                 for m in menciones:
                     entidad_de[m.clave] = None
                     mencion_dto[m.clave] = {"resolution": ResolutionState.ambigua,
-                                            "candidate_entity_ids": r.candidatas}
-                    referenciadas.update(r.candidatas)
+                                            "candidate_entity_ids": de_pieza(m).candidatas}
+                    referenciadas.update(de_pieza(m).candidatas)
                 self.descartes[r.motivo] += 1
                 continue
             # M7 (revisión independiente): el ancla (y con ella el id de la entidad) es la primera mención nominal
@@ -2347,8 +2353,11 @@ class _Ejecucion:
                         alias_claves.append(al.alias)
                         alias_enlaces.append(self.id_alias(al))
                 bloqueo = None
-                if r.pendiente:
-                    bloqueo = r.motivo or "identidad_no_verificada"
+                # Con varias audiencias el estado es el de las piezas que todos ven (todas lo comparten: no se une
+                # lo que cada audiencia decide distinto).
+                r_est = res.get(g_ancla.clave, r) if self.multi_audiencia else r
+                if r_est.pendiente:
+                    bloqueo = r_est.motivo or "identidad_no_verificada"
                 elif not busqueda_ok:
                     bloqueo = "busqueda_no_disponible"
                 elif g.nominales and all(m.clave in self.nombres_cortos for m in g.nominales):
@@ -2357,7 +2366,7 @@ class _Ejecucion:
                 entidades[eid] = dict(nombre=ancla.texto, tipo=tipos[g_ancla.clave], ev=evs, ev_ver=[ev], alias=alias,
                                       alias_claves=alias_claves, alias_enlaces=alias_enlaces, ancla=ancla.clave,
                                       chunk=ch.chunk_id, bloqueo=bloqueo, menciones=[],
-                                      candidatas=r.candidatas, grupo=g)
+                                      candidatas=r_est.candidatas, grupo=g)
             ref_ent[eid] = (ancla.texto, ev)
             for x in miembros:
                 eid_de_grupo[x.clave] = eid
@@ -2367,10 +2376,10 @@ class _Ejecucion:
                     por_confirmar[m.clave] = eid
                     continue
                 mencion_dto[m.clave] = {"resolution": ResolutionState.resuelta, "entity_id": eid,
-                                        "candidate_entity_ids": [c for c in r.candidatas if c != eid]}
+                                        "candidate_entity_ids": [c for c in de_pieza(m).candidatas if c != eid]}
                 if eid in entidades:
                     entidades[eid]["menciones"].append(m.clave)
-            referenciadas.update(r.candidatas)
+                referenciadas.update(de_pieza(m).candidatas)
 
         # ---- afirmaciones, reglas y eventos
         def extremo(e: cl.Extremo | None) -> str | None | bool:
@@ -2535,9 +2544,11 @@ class _Ejecucion:
             evs = sorted({self.evidencia(self.por_id[c[0]], *self.tramo_cita(c)) for c in e.citas
                           if isinstance(c, tuple) and len(c) == 3 and c[0] in self.por_id})
             if evs:
-                equivalencias.setdefault((*sorted(ids), *evs), evs)
+                k = (*sorted(ids), *evs)
+                previa = equivalencias.get(k, (evs, True))
+                equivalencias[k] = (evs, previa[1] and e.aceptada)
         ops_dto = []
-        for clave, evs in sorted(equivalencias.items()):
+        for clave, (evs, aceptada) in sorted(equivalencias.items()):
             e1, e2 = clave[0], clave[1]
             referenciadas.update(x for x in (e1, e2) if x not in entidades)
             ops_dto.append(IdentityOperation(
@@ -2545,9 +2556,12 @@ class _Ejecucion:
                 op=IdentityOp.equivalencia, entity_ids=[e1, e2], evidence_ids=evs,
                 reason_es="Identidad confirmada por el verificador que se propone como equivalencia: las entidades "
                           "siguen separadas.",
+                # Revisión (4): se acepta sola con el criterio con que esa unión se habría publicado; si no, pendiente.
                 decision=_decision(ClaimStatus.sustentado, "identidad_verificada",
                                    "El verificador confirmó la identidad con citas de ambos lados.", "sustenta", mv,
-                                   False)))
+                                   True) if aceptada else
+                _decision(ClaimStatus.incierto, "identidad_pendiente",
+                          "La audiencia que ve la prueba dejaría la unión pendiente.", None, None, False)))
         for o in ops:
             dec = _decision(ClaimStatus.sustentado, "identidad_verificada",
                             "El verificador confirmó la identidad con citas de ambos lados.", "sustenta", mv, True)
