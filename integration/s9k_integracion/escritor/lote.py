@@ -979,12 +979,14 @@ class PlanificadorLote:
             resolucion.recordar(self.b, ingesta, primera, volcar(cruda), self.ambito_id, self.cx.revision + 1,
                                 nota=self._nota(c))
         if self._apoyos(ident, primera, c, cruda) and h is not None:       # cada fuente la sostiene por su lado (`niveles`)
-            asentar(self.cx, M.AFIRMACION, ident, tambien_cerrar=True)
-            self._avisar_de_sus_apoyos(ident)
+            for i in dict.fromkeys((ident, primera)):         # y la que esa fuente decía, si hoy es parte de otra
+                asentar(self.cx, M.AFIRMACION, i, tambien_cerrar=True)
+            self._avisar_de_sus_apoyos(primera)
         self._contar(M.AFIRMACION, ident)
 
     def _avisar_de_sus_apoyos(self, ident: str) -> None:
-        """Los que tienen otro nivel que ella: los mismos avisos lleguen en el orden en que lleguen."""
+        """Los que tienen otro nivel que ella: los mismos avisos lleguen en el orden en que lleguen. `ident`: la que dice su fuente; en
+        aquella a la que alguien la unió se avisaría dos veces de lo mismo, y al deshacer la fusión el aviso quedaría en la otra."""
         r = self.b.nodo(M.AFIRMACION, ident)
         if not libre(r):                                                                              # type: ignore[arg-type]
             return
@@ -992,7 +994,7 @@ class PlanificadorLote:
             if (a["clase"], a["estado"]) == ("nivel", "pendiente") and a["nivel_publicado"] != r["nivel"]:      # type: ignore[index]
                 self.b.cambiar(M.AVISO, a["id"], estado="resuelto")
         for a in apoyos_de(self.cx, r):                                                               # type: ignore[arg-type]
-            if not a.aparte:
+            if self.b.nodo(M.APOYO, a.registro)["afirmacion_origen_id"] == ident:                      # type: ignore[index,arg-type]
                 self.cx.avisar(M.AFIRMACION, ident, a.nivel, a.citas)
 
     def _apoyos(self, ident: str, primera: str, c: Claim, cruda: Claim) -> bool:

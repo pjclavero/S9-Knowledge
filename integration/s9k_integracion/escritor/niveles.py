@@ -13,7 +13,10 @@ Llevan `aportes` las equivalencias, las descripciones y cada `APOYO` de una afir
 al deshacer, van con él.
 
 Una afirmación tiene además las palabras de cada fuente (`APOYO.contenido`; dicen lo mismo, pero no igual). A cada lector se le dan las de
-un apoyo que ve (`lectura.texto_para`); las de la pieza son las del menos cerrado. Si alguien la editó, las suyas, para todos.
+un apoyo que ve (`lectura.texto_para`); las de la pieza son las del menos cerrado. Si alguien la editó, lo que cambió va en cada apoyo: las
+palabras que puso, solo en los que veía (`editado`), que se enseñan antes que los demás (`correcciones._editar_afirmacion`).
+
+Revelar una pieza abre lo que tiene su nivel, no lo que además diga de ella una fuente más cerrada (`los_de_su_nivel`).
 """
 from __future__ import annotations
 
@@ -34,6 +37,8 @@ from .resolucion import ANULADA, RETIRADA
 #: De menos a más cerrado, también entre los que el contrato no compara: para elegir siempre el mismo.
 _ORDEN = (N.general, N.campana, N.partida, N.referencia, N.grupo, N.personaje, N.director, N.secreto, N.futuro, N.usuario,
           N.pendiente_clasificacion, N.denegado)
+#: En la copia de un registro con que se pregunta si alguien lo alcanza: por su nivel, sin contar lo que se le reveló.
+SIN_REVELAR = "sin_revelar"
 _EPOCA = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
@@ -202,16 +207,35 @@ def _de_menos_a_mas(a: Apoyo) -> tuple:
     return _ORDEN.index(a.nivel), a.origenes
 
 
+def los_de_su_nivel(apoyos: Sequence[Apoyo]) -> list[Apoyo]:
+    """Los que tienen el nivel de la pieza: el del menos cerrado."""
+    propio = min((a for a in apoyos if not a.aparte), key=_de_menos_a_mas, default=None)
+    return [a for a in apoyos if propio is not None and not a.aparte and a.nivel == propio.nivel]
+
+
 def con_su_id(contenido: str, ident: str) -> str:
     return volcar({**json.loads(contenido), "claim_id": ident})
 
 
-def palabras(b: Borrador, r: Registro, apoyos: Iterable[Apoyo]) -> str:
-    """El contenido de la afirmación con las palabras del menos cerrado de esos apoyos: nunca por cuál llegó antes. Las suyas, si alguien la
-    editó o no hay ninguno."""
-    suyas = [] if r.get("corregida") else [
-        (_ORDEN.index(a.nivel), con_su_id(b.nodo(M.APOYO, a.registro)["contenido"], r["id"])) for a in apoyos if a.registro]   # type: ignore[index]
+def palabras(b: Borrador, r: Registro, apoyos: Iterable[Apoyo], *, de_la_pieza: bool = False) -> str:
+    """El contenido de la afirmación con las palabras del menos cerrado de esos apoyos: nunca por cuál llegó antes. Si alguien editó las de
+    alguno, primero esas; en las que se guardan en la pieza (`de_la_pieza`), solo entre los de su nivel, que las puede leer cualquiera que
+    la vea. Las que ya tiene, si no hay ninguno."""
+    suyas = []
+    for a in apoyos:
+        if a.registro:
+            s, nivel = b.nodo(M.APOYO, a.registro), _ORDEN.index(a.nivel)
+            sin_editar = not s.get("editado")                                                          # type: ignore[union-attr]
+            suyas.append(((nivel, sin_editar) if de_la_pieza else (sin_editar, nivel), con_su_id(s["contenido"], r["id"])))   # type: ignore[index]
     return min(suyas)[1] if suyas else r["contenido"]
+
+
+def poner_palabras(cx: Contexto, ident: str, suyos: Iterable[Apoyo] | None = None) -> Registro:
+    """Las que se guardan en la afirmación."""
+    r = cx.b.nodo(M.AFIRMACION, ident)
+    suyos = [a for a in apoyos_de(cx, r) if not a.aparte] if suyos is None else suyos                  # type: ignore[arg-type]
+    contenido = palabras(cx.b, r, suyos, de_la_pieza=True)                                             # type: ignore[arg-type]
+    return cx.b.cambiar(M.AFIRMACION, ident, contenido=contenido, predicado_es=json.loads(contenido)["predicate"]["label_es"])
 
 
 def asentar(cx: Contexto, etiqueta: str, ident: str, *, tambien_cerrar: bool = False) -> None:
@@ -222,8 +246,7 @@ def asentar(cx: Contexto, etiqueta: str, ident: str, *, tambien_cerrar: bool = F
         return
     suyos = [a for a in apoyos_de(cx, r) if not a.aparte]
     if etiqueta == M.AFIRMACION and r["estado"] != "unida":  # con qué palabras se dice, también si su nivel lo decidió alguien
-        contenido = palabras(cx.b, r, suyos)
-        r = cx.b.cambiar(etiqueta, ident, contenido=contenido, predicado_es=json.loads(contenido)["predicate"]["label_es"])
+        r = poner_palabras(cx, ident, suyos)
     a = min(suyos, key=_de_menos_a_mas, default=None)
     if not libre(r) or a is None or (not tambien_cerrar and comparar_restriccion(a.nivel, N(r["nivel"])) == "mayor"):
         return
@@ -267,12 +290,14 @@ def elegir_descripcion(registros: Iterable[Registro], cadena: Sequence[str] = ()
 def apoyos_vistos(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], ve_cita: Callable[[str], bool],
                   citas: Mapping[str, N] | None = None) -> list[Apoyo]:
     """Los que ve quien mira, con todas sus citas. `alcanza`: si ve una pieza de ese nivel. Si el nivel lo decidió alguien, hace falta
-    además verla con ese. `citas`, como en `apoyos_de`."""
+    además verla con ese. Que se la revelaran solo abre los que tienen su nivel. `citas`, como en `apoyos_de`."""
     decidida = not libre(r)
     if decidida and not alcanza(r):
         return []
-    return [a for a in apoyos_de(de_lectura(b), r, citas) if all(map(ve_cita, a.citas)) and (decidida or
-            alcanza({**r, "nivel": a.nivel.value, "niveles_origen": list(a.origenes)}))]
+    todos = apoyos_de(de_lectura(b), r, citas)
+    de_su_nivel = set(los_de_su_nivel(todos))
+    return [a for a in todos if all(map(ve_cita, a.citas)) and (decidida or alcanza({
+        **r, "nivel": a.nivel.value, "niveles_origen": list(a.origenes), SIN_REVELAR: a not in de_su_nivel}))]
 
 
 def como_la_ve(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], ve_cita: Callable[[str], bool]) -> Registro | None:

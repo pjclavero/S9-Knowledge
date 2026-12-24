@@ -589,9 +589,10 @@ def test_n_corregir_una_revelacion_revoca_la_anterior(esc):
 def _lote_revelado(ana, nombre="rev", nivel="grupo", orden=3, evidencia="partida"):
     l = Lote(nombre, ambito=P1, nivel=nivel, sesion=orden, doc=nombre)
     e, dicho = l.frase("Ana guarda la llave de plata", nivel=nivel), l.frase("Todos lo oyen", nivel="partida")
-    e2 = l.frase("La llave de plata la guarda Ana", nivel=evidencia)
+    e2 = l.frase("La llave de plata la guarda Ana", nivel=evidencia)      # se puede citar, pero lo que dice es de `nivel`
+    motor = {"nivel": nivel, "origen": "indicada_en_texto", "reason_code": "prueba", "reason_es": "lo dice el texto"}
     c = l.afirma(l.referir(ana), "guarda", "la llave de plata", e, clave="llave")
-    l.afirma(ana, "guarda", "la llave de plata", e2, clave="llave-bis")
+    l.afirma(ana, "guarda", "la llave de plata", e2, clave="llave-bis", restriccion_propuesta=motor if evidencia != nivel else None)
     l.propone([elemento("afirmacion", c).model_dump(mode="json")],
               {"tipo": "participantes_sesion", "resolution": "resuelta"}, dicho)
     return l, c

@@ -41,10 +41,10 @@ from .apoyos import sin_notas
 from .contexto import Contexto, NoAplicable, ambito_ref, canonica, clave_elemento, mas_permisivo, ref_de, sustituir_ids, volcar
 from .estado import Registro
 from .fuentes import descartada
-from .identidad import orden_apoyo, props_afirmacion
+from .identidad import a_su_manera, orden_apoyo, props_afirmacion
 from .lectura import sostenida
 from .lote import PlanificadorLote
-from .niveles import asentar, partes
+from .niveles import asentar, partes, poner_palabras
 from .ocultacion import SIN_TEXTO, libre
 from .resolucion import ANULADA, RECLASIFICADO
 from .revelaciones import revocar_concesion
@@ -513,6 +513,8 @@ class _Decisiones:
             r = _decidido(vigente, [b.nodo(M.AFIRMACION, i) for i in resolucion.con_unidas(b, [vigente["id"]])])   # type: ignore[misc]
             r.corregida |= corregida
             return r
+        #: (lote, afirmación del lote, cita) -> lo que una persona cambió de lo que dice esa fuente.
+        self.editados = {(a["lote_id"], a["afirmacion_lote_id"], a["evidencia_id"]): a["contenido"] for a in apoyos if a.get("editado")}
         #: (lote, afirmación del lote) -> lo decidido sobre ella en el ámbito antiguo.
         self.afirmaciones: dict[tuple[str, str], _Humano] = {
             (a["lote_id"], a["afirmacion_lote_id"]): de_afirmacion(b.nodo(M.AFIRMACION, a["afirmacion_id"])) for a in apoyos}   # type: ignore[arg-type]
@@ -603,11 +605,13 @@ class _Decisiones:
         return True
 
     def _editar(self, r: Registro, antes: Registro, mapa: dict[str, str], cadena: list[str]) -> bool:
-        """La versión humana, si todo lo que cita está en el destino y nadie la publicó ya."""
+        """La versión humana, si todo lo que cita está en el destino y nadie la publicó ya. Cada fuente, con lo que alguien cambió en ella o con
+        sus palabras: las que se guardaban en la pieza pueden ser de un documento que se queda en el otro ámbito."""
         b = self.cx.b
         contenido = sustituir_ids(json.loads(antes["contenido"]), mapa)
         try:
-            props = props_afirmacion(Claim.model_validate({**contenido, "claim_id": r["id"]}), r["ambito_id"], r.get("nota_de"))
+            suyo = a_su_manera(r["contenido"], contenido, r["ambito_id"], r.get("nota_de"))
+            props = props_afirmacion(Claim.model_validate_json(suyo), r["ambito_id"], r.get("nota_de"))
         except ValidationError:
             return False
         if any(b.nodo(M.AFIRMACION, i) is None and self.cx.disponible(i, cadena) for i in props["referidos"]) or \
@@ -618,8 +622,11 @@ class _Decisiones:
         resolucion.recordar(b, r["clave_logica"], r["id"], r["contenido"], r["ambito_id"], self.cx.revision + 1, sustituida=True,
                             nota=r.get("nota_de"))
         for a in b.buscar(M.APOYO, "afirmacion_id", [r["id"]]):
-            b.cambiar(M.APOYO, a["id"], contenido=props["contenido"])
+            editado = self.editados.get((a["lote_id"], a["afirmacion_lote_id"], a["evidencia_id"]))
+            suyo = volcar(sustituir_ids(json.loads(editado), mapa)) if editado else a["contenido"]
+            b.cambiar(M.APOYO, a["id"], contenido=a_su_manera(suyo, contenido, r["ambito_id"], r.get("nota_de")), editado=bool(editado) or None)
         b.cambiar(M.AFIRMACION, r["id"], **props, corregida=True, precisa_a=None, claves_anteriores=[r["clave_logica"]])
+        poner_palabras(self.cx, r["id"])
         return True
 
     def _en_destino(self, etiqueta: str, antes: Registro, mapa: dict[str, str], ambito: str) -> list[Registro]:
