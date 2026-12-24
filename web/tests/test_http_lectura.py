@@ -20,7 +20,8 @@ from s9k_web.http import etiquetas
 from s9k_web.http.aplicacion import CABECERAS
 
 HTTP = Path(etiquetas.__file__).parent
-NUNCA = {p: derive_id(p, V, "nunca existió") for p in ("ent", "clm", "amb", "doc", "chk", "evd", "cor", "avi")}
+NUNCA = {p: derive_id(p, V, "nunca existió") for p in ("ent", "clm", "amb", "doc", "chk", "evd", "cor")}
+NUNCA["aviso"] = "0" * 40                                      # el de un aviso no lleva prefijo: es una huella del escritor
 #: Órdenes y gestión. Se responde lo mismo exista o no lo pedido: 403 a quien no tiene el permiso, 404 a quien lo tiene en otro ámbito.
 DE_ORDEN = ("/clasificar/", "/fragmentos", "/avisos", "/deshacer", "/personas")
 
@@ -77,7 +78,7 @@ def con(ruta: str, w, cual: int = 0, **otros: str) -> str:
     """La ruta con sus identificadores. Uno que la prueba no conozca es un fallo: hay que añadirlo a `IDS`."""
     valores = {**{k: v[cual] or v[0] for k, v in IDS.items()}, "persona_id": w["jugador"], **otros}
     if "{aviso_id}" in ruta and "aviso_id" not in otros:
-        valores["aviso_id"] = NUNCA["avi"] if cual == 2 else next(a.aviso_id for a in w.abrir("general").avisos()
+        valores["aviso_id"] = NUNCA["aviso"] if cual == 2 else next(a.aviso_id for a in w.abrir("general").avisos()
                                                                   if a.clase == "nivel" and a.ambito_id == R)
     return re.sub("{([a-z_]+)}", lambda x: valores[x[1]], ruta)
 
