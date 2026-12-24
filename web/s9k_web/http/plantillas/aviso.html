@@ -61,6 +61,23 @@
 <p>Las órdenes que se han dado, y cómo deshacerlas, están en <a href="{{ boveda.enlace("/correcciones") }}">Correcciones</a>.</p>
 {{ m.errores_de(errores) }}
 {{ por_visto("Todo se queda como está ahora y el aviso se cierra.") }}
+{% elif a.clase == "cierre_copiado" %}
+{% set publicada = not a.retirada %}
+{% set o = "o" if a.copiado_es == "hecho" else "a" %}
+{% set como = ("retirad" if a.retirada else "cerrad") ~ o %}
+<h1>{{ "Un" if o == "o" else "Una" }} {{ a.copiado_es }} quedó {{ como }} por lo que se decidió de otr{{ o }}</h1>
+{% if boveda.nombre_ambito(a.ambito_id) %}<p class="tipo">{{ boveda.nombre_ambito(a.ambito_id) }}</p>{% endif +%}
+<p class="dicho"><bdi>{{ a.texto_es }}</bdi></p>
+<p>{% if publicada %}Sigue en las fichas de quien pueda ver lo que está «{{ a.nivel_fuente|es }}».{% else %}Ahora no está publicad{{ o }}: en las fichas no se dice.{% endif %}</p>
+<h2>Por qué</h2>
+<p>{{ a.ocultacion_es }}</p>
+{% if a.correccion_id and not boveda.solo_lectura %}<p><a href="{{ boveda.enlace("/correcciones/" ~ a.correccion_id ~ "/deshacer") }}">Mirar aquella orden y qué cambiaría deshacerla</a></p>{% endif +%}
+{% if publicada %}
+<h2>Si no debería estar {{ como }}</h2>
+<p><a href="{{ boveda.enlace("/clasificar/" ~ a.elemento.tipo.value ~ "/" ~ a.elemento.id) }}">Cambiar quién puede verl{{ o }}</a></p>
+{% endif %}
+{{ m.errores_de(errores) }}
+{{ por_visto("Se queda como está ahora y el aviso se cierra.") }}
 {% else %}
 <h1>{{ "Una fuente con otro nivel" if a.clase == "nivel" else "Una fuente que da otro dato" }}</h1>
 <p class="tipo">{{ a.elemento.tipo|es }}{% if boveda.nombre_ambito(a.ambito_id) %} · {{ boveda.nombre_ambito(a.ambito_id) }}{% endif %}</p>

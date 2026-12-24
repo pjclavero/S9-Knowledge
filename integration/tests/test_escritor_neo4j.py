@@ -194,7 +194,6 @@ def test_dos_publicaciones_simultaneas_de_lo_mismo_no_duplican(real):
 
 def test_las_relaciones_del_grafo_son_las_de_los_registros_tras_fusionar_y_deshacer(real):
     esc = EscritorCanonico(real, Reloj())
-    esc.almacen = real
     l = Lote()
     e = l.frase("Ana y Anita viven en Bruma")
     ana, anita, bruma = l.entidad("Ana", e), l.entidad("Anita", e), l.entidad("Bruma", e)
@@ -206,7 +205,7 @@ def test_las_relaciones_del_grafo_son_las_de_los_registros_tras_fusionar_y_desha
         esperados = {(x.de_etiqueta, x.de, x.tipo, x.a_etiqueta, x.a) for (et, _), r in real.volcado(V).items() for x in _enlaces(et, r)}
         assert real.enlaces() == esperados
     coherente()
-    corregir(esc, "fusionar", [anita], {"superviviente": ana})
+    corregir(esc, "fusionar", [anita], {"superviviente": ana, "revela_identidad": True})
     coherente()
     assert not any(t == "S9K_SUJETO" and b == ent("Anita") for _, _, t, _, b in real.enlaces())
     corregir(esc, "deshacer", [anita], undo_of=derive_id("cor", V, "fusionar", "1"))

@@ -7,6 +7,6 @@
 <p class="tipo">{{ e.tipo|es }}, como estaba</p>
 <p class="dicho"><bdi>{{ texto }}</bdi></p>
 <h2>Lo que ha cambiado</h2>
-{{ m.lo_que_cambia(v, True) }}
+{{ m.lo_que_cambia(boveda, v, True) }}
 <p class="acciones"><a href="{{ boveda.enlace(volver) }}">Continuar</a> <a href="{{ boveda.enlace("/correcciones") }}">Correcciones</a></p>
 {% endblock %}

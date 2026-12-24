@@ -8,6 +8,7 @@ from mundo import (ANA, BRUNO, CAMPANA, EVA, LECTORES, P1, P1_, P2_, PASAJE_CORT
                    Perspectiva, Seleccion, corregir, derive_id, elemento, grupo, membresia, revelacion, servicio, sesion, usr)
 from ocultaciones import dos_nombres
 from s9k_contrato.web import Permiso
+from s9k_integracion.escritor import modelo as M
 from s9k_web import Cuenta, NoEncontrado, SinPermiso, acceso, textos
 
 GRUPO = grupo(P1).grupo_id
@@ -230,17 +231,143 @@ def test_ver_como_omite_lo_que_quien_mira_no_alcanza_y_no_lo_dice(como, suya):
 
 
 def test_ver_como_no_ensena_sin_cita_lo_que_a_quien_mira_no_se_le_muestra():
-    """La afirmación se abrió a la campaña y su cita sigue secreta: quien dirige la partida alcanza la afirmación, pero no se le muestra."""
+    """La afirmación se abrió a la campaña y su cita sigue secreta: quien dirige la partida alcanza su nivel, pero no se le muestra."""
     w, x = con_secretos_de_arriba(), clm("de-campana")
     corregir(w, "cambiar_visibilidad", [x], {"nivel": "campana"}, "se abre sin su cita")
     s = servicio(w.almacen)
     mia = s.abrir(V, usr("director"), Seleccion(ambito_id=P1_))
-    assert mia._p.ve_registro("S9KAfirmacion", x) and x not in sabe(mia)
+    assert mia._p._llega(mia._p._b.nodo(M.AFIRMACION, x)) and not mia._p.ve_registro(M.AFIRMACION, x) and x not in sabe(mia)
     assert s.abrir(V, usr("jugador"), Seleccion(personaje_id=ANA)).afirmacion(x).evidences == []
     como = lambda quien: sabe(s.abrir(V, usr(quien), Seleccion(ver_como=ANA, ambito_id=P1_)))  # noqa: E731
     assert x not in como("director") and x in como("general")
     w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("afirmacion", x)], Destinatario(tipo="usuario", id=usr("director")), 3)))
     assert x in como("director")                               # se ha revelado también a quien mira
+
+
+def test_ver_como_no_ensena_lo_que_quien_mira_solo_alcanza_por_un_documento_que_no_ve():
+    """La carta tiene algo secreto y nace secreta entera, con una cita suya a la vista. A quien dirige la partida no se le muestra lo que dice;
+    a Ana se le reveló. Mirar como ella no se lo da."""
+    w, x = Mundo(), clm("sello")
+    l = Lote("carta", doc="carta")
+    l.frase("Nadie más lo sabe", nivel="secreto", citada=False)
+    l.afirma(l.referir(ANA), "custodia", "el sello", l.frase("Ana custodia el sello"), clave="sello")
+    w.lote(l)
+    w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("afirmacion", x)], Destinatario(tipo="personaje", id=ANA), 3)))
+    s = servicio(w.almacen)
+    mia = s.abrir(V, usr("director"), Seleccion(ambito_id=P1_))
+    assert mia._p.ve_registro(M.AFIRMACION, x) and x not in sabe(mia)                                      # si no, no se prueba nada
+    como = lambda quien: sabe(s.abrir(V, usr(quien), Seleccion(ver_como=ANA, ambito_id=P1_)))  # noqa: E731
+    assert x in sabe(s.abrir(V, usr("jugador"), Seleccion(personaje_id=ANA))) and x not in como("director") and x in como("general")
+
+
+def lo_dice(w, doc, nivel, palabras, solo=None):
+    """`solo`: el nivel que el motor propone para lo que dice esa fuente, con la cita a la vista de quien vea la fuente."""
+    l = Lote(doc, nivel=nivel, doc=doc)
+    motor = solo and {"nivel": solo, "origen": "indicada_en_texto", "reason_code": "prueba", "reason_es": "lo dice el texto"}
+    l.afirma(l.referir(ANA), "guarda", "el cofre", l.frase(f"Ana {palabras} el cofre"), clave="cofre", predicate_original=palabras,
+             restriccion_propuesta=motor)
+    w.lote(l)
+
+
+def se_lo_revelan(w, a):
+    w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("afirmacion", clm("cofre"))], Destinatario(tipo="personaje", id=a), 3)))
+
+
+def como_lo_lee(q):
+    return (q._p.contenido(clm("cofre")) or {}).get("predicate_original")
+
+
+def test_ver_como_no_ensena_las_palabras_de_una_fuente_que_quien_mira_no_ve():
+    """Los dos ven el hecho, cada uno por una fuente. A Bruno se le reveló lo que dice una carta secreta, sin su cita; quien mira lo ve por un
+    manual de referencia. Si después lo dice otra que leen los dos, se lee con las palabras de esa."""
+    w, a = Mundo(), Accesos()
+    a.cuentas[usr("mira")] = Cuenta(usr("mira"), permisos={P1_: frozenset({Permiso.dirigir}), R: frozenset({Permiso.ver_referencia})})
+    lo_dice(w, "carta", "secreto", "escamotea")
+    se_lo_revelan(w, BRUNO)
+    lo_dice(w, "manual", "referencia", "custodia")
+    s = servicio(w.almacen, a)
+    suya, mia = Seleccion(personaje_id=BRUNO), Seleccion(ambito_id=P1_)
+    como = lambda quien: s.abrir(V, usr(quien), Seleccion(ver_como=BRUNO, ambito_id=P1_))  # noqa: E731
+    assert (como_lo_lee(s.abrir(V, usr("jugador"), suya)), como_lo_lee(s.abrir(V, usr("mira"), mia))) == ("escamotea", "custodia")
+    q = como("mira")
+    assert como_lo_lee(q) is None and b"escamotea" not in q.exportar() and como_lo_lee(como("general")) == "escamotea"
+    lo_dice(w, "bando", "general", "atesora")
+    assert como_lo_lee(como("mira")) == "atesora"
+
+
+@pytest.mark.parametrize("de_la_carta, del_manual", [(ANA, BRUNO), (BRUNO, ANA)])
+def test_un_grupo_no_lee_lo_que_solo_se_le_abrio_a_uno(de_la_carta, del_manual):
+    """A cada uno se le reveló el mismo hecho cuando lo decía una fuente distinta, y ninguna de las dos la conocen ambos."""
+    w = Mundo(sin={"correccion", "sesion9"})
+    lo_dice(w, "carta", "secreto", "escamotea")
+    se_lo_revelan(w, de_la_carta)
+    lo_dice(w, "manual", "referencia", "custodia")
+    se_lo_revelan(w, del_manual)
+    s = servicio(w.almacen)
+    lee = lambda como: como_lo_lee(s.abrir(V, usr("general"), Seleccion(ver_como=como, sesiones={P1_: 3})))  # noqa: E731
+    assert (lee(de_la_carta), lee(del_manual), lee(GRUPO)) == ("escamotea", "custodia", None)
+    lo_dice(w, "bando", "general", "atesora")
+    assert lee(GRUPO) == "atesora"
+
+
+def citas_que_lee(q):
+    return {c.quote for c in q.afirmacion(clm("cofre")).evidences}
+
+
+CARTA, BANDO = "Ana escamotea el cofre", "Ana atesora el cofre"
+
+
+def test_ver_como_no_dice_que_una_fuente_sostiene_un_hecho_si_no_lo_sabe_quien_mira():
+    """De la carta es secreto lo que dice, no la cita. A Bruno se le reveló cuando solo constaba en ella, y desde entonces sabe que lo dice. Quien
+    mira ve la cita y no eso: el hecho lo conoce por el bando."""
+    w, a = Mundo(), Accesos()
+    a.cuentas[usr("mira")] = Cuenta(usr("mira"), permisos={P1_: frozenset({Permiso.dirigir})})
+    lo_dice(w, "carta", "general", "escamotea", solo="secreto")
+    se_lo_revelan(w, BRUNO)
+    lo_dice(w, "bando", "general", "atesora")
+    s = servicio(w.almacen, a)
+    mia = s.abrir(V, usr("mira"), Seleccion(ambito_id=P1_))
+    carta, = (r["id"] for (e, _, _), r in w.almacen.nodos.items() if e == M.EVIDENCIA and r["cita"] == CARTA)
+    assert mia._p.ve_registro(M.EVIDENCIA, carta) and citas_que_lee(mia) == {BANDO}                       # si no, no se prueba nada
+    assert citas_que_lee(s.abrir(V, usr("jugador"), Seleccion(personaje_id=BRUNO))) == {CARTA, BANDO}
+    como = lambda quien: citas_que_lee(s.abrir(V, usr(quien), Seleccion(ver_como=BRUNO, ambito_id=P1_)))  # noqa: E731
+    assert como("mira") == {BANDO} and como("general") == {CARTA, BANDO}
+
+
+@pytest.mark.parametrize("antes, despues", [(ANA, BRUNO), (BRUNO, ANA)])
+def test_un_grupo_no_sabe_que_lo_dice_una_fuente_que_solo_se_le_abrio_a_uno(antes, despues):
+    """A uno se le reveló cuando solo lo decía la carta; al otro, cuando ya constaba en el bando, y eso no abre lo que dice la carta."""
+    w = Mundo(sin={"correccion", "sesion9"})
+    lo_dice(w, "carta", "general", "escamotea", solo="secreto")
+    se_lo_revelan(w, antes)
+    lo_dice(w, "bando", "general", "atesora")
+    se_lo_revelan(w, despues)
+    s = servicio(w.almacen)
+    lee = lambda como: citas_que_lee(s.abrir(V, usr("general"), Seleccion(ver_como=como, sesiones={P1_: 3})))  # noqa: E731
+    assert (lee(antes), lee(despues), lee(GRUPO)) == ({CARTA, BANDO}, {BANDO}, {BANDO})
+
+
+def test_lo_que_se_revelo_a_uno_se_sigue_viendo_como_el_aunque_alguien_cambie_las_palabras_de_la_fuente():
+    w = Mundo(sin={"correccion"})
+    lo_dice(w, "carta", "secreto", "escamotea")
+    se_lo_revelan(w, BRUNO)
+    corregir(w, "editar", [clm("cofre")], {"cambios": {"predicate_original": "hurta"}}, "se leyó mal")
+    s = servicio(w.almacen)
+    suya, mia = s.abrir(V, usr("jugador"), Seleccion(personaje_id=BRUNO)), s.abrir(V, usr("general"), Seleccion(ambito_id=P1_))
+    como = s.abrir(V, usr("general"), Seleccion(ver_como=BRUNO, ambito_id=P1_))
+    assert (como_lo_lee(suya), como_lo_lee(mia), como_lo_lee(como)) == ("escamotea", "hurta", "escamotea")
+
+
+def test_ver_como_no_ensena_un_evento_cerrado_aunque_quien_mira_vea_su_cita():
+    """Un evento secreto de la bóveda, con la cita pública, revelado a Ana en la partida: quien la dirige no lo ve, y mirar como ella no se lo da."""
+    w, feria = Mundo(), derive_id("ent", V, "la feria")
+    w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("evento", feria)], Destinatario(tipo="personaje", id=ANA), 3)))
+    s = servicio(w.almacen)
+    ve = lambda quien, **sel: feria in s.abrir(V, usr(quien), Seleccion(**sel))._p.eventos  # noqa: E731
+    cita, = w.almacen.nodos[(M.EVENTO, V, feria)]["evidencias"]
+    assert s.abrir(V, usr("director"), Seleccion(ambito_id=P1_))._p.ve_registro(M.EVIDENCIA, cita)          # si no, no se prueba nada
+    assert ve("jugador", personaje_id=ANA) and not ve("director", ambito_id=P1_)
+    assert not ve("director", ver_como=ANA, ambito_id=P1_) and ve("general", ver_como=ANA, ambito_id=P1_)
 
 
 def test_lo_que_falta_al_ver_como_se_calcula_una_vez_y_otra_si_algo_cambia(monkeypatch):

@@ -35,7 +35,6 @@ from s9k_integracion.escritor.lectura import (
 @pytest.fixture
 def esc(almacen):
     e = EscritorCanonico(almacen, Reloj())
-    e.almacen = almacen
     for a, n in ((RAIZ, "Bóveda"), (CAMPANA, "Campaña"), (P1, "Partida 1"), (P2, "Partida 2")):
         assert e.registrar_ambito(a, n, "direccion").state == "publicado"
     return e
@@ -203,7 +202,7 @@ def test_a_una_entidad_de_la_hermana_no_se_usa_ni_se_fusiona(esc):
     eva = Lote("eva", ambito=P2, nivel="partida", doc="d4")         # tampoco una persona fusiona hermanas
     ident = eva.entidad("Eva", eva.frase("Eva calla"))
     publicar(esc, eva)
-    assert codigos(corregir(esc, "fusionar", [ident], {"superviviente": cuervo}, estado="rechazado")) == {"AISLAMIENTO_AMBITO"}
+    assert codigos(corregir(esc, "fusionar", [ident], {"superviviente": cuervo, "revela_identidad": True}, estado="rechazado")) == {"AISLAMIENTO_AMBITO"}
 
 
 def test_ambito_no_registrado_o_con_otra_cadena_se_rechaza(esc):
@@ -227,17 +226,18 @@ def test_cambiar_un_documento_de_ambito_es_una_migracion(esc):
 
 # ----------------------------------------------------------------- clasificación
 @pytest.mark.parametrize("orden", [("secreto", "general"), ("general", "secreto")])
-def test_una_fuente_nueva_ni_abre_ni_cierra_lo_publicado_y_deja_aviso(esc, orden):
+def test_una_fuente_mas_abierta_abre_lo_que_sostiene_y_una_mas_reservada_ni_lo_cierra_ni_se_calla(esc, orden):
+    """En los dos órdenes queda lo mismo: el hecho, con el nivel de la fuente menos reservada que lo dice, y el aviso de la otra."""
     for n, nivel in zip("ab", orden):
         l = Lote(n, nivel=nivel, doc=n)
         e = l.frase("Ana guarda la llave")
         l.afirma(l.entidad("Ana", e), "guarda", "la llave", e)
         publicar(esc, l)
     a, = nodos(esc, M.AFIRMACION)
-    assert a["nivel"] == orden[0]
+    assert a["nivel"] == "general"
     clave = f"afirmacion|{a['id']}|"
     aviso, = nodos(esc, M.AVISO, elemento_clave=clave)
-    assert (aviso["nivel_publicado"], aviso["nivel_fuente"], aviso["estado"]) == (*orden, "pendiente")
+    assert (aviso["nivel_publicado"], aviso["nivel_fuente"], aviso["estado"]) == ("general", "secreto", "pendiente")
 
     def ven_el_aviso(*permisos):
         return leer(esc, lambda b: clave in [x["elemento_clave"] for x in avisos_para(b, contexto_lector(
@@ -256,14 +256,15 @@ def test_una_fuente_nueva_ni_abre_ni_cierra_lo_publicado_y_deja_aviso(esc, orden
 
 
 @pytest.mark.parametrize("orden", [("secreto", "general"), ("general", "secreto")])
-def test_dos_fuentes_en_el_mismo_lote_nacen_con_lo_mas_restrictivo(esc, orden):
+def test_dos_fuentes_en_el_mismo_lote_dan_lo_mismo_que_en_dos(esc, orden):
     l = Lote()
     a, b_ = l.frase("Ana guarda la llave", nivel=orden[0]), l.frase("La llave la guarda Ana", nivel=orden[1])
     ana = l.entidad("Ana", a, b_)
     l.afirma(ana, "guarda", "la llave", a)
     l.afirma(ana, "guarda", "la llave", b_)
     publicar(esc, l)
-    assert [x["nivel"] for x in nodos(esc, M.AFIRMACION)] == ["secreto"] and nodos(esc, M.AVISO) == []
+    aviso, = nodos(esc, M.AVISO, estado="pendiente")
+    assert [x["nivel"] for x in nodos(esc, M.AFIRMACION)] == ["general"] == [aviso["nivel_publicado"]] and aviso["nivel_fuente"] == "secreto"
 
 
 def _vista(b, ctx, volcado):
@@ -485,13 +486,15 @@ def test_l_una_fusion_no_amplia_afirmaciones_nombres_ni_concesiones(esc):
     r = esc.apply_revelation(revelacion(P1, [elemento("entidad", cuervo)], Destinatario(tipo="personaje", id=ana), 3))
     assert r.concesiones_creadas == 1
     assert not ve(esc, s, bruno)
-    corregir(esc, "fusionar", [cuervo], {"superviviente": akira})
+    corregir(esc, "fusionar", [cuervo], {"superviviente": akira, "revela_identidad": True})
     assert not ve(esc, s, bruno) and nodo(esc, M.AFIRMACION, s)["nivel"] == "secreto"
     assert nodo(esc, M.AFIRMACION, s)["sujeto_id"] == akira and nodo(esc, M.AFIRMACION, s)["claves_anteriores"]
     assert {x["texto"]: x["nivel"] for x in nodos(esc, M.NOMBRE, titular_id=akira)} == {"Akira": "partida", "El Cuervo": "secreto"}
-    unida, = nodos(esc, M.AFIRMACION, estado="unida")                           # misma proposición: se une, sin ampliar
+    unida, = nodos(esc, M.AFIRMACION, estado="unida")       # misma proposición: se une; lo que dice «uno» se sigue viendo por «uno», y nada más
     ganadora = nodo(esc, M.AFIRMACION, unida["unida_a"])
-    assert (ganadora["id"], unida["id"]) == (a, c) and ganadora["nivel"] == "secreto" and len(nodos(esc, M.APOYO, afirmacion_id=ganadora["id"])) == 2
+    assert (ganadora["id"], unida["id"]) == (a, c) and ganadora["nivel"] == "partida" and len(nodos(esc, M.APOYO, afirmacion_id=ganadora["id"])) == 2
+    citas = leer(esc, lambda b: ver_afirmacion(b, a, jugador(b, P1, bruno, 99)).evidencias_visibles)
+    assert [nodo(esc, M.EVIDENCIA, i)["cita"] for i in citas] == ["Akira sirve té"]
     assert [x["elemento_clave"] for x in nodos(esc, M.CONCESION)] == [f"entidad|{cuervo}|"]    # sigue en su origen
     # Deshacer la fusión devuelve el estado y el motor no la repite.
     corregir(esc, "deshacer", [cuervo], undo_of=derive_id("cor", V, "fusionar", "1"))
@@ -586,9 +589,10 @@ def test_n_corregir_una_revelacion_revoca_la_anterior(esc):
 def _lote_revelado(ana, nombre="rev", nivel="grupo", orden=3, evidencia="partida"):
     l = Lote(nombre, ambito=P1, nivel=nivel, sesion=orden, doc=nombre)
     e, dicho = l.frase("Ana guarda la llave de plata", nivel=nivel), l.frase("Todos lo oyen", nivel="partida")
-    e2 = l.frase("La llave de plata la guarda Ana", nivel=evidencia)
+    e2 = l.frase("La llave de plata la guarda Ana", nivel=evidencia)      # se puede citar, pero lo que dice es de `nivel`
+    motor = {"nivel": nivel, "origen": "indicada_en_texto", "reason_code": "prueba", "reason_es": "lo dice el texto"}
     c = l.afirma(l.referir(ana), "guarda", "la llave de plata", e, clave="llave")
-    l.afirma(ana, "guarda", "la llave de plata", e2, clave="llave-bis")
+    l.afirma(ana, "guarda", "la llave de plata", e2, clave="llave-bis", restriccion_propuesta=motor if evidencia != nivel else None)
     l.propone([elemento("afirmacion", c).model_dump(mode="json")],
               {"tipo": "participantes_sesion", "resolution": "resuelta"}, dicho)
     return l, c

@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from collections.abc import Sized
+from collections.abc import Sequence, Sized
 from enum import StrEnum
 
 from s9k_contrato.comun import NivelAmbito, NivelVisibilidad, Postura, TipoElemento
@@ -63,6 +63,17 @@ DICE_OCULTADO = "Hay pasajes que dicen algo de lo que alguien ocultó, entero o 
 SIGUEN_OCULTOS = "Lo que dice algo de lo que alguien ocultó sigue oculto: ábrelo uno a uno."
 ORDEN_SIN_VERLO = ("Una orden ha cambiado también esto, que quien la dio no ve, y no se le ha dicho. Míralo: si está bien así, da el aviso por "
                    "visto; si no, corrígelo o deshaz la orden.")
+SIGUE_COPIADO = ("Alguien cerró o retiró una identidad cuando dos entidades estaban fundidas. Al separarlas, esta, que venía de la misma, se ha "
+                 "quedado igual, y así sigue aunque se deshaga aquella orden. Si está bien, da el aviso por visto. Si está cerrada, se abre "
+                 "cambiando su nivel; si está retirada, todavía no se puede recuperar desde la web.")
+SIGUE_SIENDO_UNO = ("Alguien lo cerró cuando dos entidades estaban unidas y esto era lo mismo que otra cosa: valía para las dos. Se han separado, "
+                    "y sigue valiendo para esta, que ninguna orden nombró. Deshacer aquella orden lo quita de las dos; cambiar quién puede ver "
+                    "esta, solo de esta. Si está bien, da el aviso por visto.")
+SIGUE_RETIRADA_SIENDO_UNA = ("Alguien retiró una entidad cuando esta estaba unida a ella: valía para las dos. Se han separado, y esta, que ninguna "
+                             "orden nombró, sigue retirada. Deshacer aquella orden recupera las dos. Si está bien, da el aviso por visto.")
+SIGUE_RETIRADO_SIENDO_UNO = ("Alguien retiró un hecho cuando dos entidades estaban unidas y este era el mismo: valía para los dos. Se han separado, y "
+                             "este, que ninguna orden nombró, sigue retirado. Deshacer aquella orden recupera los dos. Si está bien, da el aviso "
+                             "por visto.")
 SIN_NADIE = ("Hay avisos pendientes que no le salen a nadie. Para verlos hace falta una persona del ámbito que clasifique, dirija y vea lo "
              "secreto y lo futuro: concede el permiso que falte a la persona adecuada (queda en el registro) y que decida ella.")
 SIN_NADIE_DENEGADO = "Alguno está en el nivel «denegado»: ningún permiso lo abre, así que nadie puede decidirlo ni deshacerlo desde la web."
@@ -101,6 +112,10 @@ CIERRE_DOCUMENTO = ("Al hacer más reservado un documento se cierran también su
                     "además otra fuente se queda con el nivel de esa. La lista enseña lo que ves tú: puede haber más.")
 REVELADO_SIGUE = "Lo ya revelado sigue concedido a quien se le reveló hasta que se revoque."
 NOTAS_AJENAS = "Las notas personales de otras personas no se ven aquí: puede haberlas. No se pierden; cada una sigue viendo las suyas."
+FUSION_APARTE = "No se fundirían las entidades que se indican: quien ve solo una sabría que es la otra. Quedaría dicho que son la misma, y lo " \
+    "vería solo quien dirige o ya lo sabe por alguna fuente. Para fundirlas de todos modos hay que confirmar aparte que se revela."
+FUSION_REVELA = "Al fundirlas, cualquiera que vea una de ellas sabrá que son la misma."
+QUEDA_SIN_CLASIFICAR = "Algo de lo que se indica dejaría de verse hasta que alguien lo clasifique."
 NOTA_SUELTA = "Lo que anotaste se conserva, aunque ya no está publicado aquello de lo que habla."
 AL_REGISTRAR_SESION = "Su título lo ven los personajes que participan y, si es compartida, todo el que llegue a ella; lo que la cite, también. " \
     "Lo ya revelado no cambia. Si está activada la regla de las sesiones compartidas, puede revelar además algo que aquí no se ve."
@@ -136,6 +151,10 @@ def nombra(texto_literal: str, nombre: str) -> bool:
     """¿Se lee el nombre, por palabras enteras, sin mirar mayúsculas, tildes ni puntuación?"""
     n = _palabras(nombre)
     return n in _palabras(texto_literal) if n.strip() else nombre in texto_literal
+
+
+def misma_identidad(nombres: Sequence[str]) -> str:
+    return f"{nombres[0]} y {nombres[1]} son la misma identidad"
 
 
 def cita(texto_literal: str) -> str:

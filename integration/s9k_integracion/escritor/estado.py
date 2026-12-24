@@ -60,7 +60,7 @@ class Plan:
         """¿Todo lo que ya se veía sigue igual? Lo contrario ante la duda: solo vale nacer, ganar respaldo o avisar."""
         def solo_suma(etiqueta: str, i: str, props: Registro) -> bool:
             antes = self.antes[etiqueta][i]
-            return all((k in ("evidencias", "tipo_apoyos") and set(antes.get(k) or []) <= set(v or [])) or (k == "confirmado" and v)
+            return all((k in ("evidencias", "tipo_apoyos", "aportes", "dicho_por") and set(antes.get(k) or []) <= set(v or [])) or (k == "confirmado" and v)
                        or (etiqueta == DOCUMENTO and k in DE_REPASO)
                        for k, v in props.items())
         return (not self.desenlazar and not SOLO_POR_ORDEN & set(self.crear)
