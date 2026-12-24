@@ -16,7 +16,7 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parents[2]
 P, C, A, I, S = "proyeccion.py", "consultas.py", "acceso.py", "instantanea.py", "servicio.py"
 D, N, B, X, O, J, K = "directorio.py", "autenticacion.py", "base.py", "primer_administrador.py", "ordenes.py", "trabajos.py", "cache.py"
-Z, W = "contrasenas.py", "perspectivas.py"
+Z, W, V = "contrasenas.py", "perspectivas.py", "vista.py"
 #: Las que empiezan por estas letras se comprueban con las pruebas de cuentas y órdenes; el resto, con las de lectura.
 DE_GESTION = ("D", "N", "O", "T", "A18")
 # (id, fuga, fichero, original, mutado)
@@ -123,7 +123,7 @@ MUTACIONES = [
     ("N17", "cada petición escribe en la base", N, 'if ahora - r["vista"] >= REFRESCO_S:', "if True:"),
     ("N8", "cuenta inexistente delatada por el tiempo", N,
      'bien = contrasenas.comprobar(contrasena, p["contrasena"] if p and p["contrasena"] else _NADIE)', 'bien = p is not None and contrasenas.comprobar(contrasena, p["contrasena"])'),
-    ("N9", "cualquiera gestiona cuentas", N, ".fetchone():\n            raise SinPermiso\n\n    def exigir_sistema", ".fetchone():\n            pass\n\n    def exigir_sistema"),
+    ("N9", "cualquiera gestiona cuentas", N, ".fetchone():\n            raise SinPermiso\n\n    @interna\n    def exigir_sistema", ".fetchone():\n            pass\n\n    @interna\n    def exigir_sistema"),
     ("N12", "reactivar una cuenta revive sus sesiones", N, "            self._revocar(c, persona_id)\n            self._b.anotar(c, actor, \"cambiar_cuenta\"", "            self._b.anotar(c, actor, \"cambiar_cuenta\""),
     ("N10", "instalación sin administradores", N, "                raise OrdenNoAplicable\n            self._revocar", "                pass\n            self._revocar"),
     ("N11", "la sesión se guarda en claro", N, '    return hashlib.sha256(valor.encode("utf-8")).hexdigest()', "    return valor"),
@@ -244,10 +244,14 @@ MUTACIONES = [
     ("O82", "corregir sin ver o sin dirigir todo lo que cambia", O, "if not cx.p.ve_afectados(a, Permiso.dirigir) or a.codigo is not None:", "if a.codigo is not None:"),
     ("O83", "retirar una entidad de la que dice algo una partida que no ve", O, 'if not all(cx.p.ve_registro(e, r["id"]) for e, r in suyos):', "if False:"),
     ("O84", "referencia a algo que no ve al editar", O, " or not all(self._conoce(cx.p, i) for i in _ids_en(suyos))", ""),
-    ("O85", "órdenes al ver como otro", O, "if self._vista.ver_como is not None or self._vista.excepcional is not False:", "if self._vista.excepcional is not False:"),
-    ("O86", "órdenes con un acceso excepcional", O, "if self._vista.ver_como is not None or self._vista.excepcional is not False:", "if self._vista.ver_como is not None:"),
-    ("O87", "orden sin decir desde qué vista", O, "        if self._vista is None:\n            raise SinSeleccion\n", "        if self._vista is None:\n            return f(self, *args, **kw)\n"),
+    ("O85", "órdenes al ver como otro", V, "        if self._vista.ver_como is not None:\n            raise SoloLectura\n", ""),
+    ("O86", "órdenes con un acceso excepcional", V, "if self._vista.excepcional is not False and not desde_lo_excepcional:", "if False:"),
+    ("O87", "orden sin decir desde qué vista", V, "        if self._vista is None:\n            raise SinSeleccion\n", "        if self._vista is None:\n            return f(self, *args, **kw)\n"),
     ("O88", "orden de una bóveda declarada del sistema", O, "    @de_una_boveda\n    def retirar(", "    @del_sistema\n    def retirar("),
+    ("O89", "dar permisos al ver como otro", D, "    @de_una_boveda\n    def fijar_permisos(", "    @interna\n    def fijar_permisos("),
+    ("O90", "cerrar desde dentro el acceso excepcional de otra persona", D, 'if r is None or (self._vista.excepcional and r["persona_id"] != actor):', "if r is None:"),
+    ("O91", "accesos excepcionales ajenos desde dentro del propio", D, '                    if not self._vista.excepcional or r["persona_id"] == actor]', "                    ]"),
+    ("O92", "método nuevo sin declarar de qué es", V, "    if faltan := [n for n, clase in declaradas(cls).items() if clase is None]:", "    if faltan := []:"),
     ("C6", "nivel de un elemento a quien no lo clasifica ni lo dirige", P, 'nivel=r["nivel"] if any(self._tiene(p, r["ambito_id"])', 'nivel=r["nivel"] if any(True'),
     ("O76", "métricas a quien no administra el sistema", O, "        self._cuentas.exigir_sistema(persona_id)\n        _periodo(desde, hasta)", "        _periodo(desde, hasta)"),
     ("O77", "la cola de una bóveda, a quien no la gestiona", O, "GESTION, accion, \"cola\", motivo=motivo, gestion=True)", "None, accion, \"cola\", motivo=motivo)"),

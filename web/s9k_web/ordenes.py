@@ -11,13 +11,11 @@
 from __future__ import annotations
 
 import contextlib
-import copy
-import functools
 import json
 import sqlite3
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Sequence, TypeVar
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 
 from pydantic import ValidationError
 
@@ -61,13 +59,14 @@ from .directorio import GESTION, AdministracionAccesos
 from .errores import (AbiertoEnOtroAmbito, AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer,
                       ClasificacionCambiada, DeshacerAntesOtra, DeshacerSinVer, DocumentoMasReservado, ErrorLectura, FaltaDecidir, NoSePuedeDeshacer,
                       FaltanPiezas, HayMasPorDecidir, NoDisponible, NoEncontrado, NoSePuedeCorregir, OrdenNoAplicable, OtraParada, PeticionInvalida,
-                      RegresoCambiado, SinConfirmar, SinPermiso, SinSeleccion, SoloLectura, VistaCambiada)
+                      RegresoCambiado, SinConfirmar, SinPermiso, VistaCambiada)
 from .instantanea import Instantanea, Registro
 from .proyeccion import Proyeccion, es_deshacible, vista_ambito
 from .servicio import ServicioLectura
 from .trabajos import CANCELABLES, REANUDABLES, Trabajos
 from .textos import (ASIGNAR_DIRECCION, CIERRE_DOCUMENTO, NOMBRE_EN_TITULOS, NOMBRE_LIMITES, NOMBRE_SE_LEE, NOMBRE_SIN_COMPROBAR, REVELADO_SIGUE,
                      SIGUEN_OCULTOS, SUSTITUYE_DECISIONES)
+from .vista import DesdeUnaVista, de_una_boveda, del_sistema, todas_declaradas
 from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, CambiosView, DesaparecidoView, DeshacerView, ElementoVisible, FragmentoView, IncidenciaView,
                      NombreLegibleView, ParadasView, PausaView, PiezaCerradaView, PiezaConNombreView, PiezaView, ProcesarView, ProgresoBovedaView,
                      ProgresoDocumentoView, RegresoView, TrabajoView)
@@ -166,36 +165,6 @@ class _Contexto:
         self.pasos: list[Paso] = []                          # las que le quedan; la primera es la que se está mandando
 
 
-F = TypeVar("F", bound=Callable[..., Any])
-
-
-def de_una_boveda(f: F) -> F:
-    """Solo se da desde una vista de la bóveda que admita órdenes. Lo decide la selección, antes de mirar nada: ni al ver como otro ni con
-    un acceso excepcional, tampoco con los permisos que quien mira tiene por sí mismo."""
-    @functools.wraps(f)
-    def orden(self: ServicioOrdenes, *args: Any, **kw: Any) -> Any:
-        if self._vista is None:
-            raise SinSeleccion
-        if self._vista.ver_como is not None or self._vista.excepcional is not False:
-            raise SoloLectura
-        return f(self, *args, **kw)
-    orden.vista = "boveda"                                    # type: ignore[attr-defined]
-    return orden                                              # type: ignore[return-value]
-
-
-def del_sistema(f: F) -> F:
-    """No es de ninguna bóveda, la da quien administra el sistema y no depende de qué se esté mirando."""
-    f.vista = "sistema"                                       # type: ignore[attr-defined]
-    return f
-
-
-def _todas_declaradas(cls: type) -> type:
-    """Una orden nueva sin declarar no llega a importarse."""
-    if faltan := [n for n, f in vars(cls).items() if not n.startswith("_") and n != "en" and not hasattr(f, "vista")]:
-        raise TypeError(f"sin declarar si son de una bóveda o del sistema: {faltan}")
-    return cls
-
-
 #: Los objetivos de una corrección, sus datos y lo que deja de mostrarse además de lo que cambia.
 _Preparada = tuple[list[str], dict[str, Any], list[ElementoVisible]]
 
@@ -204,8 +173,8 @@ def _consumo(r: Mapping[str, Any]) -> dict[str, Any]:
     return {k: r.get(k) or 0 for k in _CONSUMO}
 
 
-@_todas_declaradas
-class ServicioOrdenes:
+@todas_declaradas
+class ServicioOrdenes(DesdeUnaVista):
     """Las órdenes de una bóveda se piden con `en(seleccion)`; las del sistema, directamente. Cada una declara de cuáles es."""
 
     def __init__(self, lectura: ServicioLectura, escritor: EscritorCanonico, base: Base, *, trabajos: Trabajos | None = None,
@@ -214,17 +183,6 @@ class ServicioOrdenes:
         self._lectura, self._escritor, self._b, self._reloj = lectura, escritor, base, reloj
         self._trabajos, self._proveedores, self._origenes, self._cuentas = trabajos, proveedores, origenes, Autenticacion(base)
         self._accesos = AdministracionAccesos(base, lectura)
-        self._vista: Seleccion | None = None
-
-    def en(self, seleccion: Seleccion) -> ServicioOrdenes:
-        """Las mismas órdenes, dadas desde esa vista. `seleccion`: la que se abrió (`Consultas.seleccion`), nunca otra: es lo único que dice si
-        quien ordena está mirando como otro."""
-        if not isinstance(seleccion, Seleccion):
-            raise PeticionInvalida
-        seleccion.comprobar_forma()
-        otra = copy.copy(self)
-        otra._vista = seleccion
-        return otra
 
     # ------------------------------------------------------------- camino común
     def _autorizar(self, persona_id: str, vault_id: str, ambito_id: str, permiso: Permiso | frozenset[Permiso]) -> _Contexto:
