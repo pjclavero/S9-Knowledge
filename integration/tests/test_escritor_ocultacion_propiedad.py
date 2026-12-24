@@ -694,16 +694,16 @@ def test_la_propiedad_ve_cada_garantia_rota(monkeypatch, donde, que, roto, dice)
     guion que no llega a su sitio o cualquier otro error no cuentan."""
     for x in que.split():
         monkeypatch.setattr(donde, x, roto)
-    otros = Counter()
+    otros: dict[str, list[int]] = {}                         # lo que dicen, entero, y en qué semillas
     for semilla in range(150):
         try:
             Historia(semilla).correr(12)
         except AssertionError as e:
             if re.search(dice, primera := str(e).splitlines()[0]):
                 return
-            otros[re.sub(r"^semilla \d+: ", "", primera)[:60]] += 1
+            otros.setdefault(re.sub(r"^semilla \d+: ", "", primera), []).append(semilla)
         except GuionRoto:
-            otros["guion roto"] += 1
+            otros.setdefault("guion roto", []).append(semilla)
     pytest.fail(f"ninguna historia dice «{dice}»; dicen {otros}")
 
 
