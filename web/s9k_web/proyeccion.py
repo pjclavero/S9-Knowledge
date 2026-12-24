@@ -736,7 +736,8 @@ class Proyeccion:
 
     @cached_property
     def reveladas(self) -> list[tuple[int | None, RevelacionView]]:
-        """En orden, cada una con el número de su sesión, que solo sirve para ordenar.
+        """En orden, cada una con el número de su sesión, que solo sirve para ordenar. Las de una sesión que no ve van al final y por su
+        texto: en su sitio dirían entre cuáles cae.
 
         Quien dirige ve el historial de su ámbito; los demás, lo que se les ha revelado a ellos, sin saber a
         quién más. De una revelación con elementos que el lector no ve, solo se muestran los que ve."""
@@ -765,8 +766,12 @@ class Proyeccion:
                 numero, titulo = self._de_sesion(v.ambito_id, v.session_order)
                 res.append((v.session_order, RevelacionView(revelacion_id=r["id"], ambito_id=v.ambito_id, sesion_orden=numero, sesion_titulo=titulo,
                                                             texto_es=textos.revelado(numero, titulo), elementos=elementos, **extra)))
-        return sorted(res, key=lambda x: (self._cadena.index(x[1].ambito_id), -1 if x[0] is None else x[0],
-                                          x[1].elementos[0].texto_es, x[1].revelacion_id))
+
+        def sitio(x: tuple[int | None, RevelacionView]) -> tuple[Any, ...]:
+            orden, v = x
+            sin_ver = v.sesion_orden is None and v.sesion_titulo is None
+            return self._cadena.index(v.ambito_id), sin_ver, 0 if sin_ver else orden, [e.texto_es for e in v.elementos], v.revelacion_id
+        return sorted(res, key=sitio)
 
     @cached_property
     def propuestas(self) -> list[PropuestaRevelacionView]:
