@@ -287,12 +287,23 @@ def elegir_descripcion(registros: Iterable[Registro], cadena: Sequence[str] = ()
     return min(registros, key=orden, default=None)
 
 
+def _como_la_que_la_absorbio(b: Borrador, r: Registro) -> list[Registro]:
+    """De una afirmación unida, ella con cada nivel que alguien le puso a aquella de la que hoy es parte: dicen lo mismo, y lo que cierra a una
+    cierra a la otra. Si se quedó aparte, no: quien lo decidió no sabía que estaba."""
+    res, q = [], r
+    while q["estado"] == "unida" and not q.get("union_aparte"):
+        q = b.nodo(M.AFIRMACION, q["unida_a"])                                                        # type: ignore[assignment]
+        res += [{**r, "nivel": q["nivel_propio"], "niveles_origen": [q["nivel_propio"]]}] if q.get("nivel_propio") else []
+        res += [{**r, "nivel": q["nivel"], "niveles_origen": q.get("niveles_origen")}] if not libre(q) else []
+    return res
+
+
 def apoyos_vistos(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], ve_cita: Callable[[str], bool],
                   citas: Mapping[str, N] | None = None) -> list[Apoyo]:
     """Los que ve quien mira, con todas sus citas. `alcanza`: si ve una pieza de ese nivel. Si el nivel lo decidió alguien, hace falta
     además verla con ese. Que se la revelaran solo abre los que tienen su nivel. `citas`, como en `apoyos_de`."""
     decidida = not libre(r)
-    if decidida and not alcanza(r):
+    if (decidida and not alcanza(r)) or not all(map(alcanza, _como_la_que_la_absorbio(b, r))):
         return []
     todos = apoyos_de(de_lectura(b), r, citas)
     de_su_nivel = set(los_de_su_nivel(todos))

@@ -273,9 +273,9 @@ def _tocado(cx: Contexto, ajenas: set[int], quien: QuienOrdena) -> tuple[set[str
             # A quien no lo ve todo no se le cuenta lo que en una pieza suya solo cambió por otra.
             suyas = calculadas[r["revision"]] = {*(r.get("niveles_calculados_antes") or [])} & {*(r.get("niveles_calculados_despues") or [])}
             if _edita(cx, r):                                # las palabras de una de sus fuentes, si la ve
-                hechos = {a["afirmacion_id"] for e, i, _ in cambios["cambios"] if e == M.APOYO and (a := cx.b.nodo(e, i)) is not None}
-                for h in map(lambda i: cx.b.nodo(M.AFIRMACION, i), sorted(hechos)):
-                    vistos = quien.apoyos_que_ve(h)
+                hechos = {a["afirmacion_id"] for e, i, _ in cambios["cambios"] if e == M.APOYO and (a := quien.registro(e, i)) is not None}
+                for i in sorted(hechos):                     # como está publicado: con el nivel que le ponga esta orden vería otros
+                    vistos = quien.apoyos_que_ve(h := quien.registro(M.AFIRMACION, i))
                     ids |= {h["id"]} if vistos is None or vistos & {i for _, i, _ in cambios["cambios"]} else set()
             ids |= {i for e, i, props in cambios["cambios"] if not quien.consta or quien.se_nota(e, i, props, f"{e} {i}" in suyas)}
     for r in cx.b.listar(M.MIGRACION):

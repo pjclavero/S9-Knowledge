@@ -460,7 +460,7 @@ def _cerrar_con_su_documento(cx: Contexto, documento_id: str, nivel: N, por: str
         suyos = [r for r in usos(n["titular_id"], n) if r["ambito_id"] == n["ambito_id"]]
         ids = {i for r in suyos for i in r.get("evidencias") or []} | {
             a["evidencia_id"] for a in b.buscar(M.APOYO, "afirmacion_id", [r["id"] for r in suyos])}
-        return [e for i in sorted(ids) if (e := b.nodo(M.EVIDENCIA, i)) is not None and nombra(e["cita"], n["texto"])]
+        return sin_notas(b, n, [e for i in sorted(ids) if (e := b.nodo(M.EVIDENCIA, i)) is not None and nombra(e["cita"], n["texto"])])
     for etiqueta, r, suyas in apoyado_en(cx, documento_id, {e["id"] for e in citas}):
         if etiqueta in M.CON_APOYOS and libre(r):            # la sostienen sus apoyos, con el nivel que tienen ahora sus citas
             asentar(cx, etiqueta, r["id"], tambien_cerrar=True)

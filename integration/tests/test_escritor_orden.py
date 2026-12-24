@@ -13,7 +13,7 @@ from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Destinatario
 from s9k_contrato.web import AccesoBoveda, Permiso, TopeSesion
 from s9k_integracion.escritor import modelo as M
-from s9k_integracion.escritor.contexto import CIERRE_COPIADO
+from s9k_integracion.escritor.contexto import CIERRE_COPIADO, ref_de
 from s9k_integracion.escritor.lectura import avisos_para, contexto_lector, descripciones_para, evidencias_para, visible
 from test_escritor import base_partida, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
 from test_escritor_ambito import _escritor_en_memoria
@@ -305,7 +305,7 @@ def test_las_mismas_citas_con_lo_que_propone_el_motor_dan_lo_mismo_en_cualquier_
 
 
 # ----------------------------------------------------------------- lo que se cerró siendo una, y se copia al separarlas
-@pytest.mark.parametrize("otro", ["Gil", "Luis"])            # Luis era también Gil, y vuelve con Eva: la pareja no comparte a nadie con la otra
+@pytest.mark.parametrize("otro", ["Gil", "Luis"])            # Luis era también Gil, y vuelve: la pareja no comparte a nadie con la otra
 @pytest.mark.parametrize("op, payload", [("cambiar_visibilidad", {"nivel": "secreto"}), ("retractar", {})])
 def test_lo_que_se_sumo_a_otra_pareja_sigue_cerrado_con_ella(op, payload, otro):
     """«Eva es Gil» se sumó a «Dora es Gil» cuando Eva y Dora eran una. Alguien lo cerró, y vale para las dos aunque vuelva solo Eva."""
@@ -322,6 +322,10 @@ def test_lo_que_se_sumo_a_otra_pareja_sigue_cerrado_con_ella(op, payload, otro):
         l.entidad("Luis", l.frase("Luis calla"))
         publicar(w, l)
         da(orden("fusionar", [ent("Luis")], {"superviviente": GIL, "revela_identidad": True}, n="2"))
+        # Su nombre acabará en Dora, y eso impediría deshacer esta fusión antes que la otra a quien lo viera.
+        nombre, = (ref_de(r) for r in nodos(w, M.NOMBRE, texto="Luis"))
+        corregir(w, "cambiar_visibilidad", [nombre.id], {"nivel": "secreto", "ambito_id": P1.ambito_id,
+                                                         "elementos": [nombre.model_dump(mode="json")]}, n="nombre")
     dice(w, "dos", "Eva", otro)
     junta, = nodos(w, M.EQUIVALENCIA, estado="vigente")
     assert len(junta["aportes"]) == 2
