@@ -9,7 +9,7 @@ from urllib.parse import quote, unquote
 import pytest
 
 from http_cliente import a_la_vista, campos, montar
-from mundo import ANA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
+from mundo import ANA, EVA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
 from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, cuaderno, dama, ocultar_pasaje
 from puesto import Puesto
 from s9k_contrato.comun import subclave_texto
@@ -180,3 +180,49 @@ def test_de_varias_descripciones_iguales_la_ficha_ofrece_la_que_cambiaria(w):
     ofrece = [html.unescape(x) for x in re.findall(r'href="([^"]*/clasificar/descripcion/[^"]*)"', g.ver(f"{B}/entidades/{ANA}").texto)]
     de_la_raiz = [x for x in ofrece if f"ambito={R}" in unquote(x) or "ambito=" not in x]
     assert len(de_la_raiz) == 1 and suya.texto_es in g.ver(de_la_raiz[0]).texto
+
+
+def otra_descripcion(m) -> None:
+    """Otra de Ana, pública como «Vecina de Puerto»: en el contrato se llaman igual."""
+    l = Lote("barca", doc="barca")
+    l.entidad("Ana", x := l.frase("Ana lleva la barca de Puerto"), description_es="Barquera de Puerto", description_evidence_ids=[x])
+    m.lote(l)
+
+
+def test_antes_de_cerrar_una_descripcion_se_ensenan_las_que_van_con_ella(w):
+    otra_descripcion(w.mundo)
+    w.lectura.publicado(V)                                     # sin esperar a que caduque lo ya leído
+    app, las_dos = montar(w), ("Barquera de Puerto", "Vecina de Puerto")
+    g, j, ruta = dentro(app, "general"), dentro(app, "jugador"), f"/clasificar/descripcion/{ANA}"
+    suya, = (v for v in w.abrir("general").nombres_y_descripciones(ANA) if v.elemento.tipo == "descripcion" and v.elemento.subclave == "general")
+    otra, = {*las_dos} - {suya.texto_es}
+    ve = lambda: [x for x in las_dos if x in j.ver(f"{B}/entidades/{ANA}").texto]  # noqa: E731
+    igual, p = (g.ver(f"{B}{ruta}?sub=general&nivel={n}").texto for n in ("general", "referencia"))
+    assert "También se cierra" not in igual and otra not in igual and "solo este elemento" not in igual      # ni que las haya ni que no
+    assert "También se cierra esta otra descripción" in p and otra in p and "solo este elemento" not in p
+    datos = {**campos(p, ruta), "motivo": "m"}
+    for vista in ("", campos(igual, ruta)["vista"]):
+        assert g.enviar(f"{B}{ruta}?sub=general", {**datos, "vista": vista}).estado == 409 and ve()
+    assert g.enviar(f"{B}{ruta}?sub=general", datos).estado == 200 and not ve()
+
+
+def test_la_ficha_ensena_las_citas_de_una_identidad_y_sin_ellas_no_deja_hueco(w):
+    l = Lote("dama", ambito=P1, nivel="partida", doc="dama")
+    otra = l.entidad("la Dama", l.frase("La Dama canta en la plaza"))
+    w.mundo.lote(l)
+    corregir(w.mundo, "fusionar", [EVA, otra], {"superviviente": EVA}, "son la misma")       # sin revelarlo: queda dicho, sin citas
+    w.lectura.publicado(V)
+    app = montar(w)
+    d, j = dentro(app, "directora"), dentro(app, "jugador")
+    identidad = lambda n: re.search(r"<h2>Es la misma identidad que</h2>\s*<ul>(.*?)</ul>", n.ver(f"{B}/entidades/{EVA}{DE_P1}").texto, re.S)  # noqa: E731
+    dicho = identidad(d)[1]
+    assert "la Dama" in dicho and "cita" not in dicho and "<details" not in dicho and identidad(j) is None
+    for nombre, nivel, frase in (("carta", "partida", "Eva es la Dama"), ("informe", "secreto", "Bajo la capa de la Dama está Eva")):
+        l = Lote(nombre, ambito=P1, nivel=nivel, doc=nombre)
+        l.opera("equivalencia", [l.referir(EVA), l.referir(otra)], l.frase(frase))
+        w.mundo.lote(l)
+    w.lectura.publicado(V)
+    dicho = identidad(j)[1]
+    assert "1 cita<" in dicho and "Eva es la Dama" in dicho and "capa de la Dama" not in dicho and "capa de la Dama" in identidad(d)[1]
+    cita = html.unescape(re.search(r'href="([^"]*/cita/[^"]*)"', dicho)[1])
+    assert "Eva es la Dama" in j.ver(cita).texto

@@ -572,6 +572,18 @@ class ServicioOrdenes(DesdeUnaVista):
             raise NoEncontrado
         return self._al_cerrar(cx, document_id, n) or AlcanceView()
 
+    @de_una_boveda
+    def que_cierra_descripcion(self, persona_id: str, vault_id: str, ambito_id: str, elemento: ElementoRef, nivel: str) -> list[ElementoVisible]:
+        """Las OTRAS descripciones que se cerrarían al pasar esa a `nivel`: las que se llaman igual en el contrato. Solo las que ve; que haya más
+        no se nota."""
+        n = self._nivel(nivel)
+        if not isinstance(elemento, ElementoRef) or elemento.tipo != T.descripcion:
+            raise PeticionInvalida
+        cx = self._autorizar(persona_id, vault_id, ambito_id, Permiso.clasificar)
+        if not cx.p.ve_elemento(elemento, ambito_id):
+            raise NoEncontrado
+        return cx.p.se_cierran_con(elemento, ambito_id, n)
+
     # ............................................................. un nombre y todo aquello en lo que se lee
     def _alcances(self, cx: _Contexto) -> Iterator[tuple[Any, Proyeccion]]:
         """El ámbito de la orden y los que cuelgan de él, si quien ordena los alcanza."""
@@ -596,7 +608,8 @@ class ServicioOrdenes(DesdeUnaVista):
                 cadena = (cx.b.nodo(M.AMBITO, suyo) or {}).get("cadena") or []
                 puede = x.entera and any(Permiso.clasificar in lector.ctx.permisos_por_ambito.get(i, ()) for i in [*cadena, suyo])
                 que = (r["document_id"], r["cita"]) if e.tipo == T.evidencia else clave_elemento(e)
-                grupos.setdefault((e.tipo, suyo, que, puede), []).append((x, p.por_decidir(ETIQUETA_DE[e.tipo], r)))
+                visto = replace(x, registro={**r, "nivel": p.nivel_visto(ETIQUETA_DE[e.tipo], r)})       # el suyo puede ser de algo que no ve
+                grupos.setdefault((e.tipo, suyo, que, puede), []).append((visto, p.por_decidir(ETIQUETA_DE[e.tipo], r)))
         res = {}
         for (tipo, suyo, _, puede), pares in grupos.items():
             xs = [x for x, _ in pares]
@@ -911,7 +924,7 @@ class ServicioOrdenes(DesdeUnaVista):
                 raise self._no_se_puede([a.codigo] if a.codigo is not None else [])
             parejas = [cx.p.pareja(a.registros.get((M.EQUIVALENCIA, i)) or cx.b.nodo(M.EQUIVALENCIA, i)) for i in a.equivalencias]
             parejas.sort(key=lambda x: (x.nombres, x.entidades))
-            # La que nacería sale ahí y no en las listas: el id que le da el ensayo es otro cada vez.
+            # La que nacería sale ahí y no en las listas: aún no existe, y no se puede pedir por su id.
             a = replace(a, elementos=[x for x in a.elementos if x.antes is not None or x.id not in a.equivalencias])
             v = cx.p.al_deshacer(a, self._sustituidas(cx, a.decisiones_sustituidas))
             fusion = {"no_se_funden": parejas, "identidad_revelada": a.identidad_revelada, "sin_clasificar": cx.p.quedan_sin_clasificar(a)}

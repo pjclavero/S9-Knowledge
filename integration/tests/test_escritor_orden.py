@@ -2,7 +2,8 @@
 que ve. Aquí, equivalencias y descripciones; y fundir dos entidades cuando lo que las une no lo ve todo el mundo."""
 from __future__ import annotations
 
-from itertools import permutations
+import random
+from itertools import combinations, permutations
 
 import pytest
 
@@ -10,7 +11,7 @@ from escritor_fabrica import P1, RAIZ, V, Lote, elemento, ent, revelacion
 from s9k_contrato.comun import ElementoRef
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Destinatario
-from s9k_contrato.web import Permiso
+from s9k_contrato.web import Permiso, TopeSesion
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.lectura import descripciones_para, evidencias_para, visible
 from test_escritor import base_partida, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
@@ -97,14 +98,14 @@ def test_fundir_lo_que_solo_dice_una_fuente_secreta_pide_confirmarlo(esc, consta
     if consta != "en ninguna parte":
         publicar(esc, *dicen(("secreto" if consta == "en secreto" else "general", "Aldo es el Zorro")))
     sabidas, antes = [q["id"] for q in nodos(esc, M.EQUIVALENCIA)], ven(esc)
-    previsto = esc.alcance_de(orden("fusionar", [ZORRO], {"superviviente": ALDO}))
+    previsto = esc.alcance_de(orden("fusionar", [ZORRO], {"superviviente": ALDO}, n="consulta").model_copy(update={"author": "direccion"}))
     r = corregir(esc, "fusionar", [ZORRO], {"superviviente": ALDO})
     assert nodo(esc, M.ENTIDAD, ZORRO)["estado"] == ("fusionada" if consta == "para todos" else "vigente")
     if consta == "para todos":
         assert not previsto.equivalencias and not previsto.identidad_revelada
         return
     dichas = [q["id"] for q in nodos(esc, M.EQUIVALENCIA, estado="vigente")]
-    assert r.equivalencias == dichas and not r.identidad_revelada and len(previsto.equivalencias) == 1
+    assert r.equivalencias == dichas and previsto.equivalencias == dichas and not r.identidad_revelada
     if consta != "en ninguna parte":
         assert dichas == sabidas and ven(esc) == antes
     else:
@@ -130,6 +131,146 @@ def test_al_deshacer_una_fusion_cada_apoyo_vuelve_a_su_pareja(esc):  # noqa: F81
     corregir(esc, "deshacer", [EVA], undo_of=derive_id("cor", V, "fusionar", "1"))
     hoy = {tuple(q["entidades"]): [nodo(esc, M.EVIDENCIA, i)["cita"] for i in q["evidencias"]] for q in nodos(esc, M.EQUIVALENCIA, estado="vigente")}
     assert hoy == {tuple(sorted([x, GIL])): [f"{quien} y Gil son la misma persona"] for x, quien in ((DORA, "Dora"), (EVA, "Eva"))}
+
+
+def dice(esc, doc, quien, otro, nivel="partida", estado="publicado"):  # noqa: F811
+    """Un documento dice que son la misma persona, sin publicar sus nombres."""
+    l = Lote(doc, ambito=P1, nivel=nivel, doc=doc)
+    l.opera("equivalencia", [l.referir(ent(quien)), l.referir(ent(otro))], l.frase(f"{quien} es {otro}, según {doc}"))
+    return publicar(esc, l, estado)
+
+
+def tres(esc):  # noqa: F811
+    l = Lote("raiz", ambito=P1, nivel="partida", doc="raiz")
+    for quien in ("Dora", "Eva", "Gil"):
+        l.entidad(quien, l.frase(f"{quien} calla"))
+    publicar(esc, l)
+    return base_partida(esc)[1]
+
+
+def lo_que_ve(esc, bruno):  # noqa: F811
+    """Las citas con las que un jugador ve que dos son la misma."""
+    def mirar(b):
+        ctx = jugador(b, P1, bruno, 99)
+        return {b.nodo(M.EVIDENCIA, i)["cita"] for q in b.listar(M.EQUIVALENCIA) if visible(b, M.EQUIVALENCIA, q["id"], ctx)
+                for i in evidencias_para(b, q, ctx)}
+    return leer(esc, mirar)
+
+
+@pytest.mark.parametrize("ya_estaba", [False, True])         # la suya: la hace nacer al deshacer lo dicho mientras eran una, o vuelve
+@pytest.mark.parametrize("op, payload", [("cambiar_visibilidad", {"nivel": "secreto"}), ("retractar", {})])
+def test_deshacer_una_fusion_no_abre_lo_que_alguien_cerro_mientras_eran_una(esc, op, payload, ya_estaba):  # noqa: F811
+    bruno = tres(esc)
+    dice(esc, "uno", "Dora", "Gil")
+    if ya_estaba:
+        dice(esc, "dos", "Eva", "Gil")
+    corregir(esc, "fusionar", [EVA], {"superviviente": DORA, "revela_identidad": True})
+    if not ya_estaba:
+        dice(esc, "tarde", "Eva", "Gil")
+    junta, = nodos(esc, M.EQUIVALENCIA, estado="vigente")
+    assert len(lo_que_ve(esc, bruno)) == 2
+    corregir(esc, op, [junta["id"]], payload)
+    assert lo_que_ve(esc, bruno) == set()
+    corregir(esc, "deshacer", [EVA], undo_of=derive_id("cor", V, "fusionar", "1"))
+    assert lo_que_ve(esc, bruno) == set()
+    dice(esc, "despues", "Eva", "Gil")
+    assert lo_que_ve(esc, bruno) == set()
+
+
+@pytest.mark.parametrize("op, payload", [("cambiar_visibilidad", {"nivel": "secreto"}), ("retractar", {})])
+def test_fundir_sin_ver_lo_que_alguien_cerro_no_lo_abre_a_la_siguiente_fuente(esc, op, payload):  # noqa: F811
+    bruno = tres(esc)
+    dice(esc, "uno", "Dora", "Eva", nivel="secreto")
+    vieja, = nodos(esc, M.EQUIVALENCIA)
+    corregir(esc, op, [vieja["id"]], payload)
+    r = esc.apply_correction(orden("fusionar", [EVA], {"superviviente": DORA}), lectores=quien_dirige_sin_secretos(esc))
+    assert r.state == "publicado" and r.equivalencias != [vieja["id"]]
+    dicho = dice(esc, "dos", "Dora", "Eva")
+    assert lo_que_ve(esc, bruno) == set() and not dicho.rejected
+    antes = esc.almacen.volcado(V)
+    dice(esc, "dos", "Dora", "Eva")
+    assert esc.almacen.volcado(V) == antes
+    assert esc.apply_correction(orden("deshacer", [EVA], undo_of=derive_id("cor", V, "fusionar", "1"))).state == "publicado"
+    assert lo_que_ve(esc, bruno) == set()
+
+
+def test_dos_fusiones_seguidas_no_pierden_lo_que_sostenia_cada_fuente(esc):  # noqa: F811
+    bruno = tres(esc)
+    l = Lote("hugo", ambito=P1, nivel="partida", doc="hugo")
+    hugo = l.entidad("Hugo", l.frase("Hugo calla"))
+    publicar(esc, l)
+    dice(esc, "uno", "Dora", "Gil")
+    dice(esc, "dos", "Eva", "Gil")
+    todo = lo_que_ve(esc, bruno)
+    corregir(esc, "fusionar", [EVA], {"superviviente": DORA, "revela_identidad": True})
+    corregir(esc, "fusionar", [GIL], {"superviviente": hugo, "revela_identidad": True}, n="2")
+    assert lo_que_ve(esc, bruno) == todo and len(todo) == 2
+    for n in "21":
+        corregir(esc, "deshacer", [EVA], undo_of=derive_id("cor", V, "fusionar", n), n=n)
+        assert lo_que_ve(esc, bruno) == todo
+
+
+def test_lo_que_se_responde_al_fundir_no_dice_que_haya_una_concesion_que_no_ve():
+    dichos = {}
+    for lo_ve in (False, True):
+        for concedida in (False, True):
+            w = _escritor_en_memoria()
+            base_partida(w)
+            for quien, nivel in (("Dora", "partida"), ("Eva", "director"), ("la Sombra", "secreto")):
+                l = Lote(quien, ambito=P1, nivel=nivel, doc=quien)
+                l.entidad(quien, l.frase(f"{quien} calla"))
+                publicar(w, l)
+            dice(w, "uno", "Dora", "Eva")
+            if concedida:
+                rev = revelacion(P1, [elemento("entidad", EVA)], Destinatario(tipo="personaje", id=ent("la Sombra")), 3)
+                assert corregir(w, "revelar", [EVA], {"revelacion": rev.model_dump(mode="json")}).concesiones_creadas == 1
+            r = w.apply_correction(orden("fusionar", [EVA], {"superviviente": DORA}), lectores=None if lo_ve else quien_dirige_sin_secretos(w))
+            dichos[lo_ve, concedida] = r.state, bool(r.equivalencias), r.identidad_revelada
+    assert dichos[False, False] == dichos[False, True] == dichos[True, False] == ("publicado", False, False)
+    assert dichos[True, True] == ("publicado", True, False)
+
+
+@pytest.mark.parametrize("semilla", range(26))
+def test_al_azar_nada_abre_la_equivalencia_que_alguien_cerro(semilla):
+    """Fundir (viéndolo todo o sin ver lo secreto), ingerir, cerrar, retirar y deshacer, en cualquier orden."""
+    azar, w, historia = random.Random(semilla), _escritor_en_memoria(), []
+    bruno, cerradas, fusiones = tres(w), set(), []
+    for n in range(14):
+        paso = azar.choice(["dice", "dice", "dice", "cierra", "retira", "funde", "funde", "deshace"])
+        vivas = [r["id"] for r in nodos(w, M.ENTIDAD, estado="vigente") if r["id"] in (DORA, EVA, GIL)]
+        dichas = [q for q in nodos(w, M.EQUIVALENCIA, estado="vigente") if q["evidencias"]]
+        if paso == "dice":
+            par, nivel = azar.choice(list(combinations(("Dora", "Eva", "Gil"), 2))), azar.choice(["partida", "partida", "secreto"])
+            l = Lote(f"n{n}", ambito=P1, nivel=nivel, doc=f"n{n}")
+            l.opera("equivalencia", [l.referir(ent(x)) for x in par], l.frase(f"{par[0]} es {par[1]}, según n{n}"))
+            hecho = w.publish(*l.lote()).state != "rechazado" and (par, nivel)
+        elif paso in ("cierra", "retira") and dichas:
+            q = azar.choice(dichas)
+            op, payload = ("retractar", {}) if paso == "retira" else ("cambiar_visibilidad", {"nivel": "secreto"})
+            corregir(w, op, [q["id"]], payload, n=str(n))
+            hecho = [a.split("|")[2] for x in [q, *nodos(w, M.EQUIVALENCIA, absorbida_en=q["id"])] for a in x["aportes"] if a.split("|")[0]]
+            cerradas |= set(hecho)
+        elif paso == "funde" and len(vivas) > 1:
+            x, y = azar.sample(vivas, 2)
+            lectores = azar.choice([None, quien_dirige_sin_secretos(w)])
+            o = orden("fusionar", [x], {"superviviente": y, "revela_identidad": azar.random() < .5}, n=str(n))
+            r = w.apply_correction(o, lectores=lectores)
+            hecho = r.state == "publicado" and (x[-4:], y[-4:], lectores is None)
+            fusiones += [str(n)] if hecho else []
+            for i in r.equivalencias if hecho else ():       # lo retirado que ve, si ahora dice que sí, vuelve
+                cerradas -= {a.split("|")[2] for a in nodo(w, M.EQUIVALENCIA, i)["aportes"]}
+        elif paso == "deshace" and fusiones:
+            cual = azar.choice(fusiones)
+            r = w.apply_correction(orden("deshacer", [EVA], undo_of=derive_id("cor", V, "fusionar", cual), n=str(n)))
+            hecho = r.state == "publicado" and cual
+            fusiones = [x for x in fusiones if x != hecho]
+        else:
+            continue
+        historia.append((paso, hecho))
+        nombres = {" ".join(sorted(map(ent, p))): p for p in combinations(("Dora", "Eva", "Gil"), 2)}
+        prohibidas = {f"{a} es {b}" for a, b in (nombres[c] for c in cerradas)}
+        delatan = {c for c in lo_que_ve(w, bruno) if c.split(",")[0] in prohibidas}
+        assert not delatan, f"semilla {semilla}: {delatan}\n" + "\n".join(map(str, historia))
 
 
 def test_quien_funde_sabe_lo_que_quedara_sin_clasificar_y_solo_lo_que_ve(esc):  # noqa: F811
@@ -185,6 +326,48 @@ def describe(esc, doc, nivel, texto, quien="Dora"):  # noqa: F811
 
 def se_lee(esc, de, bruno):  # noqa: F811
     return leer(esc, lambda b: [r["texto"] for r in descripciones_para(b, de, jugador(b, P1, bruno, 99))])
+
+
+def test_solo_se_ensenan_las_citas_de_los_apoyos_que_se_ven_enteros(esc):  # noqa: F811
+    """La que ve de un apoyo con otra que no ve diría que hay algo más."""
+    bruno = tres(esc)
+    l = Lote("doble", ambito=P1, nivel="partida", doc="doble")
+    una, otra = l.frase("Dora firma como Eva"), l.frase("Eva firma como Dora")
+    l.opera("equivalencia", [l.referir(DORA), l.referir(EVA)], una, otra)
+    publicar(esc, l)
+    dice(esc, "dos", "Dora", "Eva")
+    assert len(lo_que_ve(esc, bruno)) == 3
+    corregir(esc, "cambiar_visibilidad", [otra], {"nivel": "secreto"})
+    assert lo_que_ve(esc, bruno) == {"Dora es Eva, según dos"}
+
+
+@pytest.mark.parametrize("sesion", [None, 3])
+def test_lo_revelado_se_ve_sin_ver_sus_citas_haya_o_no_sesiones(esc, sesion):  # noqa: F811
+    """También por quien, además, alcanza después la pieza por su nivel: la cita sigue sin verla."""
+    _, bruno = base_partida(esc, sesiones=() if sesion is None else (sesion,))
+    l = Lote("quien", ambito=P1, nivel="partida", doc="quien")
+    for quien in ("Dora", "Eva"):
+        l.entidad(quien, l.frase(f"{quien} calla"))
+    publicar(esc, l)
+    describe(esc, "una", "director", "Una cantante")
+    dice(esc, "dos", "Dora", "Eva", nivel="director")
+    igual, = nodos(esc, M.EQUIVALENCIA)
+
+    def ve_bruno():
+        def mirar(b):
+            ctx = jugador(b, P1, bruno, 99)
+            if sesion is None:
+                ctx = ctx.model_copy(update={"topes": {P1.ambito_id: TopeSesion(estado="no_aplica")}})
+            return ([r["texto"] for r in descripciones_para(b, DORA, ctx)], visible(b, M.EQUIVALENCIA, igual["id"], ctx),
+                    evidencias_para(b, b.nodo(M.EQUIVALENCIA, igual["id"]), ctx))
+        return leer(esc, mirar)
+    assert ve_bruno() == ([], False, [])
+    for n, e in enumerate((ElementoRef(tipo="descripcion", id=DORA, subclave="director"), elemento("equivalencia_identidad", igual["id"]))):
+        rev = revelacion(P1, [e], Destinatario(tipo="personaje", id=bruno), sesion)
+        assert corregir(esc, "revelar", [e.id], {"revelacion": rev.model_dump(mode="json")}, n=str(n)).concesiones_creadas == 1
+    assert ve_bruno() == (["Una cantante"], True, [])
+    corregir(esc, "cambiar_visibilidad", [igual["id"]], {"nivel": "partida"})
+    assert ve_bruno() == (["Una cantante"], True, [])
 
 
 def test_se_guardan_todas_las_descripciones_y_la_que_se_ensena_no_depende_del_orden():

@@ -381,6 +381,8 @@ class EquivalenciaView(Modelo):
     equivalencia_id: ObjId
     entidades: list[ObjId] = Field(min_length=2, max_length=2)
     nombres: list[str] = Field(min_length=2, max_length=2)
+    evidences: list[EvidenceView] = Field(default_factory=list, description="De las fuentes por las que la ve. Si la puso una persona, puede no "
+                                          "haber ninguna.")
 
 
 class ParejaView(Modelo):

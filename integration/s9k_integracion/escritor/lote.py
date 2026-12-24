@@ -51,7 +51,7 @@ from s9k_contrato.publicacion import OrigenClasificacion, PublicationReceipt, Pu
 from s9k_contrato.validacion import es_1_2, fusion_revela_equivalencia, pendientes_del_escritor, validar_lote
 from s9k_contrato.web import ids_referidos
 
-from . import modelo as M, resolucion
+from . import equivalencias, modelo as M, resolucion
 from .contexto import (
     Contexto,
     NoAplicable,
@@ -388,6 +388,8 @@ class PlanificadorLote:
         self._precargar_eventos()
         b.buscar(M.EQUIVALENCIA, "clave_par", [clave_par(*map(self.cx.resolver, o.entity_ids), self.ambito_id, self._nota(o))
                                                for o in lote.identity_operations if o.op == IdentityOp.equivalencia])
+        if publicadas := {i for o in lote.identity_operations if o.op == IdentityOp.equivalencia for i in map(self.cx.resolver, o.entity_ids)}:
+            b.buscar(M.EQUIVALENCIA, "entidades", publicadas)
         b.precargar(M.PROPUESTA, [p.proposal_id for p in lote.revelaciones_propuestas])
         self.id_evidencia.clear()                            # dos citas iguales del lote son la misma en cuanto se publica una
 
@@ -829,6 +831,14 @@ class PlanificadorLote:
             ids, nota = self._evidencias(o.evidence_ids), self._nota(o)
             clave, suyo = clave_par(a, b, self.ambito_id, nota), aporte(ids, self._propio(o.restriccion_propuesta), o.entity_ids)
             ya = [r for r in self.b.buscar(M.EQUIVALENCIA, "clave_par", [clave]) if r["estado"] != resolucion.ANULADA]
+            if ya and nota is None and suyo not in (ya[0].get("aportes") or []) and (
+                    manda := equivalencias.apartada_que_manda(self.cx, ya[0], list(o.entity_ids))) is not None:
+                ya = [manda]
+                if not manda.get("union_retirada"):          # cerrada: suma allí su apoyo, y sigue cerrada
+                    self.b.cambiar(M.EQUIVALENCIA, manda["id"], aportes=sumar(manda.get("aportes"), [suyo]),
+                                   evidencias=sorted({*(manda.get("evidencias") or []), *ids}))
+                    self.id_equivalencia[o.op_id] = manda["id"]
+                    continue
             if ya and ya[0]["estado"] != "vigente":           # una persona la retiró: ni reaparece ni acumula citas
                 self._espera(M.EQUIVALENCIA, ya[0]["id"], o.evidence_ids, ya[0].get("evidencias") or [])
                 continue

@@ -688,6 +688,14 @@ def test_una_identidad_se_ve_por_la_fuente_que_se_ve_y_no_se_nota_que_hay_otra(a
     assert ve("jugador sin personaje") == ve("directora de P1") == [["Eva", "la Dama"]]
     leido = abrir(w, "jugador sin personaje").exportar()
     assert leido == solo_una and b"capa de la Dama" not in leido
+    citas = lambda quien: sorted(e.quote for x in abrir(w, quien).equivalencias(EVA) for e in x.evidences)  # noqa: E731
+    assert citas("jugador sin personaje") == ["Eva es la Dama"] and len(citas("directora de P1")) == 2
+    # Una tercera lo dice con dos citas juntas: si no ve una, la otra no sale como si lo dijera.
+    w.lote(iguales("firmas", "partida", "Eva firma con una rosa", "La Dama firma con la misma rosa"))
+    assert len(citas("jugador sin personaje")) == 3
+    una, = [r["id"] for (e, _, _), r in w.almacen.nodos.items() if e == M.EVIDENCIA and r["cita"] == "Eva firma con una rosa"]
+    corregir(w, "cambiar_visibilidad", [una], {"nivel": "secreto"}, "solo la cita")
+    assert citas("jugador sin personaje") == ["Eva es la Dama"] and len(citas("directora de P1")) == 4
 
 
 def test_la_identidad_que_puso_una_persona_no_lleva_citas_y_la_ve_quien_dirige():
@@ -696,7 +704,7 @@ def test_la_identidad_que_puso_una_persona_no_lleva_citas_y_la_ve_quien_dirige()
     w.lote(l)
     corregir(w, "fusionar", [EVA, dama], {"superviviente": EVA}, "son la misma")       # sin confirmar que se revela: no se funden
     x, = abrir(w, "directora de P1").equivalencias(EVA)
-    assert sorted(x.nombres) == ["Eva", "la Dama"] and abrir(w, "jugador sin personaje").equivalencias(EVA) == []
+    assert sorted(x.nombres) == ["Eva", "la Dama"] and not x.evidences and abrir(w, "jugador sin personaje").equivalencias(EVA) == []
     assert abrir(w, "jugador sin personaje").ficha(dama).preferred_label == "la Dama"
 
 

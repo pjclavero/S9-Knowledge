@@ -82,7 +82,8 @@ from s9k_integracion.escritor.lectura import (
     ver_afirmacion,
     visible as sostenido,
 )
-from s9k_integracion.escritor.niveles import apoyos_de, de_lectura, elegir_descripcion
+from s9k_integracion.escritor.niveles import apoyos_vistos, elegir_descripcion
+from s9k_integracion.escritor.ocultacion import restringe
 from s9k_integracion.escritor.quien import DE_CONTROL, DE_OTRAS
 
 from . import textos
@@ -300,12 +301,11 @@ class Proyeccion:
         """De una pieza que ve: ¿ve también algo con el nivel de la pieza? Puede ser el de un apoyo que no ve, y decirlo lo contaría."""
         return etiqueta not in M.CON_APOYOS or decidir_visibilidad(estado_de(self._b, r), self._ctx).visible
 
-    def _nivel_visto(self, etiqueta: str, r: Registro) -> str:
+    def nivel_visto(self, etiqueta: str, r: Registro) -> str:
         """El suyo o, si es de un apoyo que no ve, el del menos reservado de los que ve."""
         if self.ve_su_nivel(etiqueta, r):
             return r["nivel"]
-        suyos = [a.nivel.value for a in apoyos_de(de_lectura(self._b), r) if all(self._ve(M.EVIDENCIA, i) for i in a.citas)
-                 and self.ve_su_nivel(etiqueta, {**r, "nivel": a.nivel.value, "niveles_origen": list(a.origenes)})]
+        suyos = [a.nivel.value for a in apoyos_vistos(self._b, r, lambda x: self.ve_su_nivel(etiqueta, x), lambda i: self._ve(M.EVIDENCIA, i))]
         return min(suyos, key=lambda n: (sum(comparar_restriccion(NivelVisibilidad(n), m) == "mayor" for m in NivelVisibilidad), n), default=r["nivel"])
 
     def dirige(self, ambito_id: str) -> bool:
@@ -448,7 +448,8 @@ class Proyeccion:
     @cached_property
     def citadas(self) -> dict[str, tuple[str, EvidenceView]]:
         """Las citas de lo que ve, con su documento, en el orden en que se leen."""
-        citas = {e.evidence_id: e for x in [*(a.vista for a in self.afirmaciones.values()), *self.eventos.values()] for e in x.evidences}
+        citas = {e.evidence_id: e for x in [*(a.vista for a in self.afirmaciones.values()), *self.eventos.values(), *self.equivalencias.values()]
+                 for e in x.evidences}
         rs = sorted((self._b.nodo(M.EVIDENCIA, i) for i in citas), key=lambda r: (r["document_id"], r["inicio"], r["id"]))
         return {r["id"]: (r["document_id"], citas[r["id"]]) for r in rs}
 
@@ -639,13 +640,13 @@ class Proyeccion:
 
     @cached_property
     def equivalencias(self) -> dict[str, EquivalenciaView]:
-        """Las que ve por alguno de sus apoyos. No lleva sus citas: si las puso una persona no hay, y una suelta diría que hay otro apoyo del
-        que forma parte y que no ve entero."""
+        """Las que ve por alguno de sus apoyos, con las citas de esos y de ninguno más. Si la puso una persona, puede no tener."""
         res = {}
         for r in self._b.todos(M.EQUIVALENCIA):
             if self._ve(M.EQUIVALENCIA, r["id"]) and all(i in self.entidades for i in r["entidades"]):
                 res[r["id"]] = EquivalenciaView(equivalencia_id=r["id"], entidades=r["entidades"],
-                                                nombres=[self.entidades[i].label for i in r["entidades"]])
+                                                nombres=[self.entidades[i].label for i in r["entidades"]],
+                                                evidences=self._citas(i for i in evidencias_para(self._b, r, self._ctx) if self._citable(i)))
         return res
 
     @cached_property
@@ -1053,12 +1054,27 @@ class Proyeccion:
         rs = [r for r in registros_del_elemento(self._b, e) if r["ambito_id"] in self._cadena and self.muestra(etiqueta, r)]
         if etiqueta == M.DESCRIPCION:
             de = {a: [r for r in rs if r["ambito_id"] == a] for a in self._cadena}
-            rs = [r for suyas in de.values() if (r := elegir_descripcion([x for x in suyas if x["nivel"] != _USUARIO] or suyas)) is not None]
+            rs = [r for suyas in de.values() if (r := self._la_ofrecida(suyas)) is not None]
         res = [ElementoPublicadoView(elemento=e, texto_es=r["texto"] if etiqueta in (M.NOMBRE, M.DESCRIPCION) else texto, ambito_id=r["ambito_id"],
-                                     nivel=self._nivel_visto(etiqueta, r)
+                                     nivel=self.nivel_visto(etiqueta, r)
                                      if any(self._tiene(p, r["ambito_id"]) for p in (Permiso.clasificar, Permiso.dirigir)) else None)
                for r in rs]
         return sorted(res, key=lambda v: (self._cadena.index(v.ambito_id), v.model_dump_json()))
+
+    @staticmethod
+    def _la_ofrecida(suyas: list[Registro]) -> Registro | None:
+        """De las descripciones de un ámbito que ve y se llaman igual, la que se ofrece clasificar."""
+        return elegir_descripcion([r for r in suyas if r["nivel"] != _USUARIO] or suyas)
+
+    def se_cierran_con(self, e: ElementoRef, ambito_id: str, n: NivelVisibilidad) -> list[ElementoVisible]:
+        """Las otras descripciones que ve y que cerraría dejar en `n` la que se ofrece. Cuenta el nivel con el que ve cada una: el de una fuente
+        que no ve daría otra lista, y lo diría."""
+        suyas = [r for r in registros_del_elemento(self._b, e) if r["ambito_id"] == ambito_id and self._ve(M.DESCRIPCION, r["id"])]
+        ofrecida = self._la_ofrecida(suyas)
+        if n != NivelVisibilidad.usuario:                    # sus notas no las toca una orden sobre lo demás
+            suyas = [r for r in suyas if r["nivel"] != _USUARIO] or suyas
+        return sorted((ElementoVisible(elemento=e, texto_es=r["texto"]) for r in suyas
+                       if r is not ofrecida and restringe(n, NivelVisibilidad(self.nivel_visto(M.DESCRIPCION, r)))), key=lambda v: v.texto_es)
 
     def nombres_y_descripciones(self, entity_id: str) -> list[ElementoPublicadoView]:
         refs = {clave_elemento(e): e for etiqueta in (M.NOMBRE, M.DESCRIPCION) for r in self._b.buscar(etiqueta, "titular_id", [entity_id])
@@ -1131,7 +1147,7 @@ class Proyeccion:
             tocados = {(_POR_PREFIJO.get(prefijo_de(i) or ""), i) for i in r["objetivos"]}
             tocados |= {(e, i) for e, i, *_ in [*cambios["altas"], *cambios["cambios"]] if e not in _INTERNAS}
             tocados |= self._nombraba(r)
-            visibles[r["id"]] = r["id"] in suyas or all(e is not None and self._tocado_visible(e, i) for e, i in tocados)
+            visibles[r["id"]] = r["id"] in suyas or not self._sin_nombrar(r) and all(e is not None and self._tocado_visible(e, i) for e, i in tocados)
         return [AuditEntry(correction_id=r["id"], op=r["op"], author=r["autor"], reason_es=r["motivo_es"],
                            created_at=r["registrado_en"], undone=r["estado"] == "deshecha")
                 for r in rs if visibles[r["id"]] and (not r.get("deshace") or visibles.get(r["deshace"], False))]
@@ -1297,7 +1313,8 @@ class Proyeccion:
                 sin_verlas.setdefault(a["correccion_id"], set()).update(_afectadas(a))
         for r in sorted(self._b.todos(M.CORRECCION), key=lambda r: (r["revision"], r["id"])):
             op = CorrectionOp(r["op"])
-            if op in (CorrectionOp.revelar, CorrectionOp.revocar_revelacion) or (op == CorrectionOp.deshacer and r["deshace"] not in res):
+            if op in (CorrectionOp.revelar, CorrectionOp.revocar_revelacion) or (op == CorrectionOp.deshacer and r["deshace"] not in res) \
+                    or self._sin_nombrar(r):
                 continue
             permiso = res[r["deshace"]].permiso if op == CorrectionOp.deshacer else \
                 Permiso.clasificar if op == CorrectionOp.cambiar_visibilidad else Permiso.dirigir
@@ -1324,6 +1341,13 @@ class Proyeccion:
             if all(self._alcanza(x, permiso if x in propios else None, ns, {}) for x, ns in niveles.items()):
                 res[r["id"]] = _Correccion(r, frozenset(niveles), permiso, all(self._dirige(self._b.nodo(*x)["ambito_id"]) for x in propios))
         return res
+
+    @staticmethod
+    def _sin_nombrar(r: Registro) -> bool:
+        """Una guardada antes de que el escritor anotara de qué hablaba: puede ser de algo que no ve, así que no sale. En una revelación lo
+        dicen sus concesiones; en un deshacer, la que deshace."""
+        return r.get("nombradas") is None and CorrectionOp(r["op"]) not in (
+            CorrectionOp.revelar, CorrectionOp.revocar_revelacion, CorrectionOp.deshacer)
 
     @staticmethod
     def _nombraba(r: Registro) -> set[Clave]:
@@ -1405,7 +1429,7 @@ class Proyeccion:
         return sorted(res, key=lambda v: (v.elemento.tipo.value, v.texto_es, clave_elemento(v.elemento)))
 
     def pareja(self, equivalencia: Registro) -> ParejaView:
-        """Las dos entidades de una equivalencia, publicada o por publicar, sin su id: el de un ensayo no es el que tendría."""
+        """Las dos entidades de una equivalencia, publicada o por publicar, sin su id: aún puede no existir."""
         ids = equivalencia["entidades"]
         return ParejaView(entidades=ids, nombres=[self.entidades[i].label for i in ids])
 

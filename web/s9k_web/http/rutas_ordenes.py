@@ -21,7 +21,7 @@ from .. import textos
 from ..consultas import paginar
 from ..errores import (AplicadaEnParte, DeshacerAntesOtra, DeshacerSinVer, HayMasPorDecidir, NoEncontrado, OrdenNoAplicable,
                        PeticionInvalida, VistaCambiada)
-from ..vistas import AlcanceView, AvisoView, FragmentoView, NombreLegibleView
+from ..vistas import AlcanceView, AvisoView, ElementoVisible, FragmentoView, NombreLegibleView
 from . import etiquetas
 from .nucleo import LIMITE, Boveda, Web, entero, falta_motivo, formulario, ir
 from .rutas_boveda import BASE
@@ -59,6 +59,7 @@ class Propuesta:
     nivel: NivelVisibilidad
     cierre: AlcanceView | None = None
     lectura: NombreLegibleView | None = None
+    otras: list[ElementoVisible] | None = None                # de una descripción: las que se cierran con ella
     vista: str = ""
 
     @property
@@ -160,11 +161,16 @@ def registrar(app: FastAPI, web: Web) -> None:
             except NoEncontrado:                              # el nombre lo está viendo en la ficha: no se le descubre nada
                 raise NombreEnOtroAmbito from None
             return Propuesta(nivel, lectura=v, vista=huella(x.model_dump_json() for x in v.piezas))
+        if e.tipo == T.descripcion:
+            xs = b.ordenar("que_cierra_descripcion", e, nivel.value)
+            return Propuesta(nivel, otras=xs, vista=huella(x.model_dump_json() for x in xs))
         return Propuesta(nivel)
 
     def argumentos(p: Propuesta, f: Formulario) -> dict[str, Any]:
         """Lo que se ha elegido para lo que se enseñó. Si ya no es lo que hay, no se manda nada."""
         if p.lectura is None:
+            if p.otras is not None and f.texto("vista") != p.vista:
+                raise VistaCambiada
             return {"vista": f.texto("vista") or None} if p.cierre is not None else {}
         if f.texto("vista") != p.vista:
             raise VistaCambiada

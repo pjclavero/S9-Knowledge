@@ -191,6 +191,12 @@
   <ul>{% for x in p.ajenas %}<li>{{ x.pieza.elemento.tipo|es }} ({{ x.contexto_es }}): {{ x.pieza.texto_es }}</li>{% endfor %}</ul>
   {% endif %}
   <p class="ayuda">{{ p.lectura.aviso_es }}</p>
+{% elif p.otras is not none %}
+  {% if p.otras %}
+  <h3>También se {{ "cierra esta otra descripción" if p.otras|length == 1 else "cierran estas otras descripciones" }}</h3>
+  <ul>{% for x in p.otras %}<li>{{ x.texto_es }}</li>{% endfor %}</ul>
+  {% endif %}
+  <p>Sus citas y el documento del que sale conservan su nivel.</p>
 {% else %}
   <p>Cambia solo este elemento. Sus citas y el documento del que sale conservan su nivel.</p>
 {% endif %}

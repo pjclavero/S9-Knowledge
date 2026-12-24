@@ -42,7 +42,7 @@ from test_direccion import P1  # noqa: E402
 from test_http_administracion import con_la_cola_en_marcha  # noqa: E402
 from test_http_direccion import con_una_propuesta, dos_que_son_una  # noqa: E402
 from test_http_lectura import con, con_lo_del_sistema, rutas  # noqa: E402
-from test_http_ordenes import orden_a_ciegas  # noqa: E402
+from test_http_ordenes import orden_a_ciegas, otra_descripcion  # noqa: E402
 
 B = "/bovedas/{vault_id}"
 DE_P1 = f"?ambito={P1_}"
@@ -83,6 +83,7 @@ def poblar(w: Puesto) -> None:
     w.ordenes.autorizar_externo(w.raiz, V, "externo", True, "prueba")
     con_una_propuesta(m)
     dos_que_son_una(m)
+    otra_descripcion(m)
     doc, d = orden_a_ciegas(w), w["directora"]
     vista = w.ordenes.que_cierra(d, V, P1_, doc, "partida").huella
     w.ordenes.clasificar(d, V, P1_, ElementoRef(tipo="documento", id=doc), "partida", "es de la partida", vista=vista)
@@ -154,6 +155,7 @@ def lecturas(w: Puesto) -> list[Pagina]:
         Pagina("clasificar", "directora", clasificar, DE_P1 + "&nivel=personaje", {"elemento_id": clm("rumor")}),
         Pagina("clasificar-documento", "general", clasificar, "?nivel=secreto", {"tipo": "documento", "elemento_id": derive_id("doc", V, "cronica")}),
         Pagina("clasificar-nombre", "general", clasificar, f"?nivel=secreto&sub={sub}", {"tipo": "nombre", "elemento_id": DAMA}),
+        Pagina("clasificar-descripcion", "general", clasificar, "?nivel=referencia&sub=general", {"tipo": "descripcion", "elemento_id": ANA}),
         Pagina("fragmentos", "directora", B + "/documentos/{document_id}/fragmentos", DE_P1, doc("cuaderno")),
         Pagina("fragmento", "directora", B + "/documentos/{document_id}/fragmentos/{fragmento_id}", DE_P1,
                {**doc("cuaderno"), "fragmento_id": trozo.fragmento.elemento.id}),

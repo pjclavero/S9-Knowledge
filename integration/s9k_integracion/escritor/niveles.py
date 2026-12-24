@@ -77,10 +77,6 @@ def con_las_suyas(b: Borrador, r: Registro, aparte: bool = False) -> Iterator[tu
             yield from con_las_suyas(b, q, aparte or bool(q.get("union_aparte")))
 
 
-def citas_de(b: Borrador, r: Registro) -> list[str]:
-    return sorted({i for q, _ in con_las_suyas(b, r) for i in q.get("evidencias") or []})
-
-
 def _nivel_cita(e: Registro) -> N:
     return combinar_restrictivo(N(e["nivel"]), *map(N, e.get("niveles_origen") or [])) if expreso(e) else N(e["nivel"])
 
@@ -136,14 +132,19 @@ def elegir_descripcion(registros: Iterable[Registro], cadena: Sequence[str] = ()
     return min(registros, key=orden, default=None)
 
 
+def apoyos_vistos(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], ve_cita: Callable[[str], bool]) -> list[Apoyo]:
+    """Los que ve quien mira, con todas sus citas. `alcanza`: si ve una pieza de ese nivel. Si el nivel lo decidió alguien, hace falta
+    además verla con ese."""
+    decidida = not libre(r)
+    if decidida and not alcanza(r):
+        return []
+    return [a for a in apoyos_de(de_lectura(b), r) if all(map(ve_cita, a.citas)) and (decidida or
+            alcanza({**r, "nivel": a.nivel.value, "niveles_origen": list(a.origenes)}))]
+
+
 def sostenida_para(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], ve_cita: Callable[[str], bool]) -> bool:
-    """¿Ve quien mira algún apoyo suyo, con todas sus citas? `alcanza`: si ve una pieza de ese nivel. Si el nivel lo decidió alguien,
-    hace falta además verla con ese."""
+    """¿Ve alguno?"""
     if not r.get("aportes"):
         citas = r.get("evidencias") or []
         return alcanza(r) and (not citas or any(map(ve_cita, citas)))
-    decidida = not libre(r)
-    if decidida and not alcanza(r):
-        return False
-    return any(all(map(ve_cita, a.citas)) and (decidida or alcanza({**r, "nivel": a.nivel.value, "niveles_origen": list(a.origenes)}))
-               for a in apoyos_de(de_lectura(b), r))
+    return bool(apoyos_vistos(b, r, alcanza, ve_cita))
