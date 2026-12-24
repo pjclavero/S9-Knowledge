@@ -25,7 +25,7 @@ descartarlo ni darlo por bueno), tabla con una celda en dos renglones (rejilla d
 celdas) y el formulario como imagen suelta PNG y JPEG (dibujada con `pdftoppm -png/-jpeg`, leída con
 `leer_imagen`). Las tablas pueden llevar una celda vacía, que debe seguir vacía.
 
-Conjuntos (1.2.0): AJUSTE es la plantilla A (la de siempre, con sus variantes). COMPROBACIÓN es independiente: otra
+Conjuntos (1.3.0): AJUSTE es la plantilla A (la de siempre, con sus variantes). COMPROBACIÓN es independiente: otra
 plantilla (B: otros títulos, etiquetas, dos campos por fila con el valor en su recuadro, casillas DESPUÉS de la
 opción, tabla de cuatro columnas) y casos negativos que no tienen ni casillas ni campos: prosa a dos columnas con
 una línea acabada en «:» junto a la otra columna, dígitos en recuadros, viñetas «■» e iconos. Los umbrales solo
@@ -56,7 +56,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(RAIZ / "integration"), str(RAIZ / "contracts")]
 
 ANCHO_PT, ALTO_PT = 612.0, 792.0
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 AVISO = "Medición sintética (formularios inventados y degradados por código): no es calidad de H1."
 
 # ------------------------------------------------------------------ contenido inventado (genérico)
@@ -381,8 +381,61 @@ def dibujar_iconos(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo, dict]:
     return lz, _verdad_negativa([], items)
 
 
+def dibujar_fecha_en_recuadros(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo, dict]:
+    """Fechas DD/MM/AAAA con un dígito por recuadro: grupos de solo 2 recuadros (día, mes) separados por «/»."""
+    lz = Lienzo()
+    obligatorios = []
+    for k, etiqueta in enumerate(("Fecha de nacimiento", "Fecha de la solicitud")):
+        y = y0 + 45 * k
+        dia, mes, anio = f"{rng.randint(1, 28):02d}", f"{rng.randint(1, 12):02d}", str(rng.randint(1950, 2026))
+        lz.texto(60, y, etiqueta, 11)
+        x = 210.0
+        for g, grupo in enumerate((dia, mes, anio)):
+            for d in grupo:
+                lz.recuadro(x, y - 12, 15, 15, 1.0)
+                lz.texto(x + 4.5, y, d, 11)
+                x += 18
+            if g < 2:
+                lz.texto(x + 1, y, "/", 12)
+                x += 12
+        obligatorios += [dia, mes, anio]
+    return lz, _verdad_negativa([], obligatorios)
+
+
+def dibujar_ficha_junto_a_prosa(rng: random.Random, y0: float = 70.0) -> tuple[Lienzo, dict]:
+    """Ficha a la izquierda (etiquetas, alguna sin valor) y prosa ajena a la derecha, a la misma altura: una etiqueta
+    vacía no se une con el renglón de prosa."""
+    lz = Lienzo()
+    der = rng.sample(FRASES_DER, 8)
+    ficha = [("Equipo", None), ("Turno", rng.choice(["mañana", "tarde", "noche"])),
+             ("Responsable", rng.choice(NOMBRES)), ("Observaciones", None)]
+    prohibidos = []
+    for i, (etq, val) in enumerate(ficha):
+        lz.texto(60, y0 + i * 16, f"{etq}: {val}" if val else f"{etq}:", 10)
+        if val is None:
+            prohibidos.append(f"{etq}: {der[i]}")
+    for i, b in enumerate(der):
+        lz.texto(320, y0 + i * 16, b, 10)
+    return lz, _verdad_negativa(prohibidos, der)
+
+
+def dibujar_titulo_que_cruza(rng: random.Random, y0: float = 70.0) -> tuple[Lienzo, dict]:
+    """Un título a todo el ancho (acabado en «:») sobre prosa a dos columnas con una línea acabada en «:»: el
+    título no convierte el medianil en un formulario."""
+    lz = Lienzo()
+    lz.texto(60, y0, "Lo que contaron aquella noche los vecinos de la villa:", 13)
+    izq, der = rng.sample(FRASES_IZQ, 6), rng.sample(FRASES_DER, 6)
+    k = rng.randint(1, 3)
+    izq[k] = f"{izq[k]} y dijo:"
+    for i, (a, b) in enumerate(zip(izq, der)):
+        lz.texto(60, y0 + 24 + i * 16, a, 10)
+        lz.texto(320, y0 + 24 + i * 16, b, 10)
+    return lz, _verdad_negativa([f"{izq[k]} {der[k]}"], [izq[k], der[k]])
+
+
 NEGATIVOS = (("prosa", dibujar_prosa_dos_columnas), ("digitos", dibujar_digitos_en_recuadros),
-             ("vinetas", dibujar_vinetas), ("iconos", dibujar_iconos))
+             ("vinetas", dibujar_vinetas), ("iconos", dibujar_iconos), ("fecha", dibujar_fecha_en_recuadros),
+             ("ficha_prosa", dibujar_ficha_junto_a_prosa), ("titulo", dibujar_titulo_que_cruza))
 
 
 # ------------------------------------------------------------------ degradaciones (numpy, sin Pillow)

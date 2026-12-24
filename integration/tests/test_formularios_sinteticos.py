@@ -195,6 +195,11 @@ def test_generador_verdad_y_puntuacion():
     assert all(not c.verdad["casillas"] and not c.verdad["campos"] and c.verdad["obligatorios"] for c in negativos)
     assert {c.formato for c in todos} == {"pdf", "png", "jpg"}
     # Un negativo se puntúa por lo inventado (unión falsa) y lo perdido.
+    ficha = next(c for c in negativos if c.nombre == "neg_ficha_prosa-limpio")
+    assert len(ficha.verdad["prohibidos"]) == 2
+    assert all(x.split(": ", 1)[1] in ficha.verdad["obligatorios"] for x in ficha.verdad["prohibidos"])
+    fecha = next(c for c in negativos if c.nombre == "neg_fecha-limpio")
+    assert sorted(len(x) for x in fecha.verdad["obligatorios"]) == [2, 2, 2, 2, 4, 4]
     prosa = next(c for c in negativos if c.nombre == "neg_prosa-limpio")
     izq, der = prosa.verdad["obligatorios"]
     assert izq.endswith(":") and prosa.verdad["prohibidos"] == [f"{izq} {der}"]
