@@ -146,6 +146,17 @@ def test_lo_que_no_se_puede_descartar_en_otra_version_se_oculta_y_se_avisa(esc):
     assert aviso["elemento_clave"].startswith("evidencia|") and aviso["evidencias"] == [corta]
 
 
+@pytest.mark.parametrize("pieza", ["fragmento", "cita"])
+def test_un_pasaje_muy_corto_y_retocado_en_otra_version_tambien_se_oculta(esc, pieza):  # noqa: F811
+    publicar(esc, version(1, [[CANTA], ["Abre con cobre"], [MAR], [NUEVA]]))
+    publicar(esc, version(2, [[CANTA], ["Abre con plata"], [MAR]]))
+    cita, = nodos(esc, M.EVIDENCIA, cita="Abre con plata")
+    corregir(esc, "cambiar_visibilidad", [cita["chunk_id"] if pieza == "fragmento" else cita["id"]], {"nivel": "secreto"})
+    assert a_la_vista(esc) == (hechos(CANTA, MAR), {CANTA, MAR, NUEVA})
+    aviso, = nodos(esc, M.AVISO, clase="nivel", estado="pendiente")
+    assert aviso["evidencias"] == [e["id"] for e in nodos(esc, M.EVIDENCIA, cita="Abre con cobre")]
+
+
 def test_un_nombre_oculto_no_se_ve_en_las_frases_nuevas_que_lo_dicen(esc):  # noqa: F811
     apodo, frase = "Sombra de Invierno", "Sombra de Invierno paga la cena de todos"
     presenta = f"Dora, llamada {apodo}, canta"

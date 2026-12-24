@@ -78,13 +78,14 @@ def huella_de(ch: SourceChunk) -> str | None:
     return M.huella(*todas) if todas else None
 
 
-def texto_de(ch: SourceChunk) -> dict[str, list[str]] | None:
+def texto_de(ch: SourceChunk) -> dict[str, list[str] | None] | None:
     """Contenido del registro `S9KTexto` de un fragmento: con qué comparar su texto, sin guardarlo. Va aparte porque ocupa
     y solo hace falta cuando hay algo oculto."""
     partes = [palabras(t) for _, t in _partes(ch)]
     todas = [p for ps in partes for p in ps]
     principio, fin = _bordes(todas)
-    return {"trozos": sorted({t for ps in partes for t in trozos(ps)}), "principio": principio, "fin": fin} if todas else None
+    return {"trozos": sorted({t for ps in partes for t in trozos(ps)}), "principio": principio, "fin": fin,
+            "palabras": _sueltas(todas) if len(todas) < TROZO else None} if todas else None
 
 
 # ----------------------------------------------------------------- lo ocultado
@@ -140,6 +141,17 @@ def _se_solapan(a: Sequence[str], b: Sequence[str]) -> bool:
         tuple(x[-n:]) == tuple(y[:n]) for x, y in ((a, b), (b, a)) for n in range(1, min(len(x), len(y), 3)))
 
 
+def _sueltas(ps: Iterable[str]) -> list[str]:
+    return sorted({_trozo([p]) for p in ps})
+
+
+def _podria_ser(ps: Sequence[str], sueltas: Iterable[str]) -> bool:
+    """Un texto oculto de menos de `TROZO` palabras no tiene trozos que comparar, y retocado no se reconoce: basta con que
+    la cita tenga la mitad de sus palabras, o con que sea tan corta que podría ser justo lo retocado."""
+    sueltas = set(sueltas)
+    return len(ps) < TROZO or 2 * len(sueltas & set(_sueltas(ps))) >= len(sueltas)
+
+
 def _dice(ps: Sequence[str], oculto: Registro | None, suyo: Registro | None) -> bool | None:
     """¿Dice esa cita algo del fragmento oculto, del que solo hay huellas? `suyo`: las del fragmento de la cita. `None`:
     no se puede descartar."""
@@ -149,9 +161,8 @@ def _dice(ps: Sequence[str], oculto: Registro | None, suyo: Registro | None) -> 
     principio, fin = _bordes(ps)
     if _contiene(ps, ocultos) or set(principio) & set(oculto["fin"]) or set(fin) & set(oculto["principio"]):
         return True
-    corto = max(int(t.split(":")[0]) for t in ocultos)       # menos de `TROZO` si el fragmento oculto no llega
-    if corto < TROZO:
-        return False if len(ps) >= corto else None
+    if oculto.get("palabras"):                               # el fragmento oculto no llega a un trozo
+        return None if _podria_ser(ps, oculto["palabras"]) else False
     en_comun = ocultos & suyos
     if not en_comun and not any(t.startswith(f"{n}:") for t in suyos for n in range(1, TROZO)) and not (
             set(suyo["principio"]) & set(oculto["fin"]) or set(suyo["fin"]) & set(oculto["principio"])):
@@ -183,7 +194,12 @@ def en_otras_versiones(b: Borrador, etiqueta: str, r: Registro) -> list[tuple[st
             continue
         if e["chunk_id"] in iguales or any(_se_solapan(ps, t) for t in textos if tuple(ps) not in a_la_vista):
             res.append((M.EVIDENCIA, i, True))
-        elif etiqueta == M.FRAGMENTO and tuple(ps) not in a_la_vista:
+        elif tuple(ps) in a_la_vista:
+            continue
+        elif etiqueta == M.EVIDENCIA:
+            if any(len(t) < TROZO and _podria_ser(ps, _sueltas(t)) for t in textos):
+                res.append((M.EVIDENCIA, i, False))
+        else:
             dice = _dice(ps, b.nodo(M.TEXTO, suyo), b.nodo(M.TEXTO, e["chunk_id"]))
             if dice is not False:
                 res.append((M.EVIDENCIA, i, bool(dice)))
