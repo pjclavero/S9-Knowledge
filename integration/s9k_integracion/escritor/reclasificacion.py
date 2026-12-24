@@ -429,8 +429,8 @@ def _trasladar_fuente(cx: Contexto, d: Registro, destino: AmbitoRef, niveles: di
     comun = {"ambito_id": destino.ambito_id, "nivel_humano": False, "session_id": None, "session_order": None}
 
     def nuevo(n: N, *piezas: str) -> dict[str, Any]:
-        n = combinar_restrictivo(n, *(decididos[i] for i in piezas if i in decididos))
-        return {**comun, "nivel": n.value, "niveles_origen": [n.value], "nivel_humano": bool(piezas) and piezas[0] in decididos}
+        origen, n = n, combinar_restrictivo(n, *(decididos[i] for i in piezas if i in decididos))
+        return {**comun, "nivel": n.value, "niveles_origen": [origen.value], "nivel_humano": bool(piezas) and piezas[0] in decididos}
     # Revisión 0: sus lotes vuelven a traer todas las versiones, en su orden.
     cx.b.cambiar(M.DOCUMENTO, d["id"], **nuevo(niveles[primero.chunk_id]), revision=0, source_hash=primero.source_hash,
                  ultima_revision=None, ultimo_hash=None, ultimo_nivel=None, ultima_version=None, en_revision=None)
@@ -524,6 +524,7 @@ class _Decisiones:
         self.elementos = [(e, h) for e in (M.NOMBRE, M.DESCRIPCION, M.EVENTO, M.EQUIVALENCIA) for r in b.listar(e)
                           if set(r.get("evidencias") or []) & citas and (h := _decidido(dict(r), [r]))]
         documento = apoyos[0]["document_id"] if apoyos else None
+        self.esperan = set(cx.en_espera_de(documento)) if documento else set()
         self.fuente = [(e, r["id"], N(r["nivel"])) for e, rs in (
             (M.EVIDENCIA, [b.nodo(M.EVIDENCIA, i) for i in sorted(citas)]),
             (M.FRAGMENTO, b.buscar(M.FRAGMENTO, "document_id", [documento]) if documento else [])) for r in rs if r["nivel_humano"]]
@@ -534,7 +535,7 @@ class _Decisiones:
         self.documento_id, self.inf, self.aplicadas = documento_id, inf, set()
         for etiqueta, i, nivel in self.fuente:
             self._ocultar(etiqueta, i, [nivel])
-            if etiqueta == M.FRAGMENTO and b.nodo(etiqueta, i).get("cautela_de"):     # sigue esperando a que alguien lo decida
+            if etiqueta == M.FRAGMENTO and i in self.esperan:     # sigue esperando a que alguien lo decida
                 self.cx.por_decidir(i)
             inf.decisiones_trasladadas += 1
         hoy = {(a["lote_id"], a["afirmacion_lote_id"]): a["afirmacion_id"]

@@ -84,10 +84,10 @@ def ocultar(esc, l, pieza):  # noqa: F811
     ("cambiar los límites", [[CANTA, SECRETO], [MAR, NUEVA]], [CANTA, MAR, NUEVA], None),
     ("partir el pasaje", [[CANTA], [SECRETO[:23]], [SECRETO[24:]], [MAR]], [CANTA, MAR], None),
     ("retocar una palabra", [[CANTA], [RETOCADO], [MAR]], [CANTA, MAR], [1]),
-    ("retocar y editar otro", [[NUEVA], [RETOCADO], [MAR]], [NUEVA, MAR], [1]),
+    ("retocar y editar otro", [[NUEVA], [RETOCADO], [MAR]], [MAR], [0, 1]),
     ("borrar el pasaje", [[CANTA], [MAR]], [CANTA, MAR], []),
     ("borrarlo y añadir otro", [[CANTA], [NUEVA], [MAR]], [CANTA, MAR], [1]),
-    ("borrarlo y añadir en su sitio y fuera", [[CANTA], [NUEVA], [MAR], [OTRA]], [CANTA, MAR, OTRA], [1])])
+    ("borrarlo y añadir en su sitio y fuera", [[CANTA], [NUEVA], [MAR], [OTRA]], [CANTA, MAR], [1, 3])])
 def test_lo_oculto_sigue_a_su_texto_en_la_version_siguiente(esc, pieza, caso, fragmentos, visto, por_decidir):  # noqa: F811
     publicar(esc, l := version(1, V1))
     assert a_la_vista(esc) == (hechos(CANTA, SECRETO, MAR), {CANTA, SECRETO, MAR})
@@ -111,12 +111,14 @@ def test_solo_una_persona_vuelve_a_abrir_y_lo_que_abre_sigue_abierto(esc):  # no
     publicar(esc, l := version(1, V1))
     ocultar(esc, l, "fragmento")
     publicar(esc, version(2, [[NUEVA], [RETOCADO], [MAR]]))
-    assert a_la_vista(esc)[0] == hechos(NUEVA, MAR)
-    publicar(esc, version(3, [[NUEVA], [RETOCADO], [MAR], [OTRA]]))      # lo retocado sigue por decidir; lo demás, a la vista
-    assert a_la_vista(esc)[0] == hechos(NUEVA, MAR, OTRA)
+    assert a_la_vista(esc)[0] == hechos(MAR)
+    publicar(esc, l := version(3, [[NUEVA], [RETOCADO], [MAR], [OTRA]]))   # sin decidir qué es ahora, todo lo nuevo espera
+    assert a_la_vista(esc)[0] == hechos(MAR)
     decidir(esc, 3, RETOCADO, "b")
+    assert a_la_vista(esc)[0] == hechos(MAR, RETOCADO) | {("esconde", RETOCADO)}
+    corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "partida", "por_decidir": True}, n="todo")
     vistos = hechos(NUEVA, MAR, RETOCADO, OTRA) | {("esconde", RETOCADO)}
-    assert a_la_vista(esc)[0] == vistos and not avisados(esc) & {f["id"] for f in version(3, [[NUEVA], [RETOCADO], [MAR], [OTRA]]).frases}
+    assert a_la_vista(esc)[0] == vistos and avisados(esc) == {cita_de(esc, 2, RETOCADO)["chunk_id"]}
     # Todo decidido: lo nuevo se publica como siempre. Pero lo que se ocultó, si vuelve, sigue oculto.
     publicar(esc, version(4, [[NUEVA], [RETOCADO], [MAR], [OTRA], [ULTIMA]]))
     assert a_la_vista(esc)[0] == vistos | hechos(ULTIMA)
@@ -158,13 +160,13 @@ def test_lo_que_no_se_puede_descartar_en_otra_version_se_oculta_y_se_avisa(esc):
 
 @pytest.mark.parametrize("pieza", ["fragmento", "cita"])
 def test_un_pasaje_muy_corto_y_retocado_en_otra_version_tambien_se_oculta(esc, pieza):  # noqa: F811
-    publicar(esc, version(1, [[CANTA], ["Abre con cobre"], [MAR], [NUEVA]]))
+    publicar(esc, version(1, [[CANTA], ["Entra con cobre"], [MAR], [NUEVA]]))
     publicar(esc, version(2, [[CANTA], ["Abre con plata"], [MAR]]))
     cita, = nodos(esc, M.EVIDENCIA, cita="Abre con plata")
     corregir(esc, "cambiar_visibilidad", [cita["chunk_id"] if pieza == "fragmento" else cita["id"]], {"nivel": "secreto"})
     assert a_la_vista(esc) == (hechos(CANTA, MAR), {CANTA, MAR, NUEVA})
     aviso, = nodos(esc, M.AVISO, clase="nivel", estado="pendiente")
-    assert aviso["evidencias"] == [e["id"] for e in nodos(esc, M.EVIDENCIA, cita="Abre con cobre")]
+    assert aviso["evidencias"] == [e["id"] for e in nodos(esc, M.EVIDENCIA, cita="Entra con cobre")]
 
 
 def test_un_nombre_oculto_no_se_ve_en_las_frases_nuevas_que_lo_dicen(esc):  # noqa: F811
@@ -203,8 +205,8 @@ def test_lo_que_espera_decision_sigue_esperando_si_el_documento_cambia_de_ambito
     ocultar(esc, l, "fragmento")
     publicar(esc, l := version(2, [[NUEVA], [RETOCADO], [MAR]]))
     mover(esc, l, P2)
-    assert a_la_vista(esc, P2) == (hechos(NUEVA, MAR), {CANTA, MAR, NUEVA}) and a_la_vista(esc) == (set(), set())
-    assert avisados(esc) == {cita_de(esc, 2, RETOCADO)["chunk_id"]}
+    assert a_la_vista(esc, P2) == (hechos(MAR), {CANTA, MAR}) and a_la_vista(esc) == (set(), set())
+    assert avisados(esc) == {cita_de(esc, 2, f)["chunk_id"] for f in (NUEVA, RETOCADO)}
     assert {a["ambito_id"] for a in nodos(esc, M.AVISO, clase="por_decidir", estado="pendiente")} == {P2.ambito_id}
 
 
@@ -248,6 +250,84 @@ def test_lo_que_no_se_puede_acotar_se_resuelve_con_una_sola_decision(esc):  # no
     assert a_la_vista(esc) == (hechos(CANTA, NUEVA, OTRA, MAR), {CANTA, NUEVA, OTRA, MAR}) and avisados(esc) == set()
     corregir(esc, "deshacer", [l.doc], undo_of=derive_id("cor", V, "cambiar_visibilidad", "todo"))
     assert a_la_vista(esc) == cerrado and avisados(esc) == esperan
+
+
+def test_una_sola_decision_no_abre_lo_que_dice_algo_de_lo_ocultado(esc):  # noqa: F811
+    """Ocultado «A + S»: vuelven A retocada y S literal, cada una en su fragmento, y además un texto nuevo."""
+    publicar(esc, l := version(1, [[CANTA], [NUEVA, SECRETO], [MAR]]))
+    ocultar(esc, l, "fragmento")
+    publicar(esc, l := version(2, [[CANTA], [NUEVA.replace("vieja", "nueva")], [SECRETO], [MAR], [OTRA]]))
+    suyos = {l.frases[1]["id"], l.frases[2]["id"]}
+    assert a_la_vista(esc)[0] == hechos(CANTA, MAR) and avisados(esc) == suyos | {l.frases[4]["id"]}
+    corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "partida", "por_decidir": True}, n="abre")
+    assert a_la_vista(esc) == (vistos := (hechos(CANTA, MAR, OTRA), {CANTA, MAR, OTRA})) and avisados(esc) == suyos
+    corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "partida", "por_decidir": True}, n="otra", estado="rechazado")
+    corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto", "por_decidir": True}, n="cierra")
+    assert a_la_vista(esc) == vistos and avisados(esc) == set()
+
+
+def test_lo_ocultado_en_una_cita_no_se_suelta_al_abrir_su_fragmento(esc):  # noqa: F811
+    publicar(esc, l := version(1, V1))
+    ocultar(esc, l, "cita")
+    publicar(esc, l := version(2, [[SECRETO, CANTA], [MAR]]))
+    corregir(esc, "cambiar_visibilidad", [l.frases[0]["id"]], {"nivel": "partida"}, n="abre")
+    publicar(esc, l := version(3, [[CANTA], [SECRETO, MAR]]))
+    assert a_la_vista(esc) == (hechos(CANTA, MAR), {CANTA, MAR}) and avisados(esc) == {l.frases[1]["id"]}
+
+
+@pytest.mark.parametrize("pieza", ["fragmento", "cita"])
+def test_cerrar_y_abrir_el_documento_no_abre_lo_que_se_oculto_aparte(esc, pieza):  # noqa: F811
+    publicar(esc, l := version(1, V1))
+    cita = cita_de(esc, 1, SECRETO)
+    corregir(esc, "cambiar_visibilidad", [cita["chunk_id"] if pieza == "fragmento" else cita["id"]], {"nivel": "director"}, n="pieza")
+    for nivel in ("secreto", "partida"):
+        corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": nivel}, n=nivel)
+    publicar(esc, version(2, V1))
+    assert a_la_vista(esc)[1] == {CANTA, MAR}
+
+
+def test_repetir_que_un_documento_es_reservado_cierra_lo_que_se_abrio_entre_medias(esc):  # noqa: F811
+    publicar(esc, l := version(1, V1))
+    corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="una")
+    corregir(esc, "cambiar_visibilidad", [cita_de(esc, 1, CANTA)["id"]], {"nivel": "partida"}, n="abre")
+    assert a_la_vista(esc)[1] == {CANTA}
+    corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="dos")
+    assert a_la_vista(esc)[1] == set()
+
+
+def test_lo_movido_y_retocado_se_avisa_aunque_nada_lo_cite(esc):  # noqa: F811
+    publicar(esc, l := version(1, V1))
+    ocultar(esc, l, "fragmento")
+    movido = "Bajo el viejo altar esconde Dora aquella llave dorada"
+    publicar(esc, l := version(2, [[CANTA], [MAR], [movido]], citadas=[CANTA, MAR]))
+    suyo = l.frases[2]["id"]
+    assert avisados(esc) == {suyo} and nodo(esc, M.FRAGMENTO, suyo)["nivel"] == "secreto" and nodo(esc, M.FRAGMENTO, suyo)["hereda_de"]
+
+
+def test_solo_un_lote_que_unicamente_anade_deja_como_estaba_la_revision_exigible(esc):  # noqa: F811
+    def sube():
+        b, antes = nodo(esc, M.BOVEDA, V), sube.exigible
+        sube.exigible = b["revision_exigible"]
+        assert sube.exigible in (antes, b["revision"])
+        return sube.exigible == b["revision"]
+    sube.exigible = None
+    assert sube()                                                             # el catálogo de la fixture
+    publicar(esc, l := version(1, V1))
+    assert not sube()
+    publicar(esc, otra := ajeno("otra", "Dora paga la cena"))                 # más citas de quien ya estaba
+    assert not sube()
+    ocultar(esc, l, "cita")
+    assert sube()
+    publicar(esc, l := version(2, V1))
+    assert sube()
+    publicar(esc, ajeno("tercera", "Dora cierra la puerta"))
+    assert not sube()
+    mover(esc, otra, P2)
+    assert sube()
+    publicar(esc, ajeno("cuarta", "Dora barre el patio"))
+    assert not sube()
+    esc.retirar_fuente(V, l.doc, autor="ana", motivo="prueba")
+    assert sube()
 
 
 def test_un_nombre_corto_que_desaparece_no_cierra_nada(esc):  # noqa: F811

@@ -157,6 +157,10 @@ class PlanificadorLote:
         ch = self.chunks.get(chunk_id)
         return N.pendiente_clasificacion if ch is None or self.cuarentena else (ch.visibilidad_documental or N.pendiente_clasificacion)
 
+    def _origenes(self, chunk_id: str, nivel: N) -> list[N]:
+        """Lo que dice la fuente de lo que nace, no lo que hereda de una persona: así se sabe después qué puso cada una."""
+        return [self._nivel_declarado(chunk_id), *([nivel] if nivel == N.pendiente_clasificacion else [])]
+
     def _nivel_documento(self, chunk_id: str) -> N:
         """Lo que un fragmento dice del documento entero: lo que declara, aunque una persona haya ocultado ese texto."""
         r = self.b.nodo(M.FRAGMENTO, chunk_id)
@@ -446,7 +450,7 @@ class PlanificadorLote:
         contexto = combinar_restrictivo(nivel, *[r.visibilidad for r in ch.visual_regions if r.visibilidad])
         if self.b.nodo(M.FRAGMENTO, cid) is None:
             h = self._herencia(cid)
-            self.cx.crear_elemento(M.FRAGMENTO, cid, ElementoRef(tipo=T.fragmento, id=cid), ambito_id, nivel, [nivel],
+            self.cx.crear_elemento(M.FRAGMENTO, cid, ElementoRef(tipo=T.fragmento, id=cid), ambito_id, nivel, self._origenes(cid, nivel),
                                    revision_documento=ch.document_revision, inicio=ch.char_start, fin=ch.char_end,
                                    nivel_contexto=contexto.value, document_id=ch.document_id, source_hash=ch.source_hash,
                                    secuencia=ch.sequence, session_id=ch.session_id, session_order=ch.session_order,
@@ -528,7 +532,7 @@ class PlanificadorLote:
                 h = self._herencia_cita(e)
                 self._origen(e)
                 self.cx.crear_elemento(
-                    M.EVIDENCIA, ident, ElementoRef(tipo=T.evidencia, id=ident), self.ambito_id, nivel, [nivel],
+                    M.EVIDENCIA, ident, ElementoRef(tipo=T.evidencia, id=ident), self.ambito_id, nivel, self._origenes(e.chunk_id, nivel),
                     clave_cita=self._clave_cita(e), document_id=e.document_id, source_hash=e.source_hash, chunk_id=e.chunk_id,
                     cita=e.quote, inicio=e.char_start, fin=e.char_end, pagina=e.page, region_id=e.region_id,
                     caja=volcar(e.bbox) if e.bbox else None, anclada=e.anchor_verified, privacidad=privacidad.value)
