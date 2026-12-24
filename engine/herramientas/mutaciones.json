@@ -291,8 +291,8 @@
  ],
  "AUD5_misma_conjunta_solo_con_sus_dos_citas": [
   "engine/s9k_engine/engine.py",
-  "            return [self.frases_pieza(por_clave[x], 1)[0] for x in t], {aud[z] for z in t}",
-  "            return [self.frases_pieza(por_clave[x], 1)[0] for x in t[:2]], {aud[z] for z in t[:2]}"
+  "            return [self.frases_pieza(por_clave[z], 1)[0] for z in t], {aud[z] for z in t}",
+  "            return [self.frases_pieza(por_clave[z], 1)[0] for z in (x, y)], {aud[z] for z in (x, y)}"
  ],
  "AUD6_pendiente_de_la_vista_mayor": [
   "engine/s9k_engine/identity.py",

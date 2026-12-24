@@ -905,7 +905,9 @@ guarda como buena ninguna respuesta cortada o sin filas.
 
 Pruebas en `test_audiencias.py`:
 - La propiedad: 8 escenarios generados, con varios órdenes, uno o dos lotes, ≥7 grupos del mismo nombre, partida + referencia + secreto + dos personajes y fragmentos sin clasificar. Cada audiencia, cada par de audiencias y la vista completa se comparan con su propia ejecución. Cuenta y muestra los casos «igual», «más separado» y «pendiente», y exige al menos un 60 % de «igual».
-- Un caso por hallazgo.
+- Cinco escenarios dirigidos, porque las semillas no llegaban a «más separado» ni a «pendiente» (CI de 8da06921: 182 iguales, 0 y 0). Son tres en los que solo una audiencia une un nombre y un apodo (secreto sobre general, personaje sobre partida, cita restringida en medio), una publicada confirmada que otra audiencia ve separada (dos lotes) y uno sin presupuesto para la pregunta por audiencia. Cada uno debe llegar a su rama. En total se exige al menos un 60 % de «igual», 4 «más separado» y 1 «pendiente».
+- La búsqueda simulada busca, como B, el nombre del perfil y sus alias.
+- Un caso por hallazgo (más el caso contrario del 1: lo secreto sin puente se vincula a la publicada general).
 - E2 y E4.
 - La regresión de un solo nivel: el mismo lote entero y las mismas peticiones en general, secreto, partida y sin clasificar.
 

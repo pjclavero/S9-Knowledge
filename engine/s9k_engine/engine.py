@@ -1932,15 +1932,16 @@ class _Ejecucion:
         uso_extra = {k: getattr(self.uso_ver, k) - getattr(uso1, k) for k in ("calls", "prompt_tokens",
                                                                               "completion_tokens")}
 
-        def citas_conj(t) -> tuple:
-            """Una «misma» conjunta se apoya en todas las citas de la pregunta y vale para quien las ve todas."""
-            return [self.frases_pieza(por_clave[x], 1)[0] for x in t], {aud[z] for z in t}
+        def citas_conj(t, x, y) -> tuple:
+            """La «misma» conjunta que une x e y se apoya en TODAS las citas de la pregunta (no solo en las de x e y)
+            y vale para quien las ve todas (hallazgo 5)."""
+            return [self.frases_pieza(por_clave[z], 1)[0] for z in t], {aud[z] for z in t}
         for t in propias[principal]:
             if t in conj and ver.get(conj[t]) == Veredicto.misma:
                 for x in t:
                     for y in t:
                         if x < y:
-                            citas, auds = citas_conj(t)
+                            citas, auds = citas_conj(t, x, y)
                             poner_p(x, y, Veredicto.misma, citas, auds)
                             self.recordar_par(par(x, y), Veredicto.misma, auds, citas)
         # Grupos sin «misma» (o sin respuesta válida): sus pares, uno a uno. Los de la principal, como siempre.
@@ -1995,11 +1996,10 @@ class _Ejecucion:
                 for t in propias[V]:
                     v = ver.get(conj[t]) if t in conj else None
                     if v == Veredicto.misma:
-                        citas, auds = citas_conj(t)
                         for x in t:
                             for y in t:
                                 if x < y:
-                                    poner(x, y, v, auds, citas)
+                                    poner(x, y, v, *citas_conj(t, x, y)[::-1])
                     elif v is not None:
                         for x in t:
                             for y in t:

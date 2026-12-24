@@ -81,8 +81,9 @@ def publicada(nombre, cita, nivel="general", alias=()):
 
 
 class Busqueda:
-    """Candidatas publicadas por nombre, con el alcance aplicado como B (`busqueda.en_alcance`): nivel de la candidata
-    menor o igual que el del alcance; sin alcance o sin clasificar, solo `general`. Registra cada consulta."""
+    """Candidatas publicadas por nombre o alias, con el alcance aplicado como B (`busqueda.en_alcance`): nivel de la
+    candidata menor o igual que el del alcance; sin alcance o sin clasificar, solo `general`. Como B
+    (`find_contextual_detallado`), busca el nombre del perfil y sus alias. Registra cada consulta."""
 
     def __init__(self, candidatas=()):
         self.candidatas = list(candidatas)
@@ -103,9 +104,9 @@ class Busqueda:
             if nivel is None or str(nivel) == "pendiente_clasificacion":
                 return str(c.nivel_visibilidad) == "general"
             return comparar_restriccion(c.nivel_visibilidad, nivel) in ("menor", "igual")
-        nombre = _sin_articulo(profile.name)
-        return [c for c in self.candidatas if cabe(c) and (_sin_articulo(c.preferred_label) == nombre or any(
-            _sin_articulo(a.text) == nombre for a in c.aliases))][:limit]
+        buscadas = {_sin_articulo(n) for n in [profile.name, *profile.aliases]}
+        return [c for c in self.candidatas if cabe(c) and ({_sin_articulo(c.preferred_label)} | {
+            _sin_articulo(a.text) for a in c.aliases}) & buscadas][:limit]
 
 
 def _sin_articulo(texto: str) -> str:
@@ -127,6 +128,25 @@ def juez(verdad: dict, dudosa=lambda citas: False):
             return "misma"
         return "distinta" if b else "insuficiente"
     return VerificadorFalso(identidad=identidad)
+
+
+class Agotado(RuntimeError):
+    codigo, retryable = "presupuesto_agotado", True
+
+
+def juez_sin_presupuesto(verdad):
+    """El mismo juez, pero la segunda petición de identidad se queda sin presupuesto (la primera es la de siempre;
+    la segunda, en un lote mezclado, la pregunta por audiencia)."""
+    base = juez(verdad)
+
+    class Ver(VerificadorFalso):
+        def generate(self, req):
+            if "verificador de identidad" in (req.system or ""):
+                self.n = getattr(self, "n", 0) + 1
+                if self.n == 2:
+                    raise Agotado("presupuesto de inferencia agotado")
+            return super().generate(req)
+    return Ver(identidad=base.identidad)
 
 
 def correr(chunks, docs, ver, candidatas=(), motor=None):
@@ -171,6 +191,45 @@ def escenario(semilla: int):
         for k, nivel in enumerate(["partida", "referencia", "secreto", "personaje", "personaje"]):
             t, forma, _, lugar = filas[k]
             filas[k] = (t, forma, nivel, lugar)
+    return (*_construir(filas), semilla % 2 == 1, False)
+
+
+#: Escenarios dirigidos (fijos): obligan a cada rama de la propiedad. (filas, dos lotes, sin presupuesto, clase que
+#: deben producir al menos una vez). Las semillas aleatorias casi nunca juntan un apodo dicho en un nivel con el nombre
+#: y el apodo sueltos en otro menos restringido, que es lo que separa con equivalencia.
+DIRIGIDOS = {
+    # Un nombre y un apodo generales que solo une una fuente secreta.
+    "solo_lo_secreto_une_nombre_y_apodo": ([("T1", "nombre", "general", "Duna Blanca"),
+                                            ("T1", "apodo", "general", "Ermita Vieja"),
+                                            ("T1", "dicho", "secreto", "Fuente Mora")], False, False, "mas_separado"),
+    # Lo mismo con un personaje (E1: su documento es su audiencia) sobre fuentes de partida.
+    "un_personaje_une_nombre_y_apodo": ([("T1", "nombre", "partida", "Golfo Azul"),
+                                         ("T1", "apodo", "partida", "Isla Plata"),
+                                         ("T1", "dicho", "personaje", "Jara Verde")], False, False, "mas_separado"),
+    # La cita que enlaza está en medio y es más restringida que las dos de los extremos (general y partida).
+    "cita_restringida_en_medio": ([("T1", "nombre", "general", "Kiosco Real"),
+                                   ("T1", "dicho", "secreto", "Mina Seca"),
+                                   ("T1", "apodo", "partida", "Nava Larga")], False, False, "mas_separado"),
+    # Dos lotes: el general publica a Aldo y al Zorro por separado; en el segundo, una fuente secreta confirma las dos
+    # publicadas, que lo general ve separadas.
+    "publicada_confirmada_que_otra_ve_separada": ([("T1", "nombre", "general", "Ojos Negros"),
+                                                   ("T1", "apodo", "general", "Pozo Hondo"),
+                                                   ("T1", "dicho", "secreto", "Quinta Sola")], True, False,
+                                                  "mas_separado"),
+    # Sin presupuesto para la pregunta por audiencia: lo general que su propia ejecución une queda pendiente.
+    "sin_presupuesto_para_la_pregunta_por_audiencia": ([("T1", "nombre", "general", "Río Manso"),
+                                                        ("T1", "nombre", "general", "Sierra Fría"),
+                                                        ("T1", "dicho", "secreto", "Torre Alta")], False, True,
+                                                       "pendiente"),
+}
+
+
+def dirigido(clave: str):
+    filas, dos_lotes, agotado, _ = DIRIGIDOS[clave]
+    return (*_construir(filas), dos_lotes, agotado)
+
+
+def _construir(filas):
     chunks, docs, verdad = [], {}, {}
     for t, forma, nivel, lugar in filas:
         nombre, apodo = PERSONAS[t]
@@ -179,7 +238,7 @@ def escenario(semilla: int):
         chunks.append(ch)
         docs[ch.chunk_id] = documento_stanza(texto, entidades=ner, verbos=verbos)
         verdad[texto] = t
-    return chunks, docs, verdad, semilla % 2 == 1
+    return chunks, docs, verdad
 
 
 def de_persona(m) -> bool:
@@ -197,16 +256,18 @@ def publicadas_de(lote) -> list[EntityCandidate]:
             and e.entity_type.code == "persona"]
 
 
-def global_(chunks, docs, verdad, dos_lotes, orden):
-    """El lote (o los dos lotes: primero lo `general`, que el escritor publica) en un orden dado."""
+def global_(chunks, docs, verdad, dos_lotes, orden, agotado=False):
+    """El lote (o los dos lotes: primero lo `general`, que el escritor publica) en un orden dado. `agotado`: el
+    verificador del lote mezclado se queda sin presupuesto en su segunda pregunta de identidad."""
     chs = [chunks[i] for i in orden]
+    nuevo = (lambda: juez_sin_presupuesto(verdad)) if agotado else (lambda: juez(verdad))
     if not dos_lotes:
-        return [correr(chs, docs, juez(verdad))[0]]
+        return [correr(chs, docs, nuevo())[0]]
     primero = [c for c in chs if c.visibilidad_documental is not None and c.visibilidad_documental.value == "general"]
     resto = [c for c in chs if c not in primero]
     lotes = [correr(primero, docs, juez(verdad))[0]] if primero else []
     if resto:
-        lotes.append(correr(resto, docs, juez(verdad), publicadas_de(lotes[0]) if lotes else ())[0])
+        lotes.append(correr(resto, docs, nuevo(), publicadas_de(lotes[0]) if lotes else ())[0])
     return lotes
 
 
@@ -264,14 +325,16 @@ def comparar(lotes, propio, visibles, cuenta: Counter, fallos: list, etiqueta: s
 
 
 SEMILLAS = range(8)
+CASOS = [*SEMILLAS, *DIRIGIDOS]
 
 
 @functools.lru_cache(maxsize=None)
-def resultado(semilla: int):
-    chunks, docs, verdad, dos_lotes = escenario(semilla)
-    rng = random.Random(1000 + semilla)
+def resultado(semilla):
+    """`semilla`: un entero (escenario aleatorio) o el nombre de un escenario dirigido."""
+    chunks, docs, verdad, dos_lotes, agotado = escenario(semilla) if isinstance(semilla, int) else dirigido(semilla)
+    rng = random.Random(1000 + semilla if isinstance(semilla, int) else f"orden-{semilla}")
     ordenes = [list(range(len(chunks))), list(reversed(range(len(chunks)))), rng.sample(range(len(chunks)), len(chunks))]
-    corridas = [global_(chunks, docs, verdad, dos_lotes, o) for o in ordenes]
+    corridas = [global_(chunks, docs, verdad, dos_lotes, o, agotado) for o in ordenes]
     cuenta, fallos = Counter(), []
     for i, c in enumerate(corridas[1:], start=1):
         if canonico(c) != canonico(corridas[0]):
@@ -290,15 +353,23 @@ def resultado(semilla: int):
     return cuenta, fallos
 
 
-@pytest.mark.parametrize("semilla", SEMILLAS)
+@pytest.mark.parametrize("semilla", CASOS)
 def test_propiedad_cada_audiencia_ve_lo_de_su_evidencia(semilla):
     _, fallos = resultado(semilla)
     assert not fallos, fallos
 
 
+@pytest.mark.parametrize("clave", list(DIRIGIDOS))
+def test_cada_escenario_dirigido_llega_a_su_rama(clave):
+    """Cada escenario dirigido produce su clase («más separado» con equivalencia visible, o «pendiente»): si no, esa
+    parte de la propiedad no se está ejerciendo."""
+    cuenta, _ = resultado(clave)
+    assert cuenta[DIRIGIDOS[clave][3]] >= 1, (clave, dict(cuenta))
+
+
 def test_propiedad_no_pasa_separandolo_todo(capsys):
     total = Counter()
-    for s in SEMILLAS:
+    for s in CASOS:
         total.update(resultado(s)[0])
     linea = (f"Propiedad de audiencias: {total['igual']} iguales, {total['mas_separado']} más separadas con "
              f"equivalencia, {total['pendiente']} pendientes")
@@ -308,8 +379,10 @@ def test_propiedad_no_pasa_separandolo_todo(capsys):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
             f.write(linea + "\n")
     casos = sum(total.values())
+    # Mínimos de las tres clases: ni pasa separándolo todo ni deja sin ejercer la separación o lo pendiente.
     assert casos and total["igual"] >= 0.6 * casos, linea
-    assert total["mas_separado"] >= 1, linea         # los escenarios ejercen la separación con equivalencia
+    assert total["mas_separado"] >= 4, linea
+    assert total["pendiente"] >= 1, linea
 
 
 # ---------------------------------------------------------------- un caso por hallazgo
@@ -356,6 +429,16 @@ def test_h1_las_publicadas_cuentan_como_un_grupo_mas(orden):
     eq = [o for o in lote.identity_operations if o.op == IdentityOp.equivalencia]
     assert {frozenset(o.entity_ids) for o in eq} >= {frozenset((dicho, pub.entity_id)), frozenset((dicho, zorro))}, eq
     assert all("secreto" in {nivel[x] for x in o.evidence_ids} for o in eq), [(o.entity_ids, o.evidence_ids) for o in eq]
+
+
+def test_h1_lo_secreto_sin_puente_se_vincula_a_la_publicada_general():
+    """Hallazgo 1, caso contrario: una fuente secreta de «Aldo Ferro» que no puentea nada se vincula a la entidad
+    publicada general (la ve y su evidencia lo dice); no queda aparte con una equivalencia."""
+    pub = publicada("Aldo Ferro", "Aldo Ferro gobernó Isla Plata.")
+    lote, chunks, _, _, _ = _lote([(*ALDO[:1], "secreto", *ALDO[1:])], [pub])
+    assert any(o.op == IdentityOp.vincular_mencion and pub.entity_id in o.entity_ids
+               for o in lote.identity_operations), lote.identity_operations
+    assert not any(o.op == IdentityOp.equivalencia for o in lote.identity_operations)
 
 
 def test_h2_lo_nuevo_que_no_puentea_se_une_sin_fragmentar():
