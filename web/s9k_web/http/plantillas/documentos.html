@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Documentos · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<h1>Documentos</h1>
+{% if pagina.elementos %}
+<div class="tabla"><table>
+  <caption>{{ pagina.total }} {{ "documento publicado" if pagina.total == 1 else "documentos publicados" }} a tu vista</caption>
+  <thead><tr><th scope="col">Título</th><th scope="col">Fichero</th><th scope="col">Ámbito</th><th scope="col">Fragmentos que ves</th></tr></thead>
+  <tbody>
+  {% for d in pagina.elementos %}
+  <tr><th scope="row"><bdi>{{ d.titulo }}</bdi></th><td class="ruta">{{ d.ruta }}</td><td>{{ boveda.nombre_ambito(d.ambito_id) or "" }}</td><td>{{ d.fragmentos }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{{ m.paginas(pagina.total, pagina.desde, pagina.limite, boveda.enlace("/documentos", desde=[pagina.desde - pagina.limite, 0]|max), boveda.enlace("/documentos", desde=pagina.desde + pagina.limite)) }}
+{% else %}
+<p>No hay documentos publicados a tu vista en este ámbito.</p>
+{% endif %}
+
+{% if boveda.persona %}
+<section>
+<h2>Procesamiento</h2>
+{% if not disponible %}
+<p>Este servidor no tiene acceso a la cola de procesamiento.</p>
+{% elif trabajos %}
+<p>Es el estado al cargar la página: vuelve a cargarla para actualizarlo.</p>
+<div class="tabla"><table>
+  <thead><tr><th scope="col">Fichero</th><th scope="col">Estado</th><th scope="col">Avance</th><th scope="col">Incidencias</th><th scope="col">Actualizado</th></tr></thead>
+  <tbody>
+  {% for t in trabajos %}
+  {% set p = t.progreso %}
+  <tr>
+    <th scope="row" class="ruta">{{ t.ruta }}</th>
+    <td>{{ p.state|es }}{% if p.state == "ejecutando" %}: {{ p.stage|es }}{% endif %}{% if t.requiere_decision %} <span class="marca-matiz">Parado: espera una decisión</span>{% endif %}</td>
+    <td>{% if p.chunks_total %}<progress max="{{ p.chunks_total }}" value="{{ p.chunks_processed }}" aria-label="Avance de {{ t.ruta }}"></progress> {{ p.chunks_processed }} de {{ p.chunks_total }} fragmentos{% if p.chunks_failed %}, {{ p.chunks_failed }} con fallo{% endif %}{% else %}Total sin conocer todavía{% endif %}</td>
+    <td>{% if p.issues %}<details><summary>{{ p.issues|length }}</summary><ul>{% for i in p.issues %}<li>{{ i.severity|es }}: {{ i.message_es }}</li>{% endfor %}</ul></details>{% else %}Ninguna{% endif %}</td>
+    <td>{{ p.updated_at|instante }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p>No hay trabajos que puedas ver. Su avance solo lo ve quien podría ver todo lo que el documento contenga.</p>
+{% endif %}
+{% if desaparecidos %}
+<h3>Ya no están en su carpeta</h3>
+<p>Lo que se publicó de ellos sigue publicado hasta que alguien decida.</p>
+<ul>{% for d in desaparecidos %}<li class="ruta">{{ d.ruta }}</li>{% endfor %}</ul>
+{% endif %}
+{% if regresos %}
+<h3>Se dieron de baja y han vuelto</h3>
+<ul>{% for r in regresos %}<li><span class="ruta">{{ r.ruta }}</span>: {{ r.aviso_es }}</li>{% endfor %}</ul>
+{% endif %}
+<p class="pendiente">Procesar un documento o la bóveda entera, pausar, reanudar y decidir sobre estos avisos desde la web: todavía no disponible.</p>
+</section>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block titulo %}{% endblock %} · S9-Knowledge</title>
+<link rel="stylesheet" href="/estaticos/estilo.css">
+<link rel="icon" href="/estaticos/icono.svg" type="image/svg+xml">
+</head>
+<body>
+<a class="salto" href="#contenido">Saltar al contenido</a>
+<header class="cabecera">
+  <a class="marca" href="/">S9-Knowledge</a>
+  <nav aria-label="Principal">
+    <ul>
+      <li><a href="/">Bóvedas</a></li>
+      {% if administra %}
+      <li><a href="/administracion/cuentas">Cuentas</a></li>
+      {% endif %}
+    </ul>
+  </nav>
+  {% if nombre %}
+  <div class="persona">
+    <a href="/cuenta">{{ nombre }}</a>
+    <form method="post" action="/salir">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="discreto">Cerrar sesión</button>
+    </form>
+  </div>
+  {% else %}
+  <div class="persona"><a href="/entrar">Entrar</a></div>
+  {% endif %}
+</header>
+{% if boveda %}
+<div class="de-boveda">
+  <p class="nombre-boveda"><a href="{{ boveda.enlace() }}">{{ boveda.nombre }}</a></p>
+  <nav aria-label="Bóveda">
+    <ul>
+      <li><a href="{{ boveda.enlace() }}">Árbol</a></li>
+      <li><a href="{{ boveda.enlace("/buscar") }}">Buscar</a></li>
+      <li><a href="{{ boveda.enlace("/documentos") }}">Documentos</a></li>
+    </ul>
+  </nav>
+  {% if boveda.ambitos|length > 1 %}
+  <form method="get" action="/bovedas/{{ boveda.id }}" class="en-linea">
+    <label for="ambito">Ámbito</label>
+    <select id="ambito" name="ambito">
+      {% for a in boveda.ambitos %}
+      <option value="{{ a.ambito_id }}"{% if a.ambito_id == boveda.activo %} selected{% endif %}>{{ a.nombre }} ({{ a.nivel|es }})</option>
+      {% endfor %}
+    </select>
+    <button class="discreto">Cambiar</button>
+  </form>
+  {% endif %}
+</div>
+{% endif %}
+<main id="contenido" tabindex="-1">
+{% if aviso %}
+<p class="aviso" role="status">{{ aviso }}</p>
+{% endif %}
+{% block contenido %}{% endblock %}
+</main>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}{{ nodo.label_es }} · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<p><a href="{{ boveda.enlace() }}">Árbol de conocimiento</a></p>
+<h1>{{ nodo.label_es }} <span class="cuenta">({{ nodo.count }})</span></h1>
+<ul>
+  {% for e in nodo.children[desde:desde + limite] %}
+  <li><a href="{{ boveda.enlace("/entidades/" ~ e.entity_id) }}">{{ e.label_es }}</a> <span class="cuenta">{{ e.count }} {{ "afirmación" if e.count == 1 else "afirmaciones" }}</span></li>
+  {% endfor %}
+</ul>
+{{ m.paginas(nodo.count, desde, limite, boveda.enlace(tipo=nodo.key, desde=[desde - limite, 0]|max), boveda.enlace(tipo=nodo.key, desde=desde + limite)) }}
+{% endblock %}

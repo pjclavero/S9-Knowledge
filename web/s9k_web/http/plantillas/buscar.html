@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Buscar · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<h1>Buscar</h1>
+<form method="get" action="/bovedas/{{ boveda.id }}/buscar" class="en-linea" role="search">
+  {% if boveda.ambito %}<input type="hidden" name="ambito" value="{{ boveda.ambito }}">{% endif %}
+  <label for="q">Nombre, relación o texto citado</label>
+  <input id="q" name="q" type="search" maxlength="500" required value="{{ escrito }}">
+  <button>Buscar</button>
+</form>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if pagina %}
+{% if pagina.total %}
+<h2>{{ pagina.total }} {{ "resultado" if pagina.total == 1 else "resultados" }}</h2>
+<ol class="resultados" start="{{ pagina.desde + 1 }}">
+  {% for r in pagina.elementos %}
+  <li><a href="{{ boveda.enlace(("/entidades/" if r.elemento.tipo == "entidad" else "/afirmaciones/") ~ r.elemento.id) }}">{{ r.titulo_es }}</a> <span class="cuenta">{{ r.detalle_es }}</span></li>
+  {% endfor %}
+</ol>
+{{ m.paginas(pagina.total, pagina.desde, pagina.limite, boveda.enlace("/buscar", q=escrito, desde=[pagina.desde - pagina.limite, 0]|max), boveda.enlace("/buscar", q=escrito, desde=pagina.desde + pagina.limite)) }}
+{% else %}
+<p>No hay resultados a tu vista. Se busca por palabras: prueba con otra forma del nombre o con menos palabras.</p>
+{% endif %}
+{% endif %}
+{% endblock %}

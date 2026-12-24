@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}{{ evento.label }} · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<h1><bdi>{{ evento.label }}</bdi></h1>
+<p class="tipo">Acontecimiento{% if boveda.nombre_ambito(evento.ambito_id) %} · {{ boveda.nombre_ambito(evento.ambito_id) }}{% endif %}</p>
+{{ m.datos_de_evento(boveda, evento) }}
+{% endblock %}

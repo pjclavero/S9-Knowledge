@@ -1,0 +1,29 @@
+# Dependencias de la web (Equipo B, B07). Autorizadas por el propietario el 24-12-2026 (DO-17, SD-07).
+# Versiones exactas, las mismas que en el lock común (engine/requirements.lock) donde coinciden. A 24-12-2026,
+# sin vulnerabilidades conocidas (PyPI/OSV) y sin versiones retiradas. Entre paréntesis, la licencia.
+# El contrato y la integración se instalan desde el repositorio, no desde aquí.
+fastapi==0.168.4             # (MIT)
+uvicorn==0.58.0              # (BSD-3-Clause) sin extras: h11 y asyncio
+Jinja2==3.1.6                # (BSD-3-Clause)
+# python-multipart está autorizada y no se usa: los formularios no llevan ficheros y los lee la biblioteca estándar.
+# Transitivas:
+starlette==1.11.2            # (BSD-3-Clause) fastapi
+annotated-doc==0.0.7         # (MIT) fastapi
+opentelemetry-api==1.46.2    # (Apache-2.0) fastapi; su telemetría está desactivada en http/aplicacion.py
+anyio==4.16.0                # (MIT) starlette
+idna==3.22                   # (BSD-3-Clause) anyio
+h11==0.16.0                  # (MIT) uvicorn
+click==8.5.1                 # (BSD-3-Clause) uvicorn
+MarkupSafe==3.0.4            # (BSD-3-Clause) Jinja2
+pydantic==2.13.4             # (MIT) del contrato
+pydantic_core==2.46.4        # (MIT) pydantic
+annotated-types==0.8.0       # (MIT) pydantic
+typing-inspection==0.4.5     # (MIT) pydantic
+typing_extensions==4.16.0    # (PSF-2.0)
+# De integration/, lo que la web usa de ella (escritor y credenciales de proveedores), con sus mismas versiones:
+neo4j==5.28.8
+pytz==2026.6
+cryptography==51.0.1
+cffi==2.1.1
+pycparser==3.12
+pytest==9.0.3

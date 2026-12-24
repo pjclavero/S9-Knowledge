@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Cuenta de {{ cuenta.nombre }}{% endblock %}
+{% macro cambio(clave, titulo, explicacion) %}
+<details class="orden">
+  <summary>{{ titulo }}</summary>
+  <p>{{ explicacion }}</p>
+  <form method="post" action="/administracion/cuentas/{{ cuenta.persona_id }}/estado">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="cambio" value="{{ clave }}">
+    {{ m.motivo(clave) }}
+    <button>{{ titulo }}</button>
+  </form>
+</details>
+{% endmacro %}
+{% block contenido %}
+<div class="estrecho">
+<p><a href="/administracion/cuentas">Todas las cuentas</a></p>
+<h1>{{ cuenta.nombre }}</h1>
+<dl>
+  <dt>Estado</dt><dd>{{ "Activa" if cuenta.activa else "Desactivada" }}</dd>
+  <dt>Administra el sistema</dt><dd>{{ "Sí" if cuenta.administra_sistema else "No" }}</dd>
+</dl>
+{{ m.errores_de(errores) }}
+{% if propia %}<p class="aviso">Es tu cuenta: cualquier cambio cierra tus sesiones.</p>{% endif %}
+<h2>Órdenes</h2>
+<p>Todas cierran las sesiones abiertas de esta cuenta.</p>
+{% if cuenta.activa %}
+{{ cambio("desactivar", "Desactivar la cuenta", "No podrá entrar. No se borra nada y se puede volver a activar.") }}
+{% else %}
+{{ cambio("activar", "Activar la cuenta", "Podrá entrar de nuevo con su contraseña y los accesos que tenía.") }}
+{% endif %}
+{% if cuenta.administra_sistema %}
+{{ cambio("quitar_administracion", "Quitar la administración del sistema", "Dejará de gestionar cuentas, accesos y proveedores.") }}
+{% else %}
+{{ cambio("dar_administracion", "Dar la administración del sistema", "Podrá gestionar cuentas, accesos y proveedores. No le da acceso al contenido de ninguna bóveda.") }}
+{% endif %}
+<details class="orden">
+  <summary>Restablecer la contraseña</summary>
+  <p>Entrégale la nueva por un medio seguro y pídele que la cambie. Esto no te da acceso a su sesión.</p>
+  <form method="post" action="/administracion/cuentas/{{ cuenta.persona_id }}/contrasena">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {{ m.clave_nueva("nueva") }}
+    {{ m.motivo("motivo-contrasena") }}
+    <button>Restablecer la contraseña</button>
+  </form>
+</details>
+</div>
+{% endblock %}

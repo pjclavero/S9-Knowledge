@@ -1,0 +1,101 @@
+"""Lectura de una bóveda: selector, árbol, ficha, afirmaciones, eventos, buscador y documentos."""
+from __future__ import annotations
+
+from fastapi import FastAPI
+from starlette.requests import Request
+from starlette.responses import Response
+
+from ..errores import ErrorLectura, NoDisponible, NoEncontrado, OrdenNoAplicable, PeticionInvalida
+from .nucleo import LIMITE, Boveda, Web, entero
+
+BASE = "/bovedas/{vault_id}"
+#: Entidades que se enseñan de cada tipo en el árbol, y afirmaciones de cada clase en la ficha, antes de «ver todas».
+EN_EL_ARBOL, EN_LA_FICHA = 100, 25
+
+
+class ListaNoDisponible(ErrorLectura):
+    estado = 503
+    mensaje_es = "Ahora mismo no se puede leer la lista de bóvedas. Vuelve a intentarlo en unos segundos."
+
+
+def registrar(app: FastAPI, web: Web) -> None:
+    @app.get("/", response_model=None)
+    def bovedas(request: Request) -> Response:
+        """Las que el servicio abre a quien pide. Sin haber entrado, solo las públicas."""
+        persona, vistas, ocupadas = web.persona(request), [], 0
+        try:
+            ids = sorted(set(web.s.bovedas()))
+        except OSError:
+            raise ListaNoDisponible from None
+        for v in ids:
+            try:
+                vistas.append(web.s.lectura.abrir(v, persona).resumen())
+            except NoEncontrado:
+                continue
+            except NoDisponible:
+                ocupadas += 1                                 # es suya: el acceso se comprueba antes de cargarla
+        return web.pagina(request, "bovedas.html", vistas=sorted(vistas, key=lambda x: (x.name.casefold(), x.vault_id)), ocupadas=ocupadas)
+
+    @app.get(BASE, response_model=None)
+    def arbol(request: Request, vault_id: str) -> Response:
+        b = Boveda(web, request, vault_id)
+        nodos, tipo, desde = b.q.arbol(), request.query_params.get("tipo"), entero(request, "desde")
+        if tipo:
+            nodo = next((n for n in nodos if n.key == tipo), None)
+            if nodo is None:
+                raise NoEncontrado
+            return web.pagina(request, "tipo.html", boveda=b, nodo=nodo, desde=desde, limite=EN_EL_ARBOL)
+        return web.pagina(request, "arbol.html", boveda=b, nodos=nodos, limite=EN_EL_ARBOL)
+
+    @app.get(BASE + "/entidades/{entity_id}", response_model=None)
+    def ficha(request: Request, vault_id: str, entity_id: str) -> Response:
+        b = Boveda(web, request, vault_id)
+        f = b.q.ficha(entity_id)
+        try:
+            propio = b.q.evento(entity_id) if f.is_event else None
+        except NoEncontrado:
+            propio = None
+        return web.pagina(request, "ficha.html", boveda=b, f=f, evento=propio, eventos=[b.q.evento(i) for i in f.events],
+                          iguales=b.q.equivalencias(entity_id), limite=EN_LA_FICHA)
+
+    @app.get(BASE + "/entidades/{entity_id}/afirmaciones", response_model=None)
+    def de_entidad(request: Request, vault_id: str, entity_id: str) -> Response:
+        b = Boveda(web, request, vault_id)
+        return web.pagina(request, "afirmaciones.html", boveda=b, f=b.q.ficha(entity_id),
+                          pagina=b.q.afirmaciones(entity_id, entero(request, "desde"), LIMITE))
+
+    @app.get(BASE + "/afirmaciones/{claim_id}", response_model=None)
+    def afirmacion(request: Request, vault_id: str, claim_id: str) -> Response:
+        b = Boveda(web, request, vault_id)
+        c = b.q.afirmacion(claim_id)
+        opuestas = [(x, [b.q.afirmacion(i) for i in x.claim_ids if i != c.claim_id]) for x in b.q.contradicciones() if c.claim_id in x.claim_ids]
+        return web.pagina(request, "afirmacion.html", boveda=b, c=c, opuestas=opuestas)
+
+    @app.get(BASE + "/eventos/{event_id}", response_model=None)
+    def evento(request: Request, vault_id: str, event_id: str) -> Response:
+        b = Boveda(web, request, vault_id)
+        return web.pagina(request, "evento.html", boveda=b, evento=b.q.evento(event_id))
+
+    @app.get(BASE + "/buscar", response_model=None)
+    def buscar(request: Request, vault_id: str) -> Response:
+        b = Boveda(web, request, vault_id)
+        escrito, error, pagina, estado = request.query_params.get("q", ""), None, None, 200
+        if escrito.strip():
+            desde = entero(request, "desde")
+            try:
+                pagina = b.q.buscar(escrito, desde, LIMITE)
+            except PeticionInvalida as e:
+                estado, error = e.estado, "Escribe una búsqueda de hasta 500 caracteres."
+        return web.pagina(request, "buscar.html", estado, boveda=b, escrito=escrito[:500], pagina=pagina, error=error)
+
+    @app.get(BASE + "/documentos", response_model=None)
+    def documentos(request: Request, vault_id: str) -> Response:
+        b = Boveda(web, request, vault_id)
+        cola: dict = {"disponible": False, "trabajos": [], "desaparecidos": [], "regresos": []}
+        if b.persona is not None:
+            try:
+                o, a = web.s.ordenes, (b.persona, vault_id, b.activo)
+                cola = {"disponible": True, "trabajos": o.trabajos(*a), "desaparecidos": o.desaparecidos(*a), "regresos": o.regresos(*a)}
+            except OrdenNoAplicable:                          # este servidor no tiene cola: se dice
+                pass
+        return web.pagina(request, "documentos.html", boveda=b, pagina=b.q.documentos(entero(request, "desde"), LIMITE), **cola)

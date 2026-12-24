@@ -1,0 +1,96 @@
+{# Piezas comunes. Todo texto pasa por el escape automático. #}
+{% macro errores_de(errores) %}
+{% if errores %}
+<div class="error" role="alert">
+  <ul>{% for e in errores %}<li>{{ e }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+{% endmacro %}
+
+{% macro clave_nueva(id, etiqueta="Contraseña nueva") %}
+<label for="{{ id }}">{{ etiqueta }}</label>
+<input id="{{ id }}" name="nueva" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required aria-describedby="{{ id }}-ayuda">
+<p id="{{ id }}-ayuda" class="ayuda">Al menos 12 caracteres.</p>
+<label for="{{ id }}-otra">Repítela</label>
+<input id="{{ id }}-otra" name="repetida" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required>
+{% endmacro %}
+
+{% macro motivo(id, valor="") %}
+<label for="{{ id }}">Motivo</label>
+<input id="{{ id }}" name="motivo" maxlength="500" required value="{{ valor }}" aria-describedby="{{ id }}-ayuda">
+<p id="{{ id }}-ayuda" class="ayuda">Queda en el registro.</p>
+{% endmacro %}
+
+{# Lo que se ve de una lista por páginas. `enlace(n)` da la página que empieza en n. #}
+{% macro paginas(total, desde, limite, anterior, siguiente) %}
+{% if desde > 0 or total > desde + limite %}
+<nav class="paginas" aria-label="Páginas">
+  {% if desde > 0 %}<a rel="prev" href="{{ anterior }}">Anteriores</a>{% endif %}
+  {% if desde < total %}<span>Del {{ desde + 1 }} al {{ [desde + limite, total]|min }} de {{ total }}</span>{% endif %}
+  {% if total > desde + limite %}<a rel="next" href="{{ siguiente }}">Siguientes</a>{% endif %}
+</nav>
+{% endif %}
+{% endmacro %}
+
+{% macro citas(evidencias) %}
+{% for e in evidencias %}
+<figure class="cita">
+  <blockquote>{{ e.quote }}</blockquote>
+  <figcaption><cite>{{ e.document_title }}</cite>{% if e.page is not none %}, página {{ e.page }}{% endif %} <span class="ruta">{{ e.vault_path }}</span></figcaption>
+</figure>
+{% endfor %}
+{% endmacro %}
+
+{# Quién aparece en una afirmación: con enlace a su ficha, salvo que sea la que se está viendo o que no tenga. #}
+{% macro extremo(boveda, id, nombre, propia) %}
+{% if id and id != propia and nombre != SIN_NOMBRE %}<a href="{{ boveda.enlace("/entidades/" ~ id) }}">{{ nombre }}</a>{% else %}<span class="nombre">{{ nombre }}</span>{% endif %}
+{% endmacro %}
+
+{% macro dicho(boveda, c, propia=None) %}
+{% if anonima(c) and c.evidences %}«{{ c.evidences[0].quote }}»{% else %}
+{{ extremo(boveda, c.subject_id, c.subject_label, propia) }} <span class="predicado">{% if niega(c) %}<strong>no</strong> {% endif %}{{ c.predicate.label_es }}</span> {{ extremo(boveda, c.object_entity_id, c.object_label or "", propia) }}{% endif %}
+{% endmacro %}
+
+{# Lo que matiza la afirmación va SIEMPRE a la vista: un rumor nunca parece un hecho. #}
+{% macro marcas(boveda, c) %}
+{% set ms = matices(c, boveda.nombrar(c.attribution.speaker_entity_id) if c.attribution else None) %}
+{% for m in ms %}<span class="marca-matiz">{{ m }}</span> {% endfor %}
+{% if c.state != "vigente" %}<span class="marca-estado">{{ c.state|es }}</span> {% endif %}
+{% if c.corrected %}<span class="marca-estado">Corregida por una persona</span> {% endif %}
+{% if c.fuente_revelacion_es %}<span class="marca-estado">{{ c.fuente_revelacion_es }}</span> {% endif %}
+{% if c.nivel_visibilidad %}<span class="marca-nivel">Visibilidad: {{ c.nivel_visibilidad|es }}</span> {% endif %}
+{% endmacro %}
+
+{% macro calificadores(boveda, c) %}
+{% for q in c.qualifiers %}<li>{{ q.label_es }}: {{ (q.value.text_es or q.value.original_text) if q.value else (boveda.nombrar(q.entity_id) or SIN_NOMBRE) }}</li>{% endfor %}
+{% endmacro %}
+
+{% macro afirmacion(boveda, c, propia=None) %}
+<li class="afirmacion">
+  <p>{{ dicho(boveda, c, propia) }} {{ marcas(boveda, c) }}</p>
+  {% if c.valid_time or c.vigencia or c.qualifiers %}
+  <ul class="datos">
+    {% if c.valid_time %}<li>Cuándo: {{ c.valid_time|tiempo }}</li>{% endif %}
+    {% if c.vigencia %}<li>Vigencia: {{ c.vigencia|tiempo }}</li>{% endif %}
+    {{ calificadores(boveda, c) }}
+  </ul>
+  {% endif %}
+  <details>
+    <summary>{% if c.evidences|length == 1 %}1 cita{% elif c.evidences %}{{ c.evidences|length }} citas{% else %}Sin cita a la vista{% endif %}</summary>
+    {{ citas(c.evidences) }}
+    <p><a href="{{ boveda.enlace("/afirmaciones/" ~ c.claim_id) }}">Ver la afirmación</a></p>
+  </details>
+</li>
+{% endmacro %}
+
+{% macro datos_de_evento(boveda, v) %}
+<dl>
+  {% if v.tiempo %}<dt>Cuándo</dt><dd>{{ v.tiempo|tiempo }}</dd>{% endif %}
+  {% if v.lugar %}<dt>Dónde</dt><dd>{{ extremo(boveda, v.lugar_id, v.lugar, None) }}</dd>{% endif %}
+  {% if v.participantes %}
+  <dt>Quién participa</dt>
+  <dd><ul>{% for p in v.participantes %}<li>{{ extremo(boveda, p.entity_id, p.label, None) }}, {{ p.rol.label_es }}</li>{% endfor %}</ul></dd>
+  {% endif %}
+</dl>
+{{ citas(v.evidences) }}
+{% endmacro %}

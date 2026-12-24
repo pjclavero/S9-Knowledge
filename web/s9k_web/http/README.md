@@ -1,0 +1,18 @@
+# Pantallas de la web
+
+`python -m s9k_web.http.arranque`, en un solo proceso y detrás de un proxy con HTTPS. Toda la configuración va por entorno:
+
+| Variable | Qué es |
+|---|---|
+| `S9K_WEB_CUENTAS` | Fichero de la base de cuentas. La crea `s9k_web.primer_administrador`; sin ella, o si es legible por otros, no arranca |
+| `S9K_WEB_ORIGENES` | Direcciones públicas, `https://nombre`, separadas por comas. Un formulario que llegue desde otra se rechaza |
+| `S9K_WEB_PROXIES` | Direcciones o redes del proxy, separadas por comas. Solo desde ellas se atiende `X-Forwarded-For`, y solo su último valor |
+| `S9K_CONFIG_WORKER` | La configuración del worker (`s9k_integracion.orden_worker`): de ella salen las bóvedas, la cola y los proveedores |
+| `S9K_WEB_ESCUCHA`, `S9K_WEB_PUERTO` | Por defecto, `127.0.0.1` y `8700` |
+| `S9K_NEO4J_URL` y las demás de Neo4j | Las del escritor (`s9k_integracion.escritor.conexion`) |
+
+- El proxy tiene que **añadir** la dirección del cliente al final de `X-Forwarded-For` y conservar la cabecera `Origin`. Si `S9K_WEB_PROXIES` falta, todas las personas comparten el freno de los inicios de sesión.
+- Las cookies llevan `Secure`: sin HTTPS no se puede entrar (salvo en `localhost`, según el navegador).
+- Una ruta nueva se declara con `response_model=None`, no decide permisos y hereda la protección común: si no es de lectura, exige el formulario con su token. Si lleva un identificador nuevo, hay que añadirlo a `IDS` en `tests/test_http_lectura.py`, que comprueba que lo oculto y lo inexistente dan la misma respuesta.
+- No hay registro de accesos: las direcciones llevan lo que cada persona busca. El del proxy, si se activa, no debería guardar la parte de la consulta.
+- Los fallos no previstos se anotan con su tipo y su lugar, sin el texto de la excepción.
