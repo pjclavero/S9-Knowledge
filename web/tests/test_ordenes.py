@@ -1287,7 +1287,7 @@ def test_de_una_boveda_quien_administra_el_sistema_sabe_lo_que_consume_y_no_cuan
         w.proveedores.historial.anotar(momento="2026-12-19T12:00:00+00:00", quien="w1", vault_id=V, job_id=f"trabajo-{i}", funcion="f", tarea="t",
                                        proveedor_id="local", local=True, modelo="m", privacidad="p", estado="enviada", tokens_entrada=50,
                                        tokens_salida=5, coste_eur=0.0, pared_s=2.0)
-    suyo = {"tokens_entrada": 100, "tokens_salida": 10, "coste_eur": 0, "pared_s": 4.0}
+    suyo = {"tokens_entrada": 1000, "tokens_salida": 1000, "coste_eur": 0, "pared_s": 60, "menos_de": ["tokens_entrada", "tokens_salida", "pared_s"]}
     hoy = int(T.timestamp()) // 86400 * 86400
     assert o.metricas(w.raiz, V) == {"vault_id": V, "hasta": hoy, "consumo": suyo, "por_proveedor": {"local": suyo}}
     assert o.metricas(w.raiz)["uso"]["totales"]["enviadas"] == o.proveedores(w.raiz, "resumen_uso")["local"]["enviadas"] == 2
@@ -1298,20 +1298,36 @@ def test_de_una_boveda_quien_administra_el_sistema_sabe_lo_que_consume_y_no_cuan
     assert error(lambda: o.proveedores(w["general"], "uso"))[0] is SinPermiso
 
 
+def test_el_consumo_de_una_boveda_se_da_redondeado(w):
+    """Con la cifra exacta se sabría, sumando, qué llamadas de la lista son suyas."""
+    o = w.ordenes
+    for proveedor, entrada, salida, coste, pared in (("uno", 1400, 400, 0.004, 80.0), ("otro", 1300, 0, 0.012, 20.0)):
+        w.proveedores.historial.anotar(momento="2026-12-19T12:00:00+00:00", quien="w1", vault_id=V, job_id="x", funcion="f", tarea="t",
+                                       proveedor_id=proveedor, local=True, modelo="m", privacidad="p", estado="enviada", tokens_entrada=entrada,
+                                       tokens_salida=salida, coste_eur=coste, pared_s=pared)
+    uno = {"tokens_entrada": 1000, "tokens_salida": 1000, "coste_eur": 0.01, "pared_s": 60, "menos_de": ["tokens_salida", "coste_eur"]}
+    otro = {"tokens_entrada": 1000, "tokens_salida": 0, "coste_eur": 0.01, "pared_s": 60, "menos_de": ["pared_s"]}
+    todo = {"tokens_entrada": 3000, "tokens_salida": 1000, "coste_eur": 0.02, "pared_s": 120, "menos_de": ["tokens_salida"]}
+    m = o.metricas(w.raiz, V)
+    assert m["consumo"] == todo and m["por_proveedor"] == o.proveedores(w.raiz, "resumen_uso", vault_id=V) == {"uno": uno, "otro": otro}
+    assert o.proveedores(w.raiz, "resumen_uso", por="vault_id") == {V: todo}
+    assert o.proveedores(w.raiz, "resumen_uso")["uno"]["tokens_entrada"] == 1400                  # el del sistema entero, exacto
+
+
 def test_el_consumo_de_una_boveda_se_da_por_dias_completos(w):
     """Con ventanas de una hora, o preguntando cada minuto por hoy, se contarían sus llamadas una a una."""
     o, hoy = w.ordenes, int(T.timestamp()) // 86400 * 86400
     for momento in ("2026-12-18T09:00:00+00:00", "2026-12-19T09:00:00+00:00", "2026-12-20T09:00:00+00:00"):
         w.proveedores.historial.anotar(momento=momento, quien="w1", vault_id=V, job_id="x", funcion="f", tarea="t", proveedor_id="local", local=True,
-                                       modelo="m", privacidad="p", estado="enviada", tokens_entrada=1, tokens_salida=0, coste_eur=0.0, pared_s=0.0)
+                                       modelo="m", privacidad="p", estado="enviada", tokens_entrada=1000, tokens_salida=0, coste_eur=0.0, pared_s=0.0)
     gasta = lambda **kw: o.metricas(w.raiz, V, **kw)["consumo"]["tokens_entrada"]  # noqa: E731
-    assert (gasta(), gasta(desde=hoy - 86400), gasta(desde=hoy - 2 * 86400, hasta=hoy - 86400)) == (2, 1, 1)           # lo de hoy, aún no
+    assert (gasta(), gasta(desde=hoy - 86400), gasta(desde=hoy - 2 * 86400, hasta=hoy - 86400)) == (2000, 1000, 1000)           # lo de hoy, aún no
     for kw in (dict(desde=hoy - 3600), dict(desde=hoy), dict(hasta=hoy + 86400), dict(desde=hoy - 86400, hasta=hoy - 82800), dict(desde=float("nan")),
                dict(desde=hoy - 86400, hasta=hoy - 86400)):
         assert error(lambda: o.metricas(w.raiz, V, **kw))[0] is PeticionInvalida, kw
     assert o.metricas(w.raiz, desde=hoy - 3600)["uso"]["totales"]["enviadas"] == 1                                     # las de todas, sí
     resume = lambda **kw: o.proveedores(w.raiz, "resumen_uso", **kw)  # noqa: E731
-    assert resume(vault_id=V)["local"]["tokens_entrada"] == resume(por="vault_id", hasta="2026-12-20")[V]["tokens_entrada"] == 2
+    assert resume(vault_id=V)["local"]["tokens_entrada"] == resume(por="vault_id", hasta="2026-12-20")[V]["tokens_entrada"] == 2000
     for kw in (dict(vault_id=V), dict(por="vault_id")):
         for mal in (dict(desde="2026-12-19T08:00:00+00:00"), dict(hasta="2026-12-21"), dict(desde="2026-12-19T00:00:00+05:00"), dict(desde="2026-19-40")):
             assert error(lambda: resume(**kw, **mal))[0] is PeticionInvalida, mal

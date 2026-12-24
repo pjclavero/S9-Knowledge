@@ -92,7 +92,9 @@ _RETIRABLES = {"ent": T.entidad, "clm": T.afirmacion, "idn": T.equivalencia_iden
 #: Lo que nombra una entidad y no se muestra sin ella.
 _DE_ENTIDAD = ((M.AFIRMACION, "referidos"), (M.EVENTO, "referidos"), (M.EQUIVALENCIA, "entidades"))
 #: Del uso de UNA bóveda, todo lo que se da: con una cuenta de llamadas se sabría cuántos trabajos ha habido.
-_CONSUMO = ("tokens_entrada", "tokens_salida", "coste_eur", "pared_s")
+#: Y sin afinar: con la cifra exacta se sabría, sumando, qué llamadas son suyas. De cada una, (partes, paso): partes en que se cuenta su
+#: unidad y de cuántas en cuántas se redondea. Tokens al millar, coste al céntimo y tiempo al minuto.
+_CONSUMO = {"tokens_entrada": (1, 1000), "tokens_salida": (1, 1000), "coste_eur": (100, 1), "pared_s": (1, 60)}
 
 _DIA = 86400
 
@@ -243,8 +245,17 @@ class _PorCorregir(NamedTuple):
     une_nota: bool
 
 
-def _consumo(r: Mapping[str, Any]) -> dict[str, Any]:
-    return {k: r.get(k) or 0 for k in _CONSUMO}
+def _consumo(*rs: Mapping[str, Any]) -> dict[str, Any]:
+    """La suma, redondeada. En `menos_de`, las cantidades que no llegan a la unidad: se dan como la unidad entera, nunca como cero."""
+    res: dict[str, Any] = {"menos_de": []}
+    for k, (partes, paso) in _CONSUMO.items():
+        n = sum(r.get(k) or 0 for r in rs) * partes / paso
+        if 0 < n < 1:
+            res["menos_de"].append(k)
+            n = 1
+        n = int(n + 0.5) * paso
+        res[k] = n / partes if partes > 1 else n
+    return res
 
 
 @todas_declaradas
@@ -1228,7 +1239,8 @@ class ServicioOrdenes(DesdeUnaVista):
     @del_sistema
     def metricas(self, persona_id: str, vault_id: str | None = None, *, desde: float | None = None, hasta: float | None = None) -> dict[str, Any]:
         """Solo para quien administra el sistema. De todas: los agregados de la cola y del uso de proveedores (`ControlWorker.metricas`). De
-        una: solo su consumo y por días completos, porque cuántos trabajos o documentos tiene contaría los que no ve. `hasta`: hasta dónde llega."""
+        una: solo su consumo y por días completos, porque cuántos trabajos o documentos tiene contaría los que no ve. `hasta`: hasta dónde llega.
+        Redondeado (`_consumo`)."""
         self._cuentas.exigir_sistema(persona_id)
         _periodo(desde, hasta)
         if vault_id is not None:
@@ -1237,7 +1249,7 @@ class ServicioOrdenes(DesdeUnaVista):
         if vault_id is None:
             return m
         por = (m["uso"] or {}).get("por_proveedor", {})
-        return {"vault_id": vault_id, "hasta": hasta, "consumo": {k: sum(x[k] or 0 for x in por.values()) for k in _CONSUMO},
+        return {"vault_id": vault_id, "hasta": hasta, "consumo": _consumo(*por.values()),
                 "por_proveedor": {i: _consumo(x) for i, x in por.items()}}
 
     def _dias_completos(self, desde: float | None, hasta: float | None) -> tuple[float | None, float]:

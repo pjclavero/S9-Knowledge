@@ -109,6 +109,23 @@ def test_la_sesion_caduca_se_revoca_y_no_se_guarda(w):
         a.persona_de(s)
 
 
+def test_una_pagina_que_se_actualiza_sola_no_alarga_la_sesion(w):
+    a = w.cuentas
+    s, otra = a.iniciar("jugador", CLAVE, "x"), a.iniciar("jugador", CLAVE, "x")
+    for _ in range(3):
+        w.ahora += 1000
+        assert a.persona_de(s, pasiva=True) == a.persona_de(otra) == w["jugador"]
+    w.ahora += 601                                            # una hora desde el último uso de verdad
+    with pytest.raises(SesionNoValida):
+        a.persona_de(s, pasiva=True)
+    assert a.persona_de(otra, pasiva="1") == w["jugador"]     # un texto de la petición no la hace pasiva
+    w.ahora += 3500
+    assert a.persona_de(otra, pasiva=True) == w["jugador"]
+    a.cerrar(otra)
+    with pytest.raises(SesionNoValida):
+        a.persona_de(otra, pasiva=True)
+
+
 def test_cambiar_la_contrasena_o_desactivar_cierra_las_sesiones(w):
     a = w.cuentas
     s = a.iniciar("jugador", CLAVE, "x")
