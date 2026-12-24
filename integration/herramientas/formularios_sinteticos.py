@@ -7,7 +7,9 @@ ni sustituye a documentos reales.
         [--dpi-ocr 300] [--solo NOMBRE ...] [--comparar-sin-formularios] [--parte I/N] [--plazo-caso S]
     python integration/herramientas/formularios_sinteticos.py --salida DIR --unir PARTE.json ...
 
-`--parte I/N` mide solo los casos I, I+N, I+2N… (para medir en paralelo); `--unir` junta las partes en un informe.
+`--parte I/N` (cualquier N) mide la parte I de un reparto determinista por coste estimado (fórmula fija: formato,
+degradación, páginas; desempate por nombre); `--unir` junta las partes en un informe y dice qué casos faltan.
+`--comparar-sin-formularios` lee además cada caso sin formularios y sin relectura sobre la misma imagen.
 Cada caso tiene plazo (`--plazo-caso`, 600 s por defecto) y el informe se reescribe tras cada caso: si la medición se
 corta, lo medido queda. Sale con código 1 si algún caso falló o si la parte no se completó.
 
@@ -650,14 +652,38 @@ def casos(semilla: int = 7) -> list[Caso]:
     return out
 
 
+def coste_estimado(caso) -> float:
+    """Coste relativo fijo de medir un caso (sin fichero de costes): un PDF se lee dos veces (sin y con relectura, la
+    primera recuperada de disco) y relee si la degradación lo hace probable; una imagen suelta, una vez. Por página
+    (hoy todas de una) y por píxeles dibujados."""
+    deg = getattr(caso, "degradacion", None)
+    if deg is None:
+        return 1.0
+    if getattr(caso, "formato", "pdf") == "pdf":
+        base = 2.0 + (2.0 if deg.dudosa or deg.ilegible or deg.dpi < 300 or deg.ruido or deg.desenfoque else 0.0)
+    else:
+        base = 1.0
+    if getattr(caso, "mixto", False):
+        base += 0.5
+    return base * getattr(caso, "paginas", 1) * max(0.25, (deg.dpi / 300) ** 2)
+
+
 def reparto(todos: list, parte: tuple[int, int] | None) -> list:
-    """`parte` = (i, n), 1 ≤ i ≤ n: los casos i, i+n, i+2n… (en paralelo, cada parte mide los suyos)."""
+    """`parte` = (i, n), 1 ≤ i ≤ n, cualquier n: reparto determinista por coste estimado. De más caro a más barato
+    (desempate por nombre), cada caso va a la parte con menos carga acumulada (desempate por número de parte). Cada
+    parte mide los suyos en el orden de la lista."""
     if parte is None:
         return list(todos)
     i, n = parte
     if not 1 <= i <= n:
         raise ValueError(f"parte {i}/{n} fuera de rango")
-    return [c for k, c in enumerate(todos) if k % n == i - 1]
+    cargas = [0.0] * n
+    destino: dict[int, int] = {}
+    for k in sorted(range(len(todos)), key=lambda k: (-coste_estimado(todos[k]), getattr(todos[k], "nombre", str(k)))):
+        j = min(range(n), key=lambda j: (cargas[j], j))
+        destino[k] = j
+        cargas[j] += coste_estimado(todos[k])
+    return [c for k, c in enumerate(todos) if destino[k] == i - 1]
 
 
 def verdad_en_pagina(caso: Caso) -> dict:
@@ -1016,8 +1042,22 @@ def version_tesseract() -> str | None:
     return m.version if m else None
 
 
-def medir_caso(caso: Caso, motor, semilla: int) -> dict:
-    """Dibuja, degrada y lee un caso con el producto (sin y con relectura) y lo puntúa."""
+def con_carpeta(motor, carpeta: Path):
+    """El mismo motor con su propia carpeta de reanudación (la del caso y la configuración; nunca compartida)."""
+    import copy
+    from dataclasses import replace
+
+    m = copy.copy(motor)
+    m.config = replace(motor.config, dir_reanudacion=carpeta)
+    return m
+
+
+def medir_caso(caso: Caso, motor, semilla: int, motor_sin=None) -> dict:
+    """Dibuja, degrada y lee un caso con el producto (sin y con relectura) y lo puntúa. La lectura con relectura
+    recupera de disco la primera lectura (carpeta propia del caso y de esta configuración) y solo hace las
+    relecturas; el tiempo publicado de «con relectura» es el real: primera lectura completa más relecturas. Con
+    `motor_sin` (formularios desactivados), la misma imagen ya dibujada se lee también sin relectura y sin
+    formularios: lo que activar formularios cambia del texto normal."""
     from s9k_integracion.documentos import leer_imagen, leer_pdf
     from s9k_integracion.ocr import TopesRelectura
 
@@ -1028,27 +1068,49 @@ def medir_caso(caso: Caso, motor, semilla: int) -> dict:
         pdf = escanear(caso, img)
         t0 = time.monotonic()
         if caso.formato == "pdf":
-            sin = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=motor, relectura=None)
+            m = con_carpeta(motor, Path(d) / "reanudacion-formularios")
+            sin = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=m, relectura=None)
             t1 = time.monotonic()
-            con = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=motor, relectura=TopesRelectura())
+            con = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=m, relectura=TopesRelectura())
+            t2 = time.monotonic()
+            otro = (leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=con_carpeta(motor_sin, None), relectura=None)
+                    if motor_sin is not None else None)
         else:           # imagen suelta: sin relectura (no la hay para imágenes)
             datos = imagen_suelta(pdf, caso.formato, caso.degradacion.dpi, Path(d))
             sin = con = leer_imagen(datos, nombre=f"{caso.nombre}.{caso.formato}", ocr=motor)
-            t1 = time.monotonic()
-        t2 = time.monotonic()
+            t1 = t2 = time.monotonic()
+            otro = (leer_imagen(datos, nombre=f"{caso.nombre}.{caso.formato}", ocr=motor_sin)
+                    if motor_sin is not None else None)
+        t3 = time.monotonic()
     fila["sin_relectura"] = puntuar_documento(caso, sin)
     fila["con_relectura"] = puntuar_documento(caso, con)
     fila["ganancia_relectura"] = ganancia(fila["sin_relectura"], fila["con_relectura"])
-    fila["segundos"] = {"sin_relectura": round(t1 - t0, 2), "con_relectura": round(t2 - t1, 2)}
+    fila["segundos"] = {"sin_relectura": round(t1 - t0, 2), "con_relectura": round(t2 - t0, 2)}
+    if otro is not None:
+        fila["sin_formularios"] = puntuar_documento(caso, otro)
+        fila["segundos"]["sin_formularios"] = round(t3 - t2, 2)
     return fila
+
+
+def comparacion_sin_formularios(resultados: list[dict]) -> dict | None:
+    """Totales de la lectura sin formularios frente a la misma con formularios, ambas sin relectura y sobre la misma
+    imagen, en todo el conjunto (que activar formularios no estropee el texto normal)."""
+    pares = [r for r in resultados if "error" not in r and "sin_formularios" in r]
+    if not pares:
+        return None
+    sin = [{**r, "con_relectura": r["sin_formularios"]} for r in pares]
+    con = [{**r, "con_relectura": r["sin_relectura"]} for r in pares]
+    return {"casos": len(pares), "sin_formularios": resumen(sin).get("todas"),
+            "con_formularios": resumen(con).get("todas")}
 
 
 def ejecutar(semilla: int, idiomas: tuple[str, ...], dpi_ocr: int, solo: list[str] | None,
              formularios: bool = True, parte: tuple[int, int] | None = None, plazo_s: float | None = 600.0,
-             al_terminar_caso=None) -> list[dict]:
+             al_terminar_caso=None, comparar: bool = False) -> list[dict]:
     """Mide los casos (los de `solo`, de la `parte`), cada uno con su plazo. Tras cada caso llama a
     `al_terminar_caso(resultados)` (para guardar el informe: si la medición se corta, lo medido queda)."""
     motor = crear_motor(idiomas, dpi_ocr, formularios)
+    motor_sin = crear_motor(idiomas, dpi_ocr, False) if comparar else None
     out: list[dict] = []
     for caso in reparto([c for c in casos(semilla) if not solo or c.nombre in solo], parte):
         fila: dict = {"caso": caso.nombre, "disposicion": caso.disposicion, "degradacion": caso.degradacion.nombre,
@@ -1056,7 +1118,8 @@ def ejecutar(semilla: int, idiomas: tuple[str, ...], dpi_ocr: int, solo: list[st
         t0 = time.monotonic()
         try:
             with plazo_caso(plazo_s):
-                fila.update(medir_caso(caso, motor, semilla))
+                fila.update(medir_caso(caso, motor, semilla, motor_sin) if motor_sin is not None
+                            else medir_caso(caso, motor, semilla))
         except (Exception, PlazoDelCaso) as exc:  # noqa: BLE001 - un caso que falla se informa y no tumba la medición
             fila["error"] = f"{type(exc).__name__}: {exc}"[:300]
         fila["segundos_caso"] = round(time.monotonic() - t0, 2)
@@ -1101,14 +1164,23 @@ def unir(ficheros: list[Path], salida: Path) -> int:
     ns = {e.split("/")[1] for e in etiquetas if e}
     todas = len(ns) == 1 and len(partes) == len(etiquetas) and \
         etiquetas == {f"{i}/{next(iter(ns))}" for i in range(1, int(next(iter(ns))) + 1)}
-    completo = bool(partes) and todas and all(p.get("completo") for p in partes) and len(resultados) == previstos
+    par = partes[0].get("parametros") or {} if partes else {}
+    esperados = [c.nombre for c in casos(partes[0]["semilla"]) if not par.get("solo") or c.nombre in par["solo"]] \
+        if partes else []
+    medidos = {r["caso"] for r in resultados}
+    faltan = [x for x in esperados if x not in medidos]
+    completo = bool(partes) and todas and all(p.get("completo") for p in partes) and len(resultados) == previstos \
+        and not faltan
     informe = {**{k: partes[0][k] for k in ("aviso", "version", "semilla", "idiomas", "dpi_ocr", "tesseract",
                                             "parametros")},
                "parte": None, "partes": [p.get("parte") for p in partes], "casos_previstos": previstos,
-               "completo": completo, "casos": resultados, "totales": resumen(resultados)}
+               "completo": completo, "casos_faltantes": faltan, "casos": resultados, "totales": resumen(resultados),
+               "sin_formularios": comparacion_sin_formularios(resultados)}
     escribir_informe(salida, informe)
     errores = sum(1 for r in resultados if "error" in r)
     print(f"{len(resultados)} casos de {len(partes)} partes, {errores} con error, completo={completo}")
+    if faltan:
+        print(f"faltan {len(faltan)} casos (los totales NO son de la medición completa): {', '.join(faltan)}")
     return 0 if completo and not errores else 1
 
 
@@ -1119,11 +1191,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--idiomas", default="spa")
     ap.add_argument("--dpi-ocr", type=int, default=300)
     ap.add_argument("--solo", nargs="*")
-    ap.add_argument("--parte", type=_parte, help="I/N: mide solo los casos I, I+N, I+2N… (medición en paralelo)")
+    ap.add_argument("--parte", type=_parte, help="I/N, cualquier N: la parte I del reparto por coste estimado")
     ap.add_argument("--plazo-caso", type=float, default=600.0, help="segundos por caso (0 = sin plazo)")
     ap.add_argument("--unir", nargs="+", type=Path, help="junta los JSON de las partes en un informe")
     ap.add_argument("--comparar-sin-formularios", action="store_true",
-                    help="repite la medición con el análisis de formularios desactivado (su ganancia)")
+                    help="lee también cada caso sin formularios y sin relectura, sobre la misma imagen (todo el "
+                         "conjunto): lo que activar formularios cambia del texto normal")
     a = ap.parse_args(argv)
     if a.unir:
         return unir(a.unir, a.salida)
@@ -1144,22 +1217,20 @@ def main(argv: list[str] | None = None) -> int:
                 # Lo que tiene que coincidir para unir partes.
                 "parametros": {"version": VERSION, "semilla": a.semilla, "idiomas": a.idiomas, "dpi_ocr": a.dpi_ocr,
                                "solo": sorted(a.solo or []), "plazo_caso": a.plazo_caso,
+                               "comparar_sin_formularios": a.comparar_sin_formularios, "reparto": "coste-v1",
                                "n_partes": a.parte[1] if a.parte else None}}
 
     def guardar(resultados: list[dict], completo: bool = False) -> None:
+        # Caso a caso: un corte por tiempo no pierde lo medido.
         escribir_informe(a.salida, {**cabecera, "completo": completo, "casos": resultados,
-                                    "totales": resumen(resultados)}, sufijo)
+                                    "totales": resumen(resultados),
+                                    "sin_formularios": comparacion_sin_formularios(resultados)}, sufijo)
 
     guardar([])
     resultados = ejecutar(a.semilla, idiomas, a.dpi_ocr, a.solo, parte=a.parte, plazo_s=a.plazo_caso or None,
-                          al_terminar_caso=guardar)
-    informe_extra = {}
-    if a.comparar_sin_formularios:
-        informe_extra["sin_formularios"] = resumen(ejecutar(a.semilla, idiomas, a.dpi_ocr, a.solo, formularios=False,
-                                                            parte=a.parte, plazo_s=a.plazo_caso or None)).get("todas")
+                          al_terminar_caso=guardar, comparar=a.comparar_sin_formularios)
     completo = len(resultados) == previstos
-    escribir_informe(a.salida, {**cabecera, "completo": completo, "casos": resultados,
-                                "totales": resumen(resultados), **informe_extra}, sufijo)
+    guardar(resultados, completo)
     errores = sum(1 for r in resultados if "error" in r)
     print(f"{len(resultados)} de {previstos} casos, {errores} con error; informe en {a.salida}")
     return 1 if errores or not completo else 0

@@ -426,7 +426,7 @@ def test_la_medicion_guarda_tras_cada_caso_reparte_corta_por_plazo_y_no_da_verde
         if len(medidos) == 2:
             raise RuntimeError("falla")
         if len(medidos) == 3:                        # lo anterior ya está en disco
-            parcial = json.loads((tmp_path / "p" / "formularios_sinteticos.parte-1-de-13.json").read_text())
+            parcial = json.loads((tmp_path / "p" / "formularios_sinteticos.parte-1-de-4.json").read_text())
             assert [r["caso"] for r in parcial["casos"]] == medidos[:2] and parcial["completo"] is False
         if len(medidos) == 4:
             time.sleep(5)                            # se corta por plazo
@@ -436,28 +436,80 @@ def test_la_medicion_guarda_tras_cada_caso_reparte_corta_por_plazo_y_no_da_verde
     monkeypatch.setattr(fs, "crear_motor", lambda *a: None)
     monkeypatch.setattr(fs, "version_tesseract", lambda: None)
     todos = fs.casos(7)
-    partes = [fs.reparto(todos, (i, 13)) for i in range(1, 14)]
+    partes = [fs.reparto(todos, (i, 4)) for i in range(1, 5)]
     assert sorted(c.nombre for p in partes for c in p) == sorted(c.nombre for c in todos)
-    assert fs.main(["--salida", str(tmp_path / "p"), "--parte", "1/13", "--plazo-caso", "0.5"]) == 1
-    informe = json.loads((tmp_path / "p" / "formularios_sinteticos.parte-1-de-13.json").read_text())
+    assert fs.main(["--salida", str(tmp_path / "p"), "--parte", "1/4", "--plazo-caso", "0.5"]) == 1
+    informe = json.loads((tmp_path / "p" / "formularios_sinteticos.parte-1-de-4.json").read_text())
     assert [r["caso"] for r in informe["casos"]] == [c.nombre for c in partes[0]] and informe["completo"]
     errores = [r["error"] for r in informe["casos"] if "error" in r]
     assert len(errores) == 2 and errores[0].startswith("RuntimeError") and errores[1].startswith("PlazoDelCaso")
     assert informe["totales"]["todas"]["errores"] == 2
-    md = (tmp_path / "p" / "formularios_sinteticos.parte-1-de-13.md").read_text()
+    md = (tmp_path / "p" / "formularios_sinteticos.parte-1-de-4.md").read_text()
     assert "2 con error" in md and "Valor ✗" in md and "Estado ✗" in md
     # Sin errores: verde. Juntar partes: completo solo con todas.
     medidos.clear()
     medidos.extend(["x", "y", "z", "w"])            # que ningún caso más falle ni se duerma
-    assert fs.main(["--salida", str(tmp_path / "q"), "--parte", "2/13"]) == 0
-    sola = tmp_path / "q" / "formularios_sinteticos.parte-2-de-13.json"
+    assert fs.main(["--salida", str(tmp_path / "q"), "--parte", "2/4"]) == 0
+    sola = tmp_path / "q" / "formularios_sinteticos.parte-2-de-4.json"
     assert fs.main(["--salida", str(tmp_path / "u"), "--unir", str(sola)]) == 1             # faltan partes
     unido = json.loads((tmp_path / "u" / "formularios_sinteticos.json").read_text())
     assert unido["completo"] is False and len(unido["casos"]) == len(partes[1])
+    assert sorted(unido["casos_faltantes"]) == sorted(c.nombre for i, p in enumerate(partes) if i != 1 for c in p)
     # No se unen partes de mediciones distintas; un --solo que no existe no da verde con 0 casos.
-    assert fs.main(["--salida", str(tmp_path / "r"), "--parte", "1/13", "--semilla", "8"]) == 0
-    otra = tmp_path / "r" / "formularios_sinteticos.parte-1-de-13.json"
+    assert fs.main(["--salida", str(tmp_path / "r"), "--parte", "1/4", "--semilla", "8"]) == 0
+    otra = tmp_path / "r" / "formularios_sinteticos.parte-1-de-4.json"
     assert fs.main(["--salida", str(tmp_path / "v"), "--unir", str(sola), str(otra)]) == 1
     assert not (tmp_path / "v" / "formularios_sinteticos.json").exists()
     assert fs.main(["--salida", str(tmp_path / "w"), "--solo", "no_existe", "neg_prosa-limpio"]) == 1
     assert fs.main(["--salida", str(tmp_path / "w"), "--solo", "neg_prosa-limpio", "--parte", "2/2"]) == 1
+
+
+def test_reparto_por_coste_determinista_para_cualquier_n_y_carpeta_de_reanudacion_por_caso(monkeypatch, tmp_path):
+    """El reparto cubre todos los casos una vez, no depende del orden de entrada y equilibra el coste estimado (el
+    caso más caro empieza la parte 1; ninguna parte supera a otra en más que el caso más caro). Al medir, la lectura
+    con relectura usa la carpeta de reanudación de su caso y su configuración; la de sin formularios, ninguna; y el
+    tiempo de «con relectura» incluye la primera lectura completa."""
+    todos = fs.casos(7)
+    for n in (1, 3, 8):
+        partes = [fs.reparto(todos, (i, n)) for i in range(1, n + 1)]
+        assert sorted(c.nombre for p in partes for c in p) == sorted(c.nombre for c in todos)
+        assert [c.nombre for c in fs.reparto(list(reversed(todos)), (1, n))] == \
+            [c.nombre for c in reversed(partes[0])]
+        cargas = [sum(fs.coste_estimado(c) for c in p) for p in partes]
+        assert max(cargas) - min(cargas) <= max(fs.coste_estimado(c) for c in todos)
+    caro = min(todos, key=lambda c: (-fs.coste_estimado(c), c.nombre))
+    assert caro in fs.reparto(todos, (1, 8)) and fs.coste_estimado(caro) > min(fs.coste_estimado(c) for c in todos)
+
+    from s9k_integracion.ocr import ConfigOcr
+    usadas = []
+
+    class Doc:
+        texto = ""
+        informe_paginas: dict = {}
+
+    def leer_pdf(datos, *, nombre, ocr, relectura):
+        usadas.append((nombre, ocr.config.formularios, ocr.config.dir_reanudacion, relectura is None))
+        return Doc()
+    reloj = iter(range(0, 1000, 10))
+    monkeypatch.setattr(fs, "dibujar", lambda *a: None)
+    monkeypatch.setattr(fs, "recortar_region", lambda img, caso: img)
+    monkeypatch.setattr(fs, "degradar", lambda img, *a: img)
+    monkeypatch.setattr(fs, "escanear", lambda caso, img: b"%PDF")
+    monkeypatch.setattr(fs.time, "monotonic", lambda: next(reloj))
+    import s9k_integracion.documentos as documentos
+    monkeypatch.setattr(documentos, "leer_pdf", leer_pdf)
+
+    class Motor:
+        def __init__(self, formularios):
+            self.config = ConfigOcr(formularios=formularios)
+    pdfs = [c for c in todos if c.formato == "pdf"][:2]
+    filas = [fs.medir_caso(c, Motor(True), 7, Motor(False)) for c in pdfs]
+    (a1, a2, a3), (b1, b2, b3) = usadas[:3], usadas[3:]
+    assert a1[2] is not None and a1[2] == a2[2] and a1[1] and not a1[2] == b1[2]     # propia del caso
+    assert (a1[3], a2[3]) == (True, False)                                      # sin y con relectura
+    assert (a3[1], a3[2], a3[3]) == (False, None, True)                          # sin formularios: sin carpeta
+    assert filas[0]["segundos"]["con_relectura"] == 20 and filas[0]["segundos"]["sin_relectura"] == 10
+    assert "sin_formularios" in filas[0]
+    comp = fs.comparacion_sin_formularios([{"caso": c.nombre, "degradacion": "limpio", **f}
+                                          for c, f in zip(pdfs, filas)])
+    assert comp["casos"] == 2 and comp["sin_formularios"]["paginas"] == 2
