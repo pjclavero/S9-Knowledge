@@ -91,7 +91,8 @@ def nombra(texto: str, nombre: str) -> bool:
 
 def _partes(ch: SourceChunk) -> list[tuple[str | None, str]]:
     """El texto del fragmento y, aparte, el de sus regiones visuales que no esté ya en él."""
-    regiones = [(r.region_id, " ".join(t for t in (r.extracted_text, r.description) if t and t not in ch.text)) for r in ch.visual_regions]
+    regiones = [(r.region_id, " ".join(t for t in (r.extracted_text, r.description) if t and t.strip(SIN_TEXTO) and t not in ch.text))
+                for r in ch.visual_regions]
     return [(None, ch.text), *((i, t) for i, t in regiones if t)]
 
 

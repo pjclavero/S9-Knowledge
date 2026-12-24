@@ -115,3 +115,24 @@ def test_un_documento_cancelado_se_puede_volver_a_procesar_sin_repetir_lo_confir
     _worker(raiz, cola, motor2, EscritorDoble()).ejecutar(espera_s=0)
     assert cola.trabajo(r["job_id"])["estado"] == "completo_sin_hechos"
     assert len(motor2.llamadas) == cola.progreso(r["job_id"]).chunks_total - 1     # el confirmado no se repite
+
+
+def test_procesar_la_boveda_no_revive_lo_cancelado_salvo_que_se_pida(tmp_path):
+    """Lo que una persona canceló no vuelve a la cola al procesar la bóveda: consta documento a documento en
+    `omitidos_cancelados` (sin recuento, para enseñar solo lo que cada uno ve) y no cuenta como procesado. Con
+    `incluir_cancelados=True`, sí se encola. A quien no ve el documento no le llega nada (ni el número)."""
+    raiz, cola, lector, control = _montaje(tmp_path)
+    uno = next(d for d in lector.documentos("boveda-a").values() if d["ruta"] == "notas/uno.md")["document_id"]
+    primero = control.procesar_documento("boveda-a", uno)["job_id"]
+    assert cola.pedir_cancelacion(primero) == "cancelado"
+    r = control.procesar_boveda("boveda-a")
+    assert uno not in {e["document_id"] for e in r["encolados"]}
+    assert r["omitidos_cancelados"] == [{"document_id": uno, "job_id": primero}]
+    assert (r["ya_en_cola"], r["ya_procesados"]) == (0, 0) and len(r["encolados"]) == 1
+    assert cola.trabajo(primero)["estado"] == "cancelado" and len(cola.trabajos()) == 2
+    otro = control.procesar_boveda("boveda-a", puede_ver=lambda d: d != uno)     # quien no lo ve: ni rastro
+    assert otro["omitidos_cancelados"] == [] and (otro["ya_en_cola"], otro["ya_procesados"]) == (1, 0)
+    r = control.procesar_boveda("boveda-a", incluir_cancelados=True)
+    (nuevo,) = r["encolados"]
+    assert nuevo["document_id"] == uno and cola.trabajo(nuevo["job_id"])["continuacion_de"] == primero
+    assert r["omitidos_cancelados"] == [] and r["ya_en_cola"] == 1

@@ -13,7 +13,9 @@ proveedor externo, falla cerrado (sin pila ni «último contexto» del proceso, 
 Quien abra un hilo para llamar a un proveedor le pasa el contexto con `contextvars.copy_context().run`.
 
 `interrumpir` (opcional): lo consulta un proveedor mientras espera a que vuelva un servidor caído; devuelve el
-motivo para dejar de esperar (pausa, cancelación, parada de la cola) o None.
+motivo para dejar de esperar (pausa, cancelación, parada de la cola) o None. `respuestas` (opcional): el punto de
+control de respuestas del trabajo (`trazas.RespuestasPersistentes`, uno por trabajo y bóveda). `incidencias`
+(opcional): lista donde un proveedor deja lo que el trabajo debe contar (`anotar_incidencia`).
 """
 from __future__ import annotations
 
@@ -29,9 +31,11 @@ _USO: ContextVar[dict[str, Any] | None] = ContextVar("s9k_uso_ia", default=None)
 
 @contextlib.contextmanager
 def con_uso(*, quien: str, vault_id: str | None, job_id: str | None = None,
-            interrumpir: Callable[[], str | None] | None = None) -> Iterator[None]:
+            interrumpir: Callable[[], str | None] | None = None, respuestas: Any = None,
+            incidencias: list[dict[str, Any]] | None = None) -> Iterator[None]:
     """Declara quién llama a los proveedores y con material de qué bóveda, mientras dura el bloque."""
-    marca = _USO.set({"quien": str(quien), "vault_id": vault_id, "job_id": job_id, "interrumpir": interrumpir})
+    marca = _USO.set({"quien": str(quien), "vault_id": vault_id, "job_id": job_id, "interrumpir": interrumpir,
+                      "respuestas": respuestas, "incidencias": incidencias})
     try:
         yield
     finally:
@@ -41,6 +45,19 @@ def con_uso(*, quien: str, vault_id: str | None, job_id: str | None = None,
 def en_curso() -> dict[str, Any] | None:
     """El contexto declarado en ESTE contexto de ejecución; en un hilo que no lo heredó, None."""
     return _USO.get()
+
+
+def respuestas_en_curso() -> Any:
+    """El punto de control de respuestas del trabajo en curso, o None."""
+    c = _USO.get()
+    return None if c is None else c.get("respuestas")
+
+
+def anotar_incidencia(codigo: str, mensaje_es: str) -> None:
+    """Deja una incidencia para el trabajo en curso (si lo hay). Sin texto del documento: solo código y motivo."""
+    c = _USO.get()
+    if c is not None and c.get("incidencias") is not None:
+        c["incidencias"].append({"code": codigo, "message_es": mensaje_es})
 
 
 def interrupcion() -> str | None:

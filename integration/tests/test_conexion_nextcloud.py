@@ -109,7 +109,8 @@ def test_alta_credencial_prueba_y_listado_de_bovedas_en_solo_lectura(nube, tmp_p
     assert [a["accion"] for a in adm.auditoria()][:2] == ["baja", "prueba_de_conexion"]
 
 
-def test_un_servidor_en_internet_solo_con_https_confirmacion_expresa_y_a_direcciones_publicas(tmp_path, monkeypatch):
+def test_un_servidor_en_internet_solo_con_https_confirmacion_expresa_y_a_direcciones_publicas(tmp_path, monkeypatch,
+                                                                                         red_estricta):
     """El producto no depende de una instalación concreta: un Nextcloud en Internet se admite si es https y quien
     administra lo confirma (escribiendo el nombre de la conexión); se conecta entonces solo a direcciones públicas,
     con el certificado validado y sin redirecciones. http, solo en la red propia; enlace local y metadatos, nunca."""

@@ -56,7 +56,7 @@ from .errores import (DestinoNoPermitido, EntradaDemasiadoLarga, EnvioNoPermitid
 from .http_seguro import abrir_local, leer_acotado
 from .politica import PoliticaSalida
 from .recursos import RecursosInsuficientes, carga_pesada, parada_definitiva
-from .uso import en_curso, interrupcion
+from .uso import anotar_incidencia, en_curso, interrupcion
 from .vigilancia import PAUSA_S
 
 #: Modo de carga única (`S9K_CARGA_UNICA=1`): el modelo lo carga otro; este proceso no puede provocar una carga.
@@ -102,6 +102,27 @@ class ServidorLocalCaido(ProveedorNoDisponible):
 MAX_INTENTOS_CAIDO = 3
 PAUSA_CAIDO_S = PAUSA_S
 _CAIDAS = (SinConexion, SinRuta, PlazoAgotadoOllama, ErrorServidor)
+#: Lo que puede ser culpa de la petición y no del servidor: si el servidor responde a lo barato, falla el fragmento.
+_DEL_FRAGMENTO = (PlazoAgotadoOllama, ErrorServidor)
+#: Incidencia del fragmento que agota el plazo o da 5xx con el servidor en pie.
+FRAGMENTO_NO_PROCESABLE = "fragmento_no_procesable"
+
+
+def esperar_caido(pausa_s: float, aviso: str) -> str | None:
+    """Pausa antes de repetir una petición a un servidor local caído. Si quien llama dijo cómo saber si hay que
+    dejar de esperar (pausa, cancelación, parada: `uso.con_uso(interrumpir=…)`), se mira cada segundo y se devuelve
+    el motivo; si no, una sola pausa entera."""
+    print(f"{aviso}; pausa {pausa_s:.0f} s", file=sys.stderr, flush=True)
+    atento = (en_curso() or {}).get("interrumpir") is not None
+    restante = float(pausa_s)
+    while True:
+        if motivo := interrupcion():
+            return motivo
+        if restante <= 0:
+            return None
+        paso = min(1.0, restante) if atento else restante
+        time.sleep(paso)
+        restante -= paso
 
 MAX_RESPUESTA_BYTES = 4 * 1024 * 1024
 #: `/api/tags` no ejecuta nada: plazo propio y corto, y unos pocos reintentos (solo de esa consulta).
@@ -271,6 +292,14 @@ class OllamaGenerativo:
                     # el trabajo vuelve a la cola sin perder nada (nunca cuenta como fallo del documento).
                     intentos += 1
                     motivo = None if intentos >= MAX_INTENTOS_CAIDO else self._esperar_caido(exc)
+                    if intentos >= MAX_INTENTOS_CAIDO and not motivo and isinstance(exc, _DEL_FRAGMENTO) \
+                            and self._responde():
+                        # El servidor está y responde a lo barato: es ESTA petición la que agota el plazo o da 5xx.
+                        # Falla solo este fragmento, con incidencia, y el trabajo sigue (no bloquea el documento).
+                        mensaje = f"el servidor responde, pero esta petición da {exc.codigo} tras {intentos} intentos"
+                        anotar_incidencia(FRAGMENTO_NO_PROCESABLE, mensaje)
+                        return self._fallo(f"{FRAGMENTO_NO_PROCESABLE}: {mensaje}",
+                                           usage=Usage(calls=intentos, failures=intentos, queue_seconds=espera))
                     if intentos >= MAX_INTENTOS_CAIDO or motivo:
                         raise ServidorLocalCaido(f"{exc.codigo}: tras {intentos} intento(s)"
                                                  f"{'; ' + motivo if motivo else ''}") from exc
@@ -283,20 +312,15 @@ class OllamaGenerativo:
         return self._interpretar(datos, request, espera)
 
     def _esperar_caido(self, exc: BaseException) -> str | None:
-        """Pausa antes de repetir. Si quien llama dijo cómo saber si hay que dejar de esperar (pausa, cancelación,
-        parada: `uso.con_uso(interrumpir=…)`), se mira cada segundo; si no, una sola pausa entera."""
-        print(f"ollama: no disponible ({type(exc).__name__}); pausa {self.pausa_sin_conexion_s:.0f} s",
-              file=sys.stderr, flush=True)
-        atento = (en_curso() or {}).get("interrumpir") is not None
-        restante = float(self.pausa_sin_conexion_s)
-        while True:
-            if motivo := interrupcion():
-                return motivo
-            if restante <= 0:
-                return None
-            paso = min(1.0, restante) if atento else restante
-            time.sleep(paso)
-            restante -= paso
+        return esperar_caido(self.pausa_sin_conexion_s, f"ollama: no disponible ({type(exc).__name__})")
+
+    def _responde(self) -> bool:
+        """¿Responde el servidor a una consulta barata (`/api/tags`, un intento)? No ejecuta ni carga nada."""
+        try:
+            self._post("/api/tags", None, PLAZO_ETIQUETAS_S)
+            return True
+        except ErrorIntegracion:
+            return False
 
     def _residencia(self) -> str | None:
         from .recursos import Ollama, motivo_no_residente

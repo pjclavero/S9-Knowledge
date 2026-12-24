@@ -124,7 +124,7 @@ class Lote:
                 "document_revision": self.revision, "source_ref": {"vault_path": "notas/uno.txt", "mime_type": "text/plain"},
                 "chunk_id": f["id"], "sequence": n, "chunk_count": len(self.frases), "chunking_version": "1", "text": f["texto"],
                 "language": "es", "char_start": f["ini"], "char_end": f["ini"] + len(f["texto"]),
-                "offset_map": [{"chunk_start": 0, "chunk_end": len(f["texto"])}], "source_kind": "text", "run_id": run,
+                "offset_map": [{"chunk_start": 0, "chunk_end": len(f["texto"])}] if f["texto"] else [], "source_kind": "text", "run_id": run,
                 "job_id": job, "config_snapshot_id": cfg, "created_at": T0, "ambito": amb, "visibilidad_documental": f["nivel"],
                 "session_id": sesion_id(V, self.ambito.ambito_id, self.sesion) if self.sesion is not None else None,
                 "session_order": self.sesion, "visual_regions": f.get("regiones", []),
