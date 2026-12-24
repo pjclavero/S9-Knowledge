@@ -18,7 +18,7 @@ P, C, A, I, S = "proyeccion.py", "consultas.py", "acceso.py", "instantanea.py", 
 D, N, B, X, O, J, K = "directorio.py", "autenticacion.py", "base.py", "primer_administrador.py", "ordenes.py", "trabajos.py", "cache.py"
 Z, W, V = "contrasenas.py", "perspectivas.py", "vista.py"
 #: Las que empiezan por estas letras se comprueban con las pruebas de cuentas y órdenes; el resto, con las de lectura.
-DE_GESTION = ("D", "N", "O", "T", "A18")
+DE_GESTION = ("D", "N", "O", "T", "A18", "C6")
 # (id, fuga, fichero, original, mutado)
 MUTACIONES = [
     ("B1", "entidad oculta", P, 'r["estado"] != "vigente" or not self._ve(M.ENTIDAD, r["id"])', 'r["estado"] != "vigente"'),

@@ -1541,7 +1541,8 @@ class ServicioOrdenes(DesdeUnaVista):
         """Un personaje es del grupo desde la sesión `desde` hasta antes de `hasta`; sin `hasta`, sigue. Repetirla con otro `hasta` la cierra
         o la reabre, con la `version` de su `MiembroView` al abrir el formulario, como en `registrar_sesion`. No puede
         solaparse con otra suya."""
-        if not _textos(vault_id, ambito_id, grupo, personaje_id) or not isinstance(version, str | None) or type(desde) is not int or not 0 <= desde <= _ORDEN_MAXIMO or \
+        if not _textos(vault_id, ambito_id, grupo, personaje_id) or not isinstance(version, str | None) or \
+                type(desde) is not int or not 0 <= desde <= _ORDEN_MAXIMO or \
                 (hasta is not None and (type(hasta) is not int or not desde < hasta <= _ORDEN_MAXIMO)):
             raise PeticionInvalida
         ident = _ident(membresia_id, vault_id, grupo, personaje_id, desde)

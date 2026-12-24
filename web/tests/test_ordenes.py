@@ -1607,7 +1607,7 @@ def test_lo_que_cambio_desde_que_se_abrio_el_formulario_se_dice_ya_al_mirar(w):
     una = cambia(d, vio, participantes=[ANA, BRUNO])
     vista = una()
     suena(w)                                                                                     # nada de esto es de la sesión 1
-    for f in (cambia(g, version_de(w, 3), 3, compartida=True), cambia(g, None, 8)):
+    for f in (cambia(g, version_de(w, 3, "general"), 3, compartida=True), cambia(g, None, 8)):
         f(huella=f().huella)
     assert una() == vista
     otra = cambia(g, vio, compartida=True)
