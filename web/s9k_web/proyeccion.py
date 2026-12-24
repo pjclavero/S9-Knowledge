@@ -30,6 +30,8 @@ from s9k_contrato.comun import (
     TemporalValue,
     TipoElemento as T,
     normalizar_texto,
+    combinar_restrictivo,
+    comparar_restriccion,
 )
 from s9k_contrato.conocimiento import AliasKind, Claim
 from s9k_contrato.ids import ambito_raiz, derive_id, prefijo_de, sesion_id
@@ -1130,30 +1132,44 @@ class Proyeccion:
                 for k in self._nombrados(e, q) if q is not None else ():
                     por.setdefault(k, []).append(self._de_una_nota(e, hoy or r))
         elementos, registros, une = [], {k: r for k, r in a.registros.items() if k not in notas}, False
+        con_nota = {r.get("unida_a") for k, r in a.registros.items() if k in notas and r.get("estado") == "unida"}
         for x in a.elementos:
             k, antes, despues = (x.etiqueta, x.id), x.antes, x.despues
             if k in notas:
                 continue
             if antes is not None and despues is not None:
-                sin = self._sin_unir(antes, despues, ids, unidas)
+                sin = self._sin_unir(antes, despues, ids, unidas, self._le_restringe(antes, a, notas) if x.id in con_nota else None)
                 suyo = any(antes.get(c) != sin.get(c) for c in {*antes, *sin} - _DE_CONTROL)
                 une = une or sin != despues
                 if not suyo and (sin != despues or por.get(k)) and all(por.get(k, ())):
                     registros.pop(k, None)
                     continue
                 if sin != despues:
-                    x, registros[k] = replace(x, cambio="cambia", despues=sin), sin
+                    suyos = {n for n in (antes.get("nivel"), sin.get("nivel")) if n}
+                    niveles = tuple(sorted({*x.niveles} - {despues.get("nivel")} | suyos))
+                    cambio = "cambia" if len(suyos) < 2 else "cierra" if comparar_restriccion(sin["nivel"], antes["nivel"]) == "mayor" else "abre"
+                    x, registros[k] = replace(x, cambio=cambio, niveles=niveles, despues=sin), sin
             if _USUARIO not in {(r or {}).get("nivel") for r in (antes, x.despues)}:
                 x = replace(x, niveles=tuple(n for n in x.niveles if n != _USUARIO))
             elementos.append(x)
         return replace(a, elementos=elementos, registros=registros), une
 
+    def _le_restringe(self, antes: Registro, a: Alcance, notas: Collection[Clave]) -> list[str]:
+        """Los niveles que recibe al fusionar una afirmación, sin contar notas: los de las entidades absorbidas de las que habla y los de las
+        demás que se le unen."""
+        return [self._b.nodo(*k)["nivel"] for k, r in a.registros.items()
+                if k[0] == M.ENTIDAD and r.get("estado") == "fusionada" and k[1] in (antes.get("referidos") or ())] + [
+            r["nivel"] for k, r in a.registros.items() if k not in notas and r.get("estado") == "unida" and r.get("unida_a") == antes["id"]]
+
     @staticmethod
-    def _sin_unir(antes: Registro, despues: Registro, notas: Collection[str], unidas: Mapping[str, str]) -> Registro:
-        """Cómo quedaría algo que ve si no se uniera a una nota."""
+    def _sin_unir(antes: Registro, despues: Registro, notas: Collection[str], unidas: Mapping[str, str], restringen: list[str] | None) -> Registro:
+        """Cómo quedaría algo que ve si no se uniera a una nota. `restringen`: si se le une alguna, los niveles que recibe de lo demás. El de la
+        nota no siempre se nota como «usuario»: con uno que no se le puede comparar, el escritor lo deja pendiente de clasificar."""
         sin = dict(despues)
-        if sin.get("nivel") == _USUARIO != antes.get("nivel"):
-            sin["nivel"] = antes.get("nivel")
+        if restringen is not None:
+            nivel = combinar_restrictivo(*map(NivelVisibilidad, (antes["nivel"], *restringen))).value
+            origen = antes.get("niveles_origen") or [antes["nivel"]]
+            sin |= {"nivel": nivel, "niveles_origen": sorted({*origen, *restringen}) if nivel != antes["nivel"] else antes.get("niveles_origen")}
         if sin.get("estado") == "unida" and sin.get("unida_a") in notas:
             sin |= {c: antes.get(c) for c in ("estado", "unida_a", "clave_logica", "claves_anteriores")}
         if {*notas} & {*(sin.get("referidos") or ())}:
