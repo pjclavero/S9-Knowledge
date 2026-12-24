@@ -11,7 +11,7 @@ from escritor_fabrica import P1, RAIZ, V, Lote, elemento, ent, revelacion
 from s9k_contrato.comun import ElementoRef
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Destinatario
-from s9k_contrato.web import Permiso
+from s9k_contrato.web import Permiso, TopeSesion
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.lectura import descripciones_para, evidencias_para, visible
 from test_escritor import base_partida, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
@@ -326,6 +326,48 @@ def describe(esc, doc, nivel, texto, quien="Dora"):  # noqa: F811
 
 def se_lee(esc, de, bruno):  # noqa: F811
     return leer(esc, lambda b: [r["texto"] for r in descripciones_para(b, de, jugador(b, P1, bruno, 99))])
+
+
+def test_solo_se_ensenan_las_citas_de_los_apoyos_que_se_ven_enteros(esc):  # noqa: F811
+    """La que ve de un apoyo con otra que no ve diría que hay algo más."""
+    bruno = tres(esc)
+    l = Lote("doble", ambito=P1, nivel="partida", doc="doble")
+    una, otra = l.frase("Dora firma como Eva"), l.frase("Eva firma como Dora")
+    l.opera("equivalencia", [l.referir(DORA), l.referir(EVA)], una, otra)
+    publicar(esc, l)
+    dice(esc, "dos", "Dora", "Eva")
+    assert len(lo_que_ve(esc, bruno)) == 3
+    corregir(esc, "cambiar_visibilidad", [otra], {"nivel": "secreto"})
+    assert lo_que_ve(esc, bruno) == {"Dora es Eva, según dos"}
+
+
+@pytest.mark.parametrize("sesion", [None, 3])
+def test_lo_revelado_se_ve_sin_ver_sus_citas_haya_o_no_sesiones(esc, sesion):  # noqa: F811
+    """También por quien, además, alcanza después la pieza por su nivel: la cita sigue sin verla."""
+    _, bruno = base_partida(esc, sesiones=() if sesion is None else (sesion,))
+    l = Lote("quien", ambito=P1, nivel="partida", doc="quien")
+    for quien in ("Dora", "Eva"):
+        l.entidad(quien, l.frase(f"{quien} calla"))
+    publicar(esc, l)
+    describe(esc, "una", "director", "Una cantante")
+    dice(esc, "dos", "Dora", "Eva", nivel="director")
+    igual, = nodos(esc, M.EQUIVALENCIA)
+
+    def ve_bruno():
+        def mirar(b):
+            ctx = jugador(b, P1, bruno, 99)
+            if sesion is None:
+                ctx = ctx.model_copy(update={"topes": {P1.ambito_id: TopeSesion(estado="no_aplica")}})
+            return ([r["texto"] for r in descripciones_para(b, DORA, ctx)], visible(b, M.EQUIVALENCIA, igual["id"], ctx),
+                    evidencias_para(b, b.nodo(M.EQUIVALENCIA, igual["id"]), ctx))
+        return leer(esc, mirar)
+    assert ve_bruno() == ([], False, [])
+    for n, e in enumerate((ElementoRef(tipo="descripcion", id=DORA, subclave="director"), elemento("equivalencia_identidad", igual["id"]))):
+        rev = revelacion(P1, [e], Destinatario(tipo="personaje", id=bruno), sesion)
+        assert corregir(esc, "revelar", [e.id], {"revelacion": rev.model_dump(mode="json")}, n=str(n)).concesiones_creadas == 1
+    assert ve_bruno() == (["Una cantante"], True, [])
+    corregir(esc, "cambiar_visibilidad", [igual["id"]], {"nivel": "partida"})
+    assert ve_bruno() == (["Una cantante"], True, [])
 
 
 def test_se_guardan_todas_las_descripciones_y_la_que_se_ensena_no_depende_del_orden():

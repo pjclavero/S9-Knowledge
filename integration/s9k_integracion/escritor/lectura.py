@@ -204,13 +204,20 @@ def visible(b: Borrador, etiqueta: str, ident: str, ctx: ContextoLector) -> bool
         etiqueta != M.ENTIDAD or any(_alcanza(b, M.NOMBRE, n["id"], ctx) for n in b.buscar(M.NOMBRE, "titular_id", [ident])))
 
 
+def concedida(b: Borrador, r: Registro, ctx: ContextoLector) -> bool:
+    """¿Se lo reveló alguien? Con sesión o sin ella, y aunque además alcance la pieza por su nivel: lo revelado no exige ver sus citas."""
+    estado = estado_de(b, r)
+    return bool(estado.concesiones) and decidir_visibilidad(estado, ctx).visible and decidir_visibilidad(
+        estado.model_copy(update={"nivel": NivelVisibilidad.usuario}), ctx).visible        # ese solo lo abre una concesión
+
+
 def _alcanza(b: Borrador, etiqueta: str, ident: str, ctx: ContextoLector) -> bool:
     """Sin mirar si la entidad tiene nombre: para no quitarle a nadie lo que dicen SUS fuentes de una que ya no lo tiene."""
     r = b.nodo(etiqueta, ident)
     if r is None or r["estado"] not in ("vigente", "reemplazada"):
         return False
     decision = decidir_visibilidad(estado_de(b, r), ctx)
-    revelado = decision.revelada_desde_sesion is not None
+    revelado = concedida(b, r, ctx)
     if etiqueta in M.CON_APOYOS:
         if not all(_alcanza(b, M.ENTIDAD, i, ctx) for i in r.get("entidades") or ()):
             return False
