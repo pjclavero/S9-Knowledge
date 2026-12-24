@@ -666,6 +666,52 @@ def test_no_se_revela_ni_se_revoca_lo_que_ha_cambiado_desde_que_se_miro(esc, cas
     corregir(esc, "revocar_revelacion", [rev.revelacion_id], visto(), n="toda")
 
 
+def test_no_se_pisa_una_sesion_ni_una_membresia_que_ha_cambiado_desde_que_se_miro(esc):
+    ana, bruno = base_partida(esc)
+    g, otro = grupo(P1), grupo(P1, "Otra")
+    assert esc.registrar_grupo(g).state == esc.registrar_grupo(otro).state == "publicado"
+
+    def vista():
+        return {"revision": nodo(esc, M.BOVEDA, V)["revision"]}
+
+    def pide(orden, x, mirado, bien):
+        antes = esc.almacen.volcado(V)
+        r = orden(x, vista=mirado)
+        assert (r.state == "publicado") == bien, r.rejected
+        if not bien:                                             # ni escribe, ni dice qué ha cambiado
+            assert esc.almacen.volcado(V) == antes
+            return codigos(r), r.rejected[0].message_es, r.rejected[0].object_id
+        return None
+    suya, mia = membresia(g, bruno, 1), sesion(P1, 3, [ana])
+    # Lo ajeno no cuenta: otra sesión, otro grupo, otra membresía del mismo grupo y otra fuente.
+    mirado = vista()
+    assert esc.registrar_sesion(sesion(P1, 7, [bruno], compartida=True)).state == "publicado"
+    assert esc.registrar_membresia(membresia(otro, ana, 1)).state == esc.registrar_membresia(membresia(g, ana, 1)).state == "publicado"
+    secreto_en(esc, ana)
+    pide(esc.registrar_sesion, mia, mirado, True)
+    pide(esc.registrar_membresia, suya, mirado, True)
+    # Esa sesión, una propuesta suya, esa membresía, su grupo.
+    motivos = []
+    mirado = vista()
+    assert esc.registrar_sesion(sesion(P1, 3, [ana, bruno])).state == "publicado"
+    motivos.append(pide(esc.registrar_sesion, mia, mirado, False))
+    mirado = vista()
+    publicar(esc, _lote_revelado(ana)[0])
+    assert nodos(esc, M.PROPUESTA)[0]["session_id"] == mia.session_id
+    motivos.append(pide(esc.registrar_sesion, mia, mirado, False))
+    assert len(set(map(str, motivos))) == 1 and motivos[0][0] == {"VISTA_CAMBIADA"}
+    pide(esc.registrar_sesion, mia, vista(), True)
+    mirado = vista()
+    assert esc.registrar_membresia(membresia(g, bruno, 1, 5)).state == "publicado"
+    assert pide(esc.registrar_membresia, suya, mirado, False)[0] == {"VISTA_CAMBIADA"}
+    mirado = vista()
+    assert esc.registrar_grupo(g.model_copy(update={"nombre": "Renombrada"})).state == "publicado"
+    assert pide(esc.registrar_membresia, suya, mirado, False)[0] == {"VISTA_CAMBIADA"}
+    pide(esc.registrar_membresia, suya, vista(), True)
+    for mala in ({}, {"revision": "1"}, {"revision": 10**6}, {"revision": True}):
+        assert pide(esc.registrar_sesion, mia, mala, False)[0] == {"VISTA_INVALIDA"}
+
+
 # ----------------------------------------------------------------- correcciones (temporal 13) y tiempo
 def test_13_corregir_prevalece_sobre_la_reingesta_y_se_deshace(esc):
     l = Lote()

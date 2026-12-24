@@ -166,14 +166,17 @@ class EscritorCanonico:
                           a.ambito_id)
         return a
 
-    def registrar_sesion(self, sesion: Sesion) -> PublicationReceipt:
-        return self._catalogo(sesion.session_id, lambda cx: catalogo.registrar_sesion(cx, sesion))
+    def registrar_sesion(self, sesion: Sesion, *, vista: Mapping[str, Any] | None = None) -> PublicationReceipt:
+        """`vista={"revision": n}`: la que tenía delante quien la registra. Si desde entonces han cambiado la sesión o sus propuestas,
+        no se registra (`visto.VISTA_CAMBIADA`)."""
+        return self._catalogo(sesion.session_id, lambda cx: catalogo.registrar_sesion(cx, sesion, vista=vista))
 
     def registrar_grupo(self, grupo: Grupo) -> PublicationReceipt:
         return self._catalogo(grupo.grupo_id, lambda cx: catalogo.registrar_grupo(cx, grupo))
 
-    def registrar_membresia(self, membresia: Membresia) -> PublicationReceipt:
-        return self._catalogo(membresia.membresia_id, lambda cx: catalogo.registrar_membresia(cx, membresia))
+    def registrar_membresia(self, membresia: Membresia, *, vista: Mapping[str, Any] | None = None) -> PublicationReceipt:
+        """`vista`, como en `registrar_sesion`: aquí cuentan la membresía y su grupo."""
+        return self._catalogo(membresia.membresia_id, lambda cx: catalogo.registrar_membresia(cx, membresia, vista=vista))
 
     def registrar_precision(self, vault_id: str, objeto: str, precision: float, evaluador: str) -> PublicationReceipt:
         """`objeto`: id de la ejecución de evaluación que la midió."""
@@ -357,6 +360,10 @@ def _subir_revision(cx: Contexto, *, puede_solo_anadir: bool = False) -> None:
     revision, exigible = cx.revision + 1, cx.b.nodo(M.BOVEDA, cx.vault).get("revision_exigible")   # type: ignore[union-attr]
     if exigible is None or not (puede_solo_anadir and cx.b.plan().solo_anade):
         exigible = revision
+    plan = cx.b.plan()
+    for etiqueta in M.SELLADAS:
+        for i in [*(r["id"] for r in plan.crear.get(etiqueta, ())), *(i for i, _ in plan.cambiar.get(etiqueta, ()))]:
+            cx.b.cambiar(etiqueta, i, cambio_revision=revision)
     cx.b.cambiar(M.BOVEDA, cx.vault, revision=revision, revision_exigible=exigible, formato=M.FORMATO)
 
 

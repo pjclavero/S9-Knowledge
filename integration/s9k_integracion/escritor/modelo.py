@@ -50,6 +50,8 @@ ETIQUETAS: tuple[str, ...] = (
     CONCESION, REVOCACION, CORRECCION, BLOQUEO_FUSION, CLAVE_HISTORICA, AVISO, MIGRACION,
     RECIBO, LOTE, TEXTO)
 
+#: Llevan en `cambio_revision` la última que las creó o cambió: por ella se sabe si alguien las ha tocado desde que se miraron.
+SELLADAS = (SESION, GRUPO, MEMBRESIA, PROPUESTA)
 #: Contabilidad del documento para no recorrerlo entero con cada lote (`repaso`): cambiarla no cambia lo que ve nadie.
 DE_REPASO = ("confirmados", "repasado", "por_repasar", "con_oculto")
 #: Su id lleva la revisión que los crea: no pueden existir ya, y si existieran la unicidad del almacén revertiría la orden.

@@ -17,7 +17,7 @@ miembros. Al revocar, de la revelación y sus concesiones. Si consta qué ve qui
 from __future__ import annotations
 
 import json
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from s9k_contrato.comun import ElementoRef, NivelVisibilidad as N, TipoElemento as T, comparar_restriccion
 from s9k_contrato.ids import derive_id, prefijo_de
@@ -166,9 +166,23 @@ def comprobar_deshacer(cx: Contexto, c: Correction, motivo: NoAplicable | None =
         raise _cambiada(c)
 
 
+def comprobar_registro(cx: Contexto, vista: Mapping[str, Any] | None, objeto: str, de_que_trata: Callable[[], list[Registro | None]]) -> None:
+    """Antes de registrar una sesión o una membresía, y de mirar nada más: otro motivo contaría qué ha cambiado. Sin `vista`, nada."""
+    if vista is None:
+        return
+    vio = vista.get("revision") if isinstance(vista, Mapping) and set(vista) == {"revision"} else None
+    if type(vio) is not int or not 0 <= vio <= cx.revision:
+        raise NoAplicable("VISTA_INVALIDA", "«vista» incompleta o inválida", objeto)
+    if any(r is not None and (r.get("cambio_revision") or 0) > vio for r in de_que_trata()):
+        raise _cambiado(objeto)
+
+
 def _cambiada(c: Correction) -> NoAplicable:
-    return NoAplicable(VISTA_CAMBIADA, "lo publicado ha cambiado desde que se miró: no se ha aplicado nada; vuelve a mirarlo",
-                       c.target_ids[0])
+    return _cambiado(c.target_ids[0])
+
+
+def _cambiado(objeto: str) -> NoAplicable:
+    return NoAplicable(VISTA_CAMBIADA, "lo publicado ha cambiado desde que se miró: no se ha aplicado nada; vuelve a mirarlo", objeto)
 
 
 def elementos_de(b: Borrador, etiqueta: str, ident: str) -> Iterator[tuple[tuple[str, str], Registro, list[str]]]:
