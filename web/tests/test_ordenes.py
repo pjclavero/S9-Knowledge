@@ -729,14 +729,22 @@ def test_la_correccion_de_algo_reservado_deja_de_verse_al_perder_el_acceso(w):
     x = next(x.correction_id for x in q().correcciones() if x.motivo_es == "sobra")
     permisos("ver_secreto")
     assert {"lo cierra", "sobra"} <= motivos()
-    permisos("dirigir")                                                     # solo clasifica: que se cambió el nivel, y sin el motivo
-    assert [(c.op, c.motivo_es) for c in q().correcciones()] == [("cambiar_visibilidad", None)] and not motivos()
-    permisos("dirigir", "ver_secreto")
+    permisos("dirigir")                                                     # lo secreto exige dirigir: ni que se cambió su nivel
     assert not q().correcciones() and not motivos()
     permisos()
     pone(w, BRUNO, "secreto", "Bruno se cierra")                            # de la bóveda: lo que se retiró hablaba de él
     assert not motivos() and not q().correcciones() and {"lo cierra", "sobra"} <= motivos("general")
-    assert error(lambda: o.que_deshace(d, V, P1_, x))[0] is error(lambda: o.que_deshace(d, V, P1_, derive_id("cor", V, "no existe")))[0]
+    assert error(lambda: o.que_deshace(d, V, P1_, x))[0] is NoEncontrado
+
+
+def test_quien_solo_clasifica_ve_el_cambio_de_nivel_de_lo_que_ve_y_no_su_motivo(w):
+    pone(w, clm("rumor"), "general", "lo abre")
+    q = lambda quien="directora": w.abrir(quien, ambito_id=P1_)  # noqa: E731
+    suyas = lambda: [(c.op, c.motivo_es) for c in q().correcciones()]  # noqa: E731
+    assert suyas() == [("cambiar_visibilidad", "lo abre")] and [x.reason_es for x in q().auditoria()] == ["lo abre"]
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, sorted({*CASI} - {"dirigir"}), "m")
+    assert suyas() == [("cambiar_visibilidad", None)] and not q().auditoria()
+    assert not q("jugador").correcciones() and not q("jugador").auditoria()
 
 
 def test_no_se_corrige_lo_que_afecta_a_algo_que_no_se_ve_o_no_se_dirige(w):
