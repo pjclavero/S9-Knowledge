@@ -90,8 +90,10 @@ def _ejecutar(argv: Sequence[str], *, plazo_s: float) -> subprocess.CompletedPro
 #: Versión del análisis de la imagen que acompaña al OCR (entra en la clave de reanudación).
 #: Entra en la clave de reanudación: cada cambio de lo que escriben las casillas la sube, para no recuperar páginas
 #: guardadas con otro detector (p. ej. con [X] que el actual ya no escribe).
-DETECTOR_FORMULARIOS = "casillas-v6"   # v5: un recuadro, una casilla (contornos y glifos juntados); etiqueta por posición
-#                                        v6: [X] solo con forma de marca; [ ] con palabra dentro solo con borde leído
+#: v5: un recuadro, una casilla (contornos y glifos juntados); etiqueta por posición. v6: [X] solo con forma de
+#: marca; [ ] con palabra dentro solo con borde leído. v7: la forma, en el interior centrado; una letra leída aparte
+#: en una marcada la deja dudosa.
+DETECTOR_FORMULARIOS = "casillas-v7"
 #: Lado de una casilla de formulario, en mm. Más pequeña se confunde con letras; más grande es un recuadro.
 CASILLA_LADO_MM = (2.8, 8.0)
 #: Tinta del interior de la casilla (sin el borde): marcada por encima, vacía por debajo; en medio, dudosa.
@@ -756,6 +758,8 @@ CIFRA_POR_LETRA = {"O": "0", "o": "0", "D": "0", "Q": "0", "I": "1", "l": "1", "
 RECUADROS_SUSTITUCIONES_MAX = 1 / 3
 #: Separadores que se conservan entre dos tiras de la misma fila (DD/MM/AAAA, HH:MM).
 SEPARADORES_DE_RECUADROS = "/-.:"
+#: Lo que se lee en un aspa: con esto (o nada) leído aparte en una casilla marcada, sigue marcada.
+MARCAS_LEIDAS = "xX×"
 #: Número de palabra (`word_num`) desde el que una palabra del TSV es una lectura aparte de recuadros
 #: (`tsv_con_recuadros`): Tesseract numera las palabras de cada línea desde 1.
 PALABRA_DE_RECUADRO = 900
@@ -830,6 +834,13 @@ def _palabras_de_tira(tsv: str | None) -> list[tuple[str, float]]:
         if texto and conf >= 0:
             palabras.append((texto, conf / 100.0))
     return palabras
+
+
+def letra_en_marca(texto: str | None, confianza: float) -> bool:
+    """Lo leído aparte dentro de una casilla dada por marcada es una letra o una cifra (no `MARCAS_LEIDAS`) y con
+    confianza (`RECUADROS_CONFIANZA_MIN`): un recuadro con una letra dentro («A», «K», «N»), no un aspa."""
+    return (texto is not None and confianza >= RECUADROS_CONFIANZA_MIN
+            and any(ch.isalnum() and ch not in MARCAS_LEIDAS for ch in texto))
 
 
 def aceptar_lectura_recuadros(libre: str, cifras: str | None, n: int) -> tuple[str | None, float, str | None]:
@@ -1647,7 +1658,9 @@ class MotorOcr:
                 casillas, no_buscadas, gris, dpi_gris = self._casillas_de_imagen(imagen)
         sin_leer = leidos = 0
         tiras: list[dict] = []
-        s_lec = 0.0
+        s_lec = s_letras = 0.0
+        if self.config.formularios and casillas:          # una letra leída dentro de una «marcada»: dudosa
+            casillas, s_letras = self._letras_en_marcadas(gris, dpi_gris, casillas)
         if casillas or getattr(casillas, "descartadas", None) or getattr(casillas, "quitadas", None):
             for n in paginas_tsv:                    # una sola página (las multipágina no buscan casillas)
                 fuente = tsv2 if psm_usado[n] != self.config.psm else tsv
@@ -1655,6 +1668,7 @@ class MotorOcr:
                 halladas = casillas
                 casillas, leidas[n] = casillas_en_lineas(fuente, halladas, pagina_tsv=n, confianza_minima=suelo_n)
                 fuente, leidos, tiras, s_lec = self._leer_recuadros(gris, dpi_gris, fuente, casillas, pagina_tsv=n)
+                s_lec += s_letras
                 if leidos:
                     casillas, leidas[n] = casillas_en_lineas(fuente, halladas, pagina_tsv=n, confianza_minima=suelo_n)
                 sin_leer = recuadros_sin_leer(fuente, casillas, pagina_tsv=n)
@@ -1729,6 +1743,31 @@ class MotorOcr:
                 return None
             pgm = raiz.with_suffix(".pgm")
             return leer_pgm(pgm) if pgm.is_file() else None
+
+    def _letras_en_marcadas(self, img, dpi: int | None, casillas: Sequence[CasillaDibujada], *,
+                            plazo_s: float | None = None) -> tuple[Sequence[CasillaDibujada], float]:
+        """Cada casilla dada por marcada se lee aparte (su interior sin borde, un carácter): si es con confianza una
+        letra o una cifra (`letra_en_marca`), no es [X] sino dudosa (`letra_leida`): una letra con trazos en
+        diagonal (A, K, N, V…) puede tener forma de aspa. Devuelve las casillas y los segundos."""
+        t0 = time.monotonic()
+        marcadas = [k for k, c in enumerate(casillas) if c.marcada]
+        if img is None or not marcadas:
+            return casillas, time.monotonic() - t0
+        nuevas = list(casillas)
+        with tempfile.TemporaryDirectory(prefix="s9k-marca-") as carpeta:
+            for k in marcadas:
+                tira, _ = tira_de_recuadros(img, [casillas[k]])
+                if tira is None:
+                    continue
+                ruta = Path(carpeta) / f"m{k}.pgm"
+                _escribir_pgm(ruta, tira)
+                try:
+                    texto, conf = _lectura_de_tira(self._tsv(ruta, dpi, 10, plazo_s=plazo_s))
+                except (subprocess.SubprocessError, OSError):
+                    continue
+                if letra_en_marca(texto, conf):
+                    nuevas[k] = replace(casillas[k], marcada=None, regla="letra_leida")
+        return _con_estados(casillas, nuevas), time.monotonic() - t0
 
     def _leer_recuadros(self, img, dpi: int | None, tsv: str, casillas: Sequence[CasillaDibujada], *,
                         region: Caja = PAGINA_ENTERA, pagina_tsv: int | None = None, plazo_s: float | None = None
@@ -1856,6 +1895,9 @@ class MotorOcr:
                     return _con(resultado, OCR_FALLIDO, t0)
                 finally:
                     png.unlink(missing_ok=True)
+                if self.config.formularios:              # una letra leída dentro de una «marcada»: dudosa
+                    casillas, s = self._letras_en_marcadas(img, dpi, casillas, plazo_s=plazo)
+                    s_lec += s
                 halladas = casillas
                 casillas, (lineas, desc, _, _) = casillas_en_lineas(tsv, halladas, region=reg, dpi=dpi,
                                                                     confianza_minima=confianza_minima)

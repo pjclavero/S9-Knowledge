@@ -58,7 +58,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(RAIZ / "integration"), str(RAIZ / "contracts")]
 
 ANCHO_PT, ALTO_PT = 612.0, 792.0
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 AVISO = "Medición sintética (formularios inventados y degradados por código): no es calidad de H1."
 
 # ------------------------------------------------------------------ contenido inventado (genérico)
@@ -488,6 +488,24 @@ def dibujar_recuadros_separados(rng: random.Random, y0: float = 80.0) -> tuple[L
     return lz, _verdad_negativa([], obligatorios, escritos)
 
 
+def dibujar_letras_en_recuadros(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo, dict]:
+    """AJUSTE: una letra mayúscula de trazos en diagonal (A, K, M, N, R, V, W, Y, Z) en un recuadro del tamaño de
+    una casilla, a la derecha de su etiqueta («Categoría [K]»): la letra no es un aspa, el recuadro no es [X]."""
+    lz = Lienzo()
+    etiquetas = rng.sample(["Categoría", "Tipo de vía", "Turno de reparto", "Zona asignada", "Clase de envío",
+                            "Sección del almacén"], 4)
+    letras = rng.sample("AKMNRVWYZ", 4)
+    obligatorios, escritos = [], []
+    for i, (etiqueta, letra) in enumerate(zip(etiquetas, letras)):
+        y = y0 + 34 * i
+        lz.texto(60, y, etiqueta, 11)
+        lz.recuadro(190, y - 11, 13, 13, 1.0)
+        lz.texto(192.5, y, letra, 10)
+        obligatorios.append(etiqueta)
+        escritos.append([letra])
+    return lz, _verdad_negativa([], obligatorios, escritos)
+
+
 def dibujar_matricula_en_recuadros(rng: random.Random, y0: float = 90.0) -> tuple[Lienzo, dict]:
     """COMPROBACIÓN: letras y cifras, una por recuadro grande casi pegado (matrícula, documento de identidad): no
     son casillas y no deben perderse."""
@@ -569,7 +587,7 @@ NEGATIVOS = (("prosa", dibujar_prosa_dos_columnas), ("vinetas", dibujar_vinetas)
 #: AJUSTE: negativos cuyos resultados ya se han visto (ya no sirven de contraste): se ajusta con ellos.
 NEGATIVOS_AJUSTE = (("digitos", dibujar_digitos_en_recuadros), ("iconos", dibujar_iconos),
                     ("fecha", dibujar_fecha_en_recuadros), ("recuadro_suelto", dibujar_recuadro_suelto),
-                    ("recuadros_separados", dibujar_recuadros_separados))
+                    ("recuadros_separados", dibujar_recuadros_separados), ("letras", dibujar_letras_en_recuadros))
 
 
 # ------------------------------------------------------------------ degradaciones (numpy, sin Pillow)

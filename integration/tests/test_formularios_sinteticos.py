@@ -550,6 +550,92 @@ def test_recuadros_con_contenido_se_leen_aparte_y_solo_entra_lo_seguro(tmp_path,
     r = leer(True)
     assert [x.texto for x in r.lineas] == ["Código postal 280", "Firma"]
     assert r.recuadros_tiras[0]["en_pagina"] == "|2|8|"
+    # En la lectura de la página: una casilla con forma de aspa en la que se lee aparte una letra con confianza no
+    # se escribe [X] (queda dudosa); con una «X» leída, sí.
+    img = _dibujo_en_recuadro(_ASPA, 300, 42, 4, 5.4, alto=200, ancho=600)
+    leido.update(pagina=_tsv([(1, 40, 68, 50, 25, 95, "Acepta")], ancho=600, alto=200))
+    for lectura, con_x in ((("K", 95), False), (("X", 95), True)):
+        leido.update(libre=tsv_tira(lectura), cifras=tsv_tira(lectura))
+        r = leer(True)
+        assert ("[X]" in " ".join(x.texto for x in r.lineas)) is con_x, (lectura, [x.texto for x in r.lineas])
+        assert r.casillas_dudosas == (0 if con_x else 1), lectura
+
+
+#: Trazos de letras y del aspa del generador, en fracciones del lado del recuadro: (y0, x0, y1, x1).
+_ASPA = ((0.2, 0.2, 0.8, 0.8), (0.8, 0.2, 0.2, 0.8))
+_LETRAS = {
+    "A": ((0.78, 0.25, 0.22, 0.5), (0.22, 0.5, 0.78, 0.75), (0.58, 0.33, 0.58, 0.67)),
+    "K": ((0.22, 0.3, 0.78, 0.3), (0.22, 0.72, 0.5, 0.3), (0.45, 0.38, 0.78, 0.72)),
+    "M": ((0.78, 0.25, 0.22, 0.25), (0.22, 0.25, 0.6, 0.5), (0.6, 0.5, 0.22, 0.75), (0.22, 0.75, 0.78, 0.75)),
+    "N": ((0.78, 0.27, 0.22, 0.27), (0.22, 0.27, 0.78, 0.73), (0.78, 0.73, 0.22, 0.73)),
+    "R": ((0.78, 0.3, 0.22, 0.3), (0.22, 0.3, 0.22, 0.6), (0.22, 0.6, 0.36, 0.7), (0.36, 0.7, 0.5, 0.6),
+          (0.5, 0.6, 0.5, 0.3), (0.5, 0.45, 0.78, 0.72)),
+    "V": ((0.22, 0.25, 0.78, 0.5), (0.78, 0.5, 0.22, 0.75)),
+    "W": ((0.22, 0.22, 0.78, 0.35), (0.78, 0.35, 0.4, 0.5), (0.4, 0.5, 0.78, 0.65), (0.78, 0.65, 0.22, 0.78)),
+    "Y": ((0.22, 0.27, 0.5, 0.5), (0.22, 0.73, 0.5, 0.5), (0.5, 0.5, 0.78, 0.5)),
+    "Z": ((0.22, 0.27, 0.22, 0.73), (0.22, 0.73, 0.78, 0.27), (0.78, 0.27, 0.78, 0.73)),
+}
+
+
+def _dibujo_en_recuadro(trazos, dpi, lado, borde, grueso, desenfoque=0, alto=200, ancho=300):
+    """Un recuadro de `lado` px en (100, 60) con estos trazos dentro (de `grueso` px), desenfocado como el
+    generador (`fs.desenfocar`) si se pide."""
+    img = np.full((alto, ancho), 255, np.uint8)
+    _recuadro(img, 100, 60, lado=lado, grosor=borde)
+    yy, xx = np.mgrid[0:lado, 0:lado]
+    for (y0, x0, y1, x1) in trazos:
+        y0, x0, y1, x1 = y0 * lado, x0 * lado, y1 * lado, x1 * lado
+        d = np.abs((y1 - y0) * (xx - x0) - (x1 - x0) * (yy - y0)) / np.hypot(y1 - y0, x1 - x0)
+        t = ((yy - y0) * (y1 - y0) + (xx - x0) * (x1 - x0)) / ((y1 - y0) ** 2 + (x1 - x0) ** 2)
+        img[60:60 + lado, 100:100 + lado][(d <= grueso / 2) & (t >= 0) & (t <= 1)] = 0
+    return fs.desenfocar(img, desenfoque) if desenfoque else img
+
+
+def test_una_letra_en_un_recuadro_no_es_una_x_y_un_aspa_desenfocada_si():
+    """Una mayúscula de trazos en diagonal (A, K, M, N, R, V, W, Y, Z), fina o gruesa, a 300 y 200 ppp, dentro de un
+    recuadro no acaba en [X]: o su forma no es de marca, o la lectura aparte (la letra, con confianza) la deja dudosa
+    (`MotorOcr._letras_en_marcadas`, con la lectura de Tesseract fingida). Un aspa del generador desenfocada sigue
+    siendo [X], y una «X» (o nada, o una letra sin confianza) leída dentro no la cambia. Todos los fallos a la vez."""
+    from s9k_integracion import ocr
+
+    def motor(texto, conf):
+        m = object.__new__(ocr.MotorOcr)
+        m.config = ocr.ConfigOcr(formularios=True)
+        m._tsv = lambda ruta, dpi, psm=None, **k: _tsv([(1, 2, 2, 20, 20, conf, texto)] if texto else [],
+                                                       ancho=40, alto=40)
+        return m
+
+    def estados(cs):
+        return [(c.marcada, c.regla) for c in cs]
+    fallos: list[str] = []
+    for letra, trazos in _LETRAS.items():
+        for dpi, lado, borde in ((300, 42, 4), (200, 28, 3)):
+            for nombre, grueso in (("fina", 0.09 * lado), ("gruesa", 0.15 * lado)):
+                caso = f"«{letra}» {nombre} a {dpi} ppp"
+                img = _dibujo_en_recuadro(trazos, dpi, lado, borde, grueso)
+                cs = casillas_dibujadas(img, dpi)
+                if len(cs) != 1 and not cs.descartadas:
+                    fallos.append(f"{caso}: no se ve el recuadro ({estados(cs)})")
+                    continue
+                revisadas, _ = motor(letra, 95)._letras_en_marcadas(img, dpi, cs)
+                if any(c.marcada is True for c in revisadas):
+                    fallos.append(f"{caso}: [X] (forma: {estados(cs)}; tras leer «{letra}»: {estados(revisadas)})")
+    # El aspa del generador: la lectura aparte solo la cambia con una letra o cifra leída con confianza.
+    img = _dibujo_en_recuadro(_ASPA, 300, 42, 4, 5.4)
+    cs = casillas_dibujadas(img, 300)
+    for texto, conf, esperado in (("K", 95, None), ("4", 95, None), ("X", 95, True), ("Xx", 95, True),
+                                  ("×", 95, True), ("K", 60, True), ("", 0, True)):
+        obtenido = [c.marcada for c in motor(texto, conf)._letras_en_marcadas(img, 300, cs)[0]]
+        if obtenido != [esperado]:
+            fallos.append(f"aspa con «{texto}» leída ({conf}): {obtenido}, se esperaba [{esperado}]")
+    # Aspas del generador desenfocadas (filtro de caja del generador): siguen siendo [X].
+    for dpi, lado, borde, grueso, desenfoque in ((200, 28, 3, 3.6, 3), (300, 42, 4, 5.4, 3), (300, 42, 4, 5.4, 5)):
+        img = _dibujo_en_recuadro(_ASPA, dpi, lado, borde, grueso, desenfoque)
+        cs = casillas_dibujadas(img, dpi)
+        revisadas, _ = motor("X", 95)._letras_en_marcadas(img, dpi, cs)
+        if estados(revisadas) != [(True, "tinta_marcada")]:
+            fallos.append(f"aspa desenfocada ({desenfoque}) a {dpi} ppp: {estados(cs)} → {estados(revisadas)}")
+    assert not fallos, "\n".join(fallos)
 
 
 def _l(texto, x, y, w=0.15, h=0.02, conf=0.9):
