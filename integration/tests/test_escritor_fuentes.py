@@ -251,7 +251,9 @@ def test_baja_confirmada_e_inventario_rehecho_con_los_puertos_de_la_ingesta(esc,
     otro.pasada()
     (s,) = otro.pasada()
     assert (s.tipo, s.document_id, s.motivo) == ("regreso", uno, "mismo_contenido") and nodo(esc, M.DOCUMENTO, uno)["estado"] == "retirada"
-    assert Decisiones(otro, cola, esc).readmitir(V, uno, **FIRMA)["estado"] == "vigente"
+    decisiones = Decisiones(otro, cola, esc)
+    (r,) = decisiones.pendientes()["regresos"]
+    assert r["mismo_contenido"] and decisiones.readmitir(V, uno, **FIRMA, huella=r["source_hash"])["estado"] == "vigente"
     assert nodo(esc, M.DOCUMENTO, uno)["estado"] == "vigente" and otro.documentos(V)["uno.txt"]["revision"] == 2
 
 

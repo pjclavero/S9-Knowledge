@@ -8,8 +8,9 @@ con autor y se deshacen restaurando exactamente lo que cambiaron, si nada poster
 - separar: {"nombre": str, "tipo": {code, label_es}, "afirmaciones": [clm], "nombres": [ElementoRef]};
 - cambiar_visibilidad: {"nivel": str, "elementos": [ElementoRef] (nombres, alias, descripciones), "ambito_id": amb}; con
   {"nivel": str, "por_decidir": true} sobre un documento, resuelve de una vez todo lo suyo que espera decisión (aviso
-  `por_decidir`); no cambia el nivel del documento. Con {"vista": {"revision": int, "tras": [cor]}}, solo si nada de lo que
-  trata la orden ha cambiado desde lo que se le enseñó a quien la da (`visto`); si no, `VISTA_CAMBIADA`;
+  `por_decidir`); lo que dice algo de lo ocultado no se abre así, sino pieza a pieza. No cambia el nivel del documento. Con
+  {"vista": {"revision": int, "tras": [cor]}}, solo si nada de lo que trata la orden ha cambiado desde lo que se le enseñó a
+  quien la da (`visto`); si no, `VISTA_CAMBIADA`;
 - revelar: {"revelacion": Revelacion} o {"propuesta_id": rvp, "descartar": bool};
 - revocar_revelacion: `target_ids` son revelaciones (cascada) o concesiones sueltas;
 - deshacer: {} con `undo_of`; al deshacer una fusión o al separar, {"nivel_bloqueo": str} (por defecto, secreto).
@@ -62,7 +63,7 @@ from .identidad import (
     recordar_clave,
     reemplazar,
 )
-from .ocultacion import en_otras_versiones, heredado, nombra
+from .ocultacion import en_otras_versiones, heredado, nombra, restringe
 from .resolucion import ANULADA, RETIRADA, id_elemento, referidos_de
 from .revelaciones import Efecto, aplicar, registro_de_revocacion, revelacion_de_propuesta, revocar_concesion
 
@@ -285,14 +286,30 @@ def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
                 if e["chunk_id"] == i:
                     cx.cerrar(M.EVIDENCIA, e["id"], nivel, c.author)
         if etiqueta in (M.FRAGMENTO, M.EVIDENCIA):           # y el mismo texto en las demás versiones del documento
+            _olvidar_lo_decidido_antes(cx, i)
             for otra, j, seguro in en_otras_versiones(cx.b, etiqueta, cx.b.nodo(etiqueta, i)):
                 antes = N(cx.b.nodo(otra, j)["nivel"])
                 if cx.cerrar(otra, j, nivel, c.author, hereda_de=i) and not seguro:
                     cx.avisar(otra, j, antes, [j])           # puede que no lo diga: que alguien lo mire
         if etiqueta == M.DOCUMENTO:
             _adoptar_version(cx, i, nivel)
-            if comparar_restriccion(nivel, N(previo["nivel"])) not in ("menor", "igual"):
+            origenes = previo.get("niveles_origen") or []    # más que antes, o tanto o menos pero aún más que su fuente
+            if comparar_restriccion(nivel, N(previo["nivel"])) not in ("menor", "igual") or any(restringe(nivel, N(n)) for n in origenes):
                 _cerrar_con_su_documento(cx, i, nivel, c.author)
+
+
+def _olvidar_lo_decidido_antes(cx: Contexto, ident: str) -> None:
+    """Lo que alguien soltó de esa pieza en otras versiones fue antes de esta orden: ya no cuenta (`ocultacion`)."""
+    b = cx.b
+    for etiqueta in (M.FRAGMENTO, M.EVIDENCIA):
+        for r in b.buscar(etiqueta, "document_id", [_documento_de(cx, ident)]):
+            quedan = {d: [x for x in r[d] if x != ident] or None for d in ("decidido_de", "decidido_cautela") if ident in (r.get(d) or [])}
+            if quedan:
+                b.cambiar(etiqueta, r["id"], **quedan)
+
+
+def _documento_de(cx: Contexto, ident: str) -> str:
+    return (cx.b.nodo(M.FRAGMENTO, ident) or cx.b.nodo(M.EVIDENCIA, ident))["document_id"]   # type: ignore[index]
 
 
 def _apoyado_en(cx: Contexto, documento_id: str, citas: set[str]) -> list[tuple[str, Registro, list[Registro]]]:
@@ -349,22 +366,27 @@ def _cerrar_con_su_documento(cx: Contexto, documento_id: str, nivel: N, por: str
 
 def _decidir_lo_pendiente(cx: Contexto, documento_id: str, nivel: N, por: str) -> None:
     """Una sola decisión para todo lo que quedó restringido por si era lo que alguien ocultó: los fragmentos, sus citas y lo
-    que nació solo de ellas. Lo que dice literalmente lo ocultado sigue oculto: eso se abre expresamente."""
+    que nació solo de ellas. No nombra ningún pasaje, así que no abre el que dice algo de lo ocultado: ese sigue esperando a
+    que alguien lo mire en concreto. Cerrarlos sí los cierra todos."""
     b = cx.b
     espera = cx.en_espera_de(documento_id)
     if not espera:
         raise _no("el documento no tiene nada por decidir", documento_id)
+    if comparar_restriccion(nivel, N(b.nodo(M.DOCUMENTO, documento_id)["nivel"])) == "menor":
+        raise _no("el documento es más reservado que eso: cámbialo antes", documento_id)
 
     def ajeno(r: Registro) -> bool:                          # dice lo ocultado, o alguien decidió ya sobre ello en concreto
         return bool(r.get("hereda_de")) or (r["nivel_humano"] and not heredado(r))
     abiertos = set()
     for i in espera:
         f = b.nodo(M.FRAGMENTO, i)
-        if any((o := b.nodo(M.FRAGMENTO, h)) is not None and o["nivel_humano"] and not heredado(o) for h in f.get("hereda_de") or []):
-            cx.clasificar_humano(M.FRAGMENTO, i, combinar_restrictivo(nivel, N(f["nivel"])), por)
-        else:
+        if comparar_restriccion(nivel, N(f["nivel"])) in ("igual", "mayor"):
+            cx.clasificar_humano(M.FRAGMENTO, i, nivel, por)
+        elif not f.get("hereda_de"):
             cx.clasificar_humano(M.FRAGMENTO, i, nivel, por)
             abiertos.add(i)
+    if cx.en_espera_de(documento_id) == espera:
+        raise _no("lo que espera decisión dice algo de lo que alguien ocultó: hay que abrirlo pasaje a pasaje", documento_id)
     antes = {e["id"]: N(e["nivel"]) for e in b.buscar(M.EVIDENCIA, "document_id", [documento_id])
              if e["chunk_id"] in abiertos and e["estado"] != ANULADA}
     for i in antes:

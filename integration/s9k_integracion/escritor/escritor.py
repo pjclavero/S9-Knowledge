@@ -84,7 +84,7 @@ class EscritorCanonico:
         rechazos = motivos_de_rechazo(batch, chunks)
         if rechazos:                                         # sin tocar el grafo
             return rechazado(Contexto(Borrador(_Vacio(batch.vault_id)), self._reloj()), batch.batch_id, rechazos)
-        return self._orden(batch.vault_id, batch.batch_id, lambda cx: self._lote(cx, batch, chunks, version, vigente))
+        return self._orden(batch.vault_id, batch.batch_id, lambda cx: self._lote(cx, batch, chunks, version, vigente), lote=True)
 
     @staticmethod
     def _lote(cx: Contexto, lote: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None,
@@ -168,6 +168,10 @@ class EscritorCanonico:
         """El documento retirado puede volver con el contenido de esa revisión o de una posterior; lo de antes sigue retirado."""
         return self._fuente(vault_id, document_id, lambda cx: fuentes.admitir_version(cx, document_id, desde_revision, autor, motivo))
 
+    def hash_publicado(self, vault_id: str, document_id: str) -> str | None:
+        """El del contenido publicado, también si la fuente está retirada; `None` si no consta."""
+        return self._almacen.leer_con(vault_id, lambda tx: fuentes.hash_publicado(Borrador(tx), document_id))
+
     def cambiar_ruta(self, vault_id: str, document_id: str, ruta: str) -> PublicationReceipt:
         """Renombrado o movido dentro de su bóveda: mismo `document_id`, otra ruta."""
         return self._fuente(vault_id, document_id, lambda cx: fuentes.cambiar_ruta(cx, document_id, ruta))
@@ -235,7 +239,7 @@ class EscritorCanonico:
             if inf.huella != huella_simulada:
                 raise NoAplicable(NO_VERIFICADA, "el resultado no es el de la simulación indicada: simula de nuevo")
             catalogo.asegurar_boveda(cx)
-            cx.b.cambiar(M.BOVEDA, vault_id, revision=cx.revision + 1)
+            _subir_revision(cx)
             cx.b.crear(M.MIGRACION, M.huella("migracion", vault_id, str(cx.revision + 1)), autor=autor, motivo_es=motivo,
                        huella_migracion=inf.huella, version_destino=inf.version_destino, afirmaciones=inf.afirmaciones,
                        separadas=inf.separadas, unidas=inf.unidas, apoyos=inf.apoyos, revision=cx.revision + 1,
@@ -266,7 +270,7 @@ class EscritorCanonico:
                 raise NoAplicable(NO_RECLASIFICABLE, "el resultado no es el de la simulación indicada: simula de nuevo")
             if (repetida := cx.b.unicidad_violada()):
                 raise NoAplicable(CLAVE_DUPLICADA, "el resultado duplicaría algo ya publicado: no se escribe nada", repetida)
-            cx.b.cambiar(M.BOVEDA, vault_id, revision=cx.revision + 1)
+            _subir_revision(cx)
             cx.b.crear(M.MIGRACION, M.huella("reclasificacion", vault_id, str(cx.revision + 1)), clase="ambito", autor=autor,
                        motivo_es=motivo, huella_migracion=inf.huella, documento_id=documento_id, origen_id=inf.origen,
                        destino_id=destino_id, nivel=inf.nivel, revision=cx.revision + 1, registrado_en=cx.instante)
@@ -284,7 +288,8 @@ class EscritorCanonico:
     def _catalogo(self, objeto: str, orden: Callable[[Contexto], Efecto | None]) -> PublicationReceipt:
         return self._orden(vault_de(objeto) or "", objeto, lambda cx: self._recibo_efecto(cx, objeto, orden(cx)))
 
-    def _orden(self, vault_id: str, objeto: str, planificar: Callable[[Contexto], PublicationReceipt]) -> PublicationReceipt:
+    def _orden(self, vault_id: str, objeto: str, planificar: Callable[[Contexto], PublicationReceipt], *,
+               lote: bool = False) -> PublicationReceipt:
         def trabajo(tx: Transaccion) -> PublicationReceipt:
             b = Borrador(tx)
             cx = Contexto(b, self._reloj())
@@ -300,7 +305,7 @@ class EscritorCanonico:
                     "El resultado duplicaría algo publicado después: corrígelo o retíralo antes. No se ha escrito nada."))])
             catalogo.asegurar_boveda(cx)
             r = recibo_final(cx, r)
-            b.cambiar(M.BOVEDA, vault_id, revision=r.graph_revision)
+            _subir_revision(cx, puede_solo_anadir=lote)
             b.crear(M.RECIBO, r.receipt_id, objeto_id=objeto, estado_recibo=r.state.value, revision=r.graph_revision,
                     contenido=json.dumps(r.model_dump(mode="json"), sort_keys=True, ensure_ascii=False),
                     registrado_en=cx.instante)
@@ -308,6 +313,15 @@ class EscritorCanonico:
             return r
 
         return self._almacen.en_transaccion(vault_id, trabajo)
+
+
+def _subir_revision(cx: Contexto, *, puede_solo_anadir: bool = False) -> None:
+    """Toda escritura crea una revisión. `revision_exigible`: la última que pudo cerrar algo; una lectura de esa revisión o de
+    una posterior no enseña nada que ya esté cerrado. Solo la deja como estaba un lote que únicamente añade."""
+    revision, exigible = cx.revision + 1, cx.b.nodo(M.BOVEDA, cx.vault).get("revision_exigible")   # type: ignore[union-attr]
+    if exigible is None or not (puede_solo_anadir and cx.b.plan().solo_anade):
+        exigible = revision
+    cx.b.cambiar(M.BOVEDA, cx.vault, revision=revision, revision_exigible=exigible)
 
 
 def recibo_final(cx: Contexto, r: PublicationReceipt) -> PublicationReceipt:

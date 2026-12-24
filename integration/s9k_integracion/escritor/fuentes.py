@@ -167,6 +167,12 @@ def _nivel_vigente(d: Registro) -> N:
     return combinar_restrictivo(N(d["nivel"]), *([N(d["ultimo_nivel"])] if d.get("ultimo_nivel") else []))
 
 
+def hash_publicado(b: Borrador, documento_id: str) -> str | None:
+    """El del contenido que se ve, o que volvería a verse al reponer la fuente. No el de una versión aparte, que no se ve."""
+    d = b.nodo(M.DOCUMENTO, documento_id)
+    return d["source_hash"] if d is not None and d["estado"] in ("vigente", RETIRADA) else None
+
+
 def publicados(b: Borrador) -> list[dict[str, Any]]:
     """Todos los documentos, también los de fuente retirada (`retirado`): id, ruta, hash y revisión de la última versión
     ingerida, y su ámbito y nivel vigentes."""

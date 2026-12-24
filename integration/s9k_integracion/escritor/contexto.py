@@ -22,7 +22,7 @@ from s9k_contrato.publicacion import Clasificacion, OrigenClasificacion, clave_l
 
 from . import modelo as M
 from .estado import Borrador, Registro
-from .ocultacion import heredado
+from .ocultacion import heredado, restringe
 from .resolucion import ANULADA, sustituir_ids
 
 N = NivelVisibilidad
@@ -175,17 +175,22 @@ class Contexto:
 
     def cerrar(self, etiqueta: str, ident: str, nivel: NivelVisibilidad, por: str, hereda_de: str | None = None) -> bool:
         """Una persona acaba de restringir aquello de lo que esto forma parte (su fragmento, su documento) o el mismo texto en
-        otra versión (`hereda_de`). Manda la decisión más reciente: también si antes alguien había abierto esto. ¿Cambia?"""
+        otra versión (`hereda_de`). Manda la decisión más reciente: también si antes alguien había abierto esto. Pero lo que ya
+        había ocultado una persona por sí mismo sigue siendo decisión suya: abrir después el todo no lo abre. ¿Cambia?"""
         antes = self.b.nodo(etiqueta, ident)
-        if self.restringir(etiqueta, ident, [nivel], aunque_humano=True, por=por)["nivel"] == antes["nivel"]:
-            return False
-        if antes["nivel_humano"] and not heredado(antes):
+        cambia = self.restringir(etiqueta, ident, [nivel], aunque_humano=True, por=por)["nivel"] != antes["nivel"]
+        origenes = [N(n) for n in antes.get("niveles_origen") or [antes["nivel"]]]
+        propio = antes["nivel_humano"] and not heredado(antes)
+        if cambia and propio:
             self.sustituidas.add(ident)
-        if hereda_de is not None:
-            self.b.cambiar(etiqueta, ident, nivel_humano=True, hereda_de=[hereda_de])
-        elif not heredado(antes):
+        if propio and any(restringe(N(antes["nivel"]), n) for n in origenes):
+            return cambia
+        if hereda_de is not None:                            # aunque ya estuviera cerrado por otro motivo, que puede acabarse
+            if any(restringe(nivel, n) for n in origenes):
+                self.b.cambiar(etiqueta, ident, nivel_humano=True, hereda_de=sorted({*(antes.get("hereda_de") or []), hereda_de}))
+        elif cambia and not heredado(antes):
             self.b.cambiar(etiqueta, ident, nivel_humano=False)   # lo decidido es sobre el todo, no sobre esta parte
-        return True
+        return cambia
 
     def otra_fuente(self, etiqueta: str, ident: str, nivel_fuente: NivelVisibilidad, evidencias: Iterable[str]) -> None:
         """ÚNICO punto que decide qué le pasa al nivel de un elemento YA publicado cuando lo menciona otra fuente:

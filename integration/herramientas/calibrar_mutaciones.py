@@ -790,11 +790,17 @@ MUTACIONES = [
      'if es_pasajero(exc) or not isinstance(codigo, str):',
      'if es_pasajero(exc):', 'tests/test_lector_bovedas.py::test_un_renombrado_que_el_escritor_rechaza_se_dice'),
     ('DO98', 'readmitir sin mirar el disco', 'decisiones.py',
-     'if self.lector.hash_en_disco(vault_id, d["ruta"]) != d["regreso_hash"]:',
+     'if self.lector.hash_en_disco(vault_id, d["ruta"]) != huella:',
      'if False:', 'tests/test_decisiones.py::test_readmitir_o_mantener_la_baja_lo_decide_una_persona'),
     ('DO99', 'otro contenido repone lo viejo', 'decisiones.py',
      '                if mismo:\n',
      '                if True:\n', 'tests/test_decisiones.py::test_readmitir_o_mantener_la_baja_lo_decide_una_persona'),
+    ('DO100', 'el mismo contenido es el del inventario (N4)', 'decisiones.py',
+     'mismo = self.escritor.hash_publicado(vault_id, document_id) == huella ',
+     'mismo = d["source_hash"] == huella ', 'tests/test_decisiones.py::test_el_mismo_contenido_es_el_publicado_no_el_ultimo_que_vio_el_inventario'),
+    ('DO101', 'mantener la baja de lo que ya es otra cosa', 'decisiones.py',
+     '" AND estado=\'baja\' AND regreso_hash=?", (self.reloj(), vault_id, document_id, huella)).rowcount:',
+     '" AND estado=\'baja\' AND regreso_hash<>?", (self.reloj(), vault_id, document_id, "")).rowcount:', 'tests/test_decisiones.py::test_readmitir_o_mantener_la_baja_lo_decide_una_persona'),
 ]
 
 
