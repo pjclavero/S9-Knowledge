@@ -8,11 +8,11 @@ import pytest
 from escritor_fabrica import P1, P2, V, Lote, elemento, ent
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Correction
-from s9k_integracion.escritor import modelo as M
+from s9k_integracion.escritor import modelo as M, ocultacion
 from s9k_integracion.escritor.contexto import ETIQUETA_DE
 from s9k_integracion.escritor.lectura import estado_para, ver_afirmacion, visible
 from test_escritor import T0, _sin_primero, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
-from test_escritor_ambito import mover
+from test_escritor_ambito import _escritor_en_memoria, mover
 
 SECRETO = "Dora guarda la llave de plata bajo el altar"
 RETOCADO = "Dora guarda la llave de cobre bajo el altar"
@@ -653,3 +653,85 @@ def test_no_se_oculta_un_nombre_que_ha_pasado_a_leerse_en_otro_sitio(esc, caso):
         rechaza(esc, [ent("Dora")], {**orden, "vista": visto})
         visto = {"revision": revision(esc)}
     corregir(esc, "cambiar_visibilidad", [ent("Dora")], {**orden, "vista": visto}, n="vista")
+
+
+# ----------------------------------------------------------------- lo que restringe a la pieza misma
+CENA = "Dora, la Dama para unos y la Vecina para otros, organiza una cena"
+MOTOR = {"nivel": "director", "origen": "indicada_en_texto", "reason_code": "prueba", "reason_es": "lo dice el texto"}
+
+
+@pytest.mark.parametrize("caso", ["deshacer", "de una vez"])
+def test_lo_que_nace_cerrado_no_pierde_su_propia_restriccion_al_reabrirse(esc, caso):  # noqa: F811
+    """Nace mientras su fragmento está cerrado, así que en su nivel no se nota que además es reservado por sí mismo."""
+    publicar(esc, version(1, [[CANTA], [CENA if caso == "deshacer" else SECRETO], [MAR]]))
+    corregir(esc, "cambiar_visibilidad", [cita_de(esc, 1, CENA if caso == "deshacer" else SECRETO)["chunk_id"]], {"nivel": "secreto"})
+    l = version(2, [[CANTA], [CENA], [MAR]])
+    e, = [x for x, n in l.evs.items() if n == 1]
+    d, cena = ent("Dora"), l.entidad("la cena", e, is_event=True)
+    l.afirma(d, "opina", CENA, e)
+    va = l.afirma(d, "sospecha", CENA, e, restriccion_propuesta=MOTOR)
+    l.ents[d]["aliases"] = [{"text": "la Vecina", "kind": "alias", "evidence_ids": [e]},
+                            {"text": "la Dama", "kind": "alias", "evidence_ids": [e], "restriccion_propuesta": MOTOR}]
+    l.entidad("Luis", e, description_es="Un vecino", description_evidence_ids=[e])
+    l.entidad("Zoe", e, description_es="Una espía", description_evidence_ids=[e], restriccion_propuesta=MOTOR)
+    l.eventos.append({"event_id": cena, "evidence_ids": [e], "claim_ids": [va], "decision": l.claims[0]["decision"],
+                      "restriccion_propuesta": MOTOR})
+    l.frases, resto = l.frases[:2], l.frases[2:]                             # la región, en el fragmento de la cena
+    l.afirma(d, "dibuja", "la bodega", l.region("Plano de una bodega tapiada", "director"))
+    l.frases += resto
+    publicar(esc, l)
+
+    def niveles():
+        uno = {(q, f["texto"]): f["nivel"] for q, etiqueta in (("nombre", M.NOMBRE), ("descripción", M.DESCRIPCION)) for f in nodos(esc, etiqueta)}
+        uno |= {("hecho", r["predicado_codigo"]): r["nivel"] for r in nodos(esc, M.AFIRMACION)}
+        uno |= {("evento", ""): nodo(esc, M.EVENTO, cena)["nivel"], ("entidad", "Zoe"): nodo(esc, M.ENTIDAD, ent("Zoe"))["nivel"],
+                ("entidad", "Luis"): nodo(esc, M.ENTIDAD, ent("Luis"))["nivel"], ("cita", "cena"): cita_de(esc, 2, CENA)["nivel"],
+                ("cita", "plano"): cita_de(esc, 2, "Plano de una bodega tapiada")["nivel"]}
+        return uno
+    reservado = {("hecho", "sospecha"), ("hecho", "dibuja"), ("nombre", "la Dama"), ("descripción", "Una espía"), ("entidad", "Zoe"),
+                 ("evento", ""), ("cita", "plano")}
+    abierto = {("hecho", "opina"), ("nombre", "la Vecina"), ("nombre", "Zoe"), ("descripción", "Un vecino"), ("entidad", "Luis"), ("cita", "cena")}
+    assert {k: v for k, v in niveles().items() if k in reservado | abierto} == dict.fromkeys(reservado | abierto, "secreto")
+    if caso == "deshacer":
+        deshacer(esc, l, "1", "d")
+    else:
+        corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "partida", "por_decidir": True}, n="todo")
+    assert {k: v for k, v in niveles().items() if k in reservado | abierto} == {
+        **dict.fromkeys(reservado, "director"), **dict.fromkeys(abierto, "partida")}
+
+
+def test_lo_que_se_funde_con_algo_reservado_mientras_esta_cerrado_no_se_abre_al_deshacer(esc):  # noqa: F811
+    l = version(1, V1)
+    eva = l.entidad("Eva", next(iter(l.evs)))
+    rie = l.afirma(eva, "rie", "mucho", next(iter(l.evs)))
+    publicar(esc, l)
+    corregir(esc, "cambiar_visibilidad", [eva], {"nivel": "director"}, n="eva")
+    corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="todo")
+    corregir(esc, "fusionar", [eva], {"superviviente": ent("Dora")})
+    deshacer(esc, l, "todo", "d")
+    assert nodo(esc, M.AFIRMACION, rie)["nivel"] == "director" and a_la_vista(esc)[0] == hechos(CANTA, SECRETO, MAR)
+
+
+def test_una_version_nueva_no_vuelve_a_trocear_las_citas_publicadas(monkeypatch):
+    """Se cuentan los textos que se trocean, no segundos: con algo oculto, crecen como las citas; sin nada, ninguno de antes."""
+    veces, trocear = [0], ocultacion._palabras_en
+
+    def contado(texto):
+        veces[0] += 1
+        return trocear(texto)
+    monkeypatch.setattr(ocultacion, "_palabras_en", contado)
+
+    def coste(n, oculta):
+        e, frases = _escritor_en_memoria(), [[" ".join(f"{p}{i}" for p in ("voz", "eco", "luz", "mar", "sal", "pez", "red"))] for i in range(n)]
+        res = []
+        for rev in (1, 2):
+            l, veces[0] = version(rev, frases), 0
+            publicar(e, l)
+            res.append(veces[0])
+            if oculta and rev == 1:
+                corregir(e, "cambiar_visibilidad", [l.frases[0]["id"]], {"nivel": "secreto"})
+        assert len(nodos(e, M.EVIDENCIA, nivel="secreto")) == (2 if oculta else 0)
+        return res
+    primera, segunda = coste(40, False)
+    assert segunda == primera
+    assert coste(40, True)[1] < 6 * coste(10, True)[1]                        # al cuadrado serían 16

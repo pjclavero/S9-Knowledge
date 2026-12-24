@@ -35,7 +35,7 @@ _ADEMAS = {M.APOYO: (("evidencia_id", M.EVIDENCIA),), M.PARTICIPACION: (("afirma
 _SE_LEEN = frozenset({M.APOYO, M.PARTICIPACION, M.CONTRADICCION})
 #: Propiedades que no se leen: cambiar solo estas no es un cambio para nadie.
 _DE_CONTROL = frozenset({"hereda_de", "cautela_de", "decidido_de", "decidido_cautela", "nivel_humano", "en_bloque", "ya_visible",
-                         "en_espera", "niveles_origen", "nivel_sin_fusion", "motivo_estado"})
+                         "en_espera", "niveles_origen", "nivel_sin_fusion", "nivel_propio", "fusion_revision", "motivo_estado"})
 _ESPERAN = {M.FRAGMENTO: "elementos", M.EVIDENCIA: "evidencias"}
 
 

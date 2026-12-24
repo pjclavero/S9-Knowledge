@@ -151,6 +151,11 @@ def heredado(r: Registro) -> bool:
     return bool(r.get("hereda_de") or r.get("cautela_de"))
 
 
+def expreso(r: Registro) -> bool:
+    """¿Decidió alguien su nivel nombrándola a ella?"""
+    return bool(r["nivel_humano"]) and not heredado(r) and not r.get("en_bloque")
+
+
 def restringe(nivel: N, declarado: N) -> bool:
     """¿Es más de lo que ya restringe la fuente? Sin clasificar, lo que se oculta a parte de quien juega la partida."""
     referencia = N.partida if declarado == N.pendiente_clasificacion else declarado
@@ -287,9 +292,20 @@ class Seguimiento:
         citas = b.buscar(M.EVIDENCIA, "document_id", [documento_id])
         self.fragmentos = [f for f in fragmentos if self._rev[f["id"]] < revision]
         self.citas = [e for e in citas if self._revision(e) < revision]
-        b.precargar(M.TEXTO, [f["id"] for f in fragmentos])
+        # Índices de lo ya publicado, para no volver a recorrerlo ni a trocearlo con cada pieza que llega.
+        self._palabras: dict[str, list[str]] = {}            # cita -> las suyas, la primera vez que hacen falta
+        self._por_cita: dict[object, list[Registro]] | None = None
+        self._por_huella: dict[str, list[Registro]] = {}
+        self._por_fragmento: dict[str, list[Registro]] = {}
+        for f in self.fragmentos:
+            self._por_huella.setdefault(f.get("texto_huella") or "", []).append(f)
+        for e in citas:
+            self._por_fragmento.setdefault(e["chunk_id"], []).append(e)
         self.ocultos: list[_Oculto] = []
-        for o in self._ocultos():
+        anteriores = self._ocultos()
+        if anteriores or any(r["nivel_humano"] for r in [*fragmentos, *citas]):
+            b.precargar(M.TEXTO, [f["id"] for f in fragmentos])
+        for o in anteriores:
             activos = self._activos(o)
             if activos or not o.trozos:                      # sin ninguno, alguien decidió ya sobre todo él
                 self.ocultos.append(replace(o, trozos=activos, todos=frozenset(o.trozos)))
@@ -299,11 +315,14 @@ class Seguimiento:
         self.ocultos += [replace(o, todos=frozenset(o.trozos)) for o in de_esta]
         self._indexar(version if self.ocultos and version is not None else ())
         self._sitios = {o.id: self._buscar(o) for o in self.ocultos}
-        de_ahora = [self._trozos(f) for f in fragmentos if version is None and self._revision(f) == revision]
+        de_ahora = [self._trozos(f) for f in fragmentos if self.ocultos and version is None and self._revision(f) == revision]
         self.enteros = {o.id for o in self.ocultos if o.revision == revision or (bool(o.trozos) and (
             all(self._sitios[o.id].values()) if version is not None else self._repartido(o, de_ahora)))}
-        self._leido = [(N(e["nivel"]), ps, set(trozos(ps))) for e in self.citas if e["estado"] != ANULADA for ps in [palabras(e["cita"])]]
+        self._leido = [(N(e["nivel"]), ps, set(trozos(ps)), set(_sueltas(ps))) for e in self.citas
+                       if self.ocultos and e["estado"] != ANULADA for ps in [self._de_cita(e)]]
         self._faltan = {o.id for o in self.ocultos if self._falta(o)}
+        #: Sin nada oculto ni heredado, si una cita es la de antes se mira letra a letra: no hace falta trocear ninguna.
+        self._literal = not self.ocultos and not any(e["nivel_humano"] for e in self.citas)
         # Entero en el texto nuevo, basta con sus trozos. Sin texto (un lote guardado) no se puede saber: también sus palabras.
         hay_texto = version is None or any(self._corrientes.values())
         self._propias = {o.id: self._propias_de(o) for o in self.ocultos
@@ -351,14 +370,33 @@ class Seguimiento:
         return res
 
     def _citas_de(self, fragmento_id: str) -> list[Registro]:
-        return [e for e in self.b.buscar(M.EVIDENCIA, "document_id", [self.documento_id]) if e["chunk_id"] == fragmento_id]
+        return self._por_fragmento.get(fragmento_id, [])
+
+    def _de_cita(self, r: Registro) -> list[str]:
+        if r["id"] not in self._palabras:
+            self._palabras[r["id"]] = palabras(r["cita"])
+        return self._palabras[r["id"]]
+
+    def _iguales(self, texto: str) -> list[Registro]:
+        """Las citas de versiones anteriores que dicen lo mismo."""
+        if self._por_cita is None:
+            self._por_cita = {}
+            for e in self.citas:
+                self._por_cita.setdefault(self._clave(e["cita"], e), []).append(e)
+        return self._por_cita.get(self._clave(texto), [])
+
+    def _clave(self, texto: str, r: Registro | None = None) -> object:
+        return texto if self._literal else tuple(self._de_cita(r) if r is not None else palabras(texto))
+
+    def _mismo_fragmento(self, huella: str | None) -> list[Registro]:
+        return self._por_huella.get(huella, []) if huella else []
 
     def _trozos(self, r: Registro) -> set[str]:
         """Los de un fragmento (si se publicó sin sus huellas, los de sus citas) o los de una cita."""
         if "cita" in r:
-            return set(trozos(palabras(r["cita"])))
+            return set(trozos(self._de_cita(r)))
         guardado = self.b.nodo(M.TEXTO, r["id"])
-        return set(guardado["trozos"]) if guardado else {t for e in self._citas_de(r["id"]) for t in trozos(palabras(e["cita"]))}
+        return set(guardado["trozos"]) if guardado else {t for e in self._citas_de(r["id"]) for t in trozos(self._de_cita(e))}
 
     def _propias_de(self, o: _Oculto) -> set[str]:
         """Las palabras que solo se leen en lo ocultado: ninguna cita más abierta las dice, sin contar las que dicen lo mismo."""
@@ -366,9 +404,9 @@ class Seguimiento:
             if o.etiqueta == M.FRAGMENTO else set(o.propias)
         ocultos = set(o.trozos)
         cortos = {t for t in ocultos if not t.startswith(f"{TROZO}:")}
-        for nivel, ps, ts in self._leido:
+        for nivel, ps, ts, sueltas in self._leido:
             if comparar_restriccion(nivel, o.nivel) == "menor" and not ts & ocultos and not (cortos and _contiene(ps, cortos)):
-                suyas -= set(_sueltas(ps))
+                suyas -= sueltas
         if o.chunk is not None:
             suyas -= _en_otros_fragmentos(self.b, o.nivel, self.b.nodo(M.FRAGMENTO, o.chunk), ocultos, self.fragmentos, self.citas)
         return suyas
@@ -382,7 +420,7 @@ class Seguimiento:
 
         def dice(r: Registro) -> set[str]:
             if "cita" in r:
-                ps = palabras(r["cita"])
+                ps = self._de_cita(r)
                 return {t for t in o.trozos if _contiene(ps, {t})}
             return set(o.trozos) & self._trozos(r)
         piezas: set[str] = set()
@@ -400,7 +438,7 @@ class Seguimiento:
                 piezas |= sueltos
                 if "cita" not in r and sueltos:
                     partido.setdefault(self._revision(r), []).append(sueltos)
-                elif not despues and (ps := tuple(palabras(r["cita"]) if "cita" in r else ())):
+                elif not despues and (ps := tuple(self._de_cita(r) if "cita" in r else ())):
                     leidas |= {i + k for i in range(len(o.palabras) - len(ps) + 1) if o.palabras[i:i + len(ps)] == ps for k in range(len(ps))}
         activos = tuple(t for t in o.trozos if t not in piezas)
         if o.palabras and len(leidas) == len(o.palabras):
@@ -532,12 +570,17 @@ class Seguimiento:
         return h
 
     def fragmento(self, ch: SourceChunk, declarado: N) -> Herencia:
-        huella, regiones = huella_de(ch), [(ch.chunk_id, r.region_id) for r in ch.visual_regions]
+        iguales, regiones = self._mismo_fragmento(huella_de(ch)), [(ch.chunk_id, r.region_id) for r in ch.visual_regions]
+        if not self.ocultos:
+            return self._sin_ocultos(iguales, declarado)
         return self._heredar(
-            [f for f in self.fragmentos if huella and f.get("texto_huella") == huella], declarado,
+            iguales, declarado,
             _sueltas(p for _, t in _partes(ch) for p in palabras(t)),
             lambda o: self._toca(o, None, ch.char_start, ch.char_end) or any(self._toca(o, r, 0, 1 << 60) for r in regiones),
             lambda o: self._trae_algo_nuevo(o, ch))
+
+    def _sin_ocultos(self, iguales: list[Registro], declarado: N) -> Herencia:
+        return self._heredar(iguales, declarado, (), lambda o: False)
 
     def _en_cita(self, o: _Oculto, e: Evidence) -> bool:
         if e.region_id and (e.chunk_id, e.region_id) in self._corrientes:
@@ -555,8 +598,10 @@ class Seguimiento:
 
     def cita(self, e: Evidence, declarado: N) -> Herencia:
         """Lo propio de la cita; de lo que restrinja a su fragmento entero responde el fragmento."""
-        ps = palabras(e.quote)
-        return self._heredar([x for x in self.citas if palabras(x["cita"]) == ps], declarado, _sueltas(ps), lambda o: self._en_cita(o, e))
+        iguales = self._iguales(e.quote)
+        if not self.ocultos:
+            return self._sin_ocultos(iguales, declarado)
+        return self._heredar(iguales, declarado, _sueltas(palabras(e.quote)), lambda o: self._en_cita(o, e))
 
     def afirmacion(self, cita: Evidence, nivel: N) -> Herencia:
         """Una afirmación nueva sacada del texto de otra que alguien ocultó, aunque la cita estuviera a la vista."""
@@ -575,13 +620,16 @@ class Seguimiento:
     # ------------------------------------------------------------- lo ya publicado, vuelto a leer (`recalculo`)
     def releido(self, etiqueta: str, r: Registro, declarado: N) -> Herencia:
         """Lo que heredaría hoy una pieza ya publicada de esta versión. De un fragmento solo hay huellas: ante la duda, más."""
+        iguales = self._iguales(r["cita"]) if etiqueta == M.EVIDENCIA else self._mismo_fragmento(r.get("texto_huella"))
+        if not self.ocultos:
+            return self._sin_ocultos(iguales, declarado)
         if etiqueta == M.EVIDENCIA:
-            ps = palabras(r["cita"])
-            return self._heredar([x for x in self.citas if palabras(x["cita"]) == ps], declarado, _sueltas(ps),
+            ps = self._de_cita(r)
+            return self._heredar(iguales, declarado, _sueltas(ps),
                                  lambda o: self._en_palabras(o, ps), None, [o for o in self.ocultos if o.id != r["id"]])
-        guardado, suyos, huella = self.b.nodo(M.TEXTO, r["id"]) or {}, self._trozos(r), r.get("texto_huella")
+        guardado, suyos = self.b.nodo(M.TEXTO, r["id"]) or {}, self._trozos(r)
         dichas = {*(guardado.get("propias") or []), *(guardado.get("palabras") or []),
-                  *_sueltas(p for e in self._citas_de(r["id"]) for p in palabras(e["cita"]))}
-        return self._heredar([f for f in self.fragmentos if huella and f.get("texto_huella") == huella], declarado, dichas,
+                  *_sueltas(p for e in self._citas_de(r["id"]) for p in self._de_cita(e))}
+        return self._heredar(iguales, declarado, dichas,
                              lambda o: bool(set(o.trozos) & suyos), lambda o: not suyos or bool(suyos - self._trozos_leidos(o.nivel)),
                              [o for o in self.ocultos if o.revision < self.revision])

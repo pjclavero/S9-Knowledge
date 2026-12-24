@@ -48,6 +48,7 @@ class Lote:
         self.ents, self.claims, self.evs, self.eventos, self.ops, self.props, self.contras = {}, [], {}, [], [], [], []
         self.referidas: list[str] = []
         self.pos = 0
+        self.regiones: dict[str, tuple[str, str]] = {}       # cita -> (región visual, texto leído en ella)
         self.tramos: dict[str, tuple[int, int]] = {}         # cita -> su parte de la frase, si no es entera
 
     # ------------------------------------------------- fuente
@@ -67,6 +68,15 @@ class Lote:
         ini = self.frases[n]["texto"].index(texto)
         evid = derive_id("evd", V, self.frases[n]["id"], str(ini))
         self.evs[evid], self.tramos[evid] = n, (ini, ini + len(texto))
+        return evid
+
+    def region(self, texto, nivel) -> str:
+        """Una región visual de la última frase, con su nivel, y la cita de todo su texto."""
+        n = len(self.frases) - 1
+        rid = derive_id("reg", V, self.frases[n]["id"], texto)
+        self.frases[n].setdefault("regiones", []).append({"region_id": rid, "extracted_text": texto, "origin": "ocr", "visibilidad": nivel})
+        evid = derive_id("evd", V, rid)
+        self.evs[evid], self.regiones[evid] = n, (rid, texto)
         return evid
 
     # ------------------------------------------------- conocimiento
@@ -117,12 +127,15 @@ class Lote:
                 "offset_map": [{"chunk_start": 0, "chunk_end": len(f["texto"])}], "source_kind": "text", "run_id": run,
                 "job_id": job, "config_snapshot_id": cfg, "created_at": T0, "ambito": amb, "visibilidad_documental": f["nivel"],
                 "session_id": sesion_id(V, self.ambito.ambito_id, self.sesion) if self.sesion is not None else None,
-                "session_order": self.sesion, "prior_context": {"previous_chunk_ids": f["previo"]} if f["previo"] else None})
-        tramos = {e: self.tramos.get(e, (0, len(self.frases[n]["texto"]))) for e, n in self.evs.items()}
+                "session_order": self.sesion, "visual_regions": f.get("regiones", []),
+                "prior_context": {"previous_chunk_ids": f["previo"]} if f["previo"] else None})
+        tramos = {e: self.tramos.get(e, (0, len(self.frases[n]["texto"]))) for e, n in self.evs.items() if e not in self.regiones}
         evidencias = [{"evidence_id": e, "document_id": self.doc, "source_hash": fuente, "chunk_id": self.frases[n]["id"],
                        "quote": self.frases[n]["texto"][slice(*tramos[e])], "char_start": self.frases[n]["ini"] + tramos[e][0],
                        "char_end": self.frases[n]["ini"] + tramos[e][1], "anchor_verified": True}
-                      for e, n in self.evs.items()]
+                      for e, n in self.evs.items() if e in tramos]
+        evidencias += [{"evidence_id": e, "document_id": self.doc, "source_hash": fuente, "chunk_id": self.frases[self.evs[e]]["id"],
+                        "quote": texto, "region_id": rid, "anchor_verified": True} for e, (rid, texto) in self.regiones.items()]
         k = len(self.frases)
         datos = {"schema_version": self.version, "batch_id": derive_id("bat", V, self.nombre), "vault_id": V, "run_id": run,
                  "job_id": job, "config_snapshot_id": cfg, "ambito": amb,
