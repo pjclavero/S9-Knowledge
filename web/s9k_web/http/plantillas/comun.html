@@ -184,10 +184,10 @@
 {% macro siguen_revelados(boveda, xs, hecho=False) %}
 {% if xs %}
 <h3>{{ "Sigue revelado" if hecho else "Seguiría revelado" }} <span class="cuenta">({{ xs|length }})</span></h3>
-<p>Esta orden no quita lo que ya se le contó a alguien: lo {{ "sigue" if hecho else "seguiría" }} leyendo como se le contó. Para que deje de leerlo, anula la revelación. También se lo quita cerrarlo a «denegado» o retirarlo, pero entonces no lo lee nadie.</p>
+<p>Esta orden no quita lo que ya se le contó a alguien: lo {{ "sigue" if hecho else "seguiría" }} leyendo como se le contó. Para que deje de leerlo hay que anular la revelación, y eso es de quien dirige donde se hizo. También se lo quita cerrarlo a «denegado» o retirarlo, pero entonces no lo lee nadie.</p>
 <ul>{% for x in xs %}
   <li>{{ x.elemento.tipo|es }}: <bdi>{{ x.texto_es }}</bdi>
-  <ul>{% for y in x.quienes %}<li>{{ "Sigue" if hecho else "Seguiría" }} revelado a <bdi>{{ y.quien_es }}</bdi>.{% for r in y.revelaciones %} <a href="{{ boveda.enlace("/revelaciones", ambito=r.ambito_id, una=r.revelacion_id) }}">Anular la revelación</a> ({{ r.texto_es }}).{% endfor %}</li>{% endfor %}</ul></li>
+  <ul>{% for y in x.quienes %}<li>{{ "Sigue" if hecho else "Seguiría" }} revelado a <bdi>{{ y.quien_es }}</bdi>{% if not y.revelaciones %}; esta orden no se lo quita{% endif %}.{% for r in y.revelaciones %} <a href="{{ boveda.enlace("/revelaciones", ambito=r.ambito_id, una=r.revelacion_id) }}">Anular la revelación</a> ({{ r.texto_es }}).{% endfor %}</li>{% endfor %}</ul></li>
 {% endfor %}</ul>
 {% endif %}
 {% endmacro %}

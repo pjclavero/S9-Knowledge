@@ -57,11 +57,12 @@ from s9k_contrato.web import (
     decidir_visibilidad,
 )
 from s9k_integracion.escritor import modelo as M
-from s9k_integracion.escritor.alcance import DE_FORMA_DIRECTA, Alcance, ElementoAfectado
+from s9k_integracion.escritor.alcance import A_ALGUIEN, DE_FORMA_DIRECTA, Alcance, ElementoAfectado
 from s9k_integracion.escritor.contexto import CIERRE_COPIADO, ETIQUETA_DE, POR_DECIDIR, SIN_VERLO, ambito_ref, clave_elemento, ref_de
 from s9k_integracion.escritor.fundidas import cierres, con_los_unidos, sigue_aparte
 from s9k_integracion.escritor.identidad import orden_apoyo
 from s9k_integracion.escritor.lectura import (
+    abierta_por,
     avisos_para,
     cadena_del_catalogo,
     concedida,
@@ -85,7 +86,7 @@ from s9k_integracion.escritor.lectura import (
     visible as sostenido,
 )
 from s9k_integracion.escritor.niveles import (
-    Apoyo, apoyos_vistos, con_el_nivel_de, con_su_id, la_que_se_ensena, partes, se_apoya, sostenida_para)
+    Apoyo, apoyos_vistos, con_el_nivel_de, con_su_id, la_que_se_ensena, partes, se_apoya, sostenida_para, su_acontecimiento)
 from s9k_integracion.escritor.ocultacion import libre
 from s9k_integracion.escritor.quien import DE_CONTROL, DE_OTRAS
 from s9k_integracion.escritor.resolucion import ANULADA, RETIRADA
@@ -1858,17 +1859,18 @@ class Proyeccion:
 
     def revelado_a(self, ident: str, beneficiario_id: str) -> ReveladoAView | None:
         """A quién se le reveló esa pieza, o un hecho que es parte de ella, y con qué revelaciones de las que podría anular: las ve quien dirige
-        donde se hicieron. None: no sabe quién es."""
-        if beneficiario_id == DE_FORMA_DIRECTA:
-            return ReveladoAView(quien_es=textos.DE_FORMA_DIRECTA, revelaciones=[])
+        donde se hicieron. Si no sabe quién es, «alguien»: que lo sigue leyendo lo ha dicho el escritor. None: esta pieza no está aquí."""
+        if (sin_decirlo := {A_ALGUIEN: textos.A_ALGUIEN, DE_FORMA_DIRECTA: textos.DE_FORMA_DIRECTA}.get(beneficiario_id)) is not None:
+            return ReveladoAView(quien_es=sin_decirlo, revelaciones=[])      # no dirige donde se hizo: solo que cerrarlo no basta
         quien = self._destinatario(TipoDestinatario.usuario.value if prefijo_de(beneficiario_id) == "usr" else TipoDestinatario.personaje.value,
-                                   beneficiario_id)
+                                   beneficiario_id) or textos.A_ALGUIEN
         etiqueta, r = next(((e, r) for e in dict.fromkeys(ETIQUETA_DE.values()) if (r := self._b.nodo(e, ident)) is not None), (None, None))
-        if quien is None or r is None:
+        if r is None:
             return None
-        rs = [self._b.nodo(etiqueta, i) for i in con_los_unidos(self._b, r)] if etiqueta == M.AFIRMACION else [r]
-        suyas = {c["revelacion_id"] for x in rs for c in self._b.buscar(M.CONCESION, "elemento_clave", [x["elemento_clave"]])
-                 if c["beneficiario_id"] == beneficiario_id and la_abre(c, x)}
+        rs = [self._b.nodo(etiqueta, i) for i in con_los_unidos(self._b, r, lambda e, i: self._alcanza((e, i), None, (), {}))] if etiqueta == M.AFIRMACION else [r]
+        con = [(x, y["elemento_clave"]) for x in rs for y in (x, su_acontecimiento(self._b, x)) if y is not None]      # con él, su lugar y su fecha
+        suyas = {c["revelacion_id"] for x, clave in con for c in self._b.buscar(M.CONCESION, "elemento_clave", [clave])
+                 if c["beneficiario_id"] == beneficiario_id and abierta_por(self._b, c, x)}
         return ReveladoAView(quien_es=quien, revelaciones=[
             ReveladaView(revelacion_id=x.revelacion_id, ambito_id=x.ambito_id, texto_es=x.texto_es) for x in self.revelaciones
             if x.revelacion_id in suyas and x.estado == EstadoRevelacion.vigente])

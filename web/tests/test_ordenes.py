@@ -837,7 +837,7 @@ def test_antes_de_confirmar_se_dice_a_quien_sigue_revelado_lo_que_se_cierra_o_se
     assert ve(w, "jugador", "candil", personaje_id=ANA) is not lo_quita and not ve(w, "jugador", "candil", ambito_id=P1_)
 
 
-def test_quien_no_dirige_sabe_que_sigue_revelado_pero_no_con_que_ni_a_que_persona(w):
+def test_quien_no_dirige_sabe_que_sigue_revelado_pero_no_con_que_ni_a_quien(w):
     """Lo dice el escritor, de lo que ve quien ordena. Anularlo es de quien dirige: a los demás no se les ofrece."""
     d = w["directora"]
     _, hecho, rev = contado(w.mundo)
@@ -847,7 +847,17 @@ def test_quien_no_dirige_sabe_que_sigue_revelado_pero_no_con_que_ni_a_que_person
     dicen = lambda: siguen(w.ordenes.que_abre(d, V, P1_, af("candil"), "secreto"))  # noqa: E731
     assert dicen() == {hecho: [("Ana", [rev]), ("Una persona", [otra.revelacion_id])]}
     w.accesos.fijar_permisos(w.raiz, V, d, P1_, sorted({*CASI} - {"dirigir"}), "m")
-    assert dicen() == {hecho: [("Ana", []), (textos.DE_FORMA_DIRECTA, [])]}
+    assert dicen() == {hecho: [(textos.A_ALGUIEN, []), (textos.DE_FORMA_DIRECTA, [])]}
+
+
+def test_al_cerrar_un_acontecimiento_o_su_fecha_se_dice_a_quien_se_le_revelo_el_acontecimiento(w):
+    """Con él se revelaron su lugar y su fecha: para quitárselos hay que anular la misma revelación."""
+    una, _, _ = siendo_uno(w.mundo, True)
+    rev = revelacion(P1, [elemento("evento", una)], Destinatario(tipo="personaje", id=ANA), 3)
+    w.mundo.ok(w.mundo.esc.apply_revelation(rev))
+    w.lectura.publicado(V)
+    dicen = siguen(w.ordenes.que_abre(w["directora"], V, P1_, elemento("evento", una), "secreto"))
+    assert una in dicen and all(x == [("Ana", [rev.revelacion_id])] for x in dicen.values())
 
 
 def test_si_se_revela_a_alguien_mas_mientras_se_mira_hay_que_volver_a_mirar(w):
@@ -1501,11 +1511,14 @@ def test_si_se_retira_un_hecho_y_otro_igual_que_no_se_veia_se_sigue_leyendo_se_a
         hechos.append(l.afirma(l.referir(quien), "guarda", "la llave del patio", l.frase(f"{n} guarda la llave del patio")))
         w.mundo.lote(l)
     w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, sorted({*CASI} - {"dirigir", "ver_secreto"}), "m")
+    con_los_dos = lambda: {x.elemento.id for x in w.ordenes.retirar(w["general"], V, P1_, hechos[0], "m").desaparecen}  # noqa: E731
     for op, ids, datos in (("fusionar", [noa], {"superviviente": nadia, "revela_identidad": True}), ("retractar", [hechos[0]], {})):
         w.mundo.ok(w.mundo.esc.apply_correction(
             Correction(schema_version="1.2.0", correction_id=derive_id("cor", V, op, "sin verlo"), vault_id=V, op=op, target_ids=ids, payload=datos,
                        reason_es="m", author="directora", created_at=T), lectores=w.lectura.lectores(w.lectura.publicado(V), w["directora"])))
-    w.lectura.publicado(V)
+        w.lectura.publicado(V)
+        if op == "fusionar":                                 # quien ve los dos retiraría los dos, y se le dice antes
+            assert {*hechos} <= con_los_dos()
     suyos = lambda q: [a for a in w.abrir(q, ambito_id=P1_).avisos() if a.clase == "sin_verlo" and a.aparte]  # noqa: E731
     a, = suyos("general")
     assert [x.elemento.id for x in a.afectados] == [hechos[1]] and "la llave del patio" in a.texto_es and a.ocultacion_es == textos.SIGUE_APARTE
