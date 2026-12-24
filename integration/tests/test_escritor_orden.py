@@ -13,9 +13,11 @@ from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Destinatario
 from s9k_contrato.web import Permiso, TopeSesion
 from s9k_integracion.escritor import modelo as M
-from s9k_integracion.escritor.lectura import descripciones_para, evidencias_para, visible
+from s9k_integracion.escritor.contexto import CIERRE_COPIADO
+from s9k_integracion.escritor.lectura import avisos_para, descripciones_para, evidencias_para, visible
 from test_escritor import base_partida, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
 from test_escritor_ambito import _escritor_en_memoria
+from test_escritor_reingesta import clasificador
 from test_escritor_quien import iguala, orden, quien_dirige_sin_secretos
 
 ALDO, ZORRO, DORA, EVA, GIL = map(ent, ("Aldo", "el Zorro", "Dora", "Eva", "Gil"))
@@ -192,6 +194,94 @@ def test_fundir_sin_ver_lo_que_alguien_cerro_no_lo_abre_a_la_siguiente_fuente(es
     assert esc.almacen.volcado(V) == antes
     assert esc.apply_correction(orden("deshacer", [EVA], undo_of=derive_id("cor", V, "fusionar", "1"))).state == "publicado"
     assert lo_que_ve(esc, bruno) == set()
+
+
+@pytest.mark.parametrize("op, payload", [("cambiar_visibilidad", {"nivel": "secreto"}), ("retractar", {})])
+def test_lo_que_alguien_cerro_sigue_cerrado_aunque_acabe_dentro_de_otra_que_acabo_dentro_de_otra(esc, op, payload):  # noqa: F811
+    bruno = tres(esc)
+    dice(esc, "uno", "Dora", "Eva", nivel="secreto")
+    vieja, = nodos(esc, M.EQUIVALENCIA)
+    corregir(esc, op, [vieja["id"]], payload)
+    r = esc.apply_correction(orden("fusionar", [EVA], {"superviviente": DORA}), lectores=quien_dirige_sin_secretos(esc))
+    suya, = r.equivalencias
+    dice(esc, "dos", "Eva", "Gil", nivel="secreto")
+    corregir(esc, "fusionar", [DORA], {"superviviente": GIL, "revela_identidad": True}, n="2")
+    queda = nodo(esc, M.EQUIVALENCIA, suya)["absorbida_en"]
+    assert nodo(esc, M.EQUIVALENCIA, vieja["id"])["absorbida_en"] == suya and nodo(esc, M.EQUIVALENCIA, queda)["estado"] == "vigente"
+    dice(esc, "tres", "Dora", "Eva")
+    assert lo_que_ve(esc, bruno) == set()
+
+
+# ----------------------------------------------------------------- lo que se cerró siendo una, y se copia al separarlas
+def copiados(esc, lectores=None):  # noqa: F811
+    """Los avisos de esas copias: a quien clasifica y lo ve todo o, con `lectores`, a esa persona."""
+    return leer(esc, lambda b: [a["registro_id"] for a in avisos_para(b, lectores[0] if lectores else clasificador(b))
+                                if a["clase"] == CIERRE_COPIADO])
+
+
+def cerrada_siendo_una(esc, *ordenes):  # noqa: F811
+    """Dora y Eva se funden, alguien cierra o retira lo que se dice de las dos, y se deshace la fusión: la suya y la que recibe lo mismo."""
+    bruno = tres(esc)
+    dice(esc, "uno", "Dora", "Gil")
+    dice(esc, "dos", "Eva", "Gil")
+    corregir(esc, "fusionar", [EVA], {"superviviente": DORA, "revela_identidad": True})
+    junta, = nodos(esc, M.EQUIVALENCIA, estado="vigente")
+    for n, (op, payload) in enumerate(ordenes, 1):
+        corregir(esc, op, [junta["id"]], payload, n=str(n))
+    corregir(esc, "deshacer", [EVA], undo_of=derive_id("cor", V, "fusionar", "1"), n="fusion")
+    copia, = (q["id"] for q in nodos(esc, M.EQUIVALENCIA) if q["id"] != junta["id"])
+    return bruno, junta["id"], copia
+
+
+@pytest.mark.parametrize("a_la_vez", [True, False])
+@pytest.mark.parametrize("op, payload", [("cambiar_visibilidad", {"nivel": "secreto"}), ("retractar", {})])
+def test_al_deshacer_un_cierre_se_dice_que_otra_sigue_cerrada_y_se_puede_recuperar(esc, op, payload, a_la_vez):  # noqa: F811
+    bruno, junta, copia = cerrada_siendo_una(esc, (op, payload))
+    assert copiados(esc) == [copia] and lo_que_ve(esc, bruno) == set()
+    cierre, sin_secretos = derive_id("cor", V, op, "1"), quien_dirige_sin_secretos(esc)
+    assert esc.alcance_de_deshacer(V, cierre).copias_cerradas == [copia]
+    ve = op == "retractar"                                   # la retirada conserva su nivel; la cerrada ya no la ve
+    assert esc.alcance_de_deshacer(V, cierre, lectores=sin_secretos).copias_cerradas == copiados(esc, sin_secretos) == ([copia] if ve else [])
+    if not a_la_vez:
+        assert corregir(esc, "deshacer", [junta], undo_of=cierre, n="a").copias_cerradas == [copia]
+        assert lo_que_ve(esc, bruno) == {"Dora es Gil, según uno"} and copiados(esc) == [copia]
+    corregir(esc, "deshacer", [junta], {"copias": [DORA]}, undo_of=cierre, n="b", estado="rechazado")
+    r = corregir(esc, "deshacer", [junta], {"copias": [copia]}, undo_of=cierre, n="c")
+    assert not getattr(r, "copias_cerradas", []) and copiados(esc) == []
+    assert lo_que_ve(esc, bruno) == {"Dora es Gil, según uno", "Eva es Gil, según dos"}
+
+
+def test_no_se_recupera_la_copia_de_lo_que_otra_orden_sigue_cerrando(esc):  # noqa: F811
+    bruno, junta, copia = cerrada_siendo_una(esc, ("cambiar_visibilidad", {"nivel": "secreto"}), ("cambiar_visibilidad", {"nivel": "denegado"}))
+    for n, siguen in (("2", [copia]), ("1", [])):
+        r = corregir(esc, "deshacer", [junta], {"copias": [copia]}, undo_of=derive_id("cor", V, "cambiar_visibilidad", n), n=n)
+        assert getattr(r, "copias_cerradas", []) == siguen
+        assert len(lo_que_ve(esc, bruno)) == (0 if siguen else 2)
+
+
+def test_del_aviso_de_una_copia_no_se_entera_quien_no_la_ve(esc):  # noqa: F811
+    _, _, copia = cerrada_siendo_una(esc, ("retractar", {}))
+    lectores = quien_dirige_sin_secretos(esc)
+    assert copiados(esc, lectores) == [copia]
+    corregir(esc, "cambiar_visibilidad", [GIL], {"nivel": "secreto"})
+    assert copiados(esc, quien_dirige_sin_secretos(esc)) == [] and copiados(esc) == [copia]
+
+
+def test_si_lo_que_sostenia_la_cerrada_se_fue_a_otra_deshacer_el_cierre_lo_dice(esc):  # noqa: F811
+    bruno = tres(esc)
+    dice(esc, "uno", "Dora", "Eva", nivel="secreto")
+    vieja, = nodos(esc, M.EQUIVALENCIA)
+    r = esc.apply_correction(orden("fusionar", [EVA], {"superviviente": DORA}), lectores=quien_dirige_sin_secretos(esc))
+    suya, = r.equivalencias
+    dice(esc, "dos", "Dora", "Eva")
+    corregir(esc, "cambiar_visibilidad", [suya], {"nivel": "secreto"})
+    corregir(esc, "deshacer", [EVA], undo_of=derive_id("cor", V, "fusionar", "1"), n="fusion")
+    assert nodo(esc, M.EQUIVALENCIA, suya)["estado"] == "anulada" and lo_que_ve(esc, bruno) == set()
+    cierre = derive_id("cor", V, "cambiar_visibilidad", "1")
+    r = corregir(esc, "deshacer", [suya], undo_of=cierre)
+    assert (r.ya_no_estan, r.copias_cerradas) == ([suya], [vieja["id"]]) and lo_que_ve(esc, bruno) == set()
+    corregir(esc, "deshacer", [suya], {"copias": r.copias_cerradas}, undo_of=cierre, n="2")
+    assert lo_que_ve(esc, bruno) == {"Dora es Eva, según dos"}
 
 
 def test_dos_fusiones_seguidas_no_pierden_lo_que_sostenia_cada_fuente(esc):  # noqa: F811

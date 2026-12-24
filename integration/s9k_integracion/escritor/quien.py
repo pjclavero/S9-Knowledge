@@ -28,7 +28,8 @@ from .niveles import sostenida_para
 #: Propiedades que no se leen: cambiar solo estas no es un cambio para nadie.
 DE_CONTROL = frozenset({"hereda_de", "cautela_de", "decidido_de", "decidido_cautela", "nivel_humano", "en_bloque", "ya_visible",
                         "en_espera", "niveles_origen", "nivel_sin_fusion", "nivel_propio", "fusion_revision", "union_revision",
-                        "union_aparte", "absorbida_en", "motivo_estado", "fundida_con", "dicha_en", "nota_de", "personal", "aportes", "union_retirada", *M.DE_REPASO})
+                        "union_aparte", "absorbida_en", "motivo_estado", "fundida_con", "dicha_en", "nota_de", "personal", "aportes", "union_retirada",
+                        "copia_de", "copia_revision", "antes_de_copiar", *M.DE_REPASO})
 #: Tampoco se leen, y pueden cambiar por otra pieza que no se ve (se le une, se liga a ella).
 DE_OTRAS = frozenset({"clave_logica", "clave_sin_tiempo", "claves_anteriores", "clave_par", "precisa_a"})
 _ELEMENTOS = frozenset(ETIQUETA_DE.values())

@@ -103,6 +103,11 @@ class ReciboCorreccion(PublicationReceipt):
     identidad_revelada: bool = False
     #: Lo que veía quien ordena y nadie verá hasta que alguien lo clasifique o deshaga la orden.
     sin_clasificar: list[str] = Field(default_factory=list)
+    #: Al deshacer un cierre o una retirada: las equivalencias que recibieron lo mismo al deshacer una fusión, y siguen así hasta que
+    #: alguien las clasifique o las recupere (deshacer la misma orden con `copias`); y las que la orden nombró, pero ya no dicen nada
+    #: porque lo que las sostenía pasó a otras.
+    copias_cerradas: list[str] = Field(default_factory=list)
+    ya_no_estan: list[str] = Field(default_factory=list)
     #: No se dijo qué ve quien ordena (`lectores`): «lo publicado ha cambiado» puede deberse a algo que no ve.
     sin_lectores: bool = False
 
@@ -261,7 +266,7 @@ def _editar_afirmacion(cx: Contexto, c: Correction, r: dict[str, Any]) -> None:
 def _retractar(cx: Contexto, c: Correction) -> None:
     for i in c.target_ids:
         etiqueta, _ = _vigente(cx, i, M.AFIRMACION, M.ENTIDAD, M.EQUIVALENCIA)
-        cx.b.cambiar(etiqueta, i, estado="retractada", motivo_estado="correccion_humana")
+        cx.ya_no_es_copia(etiqueta, cx.b.cambiar(etiqueta, i, estado="retractada", motivo_estado="correccion_humana"))
 
 
 def _fusionar(cx: Contexto, c: Correction) -> Efecto:
@@ -531,7 +536,18 @@ _JUNTAS = (frozenset({"contenido", "sujeto_id", "objeto_id", "predicado_codigo",
 _EN_OTRA = ("unida", "fusionada", ANULADA)
 
 
-def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
+def _deshacer(cx: Contexto, c: Correction) -> Efecto:
+    """`copias`: de las que siguen cerradas o retiradas por esa orden (`equivalencias.tras_deshacer`), las que se quieren recuperar. Se
+    pueden pedir a la vez o, al ver en el recibo que las hay, con otra orden de deshacer la misma."""
+    pedidas, previa = c.payload.get("copias") or [], cx.b.nodo(M.CORRECCION, c.undo_of)
+    if not isinstance(pedidas, list) or not all(isinstance(i, str) for i in pedidas):
+        raise _no("en «copias» van los ids de las equivalencias que se quieren recuperar", c.undo_of)
+    if previa is None or previa["estado"] != "deshecha" or not pedidas:
+        _deshacer_orden(cx, c)
+    return equivalencias.tras_deshacer(cx, cx.b.nodo(M.CORRECCION, c.undo_of), pedidas, c.author)       # type: ignore[arg-type]
+
+
+def _deshacer_orden(cx: Contexto, c: Correction) -> None:
     previa = cx.b.nodo(M.CORRECCION, c.undo_of)
     if previa is None or previa["estado"] != "vigente":
         raise _no("la corrección que se quiere deshacer no existe o ya está deshecha", c.undo_of)
@@ -550,7 +566,7 @@ def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
     esperaban = [x for x in huella["cambios"] if _de_espera(cx, x[0], x[1])]
     huella["altas"] = [x for x in huella["altas"] if not _de_espera(cx, *x)]
     huella["cambios"] = [x for x in huella["cambios"] if x not in esperaban]
-    huella["cambios"], por_sus_apoyos = _sin_lo_de_sus_apoyos(cx, huella["cambios"])
+    huella["cambios"], por_sus_apoyos = _sin_lo_de_sus_apoyos(cx, equivalencias.sin_lo_de_las_vacias(cx, huella["cambios"]))
     desde = previa["revision"]
     quien = quien_ordena(cx)
     if op == CorrectionOp.cambiar_visibilidad and cx.lectores is not None:
@@ -661,7 +677,6 @@ def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
                                        cx.b.buscar(M.AFIRMACION, "referidos", [cx.resolver(s)])}, afectadas, desde, quien)
     _apartar_lo_que_no_ve(cx, afectadas, quien)
     cx.b.cambiar(M.CORRECCION, c.undo_of, estado="deshecha")
-    return None
 
 
 def _de_espera(cx: Contexto, etiqueta: str, ident: str) -> bool:

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Iterator
+from typing import Iterable, Iterator
 
 from s9k_contrato import CONTRACT_VERSION
 from s9k_contrato.comun import ElementoRef, NivelVisibilidad as N, TipoElemento, comparar_restriccion
@@ -91,6 +91,9 @@ class Alcance:
     identidad_revelada: bool = False
     #: De lo que ve quien ordena, lo que nadie vería hasta que alguien lo clasifique o deshaga la orden.
     sin_clasificar: list[str] = field(default_factory=list)
+    #: Como en `ReciboCorreccion`, al deshacer.
+    copias_cerradas: list[str] = field(default_factory=list)
+    ya_no_estan: list[str] = field(default_factory=list)
     #: Cómo quedaría cada registro que se escribe, sea o no un elemento (apoyos, participaciones, avisos…).
     registros: dict[Clave, Registro] = field(default_factory=dict, compare=False, repr=False)
 
@@ -110,7 +113,7 @@ def planificar_correccion(cx: Contexto, c: Correction) -> Efecto:
     try:
         efecto = aplicar_correccion(cx, c)
         if deshace:
-            reproyectar(cx, c.undo_of)                       # type: ignore[arg-type]
+            reproyectar(cx, c.undo_of, efecto.recuperadas)                       # type: ignore[arg-type]
             avisar_de_lo_que_no_ve(cx, c)
     except NoAplicable as e:
         if not puede_nombrarse(cx, c, e.objeto):
@@ -138,11 +141,12 @@ def quedan_sin_clasificar(cx: Contexto) -> list[str]:
                   and cx.b.nodo(e, i)["estado"] in _PUBLICADO and quien.ve(e, i))                      # type: ignore[index]
 
 
-def deshacer_de(cx: Contexto, correccion_id: str) -> Correction:
+def deshacer_de(cx: Contexto, correccion_id: str, copias: Iterable[str] = ()) -> Correction:
     """La orden de deshacer esa corrección, solo para consultarla."""
     return Correction(schema_version=CONTRACT_VERSION, correction_id=derive_id("cor", cx.vault, "alcance", correccion_id),
                       vault_id=cx.vault, op=CorrectionOp.deshacer, target_ids=_previa(cx.b, correccion_id)["objetivos"],
-                      reason_es="consulta", author="consulta", undo_of=correccion_id, created_at=cx.ahora)
+                      payload={"copias": list(copias)}, reason_es="consulta",
+                      author="consulta", undo_of=correccion_id, created_at=cx.ahora)
 
 
 def _previa(b: Borrador, correccion_id: str | None) -> Registro:
@@ -209,6 +213,7 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
         return Alcance(c.correction_id, hoy.revision, elementos, motivo.codigo, motivo.mensaje_es, list(motivo.deshacer_antes))
     return Alcance(c.correction_id, hoy.revision, elementos, decisiones_sustituidas=sustituidas(cx), equivalencias=efecto.equivalencias,
                    identidad_revelada=efecto.identidad_revelada, sin_clasificar=quedan_sin_clasificar(cx),
+                   copias_cerradas=efecto.copias_cerradas, ya_no_estan=efecto.ya_no_estan,
                    registros={x: r for x in escritos if x[0] not in _INTERNAS and ve(*x) and (r := cx.b.nodo(*x)) is not None})
 
 
