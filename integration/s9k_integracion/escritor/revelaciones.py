@@ -37,9 +37,10 @@ from s9k_contrato.publicacion import (
 from s9k_contrato.web import AccesoBoveda, TopeSesion
 
 from . import modelo as M
-from .contexto import Contexto, NoAplicable, ambito_ref, clave_elemento, volcar
+from .contexto import ETIQUETA_DE, Contexto, NoAplicable, ambito_ref, clave_elemento, volcar
 from .estado import Registro
 from .lectura import cierre_visible, contexto_lector, efectivas, registros_del_elemento, revelacion_de
+from .quien import quien_ordena
 
 INDEBIDA = C.REVELACION_INDEBIDA
 
@@ -78,8 +79,9 @@ def _guardar_revelacion(cx: Contexto, r: Revelacion) -> None:
                generacion=r.generacion, contenido=volcar(r), registrado_en=r.registrada_en.isoformat())
 
 
-def guardar_concesion(cx: Contexto, c: Concesion) -> None:
-    cx.b.crear(M.CONCESION, c.concesion_id, elemento_clave=clave_elemento(c.elemento), revelacion_id=c.revelacion_id,
+def guardar_concesion(cx: Contexto, c: Concesion, registros: list[str] | None = None) -> None:
+    """`registros`: los que abre, si puede haber varios con esa clave (`lectura.la_abre`)."""
+    cx.b.crear(M.CONCESION, c.concesion_id, elemento_clave=clave_elemento(c.elemento), registros=registros, revelacion_id=c.revelacion_id,
                beneficiario_id=c.beneficiario.id, ambito_id=c.ambito_id, desde_sesion_orden=c.desde_sesion_orden,
                contenido=volcar(c), registrado_en=c.registrada_en.isoformat())
 
@@ -123,12 +125,16 @@ def revocar_concesion(cx: Contexto, concesion_id: str, por: str, motivo: str) ->
 
 
 # ----------------------------------------------------------------- comprobaciones
-def _comprobar_elementos(cx: Contexto, r: Revelacion, cadena: list[str]) -> None:
+def _comprobar_elementos(cx: Contexto, r: Revelacion, cadena: list[str]) -> dict[str, list[str]]:
+    """Solo cuenta, y solo se revela, lo que ve quien ordena: lo demás es para esa persona como si no estuviera publicado. Devuelve, de
+    cada nombre o descripción, los registros que se revelan."""
+    quien, suyos = quien_ordena(cx), {}
     for e in r.elementos:
         if e.tipo in (TipoElemento.atributo, TipoElemento.relacion):
             raise NoAplicable(INDEBIDA, "una afirmación publicada se revela con el tipo «afirmacion»: una concesión de "
                               "otro tipo no la abriría", e.id)
-        registros = registros_del_elemento(cx.b, e)
+        etiqueta, todos = ETIQUETA_DE.get(e.tipo), registros_del_elemento(cx.b, e)
+        registros = [x for x in todos if quien.ve(etiqueta, x["id"])]                                 # type: ignore[arg-type]
         if not registros:
             raise NoAplicable(INDEBIDA, "el elemento no está publicado", e.id)
         propios = [x for x in registros if x["ambito_id"] in cadena]
@@ -137,6 +143,21 @@ def _comprobar_elementos(cx: Contexto, r: Revelacion, cadena: list[str]) -> None
         if any(x["nivel"] in (NivelVisibilidad.pendiente_clasificacion.value, NivelVisibilidad.denegado.value)
                for x in propios):
             raise NoAplicable(INDEBIDA, "un elemento sin clasificar o denegado no se revela: antes hay que clasificarlo", e.id)
+        cx.sin_unir |= {(etiqueta, x["id"]) for x in todos if x not in registros}                     # type: ignore[misc]
+        if etiqueta in (M.NOMBRE, M.DESCRIPCION):
+            suyos[clave_elemento(e)] = sorted(x["id"] for x in propios)
+    return suyos
+
+
+def _ya_revelada(cx: Contexto, r: Revelacion) -> None:
+    """La misma revelación no concede más si quien la dio no veía todo lo que ve quien la repite: decir que sí sería falso."""
+    concedidos = {c["elemento_clave"]: set(c["registros"])
+                  for c in cx.b.buscar(M.CONCESION, "revelacion_id", [r.revelacion_id]) if c.get("registros")}
+    elementos = [e for e in r.elementos if clave_elemento(e) in concedidos]
+    cadena, quien = cx.cadena(r.ambito_id), quien_ordena(cx)
+    if any(x["id"] not in concedidos[clave_elemento(e)] and x["ambito_id"] in cadena and quien.ve(ETIQUETA_DE[e.tipo], x["id"])
+           for e in elementos for x in registros_del_elemento(cx.b, e)):
+        raise NoAplicable(INDEBIDA, "ya se reveló, pero no todo lo que ves con ese mismo nombre: revócala y vuelve a revelarlo", r.revelacion_id)
 
 
 def _comprobar_sesion(cx: Contexto, r: Revelacion) -> None:
@@ -197,6 +218,7 @@ def aplicar(cx: Contexto, r: Revelacion, *, interna: bool = False) -> Efecto:
         if existente["estado"] != "vigente":
             raise NoAplicable(INDEBIDA, "esta revelación fue corregida o revocada: revelar de nuevo exige otra "
                               "generación que cite la revocación", r.revelacion_id)
+        _ya_revelada(cx, r)
         return Efecto()
     if r.estado != EstadoRevelacion.vigente:
         raise NoAplicable(INDEBIDA, "una revelación nueva se registra vigente", r.revelacion_id)
@@ -217,7 +239,7 @@ def aplicar(cx: Contexto, r: Revelacion, *, interna: bool = False) -> Efecto:
         _guardar_revelacion(cx, r)
         return Efecto(aplicadas=1, revocadas=n)
 
-    _comprobar_elementos(cx, r, cadena)
+    registros = _comprobar_elementos(cx, r, cadena)
     _comprobar_sesion(cx, r)
     _comprobar_destinatario(cx, r, cadena)
     _comprobar_generacion(cx, r)
@@ -233,7 +255,7 @@ def aplicar(cx: Contexto, r: Revelacion, *, interna: bool = False) -> Efecto:
         raise NoAplicable(INDEBIDA, f"no hay a quién revelar ({res.pendiente})", r.revelacion_id)
     _guardar_revelacion(cx, r.model_copy(update={"miembros_materializados": res.beneficiarios}))
     for c in res.concesiones:
-        guardar_concesion(cx, c)
+        guardar_concesion(cx, c, registros.get(clave_elemento(c.elemento)))
     if propuesta is not None:
         cx.b.cambiar(M.PROPUESTA, propuesta["id"], estado="aplicada", motivo_no_aplicada=None, revelacion_id=r.revelacion_id)
     return Efecto(aplicadas=1, concesiones=len(res.concesiones), revocadas=revocadas)

@@ -27,7 +27,7 @@ from s9k_contrato.web import (
 )
 
 from . import modelo as M
-from .contexto import ETIQUETA_DE, NoAplicable, ambito_ref, clave_elemento, ref_de
+from .contexto import ETIQUETA_DE, SIN_VERLO, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
 from .resolucion import ANULADA, RETIRADA, con_unidas, seguir
 
@@ -82,12 +82,17 @@ def revelacion_de(r: Registro) -> Revelacion:
     return Revelacion.model_validate_json(r["contenido"]).model_copy(update={"estado": r["estado"]})
 
 
+def la_abre(concesion: Registro, r: Registro) -> bool:
+    """¿Es de ese registro la concesión del elemento? Dos registros pueden decir el mismo nombre, y quien lo reveló quizá solo veía uno."""
+    return concesion.get("registros") is None or r["id"] in concesion["registros"]
+
+
 def estado_de(b: Borrador, r: Registro) -> EstadoElemento:
     ambito = ambito_ref(b, r["ambito_id"])
     return EstadoElemento(
         elemento=ref_de(r), vault_id=b.vault_id, ambito_id=r["ambito_id"],
         nivel_ambito=ambito.nivel if ambito else None, nivel=NivelVisibilidad(r["nivel"]),
-        concesiones=efectivas(b, b.buscar(M.CONCESION, "elemento_clave", [r["elemento_clave"]])),
+        concesiones=efectivas(b, [c for c in b.buscar(M.CONCESION, "elemento_clave", [r["elemento_clave"]]) if la_abre(c, r)]),
         eje_sesiones=r["ambito_id"] if b.buscar(M.SESION, "ambito_id", [r["ambito_id"]]) else None,
         niveles_origen=r.get("niveles_origen"))
 
@@ -114,6 +119,9 @@ def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
     for a in b.buscar(M.AVISO, "ambito_id", ctx.cadena()):
         de_que = [b.nodo(e, i)["estado"] for e, ids in ((M.EVIDENCIA, a["evidencias"]), (M.FRAGMENTO, a.get("elementos"))) for i in ids or []]
         if de_que and all(estado == RETIRADA for estado in de_que):
+            continue
+        if a["clase"] == SIN_VERLO and not all(             # habla de piezas concretas: además, hay que verlas
+                (r := b.nodo(*x.split())) is not None and decidir_visibilidad(estado_de(b, r), ctx).visible for x in a["afectados"]):
             continue
         ambito = ambito_ref(b, a["ambito_id"])
         estado = EstadoElemento(elemento=ref_de(a), vault_id=b.vault_id, ambito_id=a["ambito_id"],
@@ -150,7 +158,8 @@ def sostenida(b: Borrador, apoyos: Iterable[Registro]) -> bool:
         f = b.nodo(M.FRAGMENTO, b.nodo(M.EVIDENCIA, a["evidencia_id"])["chunk_id"])      # type: ignore[index]
         return de_version(f, d["source_hash"], d["revision"]) or (                        # type: ignore[arg-type]
             bool(d.get("ultimo_hash")) and de_version(f, d["ultimo_hash"], d["ultima_revision"]))   # type: ignore[arg-type]
-    return any(vale(a) for a in apoyos)
+    # Los últimos, primero: casi siempre basta con uno, y es el que ya se tiene leído.
+    return any(vale(a) for a in sorted(apoyos, key=lambda a: a.get("revision") or 0, reverse=True))
 
 
 def estado_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> str:
