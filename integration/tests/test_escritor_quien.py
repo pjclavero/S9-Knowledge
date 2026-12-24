@@ -199,3 +199,92 @@ def test_decir_que_no_ve_nada_es_un_error():
                     lambda: w.alcance_de_deshacer(V, o.correction_id, lectores=[])):
         with pytest.raises(ValueError, match="lectores"):
             llamada()
+
+
+CASOS_DE_NOTA = {"polaridad": ("roba", {"polarity": "negativa"}), "modalidad": ("roba", {"modality": "posible"}), "sentido": ("ayuda", {}),
+                 "nombre": ("roba", {})}
+
+
+@pytest.mark.parametrize("nivel, dice_que_ve", [("usuario", True), ("usuario", False), ("secreto", True)])
+@pytest.mark.parametrize("caso", sorted(CASOS_DE_NOTA))
+def test_editar_no_choca_ni_se_une_con_lo_que_no_ve(caso, nivel, dice_que_ve):
+    """La misma edición, con y sin una nota personal (o algo secreto) que ya dice lo mismo. Sin decir qué ve, solo la nota se sabe ajena."""
+    con, sin = _editar_con_nota(caso, nivel, dice_que_ve, True), _editar_con_nota(caso, nivel, dice_que_ve, False)
+    for paso, (a, b) in enumerate(zip(con, sin)):
+        assert a == b, f"paso {paso}"
+
+
+def _editar_con_nota(caso, nivel, dice_que_ve, de_ellos):
+    esc = _escritor_en_memoria()  # noqa: F811
+    l = Lote("una", ambito=P1, nivel="partida", doc="una")
+    e = l.frase("Bruno roba pan y ayuda a Carla")
+    bruno, carla = l.entidad("Bruno", e), l.entidad("Carla", e)
+    hechos = {"roba": l.afirma(bruno, "roba", "pan", e), "ayuda": l.afirma(bruno, "ayuda", carla, e)}
+    publicar(esc, l)
+    pred, cambios = CASOS_DE_NOTA[caso]
+    uno, otro = ("Bruno", "Carla") if de_ellos else ("Zoe", "Luis")      # la nota habla de ellos, o de otras personas
+    n = Lote("nota", ambito=P1, nivel=nivel, doc="nota")
+    e = n.frase(f"{uno}, el Zorro, y {otro}: que si roba pan, que si le ayuda")
+    a, b = n.entidad("el Zorro" if caso == "nombre" else uno, e, clave=uno), n.entidad(otro, e)
+    if caso == "sentido":
+        n.afirma(b, "ayuda", a, e)
+    else:
+        n.afirma(a, "roba", "pan", e, **cambios)
+    publicar(esc, n)
+    lectores = quien_dirige_sin_secretos(esc)
+    dados, suyas = ({"lectores": lectores} if dice_que_ve else {}), reservadas(esc, nivel)
+    if caso == "nombre":
+        o = orden("editar", [bruno], {"nombre": "el Zorro"})
+    else:
+        o = orden("editar", [hechos[pred]], {"cambios": cambios or {"subject_id": carla, "object_entity_id": bruno}})
+
+    def da(c):
+        r = esc.apply_correction(c, **dados)
+        assert r.state == "publicado", r.rejected
+        return r.model_dump(exclude={"published_at"})
+    pasos = [esc.alcance_de(o, **dados).codigo, da(o), lo_que_se_lee(esc, lectores)]
+    if nivel == "usuario":
+        assert reservadas(esc, nivel) == suyas               # ni se pierde, ni se abre, ni se une
+    else:
+        assert set(suyas) <= set(reservadas(esc, nivel)) and bool(avisos(esc)) == de_ellos and not avisos(esc, lectores[0])
+    pasos += [da(orden("deshacer", o.target_ids, undo_of=o.correction_id)), lo_que_se_lee(esc, lectores)]
+    assert reservadas(esc, nivel) == suyas
+    return pasos
+
+
+def reservadas(esc, nivel):  # noqa: F811
+    return {(e, i): (r["estado"], r.get("texto"), r.get("contenido"), r.get("titular_id"), r.get("clave_logica"), r.get("preferido"))
+            for (e, i), r in esc.almacen.volcado(V).items() if e in ELEMENTOS and r["nivel"] == nivel}
+
+
+def lo_que_se_lee(esc, lectores):  # noqa: F811
+    """Sin el id de los nombres, que no se enseña: el de uno nuevo depende de si el suyo ya lo tiene otro registro."""
+    return sorted((e, "" if e == M.NOMBRE else i, str(x)) for (e, i), x in lo_que_ve(esc, lectores).items())
+
+
+@pytest.mark.parametrize("notas_antes", [True, False])
+def test_una_nota_personal_nunca_se_une_con_lo_que_dice_la_partida(esc, notas_antes):  # noqa: F811
+    """Ni al publicarla, en cualquier orden, ni al fundir las entidades de las que hablan, ni con la nota de otra persona."""
+    base = Lote("base", ambito=P1, nivel="partida", doc="base")
+    e = base.frase("Dora y Eva viajan juntas")
+    dora, eva = base.entidad("Dora", e), base.entidad("Eva", e)
+    publicar(esc, base)
+    notas = []
+    for doc in ("nota de Ana", "nota de Bruno"):
+        notas.append(n := Lote(doc, ambito=P1, nivel="usuario", doc=doc))
+        n.afirma(n.entidad("Eva", e := n.frase("Eva canta de noche")), "canta", "de noche", e)
+    if not notas_antes:
+        _, canta = poblar(esc)
+    for n in notas:
+        publicar(esc, n)
+    if notas_antes:
+        _, canta = poblar(esc)
+    ids = [n.claims[0]["claim_id"] for n in notas]
+    corregir(esc, "fusionar", [eva], {"superviviente": dora})
+    publica = nodo(esc, M.AFIRMACION, canta)
+    assert (publica["nivel"], publica["estado"]) == ("partida", "vigente")
+    for _ in range(2):                                       # y volver a leerlas las encuentra
+        suyas = [nodo(esc, M.AFIRMACION, i) for i in ids]
+        assert [(r["nivel"], r["estado"], r["sujeto_id"]) for r in suyas] == [("usuario", "vigente", dora)] * 2
+        for n in notas:
+            assert publicar(esc, n).claims_written == 0

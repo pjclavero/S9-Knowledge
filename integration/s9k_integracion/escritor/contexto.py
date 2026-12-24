@@ -111,6 +111,8 @@ class Contexto:
         self.quienes: dict[int | None, Any] = {}             # `quien_ordena`, por la revisión que se le enseñó
         #: Lo que no se restaura al deshacer porque otra orden, que quien deshace no ve, lo cambió después.
         self.sin_restaurar: set[tuple[str, str]] = set()
+        #: Lo que dice lo mismo que deja escrito esta orden y se ha quedado aparte porque quien la da no lo ve.
+        self.sin_unir: set[tuple[str, str]] = set()
 
     @property
     def instante(self) -> str:
@@ -441,9 +443,14 @@ def canonica(claim: Claim, mapa: dict[str, str], claim_id: str | None = None) ->
     return Claim.model_validate({**datos, **_NO_CANONICO, "claim_id": claim_id or claim.claim_id})
 
 
-def claves_de(claim: Claim, ambito_id: str) -> tuple[str, str]:
-    """(clave lógica, clave de la misma afirmación sin tiempo). El ámbito es SIEMPRE explícito."""
-    clave = clave_logica_afirmacion(claim, ambito_id)
+def claves_de(claim: Claim, ambito_id: str, nota: Iterable[str] | None = None) -> tuple[str, str]:
+    """(clave lógica, clave de la misma afirmación sin tiempo). El ámbito es SIEMPRE explícito. `nota`: los documentos de la nota
+    personal que la dice (`resolucion.nota_de`). Su clave es solo suya: así no se une con lo que dice la partida, ni con la nota de
+    otra persona, por ningún camino (ingesta, edición, fusión o deshacer)."""
+    def de(c: Claim) -> str:
+        clave = clave_logica_afirmacion(c, ambito_id)
+        return f"nota:{M.huella(clave, *nota)}" if nota else clave
+    clave = de(claim)
     if claim.valid_time is None and claim.vigencia is None:
         return clave, clave
-    return clave, clave_logica_afirmacion(claim.model_copy(update={"valid_time": None, "vigencia": None}), ambito_id)
+    return clave, de(claim.model_copy(update={"valid_time": None, "vigencia": None}))

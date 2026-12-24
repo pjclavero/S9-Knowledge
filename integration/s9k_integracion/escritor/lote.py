@@ -147,6 +147,7 @@ class PlanificadorLote:
         self.citas_nuevas: set[str] = set()               # evidencias creadas o restringidas por este lote
         self.versiones_nuevas: set[str] = set()           # documentos cuya versión trae este lote
         self.nacidos: set[str] = set()                    # documentos que publica por primera vez
+        self._personales: dict[str, bool] = {}
         self.retiradas: dict[str, Motivo] = {}            # afirmaciones del lote que una persona retiró o editó
 
     # ------------------------------------------------------------- utilidades
@@ -157,6 +158,20 @@ class PlanificadorLote:
     def _nivel_declarado(self, chunk_id: str) -> N:
         ch = self.chunks.get(chunk_id)
         return N.pendiente_clasificacion if ch is None or self.cuarentena else (ch.visibilidad_documental or N.pendiente_clasificacion)
+
+    def _personal(self, chunk_id: str) -> bool:
+        """¿Nació como nota de una persona? Un documento de todos que alguien cerró después hasta ese nivel no lo es."""
+        if chunk_id not in self._personales:                 # como estaba al llegar el lote: después ya consta en el fragmento
+            r, ch = self.b.nodo(M.FRAGMENTO, chunk_id), self.chunks.get(chunk_id)
+            d = self.b.nodo(M.DOCUMENTO, ch.document_id) if ch is not None else None
+            de_todos = d is not None and d["nivel_humano"] and not d.get("personal") and d["nivel"] == N.usuario.value
+            self._personales[chunk_id] = bool(r.get("personal")) if r is not None else (
+                self._nivel_declarado(chunk_id) == N.usuario and not de_todos)
+        return self._personales[chunk_id]
+
+    def _nota(self, c: Claim) -> list[str] | None:
+        """Como `resolucion.nota_de`, también antes de publicar sus fragmentos."""
+        return sorted({self.evs[i].document_id for i in c.evidence_ids if self._personal(self.evs[i].chunk_id)}) or None
 
     def _origenes(self, chunk_id: str, nivel: N) -> list[N]:
         """Lo que dice la fuente de lo que nace, no lo que hereda de una persona: así se sabe después qué puso cada una."""
@@ -455,18 +470,19 @@ class PlanificadorLote:
                        ruta=ch.source_ref.vault_path, titulo=ch.source_ref.title, mime=ch.source_ref.mime_type)
         if d is None:
             self.cx.crear_elemento(M.DOCUMENTO, ch.document_id, ElementoRef(tipo=T.documento, id=ch.document_id),
-                                   ambito_id, nivel, [nivel], **version)
+                                   ambito_id, nivel, [nivel], **version, personal=self._personal(cid) or None)
             self.nacidos.add(ch.document_id)
         else:
             self._version(ch, d, version, self._nivel_documento(cid))
         contexto = combinar_restrictivo(nivel, *[r.visibilidad for r in ch.visual_regions if r.visibilidad])
         if self.b.nodo(M.FRAGMENTO, cid) is None:
-            h = self._herencia(cid)
+            h, personal = self._herencia(cid), self._personal(cid)
             self.cx.crear_elemento(M.FRAGMENTO, cid, ElementoRef(tipo=T.fragmento, id=cid), ambito_id, nivel, self._origenes(cid, nivel),
                                    revision_documento=ch.document_revision, inicio=ch.char_start, fin=ch.char_end,
                                    nivel_contexto=contexto.value, document_id=ch.document_id, source_hash=ch.source_hash,
                                    secuencia=ch.sequence, session_id=ch.session_id, session_order=ch.session_order,
-                                   privacidad=ch.privacy.value, confirmado=False, texto_huella=huella_de(ch))
+                                   privacidad=ch.privacy.value, confirmado=False, texto_huella=huella_de(ch),
+                                   personal=personal or None)
             if (texto := texto_de(ch)) is not None:
                 self.b.crear(M.TEXTO, cid, document_id=ch.document_id, **texto)
             if h:
@@ -799,12 +815,12 @@ class PlanificadorLote:
         """(lo ya publicado, la clave de ingesta, el contenido actual). La clave de ingesta no resuelve fusiones: es la
         misma cada vez que llega la misma fuente. `None` como contenido: sus extremos son ya la misma entidad."""
         cruda = canonica(c, self.id_ingesta)
-        clave = props_afirmacion(cruda, self.ambito_id)["clave_logica"]
+        clave = props_afirmacion(cruda, self.ambito_id, self._nota(c))["clave_logica"]
         try:
             canon = canonica(c, self._mapa())
         except ValidationError:
             return resolucion.afirmacion(self.b, clave), clave, None
-        return resolucion.afirmacion(self.b, clave, props_afirmacion(canon, self.ambito_id)["clave_logica"]), clave, canon
+        return resolucion.afirmacion(self.b, clave, props_afirmacion(canon, self.ambito_id, self._nota(c))["clave_logica"]), clave, canon
 
     def _afirmacion(self, c: Claim) -> None:
         h, ingesta, canon = self._localizar(c)
@@ -831,11 +847,11 @@ class PlanificadorLote:
             nivel = combinar_restrictivo(nivel, *oculto.niveles)       # lo heredado no es lo que dice la fuente
             # El id canónico es el del primer lote que la publicó; si ese id ya es de otra afirmación
             # (p. ej. la misma cita procesada en otra partida), uno determinista derivado de la clave.
-            clave = props_afirmacion(canon, self.ambito_id)["clave_logica"]
+            clave = props_afirmacion(canon, self.ambito_id, self._nota(c))["clave_logica"]
             ident = primera = c.claim_id if self.b.nodo(M.AFIRMACION, c.claim_id) is None else \
                 derive_id("clm", self.cx.vault, clave, str(self.cx.revision + 1))
             canon = canon.model_copy(update={"claim_id": ident})
-            props = props_afirmacion(canon, self.ambito_id)
+            props = props_afirmacion(canon, self.ambito_id, self._nota(c))
             self.cx.crear_elemento(M.AFIRMACION, ident, ElementoRef(tipo=T.afirmacion, id=ident), self.ambito_id, nivel,
                                    origenes, origen=origen, propio=self._propio(c.restriccion_propuesta),
                                    por_fusion=self.cx.absorbidas(referidos_de(c)), **props,
@@ -853,7 +869,8 @@ class PlanificadorLote:
         self.citas_de[c.claim_id] = self._evidencias(c.evidence_ids)
         cruda = canonica(c, {**self.id_ingesta, c.claim_id: primera})
         if resolucion.afirmacion(self.b, ingesta) is None:    # llegó por su clave actual: que se la encuentre por esta
-            resolucion.recordar(self.b, ingesta, primera, volcar(cruda), self.ambito_id, self.cx.revision + 1)
+            resolucion.recordar(self.b, ingesta, primera, volcar(cruda), self.ambito_id, self.cx.revision + 1,
+                                nota=self._nota(c))
         self._apoyos(ident, primera, c, cruda)
         self._contar(M.AFIRMACION, ident)
 

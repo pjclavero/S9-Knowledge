@@ -28,10 +28,10 @@ from .quien import quien_ordena
 from .resolucion import referidos_de
 
 
-def props_afirmacion(c: Claim, ambito_id: str) -> Registro:
+def props_afirmacion(c: Claim, ambito_id: str, nota: list[str] | None = None) -> Registro:
     """Propiedades derivadas del contenido canónico: se recalculan juntas, nunca por separado."""
-    clave, sin_tiempo = claves_de(c, ambito_id)
-    return {"clave_logica": clave, "clave_sin_tiempo": sin_tiempo, "contenido": volcar(c), "sujeto_id": c.subject_id,
+    clave, sin_tiempo = claves_de(c, ambito_id, nota)
+    return {"nota_de": nota, "clave_logica": clave, "clave_sin_tiempo": sin_tiempo, "contenido": volcar(c), "sujeto_id": c.subject_id,
             "objeto_id": c.object_entity_id, "predicado_codigo": c.predicate.code, "predicado_es": c.predicate.label_es,
             "polaridad": c.polarity.value, "modalidad": c.modality.value, "referidos": referidos_de(c)}
 
@@ -117,7 +117,8 @@ def apartar(cx: Contexto, suya: str, otra: str, clave: str) -> None:
 
 def recordar_clave(cx: Contexto, r: Registro, *, sustituida: bool = False) -> None:
     """Antes de cambiar la clave de una afirmación."""
-    resolucion.recordar(cx.b, r["clave_logica"], r["id"], r["contenido"], r["ambito_id"], cx.revision + 1, sustituida=sustituida)
+    resolucion.recordar(cx.b, r["clave_logica"], r["id"], r["contenido"], r["ambito_id"], cx.revision + 1, sustituida=sustituida,
+                       nota=r.get("nota_de"))
 
 
 def _sustituidas_siguen(cx: Contexto, historicas: Iterable[Registro], mapa: dict[str, str]) -> None:
@@ -128,8 +129,8 @@ def _sustituidas_siguen(cx: Contexto, historicas: Iterable[Registro], mapa: dict
                 nueva = canonica(Claim.model_validate_json(h["contenido"]), mapa)
             except ValidationError:
                 continue
-            resolucion.recordar(cx.b, claves_de(nueva, h["ambito_id"])[0], h["registro_id"], volcar(nueva), h["ambito_id"],
-                                cx.revision + 1, sustituida=True)
+            resolucion.recordar(cx.b, claves_de(nueva, h["ambito_id"], h.get("nota_de"))[0], h["registro_id"], volcar(nueva), h["ambito_id"],
+                                cx.revision + 1, sustituida=True, nota=h.get("nota_de"))
 
 
 def reasignar(cx: Contexto, afirmaciones: Iterable[Registro], mapa: dict[str, str], absorbida: str | None) -> None:
@@ -145,7 +146,7 @@ def reasignar(cx: Contexto, afirmaciones: Iterable[Registro], mapa: dict[str, st
                 nueva = canonica(contenido, mapa)
             except ValidationError:
                 continue
-            cx.b.cambiar(M.AFIRMACION, r["id"], **{**props_afirmacion(nueva, r["ambito_id"]), "clave_logica": None})
+            cx.b.cambiar(M.AFIRMACION, r["id"], **{**props_afirmacion(nueva, r["ambito_id"], r.get("nota_de")), "clave_logica": None})
             continue
         _seguir_en_apoyos(cx, r["id"], mapa)
         _sustituidas_siguen(cx, cx.b.buscar(M.CLAVE_HISTORICA, "registro_id", [r["id"]]), mapa)
@@ -155,7 +156,7 @@ def reasignar(cx: Contexto, afirmaciones: Iterable[Registro], mapa: dict[str, st
         except ValidationError:                          # sujeto y objeto pasan a ser la misma entidad
             cx.b.cambiar(M.AFIRMACION, r["id"], estado="retractada", motivo_estado="autorrelacion_tras_fusion")
             continue
-        props = props_afirmacion(nueva, r["ambito_id"])
+        props = props_afirmacion(nueva, r["ambito_id"], r.get("nota_de"))
         otra = next((o for o in cx.b.buscar(M.AFIRMACION, "clave_logica", [props["clave_logica"]])
                      if o["id"] != r["id"]), None)
         clave = props["clave_logica"]
@@ -246,7 +247,7 @@ def dicha_por(cx: Contexto, r: Registro, apoyos: list[Registro]) -> None:
     hoy = {i: cx.resolver(i) if cx.b.nodo(M.ENTIDAD, i) is not None else resolucion.seguir(cx.b, cx.b.nodo(M.AFIRMACION, i))["id"]
            for i in referidos_de(ingesta)}
     hoy |= {ingesta.subject_id: r["sujeto_id"], **({ingesta.object_entity_id: r["objeto_id"]} if ingesta.object_entity_id else {})}
-    props = props_afirmacion(canonica(ingesta, hoy, r["id"]), r["ambito_id"])
+    props = props_afirmacion(canonica(ingesta, hoy, r["id"]), r["ambito_id"], r.get("nota_de"))
     if props["clave_logica"] != r["clave_logica"]:           # no debería: antes que cambiar de hecho, no se toca nada
         raise NoAplicable(C.RESOLUCION_INCOHERENTE, "no se puede reconstruir una afirmación compartida sin el texto del documento", r["id"])
     cx.b.cambiar(M.AFIRMACION, r["id"], contenido=props["contenido"], predicado_es=props["predicado_es"], lote_id=apoyos[0]["lote_id"])

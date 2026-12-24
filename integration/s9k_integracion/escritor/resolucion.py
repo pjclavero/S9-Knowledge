@@ -168,13 +168,20 @@ def referidos_de(c: Claim) -> list[str]:
     return sorted({c.subject_id, *([c.object_entity_id] if c.object_entity_id else []), *extra})
 
 
+def nota_de(b: Borrador, citas: Iterable[tuple[str, str]]) -> list[str] | None:
+    """Los documentos de esas citas (documento, fragmento) que son notas personales. Lo son los fragmentos que NACIERON con el nivel
+    de quien las escribe; no lo que una persona cierra después hasta ese nivel, ni deja de serlo la nota que alguien abre."""
+    return sorted({d for d, f in citas if (b.nodo(M.FRAGMENTO, f) or {}).get("personal")}) or None
+
+
 def recordar(b: Borrador, clave: str, registro_id: str, contenido: str, ambito_id: str, revision: int, *,
-             sustituida: bool = False) -> None:
+             sustituida: bool = False, nota: list[str] | None = None) -> None:
     """La clave deja de ser (o nunca fue) la actual del registro, pero la ingesta puede volver a traerla."""
     ya = b.nodo(M.CLAVE_HISTORICA, clave)
     props: dict[str, Any] = dict(
         registro_id=registro_id, contenido=contenido, referidos=referidos_de(Claim.model_validate_json(contenido)),
-        ambito_id=ambito_id, sustituida=sustituida, estado="vigente", clave_logica_version=VERSION_CLAVE_LOGICA)
+        ambito_id=ambito_id, sustituida=sustituida, estado="vigente", clave_logica_version=VERSION_CLAVE_LOGICA,
+        nota_de=nota)
     if ya is None:
         b.crear(M.CLAVE_HISTORICA, clave, revision=revision, **props)
     elif ya["estado"] != "vigente":

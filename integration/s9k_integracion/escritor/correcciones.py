@@ -162,17 +162,32 @@ def _editar(cx: Contexto, c: Correction) -> None:
     return None
 
 
+def _ajena(cx: Contexto, etiqueta: str, r: Registro, junto_a: N) -> bool:
+    """¿Es algo con lo que lo de nivel `junto_a` ni choca ni se une: la anotación de una persona, o lo que quien ordena no ve?"""
+    return (r["nivel"] == N.usuario.value and junto_a != N.usuario) or not quien_ordena(cx).ve(etiqueta, r["id"])
+
+
 def _nombre_preferido(cx: Contexto, titular: str, texto: str, ambito_id: str, por: str) -> None:
     """El nombre nuevo hereda la clasificación del preferido anterior: renombrar no abre nada."""
     if not isinstance(texto, str) or not texto.strip():
         raise _no("el nombre no puede estar vacío", titular)
-    previos = [n for n in cx.b.buscar(M.NOMBRE, "titular_id", [titular]) if n.get("preferido") and n["ambito_id"] == ambito_id]
-    niveles = [N(n["nivel"]) for n in previos] or [N(cx.b.nodo(M.ENTIDAD, titular)["nivel"])]
+    suyo = N(cx.b.nodo(M.ENTIDAD, titular)["nivel"])
+    todos = [n for n in cx.b.buscar(M.NOMBRE, "titular_id", [titular]) if n["ambito_id"] == ambito_id]
+    ajenos = {n["id"] for n in todos if _ajena(cx, M.NOMBRE, n, suyo)}
+    # El que no ve ni cede ni presta su nivel, que delataría que está: sin él, el preferido sería el primero de los que ve.
+    previos = [n for n in todos if n.get("preferido") and n["id"] not in ajenos] or (
+        sorted((n for n in todos if n["id"] not in ajenos and n["estado"] == "vigente"),
+               key=lambda n: (n["clase"] != "nombre", n["registrado_en"], n["id"]))[:1] if any(n.get("preferido") for n in todos) else [])
+    niveles = [N(n["nivel"]) for n in previos] or [suyo]
     for n in previos:
         cx.b.cambiar(M.NOMBRE, n["id"], preferido=False)
     ref = ElementoRef(tipo=T.nombre, id=titular, subclave=subclave_texto(texto))
     r = resolucion.nombre(cx.b, ref, titular, ambito_id)
     ident = r["id"] if r is not None else id_elemento("nombre", ref, ambito_id)
+    if r is not None and r["id"] in ajenos:                  # el mismo texto, pero ese se queda como está: este es otro registro
+        cx.sin_unir.add((M.NOMBRE, r["id"]))
+        r = next((n for n in todos if n["id"] not in ajenos and n["estado"] != ANULADA and n["elemento_clave"] == r["elemento_clave"]), None)
+        ident = r["id"] if r is not None else M.huella("nombre", ident, "aparte", str(cx.revision + 1))
     if r is None:
         cx.crear_elemento(M.NOMBRE, ident, ref, ambito_id, niveles[0], niveles, origen=OrigenClasificacion.humano, por=por,
                           titular_id=titular, texto=texto, clase="nombre", preferido=True, evidencias=[])
@@ -194,12 +209,12 @@ def _editar_afirmacion(cx: Contexto, c: Correction, r: dict[str, Any]) -> None:
             raise NoAplicable(*motivo, i)
     for a in cx.b.buscar(M.APOYO, "afirmacion_id", [r["id"]]):   # una migración de claves conserva la edición
         cx.b.cambiar(M.APOYO, a["id"], contenido=volcar(nueva))
-    props = props_afirmacion(nueva, r["ambito_id"])
+    props = props_afirmacion(nueva, r["ambito_id"], r.get("nota_de"))
     if props["clave_logica"] == r["clave_logica"]:
         cx.b.cambiar(M.AFIRMACION, r["id"], **props, corregida=True)
         return
     for identica in cx.b.buscar(M.AFIRMACION, "clave_logica", [props["clave_logica"]]):
-        if quien_ordena(cx).ve(M.AFIRMACION, identica["id"]):
+        if not _ajena(cx, M.AFIRMACION, identica, N(r["nivel"])):
             raise _no("ya hay publicada una afirmación idéntica a la corregida: retira esta", r["id"])
         apartar(cx, r["id"], identica["id"], props["clave_logica"])
     # La clave antigua queda registrada: una reingesta no resucita lo que una persona corrigió.
@@ -301,6 +316,9 @@ def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
             else:
                 rs = cx.b.buscar(etiqueta, "elemento_clave", [clave_elemento(ref)])
             rs = [r for r in rs if r["ambito_id"] == ambito]
+            suyos = [r for r in rs if not _ajena(cx, etiqueta, r, nivel)]
+            cx.sin_unir |= {(etiqueta, r["id"]) for r in rs if suyos and r not in suyos}
+            rs = suyos or rs                                 # el mismo texto, en un registro que no ve: no lo nombra a él
             if not rs:
                 raise _no("el elemento no está publicado en ese ámbito", ref.id)
             for r in rs:
@@ -525,7 +543,8 @@ def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
         r = cx.b.cambiar(etiqueta, ident, **{k: antes for k, (antes, _) in props.items()})
         if etiqueta == M.AFIRMACION and r.get("clave_logica"):
             contenido = Claim.model_validate_json(r["contenido"])
-            r = cx.b.cambiar(M.AFIRMACION, ident, **{k: v for k, v in props_afirmacion(contenido, r["ambito_id"]).items() if k in _DERIVADAS})
+            r = cx.b.cambiar(M.AFIRMACION, ident, **{
+                k: v for k, v in props_afirmacion(contenido, r["ambito_id"], r.get("nota_de")).items() if k in _DERIVADAS})
             if (h := cx.b.nodo(M.CLAVE_HISTORICA, r["clave_logica"])) is not None and h["registro_id"] == ident:
                 cx.b.cambiar(M.CLAVE_HISTORICA, h["id"], estado=ANULADA)      # vuelve a ser su clave actual
     for i in situar:                                         # después llegó, o cambió, otro hecho que la sitúa
@@ -606,7 +625,7 @@ def _apartar_lo_que_no_ve(cx: Contexto, afirmaciones: set[str], quien: QuienOrde
     for i in sorted(afirmaciones):
         clave = cx.b.nodo(M.AFIRMACION, i).get("clave_logica")
         for otra in [o["id"] for o in cx.b.buscar(M.AFIRMACION, "clave_logica", [clave] if clave else []) if o["id"] != i]:
-            if not quien.ve(M.AFIRMACION, otra):
+            if _ajena(cx, M.AFIRMACION, cx.b.nodo(M.AFIRMACION, otra), N(cx.b.nodo(M.AFIRMACION, i)["nivel"])):
                 apartar(cx, i, otra, clave)
             elif not quien.ve(M.AFIRMACION, i):
                 apartar(cx, otra, i, clave)
@@ -707,7 +726,7 @@ def _recolocar_apoyos(cx: Contexto, afirmaciones: set[str], previas: set[str], d
         contenidos.sort(key=lambda x: x[2]["clave_logica"] != r["clave_logica"])
         libre = r["revision"] > desde
         for a, cruda, props in contenidos:
-            ingesta = props_afirmacion(cruda, r["ambito_id"])["clave_logica"]
+            ingesta = props_afirmacion(cruda, r["ambito_id"], r.get("nota_de"))["clave_logica"]
             h = resolucion.afirmacion(b, ingesta, props["clave_logica"])
             if h is not None and not h.sustituida:
                 destino = h.vigente["id"]
@@ -729,7 +748,8 @@ def _recolocar_apoyos(cx: Contexto, afirmaciones: set[str], previas: set[str], d
                     b.cambiar(M.CONTRADICCION, ct["id"], afirmaciones=[
                         destino if l == a["afirmacion_lote_id"] else x for x, l in zip(ct["afirmaciones"], ct["afirmaciones_lote"])])
             if resolucion.afirmacion(b, ingesta) is None:
-                resolucion.recordar(b, ingesta, destino, volcar(cruda), r["ambito_id"], cx.revision + 1)
+                resolucion.recordar(b, ingesta, destino, volcar(cruda), r["ambito_id"], cx.revision + 1,
+                                    nota=r.get("nota_de"))
         if not b.buscar(M.APOYO, "afirmacion_id", [i]):
             b.cambiar(M.AFIRMACION, i, estado=ANULADA, clave_logica=None, motivo_estado="correccion_deshecha")
 
@@ -740,8 +760,8 @@ def _sin_correccion(cx: Contexto, a: dict[str, Any]) -> tuple[Claim, dict[str, A
     for i in referidos_de(cruda):
         af = cx.b.nodo(M.AFIRMACION, i)
         mapa[i] = resolucion.seguir(cx.b, af)["id"] if af is not None else cx.resolver(i)
-    ambito = cx.b.nodo(M.AFIRMACION, a["afirmacion_id"])["ambito_id"]
-    return cruda, props_afirmacion(canonica(cruda, mapa), ambito)
+    r = cx.b.nodo(M.AFIRMACION, a["afirmacion_id"])
+    return cruda, props_afirmacion(canonica(cruda, mapa), r["ambito_id"], r.get("nota_de"))
 
 
 def _parte(cx: Contexto, r: dict[str, Any], a: dict[str, Any], props: dict[str, Any]) -> str:
@@ -752,7 +772,8 @@ def _parte(cx: Contexto, r: dict[str, Any], a: dict[str, Any], props: dict[str, 
     propuesta = Claim.model_validate_json(a["afirmacion_lote"]).restriccion_propuesta
     suyos = [*([propuesta.nivel] if propuesta else []), *([N(r["nivel"])] if expreso(r) else [])]
     propio = combinar_restrictivo(*suyos) if suyos else None
-    props = props_afirmacion(Claim.model_validate_json(props["contenido"]).model_copy(update={"claim_id": ident}), r["ambito_id"])
+    props = props_afirmacion(Claim.model_validate_json(props["contenido"]).model_copy(update={"claim_id": ident}), r["ambito_id"],
+                             r.get("nota_de"))
     cx.crear_elemento(M.AFIRMACION, ident, ElementoRef(tipo=T.afirmacion, id=ident), r["ambito_id"], combinar_restrictivo(*niveles, *suyos),
                       niveles, propio=propio, **props, separada_de=r["id"], claves_anteriores=[], corregida=False,
                       revision=cx.revision + 1, **{k: r.get(k) for k in (
