@@ -391,8 +391,8 @@ class PlanificadorLote:
                                                for o in lote.identity_operations if o.op == IdentityOp.equivalencia])
         if publicadas := {i for o in lote.identity_operations if o.op == IdentityOp.equivalencia for i in map(self.cx.resolver, o.entity_ids)}:
             b.buscar(M.EQUIVALENCIA, "entidades", publicadas)
-            b.buscar(M.EQUIVALENCIA, "entidades_ingesta", {i for o in lote.identity_operations if o.op == IdentityOp.equivalencia
-                                                           for i in o.entity_ids})
+            equivalencias.las_que_pudieron_decirlo(b, {i for o in lote.identity_operations if o.op == IdentityOp.equivalencia
+                                                       for i in o.entity_ids})
         b.precargar(M.PROPUESTA, [p.proposal_id for p in lote.revelaciones_propuestas])
         self.id_evidencia.clear()                            # dos citas iguales del lote son la misma en cuanto se publica una
 

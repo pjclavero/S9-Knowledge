@@ -145,16 +145,37 @@ def apartada_que_manda(cx: Contexto, r: Registro, ingesta: list[str]) -> Registr
     return min(suyas, key=lambda x: x[:2])[2] if suyas else None
 
 
+def _con_quien_se_fundieron(b: Borrador, ids: Iterable[str]) -> set[str]:
+    """Ellas y todas con las que alguna vez fueron una, aunque se deshiciera: deshacer una fusión deja siempre su bloqueo."""
+    vistas: set[str] = set()
+    faltan = set(ids)
+    while faltan:
+        vistas |= faltan
+        faltan = {x for i in faltan for x in _camino(b, i)} | {
+            x for r in b.buscar(M.BLOQUEO_FUSION, "entidades", sorted(faltan)) for x in r["entidades"]}
+        faltan -= vistas
+    return vistas
+
+
+def las_que_pudieron_decirlo(b: Borrador, ids: Iterable[str]) -> list[Registro]:
+    """Las equivalencias a las que pudo ir a parar lo que se dijera de esas entidades. Se piden de una vez para todo un lote."""
+    ids = sorted(_con_quien_se_fundieron(b, ids))
+    return list({q["id"]: q for campo in ("entidades_ingesta", "entidades") for q in b.buscar(M.EQUIVALENCIA, campo, ids)}.values())
+
+
 def _aparte_de_todas(cx: Contexto, ambito_id: str, nota: list[str] | None, ingesta: Iterable[str], nivel: N,
                      ya: Registro | None) -> list[Registro]:
     """Las que ya hablaban de esa pareja, y alguien retiró o dejó más cerradas que `nivel`, pero hoy no se encuentran por su clave ni
-    dentro de `ya`: las dos se fundieron en otra sin que lo supiera quien lo ordenó, y no todo se ha deshecho."""
+    dentro de `ya`: las dos se fundieron en otra sin que lo supiera quien lo ordenó, y no todo se ha deshecho. Hablan de esa pareja si
+    nacieron de ella o si tienen algún apoyo que la dice, que llegó cuando era otra. Lo cerrado al mismo nivel también manda: que hoy lo
+    que se dice no lo vea nadie más no quita que mañana se abra su cita."""
     b, par = cx.b, sorted(ingesta)
     dentro = {ya["id"], *(q["id"] for q, *_ in _las_de_dentro(b, ya))} if ya is not None else set()
-    suyas = [q for q in b.buscar(M.EQUIVALENCIA, "entidades_ingesta", par[:1])
-             if q["entidades_ingesta"] == par and (q["ambito_id"], q.get("nota_de")) == (ambito_id, nota) and q["id"] not in dentro
+    suyas = [q for q in las_que_pudieron_decirlo(b, par)
+             if (q["entidades_ingesta"] == par or any(partes(a)[2] == par for a in q.get("aportes") or []))
+             and (q["ambito_id"], q.get("nota_de")) == (ambito_id, nota) and q["id"] not in dentro
              and q["estado"] != ANULADA and not q.get("dicha_siendo_una")
-             and (retirada(q) or (not libre(q) and comparar_restriccion(N(q["nivel"]), nivel) not in ("menor", "igual")))]
+             and (retirada(q) or (not libre(q) and comparar_restriccion(N(q["nivel"]), nivel) != "menor"))]
     return sorted(suyas, key=lambda q: (not retirada(q), q["id"]))
 
 
