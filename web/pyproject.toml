@@ -4,10 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "s9k-web"
-version = "0.1.0"
-description = "Web del Equipo B: capa de lectura del servidor (sin marco web)"
+version = "0.2.0"
+description = "Web del Equipo B: servicios de lectura y órdenes, y sus pantallas (s9k_web.http)"
 requires-python = ">=3.11"
-dependencies = ["s9k-contrato", "s9k-integracion"]
+# Versiones exactas en requirements.txt.
+dependencies = ["s9k-contrato", "s9k-integracion", "fastapi", "starlette", "uvicorn", "Jinja2"]
 
 [tool.setuptools]
-packages = ["s9k_web"]
+packages = ["s9k_web", "s9k_web.http"]
+
+[tool.setuptools.package-data]
+"s9k_web.http" = ["plantillas/*.html", "estaticos/*"]

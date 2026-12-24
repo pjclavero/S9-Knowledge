@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Revelaciones · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<h1>Revelaciones</h1>
+{{ m.errores_de(errores) }}
+{% macro elementos(xs) %}<ul>{% for x in xs %}<li>{{ x.elemento.tipo|es }}: <bdi>{{ x.texto_es }}</bdi></li>{% endfor %}</ul>{% endmacro %}
+{% if propuestas %}
+<section>
+<h2>Propuestas por decidir <span class="cuenta">({{ propuestas|length }})</span></h2>
+<p>El texto dice que alguien se enteró, pero falta que lo confirmes. Hasta entonces no se revela nada.</p>
+{% for x in propuestas %}
+<div class="orden">
+  <p>A <strong><bdi>{{ x.destinatario_es }}</bdi></strong>{% if x.sesion_titulo %}, en la sesión «<bdi>{{ x.sesion_titulo }}</bdi>»{% endif %}</p>
+  {{ elementos(x.elementos) }}
+  {% if x.motivo_es %}<p>{{ x.motivo_es }}</p>{% endif %}
+  {% if x.ambito_id == boveda.activo %}
+  {% if x.propuesta_id == mirada %}
+  {% if v %}
+  <h3>A quién llega</h3>
+  {{ m.a_quien_llega(v) }}
+  <form method="post" action="{{ boveda.enlace("/propuestas/" ~ x.propuesta_id) }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="aceptar" value="si">
+    <input type="hidden" name="huella" value="{{ v.huella }}">
+    {{ m.motivo("aceptar", motivo) }}
+    <button>Revelárselo</button>
+  </form>
+  {% endif %}
+  {% else %}<p><a href="{{ boveda.enlace("/revelaciones", propuesta=x.propuesta_id) }}">Ver a quién llega y decidir</a></p>{% endif %}
+  <details>
+    <summary>Descartarla</summary>
+    <form method="post" action="{{ boveda.enlace("/propuestas/" ~ x.propuesta_id) }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="aceptar" value="no">
+      {{ m.motivo("propuesta-" ~ loop.index) }}
+      <button>Descartar la propuesta</button>
+    </form>
+  </details>
+  {% else %}<p><a href="{{ boveda.enlace("/revelaciones", ambito=x.ambito_id) }}">Decidirla en su ámbito</a></p>{% endif %}
+</div>
+{% endfor %}
+</section>
+{% endif %}
+<section>
+<h2>{{ "Lo revelado" if boveda.dirige() else "Lo que se te ha revelado" }} <span class="cuenta">({{ pagina.total }})</span></h2>
+{% for x in pagina.elementos %}
+<div class="orden">
+  <p><strong>{{ x.texto_es }}</strong>{% if x.destinatario_es %} a <bdi>{{ x.destinatario_es }}</bdi>{% endif %}{% if x.estado and x.estado != "vigente" %} <span class="marca-estado">{{ x.estado|es }}</span>{% endif %}</p>
+  {{ elementos(x.elementos) }}
+  {% if x.nota_es %}<p>{{ x.nota_es }}</p>{% endif %}
+  {% if x.estado == "vigente" and x.ambito_id == boveda.activo and boveda.dirige() %}
+  <details>
+    <summary>Anularla</summary>
+    <form method="post" action="{{ boveda.enlace("/revelaciones/" ~ x.revelacion_id ~ "/anular") }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {{ m.motivo("anular-" ~ loop.index) }}
+      <button>Anular la revelación</button>
+    </form>
+  </details>
+  {% endif %}
+</div>
+{% else %}
+<p>Nada todavía.</p>
+{% endfor %}
+{{ m.paginas(pagina.total, pagina.desde, pagina.limite, boveda.enlace("/revelaciones", desde=[pagina.desde - pagina.limite, 0]|max), boveda.enlace("/revelaciones", desde=pagina.desde + pagina.limite)) }}
+{% if boveda.dirige() and boveda.en_partida() %}<p>Para revelar algo, ábrelo y elige «Revelar a alguien».</p>{% endif %}
+</section>
+{% endblock %}

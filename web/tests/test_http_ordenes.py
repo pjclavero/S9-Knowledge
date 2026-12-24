@@ -1,0 +1,155 @@
+"""Las órdenes desde la web: primero se enseña lo que cambia y solo se aplica lo que se ha enseñado. Lo que cada orden hace y a quién
+se le permite está en `test_ordenes`; aquí, que las pantallas no se lo saltan."""
+from __future__ import annotations
+
+import re
+from urllib.parse import quote
+
+import pytest
+
+from http_cliente import a_la_vista, campos, montar
+from mundo import ANA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
+from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, cuaderno, dama, ocultar_pasaje
+from puesto import Puesto
+from s9k_contrato.comun import subclave_texto
+from test_http_lectura import dentro
+
+B = f"/bovedas/{V}"
+DE_P1 = f"?ambito={P1_}"
+
+
+@pytest.fixture
+def w(tmp_path):
+    return Puesto(tmp_path, Mundo())
+
+
+def publicado(w) -> int:
+    return w.lectura.publicado(V).revision
+
+
+def test_cambiar_la_visibilidad_y_deshacerlo_desde_su_pagina(w):
+    app = montar(w)
+    d, j = dentro(app, "directora"), dentro(app, "jugador")
+    rumor = derive_id("clm", V, "rumor")
+    suya, ruta = f"{B}/afirmaciones/{rumor}{DE_P1}", f"/clasificar/afirmacion/{rumor}"
+    assert ruta in d.ver(suya).texto and ruta not in j.ver(suya).texto
+    p = d.ver(f"{B}{ruta}{DE_P1}&nivel=secreto").texto
+    datos = campos(p, ruta)
+    assert "Si lo dejas en «Secreto»" in a_la_vista(p) and d.ver(f"{B}{ruta}{DE_P1}&nivel=inventado").estado == 400
+    antes = publicado(w)
+    r = d.enviar(f"{B}{ruta}{DE_P1}", {**datos, "motivo": " "})
+    assert r.estado == 400 and "Escribe el motivo" in r.texto and publicado(w) == antes and j.ver(suya).estado == 200
+    assert j.enviar(f"{B}{ruta}{DE_P1}", {**datos, "csrf": j.csrf(), "motivo": "m"}).estado == 403 and publicado(w) == antes
+    assert "Hecho" in d.enviar(f"{B}{ruta}{DE_P1}", {**datos, "motivo": "aún no se sabe"}).texto
+    assert j.ver(suya).estado == 404                           # ya, sin esperar a que caduque lo leído
+    p = d.ver(suya).texto
+    assert "aún no se sabe" in p
+    deshacer = "/correcciones/" + re.search(r'/correcciones/([^/"?]+)/deshacer', p)[1] + "/deshacer"
+    p = d.ver(f"{B}{deshacer}{DE_P1}").texto
+    datos = campos(p, deshacer)
+    assert "de «Secreto» a «Partida»" in a_la_vista(p)
+    r = d.enviar(f"{B}{deshacer}{DE_P1}", {**datos, "huella": "otra", "motivo": "m"})
+    assert r.estado == 409 and j.ver(suya).estado == 404
+    assert d.enviar(f"{B}{deshacer}{DE_P1}", {**datos, "motivo": "me equivoqué"}).estado == 303 and j.ver(suya).estado == 200
+
+
+def test_cerrar_un_documento_ensena_lo_que_se_cierra_con_el(w):
+    l = Lote("posada", doc="posada")
+    l.afirma(l.referir(ANA), "esconde", "un mapa", l.frase("Ana esconde un mapa en la posada"), clave="posada-mapa")
+    w.mundo.lote(l)
+    w.lectura.publicado(V)                                     # sin esperar a que caduque lo ya leído
+    app = montar(w)
+    g, j, ruta = dentro(app, "general"), dentro(app, "jugador"), f"/clasificar/documento/{l.doc}"
+    mapa = f"{B}/afirmaciones/{derive_id('clm', V, 'posada-mapa')}"
+    p = g.ver(f"{B}{ruta}?nivel=secreto").texto
+    datos = {**campos(p, ruta), "motivo": "m"}
+    assert "También se cierra" in p and "Ana esconde un mapa en la posada" in p
+    for vista in ("", "otra"):
+        assert g.enviar(B + ruta, {**datos, "vista": vista}).estado == 409 and j.ver(mapa).estado == 200
+    assert g.enviar(B + ruta, datos).estado == 200 and j.ver(mapa).estado == 404
+
+
+def test_cerrar_un_nombre_ensena_donde_se_lee(w):
+    dama(w.mundo)
+    w.lectura.publicado(V)                                     # sin esperar a que caduque lo ya leído
+    app = montar(w)
+    g, j = dentro(app, "general"), dentro(app, "jugador")
+    ruta, sub = f"/clasificar/nombre/{DAMA}", "?sub=" + quote(subclave_texto("la Dama Gris"))
+    p = g.ver(f"{B}{ruta}{sub}&nivel=secreto").texto
+    datos = {**campos(p, ruta), "motivo": "m"}
+    assert "Ana busca a la Dama Gris por los tejados" in p and len([k for k in datos if k.startswith("pieza-")]) >= 2
+    assert g.enviar(f"{B}{ruta}{sub}", {**datos, "vista": "otra"}).estado == 409
+    assert "Dama Gris" in j.ver(f"{B}/entidades/{ANA}").texto
+    assert g.enviar(f"{B}{ruta}{sub}", datos).estado == 200
+    assert "Dama Gris" not in j.ver(f"{B}/entidades/{ANA}").texto and "No hay resultados" in j.ver(f"{B}/buscar?q=dama").texto
+
+
+def test_lo_que_espera_se_decide_por_documento_o_por_fragmento(w):
+    cuaderno(w.mundo, 1)
+    ocultar_pasaje(w.mundo)
+    cuaderno(w.mundo, 2, COMPRA)
+    w.lectura.publicado(V)                                     # sin esperar a que caduque lo ya leído
+    app = montar(w)
+    d, j = dentro(app, "directora"), dentro(app, "jugador")
+    visto = lambda: j.ver(f"{B}/entidades/{ent('Nora')}{DE_P1}").texto  # noqa: E731
+    p = d.ver(f"{B}/avisos{DE_P1}").texto
+    aviso = re.search(r'/avisos/[^/"?]+', p)[0]
+    p = d.ver(f"{B}{aviso}{DE_P1}").texto
+    datos = {**campos(p, aviso), "nivel": "partida", "motivo": "ya no dice lo mismo"}
+    assert COMPRA in p and RETOCADO in p and COMPRA not in visto()
+    assert d.enviar(f"{B}{aviso}{DE_P1}", {**datos, "vista": "otra"}).estado == 409 and COMPRA not in visto()
+    p = d.enviar(f"{B}{aviso}{DE_P1}", datos).texto
+    assert "Sigue oculto" in p and COMPRA in visto() and RETOCADO not in visto()          # eso, mirándolo aparte
+    fragmentos = f"/documentos/{derive_id('doc', V, 'cuaderno')}/fragmentos"
+    p = d.ver(f"{B}{fragmentos}{DE_P1}&solo=por-decidir").texto
+    assert RETOCADO in p and COMPRA not in p
+    uno = re.search(re.escape(fragmentos) + r'/[^"?]+', p)[0]
+    datos = campos(d.ver(f"{B}{uno}{DE_P1}").texto, uno)
+    datos |= {k: "partida" for k in datos if k.startswith("pieza-")} | {"motivo": "tampoco"}
+    assert d.enviar(f"{B}{uno}{DE_P1}", {**datos, "pieza-0": "pendiente_clasificacion"}).estado == 400 and RETOCADO not in visto()
+    assert d.enviar(f"{B}{uno}{DE_P1}", datos).estado == 200 and RETOCADO in visto() and SECRETO not in visto()
+    assert "No hay nada que decidir" in d.ver(f"{B}/avisos{DE_P1}").texto
+
+
+def test_un_aviso_de_nivel_se_resuelve_en_su_ambito(w):
+    g = dentro(montar(w), "general")
+    a = next(a for a in w.abrir("general").avisos() if a.clase == "nivel" and a.ambito_id == R and a.elemento.tipo == "afirmacion")
+    ruta = f"/avisos/{a.aviso_id}"
+    assert ruta in g.ver(f"{B}/avisos").texto and g.ver(f"{B}{ruta}{DE_P1}").estado == 404
+    datos = campos(g.ver(f"{B}{ruta}?nivel=general").texto, ruta)
+    assert g.enviar(B + ruta, {**datos, "motivo": "la primera fuente manda"}).estado == 200
+    assert ruta not in g.ver(f"{B}/avisos").texto and g.ver(B + ruta).estado == 404
+
+
+def orden_a_ciegas(w) -> str:
+    """La posta, con una cita más reservada dentro. La directora se queda solo con «clasificar»: puede cerrar el documento, y esa cita no la ve."""
+    l = Lote("posta", ambito=P1, nivel="general", doc="posta")
+    a, b = l.frase("Nilo lleva cartas a la posta"), l.frase("Nilo espía para el gremio", nivel="referencia")
+    nilo = l.entidad("Nilo", a)
+    l.afirma(nilo, "lleva", "cartas", a, clave="cartas")
+    l.afirma(nilo, "espia_para", "el gremio", b, clave="espia")
+    w.mundo.lote(l)
+    corregir(w.mundo, "cambiar_visibilidad", [l.doc], {"nivel": "general"}, "lo abre otra persona")
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, ["clasificar"], "prueba")
+    w.lectura.publicado(V)                                     # sin esperar a que caduque lo ya leído
+    return l.doc
+
+
+def test_lo_que_una_orden_cambio_sin_verlo_se_da_por_visto_y_no_se_le_dice_a_quien_la_dio(w):
+    doc, app = orden_a_ciegas(w), montar(w)
+    d, g, ruta = dentro(app, "directora"), dentro(app, "general"), f"/clasificar/documento/{doc}"
+    p = d.ver(f"{B}{ruta}{DE_P1}&nivel=partida").texto
+    hecho = d.enviar(f"{B}{ruta}{DE_P1}", {**campos(p, ruta), "motivo": "es de la partida"})
+    suyas = d.ver(f"{B}/correcciones{DE_P1}").texto
+    assert hecho.estado == 200 and "es de la partida" in suyas
+    for x in (p, hecho.texto, suyas, d.ver(f"{B}/avisos{DE_P1}").texto):
+        assert not any(y in x for y in ("gremio", "quien la dio", "que no ves"))
+    a = next(a for a in w.abrir("general", ambito_id=P1_).avisos() if a.clase == "sin_verlo")
+    aviso = f"/avisos/{a.aviso_id}"
+    assert d.ver(f"{B}{aviso}{DE_P1}").estado == 404
+    lista, p = g.ver(f"{B}/avisos{DE_P1}").texto, g.ver(f"{B}{aviso}{DE_P1}").texto
+    assert aviso in lista and "Antes de la orden, «Referencia»; después, «Pendiente de clasificar»" in lista
+    assert "el gremio" in p and a.ocultacion_es in p and "fuente nueva" not in p and 'name="nivel"' not in p
+    antes, datos = w.mundo.almacen.escrituras, {**campos(p, aviso), "motivo": "está bien así"}
+    assert g.enviar(f"{B}{aviso}{DE_P1}", {**datos, "motivo": " "}).estado == 400 and w.mundo.almacen.escrituras == antes
+    assert g.enviar(f"{B}{aviso}{DE_P1}", datos).estado == 303 and g.ver(f"{B}{aviso}{DE_P1}").estado == 404

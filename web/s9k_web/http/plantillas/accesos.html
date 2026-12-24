@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Accesos de {{ para }}{% endblock %}
+{% block contenido %}
+{% if sistema %}<p><a href="/administracion/cuentas/{{ persona_id }}">Cuenta de {{ para }}</a></p>{% endif %}
+<h1>Accesos de {{ para }}</h1>
+{% if propia %}<p class="pendiente">Es tu cuenta. No puedes concederte a ti mismo lo que se cuenta en una bóveda; para leer algo por administración hay un acceso excepcional.</p>{% endif %}
+{{ m.errores_de(errores) }}
+{% for v in suyas %}
+<section>
+<h2>Bóveda <span class="ruta">{{ v.vault_id }}</span></h2>
+{% if v.ambitos %}
+<div class="tabla"><table>
+  <thead><tr><th scope="col">Ámbito</th><th scope="col">Pertenece</th><th scope="col">Permisos</th><th scope="col">Última sesión que ve</th><th scope="col">Órdenes</th></tr></thead>
+  <tbody>
+  {% for x in v.ambitos %}
+  <tr>
+    <th scope="row">{{ x.ambito.nombre }} <span class="cuenta">{{ x.ambito.nivel|es }}</span></th>
+    <td data-titulo="Pertenece">{{ "Sí" if x.pertenece else "No" }}</td>
+    <td data-titulo="Permisos">{% for p in PERMISOS if p.value in x.permisos %}{{ p|es }}{% if not loop.last %}, {% endif %}{% else %}Ninguno{% endfor %}</td>
+    <td data-titulo="Última sesión que ve">{{ x.tope if x.tope is not none else "Ninguna" }}</td>
+    <td data-titulo="Órdenes"><a href="/administracion/accesos/{{ persona_id }}/{{ v.vault_id }}/{{ x.ambito.ambito_id }}">Cambiar</a><br><a href="/administracion/excepcional/{{ v.vault_id }}/{{ x.ambito.ambito_id }}">Acceso excepcional</a></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p>Todavía no se ha publicado nada en ella: no hay ámbitos en los que darle permisos.</p>
+{% endif %}
+{% if sistema %}
+<details class="orden">
+  <summary>Quitarle el acceso a esta bóveda</summary>
+  <p>Pierde también sus permisos, sus pertenencias, sus personajes y sus sesiones en ella. Si más adelante vuelve, hay que dárselos de nuevo.</p>
+  <form method="post" action="/administracion/accesos/{{ persona_id }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="cambio" value="quitar">
+    <input type="hidden" name="vault_id" value="{{ v.vault_id }}">
+    {{ m.motivo("quitar-" ~ loop.index) }}
+    <button>Quitarle el acceso</button>
+  </form>
+</details>
+{% endif %}
+</section>
+{% else %}
+<p>No tiene acceso a ninguna bóveda.</p>
+{% endfor %}
+{% if faltan and not propia %}
+<section class="estrecho">
+<h2>Darle acceso a otra bóveda</h2>
+<p>Verá lo general. Lo demás depende de lo que le concedas después en cada ámbito.</p>
+<form method="post" action="/administracion/accesos/{{ persona_id }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="cambio" value="dar">
+  <label for="vault_id">Bóveda</label>
+  <select id="vault_id" name="vault_id" required>{% for v in faltan %}<option value="{{ v }}">{{ v }}</option>{% endfor %}</select>
+  {{ m.motivo("motivo") }}
+  <button>Darle acceso</button>
+</form>
+</section>
+{% endif %}
+{% endblock %}

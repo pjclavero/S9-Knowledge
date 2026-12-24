@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Procesamiento{% endblock %}
+{% block contenido %}
+<h1>Procesamiento</h1>
+{{ m.errores_de(errores) }}
+{% if not disponible %}
+<p>Este servidor no tiene acceso a la cola de procesamiento.</p>
+{% else %}
+{% if paradas %}
+<section class="error" role="alert">
+<h2>La cola está detenida</h2>
+<ul>{% for p in paradas.paradas %}<li>{{ p.desde|instante }}: {{ p.motivo|legible }}</li>{% endfor %}</ul>
+<p>{{ paradas.aviso_es }}</p>
+</section>
+<form method="post" action="/administracion/cola" class="estrecho">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% for p in paradas.paradas %}<input type="hidden" name="parada" value="{{ p.n }}">{% endfor +%}
+  {{ m.motivo("motivo-parada") }}
+  <button name="que" value="levantar">Que vuelva a trabajar</button>
+</form>
+{% endif %}
+<section>
+<h2>Pausas</h2>
+{% if pausas %}<ul>{% for p in pausas %}<li>{% if p.vault_id %}Bóveda <bdi>{{ nombres[p.vault_id] }}</bdi>{% else %}<strong>Toda la cola</strong>{% endif %}, desde el {{ p.desde|instante }}{% if p.autor %}. La puso {{ p.autor }}{% endif %}{% if p.motivo %}: {{ p.motivo }}{% endif %}</li>{% endfor %}</ul>
+{% else %}<p>Ninguna.</p>{% endif %}
+<details class="orden">
+<summary>Pausar, quitar una pausa o procesar una bóveda</summary>
+<form method="post" action="/administracion/cola">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label for="boveda">En</label>
+  <select id="boveda" name="boveda">
+    <option value="">Toda la cola</option>
+    {% for v in bovedas %}<option value="{{ v }}">{{ nombres[v] }}</option>{% endfor %}
+  </select>
+  {{ m.motivo("motivo-cola") }}
+  <button name="que" value="pausar">Pausar</button>
+  <button name="que" value="quitar_pausa" class="discreto">Quitar esa pausa</button>
+  <button name="que" value="procesar" class="discreto">Procesar lo nuevo de esa bóveda</button>
+</form>
+</details>
+<p class="ayuda">La pausa de toda la cola y la de una bóveda son distintas: quitar una no quita la otra.</p>
+</section>
+<section>
+<h2>Lo que se ha hecho</h2>
+<form method="get" action="/administracion/cola" class="en-linea">
+  {{ m.elegir_periodo(dias) }}
+  <button>Ver</button>
+</form>
+<dl>
+  <dt>Trabajos</dt><dd>{{ metricas.trabajos|cifra }}{% if metricas.por_estado %}: {% for k, n in metricas.por_estado.items() %}{{ k|estado_de_cola|lower }}, {{ n|cifra }}{% if not loop.last %}; {% endif %}{% endfor %}{% endif %}</dd>
+  <dt>Esperan una decisión</dt><dd>{{ metricas.requieren_decision|cifra }}</dd>
+  <dt>Fragmentos publicados</dt><dd>{{ metricas.fragmentos_confirmados|cifra }}</dd>
+  <dt>Duración de los terminados</dt><dd>{% if metricas.duracion_s.terminados %}la mitad, en menos de {{ metricas.duracion_s.p50|duracion }}; de media, {{ metricas.duracion_s.media|duracion }}; el que más, {{ metricas.duracion_s.max|duracion }}{% else %}sin dato: ninguno ha terminado{% endif %}</dd>
+  <dt>Consumo de IA</dt><dd>{% if metricas.uso %}{{ metricas.uso.totales.enviadas|cuantos("llamada", "llamadas") }}, {{ metricas.uso.totales.errores|cifra }} con error; {{ metricas.uso.totales.tokens_entrada|cuantos("token", "tokens") }} de entrada y {{ metricas.uso.totales.tokens_salida|cifra }} de salida; {{ metricas.uso.totales.coste_eur|euros }}{% else %}sin dato{% endif %}</dd>
+</dl>
+{% for titulo, xs in (("Errores", metricas.errores_por_codigo), ("Avisos", metricas.avisos_por_codigo)) if xs %}
+<h3>{{ titulo }}</h3>
+<ul>{% for k, n in xs|dictsort(by="value", reverse=true) %}<li>{{ k|legible }}: {{ n|cifra }}</li>{% endfor %}</ul>
+{% endfor %}
+<p class="ayuda">Qué documentos son se ve en cada bóveda, y solo quien puede leerlos.</p>
+</section>
+{% endif %}
+{% endblock %}

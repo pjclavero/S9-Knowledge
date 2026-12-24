@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Procesamiento · {{ boveda.nombre }}{% endblock %}
+{% block guiones %}<script src="/estaticos/procesamiento.js" defer></script>{% endblock %}
+{% block contenido %}
+<h1>Procesamiento</h1>
+{{ m.errores_de(errores) }}
+{% if not disponible %}
+<p>Este servidor no tiene acceso a la cola de procesamiento.</p>
+{% else %}
+{% set aqui = boveda.enlace("/procesamiento") %}
+<p>Solo salen los documentos que podrías leer enteros.</p>
+<p id="frescura" class="ayuda">Es el estado al cargar la página: vuelve a cargarla para actualizarlo.</p>
+<div id="vivo" data-en-marcha="{{ "si" if en_marcha else "no" }}" data-al-dia="{{ boveda.enlace("/procesamiento/al-dia", estado=cual, desde=desde or none) }}">
+{% if v.en_pausa %}<p class="advertencia" role="status">La cola está en pausa: nada nuevo se procesa hasta que se quite.</p>{% endif %}
+{% if pausas is not none %}
+<section>
+<h2>La bóveda entera</h2>
+{% for p in pausas %}
+<p>{{ "Bóveda en pausa" if p.vault_id else "Toda la cola en pausa" }} desde el {{ p.desde|instante }}{% if p.autor %}. La puso {{ p.autor }}{% endif %}{% if p.motivo %}: {{ p.motivo }}{% endif %}</p>
+{% endfor %}
+{{ m.orden(aqui, csrf, "Procesar lo nuevo y lo cambiado", [("procesar", "Ponerlo en la cola")], "motivo-procesar") }}
+{% if pausas|selectattr("vault_id")|list %}
+{{ m.orden(aqui, csrf, "Quitar la pausa de esta bóveda", [("quitar_pausa", "Quitar la pausa")], "motivo-pausa") }}
+{% else %}
+{{ m.orden(aqui, csrf, "Poner en pausa esta bóveda", [("pausar", "Pausar")], "motivo-pausa") }}
+{% endif %}
+</section>
+{% endif %}
+<section>
+<h2>Documentos <span class="cuenta">({{ v.documentos }})</span></h2>
+{% if v.documentos %}
+<p data-vivo="total">{% if v.fragmentos_total %}<progress max="{{ v.fragmentos_total }}" value="{{ v.fragmentos_confirmados }}" aria-label="Avance de lo que ves"></progress> {{ v.fragmentos_confirmados|cifra }} de {{ v.fragmentos_total|cifra }} {{ "fragmento publicado" if v.fragmentos_total == 1 else "fragmentos publicados" }}{% if v.fragmentos_fallidos %}, {{ v.fragmentos_fallidos|cifra }} con fallo{% endif %}. {% endif %}
+{% if v.documentos_sin_fragmentar %}De {{ v.documentos_sin_fragmentar|cifra }} {{ "documento" if v.documentos_sin_fragmentar == 1 else "documentos" }} todavía no se sabe cuántos tendrá.{% endif %}</p>
+<nav aria-label="Según su estado"><ul>
+  <li>{% if cual %}<a href="{{ aqui }}">Todos</a>{% else %}<strong aria-current="true">Todos</strong>{% endif %}</li>
+  {% for k, n in v.por_estado.items() %}<li>{% if k == cual %}<strong aria-current="true">{{ k|estado_de_cola }} ({{ n }})</strong>{% else %}<a href="{{ boveda.enlace("/procesamiento", estado=k) }}">{{ k|estado_de_cola }} ({{ n }})</a>{% endif %}</li>{% endfor %}
+</ul></nav>
+<div class="tabla"><table>
+  <thead><tr><th scope="col">Fichero</th><th scope="col">Estado</th><th scope="col">Avance</th><th scope="col">Última incidencia</th>{% if boveda.dirige() %}<th scope="col">Órdenes</th>{% endif %}</tr></thead>
+  <tbody>
+  {% for d in docs %}
+  <tr>
+    <th scope="row" class="ruta">{{ d.ruta }}</th>
+    <td data-titulo="Estado" data-vivo="estado {{ d.document_id }}">{{ d.estado|estado_de_cola }}{% if d.estado == "ejecutando" and d.etapa %}: {{ d.etapa|etapa }}{% endif %}{% if d.requiere_decision %} <span class="marca-matiz">Parado: espera una decisión</span>{% endif %}</td>
+    <td data-titulo="Avance" data-vivo="avance {{ d.document_id }}">{% if d.fragmentos_total %}<progress max="{{ d.fragmentos_total }}" value="{{ d.fragmentos_confirmados }}" aria-label="Avance de {{ d.ruta }}"></progress> {{ d.fragmentos_confirmados }} de {{ d.fragmentos_total|cuantos("fragmento", "fragmentos") }}{% if d.fragmentos_fallidos %}, {{ d.fragmentos_fallidos }} con fallo{% endif %}{% elif d.fragmentos_total is none %}Total sin conocer todavía{% else %}Sin nada que leer{% endif %}</td>
+    <td data-titulo="Última incidencia" data-vivo="incidencia {{ d.document_id }}">{{ d.ultima_incidencia|legible if d.ultima_incidencia else "Ninguna" }}</td>
+    {% if boveda.dirige() %}
+    <td data-titulo="Órdenes">
+      {% if d.estado in sin_empezar %}
+      {{ m.orden(boveda.enlace("/procesamiento/documentos/" ~ d.document_id), csrf, "Procesarlo", [("procesar", "Ponerlo en la cola")], "doc-" ~ loop.index) }}
+      {% elif d.estado in a_medias and d.job_id %}
+      {{ m.orden(boveda.enlace("/procesamiento/trabajos/" ~ d.job_id), csrf, "Decidir si sigue", [("reanudar", "Continuar con lo que falta")] + ([("descartar", "No continuar")] if d.requiere_decision else []), "doc-" ~ loop.index) }}
+      {% elif d.estado in sin_acabar and d.job_id %}
+      {{ m.orden(boveda.enlace("/procesamiento/trabajos/" ~ d.job_id), csrf, "Cancelarlo", [("cancelar", "Cancelar el procesamiento")], "doc-" ~ loop.index) }}
+      {% else %}Ninguna{% endif %}
+    </td>
+    {% endif %}
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{{ m.paginas(total, desde, limite, boveda.enlace("/procesamiento", estado=cual, desde=[desde - limite, 0]|max), boveda.enlace("/procesamiento", estado=cual, desde=desde + limite)) }}
+{% else %}
+<p>No hay documentos que puedas ver en la cola.</p>
+{% endif %}
+<p><a href="{{ boveda.enlace("/incidencias") }}">Incidencias</a></p>
+</section>
+{% if otros %}
+<section>
+<h2>Trabajos de versiones anteriores o de ficheros que ya no están</h2>
+{% for t in otros %}
+<p><span class="ruta">{{ t.ruta }}</span>: {{ t.progreso.state|es }}{% if t.requiere_decision %} <span class="marca-matiz">Parado: espera una decisión</span>{% endif %}</p>
+{% if boveda.dirige() %}
+{{ m.orden(boveda.enlace("/procesamiento/trabajos/" ~ t.progreso.job_id), csrf, "Decidir", [("cancelar", "Cancelarlo")] if t.progreso.state in sin_acabar else [("descartar", "No continuar"), ("reanudar", "Continuar con lo que falta")], "otro-" ~ loop.index) }}
+{% endif %}
+{% endfor %}
+</section>
+{% endif %}
+{% if desaparecidos %}
+<section>
+<h2>Ya no están en su carpeta <span class="cuenta">({{ desaparecidos|length }})</span></h2>
+<p>Lo que se publicó de ellos sigue publicado hasta que alguien decida. Darlos de baja no borra nada: su fuente deja de verse y de sostener lo publicado.</p>
+{% for d in desaparecidos %}
+<p class="ruta">{{ d.ruta }}</p>
+{% if boveda.dirige() %}{{ m.orden(boveda.enlace("/procesamiento/documentos/" ~ d.document_id), csrf, "Decidir", [("conservar", "Conservar lo publicado"), ("baja", "Darlo de baja")], "ido-" ~ loop.index) }}{% endif %}
+{% endfor %}
+</section>
+{% endif %}
+{% if regresos %}
+<section>
+<h2>Se dieron de baja y han vuelto <span class="cuenta">({{ regresos|length }})</span></h2>
+{% for r in regresos %}
+<p><span class="ruta">{{ r.ruta }}</span>: {{ r.aviso_es }}</p>
+{% if boveda.puede_clasificar(r.ambito_id) %}{{ m.orden(boveda.enlace("/procesamiento/documentos/" ~ r.document_id), csrf, "Decidir", [("readmitir", "Readmitirlo"), ("mantener", "Mantener la baja")], "vuelto-" ~ loop.index, {"donde": r.ambito_id, "huella": r.huella}) }}{% endif %}
+{% endfor %}
+</section>
+{% endif %}
+</div>
+{% endif %}
+{% endblock %}
