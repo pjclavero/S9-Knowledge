@@ -174,7 +174,10 @@ def abiertas_sin_cita(cx: Contexto) -> dict[str, list[str]]:
         e = b.nodo(M.EVIDENCIA, cita)                        # de un fragmento o un documento que no ve quien ordena, no se le dice nada
         donde = (M.FRAGMENTO, e["chunk_id"]), (M.DOCUMENTO, e["document_id"])                          # type: ignore[index]
         encima = [b.nodo(x, i) for x, i in donde if quien.ve(x, i)]
-        return all(abre(nivel, x["nivel"]) for x in (e, *encima))                                      # type: ignore[index]
+        # Lo de un personaje o un grupo no se compara con lo de la dirección, pero quien dirige lo ve.
+        dirige = nivel in (N.director.value, N.secreto.value, N.futuro.value)
+        de_alguien = (N.grupo.value, N.personaje.value) if dirige else ()
+        return all(abre(nivel, x["nivel"]) or x["nivel"] in de_alguien for x in (e, *encima))          # type: ignore[index]
     for etiqueta, i, props in ((e, i, props) for e in M.CON_APOYOS for i, props in cx.b.plan().cambiar.get(e, ())):
         r, antes = cx.b.nodo(etiqueta, i), quien.registro(etiqueta, i)
         if antes is None or r is None or r["estado"] not in _PUBLICADO or not quien.ve(etiqueta, i):
@@ -258,7 +261,7 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
         elementos.append(ElementoAfectado(
             *clave, tuple(sorted(ambitos[clave])), tuple(sorted(niveles[clave])),
             _cambio(clave[0], antes, despues, de_paso[clave], quienes) if motivo is None else None, espera, espera and not esperaba,
-            quienes[0].como_se_le_ensena(clave[0], antes), quienes[-1].como_se_le_ensena(clave[0], despues),
+            leido := quienes[0].como_se_le_ensena(clave[0], antes), _o_lo_que_leia(quienes[-1].como_se_le_ensena(clave[0], despues), leido),
             quienes[0].nivel_visto(clave[0], antes), quienes[-1].nivel_visto(clave[0], despues)))
     if motivo is not None:
         return Alcance(c.correction_id, hoy.revision, elementos, motivo.codigo, motivo.mensaje_es, list(motivo.deshacer_antes))
@@ -268,6 +271,13 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
                    copias_cerradas=efecto.copias_cerradas, ya_no_estan=efecto.ya_no_estan,
                    registros={x: r for x in escritos if x[0] not in _INTERNAS and ve(*x)
                               and (r := quienes[-1].como_se_le_ensena(x[0], cx.b.nodo(*x))) is not None})
+
+
+def _o_lo_que_leia(despues: Registro | None, antes: Registro | None) -> Registro | None:
+    """Si la orden le cierra las palabras que podía leer de un hecho, se le sigue diciendo con ellas de cuál se trata."""
+    if despues is None or antes is None or despues.get("contenido") is not None or not antes.get("contenido"):
+        return despues
+    return {**despues, "contenido": antes["contenido"], "predicado_es": antes["predicado_es"]}
 
 
 def _registrado(previa: Registro) -> list[tuple[str, str, list[str]]]:
@@ -388,7 +398,7 @@ def _solo_lo_que_no_ve(etiqueta: str, antes: Registro | None, despues: Registro 
         return False
     cambian = {k for k in {*antes, *despues} if antes.get(k) != despues.get(k)}
     suyas = {"nivel", "niveles_origen", "contenido", "predicado_es"} if etiqueta in M.CON_APOYOS else set()
-    return bool(cambian) and cambian <= {"evidencias", "tipo_apoyos", "aportes", *suyas} and (
+    return bool(cambian) and cambian <= {"evidencias", "tipo_apoyos", "aportes", "dicho_por", *suyas} and (
         _lee(etiqueta, antes, quienes[0], quienes) == _lee(etiqueta, despues, quienes[-1], quienes)
         and quienes[0].nivel_visto(etiqueta, antes) == quienes[-1].nivel_visto(etiqueta, despues))
 

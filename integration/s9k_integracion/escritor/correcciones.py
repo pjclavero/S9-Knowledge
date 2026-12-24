@@ -58,8 +58,6 @@ from .apoyos import ajeno, apoyado_en, siguen_a_sus_citas, sin_notas
 from .contexto import POR_DECIDIR, Contexto, NoAplicable, canonica, clave_elemento, mas_permisivo, ref_de, volcar
 from .estado import Borrador, Plan, Registro
 from .identidad import (
-    EDITABLES,
-    a_su_manera,
     absorber,
     apartar,
     comprobar_fusion,
@@ -75,7 +73,7 @@ from .identidad import (
     repasar_avisos,
     reemplazar,
 )
-from .niveles import apoyos_en_texto, asentar, de_lectura, nivel_de_sus_fuentes, poner_palabras
+from .niveles import EDITABLES, a_su_manera, apoyos_en_texto, asentar, de_lectura, nivel_de_sus_fuentes, poner_palabras
 from .ocultacion import en_otras_versiones, expreso, heredado, libre, nombra, restringe
 from .quien import QuienOrdena, avisar_de_lo_que_no_ve, quien_ordena
 from .recalculo import Recalculo, impedimento, tapados
@@ -277,14 +275,16 @@ def _editar_afirmacion(cx: Contexto, c: Correction, r: dict[str, Any]) -> None:
     if ajenos or not cambios:
         raise _no(f"campos no editables: {sorted(ajenos)}" if ajenos else "no hay nada que editar", r["id"])
     quien, nota = quien_ordena(cx), r.get("nota_de")
-    nueva = Claim.model_validate({**json.loads(quien.como_se_le_ensena(M.AFIRMACION, r)["contenido"]), **cambios})   # type: ignore[index]
+    leido, vistos = quien.como_se_le_ensena(M.AFIRMACION, r)["contenido"], quien.apoyos_que_ve(r)      # type: ignore[index]
+    if leido is None or vistos == set():                     # se le reveló, y lo que se le abrió ya no está a su alcance
+        raise _no("no ves ninguna de las fuentes en que se apoya: no puedes editarla", r["id"])
+    nueva = Claim.model_validate({**json.loads(leido), **cambios})
     cadena = cx.cadena(r["ambito_id"])
     for i in referidos_de(nueva):
         af = cx.b.nodo(M.AFIRMACION, i)
         motivo = None if af is not None and af["ambito_id"] in cadena else cx.disponible(i, cadena)
         if motivo:
             raise NoAplicable(*motivo, i)
-    vistos = quien.apoyos_que_ve(r)
     for a in cx.b.buscar(M.APOYO, "afirmacion_id", [r["id"]]):   # una migración de claves conserva la edición
         if vistos is None or a["id"] in vistos:
             cx.b.cambiar(M.APOYO, a["id"], contenido=volcar(Claim.model_validate({**json.loads(a["contenido"]), **cambios})), editado=True)

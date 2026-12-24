@@ -24,7 +24,7 @@ from . import modelo as M
 from .apoyos import sin_notas
 from .contexto import ETIQUETA_DE, SIN_VERLO, Contexto, clave_elemento, mas_permisivo
 from .estado import Borrador, Registro
-from .lectura import concedida, estado_de
+from .lectura import concedida, estado_de, palabras_reveladas
 from .niveles import (
     DE_UN_APOYO,
     Apoyo,
@@ -36,7 +36,9 @@ from .niveles import (
     con_lo_cerrado,
     de_lectura,
     el_menos_cerrado,
+    es_dicho,
     la_que_se_ensena,
+    lo_dicho,
     los_que_lee,
     nivel_de_sus_fuentes,
     palabras,
@@ -44,12 +46,14 @@ from .niveles import (
     sostenida_para,
 )
 from .ocultacion import libre
+from .resolucion import seguir
 
 #: Propiedades que no se leen: cambiar solo estas no es un cambio para nadie.
 DE_CONTROL = frozenset({"hereda_de", "cautela_de", "decidido_de", "decidido_cautela", "nivel_humano", "en_bloque", "ya_visible",
                         "en_espera", "niveles_origen", "nivel_declarado", "nivel_sin_fusion", "nivel_propio", "nivel_abierto",
                         "fusion_revision", "union_revision",
-                        "union_aparte", "absorbida_en", "motivo_estado", "fundida_con", "dicha_en", "nota_de", "personal", "aportes", "union_retirada",
+                        "union_aparte", "absorbida_en", "motivo_estado", "fundida_con", "dicha_en", "nota_de", "personal", "aportes",
+                        "dicho_por", "union_retirada",
                         "copia_de", "copia_revision", "antes_de_copiar", "dicha_siendo_una",
                         *M.DE_REPASO})
 #: Tampoco se leen, y pueden cambiar por otra pieza que no se ve (se le une, se liga a ella).
@@ -65,7 +69,7 @@ class QuienOrdena:
     def __init__(self, b: Borrador, lectores: Sequence[ContextoLector] | None, vio: int | None = None) -> None:
         self._b, self._lectores, self._vio = b, lectores, vio
         self._sabido: dict[tuple[str, str], bool] = {}
-        self._de_hecho: dict[str, set[str | None]] = {}      # afirmación -> los `APOYO` que ve
+        self._de_hecho: dict[str, list[Apoyo]] = {}          # afirmación -> los que ve
 
     @property
     def consta(self) -> bool:
@@ -91,7 +95,7 @@ class QuienOrdena:
         if etiqueta == M.BLOQUEO_FUSION:
             return all(self.ve(M.ENTIDAD, i) for i in r["entidades"])
         if etiqueta == M.APOYO:
-            return self.ve(M.AFIRMACION, i := r["afirmacion_id"]) and r["id"] in self._suyos(i)
+            return self.ve(M.AFIRMACION, i := r["afirmacion_id"]) and any(r["id"] == a.registro for a in self._suyos(i))
         if etiqueta == M.PARTICIPACION:
             return self.ve(M.EVENTO, r["evento_id"]) and self.ve(M.ENTIDAD, r["entidad_id"]) and self._alguna(r)
         if etiqueta == M.CONTRADICCION:
@@ -122,16 +126,28 @@ class QuienOrdena:
 
     def sus_citas(self, r: Registro) -> set[str]:
         """Las que sabe que la sostienen. Que una cita esté a su vista no basta: lo que dice de la pieza puede ser secreto."""
+        if es_dicho(r):
+            return set(self._lo_dicho(r)[0])
         return {i for a in self.apoyos(r) for i in a.citas}
 
-    def _suyos(self, afirmacion_id: str) -> set[str | None]:
+    def _lo_dicho(self, r: Registro) -> tuple[list[str], str | None]:
+        """De un papel o una contradicción, sus citas y sus palabras (`niveles.lo_dicho`), si ve todos los hechos de los que habla."""
+        hechos = [self._la_que_ve(i) for i in ([r["afirmacion_id"]] if "rol_codigo" in r else r["afirmaciones"])]
+        return ([], None) if None in hechos else lo_dicho(r, [self._suyos(i) for i in hechos if i])
+
+    def _la_que_ve(self, afirmacion_id: str) -> str | None:
+        """Con cuál conoce ese hecho: la que absorbió a esa o, si no la ve, ella (`lectura.afirmacion_para`)."""
+        hoy = seguir(self._b, self._b.nodo(M.AFIRMACION, afirmacion_id))["id"]                         # type: ignore[arg-type]
+        return next((i for i in (hoy, afirmacion_id) if self.ve(M.AFIRMACION, i)), None)
+
+    def _suyos(self, afirmacion_id: str) -> list[Apoyo]:
         if afirmacion_id not in self._de_hecho:
-            self._de_hecho[afirmacion_id] = {a.registro for a in self.apoyos(self._b.nodo(M.AFIRMACION, afirmacion_id))}      # type: ignore[arg-type]
+            self._de_hecho[afirmacion_id] = self.apoyos(self._b.nodo(M.AFIRMACION, afirmacion_id))     # type: ignore[arg-type]
         return self._de_hecho[afirmacion_id]
 
     def nivel_al_abrir(self, b: Borrador, etiqueta: str, r: Registro) -> str | None:
         """Lo más cerrado que abre si decide su nivel o la revela: el que le dan hoy las fuentes que ve. None: no ve ninguna, y no las abre."""
-        if etiqueta not in M.CON_APOYOS:
+        if etiqueta not in M.SE_ABREN:
             return r["nivel"]
         n = nivel_de_sus_fuentes(b, r, {(a.registro, a.citas) for a in self.apoyos(r)} if self.consta else None)
         return n.value if n is not None else None
@@ -185,29 +201,41 @@ class QuienOrdena:
                 quedan.discard("tipo_apoyos")
         if "evidencias" in quedan:                           # las que ve que la sostienen, antes y después
             r = self.registro(etiqueta, ident) or {}
-            antes, despues = (self.sus_citas({**r, **{k: props[k][n] for k in ("evidencias", "aportes") if k in props}}) for n in (0, 1))
+            antes, despues = (self.sus_citas({**r, **{k: props[k][n] for k in ("evidencias", "aportes", "dicho_por") if k in props}}) for n in (0, 1))
             quedan -= {"evidencias"} if antes == despues else set()
         return bool(quedan)
 
     def como_se_le_ensena(self, etiqueta: str, r: Registro | None) -> Registro | None:
-        """Una afirmación, con las palabras de una fuente que ve: las de la pieza pueden ser de otra. Lo demás, con las citas que ve."""
-        if r is None or etiqueta not in M.CON_APOYOS or not self.consta:
+        """Una afirmación, con las palabras que puede leer (`sus_palabras`); si no consta ninguna, sin ellas: `contenido` y `predicado_es` son
+        None, y nunca los de la pieza, que pueden ser de una fuente que no ve. Lo demás, con las citas que ve."""
+        if r is None or not self.consta:
+            return r
+        if etiqueta in (M.PARTICIPACION, M.CONTRADICCION):   # con las palabras de las fuentes por las que lo conoce
+            citas, texto = self._lo_dicho(r)
+            campo, si_no = ("rol_es", r.get("rol_codigo")) if etiqueta == M.PARTICIPACION else ("nota_es", None)
+            return {**r, "evidencias": citas, campo: texto or si_no, "dicho_por": None}
+        if etiqueta not in M.CON_APOYOS:
             return r
         if etiqueta != M.AFIRMACION:
             suyas = self.sus_citas(r)
             return {**r, "evidencias": [i for i in r.get("evidencias") or [] if i in suyas]}
-        contenido = palabras(self._b, r, los_que_lee(self._b, r, self._por_si, lambda i: self.ve(M.EVIDENCIA, i)))
-        return {**r, "contenido": contenido, "predicado_es": json.loads(contenido)["predicate"]["label_es"]}
+        contenido = self.sus_palabras(r)
+        return {**r, "contenido": contenido, "predicado_es": json.loads(contenido)["predicate"]["label_es"] if contenido else None}
+
+    def sus_palabras(self, r: Registro) -> str | None:
+        """Las de una fuente que ve o, si se le reveló y no ve ninguna, las que se guardaron al revelárselo (`lectura.texto_para`)."""
+        return palabras(self._b, r, los_que_lee(self._b, r, self._por_si, lambda i: self.ve(M.EVIDENCIA, i))) or palabras_reveladas(
+            self._b, r, self._lectores or ())
 
     def apoyos_que_ve(self, r: Registro) -> set[str] | None:
-        """De una afirmación, los `APOYO` cuyas palabras puede haber leído. Si solo se la revelaron, sin ninguna cita, uno de los que se
-        abrieron con ella: son las que se le dan. None: no consta qué ve, y cuentan todos."""
+        """De una afirmación, los `APOYO` cuyas palabras puede haber leído. Ninguno, si solo la conoce porque se la revelaron: se le dice con las
+        que se guardaron entonces. None: no consta qué ve, y cuentan todos."""
         if not self.consta:
             return None
         ve_cita = lambda i: self.ve(M.EVIDENCIA, i)                                                    # noqa: E731
         if vistos := {a.registro for a in apoyos_vistos(self._b, r, self._por_si, ve_cita) if a.registro}:
             return vistos
-        menos = el_menos_cerrado(de_lectura(self._b), r, de=los_que_lee(self._b, r, self._por_si, ve_cita) or None)
+        menos = el_menos_cerrado(de_lectura(self._b), r, de=los_que_lee(self._b, r, self._por_si, ve_cita))
         return {menos.registro} if menos is not None and menos.registro else set()
 
     def descripcion(self, rs: Iterable[Registro], cadena: Sequence[str] = ()) -> Registro | None:
@@ -235,7 +263,7 @@ class QuienOrdena:
         return all(self.ve(M.EVIDENCIA, i) for i in citas)
 
     def _alguna(self, r: Registro) -> bool:
-        return not r.get("evidencias") or bool(self.apoyos(r))
+        return not r.get("evidencias") or bool(self.sus_citas(r))
 
     def _referidos(self, ids: Iterable[str]) -> bool:
         return all(self.ve(M.AFIRMACION if self._b.nodo(M.AFIRMACION, i) is not None else M.ENTIDAD, i) for i in ids)
