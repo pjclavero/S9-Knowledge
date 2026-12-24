@@ -12,12 +12,16 @@ reescribe entera, y lo oculto se calcula solo con el registro de órdenes, sin l
   reconocer) no se lee si llegó después y nadie ha decidido aún qué es: ahí lo que protege es que el texto nuevo ESPERE;
 - lo nuevo espera mientras falte algo de lo ocultado y nadie haya respondido;
 - lo que nunca se ocultó y no ha cambiado sigue a la vista;
-- al deshacer una ocultación, lo que ella cerró vuelve a verse o queda avisado.
+- al deshacer una ocultación, lo que ella cerró vuelve a verse o queda avisado;
+- lo que una persona abrió expresamente después de una orden sigue abierto cuando esa orden se deshace;
+- lo que es reservado por sí mismo (el motor lo propone, o sale de una región visual con nivel) no se lee aunque lo que lo tapaba
+  se abra, salvo que alguien lo abra por su nombre (`propia`).
 
 Abrir una cita nombra su texto: no lo demás que se ocultó con su fragmento o con el documento. Un fallo dice la semilla y la
 historia. Más semillas a mano: `python test_escritor_ocultacion_propiedad.py DESDE HASTA [PASOS]`."""
 from __future__ import annotations
 
+import json
 import random
 import sys
 from collections import Counter
@@ -28,7 +32,7 @@ from escritor_fabrica import P1, P2, V, Lote
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Correction
 from s9k_integracion.escritor import modelo as M
-from s9k_integracion.escritor.contexto import NoAplicable, ref_de
+from s9k_integracion.escritor.contexto import Contexto, NoAplicable, ref_de
 from s9k_integracion.escritor.lectura import ver_afirmacion, visible
 from s9k_integracion.escritor.ocultacion import Herencia, Seguimiento
 from s9k_integracion.escritor.recalculo import Recalculo
@@ -39,6 +43,9 @@ FIRMA = dict(autor="d", motivo="m")
 COMUNES = ("Dora guarda siempre aquella llave vieja bajo el altar de la ermita y canta por la noche en el puerto mientras su hermana "
            "cose redes junto a la lumbre porque estaba sola cuando llegaron los barcos desde otra orilla con sal pan vino aceite").split()
 ABIERTO, CERRADOS = "partida", ("director", "secreto")
+#: Con qué se oculta. Los dos últimos no se pueden comparar con los otros: juntos, nadie lo ve hasta que se clasifique.
+OCULTAN = (*CERRADOS, "grupo", "personaje")
+MOTOR = {"origen": "indicada_en_texto", "reason_code": "prueba", "reason_es": "lo dice el texto"}
 CLASES = ("documento", "fragmento", "cita", "afirmacion", "nombre")
 PASOS = {"version": 5, "documento": .5, "fragmento": 1.4, "cita": 2.2, "afirmacion": .7, "nombre": .5, "bloque": 1.3, "deshacer": 1.8,
          "baja": .6, "mover": .6}
@@ -46,7 +53,7 @@ PASOS = {"version": 5, "documento": .5, "fragmento": 1.4, "cita": 2.2, "afirmaci
 GUIONES = ("guion_espera", "guion_deshacer", "guion_espera", None, "guion_espera")
 #: Lo que cada tanda tiene que haber hecho de verdad para que su verde diga algo.
 MINIMOS = {**{f"{c} {q}": 1 for c in CLASES for q in ("cierra", "abre")}, "bloque": 1, "deshacer cierra": 1, "deshacer abre": 1,
-           "versión con algo oculto": 5, "textos a la vista": 200, "textos ocultos": 50, "sigue a la vista": 40, "espera": 3}
+           "versión con algo oculto": 5, "textos a la vista": 200, "textos ocultos": 50, "sigue a la vista": 40, "espera": 3, "reservado": 20}
 
 
 def dentro(corto, largo):
@@ -63,6 +70,10 @@ class Historia:
     def __init__(self, semilla, cuenta=None):
         self.esc, self.azar, self.semilla, self.historia = _escritor_en_memoria(), random.Random(semilla), semilla, []
         self.cuenta = Counter() if cuenta is None else cuenta
+        self.aparte = random.Random(f"propio {semilla}")     # lo reservado por sí mismo no cambia el resto de la historia
+        self.reservado: dict[str, str | None] = {}           # texto o marca -> qué nivel propio tiene lo que sale de ahí
+        self.siempre = False
+        self.sueltas: list[tuple[int, str, str]] = []        # (orden, texto, id) de lo reservado que alguien ha abierto
         self.doc, self.rev, self.n, self.sitios, self.marcas, self.ambito = derive_id("doc", V, "cuaderno"), 0, 0, 0, 0, P1
         self.unicas: set[str] = set()                        # palabras que solo lleva una frase
         self.apodos = ["Sombra Gris", "Viejo Roble"]
@@ -138,6 +149,8 @@ class Historia:
         ambito, nivel = (P1, ABIERTO) if self.rev == 1 else self.esc.ambito_y_nivel(V, self.doc)
         l = Lote(f"v{self.rev}", ambito=ambito, nivel=getattr(nivel, "value", nivel), doc="cuaderno", revision=self.rev)
         citas, ya = {}, {t for ts in self.dicho.values() for t in ts}
+        propio = getattr(nivel, "value", nivel) == ABIERTO and self.rev > 1
+        planos = {}
         for frases in self.fragmentos:
             entero = tuple(t for ts, _ in frases for t in ts)
             l.frase(" ".join(palabras(entero)), citada=False)
@@ -154,12 +167,20 @@ class Historia:
                     l.evs[e], l.tramos[e], citas[e] = len(l.frases) - 1, (ini, ini + len(texto)), t
                     self.anota("cita", e, t)
                 ini += len(" ".join(palabras(ts))) + 1
+            citado = any(x in citas for x, n in l.evs.items() if n == len(l.frases) - 1)
+            for m in dict.fromkeys(p for p, _ in entero if p in self.unicas) if propio and citado else ():
+                if (suyo := self.suyo(m, .1)) is not None:
+                    planos[l.region(f"plano-{m} puerta-{m} falsa-{m} muro-{m}", suyo)] = m
         suyas = {x: [e for e, t in citas.items() if dentro(tuple(x.split()), palabras(t))][:1] for x in self.apodos}
         if citas:
             d = l.entidad("Dora", *citas, alias=[(x, es) for x, es in suyas.items() if es])
         for e, t in citas.items():
             l.afirma(d, "cuenta", " ".join(palabras(t)), e, clave=f"{self.rev}-{e}")
             self.primera.setdefault(("afirmacion", palabras(t)), self.n)
+            if propio and (suyo := self.suyo(texto := " ".join(palabras(t)), .3)) is not None:
+                l.afirma(d, "sospecha", texto, e, clave=f"{self.rev}-sospecha-{e}", restriccion_propuesta={**MOTOR, "nivel": suyo})
+        for e, m in planos.items():
+            l.afirma(d, "dibuja", m, e, clave=f"{self.rev}-{e}")
         self.nuevas = {i for i in [*citas, *(f["id"] for f in l.frases)] if set(self.dicho[i]) - ya}
         self.historia.append((f"versión {self.rev}", [" / ".join(" ".join(palabras(ts)) + ("" if c else " (sin citar)") for ts, c in f)
                                                       for f in self.fragmentos]))
@@ -171,6 +192,12 @@ class Historia:
         for lote, suyos in partes:
             r = self.esc.publish(lote, suyos, version=chunks)
             self.exige(r.state != "rechazado", f"no se publica: {r.rejected}")
+
+    def suyo(self, clave, cuanto):
+        """El nivel propio de lo que sale de ese texto, o None. Siempre el mismo."""
+        if clave not in self.reservado:
+            self.reservado[clave] = self.aparte.choice(CERRADOS) if self.siempre or self.aparte.random() < cuanto else None
+        return self.reservado[clave]
 
     def anota(self, clase, ident, ts):
         self.dicho[ident], self.version_de[ident] = ts, self.rev
@@ -216,7 +243,8 @@ class Historia:
         a, payload = self.azar, {}
         vivas = {"cita": M.EVIDENCIA, "fragmento": M.FRAGMENTO, "afirmacion": M.AFIRMACION, "nombre": M.NOMBRE}
         rs = sorted((r for r in nodos(self.esc, vivas[clase]) if r["estado"] in ("vigente", "reemplazada") and
-                     (clase != "nombre" or r["texto"] in self.apodos)), key=lambda r: r["id"]) if clase in vivas else [None]
+                     (clase != "nombre" or r["texto"] in self.apodos) and not self.es_reservado(r)),
+                    key=lambda r: r["id"]) if clase in vivas else [None]
         if not rs:
             return
         cerradas = [r for r in rs if r is not None and r["nivel"] != ABIERTO]
@@ -230,6 +258,7 @@ class Historia:
             objetivo, dice = ref.id, tuple((p, None) for p in r["texto"].split())
             payload = {"ambito_id": r["ambito_id"], "elementos": [ref.model_dump(mode="json")]}
         antes, nivel = self.a_la_vista(), ABIERTO if abre else a.choice(CERRADOS)
+        nivel = nivel if abre else self.aparte.choice(OCULTAN)
         if not self.corrige("cambiar_visibilidad", objetivo, payload={"nivel": nivel, **payload}):
             return
         self.ordenes.append(dict(n=self.n, clase=clase, id=objetivo, cierra=not abre, dice=dice, rev=self.version_de.get(objetivo, self.rev),
@@ -253,8 +282,12 @@ class Historia:
             return
         o = vivas[-1] if la_ultima or self.azar.random() < .6 else self.azar.choice(vivas)
         antes = self.a_la_vista()
+        expresas = {x["id"] for x in vivas if not x["cierra"] and x["n"] > o["n"] and x["clase"] in ("cita", "afirmacion")} | {
+            i for n, _, i in self.sueltas if n > o["n"]}
+        abiertas = self.abiertas(expresas)
         if not self.corrige("deshacer", self.doc, payload={}, undo_of=derive_id("cor", V, str(o["n"]))):
             return
+        self.exige(not (mal := abiertas - self.abiertas(expresas)), f"deshacer cierra lo que alguien abrió expresamente después: {mal}")
         o["deshecha"] = True
         self.cuenta["deshacer cierra" if o["cierra"] else "deshacer abre"] += 1
         esperan = self.avisadas()
@@ -267,6 +300,29 @@ class Historia:
         if o["cierra"] and all(x[0].startswith("versión") or x[-2:-1] == ("rechazado",) for x in self.historia[o["hito"]:-1]):
             faltan = {i for i in self.de_ahora() - self.a_la_vista() - esperan if palabras(self.dicho[i]) in o["antes"]}
             self.exige(not faltan, f"se deshizo lo que las ocultó y siguen cerradas sin aviso: {faltan}")
+
+    def abiertas(self, ids):
+        return {r["id"] for e in (M.EVIDENCIA, M.AFIRMACION) for r in nodos(self.esc, e) if r["id"] in ids and r["nivel"] == ABIERTO}
+
+    @staticmethod
+    def es_reservado(r):
+        return bool(r.get("region_id")) or r.get("predicado_codigo") in ("sospecha", "dibuja")
+
+    @staticmethod
+    def texto_reservado(r):
+        return r["cita"] if "cita" in r else json.loads(r["contenido"])["object_value"]["original_text"]
+
+    def propia(self):
+        """Alguien abre por su nombre algo reservado por sí mismo, o deshace la última vez que lo hizo."""
+        if self.sueltas and self.aparte.random() < .5:
+            if self.corrige("deshacer", self.doc, payload={}, undo_of=derive_id("cor", V, str(self.sueltas[-1][0]))):
+                self.sueltas.pop()
+        else:
+            rs = sorted((r for e in (M.EVIDENCIA, M.AFIRMACION) for r in nodos(self.esc, e) if self.es_reservado(r) and
+                         r["estado"] in ("vigente", "reemplazada") and r.get("predicado_codigo") != "dibuja"), key=lambda r: r["id"])
+            if rs and self.corrige("cambiar_visibilidad", (r := self.aparte.choice(rs))["id"], payload={"nivel": ABIERTO}):
+                self.sueltas.append((self.n, self.texto_reservado(r), r["id"]))
+        self.comprobar()
 
     def baja(self):
         self.historia.append(("baja",))
@@ -340,7 +396,9 @@ class Historia:
         self.comprobar()
 
     def guion_deshacer(self):
-        """Lo ocultado sigue igual en la versión siguiente, y hereda sin aviso; al deshacer tiene que volver a verse."""
+        """Lo ocultado sigue igual en la versión siguiente, y hereda sin aviso; al deshacer tiene que volver a verse todo, menos lo
+        que nació entretanto reservado por sí mismo."""
+        self.siempre = True
         self.ocultar_una("fragmento")
         self.nueva()
         self.version(editar=False)
@@ -348,6 +406,8 @@ class Historia:
         contadas = self.cuenta["deshacer cierra"]
         self.deshacer(la_ultima=True)
         self.exige(self.cuenta["deshacer cierra"] > contadas, "no se puede deshacer lo último")
+        self.exige(self.a_la_vista() == self.de_ahora(), "se deshizo lo único que ocultaba algo y no se lee todo")
+        self.siempre = False
         self.comprobar()
 
     # ------------------------------------------------------------- lo que sigue oculto, solo con el registro de órdenes
@@ -416,14 +476,25 @@ class Historia:
             for ambito in (P1, P2):
                 ctx = jugador(b, ambito, None, 99)
                 for clase, etiqueta in (("cita", M.EVIDENCIA), ("fragmento", M.FRAGMENTO)):
-                    res |= {(clase, r["id"]) for r in b.listar(etiqueta) if visible(b, etiqueta, r["id"], ctx)}
+                    res |= {(clase, r["id"]) for r in b.listar(etiqueta)
+                            if not self.es_reservado(r) and visible(b, etiqueta, r["id"], ctx)}
                 res |= {("afirmacion", cita_de[r["id"]]) for r in b.listar(M.AFIRMACION)
-                        if r["id"] in cita_de and ver_afirmacion(b, r["id"], ctx).visible}
+                        if r["id"] in cita_de and not self.es_reservado(r) and ver_afirmacion(b, r["id"], ctx).visible}
             return res
         return leer(self.esc, mirar)
 
     def de_ahora(self):
-        return {e["id"] for e in nodos(self.esc, M.EVIDENCIA) if self.version_de[e["id"]] == self.rev}
+        return {e["id"] for e in nodos(self.esc, M.EVIDENCIA) if not self.es_reservado(e) and self.version_de[e["id"]] == self.rev}
+
+    def reservado_a_la_vista(self):
+        """Los textos de lo reservado por sí mismo que ve quien juega."""
+        def mirar(b):
+            ctxs = [jugador(b, ambito, None, 99) for ambito in (P1, P2)]
+            return {self.texto_reservado(r) for ctx in ctxs for r in b.listar(M.EVIDENCIA) if r.get("region_id") and
+                    visible(b, M.EVIDENCIA, r["id"], ctx)} | {
+                self.texto_reservado(r) for ctx in ctxs for r in b.listar(M.AFIRMACION) if r["predicado_codigo"] == "sospecha" and
+                ver_afirmacion(b, r["id"], ctx).visible}
+        return leer(self.esc, mirar)
 
     def a_la_vista(self):
         """Las citas de la última versión que ve quien juega."""
@@ -438,7 +509,12 @@ class Historia:
     def siguen(self, antes, cuando):
         """Lo que se leía, si nadie lo ha ocultado nunca y sigue en el texto con las mismas palabras, se lee."""
         jamas = {s for o in self.ordenes if o["cierra"] for _, s in o["dice"]}
-        if any(o["clase"] == "documento" and o["cierra"] for o in self.ordenes):
+        _, _, abiertas, cerrado = self.oculto()
+        if cerrado is not None:                              # se cerró entero: solo lo que alguien ha abierto después por su nombre
+            suyas = {o["id"] for o in abiertas if o["clase"] == "cita" and o["n"] > cerrado} & antes & self.de_ahora()
+            suyas = {i for i in suyas if not {s for _, s in self.dicho[i]} & {
+                s for o in self.ordenes if o["cierra"] and o["n"] > cerrado for _, s in o["dice"]}}
+            self.exige(not (mal := suyas - self.a_la_vista()), f"{cuando} deja de verse lo que alguien abrió expresamente: {mal}")
             return
         textos = {self.dicho[i] for i in antes if not {s for _, s in self.dicho[i]} & jamas}
         deben = {i for i in self.de_ahora() if self.dicho[i] in textos}
@@ -449,6 +525,9 @@ class Historia:
         leidas, estado = self.se_lee(), self.oculto()
         mal = {x: por for x in leidas if (por := self.no_debe_leerse(*x, estado))}
         self.exige(not mal, f"se lee lo que no debería: {mal}")
+        mal = self.reservado_a_la_vista() - {t for _, t, _ in self.sueltas}
+        self.exige(not mal, f"se lee lo que es reservado por sí mismo: {mal}")
+        self.cuenta["reservado"] += sum(map(self.es_reservado, [*nodos(self.esc, M.EVIDENCIA), *nodos(self.esc, M.AFIRMACION)]))
         self.cuenta["textos a la vista"] += len(leidas)
         self.cuenta["textos ocultos"] += len({("cita", e["id"]) for e in nodos(self.esc, M.EVIDENCIA)} - leidas)
 
@@ -462,6 +541,8 @@ class Historia:
             getattr(self, guion)()
         for _ in range(pasos):
             self.paso(self.azar.choices(list(PASOS), list(PASOS.values()))[0])
+            if self.aparte.random() < .2:
+                self.propia()
 
 
 @pytest.mark.parametrize("tanda", range(8))
@@ -486,7 +567,8 @@ def test_nada_que_una_persona_oculto_vuelve_a_verse_sin_una_orden_que_lo_nombre(
     (Seguimiento, "_falta", lambda *_: False),                # lo nuevo no espera
     (Seguimiento, "_retoca", lambda *_: False),               # lo retocado se abre de una vez
     (Seguimiento, "_anterior", lambda *_: (Herencia(), -1)),  # lo que ya se veía se cierra
-    ], ids=["marcar", "abrir", "falta", "retoca", "anterior"])
+    (Contexto, "reabrir", lambda _, e, r, nivel, **__: nivel),  # lo reservado por sí mismo se abre con lo que lo tapaba
+    ], ids=["marcar", "abrir", "falta", "retoca", "anterior", "propio"])
 def test_la_propiedad_ve_cada_garantia_rota(monkeypatch, donde, que, roto):
     """Calibración: sin una de las garantías, alguna historia tiene que fallar (`calibrar_mutaciones.py`, DO102-DO106)."""
     monkeypatch.setattr(donde, que, roto)
