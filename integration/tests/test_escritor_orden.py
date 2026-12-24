@@ -835,8 +835,8 @@ def test_abrir_una_pieza_a_proposito_no_dice_que_la_sostiene_una_fuente_mas_cerr
     bruno = tres(w)
     etiqueta, una = sostiene(w, clase, "una", nivel, MOTOR if nivel == "partida" else None)
     _, dos = sostiene(w, clase, "dos", "partida", {**MOTOR, "nivel": "secreto"})
-    r, = nodos(w, etiqueta)
-    assert r["nivel"] == "director" and len(r["aportes"]) == 2
+    r, = [x for x in nodos(w, etiqueta) if x["nivel"] == "director"]      # con otro nivel, la misma frase es otra descripción
+    assert len(r["aportes"]) == (2 if clase == "equivalencia" else 1)
 
     def mirar(b):
         ctx = jugador(b, P1, bruno, 99)
@@ -856,7 +856,7 @@ def test_abrir_una_pieza_a_proposito_no_dice_que_la_sostiene_una_fuente_mas_cerr
     se_ve = hace == "revela" or nivel == "partida"
     assert leer(w, mirar) == (se_ve, ["Dora es Eva, y canta, según una"] if nivel == "partida" else [], True)
     w.retirar_fuente(V, una.doc, autor="d", motivo="m")
-    assert leer(w, mirar) == (hace == "revela", [], True)
+    assert leer(w, mirar) == (hace == "revela" and clase == "equivalencia", [], True)      # aún la sostiene la otra, que no se dice
 
 
 @pytest.mark.parametrize("nivel", ["secreto", "usuario"])
