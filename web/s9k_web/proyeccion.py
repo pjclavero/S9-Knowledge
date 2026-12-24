@@ -1312,6 +1312,8 @@ class Proyeccion:
                 hoy = self._b.nodo(e, i) if permiso == Permiso.dirigir and e in ETIQUETAS else None     # editar, retirar, fusionar y separar
                 if hoy is not None and (e, i) not in objetivos and (self.nota_ajena(e, hoy) or self._de_una_nota(e, hoy)):
                     continue
+                if e == M.APOYO and self._sin_verlo_quien_edito(r, i, props):
+                    continue
                 propios |= {(e, i)} if e in _ELEMENTOS else set()
                 for x in self._habla_de(e, i):
                     cuentan |= {x} if not props or {*props} - DE_CONTROL - DE_OTRAS else set()
@@ -1329,6 +1331,13 @@ class Proyeccion:
             if all(self._alcanza(x, permiso if x in propios else None, ns, {}) for x, ns in niveles.items()):
                 res[r["id"]] = _Correccion(r, frozenset(niveles), permiso, all(self._dirige(self._b.nodo(*x)["ambito_id"]) for x in propios))
         return res
+
+    def _sin_verlo_quien_edito(self, r: Registro, apoyo: str, props: Mapping[str, Any]) -> bool:
+        """Al editar un hecho, lo que cambió en una fuente que no veía quien lo editó: que por eso le faltara su orden se lo diría. El escritor
+        marca `editado` en las que veía; si ya lo estaba de antes no se sabe, y cuenta."""
+        de = self._b.nodo(M.CORRECCION, r["deshace"]) if r.get("deshace") else r
+        return de is not None and de["op"] == CorrectionOp.editar.value and "editado" not in props \
+            and not (self._b.nodo(M.APOYO, apoyo) or {}).get("editado")
 
     @staticmethod
     def _calculadas(r: Registro, lado: str) -> dict[Clave, list[tuple[str, list[str]]]]:

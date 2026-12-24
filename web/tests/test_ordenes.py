@@ -1527,6 +1527,32 @@ def test_el_motivo_de_abrir_lo_que_solo_sale_de_una_nota_personal_no_le_llega_a_
     assert not {*suyas} & {x.correction_id for x in (*q.auditoria(), *q.correcciones())} and b"Pelusa" not in q.exportar()
 
 
+def test_quien_edita_un_hecho_que_tambien_dice_una_fuente_que_no_ve_ni_la_lee_ni_nota_que_esta(w):
+    """Una de sus dos citas está «denegado»: ni quien dirige la ve. Su orden le consta, se deshace y no reparte las palabras de esa."""
+    o, d, hecho, citas = w.ordenes, w["directora"], clm("ganzúa"), []
+    for doc, palabras in (("bodega", "escamotea"), ("posada", "custodia")):
+        l = Lote(doc, ambito=P1, nivel="partida", doc=doc)
+        citas.append(l.frase(f"Ana {palabras} la ganzúa"))
+        l.afirma(l.referir(ANA), "guarda", "la ganzúa", citas[-1], clave="ganzúa", predicate_original=palabras)
+        w.mundo.lote(l)
+    pone(w, citas[0], "denegado", "que no lo lea nadie")
+    w.lectura.publicado(V)
+
+    def lee():
+        q = w.abrir("directora", ambito_id=P1_)
+        a = q.afirmacion(hecho)
+        assert b"escamotea" not in q.exportar() and [e.evidence_id for e in a.evidences] == citas[1:]
+        return a.polarity, q._p.contenido(hecho)["predicate_original"], a.corrected, [(x.op, x.motivo_es) for x in q.historial(af("ganzúa"))]
+    assert lee() == ("afirmativa", "custodia", False, [])
+    edita = lambda **kw: o.editar_afirmacion(d, V, P1_, hecho, {"polarity": "negativa"}, "se leyó mal", **kw)  # noqa: E731
+    v = edita()
+    edita(huella=v.huella)
+    assert "escamotea" not in v.model_dump_json() and lee() == ("negativa", "custodia", True, [("editar", "se leyó mal")])
+    suyas = [x.correction_id for x in w.abrir("directora", ambito_id=P1_).historial(af("ganzúa"))]
+    o.deshacer(d, V, P1_, suyas[0], "estaba bien", huella=o.que_deshace(d, V, P1_, suyas[0]).huella)
+    assert lee() == ("afirmativa", "custodia", False, [("editar", "se leyó mal"), ("deshacer", "estaba bien")])
+
+
 def test_confirmar_un_hecho_que_solo_sale_de_una_nota_personal_no_le_consta_a_quien_dirige(w):
     """Ya dice «partida» y la orden no cambia ningún nivel: que no salga depende solo de que no ve ninguna de sus fuentes."""
     _, confirma = abierta_de_una_nota(w.mundo, "hecho")
