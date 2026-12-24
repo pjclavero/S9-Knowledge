@@ -6,7 +6,7 @@
 # - Ejecutores estándar de GitHub, solo datos sintéticos, sin secretos y sin
 #   conexión a ninguna máquina del proyecto.
 # - Lo que corre depende del nombre de la rama: `escritor`, `web`, `motor`,
-#   `rendimiento`, `ocr`, `conjunta` o `todo`.
+#   `rendimiento`, `ocr`, `conjunta`, `pantallas` o `todo`.
 name: Comprobaciones
 
 on:
@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       asunto:
-        description: "escritor, web, motor, rendimiento, ocr, conjunta o todo"
+        description: "escritor, web, motor, rendimiento, ocr, conjunta, pantallas o todo"
         default: todo
 
 concurrency:
@@ -85,6 +85,29 @@ jobs:
           python -m pip install ./contracts pytest
           for f in web/requirements*.txt; do if [ -f "$f" ]; then python -m pip install -r "$f"; fi; done
       - run: python .github/scripts/repartir_mutaciones.py web/herramientas/calibrar_mutaciones.py ${{ matrix.parte }} 8
+
+  pantallas:
+    if: contains(inputs.asunto || github.ref_name, 'pantallas') || contains(inputs.asunto || github.ref_name, 'todo')
+    name: Capturas de las pantallas
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          python -m pip install ./contracts pytest
+          for f in web/requirements*.txt; do if [ -f "$f" ]; then python -m pip install -r "$f"; fi; done
+      - run: python web/herramientas/capturas.py "$RUNNER_TEMP/capturas"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: capturas
+          path: ${{ runner.temp }}/capturas
+          retention-days: 7
 
   mutaciones-motor:
     if: contains(inputs.asunto || github.ref_name, 'motor') || contains(inputs.asunto || github.ref_name, 'todo')
