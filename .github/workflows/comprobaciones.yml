@@ -1,0 +1,150 @@
+# Comprobaciones largas, aparte del CI. Diseño y uso: docs/PLAN_DE_CI.md §6.
+#
+# - Solo se lanzan a propósito: subiendo un commit a una rama temporal
+#   `comprobaciones/<asunto>` (que se borra al terminar) o a mano desde Actions.
+# - NO forman parte de «Control obligatorio» ni cambian lo que exige main.
+# - Ejecutores estándar de GitHub, solo datos sintéticos, sin secretos y sin
+#   conexión a ninguna máquina del proyecto.
+# - Lo que corre depende del nombre de la rama: `escritor`, `web`, `motor`,
+#   `rendimiento`, `ocr` o `todo`.
+name: Comprobaciones
+
+on:
+  push:
+    branches: ["comprobaciones/**"]
+  workflow_dispatch:
+    inputs:
+      asunto:
+        description: "escritor, web, motor, rendimiento, ocr o todo"
+        default: todo
+
+concurrency:
+  group: comprobaciones-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  mutaciones-integracion:
+    if: contains(inputs.asunto || github.ref_name, 'escritor') || contains(inputs.asunto || github.ref_name, 'todo')
+    name: "Mutaciones de integración (${{ matrix.parte }}/8)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        parte: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: integration/requirements*.txt
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $(grep -v '^#' integration/requisitos-sistema.txt)
+          python -m pip install ./contracts -r integration/requirements.txt pytest
+      - run: python .github/scripts/repartir_mutaciones.py integration/herramientas/calibrar_mutaciones.py ${{ matrix.parte }} 8
+
+  mutaciones-web:
+    if: contains(inputs.asunto || github.ref_name, 'web') || contains(inputs.asunto || github.ref_name, 'todo')
+    name: "Mutaciones de la web (${{ matrix.parte }}/8)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        parte: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          python -m pip install ./contracts pytest
+          for f in web/requirements*.txt; do [ -f "$f" ] && python -m pip install -r "$f"; done
+      - run: python .github/scripts/repartir_mutaciones.py web/herramientas/calibrar_mutaciones.py ${{ matrix.parte }} 8
+
+  mutaciones-motor:
+    if: contains(inputs.asunto || github.ref_name, 'motor') || contains(inputs.asunto || github.ref_name, 'todo')
+    name: "Mutaciones del motor (${{ matrix.parte }}/3)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        parte: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          python -m pip install ./contracts pytest
+          for f in engine/requirements*.txt engine/requirements*.lock; do [ -f "$f" ] && python -m pip install -r "$f"; done
+      - run: python engine/herramientas/calibrar_mutaciones.py --parte ${{ matrix.parte }}/3
+
+  rendimiento:
+    if: contains(inputs.asunto || github.ref_name, 'rendimiento') || contains(inputs.asunto || github.ref_name, 'todo')
+    name: Rendimiento del escritor y de la lectura
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    services:
+      neo4j:
+        image: neo4j:5.26.34
+        env:
+          NEO4J_AUTH: none
+          NEO4J_dbms_cypher_min__replan__interval: "1h"
+        ports:
+          - 7687:7687
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p sin-uso 'RETURN 1'"
+          --health-interval 5s --health-timeout 10s --health-retries 30
+    env:
+      S9K_NEO4J_PRUEBAS_URL: bolt://localhost:7687
+      S9K_NEO4J_PRUEBAS_OBLIGATORIAS: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install ./contracts -r integration/requirements.txt pytest
+      - name: Escritor
+        run: |
+          set -o pipefail
+          python integration/herramientas/medir_escritor.py | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Lectura de la web
+        if: always()
+        run: |
+          set -o pipefail
+          python web/herramientas/medir_proyeccion.py 100 | tee -a "$GITHUB_STEP_SUMMARY"
+
+  ocr:
+    if: contains(inputs.asunto || github.ref_name, 'ocr') || contains(inputs.asunto || github.ref_name, 'todo')
+    name: OCR con formularios sintéticos
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $(grep -v '^#' integration/requisitos-sistema.txt)
+          python -m pip install ./contracts -r integration/requirements.txt pytest
+      - run: |
+          set -o pipefail
+          python integration/herramientas/medir_ocr_sintetico.py | tee -a "$GITHUB_STEP_SUMMARY"
