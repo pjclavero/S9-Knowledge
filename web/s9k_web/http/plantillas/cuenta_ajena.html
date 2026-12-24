@@ -23,6 +23,7 @@
 </dl>
 {{ m.errores_de(errores) }}
 {% if propia %}<p class="aviso">Es tu cuenta: cualquier cambio cierra tus sesiones.</p>{% endif %}
+<p class="acciones"><a href="/administracion/accesos/{{ cuenta.persona_id }}">Accesos y permisos</a></p>
 <h2>Órdenes</h2>
 <p>Todas cierran las sesiones abiertas de esta cuenta.</p>
 {% if cuenta.activa %}
@@ -35,15 +36,16 @@
 {% else %}
 {{ cambio("dar_administracion", "Dar la administración del sistema", "Podrá gestionar cuentas, accesos y proveedores. No le da acceso al contenido de ninguna bóveda.") }}
 {% endif %}
+{% if not propia %}
 <details class="orden">
   <summary>Restablecer la contraseña</summary>
-  <p>Entrégale la nueva por un medio seguro y pídele que la cambie. Esto no te da acceso a su sesión.</p>
+  <p>La contraseña actual deja de valer ya y se cierran sus sesiones. Verás un código de un solo uso para entregárselo: con él pone una nueva.</p>
   <form method="post" action="/administracion/cuentas/{{ cuenta.persona_id }}/contrasena">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    {{ m.clave_nueva("nueva") }}
     {{ m.motivo("motivo-contrasena") }}
     <button>Restablecer la contraseña</button>
   </form>
 </details>
+{% endif %}
 </div>
 {% endblock %}

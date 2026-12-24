@@ -1,7 +1,8 @@
-"""Pantallas de la primera entrega (T05): qué se enseña, a quién y cómo. La propiedad de no interferencia de las consultas está en
+"""Pantallas de lectura (T05): qué se enseña, a quién y cómo. La propiedad de no interferencia de las consultas está en
 `test_no_interferencia`; aquí, que las rutas no la estropean."""
 from __future__ import annotations
 
+import json
 import logging
 import re
 import sqlite3
@@ -12,20 +13,36 @@ import pytest
 
 import s9k_contrato.web as contrato_web
 from http_cliente import Navegador, a_la_vista, montar
-from mundo import ANA, BRUNO, P1_, P2_, SOMBRA, TREGUA, V, Lote, Mundo, derive_id, ent
+from mundo import ANA, BRUNO, P1_, P2_, R, SOMBRA, TREGUA, V, Lote, Mundo, derive_id, ent
 from puesto import CLAVE, Puesto
-from s9k_contrato import comun, conocimiento, ejecucion
+from s9k_contrato import comun, conocimiento, ejecucion, publicacion
 from s9k_web.http import etiquetas
 from s9k_web.http.aplicacion import CABECERAS
 
 HTTP = Path(etiquetas.__file__).parent
-NUNCA = {p: derive_id(p, V, "nunca existió") for p in ("ent", "clm", "amb")}
-#: Por cada identificador que lleva una ruta: uno que se ve, uno que existe y no se ve, y uno que no existe.
+NUNCA = {p: derive_id(p, V, "nunca existió") for p in ("ent", "clm", "amb", "doc", "chk", "evd", "cor", "avi")}
+#: Órdenes y gestión. Se responde lo mismo exista o no lo pedido: 403 a quien no tiene el permiso, 404 a quien lo tiene en otro ámbito.
+DE_ORDEN = ("/clasificar/", "/fragmentos", "/avisos", "/deshacer", "/personas")
+
+
+def trozo(doc: str) -> str:
+    return derive_id("chk", V, derive_id("doc", V, doc), "1", "0")
+
+
+CORRECCION = derive_id("cor", V, "cambiar_visibilidad", "afirmación")
+#: Por cada identificador que lleva una ruta: uno que se ve, uno que existe y no se ve, y uno que no existe. De `aviso_id`, `con`.
 IDS = {
     "vault_id": (V, None, "boveda-que-no-existe"),
     "entity_id": (ANA, SOMBRA, NUNCA["ent"]),
     "claim_id": (derive_id("clm", V, "ana-puerto"), derive_id("clm", V, "ana-sombra"), NUNCA["clm"]),
     "event_id": (TREGUA, ent("la feria"), NUNCA["ent"]),
+    "tipo": ("afirmacion",) * 3,
+    "elemento_id": (derive_id("clm", V, "ana-puerto"), derive_id("clm", V, "ana-sombra"), NUNCA["clm"]),
+    "document_id": (derive_id("doc", V, "cronica"), derive_id("doc", V, "archivo"), NUNCA["doc"]),
+    "fragmento_id": (trozo("cronica"), trozo("archivo"), NUNCA["chk"]),
+    "evidence_id": (derive_id("evd", V, trozo("cronica")), derive_id("evd", V, trozo("archivo")), NUNCA["evd"]),
+    "correction_id": (CORRECCION, CORRECCION, NUNCA["cor"]),
+    "ambito_id": (P1_, P2_, NUNCA["amb"]),
 }
 
 
@@ -59,6 +76,9 @@ def rutas(app, metodo: str) -> list[str]:
 def con(ruta: str, w, cual: int = 0, **otros: str) -> str:
     """La ruta con sus identificadores. Uno que la prueba no conozca es un fallo: hay que añadirlo a `IDS`."""
     valores = {**{k: v[cual] or v[0] for k, v in IDS.items()}, "persona_id": w["jugador"], **otros}
+    if "{aviso_id}" in ruta and "aviso_id" not in otros:
+        valores["aviso_id"] = NUNCA["avi"] if cual == 2 else next(a.aviso_id for a in w.abrir("general").avisos()
+                                                                  if a.clase == "nivel" and a.ambito_id == R)
     return re.sub("{([a-z_]+)}", lambda x: valores[x[1]], ruta)
 
 
@@ -96,25 +116,36 @@ def test_ningun_get_escribe_y_lo_que_escribe_no_admite_get(app, w):
 
 # ------------------------------------------------------------- lo que no se ve
 def test_lo_oculto_y_lo_inexistente_dan_la_misma_respuesta_en_todas_las_rutas(app, w):
-    jugador, general = dentro(app, "jugador"), dentro(app, "general")
+    jugador, general, directora = (dentro(app, n) for n in ("jugador", "general", "directora"))
     ajena = dentro(app, "ajena")
     probadas = 0
-    for ruta in (r for r in rutas(app, "GET") if "{vault_id}" in r):
+    for ruta in (r for r in rutas(app, "GET") if r.startswith("/bovedas/{vault_id}")):
         assert ajena.ver(con(ruta, w)) == ajena.ver(con(ruta, w, vault_id=IDS["vault_id"][2])), ruta
         assert ajena.ver(con(ruta, w)).estado == 404
         de_otra, falso = (jugador.ver(con(ruta, w) + f"?ambito={a}") for a in (P2_, NUNCA["amb"]))
         assert de_otra == falso and falso.estado == 404, ruta
         if "{" not in ruta.replace("{vault_id}", ""):
             continue
+        de_orden = any(x in ruta for x in DE_ORDEN)
         oculto, inexistente = jugador.ver(con(ruta, w, 1)), jugador.ver(con(ruta, w, 2, vault_id=V))
-        assert oculto == inexistente and oculto.estado == 404, ruta
+        assert oculto == inexistente and oculto.estado == (403 if de_orden else 404), ruta
+        if de_orden:
+            assert jugador.ver(con(ruta, w)) == oculto, ruta
+            oculto, inexistente = (directora.ver(con(ruta, w, i, vault_id=V) + f"?ambito={P1_}") for i in (1, 2))
+            assert oculto == inexistente and oculto.estado == 404, ruta
         assert general.ver(con(ruta, w, 1)).estado == 200, f"control: {ruta} existe"
         probadas += 1
-    assert probadas >= 4
+    assert probadas >= 14
     # Sin haber entrado, los dos llevan a la entrada; y sin administrar, da igual que la cuenta exista.
     assert {Navegador(app).ver(f"/bovedas/{v}").estado for v in (V, IDS["vault_id"][2])} == {303}
-    una, otra = (jugador.ver(f"/administracion/cuentas/{i}") for i in (w["general"], "no-existe"))
-    assert una == otra and una.estado == 403
+    for ruta in (r for r in rutas(app, "GET") if r.startswith("/administracion/") and "{" in r):
+        una, otra = jugador.ver(con(ruta, w)), jugador.ver(con(ruta, w, 2, persona_id="no-existe"))
+        assert una == otra and una.estado == 403, ruta
+        if "{ambito_id}" in ruta:                              # quien dirige otra partida
+            una, otra = directora.ver(con(ruta, w, 1)), directora.ver(con(ruta, w, 2, vault_id=V))
+            assert una == otra and una.estado == 404, ruta
+    una, otra = (dentro(app, "administradora").ver(f"/administracion/accesos/{i}") for i in (w["ajena"], "no-existe"))
+    assert una == otra and una.estado == 404
 
 
 def test_la_ficha_ensena_relaciones_matices_y_citas_segun_quien_mira(app, w):
@@ -146,6 +177,34 @@ def test_el_procesamiento_solo_lo_ve_quien_veria_el_documento(app, w):
     assert "carta reservada" not in no_ve
 
 
+def test_la_vecindad_llega_por_partes_y_sin_lo_que_no_se_ve(app, w):
+    ruta = f"/bovedas/{V}/entidades/{ANA}/vecindad"
+    pide = lambda n, q="": json.loads(dentro(app, n).ver(ruta + q).cuerpo)  # noqa: E731
+    todo, suyo, recorte = pide("general"), pide("jugador"), pide("jugador", "?limite=2")
+    nombres = lambda g: {n["nombre"] for n in g["nodos"]}  # noqa: E731
+    assert "Sombra" in nombres(todo) and "Sombra" not in nombres(suyo) and {"Ana", "Puerto"} <= nombres(suyo) and not suyo["recortado"]
+    assert len(recorte["nodos"]) == 2 and recorte["recortado"]                # se dice que hay más
+    ids = {n["id"] for n in suyo["nodos"]}
+    assert suyo["aristas"] and all({a["de"], a["a"]} <= ids and a["relacion"] for a in suyo["aristas"])
+    for q in ("?limite=1", "?limite=151", "?limite=x"):
+        assert dentro(app, "jugador").ver(ruta + q).estado == 400
+    p = dentro(app, "jugador").ver(f"/bovedas/{V}/entidades/{ANA}/grafo?limite=2").texto      # la tabla vale sin el dibujo
+    assert "Hay más entidades relacionadas" in p and "nunca se enseñan más de 150" in p and "Sombra" not in p
+
+
+def test_cronologia_cita_y_documento_solo_con_lo_que_se_ve(app, w):
+    n, b = dentro(app, "jugador"), f"/bovedas/{V}"
+    p = a_la_vista(n.ver(f"{b}/cronologia").texto)
+    assert "Calendario de Puerto" in p and "en 1302" in p
+    assert n.ver(f"{b}/cronologia?dimension=otra").estado == 400
+    cita = IDS["evidence_id"][0]
+    assert f"{b}/cita/{cita}" in n.ver(f"{b}/afirmaciones/{IDS['claim_id'][0]}").texto
+    assert "Ana vive en Puerto" in n.ver(f"{b}/cita/{cita}").texto
+    d = f"{b}/documentos/{derive_id('doc', V, 'cronica')}"
+    ve, no_ve = (a_la_vista(dentro(app, q).ver(d).texto) for q in ("general", "jugador"))
+    assert "Ana teme al mar" in ve and "Ana teme al mar" not in no_ve and "Ana vive en Puerto" in no_ve
+
+
 # ------------------------------------------------------------- textos
 MALO, ALIAS, OBJETO = "<script>alert(1)</script>", "<b>alias</b>", "<a href=javascript:alert(4)>aquí</a>"
 CITA_MALA = f"Zoe, {MALO}, {ALIAS}, dice {OBJETO} \"><img src=x onerror=alert(2)> y &lt;b&gt;"
@@ -175,15 +234,16 @@ def test_todo_lo_visible_esta_en_castellano(app, w):
     """Cada valor del contrato que se pinta tiene su texto, y en ninguna página se lee un código interno."""
     for modulo, clases in ((ejecucion, ("JobState", "Stage", "JobOperation")),
                            (comun, ("NivelAmbito", "NivelVisibilidad", "Postura", "TipoElemento", "TemporalPrecision", "Severidad")),
+                           (publicacion, ("CorrectionOp",)),
                            (conocimiento, ("AliasKind", "AttributionKind", "Modality", "Polarity", "DecidedBy")),
-                           (contrato_web, ("PublishedState",))):
+                           (contrato_web, ("PublishedState", "Permiso", "DimensionTemporal"))):
         for c in clases:
             for v in getattr(modulo, c):
                 assert isinstance(v, StrEnum) and etiquetas.es(v).strip(), v
     w.fichero("nuevo.txt")
     w.pasadas()
     quien = {n: dentro(app, n) for n in ("raíz", "general")}
-    paginas = [(ruta, quien[n].ver(ruta).texto) for n, ruta in lecturas(app, w) if ruta != "/entrar"]
+    paginas = [(ruta, quien[n].ver(ruta).texto) for n, ruta in lecturas(app, w) if ruta != "/entrar" and not ruta.endswith("/vecindad")]
     paginas += [(e, quien["general"].ver(f"/bovedas/{V}/entidades/{e}?ambito={P1_}").texto) for e in (BRUNO, SOMBRA)]
     paginas += [("/entrar", Navegador(app).ver("/entrar").texto), ("error", quien["general"].ver("/nada").texto)]
     for ruta, p in paginas:
@@ -200,13 +260,13 @@ def test_todo_lo_visible_esta_en_castellano(app, w):
 def test_cabeceras_en_toda_respuesta_y_nada_en_linea_ni_de_fuera(app, w, caplog):
     n = dentro(app, "general")
 
-    def roto():
+    def roto(_):
         raise RuntimeError("texto de un documento secreto")
     casos = {"/": 200, "/nada": 404, "/salir": 405, f"/bovedas/{V}": 200, f"/bovedas/{V}/documentos?desde=x": 400, "/entrar": 303,
              "/estaticos/estilo.css": 200, "/estaticos/no-esta.css": 404, "/estaticos/../nucleo.py": 404}
     respuestas = [(ruta, estado, n.ver(ruta)) for ruta, estado in casos.items()]
     with caplog.at_level(logging.DEBUG):
-        averiada = Navegador(montar(w, bovedas=roto)).ver("/")
+        averiada = Navegador(montar(w, bovedas_de=roto)).ver("/")
     assert "texto de un documento secreto" not in caplog.text and "RuntimeError" in caplog.text
     assert "RuntimeError" not in averiada.texto and "No se ha podido" in averiada.texto
     for ruta, estado, r in [*respuestas, ("averiada", 500, averiada)]:

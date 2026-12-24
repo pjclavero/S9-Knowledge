@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block titulo %}Personas · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<h1>Personas</h1>
+<p>Quien accede a la bóveda y lo que tiene en {{ boveda.nombre_ambito(boveda.activo) or "este ámbito" }}. Para ver otro ámbito, elígelo arriba.</p>
+<div class="tabla"><table>
+  <caption>{{ miembros|length }} {{ "persona" if miembros|length == 1 else "personas" }}</caption>
+  <thead><tr><th scope="col">Nombre</th><th scope="col">Pertenece</th><th scope="col">Permisos</th><th scope="col">Última sesión que ve</th><th scope="col">Personajes</th><th scope="col">Órdenes</th></tr></thead>
+  <tbody>
+  {% for x in miembros %}
+  <tr>
+    <th scope="row">{{ x.nombre }}{% if x.persona_id == yo %} <span class="cuenta">tú</span>{% endif %}</th>
+    <td>{{ "Sí" if x.pertenece else "No" }}</td>
+    <td>{% for p in PERMISOS if p.value in x.permisos %}{{ p|es }}{% if not loop.last %}, {% endif %}{% else %}Ninguno{% endfor %}</td>
+    <td>{{ x.tope if x.tope is not none else "Ninguna" }}</td>
+    <td>{% if x.personajes is none %}Solo los ve quien dirige{% else %}{% for i in x.personajes %}{{ boveda.nombrar(i) or SIN_NOMBRE }}{% if not loop.last %}, {% endif %}{% else %}Ninguno{% endfor %}{% endif %}</td>
+    <td><a href="/administracion/accesos/{{ x.persona_id }}/{{ boveda.id }}/{{ boveda.activo }}">Cambiar</a></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+<p>Solo salen las que ya tienen acceso a la bóveda: ese lo da quien administra el sistema.</p>
+<h2>Acceso excepcional</h2>
+<p>{% if excepcionales %}Hay {{ excepcionales|length }} en vigor en este ámbito.{% else %}No hay ninguno en vigor en este ámbito.{% endif %} <a href="/administracion/excepcional/{{ boveda.id }}/{{ boveda.activo }}">Acceso excepcional a este ámbito</a></p>
+{% endblock %}

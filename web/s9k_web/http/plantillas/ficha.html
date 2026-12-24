@@ -15,6 +15,7 @@
 {% block contenido %}
 <h1><bdi>{{ f.preferred_label }}</bdi></h1>
 <p class="tipo">{{ f.entity_type.label_es }}{% if boveda.nombre_ambito(f.ambito_id) %} · {{ boveda.nombre_ambito(f.ambito_id) }}{% endif %}</p>
+<p class="acciones"><a href="{{ boveda.enlace("/entidades/" ~ f.entity_id ~ "/grafo") }}">Ver en el grafo</a> <a href="{{ boveda.enlace("/entidades/" ~ f.entity_id ~ "/cronologia") }}">Ver su cronología</a></p>
 {% if f.description_es %}<p>{{ f.description_es }}</p>{% endif %}
 {% if f.aliases %}
 <h2>Otros nombres</h2>
@@ -41,4 +42,21 @@
 </section>
 {% endif %}
 {% if not (f.attributes or f.outgoing or f.incoming or eventos or evento) %}<p>No hay afirmaciones suyas a tu vista.</p>{% endif %}
+{% if boveda.puede_clasificar(f.ambito_id) %}
+<section>
+<h2>Quién puede verla</h2>
+<ul>
+  <li><a href="{{ boveda.enlace("/clasificar/entidad/" ~ f.entity_id, ambito=f.ambito_id) }}">Cambiar la visibilidad de la entidad</a></li>
+  {% if f.preferred_label != SIN_NOMBRE %}<li><a href="{{ boveda.enlace("/clasificar/nombre/" ~ f.entity_id, ambito=f.ambito_id, sub=subclave(f.preferred_label)) }}">Cambiar la del nombre <bdi>{{ f.preferred_label }}</bdi></a></li>{% endif %}
+  {% for a in f.aliases %}
+  <li><a href="{{ boveda.enlace("/clasificar/alias/" ~ f.entity_id, ambito=f.ambito_id, sub=subclave(a.text)) }}">Cambiar la del nombre <bdi>{{ a.text }}</bdi></a></li>
+  {% endfor %}
+  {% for q in iguales %}
+  <li><a href="{{ boveda.enlace("/clasificar/equivalencia_identidad/" ~ q.equivalencia_id, ambito=f.ambito_id) }}">Cambiar quién sabe que <bdi>{{ q.nombres[0] }}</bdi> y <bdi>{{ q.nombres[1] }}</bdi> son la misma identidad</a></li>
+  {% endfor %}
+</ul>
+<p class="pendiente">Cambiar la visibilidad de la descripción desde aquí: todavía no disponible.</p>
+</section>
+{% endif %}
+{{ m.historial(boveda, historial) }}
 {% endblock %}

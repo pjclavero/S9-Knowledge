@@ -25,7 +25,10 @@
 {% endif %}
 <section>
 <h2>Citas <span class="cuenta">({{ c.evidences|length }})</span></h2>
-{% if c.evidences %}{{ m.citas(c.evidences) }}{% else %}<p>No puedes ver ninguna cita suya. {{ c.fuente_revelacion_es or "" }}</p>{% endif %}
-<p class="pendiente">Abrir la cita dentro del documento de origen: todavía no disponible.</p>
+{% if c.evidences %}{{ m.citas(c.evidences, boveda) }}{% else %}<p>No puedes ver ninguna cita suya. {{ c.fuente_revelacion_es or "" }}</p>{% endif %}
 </section>
+{% if boveda.puede_clasificar(c.ambito_id) %}
+<p><a href="{{ boveda.enlace("/clasificar/afirmacion/" ~ c.claim_id, ambito=c.ambito_id) }}">Cambiar quién puede verla</a></p>
+{% endif %}
+{{ m.historial(boveda, historial) }}
 {% endblock %}

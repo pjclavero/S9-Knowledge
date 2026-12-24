@@ -4,7 +4,7 @@
 {% block contenido %}
 <h1>Buscar</h1>
 <form method="get" action="/bovedas/{{ boveda.id }}/buscar" class="en-linea" role="search">
-  {% if boveda.ambito %}<input type="hidden" name="ambito" value="{{ boveda.ambito }}">{% endif %}
+  {% for k, v in boveda.eleccion.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
   <label for="q">Nombre, relación o texto citado</label>
   <input id="q" name="q" type="search" maxlength="500" required value="{{ escrito }}">
   <button>Buscar</button>

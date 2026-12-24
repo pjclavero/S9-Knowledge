@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Acceso excepcional{% endblock %}
+{% block contenido %}
+<div class="estrecho">
+<h1>Acceso excepcional a {{ donde }}</h1>
+<p>Para que quien administra lea, y solo lea, lo que vería quien dirige este ámbito. Caduca, y constan su apertura, cada consulta y su cierre. Lo ven y lo pueden cerrar quienes dirigen o administran el ámbito.</p>
+{{ m.errores_de(errores) }}
+<h2>En vigor</h2>
+{% for x in abiertos %}
+<div class="orden">
+  <p><strong>{{ x.persona }}</strong>, desde el {{ x.desde|instante }} hasta el {{ x.caduca|instante }}.{% if x.motivo %} Motivo: {{ x.motivo }}{% endif %}</p>
+  {% if x.persona == nombre %}<p><a href="/bovedas/{{ vault_id }}?ambito={{ ambito_id }}&amp;excepcional=si">Leer con él</a></p>{% endif %}
+  <form method="post" action="/administracion/excepcional/{{ vault_id }}/{{ ambito_id }}/cerrar">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="excepcional_id" value="{{ x.excepcional_id }}">
+    {{ m.motivo("cerrar-" ~ loop.index) }}
+    <button>Cerrar este acceso</button>
+  </form>
+</div>
+{% else %}
+<p>Ninguno.</p>
+{% endfor %}
+{% if puede %}
+<section>
+<h2>Abrir uno</h2>
+<form method="post" action="/administracion/excepcional/{{ vault_id }}/{{ ambito_id }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label for="duracion">Durante</label>
+  <select id="duracion" name="duracion">{% for s, t in duraciones.items() %}<option value="{{ s }}">{{ t }}</option>{% endfor %}</select>
+  {{ m.motivo("motivo", motivo) }}
+  <label for="clave">Tu contraseña</label>
+  <input id="clave" name="clave" type="password" autocomplete="current-password" maxlength="1024" required>
+  <button>Abrir el acceso y leer</button>
+</form>
+</section>
+{% endif %}
+</div>
+{% endblock %}

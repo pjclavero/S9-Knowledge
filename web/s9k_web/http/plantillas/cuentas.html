@@ -13,16 +13,14 @@
   {% endfor %}
   </tbody>
 </table></div>
-<p class="pendiente">Dar acceso a bóvedas y permisos por ámbito desde la web: todavía no disponible.</p>
 <section class="estrecho">
 <h2>Crear una cuenta</h2>
-<p>Nace sin acceso a ninguna bóveda y sin administrar nada.</p>
+<p>Nace sin acceso a ninguna bóveda y sin contraseña. Al crearla verás un código de un solo uso para entregárselo a la persona.</p>
 {{ m.errores_de(errores) }}
 <form method="post" action="/administracion/cuentas">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <label for="nombre">Nombre</label>
   <input id="nombre" name="nombre" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" required value="{{ escrito }}">
-  {{ m.clave_nueva("nueva", "Contraseña inicial") }}
   {{ m.motivo("motivo", motivo) }}
   <button>Crear la cuenta</button>
 </form>

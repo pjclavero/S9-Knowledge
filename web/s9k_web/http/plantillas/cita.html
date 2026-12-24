@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Cita · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<h1>Cita</h1>
+{{ m.citas([x.cita]) }}
+<dl>
+  <dt>Documento</dt><dd><a href="{{ boveda.enlace("/documentos/" ~ x.documento.document_id) }}"><bdi>{{ x.documento.titulo }}</bdi></a></dd>
+  <dt>Fichero</dt><dd class="ruta">{{ x.documento.ruta }}</dd>
+  {% if x.cita.page is not none %}<dt>Página</dt><dd>{{ x.cita.page }}</dd>{% endif %}
+  {% if x.cita.char_start is not none %}<dt>Lugar</dt><dd>Caracteres {{ x.cita.char_start }} a {{ x.cita.char_end }}</dd>{% endif %}
+</dl>
+{% endblock %}

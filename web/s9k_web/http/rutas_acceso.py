@@ -10,7 +10,7 @@ from starlette.responses import HTMLResponse, Response
 from .. import contrasenas
 from ..errores import CredencialesInvalidas, DemasiadosALaVez, DemasiadosIntentos, ErrorLectura, PeticionInvalida
 from .nucleo import AVISOS, Web, formulario, ir
-from .sesion import COOKIE, COOKIE_PREVIA, ENTRAR, origen_de, poner, previa, quitar, token
+from .sesion import CODIGO, COOKIE, COOKIE_PREVIA, ENTRAR, origen_de, poner, previa, quitar, token
 
 #: Un camino de esta misma web: una sola barra al principio y nada que un navegador pueda leer como otro sitio.
 _LOCAL = re.compile(r"/(?:[A-Za-z0-9_:%.~-][A-Za-z0-9_:%./~?=&+-]*)?")
@@ -58,6 +58,32 @@ def registrar(app: FastAPI, web: Web) -> None:
         poner(r, COOKIE, valor)
         quitar(r, COOKIE_PREVIA)
         return r
+
+    def canje(request: Request, estado: int = 200, errores: list[str] | None = None) -> HTMLResponse:
+        valor, nueva = previa(request)
+        r = web.html("codigo.html", estado, csrf=token(valor), errores=errores or [])
+        if nueva:
+            poner(r, COOKIE_PREVIA, valor)
+        return r
+
+    @app.get(CODIGO, response_model=None)
+    def ver_canje(request: Request) -> Response:
+        return canje(request)
+
+    @app.post(CODIGO, response_model=None)
+    def canjear(request: Request) -> Response:
+        """Pone la contraseña con el código recibido. No inicia sesión."""
+        f = formulario(request)
+        nombre, nueva = f.texto("nombre"), f.texto("nueva")
+        if errores := fallos_de_contrasena(nueva, f.texto("repetida"), nombre):
+            return canje(request, PeticionInvalida.estado, errores)
+        try:
+            web.s.cuentas.canjear_codigo(nombre, f.texto("codigo").strip(), nueva, origen_de(request, web.ajustes.proxies))
+        except (CredencialesInvalidas, PeticionInvalida):     # también un nombre imposible: no se dice cuál de las cosas falla
+            return canje(request, CredencialesInvalidas.estado, ["El nombre o el código no son correctos, o el código ya se usó o ha caducado."])
+        except (DemasiadosIntentos, DemasiadosALaVez) as e:
+            return canje(request, e.estado, [e.mensaje_es])
+        return ir(ENTRAR, aviso="contrasena_puesta")
 
     @app.post("/salir", response_model=None)
     def salir(request: Request) -> Response:

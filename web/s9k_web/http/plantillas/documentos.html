@@ -9,7 +9,7 @@
   <thead><tr><th scope="col">Título</th><th scope="col">Fichero</th><th scope="col">Ámbito</th><th scope="col">Fragmentos que ves</th></tr></thead>
   <tbody>
   {% for d in pagina.elementos %}
-  <tr><th scope="row"><bdi>{{ d.titulo }}</bdi></th><td class="ruta">{{ d.ruta }}</td><td>{{ boveda.nombre_ambito(d.ambito_id) or "" }}</td><td>{{ d.fragmentos }}</td></tr>
+  <tr><th scope="row"><a href="{{ boveda.enlace("/documentos/" ~ d.document_id) }}"><bdi>{{ d.titulo }}</bdi></a></th><td class="ruta">{{ d.ruta }}</td><td>{{ boveda.nombre_ambito(d.ambito_id) or "" }}</td><td>{{ d.fragmentos }}</td></tr>
   {% endfor %}
   </tbody>
 </table></div>

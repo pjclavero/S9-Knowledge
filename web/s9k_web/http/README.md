@@ -14,5 +14,10 @@
 - El proxy tiene que **añadir** la dirección del cliente al final de `X-Forwarded-For` y conservar la cabecera `Origin`. Si `S9K_WEB_PROXIES` falta, todas las personas comparten el freno de los inicios de sesión.
 - Las cookies llevan `Secure`: sin HTTPS no se puede entrar (salvo en `localhost`, según el navegador).
 - Una ruta nueva se declara con `response_model=None`, no decide permisos y hereda la protección común: si no es de lectura, exige el formulario con su token. Si lleva un identificador nuevo, hay que añadirlo a `IDS` en `tests/test_http_lectura.py`, que comprueba que lo oculto y lo inexistente dan la misma respuesta.
+- Una orden que cambia lo que se ve va en dos pasos: un GET enseña lo que cambiaría y el POST lleva la huella de lo enseñado. Si ya no coincide, no se aplica y se vuelve a enseñar.
+- El código de una cuenta nueva o restablecida sale una sola vez, en la respuesta de la orden. La persona pone su contraseña en `/codigo`.
+- `?excepcional=si` lee con un acceso excepcional abierto. Es el único caso en que un GET deja rastro: cada lectura se anota. Mientras tanto no se admite ninguna orden sobre la bóveda.
+- El grafo pide las relaciones por vecindades (`POR_PASO`) y no dibuja más de `EN_PANTALLA` entidades. La tabla vale sin JavaScript.
+- `web/herramientas/capturas.py` retrata todas las pantallas, solo en un ejecutor de GitHub. Una ruta de lectura nueva sin su imagen es un fallo.
 - No hay registro de accesos: las direcciones llevan lo que cada persona busca. El del proxy, si se activa, no debería guardar la parte de la consulta.
 - Los fallos no previstos se anotan con su tipo y su lugar, sin el texto de la excepción.

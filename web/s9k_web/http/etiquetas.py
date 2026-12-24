@@ -6,12 +6,13 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from enum import StrEnum
 
-from s9k_contrato.comun import Postura, Severidad, TemporalPrecision, TemporalValue
+from s9k_contrato.comun import NivelVisibilidad, Postura, Severidad, TemporalPrecision, TemporalValue
 from s9k_contrato.conocimiento import AttributionKind, DecidedBy, Modality, Polarity
 from s9k_contrato.ejecucion import JobOperation, JobState, Stage
-from s9k_contrato.web import ClaimView
+from s9k_contrato.web import ClaimView, Permiso
 
 from .. import textos
+from ..vistas import AristaView
 
 _TEXTOS: dict[type[StrEnum], dict[str, str]] = {
     JobState: {"pendiente": "Pendiente", "ejecutando": "En marcha", "parcial": "A medias", "completo": "Completo",
@@ -24,8 +25,18 @@ _TEXTOS: dict[type[StrEnum], dict[str, str]] = {
                         "desconocida": "fecha desconocida", "anio": "solo el año", "periodo": "periodo", "duracion": "duración",
                         "orden_narrativo": "por orden del relato", "orden_sesion": "durante una sesión"},
     Severidad: {"info": "Información", "aviso": "Aviso", "error": "Error"},
+    Permiso: {"ver_referencia": "Ver la referencia", "dirigir": "Dirigir", "ver_secreto": "Ver lo secreto", "ver_futuro": "Ver lo futuro",
+              "clasificar": "Clasificar", "administrar": "Administrar"},
     DecidedBy: {"motor": "el motor", "humano": "una persona"},
 }
+
+#: Los que se pueden elegir al clasificar.
+NIVELES = tuple(n for n in NivelVisibilidad if n != NivelVisibilidad.pendiente_clasificacion)
+#: Lo que hay que saber antes de elegir uno que después no se abre con un permiso.
+AYUDA_NIVEL = {
+    **{n: "Lo verán quien dirige el ámbito y aquellos a quienes se revele." for n in (NivelVisibilidad.grupo, NivelVisibilidad.personaje)},
+    NivelVisibilidad.usuario: "Es de una sola persona: ningún permiso lo abre, tampoco el de quien dirige.",
+    NivelVisibilidad.denegado: "Ningún permiso ni revelación lo abre: nadie podrá volver a decidirlo ni deshacerlo desde la web, tampoco tú."}
 
 
 def es(valor: StrEnum) -> str:
@@ -64,7 +75,15 @@ def instante(d: datetime | float) -> str:
     return d.astimezone().strftime("%d-%m-%Y %H:%M (%Z)")
 
 
-def matices(c: ClaimView, hablante: str | None) -> list[str]:
+def fecha(iso: str) -> str:
+    """La de una corrección, que llega como texto."""
+    try:
+        return instante(datetime.fromisoformat(iso))
+    except ValueError:
+        return iso
+
+
+def matices(c: ClaimView | AristaView, hablante: str | None) -> list[str]:
     """Lo que impide leer la afirmación como un hecho del mundo sin más. Se enseña siempre junto a ella."""
     res = []
     if c.modality != Modality.hecho:
@@ -82,5 +101,5 @@ def anonima(c: ClaimView) -> bool:
     return textos.SIN_NOMBRE in (c.subject_label, c.object_label)
 
 
-def niega(c: ClaimView) -> bool:
+def niega(c: ClaimView | AristaView) -> bool:
     return c.polarity == Polarity.negativa

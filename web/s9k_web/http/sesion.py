@@ -19,7 +19,9 @@ from ..errores import ErrorLectura, PeticionInvalida, SesionNoValida
 #: `__Host-`: el navegador solo la acepta con Secure, sin dominio y para todo el sitio; ningún subdominio puede ponerla.
 COOKIE, COOKIE_PREVIA = "__Host-s9k_sesion", "__Host-s9k_previa"
 CAMPO_CSRF = "csrf"
-ENTRAR = "/entrar"
+ENTRAR, CODIGO = "/entrar", "/codigo"
+#: Las que se usan sin haber entrado.
+SIN_ENTRAR = (ENTRAR, CODIGO)
 CUERPO_MAXIMO, CAMPOS_MAXIMOS = 64 * 1024, 200
 
 Red = ipaddress.IPv4Network | ipaddress.IPv6Network
@@ -89,7 +91,7 @@ async def leer_formulario(request: Request, origenes: frozenset[str]) -> Formula
         f = Formulario(parse_qsl(cuerpo.decode("utf-8"), keep_blank_values=True, errors="strict", max_num_fields=CAMPOS_MAXIMOS))
     except ValueError:                                        # también lo que no es UTF-8
         raise PeticionInvalida from None
-    entrando = request.url.path == ENTRAR
+    entrando = request.url.path in SIN_ENTRAR
     valor = request.cookies.get(COOKIE_PREVIA if entrando else COOKIE)
     if not valor:
         raise FormularioCaducado if entrando else SesionNoValida

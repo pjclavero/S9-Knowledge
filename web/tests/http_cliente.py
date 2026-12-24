@@ -14,7 +14,8 @@ ORIGEN = "https://web.prueba"
 
 def montar(w, **cambios):
     """La aplicación sobre el `Puesto` de las demás pruebas."""
-    s = dict(cuentas=w.cuentas, lectura=w.lectura, ordenes=w.ordenes, accesos=w.accesos, bovedas=lambda: w.lector.bovedas()[0])
+    s = dict(cuentas=w.cuentas, lectura=w.lectura, ordenes=w.ordenes, accesos=w.accesos,
+             bovedas_de=w.directorio.bovedas_de, bovedas=lambda: w.lector.bovedas()[0])
     return crear_aplicacion(Servicios(**{**s, **cambios}), Ajustes.de_textos(ORIGEN))
 
 
@@ -85,3 +86,17 @@ class Navegador:
 def a_la_vista(pagina: str) -> str:
     """Lo que se lee, sin etiquetas."""
     return html.unescape(re.sub("<[^>]*>", " ", pagina))
+
+
+def campos(pagina: str, accion: str) -> dict[str, str]:
+    """Lo que el navegador mandaría con el formulario cuya dirección contiene `accion`, sin tocar nada."""
+    cuerpo = next(c for a, c in re.findall(r'<form method="post" action="([^"]*)"[^>]*>(.*?)</form>', pagina, re.S) if accion in html.unescape(a))
+    res = {}
+    for etiqueta in re.findall("<input[^>]*>", cuerpo):
+        nombre, valor = (re.search(f' {x}="([^"]*)"', etiqueta) for x in ("name", "value"))
+        if nombre and "checkbox" not in etiqueta:
+            res[nombre[1]] = html.unescape(valor[1]) if valor else ""
+    for nombre, opciones in re.findall(r'<select[^>]* name="([^"]*)"[^>]*>(.*?)</select>', cuerpo, re.S):
+        elegida = re.search(r'value="([^"]*)" selected', opciones) or re.search(r'value="([^"]*)"', opciones)
+        res[nombre] = elegida[1]
+    return res
