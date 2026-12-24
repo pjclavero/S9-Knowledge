@@ -302,6 +302,7 @@ class DeshacerView(Modelo):
     desaparecen: list[CambioView] = Field(default_factory=list)
     cambian: list[CambioView] = Field(default_factory=list, description="Con el mismo nivel, otro contenido u otras citas.")
     esperan: list[CambioView] = Field(default_factory=list, description="Quedaría por decidir.")
+    sustituidas: list[ElementoVisible] = Field(default_factory=list, description="Lo que alguien había decidido antes y esto cambia.")
     aviso_es: str | None = None
 
 

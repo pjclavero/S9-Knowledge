@@ -40,13 +40,14 @@ from s9k_integracion.administracion_proveedores import AdministracionProveedores
 from s9k_integracion.cola import ParadasSinVer
 from s9k_integracion.errores import ErrorIntegracion, RegresoCambiado as RegresoYaEsOtro
 from s9k_integracion.escritor import EscritorCanonico, modelo as M
+from s9k_integracion.escritor.alcance import Alcance
 from s9k_integracion.escritor.catalogo import YA_EXISTE
-from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, Contexto, NoAplicable, clave_elemento, ref_de
-from s9k_integracion.escritor.correcciones import ANTES_LA_POSTERIOR, EN_OTRO_AMBITO, aplicar_correccion
-from s9k_integracion.escritor.estado import Borrador
+from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, NoAplicable, clave_elemento, ref_de
+from s9k_integracion.escritor.correcciones import ANTES_LA_POSTERIOR, EN_OTRO_AMBITO
 from s9k_integracion.escritor.fuentes import CLASIFICACION_CAMBIADA
 from s9k_integracion.escritor.lectura import registros_del_elemento
-from s9k_integracion.escritor.reclasificacion import InformeReclasificacion, reproyectar
+from s9k_integracion.escritor.reclasificacion import InformeReclasificacion
+from s9k_integracion.escritor.resolucion import RECLASIFICADO
 from s9k_integracion.escritor.visto import VISTA_CAMBIADA
 
 from .acceso import Seleccion
@@ -120,17 +121,6 @@ def _rechazo_al_deshacer() -> Iterator[None]:
         otro = NoSePuedeDeshacer()
         otro.codigos = getattr(e, "codigos", [])              # type: ignore[attr-defined]
         raise otro from None
-
-
-def _impedimento(cx: _Contexto, codigo: str, antes: Sequence[str]) -> OrdenNoAplicable:
-    """Para quien ya ve todo lo afectado. Que hay otras órdenes, y cuáles, solo si también las ve todas."""
-    e: OrdenNoAplicable = NoSePuedeDeshacer()
-    if codigo == ANTES_LA_POSTERIOR and antes and all(cx.p.correccion(i) is not None for i in antes):
-        e = DeshacerAntesOtra(antes)
-    elif codigo == EN_OTRO_AMBITO:
-        e = AbiertoEnOtroAmbito()
-    e.codigos = [codigo]                                      # type: ignore[attr-defined]
-    return e
 
 
 class _Contexto:
@@ -399,26 +389,24 @@ class ServicioOrdenes:
         if comparar_restriccion(n, NivelVisibilidad(cx.b.nodo(M.DOCUMENTO, document_id)["nivel"])) in ("menor", "igual"):
             return None
         c = self._correccion(cx, CorrectionOp.cambiar_visibilidad, [document_id], {"nivel": n.value}, "ensayo")
-
-        def ensayo(b: Borrador) -> tuple[list[tuple[str, Registro, str]], set[str]]:
-            borrador = Contexto(b, self._reloj())
-            aplicar_correccion(borrador, c)
-            cambios = b.plan().cambiar
-            return [(e, r, nuevo["nivel"]) for e in _CON_NIVEL for i, nuevo in cambios.get(e, ())
-                    if nuevo.get("nivel") and (r := cx.b.nodo(e, i)) is not None], borrador.sustituidas
         with _sin_detalles():
-            cambian, decididas = self._lectura.ensayar(cx.vault_id, ensayo)
+            a = self._escritor.alcance_de(c)
+        if a.codigo is not None:
+            raise _rechazo([a.codigo])
         cerradas, refs = [], set()
-        for etiqueta, r, nivel in cambian:
-            if not cx.p.ve_registro(etiqueta, r["id"]):      # aunque vea lo mismo en otro ámbito: ni su nivel ni que existe
+        for x in a.elementos:
+            r = x.antes
+            if x.etiqueta not in _CON_NIVEL or r is None or x.nivel_antes == x.nivel_despues:
+                continue
+            if not cx.p.ve_registro(x.etiqueta, x.id):       # aunque vea lo mismo en otro ámbito: ni su nivel ni que existe
                 continue
             e = ref_de(r)
             refs.add(clave_elemento(e))
             for v in cx.p.visibles([e]):
-                cerradas.append(PiezaCerradaView(elemento=e, texto_es=v.texto_es, ambito_id=r["ambito_id"], nivel_actual=r["nivel"],
-                                                 nivel_nuevo=nivel))
+                cerradas.append(PiezaCerradaView(elemento=e, texto_es=v.texto_es, ambito_id=r["ambito_id"], nivel_actual=x.nivel_antes,
+                                                 nivel_nuevo=x.nivel_despues))
         cerradas.sort(key=lambda x: (x.elemento.tipo.value, x.texto_es, x.model_dump_json()))
-        suyas = self._sustituidas(cx, decididas)
+        suyas = self._sustituidas(cx, a.decisiones_sustituidas)
         siguen = {r.revelacion_id: r for _, p in self._alcances(cx) for r in p.revelaciones      # también en las partidas que cuelgan de él
                   if r.estado in (None, EstadoRevelacion.vigente) and any(clave_elemento(x.elemento) in refs for x in r.elementos)}
         huella = M.huella("cierre", document_id, n.value, *(x.model_dump_json() for x in cerradas), "sustituidas", *(x.model_dump_json() for x in suyas))
@@ -630,18 +618,6 @@ class ServicioOrdenes:
             return self._clasificar(cx, a.elemento, n, piezas, motivo, vista)
 
     # ------------------------------------------------------------- deshacer
-    def _quedaria(self, cx: _Contexto, c: Correction) -> tuple[int, list[tuple[str, Registro]]]:
-        """La revisión y cómo quedaría cada registro, sin escribir nada: los mismos pasos que da el escritor. Es para enseñarlo; a qué afecta
-        y si se puede lo dice `alcance_de_deshacer`."""
-        def ensayo(b: Borrador) -> tuple[int, list[tuple[str, Registro]]]:
-            borrador = Contexto(b, self._reloj())
-            aplicar_correccion(borrador, c)
-            reproyectar(borrador, c.undo_of)
-            p = b.plan()
-            return borrador.revision, [(e, r) for e, rs in p.crear.items() for r in rs] + [
-                (e, b.nodo(e, i)) for e, filas in p.cambiar.items() for i, _ in filas]
-        return self._lectura.ensayar(cx.vault_id, ensayo)
-
     def _al_deshacer(self, cx: _Contexto, correction_id: str) -> tuple[Registro, DeshacerView, int]:
         """La corrección, lo que cambiaría y la revisión en que se ha mirado todo."""
         for _ in range(REENVIOS):
@@ -651,24 +627,40 @@ class ServicioOrdenes:
             r, permiso = suya
             if not es_deshacible(r):
                 raise NoSePuedeDeshacer
-            quedaria: list[tuple[str, Registro]] = []
             with _rechazo_al_deshacer(), _sin_detalles():
                 a = self._escritor.alcance_de_deshacer(cx.vault_id, correction_id)
-                revision = a.revision
-                if a.codigo is None and revision == cx.b.revision:
-                    revision, quedaria = self._quedaria(cx, self._correccion(cx, CorrectionOp.deshacer, r["objetivos"], {}, "ensayo", correction_id))
-            if not a.revision == revision == cx.b.revision:  # se ha publicado algo entretanto
+            if a.revision != cx.b.revision:                  # se ha publicado algo entretanto
                 cx = self._autorizar(cx.persona_id, cx.vault_id, cx.ambito_id, _DE_CORREGIR)
                 continue
-            if not cx.p.ve_afectados(a.elementos, permiso, {(e, x["id"]): x for e, x in quedaria}):
+            if not cx.p.ve_afectados(a, permiso):
                 raise NoSePuedeDeshacer                      # antes de esto no se dice nada, tampoco qué lo impide
             if a.codigo is not None:
-                raise _impedimento(cx, a.codigo, a.deshacer_antes)
-            v = cx.p.al_deshacer(quedaria, permiso)
-            if v is None:
-                raise NoSePuedeDeshacer
-            return r, v, revision
+                raise self._impedimento(cx, a)
+            return r, cx.p.al_deshacer(a, self._sustituidas(cx, a.decisiones_sustituidas)), a.revision
         raise NoDisponible
+
+    def _impedimento(self, cx: _Contexto, a: Alcance) -> OrdenNoAplicable:
+        """Para quien ya ve todo lo afectado. Que hay otras órdenes, y cuáles, solo si también las ve todas; que algo está ahora en otro
+        ámbito, solo si allí ve los documentos que lo dicen."""
+        e: OrdenNoAplicable = NoSePuedeDeshacer()
+        if a.codigo == ANTES_LA_POSTERIOR and a.deshacer_antes and all(cx.p.correccion(i) is not None for i in a.deshacer_antes):
+            e = DeshacerAntesOtra(a.deshacer_antes)
+        elif a.codigo == EN_OTRO_AMBITO and self._ve_adonde_fue(cx, a):
+            e = AbiertoEnOtroAmbito()
+        e.codigos = [a.codigo]                                # type: ignore[attr-defined]
+        return e
+
+    def _ve_adonde_fue(self, cx: _Contexto, a: Alcance) -> bool:
+        """De lo que se fue con su documento. Si no se sabe adónde, no."""
+        def ve(document_id: str) -> bool:
+            d = cx.b.nodo(M.DOCUMENTO, document_id)
+            try:
+                return d is not None and self._lectura.alcance(cx.b, cx.persona_id, d["ambito_id"])[1].ve_registro(M.DOCUMENTO, document_id)
+            except NoEncontrado:
+                return False
+        idos = [x for x in a.elementos if (x.antes or {}).get("motivo_estado") == RECLASIFICADO]
+        docs = [cx.p.documentos_de(x.id) if x.etiqueta == M.AFIRMACION else set() for x in idos]
+        return bool(docs) and all(ds and all(ve(i) for i in ds) for ds in docs)
 
     def que_deshace(self, persona_id: str, vault_id: str, ambito_id: str, correction_id: str) -> DeshacerView:
         """Lo que se abriría, se cerraría o cambiaría. Su `huella` se devuelve en `deshacer`. Las correcciones: `Consultas.historial`."""

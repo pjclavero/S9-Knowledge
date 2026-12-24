@@ -8,7 +8,7 @@ from dataclasses import replace
 import pytest
 from escritor_fabrica import decision
 
-from mundo import ANA, BRUNO, EVA, P1, P1_, P2_, PUERTO, R, SOMBRA, TREGUA, V, Destinatario, Lote, Mundo, corregir, derive_id, elemento
+from mundo import ANA, BRUNO, EVA, P1, P1_, P2, P2_, PUERTO, R, SOMBRA, TREGUA, V, Destinatario, Lote, Mundo, corregir, derive_id, elemento
 from ocultaciones import BUSCA, CANTA, COMPRA, DAMA, FUE, RETOCADO, SECRETO, cuaderno, dama, ocultar_pasaje
 from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.ids import sesion_id
@@ -614,10 +614,9 @@ def rechaza(w, monkeypatch, codigo, veces=1):
     return mandadas
 
 
-@pytest.mark.parametrize("codigo, clase", [("DESHACER_ANTES_LA_POSTERIOR", NoSePuedeDeshacer), ("APERTURA_EN_OTRO_AMBITO", AbiertoEnOtroAmbito),
-                                           ("CORRECCION_NO_APLICABLE", NoSePuedeDeshacer)])
-def test_lo_que_impide_deshacer_se_explica_sin_nombrarlo(w, monkeypatch, codigo, clase):
-    """La orden posterior no consta para quien pregunta: ni se le dice que la hay."""
+@pytest.mark.parametrize("codigo", ["DESHACER_ANTES_LA_POSTERIOR", "APERTURA_EN_OTRO_AMBITO", "CORRECCION_NO_APLICABLE"])
+def test_lo_que_impide_deshacer_no_se_dice_a_quien_no_lo_ve(w, monkeypatch, codigo):
+    """Ni que hay una orden posterior, ni que algo está ahora en otro ámbito."""
     o, d = w.ordenes, w["directora"]
     o.clasificar(d, V, P1_, af("rumor"), "secreto", "m")
     x, = del_rumor(w)
@@ -627,7 +626,7 @@ def test_lo_que_impide_deshacer_se_explica_sin_nombrarlo(w, monkeypatch, codigo,
     assert json.loads(w.registro()[-1]["detalle"])["codigos"] == [codigo]
     monkeypatch.setattr(w.mundo.esc, "alcance_de_deshacer", lambda *a: replace(alcance(*a), codigo=codigo, mensaje_es="Sombra lo impide",
                                                                                deshacer_antes=[derive_id("cor", V, "otra")]))
-    assert error(o.que_deshace, d, V, P1_, x.correction_id) == (clase, clase.mensaje_es, (clase.mensaje_es,))
+    assert error(o.que_deshace, d, V, P1_, x.correction_id) == (NoSePuedeDeshacer, NoSePuedeDeshacer.mensaje_es, (NoSePuedeDeshacer.mensaje_es,))
     assert not ve(w, "jugador", "rumor", ambito_id=P1_)
 
 
@@ -643,6 +642,21 @@ def test_se_dice_que_orden_posterior_hay_que_deshacer_antes(w):
     for i in (segunda, primera):
         o.deshacer(d, V, P1_, i, "m", huella=o.que_deshace(d, V, P1_, i).huella)
     assert SECRETO.encode() in w.abrir("jugador", ambito_id=P1_).exportar()
+
+
+def test_que_algo_esta_en_otro_ambito_se_dice_solo_a_quien_lo_ve_alli(w):
+    o, g, doc = w.ordenes, w["general"], derive_id("doc", V, "vuelo")
+    l = Lote("vuelo", ambito=P2, nivel="partida", doc="vuelo")
+    a = l.frase("Telmo vuela de noche")
+    l.afirma(l.entidad("Telmo", a), "vuela", "de noche", a, clave="vuelo")
+    w.mundo.lote(l)
+    for n in ("secreto", "partida"):
+        o.clasificar(g, V, P2_, af("vuelo"), n, n)
+    abre = w.abrir("general", ambito_id=P2_).historial(af("vuelo"))[-1].correction_id
+    mover = lambda **k: o.reclasificar_documento(g, V, P2_, doc, P1_, "era de otra partida", **k)  # noqa: E731
+    mover(huella_simulada=mover().huella)
+    assert error(o.que_deshace, g, V, P2_, abre)[0] is AbiertoEnOtroAmbito
+    assert error(o.que_deshace, w["directora2"], V, P2_, abre)[0] is NoSePuedeDeshacer
 
 
 def test_lo_que_llega_justo_al_deshacer_no_se_abre_sin_haberlo_visto(w, monkeypatch):
