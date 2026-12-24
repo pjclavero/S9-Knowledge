@@ -211,17 +211,17 @@ class Contexto:
             self.b.cambiar(etiqueta, ident, nivel_propio=combinar_restrictivo(*niveles).value)
 
     def comprobar_formato(self) -> None:
-        """Lo que publicó una versión anterior del escritor no dice qué lo restringe: reabrirlo podría enseñar de más."""
-        if self.revision and self._formato < M.FORMATO:
-            raise NoAplicable(FORMATO_ANTERIOR, "esta bóveda se publicó con una versión anterior del escritor y no consta todo lo que "
-                              "restringe a cada pieza: no se deshace ni se reabre nada; republica sus documentos en una bóveda limpia")
+        """Antes de cualquier orden: en lo que publicó otra versión del escritor no consta qué restringe a cada pieza, y tocarlo
+        podría enseñar de más. Se puede leer."""
+        if self.revision and self._formato != M.FORMATO:
+            raise NoAplicable(FORMATO_ANTERIOR, "esta bóveda se publicó con otra versión del escritor: solo se puede leer. Para "
+                              "publicar o corregir, republica sus documentos en una bóveda limpia")
 
     def reabrir(self, etiqueta: str, r: Registro, nivel: NivelVisibilidad, *, fusiones_desde: int = -1,
                 con_unidas: bool = True) -> NivelVisibilidad:
         """ÚNICO punto por el que pasa toda pieza que vuelve a abrirse sin que nadie la nombre: al deshacer, al decidir de una vez o
         siguiendo a sus citas. `nivel`: el que le darían los demás. Nunca menos que el suyo propio ni, si cuelga de una entidad
         absorbida o se le ha unido otra pieza, que el de ellas (`fusiones_desde`: solo las posteriores a esa revisión)."""
-        self.comprobar_formato()
         propio = [NivelVisibilidad(r["nivel_propio"])] if r.get("nivel_propio") else []
         unidas = self.unidas(etiqueta, r, fusiones_desde) if con_unidas else []
         return combinar_restrictivo(nivel, *propio, *self.por_sus_fusiones(etiqueta, r, fusiones_desde), *unidas)

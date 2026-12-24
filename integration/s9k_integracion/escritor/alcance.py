@@ -100,6 +100,7 @@ class Alcance:
 
 def planificar_correccion(cx: Contexto, c: Correction) -> Efecto:
     """Todos los pasos de una corrección sobre el borrador, con sus comprobaciones. Repetir una ya aplicada no hace nada."""
+    cx.comprobar_formato()
     deshace = c.op == CorrectionOp.deshacer and cx.b.nodo(M.CORRECCION, c.correction_id) is None
     try:
         efecto = aplicar_correccion(cx, c)

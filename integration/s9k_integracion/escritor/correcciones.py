@@ -440,7 +440,6 @@ def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
     previa = cx.b.nodo(M.CORRECCION, c.undo_of)
     if previa is None or previa["estado"] != "vigente":
         raise _no("la corrección que se quiere deshacer no existe o ya está deshecha", c.undo_of)
-    cx.comprobar_formato()
     op = CorrectionOp(previa["op"])
     if op in (CorrectionOp.revelar, CorrectionOp.revocar_revelacion, CorrectionOp.deshacer):
         raise _no("una revelación se anula con revocar_revelacion, y lo revocado se revela de nuevo con otra generación: "

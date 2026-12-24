@@ -156,6 +156,19 @@ def test_equivalencia_y_privacidad_solo_las_visibles(mundo):
     assert next(x for x in privada if x.entity_id == ent("raiz")).evidences
 
 
+def test_una_equivalencia_no_se_da_a_quien_no_ve_ninguna_de_sus_citas(mundo):
+    """Tampoco cuando la cita se oculta después y la equivalencia se quedó con su nivel."""
+    l = Lote("eq", ambito=P1, nivel="partida", doc="eq")
+    e = l.frase("Ana es la de Bruma")
+    l.opera("equivalencia", [l.referir(ent("raiz")), l.referir(ent("p1"))], e)
+    publicar(mundo, l)
+    c = CandidatasPublicadas(mundo.almacen)
+    assert c.get(V, [ent("raiz")], alcance=alcance())[0].equivalent_entity_ids == [ent("p1")]
+    corregir(mundo, "cambiar_visibilidad", [e], {"nivel": "secreto"})
+    assert all(c.get(V, [i], alcance=alcance())[0].equivalent_entity_ids == [] for i in (ent("raiz"), ent("p1")))
+    assert c.get(V, [ent("raiz")], alcance=alcance(nivel="secreto"))[0].equivalent_entity_ids == [ent("p1")]
+
+
 def test_el_motor_del_producto_consulta_lo_publicado(mundo, tmp_path):
     """Por el puerto que ya usa el motor (`EngineContext.lookup`): la fábrica lo recibe y no registra nada aparte."""
     from s9k_integracion import comprobacion

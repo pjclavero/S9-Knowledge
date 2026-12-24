@@ -119,7 +119,7 @@ UNICAS: dict[str, tuple[tuple[str, ...], ...]] = {
 
 
 #: Versión de lo que el escritor guarda de cada pieza (`S9KBoveda.formato`, puesta con la primera escritura y nunca después).
-#: Súbela cuando deshacer o reabrir dependan de un dato que lo ya publicado no tenga.
+#: Súbela cuando se dependa de un dato que lo ya publicado no tenga: lo escrito con otra versión solo se puede leer.
 FORMATO = 1
 
 

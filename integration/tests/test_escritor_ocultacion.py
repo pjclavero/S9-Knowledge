@@ -9,7 +9,7 @@ from escritor_fabrica import P1, P2, V, Lote, elemento, ent
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Correction
 from s9k_integracion.escritor import modelo as M, ocultacion
-from s9k_integracion.escritor.contexto import ETIQUETA_DE
+from s9k_integracion.escritor.contexto import ETIQUETA_DE, NoAplicable
 from s9k_integracion.escritor.estado import Borrador
 from s9k_integracion.escritor.lectura import estado_para, ver_afirmacion, visible
 from test_escritor import T0, _sin_primero, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
@@ -749,25 +749,36 @@ def test_lo_que_se_le_unio_mientras_estaba_cerrado_no_se_olvida_al_reabrirlo(esc
     assert que == "equivalencia" or hechos(CANTA).isdisjoint(a_la_vista(esc)[0])
 
 
-@pytest.mark.parametrize("formato", [None, M.FORMATO - 1])
-def test_lo_publicado_con_un_escritor_anterior_ni_se_deshace_ni_se_reabre(esc, formato):  # noqa: F811
+@pytest.mark.parametrize("formato", [None, M.FORMATO - 1, M.FORMATO + 1])
+def test_lo_publicado_con_otra_version_del_escritor_solo_se_lee(esc, formato):  # noqa: F811
     publicar(esc, l := version(1, V1))
     ocultar(esc, l, "cita")
     publicar(esc, l := version(2, [[CANTA], [NUEVA], [MAR]]))
+    hecho, vista = nodos(esc, M.AFIRMACION, nivel="partida")[0]["id"], a_la_vista(esc)
 
     def envejecer(tx):
         b = Borrador(tx)
         b.cambiar(M.BOVEDA, V, formato=formato)
         tx.ejecutar(b.plan())
     esc.almacen.en_transaccion(V, envejecer)
-    publicar(esc, ajeno())                                                    # publicar de nuevo no la pone al día
     antes = esc.almacen.volcado(V)
-    for op, payload, kw in (("deshacer", {}, {"undo_of": derive_id("cor", V, "cambiar_visibilidad", "1")}),
-                            ("cambiar_visibilidad", {"nivel": "partida", "por_decidir": True}, {})):
-        r = corregir(esc, op, [l.doc], payload, n="tarde", estado="rechazado", **kw)
-        assert codigos(r) == {"FORMATO_ANTERIOR"} and "bóveda limpia" in r.rejected[0].message_es
-    assert esc.almacen.volcado(V) == antes
-    corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="cierra")      # cerrar, siempre se puede
+    dichos = {r.rejected[0].message_es for r in (
+        esc.publish(*ajeno().lote()),
+        corregir(esc, "deshacer", [l.doc], undo_of=derive_id("cor", V, "cambiar_visibilidad", "1"), n="a", estado="rechazado"),
+        corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "partida", "por_decidir": True}, n="b", estado="rechazado"),
+        corregir(esc, "cambiar_visibilidad", [hecho], {"nivel": "general"}, n="c", estado="rechazado"),
+        corregir(esc, "retractar", [hecho], n="d", estado="rechazado"),
+        esc.registrar_ambito(P2, "Otro nombre", "direccion")) if codigos(r) == {"FORMATO_ANTERIOR"} or pytest.fail(str(r))}
+    for orden in (lambda: esc.retirar_fuente(V, l.doc, autor="d", motivo="m"), lambda: esc.migrar_claves(V, "d", "m"),
+                  lambda: esc.reclasificar_ambito(V, l.doc, P2.ambito_id, "d", "m")):
+        with pytest.raises(NoAplicable) as e:
+            orden()
+        assert e.value.codigo == "FORMATO_ANTERIOR"
+        dichos.add(e.value.mensaje_es)
+    previsto = esc.alcance_de(Correction(schema_version="1.2.0", correction_id=derive_id("cor", V, "previsto"), vault_id=V, op="retractar",
+                                         target_ids=[hecho], reason_es="p", author="d", created_at=T0))
+    assert len(dichos | {previsto.mensaje_es}) == 1 and "bóveda limpia" in previsto.mensaje_es
+    assert esc.almacen.volcado(V) == antes and a_la_vista(esc) == vista
 
 
 def test_una_version_nueva_no_vuelve_a_trocear_las_citas_publicadas(monkeypatch):
