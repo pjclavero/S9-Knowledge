@@ -9,7 +9,7 @@
   <thead><tr><th scope="col">Título</th><th scope="col">Fichero</th><th scope="col">Ámbito</th><th scope="col">Fragmentos que ves</th></tr></thead>
   <tbody>
   {% for d in pagina.elementos %}
-  <tr><th scope="row"><a href="{{ boveda.enlace("/documentos/" ~ d.document_id) }}"><bdi>{{ d.titulo }}</bdi></a></th><td class="ruta">{{ d.ruta }}</td><td>{{ boveda.nombre_ambito(d.ambito_id) or "" }}</td><td>{{ d.fragmentos }}</td></tr>
+  <tr><th scope="row"><a href="{{ boveda.enlace("/documentos/" ~ d.document_id) }}"><bdi>{{ d.titulo }}</bdi></a></th><td data-titulo="Fichero" class="ruta">{{ d.ruta }}</td><td data-titulo="Ámbito">{{ boveda.nombre_ambito(d.ambito_id) or "" }}</td><td data-titulo="Fragmentos que ves">{{ d.fragmentos }}</td></tr>
   {% endfor %}
   </tbody>
 </table></div>
@@ -32,10 +32,10 @@
   {% set p = t.progreso %}
   <tr>
     <th scope="row" class="ruta">{{ t.ruta }}</th>
-    <td>{{ p.state|es }}{% if p.state == "ejecutando" %}: {{ p.stage|es }}{% endif %}{% if t.requiere_decision %} <span class="marca-matiz">Parado: espera una decisión</span>{% endif %}</td>
-    <td>{% if p.chunks_total %}<progress max="{{ p.chunks_total }}" value="{{ p.chunks_processed }}" aria-label="Avance de {{ t.ruta }}"></progress> {{ p.chunks_processed }} de {{ p.chunks_total }} fragmentos{% if p.chunks_failed %}, {{ p.chunks_failed }} con fallo{% endif %}{% else %}Total sin conocer todavía{% endif %}</td>
-    <td>{% if p.issues %}<details><summary>{{ p.issues|length }}</summary><ul>{% for i in p.issues %}<li>{{ i.severity|es }}: {{ i.message_es }}</li>{% endfor %}</ul></details>{% else %}Ninguna{% endif %}</td>
-    <td>{{ p.updated_at|instante }}</td>
+    <td data-titulo="Estado">{{ p.state|es }}{% if p.state == "ejecutando" %}: {{ p.stage|es }}{% endif %}{% if t.requiere_decision %} <span class="marca-matiz">Parado: espera una decisión</span>{% endif %}</td>
+    <td data-titulo="Avance">{% if p.chunks_total %}<progress max="{{ p.chunks_total }}" value="{{ p.chunks_processed }}" aria-label="Avance de {{ t.ruta }}"></progress> {{ p.chunks_processed }} de {{ p.chunks_total }} fragmentos{% if p.chunks_failed %}, {{ p.chunks_failed }} con fallo{% endif %}{% else %}Total sin conocer todavía{% endif %}</td>
+    <td data-titulo="Incidencias">{% if p.issues %}<details><summary>{{ p.issues|length }}</summary><ul>{% for i in p.issues %}<li>{{ i.severity|es }}: {{ i.message_es }}</li>{% endfor %}</ul></details>{% else %}Ninguna{% endif %}</td>
+    <td data-titulo="Actualizado">{{ p.updated_at|instante }}</td>
   </tr>
   {% endfor %}
   </tbody>

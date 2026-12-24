@@ -155,6 +155,7 @@ def test_la_ficha_ensena_relaciones_matices_y_citas_segun_quien_mira(app, w):
     for texto in ("Ana vive en Puerto", "vive en", "Bruno", "el anillo", "en 1302"):
         assert texto in general, texto
     assert "Sombra" in general and "Sombra" not in jugador and "Ana vive en Puerto" in jugador
+    assert re.search("Hay otra que dice lo mismo. Se distinguen en: la fuente, cuándo, quién puede verla", general) and "Hay otra" not in jugador
     de_bruno = a_la_vista(dentro(app, "jugador").ver(f"/bovedas/{V}/entidades/{BRUNO}?ambito={P1_}").texto)
     assert re.search(r"roba\s+el grano\s+Rumor\s+rumorea", de_bruno)        # un rumor no parece un hecho
     assert re.search(r"desea a\s+Eva\s+deseo", de_bruno)

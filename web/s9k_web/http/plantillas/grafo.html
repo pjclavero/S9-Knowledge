@@ -15,7 +15,12 @@
   </div>
   <p class="estado" role="status"></p>
   <div class="lienzo"></div>
-  <p class="ayuda">Elige una entidad para ver sus relaciones y ampliarla. Con el teclado: tabulador para entrar en el dibujo, flechas para pasar de una a otra e Intro para elegir. Una línea discontinua no es un hecho sin más: un rumor, una hipótesis, un deseo.</p>
+  <ul class="leyenda" aria-label="Qué es cada línea">
+    <li><svg viewBox="0 0 44 14" aria-hidden="true"><path d="M 2 7 H 42"/></svg>Lo afirma una fuente</li>
+    <li class="negada"><svg viewBox="0 0 44 14" aria-hidden="true"><path d="M 2 7 H 42"/><path class="aspa" d="M 17 2 L 27 12 M 17 12 L 27 2"/></svg>Lo niega: esa relación no se da</li>
+    <li class="matizada"><svg viewBox="0 0 44 14" aria-hidden="true"><path d="M 2 7 H 42"/></svg>No es un hecho sin más: un rumor, una hipótesis, un deseo</li>
+  </ul>
+  <p class="ayuda">Elige una entidad para ver sus relaciones y ampliarla. Con el teclado: tabulador para entrar en el dibujo, flechas para pasar de una a otra e Intro para elegir.</p>
   <div class="panel" hidden></div>
 </section>
 <section aria-labelledby="tabla">
@@ -28,8 +33,8 @@
   <thead><tr><th scope="col">De</th><th scope="col">Relación</th><th scope="col">A</th><th scope="col">Matices</th><th scope="col">Afirmación</th></tr></thead>
   <tbody>
   {% for a in g.edges %}
-  <tr><td>{{ nodo(a.source) }}</td><td>{% if niega(a) %}<strong>no</strong> {% endif %}{{ a.predicate.label_es }}</td><td>{{ nodo(a.target) }}</td>
-  <td>{% for x in marcas[a.claim_id] %}<span class="marca-matiz">{{ x }}</span> {% endfor %}</td><td><a href="{{ boveda.enlace("/afirmaciones/" ~ a.claim_id) }}">Ver su cita</a></td></tr>
+  <tr><td data-titulo="De">{{ nodo(a.source) }}</td><td data-titulo="Relación">{% if niega(a) %}<strong>no</strong> {% endif %}{{ a.predicate.label_es }}</td><td data-titulo="A">{{ nodo(a.target) }}</td>
+  <td data-titulo="Matices">{% for x in marcas[a.claim_id] %}<span class="marca-matiz">{{ x }}</span> {% endfor %}</td><td data-titulo="Afirmación"><a href="{{ boveda.enlace("/afirmaciones/" ~ a.claim_id) }}">Ver su cita</a></td></tr>
   {% endfor %}
   </tbody>
 </table></div>

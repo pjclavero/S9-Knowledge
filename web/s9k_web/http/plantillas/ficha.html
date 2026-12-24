@@ -5,8 +5,9 @@
 {% if cs %}
 <section>
   <h2>{{ titulo }} <span class="cuenta">({{ cs|length }})</span></h2>
+  {% set repetidas = gemelas(cs) %}
   <ul class="afirmaciones">
-    {% for c in cs[:limite] %}{{ m.afirmacion(boveda, c, f.entity_id) }}{% endfor %}
+    {% for c in cs[:limite] %}{{ m.afirmacion(boveda, c, f.entity_id, repetidas.get(c.claim_id)) }}{% endfor %}
   </ul>
   {% if cs|length > limite %}<p>Se enseñan {{ limite }} de {{ cs|length }}. <a href="{{ boveda.enlace("/entidades/" ~ f.entity_id ~ "/afirmaciones") }}">Ver todas sus afirmaciones</a></p>{% endif %}
 </section>

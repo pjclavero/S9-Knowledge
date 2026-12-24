@@ -9,7 +9,7 @@
   <tbody>
   {% for c in cuentas %}
   <tr><th scope="row"><a href="/administracion/cuentas/{{ c.persona_id }}">{{ c.nombre }}</a></th>
-    <td>{{ "Activa" if c.activa else "Desactivada" }}</td><td>{{ "Sí" if c.administra_sistema else "No" }}</td></tr>
+    <td data-titulo="Estado">{{ "Activa" if c.activa else "Desactivada" }}</td><td data-titulo="Administra el sistema">{{ "Sí" if c.administra_sistema else "No" }}</td></tr>
   {% endfor %}
   </tbody>
 </table></div>

@@ -275,6 +275,18 @@ CULPABLES = """((ancho) => { const res = [];
   return [document.documentElement.scrollWidth, res.slice(0, 5)]; })"""
 
 
+#: Lo que hay que desplazar para ver, aunque la página quepa: en una tabla puede ser justo el dato que se confirma.
+RECORTADO = """[...document.body.querySelectorAll('*')].filter((e) => e instanceof HTMLElement && !['INPUT', 'SELECT', 'THEAD'].includes(e.tagName)
+  && getComputedStyle(e).overflowX !== 'visible' && e.scrollWidth > e.clientWidth + 1)
+  .map((e) => `${e.tagName.toLowerCase()}.${e.className}: ${e.scrollWidth} en ${e.clientWidth}`).slice(0, 5)"""
+#: Un enlace o una marca pegados a la palabra de al lado.
+PEGADO = """[...document.querySelectorAll('main a, main [class^=marca-]')].filter((e) => {
+  const texto = (n) => (n && n.nodeType === 3 ? n.data : '');
+  return /[\\p{L}\\p{N}]$/u.test(texto(e.previousSibling)) || /^[\\p{L}\\p{N}]/u.test(texto(e.nextSibling)); }).map((e) => e.textContent).slice(0, 5)"""
+#: En el dibujo, una relación negada lleva su marca; y ninguna otra.
+NEGADAS = "[...document.querySelectorAll('#grafo .arista')].filter((e) => e.classList.contains('negada') !== !!e.querySelector('.aspa')).length"
+
+
 def retratar(chrome: Chrome, direccion: str, p: Pagina, ruta: str, modo: str, oscuro: bool, destino: Path) -> list[str]:
     """Los fallos de una página. Guarda su imagen aunque los tenga."""
     ancho, alto, movil = MODOS[modo]
@@ -315,6 +327,11 @@ def retratar(chrome: Chrome, direccion: str, p: Pagina, ruta: str, modo: str, os
         real, culpables = evaluar(f"{CULPABLES}({ancho})")
         if real > ancho:
             fallos.append(f"mide {real} de ancho y caben {ancho}: {', '.join(culpables) or 'sin localizar'}")
+        for dice, js in (("hay que desplazarlo para verlo entero", RECORTADO), ("sin separación", PEGADO)):
+            if hay := evaluar(js):
+                fallos.append(f"{dice}: {'; '.join(hay)}")
+        if evaluar(NEGADAS) or (p.nombre == "grafo" and not evaluar("document.querySelectorAll('#grafo .negada .aspa').length")):
+            fallos.append("una relación negada se dibuja como si se afirmara")
         t = chrome.orden("Page.getLayoutMetrics", s)["cssContentSize"]
         imagen = chrome.orden("Page.captureScreenshot", s, format="png", captureBeyondViewport=True,
                               clip={"x": 0, "y": 0, "width": max(ancho, t["width"]), "height": min(max(alto, t["height"]), 8000), "scale": 1})

@@ -3,6 +3,7 @@
 Un valor sin texto es un fallo del programa (`KeyError`), nunca un código en pantalla."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from enum import StrEnum
 
@@ -103,3 +104,21 @@ def anonima(c: ClaimView) -> bool:
 
 def niega(c: ClaimView | AristaView) -> bool:
     return c.polarity == Polarity.negativa
+
+
+def gemelas(cs: Sequence[ClaimView]) -> dict[str, str]:
+    """Las que dicen lo mismo con las mismas palabras se publican aparte si algo las distingue: en qué, para que no parezcan un error."""
+    grupos: dict[tuple, list[ClaimView]] = {}
+    for c in cs:
+        grupos.setdefault((c.subject_id, c.predicate.code, c.object_entity_id, c.object_label, c.polarity), []).append(c)
+    distinguen = {
+        "la fuente": lambda c: sorted({e.vault_path for e in c.evidences}), "cuándo": lambda c: c.valid_time, "la vigencia": lambda c: c.vigencia,
+        "los detalles": lambda c: c.qualifiers, "si es un hecho o no": lambda c: (c.modality, c.attribution), "el estado": lambda c: c.state,
+        "el ámbito": lambda c: c.ambito_id, "quién puede verla": lambda c: c.nivel_visibilidad}
+    res = {}
+    for iguales in grupos.values():
+        if len(iguales) > 1:
+            en = [t for t, dato in distinguen.items() if any(dato(c) != dato(iguales[0]) for c in iguales[1:])] or ["las citas"]
+            cuantas = "otra que dice" if len(iguales) == 2 else f"otras {len(iguales) - 1} que dicen"
+            res |= {c.claim_id: f"Hay {cuantas} lo mismo. Se distinguen en: {', '.join(en)}." for c in iguales}
+    return res

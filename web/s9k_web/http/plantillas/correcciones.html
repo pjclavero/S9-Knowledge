@@ -10,8 +10,8 @@
   <tbody>
   {% for x, op in pagina.elementos %}
   <tr>
-    <th scope="row">{{ op|es }}</th><td>{{ x.author }}</td><td>{{ x.created_at|instante }}</td><td>{{ x.reason_es }}</td>
-    <td>{% if x.undone %}Deshecha{% elif op not in otras and boveda.puede_clasificar() %}<a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer") }}">Ver qué cambiaría</a>{% else %}No se deshace desde aquí{% endif %}</td>
+    <th scope="row">{{ op|es }}</th><td data-titulo="Quién">{{ x.author }}</td><td data-titulo="Cuándo">{{ x.created_at|instante }}</td><td data-titulo="Motivo">{{ x.reason_es }}</td>
+    <td data-titulo="Deshacer">{% if x.undone %}Deshecha{% elif op not in otras and boveda.puede_clasificar() %}<a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer") }}">Ver qué cambiaría</a>{% else %}No se deshace desde aquí{% endif %}</td>
   </tr>
   {% endfor %}
   </tbody>

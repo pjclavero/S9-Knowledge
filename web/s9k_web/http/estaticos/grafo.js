@@ -143,11 +143,19 @@
 
   /* ---------------------------------------------------------------- dibujo */
   function trazar(a) {
-    const p = nodos.get(a.de), q = nodos.get(a.a), { camino, texto, punta } = a.piezas;
+    const p = nodos.get(a.de), q = nodos.get(a.a), { camino, texto, punta, aspa, fondo } = a.piezas;
+    /* El texto va sobre un fondo: si no, la línea asoma entre las palabras. */
+    const tapar = () => {
+      const c = texto.getBBox();
+      for (const [k, v] of Object.entries({ x: c.x - 3, y: c.y - 1, width: c.width + 6, height: c.height + 2 })) fondo.setAttribute(k, v);
+    };
+    const tachar = (x, y) => { if (aspa) aspa.setAttribute("d", `M ${x - 6} ${y - 6} L ${x + 6} ${y + 6} M ${x - 6} ${y + 6} L ${x + 6} ${y - 6}`); };
     if (p === q) {
       camino.setAttribute("d", `M ${p.x - 6} ${p.y - RADIO} C ${p.x - 40} ${p.y - 60}, ${p.x + 40} ${p.y - 60}, ${p.x + 6} ${p.y - RADIO}`);
       texto.setAttribute("x", p.x);
       texto.setAttribute("y", p.y - 52);
+      tachar(p.x + 23, p.y - 40);
+      tapar();
       return;
     }
     /* Las que unen las mismas dos entidades se separan en curvas. El lado no depende de cuál es el origen. */
@@ -160,7 +168,10 @@
     const [ax, ay] = hacia(p, RADIO + 1), [bx, by, ux, uy] = hacia(q, RADIO + (a.dirigida ? 3 : 1));
     camino.setAttribute("d", `M ${ax} ${ay} Q ${cx} ${cy} ${bx} ${by}`);
     texto.setAttribute("x", (ax + 2 * cx + bx) / 4);
-    texto.setAttribute("y", (ay + 2 * cy + by) / 4 - 3);
+    texto.setAttribute("y", (ay + 2 * cy + by) / 4 + 4);
+    tapar();
+    const t = 0.78, enCurva = (desde, medio, fin) => (1 - t) * (1 - t) * desde + 2 * t * (1 - t) * medio + t * t * fin;
+    tachar(enCurva(ax, cx, bx), enCurva(ay, cy, by));             // cerca del destino, lejos del texto
     if (punta) {                                    // de la base, a 10 del borde, a la entidad de destino
       const x = bx + ux * 10, y = by + uy * 10;
       punta.setAttribute("points", `${bx},${by} ${x - uy * 5},${y + ux * 5} ${x + uy * 5},${y - ux * 5}`);
@@ -181,12 +192,13 @@
     }
     for (const varias of pares.values()) varias.forEach((a, i) => { a.curva = (i - (varias.length - 1) / 2) * 44; });
     for (const a of aristas.values()) {
-      const g = enSvg("g", `arista${a.matices.length ? " matizada" : ""}${aristas.size <= CON_TEXTO ? " con-texto" : ""}`);
+      const g = enSvg("g", `arista${a.matices.length ? " matizada" : ""}${a.niega ? " negada" : ""}${aristas.size <= CON_TEXTO ? " con-texto" : ""}`);
       const camino = enSvg("path"), texto = enSvg("text"), punta = a.dirigida && a.de !== a.a ? enSvg("polygon") : null;
+      const aspa = a.niega ? enSvg("path", "aspa") : null, fondo = enSvg("rect");
       texto.textContent = corto(relacion(a)) + (a.matices.length ? ` (${a.matices.join(", ")})` : "");
       g.setAttribute("aria-hidden", "true");
-      g.append(camino, ...(punta ? [punta] : []), texto);
-      a.piezas = { camino, texto, punta };
+      g.append(camino, ...(punta ? [punta] : []), ...(aspa ? [aspa] : []), fondo, texto);
+      a.piezas = { camino, texto, punta, aspa, fondo };
       a.grupo = g;
       capaAristas.append(g);
       trazar(a);
@@ -215,15 +227,17 @@
   function filas() {
     if (!tabla) return;
     if (recorte) recorte.hidden = !nodos.get(centro).recortado;
-    const celda = (...hijos) => {
+    const celda = (titulo, ...hijos) => {
       const td = de("td");
+      td.dataset.titulo = titulo;
       td.append(...hijos);
       return td;
     };
     tabla.replaceChildren(...[...aristas.values()].map((a) => {
       const tr = de("tr"), p = nodos.get(a.de), q = nodos.get(a.a);
-      tr.append(celda(enlace(p.nombre, p.grafo)), celda(...(a.niega ? [de("strong", "no"), " "] : []), a.relacion), celda(enlace(q.nombre, q.grafo)),
-        celda(...a.matices.flatMap((x) => [de("span", x, "marca-matiz"), " "])), celda(enlace("Ver su cita", a.afirmacion)));
+      tr.append(celda("De", enlace(p.nombre, p.grafo)), celda("Relación", ...(a.niega ? [de("strong", "no"), " "] : []), a.relacion),
+        celda("A", enlace(q.nombre, q.grafo)), celda("Matices", ...a.matices.flatMap((x) => [de("span", x, "marca-matiz"), " "])),
+        celda("Afirmación", enlace("Ver su cita", a.afirmacion)));
       return tr;
     }));
   }

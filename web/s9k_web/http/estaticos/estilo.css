@@ -60,6 +60,18 @@ caption { text-align: left; color: var(--tenue); padding: .3rem 0; }
 th, td { text-align: left; vertical-align: top; padding: .5rem .6rem; border-bottom: 1px solid var(--linea); min-width: 7rem; }
 thead th { color: var(--tenue); font-size: .9rem; }
 tbody th { font-weight: 500; }
+/* En estrecho cada fila es un bloque con el nombre de cada dato: nada queda fuera de la pantalla. */
+@media (max-width: 44rem) {
+  .tabla { overflow-x: visible; }
+  .tabla table, .tabla caption, .tabla tbody, .tabla tr, .tabla th, .tabla td { display: block; min-width: 0; }
+  .tabla thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .tabla table { background: transparent; }
+  .tabla tr { background: var(--papel); border: 1px solid var(--linea); border-radius: .4rem; margin: .6rem 0; padding: .4rem .8rem; }
+  .tabla tbody th, .tabla td { border: 0; padding: .2rem 0; }
+  .tabla tbody th { font-weight: 700; }
+  .tabla td::before { content: attr(data-titulo) ": "; color: var(--tenue); font-size: .9rem; }
+  .tabla td:empty { display: none; }
+}
 progress { display: block; width: 8rem; accent-color: var(--acento); }
 
 summary { cursor: pointer; padding: .35rem 0; }
@@ -110,6 +122,16 @@ legend { font-weight: 600; padding: 0 .3rem; }
 .arista.matizada path { stroke-dasharray: 5 4; }
 .arista.cercana path { stroke: var(--acento); stroke-width: 2.5px; }
 .arista.cercana polygon { fill: var(--acento); }
+.leyenda path { fill: none; stroke: var(--tenue); stroke-width: 2px; }
+.arista.negada path, .leyenda .negada path { stroke: var(--error); }
+.arista.negada polygon { fill: var(--error); }
+.arista path.aspa, .leyenda path.aspa { stroke: var(--error); stroke-width: 3px; stroke-dasharray: none; }
+.arista.negada text { fill: var(--error); font-weight: 700; }
+.arista rect { fill: var(--papel); visibility: hidden; }
+.arista.con-texto rect, .arista.cercana rect { visibility: visible; }
+.leyenda { display: flex; flex-wrap: wrap; gap: .2rem 1.4rem; list-style: none; padding: 0; margin: .5rem 0 0; font-size: .92rem; }
+.leyenda svg { width: 44px; height: 14px; vertical-align: middle; margin-right: .4rem; }
+.leyenda .matizada path { stroke-dasharray: 5 4; }
 .nodo { cursor: pointer; }
 .nodo circle { fill: var(--papel); stroke: var(--acento); stroke-width: 2.5px; }
 .nodo.centro circle { fill: var(--acento); }

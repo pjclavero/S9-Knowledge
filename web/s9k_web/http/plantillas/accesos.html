@@ -16,10 +16,10 @@
   {% for x in v.ambitos %}
   <tr>
     <th scope="row">{{ x.ambito.nombre }} <span class="cuenta">{{ x.ambito.nivel|es }}</span></th>
-    <td>{{ "Sí" if x.pertenece else "No" }}</td>
-    <td>{% for p in PERMISOS if p.value in x.permisos %}{{ p|es }}{% if not loop.last %}, {% endif %}{% else %}Ninguno{% endfor %}</td>
-    <td>{{ x.tope if x.tope is not none else "Ninguna" }}</td>
-    <td><a href="/administracion/accesos/{{ persona_id }}/{{ v.vault_id }}/{{ x.ambito.ambito_id }}">Cambiar</a><br><a href="/administracion/excepcional/{{ v.vault_id }}/{{ x.ambito.ambito_id }}">Acceso excepcional</a></td>
+    <td data-titulo="Pertenece">{{ "Sí" if x.pertenece else "No" }}</td>
+    <td data-titulo="Permisos">{% for p in PERMISOS if p.value in x.permisos %}{{ p|es }}{% if not loop.last %}, {% endif %}{% else %}Ninguno{% endfor %}</td>
+    <td data-titulo="Última sesión que ve">{{ x.tope if x.tope is not none else "Ninguna" }}</td>
+    <td data-titulo="Órdenes"><a href="/administracion/accesos/{{ persona_id }}/{{ v.vault_id }}/{{ x.ambito.ambito_id }}">Cambiar</a><br><a href="/administracion/excepcional/{{ v.vault_id }}/{{ x.ambito.ambito_id }}">Acceso excepcional</a></td>
   </tr>
   {% endfor %}
   </tbody>

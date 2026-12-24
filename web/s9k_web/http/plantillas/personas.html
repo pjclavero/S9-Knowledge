@@ -10,11 +10,11 @@
   {% for x in miembros %}
   <tr>
     <th scope="row">{{ x.nombre }}{% if x.persona_id == yo %} <span class="cuenta">tú</span>{% endif %}</th>
-    <td>{{ "Sí" if x.pertenece else "No" }}</td>
-    <td>{% for p in PERMISOS if p.value in x.permisos %}{{ p|es }}{% if not loop.last %}, {% endif %}{% else %}Ninguno{% endfor %}</td>
-    <td>{{ x.tope if x.tope is not none else "Ninguna" }}</td>
-    <td>{% if x.personajes is none %}Solo los ve quien dirige{% else %}{% for i in x.personajes %}{{ boveda.nombrar(i) or SIN_NOMBRE }}{% if not loop.last %}, {% endif %}{% else %}Ninguno{% endfor %}{% endif %}</td>
-    <td><a href="/administracion/accesos/{{ x.persona_id }}/{{ boveda.id }}/{{ boveda.activo }}">Cambiar</a></td>
+    <td data-titulo="Pertenece">{{ "Sí" if x.pertenece else "No" }}</td>
+    <td data-titulo="Permisos">{% for p in PERMISOS if p.value in x.permisos %}{{ p|es }}{% if not loop.last %}, {% endif %}{% else %}Ninguno{% endfor %}</td>
+    <td data-titulo="Última sesión que ve">{{ x.tope if x.tope is not none else "Ninguna" }}</td>
+    <td data-titulo="Personajes">{% if x.personajes is none %}Solo los ve quien dirige{% else %}{% for i in x.personajes %}{{ boveda.nombrar(i) or SIN_NOMBRE }}{% if not loop.last %}, {% endif %}{% else %}Ninguno{% endfor %}{% endif %}</td>
+    <td data-titulo="Órdenes"><a href="/administracion/accesos/{{ x.persona_id }}/{{ boveda.id }}/{{ boveda.activo }}">Cambiar</a></td>
   </tr>
   {% endfor %}
   </tbody>
