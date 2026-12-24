@@ -20,10 +20,10 @@ from test_escritor import _activar, jugador, leer, nodos, publicar
 from test_escritor_ambito import _escritor_en_memoria, mover
 from test_escritor_ocultacion import MOTOR
 from test_escritor_orden import DORA, EVA, FIESTA, GIL, LECTORES, VERBENA, celebran, sostiene, tres
+from test_escritor_palabras import LLEGA, NADA, NIVEL, alcanza, cabe, junta, menos_cerrado
 from test_escritor_quien import orden, quien_dirige_sin_secretos
 
-RANGO = {"partida": 0, "grupo": 1, "director": 2, "secreto": 3}           # de menos a más cerrado
-LLEGA = {"juega": 0, "dirige": 2, "secretos": 3}                          # hasta dónde ve cada uno por sí mismo
+RANGO = {"partida": 0, "director": 1, "secreto": 2}                       # de menos a más cerrado
 CLASES = {"hecho": M.AFIRMACION, "equivalencia": M.EQUIVALENCIA, "descripción": M.DESCRIPCION, "acontecimiento": M.EVENTO, "fecha": M.EVENTO,
           "el otro": M.EVENTO, "fecha del otro": M.EVENTO}
 HERMANA = {"acontecimiento": "el otro", "el otro": "acontecimiento", "fecha": "fecha del otro", "fecha del otro": "fecha"}
@@ -40,18 +40,23 @@ class Cuenta:
         self.cerrados: set[str] = set()
         self.retirados: set[str] = set()
         self.idos: set[str] = set()                          # a la otra partida
-        self.decidido: dict[str, tuple[int, int] | None] = {}      # pieza -> (nivel que le puso alguien, lo más cerrado que abrió)
+        self.decidido: dict[str, tuple[int, tuple]] = {}     # pieza -> (nivel que le puso alguien, lo más cerrado que abrió)
         self.siendo_uno: list[tuple[str, int, bool, bool]] = []      # lo decidido, en orden: pieza, nivel, si eran una, y si cierra
         self.conocidas: set[str] = set()                     # las concesiones ya apuntadas
-        self.revelado: dict[str, int] = {}                   # pieza -> lo más cerrado que se le reveló a quien juega
+        self.revelado: dict[str, list[tuple]] = {}           # pieza -> cada vez, lo más cerrado que se le reveló a quien juega
 
-    def niveles(self, f: dict) -> tuple[int, int]:
-        minimo = RANGO["secreto"] if f["doc"] in self.cerrados else 0
-        return max(f["cita"], minimo), max(f["dicho"], minimo)
+    def niveles(self, f: dict) -> tuple[tuple, tuple]:
+        minimo = NIVEL["secreto" if f["doc"] in self.cerrados else "partida"]
+        return junta(f["cita"], minimo), junta(f["dicho"], minimo)
 
-    def menos_cerrado(self, pieza: str) -> int:
-        return min((self.niveles(f)[1] for (de, _), f in self.fuentes.items() if de == pieza and f["doc"] not in self.retirados | self.idos),
-                   default=-1)
+    def menos_cerrado(self, pieza: str, mas=()) -> tuple:
+        suyos = [self.niveles(f)[1] for (de, _), f in self.fuentes.items() if de == pieza and f["doc"] not in self.retirados | self.idos]
+        return menos_cerrado(suyos, mas) if suyos else NADA
+
+    def lo_que_abre(self, pieza: str) -> tuple:
+        """Lo que se cerró de la otra puede cambiar cuál es la menos cerrada, y aquí se cuenta de más: valen las dos."""
+        otras = [(self.cerrada_con_otra(de), 0) for de in {pieza, DE_QUIEN.get(pieza, pieza)}]
+        return junta(self.menos_cerrado(pieza), self.menos_cerrado(pieza, otras))
 
     def cerrada_con_otra(self, pieza: str) -> int:
         """El nivel que le puso, si la cerró, la última decisión sobre la otra tomada cuando eran una; si después nadie decide sobre ella."""
@@ -65,20 +70,20 @@ class Cuenta:
 
     def puede(self, quien: str, por: str, pieza: str, cita: str) -> bool:
         """En el alcance sale lo que hay publicado, también de una fuente retirada. A la otra partida no va nada de lo que se decidió aquí."""
-        f = self.fuentes[pieza, cita]
+        f, llega = self.fuentes[pieza, cita], LLEGA.get(quien, 0)
         nivel, dicho = self.niveles(f)
         if por == "allí":
-            return f["doc"] in self.idos and max(nivel, dicho) <= LLEGA[quien]
+            return f["doc"] in self.idos and alcanza(quien, junta(nivel, dicho))
         for de in {pieza, DE_QUIEN.get(pieza, pieza)}:
-            if self.cerrada_con_otra(de) > LLEGA[quien] and not (quien == "juega" and de in self.revelado):
+            if self.cerrada_con_otra(de) > llega and not (quien == "juega" and de in self.revelado):
                 return False
         abierto = False
         for de in {pieza, DE_QUIEN.get(pieza, pieza)}:
             decidido = self.decidido.get(de)
-            abierto |= decidido is not None and decidido[0] <= LLEGA[quien] and dicho <= decidido[1]
-            abierto |= quien == "juega" and dicho <= self.revelado.get(de, -1)
-        return f["doc"] not in self.idos and (por == "alcance" or f["doc"] not in self.retirados) and nivel <= LLEGA[quien] and (
-            dicho <= LLEGA[quien] or abierto)
+            abierto |= decidido is not None and decidido[0] <= llega and cabe(dicho, decidido[1])
+            abierto |= quien == "juega" and any(cabe(dicho, x) for x in self.revelado.get(de, ()))
+        return f["doc"] not in self.idos and (por == "alcance" or f["doc"] not in self.retirados) and alcanza(quien, nivel) and (
+            alcanza(quien, dicho) or abierto)
 
     def lo_revelado(self, w, piezas: dict, por_la_regla: bool, donde: tuple) -> int:
         """Apunta lo que se ha revelado desde la última vez, tal como están ahora las fuentes. Devuelve cuánto reveló la regla."""
@@ -89,11 +94,11 @@ class Cuenta:
                 continue
             self.conocidas.add(c["id"])
             hoy = self.menos_cerrado(de)
-            self.revelado[de] = max(self.revelado.get(de, -1), hoy)
+            self.revelado.setdefault(de, []).append(self.lo_que_abre(de))
             if por_la_regla:                                 # se apoya en una cita que ya ve quien juega, y que no es más cerrada
                 cuantas += 1
                 suyas = [self.niveles(f) for (p, _), f in self.fuentes.items() if p == de and f["doc"] not in self.retirados | self.idos]
-                assert any(cita == 0 and dicho <= hoy for cita, dicho in suyas), donde
+                assert any(cita == NIVEL["partida"] and cabe(dicho, hoy) for cita, dicho in suyas), donde
         return cuantas
 
 
@@ -111,7 +116,8 @@ def piezas_de(w, ambito=P1):
 def llega(w, cuenta, pieza, n, azar, *fijo):
     """Una fuente que dice una de esas cosas; si es un hecho que oyó el grupo, propone revelárselo."""
     nivel, restriccion = fijo or azar.choice([("partida", None), ("partida", "director"), ("partida", "secreto"), ("director", None),
-                                      ("director", "secreto"), ("secreto", None), ("grupo", None)])
+                                      ("director", "secreto"), ("secreto", None), ("grupo", None), ("partida", "grupo"),
+                                      ("partida", "personaje"), ("personaje", None)])
     motor = {**MOTOR, "nivel": restriccion} if restriccion else None
     if pieza == "hecho":
         l = Lote(f"doc{n}", ambito=P1, nivel=nivel, doc=f"doc{n}", sesion=3 if nivel == "grupo" else None)
@@ -129,7 +135,7 @@ def llega(w, cuenta, pieza, n, azar, *fijo):
         _, l = sostiene(w, pieza, f"doc{n}", nivel, motor)
         cita, = l.evs
     for de in {pieza, DE_QUIEN.get(pieza, pieza)}:           # quien dice cuándo fue dice también que lo hubo
-        cuenta.fuentes[de, cita] = dict(doc=l.doc, cita=RANGO[nivel], dicho=RANGO[restriccion or nivel])
+        cuenta.fuentes[de, cita] = dict(doc=l.doc, cita=NIVEL[nivel], dicho=NIVEL[restriccion or nivel])
     return l.doc
 
 
@@ -229,7 +235,7 @@ def una_historia(semilla, dadas, hechas):
             else:
                 nivel = azar.choice(["director", "secreto"] if n in guion else ["partida", "partida", "director", "secreto"])
                 hace = clasificar(pieza, piezas[pieza], nivel, str(n))
-        hasta = cuenta.menos_cerrado(pieza)              # de lo que hay antes de la orden
+        era, hasta = cuenta.menos_cerrado(pieza), cuenta.lo_que_abre(pieza)      # de lo que hay antes de la orden
         if hace is not None and w.apply_correction(hace).state == "publicado":
             hechas.add(paso)
             if paso == "deshace":
@@ -242,7 +248,7 @@ def una_historia(semilla, dadas, hechas):
                 elif paso == "clasifica":
                     cuenta.decidido[pieza] = RANGO[nivel], hasta
                 if paso != "revela":
-                    dice = (pieza, RANGO[nivel], bool(fundidos), RANGO[nivel] > hasta) if paso == "clasifica" else None
+                    dice = (pieza, RANGO[nivel], bool(fundidos), not cabe(NIVEL[nivel], era)) if paso == "clasifica" else None
                     ordenes.append((hace, antes, dice))
             cuenta.siendo_uno = [o[2] for o in ordenes if o[2]]
         historia.append((paso, pieza, hace and hace.payload.get("nivel")))
@@ -252,7 +258,7 @@ def una_historia(semilla, dadas, hechas):
             f = cuenta.fuentes.get((de, cita))
             assert f is not None and cuenta.puede(quien, por, de, cita), f"{quien} {por} «{de}»: {(semilla, historia, f)}"
             dadas |= {(quien, por), de}
-            abiertas += cuenta.niveles(f)[1] > LLEGA[quien]
+            abiertas += not alcanza(quien, cuenta.niveles(f)[1])
     return abiertas, por_la_regla
 
 
