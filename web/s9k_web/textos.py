@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from collections.abc import Sized
+from collections.abc import Sequence, Sized
 from enum import StrEnum
 
 from s9k_contrato.comun import NivelAmbito, NivelVisibilidad, Postura, TipoElemento
@@ -63,6 +63,9 @@ DICE_OCULTADO = "Hay pasajes que dicen algo de lo que alguien ocultó, entero o 
 SIGUEN_OCULTOS = "Lo que dice algo de lo que alguien ocultó sigue oculto: ábrelo uno a uno."
 ORDEN_SIN_VERLO = ("Una orden ha cambiado también esto, que quien la dio no ve, y no se le ha dicho. Míralo: si está bien así, da el aviso por "
                    "visto; si no, corrígelo o deshaz la orden.")
+SIGUE_COPIADO = ("Alguien cerró o retiró una identidad cuando dos entidades estaban fundidas. Al separarlas, esta, que venía de la misma, se ha "
+                 "quedado igual, y así sigue aunque se deshaga aquella orden. Si está bien, da el aviso por visto. Si está cerrada, se abre "
+                 "cambiando su nivel; si está retirada, todavía no se puede recuperar desde la web.")
 SIN_NADIE = ("Hay avisos pendientes que no le salen a nadie. Para verlos hace falta una persona del ámbito que clasifique, dirija y vea lo "
              "secreto y lo futuro: concede el permiso que falte a la persona adecuada (queda en el registro) y que decida ella.")
 SIN_NADIE_DENEGADO = "Alguno está en el nivel «denegado»: ningún permiso lo abre, así que nadie puede decidirlo ni deshacerlo desde la web."
@@ -140,6 +143,10 @@ def nombra(texto_literal: str, nombre: str) -> bool:
     """¿Se lee el nombre, por palabras enteras, sin mirar mayúsculas, tildes ni puntuación?"""
     n = _palabras(nombre)
     return n in _palabras(texto_literal) if n.strip() else nombre in texto_literal
+
+
+def misma_identidad(nombres: Sequence[str]) -> str:
+    return f"{nombres[0]} y {nombres[1]} son la misma identidad"
 
 
 def cita(texto_literal: str) -> str:

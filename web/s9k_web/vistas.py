@@ -322,6 +322,14 @@ class AlcanceView(Modelo):
     aviso_es: str | None = None
 
 
+class CierreDescripcionView(Modelo):
+    """La descripción que cambiaría la orden y las otras que se cerrarían con ella: se llaman igual en el contrato. Solo las que ve quien ordena."""
+
+    huella: str = Field(description="Se devuelve con la orden: si ya no fuera esa, o no fueran esas, no se hace.")
+    texto_es: str
+    otras: list[ElementoVisible]
+
+
 class PiezaConNombreView(Modelo):
     """Una cita, una afirmación o una descripción abierta en la que se lee un nombre que se quiere ocultar. La misma cita en varias
     versiones del documento sale una vez."""
@@ -411,8 +419,9 @@ class AvisoView(Modelo):
     document_id: ObjId | None = Field(default=None, description="Si el aviso es de un documento, un fragmento o una cita, el suyo.")
     clase: str = Field(description="nivel: se resuelve clasificando. contradiccion: la fuente nueva da otro dato, sin publicar. "
                                    "por_decidir: fragmentos que podrían decir lo que alguien ocultó. Los enseña `fragmentos`. "
-                                   "sin_verlo: una orden cambió algo que quien la dio no ve; se da por visto, sin nivel.")
-    afectados: list[ElementoVisible] = Field(default_factory=list, description="En «sin_verlo», todo lo que cambió, publicado o no. "
+                                   "sin_verlo: una orden cambió algo que quien la dio no ve; se da por visto, sin nivel. "
+                                   "cierre_copiado: una identidad sigue cerrada o retirada por lo que se decidió de otra; igual.")
+    afectados: list[ElementoVisible] = Field(default_factory=list, description="En «sin_verlo» y «cierre_copiado», de qué habla, publicado o no. "
                                              "`nivel_publicado` y `nivel_fuente` son los de antes y después.")
     elementos: list[ElementoRef] = Field(default_factory=list, description="Por decidir, texto nuevo: se deciden de una vez, o uno a uno.")
     uno_a_uno: list[ElementoRef] = Field(default_factory=list, description="Por decidir, dicen algo de lo ocultado: de una vez solo se cierran.")

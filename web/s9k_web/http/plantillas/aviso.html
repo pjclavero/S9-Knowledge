@@ -61,6 +61,13 @@
 <p>Las órdenes que se han dado, y cómo deshacerlas, están en <a href="{{ boveda.enlace("/correcciones") }}">Correcciones</a>.</p>
 {{ m.errores_de(errores) }}
 {{ por_visto("Todo se queda como está ahora y el aviso se cierra.") }}
+{% elif a.clase == "cierre_copiado" %}
+<h1>Una identidad cerrada o retirada por lo que se decidió de otra</h1>
+{% if boveda.nombre_ambito(a.ambito_id) %}<p class="tipo">{{ boveda.nombre_ambito(a.ambito_id) }}</p>{% endif +%}
+<p class="dicho"><bdi>{{ a.texto_es }}</bdi></p>
+<p>{{ a.ocultacion_es }}</p>
+{{ m.errores_de(errores) }}
+{{ por_visto("La identidad se queda como está ahora y el aviso se cierra.") }}
 {% else %}
 <h1>{{ "Una fuente con otro nivel" if a.clase == "nivel" else "Una fuente que da otro dato" }}</h1>
 <p class="tipo">{{ a.elemento.tipo|es }}{% if boveda.nombre_ambito(a.ambito_id) %} · {{ boveda.nombre_ambito(a.ambito_id) }}{% endif %}</p>

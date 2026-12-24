@@ -31,7 +31,7 @@ from .sesion import Formulario
 UNA_A_UNA = 120
 FRAGMENTOS = 20
 #: Avisos que no piden un nivel: se cierran sin cambiar nada.
-SE_DA_POR_VISTO = ("contradiccion", "sin_verlo")
+SE_DA_POR_VISTO = ("contradiccion", "sin_verlo", "cierre_copiado")
 NOMBRES = (T.nombre, T.alias)
 #: Lo que se clasifica desde su propia página. Un fragmento, con sus citas.
 AQUI_SE_CLASIFICA = (*NOMBRES, T.descripcion, T.entidad, T.afirmacion, T.evento, T.equivalencia_identidad, T.documento, T.evidencia)
