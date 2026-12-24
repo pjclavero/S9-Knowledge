@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol, Sequence, TypeVar
 
 from s9k_contrato.comun import AmbitoRef, NivelAmbito, NivelVisibilidad, subclave_texto
 from s9k_contrato.conocimiento import KnowledgeBatch
@@ -26,6 +26,7 @@ from s9k_contrato.publicacion import (
     Revelacion,
     Sesion,
 )
+from s9k_contrato.web import ContextoLector
 
 from . import alcance, catalogo, fuentes, modelo as M, reclasificacion, resolucion
 from .alcance import CLAVE_DUPLICADA
@@ -102,27 +103,41 @@ class EscritorCanonico:
             guardar_lote(cx, lote, dict(chunks))              # el original, por si su documento cambia de ámbito
         return r
 
-    def apply_correction(self, correction: Correction) -> PublicationReceipt:
+    def apply_correction(self, correction: Correction, *, lectores: Sequence[ContextoLector] | None = None) -> PublicationReceipt:
+        """`lectores`: con qué ojos mira quien ordena (`quien`): los contextos con que se le enseñan las cosas, uno por ámbito que
+        alcanza, calculados desde su sesión y nunca recibidos con la petición. La respuesta no dice nada de lo que no ve. Sin
+        ellos, el recibo lleva `sin_lectores`; una lista vacía o de otra bóveda es un error de quien llama."""
+        quien = _lectores(correction.vault_id, lectores)
+
         def planificar(cx: Contexto) -> PublicationReceipt:
+            cx.lectores = quien
             efecto = alcance.planificar_correccion(cx, correction)
             r = self._recibo_efecto(cx, correction.correction_id, efecto)
-            return ReciboCorreccion(**r.model_dump(), decisiones_sustituidas=sorted(cx.sustituidas)) if cx.sustituidas else r
-        return self._orden(correction.vault_id, correction.correction_id, planificar)
+            suyas = alcance.sustituidas(cx)
+            return ReciboCorreccion(**r.model_dump(), decisiones_sustituidas=suyas) if suyas else r
+        r = self._orden(correction.vault_id, correction.correction_id, planificar)
+        return ReciboCorreccion(**{**r.model_dump(), "sin_lectores": True}) if quien is None else r
 
-    def alcance_de(self, correction: Correction) -> alcance.Alcance:
+    def alcance_de(self, correction: Correction, *, lectores: Sequence[ContextoLector] | None = None) -> alcance.Alcance:
         """Qué haría hoy esa corrección, sin escribir nada: por elemento, cómo está y cómo quedaría (`ElementoAfectado`); y, si no
         se puede dar, por qué. Son los mismos pasos que `apply_correction`. Al deshacer, lanza `NoAplicable` si lo que se quiere
-        deshacer no consta. Puede nombrar cosas que quien pregunta no ve: quien la llama lo comprueba antes de enseñar nada."""
-        return self._alcance(correction.vault_id, lambda _: correction)
+        deshacer no consta. Sin `lectores` puede nombrar cosas que quien pregunta no ve: quien la llama lo comprueba antes de
+        enseñar nada. Con ellos (como en `apply_correction`), solo lo que ve."""
+        return self._alcance(correction.vault_id, lambda _: correction, lectores)
 
-    def alcance_de_deshacer(self, vault_id: str, correction_id: str) -> alcance.Alcance:
+    def alcance_de_deshacer(self, vault_id: str, correction_id: str, *,
+                            lectores: Sequence[ContextoLector] | None = None) -> alcance.Alcance:
         """`alcance_de` la orden de deshacer esa corrección."""
-        return replace(self._alcance(vault_id, lambda hoy: alcance.deshacer_de(hoy, correction_id)), correction_id=correction_id)
+        return replace(self._alcance(vault_id, lambda hoy: alcance.deshacer_de(hoy, correction_id), lectores), correction_id=correction_id)
 
-    def _alcance(self, vault_id: str, orden: Callable[[Contexto], Correction]) -> alcance.Alcance:
+    def _alcance(self, vault_id: str, orden: Callable[[Contexto], Correction],
+                 lectores: Sequence[ContextoLector] | None) -> alcance.Alcance:
+        quien = _lectores(vault_id, lectores)
+
         def mirar(tx: LecturaEstado) -> alcance.Alcance:
-            hoy = Contexto(Borrador(tx), self._reloj())
-            return alcance.alcance_de(Contexto(Borrador(tx), self._reloj()), hoy, orden(hoy))
+            hoy, cx = (Contexto(Borrador(tx), self._reloj()) for _ in range(2))
+            cx.lectores = quien
+            return alcance.alcance_de(cx, hoy, orden(hoy))
         return self._almacen.leer_con(vault_id, mirar)
 
     def apply_revelation(self, revelacion: Revelacion) -> PublicationReceipt:
@@ -340,6 +355,14 @@ def _subir_revision(cx: Contexto, *, puede_solo_anadir: bool = False) -> None:
     if exigible is None or not (puede_solo_anadir and cx.b.plan().solo_anade):
         exigible = revision
     cx.b.cambiar(M.BOVEDA, cx.vault, revision=revision, revision_exigible=exigible, formato=M.FORMATO)
+
+
+def _lectores(vault_id: str, lectores: Sequence[ContextoLector] | None) -> tuple[ContextoLector, ...] | None:
+    if lectores is None:
+        return None
+    if not lectores or any(x.vault_id != vault_id for x in lectores):
+        raise ValueError("«lectores» no puede estar vacío ni ser de otra bóveda: di qué ve quien ordena, o no digas nada")
+    return tuple(lectores)
 
 
 def recibo_final(cx: Contexto, r: PublicationReceipt) -> PublicationReceipt:

@@ -44,12 +44,12 @@ def _posteriores(cx: Contexto, desde: int) -> dict[int, str]:
             if r["op"] == CorrectionOp.cambiar_visibilidad.value and r["estado"] == "vigente" and r["revision"] > desde}
 
 
-def impedimento(cx: Contexto, cambios: Cambios, desde: int) -> tuple[str, list[str]] | None:
-    """Algo que se abriría aunque una orden posterior, que sigue valiendo, lo ocultó a él, a su fragmento o a su documento sin
-    que cambiara nada (ya estaba cerrado); y todas las órdenes que lo impiden, la última primero."""
+def tapados(cx: Contexto, cambios: Cambios, desde: int) -> dict[str, list[str]]:
+    """Lo que se abriría aunque una orden posterior, que sigue valiendo, lo ocultó a él, a su fragmento o a su documento sin
+    que cambiara nada (ya estaba cerrado); y las órdenes que lo impiden."""
     b, posteriores = cx.b, _posteriores(cx, desde)
     if not posteriores:
-        return None
+        return {}
     vuelve = {}
     for etiqueta, ident, props in cambios:
         if "nivel" in props and (r := b.nodo(etiqueta, ident)) is not None and r.get("elemento_clave"):
@@ -59,11 +59,17 @@ def impedimento(cx: Contexto, cambios: Cambios, desde: int) -> tuple[str, list[s
     for c in b.buscar(M.CLASIFICACION, "elemento_clave", {k for _, claves in vuelve.values() for k in claves}):
         if c["revision"] in posteriores:
             ordenes.setdefault(c["elemento_clave"], []).append((c["nivel"], c["revision"]))
-    impiden = {i: revs for i, (nivel, claves) in sorted(vuelve.items())
-               if (revs := {rev for k in claves for n, rev in ordenes.get(k, ()) if _mas(n, nivel)})}
+    return {i: [posteriores[rev] for rev in sorted(revs)] for i, (nivel, claves) in sorted(vuelve.items())
+            if (revs := {rev for k in claves for n, rev in ordenes.get(k, ()) if _mas(n, nivel)})}
+
+
+def impedimento(cx: Contexto, cambios: Cambios, desde: int) -> tuple[str, list[str]] | None:
+    """Lo primero que está tapado, y todas las órdenes que tapan algo, la última primero."""
+    impiden = tapados(cx, cambios, desde)
     if not impiden:
         return None
-    return next(iter(impiden)), [posteriores[rev] for rev in sorted(set().union(*impiden.values()), reverse=True)]
+    revision = {i: rev for rev, i in _posteriores(cx, desde).items()}
+    return next(iter(impiden)), sorted({i for ids in impiden.values() for i in ids}, key=revision.__getitem__, reverse=True)
 
 
 class Recalculo:

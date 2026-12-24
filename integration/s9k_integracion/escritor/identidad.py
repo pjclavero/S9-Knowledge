@@ -109,8 +109,9 @@ def _sustituidas_siguen(cx: Contexto, historicas: Iterable[Registro], mapa: dict
                                 cx.revision + 1, sustituida=True)
 
 
-def reasignar(cx: Contexto, afirmaciones: Iterable[Registro], mapa: dict[str, str], nivel: N | None) -> None:
-    """Sustituye entidades en afirmaciones publicadas y recalcula su clave (con unión si coincide con otra)."""
+def reasignar(cx: Contexto, afirmaciones: Iterable[Registro], mapa: dict[str, str], absorbida: str | None) -> None:
+    """Sustituye entidades en afirmaciones publicadas y recalcula su clave (con unión si coincide con otra). `absorbida`: si es
+    por una fusión."""
     for r in list(afirmaciones):
         r = cx.b.nodo(M.AFIRMACION, r["id"])
         if r["estado"] == resolucion.ANULADA:            # se fue con su documento: ni tiene clave ni vuelve
@@ -140,8 +141,8 @@ def reasignar(cx: Contexto, afirmaciones: Iterable[Registro], mapa: dict[str, st
         if otra is not None:
             props = {**props, "clave_logica": None}
         cx.b.cambiar(M.AFIRMACION, r["id"], **props, claves_anteriores=anteriores)
-        if nivel is not None:
-            cx.restringir(M.AFIRMACION, r["id"], [nivel], aunque_humano=True)
+        if absorbida is not None:
+            cx.restringir_por_fusion(M.AFIRMACION, r["id"], absorbida)
         if otra is not None:
             unir(cx, r["id"], otra["id"], clave)
 
@@ -174,22 +175,21 @@ def comprobar_fusion(cx: Contexto, absorbida: str, superviviente: str) -> None:
 def fusionar(cx: Contexto, absorbida: str, superviviente: str) -> None:
     comprobar_fusion(cx, absorbida, superviviente)
     b, mapa = cx.b, {absorbida: superviviente}
-    nivel = N(b.nodo(M.ENTIDAD, absorbida)["nivel"])
     for etiqueta in (M.NOMBRE, M.DESCRIPCION):
         for r in b.buscar(etiqueta, "titular_id", [absorbida]):
             cambios = {"titular_id": superviviente} | ({"preferido": False} if etiqueta == M.NOMBRE else {})
             b.cambiar(etiqueta, r["id"], **cambios)
-            cx.restringir(etiqueta, r["id"], [nivel], aunque_humano=True)
+            cx.restringir_por_fusion(etiqueta, r["id"], absorbida)
     afirmaciones = b.buscar(M.AFIRMACION, "referidos", [absorbida])
     b.cambiar(M.ENTIDAD, absorbida, estado="fusionada", fusionada_en=superviviente, fusion_revision=cx.revision + 1)
-    reasignar(cx, afirmaciones, mapa, nivel)
+    reasignar(cx, afirmaciones, mapa, absorbida)
     _sustituidas_siguen(cx, b.buscar(M.CLAVE_HISTORICA, "referidos", [absorbida]), mapa)
     for e in b.buscar(M.EVENTO, "referidos", [absorbida]):
         b.cambiar(M.EVENTO, e["id"], entidad_id=mapa.get(e["entidad_id"], e["entidad_id"]),
                   lugar_id=mapa.get(e.get("lugar_id"), e.get("lugar_id")),
                   tiempo=volcar(sustituir_ids(json.loads(e["tiempo"]), mapa)) if e.get("tiempo") else None,
                   referidos=sorted({mapa.get(i, i) for i in e["referidos"]}))
-        cx.restringir(M.EVENTO, e["id"], [nivel], aunque_humano=True)
+        cx.restringir_por_fusion(M.EVENTO, e["id"], absorbida)
     for p in b.buscar(M.PARTICIPACION, "entidad_id", [absorbida]):
         b.cambiar(M.PARTICIPACION, p["id"], entidad_id=superviviente)
     for q in b.buscar(M.EQUIVALENCIA, "entidades", [absorbida]):
@@ -201,10 +201,11 @@ def fusionar(cx: Contexto, absorbida: str, superviviente: str) -> None:
                       motivo_estado="absorbida_por_una_fusion", absorbida_en=repetida[0]["id"] if repetida else None,
                       union_revision=cx.revision + 1)
             for o in repetida:
-                cx.restringir(M.EQUIVALENCIA, o["id"], [N(q["nivel"]), nivel], aunque_humano=True)
+                cx.restringir(M.EQUIVALENCIA, o["id"], [N(q["nivel"])], aunque_humano=True)
+                cx.restringir_por_fusion(M.EQUIVALENCIA, o["id"], absorbida)
             continue
         b.cambiar(M.EQUIVALENCIA, q["id"], entidades=par, clave_par=clave)
-        cx.restringir(M.EQUIVALENCIA, q["id"], [nivel], aunque_humano=True)
+        cx.restringir_por_fusion(M.EQUIVALENCIA, q["id"], absorbida)
 
 
 def dicha_por(cx: Contexto, r: Registro, apoyos: list[Registro]) -> None:
@@ -221,6 +222,19 @@ def dicha_por(cx: Contexto, r: Registro, apoyos: list[Registro]) -> None:
         cx.b.cambiar(M.APOYO, a["id"], contenido=props["contenido"])
 
 
+def anotar_quien_la_dice(cx: Contexto, afirmacion_id: str, documento_id: str) -> None:
+    """Un documento deja de decirla en su versión nueva, o vuelve a decirla: con qué revisión (`visto`). Ni añade ni quita apoyos,
+    y no dejaría otro rastro."""
+    b = cx.b
+    r = b.nodo(M.AFIRMACION, afirmacion_id)
+    dice = sostenida(b, [a for a in b.buscar(M.APOYO, "afirmacion_id", [afirmacion_id]) if a["document_id"] == documento_id])
+    marcas = {x.split()[0]: x for x in r.get("dicha_en") or []}
+    decia = marcas[documento_id].endswith(" si") if documento_id in marcas else True
+    if dice != decia:
+        marcas[documento_id] = f"{documento_id} {cx.revision + 1} {'si' if dice else 'no'}"
+        b.cambiar(M.AFIRMACION, afirmacion_id, dicha_en=sorted(marcas.values()))
+
+
 def reemplazar(cx: Contexto, documento_id: str) -> int:
     """Con la versión publicada COMPLETA, lo que solo sostenía una anterior queda `reemplazada` (no se borra), salvo
     lo que la versión nueva trae pendiente de revisión: sigue vigente hasta que se acepte (o se descarte)."""
@@ -230,6 +244,7 @@ def reemplazar(cx: Contexto, documento_id: str) -> int:
         return 0
     en_revision = {resolucion.seguir(b, b.nodo(M.AFIRMACION, i))["id"] for i in d.get("en_revision") or []}
     for i in sorted({a["afirmacion_id"] for a in b.buscar(M.APOYO, "document_id", [documento_id])} - en_revision):
+        anotar_quien_la_dice(cx, i, documento_id)
         if b.nodo(M.AFIRMACION, i)["estado"] == "vigente" and not sostenida(b, b.buscar(M.APOYO, "afirmacion_id", [i])):
             b.cambiar(M.AFIRMACION, i, estado="reemplazada")
             n += 1

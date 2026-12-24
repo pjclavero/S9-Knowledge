@@ -19,7 +19,7 @@ from s9k_contrato.conocimiento import Claim, TemporalValue
 from s9k_contrato.errores import CodigoError as C
 from s9k_contrato.ids import ambito_raiz
 from s9k_contrato.publicacion import Clasificacion, OrigenClasificacion, clave_logica_afirmacion
-from s9k_contrato.web import ids_referidos
+from s9k_contrato.web import ContextoLector, ids_referidos
 
 from . import modelo as M
 from .estado import Borrador, Registro
@@ -30,6 +30,7 @@ N = NivelVisibilidad
 ESCRITOR = "escritor"
 AVISO_NO_APLICABLE = "AVISO_NO_APLICABLE"
 FORMATO_ANTERIOR = "FORMATO_ANTERIOR"
+SIN_VERLO = "sin_verlo"                                      # clase de aviso: lo que una orden hizo a algo que quien la dio no ve
 POR_DECIDIR = "por_decidir"                                  # clase de aviso: textos que podrían ser lo que se ocultó
 _LISTA = {M.FRAGMENTO: "elementos", M.EVIDENCIA: "evidencias"}         # dónde los apunta
 
@@ -104,7 +105,11 @@ class Contexto:
         #: Ámbito de la fuente que se está publicando: sus avisos solo los ve quien alcanza ese ámbito.
         self.ambito_fuente: str | None = None
         #: Lo que una persona había decidido antes y esta orden, más reciente, cambia.
-        self.sustituidas: set[str] = set()
+        self.sustituidas: dict[str, str] = {}                # id -> etiqueta
+        #: Qué ve quien da la orden (`quien`). None: no consta.
+        self.lectores: tuple[ContextoLector, ...] | None = None
+        #: Lo que no se restaura al deshacer porque otra orden, que quien deshace no ve, lo cambió después.
+        self.sin_restaurar: set[tuple[str, str]] = set()
 
     @property
     def instante(self) -> str:
@@ -191,7 +196,7 @@ class Contexto:
         origenes = [N(n) for n in antes.get("niveles_origen") or [antes["nivel"]]]
         propio = antes["nivel_humano"] and not heredado(antes)
         if cambia and propio:
-            self.sustituidas.add(ident)
+            self.sustituidas[ident] = etiqueta
         if propio and any(restringe(N(antes["nivel"]), n) for n in origenes):
             return cambia
         if hereda_de is not None:                            # aunque ya estuviera cerrado por otro motivo, que puede acabarse
@@ -227,8 +232,24 @@ class Contexto:
         return combinar_restrictivo(nivel, *propio, *self.por_sus_fusiones(etiqueta, r, fusiones_desde), *unidas)
 
     def por_sus_fusiones(self, etiqueta: str, r: Registro, desde: int = -1) -> list[NivelVisibilidad]:
-        """Niveles de las entidades absorbidas de las que hablaba su fuente. También cierran lo que alguien decidió por su nombre."""
-        return self.absorbidas(self._de_ingesta(etiqueta, r), desde)
+        """Niveles de las entidades absorbidas de las que hablaba su fuente, o de las que hablaba cuando se absorbieron porque una
+        persona la editó o la separó. También cierran lo que alguien decidió por su nombre."""
+        return [*self.absorbidas(self._de_ingesta(etiqueta, r), desde), *self._fundidas(r, desde)]
+
+    def restringir_por_fusion(self, etiqueta: str, ident: str, absorbida: str) -> None:
+        """Lo que hoy habla de la que se absorbe solo lo ve quien la veía. Queda apuntado con cuál y cuándo: si ya estaba cerrado
+        por otro motivo, en el nivel no se nota, y su fuente puede no haberla nombrado nunca."""
+        marcas = {*(self.b.nodo(etiqueta, ident).get("fundida_con") or []), f"{absorbida} {self.revision + 1}"}
+        self.b.cambiar(etiqueta, ident, fundida_con=sorted(marcas))
+        self.restringir(etiqueta, ident, [N(self.b.nodo(M.ENTIDAD, absorbida)["nivel"])], aunque_humano=True)
+
+    def _fundidas(self, r: Registro, desde: int) -> list[NivelVisibilidad]:
+        res = []
+        for ident, revision in (x.split() for x in r.get("fundida_con") or []):
+            e = self.b.nodo(M.ENTIDAD, ident)
+            if int(revision) > desde and e["estado"] == "fusionada" and e.get("fusion_revision") == int(revision):
+                res.append(N(e["nivel"]))
+        return res
 
     def unidas(self, etiqueta: str, r: Registro, desde: int = -1) -> list[NivelVisibilidad]:
         """Niveles de lo que se le unió después de la revisión `desde`: si ella ya estaba cerrada, en el suyo no se nota."""
@@ -332,8 +353,8 @@ class Contexto:
         a = self.b.nodo(M.AVISO, aviso_id)
         if not autor.strip() or not motivo.strip():
             raise NoAplicable(AVISO_NO_APLICABLE, "resolver un aviso se firma: faltan autor o motivo")
-        if a is None or a["clase"] != "contradiccion":
-            raise NoAplicable(AVISO_NO_APLICABLE, "no consta ese aviso de contradicción; uno de nivel se resuelve cambiando "
+        if a is None or a["clase"] not in ("contradiccion", SIN_VERLO):
+            raise NoAplicable(AVISO_NO_APLICABLE, "no consta ese aviso de contradicción o de una orden dada sin ver; uno de nivel se resuelve cambiando "
                                                   "la visibilidad")
         if a["estado"] != "pendiente":
             return

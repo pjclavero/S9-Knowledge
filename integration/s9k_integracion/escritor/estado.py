@@ -96,6 +96,10 @@ class Borrador:
         self._pedidos: set[tuple[str, str, str]] = set()     # (etiqueta, campo, valor) ya buscados
         self._completas: set[str] = set()                    # etiquetas ya leídas enteras
 
+    def publicado(self) -> "Borrador":
+        """Lo mismo, sin los cambios de este."""
+        return Borrador(self._lectura)
+
     # ------------------------------------------------------------- lectura
     def _anotar(self, etiqueta: str, r: Mapping[str, Any]) -> None:
         r = _limpio(r)

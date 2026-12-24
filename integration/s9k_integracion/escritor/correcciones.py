@@ -68,7 +68,8 @@ from .identidad import (
     reemplazar,
 )
 from .ocultacion import en_otras_versiones, expreso, heredado, nombra, restringe
-from .recalculo import Recalculo, impedimento
+from .quien import avisar_de_lo_que_no_ve, quien_ordena
+from .recalculo import Recalculo, impedimento, tapados
 from .resolucion import ANULADA, RETIRADA, id_elemento, referidos_de
 from .revelaciones import Efecto, aplicar, registro_de_revocacion, revelacion_de_propuesta, revocar_concesion
 
@@ -86,10 +87,13 @@ POR_PREFIJO = {"ent": M.ENTIDAD, "clm": M.AFIRMACION, "evd": M.EVIDENCIA, "idn":
 
 class ReciboCorreccion(PublicationReceipt):
     """El recibo del contrato y, además, lo que otra persona (o la misma) había decidido antes y esta corrección cambia; o, si se
-    rechaza con `DESHACER_ANTES_LA_POSTERIOR`, los ids de las correcciones que hay que deshacer antes, la última primero."""
+    rechaza con `DESHACER_ANTES_LA_POSTERIOR`, los ids de las correcciones que hay que deshacer antes, la última primero. Con
+    `lectores`, solo lo que ve quien ordena."""
 
     decisiones_sustituidas: list[str] = Field(default_factory=list)
     deshacer_antes: list[str] = Field(default_factory=list)
+    #: No se dijo qué ve quien ordena (`lectores`): «lo publicado ha cambiado» puede deberse a algo que no ve.
+    sin_lectores: bool = False
 
 
 def _no(mensaje: str, objeto: str | None = None) -> NoAplicable:
@@ -120,10 +124,13 @@ def aplicar_correccion(cx: Contexto, c: Correction) -> Efecto:
             visto.comprobar(cx, c, apoyado_en)
     except (ValidationError, KeyError, TypeError) as e:
         raise _no(f"datos de la corrección incompletos o inválidos ({type(e).__name__})", c.correction_id) from e
+    if c.op != CorrectionOp.deshacer:                        # al deshacer, tras volver a leer (`alcance.planificar_correccion`)
+        avisar_de_lo_que_no_ve(cx, c)
     plan = cx.b.plan()
     cx.b.crear(M.CORRECCION, c.correction_id, op=c.op.value, objetivos=list(c.target_ids), motivo_es=c.reason_es,
                autor=c.author, deshace=c.undo_of, estado="vigente", revision=cx.revision + 1, registrado_en=c.created_at.isoformat(),
-               aplicada_en=cx.instante, decisiones_sustituidas=sorted(cx.sustituidas) or None, cambios=json.dumps(_huella_de(plan), sort_keys=True, ensure_ascii=False))
+               aplicada_en=cx.instante, decisiones_sustituidas=sorted(cx.sustituidas) or None,
+               sin_lectores=True if cx.lectores is None else None, cambios=json.dumps(_huella_de(plan), sort_keys=True, ensure_ascii=False))
     return efecto
 
 
@@ -368,7 +375,11 @@ def _decidir_lo_pendiente(cx: Contexto, documento_id: str, nivel: N, por: str) -
     que nació solo de ellas. No nombra ningún pasaje, así que no abre el que dice algo de lo ocultado: ese sigue esperando a
     que alguien lo mire en concreto. Cerrarlos sí los cierra todos."""
     b = cx.b
-    espera, citas = (cx.en_espera_de(documento_id, e) for e in (M.FRAGMENTO, M.EVIDENCIA))
+    quien = quien_ordena(cx)                                 # lo que no ve sigue esperando a quien lo vea
+
+    def esperan() -> list[list[str]]:
+        return [[i for i in cx.en_espera_de(documento_id, e) if quien.ve(e, i)] for e in (M.FRAGMENTO, M.EVIDENCIA)]
+    espera, citas = esperan()
     if not espera and not citas:
         raise _no("el documento no tiene nada por decidir", documento_id)
     if comparar_restriccion(nivel, N(b.nodo(M.DOCUMENTO, documento_id)["nivel"])) == "menor":
@@ -385,7 +396,7 @@ def _decidir_lo_pendiente(cx: Contexto, documento_id: str, nivel: N, por: str) -
     for i in citas:                                          # dicen algo de lo ocultado: de una vez solo se cierran
         if comparar_restriccion(nivel, N(b.nodo(M.EVIDENCIA, i)["nivel"])) in ("igual", "mayor"):
             cx.clasificar_humano(M.EVIDENCIA, i, nivel, por, en_bloque=True)
-    if (cx.en_espera_de(documento_id), cx.en_espera_de(documento_id, M.EVIDENCIA)) == (espera, citas):
+    if esperan() == [espera, citas]:
         raise _no("lo que espera decisión dice algo de lo que alguien ocultó: hay que abrirlo pasaje a pasaje", documento_id)
     antes = {e["id"]: N(e["nivel"]) for e in b.buscar(M.EVIDENCIA, "document_id", [documento_id])
              if e["chunk_id"] in abiertos and e["estado"] != ANULADA}
@@ -458,12 +469,18 @@ def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
     esperaban = [x for x in huella["cambios"] if _de_espera(cx, x[0], x[1])]
     huella["altas"] = [x for x in huella["altas"] if not _de_espera(cx, *x)]
     huella["cambios"] = [x for x in huella["cambios"] if x not in esperaban]
+    desde = previa["revision"]
+    if op == CorrectionOp.cambiar_visibilidad and cx.lectores is not None:
+        # Lo que no ve y otra orden cambió o tapó después se queda como está esa: ni la impide ni se le dice.
+        quien, suyos = quien_ordena(cx), tapados(cx, huella["cambios"], desde)
+        cx.sin_restaurar = {(e, i) for e, i, props in huella["cambios"] if not quien.ve(e, i) and (
+            i in suyos or any(cx.b.nodo(e, i).get(k) != despues for k, (_, despues) in props.items()))}
+        huella["cambios"] = [x for x in huella["cambios"] if (x[0], x[1]) not in cx.sin_restaurar]
     for etiqueta, ident, props in huella["cambios"]:
         r = cx.b.nodo(etiqueta, ident)
         # Las claves se derivan del contenido: una migración de claves posterior no impide deshacer.
         if any(r.get(k) != despues for k, (_, despues) in props.items() if etiqueta != M.AFIRMACION or k not in _DERIVADAS):
             raise _no("un cambio posterior afecta al mismo objeto: deshazlo antes", ident)
-    desde = previa["revision"]
     recalculo = None
     if op == CorrectionOp.cambiar_visibilidad:
         if (tapado := impedimento(cx, huella["cambios"], desde)) is not None:

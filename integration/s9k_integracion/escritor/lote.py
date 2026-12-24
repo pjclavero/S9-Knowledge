@@ -63,6 +63,7 @@ from .contexto import (
     volcar,
 )
 from .identidad import (
+    anotar_quien_la_dice,
     clave_par,
     comprobar_fusion,
     enlazar_precision,
@@ -874,6 +875,8 @@ class PlanificadorLote:
                          contenido=self.b.nodo(M.AFIRMACION, ident)["contenido"], contenido_ingesta=volcar(cruda),
                          afirmacion_lote_id=c.claim_id, instrucciones_version=self.lote.engine.instructions_version,
                          lote_id=self.lote.batch_id, revision=self.cx.revision + 1, registrado_en=self.cx.instante)
+        for doc in sorted({self.b.nodo(M.EVIDENCIA, i)["document_id"] for i in publicadas}):
+            anotar_quien_la_dice(self.cx, ident, doc)
         r = self.b.nodo(M.AFIRMACION, ident)
         if r["estado"] == "reemplazada" and self._sostenida(ident):
             self.b.cambiar(M.AFIRMACION, ident, estado="vigente", motivo_estado=None)

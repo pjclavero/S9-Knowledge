@@ -27,7 +27,7 @@ from s9k_contrato.web import (
 )
 
 from . import modelo as M
-from .contexto import ETIQUETA_DE, NoAplicable, ambito_ref, clave_elemento, ref_de
+from .contexto import ETIQUETA_DE, SIN_VERLO, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
 from .resolucion import ANULADA, RETIRADA, con_unidas, seguir
 
@@ -114,6 +114,9 @@ def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
     for a in b.buscar(M.AVISO, "ambito_id", ctx.cadena()):
         de_que = [b.nodo(e, i)["estado"] for e, ids in ((M.EVIDENCIA, a["evidencias"]), (M.FRAGMENTO, a.get("elementos"))) for i in ids or []]
         if de_que and all(estado == RETIRADA for estado in de_que):
+            continue
+        if a["clase"] == SIN_VERLO and not all(             # habla de piezas concretas: además, hay que verlas
+                (r := b.nodo(*x.split())) is not None and decidir_visibilidad(estado_de(b, r), ctx).visible for x in a["afectados"]):
             continue
         ambito = ambito_ref(b, a["ambito_id"])
         estado = EstadoElemento(elemento=ref_de(a), vault_id=b.vault_id, ambito_id=a["ambito_id"],
