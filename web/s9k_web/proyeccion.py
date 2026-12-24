@@ -79,12 +79,13 @@ from s9k_integracion.escritor.lectura import (
     participantes_para,
     registros_del_elemento,
     revelacion_de,
+    texto_para,
     tipo_visible,
     ver_afirmacion,
     visible as sostenido,
 )
 from s9k_integracion.escritor.niveles import (
-    Apoyo, apoyos_vistos, con_el_nivel_de, con_su_id, la_que_se_ensena, los_que_lee, palabras, partes, se_apoya, sostenida_para)
+    Apoyo, apoyos_vistos, con_el_nivel_de, con_su_id, la_que_se_ensena, partes, se_apoya, sostenida_para)
 from s9k_integracion.escritor.ocultacion import libre
 from s9k_integracion.escritor.quien import DE_CONTROL, DE_OTRAS
 from s9k_integracion.escritor.resolucion import ANULADA, RETIRADA
@@ -144,6 +145,8 @@ DE_LO_QUE_PASO = (SIN_VERLO, CIERRE_COPIADO)
 NO_COINCIDEN = "contradiccion"
 #: Un registro de un evento, las citas suyas que lee quien mira y, si da una fecha, cuál.
 _DatoEvento = tuple[Registro, list[str], Any]
+#: En una concesión, que sus palabras constan y se callan al «ver como»: no es que haya que volver a revelar nada.
+CALLADAS = "calladas"
 #: Cómo se enseña cada `ElementoAfectado.cambio`.
 _LISTA_DE = {"abre": "abre", "cierra": "cierra", "aparece": "vuelven", "desaparece": "desaparecen", "cambia": "cambian"}
 
@@ -187,7 +190,7 @@ def avisos_vivos(b: Instantanea) -> list[Registro]:
     def sigue(a: Registro) -> bool:
         """De algo que se quedó retirado también hay que decidir: si se recupera. De lo que ha vuelto a ser uno con lo otro, nada."""
         if a["clase"] == CIERRE_COPIADO:
-            return any(r["estado"] not in (ANULADA, "fusionada") and (e != M.EVENTO or any(
+            return any(r["estado"] not in (ANULADA, "fusionada", "unida") and (e != M.EVENTO or any(
                 c.orden == a["correccion_id"] and sigue_aparte(b, r, c) for c in cierres(b, r)))
                 for e, i in _afectadas(a) if (r := b.nodo(e, i)) is not None)
         return bool(registros_del_elemento(b, ref_de(a))) and all(r["estado"] in _PUBLICADO for r in _los_dos(b, a))
@@ -282,7 +285,7 @@ class _Afirmacion:
     aceptada: tuple[str, bool]
     #: Los apoyos que lee enteros.
     apoyos: list[Registro] = field(default_factory=list)
-    dicha_con: frozenset[str] = frozenset()            # aquellos con cuyas palabras se le dice: si no lee ninguno, los que se le abrieron
+    dicha_con: frozenset[str] = frozenset()            # los mismos, por su id: ninguno, si se le dice con las palabras con que se le reveló
     con_opacos: bool = False                           # nombra alguna entidad de la que no ve ningún nombre
 
 
@@ -341,13 +344,8 @@ class Proyeccion:
         """De lo que sostiene una pieza, lo que ve. Lo dice el escritor, también de lo que solo lleva citas."""
         return apoyos_vistos(self._b, r, self._llega, lambda i: self._ve(M.EVIDENCIA, i))
 
-    def _que_lo_dicen(self, r: Registro, leidos: Iterable[Apoyo]) -> list[Apoyo]:
-        """Aquellos con cuyas palabras se le dice una afirmación: los que lee. Si no lee ninguno (se la revelaron), los que se le abrieron. Si
-        tampoco, no hay con qué decírsela: las palabras que se guardan en la pieza pueden ser ya de otra fuente más cerrada."""
-        return [*leidos] or los_que_lee(self._b, r, self._llega, lambda i: self._ve(M.EVIDENCIA, i))
-
     def con_que_lee(self, claim_id: str) -> frozenset[str]:
-        """Los apoyos con cuyas palabras se le dice esa afirmación. Ninguno, si no se le enseña."""
+        """Los apoyos que lee de esa afirmación. Ninguno, si no se le enseña o se le dice con lo que se le reveló."""
         a = self._cruda(claim_id)
         return a.dicha_con if a is not None else frozenset()
 
@@ -560,12 +558,10 @@ class Proyeccion:
                          and all(self._citable(i) for i in {a["evidencia_id"], *a["evidencias_conjuntas"]})), key=orden_apoyo)
         if not apoyos and not self._por_concesion(M.AFIRMACION, r):
             return None
-        # Se dice con las palabras de una fuente que lee este lector, y consta desde la primera que lee. Las de la pieza pueden ser de otra.
-        leidos = {a["id"] for a in apoyos}
-        dicen = self._que_lo_dicen(r, (a for a in vistos if a.registro in leidos))
-        if not dicen:
+        # Con qué palabras se dice lo decide el escritor; consta desde la primera fuente que lee. Sin palabras, no se enseña nada de ella.
+        crudo = texto_para(self._b, ident, self._ctx)
+        if crudo is None:
             return None
-        crudo = palabras(self._b, r, dicen)
         c = self._b.claim(crudo)
         if not apoyos and any(i not in self.entidades for i in (c.subject_id, c.object_entity_id) if i):
             return None                               # ni nombre ni cita: no hay con qué decirla
@@ -576,8 +572,7 @@ class Proyeccion:
             suya = next((a for a in apoyos if con_su_id(a["contenido"], r["id"]) == crudo), apoyos[0])
             decision, desde = json.loads(suya["afirmacion_lote"])["decision"], apoyos[0]["registrado_en"]
             aceptada = decision["decided_by"], decision["auto_accepted"]
-        con = frozenset(a.registro for a in dicen if a.registro)
-        return _Afirmacion(d, c, desde, aceptada, apoyos, con, any(i not in self.entidades for i in _ENTIDAD.findall(crudo)))
+        return _Afirmacion(d, c, desde, aceptada, apoyos, frozenset(a["id"] for a in apoyos), any(i not in self.entidades for i in _ENTIDAD.findall(crudo)))
 
     def contenido(self, claim_id: str) -> dict[str, Any] | None:
         """Lo que dice una afirmación, con las palabras con que la lee."""
@@ -832,7 +827,7 @@ class Proyeccion:
             if not self._b.nodo(M.EVENTO, e.id).get("detalle_de"):
                 return v.label if (v := self.evento_de(e.id)) else None
             v, d = self.evento_del_dato(e.id), self._dato(e.id)
-            return textos.dato_de_evento(v.label, self._dicho(d), bool(d[0].get("lugar_id"))) if v and d else None
+            return textos.dato_de_evento(v.label, self._valor(d), bool(d[0].get("lugar_id"))) if v and d else None
         if e.tipo == T.equivalencia_identidad:
             q = self.equivalencias.get(e.id)
             return textos.misma_identidad(q.nombres) if q else None
@@ -875,6 +870,12 @@ class Proyeccion:
     def revelaciones(self) -> list[RevelacionView]:
         return [v for _, v in self.reveladas]
 
+    def _sin_palabras(self, r: Registro, suyas: Iterable[Registro], elementos: list[ElementoVisible]) -> list[ElementoVisible]:
+        """Los hechos de esa revelación de los que no consta con qué palabras se contaron: a quien no vea su fuente no se le enseñan."""
+        mudas = [c for c in suyas if not (c.get("palabras") or c.get(CALLADAS))] if r["estado"] == EstadoRevelacion.vigente.value else []
+        claves = {clave_elemento(c.elemento) for c in efectivas(self._b, mudas)}
+        return [x for x in elementos if x.elemento.tipo == T.afirmacion and clave_elemento(x.elemento) in claves]
+
     def _ve_lo_revelado(self, e: ElementoRef, concesiones: Iterable[Registro]) -> bool:
         """El mismo nombre puede constar dos veces: si se reveló uno que no ve, ver el otro no le da a conocer la revelación."""
         suyas = [c for c in concesiones if c["elemento_clave"] == clave_elemento(e)]
@@ -909,7 +910,7 @@ class Proyeccion:
                     continue
                 completa = len(elementos) == len(v.elementos)      # la nota puede nombrar lo que falta
                 extra = dict(destinatario_es=quien, estado=EstadoRevelacion(r["estado"]),
-                             nota_es=v.fuente.nota_es if completa else None)
+                             nota_es=v.fuente.nota_es if completa else None, sin_palabras=self._sin_palabras(r, suyas, elementos))
             if elementos:
                 numero, titulo = self._de_sesion(v.ambito_id, v.session_order)
                 res.append((v.session_order, RevelacionView(revelacion_id=r["id"], ambito_id=v.ambito_id, sesion_orden=numero, sesion_titulo=titulo,
@@ -953,7 +954,8 @@ class Proyeccion:
             return False
         if a["clase"] in DE_LO_QUE_PASO:                     # pueden no estar ya publicadas: basta con que las vea
             return all(self._alcanza(x, None, (), {}) for x in _afectadas(a)) and (a["clase"] == SIN_VERLO or all(
-                self._dato(i) is not None for e, i in _afectadas(a) if e == M.EVENTO))      # de un acontecimiento, con alguna cita que lea
+                self._dato(i) is not None if e == M.EVENTO else e != M.AFIRMACION or self._texto_hecho(self._b.nodo(e, i)) is not None
+                for e, i in _afectadas(a)))                  # de un acontecimiento, con alguna cita que lea; de un hecho, con sus palabras
         esperan, dudosas = _en_espera(self._b, a)
         if a["clase"] == POR_DECIDIR and not esperan and not dudosas:
             return False
@@ -990,11 +992,19 @@ class Proyeccion:
         return sorted(res, key=lambda v: (v.texto_es, v.aviso_id))
 
     def _con_sus_nombres(self, x: Clave, r: Registro) -> str:
-        """Como `_texto_tocado`; una identidad, publicada o no, con los de las dos si los ve. Una entidad retirada, con el suyo."""
+        """Como `_texto_tocado`; una identidad, publicada o no, con los de las dos si los ve. Una entidad retirada, con el suyo; un hecho
+        retirado, con las palabras que lee de él."""
         if x[0] == M.ENTIDAD and x[1] not in self.entidades and (suyos := self._nombres(x[1])):
             return suyos[0]["texto"]
+        if x[0] == M.AFIRMACION:
+            t = self._texto_tocado(x, r, {})
+            return t if t != textos.texto(T.afirmacion) else self._texto_hecho(r) or t
         con_nombre = x[0] == M.EQUIVALENCIA and self.entidades.keys() >= {*r["entidades"]}
         return textos.misma_identidad(self.pareja(r).nombres) if con_nombre else self._texto_tocado(x, r, {})
+
+    def _texto_hecho(self, r: Registro) -> str | None:
+        """Lo que dice un hecho que alcanza, esté o no publicado. None: no consta ninguna palabra que pueda leer."""
+        return self._texto_elemento(ref_de(r)) if r["estado"] != "retractada" else self._sin_publicar(r)
 
     def _aviso_de_lo_que_paso(self, a: Registro) -> AvisoView:
         """Qué cambió una orden de alguien que no lo ve, o qué sigue cerrado por lo que se decidió de otra cosa. Solo para quien lo ve."""
@@ -1010,6 +1020,10 @@ class Proyeccion:
         tipo, retirada = ref_de(r).tipo, r["estado"] not in _PUBLICADO
         if tipo == T.equivalencia_identidad:
             return {"copiado_es": "identidad", "retirada": retirada, "ocultacion_es": textos.SIGUE_COPIADO}
+        if tipo == T.afirmacion:
+            suya = a.get("correccion_id")
+            return {"copiado_es": "hecho", "retirada": retirada, "ordenes": [suya] if suya in self._correcciones else [],
+                    "ocultacion_es": textos.SIGUE_RETIRADO_SIENDO_UNO if retirada else textos.SIGUE_SIENDO_UNO}
         que = "entidad" if tipo == T.entidad else "acontecimiento" if not r.get("detalle_de") else "lugar" if r.get("lugar_id") else "fecha"
         ordenes = [a["correccion_id"]] if tipo == T.evento else [c.orden for c in cierres(self._b, r)]
         return {"copiado_es": que, "retirada": retirada, "ordenes": sorted({i for i in ordenes if i in self._correcciones}),
@@ -1048,7 +1062,7 @@ class Proyeccion:
                                     texto_nuevo=a.elementos, dice_ocultado=a.uno_a_uno, aviso_es=a.ocultacion_es or "")
                 for a in self.avisos if a.clase == POR_DECIDIR]
 
-    def _dicho(self, d: _DatoEvento) -> str:
+    def _valor(self, d: _DatoEvento) -> str:
         """El lugar o la fecha que da ese registro."""
         if i := d[0].get("lugar_id"):
             return self.entidades[i].label if i in self.entidades else textos.SIN_NOMBRE
@@ -1162,9 +1176,6 @@ class Proyeccion:
         res = [Lectura(ref_de(e), textos.cita(e["cita"]), self._titulo(self._b.nodo(M.DOCUMENTO, e["document_id"])), e, True)
                for e in sorted(citas, key=lambda e: (e["document_id"], version(e), e["inicio"], e["id"]))]
         for r in self._b.todos(M.AFIRMACION):
-            apoyos = self._apoyos(r)
-            if not any(_nombra_en(x["contenido"], nombre) for x in [r, *apoyos]):
-                continue
             a = self._cruda(r["id"])
             if a is None or self.canonica(r["id"]) != r["id"]:
                 continue
@@ -1377,13 +1388,26 @@ class Proyeccion:
         """Un apoyo, un papel, una contradicción o una clave de una nota ajena."""
         return any(self.nota_ajena(e, self._b.nodo(e, i)) for e, i in self._nombrados(etiqueta, r))
 
-    @cached_property
-    def notas_sueltas(self) -> list[NotaSueltaView]:
-        """Las suyas sobre algo que alguien ha retirado. Al deshacerlo vuelven a su sitio."""
+    def _sin_publicar(self, r: Registro) -> str | None:
+        """Lo que dice un hecho que no sale en las fichas, con las palabras que lee de él. None: no consta ninguna."""
         def nombre(i: str | None) -> str | None:
             return None if i is None else self.entidades[i].label if i in self.entidades else next(
                 (n["texto"] for n in nombres_para(self._b, i, self._ctx)), textos.SIN_NOMBRE)
+        if (crudo := texto_para(self._b, r["id"], self._ctx)) is None:
+            return None
+        c = self._b.claim(crudo)
+        if not self._sesiones_en_tope(c.model_dump(mode="json")):
+            return None
+        citas = self._citas(a["evidencia_id"] for a in self._sus_apoyos_vistos(r) if self._citable(a["evidencia_id"]))
+        v = c.object_value
+        objeto = nombre(c.object_entity_id) or (v.text_es or v.original_text if v is not None else "")
+        return textos.cita(citas[0].quote) if citas else textos.frase(SimpleNamespace(
+            subject_label=nombre(c.subject_id), object_label=objeto, polarity=c.polarity, predicate=c.predicate, modality=c.modality,
+            attribution=c.attribution), nombre(c.attribution.speaker_entity_id) if c.attribution else None)
 
+    @cached_property
+    def notas_sueltas(self) -> list[NotaSueltaView]:
+        """Las suyas sobre algo que alguien ha retirado. Al deshacerlo vuelven a su sitio."""
         def retirada(i: str) -> bool:
             e = self._b.nodo(M.ENTIDAD, i)
             return e is not None and e["estado"] == "retractada"
@@ -1391,18 +1415,8 @@ class Proyeccion:
         for r in self._b.todos(M.AFIRMACION):
             if r["nivel"] != _USUARIO or not any(map(retirada, r["referidos"])) or not self._ve(M.AFIRMACION, r["id"]):
                 continue
-            dicen = self._que_lo_dicen(r, self._apoyos_vistos(r))
-            if not dicen:
+            if (texto := self._sin_publicar(r)) is None:
                 continue
-            c = self._b.claim(palabras(self._b, r, dicen))
-            if not self._sesiones_en_tope(c.model_dump(mode="json")):
-                continue
-            citas = self._citas(a["evidencia_id"] for a in self._sus_apoyos_vistos(r) if self._citable(a["evidencia_id"]))
-            v = c.object_value
-            objeto = nombre(c.object_entity_id) or (v.text_es or v.original_text if v is not None else "")
-            texto = textos.cita(citas[0].quote) if citas else textos.frase(SimpleNamespace(
-                subject_label=nombre(c.subject_id), object_label=objeto, polarity=c.polarity, predicate=c.predicate, modality=c.modality,
-                attribution=c.attribution), nombre(c.attribution.speaker_entity_id) if c.attribution else None)
             res.append(NotaSueltaView(claim_id=r["id"], ambito_id=r["ambito_id"], texto_es=texto, aviso_es=textos.NOTA_SUELTA))
         return sorted(res, key=lambda n: (n.texto_es, n.claim_id))
 

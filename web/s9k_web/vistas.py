@@ -136,6 +136,7 @@ class RevelacionView(Modelo):
     destinatario_es: str | None = None
     estado: EstadoRevelacion | None = None
     nota_es: str | None = None
+    sin_palabras: list[ElementoVisible] = Field(default_factory=list, description="No consta con qué palabras se contaron: hay que volver a revelarlos.")
 
 
 class LlegaView(Modelo):
@@ -476,7 +477,7 @@ class AvisoView(Modelo):
                                    "cierre_copiado: algo sigue cerrado o retirado por lo que se decidió de otra cosa cuando eran una; igual.")
     afectados: list[ElementoVisible] = Field(default_factory=list, description="En «sin_verlo» y «cierre_copiado», de qué habla, publicado o no. "
                                              "`nivel_publicado` y `nivel_fuente` son los de antes y después.")
-    copiado_es: str | None = Field(default=None, description="En «cierre_copiado», qué es: identidad, entidad, acontecimiento, lugar o fecha.")
+    copiado_es: str | None = Field(default=None, description="En «cierre_copiado», qué es: identidad, entidad, acontecimiento, lugar, fecha o hecho.")
     retirada: bool = Field(default=False, description="En «cierre_copiado»: no quedó cerrado, sino retirado.")
     ordenes: list[ObjId] = Field(default_factory=list, description="En «cierre_copiado», salvo de una identidad: las órdenes por las que sigue así, "
                                  "de las que podría deshacer quien lee. Al deshacerlas se quita de todas las que eran una.")

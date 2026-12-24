@@ -809,17 +809,56 @@ def test_un_hecho_revelado_no_pasa_a_decirse_con_las_palabras_de_una_fuente_mas_
     assert q._p.contenido(hecho)["predicate_original"] == "custodia" and b"escamotea" not in q.exportar()
 
 
-def test_un_hecho_revelado_del_que_no_alcanza_ninguna_fuente_no_se_dice():
-    """Se le reveló lo de la dirección y después alguien cerró más la cita. Las palabras de la pieza podrían ser ya de cualquiera."""
+def revelado_y_cerrado():
+    """A Bruno se le reveló lo que decía la bodega; después alguien cerró esa cita, y lo dice también otra fuente que nadie le abrió."""
     w, hecho, l = Mundo(), clm("ganzúa"), Lote("bodega", ambito=P1, nivel="director", doc="bodega")
     cita = l.frase("Ana escamotea la ganzúa")
     l.afirma(l.referir(ANA), "guarda", "la ganzúa", cita, clave="ganzúa", predicate_original="escamotea")
     w.lote(l)
     w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("afirmacion", hecho)], Destinatario(tipo="personaje", id=BRUNO), 3)))
-    assert hecho in abrir(w, "bruno")._p.afirmaciones          # si no, no se prueba nada
     corregir(w, "cambiar_visibilidad", [cita], {"nivel": "secreto"}, "que no lo lea nadie")
+    l = Lote("posada", ambito=P1, nivel="secreto", doc="posada")
+    l.afirma(l.referir(ANA), "guarda", "la ganzúa", l.frase("Ana custodia la ganzúa"), clave="ganzúa", predicate_original="custodia")
+    w.lote(l)
+    return w, hecho
+
+
+def test_un_hecho_revelado_se_dice_siempre_con_las_palabras_con_que_se_revelo():
+    w, hecho = revelado_y_cerrado()
     q = abrir(w, "bruno")
-    assert hecho not in q._p.afirmaciones and b"escamotea" not in q.exportar()
+    v = q.afirmacion(hecho)
+    assert q._p.contenido(hecho)["predicate_original"] == "escamotea" and b"custodia" not in q.exportar()
+    assert v.evidences == [] and not v.corrected and not q._p.con_que_lee(hecho)          # de ninguna fuente consta que la lea
+
+
+def test_un_hecho_revelado_sin_constar_con_que_palabras_no_se_dice_y_quien_dirige_sabe_que_hay_que_repetirlo():
+    w, hecho = revelado_y_cerrado()
+    faltan = lambda quien: [x.elemento.id for r in abrir(w, quien).revelaciones() for x in r.sin_palabras]  # noqa: E731
+    assert hecho in abrir(w, "bruno")._p.afirmaciones and hecho not in faltan("directora de P1")     # si no, no se prueba nada
+    for k, r in w.almacen.nodos.items():                                                  # como lo reveló una versión anterior del escritor
+        if k[0] == M.CONCESION and hecho in r["elemento_clave"]:
+            w.almacen.nodos[k] = {**r, "palabras": None}
+    q = abrir(w, "bruno")
+    assert hecho not in q._p.afirmaciones and not [x for r in q.revelaciones() for x in r.elementos if x.elemento.id == hecho]
+    assert not any(x in q.exportar() for x in (b"escamotea", b"custodia", hecho.encode())) and not faltan("bruno")
+    assert hecho in faltan("directora de P1")
+
+
+@pytest.mark.parametrize("retirado", [False, True])
+def test_el_aviso_de_un_hecho_que_sigue_igual_por_lo_que_se_decidio_de_otro_lo_dice_con_lo_que_lee_quien_mira(retirado):
+    """El escritor todavía no los hace de un hecho: se prueba cómo se diría."""
+    w, hecho = revelado_y_cerrado()
+    if retirado:
+        corregir(w, "retractar", [hecho], motivo="era falso")
+    r = w.almacen.nodos[(M.AFIRMACION, V, hecho)]
+    aviso = {"id": M.huella("aviso", "de prueba"), "clase": "cierre_copiado", "ambito_id": P1_, "elemento_clave": r["elemento_clave"],
+             "afectados": [f"{M.AFIRMACION} {hecho}"], "nivel_publicado": "secreto", "nivel_fuente": "secreto"}
+    v = abrir(w, "directora de P1")._p._aviso_de_lo_que_paso(aviso)
+    assert (v.copiado_es, v.retirada) == ("hecho", retirado) and "ganzúa" in v.texto_es
+    for k, c in w.almacen.nodos.items():
+        if k[0] == M.CONCESION and hecho in c["elemento_clave"]:
+            w.almacen.nodos[k] = {**c, "palabras": None}
+    assert abrir(w, "bruno")._p._texto_hecho(r) is None                     # sin palabras que lea, no le sale
 
 
 def test_un_aviso_que_espera_tambien_una_cita_que_no_se_ve_no_sale():
