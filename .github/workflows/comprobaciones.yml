@@ -6,7 +6,7 @@
 # - Ejecutores estándar de GitHub, solo datos sintéticos, sin secretos y sin
 #   conexión a ninguna máquina del proyecto.
 # - Lo que corre depende del nombre de la rama: `escritor`, `web`, `motor`,
-#   `rendimiento`, `ocr` o `todo`.
+#   `rendimiento`, `ocr`, `conjunta` o `todo`.
 name: Comprobaciones
 
 on:
@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       asunto:
-        description: "escritor, web, motor, rendimiento, ocr o todo"
+        description: "escritor, web, motor, rendimiento, ocr, conjunta o todo"
         default: todo
 
 concurrency:
@@ -35,6 +35,21 @@ jobs:
       fail-fast: false
       matrix:
         parte: [1, 2, 3, 4, 5, 6, 7, 8]
+    services:
+      neo4j:
+        image: neo4j:5.26.34
+        env:
+          NEO4J_AUTH: none
+          NEO4J_dbms_cypher_min__replan__interval: "1h"
+        ports:
+          - 7687:7687
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p sin-uso 'RETURN 1'"
+          --health-interval 5s --health-timeout 10s --health-retries 30
+    env:
+      S9K_NEO4J_PRUEBAS_URL: bolt://localhost:7687
+      S9K_NEO4J_PRUEBAS_OBLIGATORIAS: "1"
+      S9K_PRUEBAS_OCR_REAL: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -148,3 +163,42 @@ jobs:
       - run: |
           set -o pipefail
           python integration/herramientas/medir_ocr_sintetico.py | tee -a "$GITHUB_STEP_SUMMARY"
+
+  conjunta:
+    if: contains(inputs.asunto || github.ref_name, 'conjunta') || contains(inputs.asunto || github.ref_name, 'todo')
+    name: Motor, integración y web juntos, con proveedor simulado
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      neo4j:
+        image: neo4j:5.26.34
+        env:
+          NEO4J_AUTH: none
+          NEO4J_dbms_cypher_min__replan__interval: "1h"
+        ports:
+          - 7687:7687
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p sin-uso 'RETURN 1'"
+          --health-interval 5s --health-timeout 10s --health-retries 30
+    env:
+      S9K_NEO4J_PRUEBAS_URL: bolt://localhost:7687
+      S9K_NEO4J_PRUEBAS_OBLIGATORIAS: "1"
+      S9K_PRUEBAS_OCR_REAL: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $(grep -v '^#' integration/requisitos-sistema.txt)
+          python -m pip install ./contracts pytest
+          for f in engine/requirements.txt engine/requirements*.lock integration/requirements.txt web/requirements.txt; do if [ -f "$f" ]; then python -m pip install -r "$f"; fi; done
+      # Las pruebas que se omiten si falta el motor aquí no pueden omitirse.
+      - run: |
+          PYTHONPATH=engine:integration:contracts python -m pytest integration/tests -q -p no:cacheprovider -k motor_real -rs | tee salida.txt
+          ! grep -qE ' skipped|no tests ran' salida.txt
+        shell: bash
+      - run: PYTHONPATH=engine:integration:contracts python -m pytest engine -q -p no:cacheprovider
