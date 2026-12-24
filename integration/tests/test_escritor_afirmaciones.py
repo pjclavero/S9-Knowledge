@@ -12,7 +12,7 @@ from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Destinatario
 from s9k_contrato.web import Permiso
 from s9k_integracion.escritor import fundidas, modelo as M, revelaciones
-from s9k_integracion.escritor.alcance import DE_FORMA_DIRECTA
+from s9k_integracion.escritor.alcance import A_ALGUIEN, DE_FORMA_DIRECTA
 from s9k_integracion.escritor.contexto import CIERRE_COPIADO, SIN_VERLO
 from s9k_integracion.escritor.lectura import (
     afirmacion_para,
@@ -672,13 +672,21 @@ def test_el_hecho_que_se_quedo_aparte_solo_se_retira_si_quien_lo_ordena_lo_ve_y_
     todo = quien_dirige_sin_secretos(w, Permiso.dirigir, Permiso.clasificar, Permiso.ver_secreto, Permiso.ver_futuro)
     r = w.apply_correction(orden("fusionar", [EVA], {"superviviente": DORA, "revela_identidad": True}), lectores=sin_verlo)
     assert r.state == "publicado" and nodo(w, M.AFIRMACION, suyo["id"])["union_aparte"]
-    assert w.apply_correction(orden("retractar", [hecho["id"]]), lectores=todo if lo_ve else sin_verlo).state == "publicado"
+    retira, lectores = orden("retractar", [hecho["id"]]), todo if lo_ve else sin_verlo
+    cambios = {e.id: e.cambio for e in w.alcance_de(retira, lectores=lectores).elementos if e.etiqueta == M.AFIRMACION}
+    assert cambios == {hecho["id"]: "desaparece", **({suyo["id"]: "desaparece"} if lo_ve else {})}
+    assert w.apply_correction(retira, lectores=lectores).state == "publicado"
+    cambios = {e.id: e.cambio for e in w.alcance_de_deshacer(V, retira.correction_id, lectores=lectores).elementos if e.etiqueta == M.AFIRMACION}
+    assert cambios == {hecho["id"]: "aparece", **({suyo["id"]: "aparece"} if lo_ve else {})}
     assert [x[2] for x in lo_que_leen(w, bruno)["secretos"]] == ([] if lo_ve else [["Eva guarda la llave, dice dos"]])
 
     def avisan(ctx):
         return leer(w, lambda b: [a["afectados"] for a in avisos_para(b, ctx or clasificador(b))
                                   if a["clase"] == SIN_VERLO and a["correccion_id"] == derive_id("cor", V, "retractar", "1")])
     assert (avisan(todo[0]), avisan(None), avisan(sin_verlo[0])) == ([] if lo_ve else [[f"{M.AFIRMACION} {suyo['id']}"]], [], [])
+    cita, = nodos(w, M.EVIDENCIA, cita="Dora guarda la llave, dice uno")
+    corregir(w, "cambiar_visibilidad", [cita["id"]], {"nivel": "denegado"})
+    assert avisan(todo[0]) == []                             # ya no ve ninguna cita del que se retiró: tampoco de cuál era
 
 
 @pytest.mark.parametrize("tope", [fundidas.TOPE, 1])         # 1: demasiadas maneras de decirlo; se cierra lo que se diga así de cualquiera
@@ -748,6 +756,37 @@ def test_solo_rebaja_al_otro_la_orden_que_rebajo(ordenes, quedan):
     assert separa(w)[0] == quedan
 
 
+def test_repetir_la_orden_que_rebajo_no_rebaja_lo_que_alguien_decidio_despues_del_otro():
+    """Separadas ya, alguien vuelve a poner el de Eva en secreto; y quien las funde otra vez no lo ve, así que el de Dora sigue como estaba."""
+    w = _escritor_en_memoria()
+    tres(w)
+    hecho = fundidos(w, "secreto")
+    corregir(w, "cambiar_visibilidad", [hecho], {"nivel": "director"}, n="0")
+    niveles, suyo = separa(w)
+    assert niveles == ["director", "director"]
+    corregir(w, "cambiar_visibilidad", [suyo], {"nivel": "secreto"}, n="suya")
+    funde = orden("fusionar", [EVA], {"superviviente": DORA, "revela_identidad": True}, n="2")
+    assert w.apply_correction(funde, lectores=quien_dirige_sin_secretos(w)).state == "publicado"
+    assert nodo(w, M.AFIRMACION, suyo)["union_aparte"] and nodo(w, M.AFIRMACION, hecho)["nivel"] == "director"
+    corregir(w, "cambiar_visibilidad", [hecho], {"nivel": "director"}, n="otra")
+    corregir(w, "deshacer", [EVA], undo_of=derive_id("cor", V, "fusionar", "2"), n="otra")
+    assert nodo(w, M.AFIRMACION, suyo)["nivel"] == "secreto"
+
+
+def test_abrir_un_hecho_con_otro_denegado_dentro_no_abre_lo_que_dice_en_secreto_una_fuente():
+    """Todo lo que lo sostiene está denegado por el de Eva: si abriera hasta ahí, también se leería lo que «dos» dice en secreto."""
+    w = _escritor_en_memoria()
+    bruno = tres(w)
+    publicar(w, fuente(DORA, "uno", "partida", "guarda", nombre="Dora"))
+    publicar(w, fuente(DORA, "dos", "partida", "esconde", SECRETO, nombre="Dora"))
+    publicar(w, fuente(EVA, "tres", "partida", "guarda", nombre="Eva"))
+    corregir(w, "cambiar_visibilidad", [nodos(w, M.AFIRMACION, sujeto_id=EVA)[0]["id"]], {"nivel": "denegado"}, n="eva")
+    corregir(w, "fusionar", [EVA], {"superviviente": DORA, "revela_identidad": True})
+    hecho, = nodos(w, M.AFIRMACION, estado="vigente")
+    r = corregir(w, "cambiar_visibilidad", [hecho["id"]], {"nivel": "partida"}, n="abre")
+    assert r.abiertas_sin_cita == {hecho["id"]: []} and lo_que_leen(w, bruno)["juega"] == []
+
+
 def test_lo_denegado_no_lo_rebaja_lo_que_se_decide_de_otro_y_se_avisa():
     w = _escritor_en_memoria()
     tres(w)
@@ -791,19 +830,35 @@ def test_al_cerrar_un_hecho_se_dice_a_quien_se_revelo_el_que_ya_es_parte_de_el()
     assert (r.state, r.siguen_revelados) == ("publicado", {hecho: [bruno]}) and lee(w, suyo["id"], bruno)[0]
 
 
-def test_de_una_persona_a_quien_se_le_revelo_solo_dice_quien_es_a_quien_dirige():
+def test_se_dice_a_quien_se_revelo_el_que_se_quedo_aparte_solo_a_quien_lo_ve():
+    """Quien fundió no veía el de Eva. Cerrar el de Dora no lo cierra: Bruno lo sigue leyendo."""
     w = _escritor_en_memoria()
-    ana, _ = base_partida(w)
+    bruno, dirige = tres(w), quien_dirige_sin_secretos(w)
+    publicar(w, fuente(DORA, "uno", "partida", "guarda", MOTOR, nombre="Dora"))
+    publicar(w, fuente(EVA, "dos", "partida", "guarda", SECRETO, nombre="Eva"))
+    (suyo,), (hecho,) = ([r["id"] for r in nodos(w, M.AFIRMACION, sujeto_id=quien)] for quien in (EVA, DORA))
+    revela(w, suyo, bruno)
+    funde = orden("fusionar", [EVA], {"superviviente": DORA, "revela_identidad": True})
+    assert w.apply_correction(funde, lectores=dirige).state == "publicado" and nodo(w, M.AFIRMACION, suyo)["union_aparte"]
+    cierra = orden("cambiar_visibilidad", [hecho], {"nivel": "secreto"})
+    dicen = [w.alcance_de(cierra, lectores=x).siguen_revelados for x in (quien_dirige_sin_secretos(w, *LECTORES["secretos"]), dirige)]
+    assert dicen == [{hecho: [bruno]}, {}]
+
+
+def test_a_quien_se_le_revelo_solo_se_le_dice_a_quien_dirige():
+    w = _escritor_en_memoria()
+    ana, bruno = base_partida(w)
     publicar(w, fuente(ana, "uno", "partida", "guarda"))
     hecho, = [r["id"] for r in nodos(w, M.AFIRMACION)]
     personas = sorted(derive_id("usr", V, x) for x in ("una", "otra"))
     for n, persona in enumerate(personas):
         rev = revelacion(P1, [elemento("afirmacion", hecho)], Destinatario(tipo="usuario", id=persona), 3, concedida_por="p")
-        r = w.apply_correction(orden("revelar", [hecho], {"revelacion": rev.model_dump(mode="json")}, n=str(n)))
+        r = w.apply_correction(orden("revelar", [hecho], {"revelacion": rev.model_dump(mode="json")}, n=f"persona{n}"))
         assert r.state == "publicado", r.rejected
+    revela(w, hecho, bruno)
     cierra = orden("cambiar_visibilidad", [hecho], {"nivel": "secreto"})
     dicen = {quien: w.alcance_de(cierra, lectores=quien_dirige_sin_secretos(w, *LECTORES[quien])).siguen_revelados for quien in ("dirige", "nadie")}
-    assert dicen == {"dirige": {hecho: personas}, "nadie": {hecho: [DE_FORMA_DIRECTA]}}
+    assert dicen == {"dirige": {hecho: sorted([*personas, bruno])}, "nadie": {hecho: [A_ALGUIEN, DE_FORMA_DIRECTA]}}
 
 
 @pytest.mark.parametrize("con_otro", [False, True])
