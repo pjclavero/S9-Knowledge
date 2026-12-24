@@ -143,7 +143,7 @@ def registrar(app: FastAPI, web: Web) -> None:
             otras = [] if v["local"] else sorted(web.todas() - set(v["bovedas"]))
         except ListaNoDisponible:                             # se puede desactivar o retirar igual
             otras = None
-        return web.pagina(request, "proveedor.html", estado, v=v, otras=otras, costaria=costaria, errores=errores or [], prueba=prueba,
+        return web.pagina(request, "proveedor.html", estado, v=v, otras=otras, nombres=web.nombres_de_bovedas(yo, {*v["bovedas"], *(otras or ())}), costaria=costaria, errores=errores or [], prueba=prueba,
                           capacidades=CAPACIDADES, campos=AJUSTES)
 
     @app.get(UNO, response_model=None)
@@ -206,7 +206,10 @@ def registrar(app: FastAPI, web: Web) -> None:
         # De una bóveda solo se da el consumo de días enteros ya terminados: con menos se sabría cuándo se procesa algo en ella.
         de_totales = {"desde": momento.date().isoformat()} if momento is not None and por == "vault_id" else filtro
         try:
-            datos = {"disponible": True, "totales": pedir(yo, "resumen_uso", por=por, **de_totales), "ultimas": pedir(yo, "uso", limite=50, **filtro)}
+            totales = pedir(yo, "resumen_uso", por=por, **de_totales)
+            # Las llamadas una a una no van con el consumo por bóveda: comparando sumas se sabría de cuál es cada una.
+            datos = {"disponible": True, "totales": totales, "ultimas": pedir(yo, "uso", limite=50, **filtro) if por != "vault_id" else [],
+                     "nombres": web.nombres_de_bovedas(yo, {k for k in totales if k != "None"}) if por == "vault_id" else {}}
         except OrdenNoAplicable:
             datos = {"disponible": False}
         return web.pagina(request, "uso.html", por=por, agrupar=AGRUPAR, dias=dias, **datos)

@@ -63,7 +63,8 @@
 </section>
 {% endif %}
 <section class="estrecho">
-<h2>Añadir uno</h2>
+<details class="orden"{% if puesto %} open{% endif %}>
+<summary>Añadir uno</summary>
 <form method="post" action="/administracion/proveedores">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <label for="servicio">Qué servicio es</label>
@@ -88,6 +89,7 @@
   {{ m.motivo("motivo-alta") }}
   <button name="que" value="alta">Añadirlo, desactivado</button>
 </form>
+</details>
 </section>
 {% endif %}
 {% endblock %}

@@ -79,6 +79,22 @@ def cifra(v: int | None) -> str:
     return "sin dato" if v is None else f"{v:,}".replace(",", ".")
 
 
+def cuantos(v: int | None, uno: str, varios: str) -> str:
+    return "sin dato" if v is None else f"{cifra(v)} {uno if v == 1 else varios}"
+
+
+def a_ojo(v: float | None, de: str) -> str:
+    """El consumo de una bóveda, sin afinar: con la cifra exacta se sabría, sumando, qué llamadas son suyas."""
+    if v is None:
+        return "sin dato"
+    if de == "tokens":
+        return "0" if v == 0 else "menos de 1.000" if v < 500 else f"unos {cifra(int(v + 500) // 1000 * 1000)}"
+    if de == "euros":
+        return "menos de 0,01 €" if 0 < v < 0.01 else f"{v:.2f} €".replace(".", ",")
+    m = int(v + 30) // 60
+    return "0 min" if v == 0 else "menos de 1 min" if m == 0 else f"{m // 60} h {m % 60} min" if m >= 60 else f"{m} min"
+
+
 def euros(v: float | None) -> str:
     return "sin dato" if v is None else f"{v:.4f}".replace(".", ",") + " €" if 0 < v < 0.01 else f"{v:.2f}".replace(".", ",") + " €"
 

@@ -38,6 +38,7 @@ from s9k_contrato.comun import subclave_texto  # noqa: E402
 from s9k_web.http import Ajustes, Servicios, crear_aplicacion  # noqa: E402
 from s9k_web.http.nucleo import personajes_de  # noqa: E402
 from s9k_web.http.sesion import COOKIE  # noqa: E402
+from test_http_administracion import con_la_cola_en_marcha  # noqa: E402
 from test_http_lectura import con, con_lo_del_sistema, rutas  # noqa: E402
 
 B = "/bovedas/{vault_id}"
@@ -77,8 +78,7 @@ def poblar(w: Puesto) -> None:
                                        local=True, modelo="modelo-de-prueba", privacidad="privado", estado=estado, codigo=codigo, tokens_entrada=12345,
                                        tokens_salida=678, coste_eur=0.0, pared_s=95.0)
     w.ordenes.autorizar_externo(w.raiz, V, "externo", True, "prueba")
-    w.fichero("carpeta/documento por procesar.txt")
-    w.pasadas()
+    con_la_cola_en_marcha(w)
 
 
 @dataclass(frozen=True)

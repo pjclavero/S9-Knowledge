@@ -20,7 +20,7 @@
   <dt>Para qué sirve</dt><dd>{% for c, t in capacidades.items() if c.value in v.capabilities %}{{ t }}{% if not loop.last %}, {% endif %}{% endfor %}</dd>
   {% if v.kind == "openai_compatible" %}<dt>Credencial</dt><dd>{% if v.credencial.existe %}Guardada{% if v.credencial.pista %} ({{ v.credencial.pista }}){% endif %}{% else %}No hay{% endif %}</dd>{% endif %}
   {% if not v.local %}
-  <dt>Gasto</dt><dd>{% if not v.coste or v.coste.error is defined %}{{ v.coste.error if v.coste else "sin dato" }}{% else %}{{ v.coste.gastado_eur|euros }} de {{ v.coste.tope_eur|euros }}, en {{ v.coste.llamadas|cifra }} llamadas{% if v.coste.max_llamadas %} de {{ v.coste.max_llamadas|cifra }}{% endif %}{% endif %}</dd>
+  <dt>Gasto</dt><dd>{% if not v.coste or v.coste.error is defined %}{{ v.coste.error if v.coste else "sin dato" }}{% else %}{{ v.coste.gastado_eur|euros }} de {{ v.coste.tope_eur|euros }}, en {{ v.coste.llamadas|cuantos("llamada", "llamadas") }}{% if v.coste.max_llamadas %} de {{ v.coste.max_llamadas|cifra }}{% endif %}{% endif %}</dd>
   <dt>Material privado</dt><dd>{{ "Puede recibirlo" if v.allows_private_data else "No puede recibirlo" }}. Lo reservado no sale nunca.</dd>
   {% endif %}
 </dl>
@@ -28,7 +28,7 @@
 <section>
 <h2>Bóvedas cuyo texto puede recibir <span class="cuenta">({{ v.bovedas|length }})</span></h2>
 {% for x in v.bovedas %}
-{{ m.orden(aqui, csrf, "Dejar de enviarle " ~ x, [("retirar", "Que no reciba nada más de ella")], "motivo-retirar-" ~ loop.index, {"boveda": x}) }}
+{{ m.orden(aqui, csrf, "Dejar de enviarle " ~ nombres[x], [("retirar", "Que no reciba nada más de ella")], "motivo-retirar-" ~ loop.index, {"boveda": x}) }}
 {% else %}
 <p>Ninguna: no recibe nada de ningún documento.</p>
 {% endfor %}
@@ -39,7 +39,7 @@
 <label for="boveda">Bóveda</label>
 <select id="boveda" name="boveda" required>
   <option value="">Elige una</option>
-  {% for x in otras %}<option value="{{ x }}">{{ x }}</option>{% endfor %}
+  {% for x in otras %}<option value="{{ x }}">{{ nombres[x] }}</option>{% endfor %}
 </select>
 {% endcall %}
 {% endif %}

@@ -22,7 +22,7 @@
 {% endif %}
 <section>
 <h2>Pausas</h2>
-{% if pausas %}<ul>{% for p in pausas %}<li>{% if p.vault_id %}Bóveda <span class="ruta">{{ p.vault_id }}</span>{% else %}<strong>Toda la cola</strong>{% endif %}, desde el {{ p.desde|instante }}{% if p.autor %}. La puso {{ p.autor }}{% endif %}{% if p.motivo %}: {{ p.motivo }}{% endif %}</li>{% endfor %}</ul>
+{% if pausas %}<ul>{% for p in pausas %}<li>{% if p.vault_id %}Bóveda <bdi>{{ nombres[p.vault_id] }}</bdi>{% else %}<strong>Toda la cola</strong>{% endif %}, desde el {{ p.desde|instante }}{% if p.autor %}. La puso {{ p.autor }}{% endif %}{% if p.motivo %}: {{ p.motivo }}{% endif %}</li>{% endfor %}</ul>
 {% else %}<p>Ninguna.</p>{% endif %}
 <details class="orden">
 <summary>Pausar, quitar una pausa o procesar una bóveda</summary>
@@ -31,7 +31,7 @@
   <label for="boveda">En</label>
   <select id="boveda" name="boveda">
     <option value="">Toda la cola</option>
-    {% for v in bovedas %}<option value="{{ v }}">{{ v }}</option>{% endfor %}
+    {% for v in bovedas %}<option value="{{ v }}">{{ nombres[v] }}</option>{% endfor %}
   </select>
   {{ m.motivo("motivo-cola") }}
   <button name="que" value="pausar">Pausar</button>
@@ -48,11 +48,11 @@
   <button>Ver</button>
 </form>
 <dl>
-  <dt>Trabajos</dt><dd>{{ metricas.trabajos|cifra }}{% if metricas.por_estado %}: {% for k, n in metricas.por_estado.items() %}{{ n|cifra }} {{ k|estado_de_cola|lower }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}</dd>
+  <dt>Trabajos</dt><dd>{{ metricas.trabajos|cifra }}{% if metricas.por_estado %}: {% for k, n in metricas.por_estado.items() %}{{ k|estado_de_cola|lower }}, {{ n|cifra }}{% if not loop.last %}; {% endif %}{% endfor %}{% endif %}</dd>
   <dt>Esperan una decisión</dt><dd>{{ metricas.requieren_decision|cifra }}</dd>
   <dt>Fragmentos publicados</dt><dd>{{ metricas.fragmentos_confirmados|cifra }}</dd>
   <dt>Duración de los terminados</dt><dd>{% if metricas.duracion_s.terminados %}la mitad, en menos de {{ metricas.duracion_s.p50|duracion }}; de media, {{ metricas.duracion_s.media|duracion }}; el que más, {{ metricas.duracion_s.max|duracion }}{% else %}sin dato: ninguno ha terminado{% endif %}</dd>
-  <dt>Consumo de IA</dt><dd>{% if metricas.uso %}{{ metricas.uso.totales.enviadas|cifra }} llamadas, {{ metricas.uso.totales.errores|cifra }} con error; {{ metricas.uso.totales.tokens_entrada|cifra }} tokens de entrada y {{ metricas.uso.totales.tokens_salida|cifra }} de salida; {{ metricas.uso.totales.coste_eur|euros }}{% else %}sin dato{% endif %}</dd>
+  <dt>Consumo de IA</dt><dd>{% if metricas.uso %}{{ metricas.uso.totales.enviadas|cuantos("llamada", "llamadas") }}, {{ metricas.uso.totales.errores|cifra }} con error; {{ metricas.uso.totales.tokens_entrada|cuantos("token", "tokens") }} de entrada y {{ metricas.uso.totales.tokens_salida|cifra }} de salida; {{ metricas.uso.totales.coste_eur|euros }}{% else %}sin dato{% endif %}</dd>
 </dl>
 {% for titulo, xs in (("Errores", metricas.errores_por_codigo), ("Avisos", metricas.avisos_por_codigo)) if xs %}
 <h3>{{ titulo }}</h3>

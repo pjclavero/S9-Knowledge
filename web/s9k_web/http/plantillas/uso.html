@@ -20,15 +20,16 @@
   <tbody>
   {% for k, x in totales.items() %}
   <tr>
-    <th scope="row">{{ k|legible if por == "funcion" else "Ninguna bóveda" if k == "None" else k }}</th>
+    <th scope="row">{{ k|legible if por == "funcion" else "Ninguna bóveda" if k == "None" else nombres.get(k, k) }}</th>
     {% if por != "vault_id" %}<td data-titulo="Llamadas">{{ x.enviadas|cifra }}</td><td data-titulo="Con error">{{ x.errores|cifra }}</td><td data-titulo="No enviadas">{{ x.no_enviadas|cifra }}</td>{% endif %}
-    <td data-titulo="Tokens de entrada">{{ x.tokens_entrada|cifra }}</td><td data-titulo="Tokens de salida">{{ x.tokens_salida|cifra }}</td><td data-titulo="Coste">{{ x.coste_eur|euros }}</td><td data-titulo="Tiempo">{{ x.pared_s|duracion }}</td>
+    {% if por == "vault_id" %}<td data-titulo="Tokens de entrada">{{ x.tokens_entrada|a_ojo("tokens") }}</td><td data-titulo="Tokens de salida">{{ x.tokens_salida|a_ojo("tokens") }}</td><td data-titulo="Coste">{{ x.coste_eur|a_ojo("euros") }}</td><td data-titulo="Tiempo">{{ x.pared_s|a_ojo("tiempo") }}</td>
+    {% else %}<td data-titulo="Tokens de entrada">{{ x.tokens_entrada|cifra }}</td><td data-titulo="Tokens de salida">{{ x.tokens_salida|cifra }}</td><td data-titulo="Coste">{{ x.coste_eur|euros }}</td><td data-titulo="Tiempo">{{ x.pared_s|duracion }}</td>{% endif +%}
   </tr>
   {% endfor %}
   </tbody>
 </table></div>
 {% endif %}
-{% if por == "vault_id" %}<p class="ayuda">De cada bóveda solo se dice lo que consumió, hasta el final de ayer en UTC: el número de llamadas contaría documentos que quizá no ves.</p>{% endif %}
+{% if por == "vault_id" %}<p class="ayuda">De cada bóveda solo se dice lo que consumió, redondeado y hasta el final de ayer en UTC: el detalle, o el número de llamadas, contaría documentos que quizá no ves.</p>{% endif %}
 {% if ultimas %}
 <h2>Últimas llamadas</h2>
 <div class="tabla"><table>

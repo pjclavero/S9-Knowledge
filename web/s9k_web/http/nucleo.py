@@ -1,6 +1,7 @@
 """Lo común de todas las rutas: servicios, ajustes, plantillas y quién pide."""
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import re
 import time
@@ -22,7 +23,7 @@ from ..acceso import Seleccion
 from ..autenticacion import Autenticacion
 from ..consultas import Consultas
 from ..directorio import GESTION, AdministracionAccesos, DirectorioPersistente
-from ..errores import ErrorLectura, NoEncontrado, PeticionInvalida, SesionNoValida, SinPermiso, SoloLectura
+from ..errores import ErrorLectura, NoDisponible, NoEncontrado, PeticionInvalida, SesionNoValida, SinPermiso, SoloLectura
 from ..ordenes import ServicioOrdenes
 from ..servicio import ServicioLectura
 from ..vistas import AccesoExcepcionalView, PerspectivaView
@@ -139,7 +140,7 @@ class Web:
         # `autoescape` siempre: los textos vienen de documentos. Una variable que falte es un fallo, no un hueco en blanco.
         self.entorno = Environment(loader=FileSystemLoader(AQUI / "plantillas"), autoescape=True, undefined=StrictUndefined,
                                    trim_blocks=True, lstrip_blocks=True, auto_reload=False)
-        self.entorno.filters.update(es=etiquetas.es, tiempo=etiquetas.tiempo, instante=etiquetas.instante, fecha=etiquetas.fecha, legible=etiquetas.legible, cifra=etiquetas.cifra,
+        self.entorno.filters.update(es=etiquetas.es, tiempo=etiquetas.tiempo, instante=etiquetas.instante, fecha=etiquetas.fecha, legible=etiquetas.legible, cifra=etiquetas.cifra, cuantos=etiquetas.cuantos, a_ojo=etiquetas.a_ojo,
                                      euros=etiquetas.euros, duracion=etiquetas.duracion, estado_de_cola=etiquetas.estado_de_cola, etapa=etiquetas.etapa,
                                      quien_decide=etiquetas.quien_decide)
         self.entorno.globals.update(matices=etiquetas.matices, anonima=etiquetas.anonima, niega=etiquetas.niega, gemelas=etiquetas.gemelas, reservado=etiquetas.reservado, PERIODOS=PERIODOS,
@@ -188,6 +189,19 @@ class Web:
             return set(self.s.bovedas())
         except OSError:                                       # el montaje no contesta
             raise ListaNoDisponible from None
+
+    def nombres_de_bovedas(self, yo: str, cuales: set[str]) -> dict[str, str]:
+        """Cómo se llama cada una, para quien administra el sistema: lo dice la administración de accesos, por las cuentas que entran en ella.
+        De la que aún no tiene nada publicado, o no tiene a nadie, su identificador; también si dos se llaman igual."""
+        res: dict[str, str] = {}
+        for c in self.s.cuentas.cuentas(yo):
+            if cuales <= {*res}:
+                break
+            with contextlib.suppress(NoDisponible):           # la página vale igual con los identificadores
+                for v in self.accesos().accesos_de(yo, c["persona_id"]):
+                    res |= {v.vault_id: x.ambito.nombre for x in v.ambitos if x.ambito.ambito_id == ambito_raiz(v.vault_id)}
+        nombres = [res.get(v) for v in cuales]
+        return {v: f"{res[v]} ({v})" if v in res and nombres.count(res[v]) > 1 else res.get(v, v) for v in cuales}
 
     # ------------------------------------------------------------- respuestas
     def html(self, plantilla: str, estado: int = 200, **datos: Any) -> HTMLResponse:

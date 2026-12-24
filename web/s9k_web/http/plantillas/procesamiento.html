@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% import "comun.html" as m %}
 {% block titulo %}Procesamiento · {{ boveda.nombre }}{% endblock %}
+{% block guiones %}<script src="/estaticos/procesamiento.js" defer></script>{% endblock %}
 {% block contenido %}
 <h1>Procesamiento</h1>
 {{ m.errores_de(errores) }}
@@ -8,7 +9,9 @@
 <p>Este servidor no tiene acceso a la cola de procesamiento.</p>
 {% else %}
 {% set aqui = boveda.enlace("/procesamiento") %}
-<p>Es el estado al cargar la página: vuelve a cargarla para actualizarlo. Solo salen los documentos que podrías leer enteros.</p>
+<p>Solo salen los documentos que podrías leer enteros.</p>
+<p id="frescura" class="ayuda">Es el estado al cargar la página: vuelve a cargarla para actualizarlo.</p>
+<div id="vivo" data-en-marcha="{{ "si" if en_marcha else "no" }}">
 {% if v.en_pausa %}<p class="advertencia" role="status">La cola está en pausa: nada nuevo se procesa hasta que se quite.</p>{% endif %}
 {% if pausas is not none %}
 <section>
@@ -27,7 +30,7 @@
 <section>
 <h2>Documentos <span class="cuenta">({{ v.documentos }})</span></h2>
 {% if v.documentos %}
-<p>{% if v.fragmentos_total %}<progress max="{{ v.fragmentos_total }}" value="{{ v.fragmentos_confirmados }}" aria-label="Avance de lo que ves"></progress> {{ v.fragmentos_confirmados|cifra }} de {{ v.fragmentos_total|cifra }} fragmentos publicados{% if v.fragmentos_fallidos %}, {{ v.fragmentos_fallidos|cifra }} con fallo{% endif %}. {% endif %}
+<p data-vivo="total">{% if v.fragmentos_total %}<progress max="{{ v.fragmentos_total }}" value="{{ v.fragmentos_confirmados }}" aria-label="Avance de lo que ves"></progress> {{ v.fragmentos_confirmados|cifra }} de {{ v.fragmentos_total|cifra }} {{ "fragmento publicado" if v.fragmentos_total == 1 else "fragmentos publicados" }}{% if v.fragmentos_fallidos %}, {{ v.fragmentos_fallidos|cifra }} con fallo{% endif %}. {% endif %}
 {% if v.documentos_sin_fragmentar %}De {{ v.documentos_sin_fragmentar|cifra }} {{ "documento" if v.documentos_sin_fragmentar == 1 else "documentos" }} todavía no se sabe cuántos tendrá.{% endif %}</p>
 <nav aria-label="Según su estado"><ul>
   <li>{% if cual %}<a href="{{ aqui }}">Todos</a>{% else %}<strong aria-current="true">Todos</strong>{% endif %}</li>
@@ -39,9 +42,9 @@
   {% for d in docs %}
   <tr>
     <th scope="row" class="ruta">{{ d.ruta }}</th>
-    <td data-titulo="Estado">{{ d.estado|estado_de_cola }}{% if d.estado == "ejecutando" and d.etapa %}: {{ d.etapa|etapa }}{% endif %}{% if d.requiere_decision %} <span class="marca-matiz">Parado: espera una decisión</span>{% endif %}</td>
-    <td data-titulo="Avance">{% if d.fragmentos_total %}<progress max="{{ d.fragmentos_total }}" value="{{ d.fragmentos_confirmados }}" aria-label="Avance de {{ d.ruta }}"></progress> {{ d.fragmentos_confirmados }} de {{ d.fragmentos_total }} fragmentos{% if d.fragmentos_fallidos %}, {{ d.fragmentos_fallidos }} con fallo{% endif %}{% elif d.fragmentos_total is none %}Total sin conocer todavía{% else %}Sin nada que leer{% endif %}</td>
-    <td data-titulo="Última incidencia">{{ d.ultima_incidencia|legible if d.ultima_incidencia else "Ninguna" }}</td>
+    <td data-titulo="Estado" data-vivo="estado {{ d.document_id }}">{{ d.estado|estado_de_cola }}{% if d.estado == "ejecutando" and d.etapa %}: {{ d.etapa|etapa }}{% endif %}{% if d.requiere_decision %} <span class="marca-matiz">Parado: espera una decisión</span>{% endif %}</td>
+    <td data-titulo="Avance" data-vivo="avance {{ d.document_id }}">{% if d.fragmentos_total %}<progress max="{{ d.fragmentos_total }}" value="{{ d.fragmentos_confirmados }}" aria-label="Avance de {{ d.ruta }}"></progress> {{ d.fragmentos_confirmados }} de {{ d.fragmentos_total|cuantos("fragmento", "fragmentos") }}{% if d.fragmentos_fallidos %}, {{ d.fragmentos_fallidos }} con fallo{% endif %}{% elif d.fragmentos_total is none %}Total sin conocer todavía{% else %}Sin nada que leer{% endif %}</td>
+    <td data-titulo="Última incidencia" data-vivo="incidencia {{ d.document_id }}">{{ d.ultima_incidencia|legible if d.ultima_incidencia else "Ninguna" }}</td>
     {% if boveda.dirige() %}
     <td data-titulo="Órdenes">
       {% if d.estado in sin_empezar %}
@@ -93,5 +96,6 @@
 {% endfor %}
 </section>
 {% endif %}
+</div>
 {% endif %}
 {% endblock %}

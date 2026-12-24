@@ -40,7 +40,10 @@ def registrar(app: FastAPI, web: Web) -> None:
         docs = sorted((d for d in v.por_documento if cual in ("", d.estado)), key=lambda d: (not d.requiere_decision, d.estado not in SIN_ACABAR, d.ruta))
         suyos = {d.job_id for d in v.por_documento}
         otros = [t for t in trabajos if t.progreso.job_id not in suyos and (t.requiere_decision or t.progreso.state in SIN_ACABAR)]
-        return web.pagina(request, "procesamiento.html", estado, boveda=b, disponible=True, v=v, docs=docs[desde:desde + LIMITE], total=len(docs), desde=desde,
+        # Lo que espera a que se quite una pausa no se mueve solo.
+        vivos = {JobState.ejecutando.value} if v.en_pausa else {*SIN_ACABAR}
+        en_marcha = any(x in vivos for x in (*(d.estado for d in v.por_documento), *(t.progreso.state for t in otros)))
+        return web.pagina(request, "procesamiento.html", estado, boveda=b, disponible=True, en_marcha=en_marcha, v=v, docs=docs[desde:desde + LIMITE], total=len(docs), desde=desde,
                           limite=LIMITE, cual=cual, otros=otros, desaparecidos=idos, regresos=vueltos, pausas=pausas, errores=errores or [],
                           a_medias=ACABADOS_A_MEDIAS, sin_acabar=SIN_ACABAR, sin_empezar=SIN_EMPEZAR)
 
@@ -136,7 +139,9 @@ def registrar(app: FastAPI, web: Web) -> None:
         dias, desde = periodo(request)
         o = web.ordenes_del_panel()
         try:
-            datos = {"disponible": True, "metricas": o.metricas(yo, desde=desde), "paradas": o.paradas(yo), "pausas": o.pausas(yo), "bovedas": sorted(web.todas())}
+            datos = {"disponible": True, "metricas": o.metricas(yo, desde=desde), "paradas": o.paradas(yo), "pausas": o.pausas(yo)}
+            datos["bovedas"] = sorted(web.todas())
+            datos["nombres"] = web.nombres_de_bovedas(yo, {*datos["bovedas"], *(p.vault_id for p in datos["pausas"] if p.vault_id)})
         except OrdenNoAplicable:
             datos = {"disponible": False}
         return web.pagina(request, "cola.html", estado, dias=dias, errores=errores or [], **datos)
