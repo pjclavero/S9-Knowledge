@@ -1312,7 +1312,7 @@ MUTACIONES = [
     ('DO164', 'una generación nueva apaga la revelación de otra persona', 'escritor/lectura.py',
      'r["base_id"] if r.get("aparte") else None',
      'None',
-     'tests/test_escritor_quien.py::test_revelar_un_nombre_no_delata_que_otra_persona_ya_revelo_el_mismo_que_no_ve'),
+     'tests/test_escritor_quien.py::test_revelar_otra_vez_lo_que_ya_ve_no_apaga_lo_que_revelo_otra_persona'),
     ('DO165', 'registrar una sesión cuenta las propuestas que no ve', 'escritor/quien.py',
      'if not any(self.ve(etiqueta, i) for i in ids):',
      'if False:',

@@ -22,8 +22,8 @@ ELEMENTOS = sorted(set(ETIQUETA_DE.values()))
 PERSONA = {"code": "persona", "label_es": "persona"}
 
 
-def quien_dirige_sin_secretos(esc):  # noqa: F811
-    permisos = {P1.ambito_id: {Permiso.dirigir, Permiso.clasificar}}
+def quien_dirige_sin_secretos(esc, *permisos):  # noqa: F811
+    permisos = {P1.ambito_id: {*(permisos or (Permiso.dirigir, Permiso.clasificar))}}
     return leer(esc, lambda b: [contexto_lector(
         b, P1.ambito_id, usuario_id=derive_id("usr", V, "p"), acceso_boveda=AccesoBoveda.miembro, permisos_por_ambito=permisos,
         pertenencias=[CAMPANA.ambito_id, P1.ambito_id], topes={P1.ambito_id: TopeSesion(estado="valor", valor=99)})])
@@ -314,10 +314,11 @@ def test_fundir_la_entidad_que_nacio_en_una_nota_no_cierra_lo_que_dicen_los_dema
     for nota_antes in (True, False):
         w = _escritor_en_memoria()
 
-        def dice(doc, nivel, frase, verbo, alias=None):
+        def dice(doc, nivel, frase, verbo, alias=None, **de_ella):
             l = Lote(doc, ambito=P1, nivel=nivel, doc=doc)
             e = l.frase(frase)
-            de_ella = dict(alias=[(alias, [e])], description_es=f"La del {doc}", description_evidence_ids=[e]) if alias else {}
+            de_ella |= dict(alias=[(alias, [e])]) if alias else {}
+            de_ella |= dict(description_evidence_ids=[e]) if de_ella.get("description_es") else {}
             l.afirma(l.entidad("Eva", e, **de_ella), verbo, "de noche", e, clave=doc)
             publicar(w, l)
         una = Lote("una", ambito=P1, nivel="partida", doc="una")
@@ -328,11 +329,11 @@ def test_fundir_la_entidad_que_nacio_en_una_nota_no_cierra_lo_que_dicen_los_dema
             dice(*p)
         assert nodo(w, M.ENTIDAD, ent("Eva"))["nivel"] == ("usuario" if nota_antes else "partida")
         corregir(w, "fusionar", [ent("Eva")], {"superviviente": dora})
-        dice("relato", "partida", "Eva, la Grulla, baila de noche", "baila", "la Grulla")
+        dice("relato", "partida", "Eva, la Grulla, baila de noche", "baila", "la Grulla", description_es="La del relato")
         res.append(sorted((r["nivel"], r["estado"], r.get("texto") or r["predicado_codigo"], r.get("titular_id") or r["sujeto_id"])
                           for e in (M.AFIRMACION, M.NOMBRE, M.DESCRIPCION) for r in nodos(w, e) if r.get("texto") not in ("Dora", "Eva")))
     assert res[0] == sorted([("usuario", "vigente", "canta", dora)] + [("partida", "vigente", x, dora) for x in (
-        "rie", "baila", "la Garza", "la Grulla", "La del cuento", "La del relato")])
+        "rie", "baila", "la Garza", "la Grulla", "La del relato")])
     assert res[1] == res[0]
 
 
@@ -524,7 +525,9 @@ def test_revelar_un_nombre_no_delata_que_otra_persona_ya_revelo_el_mismo_que_no_
         assert abiertos() == {suyo["id"], oculto["id"]} and libre() == (None, None)
         pasos.append(da("revelar", dora, revela(dora, concedida_por="p"), "repetida"))
         propia, = (r["id"] for r in nodos(w, M.REVELACION) if r["id"] != ajena["id"])
-        r = w.apply_correction(orden("revocar_revelacion", [ajena["id"]], n="ajena"), lectores=lectores)
+        ninguna = derive_id("rev", V, "ninguna")             # se le dice lo mismo que de una que no existe
+        r, otra = (w.apply_correction(orden("revocar_revelacion", [i], n=i), lectores=lectores) for i in (ajena["id"], ninguna))
+        assert [(x.code, x.message_es) for x in r.rejected] == [(x.code, x.message_es) for x in otra.rejected]
         assert codigos(r) == {"REVELACION_INDEBIDA"} and abiertos() == {suyo["id"], oculto["id"]}
         r = da("revocar_revelacion", propia, {}, "fuera")
         assert r[1]["concesiones_revocadas"] == 1 and abiertos() == {oculto["id"]}
@@ -539,6 +542,38 @@ def test_revelar_un_nombre_no_delata_que_otra_persona_ya_revelo_el_mismo_que_no_
         assert con == sin, f"paso {n}"
 
 
+def test_revelar_otra_vez_lo_que_ya_ve_no_apaga_lo_que_revelo_otra_persona(esc):  # noqa: F811
+    """Dos personas revelan el mismo nombre, cada una el que ve. La segunda lo revoca, le abren el otro y revela los dos: al revocar
+    también esa, sigue valiendo lo de la primera."""
+    _, bruno = base_partida(esc)
+    for doc, nivel, nombre in (("una", "director", "Dora"), ("aparte", "secreto", "el Zorro")):
+        l = Lote(doc, ambito=P1, nivel=nivel, doc=doc)
+        dora = l.entidad(nombre, l.frase(f"Dora, {nombre}, canta"), clave="Dora")
+        publicar(esc, l)
+    zorro, a_bruno, lectores = elemento("nombre", dora, "el Zorro"), Destinatario(tipo="personaje", id=bruno), quien_dirige_sin_secretos(esc)
+    oculto, = nodos(esc, M.NOMBRE, texto="el Zorro")
+
+    def abierto():
+        return leer(esc, lambda b: decidir_visibilidad(estado_de(b, b.nodo(M.NOMBRE, oculto["id"])), jugador(b, P1, bruno, 99)).visible)
+
+    def da(op, objetivo, payload, n):
+        r = esc.apply_correction(orden(op, [objetivo], payload, n=n), lectores=lectores)
+        assert r.state == "publicado", r.rejected
+        return {x["id"] for x in nodos(esc, M.REVELACION) if x["estado"] == "vigente" and not x.get("revoca_a")}
+    corregir(esc, "revelar", [dora], {"revelacion": revelacion(P1, [zorro], a_bruno, 3).model_dump(mode="json")})
+    ajena = {x["id"] for x in nodos(esc, M.REVELACION)}
+    da("editar", dora, {"nombre": "el Zorro"}, "suyo")
+    suya, = da("revelar", dora, {"revelacion": revelacion(P1, [zorro], a_bruno, 3, concedida_por="p").model_dump(mode="json")}, "una") - ajena
+    da("revocar_revelacion", suya, {}, "fuera")
+    sid = sesion(P1, 3).session_id
+    n, cita = leer(esc, lambda b: generacion_libre(b, P1.ambito_id, [zorro], a_bruno, sid, lectores))
+    corregir(esc, "cambiar_visibilidad", [dora], {"nivel": "director", "elementos": [zorro.model_dump(mode="json")], "ambito_id": P1.ambito_id})
+    otra = revelacion(P1, [zorro], a_bruno, 3, concedida_por="p", generacion=n, tras_revocacion=cita)
+    segunda, = da("revelar", dora, {"revelacion": otra.model_dump(mode="json")}, "dos") - ajena
+    assert n == 1 and abierto()
+    assert da("revocar_revelacion", segunda, {}, "fuera otra vez") == ajena and abierto()
+
+
 def test_registrar_una_sesion_no_cuenta_las_propuestas_que_no_ve(esc):  # noqa: F811
     ana, bruno = base_partida(esc)
     mia, visto = sesion(P1, 3, [ana, bruno], compartida=True), {"revision": revision(esc)}
@@ -551,12 +586,13 @@ def test_registrar_una_sesion_no_cuenta_las_propuestas_que_no_ve(esc):  # noqa: 
 
 
 def test_la_regla_revela_lo_mismo_la_registre_quien_la_registre(esc):  # noqa: F811
-    """La aplica el escritor a todo lo publicado; el recibo solo cuenta lo que ve quien registra la sesión."""
+    """La aplica el escritor a todo lo publicado; el recibo solo cuenta lo que ve quien registra la sesión. Lo del grupo lo ve quien
+    dirige (contrato 1.2.1), así que aquí la registra otra persona."""
     ana, bruno = base_partida(esc)
     l, c = _lote_revelado(ana)
     publicar(esc, l)
     _activar(esc)
-    lectores = quien_dirige_sin_secretos(esc)
+    lectores = quien_dirige_sin_secretos(esc, Permiso.clasificar)
     r = esc.registrar_sesion(sesion(P1, 3, [ana, bruno], compartida=True), lectores=lectores)
     assert (r.state, r.revelaciones_aplicadas, r.concesiones_creadas) == ("publicado", 0, 0)
     assert ve(esc, c, bruno) and len(nodos(esc, M.CONCESION)) == 2
