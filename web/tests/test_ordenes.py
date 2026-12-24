@@ -1586,6 +1586,45 @@ def test_quien_edita_un_hecho_que_tambien_dice_una_fuente_que_no_ve_ni_la_lee_ni
     assert lee() == ("afirmativa", "custodia", False, [("editar", "se leyó mal"), ("deshacer", "estaba bien")])
 
 
+def test_a_quien_edita_un_hecho_le_consta_aunque_otra_persona_editara_antes_la_fuente_que_no_ve(w):
+    """La que no ve ya estaba editada: lo que cambió en ella sin que lo viera lo anota la propia orden."""
+    o, d, hecho, citas = w.ordenes, w["directora"], clm("ganzúa"), []
+    for doc in ("bodega", "posada"):
+        l = Lote(doc, ambito=P1, nivel="partida", doc=doc)
+        citas.append(l.frase(f"Ana guarda la ganzúa en la {doc}"))
+        l.afirma(l.referir(ANA), "guarda", "la ganzúa", citas[-1], clave="ganzúa")
+        w.mundo.lote(l)
+    corregir(w.mundo, "editar", [hecho], {"cambios": {"polarity": "negativa"}}, "la primera vez")
+    pone(w, citas[0], "denegado", "que no lo lea nadie")
+    w.lectura.publicado(V)
+    edita = lambda **kw: o.editar_afirmacion(d, V, P1_, hecho, {"polarity": "afirmativa"}, "se leyó mal", **kw)  # noqa: E731
+    edita(huella=edita().huella)
+    suya, = [r for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.CORRECCION and r["motivo_es"] == "se leyó mal"]
+    assert suya["apoyos_sin_ver"]                                                                            # si no, no se prueba nada
+    assert ("editar", "se leyó mal") in [(x.op, x.motivo_es) for x in w.abrir("directora", ambito_id=P1_).historial(af("ganzúa"))]
+
+
+def test_lo_que_se_confirmo_cuando_estaba_abierto_consta_aunque_despues_se_decida_con_otra_fuente(w, monkeypatch):
+    """El motor lo tenía por secreto y alguien lo abrió, con su cita a la vista. Lo que se decide después, ya con otra fuente, abre menos."""
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], R, ["clasificar"], "m")
+    motor = {"nivel": "secreto", "origen": "indicada_en_texto", "reason_code": "prueba", "reason_es": "lo dice el texto"}
+    legajo, pregon = (Lote(doc, doc=doc) for doc in ("legajo", "pregón"))
+    legajo.afirma(legajo.referir(ANA), "guarda", "la ganzúa", legajo.frase("Ana guarda la ganzúa"), clave="ganzúa", restriccion_propuesta=motor)
+    w.mundo.lote(legajo)
+    hecho = clm("ganzúa")
+    pone(w, hecho, "general", "ya se sabe")
+    suya = corregir(w.mundo, "cambiar_visibilidad", [hecho], {"nivel": "general"}, "se confirma")
+    monkeypatch.setattr(w.mundo.esc, "_reloj", lambda: T + timedelta(minutes=1))
+    pregon.afirma(pregon.referir(ANA), "guarda", "la ganzúa", pregon.frase("Todos saben que Ana guarda la ganzúa"), clave="ganzúa")
+    w.mundo.lote(pregon)
+    abre = lambda: w.mundo.almacen.nodos[(M.AFIRMACION, V, hecho)]["nivel_abierto"]  # noqa: E731
+    antes = abre()
+    pone(w, hecho, "general", "también lo dice el pregón")
+    assert (antes, abre()) == ("secreto", "general")                                                         # si no, no se prueba nada
+    w.lectura.publicado(V)
+    assert suya in {x.correction_id for x in w.abrir("directora", ambito_id=R).historial(af("ganzúa"))}
+
+
 def test_confirmar_un_hecho_que_solo_sale_de_una_nota_personal_no_le_consta_a_quien_dirige(w):
     """Ya dice «partida» y la orden no cambia ningún nivel: que no salga depende solo de que no ve ninguna de sus fuentes."""
     _, confirma = abierta_de_una_nota(w.mundo, "hecho")

@@ -745,6 +745,46 @@ def test_una_afirmacion_que_se_situa_por_otra_sale_solo_si_la_otra_se_muestra():
     assert otra.encode() not in abrir(w, "anónimo").exportar()
 
 
+def test_que_un_hecho_salga_tambien_de_una_cita_que_espera_no_se_dice_a_quien_no_puede_saberlo():
+    """Ve el hecho por otra fuente, y la cita que espera. Que esa cita lo dice, no: «por decidir» se lo diría."""
+    w, otra, hecho = Mundo(), Lote("mercado", ambito=P1, nivel="partida", doc="mercado"), clm("cuaderno-2-2")
+    cuaderno(w, 1)
+    ocultar_pasaje(w)
+    x = otra.frase("En el mercado conocen a Nora")
+    otra.afirma(otra.entidad("Nora", x), "cuenta", COMPRA, x, clave="cuaderno-2-2")
+    w.lote(otra)
+    l, nodos = cuaderno(w, 2, COMPRA), w.almacen.nodos
+    espera, = [k for k, r in nodos.items() if k[0] == M.APOYO and r["afirmacion_id"] == hecho and r["evidencia_id"] in l.evs]
+    cita = nodos[espera]["evidencia_id"]
+    for k in [k for k, r in nodos.items() if k[0] == M.AVISO and r["clase"] == "nivel"]:      # que no lo diga uno suyo
+        del nodos[k]
+    clave = (M.AFIRMACION, V, hecho)
+    nodos[clave] = {**nodos[clave], "cautela_de": nodos[(M.EVIDENCIA, V, cita)]["cautela_de"], "nivel_humano": True}
+
+    def mira():
+        p = abrir(w, "directora de P1")._p
+        return hecho in p.afirmaciones, p.por_decidir(M.AFIRMACION, p._b.nodo(M.AFIRMACION, hecho))
+    assert mira() == (True, True)                                             # si no, no se prueba nada
+    nodos[espera] = {**nodos[espera], "aportes": [f"{cita}|denegado|"]}
+    assert mira() == (True, False)
+
+
+def test_un_hecho_revelado_no_pasa_a_decirse_con_las_palabras_de_una_fuente_mas_cerrada():
+    """La que lo decía al revelarlo se da de baja, y queda otra que nadie le abrió."""
+    w, hecho, docs = Mundo(), clm("ganzúa"), []
+    for doc, nivel, dice in (("bodega", "director", "custodia"), ("posada", "secreto", "escamotea")):
+        l = Lote(doc, ambito=P1, nivel=nivel, doc=doc)
+        l.afirma(l.referir(ANA), "guarda", "la ganzúa", l.frase(f"Ana {dice} la ganzúa"), clave="ganzúa", predicate_original=dice)
+        w.lote(l)
+        docs.append(l.doc)
+        if nivel == "director":
+            w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("afirmacion", hecho)], Destinatario(tipo="personaje", id=BRUNO), 3)))
+    w.ok(w.esc.retirar_fuente(V, docs[0], autor="direccion", motivo="era falsa"))
+    assert "escamotea" in w.almacen.nodos[(M.AFIRMACION, V, hecho)]["contenido"]      # si no, no se prueba nada
+    q = abrir(w, "bruno")
+    assert q._p.contenido(hecho)["predicate_original"] == "custodia" and b"escamotea" not in q.exportar()
+
+
 def test_un_aviso_que_espera_tambien_una_cita_que_no_se_ve_no_sale():
     w = Mundo()
     cuaderno(w, 1)
