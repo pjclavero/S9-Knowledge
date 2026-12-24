@@ -23,9 +23,15 @@ from s9k_integracion.externos import OpenAICompatibleGenerativo
 from s9k_integracion.politica import PoliticaSalida
 from s9k_integracion.proveedores import construir_proveedores
 
+from boveda_prueba import autorizadas, en_boveda  # noqa: F401
+
+#: Los envíos a externos de este módulo llevan material de una bóveda declarada y autorizada.
+pytestmark = pytest.mark.usefixtures("en_boveda")
+
 R, P, U = PrivacyClass.reservado, PrivacyClass.privado, PrivacyClass.publico
 ENV = {ENV_CLAVE_MAESTRA: "m" * 40}
 CLAVE = "nvapi-" + "k" * 30
+AUT = autorizadas("ext", "ext2", "nim")
 
 
 def _cfg(pid, kind="openai_compatible", local=False, caps=("generacion", "verificacion"), **kw):
@@ -54,18 +60,18 @@ def test_matriz_de_la_politica():
     ext_sin = _cfg("ext2")
     loc = _cfg("loc", kind="ollama", local=True)
     cerrada = PoliticaSalida()
-    abierta = PoliticaSalida(externos_permitidos=True, privado_autorizado=frozenset({"ext"}))
+    abierta = PoliticaSalida(externos_permitidos=True, bovedas_autorizadas=AUT, privado_autorizado=frozenset({"ext"}))
     assert all(cerrada.permite(p, loc) and abierta.permite(p, loc) for p in (R, P, U))
     assert not any(cerrada.permite(p, ext) for p in (R, P, U))            # sin habilitar externos: nada sale
     assert not abierta.permite(R, ext)                                    # reservado nunca
     assert abierta.permite(P, ext) and not abierta.permite(P, ext_sin)    # privado: proveedor Y autorización expresa
-    assert not PoliticaSalida(externos_permitidos=True).permite(P, ext)   # sin autorización expresa
+    assert not PoliticaSalida(externos_permitidos=True, bovedas_autorizadas=AUT).permite(P, ext)   # sin autorización expresa
     assert abierta.permite(U, ext_sin)
     assert not abierta.permite(U, _cfg("off", enabled=False))
 
 
 def test_externo_compatible_credencial_y_finish_reason(ollama, almacen):
-    pol = PoliticaSalida(externos_permitidos=True)
+    pol = PoliticaSalida(externos_permitidos=True, bovedas_autorizadas=AUT)
     g = OpenAICompatibleGenerativo(_cfg("nim", secret_ref="nvidia-clave"), base_url=ollama.url,
                                    credenciales=almacen, politica=pol, timeout_s=5)
     ollama.programar(_chat())
@@ -90,7 +96,7 @@ def test_externo_compatible_credencial_y_finish_reason(ollama, almacen):
 def test_sin_caida_automatica_a_externos_y_relevo_local_trazado(ollama):
     otro = type(ollama)()
     try:
-        pol = PoliticaSalida(externos_permitidos=True)
+        pol = PoliticaSalida(externos_permitidos=True, bovedas_autorizadas=AUT)
         cfgs = [_cfg("loc-a", kind="ollama", local=True, priority=0), _cfg("ext", priority=1),
                 _cfg("loc-b", kind="ollama", local=True, priority=2)]
         ps = construir_proveedores(cfgs, endpoints={"loc-a": ollama.url, "ext": otro.url, "loc-b": ollama.url},
@@ -113,7 +119,7 @@ def test_relevo_nunca_hacia_externos():
 
     p = ProveedorTrazado("entidades", [Opcion(_cfg("loc", kind="ollama", local=True), None), Opcion(_cfg("ext"), None),
                                        Opcion(_cfg("loc2", kind="ollama", local=True), None)],
-                         politica=PoliticaSalida(externos_permitidos=True), traza=Traza())
+                         politica=PoliticaSalida(externos_permitidos=True, bovedas_autorizadas=AUT), traza=Traza())
     assert [o.cfg.provider_id for o in p.opciones] == ["loc", "loc2"]
 
 

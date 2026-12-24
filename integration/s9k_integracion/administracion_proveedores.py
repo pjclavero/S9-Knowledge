@@ -564,7 +564,8 @@ class AdministracionProveedores:
         previsto = self.coste_maximo_prueba(pid)
         if not _numero(0, 1e6)(coste_aceptado_eur) or coste_aceptado_eur < previsto["coste_max_eur"]:
             raise ConfiguracionInvalida("el importe aceptado no cubre el coste máximo de la prueba")
-        politica = self.politica(NO_ES_EVALUACION)
+        # La única petición sin bóveda que admite la política: la de esta prueba, con su texto fijo propio.
+        politica = replace(self.politica(NO_ES_EVALUACION), prueba_de_conexion=True)
         with self._cambio(actor, "prueba_de_conexion", pid) as (d, detalle):
             f = self._ficha(d, pid)
             cfg = self._cfg(f).model_copy(update={"enabled": True})

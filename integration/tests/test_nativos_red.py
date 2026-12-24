@@ -22,6 +22,11 @@ from s9k_integracion.generacion import OllamaGenerativo, config_desde_proveedor
 from s9k_integracion.nativos import AnthropicGenerativo, GeminiGenerativo, esquema_cerrado
 from s9k_integracion.politica import PoliticaSalida
 
+from boveda_prueba import autorizadas, en_boveda  # noqa: F401
+
+#: Los envíos a externos de este módulo llevan material de una bóveda declarada y autorizada.
+pytestmark = pytest.mark.usefixtures("en_boveda")
+
 CLAVE = "clave-falsa-de-prueba-wxyz"
 ESQUEMA = {"type": "object", "properties": {"n": {"type": "integer", "minimum": 0}}, "required": ["n"]}
 
@@ -33,7 +38,7 @@ def _gen(clase, url, tmp_path=None, params=None, coste=None):
     if tmp_path:
         alm = AlmacenCredenciales(tmp_path / "c.json", env={ENV_CLAVE_MAESTRA: "m" * 40})
         alm.guardar("ref", CLAVE, url)
-    return clase(cfg, base_url=url, credenciales=alm, politica=PoliticaSalida(externos_permitidos=True), timeout_s=5,
+    return clase(cfg, base_url=url, credenciales=alm, politica=PoliticaSalida(externos_permitidos=True, bovedas_autorizadas=autorizadas("ext")), timeout_s=5,
                  coste=coste if coste is not None else LimiteCoste(1.0, 1.0, 1.0))
 
 

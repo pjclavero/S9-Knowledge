@@ -45,6 +45,10 @@ def test_un_externo_solo_recibe_material_de_las_bovedas_autorizadas_y_el_uso_que
     adm.retirar_boveda(YO, "ext", "boveda-a")
     with con_uso(quien="w1", vault_id="boveda-a"), pytest.raises(EnvioNoPermitido):
         vivo.generate(_req())                              # retirada: vale ya para el conjunto construido
+    adm.autorizar_boveda(YO, "ext", "boveda-a")
+    with pytest.raises(EnvioNoPermitido):
+        vivo.generate(_req())                              # sin bóveda declarada: se niega (un olvido no abre nada)
+    assert adm.uso(limite=1)[0]["codigo"] == "sin_boveda_declarada"
     assert len(ollama.peticiones) == 1
     with pytest.raises(ConfiguracionInvalida):
         adm.autorizar_boveda(YO, "ext", "../otra")
@@ -73,14 +77,23 @@ def test_la_caida_del_local_no_autoriza_la_nube_el_trabajo_espera(adm, ollama, e
     assert ollama.peticiones == []                         # nada a la nube
     assert {(u["proveedor_id"], u["codigo"]) for u in adm.uso()} == {("loc", "modelo_no_disponible")}
 
-    raiz, cola, job, _, _ = entorno
+    raiz, cola, job, reloj, _ = entorno
     vistas = []
 
     def cae(n):
         vistas.append(boveda_en_curso())
         raise SinConexion("Ollama inalcanzable (ConnectionRefusedError)")
-    assert _worker(raiz, cola, MotorDoble(cae), EscritorDoble()).una_vuelta() == "pendiente"
+    w = _worker(raiz, cola, MotorDoble(cae), EscritorDoble())
+    assert w.una_vuelta() == "pendiente"
     t = cola.trabajo(job)
     assert vistas == ["boveda-a"]                          # el worker declara la bóveda al motor
     assert (t["estado"], t["intentos"], t["requiere_decision"], t["reintentos"]) == ("pendiente", 0, 0, 1)
-    assert json.loads(t["incidencias_json"])[-1]["code"] == "proveedor_no_disponible" and t["no_antes"] is not None
+    ultima = json.loads(t["incidencias_json"])[-1]
+    assert ultima["code"] == "proveedor_no_disponible" and "reintento 1 de 12" in ultima["message_es"]
+    assert w.una_vuelta() is None                          # espera: la cola no gira sobre él
+    for _ in range(12):                                    # espera creciente con tope visible, nunca sin fin
+        reloj[0] += 4000
+        w.una_vuelta()
+    t = cola.trabajo(job)
+    assert (t["estado"], t["requiere_decision"], t["intentos"]) == ("fallido", 1, 0)
+    assert json.loads(t["incidencias_json"])[-1]["code"] == "reintentos_agotados"

@@ -848,7 +848,7 @@ MUTACIONES = [
      '', 'tests/test_control_worker.py::test_procesar_una_boveda_encola_solo_lo_nuevo_o_cambiado_y_el_progreso_es_el_real'),
     # Proveedores de IA: bóvedas autorizadas, historial de uso y caída del local.
     ('PRV1', 'un externo recibe material de una bóveda no autorizada', 'politica.py',
-     '        if boveda is not None and boveda not in self.bovedas_autorizadas.get(cfg.provider_id, frozenset()):',
+     '        if boveda not in self.bovedas_autorizadas.get(cfg.provider_id, frozenset()):',
      '        if False:', 'tests/test_proveedores_uso.py::test_un_externo_solo_recibe_material_de_las_bovedas_autorizadas_y_el_uso_queda_sin_textos'),
     ('PRV2', 'el proveedor caído hace fallar el trabajo en vez de esperar', 'worker.py',
      '                        if es_pasajero(exc):             # proveedor caído: se espera; lo confirmado se queda',
@@ -859,6 +859,9 @@ MUTACIONES = [
     ('PRV4', 'el uso no queda en el historial', 'trazas.py',
      '        if self.historial is not None and cfg is not None:',
      '        if False:', 'tests/test_proveedores_uso.py::test_un_externo_solo_recibe_material_de_las_bovedas_autorizadas_y_el_uso_queda_sin_textos'),
+    ('PRV5', 'sin bóveda declarada un externo recibe material', 'politica.py',
+     '            return "sin_boveda_declarada"',
+     '            return None', 'tests/test_proveedores_uso.py::test_un_externo_solo_recibe_material_de_las_bovedas_autorizadas_y_el_uso_queda_sin_textos'),
 ]
 
 
